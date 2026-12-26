@@ -4,7 +4,6 @@ From the repository root:
     nix develop -c env PYTHONPATH=tests:engine/python python3 -B -m unittest test_live_reload
 """
 
-import time
 import unittest
 
 from test_build import Workspace
@@ -54,15 +53,16 @@ COUNTED = "public class Box { public i64 n = 0; }\npublic i64 version() { Box bo
 
 
 class LiveReload(unittest.TestCase):
-    def edited(self, first: str, second: str, *lines: str, event: str = "patch", **others: str) -> tuple[Workspace, LiveRun]:
-        """Starts a program with a module `LiveMod`, and edits the module while it runs. `event` is what comes of that."""
+    def edited(self, first: str, second: str, *lines: str, prints: str = "", event: str = "patch",
+               **others: str) -> tuple[Workspace, LiveRun]:
+        """Starts a program with a module `LiveMod`, and edits the module when it has printed this. `event` is what comes of that."""
         ws = Workspace(self, "Gallery")
         for name, code in {"LiveMod": first, **others}.items():
             ws.write(f"{name}.btrc", code)
         ws.main(*lines, before="import Gallery.LiveMod;\nimport Library.Core.Memory.Runtime;\nimport Library.Core.Time.Clock;\n\n")
         run = LiveRun(self, ws.package, ws.language)
         run.until_events("start")
-        time.sleep(0.2)
+        run.until(lambda: run.output.read_text() == prints)
         ws.write("LiveMod.btrc", second)
         run.until_events("start", event)
         return ws, run
@@ -72,14 +72,14 @@ class LiveReload(unittest.TestCase):
         _, run = self.edited(
             COUNTED % 1, COUNTED % 2, "i64 last = 0;", "i64 before = 0;", "i64 each = 0;", "while (last != 2) {",
             "\tbefore = Runtime.allocationCount();", "\ti64 now = version();", "\teach = Runtime.allocationCount() - before;",
-            "\tif (now != last) { Console.print(now); Console.print(each); }", "\tlast = now;", "}")
+            "\tif (now != last) { Console.print(now); Console.print(each); }", "\tlast = now;", "}", prints="1\n1\n")
         self.assertEqual(run.ended(), (0, "1\n1\n2\n1\n", ""))
         self.assertEqual(run.names(), ["start", "patch"])
 
     def shown(self, second: str, event: str) -> tuple[list[str], str]:
         """What the command did after an edit of the window, and what the program printed."""
         _, run = self.edited(WINDOW, second, "Window window = Window(4);", "Console.print(window.width);",
-                             "while (open(window)) { }", "Console.print(window.list.length + 1);", event=event)
+                             "while (open(window)) { }", "Console.print(window.list.length + 1);", prints="4\n", event=event)
         code, printed, errors = run.ended()
         self.assertEqual((code, errors), (0, ""))
         return run.names(), printed
@@ -93,7 +93,7 @@ class LiveReload(unittest.TestCase):
             KINDS.replace("NUMBER", "1"), KINDS.replace("NUMBER", "2"), "Base base = Child();", "ISized sized = base;", "Pair pair = Pair();",
             "Box<i64> box = Box<i64>();", "Console.print(step());", "while (version() == 1) { }", "Clock.sleepMillis(50);",
             'Console.print(f"{sized.size()} {base.replaced()} {base.shown()} {base.height} {Base.fixed()} {pair.number()} {pair.grown()} {box.number()}");',
-            "Console.print(step());", "Console.print(isChild(base));")
+            "Console.print(step());", "Console.print(isChild(base));", prints="11\n")
         self.assertEqual(run.ended(), (0, "11\n2 2 2 2 2 2 2 2\n22\ntrue\n", ""))
         [_, patch] = run.events()
         self.assertCountEqual(patch["changed"], ["Pair.number", "Pair.grown", "Base.size", "Base.hidden", "Base.height", "Base.fixed",
@@ -140,8 +140,7 @@ class LiveReload(unittest.TestCase):
         run.until(lambda: run.output.read_text() == "2\n")
         ws.edit("Program.btrc", "Console.print(version());", "Console.print(version() + 5);")
         run.until(lambda: run.output.read_text() == "2\n7\n")
-        time.sleep(0.2)
-        self.assertEqual(run.names(), ["start", "patch", "restart", "start"])
+        run.until_events("start", "patch", "restart", "start")
         ws.write("LiveMod.btrc", COUNTED % 3)
         self.assertEqual(run.ended(), (0, "2\n7\n", ""))
         self.assertEqual(run.names(), ["start", "patch", "restart", "start", "patch"])
@@ -168,7 +167,6 @@ class LiveReload(unittest.TestCase):
         shapes.write_text("public i64 turn() { return 2 }\n")  # without a `;`
         [_, wrong] = run.until_events("start", "errors")
         self.assertEqual(len(wrong["errors"]), 1)
-        time.sleep(0.2)
         shapes.write_text("public i64 turn() { return 2; }\n")
         self.assertEqual(run.ended(), (0, "1\n2\n", wrong["errors"][0] + "\n"))
         self.assertEqual(run.names(), ["start", "errors", "patch"])
@@ -192,12 +190,11 @@ class LiveReload(unittest.TestCase):
         ws.write("LiveMod.btrc", code("Second", 2))
         for size, wrong, right, then in ((3, "First", "Second", ["patch"]), (4, "Second", "First", again)):
             run.until_events(*done)
-            time.sleep(0.2)
+            run.until(lambda: run.output.read_text().endswith(f"{size - 1}\n"))
             ws.write("LiveMod.btrc", code(wrong, size) + "public i64 wrong() { return true; }\n")
             done.append("errors")
             [said] = run.until_events(*done)[-1]["errors"]
             self.assertIn("error E0103", said)
-            time.sleep(0.2)
             ws.write("LiveMod.btrc", code(right, size))
             done += then
         self.assertEqual(run.ended()[:2], (0, "1\n2\n3\n4\n"))
@@ -216,21 +213,19 @@ class LiveReload(unittest.TestCase):
 
     def test_a_function_that_starts_to_throw(self):
         """A loop from an earlier patch still sees the error of what it calls."""
-        helper = "public i64 step() { return %s; }\ni64 same(i64 a) { return a; }\n"
+        helper = "import Library.Core.Time.Clock;\n\npublic i64 step() { Clock.sleepMillis(5); %s }\n"
         ws, run = self.edited(
             "import Gallery.Helper;\npublic i64 turn() { while (step() == 0) { } return 1; }\n",
             "import Gallery.Helper;\npublic i64 turn() { while (step() == 0) { } return 2; }\n",
-            "i64 last = 1;", "Console.print(last);", "try { while (true) { last = turn(); } }",
-            'catch (FormatError e) { Console.print("caught"); }', Helper=helper % "same(1)")
-        time.sleep(0.2)
-        done = ["start", "patch"]
-        for code in ("same(0)", "last()"):
-            ws.write("Helper.btrc", helper % code + ('i64 last() { throw FormatError("last"); }\n' if code == "last()" else ""))
-            done.append("patch")
-            run.until_events(*done)
-            time.sleep(0.2)
-        self.assertEqual(run.ended(), (0, "1\ncaught\n", ""))
-        self.assertEqual(run.names(), done)
+            "i64 last = 0;", "try { while (true) { i64 now = turn(); if (now != last) { Console.print(now); } last = now; } }",
+            'catch (FormatError e) { Console.print("caught"); }', prints="1\n", Helper=helper % "return 1;")
+        run.until(lambda: run.output.read_text() == "1\n2\n")
+        ws.write("Helper.btrc", helper % 'Console.print("waits"); return 0;')
+        run.until(lambda: run.output.read_text().endswith("waits\n"))
+        ws.write("Helper.btrc", helper % 'throw FormatError("last");')
+        code, printed, errors = run.ended()
+        self.assertEqual((code, printed.replace("waits\n", ""), errors), (0, "1\n2\ncaught\n", ""))
+        self.assertEqual(run.names(), ["start", "patch", "patch", "patch"])
 
     def test_a_program_that_ends_by_itself(self):
         """Its exit code is the command's, and an error in the code before it was ever built is 1."""
