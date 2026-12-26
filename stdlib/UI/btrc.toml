@@ -126,6 +126,7 @@ os = ["macos"]
 modules = [
 	"Backends/AppKitFrames.btrc",
 	"Backends/AppKitControls.btrc",
+	"Backends/AppKitFields.btrc",
 	"Backends/AppKitPeers.btrc",
 	"Backends/AppKitCapture.btrc",
 	"Backends/AppKitDrawing.btrc", "Backends/AppKitText.btrc", "Backends/AppKitLook.btrc",
