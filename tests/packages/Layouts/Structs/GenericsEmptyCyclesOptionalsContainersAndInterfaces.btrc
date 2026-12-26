@@ -1,0 +1,109 @@
+//! Moved from test_structs.Structs.
+
+import Library.Testing.Test;
+
+struct Unit {}
+
+struct Pair<A, B> {
+	public A first;
+	public B second;
+}
+
+struct Key {
+	public i64 id;
+	public f64 score;
+}
+
+struct CustomHash implements IHashable {
+	public i64 n;
+
+	public bool operator ==(CustomHash o) {
+		return self.n == o.n;
+	}
+
+	public u64 hashCode() {
+		return u64(self.n * 31);
+	}
+}
+
+struct Span implements IIterable<i64>, IFormattable {
+	public i64 lo;
+	public i64 hi;
+
+	public i64 length {
+		get { return self.hi - self.lo; }
+	}
+
+	public i64 get(i64 index) {
+		return self.lo + index;
+	}
+
+	public string toString() {
+		return f"Span({self.lo}..{self.hi})";
+	}
+}
+
+struct Label implements IFormattable {
+	public i64 n;
+
+	public string toString() {
+		return f"L{self.n}";
+	}
+}
+
+Label? optLabel(bool present) {
+	return present ? Label(8) : null;
+}
+
+Pair<f32, string>? optPair(bool present) {
+	return present ? Pair<f32, string>(2.5, "ok") : null;
+}
+
+@realtime
+i64 sumSpanDirect(Span s) {
+	i64 total = 0;
+	for v in s {
+		total += v;
+	}
+	return total;
+}
+
+i64 plainCheck<T : plain>(T v) {
+	return 1;
+}
+
+@test void genericsEmptyCyclesOptionalsContainersAndInterfaces() {
+	Test.prints(["1,1,ok|ok,none|2,77,nine|L3,Span(1..4),L8,L5,10"]);
+	Unit u = Unit();
+	i64 up = plainCheck(u);
+	Pair<f32, u32> pod = Pair<f32, u32>(1.5, 4);
+	i64 pp = plainCheck(pod);
+	Pair<f32, string> rc = Pair<f32, string>(2.5, "ok");
+
+	// Optional<S> (POD & RC), read-through, and fallback.
+	Pair<f32, string>? maybe = optPair(true);
+	string s1 = maybe.second || "no";
+	Pair<f32, string>? none = optPair(false);
+	string s2 = none.second || "none";
+
+	// Vector<S>, Map<K, S>, Map<S, V> (including -0.0 == +0.0 field hash & IHashable).
+	Vector<Pair<f32, string>> vec = Vector<Pair<f32, string>>();
+	vec.push(rc);
+	vec.push(Pair<f32, string>(3.0, "two"));
+	Map<Key, i64> m1 = Map<Key, i64>();
+	m1[Key(1, 0.0)] = 77;
+	i64 negZeroHit = m1[Key(1, -0.0)] || -1;
+	Map<CustomHash, string> m2 = Map<CustomHash, string>();
+	m2[CustomHash(9)] = "nine";
+	string chHit = m2[CustomHash(9)] || "miss";
+
+	// Dynamic interface boxing + @realtime devirtualized `for ... in` + `f"{label}"`.
+	Vector<IFormattable> boxed = Vector<IFormattable>();
+	boxed.push(Label(3));
+	boxed.push(Span(1, 4));
+	IFormattable? optBox = optLabel(true);
+	string fmtDirect = f"{Label(5)}";
+	i64 rtSum = sumSpanDirect(Span(1, 5));
+
+	Console.print(f"{up},{pp},{rc.second}|{s1},{s2}|{vec.length},{negZeroHit},{chHit}|{boxed[0].toString()},{boxed[1].toString()},{optBox?.toString() || ""},{fmtDirect},{rtSum}");
+}

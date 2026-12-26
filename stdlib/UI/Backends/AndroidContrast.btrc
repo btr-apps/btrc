@@ -1,0 +1,74 @@
+//! AndroidContrast: whether a person has asked all apps for more contrast. Android says it since version 14, and since 16 also whether it
+//! gives texts an outline. Before that nobody can ask.
+
+import Library.Interop.Android.{RawAndroidApp, RawNDK};
+import Library.UI.Android.RawAndroid;
+import Library.UI.Backends.AndroidWindow;
+
+/// The first versions of Android that say each.
+const i32 SAYS_LEVEL = 34;
+const i32 SAYS_OUTLINES = 36;
+/// How much more contrast counts as high. Android has levels from -1 to 1: 0 is the usual one, and a person chooses 0.5 or 1.
+const f32 HIGH_LEVEL = 0.5;
+
+class AndroidContrast {
+	private const Function<void()> changed;
+	private const SystemService? modes;
+	private const SystemService? texts;
+	private AndroidContrastLevels? levels = null;
+	private AndroidTextOutlines? outlines = null;
+
+	/// Calls `changed` on the main thread after the person has changed it.
+	AndroidContrast(Context context, Function<void()> changed) {
+		self.changed = changed;
+		i32 version = android_get_device_api_level();
+		Executor? mainThread = version >= SAYS_LEVEL ? Context_getMainExecutor(context) : null;
+		SystemService? modes = version >= SAYS_LEVEL ? Context_getSystemService(context, "uimode") : null;
+		SystemService? texts = version >= SAYS_OUTLINES ? Context_getSystemService(context, "accessibility") : null;
+		self.modes = modes;
+		self.texts = texts;
+		if (modes != null && mainThread != null) {
+			AndroidContrastLevels levels = AndroidContrastLevels((_level) => {
+				@weak(self)?.tell();
+			});
+			self.levels = levels;
+			UiModeManager_addContrastChangeListener(modes, mainThread, levels);
+		}
+		if (texts != null && mainThread != null) {
+			AndroidTextOutlines outlines = AndroidTextOutlines((_isOn) => {
+				@weak(self)?.tell();
+			});
+			self.outlines = outlines;
+			AccessibilityManager_addHighContrastTextStateChangeListener(texts, mainThread, outlines);
+		}
+	}
+
+	@noThrow private void tell() {
+		quietly(self.changed);
+	}
+
+	bool isHigh {
+		get {
+			SystemService? modes = self.modes;
+			SystemService? texts = self.texts;
+			return modes != null && UiModeManager_getContrast(modes) >= HIGH_LEVEL || texts != null && AccessibilityManager_isHighContrastTextEnabled(texts);
+		}
+	}
+
+	@closes @noThrow void close() {
+		try {
+			SystemService? modes = self.modes;
+			AndroidContrastLevels? levels = self.levels;
+			if (modes != null && levels != null) {
+				UiModeManager_removeContrastChangeListener(modes, levels);
+			}
+			SystemService? texts = self.texts;
+			AndroidTextOutlines? outlines = self.outlines;
+			if (texts != null && outlines != null) {
+				AccessibilityManager_removeHighContrastTextStateChangeListener(texts, outlines);
+			}
+		} catch (IError ignored) {}
+		self.levels?.close();
+		self.outlines?.close();
+	}
+}

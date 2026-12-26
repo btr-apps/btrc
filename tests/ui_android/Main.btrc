@@ -26,7 +26,8 @@ struct StepTime {
 }
 
 /// Does the steps one after the other on the main thread, and ends the app after the last or with the first error. The time for a step
-/// begins when the one before is done, so a slow phone doesn't do two at once.
+/// begins when the one before is done, so a slow phone doesn't do two at once. A step whose view is cut off, as while the keyboard goes
+/// away, is done again later.
 class Steps implements IKeptByProgram {
 	private const Vector<@ui Function<void(Activity)>> steps;
 	private MainQueue<StepTime>? times = null;
@@ -56,16 +57,23 @@ class Steps implements IKeptByProgram {
 
 	private void take(Activity? activity) {
 		try {
-			if (activity == null || !Finger(activity).isSeen) {
+			string hidden = activity == null || !Finger(activity).isSeen ? "nobody sees the app" : "";
+			if (activity != null && hidden.isEmpty) {
+				try {
+					self.steps[self.next](activity);
+				} catch (HiddenError error) {
+					hidden = error.message();
+				}
+			}
+			if (activity == null || !hidden.isEmpty) {
 				self.waits += 1;
 				if (self.waits == MOST_WAITS) {
-					throw StateError("nobody sees the app");
+					throw StateError(hidden);
 				}
 				self.wait();
 				return;
 			}
 			self.waits = 0;
-			self.steps[self.next](activity);
 			self.next += 1;
 			if (self.next < self.steps.length) {
 				self.wait();
@@ -106,7 +114,12 @@ Window controls(Commands commands, i64 count) {
 		Console.print(f"> {done}: {shown[0].text} to {last.text}, {shown.length < 40 ? "only those in the window" : "too many"}, the last is {finger.spokenPlaceOf(last.view)}");
 	};
 	MainThread.keep(Steps([
-		(activity) => { Finger(activity).tap("Start Muted"); },
+		(activity) => {
+			Finger finger = Finger(activity);
+			Vector<string> spoken = finger.spoken();
+			Console.print(f"> order: {string.join(spoken.slice(0, Math.min(spoken.length, 12)), ", ")}");
+			finger.tap("Start Muted");
+		},
 		(activity) => {
 			Finger finger = Finger(activity);
 			say(finger, "switch");
@@ -162,7 +175,9 @@ Window controls(Commands commands, i64 count) {
 			commands.undo();
 			commands.undo();
 		},
-		(activity) => { say(Finger(activity), "undo of both"); },
+		(activity) => {
+			say(Finger(activity), "undo of both");
+		},
 	]));
 	return UI.window("Controls", 390.0, 800.0).body(UI.column([
 		UI.form([UI.picker(device), UI.slider(volume), UI.textField(name, "Name"), UI.toggle(muted), UI.button(reset)]),
@@ -275,7 +290,9 @@ class Ticks implements IKeptByProgram {
 	private const MainQueue<bool> times;
 
 	Ticks(@ui Function<void()> work) {
-		MainQueue<bool> times = MainQueue<bool>((_time) => { work(); });
+		MainQueue<bool> times = MainQueue<bool>((_time) => {
+			work();
+		});
 		self.times = times;
 		MainSender<bool> sender = times.sender;
 		VoidTask ticking = spawn(() => {
@@ -293,9 +310,16 @@ class Ticks implements IKeptByProgram {
 Window touches(Commands commands) {
 	State<bool> isCovered = State(true);
 	State<bool> isOpen = State(false);
-	Command cover = commands.action("touch.cover", "Cover", () => { isCovered.value = false; });
-	Command behind = commands.action("touch.behind", "Behind", () => { Console.print("> behind: pressed"); });
-	Command open = commands.action("touch.open", "Open", () => { isOpen.value = true; });
+	Command cover = commands.action("touch.cover", "Cover", () => {
+		isCovered.value = false;
+	});
+	Command behind = commands.action("touch.behind", "Behind", () => {
+		Console.print("> behind: pressed");
+	});
+	Parameter gain = commands.number("touch.gain", "Gain", -6.0, unit = Unit.Decibels, min = -60.0, max = 0.0);
+	Command open = commands.action("touch.open", "Open", () => {
+		isOpen.value = true;
+	});
 	Vector<string> names = [];
 	for (i64 i = 1; i <= 100; i += 1) {
 		names.push(f"Row {i}");
@@ -326,7 +350,9 @@ Window touches(Commands commands) {
 			fingers.push(finger);
 		},
 		(_activity) => {},
-		(activity) => { Finger(activity).press("Open"); },
+		(activity) => {
+			Finger(activity).press("Open");
+		},
 		(_activity) => {},
 		(activity) => {
 			say(activity, "sheet");
@@ -345,14 +371,19 @@ Window touches(Commands commands) {
 		(_activity) => {},
 		(activity) => {
 			say(activity, "a pull down at the top");
+			Console.print(f"> spoken: {string.join(Finger(activity).spoken(), ", ")}");
+			Console.print(f"> slider: {Finger(activity).spokenValueOf("Gain")}");
 			Console.print(f"> branch: {Finger(activity).turnBranch("Upper")}, {opened.length} open");
 		},
-		(activity) => { Console.print(f"> branch: {Finger(activity).turnBranch("Upper")}, {opened.length} open"); },
+		(activity) => {
+			Console.print(f"> branch: {Finger(activity).turnBranch("Upper")}, {opened.length} open");
+		},
 	]));
 	return UI.window("Touches", 390.0, 800.0).body(UI.column([
 		// It takes so long that a busy phone has time to press while it fades.
 		UI.layers([UI.button(behind), UI.button(cover).visible(isCovered.value)]).animate(Spring(20.0, 0.0)),
 		UI.button(open),
+		UI.slider(gain),
 		UI.items<string>(tree, (part) => UI.branch<string>(tree, part, UI.label(part.value)), ItemLayout.SystemRows).height(200.0),
 		UI.popover(UI.items<string>(rows, (row) => UI.label(row.value), ItemLayout.Rows(44.0)).height(300.0), isOpen),
 	]));
@@ -369,7 +400,9 @@ Window files(Commands commands) {
 		FilePicker.open(FilePickerOptions(), (found) => {
 			PickedFile file = found[0];
 			bool isKept = file.keep() != null;
-			file.read((part) => { Console.print(f"> read '{string.fromBytes(part)}'"); }, () => {
+			file.read((part) => {
+				Console.print(f"> read '{string.fromBytes(part)}'");
+			}, () => {
 				say(f"opened {file.name}, {file.size || -1} bytes, kept {isKept}");
 			});
 		});
@@ -394,7 +427,9 @@ void main() {
 			return [files(commands)];
 		}
 		if (part == "contract") {
-			MainThread.keep(Steps([(_activity) => { Console.print(f"> {halfOf(f64(words.length) - 9.0)}"); }]));
+			MainThread.keep(Steps([(_activity) => {
+				Console.print(f"> {halfOf(f64(words.length) - 9.0)}");
+			}]));
 			return [UI.window("Contract", 390.0, 800.0).body(UI.label("A contract breaks"))];
 		}
 		if (part == "touches") {

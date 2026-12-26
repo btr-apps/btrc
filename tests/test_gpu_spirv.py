@@ -24,6 +24,7 @@ from test_stdlib_gpu_xplat import LANGUAGE, build, cross_target_sdkroot, find_vu
 SHADERS = {
     # `deep` gets its texture through two functions, and `heights` is read without a sampler.
     "shade.frag": """#version 450
+#extension GL_EXT_samplerless_texture_functions : require
 layout(binding = 16) uniform texture2D near;
 layout(binding = 17) uniform texture2D heights;
 layout(binding = 18) uniform texture2D shadows;
@@ -92,11 +93,16 @@ public void printFacts(const MemoryRange<u8> code) {
 \t\tif (each.samplers != 0) {
 \t\t\tConsole.print(f"binding {each.slot} is read with samplers {each.samplers}");
 \t\t}
-\t\tif (each.compares != null) {
-\t\t\tConsole.print(f"binding {each.slot} compares: {each.compares}");
+\t\tbool? compares = each.compares;
+\t\tif (compares != null) {
+\t\t\tConsole.print(f"binding {each.slot} compares: {compares}");
 \t\t}
 \t}
-\tfor each in found.inputs {
+\tVector<ShaderVariable>? inputs = found.inputs;
+\tif (inputs == null) {
+\t\tthrow StateError("the inputs aren't known");
+\t}
+\tfor each in inputs {
 \t\tConsole.print(f"input {each.location} is flat: {each.isFlat}");
 \t}
 \tConsole.print(f"shares {found.workgroupBytes} bytes");
@@ -120,7 +126,7 @@ void main() {
 	string folder = Env.get("SPIRV") || ".";
 	printFacts(File.readBytes(f"{folder}/shade.frag.spv"));
 	printFacts(File.readBytes(f"{folder}/share.comp.spv"));
-	for apart in [0, 1, 2] {
+	for (i32 apart = 0; apart < 3; apart += 1) {
 		Console.print(f"{takes(32, 16, apart)}, {takes(16, 64, apart)}, {takes(16, 16, apart)}");
 	}
 }
@@ -265,7 +271,7 @@ class SpirvFacts(unittest.TestCase):
         gpu = copy_gpu(self.tmp)
         (gpu / "SpirvFacts.btrc").write_text(FACTS_SRC)
         with mock.patch.object(gpu_apps, "STDLIB_GPU", gpu):
-            self.assertEqual(self.lines(self.program("Facts", FACTS_MAIN)), FACTS)
+            self.assertCountEqual(self.lines(self.program("Facts", FACTS_MAIN)), FACTS)  # each glslang numbers the bindings in its own order
 
     def test_the_errors_name_what_does_not_fit(self) -> None:
         loader = find_vulkan_loader()
