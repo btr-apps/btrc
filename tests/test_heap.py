@@ -108,7 +108,7 @@ static inline int64_t freed_twice(uint64_t bytes) {
 	(void)fflush(stdout);
 	pid_t child = fork();
 	if (child == 0) {
-		uint64_t block = take(0, 16U, bytes);
+		volatile uint64_t block = take(0, 16U, bytes);  /* or a compiler leaves all three out */
 		give(block);
 		give(block);
 		_exit(0);
