@@ -1,7 +1,9 @@
 //! CommandArguments: the values that a command was given, read by name.
 
 import Library.Commands.Command;
+import Library.Commands.CommandRun;
 import Library.Commands.Commands;
+import Library.Commands.Content;
 import Library.Core.Data.JSON;
 
 /// The values that a command was given. Each function reads one by its name, and throws an `InvalidArgumentError` with the
@@ -13,11 +15,16 @@ public struct CommandArguments {
 	@weak private const Commands? owner;
 	/// Gets the answer, if the command works in the background.
 	private const CommandRun? run;
+	/// What was dropped, pasted or chosen, and where it goes, for a command that `Commands.receive` has added.
+	public const Content? content;
+	public const ContentPlace place;
 
-	public CommandArguments(Map<string, JSONValue>? values = null, Commands? commands = null, CommandRun? run = null) {
+	public CommandArguments(Map<string, JSONValue>? values = null, Commands? commands = null, CommandRun? run = null, Content? content = null, ContentPlace place = ContentPlace()) {
 		self.values = values || Map<string, JSONValue>();
 		self.owner = commands;
 		self.run = run;
+		self.content = content;
+		self.place = place;
 	}
 
 	/// Says what a command answers that works in the background. The function that gets the result calls it. Any other command
@@ -45,7 +52,7 @@ public struct CommandArguments {
 
 	/// The values for `command`: each is one of its parameters and of the right kind, and all that it needs are there. Null
 	/// counts as not given.
-	static CommandArguments check(Command command, Map<string, JSONValue>? given, Commands? commands = null, CommandRun? run = null) {
+	static CommandArguments check(Command command, Map<string, JSONValue>? given, Commands? commands = null, CommandRun? run = null, Content? content = null, ContentPlace place = ContentPlace()) {
 		Map<string, JSONValue> values = Map<string, JSONValue>();
 		if (given != null) {
 			for name in given.keys() {
@@ -74,7 +81,7 @@ public struct CommandArguments {
 				throw InvalidArgumentError(f"'{command.name}' needs '{parameter.name}'");
 			}
 		}
-		return CommandArguments(values, commands, run);
+		return CommandArguments(values, commands, run, content, place);
 	}
 
 	public bool has(string name) {

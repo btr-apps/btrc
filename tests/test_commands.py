@@ -12,7 +12,7 @@ sys.path.insert(0, str(ROOT / "engine" / "python"))
 from btrc.build import build  # noqa: E402
 from manifests import manifest  # noqa: E402
 
-START = """import Library.Commands.{Command, CommandArguments, CommandJournal, CommandLine, Commands, Field, MCPServer, Parameter};
+START = """import Library.Commands.{Command, CommandArguments, CommandJournal, CommandLine, CommandRun, Commands, Field, MCPServer, Parameter};
 import Library.Core.Data.JSON;
 import Library.Core.Reactive.{Background, State};
 import Library.Core.Time.Clock;

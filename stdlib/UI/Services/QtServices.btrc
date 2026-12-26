@@ -4,9 +4,10 @@
 
 import Library.Core.Reactive.Background;
 import Library.Interop.Qt.Qt;
+import Library.System.PickedFile;
 import Library.UI.Backends.QtMenus;
 import Library.UI.Qt.{Classes, Raw};
-import Library.UI.Services.{FilePicker, PickedFile, UIServices};
+import Library.UI.Services.{ChosenPaths, FilePicker, UIServices};
 
 /// The clipboard that a middle click pastes.
 const string SELECTION_BOARD = "primary";

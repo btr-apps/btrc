@@ -1,10 +1,4 @@
-//! Drop: what a person drags out of a view, and what reaches the view that it's dropped on.
-
-import Library.Core.Collections.Handle;
-import Library.Core.Reactive.{Background, Selection};
-import Library.Geometry.Point;
-import Library.System.Path;
-import Library.UI.Services.PickedFile;
+//! Drop: what happens to a content that a person drags over a view and drops there.
 
 /// What happens to something where it's dropped. The system's pointer says so while a person drags it.
 public enum DropEffect : u8 {
@@ -16,144 +10,16 @@ public enum DropEffect : u8 {
 	Move,
 }
 
-/// What is dragged over a window, as far as a system says it before the release. A backend makes one when a drag comes into the window, and
-/// gives it to `UISession.dragOver` with each movement.
-public class DragOffer {
-	public const i64 fileCount;
-	/// The endings of the files' names, such as `png`, as far as the system tells them. What it doesn't tell isn't a reason to refuse a file.
-	public const Vector<string> endings;
-	public const bool hasText;
-
-	public DragOffer(i64 fileCount = 0, Vector<string> endings = [], bool hasText = false) {
-		self.fileCount = fileCount;
-		self.endings = endings;
-		self.hasText = hasText;
-	}
-
-	/// Whether one of the files can have one of these endings. Without any all are right.
-	bool hasOneOf(Vector<string> wanted) {
-		if (wanted.isEmpty || self.endings.isEmpty) {
-			return true;
-		}
-		for ending in self.endings {
-			if (wanted.contains(ending)) {
-				return true;
-			}
-		}
-		return false;
-	}
+/// Where the content comes from that a view takes.
+public enum DropSource : u8 {
+	/// Other apps, other views, and the view itself.
+	Anywhere,
+	/// Only the view itself, such as a list whose items a person can put into another order, and which takes none of another list.
+	Here,
 }
 
-/// What is behind the last dot of a file's name, in small letters, for `DragOffer.endings`: `png` for `Sunset.PNG`, and empty without a dot.
-public string endingOf(string name) {
-	string all = Path.extension(name);
-	return all.isEmpty ? "" : all.slice(1, all.length).toLowerASCII();
-}
-
-/// What was dropped on a view.
-public struct Drop {
-	/// The files, as `FilePicker` gives them. Each is read when the app wants that, in the background.
-	public const Vector<PickedFile> files = [];
-	public const string text = "";
-	/// Where in the view it was dropped, from its top left.
-	public const Point at = Point();
-	/// In a list, before which item: 0 for the start, and the number of items for the end. Elsewhere it's 0.
-	public const i64 index = 0;
-}
-
-/// Items of the app that were dropped on a view: rows of a list, or whatever else has a key.
-public struct ItemDrop<T> {
-	/// They're selected in it, as `StateList.move` and `StateList.remove` take them. `Handle<T>(items.keyAt(0))` is the key of one.
-	public const Selection items = Selection();
-	/// Whether the person asked for a copy, with Option on Apple systems and Ctrl elsewhere. Otherwise the items move.
-	public const bool isCopy = false;
-	/// Where in the view they were dropped, from its top left.
-	public const Point at = Point();
-	/// In a list, before which item: 0 for the start, and the number of items for the end. Elsewhere it's 0.
-	public const i64 index = 0;
-}
-
-/// What a person drags out of a view, for `View.gives`.
-///
-/// ```btrc ignore
-/// Photo(photo).gives(() => Dragged.file(photo.name + ".png", (file) => file.write(photo.png())));
-/// ```
-public class Dragged {
-	/// The name of the file that is made where this is dropped, or empty for no file.
-	public const string fileName;
-	/// The text that other apps get, or empty for none.
-	public const string text;
-	private const @ui Function<Run(PickedFile)>? make;
-
-	Dragged(string fileName, string text, @ui Function<Run(PickedFile)>? make) {
-		self.fileName = fileName;
-		self.text = text;
-		self.make = make;
-	}
-
-	/// A file that doesn't exist yet. When it's dropped somewhere, `make` writes it there, as for `FilePicker.save`.
-	public static Dragged file(string name, @ui Function<Run(PickedFile)> make) {
-		if (name.isEmpty) {
-			throw InvalidArgumentError("a file that is dragged needs a name");
-		}
-		return Dragged(name, "", make);
-	}
-
-	/// A text, for this app and for others.
-	public static Dragged words(string text) {
-		return Dragged("", text, null);
-	}
-
-	/// An item of the app, for a view of this app that takes such items with `View.takesItems`. Other apps get nothing.
-	public static Dragged item<T>(Handle<T> key) {
-		Selection only = Selection();
-		only.set<T>(key);
-		return DraggedItems<T>(only);
-	}
-
-	/// All items that are selected now.
-	public static Dragged items<T>(Selection selection) {
-		Selection all = Selection();
-		for (i64 i = 0; i < selection.length; i += 1) {
-			all.add<T>(Handle<T>(selection.keyAt(i)));
-		}
-		return DraggedItems<T>(all);
-	}
-
-	/// Whether something is left for other apps.
-	public bool isForOthers { get => !self.fileName.isEmpty || !self.text.isEmpty; }
-
-	/// Writes the file to where it was dropped. A backend calls it when the system asks for the file.
-	public Run writeTo(PickedFile file) {
-		@ui Function<Run(PickedFile)>? make = self.make;
-		if (make == null) {
-			throw StateError("nothing is dragged that has a file");
-		}
-		return make(file);
-	}
-}
-
-/// Items with keys of `T`.
-class DraggedItems<T> extends Dragged {
-	const Selection items;
-
-	DraggedItems(Selection items) {
-		super("", "", null);
-		self.items = items;
-	}
-}
-
-/// What a view does with a kind of thing that is dropped on it.
-class DropTaker {
-	/// What undo calls it.
-	const string label;
-	/// Whether it takes what a system offers, or what is dragged out of a view of this app.
-	const @ui Function<bool(DragOffer, Dragged?)> isFor;
-	const @ui Function<void(Drop, Dragged?, bool)> take;
-
-	DropTaker(string label, @ui Function<bool(DragOffer, Dragged?)> isFor, @ui Function<void(Drop, Dragged?, bool)> take) {
-		self.label = label;
-		self.isFor = isFor;
-		self.take = take;
-	}
+/// A command that a view runs with what is dropped on it.
+struct DropTaker {
+	const string command;
+	const DropSource source;
 }

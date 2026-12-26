@@ -1,11 +1,10 @@
 //! Drops: what a person drags over a window, which view takes it there, and what comes out of a view.
 
-import Library.Commands.Commands;
+import Library.Commands.{Commands, Content};
 import Library.Core.Collections.Handle;
 import Library.Geometry.{Point, Rect};
 import Library.UI.ControlCatalog;
 import Library.UI.Input.{Drop, HeldKeys};
-import Library.UI.Services.PickedFile;
 import Library.UI.Tree.{ControlHost, NodeHandlers, NodeStorage, TextParts, ViewTree};
 import Library.UI.View.View;
 import Library.UI.Virtual.ViewportMode;
@@ -28,23 +27,37 @@ public bool canBeDragged(ViewTree tree, Handle<View> node) {
 
 /// What is dragged out of a view of the app, for all its windows, which have the same one.
 class OwnDrag {
-	Dragged? what = null;
+	Content? what { get; private set; } = null;
+	/// All that is known of it, made once for the whole drag.
+	ContentOffer? offer { get; private set; } = null;
 	/// The view that it's dragged out of.
-	Handle<View> view = Handle();
+	Handle<View> view { get; private set; } = Handle();
 
 	OwnDrag() {}
+
+	void begin(Content what, Handle<View> view) {
+		self.what = what;
+		self.offer = ContentOffer.of(what);
+		self.view = view;
+	}
+
+	void end() {
+		self.what = null;
+		self.offer = null;
+	}
 }
 
 /// The drag that is over a window.
 class Drops {
 	private const ControlHost host;
 	OwnDrag own = OwnDrag();
-	/// The view that takes it here, and what in it does.
+	/// The view that takes it here, the command that it runs with it, and what happens to the content then.
 	private Handle<View> target = Handle();
-	private DropTaker? taker = null;
+	private string command = "";
+	private DropEffect effect = DropEffect.None;
 	/// Before which item of the target it goes, or -1 when that isn't a list.
 	private i64 index = -1;
-	private DragOffer? offer = null;
+	private ContentOffer? offer = null;
 	private Point at = Point();
 	private HeldKeys held = HeldKeys();
 	/// The nearest view around the pointer that scrolls, and how fast it does because of the drag.
@@ -59,18 +72,21 @@ class Drops {
 
 	/// What the view at `at` gives when a person begins to drag there, or null. An item that isn't selected is selected first, as for a menu.
 	/// A view that does something else with a drag, such as a slider or a canvas with `onDrag`, keeps it from the views around it.
-	Dragged? begin(Point at) {
+	Content? begin(Point at) {
 		Handle<View> node = self.host.hitTest(at.x, at.y);
 		while (self.host.tree.isValid(node)) {
-			@ui Function<Dragged()>? give = self.host.isInteractable(node) ? self.host.handlers[node].given : null;
+			@ui Function<Content?(Point)>? give = self.host.isInteractable(node) ? self.host.handlers[node].given : null;
 			if (give != null) {
+				Rect place = self.host.layout.frame.rectOf(self.host.tree, node) || Rect();
 				@ui Function<bool()>? select = self.host.handlers[node].selectItem;
 				if (select != null) {
 					select();
 				}
-				self.own.view = node;
-				self.own.what = give();
-				return self.own.what;
+				Content? what = give(Point(at.x - place.x, at.y - place.y));
+				if (what != null) {
+					self.own.begin(what, node);
+					return what;
+				}
 			}
 			bool isTaken = self.host.handlers[node].drag != null || self.host.isSlider(node);
 			node = isTaken ? Handle() : self.around(node);
@@ -79,69 +95,73 @@ class Drops {
 	}
 
 	/// Follows the pointer to `at`, and says what would happen to `offer` there.
-	DropEffect over(Point at, DragOffer offer, HeldKeys held) {
-		ControlHost host = self.host;
+	DropEffect over(Point at, ContentOffer offer, HeldKeys held, Commands? commands) {
 		self.at = at;
 		self.offer = offer;
 		self.held = held;
-		Handle<View> node = host.hitTest(at.x, at.y);
+		Handle<View> node = self.host.hitTest(at.x, at.y);
 		self.scrollAt(node, at);
-		DropTaker? found = null;
-		while (host.tree.isValid(node)) {
-			found = host.isInteractable(node) ? host.handlers[node].takerOf(offer, self.own.what) : null;
-			if (found != null) {
+		string command = "";
+		while (commands != null && self.host.tree.isValid(node)) {
+			command = self.host.isInteractable(node) ? self.commandAt(node, offer, commands) : "";
+			if (!command.isEmpty) {
 				break;
 			}
 			node = self.around(node);
 		}
-		self.point(found != null ? node : Handle(), found);
-		if (found == null) {
-			return DropEffect.None;
-		}
-		return self.isCopy ? DropEffect.Copy : DropEffect.Move;
+		self.point(command.isEmpty ? Handle() : node, command);
+		self.effect = command.isEmpty ? DropEffect.None : self.isFrom(node) && !self.wantsCopy ? DropEffect.Move : DropEffect.Copy;
+		return self.effect;
 	}
 
 	/// Looks once more what is at the pointer, since the view below it has scrolled.
-	void again() {
-		DragOffer? offer = self.offer;
+	void again(Commands? commands) {
+		ContentOffer? offer = self.offer;
 		if (offer != null) {
-			self.over(self.at, offer, self.held);
+			self.over(self.at, offer, self.held, commands);
 		}
 	}
 
 	/// Forgets the drag, which has left the window or has ended.
 	void leave() {
-		self.point(Handle(), null);
+		self.point(Handle(), "");
 		self.offer = null;
 		self.scrolled = Handle();
 		self.speed = Point();
 	}
 
-	/// Gives what was dropped to the view below the pointer, as one step for undo, and returns whether one took it.
-	bool drop(Vector<PickedFile> files, string text, Commands? commands) {
-		DropTaker? taker = self.taker;
-		if (taker == null) {
+	/// Runs the command of the view below the pointer with `content`, and returns whether there is one.
+	bool drop(Content content, Commands? commands) {
+		string command = self.command;
+		if (command.isEmpty || commands == null) {
 			self.leave();
 			return false;
 		}
 		Rect place = self.host.layout.frame.rectOf(self.host.tree, self.target) || Rect();
-		Drop dropped = Drop(files, text, Point(self.at.x - place.x, self.at.y - place.y), Math.max(0, self.index));
-		Dragged? own = self.own.what;
-		bool isCopy = self.isCopy;
+		ContentPlace there = ContentPlace(self.index < 0 ? null : self.index, self.at.x - place.x, self.at.y - place.y, self.effect == DropEffect.Copy);
 		self.leave();
-		self.own.what = null;
-		if (commands == null) {
-			taker.take(dropped, own, isCopy);
-		} else {
-			commands.transaction(taker.label, () => {
-				taker.take(dropped, own, isCopy);
-			});
-		}
-		return true;
+		self.own.end();
+		return commands.give(command, content, there);
 	}
 
-	/// Items of the app move, unless the person holds the key for a copy. What comes from elsewhere stays there.
-	private bool isCopy { get => self.own.what == null || self.own.what?.isForOthers == true || (self.host.isApple ? self.held.alt : self.held.ctrl); }
+	/// The command of the view `node` that takes `offer` and can run now, or "" for none.
+	private string commandAt(Handle<View> node, ContentOffer offer, Commands commands) {
+		return self.host.handlers[node].takers.isEmpty ? "" : self.host.handlers[node].commandFor(offer, commands, self.isFrom(node));
+	}
+
+	/// Whether items are dragged out of the view `node` itself, so that they move in it and aren't copied.
+	private bool isFrom(Handle<View> node) {
+		Handle<View> view = self.own.what != null ? self.own.view : Handle();
+		while (self.host.tree.isValid(view)) {
+			if (view == node) {
+				return true;
+			}
+			view = self.host.tree.parentOf(view);
+		}
+		return false;
+	}
+
+	private bool wantsCopy { get => self.host.isApple ? self.held.alt : self.held.ctrl; }
 
 	/// The view around `node`, or none at the edge of a window, a popover or a dialog.
 	private Handle<View> around(Handle<View> node) {
@@ -149,7 +169,7 @@ class Drops {
 	}
 
 	/// Shows `node` as the view that takes the drag, and no longer the one before it.
-	private void point(Handle<View> node, DropTaker? taker) {
+	private void point(Handle<View> node, string command) {
 		ViewTree tree = self.host.tree;
 		if (node != self.target) {
 			if (tree.isValid(self.target)) {
@@ -159,8 +179,8 @@ class Drops {
 			self.target = node;
 			self.index = -1;
 		}
-		self.taker = taker;
-		if (taker != null) {
+		self.command = command;
+		if (!command.isEmpty) {
 			self.index = self.gap(node, self.at);
 			setBits(tree, node, NODE_FLAG_DROP_TARGET, self.index < 0 ? NODE_FLAG_DROP_TARGET : 0, PROP_BIT_DROP_TARGET);
 		}

@@ -1,5 +1,6 @@
 //! ItemsView: shows the items that are seen, in slots that are used again and again.
 
+import Library.Commands.{Commands, Content};
 import Library.Core.Collections.{FlatIntMap, Handle};
 import Library.Core.Reactive.{Bindings, Filtered, Selection, State, StateList, ViewPlace};
 import Library.Geometry.{Point, Rect};
@@ -812,6 +813,9 @@ class ItemsView<T> {
 			self.selectAll(selection, self.items());
 			return true;
 		}
+		if (held == HeldKeys(alt = true) && pressed.move != MoveKey.None) {
+			return self.carry(host, pressed.move, selection, places);
+		}
 		i64 now = self.leadIn(selection, items);
 		if (held.ctrl || held.alt || held.meta) {
 			return false;
@@ -845,6 +849,38 @@ class ItemsView<T> {
 		Handle<T> reached = items.keyAt(to);
 		self.select(selection, reached, held.shift, false);
 		self.reveal(reached);
+		return true;
+	}
+
+	/// Moves the selected items one step with Option or Alt and an arrow, by the command that a drag of them in the list runs. Returns whether
+	/// there is one.
+	private bool carry(ControlHost host, MoveKey key, Selection selection, ItemPlaces places) {
+		Commands? commands = host.commands;
+		bool isAcross = places.columns > 1 || places.isSideways;
+		bool isBack = key == MoveKey.Up && !places.isSideways || key == MoveKey.Left && isAcross;
+		bool isOn = key == MoveKey.Down && !places.isSideways || key == MoveKey.Right && isAcross;
+		if (commands == null || selection.isEmpty || !isBack && !isOn || host.handlers[self.node].takers.isEmpty) {
+			return false;
+		}
+		Content content = Content.ofItems<T>(selection);
+		string command = host.handlers[self.node].commandFor(ContentOffer.of(content), commands, true);
+		if (command.isEmpty) {
+			return false;
+		}
+		IItems<T> items = self.items();
+		i64 first = items.length;
+		i64 last = -1;
+		for (i64 i = 0; i < selection.length; i += 1) {
+			i64 place = items.placeOf(Handle<T>(selection.keyAt(i)));
+			first = place >= 0 ? Math.min(first, place) : first;
+			last = Math.max(last, place);
+		}
+		i64 step = key == MoveKey.Up || key == MoveKey.Down ? places.columns : 1;
+		i64 index = isBack ? Math.max(0, first - step) : Math.min(items.length, last + 1 + step);
+		bool isAtEnd = last < 0 || (isBack ? first == 0 : last == items.length - 1);
+		if (!isAtEnd && commands.give(command, content, ContentPlace(index))) {
+			self.reveal(self.lead);
+		}
 		return true;
 	}
 

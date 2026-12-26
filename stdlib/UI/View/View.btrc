@@ -1,9 +1,10 @@
 //! View: one node of a screen. An app builds its views once, with the functions of `UI`, and mounts them. After that only
 //! what read a state that has changed is read again.
 
-import Library.Commands.Command;
+import Library.Commands.{Command, Content};
 import Library.Core.Collections.Handle;
 import Library.Core.Text.TextBuffer;
+import Library.Geometry.Point;
 import Library.Image.Color;
 import Library.UI.ControlCatalog;
 import Library.UI.IconCatalog;
@@ -284,67 +285,47 @@ public class View {
 		});
 	}
 
-	/// Takes files that a person drags here from another app or out of this one. `endings` such as `["png", "jpg"]` lets only those through, and
-	/// without it all files come.
+	/// Runs `command`, which `Commands.receive` has added, with what a person drops here, as far as it takes that. `command`
+	/// says what it takes: files from another app, a text, or items of a view of this app that gives them with `gives`.
 	///
-	/// While they are dragged over the view it shows that it takes them, and in a list a line shows between which items they go. `take` gets them
-	/// when they're dropped, and reads them in the background as those of `FilePicker`. What it changes at once is one step for undo, with the
-	/// name `label`. A view in another one goes first.
+	/// While something is dragged over the view it shows that it takes it, and in a list a line shows between which items it goes. A view in
+	/// another one goes first. Items that are dragged in the view itself move, and what comes from elsewhere is copied. While the person holds
+	/// Option on Apple systems and Ctrl elsewhere, items of the view are copied too.
 	///
-	/// ```btrc ignore
-	/// Photos().takesFiles((drop) => library.add(drop.files, drop.index), ["png", "jpg"], "Add Photos");
-	/// ```
-	public View takesFiles(@ui Function<void(Drop)> take, Vector<string> endings = [], string label = "Drop") {
-		return self.takes(DropTaker(label, (offer, _own) => offer.fileCount > 0 && offer.hasOneOf(endings), (drop, _own, _isCopy) => {
-			Drop fitting = endings.isEmpty ? drop : Drop(drop.files.filter((file) => endings.contains(endingOf(file.name))), drop.text, drop.at, drop.index);
-			if (!fitting.files.isEmpty) {
-				take(fitting);
-			}
-		}));
-	}
-
-	/// Takes a text that a person drags here from another app or out of this one, as `takesFiles` does for files.
-	public View takesText(@ui Function<void(Drop)> take, string label = "Drop") {
-		return self.takes(DropTaker(label, (offer, _own) => offer.hasText, (drop, _own, _isCopy) => {
-			take(drop);
-		}));
-	}
-
-	/// Takes items with keys of `T` that a person drags here out of a view of this app, in the same window or in another one. That view says
-	/// with `gives` what it has. The items move, or they are copied while the person holds Option on Apple systems and Ctrl elsewhere.
+	/// With `DropSource.Here` the items of a list can only change their order: those of another list aren't taken.
 	///
 	/// ```btrc ignore
-	/// Row(song).gives(() => Dragged.item<Song>(song.key));
-	/// UI.items<Song>(playlist, cell).takesItems<Song>((drop) => playlist.move(drop.items, drop.index));
+	/// Command move = commands.receive("songs.move", "Move Songs", [ContentType.items<Song>()], (given) => {
+	/// 	songs.move(given.items<Song>(), given.index || songs.length);
+	/// });
+	/// UI.items<Song>(songs, (song) => Row(song).gives(() => Content.ofItems<Song>(chosen)), selection = chosen).takes(move, DropSource.Here);
 	/// ```
-	public View takesItems<T>(@ui Function<void(ItemDrop<T>)> take, string label = "Move") {
-		return self.takes(DropTaker(label, (_offer, own) => (own as DraggedItems<T>?) != null, (drop, own, isCopy) => {
-			DraggedItems<T>? items = own as DraggedItems<T>?;
-			if (items != null) {
-				take(ItemDrop<T>(items.items, isCopy, drop.at, drop.index));
-			}
-		}));
-	}
-
-	private View takes(DropTaker taker) {
+	public View takes(Command command, DropSource from = DropSource.Anywhere) {
 		return self.onSurface((host, node) => {
-			host.handlersFor(node).takers.push(taker);
+			host.handlersFor(node).takers.push(DropTaker(command.name, from));
 		});
 	}
 
-	/// Lets a person drag something out of the view: a file for other apps, a text, or items for a view that takes them with `takesItems`. `what`
-	/// is asked when a drag begins, and a file is only made where it's dropped. On a cell of `UI.items`, the item is selected first, so `what`
-	/// can give all that are selected.
+	/// Lets a person drag something out of the view: items for a view that takes them, a file and a text for other apps, or all of that in one.
+	/// `what` is asked when a drag begins, and a file is only made where it's dropped. On a cell of `UI.items` the item is selected first, so
+	/// `what` can give all that are selected.
 	///
 	/// ```btrc ignore
-	/// Photo(photo).gives(() => Dragged.file(photo.name + ".png", (file) => file.write(photo.png())));
+	/// Photo(photo).gives(() => Content.ofItem(photo.key).withFile(photo.name + ".png", (file) => file.write(photo.png())));
 	/// ```
-	public View gives(@ui Function<Dragged()> what) {
+	public View gives(@ui Function<Content()> what) {
+		return self.givesAt((_at) => what());
+	}
+
+	/// The same for a view that shows many things, such as a canvas: `what` gets the place from the top left of the view, and gives null
+	/// where nothing can be dragged.
+	public View givesAt(@ui Function<Content?(Point)> what) {
 		return self.onSurface((host, node) => {
 			host.handlersFor(node).given = what;
 			setBits(host.tree, node, NODE_FLAG_GIVES, NODE_FLAG_GIVES, PROP_BIT_GIVES);
 		});
 	}
+
 
 	/// Runs `command` when a person double clicks the view, unless it's disabled.
 	///

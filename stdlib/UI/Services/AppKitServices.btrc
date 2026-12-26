@@ -1,10 +1,11 @@
 //! AppKitServices: the clipboard, the panels for files, the menus and the menu bar's icons of macOS.
 
 import Library.Core.Reactive.Background;
+import Library.System.PickedFile;
 import Library.UI.Backends.{AppKitControls, AppKitKeys};
 import Library.UI.Input.Keymap;
 import Library.UI.RawAppKit;
-import Library.UI.Services.{FilePicker, PickedFile, UIServices};
+import Library.UI.Services.{ChosenPaths, FilePicker, UIServices};
 
 const i64 MODAL_RESPONSE_OK = 1;
 const f64 VARIABLE_STATUS_ITEM_LENGTH = -1.0;

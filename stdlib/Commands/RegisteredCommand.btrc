@@ -1,0 +1,55 @@
+//! RegisteredCommand: what `Commands` keeps of a command, and of one that runs.
+
+import Library.Commands.{Command, CommandArguments, CommandHistory, Content};
+import Library.Core.Data.JSON;
+import Library.Core.Reactive.Background;
+
+/// A command, the function that does it or the one that begins it, and those that tell what a menu shows of it.
+struct RegisteredCommand {
+	const Command command;
+	const @ui Function<JSONValue(CommandArguments)>? handler;
+	/// Begins the work, for a command that works in the background. Such a command has no `handler`.
+	const @ui Function<Run(CommandArguments)>? starter;
+	/// Whether it can run now. It always can without this function.
+	const @ui Function<bool()>? isEnabled;
+	/// The value that it sets, if it sets one.
+	const @ui Function<JSONValue()>? value;
+	/// What it takes, for a command that needs a content.
+	const ContentTypes? types = null;
+
+	bool canRun() {
+		@ui Function<bool()>? isEnabled = self.isEnabled;
+		return isEnabled == null || isEnabled();
+	}
+
+	/// Whether the value that it sets is on. Null if that is another kind of value, or none.
+	bool? isOn() {
+		@ui Function<JSONValue()>? value = self.value;
+		return value != null ? JSON.asBool(value()) : null;
+	}
+}
+
+/// A command whose work is in the background, and whether its result was used, which keeps it in the journal.
+class StartedCommand {
+	const Command command;
+	const string arguments;
+	bool isKept = false;
+
+	StartedCommand(Command command, string arguments) {
+		self.command = command;
+		self.arguments = arguments;
+	}
+}
+
+/// What a drag that goes on has changed so far, the number that all of its runs have, and the value of its command before it, as JSON.
+struct OpenPreview {
+	const UndoEntry entry;
+	const i64 number;
+	const string before;
+}
+
+/// A command that ran in a transaction, for the journal.
+struct LoggedCommand {
+	const string name;
+	const string arguments;
+}

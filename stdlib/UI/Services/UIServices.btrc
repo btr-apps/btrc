@@ -2,8 +2,9 @@
 
 import Library.Core.Concurrency.{MainQueue, MainReceivers};
 import Library.Core.Reactive.Background;
+import Library.System.PickedFile;
 import Library.UI.Backends.{PlatformApplication, UIBackend};
-import Library.UI.Services.{FilePicker, PickedFile};
+import Library.UI.Services.FilePicker;
 
 /// A row of a menu of the system: a command, a line between two sections, or a menu in this menu.
 public struct MenuEntry {

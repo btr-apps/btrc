@@ -1,8 +1,8 @@
 //! FilePicker: asks the user for files and folders, in the system's own dialogs.
 
 import Library.Core.Reactive.Background;
-import Library.System.Path;
-import Library.UI.Services.{PickedFile, UIServices};
+import Library.System.{Path, PickedFile};
+import Library.UI.Services.UIServices;
 
 const string CANCELED = "canceled";
 

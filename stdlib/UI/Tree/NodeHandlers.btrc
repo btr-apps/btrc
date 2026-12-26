@@ -1,6 +1,6 @@
 //! NodeHandlers: the functions that a node calls when somebody uses it.
 
-import Library.Commands.Command;
+import Library.Commands.{Command, Commands, Content};
 import Library.Core.Collections.Handle;
 import Library.Geometry.Point;
 import Library.UI.Input.{Drag, Drop, Keymap};
@@ -40,21 +40,21 @@ class NodeHandlers {
 	@ui Function<Vector<Command>()>? menu = null;
 
 	/// What a person drags out of the node.
-	@ui Function<Dragged()>? given = null;
-	/// What the node does with things that are dropped on it, one for each kind of thing.
+	@ui Function<Content?(Point)>? given = null;
+	/// The commands that take what is dropped on the node. The first that takes it is run.
 	Vector<DropTaker> takers = [];
 	/// Shows the gap between two items of a list where something that is dragged there would go, and returns before which item it is. Null
 	/// hides it.
 	@ui Function<i64(Point?)>? gapAt = null;
 
-	/// Who takes what a system offers, or what is dragged out of a view of this app, or null.
-	DropTaker? takerOf(DragOffer offer, Dragged? own) {
-		for each in self.takers {
-			if (each.isFor(offer, own)) {
-				return each;
+	/// The command that takes `offer` and can run now, or "" for none. `isOwn` says whether that comes out of the node itself.
+	string commandFor(ContentOffer offer, Commands commands, bool isOwn) {
+		for taker in self.takers {
+			if ((isOwn || taker.source == DropSource.Anywhere) && commands.takes(taker.command, offer)) {
+				return taker.command;
 			}
 		}
-		return null;
+		return "";
 	}
 
 	/// The handler of a click, or of a double click.

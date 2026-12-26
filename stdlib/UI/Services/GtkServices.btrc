@@ -6,9 +6,10 @@
 import Library.Core.Concurrency.{MainQueue, MainReceivers};
 import Library.Core.Reactive.Background;
 import Library.Geometry.Rect;
+import Library.System.PickedFile;
 import Library.UI.Backends.{GtkKeys, GtkLibrary, GtkProgram, GtkSignals};
 import Library.UI.Gtk.RawGtk;
-import Library.UI.Services.{FilePicker, PickedFile, UIServices};
+import Library.UI.Services.{ChosenPaths, FilePicker, UIServices};
 import Library.UI.Tree.Values;
 
 /// The most bytes of a text or a path that is read.
