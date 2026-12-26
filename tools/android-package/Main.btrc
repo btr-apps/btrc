@@ -45,7 +45,7 @@ void writePackage(string package, Vector<string> libraries, string out, string k
 	if (activities.length != 1) {
 		throw StateError(f"{libraries[0]} has {activities.length} classes of an activity, and an app needs one: does it call UI.run?");
 	}
-	AppFacts app = AppFacts(package);
+	AppFacts app = AppFacts(package, libraries[0]);
 	archive.add("AndroidManifest.xml", writeManifest(app, activities[0], oldest, usesNetwork, isDebuggable));
 	if (!app.icon.isEmpty) {
 		addIcon(archive, app.icon);

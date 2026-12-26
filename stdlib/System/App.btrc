@@ -81,7 +81,9 @@ public struct AppFile {
 /// The app that this program is.
 public class App {
 	/// The file `name` that the app brings with it: one that `files` under [app] in its btrc.toml names, or one in a folder that is
-	/// named there. `name` is the path from the folder with btrc.toml, with `/` on every system, as in `App.file("help/start.txt")`.
+	/// named there. `name` is the path from the folder with btrc.toml, with `/` on every system, as in `App.file("help/start.txt")`. A
+	/// package that the app uses can bring files too, with `files` under [package], and those have the package's name before the path, as in
+	/// `App.file("Library.Fonts.Figtree/Figtree.ttf")`.
 	/// Upper and lower case count on most systems, so write it as the file's name is. This only names the file, and whatever reads it
 	/// fails with `ErrorKind.NotFound` if the app has no such file, and says which ones it has.
 	///

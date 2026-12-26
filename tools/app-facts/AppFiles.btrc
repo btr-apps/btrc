@@ -46,6 +46,33 @@ Vector<AppFile> filesOf(string package, Vector<string> named) {
 	return files;
 }
 
+/// The files that `btrc-build` has given the file `program`: links in the folder `Files` beside it, to files and to folders.
+Vector<AppFile> filesBeside(string program) {
+	string folder = Path.join(Path.parent(program), "Files");
+	return File.exists(folder) ? filesIn(folder, "", true) : [];
+}
+
+/// The files in `folder`, with `before` in front of their names. A link to a folder counts only among those that `btrc-build` made.
+Vector<AppFile> filesIn(string folder, string before, bool followsFolders) {
+	Vector<AppFile> files = [];
+	for entry in Directory.walk(folder) {
+		if (!entry.isFile && !entry.isSymlink) {
+			continue;
+		}
+		string name = before + Path.relativeTo(entry.path, folder).replace("\\", "/");
+		if (!File.exists(entry.path)) {
+			throw InvalidArgumentError(f"`files` in a btrc.toml has {name}, and there is no such file");
+		}
+		if (File.info(entry.path).isFile) {
+			files.push(AppFile(name, entry.path));
+		} else if (followsFolders) {
+			files.extend(filesIn(File.realPath(entry.path), f"{name}/", false));
+		}
+	}
+	files.sortByKey((file) => file.name);
+	return files;
+}
+
 /// Copies `files` into `folder`, each to where its name says.
 public void copyFiles(Vector<AppFile> files, string folder) {
 	for file in files {
