@@ -347,6 +347,46 @@ class Inheritance(Case):
             with self.subTest(text):
                 self.reports(f"Program.btrc:{expected}", "Console.print(true);", before=CLIP + text + "\n")
 
+    def test_an_object_is_one_of_its_class_when_its_fields_are_set(self):
+        # What the parent's constructor gave the object to calls its method: before a field is set, between two that a
+        # way through the constructor sets, in a class that extends that one, and after an error, which ends the fields.
+        self.prints(["1", "7", "1", "7", "104", "104", "1", "part ends", "1"], "Room room = Room();",
+                    "Kid(room, true);", "Last(room);", "try {", "\tFails(room);", "} catch (StateError error) {}", "room.ask();",
+                    before="""class Room {
+	public Base? last = null;
+	public void ask() { Base? last = self.last; if (last != null) { Console.print(last.count()); } }
+}
+class Base { public Base(Room room) { room.last = self; } public i64 count() { return 1; } }
+class Kid extends Base {
+	public Vector<i64> one;
+	public Vector<i64> two = [1];
+	public Kid(Room room, bool way) {
+		super(room);
+		room.ask();
+		if (way) { self.one = [3]; self.two.push(4); } else { self.one = [4, 5]; }
+		room.ask();
+	}
+	public override i64 count() { return self.one.length + self.two.length + 4; }
+}
+class Last extends Kid {
+	public string name;
+	public Last(Room room) {
+		super(room, false);
+		try { self.name = Text.read(); } catch (StateError error) { self.name = "none"; Console.print(self.count()); }
+		room.ask();
+	}
+	public override i64 count() { return self.name.length + 100; }
+}
+class Text { public static string read() { throw StateError("no text"); } }
+class Part { ~Part() { Console.print("part ends"); } }
+class Fails extends Base {
+	public Part part = Part();
+	public string name;
+	public Fails(Room room) { super(room); room.ask(); self.name = Text.read(); }
+	public override i64 count() { return self.name.length; }
+}
+""", corpus="Gallery")
+
     def test_a_constructor_uses_no_method_that_a_class_replaces(self):
         base = ("class Base {\n\tpublic i64 n = 0;\n\n\tpublic Base() {\n\t\tself.start();\n\t}\n\n"
                 "\tpublic void start() {\n\t\tself.n += 1;\n\t}\n\n\tpublic void later() {\n\t\tself.n += 2;\n\t}\n}\n\n")

@@ -1,0 +1,62 @@
+//! Prints a line for each check as soon as it has ended, so that a run which hangs or crashes shows how far it came.
+
+import Library.Core.Time.Clock;
+import Library.Net.{IPAddr, SocketAddr, TCP};
+import Library.System.Terminal;
+import Library.Testing.Expect;
+
+/// How long one step of a check may take. The machine can be busy with other tests.
+public const i32 LIMIT_MS = 60000;
+
+public class Report {
+	private i64 passed = 0;
+	private i64 failed = 0;
+
+	public Report() {}
+
+	/// Runs `work`, which passes if it throws nothing.
+	public void check(string what, Function<void()> work) {
+		i64 start = Clock.monotonicMillis();
+		string end = "ok";
+		string why = "";
+		try {
+			work();
+			self.passed += 1;
+		} catch (IError e) {
+			self.failed += 1;
+			end = "FAILED";
+			why = f": {e.message()}";
+		}
+		Stdio.writeStdout(f"{end} {what} ({Clock.monotonicMillis() - start} ms){why}\n");
+	}
+
+	/// Prints the last line, and returns the program's exit code.
+	public i32 end() {
+		Stdio.writeStdout(f"{self.passed} passed, {self.failed} failed\n");
+		return self.failed == 0 ? 0 : 1;
+	}
+}
+
+/// This machine's own address for `port`, or for any free port.
+public SocketAddr ownAddress(bool ipv6, u16 port = 0) {
+	return ipv6 ? SocketAddr.v6(IPv6Addr.localhost(), port) : SocketAddr.v4(IPv4Addr.localhost(), port);
+}
+
+/// The next client of `listener`. It is an error if none comes.
+public TCPStream nextClient(TCPListener listener) {
+	Expect.isTrue(listener.pollAcceptable(LIMIT_MS), "no client came");
+	TCPStream client = listener.accept();
+	client.setReadTimeout(LIMIT_MS);
+	client.setWriteTimeout(LIMIT_MS);
+	return client;
+}
+
+/// The kind of the `PlatformError` that `work` throws.
+public string failureOf(Function<void()> work) {
+	try {
+		work();
+	} catch (PlatformError e) {
+		return PlatformError.kindLabel(e.kind);
+	}
+	return "no error";
+}

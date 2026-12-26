@@ -125,8 +125,8 @@ class LanguageFiles(Case):
         c = workspace.c("Hello.Program")
         made = ["Pair__1__i32__0", "Pair__1__i64__0", "Optional__1__i64__0", "Pair__1__Optional__1__i64__0",
                 "Pair__1__Pair__1__i32__0"]
-        self.assertEqual([line.split()[2] for line in c.splitlines()
-                          if line.startswith("typedef struct ") and not line.startswith("typedef struct btrc__")], made)
+        self.assertEqual([each for each in re.findall(r"^(?:typedef )?struct (\w+) \{$", c, re.MULTILINE)
+                          if not each.startswith("btrc__")], made)
         self.assertIn("\tPair__1__Pair__1__i32__0 nestedPair = (Pair__1__Pair__1__i32__0){ p, p };\n", c)
         for expected, line in (("18: error E0103: expected pair of i32, found a number", "pair of i32 p = 3;"),
                                ("18: error E0106: no 'pair' takes (a number, bool)", "pair of i32 p = pair(3, true);"),
