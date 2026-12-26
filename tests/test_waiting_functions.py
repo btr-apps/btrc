@@ -58,6 +58,7 @@ DOES_NOT_WAIT = """
     _ZN11QMetaObject7connectEPK7QObjectiS2_iiPi _ZN11QMetaObject10disconnectEPK7QObjectiS2_i _ZN11QMetaObject10ConnectionD1Ev
     _ZNK11QMetaObject13indexOfSignalEPKc _ZNK11QMetaObject9classNameEv _ZN16QCoreApplication4exitEi
     _ZN16QCoreApplication9postEventEP7QObjectP6QEventi QtSlot_metaObject_call QtSlot_ownEnd_call QtSlot_ownEvent_call
+    QtSlot_ownCast_call _ZN11QAccessible24queryAccessibleInterfaceEP7QObject _ZN8QVariantC1E9QMetaTypePKv
 
     Performance.now Date.now Navigator.hardwareConcurrency Navigator.userAgent Navigator.language XMLHttpRequest.open
     Navigator.battery BatteryManager.charging BatteryManager.level BatteryManager.chargingTime BatteryManager.dischargingTime
@@ -71,6 +72,7 @@ NOT_HERE = {
     "MsgWaitForMultipleObjectsEx": "the event loop itself, which sleeps there until there's something to do",
     "SendMessageW": "for a window of its own thread it's a call",
     "OpenClipboard": "fails at once while another program has the clipboard",
+    "XMLHttpRequest.send": "waits only for a request that `open` made so, and `waitForAnswer`, which makes the only ones, says @blocking",
 }
 
 # The packages of system functions, where each one has to be in a list, and the words that a waiting function of a framework has.
@@ -102,7 +104,7 @@ SOUNDS_ONLY = """
     android/content/res/TypedArray.getDrawable android/widget/Switch.setThumbDrawable android/widget/Switch.setTrackDrawable
     android/widget/TextView.getTextCursorDrawable android/widget/ImageView.setImageDrawable
     Microsoft.UI.Xaml.Controls.ComboBox.IsDropDownOpen IWinRT_Microsoft_UI_Xaml_Controls_IComboBox_get_IsDropDownOpen
-    IWinRT_Microsoft_UI_Xaml_Controls_IComboBox_put_IsDropDownOpen
+    IWinRT_Microsoft_UI_Xaml_Controls_IComboBox_put_IsDropDownOpen IWinRT_Inside_Microsoft_UI_Xaml_IUIElementOverrides_OnDisconnectVisualChildren
     QDialog.open QtSlot_QDialog_open_call QEvent.setAccepted QtSlot_QEvent_setAccepted_call QLibraryInfo.path
     QFileDialog.setAcceptMode _ZN11QFileDialog13setAcceptModeENS_10AcceptModeE _ZN12QLibraryInfo4pathENS_11LibraryPathE
     _ZN4QPenC2ERK6QBrushdN2Qt8PenStyleENS3_11PenCapStyleENS3_12PenJoinStyleE
@@ -117,7 +119,8 @@ def manifests() -> list[Path]:
 
 def functions(binding: dict):
     """Each function's name in the header and the overrides for its name in the manifest."""
-    types = {"addrinfo", "sockaddr_in", "timespec", "epoll_event", "posix_spawn_file_actions_t", "posix_spawnattr_t", "QtWords3"}
+    types = {"addrinfo", "sockaddr_in", "timespec", "epoll_event", "posix_spawn_file_actions_t", "posix_spawnattr_t", "QtWords3",
+             "QtWords4"}
     constant = re.compile(r"[A-Z][A-Z0-9_]*|k[A-Z]\w+|[A-Z]+_[A-Z0-9_]+|(_SC|SYS)_\w+"
                           r"|(e|AudioCategory_|AVAudio\w+(Option|Permission|Reason))[A-Z]\w+"
                           r"|(File|JobObject)\w+Info(rmation|Ex)?|GetFileExInfoStandard")

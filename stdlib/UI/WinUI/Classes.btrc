@@ -106,7 +106,7 @@ public class ApplicationStatics extends RuntimeObject {
 	}
 
 	/// Makes an object that calls these functions of the program in place of the ones that the class has. They work as long as
-	/// this object is there. It also has the interfaces of the objects in `also`.
+	/// this object is there. It also has the interfaces of the objects in `also`. A function that gives no object leaves the answer to the class.
 	public Application makeWith(@ui Function<void(LaunchActivatedEventArgs? args)> onLaunched, Vector<RuntimeObject> also) {
 		RuntimeOuter around = RuntimeOuter(also);
 		KeptOuterApplication kept = KeptOuterApplication(OuterApplication(
@@ -2098,6 +2098,93 @@ public PointerPoint? pointerPointOf(IInspectable? object) {
 	return object == null ? null : PointerPoint(object);
 }
 
+/// What the class `Microsoft.UI.Xaml.Automation.Peers.AutomationPeer` has for all of its objects, and what makes them.
+public class AutomationPeerStatics extends RuntimeObject {
+	private IInspectable? iAutomationPeerStaticsKept = null;
+
+	public AutomationPeerStatics() {
+		super(factoryOf("Microsoft.UI.Xaml.Automation.Peers.AutomationPeer"));
+	}
+
+	private IInspectable iAutomationPeerStatics() {
+		IInspectable part = self.iAutomationPeerStaticsKept || asMicrosoft_UI_Xaml_Automation_Peers_IAutomationPeerStatics(self.object);
+		self.iAutomationPeerStaticsKept = part;
+		return part;
+	}
+
+	/// `ListenerExists`.
+	public bool listenerExists(AutomationEvents eventId) {
+		return IWinRT_Microsoft_UI_Xaml_Automation_Peers_IAutomationPeerStatics_ListenerExists(self.iAutomationPeerStatics(), i32(eventId));
+	}
+}
+
+/// `Microsoft.UI.Xaml.Automation.Peers.AutomationPeer`.
+public class AutomationPeer extends DependencyObject {
+	private IInspectable? iAutomationPeerKept = null;
+
+	public AutomationPeer(IInspectable object) {
+		super(object);
+	}
+
+	private IInspectable iAutomationPeer() {
+		IInspectable part = self.iAutomationPeerKept || asMicrosoft_UI_Xaml_Automation_Peers_IAutomationPeer(self.object);
+		self.iAutomationPeerKept = part;
+		return part;
+	}
+
+	/// `RaisePropertyChangedEvent`.
+	public void raisePropertyChangedEvent(AutomationProperty? automationProperty, RuntimeObject? oldValue, RuntimeObject? newValue) {
+		IWinRT_Microsoft_UI_Xaml_Automation_Peers_IAutomationPeer_RaisePropertyChangedEvent(self.iAutomationPeer(), automationProperty == null ? null : asMicrosoft_UI_Xaml_Automation_IAutomationProperty(automationProperty.object), oldValue.object, newValue.object);
+	}
+}
+
+/// The object as a `AutomationPeer`. Using it is an error if it isn't one.
+public AutomationPeer? automationPeerOf(IInspectable? object) {
+	return object == null ? null : AutomationPeer(object);
+}
+
+/// `Microsoft.UI.Xaml.Automation.AutomationProperty`.
+public class AutomationProperty extends RuntimeObject {
+	public AutomationProperty(IInspectable object) {
+		super(object);
+	}
+}
+
+/// The object as a `AutomationProperty`. Using it is an error if it isn't one.
+public AutomationProperty? automationPropertyOf(IInspectable? object) {
+	return object == null ? null : AutomationProperty(object);
+}
+
+/// What the class `Microsoft.UI.Xaml.Automation.ValuePatternIdentifiers` has for all of its objects, and what makes them.
+public class ValuePatternIdentifiersStatics extends RuntimeObject {
+	private IInspectable? iValuePatternIdentifiersStaticsKept = null;
+
+	public ValuePatternIdentifiersStatics() {
+		super(factoryOf("Microsoft.UI.Xaml.Automation.ValuePatternIdentifiers"));
+	}
+
+	private IInspectable iValuePatternIdentifiersStatics() {
+		IInspectable part = self.iValuePatternIdentifiersStaticsKept || asMicrosoft_UI_Xaml_Automation_IValuePatternIdentifiersStatics(self.object);
+		self.iValuePatternIdentifiersStaticsKept = part;
+		return part;
+	}
+
+	/// `ValueProperty`.
+	public AutomationProperty? valueProperty { get => automationPropertyOf(IWinRT_Microsoft_UI_Xaml_Automation_IValuePatternIdentifiersStatics_get_ValueProperty(self.iValuePatternIdentifiersStatics())); }
+}
+
+/// `Microsoft.UI.Xaml.Automation.Provider.IValueProvider`.
+public class ValueProvider extends RuntimeObject {
+	public ValueProvider(IInspectable object) {
+		super(object);
+	}
+}
+
+/// The object as a `ValueProvider`. Using it is an error if it isn't one.
+public ValueProvider? valueProviderOf(IInspectable? object) {
+	return object == null ? null : ValueProvider(object);
+}
+
 /// What the class `Microsoft.UI.Xaml.Automation.AutomationProperties` has for all of its objects, and what makes them.
 public class AutomationPropertiesStatics extends RuntimeObject {
 	private IInspectable? iAutomationPropertiesStaticsKept = null;
@@ -2892,6 +2979,41 @@ public class SliderStatics extends RuntimeObject {
 		var (inside, object) = IWinRT_Microsoft_UI_Xaml_Controls_ISliderFactory_CreateInstance(self.iSliderFactory(), null); // no object is around this one, so what's inside isn't needed
 		IInspectable made = madeObject(object, "Microsoft.UI.Xaml.Controls.Slider");
 		return Slider(made);
+	}
+
+	/// Makes an object that calls these functions of the program in place of the ones that the class has. They work as long as
+	/// this object is there. It also has the interfaces of the objects in `also`. A function that gives no object leaves the answer to the class.
+	public Slider makeWith(@ui Function<AutomationPeer?()> onCreateAutomationPeer, Vector<RuntimeObject> also) {
+		RuntimeOuter around = RuntimeOuter(also);
+		KeptOuterSlider kept = KeptOuterSlider(OuterSlider(
+			(u64 count, u64 ids) => -2147467263,
+			(u64 result) => around.name(result),
+			(u64 result) => -2147467263,
+			(u64 value0) => {
+				try {
+					AutomationPeer? answer = onCreateAutomationPeer();
+					return answer == null ? around.passOn((IInspectable inside) => IWinRT_Inside_Microsoft_UI_Xaml_IUIElementOverrides_OnCreateAutomationPeer(asMicrosoft_UI_Xaml_IUIElementOverrides(inside), value0)) : giveObject(answer, "e51d3e4e-34f0-568c-999f-6277e2afe6d7", value0);
+				} catch (IError error) {
+					return statusOf(error);
+				}
+			},
+			() => around.passOn((IInspectable inside) => IWinRT_Inside_Microsoft_UI_Xaml_IUIElementOverrides_OnDisconnectVisualChildren(asMicrosoft_UI_Xaml_IUIElementOverrides(inside))),
+			(Point value0, Rect value1, u64 value2) => around.passOn((IInspectable inside) => IWinRT_Inside_Microsoft_UI_Xaml_IUIElementOverrides_FindSubElementsForTouchTargeting(asMicrosoft_UI_Xaml_IUIElementOverrides(inside), value0, value1, value2)),
+			(u64 value0) => around.passOn((IInspectable inside) => IWinRT_Inside_Microsoft_UI_Xaml_IUIElementOverrides_GetChildrenInTabFocusOrder(asMicrosoft_UI_Xaml_IUIElementOverrides(inside), value0)),
+			(IInspectable? value0) => around.passOn((IInspectable inside) => IWinRT_Inside_Microsoft_UI_Xaml_IUIElementOverrides_OnKeyboardAcceleratorInvoked(asMicrosoft_UI_Xaml_IUIElementOverrides(inside), value0)),
+			(IInspectable? value0) => around.passOn((IInspectable inside) => IWinRT_Inside_Microsoft_UI_Xaml_IUIElementOverrides_OnProcessKeyboardAccelerators(asMicrosoft_UI_Xaml_IUIElementOverrides(inside), value0)),
+			(IInspectable? value0) => around.passOn((IInspectable inside) => IWinRT_Inside_Microsoft_UI_Xaml_IUIElementOverrides_OnBringIntoViewRequested(asMicrosoft_UI_Xaml_IUIElementOverrides(inside), value0)),
+			(u64 value0, IInspectable? value1) => around.passOn((IInspectable inside) => IWinRT_Inside_Microsoft_UI_Xaml_IUIElementOverrides_PopulatePropertyInfoOverride(asMicrosoft_UI_Xaml_IUIElementOverrides(inside), value0, value1)),
+			(ForeignReadView id, u64 result) => {
+				id.copyBytesAt(0, around.asked);
+				return around.ask(result);
+			},
+		));
+		var (inside, object) = IWinRT_Microsoft_UI_Xaml_Controls_ISliderFactory_CreateInstance(self.iSliderFactory(), objectOfOuterSlider(kept.handler));
+		around.begin(inside);
+		Slider made = Slider(asMicrosoft_UI_Xaml_Controls_ISlider(madeObject(object, "Microsoft.UI.Xaml.Controls.Slider")));
+		made.keep(kept);
+		return made;
 	}
 }
 
@@ -4326,6 +4448,179 @@ public LaunchActivatedEventArgs? launchActivatedEventArgsOf(IInspectable? object
 	return object == null ? null : LaunchActivatedEventArgs(object);
 }
 
+/// `Microsoft.UI.Xaml.Input.KeyboardAcceleratorInvokedEventArgs`.
+public class KeyboardAcceleratorInvokedEventArgs extends RuntimeObject {
+	public KeyboardAcceleratorInvokedEventArgs(IInspectable object) {
+		super(object);
+	}
+}
+
+/// The object as a `KeyboardAcceleratorInvokedEventArgs`. Using it is an error if it isn't one.
+public KeyboardAcceleratorInvokedEventArgs? keyboardAcceleratorInvokedEventArgsOf(IInspectable? object) {
+	return object == null ? null : KeyboardAcceleratorInvokedEventArgs(object);
+}
+
+/// `Microsoft.UI.Xaml.Input.ProcessKeyboardAcceleratorEventArgs`.
+public class ProcessKeyboardAcceleratorEventArgs extends RuntimeObject {
+	public ProcessKeyboardAcceleratorEventArgs(IInspectable object) {
+		super(object);
+	}
+}
+
+/// The object as a `ProcessKeyboardAcceleratorEventArgs`. Using it is an error if it isn't one.
+public ProcessKeyboardAcceleratorEventArgs? processKeyboardAcceleratorEventArgsOf(IInspectable? object) {
+	return object == null ? null : ProcessKeyboardAcceleratorEventArgs(object);
+}
+
+/// `Microsoft.UI.Composition.AnimationPropertyInfo`.
+public class AnimationPropertyInfo extends CompositionObject {
+	public AnimationPropertyInfo(IInspectable object) {
+		super(object);
+	}
+}
+
+/// The object as a `AnimationPropertyInfo`. Using it is an error if it isn't one.
+public AnimationPropertyInfo? animationPropertyInfoOf(IInspectable? object) {
+	return object == null ? null : AnimationPropertyInfo(object);
+}
+
+/// `Microsoft.UI.Composition.CompositionObject`.
+public class CompositionObject extends RuntimeObject {
+	public CompositionObject(IInspectable object) {
+		super(object);
+	}
+}
+
+/// The object as a `CompositionObject`. Using it is an error if it isn't one.
+public CompositionObject? compositionObjectOf(IInspectable? object) {
+	return object == null ? null : CompositionObject(object);
+}
+
+/// What the class `Microsoft.UI.Xaml.Automation.Peers.SliderAutomationPeer` has for all of its objects, and what makes them.
+public class SliderAutomationPeerStatics extends RuntimeObject {
+	private IInspectable? iSliderAutomationPeerFactoryKept = null;
+
+	public SliderAutomationPeerStatics() {
+		super(factoryOf("Microsoft.UI.Xaml.Automation.Peers.SliderAutomationPeer"));
+	}
+
+	private IInspectable iSliderAutomationPeerFactory() {
+		IInspectable part = self.iSliderAutomationPeerFactoryKept || asMicrosoft_UI_Xaml_Automation_Peers_ISliderAutomationPeerFactory(self.object);
+		self.iSliderAutomationPeerFactoryKept = part;
+		return part;
+	}
+
+	/// Makes an object that calls these functions of the program in place of the ones that the class has. They work as long as
+	/// this object is there. It also has the interfaces of the objects in `also`. A function that gives no object leaves the answer to the class.
+	public SliderAutomationPeer makeWith(Slider? owner, @ui Function<RuntimeObject?(PatternInterface patternInterface)> getPatternCore, Vector<RuntimeObject> also) {
+		RuntimeOuter around = RuntimeOuter(also);
+		KeptOuterSliderAutomationPeer kept = KeptOuterSliderAutomationPeer(OuterSliderAutomationPeer(
+			(u64 count, u64 ids) => -2147467263,
+			(u64 result) => around.name(result),
+			(u64 result) => -2147467263,
+			(i32 value0, u64 value1) => {
+				try {
+					RuntimeObject? answer = getPatternCore(PatternInterface(value0));
+					return answer == null ? around.passOn((IInspectable inside) => IWinRT_Inside_Microsoft_UI_Xaml_Automation_Peers_IAutomationPeerOverrides_GetPatternCore(asMicrosoft_UI_Xaml_Automation_Peers_IAutomationPeerOverrides(inside), value0, value1)) : giveObject(answer, "af86e2e0-b12d-4c6a-9c5a-d7aa65101e90", value1);
+				} catch (IError error) {
+					return statusOf(error);
+				}
+			},
+			(u64 value0) => around.passOn((IInspectable inside) => IWinRT_Inside_Microsoft_UI_Xaml_Automation_Peers_IAutomationPeerOverrides_GetAcceleratorKeyCore(asMicrosoft_UI_Xaml_Automation_Peers_IAutomationPeerOverrides(inside), value0)),
+			(u64 value0) => around.passOn((IInspectable inside) => IWinRT_Inside_Microsoft_UI_Xaml_Automation_Peers_IAutomationPeerOverrides_GetAccessKeyCore(asMicrosoft_UI_Xaml_Automation_Peers_IAutomationPeerOverrides(inside), value0)),
+			(u64 value0) => around.passOn((IInspectable inside) => IWinRT_Inside_Microsoft_UI_Xaml_Automation_Peers_IAutomationPeerOverrides_GetAutomationControlTypeCore(asMicrosoft_UI_Xaml_Automation_Peers_IAutomationPeerOverrides(inside), value0)),
+			(u64 value0) => around.passOn((IInspectable inside) => IWinRT_Inside_Microsoft_UI_Xaml_Automation_Peers_IAutomationPeerOverrides_GetAutomationIdCore(asMicrosoft_UI_Xaml_Automation_Peers_IAutomationPeerOverrides(inside), value0)),
+			(u64 value0) => around.passOn((IInspectable inside) => IWinRT_Inside_Microsoft_UI_Xaml_Automation_Peers_IAutomationPeerOverrides_GetBoundingRectangleCore(asMicrosoft_UI_Xaml_Automation_Peers_IAutomationPeerOverrides(inside), value0)),
+			(u64 value0) => around.passOn((IInspectable inside) => IWinRT_Inside_Microsoft_UI_Xaml_Automation_Peers_IAutomationPeerOverrides_GetChildrenCore(asMicrosoft_UI_Xaml_Automation_Peers_IAutomationPeerOverrides(inside), value0)),
+			(i32 value0, u64 value1) => around.passOn((IInspectable inside) => IWinRT_Inside_Microsoft_UI_Xaml_Automation_Peers_IAutomationPeerOverrides_NavigateCore(asMicrosoft_UI_Xaml_Automation_Peers_IAutomationPeerOverrides(inside), value0, value1)),
+			(u64 value0) => around.passOn((IInspectable inside) => IWinRT_Inside_Microsoft_UI_Xaml_Automation_Peers_IAutomationPeerOverrides_GetClassNameCore(asMicrosoft_UI_Xaml_Automation_Peers_IAutomationPeerOverrides(inside), value0)),
+			(u64 value0) => around.passOn((IInspectable inside) => IWinRT_Inside_Microsoft_UI_Xaml_Automation_Peers_IAutomationPeerOverrides_GetClickablePointCore(asMicrosoft_UI_Xaml_Automation_Peers_IAutomationPeerOverrides(inside), value0)),
+			(u64 value0) => around.passOn((IInspectable inside) => IWinRT_Inside_Microsoft_UI_Xaml_Automation_Peers_IAutomationPeerOverrides_GetHelpTextCore(asMicrosoft_UI_Xaml_Automation_Peers_IAutomationPeerOverrides(inside), value0)),
+			(u64 value0) => around.passOn((IInspectable inside) => IWinRT_Inside_Microsoft_UI_Xaml_Automation_Peers_IAutomationPeerOverrides_GetItemStatusCore(asMicrosoft_UI_Xaml_Automation_Peers_IAutomationPeerOverrides(inside), value0)),
+			(u64 value0) => around.passOn((IInspectable inside) => IWinRT_Inside_Microsoft_UI_Xaml_Automation_Peers_IAutomationPeerOverrides_GetItemTypeCore(asMicrosoft_UI_Xaml_Automation_Peers_IAutomationPeerOverrides(inside), value0)),
+			(u64 value0) => around.passOn((IInspectable inside) => IWinRT_Inside_Microsoft_UI_Xaml_Automation_Peers_IAutomationPeerOverrides_GetLabeledByCore(asMicrosoft_UI_Xaml_Automation_Peers_IAutomationPeerOverrides(inside), value0)),
+			(u64 value0) => around.passOn((IInspectable inside) => IWinRT_Inside_Microsoft_UI_Xaml_Automation_Peers_IAutomationPeerOverrides_GetLocalizedControlTypeCore(asMicrosoft_UI_Xaml_Automation_Peers_IAutomationPeerOverrides(inside), value0)),
+			(u64 value0) => around.passOn((IInspectable inside) => IWinRT_Inside_Microsoft_UI_Xaml_Automation_Peers_IAutomationPeerOverrides_GetNameCore(asMicrosoft_UI_Xaml_Automation_Peers_IAutomationPeerOverrides(inside), value0)),
+			(u64 value0) => around.passOn((IInspectable inside) => IWinRT_Inside_Microsoft_UI_Xaml_Automation_Peers_IAutomationPeerOverrides_GetOrientationCore(asMicrosoft_UI_Xaml_Automation_Peers_IAutomationPeerOverrides(inside), value0)),
+			(u64 value0) => around.passOn((IInspectable inside) => IWinRT_Inside_Microsoft_UI_Xaml_Automation_Peers_IAutomationPeerOverrides_HasKeyboardFocusCore(asMicrosoft_UI_Xaml_Automation_Peers_IAutomationPeerOverrides(inside), value0)),
+			(u64 value0) => around.passOn((IInspectable inside) => IWinRT_Inside_Microsoft_UI_Xaml_Automation_Peers_IAutomationPeerOverrides_IsContentElementCore(asMicrosoft_UI_Xaml_Automation_Peers_IAutomationPeerOverrides(inside), value0)),
+			(u64 value0) => around.passOn((IInspectable inside) => IWinRT_Inside_Microsoft_UI_Xaml_Automation_Peers_IAutomationPeerOverrides_IsControlElementCore(asMicrosoft_UI_Xaml_Automation_Peers_IAutomationPeerOverrides(inside), value0)),
+			(u64 value0) => around.passOn((IInspectable inside) => IWinRT_Inside_Microsoft_UI_Xaml_Automation_Peers_IAutomationPeerOverrides_IsEnabledCore(asMicrosoft_UI_Xaml_Automation_Peers_IAutomationPeerOverrides(inside), value0)),
+			(u64 value0) => around.passOn((IInspectable inside) => IWinRT_Inside_Microsoft_UI_Xaml_Automation_Peers_IAutomationPeerOverrides_IsKeyboardFocusableCore(asMicrosoft_UI_Xaml_Automation_Peers_IAutomationPeerOverrides(inside), value0)),
+			(u64 value0) => around.passOn((IInspectable inside) => IWinRT_Inside_Microsoft_UI_Xaml_Automation_Peers_IAutomationPeerOverrides_IsOffscreenCore(asMicrosoft_UI_Xaml_Automation_Peers_IAutomationPeerOverrides(inside), value0)),
+			(u64 value0) => around.passOn((IInspectable inside) => IWinRT_Inside_Microsoft_UI_Xaml_Automation_Peers_IAutomationPeerOverrides_IsPasswordCore(asMicrosoft_UI_Xaml_Automation_Peers_IAutomationPeerOverrides(inside), value0)),
+			(u64 value0) => around.passOn((IInspectable inside) => IWinRT_Inside_Microsoft_UI_Xaml_Automation_Peers_IAutomationPeerOverrides_IsRequiredForFormCore(asMicrosoft_UI_Xaml_Automation_Peers_IAutomationPeerOverrides(inside), value0)),
+			() => around.passOn((IInspectable inside) => IWinRT_Inside_Microsoft_UI_Xaml_Automation_Peers_IAutomationPeerOverrides_SetFocusCore(asMicrosoft_UI_Xaml_Automation_Peers_IAutomationPeerOverrides(inside))),
+			(Point value0, u64 value1) => around.passOn((IInspectable inside) => IWinRT_Inside_Microsoft_UI_Xaml_Automation_Peers_IAutomationPeerOverrides_GetPeerFromPointCore(asMicrosoft_UI_Xaml_Automation_Peers_IAutomationPeerOverrides(inside), value0, value1)),
+			(Point value0, u64 value1) => around.passOn((IInspectable inside) => IWinRT_Inside_Microsoft_UI_Xaml_Automation_Peers_IAutomationPeerOverrides_GetElementFromPointCore(asMicrosoft_UI_Xaml_Automation_Peers_IAutomationPeerOverrides(inside), value0, value1)),
+			(u64 value0) => around.passOn((IInspectable inside) => IWinRT_Inside_Microsoft_UI_Xaml_Automation_Peers_IAutomationPeerOverrides_GetFocusedElementCore(asMicrosoft_UI_Xaml_Automation_Peers_IAutomationPeerOverrides(inside), value0)),
+			(u64 value0) => around.passOn((IInspectable inside) => IWinRT_Inside_Microsoft_UI_Xaml_Automation_Peers_IAutomationPeerOverrides_GetLiveSettingCore(asMicrosoft_UI_Xaml_Automation_Peers_IAutomationPeerOverrides(inside), value0)),
+			() => around.passOn((IInspectable inside) => IWinRT_Inside_Microsoft_UI_Xaml_Automation_Peers_IAutomationPeerOverrides_ShowContextMenuCore(asMicrosoft_UI_Xaml_Automation_Peers_IAutomationPeerOverrides(inside))),
+			(u64 value0) => around.passOn((IInspectable inside) => IWinRT_Inside_Microsoft_UI_Xaml_Automation_Peers_IAutomationPeerOverrides_GetControlledPeersCore(asMicrosoft_UI_Xaml_Automation_Peers_IAutomationPeerOverrides(inside), value0)),
+			(u64 value0) => around.passOn((IInspectable inside) => IWinRT_Inside_Microsoft_UI_Xaml_Automation_Peers_IAutomationPeerOverrides_GetAnnotationsCore(asMicrosoft_UI_Xaml_Automation_Peers_IAutomationPeerOverrides(inside), value0)),
+			(u64 value0) => around.passOn((IInspectable inside) => IWinRT_Inside_Microsoft_UI_Xaml_Automation_Peers_IAutomationPeerOverrides_GetPositionInSetCore(asMicrosoft_UI_Xaml_Automation_Peers_IAutomationPeerOverrides(inside), value0)),
+			(u64 value0) => around.passOn((IInspectable inside) => IWinRT_Inside_Microsoft_UI_Xaml_Automation_Peers_IAutomationPeerOverrides_GetSizeOfSetCore(asMicrosoft_UI_Xaml_Automation_Peers_IAutomationPeerOverrides(inside), value0)),
+			(u64 value0) => around.passOn((IInspectable inside) => IWinRT_Inside_Microsoft_UI_Xaml_Automation_Peers_IAutomationPeerOverrides_GetLevelCore(asMicrosoft_UI_Xaml_Automation_Peers_IAutomationPeerOverrides(inside), value0)),
+			(u64 value0) => around.passOn((IInspectable inside) => IWinRT_Inside_Microsoft_UI_Xaml_Automation_Peers_IAutomationPeerOverrides_GetLandmarkTypeCore(asMicrosoft_UI_Xaml_Automation_Peers_IAutomationPeerOverrides(inside), value0)),
+			(u64 value0) => around.passOn((IInspectable inside) => IWinRT_Inside_Microsoft_UI_Xaml_Automation_Peers_IAutomationPeerOverrides_GetLocalizedLandmarkTypeCore(asMicrosoft_UI_Xaml_Automation_Peers_IAutomationPeerOverrides(inside), value0)),
+			(u64 value0) => around.passOn((IInspectable inside) => IWinRT_Inside_Microsoft_UI_Xaml_Automation_Peers_IAutomationPeerOverrides_IsPeripheralCore(asMicrosoft_UI_Xaml_Automation_Peers_IAutomationPeerOverrides(inside), value0)),
+			(u64 value0) => around.passOn((IInspectable inside) => IWinRT_Inside_Microsoft_UI_Xaml_Automation_Peers_IAutomationPeerOverrides_IsDataValidForFormCore(asMicrosoft_UI_Xaml_Automation_Peers_IAutomationPeerOverrides(inside), value0)),
+			(u64 value0) => around.passOn((IInspectable inside) => IWinRT_Inside_Microsoft_UI_Xaml_Automation_Peers_IAutomationPeerOverrides_GetFullDescriptionCore(asMicrosoft_UI_Xaml_Automation_Peers_IAutomationPeerOverrides(inside), value0)),
+			(u64 value0) => around.passOn((IInspectable inside) => IWinRT_Inside_Microsoft_UI_Xaml_Automation_Peers_IAutomationPeerOverrides_GetDescribedByCore(asMicrosoft_UI_Xaml_Automation_Peers_IAutomationPeerOverrides(inside), value0)),
+			(u64 value0) => around.passOn((IInspectable inside) => IWinRT_Inside_Microsoft_UI_Xaml_Automation_Peers_IAutomationPeerOverrides_GetFlowsToCore(asMicrosoft_UI_Xaml_Automation_Peers_IAutomationPeerOverrides(inside), value0)),
+			(u64 value0) => around.passOn((IInspectable inside) => IWinRT_Inside_Microsoft_UI_Xaml_Automation_Peers_IAutomationPeerOverrides_GetFlowsFromCore(asMicrosoft_UI_Xaml_Automation_Peers_IAutomationPeerOverrides(inside), value0)),
+			(u64 value0) => around.passOn((IInspectable inside) => IWinRT_Inside_Microsoft_UI_Xaml_Automation_Peers_IAutomationPeerOverrides_GetCultureCore(asMicrosoft_UI_Xaml_Automation_Peers_IAutomationPeerOverrides(inside), value0)),
+			(u64 value0) => around.passOn((IInspectable inside) => IWinRT_Inside_Microsoft_UI_Xaml_Automation_Peers_IAutomationPeerOverrides_GetHeadingLevelCore(asMicrosoft_UI_Xaml_Automation_Peers_IAutomationPeerOverrides(inside), value0)),
+			(u64 value0) => around.passOn((IInspectable inside) => IWinRT_Inside_Microsoft_UI_Xaml_Automation_Peers_IAutomationPeerOverrides_IsDialogCore(asMicrosoft_UI_Xaml_Automation_Peers_IAutomationPeerOverrides(inside), value0)),
+			(ForeignReadView id, u64 result) => {
+				id.copyBytesAt(0, around.asked);
+				return around.ask(result);
+			},
+		));
+		var (inside, object) = IWinRT_Microsoft_UI_Xaml_Automation_Peers_ISliderAutomationPeerFactory_CreateInstanceWithOwner(self.iSliderAutomationPeerFactory(), owner == null ? null : asMicrosoft_UI_Xaml_Controls_ISlider(owner.object), objectOfOuterSliderAutomationPeer(kept.handler));
+		around.begin(inside);
+		SliderAutomationPeer made = SliderAutomationPeer(asMicrosoft_UI_Xaml_Automation_Peers_ISliderAutomationPeer(madeObject(object, "Microsoft.UI.Xaml.Automation.Peers.SliderAutomationPeer")));
+		made.keep(kept);
+		return made;
+	}
+}
+
+/// `Microsoft.UI.Xaml.Automation.Peers.SliderAutomationPeer`.
+public class SliderAutomationPeer extends RangeBaseAutomationPeer {
+	public SliderAutomationPeer(IInspectable object) {
+		super(object);
+	}
+}
+
+/// The object as a `SliderAutomationPeer`. Using it is an error if it isn't one.
+public SliderAutomationPeer? sliderAutomationPeerOf(IInspectable? object) {
+	return object == null ? null : SliderAutomationPeer(object);
+}
+
+/// `Microsoft.UI.Xaml.Automation.Peers.RangeBaseAutomationPeer`.
+public class RangeBaseAutomationPeer extends FrameworkElementAutomationPeer {
+	public RangeBaseAutomationPeer(IInspectable object) {
+		super(object);
+	}
+}
+
+/// The object as a `RangeBaseAutomationPeer`. Using it is an error if it isn't one.
+public RangeBaseAutomationPeer? rangeBaseAutomationPeerOf(IInspectable? object) {
+	return object == null ? null : RangeBaseAutomationPeer(object);
+}
+
+/// `Microsoft.UI.Xaml.Automation.Peers.FrameworkElementAutomationPeer`.
+public class FrameworkElementAutomationPeer extends AutomationPeer {
+	public FrameworkElementAutomationPeer(IInspectable object) {
+		super(object);
+	}
+}
+
+/// The object as a `FrameworkElementAutomationPeer`. Using it is an error if it isn't one.
+public FrameworkElementAutomationPeer? frameworkElementAutomationPeerOf(IInspectable? object) {
+	return object == null ? null : FrameworkElementAutomationPeer(object);
+}
+
 class KeptObjectHandler implements IKeptHandler {
 	const ObjectHandler handler;
 
@@ -4362,6 +4657,78 @@ class KeptOuterApplication implements IKeptHandler {
 	}
 }
 
+class KeptOuterSlider implements IKeptHandler {
+	const OuterSlider handler;
+
+	@noThrow KeptOuterSlider(@closes OuterSlider handler) {
+		self.handler = handler;
+	}
+
+	@ui public void end() {
+		self.handler.close();
+	}
+}
+
+class KeptOuterSliderAutomationPeer implements IKeptHandler {
+	const OuterSliderAutomationPeer handler;
+
+	@noThrow KeptOuterSliderAutomationPeer(@closes OuterSliderAutomationPeer handler) {
+		self.handler = handler;
+	}
+
+	@ui public void end() {
+		self.handler.close();
+	}
+}
+
+class KeptOwnValueProvider implements IKeptHandler {
+	const OwnValueProvider handler;
+
+	@noThrow KeptOwnValueProvider(@closes OwnValueProvider handler) {
+		self.handler = handler;
+	}
+
+	@ui public void end() {
+		self.handler.close();
+	}
+}
+
+/// Makes an object of the program that is a `Microsoft.UI.Xaml.Automation.Provider.IValueProvider`. Its functions work as long as this object is there.
+public ValueProvider makeValueProvider(@ui Function<bool()> isReadOnly, @ui Function<string()> value, @ui Function<void(string value)> setValue) {
+	KeptOwnValueProvider kept = KeptOwnValueProvider(OwnValueProvider(
+		(u64 count, u64 ids) => -2147467263,
+		(u64 result) => -2147467263,
+		(u64 result) => -2147467263,
+		(ForeignWriteView value0) => {
+			try {
+				value0.writeByteAt(0, isReadOnly() ? 1 : 0);
+				return 0;
+			} catch (IError error) {
+				return statusOf(error);
+			}
+		},
+		(u64 value0) => {
+			try {
+				return giveText(value(), value0);
+			} catch (IError error) {
+				return statusOf(error);
+			}
+		},
+		(u64 value0) => {
+			try {
+				setValue(lentText(value0));
+				return 0;
+			} catch (IError error) {
+				return statusOf(error);
+			}
+		},
+		(ForeignReadView id, u64 result) => -2147467262,
+	));
+	ValueProvider made = ValueProvider(madeObject(objectOfOwnValueProvider(kept.handler), "Microsoft.UI.Xaml.Automation.Provider.IValueProvider"));
+	made.keep(kept);
+	return made;
+}
+
 /// `Microsoft.UI.Xaml.DispatcherShutdownMode`.
 public enum DispatcherShutdownMode : i32 { OnLastWindowClose = 0, OnExplicitShutdown = 1 }
 
@@ -4385,6 +4752,9 @@ public enum HorizontalAlignment : i32 { Left = 0, Center = 1, Right = 2, Stretch
 
 /// `Microsoft.UI.Xaml.VerticalAlignment`.
 public enum VerticalAlignment : i32 { Top = 0, Center = 1, Bottom = 2, Stretch = 3 }
+
+/// `Microsoft.UI.Xaml.Automation.Peers.AutomationEvents`.
+public enum AutomationEvents : i32 { ToolTipOpened = 0, ToolTipClosed = 1, MenuOpened = 2, MenuClosed = 3, AutomationFocusChanged = 4, InvokePatternOnInvoked = 5, SelectionItemPatternOnElementAddedToSelection = 6, SelectionItemPatternOnElementRemovedFromSelection = 7, SelectionItemPatternOnElementSelected = 8, SelectionPatternOnInvalidated = 9, TextPatternOnTextSelectionChanged = 10, TextPatternOnTextChanged = 11, AsyncContentLoaded = 12, PropertyChanged = 13, StructureChanged = 14, DragStart = 15, DragCancel = 16, DragComplete = 17, DragEnter = 18, DragLeave = 19, Dropped = 20, LiveRegionChanged = 21, InputReachedTarget = 22, InputReachedOtherElement = 23, InputDiscarded = 24, WindowClosed = 25, WindowOpened = 26, ConversionTargetChanged = 27, TextEditTextChanged = 28, LayoutInvalidated = 29 }
 
 /// `Microsoft.UI.Xaml.Automation.Peers.AutomationControlType`.
 public enum AutomationControlType : i32 { Button = 0, Calendar = 1, CheckBox = 2, ComboBox = 3, Edit = 4, Hyperlink = 5, Image = 6, ListItem = 7, List = 8, Menu = 9, MenuBar = 10, MenuItem = 11, ProgressBar = 12, RadioButton = 13, ScrollBar = 14, Slider = 15, Spinner = 16, StatusBar = 17, Tab = 18, TabItem = 19, Text = 20, ToolBar = 21, ToolTip = 22, Tree = 23, TreeItem = 24, Custom = 25, Group = 26, Thumb = 27, DataGrid = 28, DataItem = 29, Document = 30, SplitButton = 31, Window = 32, Pane = 33, Header = 34, HeaderItem = 35, Table = 36, TitleBar = 37, Separator = 38, SemanticZoom = 39, AppBar = 40, FlipView = 41 }
@@ -4418,3 +4788,9 @@ public enum TitleBarTheme : i32 { Legacy = 0, UseDefaultAppMode = 1, Light = 2, 
 
 /// `Microsoft.UI.Windowing.IconShowOptions`.
 public enum IconShowOptions : i32 { ShowIconAndSystemMenu = 0, HideIconAndSystemMenu = 1 }
+
+/// `Microsoft.UI.Xaml.Automation.Peers.PatternInterface`.
+public enum PatternInterface : i32 { Invoke = 0, Selection = 1, Value = 2, RangeValue = 3, Scroll = 4, ScrollItem = 5, ExpandCollapse = 6, Grid = 7, GridItem = 8, MultipleView = 9, Window = 10, SelectionItem = 11, Dock = 12, Table = 13, TableItem = 14, Toggle = 15, Transform = 16, Text = 17, ItemContainer = 18, VirtualizedItem = 19, Text2 = 20, TextChild = 21, TextRange = 22, Annotation = 23, Drag = 24, DropTarget = 25, ObjectModel = 26, Spreadsheet = 27, SpreadsheetItem = 28, Styles = 29, Transform2 = 30, SynchronizedInput = 31, TextEdit = 32, CustomNavigation = 33 }
+
+/// `Microsoft.UI.Xaml.Automation.Peers.AutomationNavigationDirection`.
+public enum AutomationNavigationDirection : i32 { Parent = 0, NextSibling = 1, PreviousSibling = 2, FirstChild = 3, LastChild = 4 }
