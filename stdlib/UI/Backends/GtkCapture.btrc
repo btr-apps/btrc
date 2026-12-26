@@ -1,7 +1,7 @@
-//! GtkCapture: draws a window of GTK into a `FrameBuffer`, without asking the compositor.
+//! GtkCapture: draws a window of GTK into a `FrameBuffer`, without asking the compositor and without waiting for GTK's loop.
 //!
-//! The window's own renderer draws the widgets into a texture, and its pixels are copied into the frame. The ground is under them up to
-//! the edges, without the round corners that a window has on a display.
+//! What has changed is placed first. Then the window's own renderer draws the widgets into a texture, and its pixels are copied into the
+//! frame. The ground is under them up to the edges, without the round corners that a window has on a display.
 
 import Library.Geometry.{Point, Rect};
 import Library.Image.Color;
@@ -15,22 +15,23 @@ void captureArea(GtkWindow window, Rect area, f64 scale, Color ground, FrameBuff
 		throw StateError("GtkBackend.captureFrame needs a window that has a size");
 	}
 	GtkObject? renderer = gtk_native_get_renderer(window.widget);
-	if (renderer == null) {
+	GtkObject? around = gtk_widget_get_parent(window.inside);
+	if (renderer == null || around == null) {
 		throw StateError("GtkBackend.captureFrame needs a window that is shown");
 	}
-	var (isFound, whole) = gtk_widget_compute_bounds(window.inside, window.widget);
+	var (isFound, start) = gtk_widget_compute_point(around, window.widget, graphene_point_t(0.0, 0.0));
 	if (isFound == 0) {
 		throw StateError("GtkBackend.captureFrame needs a window that has a place");
 	}
 	i64 width = i64(Math.clamp(Math.ceil(area.width * scale), 1.0, UI_MAX_SURFACE_DIM));
 	i64 height = i64(Math.clamp(Math.ceil(area.height * scale), 1.0, UI_MAX_SURFACE_DIM));
-	Point corner = Point((area.x - f64(whole.origin.x)) * scale, (area.y - f64(whole.origin.y)) * scale).snapped(1.0);
+	Point corner = Point((area.x - f64(start.x)) * scale, (area.y - f64(start.y)) * scale).snapped(1.0);
 	Rect pixels = Rect(corner.x, corner.y, f64(width), f64(height));
-	GtkObject seen = need(gtk_widget_paintable_new(window.inside), "gtk_widget_paintable_new");
 	GtkObject drawn = need(gtk_snapshot_new(), "gtk_snapshot_new");
 	gtk_snapshot_append_color(drawn, rgbaOf(ground), rectOf(pixels));
 	gtk_snapshot_scale(drawn, f32(scale), f32(scale));
-	gdk_paintable_snapshot(seen, drawn, f64(whole.size.width), f64(whole.size.height));
+	// GTK draws what has changed anew here. A `GtkWidgetPaintable` would give the last picture that was on the display.
+	gtk_widget_snapshot_child(around, window.inside, drawn);
 	GtkNode? node = gtk_snapshot_free_to_node(drawn);
 	if (node == null) {
 		throw StateError("GtkBackend.captureFrame needs a window that has been drawn");
@@ -50,6 +51,7 @@ void captureContent(GtkWindow? window, f64 scale, Color ground, FrameBuffer into
 	if (window == null || window.isClosed) {
 		throw StateError("GtkBackend.captureFrame needs an attached window");
 	}
+	window.placeAll();
 	Point origin = window.contentOrigin;
 	Size size = window.contentSize;
 	captureArea(window, Rect(origin.x, origin.y, size.width, size.height), scale, ground, into);

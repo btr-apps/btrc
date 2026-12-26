@@ -264,11 +264,9 @@ class D3D12SubmitQueue {
 		buffer.sync.lastSerial = self.nextSerial;
 	}
 
-	/// Makes sure that a new buffer has zeros before anything reads it.
+	/// Fills a new buffer with zeros before anything reads it. Microsoft says that new memory has them "almost always", depending on its size
+	/// and on the release of Windows, and memory that had another resource never does.
 	void clear(D3D12BufferEntry buffer) {
-		if (buffer.placed.isZero) {
-			return;
-		}
 		ForeignWriteView? memory = buffer.mapped;
 		if (memory != null && buffer.heap == D3D12_HEAP_TYPE_UPLOAD) {
 			MemoryRange<u8> some = MemoryRange.allocate<u8>(Math.min(buffer.allocated, D3D12_PLACE_BYTES));
@@ -277,12 +275,21 @@ class D3D12SubmitQueue {
 			}
 			return;
 		}
-		D3D12BufferEntry from = self.zeros || createD3D12Buffer(self.gpu.memory, D3D12_HEAP_TYPE_DEFAULT, D3D12_UPLOAD_CHUNK_BYTES, 0, true);
-		self.zeros = from;
+		D3D12BufferEntry from = self.zeros || self.makeZeros();
 		for (i64 at = 0; at < buffer.allocated; at += from.allocated) {
 			self.staged.push(D3D12Upload(buffer, at, D3D12Place(from, 0), Math.min(from.allocated, buffer.allocated - at)));
 		}
 		buffer.sync.lastSerial = self.nextSerial;
+	}
+
+	/// Makes the buffer that others get their zeros from. It is written with commands of its own, since one list of copies can't both write
+	/// and read a buffer.
+	private D3D12BufferEntry makeZeros() {
+		D3D12BufferEntry made = createD3D12Buffer(self.gpu.memory, D3D12_HEAP_TYPE_DEFAULT, D3D12_UPLOAD_CHUNK_BYTES, 0);
+		self.stage(made, 0, MemoryRange.allocate<u8>(D3D12_UPLOAD_CHUNK_BYTES));
+		self.submitUploads();
+		self.zeros = made;
+		return made;
 	}
 
 	private void recordUploads(D3D12SubmitSlot slot) {

@@ -351,9 +351,9 @@ ID3D12Device_CreateShaderResourceView = { parameters = { arg1 = "nullable" } }
 ID3D12Device_CreateUnorderedAccessView = { parameters = { arg1 = "nullable", arg2 = "null", arg3 = "nullable" } }
 ID3D12Device_CreateRenderTargetView = { parameters = { arg2 = "nullable" } }
 ID3D12Device_CreateDepthStencilView = { parameters = { arg2 = "nullable" } }
-ID3D12Device_CreateCommittedResource = { parameters = { arg5 = "null", arg7 = "out_handle:ID3D12Resource" } }
+ID3D12Device_CreateCommittedResource = { parameters = { arg5 = "nullable", arg7 = "out_handle:ID3D12Resource" } }
 ID3D12Device_CreateHeap = { parameters = { arg3 = "out_handle:ID3D12Heap" } }
-ID3D12Device_CreatePlacedResource = { parameters = { arg5 = "null", arg7 = "out_handle:ID3D12Resource" } }
+ID3D12Device_CreatePlacedResource = { parameters = { arg5 = "nullable", arg7 = "out_handle:ID3D12Resource" } }
 ID3D12Device_CreateFence = { parameters = { arg4 = "out_handle:ID3D12Fence" } }
 ID3D12CommandQueue_GetTimestampFrequency = { parameters = { arg1 = "out" } }
 ID3D12GraphicsCommandList_Reset = { parameters = { arg2 = "null" } }
