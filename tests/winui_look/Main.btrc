@@ -1,0 +1,98 @@
+//! Main: the look window with WinUI 3.
+
+import Library.Core.Concurrency.MainQueue;
+import Library.Core.Reactive.Background;
+import Library.Core.Text.ConsoleOutput;
+import Library.Image.{Color, Image, PNGCodec};
+import Library.System.{File, Process};
+import Library.UI.Backends.{WinUI, WinUIApplication, WinUIBackend};
+import Library.UI.FrameBuffer;
+import UILook.Look;
+
+Image imageOf(FrameBuffer frame) {
+	Image image = Image.allocate(frame.width, frame.height);
+	MemoryRange<u8> pixels = frame.pixels();
+	image.bytes.copyRange(0, pixels, 0, pixels.length);
+	return image;
+}
+
+/// Whether the title bar in `image` has the light ground of Windows, which no high contrast here has.
+bool isBarLight(Image image, f64 scale) {
+	return image.colorAt(i64(12.0 * scale), i64(6.0 * scale)).luminance > 0.7;
+}
+
+/// How many pixels of the title bar in `image` differ from its ground, between its left edge and its buttons.
+i64 titlePixels(Image image, f64 scale) {
+	i64 left = i64(12.0 * scale);
+	Color ground = image.colorAt(left, i64(6.0 * scale));
+	i64 seen = 0;
+	for (i64 y = i64(6.0 * scale); y < i64(26.0 * scale); y += 1) {
+		for (i64 x = left; x < image.width - i64(160.0 * scale); x += 1) {
+			if (image.colorAt(x, y).contrast(ground) > 1.5) {
+				seen += 1;
+			}
+		}
+	}
+	return seen;
+}
+
+i32 main() {
+	ConsoleOutput.useThread();
+	if (!useWinUI()) {
+		Console.print("this machine has no WinUI");
+		return 2;
+	}
+	LookWindow made = LookWindow();
+	made.weakLines = [];
+	Vector<(string, FrameBuffer)> whole = [];
+	made.also = (session, name) => {
+		WinUIBackend? backend = session.backend as WinUIBackend?;
+		if (backend != null && !name.startsWith("moving")) {
+			FrameBuffer frame = FrameBuffer();
+			backend.captureWindow(frame);
+			whole.push((name, frame));
+		}
+	};
+	Background<string> leaving = Background("");
+	if (File.exists("contrast-off.ps1")) {
+		// `UI.run` does that for an app.
+		MainThread.startThreads();
+		made.leaveContrast = () => {
+			// Windows waits for this window while it tells all programs.
+			leaving.run(() => Process.run("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "contrast-off.ps1"], timeoutMs = 60000).stdout);
+		};
+	}
+	// Windows changes the frames of all windows one or two seconds after it has told them that the contrast is off.
+	made.hasUsualFrame = (session) => {
+		WinUIBackend? backend = session.backend as WinUIBackend?;
+		if (backend == null) {
+			return true;
+		}
+		FrameBuffer frame = FrameBuffer();
+		backend.captureWindow(frame);
+		return isBarLight(imageOf(frame), frame.backingScale);
+	};
+	WinUIApplication system = WinUIApplication();
+	system.run(() => made.open(system), null, () => {
+		made.session?.closeAtOnce();
+	});
+	bool hasTitles = true;
+	for each in whole {
+		var (name, frame) = each;
+		Image image = imageOf(frame);
+		File.writeBytes(f"whole-{name}.png", PNGCodec.encode(image));
+		// The four letters of "Look" have more than this at any scale.
+		if (titlePixels(image, frame.backingScale) < 20) {
+			Console.print(f"{name}: the title bar shows no title");
+			hasTitles = false;
+		}
+		if (name == "contrast-left" && !isBarLight(image, frame.backingScale)) {
+			Console.print(f"{name}: the title bar isn't light again");
+			hasTitles = false;
+		}
+	}
+	if (leaving.value != "" || leaving.error != "") {
+		Console.print(f"{leaving.value.trim()}{leaving.error}");
+	}
+	return made.finish() && hasTitles ? 0 : 1;
+}

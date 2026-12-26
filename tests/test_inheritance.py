@@ -268,6 +268,10 @@ public abstract class Solid implements ISolid {
 \ti64 inner() {
 \t\treturn 2;
 \t}
+
+\ti64 room { get => 5; }
+
+\ti64 kept { get; set; } = 1;
 }
 
 /// Twice the volume.
@@ -615,11 +619,19 @@ class Fails extends Base {
         result = workspace.build()
         self.assertEqual(result.diagnostics, [])
         self.assertEqual(workspace.output(result), ["40", "25", "18"])
-        # What the parent's package keeps to itself, a class of another package can't use or replace.
+        # What the parent's package keeps to itself, a class of another package can't use or replace. The error is the same
+        # for a field, a function and a property, however the program writes it.
         hidden = "isn't exported, so only its package can use it"
         for expected, text, line in (
                 (f"18:25: error E0115: 'hidden' {hidden}", "", "Console.print(Prism(2).hidden);"),
                 (f"18:25: error E0115: 'inner' {hidden}", "", "Console.print(Prism(2).inner());"),
+                (f"18:25: error E0115: 'hidden' {hidden}", "", "Console.print(Prism(2).hidden());"),
+                (f"18:19: error E0115: 'inner' {hidden}", "", "i64 a = Prism(2).inner;"),
+                (f"18:25: error E0115: 'room' {hidden}", "", "Console.print(Prism(2).room);"),
+                (f"18:25: error E0115: 'room' {hidden}", "", "Console.print(Prism(2).room());"),
+                (f"18:19: error E0115: 'kept' {hidden}", "", "i64 a = Prism(2).kept;"),
+                (f"18:11: error E0115: 'kept' {hidden}", "", "Prism(2).kept = 2;"),
+                (f"18:11: error E0115: 'kept' {hidden}", "", "Prism(2).kept += 2;"),
                 (f"22:15: error E0115: 'inner' {hidden}", "class Bad extends Prism {\n\tpublic Bad() {\n\t\tsuper(1);\n\t}\n\n"
                                                           "\toverride i64 inner() {\n\t\treturn 3;\n\t}\n}\n\n", "")):
             with self.subTest(text or line):
