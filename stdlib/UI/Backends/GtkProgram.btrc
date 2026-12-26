@@ -1,6 +1,6 @@
 //! GtkProgram: what a program with windows of GTK has once, for all of them.
 
-import Library.UI.Backends.{GtkPlacing, GtkWindow};
+import Library.UI.Backends.{GtkLibrary, GtkPlacing, GtkWindow};
 import Library.UI.RawGtk;
 
 /// A window, as long as the program has it.
@@ -8,10 +8,39 @@ struct WindowPlace {
 	@weak GtkWindow? window;
 }
 
+/// GTK's priority for the colors of an app's own look, which go before all others.
+const u32 THEME_PRIORITY = 601;
+
+/// The colors of an app's own look, for all windows of the program. It goes with the last backend that has it.
+class ThemeSheet {
+	private const GtkObject sheet;
+	private string rules = "";
+
+	ThemeSheet() {
+		self.sheet = need(gtk_css_provider_new(), "gtk_css_provider_new");
+		gtk_style_context_add_provider_for_display(Gtk.display(), self.sheet, THEME_PRIORITY);
+	}
+
+	/// Each window says the same rules, and only the first one makes GTK read them.
+	void show(string rules) {
+		if (rules != self.rules) {
+			self.rules = rules;
+			gtk_css_provider_load_from_string(self.sheet, rules);
+		}
+	}
+
+	~ThemeSheet() {
+		try {
+			gtk_style_context_remove_provider_for_display(Gtk.display(), self.sheet);
+		} catch (IError ignored) {}
+	}
+}
+
 /// It's made when the first window or backend is. That can wait, so what a person's click runs gets it from the window.
 class GtkProgram {
 	private static GtkProgram ofProgram = GtkProgram();
 	private PlacingCalls? calls = null;
+	@weak private ThemeSheet? colors = null;
 	private const Vector<WindowPlace> windows = [];
 	/// Opens the app's menu at a widget. Null while it has none.
 	@ui Function<void(GtkObject)>? mainMenu { get; private set; } = null;
@@ -27,6 +56,13 @@ class GtkProgram {
 		PlacingCalls calls = self.calls || PlacingCalls();
 		self.calls = calls;
 		return calls;
+	}
+
+	/// The style sheet of the app's own look. The program doesn't keep it.
+	ThemeSheet themeSheet() {
+		ThemeSheet sheet = self.colors || ThemeSheet();
+		self.colors = sheet;
+		return sheet;
 	}
 
 	void add(GtkWindow window) {

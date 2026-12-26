@@ -18,7 +18,7 @@ import Library.UI.Layout.{FormLook, TextMeasurer, ViewLook};
 import Library.UI.MaterialCatalog;
 import Library.UI.RawGtk;
 import Library.UI.Services.{GtkServices, Menu};
-import Library.UI.ThemeCatalog;
+import Library.UI.{Theme, ThemeCatalog};
 import Library.UI.Tree.{ControlHost, Session, ViewTree};
 import Library.UI.View.View;
 
@@ -241,7 +241,7 @@ public class GtkBackend implements IUIBackend, IFrameCapture {
 	private void measureAgain() {
 		UISession? session = self.session;
 		self.labelTexts.clear();
-		self.looks.forgetColors();
+		self.drawAgain();
 		if (session != null && !session.isClosed) {
 			session.measureAgain();
 		}
@@ -250,7 +250,7 @@ public class GtkBackend implements IUIBackend, IFrameCapture {
 	/// The person has chosen another accent color, or whether things move.
 	private void readColorsAgain() {
 		UISession? session = self.session;
-		self.looks.forgetColors();
+		self.drawAgain();
 		if (session != null && !session.isClosed) {
 			session.readColorsAgain();
 		}
@@ -470,8 +470,20 @@ public class GtkBackend implements IUIBackend, IFrameCapture {
 		self.ensureOpen();
 		self.themeMode = theme;
 		self.looks.setTheme(theme);
+		self.drawAgain();
+	}
+
+	public void useTheme(Theme? theme) {
+		self.ensureOpen();
+		self.looks.use(theme);
+		self.drawAgain();
+	}
+
+	/// Draws the canvases in the colors and fonts of now, which are other ones than before.
+	private void drawAgain() {
+		self.looks.forgetColors();
 		for peer in self.peers.slots {
-			peer.drawing?.setTheme(theme);
+			peer.drawing?.drawAgain();
 		}
 	}
 
@@ -592,7 +604,7 @@ public class GtkBackend implements IUIBackend, IFrameCapture {
 			self.destroyNativeNode(before);
 		}
 		GtkWindow? window = self.window;
-		NodePeer peer = NodePeer.of(kind, window != null && !window.isClosed ? window.root : null, self.themeMode, self.placing);
+		NodePeer peer = NodePeer.of(kind, window != null && !window.isClosed ? window.root : null, self.looks, self.placing);
 		self.peers[handle] = peer;
 		self.places[handle] = NodePlace(Handle(), null, null, null);
 		self.nodes[peer.widget.rawAddress()] = handle;
@@ -647,13 +659,7 @@ public class GtkBackend implements IUIBackend, IFrameCapture {
 		if (peer == null) {
 			return;
 		}
-		if (peer.scroll != null) {
-			for (i64 i = self.scrollers.length - 1; i >= 0; i -= 1) {
-				if (self.scrollers[i] == handle) {
-					self.scrollers.removeAt(i);
-				}
-			}
-		}
+		self.scrollers.removeWhere((node) => node == handle);
 		self.nodes.remove(peer.widget.rawAddress());
 		peer.end(self.looks);
 		PlacedChild? child = place.child;
@@ -960,16 +966,10 @@ public class GtkBackend implements IUIBackend, IFrameCapture {
 	/// Draws the content of the window into `into`, without asking the compositor. The window has to be shown.
 	public void captureFrame(FrameBuffer into) {
 		self.ensureOpen();
-		GtkWindow? window = self.window;
-		if (window == null || window.isClosed) {
-			throw StateError("GtkBackend.captureFrame needs an attached window");
-		}
 		// What has changed is placed with the next picture.
 		self.askForFrame();
-		for (i64 i = 0; i < DEFAULT_PUMP_EVENT_LIMIT && Gtk.turn(false); i += 1) {}
-		Point origin = window.contentOrigin;
-		Size size = window.contentSize;
-		captureWindow(window.widget, Rect(origin.x, origin.y, size.width, size.height), self.backingScale, into);
+		self.pumpEvents(DEFAULT_PUMP_EVENT_LIMIT);
+		captureContent(self.window, self.backingScale, into);
 	}
 
 	@closes @noThrow public void close() {

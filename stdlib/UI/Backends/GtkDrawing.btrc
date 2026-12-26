@@ -62,7 +62,7 @@ GtkObject textureOf(Image image) {
 /// A text of a canvas that Pango has set.
 struct CanvasText {
 	const string text;
-	const Font font;
+	const TextFont font;
 	const GtkObject layout;
 	const f64 height;
 }
@@ -123,12 +123,12 @@ class GtkDrawing {
 	private const KeptShapes<CanvasTexture> textures = KeptShapes<CanvasTexture>();
 	private Size size = Size();
 	private f64 scale = 1.0;
-	private ThemeMode theme;
+	private const GtkLooks looks;
 	/// Whether what is shown is older than what it has to show.
 	private bool isOld = false;
 
-	GtkDrawing(ThemeMode theme) {
-		self.theme = theme;
+	GtkDrawing(GtkLooks looks) {
+		self.looks = looks;
 		self.widget = need(gtk_picture_new(), "gtk_picture_new");
 		gtk_picture_set_content_fit(self.widget, code(GTK_CONTENT_FIT_FILL()));
 		gtk_picture_set_can_shrink(self.widget, 1);
@@ -159,8 +159,8 @@ class GtkDrawing {
 		self.draw();
 	}
 
-	void setTheme(ThemeMode theme) {
-		self.theme = theme;
+	/// Draws a canvas again, since the colors or the fonts are other ones.
+	void drawAgain() {
 		self.isOld = self.isOld || self.canvas != null;
 		self.draw();
 	}
@@ -200,7 +200,7 @@ class GtkDrawing {
 			if (!Math.isFinite(area.x + area.y + area.width + area.height) || !Math.isFinite(shape.width) || !Math.isFinite(shape.radius)) {
 				continue;
 			}
-			GdkRGBA ink = rgbaOf(themeColor(self.theme, shape.ink));
+			GdkRGBA ink = rgbaOf(self.looks.colorOf(shape.ink));
 			switch (shape.kind) {
 				case ShapeKind.Box:
 					GtkDrawing.box(into, area, shape.radius, ink);
@@ -209,7 +209,7 @@ class GtkDrawing {
 				case ShapeKind.Line:
 					GtkDrawing.line(into, shape.from, shape.to, shape.width, ink);
 				case ShapeKind.Text:
-					self.text(into, canvas.texts[shape.content], shape.font, area, ink);
+					self.text(into, canvas.texts[shape.content], self.looks.fontOf(shape.font), area, ink);
 				case ShapeKind.Picture:
 					self.picture(into, canvas.pictures[shape.content], area);
 				case ShapeKind.Wave:
@@ -288,7 +288,7 @@ class GtkDrawing {
 	}
 
 	/// Writes `text` in the middle of the height of `area`, which cuts it off.
-	private void text(GtkObject into, string text, Font font, Rect area, GdkRGBA ink) {
+	private void text(GtkObject into, string text, TextFont font, Rect area, GdkRGBA ink) {
 		if (area.isEmpty || text.isEmpty) {
 			return;
 		}
@@ -302,12 +302,13 @@ class GtkDrawing {
 		gtk_snapshot_restore(into);
 	}
 
-	private CanvasText setLine(string text, Font font) {
+	private CanvasText setLine(string text, TextFont font) {
 		// A label that nobody sees has the font as the texts beside the drawing have it.
 		GtkObject label = need(gtk_label_new(""), "gtk_label_new");
-		swapClass(label, "", fontClass(TextFont.of(font)));
+		swapClass(label, "", fontClass(font));
 		GtkObject layout = layoutIn(label, text);
 		pango_layout_set_single_paragraph_mode(layout, 1);
+		pango_layout_set_attributes(layout, labelLooks(font, null, textScaleNow()));
 		var (_width, height) = sizeOf(layout);
 		return CanvasText(text, font, layout, height);
 	}

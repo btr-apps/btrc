@@ -62,6 +62,7 @@ public class GtkWindow {
 			gtk_window_set_child(widget, root.widget);
 		}
 		gtk_window_set_title(widget, title);
+		gtk_widget_add_css_class(widget, "btrc-ground");
 		self.widget = widget;
 		// Its surface knows the display, its scale and its frames.
 		gtk_widget_realize(widget);

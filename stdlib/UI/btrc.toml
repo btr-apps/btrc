@@ -519,7 +519,7 @@ symbols = [
 	"GTK_REDUCED_MOTION_REDUCE", "gtk_init_check", "gtk_get_major_version", "gtk_get_minor_version",
 	"gtk_get_micro_version", "g_main_context_iteration", "g_main_context_wakeup", "g_timeout_source_new", "g_source_set_ready_time", "g_source_attach",
 	"g_main_context_find_source_by_id", "g_source_remove", "g_closure_new_simple", "g_signal_connect_closure", "g_signal_handler_disconnect",
-	"g_value_set_boolean", "g_object_get_property", "g_object_set_property", "g_value_get_int", "g_value_make", "g_value_set_enum", "g_value_set_int",
+	"g_value_set_boolean", "g_object_get_property", "g_object_set_property", "g_value_get_int", "g_value_get_string", "g_value_make", "g_value_set_enum", "g_value_set_int",
 	"g_value_put_flag", "g_bytes_new", "g_list_model_get_n_items", "g_list_model_get_object", "g_list_store_new", "g_list_store_append",
 	"g_file_new_for_path", "g_file_get_path", "g_menu_new", "g_menu_append_section", "g_menu_append_submenu", "g_menu_append_item", "g_menu_item_new",
 	"g_menu_item_set_attribute_value", "g_variant_new_string", "g_variant_new_boolean", "g_simple_action_new", "g_simple_action_new_stateful",
@@ -539,7 +539,7 @@ symbols = [
 	"gtk_snapshot_pop", "gtk_snapshot_append_color", "gtk_snapshot_append_stroke", "gtk_snapshot_append_layout", "gtk_snapshot_append_scaled_texture",
 	"gtk_snapshot_free_to_paintable", "gtk_snapshot_free_to_node", "GSK_SCALING_FILTER_NEAREST", "GSK_SCALING_FILTER_TRILINEAR", "gsk_path_builder_new",
 	"gsk_path_builder_move_to", "gsk_path_builder_line_to", "gsk_path_builder_add_rounded_rect", "gsk_path_builder_to_path", "gsk_stroke_new",
-	"gsk_renderer_render_texture", "pango_layout_set_text", "pango_layout_set_single_paragraph_mode", "pango_layout_set_width", "pango_layout_set_wrap",
+	"gsk_renderer_render_texture", "pango_layout_set_text", "pango_layout_set_single_paragraph_mode", "pango_layout_set_attributes", "pango_layout_set_width", "pango_layout_set_wrap",
 	"pango_layout_get_line_count", "pango_layout_get_size", "pango_attr_list_new", "pango_attr_list_insert", "pango_attr_foreground_new",
 	"pango_attr_foreground_alpha_new", "PANGO_WRAP_WORD_CHAR", "PANGO_ELLIPSIZE_END", "PANGO_ELLIPSIZE_NONE", "gtk_window_new", "gtk_window_set_title",
 	"gtk_window_set_default_size", "gtk_window_present", "gtk_window_destroy", "gtk_window_set_child", "gtk_window_set_titlebar",
@@ -567,7 +567,8 @@ symbols = [
 	"gtk_widget_unparent", "gtk_widget_get_parent", "gtk_widget_get_width", "gtk_widget_get_height", "gtk_widget_measure", "gtk_widget_size_allocate",
 	"gtk_widget_queue_allocate", "gtk_widget_queue_resize", "gtk_widget_compute_point", "gtk_widget_compute_bounds", "gtk_widget_create_pango_layout",
 	"gtk_widget_get_color", "gtk_label_get_layout", "pango_layout_copy", "pango_layout_set_height", "pango_layout_set_ellipsize",
-	"pango_attr_size_new_absolute", "pango_attr_weight_new", "GTK_ACCESSIBLE_ROLE_FORM", "GTK_ACCESSIBLE_ROLE_GROUP", "GTK_ACCESSIBLE_ROLE_TOOLBAR",
+	"pango_attr_size_new_absolute", "pango_attr_weight_new", "pango_attr_family_new",
+	"pango_font_description_from_string", "pango_font_description_get_family", "GTK_ACCESSIBLE_ROLE_FORM", "GTK_ACCESSIBLE_ROLE_GROUP", "GTK_ACCESSIBLE_ROLE_TOOLBAR",
 	"GTK_ACCESSIBLE_ROLE_DIALOG", "GTK_ACCESSIBLE_ROLE_IMG", "gtk_widget_add_controller", "gtk_event_controller_focus_new", "gtk_widget_realize",
 	"gtk_widget_pick", "GTK_PICK_DEFAULT", "gtk_widget_get_css_name", "gtk_widget_remove_controller", "gtk_widget_insert_action_group",
 	"GTK_ORIENTATION_HORIZONTAL", "GTK_ORIENTATION_VERTICAL", "gtk_event_controller_legacy_new", "gtk_event_controller_set_propagation_phase",
@@ -623,6 +624,7 @@ GtkTransform = { types = ["GskTransform"], release = "gsk_transform_unref", null
 GtkStroke = { types = ["GskStroke"], release = "gsk_stroke_free" }
 GtkDownloader = { types = ["GdkTextureDownloader"], release = "gdk_texture_downloader_free" }
 GtkTextLooks = { types = ["PangoAttrList"], retain = "pango_attr_list_ref", release = "pango_attr_list_unref" }
+GtkFontWords = { types = ["PangoFontDescription"], release = "pango_font_description_free", nullable = true }
 GtkTextLook = { types = ["PangoAttribute"], release = "pango_attribute_destroy" }
 
 [native.bindings.errors]
@@ -659,6 +661,9 @@ gsk_path_builder_new.thread = "ui"
 gsk_stroke_new.thread = "ui"
 pango_attr_size_new_absolute.thread = "ui"
 pango_attr_weight_new.thread = "ui"
+pango_attr_family_new.thread = "ui"
+pango_font_description_from_string.thread = "ui"
+pango_layout_set_attributes = { parameters = { attrs = "nullable" } }
 pango_attr_foreground_new.thread = "ui"
 pango_attr_foreground_alpha_new.thread = "ui"
 gtk_window_new.thread = "ui"

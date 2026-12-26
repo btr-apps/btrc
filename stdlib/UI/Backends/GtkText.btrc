@@ -32,9 +32,23 @@ void addLook(GtkTextLooks looks, GtkTextLook? look) {
 	}
 }
 
+/// How much larger the desktop shows texts, which a person sets, such as under "Accessibility" in GNOME.
+f64 textScaleNow() {
+	i32 dpi = numberOf(need(gtk_settings_get_for_display(Gtk.display()), "gtk_settings_get_for_display"), "gtk-xft-dpi");
+	return dpi > 0 ? f64(dpi) / USUAL_DPI : 1.0;
+}
+
+/// The font family `own`, and after it the one of the system for a computer that hasn't got it, as Pango reads both.
+string familiesOf(string own) {
+	GtkFontWords? system = pango_font_description_from_string(wordsOf(need(gtk_settings_get_for_display(Gtk.display()), "gtk_settings_get_for_display"), "gtk-font-name"));
+	string? usual = system == null ? null : pango_font_description_get_family(system);
+	return usual == null ? own : f"{own},{usual}";
+}
+
 /// The looks of a label's text in a font and a color of the app's own, or null when the theme says both.
 GtkTextLooks? labelLooks(TextFont font, Color? color, f64 textScale) {
-	if (font.role != null && color == null) {
+	string? family = font.family;
+	if (font.role != null && family == null && color == null) {
 		return null;
 	}
 	GtkTextLooks? looks = pango_attr_list_new();
@@ -44,6 +58,9 @@ GtkTextLooks? labelLooks(TextFont font, Color? color, f64 textScale) {
 	if (font.role == null) {
 		addLook(looks, pango_attr_size_new_absolute(i32(font.size * textScale * PANGO_UNITS)));
 		addLook(looks, pango_attr_weight_new(weightOf(font.weight)));
+	}
+	if (family != null) {
+		addLook(looks, pango_attr_family_new(familiesOf(family)));
 	}
 	if (color != null) {
 		// Pango has 16 bits for each channel.
@@ -89,11 +106,9 @@ class GtkTextMeasurer implements ITextMeasurer {
 	private const HandleMap<View, GtkObject> widgets = HandleMap<View, GtkObject>();
 	private const HandleMap<View, SetLabel> texts = HandleMap<View, SetLabel>();
 	private const GtkObject plain;
-	private const GtkObject settings;
 
 	GtkTextMeasurer() {
 		self.plain = need(gtk_label_new(""), "gtk_label_new");
-		self.settings = need(gtk_settings_get_for_display(Gtk.display()), "gtk_settings_get_for_display");
 	}
 
 	/// Measures `node` by its `widget`.
@@ -106,13 +121,7 @@ class GtkTextMeasurer implements ITextMeasurer {
 		self.texts.remove(node);
 	}
 
-	/// How much larger the desktop shows texts, which a person sets, such as under "Accessibility" in GNOME.
-	@ui public f64 textScale {
-		get {
-			i32 dpi = numberOf(self.settings, "gtk-xft-dpi");
-			return dpi > 0 ? f64(dpi) / USUAL_DPI : 1.0;
-		}
-	}
+	@ui public f64 textScale { get => textScaleNow(); }
 
 	/// How high one line of the usual text is. A new label has the font of now, since GTK tells one outside of a window of no change.
 	f64 lineHeight { get => naturalSize(need(gtk_label_new(""), "gtk_label_new")).height; }

@@ -8,6 +8,8 @@ const u32 GTK_MAJOR = 4;
 const u32 GTK_LEAST_MINOR = 12;
 /// The first with a setting for the contrast and for light and dark.
 const u32 GTK_CONTRAST_MINOR = 20;
+/// The version from which on a style sheet can have variables, which libadwaita takes its colors from since 1.6.
+const u32 GTK_VARIABLES_MINOR = 16;
 /// The version from which on GTK knows that a person wants less motion.
 const u32 GTK_MOTION_MINOR = 22;
 
@@ -41,6 +43,10 @@ i32 numberOf(GtkObject object, string property) {
 /// The value of a `property` that is an enum.
 i32 choiceOf(GtkObject object, string property) {
 	return g_value_get_enum(propertyOf(object, property));
+}
+
+string wordsOf(GtkObject object, string property) {
+	return g_value_get_string(propertyOf(object, property)) || "";
 }
 
 bool flagOf(GtkObject object, string property) {

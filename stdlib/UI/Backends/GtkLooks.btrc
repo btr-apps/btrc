@@ -5,11 +5,12 @@
 
 import Library.Geometry.Rect;
 import Library.Image.Color;
-import Library.UI.Backends.GtkLibrary;
+import Library.UI.Backends.{GtkLibrary, GtkProgram};
 import Library.UI.ControlCatalog;
 import Library.UI.Layout.{FormLook, ViewLook};
 import Library.UI.MaterialCatalog;
 import Library.UI.RawGtk;
+import Library.UI.Theme;
 import Library.UI.ThemeCatalog;
 
 /// GTK's priority for the style sheet of an app.
@@ -251,12 +252,19 @@ struct Look {
 		}
 		TextFont? font = self.font;
 		if (font != null) {
-			rules = f"{rules}font-size: {font.size}px;font-weight: {weightOf(font.weight)};";
+			string? family = font.family;
+			rules = font.role != null ? rules : f"{rules}font-size: {font.size}px;font-weight: {weightOf(font.weight)};";
+			rules = family == null ? rules : f"{rules}font-family: {quoted(family)};";
 		}
 		rules = self.radius > 0.0 ? f"{rules}border-radius: {self.radius}px;" : rules;
 		// The theme would take its time for each color, and the window counts that itself.
 		return rules.isEmpty ? "" : f"{rules}transition: none;";
 	}
+}
+
+/// The font families `families`, which are separated by commas, as a style sheet writes them.
+string quoted(string families) {
+	return string.join(families.replace("\"", "").split(",").map<string>((family) => f"\"{family.trim()}\""), ", ");
 }
 
 /// The color of a node as a style sheet writes it: the theme's for an `ink`, or the app's own, or "" for none.
@@ -319,10 +327,16 @@ class GtkLooks {
 	private const GtkObject inks;
 	/// The colors that GTK has told, as long as they are the ones of the theme.
 	private const Map<Ink, Color> colors = Map<Ink, Color>();
+	/// The look of the app's own, with its colors for all windows, and the mode that it's shown in.
+	private Theme? theme = null;
+	private ThemeSheet? themeSheet = null;
+	private const GtkProgram program;
+	private ThemeMode mode = ThemeMode.Light;
 	/// Whether the theme has a high contrast now.
 	bool isStrong { get; private set; } = false;
 
 	GtkLooks() {
+		self.program = GtkProgram.shared();
 		if (!Gtk.hasAdwaita()) {
 			GtkLooks.add(plainColors());
 		}
@@ -330,8 +344,36 @@ class GtkLooks {
 		self.inks = GtkLooks.add(inkSheet(false));
 	}
 
-	/// The theme's color for `ink`, which GTK works out for a text that nobody sees.
+	/// Shows what the backend paints and the accent of the controls in the colors of `theme`, or in the system's.
+	void use(Theme? theme) {
+		self.theme = theme;
+		self.showTheme();
+	}
+
+	private void showTheme() {
+		Theme? theme = self.theme;
+		self.forgetColors();
+		if (theme == null) {
+			self.themeSheet = null;
+			return;
+		}
+		ThemeSheet sheet = self.themeSheet || self.program.themeSheet();
+		self.themeSheet = sheet;
+		sheet.show(themeRules(theme, self.mode));
+	}
+
+	/// The font of a drawn text that is for `role`.
+	TextFont fontOf(Font role) {
+		TextFont usual = TextFont.of(role);
+		return self.theme?.fontOf(usual) || usual;
+	}
+
+	/// The color for `ink`: the app's own, or the one of the desktop, which GTK works out for a text that nobody sees.
 	Color colorOf(Ink ink) {
+		Color? own = self.theme?.colorOf(ink, self.mode);
+		if (own != null) {
+			return own;
+		}
 		Color? known = self.colors[ink];
 		if (known != null) {
 			return known;
@@ -417,6 +459,7 @@ class GtkLooks {
 
 	/// Shows the program light, dark or with a high contrast. As long as that is the system's own setting, it follows the system.
 	void setTheme(ThemeMode mode) {
+		self.mode = mode;
 		bool isDark = mode != ThemeMode.Light;
 		bool isStrong = mode == ThemeMode.HighContrast;
 		GtkObject settings = need(gtk_settings_get_for_display(Gtk.display()), "gtk_settings_get_for_display");
@@ -433,7 +476,7 @@ class GtkLooks {
 		} else {
 			setFlag(settings, "gtk-application-prefer-dark-theme", isDark);
 		}
-		self.forgetColors();
+		self.showTheme();
 		if (isStrong != self.isStrong) {
 			self.isStrong = isStrong;
 			gtk_css_provider_load_from_string(self.inks, inkSheet(isStrong));
@@ -444,6 +487,43 @@ class GtkLooks {
 			gtk_style_context_remove_provider_for_display(Gtk.display(), before);
 		}
 	}
+}
+
+/// The colors of an app's own look in `mode`: for what the backend paints itself, which are the ground of the window, the texts on it,
+/// the groups of a form and its own boxes, and the accent for the controls of libadwaita. The rest stays the system's.
+string themeRules(Theme theme, ThemeMode mode) {
+	Vector<string> rules = [];
+	Color? ground = theme.colorOf(Ink.Canvas, mode);
+	Color? text = theme.colorOf(Ink.TextPrimary, mode);
+	Color? surface = theme.colorOf(Ink.Surface, mode);
+	Color? raised = theme.colorOf(Ink.Elevated, mode);
+	Color? border = theme.colorOf(Ink.Border, mode);
+	Color? accent = theme.colorOf(Ink.Accent, mode);
+	Color? onAccent = theme.colorOf(Ink.AccentForeground, mode);
+	if (ground != null) {
+		rules.push(f".btrc-ground \{ background-color: {cssColor(ground)}; \}");
+	}
+	if (text != null) {
+		rules.push(f".btrc-ground, .btrc-ground .card, .btrc-popover, .btrc-sheet, .btrc-osd, .btrc-ground bottom-sheet > sheet \{ color: {cssColor(text)}; \}");
+	}
+	if (surface != null) {
+		rules.push(f".btrc-sidebar, .btrc-toolbar \{ background-color: {cssColor(surface)}; \}");
+	}
+	if (raised != null) {
+		rules.push(f".btrc-ground .card, .btrc-popover, .btrc-sheet, .btrc-osd, .btrc-ground bottom-sheet > sheet \{ background-color: {cssColor(raised)}; \}");
+	}
+	if (border != null) {
+		rules.push(f".btrc-line-above \{ box-shadow: inset 0 1px {cssColor(border)}; \}");
+	}
+	if (accent != null && onAccent != null) {
+		string back = cssColor(accent);
+		string front = cssColor(onAccent);
+		rules.push(f"@define-color accent_bg_color {back};\n@define-color accent_color {back};\n@define-color accent_fg_color {front};");
+		if (Gtk.isAtLeast(GTK_VARIABLES_MINOR)) {
+			rules.push(f":root \{ --accent-bg-color: {back}; --accent-color: {back}; --accent-fg-color: {front}; \}");
+		}
+	}
+	return string.join(rules, "\n");
 }
 
 /// The room and the corners of libadwaita, and rows with room for a text of `lineHeight`. Its dialogs are sheets in a window as narrow

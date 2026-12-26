@@ -124,6 +124,12 @@ class SidebarPeer {
 	}
 }
 
+/// What of `font` the theme doesn't say, in points of the screen, or null.
+TextFont? ownFontOf(TextFont font, f64 textScale) {
+	string? family = font.family != null ? familiesOf(font.family) : null;
+	return font.role == null ? TextFont(font.size * textScale, font.weight, family) : family == null ? null : font.withFamily(family);
+}
+
 /// What the backend keeps for a node as long as it exists.
 class NodePeer {
 	const ControlKind kind;
@@ -203,18 +209,18 @@ class NodePeer {
 	}
 
 	/// Makes GTK's widgets for a node of `kind`. The node of a window takes the window's box `root`.
-	static NodePeer of(ControlKind kind, PlacedBox? root, ThemeMode theme, PlacingCalls calls) {
+	static NodePeer of(ControlKind kind, PlacedBox? root, GtkLooks looks, PlacingCalls calls) {
 		if (kind == ControlKind.Viewport) {
 			GtkObject view = need(gtk_scrolled_window_new(), "gtk_scrolled_window_new");
 			return NodePeer(kind, view, null, ScrollPeer(view, calls), null, null);
 		}
 		if (kind == ControlKind.Canvas) {
-			GtkDrawing drawing = GtkDrawing(theme);
+			GtkDrawing drawing = GtkDrawing(looks);
 			return NodePeer(kind, drawing.widget, null, null, drawing, null);
 		}
 		if (kind == ControlKind.Image) {
 			PlacedBox box = PlacedBox(calls);
-			GtkDrawing drawing = GtkDrawing(theme);
+			GtkDrawing drawing = GtkDrawing(looks);
 			box.add(drawing.widget);
 			return NodePeer(kind, box.widget, box, null, drawing, null);
 		}
@@ -365,7 +371,7 @@ class NodePeer {
 		Color? border = tree.borderColorOf(node);
 		// Only what the app draws has the app's corners. All else keeps the theme's.
 		f64 radius = background.isEmpty && border == null ? 0.0 : tree.cornerRadiusOf(node);
-		Look look = Look(background, isLabel ? "" : cssColorOf(textColor, textInk, true, isStrong), border, tree.borderWidthOf(node), radius, isLabel || font.role != null ? null : TextFont(font.size * textScale, font.weight));
+		Look look = Look(background, isLabel ? "" : cssColorOf(textColor, textInk, true, isStrong), border, tree.borderWidthOf(node), radius, isLabel ? null : ownFontOf(font, textScale));
 		self.setLook(looks, looks.take(look));
 		if (look.hasOwnColor && self.ownLook == null) {
 			self.ownLook = OwnLook(self.widget);

@@ -2,8 +2,8 @@
 //!
 //! The window's own renderer draws the widgets into a texture, and its pixels are copied into the frame.
 
-import Library.Geometry.Rect;
-import Library.UI.Backends.{GtkDrawing, GtkLibrary};
+import Library.Geometry.{Point, Rect};
+import Library.UI.Backends.{GtkDrawing, GtkLibrary, GtkWindow};
 import Library.UI.FrameBuffer;
 import Library.UI.RawGtk;
 
@@ -40,4 +40,14 @@ void captureWindow(GtkObject window, Rect area, f64 scale, FrameBuffer into) {
 	}
 	gdk_texture_downloader_set_format(copier, code(GDK_MEMORY_R8G8B8A8()));
 	gdk_texture_downloader_download_into(copier, into.surface.bytes, u64(into.surface.strideBytes));
+}
+
+/// Draws what is in `window` for `scale` pixels a point.
+void captureContent(GtkWindow? window, f64 scale, FrameBuffer into) {
+	if (window == null || window.isClosed) {
+		throw StateError("GtkBackend.captureFrame needs an attached window");
+	}
+	Point origin = window.contentOrigin;
+	Size size = window.contentSize;
+	captureWindow(window.widget, Rect(origin.x, origin.y, size.width, size.height), scale, into);
 }
