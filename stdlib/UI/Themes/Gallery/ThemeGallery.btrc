@@ -49,7 +49,7 @@ class CellPicture {
 /// chooses the theme and the mode above.
 ///
 /// ```btrc ignore
-/// UI.run((commands) => ThemeGallery.window(commands, [GalleryTheme("San Jose", () => SanJose()), GalleryTheme("Mine", () => Brand())]));
+/// UI.run((commands) => [ThemeGallery.window(commands, [GalleryTheme("San Jose", () => SanJose()), GalleryTheme("Mine", () => Brand())])]);
 /// ```
 public class ThemeGallery {
 	public static Window window(Commands commands, Vector<GalleryTheme> themes) {

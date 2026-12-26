@@ -1,0 +1,11 @@
+//! ThemeGalleryApp: opens the gallery with all themes.
+
+import Library.UI.Themes.{MountainView, SanJose, SoMa};
+import Library.UI.Themes.Gallery.ThemeGallery;
+import Library.UI.View.UI;
+
+void main() {
+	UI.run((commands) => [ThemeGallery.window(commands, [
+		GalleryTheme("SoMa", () => SoMa()), GalleryTheme("Mountain View", () => MountainView()), GalleryTheme("San Jose", () => SanJose()),
+	])]);
+}
