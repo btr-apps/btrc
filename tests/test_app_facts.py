@@ -48,7 +48,7 @@ import WindowsApp.WindowsFolder;
 /// What an APK has beside its classes and libraries.
 MemoryRange<u8> partsForAndroid(AppFacts app) {
 	Archive archive = Archive();
-	archive.add("AndroidManifest.xml", writeManifest(app, JavaClass("btrc/Songs\\nandroid/app/Activity\\nsystem"), false, false));
+	archive.add("AndroidManifest.xml", writeManifest(app, JavaClass("btrc/Songs\\nandroid/app/Activity\\nsystem"), 29, false, false));
 	addIcon(archive, app.icon);
 	MemoryRange<u8> directory = archive.directory();
 	ByteWriter whole = ByteWriter();
@@ -376,7 +376,11 @@ class PackageFilesTests(unittest.TestCase):
             self.assertFalse(made.diagnostics, made.diagnostics)
             self.assertEqual(printed(made.executable), said)
             self.assertEqual(cli.main(["bundle", str(app), "--store", str(room / "store"), "--identity", "-", "--out", str(room / "out")]), 0)
-            brought = room / "out" / ("Songs.app/Contents/Resources/Files" if sys.platform == "darwin" else "Songs/share/songs")
+            brought = room / "out/Songs.app/Contents/Resources/Files"
+            if sys.platform != "darwin":
+                with tarfile.open(room / "out/Songs.tar.gz") as archive:
+                    archive.extractall(room / "unpacked", filter="data")
+                brought = room / "unpacked/Songs/share/Songs"
             self.assertEqual({each.relative_to(brought).as_posix(): each.read_text() for each in brought.rglob("*") if each.is_file()}, names)
             # A package that the app no longer has a module of brings nothing any more.
             (app / "Main.btrc").write_text(READER.replace("import Figtree.Figtree;\n", "").replace("figtree()", '"none"'))
