@@ -1,0 +1,24 @@
+//! Moved from test_gpu_mixed.Mixed.
+
+import GPUTests.Mixed.TheHostProgramRuns.Shared;
+import Library.Core.Collections.Handle;
+import Library.Core.GPU.GPUArguments;
+import Library.Testing.Test;
+
+public class Stored { public Stored() {} }
+
+class Host {
+	string name;
+	Vector<i32> all = [];
+	Host(string name) { self.name = name; }
+	string shown() { return f"{self.name} {self.all.length}"; }
+	i32 count() { return i32(self.all.length); }
+}
+
+@gpu(compute) public void fill(ReadWriteBuffer<f32> output) { output[GPU.globalId().x] = twice(3.0); }
+
+@test void theHostProgramRuns() {
+	Test.prints(["host 0 true 4"]);
+	ReadWriteBuffer<f32> output = GPUArguments.buffer(Handle<Stored>());
+	Console.print(f"{Host("host").shown()} {GPUArguments.isCompute(GPU.call(fill, output))} {twice(2.0)}");
+}

@@ -1,0 +1,5 @@
+import ConcurrencyErrors.Effects.DirectAndTransitiveEffectViolations17.Leaf;
+
+public void step() {
+	waitGpu();
+}

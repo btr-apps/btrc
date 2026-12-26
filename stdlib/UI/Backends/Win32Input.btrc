@@ -1,0 +1,137 @@
+//! Win32Input: what a person does in a window of Windows, as events for its `UISession`.
+//!
+//! The controls of Windows work by themselves. The session gets the presses and drags on other views, the wheel, and the keys.
+
+import Library.Core.Collections.Handle;
+import Library.Geometry.Point;
+import Library.UI.Backends.{Win32Areas, Win32Constants, Win32Keys, Win32Palette, Win32Program, Win32Scroll};
+import Library.UI.ControlCatalog;
+import Library.UI.Input.{HeldKeys, Keymap};
+import Library.UI.Inspection;
+import Library.UI.Win32.RawWin32;
+import Library.UI.Tree.Session;
+import Library.UI.View.View;
+
+/// How much larger one notch of the wheel with Control makes a content.
+const f64 ZOOM_NOTCH = 1.1;
+
+/// When the message came that is handled now, in nanoseconds.
+i64 messageNanos() {
+	return i64(u32(GetMessageTime())) * 1000000;
+}
+
+class Win32Input {
+	/// Whether the session has the press that is going on.
+	private bool hasPress = false;
+	const Win32Scroll scroll = Win32Scroll();
+
+	Win32Input() {}
+
+	/// Handles a message of the pointer in `area` at the point `at` of the window. Returns whether the area has to be drawn again.
+	bool pointer(UISession session, Win32Area area, u32 message, Point at) {
+		HeldKeys held = heldKeys();
+		switch (message) {
+			case WM_LBUTTONDOWN:
+				if (self.scroll.press(session, area.rect, at)) {
+					SetCapture(area.window);
+					return true;
+				}
+				self.press(session, area.window, at);
+				return false;
+			case WM_MOUSEMOVE:
+				if (self.scroll.drag(session, area.rect, at)) {
+					return true;
+				}
+				if (self.hasPress) {
+					session.dispatchEvent(UISyntheticEvent.PointerMove(at.x, at.y, messageNanos(), held));
+					return false;
+				}
+				bool isView = !area.node.isNone && session.host.tree.isValid(area.node) && session.host.tree.kindOf(area.node) == ControlKind.Viewport;
+				// Something else can lie over the scroll view there.
+				bool isSeen = isView && self.scroll.scrollerOf(session.host, session.host.hitTest(at.x, at.y)) == area.node;
+				return self.scroll.hover(session, isSeen ? area.node : Handle(), area.rect, at);
+			case WM_MOUSELEAVE:
+				return self.scroll.hover(session, Handle(), area.rect, at);
+			case WM_LBUTTONUP:
+				if (self.scroll.release()) {
+					ReleaseCapture();
+					return true;
+				}
+				if (self.hasPress) {
+					self.hasPress = false;
+					ReleaseCapture();
+					session.dispatchEvent(UISyntheticEvent.PointerUp(at.x, at.y, messageNanos(), held));
+				}
+				return false;
+			case WM_CAPTURECHANGED:
+				// Windows gives the pointer to another window.
+				if (self.hasPress) {
+					self.hasPress = false;
+					session.dispatchEvent(UISyntheticEvent.PointerCancel(messageNanos()));
+				}
+				return self.scroll.release();
+			default:
+				return false;
+		}
+	}
+
+	/// Gives a press to the session, and the pointer to `window` until it is released.
+	void press(UISession session, HWND window, Point at) {
+		self.scroll.stop();
+		self.hasPress = session.dispatchEvent(UISyntheticEvent.PointerDown(at.x, at.y, messageNanos(), heldKeys()));
+		if (self.hasPress) {
+			SetCapture(window);
+		}
+	}
+
+	/// Handles a turn of the wheel by `turn`, of which a notch is 120, or two fingers on a touch pad, which send small parts of one.
+	void wheel(UISession session, Point at, i32 turn, bool isAcross, Win32Choices choices) {
+		HeldKeys held = heldKeys();
+		if (held.ctrl) {
+			session.dispatchEvent(UISyntheticEvent.Pinch(at.x, at.y, Math.pow(ZOOM_NOTCH, f64(turn) / WHEEL_NOTCH)));
+			return;
+		}
+		bool isSideways = isAcross || held.shift;
+		f64 way = f64(turn) / WHEEL_NOTCH * (isSideways ? choices.wheelAcross : choices.wheelDown) * WHEEL_LINE;
+		bool hasNotches = turn % i32(WHEEL_NOTCH) == 0;
+		// Away from the person is up, but to the right.
+		self.scroll.scroll(session, at, isAcross ? way : (held.shift ? -way : 0.0), isSideways ? 0.0 : -way, hasNotches);
+	}
+
+	/// Gives a key to the session before Windows gets it, and returns true if Windows shouldn't. `field` is the field in which a person
+	/// types now, and `isTheirs` says that Windows' own control needs all keys, such as an open list.
+	bool key(UISession session, HWND? field, bool isTheirs, u64 key, i64 about) {
+		if (isTheirs || key == VK_PROCESSKEY) {
+			return false;
+		}
+		KeyChord? pressed = chordOf(key, about);
+		if (pressed == null) {
+			return false;
+		}
+		if (field == null) {
+			return session.pressKey(pressed);
+		}
+		string name = pressed.key;
+		HeldKeys held = heldKeys();
+		bool isReturn = name == "return" || name == "enter";
+		bool isWriting = held.ctrl == held.alt && !held.meta;
+		if (isWriting && !isReturn && name != "escape" && name != "tab") {
+			return false;
+		}
+		if (held == HeldKeys(ctrl = true)) {
+			if (name == "a") {
+				SendMessageW(field, EM_SETSEL, 0, -1);
+				return true;
+			}
+			if (name == "c" || name == "v" || name == "x" || name == "z") {
+				return false;
+			}
+		}
+		bool isTaken = session.pressKey(pressed);
+		if (isReturn && !session.isClosed && GetFocus()?.rawAddress() == field.rawAddress()) {
+			SendMessageW(field, EM_SETSEL, 0, -1);
+		}
+		// Windows would only beep for these.
+		return isTaken || isReturn || name == "escape" || name == "tab";
+	}
+}

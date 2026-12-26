@@ -1,0 +1,17 @@
+//! Moved from test_properties.Properties.
+
+class A {
+	public i64 other { get; set; } = 0;
+}
+
+class B extends A {
+	public i64 own { get; set; }
+	public B() {
+		self.other = 1; // 3: error E0116: 'self' can't be used until the constructor sets 'own'
+		self.own = 2;
+	}
+}
+
+void propertyMisusesReportRealNames16() {
+	Console.print(true);
+}

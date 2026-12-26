@@ -1,0 +1,35 @@
+//! Moved from test_image_profiles.InkColors.
+
+import Library.Image.{Color, ColorSpace, Exif, ExifTables, Image, JPEGCodec, PixelFormat, PNGCodec, QOICodec};
+import Library.System.File;
+import Library.Testing.Test;
+
+string space(Image image) {
+	ColorSpace? space = image.colorSpace;
+	return space == null ? "none" : space.name;
+}
+
+string pixel(Image image, i64 x = 0) {
+	Color atR = image.colorAt(x, 0); u8 r = atR.r; u8 g = atR.g; u8 b = atR.b; u8 a = atR.a;
+	return f"{r} {g} {b} {a}";
+}
+
+@test void theColorsOfInksCountAgainstTheLimit() {
+	Test.prints([
+		"JPEG: decoding takes 19200 bytes besides the image, and maxBytes allows 8192",
+		"JPEG: decoding takes 649056 bytes besides the image, and maxBytes allows 600000", "649056 whole",
+	]);
+	MemoryRange<u8> file = File.readBytes("data/TheColorsOfInksCountAgainstTheLimit/inks.jpg");
+	i64 needed = 0;
+	Vector<i64> limits = [8192, 600000, 1000000];
+	for most in limits {
+		try {
+			Image image = JPEGCodec.decode(file, needed > 0 ? needed : most);
+			Console.print(f"{needed} {image.problem || "whole"}");
+			return;
+		} catch (OutOfMemory error) {
+			Console.print(error.message());
+			needed = most == 8192 ? 0 : error.requested;
+		}
+	}
+}

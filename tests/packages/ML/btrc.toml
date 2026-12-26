@@ -1,0 +1,4 @@
+# Tests. Most were moved from Python by move.py.
+[package]
+name = "MLTests"
+stdlib = ["Library.Core", "Library.GPU", "Library.ML", "Library.System", "Library.Testing"]

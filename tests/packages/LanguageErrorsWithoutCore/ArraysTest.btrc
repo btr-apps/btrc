@@ -1,0 +1,7 @@
+//! Moved from test_fixed_arrays.Arrays.
+
+void a() { var n = [i32(1), 2]; } // 20: error E0133: 'Vector' is needed here, and no prelude of this package declares it: Library.Core does
+
+i32 b(i32[2] m, i64 at) { return m[at]; } // 36: error E0133: this index isn't proven to be in range: compare it with the length (for a check, 'Error' is needed here, and no prelude of this package declares it: Library.Core does)
+
+void aPackageWithNoPreludeHasArraysWhereOneIsExpected() {}

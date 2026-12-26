@@ -1,0 +1,81 @@
+//! Moved from test_properties.Properties.
+
+import Library.Testing.Test;
+
+interface INamed {
+	i64 score { get; set; }
+	i64 doubled { get; }
+}
+
+interface IBox<T> {
+	T item { get; set; }
+}
+
+class GenericBox<T> implements IBox<T> {
+	public T item { get; set; }
+	public GenericBox(T item) { self.item = item; }
+}
+
+abstract class Base {
+	public abstract i64 weight { get; }
+	public abstract i64 meter { get; set; }
+	public abstract i64 initProp { get; set; }
+	public i64 bonus { get => 10; }
+	public i64 guarded { get; private set; } = 3;
+}
+
+class Child extends Base implements INamed {
+	private i64 w;
+	public i64 score { get; set; } = 0;
+	public override i64 meter { get; set; } = 5;
+	public override i64 initProp { get; set; }
+
+	public Child(i64 w) {
+		self.w = w;
+		self.initProp = w * 10;
+	}
+
+	public override i64 weight { get => self.w; }
+	public override i64 bonus { get => 25; }
+	public override i64 guarded { get => 30; }
+	public i64 doubled { get => self.score * 2; }
+}
+
+class GrandChild extends Child {
+	public GrandChild(i64 w) {
+		super(w);
+	}
+
+	public override i64 meter {
+		get => self.weight + 100;
+		set { self.score = value; }
+	}
+}
+
+@test void overrideAbstractAndInterfaceProperties() {
+	Test.prints(["7", "5", "12", "70", "25", "30", "9", "18", "103", "42", "71", "55", "88"]);
+	Base b = Child(7);
+	Console.print(b.weight);
+	Console.print(b.meter);
+	b.meter += 7;
+	Console.print(b.meter);
+	Console.print(b.initProp);
+	Console.print(b.bonus);
+	Console.print(b.guarded);
+	INamed n = Child(1);
+	n.score = 9;
+	Console.print(n.score);
+	Console.print(n.doubled);
+	GrandChild g = GrandChild(3);
+	Base bg = g;
+	Console.print(bg.meter);
+	bg.meter = 42;
+	Console.print(g.score);
+	Child ch = Child(7);
+	ch.initProp += 1;
+	Console.print(ch.initProp);
+	IBox<i64> ib = GenericBox<i64>(55);
+	Console.print(ib.item);
+	ib.item = 88;
+	Console.print(ib.item);
+}

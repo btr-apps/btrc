@@ -1,0 +1,169 @@
+//! Main: an object of the program with the three interfaces that UI Automation wants, asked as Windows asks it.
+
+import ComObject.Raw;
+
+const i32 S_OK = 0;
+const i32 E_NOTIMPL = -2147467263;
+const i32 E_NOINTERFACE = -2147467262;
+/// Another com-sink's object, which becomes a part of the one that was asked.
+const i32 PART = 2;
+
+/// The numbers of the interfaces.
+class Numbers {
+	const GUID unknown = guid(0, 0, 0, [0xc0, 0, 0, 0, 0, 0, 0, 0x46]);
+	const GUID accessible = guid(0x618736e0, 0x3c3d, 0x11cf, [0x81, 0x0c, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71]);
+	const GUID simple = guid(0xd6dd68d1, 0x86fd, 0x4332, [0x86, 0x66, 0x9a, 0xbe, 0xde, 0xa2, 0xd2, 0x4c]);
+	const GUID fragment = guid(0xf7063da8, 0x8359, 0x439c, [0x92, 0x97, 0xbb, 0xc5, 0x29, 0x9a, 0x7d, 0x87]);
+	const GUID root = guid(0x620ce2a5, 0xab8f, 0x40a9, [0x86, 0xcb, 0xde, 0x3c, 0x75, 0x59, 0x9b, 0x58]);
+
+	Numbers() {}
+}
+
+GUID guid(u32 first, u16 second, u16 third, Vector<u8> rest) {
+	GUID made = GUID(first, second, third);
+	for (i64 i = 0; i < 8; i += 1) {
+		made.Data4[i] = rest[i];
+	}
+	return made;
+}
+
+/// What a screen reader gets of one element.
+class Element {
+	SimpleSink? simple = null;
+	FragmentSink? fragment = null;
+	RootSink? root = null;
+	const Numbers numbers;
+	i64 parts = 0;
+	i64 focused = 0;
+	i32 pattern = 0;
+
+	Element(Numbers numbers) {
+		self.numbers = numbers;
+	}
+
+	/// Makes the object, whose other interfaces come when they are asked for.
+	IRawElementProviderSimple show() {
+		FragmentSink fragment = FragmentSink(
+			(i32 _way, ForeignWriteView _result) => E_NOTIMPL,
+			(ForeignWriteView _result) => E_NOTIMPL,
+			(ForeignWriteView _result) => E_NOTIMPL,
+			(ForeignWriteView _result) => E_NOTIMPL,
+			() => @weak(self)?.focus() || E_NOTIMPL,
+			(ForeignWriteView _result) => E_NOTIMPL);
+		self.fragment = fragment;
+		RootSink root = RootSink(
+			(f64 _x, f64 _y, ForeignWriteView _result) => E_NOTIMPL,
+			(ForeignWriteView _result) => E_NOTIMPL);
+		self.root = root;
+		SimpleSink simple = SimpleSink(
+			(ForeignWriteView _result) => E_NOTIMPL,
+			(i32 id, ForeignWriteView _result) => @weak(self)?.askPattern(id) || E_NOTIMPL,
+			(i32 _id, ForeignWriteView _result) => E_NOTIMPL,
+			(ForeignWriteView _result) => E_NOTIMPL,
+			(ForeignReadView _id, ForeignWriteView result) => @weak(self)?.nextPart(result) || E_NOINTERFACE);
+		self.simple = simple;
+		return given(ownSimple(simple, self.numbers.simple));
+	}
+
+	@noThrow i32 focus() {
+		self.focused += 1;
+		return S_OK;
+	}
+
+	@noThrow i32 askPattern(i32 id) {
+		self.pattern = id;
+		return S_OK;
+	}
+
+	@noThrow i32 nextPart(ForeignWriteView result) {
+		FragmentSink? fragment = self.fragment;
+		RootSink? root = self.root;
+		self.parts += 1;
+		try {
+			if (self.parts == 1 && fragment != null) {
+				fragmentPart(fragment, self.numbers.fragment, result.rawAddress());
+				return PART;
+			}
+			if (self.parts == 2 && root != null) {
+				rootPart(root, self.numbers.root, result.rawAddress());
+				return PART;
+			}
+		} catch (IError error) {
+			return E_NOINTERFACE;
+		}
+		return E_NOINTERFACE;
+	}
+
+	@ui void end() {
+		self.simple?.close();
+		self.fragment?.close();
+		self.root?.close();
+	}
+}
+
+T given<T>(T? object) {
+	if (object == null) {
+		throw StateError("no object");
+	}
+	return object;
+}
+
+/// How many references the object has.
+u32 count(IRawElementProviderSimple object) {
+	addSimple(object);
+	return releaseSimple(object);
+}
+
+u64 place(ForeignReadView? object) {
+	return given(object).rawAddress();
+}
+
+/// Asks the object from all sides, and leaves one reference to it.
+IRawElementProviderFragmentRoot ask(Element element, Numbers numbers) {
+	IRawElementProviderSimple simple = element.show();
+	Console.print(f"{count(simple)} references: the program's, and this one");
+	IRawElementProviderFragmentRoot root = given(rootOf(simple, numbers.root));
+	IRawElementProviderFragment fragment = given(fragmentOf(root, numbers.fragment));
+	Console.print(f"{count(simple)} with both parts, asked {element.parts} times");
+	Vector<GUID> wanted = [numbers.simple, numbers.fragment, numbers.root, numbers.unknown];
+	bool same = true;
+	Set<u64> places = Set<u64>();
+	for number in wanted {
+		u64 fromSimple = place(askSimple(simple, number));
+		u64 fromFragment = place(askFragment(fragment, number));
+		same = same && fromSimple == fromFragment && fromFragment == place(askRoot(root, number));
+		places.add(fromSimple);
+	}
+	Console.print(f"the same from everywhere: {same}, in {places.length} places, {count(simple)} references");
+	// Each of the twelve goes back through another interface than the one that it came from.
+	for (i64 i = 0; i < 4; i += 1) {
+		releaseSimple(simple);
+		releaseFragment(fragment);
+		releaseRoot(root);
+	}
+	patternOf(simple, 10014);
+	IRawElementProviderFragment_SetFocus(fragment);
+	Console.print(f"pattern {element.pattern}, focused {element.focused}, {count(simple)} references");
+	try {
+		askFragment(fragment, numbers.accessible);
+	} catch (PlatformError error) {
+		Console.print(f"no such interface: {error.code}");
+	}
+	element.end();
+	Console.print(f"{count(simple)} after the program has let go");
+	try {
+		IRawElementProviderFragment_SetFocus(fragment);
+	} catch (PlatformError error) {
+		Console.print(f"nobody is there any more: {error.code}");
+	}
+	u64 last = place(askRoot(root, numbers.simple));
+	Console.print(f"still the same: {last == place(askSimple(simple, numbers.simple))}, {releaseRoot(root)} and {releaseRoot(root)}");
+	return root;
+}
+
+void main() {
+	Numbers numbers = Numbers();
+	IRawElementProviderFragmentRoot root = ask(Element(numbers), numbers);
+	addRoot(root);
+	Console.print(f"{releaseRoot(root)} at the end");
+}

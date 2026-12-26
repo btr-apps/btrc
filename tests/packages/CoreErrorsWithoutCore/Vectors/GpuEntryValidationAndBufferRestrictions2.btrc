@@ -1,0 +1,8 @@
+//! Moved from test_vectors.Vectors.
+
+@gpu(compute) void b(ReadBuffer<bool> x) {} // 22: error E0102: 'ReadBuffer<bool>' is no type: it takes a gpuelement, not bool
+
+/// A boolean cannot be the element type of a shader buffer.
+void gpuEntryValidationAndBufferRestrictions2() {
+	
+}

@@ -1,0 +1,8 @@
+//! Moved from test_native.Native.
+
+@natives i64 ticks() { return 3; } // 2: error E0101: unknown annotation '@natives'
+
+/// An annotation can start with the letters of a keyword. The whole name has to be declared.
+void onlyAPackageThatSaysNativeCanDeclareOne5() {
+	Console.print(true);
+}

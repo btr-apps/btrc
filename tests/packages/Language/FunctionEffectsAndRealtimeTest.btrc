@@ -1,0 +1,25 @@
+//! Moved from test_functions.FunctionEffectsAndRealtime.
+
+import Library.Testing.Test;
+
+@realtime i64 rt(i64 x) { return x + 1; }
+
+@noThrow @alloc(none) i64 nt(i64 x) { return x + 2; }
+
+i64 plain(i64 x) { return x + 3; }
+
+i64 callPlain(Function<i64(i64)> f, i64 x) { return f(x); }
+
+@noThrow i64 callNoThrow(@noThrow Function<i64(i64)> f, i64 x) { return f(x); }
+
+i64 callOpt(Function<i64(i64)>? f, i64 x) { return f != null ? f(x) : 0; }
+
+@test void effectSubtypingAndInvariance() {
+	Test.prints(["12", "11", "12", "13", "11"]);
+	Console.print(callNoThrow(nt, 10));
+	Console.print(callPlain(rt, 10));
+	Console.print(callPlain(nt, 10));
+	Console.print(callPlain(plain, 10));
+	@realtime Function<i64(i64)>? optRt = rt;
+	Console.print(callOpt(optRt, 10));
+}

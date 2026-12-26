@@ -1,0 +1,5 @@
+//! Moved from test_strings.Strings.
+
+void fStringErrorsAreReported4() {
+	Console.print(f"a {1"); // 22: error E0001: a string is in double quotes on one line
+}

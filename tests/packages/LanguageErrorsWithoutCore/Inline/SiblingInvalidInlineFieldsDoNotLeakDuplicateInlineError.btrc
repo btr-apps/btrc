@@ -1,0 +1,10 @@
+//! Moved from test_inline.Inline.
+
+class A {
+	@inline public i64 x = 1; // 2: error E0122: '@inline' is for a function or property with a body
+	@inline public i64 y = 2; // 2: error E0122: '@inline' is for a function or property with a body
+}
+
+void siblingInvalidInlineFieldsDoNotLeakDuplicateInlineError() {
+	Console.print(true);
+}

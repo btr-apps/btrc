@@ -1,0 +1,99 @@
+//! Moved from test_testing_tools.Windows.
+
+import Library.Core.Collections.Handle;
+import Library.Core.Reactive.{Outline, Selection, StateList, StateRing};
+import Library.Testing.QASuite;
+import Library.Testing.Test;
+import Library.Testing.UI.AutoQAHarness;
+import Library.Testing.UI.UIMonkey;
+import Library.Testing.UITelemetry;
+import Library.Testing.UIWatchdog;
+import Library.UI.ControlCatalog;
+import Library.UI.Inspection;
+import Library.UI.Items.{Item, ItemLayout};
+import Library.UI.Tree.ControlHost;
+import Library.UI.Tree.Session;
+import Library.UI.Tree.ViewTree;
+import Library.UI.View.UI;
+import Library.UI.View.View;
+
+Handle<View> window(UISession session, f64 width, f64 height) {
+	Handle<View> made = session.host.createNode(ControlKind.Window, "window");
+	session.tree.setPreferredSize(made, width, height);
+	return made;
+}
+
+Handle<View> button(UISession session, Handle<View> parent, string tag) {
+	Handle<View> made = session.host.createNode(ControlKind.Button, tag);
+	session.tree.setTitle(made, "Play");
+	session.tree.setPreferredSize(made, 80.0, 32.0);
+	session.host.appendChild(parent, made);
+	return made;
+}
+
+string codes(Vector<QAViolation> found) {
+	Vector<string> codes = Vector<string>();
+	for v in found {
+		codes.push(v.code);
+	}
+	return codes.isEmpty ? "passes" : string.join(codes, " ");
+}
+
+bool shows(UISession session, string text) {
+	for node in session.inspectTree() {
+		if (node.text == text) {
+			return true;
+		}
+	}
+	return false;
+}
+
+/// Whether the item at the start and the one far on are shown, before the scroll, after it and after scrolling back.
+void follow(string name, UISession session, Handle<View> root, View made, bool sideways, string first, string far) {
+	Handle<View> view = made.id(name).mount(session.host, root);
+	session.sync();
+	string seen = f"{shows(session, first)} {shows(session, far)}";
+	f64 x = sideways ? 100000.0 : 0.0;
+	f64 y = sideways ? 0.0 : 100000.0;
+	bool taken = session.dispatchEvent(UISyntheticEvent.Scroll(view, x, y));
+	seen += f", {taken} {shows(session, first)} {shows(session, far)}";
+	session.dispatchEvent(UISyntheticEvent.Scroll(view, -x, -y));
+	Console.print(f"{name}: {seen}, {shows(session, first)} {shows(session, far)}");
+	made.unmount(session.host);
+}
+
+@test void everyViewOfItemsFollowsTheScroll() {
+	Test.prints([
+		"list: true false, true false true, true false", "grid: true false, true false true, true false",
+		"strip: true false, true false true, true false", "tree: true false, true false true, true false",
+		"log: true false, true false true, true false", "0",
+	]);
+	Vector<string> songs = Vector<string>();
+	StateRing<string> lines = StateRing<string>(4000);
+	for (i64 i = 0; i < 20000; i += 1) {
+		songs.push(f"Song {i}");
+		if (i < 4000) {
+			lines.add(songs[i]);
+		}
+	}
+	StateList<string> list = StateList<string>(songs);
+	UISession session = UISession.headless(640, 400, 120.0);
+	try {
+		Handle<View> root = window(session, 640.0, 400.0);
+		@ui Function<View(Item<string>)> cell = (song) => UI.label(song.value);
+		follow("list", session, root, UI.items<string>(list, cell, ItemLayout.Rows(40.0)), false, "Song 0", "Song 2502");
+		// Four columns of 154 points, so 100000 points are 617 lines.
+		follow("grid", session, root, UI.items<string>(list, cell, ItemLayout.Grid(150.0), gap = 8.0), false, "Song 0", "Song 2472");
+		follow("strip", session, root, UI.items<string>(list, cell, ItemLayout.Strip(100.0)), true, "Song 0", "Song 1002");
+		Vector<i64> numbers = [];
+		for (i64 i = 0; i < 20000; i += 1) {
+			numbers.push(i);
+		}
+		Outline<i64> tree = StateList<i64>(numbers).outline((number) => number, (_number) => -1, Selection());
+		follow("tree", session, root, UI.items<i64>(tree, (node) => UI.branch<i64>(tree, node, UI.label(songs[node.value])), ItemLayout.Rows(40.0)), false, "Song 0", "Song 2502");
+		follow("log", session, root, UI.items<string>(lines, cell, ItemLayout.Rows(40.0)), false, "Song 0", "Song 2502");
+		Console.print(session.viewRebuildCount);
+	} finally {
+		session.close();
+	}
+}

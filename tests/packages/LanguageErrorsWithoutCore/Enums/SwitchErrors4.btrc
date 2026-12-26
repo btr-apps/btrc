@@ -1,0 +1,17 @@
+//! Moved from test_enums.Enums.
+
+const i64 LIMIT = 10;
+
+enum Quality { Draft, Full }
+
+enum Other { One, Two }
+
+enum Edit { Trim(f64 start, f64 end), Reverse }
+
+/// The same variant twice in one branch, and one that no branch has.
+void switchErrors4() {
+	switch (Quality.Draft) {
+		case Quality.Draft, Quality.Draft: Console.print(i64(1)); // 23: error E0135: duplicate 'Quality.Draft'
+		case Quality.Full: Console.print(i64(3));
+	}
+}
