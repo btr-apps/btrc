@@ -183,7 +183,7 @@ public class Win32Window {
 		i32 top = corner[0].y - whole.top;
 		MemoryRange<RECT> line = MemoryRange.allocate<RECT>(1);
 		line[0] = RECT(left, top - 1, left + content.right, top);
-		Win32Context context = GetWindowDC(window);
+		HDC context = GetWindowDC(window);
 		Win32Brush brush = CreateSolidBrush(color);
 		FillRect(context, line, brush);
 		deleteBrush(brush);
