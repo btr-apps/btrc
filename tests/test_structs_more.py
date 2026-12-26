@@ -614,14 +614,15 @@ void main() {
                         self.assertIn(64, info["added"])  # OuterAligned has 128 bytes, with its AlignedCell at 64
                         self.assertLessEqual({32, 64, 128}, info["multiplied"])
 
-            # Compare #3: GPU `@sizeOf<T>()` and `@alignOf<T>()` across Metal, PTX, SPIR-V, DXIL (E0143 on WGSL).
+            # Compare #3: GPU `@sizeOf<T>()`, `@alignOf<T>()` and `@offsetOf<T>(field)` across Metal, PTX, SPIR-V, DXIL (E0143 on WGSL).
             sz_src = (
                 "@align(64) public struct AlignedCell { public f32 a = 0.0; public f32 b = 0.0; }\n"
                 "public struct OuterAligned { public f32 tag = 0.0; public AlignedCell cell = AlignedCell(0.0, 0.0); }\n"
                 "@gpu(compute)\n"
                 "public void sizes(ReadWriteBuffer<i64> out) {\n"
                 "\tout[0] = @sizeOf<AlignedCell>();\n\tout[1] = @alignOf<AlignedCell>();\n"
-                "\tout[2] = @sizeOf<OuterAligned>();\n\tout[3] = @alignOf<OuterAligned>();\n}\n"
+                "\tout[2] = @sizeOf<OuterAligned>();\n\tout[3] = @alignOf<OuterAligned>();\n"
+                "\tout[4] = @offsetOf<AlignedCell>(b);\n\tout[5] = @offsetOf<OuterAligned>(cell);\n}\n"
             )
             sz_pkg, sz_store = _gpu_pkg(tmp, "GpuSizes", sz_src)
             for tgt in ("metal", "ptx", "spirv", "dxil"):
@@ -633,7 +634,7 @@ void main() {
                         verify_metal_live(out, ("GpuSizes_qKernels_qsizes",))
                     elif tgt == "ptx":
                         [info] = verify_ptx_files(res.outputs).values()
-                        self.assertEqual(re.findall(r"st\.global\.b64 [^;]*, (\d+);", info["text"]), ["64", "64", "128", "64"])
+                        self.assertEqual(re.findall(r"st\.global\.b64 [^;]*, (\d+);", info["text"]), ["64", "64", "128", "64", "4", "64"])
                     elif tgt == "spirv":
                         verify_spirv(Path(out).read_bytes())
                         if spv_val and not in_sandbox():
@@ -645,6 +646,7 @@ void main() {
                         if info["ir"]:
                             self.assertIn("i64 64", info["ir"])
                             self.assertIn("i64 128", info["ir"])
+                            self.assertIn("i64 4,", info["ir"])
             wgsl_sz = run_build(sz_pkg, sz_store, jobs=1, target="wgsl")
             self.assertTrue(any("E0143" in d for d in wgsl_sz.diagnostics), wgsl_sz.diagnostics)
 

@@ -675,6 +675,7 @@ irreducible sharedMemory;
 @emit("(eff 252)") irreducible discardPixel;
 @when(T, value) @emit("(kon 43 {helper.t_i64} w64:{T.stride})") irreducible sizeOf;
 @when(T, value) @emit("(kon 43 {helper.t_i64} w64:{T.align})") irreducible alignOf;
+@emit("(kon 43 {helper.t_i64} w64:{fieldOffset})") irreducible offsetOf;
 
 // Textures and samplers: a variable is a pointer to one, as `OpTypeImage` can't be in a local.
 @emit("%t_{name}", ptrFn = "%puc_{name}", sampled = "%tsi_{name}",

@@ -552,3 +552,4 @@ irreducible sharedMemory;
 @emit("(do discard 82 (int %t_i1 1))") irreducible discardPixel;
 @when(T, value) @emit("(int %t_i64 {T.stride})") irreducible sizeOf;
 @when(T, value) @emit("(int %t_i64 {T.align})") irreducible alignOf;
+@emit("(int %t_i64 {fieldOffset})") irreducible offsetOf;

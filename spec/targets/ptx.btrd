@@ -430,3 +430,4 @@ irreducible sharedMemory;
 @emit("(atomic.change {GPUAtomic<T>.reg} xor.{GPUAtomic<T>.reg} {place} {value})") irreducible atomicXor;
 @when(T, value) @emit("{T.stride}") irreducible sizeOf;
 @when(T, value) @emit("{T.align}") irreducible alignOf;
+@emit("{fieldOffset}") irreducible offsetOf;
