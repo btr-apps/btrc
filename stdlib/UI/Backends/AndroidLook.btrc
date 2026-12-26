@@ -5,7 +5,9 @@ import Library.Image.Color;
 import Library.Interop.Android.{RawAndroidApp, RawNDK};
 import Library.UI.Android.RawAndroid;
 import Library.UI.Backends.AndroidControls;
+import Library.UI.ControlCatalog;
 import Library.UI.Layout.{FormLook, LayoutAlign, ViewLook};
+import Library.UI.Theme;
 import Library.UI.ThemeCatalog;
 
 /// `TypedValue.COMPLEX_UNIT_DIP` and `COMPLEX_UNIT_SP`: a length in points, and a size of text that grows with the person's choice.
@@ -137,10 +139,23 @@ i32 weightOf(FontWeight weight) {
 void dressText(AndroidView text, TextFont font, i32 style) {
 	if (style != 0) {
 		TextView_setTextAppearance(text, style);
+	} else {
+		TextView_setTextSize(text, UNIT_TEXT, f32(font.size));
+		TextView_setTypeface(text, Typeface_create(null, weightOf(font.weight), false));
+	}
+	dressFamily(text, font);
+}
+
+/// Gives `text` the family that `font` has of the app's own, in the weight that it shows now. Android takes its own for one that it hasn't
+/// got.
+void dressFamily(AndroidView text, TextFont font) {
+	string? family = font.family;
+	if (family == null) {
 		return;
 	}
-	TextView_setTextSize(text, UNIT_TEXT, f32(font.size));
-	TextView_setTypeface(text, Typeface_create(null, weightOf(font.weight), false));
+	Typeface? now = TextView_getTypeface(text);
+	Typeface? own = Typeface_create_1(family, 0);
+	TextView_setTypeface(text, Typeface_create(own, now != null ? Typeface_getWeight(now) : weightOf(font.weight), false));
 }
 
 /// What `read` finds for the attribute `name` in the theme of `context`.
@@ -181,6 +196,8 @@ AndroidView makeText(Context context) {
 class AndroidLook {
 	const Context context;
 	const ThemeMode mode;
+	/// The look of the app's own, if it has one.
+	private const Theme? own;
 	/// How many pixels a point has.
 	const f64 density;
 	/// How much larger the person has the texts than usual.
@@ -191,7 +208,8 @@ class AndroidLook {
 	private ViewLook? knownView = null;
 
 	/// `context` is that of the activity, or the one of the whole app before there is an activity.
-	AndroidLook(Context context, ThemeMode mode) {
+	AndroidLook(Context context, ThemeMode mode, Theme? own = null) {
+		self.own = own;
 		self.context = ContextThemeWrapper_new(context, mode == ThemeMode.Light ? Theme_DeviceDefault_Light_NoActionBar() : Theme_DeviceDefault_NoActionBar());
 		self.mode = mode;
 		f64 density = lengthIn(context, UNIT_POINT, 1.0);
@@ -240,9 +258,14 @@ class AndroidLook {
 		if (known != null) {
 			return known;
 		}
-		Color found = self.colorFor(ink);
+		Color found = self.ownOf(ink) || self.colorFor(ink);
 		self.colors[number] = found;
 		return found;
+	}
+
+	/// The color that the app itself has for `ink`, or null.
+	Color? ownOf(Ink ink) {
+		return self.own?.colorOf(ink, self.mode);
 	}
 
 	private Color colorFor(Ink ink) {
@@ -276,7 +299,7 @@ class AndroidLook {
 	AndroidFont fontOf(TextFont font) {
 		Font? role = font.role;
 		for known in self.fonts {
-			if (known.font.role == role && (role != null || known.font.size == font.size && known.font.weight == font.weight)) {
+			if (known.font.role == role && known.font.family == font.family && (role != null || known.font.size == font.size && known.font.weight == font.weight)) {
 				return known;
 			}
 		}
@@ -308,7 +331,7 @@ class AndroidLook {
 	}
 
 	/// What is behind a row of a form that stands on a card, or null where forms are flat.
-	Color? card { get => hasCards() ? self.palette(system_surface_bright_light(), system_surface_bright_dark()) : null; }
+	Color? card { get => !hasCards() ? null : self.ownOf(Ink.Elevated) || self.palette(system_surface_bright_light(), system_surface_bright_dark()); }
 
 	private Drawable circle(Color color, f64 room) {
 		Drawable made = GradientDrawable_new();
@@ -341,10 +364,11 @@ class AndroidLook {
 
 	/// Gives a switch the shape that it has in the settings of Android since Material 3. The one of the theme is still the older one.
 	void dressSwitch(AndroidView view) {
-		Color? on = self.palette(system_primary_light(), system_primary_dark());
-		Color? onIt = self.palette(system_on_primary_light(), system_on_primary_dark());
-		Color? off = self.palette(system_surface_container_highest_light(), system_surface_container_highest_dark());
-		Color? line = self.palette(system_outline_light(), system_outline_dark());
+		Color? accent = self.ownOf(Ink.Accent);
+		Color? on = accent || self.palette(system_primary_light(), system_primary_dark());
+		Color? onIt = accent != null ? self.colorOf(Ink.AccentForeground) : self.palette(system_on_primary_light(), system_on_primary_dark());
+		Color? off = self.palette(system_surface_container_highest_light(), system_surface_container_highest_dark()) || (accent != null ? self.colorOf(Ink.Border) : null);
+		Color? line = self.palette(system_outline_light(), system_outline_dark()) || (accent != null ? self.colorOf(Ink.TextSecondary) : null);
 		if (on == null || onIt == null || off == null || line == null) {
 			return;
 		}
@@ -357,6 +381,39 @@ class AndroidLook {
 		Switch_setTrackDrawable(view, track);
 		Switch_setThumbDrawable(view, thumb);
 		Switch_setSwitchMinWidth(view, i32(Math.round(SWITCH_WIDTH * self.density)));
+	}
+
+	/// Gives a control of this `kind` the accent of the app, where Android has a call for it. Without one it keeps the person's own.
+	void tint(AndroidView view, ControlKind kind) {
+		Color? accent = self.ownOf(Ink.Accent);
+		if (accent == null) {
+			return;
+		}
+		ColorStateList all = ColorStateList_valueOf(argbOf(accent));
+		switch (kind) {
+			case ControlKind.Slider:
+				ProgressBar_setProgressTintList(view, all);
+				AbsSeekBar_setThumbTintList(view, all);
+			case ControlKind.ProgressIndicator:
+				ProgressBar_setProgressTintList(view, all);
+			case ControlKind.TextField, ControlKind.SearchField:
+				TextView_setHighlightColor(view, argbOf(self.colorOf(Ink.Selection)));
+				for part in [TextView_getTextCursorDrawable(view), TextView_getTextSelectHandle(view), TextView_getTextSelectHandleLeft(view), TextView_getTextSelectHandleRight(view)] {
+					if (part != null) {
+						Drawable_setTint(part, argbOf(accent));
+					}
+				}
+			default:
+				return;
+		}
+	}
+
+	/// The line below a field has the accent while a person types there.
+	void tintLine(AndroidView field, bool hasKeyboard) {
+		Color? accent = self.ownOf(Ink.Accent);
+		if (accent != null) {
+			View_setBackgroundTintList(field, hasKeyboard ? ColorStateList_valueOf(argbOf(accent)) : null);
+		}
 	}
 
 	/// The arrow of a row that has others in it, down or up, as the theme draws it for its own lists. It's as large as an icon, in the

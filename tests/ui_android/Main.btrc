@@ -1,5 +1,5 @@
 //! The app that tests/test_ui_android.py uses. The first argument says what it does: "controls" uses settings above a list with as many
-//! rows as the second one says, "files" has buttons that save and open a file, and "contract" breaks a contract in its window.
+//! rows as the second one says, "count" scrolls such a list and counts what that asks for, "files" has buttons that save and open a file, and "contract" breaks a contract in its window.
 
 import AndroidUI.{Finger, RawFinger};
 import Library.Commands.{Command, Commands, Field, Parameter};
@@ -167,6 +167,80 @@ Window controls(Commands commands, i64 count) {
 	]));
 }
 
+/// What the main thread has asked for so far, and how many rows it has filled.
+struct Asked {
+	const i64 rows;
+	const i64 fromBtrc;
+	const i64 fromJava;
+
+	static Asked now(Vector<i64> filled) {
+		return Asked(filled[0], Runtime.allocationCount(), i64(Debug_getThreadAllocCount()));
+	}
+
+	/// What was asked for since `before`, without the words that say it.
+	string since(Asked before) {
+		return f"{self.rows - before.rows} rows, {self.fromBtrc - before.fromBtrc} allocations, {self.fromJava - before.fromJava} objects of Java";
+	}
+}
+
+/// A list that scrolls in small steps, as with a wheel or a finger, then far, as with the bar, and then by itself after a throw. It says how
+/// much memory was asked for with the rows that came into view.
+Window counted(i64 count) {
+	Vector<string> names = Vector<string>(count);
+	for (i64 i = 0; i < count; i += 1) {
+		names.push(f"Row {i + 1}");
+	}
+	StateList<string> rows = StateList<string>(names);
+	Vector<i64> filled = [0];
+	Vector<Asked> before = [];
+	@ui Function<void(Activity)> warmUp = (activity) => {
+		SeenView list = Finger(activity).listOf("Row ");
+		for (i64 i = 0; i < 100; i += 1) {
+			View_scrollBy(list, 0, 60);
+		}
+		for (i64 i = 1; i <= 10; i += 1) {
+			View_scrollTo(list, 0, i32(i * 50000));
+		}
+	};
+	MainThread.keep(Steps([
+		(_activity) => { Debug_startAllocCounting(); },
+		warmUp,
+		warmUp,
+		(activity) => {
+			SeenView list = Finger(activity).listOf("Row ");
+			Asked start = Asked.now(filled);
+			for (i64 i = 0; i < 400; i += 1) {
+				View_scrollBy(list, 0, 60);
+			}
+			Asked end = Asked.now(filled);
+			Console.print(f"> steps: {end.since(start)}");
+		},
+		(activity) => {
+			SeenView list = Finger(activity).listOf("Row ");
+			Asked start = Asked.now(filled);
+			for (i64 i = 1; i <= 50; i += 1) {
+				View_scrollTo(list, 0, i32(i * 40000));
+			}
+			Asked end = Asked.now(filled);
+			Console.print(f"> bar: {end.since(start)}");
+		},
+		(activity) => {
+			before.push(Asked.now(filled));
+			ScrollView_fling(Finger(activity).listOf("Row "), 20000);
+		},
+		(_activity) => {
+			Asked end = Asked.now(filled);
+			Console.print(f"> throw: {end.since(before[0])}");
+		},
+	]));
+	return UI.window("Count", 390.0, 800.0).body(UI.items<string>(rows, (row) => UI.label(filledWith(row.value, filled)), ItemLayout.Rows(44.0), Selection()));
+}
+
+string filledWith(string text, Vector<i64> filled) {
+	filled[0] += 1;
+	return text;
+}
+
 /// Two buttons, for a person who uses the system's list of files.
 Window files(Commands commands) {
 	State<string> said = State("nothing yet");
@@ -205,6 +279,9 @@ void main() {
 		if (part == "contract") {
 			MainThread.keep(Steps([(_activity) => { Console.print(f"> {halfOf(f64(words.length) - 9.0)}"); }]));
 			return [UI.window("Contract", 390.0, 800.0).body(UI.label("A contract breaks"))];
+		}
+		if (part == "count") {
+			return [counted(words[2].parseI64() || 0)];
 		}
 		return [controls(commands, words[2].parseI64() || 0)];
 	});

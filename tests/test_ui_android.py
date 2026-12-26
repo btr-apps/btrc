@@ -58,6 +58,14 @@ class OnAndroid:
             self.assertEqual((step[2], step[4]), (step[3], str(ROWS)), self.done.output)
         self.assertEqual((seen["end"][2], seen["1 selected"][2]), (str(ROWS), str(ROWS)), self.done.output)
 
+    def test_a_row_that_comes_into_view_asks_for_no_memory(self):
+        done = run_on(self.name, self.apk, ["count", ROWS], timeout=180)
+        counted = re.findall(r"> (\w+): (\d+) rows, (\d+) allocations, (\d+) objects of Java", done.output)
+        self.assertEqual([part for part, *_ in counted], ["steps", "bar", "throw"], done.output)
+        for part, rows, own, _java in counted:
+            self.assertGreater(int(rows), 0, done.output)
+            self.assertEqual((part, own), (part, "0"), done.output)
+
     def test_it_ends_without_an_error(self):
         self.assertEqual(self.done.exit, 0, self.done.output)
 

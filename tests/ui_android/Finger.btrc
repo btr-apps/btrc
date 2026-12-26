@@ -159,9 +159,14 @@ struct Finger {
 		return there(around, "view that scrolls");
 	}
 
+	/// The view that scrolls the rows that begin with `start`.
+	SeenView listOf(string start) {
+		return self.scrollerOf(self.views(start, BY_TEXT)[0]);
+	}
+
 	/// Scrolls the list with the rows that begin with `start` to this part of its way.
 	void scroll(string start, f64 part) {
-		SeenView list = self.scrollerOf(self.views(start, BY_TEXT)[0]);
+		SeenView list = self.listOf(start);
 		f64 way = f64(View_getHeight(there(ViewGroup_getChildAt(list, 0), "content")) - View_getHeight(list));
 		View_scrollTo(list, 0, i32(way * part));
 	}

@@ -16,7 +16,7 @@ import Library.UI.Input.Keymap;
 import Library.UI.Inspection;
 import Library.UI.Items.ShownItem;
 import Library.UI.Layout.{FormLook, TextMeasurer, ViewLook};
-import Library.UI.ThemeCatalog;
+import Library.UI.{Theme, ThemeCatalog};
 import Library.UI.Tree.{ControlHost, Session, ViewTree};
 import Library.UI.View.View;
 import Library.UI.Virtual.ViewportMode;
@@ -32,6 +32,8 @@ public class AndroidBackend implements IUIBackend, IFrameCapture {
 	private const AndroidSheets sheets = AndroidSheets();
 	/// Whether the person wanted less motion when the session heard of it last.
 	private bool isCalm = false;
+	/// The look of the app's own, if it has one.
+	private Theme? own = null;
 	private AndroidWindow window;
 	private AndroidLook look;
 	private const AndroidTextMeasurer measurer;
@@ -180,7 +182,7 @@ public class AndroidBackend implements IUIBackend, IFrameCapture {
 		session.showFrame(seenAt);
 		quietly(() => {
 			self.sheets.follow((popover) => session.host.tree.isValid(popover) && session.host.isShown(popover));
-			Handle<View> front = self.openLayer;
+			Handle<View> front = frontLayer(session.host, self.layers);
 			self.window.setBack(front.isNone ? null : () => {
 				@weak(self)?.goBack();
 			});
@@ -189,19 +191,6 @@ public class AndroidBackend implements IUIBackend, IFrameCapture {
 			bool isAlone = peer != null && (peer.kind == ControlKind.Dialog || self.sheets.has(front));
 			self.voice.setFront(isAlone ? front : Handle(), isAlone && peer != null ? peer.view : null);
 		});
-	}
-
-	/// The dialog or the popover that is open in front, or none.
-	private Handle<View> openLayer {
-		get {
-			UISession? session = self.live;
-			for (i64 i = self.layers.length - 1; i >= 0 && session != null; i -= 1) {
-				if (session.host.tree.isValid(self.layers[i]) && session.host.isShown(self.layers[i])) {
-					return self.layers[i];
-				}
-			}
-			return Handle();
-		}
 	}
 
 	/// Leaves the dialog or the popover in front, as Escape does.
@@ -241,10 +230,19 @@ public class AndroidBackend implements IUIBackend, IFrameCapture {
 	}
 
 	private void takeLook(ThemeMode theme) {
-		AndroidLook look = AndroidLook(self.window.context, theme);
+		AndroidLook look = AndroidLook(self.window.context, theme, self.own);
 		self.look = look;
 		self.measurer.setLook(look);
 		self.window.setLook(look);
+	}
+
+	public void useTheme(Theme? theme) {
+		self.ensureOpen();
+		self.own = theme;
+		self.takeLook(self.look.mode);
+		// The system's controls keep the colors that they were made with.
+		self.isRenewalWanted = !self.peers.isEmpty;
+		self.askForFrame();
 	}
 
 	public void setThemeMode(ThemeMode theme) {
@@ -892,6 +890,9 @@ public class AndroidBackend implements IUIBackend, IFrameCapture {
 			Handle<View> handle = self.nodeOf(view);
 			if (!host.tree.isValid(handle)) {
 				return;
+			}
+			if (view != null) {
+				self.look.tintLine(view, isHere);
 			}
 			if (isHere) {
 				if (self.focusShown != handle) {

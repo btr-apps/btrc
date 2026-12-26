@@ -111,7 +111,7 @@ class AndroidWindow {
 
 	/// Shows the ground of the window and the symbols of the system in the colors of `look`.
 	void setLook(AndroidLook look) {
-		View_setBackgroundColor(self.root, argbOf(look.colorOf(Ink.Surface)));
+		View_setBackgroundColor(self.root, argbOf(look.colorOf(Ink.Canvas)));
 		View_setSystemUiVisibility(self.root, look.mode == ThemeMode.Light ? BEHIND_BARS | DARK_SYMBOLS : BEHIND_BARS);
 	}
 

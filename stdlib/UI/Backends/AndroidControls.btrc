@@ -75,8 +75,14 @@ AndroidView makeField(AndroidLook look, bool isSearch) {
 	return field;
 }
 
-/// The view of Android for a node of this `kind`.
+/// The view of Android for a node of this `kind`, in the colors of `look`.
 AndroidView makeControl(ControlKind kind, AndroidLook look) {
+	AndroidView view = makePlainControl(kind, look);
+	look.tint(view, kind);
+	return view;
+}
+
+AndroidView makePlainControl(ControlKind kind, AndroidLook look) {
 	Context context = look.context;
 	switch (kind) {
 		case ControlKind.Label:
