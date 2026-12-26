@@ -483,6 +483,10 @@ public class DrawnBackend implements IUIBackend, IFrameCapture {
 		}
 		ControlHost host = session.host;
 		Point? at = self.pointer;
+		if (at != null) {
+			// The lights in the controls follow it. Without a pointer they go out where it was last.
+			self.controls.rows.pointer = f32x2(f32(at.x), f32(at.y));
+		}
 		self.controls.useScale(self.scale);
 		// Nothing is under a finger before it presses.
 		Handle<View> thumb = !self.held.isNone ? self.held : at == null || self.isFinger ? Handle() : self.thumbAt(host, at);
