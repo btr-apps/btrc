@@ -5,7 +5,7 @@ import Library.Image.{Color, Image, PNGCodec};
 import Library.System.{Env, File};
 import Library.Testing.Expect;
 import Library.UI.ThemeCatalog;
-import Library.UI.Themes.{DrawnTheme, MountainView, SanJose, SoMa};
+import Library.UI.Themes.{DrawnTheme, MountainView, Palette, SanJose, SoMa};
 import Library.UI.Themes.Gallery.LookPictures;
 import ThemePicturesTests.{Difference, PrototypeSheet};
 
@@ -36,14 +36,14 @@ void write(string name, const Image sheet, Rect place, const Image made, f64 sca
 }
 
 /// Draws every cell of `name`, and fails with the list of those that are too far from the prototype.
-void compare(string name, DrawnTheme theme) {
+void compare(string name, DrawnTheme theme, const Map<string, Palette> palettes = {}) {
 	LookPictures pictures = LookPictures(theme);
 	Vector<string> wrong = [];
 	f64 all = 0.0;
 	i64 count = 0;
 	for mode in [ThemeMode.Light, ThemeMode.Dark] {
 		for scale in [1, 2] {
-			PrototypeSheet sheet = PrototypeSheet(name, mode, scale);
+			PrototypeSheet sheet = PrototypeSheet(name, mode, scale, palettes);
 			for cell in sheet.cells {
 				Image made = pictures.draw(cell.parts, Size(cell.place.width, cell.place.height), cell.ground, sheet.scale);
 				Difference found = difference(made, sheet.picture, cell.place, cell.ground, cell.content, sheet.scale);

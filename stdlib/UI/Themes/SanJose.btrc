@@ -100,7 +100,7 @@ public class SanJose extends DrawnTheme {
 	/// The dialog waits until the window behind it is nearly dark.
 	private const Move dialogIn = Move.along(0.25, Curve.bezier(0.45, 0.0, 0.4, 1.0), 0.16);
 	private const Move dialogOut = Move.along(0.13, Curve.bezier(0.45, 0.0, 0.4, 1.0));
-	private const Move message = Move.along(0.4, Curve.bezier(0.25, 0.1, 0.25, 1.0));
+	private const Move messageMove = Move.along(0.4, Curve.bezier(0.25, 0.1, 0.25, 1.0));
 
 	/// The sister of the maker's own font, which nobody else may ship. The weights and the spaces between letters and words in `text` make its
 	/// lines as long as the original's.
@@ -401,9 +401,9 @@ public class SanJose extends DrawnTheme {
 	public override Move move(Change change, Piece piece, Part part, f64 distance) {
 		switch (change) {
 			case Change.Arrive, Change.FadeIn:
-				return piece == Piece.Message ? self.message : piece == Piece.Dialog ? self.dialogIn : piece == Piece.Shade ? self.shadeIn : self.menuIn;
+				return piece == Piece.Message ? self.messageMove : piece == Piece.Dialog ? self.dialogIn : piece == Piece.Shade ? self.shadeIn : self.menuIn;
 			case Change.Leave, Change.FadeOut:
-				return piece == Piece.Message ? self.message : piece == Piece.Dialog || piece == Piece.Shade ? self.dialogOut : piece == Piece.Bar ? self.menuIn : self.menuOut;
+				return piece == Piece.Message ? self.messageMove : piece == Piece.Dialog || piece == Piece.Shade ? self.dialogOut : piece == Piece.Bar ? self.menuIn : self.menuOut;
 			case Change.Form:
 				return part.isPressed ? self.press : self.release;
 			case Change.Place, Change.Room:
@@ -426,7 +426,13 @@ public class SanJose extends DrawnTheme {
 			return self.regular(part.isTouched ? 14.0 : 12.0, part.isTouched ? 18.0 : 16.0);
 		}
 		switch (role) {
-			case Font.Body, Font.Subheadline:
+			case Font.Headline:
+				return self.bold(16.0, 20.0);
+			case Font.Title:
+				return self.bold(22.0, 26.0);
+			case Font.LargeTitle:
+				return TextStyle(self.sans, 28.0, 32.0, 690.0, -0.0133, 0.0325);
+			default:
 				f64 size = labelSize(part);
 				f64 line = size + 4.0;
 				if (piece == Piece.Header || piece == Piece.Button && part.role != Role.Quiet || piece == Piece.Row && part.place == Place.Sidebar && part.isOn) {
@@ -436,12 +442,6 @@ public class SanJose extends DrawnTheme {
 					return TextStyle(self.sans, size, line, 520.0, -0.0173, 0.0424);
 				}
 				return self.regular(size, line);
-			case Font.Headline:
-				return self.bold(16.0, 20.0);
-			case Font.Title:
-				return self.bold(22.0, 26.0);
-			case Font.LargeTitle:
-				return TextStyle(self.sans, 28.0, 32.0, 690.0, -0.0133, 0.0325);
 		}
 	}
 

@@ -7,7 +7,7 @@ import Library.Geometry.Rect;
 import Library.Image.{Color, Image, PNGCodec};
 import Library.System.File;
 import Library.UI.ThemeCatalog;
-import Library.UI.Themes.Part;
+import Library.UI.Themes.{Palette, Part};
 import Library.UI.Themes.Gallery.LookPictures;
 
 /// One control in one state, such as `Button.Main.hover`. All places are in points, from the corner of the cell.
@@ -28,8 +28,8 @@ class PrototypeSheet {
 	const Image picture;
 	const Vector<PrototypeCell> cells;
 
-	/// Reads `data/<theme>.json` and the sheet beside it.
-	PrototypeSheet(string theme, ThemeMode mode, i64 scale) {
+	/// Reads `data/<theme>.json` and the sheet beside it. A part whose ground has colors of its own names one of `palettes`.
+	PrototypeSheet(string theme, ThemeMode mode, i64 scale, const Map<string, Palette> palettes) {
 		string word = mode == ThemeMode.Light ? "light" : "dark";
 		string name = f"{theme}-{word}-{scale}x";
 		self.name = name;
@@ -40,7 +40,7 @@ class PrototypeSheet {
 			JSONNode seen = cell[word];
 			Vector<PlacedPart> parts = [];
 			for piece in seen["pieces"].items {
-				parts.push(PlacedPart(named<Piece>(piece["piece"].text), placeOf(piece["at"]), partOf(piece, mode)));
+				parts.push(PlacedPart(named<Piece>(piece["piece"].text), placeOf(piece["at"]), partOf(piece, mode, palettes)));
 			}
 			Vector<Rect> content = [];
 			for list in ["texts", "symbols", "pictures"] {
@@ -82,7 +82,7 @@ T named<T : discrete>(string name) {
 }
 
 /// The facts of a part, by the names that `Part` has for them.
-Part partOf(JSONNode node, ThemeMode mode) {
+Part partOf(JSONNode node, ThemeMode mode, const Map<string, Palette> palettes) {
 	Part part = Part();
 	part.mode = mode;
 	for field in node.fields {
@@ -98,6 +98,8 @@ Part partOf(JSONNode node, ThemeMode mode) {
 				part.place = named<Place>(value.text);
 			case "meaning":
 				part.meaning = named<Meaning>(value.text);
+			case "palette":
+				part.palette = palettes[value.text];
 			case "index":
 				part.index = value.integer;
 			case "count":
