@@ -6,7 +6,8 @@ import Library.UI.ThemeCatalog;
 import Library.UI.Tree.{NodeStorage, ViewTree};
 import Library.UI.View.View;
 
-/// Where the lines of a label or a field lie, or null when the app leaves that to the system.
+/// Where the lines of a label or a field lie, or null when the app leaves that to the system. In a form, a field beside its label has its
+/// text at the end, where all values of the form end, and one below its label at the start.
 public TextAlign? textAlignOf(ViewTree tree, Handle<View> node) {
 	switch ((tree.storage.flags[tree.requireSlot(node)] & NODE_FLAG_TEXT_ALIGN) / NODE_FLAG_TEXT_START) {
 		case 1:
@@ -16,7 +17,32 @@ public TextAlign? textAlignOf(ViewTree tree, Handle<View> node) {
 		case 3:
 			return TextAlign.End;
 		default:
-			return null;
+			return alignInForm(tree, node);
+	}
+}
+
+/// Where the text of the field `node` lies because of its row, or null if it's no field with a label in a form.
+TextAlign? alignInForm(ViewTree tree, Handle<View> node) {
+	Handle<View> row = tree.parentOf(node);
+	if (tree.kindOf(node) != ControlKind.TextField || row.isNone) {
+		return null;
+	}
+	u32 flags = tree.storage.flags[tree.requireSlot(row)];
+	if ((flags & NODE_FLAG_STACKS) == 0) {
+		return null;
+	}
+	return (flags & (NODE_FLAG_HORIZONTAL | NODE_FLAG_STACKED)) == NODE_FLAG_HORIZONTAL ? TextAlign.End : TextAlign.Start;
+}
+
+/// Tells the backend that the field in `row` lies beside its label now, or below it.
+void tellFieldIn(ViewTree tree, Handle<View> row) {
+	NodeStorage st = tree.storage;
+	i64 child = st.firstChildren[tree.requireSlot(row)];
+	while (child >= 0) {
+		if (st.kinds[child] == ControlKind.TextField) {
+			tree.markDirtySlot(child, PROP_BIT_TEXT_ALIGN);
+		}
+		child = st.nextSiblings[child];
 	}
 }
 

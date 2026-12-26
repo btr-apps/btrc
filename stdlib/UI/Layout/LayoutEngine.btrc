@@ -200,7 +200,7 @@ public class LayoutEngine {
 	}
 
 	/// Stacks the rows that have too little room, and puts the others back. Returns whether one lies another way now.
-	@ui private bool stackRows(NodeStorage st, i64 count) {
+	@ui private bool stackRows(ViewTree tree, NodeStorage st, i64 count) {
 		LayoutFrame fr = self.frame;
 		bool isOther = false;
 		for (i64 i = 0; i < count; i += 1) {
@@ -212,6 +212,7 @@ public class LayoutEngine {
 			bool isTight = self.leastRowWidth(st, s) > fr.currW[s] - st.padL[s] - st.padR[s] + LAYOUT_EPS;
 			if (isTight != ((flags & NODE_FLAG_STACKED) != 0)) {
 				st.flags[s] = flags ^ NODE_FLAG_STACKED;
+				tellFieldIn(tree, st.slotHandles[s]);
 				isOther = true;
 			}
 		}
@@ -842,7 +843,7 @@ public class LayoutEngine {
 	/// Places the first `count` nodes, with the rows stacked that are too narrow and the texts broken where they have to be.
 	@ui private void settle(ViewTree tree, NodeStorage st, i64 count, f64 width, f64 height, f64 scale) {
 		self.placeAll(tree, st, count, width, height);
-		if (self.stackRows(st, count)) {
+		if (self.stackRows(tree, st, count)) {
 			self.placeAll(tree, st, count, width, height);
 		}
 		if (self.breakLabels(st, count, scale)) {
