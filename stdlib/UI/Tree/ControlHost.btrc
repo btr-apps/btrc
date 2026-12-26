@@ -3,7 +3,6 @@
 //! focus traversal, pointer capture, slider gestures, and full `UIInspectNode` snapshots.
 
 import Library.Commands.{Command, Commands};
-import Library.Core.Bytes.Hash;
 import Library.Core.Collections.{Handle, HandleMap};
 import Library.Core.Reactive.Bindings;
 import Library.Core.Reactive.State;
@@ -13,12 +12,10 @@ import Library.UI.ControlCatalog;
 import Library.UI.Input.{Drag, HeldKeys, Keymap};
 import Library.UI.Inspection;
 import Library.UI.Layout.{LayoutEngine, LayoutFrame};
+import Library.UI.Motion.Motions;
 import Library.UI.ThemeCatalog;
-import Library.UI.Tree.{FocusScopes, LookParts, NodeColors, NodeHandlers, NodeMenu, NodeStorage, SizeHandlers, SliderDrags, SystemLook, ViewRenewal, ViewTree};
+import Library.UI.Tree.{FocusScopes, LookParts, NodeColors, NodeHandlers, NodeMenu, NodeStorage, SizeHandlers, SliderDrags, SystemLook, ViewRebuilds, ViewRenewal, ViewTree};
 import Library.UI.View.View;
-
-/// How many destroyed views `ControlHost` remembers to notice one being built again.
-const i64 DESTROYED_VIEWS_REMEMBERED = 1024;
 
 /// Shared host coordinating `ViewTree`, `LayoutEngine`, and any `IUIBackend` without view rebuilds.
 ///
@@ -48,9 +45,8 @@ public class ControlHost {
 	public bool isApple = false;
 	/// How often a view was destroyed and one of the same kind and tag was then built in its place (under the same
 	/// parent), instead of the first one being updated or reused. A rebuilt subtree counts once.
-	public i64 viewRebuilds { get; private set; } = 0;
-	/// How many views were destroyed at each `placeOf`. Its room is made at the start, so destroying one needs no memory.
-	Map<u64, i64> destroyedViews = Map<u64, i64>(DESTROYED_VIEWS_REMEMBERED);
+	public i64 viewRebuilds { get => self.rebuilds.total; }
+	private const ViewRebuilds rebuilds = ViewRebuilds();
 	public i64 batchArrangeTransactions { get; private set; } = 0;
 	public i64 totalArrangedNodes { get; private set; } = 0;
 	/// How many frames were solved.
@@ -71,6 +67,8 @@ public class ControlHost {
 	public Commands? commands = null;
 
 	const SliderDrags sliders = SliderDrags();
+	/// What moves now, for the views with `animate`.
+	const Motions motions = Motions();
 
 	/// The handlers of the nodes that have some.
 	HandleMap<View, NodeHandlers> handlers = HandleMap<View, NodeHandlers>();
@@ -86,6 +84,7 @@ public class ControlHost {
 		self.sink = HostReconcileSink(backend);
 		self.pixels = State(backingScale);
 		self.look = SystemLook(backend, theme);
+		self.motions.isReduced = backend.reducesMotion;
 	}
 
 	public Handle<View> root {
@@ -112,6 +111,7 @@ public class ControlHost {
 	public ThemeMode themeMode {
 		get => self.look.mode;
 		set {
+			self.motions.moveAtOnce();
 			self.look.mode = value;
 		}
 	}
@@ -188,34 +188,9 @@ public class ControlHost {
 		if (self.rootNode.isNone && kind == ControlKind.Window) {
 			self.rootNode = h;
 			leaveFree(self, self.safeArea);
-			self.countRebuild(Handle(), h);
+			self.rebuilds.count(self.tree, Handle(), h);
 		}
 		return h;
-	}
-
-	/// A number for the parent, kind and tag of a view, which takes no memory to make.
-	private u64 placeOf(Handle<View> parent, Handle<View> handle) {
-		return Hash.combine(Hash.combine(parent.bits, u64(self.tree.kindOf(handle))), Hash.of(self.tree.tagOf(handle)));
-	}
-
-	private void countRebuild(Handle<View> parent, Handle<View> built) {
-		if (self.destroyedViews.isEmpty) {
-			return;
-		}
-		u64 place = self.placeOf(parent, built);
-		i64 gone = self.destroyedViews[place] || 0;
-		if (gone > 0) {
-			self.viewRebuilds += 1;
-			self.destroyedViews[place] = gone - 1;
-		}
-	}
-
-	private void rememberDestroyed(Handle<View> parent, Handle<View> handle) {
-		if (self.destroyedViews.length >= DESTROYED_VIEWS_REMEMBERED) {
-			self.destroyedViews.clear();
-		}
-		u64 place = self.placeOf(parent, handle);
-		self.destroyedViews[place] = (self.destroyedViews[place] || 0) + 1;
 	}
 
 	/// Puts `child` at the end of `parent`. When the backend can't, `child` is under no parent.
@@ -223,10 +198,11 @@ public class ControlHost {
 		Handle<View> oldParent = self.tree.parentOf(child);
 		self.tree.appendChild(parent, child);
 		if (oldParent.isNone) {
-			self.countRebuild(parent, child);
+			self.rebuilds.count(self.tree, parent, child);
 		}
 		try {
 			if (!oldParent.isNone) {
+				self.motions.arrive(self, child);
 				self.backend.detachChild(oldParent, child);
 			}
 			self.backend.attachChild(parent, child);
@@ -263,7 +239,7 @@ public class ControlHost {
 	public void destroySubtree(Handle<View> subtreeRoot) {
 		Handle<View> oldParent = self.tree.parentOf(subtreeRoot);
 		if (!oldParent.isNone || self.rootNode == subtreeRoot) {
-			self.rememberDestroyed(oldParent, subtreeRoot);
+			self.rebuilds.remember(self.tree, oldParent, subtreeRoot);
 		}
 		i64 slot = self.tree.takeSubtree(subtreeRoot);
 		IError? failed = null;
@@ -325,7 +301,7 @@ public class ControlHost {
 		}
 	}
 
-	/// Whether `handle` and all that it is in are visible, up to the window.
+	/// Whether `handle` and all that it is in are visible, up to the window. One that only fades isn't any more.
 	bool isShown(Handle<View> handle) {
 		i64? slotOpt = self.tree.slotOf(handle);
 		if (slotOpt == null) {
@@ -342,7 +318,7 @@ public class ControlHost {
 			rootSlot = rs;
 		}
 		while (cur >= 0) {
-			if ((st.flags[cur] & NODE_FLAG_VISIBLE) == 0) {
+			if ((st.flags[cur] & (NODE_FLAG_VISIBLE | NODE_FLAG_LEAVING)) != NODE_FLAG_VISIBLE) {
 				return false;
 			}
 			if (rootSlot == cur) {
@@ -513,8 +489,9 @@ public class ControlHost {
 		} catch (IError error) {
 			failed = error;
 		}
-		if (viewportW != self.viewportWidth) {
+		if (viewportW != self.viewportWidth || viewportH != self.viewportHeight) {
 			showSheets(self, viewportW);
+			self.motions.moveAtOnce();
 		}
 		var (arranged, layoutError) = self.arrangeFrame(viewportW, viewportH);
 		failed = failed || layoutError;
@@ -593,6 +570,7 @@ public class ControlHost {
 		self.viewportWidth = viewportW;
 		self.viewportHeight = viewportH;
 		if (changed > 0) {
+			self.motions.follow(self, fr, changed);
 			self.backend.beginBatchArrange();
 			try {
 				for (i64 i = 0; i < changed && self.frames == frame; i += 1) {
@@ -606,6 +584,7 @@ public class ControlHost {
 			self.batchArrangeTransactions += 1;
 			self.totalArrangedNodes += changed;
 		}
+		self.motions.endFrame();
 		return (changed, failed);
 	}
 
@@ -618,7 +597,9 @@ public class ControlHost {
 			Handle<View> h = self.tree.handleAtSlot(slot);
 			if (self.tree.isValid(h)) {
 				Rect place = fr.rectAtSlot(slot);
-				self.backend.arrangeNode(h, place.x, place.y, place.width, place.height);
+				Size size = self.motions.sizeNow(slot, Size(place.width, place.height));
+				self.backend.arrangeNode(h, place.x, place.y, size.width, size.height);
+				self.motions.showShift(self, slot, h);
 			}
 		}
 	}
@@ -792,7 +773,11 @@ public class ControlHost {
 		if (!Math.isFinite(deltaX) || !Math.isFinite(deltaY) || !self.isInteractable(target)) {
 			return false;
 		}
-		self.focus.followScroll(self, target);
+		if (!self.motions.isGliding) {
+			// A person has scrolled, or the app.
+			self.focus.followScroll(self, target);
+			self.motions.followScroll(self, target);
+		}
 		NodeHandlers? handlers = self.handlers[target];
 		@ui Function<void(ControlHost, Handle<View>)>? place = handlers.placeOnScroll;
 		if (place != null) {
