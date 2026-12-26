@@ -1,6 +1,7 @@
 //! The files that an app brings, on the systems that keep them in a folder.
 
 import Library.Core.Bytes.ByteStream;
+import Library.Core.Reactive.Background;
 import Library.System.{CurrentTarget, Directory, ExecutablePathBackend, File, Path, TargetOS};
 
 /// The folder beside a program with the files that it brings.
@@ -68,4 +69,9 @@ IByteStream openAppFile(string name) {
 
 MemoryRange<u8> readAppFile(string name) {
 	return File.readBytes(placeOf(name));
+}
+
+/// Has a job `read` the file, and gives `use` the bytes.
+Run loadAppFile(string _name, @send Function<MemoryRange<u8>()> read, @ui Function<void(MemoryRange<u8>)> use) {
+	return Run.start<MemoryRange<u8>>(read, use);
 }

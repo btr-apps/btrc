@@ -1,0 +1,9 @@
+//! Moved from test_structs.Structs.
+
+struct S { i64 x; @mut void inc() { self.x += 1; } }
+
+S mk() { return S(1); }
+
+void mutMethodsPropertiesOperatorsStaticsAndClosures1() {
+	mk().inc(); // 2: error E0108: '.' needs an expression that can be assigned to
+}

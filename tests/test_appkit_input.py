@@ -205,7 +205,8 @@ void use(AppKitBackend backend, UISession session) {
 	session.host.onWheel(pad, (_pointer, x, y) => { Console.print(f"wheel {x} {y}"); });
 	session.sync();
 	moveTo(30.0, 40.0);
-	go(backend, session);
+	// AppKit gave this event only in a later round than the one that asked first, so the program waits for it as the loop of an app does.
+	for (i64 round = 0; round < 100 && session.pointer.at.x != 30.0; round += 1) { backend.pumpEvents(64, 0.01); }
 	tell("moved", session);
 	postOwn(pressed(1, 30.0, 40.0, 0, 1));
 	postOwn(pressed(2, 30.0, 40.0, 0, 1));
