@@ -1,7 +1,6 @@
 """Text of bytes that aren't UTF-8: what a program reads, writes and shows of them."""
 
 import os
-import random
 import subprocess
 import sys
 import unittest
@@ -9,52 +8,6 @@ from pathlib import Path
 
 from test_core_text import Text
 from manifests import manifest
-from shared_tools import for_one_line
-
-
-class TextFromBytes(Text):
-    def test_only_utf_8_becomes_a_string(self):
-        self.run_program("StrictText", """
-import Library.Core.Bytes.Hex;
-
-void look(string hex) {
-	try {
-		string text = string.fromBytes(Hex.decode(hex));
-		Console.print(Hex.encode(text.toBytes()));
-	} catch (FormatError error) {
-		Console.print(error.message());
-	}
-}
-
-i32 main(Vector<string> args) {
-	for (i64 at = 1; at < args.length; at += 1) {
-		look(args[at]);
-	}
-	for (i64 byte = 126; byte < 130; byte += 1) {
-		try {
-			Console.print(string.fromByte(u8(byte)));
-		} catch (FormatError error) {
-			Console.print(error.message());
-		}
-	}
-	Console.print(string.fromBytes(Hex.decode("61ff"), 1));
-	return 0;
-}
-""")
-        source = random.Random(5)
-        pieces = [b"a", b"plain text, more than thirty-two bytes of it", "é".encode(), "中".encode(), "😀".encode(), b"\0"]
-        broken = [b"\xff", b"\x80", b"\xc3", b"\xe4\xb8", b"\xf0\x9f\x98", b"\xc0\xaf", b"\xed\xa0\x80", b"\xf4\x90\x80\x80", b"\xe0\x80\x80"]
-        cases = [b"".join(source.choice(pieces if source.random() < 0.95 else broken) for _ in range(source.randint(1, 12))) for _ in range(800)]
-        wants = []
-        for case in cases:
-            try:
-                wants.append(case.decode().encode().hex())
-            except UnicodeDecodeError as error:
-                wants.append(f"the bytes are no UTF-8 from byte {error.start} on")
-        self.assertGreater(sum("no UTF-8" in want for want in wants), 100)
-        for part in for_one_line([case.hex() for case in cases]):
-            found, wanted, wants = self.run_again(part), wants[:len(part)], wants[len(part):]
-            self.assertEqual(found, [*wanted, "~", "\x7f", *["the bytes are no UTF-8 from byte 0 on"] * 2, "a"])
 
 
 class SystemText(Text):

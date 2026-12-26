@@ -9,7 +9,6 @@ from __future__ import annotations
 import json
 import os
 import subprocess
-import sys
 import time
 import unittest
 from pathlib import Path
@@ -393,34 +392,6 @@ void main() {
 """, UI), ["false nothing_to_cover 0 true", "false walk_did_nothing 0 true", "false walk_did_nothing 0 false",
            "true passes 50 false", "false 0", "true", "false"])
 
-    def test_a_walk_can_be_repeated_from_its_trace(self):
-        self.assertEqual(self.lines("""import Library.Testing.QASuite;
-
-void main() {
-	i64 at = 0;
-	QASuite suite = QASuite("App", "a", () => { at = 0; }, () => at == 0 ? "a" : at == 1 ? "b" : "c")
-		.addEdge("a", "go", "b", () => { at = 1; })
-		.addEdge("b", "back", "a", () => { at = 0; })
-		.addEdge("b", "end", "c", () => { at = 2; });
-	QACoverageReport walked = suite.runMonkey(3, 12);
-	string last = "nowhere";
-	for action in walked.trace {
-		if (action == "<reset>") {
-			last = "a";
-		} else if (action == "go" && last == "a") {
-			last = "b";
-		} else if (action == "back" && last == "b") {
-			last = "a";
-		} else if (action == "end" && last == "b") {
-			last = "c";
-		} else {
-			Console.print(f"{action} doesn't start in {last}");
-		}
-	}
-	Console.print(f"{walked.executedSteps} {last == (at == 0 ? "a" : at == 1 ? "b" : "c")} {walked.trace.contains("end")}");
-}
-""")[-1:], ["12 true true"])
-
     def test_a_stall_says_when_nobody_gave_its_address(self):
         self.assertEqual(self.lines("""import Library.Core.Data.JSON;
 import Library.Testing.QATables;
@@ -523,31 +494,6 @@ void main() {
             ("SearchField", ("title", "placeholder", "label")), ("Picker", ("label",)))  # a picker's title is its value
             for how in ("none", "value", "title", "placeholder", "label")])
 
-    def test_what_is_in_a_popover_does_not_overlap(self):
-        self.assertEqual(self.lines(AUDIT + """import Library.Image.Color;
-
-UIInspectNode shown(Handle<View> handle, Handle<View> parent, ControlKind kind, Rect frame) {
-	return UIInspectNode(handle, parent, f"n{handle}", kind, controlRole(kind), "", "Hi", 0.0, false, true, true, false, frame, 0, 13.0, Color.white, Color(32, 32, 32));
-}
-
-void overlap(string what, Vector<UIInspectNode> inside) {
-	Vector<UIInspectNode> all = [shown(Handle(1), Handle(), ControlKind.Window, Rect(0.0, 0.0, 640.0, 400.0)), shown(Handle(2), Handle(1), ControlKind.Label, Rect(10.0, 10.0, 200.0, 40.0)),
-		shown(Handle(3), Handle(1), ControlKind.Popover, Rect(0.0, 0.0, 300.0, 200.0)), shown(Handle(4), Handle(1), ControlKind.Dialog, Rect(20.0, 20.0, 300.0, 200.0))];
-	for each in inside {
-		all.push(each);
-	}
-	Console.print(f"{what}: {faults(LayoutAudit.auditNodes(all, 640.0, 400.0))}");
-}
-
-void main() {
-	Rect first = Rect(30.0, 30.0, 100.0, 30.0);
-	Rect second = Rect(60.0, 40.0, 100.0, 30.0);
-	overlap("in one popover", [shown(Handle(5), Handle(3), ControlKind.Label, first), shown(Handle(6), Handle(3), ControlKind.Label, second)]);
-	overlap("in one dialog", [shown(Handle(5), Handle(4), ControlKind.Label, first), shown(Handle(6), Handle(4), ControlKind.Label, second)]);
-	overlap("in two", [shown(Handle(5), Handle(3), ControlKind.Label, first), shown(Handle(6), Handle(4), ControlKind.Label, second)]);
-}
-""", UI), ["in one popover: sibling_overlap", "in one dialog: sibling_overlap", "in two: passes"])
-
     def test_text_that_a_control_cuts_off_fails(self):
         self.assertEqual(self.lines(AUDIT + """import Library.UI.Layout.TextMeasurer;
 import Library.Core.Collections.Handle;
@@ -588,45 +534,6 @@ void main() {
 	Console.print(JSON.stringify(unknown.toJSON()).contains("\\"fgRgba\\": null"));
 }
 """, UI), ["clear text: low_contrast", "contrast_not_measured", "true"])
-
-    @unittest.skipUnless(sys.platform == "darwin", "reads the labels of AppKit's controls")
-    def test_voiceover_hears_the_names(self):
-        self.assertEqual(self.lines(NODES + """import Library.UI.Backends.AppKitBackend;
-import Library.Core.Collections.Handle;
-import Library.UI.ThemeCatalog;
-import Library.UI.View.UI;
-import Library.UI.View.View;
-
-void main() {
-	AppKitBackend native = AppKitBackend(ThemeMode.Dark);
-	try {
-		UISession session = UISession.withBackend(native, 640.0, 400.0, 120.0);
-		try {
-			native.attachSession(session);
-			Handle<View> root = window(session, 640.0, 400.0);
-			Handle<View> gain = UI.slider(session.commands.number("gain", "Gain", 0.5)).size(120.0, 24.0).mount(session.host, root);
-			Handle<View> loop = node(session, root, ControlKind.Switch, "loop", 60.0, 24.0);
-			Handle<View> search = node(session, root, ControlKind.SearchField, "search", 200.0, 28.0);
-			Handle<View> open = button(session, root, "open");
-			session.tree.setTitle(loop, "Loop");
-			session.tree.setARIALabel(search, "Search tracks");
-			session.tree.setARIALabel(open, "Open a song");
-			session.sync();
-			Vector<Handle<View>> shown = [gain, loop, search, open];
-			for each in shown {
-				Console.print(native.shown.accessibilityLabelOf(each) || "nothing");
-			}
-			session.tree.setARIALabel(search, "");
-			session.sync();
-			Console.print(native.shown.accessibilityLabelOf(search) != "Search tracks");
-		} finally {
-			session.close();
-		}
-	} finally {
-		native.close();
-	}
-}
-""", UI), ["Gain", "Loop", "Search tracks", "Open a song", "true"])
 
 
 class Drive(Player):

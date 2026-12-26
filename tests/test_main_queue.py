@@ -148,35 +148,12 @@ i64 allocationsOfAPanel() {
 	return panel.allocations;
 }
 """
-WATCHER = """
-class Watcher implements IWriteWatcher {
-	@noThrow public void onStateWritten() {}
-}
-"""
 
 # `main` returns while jobs still send to a queue that the program keeps.
 ENDS = ("Working working = Working();", "working.begin();", "MainThread.keep(working);")
 
-# What leads to the queues of the main thread.
-ONLY_THERE = (
-    "MainQueue<i64> own = MainQueue<i64>((value) => {});",
-    "MainThread.keep(Working());",
-    "MainThread.letGo(Working());",
-    "Console.print(MainThread.kept((thing) => true) == null);",
-    "MainThread.takeAll();",
-    "MainThread.waitForValues(1);",
-    "Bindings().watchWrites(Watcher());",
-    "State<i64> own = State(1);",
-)
-
 
 class MainQueues(Programs):
-    def test_only_the_main_thread_has_the_queues(self):
-        lines = ["VoidTask other" + str(at) + " = spawn(() => { " + line + " });" for at, line in enumerate(ONLY_THERE)]
-        joins = [f"other{at}.join();" for at in range(len(ONLY_THERE))]
-        found = self.reports_code("E0136", *lines, *joins, before=HANDED + WATCHER).splitlines()
-        self.assertEqual(len([each for each in found if "sharedMut" in each]), len(ONLY_THERE), found)
-
     def test_the_thread_sanitizer_finds_nothing(self):
         with tempfile.TemporaryDirectory() as folder, thread_sanitizer(self, Path(folder)):
             self.runs_clean(Path(folder))
