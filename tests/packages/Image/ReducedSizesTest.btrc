@@ -1,0 +1,33 @@
+//! Moved from test_image_jpeg.ReducedSizes.
+
+import Library.Image.{Color, ColorSpace, Exif, ExifTables, Image, JPEGCodec, PixelFormat, PNGCodec, QOICodec};
+import Library.System.File;
+import Library.Testing.Test;
+
+string space(Image image) {
+	ColorSpace? space = image.colorSpace;
+	return space == null ? "none" : space.name;
+}
+
+string pixel(Image image, i64 x = 0) {
+	Color atR = image.colorAt(x, 0); u8 r = atR.r; u8 g = atR.g; u8 b = atR.b; u8 a = atR.a;
+	return f"{r} {g} {b} {a}";
+}
+
+@test void aReducedJpegKeepsTheColorDetailOfTheFile() {
+	Test.needs(TestNeed.Files);
+	Test.prints(["16: 128 60 128 255, 128 200 128 255"]);
+	Image image = JPEGCodec.decodeScaled(File.readBytes("data/AReducedJpegKeepsTheColorDetailOfTheFile/stripes.jpg"), 16, 8);
+	Console.print(f"{image.width}: {pixel(image, 4)}, {pixel(image, 5)}");
+}
+
+@test void colorsStoredAtHalfTheWidthKeepTheirDetailAtHalfTheSize() {
+	Test.needs(TestNeed.Files);
+	Test.prints(["16 x 8: 128 60 128 255, 128 200 128 255", "8 x 16: 60, 200"]);
+	Image wide = JPEGCodec.decodeScaled(File.readBytes("data/ColorsStoredAtHalfTheWidthKeepTheirDetailAtHalfTheSize/wide.jpg"), 16, 8);
+	Console.print(f"{wide.width} x {wide.height}: {pixel(wide, 4)}, {pixel(wide, 5)}");
+	Image tall = JPEGCodec.decodeScaled(File.readBytes("data/ColorsStoredAtHalfTheWidthKeepTheirDetailAtHalfTheSize/tall.jpg"), 8, 16);
+	Color atAbove = tall.colorAt(3, 4); u8 above = atAbove.g;
+	Color atBelow = tall.colorAt(3, 5); u8 below = atBelow.g;
+	Console.print(f"{tall.width} x {tall.height}: {above}, {below}");
+}

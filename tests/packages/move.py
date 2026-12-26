@@ -23,7 +23,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import literal
-from literal import ROOT, Literal, Made
+import losses
+from literal import NOTES, ROOT, Literal, Made
 
 from btrc import jobs
 from btrc.build import LANGUAGE
@@ -31,7 +32,6 @@ from btrc.lexer import END, NAME, LexError, Tokens, lex
 
 PACKAGES = ROOT / "tests" / "packages"
 MOVED = PACKAGES / "moved.toml"
-NEEDS = tomllib.loads((PACKAGES / "needs.toml").read_text())  # what a test needs that not every system has
 SYMBOLS = jobs.language({"language": str(LANGUAGE), "identity": "moves"}).symbols
 MOST_LINES = 700  # of a module: the repository allows 1,000
 WIDTH = 110
@@ -224,11 +224,12 @@ def program(test: Literal, made: Made, name: str) -> Program:
         head, _, body = new.function.partition("{")
         list_, warned = (wrapped([quoted(line.replace(made.room, new.data) if made.room else line) for line in lines])
                          for lines in (made.printed, made.warned))
-        first = "".join(f"\tTest.needs(TestNeed.{need});\n" for need in ["Files"] * bool(made.data) + NEEDS.get(test.name, [])) + f"\tTest.prints([{list_}]);\n"
+        first = "".join(f"\tTest.needs(TestNeed.{need});\n" for need in ["Files"] * bool(made.data) + NOTES["needs"].get(test.name, [])) + f"\tTest.prints([{list_}]);\n"
         first += f"\tTest.printsErrors([{warned}]);\n" if made.warned else ""
-        new.function = f"@test {head.lstrip()}{{\n{first}{body.lstrip(chr(10))}"
+        test_ = f"@test(timeoutMs = {NOTES['limits'][test.name]})" if test.name in NOTES["limits"] else "@test"
+        new.function = f"{test_} {head.lstrip()}{{\n{first}{body.lstrip(chr(10))}"
         if not body.startswith("\n"):  # `void main() { ... }` on one line
-            new.function = f"@test {head.lstrip()}{{\n{first}\t{body.strip().removesuffix('}').strip()}\n}}"
+            new.function = f"{test_} {head.lstrip()}{{\n{first}\t{body.strip().removesuffix('}').strip()}\n}}"
     return new
 
 
@@ -294,7 +295,7 @@ def split(tests: list[Literal], apart: set[str]) -> tuple[list[Program], dict[st
         try:
             for number, made in enumerate(test.made, 1):
                 new.append(program(test, made, name if len(test.made) == 1 else f"{name}{number}"))
-                new[-1].apart |= f"{test.name}#{number}" in apart
+                new[-1].apart |= f"{test.name}#{number}" in apart or test.name in NOTES["apart"]
         except Unmovable as error:
             left[test.name] = str(error)
             continue
@@ -455,10 +456,11 @@ def at(file: Path, new: Program, line: int) -> bool:
 def main(package: str, files: list[str]) -> None:
     known = tomllib.loads(MOVED.read_text()) if MOVED.exists() else {}
     all_moved, all_left = known.get("moved", {}), known.get("left", {})
+    losses.watch()
     files = files or sorted({test.partition(".")[0] for test in (*all_moved[package], *all_left[package])})  # those that it has now
     tests = literal.every(files)
     whole = [each for each in tests if not each.why]
-    moved, out = {}, {test.name: test.why[0] for test in tests if test.why and test.why[0].startswith("changes ")}
+    moved, out = {}, {test.name: test.why[0] for test in tests if test.why and test.why[0].startswith(("changes ", "checks something else"))}
     # A test with wrong programs and right ones is in both packages. A package without Library.Core gets errors that one with it doesn't.
     for name, wanted in ((package, (False,)), (f"{package}Errors", (True, True)), (f"{package}ErrorsWithoutCore", (True, False))):
         part = [Literal(each.name, [made for made in each.made if wanted == (
@@ -486,7 +488,7 @@ def digest(test: Literal) -> str:
     """What a test builds and expects, and what the moved one needs."""
     made = [(each.name, {file: text.replace(each.room or "\0", "") for file, text in each.files.items()}, each.stdlib, each.corpus,
              each.errors, each.printed, each.warned, each.code, each.data) for each in test.made]
-    return hashlib.sha256(repr((made, NEEDS.get(test.name))).encode()).hexdigest()[:16]
+    return hashlib.sha256(repr((made, [NOTES[each].get(test.name) for each in ("needs", "limits")])).encode()).hexdigest()[:16]
 
 
 def changed() -> int:

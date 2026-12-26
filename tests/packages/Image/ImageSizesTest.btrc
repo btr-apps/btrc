@@ -23,3 +23,10 @@ string pixel(Image image, i64 x = 0) {
 	try { small.toFormat(PixelFormat.RGBA32F, 159999); } catch (OutOfMemory e) { Console.print("refused"); }
 	Console.print(small.toFormat(PixelFormat.RGBA32F, 160000).bytes.length);
 }
+
+@test void aPngOfExactlyTheLimitIsRead() {
+	Test.needs(TestNeed.Files);
+	Test.prints(["64", "refused"]);
+	Console.print(PNGCodec.decode(File.readBytes("data/APngOfExactlyTheLimitIsRead/limit.png"), 64).bytes.length);
+	try { PNGCodec.decode(File.readBytes("data/APngOfExactlyTheLimitIsRead/limit.png"), 63); } catch (OutOfMemory e) { Console.print("refused"); }
+}

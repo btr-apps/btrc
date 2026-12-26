@@ -28,6 +28,8 @@ from btrc import build as engine  # noqa: E402
 
 # What test_limits.py allows only in the files of the targets.
 TARGET_TEXT = re.compile("@(?:%s)\\(" % "|".join(tomllib.loads((ROOT / "limits.toml").read_text())["target_text"]["annotations"]))
+# What a person says about tests that move.
+NOTES = tomllib.loads((Path(__file__).parent / "notes.toml").read_text())
 MOST_LINES = 200  # a longer output is no text that somebody reads
 MOST_DATA = 65536  # bytes in all the files that a program reads
 

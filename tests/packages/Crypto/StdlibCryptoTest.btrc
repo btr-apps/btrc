@@ -173,48 +173,48 @@ import Library.Testing.Test;
 	Console.print(r0Fail && s0Fail && rGeNFail && sGeNFail && offFail);
 
 	// 3. RSA PKCS#1 v1.5 Bleichenbacher & PSS negative tests (forged via BigInt directly)
-	RSAPrivateKey priv = RSAPrivateKey.fromHex("afe2f4ca1a33bd5223d49ec172fad61ad630b417979a4c3bd741b5f87f4cf6686fecb45477f56e85e6da069e330bf5ceed87d25a39ab80ea49b196da20d8c88ab1dd2e2534581814b91491b96f7e30348a4fb680714c1446fc7445541b0d8f9afb6fb92d54c23e40882f5aa0453797056b5ff468d7513ff635208e71f57e66a3", "10001", "287119f202765518b6ee63967d769996501ba0bd2ff9a57fb8edfe066656eeed7296cd9c027d276d9878173f76e35020c5530e95fa5ea9e4b50f256d8051f84232271b1bbfd4052022add8e7c1f11459bf146f32aaee166ed4361b5da6da7403c3d7a31c99ef20f0bb51dec7516e50dedd8514936b4363cf7a3a31e1153ad5b1");
+	RSAPrivateKey priv = RSAPrivateKey.fromHex("bfb9ee67c978e2fd67fc4425035ff19f5ffbdb127719945261cc7bc9a91900f95839927533ef303cf1de36a0ddbfe8a8c92027f66bd33c14c5628c00df0fbf5b759c0affb3eeeba4e909905eb53960dfa7a8f7d648931f1b37dbfe7e913f4ca0e426c5fc0464125606f674635c3f052820a99d79f26d54e9092d63db24ec0cf1c32ea40980a715842fc4aeba7719ef7a6f435e7e0e8a17021e8ed119e968876526f9b8bfb748a650809ee372dfbf1d2185560b92e28253a72d98a89d01c47b4d66c312a3a94f814a7045a33a9848d33cc0a4f298c7dda7cc3a1321ccbef5e52f29320646fa61549337a9f384e26599abea7d1cf2515389e54d43cf3b616206b5", "10001", "a698b6ab62aaf37ac487b4e300aab6f708dd7d3fef53bfc95207f02c8c0e1905917efd5f70504ff735282509e5862371beca7d4f27e476198a6696470f8ccc77799bad0701e002ccda5e201fdb934f3528a7af2b7906b609dda100e413ec0ff6e2293af241127fc856e682bdefe326e4f674cc4cb1b60509359b46609f15aa2c4a911e35c1999887ca6851a1321783988dc7f4a2c62fb55edbf7e31f7eaabdb955c61b6a4f5f8f5c040d7e5273f41eb4047fa43479bf6e57cea61d1b0cd78f3371fb23fa0c6b7d6340dec992cd7e3fe07ce9e0808927cf547afd0b4025eab8094e3d63eaad565b9f2af7ca1138a2358e046b54d8450f48d18c2366d7c87ab821");
 	RSAPublicKey pub = priv.publicKey();
-	BigInt dBig = BigInt.fromHex("287119f202765518b6ee63967d769996501ba0bd2ff9a57fb8edfe066656eeed7296cd9c027d276d9878173f76e35020c5530e95fa5ea9e4b50f256d8051f84232271b1bbfd4052022add8e7c1f11459bf146f32aaee166ed4361b5da6da7403c3d7a31c99ef20f0bb51dec7516e50dedd8514936b4363cf7a3a31e1153ad5b1");
+	BigInt dBig = BigInt.fromHex("a698b6ab62aaf37ac487b4e300aab6f708dd7d3fef53bfc95207f02c8c0e1905917efd5f70504ff735282509e5862371beca7d4f27e476198a6696470f8ccc77799bad0701e002ccda5e201fdb934f3528a7af2b7906b609dda100e413ec0ff6e2293af241127fc856e682bdefe326e4f674cc4cb1b60509359b46609f15aa2c4a911e35c1999887ca6851a1321783988dc7f4a2c62fb55edbf7e31f7eaabdb955c61b6a4f5f8f5c040d7e5273f41eb4047fa43479bf6e57cea61d1b0cd78f3371fb23fa0c6b7d6340dec992cd7e3fe07ce9e0808927cf547afd0b4025eab8094e3d63eaad565b9f2af7ca1138a2358e046b54d8450f48d18c2366d7c87ab821");
 	MemoryRange<u8> msg = "hello rsa".toBytes();
 	MemoryRange<u8> dig = SHA256.hash(msg);
 	MemoryRange<u8> pfx = Hex.decode("3031300d060960864801650304020105000420");
 	// 3a. Bad DigestInfo byte
-	MemoryRange<u8> em1 = MemoryRange.allocate<u8>(128);
+	MemoryRange<u8> em1 = MemoryRange.allocate<u8>(256);
 	em1[1] = 0x01;
-	for (i64 i = 2; i < 76; i += 1) { em1[i] = 0xff; }
-	for (i64 i = 0; i < 19; i += 1) { em1[77 + i] = pfx[i]; }
-	for (i64 i = 0; i < 32; i += 1) { em1[96 + i] = dig[i]; }
-	em1[77] = em1[77] ^ 1;
-	bool bBadDi = !RSA.verifyPKCS1v15(pub, msg, BigInt.fromBigEndian(em1).modPow(dBig, pub.n).toBigEndian(128));
+	for (i64 i = 2; i < 204; i += 1) { em1[i] = 0xff; }
+	for (i64 i = 0; i < 19; i += 1) { em1[205 + i] = pfx[i]; }
+	for (i64 i = 0; i < 32; i += 1) { em1[224 + i] = dig[i]; }
+	em1[205] = em1[205] ^ 1;
+	bool bBadDi = !RSA.verifyPKCS1v15(pub, msg, BigInt.fromBigEndian(em1).modPow(dBig, pub.n).toBigEndian(256));
 	// 3b. Fewer than 8 0xFF padding bytes
-	MemoryRange<u8> em2 = MemoryRange.allocate<u8>(128);
+	MemoryRange<u8> em2 = MemoryRange.allocate<u8>(256);
 	em2[1] = 0x01;
 	for (i64 i = 2; i < 9; i += 1) { em2[i] = 0xff; }
-	for (i64 i = 0; i < 19; i += 1) { em2[77 + i] = pfx[i]; }
-	for (i64 i = 0; i < 32; i += 1) { em2[96 + i] = dig[i]; }
-	bool bShortPs = !RSA.verifyPKCS1v15(pub, msg, BigInt.fromBigEndian(em2).modPow(dBig, pub.n).toBigEndian(128));
+	for (i64 i = 0; i < 19; i += 1) { em2[205 + i] = pfx[i]; }
+	for (i64 i = 0; i < 32; i += 1) { em2[224 + i] = dig[i]; }
+	bool bShortPs = !RSA.verifyPKCS1v15(pub, msg, BigInt.fromBigEndian(em2).modPow(dBig, pub.n).toBigEndian(256));
 	// 3c. Trailing extra byte after DigestInfo
-	MemoryRange<u8> em3 = MemoryRange.allocate<u8>(128);
+	MemoryRange<u8> em3 = MemoryRange.allocate<u8>(256);
 	em3[1] = 0x01;
-	for (i64 i = 2; i < 75; i += 1) { em3[i] = 0xff; }
-	for (i64 i = 0; i < 19; i += 1) { em3[76 + i] = pfx[i]; }
-	for (i64 i = 0; i < 32; i += 1) { em3[95 + i] = dig[i]; }
-	em3[127] = 0x42;
-	bool bTrail = !RSA.verifyPKCS1v15(pub, msg, BigInt.fromBigEndian(em3).modPow(dBig, pub.n).toBigEndian(128));
+	for (i64 i = 2; i < 203; i += 1) { em3[i] = 0xff; }
+	for (i64 i = 0; i < 19; i += 1) { em3[204 + i] = pfx[i]; }
+	for (i64 i = 0; i < 32; i += 1) { em3[223 + i] = dig[i]; }
+	em3[255] = 0x42;
+	bool bTrail = !RSA.verifyPKCS1v15(pub, msg, BigInt.fromBigEndian(em3).modPow(dBig, pub.n).toBigEndian(256));
 	// 3d. Signature integer s >= n
-	bool bSGeN = !RSA.verifyPKCS1v15(pub, msg, pub.n.toBigEndian(128));
+	bool bSGeN = !RSA.verifyPKCS1v15(pub, msg, pub.n.toBigEndian(256));
 	// 3e. PSS negative tests: bad 0xBC trailer, non-zero top masked bit, wrong saltLen
 	MemoryRange<u8> pssGood = RSA.signPSS(priv, msg);
-	MemoryRange<u8> pssEm = BigInt.fromBigEndian(pssGood).modPow(pub.e, pub.n).toBigEndian(128);
-	MemoryRange<u8> pssBadBc = MemoryRange.allocate<u8>(128);
+	MemoryRange<u8> pssEm = BigInt.fromBigEndian(pssGood).modPow(pub.e, pub.n).toBigEndian(256);
+	MemoryRange<u8> pssBadBc = MemoryRange.allocate<u8>(256);
 	pssBadBc.copyFrom(pssEm);
-	pssBadBc[127] = 0xbd;
-	bool pBadBc = !RSA.verifyPSS(pub, msg, BigInt.fromBigEndian(pssBadBc).modPow(dBig, pub.n).toBigEndian(128));
-	MemoryRange<u8> pssTopBit = MemoryRange.allocate<u8>(128);
+	pssBadBc[255] = 0xbd;
+	bool pBadBc = !RSA.verifyPSS(pub, msg, BigInt.fromBigEndian(pssBadBc).modPow(dBig, pub.n).toBigEndian(256));
+	MemoryRange<u8> pssTopBit = MemoryRange.allocate<u8>(256);
 	pssTopBit.copyFrom(pssEm);
 	pssTopBit[0] = 0x80;
-	bool pTopBit = !RSA.verifyPSS(pub, msg, BigInt.fromBigEndian(pssTopBit).modPow(dBig, pub.n).toBigEndian(128));
+	bool pTopBit = !RSA.verifyPSS(pub, msg, BigInt.fromBigEndian(pssTopBit).modPow(dBig, pub.n).toBigEndian(256));
 	bool pWrongSalt = !RSA.verifyPSS(pub, msg, pssGood, 16);
 	Console.print(bBadDi && bShortPs && bTrail && bSGeN && pBadBc && pTopBit && pWrongSalt);
 
@@ -411,7 +411,7 @@ class CloseBox {
 		"true",
 		"6291d657deec24024827e69c3abe01a30ce548a284743a445e3680d7db5ac3ac18ff9b538d16f290ae67f760984dc6594a7c15e9716ed28dc027beceea1ec40a",
 		"true", "false", "false", "true", "true", "true", "false",
-		"3f615af631baebdec04acbe38e4d16eb8a85791c4d7a22512d6acaa5b30c394d4c8e8c55a5498f1ae3815c89c921872e70a107bd7a093559854ab58692e7bf5556b8e05ae8abae00b848f819fd0382df6b6064f706705e575229f35cfff3447a6ed68eccf14ed8d1dfc0893fbdd6ad15714c48bcb2a840a9d367c8d210e5c296",
+		"8b8f1d6272f81d1c87dbd9b47c98c3f5a2910b94451c94ca37f7503ab1c7c996d9646b05da5fb3527fc63abb8339045be7bb8d7fee33510f09335386d9ead90da833ea18c8187387f7c3e50b0fc8be2fdd6fdd3e1df980765b808c388e95728cb658d6685570af90f89fbf4a0fea77b5d4a9f531d2bb7980471bc58dc375b3f383459878a6417c3b7f4a767a8b0cb72cf66eadebd748b00a6fe198cb9427bb54f669794adc4349f63d8d99a5511dc625f0338869df47450a4074e080bbf0fcaa411eb5b65ac59f4b3d2b16fb2adb33c2490ea45f977fe886356dea8299bc1aec101127cb3853e8e55f0ca50b4f0c7d010a1c304933732d478aabc08f7b461728",
 		"true", "false", "true", "false", "true", "prod", "hello|R|after-rekey|C",
 	]);
 	// 1. RFC 7748 X25519 §5.2 & §6.1 + all-zero low-order rejection + KeyPair defensive copy & wipe
@@ -510,7 +510,7 @@ class CloseBox {
 	Console.print(NISTCurve.p256().verify(pa.publicKey, "modified".toBytes(), ecSigA));
 
 	// 4. RSA PKCS#1 v1.5 & RSASSA-PSS (SHA-256 / MGF1-SHA256)
-	RSAPrivateKey rsaPriv = RSAPrivateKey.fromHex("afe2f4ca1a33bd5223d49ec172fad61ad630b417979a4c3bd741b5f87f4cf6686fecb45477f56e85e6da069e330bf5ceed87d25a39ab80ea49b196da20d8c88ab1dd2e2534581814b91491b96f7e30348a4fb680714c1446fc7445541b0d8f9afb6fb92d54c23e40882f5aa0453797056b5ff468d7513ff635208e71f57e66a3", "10001", "287119f202765518b6ee63967d769996501ba0bd2ff9a57fb8edfe066656eeed7296cd9c027d276d9878173f76e35020c5530e95fa5ea9e4b50f256d8051f84232271b1bbfd4052022add8e7c1f11459bf146f32aaee166ed4361b5da6da7403c3d7a31c99ef20f0bb51dec7516e50dedd8514936b4363cf7a3a31e1153ad5b1");
+	RSAPrivateKey rsaPriv = RSAPrivateKey.fromHex("bfb9ee67c978e2fd67fc4425035ff19f5ffbdb127719945261cc7bc9a91900f95839927533ef303cf1de36a0ddbfe8a8c92027f66bd33c14c5628c00df0fbf5b759c0affb3eeeba4e909905eb53960dfa7a8f7d648931f1b37dbfe7e913f4ca0e426c5fc0464125606f674635c3f052820a99d79f26d54e9092d63db24ec0cf1c32ea40980a715842fc4aeba7719ef7a6f435e7e0e8a17021e8ed119e968876526f9b8bfb748a650809ee372dfbf1d2185560b92e28253a72d98a89d01c47b4d66c312a3a94f814a7045a33a9848d33cc0a4f298c7dda7cc3a1321ccbef5e52f29320646fa61549337a9f384e26599abea7d1cf2515389e54d43cf3b616206b5", "10001", "a698b6ab62aaf37ac487b4e300aab6f708dd7d3fef53bfc95207f02c8c0e1905917efd5f70504ff735282509e5862371beca7d4f27e476198a6696470f8ccc77799bad0701e002ccda5e201fdb934f3528a7af2b7906b609dda100e413ec0ff6e2293af241127fc856e682bdefe326e4f674cc4cb1b60509359b46609f15aa2c4a911e35c1999887ca6851a1321783988dc7f4a2c62fb55edbf7e31f7eaabdb955c61b6a4f5f8f5c040d7e5273f41eb4047fa43479bf6e57cea61d1b0cd78f3371fb23fa0c6b7d6340dec992cd7e3fe07ce9e0808927cf547afd0b4025eab8094e3d63eaad565b9f2af7ca1138a2358e046b54d8450f48d18c2366d7c87ab821");
 	RSAPublicKey rsaPub = rsaPriv.publicKey();
 	MemoryRange<u8> pkcsSig = RSA.signPKCS1v15(rsaPriv, "hello rsa".toBytes());
 	Console.print(Hex.encode(pkcsSig));

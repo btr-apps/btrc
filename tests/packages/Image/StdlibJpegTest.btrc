@@ -2,11 +2,13 @@
 
 import Library.Core.Bytes.ByteWriter;
 import Library.Core.Bytes.{Bytes, CRC32};
+import Library.Image.JPEGCodec;
 import Library.Image.{Color, ColorSpace, Image, ImageHeaders, JPEGCodec, PixelFormat, PNGCodec};
 import Library.Image.{Color, ColorSpace, Image, ImageHeaders, JPEGCodec, PixelFormat};
 import Library.Image.{Color, ColorSpace, Image, PixelFormat};
 import Library.Image.{Color, Exif, ExifTables, Image, JPEGCodec};
 import Library.Image.{Color, Image, JPEGCodec};
+import Library.System.File;
 import Library.Testing.Test;
 
 @test void anImageOfAnotherFormatBecomesRgba8() {
@@ -392,4 +394,18 @@ f64 computePsnr(Image a, Image b) {
 	MemoryRange<u8> hfJpg = JPEGCodec.encode(hiFreq, 95);
 	Image hfDec = JPEGCodec.decode(hfJpg);
 	Console.print(hfDec.width == 32 && hfDec.height == 32 && computePsnr(hiFreq, hfDec) >= 34.0);
+}
+
+@test void losslessSamplesWithEveryPredictor() {
+	Test.needs(TestNeed.Files);
+	Test.prints([
+		"19 23 1 16 true", "19 23 1 16 true", "19 23 1 16 true", "19 23 1 16 true", "19 23 1 16 true",
+		"19 23 1 16 true", "19 23 1 16 true", "8 9 2 14 true", "7 5 4 12 true", "5 6 3 2 true", "3 40 1 16 true",
+		"JPEG: this is a lossless JPEG: read its samples with JPEGCodec.decodeLossless",
+	]);
+	for (i64 n = 0; n < 11; n += 1) {
+		var plane = JPEGCodec.decodeLossless(File.readBytes(f"data/LosslessSamplesWithEveryPredictor/{n}.jpg"));
+		Console.print(f"{plane.width} {plane.height} {plane.components} {plane.precision} {plane.samples.asBytes() == File.readBytes(f"data/LosslessSamplesWithEveryPredictor/{n}.raw")}");
+	}
+	try { JPEGCodec.decode(File.readBytes("data/LosslessSamplesWithEveryPredictor/0.jpg")); } catch (FormatError e) { Console.print(e.message()); }
 }

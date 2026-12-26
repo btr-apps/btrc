@@ -1,0 +1,26 @@
+//! Moved from test_image_color.ExifArrays.
+
+import Library.Image.{Color, ColorSpace, Exif, ExifTables, Image, JPEGCodec, PixelFormat, PNGCodec, QOICodec};
+import Library.System.File;
+import Library.Testing.Test;
+
+string space(Image image) {
+	ColorSpace? space = image.colorSpace;
+	return space == null ? "none" : space.name;
+}
+
+string pixel(Image image, i64 x = 0) {
+	Color atR = image.colorAt(x, 0); u8 r = atR.r; u8 g = atR.g; u8 b = atR.b; u8 a = atR.a;
+	return f"{r} {g} {b} {a}";
+}
+
+@test void gpsPositionsHaveMinutesAndSeconds() {
+	Test.needs(TestNeed.Files);
+	Test.prints(["48858333 -2290000", "3: 48 51 30"]);
+	ExifDocument exif = ExifReader.parse(File.readBytes("data/GpsPositionsHaveMinutesAndSeconds/gps.exif"));
+	f64? latitude = exif.latitude;
+	f64? longitude = exif.longitude;
+	if (latitude != null && longitude != null) { Console.print(f"{Math.round(latitude * 1e6)} {Math.round(longitude * 1e6)}"); }
+	Vector<f64>? parts = exif.getNumbers(ExifTag.GPSLatitude);
+	if (parts != null) { Console.print(f"{parts.length}: {parts[0]} {parts[1]} {parts[2]}"); }
+}

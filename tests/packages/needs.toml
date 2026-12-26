@@ -1,5 +1,0 @@
-# What a moved test needs that not every system has, by the name of its Python form: names of Library.Testing.TestNeed.
-# move.py writes them into the first lines of the btrc test. One that reads files made by its Python form gets `Files` by itself.
-
-"test_stdlib_testing.TestLibraryTesting.test_ui_driver_output_path_drive_traversal_and_ancestor_symlinks" = ["Files"]
-"test_ui_handlers.Handlers.test_a_click_changes_states_and_begins_work" = ["Files"]

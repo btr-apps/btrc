@@ -77,7 +77,7 @@ def opened(event: str, arguments: tuple) -> None:
         return
     frame = sys._getframe(1)
     while frame:
-        if frame.f_code.co_name in ("copytree", "sources", "note", "started", "<module>"):
+        if frame.f_code.co_name in ("sources", "note", "started", "<module>") or frame.f_code.co_filename.endswith(("shutil.py", "manifests.py")):
             return
         if frame.f_code.co_name == "read" and frame.f_globals is vars(literal):
             OTHER.append(f"reads {os.path.relpath(arguments[0], ROOT)}")
@@ -110,7 +110,8 @@ def watch() -> dict[str, collections.Counter]:
         for _, what, value in set(EVENTS):
             count["exit codes" if what == "exit codes" else what] += len(value) if isinstance(value, tuple) else 1
         count["further starts"] = count.pop("start", 0) - len({program for program, what, _ in EVENTS if what == "start"})
-        found.why += [f"checks something else: {each}" for each in OTHER]
+        if OTHER and found.name not in literal.NOTES["seen"]:
+            found.why += [f"checks something else: {each}" for each in OTHER]
         return found
     literal.started, literal.read = start, reading
     return counts
@@ -124,7 +125,7 @@ def expected(moved: dict[str, dict[str, list[str]]]) -> tuple[dict[str, collecti
             if package not in texts:
                 texts[package] = {path: path.read_text() for path in sorted((PACKAGES / package).rglob("*.btrc")) if "build" not in path.parts}
             places = [(path, found) for path, text in texts[package].items()
-                      if (found := re.search(rf"(^@test )?[\w<>?]+ {name}\(", text, re.M)) and "//! Moved" in text[:12]]
+                      if (found := re.search(rf"(^@test(?:\([^)]*\))? )?[\w<>?]+ {name}\(", text, re.M)) and "//! Moved" in text[:12]]
             places = [each for each in places if test.rpartition(".")[0] in texts[package][each[0]].split("\n")[0]] or places
             if len(places) != 1:
                 raise SystemExit(f"{test}: {len(places)} functions of {package} are called {name}")
@@ -164,7 +165,7 @@ def count(moved: dict[str, dict[str, list[str]]]) -> int:
     less += [f"{test}: isn't in its file any more" for test in sorted(names - forms.keys())]
     for test, asserted in before.items():
         less += [f"{test}: {asserted[what]} {what} in Python, {now[test][what]} in btrc" for what in KINDS[1:]
-                 if test in names and asserted[what] > now[test][what]]
+                 if test in names and asserted[what] > now[test][what] and (what != "other checks" or test not in literal.NOTES["seen"])]
     for errors, paths, tests in together(wrong):
         if (asserted := sum(before[test]["errors"] for test in tests & before.keys())) != errors:
             less.append(f"{', '.join(paths)}: {asserted} errors in Python, {errors} in btrc: {', '.join(sorted(tests))}")
@@ -233,21 +234,24 @@ def change(folder: str, moved: dict[str, dict[str, list[str]]]) -> int:
     test.write_text(text)
     right = [each for each in moved if (copy / "tests/packages" / each).is_dir()]
     lines: dict[str, collections.Counter] = {"prints": collections.Counter(), "printsErrors": collections.Counter()}
-    codes = []
+    codes, homes = [], collections.defaultdict(set)  # tests whose exit code counts, and the packages that have a test of a name
     for file in (path for each in right for path in (copy / "tests/packages" / each).rglob("*.btrc")):
-        for name, body in re.findall(r"^@test(?:\([^)]*\))? void (\w+)\(\) \{\n(.*?)\n\}$", file.read_text(), re.M | re.S):
+        for name, body in re.findall(r"^@test(?:\([^)]*\))? void (\w+)\(\) \{\n(.*?)\n?\}$", file.read_text(), re.M | re.S):
+            homes[name].add(file.relative_to(copy / "tests/packages").parts[0])
             for call in lines:
                 for values in re.findall(rf"Test\.{call}\(\[((?:\s*{STRING},?)*)\s*\]\);", body):
                     lines[call][name] = max(lines[call][name], len(re.findall(STRING, values)))
             if "Program(), i32(0));" in body:
                 codes.append(name)
-    unnoticed, changes = [], 0
+    results, last = run(copy, right, sorted(lines["prints"]))
+    unnoticed, changes = [f"{each[2]}: fails without a change" for each in results if each[0] == "FAILED"], 0
+    print(f"without a change: {last}", flush=True)
     for call, tests in lines.items():
         for at, how in [(0, "more"), *((at, how) for at in range(max(tests.values(), default=0)) for how in ("other", "less"))]:
             names = [name for name, length in tests.items() if how == "more" or length > at]
             if not names:
                 continue
-            results, last = run(copy, right, names, BTRC_CHANGE=f"{call} {at} {how}")
+            results, last = run(copy, sorted(set().union(*(homes[name] for name in names))), names, BTRC_CHANGE=f"{call} {at} {how}")
             failed = [each for each in results if each[0] == "FAILED"]
             passed = [each[2] for each in results if each[0] == "passed" and (call == "prints" or each[2].rpartition(".")[2] in names)]
             changes += len(failed)

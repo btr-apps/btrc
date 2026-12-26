@@ -1,5 +1,6 @@
 //! Moved from test_image_color.ColorsWritten.
 
+import Library.Image.ColorProfile;
 import Library.Image.{Color, ColorSpace, Exif, ExifTables, Image, JPEGCodec, PixelFormat, PNGCodec, QOICodec};
 import Library.System.File;
 import Library.Testing.Test;
@@ -12,6 +13,19 @@ string space(Image image) {
 string pixel(Image image, i64 x = 0) {
 	Color atR = image.colorAt(x, 0); u8 r = atR.r; u8 g = atR.g; u8 b = atR.b; u8 a = atR.a;
 	return f"{r} {g} {b} {a}";
+}
+
+@test void aProfileSurvivesEditingAndWriting() {
+	Test.needs(TestNeed.Files);
+	Test.prints(["true", "Apple RGB, sRGB in name only", "218 122 68 255"]);
+	Image image = PNGCodec.decode(File.readBytes("data/AProfileSurvivesEditingAndWriting/apple.png"));
+	Image edited = image.toFormat(PixelFormat.RGBA32F).resized(8, 8).flipHorizontal().toFormat(PixelFormat.RGBA8);
+	var (_, metadata) = JPEGCodec.decodeWithMetadata(JPEGCodec.encode(edited, 100));
+	MemoryRange<u8>? written = metadata.iccProfile;
+	Console.print(written != null && written == File.readBytes("data/AProfileSurvivesEditingAndWriting/apple.icc"));
+	ColorProfile? again = PNGCodec.decode(PNGCodec.encode(edited)).profile;
+	Console.print(again == null ? "no profile" : again.name);
+	Console.print(pixel(edited.toColorSpace(ColorSpace.SRGB)));
 }
 
 @test void encodersConvertOrTagEveryColorSpace() {
