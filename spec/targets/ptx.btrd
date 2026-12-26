@@ -100,6 +100,7 @@ type Mat3;
 @emit("%t_{name}", stride = "{T.m4stride}", align = "{T.stride4}", is = "{T.is}",
 	layouts = "(type %t_{name} ({Vec4<T>} 0) ({Vec4<T>} {T.stride4}) ({Vec4<T>} {T.column2}) ({Vec4<T>} {T.column3}))")
 type Mat4;
+@when(T, gpuTexture) @partial type FixedArray;
 @emit("%t_{name}", stride = "{stride}", align = "{align}", layouts = "(array %t_{name} {T} {N} {stride})")
 type FixedArray;
 @when(T, i64, u64) @emit("{T}", reg = "b64", sum = "add.u64") type GPUAtomic;

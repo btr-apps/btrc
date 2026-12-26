@@ -726,6 +726,26 @@ class GpuTargets(unittest.TestCase):
                     else:
                         verify_ptx_files(br.outputs)
 
+        # A texture can only be a parameter there and on CUDA, where it is sixteen objects. Metal takes one in any place.
+        tex_head = "@gpu(compute)\npublic void k(Texture2D<f32> a, Texture2D<f32> b, WriteBuffer<f32> dst) {\n\tu32 i = GPU.globalId().x;\n"
+        tex_load = "\tdst[i] = load(PICTURE, u32x2(i, 0), 0).x;\n}\n"
+        for src in (
+            tex_head + "\tTexture2D<f32>[2] both = [a, b];\n" + tex_load.replace("PICTURE", "both[i & 1]"),
+            "struct Pair { Texture2D<f32> one; Texture2D<f32> two; }\n" + tex_head + "\tPair both = Pair(a, b);\n" + tex_load.replace("PICTURE", "both.two"),
+            tex_head + tex_load.replace("PICTURE", "i > 3 ? a : b"),
+            tex_head + "\tvar one = a;\n\tif (i > 3) { one = b; }\n" + tex_load.replace("PICTURE", "one"),
+        ):
+            tp, ts = self.make_pkg({"Kernels.btrc": src})
+            for tgt in ("wgsl", "spirv", "dxil", "ptx"):
+                with self.subTest(tex_e0143=tgt, src=src):
+                    tr = build(tp, ts, target=tgt)
+                    self.assertGreaterEqual(len(tr.diagnostics), 1)
+                    self.assertTrue(all("error E0143" in d for d in tr.diagnostics), tr.diagnostics)
+            with self.subTest(tex_ok="metal", src=src):
+                tr = build(tp, ts, target="metal")
+                self.assertEqual(tr.diagnostics, [])
+                verify_metal_live(tr.outputs[0], ("Shaders_qKernels_qk",))
+
         # 3. Forward-to-forward consts, shorthand splats/diags over const, vector-op const, matrix-eq const,
         # and helpers calling stage intrinsics across all 5 GPU targets + live oracles.
         full_src = (
