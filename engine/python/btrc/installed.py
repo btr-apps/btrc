@@ -40,9 +40,9 @@ def begin(run) -> Graph | None:
 
 
 def make(work: str, store: str, target: str = "", profile: str = "", packages: tuple = ()) -> list[str]:
-    """Checks a package that uses these packages of the library, or all of them, with the store `work`. Writes the graph into `store`,
-    with the tables of the language and the parse of each file, which an instance for a program's own type needs.
-    Returns the errors."""
+    """Checks a package that uses these packages of the library, or all of them, with the store `work`. Writes the
+    graph into `store`, with the tables of the language and the parse of each file, which an instance for a program's
+    own type needs. Returns the errors."""
     from .program import Program
 
     class Library(Program):
