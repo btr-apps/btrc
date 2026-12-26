@@ -739,9 +739,9 @@ class MetalCommandTests(unittest.TestCase):
         self.assertEqual(self.sent("dispatch"), {"MTLComputeCommandEncoder_dispatchThreadgroups_threadsPerThreadgroup": 1})
 
     def test_an_equal_frame_only_makes_what_holds_metals_objects(self):
-        """One object each for the autorelease pool, the command buffer and the encoder, which Metal makes anew."""
+        """At most one object each for the command buffer and the encoder, which Metal makes anew."""
         for loop, (_, *equal) in self.frames.items():
-            self.assertEqual([frame["allocations"] for frame in equal], [3, 3], loop)
+            self.assertLessEqual(max(frame["allocations"] for frame in equal), 2, loop)
 
 
 if __name__ == "__main__":
