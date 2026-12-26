@@ -5,7 +5,7 @@
 //!
 //! The pictures are `<folder>/SoMa-light.png` and `SoMa-dark.png`. A new theme gets a line in `themeNamed`. With `film` before the names it writes
 //! the pictures of a film instead, in which a person uses some of the controls, with `pointer` those of one with the pointer on the main button,
-//! and with `layers` one picture of two menus and a question.
+//! and with `layers` one picture of two menus, a question and a list.
 
 import Library.Commands.{Command, Commands, Field, Parameter};
 import Library.Core.Collections.Handle;

@@ -1,7 +1,7 @@
 //! SeenColor: which color a person sees when a paint lies on another color, as the painter mixes them.
 
 import Library.Image.Color;
-import Library.UI.Themes.Paint;
+import Library.UI.Themes.{Glass, Paint};
 
 /// `top` put on `below` in the way that `blend` says. `below` is opaque. The stored values are mixed and not the light, as everywhere on a
 /// screen.
@@ -59,7 +59,8 @@ public Color seen(Paint paint, Color behind, f64 at = 0.0, bool isSolid = false)
 	if (material != null && isSolid) {
 		return material.solid.over(behind);
 	}
-	return mixed(paint.blend, between(paint.from, paint.to, at), behind);
+	Glass? glass = material.glass;
+	return mixed(paint.blend, between(paint.from, paint.to, at), glass == null ? behind : glass.over(behind));
 }
 
 Color between(Color from, Color to, f64 at) {

@@ -2,8 +2,9 @@
 //! it moves.
 
 import Library.Core.Collections.Handle;
-import Library.GPU.{CommandEncoder, Device};
+import Library.GPU.{CommandEncoder, Device, Format, Queue, Settings};
 import Library.UI.Models.{Model, ModelLight, ModelTiles};
+import Library.UI.Painter.PictureTexture;
 import Library.UI.Themes.Glyph;
 
 /// The picture of an object: its layer, and how large it is in points. The square of the icon is in its middle.
@@ -35,7 +36,7 @@ class ShownObject {
 /// A control says with `show` what it has and what state it's in, whenever one of them changes. After that a move takes only `advance` and
 /// `draw`, which allocate nothing, and what the painter has for the control stays the same.
 public class DrawnObjects {
-	private const ModelTiles tiles;
+	const ModelTiles tiles;
 	private const Map<i64, ShownObject> shown = {};
 
 	/// Pictures in `layers` of `texture`, which has the format RGBA8Unorm and can be drawn into.
@@ -96,6 +97,59 @@ public class DrawnObjects {
 	/// Records the drawing of every picture that has changed, outside of any pass.
 	public void draw(GPUCommandEncoder encoder) {
 		self.tiles.draw(encoder);
+	}
+}
+
+/// The same for a window that is painted on the CPU: the objects are drawn on a device of their own, and copied into the pictures that the
+/// painter reads. That takes much longer than on the GPU, so it's for tests and for pictures without a display.
+public class CopiedObjects {
+	public const DrawnObjects objects;
+	private const GPUDevice device;
+	private const GPUTexture texture;
+	private const PictureTexture pictures;
+	/// How often each picture had been drawn when it was copied last.
+	private const Vector<i64> copied;
+
+	/// Takes `count` layers of `pictures`. The device is `GPUDevice.createSoftware()` or a faster one.
+	public CopiedObjects(GPUDevice device, PictureTexture pictures, i64 count = 8) {
+		i64 first = pictures.takeLayers(count);
+		// The layers have the same numbers in both.
+		GPUTexture texture = device.createTextureWithDesc(GPUTextureDesc(i32(PICTURE_SIDE), i32(PICTURE_SIDE), GPUFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_COPY_SRC, GPUTextureDimension.D2Array, depthOrArrayLayers = i32(first + count), label = "objects"));
+		Vector<i32> layers = Vector<i32>(count);
+		for (i64 i = 0; i < count; i += 1) {
+			layers.push(i32(first + i));
+		}
+		self.objects = DrawnObjects(device, texture, layers);
+		self.device = device;
+		self.texture = texture;
+		self.pictures = pictures;
+		self.copied = Vector<i64>.filled(count, 0);
+	}
+
+	@closes @noThrow public void close() {
+		self.texture.close();
+	}
+
+	~CopiedObjects() {
+		self.close();
+	}
+
+	/// Draws the pictures that have changed, and copies them. Call it before the painter draws.
+	public void draw() {
+		if (!self.objects.advance(0.0)) {
+			return;
+		}
+		GPUCommandEncoder encoder = self.device.createCommandEncoder();
+		self.objects.draw(encoder);
+		self.device.queue.submit(encoder.finish());
+		self.device.queue.waitIdle();
+		for (i64 i = 0; i < self.copied.length; i += 1) {
+			ModelTile tile = self.objects.tiles.tileAt(i);
+			if (tile.drawings != self.copied[i]) {
+				self.copied[i] = tile.drawings;
+				self.pictures.write(PictureSpot(i64(tile.layer), 0, 0, i64(tile.width), i64(tile.height)), self.texture.readMipBytes(0, tile.layer), self.texture.mipRowPitch(0));
+			}
+		}
 	}
 }
 

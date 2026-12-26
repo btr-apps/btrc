@@ -1,28 +1,28 @@
 //! LookRow: how a part looks at one moment, as the numbers that the painter reads.
 //!
-//! A row is 75 vectors of four `f32`, in one order, so whatever moves a look can take it as a plain list of numbers. Those that
+//! A row is 76 vectors of four `f32`, in one order, so whatever moves a look can take it as a plain list of numbers. Those that
 //! move together lie together:
 //!
 //! | Vectors | What they are |
 //! | --- | --- |
-//! | 0 to 11 | the colors of the ground, of what's over it, and of the four lines |
-//! | 12 to 15 | the colors of the text and of the icons |
-//! | 16 to 37 | the form: corners, gradients, widths, sizes, the material |
-//! | 38 | the whole part: how much of it is seen, its size, and how far it is from its place |
-//! | 39 to 70 | the shadows |
-//! | 71 to 74 | what doesn't move, most of it whole numbers: a move takes that of the look that it goes to |
+//! | 0 to 12 | the colors of the ground, of what's over it, and of the four lines, and the ground's third color |
+//! | 13 to 16 | the colors of the text and of the icons |
+//! | 17 to 38 | the form: corners, gradients, widths, sizes, the material |
+//! | 39 | the whole part: how much of it is seen, its size, and how far it is from its place |
+//! | 40 to 71 | the shadows |
+//! | 72 to 75 | what doesn't move, most of it whole numbers: a move takes that of the look that it goes to |
 //!
 //! All colors are the stored numbers of sRGB from 0 to 1, multiplied by their alpha. So between two looks each number can be mixed
 //! by itself, and a color that comes from nothing never turns gray on its way. All lengths are in points.
 
 /// The first vector of each block, and how many a row has.
 public const i64 LOOK_COLORS = 0;
-public const i64 LOOK_TEXT = 12;
-public const i64 LOOK_FORM = 16;
-public const i64 LOOK_WHOLE = 38;
-public const i64 LOOK_DEPTH = 39;
-public const i64 LOOK_CHOICES = 71;
-public const i64 LOOK_VECTORS = 75;
+public const i64 LOOK_TEXT = 13;
+public const i64 LOOK_FORM = 17;
+public const i64 LOOK_WHOLE = 39;
+public const i64 LOOK_DEPTH = 40;
+public const i64 LOOK_CHOICES = 72;
+public const i64 LOOK_VECTORS = 76;
 
 /// How many shadows a look can have outside of its box, and inside.
 public const i64 LOOK_SHADOWS = 12;
@@ -77,8 +77,10 @@ public struct PaintLine {
 	public f32 startPoints = 0.0;
 	public f32 endShare = 1.0;
 	public f32 endPoints = 0.0;
+	/// Where the ground's third color lies between the two others, from 0 to 1, or 0 for a paint of two colors.
+	public f32 middleAt = 0.0;
 	/// Keeps the line at two whole vectors.
-	public f32x2 unused = f32x2(0.0);
+	public f32 unused = 0.0;
 }
 
 /// The form of a line along the outline.
@@ -105,13 +107,15 @@ public struct ShadowRow {
 	public f32 spread = 0.0;
 }
 
-/// All that a part can look like, in 1,200 bytes.
+/// All that a part can look like, in 1,216 bytes.
 public struct LookRow {
 	public PaintColors ground;
 	/// On top of the ground: a tint or a light.
 	public PaintColors over;
 	/// By the `LINE_` numbers.
 	public PaintColors[4] edges;
+	/// The ground's third color. `groundLine` says where it lies.
+	public f32x4 groundMiddle;
 
 	public PaintColors text;
 	public PaintColors icon;
@@ -129,12 +133,14 @@ public struct LookRow {
 	public f32 contentScale;
 	/// From 0 for a corner that is a quarter of a circle to 1 for Apple's continuous one.
 	public f32 smooth;
-	/// How near another part has to come before both melt into one. 0 is never.
+	/// How near the part's partner has to come before both melt into one glass. 0 is never.
 	public f32 melts;
-	/// The material of the ground: how much what's behind is blurred, how strong its colors are and how strong the grain is.
+	/// The material of the ground: the standard deviation of the blur of what's behind, how strong its colors are and how strong the grain is.
+	/// A look with a glass has numbers of its own in the table of glasses, and `blur` and `saturation` say how much of its softness and of its
+	/// color the part has, from 0 to 1.
 	public f32 blur;
 	public f32 saturation;
-	/// How far the edge bends what's behind, and how bright the light on it is.
+	/// For a glass: how much of its bending the part has, and how much of its light, its shadow and its line.
 	public f32 bend;
 	public f32 light;
 	public f32 noise;
@@ -168,7 +174,7 @@ public struct LookRow {
 	public u32 isMaterial;
 	/// The row in the table of outlines for a box that is no box, or 0.
 	public u32 shape;
-	/// The row of a glass's own numbers in the table of glasses, or 0 for a material that only blurs.
+	/// The row of a glass in the table of glasses, or 0 for a material that only blurs.
 	public u32 glass;
 	/// How long a wave is, and how many go by in a second.
 	public f32 waveLength;
@@ -183,6 +189,7 @@ public LookRow plainLook() {
 		ground = PaintColors(),
 		over = PaintColors(),
 		edges = [PaintColors(); 4],
+		groundMiddle = f32x4(0.0),
 		text = PaintColors(),
 		icon = PaintColors(),
 		corners = f32x4(0.0),

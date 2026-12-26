@@ -5,6 +5,8 @@ import Library.Core.Math.Curve;
 import Library.Fonts.Figtree.FigtreeFamily;
 import Library.Image.Color;
 import Library.UI.{IconCatalog, ThemeCatalog};
+import Library.UI.Models.Model;
+import Library.UI.Models.Objects;
 import Library.UI.Themes.{DrawnTheme, Glyph, Look, Move, Paint, Palette, Part, TextStyle};
 
 /// Grays without a tint. Each has its own value in the dark, and nothing under the pointer is a color laid over another.
@@ -126,6 +128,11 @@ public class DesignDistrict extends DrawnTheme {
 
 	/// The free family that comes closest, set a little larger, with lines as high as the original's and as much ink at each weight.
 	private const Typeface sans = Typeface(figtree(), size = 1.03, ascent = 0.9806, descent = 0.2913, fits = [Fit(400.0, 370.0), Fit(500.0, 520.0, 0.0035), Fit(600.0, 610.0, 0.0025), Fit(700.0, 710.0)]);
+
+	private Model? crate = null;
+	private Model? player = null;
+	private Model? tape = null;
+	private Model? knob = null;
 
 	public DesignDistrict() {
 		super();
@@ -510,11 +517,38 @@ public class DesignDistrict extends DrawnTheme {
 		}
 	}
 
-	/// Outlines of two points. The signs for playing, pausing and recording are filled.
+	/// Outlines of two points. The signs for playing, pausing and recording are filled. In a tab the things of a music room stand for the parts
+	/// of an app, and each moves once when its tab is chosen.
 	public override Glyph glyph(Piece piece, IconKind icon, Part part) {
+		if (piece == Piece.Tab) {
+			Model? object = self.objectFor(icon);
+			if (object != null) {
+				return Glyph.object(icon, 36.0, object);
+			}
+		}
 		bool isFilled = icon == IconKind.Play || icon == IconKind.Pause || icon == IconKind.Record;
 		f64 size = piece == Piece.Button && part.scale != Scale.Small ? 20.0 : 16.0;
 		return Glyph(icon, size, isFilled ? GlyphForm.Filled : GlyphForm.Outline, size == 20.0 ? 2.0 : 1.75);
+	}
+
+	/// Each is made when it's asked for the first time.
+	private Model? objectFor(IconKind icon) {
+		switch (icon) {
+			case IconKind.Library:
+				self.crate = self.crate || recordCrate();
+				return self.crate;
+			case IconKind.Album:
+				self.player = self.player || recordPlayer();
+				return self.player;
+			case IconKind.Playlist:
+				self.tape = self.tape || cassette();
+				return self.tape;
+			case IconKind.Settings:
+				self.knob = self.knob || volumeKnob();
+				return self.knob;
+			default:
+				return null;
+		}
 	}
 
 	private TextStyle set(f64 size, f64 line, f64 weight, f64 tracking = 0.0) {

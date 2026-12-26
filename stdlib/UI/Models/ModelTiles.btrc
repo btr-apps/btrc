@@ -96,6 +96,8 @@ public class ModelTile {
 	ModelLight light = ModelLight.Day;
 	/// Whether the picture isn't what the model looks like now.
 	bool isOld = false;
+	/// How often it was drawn. Whoever keeps a copy knows by it when to make a new one.
+	@realtime public i64 drawings { get; private set; } = 0;
 
 	ModelTile(i32 layer, Handle<GPUTexture> texture) {
 		self.layer = layer;
@@ -109,6 +111,11 @@ public class ModelTile {
 		self.height = height;
 		self.light = light;
 		self.isOld = true;
+	}
+
+	void wasDrawn() {
+		self.isOld = false;
+		self.drawings += 1;
 	}
 
 	void clear() {
@@ -229,6 +236,13 @@ public class ModelTiles {
 		return self.tiles[self.handles.requireSlot(handle, "the picture of a model")];
 	}
 
+	/// Every picture, also of those layers that show nothing now, in the order in which the layers were given.
+	public i64 count { get => self.tiles.length; }
+
+	public ModelTile tileAt(i64 number) {
+		return self.tiles[number];
+	}
+
 	/// Says whether a model is chosen and whether the pointer is over it. Becoming chosen starts its one move. With `isStill` it's at its end at
 	/// once, for a person who wants less motion.
 	public void change(Handle<ModelTile> handle, bool isChosen, bool isNear, bool isStill = false) {
@@ -267,7 +281,7 @@ public class ModelTiles {
 			ModelMotion? motion = tile.motion;
 			if (tile.isOld && shown != null && motion != null) {
 				self.drawTile(encoder, tile, shown, sceneOf(motion, tile.light, tile.width, tile.height));
-				tile.isOld = false;
+				tile.wasDrawn();
 			}
 		}
 	}

@@ -1,0 +1,104 @@
+//! CupertinoGlass: the numbers of each kind of glass that the theme Cupertino has. They were measured on the original, most of them to within
+//! 3 of 255 on plain grounds.
+
+import Library.Image.Color;
+import Library.UI.Themes.{Glass, Paint};
+
+/// The kinds of glass: a control, the main one, a side panel, a menu, a dialog, and the thumbs of a slider and of a switch while they are held.
+enum GlassKind : u8 { Clear = 0, Blue = 1, Panel = 2, Menu = 3, Dialog = 4, SliderLens = 5, SwitchLens = 6 }
+
+/// The black over a window with a question leaves this much of its light.
+const f64 LEFT_LIGHT = 0.8;
+
+/// A face with these numbers for the window without the black. The original's glass sees the window like that, and here the black is drawn
+/// before the glass, so each step of light behind it counts for more.
+GlassFace shaded(f64 white, f64 black, f64 saturation, f64 brightest, Color veil) {
+	f64 most = 1.0 - (1.0 - brightest) / LEFT_LIGHT;
+	return GlassFace(black + (white - black) / LEFT_LIGHT, black, saturation / LEFT_LIGHT, most, most, veil);
+}
+
+/// The glass for the light or the dark, and for how tinted the person wants it: 0 is clear and 1 is tinted.
+struct CupertinoGlass {
+	const bool isDark;
+	const f64 tinted;
+
+	Glass of(GlassKind kind) {
+		switch (kind) {
+			case GlassKind.Clear:
+				return self.control(GlassTint(), 0.58);
+			case GlassKind.Blue:
+				return self.control(self.blue(), self.isDark ? 0.5 : 0.12);
+			case GlassKind.Panel:
+				return self.panel();
+			case GlassKind.Menu:
+				GlassFace menu = self.isDark ? GlassFace(1.125, 0.125, 1.15, 0.5, 0.5, self.fill(0.0)) : GlassFace(1.03, 0.4, 1.08, 0.94, 0.94, self.fill(0.0));
+				return self.surface(menu, GlassBend(), self.spill(), self.depth(10.0, 24.0, self.isDark ? 0.24 : 0.21));
+			case GlassKind.Dialog:
+				GlassFace dialog = self.isDark ? shaded(1.125, 0.08, 0.73, 0.45, self.fill(0.0)) : shaded(0.96, 0.47, 0.74, 0.94, self.fill(0.0));
+				return self.surface(dialog, GlassBend(oval = 0.5), GlassSpill(), self.depth(4.0, 16.0, self.isDark ? 0.165 : 0.135));
+			case GlassKind.SliderLens:
+				return self.lens(GlassBend(1000.0, 5.25, 1000.0, 3.15, split = 0.25), self.isDark ? 0.26 : 0.1, 0.0);
+			case GlassKind.SwitchLens:
+				return self.lens(GlassBend(1000.0, 3.0, 1000.0, 2.0, 5.0, 20.0, split = 0.25), self.isDark ? 0.12 : 0.07, self.isDark ? 0.55 : 1.0);
+		}
+	}
+
+	/// Clear where it's small. A larger one softens what's behind it, and takes color from around it.
+	private Glass control(GlassTint tint, f64 line) {
+		GlassFace face = self.isDark ? GlassFace(1.125, 0.125, 1.3, 0.6, 0.45, self.fill(0.0)) : GlassFace(1.03, 0.4, 1.2, 1.0, 1.0, self.fill(0.0));
+		GlassDepth depth = GlassDepth(8.0, 4.0, 24.0, 0.012, self.isDark ? 0.18 : 0.12, 8.0, 4.0, 5.0, 0.06);
+		return Glass(face, GlassBend(0.5, 60.0), GlassMirror(strength = 0.6), self.softness(0.8, 0.4, 0.0), self.spill(), depth, self.rim(line), tint);
+	}
+
+	/// From the upper to the lower side of the window, so it has no rim and no shadow.
+	private Glass panel() {
+		GlassFace face = self.isDark ? GlassFace(0.5, 0.1, 0.6, 1.0, 1.0, self.fill(0.0)) : GlassFace(1.03, 0.4, 1.2, 0.85, 0.85, self.fill(0.2));
+		GlassSpill spill = self.isDark ? GlassSpill(0.35, 0.47, 0.45, 0.5, 0.1, 1.5) : GlassSpill(0.35, 0.43, 0.25, 0.9, 0.75, 1.5);
+		return Glass(face, GlassBend(0.5, 60.0, oval = 0.5), GlassMirror(), self.softness(0.8, 0.4, 0.25), spill);
+	}
+
+	/// Above the window. What's behind is so soft that no text of it can be read, whatever the size.
+	private Glass surface(GlassFace face, GlassBend bend, GlassSpill spill, GlassDepth depth) {
+		return Glass(face, bend, GlassMirror(strength = 0.6), self.softness(1.0, 1.0, 0.5), spill, depth, self.rim(0.58), smallSide = 0.0, largeSide = 1.0);
+	}
+
+	/// A thumb that is held. Two of the corners of the one of a switch have a warm light, and the others a cool one.
+	private Glass lens(GlassBend bend, f64 shadow, f64 colors) {
+		GlassLight light = GlassLight(
+			1.6, 1.2, 0.4, 1.8, 25.0, 0.2, 80.0, 1.0, 0.9, 0.0, 0.18, f64x4(0.08, 0.04, -0.09, 0.0) * colors, f64x4(-0.11, 0.05, 0.1, 0.0) * colors, colors > 0.0 ? 1.3 : 0.0,
+		);
+		return Glass(GlassFace(), bend, GlassMirror(), GlassSoftness(wide = 0.0), depth = GlassDepth(8.0, 6.0, 6.0, shadow, shadow, 8.0, 4.0, 3.0, 0.035), light = light);
+	}
+
+	/// `all` is how much of the wide blur is seen everywhere when the glass is clear.
+	private GlassSoftness softness(f64 middle, f64 near, f64 all) {
+		f64 mixed = 0.675 + 0.225 * Math.min(2.0 * self.tinted, 1.0);
+		return GlassSoftness(5.0, middle, near, 0.5, 8.0, self.isDark ? 0.0 : mixed, self.isDark ? mixed : 0.0, Math.max(all, self.tinted));
+	}
+
+	private GlassSpill spill() {
+		return self.isDark ? GlassSpill(0.35, 0.8, 0.0, 0.5, 0.125, 1.0) : GlassSpill(0.35, 0.5, 0.0, 1.0, 0.9, 1.2);
+	}
+
+	private GlassDepth depth(f64 y, f64 radius, f64 strength) {
+		return GlassDepth(y, radius, radius, strength, strength, 8.0, 4.0, 5.0, 0.06);
+	}
+
+	private GlassLight rim(f64 line) {
+		return GlassLight(1.9, 1.2, 0.85, 1.8, 25.0, 0.2, 80.0, line, 0.5, 1.0);
+	}
+
+	/// The person's setting lays white over a light glass, and gray over a dark one from the middle of the way on.
+	private Color fill(f64 least) {
+		f64 white = self.tinted < 0.5 ? 0.4 * self.tinted : 0.6 * self.tinted - 0.1;
+		return self.isDark ? faded(Color(32, 32, 32, 255), self.tinted - 0.5) : faded(Color.white, Math.max(least, white));
+	}
+
+	/// The glass of the main button keeps its hue, and only its brightness follows what's behind.
+	private GlassTint blue() {
+		if (self.isDark) {
+			return GlassTint(f64x4(0.043, 0.146, 0.015, -0.031), f64x4(0.019, 0.063, 0.006, 0.465), f64x4(-0.008, -0.027, -0.003, 1.006), 1.0);
+		}
+		return GlassTint(f64x4(0.0), f64x4(0.049, 0.163, 0.016, 0.25), f64x4(0.085, 0.286, 0.029, 0.6), 1.0);
+	}
+}
