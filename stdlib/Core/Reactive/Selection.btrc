@@ -103,8 +103,9 @@ public class Selection {
 		self.changed();
 	}
 
-	/// The key at a place, without following the selection.
-	u64 keyAt(i64 index) {
+	/// The number of the key at a place, from 0 to before `length`, without following the selection. `Handle<T>(number)` is the
+	/// key.
+	public u64 keyAt(i64 index) {
 		return self.keys.get(index);
 	}
 }

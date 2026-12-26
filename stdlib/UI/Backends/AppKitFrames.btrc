@@ -1,0 +1,72 @@
+//! AppKitFrames: tells the refreshes of the display that a window of AppKit is on.
+
+import Library.UI.Backends.AppKitInput;
+import Library.UI.RawAppKit;
+
+/// The display link of one window, which follows the window to other displays by itself. While it rests, the display wakes nobody.
+/// It goes on while AppKit has a loop of its own, as for an open menu, and stops while the window can't be seen.
+class AppKitFrames {
+	private const CADisplayLink link;
+	private const UIRefreshTarget target;
+	private bool isRunning = false;
+	private bool isClosed = false;
+
+	/// Calls `refreshed` for each refresh between `start` and `stop`, with the time at which the display shows the picture.
+	AppKitFrames(NSView window, Function<void(i64)> refreshed) {
+		UIRefreshTarget target = UIRefreshTarget((u64 _link) => {
+			@weak(self)?.tell(refreshed);
+		});
+		self.target = target;
+		CADisplayLink? link = NSWindow_displayLinkWithTarget_selector(window, target, sel_registerName("onRefresh:"));
+		NSRunLoop? loop = NSRunLoop_mainRunLoop();
+		if (link == null || loop == null) {
+			target.close();
+			throw PlatformError("NSWindow.displayLinkWithTarget:selector:", -1);
+		}
+		self.link = link;
+		CADisplayLink_setPaused(link, true);
+		CADisplayLink_addToRunLoop_forMode(link, loop, NSRunLoopCommonModes());
+	}
+
+	@noThrow private void tell(Function<void(i64)> refreshed) {
+		if (self.isClosed || !self.isRunning) {
+			return;
+		}
+		try {
+			refreshed(i64(CADisplayLink_targetTimestamp(self.link) * NANOS_IN_A_SECOND));
+		} catch (IError ignored) {}
+	}
+
+	@noThrow void start() {
+		self.set(true);
+	}
+
+	@noThrow void stop() {
+		self.set(false);
+	}
+
+	@noThrow private void set(bool isRunning) {
+		if (self.isClosed || self.isRunning == isRunning) {
+			return;
+		}
+		self.isRunning = isRunning;
+		try {
+			CADisplayLink_setPaused(self.link, !isRunning);
+		} catch (IError ignored) {}
+	}
+
+	@closes @noThrow void close() {
+		if (self.isClosed) {
+			return;
+		}
+		self.isClosed = true;
+		try {
+			CADisplayLink_invalidate(self.link);
+		} catch (IError ignored) {}
+		self.target.close();
+	}
+
+	~AppKitFrames() {
+		self.close();
+	}
+}
