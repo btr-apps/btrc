@@ -228,7 +228,8 @@ def kept(path: str | os.PathLike, whole: bool = False, trust: str | os.PathLike 
     """The value that this version of btrc keeps in a file, and with `whole` the second one with the pieces. Both are
     None if the file isn't there, if another version wrote it, if a part of it is missing or is another one, or if
     `trust` is a store that didn't write it. Nothing in a part is used before the part is checked: the store knows the
-    first one, which has the hash of the second, which has that of each piece."""
+    first one, which has the hash of the second, which has that of each piece. The file is read once, here. What is
+    hashed and what is unpacked later are the same bytes in memory, whatever happens to the file."""
     try:
         with open(path, "rb") as file:
             head = file.read(HEAD)
@@ -250,7 +251,7 @@ def kept(path: str | os.PathLike, whole: bool = False, trust: str | os.PathLike 
 
 
 def opened(piece: tuple):
-    """What is in one of the pieces that `kept` returned."""
+    """What is in one of the pieces that `kept` returned: the bytes that are hashed here are those that are unpacked."""
     if hashlib.sha256(piece[0]).digest() != piece[1]:
         raise Damaged("the saved graph is damaged")
     return marshal.loads(piece[0])

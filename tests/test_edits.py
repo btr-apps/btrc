@@ -15,10 +15,11 @@ import shutil
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from manifests import here, manifest, tables
 
-from btrc import build as builds
+from btrc import build as builds, run
 from btrc.queries import DEPENDENCIES, DEPENDENTS, FIRST, VALUE
 
 SEEDS = [int(seed) for seed in os.environ.get("BTRC_EDIT_SEEDS", "1").split()]
@@ -33,11 +34,12 @@ class Module:
         self.size, self.wrong, self.more = number, "", ""
 
     def text(self) -> str:
-        calls = "".join(f" + {[*each.functions][-1]}(x) + Box{each.name}(x).size() + first{each.name}<i64>(x, 2)"
+        calls = "".join(f" + {[*each.functions][-1]}(x) + Box{each.name}(x).size() + Box{each.name}(x).twice + first{each.name}<i64>(x, 2)"
                         for each in self.uses)
         lines = [f"//! A module.{self.note}", "", *(f"import {each.package}.{each.name};" for each in self.uses), self.more, "",
                  f"public class Box{self.name} {{", "\ti64 side;", f"\tpublic Box{self.name}(i64 side) {{", "\t\tself.side = side;",
-                 "\t}", "\tpublic i64 size() {", f"\t\treturn self.side * {self.size};", "\t}", "}", "",
+                 "\t}", "\tpublic i64 size() {", f"\t\treturn self.side * {self.size};", "\t}",
+                 "\tpublic i64 twice { get; set; } = 2;", "}", "",
                  f"public class Pair{self.name}<T> {{", "\tpublic T one;", "\tpublic T two;",
                  f"\tpublic Pair{self.name}(T one, T two) {{", "\t\tself.one = one;", "\t\tself.two = two;", "\t}", "}", "",
                  f"public T first{self.name}<T>(T one, T two) {{", f"\tPair{self.name}<T> both = Pair{self.name}<T>(one, two);",
@@ -170,17 +172,21 @@ class EditsGiveWhatAFullBuildGives(unittest.TestCase):
             with self.subTest(seed=seed), tempfile.TemporaryDirectory(prefix="btrc-edits-") as folder:
                 self.row(Path(folder).resolve(), random.Random(seed))
 
-    def row(self, folder: Path, chance: random.Random) -> None:
+    def setUp(self) -> None:
         self.reads: dict[str, set[str]] = {}  # which queries each query has read
+
+    def row(self, folder: Path, chance: random.Random) -> None:
         edits, package = Edits(folder, chance), folder / "Edits"
         edits.save()
         self.same(package, folder, "the first build")
         kinds = KINDS * 2
         chance.shuffle(kinds)
         for number, kind in enumerate(kinds):
-            getattr(edits, kind)()
+            both = [kind, *chance.sample(KINDS, chance.randrange(3))]  # one build can find more than one edit
+            for each in both:
+                getattr(edits, each)()
             edits.save()
-            self.same(package, folder, f"edit {number}, {kind}, after {kinds[max(0, number - 3):number]}")
+            self.same(package, folder, f"edit {number}, {both}, after {kinds[max(0, number - 3):number]}")
             if chance.random() < 0.6:  # otherwise the next edit is made while this one is wrong
                 edits.repair()
         for place, group in enumerate(FIRST):
@@ -190,7 +196,41 @@ class EditsGiveWhatAFullBuildGives(unittest.TestCase):
                 read |= more
             self.assertEqual(read & {name for each in FIRST[place:] for name in each}, set(), group)
 
-    def same(self, package: Path, folder: Path, what: str) -> None:
+    def test_a_file_with_something_else_in_it(self) -> None:
+        """The import and the class both change, and the class has a property that stores its value, so what the file
+        declares depends on the properties that the program replaces, and with it on which modules there are. The rule
+        that finds those also starts the checks, and they mustn't be done with what the file declared before."""
+        with tempfile.TemporaryDirectory(prefix="btrc-edits-") as name:
+            package, parts = Path(name).resolve() / "Edits", Path(name).resolve() / "Parts"
+            package.mkdir()
+            parts.mkdir()
+            (package / "btrc.toml").write_text(manifest("Edits", folders={"Parts": "../Parts"}))
+            (parts / "btrc.toml").write_text(manifest("Parts"))
+            for each in range(20):  # each is found through the one before, which takes longer than a check
+                (parts / f"M{each}.btrc").write_text(
+                    f"import Parts.M{each + 1};\n\n" * (each < 19) + f"public i64 one{each}(i64 x) {{\n\treturn x;\n}}\n")
+            for each in (0, 1, 2, 0):
+                (package / "Program.btrc").write_text("\n".join([
+                    f"import Parts.M{each};", "", f"class Box{each} {{", "\tpublic i64 size { get; set; }",
+                    f"\tpublic Box{each}(i64 size) {{", f"\t\tself.size = one{each}(size);", "\t}", "}", "",
+                    "void main() {", f"\tBox{each} box = Box{each}(2);", "\tConsole.print(box.size);", "}", ""]))
+                self.assertEqual(self.same(package, package.parent, f"import {each}")["diagnostics"], [])
+
+    def test_a_query_that_is_settled_too_early_ends_the_build(self) -> None:
+        """`diagnostics` reads the parse of its file and the checks, which read what is declared. If it were settled
+        before that, an edit would leave the old checks standing, and nobody would see it."""
+        with tempfile.TemporaryDirectory(prefix="btrc-edits-") as name:
+            folder = Path(name).resolve()
+            edits = Edits(folder, random.Random(1))
+            edits.save()
+            self.assertEqual(builds.build(folder / "Edits", folder / "store", jobs=4).diagnostics, [])
+            changed = folder / "Edits" / f"{edits.modules[0].name}.btrc"
+            changed.write_text(changed.read_text().replace("(i64 x)", "(i32 x)"))
+            with mock.patch.object(run, "FIRST", (("declarations", "diagnostics"), ("declaration", "signatures"))):
+                told = builds.build(folder / "Edits", folder / "store", jobs=4).diagnostics
+            self.assertIn("see FIRST", "".join(told))
+
+    def same(self, package: Path, folder: Path, what: str) -> dict:
         found = self.made(package, folder / "store")
         (package / "build").rename(folder / "kept")
         # What a full build does for a declaration that hasn't changed since the last one is in the store of full builds.
@@ -203,6 +243,7 @@ class EditsGiveWhatAFullBuildGives(unittest.TestCase):
                 differ = sorted((name for name in now | right if now.get(name) != right.get(name)), key=repr)[:3]
                 now, right = ([[name, each.get(name)] for name in differ] for each in (now, right))
             self.assertEqual(now, right, f"{part} after {what}")
+        return found
 
     def made(self, package: Path, store: Path) -> dict:
         result = builds.build(package, store, jobs=4)

@@ -144,9 +144,8 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
         if len(cons) == 2:
             t_c, cat_c = (cons[0][1], cons[1][1]) if cons[0][0] == "TypeName" else (cons[1][1], cons[0][1])
             found.setdefault("constraints", []).append([t_c[2], cat_c[2], t_c[1]])
-    if feature.bounds in ("min", "range"):
-        if all(isinstance(v, int) for v in numbers) and len(numbers) == (1 if feature.bounds == "min" else 2):
-            rng = [numbers[0], None if len(numbers) == 1 else numbers[1]]
+    if len(numbers) == {"min": 1, "range": 2}.get(feature.bounds) and all(isinstance(v, int) for v in numbers):
+        rng = [numbers[0], numbers[1] if len(numbers) == 2 else None]
     if feature.proven:
         pnames = [c[2] for p, c in parameters if p.takes == "Name" and c[0] == LEAF]
         found.setdefault("proven", []).append([feature.proven, pnames[0] if len(pnames) == 2 else "", pnames[-1]])

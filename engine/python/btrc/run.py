@@ -302,8 +302,7 @@ class Run:
         return root.startswith(os.path.join(self.store.root, "packages", ""))
 
     def owned_root(self, path: str, kind: str) -> str | None:
-        parent = os.path.dirname(path)
-        return next((root for root in self.roots if parent == self.scoped_dir(kind, root)), None)
+        return next((root for root in self.roots if os.path.dirname(path) == self.scoped_dir(kind, root)), None)
 
     def file(self, path: str):
         if self.owned_root(path, "bindings") is None:
@@ -401,8 +400,7 @@ class Run:
         [scope] = yield [("scope", path)]
         if scope["unknown"]:
             return False
-        parsed = yield [("parsed ok", other) for other in [path, *scope["visible"]]]
-        return all(parsed)
+        return all((yield [("parsed ok", other) for other in [path, *scope["visible"]]]))
 
     # The C toolchain
 

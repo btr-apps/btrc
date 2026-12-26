@@ -372,10 +372,10 @@ class Checker(Flow):
         if absent := self.missing_prelude(feature.prelude, core.word):
             raise absent
         self.table.check_feature_access(feature, core.word)
-        if (exits := feature.annotation("exits")) is not None and not self.loops:
-            if "loop" in exits.words() or not self.breaks:
-                place = "the body of a loop" if "loop" in exits.words() else "a loop or a branch"
-                raise CheckError(core.word, "E0117", f"'{feature.label}' is only for {place}")
+        exits = feature.annotation("exits")
+        if exits is not None and not self.loops and ("loop" in exits.words() or not self.breaks):
+            place = "the body of a loop" if "loop" in exits.words() else "a loop or a branch"
+            raise CheckError(core.word, "E0117", f"'{feature.label}' is only for {place}")
         if feature.callable in ("expression", "statements"):
             return core
         if core.converted:

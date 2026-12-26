@@ -99,5 +99,4 @@ class Annotations:
     def replaced(self):
         """The names of all properties that the program replaces."""
         [modules] = yield [("reachable",)]
-        found = yield [("replaces", path) for path in modules]
-        return sorted({name for names in found for name in names})
+        return sorted({name for names in (yield [("replaces", path) for path in modules]) for name in names})

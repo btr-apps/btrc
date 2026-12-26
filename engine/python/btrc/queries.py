@@ -38,7 +38,8 @@ VALUE, DEPENDENCIES, DEPENDENTS, ACTIONS, STEPS = range(5)
 
 # What an edit of a file usually leaves as it was, and most of a program reads. A build settles the first group of
 # these, then the next, and marks what reads one of them only if it has changed. No query of a group reads one of its
-# own or a later group, not even through others. This is for edits after which the package has the same modules.
+# own or a later group, not even through others: if a new one does, `Engine.mark` ends the build that would be wrong,
+# and tests/test_edits.py fails. This is for edits after which the package has the same modules.
 FIRST = ("declarations", "imports", "parsed ok", "replaces"), ("declaration", "signatures"), ("used",)
 
 # The queries about a file or a package that a build asks for many of them, whatever the edit, and those that mostly the
@@ -162,6 +163,8 @@ class Engine:
         while pending:
             node = pending.pop()
             if node not in self.maybe:
+                if node in self.done:
+                    raise RuntimeError(f"`{node[0]}` had its value before what it reads was settled: see FIRST")
                 self.maybe.add(node)
                 held = self.held.get(node[0])
                 pending.extend(self.graph[node][DEPENDENTS]) if held is None else held.append(node)
@@ -171,8 +174,11 @@ class Engine:
     def settled(self, root: tuple, first: tuple) -> Generator:
         """Asks for each group of `first`, and for the root after them."""
         for names in first:
-            nodes = [node for name in names for node in self.held.pop(name)]
-            for node, changed in zip(nodes, (yield ("changes", nodes))):
+            nodes = [node for name in names for node in self.held[name]]
+            answers = yield ("changes", nodes)
+            for name in names:
+                del self.held[name]
+            for node, changed in zip(nodes, answers):
                 self.mark(self.graph[node][DEPENDENTS] if changed else ())
         yield ("values", [root])
 
@@ -266,7 +272,8 @@ class Engine:
             if isinstance(request, Peek):
                 sent = [self.peek(other) for other in request]
             elif isinstance(request, Start):
-                sent = self.ready.append((self.ask(list(request)), None))
+                # What starts before the marks are complete could take a stale value for a good one.
+                sent = None if self.held else self.ready.append((self.ask(list(request)), None))
             elif isinstance(request, Job):
                 if request.key:
                     self.use(node, request.key)
