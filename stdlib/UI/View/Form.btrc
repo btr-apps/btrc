@@ -135,7 +135,7 @@ View rowOf(View view) {
 	}).with((host, node) => {
 		host.tree.setTitle(node, label);
 		host.tree.setStacks(node, stacks);
-		host.tree.setAlign(node, LayoutAlign.Center);
+		host.tree.setAlign(node, LayoutAlign.Baseline);
 		leaveGap(host, node, isButton ? 0.0 : null);
 	});
 }

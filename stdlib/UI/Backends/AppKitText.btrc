@@ -225,6 +225,16 @@ class AppKitTextMeasurer implements ITextMeasurer {
 		return extentOf(set);
 	}
 
+	/// AppKit says it for a control that is as high as it likes to be.
+	@ui public f64? baselineOf(ViewTree tree, Handle<View> control, f64 height) {
+		NSView? view = self.backend?.viewOf(control);
+		if (view == null || Math.abs(Math.ceil(NSView_intrinsicContentSize(view).height) - height) >= 1.0) {
+			return null;
+		}
+		f64 place = NSView_firstBaselineOffsetFromTop(view);
+		return place > 0.0 ? place : null;
+	}
+
 	@ui public i64 countLines(Handle<View> label, string text, TextFont font, f64 width) {
 		SetText? known = self.texts[label];
 		SetText set = known || SetText(text, self.fontOf(font));

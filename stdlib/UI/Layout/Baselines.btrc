@@ -1,0 +1,120 @@
+//! Baselines: where the text of a control stands, so that the texts of a row stand on one line.
+
+import Library.Core.Collections.Handle;
+import Library.UI.ControlCatalog;
+import Library.UI.Layout.{LayoutAlign, LayoutFrame, NodeRules, TextMeasurer};
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.{NodeStorage, ViewTree};
+import Library.UI.View.View;
+
+/// How many answers are kept. A window has a few kinds of controls in a few fonts and heights.
+const i64 MOST_BASELINES = 64;
+/// Two heights that are closer than this are the same one.
+const f64 SAME_HEIGHT = 0.001;
+
+/// Where the text of a control stands that is `height` high: `place` points below its top, or -1 when it has no text or its system doesn't say.
+struct KnownBaseline {
+	const f64 height = -1.0;
+	const f64 place = -1.0;
+	/// The answers of an earlier round don't count any more.
+	const i64 round = 0;
+}
+
+/// An answer that is right for all controls of one kind with the same font and height.
+struct SharedBaseline {
+	const ControlKind kind;
+	const TextFont font;
+	const f64 height;
+	const f64 place;
+}
+
+/// The baselines of a window. A backend is asked once for each kind of control in one font and height, and a node keeps its answer, so the rows
+/// that a list shows one after the other ask nothing.
+class Baselines {
+	private const ITextMeasurer texts;
+	private Vector<SharedBaseline> shared = [];
+	private i64 round = 1;
+	private f64 scale = 0.0;
+
+	Baselines(ITextMeasurer texts) {
+		self.texts = texts;
+		self.shared.reserve(MOST_BASELINES);
+	}
+
+	/// Forgets all answers, since the person has other fonts now.
+	void forget() {
+		self.shared.clear();
+		self.round += 1;
+	}
+
+	/// Takes how many pixels a point has. Another number gives other answers, which are whole pixels.
+	void showAt(f64 scale) {
+		if (self.scale != scale) {
+			self.scale = scale;
+			self.forget();
+		}
+	}
+
+	/// How far below its top the text of the view in slot `s` stands when it's `height` high, or -1. A label with more than one line has no such
+	/// place, so it stays in the middle of its row, as everything else does that has no text.
+	@ui f64 of(ViewTree tree, NodeStorage st, i64 s, f64 height) {
+		ControlKind kind = st.kinds[s];
+		if (!controlHasText(kind) || kind == ControlKind.Label && st.laidTexts[s].lines > 1 && st.mostLines[s] != 1) {
+			return -1.0;
+		}
+		KnownBaseline known = st.baselines[s];
+		if (known.round == self.round && Math.abs(known.height - height) < SAME_HEIGHT) {
+			return known.place;
+		}
+		f64 place = self.shareOf(tree, st, s, kind, height);
+		st.baselines[s] = KnownBaseline(height, place, self.round);
+		return place;
+	}
+
+	@ui private f64 shareOf(ViewTree tree, NodeStorage st, i64 s, ControlKind kind, f64 height) {
+		TextFont font = st.fontOf(s);
+		for each in self.shared {
+			if (each.kind == kind && Math.abs(each.height - height) < SAME_HEIGHT && each.font == font) {
+				return each.place;
+			}
+		}
+		f64 told = self.texts.baselineOf(tree, st.slotHandles[s], height) || -1.0;
+		// On a whole pixel, as the control is, so the rounding of the places moves all texts of a row alike.
+		f64 place = told >= 0.0 && told <= height ? Math.round(told * self.scale) / self.scale : -1.0;
+		if (self.shared.length == MOST_BASELINES) {
+			self.shared.clear();
+		}
+		self.shared.push(SharedBaseline(kind, font, height, place));
+		return place;
+	}
+
+	/// How far the views of the row in slot `s` go above the line on which their texts stand, and below it. None is higher than `most`.
+	@ui (f64, f64) around(ViewTree tree, NodeStorage st, LayoutFrame frame, i64 s, f64 most) {
+		f64 above = 0.0;
+		f64 below = 0.0;
+		i64 ch = st.firstChildren[s];
+		while (ch >= 0) {
+			if (isInLine(st, ch) && (st.flags[ch] & NODE_FLAG_HAS_ALIGN_SELF) == 0) {
+				f64 height = Math.clamp(Math.min(frame.measH[ch], most), st.minH[ch], Math.max(st.minH[ch], st.maxH[ch]));
+				f64 place = self.of(tree, st, ch, height);
+				if (place >= 0.0) {
+					above = Math.max(above, place);
+					below = Math.max(below, height - place);
+				}
+			}
+			ch = st.nextSiblings[ch];
+		}
+		return (above, below);
+	}
+
+	/// Where the text of `node` stands, from its top, when the backend has said it for the height that the node has now.
+	f64? placeOf(ViewTree tree, LayoutFrame frame, Handle<View> node) {
+		i64? slot = tree.slotOf(node);
+		if (slot == null) {
+			return null;
+		}
+		KnownBaseline known = tree.storage.baselines[slot];
+		bool isKnown = known.round == self.round && known.place >= 0.0 && Math.abs(known.height - frame.currH[slot]) < SAME_HEIGHT;
+		return isKnown ? known.place : null;
+	}
+}

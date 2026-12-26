@@ -2,6 +2,7 @@
 
 import Library.Core.Collections.Handle;
 import Library.Geometry.Rect;
+import Library.UI.BitmapFont;
 import Library.UI.ControlCatalog;
 import Library.UI.IconCatalog;
 import Library.UI.Layout.TextLines;
@@ -94,6 +95,14 @@ public interface ITextMeasurer {
 	/// Takes the text of `label`, and measures it.
 	@ui TextExtent measure(Handle<View> label, string text, TextFont font);
 
+	/// How far below the top of `control` its text stands when the control is `height` high, in points: the baseline of the first line. The row places
+	/// the control so that all its texts stand on one line. Null for a control without a text, or when the system doesn't say it, and then the
+	/// control is in the middle.
+	///
+	/// Asked once for each kind of control, font and height, so nothing else may change the answer. The layout rounds it to whole pixels. A system
+	/// that is given the baseline when it places a control gets it from `layout.baselineOf(tree, node)`.
+	@ui f64? baselineOf(ViewTree tree, Handle<View> control, f64 height);
+
 	/// How many lines the text of `label` has that was measured last, when none is wider than `width`, which is more than 0.
 	@ui i64 countLines(Handle<View> label, string text, TextFont font, f64 width);
 }
@@ -129,6 +138,12 @@ public class DrawnTextMeasurer implements ITextMeasurer {
 
 	@ui public TextExtent measure(Handle<View> _label, string text, TextFont font) {
 		return drawnTextExtent(text, font.size);
+	}
+
+	/// The drawn font is in the middle of a control, and nothing of it goes below the line.
+	@ui public f64? baselineOf(ViewTree tree, Handle<View> control, f64 height) {
+		f64 least = tree.kindOf(control) == ControlKind.Label ? 1.0 : 2.0;
+		return Math.max(least, (height - f64(BITMAP_FONT_HEIGHT)) * 0.5) + f64(BITMAP_FONT_HEIGHT);
 	}
 
 	@ui public i64 countLines(Handle<View> _label, string text, TextFont font, f64 width) {

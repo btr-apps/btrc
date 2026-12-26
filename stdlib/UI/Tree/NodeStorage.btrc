@@ -5,7 +5,7 @@ import Library.Core.Reactive.Bindings;
 import Library.Image.{Color, Image};
 import Library.UI.ControlCatalog;
 import Library.UI.IconCatalog;
-import Library.UI.Layout.{GridTrack, LayoutAlign, TextMeasurer};
+import Library.UI.Layout.{Baselines, GridTrack, LayoutAlign, TextMeasurer};
 import Library.UI.MaterialCatalog;
 import Library.UI.Theme;
 import Library.UI.ThemeCatalog;
@@ -156,6 +156,8 @@ class NodeStorage {
 	/// The look of the app's own, if it has one.
 	Theme? theme = null;
 	MemoryRange<LaidText> laidTexts;
+	/// Where the text of each control stands in it.
+	MemoryRange<KnownBaseline> baselines;
 	/// The most lines that a label shows, or 0 without a limit.
 	MemoryRange<i64> mostLines;
 	MemoryRange<i64> selectedIndices;
@@ -243,6 +245,7 @@ class NodeStorage {
 		self.cornerRadii = MemoryRange.allocate<f64>(capacity);
 
 		self.laidTexts = MemoryRange.allocate<LaidText>(capacity);
+		self.baselines = MemoryRange.allocate<KnownBaseline>(capacity);
 		self.mostLines = MemoryRange.allocate<i64>(capacity);
 		self.selectedIndices = MemoryRange.allocate<i64>(capacity);
 		self.bgColors = MemoryRange.allocate<Color>(capacity);
@@ -367,6 +370,7 @@ class NodeStorage {
 		self.cornerRadii = NodeStorage.moved(self.cornerRadii, larger.cornerRadii);
 
 		self.laidTexts = NodeStorage.moved(self.laidTexts, larger.laidTexts);
+		self.baselines = NodeStorage.moved(self.baselines, larger.baselines);
 		self.mostLines = NodeStorage.moved(self.mostLines, larger.mostLines);
 		self.selectedIndices = NodeStorage.moved(self.selectedIndices, larger.selectedIndices);
 		self.bgColors = NodeStorage.moved(self.bgColors, larger.bgColors);
@@ -441,7 +445,7 @@ class NodeStorage {
 		self.borderWidths[s] = isPlain ? 0.0 : 1.0;
 		self.cornerRadii[s] = isRound(kind) ? DEFAULT_CORNER_RADIUS : 0.0;
 		self.fonts[s] = TextFont.of(Font.Body);
-		self.laidTexts[s] = LaidText();
+		self.forgetText(s);
 		self.mostLines[s] = 0;
 		self.selectedIndices[s] = 0;
 		self.bgColors[s] = Color.transparent;
@@ -510,6 +514,12 @@ class NodeStorage {
 	/// What the label in slot `s` of `storage` shows: its text, or without one its title.
 	@inline @ui static string shownText(NodeStorage storage, i64 s) {
 		return storage.texts[s].isEmpty ? storage.titles[s] : storage.texts[s];
+	}
+
+	/// Forgets how large the text or the control in slot `s` is and where its text stands, since it shows something else now.
+	@ui void forgetText(i64 s) {
+		self.laidTexts[s] = LaidText();
+		self.baselines[s] = KnownBaseline();
 	}
 
 	/// Takes away what the node in slot `s` has from the look of the system, as far as `flags` names it, since it gets its own now.

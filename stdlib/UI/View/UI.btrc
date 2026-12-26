@@ -134,8 +134,9 @@ public class UI {
 		});
 	}
 
-	/// Places `children` beside each other, from the start of the line to its end.
-	public static View row(Vector<View> children, f64? gap = null, LayoutAlign align = LayoutAlign.Center) {
+	/// Places `children` beside each other, from the start of the line to its end. Their texts stand on one line, and what has no text is in the
+	/// middle.
+	public static View row(Vector<View> children, f64? gap = null, LayoutAlign align = LayoutAlign.Baseline) {
 		return UI.stack(children, true, gap, align);
 	}
 
