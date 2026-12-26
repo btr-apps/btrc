@@ -377,19 +377,24 @@ class Scale(unittest.TestCase):
         self.assertEqual(lookups[6], lookups[2])
 
     def test_a_part_of_the_graph_in_which_only_a_reader_or_a_dependency_changes_is_packed_again(self):
-        reads = {"A": "B", "D": "C", "E": "B"}
+        """The parts are put back before the nodes that nothing reads are deleted, as an editor does between two edits."""
+        reads = {"A": "B", "D": "C", "E": "B", "F": "G"}
 
         def file(name):
             yield from ()
             return reads[name]
 
-        def parse(_name):
+        def declaration(_name):
             yield from ()
+            return 1
+
+        def parse(_name):
+            yield [("declaration", "H")]
             return 1
 
         def module(name):
             [other] = yield [("file", name)]
-            yield [("parse", other)]
+            yield [("parse", other), ("declaration", "G")]
             return 1
 
         def modules():
@@ -397,17 +402,19 @@ class Scale(unittest.TestCase):
             return 1
 
         def built(saved):
-            engine = queries.Engine(queries.as_rules(file, parse, module, modules), saved, [],
+            engine = queries.Engine(queries.as_rules(file, declaration, parse, module, modules), saved, [],
                                     mock.Mock(next=lambda wait: None), None)
-            engine.change(("file", "A"), reads["A"])
+            for each in reads:
+                engine.change(("file", each), reads[each])
             engine.run(("modules",))
+            engine.graph.release(lambda: None)
             engine.prune({("modules",)})
             return engine.graph.packed()
 
         def nodes(saved):
             return {node: entry for piece in saved.values() for node, entry in opened(piece).items()}
         first = built({})
-        reads["A"] = "C"  # each query but the file's has the same value as before
+        reads["A"] = reads["F"] = "C"  # each query but the file's has the same value as before
         second = built({**first})
         self.assertEqual(nodes(second), nodes(built({})))
         self.assertNotEqual(nodes(second)["module", "A"], nodes(first)["module", "A"])
