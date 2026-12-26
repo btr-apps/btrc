@@ -1,10 +1,12 @@
 //! MCPServer: the commands of a program as the tools of the Model Context Protocol.
 
 import Library.Commands.Command;
+import Library.Commands.CommandArguments;
 import Library.Commands.Commands;
 import Library.Core.Data.JSON;
 import Library.Core.Data.JSONRPC;
 import Library.Core.Collections.RingWindow;
+import Library.Core.Text.SecretText;
 
 const i64 CONFIRMATION_LIMIT = 64;
 
@@ -12,7 +14,21 @@ const i64 CONFIRMATION_LIMIT = 64;
 struct AskedConfirmation {
 	const string command;
 	const string arguments;
+	const Map<string, SecretText> secrets;
 	const i64 revision;
+
+	bool isFor(AskedConfirmation now) {
+		if (self.command != now.command || self.arguments != now.arguments || self.revision != now.revision || self.secrets.length != now.secrets.length) {
+			return false;
+		}
+		for name, secret in self.secrets {
+			SecretText? other = now.secrets[name];
+			if (other == null || other.bytes != secret.bytes) {
+				return false;
+			}
+		}
+		return true;
+	}
 }
 
 /// Answers the messages of an MCP client. Every command is a tool, and so are `undo` and `redo`.
@@ -194,22 +210,23 @@ public class MCPServer {
 
 	private CommandRun run(Commands source, Command command, Map<string, JSONValue> given) {
 		bool confirmed = false;
+		Map<string, SecretText> secrets = CommandArguments.takeSecrets(command, given);
 		if (command.needsConfirmation) {
 			string? token = JSON.asString(given["confirmation"]);
 			given.remove("confirmation");
-			AskedConfirmation now = AskedConfirmation(command.name, JSON.stringify(JSONValue.Object(given), sortKeys = true), source.revision);
+			AskedConfirmation now = AskedConfirmation(command.name, JSON.stringify(JSONValue.Object(given), sortKeys = true), secrets, source.revision);
 			if (token == null) {
 				return self.ask(now);
 			}
 			AskedConfirmation? before = self.asked[token];
 			self.asked.remove(token);
-			if (before == null || before.command != now.command || before.arguments != now.arguments || before.revision != now.revision) {
+			if (before == null || !before.isFor(now)) {
 				throw RPCFailure(RPCError.InvalidArguments, "that confirmation was used before, or is for something else, or something changed since");
 			}
 			confirmed = true;
 		}
 		try {
-			return source.start(command.name, given, confirmed);
+			return source.start(command.name, given, confirmed, secrets);
 		} catch (InvalidArgumentError error) {
 			throw error;
 		} catch (IError error) {
