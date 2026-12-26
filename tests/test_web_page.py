@@ -147,10 +147,10 @@ i64 sumOf(MemoryRange<u8> bytes) {
 }
 
 string streamed(string name) {
-	IByteStream stream = App.file(name).openRead();
 	MemoryRange<u8> buffer = MemoryRange.allocate<u8>(700001);
 	i64 all = 0;
 	i64 sum = 0;
+	IByteStream stream = App.file(name).openRead();
 	try {
 		i64 count = stream.read(buffer);
 		while (count > 0) {
