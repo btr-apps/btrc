@@ -8,6 +8,8 @@ callback PromiseCallback = undefined (Result value);
 namespace Page {
   readonly attribute PageScope globalThis;
   readonly attribute PageNavigator navigator;
+  long setInterval(PageListener callback, long milliseconds);
+  undefined clearInterval(long id);
 };
 
 interface PageScope {
