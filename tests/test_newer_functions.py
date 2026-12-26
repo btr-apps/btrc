@@ -23,16 +23,16 @@ from btrc import build  # noqa: E402
 
 SINCE = ("__attribute__((availability(macos,introduced={}))) __attribute__((availability(ios,introduced={}))) "
          "__attribute__((__availability__(android,strict,introduced=97)))")
-HEADER = f"""#include <stdint.h>
-int32_t late(int32_t x) {SINCE.format("99.1", "98.2")};
-extern const int32_t lateNumber {SINCE.format("99.1", "98.2")}, earlyNumber;
-static const int32_t writtenNumber {SINCE.format("99.1", "98.2")} = 7;
+HEADER = f"""
+int late(int x) {SINCE.format("99.1", "98.2")};
+extern const int lateNumber {SINCE.format("99.1", "98.2")}, earlyNumber;
+static const int writtenNumber {SINCE.format("99.1", "98.2")} = 7;
 #ifdef __OBJC__
 {{root}}
 @interface NSProcessInfo (Newer)
-- (int32_t)always {SINCE.format("10.15", "13.0")};
-- (int32_t)exact {SINCE.format("14.0", "17")};
-- (int32_t)later {SINCE.format("99.1", "98.2")};
+- (int)always {SINCE.format("10.15", "13.0")};
+- (int)exact {SINCE.format("14.0", "17")};
+- (int)later {SINCE.format("99.1", "98.2")};
 @end
 #endif
 """

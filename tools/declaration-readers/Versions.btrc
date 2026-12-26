@@ -54,7 +54,8 @@ public class Versions {
 		for name, since in found.above {
 			i64? there = self.listed(name, member, height + 1);
 			if (there != null) {
-				first = Math.min(first || there, Math.max(there, since));
+				i64 here = Math.max(there, since);
+				first = Math.min(first || here, here);
 			}
 		}
 		return first == null ? null : Math.max(first, found.since);
