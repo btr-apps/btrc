@@ -1,0 +1,352 @@
+//! MIDITranslator: between the bytes that a MIDI 1.0 cable carries and `MIDIMessage`, both ways.
+//! ```btrc
+//! import Library.Audio.MIDITranslator;
+//!
+//! void main() {
+//! 	MIDITranslator cable = MIDITranslator();
+//! 	for byte in Vector<u8>([0x90, 60, 127, 60, 0]) { // Middle C goes down, and up again.
+//! 		MIDIMessage? message = cable.read(byte);
+//! 		if (message != null) { Console.print(f"{message.kind} {message.note} {message.velocity}"); }
+//! 	}
+//! 	// => MIDIKind.NoteOn 60 1
+//! 	// => MIDIKind.NoteOff 60 0
+//! }
+//! ```
+
+import Library.Audio.MIDIMessage;
+import Library.Audio.MIDITables;
+
+const u32 EXCLUSIVE_START = 0xF0;
+const u32 EXCLUSIVE_END = 0xF7;
+/// What a part of a system exclusive message is, in a packet.
+const u32 WHOLE = 0;
+const u32 FIRST_PART = 1;
+const u32 MIDDLE_PART = 2;
+const u32 LAST_PART = 3;
+
+const i64 CHANNELS = 16;
+/// The number of a setting that means "none", which a device chooses so that a knob moved by accident changes nothing.
+const u32 NO_SETTING = 0x7F7F;
+
+/// What a channel has said that belongs to a later message.
+struct ChannelMemory {
+	/// The bank for the next program, or -1.
+	i32 bank = -1;
+	/// The setting that the next values are for: bank and number.
+	u32 setting = NO_SETTING;
+	/// Whether it's one of the maker's own.
+	bool isOwn = false;
+	/// The upper half of its value.
+	u32 coarse = 0;
+}
+
+/// Reads what a MIDI 1.0 device sends. Each device needs one, because MIDI 1.0 says some things in several messages: a setting takes up
+/// to four, and a sound three. They come out as one message here, as the MIDI 2.0 specification wants it. One thread at a time uses it.
+public class MIDITranslator {
+	/// The status byte that the next data bytes belong to, or 0.
+	private u32 status = 0;
+	private u32 one = 0;
+	private bool hasOne = false;
+	private bool isExclusive = false;
+	/// Bytes of a system exclusive message that no packet has yet: at most six.
+	private u32 upper = 0;
+	private u32 lower = 0;
+	private i32 count = 0;
+	private bool isContinued = false;
+	private MemoryRange<ChannelMemory> channels = MemoryRange.allocate<ChannelMemory>(CHANNELS);
+
+	public MIDITranslator() {
+		self.channels.fill(ChannelMemory());
+	}
+
+	/// Takes the next byte from the cable, and returns the message that it completes, or null.
+	@dsp public MIDIMessage? read(u8 byte) {
+		u32 value = u32(byte);
+		if (value >= 0xF8) {
+			return MIDIMessage(SYSTEM_PACKET << 28 | value << 16); // These come between the bytes of any other message.
+		}
+		if (value >= 0x80) {
+			return self.begin(value);
+		}
+		if (self.isExclusive) {
+			return self.collect(value);
+		}
+		if (self.status == 0) {
+			return null; // Somebody plugged the cable in in the middle of a message.
+		}
+		if (!self.hasOne && dataBytes(self.status) == 2) {
+			self.one = value;
+			self.hasOne = true;
+			return null;
+		}
+		u32 one = self.hasOne ? self.one : value;
+		self.hasOne = false;
+		return self.message(self.status, one, value);
+	}
+
+	/// Takes a whole message, for a system that has cut them already. `two` counts only if the message has a second data byte.
+	@dsp public MIDIMessage? message(u32 status, u32 one, u32 two) {
+		if (status >= 0xF0) {
+			self.status = 0;
+			return status == EXCLUSIVE_START || status == EXCLUSIVE_END ? null : MIDIMessage(SYSTEM_PACKET << 28 | status << 16 | (one & 0x7F) << 8 | (status == 0xF2 ? two & 0x7F : 0));
+		}
+		i64 at = i64(status & 0xF);
+		if (status < 0x80 || at >= self.channels.length) {
+			return null;
+		}
+		ChannelMemory memory = self.channels[at];
+		MIDIMessage? message = null;
+		u32 kind = status >> 4;
+		if (kind == 0xC) {
+			message = MIDIMessage.programChange(i32(one), memory.bank < 0 ? null : memory.bank, i32(at));
+		} else if (kind != 0xB) {
+			return translated(status, one, two);
+		} else {
+			message = controlled(memory, status, one & 0x7F, two & 0x7F);
+			memory = remembered(memory, one & 0x7F, two & 0x7F);
+		}
+		self.channels[at] = memory;
+		return message;
+	}
+
+	@dsp private MIDIMessage? begin(u32 status) {
+		bool wasExclusive = self.isExclusive;
+		self.isExclusive = status == EXCLUSIVE_START;
+		self.hasOne = false;
+		self.status = status < EXCLUSIVE_START || status == 0xF1 || status == 0xF2 || status == 0xF3 ? status : 0;
+		if (wasExclusive) {
+			return self.part(true); // Any status byte ends it, also when the last byte was lost.
+		}
+		return status == 0xF6 ? MIDIMessage(SYSTEM_PACKET << 28 | status << 16) : null;
+	}
+
+	@dsp private MIDIMessage? collect(u32 value) {
+		MIDIMessage? full = self.count == 6 ? self.part(false) : null;
+		if (self.count < 2) {
+			self.upper |= value << u32(self.count == 0 ? 8 : 0);
+		} else {
+			self.lower |= value << u32(8 * (5 - self.count));
+		}
+		self.count += 1;
+		return full;
+	}
+
+	/// The bytes so far as a packet.
+	@dsp private MIDIMessage part(bool isLast) {
+		u32 place = self.isContinued ? (isLast ? LAST_PART : MIDDLE_PART) : (isLast ? WHOLE : FIRST_PART);
+		MIDIMessage packet = MIDIMessage(DATA_PACKET << 28 | place << 20 | u32(self.count) << 16 | self.upper, self.lower);
+		self.upper = 0;
+		self.lower = 0;
+		self.count = 0;
+		self.isContinued = !isLast;
+		return packet;
+	}
+}
+
+/// How many data bytes follow a status byte.
+@dsp i32 dataBytes(u32 status) {
+	u32 kind = status >> 4;
+	if (kind == 0xF) {
+		return status == 0xF2 ? 2 : status == 0xF1 || status == 0xF3 ? 1 : 0;
+	}
+	return kind == 0xC || kind == 0xD ? 1 : 2;
+}
+
+/// The message of a control change, or null for one that only prepares another.
+@dsp MIDIMessage? controlled(ChannelMemory memory, u32 status, u32 control, u32 value) {
+	bool isSet = memory.setting != NO_SETTING;
+	if (control == 0 || control == 32 || control >= 98 && control <= 101) {
+		return null;
+	}
+	if (isSet && (control == 6 || control == 38)) {
+		// A device may send only the upper half. So that is a message too, and the lower half makes a second one with the whole value.
+		u32 whole = control == 6 ? value << 7 : memory.coarse << 7 | value;
+		u32 kind = memory.isOwn ? 0x30 : 0x20;
+		return MIDIMessage(CHANNEL_PACKET << 28 | (kind | status & 0xF) << 16 | memory.setting, widened(whole, 14));
+	}
+	return translated(status, control, value);
+}
+
+/// What a channel knows after a control change.
+@dsp ChannelMemory remembered(ChannelMemory memory, u32 control, u32 value) {
+	ChannelMemory next = memory;
+	i32 bank = Math.max(memory.bank, 0);
+	switch (control) {
+		case 0:
+			next.bank = bank & 0x7F | i32(value) << 7;
+		case 32:
+			next.bank = bank & 0x3F80 | i32(value);
+		case 6:
+			next.coarse = value;
+		case 99, 101:
+			next.setting = memory.setting & 0x7F | value << 8;
+			next.isOwn = control == 99;
+			next.coarse = 0;
+		case 98, 100:
+			next.setting = memory.setting & 0x7F00 | value;
+			next.isOwn = control == 98;
+			next.coarse = 0;
+		case 121:
+			next.setting = NO_SETTING; // Resetting all controls also forgets the setting (RP-015).
+		default:
+			break;
+	}
+	return next;
+}
+
+/// The most bytes that `writeMIDIBytes` writes.
+public const i64 MAX_MIDI_BYTES = 12;
+
+/// Writes `message` as MIDI 1.0, for a cable or a system that has nothing newer, and returns how many bytes that takes: at most
+/// `MAX_MIDI_BYTES`. It's 0 for what MIDI 1.0 can't say, such as the bend of a single note. The parts of a system exclusive message have to
+/// follow one another.
+@dsp public i64 writeMIDIBytes(MIDIMessage message, MemoryRange<u8> bytes) {
+	if (bytes.length < MAX_MIDI_BYTES) {
+		return 0;
+	}
+	u32 first = message.first;
+	u32 packet = first >> 28;
+	u32 status = first >> 16 & 0xFF;
+	if (packet == SYSTEM_PACKET || packet == OLD_CHANNEL_PACKET) {
+		i32 more = packet == SYSTEM_PACKET && status < 0xF0 ? 0 : dataBytes(status);
+		put3(bytes, 0, status, first >> 8, first);
+		return i64(1 + more);
+	}
+	if (packet == DATA_PACKET) {
+		return writePart(first, message.second, bytes);
+	}
+	return packet == CHANNEL_PACKET ? writeChannelMessage(status >> 4, status & 0xF, first, message.second, bytes) : 0;
+}
+
+@dsp i64 writeChannelMessage(u32 kind, u32 channel, u32 first, u32 value, MemoryRange<u8> bytes) {
+	u32 status = kind << 4 | channel;
+	u32 index = first >> 8;
+	switch (kind) {
+		case 0x2, 0x3:
+			put3(bytes, 0, 0xB0 | channel, kind == 0x2 ? 101 : 99, index);
+			put3(bytes, 3, 0xB0 | channel, kind == 0x2 ? 100 : 98, first);
+			put3(bytes, 6, 0xB0 | channel, 6, value >> 25);
+			put3(bytes, 9, 0xB0 | channel, 38, value >> 18);
+			return 12;
+		case 0x8:
+			put3(bytes, 0, status, index, value >> 25);
+			return 3;
+		case 0x9:
+			// With no force at all it would be a key that comes up.
+			put3(bytes, 0, status, index, Math.max(value >> 25, 1));
+			return 3;
+		case 0xA, 0xB:
+			put3(bytes, 0, status, index, value >> 25);
+			return 3;
+		case 0xC:
+			i64 at = 0;
+			if ((first & 1) != 0) {
+				put3(bytes, 0, 0xB0 | channel, 0, value >> 8);
+				put3(bytes, 3, 0xB0 | channel, 32, value);
+				at = 6;
+			}
+			put3(bytes, at, status, value >> 24, 0);
+			return at + 2;
+		case 0xD:
+			put3(bytes, 0, status, value >> 25, 0);
+			return 2;
+		case 0xE:
+			put3(bytes, 0, status, value >> 18, value >> 25);
+			return 3;
+		default:
+			return 0;
+	}
+}
+
+@dsp i64 writePart(u32 first, u32 second, MemoryRange<u8> bytes) {
+	u32 place = first >> 20 & 0xF;
+	i64 count = Math.min(i64(first >> 16 & 0xF), 6);
+	i64 at = 0;
+	if (place == WHOLE || place == FIRST_PART) {
+		bytes.tryFillRange(u8(EXCLUSIVE_START), 0, 1);
+		at = 1;
+	}
+	for (i64 i = 0; i < count; i += 1) {
+		u32 byte = i < 2 ? first >> u32(8 * (1 - i)) : second >> u32(8 * (5 - i));
+		bytes.tryFillRange(u8(byte & 0x7F), at, 1);
+		at += 1;
+	}
+	if (place == WHOLE || place == LAST_PART) {
+		bytes.tryFillRange(u8(EXCLUSIVE_END), at, 1);
+		at += 1;
+	}
+	return at;
+}
+
+/// Writes a status byte and two data bytes.
+@dsp void put3(MemoryRange<u8> bytes, i64 at, u32 status, u32 one, u32 two) {
+	bytes.tryFillRange(u8(status), at, 1);
+	bytes.tryFillRange(u8(one & 0x7F), at + 1, 1);
+	bytes.tryFillRange(u8(two & 0x7F), at + 2, 1);
+}
+
+/// The packets of a system exclusive message, such as a request for a synthesizer's sounds. `bytes` is what is between the first
+/// byte, `0xF0`, and the last one, `0xF7`.
+public Vector<MIDIMessage> systemExclusive(const MemoryRange<u8> bytes) {
+	MIDITranslator cable = MIDITranslator();
+	Vector<MIDIMessage> packets = [];
+	cable.read(u8(EXCLUSIVE_START));
+	for byte in bytes {
+		if (byte >= 0x80) {
+			throw InvalidArgumentError("a system exclusive message has bytes of 7 bits only");
+		}
+		MIDIMessage? packet = cable.read(byte);
+		if (packet != null) {
+			packets.push(packet);
+		}
+	}
+	MIDIMessage? last = cable.read(u8(EXCLUSIVE_END));
+	if (last != null) {
+		packets.push(last);
+	}
+	return packets;
+}
+
+/// The longest system exclusive message that `SystemExclusiveReader` puts together, which is more than the memory of any synthesizer.
+const i64 LONGEST_EXCLUSIVE = 67108864;
+
+/// Puts the parts of a device's system exclusive messages together again. It allocates, so it isn't for an audio thread.
+public class SystemExclusiveReader {
+	private Vector<u8> bytes = [];
+	private bool isOpen = false;
+
+	public SystemExclusiveReader() {}
+
+	/// Takes a message of the device, and returns the bytes between `0xF0` and `0xF7` if it's the last part. Messages of other kinds
+	/// change nothing.
+	@exclusive public Vector<u8>? read(MIDIMessage message) {
+		if (message.kind != MIDIKind.SystemExclusive) {
+			return null;
+		}
+		u32 place = message.first >> 20 & 0xF;
+		if (place == WHOLE || place == FIRST_PART) {
+			self.bytes = [];
+			self.isOpen = true;
+		}
+		if (!self.isOpen) {
+			return null;
+		}
+		MemoryRange<u8> part = MemoryRange.allocate<u8>(MAX_MIDI_BYTES);
+		i64 count = writePart(message.first & 0xFF0FFFFF | MIDDLE_PART << 20, message.second, part);
+		for (i64 i = 0; i < count; i += 1) {
+			self.bytes.push(part[i]);
+		}
+		if (self.bytes.length > LONGEST_EXCLUSIVE) {
+			self.isOpen = false;
+			self.bytes = [];
+			return null;
+		}
+		if (place == FIRST_PART || place == MIDDLE_PART) {
+			return null;
+		}
+		self.isOpen = false;
+		Vector<u8> whole = self.bytes.clone();
+		self.bytes = [];
+		return whole;
+	}
+}
