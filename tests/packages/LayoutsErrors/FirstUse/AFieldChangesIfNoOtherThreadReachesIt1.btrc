@@ -1,4 +1,4 @@
-//! Moved from test_static_fields.FirstUse.
+//! Static fields that are made when a program first uses them, because their values are no data.
 
 class Node { public i32 a = 1; public i32 now() { return self.a; } }
 
@@ -22,6 +22,6 @@ void f() { var get = () => Table.all; get().push(3); }
 
 void g() { Node first = Table.nodes[0]; first.a = 3; }
 
-void c() { Table.all = [3]; } // 17: error E0108: 'all' is one value for all threads, so it can't be assigned: a field of an object can
+void c() { Table.all = [3]; } // 17: error E0108: 'all' is one value for all threads, so it can't be assigned: give an object a field for it, and that object to the code that uses it
 
 void aFieldChangesIfNoOtherThreadReachesIt1() {}

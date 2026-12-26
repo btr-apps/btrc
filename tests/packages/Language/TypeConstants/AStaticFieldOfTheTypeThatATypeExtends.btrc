@@ -1,4 +1,4 @@
-//! Moved from test_type_constants.TypeConstants.
+//! What a type knows about itself: `T.size`, `T.name`, `T.zero`, `T.min` and `T.max`.
 
 import Library.Testing.Test;
 

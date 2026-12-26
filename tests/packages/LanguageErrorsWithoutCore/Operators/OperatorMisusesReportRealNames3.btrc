@@ -1,4 +1,4 @@
-//! Moved from test_operators.Operators.
+//! Operators on classes, derived comparisons, indexing, and Map/Vector/string operators.
 
 class A {
 	public i64 operator -(i64 a, i64 b) { // 13: error E0103: 'operator -' takes 0 or 1 parameters, not 2

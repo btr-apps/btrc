@@ -1,0 +1,89 @@
+//! AppKitQuestion: the question of a window as a sheet with macOS' own `NSAlert`.
+
+import Library.UI.Backends.{AppKitCapture, AppKitControls, AppKitLook};
+import Library.UI.Question;
+import Library.UI.RawAppKit;
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.Values;
+
+/// What AppKit answers for the first button. The others follow.
+const i64 FIRST_BUTTON = 1000;
+const string ESCAPE = "\u{1b}";
+
+/// The question that a window has now. AppKit shows sheets of a window one after the other by itself.
+class AppKitQuestion {
+	private NSView? window = null;
+	private NSView? sheet = null;
+	/// AppKit keeps a copy of the block, which does nothing any more once this is closed.
+	private UIPanelAnswer? block = null;
+
+	/// Shows `question` over `window` with its light or dark look, and returns true at once.
+	bool show(Question question, NSView window, NSAppearance? appearance) {
+		NSAlert? alert = NSAlert_new();
+		if (alert == null) {
+			throw PlatformError("NSAlert.new", -1);
+		}
+		NSAlert_setMessageText(alert, makeAppKitString(question.title));
+		NSAlert_setInformativeText(alert, makeAppKitString(question.text));
+		i64 last = question.answers.length - 1;
+		// AppKit wants the most likely one first, and puts it where macOS has that.
+		for (i64 place = last; place >= 0; place -= 1) {
+			Answer answer = question.answers[place];
+			NSView button = NSAlert_addButtonWithTitle(alert, makeAppKitString(answer.label));
+			NSButton_setHasDestructiveAction(button, answer.role == AnswerRole.Destroys);
+			if (last > 0 && answer.role == AnswerRole.Cancel) {
+				// AppKit gives it to a button with the English title only.
+				NSButton_setKeyEquivalent(button, makeAppKitString(ESCAPE));
+			}
+		}
+		NSView sheet = NSAlert_window(alert);
+		NSAppearanceCustomization_setAppearance(sheet, appearance);
+		self.sheet = sheet;
+		self.window = window;
+		UIPanelAnswer block = UIPanelAnswer((i64 response) => {
+			AppKitQuestion? live = @weak(self);
+			if (live == null || !question.isOpen) {
+				return;
+			}
+			live.forget();
+			try {
+				if (!question.answer(last - (response - FIRST_BUTTON))) {
+					question.leave();
+				}
+			} catch (IError error) {
+				tellOfError(error);
+			}
+		});
+		self.block = block;
+		NSAlert_beginSheetModalForWindow_completionHandler(alert, window, block);
+		return true;
+	}
+
+	/// Draws the sheet, if there is one, into a picture of the window, whose content is `height` points high.
+	void draw(CGContext context, f64 height, AppKitColors colors) {
+		NSView? sheet = self.sheet;
+		NSView? window = self.window;
+		if (sheet != null && window != null) {
+			drawSheet(context, sheet, window, height, colors.of(Ink.Canvas), colors.of(Ink.Border));
+		}
+	}
+
+	@noThrow private void forget() {
+		self.sheet = null;
+		self.window = null;
+		self.block?.close();
+		self.block = null;
+	}
+
+	/// Takes the sheet away without an answer, if AppKit shows one.
+	@noThrow void close() {
+		NSView? sheet = self.sheet;
+		NSView? window = self.window;
+		self.forget();
+		if (sheet != null && window != null) {
+			try {
+				NSWindow_endSheet(window, sheet);
+			} catch (IError ignored) {}
+		}
+	}
+}

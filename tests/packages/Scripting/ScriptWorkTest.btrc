@@ -1,4 +1,4 @@
-//! Moved from test_scripting_work.ScriptWork.
+//! What a script's work counts: every step whose cost depends on the length of a text, a list, a map or a script.
 
 import Library.Core.Time.{Duration, ManualClock, Stopwatch};
 import Library.Scripting.Bytecode;

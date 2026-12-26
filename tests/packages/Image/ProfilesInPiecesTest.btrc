@@ -1,4 +1,4 @@
-//! Moved from test_image_profiles.ProfilesInPieces.
+//! ICC profiles that say with a table what color the values of an image are, or that connect through L*a*b*.
 
 import Library.Image.{Color, ColorSpace, Exif, ExifTables, Image, JPEGCodec, PixelFormat, PNGCodec, QOICodec};
 import Library.System.File;
