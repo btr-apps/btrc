@@ -57,8 +57,6 @@ syntax returns_not_retained;
 syntax consumed;
 @syntax("ns_consumes_self")
 syntax consumes_self;
-@syntax("availability")
-syntax availability;
 @syntax("__kindof", "__strong", "__weak", "__unsafe_unretained", "__autoreleasing")
 syntax bare_ignored;
 

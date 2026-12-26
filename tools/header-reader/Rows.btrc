@@ -343,6 +343,7 @@ class Constant {
 	string tag = "";
 	bool isInNonNull = false;
 	bool isVariable = false;
+	string availability = "";
 
 	Constant(string name, string? header, string? path) {
 		self.name = name;
@@ -360,6 +361,7 @@ class Constant {
 		made.tag = self.tag;
 		made.isInNonNull = self.isInNonNull;
 		made.isVariable = self.isVariable;
+		made.availability = self.availability;
 		return made;
 	}
 
@@ -375,6 +377,7 @@ class Constant {
 		row.flag("in_nonnull", self.isInNonNull);
 		row.text("header_path", self.path || "");
 		row.flag("is_variable", self.isVariable);
+		row.text("availability", self.availability);
 		row.close();
 	}
 }
