@@ -480,6 +480,20 @@ struct LargeUse {
 	}
 }
 
+GPUTexture largeTexture(GPUDevice dev) {
+	return dev.createTexture(LARGE, LARGE, GPUFormat.RGBA8Unorm, DRAWN | COPY_BOTH | TEXTURE_USAGE_SAMPLED, 3);
+}
+
+GPUTexture smoothTexture(GPUDevice dev) {
+	return dev.createTextureWithDesc(GPUTextureDesc(LARGE, LARGE, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET, sampleCount = 4));
+}
+
+void useLarge(GPUDevice dev, LargeUse use, GPUTexture large, GPUTexture smooth) {
+	GPUCommandEncoder enc = dev.createCommandEncoder();
+	use.record(enc, large, smooth);
+	dev.queue.submit(enc.finish());
+}
+
 /// What the program holds after the next frame.
 string heldAfterFrame(Rig rig) {
 	// Metal keeps the command buffer that has finished until the next one, so there are two.
@@ -492,8 +506,9 @@ string heldAfterFrame(Rig rig) {
 	return held(rig);
 }
 
-/// Closes large textures right after each kind of use, and prints whether the driver has them all back after the next frame. No later use
-/// comes in between that could push them out of a backend's records.
+/// Closes large textures right after each kind of use, and prints whether the driver has them all back after the next frame. The same use
+/// with textures that stay open comes first, so that a backend's records hold no closed one when the counting begins, and no later use comes
+/// in between that could push the closed ones out.
 void closeLarge(Rig rig) {
 	GPUDevice dev = rig.dev;
 	TextureRegion small = TextureRegion(rig.mips.id, 0, 0, N, N);
@@ -508,22 +523,24 @@ void closeLarge(Rig rig) {
 		LargeUse("mipmaps", (enc, large, smooth) => enc.generateMipmaps(large.id))
 	];
 	driver(FAIL_ONE, 0);
-	// In the first round the backend makes what it keeps for later.
-	for (i32 round = 0; round < 2; round += 1) {
-		for use in uses {
-			string before = heldAfterFrame(rig);
-			GPUTexture large = dev.createTexture(LARGE, LARGE, GPUFormat.RGBA8Unorm, DRAWN | COPY_BOTH | TEXTURE_USAGE_SAMPLED, 3); try {
-			GPUTexture smooth = dev.createTextureWithDesc(GPUTextureDesc(LARGE, LARGE, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET, sampleCount = 4)); try {
-				GPUCommandEncoder enc = dev.createCommandEncoder();
-				use.record(enc, large, smooth);
-				dev.queue.submit(enc.finish());
-			} finally { smooth.close(); } } finally { large.close(); }
-			string after = heldAfterFrame(rig);
-			if (round > 0) {
-				Console.print(after == before ? f"closed after {use.name}: ok" : f"closed after {use.name}: {after}, not {before}");
+	GPUTexture open = largeTexture(dev); try {
+	GPUTexture openSmooth = smoothTexture(dev); try {
+		// In the first round the backend makes what it keeps for later.
+		for (i32 round = 0; round < 2; round += 1) {
+			for use in uses {
+				useLarge(dev, use, open, openSmooth);
+				string before = heldAfterFrame(rig);
+				GPUTexture large = largeTexture(dev); try {
+				GPUTexture smooth = smoothTexture(dev); try {
+					useLarge(dev, use, large, smooth);
+				} finally { smooth.close(); } } finally { large.close(); }
+				string after = heldAfterFrame(rig);
+				if (round > 0) {
+					Console.print(after == before ? f"closed after {use.name}: ok" : f"closed after {use.name}: {after}, not {before}");
+				}
 			}
 		}
-	}
+	} finally { openSmooth.close(); } } finally { open.close(); }
 }
 
 /// Prints how many native objects are left at the end.
