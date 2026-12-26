@@ -3,7 +3,8 @@
 A build after an edit unpacks only the parts of the saved graph that the edit reaches. A part that it should have
 unpacked and didn't would be noticed by nobody: the build would keep an answer that isn't right any more. So here a
 package goes through a row of random edits with one store and one saved graph all the way, and after each of them the
-same files are built from nothing. `BTRC_EDIT_SEEDS="2 3 4"` makes other rows.
+same files are built from nothing. `BTRC_EDIT_SEEDS="2 3 4"` makes other rows, and the package of an even one uses
+btrc's own packages all the way. `BTRC_EDIT_TARGETS="linux windows"` makes each row for these systems.
 
 From the repository root:
     nix develop -c env PYTHONPATH=.:tests:engine/python python3 -B -m unittest tests.test_edits
@@ -13,7 +14,9 @@ import os
 import random
 import shutil
 import tempfile
+import threading
 import unittest
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from unittest import mock
 
@@ -23,6 +26,7 @@ from btrc import build as builds, run
 from btrc.queries import DEPENDENCIES, DEPENDENTS, FIRST, VALUE
 
 SEEDS = [int(seed) for seed in os.environ.get("BTRC_EDIT_SEEDS", "1").split()]
+TARGETS = os.environ.get("BTRC_EDIT_TARGETS", here()).split()
 
 
 class Module:
@@ -52,9 +56,10 @@ class Module:
 class Edits:
     """The files of a package, and the edits that they can get."""
 
-    def __init__(self, folder: Path, chance: random.Random):
+    def __init__(self, folder: Path, chance: random.Random, always_core: bool = False):
         self.folder, self.chance, self.made, self.written = folder, chance, 0, {}
-        self.modules, self.core, self.parts, self.chosen = [], False, [], "One"
+        self.modules, self.core, self.parts, self.chosen = [], always_core, [], "One"
+        self.always_core, self.mistaken = always_core, None
         for _ in range(5):
             self.a_new_file()
         self.parts = [self.module("Parts", []), self.module("Parts", [])]
@@ -124,24 +129,36 @@ class Edits:
         self.chosen = "Two" if self.chosen == "One" else "One"
 
     def a_package_of_btrc(self) -> None:
-        self.core = not self.core
+        self.core = self.always_core or not self.core
 
     def a_mistake(self) -> None:
         self.chance.choice(self.modules).wrong = self.chance.choice([
             "public i64 wrong() {\n\treturn true;\n}", "public i64 wrong() {\n\treturn missing();\n}", "public i64 wrong( {",
             "import Edits.Nowhere;"])
 
+    def turn_an_import_of(self, module: Module) -> None:
+        other = self.chance.choice(self.modules[:self.modules.index(module)])
+        (module.uses.remove if other in module.uses else module.uses.append)(other)
+
+    def mistake_with_another_import(self) -> None:
+        self.mistaken = self.chance.choice(self.modules[1:])
+        self.mistaken.wrong = "public i64 wrong() {\n\treturn true;\n}"
+        self.turn_an_import_of(self.mistaken)
+
+    def mistake_taken_away_with_another_import(self) -> None:
+        self.repair()
+        self.turn_an_import_of(self.mistaken)
+
     def a_deleted_file_that_is_used(self) -> None:
         if used := [each for each in self.modules if self.users(each)]:
             self.chance.choice(used).wrong = "deleted"
 
-    def save(self) -> None:
+    def save(self, target: str) -> None:
         """Writes the files that differ now."""
         uses = {"Parts": "../Parts"} if self.users(self.parts[0]) else {}
-        system = here()
         files = {
             "Edits/btrc.toml": manifest("Edits", *["Library.Core"] * self.core, folders=uses)
-            + f'\n[[platform.modules]]\nmodule = "Edits.Chosen"\nos = ["{system}"]\nfile = "{self.chosen}.btrc"\n',
+            + f'\n[[platform.modules]]\nmodule = "Edits.Chosen"\nos = ["{target}"]\nfile = "{self.chosen}.btrc"\n',
             "Parts/btrc.toml": manifest("Parts"),
             "Edits/One.btrc": "public i64 chosen() {\n\treturn 1;\n}\n", "Edits/Two.btrc": "public i64 chosen() {\n\treturn 2;\n}\n",
             **{f"{each.package}/{each.name}.btrc": each.text() for each in self.modules + self.parts if each.wrong != "deleted"}}
@@ -169,24 +186,29 @@ KINDS = [name for name, each in vars(Edits).items() if name.startswith(("a_", "a
 class EditsGiveWhatAFullBuildGives(unittest.TestCase):
     def test_a_row_of_random_edits(self) -> None:
         for seed in SEEDS:
-            with self.subTest(seed=seed), tempfile.TemporaryDirectory(prefix="btrc-edits-") as folder:
-                self.row(Path(folder).resolve(), random.Random(seed))
+            for self.target in TARGETS:
+                with (self.subTest(seed=seed, target=self.target),
+                      tempfile.TemporaryDirectory(prefix="btrc-edits-") as folder):
+                    self.row(Path(folder).resolve(), random.Random(seed), always_core=seed % 2 == 0)
 
     def setUp(self) -> None:
         self.reads: dict[str, set[str]] = {}  # which queries each query has read
+        self.target = here()
 
-    def row(self, folder: Path, chance: random.Random) -> None:
-        edits, package = Edits(folder, chance), folder / "Edits"
-        edits.save()
+    def row(self, folder: Path, chance: random.Random, always_core: bool) -> None:
+        edits, package = Edits(folder, chance, always_core), folder / "Edits"
+        edits.save(self.target)
         self.same(package, folder, "the first build")
-        kinds = KINDS * 2
-        chance.shuffle(kinds)
-        for number, kind in enumerate(kinds):
-            both = [kind, *chance.sample(KINDS, chance.randrange(3))]  # one build can find more than one edit
-            for each in both:
+        steps = [[kind, *chance.sample(KINDS, chance.randrange(3))] for kind in KINDS * 2]  # what one build finds
+        chance.shuffle(steps)
+        for at in sorted(chance.sample(range(len(steps)), 3), reverse=True):
+            steps[at:at] = [["mistake_with_another_import"], ["mistake_taken_away_with_another_import"]]
+        for number, step in enumerate(steps):
+            for each in step:
                 getattr(edits, each)()
-            edits.save()
-            self.same(package, folder, f"edit {number}, {both}, after {kinds[max(0, number - 3):number]}")
+            edits.save(self.target)
+            with self.another_thread() if chance.random() < 0.5 else nullcontext():
+                self.same(package, folder, f"edit {number}, {step}, after {steps[max(0, number - 3):number]}")
             if chance.random() < 0.6:  # otherwise the next edit is made while this one is wrong
                 edits.repair()
         for place, group in enumerate(FIRST):
@@ -195,6 +217,18 @@ class EditsGiveWhatAFullBuildGives(unittest.TestCase):
                 more = set().union(*(self.reads.get(name, ()) for name in more)) - read
                 read |= more
             self.assertEqual(read & {name for each in FIRST[place:] for name in each}, set(), group)
+
+    @contextmanager
+    def another_thread(self):
+        """The builds run in a program with threads of its own, as with live reload, so the workers are no copies."""
+        over = threading.Event()
+        thread = threading.Thread(target=over.wait)
+        thread.start()
+        try:
+            yield
+        finally:
+            over.set()
+            thread.join()
 
     def test_a_file_with_something_else_in_it(self) -> None:
         """The import and the class both change, and the class has a property that stores its value, so what the file
@@ -222,7 +256,7 @@ class EditsGiveWhatAFullBuildGives(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="btrc-edits-") as name:
             folder = Path(name).resolve()
             edits = Edits(folder, random.Random(1))
-            edits.save()
+            edits.save(self.target)
             self.assertEqual(builds.build(folder / "Edits", folder / "store", jobs=4).diagnostics, [])
             changed = folder / "Edits" / f"{edits.modules[0].name}.btrc"
             changed.write_text(changed.read_text().replace("(i64 x)", "(i32 x)"))
@@ -246,11 +280,11 @@ class EditsGiveWhatAFullBuildGives(unittest.TestCase):
         return found
 
     def made(self, package: Path, store: Path) -> dict:
-        result = builds.build(package, store, jobs=4)
-        folder, right = package / "build" / here(), not result.diagnostics
+        result = builds.build(package, store, jobs=4, target=self.target)
+        folder, right = package / "build" / self.target, not result.diagnostics
         graph = {}
         if right:
-            _, (_, parts) = builds.kept(builds.state_path(str(package), here()), whole=True)
+            _, (_, parts) = builds.kept(builds.state_path(str(package), self.target), whole=True)
             for part in parts.values():
                 graph |= builds.opened(part)
             for node, entry in graph.items():

@@ -119,6 +119,35 @@ class LiveReload(unittest.TestCase):
         self.assertEqual(run.ended(), (0, "1\n2\n", wrong["errors"][0] + "\n"))
         self.assertEqual(run.names(), ["start", "errors", "patch"])
 
+    def test_an_edit_that_changes_an_import_and_makes_a_mistake(self):
+        """The next one takes the mistake away and changes the import again. Neither may leave an old check standing."""
+        def code(module: str, size: int) -> str:
+            return (f"import Gallery.{module};\n\nclass Box{module} {{\n\tpublic i64 size {{ get; set; }}\n"
+                    f"\tpublic Box{module}(i64 size) {{ self.size = of{module}(size); }}\n}}\n\n"
+                    f"public i64 version() {{ Box{module} box = Box{module}({size}); return box.size; }}\n")
+
+        ws = Workspace(self, "Gallery")
+        for name in ("First", "Second"):
+            ws.write(f"{name}.btrc", f"public i64 of{name}(i64 size) {{ return size; }}\n")
+        ws.write("LiveMod.btrc", code("First", 1))
+        ws.main("i64 last = 0;", "while (last < 4) {", "\ti64 now = version();", "\tif (now != last) { Console.print(now); }",
+                "\tlast = now;", "}", before="import Gallery.LiveMod;\n\n")
+        run, done = LiveRun(self, ws.package, ws.language), ["start"]
+        run.until(lambda: run.output.read_text() == "1\n")
+        ws.write("LiveMod.btrc", code("Second", 2))
+        for size, wrong, right in ((3, "First", "Second"), (4, "Second", "First")):
+            done.append("patch")
+            run.until_events(*done)
+            time.sleep(0.2)
+            ws.write("LiveMod.btrc", code(wrong, size) + "public i64 wrong() { return true; }\n")
+            done.append("errors")
+            [said] = run.until_events(*done)[-1]["errors"]
+            self.assertIn("error E0103", said)
+            time.sleep(0.2)
+            ws.write("LiveMod.btrc", code(right, size))
+        self.assertEqual(run.ended()[:2], (0, "1\n2\n3\n4\n"))
+        self.assertEqual(run.names(), [*done, "patch"])
+
     def test_what_is_printed_to_a_file_before_the_program_ends(self):
         """A restart ends the program from outside, so nothing may still wait in its memory by then."""
         ws = Workspace(self, "Gallery")
