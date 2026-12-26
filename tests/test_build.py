@@ -376,20 +376,42 @@ class Scale(unittest.TestCase):
             lookups[functions] = result.lookups
         self.assertEqual(lookups[6], lookups[2])
 
-    def test_an_edit_unpacks_only_the_parts_of_the_graph_that_it_reaches(self):
-        unpacked, load = {}, queries.Graph.load
-        for modules in (4, 9):
-            workspace, parts = self.generated(modules, 2), set()
-            self.assertEqual(workspace.build().diagnostics, [])
-            workspace.edit("Module0.btrc", "total + i * 0;", "total + i * 7;")
+    def test_a_part_of_the_graph_in_which_only_a_reader_or_a_dependency_changes_is_packed_again(self):
+        reads = {"A": "B", "D": "C", "E": "B"}
 
-            def note(graph, part, parts=parts):
-                parts |= {os.path.basename(part)} & {os.path.basename(each) for each in graph.saved}
-                load(graph, part)
-            with mock.patch.object(queries.Graph, "load", note):
-                self.assertEqual(workspace.build().diagnostics, [])
-            unpacked[modules] = parts
-        self.assertEqual(unpacked[4], unpacked[9])
+        def file(name):
+            yield from ()
+            return reads[name]
+
+        def parse(_name):
+            yield from ()
+            return 1
+
+        def module(name):
+            [other] = yield [("file", name)]
+            yield [("parse", other)]
+            return 1
+
+        def modules():
+            yield [("module", name) for name in reads]
+            return 1
+
+        def built(saved):
+            engine = queries.Engine(queries.as_rules(file, parse, module, modules), saved, [],
+                                    mock.Mock(next=lambda wait: None), None)
+            engine.change(("file", "A"), reads["A"])
+            engine.run(("modules",))
+            engine.prune({("modules",)})
+            return engine.graph.packed()
+
+        def nodes(saved):
+            return {node: entry for piece in saved.values() for node, entry in opened(piece).items()}
+        first = built({})
+        reads["A"] = "C"  # each query but the file's has the same value as before
+        second = built({**first})
+        self.assertEqual(nodes(second), nodes(built({})))
+        self.assertNotEqual(nodes(second)["module", "A"], nodes(first)["module", "A"])
+        self.assertEqual({part for part in first if second[part] is first[part]}, {"D", "E"})
 
     def test_an_edit_packs_only_the_parts_of_the_graph_that_it_changes(self):
         packed, pack, seal = {}, queries.Graph.packed, queries.sealed
@@ -414,6 +436,21 @@ class Scale(unittest.TestCase):
             packed[modules] = parts
         self.assertEqual(packed[4], packed[9])
         self.assertLessEqual(packed[4], {"", "Module0.btrc"})
+
+    def test_an_edit_unpacks_only_the_parts_of_the_graph_that_it_reaches(self):
+        unpacked, load = {}, queries.Graph.load
+        for modules in (4, 9):
+            workspace, parts = self.generated(modules, 2), set()
+            self.assertEqual(workspace.build().diagnostics, [])
+            workspace.edit("Module0.btrc", "total + i * 0;", "total + i * 7;")
+
+            def note(graph, part, parts=parts):
+                parts |= {os.path.basename(part)} & {os.path.basename(each) for each in graph.saved}
+                load(graph, part)
+            with mock.patch.object(queries.Graph, "load", note):
+                self.assertEqual(workspace.build().diagnostics, [])
+            unpacked[modules] = parts
+        self.assertEqual(unpacked[4], unpacked[9])
         # The others were saved as they were, so an edit in one of them finds all that it needs.
         for old, new, wanted in (("i * 0;", "i * 7;", {"parse", "check", "compile", "link"}), ("i * 7;", "i * 0;", set())):
             workspace.edit("Module7.btrc", old, new)

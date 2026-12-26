@@ -73,17 +73,9 @@ class Graph(dict):
             raise KeyError(node)
         return entry
 
-    def __setitem__(self, node: tuple, entry: list) -> None:
-        super().__setitem__(node, entry)
-        self.same.pop(self.part(node), None)
-
-    def __delitem__(self, node: tuple) -> None:
-        super().__delitem__(node)
-        self.same.pop(self.part(node), None)
-
-    def to_change(self, node: tuple) -> list:
-        """A node of which the caller changes something."""
-        entry = self[node]
+    def to_change(self, node: tuple) -> list | None:
+        """A node of which the caller changes something, or which it adds or deletes."""
+        entry = self.get(node)
         self.same.pop(self.part(node), None)
         return entry
 
@@ -115,7 +107,7 @@ class Graph(dict):
         there are, the slower Python's collector is. `each` is called before every part, and can end this."""
         for part, nodes in self.loaded().items():
             each()
-            self.saved[part] = self.same.get(part) or sealed(nodes)
+            self.saved[part] = self.same.pop(part, None) or sealed(nodes)
             for node in nodes:
                 del self[node]
 
@@ -330,7 +322,8 @@ class Engine:
                     self.touched.append(gone)
             for new in set(dependencies).difference(before):
                 self.graph.to_change(new)[DEPENDENTS][node] = None
-        if entry is None or changed or [dependencies, actions, steps] != [before, *entry[ACTIONS:]]:
+        if node in self.ran:  # equal values can have their keys in another order, so nothing is compared here
+            self.graph.to_change(node)
             self.graph[node] = [value, dependencies, dependents, actions, steps]
         self.done[node] = changed
         for wait in self.waits.pop(node, ()):
@@ -362,6 +355,7 @@ class Engine:
             entry = self.graph.get(node)
             if entry is None or entry[DEPENDENTS] or node in roots:
                 continue
+            self.graph.to_change(node)
             del self.graph[node]
             removed.append(node)
             for dependency in entry[DEPENDENCIES]:
