@@ -30,6 +30,10 @@ class Painting(Programs):
     # The checksums are from the painter that worked out the distance to the outline for every pixel. Positions and
     # sizes are eighths, which no picture's scale turns into whole pixels, and a group is 16 pictures. Nine are of 24 December
     # 2026, when images came to be mixed in 32 bits: 69 of all 7,251,448 bytes changed, each by 1.
+    # All are new since 25 December 2026, when the background of an image came to be seen through it. Without that the
+    # painter still gave the old ones.
+    # On 26 December 2026 all but one changed, because a label breaks its text at words, ends it with dots and has no indent.
+    # Without the texts of labels, the painter gives the same 25 as before that.
     def test_random_shapes_keep_their_pixels(self):
         self.maxDiff = None
         self.assertEqual(self.lines(PAINTER + """
@@ -134,6 +138,9 @@ void main() {
 			Handle<View> root = host.createNode(ControlKind.Window, "");
 			host.root = root;
 			Handle<View> clip = place(host, root, ControlKind.Viewport, eighths(random, -10, 30), eighths(random, -10, 20), eighths(random, 1, 60), eighths(random, 1, 50));
+			// Every kind of node had these corners when the checksums were made.
+			host.tree.setCornerRadius(root, 6.0);
+			host.tree.setCornerRadius(clip, 6.0);
 			for (i64 n = 0; n < 8; n += 1) {
 				shape(random, host, n % 2 == 0 ? root : clip);
 			}
@@ -146,11 +153,11 @@ void main() {
 	}
 }
 """, UI), """
-            14608865945161641063 2017019863032692467 16841941658200908827 4159148345645514661 14114683656962530816
-            7429107356569100715 2908114968769355934 8550394581359686281 9556378096566725027 7760655038737935620
-            2408294271705135123 12006201697606414503 5496612207903190907 6346187092092507248 13999533184463741868
-            6392800633159100231 15630285553759988577 432575064078902600 17047907867030620250 17409866157516578939
-            10035328095902488959 153597033134173562 1480726088968505888 13784123440545846626 8976880238496503764
+            4789081752779900012 16919982500293023702 2552061855809284648 6437997376846754181 1422775923912954371
+            17880542738625241703 5878602529781347598 3791645011280333611 13159161190154770270 9711884697744143147
+            7070362396792777371 10187757873714356523 10082232816259161163 3712000506400529796 646298569187185721
+            5700658123850466376 7419054053668630249 11236463958262362521 1029006528015023830 3923501191661219486
+            12648828761426965946 12939329278720703528 16042696198777418927 9974477052944293140 2266623349892103719
         """.split())
 
     # The square and the 256 columns fill the same pixels, but every pixel of a column is next to an outline. The columns

@@ -34,6 +34,13 @@ public class Item<T> {
 	/// The key, without following it.
 	Handle<T> currentKey { get => self.held.peek(); }
 
+	i64 currentIndex { get => self.place.peek(); }
+
+	/// Whether the slot has this item, at this place, and selected or not.
+	bool isAt(Handle<T> key, i64 index, bool isSelected) {
+		return self.held.peek() == key && self.place.peek() == index && self.chosen.peek() == isSelected;
+	}
+
 	/// Whether the slot has this item, as it is after its last change.
 	bool isCurrent(Handle<T> key, i64 revision) {
 		return self.held.peek() == key && self.revision == revision;
