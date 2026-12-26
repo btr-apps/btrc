@@ -553,7 +553,9 @@ public class DrawnBackend implements IUIBackend, IFrameCapture {
 		self.fieldIn(host);
 		i64 hoveredChoice = at == null ? -1 : self.choiceUnder(session, hovered, at);
 		self.controls.useTouch(Touch(hovered, host.pressedBy(session.pressedNode), menu == null ? Handle() : menu.owner, hoveredChoice, self.pressedChoice, self.isFinger));
-		return self.controls.refresh(host, seconds);
+		bool isMoving = self.controls.refresh(host, seconds);
+		self.setter.askSystem();
+		return isMoving;
 	}
 
 	/// Draws the window into `into` as it's seen now.

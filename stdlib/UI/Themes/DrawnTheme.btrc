@@ -1,5 +1,6 @@
 //! The class that every theme extends whose controls we draw.
 
+import Library.Core.Math.Curve;
 import Library.Image.Color;
 import Library.UI.{IconCatalog, Theme, ThemeCatalog};
 import Library.UI.Motion.Spring;
@@ -37,6 +38,14 @@ public class DrawnTheme extends Theme {
 	public f64 caretBeat = 0.5;
 	/// How the caret goes and comes back when it does that. Most do it at once.
 	public Move caretMove = Move.none();
+	/// For how many seconds the words that stand for work keep a look, before `busyWords` is asked for the next one. 0 for one that stays.
+	public f64 busyBeat = 1.0;
+	/// How they go from one look to the next.
+	public Move busyMove = Move.along(1.0, Curve.bezier(0.4, 0.0, 0.6, 1.0));
+	/// How the letters of a label that change come, while those before them go the same way. Null is at once.
+	public Move? wordMove = null;
+	/// How blurred they are at the start, as part of their size.
+	public f64 wordBlur = 0.0;
 	/// Whether the buttons of a question stand at its end and are as wide as they need, instead of sharing its whole width, and how much room is
 	/// above them in addition to the usual gap of 8.
 	public bool answersAtEnd = false;
@@ -203,6 +212,12 @@ public class DrawnTheme extends Theme {
 	/// `piece` is the one that it stands on, as for `text`.
 	public Color? textColor(Piece piece, Font role, Part part) {
 		return null;
+	}
+
+	/// How words look that stand for work that is going on, as `View.busy` says. They have `color` otherwise. `part.width` is how long they are,
+	/// and `part.beat` counts from when the work began. They get weaker and stronger by default.
+	public Look busyWords(Color color, Part part) {
+		return Look.bare(Paint.flat(color)).faded(part.beat % 2 == 0 ? 1.0 : 0.5);
 	}
 
 	/// How `icon` is drawn on `piece`. Its color is `icon` of the look that it lies on.

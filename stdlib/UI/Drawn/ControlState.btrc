@@ -7,7 +7,7 @@ import Library.UI.Drawn.ControlPieces;
 import Library.UI.Items.ShownItem;
 import Library.UI.Person;
 import Library.UI.Themes.{DrawnTheme, Look, Paint, Part};
-import Library.UI.Tree.{ControlHost, ViewTree};
+import Library.UI.Tree.{ControlHost, TextParts, ViewTree};
 import Library.UI.View.View;
 
 /// What an app has asked for by itself for one view, which goes before the theme.
@@ -80,6 +80,7 @@ Part stateOf(ControlHost host, Handle<View> node, DrawnTheme theme, Person perso
 	part.isFocusFromKeys = tree.showsFocus(node);
 	part.isOn = tree.isChecked(node);
 	part.value = shareOf(tree, node);
+	part.isBusy = isBusy(tree, node);
 	part.isMeter = tree.kindOf(node) == ControlKind.LevelIndicator;
 	ShownItem? item = shownItemOf(host, node);
 	if (item != null) {
@@ -89,6 +90,18 @@ Part stateOf(ControlHost host, Handle<View> node, DrawnTheme theme, Person perso
 		part.count = item.count;
 	}
 	return part;
+}
+
+/// Whether `node` is in a cell of a list, which shows other items when a person scrolls.
+bool isInItem(ControlHost host, Handle<View> node) {
+	Handle<View> around = node;
+	while (!around.isNone) {
+		if (shownItemOf(host, around) != null) {
+			return true;
+		}
+		around = host.tree.parentOf(around);
+	}
+	return false;
 }
 
 /// Whether a person types into `kind`, so that it always shows that it has the keys.

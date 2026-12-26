@@ -69,6 +69,8 @@ public class OwnSymbols extends SymbolSet {
 				return Symbol("M10 2.7a7.3 7.3 0 1 0 0 14.6a7.3 7.3 0 1 0 0-14.6ZM10 7.8a2.2 2.2 0 1 0 0 4.4a2.2 2.2 0 1 0 0-4.4Z");
 			case IconKind.Playlist:
 				return Symbol("M3.2 5h13.6M3.2 10h7.2M3.2 15h5M12.9 11.3v4.9c0 .4.5.7.9.5l3.6-2.4c.3-.2.3-.7 0-.9l-3.6-2.5c-.4-.3-.9 0-.9.4Z");
+			case IconKind.ChevronUpDown:
+				return Symbol("m6.6 7.4 3.4-3.4 3.4 3.4M6.6 12.6l3.4 3.4 3.4-3.4");
 		}
 	}
 }

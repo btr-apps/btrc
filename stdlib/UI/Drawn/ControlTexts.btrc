@@ -4,7 +4,7 @@ import Library.Core.Collections.Handle;
 import Library.Geometry.Rect;
 import Library.UI.{ControlCatalog, IconCatalog, ThemeCatalog};
 import Library.UI.Drawn.{ControlPieces, DrawnTexts};
-import Library.UI.Themes.{Appearance, Glyph, Look, Part, TextStyle};
+import Library.UI.Themes.{Appearance, Glyph, Look, Part, TextSetter, TextStyle};
 import Library.UI.Tree.{TextParts, ViewTree};
 import Library.UI.View.View;
 
@@ -111,6 +111,14 @@ Vector<ControlText> textsOf(ViewTree tree, Handle<View> node, Appearance appeara
 		default:
 			return [];
 	}
+}
+
+/// Where the letters of the label `text` lie, which has at most `most` lines, or any number of them if that is 0.
+@ui Rect placeOfWords(ControlText text, TextSetter setter, i64 most, Part state) {
+	Rect area = text.area;
+	f64 width = Math.min(area.width, setter.measure(text.style, text.text, area.width, most).width);
+	f64 free = area.width - width;
+	return Rect(text.align == TextAlign.Center ? free * 0.5 : (text.align == TextAlign.End) != state.isRightToLeft ? free : 0.0, 0.0, width, area.height);
 }
 
 /// The icon of `node`, or null for a control without one. `words` is how wide its text is, which decides where the icon of a button stands.

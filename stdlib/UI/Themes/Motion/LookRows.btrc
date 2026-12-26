@@ -138,6 +138,23 @@ public class LookRows {
 		}
 	}
 
+	/// The same with `move` for all that changes.
+	public void goBy(i64 row, Look look, Move move, Part part) {
+		LookNumbers(self.mixing, part.isRightToLeft).write(look, part, self.rows.next);
+		self.settle(row);
+		self.settleTurn(row, look.turn);
+		self.wave(row, look.wave);
+		u8 number = self.table.numberOf(move);
+		for (i64 group = 0; group < LOOK_GROUPS; group += 1) {
+			if (self.rows.isOther(row, group)) {
+				self.rows.go(row, group, number);
+			}
+		}
+		if (look.shape != null || self.outlineOf[row] >= 0) {
+			self.shape(row, look.shape, number);
+		}
+	}
+
 	/// Which change the numbers of `group` are.
 	private static Change changeOf(i64 group, Change whole) {
 		switch (group) {

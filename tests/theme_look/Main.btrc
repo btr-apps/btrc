@@ -7,8 +7,10 @@
 //! the names asks for something else:
 //!
 //! - `film`: the pictures of a film, in which a person uses some of the controls.
+//! - `words`: the same of a time that counts, a text that says what is going on, and a field that somebody types into.
 //! - `hover`, `pressed` or `focus`: every control as it looks with the pointer over it, pressed, or reached with Tab, in `SoMa-focus-light.png`.
 //! - `typing`: every field as it looks while somebody types into it, with a caret or with a word that is selected.
+//! - `scripts`: texts in Chinese, Arabic and others, whose letters come from the system.
 //! - `layers`: two menus and a question that lie over the window, in one picture.
 //! - `contrast`: for a person who wants more contrast, in `SoMa-contrast.png`.
 //! - `large`: with texts one and a half times as large, in `SoMa-large-light.png`.
@@ -26,7 +28,7 @@ import Library.UI.Layout.LayoutFrame;
 import Library.UI.Themes.{Cupertino, DesignDistrict, Dogpatch, DrawnTheme, MountainView, Redmond, SoMa, TextSetter};
 import Library.UI.Tree.Session;
 import Library.UI.View.{UI, View, Window};
-import ThemeLook.{Film, Layers, States};
+import ThemeLook.{Film, Layers, Scripts, States};
 
 const f64 WIDTH = 640.0;
 const f64 HEIGHT = 760.0;
@@ -87,7 +89,7 @@ DrawnTheme themeNamed(string name) {
 	}
 }
 
-/// Writes `<name>.png`, with every control in the state `state` unless that is empty.
+/// Writes `<name>.png`, with every control in the state `state` unless that is empty, or the texts in other scripts for `scripts`.
 void picture(string folder, string theme, string name, ThemeMode mode, string state = "", Person person = Person()) {
 	Commands commands = Commands();
 	TextSetter letters = TextSetter();
@@ -95,10 +97,10 @@ void picture(string folder, string theme, string name, ThemeMode mode, string st
 	UISession session = UISession.withBackend(backend, WIDTH, HEIGHT, 120.0, backend, mode, SCALE, commands = commands);
 	try {
 		backend.attachSession(session);
-		controlsOf(commands).mount(session.host);
+		(state == "scripts" ? scriptsOf(commands, WIDTH, HEIGHT) : controlsOf(commands)).mount(session.host);
 		session.sync();
 		waitForLetters(session, backend, letters);
-		Image image = pictureOfState(session, backend, state, SCALE);
+		Image image = pictureOfState(session, backend, isState(state) ? state : "", SCALE);
 		File.writeBytes(f"{folder}/{name}.png", PNGCodec.encode(image));
 		Console.print(f"{name}: {image.width} by {image.height}");
 		tellPlaces(session);
@@ -114,7 +116,7 @@ void main() {
 	}
 	string folder = words[1];
 	string way = words[2];
-	bool isWay = isState(way) || way == "film" || way == "layers" || way == "contrast" || way == "large";
+	bool isWay = isState(way) || way == "film" || way == "words" || way == "layers" || way == "scripts" || way == "contrast" || way == "large";
 	for theme in words.sliceFrom(isWay ? 3 : 2) {
 		if (way == "contrast") {
 			picture(folder, theme, f"{theme}-contrast", ThemeMode.HighContrast, person = Person(moreContrast = true));
@@ -122,12 +124,12 @@ void main() {
 		}
 		for mode in [ThemeMode.Light, ThemeMode.Dark] {
 			string name = mode == ThemeMode.Dark ? "dark" : "light";
-			if (way == "film") {
-				film(folder, f"{theme}-{name}", themeNamed(theme), mode);
+			if (way == "film" || way == "words") {
+				film(folder, f"{theme}-{name}", themeNamed(theme), mode, way == "words");
 			} else if (way == "layers") {
 				layers(folder, f"{theme}-layers-{name}", themeNamed(theme), mode);
 			} else {
-				picture(folder, theme, isWay ? f"{theme}-{way}-{name}" : f"{theme}-{name}", mode, isState(way) ? way : "", Person(textSize = way == "large" ? 1.5 : 1.0));
+				picture(folder, theme, isWay ? f"{theme}-{way}-{name}" : f"{theme}-{name}", mode, isState(way) || way == "scripts" ? way : "", Person(textSize = way == "large" ? 1.5 : 1.0));
 			}
 		}
 	}

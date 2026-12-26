@@ -53,6 +53,8 @@ const u32 NODE_FLAG_HEADING = 4194304;
 /// How a phone shows the title of a window: twice the first bit is no bar.
 const u32 NODE_FLAG_SMALL_TITLE = 134217728;
 const u32 NODE_FLAG_TITLE_BAR = 3 * NODE_FLAG_SMALL_TITLE;
+/// A label whose words stand for work that is going on.
+const u32 NODE_FLAG_BUSY = 2147483648;
 const u32 NODE_FLAG_LOOK = NODE_FLAG_LOOK_GAP | NODE_FLAG_LOOK_PADDING | NODE_FLAG_LOOK_CORNER;
 
 const i64 MAX_NODE_STORAGE_CAP = 1048576;
