@@ -53,7 +53,10 @@ Vector<string> namesIn(string folder, string prefix, bool followsFolders = true)
 		if (isFileAt(entry.path)) {
 			names.push(name);
 		} else if (entry.isSymlink && followsFolders && File.exists(entry.path)) {
-			names.extend(namesIn(File.realPath(entry.path), f"{name}/", false));
+			// `extend` takes any IIterable<string>. In an app with a StateList<string> that can be one, which a job may not read.
+			for inside in namesIn(File.realPath(entry.path), f"{name}/", false) {
+				names.push(inside);
+			}
 		}
 	}
 	return names;
