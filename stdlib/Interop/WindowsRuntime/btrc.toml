@@ -1,0 +1,52 @@
+# The part of the Windows Runtime that every class of it needs: texts, factories, and objects with their handlers.
+[package]
+name = "Library.Interop.WindowsRuntime"
+stdlib = ["Library.Core", "Library.Interop.Windows"]
+
+[[native.libraries]]
+os = ["windows"]
+modules = ["Library.Interop.WindowsRuntime.RawText"]
+system = "api-ms-win-core-winrt-string-l1-1-0"
+
+[[native.bindings]]
+module = "Library.Interop.WindowsRuntime.RawText"
+os = ["windows"]
+sdk-header = ["windows.h", "winstring.h"]
+symbols = ["WindowsCreateString", "WindowsGetStringLen", "WindowsGetStringRawBuffer"]
+
+[native.bindings.resources]
+# "Decrements the reference count of a string buffer": the empty text has no buffer, and is null.
+HString = { types = ["HSTRING"], release = "WindowsDeleteString" }
+
+[native.bindings.overrides]
+WindowsCreateString = { parameters = { sourceString = "buffer:length", string = "out" } }
+WindowsGetStringRawBuffer = { result = "view:ForeignReadView", parameters = { length = "null" } }
+
+[[native.libraries]]
+os = ["windows"]
+modules = ["Library.Interop.WindowsRuntime.Raw"]
+system = "api-ms-win-core-winrt-l1-1-0"
+
+[[native.bindings]]
+module = "Library.Interop.WindowsRuntime.Raw"
+os = ["windows"]
+sdk-header = ["windows.h", "inspectable.h", "roapi.h"]
+symbols = [
+	"RoInitialize", "RoUninitialize", "RO_INIT_SINGLETHREADED", "RO_INIT_MULTITHREADED", "RoGetActivationFactory", "RoActivateInstance",
+	"IInspectable_GetRuntimeClassName",
+]
+
+[native.bindings.resources]
+# Every object of the Windows Runtime. tools/declaration-readers declares an interface as a type whose name begins with `IWinRT_`.
+IInspectable = { types = ["IInspectable"], prefixes = ["IWinRT_"] }
+HString.module = "Library.Interop.WindowsRuntime.RawText"
+
+[native.bindings.overrides]
+RoInitialize = { status = "none" }
+RoGetActivationFactory = { blocking = "io", parameters = { activatableClassId = "nullable", factory = "out_handle:IInspectable" } }
+RoActivateInstance = { blocking = "io", parameters = { activatableClassId = "nullable", instance = "out" } }
+IInspectable_GetRuntimeClassName = { parameters = { arg1 = "out" } }
+
+[[platform.modules]]
+os = ["windows"]
+modules = ["RuntimeObject.btrc"]

@@ -1,9 +1,11 @@
 //! Main: the program `declaration-readers`. A request has what the binding wants, as JSON, and then two parts for each file, its
 //! path and its bytes. The answer has one part, the declarations as JSON. bind_gen.py is the other side.
 //!
+//! For files with metadata of the Windows Runtime the answer is a package: a name and a text for each of its files.
+//!
 //! This opens no file by itself, because Library.System can't be built without a reader of headers.
 
-import DeclarationReaders.{ClassPath, Declarations, WebIDL};
+import DeclarationReaders.{ClassPath, Declarations, RuntimePackage, WebIDL};
 import ToolRequests.Requests;
 
 /// What the files of one binding declare.
@@ -27,5 +29,5 @@ MemoryRange<u8> declarations(Vector<MemoryRange<u8>> parts) {
 }
 
 void main() {
-	answerRequests((Vector<MemoryRange<u8>> parts) => [declarations(parts)]);
+	answerRequests((Vector<MemoryRange<u8>> parts) => isRuntime(parts) ? runtimePackage(parts) : [declarations(parts)]);
 }

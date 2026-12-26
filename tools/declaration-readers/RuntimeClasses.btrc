@@ -1,0 +1,378 @@
+//! RuntimeClasses: classes of btrc for classes of the Windows Runtime, with the members that a program wants.
+//!
+//! A class of the program holds one object. It asks the object for an interface when a member needs one for the first time, and
+//! keeps it. A property is a property here, a method is a method, and an event `Click` is `onClick`, which takes a function.
+
+import DeclarationReaders.{Declarations, RuntimeTables, RuntimeTypes};
+
+/// A class that the program gets, with its members.
+class RuntimeClassText {
+	const string name;
+	const RuntimeType type;
+	string head = "";
+	Vector<string> members = [];
+	Set<string> written = Set<string>();
+	/// The interfaces that members ask for, each with the name of the function that has it.
+	Map<string, RuntimeType> asked = {};
+
+	RuntimeClassText(string name, RuntimeType type) {
+		self.name = name;
+		self.type = type;
+	}
+}
+
+/// A member that was found: in which interface, and whether the class has it for all of its objects.
+class FoundMember {
+	const RuntimeType owner;
+	const bool isStatic;
+	const Vector<RuntimeMethod> methods;
+
+	FoundMember(RuntimeType owner, bool isStatic, Vector<RuntimeMethod> methods) {
+		self.owner = owner;
+		self.isStatic = isStatic;
+		self.methods = methods;
+	}
+}
+
+public class RuntimeClasses {
+	const RuntimeTypes types;
+	const Wanted wanted;
+	const RuntimeTables tables;
+	Map<string, RuntimeClassText> classes = {};
+	Map<string, string> choices = {};
+
+	public RuntimeClasses(RuntimeTypes types, Wanted wanted, RuntimeTables tables) {
+		self.types = types;
+		self.wanted = wanted;
+		self.tables = tables;
+	}
+
+	/// Adds what a name means: a type, or `Type.Member`. A type with arguments has them as `Some.IVector<Object>`.
+	public void add(string name) {
+		if (!name.endsWith(">") && self.types.has(name)) {
+			self.nameFor(self.typeNamed(name));
+			return;
+		}
+		i64 dot = name.lastIndexOf(".");
+		if (name.endsWith(">") || dot < 0) {
+			self.nameFor(self.typeNamed(name));
+			return;
+		}
+		self.addMember(self.typeNamed(name.slice(0, dot)), name.sliceFrom(dot + 1));
+	}
+
+	/// The type that a name in the binding means.
+	RuntimeType typeNamed(string name) {
+		i64 open = name.indexOf("<");
+		if (open < 0) {
+			switch (name) {
+				case "String": return RuntimeType(TypeKind.Text, name);
+				case "Object": return RuntimeType(TypeKind.Object, name);
+				default: return self.wanted.said(name, 2) != "" ? RuntimeType(TypeKind.Number, name) : self.types.find(name).type;
+			}
+		}
+		Vector<string> given = name.slice(open + 1, name.length - 1).split(",");
+		RuntimeType made = self.types.find(f"{name.slice(0, open)}`{given.length}").type;
+		made.arguments = given.map((string each) => self.typeNamed(each.trim()));
+		return made;
+	}
+
+	/// The class for a type, which this writes when something first needs it.
+	RuntimeClassText classFor(RuntimeType type) {
+		RuntimeClassText? known = self.classes[type.word];
+		if (known != null) {
+			return known;
+		}
+		string name = shortNameOf(type.name);
+		if (type.kind == TypeKind.Interface) {
+			string plain = name.sliceFrom(1);
+			name = self.types.has(type.name.slice(0, type.name.length - name.length) + plain) ? f"{plain}Interface" : plain;
+			string between = "Of";
+			for each in type.arguments {
+				name += between + shortNameOf(each.name);
+				between = "And";
+			}
+		}
+		RuntimeClassText made = RuntimeClassText(name, type);
+		self.classes[type.word] = made;
+		string parent = "RuntimeObject";
+		if (type.kind == TypeKind.Class) {
+			string? above = self.types.find(type.name).parent();
+			parent = above == null ? parent : self.classFor(self.types.find(above).type).name;
+		}
+		made.head = f"/// `{type.name}`.\npublic class {name} extends {parent} \{\n{self.constructorOf(type, name)}";
+		return made;
+	}
+
+	/// The class with what a class has for all of its objects. An object of it keeps the class's factory.
+	RuntimeClassText staticsFor(RuntimeType type) {
+		string key = f"{type.word}Statics";
+		RuntimeClassText? known = self.classes[key];
+		if (known != null) {
+			return known;
+		}
+		string name = f"{shortNameOf(type.name)}Statics";
+		RuntimeClassText made = RuntimeClassText(name, type);
+		made.head = f"/// What the class `{type.name}` has for all of its objects, and what makes them.\npublic class {name} extends RuntimeObject \{\n\tpublic {name}() \{\n\t\tsuper(factoryOf(\"{type.name}\"));\n\t\}\n";
+		self.classes[key] = made;
+		return made;
+	}
+
+	/// The constructor. It takes an object that is there already, or makes one if the class can.
+	string constructorOf(RuntimeType type, string name) {
+		string make = "";
+		if (type.kind == TypeKind.Class) {
+			RuntimeDefinition known = self.types.find(type.name);
+			for each in self.wanted.words("runtime_composable") {
+				for factory in known.named(each) {
+					RuntimeType owner = self.types.find(factory).type;
+					for method in self.tables.methods(owner) {
+						if (method.parameters.length == 2) { // the outer object, and the inner one
+							make = f"{self.tables.call(owner, method.name)}({self.tables.ask(owner)}(factoryOf(\"{type.name}\")), null)[1]";
+						}
+					}
+				}
+			}
+			for each in self.wanted.words("runtime_activatable") {
+				make = known.named(each).contains("") ? f"activated(\"{type.name}\")" : make;
+			}
+		}
+		return make == "" ? f"\tpublic {name}(IInspectable object) \{\n\t\tsuper(object);\n\t\}\n" : f"\t/// Makes one, or takes one that's there.\n\tpublic {name}(IInspectable? object = null) \{\n\t\tsuper(object || {make});\n\t\}\n";
+	}
+
+	/// Adds a member of a type, or of the class above it that has the member.
+	void addMember(RuntimeType type, string member) {
+		FoundMember? found = self.memberOf(type, member);
+		if (found == null) {
+			string? above = type.kind == TypeKind.Class ? self.types.find(type.name).parent() : null;
+			if (above == null) {
+				throw FormatError(f"{type.name} and what it extends have no member {member}");
+			}
+			self.addMember(self.types.find(above).type, member);
+			return;
+		}
+		RuntimeClassText into = found.isStatic ? self.staticsFor(type) : self.classFor(type);
+		if (!into.written.add(member)) {
+			return;
+		}
+		string own = f"self.{partOf(into, found.owner)}()";
+		string first = found.methods[0].name;
+		if (first.startsWith("add_")) {
+			self.addEvent(into, found, own, member);
+		} else if (first.startsWith("get_") || first.startsWith("put_")) {
+			self.addProperty(into, found, own, member);
+		} else {
+			self.addMethod(into, found, own, member);
+		}
+	}
+
+	/// Where a type has a member: in one of its interfaces, or in one that the class has for all.
+	FoundMember? memberOf(RuntimeType type, string member) {
+		Vector<RuntimeType> own = type.kind == TypeKind.Class ? [] : [type];
+		RuntimeDefinition known = self.types.find(type.name);
+		for each in known.interfaces() {
+			own.push(each.with(type.arguments));
+		}
+		i64 withObject = own.length;
+		if (type.kind == TypeKind.Class) {
+			for name in self.wanted.words("runtime_static").unionWith(self.wanted.words("runtime_activatable")) {
+				for each in known.named(name) {
+					if (each != "") {
+						own.push(self.types.find(each).type);
+					}
+				}
+			}
+		}
+		for (i64 i = 0; i < own.length; i += 1) {
+			Vector<RuntimeMethod> methods = [];
+			for each in self.tables.methods(own[i]) {
+				if (each.name == member || each.name == f"get_{member}" || each.name == f"put_{member}" || each.name == f"add_{member}" || each.name == f"remove_{member}") {
+					methods.push(each);
+				}
+			}
+			if (!methods.isEmpty) {
+				return FoundMember(own[i], i >= withObject, methods);
+			}
+		}
+		return null;
+	}
+
+	void addProperty(RuntimeClassText into, FoundMember found, string own, string member) {
+		string get = "";
+		string set = "";
+		string type = "";
+		for each in found.methods {
+			string call = self.tables.call(found.owner, each.name);
+			if (each.name.startsWith("get_")) {
+				type = self.inBtrc(each.result);
+				get = f"get => {self.given(each.result, f"{call}({own})")};";
+			} else {
+				type = self.inBtrc(each.parameters[0].type);
+				set = f"set => {call}({own}, {self.taken(each.parameters[0].type, "value")});";
+			}
+		}
+		into.members.push(f"\t/// `{member}`.\n\tpublic {type} {beginSmall(member)} \{\n{get == "" ? "" : f"\t\t{get}\n"}{set == "" ? "" : f"\t\t{set}\n"}\t\}\n");
+	}
+
+	void addMethod(RuntimeClassText into, FoundMember found, string own, string member) {
+		RuntimeMethod method = found.methods[0];
+		Vector<string> takes = [];
+		Vector<string> gives = [own];
+		Vector<RuntimeType> results = method.result.kind == TypeKind.Nothing ? [] : [method.result];
+		for each in method.parameters {
+			if (each.type.kind == TypeKind.List) {
+				throw FormatError(f"{found.owner.name}.{member} has a list, which nothing here can pass");
+			}
+			if (each.isOut) {
+				results.insert(results.length - (method.result.kind == TypeKind.Nothing ? 0 : 1), each.type);
+			} else {
+				string name = beginSmall(each.name);
+				takes.push(f"{self.inBtrc(each.type)} {name}");
+				gives.push(self.taken(each.type, name));
+			}
+		}
+		string call = f"{self.tables.call(found.owner, method.name)}({string.join(gives, ", ")})";
+		string type = "void";
+		string body = f"\t\t{call};\n";
+		if (results.length == 1) {
+			type = self.inBtrc(results[0]);
+			body = f"\t\treturn {self.given(results[0], call)};\n";
+		} else if (results.length > 1) {
+			Vector<string> names = [];
+			for each in results {
+				names.push(f"given{names.length}");
+			}
+			Vector<string> parts = [];
+			for each in results {
+				parts.push(self.given(each, names[parts.length]));
+			}
+			type = f"({string.join(results.map((RuntimeType each) => self.inBtrc(each)), ", ")})";
+			body = f"\t\tvar ({string.join(names, ", ")}) = {call};\n\t\treturn ({string.join(parts, ", ")});\n";
+		}
+		into.members.push(f"\t/// `{member}`.\n\tpublic {type} {beginSmall(member)}({string.join(takes, ", ")}) \{\n{body}\t\}\n");
+	}
+
+	/// An event is a function that adds a handler, and one that takes it away again by the number that the first one gave.
+	void addEvent(RuntimeClassText into, FoundMember found, string own, string member) {
+		RuntimeMethod adds = found.methods[0];
+		RuntimeType delegate = adds.parameters[0].type;
+		HandlerShape shape = self.tables.handler(delegate);
+		Vector<string> raw = [];
+		Vector<string> kinds = [];
+		Vector<string> gives = [];
+		for each in self.tables.methods(delegate)[0].parameters {
+			string name = f"value{raw.length}";
+			raw.push(each.type.isObject ? f"IInspectable? {name}" : f"{shape.takes[raw.length].split(" ")[1]} {name}");
+			kinds.push(f"{self.inBtrc(each.type)} {beginSmall(each.name)}");
+			gives.push(self.given(each.type, name));
+		}
+		into.members.push(f"\t/// Calls `handler` at each `{member}`, until `off{member}` gets the number that this gives.\n\tpublic i64 on{member}(@ui Function<void({string.join(kinds, ", ")})> handler) \{\n\t\tKept{shape.name} kept = Kept{shape.name}({shape.name}(({string.join(raw, ", ")}) => \{\n\t\t\ttry \{\n\t\t\t\thandler({string.join(gives, ", ")});\n\t\t\t\treturn 0;\n\t\t\t\} catch (IError error) \{\n\t\t\t\treturn statusOf(error);\n\t\t\t\}\n\t\t\}));\n\t\ti64 token = {self.tables.call(found.owner, adds.name)}({own}, kept.handler);\n\t\tself.keep(\"{member}\", token, kept);\n\t\treturn token;\n\t\}\n");
+		into.members.push(f"\t/// Takes a handler of `{member}` away.\n\tpublic void off{member}(i64 token) \{\n\t\t{self.tables.call(found.owner, found.methods[1].name)}({own}, token);\n\t\tself.drop(\"{member}\", token);\n\t\}\n");
+	}
+
+	/// The name of a type in btrc, whose class or enum this writes if it isn't there yet.
+	string nameFor(RuntimeType type) {
+		if (type.kind == TypeKind.Class || type.kind == TypeKind.Interface) {
+			return self.classFor(type).name;
+		}
+		string name = shortNameOf(type.name);
+		if (type.kind == TypeKind.Choice && !self.choices.has(name)) {
+			Vector<string> values = [];
+			for each in self.types.find(type.name).fields() {
+				if (each.name != "value__") {
+					values.push(f"{each.name} = {each.value}");
+				}
+			}
+			self.choices[name] = f"/// `{type.name}`.\npublic enum {name} : {self.numberOf(type)} \{ {string.join(values, ", ")} \}\n";
+		}
+		return name;
+	}
+
+	string numberOf(RuntimeType type) {
+		return self.wanted.said(self.types.find(type.name).fields()[0].type.name, 3);
+	}
+
+	/// How btrc writes a type. An object can be missing.
+	string inBtrc(RuntimeType type) {
+		string said = self.wanted.said(type.name, 3);
+		if (said != "") {
+			return said;
+		}
+		switch (type.kind) {
+			case TypeKind.Class: return f"{self.nameFor(type)}?";
+			case TypeKind.Interface: return "RuntimeObject?";
+			case TypeKind.Choice: return self.nameFor(type);
+			case TypeKind.Record: return self.tables.inC(type);
+			case TypeKind.Delegate: return f"{self.tables.handler(type).name}?";
+			default: throw FormatError(f"'{type.name}' has no form in btrc here");
+		}
+	}
+
+	/// What a function of C gets for a value of btrc.
+	string taken(RuntimeType type, string value) {
+		switch (type.kind) {
+			case TypeKind.Text: return f"textFor({value})";
+			case TypeKind.Object: return f"{value}.object";
+			case TypeKind.Class, TypeKind.Interface:
+				RuntimeType own = type.kind == TypeKind.Class ? self.types.find(type.name).ownInterface() : type;
+				return f"{value} == null ? null : {self.tables.ask(own)}({value}.object)";
+			case TypeKind.Choice: return f"{self.numberOf(type)}({value})";
+			default: return value;
+		}
+	}
+
+	/// What btrc gets for a value that C gave.
+	string given(RuntimeType type, string value) {
+		switch (type.kind) {
+			case TypeKind.Text: return f"textOf({value})";
+			case TypeKind.Object, TypeKind.Interface: return f"objectOf({value})";
+			case TypeKind.Class:
+				string name = self.nameFor(type);
+				return f"{beginSmall(name)}Of({value})";
+			case TypeKind.Choice: return f"{self.nameFor(type)}({value})";
+			default: return value;
+		}
+	}
+
+	/// The file with the classes.
+	public string text(string source, string rawModule, string support) {
+		Vector<string> parts = [f"//! The classes of the Windows Runtime that this package uses. `btrc-build bind` wrote this file from {source}: don't edit it.\n\nimport {rawModule};\nimport {support}.\{Raw, RawText, RuntimeObject\};\n"];
+		for each in self.classes.values() {
+			string fields = "";
+			string functions = "";
+			for name, owner in each.asked {
+				fields += f"\tprivate IInspectable? {name}Kept = null;\n";
+				functions += f"\n\tprivate IInspectable {name}() \{\n\t\tIInspectable part = self.{name}Kept || {self.tables.ask(owner)}(self.object);\n\t\tself.{name}Kept = part;\n\t\treturn part;\n\t\}\n";
+			}
+			i64 end = each.head.indexOf("\{\n") + 2;
+			string members = each.members.isEmpty ? "" : "\n" + string.join(each.members, "\n");
+			parts.push(each.head.slice(0, end) + fields + (fields == "" ? "" : "\n") + each.head.sliceFrom(end) + functions + members + "\}\n");
+			if (each.name.endsWith("Statics")) {
+				continue;
+			}
+			parts.push(f"{each.name}? {beginSmall(each.name)}Of(IInspectable? object) \{\n\treturn object == null ? null : {each.name}(object);\n\}\n");
+		}
+		for name in self.tables.handlers.keys() {
+			parts.push(f"class Kept{name} implements IKeptHandler \{\n\tconst {name} handler;\n\n\t@noThrow Kept{name}(@closes {name} handler) \{\n\t\tself.handler = handler;\n\t\}\n\n\t@ui public void end() \{\n\t\tself.handler.close();\n\t\}\n\}\n");
+		}
+		parts.extend(self.choices.values());
+		return string.join(parts, "\n");
+	}
+}
+
+/// The function of a class that has one of the interfaces of its object.
+string partOf(RuntimeClassText into, RuntimeType owner) {
+	string name = beginSmall(shortNameOf(owner.name));
+	into.asked[name] = owner;
+	return name;
+}
+
+/// A name as btrc writes a member: `isEnabled` for `IsEnabled`, and `xyFocus` for `XYFocus`.
+string beginSmall(string name) {
+	i64 end = 0;
+	while (end < name.length && name.byteAt(end) >= 'A' && name.byteAt(end) <= 'Z') {
+		end += 1;
+	}
+	i64 small = end > 1 && end < name.length ? end - 1 : end;
+	return name.slice(0, small).toLowerASCII() + name.sliceFrom(small);
+}

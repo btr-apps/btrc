@@ -16,6 +16,8 @@ public class Wanted {
 	/// The thread that a function of Web IDL needs, by where its interface is exposed.
 	public const Map<string, string> threads;
 	const Map<string, Set<string>> syntax;
+	/// The rows of `runtime_types`, by the name of the type.
+	const Map<string, Vector<string>> rows;
 
 	public Wanted(string text) {
 		JSONNode said = JSON.read(text);
@@ -40,6 +42,18 @@ public class Wanted {
 		self.owners = owners;
 		self.threads = threads;
 		self.syntax = syntax;
+		Map<string, Vector<string>> rows = {};
+		for row in syntax["runtime_types"] || Set<string>() {
+			Vector<string> words = row.split(" ");
+			rows[words[0]] = words;
+		}
+		self.rows = rows;
+	}
+
+	/// What the convention says of a type of the Windows Runtime, by the place in its row, or "".
+	public string said(string type, i64 place) {
+		Vector<string>? row = self.rows[type];
+		return row == null || row[place] == "-" ? "" : row[place];
 	}
 
 	/// The words that the convention has for a role, such as `java_nullable`.

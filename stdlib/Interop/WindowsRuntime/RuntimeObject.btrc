@@ -1,0 +1,109 @@
+//! Objects of the Windows Runtime, the classes that Windows and WinUI have for every language.
+//!
+//! The classes themselves are in packages that `btrc-build bind` makes of the files with their metadata (`.winmd`). Here is what
+//! they all need: an object with its handlers, the texts of the Windows Runtime, and the factories that make objects.
+
+import Library.Core.Text.UTF8;
+import Library.Interop.WindowsRuntime.{Raw, RawText};
+import Library.Interop.Windows.WideString;
+
+/// What `RoInitialize` says on a thread that joined another kind of apartment before.
+const i32 RPC_E_CHANGED_MODE = -2147417850;
+/// The status of an error that has no other.
+const i32 E_FAIL = -2147467259;
+
+/// A handler of an event. It ends with this object, or when `end` says so.
+public interface IKeptHandler {
+	@ui void end();
+}
+
+/// An object of the Windows Runtime. The object itself lives as long as anything has it, but its handlers only as long as this does.
+public class RuntimeObject {
+	/// The object as COM has it. Only the classes of the packages need it.
+	public const IInspectable object;
+	/// The handlers, each by its event and the number that adding it gave.
+	private Map<string, IKeptHandler> handlers = {};
+
+	public RuntimeObject(IInspectable object) {
+		self.object = object;
+	}
+
+	/// The whole name of the object's class, such as `Windows.Foundation.Uri`.
+	public string runtimeClass { get => textOf(IInspectable_GetRuntimeClassName(self.object)); }
+
+	/// Keeps a handler of an event until `drop` gets the same name and number, or this ends.
+	public void keep(string event, i64 token, IKeptHandler handler) {
+		self.handlers[f"{event}{token}"] = handler;
+	}
+
+	@ui public void drop(string event, i64 token) {
+		self.handlers.remove(f"{event}{token}")?.end();
+	}
+}
+
+/// The object as btrc has it, or `null` where C gave none.
+public RuntimeObject? objectOf(IInspectable? object) {
+	return object == null ? null : RuntimeObject(object);
+}
+
+/// Runs `work` on this thread as one that can use the Windows Runtime. No object may outlive it, because what the objects need
+/// ends with it. A thread with windows is the only one in its apartment, and all others share one.
+public void withRuntime(bool hasWindows, Function<void()> work) {
+	i32 status = RoInitialize(i32(hasWindows ? RO_INIT_SINGLETHREADED() : RO_INIT_MULTITHREADED()));
+	if (status < 0) {
+		throw StateError(status == RPC_E_CHANGED_MODE ? "this thread is in another kind of apartment already" : f"the Windows Runtime can't be used: status {status}");
+	}
+	try {
+		work();
+	} finally {
+		RoUninitialize();
+	}
+}
+
+/// A text for a function of the Windows Runtime, which takes the empty one as `null`.
+public HString? textFor(string text) {
+	if (text == "") {
+		return null;
+	}
+	MemoryRange<u16> units = utf8ToWideNullTerminated(text);
+	return WindowsCreateString(units.sliceTo(units.length - 1));
+}
+
+/// The text that a function of the Windows Runtime gave.
+public string textOf(HString? text) {
+	if (text == null) {
+		return "";
+	}
+	return wideToUTF8(WindowsGetStringRawBuffer(text).readWideStringAt(0, i64(WindowsGetStringLen(text))));
+}
+
+/// Makes an object of a class whose objects need nothing to begin with.
+public IInspectable activated(string name) {
+	return made(RoActivateInstance(textFor(name)), name);
+}
+
+/// What a class has for all: its static functions and the ones that make objects.
+public IInspectable factoryOf(string name) {
+	GUID id = GUID(0x00000035, 0, 0); // IActivationFactory
+	id.Data4[0] = 0xC0;
+	id.Data4[7] = 0x46;
+	return made(RoGetActivationFactory(textFor(name), id), name);
+}
+
+IInspectable made(IInspectable? object, string name) {
+	if (object == null) {
+		throw StateError(f"Windows made no object of the class {name}");
+	}
+	return object;
+}
+
+/// The status that a handler gives for an error, which tells the caller of the event.
+@noThrow public i32 statusOf(IError error) {
+	try {
+		throw error;
+	} catch (PlatformError known) {
+		return known.code < 0 ? known.code : E_FAIL;
+	} catch (IError other) {
+		return E_FAIL;
+	}
+}

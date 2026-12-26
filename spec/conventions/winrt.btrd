@@ -1,0 +1,40 @@
+//! The Windows Runtime: how the types in a file with metadata (`.winmd`) are written in C and in btrc.
+//!
+//! tools/declaration-readers makes C declarations and btrc classes of such a file, by these words. The convention itself is
+//! the one for the C declarations, which are COM's: a class of the Windows Runtime is a set of COM interfaces.
+
+@extends(windows) @reader(c)
+convention winrt;
+
+// A type of the metadata, how it's written where the number of an interface is made of it, its type in C, and in btrc.
+// `-` is for a record that C gets as the one number in it: its name is made of its fields.
+@syntax("Boolean b1 bool bool", "Char16 c2 uint16_t u16", "Int8 i1 int8_t i8", "UInt8 u1 uint8_t u8",
+	"Int16 i2 int16_t i16", "UInt16 u2 uint16_t u16", "Int32 i4 int32_t i32", "UInt32 u4 uint32_t u32",
+	"Int64 i8 int64_t i64", "UInt64 u8 uint64_t u64", "Single f4 float f32", "Double f8 double f64",
+	"String string HSTRING string", "Object cinterface(IInspectable) IWinRT_Object* RuntimeObject?",
+	"System.Guid g16 WinRT_GUID WinRT_GUID", "Windows.Foundation.EventRegistrationToken - int64_t i64",
+	"Windows.Foundation.TimeSpan - int64_t i64", "Windows.Foundation.DateTime - int64_t i64")
+syntax runtime_types;
+
+// What each file of declarations begins with, a name and its declaration.
+@syntax("HRESULT typedef long HRESULT;", "HSTRING typedef struct HSTRING__ *HSTRING;",
+	"WinRT_GUID typedef struct WinRT_GUID { uint32_t Data1; uint16_t Data2; uint16_t Data3; uint8_t Data4[8]; } WinRT_GUID;")
+syntax runtime_declarations;
+
+// The functions that begin the table of every interface: three of IUnknown, and three of IInspectable, which a delegate lacks.
+@syntax("QueryInterface", "AddRef", "Release")
+syntax runtime_unknown;
+@syntax("GetIids", "GetRuntimeClassName", "GetTrustLevel")
+syntax runtime_inspectable;
+
+// The numbers of interfaces that every handler has beside its own: IAgileObject, for any thread may call one.
+@syntax("94ea2b94-e9cc-49e0-c0ff-ee64ca8f5b90")
+syntax runtime_handler_ids;
+
+// The attributes of a class that name an interface to make an object with, or one with its static functions.
+@syntax("ActivatableAttribute")
+syntax runtime_activatable;
+@syntax("ComposableAttribute")
+syntax runtime_composable;
+@syntax("StaticAttribute")
+syntax runtime_static;

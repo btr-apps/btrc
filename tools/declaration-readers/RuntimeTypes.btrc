@@ -1,0 +1,459 @@
+//! RuntimeTypes: the types of the Windows Runtime in files with metadata, and the numbers by which a program asks for them.
+//!
+//! A class of the Windows Runtime has no memory layout. An object has interfaces, each a table of functions in the order of the file,
+//! and a class says which ones its objects have. An interface with type arguments has an own number for each choice of them, which
+//! follows from the names of the types ("The Windows Runtime (WinRT) type system" on Microsoft Learn).
+
+import DeclarationReaders.{Declarations, MetadataFile};
+import Library.Core.Bytes.{ByteReader, Bytes, Hex};
+import Library.Core.Text.UTF8;
+import Library.Crypto.Legacy;
+
+/// What the flags of a type and of a parameter say.
+const i64 IS_INTERFACE = 0x20;
+const i64 IS_OUT = 2;
+/// The namespace of the numbers for types with arguments, as RFC 4122 writes one.
+const string GENERIC_NAMESPACE = "11f47ad57b7342c0abae878b1e16adee";
+
+public enum TypeKind { Nothing, Number, Text, GUID, Object, Class, Interface, Delegate, Choice, Record, Argument, List }
+
+/// A type, as a signature mentions it.
+public class RuntimeType {
+	public const TypeKind kind;
+	/// The whole name: `Int32` for a number and `Microsoft.UI.Xaml.Controls.Button` for a class.
+	public const string name;
+	/// Which argument of the type or the method around it this is.
+	public i64 place = 0;
+	/// Whether the method gives a value of the type at an address.
+	public bool isAddress = false;
+	/// What stands between `<` and `>`, or the type of a list's elements.
+	public Vector<RuntimeType> arguments = [];
+
+	public RuntimeType(TypeKind kind, string name = "") {
+		self.kind = kind;
+		self.name = name;
+	}
+
+	/// Whether a value of the type is an object, which has an owner.
+	public bool isObject { get => self.kind == TypeKind.Object || self.kind == TypeKind.Class || self.kind == TypeKind.Interface || self.kind == TypeKind.Delegate; }
+
+	/// The type with these arguments in the places that it leaves open.
+	public RuntimeType with(Vector<RuntimeType> given) {
+		if (self.kind == TypeKind.Argument) {
+			if (self.place >= given.length) {
+				throw FormatError(f"a type has no argument {self.place}");
+			}
+			RuntimeType found = RuntimeType(given[self.place].kind, given[self.place].name);
+			found.arguments = given[self.place].arguments;
+			found.isAddress = self.isAddress;
+			return found;
+		}
+		if (self.arguments.isEmpty) {
+			return self;
+		}
+		RuntimeType made = RuntimeType(self.kind, self.name);
+		made.isAddress = self.isAddress;
+		made.arguments = self.arguments.map((RuntimeType each) => each.with(given));
+		return made;
+	}
+
+	/// The type's name with its arguments, as one word: `Windows_Foundation_Collections_IVector_String`.
+	public string word {
+		get {
+			string all = self.name.split("`")[0].replace(".", "_");
+			for each in self.arguments {
+				all += "_" + each.word;
+			}
+			return all;
+		}
+	}
+}
+
+/// A parameter of a method.
+public class RuntimeParameter {
+	public const string name;
+	public const RuntimeType type;
+	/// Whether the method writes there.
+	public const bool isOut;
+
+	public RuntimeParameter(string name, RuntimeType type, bool isOut) {
+		self.name = name;
+		self.type = type;
+		self.isOut = isOut;
+	}
+}
+
+/// A field of a record, or a value of a choice with its number.
+public class RuntimeField {
+	public const string name;
+	public const RuntimeType type;
+	public const i64 value;
+
+	RuntimeField(string name, RuntimeType type, i64 value) {
+		self.name = name;
+		self.type = type;
+		self.value = value;
+	}
+}
+
+/// A method of an interface, at its place in the table after those that every interface has.
+public class RuntimeMethod {
+	/// The name in the file: `get_Content`, `add_Click` or `Append`. Two methods of an interface never have the same one here.
+	public const string name;
+	public const RuntimeType result;
+	public const Vector<RuntimeParameter> parameters;
+
+	public RuntimeMethod(string name, RuntimeType result, Vector<RuntimeParameter> parameters) {
+		self.name = name;
+		self.result = result;
+		self.parameters = parameters;
+	}
+}
+
+/// What a file says of a type or a member beside its declaration, by the last part of the attribute's name.
+class RuntimeAttribute {
+	const string name;
+	/// The first parameter that the attribute takes: a type's name, a number or a text.
+	const RuntimeType first;
+	const ByteReader given;
+
+	RuntimeAttribute(string name, RuntimeType first, ByteReader given) {
+		self.name = name;
+		self.first = first;
+		self.given = given;
+	}
+
+	/// The text or the name of a type that the attribute has first, or `null`.
+	string? text() {
+		if (self.first.kind != TypeKind.Text && self.first.name != "System.Type") {
+			return null;
+		}
+		self.given.seek(2);
+		string said = UTF8.decodeLossy(self.given.readBytes(packed(self.given)));
+		return said.split(",")[0];
+	}
+}
+
+/// A type that a file declares.
+public class RuntimeDefinition {
+	public const string name;
+	public const TypeKind kind;
+	const MetadataFile file;
+	const i64 row;
+	const RuntimeTypes all;
+	Vector<RuntimeMethod>? read = null;
+
+	RuntimeDefinition(string name, TypeKind kind, MetadataFile file, i64 row, RuntimeTypes all) {
+		self.name = name;
+		self.kind = kind;
+		self.file = file;
+		self.row = row;
+		self.all = all;
+	}
+
+	/// The type without arguments.
+	public RuntimeType type { get => RuntimeType(self.kind, self.name); }
+
+	/// The number of an interface or a delegate, as 16 bytes in the order in which it's written.
+	public MemoryRange<u8> id() {
+		RuntimeAttribute? said = self.all.attribute(self.file, MetadataRow(TYPE, self.row), "GuidAttribute");
+		if (said == null) {
+			throw self.file.wrong(f"{self.name} has no number");
+		}
+		ByteReader given = said.given;
+		given.seek(2);
+		MemoryRange<u8> id = MemoryRange.allocate<u8>(16);
+		Bytes.writeU32BE(id, 0, given.readU32LE());
+		Bytes.writeU16BE(id, 4, given.readU16LE());
+		Bytes.writeU16BE(id, 6, given.readU16LE());
+		id.sliceFrom(8).copyFrom(given.readBytes(8));
+		return id;
+	}
+
+	/// The methods of an interface or a delegate, in the order of its table.
+	public Vector<RuntimeMethod> methods() {
+		Vector<RuntimeMethod>? read = self.read;
+		if (read != null) {
+			return read;
+		}
+		var (first, end) = self.file.owned(TYPE, self.row, 5, METHOD);
+		Vector<RuntimeMethod> found = [];
+		for (i64 i = first; i < end; i += 1) {
+			string name = self.file.text(METHOD, i, 3);
+			if (name != ".ctor") {
+				RuntimeAttribute? other = self.all.attribute(self.file, MetadataRow(METHOD, i), "OverloadAttribute");
+				found.push(self.method(i, other?.text() || name));
+			}
+		}
+		self.read = found;
+		return found;
+	}
+
+	RuntimeMethod method(i64 row, string name) {
+		Map<i64, (string, i64)> named = {};
+		var (first, end) = self.file.owned(METHOD, row, 5, PARAMETER);
+		for (i64 i = first; i < end; i += 1) {
+			named[self.file.number(PARAMETER, i, 1)] = (self.file.text(PARAMETER, i, 2), self.file.number(PARAMETER, i, 0));
+		}
+		ByteReader signature = self.file.bytes(METHOD, row, 4);
+		signature.skip(1);
+		i64 count = packed(signature);
+		RuntimeType result = self.all.typeIn(signature, self.file);
+		Vector<RuntimeParameter> parameters = [];
+		for (i64 i = 1; i <= count; i += 1) {
+			RuntimeType type = self.all.typeIn(signature, self.file);
+			var (said, flags) = named[i] || (f"value{i}", 0);
+			parameters.push(RuntimeParameter(said, type, type.isAddress || (flags & IS_OUT) != 0));
+		}
+		return RuntimeMethod(name, result, parameters);
+	}
+
+	/// The class that this one extends, or `null` for one that extends none.
+	public string? parent() {
+		string name = self.all.nameAt(self.file.target(TYPE, self.row, 3), self.file);
+		return name == "" || name.startsWith("System.") ? null : name;
+	}
+
+	/// The interfaces of a class or an interface. The first one of a class is its own, as which others take its objects.
+	public Vector<RuntimeType> interfaces() {
+		Vector<RuntimeType> found = [];
+		for row in self.file.interfacesOf(self.row) {
+			RuntimeType each = self.all.typeAt(self.file.target(INTERFACE, row, 1), self.file);
+			if (self.all.attribute(self.file, MetadataRow(INTERFACE, row), "DefaultAttribute") != null) {
+				found.insert(0, each);
+			} else {
+				found.push(each);
+			}
+		}
+		return found;
+	}
+
+	/// The interface as which others take the objects of a class.
+	public RuntimeType ownInterface() {
+		Vector<RuntimeType> all = self.interfaces();
+		if (all.isEmpty) {
+			throw self.file.wrong(f"the class {self.name} has no interface");
+		}
+		return all[0];
+	}
+
+	/// The interfaces that the attributes with this name give a class: `StaticAttribute`, `ActivatableAttribute` or
+	/// `ComposableAttribute`. The second one is "" where no interface is needed to make an object.
+	public Vector<string> named(string attribute) {
+		Vector<string> found = [];
+		for each in self.all.attributes(self.file, MetadataRow(TYPE, self.row)) {
+			if (each.name == attribute) {
+				found.push(each.text() || "");
+			}
+		}
+		return found;
+	}
+
+	/// The fields of a record or the values of a choice.
+	public Vector<RuntimeField> fields() {
+		var (first, end) = self.file.owned(TYPE, self.row, 4, FIELD);
+		Vector<RuntimeField> found = [];
+		for (i64 i = first; i < end; i += 1) {
+			ByteReader signature = self.file.bytes(FIELD, i, 2);
+			signature.skip(1);
+			i64 value = self.file.constantOf(i) || 0;
+			found.push(RuntimeField(self.file.text(FIELD, i, 1), self.all.typeIn(signature, self.file), value));
+		}
+		return found;
+	}
+}
+
+/// All types of some files, by their names.
+public class RuntimeTypes {
+	Map<string, RuntimeDefinition> definitions = {};
+
+	public RuntimeTypes() {}
+
+	/// Adds the types of a file. If two files have a type with the same name, the first one counts.
+	public void add(MetadataFile file) {
+		for (i64 i = 1; i <= file.count(TYPE); i += 1) {
+			string space = file.text(TYPE, i, 2);
+			string name = f"{space}.{file.text(TYPE, i, 1)}";
+			if (space != "" && !self.definitions.has(name)) {
+				string parent = self.nameAt(file.target(TYPE, i, 3), file);
+				bool isInterface = (file.number(TYPE, i, 0) & IS_INTERFACE) != 0;
+				self.definitions[name] = RuntimeDefinition(name, kindOf(parent, isInterface), file, i, self);
+			}
+		}
+	}
+
+	/// The type with this name.
+	public RuntimeDefinition find(string name) {
+		RuntimeDefinition? found = self.definitions[name];
+		if (found == null) {
+			throw FormatError(f"no file has the type {name}");
+		}
+		return found;
+	}
+
+	public bool has(string name) {
+		return self.definitions.has(name);
+	}
+
+	Vector<RuntimeAttribute> attributes(MetadataFile file, MetadataRow of) {
+		Vector<RuntimeAttribute> found = [];
+		for row in file.attributesOf(of) {
+			MetadataRow maker = file.target(ATTRIBUTE, row, 1);
+			bool isHere = maker.table == METHOD;
+			ByteReader signature = file.bytes(maker.table, maker.row, isHere ? 4 : 2);
+			signature.skip(1);
+			i64 count = packed(signature);
+			signature.skip(1);
+			RuntimeType first = count > 0 ? self.typeIn(signature, file) : RuntimeType(TypeKind.Nothing);
+			string name = isHere ? file.text(TYPE, ownerOf(file, maker.row), 1) : self.nameAt(file.target(MEMBER_REFERENCE, maker.row, 0), file);
+			found.push(RuntimeAttribute(name.sliceFrom(name.lastIndexOf(".") + 1), first, file.bytes(ATTRIBUTE, row, 2)));
+		}
+		return found;
+	}
+
+	RuntimeAttribute? attribute(MetadataFile file, MetadataRow of, string name) {
+		for each in self.attributes(file, of) {
+			if (each.name == name) {
+				return each;
+			}
+		}
+		return null;
+	}
+
+	/// The name of the type in a row, or "" for none.
+	string nameAt(MetadataRow at, MetadataFile file) {
+		if (at.row == 0) {
+			return "";
+		}
+		if (at.table == TYPE_INSTANCE) {
+			return self.typeAt(at, file).name;
+		}
+		return f"{file.text(at.table, at.row, 2)}.{file.text(at.table, at.row, 1)}";
+	}
+
+	/// The type that a row stands for, which can be one with arguments.
+	RuntimeType typeAt(MetadataRow at, MetadataFile file) {
+		return at.table == TYPE_INSTANCE ? self.typeIn(file.bytes(TYPE_INSTANCE, at.row, 0), file) : self.typeNamed(self.nameAt(at, file));
+	}
+
+	RuntimeType typeNamed(string name) {
+		if (name == "System.Guid") {
+			return RuntimeType(TypeKind.GUID, name);
+		}
+		RuntimeDefinition? known = self.definitions[name];
+		return known == null ? RuntimeType(TypeKind.Nothing, name) : known.type;
+	}
+
+	/// The next type of a signature, in section 23.2.12 of the format.
+	RuntimeType typeIn(ByteReader signature, MetadataFile file) {
+		u8 code = signature.readU8();
+		switch (code) {
+			case 0x01: return RuntimeType(TypeKind.Nothing);
+			case 0x02: return RuntimeType(TypeKind.Number, "Boolean");
+			case 0x03: return RuntimeType(TypeKind.Number, "Char16");
+			case 0x04: return RuntimeType(TypeKind.Number, "Int8");
+			case 0x05: return RuntimeType(TypeKind.Number, "UInt8");
+			case 0x06: return RuntimeType(TypeKind.Number, "Int16");
+			case 0x07: return RuntimeType(TypeKind.Number, "UInt16");
+			case 0x08: return RuntimeType(TypeKind.Number, "Int32");
+			case 0x09: return RuntimeType(TypeKind.Number, "UInt32");
+			case 0x0A: return RuntimeType(TypeKind.Number, "Int64");
+			case 0x0B: return RuntimeType(TypeKind.Number, "UInt64");
+			case 0x0C: return RuntimeType(TypeKind.Number, "Single");
+			case 0x0D: return RuntimeType(TypeKind.Number, "Double");
+			case 0x0E: return RuntimeType(TypeKind.Text, "String");
+			case 0x10:
+				RuntimeType there = self.typeIn(signature, file);
+				there.isAddress = true;
+				return there;
+			case 0x11, 0x12: return self.typeAt(file.chosen(packed(signature), "t"), file);
+			case 0x13:
+				RuntimeType argument = RuntimeType(TypeKind.Argument);
+				argument.place = packed(signature);
+				return argument;
+			case 0x15:
+				signature.skip(1);
+				RuntimeType made = self.typeAt(file.chosen(packed(signature), "t"), file);
+				for (i64 left = packed(signature); left > 0; left -= 1) {
+					made.arguments.push(self.typeIn(signature, file));
+				}
+				return made;
+			case 0x1C: return RuntimeType(TypeKind.Object, "Object");
+			case 0x1D:
+				RuntimeType list = RuntimeType(TypeKind.List, "List");
+				list.arguments.push(self.typeIn(signature, file));
+				return list;
+			case 0x1F, 0x20:
+				packed(signature); // a note for other compilers, before the type itself
+				return self.typeIn(signature, file);
+			default: throw file.wrong(f"a signature has a type of the unknown kind {code}");
+		}
+	}
+
+	/// The number of an interface or a delegate, with its arguments if it has some.
+	public MemoryRange<u8> idOf(RuntimeType type, Wanted wanted) {
+		if (type.arguments.isEmpty) {
+			return self.find(type.name).id();
+		}
+		SHA1 digest = SHA1();
+		digest.update(Hex.decode(GENERIC_NAMESPACE));
+		digest.update(self.nameFor(type, wanted).toBytes());
+		MemoryRange<u8> id = digest.finish().sliceTo(16);
+		id[6] = (id[6] & 0x0F) | 0x50;
+		id[8] = (id[8] & 0x3F) | 0x80;
+		return id;
+	}
+
+	/// How a type is written where a number is made of it.
+	string nameFor(RuntimeType type, Wanted wanted) {
+		switch (type.kind) {
+			case TypeKind.Number, TypeKind.Text, TypeKind.GUID, TypeKind.Object: return wanted.said(type.name, 1);
+			case TypeKind.Class: return f"rc({type.name};{self.nameFor(self.find(type.name).ownInterface(), wanted)})";
+			case TypeKind.Choice: return f"enum({type.name};{self.nameFor(self.find(type.name).fields()[0].type, wanted)})";
+			case TypeKind.Record:
+				Vector<string> parts = self.find(type.name).fields().map((RuntimeField each) => self.nameFor(each.type, wanted));
+				return f"struct({type.name};{string.join(parts, ";")})";
+			case TypeKind.Interface, TypeKind.Delegate:
+				string id = braced(self.find(type.name).id());
+				if (!type.arguments.isEmpty) {
+					return f"pinterface({id};{string.join(type.arguments.map((RuntimeType each) => self.nameFor(each, wanted)), ";")})";
+				}
+				return type.kind == TypeKind.Delegate ? f"delegate({id})" : id;
+			case TypeKind.Nothing, TypeKind.Argument, TypeKind.List: throw FormatError(f"{type.name} can't be the argument of a type");
+		}
+	}
+}
+
+/// A number of an interface as text: `96369f54-8eb6-48f0-abce-c1b211e627c3`.
+public string dashed(const MemoryRange<u8> id) {
+	string digits = Hex.encode(id);
+	return f"{digits.slice(0, 8)}-{digits.slice(8, 12)}-{digits.slice(12, 16)}-{digits.slice(16, 20)}-{digits.sliceFrom(20)}";
+}
+
+string braced(const MemoryRange<u8> id) {
+	return "{" + dashed(id) + "}";
+}
+
+/// The type that has a method, whose rows belong to the last type that begins at or before them.
+i64 ownerOf(MetadataFile file, i64 method) {
+	i64 low = 1;
+	i64 high = file.count(TYPE);
+	while (low < high) {
+		i64 middle = (low + high + 1) / 2;
+		if (file.number(TYPE, middle, 5) <= method) {
+			low = middle;
+		} else {
+			high = middle - 1;
+		}
+	}
+	return low;
+}
+
+TypeKind kindOf(string parent, bool isInterface) {
+	switch (parent) {
+		case "System.Enum": return TypeKind.Choice;
+		case "System.ValueType": return TypeKind.Record;
+		case "System.MulticastDelegate": return TypeKind.Delegate;
+		default: return isInterface ? TypeKind.Interface : TypeKind.Class;
+	}
+}
