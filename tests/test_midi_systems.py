@@ -13,9 +13,11 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from btrc.build import build
-from tests.test_audio_graph import ROOT
+from tests import native_sdks, real_headers
+from tests.test_audio_graph import ROOT, manifest
 
 STORE = tempfile.TemporaryDirectory()
 unittest.addModuleCleanup(STORE.cleanup)
@@ -269,6 +271,63 @@ void main() {
 	midi.close();
 }
 """), ["MIDIKind.NoteOn 60, MIDIKind.Control 1, MIDIKind.NoteOn 62 true true", "true"])
+
+
+@unittest.skipUnless(os.environ.get("BTRC_WINDOWS_LIVE"), "needs Windows, which a `wine` first on PATH stands for")
+class WindowsTests(unittest.TestCase):
+    def test_the_synthesizer_of_windows_is_found_and_takes_notes_until_it_is_closed(self):
+        with tempfile.TemporaryDirectory() as raw:
+            folder = Path(raw).resolve()
+            package = folder / "App"
+            package.mkdir()
+            (package / "btrc.toml").write_text(manifest("App", "Library.Core", "Library.Audio", "Library.Audio.MIDIDevices"))
+            (package / "Main.btrc").write_text("""import Library.Audio.MIDIMessage;
+import Library.Audio.MIDIDevices.{MIDIDevice, MIDIEngine};
+import Library.Core.Concurrency.MainQueue;
+import Library.Core.Time.Clock;
+""" + UNTIL + """
+void main() {
+	MIDIEngine midi = MIDIEngine();
+	string synth = "";
+	until("the synthesizer", () => {
+		for each in midi.outputs {
+			synth = each.name.contains("Synth") ? each.id : synth;
+		}
+		return synth != "";
+	});
+	for each in midi.outputs { Console.print(f"output {each.name}"); }
+	for each in midi.inputs { Console.print(f"input {each.name}"); }
+	MIDIOutput output = midi.openOutput(synth);
+	until("the open synthesizer", () => output.state == MIDIState.Connected);
+	output.send(MIDIMessage.numberedControl(7, 0.0)); // The volume, so that nobody hears it.
+	i64 now = Clock.monotonicNanos();
+	for (i64 i = 0; i < 40; i += 1) {
+		MIDIMessage on = MIDIMessage.noteOn(i32(40 + i), 0.5);
+		MIDIMessage off = MIDIMessage.noteOff(i32(40 + i));
+		output.send(on.at(now + i * 10000000));
+		output.send(off.at(now + i * 10000000 + 5000000));
+	}
+	output.send(MIDIMessage.noteOn(90, 0.5)); // It still sounds when the output is closed.
+	i64 end = now + 600000000;
+	until("the notes", () => Clock.monotonicNanos() > end);
+	Console.print(f"{output.state} '{output.failure}'");
+	output.close();
+	MIDIOutput none = midi.openOutput("no such device");
+	i64 later = Clock.monotonicNanos() + 1500000000;
+	until("the next look", () => Clock.monotonicNanos() > later);
+	Console.print(f"{none.state} '{none.failure}'");
+}
+""")
+            with real_headers.system("windows", self) as windows:
+                compiler = native_sdks._script(folder / "cc", windows.compiler)
+                with mock.patch.dict(os.environ, {"BTRC_CC": str(compiler), "SDKROOT": str(windows.headers)}):
+                    built = build(package, folder / "store", target="windows")
+            self.assertEqual(built.diagnostics, [])
+            done = subprocess.run([real_headers.wine(), built.executable], cwd=folder, capture_output=True, text=True, timeout=300)
+        lines = done.stdout.splitlines()
+        self.assertEqual((done.returncode, done.stderr), (0, ""), done.stdout)
+        self.assertIn("output Microsoft GS Wavetable Synth", lines)
+        self.assertEqual(lines[-2:], ["MIDIState.Connected ''", "MIDIState.Waiting ''"])
 
 
 if __name__ == "__main__":
