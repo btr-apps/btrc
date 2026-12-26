@@ -9,12 +9,14 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from btrc import build
+from btrc import cli
 from tests import native_sdks, real_headers
+from tests.test_app_facts import square
 
 # It can wait for the programs of other tests in the guest.
 SECONDS = 600
 PRINTED = """\
+icons in the title bar and in the taskbar: true, true
 at first: Speakers, 80%, muted false, reset 0 times
 the slider clicked in the middle: Speakers, 50%, muted false, reset 0 times
 a step to the right: Speakers, 51%, muted false, reset 0 times
@@ -41,13 +43,15 @@ class TestWindowsUI(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="btrc-ui-", ignore_cleanup_errors=True) as root:
             folder = Path(root, "WindowsUI")
             shutil.copytree(Path(__file__).parent / "windows_ui", folder, ignore=shutil.ignore_patterns("build"))
+            (folder / "icon.png").write_bytes(square(1024))
+            out = Path(root, "out")
             with real_headers.system("windows", self) as sdk:
                 with mock.patch.dict(os.environ, {"BTRC_CC": native_sdks._script(Path(root, "cc"), sdk.compiler)}):
-                    result = build.build(folder, Path(root, "store"), target="windows", processor=sdk.processor, jobs=4)
-            self.assertEqual(result.diagnostics, [], "\n".join(map(str, result.diagnostics)))
-            self.assertIsNotNone(result.executable, result.why)
+                    # Only a bundle has the app's icon in the program.
+                    self.assertEqual(cli.main(["bundle", str(folder), "--target", "windows", "--jobs", "4", "--store", str(Path(root, "store")), "--out", str(out)]), 0)
+            program, = out.rglob("*.exe")
             with mock.patch.dict(os.environ, {"BTRC_GUI_BACKGROUND": "1"}):
-                done = real_headers.run_windows(self, Path(result.executable), Path(root), SECONDS)
+                done = real_headers.run_windows(self, program, Path(root), SECONDS)
             if done is not None:
                 self.assertEqual((done.stdout.replace("\r\n", "\n"), done.returncode), (PRINTED, 0), done.stderr)
 
