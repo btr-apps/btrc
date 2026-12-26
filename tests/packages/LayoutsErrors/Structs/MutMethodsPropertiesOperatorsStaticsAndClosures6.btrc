@@ -1,0 +1,7 @@
+//! Moved from test_structs.Structs.
+
+struct S { i64 x; @mut void bad() { var f = () => self.x; f(); } } // 45: error E0108: can't capture mutable 'self' in a closure; copy it into a variable first
+
+void mutMethodsPropertiesOperatorsStaticsAndClosures6() {
+	S s = S(1); s.bad();
+}

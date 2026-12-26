@@ -162,7 +162,7 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 
 	/// How many pixels it has for each point.
 	public f64 backingScale { get => self.display.scale; }
-	/// The room at the edges of the window that the bars of the system, a notch or the keyboard cover now.
+	/// The room at the edges of the window that the bars of the system, a notch or the keyboard cover now, without the title of the window.
 	public Insets safeArea { get => self.host.safeArea; }
 
 	/// Creates a deterministic headless `DrawnUIBackend` session with explicit hardware/test `displayRefreshHz`.
@@ -671,14 +671,15 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 	/// one frame. A window can be on no display for a moment, after its display was unplugged. Then these are null, and the last ones
 	/// stay until it's on the next one.
 	///
-	/// `safeArea` is the room at the edges that the content has to leave free: for a notch, round corners, the bars of the system and
-	/// the keyboard.
-	public void followWindow(Size size, f64? refreshHz, f64? scale, Insets safeArea = Insets()) {
+	/// `safeArea` is the room at the edges that all has to leave free: for a notch, round corners, the bars of the system and the keyboard.
+	/// `titleRoom` is the height of the title's bar below that, which only the content leaves free. A dialog is in the middle of the safe area,
+	/// and it and a sheet lie over the title.
+	public void followWindow(Size size, f64? refreshHz, f64? scale, Insets safeArea = Insets(), f64 titleRoom = 0.0) {
 		self.ensureOpen();
 		bool isResized = size.width != self.viewportW || size.height != self.viewportH;
 		try {
-			if (safeArea != self.host.safeArea) {
-				leaveFree(self.host, safeArea);
+			if (safeArea != self.host.safeArea || titleRoom != self.host.layout.titleRoom) {
+				leaveFree(self.host, safeArea, titleRoom);
 			}
 			self.fit(isResized ? size : null, refreshHz == self.display.rate.peek() ? null : refreshHz, scale == self.display.pixels.peek() ? null : scale);
 		} catch (IError error) {
