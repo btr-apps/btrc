@@ -1,0 +1,188 @@
+//! Win32Program: what the program asks of Windows once, before its first window, and who gets the messages of its windows.
+//!
+//! Windows calls one function for the messages of all windows. Each window has a number that says whose it is.
+
+import Library.Interop.Windows.WideString;
+import Library.System.{Directory, File, Path};
+import Library.UI.Backends.Win32Constants;
+import Library.UI.{RawCommonControls, RawWin32};
+
+/// The class of all windows that this program draws itself.
+const string WINDOW_CLASS = "btrc";
+/// A class of Windows whose windows do only what every window does, unless a dialog was made with it.
+const string PLAIN_CLASS = "#32770";
+/// `DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2`: a window has the pixels of the display that it is on.
+const u64 PER_MONITOR_AWARE = 0xFFFFFFFFFFFFFFFC;
+/// What asks Windows for version 6 of the common controls.
+const string CONTROLS_MANIFEST = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><assembly xmlns=\"urn:schemas-microsoft-com:asm.v1\" manifestVersion=\"1.0\"><dependency><dependentAssembly><assemblyIdentity type=\"win32\" name=\"Microsoft.Windows.Common-Controls\" version=\"6.0.0.0\" processorArchitecture=\"*\" publicKeyToken=\"6595b64144ccf1df\" language=\"*\"/></dependentAssembly></dependency></assembly>";
+const u32 ACTCTX_PROCESS_DEFAULT = 0x10;
+/// Buttons, fields, lists, sliders, progress bars and tabs.
+const u32 ALL_CONTROLS = 0x40FF;
+const u32 MEM_COMMIT_RESERVE = 0x3000;
+const u32 PAGE_READWRITE = 0x04;
+const i64 FIRST_ROOM = 65536;
+
+/// What a window does with a message: its own window, the message, its two values, and the place of the window among those of the same
+/// owner. Null leaves the message to Windows.
+alias WindowHandler = @ui Function<i64?(HWND, u32, u64, i64, i64)>;
+
+/// Memory with an address that messages can name. It lasts as long as the program, and the next text takes the place of the last.
+class MessageRoom {
+	private ForeignWriteView room;
+	private i64 length;
+
+	MessageRoom() {
+		self.length = FIRST_ROOM;
+		self.room = VirtualAlloc(FIRST_ROOM, MEM_COMMIT_RESERVE, PAGE_READWRITE);
+	}
+
+	/// Writes `text` there, and returns the address as a message has it.
+	i64 hold(string text) {
+		const MemoryRange<u8> bytes = utf8ToWideNullTerminated(text).asBytes();
+		if (bytes.length > self.length) {
+			self.length = Math.max(bytes.length, self.length * 2);
+			self.room = VirtualAlloc(self.length, MEM_COMMIT_RESERVE, PAGE_READWRITE);
+		}
+		self.room.writeBytesAt(0, bytes);
+		return i64(self.room.rawAddress());
+	}
+}
+
+/// The program as Windows knows it.
+class Win32Program {
+	/// Made with the first window, so a program without one asks for nothing.
+	static Win32Program shared = Win32Program();
+
+	private const Win32Messages messages;
+	private const Vector<WindowHandler?> handlers = [];
+	const MessageRoom room = MessageRoom();
+	/// The first error of a handler. Windows can't take one, so the event loop throws it.
+	IError? failed = null;
+
+	private Win32Program() {
+		Win32Program.askForControls();
+		SetProcessDpiAwarenessContext(PER_MONITOR_AWARE);
+		INITCOMMONCONTROLSEX controls = INITCOMMONCONTROLSEX();
+		controls.dwICC = ALL_CONTROLS;
+		InitCommonControlsEx(controls);
+		WNDCLASSEXW plain = WNDCLASSEXW();
+		GetClassInfoExW(utf8ToWideNullTerminated(PLAIN_CLASS), plain);
+		plain.lpszClassName = utf8ToWideNullTerminated(WINDOW_CLASS);
+		plain.style = 0;
+		RegisterClassExW(plain);
+		self.messages = Win32Messages((window, message, first, second, isControl, own) => {
+			return window == null ? 0 : Win32Program.take(window, message, first, second, isControl != 0, own);
+		});
+	}
+
+	/// Asks for version 6 of the common controls for all of the program. Windows takes that only from a file, and reads it now. A program
+	/// that has it in its own file already keeps that.
+	private static void askForControls() {
+		try {
+			string folder = Directory.makeTempDir("btrc_controls_");
+			try {
+				string path = Path.join(folder, "controls.manifest");
+				File.writeText(path, CONTROLS_MANIFEST);
+				ACTCTXW wanted = ACTCTXW();
+				wanted.lpSource = utf8ToWideNullTerminated(path);
+				wanted.dwFlags = ACTCTX_PROCESS_DEFAULT;
+				CreateActCtxW(wanted);
+			} finally {
+				Directory.removeAll(folder);
+			}
+		} catch (IError ignored) {
+			// The controls of version 5 work too. They only look older.
+		}
+	}
+
+	/// Handles one message. Windows can't take an error.
+	@noThrow private static i64 take(HWND window, u32 message, u64 first, i64 second, bool isControl, u64 own) {
+		Win32Program program = Win32Program.shared;
+		try {
+			i64 owner = i64(own >> 32) - 1;
+			WindowHandler? handler = owner >= 0 && owner < program.handlers.length ? program.handlers[owner] : null;
+			i64? answer = handler != null ? handler(window, message, first, second, i64(own & 0xFFFFFFFF)) : null;
+			if (answer != null) {
+				return answer;
+			}
+		} catch (IError error) {
+			program.failed = program.failed || error;
+		}
+		try {
+			return isControl || message == WM_NCDESTROY ? DefSubclassProc(window, message, first, second) : DefWindowProcW(window, message, first, second);
+		} catch (IError error) {
+			program.failed = program.failed || error;
+			return 0;
+		}
+	}
+
+	/// Gives a new owner of windows its number. `forget` ends it.
+	i64 follow(WindowHandler handler) {
+		self.handlers.push(handler);
+		return self.handlers.length - 1;
+	}
+
+	@noThrow void forget(i64 owner) {
+		if (owner >= 0 && owner < self.handlers.length) {
+			try {
+				self.handlers[owner] = null;
+			} catch (IError ignored) {}
+		}
+	}
+
+	/// Sends the messages of `window` to `owner`, with the number `place`.
+	void watch(HWND window, i64 owner, i64 place, bool isControl) {
+		followMessages(self.messages, window, isControl ? 1 : 0, (u64(owner + 1) << 32) | u64(place));
+	}
+
+	/// Makes a window that this program draws, for `owner`.
+	HWND open(string title, u32 style, u32 extended, HWND? around, i64 owner, i64 place) {
+		HWND made = CreateWindowExW(extended, utf8ToWideNullTerminated(WINDOW_CLASS), utf8ToWideNullTerminated(title), style, 0, 0, 0, 0, around);
+		self.watch(made, owner, place, false);
+		return made;
+	}
+
+	/// Makes a control of Windows in `around`.
+	HWND openControl(string kind, u32 style, HWND around, i64 owner, i64 place) {
+		HWND made = createControl(0, utf8ToWideNullTerminated(kind), utf8ToWideNullTerminated(""), style, 0, 0, 0, 0, around, 0);
+		self.watch(made, owner, place, true);
+		return made;
+	}
+
+	/// Sends `message` with a text.
+	i64 send(HWND window, u32 message, u64 first, string text) {
+		return SendMessageW(window, message, first, self.room.hold(text));
+	}
+
+	/// Throws what a handler threw since the last time.
+	void rethrow() {
+		IError? error = self.failed;
+		self.failed = null;
+		if (error != null) {
+			throw error;
+		}
+	}
+}
+
+/// The text of a window: its title, or what a field or a button shows.
+string windowText(HWND window) {
+	MemoryRange<u16> units = MemoryRange.allocate<u16>(i64(GetWindowTextLengthW(window)) + 1);
+	i32 length = GetWindowTextW(window, units);
+	return wideToUTF8(units.sliceTo(i64(Math.max(0, length))));
+}
+
+/// Sets a number that the window manager keeps for `window`. Older versions of Windows lack some, and then nothing changes.
+void setWindowNumber(HWND window, u32 attribute, u32 value) {
+	MemoryRange<u32> given = MemoryRange.allocate<u32>(1);
+	given[0] = value;
+	DwmSetWindowAttribute(window, attribute, given.asBytes(), 4);
+}
+
+/// The lower and the upper half of a value of a message.
+@inline @realtime i32 lowHalf(i64 value) {
+	return i32(i16(u16(u64(value) & 0xFFFF)));
+}
+
+@inline @realtime i32 highHalf(i64 value) {
+	return i32(i16(u16((u64(value) >> 16) & 0xFFFF)));
+}

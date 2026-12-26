@@ -1,0 +1,225 @@
+//! Win32Text: how large the text of a label is on Windows, where it breaks into lines, and the fonts of the controls.
+//!
+//! DirectWrite sets a text once, when it changes. The label draws the same text, so it breaks where it was measured to break.
+
+import Library.Core.Collections.{Handle, HandleMap};
+import Library.Interop.Windows.WideString;
+import Library.UI.Backends.Win32Constants;
+import Library.UI.ControlCatalog;
+import Library.UI.Inspection;
+import Library.UI.Layout.TextMeasurer;
+import Library.UI.{RawDirectWrite, RawWin32};
+import Library.UI.Tree.ViewTree;
+import Library.UI.View.View;
+
+const GUID IID_IDWriteFactory = GUID(0xb859ee5a, 0xd838, 0x4b5b, [0xa2, 0xe8, 0x1a, 0xdc, 0x7d, 0x93, 0xdb, 0x48]);
+const i32 DWRITE_FACTORY_TYPE_SHARED = 0;
+const i32 DWRITE_WEIGHT_NORMAL = 400;
+const i32 DWRITE_WEIGHT_SEMIBOLD = 600;
+const i32 DWRITE_STYLE_NORMAL = 0;
+const i32 DWRITE_STRETCH_NORMAL = 5;
+const i32 DWRITE_WORD_WRAPPING_WRAP = 0;
+const i32 DWRITE_WORD_WRAPPING_NO_WRAP = 1;
+const i32 DWRITE_TRIMMING_GRANULARITY_CHARACTER = 1;
+/// The fonts of Windows 11 and of the versions before it, the best one first. Windows 10 has the second and the fourth.
+const string TEXT_FONT = "Segoe UI Variable Text";
+const string OLDER_TEXT_FONT = "Segoe UI";
+const string SYMBOL_FONT = "Segoe Fluent Icons";
+const string OLDER_SYMBOL_FONT = "Segoe MDL2 Assets";
+/// Wider and higher than any text.
+const f32 ENDLESS = 1.0e6;
+/// The changes after which a label has another text to break.
+const u64 TEXT_BITS = PROP_BIT_TEXT | PROP_BIT_TITLE | PROP_BIT_FONT_SIZE;
+
+/// A font of DirectWrite in one size.
+class TextFont {
+	const f64 size;
+	const bool isBold;
+	const IDWriteTextFormat format;
+	/// What stands at the end of a text that is cut off.
+	const IDWriteInlineObject ellipsis;
+	/// How high one line of it is.
+	const f64 lineHeight;
+
+	TextFont(IDWriteFactory factory, string family, f64 size, bool isBold) {
+		self.size = size;
+		self.isBold = isBold;
+		self.format = IDWriteFactory_CreateTextFormat(factory, utf8ToWideNullTerminated(family), isBold ? DWRITE_WEIGHT_SEMIBOLD : DWRITE_WEIGHT_NORMAL, DWRITE_STYLE_NORMAL, DWRITE_STRETCH_NORMAL, f32(size), utf8ToWideNullTerminated(""));
+		self.ellipsis = IDWriteFactory_CreateEllipsisTrimmingSign(factory, self.format);
+		self.lineHeight = f64(IDWriteTextLayout_GetMetrics(layoutOf(factory, "x", self.format)).height);
+	}
+}
+
+/// `text` as DirectWrite sets it in one font.
+IDWriteTextLayout layoutOf(IDWriteFactory factory, string text, IDWriteTextFormat format) {
+	MemoryRange<u16> units = utf8ToWideNullTerminated(text.replace("\0", ""));
+	return IDWriteFactory_CreateTextLayout(factory, units.sliceTo(units.length - 1), format, ENDLESS, ENDLESS);
+}
+
+/// The fonts of the program. A window's texts have a few sizes, so a font is found by looking at all of them.
+class TextFonts {
+	/// Made with the first text.
+	static TextFonts shared = TextFonts();
+
+	const IDWriteFactory factory;
+	/// The font of Windows for texts, and the one for symbols.
+	const string family;
+	const string symbols;
+	private const Vector<TextFont> fonts = [];
+	private const Vector<TextFont> symbolFonts = [];
+
+	private TextFonts() {
+		IDWriteFactory factory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, IID_IDWriteFactory);
+		IDWriteFontCollection known = IDWriteFactory_GetSystemFontCollection(factory, 0);
+		self.factory = factory;
+		self.family = TextFonts.has(known, TEXT_FONT) ? TEXT_FONT : OLDER_TEXT_FONT;
+		self.symbols = TextFonts.has(known, SYMBOL_FONT) ? SYMBOL_FONT : OLDER_SYMBOL_FONT;
+	}
+
+	private static bool has(IDWriteFontCollection known, string family) {
+		var (_index, exists) = IDWriteFontCollection_FindFamilyName(known, utf8ToWideNullTerminated(family));
+		return exists != 0;
+	}
+
+	TextFont of(f64 size, bool isBold = false) {
+		for font in self.fonts {
+			if (font.size == size && font.isBold == isBold) {
+				return font;
+			}
+		}
+		TextFont made = TextFont(self.factory, self.family, size, isBold);
+		self.fonts.push(made);
+		return made;
+	}
+
+	TextFont symbolsOf(f64 size) {
+		for font in self.symbolFonts {
+			if (font.size == size) {
+				return font;
+			}
+		}
+		TextFont made = TextFont(self.factory, self.symbols, size, false);
+		self.symbolFonts.push(made);
+		return made;
+	}
+}
+
+/// A text that is set. It keeps the last width, so asking again for the same one costs nothing.
+class SetText {
+	const string text;
+	const TextFont font;
+	const IDWriteTextLayout layout;
+	private f64 width = f64(ENDLESS);
+	private f64 height = f64(ENDLESS);
+	private i64 lines;
+	/// How wide its widest line is when only its own breaks count.
+	const f64 naturalWidth;
+	private bool isTrimmed = false;
+
+	SetText(string text, TextFont font) {
+		self.text = text;
+		self.font = font;
+		self.layout = layoutOf(TextFonts.shared.factory, text, font.format);
+		DWRITE_TEXT_METRICS size = IDWriteTextLayout_GetMetrics(self.layout);
+		self.naturalWidth = Math.ceil(f64(size.width));
+		self.lines = i64(size.lineCount);
+	}
+
+	i64 linesIn(f64 width) {
+		// Nothing breaks in a width that has room for the widest line.
+		f64 wanted = width >= self.naturalWidth ? f64(ENDLESS) : Math.max(1.0, width);
+		if (wanted != self.width) {
+			IDWriteTextLayout_SetMaxWidth(self.layout, f32(wanted));
+			self.width = wanted;
+			self.lines = i64(IDWriteTextLayout_GetMetrics(self.layout).lineCount);
+		}
+		return self.lines;
+	}
+
+	/// Breaks the text for a place of `width` by `height` with room for `most` lines, or 0 for as many as fit. What is too much is cut
+	/// off, with an ellipsis at its end.
+	void fit(f64 width, f64 height, i64 most) {
+		i64 lines = self.linesIn(width);
+		i64 room = Math.max(1, i64(Math.floor((height + 0.5) / self.font.lineHeight)));
+		i64 shown = most > 0 ? Math.min(most, room) : room;
+		bool isCut = lines > shown;
+		f64 high = isCut ? f64(shown) * self.font.lineHeight + 0.5 : f64(ENDLESS);
+		if (isCut && !self.isTrimmed) {
+			IDWriteTextLayout_SetTrimming(self.layout, DWRITE_TRIMMING(DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0), self.font.ellipsis);
+			self.isTrimmed = true;
+		}
+		if (high != self.height) {
+			IDWriteTextLayout_SetMaxHeight(self.layout, f32(high));
+			self.height = high;
+		}
+	}
+}
+
+/// Measures the texts of labels as this backend draws them, and keeps what it has set for the drawing.
+class Win32TextMeasurer implements ITextMeasurer {
+	private const HandleMap<View, SetText> texts = HandleMap<View, SetText>();
+
+	Win32TextMeasurer() {}
+
+	@ui public TextExtent measure(Handle<View> label, string text, f64 fontSize) {
+		SetText set = self.setText(label, text, fontSize);
+		return TextExtent(set.naturalWidth, set.linesIn(f64(ENDLESS)), set.font.lineHeight);
+	}
+
+	@ui public i64 countLines(Handle<View> label, string text, f64 fontSize, f64 width) {
+		return self.setText(label, text, fontSize).linesIn(width);
+	}
+
+	/// The text of `label` as it is set, which is new only when the text or its size is.
+	SetText setText(Handle<View> label, string text, f64 fontSize) {
+		SetText? known = self.texts[label];
+		if (known != null && known.font.size == fontSize && known.text == text) {
+			return known;
+		}
+		SetText made = SetText(text, TextFonts.shared.of(fontSize));
+		self.texts[label] = made;
+		return made;
+	}
+
+	/// Forgets `label`, which is gone.
+	@noThrow void forget(Handle<View> label) {
+		self.texts.remove(label);
+	}
+}
+
+struct SizedFont {
+	const f64 size;
+	const Win32Font font;
+}
+
+/// The fonts of the controls, which GDI draws. They belong to one scale of a display.
+class ControlFonts {
+	private f64 scale = 0.0;
+	private const Vector<SizedFont> made = [];
+
+	ControlFonts() {}
+
+	/// The font for a text of `size` points on a display with `scale` pixels for a point.
+	Win32Font of(f64 size, f64 scale) {
+		if (scale != self.scale) {
+			self.clear();
+			self.scale = scale;
+		}
+		for known in self.made {
+			if (known.size == size) {
+				return known.font;
+			}
+		}
+		Win32Font font = CreateFontW(-i32(Math.round(size * scale)), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, utf8ToWideNullTerminated(TextFonts.shared.family));
+		self.made.push(SizedFont(size, font));
+		return font;
+	}
+
+	/// Lets go of the fonts. No control may still have one.
+	void clear() {
+		for known in self.made {
+			deleteFont(known.font);
+		}
+		self.made.clear();
+	}
+}

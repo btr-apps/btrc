@@ -5,7 +5,7 @@
 # screens made with the functions of `UI`, composed widgets, deterministic `DrawnUIBackend`, and live macOS `AppKitBackend`.
 [package]
 name = "Library.UI"
-stdlib = ["Library.Core", "Library.Geometry", "Library.System", "Library.Commands", "Library.Image"]
+stdlib = ["Library.Core", "Library.Geometry", "Library.System", "Library.Commands", "Library.Image", "Library.Interop.Windows"]
 
 # The services of each system, platform module filtering, and macOS AppKit SDK bindings.
 
@@ -362,7 +362,6 @@ methods = [
 
 # Windows: the windows, controls and drawing of Win32Backend.
 
-
 [[native.libraries]]
 os = ["windows"]
 modules = ["Library.UI.RawWin32"]
@@ -379,7 +378,7 @@ modules = ["Library.UI.RawDirectWrite"]
 system = "dwrite"
 
 # Version 6 of the common controls, which Windows opens only for a program that asks for it. So the program opens it itself,
-# after `Win32Process` has asked.
+# after `Win32Program` has asked.
 [[native.libraries]]
 os = ["windows"]
 modules = ["Library.UI.RawCommonControls"]
@@ -388,19 +387,22 @@ load = ["comctl32.dll"]
 [[native.bindings]]
 module = "Library.UI.RawWin32"
 os = ["windows"]
-sdk-header = ["windows.h", "winuser.h", "wingdi.h", "winbase.h", "libloaderapi.h", "processthreadsapi.h", "dwmapi.h", "uxtheme.h", "commctrl.h"]
+sdk-header = ["windows.h", "winuser.h", "wingdi.h", "winbase.h", "libloaderapi.h", "memoryapi.h", "processthreadsapi.h", "dwmapi.h", "uxtheme.h", "commctrl.h"]
 symbols = [
-	"GetModuleHandleW", "CreateActCtxW", "GetSystemDirectoryW", "GetCurrentThreadId",
-	"SetProcessDpiAwarenessContext", "GetClassInfoExW", "RegisterClassExW", "CreateWindowExW", "createControl", "DestroyWindow", "DefWindowProcW",
-	"IsWindow", "IsWindowVisible", "ShowWindow", "SetWindowPos", "BeginDeferWindowPos", "DeferWindowPos", "EndDeferWindowPos",
-	"GetClientRect", "GetWindowRect", "ClientToScreen", "ScreenToClient", "AdjustWindowRectExForDpi", "GetDpiForWindow", "GetDpiForSystem",
-	"SetWindowTextW", "GetWindowTextW", "GetWindowTextLengthW", "GetWindowLongPtrW", "SetWindowLongPtrW", "dataOf", "SetParent", "GetParent", "GetAncestor",
-	"SendMessageW", "sendText", "sendRect", "PostMessageW", "GetMessageW", "PeekMessageW", "TranslateMessage", "DispatchMessageW", "MsgWaitForMultipleObjectsEx",
-	"InvalidateRect", "ValidateRect", "UpdateWindow", "RedrawWindow", "BeginPaint", "EndPaint", "EnableWindow", "SetFocus", "GetFocus",
-	"GetDC", "ReleaseDC", "CreateCompatibleDC", "DeleteDC", "CreateDIBSection", "SelectObject", "DeleteObject", "BitBlt", "PrintWindow", "GdiFlush",
-	"CreateSolidBrush", "FillRect", "SetTextColor", "SetBkColor", "SetBkMode", "CreateFontW",
-	"DwmSetWindowAttribute", "DwmExtendFrameIntoClientArea", "SetWindowTheme",
-	"RECT", "POINT", "MSG", "PAINTSTRUCT", "WNDCLASSEXW", "ACTCTXW", "BITMAPINFO", "MARGINS",
+	"CreateActCtxW", "GetSystemDirectoryW", "VirtualAlloc", "SetProcessDpiAwarenessContext", "GetClassInfoExW", "RegisterClassExW", "CreateWindowExW",
+	"createControl", "DestroyWindow", "DefWindowProcW", "IsWindowVisible", "IsIconic", "ShowWindow", "SetWindowPos", "BeginDeferWindowPos",
+	"DeferWindowPos", "EndDeferWindowPos", "GetClientRect", "GetWindowRect", "ClientToScreen", "ScreenToClient", "AdjustWindowRectExForDpi",
+	"GetDpiForWindow", "GetDpiForSystem", "SetWindowTextW", "GetWindowTextW", "GetWindowTextLengthW", "GetWindowLongPtrW", "SetWindowLongPtrW",
+	"dataOf", "SetParent", "GetParent", "GetClassNameW", "SendMessageW", "PostMessageW", "PeekMessageW", "TranslateMessage", "DispatchMessageW",
+	"MsgWaitForMultipleObjectsEx", "PostQuitMessage", "GetMessageTime", "GetMessagePos", "InvalidateRect", "ValidateRect", "UpdateWindow",
+	"RedrawWindow", "BeginPaint", "EndPaint", "EnableWindow", "SetFocus", "GetFocus", "GetForegroundWindow", "GetDC", "ReleaseDC", "CreateCompatibleDC",
+	"DeleteDC", "CreateDIBSection", "SelectObject", "putBack", "DeleteObject", "deleteFont", "deleteBrush", "BitBlt", "PrintWindow", "GdiFlush",
+	"CreateSolidBrush", "FillRect", "fillWith", "colorText", "colorGround", "CreateFontW", "GetSysColor", "DwmSetWindowAttribute",
+	"DwmExtendFrameIntoClientArea", "DwmFlush", "DwmGetCompositionTimingInfo", "SetWindowTheme", "MonitorFromWindow", "GetMonitorInfoW",
+	"EnumDisplaySettingsW", "SystemParametersInfoW", "GetKeyState", "MapVirtualKeyW", "SetCapture", "ReleaseCapture", "GetCapture",
+	"GetDoubleClickTime", "GetCursorPos", "arrowCursor", "SetCursor", "SetScrollInfo", "GetScrollInfo", "ShowScrollBar", "GetPointerType",
+	"GetPointerInfo", "RECT", "POINT", "MSG", "PAINTSTRUCT", "WNDCLASSEXW", "ACTCTXW", "BITMAPINFO", "MARGINS", "MONITORINFO", "MONITORINFOEXW",
+	"DEVMODEW", "SCROLLINFO", "DWM_TIMING_INFO", "POINTER_INFO",
 ]
 
 [native.bindings.resources]
@@ -421,23 +423,25 @@ Win32ActivationContext = { types = ["HANDLE"], ownership = "borrowed" }
 
 [native.bindings.fields]
 cbSize = "size"
+dmSize = "size"
 "WNDCLASSEXW.lpszClassName" = "text"
 "ACTCTXW.lpSource" = "text"
 "ACTCTXW.lpAssemblyDirectory" = "text"
 
 [native.bindings.overrides]
-GetModuleHandleW = { status = "nullWin", parameters = { arg0 = "nullable_wide_text" } }
 CreateActCtxW = { status = "invalidWin" }
 GetSystemDirectoryW = { status = "none", parameters = { arg0 = "buffer:arg1" } }
+VirtualAlloc = { status = "nullWin", result = "view:ForeignWriteView", parameters = { arg0 = "null" } }
 SetProcessDpiAwarenessContext = { status = "none", parameters = { arg0 = "as:u64" } }
 GetClassInfoExW = { parameters = { arg0 = "null", arg1 = "wide_text", arg2 = "handle:WNDCLASSEXW" } }
 RegisterClassExW = { status = "none", parameters = { arg0 = "handle:WNDCLASSEXW" } }
 CreateWindowExW = { status = "nullWin", parameters = { arg1 = "wide_text", arg2 = "wide_text", arg8 = "nullable", arg9 = "null", arg10 = "null", arg11 = "null" } }
 createControl = { of = "CreateWindowExW", status = "nullWin", parameters = { arg1 = "wide_text", arg2 = "wide_text", arg8 = "nonnull", arg9 = "as:u64", arg10 = "null", arg11 = "null" } }
-IsWindow = { status = "none" }
+DestroyWindow = { status = "none" }
 IsWindowVisible = { status = "none" }
+IsIconic = { status = "none" }
 ShowWindow = { status = "none" }
-SetWindowPos = { parameters = { arg1 = "as:u64" } }
+SetWindowPos = { status = "none", parameters = { arg1 = "as:u64" } }
 BeginDeferWindowPos = { status = "nullWin" }
 DeferWindowPos = { status = "nullWin", parameters = { arg2 = "as:u64" } }
 GetClientRect = { parameters = { arg1 = "out" } }
@@ -448,44 +452,66 @@ AdjustWindowRectExForDpi = { parameters = { arg0 = "raw_buffer" } }
 SetWindowTextW = { parameters = { arg1 = "wide_text" } }
 GetWindowTextW = { status = "none", parameters = { arg1 = "buffer:arg2" } }
 GetWindowTextLengthW = { status = "none" }
+GetClassNameW = { status = "none", parameters = { arg1 = "buffer:arg2" } }
+SetWindowLongPtrW = { status = "none" }
 # The number of a window that a message has in its `LPARAM`.
 dataOf = { of = "GetWindowLongPtrW", parameters = { arg0 = "as:u64" } }
-SetParent = { status = "nullWin", parameters = { arg1 = "nullable" } }
+SetParent = { status = "none", result = "nullable_handle:HWND", parameters = { arg1 = "nullable" } }
 GetParent = { status = "none", result = "nullable_handle:HWND" }
-GetAncestor = { status = "none", result = "nullable_handle:HWND" }
-sendText = { of = "SendMessageW", parameters = { arg3 = "as:i64" } }
-sendRect = { of = "SendMessageW", parameters = { arg3 = "as:i64" } }
-GetMessageW = { status = "none", blocking = "", parameters = { arg0 = "handle:MSG", arg1 = "null" } }
 PeekMessageW = { status = "none", blocking = "", parameters = { arg0 = "handle:MSG", arg1 = "null" } }
 TranslateMessage = { status = "none", parameters = { arg0 = "handle:MSG" } }
 DispatchMessageW = { parameters = { arg0 = "handle:MSG" } }
 MsgWaitForMultipleObjectsEx = { status = "none", blocking = "", parameters = { arg1 = "null" } }
-InvalidateRect = { status = "none", parameters = { arg0 = "nullable", arg1 = "nullable_raw_buffer" } }
-ValidateRect = { status = "none", parameters = { arg0 = "nullable", arg1 = "nullable_raw_buffer" } }
+InvalidateRect = { status = "none", parameters = { arg0 = "nonnull", arg1 = "null" } }
+ValidateRect = { status = "none", parameters = { arg0 = "nonnull", arg1 = "null" } }
 UpdateWindow = { status = "none" }
-RedrawWindow = { status = "none", parameters = { arg1 = "null", arg2 = "null" } }
+RedrawWindow = { status = "none", parameters = { arg0 = "nonnull", arg1 = "null", arg2 = "null" } }
 BeginPaint = { status = "nullWin", parameters = { arg1 = "handle:PAINTSTRUCT" } }
 EndPaint = { status = "none", parameters = { arg1 = "handle:PAINTSTRUCT" } }
 EnableWindow = { status = "none" }
 SetFocus = { status = "none", result = "nullable_handle:HWND", parameters = { arg0 = "nullable" } }
 GetFocus = { status = "none", result = "nullable_handle:HWND" }
+GetForegroundWindow = { status = "none", result = "nullable_handle:HWND" }
 GetDC = { status = "nullWin", parameters = { arg0 = "nullable" } }
 ReleaseDC = { status = "none", parameters = { arg0 = "nullable" } }
 CreateCompatibleDC = { status = "nullWin", parameters = { arg0 = "nullable" } }
 DeleteDC = { status = "none" }
 CreateDIBSection = { status = "nullWin", parameters = { arg0 = "nullable", arg1 = "handle:BITMAPINFO", arg3 = "out_view:ForeignWriteView", arg4 = "null" } }
-SelectObject = { status = "none", result = "nullable_handle:Win32Object" }
-DeleteObject = { status = "none" }
+SelectObject = { status = "none", result = "nullable_handle:Win32Object", parameters = { arg1 = "handle:Win32Bitmap" } }
+putBack = { of = "SelectObject", status = "none", result = "nullable_handle:Win32Object" }
+DeleteObject = { status = "none", parameters = { arg0 = "handle:Win32Bitmap" } }
+deleteFont = { of = "DeleteObject", status = "none", parameters = { arg0 = "handle:Win32Font" } }
+deleteBrush = { of = "DeleteObject", status = "none", parameters = { arg0 = "handle:Win32Brush" } }
+BitBlt = { status = "none", parameters = { arg5 = "nonnull" } }
 PrintWindow = { status = "none" }
 GdiFlush = { status = "none" }
 CreateSolidBrush = { status = "nullWin" }
 FillRect = { status = "none", parameters = { arg1 = "raw_buffer" } }
-SetTextColor = { status = "none" }
-SetBkColor = { status = "none" }
-SetBkMode = { status = "none" }
+# Messages have a device context as a number.
+fillWith = { of = "FillRect", status = "none", parameters = { arg0 = "as:u64", arg1 = "raw_buffer" } }
+colorText = { of = "SetTextColor", status = "none", parameters = { arg0 = "as:u64" } }
+colorGround = { of = "SetBkColor", status = "none", parameters = { arg0 = "as:u64" } }
 CreateFontW = { status = "nullWin", parameters = { arg13 = "wide_text" } }
 DwmSetWindowAttribute = { status = "none", parameters = { arg2 = "raw_buffer" } }
+DwmExtendFrameIntoClientArea = { status = "none" }
+DwmFlush = { status = "none", blocking = "threadWait", thread = "worker" }
+DwmGetCompositionTimingInfo = { status = "none", parameters = { arg0 = "null", arg1 = "handle:DWM_TIMING_INFO" } }
 SetWindowTheme = { status = "none", parameters = { arg1 = "nullable_wide_text", arg2 = "nullable_wide_text" } }
+MonitorFromWindow = { status = "none", result = "nullable_handle:Win32Monitor" }
+GetMonitorInfoW = { status = "none", parameters = { arg1 = "handle:MONITORINFOEXW" } }
+EnumDisplaySettingsW = { status = "none", parameters = { arg0 = "nullable_wide_text", arg2 = "handle:DEVMODEW" } }
+SystemParametersInfoW = { status = "none", parameters = { arg2 = "raw_buffer" } }
+SetCapture = { status = "none", result = "nullable_handle:HWND" }
+ReleaseCapture = { status = "none" }
+GetCapture = { status = "none", result = "nullable_handle:HWND" }
+GetCursorPos = { status = "none", parameters = { arg0 = "raw_buffer" } }
+arrowCursor = { of = "LoadCursorW", status = "nullWin", parameters = { arg0 = "null", arg1 = "constant:IDC_ARROW" } }
+SetCursor = { status = "none", result = "nullable_handle:Win32Cursor" }
+SetScrollInfo = { status = "none", parameters = { arg2 = "handle:SCROLLINFO" } }
+GetScrollInfo = { status = "none", parameters = { arg2 = "handle:SCROLLINFO" } }
+ShowScrollBar = { status = "none" }
+GetPointerType = { status = "none", parameters = { arg1 = "out" } }
+GetPointerInfo = { status = "none", parameters = { arg1 = "handle:POINTER_INFO" } }
 
 [[native.bindings]]
 module = "Library.UI.RawCommonControls"
@@ -525,50 +551,53 @@ os = ["windows"]
 sdk-header = ["windows.h", "dwrite.h"]
 symbols = [
 	"DWriteCreateFactory", "IDWriteFactory_CreateTextFormat", "IDWriteFactory_CreateTextLayout", "IDWriteTextFormat_SetWordWrapping",
+	"IDWriteTextFormat_SetTrimming", "IDWriteFactory_CreateEllipsisTrimmingSign", "IDWriteTextLayout_SetTrimming", "IDWriteTextLayout_SetWordWrapping",
 	"IDWriteTextLayout_SetMaxWidth", "IDWriteTextLayout_SetMaxHeight", "IDWriteTextLayout_GetMetrics", "IDWriteTextLayout_GetLineMetrics",
+	"IDWriteFactory_GetSystemFontCollection", "IDWriteFontCollection_FindFamilyName",
 ]
 
 [native.bindings.overrides]
 DWriteCreateFactory = { parameters = { arg2 = "out_handle:IDWriteFactory" } }
 IDWriteFactory_CreateTextFormat = { parameters = { arg1 = "wide_text", arg2 = "null", arg7 = "wide_text", arg8 = "out_handle:IDWriteTextFormat" } }
 IDWriteFactory_CreateTextLayout = { parameters = { arg1 = "buffer:arg2", arg6 = "out_handle:IDWriteTextLayout" } }
+IDWriteFactory_CreateEllipsisTrimmingSign = { parameters = { arg2 = "out_handle:IDWriteInlineObject" } }
+IDWriteFactory_GetSystemFontCollection = { parameters = { arg1 = "out_handle:IDWriteFontCollection" } }
+IDWriteFontCollection_FindFamilyName = { parameters = { arg1 = "wide_text", arg2 = "out", arg3 = "out" } }
 IDWriteTextLayout_GetMetrics = { parameters = { arg1 = "out" } }
 IDWriteTextLayout_GetLineMetrics = { status = "none", parameters = { arg1 = "nullable_raw_buffer", arg3 = "out" } }
 
 [[native.bindings]]
 module = "Library.UI.RawDirect2D"
 os = ["windows"]
-sdk-header = ["windows.h", "d3dcommon.h", "d3d11.h", "dxgi.h", "dxgi1_2.h", "d2d1.h"]
+sdk-header = ["windows.h", "d2d1.h"]
 symbols = [
-	"D2D1CreateFactory",
-	"D3D11CreateDevice", "ID3D11Device_QueryInterface", "IDXGIDevice1_GetAdapter", "IDXGIAdapter_GetParent", "IDXGIFactory2_CreateSwapChainForHwnd", "IDXGIFactory2_MakeWindowAssociation",
-	"IDXGISwapChain1_GetBuffer", "IDXGISwapChain1_ResizeBuffers", "IDXGISwapChain1_Present", "ID2D1Factory_CreateDxgiSurfaceRenderTarget",
-	"ID2D1RenderTarget_BeginDraw", "ID2D1RenderTarget_EndDraw", "ID2D1RenderTarget_Clear", "ID2D1RenderTarget_SetDpi", "ID2D1RenderTarget_SetTransform",
-	"ID2D1RenderTarget_CreateSolidColorBrush", "ID2D1RenderTarget_CreateBitmap", "ID2D1RenderTarget_DrawBitmap",
-	"ID2D1RenderTarget_FillRectangle", "ID2D1RenderTarget_DrawRectangle", "ID2D1RenderTarget_FillRoundedRectangle", "ID2D1RenderTarget_DrawRoundedRectangle",
-	"ID2D1RenderTarget_DrawLine", "ID2D1RenderTarget_DrawTextLayout", "ID2D1RenderTarget_PushAxisAlignedClip", "ID2D1RenderTarget_PopAxisAlignedClip",
-	"ID2D1SolidColorBrush_SetColor",
+	"D2D1CreateFactory", "ID2D1Factory_CreateHwndRenderTarget", "ID2D1Factory_CreateDCRenderTarget", "ID2D1HwndRenderTarget_Resize",
+	"ID2D1DCRenderTarget_BindDC", "ID2D1RenderTarget_BeginDraw", "ID2D1RenderTarget_EndDraw", "ID2D1RenderTarget_Clear", "ID2D1RenderTarget_SetDpi",
+	"ID2D1RenderTarget_SetTransform", "ID2D1RenderTarget_CreateSolidColorBrush", "ID2D1RenderTarget_CreateBitmap", "ID2D1RenderTarget_DrawBitmap",
+	"ID2D1RenderTarget_SetAntialiasMode", "ID2D1RenderTarget_FillRectangle", "ID2D1RenderTarget_DrawRectangle",
+	"ID2D1RenderTarget_FillRoundedRectangle", "ID2D1RenderTarget_DrawRoundedRectangle", "ID2D1RenderTarget_FillEllipse",
+	"ID2D1RenderTarget_DrawEllipse", "ID2D1RenderTarget_DrawLine", "ID2D1RenderTarget_DrawTextLayout", "ID2D1RenderTarget_PushAxisAlignedClip",
+	"ID2D1RenderTarget_PopAxisAlignedClip", "ID2D1SolidColorBrush_SetColor",
 ]
 
 [native.bindings.resources]
 HWND.module = "Library.UI.RawWin32"
+HDC.module = "Library.UI.RawWin32"
 IDWriteTextLayout.module = "Library.UI.RawDirectWrite"
+# What draws into a window or a device context is a render target, and the brush of one color a brush. The header for C doesn't say so.
+D2DTarget = { types = ["ID2D1RenderTarget *", "ID2D1HwndRenderTarget *", "ID2D1DCRenderTarget *"], ownership = "counted", retain = "btrc__com_addref_call__", release = "btrc__com_release_call__" }
+D2DBrush = { types = ["ID2D1Brush *", "ID2D1SolidColorBrush *"], ownership = "counted", retain = "btrc__com_addref_call__", release = "btrc__com_release_call__" }
 
 [native.bindings.overrides]
 D2D1CreateFactory = { parameters = { arg2 = "null", arg3 = "out_handle:ID2D1Factory" } }
-D3D11CreateDevice = { status = "none", parameters = { arg0 = "null", arg2 = "null", arg4 = "null", arg7 = "nullable_out_handle:ID3D11Device", arg8 = "null", arg9 = "null" } }
-ID3D11Device_QueryInterface = { parameters = { arg2 = "out_handle:IDXGIDevice1" } }
-IDXGIDevice1_GetAdapter = { parameters = { arg1 = "out_handle:IDXGIAdapter" } }
-IDXGIAdapter_GetParent = { parameters = { arg2 = "out_handle:IDXGIFactory2" } }
-IDXGIFactory2_CreateSwapChainForHwnd = { parameters = { arg1 = "handle:ID3D11Device", arg4 = "null", arg5 = "null", arg6 = "out_handle:IDXGISwapChain1" } }
-IDXGISwapChain1_GetBuffer = { parameters = { arg3 = "out_handle:IDXGISurface" } }
-# It never waits: the picture goes to the compositor, and the frames wait for the display somewhere else.
-IDXGISwapChain1_Present = { status = "none", blocking = "" }
-ID2D1Factory_CreateDxgiSurfaceRenderTarget = { parameters = { arg3 = "out_handle:ID2D1RenderTarget" } }
-ID2D1RenderTarget_CreateSolidColorBrush = { parameters = { arg2 = "null", arg3 = "out_handle:ID2D1SolidColorBrush" } }
+ID2D1Factory_CreateHwndRenderTarget = { parameters = { arg3 = "out_handle:D2DTarget" } }
+ID2D1Factory_CreateDCRenderTarget = { parameters = { arg2 = "out_handle:D2DTarget" } }
+ID2D1DCRenderTarget_BindDC = { parameters = { arg2 = "raw_buffer" } }
+ID2D1RenderTarget_CreateSolidColorBrush = { parameters = { arg2 = "null", arg3 = "out_handle:D2DBrush" } }
 ID2D1RenderTarget_CreateBitmap = { parameters = { arg2 = "nullable_raw_buffer", arg5 = "out_handle:ID2D1Bitmap" } }
 ID2D1RenderTarget_DrawBitmap = { parameters = { arg5 = "null" } }
 ID2D1RenderTarget_DrawRectangle = { parameters = { arg4 = "null" } }
 ID2D1RenderTarget_DrawRoundedRectangle = { parameters = { arg4 = "null" } }
+ID2D1RenderTarget_DrawEllipse = { parameters = { arg4 = "null" } }
 ID2D1RenderTarget_DrawLine = { parameters = { arg5 = "null" } }
 ID2D1RenderTarget_EndDraw = { status = "none", parameters = { arg1 = "null", arg2 = "null" } }
