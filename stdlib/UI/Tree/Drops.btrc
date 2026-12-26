@@ -15,6 +15,9 @@ import Library.UI.Virtual.ViewportMode;
 const f64 DRAG_EDGE = 32.0;
 const f64 DRAG_SPEED = 900.0;
 
+/// How long a drag rests over a closed row of a tree before the row opens, in seconds.
+const f64 REST_TIME = 0.5;
+
 /// Whether a drag is over the view and the view takes what is dragged. The system's look for that is up to the backend, which hears of it with
 /// `PROP_BIT_DROP_TARGET`. A list that takes something between two items shows a line there instead.
 public bool isDropTarget(ViewTree tree, Handle<View> node) {
@@ -65,12 +68,19 @@ public class Drops {
 	/// The nearest view around the pointer that scrolls, and how fast it does because of the drag.
 	private Handle<View> scrolled = Handle();
 	private Point speed = Point();
+	/// The closed row of a tree below the pointer, and for how long the drag has rested there.
+	private Handle<View> rested = Handle();
+	private f64 restTime = 0.0;
+	private bool hasOpened = false;
 
 	Drops(ControlHost host) {
 		self.host = host;
 	}
 
-	bool isScrolling { get => self.speed != Point(); }
+	/// Whether the drag does something with the next frame although the pointer stays where it is.
+	bool isMoving { get => self.isScrolling || self.hasOpened || !self.rested.isNone; }
+
+	private bool isScrolling { get => self.speed != Point(); }
 
 	/// The session, which has to be open.
 	private UISession open {
@@ -175,11 +185,26 @@ public class Drops {
 		return isTaken;
 	}
 
-	/// Scrolls the view whose edge the pointer is near, for `seconds`, and looks what is below the pointer then.
-	void scroll(UISession session, f64 seconds) {
+	/// Goes on for `seconds` while the pointer stays where it is: scrolls the view whose edge it's near, opens the closed row of a tree on which
+	/// it has rested, and looks what is below the pointer then.
+	void tick(UISession session, f64 seconds) {
 		ContentOffer? offer = self.offer;
-		if (offer != null && self.isScrolling && session.scrollFrom(self.scrolled, self.speed.x * seconds, self.speed.y * seconds)) {
+		if (offer == null) {
+			return;
+		}
+		bool hasScrolled = self.isScrolling && session.scrollFrom(self.scrolled, self.speed.x * seconds, self.speed.y * seconds);
+		if (hasScrolled || self.hasOpened) {
+			self.hasOpened = false;
 			self.follow(self.at, offer, self.held, session.commands);
+		}
+		self.restTime += seconds;
+		if (self.restTime >= REST_TIME && self.closedRow(self.rested) == self.rested && !self.rested.isNone) {
+			@ui Function<void()>? open = self.host.handlers[self.rested].open;
+			self.rested = Handle();
+			self.hasOpened = true;
+			if (open != null) {
+				open();
+			}
 		}
 	}
 
@@ -200,6 +225,12 @@ public class Drops {
 		}
 		self.point(command.isEmpty ? Handle() : node, command);
 		self.effect = command.isEmpty ? DropEffect.None : self.isFrom(node) && !self.wantsCopy ? DropEffect.Move : DropEffect.Copy;
+		// What can't be dropped here opens nothing, and rows that go by below the pointer don't either.
+		Handle<View> closed = command.isEmpty || self.isScrolling ? Handle() : self.closedRow(self.host.hitTest(at.x, at.y));
+		if (closed != self.rested) {
+			self.rested = closed;
+			self.restTime = 0.0;
+		}
 		return self.effect;
 	}
 
@@ -209,6 +240,22 @@ public class Drops {
 		self.offer = null;
 		self.scrolled = Handle();
 		self.speed = Point();
+		self.rested = Handle();
+		self.hasOpened = false;
+	}
+
+	/// The closed row of a tree that has `node` in it, or none.
+	private Handle<View> closedRow(Handle<View> node) {
+		Handle<View> view = node;
+		while (self.host.tree.isValid(view)) {
+			@ui Function<(i64, bool?)()>? branch = self.host.handlers[view].branch;
+			if (branch != null) {
+				var (_level, isOpen) = branch();
+				return isOpen == false ? view : Handle();
+			}
+			view = self.around(view);
+		}
+		return Handle();
 	}
 
 	/// Runs the command of the view below the pointer with `content`, and returns whether there is one.

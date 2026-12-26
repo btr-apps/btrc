@@ -312,7 +312,7 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 	private bool isOutdated { get => self.patches != Runtime.patchCount(); }
 
 	/// Whether something has to be shown or moved now.
-	bool needsFrame { get => self.isOutdated || self.drops.isScrolling || self.pointing.isWaiting || self.host.motions.isMoving || self.host.needsSync || self.display.isTimed(self.host.bindings); }
+	bool needsFrame { get => self.isOutdated || self.drops.isMoving || self.pointing.isWaiting || self.host.motions.isMoving || self.host.needsSync || self.display.isTimed(self.host.bindings); }
 
 	/// Makes the frame that the backend was asked for. A person sees it at `seenAt`, in nanoseconds on the clock of
 	/// `Clock.monotonicNanos`, and the animations are where they have to be then. The backend calls it with the display's signal, and
@@ -433,7 +433,7 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 	private i64 moveOn(f64 seconds) {
 		self.isAsked = false;
 		self.pointing.tell();
-		self.drops.scroll(self, seconds);
+		self.drops.tick(self, seconds);
 		self.followPatches();
 		self.host.motions.tick(self.host, seconds);
 		return self.sync();
