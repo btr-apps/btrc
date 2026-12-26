@@ -64,7 +64,21 @@ public class AndroidApp {
 	/// Calls `told` each time that the app comes back to the front, on Android's main thread, until `told` returns false.
 	@blocking(threadWait) @send public static void whenShown(@send Function<bool()> told) {
 		MutexGuard<AndroidAppState> guard = AndroidApp.state.lock();
-		guard.value.watch(told);
+		guard.value.watch(false, told);
+	}
+
+	/// Calls `told` each time that a person puts the app away, so that none of its activities is on the screen, on Android's main thread,
+	/// until `told` returns false.
+	@blocking(threadWait) @send public static void whenPutAway(@send Function<bool()> told) {
+		MutexGuard<AndroidAppState> guard = AndroidApp.state.lock();
+		guard.value.watch(true, told);
+	}
+
+	/// The class of the service with which the app's sound goes on when a person puts the app away. It's null if its btrc.toml doesn't say
+	/// `background-sound = true` under `[app]`, and in an APK that btrc's tool hasn't made.
+	@blocking(threadWait) @send public static string? soundService() {
+		string? name = factIn(AndroidApp.requireContext(), "background-sound");
+		return name == "" ? null : name;
 	}
 
 	/// Whether a person lets the app do what `word` stands for. Reading it asks nobody. It throws if `[app.asks]` doesn't have the word.
@@ -127,14 +141,17 @@ public class AndroidApp {
 			return;
 		}
 		try {
-			AndroidApp.note(activity, change);
-			if (change != ActivityChange.Shown) {
+			bool isAway = AndroidApp.note(activity, change);
+			if (change != ActivityChange.Shown && !isAway) {
 				return;
 			}
-			for each in AndroidApp.takeWatchers() {
+			for each in AndroidApp.takeWatchers(isAway) {
 				if (each()) {
-					AndroidApp.whenShown(each);
+					isAway ? AndroidApp.whenPutAway(each) : AndroidApp.whenShown(each);
 				}
+			}
+			if (isAway) {
+				return;
 			}
 			MutexGuard<AndroidAppState> guard = AndroidApp.state.lock();
 			guard.value.goOnSoon();
@@ -156,13 +173,20 @@ public class AndroidApp {
 		AndroidApp.showNext();
 	}
 
-	@send private static void note(Activity activity, ActivityChange change) {
+	/// Returns whether a person has put the app away with that.
+	@send private static bool note(Activity activity, ActivityChange change) {
 		MutexGuard<AndroidAppState> guard = AndroidApp.state.lock();
-		if (change == ActivityChange.Ended) {
-			guard.value.remove(activity);
-		} else {
-			guard.value.setShown(activity, change == ActivityChange.Shown);
+		switch (change) {
+			case ActivityChange.Ended:
+				guard.value.remove(activity);
+			case ActivityChange.Started:
+				guard.value.setVisible(activity, true);
+			case ActivityChange.Stopped:
+				return guard.value.setVisible(activity, false);
+			default:
+				guard.value.setShown(activity, change == ActivityChange.Shown);
 		}
+		return false;
 	}
 
 	/// Shows the next question. One that can't be shown counts as a no, so that nobody waits for ever.
@@ -220,9 +244,9 @@ public class AndroidApp {
 		return guard.value.endedWord();
 	}
 
-	@exclusive @send private static Vector<@send Function<bool()>> takeWatchers() {
+	@exclusive @send private static Vector<@send Function<bool()>> takeWatchers(bool isAway) {
 		MutexGuard<AndroidAppState> guard = AndroidApp.state.lock();
-		return guard.value.takeWatchers();
+		return guard.value.takeWatchers(isAway);
 	}
 
 	@exclusive @send private static Vector<@send Function<void(bool)>> finish() {

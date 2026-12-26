@@ -66,6 +66,12 @@ class AndroidRoutes {
 			}
 			return isUsed.get();
 		});
+		AndroidApp.whenPutAway(() => {
+			if (isUsed.get() && AndroidApp.soundService() == null) {
+				news.tell(AudioSystemEvent.PutAway);
+			}
+			return isUsed.get();
+		});
 	}
 
 	@send ~AndroidRoutes() {
