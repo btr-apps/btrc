@@ -172,14 +172,14 @@ class SubPipe extends Pipe {
         # Passed fresh temporary to non-@closes parameter
         variable = "or have the 'GPUFence' in a variable and close it"
         self.reports_code("E0141", "safeStep(openFence(1));", before=FENCE,
-                          contains="'safeStep' doesn't close the 'GPUFence' that it gets here: mark its parameter 'f' "
+                          contains="'safeStep' doesn't close the 'GPUFence' that it gets here: mark its parameter 1 "
                                    f"with '@closes' and close it there, {variable}")
         stage = "class Stage { %s GPUFence dev; Stage(%s GPUFence dev) { self.dev = dev; } %s }\n"
         self.reports_code("E0141", "Stage s = Stage(openFence(1));", before=FENCE + stage % ("private", "", ""),
                           contains="'Stage' doesn't close the 'GPUFence' that it gets here: mark its parameter 'dev' and "
                                    f"the field that keeps it with '@closes', {variable}")
         self.reports_code("E0141", "step(openFence(1));", before=FENCE + "void step(GPUFence? fence) {}\n",
-                          contains="'step' doesn't close the 'GPUFence' that it gets here: mark its parameter 'fence' ")
+                          contains="'step' doesn't close the 'GPUFence' that it gets here: mark its parameter 1 ")
         # The marks alone aren't enough: the class needs code that closes the field, and what has the object calls it.
         marked = FENCE + stage % ("@closes private", "@closes", "")
         self.reports_code("E0141", "Stage s = Stage(openFence(1));", before=marked,
