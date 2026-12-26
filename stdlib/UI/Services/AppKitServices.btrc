@@ -3,9 +3,11 @@
 //! Backed directly by `NSPasteboard`, `NSMenu`/`NSMenuItem` + `BtrcUiMenuItemTarget`,
 //! `NSOpenPanel`/`NSSavePanel`, and `NSStatusBar`/`NSStatusItem` with zero native C/ObjC shims.
 
+import Library.Core.Reactive.Background;
 import Library.UI.Backends.{AppKitControls, AppKitKeys};
 import Library.UI.Input.Keymap;
 import Library.UI.RawAppKit;
+import Library.UI.Services.{FilePicker, PickedFile};
 
 const i64 MODAL_RESPONSE_OK = 1;
 const f64 VARIABLE_STATUS_ITEM_LENGTH = -1.0;
@@ -20,24 +22,18 @@ NSPasteboard resolvePasteboard(string? boardName) {
 	return pb;
 }
 
-string? platformClipboardReadText(string? boardName) {
-	NSPasteboard pb = resolvePasteboard(boardName);
-	NSString? val = NSPasteboard_stringForType(pb, makeAppKitString("public.utf8-plain-text"));
-	if (val == null) {
-		return null;
-	}
-	return appKitText(val);
+/// Gives `answer` the text of the clipboard, or null if it has none.
+void platformReadClipboard(string? name, @ui Function<void(string?, string)> answer) {
+	NSString? text = NSPasteboard_stringForType(resolvePasteboard(name), makeAppKitString("public.utf8-plain-text"));
+	answer(text == null ? null : appKitText(text), "");
 }
 
-bool platformClipboardWriteText(string text, string? boardName) {
-	NSPasteboard pb = resolvePasteboard(boardName);
-	NSPasteboard_clearContents(pb);
-	return NSPasteboard_setString_forType(pb, makeAppKitString(text), makeAppKitString("public.utf8-plain-text"));
-}
-
-void platformClipboardClear(string? boardName) {
-	NSPasteboard pb = resolvePasteboard(boardName);
-	NSPasteboard_clearContents(pb);
+/// Puts `text` on the clipboard, or nothing for null, and gives `answer` the error, or "".
+void platformWriteClipboard(string? text, string? name, @ui Function<void(string)> answer) {
+	NSPasteboard board = resolvePasteboard(name);
+	NSPasteboard_clearContents(board);
+	bool isDone = text == null || NSPasteboard_setString_forType(board, makeAppKitString(text), makeAppKitString("public.utf8-plain-text"));
+	answer(isDone ? "" : "macOS didn't take the text for the clipboard");
 }
 
 @noThrow (string, u64) parseMenuShortcut(string shortcut) {
@@ -286,48 +282,48 @@ NSArray? makeStringArray(Vector<string> items) {
 	return arr;
 }
 
-void configureSavePanel(NSSavePanel panel, string title, Vector<string> allowedExtensions, string defaultFileName, string initialDir) {
-	if (!title.isEmpty) {
-		NSSavePanel_setTitle(panel, makeAppKitString(title));
+void configureSavePanel(NSSavePanel panel, FilePickerOptions options) {
+	if (!options.title.isEmpty) {
+		NSSavePanel_setTitle(panel, makeAppKitString(options.title));
 	}
 	NSSavePanel_setCanCreateDirectories(panel, true);
-	if (!defaultFileName.isEmpty) {
-		NSSavePanel_setNameFieldStringValue(panel, makeAppKitString(defaultFileName));
+	if (!options.defaultFileName.isEmpty) {
+		NSSavePanel_setNameFieldStringValue(panel, makeAppKitString(options.defaultFileName));
 	}
-	if (!allowedExtensions.isEmpty) {
-		NSArray? exts = makeStringArray(allowedExtensions);
+	if (!options.allowedExtensions.isEmpty) {
+		NSArray? exts = makeStringArray(options.allowedExtensions);
 		if (exts != null) {
 			NSSavePanel_setAllowedFileTypes(panel, exts);
 		}
 	}
-	if (!initialDir.isEmpty) {
-		NSURL? dirURL = NSURL_fileURLWithPath(makeAppKitString(initialDir));
+	if (!options.initialDirectory.isEmpty) {
+		NSURL? dirURL = NSURL_fileURLWithPath(makeAppKitString(options.initialDirectory));
 		if (dirURL != null) {
 			NSSavePanel_setDirectoryURL(panel, dirURL);
 		}
 	}
 }
 
-NSSavePanel makeOpenPanel(string title, bool canChooseFiles, bool canChooseDirectories, bool allowsMultiple, Vector<string> allowedExtensions, string defaultFileName, string initialDir) {
+NSSavePanel makeOpenPanel(FilePickerOptions options) {
 	ensureAppKitApplication();
 	NSSavePanel? panel = NSOpenPanel_openPanel();
 	if (panel == null) {
 		throw PlatformError("NSOpenPanel.openPanel", -1);
 	}
-	NSOpenPanel_setCanChooseFiles(panel, canChooseFiles);
-	NSOpenPanel_setCanChooseDirectories(panel, canChooseDirectories);
-	NSOpenPanel_setAllowsMultipleSelection(panel, allowsMultiple);
-	configureSavePanel(panel, title, allowedExtensions, defaultFileName, initialDir);
+	NSOpenPanel_setCanChooseFiles(panel, options.canChooseFiles);
+	NSOpenPanel_setCanChooseDirectories(panel, options.canChooseDirectories);
+	NSOpenPanel_setAllowsMultipleSelection(panel, options.allowsMultipleSelection);
+	configureSavePanel(panel, options);
 	return panel;
 }
 
-NSSavePanel makeSavePanel(string title, Vector<string> allowedExtensions, string defaultFileName, string initialDir) {
+NSSavePanel makeSavePanel(FilePickerOptions options) {
 	ensureAppKitApplication();
 	NSSavePanel? panel = NSSavePanel_savePanel();
 	if (panel == null) {
 		throw PlatformError("NSSavePanel.savePanel", -1);
 	}
-	configureSavePanel(panel, title, allowedExtensions, defaultFileName, initialDir);
+	configureSavePanel(panel, options);
 	return panel;
 }
 
@@ -398,28 +394,38 @@ void addPath(Vector<string> paths, NSURL? url) {
 	}
 }
 
-/// Asks which files to open. `answer` gets their paths later, or none if the user didn't choose any.
-void platformAskOpen(string title, bool canChooseFiles, bool canChooseDirectories, bool allowsMultiple, Vector<string> allowedExtensions, string defaultFileName, string initialDir, @ui Function<void(Vector<string>)> answer) {
-	PanelQuestion(makeOpenPanel(title, canChooseFiles, canChooseDirectories, allowsMultiple, allowedExtensions, defaultFileName, initialDir), true, answer).ask();
+/// Asks which files to open, and returns. `answer` gets them later, or none if the person didn't choose any.
+void platformAskOpen(FilePickerOptions options, @ui Function<void(Vector<PickedFile>)> answer) {
+	PanelQuestion(makeOpenPanel(options), true, (paths) => {
+		answerPaths(paths, false, answer);
+	}).ask();
 }
 
-/// Asks where to save a file. `answer` gets one path later, or none.
-void platformAskSave(string title, Vector<string> allowedExtensions, string defaultFileName, string initialDir, @ui Function<void(Vector<string>)> answer) {
-	PanelQuestion(makeSavePanel(title, allowedExtensions, defaultFileName, initialDir), false, answer).ask();
+/// Asks where to save a file, and returns. Then `write` writes it, and `answer` gets it, or null and the error, or null and "" if the
+/// person has canceled.
+void platformAskSave(FilePickerOptions options, @ui Function<Run(PickedFile)> write, @ui Function<void(PickedFile?, string)> answer) {
+	PanelQuestion(makeSavePanel(options), false, (paths) => {
+		saveAtPath(paths.isEmpty ? null : paths[0], write, answer);
+	}).ask();
+}
+
+/// Gives `answer` the file that `PickedFile.keep` gave this text for, or none if it's gone.
+void platformReopen(string kept, @ui Function<void(Vector<PickedFile>)> answer) {
+	answerPaths([kept], true, answer);
 }
 
 /// Makes a panel without showing it. Returns whether it has these settings, and its title.
-(bool, Vector<string>) platformProbeOpen(string title, bool canChooseFiles, bool canChooseDirectories, bool allowsMultiple, Vector<string> allowedExtensions, string defaultFileName, string initialDir) {
-	NSSavePanel panel = makeOpenPanel(title, canChooseFiles, canChooseDirectories, allowsMultiple, allowedExtensions, defaultFileName, initialDir);
-	bool same = NSOpenPanel_canChooseFiles(panel) == canChooseFiles && NSOpenPanel_canChooseDirectories(panel) == canChooseDirectories && NSOpenPanel_allowsMultipleSelection(panel) == allowsMultiple;
+(bool, Vector<string>) platformProbeOpen(FilePickerOptions options) {
+	NSSavePanel panel = makeOpenPanel(options);
+	bool same = NSOpenPanel_canChooseFiles(panel) == options.canChooseFiles && NSOpenPanel_canChooseDirectories(panel) == options.canChooseDirectories && NSOpenPanel_allowsMultipleSelection(panel) == options.allowsMultipleSelection;
 	return (same, [appKitText(NSSavePanel_title(panel))]);
 }
 
 /// Makes a panel without showing it. Returns whether it has these settings, and the name of the file in it.
-(bool, string?) platformProbeSave(string title, Vector<string> allowedExtensions, string defaultFileName, string initialDir) {
-	NSSavePanel panel = makeSavePanel(title, allowedExtensions, defaultFileName, initialDir);
+(bool, string?) platformProbeSave(FilePickerOptions options) {
+	NSSavePanel panel = makeSavePanel(options);
 	string name = appKitText(NSSavePanel_nameFieldStringValue(panel));
-	bool same = (defaultFileName.isEmpty || name == defaultFileName) && (title.isEmpty || appKitText(NSSavePanel_title(panel)) == title);
+	bool same = (options.defaultFileName.isEmpty || name == options.defaultFileName) && (options.title.isEmpty || appKitText(NSSavePanel_title(panel)) == options.title);
 	return (same, name.isEmpty ? null : name);
 }
 
