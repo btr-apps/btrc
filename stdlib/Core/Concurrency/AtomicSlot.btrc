@@ -1,6 +1,7 @@
 //! AtomicSlot: a place for one object that two threads hand to each other, of which neither ever waits.
 
 import Library.Core.Concurrency.Atomic;
+import Library.Core.Error;
 
 /// What the state of a slot says: that it's empty, that a thread is putting an object in or taking it out, or that it's full.
 const i64 SLOT_EMPTY = 0;
@@ -37,8 +38,11 @@ public class AtomicSlot<T> {
 	private T? item = null;
 	private const Atomic<i64> state = Atomic<i64>(SLOT_EMPTY);
 
-	/// An empty slot.
-	public AtomicSlot() {}
+	/// A slot with an object in it, or an empty one.
+	public AtomicSlot(@exclusive T? item = null) {
+		self.state.set(item == null ? SLOT_EMPTY : SLOT_FULL, MemoryOrder.Relaxed);
+		self.item = item;
+	}
 
 	/// Whether there is no object in the slot, and none that a thread is just putting in or taking out. Where only one thread
 	/// puts objects in, its next `tryPut` can't fail then.
@@ -63,6 +67,15 @@ public class AtomicSlot<T> {
 		T? item = self.item;
 		self.item = null;
 		self.state.set(SLOT_EMPTY, MemoryOrder.Release);
+		return item;
+	}
+
+	/// The object in the slot, for code that has put one in for exactly one thread. A `StateError` if there is none.
+	@exclusive @send public T take() {
+		T? item = self.tryTake();
+		if (item == null) {
+			throw StateError("the slot is empty");
+		}
 		return item;
 	}
 }

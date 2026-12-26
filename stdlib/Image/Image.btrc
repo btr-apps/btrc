@@ -528,9 +528,20 @@ public class Image {
 		return count;
 	}
 
-	/// An image with a copy of the pixels, which stays as it is when this one changes.
-	public Image clone() {
-		return self.toFormat(self.format, I64_MAX);
+	/// An image with a copy of the pixels, which stays as it is when this one changes. Nothing else leads to it, so it can go to
+	/// another thread, for example in an `AtomicSlot`.
+	@exclusive public Image clone() {
+		ColorProfile? profile = self.profile;
+		ColorProfile? own = null;
+		if (profile != null) {
+			own = profile.clone();
+		}
+		Image copy = Image(self.width, self.height, self.format, self.bytes.clone(), self.colorSpace, own);
+		copy.statedOrientation = self.statedOrientation;
+		copy.backingScale = self.backingScale;
+		copy.fileProblem = self.fileProblem;
+		copy.wholeRows = self.wholeRows;
+		return copy;
 	}
 
 	/// A copy in another format, with the same colors, of at most `maxBytes` bytes.
