@@ -17,6 +17,20 @@ SOCKADDR_UN encodeUnixPath(string path) {
 	return address;
 }
 
+/// The error for a socket file. Winsock has the same one for a path that isn't there as for others, and the file system tells them apart.
+PlatformError unixPathError(PlatformError e, string path) {
+	if (e.code == i32(WSAECONNREFUSED()) || e.code == i32(WSAENETDOWN())) {
+		try {
+			openSocketFile(path, READ_CONTROL());
+		} catch (PlatformError missing) {
+			if (missing.kind == ErrorKind.NotFound) {
+				return missing.at(path);
+			}
+		}
+	}
+	return e.at(path);
+}
+
 /// Connects `sock` to a socket file, waiting as long as it takes.
 void connectUnixSocket(WinSocket sock, string path) {
 	try {
@@ -39,14 +53,77 @@ void connectUnixSocket(WinSocket sock, string path) {
 	}
 }
 
-/// An `AF_UNIX` stream. One thread can write while another waits for something to read.
-class PlatformUnixStream {
+/// A socket together with the alarm that ends the waits at it.
+class WinUnixSocket {
 	@closes private const WinSocket sock;
-	/// The socket file that this program has connected to, or null for a client of its own.
-	private const string? path;
+	@closes private const WinSocket alarm;
 	private const Atomic<bool> ended = Atomic<bool>(false);
 
-	PlatformUnixStream(@closes WinSocket sock, string? path) {
+	private WinUnixSocket(@closes WinSocket sock, @closes WinSocket alarm) {
+		self.sock = sock;
+		self.alarm = alarm;
+	}
+
+	~WinUnixSocket() {
+		self.close();
+	}
+
+	/// Takes over `sock`, also if it throws.
+	static WinUnixSocket own(@closes WinSocket sock) {
+		WinSocket? alarm = null;
+		try {
+			alarm = WinSocket.openAlarm();
+		} catch (IError e) {
+			sock.close();
+			throw e;
+		}
+		return WinUnixSocket(sock, alarm);
+	}
+
+	@send Socket raw() {
+		return self.sock.raw();
+	}
+
+	/// The next client that waits at this one.
+	@exclusive @send WinSocket accept() {
+		return self.sock.accept();
+	}
+
+	@send bool isOwnPeer() {
+		return isOwnPeer(self.sock);
+	}
+
+	/// Whether one of `events`, an error or the end is there by `deadlineNs`.
+	@send bool awaits(i64 events, i64? deadlineNs) {
+		MemoryRange<WSAPOLLFD> waiting = MemoryRange.allocate<WSAPOLLFD>(2);
+		waiting[1] = WSAPOLLFD(self.alarm.id(), i16(POLLIN()), 0);
+		return self.sock.waitFor(waiting, i16(events), deadlineNs) != 0;
+	}
+
+	/// Whether `end` was called.
+	@noThrow @realtime @send bool isEnded { get => self.ended.get(MemoryOrder.Acquire); }
+
+	/// Wakes all who wait here.
+	@noThrow @send void end() {
+		self.ended.set(true, MemoryOrder.Release);
+		self.alarm.ring();
+	}
+
+	@noThrow @realtime @send bool isClosed { get => self.sock.isClosed; }
+
+	@closes @noThrow @send void close() {
+		self.sock.close();
+		self.alarm.close();
+	}
+}
+
+/// An `AF_UNIX` stream. One thread can write while another waits for something to read.
+class PlatformUnixStream {
+	@closes private const WinUnixSocket sock;
+	/// The socket file that this program has connected to, or null for a client of its own.
+	private const string? path;
+
+	PlatformUnixStream(@closes WinUnixSocket sock, string? path) {
 		self.sock = sock;
 		self.path = path;
 	}
@@ -64,27 +141,23 @@ class PlatformUnixStream {
 				sock.close();
 				throw e;
 			}
-			return PlatformUnixStream(sock, path);
+			return PlatformUnixStream(WinUnixSocket.own(sock), path);
 		} catch (PlatformError e) {
-			throw e.at(path);
+			throw unixPathError(e, path);
 		}
 	}
 
 	@inline @realtime @send bool isClosed { get => self.sock.isClosed; }
 
-	@send private bool awaits(i64 events, i64? deadlineNs) {
-		return self.sock.waitFor(MemoryRange.allocate<WSAPOLLFD>(1), i16(events), deadlineNs) != 0;
-	}
-
 	/// Whether there is something to read, or the end, by `deadlineNs`.
 	@send bool isReadable(i64? deadlineNs) {
-		return self.awaits(POLLIN(), deadlineNs);
+		return self.sock.awaits(POLLIN(), deadlineNs);
 	}
 
 	/// Passes over an error after which a call is worth another try, once `events` say so. Throws the others, and a time-out.
 	@send private void waitAgain(PlatformError e, i64 events, i64? deadlineNs, string operation) {
 		if (e.kind == ErrorKind.WouldBlock) {
-			if (!self.awaits(events, deadlineNs)) {
+			if (!self.sock.awaits(events, deadlineNs)) {
 				throw SocketDeadline.timeOut(operation);
 			}
 		} else if (e.kind != ErrorKind.Interrupted) {
@@ -94,7 +167,7 @@ class PlatformUnixStream {
 
 	/// Reads up to `buffer.length` bytes, waiting for the first until `deadlineNs`. Returns 0 at the end.
 	@send i64 read(MemoryRange<u8> buffer, i64? deadlineNs) {
-		while (!buffer.isEmpty && !self.ended.get(MemoryOrder.Acquire)) {
+		while (!buffer.isEmpty && !self.sock.isEnded) {
 			try {
 				return i64(recv(self.sock.raw(), buffer.sliceTo(winSockBytes(buffer.length)), 0));
 			} catch (PlatformError e) {
@@ -122,15 +195,15 @@ class PlatformUnixStream {
 	/// Whether the program at the other end runs as this program's user. Throws if Windows doesn't say so.
 	@send bool hasSameUser() {
 		string? path = self.path;
-		return (path == null || isOwnSocketFile(path)) && isOwnPeer(self.sock);
+		return (path == null || isOwnSocketFile(path)) && self.sock.isOwnPeer();
 	}
 
 	/// Ends both directions, which wakes a thread that waits in `read` or `write`. The socket stays until `close`.
 	@noThrow @send void disconnect() {
-		self.ended.set(true, MemoryOrder.Release);
 		try {
 			shutdown(self.sock.raw(), i32(SD_BOTH()));
 		} catch (IError ignored) {}
+		self.sock.end();
 	}
 
 	@closes @noThrow @send void close() {
@@ -140,11 +213,10 @@ class PlatformUnixStream {
 
 /// An `AF_UNIX` listener, which removes its socket file when it closes.
 class PlatformUnixListener {
-	@closes private const WinSocket sock;
+	@closes private const WinUnixSocket sock;
 	const string path;
-	private const Atomic<bool> stopped = Atomic<bool>(false);
 
-	PlatformUnixListener(@closes WinSocket sock, string path) {
+	PlatformUnixListener(@closes WinUnixSocket sock, string path) {
 		self.sock = sock;
 		self.path = path;
 	}
@@ -162,7 +234,7 @@ class PlatformUnixListener {
 				sock.close();
 				throw e;
 			}
-			PlatformUnixListener listener = PlatformUnixListener(sock, path);
+			PlatformUnixListener listener = PlatformUnixListener(WinUnixSocket.own(sock), path);
 			try {
 				// Nobody can connect before `listen`.
 				restrictSocketFile(path);
@@ -173,7 +245,7 @@ class PlatformUnixListener {
 			}
 			return listener;
 		} catch (PlatformError e) {
-			throw e.at(path);
+			throw unixPathError(e, path);
 		}
 	}
 
@@ -181,20 +253,18 @@ class PlatformUnixListener {
 
 	/// Whether a client is there by `deadlineNs`.
 	@send bool isReadable(i64? deadlineNs) {
-		return self.sock.waitFor(MemoryRange.allocate<WSAPOLLFD>(1), i16(POLLIN()), deadlineNs) != 0;
+		return self.sock.awaits(POLLIN(), deadlineNs);
 	}
 
 	/// The next client, or `null` when none comes by `deadlineNs` or before `stop`.
 	@send PlatformUnixStream? accept(i64? deadlineNs) {
-		while (!self.stopped.get(MemoryOrder.Acquire) && self.isReadable(deadlineNs)) {
+		while (!self.sock.isEnded && self.isReadable(deadlineNs)) {
 			try {
-				PlatformUnixStream client = PlatformUnixStream(self.sock.accept(), null);
-				if (!self.stopped.get(MemoryOrder.Acquire)) {
+				PlatformUnixStream client = PlatformUnixStream(WinUnixSocket.own(self.sock.accept()), null);
+				if (!self.sock.isEnded) {
 					return client;
 				}
-				// This may have been the one that wakes all who wait.
 				client.close();
-				self.wake();
 			} catch (PlatformError e) {
 				// Another thread was quicker, or the client has gone.
 				if (e.kind != ErrorKind.WouldBlock && e.kind != ErrorKind.Interrupted && e.code != i32(WSAECONNRESET())) {
@@ -207,16 +277,7 @@ class PlatformUnixListener {
 
 	/// Makes `accept` return `null`, also the one that waits on another thread.
 	@noThrow @send void stop() {
-		if (self.stopped.trySet(false, true, MemoryOrder.AcquireRelease)) {
-			self.wake();
-		}
-	}
-
-	/// Wakes all threads that wait for a client, with one that nobody accepts after `stop`.
-	@noThrow @send private void wake() {
-		try {
-			PlatformUnixStream.connect(self.path).close();
-		} catch (IError ignored) {}
+		self.sock.end();
 	}
 
 	/// Removes the file before it closes the socket, so that nobody else can have bound the path by then.

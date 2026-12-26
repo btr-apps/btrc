@@ -543,7 +543,7 @@ symbols = [
 	"GetSecurityDescriptorControl", "SE_DACL_PROTECTED", "SE_FILE_OBJECT", "DACL_SECURITY_INFORMATION",
 	"CreateSymbolicLinkW", "GetFinalPathNameByHandleW", "GetCurrentDirectoryW", "SetCurrentDirectoryW",
 	"GetFileInformationByHandleEx", "FileAttributeTagInfo", "FileFullDirectoryInfo", "GetFileAttributesExW", "GetFileExInfoStandard", "GetDiskFreeSpaceExW",
-	"DeviceIoControl", "FSCTL_GET_REPARSE_POINT", "MAXIMUM_REPARSE_DATA_BUFFER_SIZE", "ERROR_NOT_A_REPARSE_POINT",
+	"DeviceIoControl", "FSCTL_GET_REPARSE_POINT", "MAXIMUM_REPARSE_DATA_BUFFER_SIZE", "ERROR_NOT_A_REPARSE_POINT", "ERROR_CANT_ACCESS_FILE",
 	"IO_REPARSE_TAG_SYMLINK", "IO_REPARSE_TAG_MOUNT_POINT",
 	"SetFileInformationByHandle", "FileRenameInfoEx", "FILE_RENAME_FLAG_REPLACE_IF_EXISTS", "FILE_RENAME_FLAG_POSIX_SEMANTICS",
 	"FileDispositionInfo", "FileDispositionInfoEx", "FILE_DISPOSITION_FLAG_DELETE",

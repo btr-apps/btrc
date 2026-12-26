@@ -1,8 +1,8 @@
 //! SocketWindows: TCP and UDP sockets through Winsock.
 
 import Library.Core.Concurrency.Atomic;
+import Library.Net.{IPAddr, SocketAddr};
 import Library.Net.RawWinNet;
-import Library.Net.SocketAddr;
 import Library.Net.SocketDeadline;
 
 const u16 WIN_WINSOCK_VERSION_2_2 = 0x0202;
@@ -114,6 +114,32 @@ class WinSocket {
 		return WinSocket.own(WinSocket.openSocket(AF_UNIX(), SOCK_STREAM(), 0));
 	}
 
+	/// Opens one that wakes who waits at another: `shutdown` wakes nobody on Windows. It's connected to itself, so that nobody else can send
+	/// to it, and has nothing to read before `ring`.
+	static WinSocket openAlarm() {
+		SocketAddr any = SocketAddr.v4(IPv4Addr.localhost(), 0);
+		WinSocket sock = WinSocket.open(any, SOCK_DGRAM(), IPPROTO_UDP());
+		try {
+			MemoryRange<i32> on = MemoryRange.allocate<i32>(1);
+			on[0] = 1;
+			setsockopt(sock.raw(), i32(SOL_SOCKET()), i32(SO_EXCLUSIVEADDRUSE()), on.asBytes());
+			bind(sock.raw(), encodeWinSockAddr(any), winSockAddrLength(any));
+			SocketAddr own = sock.localAddr();
+			connect(sock.raw(), encodeWinSockAddr(own), winSockAddrLength(own));
+		} catch (IError e) {
+			sock.close();
+			throw e;
+		}
+		return sock;
+	}
+
+	/// Wakes all who wait with this one as their alarm, and all who begin to later.
+	@noThrow @send void ring() {
+		try {
+			send(self.raw(), MemoryRange.allocate<u8>(1), 0);
+		} catch (IError ignored) {}
+	}
+
 	/// The next client that waits at this one.
 	@exclusive @send WinSocket accept() {
 		Socket client = accept(self.raw());
@@ -153,14 +179,15 @@ class WinSocket {
 	}
 
 	/// Waits for any of `events`, an error or a hang-up, returning what happened or 0 once the deadline has passed. `waiting` has room for
-	/// one entry.
+	/// one entry. A second one is that of an alarm, which counts as a hang-up once it rings.
 	@send i16 waitFor(MemoryRange<WSAPOLLFD> waiting, i16 events, i64? deadlineNs) {
 		while (true) {
 			waiting[0] = WSAPOLLFD(self.id(), events, 0);
 			i32 waitMs = SocketDeadline.pollMs(deadlineNs);
 			try {
 				if (WSAPoll(waiting, waitMs) > 0) {
-					return waiting[0].revents;
+					bool isEnded = waiting.length > 1 && waiting[1].revents != 0;
+					return waiting[0].revents | (isEnded ? i16(POLLHUP()) : 0);
 				}
 				if (waitMs == 0) {
 					return 0;

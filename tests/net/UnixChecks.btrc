@@ -35,6 +35,7 @@ void withBoth(string path, Function<void(UnixStream, UnixStream)> use) {
 /// Lines in both directions, and the end.
 void talksOver(string path) {
 	withBoth(path, (client, server) => {
+		Expect.isTrue(File.exists(path));
 		client.sendLine("hello");
 		Expect.equal(server.recvLine() || "", "hello");
 		server.sendLine("and back");
@@ -86,6 +87,7 @@ void leavesOldFiles(string path) {
 		File.remove(path);
 	}
 	Expect.isTrue(kindOf(() => UnixStream.connect(path).close()) == ErrorKind.NotFound);
+	Expect.isTrue(kindOf(() => UnixListener.bind(f"none/{path}").close()) == ErrorKind.NotFound);
 }
 
 /// A listener that several threads wait at. It closes when none has it any more.
