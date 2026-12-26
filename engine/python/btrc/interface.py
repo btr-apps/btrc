@@ -79,11 +79,6 @@ def renumber(node: list, number: Callable[[int], int]) -> list:
     return node
 
 
-def operator_arity(language: Language, owner: str | None, declared: dict) -> int | None:
-    """The parameter count of a member operator declaration, or None for any other declaration."""
-    return len(declared["parameters"]) if owner and declared["name"] in language.operators else None
-
-
 def interface(language: Language, node: list, found: dict, access: str = "", inlined: bool = False,
               accessor: str = "", weak: bool = False, closes: bool = False, rng: list | None = None,
               mut: bool = False, align: int = 0) -> dict:

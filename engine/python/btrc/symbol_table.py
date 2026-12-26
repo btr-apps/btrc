@@ -496,6 +496,22 @@ def usable(table: dict, path: str, other: str, declared: dict) -> bool:
     return declared["access"] == "public" or table["owner"][other] == table["owner"][path]
 
 
+def repeated(language: Language, declarations: list[dict]) -> set[tuple[str, int]]:
+    """The declarations of a file with a name that one before them has, each by its label and number. An operator can
+    be there once for each number of operands, and a property once with each accessor. A field of a type is none of
+    them, but it has a number, so only the accessors that are derived from it can be the first ones after it."""
+    seen, found = {}, set()
+    for each in declarations:
+        said, before = each["declares"], seen.setdefault(each["label"], [])
+        operator = each["owner"] and said["name"] in language.operators
+        form = len(said["parameters"]) if operator else said.get("accessor") or None
+        if not each["n"] or (before or said.get("derived")) and form not in before and None not in (form, *before):
+            before.append(form)
+        elif said["name"] is not None:
+            found.add((each["label"], each["n"]))
+    return found
+
+
 def named(types: list) -> set[str]:
     """Every type that some types name: each one's own name, and those of its type arguments."""
     return {name for each in types if each for name in TYPE_NAME.findall(each)}
