@@ -23,6 +23,22 @@ public struct PlacedGlyph {
 	public const f32 y;
 	/// Where the letter starts in the text, in bytes.
 	public const i32 at;
+	/// What has the outline, or null for the font of the text.
+	public const IGlyphShapes? shapes = null;
+}
+
+/// A letter from somewhere else than the font of its text.
+public struct OtherLetter {
+	public const IGlyphShapes shapes;
+	public const i64 glyph;
+	/// How far it is from its origin to that of the next letter, as part of the text's size.
+	public const f64 width;
+}
+
+/// Where a text gets the letters that its font lacks.
+public interface ILetterSource {
+	/// The letter in the bytes of `text` from `start` to before `end`, which are one with all that belongs to it. Null if it isn't here.
+	OtherLetter? letterFor(string text, i64 start, i64 end);
 }
 
 /// How a line of text is set.
@@ -34,6 +50,8 @@ public struct LineSetting {
 	public const f64 wordSpace = 0.0;
 	/// Whether all digits are equally wide, for numbers that change in place or stand below each other.
 	public const bool hasEqualDigits = false;
+	/// Where the letters come from that the font lacks. Without this, or if it isn't there either, the font shows its own sign for that.
+	public const ILetterSource? others = null;
 }
 
 /// A font at one setting of its axes. Nothing in it changes. All lengths are parts of the text's size.
@@ -107,12 +125,11 @@ public class FontFace implements IGlyphShapes {
 		FontPen pen = FontPen(self, setting);
 		i64 at = start;
 		while (at < end) {
-			var (code, size) = UTF8.decodeNextString(text, at);
-			f64 place = pen.add(i64(code));
+			i64 next = pen.addNext(text, at);
 			if (into != null && pen.isSeen) {
-				into.push(PlacedGlyph(u16(pen.glyph), f32(x + place), f32(y), i32(at)));
+				into.push(pen.placed(x, y, at));
 			}
-			at += Math.max(1, size);
+			at = next;
 		}
 		return pen.length;
 	}
@@ -129,8 +146,11 @@ const i64 NO_BREAK_SPACE = 0xA0;
 public struct FontPen {
 	private const FontFace? face;
 	private const LineSetting setting;
-	/// The last letter's outline, or -1 at the start.
+	/// The last letter's outline, or -1 at the start. It's one of the font, unless `shapes` says what else has it.
 	public i64 glyph = -1;
+	private IGlyphShapes? shapes = null;
+	/// Where the origin of the last letter is.
+	private f64 place = 0.0;
 	/// Whether the last code point has something to draw. A space hasn't, and one that only says where a line may end has no width either.
 	public bool isSeen = false;
 	/// How long the line is so far, without the space after its last letter.
@@ -148,30 +168,62 @@ public struct FontPen {
 		bool isSpace = code == SPACE || code == NO_BREAK_SPACE || code == TAB;
 		self.isSeen = !isSpace && !isOnlySign(code);
 		if (!self.isSeen && !isSpace) {
-			return self.length + self.after;
+			self.place = self.next;
+			return self.place;
 		}
 		FontFace? face = self.face;
 		f64 size = self.setting.size;
-		f64 place = self.length + self.after;
+		f64 place = self.next;
 		if (face == null) {
 			self.length = place + PLAIN_WIDTH * f64(Unicode.charWidth(i32(code))) * size;
 		} else {
 			i64 next = face.glyphOf(isSpace ? SPACE : code, self.setting.hasEqualDigits);
-			place += self.glyph < 0 ? 0.0 : f64(face.between(self.glyph, next)) * size;
+			place += self.glyph < 0 || self.shapes != null ? 0.0 : f64(face.between(self.glyph, next)) * size;
 			self.length = place + f64(face.widthOf(next)) * size;
 			self.glyph = next;
+			self.shapes = null;
 		}
 		self.after = (self.setting.tracking + (isSpace ? self.setting.wordSpace : 0.0)) * size;
+		self.place = place;
 		return place;
 	}
+
+	/// Goes past the letter of `text` at the byte `at`, and returns where the next one starts. One that the font lacks comes from elsewhere, and
+	/// then it's all that belongs together.
+	@mut public i64 addNext(string text, i64 at) {
+		var (code, bytes) = UTF8.decodeNextString(text, at);
+		FontFace? face = self.face;
+		ILetterSource? others = self.setting.others;
+		if (code >= 0x80 && face != null && others != null && !isOnlySign(i64(code)) && face.glyphOf(i64(code)) == 0) {
+			i64 end = Unicode.graphemeEnd(text, at);
+			OtherLetter? other = others.letterFor(text, at, end);
+			if (other != null) {
+				self.place = self.next;
+				self.length = self.place + other.width * self.setting.size;
+				self.after = self.setting.tracking * self.setting.size;
+				self.glyph = other.glyph;
+				self.shapes = other.shapes;
+				self.isSeen = true;
+				return end;
+			}
+		}
+		self.add(i64(code));
+		return at + Math.max(1, bytes);
+	}
+
+	/// The last letter in its place, for a line that begins at `(x, y)`. It starts at the byte `at` of its text.
+	public PlacedGlyph placed(f64 x, f64 y, i64 at) {
+		return PlacedGlyph(u16(self.glyph), f32(x + self.place), f32(y), i32(at), self.shapes);
+	}
+
+	/// Where the next letter begins, unless it stands closer to the last one than others do. That is also where a caret stands.
+	public f64 next { get => self.length + self.after; }
 
 	/// Goes past the bytes of `text` from `start` to before `end`.
 	@mut public void addText(string text, i64 start, i64 end) {
 		i64 at = start;
 		while (at < end) {
-			var (code, size) = UTF8.decodeNextString(text, at);
-			self.add(i64(code));
-			at += Math.max(1, size);
+			at = self.addNext(text, at);
 		}
 	}
 }
