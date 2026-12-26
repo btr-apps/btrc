@@ -95,6 +95,9 @@ class Motions {
 	/// Whether something moves, so that the window needs the next frame.
 	bool isMoving { get => self.count > 0; }
 
+	/// Another number in each frame.
+	i64 frameNumber { get => self.frame; }
+
 	/// Lets what changes in the next frame be at its end at once. It's for a change that a person makes by hand, such as the edge of a
 	/// window or a divider that is dragged, and for a change of everything, such as another theme.
 	void moveAtOnce() {
@@ -367,12 +370,19 @@ class Motions {
 		if (slot == null || isThere == isVisible) {
 			return;
 		}
-		u8 spring = self.springNow(host, slot);
-		if (spring == 0) {
+		self.fade(host, node, isVisible, self.springNow(host, slot));
+	}
+
+	/// The same on `spring`, or at once when that is 0.
+	void fade(ControlHost host, Handle<View> node, bool isVisible, u8 spring) {
+		i64? slot = host.tree.slotOf(node);
+		if (slot == null || spring == 0) {
 			self.endOpacity(host, node);
 			host.tree.setVisible(node, isVisible);
 			return;
 		}
+		self.fit(host.tree.slotCapacity);
+		self.know(slot, node);
 		f64 whole = (self.parts[slot] & OPACITY_BIT) == 0 ? host.tree.opacityOf(node) : self.opacities[slot];
 		if (!isVisible) {
 			host.tree.setLeaving(node, true);
@@ -401,7 +411,7 @@ class Motions {
 		i64? slot = host.tree.slotOf(node);
 		if (slot != null && slot < self.nodes.length && self.nodes[slot] == node && (self.parts[slot] & OPACITY_BIT) != 0) {
 			self.stop(slot, OPACITY_BIT);
-			self.showOpacity(host.tree, slot, node);
+			self.showOpacity(host, slot, node);
 		}
 	}
 
@@ -460,6 +470,30 @@ class Motions {
 	@ui private Color shadeNow(i64 slot, i64 part, Color end) {
 		f32x4 left = f32x4(f32(self.awayOf(slot, part)), f32(self.awayOf(slot, part + 1)), f32(self.awayOf(slot, part + 2)), f32(self.awayOf(slot, part + 3)));
 		return colorOf(lightOf(end) + left);
+	}
+
+	// The rows of a list.
+
+	/// The spring on which the rows of `list` go to their new places, or 0 when they're there at once. It's the list's own, since what
+	/// scrolls doesn't follow the spring of a view around it.
+	u8 springOfRows(ControlHost host, Handle<View> list) {
+		i64 slot = host.tree.slotOf(list) || -1;
+		bool isKnown = slot >= 0 && slot < self.nodes.length && self.nodes[slot] == list;
+		return !isKnown || self.isAtOnce || self.isReduced || self.born[slot] == self.frame ? 0 : self.own[slot];
+	}
+
+	/// Lets `row`, which has its new place, be seen `away` from where it's seen now, and go to its place from there on `spring`.
+	void glideFrom(ControlHost host, Handle<View> row, Point away, u8 spring) {
+		i64? slot = host.tree.slotOf(row);
+		if (slot == null || spring == 0 || away.x == 0.0 && away.y == 0.0) {
+			return;
+		}
+		self.fit(host.tree.slotCapacity);
+		self.know(slot, row);
+		// The cell can be where it was, with another item that comes from somewhere else.
+		host.layout.frame.invalidateSlot(slot);
+		self.pushIf(slot, MOVING_X, away.x, spring);
+		self.pushIf(slot, MOVING_Y, away.y, spring);
 	}
 
 	// Scrolling to something.
@@ -586,7 +620,7 @@ class Motions {
 	private void showLook(ControlHost host, i64 slot, Handle<View> node, u32 moved) {
 		ViewTree tree = host.tree;
 		if ((moved & OPACITY_BIT) != 0) {
-			self.showOpacity(tree, slot, node);
+			self.showOpacity(host, slot, node);
 		}
 		if ((moved & BACKGROUND_BITS) != 0) {
 			bool isThere = (self.parts[slot] & BACKGROUND_BITS) == 0;
@@ -615,7 +649,8 @@ class Motions {
 		}
 	}
 
-	private void showOpacity(ViewTree tree, i64 slot, Handle<View> node) {
+	private void showOpacity(ControlHost host, i64 slot, Handle<View> node) {
+		ViewTree tree = host.tree;
 		bool isLeaving = tree.isLeaving(node);
 		if ((self.parts[slot] & OPACITY_BIT) != 0) {
 			tree.setOpacity(node, (isLeaving ? 0.0 : self.opacities[slot]) + self.awayOf(slot, MOVING_OPACITY));
@@ -626,6 +661,10 @@ class Motions {
 			tree.setLeaving(node, false);
 		}
 		tree.setOpacity(node, self.opacities[slot]);
+		@ui Function<void()>? gone = isLeaving ? host.handlers[node].gone : null;
+		if (gone != null) {
+			gone();
+		}
 	}
 
 	/// Lets all that moves be at its end with the next frame, as when a person wants no motion any more.

@@ -445,6 +445,12 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 		self.active.value = isActive;
 	}
 
+	/// Says that a person may be able to have more windows of the app now, or no longer, as when a phone is unfolded or the app moves to another
+	/// display. A backend calls it when `hasManyWindows` may have another answer. "New Window" then comes or goes with it.
+	public void windowsMayHaveChanged() {
+		self.app?.windowsMayHaveChanged();
+	}
+
 	/// Says that this is the window that a person uses now, if the app has several.
 	private void useCommands() {
 		RunningApp? app = self.app;

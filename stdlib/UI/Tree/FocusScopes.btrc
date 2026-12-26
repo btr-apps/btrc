@@ -248,7 +248,7 @@ class FocusScopes {
 		bool isInView = true;
 		Handle<View> viewport = viewportAround(host, self.focused);
 		while (!viewport.isNone) {
-			Rect shown = host.layout.frame.rectOf(host.tree, viewport) || Rect();
+			Rect shown = host.layout.shownOf(host.tree, viewport) || Rect();
 			around = Size(around.width + shown.width, around.height + shown.height);
 			isInView = isInView && place.right > shown.x && place.x < shown.right && place.bottom > shown.y && place.y < shown.bottom;
 			viewport = viewportAround(host, viewport);

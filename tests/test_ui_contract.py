@@ -660,6 +660,33 @@ void main() {
 }
 """
 
+# What a backend hears of a field in a form, which is the only one that has its lines from its row.
+FIELDS = RENEWED[:RENEWED.index("void main()")].replace("import Library.UI.Tree.{ControlHost, Session, ViewTree};", "import Library.UI.Tree.{ControlHost, Session, TextParts, ViewTree};") + """
+string heard(Told backend, UISession session, View field) {
+	u64 told = backend.told[field.handle] || 0;
+	TextAlign? align = textAlignOf(session.tree, field.handle);
+	string place = align == null ? "the system's" : align == TextAlign.End ? "end" : "start";
+	backend.told.clear();
+	return f"{(told & PROP_BIT_TEXT_ALIGN) != 0 ? "told" : "not told"}: {place}";
+}
+
+void main() {
+	Told backend = Told();
+	UISession session = UISession.withBackend(backend, 480.0, 200.0, 60.0);
+	try {
+		State<string> text = State("Berlin");
+		View field = UI.textField(text, "City").labeled("City");
+		UI.window("Fields", 480.0, 200.0).body(UI.form([UI.section("Place", [field])])).mount(session.host);
+		Vector<f64> widths = [480.0, 130.0, 131.0, 480.0];
+		for width in widths {
+			session.dispatchEvent(UISyntheticEvent.Resize(width, 200.0));
+			session.sync();
+			Console.print(f"{width} {heard(backend, session, field)}");
+		}
+	} finally { session.close(); }
+}
+"""
+
 # Counts how often the layout asks for the size of a text, for a person who has the texts one and a half times as large.
 QUESTIONS = MARGINS[:MARGINS.index("string placeOf(")].replace("import Library.UI.Items.ItemLayout;", "import Library.UI.Items.{Item, ItemLayout};").replace("ITextMeasurer texts { get => DrawnTextMeasurer(); }", "ITextMeasurer texts { get; private set; } = Asked();").replace("class Told", """class Asked implements ITextMeasurer {
 	public i64 questions = 0;
@@ -711,6 +738,32 @@ void main() {
 
 WINDOWS = WINDOWS.replace("TOLD", RENEWED[RENEWED.index("class Told"):RENEWED.index("void main()")])
 
+# A phone that can have more windows only while it's unfolded.
+FOLDED = WINDOWS[:WINDOWS.index("struct Kept")].replace(
+    "public bool hasManyWindows { get => true; }", "public bool isOpen = false;\n\tpublic bool hasManyWindows { get => self.isOpen; }") + """
+void main() {
+	Quiet system = Quiet(null);
+	useApplication(system);
+	Commands? app = null;
+	system.person = (quiet) => {
+		UISession? session = quiet.backends[0].session;
+		Commands? commands = app;
+		if (session == null || commands == null) { return; }
+		for isOpen in [false, true, true, false, true] {
+			quiet.isOpen = isOpen;
+			i64 before = commands.listRevision;
+			session.windowsMayHaveChanged();
+			Console.print(f"{isOpen}: {string.join(commands.all().map<string>((each) => f"{each.name} {each.shortcut}"), ", ")}, changed {commands.listRevision - before}");
+		}
+	};
+	UI.run((commands) => {
+		app = commands;
+		commands.action("song.save", "Save", () => {}, shortcut = "Primary+S", menu = "File");
+		return [UI.window("Songs", 300, 300).body(UI.label("songs"))];
+	}, newWindow = (_commands) => UI.window("More", 300, 300));
+}
+"""
+
 
 class Contract(test_stdlib_ui.UiProgram):
     def test_a_label_follows_every_value_that_it_can_read(self):
@@ -743,6 +796,14 @@ class Contract(test_stdlib_ui.UiProgram):
             # These don't start, so nothing is built.
             "btrc.toml says `many-windows = true` under [app], but the app has one window, and UI.run got no `newWindow`", none, none])
 
+    def test_new_window_comes_and_goes_with_what_the_system_can_do(self):
+        """It's always the first command, and nothing changes when the answer is the same."""
+        less, more = "song.save Primary+S", "window.new Primary+N, song.save Primary+S"
+        lines = self._run_ui_prog(FOLDED)
+        self.assertEqual([each.rpartition(", changed ")[0] for each in lines], [
+            f"false: {less}", f"true: {more}", f"true: {more}", f"false: {less}", f"true: {more}"])
+        self.assertEqual([each.endswith(" 0") for each in lines], [True, False, True, False, False])
+
     def test_a_command_asks_in_the_window_that_is_used(self):
         """A press on a control, or the keys that the system gives a window, say which one that is. A dialog blocks the window that it's in,
         and not what belongs to the app."""
@@ -774,6 +835,10 @@ class Contract(test_stdlib_ui.UiProgram):
             "none: 0 to 200, nothing in it; then 0 to 200, nothing in it", "less than the selection: 4 to 196, 4 to 196; then 0 to 200, 4 to 196",
             "a grid: 0 to 100, nothing in it; then 0 to 100, nothing in it"])
 
+    def test_a_backend_hears_where_the_text_of_a_field_in_a_form_lies(self):
+        """At its start, and whenever its row changes between beside and below, but not for each new width."""
+        self.assertEqual(self._run_ui_prog(FIELDS), ["480 told: end", "130 told: start", "131 not told: start", "480 told: end"])
+
     def test_a_text_in_a_row_is_the_row_and_nobody_measures_it(self):
         """The list has given the row its size, so the backend isn't asked. A row that a person can press or that has a color stands in a
         box from side to side. Only a row that is as high as its text needs a measurement."""
@@ -802,8 +867,8 @@ class Contract(test_stdlib_ui.UiProgram):
             "a long content: | 185, over it none 200", "a short content: none 200, over it none 200",
             "a wide content: _ 500, over it none 500", "as large as the view: none 200, over it none 200",
             "a bit higher: |_ 200, over it none 200", "narrower and higher: | 185, over it none 200",
-            "many rows: |, a cell 185 by 20, scrolled to 0 19800", "few rows: none, a cell 200 by 20, scrolled to 0 0",
-            "one more: |, a cell 185 by 20, scrolled to 0 20", "beside each other: _, a cell 50 by 185, scrolled to 1300 0",
+            "many rows: |, a cell 153 by 20, scrolled to 0 19800", "few rows: none, a cell 168 by 20, scrolled to 0 0",
+            "one more: |, a cell 153 by 20, scrolled to 0 20", "beside each other: _, a cell 50 by 185, scrolled to 1300 0",
             "a grid: |, a cell 37 by 37, scrolled to 0 22",
             "higher and lower: 2 changes, 0 heights with another bar than before, 0 cut off, | and none"])
 
