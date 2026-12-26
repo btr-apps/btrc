@@ -56,6 +56,10 @@ modules = [
 	{ module = "Library.System.ExecutablePathBackend", os = ["linux", "android"], file = "ExecutablePathLinux.btrc" },
 	{ module = "Library.System.ExecutablePathBackend", os = ["windows"], file = "ExecutablePathWindows.btrc" },
 	{ module = "Library.System.ExecutablePathBackend", os = ["web"], file = "ExecutablePathWeb.btrc" },
+	{ module = "Library.System.ComputerBackend", os = ["macos"], file = "ComputerMac.btrc" },
+	{ module = "Library.System.ComputerBackend", os = ["linux", "android"], file = "ComputerLinux.btrc" },
+	{ module = "Library.System.ComputerBackend", os = ["windows"], file = "ComputerWindows.btrc" },
+	{ module = "Library.System.ComputerBackend", os = ["ios", "ipados", "web"], file = "ComputerUnknown.btrc" },
 	{ module = "Library.System.PowerBackend", os = ["macos"], file = "PowerMac.btrc" },
 	{ module = "Library.System.PowerBackend", os = ["ios", "ipados"], file = "PowerAppleMobile.btrc" },
 	{ module = "Library.System.PowerBackend", os = ["linux", "android"], file = "PowerLinux.btrc" },
@@ -121,6 +125,23 @@ status = "none"
 [native.bindings.overrides.task_info.parameters]
 arg2 = "handle:mach_task_basic_info_data_t"
 arg3 = "inout"
+
+# The work of the whole computer. A name of the computer is counted, so it's given back.
+[[native.bindings]]
+module = "Library.System.RawMachHost"
+os = ["macos"]
+sdk-header = ["mach/mach.h", "mach/mach_traps.h", "mach/mach_host.h", "mach/processor_info.h", "mach/vm_statistics.h", "mach/vm_map.h"]
+symbols = [
+	"mach_host_self", "task_self_trap", "mach_port_deallocate", "host_page_size", "host_processor_info", "vm_deallocate", "host_statistics64",
+	"PROCESSOR_CPU_LOAD_INFO", "CPU_STATE_MAX", "CPU_STATE_IDLE", "HOST_VM_INFO64",
+]
+
+[native.bindings.overrides]
+mach_port_deallocate.status = "none"
+vm_deallocate.status = "none"
+host_page_size.parameters = { arg1 = "out" }
+host_processor_info.parameters = { arg2 = "out", arg3 = "out_view:ForeignReadView", arg4 = "out" }
+host_statistics64.parameters = { arg2 = "handle:vm_statistics64_data_t", arg3 = "inout" }
 
 # What names a process and never a later one with the same number. macOS can send a signal by it since 14.2, so a program looks for that
 # function when it runs. `dlopen` without a path opens nothing: it gives what this program has loaded, in which `dlsym` looks.
@@ -780,7 +801,7 @@ module = "Library.System.RawWinPseudo"
 os = ["windows"]
 sdk-header = ["windows.h", "processthreadsapi.h", "psapi.h"]
 symbols = [
-	"GetCurrentProcess", "GetProcessMemoryInfo", "GetProcessTimes",
+	"GetCurrentProcess", "GetProcessMemoryInfo", "GetProcessTimes", "GetSystemTimes", "GlobalMemoryStatusEx",
 	"GetStdHandle", "GetFileType", "GetConsoleMode", "SetConsoleMode", "ReadConsoleW", "WriteConsoleW", "ReadFile", "WriteFile",
 	"STD_INPUT_HANDLE", "STD_OUTPUT_HANDLE", "STD_ERROR_HANDLE", "FILE_TYPE_CHAR",
 	"ENABLE_PROCESSED_OUTPUT", "ENABLE_VIRTUAL_TERMINAL_PROCESSING",
@@ -792,6 +813,7 @@ WinReadConsoleControl = { types = ["PCONSOLE_READCONSOLE_CONTROL"], ownership = 
 
 [native.bindings.fields]
 "PROCESS_MEMORY_COUNTERS.cb" = "size"
+"MEMORYSTATUSEX.dwLength" = "size"
 
 [native.bindings.overrides.GetProcessMemoryInfo.parameters]
 arg1 = "handle:PROCESS_MEMORY_COUNTERS"
@@ -800,6 +822,12 @@ arg1 = "out"
 arg2 = "out"
 arg3 = "out"
 arg4 = "out"
+[native.bindings.overrides.GetSystemTimes.parameters]
+arg0 = "out"
+arg1 = "out"
+arg2 = "out"
+[native.bindings.overrides.GlobalMemoryStatusEx.parameters]
+arg0 = "handle:MEMORYSTATUSEX"
 [native.bindings.overrides.GetCurrentProcess]
 status = "none"
 [native.bindings.overrides.GetStdHandle]
