@@ -129,7 +129,7 @@ class Tools(unittest.TestCase):
             tools.tool(self.store, "greet")
 
     def test_a_tool_that_needs_itself_is_an_error(self):
-        """A tool can need others while it's built: one with Library.System has headers, which tools/header-reader reads."""
+        """A tool can need others while it's built: one with Library.System has headers, which tools/binder reads."""
         with mock.patch.dict(os.environ, {"BTRC_TOOL": "greet other"}), self.assertRaisesRegex(
                 BuildError, "tools/other can't be built from a package that needs tools/greet"):
             tools.tool(self.store, "greet")

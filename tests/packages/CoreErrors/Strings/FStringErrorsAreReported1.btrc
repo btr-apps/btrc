@@ -1,4 +1,4 @@
-//! Moved from test_strings.Strings.
+//! Strings and string literals: UTF-8 bytes, escaping, optionals and prelude resolution.
 
 class Plain {
 	public i64 n = 1;

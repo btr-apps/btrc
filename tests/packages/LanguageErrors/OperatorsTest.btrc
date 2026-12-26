@@ -1,4 +1,4 @@
-//! Moved from test_operators.Operators.
+//! Operators on classes, derived comparisons, indexing, and Map/Vector/string operators.
 
 class Box {
 	public i64 v;

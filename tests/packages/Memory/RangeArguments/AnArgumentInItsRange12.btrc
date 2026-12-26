@@ -1,4 +1,5 @@
-//! Moved from test_range_arguments.RangeArguments.
+//! An argument has to be proven to be in the range of its parameter wherever a program can write a call, because the function that takes it
+//! uses it without a check.
 
 import Library.Testing.Test;
 

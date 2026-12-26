@@ -1,0 +1,145 @@
+# The tests in Python that btrc tests have taken the place of, each with a digest of what it was then, and the literal ones that
+# stay, with the reason. move.py writes this file.
+
+[moved]
+"test_soundness.Soundness.test_a_closure_can_be_a_call_that_returns_nothing" = { digest = "c931e263a1f01196", tests = ["Memory aClosureCanBeACallThatReturnsNothing"] }
+"test_soundness.Soundness.test_a_closure_that_changes_a_field_leaves_what_is_known_about_its_variable" = { digest = "37c4d870ff169fb3", tests = ["Memory aClosureThatChangesAFieldLeavesWhatIsKnownAboutItsVariable"] }
+"test_soundness.Soundness.test_a_constant_of_a_struct_is_read_where_its_type_has_no_name" = { digest = "74ed3a853b6dea8e", tests = ["Memory aConstantOfAStructIsReadWhereItsTypeHasNoName"] }
+"test_soundness.Soundness.test_a_container_or_text_takes_one_allocation_until_it_has_values" = { digest = "038dd23169a3f10a", tests = ["Memory aContainerOrTextTakesOneAllocationUntilItHasValues"] }
+"test_soundness.Soundness.test_a_destructor_can_use_a_map_of_the_object_that_had_its_own" = { digest = "b81bfe62c207948b", tests = ["Memory aDestructorCanUseAMapOfTheObjectThatHadItsOwn"] }
+"test_soundness.Soundness.test_a_destructor_leaves_the_error_that_is_on_its_way_out_alone" = { digest = "5cf9207fd97a0153", tests = ["Memory aDestructorLeavesTheErrorThatIsOnItsWayOutAlone1", "Memory aDestructorLeavesTheErrorThatIsOnItsWayOutAlone2"] }
+"test_soundness.Soundness.test_a_key_that_changes_the_map_while_it_is_compared" = { digest = "986713b477f32406", tests = ["Memory aKeyThatChangesTheMapWhileItIsCompared"] }
+"test_soundness.Soundness.test_a_list_can_have_more_items_than_python_can_nest" = { digest = "faf39a931a23eafa", tests = ["Memory aListCanHaveMoreItemsThanPythonCanNest"] }
+"test_soundness.Soundness.test_a_long_text_is_written_in_pieces_that_c_guarantees" = { digest = "fdd5468f09eb42cc", tests = ["Memory aLongTextIsWrittenInPiecesThatCGuarantees"] }
+"test_soundness.Soundness.test_a_loop_keeps_a_null_check_of_what_it_only_reads" = { digest = "8c3add482bd06a7a", tests = ["Memory aLoopKeepsANullCheckOfWhatItOnlyReads"] }
+"test_soundness.Soundness.test_a_release_ends_what_is_proven_about_a_length" = { digest = "a4101b99101329ba", tests = ["Memory aReleaseEndsWhatIsProvenAboutALength"] }
+"test_soundness.Soundness.test_a_release_in_a_destructor_ends_its_object_before_the_next_line" = { digest = "68b679d44806f9bd", tests = ["Memory aReleaseInADestructorEndsItsObjectBeforeTheNextLine"] }
+"test_soundness.Soundness.test_a_release_that_ends_nothing_breaks_no_restriction" = { digest = "39671f966d3d7bd7", tests = ["Memory aReleaseThatEndsNothingBreaksNoRestriction"] }
+"test_soundness.Soundness.test_a_release_that_runs_no_code_keeps_what_is_proven" = { digest = "df1a67cb937efc4e", tests = ["Memory aReleaseThatRunsNoCodeKeepsWhatIsProven"] }
+"test_soundness.Soundness.test_a_string_literal_allocates_nothing" = { digest = "604ce13f3eedac98", tests = ["Memory aStringLiteralAllocatesNothing"] }
+"test_soundness.Soundness.test_a_text_can_be_a_constant_of_a_module" = { digest = "17dd7633a9aecfd1", tests = ["Memory aTextCanBeAConstantOfAModule"] }
+"test_soundness.Soundness.test_a_text_never_changes" = { digest = "87d943621c94330b", tests = ["Memory aTextNeverChanges"] }
+"test_soundness.Soundness.test_an_open_range_of_a_list_keeps_it_from_growing" = { digest = "aab94a8ea10aca72", tests = ["Memory anOpenRangeOfAListKeepsItFromGrowing"] }
+"test_soundness.Soundness.test_an_optional_object_has_the_members_of_its_base_classes" = { digest = "d95303998fc8e148", tests = ["Memory anOptionalObjectHasTheMembersOfItsBaseClasses1", "Memory anOptionalObjectHasTheMembersOfItsBaseClasses2", "Memory anOptionalObjectHasTheMembersOfItsBaseClasses3", "Memory anOptionalObjectHasTheMembersOfItsBaseClasses4", "Memory anOptionalObjectHasTheMembersOfItsBaseClasses5"] }
+"test_soundness.Soundness.test_code_before_a_closure_knows_that_it_assigns_a_variable" = { digest = "8c5e04e0624cf15f", tests = ["Memory codeBeforeAClosureKnowsThatItAssignsAVariable1", "Memory codeBeforeAClosureKnowsThatItAssignsAVariable2", "Memory codeBeforeAClosureKnowsThatItAssignsAVariable3", "Memory codeBeforeAClosureKnowsThatItAssignsAVariable4", "Memory codeBeforeAClosureKnowsThatItAssignsAVariable5", "Memory codeBeforeAClosureKnowsThatItAssignsAVariable6", "Memory codeBeforeAClosureKnowsThatItAssignsAVariable7", "Memory codeBeforeAClosureKnowsThatItAssignsAVariable8"] }
+"test_soundness.Soundness.test_objects_end_in_the_order_of_their_fields" = { digest = "e37508323da7ae7f", tests = ["Memory objectsEndInTheOrderOfTheirFields"] }
+"test_soundness.Soundness.test_releasing_a_deep_tree_uses_no_stack" = { digest = "7b26a0917cda7b3f", tests = ["Memory releasingADeepTreeUsesNoStack"] }
+"test_soundness.Soundness.test_releasing_a_long_chain_uses_no_stack" = { digest = "30e4bbb813cf3443", tests = ["Memory releasingALongChainUsesNoStack"] }
+"test_soundness.Soundness.test_values_with_a_wide_alignment_are_aligned_in_each_container" = { digest = "eb8ab8eee7eeac7e", tests = ["Memory valuesWithAWideAlignmentAreAlignedInEachContainer"] }
+"test_soundness.Soundness.test_what_is_empty_shares_a_constant_that_nothing_writes_to" = { digest = "42018fd00d728a64", tests = ["Memory whatIsEmptySharesAConstantThatNothingWritesTo"] }
+"test_arc_weak.WeakCaptures.test_a_lambda_that_an_object_stores_reads_the_object_and_doesnt_keep_it" = { digest = "5db9df5971f93640", tests = ["Memory aLambdaThatAnObjectStoresReadsTheObjectAndDoesntKeepIt"] }
+"test_arc_weak.WeakCaptures.test_a_weak_read_in_an_expression_lambda_and_of_other_variables" = { digest = "ca9301e77d026b3b", tests = ["Memory aWeakReadInAnExpressionLambdaAndOfOtherVariables"] }
+"test_arc_weak.WeakCaptures.test_an_object_that_ends_while_the_lambda_runs" = { digest = "a7b0540ece863c4c", tests = ["Memory anObjectThatEndsWhileTheLambdaRuns"] }
+"test_arc_weak.WeakCaptures.test_lambdas_in_lambdas" = { digest = "e1967bcc36bddb36", tests = ["Memory lambdasInLambdas"] }
+"test_arc_weak.WeakObjects.test_a_destructor_that_makes_references_to_its_object" = { digest = "c080fa4ee1a8acaf", tests = ["Memory aDestructorThatMakesReferencesToItsObject"] }
+"test_arc_weak.WeakObjects.test_a_struct_behind_an_interface" = { digest = "8c8bdebf3d00e33d", tests = ["Memory aStructBehindAnInterface"] }
+"test_arc_weak.WeakObjects.test_boxing_a_local_gives_the_interface_an_object_of_its_own" = { digest = "45b765b67aa6d3ca", tests = ["Memory boxingALocalGivesTheInterfaceAnObjectOfItsOwn"] }
+"test_arc_weak.KeptLambdas.test_what_builds" = { digest = "046dd9b90e839808", tests = ["Memory whatBuilds"] }
+"test_arc_shared.RealtimeCode.test_a_weak_reference_to_what_it_drops" = { digest = "a413a2e7bfab9477", tests = ["Memory aWeakReferenceToWhatItDrops"] }
+"test_arc_shared.RealtimeCode.test_it_ends_nothing" = { digest = "d43ad965e28b5659", tests = ["Memory itEndsNothing"] }
+"test_arc_shared.RealtimeCode.test_what_it_drops_ends_beside_another_thread" = { digest = "01262a3db9b647da", tests = ["Memory whatItDropsEndsBesideAnotherThread"] }
+"test_arc_shared.SharedObjects.test_a_destructor_that_locks_what_main_has_locked" = { digest = "1595380df11b3c78", tests = ["Memory aDestructorThatLocksWhatMainHasLocked"] }
+"test_arc_shared.SharedObjects.test_a_valid_index_allocates_nothing_when_storing_a_reference" = { digest = "c4eee178d25b0374", tests = ["Memory aValidIndexAllocatesNothingWhenStoringAReference"] }
+"test_arc_shared.SharedObjects.test_an_object_that_its_parent_shared_before_its_fields_had_values" = { digest = "3c83c2f7c86017aa", tests = ["Memory anObjectThatItsParentSharedBeforeItsFieldsHadValues"] }
+"test_arc_shared.SharedObjects.test_main_ends_what_realtime_code_let_go_of_when_it_sleeps" = { digest = "fbdf4acc48d16bea", tests = ["Memory mainEndsWhatRealtimeCodeLetGoOfWhenItSleeps"] }
+"test_arc_shared.SharedObjects.test_what_a_thread_lets_go_of_in_realtime_code_ends_on_the_thread_of_main" = { digest = "170fd3ca8cf7520c", tests = ["Memory whatAThreadLetsGoOfInRealtimeCodeEndsOnTheThreadOfMain1", "Memory whatAThreadLetsGoOfInRealtimeCodeEndsOnTheThreadOfMain2"] }
+"test_weak.WeakReferences.test_a_structure_with_a_weak_field_keeps_nothing_alive" = { digest = "1733db824bbdecf9", tests = ["Memory aStructureWithAWeakFieldKeepsNothingAlive"] }
+"test_weak.WeakReferences.test_back_pointer_breaks_cycle_and_expires_on_drop" = { digest = "20f868e2534d0cd1", tests = ["Memory backPointerBreaksCycleAndExpiresOnDrop"] }
+"test_weak.WeakReferences.test_weak_cleared_before_destructor_runs" = { digest = "40836404e1408a1b", tests = ["Memory weakClearedBeforeDestructorRuns"] }
+"test_weak.WeakReferences.test_weak_closures_immutable_and_mutable_captures" = { digest = "fb311d635b3374f1", tests = ["Memory weakClosuresImmutableAndMutableCaptures"] }
+"test_weak.WeakReferences.test_weak_cross_module_throwing_init_and_generic_method" = { digest = "97575582a6a2ab70", tests = ["Memory weakCrossModuleThrowingInitAndGenericMethod"] }
+"test_weak.WeakReferences.test_weak_field_initializer_conditional_and_self_overwrite" = { digest = "c6ff3a1ea020e248", tests = ["Memory weakFieldInitializerConditionalAndSelfOverwrite"] }
+"test_weak.WeakReferences.test_weak_interface_inheritance_uninitialized_and_generic" = { digest = "54fb1ebf380a60ab", tests = ["Memory weakInterfaceInheritanceUninitializedAndGeneric"] }
+"test_weak.WeakReferences.test_weak_local_promotion_optional_chain_and_temporary_expiry" = { digest = "779681fa88dcc113", tests = ["Memory weakLocalPromotionOptionalChainAndTemporaryExpiry"] }
+"test_exclusive.Exclusive.test_a_field_and_what_a_postcondition_reads_stay" = { digest = "e1996d7c0d86b96f", tests = ["Memory aFieldAndWhatAPostconditionReadsStay"] }
+"test_exclusive.Exclusive.test_a_guard_that_was_handed_over_ends_there_unless_it_is_used_again" = { digest = "dfe27614bca4fb99", tests = ["Memory aGuardThatWasHandedOverEndsThereUnlessItIsUsedAgain"] }
+"test_exclusive.Exclusive.test_an_object_ends_on_every_way_through_a_function" = { digest = "673b1277bf3b5097", tests = ["Memory anObjectEndsOnEveryWayThroughAFunction"] }
+"test_exclusive.Exclusive.test_an_object_ends_with_the_thread_that_took_it" = { digest = "9552ce5c67c39cbd", tests = ["Memory anObjectEndsWithTheThreadThatTookIt"] }
+"test_exclusive.Exclusive.test_an_object_that_a_function_did_not_keep_ends_there" = { digest = "55dfb09f644030d2", tests = ["Memory anObjectThatAFunctionDidNotKeepEndsThere"] }
+"test_exclusive.Exclusive.test_every_kind_of_value_is_handed_over" = { digest = "e9f1a728f3c0ee13", tests = ["Memory everyKindOfValueIsHandedOver"] }
+"test_cycles.Ends.test_a_chain_that_realtime_code_drops_ends_in_order" = { digest = "4dbe3d663240eb27", tests = ["Memory aChainThatRealtimeCodeDropsEndsInOrder"] }
+"test_cycles.Ends.test_an_object_that_prints_when_it_ends_does_so_after_the_realtime_code_that_drops_it" = { digest = "a2f04aea73ab777b", tests = ["Memory anObjectThatPrintsWhenItEndsDoesSoAfterTheRealtimeCodeThatDropsIt"] }
+"test_closes.ClosesObligations.test_valid_close_wait_return_store_optional_and_try_finally" = { digest = "4682278954cec3b2", tests = ["Memory validCloseWaitReturnStoreOptionalAndTryFinally"] }
+"test_storage.Containers.test_a_constant_can_be_an_object" = { digest = "d6058a7ea22a81ac", tests = ["Memory aConstantCanBeAnObject"] }
+"test_storage.Containers.test_a_destructor_finds_what_its_container_has" = { digest = "40fe937c42de1445", tests = ["Memory aDestructorFindsWhatItsContainerHas1", "Memory aDestructorFindsWhatItsContainerHas2", "Memory aDestructorFindsWhatItsContainerHas3", "Memory aDestructorFindsWhatItsContainerHas4"] }
+"test_storage.Containers.test_a_list_can_be_added_to_itself" = { digest = "4661dcfe953cf515", tests = ["Memory aListCanBeAddedToItself"] }
+"test_storage.Containers.test_a_long_chain_whose_destructors_clear_their_lists_ends" = { digest = "d3e9eb6506372474", tests = ["Memory aLongChainWhoseDestructorsClearTheirListsEnds"] }
+"test_storage.Containers.test_a_store_goes_to_the_object_that_was_there_before_the_value" = { digest = "1a0a55a9e4eb2305", tests = ["Memory aStoreGoesToTheObjectThatWasThereBeforeTheValue"] }
+"test_storage.Containers.test_an_array_made_from_items_that_fail_keeps_none_of_them" = { digest = "aa52178460d3b4f7", tests = ["Memory anArrayMadeFromItemsThatFailKeepsNoneOfThem"] }
+"test_storage.Containers.test_an_object_ends_where_its_last_reference_goes" = { digest = "c78d8d9a4ee3a621", tests = ["Memory anObjectEndsWhereItsLastReferenceGoes"] }
+"test_storage.Containers.test_an_object_lasts_while_a_method_changes_a_struct_in_it" = { digest = "0f37665b5dfcb458", tests = ["Memory anObjectLastsWhileAMethodChangesAStructInIt"] }
+"test_storage.Containers.test_an_object_made_in_a_destructor_ends_inside_it" = { digest = "85eed3904a937496", tests = ["Memory anObjectMadeInADestructorEndsInsideIt"] }
+"test_storage.Containers.test_an_object_whose_constructor_throws_lasts_as_long_as_something_has_it" = { digest = "726b0cddc612dba5", tests = ["Memory anObjectWhoseConstructorThrowsLastsAsLongAsSomethingHasIt"] }
+"test_storage.Containers.test_objects_in_the_lists_of_others_end_as_soon_as_a_list_lets_go" = { digest = "32d6e3dc70f990d7", tests = ["Memory objectsInTheListsOfOthersEndAsSoonAsAListLetsGo"] }
+"test_storage.Containers.test_what_a_destructor_stores_in_its_object_ends_with_it" = { digest = "f8177bf3189a23e7", tests = ["Memory whatADestructorStoresInItsObjectEndsWithIt"] }
+"test_stored_parts.StoredParts.test_an_element_of_a_range" = { digest = "952c0cd5aba8aa31", tests = ["Memory anElementOfARange"] }
+"test_stored_parts.StoredParts.test_an_element_whose_index_is_proven" = { digest = "7174f3db84100bd9", tests = ["Memory anElementWhoseIndexIsProven"] }
+"test_stored_parts.StoredParts.test_the_value_in_a_mutex" = { digest = "7dcdcdf2bd76b33f", tests = ["Memory theValueInAMutex"] }
+"test_bounds_proofs.Checked.test_a_constant_that_gets_another_value" = { digest = "d31b65f86978c0a7", tests = ["Memory aConstantThatGetsAnotherValue1", "Memory aConstantThatGetsAnotherValue2", "Memory aConstantThatGetsAnotherValue3"] }
+"test_bounds_proofs.Checked.test_a_mutating_method_and_the_object_that_its_struct_is_in" = { digest = "018e11282f14455a", tests = ["Memory aMutatingMethodAndTheObjectThatItsStructIsIn1", "Memory aMutatingMethodAndTheObjectThatItsStructIsIn2"] }
+"test_memory_range.Ranges.test_a_list_gives_a_range_of_values_whose_destructor_writes_a_static" = { digest = "a390ccd234d45e64", tests = ["Memory aListGivesARangeOfValuesWhoseDestructorWritesAStatic"] }
+"test_memory_range.Ranges.test_a_list_is_open_until_the_last_copy_of_its_range_ends" = { digest = "c9d7c1f6f31b3e52", tests = ["Memory aListIsOpenUntilTheLastCopyOfItsRangeEnds"] }
+"test_memory_range.Ranges.test_a_map_finds_a_range_by_one_with_the_same_values_in_other_memory" = { digest = "99198a5740d8820b", tests = ["Memory aMapFindsARangeByOneWithTheSameValuesInOtherMemory"] }
+"test_memory_range.Ranges.test_a_place_that_is_wiped_is_zero_also_when_an_object_ends" = { digest = "391cfc3bed54f4c5", tests = ["Memory aPlaceThatIsWipedIsZeroAlsoWhenAnObjectEnds"] }
+"test_memory_range.Ranges.test_a_range_keeps_its_memory_and_an_object_that_closes_its_own_ends" = { digest = "2a9f0407c2abcbe5", tests = ["Memory aRangeKeepsItsMemoryAndAnObjectThatClosesItsOwnEnds"] }
+"test_memory_range.Ranges.test_a_wipe_zeroes_the_part_alone_and_a_clone_has_memory_of_its_own" = { digest = "684ad4f9b38165a7", tests = ["Memory aWipeZeroesThePartAloneAndACloneHasMemoryOfItsOwn"] }
+"test_memory_range.Ranges.test_only_new_memory_and_a_range_of_a_list_allocate" = { digest = "88edbb7e97094785", tests = ["Memory onlyNewMemoryAndARangeOfAListAllocate"] }
+"test_memory_range.Ranges.test_the_error_of_a_copy_names_the_range_that_is_too_short" = { digest = "b0ab9eef2bad4273", tests = ["Memory theErrorOfACopyNamesTheRangeThatIsTooShort"] }
+"test_memory_range.Ranges.test_the_error_of_a_fill_names_its_start_and_its_count" = { digest = "7f79394a937a8945", tests = ["Memory theErrorOfAFillNamesItsStartAndItsCount"] }
+"test_range_arguments.RangeArguments.test_an_argument_in_its_range" = { digest = "92bc3eeee5083860", tests = ["Memory anArgumentInItsRange1", "Memory anArgumentInItsRange2", "Memory anArgumentInItsRange3", "Memory anArgumentInItsRange4", "Memory anArgumentInItsRange5", "Memory anArgumentInItsRange6", "Memory anArgumentInItsRange7", "Memory anArgumentInItsRange8", "Memory anArgumentInItsRange9", "Memory anArgumentInItsRange10", "Memory anArgumentInItsRange11", "Memory anArgumentInItsRange12", "Memory anArgumentInItsRange13", "Memory anArgumentInItsRange14", "Memory anArgumentInItsRange15", "Memory anArgumentInItsRange16"] }
+"test_range_arguments.RangeArguments.test_what_is_known_there" = { digest = "6f713e42d00f8448", tests = ["Memory whatIsKnownThere"] }
+"test_read_only_ranges.ReadOnlyRanges.test_a_copy_of_a_read_only_range_can_be_written" = { digest = "db0428dcde97c6d4", tests = ["Memory aCopyOfAReadOnlyRangeCanBeWritten"] }
+"test_read_only_ranges.ReadOnlyRanges.test_a_function_that_gives_one_and_a_property_that_keeps_one" = { digest = "b605b0b69cd6b79e", tests = ["Memory aFunctionThatGivesOneAndAPropertyThatKeepsOne"] }
+"test_read_only_ranges.ReadOnlyRanges.test_a_list_literal_has_the_element_type_that_is_expected" = { digest = "1e94559ad54dc449", tests = ["Memory aListLiteralHasTheElementTypeThatIsExpected", "MemoryErrors aListLiteralHasTheElementTypeThatIsExpected"] }
+"test_read_only_ranges.ReadOnlyRanges.test_a_list_or_a_map_in_a_condition_reads_what_the_condition_checked" = { digest = "aca4a244dbb256a8", tests = ["Memory aListOrAMapInAConditionReadsWhatTheConditionChecked"] }
+"test_read_only_ranges.ReadOnlyRanges.test_a_range_goes_where_a_read_only_one_is_expected" = { digest = "817afc39425259ff", tests = ["Memory aRangeGoesWhereAReadOnlyOneIsExpected"] }
+"test_read_only_ranges.ReadOnlyRanges.test_optionals_and_lists_of_read_only_ranges" = { digest = "32dd9784dd19b993", tests = ["Memory optionalsAndListsOfReadOnlyRanges"] }
+"test_lazy.LazyParameters.test_a_default_value_is_read_at_each_call" = { digest = "e84067018829b3db", tests = ["Memory aDefaultValueIsReadAtEachCall"] }
+"test_lazy.LazyParameters.test_a_function_and_a_missing_value_pass_as_they_are" = { digest = "a5a86e64b60bd841", tests = ["Memory aFunctionAndAMissingValuePassAsTheyAre"] }
+"test_lazy.LazyParameters.test_an_argument_is_read_at_each_call" = { digest = "afc406fa27c4093e", tests = ["Memory anArgumentIsReadAtEachCall"] }
+"test_lazy.LazyParameters.test_an_argument_sees_a_later_value_of_a_variable_and_what_a_test_found" = { digest = "97f9b065ebae2f81", tests = ["Memory anArgumentSeesALaterValueOfAVariableAndWhatATestFound"] }
+"test_lazy.LazyParameters.test_named_arguments_optional_calls_and_interfaces" = { digest = "68caaf13d072f9b9", tests = ["Memory namedArgumentsOptionalCallsAndInterfaces"] }
+"test_lazy.LazyParameters.test_the_result_says_which_type_a_number_has" = { digest = "054510ccbe71f8f2", tests = ["Memory theResultSaysWhichTypeANumberHas"] }
+"test_lazy.LazyParameters.test_weak_in_an_argument_lets_the_object_go" = { digest = "adb2c73ecd510e2e", tests = ["Memory weakInAnArgumentLetsTheObjectGo"] }
+"test_lazy.LazyParameters.test_what_the_function_is_given_has_no_name_in_the_argument" = { digest = "517860139c3940bd", tests = ["Memory whatTheFunctionIsGivenHasNoNameInTheArgument"] }
+"test_pool.Pools.test_threads_without_work_use_no_processor" = { digest = "5657dbd4a292100a", tests = ["Memory threadsWithoutWorkUseNoProcessor"] }
+"test_changes.Destructors.test_a_place_that_gets_another_value" = { digest = "763d73044e86da22", tests = ["Memory aPlaceThatGetsAnotherValue1", "Memory aPlaceThatGetsAnotherValue2"] }
+"test_changes.Destructors.test_a_variable_that_ends_with_its_block" = { digest = "322a0b99bb65f4e2", tests = ["Memory aVariableThatEndsWithItsBlock"] }
+"test_changes.Destructors.test_an_object_in_a_condition" = { digest = "bc173d431bfb4c10", tests = ["Memory anObjectInACondition1", "Memory anObjectInACondition2", "Memory anObjectInACondition3"] }
+"test_changes.Destructors.test_an_object_that_a_condition_keeps_for_a_call" = { digest = "cb45cf68102f712d", tests = ["Memory anObjectThatAConditionKeepsForACall"] }
+"test_changes.Destructors.test_an_object_that_a_statement_keeps_for_a_call" = { digest = "aae9d47d12d05bc6", tests = ["Memory anObjectThatAStatementKeepsForACall1", "Memory anObjectThatAStatementKeepsForACall2"] }
+"test_changes.Destructors.test_an_object_that_a_switch_reads" = { digest = "72643fb17e4ee641", tests = ["Memory anObjectThatASwitchReads1", "Memory anObjectThatASwitchReads2"] }
+"test_changes.Destructors.test_an_object_that_nothing_keeps" = { digest = "2492e7b4e9245beb", tests = ["Memory anObjectThatNothingKeeps"] }
+"test_changes.Calls.test_a_call_in_the_expression_that_reads" = { digest = "0468e6a1a7135fb9", tests = ["Memory aCallInTheExpressionThatReads1", "Memory aCallInTheExpressionThatReads2", "Memory aCallInTheExpressionThatReads3", "Memory aCallInTheExpressionThatReads4", "Memory aCallInTheExpressionThatReads5", "Memory aCallInTheExpressionThatReads6", "Memory aCallInTheExpressionThatReads7", "Memory aCallInTheExpressionThatReads8", "Memory aCallInTheExpressionThatReads9"] }
+"test_changes.Calls.test_a_call_on_what_may_be_missing" = { digest = "2a06fa439cdef7cf", tests = ["Memory aCallOnWhatMayBeMissing1", "Memory aCallOnWhatMayBeMissing2"] }
+"test_changes.Calls.test_a_call_that_throws_and_is_caught" = { digest = "e5b7d48f48b0bea8", tests = ["Memory aCallThatThrowsAndIsCaught"] }
+"test_changes.Calls.test_a_contract_that_calls" = { digest = "38964d291d5aadaf", tests = ["Memory aContractThatCalls"] }
+"test_changes.Calls.test_a_default_argument_and_a_default_value" = { digest = "935d7d8bcdb3868a", tests = ["Memory aDefaultArgumentAndADefaultValue"] }
+"test_changes.Calls.test_a_function_of_numbers_that_calls_nothing" = { digest = "d34a203f37c7c401", tests = ["Memory aFunctionOfNumbersThatCallsNothing"] }
+"test_changes.Calls.test_a_function_that_calls_only_functions_of_numbers" = { digest = "3a2e7f975f93304d", tests = ["Memory aFunctionThatCallsOnlyFunctionsOfNumbers"] }
+"test_changes.Calls.test_a_function_value" = { digest = "388d0917da73be81", tests = ["Memory aFunctionValue1", "Memory aFunctionValue2"] }
+"test_changes.Calls.test_a_method_that_changes_a_private_field_of_another_file" = { digest = "c88104dde037b70f", tests = ["Memory aMethodThatChangesAPrivateFieldOfAnotherFile"] }
+"test_changes.Calls.test_a_method_that_changes_only_its_own_structure" = { digest = "911447a7569e0223", tests = ["Memory aMethodThatChangesOnlyItsOwnStructure"] }
+"test_changes.Calls.test_a_part_of_a_case_that_a_closure_shares" = { digest = "0e89e9ccda9e43ae", tests = ["Memory aPartOfACaseThatAClosureShares1", "Memory aPartOfACaseThatAClosureShares2"] }
+"test_changes.Calls.test_a_struct_whose_method_has_the_object" = { digest = "caed44fb41eb28b6", tests = ["Memory aStructWhoseMethodHasTheObject"] }
+"test_changes.Calls.test_a_value_that_changes_the_place_it_goes_to" = { digest = "e66e05aeca58954c", tests = ["Memory aValueThatChangesThePlaceItGoesTo1", "Memory aValueThatChangesThePlaceItGoesTo2"] }
+"test_changes.Calls.test_an_interface_an_operator_a_getter_and_an_iterator" = { digest = "8d74d9cf6540e663", tests = ["Memory anInterfaceAnOperatorAGetterAndAnIterator1", "Memory anInterfaceAnOperatorAGetterAndAnIterator2", "Memory anInterfaceAnOperatorAGetterAndAnIterator3", "Memory anInterfaceAnOperatorAGetterAndAnIterator4", "Memory anInterfaceAnOperatorAGetterAndAnIterator5", "Memory anInterfaceAnOperatorAGetterAndAnIterator6", "Memory anInterfaceAnOperatorAGetterAndAnIterator7", "Memory anInterfaceAnOperatorAGetterAndAnIterator8", "Memory anInterfaceAnOperatorAGetterAndAnIterator9", "Memory anInterfaceAnOperatorAGetterAndAnIterator10"] }
+"test_changes.Calls.test_code_that_runs_whichever_way_a_block_is_left" = { digest = "2f051bbacb1c3231", tests = ["Memory codeThatRunsWhicheverWayABlockIsLeft1", "Memory codeThatRunsWhicheverWayABlockIsLeft2", "Memory codeThatRunsWhicheverWayABlockIsLeft3"] }
+"test_changes.Calls.test_the_default_value_of_a_parameter" = { digest = "7e239b327f879703", tests = ["Memory theDefaultValueOfAParameter"] }
+"test_changes.Aliases.test_a_range_in_a_place_that_other_code_can_write" = { digest = "ce8446593156d2ba", tests = ["Memory aRangeInAPlaceThatOtherCodeCanWrite1", "Memory aRangeInAPlaceThatOtherCodeCanWrite2", "Memory aRangeInAPlaceThatOtherCodeCanWrite3"] }
+"test_changes.Aliases.test_a_struct_in_an_object" = { digest = "5cfccab61aebb265", tests = ["Memory aStructInAnObject"] }
+"test_changes.Aliases.test_two_variables_with_one_object" = { digest = "03b7ae727cd27609", tests = ["Memory twoVariablesWithOneObject1", "Memory twoVariablesWithOneObject2"] }
+"test_changes.Ranges.test_a_range_over_the_memory_of_a_list" = { digest = "fda6f7662ac92bad", tests = ["Memory aRangeOverTheMemoryOfAList1", "Memory aRangeOverTheMemoryOfAList2", "Memory aRangeOverTheMemoryOfAList3", "Memory aRangeOverTheMemoryOfAList4", "Memory aRangeOverTheMemoryOfAList5"] }
+
+[left]
+"test_storage.Containers.test_a_copy_of_a_writer_keeps_its_own_text_when_the_other_is_finished" = "changes Library.Core"
+"test_storage.Containers.test_a_finished_text_never_changes" = "changes Library.Core"
+"test_pool.Pools.test_an_item_may_hold_a_mutex_around_a_loop" = "changes Library.Core"
+"test_pool.Pools.test_every_item_is_done_once" = "changes Library.Core"
+"test_pool.Pools.test_every_piece_is_taken_once_and_whole" = "changes Library.Core"
+"test_pool.Pools.test_every_processor_has_a_thread_that_takes_part" = "changes Library.Core"
+"test_pool.Pools.test_no_piece_allocates" = "changes Library.Core"
+"test_pool.Pools.test_the_first_item_with_an_error_ends_the_loop_with_it" = "changes Library.Core"
+"test_pool.Pools.test_the_owner_takes_the_newest_piece_and_a_thief_the_oldest" = "changes Library.Core"
+"test_storage.Containers.test_a_container_is_whole_wherever_a_destructor_can_run" = "no main without arguments"
+"test_cycles.Report.test_no_other_build_lists_anything" = "noOtherBuildListsAnything: it ended with exit code 1: btrc: these objects are never freed, because they keep each other: 1 x Node.next -> Node made at ReportTest.btrc:16; '@weak' on Node.next ends this"

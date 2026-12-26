@@ -1,4 +1,4 @@
-//! Moved from test_enums.Enums.
+//! Enums: plain integer-backed enums, spare-value Optionals, and tagged-union data enums.
 
 void aListCanEndWithAComma2() {
 	Vector<i64> list = [1,,]; // 24: error E0001: expected an expression, found ','

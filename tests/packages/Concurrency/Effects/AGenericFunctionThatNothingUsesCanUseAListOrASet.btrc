@@ -1,4 +1,4 @@
-//! Moved from test_effects.Effects.
+//! @noThrow, @realtime, @dsp, @alloc, @ui, @blocking, @allocates, @arenaAllocates, @requires, @ensures.
 
 import Library.Testing.Test;
 
@@ -34,6 +34,7 @@ class Registry {
 
 @ui void draw(Registry all) { Named other = Named(); Named? mine = all.get(); }
 
+/// What a structure has beside it doesn't end where the object does: here a closure with a `Loud`.
 @test void anObjectReadFromAStructureKeepsItsType1() {
 	Test.prints(["drawn", "end"]);
 	Loud loud = Loud();
