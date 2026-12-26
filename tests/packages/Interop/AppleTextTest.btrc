@@ -1,0 +1,39 @@
+//! Texts, addresses and errors of Foundation as objects of a binding, and those that Library.Interop.Apple makes.
+//! Written by hand.
+
+import InteropTests.ObjCBridge;
+import Library.Testing.{Expect, Test};
+
+NSString made(string text) {
+	return Expect.notNull(NSString_stringWithUTF8String(text));
+}
+
+@test void textsAreJoinedAndCompared() {
+	NSString one = made("hello");
+	NSString two = made("-objc");
+	Expect.isFalse(NSString_isEqualToString(one, two));
+	NSString joined = Expect.notNull(NSString_stringByAppendingString(one, two));
+	Expect.equal(NSString_length(joined), 10);
+	Expect.equal(NSString_characterAtIndex(joined, 0), 104);
+	Expect.equal(NSString_UTF8String(joined) || "", "hello-objc");
+}
+
+@test void aTextIsMadeFromARangeOfCharacters() {
+	MemoryRange<u16> characters = MemoryRange.allocate<u16>(2);
+	characters[0] = 65;
+	characters[1] = 66;
+	NSString text = Expect.notNull(NSString_stringWithCharacters_length(characters));
+	Expect.equal(NSString_UTF8String(text) || "", "AB");
+}
+
+@test void aNumberOfAnEnumHasItsSign() {
+	Expect.equal(NSOrderedAscending(), -1);
+	Expect.isTrue(NSString_defaultCStringEncoding() > 0);
+}
+
+@test void objectsGiveOtherObjects() {
+	NSFileManager files = Expect.notNull(NSFileManager_defaultManager());
+	Expect.isTrue(NSString_length(Expect.notNull(NSFileManager_currentDirectoryPath(files))) > 0);
+	NSURL address = Expect.notNull(NSURL_URLWithString(made("https://example.com")));
+	Expect.isTrue(NSURL_absoluteString(address) != null);
+}
