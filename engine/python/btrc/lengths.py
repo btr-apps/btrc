@@ -14,11 +14,12 @@ from .symbol_table import CheckError, Word
 
 def count_of(core: Core, parameter: Parameter) -> Word:
     """The number for a @count parameter: how many items repeated, how many UTF-8 bytes a `String`
-    parameter has, or the length in an expression's type. One that is a type parameter takes that length."""
+    parameter has, or the length in an expression's type, or the one that a name stands for. One that is a type
+    parameter takes that length."""
     other = next(i for i, each in enumerate(core.feature.parameters)
                  if each.name == str(parameter.annotation("count").values[0]))
     value = core.values[other]
-    if isinstance(value, Core):
+    if isinstance(value, Core) or core.feature.parameters[other].takes == "TypeName":
         text = core.types.get(parameter.of)
         if text is None:
             raise CheckError(value.word, "E0103", "the length of this isn't known: put it in a variable first", False)
@@ -49,6 +50,19 @@ def measure(checker, core: Core, wanted: str, value: Core) -> None:
                         measure(checker, core, each, first)
 
 
+def can_be(checker, value: Core, type: str) -> bool:
+    """Whether an overload that wasn't chosen makes this type, for each side of a `flag ? [1, 2] : [3, 4]`."""
+    sides = [each for wanted, each in value.deferred if wanted == value.pending and isinstance(each, Core)]
+    return all(can_be(checker, each, type) for each in sides) if sides else checker.other(value, type) is not None
+
+
+def unproven(checker, value: Core, text: str) -> None:
+    """Refuses a value whose check could throw, for a target where nothing can."""
+    if checker.target is not None and not any(checker.language.error_effect in each.effects and (
+            each.name in checker.target.emits) for each in checker.language.features):
+        raise CheckError(value.word, "E0136", f"this {text}")
+
+
 def check_index(checker, node: Core, env: Env) -> None:
     """Puts an index inside the feature that checks it, unless it is proven to be in range. A length that is
     a type parameter can be any from 1. One that is never in range is an error where the code can run, but not in an
@@ -65,6 +79,7 @@ def check_index(checker, node: Core, env: Env) -> None:
         raise CheckError(index.word, "E0142", f"index {high if high < 0 else low} is out of range for length "
                                              f"{checker.language.spell(length)}")
     if low < 0 or most >= 0:
+        unproven(checker, index, "index isn't proven to be in range: compare it with the length")
         made = Core(checker.language.by_name[node.feature.otherwise], [
             index, Word(length, node.word.token, node.word.expansion)], node.word)
         made.type = made.types[made.feature.result] = index.type

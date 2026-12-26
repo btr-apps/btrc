@@ -1,0 +1,411 @@
+//! The app that tests/test_ui_android.py uses. The first argument says what it does: "controls" uses settings above a list with as many
+//! rows as the second one says, "count" scrolls such a list and counts what that asks for, "files" has buttons that save and open a file, "touches" has a
+//! button that fades and a sheet, and "contract" breaks a contract in its window.
+
+import AndroidUI.{Finger, RawFinger};
+import Library.Commands.{Command, Commands, Field, Parameter};
+import Library.Core.Concurrency.{MainQueue, MainReceivers, Task};
+import Library.Core.Memory.Runtime;
+import Library.Core.Reactive.{Outline, Selection, State, StateList};
+import Library.Core.Time.Clock;
+import Library.Interop.Android.{AndroidApp, RawAndroidApp};
+import Library.UI.Items.ItemLayout;
+import Library.UI.Motion.Spring;
+import Library.UI.Services.{FilePicker, PickedFile};
+import Library.UI.ThemeCatalog;
+import Library.UI.View.{UI, View, Window};
+
+/// Long enough for some frames, in which Android lays its views out, a slider comes to rest and the list shows its rows.
+const i64 BETWEEN_STEPS_NANOS = 700000000;
+/// How often a step waits that long for a window that has the focus.
+const i64 MOST_WAITS = 60;
+
+/// The activity that a person sees when it's time for the next step.
+struct StepTime {
+	const Activity? activity;
+}
+
+/// Does the steps one after the other on the main thread, and ends the app after the last or with the first error. The time for a step
+/// begins when the one before is done, so a slow phone doesn't do two at once.
+class Steps implements IKeptByProgram {
+	private const Vector<@ui Function<void(Activity)>> steps;
+	private MainQueue<StepTime>? times = null;
+	private i64 next = 0;
+	private i64 waits = 0;
+
+	Steps(Vector<@ui Function<void(Activity)>> steps) {
+		self.steps = steps;
+		self.times = MainQueue<StepTime>((time) => {
+			@weak(self)?.take(time.activity);
+		});
+		self.wait();
+	}
+
+	private void wait() {
+		MainQueue<StepTime>? times = self.times;
+		if (times == null) {
+			return;
+		}
+		MainSender<StepTime> sender = times.sender;
+		VoidTask waiting = spawn(() => {
+			Clock.sleepNanos(BETWEEN_STEPS_NANOS);
+			sender.send(StepTime(AndroidApp.activity()));
+		});
+		waiting.detach();
+	}
+
+	private void take(Activity? activity) {
+		try {
+			if (activity == null || !Finger(activity).isSeen) {
+				self.waits += 1;
+				if (self.waits == MOST_WAITS) {
+					throw StateError("nobody sees the app");
+				}
+				self.wait();
+				return;
+			}
+			self.waits = 0;
+			self.steps[self.next](activity);
+			self.next += 1;
+			if (self.next < self.steps.length) {
+				self.wait();
+			} else {
+				Activity_finish(activity);
+			}
+		} catch (IError error) {
+			Console.print(f"> step {self.next + 1}: {error.message()}");
+			if (activity != null) {
+				Activity_finish(activity);
+			}
+		}
+	}
+}
+
+/// Settings above a list, and what a person does with them.
+Window controls(Commands commands, i64 count) {
+	Choice device = commands.choice("sound.device", "Output Device", ["Speakers", "Headphones"]);
+	Parameter volume = commands.number("sound.volume", "Volume", 0.8, unit = Unit.Percent);
+	Flag muted = commands.flag("sound.muted", "Start Muted");
+	Text name = commands.text("sound.name", "Name", "Studio");
+	Command reset = commands.action("sound.reset", "Reset Sound", () => {
+		volume.reset();
+		muted.reset();
+	});
+	Vector<string> names = Vector<string>(count);
+	for (i64 i = 0; i < count; i += 1) {
+		names.push(f"Row {i + 1}");
+	}
+	StateList<string> rows = StateList<string>(names);
+	Selection selection = Selection();
+	@ui Function<void(Finger, string)> say = (finger, done) => {
+		Console.print(f"> {done}: {device.value} {Math.round(volume.value * 100.0)}% {muted.value} {name.value}, {commands.undoCount} steps, knob {finger.knobOf("Volume")}%");
+	};
+	@ui Function<void(Finger, string)> sayRows = (finger, done) => {
+		Vector<SeenText> shown = finger.textsWith("Row ");
+		SeenText last = shown[shown.length - 1];
+		Console.print(f"> {done}: {shown[0].text} to {last.text}, {shown.length < 40 ? "only those in the window" : "too many"}, the last is {finger.spokenPlaceOf(last.view)}");
+	};
+	MainThread.keep(Steps([
+		(activity) => { Finger(activity).tap("Start Muted"); },
+		(activity) => {
+			Finger finger = Finger(activity);
+			say(finger, "switch");
+			finger.slide("Volume", [0.8, 0.7, 0.5, 0.3]);
+		},
+		(activity) => {
+			Finger finger = Finger(activity);
+			say(finger, "slider");
+			finger.choose("Output Device", 1);
+		},
+		(activity) => {
+			Finger finger = Finger(activity);
+			say(finger, "picker");
+			finger.press("Studio");
+		},
+		(activity) => {
+			Finger finger = Finger(activity);
+			Console.print(f"> keyboard: {finger.hasKeyboard("Studio")} for '{finger.spokenHintOf("Studio")}'");
+			finger.type("Studio", 6, " Two");
+		},
+		(activity) => {
+			Finger finger = Finger(activity);
+			say(finger, "word");
+			finger.pressReturn("Studio");
+		},
+		(activity) => {
+			Finger finger = Finger(activity);
+			say(finger, f"return, keyboard {finger.hasKeyboard("Studio")}");
+			finger.press("Reset Sound");
+		},
+		(activity) => {
+			Finger finger = Finger(activity);
+			say(finger, "button");
+			sayRows(finger, "list");
+			finger.scroll("Row ", 0.5);
+		},
+		(activity) => {
+			Finger finger = Finger(activity);
+			sayRows(finger, "middle");
+			finger.scroll("Row ", 1.0);
+		},
+		(activity) => {
+			Finger finger = Finger(activity);
+			sayRows(finger, "end");
+			finger.press(f"Row {count - 1}");
+			Activity_recreate(activity);
+		},
+		(_activity) => {},
+		(activity) => {
+			Finger finger = Finger(activity);
+			say(finger, "another activity");
+			sayRows(finger, f"{selection.length} selected");
+			commands.undo();
+			commands.undo();
+		},
+		(activity) => { say(Finger(activity), "undo of both"); },
+	]));
+	return UI.window("Controls", 390.0, 800.0).body(UI.column([
+		UI.form([UI.picker(device), UI.slider(volume), UI.textField(name, "Name"), UI.toggle(muted), UI.button(reset)]),
+		UI.items<string>(rows, (row) => UI.label(row.value), ItemLayout.Rows(44.0), selection).grow(),
+	]));
+}
+
+/// What the main thread has asked for so far, and how many rows it has filled.
+struct Asked {
+	const i64 rows;
+	const i64 fromBtrc;
+	const i64 fromJava;
+
+	static Asked now(Vector<i64> filled) {
+		return Asked(filled[0], Runtime.allocationCount(), i64(Debug_getThreadAllocCount()));
+	}
+
+	/// What was asked for since `before`, without the words that say it.
+	string since(Asked before) {
+		return f"{self.rows - before.rows} rows, {self.fromBtrc - before.fromBtrc} allocations, {self.fromJava - before.fromJava} objects of Java";
+	}
+}
+
+/// A list that scrolls in small steps, as with a wheel or a finger, then far, as with the bar, and then by itself after a throw. It says how
+/// much memory was asked for with the rows that came into view.
+Window counted(i64 count) {
+	Vector<string> names = Vector<string>(count);
+	for (i64 i = 0; i < count; i += 1) {
+		names.push(f"Row {i + 1}");
+	}
+	StateList<string> rows = StateList<string>(names);
+	Vector<i64> filled = [0];
+	Vector<Asked> before = [];
+	Vector<SeenView> found = [];
+	@ui Function<void(Activity)> warmUp = (_activity) => {
+		for (i64 i = 0; i < 100; i += 1) {
+			View_scrollBy(found[0], 0, 60);
+		}
+		for (i64 i = 1; i <= 10; i += 1) {
+			View_scrollTo(found[0], 0, i32(i * 50000));
+		}
+	};
+	MainThread.keep(Steps([
+		(activity) => {
+			Debug_startAllocCounting();
+			found.push(Finger(activity).listOf("Row "));
+		},
+		warmUp,
+		warmUp,
+		(_activity) => {
+			Asked start = Asked.now(filled);
+			for (i64 i = 0; i < 400; i += 1) {
+				View_scrollBy(found[0], 0, 60);
+			}
+			Asked end = Asked.now(filled);
+			Console.print(f"> steps: {end.since(start)}");
+		},
+		(_activity) => {
+			Asked start = Asked.now(filled);
+			for (i64 i = 1; i <= 50; i += 1) {
+				View_scrollTo(found[0], 0, i32(i * 40000));
+			}
+			Asked end = Asked.now(filled);
+			Console.print(f"> bar: {end.since(start)}");
+			before.push(Asked.now(filled));
+		},
+		// These steps ask for some memory themselves while they wait, so the throw is compared with a rest.
+		(_activity) => {
+			Asked end = Asked.now(filled);
+			Console.print(f"> rest: {end.since(before[0])}");
+			before.push(Asked.now(filled));
+			ScrollView_fling(found[0], 20000);
+		},
+		(_activity) => {
+			Asked end = Asked.now(filled);
+			Console.print(f"> throw: {end.since(before[1])}");
+		},
+	]));
+	return UI.window("Count", 390.0, 800.0).body(UI.items<string>(rows, (row) => UI.label(filledWith(row.value, filled)), ItemLayout.Rows(44.0), Selection()));
+}
+
+string filledWith(string text, Vector<i64> filled) {
+	filled[0] += 1;
+	return text;
+}
+
+/// Labels with one line and with more in two fonts, with letters of several scripts and with a line that is too long for the window. It says
+/// how high each view is and how high the text in it.
+Window texts() {
+	Vector<View> labels = [];
+	Vector<i64> counts = [1, 2, 3, 10];
+	for font in [Font.Body, Font.Title] {
+		for count in counts {
+			labels.push(UI.label("Line g" + "\nLine g".repeat(count - 1)).font(font));
+		}
+		labels.push(UI.label("Line \u{6F22}\u{5B57} \u{0E44}\u{0E17}\u{0E22} \u{1F600}\nLine \u{0C95}\u{0CCD}\u{0CB7}").font(font));
+		labels.push(UI.label("Line " + "with many words ".repeat(12)).font(font));
+	}
+	MainThread.keep(Steps([(activity) => {
+		for label in Finger(activity).views("Line", 1) {
+			SeenLayout layout = there(TextView_getLayout(label), "text that is laid out");
+			Console.print(f"> {Layout_getLineCount(layout)} lines: {View_getHeight(label)} of {Layout_getHeight(layout)}");
+		}
+	}]));
+	return UI.window("Texts", 390.0, 800.0).body(UI.scroll(UI.column(labels, 4.0)));
+}
+
+/// Does `work` on the main thread again and again, for some seconds, while Android goes on with its frames.
+class Ticks implements IKeptByProgram {
+	private const MainQueue<bool> times;
+
+	Ticks(@ui Function<void()> work) {
+		MainQueue<bool> times = MainQueue<bool>((_time) => { work(); });
+		self.times = times;
+		MainSender<bool> sender = times.sender;
+		VoidTask ticking = spawn(() => {
+			for (i64 i = 0; i < 1000; i += 1) {
+				Clock.sleepNanos(5000000);
+				sender.send(true);
+			}
+		});
+		ticking.detach();
+	}
+}
+
+/// A button above another one, which goes when it's pressed, a sheet with a list, and a tree. Fingers press where the first button still
+/// fades, scroll the list and pull the sheet with it, and TalkBack opens and closes the branch of the tree.
+Window touches(Commands commands) {
+	State<bool> isCovered = State(true);
+	State<bool> isOpen = State(false);
+	Command cover = commands.action("touch.cover", "Cover", () => { isCovered.value = false; });
+	Command behind = commands.action("touch.behind", "Behind", () => { Console.print("> behind: pressed"); });
+	Command open = commands.action("touch.open", "Open", () => { isOpen.value = true; });
+	Vector<string> names = [];
+	for (i64 i = 1; i <= 100; i += 1) {
+		names.push(f"Row {i}");
+	}
+	StateList<string> rows = StateList<string>(names);
+	Selection opened = Selection();
+	StateList<string> parts = StateList<string>(["Upper", "Lower"]);
+	Outline<string> tree = parts.outline((part) => part == "Upper" ? 1 : 2, (part) => part == "Upper" ? -1 : 1, opened);
+	@ui Function<void(Activity, string)> say = (activity, done) => {
+		string place = isOpen.value ? View_getScrollY(Finger(activity).listOf("Row ")) > 0 ? "open, its list has scrolled" : "open, its list is at the top" : "closed";
+		Console.print(f"> {done}: {place}");
+	};
+	// The finger that has pressed the first button, and presses again as soon as that fades.
+	Vector<Finger> fingers = [];
+	MainThread.keep(Ticks(() => {
+		f64 seen = fingers.isEmpty ? 1.0 : fingers[0].opacityOf("Cover");
+		if (seen < 1.0) {
+			Console.print(f"> cover: {seen > 0.0 ? "fades" : "is gone"}");
+			Finger finger = fingers[0];
+			fingers.clear();
+			finger.press("Behind");
+		}
+	}));
+	MainThread.keep(Steps([
+		(activity) => {
+			Finger finger = Finger(activity);
+			finger.press("Cover");
+			fingers.push(finger);
+		},
+		(_activity) => {},
+		(activity) => { Finger(activity).press("Open"); },
+		(_activity) => {},
+		(activity) => {
+			say(activity, "sheet");
+			Finger(activity).drag("Row 5", [-30.0, -30.0, -30.0, -30.0]);
+		},
+		(activity) => {
+			say(activity, "a pull up");
+			Finger(activity).drag("Row 5", [30.0, 30.0, 40.0, 30.0]);
+		},
+		(activity) => {
+			say(activity, "a pull down");
+			Finger(activity).listOf("Row ");
+			Finger(activity).scroll("Row ", 0.0);
+			Finger(activity).drag("Row 2", [30.0, 200.0, 200.0, 200.0, 200.0]);
+		},
+		(_activity) => {},
+		(activity) => {
+			say(activity, "a pull down at the top");
+			Console.print(f"> branch: {Finger(activity).turnBranch("Upper")}, {opened.length} open");
+		},
+		(activity) => { Console.print(f"> branch: {Finger(activity).turnBranch("Upper")}, {opened.length} open"); },
+	]));
+	return UI.window("Touches", 390.0, 800.0).body(UI.column([
+		// It takes so long that a busy phone has time to press while it fades.
+		UI.layers([UI.button(behind), UI.button(cover).visible(isCovered.value)]).animate(Spring(20.0, 0.0)),
+		UI.button(open),
+		UI.items<string>(tree, (part) => UI.branch<string>(tree, part, UI.label(part.value)), ItemLayout.SystemRows).height(200.0),
+		UI.popover(UI.items<string>(rows, (row) => UI.label(row.value), ItemLayout.Rows(44.0)).height(300.0), isOpen),
+	]));
+}
+
+/// Two buttons, for a person who uses the system's list of files.
+Window files(Commands commands) {
+	State<string> said = State("nothing yet");
+	@ui Function<void(string)> say = (line) => {
+		said.value = line;
+		Console.print(f"> {line}");
+	};
+	Command open = commands.action("file.open", "Open File", () => {
+		FilePicker.open(FilePickerOptions(), (found) => {
+			PickedFile file = found[0];
+			bool isKept = file.keep() != null;
+			file.read((part) => { Console.print(f"> read '{string.fromBytes(part)}'"); }, () => {
+				say(f"opened {file.name}, {file.size || -1} bytes, kept {isKept}");
+			});
+		});
+	});
+	Command save = commands.action("file.save", "Save File", () => {
+		FilePicker.save(FilePickerOptions(defaultFileName = "btrc-ui-test.txt"), (file) => file.writeText("La la la"), (file) => {
+			say(f"saved {file.name}, {file.size || -1} bytes");
+		});
+	});
+	return UI.window("Files", 390.0, 800.0).body(UI.column([UI.button(save), UI.button(open), UI.label(said.value)], 12.0));
+}
+
+@requires(volume >= 0.0) f64 halfOf(f64 volume) {
+	return volume / 2.0;
+}
+
+void main() {
+	Vector<string> words = Runtime.args();
+	string part = words[1];
+	UI.run((commands) => {
+		if (part == "files") {
+			return [files(commands)];
+		}
+		if (part == "contract") {
+			MainThread.keep(Steps([(_activity) => { Console.print(f"> {halfOf(f64(words.length) - 9.0)}"); }]));
+			return [UI.window("Contract", 390.0, 800.0).body(UI.label("A contract breaks"))];
+		}
+		if (part == "touches") {
+			return [touches(commands)];
+		}
+		if (part == "texts") {
+			return [texts()];
+		}
+		if (part == "count") {
+			return [counted(words[2].parseI64() || 0)];
+		}
+		return [controls(commands, words[2].parseI64() || 0)];
+	});
+}

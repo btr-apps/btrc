@@ -178,13 +178,9 @@ type Mat4;
 
 // Exact-type overrides for `f16` and `bf16` literals, math, comparisons, conversions, and formatting.
 
-@when(T, f16) @emit("{helper.f64ToF16}((double){digits})")
+@when(T, f16, bf16) @emit("(({T}){digits.bits})", init = "{digits.bits}")
 irreducible numberLiteral;
-@when(T, bf16) @emit("{helper.f64ToBf16}((double){digits})")
-irreducible numberLiteral;
-@when(T, f16) @emit("{helper.f64ToF16}(-(double){digits})")
-irreducible negativeLiteral;
-@when(T, bf16) @emit("{helper.f64ToBf16}(-(double){digits})")
+@when(T, f16, bf16) @emit("(({T})({digits.bits} | 0x8000))", init = "{digits.bits} | 0x8000")
 irreducible negativeLiteral;
 
 @when(T, f16) @emit("{helper.f32ToF16}({helper.f16ToF32}({a}) + {helper.f16ToF32}({b}))")

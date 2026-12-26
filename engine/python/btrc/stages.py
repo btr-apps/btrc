@@ -57,6 +57,7 @@ class Stages(Annotations, Constants, Run):
         self.base["target"], self.suffix, own = self.target.name, f".{self.language.name}", self.inputs.processor
         self.probe = (self.target.processor_probe.format(processor=own) if own else "") + self.target.probe
         self.foreign = self.target.foreign or own != ""  # then `cc` may not make its programs
+        self.advice = self.target.compiler.format(processor=own or "".join(self.target.processors[:1]))
         self.stdlib = manifest.stdlib_packages()
         self.folders = {}  # each folder of a package as another one names it -> which one that is
         self.uses = packages.Graph(self).uses  # and package -> the folders of the packages that it uses
@@ -228,7 +229,7 @@ class Stages(Annotations, Constants, Run):
         words = [word for word, each in sig["variables"].items() if each["whole"]]
         values = yield [("const value", path, word) for word in words]
         lengths = {word: {"access": sig["variables"][word]["access"], "length": value}
-                   for word, value in zip(words, values) if value is not None}
+                   for word, value in zip(words, values) if isinstance(value, int)}
         return {**lengths, **sig["aliases"], **{word: {"access": t["access"]} for word, t in sig["types"].items()}}
 
     def module_variables(self, path: str):

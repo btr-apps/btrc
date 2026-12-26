@@ -226,7 +226,8 @@ annotation coercion;
 /// On a @reducible, in place of its body: an overload that is an error to use. Where it is the
 /// overload that fits, the program gets the message, as `||` on a `bool?` does, which could mean
 /// two things. The first message is for a variable in the feature's first parameter, and the
-/// second, if there is one, for any other expression there.
+/// second, if there is one, for any other expression there. If it has a body too, that is used for the values of a
+/// generic function's type parameters, since who wrote the function didn't know the types.
 ///
 /// On a feature with @forbids: what to do in place of what it forbids, as the end of the message for that.
 ///
@@ -533,8 +534,9 @@ annotation virtual;
 annotation constant;
 
 /// A number that no program writes: how many values the program wrote for the named parameter
-/// that repeats, how many UTF-8 bytes the named `String` has, or how many elements the named
-/// expression has, whose type has that number as a type argument.
+/// that repeats, how many UTF-8 bytes the named `String` has, how many elements the named
+/// expression has, whose type has that number as a type argument, or the number that the named
+/// `TypeName` stands for, which is a type parameter such as `N : Number`.
 @on(Number) @takes(1)
 annotation count;
 

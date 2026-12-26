@@ -19,7 +19,7 @@ const i64 IS_CONSTRUCTOR = 0x10000;
 /// What each part of the file is in the list at its end.
 enum Section : u16 {
 	Header = 0, Strings = 1, Types = 2, Prototypes = 3, Fields = 4, Methods = 5, Classes = 6, List = 0x1000, TypeLists = 0x1001, ClassData = 0x2000, Code = 0x2001,
-	Texts = 0x2002
+	Texts = 0x2002,
 }
 
 struct Listed {
