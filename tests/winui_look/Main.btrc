@@ -1,5 +1,6 @@
 //! Main: the look window with WinUI 3.
 
+import Library.Core.Concurrency.MainQueue;
 import Library.Core.Reactive.Background;
 import Library.Core.Text.ConsoleOutput;
 import Library.Image.{Color, Image, PNGCodec};
@@ -42,6 +43,8 @@ i32 main() {
 	};
 	Background<string> leaving = Background("");
 	if (File.exists("contrast-off.ps1")) {
+		// `UI.run` does that for an app.
+		MainThread.startThreads();
 		made.leaveContrast = () => {
 			// Windows waits for this window while it tells all programs.
 			leaving.run(() => Process.run("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "contrast-off.ps1"], timeoutMs = 60000).stdout);

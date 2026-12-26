@@ -37,6 +37,8 @@ const i64 EDGE_DIFFERENCE = 3 * 16;
 const i64 FIRST = -1;
 const i64 OVER = -2;
 const i64 FIRST_LOOKS = 100;
+/// The same for the end of the person's high contrast: another program ends it, and Windows then tells this one.
+const i64 LEFT_LOOKS = 900;
 const i64 FIRST_MILLISECONDS = 100;
 /// How many pictures the movement is shown in, and how long it is until the next.
 const i64 MOVING_PICTURES = 6;
@@ -216,7 +218,8 @@ public class LookWindow {
 				waitFor(ended, sent);
 			}
 			for (i64 i = 0; i < steps; i += 1) {
-				for (i64 look = 0; (i == GONE_STEP || i == LEFT_STEP) && look < FIRST_LOOKS && !isOver.get(); look += 1) {
+				i64 looks = i == GONE_STEP ? FIRST_LOOKS : (i == LEFT_STEP ? LEFT_LOOKS : 0);
+				for (i64 look = 0; look < looks && !isOver.get(); look += 1) {
 					Clock.sleep(Duration.fromMillis(FIRST_MILLISECONDS));
 					sender.send(OVER);
 					sent += 1;
