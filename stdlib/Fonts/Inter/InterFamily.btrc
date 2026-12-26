@@ -1,0 +1,8 @@
+//! Inter: a sans serif for screens, with weights from 100 to 900 and drawings for sizes from 14 to 32.
+
+import Library.Fonts.FontFamily;
+
+/// Inter, a sans serif for screens, with weights from 100 to 900 and drawings for sizes from 14 to 32.
+public FontFamily inter() {
+	return FontFamily("Inter", [FontSource("Library.Fonts.Inter/Inter.ttf")]);
+}

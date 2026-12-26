@@ -1,0 +1,118 @@
+//! FontFile: a TrueType file, whose letters and settings are read from it.
+
+import Library.Fonts.{FontAxes, FontFace, FontPart, GlyphTable, LayoutTable, LetterMap};
+
+const u32 TRUE_TYPE = 0x00010000;
+const u32 APPLE_TRUE_TYPE = 0x74727565;
+const i64 MOST_TABLES = 64;
+/// No font that an app brings is larger, and a larger one would only take its memory.
+const i64 MOST_BYTES = 67108864;
+
+/// A font file with outlines of TrueType, with or without axes such as the weight. It's read as something that nobody has checked: a damaged file
+/// is a `FormatError` here, or an empty letter later, and never costs more than a real one of its size.
+///
+/// ```btrc ignore
+/// FontFile file = FontFile(bytes, "Figtree");
+/// FontFace face = file.face(weight = 500.0);
+/// ```
+public class FontFile {
+	/// What errors call it.
+	public const string name;
+	/// How many outlines it has.
+	public const i64 glyphCount;
+	/// What can be set in it, or nothing.
+	public Vector<FontAxis> axes { get => self.settings.axes.clone(); }
+
+	const f32 unit;
+	const FontAxes settings;
+	const LetterMap letters;
+	const GlyphTable glyphs;
+	/// The digits with equal widths, from 0 on.
+	const Vector<i64> equalDigits;
+	private const Vector<(string, FontPart)> tables = [];
+
+	/// Reads `bytes`, which has to stay as it is.
+	public FontFile(const MemoryRange<u8> bytes, string name) {
+		self.name = name;
+		try {
+			FontPart file = FontPart(bytes);
+			u32 kind = u32(file.u32At(0));
+			if (kind != TRUE_TYPE && kind != APPLE_TRUE_TYPE) {
+				throw FormatError("this is no TrueType file");
+			}
+			i64 count = file.u16At(4);
+			if (count > MOST_TABLES || bytes.length > MOST_BYTES) {
+				throw FormatError("it's too large for a font");
+			}
+			for (i64 i = 0; i < count; i += 1) {
+				i64 at = 12 + i * 16;
+				i64 start = file.u32At(at + 8);
+				i64 length = file.u32At(at + 12);
+				if (at + 16 > bytes.length || start > bytes.length || length > bytes.length - start) {
+					throw FormatError("a table is past the end of the file");
+				}
+				self.tables.push((string.fromBytes(bytes.subrange(at, 4)), FontPart(bytes.subrange(start, length))));
+			}
+			FontPart head = self.need("head");
+			i64 units = head.u16At(18);
+			i64 glyphs = self.need("maxp").u16At(4);
+			if (units < 16 || units > 16384 || glyphs < 1) {
+				throw FormatError("its head has no unit, or it has no outlines");
+			}
+			self.unit = f32(1.0 / f64(units));
+			self.glyphCount = glyphs;
+			self.settings = FontAxes(self.find("fvar"), self.find("avar"));
+			FontPart? changes = self.find("gvar");
+			if (changes != null && self.find("HVAR") == null) {
+				throw FormatError("its letters change with an axis, and nothing says how their widths do");
+			}
+			self.letters = LetterMap(self.need("cmap"), glyphs);
+			self.glyphs = GlyphTable(self.need("glyf"), self.need("loca"), head.i16At(50) != 0, glyphs, changes, self.settings.axes.length);
+			i64 wide = self.need("hhea").u16At(34);
+			if (wide < 1 || wide > glyphs) {
+				throw FormatError("it doesn't say how wide its letters are");
+			}
+			self.need("hmtx").require(0, wide, 4);
+			Vector<i64> digits = [];
+			for (i64 digit = '0'; digit <= '9'; digit += 1) {
+				digits.push(self.letters.glyphOf(digit));
+			}
+			FontPart? others = self.find("GSUB");
+			self.equalDigits = others == null ? digits : replaced(others, "tnum", digits, glyphs);
+		} catch (FormatError wrong) {
+			throw FormatError(f"the font {name}: {wrong.message()}");
+		}
+	}
+
+	/// The table `tag`, or null.
+	FontPart? find(string tag) {
+		for (name, table) in self.tables {
+			if (name == tag) {
+				return table;
+			}
+		}
+		return null;
+	}
+
+	FontPart need(string tag) {
+		FontPart? table = self.find(tag);
+		if (table == null) {
+			throw FormatError(f"it has no table {tag}");
+		}
+		return table;
+	}
+
+	/// The font at one `weight`, drawn for texts of the size `cut`. What the file has no axis for stays as it is, and a number beyond its axis is
+	/// the last one on it. Making a face reads all widths and pairs, so whoever draws keeps it.
+	public FontFace face(f64 weight = 400.0, f64? cut = null) {
+		Vector<(string, f64)> settings = [("wght", weight)];
+		if (cut != null) {
+			settings.push(("opsz", cut));
+		}
+		try {
+			return FontFace(self, self.settings.placesOf(settings));
+		} catch (FormatError wrong) {
+			throw FormatError(f"the font {self.name}: {wrong.message()}");
+		}
+	}
+}

@@ -1,0 +1,91 @@
+//! What the reader of fonts says is what FreeType and HarfBuzz say.
+
+import Library.Core.Bytes.Hex;
+import Library.Core.Math.Random;
+import Library.Fonts.{FontFace, FontFile, GlyphOutline, GlyphPicture};
+import Library.System.File;
+import Library.Testing.{Expect, Test};
+
+FontFile fileOf(string name) {
+	return FontFile(File.readBytes(f"../../../stdlib/Fonts/{name}"), name);
+}
+
+FontFace faceOf(string name, string weight, string cut) {
+	return fileOf(name).face(numberIn(weight), cut == "0" ? null : numberIn(cut));
+}
+
+f64 numberIn(string text) {
+	return Expect.notNull(text.parseF64(), text);
+}
+
+i64 wholeIn(string text) {
+	return Expect.notNull(text.parseI64(), text);
+}
+
+@test void aLetterLooksAsFreeTypeDrawsIt() {
+	i64 checked = 0;
+	GlyphSpace space = GlyphSpace();
+	for line in File.readText("data/letters.txt").trim().split("\n") {
+		Vector<string> words = line.split(" ");
+		FontFace face = faceOf(words[0], words[1], words[2]);
+		i64 glyph = face.glyphOf(wholeIn(words[3]));
+		Expect.equal(glyph, wholeIn(words[6]), line);
+		f64 size = numberIn(words[4]);
+		f64 shift = numberIn(words[5]);
+		GlyphBounds bounds = GlyphPicture.boundsOf(face, glyph, size, shift, space);
+		Expect.equal(f"{bounds.left} {bounds.top} {bounds.width} {bounds.height}", f"{words[7]} {words[8]} {words[9]} {words[10]}", line);
+		MemoryRange<u8> picture = MemoryRange.allocate<u8>(bounds.width * bounds.height);
+		GlyphPicture.draw(face, glyph, size, shift, space, picture, bounds.width);
+		MemoryRange<u8> expected = Hex.decode(words[11]);
+		Expect.equal(expected.length, picture.length, line);
+		i64 worst = 0;
+		for (i64 i = 0; i < picture.length; i += 1) {
+			worst = Math.max(worst, Math.abs(i64(picture[i]) - i64(expected[i])));
+		}
+		Expect.isTrue(worst <= 3, f"{words[0]} {words[3]}: a pixel is {worst} of 255 off");
+		checked += 1;
+	}
+	Expect.equal(checked, 25);
+}
+
+@test void aLineIsAsLongAsHarfBuzzSays() {
+	for line in File.readText("data/lines.txt").trim().split("\n") {
+		Vector<string> words = line.split(" ");
+		FontFace face = faceOf(words[0], words[1], words[2]);
+		string text = words.slice(4, words.length).join(" ");
+		f64 length = face.setLine(text, 0, text.length, LineSetting(1.0));
+		f64 expected = numberIn(words[3]) * f64(face.file.unit);
+		// HarfBuzz rounds each width to a whole unit.
+		Expect.isTrue(Math.abs(length - expected) <= f64(face.file.unit) * 0.5 * f64(text.length), f"{line}: {length / f64(face.file.unit)}");
+	}
+}
+
+/// Every byte of the tables of a font's start changed and its end cut: what comes of it is a font or a `FormatError`, and soon.
+@test void aDamagedFileIsNeverMoreThanAnError() {
+	MemoryRange<u8> whole = File.readBytes("../../../stdlib/Fonts/Figtree/Figtree.ttf");
+	Random random = Random(7);
+	GlyphSpace space = GlyphSpace();
+	i64 refused = 0;
+	for (i64 round = 0; round < 400; round += 1) {
+		i64 length = round % 4 == 0 ? random.nextRange(0, whole.length) : whole.length;
+		MemoryRange<u8> bytes = MemoryRange.allocate<u8>(length);
+		bytes.copyFrom(whole.subrange(0, length));
+		for (i64 i = 0; i < 24 && length > 0; i += 1) {
+			bytes[random.nextRange(0, i % 2 == 0 ? Math.min(length, 400) : length)] = u8(random.nextRange(0, 256));
+		}
+		try {
+			FontFace face = FontFile(bytes, "damaged").face(600.0);
+			for (i64 glyph = 0; glyph < face.file.glyphCount; glyph += 7) {
+				GlyphBounds bounds = GlyphPicture.boundsOf(face, glyph, 12.0, 0.0, space);
+				if (bounds.width * bounds.height < 4096) {
+					MemoryRange<u8> picture = MemoryRange.allocate<u8>(Math.max(0, bounds.width * bounds.height));
+					GlyphPicture.draw(face, glyph, 12.0, 0.0, space, picture, Math.max(0, bounds.width));
+				}
+			}
+			face.setLine("AVATo Type.", 0, 11, LineSetting(1.0));
+		} catch (FormatError damaged) {
+			refused += 1;
+		}
+	}
+	Expect.isTrue(refused > 100, f"only {refused} of 400 damaged files were refused");
+}

@@ -1,0 +1,164 @@
+//! GlyphPicture: an outline as a small gray picture, for a painter that keeps letters in a texture.
+
+import Library.Fonts.GlyphOutline;
+
+/// How far a curve may be from the straight lines that it's drawn with, in pixels.
+const f32 TOLERANCE = 0.05;
+const i64 MOST_STEPS = 64;
+/// No letter is drawn larger than this. A painter draws larger ones from the outline.
+const i64 MOST_SIDE = 4096;
+
+/// The pixels that a letter needs, counted from its origin on the baseline, to the right and down.
+public struct GlyphBounds {
+	public const i64 left;
+	public const i64 top;
+	public const i64 width;
+	public const i64 height;
+
+	public bool isEmpty { get => self.width <= 0 || self.height <= 0; }
+}
+
+/// Draws letters and symbols in gray. Each pixel says how much of it the outline covers, from 0 to 255, by its exact area and without any
+/// curve for the eye. It asks for no memory once `space` has been used for a letter of that size, and several threads can draw at once, each with
+/// a space of its own.
+public class GlyphPicture {
+	/// The pixels that `glyph` needs if the text's size is `pixels`, and its origin is `shift` of a pixel, from 0 to 1, to the right.
+	public static GlyphBounds boundsOf(IGlyphShapes shapes, i64 glyph, f64 pixels, f64 shift, GlyphSpace space) {
+		space.hold(shapes, glyph);
+		if (space.outline.isEmpty) {
+			return GlyphBounds(0, 0, 0, 0);
+		}
+		OutlinePoint first = space.outline.points[0];
+		f32 left = first.x;
+		f32 top = first.y;
+		f32 right = first.x;
+		f32 bottom = first.y;
+		for point in space.outline.points {
+			left = Math.min(left, point.x);
+			top = Math.min(top, point.y);
+			right = Math.max(right, point.x);
+			bottom = Math.max(bottom, point.y);
+		}
+		f64 most = f64(MOST_SIDE);
+		i64 from = i64(Math.floor(Math.clamp(f64(left) * pixels + shift, -most, most)));
+		i64 above = i64(Math.floor(Math.clamp(f64(top) * pixels, -most, most)));
+		i64 to = i64(Math.ceil(Math.clamp(f64(right) * pixels + shift, -most, most)));
+		i64 below = i64(Math.ceil(Math.clamp(f64(bottom) * pixels, -most, most)));
+		return GlyphBounds(from, above, Math.min(to - from, MOST_SIDE), Math.min(below - above, MOST_SIDE));
+	}
+
+	/// Draws `glyph` into `into`, whose rows are `stride` bytes apart. Every pixel of its bounds is written, those that it doesn't cover too.
+	public static void draw(IGlyphShapes shapes, i64 glyph, f64 pixels, f64 shift, GlyphSpace space, MemoryRange<u8> into, i64 stride) {
+		GlyphBounds bounds = GlyphPicture.boundsOf(shapes, glyph, pixels, shift, space);
+		if (bounds.isEmpty) {
+			return;
+		}
+		if (stride < bounds.width || into.length < (bounds.height - 1) * stride + bounds.width) {
+			throw InvalidArgumentError("GlyphPicture.draw: the picture is larger than the room for it");
+		}
+		// A line that ends at the right edge counts for the pixel after it too.
+		i64 across = bounds.width + 2;
+		if (space.cover.length < across * bounds.height) {
+			space.cover = MemoryRange.allocate<f32>(across * bounds.height);
+		}
+		MemoryRange<f32> cover = space.cover.subrange(0, across * bounds.height);
+		cover.fill(0.0);
+		f32 scale = f32(pixels);
+		f32 moveX = f32(shift - f64(bounds.left));
+		f32 moveY = f32(-f64(bounds.top));
+		GlyphOutline outline = space.outline;
+		i64 start = 0;
+		for end in outline.ends {
+			OutlinePoint from = outline.points[start];
+			f32 x = from.x * scale + moveX;
+			f32 y = from.y * scale + moveY;
+			for (i64 i = start + 1; i + 1 < end; i += 2) {
+				OutlinePoint control = outline.points[i];
+				OutlinePoint to = outline.points[i + 1];
+				f32 toX = to.x * scale + moveX;
+				f32 toY = to.y * scale + moveY;
+				coverCurve(cover, across, bounds.height, x, y, control.x * scale + moveX, control.y * scale + moveY, toX, toY);
+				x = toX;
+				y = toY;
+			}
+			start = end;
+		}
+		for (i64 row = 0; row < bounds.height; row += 1) {
+			f32 sum = 0.0;
+			for (i64 column = 0; column < bounds.width; column += 1) {
+				sum += cover[row * across + column];
+				into[row * stride + column] = u8(Math.min(Math.abs(sum), f32(1.0)) * 255.0 + 0.5);
+			}
+		}
+	}
+}
+
+/// Adds a curve as straight lines, as many as its bend needs.
+void coverCurve(MemoryRange<f32> cover, i64 across, i64 height, f32 x0, f32 y0, f32 controlX, f32 controlY, f32 x1, f32 y1) {
+	f64 bend = Math.hypot(f64(x0 - controlX * 2.0 + x1), f64(y0 - controlY * 2.0 + y1));
+	i64 steps = Math.clamp(i64(Math.ceil(Math.sqrt(bend * 0.25 / f64(TOLERANCE)))), 1, MOST_STEPS);
+	f32 x = x0;
+	f32 y = y0;
+	for (i64 step = 1; step <= steps; step += 1) {
+		f32 t = f32(step) / f32(steps);
+		f32 rest = 1.0 - t;
+		f32 toX = step == steps ? x1 : x0 * rest * rest + controlX * 2.0 * rest * t + x1 * t * t;
+		f32 toY = step == steps ? y1 : y0 * rest * rest + controlY * 2.0 * rest * t + y1 * t * t;
+		coverLine(cover, across, height, x, y, toX, toY);
+		x = toX;
+		y = toY;
+	}
+}
+
+/// Adds what lies to the right of a straight line: in each row it crosses, the pixel that it's in gets the part right of it, and the next one the
+/// rest, so that adding a row up from the left gives the covered part of each pixel. A line that goes up takes away what one down adds.
+void coverLine(MemoryRange<f32> cover, i64 across, i64 height, f32 x0, f32 y0, f32 x1, f32 y1) {
+	if (y0 == y1) {
+		return;
+	}
+	f32 way = y0 < y1 ? 1.0 : -1.0;
+	f32 top = Math.min(y0, y1);
+	f32 bottom = Math.min(Math.max(y0, y1), f32(height));
+	f32 slope = (x1 - x0) / (y1 - y0);
+	f32 x = y0 < y1 ? x0 : x1;
+	if (top < 0.0) {
+		x -= top * slope;
+		top = 0.0;
+	}
+	f32 most = f32(across - 2);
+	for (i64 row = i64(top); row < height && f32(row) < bottom; row += 1) {
+		f32 crossed = Math.min(f32(row + 1), bottom) - Math.max(f32(row), top);
+		f32 next = x + slope * crossed;
+		f32 left = Math.clamp(Math.min(x, next), f32(0.0), most);
+		f32 right = Math.clamp(Math.max(x, next), f32(0.0), most);
+		coverRow(cover, row * across, left, right, crossed * way);
+		x = next;
+	}
+}
+
+/// Adds a line that goes from `left` to `right` within the row that starts at `row`, and covers `part` of its height.
+void coverRow(MemoryRange<f32> cover, i64 row, f32 left, f32 right, f32 part) {
+	i64 first = i64(left);
+	i64 last = i64(Math.ceil(f64(right)));
+	if (last <= first + 1) {
+		// All of it is in one pixel, whose part right of the line is a trapezoid.
+		f32 beside = (left + right) * 0.5 - f32(first);
+		cover[row + first] += part * (1.0 - beside);
+		cover[row + first + 1] += part * beside;
+		return;
+	}
+	f32 each = 1.0 / (right - left);
+	// What each pixel has covered is a triangle in the first one, and grows by the same from one to the next.
+	f32 inFirst = 1.0 - (left - f32(first));
+	f32 before = 0.5 * each * inFirst * inFirst;
+	cover[row + first] += part * before;
+	for (i64 column = first + 1; column < last - 1; column += 1) {
+		f32 now = each * (f32(column) + 0.5 - left);
+		cover[row + column] += part * (now - before);
+		before = now;
+	}
+	f32 inLast = right - f32(last - 1);
+	f32 end = 1.0 - 0.5 * each * inLast * inLast;
+	cover[row + last - 1] += part * (end - before);
+	cover[row + last] += part * (1.0 - end);
+}

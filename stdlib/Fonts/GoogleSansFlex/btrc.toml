@@ -1,0 +1,9 @@
+# Google Sans Flex, a sans serif with weights from 400 to 700 and drawings for sizes from 18 to 57. The original has 3.9 MB with five axes. This
+# has two of them, as HarfBuzz 13.2.1 cuts it:
+#   hb-subset --variations='slnt=drop wdth=drop ROND=drop wght=400:700 opsz=18:57' --unicodes='*' --layout-features='kern,tnum,mark,mkmk,ccmp,locl' --no-hinting
+# It has all letters of the original. The SIL Open Font License in OFL.txt allows such a change, and its makers reserve no name. The licence goes
+# along with every app that has this font.
+[package]
+name = "Library.Fonts.GoogleSansFlex"
+stdlib = ["Library.Core", "Library.Fonts"]
+files = ["GoogleSansFlex.ttf", "OFL.txt"]
