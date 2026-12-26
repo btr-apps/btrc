@@ -230,6 +230,7 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 		self.ensureOpen();
 		self.host.motions.moveAtOnce();
 		self.host.layout.forgetTextScale();
+		self.host.measurement += 1;
 		changeAll(self.host, PROP_BIT_FONT | PROP_BIT_LAYOUT);
 		self.host.look.readAgain();
 		takeAgain(self.host);
@@ -253,7 +254,7 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 	public void useTheme(Theme? theme) {
 		self.ensureOpen();
 		theme?.check();
-		self.host.tree.theme = theme;
+		self.host.tree.storage.theme = theme;
 		self.host.look.own = theme;
 		self.backend.useTheme(theme);
 		changeAll(self.host, PROP_BIT_FOREGROUND);

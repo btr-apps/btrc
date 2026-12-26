@@ -69,7 +69,7 @@ public class Ed25519SigningKey {
 		self.pub = pub;
 	}
 
-	~Ed25519SigningKey() {
+	@send ~Ed25519SigningKey() {
 		self.secretKey.wipe();
 	}
 

@@ -6,7 +6,7 @@ import unittest
 import unittest.mock
 from pathlib import Path
 
-from shared_tools import thread_sanitizer
+from shared_tools import address_sanitizer, thread_sanitizer
 from test_build import run_program
 from test_soundness import Programs
 
@@ -189,13 +189,9 @@ class MainQueues(Programs):
             self.runs_clean(Path(folder))
 
     def test_the_address_sanitizer_finds_nothing(self):
-        with tempfile.TemporaryDirectory() as raw:
-            folder = Path(raw)
-            compiler = folder / "asan"
-            compiler.write_text("#!/bin/sh\nexec cc -fsanitize=address -g \"$@\"\n")
-            compiler.chmod(0o755)
-            with unittest.mock.patch.dict(os.environ, BTRC_CC=str(compiler), ASAN_OPTIONS="detect_leaks=0"):
-                self.runs_clean(folder)
+        with (tempfile.TemporaryDirectory() as folder, address_sanitizer(self, Path(folder)),
+              unittest.mock.patch.dict(os.environ, ASAN_OPTIONS="detect_leaks=0")):
+            self.runs_clean(Path(folder))
 
     def runs_clean(self, folder: Path):
         workspace = self.program(("handValues(1000);", *ENDS), HANDED, "Gallery", {})

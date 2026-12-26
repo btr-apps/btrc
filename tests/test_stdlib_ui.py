@@ -508,7 +508,7 @@ void main() {
 		g.pointerMove(10.0, 80.0, false);
 		bool escOk = ses.dispatchEvent(UISyntheticEvent.KeyPress("Escape")) && Math.abs(g.previewValue - 50.0) < 1e-6;
 		KeyChord kChord = KeyChord.parse("Primary+K") || KeyChord(KeyName.of("k"));
-		inputOk = dragCommitOk && undoRestored && escOk && kChord.format(true) == "Cmd+K" && kChord.format(false) == "Ctrl+K";
+		inputOk = dragCommitOk && undoRestored && escOk && kChord.format(true) == "⌘K" && kChord.format(false) == "Ctrl+K";
 	} finally { ses.close(); }
 	Console.print(inputOk);
 }

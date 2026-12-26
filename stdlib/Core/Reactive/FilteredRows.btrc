@@ -102,11 +102,18 @@ class FilteredRows<T> {
 	/// Has the rows ready for a view, from the one at `view.first` on. That's a number that the view knows from the last time, and here it
 	/// gets the one that the row has now.
 	void show(FilterPlace<T> place, ViewPlace view) {
-		place.room = view.room;
+		// A new filter has no rows yet that the number could be one of, so it looks from the start until it has as many.
+		i64 above = self.rows.length == 0 ? Math.max(0, view.first) : 0;
+		place.room = Math.satAdd(view.room, above);
 		self.keepPlaces();
 		self.beginFrame();
 		self.update(false, place);
 		self.choose(place);
+		if (above > 0) {
+			place.room = view.room;
+			place.top = place.end == 0 ? Handle<T>() : self.rows.at(Math.min(above, place.end - 1));
+			self.choose(place);
+		}
 		if (!place.top.isNone && self.rowOf(place.top) < 0 && place.topRow < place.end) {
 			// The filter has taken it away, so the view starts at the next row.
 			place.top = self.rows.at(place.topRow);

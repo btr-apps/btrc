@@ -21,6 +21,10 @@ class PlatformChildProcess {
 		throw noChildren("ChildProcess.tryWait");
 	}
 
+	i32? waitFor(i64 millis) {
+		throw noChildren("ChildProcess.waitFor");
+	}
+
 	void kill(Signal sig) {
 		throw noChildren("ChildProcess.kill");
 	}

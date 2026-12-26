@@ -61,6 +61,7 @@ class Motions {
 	private MemoryRange<u8> own = MemoryRange.allocate<u8>(0);
 	private MemoryRange<u8> used = MemoryRange.allocate<u8>(0);
 	/// In which frame the node, or what it shows, was new. Until the next one it's at its end at once, like the whole window at first.
+	/// It's the only one that is kept for the nodes of a window in which nothing moves.
 	private MemoryRange<i64> born = MemoryRange.allocate<i64>(0);
 	private i64 frame = 1;
 	/// Where the last layout has put the node in its parent, if one has.
@@ -98,6 +99,18 @@ class Motions {
 	/// window or a divider that is dragged, and for a change of everything, such as another theme.
 	void moveAtOnce() {
 		self.isAtOnce = true;
+	}
+
+	/// Hears that `node` is new.
+	void begin(ControlHost host, Handle<View> node) {
+		i64? slot = host.tree.slotOf(node);
+		if (slot == null) {
+			return;
+		}
+		if (host.tree.slotCapacity > self.born.length) {
+			self.born = Motions.kept(self.born, MemoryRange.allocate<i64>(host.tree.slotCapacity));
+		}
+		self.born[slot] = self.frame;
 	}
 
 	/// Lets `node`, and what is in it, move on `spring` from now on.
@@ -140,7 +153,6 @@ class Motions {
 		self.nodes = Motions.kept(self.nodes, MemoryRange.allocate<Handle<View>>(slots));
 		self.own = Motions.kept(self.own, MemoryRange.allocate<u8>(slots));
 		self.used = Motions.kept(self.used, MemoryRange.allocate<u8>(slots));
-		self.born = Motions.kept(self.born, MemoryRange.allocate<i64>(slots));
 		self.places = Motions.kept(self.places, MemoryRange.allocate<Rect>(slots));
 		self.isPlaced = Motions.kept(self.isPlaced, MemoryRange.allocate<bool>(slots));
 		self.parts = Motions.kept(self.parts, MemoryRange.allocate<u32>(slots));
@@ -171,7 +183,6 @@ class Motions {
 		self.stop(slot, self.parts[slot]);
 		self.nodes[slot] = node;
 		self.own[slot] = 0;
-		self.born[slot] = self.frame;
 		self.isPlaced[slot] = false;
 		self.isShifted[slot] = false;
 	}
@@ -184,12 +195,18 @@ class Motions {
 			if (self.nodes[at] == nodes.slotHandles[at] && self.own[at] != 0) {
 				return self.own[at];
 			}
-			at = nodes.parentSlots[at];
-			if (at >= 0 && nodes.kinds[at] == ControlKind.Viewport && nodes.viewportModes[at] != ViewportMode.Fixed) {
+			if (Motions.isScrolled(nodes, at)) {
 				return 0;
 			}
+			at = nodes.parentSlots[at];
 		}
 		return 0;
+	}
+
+	/// Whether the node in `slot` is what a view scrolls, or a row of a list. Each scroll changes its place, and a pinch its size.
+	@ui private static bool isScrolled(NodeStorage nodes, i64 slot) {
+		i64 around = nodes.parentSlots[slot];
+		return around >= 0 && nodes.kinds[around] == ControlKind.Viewport && nodes.viewportModes[around] != ViewportMode.Fixed;
 	}
 
 	/// The spring for a change of the node in `slot` that comes now, or 0 when it's at its end at once.
@@ -256,7 +273,7 @@ class Motions {
 				continue;
 			}
 			self.know(slot, node);
-			u8 spring = self.springNow(host, slot);
+			u8 spring = Motions.isScrolled(nodes, slot) ? 0 : self.springNow(host, slot);
 			Rect now = frame.placeInParent(slot);
 			if (spring != 0 && self.isPlaced[slot]) {
 				Rect before = self.places[slot];

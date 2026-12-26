@@ -1,0 +1,23 @@
+//! The version of Windows.
+
+import Library.System.RawWinVersion;
+import Library.System.SystemVersion;
+
+/// `GetVersionEx` says 6.2 to a program without a manifest for newer systems. This call doesn't look at that.
+Version? platformVersion() {
+	RTL_OSVERSIONINFOW now = RTL_OSVERSIONINFOW();
+	RtlGetVersion(now);
+	return Version(i64(now.dwMajorVersion), i64(now.dwMinorVersion), i64(now.dwBuildNumber));
+}
+
+@inline i64? platformAndroidLevel() {
+	return null;
+}
+
+@inline Version? platformKernel() {
+	return null;
+}
+
+@inline string? platformDistribution() {
+	return null;
+}

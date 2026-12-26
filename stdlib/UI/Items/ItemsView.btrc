@@ -8,7 +8,7 @@ import Library.UI.ControlCatalog;
 import Library.UI.Input.{HeldKeys, Keymap};
 import Library.UI.Items.{Item, ItemLayout, ScrollPosition, ShownItem};
 import Library.UI.ThemeCatalog;
-import Library.UI.Tree.ControlHost;
+import Library.UI.Tree.{ControlHost, LookParts};
 import Library.UI.View.View;
 import Library.UI.Virtual.{ViewportMode, VirtualIndex};
 
@@ -66,6 +66,7 @@ class ItemsView<T> {
 	/// The heights of fitted rows, and the usual one of them.
 	private VirtualIndex? heights = null;
 	private f64 usualHeight = 0.0;
+	private i64 measurement = 0;
 	/// How high the system makes a row that a person presses.
 	private f64 rowHeight = 0.0;
 	/// Another number whenever the items get new places without a change of a list or of the size.
@@ -109,6 +110,11 @@ class ItemsView<T> {
 		IFilteredItems<T>? filter = items as IFilteredItems<T>?;
 		ItemLayout layout = self.layout();
 		self.rowHeight = host.look.view.rowHeight;
+		if (self.measurement != host.measurement) {
+			// The rows have another font, so none is as high as it was.
+			self.measurement = host.measurement;
+			self.heights = null;
+		}
 		bool followsEnd = self.followsEnd();
 		f64 wanted = self.scrolled.value;
 		i64 _moved = self.moved.value;
@@ -677,6 +683,9 @@ class ItemsView<T> {
 				});
 			}
 			if (host.tree.backgroundOf(node) == null) {
+				if (host.tree.cornerRadiusOf(node) == 0.0) {
+					takeCorner(host, node, Corner.Small);
+				}
 				host.bind(node, (live) => {
 					Color selected = live.look.colorOf(Ink.Selection);
 					live.tree.setBackground(node, item.isSelected ? selected : Color.transparent, item.isSelected ? live.look.systemInk(Ink.Selection) : null);

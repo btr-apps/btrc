@@ -89,6 +89,14 @@ Effect uiEffect();
 /// A lambda that uses a secret variable of the function has a copy of it in memory of its own, which nobody wipes when the
 /// lambda is released.
 ///
+/// Only the function's own thread is cleared: work that it gives to another thread needs the annotation there. What the
+/// system saves stays too. If a signal comes while the function runs and the program has a handler for it, the system puts
+/// all registers on the stack, or on the one that the program gave the handler, and that can be deeper than what is
+/// cleared. btrc's own library has no such handler, but a C library in the program can have one. On Linux the loader can
+/// save registers as well, when it looks for a C function at its first call. Programs and shared libraries are linked
+/// with `-z now`, so that it looks for all of them at the start. A static library can't have that option inside: whoever
+/// links it gives it to the linker, as the header of the library says.
+///
 /// An `@inline` function is code of its caller, so the caller has the annotation.
 @irreducible("@dataIndependentTiming")
 Effect dataIndependentTimingEffect();
