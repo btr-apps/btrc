@@ -59,7 +59,9 @@ i32 runLive(CommandArguments args) {
 		EngineClient engine = EngineClient(args.text("package"));
 		try {
 			string log = args.text("log");
-			LiveSession session = LiveSession(engine, File.realPath(args.text("package")), (event, more) => { note(log, event, more); });
+			LiveSession session = LiveSession(engine, File.realPath(args.text("package")), (event, more) => {
+				note(log, event, more);
+			});
 			try {
 				session.update();
 				if (!session.hasProgram) {
