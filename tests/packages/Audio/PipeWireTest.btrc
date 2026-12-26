@@ -1,0 +1,248 @@
+//! Sound on Linux through a PipeWire daemon of each test's own, whose devices are virtual.
+
+import AudioTests.PipeWireDaemon;
+import Library.Audio.Devices.{AudioBlock, AudioDevice, AudioDeviceHost, AudioPurpose, AudioStream};
+import Library.Core.Concurrency.Atomic;
+import Library.Core.Math;
+import Library.Core.MemoryRange;
+import Library.Core.Time.Clock;
+import Library.Testing.{Expect, Test};
+
+/// What a test reads of the blocks that `Levels` got, and how much work every 40th of them does.
+class Tally {
+	private const Atomic<i64> matched = Atomic<i64>(0);
+	private const Atomic<i64> delayed = Atomic<i64>(0);
+	private const Atomic<i64> work = Atomic<i64>(0);
+	public Tally() {}
+
+	@dsp @send public i64 heard { get => self.matched.get(); }
+	@dsp @send public i64 late { get => self.delayed.get(); }
+	@dsp @send public i64 rounds {
+		get => self.work.get();
+		set {
+			self.work.set(value);
+		}
+	}
+	@dsp @send public void addHeard() {
+		self.matched.add(1);
+	}
+	@dsp @send public void addLate() {
+		self.delayed.add(1);
+	}
+}
+
+/// Plays a level of its own on each channel, and counts the blocks in which every input channel has the level of the output channel that it is
+/// wired to.
+class Levels implements IAudioCallback {
+	private const Tally tally;
+	private i64 calls = 0;
+	private f64 made = 0.0;
+
+	public Levels(Tally tally) {
+		self.tally = tally;
+	}
+
+	@dsp public void process(AudioBlock block) {
+		Vector<MemoryRange<f32>> outputs = block.outputs;
+		Vector<MemoryRange<f32>> inputs = block.inputs;
+		for (i64 c = 0; c < outputs.length; c += 1) {
+			outputs[c].fill(f32(c + 1) * 0.1);
+		}
+		i64 right = 0;
+		for (i64 c = 0; c < inputs.length; c += 1) {
+			MemoryRange<f32> samples = inputs[c];
+			i64 last = block.frames - 1;
+			if (last >= 0 && last < samples.length && Math.abs(f64(samples[last]) - f64(c + 1) * 0.1) < 0.0001) {
+				right += 1;
+			}
+		}
+		if (inputs.length > 0 && right == inputs.length) {
+			self.tally.addHeard();
+		}
+		self.calls += 1;
+		i64 rounds = self.tally.rounds;
+		if (rounds > 0 && self.calls % 40 == 0) {
+			self.tally.addLate();
+			self.made += work(rounds);
+		}
+	}
+}
+
+@dsp f64 work(i64 rounds) {
+	f64 x = 0.5;
+	for (i64 i = 0; i < rounds; i += 1) {
+		x = x * 0.999 + 0.0001 * f64(i & 7);
+	}
+	return x;
+}
+
+/// How many rounds of `work` this machine does in a second.
+f64 roundsInASecond() {
+	f64 fastest = 0.0;
+	for (i64 i = 0; i < 5; i += 1) {
+		i64 start = Clock.monotonicNanos();
+		if (work(4000000) > 0.0) {
+			fastest = Math.max(fastest, 4000000.0 * 1000000000.0 / f64(Clock.monotonicNanos() - start));
+		}
+	}
+	return fastest;
+}
+
+/// Updates `host` until `done` is true, for at most five seconds.
+void waitFor(AudioDeviceHost host, string what, Function<bool()> done) {
+	for (i64 i = 0; i < 250; i += 1) {
+		host.update();
+		if (done()) {
+			return;
+		}
+		Clock.sleepMillis(20);
+	}
+	Expect.fail(f"after five seconds it still isn't so: {what}");
+}
+
+void withDaemon(Function<void(PipeWireDaemon)> body) {
+	PipeWireDaemon daemon = PipeWireDaemon();
+	try {
+		body(daemon);
+	} finally {
+		daemon.close();
+	}
+}
+
+@test(timeoutMs = 60000) void aCardThatPlaysAndRecordsRunsInOneCallback() {
+	Test.needs(TestNeed.Linux);
+	Test.needs(TestNeed.ChildProcesses);
+	withDaemon((daemon) => {
+		// Older session managers make what a sink plays the default input, which is no input of a device.
+		daemon.choose("source", "test-source");
+		for (i64 channel = 0; channel < 4; channel += 1) {
+			daemon.tell("pw-link", [f"card-out:monitor_AUX{channel}", f"card-in:input_AUX{channel}"]);
+		}
+		AudioDeviceHost host = AudioDeviceHost.system();
+		Expect.equalItems(host.devices().map((device) => f"{device.id}: {device.inputs.count} in, {device.outputs.count} out, {device.outputs.isDefault} {device.inputs.isDefault}"), [
+			"test-sink: 0 in, 2 out, true false", "test-source: 2 in, 0 out, false true", "card-out: 0 in, 4 out, false false", "card-in: 4 in, 0 out, false false",
+		]);
+		Tally levels = Tally();
+		AudioStream stream = host.open(AudioStreamConfig(AudioEndpoint("card-out"), AudioEndpoint("card-in"), bufferFrames = 256), Levels(levels));
+		try {
+			stream.start();
+			waitFor(host, "a hundred blocks came back through the wires", () => levels.heard > 100);
+			Expect.equal(stream.sampleRate, 48000.0);
+			Expect.equal(stream.bufferFrames, 256);
+			Expect.equal(stream.conversions.length, 0);
+			Expect.lessThan(stream.blockCount - levels.heard, 60);
+		} finally {
+			stream.close();
+		}
+	});
+}
+
+/// Another program can make a block late as well, and PipeWire can leave out one on its own, so there are three tries.
+@test(timeoutMs = 120000) void eachBlockThatTheGraphGetsTooLateIsOneXrun() {
+	Test.needs(TestNeed.Linux);
+	Test.needs(TestNeed.ChildProcesses);
+	Test.needs(TestNeed.Alone);
+	withDaemon((daemon) => {
+		f64 speed = roundsInASecond();
+		AudioDeviceHost host = AudioDeviceHost.system();
+		for each in ["test-sink", "card-out"] {
+			AudioEndpoint? input = each == "card-out" ? AudioEndpoint("card-in") : null;
+			string result = "";
+			for (i64 i = 0; i < 3 && result != "as many"; i += 1) {
+				Tally levels = Tally();
+				AudioStream stream = host.open(AudioStreamConfig(AudioEndpoint(each), input, bufferFrames = 256), Levels(levels));
+				try {
+					stream.start();
+					Clock.sleepMillis(500);
+					i64 without = stream.xrunCount;
+					stream.stop();
+					levels.rounds = i64(speed * 4.0 * 256.0 / stream.sampleRate);
+					stream.start();
+					Clock.sleepMillis(1500);
+					stream.stop();
+					i64 late = levels.late;
+					i64 counted = stream.xrunCount - without;
+					result = without == 0 && late > 3 && counted == late ? "as many" : f"{without} before, {late} late, {counted} counted";
+				} finally {
+					stream.close();
+				}
+			}
+			Expect.equal(result, "as many", each);
+		}
+	});
+}
+
+string playsOn(AudioStream stream) {
+	AudioDevice? output = stream.output;
+	return output == null ? "" : output.id;
+}
+
+@test(timeoutMs = 60000) void streamsFollowAnUnpluggedInputANewDefaultAndTheEndOfTheDaemon() {
+	Test.needs(TestNeed.Linux);
+	Test.needs(TestNeed.ChildProcesses);
+	withDaemon((daemon) => {
+		AudioDeviceHost host = AudioDeviceHost.system();
+		AudioStream bridged = host.open(AudioStreamConfig(AudioEndpoint("test-sink"), AudioEndpoint("test-source"), bufferFrames = 256), Levels(Tally()));
+		try {
+			AudioStream follower = host.open(AudioStreamConfig(AudioEndpoint()), Levels(Tally()));
+			try {
+				bridged.start();
+				follower.start();
+				waitFor(host, "both clocks run", () => bridged.blockCount > 100);
+				Expect.equalItems(bridged.conversions, ["the input has a clock of its own and is resampled to the output's"]);
+
+				daemon.tell("pw-cli", ["destroy", "test-source"]);
+				waitFor(host, "the stream without its input has failed", () => bridged.state == AudioStreamState.Failed);
+				Expect.isTrue(follower.state == AudioStreamState.Running, "the other stream plays on");
+				daemon.tell("pw-cli", ["create-node", "adapter", virtualDevice("test-source", SOURCE)]);
+				i64 before = bridged.blockCount;
+				waitFor(host, "the stream runs again with its input", () => bridged.state == AudioStreamState.Running && bridged.blockCount > before + 20);
+
+				daemon.choose("sink", "card-out");
+				waitFor(host, "the stream on the default output has moved", () => playsOn(follower) == "card-out");
+				Expect.equal(playsOn(bridged), "test-sink");
+				i64 moved = follower.blockCount;
+				waitFor(host, "it plays there", () => follower.blockCount > moved + 20);
+
+				daemon.crash();
+				waitFor(host, "both have failed", () => follower.state == AudioStreamState.Failed && bridged.state == AudioStreamState.Failed);
+				Expect.equal(host.devices().length, 0);
+			} finally {
+				follower.close();
+			}
+		} finally {
+			bridged.close();
+		}
+	});
+}
+
+/// Opens the sink for this program alone.
+void openAlone(AudioDeviceHost host, f64 rate) {
+	host.open(AudioStreamConfig(AudioEndpoint("test-sink"), sampleRate = rate, exclusive = true), Levels(Tally())).close();
+}
+
+@test(timeoutMs = 60000) void exclusiveMeansAloneAndAStreamSaysWhatItIs() {
+	Test.needs(TestNeed.Linux);
+	Test.needs(TestNeed.ChildProcesses);
+	withDaemon((daemon) => {
+		AudioDeviceHost host = AudioDeviceHost.system();
+		AudioStream first = host.open(AudioStreamConfig(AudioEndpoint("test-sink"), name = "The radio", purpose = AudioPurpose.Voice), Levels(Tally()));
+		try {
+			first.start();
+			string graph = daemon.tell("pw-dump", []);
+			for property in ["\"media.name\": \"The radio\"", "\"media.role\": \"Communication\"", "\"application.name\""] {
+				Expect.contains(graph, property);
+			}
+			Expect.throws(() => {
+				openAlone(host, 48000.0);
+			}, "");
+		} finally {
+			first.close();
+		}
+		openAlone(host, 48000.0);
+		// The daemon allows 44100 and 48000 Hz.
+		Expect.throws(() => {
+			openAlone(host, 96000.0);
+		}, "");
+	});
+}

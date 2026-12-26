@@ -1,0 +1,127 @@
+//! ALSA without a sound card: its file plugin over its null device records from a file and plays into another.
+
+import Library.Audio.Devices.{ALSABackend, AudioBlock, AudioDevice, AudioDeviceHost, AudioStream, DeviceBackend};
+import Library.Core.Bytes.Bytes;
+import Library.Core.Concurrency.Atomic;
+import Library.Core.Math;
+import Library.Core.MemoryRange;
+import Library.Core.Time.Clock;
+import Library.System.{Directory, Env, File};
+import Library.Testing.{Expect, Test};
+
+/// Plays what it records, the two channels exchanged.
+class Swap implements IAudioCallback {
+	private const Atomic<i64> frames;
+
+	public Swap(Atomic<i64> frames) {
+		self.frames = frames;
+	}
+
+	@dsp public void process(AudioBlock block) {
+		Vector<MemoryRange<f32>> outputs = block.outputs;
+		Vector<MemoryRange<f32>> inputs = block.inputs;
+		i64 frames = block.frames;
+		for (i64 c = 0; c < outputs.length; c += 1) {
+			i64 from = inputs.length - 1 - c;
+			if (from >= 0 && from < inputs.length) {
+				outputs[c].tryCopyRange(0, inputs[from], 0, frames);
+			}
+		}
+		self.frames.add(frames);
+	}
+}
+
+/// ALSA with one device, which no sound card has.
+class FileBackend implements IAudioDeviceBackend {
+	ALSABackend alsa = ALSABackend();
+
+	@realtime public AudioBackendKind kind { get => AudioBackendKind.ALSA; }
+	public string name { get => self.alsa.name; }
+
+	public Vector<AudioDevice> devices() {
+		// The file device plays at either rate. A device that offers only 48000 Hz would need a conversion.
+		AudioDeviceChannels pair = AudioDeviceChannels(["1", "2"], [48000.0, 47952.05], 48000.0, 256, 64, 4096, true);
+		return [AudioDevice("files", "files", pair, pair)];
+	}
+
+	public i64 deviceVersion() {
+		return 1;
+	}
+
+	public bool runsTogether(DeviceRequest request) {
+		return self.alsa.runsTogether(request);
+	}
+
+	public DeviceStream open(DeviceRequest request) {
+		return self.alsa.open(request);
+	}
+}
+
+const i64 RECORDED = 60000;
+
+/// Sample n of what is recorded: 0.00001, -0.00001, 0.00002, -0.00002 and so on.
+f32 recordedAt(i64 n) {
+	return f32(f64(n / 2 + 1) * (n % 2 == 0 ? 1.0 : -1.0) / 100000.0);
+}
+
+@test(timeoutMs = 60000) void inputAndOutputOfOneDeviceGoThroughTheCallbackInOrder() {
+	Test.needs(TestNeed.Linux);
+	string folder = Directory.makeTempDir();
+	try {
+		MemoryRange<u8> recorded = MemoryRange.allocate<u8>(RECORDED * 8);
+		for (i64 n = 0; n < RECORDED * 2; n += 1) {
+			Bytes.writeF32LE(recorded, n * 4, recordedAt(n));
+		}
+		File.writeBytes(f"{folder}/in", recorded);
+		File.writeText(f"{folder}/asound.conf", string.join([
+			"pcm.nothing { type null }",
+			"pcm.files { type asym",
+			f"  playback.pcm \{ type file slave.pcm nothing file \"{folder}/out\" format raw \}",
+			f"  capture.pcm \{ type file slave.pcm nothing file \"/dev/null\" infile \"{folder}/in\" format raw \} \}",
+			"",
+		], "\n"));
+		Env.set("ALSA_CONFIG_PATH", f"{folder}/asound.conf");
+		playsWhatItRecords(folder);
+	} finally {
+		Directory.removeAll(folder);
+	}
+}
+
+void playsWhatItRecords(string folder) {
+	Atomic<i64> frames = Atomic<i64>(0);
+	// ALSA counts in whole frames a second. Film's 47952.05 Hz is 47952 for it.
+	AudioStream film = AudioDeviceHost.withBackend(FileBackend()).open(AudioStreamConfig(AudioEndpoint(), sampleRate = 47952.05), Swap(frames));
+	try {
+		Expect.equal(film.sampleRate, 47952.05);
+		Expect.equal(film.conversions.length, 0);
+	} finally {
+		film.close();
+	}
+	i64 primed = 0;
+	AudioStream stream = AudioDeviceHost.withBackend(FileBackend()).open(AudioStreamConfig(AudioEndpoint(), AudioEndpoint(), bufferFrames = 256), Swap(frames));
+	try {
+		primed = stream.outputLatency;
+		stream.start();
+		while (frames.get() < 50000 && stream.state == AudioStreamState.Running) {
+			Clock.sleepMillis(1);
+		}
+		stream.stop();
+		Expect.equal(stream.bufferFrames, 256);
+		// The null device drains at once. Only the latency before the start counts the silence that is queued for both directions.
+		Expect.equal(stream.outputLatency, 0);
+		Expect.equal(stream.conversions.length, 0);
+		Expect.greaterOrEqual(frames.get(), 50000);
+	} finally {
+		stream.close();
+	}
+	Expect.greaterThan(primed, 0);
+	MemoryRange<u8> played = File.readBytes(f"{folder}/out");
+	Expect.greaterOrEqual(played.length / 4, primed * 2 + 80000);
+	for (i64 n = 0; n < primed * 2; n += 1) {
+		Expect.equal(Bytes.readF32LE(played, n * 4), f32(0.0), f"silent sample {n}");
+	}
+	// After the 10 ms in which it fades in, every frame comes in order, with its channels exchanged.
+	for (i64 n = 960; n < 80000; n += 1) {
+		Expect.equal(Bytes.readF32LE(played, (primed * 2 + n) * 4), -recordedAt(n), f"sample {n}");
+	}
+}

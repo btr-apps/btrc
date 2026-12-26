@@ -1,0 +1,18 @@
+//! The program of these tests, and of the programs that they start.
+
+import GPUEndsTests.{LostGPU, Program, ValidatedMetal};
+import Library.System.Env;
+import Library.Testing.TestProgram;
+
+i32 main(Vector<string> args) {
+	string? name = Env.get(PROGRAM);
+	if (name == null) {
+		return TestProgram.run(@tests(), args);
+	}
+	if (name == LOSES_THE_GPU) {
+		loseTheGPU();
+	} else {
+		validated(name);
+	}
+	return 0;
+}

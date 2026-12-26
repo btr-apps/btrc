@@ -1,0 +1,130 @@
+//! A PipeWire daemon of a test's own with virtual devices, so that nothing plays and the user's session is never touched.
+
+import Library.Core.Time.Clock;
+import Library.System.{Directory, Env, File};
+import Library.System.Process;
+
+const string MODULES = "protocol-native metadata spa-node-factory client-node adapter link-factory access";
+/// The session manager leaves the real sound cards, Bluetooth and cameras alone.
+const string SESSION = "wireplumber.profiles = { main = { hardware.audio = disabled hardware.bluetooth = disabled hardware.video-capture = disabled } }\n";
+/// A sink and a source on clocks of their own.
+public const string SINK = "media.class = Audio/Sink audio.position = [ FL FR ]";
+public const string SOURCE = "media.class = Audio/Source/Virtual audio.rate = 44100 audio.position = [ FL FR ]";
+/// The two halves of one card.
+const string CARD_OUT = "media.class = Audio/Sink device.id = 77 audio.position = [ AUX0 AUX1 AUX2 AUX3 ]";
+const string CARD_IN = "media.class = Audio/Source/Virtual device.id = 77 audio.position = [ AUX0 AUX1 AUX2 AUX3 ]";
+
+/// The settings of a virtual device, as PipeWire's own files and its tools write them.
+public string virtualDevice(string name, string kind) {
+	return f"\{ factory.name = support.null-audio-sink node.name = {name} node.description = \"{name}\" {kind} object.linger = true \}";
+}
+
+string configuration() {
+	string modules = string.join(MODULES.split(" ").map((name) => f"\{ name = libpipewire-module-{name} \}"), " ");
+	Vector<string> devices = [virtualDevice("test-sink", SINK), virtualDevice("test-source", SOURCE), virtualDevice("card-out", CARD_OUT), virtualDevice("card-in", CARD_IN)];
+	string objects = string.join(devices.map((device) => f"\{ factory = adapter args = {device} \}"), " ");
+	return string.join([
+		"context.properties = { core.daemon = true core.name = pipewire-0 support.dbus = false default.clock.rate = 48000",
+		"  default.clock.allowed-rates = [ 44100 48000 ] default.clock.quantum = 512 default.clock.min-quantum = 64 }",
+		"context.spa-libs = { audio.convert.* = audioconvert/libspa-audioconvert audio.adapt = audioconvert/libspa-audioconvert",
+		"  support.* = support/libspa-support }",
+		f"context.modules = [ {modules} ]",
+		f"context.objects = [ \{ factory = metadata args = \{ metadata.name = default \} \} {objects} ]",
+		"",
+	], "\n");
+}
+
+/// The numbers of a version in a name such as "pipewire-1.6.11", as one number that is larger for a later version.
+i64 versionIn(string name) {
+	i64 version = 0;
+	for part in name.slice(name.lastIndexOf("-") + 1, name.length).split(".") {
+		version = version * 1000 + (part.parseI64() || 0);
+	}
+	return version;
+}
+
+/// Where a program is: on PATH, or in the latest of the Nix store's packages whose names go on with `package`.
+string programOf(string name, string package) {
+	string? found = Process.findExecutable(name);
+	if (found != null) {
+		return found;
+	}
+	string best = "";
+	if (Directory.exists("/nix/store")) {
+		for entry in Directory.list("/nix/store") {
+			// <hash>-pipewire-1.6.11
+			string rest = entry.name.length > 33 ? entry.name.slice(33, entry.name.length) : "";
+			if (rest.startsWith(package) && File.exists(f"/nix/store/{entry.name}/bin/{name}") && (best.isEmpty || versionIn(rest) > versionIn(best))) {
+				best = entry.name;
+			}
+		}
+	}
+	if (best.isEmpty) {
+		throw StateError(f"this Linux has no {name}, on PATH or in the Nix store");
+	}
+	return f"/nix/store/{best}/bin/{name}";
+}
+
+/// Starts a program that says nothing. The shell becomes that program.
+ChildProcess quietly(string program, Vector<string> arguments, string home) {
+	Vector<string> all = ["-c", "exec \"$0\" \"$@\" > /dev/null 2>&1", program];
+	all.extend(arguments);
+	return Process.spawn("/bin/sh", all, {"HOME": home});
+}
+
+/// The daemon and its session manager. While they run, this program's own PipeWire is this one.
+public class PipeWireDaemon {
+	private const string folder;
+	private const string tools;
+	private const ChildProcess daemon;
+	private const ChildProcess session;
+
+	PipeWireDaemon() {
+		string pipewire = programOf("pipewire", "pipewire-1");
+		string wireplumber = programOf("wireplumber", "wireplumber-0");
+		string folder = Directory.makeTempDir();
+		self.folder = folder;
+		self.tools = pipewire.slice(0, pipewire.lastIndexOf("/"));
+		File.writeText(f"{folder}/test.conf", configuration());
+		Directory.createAll(f"{folder}/wireplumber/wireplumber.conf.d");
+		File.writeText(f"{folder}/wireplumber/wireplumber.conf.d/test.conf", SESSION);
+		string share = f"{wireplumber.slice(0, wireplumber.lastIndexOf("/bin/"))}/share";
+		for name in ["XDG_RUNTIME_DIR", "PIPEWIRE_RUNTIME_DIR", "XDG_STATE_HOME", "XDG_CONFIG_HOME"] {
+			Env.set(name, folder);
+		}
+		Env.set("XDG_DATA_DIRS", share);
+		// Neither of them talks to the user's session.
+		Env.unset("DBUS_SESSION_BUS_ADDRESS");
+		self.daemon = quietly(pipewire, ["-c", f"{folder}/test.conf"], folder);
+		Clock.sleepMillis(1000);
+		self.session = quietly(wireplumber, [], folder);
+		Clock.sleepMillis(1000);
+	}
+
+	/// Runs one of PipeWire's own tools and returns what it says.
+	public string tell(string tool, Vector<string> arguments) {
+		ProcessOutput told = Process.run(f"{self.tools}/{tool}", arguments, timeoutMs = 10000);
+		if (told.exitCode != 0) {
+			throw StateError(f"{tool}: {told.stderr}");
+		}
+		return told.stdout;
+	}
+
+	/// Makes a device the one that programs get if they name none.
+	public void choose(string setting, string device) {
+		self.tell("pw-metadata", ["0", f"default.configured.audio.{setting}", f"\{ \"name\": \"{device}\" \}", "Spa:String:JSON"]);
+	}
+
+	/// Ends the daemon at once, as a crash does.
+	public void crash() {
+		self.daemon.kill(Signal.SIGKILL);
+	}
+
+	@closes @noThrow public void close() {
+		self.session.close();
+		self.daemon.close();
+		try {
+			Directory.removeAll(self.folder);
+		} catch (IError ignored) {}
+	}
+}

@@ -1,0 +1,6 @@
+//! How the program of these tests knows that one of them has started it.
+
+/// The variable that says which of the programs it is.
+const string PROGRAM = "BTRC_TEST_PROGRAM";
+/// Its value for the program that breaks its CUDA device. The others are those of `validated`.
+const string LOSES_THE_GPU = "lose the GPU";

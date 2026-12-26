@@ -1,0 +1,14 @@
+#version 450
+layout(local_size_x = 4) in;
+layout(binding = 0) buffer Sums { uint sums[]; };
+struct Pair { float a; vec2 b; };
+shared uint words[100];
+shared vec3 places[3];
+shared bool ready;
+shared Pair pairs[2];
+void main() {
+    uint me = gl_LocalInvocationID.x;
+    words[me] = me; places[me % 3] = vec3(me); ready = true; pairs[me & 1].b = vec2(me);
+    barrier();
+    sums[me] = words[me] + uint(places[me % 3].x) + uint(ready) + uint(pairs[me & 1].b.y);
+}

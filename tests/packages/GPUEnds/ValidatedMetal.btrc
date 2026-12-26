@@ -1,0 +1,411 @@
+//! What a program does under Metal's own validation, which ends it when Metal gets something that it doesn't allow.
+
+import Library.Core.Bytes.Bytes;
+import Library.Core.MemoryRange;
+import Library.GPU.{Backend, CommandEncoder, Device, Format, NativeDevice, PipelineDesc, Queue, RenderPassDesc, Settings, ShaderModule, SoftwareBackend, SoftwareRaster};
+import Library.System.File;
+import Library.Testing.Expect;
+
+const i32 SIDE = 8;
+const u32 DRAWN = TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_COPY_SRC;
+const u32 SHOWN = TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_RENDER_TARGET;
+
+/// Runs one of these programs, or throws what is wrong.
+void validated(string name) {
+	switch (name) {
+		case "bindings":
+			withMetal(drawsHaveTheNewestBindings);
+		case "stride 0":
+			withMetal(oneValueForEveryVertex);
+			withSoftware(oneValueForEveryVertex);
+		case "readers":
+			withMetal(functionsAreAskedWhatTheyRead);
+		default:
+			throw InvalidArgumentError(f"there's no program '{name}'");
+	}
+}
+
+void withMetal(Function<void(GPUDevice)> body) {
+	GPUDevice device = openNativeDevice();
+	try {
+		body(device);
+	} finally {
+		device.close();
+	}
+}
+
+void withSoftware(Function<void(GPUDevice)> body) {
+	SoftwareBackend software = SoftwareBackend();
+	GPUDevice device = GPUDevice.create(software);
+	try {
+		software.registerVertexShader("pulled", (SoftwareVertexInput input, SoftwareVertexOutput output) => {
+			f32x4 corner = input.attribute(0);
+			output.position = f32x4((corner.x + input.attribute(1).x) / 4.0 - 1.0, corner.y, 0.5, 1.0);
+			output.setVarying(0, input.attribute(2));
+		});
+		software.registerPixelShader("shaded", (SoftwareFragmentInput input) => {
+			input.emit(f32x4(input.varying(0).x, 0.0, 0.0, 0.6));
+		});
+		body(device);
+	} finally {
+		device.close();
+	}
+}
+
+/// A function of data/shaders.metal, or of the software device. Nothing says what it reads: btrc asks Metal.
+ShaderModule function(GPUDevice device, string name, GPUShaderStage stage) {
+	if (device.adapterInfo.kind == GPUBackendKind.Software) {
+		return ShaderModule.fromSoftware(name, stage, 1, 1, 1);
+	}
+	return ShaderModule(ShaderFormat.MSL, ShaderReflection(name, stage), File.readText("data/shaders.metal"));
+}
+
+MemoryRange<u8> floats(Vector<f32> numbers) {
+	MemoryRange<u8> bytes = MemoryRange.allocate<u8>(numbers.length * 4);
+	for i, number in numbers {
+		Bytes.writeF32LE(bytes, i * 4, number);
+	}
+	return bytes;
+}
+
+/// The red of each pixel in fifteenths as a digit from 0 to f, a text for each row.
+Vector<string> rowsOf(GPUTexture picture) {
+	MemoryRange<u8> raw = picture.readMipBytes(0, 0);
+	i64 pitch = picture.mipRowPitch(0);
+	Vector<string> rows = [];
+	for (i64 y = 0; y < SIDE; y += 1) {
+		string row = "";
+		for (i64 x = 0; x < SIDE; x += 1) {
+			i64 digit = i64(raw[y * pitch + x * 4]) * 15 / 255;
+			row += "0123456789abcdef".slice(digit, digit + 1);
+		}
+		rows.push(row);
+	}
+	return rows;
+}
+
+void withPicture(GPUDevice device, Function<void(GPUTexture)> body) {
+	GPUTexture picture = device.createTexture(SIDE, SIDE, GPUFormat.RGBA8Unorm, DRAWN);
+	try {
+		body(picture);
+	} finally {
+		picture.close();
+	}
+}
+
+void withBuffer(GPUDevice device, i64 size, u32 usage, Function<void(GPUBuffer)> body) {
+	GPUBuffer buffer = device.createBuffer(size, usage);
+	try {
+		body(buffer);
+	} finally {
+		buffer.close();
+	}
+}
+
+/// One triangle in the lower left half of column 2. All three vertices get their column and their shade from the same place in buffers
+/// that hold more values: the columns are 0, 1 and 2 and are read from byte 8, and the shades are 0.2, 0.4 and 0.6 and are read from byte 4.
+void oneValueForEveryVertex(GPUDevice device) {
+	withPicture(device, (picture) => {
+		withBuffer(device, 24, BUFFER_USAGE_VERTEX | BUFFER_USAGE_COPY_DST, (corners) => {
+			withBuffer(device, 12, BUFFER_USAGE_VERTEX | BUFFER_USAGE_COPY_DST, (columns) => {
+				withBuffer(device, 12, BUFFER_USAGE_VERTEX | BUFFER_USAGE_COPY_DST, (shades) => {
+					corners.writeBytes(0, floats([0.0, -1.0, 1.0, -1.0, 0.0, 1.0]));
+					columns.writeBytes(0, floats([0.0, 1.0, 2.0]));
+					shades.writeBytes(0, floats([0.2, 0.4, 0.6]));
+					GPURenderPipeline pipeline = device.createRenderPipeline(RenderPipelineDesc(
+						function(device, "pulled", GPUShaderStage.Vertex),
+						function(device, "shaded", GPUShaderStage.Pixel),
+						vertexLayouts = [VertexBufferLayoutDesc(0, 8), VertexBufferLayoutDesc(1, 0, VertexStepMode.PerInstance), VertexBufferLayoutDesc(2, 0)],
+						vertexAttributes = [VertexAttributeDesc(0, 0, 0, VertexFormat.Float2), VertexAttributeDesc(1, 1, 8, VertexFormat.Float), VertexAttributeDesc(2, 2, 4, VertexFormat.Float)],
+						label = "one value",
+					));
+					try {
+						GPUCommandEncoder encoder = device.createCommandEncoder();
+						encoder.beginRenderPass(ColorAttachmentDesc(picture.id));
+						encoder.setRenderPipeline(pipeline.id);
+						encoder.setVertexBuffer(0, corners.id);
+						encoder.setVertexBuffer(1, columns.id);
+						encoder.setVertexBuffer(2, shades.id);
+						encoder.draw(3, 2);
+						encoder.endRenderPass();
+						device.queue.submit(encoder.finish());
+						// The centers of the pixels of a column lie halfway along it, where the triangle's slope is at half of the height.
+						string without = "00000000";
+						string with = "00600000";
+						Expect.equalItems(rowsOf(picture), [without, without, without, without, with, with, with, with], device.adapterInfo.name);
+					} finally {
+						pipeline.close();
+					}
+				});
+			});
+		});
+	});
+}
+
+/// Shade n of fifteen.
+MemoryRange<u8> shade(f32 digit) {
+	return floats([digit / 15.0, 0.0, 0.0, 1.0]);
+}
+
+/// The pipelines, buffers and textures of the test of bindings.
+class Bound {
+	@closes GPURenderPipeline white;
+	@closes GPURenderPipeline filled;
+	@closes GPURenderPipeline sampled;
+	@closes GPUComputePipeline add;
+	@closes GPUBuffer shades;
+	@closes GPUBuffer sums;
+	@closes GPUTexture four;
+	@closes GPUTexture six;
+	@closes GPUSampler sampler;
+
+	Bound(GPUDevice device) {
+		self.white = Bound.pipeline(device, "white");
+		self.filled = Bound.pipeline(device, "filled");
+		self.sampled = Bound.pipeline(device, "sampled");
+		self.add = device.createComputePipeline(function(device, "add", GPUShaderStage.Compute));
+		self.shades = device.createBuffer(768, BUFFER_USAGE_UNIFORM | BUFFER_USAGE_COPY_DST);
+		self.sums = device.createBuffer(512, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_DST);
+		self.four = device.createTexture(1, 1, GPUFormat.RGBA8Unorm, SHOWN);
+		self.six = device.createTexture(1, 1, GPUFormat.RGBA8Unorm, SHOWN);
+		self.sampler = device.createSampler();
+	}
+
+	private static GPURenderPipeline pipeline(GPUDevice device, string pixel) {
+		return device.createRenderPipeline(RenderPipelineDesc(function(device, "column", GPUShaderStage.Vertex), function(device, pixel, GPUShaderStage.Pixel), label = pixel));
+	}
+
+	@closes @noThrow void close() {
+		self.sampler.close();
+		self.six.close();
+		self.four.close();
+		self.sums.close();
+		self.shades.close();
+		self.add.close();
+		self.sampled.close();
+		self.filled.close();
+		self.white.close();
+	}
+}
+
+void drawsHaveTheNewestBindings(GPUDevice device) {
+	Bound bound = Bound(device);
+	try {
+		withPicture(device, (picture) => {
+			drawColumns(device, bound, picture);
+			// Columns 0 and 1 are those of the second pass.
+			Expect.equal(rowsOf(picture)[0], "36f35346");
+		});
+		addNumbers(device, bound);
+	} finally {
+		bound.close();
+	}
+}
+
+void drawAt(GPUCommandEncoder encoder, f32 column) {
+	encoder.setPushConstants(0, SHADER_STAGE_VERTEX, floats([column]));
+	encoder.draw(6);
+}
+
+/// Eight columns, each drawn alone, with bindings that change before a draw that reads them or before one that doesn't.
+void drawColumns(GPUDevice device, Bound bound, GPUTexture picture) {
+	GPUCommandEncoder encoder = device.createCommandEncoder();
+	for (i32 i = 0; i < 3; i += 1) {
+		bound.shades.writeBytes(i64(i) * 256, shade(f32(i + 1)));
+	}
+	encoder.beginRenderPass(ColorAttachmentDesc(bound.four.id, clearColor = f64x4(4.0 / 15.0, 0.0, 0.0, 1.0)));
+	encoder.endRenderPass();
+	encoder.beginRenderPass(ColorAttachmentDesc(bound.six.id, clearColor = f64x4(6.0 / 15.0, 0.0, 0.0, 1.0)));
+	encoder.endRenderPass();
+	encoder.beginRenderPass(ColorAttachmentDesc(picture.id));
+	encoder.setRenderPipeline(bound.filled.id);
+	encoder.bindBuffer(1, bound.shades.id);
+	drawAt(encoder, 0.0);
+	encoder.bindBuffer(1, bound.shades.id, 256);
+	drawAt(encoder, 1.0);
+	// This one doesn't read the new offset, and the next one does.
+	encoder.setRenderPipeline(bound.white.id);
+	encoder.bindBuffer(1, bound.shades.id, 512);
+	drawAt(encoder, 2.0);
+	encoder.setRenderPipeline(bound.filled.id);
+	drawAt(encoder, 3.0);
+	encoder.setPushConstants(1, SHADER_STAGE_PIXEL, shade(5.0));
+	drawAt(encoder, 4.0);
+	encoder.bindBuffer(1, bound.shades.id, 512);
+	drawAt(encoder, 5.0);
+	encoder.setRenderPipeline(bound.sampled.id);
+	encoder.bindSampler(2, bound.sampler.id);
+	encoder.bindTexture(1, bound.four.id);
+	drawAt(encoder, 6.0);
+	encoder.bindTexture(1, bound.six.id);
+	encoder.bindTexture(1, bound.four.id);
+	encoder.bindTexture(1, bound.six.id);
+	drawAt(encoder, 7.0);
+	encoder.endRenderPass();
+	// A new pass has no bindings, also none that are equal to the last ones.
+	encoder.beginRenderPass(ColorAttachmentDesc(picture.id, GPULoadOp.Load));
+	encoder.setRenderPipeline(bound.filled.id);
+	encoder.bindBuffer(1, bound.shades.id, 512);
+	drawAt(encoder, 0.0);
+	encoder.setRenderPipeline(bound.sampled.id);
+	encoder.bindSampler(2, bound.sampler.id);
+	encoder.bindTexture(1, bound.six.id);
+	drawAt(encoder, 1.0);
+	encoder.endRenderPass();
+	device.queue.submit(encoder.finish());
+}
+
+/// Adds 1, 2 and 2 to the first number and 2 and 4 to the second one.
+void addNumbers(GPUDevice device, Bound bound) {
+	GPUBuffer sums = bound.sums;
+	sums.writeBytes(0, floats([0.0]));
+	sums.writeBytes(256, floats([0.0]));
+	GPUCommandEncoder encoder = device.createCommandEncoder();
+	encoder.beginComputePass();
+	encoder.setComputePipeline(bound.add.id);
+	encoder.bindBuffer(0, sums.id);
+	encoder.setPushConstants(1, SHADER_STAGE_COMPUTE, floats([1.0]));
+	encoder.dispatch(1);
+	encoder.setPushConstants(1, SHADER_STAGE_COMPUTE, floats([2.0]));
+	encoder.dispatch(1);
+	encoder.dispatch(1);
+	encoder.bindBuffer(0, sums.id, 256);
+	encoder.dispatch(1);
+	encoder.endComputePass();
+	encoder.beginComputePass();
+	encoder.setComputePipeline(bound.add.id);
+	encoder.bindBuffer(0, sums.id, 256);
+	encoder.setPushConstants(1, SHADER_STAGE_COMPUTE, floats([4.0]));
+	encoder.dispatch(1);
+	encoder.endComputePass();
+	device.queue.submit(encoder.finish());
+	MemoryRange<u8> read = sums.readBytes(0, 512);
+	Expect.equal(Bytes.readF32LE(read, 0), f32(5.0));
+	Expect.equal(Bytes.readF32LE(read, 256), f32(6.0));
+}
+
+/// Textures of each kind, by name.
+Vector<(string, GPUTextureDesc)> textures() {
+	return [
+		("line", GPUTextureDesc(8, 1, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED, GPUTextureDimension.D1)),
+		("plain", GPUTextureDesc(8, 8, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED)),
+		("wide", GPUTextureDesc(8, 8, GPUFormat.RGBA32Float, TEXTURE_USAGE_SAMPLED)),
+		("ints", GPUTextureDesc(8, 8, GPUFormat.R32Sint, TEXTURE_USAGE_SAMPLED)),
+		("uints", GPUTextureDesc(8, 8, GPUFormat.R32Uint, TEXTURE_USAGE_SAMPLED)),
+		("short uints", GPUTextureDesc(8, 8, GPUFormat.R16Uint, TEXTURE_USAGE_SAMPLED)),
+		("depth", GPUTextureDesc(8, 8, GPUFormat.D32Float, SHOWN)),
+		("depth and stencil", GPUTextureDesc(8, 8, GPUFormat.D32FloatStencil8, SHOWN)),
+		("layers", GPUTextureDesc(8, 8, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED, GPUTextureDimension.D2Array, depthOrArrayLayers = 2)),
+		("cube", GPUTextureDesc(8, 8, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED, GPUTextureDimension.Cube, depthOrArrayLayers = 6)),
+		("volume", GPUTextureDesc(8, 8, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED, GPUTextureDimension.D3, depthOrArrayLayers = 2)),
+		("samples", GPUTextureDesc(8, 8, GPUFormat.RGBA8Unorm, SHOWN, sampleCount = 4)),
+		("layered samples", GPUTextureDesc(8, 8, GPUFormat.RGBA8Unorm, SHOWN, GPUTextureDimension.D2Array, depthOrArrayLayers = 2, sampleCount = 4)),
+		("depth samples", GPUTextureDesc(8, 8, GPUFormat.D32Float, SHOWN, sampleCount = 4)),
+	];
+}
+
+/// The names of the textures that the function `read_<name>` gets. The others are refused with an `InvalidArgumentError`.
+Vector<string> readBy(GPUDevice device, GPUBuffer to, string name) {
+	GPUComputePipeline pipeline = device.createComputePipeline(function(device, f"read_{name.replace(" ", "_")}", GPUShaderStage.Compute));
+	try {
+		Vector<string> read = [];
+		for each in textures() {
+			var (kind, desc) = each;
+			GPUTexture texture = device.createTextureWithDesc(desc);
+			try {
+				GPUCommandEncoder encoder = device.createCommandEncoder();
+				encoder.beginComputePass();
+				encoder.setComputePipeline(pipeline.id);
+				encoder.bindTexture(0, texture.id);
+				encoder.bindBuffer(0, to.id);
+				encoder.dispatch(1);
+				encoder.endComputePass();
+				device.queue.submit(encoder.finish());
+				read.push(kind);
+			} catch (InvalidArgumentError _refused) {} finally {
+				texture.close();
+			}
+		}
+		return read;
+	} finally {
+		pipeline.close();
+	}
+}
+
+void expectError(string message, Function<void()> run) {
+	try {
+		run();
+	} catch (IError error) {
+		Expect.equal(error.message(), message);
+		return;
+	}
+	Expect.fail(f"no error, and it should be: {message}");
+}
+
+/// A pipeline whose vertex function reads three attributes.
+void pull(GPUDevice device, VertexFormat? shade) {
+	Vector<VertexAttributeDesc> attributes = [VertexAttributeDesc(0, 0, 0, VertexFormat.Float2), VertexAttributeDesc(1, 1, 0, VertexFormat.Float)];
+	if (shade != null) {
+		attributes.push(VertexAttributeDesc(2, 2, 0, shade));
+	}
+	device.createRenderPipeline(RenderPipelineDesc(
+		function(device, "pulled", GPUShaderStage.Vertex),
+		function(device, "shaded", GPUShaderStage.Pixel),
+		vertexLayouts = [VertexBufferLayoutDesc(0, 8), VertexBufferLayoutDesc(1, 4), VertexBufferLayoutDesc(2, 4)],
+		vertexAttributes = attributes,
+		label = "pulled",
+	)).close();
+}
+
+/// Nothing declares what these functions read, so btrc has it from Metal, whose validation ends the program if a function gets a texture
+/// of another kind.
+void functionsAreAskedWhatTheyRead(GPUDevice device) {
+	withBuffer(device, 16, BUFFER_USAGE_STORAGE, (to) => {
+		Vector<string> colors = ["plain", "wide", "depth", "depth and stencil"];
+		Vector<string> depths = ["depth", "depth and stencil"];
+		Vector<string> several = ["samples", "depth samples"];
+		Expect.equalItems(readBy(device, to, "line"), ["line"]);
+		Expect.equalItems(readBy(device, to, "plain"), colors);
+		Expect.equalItems(readBy(device, to, "halves"), colors);
+		Expect.equalItems(readBy(device, to, "ints"), ["ints"]);
+		Expect.equalItems(readBy(device, to, "uints"), ["uints", "short uints"]);
+		Expect.equalItems(readBy(device, to, "depth"), depths);
+		Expect.equalItems(readBy(device, to, "layers"), ["layers"]);
+		Expect.equalItems(readBy(device, to, "cube"), ["cube"]);
+		Expect.equalItems(readBy(device, to, "volume"), ["volume"]);
+		Expect.equalItems(readBy(device, to, "samples"), several);
+		Expect.equalItems(readBy(device, to, "layered samples"), ["layered samples"]);
+		Expect.equalItems(readBy(device, to, "depth samples"), ["depth samples"]);
+		expectError("texture 0 of the Metal function holds 16-bit integers, and Metal binds no 32-bit format to it: declare it with int or uint", () => {
+			readBy(device, to, "shorts");
+		});
+		expectError("the shader's texture 1 isn't bound (command 4, dispatch)", () => {
+			readOne(device, to, "two");
+		});
+	});
+	pull(device, VertexFormat.Float);
+	expectError("the vertex shader reads attribute 2, which the pipeline doesn't describe", () => pull(device, null));
+	expectError("vertex attribute 2 has another kind of number than the vertex shader reads", () => pull(device, VertexFormat.Uint));
+}
+
+/// Runs the function with one plain texture.
+void readOne(GPUDevice device, GPUBuffer to, string name) {
+	GPUComputePipeline pipeline = device.createComputePipeline(function(device, f"read_{name}", GPUShaderStage.Compute));
+	try {
+		GPUTexture texture = device.createTextureWithDesc(GPUTextureDesc(8, 8, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED));
+		try {
+			GPUCommandEncoder encoder = device.createCommandEncoder();
+			encoder.beginComputePass();
+			encoder.setComputePipeline(pipeline.id);
+			encoder.bindTexture(0, texture.id);
+			encoder.bindBuffer(0, to.id);
+			encoder.dispatch(1);
+			encoder.endComputePass();
+			device.queue.submit(encoder.finish());
+		} finally {
+			texture.close();
+		}
+	} finally {
+		pipeline.close();
+	}
+}

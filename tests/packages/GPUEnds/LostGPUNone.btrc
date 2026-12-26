@@ -1,0 +1,5 @@
+//! Here nothing takes a GPU away. Nothing starts this, because the test needs Linux.
+
+void loseTheGPU() {
+	throw StateError("only CUDA loses its device here");
+}
