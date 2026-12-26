@@ -145,7 +145,7 @@ public class Shot {
 	}
 
 	/// How many pixels differ from the ones of `other` in `area`, and how many beside it. Their three parts together may be `most` apart.
-	(i64, i64) differences(Shot other, Rect area, i64 most = 6) {
+	public (i64, i64) differences(Shot other, Rect area, i64 most = 6) {
 		if (self.width != other.width || self.height != other.height) {
 			return (self.width * self.height, self.width * self.height);
 		}
