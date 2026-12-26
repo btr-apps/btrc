@@ -69,8 +69,7 @@ Font roleOf(UIView label) {
 GroupNumbers measureGroups(UIWindowScene? scene) {
 	UIView? made = UITableView_alloc();
 	UIView? pane = scene != null ? UIWindow_alloc() : UIWindow_new();
-	UIViewController? holder = UIViewController_new();
-	if (made == null || pane == null || holder == null) {
+	if (made == null || pane == null) {
 		throw PlatformError("UITableView.alloc", -1);
 	}
 	UIView window = scene != null ? UIWindow_initWithWindowScene(pane, scene) : pane;
@@ -93,12 +92,11 @@ GroupNumbers measureGroups(UIWindowScene? scene) {
 		}
 	});
 	try {
-		UIWindow_setRootViewController(window, holder);
 		UIView_setHidden(window, false);
 		f64 width = UIView_bounds(window).size.width;
 		UIView table = UITableView_initWithFrame_style(made, CGRect(CGPoint(0.0, 0.0), CGSize(width > 0.0 ? width : ENOUGH, ENOUGH)), TABLE_IN_GROUPS);
 		UITableView_setDataSource(table, rows);
-		UIView_addSubview(UIViewController_view(holder), table);
+		UIView_addSubview(window, table);
 		UIView_layoutIfNeeded(table);
 		GroupNumbers found = numbersOf(table);
 		UITableView_setDataSource(table, null);
@@ -141,16 +139,14 @@ GroupNumbers numbersOf(UIView table) {
 
 /// How a window of UIKit lays out forms.
 class UIKitFormLook {
-	private const UIView root;
-	private const UIKitHost host;
-	/// The scene of the window, or another one of the app while it has none, until the numbers are known.
-	private UIWindowScene? scene;
+	private const UIKitWindow window;
+	/// Another scene of the app, for a window that has none yet, until the numbers are known.
+	private UIWindowScene? shown;
 	private GroupNumbers? known = null;
 
-	UIKitFormLook(UIKitWindow window, UIWindowScene? scene) {
-		self.root = window.root;
-		self.host = window.host;
-		self.scene = scene;
+	UIKitFormLook(UIKitWindow window, UIWindowScene? shown) {
+		self.window = window;
+		self.shown = shown;
 	}
 
 	GroupNumbers numbers {
@@ -159,8 +155,8 @@ class UIKitFormLook {
 			if (known != null) {
 				return known;
 			}
-			GroupNumbers found = measureGroups(self.scene);
-			self.scene = null;
+			GroupNumbers found = measureGroups(self.window.scene || self.shown);
+			self.shown = null;
 			self.known = found;
 			return found;
 		}
@@ -174,8 +170,8 @@ class UIKitFormLook {
 	/// What a window of another size can have otherwise.
 	FormWidth width {
 		get {
-			f64 readable = UILayoutGuide_layoutFrame(UIView_readableContentGuide(self.root)).size.width;
-			return FormWidth(UIViewController_systemMinimumLayoutMargins(self.host).leading, readable > 0.0 ? readable : DEFAULT_MAX_EXTENT);
+			f64 readable = UILayoutGuide_layoutFrame(UIView_readableContentGuide(self.window.root)).size.width;
+			return FormWidth(UIViewController_systemMinimumLayoutMargins(self.window.host).leading, readable > 0.0 ? readable : DEFAULT_MAX_EXTENT);
 		}
 	}
 
@@ -186,7 +182,7 @@ class UIKitFormLook {
 			// A switch is the highest control that doesn't grow with the text. A row with one is as high as a row with a text.
 			f64 above = Math.clamp((numbers.rowHeight - sizeOfSwitch().height) / 2.0, 0.0, numbers.above);
 			// With the largest texts iOS puts what belongs to a label below it.
-			bool stacks = UIContentSizeCategoryIsAccessibilityCategory(UITraitCollection_preferredContentSizeCategory(UIView_traitCollection(self.root)));
+			bool stacks = UIContentSizeCategoryIsAccessibilityCategory(UITraitCollection_preferredContentSizeCategory(UIView_traitCollection(self.window.root)));
 			return FormLook(Insets(width.margin, numbers.top, width.margin, numbers.bottom), numbers.rowHeight, Insets.symmetric(numbers.side, above),
 				mostWidth = width.most, sectionGap = numbers.between, headingFont = numbers.headingFont, headingGap = numbers.headingGap, headingInset = numbers.headingInset,
 				stacks = stacks, buttonAlign = LayoutAlign.Stretch);

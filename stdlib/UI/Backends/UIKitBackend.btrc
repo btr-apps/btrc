@@ -56,13 +56,13 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 	private i64 batches = 0;
 	public bool isClosed { get; private set; } = false;
 
-	/// Fills `window`. `scene` is its own, or while it waits for one, another scene of the app.
-	UIKitBackend(UIKitWindow window, UIWindowScene? scene) {
+	/// Fills `window`. `shown` is a scene that the app has already, if it has one.
+	UIKitBackend(UIKitWindow window, UIWindowScene? shown) {
 		ThemeMode theme = window.theme;
 		self.window = window;
 		self.themeMode = theme;
 		self.inks = InkColors(window.root, theme);
-		self.forms = UIKitFormLook(window, scene);
+		self.forms = UIKitFormLook(window, shown);
 		self.formWidth = self.forms.width;
 		self.measurer.sizeOfView = (tree, handle) => @weak(self)?.sizeOf(tree, handle) || Size(FINGER, FINGER);
 		window.events = UIKitWindowEvents(() => {
@@ -159,8 +159,10 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 		}
 		FormWidth formWidth = self.forms.width;
 		if (formWidth.margin != self.formWidth.margin || formWidth.most != self.formWidth.most) {
+			if (formWidth.margin != self.formWidth.margin) {
+				self.forms.forget();
+			}
 			self.formWidth = formWidth;
-			self.forms.forget();
 			session.readColorsAgain();
 		}
 		session.followWindow(size, rate, self.scaleOverride == null ? scale : null, self.window.safeArea);

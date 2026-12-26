@@ -21,7 +21,7 @@ struct UIKitPlace {
 		UIKitWindow window = UIKitWindow(scene, title);
 		self.window = window;
 		try {
-			self.backend = UIKitBackend(window, scene || shown);
+			self.backend = UIKitBackend(window, shown);
 		} catch (IError error) {
 			window.close();
 			throw error;
