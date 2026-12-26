@@ -495,6 +495,22 @@ class MethodsOfObjectiveC(Interop):
                              self.entry(symbols, rule + changed), "")
 
     @live_macos
+    def test_an_object_of_the_programs_own_class_is_one_of_its_superclass(self):
+        """An operation whose `main` is a closure goes wherever Objective-C wants an operation."""
+        own = ('Work = { types = ["NSOperation"] }\n[[native.bindings.delegates]]\nname = "Job"\nthread = "ui"\n'
+               'objc-name = "BtrcTestJob"\nsuper = "%s"\nmethods = [{ name = "onRun", selector = "main" }]\n')
+        symbols = "NSOperation.start NSOperation.isFinished NSOperation.addDependency: NSOperation.dependencies NSArray.count"
+        program = (
+            "\ti64 ran = 0;\n\tJob job = Job(() => { ran += 1; });\n\ttry {\n\t\tWork last = Job(() => { ran += 10; });\n"
+            "\t\tNSOperation_addDependency(last, job);\n\t\tConsole.print(NSArray_count(NSOperation_dependencies(last)));\n"
+            "\t\tNSOperation_start(job);\n\t\tNSOperation_start(last);\n"
+            '\t\tConsole.print(f"{ran} {NSOperation_isFinished(job)} {last.rawAddress() != 0}");\n'
+            "\t} finally {\n\t\tjob.close();\n\t}\n")
+        for above in ("NSOperation", "NSBlockOperation"):  # the second is an operation too, and has no class of its own here
+            with self.subTest(above=above):
+                self.runs(["1", "11 true true"], self.entry(symbols, own % above).replace(', prefixes = ["NS"]', ""), program)
+
+    @live_macos
     def test_a_header_says_who_owns_an_object(self):
         header = (
             "#include <CoreFoundation/CoreFoundation.h>\n"

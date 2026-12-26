@@ -98,6 +98,12 @@ def spec_ok(spec: dict[str, str], raw: str, c_tag: str, conv: Convention, unit: 
                                      spec.get("noTag", "").startswith("t"))
 
 
+def rule_of(conv: Convention, unit: RawUnit, surf: Surface, raw: str, tag: str = "") -> dict[str, str]:
+    """The first rule with a class for the C type `raw`, or an empty one."""
+    return next((h for h in conv.handles if not h.get("catchAll") and re.match(h["pattern"], raw)
+                 and spec_ok(h, raw, tag, conv, unit, surf)), {})
+
+
 def declared_handle(hname: str, conv: Convention, unit: RawUnit, surf: Surface,
                     used_views: set[str]) -> HandleSpec | None:
     """The class `hname` as the conventions declare it, for the first type of the headers that it can hold. A rule says
@@ -140,6 +146,20 @@ def materialize_conv_handle(hname: str, conv: Convention, mod: ClassifiedModule,
         used_top.add(hname)
         mod.handles[hname] = handle_meta[hname] = h
     return handle_meta.get(hname)
+
+
+def class_above(conv: Convention, mod: ClassifiedModule, unit: RawUnit, surf: Surface, mat_h,
+                name: str) -> HandleSpec | None:
+    """The class of the module for objects of `name`, a class of Objective-C that the manifest extends, or else for those
+    of the nearest one that `name` extends. The new class is one of it, unless other threads use its objects or the
+    program has to end each itself."""
+    for raw in (f"{each} *" for each in unit.family(name)):
+        rule = rule_of(conv, unit, surf, raw)
+        held = mat_h(rule["name"]) if "name" in rule else mod.handles.get(br.pascal_handle(raw, rule.get("strip", "")))
+        if held is not None:
+            other = held.is_synthetic or held.send or held.closes or held.ownership == "unique" or not held.is_ptr
+            return None if other else held
+    return None
 
 
 def materialize_in_classifier(cls, hname: str) -> HandleSpec | None:
