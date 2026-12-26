@@ -1,7 +1,7 @@
 //! Report: what a person reads about a run of tests.
 
 import Library.Core.Time.Duration;
-import Library.System.ShellWords;
+import Library.System.{File, ShellWords};
 
 /// The most errors of one build that are listed.
 const i64 MOST_ERRORS = 20;
@@ -16,6 +16,7 @@ class Report {
 	i64 failed = 0;
 	/// The tests that ran nowhere, by why.
 	private Map<string, Vector<string>> nowhere = {};
+	private const StringBuilder results = StringBuilder();
 
 	Report(bool showsOutput) {
 		self.showsOutput = showsOutput;
@@ -35,6 +36,17 @@ class Report {
 		Vector<string> tests = self.nowhere[why] || [];
 		tests.push(test);
 		self.nowhere[why] = tests;
+	}
+
+	/// Notes how one test ended, for the file with the results: `device` is where it ran, or empty for this computer.
+	void note(string how, string device, string test, i64 nanos, string why = "") {
+		self.results.append(string.join([how, device, test, f"{nanos / NANOS_PER_MILLI}", oneLine(why).replace("\t", " ")], "\t"));
+		self.results.append("\n");
+	}
+
+	/// Writes a line for each test into a file: how it ended, where, its package and name, its milliseconds, and why, with tabs between them.
+	void write(string file) {
+		File.writeText(file, self.results.toString());
 	}
 
 	i64 nowhereCount { get => self.nowhere.values().reduce<i64>(0, (sum, tests) => sum + tests.length); }

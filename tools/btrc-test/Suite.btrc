@@ -24,6 +24,8 @@ struct SuiteOptions {
 	/// Whether tests run whose program has passed them before.
 	const bool runsAll;
 	const i64 jobs;
+	/// The devices on which all tests run in place of this computer, by the names of tests/devices.
+	const Vector<string> devices;
 
 	bool wants(string test) {
 		return self.names.isEmpty || self.names.filter((name) => test.contains(name)).length > 0;
@@ -97,6 +99,7 @@ class Suite {
 			if (!self.options.wants(each.place)) {
 				continue;
 			}
+			self.report.note(wrong == null ? "passed" : "FAILED", "", f"{package.source.folder} {each.place}", 0, wrong || "");
 			if (wrong == null) {
 				self.report.passed += 1;
 			} else {
@@ -213,6 +216,7 @@ class Suite {
 			if (test.hasPassed && !self.options.runsAll && self.options.names.isEmpty) {
 				self.report.passed += 1;
 				self.report.unchanged += 1;
+				self.report.note("passed", "", f"{package.source.folder} {test.name}", test.nanos, "before, with the same program");
 			} else {
 				self.start(built.package, test);
 			}
@@ -231,18 +235,22 @@ class Suite {
 			case TestResult.Passed:
 				test.hasPassed = outcome.needs.isEmpty;
 				self.report.passed += 1;
+				self.report.note("passed", "", f"{package.source.folder} {outcome.name}", outcome.nanos);
 			case TestResult.Failed(why):
+				self.report.note("FAILED", "", f"{package.source.folder} {outcome.name}", outcome.nanos, why);
 				self.report.fail(f"{outcome.name}: {why}", [package.source.folder, outcome.name], outcome.output);
 			case TestResult.Late(why):
 				if (self.late.add(f"{outcome.package} {outcome.name}") && !test.needs.split(",").contains(ALONE)) {
 					self.start(outcome.package, test, isLate = true);
 				} else {
+					self.report.note("FAILED", "", f"{package.source.folder} {outcome.name}", outcome.nanos, why);
 					self.report.fail(f"{outcome.name}: {why}", [package.source.folder, outcome.name], outcome.output);
 				}
 			case TestResult.Needs(need):
 				if (need == ALONE) {
 					self.start(outcome.package, test);
 				} else if (!self.send(outcome.package, test, need)) {
+					self.report.note("nowhere", "", f"{package.source.folder} {outcome.name}", 0, f"needs {need}");
 					self.report.missNowhere(f"needs {need}", f"{package.source.folder} {outcome.name}");
 				}
 		}

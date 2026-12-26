@@ -2,29 +2,42 @@
 
     python3 -B tests/packages/device.py <device> <package> <seconds> [arguments]
 
-Prints a line of JSON: the exit status and the output of the program, `late` if it was ended after these seconds, or
-`missing` with the reason if the device isn't here.
+Prints a line of JSON: the exit status, the output and the error output of the program, `late` if it was ended after these
+seconds, or `missing` with the reason if the device isn't here. A build for the device that BTRC_DEVICES_STORE has isn't made again.
 """
 
 import json
+import os
+import shutil
+import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path[:0] = [str(ROOT), str(ROOT / "engine" / "python")]
+sys.path[:0] = [str(ROOT), str(ROOT / "tests"), str(ROOT / "engine" / "python")]
 
-from tests.devices import Missing, run_on  # noqa: E402
+from tests.devices import Streams, device, started  # noqa: E402
 
 
-def main(device: str, package: str, seconds: str, *arguments: str) -> dict:
-    data = Path(package, "data")
-    try:
-        done = run_on(device, package, arguments, timeout=float(seconds), files=[data] if data.is_dir() else [])
-    except Missing as error:
-        return {"missing": str(error)}
-    except TimeoutError as error:
-        return {"late": True, "output": str(error).partition("\n")[2], "exit": 124}
-    return {"exit": done.exit, "output": done.output}
+def main(name: str, package: str, seconds: str, *arguments: str) -> dict:
+    here = device(name)
+    if why := here.missing():
+        return {"missing": why}
+    program, data = here.built(Path(package).resolve()), Path(package, "data")
+    started(here)
+    with tempfile.TemporaryDirectory(prefix="btrc-device-", ignore_cleanup_errors=True) as folder:
+        room = Path(os.path.realpath(folder), "room")
+        room.mkdir()
+        if data.is_dir() and here.has_files:
+            shutil.copytree(data, room / "data")
+        texts, late = [Path(folder, each) for each in ("output", "errors")], {}
+        with texts[0].open("wb", buffering=0) as output, texts[1].open("wb", buffering=0) as errors:
+            try:
+                status = here.run(program, list(arguments), float(seconds), room, Streams(subprocess.DEVNULL, output, errors), {})
+            except TimeoutError:
+                status, late = 124, {"late": True}
+        return {"exit": status, **late, **{each.name: each.read_text(errors="replace") for each in texts}}
 
 
 if __name__ == "__main__":

@@ -14,6 +14,10 @@ const string DEVICES = "tests/devices/__init__.py";
 const i32 DEVICE_MILLISECONDS = 1800000;
 /// The most time that one start of a program gets on a device.
 const i64 MOST_MILLISECONDS = 600000;
+/// How long a start and a list of tests may take there.
+const i64 START_MILLISECONDS = 60000;
+/// What a test without a limit of its own adds to the time of a start that runs many.
+const i64 USUAL_MILLISECONDS = 2000;
 
 /// The device that has what `need` names, or null if none does.
 @noThrow string? deviceFor(string need) {
@@ -41,6 +45,13 @@ string? bridgeFor(string package) {
 	return null;
 }
 
+/// A device that isn't here.
+class MissingDeviceError extends Error {
+	MissingDeviceError(string why) {
+		super(why);
+	}
+}
+
 /// Tests of one package that run on one device. One program runs them all, since the start of a program takes a phone much longer than
 /// this computer.
 struct DeviceRun {
@@ -50,9 +61,43 @@ struct DeviceRun {
 	const string device;
 	const string bridge;
 	const Vector<TestRun> tests;
+	/// Parts of the names of the tests that `chosen` finds, or none for all.
+	const Vector<string> names = [];
 
 	private TestOutcome failed(string test, string why, string output) {
 		return TestOutcome(self.package, test, TestResult.Failed(f"on {self.device}: {why}"), 0, output, self.need);
+	}
+
+	/// Starts the package's program on the device, and returns what the bridge says about it.
+	private JSONNode start(Vector<string> arguments, i64 limit) {
+		Vector<string> words = ["-B", self.bridge, self.device, self.folder, f"{limit / 1000}"];
+		words.extend(arguments);
+		ProcessOutput ended = Process.run(JSON.read(Env.getOr("BTRC_ENGINE", "[\"python3\"]")).items[0].text, words, timeoutMs = DEVICE_MILLISECONDS, maxOutputBytes = MOST_OUTPUT);
+		if (!ended.isSuccess) {
+			throw StateError(linesOf(ended.stderr.trim()).last() || "the bridge to the device failed");
+		}
+		JSONNode answer = JSON.read(ended.stdout);
+		if (answer["missing"].exists) {
+			throw MissingDeviceError(answer["missing"].text);
+		}
+		return answer;
+	}
+
+	/// The tests that the package's program has on the device, if their names have a part of `names`.
+	Vector<TestRun> chosen() {
+		JSONNode answer = self.start(["--list"], START_MILLISECONDS);
+		if (answer["exit"].integerOr(1) != 0) {
+			throw StateError(f"on {self.device}: the program can't list its tests: {answer["output"].text}{answer["errors"].textOr("")}");
+		}
+		Vector<TestRun> found = [];
+		for line in linesOf(answer["output"].text) {
+			JSONNode test = JSON.read(line);
+			string name = test["test"].text;
+			if (self.names.isEmpty || self.names.filter((part) => name.contains(part)).length > 0) {
+				found.push(TestRun(self.package, name, "", self.folder, test["limit"].integerOr(USUAL_MILLISECONDS), ""));
+			}
+		}
+		return found;
 	}
 
 	/// What came of each test. A test that ends the program is the last one of that start, and the others run in the next.
@@ -60,26 +105,21 @@ struct DeviceRun {
 		Vector<TestOutcome> outcomes = [];
 		Vector<TestRun> left = self.tests.clone();
 		while (!left.isEmpty) {
-			i64 limit = Math.min(MOST_MILLISECONDS, left.reduce<i64>(0, (sum, test) => sum + test.limitMilliseconds));
+			i64 limit = Math.min(MOST_MILLISECONDS, left.reduce<i64>(START_MILLISECONDS, (sum, test) => sum + test.limitMilliseconds));
 			JSONNode answer = JSON.read("{}");
 			try {
-				Vector<string> words = ["-B", self.bridge, self.device, self.folder, f"{limit / 1000}", "--records", f"--without={left[0].missing}"];
+				Vector<string> words = ["--records", f"--without={left[0].missing}"];
 				words.extend(left.map((test) => test.name));
-				ProcessOutput ended = Process.run(JSON.read(Env.getOr("BTRC_ENGINE", "[\"python3\"]")).items[0].text, words, timeoutMs = DEVICE_MILLISECONDS, maxOutputBytes = MOST_OUTPUT);
-				if (!ended.isSuccess) {
-					throw StateError(linesOf(ended.stderr.trim()).last() || "the bridge to the device failed");
-				}
-				answer = JSON.read(ended.stdout);
+				answer = self.start(words, limit);
+			} catch (MissingDeviceError error) {
+				outcomes.extend(left.map((test) => TestOutcome(self.package, test.name, TestResult.Needs(f"{self.need}: {error.message()}"), 0, "", self.need)));
+				return outcomes;
 			} catch (IError error) {
 				outcomes.extend(left.map((test) => self.failed(test.name, error.message(), "")));
 				return outcomes;
 			}
-			if (answer["missing"].exists) {
-				outcomes.extend(left.map((test) => TestOutcome(self.package, test.name, TestResult.Needs(f"{self.need}: {answer["missing"].text}"), 0, "", self.need)));
-				return outcomes;
-			}
 			string output = answer["output"].text;
-			Vector<TestOutcome> ended = self.read(output, i32(answer["exit"].integerOr(0)), answer["late"].exists ? f"it didn't end in {Duration.fromMillis(limit)}" : null);
+			Vector<TestOutcome> ended = self.read(output, answer["errors"].textOr(""), i32(answer["exit"].integerOr(0)), answer["late"].exists ? f"it didn't end in {Duration.fromMillis(limit)}" : null);
 			if (ended.isEmpty) {
 				outcomes.extend(left.map((test) => self.failed(test.name, "the program ran no test", output)));
 				return outcomes;
@@ -91,7 +131,7 @@ struct DeviceRun {
 	}
 
 	/// The tests that a program ran, from what it printed.
-	private Vector<TestOutcome> read(string output, i32 exitCode, string? late) {
+	private Vector<TestOutcome> read(string output, string errors, i32 exitCode, string? late) {
 		Vector<TestOutcome> outcomes = [];
 		Vector<string> parts = output.split(MARK);
 		i64 at = 1;
@@ -104,7 +144,7 @@ struct DeviceRun {
 			}
 			bool isLast = at == parts.length;
 			string text = f"{MARK}{string.join(parts.slice(first, at), MARK)}";
-			TestOutcome outcome = TestOutcome.read(self.package, name, ProcessText(text, "", isLast ? exitCode : 0, 0), 0);
+			TestOutcome outcome = TestOutcome.read(self.package, name, ProcessText(text, isLast ? errors : "", isLast ? exitCode : 0, 0), 0);
 			switch (outcome.result) {
 				case TestResult.Failed(why):
 					outcomes.push(self.failed(name, isLast && late != null ? late : why, outcome.output));

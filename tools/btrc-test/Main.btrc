@@ -1,7 +1,7 @@
 //! btrc-test: the command `test` of `btrc-build`.
 
 import BtrcDocs.SampleRunner;
-import BtrcTest.{KeptResults, Report, Suite, TestPackage};
+import BtrcTest.{DeviceSuite, KeptResults, Report, Suite, TestPackage};
 import EngineClient.{EngineClient, ProgramRun};
 import Library.Commands.{Command, CommandArguments, CommandLine};
 import Library.Core.Data.{JSON, JSONNode};
@@ -59,6 +59,11 @@ bool testProgram(CommandArguments args, string package, Vector<string> words) {
 	}
 }
 
+/// What an option names, once or several times, with commas between the names or without.
+Vector<string> listed(CommandArguments args, string option) {
+	return string.join(args.texts(option), ",").split(",").filter((name) => !name.isEmpty);
+}
+
 /// Runs the tests that the words ask for, and returns the exit code.
 i32 test(CommandArguments args) {
 	i64 start = Clock.monotonicNanos();
@@ -82,8 +87,16 @@ i32 test(CommandArguments args) {
 	i64 jobs = engineOption("--jobs", "").parseI64() || Runtime.cpuCount();
 	KeptResults kept = KeptResults(store);
 	Report report = Report(showsOutput = !words.isEmpty);
-	Suite(packages, SuiteOptions(words, string.join(args.texts("without"), ",").split(",").filter((need) => !need.isEmpty), args.text("profile"), args.flag("all", false), jobs), kept, report).run();
-	kept.sweep(Clock.unixSeconds());
+	SuiteOptions options = SuiteOptions(words, listed(args, "without"), args.text("profile"), args.flag("all", false), jobs, listed(args, "on"));
+	if (options.devices.isEmpty) {
+		Suite(packages, options, kept, report).run();
+		kept.sweep(Clock.unixSeconds());
+	} else {
+		DeviceSuite(packages, options, report).run();
+	}
+	if (!args.text("results").isEmpty) {
+		report.write(args.text("results"));
+	}
 	report.end(Clock.monotonicNanos() - start);
 	return report.exitCode;
 }
@@ -95,6 +108,8 @@ i32 main(Vector<string> args) {
 	line.register(Command("test", description = "Runs the tests of packages, each in a process of its own. A package whose program lists no tests runs, and then the samples in its doc comments", parameters = [
 		CommandParameter("tests", ParameterKind.List, description = "Folders of packages, or folders with packages in them, and then parts of the names of tests", fallback = none, positional = true),
 		CommandParameter("without", ParameterKind.List, description = "Something that tests need and this computer lacks, such as GPU,Window. Those tests are listed and don't run", fallback = none),
+		CommandParameter("on", ParameterKind.List, description = "Devices of tests/devices, such as android,chrome: all tests run there in place of this computer", fallback = none),
+		CommandParameter("results", description = "A file that gets a line for each test: how it ended, on which device, its package and name, its milliseconds, and why", fallback = JSONValue.Text("")),
 		CommandParameter("all", ParameterKind.Flag, false, "Runs tests that passed before with the same program too"),
 		CommandParameter("dep", ParameterKind.List, description = "A package that the samples use: Name=folder", fallback = none),
 		CommandParameter("profile", description = "The target's profile", fallback = JSONValue.Text("debug")),
