@@ -1,0 +1,19 @@
+//! A large array is part of an object or a constant, never on a thread's stack.
+
+struct Page { public string[1000] names = [""; 1000]; public f32[60][40] rows = [[0.0; 40]; 60]; }
+
+Page make() { return Page(); } // 6: error E0103: 'make' takes 17600 bytes, and 16384 is the most on the stack: put it in an object's field, or use a MemoryRange
+
+void show(Page page) {} // 16: error E0103: 'page' takes 17600 bytes, and 16384 is the most on the stack: put it in an object's field, or use a MemoryRange
+
+void anArrayTooLargeForTheStackOrForAnyPlace1() {
+	f32[4096] fine = [0.0; 4096];
+	f32[4097] taps = [fine[0]; 4097]; // 12: error E0103: 'taps' takes 16388 bytes, and 16384 is the most on the stack: put it in an object's field, or use a MemoryRange
+	show(make());
+}
+
+class Big { public f32[536870912] taps = [0.0; 536870912]; public f64[268435455] fine = [0.0; 268435455]; } // 35: error E0103: 'taps' takes 2147483648 bytes, and 2147483647 is the most a type can have
+
+class Rows { public u8[4294967296][4294967296] all = [[0; 4294967296]; 4294967296]; } // 48: error E0103: 'all' takes 18446744073709551616 bytes, and 2147483647 is the most a type can have
+
+void anArrayTooLargeForTheStackOrForAnyPlace2() {}

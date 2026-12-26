@@ -1,0 +1,86 @@
+//! SHA-384, P-384 and RSA with the longer hashes, and ciphers that write into memory which is there already.
+
+import Library.Core.Bytes.Hex;
+import Library.Crypto.{AEAD, AESGCM, ASN1, BigInt, ChaCha20, Digest, ECDH, Errors, HMAC, KeyPair, NISTCurve, RSA, SHA512, X509Key};
+import Library.Testing.Expect;
+import CryptoTests.X509Certificates;
+
+/// The examples of FIPS 180-4 at https://csrc.nist.gov/projects/cryptographic-standards-and-guidelines/example-values, and the first case of
+/// RFC 4231, 4.2.
+@test void sha384HasItsKnownAnswers() {
+	Expect.equal(SHA384.hashStringHex(""), "38b060a751ac96384cd9327eb1b1e36a21fdb71114be07434c0cc7bf63f6e1da274edebfe76f65fbd51ad2f14898b95b");
+	Expect.equal(SHA384.hashStringHex("abc"), "cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed8086072ba1e7cc2358baeca134c825a7");
+	Expect.equal(SHA384.hashStringHex("abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmnhijklmnoijklmnopjklmnopqklmnopqrlmnopqrsmnopqrstnopqrstu"), "09330c33f71147e83d192fc782cd1b4753111b173b3b05d22fa08086e3b0f712fcc7c71a557e2db966c3e9fa91746039");
+	Expect.equal(Hex.encode(HMAC.compute(HashAlgorithm.SHA384, Hex.decode("0b".repeat(20)), "Hi There".toBytes())), "afd03944d84895626b0825f4ab46907f15f9dadbe4101ec682aa034c7cebc59cfaea9ea9076ede7f4af152e8b2fa9cb6");
+}
+
+@test void twoSidesAgreeAndSignOnP384() {
+	KeyPair a = NISTCurve.p384().generateKeyPair();
+	KeyPair b = NISTCurve.p384().generateKeyPair();
+	MemoryRange<u8> shared = ECDH.sharedSecret(NamedCurve.P384, a.secretKey, b.publicKey);
+	Expect.equal(shared.length, 48);
+	Expect.isTrue(shared == ECDH.sharedSecret(NamedCurve.P384, b.secretKey, a.publicKey));
+	Expect.equal(namedCurveOID(NamedCurve.P384), "1.3.132.0.34");
+	MemoryRange<u8> signature = NISTCurve.p384().sign(a.secretKey, "p384-message".toBytes());
+	Expect.equal(signature.length, 96);
+	// RFC 6979: the same key and message give the same signature.
+	Expect.isTrue(signature == NISTCurve.p384().sign(a.secretKey, "p384-message".toBytes()));
+	Expect.isTrue(ASN1.decodeECDSASignature(ASN1.encodeECDSASignature(signature, 48), 48) == signature);
+	Expect.isTrue(NISTCurve.p384().verify(a.publicKey, "p384-message".toBytes(), signature));
+	Expect.isFalse(NISTCurve.p384().verify(a.publicKey, "tampered".toBytes(), signature));
+	MemoryRange<u8> offTheCurve = MemoryRange.allocate<u8>(97);
+	offTheCurve[0] = 0x04;
+	offTheCurve[96] = 1;
+	Expect.throws(() => {
+		NISTCurve.p384().sharedSecret(a.secretKey, offTheCurve);
+	});
+}
+
+/// The numbers of an RSA key in the order of RFC 8017, A.1.2: version, n, e, d, p, q, dP, dQ and qInv.
+Vector<BigInt> numbersOf(string key) {
+	Vector<ASN1Element> outer = ASN1.parseExact(ASN1.decodePEMBlocks(pem(key, "PRIVATE KEY"))[0].der).children();
+	return ASN1.parseExact(outer[2].asOctetString()).children().map((number) => BigInt.fromBigEndian(number.asUnsignedIntegerBytes()));
+}
+
+@test(timeoutMs = 30000) void rsaSignsWithTheLongerHashes() {
+	MemoryRange<u8> message = "rsa-sha384-sha512-msg".toBytes();
+	X509PrivateKey key = X509PrivateKey.parsePEM(pem(RSA_KEY, "PRIVATE KEY").toBytes());
+	Vector<BigInt> n = numbersOf(RSA_KEY);
+	RSAPublicKey known = RSAPrivateKey.fromCRT(n[1], n[2], n[3], n[4], n[5], n[6], n[7], n[8]).publicKey();
+	MemoryRange<u8> pss384 = key.sign(X509SignatureAlgorithm.RsaPssSha384, message);
+	MemoryRange<u8> pss512 = key.sign(X509SignatureAlgorithm.RsaPssSha512, message);
+	MemoryRange<u8> pkcs384 = key.sign(X509SignatureAlgorithm.RsaPkcs1Sha384, message);
+	Expect.equal(pss384.length, 256);
+	Expect.isTrue(RSA.verifyPSS(known, message, pss384, HashAlgorithm.SHA384));
+	Expect.isTrue(RSA.verifyPSS(known, message, pss512, HashAlgorithm.SHA512));
+	Expect.isTrue(RSA.verifyPKCS1v15(known, message, pkcs384, HashAlgorithm.SHA384));
+	X509PrivateKey wide = X509PrivateKey.parsePEM(pem(P384_KEY, "EC PRIVATE KEY").toBytes());
+	Expect.isTrue(certificate(P384_LEAF).publicKey.verifySignature(X509SignatureAlgorithm.EcdsaSha384, message, wide.sign(X509SignatureAlgorithm.EcdsaSha384, message)));
+}
+
+/// A wrong dP or dQ would give a signature that betrays p or q (Boneh, DeMillo and Lipton, 1997), so each result is checked before it goes out.
+@test(timeoutMs = 30000) void aFaultyRsaKeyBetraysNothing() {
+	MemoryRange<u8> message = "rsa-sha384-sha512-msg".toBytes();
+	Vector<BigInt> n = numbersOf(RSA_KEY);
+	MemoryRange<u8> good = RSA.signPKCS1v15(RSAPrivateKey.fromCRT(n[1], n[2], n[3], n[4], n[5], n[6], n[7], n[8]), message, HashAlgorithm.SHA384);
+	Expect.isTrue(good == RSA.signPKCS1v15(RSAPrivateKey.fromCRT(n[1], n[2], n[3], n[4], n[5], n[6] + BigInt.one(), n[7], n[8]), message, HashAlgorithm.SHA384));
+	Expect.isTrue(good == RSA.signPKCS1v15(RSAPrivateKey.fromCRT(n[1], n[2], n[3], n[4], n[5], n[6], n[7] + BigInt.one(), n[8]), message, HashAlgorithm.SHA384));
+}
+
+/// Seals into memory that is there already, and compares with what `seal` returns.
+void expectSame(AEAD cipher) {
+	MemoryRange<u8> nonce = Hex.decode("a0a1a2a3a4a5a6a7a8a9aaab");
+	MemoryRange<u8> text = "zero-alloc-aead-payload-test".toBytes();
+	MemoryRange<u8> beside = "tls-aad".toBytes();
+	MemoryRange<u8> sealed = MemoryRange.allocate<u8>(text.length + 16);
+	MemoryRange<u8> opened = MemoryRange.allocate<u8>(text.length);
+	cipher.sealInto(nonce, text, beside, sealed);
+	cipher.openInto(nonce, sealed, beside, opened);
+	Expect.isTrue(sealed == cipher.seal(nonce, text, beside) && opened == text);
+}
+
+@test void aCipherWritesIntoMemoryThatIsThere() {
+	MemoryRange<u8> key = Hex.decode("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f");
+	expectSame(AESGCM(key));
+	expectSame(ChaCha20Poly1305(key));
+}

@@ -1,0 +1,33 @@
+//! A length is worked out from numbers, constants and the steps between them.
+
+import Library.Testing.Test;
+
+const i32[8] TABLE = [1, 2, 3, 4, 5, 6, 7, 8];
+
+const i32 HALF = 4;
+
+const i32 MASK = HALF * 2 - 1;
+
+@realtime i32 at(i32 scan) { return TABLE[MASK] + TABLE[scan & MASK] + TABLE[scan & (HALF * 2 - 1)]; }
+
+@test void anIndexAndALengthFromTheSameConstants() {
+	Test.prints(["18"]);
+	Console.print(at(100));
+}
+
+T sum<T : number, N : Number>(T[N] values) { T total = 0; for each in values { total += each; } return total; }
+
+i64 rows<N : Number, M : Number>(i32[N][M] table) { return table.length * 10 + table[0].length; }
+
+i64 same<N : Number>(i32[N] a, i32[N] b) { return a.length; }
+
+class Ring<T, N : Number> { public T[N] items; public Ring(T[N] items) { self.items = items; } }
+
+@test void theLengthOfAList() {
+	Test.prints(["6 3.5 20 3", "32 2 3", "4"]);
+	i32[3] three = [1, 2, 3];
+	u8 small = sum([u8(1), 2]);
+	Console.print(f"{sum([i32(1), 2, 3])} {sum([f64(1.5), 2.0])} {sum([i32(4); 5])} {small}");
+	Console.print(f"{rows([[1, 2], [3, 4], [5, 6]])} {same([1, 2], [3, 4])} {same(three, [4, 5, 6])}");
+	Console.print(f"{Ring([i32(1), 2, 3, 4]).items.length}");
+}
