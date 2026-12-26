@@ -79,7 +79,7 @@ class Started:
 
     def start(self, number: int) -> Callable:
         bytecode = ["-B"] * sys.dont_write_bytecode
-        made = subprocess.Popen([sys.executable, "-I", *bytecode, "-c", self.setup], stdin=subprocess.PIPE,
+        made = subprocess.Popen([sys.executable, "-P", *bytecode, "-c", self.setup], stdin=subprocess.PIPE,
                                 stdout=subprocess.PIPE)
         self.processes.append(made)
         return partial(call, made.stdin, made.stdout)
