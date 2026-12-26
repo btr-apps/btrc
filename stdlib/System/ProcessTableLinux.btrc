@@ -151,7 +151,7 @@ i64 pipeNumberIn(string link) {
 	return link.startsWith("pipe:[") ? link.slice(6, link.length - 1).parseI64() || 0 : 0;
 }
 
-/// The number of the pipe that `reader` is an end of. No other pipe has it until the system starts again.
+/// The number of the pipe that `reader` is an end of. The system counts them, so another pipe gets it only after 4 billion others.
 i64 pipeNumber(i32 reader) {
 	return pipeNumberIn(File.readLink(f"/proc/self/fd/{reader}"));
 }
@@ -163,7 +163,8 @@ i64 processClock() {
 }
 
 /// Whether `pid` holds one of the pipes `numbers`, or `null` if it doesn't say: it's ending or has ended, or belongs to another user.
-bool? holdsPipe(i32 pid, Vector<i64> numbers) {
+/// The number alone says which pipe it is, so `isReaderGone` changes nothing here.
+bool? holdsPipe(i32 pid, Vector<i64> numbers, bool isReaderGone = false) {
 	try {
 		for folder in threadFolders(pid) {
 			Vector<FolderItem> open = posixListFolder(f"{folder}/fd");
