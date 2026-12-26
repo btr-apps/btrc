@@ -376,14 +376,23 @@ u64 nameBits(ControlKind kind) {
 
 /// What a screen reader calls `node`: the app's name, or for the button that opens a row GTK's own word in the language of the person.
 string readerNameOf(ViewTree tree, Handle<View> node, ControlKind kind) {
+	if (kind == ControlKind.Disclosure) {
+		return openerNameOf(tree, node, g_dgettext(GTK_WORDS, "Expand") || "", g_dgettext(GTK_WORDS, "Close") || "");
+	}
 	string spoken = spokenNameOf(kind, tree.ariaLabelOf(node), tree.titleOf(node));
 	if (!spoken.isEmpty) {
 		return spoken;
 	}
-	if (kind == ControlKind.Disclosure) {
-		return g_dgettext(GTK_WORDS, tree.isChecked(node) ? "Close" : "Expand") || "";
-	}
 	return kind == ControlKind.Section || kind == ControlKind.Row ? tree.titleOf(node) : "";
+}
+
+/// Says to a screen reader the value of the slider `widget` as the app writes it. "" leaves it to GTK, which says a number.
+void speakValue(GtkObject widget, string text) {
+	if (text.isEmpty) {
+		gtk_accessible_reset_property(widget, code(GTK_ACCESSIBLE_PROPERTY_VALUE_TEXT()));
+	} else {
+		gtk_accessible_say_text(widget, code(GTK_ACCESSIBLE_PROPERTY_VALUE_TEXT()), text, -1);
+	}
 }
 
 /// Says to a screen reader what `widget` is called.

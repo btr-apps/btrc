@@ -92,6 +92,7 @@ public class GtkBackend implements IUIBackend, IFrameCapture {
 		return self.looks.colorOf(ink);
 	}
 
+	public bool hasHighContrast { get => GtkLooks.systemTheme() == ThemeMode.HighContrast; }
 	public ViewLook viewLook { get => roomLook(self.labelTexts.lineHeight, self.labelTexts.textScale, self.looks.dimming); }
 
 	public FormLook formLook { get => pageLook(); }

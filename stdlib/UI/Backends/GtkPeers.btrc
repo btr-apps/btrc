@@ -11,7 +11,7 @@ import Library.UI.MaterialCatalog;
 import Library.UI.Gtk.RawGtk;
 import Library.UI.Services.Menu;
 import Library.UI.ThemeCatalog;
-import Library.UI.Tree.{ControlHost, ViewTree};
+import Library.UI.Tree.{ControlHost, ValueText, ViewTree};
 import Library.UI.View.View;
 import Library.UI.Virtual.{ScrollAxis, ViewportMode};
 
@@ -259,6 +259,10 @@ class NodePeer {
 		if (self.scroll != null && !self.hasRole && isListOf(host, node)) {
 			self.giveRole(GTK_ACCESSIBLE_ROLE_LIST());
 		}
+		// A drag waits for its end, so it makes no texts.
+		if (self.kind == ControlKind.Slider && (dirtyMask & PROP_BIT_VALUE) != 0 && host.sliders.of(node) == null) {
+			speakValue(self.widget, valueTextOf(host, node));
+		}
 		if ((dirtyMask & PROP_BIT_ITEM) == 0) {
 			return false;
 		}
@@ -280,12 +284,16 @@ class NodePeer {
 			self.giveRole(item.level == null ? GTK_ACCESSIBLE_ROLE_OPTION() : GTK_ACCESSIBLE_ROLE_TREE_ITEM());
 			gtk_widget_set_focusable(self.widget, 1);
 		}
-		if (before == null && item.level != null) {
-			// The button that opens a row has a name too, which isn't a part of the row's.
-			Handle<View> opener = openerIn(host.tree, node);
-			GtkObject? content = opener.isNone ? null : peers[host.tree.nextSiblingOf(opener)].widget;
-			if (content != null) {
+		Handle<View> opener = item.level == null ? Handle() : openerIn(host.tree, node);
+		if (!opener.isNone) {
+			// The button that opens a row has a name with that of the row in it, which isn't a part of the row's.
+			GtkObject? content = peers[host.tree.nextSiblingOf(opener)].widget;
+			if (before == null && content != null) {
 				gtk_accessible_say_label(self.widget, code(GTK_ACCESSIBLE_RELATION_LABELLED_BY()), content, -1);
+			}
+			GtkObject? button = peers[opener].widget;
+			if (button != null) {
+				speak(button, readerNameOf(host.tree, opener, ControlKind.Disclosure));
 			}
 		}
 		speakItem(self.widget, item);
@@ -544,6 +552,6 @@ Handle<View> openerIn(ViewTree tree, Handle<View> node) {
 /// Tells a screen reader which items the widgets of `peers` show.
 void syncItems(HandleMap<View, NodePeer> peers, ControlHost host) {
 	for (i64 slot = 0; slot < peers.slotCount; slot += 1) {
-		peers.valueAt(slot)?.syncItem(peers, host, peers.handleAt(slot), PROP_BIT_ITEM);
+		peers.valueAt(slot)?.syncItem(peers, host, peers.handleAt(slot), PROP_BIT_ITEM | PROP_BIT_VALUE);
 	}
 }

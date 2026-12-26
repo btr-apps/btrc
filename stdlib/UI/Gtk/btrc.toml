@@ -99,7 +99,7 @@ symbols = [
 	"g_application_get_is_registered", "g_application_get_is_remote", "g_application_activate", "g_application_get_dbus_connection",
 	"g_dbus_connection_flush_sync",
 	 "gtk_test_accessible_check_text", "gtk_accessible_get_at_context", "gtk_accessible_get_accessible_role",
-	"GTK_ACCESSIBLE_PROPERTY_LABEL", "gtk_file_dialog_new", "gtk_file_dialog_set_title", "gtk_file_dialog_set_initial_name",
+	"GTK_ACCESSIBLE_PROPERTY_LABEL", "GTK_ACCESSIBLE_PROPERTY_VALUE_TEXT", "gtk_root_set_focus", "gtk_file_dialog_new", "gtk_file_dialog_set_title", "gtk_file_dialog_set_initial_name",
 	"gtk_file_dialog_set_initial_folder", "gtk_file_dialog_set_filters", "gtk_file_dialog_open_finish", "gtk_file_dialog_open_multiple_finish",
 	"gtk_file_dialog_save_finish", "gtk_file_dialog_select_folder_finish", "gtk_file_dialog_select_multiple_folders_finish", "gtk_file_filter_new",
 	"gtk_file_filter_set_name", "gtk_file_filter_add_suffix", "gtk_file_filter_get_type", "GdkRGBA", "GdkRectangle", "graphene_rect_t",
@@ -109,7 +109,7 @@ symbols = [
 # Whatever counts its references as GObject does. A new widget belongs to nobody yet, and `g_object_ref_sink` takes it.
 [native.bindings.resources.GtkObject]
 types = [
-	"GObject", "GtkWidget", "GtkWindow", "GtkNative", "GtkBox", "GtkLayoutManager", "GtkScrolledWindow", "GtkAdjustment", "GtkLabel",
+	"GObject", "GtkWidget", "GtkWindow", "GtkNative", "GtkRoot", "GtkBox", "GtkLayoutManager", "GtkScrolledWindow", "GtkAdjustment", "GtkLabel",
 	"GtkButton", "GtkToggleButton", "GtkEntry", "GtkSearchEntry", "GtkEditable", "GtkScale", "GtkRange", "GtkSwitch", "GtkExpander", "GtkStringList",
 	"GtkDropDown", "GtkProgressBar", "GtkLevelBar", "GtkImage", "GtkPicture", "GtkHeaderBar", "GtkPopover", "GtkPopoverMenu",
 	"GtkMenuButton", "GtkCssProvider", "GtkStyleProvider", "GtkEventController", "GtkAccessible", "GtkFileDialog", "GtkFileFilter",
@@ -248,6 +248,7 @@ pango_attr_list_new = { thread = "ui", result = "owned" }
 pango_attr_list_insert = { parameters = { attr = "consumed" } }
 gtk_window_set_child = { parameters = { child = "nullable" } }
 gtk_window_set_focus = { parameters = { focus = "nullable" } }
+gtk_root_set_focus = { parameters = { focus = "nullable" } }
 gtk_widget_insert_after = { parameters = { previous_sibling = "nullable" } }
 gtk_native_get_surface_transform = { parameters = { x = "out", y = "out" } }
 gtk_button_set_child = { parameters = { child = "nullable" } }

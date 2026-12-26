@@ -201,13 +201,15 @@ void main() {
 """
 
 
-ROWS = """import Library.Core.Reactive.{Selection, StateList};
+ROWS = """import Library.Core.Collections.Handle;
+import Library.Core.Reactive.{Selection, StateList};
 import Library.Core.Time.Clock;
 import Library.UI.Backends.{GtkBackend, GtkWindow};
+import Library.UI.Inspection;
 import Library.UI.Items.{ItemLayout, ShownItem};
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.Session;
-import Library.UI.View.{UI, Window};
+import Library.UI.View.{UI, View, Window};
 
 /// Whether GTK says of each row that it's a row, and which one, after a second.
 string places(GtkBackend backend, UISession session) {
@@ -228,6 +230,19 @@ string places(GtkBackend backend, UISession session) {
 	return f"{rows > 5}, wrong {wrong}";
 }
 
+/// Which row has GTK's focus after the person has pressed `key` in the list, counted from 0. -1 for the list, and -2 for neither.
+i64 reached(GtkBackend backend, UISession session, string key) {
+	session.dispatchEvent(UISyntheticEvent.KeyPress(key));
+	places(backend, session);
+	for node in session.inspectTree() {
+		if (backend.shown.hasFocus(node.handle)) {
+			ShownItem? item = shownItemOf(session.host, node.handle);
+			return item == null ? isListOf(session.host, node.handle) ? -1 : -2 : item.index;
+		}
+	}
+	return -2;
+}
+
 void show(GtkWindow window, GtkBackend backend) {
 	StateList<string> songs = StateList<string>([]);
 	for (i64 i = 0; i < 1000; i += 1) { songs.add(f"Song {i}"); }
@@ -242,6 +257,12 @@ void show(GtkWindow window, GtkBackend backend) {
 		Console.print(f"at first: {places(backend, session)}");
 		songs.insert(0, "A new song");
 		Console.print(f"with one more above: {places(backend, session)}");
+		for node in session.inspectTree() {
+			if (isListOf(session.host, node.handle)) { session.host.setFocus(node.handle); }
+		}
+		for key in ["F5", "Down", "Down", "End"] {
+			Console.print(f"after {key} at {reached(backend, session, key)}");
+		}
 	} finally { session.close(); }
 }
 
@@ -339,7 +360,8 @@ class GtkTests(test_stdlib_ui.UiProgram):
             "rests again: true", "ends", "returned"])
 
     def test_a_screen_reader_hears_which_rows_a_list_shows(self):
-        self.assertEqual(self.lines(ROWS), ["at first: true, wrong 0", "with one more above: true, wrong 0"])
+        self.assertEqual(self.lines(ROWS), ["at first: true, wrong 0", "with one more above: true, wrong 0",
+                                            "after F5 at -1", "after Down at 0", "after Down at 1", "after End at 1000"])
 
     def test_a_second_start_of_an_installed_app_opens_a_window_in_the_first(self):
         if shutil.which("dbus-daemon") is None:
