@@ -41,6 +41,7 @@ class Page {
 	public const State<bool> isOpen = State(false);
 	public const State<bool> isSecond = State(false);
 	public const State<bool> isAsking = State(false);
+	public const State<bool> isLoud = State(false);
 	public const State<string> name = State("song");
 	public i64 others = 0;
 
@@ -56,7 +57,7 @@ class Page {
 			self.isOpen.value = !self.isOpen.value;
 		});
 		State<bool> isOpen = self.isOpen;
-		View page = UI.column([UI.button(details).id("opener"), UI.button(other).id("other"), UI.toggle(isOpen).id("switch")]).align(LayoutAlign.Start);
+		View page = UI.column([UI.button(details).id("opener"), UI.button(other).id("other"), UI.toggle(isOpen).id("switch"), UI.toggle(self.isLoud).id("loud")]).align(LayoutAlign.Start);
 		View first = UI.popover(UI.column([UI.textField(self.name).id("name"), UI.button(more).id("more")]), isOpen).size(300.0, 200.0).align(LayoutAlign.Center);
 		View second = UI.popover(UI.label("Second").id("second"), self.isSecond).size(100.0, 50.0).align(LayoutAlign.End);
 		View question = UI.dialog(UI.label("Sure?"), self.isAsking);
@@ -108,6 +109,36 @@ class Page {
 		session.sync();
 		session.dispatchEvent(UISyntheticEvent.Click(session.tree.findByTag("other")));
 		page.say("a click of the driver");
+	} finally {
+		session.close();
+	}
+}
+
+@test void aSwitchTurnsBeforeThePopoverBesideItCloses() {
+	Test.prints([
+		"the switch that shows it: open false false, others 0, name song", "that again: open true false, others 0, name song",
+		"another switch: open false false, others 0, name song", "loud true",
+		"dragged off a switch: open true false, others 0, name song", "loud true", "with a key: open true false, others 0, name song", "loud false",
+	]);
+	Page page = Page();
+	UISession session = page.session;
+	try {
+		press(session, "opener");
+		press(session, "switch");
+		page.say("the switch that shows it");
+		press(session, "switch");
+		page.say("that again");
+		press(session, "loud");
+		page.say("another switch");
+		Console.print(f"loud {page.isLoud.value}");
+		press(session, "opener");
+		drag(session, middleOf(session, "loud"), middleOf(session, "opener"));
+		page.say("dragged off a switch");
+		Console.print(f"loud {page.isLoud.value}");
+		session.host.setFocus(session.tree.findByTag("loud"));
+		session.dispatchEvent(UISyntheticEvent.KeyPress("Space"));
+		page.say("with a key");
+		Console.print(f"loud {page.isLoud.value}");
 	} finally {
 		session.close();
 	}

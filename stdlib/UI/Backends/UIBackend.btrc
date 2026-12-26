@@ -23,7 +23,7 @@
 //!   `Pinch` with what they have done since the last one, and on a touchpad the system's gestures for a zoom and a turn do. When
 //!   the fingers are lifted, one more says `DragPhase.End`, and that makes one undo step of it.
 //! - A press on a control of the system goes to `session.closeBeside(node)` before the control has it, since any press beside a popover
-//!   closes that. For the presses that the session gets it does this by itself.
+//!   closes that. For the presses that the session gets it does this by itself. A switch turns first, and `dispatchToggle` closes it then.
 //! - A button calls `host.dispatchClick`, a switch and a disclosure `dispatchToggle`, a picker `dispatchSelect`, a field `dispatchSetText` for each
 //!   change, and `host.endTextEditing` when the person leaves it. The state follows what the field shows. Characters that an input
 //!   method still composes, as in Chinese or Japanese or after a dead key, count when they're finished. A system that marks whole words

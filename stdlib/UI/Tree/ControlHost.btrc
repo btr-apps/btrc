@@ -753,7 +753,7 @@ public class ControlHost {
 		}
 		self.focus.press(self, target);
 		ControlKind kind = self.tree.kindOf(target);
-		if (kind == ControlKind.Switch || kind == ControlKind.Disclosure) {
+		if (turnsAlone(kind)) {
 			return self.dispatchToggle(target);
 		}
 		return self.callClickHandler(target, false) || ControlHost.actsAlone(kind);
@@ -895,6 +895,7 @@ public class ControlHost {
 		if (cb != null && self.focus.click(target)) {
 			cb(target, next);
 		}
+		self.focus.turned(self, target);
 		return true;
 	}
 
