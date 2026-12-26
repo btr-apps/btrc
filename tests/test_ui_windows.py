@@ -20,6 +20,8 @@ icons in the title bar and in the taskbar: true, true
 at first: Speakers, 80%, muted false, reset 0 times
 the slider clicked in the middle: Speakers, 50%, muted false, reset 0 times
 a step to the right: Speakers, 51%, muted false, reset 0 times
+a page down: Speakers, 61%, muted false, reset 0 times
+a page up: Speakers, 51%, muted false, reset 0 times
 the switch clicked: Speakers, 51%, muted true, reset 0 times
 Space: Speakers, 51%, muted false, reset 0 times
 the button clicked: Speakers, 80%, muted false, reset 1 times
