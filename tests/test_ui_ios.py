@@ -1,0 +1,50 @@
+"""One app on an iPhone in the simulator: what its controls, its undo and its list do when a person uses them.
+
+    nix develop -c env PYTHONPATH=.:tests:engine/python python3 -B -m unittest tests.test_ui_ios
+"""
+
+import re
+import unittest
+from pathlib import Path
+
+from tests.devices import device, run_on
+
+APP = Path(__file__).parent / "ui_ios"
+ROWS = 100_000
+
+
+class TestPhone(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        if why := device("iphone").missing():
+            raise unittest.SkipTest(why)
+        cls.done = run_on("iphone", APP, [ROWS])
+        said = [line[2:].partition(": ") for line in cls.done.output.splitlines() if line.startswith("> ")]
+        cls.said = {step: words for step, _, words in said}
+
+    def test_each_thing_that_a_person_does_is_one_step_to_undo(self):
+        self.assertEqual({step: words for step, words in self.said.items() if "steps" in words}, {
+            "switch": "0 80% true Studio, 1 steps, knob 80%",
+            "slider": "0 30% true Studio, 2 steps, knob 30%",
+            "picker": "1 30% true Studio, 3 steps, knob 30%",
+            "field, keyboard true": "1 30% true Studio 2, 3 steps, knob 30%",
+            "return, keyboard false": "1 30% true Studio 2, 4 steps, knob 30%",
+            "reset while the knob glides": "1 80% false Studio 2, 6 steps, knob 80%",
+            "slider again": "1 60% false Studio 2, 7 steps, knob 60%",
+            "undo of both": "1 20% true Studio 2, 5 steps, knob 20%",
+        }, self.done.output)
+
+    def test_a_long_list_has_only_the_rows_in_the_window(self):
+        seen = {step: re.fullmatch(r"Row (\d+) to Row (\d+), only those in the window", self.said.get(step, ""))
+                for step in ("list", "middle", "end")}
+        self.assertTrue(all(seen.values()), self.done.output)
+        self.assertEqual(seen["list"][1], "1")
+        self.assertTrue(int(seen["middle"][1]) <= ROWS // 2 <= int(seen["middle"][2]), self.done.output)
+        self.assertEqual(seen["end"][2], str(ROWS))
+
+    def test_it_ends_without_an_error(self):
+        self.assertEqual(self.done.exit, 0, self.done.output)
+
+
+if __name__ == "__main__":
+    unittest.main()

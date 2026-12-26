@@ -2,6 +2,7 @@
 //!
 //! No program can make a touch of UIKit's own. So it looks which view gets a touch at a place, and calls that one as UIKit does then.
 
+import Library.Core.Text.UTF8;
 import PhoneApp.RawFinger;
 
 const u64 UTF8_TEXT = 4;
@@ -35,6 +36,12 @@ void collect(UIView view, Vector<UIView> into) {
 			collect(each, into);
 		}
 	}
+}
+
+/// A text on the screen, and how far down it is.
+struct SeenText {
+	const f64 top;
+	const string text;
 }
 
 struct Finger {
@@ -123,9 +130,19 @@ struct Finger {
 	void type(string field, string text) {
 		UIView view = self.reach(field);
 		UIResponder_becomeFirstResponder(view);
-		for letter in text.codepoints {
+		for letter in text.split("") {
 			UIKeyInput_insertText(view, textForUIKit(letter));
 		}
+	}
+
+	/// Presses Return on the keyboard, for which UIKit asks the field's delegate. It doesn't do that for `insertText` with a line break.
+	void pressReturn(string field) {
+		UIView view = self.reach(field);
+		UITextFieldDelegate? delegate = UITextField_delegate(view);
+		if (delegate == null) {
+			throw StateError(f"nobody hears of Return in '{field}'");
+		}
+		UITextFieldDelegate_textFieldShouldReturn(delegate, view);
 	}
 
 	bool hasKeyboard(string field) {
@@ -146,7 +163,7 @@ struct Finger {
 	/// The texts of all labels that begin with `start`, from the top to the bottom. The ones outside of the window aren't there.
 	Vector<string> textsWith(string start) {
 		f64 bottom = UIView_bounds(self.window).size.height;
-		Vector<(f64, string)> found = [];
+		Vector<SeenText> found = [];
 		for view in self.views {
 			if (class_getName(object_getClass(view)) != "UILabel") {
 				continue;
@@ -154,10 +171,10 @@ struct Finger {
 			string text = textFromUIKit(UILabel_text(view));
 			CGRect at = UIView_convertRect_toView(view, UIView_bounds(view), self.window);
 			if (text.startsWith(start) && at.origin.y + at.size.height > 0.0 && at.origin.y < bottom) {
-				found.push((at.origin.y, text));
+				found.push(SeenText(at.origin.y, text));
 			}
 		}
-		found.sortBy((each) => each.0);
-		return found.map((each) => each.1);
+		found.sortBy((a, b) => a.top < b.top ? -1 : a.top > b.top ? 1 : 0);
+		return found.map<string>((each) => each.text);
 	}
 }

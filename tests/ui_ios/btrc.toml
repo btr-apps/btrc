@@ -25,7 +25,8 @@ symbols = [
 	"UIView.hitTest:withEvent:", "UIView.convertRect:toView:", "UIView.isDescendantOfView:",
 	"UIControl.sendActionsForControlEvents:", "UISwitch.isOn", "UISwitch.setOn:animated:", "UISlider.value", "UISlider.setValue:animated:",
 	"UIButton.menu", "UIMenu.children", "UIMenuElement.title", "UIMenuLeaf.performWithSender:target:",
-	"UIResponder.becomeFirstResponder", "UIResponder.isFirstResponder", "UIKeyInput.insertText:", "UILabel.text",
+	"UIResponder.becomeFirstResponder", "UIResponder.isFirstResponder", "UIKeyInput.insertText:", "UITextField.delegate",
+	"UITextFieldDelegate.textFieldShouldReturn:", "UILabel.text",
 	"UIScrollView.setContentOffset:", "UIScrollView.contentSize",
 ]
 
@@ -33,7 +34,9 @@ symbols = [
 ObjcClass = { types = ["Class"], ownership = "borrowed" }
 UIView = { types = [
 	"UIResponder", "UIWindow", "UIView", "UIControl", "UIButton", "UILabel", "UISlider", "UISwitch", "UIScrollView", "UIKeyInput",
+	"UITextField",
 ] }
+UITextFieldDelegate = { types = ["UITextFieldDelegate"] }
 UIApplication = { types = ["UIApplication"] }
 UIEvent = { types = ["UIEvent"] }
 UIMenuElement = { types = ["UIMenuElement", "UIMenu", "UIMenuLeaf"] }
@@ -47,4 +50,5 @@ object_getClass = { parameters = { obj = "handle:UIView" } }
 class_getName = { result = "text" }
 "NSArray.objectAtIndex:" = { result = "nullable_handle:UIView" }
 "NSArray.objectAtIndexedSubscript:" = { result = "nullable_handle:UIMenuElement" }
+"UITextField.delegate" = { result = "nullable_handle:UITextFieldDelegate" }
 "UIMenuLeaf.performWithSender:target:" = { parameters = { sender = "nullable_handle:UIView", target = "nullable_handle:UIView" } }

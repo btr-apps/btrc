@@ -1,7 +1,7 @@
 //! The app that tests/test_ui_ios.py uses: settings above a list with as many rows as its first argument says.
 
 import Library.Commands.{Command, Commands, Field, Parameter};
-import Library.Core.Concurrency.MainQueue;
+import Library.Core.Concurrency.{MainQueue, Task};
 import Library.Core.Memory.Runtime;
 import Library.Core.Reactive.{Selection, StateList};
 import Library.Core.Time.Clock;
@@ -22,7 +22,7 @@ class Steps {
 			try {
 				steps[number]();
 			} catch (IError error) {
-				Console.print(f"step {number + 1}: {error.message()}");
+				Console.print(f"> step {number + 1}: {error.message()}");
 				exit(1);
 			}
 			if (number == count - 1) {
@@ -60,11 +60,11 @@ void main() {
 		StateList<string> rows = StateList<string>(names);
 		@ui Function<void(string)> say = (done) => {
 			Finger finger = Finger();
-			Console.print(f"{done}: {device.value} {Math.round(volume.value * 100.0)}% {muted.value} {name.value}, {commands.undoCount} steps, knob {finger.knobOf("Volume")}%");
+			Console.print(f"> {done}: {device.value} {Math.round(volume.value * 100.0)}% {muted.value} {name.value}, {commands.undoCount} steps, knob {finger.knobOf("Volume")}%");
 		};
 		@ui Function<void(string)> sayRows = (done) => {
 			Vector<string> shown = Finger().textsWith("Row ");
-			Console.print(f"{done}: {shown[0]} to {shown[shown.length - 1]}, {shown.length < 40 ? "only those in the window" : "too many"}");
+			Console.print(f"> {done}: {shown[0]} to {shown[shown.length - 1]}, {shown.length < 40 ? "only those in the window" : "too many"}");
 		};
 		steps = Steps([
 			() => { Finger().flip("Start Muted"); },
@@ -82,7 +82,7 @@ void main() {
 			},
 			() => {
 				say(f"field, keyboard {Finger().hasKeyboard("Name")}");
-				Finger().type("Name", "\n");
+				Finger().pressReturn("Name");
 			},
 			() => {
 				say(f"return, keyboard {Finger().hasKeyboard("Name")}");
