@@ -232,7 +232,7 @@ class Fields:
     def open(self, type: str) -> bool:
         """Whether a value of a type has what a type parameter stands for in it."""
         return any(isinstance(self.types[each], TypeParameter) for each in reached([type], lambda each: (
-            () if self.types[each].heap else releases.inside(self.types[each]))))
+            () if self.types[each].heap else releases.inside(self.types, self.types[each]))))
 
     def sent(self, type: str) -> bool:
         found = self.types[type]

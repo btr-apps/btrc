@@ -1,0 +1,414 @@
+//! Objects that keep each other: a debug build lists them when the program ends, with what ends each ring.
+
+import Library.Testing.Test;
+import ProgramEnds.OwnProgram;
+
+class Node {
+	public i64 id;
+	public Node? next = null;
+	public Node? child = null;
+	@weak public Node? back = null;
+	public Node(i64 id) {
+		self.id = id;
+	}
+	~Node() {
+		Console.print(self.id);
+	}
+}
+
+/// What the report says about a ring whose first object was made at this line of this file.
+string made(i64 line, string end) {
+	return f"made at KeptRingsTest.btrc:{line}; {end} ends this";
+}
+
+@test void ringsOfOneTwoAndThreeObjectsAreListed() {
+	Test.needs(TestNeed.ChildProcesses);
+	i64 here = @sourceLocation().line;
+	if (OwnProgram.part() != null) {
+		{
+			Node a = Node(1);
+			Node b = Node(2);
+			a.next = b;
+			b.next = a;
+		}
+		for (i64 i = 0; i < 2; i += 1) {
+			Node s = Node(3);
+			s.next = s;
+		}
+		{
+			Node x = Node(10);
+			Node y = Node(11);
+			Node z = Node(12);
+			x.next = y;
+			y.next = z;
+			z.next = x;
+		}
+		Console.print("end");
+		return;
+	}
+	OwnProgram.leaves([
+		"1 x Node.next -> Node.next -> Node", made(here + 3, "'@weak' on Node.next"),
+		"2 x Node.next -> Node", made(here + 9, "'@weak' on Node.next"),
+		"1 x Node.next -> Node.next -> Node.next -> Node", made(here + 13, "'@weak' on Node.next"),
+	], ["end"]);
+}
+
+@test void aWeakFieldEndsARing() {
+	Test.needs(TestNeed.ChildProcesses);
+	if (OwnProgram.part() != null) {
+		@weak Node? spy = null;
+		{
+			Node a = Node(1);
+			Node b = Node(2);
+			a.next = b;
+			b.back = a;
+			spy = b;
+			Console.print(b.back != null);
+		}
+		Console.print(spy == null);
+		return;
+	}
+	OwnProgram.leaves([], ["true", "1", "2", "true"]);
+}
+
+@test void whatARingHasBesideItIsNoPartOfIt() {
+	Test.needs(TestNeed.ChildProcesses);
+	i64 here = @sourceLocation().line;
+	if (OwnProgram.part() != null) {
+		Node shared = Node(99);
+		{
+			Node a = Node(1);
+			Node b = Node(2);
+			a.next = b;
+			b.next = a;
+			b.child = shared;
+			a.child = Node(3);
+		}
+		Console.print(f"shared {shared.id}");
+		return;
+	}
+	OwnProgram.leaves(["1 x Node.next -> Node.next -> Node", made(here + 4, "'@weak' on Node.next")], ["shared 99"]);
+}
+
+enum Link { Empty, Hold(Holder holder) }
+
+struct Pair {
+	public i64 n = 0;
+	public Holder? holder = null;
+}
+
+class Holder {
+	public Vector<Holder> all = [];
+	public Map<i64, Holder> byId = {};
+	public (Holder, i64)? two = null;
+	public Link link = Link.Empty;
+	public Pair pair = Pair();
+	public Holder[1]? array = null;
+}
+
+/// Only a field that has the object itself can be @weak. Out of anything else it has to be taken.
+@test void aRingCanGoThroughAnythingThatAFieldHas() {
+	Test.needs(TestNeed.ChildProcesses);
+	i64 here = @sourceLocation().line;
+	if (OwnProgram.part() != null) {
+		Holder a = Holder();
+		Holder b = Holder();
+		Holder c = Holder();
+		Holder d = Holder();
+		Holder e = Holder();
+		Holder f = Holder();
+		a.all.push(a);
+		b.byId[1] = b;
+		c.two = (c, 7);
+		d.link = Link.Hold(d);
+		e.pair.holder = e;
+		f.array = [f];
+		return;
+	}
+	Vector<(string, string)> ways = [
+		("Holder.all -> Vector<Holder>", "taking it out of Holder.all"),
+		("Holder.byId -> Map<i64, Holder>", "taking it out of Holder.byId"),
+		("Holder.two", "taking it out of Holder.two"),
+		("Holder.link", "taking it out of Holder.link"),
+		("Holder.pair.holder", "'@weak' on Holder.pair.holder"),
+		("Holder.array", "taking it out of Holder.array"),
+	];
+	Vector<string> rings = [];
+	for (i64 i = 0; i < ways.length; i += 1) {
+		var (way, end) = ways[i];
+		rings.push(f"1 x {way} -> Holder");
+		rings.push(made(here + 2 + i, end));
+	}
+	OwnProgram.leaves(rings);
+}
+
+class Agent {
+	public Function<void()>? cb = null;
+	public i64 id = 0;
+	public void ping() {
+		self.id += 1;
+	}
+	/// The compiler refuses `a.cb = ...` with a lambda that has `a`. It doesn't look into a call.
+	public void keep(Function<void()> f) {
+		self.cb = f;
+	}
+}
+
+@test void aRingCanGoThroughFunctionsSharedVariablesAndBoundMethods() {
+	Test.needs(TestNeed.ChildProcesses);
+	i64 here = @sourceLocation().line;
+	if (OwnProgram.part() != null) {
+		Agent a = Agent();
+		a.keep(() => {
+			a.id += 1;
+		});
+		{
+			Agent? b = Agent();
+			Agent? target = b;
+			if (target != null) {
+				target.cb = () => {
+					b = null;
+				};
+			}
+		}
+		{
+			Agent c = Agent();
+			c.keep(c.ping);
+		}
+		{
+			Agent d = Agent();
+			d.keep(() => {
+				@weak(d)?.ping();
+			});
+		}
+		return;
+	}
+	string lambda = f"the function at KeptRingsTest.btrc:{here + 3}";
+	string shares = f"the function at KeptRingsTest.btrc:{here + 10}";
+	string method = f"the function at KeptRingsTest.btrc:{here + 17}";
+	OwnProgram.leaves([
+		f"1 x Agent.cb -> {lambda} -> Agent", made(here + 2, f"'@weak' in {lambda}"),
+		f"1 x Agent.cb -> {shares} -> a variable that a function takes -> Agent", made(here + 7, f"'@weak' in {shares}"),
+		f"1 x Agent.cb -> {method} -> Agent", made(here + 16, f"'@weak' in {method}"),
+	]);
+}
+
+class View {
+	public View? parent = null;
+	public Vector<View> children = [];
+	public void add(View child) {
+		self.children.push(child);
+		child.parent = self;
+	}
+}
+
+/// Gives a tree nodes that keep their parents.
+void fill(View root) {
+	for (i64 i = 0; i < 100; i += 1) {
+		View one = View();
+		root.add(one);
+		one.add(View());
+	}
+}
+
+class Secret {
+	View? view = null;
+	public void attach(View view) {
+		self.view = view;
+	}
+}
+
+class More extends Secret {
+	public More? me = null;
+}
+
+/// The field that points back to the older object is the one to change, however many there are.
+@test void manyRingsAreOneLineForEachKind() {
+	Test.needs(TestNeed.ChildProcesses);
+	i64 here = @sourceLocation().line;
+	if (OwnProgram.part() != null) {
+		for (i64 i = 0; i < 2; i += 1) {
+			View root = View();
+			fill(root);
+		}
+		More more = More();
+		more.attach(View());
+		more.me = more;
+		return;
+	}
+	OwnProgram.leaves([
+		"2 x View.children -> Vector<View> -> View.parent -> View", made(here + 3, "'@weak' on View.parent"),
+		"1 x More.me -> More", made(here + 6, "'@weak' on More.me"),
+	]);
+}
+
+class Hidden {
+	Inner? inner = null;
+	public void keep(Inner inner) {
+		self.inner = inner;
+	}
+}
+
+class Inner extends Hidden {}
+
+/// Nothing outside the parent can read the field, and the end of the program finds what is in it.
+@test void aRingThroughAPrivateFieldOfAParentIsListed() {
+	Test.needs(TestNeed.ChildProcesses);
+	i64 here = @sourceLocation().line;
+	if (OwnProgram.part() != null) {
+		Inner one = Inner();
+		one.keep(one);
+		return;
+	}
+	OwnProgram.leaves(["1 x Inner.inner -> Inner", made(here + 2, "'@weak' on Inner.inner")]);
+}
+
+class Loop {
+	public Loop? me = null;
+	public Function<void()>? work = null;
+	public i64 n = 0;
+	public void keep(i64 n, Function<void()> work) {
+		self.n = n;
+		self.work = work;
+	}
+}
+
+@test void placesInAndAfterStatementsOfSeveralLines() {
+	Test.needs(TestNeed.ChildProcesses);
+	i64 here = @sourceLocation().line;
+	if (OwnProgram.part() != null) {
+		Loop two = Loop();
+		two.keep(
+			1,
+			() => {
+				two.n += 1;
+			},
+		);
+		Loop one = Loop();
+		one.me = one;
+		return;
+	}
+	OwnProgram.leaves([
+		f"1 x Loop.work -> the function at KeptRingsTest.btrc:{here + 5} -> Loop",
+		made(here + 2, f"'@weak' in the function at KeptRingsTest.btrc:{here + 5}"),
+		"1 x Loop.me -> Loop", made(here + 9, "'@weak' on Loop.me"),
+	]);
+}
+
+class Voice {
+	public Voice? me = null;
+}
+
+class Player {
+	Voice? one = null;
+	public void fill() {
+		Voice voice = Voice();
+		voice.me = voice;
+		self.one = voice;
+	}
+	@realtime public void drop() {
+		self.one = null;
+	}
+}
+
+@test void aRingThatARealtimeFunctionLetsGoOfIsInTheReport() {
+	Test.needs(TestNeed.ChildProcesses);
+	i64 here = @sourceLocation().line;
+	if (OwnProgram.part() != null) {
+		Player player = Player();
+		player.fill();
+		player.drop();
+		return;
+	}
+	OwnProgram.leaves(["1 x Voice.me -> Voice", made(here - 11, "'@weak' on Voice.me")]);
+}
+
+class Count {
+	public static i64 made = 0;
+	public static i64 ended = 0;
+	public static void show() {
+		Console.print(f"{Count.made} {Count.made - Count.ended}");
+		Count.made = 0;
+		Count.ended = 0;
+	}
+}
+
+class Leaf {
+	public Leaf() {
+		Count.made += 1;
+	}
+	~Leaf() {
+		Count.ended += 1;
+	}
+}
+
+class Few {
+	Vector<Few> all = [];
+	bool first;
+	Leaf leaf = Leaf();
+	public Few(bool first) {
+		self.first = first;
+	}
+	~Few() {
+		try {
+			if (self.first) {
+				for (i64 i = 0; i < 2; i += 1) {
+					self.all.push(Few(false));
+				}
+			}
+		} catch (IError e) {}
+	}
+}
+
+class Many {
+	Vector<Many> all = [];
+	bool first;
+	Leaf leaf = Leaf();
+	public Many(bool first) {
+		self.first = first;
+	}
+	~Many() {
+		try {
+			if (self.first) {
+				for (i64 i = 0; i < 40; i += 1) {
+					self.all.push(Many(false));
+				}
+			}
+		} catch (IError e) {}
+	}
+}
+
+class Box {
+	Boxed inside;
+	Leaf leaf = Leaf();
+	public Box(Boxed inside) {
+		self.inside = inside;
+	}
+}
+
+class Boxed {
+	Box? box = null;
+	Leaf leaf = Leaf();
+	public Boxed(bool first) {}
+	~Boxed() {
+		try {
+			self.box = Box(self);
+		} catch (IError e) {}
+	}
+}
+
+/// The last one gives itself to an object that it keeps, so both stay.
+@test void objectsThatADestructorAddsToItsOwnObjectEndWithIt() {
+	Test.needs(TestNeed.ChildProcesses);
+	i64 here = @sourceLocation().line;
+	if (OwnProgram.part() != null) {
+		Few(true);
+		Count.show();
+		Many(true);
+		Count.show();
+		Boxed(true);
+		Count.show();
+		return;
+	}
+	OwnProgram.leaves(["1 x Boxed.box -> Box.inside -> Boxed", made(here + 6, "'@weak' on Box.inside")], ["3 0", "41 0", "2 2"]);
+}

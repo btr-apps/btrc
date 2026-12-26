@@ -201,7 +201,7 @@ public class ControlHost {
 		}
 		if (self.rootNode.isNone && kind == ControlKind.Window) {
 			self.rootNode = h;
-			leaveFree(self, self.safeArea);
+			leaveFree(self, self.safeArea, self.layout.titleRoom);
 			self.rebuilds.count(self.tree, Handle(), h);
 		}
 		return h;

@@ -3,6 +3,7 @@
 import re
 from collections.abc import Callable
 
+from .layout import LAYOUT_SLOTS
 from .loader import HELPER
 
 SLOT = re.compile(r"\{\{|\}\}|\{(\w+(?:<[\w<>,]+>)?)(?:\.(\w+))?(\+)?(?::([^{}|]*)(?:\|([^{}]*))?)?\}")
@@ -50,7 +51,7 @@ class Template:
                 tokens += target.scanner.findall(part)
         self.lines: list[tuple[str, list]] = [(line[0][:len(line[0]) - len(line[0].lstrip())], line) for line in lines]
         # One slot and nothing else, which a parameter fills.
-        self.passthrough = len(tokens) == 1 and len(self.slots) == 1 and self.slots[0].name != HELPER
+        self.passthrough = len(tokens) == len(self.slots) == 1 and self.slots[0].name not in (HELPER, *LAYOUT_SLOTS)
         self.precedence, self.operator = target.scan(tokens)
         target.identifiers.update(w for p, w in zip(["", *tokens], tokens)
                                   if isinstance(w, str) and (w[0].isalpha() or w[0] == "_") and p not in (".", "\\"))

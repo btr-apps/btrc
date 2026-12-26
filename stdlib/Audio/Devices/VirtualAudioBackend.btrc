@@ -359,6 +359,10 @@ public class VirtualAudioBackend implements IAudioDeviceBackend, IAudioSystemEve
 		self.all.lock().value.run(seconds);
 	}
 
+	/// Nanoseconds on the clock of its devices, which goes on only while `run` does. What a test plays together with them, such as the
+	/// key of a `VirtualMIDIBackend`, has its time on this clock.
+	@send public i64 time { get => virtualNanoseconds(self.all.lock().value.now); }
+
 	@send @exclusive public Vector<AudioDevice> devices() {
 		return self.all.lock().value.listed();
 	}

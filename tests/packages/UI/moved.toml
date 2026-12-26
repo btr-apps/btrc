@@ -2,11 +2,7 @@
 # stay, with the reason. move.py writes this file.
 
 [moved]
-"test_background.BackgroundWork.test_a_loop_gives_its_values_out_in_order" = { digest = "63f53dfe35267a70", tests = ["UI aLoopGivesItsValuesOutInOrder"] }
-"test_background.BackgroundWork.test_a_window_shows_a_result_at_the_start_of_a_frame" = { digest = "a92ae4680e2f6d17", tests = ["UI aWindowShowsAResultAtTheStartOfAFrame"] }
 "test_background.BackgroundWork.test_a_window_that_closes_says_which_commands_failed_or_were_not_done" = { digest = "7e4895424eabfd62", tests = ["UI aWindowThatClosesSaysWhichCommandsFailedOrWereNotDone"] }
-"test_background.BackgroundWork.test_results_come_back_in_order_and_newer_work_replaces_older" = { digest = "f6cb7c35f7662b80", tests = ["UI resultsComeBackInOrderAndNewerWorkReplacesOlder"] }
-"test_background.BackgroundWork.test_work_says_how_much_is_done_until_it_is_canceled" = { digest = "def0c45a35f9ffc8", tests = ["UI workSaysHowMuchIsDoneUntilItIsCanceled"] }
 "test_destructors_inside.DestructorsInside.test_a_backend_that_fails_or_calls_back" = { digest = "352940844d21689c", tests = ["UI aBackendThatFailsOrCallsBack"] }
 "test_destructors_inside.DestructorsInside.test_a_layout_that_grows" = { digest = "3ccfbf20055873cf", tests = ["UI aLayoutThatGrows"] }
 "test_destructors_inside.DestructorsInside.test_a_refinery_that_gets_a_payload_while_it_makes_one" = { digest = "0aa4e7957b5c1200", tests = ["UI aRefineryThatGetsAPayloadWhileItMakesOne"] }
@@ -47,10 +43,35 @@
 "test_ui_scrolling.Scrolling.test_a_press_beside_a_list_goes_to_what_a_person_sees_there" = { digest = "4bd6084872e45639", tests = ["UI aPressBesideAListGoesToWhatAPersonSeesThere"] }
 "test_ui_scrolling.Scrolling.test_a_quiet_scroll_moves_the_content_without_calling_the_app" = { digest = "6b47cc99e45e0752", tests = ["UI aQuietScrollMovesTheContentWithoutCallingTheApp"] }
 "test_ui_scrolling.Scrolling.test_a_resize_error_belongs_to_the_frame_that_ran_the_handler" = { digest = "e2afd373dabd7940", tests = ["UI aResizeErrorBelongsToTheFrameThatRanTheHandler"] }
-"test_ui_scrolling.Scrolling.test_a_row_that_changes_the_rows_ends_with_the_newer_text" = { digest = "76bfe3523e049433", tests = ["UI aRowThatChangesTheRowsEndsWithTheNewerText"] }
 "test_ui_scrolling.Scrolling.test_a_scroll_goes_on_to_the_nearest_container_that_can_move" = { digest = "416cb979061a20aa", tests = ["UI aScrollGoesOnToTheNearestContainerThatCanMove"] }
 "test_ui_scrolling.Scrolling.test_a_scroll_moves_the_content_as_far_as_the_finger_at_every_zoom" = { digest = "59903bd045a2d1eb", tests = ["UI aScrollMovesTheContentAsFarAsTheFingerAtEveryZoom"] }
 "test_ui_widgets.Widgets.test_an_error_while_a_widget_is_made_leaves_no_nodes" = { digest = "65192a2afafc7d83", tests = ["UI anErrorWhileAWidgetIsMadeLeavesNoNodes"] }
+"test_background.BackgroundWork.test_a_loop_gives_its_values_out_in_order" = { digest = "63f53dfe35267a70", tests = ["UI aLoopGivesItsValuesOutInOrder"] }
+"test_background.BackgroundWork.test_a_window_shows_a_result_at_the_start_of_a_frame" = { digest = "a92ae4680e2f6d17", tests = ["UI aWindowShowsAResultAtTheStartOfAFrame"] }
+"test_background.BackgroundWork.test_results_come_back_in_order_and_newer_work_replaces_older" = { digest = "9ca0be3d4c3ff0e3", tests = ["UI resultsComeBackInOrderAndNewerWorkReplacesOlder"] }
+"test_background.BackgroundWork.test_work_says_how_much_is_done_until_it_is_canceled" = { digest = "def0c45a35f9ffc8", tests = ["UI workSaysHowMuchIsDoneUntilItIsCanceled"] }
+"test_stdlib_ui_cycles.TestStdlibUiCycles.test_rect_helpers_sparse_images_and_ui_value_equality" = { digest = "65ce7737c0d4c939", tests = ["UI rectHelpersSparseImagesAndUiValueEquality"] }
+"test_stdlib_ui_cycles.TestStdlibUiCycles.test_widget_cycles_viewtree_dtor_treeview_scroll_and_grid_caps" = { digest = "792cb5e612cfd43d", tests = ["UI widgetCyclesViewtreeDtorTreeviewScrollAndGridCaps"] }
+"test_stdlib_ui_native.TestStdlibUiNative.test_gpu_sdf_image_blitting_and_premultiplied_bilinear" = { digest = "685bd0da4a2dbea8", tests = ["UI gpuSdfImageBlittingAndPremultipliedBilinear"] }
+"test_stdlib_ui_native.TestStdlibUiNative.test_live_macos_appkit_controls_actions_events_and_capture" = { digest = "687cab6c6f9a19e6", tests = ["UI liveMacosAppkitControlsActionsEventsAndCapture"] }
+"test_stdlib_ui_native.TestStdlibUiNative.test_live_macos_os_services" = { digest = "7cb18944ae1d4e16", tests = ["UI liveMacosOsServices"] }
+"test_stdlib_ui_native.TestStdlibUiNative.test_widgets_image_binding_picker_zoom_and_local_lod" = { digest = "05a9693770d7be04", tests = ["UI widgetsImageBindingPickerZoomAndLocalLod"] }
+"test_ui_display.Display.test_a_window_moves_between_displays" = { digest = "1f1e7db82990790c", tests = ["UI aWindowMovesBetweenDisplays"] }
+"test_ui_display.Display.test_a_window_of_appkit_tells_its_session" = { digest = "97a0ff4bc4f5c2bb", tests = ["UI aWindowOfAppkitTellsItsSession"] }
+"test_ui_display.Display.test_bindings_follow_the_rate_and_the_scale" = { digest = "a21fc2a1d7364771", tests = ["UI bindingsFollowTheRateAndTheScale"] }
+"test_ui_form.Form.test_a_key_makes_no_object" = { digest = "063031ab97bd8524", tests = ["UI aKeyMakesNoObject"] }
+"test_ui_form.Form.test_a_label_is_also_the_name_for_a_screen_reader" = { digest = "4daaea6a1e3a3c17", tests = ["UI aLabelIsAlsoTheNameForAScreenReader"] }
+"test_ui_form.Form.test_a_row_stacks_before_a_word_breaks_and_a_high_form_scrolls" = { digest = "49724c35a7b22fbf", tests = ["UI aRowStacksBeforeAWordBreaksAndAHighFormScrolls"] }
+"test_ui_form.Form.test_tab_stops_only_where_keys_do_something" = { digest = "337a3730c3552f60", tests = ["UI tabStopsOnlyWhereKeysDoSomething"] }
+"test_ui_form.Form.test_what_ends_as_it_was_is_no_step" = { digest = "00e9a12781072d09", tests = ["UI whatEndsAsItWasIsNoStep"] }
+"test_ui_form.Form.test_what_has_the_focus_is_in_view" = { digest = "076ab6771e0a8262", tests = ["UI whatHasTheFocusIsInView"] }
+"test_ui_run.Run.test_a_person_opens_one_more_window" = { digest = "bf2d48cba7d32812", tests = ["UI aPersonOpensOneMoreWindow"] }
+"test_ui_scrolling.Scrolling.test_a_row_that_changes_the_rows_ends_with_the_newer_text" = { digest = "e47ccdd92f674144", tests = ["UI aRowThatChangesTheRowsEndsWithTheNewerText"] }
+"test_ui_scrolling.Scrolling.test_a_scroll_in_a_real_window_allocates_nothing_but_the_text_of_new_rows" = { digest = "542308a5655e8af8", tests = ["UI aScrollInARealWindowAllocatesNothingButTheTextOfNewRows"] }
+"test_background.BackgroundWork.test_a_program_says_that_its_work_never_ran" = { digest = "s52e03d9c5c5cd32", tests = ["UI aProgramSaysThatItsWorkNeverRan", "UI aProgramThatWaitsForItsWorkSaysNothing"] }
+"test_ui_display.Display.test_the_bars_of_appkit_that_take_room" = { digest = "s49adb02ac5dc7b9", tests = ["UI barsThatAreAlwaysShownTakeRoom", "UI barsThatAreShownWhileItScrollsTakeNone"] }
+"test_ui_form.Form.test_a_form_looks_as_in_the_settings_of_macos" = { digest = "sd05695043aed038", tests = ["UI aFormLooksAsInTheSettingsOfMacos"] }
+"test_ui_run.Run.test_an_app_shows_a_picture_for_each_refresh_and_rests" = { digest = "s1925cd5ed7ae008", tests = ["UI anAppShowsAPictureForEachRefreshAndRests"] }
+"test_ui_widgets.Widgets.test_nothing_is_left_of_a_window_that_has_ended" = { digest = "scad20f0d6f507c5", tests = ["UI nothingIsLeftOfAWindowThatHasEnded"] }
 
 [left]
-"test_ui_widgets.Widgets.test_nothing_is_left_of_a_window_that_has_ended" = "nothingIsLeftOfAWindowThatHasEnded: it ended with exit code 1: btrc: these objects are never freed, because they keep each other: 2 x Loop.me -> Loop made at Widgets/NothingIsLeftOfAWindowThatHasEnded.btrc:160; '@weak' on Loop.me ends this"
