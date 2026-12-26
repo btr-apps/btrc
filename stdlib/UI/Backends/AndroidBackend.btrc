@@ -244,10 +244,8 @@ public class AndroidBackend implements IUIBackend, IFrameCapture {
 		f64 density = self.look.density;
 		f64 title = self.window.showTitle(session.host.tree, session.host.root, covered);
 		session.followWindow(size, rate, density, Insets(covered.left / density, covered.top / density, covered.right / density, covered.bottom / density), title / density);
-		if (!self.window.isKnown) {
-			self.window.isKnown = true;
-			self.askForFrame();
-		}
+		self.window.isKnown = true;
+		self.askForFrame();
 	}
 
 	/// Follows Android, which has another size of text or another density for the activity now.
