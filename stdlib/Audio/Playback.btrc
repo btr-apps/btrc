@@ -1,0 +1,23 @@
+//! Playback: something that plays and has a place in it, whatever plays it.
+
+import Library.Core.Reactive.State;
+
+/// What plays, for whoever shows it or controls it: a window, or the system with its media keys. `AudioPlayer` is one.
+///
+/// Its values are states, so what reads them follows them.
+public interface IPlayback {
+	/// Whether it plays, or is about to.
+	bool isPlaying { get; }
+
+	/// The place in seconds. Writing it goes there.
+	IValue<f64> seconds { get; }
+
+	/// The seconds from the start to the end, or 0.0 as long as nobody knows them, as with a radio station.
+	f64 duration { get; }
+
+	/// How often it has gone somewhere else, so that time alone doesn't tell the place any more.
+	i64 jumps { get; }
+
+	void play();
+	void pause();
+}

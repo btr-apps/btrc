@@ -8,6 +8,7 @@ import Library.Audio.Devices.AudioStreamStatus;
 import Library.Audio.Devices.EngineJobs;
 import Library.Audio.Devices.FilePlayback;
 import Library.Audio.Devices.PlayerJobs;
+import Library.Audio.Playback;
 import Library.Core.Concurrency.{JobQueue, JobTable, MainQueue};
 import Library.Core.Reactive.State;
 import Library.Core.Time.Clock;
@@ -40,7 +41,7 @@ const i64 PLAYER_NEWS_ROOM = 64;
 /// 	Console.print(f"{player.isPlaying} {player.duration} {player.share.value}"); // => true 2 0.75
 /// }
 /// ```
-public class AudioPlayer {
+public class AudioPlayer implements IPlayback {
 	private const AudioStreamControls stream;
 	private const PlaybackSignals signals;
 	private const UnstartedJobQueue<PlayerRequest> requests;
@@ -51,6 +52,7 @@ public class AudioPlayer {
 	private const State<f64> rate = State(0.0);
 	private const State<bool> ended = State(false);
 	private const State<i64> late = State(0);
+	private const State<i64> jumpCount = State(0);
 	private const State<string> problem = State("");
 
 	AudioPlayer(AudioStreamControls stream, UnstartedJobQueue<EngineRequest> engine, string path, @ui Function<void()>? whenEnded) {
@@ -94,6 +96,12 @@ public class AudioPlayer {
 
 	/// Seconds of sound in the file, or 0.0 until it's open.
 	public f64 duration { get => self.length.value; }
+
+	/// The same without following it.
+	f64 knownDuration { get => self.length.peek(); }
+
+	/// How often it has gone somewhere else, by `seconds`, by `share` or back to the start.
+	public i64 jumps { get => self.jumpCount.value; }
 
 	/// The rate of the file's samples, or 0.0 until it's open.
 	public f64 sampleRate { get => self.rate.value; }
@@ -173,6 +181,7 @@ public class AudioPlayer {
 		wanted = length > 0.0 ? Math.min(wanted, length) : wanted;
 		self.ended.value = false;
 		self.place.value = wanted;
+		self.jumpCount.value = self.jumpCount.peek() + 1;
 		i64 jump = self.signals.beginJump();
 		if (self.requests.add(PlayerRequest.Jump(jump, wanted), JobPriority.Critical).isNone) {
 			throw StateError("the disk has too much to do: it doesn't answer");
@@ -234,7 +243,7 @@ class PlayerPlace implements IValue<f64> {
 	}
 
 	public f64 peek() {
-		return self.scaled(self.player.currentPlace, self.player.duration);
+		return self.scaled(self.player.currentPlace, self.player.knownDuration);
 	}
 
 	private f64 scaled(f64 seconds, f64 duration) {
