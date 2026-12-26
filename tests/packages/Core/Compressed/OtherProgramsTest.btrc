@@ -1,0 +1,171 @@
+//! What zlib has compressed, and what this library compresses for others.
+
+import CoreTests.Compressed.PlainStreams;
+import Library.Core.Bytes.{Bytes, ByteWriter, Hex};
+import Library.Core.Compression.{Adler32, Brotli, CompressionError, Deflate, Gzip, Zlib};
+import Library.Testing.Expect;
+
+/// Text that repeats, every byte once, and runs of the same letter.
+MemoryRange<u8> mixed() {
+	ByteWriter out = ByteWriter();
+	out.writeBytes("btrc pure compression interop test! ".repeat(30).toBytes());
+	for (i64 value = 0; value < 256; value += 1) {
+		out.writeU8(u8(value));
+	}
+	out.writeBytes("AAAAABBBBBCCCCCDDDDDEEEEE".repeat(10).toBytes());
+	return out.take();
+}
+
+/// The squares of the numbers below 300.
+MemoryRange<u8> squares() {
+	Vector<string> all = [];
+	for (i64 number = 0; number < 300; number += 1) {
+		all.push(f"{number * number}");
+	}
+	return string.join(all, " ").toBytes();
+}
+
+/// `mixed()` with the codes that RFC 1951 fixes, from zlib 1.3.
+MemoryRange<u8> withFixedCodes() {
+	return Hex.decode("4b2a294a5628282d4a5548cecf2d284a2d2ececccf53c8cc2b492dca2f5028492d2e5154481a5533aa6654cda81a24350c8c4ccc2cac6cec1c9c5cdc3cbc7cfc028242c222a262e2129252" +
+		"d232b272f20a8a4aca2aaa6aea1a9a5ada3aba7afa068646c626a666e6169656d636b676f60e8e4ece2eae6eee1e9e5ede3ebe7efe018141c121a161e1119151d131b171f1098949c929a9" +
+		"69e9199959d939b979f9058545c525a565e5159555d535b575f50d8d4dcd2dad6ded1d9d5ddd3dbd7dfd13264e9a3c65eab4e93366ce9a3d67eebcf90b162e5abc64e9b2e52b56ae5abd66" +
+		"edbaf51b366edabc65ebb6ed3b76eedabd67efbefd070e1e3a7ce4e8b1e3274e9e3a7de6ecb9f3172e5eba7ce5eab5eb376edeba7de7eebdfb0f1e3e7afce4e9b3e72f5ebe7afde6edbbf7" +
+		"1f3e7efafce5ebb7ef3f7efefafde7efbfff8e20e00402ce20e00202ae2030ec2500");
+}
+
+/// `squares()` with codes of its own, from zlib 1.3 at its highest level.
+MemoryRange<u8> withItsOwnCodes() {
+	return Hex.decode("2594cb01c330084357c908e667f0fe8b558f5e1a37012c24c1f9eccbef7d763faf2fee97efbbf98d7d76ce67ae67a6be2ae22944315e7acefbc253f1ca565ca69e935ff9fbaaef771577f5" +
+		"6cfd6fbd1f7d7f8a7b97ba4ab4a30a662a65d43457710b6e49ae2beebd00b8206921b2493008a11f501888fdbccfe3e4e7794cc894e19753f36ef8fa14176484ea035ac843f5225539b823" +
+		"5ab7c5e8de7842904758125419c29729a47985399b6e69a38efa29a3e1a0637df98a9eab393dbdbb475f9565625319b7947b5b55eea85e9f821c65b4eefcba746fb710f4139681fa71e19b" +
+		"448b2bcc3342ffe843113a09a5d854976fce6a0559c7f79c0782af2244b382cdc833f3e09cf068174a6d60d7ff4a079c7b41bf374af85b51569fc85a81502d1e02a6ddf506b942c97906e9" +
+		"94a7df1011b69c580de7bbef6f107337fe42a5f5d6e9a4666ffd7edc357baf44e7bc78de01db5b9c6fcdf1c0af9ed58b1ffaf2d318c4fe0e092c62f0e024cb2ef0e37f9b38bc7918ef23d7" +
+		"474d7c6e6e067512e6e518ea177ac8fbe4162ab9d4d5fb8b762ee08a5f45bd8b09697476758111515f3343eec313fe4a3c8860712273361685ab388fb3e12aa1574c385e936d31aae3c008" +
+		"63f2025f46a8b4acccbd92e871c6c351819d6b9d7dd157965fbf0fd6ef9d82be0cc4ec6c684039333192f7ec289c9d6da6fbe49e47efd39839c46748c89572ac0d673e335cf5f55f776927" +
+		"ec666096a58df06431e159cd80dd9db07b19b1661b64d70e193b42bb84dc616fe45369fdb24bea1803b65c951dceb63b475660fbb087f49f110d7653c5a86625fb4a53aabbaab8570a3d46" +
+		"96bd5672a3629a5da7dd45ee686cf45beaa5641cc53c41d74cd3ef3da5de2155536e5a051af3237eeefaeac69e63dfe7c6e4c6d7e6d6d6b9d4a475c53477ddbd57ac090312e9fd039b50b2" +
+		"1ece6e8a037ec1647f187db5d3636fbf1df4ae6d221e3ae1a40b7e7a6750bee17c771f377c76c36d2fcf3d70aeb153cd396831075d6677f3187a8da3dd383a4ea0e9acbeda50eca942f729" +
+		"3c20f8ea719a7e35b8ea7d06cfcce09fd1e6b21f");
+}
+
+MemoryRange<u8> joined(Vector<MemoryRange<u8>> parts) {
+	ByteWriter out = ByteWriter();
+	for part in parts {
+		out.writeBytes(part);
+	}
+	return out.take();
+}
+
+/// `mixed()` as zlib and gzip write it: a header, the stream, the checksum, and in gzip the length.
+MemoryRange<u8> ofZlib() {
+	return joined([Hex.decode("78da"), withFixedCodes(), Hex.decode("fe775937")]);
+}
+
+MemoryRange<u8> ofGzip() {
+	return joined([Hex.decode("1f8b08000000000002ff"), withFixedCodes(), Hex.decode("ecf6ec0532060000")]);
+}
+
+/// The three kinds of blocks, and the formats around them. The plain reader of these tests agrees, so it can say later whether a stream is right.
+@test void streamsOfZlib() {
+	MemoryRange<u8> data = mixed();
+	MemoryRange<u8> stored = joined([Hex.decode("013206cdf9"), data]);
+	Expect.isTrue(Deflate.decompress(stored) == data);
+	Expect.isTrue(PlainFormats.raw(stored) == data);
+	Expect.isTrue(Deflate.decompress(withFixedCodes()) == data);
+	Expect.isTrue(PlainFormats.raw(withFixedCodes()) == data);
+	Expect.isTrue(Deflate.decompress(withItsOwnCodes()) == squares());
+	Expect.isTrue(PlainFormats.raw(withItsOwnCodes()) == squares());
+	Expect.isTrue(Zlib.decompress(ofZlib()) == data);
+	Expect.isTrue(Gzip.decompress(ofGzip()) == data);
+	Expect.equal(Adler32.compute(data), 0xFE775937);
+	Expect.equal(Adler32.compute("Wikipedia".toBytes()), 0x11E60398);
+}
+
+/// The part of a program that must not wait can compute a checksum.
+@realtime u32 adlerInTime(const MemoryRange<u8> data) {
+	return Adler32.compute(data);
+}
+
+@test void otherProgramsReadWhatThisOneCompresses() {
+	for data in [mixed(), squares(), MemoryRange.allocate<u8>(0), MemoryRange.allocate<u8>(100000)] {
+		MemoryRange<u8> small = Deflate.compress(data);
+		Expect.isTrue(PlainFormats.raw(small) == data);
+		Expect.isTrue(data.isEmpty || small.length < data.length);
+		Expect.isTrue(PlainFormats.zlib(Zlib.compress(data)) == data);
+		var (content, name) = PlainFormats.gzip(Gzip.compress(data, "payload.bin"));
+		Expect.isTrue(content == data);
+		Expect.equal(name, "payload.bin");
+		Expect.equal(adlerInTime(data), PlainFormats.adler(data));
+	}
+}
+
+@test void brotliReadsWhatItWrote() {
+	for data in [mixed(), squares(), MemoryRange.allocate<u8>(0), "AAABBBCCCAAABBBCCCAAABBBCCCAAABBBCCC".toBytes()] {
+		MemoryRange<u8> small = Brotli.compress(data);
+		Expect.isTrue(Brotli.decompress(small) == data);
+		Expect.isTrue(data.isEmpty || small.length < data.length);
+	}
+}
+
+/// A small stream can hold a very long text, so the one who reads it can set a limit.
+@test void noMoreThanTheLimitComesOut() {
+	MemoryRange<u8> gzip = ofGzip();
+	MemoryRange<u8> zlib = ofZlib();
+	MemoryRange<u8> deflate = withFixedCodes();
+	MemoryRange<u8> brotli = Brotli.compress(mixed());
+	MemoryRange<u8> letters = Brotli.compress("AAABBBCCCAAABBBCCCAAABBBCCCAAABBBCCC".toBytes());
+	for read in [
+		() => { Deflate.decompress(deflate, 16); }, () => { Gzip.decompress(gzip, 16); }, () => { Zlib.decompress(zlib, 16); },
+		() => { Brotli.decompress(brotli, 16); }, () => { Brotli.decompress(letters, 16); },
+	] {
+		bool isRefused = false;
+		try {
+			read();
+		} catch (CompressionError error) {
+			isRefused = true;
+		}
+		Expect.isTrue(isRefused);
+	}
+	for read in [
+		() => { Deflate.decompress(deflate, -1); }, () => { Gzip.decompress(gzip, -5); }, () => { Zlib.decompress(zlib, -1); },
+		() => { Brotli.decompress(brotli, -2); },
+	] {
+		bool isRefused = false;
+		try {
+			read();
+		} catch (InvalidArgumentError error) {
+			isRefused = true;
+		}
+		Expect.isTrue(isRefused);
+	}
+}
+
+/// `whole` with the byte at `at`, which counts from the end if it is negative, combined with `change`.
+MemoryRange<u8> withAChange(const MemoryRange<u8> whole, i64 at, u8 change) {
+	MemoryRange<u8> changed = whole.clone();
+	changed[at < 0 ? whole.length + at : at] ^= change;
+	return changed;
+}
+
+@test void aWrongChecksumIsAnError() {
+	MemoryRange<u8> gzip = ofGzip();
+	// The flag FHCRC says that two bytes after the header are its checksum. These aren't.
+	MemoryRange<u8> header = joined([withAChange(gzip.subrange(0, 10).clone(), 3, 2), Hex.decode("dead"), gzip.sliceFrom(10)]);
+	MemoryRange<u8> content = withAChange(gzip, -8, 0xFF);
+	MemoryRange<u8> length = withAChange(gzip, -1, 0xFF);
+	MemoryRange<u8> zlib = withAChange(ofZlib(), -1, 0xFF);
+	MemoryRange<u8> stored = Hex.decode("0101000000");
+	for read in [
+		() => { Gzip.decompress(header); }, () => { Gzip.decompress(content); }, () => { Gzip.decompress(length); }, () => { Zlib.decompress(zlib); },
+		() => { Deflate.decompress(stored); },
+	] {
+		bool isRefused = false;
+		try {
+			read();
+		} catch (CompressionError error) {
+			isRefused = true;
+		}
+		Expect.isTrue(isRefused);
+	}
+}

@@ -1,0 +1,155 @@
+//! The symbols of small programs for each system, which are written here byte by byte.
+
+import Library.Core.Bytes.{ByteWriter, Hex};
+import Library.System.{File, Process, Symbols};
+import Library.Testing.{Expect, Test};
+
+/// Writes numbers of 1, 2, 4 and 8 bytes one after the other, as C has them in a struct.
+void writeAll(ByteWriter out, Vector<(i64, u64)> fields) {
+	for each in fields {
+		var (bytes, value) = each;
+		for (i64 i = 0; i < bytes; i += 1) {
+			out.writeU8(u8(value >> u64(8 * i) & 0xFF));
+		}
+	}
+}
+
+void padTo(ByteWriter out, i64 length) {
+	while (out.length < length) {
+		out.writeU8(0);
+	}
+}
+
+/// The header of an ELF file with 64 bits whose sections start at `sections`.
+ByteWriter elfHeader(u64 sections, u64 count) {
+	ByteWriter out = ByteWriter();
+	out.writeBytes([u8(0x7F), 0x45, 0x4C, 0x46, 2, 1, 1]);
+	padTo(out, 16);
+	writeAll(out, [(2, 2), (2, 0x3E), (4, 1), (8, 0), (8, 0), (8, sections), (4, 0), (2, 64), (2, 0), (2, 0), (2, 64), (2, count), (2, 0)]);
+	return out;
+}
+
+/// An ELF file with two functions, one of them its own.
+MemoryRange<u8> elf() {
+	ByteWriter out = elfHeader(64, 3);
+	padTo(out, 128);
+	string names = "\0exported_fn\0internal_fn\0";
+	writeAll(out, [(4, 0), (4, 2), (8, 0), (8, 0), (8, 256), (8, 72), (4, 2), (4, 0), (8, 8), (8, 24)]);
+	writeAll(out, [(4, 0), (4, 3), (8, 0), (8, 0), (8, 328), (8, u64(names.length)), (4, 0), (4, 0), (8, 1), (8, 0)]);
+	padTo(out, 256 + 24);
+	writeAll(out, [(4, 1), (1, 0x12), (1, 0), (2, 1), (8, 0x401000), (8, 64)]);
+	writeAll(out, [(4, 13), (1, 0x02), (1, 0), (2, 1), (8, 0x401040), (8, 32)]);
+	out.writeString(names);
+	return out.toMemoryRange();
+}
+
+/// A Mach-O file with a public symbol, a private one, and one for a debugger only.
+MemoryRange<u8> machO() {
+	ByteWriter out = ByteWriter();
+	string names = "\0_public_api\0_priv_helper\0_debug_stab\0";
+	writeAll(out, [(4, 0xFEEDFACF), (4, 0x0100000C), (4, 0), (4, 2), (4, 1), (4, 24), (4, 0), (4, 0)]);
+	writeAll(out, [(4, 2), (4, 24), (4, 64), (4, 3), (4, 112), (4, u64(names.length))]);
+	padTo(out, 64);
+	writeAll(out, [(4, 1), (1, 0x0F), (1, 1), (2, 0), (8, 0x100003F00)]);
+	writeAll(out, [(4, 13), (1, 0x0E), (1, 1), (2, 0), (8, 0x100003F80)]);
+	writeAll(out, [(4, 26), (1, 0x20), (1, 0), (2, 0), (8, 0)]);
+	out.writeString(names);
+	return out.toMemoryRange();
+}
+
+/// A program for Windows with one exported function, and a table of two symbols of which one has a long name. Without `isWhole` the
+/// exports lie in the part of the section that isn't in the file.
+MemoryRange<u8> portable(bool isWhole = true) {
+	ByteWriter out = ByteWriter();
+	out.writeString("MZ");
+	padTo(out, 0x3C);
+	writeAll(out, [(4, 0x80)]);
+	padTo(out, 0x80);
+	out.writeString("PE\0\0");
+	writeAll(out, [(2, 0x8664), (2, 1), (4, 0), (4, isWhole ? 0x400 : 0), (4, isWhole ? 2 : 0), (2, 240), (2, 0x2002)]);
+	writeAll(out, [(2, 0x020B)]);
+	padTo(out, 0x98 + 112);
+	writeAll(out, isWhole ? [(4, 0x2000), (4, 0x100)] : [(4, 0x2150), (4, 0x40)]);
+	padTo(out, 0x98 + 240);
+	out.writeString(".edata\0\0");
+	writeAll(out, [(4, isWhole ? 0x100 : 0x400), (4, 0x2000), (4, 0x100), (4, 0x200)]);
+	padTo(out, 0x200 + 20);
+	writeAll(out, [(4, 1), (4, 1), (4, 0x2040), (4, 0x2044), (4, 0x2048)]);
+	padTo(out, 0x240);
+	writeAll(out, [(4, 0x1234), (4, 0x2050), (2, 0)]);
+	padTo(out, 0x250);
+	out.writeString("DllExportA\0");
+	padTo(out, 0x400);
+	out.writeString("coff_fn\0");
+	writeAll(out, [(4, 0x500), (2, 1), (2, 0), (1, 2), (1, 0)]);
+	writeAll(out, [(4, 0), (4, 4), (4, 0x600), (2, 1), (2, 0), (1, 3), (1, 0)]);
+	writeAll(out, [(4, 4 + 22)]);
+	out.writeString("very_long_coff_symbol\0");
+	padTo(out, 0x600);
+	return out.toMemoryRange();
+}
+
+/// Each symbol with its address, and whether others can see it, sorted.
+Vector<string> symbolsOf(const MemoryRange<u8> program) {
+	Vector<string> found = BinarySymbols.parse(program).map((each) => f"{each.name} {Hex.encodeNumber(each.address)} {each.isExported}");
+	found.sort();
+	return found;
+}
+
+@test void symbolsOfAProgramForLinux() {
+	Expect.isTrue(BinarySymbols.detectFormat(elf()) == BinaryFormat.ELF64);
+	Expect.equalItems(symbolsOf(elf()), ["exported_fn 401000 true", "internal_fn 401040 false"]);
+}
+
+@test void symbolsOfAProgramForMacOS() {
+	Expect.isTrue(BinarySymbols.detectFormat(machO()) == BinaryFormat.MachO64);
+	Expect.equalItems(symbolsOf(machO()), ["_priv_helper 100003f80 false", "_public_api 100003f00 true"]);
+}
+
+@test void symbolsOfAProgramForWindows() {
+	Expect.isTrue(BinarySymbols.detectFormat(portable()) == BinaryFormat.PeCoff);
+	Expect.equalItems(symbolsOf(portable()), ["DllExportA 1234 true", "coff_fn 500 true", "very_long_coff_symbol 600 false"]);
+}
+
+@test void anAddressIsNamedByTheSymbolAroundIt() {
+	SymbolResolver resolver = SymbolResolver.fromBinaryBytes(elf());
+	Expect.equal(resolver.length, 2);
+	Expect.equal(resolver.findEntry(0x401010)?.name || "none", "exported_fn");
+	Expect.equalItems([u64(0x401000), 0x401010, 0x401050, 0x999999].map((address) => resolver.resolve(address) || "none"), ["exported_fn", "exported_fn+0x10", "internal_fn+0x10", "none"]);
+	// A symbol without a size goes on to the next one, and the inner of two that have the address names it.
+	SymbolResolver mixed = SymbolResolver.fromSymbols([
+		SymbolEntry("unsized_early", 0x1000, 0, true), SymbolEntry("sized_mid", 0x1100, 0x40, true), SymbolEntry("outer_fn", 0x2000, 0x200, true),
+		SymbolEntry("inner_fn", 0x2100, 0x20, true), SymbolEntry("unsized_tail", 0x3000, 0, true),
+	]);
+	Expect.equalItems([u64(0x1150), 0x2150, 0x2110, 0x3020].map((address) => mixed.resolve(address) || "none"), ["none", "outer_fn+0x150", "inner_fn+0x10", "unsized_tail+0x20"]);
+}
+
+/// The first says that its sections are at the end of all addresses, and the exports of the second aren't in the file.
+@test void aBrokenProgramHasNoSymbols() {
+	Expect.equalItems(symbolsOf(elfHeader(0x7FFFFFFFFFFFFFE0, 1).toMemoryRange()), []);
+	Expect.equalItems(symbolsOf(portable(isWhole = false)), []);
+}
+
+/// The names of a program for Windows can have any bytes: one of these is in its record, and one in the table of long names.
+@test void aSymbolKeepsItsBytes() {
+	ByteWriter out = ByteWriter();
+	out.writeString("MZ");
+	padTo(out, 60);
+	writeAll(out, [(4, 64)]);
+	out.writeString("PE\0\0");
+	writeAll(out, [(2, 0x8664), (2, 0), (4, 0), (4, 88), (4, 2), (2, 0), (2, 0)]);
+	writeAll(out, [(8, 0xE966), (4, 16), (2, 1), (2, 0), (1, 2), (1, 0)]);
+	writeAll(out, [(4, 0), (4, 4), (4, 32), (2, 1), (2, 0), (1, 2), (1, 0)]);
+	writeAll(out, [(4, 4 + 14)]);
+	out.writeString("a_long_name_");
+	out.writeBytes([u8(0xFF), 0]);
+	Expect.equalItems(BinarySymbols.parse(out.toMemoryRange()).map((each) => f"{each.address} {Hex.encode(each.name.toBytes())}"), ["16 66e9", "32 615f6c6f6e675f6e616d655fff"]);
+}
+
+@test(timeoutMs = 60000) void thisProgramHasItsMain() {
+	Test.needs(TestNeed.ChildProcesses);
+	MemoryRange<u8> own = File.readBytes(Process.executablePath());
+	BinaryFormat format = BinarySymbols.detectFormat(own);
+	Expect.isTrue(format == BinaryFormat.MachO64 || format == BinaryFormat.ELF64 || format == BinaryFormat.PeCoff);
+	Expect.isFalse(BinarySymbols.parse(own).filter((each) => each.name == "main" || each.name == "_main").isEmpty);
+}

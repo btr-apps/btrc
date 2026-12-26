@@ -1,0 +1,195 @@
+//! The formats of compressed data, read in the plainest way: one bit after the other, as RFC 1950, 1951 and 1952 describe them.
+
+import Library.Core.Bytes.{Bytes, ByteWriter};
+
+/// The codes of one alphabet: how many there are of each length, and their symbols in order.
+class PlainCodes {
+	private const Vector<i64> counts = [];
+	private const Vector<i64> symbols = [];
+
+	PlainCodes(Vector<i64> lengths) {
+		for (i64 length = 0; length < 16; length += 1) {
+			i64 count = 0;
+			for (i64 symbol = 0; symbol < lengths.length; symbol += 1) {
+				if (length > 0 && lengths[symbol] == length) {
+					count += 1;
+					self.symbols.push(symbol);
+				}
+			}
+			self.counts.push(count);
+		}
+	}
+
+	/// The next symbol. The first bit of a code is its highest.
+	i64 read(PlainStream from) {
+		i64 code = 0;
+		i64 first = 0;
+		i64 before = 0;
+		for (i64 length = 1; length < 16; length += 1) {
+			code = code * 2 + from.bits(1);
+			first *= 2;
+			i64 count = self.counts[length];
+			if (code - first < count) {
+				return self.symbols[before + code - first];
+			}
+			first += count;
+			before += count;
+		}
+		throw FormatError("these bits are no code");
+	}
+}
+
+/// Reads DEFLATE.
+class PlainStream {
+	private const MemoryRange<u8> from;
+	private const Vector<u8> made = [];
+	/// How many bits have been read.
+	private i64 at = 0;
+
+	PlainStream(const MemoryRange<u8> from) { self.from = from; }
+
+	/// The next `count` bits, the lowest first.
+	i64 bits(i64 count) {
+		i64 value = 0;
+		for (i64 bit = 0; bit < count; bit += 1) {
+			if (self.at >= self.from.length * 8) { throw FormatError("the stream is over"); }
+			value += (i64(self.from[self.at / 8]) >> self.at % 8 & 1) << bit;
+			self.at += 1;
+		}
+		return value;
+	}
+
+	/// What the stream holds, and how many bytes it has.
+	(MemoryRange<u8>, i64) inflate() {
+		bool isLast = false;
+		while (!isLast) {
+			isLast = self.bits(1) == 1;
+			i64 kind = self.bits(2);
+			if (kind == 0) {
+				self.readStored();
+			} else if (kind == 1) {
+				Vector<i64> lengths = [];
+				for (i64 symbol = 0; symbol < 288; symbol += 1) { lengths.push(symbol < 144 ? 8 : symbol < 256 ? 9 : symbol < 280 ? 7 : 8); }
+				Vector<i64> distances = [];
+				distances.resize(30, 5);
+				self.readCodes(PlainCodes(lengths), PlainCodes(distances));
+			} else if (kind == 2) {
+				self.readWithItsOwnCodes();
+			} else {
+				throw FormatError("no block is of this kind");
+			}
+		}
+		return (self.made.memoryRange().clone(), (self.at + 7) / 8);
+	}
+
+	private void readStored() {
+		self.at = (self.at + 7) / 8 * 8;
+		i64 length = self.bits(16);
+		if (self.bits(16) != 65535 - length) { throw FormatError("the length and its opposite differ"); }
+		for (i64 i = 0; i < length; i += 1) { self.made.push(u8(self.bits(8))); }
+	}
+
+	private void readWithItsOwnCodes() {
+		i64 literals = self.bits(5) + 257;
+		i64 distances = self.bits(5) + 1;
+		i64 count = self.bits(4) + 4;
+		Vector<i64> order = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15];
+		Vector<i64> ofLengths = [];
+		ofLengths.resize(19, 0);
+		for (i64 i = 0; i < count; i += 1) { ofLengths[order[i]] = self.bits(3); }
+		PlainCodes codes = PlainCodes(ofLengths);
+		Vector<i64> lengths = [];
+		while (lengths.length < literals + distances) {
+			i64 symbol = codes.read(self);
+			if (symbol < 16) {
+				lengths.push(symbol);
+				continue;
+			}
+			i64 again = symbol == 16 ? lengths[lengths.length - 1] : 0;
+			i64 times = symbol == 16 ? 3 + self.bits(2) : symbol == 17 ? 3 + self.bits(3) : 11 + self.bits(7);
+			for (i64 i = 0; i < times; i += 1) { lengths.push(again); }
+		}
+		if (lengths.length != literals + distances) { throw FormatError("there are too many lengths"); }
+		self.readCodes(PlainCodes(lengths.slice(0, literals)), PlainCodes(lengths.sliceFrom(literals)));
+	}
+
+	private void readCodes(PlainCodes literals, PlainCodes distances) {
+		while (true) {
+			i64 symbol = literals.read(self);
+			if (symbol == 256) { return; }
+			if (symbol < 256) {
+				self.made.push(u8(symbol));
+				continue;
+			}
+			// The table of RFC 1951, 3.2.5: after the first eight, each four lengths have one more bit that isn't in the code, and each
+			// two distances.
+			i64 number = symbol - 257;
+			if (number > 28) { throw FormatError("no length has this code"); }
+			i64 more = number < 8 || number == 28 ? 0 : number / 4 - 1;
+			i64 length = number == 28 ? 258 : number < 8 ? 3 + number : 3 + ((4 + number % 4) << more) + self.bits(more);
+			i64 far = distances.read(self);
+			if (far > 29) { throw FormatError("no distance has this code"); }
+			more = far < 4 ? 0 : far / 2 - 1;
+			i64 distance = far < 4 ? 1 + far : 1 + ((2 + far % 2) << more) + self.bits(more);
+			if (distance > self.made.length) { throw FormatError("a copy starts before the text"); }
+			for (i64 i = 0; i < length; i += 1) { self.made.push(self.made[self.made.length - distance]); }
+		}
+	}
+}
+
+/// The formats around DEFLATE, and their checksums.
+class PlainFormats {
+	/// The CRC-32 of RFC 1952, one bit after the other.
+	static u32 crc(const MemoryRange<u8> data) {
+		u32 value = 0xFFFFFFFF;
+		for (i64 i = 0; i < data.length; i += 1) {
+			value ^= u32(data[i]);
+			for (i64 bit = 0; bit < 8; bit += 1) { value = (value & 1) == 1 ? value >> 1 ^ 0xEDB88320 : value >> 1; }
+		}
+		return ~value;
+	}
+
+	/// The Adler-32 of RFC 1950: two sums, each modulo 65521.
+	static u32 adler(const MemoryRange<u8> data) {
+		i64 low = 1;
+		i64 high = 0;
+		for (i64 i = 0; i < data.length; i += 1) {
+			low = (low + i64(data[i])) % 65521;
+			high = (high + low) % 65521;
+		}
+		return u32(high * 65536 + low);
+	}
+
+	static MemoryRange<u8> raw(const MemoryRange<u8> stream) {
+		var (data, length) = PlainStream(stream).inflate();
+		if (length != stream.length) { throw FormatError("something follows the stream"); }
+		return data;
+	}
+
+	static MemoryRange<u8> zlib(const MemoryRange<u8> stream) {
+		i64 first = i64(stream[0]);
+		i64 second = i64(stream[1]);
+		if (first % 16 != 8 || first / 16 > 7 || (first * 256 + second) % 31 != 0 || (second & 32) != 0) { throw FormatError("this is no header of zlib"); }
+		MemoryRange<u8> data = PlainFormats.raw(stream.subrange(2, stream.length - 6).clone());
+		if (Bytes.readU32BE(stream, stream.length - 4) != PlainFormats.adler(data)) { throw FormatError("the Adler-32 is wrong"); }
+		return data;
+	}
+
+	/// The content and the name of a file in the form of gzip. The name is the only extra field that this reads.
+	static (MemoryRange<u8>, string) gzip(const MemoryRange<u8> stream) {
+		if (stream[0] != 0x1F || stream[1] != 0x8B || stream[2] != 8 || (stream[3] & 0xF7) != 0) { throw FormatError("this is no header of gzip"); }
+		i64 at = 10;
+		ByteWriter name = ByteWriter();
+		if (stream[3] == 8) {
+			while (stream[at] != 0) {
+				name.writeU8(stream[at]);
+				at += 1;
+			}
+			at += 1;
+		}
+		MemoryRange<u8> data = PlainFormats.raw(stream.subrange(at, stream.length - 8 - at).clone());
+		if (Bytes.readU32LE(stream, stream.length - 8) != PlainFormats.crc(data)) { throw FormatError("the CRC-32 is wrong"); }
+		if (i64(Bytes.readU32LE(stream, stream.length - 4)) != data.length) { throw FormatError("the length is wrong"); }
+		return (data, string.fromBytes(name.take()));
+	}
+}

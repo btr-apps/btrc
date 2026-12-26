@@ -1,0 +1,167 @@
+//! What a script's work counts: every step whose cost depends on the length of a text, a list, a map or a script.
+
+import Library.Core.Time.Duration;
+import Library.Scripting.Bytecode;
+import Library.Scripting.{Canceller, Engine, Error, Permissions, Value};
+import Library.Testing.Expect;
+import ScriptingTests.Limited;
+
+const i64 TEXT_BYTES = 65536;
+const i64 ITERATIONS = 20;
+
+ScriptPermissions roomy() {
+	ScriptPermissions permissions = granting(["again", "text"]);
+	permissions.maxInstructions = 1000000000000;
+	permissions.maxMemoryItems = 1000000000;
+	return permissions;
+}
+
+/// KEY in a source is a name of 64 KB, LOCALS makes 1,000 variables, and SUM reads 256 of them.
+string filled(string source) {
+	StringBuilder locals = StringBuilder();
+	StringBuilder sum = StringBuilder();
+	for (i64 i = 0; i < 1000; i += 1) {
+		locals.append(f"let v{i} = 0; ");
+	}
+	for (i64 i = 0; i < 256; i += 1) {
+		sum.append(f"v{i} + ");
+	}
+	return source.replace("KEY", "k".repeat(TEXT_BYTES)).replace("LOCALS", locals.toString()).replace("SUM", sum.toString() + "0");
+}
+
+/// What a loop with `step` in it counts after `setup`.
+i64 counted(string setup, string step) {
+	string key = "k".repeat(TEXT_BYTES);
+	ScriptEngine engine = ScriptEngine(roomy());
+	engine.setGlobal("big", ScriptValue.ofText(key));
+	engine.setGlobal("same", ScriptValue.ofText("k".repeat(TEXT_BYTES)));
+	engine.registerHostFunction("text", (_args) => ScriptValue.ofText(key));
+	CompiledScript inner = engine.compile("if (false) { " + "1; ".repeat(16384) + "}");
+	engine.registerHostFunction("again", (_args) => engine.run(inner));
+	engine.eval(filled(setup));
+	CompiledScript script = engine.compile(filled(f"for (let i = 0; i < {ITERATIONS}; i += 1) \{ {step} \} 0"));
+	engine.run(script);
+	return engine.instructionsUsed;
+}
+
+/// A unit of work is 64 bytes. A step may go over its text up to five times.
+@test(timeoutMs = 60000) void aStepThatGoesThroughATextCountsItsLength() {
+	i64 empty = counted("0", "0;");
+	i64 length = TEXT_BYTES / 64;
+	for each in [
+		("a map literal", "0", "let m = {KEY: 1};"),
+		("equal maps", "let a = {}; a[big] = 1; let b = {}; b[big] = 1;", "a == b;"),
+		("a map's value", "let a = {}; a[big] = 1;", "a[big];"),
+		("an old key", "let a = {}; a[big] = 1;", "a[big] = 2;"),
+		("a new key", "0", "let a = {}; a[big] = 1;"),
+		("contains, of a map", "let a = {};", "contains(a, big);"),
+		("contains, of a text", "0", "contains(big, 'x');"),
+		("contains, of a list", "let a = [same];", "contains(a, big);"),
+		("equal texts", "0", "big == same;"),
+		("texts in order", "0", "big < same;"),
+		("a longer text", "0", "big + 'x';"),
+		("split", "0", "split(big, 'x');"),
+		("join", "let a = [big];", "join(a, '');"),
+		("str", "let a = [big];", "str(a);"),
+		("keys", "let a = {}; a[big] = 1;", "keys(a);"),
+		("int", "0", "try { int(big); } catch (e) { 0; }"),
+		("print", "0", "print(big);"),
+		("a throw", "0", "try { throw big; } catch (e) { 0; }"),
+		("a host's text", "0", "text();"),
+	] {
+		var (name, setup, step) = each;
+		i64 count = (counted(setup, step) - empty) / ITERATIONS;
+		Expect.isTrue(length <= count && count <= 5 * length, f"{name}: {count}");
+	}
+}
+
+@test(timeoutMs = 60000) void aStepThatGoesThroughAListOrAScriptCountsItsLength() {
+	i64 empty = counted("0", "0;");
+	for each in [
+		("text of 1,600 values", 1600, "let xs = []; for (let i = 0; i < 1600; i += 1) { push(xs, 1); }", "str(xs);"),
+		("a script of 32,772 instructions", 32772 / 16, "0", "again();"),
+		("a call with 1,000 variables", 1000 / 16, "fn f(stop) { if (stop) { return 0; } LOCALS return 0; }", "f(true);"),
+		("a function that captures 256 variables", 256 / 16, "fn f() { LOCALS return () => { return () => { return SUM; }; }; } let g = f();", "g();"),
+	] {
+		var (name, least, setup, step) = each;
+		i64 count = (counted(setup, step) - empty) / ITERATIONS;
+		Expect.isTrue(least <= count && count <= 2 * least + 40, f"{name}: {count}");
+	}
+}
+
+/// What the engine counts when it compiles `source`.
+i64 compiling(string source) {
+	ScriptEngine engine = ScriptEngine(roomy());
+	engine.compile(source);
+	return engine.instructionsUsed;
+}
+
+/// What 100 variables of a function and 100 statements that read the first cost, apart from the length of the source. The names have
+/// `bytes` bytes that are the same, and differ after them.
+i64 comparing(i64 bytes) {
+	string name = "n".repeat(bytes);
+	StringBuilder declared = StringBuilder();
+	StringBuilder read = StringBuilder();
+	for (i64 i = 100; i < 200; i += 1) {
+		declared.append(f"let {name}{i} = 0; ");
+		read.append(f"{name}100; ");
+	}
+	return compiling("fn f() { " + declared.toString() + read.toString() + "}") - compiling(f"/*{name.repeat(200)}*/");
+}
+
+/// Each of the 100 reads compares 100 names, and each declaration the ones before it: 14,950 names, of 128 units of 64 bytes if they are long.
+@test(timeoutMs = 60000) void theCompilerCountsTheLengthOfTheNamesItCompares() {
+	Expect.lessThan(comparing(8), 5000);
+	i64 long = comparing(8192);
+	Expect.isTrue(14950 * 128 <= long && long <= 2 * 14950 * 128, f"{long}");
+}
+
+/// A token costs a sixteenth of an instruction, and each 64 bytes of the source cost one.
+@test(timeoutMs = 60000) void theCompilerCountsTokensThatMakeNoInstruction() {
+	Expect.near(compiling(";".repeat(1048576)), 1048576 / 16 + 1048576 / 64, 100);
+}
+
+/// Which line of a script an error of a limit names.
+string where(ScriptPermissions permissions, string source) {
+	ScriptEngine engine = ScriptEngine(permissions);
+	engine.registerHostFunction("inner", (_args) => engine.call("loops", []));
+	try {
+		return engine.eval(source).toString();
+	} catch (ScriptCancelledError error) {
+		return f"cancelled in line {error.line}";
+	} catch (ScriptSandboxError error) {
+		return f"line {error.line}: {error.text}";
+	}
+}
+
+@test(timeoutMs = 60000) void theErrorOfALimitHasTheLineOfTheScript() {
+	string instructions = "instruction budget exceeded (100000)";
+	string memory = "memory item budget exceeded (10000)";
+	string loop = where(granting([]), "let n = 0;\nwhile (true) {\n\tn += 1; }");
+	Expect.isTrue(loop == f"line 2: {instructions}" || loop == f"line 3: {instructions}", loop);
+	Expect.equal(where(granting([]), "let xs = [];\n\nxs = range(100000);\n"), f"line 3: {memory}");
+	Expect.equal(where(granting([]), "let t = 'abcdefgh';\nwhile (true) {\n\n\tt = t + t; }"), f"line 4: {memory}");
+	Expect.equal(where(granting(["inner"]), "fn loops() {\n\twhile (true) {} }\n\ninner();"), f"line 2: {instructions}");
+	Expect.equal(where(granting([]), "fn deep() {\n\treturn deep(); }\n\ndeep();"), "line 2: call stack depth exceeded (64)");
+	Expect.equal(where(granting([]), "\n\n" + "1; ".repeat(60000) + "\n"), f"line 3: {instructions}");
+	Expect.equal(where(granting([]), "\n1;\n\n'" + "text ".repeat(2000000) + "'\n"), f"line 4: {instructions}");
+	ScriptPermissions timed = granting([]);
+	Vector<i64> looks = [0];
+	timed.maxInstructions = 1000000;
+	timed.limitTime(Duration.fromMillis(9), () => {
+		looks[0] += 1;
+		return looks[0] * 1000000;
+	});
+	Expect.equal(where(timed, "\nwhile (true) {}"), "line 2: time limit exceeded (9ms)");
+	ScriptPermissions cancelled = granting([]);
+	cancelled.limitTime(Duration.fromMillis(1000), () => 0);
+	ScriptEngine engine = ScriptEngine(cancelled);
+	engine.canceller.cancel();
+	i64 line = 0;
+	try {
+		engine.eval("1;\n2;");
+	} catch (ScriptCancelledError error) {
+		line = error.line;
+	}
+	Expect.equal(line, 1);
+}

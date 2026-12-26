@@ -1,0 +1,34 @@
+//! Memory whose bytes can't be anything, and an object that has to be closed.
+
+void aRangeOfBytesIsNoRangeOfBools() {
+	MemoryRange<u8> bytes = MemoryRange.allocate<u8>(4);
+	MemoryRange<bool> bools = bytes.reinterpret<bool>(); // 1: error E0000: reinterpret
+	Console.print(bools[0]);
+}
+
+void theBytesOfBoolsCannotBeWritten() {
+	MemoryRange<bool> bools = MemoryRange.allocate<bool>(4);
+	MemoryRange<u8> bytes = bools.asBytes(); // 1: error E0000: asBytes
+	Console.print(bytes.length);
+}
+
+class Door {
+	public bool isOpen = true;
+	@closes public void close() { self.isOpen = false; }
+}
+
+void aDoorThatNobodyCloses() {
+	Door door = Door(); // 1: error E0141: door
+	Console.print(door.isOpen);
+}
+
+void aListOfThreesGivesNoPairs() {
+	Vector<(i64, i64, i64)> list = [];
+	for a, b in list {} // 1: error E0103: expected Map<K, V>, found Vector<(i64, i64, i64)>
+}
+
+i64 sum(Map<string, i64> all) {
+	i64 total = 0;
+	for _key, value in all { total += value; }
+	return total;
+}

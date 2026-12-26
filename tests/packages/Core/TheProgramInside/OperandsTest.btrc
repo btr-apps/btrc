@@ -1,0 +1,172 @@
+//! The operand of a call is made by code of the program that changes the same container.
+
+import Library.Core.Collections.WeightedCache;
+import Library.Testing.Expect;
+
+class Item {
+	public i64 id;
+	Function<void(i64)>? end;
+	public Item? other = null;
+	public static i64 failed = 0;
+	public Item(i64 id, Function<void(i64)>? end = null) {
+		self.id = id;
+		self.end = end;
+	}
+	public ~Item() {
+		try {
+			Function<void(i64)>? end = self.end;
+			if (end != null) {
+				end(self.id);
+			}
+		} catch (IError error) {
+			Item.failed += 1;
+		}
+	}
+}
+
+class Key implements IHashable {
+	public i64 id;
+	i64 hashes;
+	/// Keys have `hashes` different hashes.
+	public Key(i64 id, i64 hashes) {
+		self.id = id;
+		self.hashes = hashes;
+	}
+	public u64 hashCode() { return u64(self.id % self.hashes); }
+	public bool operator ==(Key other) { return self.id == other.id; }
+}
+
+class Held {
+	public Item? item;
+	public Held(Item item) { self.item = item; }
+}
+
+class Seen {
+	/// How many destructors have changed a container.
+	public static i64 inside = 0;
+}
+
+/// Gives `value` back, and ends the object that changes the container before that.
+T after<T>(Held held, T value) {
+	held.item = null;
+	return value;
+}
+
+/// What the destructor does with the container.
+enum Change { Clear, Add, Remove, Replace }
+
+/// The call whose operand ends the object.
+enum Call { Get, Has, Update, New, Remove, RemoveLast, Clear }
+
+void changeAMap(i64 size, Change change, Call call) {
+	Map<i64, Item> all = Map<i64, Item>();
+	for (i64 id = 0; id < size; id += 1) { all[id] = Item(id); }
+	for (i64 id = 4; id < size - 1; id += 2) { all.remove(id); }
+	Held held = Held(Item(0, (_ended) => {
+		Seen.inside += 1;
+		switch (change) {
+			case Change.Clear: all.clear();
+			case Change.Add: for (i64 id = 200; id < 260; id += 1) { all[id] = Item(id); }
+			case Change.Remove: for (i64 id = 0; id < 12; id += 2) { all.remove(id); }
+			case Change.Replace: for (i64 id = 0; id < 12; id += 1) { all[id] = Item(id); }
+		}
+	}));
+	i64 id = 3;
+	switch (call) {
+		case Call.Get: Item? _got = all[after(held, id)];
+		case Call.Has: all.has(after(held, id));
+		case Call.Update: all[id] = after(held, Item(id));
+		case Call.New:
+			id = 300;
+			all[id] = after(held, Item(id));
+		case Call.Remove: all.remove(after(held, id));
+		case Call.RemoveLast:
+			id = size - 1;
+			all.remove(after(held, id));
+		case Call.Clear: after(held, all).clear();
+	}
+	i64 found = 0;
+	for (id = 0; id <= 300; id += 1) { if (all.has(id)) { found += 1; } }
+	Expect.equal(found, all.length, f"changeAMap: {size} entries, {change} in {call}");
+}
+
+void changeASet(i64 size, Change change, Call call) {
+	Set<Key> all = Set<Key>();
+	for (i64 id = 0; id < size; id += 1) { all.add(Key(id, 7)); }
+	for (i64 id = 4; id < size - 1; id += 2) { all.remove(Key(id, 7)); }
+	Held held = Held(Item(0, (_ended) => {
+		Seen.inside += 1;
+		switch (change) {
+			case Change.Clear: all.clear();
+			case Change.Add: for (i64 id = 200; id < 260; id += 1) { all.add(Key(id, 7)); }
+			case Change.Remove: for (i64 id = 0; id < 12; id += 2) { all.remove(Key(id, 7)); }
+			case Change.Replace: for (i64 id = 0; id < 12; id += 1) { all.add(Key(id, 7)); }
+		}
+	}));
+	i64 id = 3;
+	switch (call) {
+		case Call.Get: Key? _got = after(held, all).length > 0 ? all.get(0) : null;
+		case Call.Has: all.has(after(held, Key(id, 7)));
+		case Call.Update: all.add(after(held, Key(id, 7)));
+		case Call.New:
+			id = 300;
+			all.add(after(held, Key(id, 7)));
+		case Call.Remove: all.remove(after(held, Key(id, 7)));
+		case Call.RemoveLast:
+			id = size - 1;
+			all.remove(after(held, Key(id, 7)));
+		case Call.Clear: after(held, all).clear();
+	}
+	i64 found = 0;
+	for (id = 0; id <= 300; id += 1) { if (all.has(Key(id, 7))) { found += 1; } }
+	Expect.equal(found, all.length, f"changeASet: {size} entries, {change} in {call}");
+}
+
+void changeACache(i64 size, Change change, Call call) {
+	WeightedCache<i64, Item> all = WeightedCache<i64, Item>(50);
+	for (i64 id = 0; id < size; id += 1) { all.put(id, Item(id)); }
+	for (i64 id = 4; id < size - 1; id += 2) { all.remove(id); }
+	Held held = Held(Item(0, (_ended) => {
+		Seen.inside += 1;
+		switch (change) {
+			case Change.Clear: all.clear();
+			case Change.Add: for (i64 id = 200; id < 260; id += 1) { all.put(id, Item(id)); }
+			case Change.Remove: for (i64 id = 0; id < 12; id += 2) { all.remove(id); }
+			case Change.Replace: for (i64 id = 0; id < 12; id += 1) { all.put(id, Item(id)); }
+		}
+	}));
+	i64 id = 3;
+	switch (call) {
+		case Call.Get: Item? _got = all[after(held, id)];
+		case Call.Has: all.has(after(held, id));
+		case Call.Update: all.put(id, after(held, Item(id)));
+		case Call.New:
+			id = 300;
+			all.put(id, after(held, Item(id)));
+		case Call.Remove: all.remove(after(held, id));
+		case Call.RemoveLast:
+			id = size - 1;
+			all.remove(after(held, id));
+		case Call.Clear: after(held, all).clear();
+	}
+	i64 found = 0;
+	for (id = 0; id <= 300; id += 1) { if (all.has(id)) { found += 1; } }
+	Expect.equal(found, all.length, f"changeACache: {size} entries, {change} in {call}");
+}
+
+/// Then every entry is there once.
+@test void aDestructorThatChangesTheContainerWhereACallMakesItsOperand() {
+	i64 calls = 0;
+	for size in [i64(8), 13] {
+		for change in [Change.Clear, Change.Add, Change.Remove, Change.Replace] {
+			for call in [Call.Get, Call.Has, Call.Update, Call.New, Call.Remove, Call.RemoveLast, Call.Clear] {
+				changeAMap(size, change, call);
+				changeASet(size, change, call);
+				changeACache(size, change, call);
+				calls += 3;
+			}
+		}
+	}
+	Expect.equal(Seen.inside, calls);
+	Expect.equal(Item.failed, 0);
+}

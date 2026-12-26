@@ -1,0 +1,148 @@
+//! How a number is stored, and which decimal texts stand for it, by whole numbers only.
+
+import Library.Crypto.BigInt;
+import Library.Testing.Expect;
+import NumbersTests.Exact;
+
+/// A type of numbers: `significand * 2^exponent`, where the significand has `precision` bits and the exponent is `lowest` or more.
+struct NumberForm {
+	const i64 precision;
+	const i64 lowest;
+	/// The bits of infinity, which come right after those of the largest number.
+	const u64 infinity;
+
+	/// The value of the number with these bits, without its sign.
+	Exact valueOf(u64 bits) {
+		u64 width = u64(1) << u64(self.precision - 1);
+		u64 stored = bits / width;
+		return Exact(BigInt.fromU64(stored == 0 ? bits : bits % width + width), self.lowest + Math.max(i64(stored), 1) - 1, false);
+	}
+
+	/// The middle between the number with these bits and the next one.
+	Exact middleAfter(u64 bits) {
+		Exact value = self.valueOf(bits);
+		return Exact(value.size.shiftLeft(1) + BigInt.one(), value.exponent - 1, false);
+	}
+}
+
+const NumberForm F64 = NumberForm(53, -1074, 0x7FF0000000000000);
+const NumberForm F32 = NumberForm(24, -149, 0x7F800000);
+const NumberForm F16 = NumberForm(11, -24, 0x7C00);
+const NumberForm BF16 = NumberForm(8, -133, 0x7F80);
+
+/// `digits * 10^exponent`, or the negative of it, as a text says.
+struct Decimal {
+	const BigInt digits;
+	const i64 exponent;
+	const bool isNegative;
+
+	static Decimal parse(string text) {
+		BigInt ten = BigInt.fromU64(10);
+		BigInt digits = BigInt.zero();
+		i64 exponent = 0;
+		bool hasPoint = false;
+		i64 at = text.startsWith("-") || text.startsWith("+") ? 1 : 0;
+		while (at < text.length && text[at] != 'e') {
+			if (text[at] == '.') {
+				hasPoint = true;
+			} else {
+				digits = digits * ten + BigInt.fromU64(u64(text[at]) - 48);
+				exponent -= hasPoint ? 1 : 0;
+			}
+			at += 1;
+		}
+		if (at < text.length) {
+			exponent += Expect.notNull(text.sliceFrom(at + 1).parseI64(), text);
+		}
+		return Decimal(digits, exponent, text.startsWith("-"));
+	}
+}
+
+/// Compares decimal texts with numbers.
+class DecimalCheck {
+	private const Vector<BigInt> powersOfTen = [BigInt.one()];
+
+	private BigInt powerOfTen(i64 exponent) {
+		BigInt ten = BigInt.fromU64(10);
+		while (self.powersOfTen.length <= exponent) {
+			self.powersOfTen.push(self.powersOfTen[self.powersOfTen.length - 1] * ten);
+		}
+		return self.powersOfTen[exponent];
+	}
+
+	/// -1, 0 or 1 where `digits * 10^exponent` is below, at or above `value`.
+	private i64 compare(BigInt digits, i64 exponent, Exact value) {
+		if (digits.isZero) {
+			return -value.sign;
+		}
+		Exact left = Exact(exponent > 0 ? digits * self.powerOfTen(exponent) : digits, 0, false);
+		Exact right = exponent < 0 ? Exact(value.size * self.powerOfTen(-exponent), value.exponent, false) : value;
+		return (left - right).sign;
+	}
+
+	/// Whether these are the bits of the number nearest to `digits * 10^exponent`. A middle belongs to the even one of its two.
+	bool isNearest(BigInt digits, i64 exponent, u64 bits, NumberForm form) {
+		bool isEven = bits % 2 == 0;
+		if (bits > 0) {
+			i64 order = self.compare(digits, exponent, form.middleAfter(bits - 1));
+			if (order < 0 || (order == 0 && !isEven)) {
+				return false;
+			}
+		}
+		if (bits == form.infinity) {
+			return true;
+		}
+		i64 order = self.compare(digits, exponent, form.middleAfter(bits));
+		return order < 0 || (order == 0 && isEven);
+	}
+
+	/// The text says the number with these bits, whose highest one is the sign.
+	void isRead(string text, u64 bits, NumberForm form) {
+		u64 sign = form.infinity + (u64(1) << u64(form.precision - 1));
+		Decimal decimal = Decimal.parse(text);
+		u64 size = decimal.isNegative ? bits - sign : bits;
+		Expect.isTrue(size <= form.infinity && self.isNearest(decimal.digits, decimal.exponent, size, form), f"{text.slice(0, Math.min(text.length, 80))} isn't {bits}");
+	}
+
+	/// The text says the number with these bits, no text with fewer digits does, and none with as many is nearer to it. Where two are
+	/// equally near, its last digit is even.
+	void isShortest(string text, u64 bits, bool isNegative, NumberForm form) {
+		string about = f"{text} for the bits {bits}";
+		Decimal decimal = Decimal.parse(text);
+		Expect.equal(decimal.isNegative, isNegative, about);
+		Expect.isTrue(self.isNearest(decimal.digits, decimal.exponent, bits, form), about);
+		if (bits == 0) {
+			return;
+		}
+		// The digits without the zeros at their end.
+		BigInt whole = decimal.digits;
+		i64 exponent = decimal.exponent;
+		while (whole.limbCount > 2) {
+			var (fewer, rest) = whole.divMod(BigInt.fromU64(10));
+			Expect.isTrue(rest.isZero, about);
+			whole = fewer;
+			exponent += 1;
+		}
+		u64 digits = u64(whole.limbAt(1)) << 32 | u64(whole.limbAt(0));
+		while (digits % 10 == 0) {
+			digits /= 10;
+			exponent += 1;
+		}
+		// The number is between these digits and the ones beside them.
+		Exact value = form.valueOf(bits);
+		i64 order = self.compare(BigInt.fromU64(digits), exponent, value);
+		if (order != 0) {
+			u64 beside = order > 0 ? digits - 1 : digits + 1;
+			Expect.equal(self.compare(BigInt.fromU64(beside), exponent, value), -order, about);
+			// Twice the number is on this side of the sum of both, if these digits are the nearer ones.
+			i64 nearer = self.compare(BigInt.fromU64(digits + beside), exponent, value * Exact.power(1)) * -order;
+			if (nearer < 0 || (nearer == 0 && digits % 2 == 1)) {
+				Expect.isFalse(self.isNearest(BigInt.fromU64(beside), exponent, bits, form), f"{about}: {beside} is nearer");
+			}
+		}
+		if (digits >= 10) {
+			Expect.isFalse(self.isNearest(BigInt.fromU64(digits / 10), exponent + 1, bits, form), f"{about}: {digits / 10} is shorter");
+			Expect.isFalse(self.isNearest(BigInt.fromU64(digits / 10 + 1), exponent + 1, bits, form), f"{about}: {digits / 10 + 1} is shorter");
+		}
+	}
+}

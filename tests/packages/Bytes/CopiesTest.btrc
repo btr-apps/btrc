@@ -1,0 +1,133 @@
+//! Copies within a range and between two, for values of every kind.
+
+import Library.Core.Collections.Array;
+import Library.Testing.Expect;
+
+struct Wide {
+	const i64 first;
+	const u8 second;
+
+	static Wide of(i64 first) {
+		return Wide(first, u8(first));
+	}
+}
+
+/// Copies every length from every offset of a short range to every other one, so that the regions overlap in every way.
+void check<T : IEquatable>(Function<T(i64)> valueAt) {
+	i64 size = 12;
+	for (i64 to = 0; to <= size; to += 1) {
+		for (i64 from = 0; from <= size; from += 1) {
+			for (i64 count = 0; count <= size; count += 1) {
+				string about = f"{count} from {from} to {to}";
+				Vector<T> values = Vector<T>();
+				Vector<T> others = Vector<T>();
+				for (i64 index = 0; index < size; index += 1) {
+					values.push(valueAt(index));
+					others.push(valueAt(index + 100));
+				}
+				Array<T> row = Array.fromIterable<T>(values);
+				MemoryRange<T> range = values.memoryRange();
+				bool isInside = to + count <= size && from + count <= size;
+				Expect.equal(range.tryCopyRange(to, range, from, count), isInside, about);
+				if (isInside) {
+					Array<T> part = row.slice(from, from + count);
+					row.copyRange(to, row, from, count);
+					for (i64 index = 0; index < count; index += 1) {
+						Expect.isTrue(part[index] == valueAt(from + index), about);
+					}
+				}
+				for (i64 index = 0; index < size; index += 1) {
+					bool isCopied = isInside && index >= to && index < to + count;
+					T expected = valueAt(isCopied ? index - to + from : index);
+					Expect.isTrue(values[index] == expected && row[index] == expected, about);
+				}
+				Expect.equal(others.memoryRange().tryCopyRange(to, range, 0, count), to + count <= size, about);
+			}
+		}
+	}
+}
+
+@test(timeoutMs = 60000) void numbersAndStructs() {
+	check<u8>((index) => u8(index));
+	check<f64>((index) => f64(index) / 3.0);
+	check<Wide>((index) => Wide.of(index));
+}
+
+/// Each copy has to keep the right texts and let go of the others.
+@test(timeoutMs = 60000) void texts() {
+	check<string>((index) => f"text {index}");
+}
+
+@test void placesOutsideOfTheRange() {
+	MemoryRange<u8> range = MemoryRange.allocate<u8>(8);
+	Expect.isFalse(range.tryCopyRange(-1, range, 0, 1));
+	Expect.isFalse(range.tryCopyRange(1, range, 0, I64_MAX));
+	Expect.isFalse(range.tryCopyRange(0, range, I64_MAX, 1));
+	Expect.isTrue(range.tryCopyRange(8, range, 8, 0));
+}
+
+class Held {
+	static i64 ended = 0;
+	i64 id;
+
+	Held(i64 id) {
+		self.id = id;
+	}
+
+	~Held() {
+		Held.ended += 1;
+		self.id = -1;
+	}
+}
+
+struct Named {
+	const i64 number;
+	const Held held;
+}
+
+enum Shape { None, With(Held held), Size(i64 size) }
+
+i64 idOfShape(Shape shape) {
+	switch (shape) {
+		case Shape.With(held):
+			return held.id;
+		default:
+			return -2;
+	}
+}
+
+/// Copies three values over three others, in a vector and in an array. Returns how many objects have ended while the values are still there.
+i64 copied<T>(Function<T(i64)> made, Function<i64(T)> idOf) {
+	Vector<T> values = Vector<T>();
+	Vector<T> others = Vector<T>();
+	for (i64 index = 0; index < 3; index += 1) {
+		values.push(made(index));
+		others.push(made(index + 100));
+	}
+	Array<T> row = Array.fromIterable<T>(others);
+	others.memoryRange().tryCopyRange(0, values.memoryRange(), 0, 3);
+	row.copyRange(0, Array.fromIterable<T>(values), 0, 3);
+	Array<T> part = row.slice(0, 3);
+	for (i64 index = 0; index < 3; index += 1) {
+		Expect.equalItems([idOf(values[index]), idOf(others[index]), idOf(row[index]), idOf(part[index])], [index, index, index, index]);
+	}
+	return Held.ended;
+}
+
+/// The three old objects end with the copy, whichever way the value holds the object, and the three new ones only when both lists are gone.
+void checkHeld<T>(string kind, Function<T(i64)> made, Function<i64(T)> idOf) {
+	Held.ended = 0;
+	Expect.equal(copied<T>(made, idOf), 3, kind);
+	Expect.equal(Held.ended, 6, kind);
+}
+
+@test void valuesThatHoldAnObject() {
+	checkHeld<Held>("class", (id) => Held(id), (held) => held.id);
+	checkHeld<Held?>("optional", (id) => Held(id), (held) => held == null ? -2 : held.id);
+	checkHeld<Named>("struct", (id) => Named(id, Held(id)), (named) => named.held.id);
+	checkHeld<Shape>("enum", (id) => Shape.With(Held(id)), (shape) => idOfShape(shape));
+	checkHeld<(i64, Held)>("tuple", (id) => (id, Held(id)), (pair) => {
+		var (_, held) = pair;
+		return held.id;
+	});
+}

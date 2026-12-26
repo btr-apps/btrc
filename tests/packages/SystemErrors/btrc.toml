@@ -1,0 +1,4 @@
+# Programs that the compiler refuses. A comment beside each mistake has its error.
+[package]
+name = "SystemErrors"
+stdlib = ["Library.Core", "Library.Hardware", "Library.System", "Library.Testing"]

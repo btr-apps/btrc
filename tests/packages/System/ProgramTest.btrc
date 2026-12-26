@@ -1,0 +1,196 @@
+//! Memory, clocks, the standard streams and a few files of a program, seen by the program that has started it.
+
+import Library.Core.Memory.Runtime;
+import Library.Core.Time.{BudgetTimer, Clock, Deadline, Duration, Stopwatch};
+import Library.System.{File, MappedFile, Path, ProcessMetrics, Signal, TargetOS};
+import Library.Testing.{Expect, Test};
+import SystemTests.Room;
+import SystemTests.RunningTool;
+
+@test void aClockReadAndAQuestionAboutAFileAllocateNothing() {
+	Test.needs(TestNeed.POSIX);
+	Room room = Room();
+	File file = File.openRead(room.write("file", "a file"));
+	Stopwatch watch = Stopwatch.startNew();
+	Deadline deadline = Deadline.after(Duration.fromSeconds(60));
+	BudgetTimer budget = BudgetTimer(Duration.fromSeconds(60));
+	i64 start = Runtime.allocationCount();
+	i64 sum = 0;
+	for (i64 i = 0; i < 100; i += 1) {
+		sum += (Clock.monotonicNanos() + Clock.monotonicMillis() + Clock.realtimeNanos() + Clock.unixMillis() + Clock.unixSeconds()) & 1;
+		sum += (watch.elapsed().totalNanos + watch.lap().totalNanos + deadline.remaining().totalNanos + budget.remaining().totalNanos) & 1;
+		sum += deadline.isExpired || budget.isExpired ? 1 : 0;
+	}
+	Expect.equal(Runtime.allocationCount() - start, 0);
+	sum += file.fileInfo().size & 1;
+	start = Runtime.allocationCount();
+	for (i64 i = 0; i < 100; i += 1) {
+		sum += file.fileInfo().size & 1;
+	}
+	Expect.equal(Runtime.allocationCount() - start, 0);
+	Expect.greaterOrEqual(sum, 0);
+	file.close();
+}
+
+/// On Linux two byte ranges of five each: the file's text, and its path for C.
+@test void aSampleAllocatesLittle() {
+	Test.needs(TestNeed.POSIX);
+	ProcessMetrics.sample();
+	i64 start = Runtime.allocationCount();
+	ProcessMetrics.sample();
+	Expect.lessOrEqual(Runtime.allocationCount() - start, 10);
+}
+
+/// Linux counts what this program has for one that is started from here, until that one is a program of its own.
+@test(timeoutMs = 30000) void thePeakOfMemoryIsOfThisProgram() {
+	Test.needs(TestNeed.POSIX);
+	Test.needs(TestNeed.ChildProcesses);
+	MemoryRange<u8> ballast = MemoryRange.allocate<u8>(209715200);
+	ballast.fill(120);
+	Expect.lessThan(Expect.notNull(runTool(["peak"]).stdout.trim().parseI64()), 50);
+	Expect.equal(ballast[ballast.length - 1], u8(120));
+}
+
+/// `strace` counts the calls. `Clock.pause` waits on a private futex on Linux.
+@test(timeoutMs = 60000) void aLongSleepIsOneCall() {
+	Test.needs(TestNeed.Linux);
+	Room room = Room();
+	Vector<string> counts = ["strace", "-qq", "-o", room.at("calls"), "-e", "trace=futex,nanosleep,clock_nanosleep"];
+	Expect.equal(runTool(["sleep", "2200000000"], through = counts).stdout, "asleep\ntrue\n");
+	Vector<string> waits = room.read("calls").split("\n").filter((line) => line.contains("FUTEX_WAIT") || line.contains("nanosleep("));
+	Expect.equal(waits.length, 1, string.join(waits, "; "));
+}
+
+@test(timeoutMs = 60000) void aSignalDoesNotShortenASleep() {
+	Test.needs(TestNeed.POSIX);
+	Test.needs(TestNeed.ChildProcesses);
+	RunningTool tool = RunningTool(["sleep", "500000000"]);
+	Expect.equal(tool.line(), "asleep");
+	for (i64 i = 0; i < 5; i += 1) {
+		Clock.sleepMillis(30);
+		tool.signal(Signal.SIGUSR1);
+	}
+	Expect.equal(tool.line(), "true");
+	Expect.equal(tool.wait(), 0);
+}
+
+@test(timeoutMs = 60000) void memoryThatWasGivenBackNoLongerCounts() {
+	Test.needs(TestNeed.POSIX);
+	Test.needs(TestNeed.ChildProcesses);
+	Room room = Room();
+	shell("head -c 200000000 /dev/zero > zeros");
+	Vector<i64> told = runTool(["memory", room.at("zeros")]).stdout.trim().split(" ").map((word) => word.parseI64() || 0);
+	Expect.greaterThan(told[0], 200000000);
+	Expect.greaterOrEqual(told[2], told[0]);
+	Expect.lessThan(told[1], 100000000);
+}
+
+/// With a window a thread writes what `Console` prints.
+@test(timeoutMs = 30000) void consoleAndStdioKeepTheirOrder() {
+	Test.needs(TestNeed.POSIX);
+	Test.needs(TestNeed.ChildProcesses);
+	Expect.equal(runTool(["mixed"]).stdout, "one\ntwo\nthree\n");
+	StringBuilder wanted = StringBuilder();
+	for (i64 i = 0; i < 30000; i += 1) {
+		wanted.appendLine(f"{i}");
+	}
+	wanted.append("one\ntwo\nthree\n");
+	Expect.isTrue(runTool(["mixed", "thread"]).stdout == wanted.toString());
+}
+
+@test void aChildWritesAfterWhatWasPrintedBeforeIt() {
+	Test.needs(TestNeed.POSIX);
+	Test.needs(TestNeed.ChildProcesses);
+	Expect.equal(runTool(["shared", "echo two"]).stdout, "one\ntwo\nthree\n");
+	Expect.equal(runTool(["shared", "echo two", "thread"]).stdout, "one\ntwo\nthree\n");
+}
+
+/// The bytes `e2 82 ac` are the euro sign. Neither `ff` nor a lone `c3` is a character.
+@test void aCharacterThatArrivesInPartsIsReadWhole() {
+	Test.needs(TestNeed.POSIX);
+	Test.needs(TestNeed.ChildProcesses);
+	RunningTool tool = RunningTool(["read", "4096"]);
+	tool.give([u8(0x61), 0xE2]);
+	Expect.equal(tool.line(), "[a]");
+	tool.give([u8(0x82)]);
+	Clock.sleepMillis(500);
+	tool.give([u8(0xAC), 0x20, 0x62, 0xFF]);
+	Expect.equal(tool.line(), "[\u{20ac} b\u{fffd}]");
+	tool.give([u8(0xC3)]);
+	tool.endInput();
+	Expect.equal(tool.line(), "[\u{fffd}]");
+	Expect.equal(tool.line(), "");
+}
+
+@test void aShortReadReturnsWholeCharacters() {
+	Test.needs(TestNeed.POSIX);
+	Test.needs(TestNeed.ChildProcesses);
+	Expect.equal(runTool(["read", "1"], given = "a\u{20ac}b").stdout, "[a]\n[\u{20ac}]\n[b]\n");
+}
+
+// Files
+
+/// The file has more bytes than a program can address, or as many as the file system allows.
+@test void aFileThatIsTooLargeToMapSaysSo() {
+	Test.needs(TestNeed.POSIX);
+	Room room = Room();
+	string path = room.write("huge");
+	File file = File.openReadWrite(path);
+	bool isHuge = false;
+	for bits in [57, 52, 48] {
+		isHuge = isHuge || errorOf(() => { file.truncate(i64(1) << bits); }) == "none";
+	}
+	file.close();
+	Expect.isTrue(isHuge, "no file is that long here");
+	try {
+		MappedFile.openRead(path).close();
+		Expect.fail("it was mapped");
+	} catch (PlatformError error) {
+		Expect.equal(f"{nameOf(error.kind)} {error.code}", "Other 12");  // ENOMEM
+	}
+}
+
+@test void aFolderThatMayBeWrittenButNotReadTakesACopy() {
+	Test.needs(TestNeed.POSIX);
+	Room room = Room();
+	string from = room.write("from", "new");
+	room.write("box/to", "old");
+	File.setPermissions(room.at("box"), 0o300);
+	try {
+		Expect.equal(File.copy(from, room.at("box/to")), 3);
+	} finally {
+		File.setPermissions(room.at("box"), 0o700);
+	}
+	Expect.equal(room.read("box/to"), "new");
+}
+
+@test void aFolderIsNotAFile() {
+	Test.needs(TestNeed.POSIX);
+	Room room = Room();
+	string folder = room.folderAt("folder");
+	Expect.equal(errorOf(() => { File.openRead(folder).close(); }), "IsDirectory");
+	Expect.equal(errorOf(() => { File.remove(folder); }), "IsDirectory");
+	Expect.equal(errorOf(() => { File.copy(folder, room.at("other")); }), "IsDirectory");
+}
+
+@test void namesThatMeanSomethingElseOnWindowsAreNotSafe() {
+	for name in ["NUL", "sub/NUL", "aux.txt", "COM1", "com9.log", "LPT\u{b9}", "CONIN$", "ab:c", "a/b:stream", "a.", "a /b"] {
+		Expect.isFalse(Path.isSafeRelative(name), name);
+	}
+	for name in ["a/b.txt", "COM10", "nulls", "console", "a.b/.c", "./a", "a..b", "..a/b"] {
+		Expect.isTrue(Path.isSafeRelative(name), name);
+	}
+}
+
+@test void aNameWithTwoDotsCanLeadOutThroughALink() {
+	Test.needs(TestNeed.POSIX);
+	Room room = Room();
+	string folder = room.folderAt("outside/folder");
+	room.folderAt("archive");
+	room.write("outside/secret", "theirs");
+	room.link(folder, "archive/a");
+	Expect.equal(room.read("archive/a/../secret"), "theirs");
+	for name in ["a/../secret", "a/..", "..", "../a", "a/b/../../c", "./a/../b", "a/./../b"] {
+		Expect.isFalse(Path.isSafeRelative(name), name);
+	}
+}

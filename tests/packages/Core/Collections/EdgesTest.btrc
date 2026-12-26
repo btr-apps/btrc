@@ -1,0 +1,111 @@
+//! Lengths that no memory has, lists that change while they are sorted, keys that aren't equal to themselves, and views on several threads.
+
+import Library.Core.Concurrency.Task;
+import Library.Testing.Expect;
+
+/// Whether `body` throws OutOfMemory.
+bool needsTooMuch(Function<void()> body) {
+	try {
+		body();
+	} catch (OutOfMemory error) {
+		return true;
+	}
+	return false;
+}
+
+/// The product or the sum of these lengths is more than an i64 holds, or more than there can be.
+@test void lengthsThatOverflow() {
+	Expect.isTrue(needsTooMuch(() => { "abcd".repeat(4611686018427387905); }));
+	Expect.isTrue(needsTooMuch(() => {
+		StringBuilder text = StringBuilder();
+		text.append("hi");
+		text.reserve(9223372036854775806);
+	}));
+	Expect.isTrue(needsTooMuch(() => { StringBuilder().reserve(4611686018427387905); }));
+}
+
+@test void aListCannotChangeWhileItIsSorted() {
+	Vector<string> names = ["c", "b", "a"];
+	bool isRefused = false;
+	try {
+		names.sortBy((string a, string b) => {
+			names.clear();
+			return a < b ? -1 : 1;
+		});
+	} catch (RangeOpenError error) {
+		isRefused = true;
+	}
+	Expect.isTrue(isRefused);
+	Expect.equal(names.length, 3);
+}
+
+@test void anErrorWhileAListIsSortedLosesNoItem() {
+	Vector<i64> numbers = [30, 20, 10];
+	i64 calls = 0;
+	Expect.throws(() => {
+		numbers.sortBy((i64 a, i64 b) => {
+			calls += 1;
+			if (calls == 3) { throw StateError("boom"); }
+			return a < b ? -1 : (b < a ? 1 : 0);
+		});
+	}, "boom");
+	Expect.equal(numbers.length, 3);
+	Expect.equal(numbers[0] + numbers[1] + numbers[2], 60);
+	for each in [i64(10), 20, 30] { Expect.containsItem(numbers, each); }
+}
+
+/// A list can't change while a view of it is kept, so this fails if the map still has the view.
+@test void aMapLetsGoOfWhatIsRemoved() {
+	Vector<i64> numbers = [1, 2, 3];
+	Map<string, MemoryRange<i64>> views = Map<string, MemoryRange<i64>>();
+	views["r"] = numbers.memoryRange();
+	views.remove("r");
+	numbers.push(4);
+	Expect.equal(numbers.length, 4);
+}
+
+@test void nanIsOneKey() {
+	Map<f64, i64> map = Map<f64, i64>();
+	map[Math.nan()] = 10;
+	map[Math.nan()] = 20;
+	Expect.equal(map.length, 1);
+	Expect.isTrue(map[Math.nan()] == 20);
+}
+
+@test void twoThreadsViewOneList() {
+	Vector<i64> numbers = [1, 2, 3, 4];
+	Function<Task<i64>(i64)> sum = (at) => spawn(() => {
+		i64 total = 0;
+		for (i64 i = 0; i < 20000; i += 1) {
+			MemoryRange<i64> view = numbers.memoryRange();
+			total += view[at];
+		}
+		return total;
+	});
+	Task<i64> first = sum(0);
+	Task<i64> second = sum(1);
+	Expect.equal(first.join() + second.join(), 60000);
+	numbers.push(5);
+	Expect.equal(numbers.length, 5);
+}
+
+/// Values of IEEE 754 at the ends of its range. sin(4681810650962603288) is where a double is nearest to a multiple of pi / 2.
+@test void functionsAtTheEndsOfTheirRange() {
+	Expect.isTrue("0e400".parseF64() == 0.0);
+	f64 small = "1e-310".parseF64() || 0.0;
+	Expect.isTrue(small > 0.0 && small < 1e-308);
+	Expect.near("0.0000000001e310".parseF64() || 0.0, 1e300, 1e286);
+	Expect.isTrue(Math.isInfinite(Math.ldexp(1.0, 1000000000000)));
+	f64 sine = Math.sin(1e20);
+	f64 cosine = Math.cos(1e20);
+	Expect.near(sine * sine + cosine * cosine, 1.0, 1e-13);
+	Expect.isTrue(Math.abs(sine) <= 1.0 && Math.abs(Math.sin(1e308)) <= 1.0);
+	Expect.near(Math.sin(Math.f64FromBits(4681810650962603288)), -4.012922631446047e-12, 1e-24);
+	Expect.equal(Math.f64ToBits(Math.atan(-0.0)), 0x8000000000000000);
+	Expect.equal(Math.f64ToBits(Math.trunc(-0.5)), 0x8000000000000000);
+	Expect.isTrue(Math.isNaN(Math.hypot(Math.nan(), 0.0)) && Math.isNaN(Math.hypot(0.0, Math.nan())) && Math.isInfinite(Math.hypot(Math.inf(), Math.nan())));
+	Expect.equalItems([Math.pow(-1.0, Math.inf()), Math.pow(-1.0, 1e19), Math.pow(1.0, Math.nan()), Math.pow(-Math.inf(), 0.5)], [1.0, 1.0, 1.0, Math.inf()]);
+	Expect.near(Math.atan2(Math.inf(), Math.inf()), Math.pi() / 4.0, 1e-14);
+	Expect.near(Math.atan2(-Math.inf(), -Math.inf()), -3.0 * Math.pi() / 4.0, 1e-14);
+	Expect.equal(Math.round(0.49999999999999994), 0.0);
+}

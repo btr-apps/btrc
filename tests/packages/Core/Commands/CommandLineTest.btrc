@@ -1,0 +1,130 @@
+//! The command line that a list of commands gives a program: its mistakes and its help.
+
+import Library.Commands.{Command, CommandArguments, CommandLine, Commands, Parameter};
+import Library.Testing.{Expect, Test};
+
+CommandLine drive() {
+	Commands commands = Commands();
+	@ui Function<JSONValue(CommandArguments)> tell = (args) => JSONValue.Object(args.values);
+	commands.register(Command("diff", description = "Compares two files", parameters = [
+		CommandParameter("maxChanged", ParameterKind.Integer, description = "Pixels that may differ", fallback = JSONValue.Int(0), letter = "m"),
+		CommandParameter("exact", ParameterKind.Flag, required = false, letter = "e"),
+		CommandParameter("ignore", ParameterKind.List, required = false, letter = "i"),
+		CommandParameter("one", ParameterKind.Flag, required = false, letter = "1"),
+		CommandParameter("before", positional = true),
+		CommandParameter("after", positional = true)
+	]), tell);
+	commands.register(Command("remote", "Lists the remotes"), tell);
+	commands.register(Command("remote.add", "Adds a remote", parameters = [CommandParameter("names", ParameterKind.List, positional = true)]), tell);
+	commands.register(Command("scroll", parameters = [CommandParameter("by", ParameterKind.Number, positional = true)]), tell);
+	commands.register(Command("wipe", needsConfirmation = true), (args) => JSONValue.Text("wiped"));
+	commands.register(Command("breaks"), (args) => {
+		throw StateError("it broke");
+		return JSONValue.Null;
+	});
+	return CommandLine("drive", commands, "Drives an app.", "2.0", [
+		CommandParameter("sock", description = "The socket", required = false, letter = "s"),
+		CommandParameter("verbose", ParameterKind.Flag, required = false, letter = "v")
+	]);
+}
+
+/// The exit code 2 means that the words are wrong, and 1 that the command failed.
+@test void commandLinesThatAreWrong() {
+	Vector<(Vector<string>, string)> wrong = [
+		(["bogus"], "there is no command 'bogus'"),
+		([], "a command is missing: `drive --help` lists them"),
+		(["-v"], "a command is missing: `drive --help` lists them"),
+		(["diff", "a"], "'diff' needs 'after'"),
+		(["diff", "a", "b", "c"], "'c' is one word too many"),
+		(["diff", "--maximum", "a", "b"], "there is no option '--maximum'"),
+		(["diff", "a", "b", "-m"], "'-m' needs a value"),
+		(["diff", "a", "b", "--max-changed", "many"], "--max-changed must be of type integer, and 'many' isn't"),
+		(["scroll", "-x"], "there is no option '-x'"),
+		(["scroll", "-."], "there is no option '-.'"),
+		(["scroll", "-1x"], "there is no option '-1'"),
+		(["scroll", "-inf"], "there is no option '-i'"),
+		(["scroll", "-1e500"], "there is no option '-1'"),
+		(["scroll", "--120"], "there is no option '--120'"),
+		(["scroll", "1", "--verbose=maybe"], "--verbose must be of type boolean, and 'maybe' isn't"),
+		(["diff", "a", "b", "--sock"], "'--sock' needs a value"),
+		(["wipe"], "'wipe' needs --yes"),
+	];
+	Vector<string> said = wrong.map((each) => f"drive: {each.1}");
+	said.push("drive: it broke");
+	Test.printsErrors(said);
+	CommandLine line = drive();
+	for each in wrong {
+		var (words, _why) = each;
+		Expect.equal(line.run(words), 2);
+	}
+	Expect.equal(line.run(["breaks"]), 1);
+}
+
+/// What `drive --help` prints.
+Vector<string> helpOfAll() {
+	return [
+		"Drives an app.",
+		"",
+		"Usage: drive [options] <command>",
+		"",
+		"Commands:",
+		"  diff        Compares two files",
+		"  remote      Lists the remotes",
+		"  remote add  Adds a remote",
+		"  scroll      scroll",
+		"  wipe        wipe",
+		"  breaks      breaks",
+		"",
+		"Options:",
+		"  -s, --sock <string>  The socket",
+		"  -v, --verbose",
+		"  -h, --help           Shows this help",
+		"      --version        Shows the version",
+	];
+}
+
+/// What `drive diff --help` prints.
+Vector<string> helpOfDiff() {
+	return [
+		"Compares two files",
+		"",
+		"Usage: drive diff [options] <before> <after>",
+		"",
+		"Arguments:",
+		"  <before>",
+		"  <after>",
+		"",
+		"Options:",
+		"  -m, --max-changed <integer>  Pixels that may differ (default: 0)",
+		"  -e, --exact",
+		"  -i, --ignore <array>",
+		"  -1, --one",
+		"  -s, --sock <string>          The socket",
+		"  -v, --verbose",
+		"  -h, --help                   Shows this help",
+	];
+}
+
+/// A word that is no command gets the help of the whole program.
+@test void helpAndVersion() {
+	Vector<string> printed = helpOfAll();
+	printed.extend(helpOfDiff());
+	printed.extend(helpOfAll());
+	printed.push("drive 2.0");
+	Test.prints(printed);
+	CommandLine line = drive();
+	for words in [["--help"], ["diff", "--help"], ["--help", "bogus", "diff"], ["--version"]] {
+		Expect.equal(line.run(words), 0);
+	}
+	Expect.contains(line.help(line.parse(["remote", "add", "origin"]).command), "Usage: drive remote add [options] <names>...");
+}
+
+@test void aCommandThatIsMeantWhenNoneIsNamed() {
+	Commands one = Commands();
+	i64 searches = 0;
+	one.action("search", "Search", () => { searches += 1; });
+	CommandLine alone = CommandLine("grep", one, standard = "search");
+	Expect.equal(alone.run([]), 0);
+	Expect.equal(searches, 1);
+	Expect.equal(alone.help(), "Usage: grep [options]\n\nOptions:\n  -h, --help  Shows this help");
+}

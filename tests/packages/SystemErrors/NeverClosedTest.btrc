@@ -1,0 +1,37 @@
+//! What has something of the system has to be closed.
+
+import Library.Hardware.{Bluetooth, HID, USB};
+import Library.Hardware.Virtual.{VirtualBLETransport, VirtualHIDTransport, VirtualUSBTransport};
+import Library.System.MappedFile;
+import Library.Testing.{TestDir, UIWatchdog};
+
+void aMappedFile() {
+	MappedFile file = MappedFile.openRead("payload.bin"); // 1: error E0141: file
+	Console.print(file.length);
+}
+
+void aDeviceForInput() {
+	HIDDevice device = HIDDevice(HIDDeviceInfo("/dev/hid0", 1, 2, 1, 5), VirtualHIDTransport(MemoryRange.allocate<u8>(0))); // 1: error E0141: device
+	Console.print(device.isClosed);
+}
+
+void aDeviceOnUSB() {
+	USBDeviceInfo info = USBDeviceInfo(1, 1, 1, 2, 0x0200, 0x0100, 0, 0, 0, 64, 1);
+	USBDevice device = USBDevice(info, Vector<USBConfigurationInfo>(), VirtualUSBTransport()); // 1: error E0141: device
+	Console.print(device.isClosed);
+}
+
+void aDeviceOnBluetooth() {
+	BLEDevice device = BLEDevice(BLEAddress.parse("AA:BB:CC:DD:EE:FF"), "Pad", VirtualBLETransport()); // 1: error E0141: device
+	Console.print(device.isClosed);
+}
+
+void aFolderOfATest() {
+	TestDir folder = TestDir.create("leak_"); // 1: error E0141: folder
+	Console.print(folder.root);
+}
+
+void aThreadThatWatchesTheFrames() {
+	UIWatchdog dog = UIWatchdog(32, 5); // 1: error E0141: dog
+	Console.print(dog.stallCount);
+}

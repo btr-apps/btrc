@@ -1,0 +1,202 @@
+//! The text of a number: the shortest one that stands for it, and what a text is read as. Exact.btrc has the arithmetic that decides.
+
+import Library.Core.Math.Random;
+import Library.Testing.Expect;
+import NumbersTests.Exact;
+import NumbersTests.NumberForm;
+
+/// Each number is written as the shortest text that is read as the same number, with the same sign.
+void checkDoubles(Vector<u64> numbers) {
+	DecimalCheck check = DecimalCheck();
+	for bits in numbers {
+		string text = f"{Math.f64FromBits(bits)}";
+		check.isShortest(text, bits & ~(u64(1) << 63), (bits >> 63) != 0, F64);
+		Expect.equal(Math.f64ToBits(Expect.notNull(text.parseF64(), text)), bits, text);
+	}
+}
+
+@test(timeoutMs = 60000) void anyNumberIsReadBackFromItsShortestText() {
+	Random source = Random(1);
+	Vector<u64> numbers = [];
+	while (numbers.length < 6000) {
+		u64 bits = source.nextU64();
+		if (((bits >> 52) & 2047) != 2047) {
+			numbers.push(bits);
+		}
+	}
+	checkDoubles(numbers);
+}
+
+@test(timeoutMs = 60000) void everydayNumbers() {
+	Random source = Random(2);
+	Vector<u64> numbers = [];
+	for (i64 i = 0; i < 3000; i += 1) {
+		i64 scale = 1;
+		for (i64 digits = source.nextRange(0, 16); digits > 0; digits -= 1) {
+			scale *= 10;
+		}
+		numbers.push(Math.f64ToBits(f64(source.nextRange(-1000 * scale, 1000 * scale + 1)) / f64(scale)));
+	}
+	checkDoubles(numbers);
+}
+
+@test(timeoutMs = 60000) void powersOfTwoAndTheirNeighbours() {
+	Vector<u64> numbers = [];
+	for (u64 power = 1; power < 2047; power += 1) {
+		numbers.extend([(power << 52) - 1, power << 52, (power << 52) + 1]);
+	}
+	checkDoubles(numbers);
+}
+
+@test(timeoutMs = 60000) void subnormalNumbers() {
+	Random source = Random(3);
+	Vector<u64> numbers = [(u64(1) << 52) - 1];
+	for (u64 bits = 1; bits < 60; bits += 1) {
+		numbers.push(bits);
+	}
+	for (i64 i = 0; i < 1500; i += 1) {
+		numbers.push(source.nextU64() >> u64(source.nextRange(12, 64)));
+	}
+	checkDoubles(numbers);
+}
+
+@test(timeoutMs = 60000) void singles() {
+	Random source = Random(4);
+	Vector<u32> numbers = [];
+	while (numbers.length < 4000) {
+		u32 bits = source.nextU32();
+		if (((bits >> 23) & 255) != 255) {
+			numbers.push(bits);
+		}
+	}
+	for (u32 bits = 1; bits < 60; bits += 1) {
+		numbers.push(bits);
+	}
+	for (u32 power = 1; power < 255; power += 1) {
+		numbers.extend([(power << 23) - 1, power << 23, (power << 23) + 1]);
+	}
+	DecimalCheck check = DecimalCheck();
+	for bits in numbers {
+		string text = f"{Math.f32FromBits(bits)}";
+		check.isShortest(text, u64(bits & 0x7FFFFFFF), (bits >> 31) != 0, F32);
+		Expect.equal(Math.f32ToBits(Expect.notNull(text.parseF32(), text)), bits, text);
+	}
+}
+
+/// The number of a small type that has these bits, as an `f64`, which has a place for each of them.
+f64 smallNumber(u64 bits, NumberForm form) {
+	Exact value = form.valueOf(bits);
+	return Math.ldexp(f64(value.size.limbAt(0)), value.exponent);
+}
+
+@test(timeoutMs = 120000) void everyF16() {
+	DecimalCheck check = DecimalCheck();
+	for (u64 bits = 0; bits < F16.infinity; bits += 1) {
+		f16 value = f16(smallNumber(bits, F16));
+		string text = f"{value}";
+		check.isShortest(text, bits, false, F16);
+		Expect.isTrue(f16(Expect.notNull(text.parseF64(), text)) == value, text);
+		Expect.equal(f"{-value}", f"-{text}");
+	}
+}
+
+@test(timeoutMs = 120000) void everyBf16() {
+	DecimalCheck check = DecimalCheck();
+	for (u64 bits = 0; bits < BF16.infinity; bits += 1) {
+		bf16 value = bf16(smallNumber(bits, BF16));
+		string text = f"{value}";
+		check.isShortest(text, bits, false, BF16);
+		Expect.isTrue(bf16(Expect.notNull(text.parseF64(), text)) == value, text);
+		Expect.equal(f"{-value}", f"-{text}");
+	}
+}
+
+/// Most of them are from the tests of other parsers: numbers beside the middle of two, beside the smallest and the largest number, and with
+/// more digits than any type has.
+@test void numbersThatParsersGetWrong() {
+	DecimalCheck check = DecimalCheck();
+	string zeros = "0".repeat(400);
+	for text in [
+		"2.2250738585072011e-308", "2.2250738585072012e-308", "2.2250738585072014e-308", "4.9406564584124654e-324", "2.4703282292062327e-324",
+		"2.4703282292062328e-324", "1.7976931348623157e308", "1.7976931348623158e308", "1.7976931348623159e308", "1e309", "-1e309", "1e-400",
+		"9007199254740993", "9007199254740993.0", "9007199254740992.999999999999999999999999999999", "9007199254740993.000000000000000000000000000001",
+		"0.500000000000000166533453693773481063544750213623046875", "3.518437208883201171875e13", "62.5364939768271845828", "8.10109172351e-10",
+		"1.50000000000000011102230246251565", "9355950000000000000.00000000000000000000000000000001", "358416272e-33", "6.02214076e23", "0.1", "0.3", "1e23",
+		"8.5e22", "89255.0e-22", "123456789012345678901234567890", "1.00000005960464477539062499999999999999999999", "1.000000059604644775390625",
+		"1.00000005960464477539062500000000000000000001", "3.4028235677973366e38", "3.4028235677973365e38", "7.006492321624085e-46",
+		"7.0064923216240854e-46", "1.1754943508222875e-38", "0e99999", "-0e-99999", "-0.0", "+5.", ".5", f"0.{zeros}1e401", f"1{zeros}e-400",
+		"1e+0000000000000000000000000000007",
+	] {
+		check.isRead(text, Math.f64ToBits(Expect.notNull(text.parseF64(), text)), F64);
+		check.isRead(text, u64(Math.f32ToBits(Expect.notNull(text.parseF32(), text))), F32);
+	}
+}
+
+const u64 BILLION = 1000000000;
+
+/// The digits of `odd * factor^times - taken`, found with sums and products of nine digits at a time.
+string digitsOf(Exact number, u64 factor, i64 times, u64 taken) {
+	u64 odd = u64(number.size.limbAt(1)) << 32 | u64(number.size.limbAt(0));
+	Vector<u64> parts = [odd % BILLION, odd / BILLION];
+	for (i64 i = 0; i < times; i += 1) {
+		u64 carry = 0;
+		for (i64 at = 0; at < parts.length; at += 1) {
+			u64 part = parts[at] * factor + carry;
+			parts[at] = part % BILLION;
+			carry = part / BILLION;
+		}
+		if (carry > 0) {
+			parts.push(carry);
+		}
+	}
+	i64 lowest = 0;
+	while (parts[lowest] < taken) {
+		parts[lowest] += BILLION - taken;
+		taken = 1;
+		lowest += 1;
+	}
+	parts[lowest] -= taken;
+	StringBuilder digits = StringBuilder();
+	for (i64 at = parts.length - 1; at >= 0; at -= 1) {
+		digits.append(f"{BILLION + parts[at]}".sliceFrom(1));
+	}
+	string text = digits.toString();
+	i64 zeros = 0;
+	while (text[zeros] == '0') {
+		zeros += 1;
+	}
+	return text.sliceFrom(zeros);
+}
+
+/// The middle after each number, and the numbers right below and above that middle, are read as they have to be.
+@test(timeoutMs = 60000) void theMiddleBetweenTwoNumbersGoesToTheEvenOne() {
+	Random source = Random(5);
+	Vector<u64> exponents = [0, 0, 0, 1, 2, 2046];
+	for (i64 i = 0; i < 120; i += 1) {
+		exponents.push(u64(source.nextRange(0, 2046)));
+	}
+	Vector<u64> numbers = exponents.map((exponent) => (exponent << 52) + (source.nextU64() >> 12));
+	numbers.push(F64.infinity - 1); // The middle after the largest number belongs to infinity.
+	for bits in numbers {
+		// The middle is an odd number times a power of two. With `places` digits after the point it's that number times a power of five.
+		Exact middle = F64.middleAfter(bits);
+		i64 places = Math.max(-middle.exponent, 0);
+		u64 factor = places > 0 ? 5 : 2;
+		i64 times = Math.max(middle.exponent, places);
+		string digits = digitsOf(middle, factor, times, 0);
+		string zeros = "0".repeat(30);
+		Map<string, u64> wanted = {
+			f"{digits}e-{places}": bits + bits % 2, f"{digits}{zeros}1e-{places + 31}": bits + 1, f"{digitsOf(middle, factor, times, 1)}9e-{places + 1}": bits,
+		};
+		for text, each in wanted {
+			Expect.equal(Math.f64ToBits(Expect.notNull(text.parseF64())), each, text.slice(0, 80));
+		}
+	}
+}
+
+@test void textThatIsNoNumber() {
+	for text in ["", "-", "+", ".", "e5", "1e", "1e+", "1.2.3", "1,5", "0x10", " 1", "1 ", "--1", "inf", "nan", "1_000"] {
+		Expect.isNull(text.parseF64(), text);
+		Expect.isNull(text.parseF32(), text);
+	}
+}

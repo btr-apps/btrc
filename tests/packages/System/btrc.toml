@@ -1,4 +1,71 @@
-# Tests. Most were moved from Python by move.py.
+# Tests of the system, of processes, files and devices. Many were moved from Python by move.py.
 [package]
 name = "SystemTests"
-stdlib = ["Library.Core", "Library.Crypto", "Library.Hardware", "Library.Interop.Windows", "Library.System", "Library.Testing"]
+stdlib = ["Library.Commands", "Library.Core", "Library.Crypto", "Library.Hardware", "Library.Image", "Library.Interop.Posix", "Library.Interop.Windows", "Library.Scripting", "Library.System", "Library.Testing"]
+
+# The tool that the tests of processes start is this program, where the system has POSIX.
+[platform]
+modules = [
+	{ module = "SystemTests.ProcessTool", os = ["macos", "ios", "ipados", "linux", "android"], file = "ProcessTool.btrc" },
+	{ module = "SystemTests.ProcessTool", os = ["windows", "web"], file = "ProcessToolElsewhere.btrc" },
+	{ module = "SystemTests.LinuxTool", os = ["linux", "android"], file = "LinuxTool.btrc" },
+	{ module = "SystemTests.LinuxTool", os = ["macos", "ios", "ipados", "windows", "web"], file = "LinuxToolElsewhere.btrc" },
+]
+
+# What the tests need of the system that Library.System has no call for.
+[[native.bindings]]
+module = "SystemTests.RawTool"
+os = ["macos", "ios", "ipados", "linux", "android"]
+conventions = "posix"
+sdk-header = ["signal.h", "unistd.h", "stdlib.h", "sys/resource.h"]
+symbols = [
+	"sigignore", "setAction", "SIGCHLD", "SIGINT", "SIGQUIT", "SIGUSR1", "copyDescriptor", "setrlimit", "RLIMIT_NOFILE", "posix_openpt", "grantpt", "unlockpt",
+	"ptsname",
+]
+
+[native.bindings.overrides]
+sigignore.status = "none"
+setAction = { of = "sigaction", status = "none", parameters = { arg1 = "handle:sigaction", arg2 = "null" } }
+copyDescriptor = { of = "dup2", status = "none" }
+ptsname = { result = "text", status = "none" }
+
+# A function that a signal calls in the middle of anything, so it takes no lock.
+[[native.bindings.callbacks]]
+name = "SignalHandler"
+realtime = true
+contextless = true
+c-result = "void"
+params = [{ name = "number", c-type = "int" }]
+calls = [{ name = "handleSignal", symbol = "signal", fn = "arg1" }]
+
+[[native.bindings]]
+module = "SystemTests.RawLinuxTool"
+os = ["linux", "android"]
+conventions = "posix"
+sdk-header = ["unistd.h", "sys/syscall.h", "sys/prctl.h"]
+symbols = ["setProcessOption", "PR_SET_CHILD_SUBREAPER", "endThread", "SYS_exit"]
+
+[native.bindings.overrides]
+setProcessOption = { of = "prctl", status = "errno", variadic = ["unsigned long"] }
+endThread = { of = "syscall", status = "none", variadic = ["int"] }
+
+# Swaps two names in one step.
+[[native.bindings]]
+module = "SystemTests.RawExchange"
+os = ["linux", "android"]
+conventions = "posix"
+sdk-header = ["stdio.h", "fcntl.h"]
+symbols = ["exchangeNames", "AT_FDCWD"]
+
+[native.bindings.overrides]
+exchangeNames = { of = "renameat2", status = "none" }
+
+[[native.bindings]]
+module = "SystemTests.RawExchange"
+os = ["macos", "ios", "ipados"]
+conventions = "posix"
+sdk-header = ["stdio.h", "fcntl.h"]
+symbols = ["exchangeNames", "AT_FDCWD"]
+
+[native.bindings.overrides]
+exchangeNames = { of = "renameatx_np", status = "none" }

@@ -1,0 +1,67 @@
+//! Loops over anything that gives pairs.
+
+import Library.Testing.{Expect, Test};
+
+/// Makes its pairs when they are asked for, and counts them.
+class Squares implements IIterable<(string, i64)> {
+	public i64 made = 0;
+	public Squares() {}
+	public i64 length { get => 3; }
+	public (string, i64) get(i64 index) {
+		self.made += 1;
+		return (f"n{index}", index * index);
+	}
+}
+
+@test void aListThatMakesItsPairs() {
+	Squares squares = Squares();
+	Vector<string> seen = [];
+	for name, square in squares {
+		if (square == 1) { continue; }
+		seen.push(f"{name} {square}");
+	}
+	Expect.equalItems(seen, ["n0 0", "n2 4"]);
+	Expect.equal(squares.made, 3);
+}
+
+@test void aLoopHasPairsOfItsOwn() {
+	Vector<(string, i64)> pairs = [("a", 1), ("b", 2), ("c", 3)];
+	i64 total = 0;
+	for key, value in pairs {
+		total += value;
+		if (key == "b") { break; }
+	}
+	Expect.equal(total, 3);
+	Vector<i64> larger = [];
+	for _key, value in pairs {
+		value += 10;
+		larger.push(value);
+	}
+	Expect.equalItems(larger, [11, 12, 13]);
+	Expect.equal(pairs[0].1 + pairs[1].1 + pairs[2].1, 6);
+	Vector<string> named = [];
+	Function<void()> later = () => {};
+	for key, _value in pairs {
+		later = () => { named.push(key); };
+	}
+	later();
+	Expect.equalItems(named, ["c"]);
+}
+
+class Box {
+	public i64 size;
+	public Box(i64 size) { self.size = size; }
+	public ~Box() { Console.print(self.size); }
+}
+
+void showBoxes() {
+	Vector<(Box, string)> boxes = [(Box(1), "one"), (Box(2), "two")];
+	for box, name in boxes { Console.print(f"{name} {box.size}"); }
+}
+
+/// The loop keeps no object longer than the list does.
+@test void objectsInPairsEndWithTheirList() {
+	Test.prints(["one 1", "two 2", "1", "2", "after"]);
+	showBoxes();
+	Console.print("after");
+}

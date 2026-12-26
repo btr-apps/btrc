@@ -1,0 +1,64 @@
+//! Walks through the states of an app, and what they measure.
+
+import Library.Core.Time.Clock;
+import Library.Testing.Expect;
+import Library.Testing.QASuite;
+
+@test void aWalkCanBeRepeatedFromItsTrace() {
+	i64 at = 0;
+	QASuite suite = QASuite("App", "a", () => { at = 0; }, () => at == 0 ? "a" : at == 1 ? "b" : "c")
+		.addEdge("a", "go", "b", () => { at = 1; })
+		.addEdge("b", "back", "a", () => { at = 0; })
+		.addEdge("b", "end", "c", () => { at = 2; });
+	QACoverageReport walked = suite.runMonkey(3, 12);
+	string last = "nowhere";
+	for action in walked.trace {
+		if (action == "<reset>") {
+			last = "a";
+		} else if (action == "go" && last == "a") {
+			last = "b";
+		} else if (action == "back" && last == "b") {
+			last = "a";
+		} else if (action == "end" && last == "b") {
+			last = "c";
+		} else {
+			Expect.fail(f"{action} doesn't start in {last}");
+		}
+	}
+	Expect.equal(walked.executedSteps, 12);
+	Expect.equal(last, at == 0 ? "a" : at == 1 ? "b" : "c");
+	Expect.isTrue(walked.trace.contains("end"));
+}
+
+class App {
+	public string state = "closed";
+	public bool stuck = false;
+	Vector<i64> waits = [];
+	public App() {}
+
+	public void open(i64 millis) {
+		self.waits = [millis]; // allocates, whatever the clock does
+		Clock.sleepMillis(millis);
+		self.state = self.stuck ? "closed" : "open";
+	}
+}
+
+/// Whether the walk passes, what it visited, and the codes of what is wrong.
+string shown(QACoverageReport report) {
+	Vector<string> codes = report.violations.map<string>((each) => each.code);
+	return f"{report.passed} {report.visitedStates}/{report.totalStates} {report.visitedEdges}/{report.totalEdges} {string.join(codes, " ")}";
+}
+
+QASuite suite(App app, i64 millis, QABudget? budget) {
+	return QASuite("App", "closed", () => { app.state = "closed"; }, () => app.state, budget)
+		.addEdge("closed", "open", "open", () => { app.open(millis); });
+}
+
+/// A step of 30 ms breaks the budget of a frame at 120 Hz, unless the suite was given the times of the frames.
+@test void aSuiteHoldsItsOwnStepsToItsBudget() {
+	Expect.equal(shown(suite(App(), 30, QABudget(120.0, maxFrameAllocs = null)).verifyFullCoverage()), "false 2/2 1/1 frame_budget hitch_count");
+	Expect.equal(shown(suite(App(), 30, QABudget(120.0, maxHitches = 9)).verifyFullCoverage()), "false 2/2 1/1 frame_budget frame_allocs");
+	QASuite recorded = suite(App(), 30, QABudget(120.0));
+	recorded.recordFrameSample(1000000, 0);
+	Expect.equal(shown(recorded.verifyFullCoverage()), "true 2/2 1/1 ");
+}

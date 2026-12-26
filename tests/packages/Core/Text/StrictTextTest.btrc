@@ -1,0 +1,75 @@
+//! Only UTF-8 becomes a string.
+
+import Library.Core.Math.Random;
+import Library.Core.Bytes.{ByteWriter, Hex};
+import Library.Testing.Expect;
+
+/// The bytes of a character that starts at `at`, or 0 if none does, by table 3-7 of the Unicode Standard.
+i64 plainLength(const MemoryRange<u8> bytes, i64 at) {
+	i64 first = i64(bytes[at]);
+	if (first < 0x80) { return 1; }
+	i64 length = first >= 0xC2 && first <= 0xDF ? 2 : first >= 0xE0 && first <= 0xEF ? 3 : first >= 0xF0 && first <= 0xF4 ? 4 : 0;
+	if (length == 0 || at + length > bytes.length) { return 0; }
+	i64 second = i64(bytes[at + 1]);
+	i64 least = first == 0xE0 ? 0xA0 : first == 0xF0 ? 0x90 : 0x80;
+	i64 most = first == 0xED ? 0x9F : first == 0xF4 ? 0x8F : 0xBF;
+	if (second < least || second > most) { return 0; }
+	for (i64 i = at + 2; i < at + length; i += 1) {
+		if (bytes[i] < 0x80 || bytes[i] > 0xBF) { return 0; }
+	}
+	return length;
+}
+
+/// The first byte that belongs to no character, or -1.
+i64 firstWrong(const MemoryRange<u8> bytes) {
+	i64 at = 0;
+	while (at < bytes.length) {
+		i64 length = plainLength(bytes, at);
+		if (length == 0) { return at; }
+		at += length;
+	}
+	return -1;
+}
+
+/// The message of the error that `body` throws, or nothing.
+string refusal(Function<void()> body) {
+	try {
+		body();
+	} catch (FormatError error) {
+		return error.message();
+	}
+	return "";
+}
+
+@test void piecesOfTextWithBrokenOnesBetween() {
+	Random random = Random(5);
+	Vector<MemoryRange<u8>> pieces = ["a".toBytes(), "plain text, more than thirty-two bytes of it".toBytes(), "é".toBytes(), "中".toBytes(), "😀".toBytes(), "\0".toBytes()];
+	// A byte that starts nothing, one that only continues, characters without their end, longer forms than needed, a surrogate, and a number that is too large.
+	Vector<MemoryRange<u8>> broken = ["ff", "80", "c3", "e4b8", "f09f98", "c0af", "eda080", "f4908080", "e08080"].map<MemoryRange<u8>>((digits) => Hex.decode(digits));
+	i64 refused = 0;
+	for (i64 round = 0; round < 5000; round += 1) {
+		ByteWriter out = ByteWriter();
+		i64 count = random.nextRange(1, 13);
+		for (i64 i = 0; i < count; i += 1) {
+			out.writeBytes(random.nextF64() < 0.95 ? pieces[random.nextRange(0, pieces.length)] : broken[random.nextRange(0, broken.length)]);
+		}
+		MemoryRange<u8> bytes = out.take();
+		i64 wrong = firstWrong(bytes);
+		if (wrong < 0) {
+			Expect.isTrue(string.fromBytes(bytes).toBytes() == bytes, Hex.encode(bytes));
+		} else {
+			refused += 1;
+			Expect.equal(refusal(() => { string.fromBytes(bytes); }), f"the bytes are no UTF-8 from byte {wrong} on", Hex.encode(bytes));
+		}
+	}
+	Expect.isTrue(refused > 500 && refused < 4500, f"{refused}");
+}
+
+@test void oneByteAndAPartOfTheBytes() {
+	Expect.equal(string.fromByte(126), "~");
+	Expect.equal(string.fromByte(127), "\u{7f}");
+	for byte in [u8(128), 129, 255] {
+		Expect.equal(refusal(() => { string.fromByte(byte); }), "the bytes are no UTF-8 from byte 0 on");
+	}
+	Expect.equal(string.fromBytes(Hex.decode("61ff"), 1), "a");
+}

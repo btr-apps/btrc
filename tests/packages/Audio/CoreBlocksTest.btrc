@@ -1,0 +1,127 @@
+//! A block of samples gives the same as its samples one by one, and what audio keeps per voice fills whole cache lines.
+
+import Library.Audio.DSP.{AudioMath, AudioParameters, AudioProcessor, BiquadFilter, Effects, ReverbDelay, SignalGraph, SmoothParam};
+import Library.Audio.{AudioTransport, MIDI};
+import Library.Core.Collections.Handle;
+import Library.Core.Math.Curve;
+import Library.Testing.Expect;
+
+@dsp bool verifyDspConstructors() {
+	BiquadFilter bf = BiquadFilter();
+	TempoEntry te = TempoEntry(480, 500000, 0.5);
+	MPEVoice mv = MPEVoice();
+	SignalEdge se = SignalEdge(Handle<SignalNode>(1), Handle<SignalNode>(2), 0.75);
+	return bf.processSample(1.0) == 1.0 && te.tick == 480 && mv.timbre == 0.5 && se.gain == 0.75;
+}
+
+@test void filtersAndVoicesInWholeCacheLines() {
+	bool audioSizesOk = @sizeOf<BiquadFilter>() == 64 && @alignOf<BiquadFilter>() == 64
+		&& @sizeOf<SmoothParam>() == 64 && @alignOf<SmoothParam>() == 64
+		&& @sizeOf<AudioTransport>() == 64 && @alignOf<AudioTransport>() == 64;
+	BiquadProcessor bp = BiquadProcessor(BiquadType.LowPass, 1000.0, 0.707, 0.0);
+	IAudioProcessorState bpState = bp.newState(48000.0, 64);
+	MemoryRange<f32> bpL = MemoryRange.allocate<f32>(16);
+	MemoryRange<f32> bpR = MemoryRange.allocate<f32>(16);
+	bpL[0] = 1.0; bpR[0] = -1.0;
+	bpState.processBlock(bpL, bpR, 16);
+	bool bpOk = Math.isFinite(f64(bpL[0])) && Math.isFinite(f64(bpR[0])) && bpL[0] > 0.0 && bpR[0] < 0.0
+		&& TempoEntry(480, 500000, 0.5) == TempoEntry(480, 500000, 0.5)
+		&& SignalEdge(Handle<SignalNode>(1), Handle<SignalNode>(2), 0.75) == SignalEdge(Handle<SignalNode>(1), Handle<SignalNode>(2), 0.75)
+		&& CurvePoint(10.0, 0.5) == CurvePoint(10.0, 0.5);
+	MIDITrack trk = MIDITrack();
+	trk.events.push(MIDIEvent.noteOn(0, 0, 60, 100));
+	trk.events.push(MIDIEvent.endOfTrack(120));
+	MIDIFile mf = MIDIFile(0, 480);
+	mf.tracks.push(trk);
+	MIDIFile decoded = MIDIFile.decode(mf.encode());
+	bool midiEOTNull = decoded.tracks[0].events[1].metaBytes == null;
+	Expect.isTrue(audioSizesOk);
+	Expect.isTrue(bpOk);
+	Expect.isTrue(verifyDspConstructors());
+	Expect.isTrue(midiEOTNull);
+}
+
+/// Bit by bit the same, and the same again after `reset`.
+@test void aReverbByBlocksAndBySamples() {
+	ReverbTank tankBlock = ReverbTank(48000.0, 1.0);
+	ReverbTank tankSample = ReverbTank(48000.0, 1.0);
+	i64 n = 2500;
+	MemoryRange<f32> bL = MemoryRange.allocate<f32>(n);
+	MemoryRange<f32> bR = MemoryRange.allocate<f32>(n);
+	MemoryRange<f32> sL = MemoryRange.allocate<f32>(n);
+	MemoryRange<f32> sR = MemoryRange.allocate<f32>(n);
+	bL[0] = 0.8; bR[0] = -0.6;
+	sL[0] = 0.8; sR[0] = -0.6;
+	bL[37] = 0.4; bR[37] = 0.25;
+	sL[37] = 0.4; sR[37] = 0.25;
+	f32 fb = 0.72; f32 dp = 0.2; f32 pre = 24.0; f32 wd = 0.85; f32 mix = 0.35;
+	tankBlock.processBlock(bL, bR, n, fb, dp, pre, wd, mix);
+	for (i64 i = 0; i < n; i += 1) {
+		f32 xL = sanitizeSample(sL[i]);
+		f32 xR = sanitizeSample(sR[i]);
+		var (wL, wR) = tankSample.processSample(xL, xR, fb, dp, pre, wd);
+		sL[i] = sanitizeSample(xL * (1.0 - mix) + wL * mix);
+		sR[i] = sanitizeSample(xR * (1.0 - mix) + wR * mix);
+	}
+	bool reverbParity = true;
+	bool reverbNonZero = false;
+	for (i64 i = 0; i < n; i += 1) {
+		if (bL[i] != sL[i] || bR[i] != sR[i]) {
+			reverbParity = false;
+		}
+		if (i > 1200 && (Math.abs(bL[i]) > 1e-6 || Math.abs(bR[i]) > 1e-6)) {
+			reverbNonZero = true;
+		}
+	}
+	tankBlock.reset();
+	MemoryRange<f32> rL = MemoryRange.allocate<f32>(n);
+	MemoryRange<f32> rR = MemoryRange.allocate<f32>(n);
+	rL[0] = 0.8; rR[0] = -0.6;
+	rL[37] = 0.4; rR[37] = 0.25;
+	tankBlock.processBlock(rL, rR, n, fb, dp, pre, wd, mix);
+	bool reverbResetOk = true;
+	for (i64 i = 0; i < n; i += 1) {
+		if (rL[i] != bL[i] || rR[i] != bR[i]) {
+			reverbResetOk = false;
+		}
+	}
+	Expect.isTrue(reverbParity);
+	Expect.isTrue(reverbNonZero);
+	Expect.isTrue(reverbResetOk);
+}
+
+@test void aDelayByBlocksAndBySamples() {
+	i64 n = 2500;
+	DelayProcessor dpProc = DelayProcessor(500.0);
+	IAudioProcessorState delay = dpProc.newState(48000.0, n);
+	dpProc.parameters[DELAY_PARAM_TIME_L_MS] = 2.5;
+	dpProc.parameters[DELAY_PARAM_TIME_R_MS] = 3.75;
+	dpProc.parameters[DELAY_PARAM_FEEDBACK] = 0.45;
+	dpProc.parameters[DELAY_PARAM_MIX] = 0.5;
+	DelayLine refDL = DelayLine(i64(Math.ceil(0.5 * 48000.0)) + 16);
+	DelayLine refDR = DelayLine(i64(Math.ceil(0.5 * 48000.0)) + 16);
+	MemoryRange<f32> dL = MemoryRange.allocate<f32>(n);
+	MemoryRange<f32> dR = MemoryRange.allocate<f32>(n);
+	MemoryRange<f32> eL = MemoryRange.allocate<f32>(n);
+	MemoryRange<f32> eR = MemoryRange.allocate<f32>(n);
+	dL[0] = 0.9; dR[0] = -0.5;
+	eL[0] = 0.9; eR[0] = -0.5;
+	delay.processBlock(dL, dR, n);
+	for (i64 i = 0; i < n; i += 1) {
+		f32 xL = sanitizeSample(eL[i]);
+		f32 xR = sanitizeSample(eR[i]);
+		f32 tL = refDL.readInterpolatedF64(120.0);
+		f32 tR = refDR.readInterpolatedF64(180.0);
+		refDL.write(xL + tL * 0.45);
+		refDR.write(xR + tR * 0.45);
+		eL[i] = sanitizeSample(xL * 0.5 + tL * 0.5);
+		eR[i] = sanitizeSample(xR * 0.5 + tR * 0.5);
+	}
+	bool delayParity = true;
+	for (i64 i = 0; i < n; i += 1) {
+		if (dL[i] != eL[i] || dR[i] != eR[i]) {
+			delayParity = false;
+		}
+	}
+	Expect.isTrue(delayParity);
+}

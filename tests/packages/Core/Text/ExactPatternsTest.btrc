@@ -1,0 +1,373 @@
+//! What a pattern finds, against a search that tries every end for every start.
+
+import Library.Core.Math.Random;
+import Library.Core.Text.{Glob, Regex};
+import Library.Testing.Expect;
+
+string shown((i64, i64)? span) {
+	if (span == null) {
+		return "none";
+	}
+	var (start, end) = span;
+	return f"{start}-{end}";
+}
+
+/// Every match of the pattern in the text as `start-end`, with those of its groups if asked, or `!` for an error.
+string spans(string pattern, string text, bool withGroups = false) {
+	Vector<string> found = [];
+	try {
+		for match in Regex.compile(pattern).findAll(text) {
+			string line = f"{match.start}-{match.end}";
+			for (i64 number = 1; withGroups && number <= match.groupCount; number += 1) {
+				line = f"{line},{shown(match.groupSpan(number))}";
+			}
+			found.push(line);
+		}
+	} catch (FormatError error) {
+		return "!";
+	}
+	return string.join(found, " ");
+}
+
+@test void whatAPatternMeans() {
+	Expect.equal(spans("\\bcat\\b", "a cat, bcat cat"), "2-5 12-15");
+	Expect.equal(spans("\\Bcat", "a cat, bcat"), "8-11");
+	Expect.equal(spans("\\Aa", "aa"), "0-1");
+	Expect.equal(spans("a\\z", "aa"), "1-2");
+	Expect.equal(spans("\\w+", "a_1 é"), "0-3");
+	Expect.equal(spans("\\s\\S", "a b"), "1-3");
+	Expect.equal(spans("\\D", "1a"), "1-2");
+	Expect.equal(spans(".", "é😀"), "0-2 2-6");
+	Expect.equal(spans("[^a]", "aé"), "1-3");
+	Expect.equal(spans("é+", "ééa"), "0-4");
+	Expect.equal(spans("[à-ü]+", "xéè"), "1-5");
+	Expect.equal(spans("", "é"), "0-0 2-2");
+	Expect.equal(spans("\\x41\\u00e9\\u{1F600}", "Aé😀"), "0-7");
+	Expect.equal(spans("a|ab", "ab"), "0-2");
+	Expect.equal(spans("(?:ab)+", "abab"), "0-4");
+	Expect.equal(spans("a{2,}", "aaa a"), "0-3");
+	Expect.equal(spans("a{,2}", "a{,2}"), "0-5");
+	Expect.equal(spans("\\.\\*\\-", ".*-"), "0-3");
+	Expect.equal(spans("[]a-]+", "-]a"), "0-3");
+	Expect.equal(spans("[[:alpha:][:digit:]]+", "é1a"), "2-4");
+	Expect.equal(spans("\\t\\v", "\t\u{B}"), "0-2");
+}
+
+@test void patternsThatAreRefused() {
+	for pattern in [
+		"(a)\\1", "\\q", "\\p{L}", "a*?", "a+?", "a{2}?", "a**", "a{2}{3}", "a*+", "*a", "{2}", "a|*", "(?=a)", "(?<n>a)", "(?i)a", "[z-a]", "[a-\\d]",
+		"[[:nope:]]", "a{3,2}", "a{257}", "\\x4", "\\u{D800}", "\\", "(", ")", "[a", "[\\b]",
+	] {
+		Expect.equal(spans(pattern, "a1"), "!", pattern);
+	}
+}
+
+/// One place in the text, and which bytes each group has so far. -1 stands for a group that has matched nothing.
+class ExactSearch {
+	const Vector<i32> text;
+	const Vector<i64> starts = [];
+	const Vector<i64> ends = [];
+
+	ExactSearch(Vector<i32> text, i64 groups) {
+		self.text = text;
+		self.starts.resize(groups, -1);
+		self.ends.resize(groups, -1);
+	}
+
+	bool isWord(i64 at) {
+		return at >= 0 && at < self.text.length && isWordCharacter(self.text[at]);
+	}
+}
+
+bool isWordCharacter(i32 each) {
+	return (each >= 'a' && each <= 'z') || (each >= 'A' && each <= 'Z') || (each >= '0' && each <= '9') || each == '_';
+}
+
+/// A part of a pattern. It matches from `at` on if `rest` takes one of the places where it can end, the first choice first.
+interface IPart {
+	bool matches(ExactSearch search, i64 at, Function<bool(i64)> rest);
+}
+
+class OneCharacter implements IPart {
+	const Function<bool(i32)> fits;
+
+	OneCharacter(Function<bool(i32)> fits) {
+		self.fits = fits;
+	}
+
+	bool matches(ExactSearch search, i64 at, Function<bool(i64)> rest) {
+		return at < search.text.length && self.fits(search.text[at]) && rest(at + 1);
+	}
+}
+
+/// A place between two characters.
+class Place implements IPart {
+	const Function<bool(ExactSearch, i64)> isHere;
+
+	Place(Function<bool(ExactSearch, i64)> isHere) {
+		self.isHere = isHere;
+	}
+
+	bool matches(ExactSearch search, i64 at, Function<bool(i64)> rest) {
+		return self.isHere(search, at) && rest(at);
+	}
+}
+
+class Sequence implements IPart {
+	const Vector<IPart> parts;
+
+	Sequence(Vector<IPart> parts) {
+		self.parts = parts;
+	}
+
+	bool matches(ExactSearch search, i64 at, Function<bool(i64)> rest) {
+		return self.matchesFrom(0, search, at, rest);
+	}
+
+	private bool matchesFrom(i64 index, ExactSearch search, i64 at, Function<bool(i64)> rest) {
+		return index == self.parts.length ? rest(at) : self.parts[index].matches(search, at, (end) => self.matchesFrom(index + 1, search, end, rest));
+	}
+}
+
+/// One of several parts, in a group with a number or in one without, which is -1.
+class Group implements IPart {
+	const i64 number;
+	const Vector<IPart> choices;
+
+	Group(i64 number, Vector<IPart> choices) {
+		self.number = number;
+		self.choices = choices;
+	}
+
+	bool matches(ExactSearch search, i64 at, Function<bool(i64)> rest) {
+		for choice in self.choices {
+			if (choice.matches(search, at, (end) => self.keeps(search, at, end, rest))) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	private bool keeps(ExactSearch search, i64 start, i64 end, Function<bool(i64)> rest) {
+		if (self.number < 0) {
+			return rest(end);
+		}
+		i64 oldStart = search.starts[self.number];
+		i64 oldEnd = search.ends[self.number];
+		search.starts[self.number] = start;
+		search.ends[self.number] = end;
+		if (rest(end)) {
+			return true;
+		}
+		search.starts[self.number] = oldStart;
+		search.ends[self.number] = oldEnd;
+		return false;
+	}
+}
+
+/// As many rounds as possible first. A round that takes nothing is the last one, since the next would be the same.
+class Repeated implements IPart {
+	const IPart part;
+	const i64 least;
+	const i64 most;
+
+	Repeated(IPart part, i64 least, i64 most) {
+		self.part = part;
+		self.least = least;
+		self.most = most;
+	}
+
+	bool matches(ExactSearch search, i64 at, Function<bool(i64)> rest) {
+		return self.matchesAfter(0, search, at, rest);
+	}
+
+	private bool matchesAfter(i64 rounds, ExactSearch search, i64 at, Function<bool(i64)> rest) {
+		if (rounds < self.most && self.part.matches(search, at, (end) => end == at && rounds + 1 >= self.least ? rest(end) : self.matchesAfter(rounds + 1, search, end, rest))) {
+			return true;
+		}
+		return rounds >= self.least && rest(at);
+	}
+}
+
+/// Makes patterns by chance, each as a text and as the parts that it means.
+class PatternMaker {
+	const Random source;
+	i64 groups = 0;
+
+	PatternMaker(Random source) {
+		self.source = source;
+	}
+
+	(string, IPart) pattern(i64 depth) {
+		f64 kind = self.source.nextF64();
+		if (depth == 0 || kind < 0.35) {
+			return self.single();
+		}
+		if (kind < 0.6) {
+			string text = "";
+			Vector<IPart> parts = [];
+			for (i64 left = self.source.nextRange(1, 5); left > 0; left -= 1) {
+				var (more, part) = self.pattern(depth - 1);
+				text = text + more;
+				parts.push(part);
+			}
+			return (text, Sequence(parts));
+		}
+		bool isCounted = self.source.nextBool();
+		i64 number = isCounted ? self.groups : -1;
+		self.groups += isCounted ? 1 : 0;
+		string opening = isCounted ? "(" : "(?:";
+		Vector<string> texts = [];
+		Vector<IPart> choices = [];
+		for (i64 left = kind < 0.8 ? self.source.nextRange(1, 4) : 1; left > 0; left -= 1) {
+			var (text, part) = self.pattern(depth - 1);
+			texts.push(text);
+			choices.push(part);
+		}
+		Group group = Group(number, choices);
+		string whole = opening + string.join(texts, "|") + ")";
+		if (kind < 0.8) {
+			return (whole, group);
+		}
+		Vector<(string, i64, i64)> repeats = [("*", 0, 99), ("+", 1, 99), ("?", 0, 1), ("{2}", 2, 2), ("{0,2}", 0, 2), ("{1,3}", 1, 3), ("{2,}", 2, 99), ("{0}", 0, 0)];
+		var (sign, least, most) = repeats[self.source.nextRange(0, repeats.length)];
+		return (whole + sign, Repeated(group, least, most));
+	}
+
+	/// A character, a class of characters or a place. What isn't ASCII is no word character, digit or space.
+	private (string, IPart) single() {
+		switch (self.source.nextRange(0, 16)) {
+			case 0:
+				return ("a", OneCharacter((each) => each == 'a'));
+			case 1:
+				return ("b", OneCharacter((each) => each == 'b'));
+			case 2:
+				return ("é", OneCharacter((each) => each == 0xE9));
+			case 3:
+				return (".", OneCharacter((each) => each != 10));
+			case 4:
+				return ("[ab]", OneCharacter((each) => each == 'a' || each == 'b'));
+			case 5:
+				return ("[^a]", OneCharacter((each) => each != 'a'));
+			case 6:
+				return ("[a-cé]", OneCharacter((each) => (each >= 'a' && each <= 'c') || each == 0xE9));
+			case 7:
+				return ("\\w", OneCharacter((each) => isWordCharacter(each)));
+			case 8:
+				return ("\\W", OneCharacter((each) => !isWordCharacter(each)));
+			case 9:
+				return ("\\d", OneCharacter((each) => each >= '0' && each <= '9'));
+			case 10:
+				return ("\\s", OneCharacter((each) => each == ' ' || each == 10));
+			case 11:
+				return ("\\b", Place((search, at) => search.isWord(at - 1) != search.isWord(at)));
+			case 12:
+				return ("\\B", Place((search, at) => search.isWord(at - 1) == search.isWord(at)));
+			case 13:
+				return ("^", Place((search, at) => at == 0));
+			case 14:
+				return ("$", Place((search, at) => at == search.text.length));
+			default:
+				return ("-", OneCharacter((each) => each == '-'));
+		}
+	}
+}
+
+/// What `spans` has to give: for the first start that has a match, its longest one, and then the next after it.
+string exactSpans(IPart part, i64 groups, Vector<i32> text, bool withGroups) {
+	Vector<i64> places = [0]; // of each character in the bytes of the text
+	for each in text {
+		places.push(places.last() + (each < 128 ? 1 : 2));
+	}
+	Vector<string> found = [];
+	i64 from = 0;
+	while (from <= text.length) {
+		bool isFound = false;
+		for (i64 start = from; start <= text.length && !isFound; start += 1) {
+			for (i64 end = text.length; end >= start && !isFound; end -= 1) {
+				ExactSearch search = ExactSearch(text, groups);
+				if (part.matches(search, start, (at) => at == end)) {
+					string line = f"{places[start]}-{places[end]}";
+					for (i64 number = 0; withGroups && number < groups; number += 1) {
+						line = line + (search.starts[number] < 0 ? ",none" : f",{places[search.starts[number]]}-{places[search.ends[number]]}");
+					}
+					found.push(line);
+					from = end + (end == start ? 1 : 0);
+					isFound = true;
+				}
+			}
+		}
+		if (!isFound) {
+			break;
+		}
+	}
+	return string.join(found, " ");
+}
+
+/// Engines differ in which round of a repeated group counts if one is empty, so the groups of such a pattern aren't compared.
+@test(timeoutMs = 60000) void theLongestFirstMatchAndItsGroupsAreThoseOfAnExactSearch() {
+	Random source = Random(11);
+	Vector<i32> characters = ['a', 'b', 0xE9, ' ', '1', '-', 10];
+	i64 matched = 0;
+	for (i64 round = 0; round < 800; round += 1) {
+		PatternMaker maker = PatternMaker(source);
+		var (pattern, part) = maker.pattern(4);
+		Vector<i32> text = [];
+		StringBuilder shownText = StringBuilder();
+		for (i64 left = source.nextRange(0, 9); left > 0; left -= 1) {
+			text.push(characters[source.nextRange(0, characters.length)]);
+			shownText.append(text.last() == 0xE9 ? "é" : string.fromByte(u8(text.last())));
+		}
+		bool withGroups = !pattern.contains(")*") && !pattern.contains(")+") && !pattern.contains("){");
+		string wanted = exactSpans(part, maker.groups, text, withGroups);
+		Expect.equal(spans(pattern, shownText.toString(), withGroups), wanted, f"{pattern} in {shownText.toString()}");
+		matched += wanted.isEmpty ? 0 : 1;
+	}
+	Expect.greaterThan(matched, 200);
+}
+
+/// Each of the million open classes is looked at once.
+@test(timeoutMs = 30000) void aPatternOfOpenClassesTakesAsLongAsItIs() {
+	string open = "[" + "[:".repeat(1000000);
+	Expect.throws(() => {
+		Regex.compile(open);
+	}, "this '[' is never closed");
+	Expect.equal(Expect.notNull(Regex.compile(open + "a]").find("x[")).start, 1);
+}
+
+@test(timeoutMs = 30000) void aGlobOfOpenClassesTakesAsLongAsItIs() {
+	string open = "[".repeat(1000000);
+	Expect.isFalse(Glob.match(open, "["));
+	Expect.isTrue(Glob.match(open + "]", "["));
+	Expect.isTrue(Glob.match("[a[b?", "[a[bc"));
+}
+
+void isNowhere(string where, string needle) {
+	Expect.equal(where.indexOf(needle), -1);
+	Expect.equal(where.lastIndexOf(needle), -1);
+	Expect.isFalse(where.contains(needle));
+	Expect.equal(where.split(needle).length, 1);
+	Expect.isTrue(where.replace(needle, "") == where);
+}
+
+/// Every place in the text has the start of the needle, and only its other end differs.
+@test(timeoutMs = 30000) void aSearchTakesAsLongAsTheTexts() {
+	string text = "a".repeat(4000000);
+	string pairs = "ab".repeat(2000000);
+	// The needle's ends fit at every place, and a byte beside one of them doesn't, so each place takes a short look.
+	for needle in ["ab" + "a".repeat(20), "a".repeat(20) + "ba", "a" + "b".repeat(20) + "a"] {
+		isNowhere(text, needle);
+	}
+	for needle in ["a".repeat(2000000) + "b", "b" + "a".repeat(2000000), "ab".repeat(1000000) + "bb", "aa" + "ab".repeat(1000000)] {
+		isNowhere(text, needle);
+		isNowhere(pairs, needle);
+	}
+}
+
+@test void splitByNothingGivesWholeCharacters() {
+	Expect.equalItems("é".split(""), ["é"]);
+	Expect.equalItems("aé中😀b".split(""), ["a", "é", "中", "😀", "b"]);
+	Expect.equalItems("e\u{301}".split(""), ["e", "\u{301}"]);
+	Expect.equalItems("abc".split(""), ["a", "b", "c"]);
+	Expect.equal(string.join("".split(""), "|"), "");
+}

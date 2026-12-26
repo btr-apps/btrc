@@ -1,0 +1,145 @@
+//! What a main thread that must not wait has for its work: timers, queues that start no threads, and objects that only jobs have.
+
+import Library.Core.Concurrency.{Atomic, JobQueue, JobTable, MainQueue, Parallel, Timer};
+import Library.Core.Time.Clock;
+import Library.Testing.Expect;
+
+/// Waits until `isSo`, at most ten seconds.
+bool waitFor(Function<bool()> isSo) {
+	i64 end = Clock.monotonicNanos() + 10000000000;
+	while (!isSo() && Clock.monotonicNanos() < end) {
+		MainThread.waitForValues(1000000);
+	}
+	return isSo();
+}
+
+@test(timeoutMs = 30000) void aTimerCallsOnceForEachTimeThatItIsSetAndNotBefore() {
+	Atomic<i64> calls = Atomic<i64>(0);
+	Atomic<i64> at = Atomic<i64>(0);
+	Timer timer = Timer(() => {
+		at.set(Clock.monotonicNanos());
+		calls.add(1);
+	});
+	i64 begin = Clock.monotonicNanos();
+	timer.setAfter(20000000);
+	Expect.isTrue(waitFor(() => calls.get() == 1));
+	Expect.greaterOrEqual(at.get() - begin, 20000000);
+	// The later time counts, in both directions. The timer may have been due just before it was set again.
+	timer.setAfter(1000000);
+	timer.setAfter(3600000000000);
+	Clock.sleepMillis(30);
+	i64 before = calls.get();
+	Expect.lessOrEqual(before, 2);
+	timer.setAfter(1000000);
+	Expect.isTrue(waitFor(() => calls.get() > before));
+	Expect.equal(calls.get(), before + 1);
+	timer.setAfter(3600000000000);
+	timer.clear();
+	Clock.sleepMillis(5);
+	Expect.equal(calls.get(), before + 1);
+	// A time that never comes doesn't overflow.
+	timer.setAfter(I64_MAX);
+	Clock.sleepMillis(5);
+	Expect.equal(calls.get(), before + 1);
+}
+
+@test(timeoutMs = 30000) void aTimerThatHasEndedNeverCallsAgain() {
+	Atomic<i64> late = Atomic<i64>(0);
+	for (i64 i = 0; i < 2000; i += 1) {
+		Atomic<bool> isOver = Atomic<bool>(false);
+		if (true) {
+			Timer timer = Timer(() => {
+				if (isOver.get()) {
+					late.add(1);
+				}
+			});
+			timer.setAfter(i % 50 * 1000);
+			Clock.sleepNanos(i % 7 * 5000);
+		}
+		isOver.set(true);
+	}
+	Clock.sleepMillis(5);
+	Expect.equal(late.get(), 0);
+}
+
+@test(timeoutMs = 30000) void manyThreadsSetManyTimers() {
+	Vector<Atomic<i64>> calls = [];
+	Vector<Timer> timers = [];
+	for (i64 i = 0; i < 64; i += 1) {
+		Atomic<i64> count = Atomic<i64>(0);
+		calls.push(count);
+		timers.push(Timer(() => { count.add(1); }));
+	}
+	Parallel.forRange(0, 6400, (i64 i) => { timers[i % 64].setAfter(i % 100 * 1000); });
+	Expect.isTrue(waitFor(() => {
+		for count in calls {
+			if (count.get() == 0) {
+				return false;
+			}
+		}
+		return true;
+	}));
+}
+
+/// A handler can't wait, and so it can't start threads.
+@ui UnstartedJobQueue<i64> made(MainSender<i64> sender) {
+	return UnstartedJobQueue<i64>(JobGroup(), 128, (i64 number, RunningJob _job) => { sender.send(number); });
+}
+
+@test(timeoutMs = 30000) void aHandlerMakesAQueueWhoseJobsRunOnceTheThreadsAreThere() {
+	i64 sum = 0;
+	MainQueue<i64> results = MainQueue<i64>((number) => { sum += number; });
+	UnstartedJobQueue<i64> jobs = made(results.sender);
+	for (i64 i = 1; i <= 100; i += 1) {
+		jobs.add(i);
+	}
+	Expect.isTrue(waitFor(() => sum == 5050));
+	jobs.close();
+	Expect.isTrue(jobs.add(1).isNone);
+}
+
+class Kept {
+	static Atomic<i64> open = Atomic<i64>(0);
+	public i64 sum = 0;
+	public Kept() { Kept.open.add(1); }
+	@send ~Kept() { Kept.open.add(-1); }
+}
+
+class Places {
+	static JobTable<Kept> all = JobTable<Kept>();
+}
+
+/// Each of 40 queues adds the numbers up to 100 to an object of its own, all at once.
+@test(timeoutMs = 30000) void anObjectOfATableEndsInTheJobThatLetsGoOfIt() {
+	Vector<JobQueue<i64>> queues = [];
+	Vector<i64> numbers = [];
+	Atomic<i64> done = Atomic<i64>(0);
+	Atomic<i64> right = Atomic<i64>(0);
+	for (i64 i = 0; i < 40; i += 1) {
+		i64 number = newJobNumber();
+		numbers.push(number);
+		queues.push(JobQueue<i64>(JobGroup(1), 128, (i64 step, RunningJob _job) => {
+			Kept kept = Places.all.tryTake(number) || Kept();
+			kept.sum += step;
+			if (step < 100) {
+				Places.all.put(number, kept);
+				return;
+			}
+			right.add(kept.sum == 5050 ? 1 : 0);
+			done.add(1);
+		}));
+	}
+	for (i64 step = 1; step <= 100; step += 1) {
+		for queue in queues {
+			queue.add(step);
+		}
+	}
+	Expect.isTrue(waitFor(() => done.get() == 40));
+	Expect.isTrue(waitFor(() => Kept.open.get() == 0));
+	Expect.equal(right.get(), 40);
+	Places.all.put(numbers[0], Kept());
+	Places.all.put(numbers[1], Kept());
+	Expect.isFalse(Places.all.tryTake(numbers[1]) == null);
+	Expect.isTrue(Places.all.tryTake(numbers[1]) == null);
+	Places.all.tryTake(numbers[0]);
+}

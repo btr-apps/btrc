@@ -1,0 +1,202 @@
+//! Numbers with as many digits as a test needs. The tests check the standard library against them, so nothing here calls Math's functions.
+
+import Library.Crypto.BigInt;
+
+/// `size * 2^exponent`, or the negative of it. Sums and products have every digit; only `rounded`, `over` and `dividedBy` drop some.
+struct Exact {
+	const BigInt size;
+	const i64 exponent;
+	const bool isNegative;
+
+	/// The value of a number that isn't infinite.
+	static Exact of(f64 value) {
+		u64 bits = Math.f64ToBits(value);
+		u64 stored = (bits >> 52) & 2047;
+		u64 fraction = bits & ((u64(1) << 52) - 1);
+		return Exact(BigInt.fromU64(stored == 0 ? fraction : fraction | (u64(1) << 52)), Math.max(i64(stored), 1) - 1075, (bits >> 63) != 0);
+	}
+
+	static Exact whole(u64 value) {
+		return Exact(BigInt.fromU64(value), 0, false);
+	}
+
+	/// `2^exponent`.
+	static Exact power(i64 exponent) {
+		return Exact(BigInt.one(), exponent, false);
+	}
+
+	i64 sign { get => self.size.isZero ? 0 : self.isNegative ? -1 : 1; }
+
+	/// The number is at least `2^(magnitude - 1)` and less than `2^magnitude`, whatever its sign.
+	i64 magnitude { get => self.size.bitLength + self.exponent; }
+
+	Exact absolute { get => Exact(self.size, self.exponent, false); }
+
+	Exact negated { get => Exact(self.size, self.exponent, !self.isNegative); }
+
+	Exact operator +(Exact other) {
+		if (self.size.isZero) {
+			return other;
+		}
+		if (other.size.isZero) {
+			return self;
+		}
+		i64 low = Math.min(self.exponent, other.exponent);
+		BigInt mine = self.size.shiftLeft(self.exponent - low);
+		BigInt others = other.size.shiftLeft(other.exponent - low);
+		if (self.isNegative == other.isNegative) {
+			return Exact(mine + others, low, self.isNegative);
+		}
+		return mine < others ? Exact(others - mine, low, other.isNegative) : Exact(mine - others, low, self.isNegative);
+	}
+
+	Exact operator -(Exact other) {
+		return self + other.negated;
+	}
+
+	Exact operator *(Exact other) {
+		return Exact(self.size * other.size, self.exponent + other.exponent, self.isNegative != other.isNegative);
+	}
+
+	bool operator <(Exact other) {
+		return (self - other).sign < 0;
+	}
+
+	/// The first `bits` bits of the number.
+	Exact rounded(i64 bits = 256) {
+		i64 extra = self.size.bitLength - bits;
+		return extra > 0 ? Exact(self.size.shiftRight(extra), self.exponent + extra, self.isNegative) : self;
+	}
+
+	/// The first `bits` bits, or some more, of the quotient by a number below 2^56, by long division with one byte after the other.
+	Exact over(u64 divisor, i64 bits = 256) {
+		i64 shift = Math.max(bits + 64 - self.size.bitLength, 0);
+		BigInt shifted = self.size.shiftLeft(shift);
+		MemoryRange<u8> digits = shifted.toLittleEndian((shifted.bitLength + 7) / 8);
+		u64 rest = 0;
+		for (i64 i = digits.length - 1; i >= 0; i -= 1) {
+			rest = (rest << 8) | u64(digits[i]);
+			digits[i] = u8(rest / divisor);
+			rest %= divisor;
+		}
+		return Exact(BigInt.fromLittleEndian(digits), self.exponent - shift, self.isNegative);
+	}
+
+	/// The first `bits` bits of the quotient.
+	Exact dividedBy(Exact divisor, i64 bits = 256) {
+		i64 shift = Math.max(bits + divisor.size.bitLength - self.size.bitLength, 0) + 1;
+		var (quotient, rest) = self.size.shiftLeft(shift).divMod(divisor.size);
+		return Exact(quotient, self.exponent - shift - divisor.exponent, self.isNegative != divisor.isNegative);
+	}
+
+	/// The largest whole number that isn't above this one, which isn't negative.
+	BigInt floor() {
+		return self.exponent < 0 ? self.size.shiftRight(-self.exponent) : self.size.shiftLeft(self.exponent);
+	}
+
+	/// The nearest `f64`, for a number whose size is neither tiny nor huge.
+	f64 nearest() {
+		BigInt twice = self.size.shiftLeft(64).shiftRight(self.size.bitLength + 64 - 54);
+		u64 digits = ((u64(twice.limbAt(1)) << 32 | u64(twice.limbAt(0))) + 1) >> 1;
+		f64 value = f64(digits);
+		for (i64 left = self.magnitude - 53; left != 0; left += left < 0 ? 1 : -1) {
+			value *= left < 0 ? 0.5 : 2.0;
+		}
+		return self.isNegative ? -value : value;
+	}
+
+	/// The distance from this number to the next one that an `f64` can have.
+	Exact unit { get => Exact.power(Math.max(self.magnitude - 53, -1074)); }
+}
+
+/// Exponentials, logarithms, sines and cosines by their series, to 250 bits.
+class ExactFunctions {
+	const Exact ln2;
+	const Exact ln10;
+	private const Exact ln2InOne;
+	/// Half of pi with 1,400 bits, which is enough for the angle of the largest `f64`, and the turns by a quarter that a radian has.
+	const Exact quarter;
+	private const Exact quartersOfOne;
+
+	ExactFunctions() {
+		// ln((1 + t) / (1 - t)) = 2 (t + t^3 / 3 + t^5 / 5 ...): for 2, t is 1/3, and for 10/8 it is 1/9.
+		self.ln2 = ExactFunctions.odd(3, false, 320) * Exact.power(1);
+		self.ln2InOne = Exact.whole(1).dividedBy(self.ln2);
+		self.ln10 = self.ln2 * Exact.whole(3) + ExactFunctions.odd(9, false, 320) * Exact.power(1);
+		// John Machin, 1706: pi / 4 = 4 arctan(1/5) - arctan(1/239).
+		self.quarter = (ExactFunctions.odd(5, true, 1500) * Exact.whole(4) - ExactFunctions.odd(239, true, 1500)) * Exact.power(1);
+		self.quartersOfOne = Exact.whole(1).dividedBy(self.quarter, 1400);
+	}
+
+	/// `t + t^3 / 3 + t^5 / 5 ...` with `t = 1 / inverse`, or with every other sign turned, which is the arctangent.
+	private static Exact odd(u64 inverse, bool alternates, i64 bits) {
+		Exact power = Exact.whole(1).over(inverse, bits);
+		Exact sum = power;
+		for (u64 index = 3; power.magnitude > -bits; index += 2) {
+			power = power.over(inverse * inverse, bits).rounded(bits);
+			if (alternates) {
+				power = power.negated;
+			}
+			sum = (sum + power.over(index, bits)).rounded(bits);
+		}
+		return sum;
+	}
+
+	Exact exp(Exact x) {
+		BigInt whole = (x.absolute * self.ln2InOne).floor();
+		i64 turns = i64(whole.limbAt(0)) + (x.isNegative ? 1 : 0);
+		turns = x.isNegative ? -turns : turns;
+		Exact rest = (x - self.ln2 * Exact(BigInt.fromU64(u64(turns < 0 ? -turns : turns)), 0, turns < 0)).rounded();
+		Exact term = Exact.whole(1);
+		Exact sum = term;
+		for (u64 index = 1; !term.size.isZero && term.magnitude > -256; index += 1) {
+			term = (term * rest).over(index).rounded();
+			sum = (sum + term).rounded();
+		}
+		return sum * Exact.power(turns);
+	}
+
+	/// The logarithm of a number above zero.
+	Exact ln(Exact x) {
+		i64 turns = x.magnitude;
+		Exact part = x * Exact.power(-turns);
+		if (part < Exact.of(0.7)) {
+			part = part * Exact.power(1);
+			turns -= 1;
+		}
+		Exact t = (part - Exact.whole(1)).dividedBy(part + Exact.whole(1));
+		Exact square = (t * t).rounded();
+		Exact power = t;
+		Exact sum = t;
+		for (u64 index = 3; !power.size.isZero && power.magnitude > sum.magnitude - 256; index += 2) {
+			power = (power * square).rounded();
+			sum = (sum + power.over(index)).rounded();
+		}
+		return sum * Exact.power(1) + self.ln2 * Exact(BigInt.fromU64(u64(turns < 0 ? -turns : turns)), 0, turns < 0);
+	}
+
+	(Exact, Exact) sineAndCosine(Exact x) {
+		BigInt turns = (x.absolute * self.quartersOfOne).floor();
+		Exact rest = (x.absolute - self.quarter * Exact(turns, 0, false)).rounded();
+		Exact square = (rest * rest).rounded().negated;
+		Exact sine = ExactFunctions.series(rest, square, 2);
+		Exact cosine = ExactFunctions.series(Exact.whole(1), square, 1);
+		u32 quarters = turns.limbAt(0) & 3;
+		// A quarter of a turn further, the sine is what the cosine was, and the cosine is the negative of the sine.
+		Exact turnedSine = quarters % 2 == 0 ? sine : cosine;
+		Exact turnedCosine = quarters % 2 == 0 ? cosine : sine;
+		bool isSineNegative = (quarters >= 2) != x.isNegative;
+		return (isSineNegative ? turnedSine.negated : turnedSine, quarters == 1 || quarters == 2 ? turnedCosine.negated : turnedCosine);
+	}
+
+	/// `first`, then each term the one before it times `square / (index * (index + 1))`, with every second index.
+	private static Exact series(Exact first, Exact square, u64 from) {
+		Exact term = first;
+		Exact sum = first;
+		for (u64 index = from; !term.size.isZero && term.magnitude > first.magnitude - 256; index += 2) {
+			term = (term * square).over(index * (index + 1)).rounded();
+			sum = (sum + term).rounded();
+		}
+		return sum;
+	}
+}

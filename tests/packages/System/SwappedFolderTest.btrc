@@ -1,0 +1,46 @@
+//! A folder that another program swaps for a link while it's deleted. Only POSIX has the call that swaps two names.
+
+import Library.Core.Concurrency.{Atomic, Task};
+import Library.System.{Directory, File};
+import Library.Testing.{Expect, Test};
+import SystemTests.RawExchange;
+import SystemTests.Room;
+
+/// Linux says RENAME_EXCHANGE and Apple RENAME_SWAP: it's the same number.
+const u32 SWAPS = 2;
+
+@test(timeoutMs = 120000) void removeAllDoesNotFollowAFolderThatIsSwappedForALink() {
+	Test.needs(TestNeed.POSIX);
+	Room room = Room();
+	Vector<string> names = [];
+	for (i64 i = 0; i < 200; i += 1) {
+		names.push(f"f{i}");
+		room.write(f"outside/f{i}", "outside");
+	}
+	names.sort();
+	string folder = room.at("d/sub");
+	string link = room.at("link");
+	for (i64 round = 0; round < 10; round += 1) {
+		room.link(room.at("outside"), "link");
+		for name in names {
+			room.write(f"d/sub/{name}");
+		}
+		Atomic<bool> isDone = Atomic<bool>(false);
+		// Neither name is ever missing for others. The call does nothing if one of them is.
+		VoidTask swapping = spawn(() => {
+			while (!isDone.get()) {
+				exchangeNames(i32(AT_FDCWD()), folder, i32(AT_FDCWD()), link, SWAPS);
+			}
+		});
+		try {
+			Directory.removeAll(room.at("d"));
+		} catch (PlatformError swapped) {
+			// It may find something else than what it has just seen there.
+		} finally {
+			isDone.set(true);
+			swapping.join();
+		}
+		Expect.equalItems(room.names("outside"), names);
+		shell("for each in d link; do if [ -L $each ]; then rm $each; else rm -rf $each; fi; done");
+	}
+}

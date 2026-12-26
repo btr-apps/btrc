@@ -1,0 +1,33 @@
+//! What is in a popover or a dialog lies over the rest of the window, and is no fault of the layout.
+
+import Library.Core.Collections.Handle;
+import Library.Geometry.Rect;
+import Library.Image.Color;
+import Library.Testing.Expect;
+import Library.Testing.UI.LayoutAudit;
+import Library.UI.ControlCatalog;
+import Library.UI.Inspection;
+import Library.UI.View.View;
+
+UIInspectNode shown(Handle<View> handle, Handle<View> parent, ControlKind kind, Rect frame) {
+	return UIInspectNode(handle, parent, f"n{handle}", kind, controlRole(kind), "", "Hi", 0.0, false, true, true, false, frame, 0, 13.0, Color.white, Color(32, 32, 32));
+}
+
+/// What the audit says of a window with a label, a popover and a dialog, and `inside`.
+string overlap(Vector<UIInspectNode> inside) {
+	Vector<UIInspectNode> all = [shown(Handle(1), Handle(), ControlKind.Window, Rect(0.0, 0.0, 640.0, 400.0)), shown(Handle(2), Handle(1), ControlKind.Label, Rect(10.0, 10.0, 200.0, 40.0)),
+		shown(Handle(3), Handle(1), ControlKind.Popover, Rect(0.0, 0.0, 300.0, 200.0)), shown(Handle(4), Handle(1), ControlKind.Dialog, Rect(20.0, 20.0, 300.0, 200.0))];
+	for each in inside {
+		all.push(each);
+	}
+	LayoutAuditReport report = LayoutAudit.auditNodes(all, 640.0, 400.0);
+	return string.join(report.violations.map<string>((each) => each.code), " ");
+}
+
+@test void onlyWhatIsInTheSamePopoverOverlaps() {
+	Rect first = Rect(30.0, 30.0, 100.0, 30.0);
+	Rect second = Rect(60.0, 40.0, 100.0, 30.0);
+	Expect.equal(overlap([shown(Handle(5), Handle(3), ControlKind.Label, first), shown(Handle(6), Handle(3), ControlKind.Label, second)]), "sibling_overlap", "in one popover");
+	Expect.equal(overlap([shown(Handle(5), Handle(4), ControlKind.Label, first), shown(Handle(6), Handle(4), ControlKind.Label, second)]), "sibling_overlap", "in one dialog");
+	Expect.equal(overlap([shown(Handle(5), Handle(3), ControlKind.Label, first), shown(Handle(6), Handle(4), ControlKind.Label, second)]), "", "in two");
+}

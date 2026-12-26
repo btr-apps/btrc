@@ -1,0 +1,153 @@
+//! Values that jobs hand to the main thread, while jobs are cancelled and queues close or end on another thread.
+
+import Library.Core.Collections.Handle;
+import Library.Core.Concurrency.{Atomic, JobQueue, MainQueue, MainReceivers, Parallel, Task, WriteWatchers};
+import Library.Core.Memory.Runtime;
+import Library.Core.Reactive.{Bindings, State};
+import Library.Core.Text.TextBuffer;
+import Library.Core.Time.Clock;
+import Library.Testing.Expect;
+
+class Ends {
+	Atomic<i64> ends;
+	public Ends(Atomic<i64> ends) { self.ends = ends; }
+	public ~Ends() { self.ends.add(1); }
+	@send public void keep() {}
+}
+
+class Tally {
+	const Atomic<i64> made = Atomic<i64>(0);
+	const Atomic<i64> ended = Atomic<i64>(0);
+	Tally() {}
+	@exclusive @send Ends make() {
+		self.made.add(1);
+		return Ends(self.ended);
+	}
+}
+
+/// What a window has: a text that each value changes, and what it keeps.
+class Panel {
+	string text = "";
+	const TextBuffer buffer = TextBuffer();
+	i64 taken = 0;
+	/// How often it allocated to show a number.
+	i64 allocations = 0;
+	Ends? last = null;
+	const Ends own;
+
+	Panel(Ends own) { self.own = own; }
+
+	void take(Ends value) {
+		self.last = value;
+		self.show(self.taken + 1);
+	}
+
+	void show(i64 number) {
+		i64 before = Runtime.allocationCount();
+		self.taken = number;
+		self.text = self.buffer.write(f"value {number}");
+		self.allocations += Runtime.allocationCount() - before;
+	}
+}
+
+/// A job that sends a value, and that can be the last one to have the queue.
+struct Hand {
+	MainSender<Ends> sender;
+	MainQueue<Ends>? queue;
+}
+
+/// In each round, jobs send values to a queue of the main thread. Meanwhile the main thread takes some, cancels jobs, and closes the queue
+/// or lets go of it, so that it ends on another thread. Then no value, panel or queue is left.
+void handValues(i64 rounds) {
+	Tally tally = Tally();
+	i64 taken = 0;
+	for (i64 round = 0; round < rounds; round += 1) {
+		Panel panel = Panel(tally.make());
+		MainQueue<Ends>? queue = MainQueue<Ends>((value) => { panel.take(value); });
+		JobGroup group = JobGroup();
+		JobQueue<Hand> jobs = JobQueue<Hand>(group, 64, (Hand hand, RunningJob _job) => {
+			hand.sender.send(tally.make());
+		});
+		Vector<Handle<Hand>> given = [];
+		if (queue != null) {
+			for (i64 i = 0; i < 48; i += 1) {
+				given.push(jobs.add(Hand(queue.sender, i % 7 == 0 ? queue : null)));
+			}
+		}
+		// Another moment in each round.
+		i64 until = Clock.monotonicNanos() + round % 50 * 1000;
+		while (Clock.monotonicNanos() < until) {}
+		MainThread.takeAll();
+		for (i64 i = round % 5; i < given.length; i += 5) { jobs.cancel(given[i]); }
+		if (round % 3 == 0) {
+			queue?.close();
+		} else if (round % 3 == 1) {
+			queue = null;
+		}
+		MainThread.takeAll();
+		if (round % 2 == 0) { jobs.close(); }
+		while (group.waitingCount > 0) { MainThread.waitForValues(100000); }
+		taken += panel.taken;
+	}
+	for (i64 wait = 0; wait < 500 && tally.ended.get() < tally.made.get(); wait += 1) {
+		Clock.sleepMillis(10);
+		MainThread.takeAll();
+	}
+	Expect.equal(tally.ended.get(), tally.made.get());
+	Expect.greaterThan(taken, 0);
+}
+
+/// Jobs that still send when `main` returns, to a queue that the program keeps. They don't stop between two values unless many wait.
+class Working implements IKeptByProgram {
+	const Panel panel;
+	MainQueue<Ends> queue;
+	JobQueue<i64> jobs;
+
+	Working() {
+		Tally tally = Tally();
+		Panel panel = Panel(tally.make());
+		MainQueue<Ends> queue = MainQueue<Ends>((value) => { panel.take(value); });
+		MainSender<Ends> sender = queue.sender;
+		self.panel = panel;
+		self.queue = queue;
+		self.jobs = JobQueue<i64>(JobGroup(), 8, (i64 _number, RunningJob job) => {
+			while (!job.isStale) {
+				if (tally.made.get() - tally.ended.get() < 1000) { sender.send(tally.make()); } else { Clock.sleepMillis(1); }
+			}
+		});
+	}
+
+	void begin() {
+		for (i64 i = 0; i < 8; i += 1) { self.jobs.add(i); }
+		while (self.panel.taken == 0) { MainThread.waitForValues(1000000); }
+	}
+}
+
+/// How often a panel allocates that shows a number, after the threads of the pool have used the pool.
+i64 allocationsOfAPanel() {
+	Tally tally = Tally();
+	Panel panel = Panel(tally.make());
+	MainQueue<i64> queue = MainQueue<i64>((value) => { panel.show(value); });
+	Atomic<i64> sum = Atomic<i64>(0);
+	@send Function<void(i64)> add = (i64 i) => { sum.add(i); };
+	Parallel.forRange(0, 1000, add);
+	for (i64 number = 1000; number < 1100; number += 1) {
+		panel.allocations = number == 1010 ? 0 : panel.allocations;
+		queue.sender.send(number);
+		MainThread.takeAll();
+	}
+	return panel.allocations;
+}
+
+/// The program ends while eight jobs still send. tests/test_main_queue.py runs this once more with the sanitizers of the C compiler.
+@test(timeoutMs = 120000) void eachValueIsTakenOrDroppedOnce() {
+	handValues(2000);
+	Working working = Working();
+	working.begin();
+	MainThread.keep(working);
+}
+
+/// A shared text can't be written in place, so each value would allocate.
+@test void whatTakesTheValuesIsNotSharedWithThePool() {
+	Expect.equal(allocationsOfAPanel(), 0);
+}

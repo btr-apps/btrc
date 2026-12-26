@@ -1,0 +1,135 @@
+//! Values that go in packets and lists: their sizes in memory, when two are the same, and writing them where nothing may allocate.
+
+import Library.Commands.{Command, Commands, Field, Parameter};
+import Library.Core.Bytes.Bytes;
+import Library.Core.Data.JSON;
+import Library.Core.Math.ParameterRange;
+import Library.Hardware.{Bluetooth, Gamepad, HID, PacketHeaders, USB};
+import Library.Image.{Exif, ExifTables, RawImage};
+import Library.Scripting.{Bytecode, Opcode};
+import Library.System.{Env, File, PowerState, ProcessMetrics};
+import Library.Testing.Expect;
+
+u64 hashViaInterface(IHashable h) {
+	return h.hashCode();
+}
+
+@layout(little) struct ReportHeader {
+	u8 id = 0;
+	u8 kind = 0;
+	u16 length = 0;
+}
+
+@realtime bool realtimePacketRoundTrip(MemoryRange<u8> buf) {
+	ReportHeader hdr = ReportHeader(u8(7), u8(2), u16(512));
+	if (!buf.tryWrite(4, hdr)) {
+		return false;
+	}
+	ReportHeader? dec = buf.tryRead<ReportHeader>(4);
+	if (dec == null || !(dec == hdr)) {
+		return false;
+	}
+	if (buf.tryWrite(buf.length - 2, hdr) || buf.tryWrite(-1, hdr)) {
+		return false;
+	}
+	bool codecOpsOk = Bytes.tryWriteU64BE(buf, 0, u64(0x0102030405060708))
+		&& (Bytes.tryReadU64BE(buf, 0) || u64(0)) == u64(0x0102030405060708)
+		&& Bytes.tryReadU64BE(buf, buf.length - 4) == null
+		&& !Bytes.tryWriteU64BE(buf, buf.length - 4, u64(1))
+		&& Bytes.tryWriteF64LE(buf, 8, 3.25)
+		&& (Bytes.tryReadF64LE(buf, 8) || 0.0) == 3.25;
+	return codecOpsOk && buf.tryRead<ReportHeader>(buf.length - 2) == null;
+}
+
+@realtime bool verifyRealtimeConstructors() {
+	GamepadState gs = GamepadState();
+	HIDReportItem hi = HIDReportItem(HIDItemType.Main, u8(8), u8(1), u32(2), i32(2));
+	HIDReportField hf = HIDReportField(HIDReportKind.Input, u8(0), u16(1), u32(1), u32(2), i32(-127), i32(127), u32(8), u32(2), u32(2));
+	USBEndpointInfo ep = USBEndpointInfo(u8(0x81), u8(1), USBDirection.In, USBTransferType.Bulk, u16(64), u8(1));
+	FileInfo fi = FileInfo(128, true, false, false, u32(0o644), 1000, u32(501));
+	ProcessSnapshot ps = ProcessSnapshot(4096, 100, 200, 3);
+	ProcessDelta pd = ProcessDelta(512, 50, 100, 1);
+	ScriptInstruction si = ScriptInstruction(ScriptOpcode.Add, 1, 2, 3);
+	return gs == GamepadState() && hi == HIDReportItem(HIDItemType.Main, u8(8), u8(1), u32(2), i32(2))
+		&& hf == HIDReportField(HIDReportKind.Input, u8(0), u16(1), u32(1), u32(2), i32(-127), i32(127), u32(8), u32(2), u32(2))
+		&& ep == USBEndpointInfo(u8(0x81), u8(1), USBDirection.In, USBTransferType.Bulk, u16(64), u8(1))
+		&& fi == FileInfo(128, true, false, false, u32(0o644), 1000, u32(501))
+		&& ps == ProcessSnapshot(4096, 100, 200, 3) && pd == ProcessDelta(512, 50, 100, 1)
+		&& si == ScriptInstruction(ScriptOpcode.Add, 1, 2, 3);
+}
+
+/// The sizes in memory of values that programs keep many of.
+@test void sizesInMemory() {
+	Expect.equal(@sizeOf<BLEAddress>(), 8);
+	Expect.equal(@sizeOf<BluetoothUUID>(), 16);
+	Expect.equal(@sizeOf<HIDReportItem>(), 16);
+	Expect.equal(@sizeOf<GamepadState>(), 40);
+	Expect.equal(@sizeOf<ExifEntry>(), 48);
+	Expect.equal(@sizeOf<ScriptInstruction>(), 32);
+	Expect.equal(@sizeOf<PlatformInfo>(), 1);
+	Expect.equal(@sizeOf<FileInfo>(), 32);
+	Expect.equal(@sizeOf<PowerState>(), 6);
+}
+
+@test void whenTwoValuesAreTheSame() {
+	BLEAddress pubAddr = BLEAddress.parse("AA:BB:CC:DD:EE:FF", BLEAddressType.Public);
+	BLEAddress rndAddr = BLEAddress.parse("AA:BB:CC:DD:EE:FF", BLEAddressType.Random);
+	MemoryRange<u8> pdu = MemoryRange.allocate<u8>(8);
+	pdu[0] = 0x40; pdu[1] = 6;
+	pdu[2] = 0xFF; pdu[3] = 0xEE; pdu[4] = 0xDD; pdu[5] = 0xCC; pdu[6] = 0xBB; pdu[7] = 0xAA;
+	BLEAdvPacket parsedPDU = BLEAdvPacket.parsePDU(pdu, 0);
+	BLEAddress? pduAddr = parsedPDU.advertiserAddress;
+	Map<BluetoothUUID, i64> uuidMap = Map<BluetoothUUID, i64>();
+	BluetoothUUID u1 = BluetoothUUID.fromShort16(u16(0x180F));
+	BluetoothUUID u2 = BluetoothUUID.parse("180f");
+	uuidMap[u1] = 99;
+	MemoryRange<u8> adBytes = MemoryRange.allocate<u8>(2);
+	adBytes[0] = 1; adBytes[1] = 2;
+	BLEAdStructure ad1 = BLEAdStructure(u8(0x01), adBytes);
+	BLEAdStructure ad2 = BLEAdStructure(u8(0x01), adBytes);
+	ExifEntry ex1 = ExifEntry(u16(ExifTag.Orientation), ExifFieldType.Short, u32(1), ExifValue.Unsigned(u64(6)));
+	ExifEntry ex2 = ExifEntry(u16(ExifTag.Orientation), ExifFieldType.Short, u32(1), ExifValue.Unsigned(u64(6)));
+	CameraColorProfile cp1 = CameraColorProfile.linearSRGB(0.0, 65535.0);
+	CameraColorProfile cp2 = CameraColorProfile.linearSRGB(0.0, 65535.0);
+	Commands commands = Commands();
+	CommandParameter src = CommandParameter("src", description = "input", positional = true);
+	Expect.isTrue(pubAddr != rndAddr);
+	Expect.isTrue(pubAddr.toString() == "AA:BB:CC:DD:EE:FF");
+	Expect.isTrue(f"{pubAddr}" == "AA:BB:CC:DD:EE:FF");
+	Expect.isTrue(pduAddr != null);
+	Expect.isTrue(pduAddr == rndAddr);
+	Expect.isTrue(pduAddr.addressType == BLEAddressType.Random);
+	Expect.isTrue(u1 == u2);
+	Expect.isTrue(u1.hashCode() == u2.hashCode());
+	Expect.isTrue(hashViaInterface(u1) == u1.hashCode());
+	Expect.isTrue((uuidMap[u2] || -1) == 99);
+	Expect.isTrue(ad1 == ad2);
+	Expect.isTrue(ex1 == ex2);
+	Expect.isTrue(ex1.tag == ExifTag.Orientation);
+	Expect.isTrue(ex1.tagName == "Orientation");
+	Expect.isTrue(cp1 == cp2);
+	Expect.isTrue(PlatformInfo.current() == PlatformInfo.current());
+	Expect.isTrue(PowerState(BatteryStatus.Full, u8(100), true, false, true) == PowerState(BatteryStatus.Full, u8(100), true, false, true));
+	Expect.isTrue(commands.number("gain", "Gain", 0.5).range == ParameterRange(0.0, 1.0, 0.5));
+	Expect.isTrue(commands.number("cutoff", "Cutoff", 0.5, max = 2.0).range != ParameterRange(0.0, 1.0, 0.5));
+	Expect.isTrue(commands.text("title", "Title", "Untitled").value == "Untitled");
+	Expect.isTrue(src.name == "src");
+	Expect.isTrue(src.required);
+	Expect.isTrue(src.positional);
+	Expect.isTrue(src.accepts(JSONValue.Text("a.btrc")));
+	Expect.isTrue(!src.accepts(JSONValue.Int(1)));
+}
+
+/// The bytes that a function without allocations writes are those of the layout.
+@test void aHeaderInAPacket() {
+	MemoryRange<u8> wire = MemoryRange.allocate<u8>(16);
+	bool rtCodecOk = realtimePacketRoundTrip(wire);
+	ReportHeader hEnc = ReportHeader(u8(7), u8(2), u16(512));
+	MemoryRange<u8> refEnc = MemoryRange.allocate<u8>(Bytes.sizeOf<ReportHeader>());
+	refEnc.write(0, hEnc);
+	MemoryRange<u8> wire2 = MemoryRange.allocate<u8>(16);
+	bool wireMatch = wire2.tryWrite(4, hEnc) && wire2[4] == refEnc[0] && wire2[5] == refEnc[1] && wire2[6] == refEnc[2] && wire2[7] == refEnc[3];
+	Expect.isTrue(rtCodecOk);
+	Expect.isTrue(wireMatch);
+	Expect.isTrue(verifyRealtimeConstructors());
+}
