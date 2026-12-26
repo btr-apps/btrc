@@ -14,6 +14,7 @@ import Library.UI.Backends.UIBackend;
 import Library.UI.ControlCatalog;
 import Library.UI.Input.{Drag, GestureRecognizer, HeldKeys, Keymap};
 import Library.UI.Inspection;
+import Library.UI.Question;
 import Library.UI.FrameBuffer;
 import Library.UI.Theme;
 import Library.UI.ThemeCatalog;
@@ -44,8 +45,14 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 	/// The view that a press was on or in and that takes a drag, and where the press was.
 	Handle<View> draggedNode = Handle();
 	Point dragStart = Point();
-	/// The dialog that asks whether a command should run, or none.
-	Handle<View> question = Handle();
+	/// What the window asks a person now, or null. The system shows it, or a dialog of the library.
+	public Question? question { get; private set; } = null;
+	/// What it asks after that, in this order.
+	private Vector<Question> waiting = [];
+	/// That dialog, or none.
+	private Handle<View> questionView = Handle();
+	/// What had the focus before the question of the system.
+	private Handle<View> focusBefore = Handle();
 	f64 viewportW;
 	f64 viewportH;
 	/// The display that the window is on.
@@ -70,6 +77,8 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 	/// The app that has opened the window with `UI.run`.
 	@weak RunningApp? app = null;
 	private const State<bool> active = State(false);
+	/// With which code of the app the window was built.
+	private i64 patches = Runtime.patchCount();
 	/// The mode that the system, the app or a test has asked for last.
 	private ThemeMode askedTheme;
 
@@ -129,7 +138,7 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 	/// was used last.
 	void takeCommands() {
 		self.commands.askFirst = (command, run) => {
-			@weak(self)?.ask(command, run);
+			@weak(self)?.askBefore(command, run);
 		};
 		self.commands.showError = (command, error) => {
 			@weak(self)?.tell(command, error);
@@ -150,6 +159,8 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 
 	/// How many pixels it has for each point.
 	public f64 backingScale { get => self.display.scale; }
+	/// The room at the edges of the window that the bars of the system, a notch or the keyboard cover now, without the title of the window.
+	public Insets safeArea { get => self.host.safeArea; }
 
 	/// Creates a deterministic headless `DrawnUIBackend` session with explicit hardware/test `displayRefreshHz`.
 	public static UISession headless(i64 width, i64 height, f64 displayRefreshHz, ThemeMode theme = ThemeMode.Dark, f64 backingScale = 1.0, i64 initialCapacity = 128, bool isApple = false) {
@@ -175,24 +186,77 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 		}
 	}
 
-	/// Asks in a dialog whether `command` should run, in place of a question that is still there.
-	private void ask(Command command, @ui Function<void()> run) {
-		if (self.host.tree.isValid(self.question)) {
-			self.host.destroySubtree(self.question);
-		}
-		self.question = askBefore(self.host, command, run);
+	/// Asks whether `command` should run.
+	private void askBefore(Command command, @ui Function<void()> run) {
+		Answer yes = Answer(command.label, command.destructive ? AnswerRole.Destroys : AnswerRole.Usual);
+		self.ask(Question(f"{command.label}?", command.description, [Answer("Cancel", AnswerRole.Cancel), yes], (place) => {
+			if (place == 1) {
+				run();
+			}
+		}));
 	}
 
-	/// Tells in a dialog why `command` failed, in place of a question or another error that is still there.
+	/// Shows `question` as the system's own, or in a dialog of the library where the system has none or the app has a theme. While another
+	/// one is open, it waits until that has gone. The change of a text ends first, so if that fails, the person hears of it before.
+	public void ask(Question question) {
+		self.ensureOpen();
+		try {
+			self.host.endTextEditing();
+		} finally {
+			question.ended = () => {
+				@weak(self)?.endQuestions();
+			};
+			self.waiting.push(question);
+			self.showQuestion();
+		}
+	}
+
+	/// Shows the question that waits the longest, unless one is open.
+	private void showQuestion() {
+		if (self.question != null || self.waiting.isEmpty || self.isClosed) {
+			return;
+		}
+		Question question = self.waiting[0];
+		self.waiting.removeAt(0);
+		self.question = question;
+		IUIQuestions? system = self.host.look.own == null ? self.backend as IUIQuestions? : null;
+		if (system == null || !system.showQuestion(question)) {
+			self.questionView = showDialog(self.host, question);
+			return;
+		}
+		self.focusBefore = self.host.focusedHandle;
+		self.host.setFocus(Handle());
+		self.host.focus.isSystemAsking = true;
+	}
+
+	/// Forgets the questions that have ended. If the window shows one of them, it takes that away, gives the focus back, and shows the next.
+	private void endQuestions() {
+		self.waiting = self.waiting.filter((question) => question.isOpen);
+		Question? shown = self.question;
+		if (shown == null || shown.isOpen) {
+			return;
+		}
+		self.question = null;
+		if (self.host.tree.isValid(self.questionView)) {
+			self.host.destroySubtree(self.questionView);
+		}
+		(self.backend as IUIQuestions?)?.closeQuestion();
+		if (self.host.focus.isSystemAsking) {
+			self.host.focus.isSystemAsking = false;
+			if (self.host.focus.canFocus(self.host, self.focusBefore)) {
+				self.host.setFocus(self.focusBefore);
+			}
+		}
+		self.showQuestion();
+	}
+
+	/// Tells why `command` failed.
 	private void tell(Command command, string error) {
 		if (self.isClosing) {
 			Console.printError(f"'{command.label}' failed while its window closed: {error}");
 			return;
 		}
-		if (self.host.tree.isValid(self.question)) {
-			self.host.destroySubtree(self.question);
-		}
-		self.question = tellFailure(self.host, command, error);
+		self.ask(Question(f"{command.label} didn't work", error, [Answer("OK")], (_place) => {}));
 	}
 
 	/// Hears that a state was written which the window shows.
@@ -202,15 +266,18 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 
 	/// Asks the backend for a frame, unless it has been asked already. What changes while a frame is made is in that frame, or it
 	/// asks at its end.
-	@noThrow private void askForFrame() {
+	@noThrow void askForFrame() {
 		if (!self.isAsked && !self.isInFrame && !self.isClosing && !self.isClosed) {
 			self.isAsked = true;
 			self.backend.askForFrame();
 		}
 	}
 
+	/// Whether live reload has brought newer code since the window was built.
+	private bool isOutdated { get => self.patches != Runtime.patchCount(); }
+
 	/// Whether something has to be shown or moved now.
-	private bool needsFrame { get => self.host.motions.isMoving || self.host.needsSync || self.display.isTimed(self.host.bindings); }
+	private bool needsFrame { get => self.isOutdated || self.host.motions.isMoving || self.host.needsSync || self.display.isTimed(self.host.bindings); }
 
 	/// Makes the frame that the backend was asked for. A person sees it at `seenAt`, in nanoseconds on the clock of
 	/// `Clock.monotonicNanos`, and the animations are where they have to be then. The backend calls it with the display's signal, and
@@ -330,8 +397,21 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 	/// Moves the animations and shows what has changed. Returns how many nodes were arranged.
 	private i64 moveOn(f64 seconds) {
 		self.isAsked = false;
+		self.followPatches();
 		self.host.motions.tick(self.host, seconds);
 		return self.sync();
+	}
+
+	/// Lets the window build what it shows once more if live reload has brought newer code. In any other program this is nothing.
+	private void followPatches() {
+		i64 now = Runtime.patchCount();
+		@ui Function<void()>? renew = self.host.renew;
+		if (now != self.patches) {
+			self.patches = now;
+			if (renew != null) {
+				renew();
+			}
+		}
 	}
 
 	/// Does the jobs that wait until `deadline`. A job only begins if one as long as the last ones would end in time. What is
@@ -425,6 +505,12 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 		self.active.value = isActive;
 	}
 
+	/// Says that a person may be able to have more windows of the app now, or no longer, as when a phone is unfolded or the app moves to another
+	/// display. A backend calls it when `hasManyWindows` may have another answer. "New Window" then comes or goes with it.
+	public void windowsMayHaveChanged() {
+		self.app?.windowsMayHaveChanged();
+	}
+
 	/// Says that this is the window that a person uses now, if the app has several.
 	private void useCommands() {
 		RunningApp? app = self.app;
@@ -514,6 +600,9 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 		if (self.cancelPress()) {
 			return true;
 		}
+		if (self.host.focus.isSystemAsking) {
+			return self.question?.leave() == true;
+		}
 		self.host.focus.follow(self.host);
 		bool isInFront = self.host.focus.isInFront(self.host, self.host.editedNode);
 		bool edited = self.host.cancelTextEditing();
@@ -578,6 +667,11 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 
 	/// Clicks the node that has the focus, as Space and Return do. In a field, Return ends the change of its text.
 	private bool activateFocused() {
+		if (self.host.focus.isSystemAsking) {
+			Question? question = self.question;
+			i64? usual = question != null ? question.usualPlace : null;
+			return question != null && usual != null && question.answer(usual);
+		}
 		Handle<View> focused = self.host.focusedHandle;
 		if (focused.isNone) {
 			return false;
@@ -603,6 +697,27 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 	/// Does what the key `pressed` is for, and returns whether it is for something. A character that is typed into a field isn't
 	/// given to this.
 	bool pressKey(KeyChord pressed) {
+		bool isTaken = self.useKey(pressed);
+		self.finishInput();
+		return isTaken;
+	}
+
+	/// Brings the controls and the focus up to date with what a person has just done, so that their next key or press finds them so, however
+	/// long the next picture takes. Otherwise a letter right after Tab would go into the field before. The keys, presses and clicks that
+	/// the session gets end with this. A backend calls it after those that a control of the system has handled, and not after each
+	/// movement of a pointer. What it does, the next frame needn't do any more. When nothing has changed it does nothing.
+	public void finishInput() {
+		if (self.isClosed || self.isInFrame || !self.host.needsSync) {
+			return;
+		}
+		try {
+			self.sync();
+		} catch (IError error) {
+			self.report(error);
+		}
+	}
+
+	private bool useKey(KeyChord pressed) {
 		self.useCommands();
 		switch (self.keymap.press(pressed, self.commands, self.isAppleShortcuts, self.host.hasDialog)) {
 			case KeyDispatchOutcome.FocusNext:
@@ -654,6 +769,26 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 
 	public bool dispatchEvent(UISyntheticEvent ev) {
 		self.ensureOpen();
+		bool isTaken = self.handle(ev);
+		switch (ev) {
+			case UISyntheticEvent.Click(_target, _held):
+				self.finishInput();
+			case UISyntheticEvent.DoubleClick(_target):
+				self.finishInput();
+			case UISyntheticEvent.PointerDown(_x, _y, _ts, _held):
+				self.finishInput();
+			case UISyntheticEvent.PointerUp(_x, _y, _ts, _held):
+				self.finishInput();
+			case UISyntheticEvent.ToggleSwitch(_target):
+				self.finishInput();
+			default:
+				// A key has ended with this already, and what comes many times in a frame waits for the frame.
+				return isTaken;
+		}
+		return isTaken;
+	}
+
+	private bool handle(UISyntheticEvent ev) {
 		switch (ev) {
 			case UISyntheticEvent.Click(target, held):
 				self.host.held = held;
@@ -723,6 +858,8 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 				return self.host.setFocus(target);
 			case UISyntheticEvent.Blur(target):
 				return self.host.focusedHandle == target && self.host.setFocus(Handle());
+			case UISyntheticEvent.Answer(place):
+				return self.question?.answer(place) == true;
 			case UISyntheticEvent.SetTheme(themeMode):
 				self.askedTheme = themeMode;
 				self.showTheme(self.dueTheme);
@@ -739,14 +876,15 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 	/// one frame. A window can be on no display for a moment, after its display was unplugged. Then these are null, and the last ones
 	/// stay until it's on the next one.
 	///
-	/// `safeArea` is the room at the edges that the content has to leave free: for a notch, round corners, the bars of the system and
-	/// the keyboard.
-	public void followWindow(Size size, f64? refreshHz, f64? scale, Insets safeArea = Insets()) {
+	/// `safeArea` is the room at the edges that all has to leave free: for a notch, round corners, the bars of the system and the keyboard.
+	/// `titleRoom` is the height of the title's bar below that, which only the content leaves free. A dialog is in the middle of the safe area,
+	/// and it and a sheet lie over the title.
+	public void followWindow(Size size, f64? refreshHz, f64? scale, Insets safeArea = Insets(), f64 titleRoom = 0.0) {
 		self.ensureOpen();
 		bool isResized = size.width != self.viewportW || size.height != self.viewportH;
 		try {
-			if (safeArea != self.host.safeArea) {
-				leaveFree(self.host, safeArea);
+			if (safeArea != self.host.safeArea || titleRoom != self.host.layout.titleRoom) {
+				leaveFree(self.host, safeArea, titleRoom);
 			}
 			self.fit(isResized ? size : null, refreshHz == self.display.rate.peek() ? null : refreshHz, scale == self.display.pixels.peek() ? null : scale);
 		} catch (IError error) {
@@ -809,6 +947,12 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 		self.commands.askFirst = null;
 		self.commands.showError = null;
 		self.commands.hasDialog = null;
+		try {
+			for question in self.waiting {
+				question.withdraw();
+			}
+			self.question?.withdraw();
+		} catch (IError ignored) {}
 		try {
 			self.app?.forget(self);
 		} catch (IError ignored) {}

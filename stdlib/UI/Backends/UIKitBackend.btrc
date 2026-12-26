@@ -14,17 +14,17 @@ import Library.UI.Input.Keymap;
 import Library.UI.Inspection;
 import Library.UI.Layout.{EdgeRoom, FormLook, TextMeasurer, ViewLook};
 import Library.UI.Services.{Menu, UIKitServices};
+import Library.UI.Question;
 import Library.UI.Theme;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.{ControlHost, Session, TextParts, ValueText, ViewTree};
 import Library.UI.UIKit.RawUIKit;
 import Library.UI.View.View;
-import Library.UI.Virtual.ViewportMode;
 
 /// Closer places in a content are the same one.
 const f64 SAME_PLACE = 0.01;
 
-public class UIKitBackend implements IUIBackend, IFrameCapture {
+public class UIKitBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 	private HandleMap<View, NodePeer> peers = HandleMap<View, NodePeer>();
 	private HandleMap<View, NodePlace> places = HandleMap<View, NodePlace>();
 	const UIKitWindow window;
@@ -58,7 +58,6 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 	/// Whether the session knows that the window has the keys.
 	private bool isActive = false;
 	/// How wide forms are in the window as it was last.
-	private FormWidth formWidth = FormWidth();
 	/// What UIKit left free in a scroll view when the scroll views heard of it last.
 	private Insets ownRoom = Insets();
 	/// What the system's colors were read with last.
@@ -85,7 +84,6 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 		self.keys = keys;
 		self.fields = UIKitFields(window, keys);
 		self.sheets = UIKitSheets(window.host);
-		self.formWidth = self.forms.width;
 		self.items.viewOf = (handle) => @weak(self)?.viewOf(handle);
 		self.keys.peerOf = (handle) => @weak(self)?.peerOf(handle);
 		self.sheets.backend = self;
@@ -202,15 +200,10 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 		if (rate != null) {
 			self.frames?.setRate(rate);
 		}
-		FormWidth formWidth = self.forms.width;
-		if (formWidth.margin != self.formWidth.margin || formWidth.most != self.formWidth.most) {
-			if (formWidth.margin != self.formWidth.margin) {
-				self.forms.forget();
-			}
-			self.formWidth = formWidth;
+		if (self.forms.followWidth()) {
 			session.readColorsAgain();
 		}
-		session.followWindow(size, rate, self.scaleOverride == null ? scale : null, self.window.safeArea);
+		session.followWindow(size, rate, self.scaleOverride == null ? scale : null, self.window.safeArea, self.window.titleBar.room);
 		Insets ownRoom = self.window.ownRoom;
 		for (i64 slot = 0; ownRoom != self.ownRoom && slot < self.peers.slotCount; slot += 1) {
 			Handle<View> node = self.peers.handleAt(slot);
@@ -573,16 +566,11 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 			self.sheets.follow(tree, handle, peer.view);
 		}
 		if ((dirtyMask & PROP_BIT_FOCUSED) != 0) {
-			self.fields.showFocus(handle, peer, tree.isFocused(handle));
+			self.fields.showFocus(handle, peer, tree.isFocused(handle), self.sheets);
 		}
 		ScrollPeer? scroll = peer.scroll;
 		if (scroll != null && (dirtyMask & PROP_BIT_LAYOUT) != 0) {
-			ViewportMode mode = tree.viewportModeOf(handle);
-			bool isDown = mode == ViewportMode.ScrollY || mode == ViewportMode.PanZoom2D;
-			bool isAcross = mode == ViewportMode.ScrollX || mode == ViewportMode.PanZoom2D;
-			UIScrollView_setScrollEnabled(peer.view, isDown || isAcross);
-			UIScrollView_setAlwaysBounceVertical(peer.view, isDown);
-			UIScrollView_setAlwaysBounceHorizontal(peer.view, isAcross);
+			allowScroll(peer.view, tree.viewportModeOf(handle));
 			f64 zoom = tree.viewportZoomOf(handle);
 			self.cover(handle, peer, scroll);
 			Size content = Size(tree.viewportContentWidthOf(handle) * zoom, tree.viewportContentHeightOf(handle) * zoom);
@@ -928,7 +916,7 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 	}
 
 	@noThrow void giveKeys() {
-		self.fields.giveKeys();
+		self.fields.giveKeys(self.sheets);
 	}
 
 	/// Tells the app that a person has pulled down the sheet of the popover `node`.
@@ -943,7 +931,17 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 		}
 	}
 
-	/// Draws the window as it is now, with what the system draws itself.
+	public bool showQuestion(Question question) {
+		self.ensureOpen();
+		self.sheets.ask(question);
+		return true;
+	}
+
+	@noThrow public void closeQuestion() {
+		self.askForFrame();
+	}
+
+	/// Draws the window as it is now, with what the system draws itself, and what lies over it.
 	public void captureFrame(FrameBuffer into) {
 		self.ensureOpen();
 		captureView(self.window.whole, self.window.contentSize, self.scale, into);

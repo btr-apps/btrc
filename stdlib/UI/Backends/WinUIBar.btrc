@@ -1,0 +1,173 @@
+//! WinUIBar: the menu bar of a window as WinUI has it.
+//!
+//! WinUI keeps the rows of each menu, open or not. The app says only right before a menu opens what is in it, such as the step that Undo
+//! names. So the first row of each menu tells when WinUI loads it, which is before the menu is seen, and all rows are brought up to date then.
+
+import Library.Interop.WindowsRuntime.RuntimeObject;
+import Library.UI.Backends.{Win32Menus, WinUIMenus};
+import Library.UI.Services.UIServices;
+import Library.UI.WinUI.Classes;
+
+/// A row as WinUI shows it now. A line has neither, and a menu in the menu has `inner`.
+class WinUIRow {
+	const MenuFlyoutItem? item;
+	const bool hasMark;
+	const WinUIRows? inner;
+
+	WinUIRow(MenuFlyoutItem? item, bool hasMark, WinUIRows? inner) {
+		self.item = item;
+		self.hasMark = hasMark;
+		self.inner = inner;
+	}
+}
+
+/// The rows of one menu.
+class WinUIRows {
+	private const WinUIMenus menus;
+	private const Win32MenuPeer menu;
+	private const VectorOfMenuFlyoutItemBase into;
+	private const @ui Function<void(IError)> onError;
+	private Vector<MenuEntry> entries = [];
+	private const Vector<WinUIRow> rows = [];
+	/// What the rows tell. The ones of the rows before stay until the next change, since one of them can be what calls now.
+	private RuntimeHandlers handlers = RuntimeHandlers();
+	private RuntimeHandlers? before = null;
+
+	WinUIRows(WinUIMenus menus, Win32MenuPeer menu, VectorOfMenuFlyoutItemBase into, @ui Function<void(IError)> onError) {
+		self.menus = menus;
+		self.menu = menu;
+		self.into = into;
+		self.onError = onError;
+	}
+
+	bool isEmpty { get => self.rows.isEmpty; }
+
+	/// Shows the rows that the app wants now.
+	void refresh() {
+		self.menu.prepare();
+		if (!hasSameRows(self.entries, self.menu.entries)) {
+			self.fill();
+			return;
+		}
+		for (i64 i = 0; i < self.rows.length; i += 1) {
+			WinUIRow row = self.rows[i];
+			MenuEntry entry = self.menu.entries[i];
+			row.inner?.refresh();
+			MenuFlyoutItem? item = row.item;
+			if (item == null) {
+				continue;
+			}
+			var (canRun, isOn) = self.menu.stateOfRow(entry.name);
+			if (isOn != row.hasMark) {
+				WinUIRow made = self.make(entry, i == 0);
+				self.rows[i] = made;
+				self.into.setAt(u32(i), made.item);
+			} else {
+				item.isEnabled = canRun;
+				if (item.text != entry.label) {
+					item.text = entry.label;
+				}
+			}
+		}
+		self.entries = self.menu.entries;
+	}
+
+	private void fill() {
+		self.before = self.handlers;
+		self.handlers = RuntimeHandlers();
+		self.rows.clear();
+		self.into.clear();
+		self.entries = self.menu.entries;
+		for (i64 i = 0; i < self.entries.length; i += 1) {
+			self.rows.push(self.make(self.entries[i], i == 0, true));
+		}
+	}
+
+	/// Makes the row for `entry`, and adds it if `isAdded` is true.
+	private WinUIRow make(MenuEntry entry, bool isFirst, bool isAdded = false) {
+		Win32MenuPeer? menu = entry.submenu as Win32MenuPeer?;
+		if (entry.isLine) {
+			self.into.append(self.menus.line());
+			return WinUIRow(null, false, null);
+		}
+		if (menu != null) {
+			MenuFlyoutSubItem row = self.menus.submenu(entry.label);
+			VectorOfMenuFlyoutItemBase? rows = row.items;
+			WinUIRows? inner = rows == null ? null : WinUIRows(self.menus, menu, rows, self.onError);
+			inner?.refresh();
+			row.isEnabled = inner != null && !inner.isEmpty;
+			self.into.append(row);
+			return WinUIRow(null, false, inner);
+		}
+		var (_canRun, isOn) = self.menu.stateOfRow(entry.name);
+		MenuFlyoutItem item = self.menus.rowFor(self.menu, entry, self.handlers, self.onError);
+		if (isFirst) {
+			item.onLoaded(self.handlers, (RuntimeObject? _sender, RoutedEventArgs? _event) => {
+				@weak(self)?.open();
+			});
+		}
+		if (isAdded) {
+			self.into.append(item);
+		}
+		return WinUIRow(item, isOn, null);
+	}
+
+	private void open() {
+		try {
+			self.refresh();
+		} catch (IError error) {
+			@ui Function<void(IError)> onError = self.onError;
+			onError(error);
+		}
+	}
+}
+
+/// Whether both have the same rows, which can have other labels now.
+bool hasSameRows(Vector<MenuEntry> one, Vector<MenuEntry> other) {
+	if (one.length != other.length) {
+		return false;
+	}
+	for (i64 i = 0; i < one.length; i += 1) {
+		if (one[i].name != other[i].name || one[i].isLine != other[i].isLine || one[i].shortcut != other[i].shortcut || one[i].submenu !== other[i].submenu) {
+			return false;
+		}
+	}
+	return true;
+}
+
+/// The bar of one window.
+class WinUIBar {
+	const MenuBar view;
+	private const WinUIMenus menus;
+	private const @ui Function<void(IError)> onError;
+	private Vector<MenuEntry> entries = [];
+	private const Vector<WinUIRows> shown = [];
+
+	WinUIBar(WinUIMenus menus, @ui Function<void(IError)> onError) {
+		self.menus = menus;
+		self.onError = onError;
+		self.view = menus.bar();
+	}
+
+	/// Shows the menus that are in `menu` now. What is in them stays as it is until they open.
+	void show(Win32MenuPeer menu) {
+		VectorOfMenuBarItem? items = self.view.items;
+		if (items == null || hasSameRows(self.entries, menu.entries) && !self.entries.isEmpty) {
+			return;
+		}
+		items.clear();
+		self.shown.clear();
+		self.entries = menu.entries;
+		for entry in self.entries {
+			Win32MenuPeer? inner = entry.submenu as Win32MenuPeer?;
+			MenuBarItem item = self.menus.barItem(entry.label);
+			VectorOfMenuFlyoutItemBase? rows = item.items;
+			if (inner != null && rows != null) {
+				WinUIRows made = WinUIRows(self.menus, inner, rows, self.onError);
+				made.refresh();
+				self.shown.push(made);
+				items.append(item);
+			}
+		}
+	}
+}

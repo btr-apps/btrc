@@ -381,7 +381,8 @@ class GpuRuleTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td)
             source = "import Library.GPU.NativeDevice;\nimport RulesD3d12.RawHlsl;\n" + PROGRAM + D3D12_CHECKS + D3D12_MAIN
-            proc = run_windows_program(build_d3d12_program(tmp, "RulesD3d12", source), tmp)
+            # The scenes clear to 37 colors and depths of their own, and two new textures get zeros because a pass reads them.
+            proc = run_windows_program(build_d3d12_program(tmp, "RulesD3d12", source), tmp, other_clears=39)
         needs_gpu(proc)
         self.check(proc.stdout.splitlines(), D3D12_EXPECTED if REAL_WINDOWS else WINE_EXPECTED, proc.stderr)
         self.assertEqual(proc.returncode, 0, proc.stderr)

@@ -89,6 +89,8 @@ symbols = [
 	"UIScrollView.setScrollIndicatorInsets:",
 	"UIViewController.setView:", "UIViewController.view", "UIViewController.new",
 	"UIViewController.presentViewController:animated:completion:", "UIViewController.dismissViewControllerAnimated:completion:",
+	"UIAlertController.alertControllerWithTitle:message:preferredStyle:", "UIAlertController.addAction:", "UIAlertController.setPreferredAction:",
+	"UIAlertAction.actionWithTitle:style:handler:", "UIViewController.isBeingDismissed",
 	"UIViewController.presentedViewController", "UIViewController.setModalPresentationStyle:",
 	"UIViewController.sheetPresentationController", "UIViewController.presentationController",
 	"UIViewController.setPreferredContentSize:", "UIViewController.becomeFirstResponder", "UIAccessibilityDarkerSystemColorsEnabled",
@@ -217,8 +219,9 @@ UIView = { types = [
 ] }
 NSIndexPath = { types = ["NSIndexPath"] }
 UILayoutGuide = { types = ["UILayoutGuide"] }
-UIViewController = { types = ["UIViewController", "UIDocumentPickerViewController", "UINavigationController"] }
+UIViewController = { types = ["UIViewController", "UIDocumentPickerViewController", "UINavigationController", "UIAlertController"] }
 UINavigationItem = { types = ["UINavigationItem"] }
+UIAlertAction = { types = ["UIAlertAction"] }
 UIPresentation = { types = ["UIPresentationController", "UISheetPresentationController"] }
 UIGestureRecognizer = { types = ["UIGestureRecognizer", "UIPinchGestureRecognizer", "UILongPressGestureRecognizer", "UITapGestureRecognizer"] }
 UIEvent = { types = ["UIEvent", "UIPressesEvent"] }
@@ -313,8 +316,14 @@ methods = [
 	] },
 ]
 
-# What an `id` is.
+# `newer` functions are there since a later iOS than the oldest one that programs run on, and who calls one asks for it first.
 [native.bindings.overrides]
+"UIButtonConfiguration.glassButtonConfiguration" = { newer = true }
+"UIButtonConfiguration.prominentGlassButtonConfiguration" = { newer = true }
+"UIControl.performPrimaryAction" = { newer = true }
+"UIMenuBuilder.insertElements:atStartOfMenuForIdentifier:" = { newer = true }
+"UIView.setAccessibilityExpandedStatus:" = { newer = true }
+# What an `id` is.
 object_getClass = { parameters = { obj = "handle:UIView" } }
 class_getName = { result = "text" }
 CFRunLoopObserverCreateWithHandler = { parameters = { block = "callback_fn:UIKitLoopObserver" } }
@@ -350,6 +359,7 @@ CTLineGetTypographicBounds = { parameters = { ascent = "out", descent = "out", l
 "CALayer.setDelegate:" = { parameters = { delegate = "nullable_handle:UIKitCanvasPainter" } }
 "CALayer.setContents:" = { parameters = { contents = "nullable_handle:CGImage" } }
 "CADisplayLink.displayLinkWithTarget:selector:" = { parameters = { target = "handle:UIKitRefreshTarget" } }
+"UIAlertAction.actionWithTitle:style:handler:" = { parameters = { handler = "callback_fn:UIKitAnswer" } }
 "UIViewController.presentViewController:animated:completion:" = { parameters = { completion = "callback_fn:UIKitDone" } }
 "UIViewController.dismissViewControllerAnimated:completion:" = { parameters = { completion = "callback_fn:UIKitDone" } }
 # Null gives the color of the system again, as its header says with `null_resettable`.
@@ -651,6 +661,15 @@ mode = "objcBlock"
 c-result = "id"
 result = "nullable_handle:NSString"
 params = []
+
+# UIKit calls it once on the main thread, after it has taken the alert away in which a person has chosen this.
+[[native.bindings.callbacks]]
+name = "UIKitAnswer"
+thread = "ui"
+mode = "objcBlock"
+c-result = "void"
+result = "void"
+params = [{ name = "action", c-type = "id", role = "handle", handle = "UIAlertAction" }]
 
 # What a controller calls when it has come up or has gone.
 [[native.bindings.callbacks]]

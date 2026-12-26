@@ -1,10 +1,11 @@
-//! ViewRenewal: the views of a window's nodes, made once more.
+//! ViewRenewal: the views of a window's nodes, made once more, and nodes that a newer version of a view takes over.
 
 import Library.Core.Collections.Handle;
 import Library.Geometry.Rect;
 import Library.UI.ControlCatalog;
-import Library.UI.Tree.{ControlHost, ViewTree};
+import Library.UI.Tree.{ControlHost, NodeStorage, ViewTree};
 import Library.UI.View.View;
+import Library.UI.Virtual.ViewportMode;
 
 /// Lets the backend of `host`, which has no views any more, make those of all nodes. The next frame gives them what they show and
 /// their places.
@@ -26,11 +27,13 @@ void renewViewsOf(ControlHost host) {
 	}
 }
 
-/// Leaves the room `area` free at the edges of the window.
-void leaveFree(ControlHost host, Insets area) {
+/// Leaves the room `area` free at the edges of the window, and for the content `titleRoom` more at the top. Dialogs and sheets lie over the title.
+void leaveFree(ControlHost host, Insets area, f64 titleRoom) {
 	host.safeArea = area;
+	host.layout.titleRoom = titleRoom;
 	if (host.tree.isValid(host.root)) {
-		host.tree.setPadding(host.root, area.left, area.top, area.right, area.bottom);
+		host.tree.setPadding(host.root, area.left, area.top + titleRoom, area.right, area.bottom);
+		host.tree.markDirtySlot(host.tree.slotOf(host.root) || -1, PROP_BIT_LAYOUT);
 	}
 	for (i64 slot = 0; slot < host.tree.slotCapacity; slot += 1) {
 		Handle<View> node = host.tree.storage.slotHandles[slot];
@@ -54,5 +57,73 @@ void changeAll(ControlHost host, u64 props) {
 	while (slot >= 0) {
 		host.tree.markDirtySlot(slot, props);
 		slot = host.tree.storage.nextIn(slot, top);
+	}
+}
+
+/// The children of `node`, from the first to the last.
+Vector<Handle<View>> childrenOf(ViewTree tree, Handle<View> node) {
+	Vector<Handle<View>> children = [];
+	Handle<View> child = tree.firstChildOf(node);
+	while (!child.isNone) {
+		children.push(child);
+		child = tree.nextSiblingOf(child);
+	}
+	return children;
+}
+
+/// Puts `children` into this order, behind the other children of `parent`. They are in it already.
+void orderChildren(ViewTree tree, Handle<View> parent, Vector<Handle<View>> children) {
+	i64 slot = tree.slotOf(parent) || -1;
+	for child in children {
+		i64 at = tree.slotOf(child) || -1;
+		tree.storage.unlink(at);
+		tree.storage.link(at, slot);
+	}
+	tree.markDirtySlot(slot, PROP_BIT_CHILDREN | PROP_BIT_LAYOUT);
+}
+
+/// Gives the node in `slot` what a new one of its kind has, and closes its bindings. Its place in the tree stays, and so do its
+/// children, the focus, and how far it's scrolled.
+void clearNode(ViewTree tree, i64 slot) {
+	NodeStorage nodes = tree.storage;
+	NodeBinding.closeAll(nodes.takeBindings(slot, null));
+	u32 focused = nodes.flags[slot] & NODE_FLAG_FOCUSED;
+	ViewportMode mode = nodes.viewportModes[slot];
+	var (x, y, zoom) = (nodes.scrollX[slot], nodes.scrollY[slot], nodes.zoomVals[slot]);
+	nodes.setDefaults(slot);
+	nodes.flags[slot] = nodes.flags[slot] | focused;
+	nodes.viewportModes[slot] = mode;
+	nodes.scrollX[slot] = x;
+	nodes.scrollY[slot] = y;
+	nodes.zoomVals[slot] = zoom;
+	tree.markDirtySlot(slot, ALL_PROPS);
+}
+
+/// Lets `fill` set up `node` as if it were new, for a newer version of the view that it shows. What a person does there goes on: the
+/// focus, the scrolling, and a text that they are changing, if the node shows that text again.
+void refill(ControlHost host, Handle<View> node, @ui Function<void(Handle<View>)> fill) {
+	i64 slot = host.tree.slotOf(node) || -1;
+	string typed = host.editedNode == node ? host.tree.textOf(node) : "";
+	@ui Function<void(Handle<View>, string, bool)>? end = host.handlers[node].textEnd;
+	bool hadMenu = host.handlers[node].menu != null;
+	host.handlers.remove(node);
+	host.sizeHandlers.remove(node);
+	clearNode(host.tree, slot);
+	host.motions.begin(host, node);
+	host.layout.frame.invalidateSlot(slot);
+	fill(node);
+	if (hadMenu && host.handlers[node].menu == null) {
+		host.setMenu(node, null);
+	}
+	if (host.editedNode == node && host.tree.textOf(node) != typed) {
+		// It's another field now, so the change of the old one has ended.
+		host.editedNode = Handle();
+		if (end != null) {
+			end(node, typed, true);
+		}
+	}
+	@ui Function<void(ControlHost, Handle<View>)>? place = host.handlers[node].placeOnScroll;
+	if (place != null) {
+		place(host, node);
 	}
 }

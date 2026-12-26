@@ -114,7 +114,7 @@ public void checkServer(Report report) {
 	});
 	report.check("server: HTTP/2 and a web socket over TLS", () => {
 		string certificate = File.readText(CERTIFICATE);
-		HTTPServer server = HTTPServer.start(ownAddress(false), routesOfChecks(), tls = TLSServerConfig.fromPEM(certificate, File.readText(KEY)));
+		HTTPServer server = HTTPServer.start(ownAddress(false), routesOfChecks(), tls = TLSServerConfig.fromPEMFiles(CERTIFICATE, KEY));
 		HTTPClientConfig config = HTTPClientConfig();
 		config.pinnedRootsDER = [X509Certificate.parsePEMBundle(certificate)[0].rawDER];
 		HTTPClient client = HTTPClient(config);

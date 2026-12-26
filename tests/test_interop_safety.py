@@ -31,7 +31,7 @@ FOR = {system: rf'{who} has a compiler that does: .*BTRC_CC="\S*{command}"' for 
     ("web", "Zig", "zig cc -target wasm32-wasi-musl"), ("windows", "Zig", "zig cc -target x86_64-windows-gnu"),
     ("macos", "Xcode", "env -u DEVELOPER_DIR /usr/bin/xcrun --sdk macosx clang"),
     ("ios", "Xcode", "env -u DEVELOPER_DIR /usr/bin/xcrun --sdk iphoneos clang"),
-    ("android", "The NDK", f"/prebuilt/{os.uname().sysname.lower()}-x86_64/bin/aarch64-linux-android28-clang"))}
+    ("android", "The NDK", f"/prebuilt/{os.uname().sysname.lower()}-x86_64/bin/aarch64-linux-android29-clang"))}
 BOX_RULES = (
     "//! Box rules.\n\n@extends(c) @reader(c)\nconvention box;\n\n"
     '@map(pattern = "^Box\\\\s*\\\\*$", name = "BoxHandle", ownership = "unique", release = "box_close")\n'
@@ -431,7 +431,7 @@ class CallbacksInStructs(Interop):
                 ("size = 8", "names = 8", "'names' of 'struct object_events' is no number"),
                 ('removed = "null", count = "null"', 'removed = 8', "'values' has to say removed = \"null\", count = \"null\""),
                 ('values = { added = "null", count = "null" }', "", "nothing sets the other functions of 'struct object_events'"),
-                ('values = { added = "null", count = "null" }', "values = 8", "'values' are for the other fields"),
+                ('values = { added = "null", count = "null" }', "values = 8", "callbacks.calls.values' has to be a table"),
                 ('fn = "events.removed"', 'fn = "events"', "'values' are for the other fields"),
                 (', c-type = "uint32_t"', "", "'' isn't the name of a C type"),
                 ('"struct object_events"', '"struct object_event"', "in no structure 'struct object_event' that the headers show"),

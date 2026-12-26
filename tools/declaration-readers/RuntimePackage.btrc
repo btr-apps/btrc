@@ -1,0 +1,31 @@
+//! RuntimePackage: a package of btrc for classes of the Windows Runtime, made of the files with their metadata.
+
+import DeclarationReaders.{Declarations, MetadataFile, RuntimeClasses, RuntimeTables, RuntimeTypes};
+import Library.Core.Data.JSON;
+
+const string SUPPORT = "Library.Interop.WindowsRuntime";
+
+/// The files of the package that `request` wants, each name with its text. `metadata` has the files that it is made of, by their names.
+public Map<string, string> runtimePackage(string request, Vector<(string, MemoryRange<u8>)> metadata) {
+	string package = JSON.read(request)["module"].text;
+	Wanted wanted = Wanted(request);
+	RuntimeTypes types = RuntimeTypes();
+	Vector<string> origins = [];
+	for each in metadata {
+		var (name, content) = each;
+		origins.push(name);
+		types.add(MetadataFile(content, name));
+	}
+	string source = string.join(origins, ", ");
+	RuntimeTables tables = RuntimeTables(types, wanted);
+	RuntimeClasses classes = RuntimeClasses(types, wanted, tables);
+	for name in wanted.names {
+		classes.add(name);
+	}
+	string text = classes.text(source, f"{package}.Raw", SUPPORT);
+	return {
+		"Classes.btrc": text,
+		"declarations.toml": tables.declarations(source),
+		"btrc.toml": f"# `btrc-build bind` wrote this file from {source}. Don't edit it.\n[package]\nname = \"{package}\"\nstdlib = [\"Library.Core\", \"Library.Interop.Windows\", \"{SUPPORT}\"]\n\n{tables.manifest(f"{package}.Raw", "declarations.toml", f"{SUPPORT}.Raw")}",
+	};
+}

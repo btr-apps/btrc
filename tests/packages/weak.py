@@ -15,13 +15,13 @@ import json
 import os
 import re
 import resource
-import shutil
 import signal
 import subprocess
 import sys
-import tomllib
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+
+from own import Own, lists
 
 ROOT = Path(__file__).resolve().parents[2]
 MARK = "\x1e"
@@ -130,7 +130,7 @@ def settle(copy: Path, modules: list[Path], places: dict[int, tuple[Path, str]],
                     lines[at] = without(lines[at])
                     del places[int(number[1])]
                     gone += 1
-            file.write_text("\n".join(lines))
+            Own(copy).write(file, "\n".join(lines))
         print(f"  {words[0]}: {len(wrong)} places with errors, {gone} switches less", flush=True)
         if not gone:
             return said
@@ -168,10 +168,9 @@ def lines_of(text: str) -> list[str]:
 
 
 def main(folder: str, names: list[str]) -> int:
-    copy = Path(folder).resolve()
-    shutil.rmtree(copy, ignore_errors=True)
-    shutil.copytree(ROOT, copy, symlinks=True, ignore=shutil.ignore_patterns("build", ".git", "__pycache__", "node_modules"))
-    (copy / "stdlib/Core/Weak.btrc").write_text(weak_module())
+    own = Own.copied(ROOT, Path(folder))
+    copy = own.folder
+    own.write("stdlib/Core/Weak.btrc", weak_module())
     program = copy / "stdlib/Testing/TestProgram.btrc"
     text = program.read_text()
     first = next(line for line in text.split("\n") if line.startswith("import "))
@@ -180,23 +179,22 @@ def main(folder: str, names: list[str]) -> int:
     text = text.replace(first, f"{first}\nimport Library.Core.Weak;", 1)
     text = text.replace(begin, begin + '\t\tstring seenFile = Env.getOr("BTRC_WEAK_SEEN", "");\n\t\tWeak.start(Env.getOr("BTRC_WEAK", "0").parseI64() || 0, !seenFile.isEmpty);\n', 1)
     text = text.replace(end, '\t\tstring seen = Weak.seen();\n\t\tWeak.start(0, false);\n\t\tif (!seenFile.isEmpty) { File.writeText(seenFile, seen); }\n' + end, 1)
-    program.write_text(text)
+    own.write(program, text)
     modules, places = [copy / name for name in names], {}
     for file in modules:
         text, found = switched(file.read_text(), len(places) + 1)
         places |= {number: (file, what) for number, what in found.items()}
-        file.write_text(text)
+        own.write(file, text)
     whole = len(places)
     if whole >= CELLS * 32:
         raise SystemExit(f"{whole} lines are too many at once: there is room for {CELLS * 32 - 1}")
     settle(copy, modules, places, "check", "stdlib/Core")
-    packages = [each for each in tomllib.loads((ROOT / "tests/packages/moved.toml").read_text())["moved"] if (copy / "tests/packages" / each).is_dir()]
+    packages = [each for each in lists(ROOT / "tests/packages") if (copy / "tests/packages" / each).is_dir()]
     said = settle(copy, modules, places, "test", *(f"tests/packages/{each}" for each in packages), "--all")
     print(f"{whole} lines can go, {len(places)} of them without a compile error. Unchanged: {said.strip().splitlines()[-1]}", flush=True)
 
     tests: dict[tuple[str, str], tuple[Path, float]] = {}
-    seen = copy.parent / f"{copy.name}-seen"
-    shutil.rmtree(seen, ignore_errors=True)
+    seen = copy / "seen"
     seen.mkdir()
     for package in packages:
         [built] = [each for each in (copy / "tests/packages" / package / "build/bin").glob("*-debug/*") if os.access(each, os.X_OK) and each.is_file() and not each.suffix]

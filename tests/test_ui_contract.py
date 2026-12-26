@@ -524,6 +524,77 @@ void main() {
 """
 
 # Lists on systems whose selected row goes from side to side, or stays away from them.
+KEYS = RENEWED[:RENEWED.index("void main()")].replace(
+    "public void updateProps(ViewTree _tree, Handle<View> handle, u64 dirtyMask) { self.told[handle] = dirtyMask; }", """
+	/// The control that the system gives the keys to, and what each control shows.
+	public Handle<View> keys = Handle();
+	public Map<Handle<View>, f64> values = {};
+	public Map<Handle<View>, string> written = {};
+	public void updateProps(ViewTree tree, Handle<View> handle, u64 dirtyMask) {
+		if ((dirtyMask & PROP_BIT_FOCUSED) != 0 && tree.isFocused(handle)) { self.keys = handle; }
+		if ((dirtyMask & PROP_BIT_VALUE) != 0) { self.values[handle] = tree.valueOf(handle); }
+		if ((dirtyMask & PROP_BIT_TEXT) != 0) { self.written[handle] = tree.textOf(handle); }
+	}
+""") + """
+/// Presses keys as a system does it: the session gets each one first, and what it doesn't take goes to the control that has the keys.
+void press(Told backend, UISession session, Vector<string> keys) {
+	for key in keys {
+		Handle<View> at = backend.keys;
+		if (session.dispatchEvent(UISyntheticEvent.KeyPress(key))) { continue; }
+		switch (session.tree.kindOf(at)) {
+			case ControlKind.TextField:
+				backend.written[at] = (backend.written[at] || "") + key;
+				session.host.dispatchSetText(at, backend.written[at] || "");
+			case ControlKind.Slider:
+				backend.values[at] = (backend.values[at] || 0.0) + (key == "right" ? 0.125 : 0.0);
+				session.host.dispatchSlider(at, backend.values[at] || 0.0, true);
+			default:
+				Console.print(f"{key} is for nothing");
+		}
+		session.finishInput();
+	}
+}
+
+void main() {
+	Told backend = Told();
+	UISession session = UISession.withBackend(backend, 200.0, 400.0, 60.0);
+	try {
+		State<string> name = State("");
+		State<string> city = State("");
+		State<string> search = State("");
+		State<bool> isOpen = State(false);
+		State<f64> volume = State(0.5);
+		i64 plays = 0;
+		Command play = session.commands.action("play", "Play", () => { plays += 1; });
+		session.commands.action("mute", "Mute", () => { volume.value = 0.25; }, "Primary+M");
+		session.commands.action("find", "Find", () => { isOpen.value = true; }, "Primary+K");
+		View first = UI.textField(name, "Name");
+		View slider = UI.slider(volume);
+		View full = UI.label("Full");
+		View around = UI.layers([UI.column([first, UI.textField(city, "City"), UI.button(play), slider, full]), UI.dialog(UI.textField(search, "Search"), isOpen)]);
+		UI.window("Songs", 200.0, 400.0).body(around).mount(session.host);
+		// A click on a text leaves the focus where it is.
+		session.host.onClick(full.handle, (_node) => { volume.value = 0.75; });
+		session.sync();
+		session.host.setFocus(first.handle);
+		session.sync();
+		press(backend, session, ["a", "tab", "b", "c"]);
+		Console.print(f"name {name.value}, city {city.value}");
+		press(backend, session, ["tab", "space"]);
+		Console.print(f"played {plays}");
+		press(backend, session, ["tab", "right", "right"]);
+		Console.print(f"volume {volume.value}");
+		press(backend, session, ["Primary+M", "right"]);
+		Console.print(f"after a command {volume.value}");
+		session.dispatchEvent(UISyntheticEvent.Click(full.handle));
+		press(backend, session, ["right"]);
+		Console.print(f"after a click {volume.value}");
+		press(backend, session, ["Primary+K", "d"]);
+		Console.print(f"search {search.value}, city {city.value}");
+	} finally { session.close(); }
+}
+"""
+
 FILLED = """import Library.Core.Reactive.StateList;
 import Library.UI.Layout.LayoutAlign;
 import Library.UI.Tree.Session;
@@ -589,7 +660,109 @@ void main() {
 }
 """
 
+# What a backend hears of a field in a form, which is the only one that has its lines from its row.
+FIELDS = RENEWED[:RENEWED.index("void main()")].replace("import Library.UI.Tree.{ControlHost, Session, ViewTree};", "import Library.UI.Tree.{ControlHost, Session, TextParts, ViewTree};") + """
+string heard(Told backend, UISession session, View field) {
+	u64 told = backend.told[field.handle] || 0;
+	TextAlign? align = textAlignOf(session.tree, field.handle);
+	string place = align == null ? "the system's" : align == TextAlign.End ? "end" : "start";
+	backend.told.clear();
+	return f"{(told & PROP_BIT_TEXT_ALIGN) != 0 ? "told" : "not told"}: {place}";
+}
+
+void main() {
+	Told backend = Told();
+	UISession session = UISession.withBackend(backend, 480.0, 200.0, 60.0);
+	try {
+		State<string> text = State("Berlin");
+		View field = UI.textField(text, "City").labeled("City");
+		UI.window("Fields", 480.0, 200.0).body(UI.form([UI.section("Place", [field])])).mount(session.host);
+		Vector<f64> widths = [480.0, 130.0, 131.0, 480.0];
+		for width in widths {
+			session.dispatchEvent(UISyntheticEvent.Resize(width, 200.0));
+			session.sync();
+			Console.print(f"{width} {heard(backend, session, field)}");
+		}
+	} finally { session.close(); }
+}
+"""
+
+# Counts how often the layout asks for the size of a text, for a person who has the texts one and a half times as large.
+QUESTIONS = MARGINS[:MARGINS.index("string placeOf(")].replace("import Library.UI.Items.ItemLayout;", "import Library.UI.Items.{Item, ItemLayout};").replace("ITextMeasurer texts { get => DrawnTextMeasurer(); }", "ITextMeasurer texts { get; private set; } = Asked();").replace("class Told", """class Asked implements ITextMeasurer {
+	public i64 questions = 0;
+	const DrawnTextMeasurer drawn = DrawnTextMeasurer();
+	public Asked() {}
+	@ui public f64 textScale { get => 1.5; }
+	@ui public Size sizeOfControl(ViewTree tree, Handle<View> control) { self.questions += 1; return self.drawn.sizeOfControl(tree, control); }
+	@ui public TextExtent measure(Handle<View> label, string text, TextFont font) { self.questions += 1; return self.drawn.measure(label, text, font); }
+	@ui public i64 countLines(Handle<View> label, string text, TextFont font, f64 width) { self.questions += 1; return self.drawn.countLines(label, text, font, width); }
+}
+
+class Told""", 1) + """
+/// Shows 1000 songs and scrolls through 100 of them.
+void show(string name, ItemLayout layout, Selection? selection, @ui Function<View(Item<string>)> cell) {
+	Told backend = Told();
+	backend.lookLike(ViewLook(rowMargin = 16.0));
+	UISession session = UISession.withBackend(backend, 200.0, 200.0, 60.0);
+	try {
+		StateList<string> songs = StateList<string>();
+		for (i64 i = 0; i < 1000; i += 1) { songs.add(f"Song {i}"); }
+		View list = UI.items<string>(songs, cell, layout, selection);
+		UI.window("Songs", 200.0, 200.0).body(list).mount(session.host);
+		session.sync();
+		ViewTree tree = session.tree;
+		Handle<View> row = tree.firstChildOf(list.handle);
+		Handle<View> text = tree.kindOf(row) == ControlKind.Label ? row : tree.firstChildOf(row);
+		Rect place = session.host.layout.frame.rectOf(tree, text) || Rect();
+		i64 nodes = (tree.nodeCount - 2) / tree.childCountOf(list.handle);
+		Asked? asked = backend.texts as Asked?;
+		i64 before = asked != null ? asked.questions : -1;
+		for (i64 i = 0; i < 100; i += 1) {
+			session.dispatchEvent(UISyntheticEvent.Scroll(list.handle, 0.0, 40.0));
+			session.sync();
+		}
+		i64 after = asked != null ? asked.questions : -1;
+		Console.print(f"{name}: {nodes} a row, the text from {place.x} to {place.right}, {place.height} high, asked {before == 0 ? "never" : "at first"} and {after == before ? "never" : "again"} while it scrolls");
+	} finally { session.close(); }
+}
+
+void main() {
+	ItemLayout rows = ItemLayout.Rows(40.0);
+	show("a list", rows, null, (song) => UI.label(song.value));
+	show("with a selection", rows, Selection(), (song) => UI.label(song.value));
+	show("with a color", rows, null, (song) => UI.label(song.value).background(Ink.Elevated));
+	show("with room around it", rows, null, (song) => UI.label(song.value).pad(4.0));
+	show("as high as its text", ItemLayout.FittedRows(40.0), null, (song) => UI.label(song.value));
+}
+"""
+
 WINDOWS = WINDOWS.replace("TOLD", RENEWED[RENEWED.index("class Told"):RENEWED.index("void main()")])
+
+# A phone that can have more windows only while it's unfolded.
+FOLDED = WINDOWS[:WINDOWS.index("struct Kept")].replace(
+    "public bool hasManyWindows { get => true; }", "public bool isOpen = false;\n\tpublic bool hasManyWindows { get => self.isOpen; }") + """
+void main() {
+	Quiet system = Quiet(null);
+	useApplication(system);
+	Commands? app = null;
+	system.person = (quiet) => {
+		UISession? session = quiet.backends[0].session;
+		Commands? commands = app;
+		if (session == null || commands == null) { return; }
+		for isOpen in [false, true, true, false, true] {
+			quiet.isOpen = isOpen;
+			i64 before = commands.listRevision;
+			session.windowsMayHaveChanged();
+			Console.print(f"{isOpen}: {string.join(commands.all().map<string>((each) => f"{each.name} {each.shortcut}"), ", ")}, changed {commands.listRevision - before}");
+		}
+	};
+	UI.run((commands) => {
+		app = commands;
+		commands.action("song.save", "Save", () => {}, shortcut = "Primary+S", menu = "File");
+		return [UI.window("Songs", 300, 300).body(UI.label("songs"))];
+	}, newWindow = (_commands) => UI.window("More", 300, 300));
+}
+"""
 
 
 class Contract(test_stdlib_ui.UiProgram):
@@ -623,6 +796,14 @@ class Contract(test_stdlib_ui.UiProgram):
             # These don't start, so nothing is built.
             "btrc.toml says `many-windows = true` under [app], but the app has one window, and UI.run got no `newWindow`", none, none])
 
+    def test_new_window_comes_and_goes_with_what_the_system_can_do(self):
+        """It's always the first command, and nothing changes when the answer is the same."""
+        less, more = "song.save Primary+S", "window.new Primary+N, song.save Primary+S"
+        lines = self._run_ui_prog(FOLDED)
+        self.assertEqual([each.rpartition(", changed ")[0] for each in lines], [
+            f"false: {less}", f"true: {more}", f"true: {more}", f"false: {less}", f"true: {more}"])
+        self.assertEqual([each.endswith(" 0") for each in lines], [True, False, True, False, False])
+
     def test_a_command_asks_in_the_window_that_is_used(self):
         """A press on a control, or the keys that the system gives a window, say which one that is. A dialog blocks the window that it's in,
         and not what belongs to the app."""
@@ -654,6 +835,26 @@ class Contract(test_stdlib_ui.UiProgram):
             "none: 0 to 200, nothing in it; then 0 to 200, nothing in it", "less than the selection: 4 to 196, 4 to 196; then 0 to 200, 4 to 196",
             "a grid: 0 to 100, nothing in it; then 0 to 100, nothing in it"])
 
+    def test_a_backend_hears_where_the_text_of_a_field_in_a_form_lies(self):
+        """At its start, and whenever its row changes between beside and below, but not for each new width."""
+        self.assertEqual(self._run_ui_prog(FIELDS), ["480 told: end", "130 told: start", "131 not told: start", "480 told: end"])
+
+    def test_a_text_in_a_row_is_the_row_and_nobody_measures_it(self):
+        """The list has given the row its size, so the backend isn't asked. A row that a person can press or that has a color stands in a
+        box from side to side. Only a row that is as high as its text needs a measurement."""
+        self.assertEqual(self._run_ui_prog(QUESTIONS), [
+            "a list: 1 a row, the text from 16 to 184, 40 high, asked never and never while it scrolls",
+            "with a selection: 2 a row, the text from 16 to 184, 40 high, asked never and never while it scrolls",
+            "with a color: 2 a row, the text from 16 to 184, 40 high, asked never and never while it scrolls",
+            "with room around it: 2 a row, the text from 20 to 180, 32 high, asked never and never while it scrolls",
+            "as high as its text: 1 a row, the text from 16 to 184, 18 high, asked at first and again while it scrolls"])
+
+    def test_a_key_before_the_next_picture_finds_what_the_last_one_has_left(self):
+        """All of it comes in one frame: letters after Tab, Space on the next button, arrows on a slider that a key and a click have
+        moved, and a letter for a dialog that has just opened."""
+        self.assertEqual(self._run_ui_prog(KEYS), [
+            "name a, city bc", "played 1", "volume 0.75", "after a command 0.375", "after a click 0.875", "search d, city bc"])
+
     def test_a_list_and_a_scrolled_view_fill_the_height_of_a_row(self):
         """They have no height of their own, so in the middle of the row nobody would see them. What the app says counts."""
         self.assertEqual(self._run_ui_prog(FILLED), [
@@ -666,8 +867,8 @@ class Contract(test_stdlib_ui.UiProgram):
             "a long content: | 185, over it none 200", "a short content: none 200, over it none 200",
             "a wide content: _ 500, over it none 500", "as large as the view: none 200, over it none 200",
             "a bit higher: |_ 200, over it none 200", "narrower and higher: | 185, over it none 200",
-            "many rows: |, a cell 185 by 20, scrolled to 0 19800", "few rows: none, a cell 200 by 20, scrolled to 0 0",
-            "one more: |, a cell 185 by 20, scrolled to 0 20", "beside each other: _, a cell 50 by 185, scrolled to 1300 0",
+            "many rows: |, a cell 153 by 20, scrolled to 0 19800", "few rows: none, a cell 168 by 20, scrolled to 0 0",
+            "one more: |, a cell 153 by 20, scrolled to 0 20", "beside each other: _, a cell 50 by 185, scrolled to 1300 0",
             "a grid: |, a cell 37 by 37, scrolled to 0 22",
             "higher and lower: 2 changes, 0 heights with another bar than before, 0 cut off, | and none"])
 

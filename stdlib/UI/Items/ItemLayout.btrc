@@ -12,8 +12,8 @@ public enum ItemLayout {
 	SystemRows,
 	/// Each on a line of its own, so many points high.
 	Rows(f64 height),
-	/// Each on a line of its own, as high as its cell needs, as for a log with errors of several lines. A label is as high as
-	/// the lines of its text, but it doesn't wrap them. An item that wasn't seen yet counts as `expected` points high, so the
+	/// Each on a line of its own, as high as its cell needs, as for a log with errors of several lines. A label breaks its text
+	/// at words to the width of the row, and is as high as its lines. An item that wasn't seen yet counts as `expected` points high, so the
 	/// scroll bar gets more exact while a person scrolls. What is seen stays in its place then.
 	FittedRows(f64 expected),
 	/// Square ones in as many columns as fit, each at least so many points wide. They get wider until the line is full.
@@ -31,40 +31,44 @@ struct ItemPlaces {
 	/// How large an item is. In fitted rows it's the expected size.
 	const Size cell;
 	const f64 gap;
-	/// How much of the lines the view shows.
+	/// How much of the lines the view shows, and how much more is seen before and after that, under the bars of the system.
 	const f64 shown;
+	const f64 before;
+	const f64 after;
 	/// The heights of fitted rows, each with the gap behind it. Other layouts keep nothing for an item.
 	const VirtualIndex? heights;
 
-	private ItemPlaces(i64 count, bool isSideways, i64 columns, Size cell, f64 gap, Size view, VirtualIndex? heights = null) {
+	private ItemPlaces(i64 count, bool isSideways, i64 columns, Size cell, f64 gap, Size view, Insets covered, VirtualIndex? heights = null) {
 		self.count = count;
 		self.isSideways = isSideways;
 		self.columns = columns;
 		self.cell = cell;
 		self.gap = gap;
 		self.shown = isSideways ? view.width : view.height;
+		self.before = isSideways ? covered.left : covered.top;
+		self.after = isSideways ? covered.right : covered.bottom;
 		self.heights = heights;
 	}
 
-	/// Places `count` items in a view of size `view`. Fitted rows have `heights`, and those of the system are `rowHeight` high.
+	/// Places `count` items in a view of size `view`, beside which the bars of the system cover some more of them. Fitted rows have `heights`, and those of the system are `rowHeight` high.
 	///
 	/// Lines and the `gap` between them are whole pixels of a display with `scale` pixels for each point. So all lines are equally high there,
 	/// and a cell that shows another item is laid out no second time.
-	static ItemPlaces of(ItemLayout layout, i64 count, Size view, f64 gap, VirtualIndex? heights, f64 rowHeight, f64 scale) {
+	static ItemPlaces of(ItemLayout layout, i64 count, Size view, Insets covered, f64 gap, VirtualIndex? heights, f64 rowHeight, f64 scale) {
 		i64 placed = view.isEmpty ? 0 : count;
 		switch (layout) {
 			case ItemLayout.SystemRows:
-				return ItemPlaces.of(ItemLayout.Rows(rowHeight), count, view, gap, heights, rowHeight, scale);
+				return ItemPlaces.of(ItemLayout.Rows(rowHeight), count, view, covered, gap, heights, rowHeight, scale);
 			case ItemLayout.Rows(height):
-				return ItemPlaces(placed, false, 1, Size(view.width, ItemPlaces.inPixels(ItemPlaces.checked(height), scale)), gap, view);
+				return ItemPlaces(placed, false, 1, Size(view.width, ItemPlaces.inPixels(ItemPlaces.checked(height), scale)), gap, view, covered);
 			case ItemLayout.FittedRows(expected):
-				return ItemPlaces(placed, false, 1, Size(view.width, ItemPlaces.checked(expected)), gap, view, heights);
+				return ItemPlaces(placed, false, 1, Size(view.width, ItemPlaces.checked(expected)), gap, view, covered, heights);
 			case ItemLayout.Grid(least):
 				i64 columns = Math.max(1, i64((view.width + gap) / (ItemPlaces.checked(least) + gap)));
 				f64 side = Math.max(1.0, (view.width - gap * f64(columns - 1)) / f64(columns));
-				return ItemPlaces(placed, false, columns, Size(side, ItemPlaces.inPixels(side, scale)), gap, view);
+				return ItemPlaces(placed, false, columns, Size(side, ItemPlaces.inPixels(side, scale)), gap, view, covered);
 			case ItemLayout.Strip(width):
-				return ItemPlaces(placed, true, 1, Size(ItemPlaces.inPixels(ItemPlaces.checked(width), scale), view.height), gap, view);
+				return ItemPlaces(placed, true, 1, Size(ItemPlaces.inPixels(ItemPlaces.checked(width), scale), view.height), gap, view, covered);
 		}
 	}
 
@@ -117,6 +121,11 @@ struct ItemPlaces {
 		return heights != null ? heights.offsetOf(index) : f64(index / self.columns) * self.step;
 	}
 
+	/// The point that is `along` in the direction of the scroll and `across` beside it.
+	Point along(f64 along, f64 across) {
+		return self.isSideways ? Point(along, across) : Point(across, along);
+	}
+
 	/// Where the item at `index` is in the content.
 	Rect at(i64 index) {
 		f64 along = self.startOf(index);
@@ -131,10 +140,11 @@ struct ItemPlaces {
 	(i64, i64) seen(f64 from) {
 		VirtualIndex? heights = self.heights;
 		if (heights != null) {
-			return heights.visibleRange(from, self.shown, SPARE_LINES);
+			f64 top = Math.max(0.0, from - self.before);
+			return heights.visibleRange(top, from + self.shown + self.after - top, SPARE_LINES);
 		}
-		i64 first = i64(from / self.step) - SPARE_LINES;
-		i64 end = i64(Math.ceil((from + self.shown) / self.step)) + SPARE_LINES;
+		i64 first = i64(Math.max(0.0, from - self.before) / self.step) - SPARE_LINES;
+		i64 end = i64(Math.ceil((from + self.shown + self.after) / self.step)) + SPARE_LINES;
 		return (Math.clamp(first * self.columns, 0, self.count), Math.clamp(end * self.columns, 0, self.count));
 	}
 
@@ -150,7 +160,7 @@ struct ItemPlaces {
 
 	/// How many items `seen` can return in a list that is long enough, wherever the view is scrolled to. For fitted rows it's how many
 	/// are expected.
-	i64 room { get => (i64(Math.ceil(self.shown / self.step)) + 1 + 2 * SPARE_LINES) * self.columns; }
+	i64 room { get => (i64(Math.ceil((self.before + self.shown + self.after) / self.step)) + 1 + 2 * SPARE_LINES) * self.columns; }
 
 	/// How many it can return in this one.
 	i64 mostSeen { get => Math.min(self.count, self.room); }

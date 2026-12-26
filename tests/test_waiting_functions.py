@@ -22,7 +22,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 # What gives something back, asks the kernel for a number that it has, or works in the process's own memory.
 DOES_NOT_WAIT = """
-    close closedir lseek dup dup2 pipe pipe2 fcntl mmap munmap fdopendir getcwd isatty getpid getppid getuid geteuid getgid getsid setsid
+    close closedir lseek dup dup2 pipe pipe2 fcntl mmap munmap fdopendir getcwd isatty tcgetattr getpid getppid getuid geteuid getgid getsid setsid
     gethostname sysconf getenv setenv unsetenv environ clock_gettime clock_gettime_nsec_np mach_timebase_info kill eventfd
     epoll_create1 epoll_ctl kqueue prctl syscall uname android_get_device_api_level __system_property_get __android_log_write
     sigemptyset sigfillset sigaddset sigdelset sigismember sigpending pthread_sigmask sigaction sigignore sysctl memmove __errno _exit
@@ -47,6 +47,17 @@ DOES_NOT_WAIT = """
     CreateFileMappingW MapViewOfFile
     CertCloseStore CertCreateCertificateContext CertAddEncodedCertificateToStore CertFreeCertificateContext CertFreeCertificateChain
     CertVerifyCertificateChainPolicy
+    RoInitialize RoUninitialize RoGetActivationFactory TryCreatePackageDependency AddPackageDependency CoTaskMemAlloc
+    WindowsCreateString WindowsDuplicateString WindowsDeleteString WindowsGetStringLen WindowsGetStringRawBuffer
+    IActivationFactory_ActivateInstance IInspectable_GetRuntimeClassName IInspectable_QueryInterface IWinRT_ChangeHandler_Invoke
+    IWinRT_Object_QueryInterface WinRT_Iterable_QueryInterface WinRT_Iterator_QueryInterface WinRT_ObservableVector_QueryInterface
+    WinRT_VectorChange_QueryInterface WinRT_VectorView_QueryInterface WinRT_Vector_QueryInterface
+
+    qVersion _Znwm _Znam _ZdlPv _ZN7QString8fromUtf8E14QByteArrayView _ZN7QStringaSERKS_ _ZN6QEventC1ENS_4TypeE _ZN7QObjectC1EPS_
+    _ZN7QObject11deleteLaterEv _ZN7QObject18installEventFilterEPS_ _ZN15QtSharedPointer20ExternalRefCountData9getAndRefEPK7QObject
+    _ZN11QMetaObject7connectEPK7QObjectiS2_iiPi _ZN11QMetaObject10disconnectEPK7QObjectiS2_i _ZN11QMetaObject10ConnectionD1Ev
+    _ZNK11QMetaObject13indexOfSignalEPKc _ZNK11QMetaObject9classNameEv _ZN16QCoreApplication4exitEi
+    _ZN16QCoreApplication9postEventEP7QObjectP6QEventi QtSlot_metaObject_call QtSlot_ownEnd_call QtSlot_ownEvent_call
 
     Performance.now Date.now Navigator.hardwareConcurrency Navigator.userAgent Navigator.language XMLHttpRequest.open
     Navigator.battery BatteryManager.charging BatteryManager.level BatteryManager.chargingTime BatteryManager.dischargingTime
@@ -64,12 +75,12 @@ NOT_HERE = {
 
 # The packages of system functions, where each one has to be in a list, and the words that a waiting function of a framework has.
 SYSTEM = ("Interop", "System", "Net", "Crypto")
-SOUNDS_LIKE_WAITING = re.compile(r"wait|sync|modal|sleep|join|block|open|connect|accept|recv|send(?!Action)|flush|idle|acquire|"
+SOUNDS_LIKE_WAITING = re.compile(r"wait|sync|modal|sleep|join|(?<!text)block|open|connect|accept|recv|send(?!Action)|flush|idle|acquire|"
                                  r"present|drain|poll|drawable$|compile(?!Options)|library(?!\.)|PipelineState(?=With)|Pipelines$|readPipe|writePipe", re.I)
 SOUNDS_ONLY = """
     vkCreateDescriptorPool snd_pcm_nonblock pw_proxy_sync cuMemcpyAsync cuMemcpy3DAsync cuMemsetD8Async vkGetPhysicalDeviceSurfacePresentModesKHR
     MTLCommandBuffer.presentDrawable: CAMetalLayer.setDisplaySyncEnabled: CAMetalLayer.setAllowsNextDrawableTimeout:
-    NSSavePanel.beginSheetModalForWindow:completionHandler:
+    NSSavePanel.beginSheetModalForWindow:completionHandler: NSAlert.beginSheetModalForWindow:completionHandler:
     NSOpenPanel.openPanel NSOpenPanel.URLs NSOpenPanel.allowsMultipleSelection NSOpenPanel.canChooseDirectories
     NSOpenPanel.canChooseFiles NSOpenPanel.setAllowsMultipleSelection: NSOpenPanel.setCanChooseDirectories:
     NSOpenPanel.setCanChooseFiles: MTLLibrary.newFunctionWithName: MTLLibrary.newFunctionWithName:constantValues:error:
@@ -90,9 +101,14 @@ SOUNDS_ONLY = """
     android/view/ViewGroup.setTouchscreenBlocksFocus android/graphics/Paint$Join.valueOf android/graphics/Paint.setStrokeJoin
     android/content/res/TypedArray.getDrawable android/widget/Switch.setThumbDrawable android/widget/Switch.setTrackDrawable
     android/widget/TextView.getTextCursorDrawable android/widget/ImageView.setImageDrawable
+    Microsoft.UI.Xaml.Controls.ComboBox.IsDropDownOpen IWinRT_Microsoft_UI_Xaml_Controls_IComboBox_get_IsDropDownOpen
+    IWinRT_Microsoft_UI_Xaml_Controls_IComboBox_put_IsDropDownOpen
+    QDialog.open QtSlot_QDialog_open_call QEvent.setAccepted QtSlot_QEvent_setAccepted_call QLibraryInfo.path
+    QFileDialog.setAcceptMode _ZN11QFileDialog13setAcceptModeENS_10AcceptModeE _ZN12QLibraryInfo4pathENS_11LibraryPathE
+    _ZN4QPenC2ERK6QBrushdN2Qt8PenStyleENS3_11PenCapStyleENS3_12PenJoinStyleE
 """.split()
 
-KNOWN = {*DOES_NOT_WAIT.split(), *SOUNDS_ONLY, *NOT_HERE}
+KNOWN = {*DOES_NOT_WAIT.split(), *SOUNDS_ONLY, *NOT_HERE, "QPen.QPen(QBrush, qreal, Qt::PenStyle, Qt::PenCapStyle, Qt::PenJoinStyle)"}
 
 
 def manifests() -> list[Path]:
@@ -101,7 +117,7 @@ def manifests() -> list[Path]:
 
 def functions(binding: dict):
     """Each function's name in the header and the overrides for its name in the manifest."""
-    types = {"addrinfo", "sockaddr_in", "timespec", "epoll_event", "posix_spawn_file_actions_t", "posix_spawnattr_t"}
+    types = {"addrinfo", "sockaddr_in", "timespec", "epoll_event", "posix_spawn_file_actions_t", "posix_spawnattr_t", "QtWords3"}
     constant = re.compile(r"[A-Z][A-Z0-9_]*|k[A-Z]\w+|[A-Z]+_[A-Z0-9_]+|(_SC|SYS)_\w+"
                           r"|(e|AudioCategory_|AVAudio\w+(Option|Permission|Reason))[A-Z]\w+"
                           r"|(File|JobObject)\w+Info(rmation|Ex)?|GetFileExInfoStandard")

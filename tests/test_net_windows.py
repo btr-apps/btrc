@@ -23,7 +23,7 @@ from test_net_limits import certificate
 from tests import devices, native_sdks, real_headers
 
 PROGRAM = Path(__file__).parent / "net"
-CHECKS = 34
+CHECKS = 36
 # The megabytes of a large body on a phone. Elsewhere the program has a number of its own.
 PHONE_MEGABYTES = 100
 # Each step of a check has its own limit, so this only ends a run that hangs.

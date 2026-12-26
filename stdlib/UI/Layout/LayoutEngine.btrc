@@ -13,9 +13,8 @@ import Library.Core.Collections.Handle;
 import Library.Geometry.{Point, Rect};
 import Library.UI.ControlCatalog;
 import Library.UI.Inspection;
-import Library.UI.Layout.{GridTrack, LayoutAlign, LayoutFrame, TextMeasurer};
-import Library.UI.Tree.NodeStorage;
-import Library.UI.Tree.ViewTree;
+import Library.UI.Layout.{EdgeRoom, GridTrack, LayoutAlign, LayoutFrame, NodeRules, TextMeasurer};
+import Library.UI.Tree.{NodeStorage, TextParts, ViewTree};
 import Library.UI.View.View;
 import Library.UI.Virtual.ViewportMode;
 
@@ -44,31 +43,6 @@ struct GridCell {
 	return Math.abs(now - before) > LAYOUT_EPS;
 }
 
-/// Whether a node with these `flags` has its label above its control now, or its buttons above each other.
-@inline @ui bool isStackedRow(u32 flags) {
-	return (flags & NODE_FLAG_STACKS) != 0 && ((flags & NODE_FLAG_HORIZONTAL) == 0 || (flags & NODE_FLAG_STACKED) != 0);
-}
-
-/// Whether the row at `s` is one of a form, with a label and a control. The other rows that can stack have only buttons.
-@inline @ui bool isFormRow(NodeStorage st, i64 s) {
-	return st.kinds[s] == ControlKind.Row;
-}
-
-/// Whether the node at `s` is a sheet at the lower edge of the window, which takes no room from the views around it.
-@inline @ui bool isSheet(NodeStorage st, i64 s) {
-	return st.hasSheets && st.kinds[s] == ControlKind.Popover;
-}
-
-/// Whether its parent gives the node at `s` a place. One that only fades stays where it was in its parent.
-@inline @ui bool hasPlace(NodeStorage st, i64 s) {
-	return (st.flags[s] & (NODE_FLAG_VISIBLE | NODE_FLAG_LEAVING | NODE_FLAG_OVER_WINDOW)) == NODE_FLAG_VISIBLE && !isSheet(st, s);
-}
-
-/// Whether the node at `s` is a layer as large as the window, which takes no room from the views around it either.
-@inline @ui bool isOverWindow(NodeStorage st, i64 s) {
-	return (st.flags[s] & NODE_FLAG_OVER_WINDOW) != 0;
-}
-
 /// How far from the start something lies when `free` is left over.
 @inline @ui f64 alignedOffset(LayoutAlign align, f64 free) {
 	return align == LayoutAlign.Center ? Math.max(0.0, free * 0.5) : align == LayoutAlign.End ? Math.max(0.0, free) : 0.0;
@@ -78,6 +52,8 @@ struct GridCell {
 public class LayoutEngine {
 	public const LayoutFrame frame;
 	private const ITextMeasurer texts;
+	/// How much of the room at the top of the window its title takes. A sheet can go over it.
+	f64 titleRoom = 0.0;
 	/// What the places in `frame` were solved for. Nothing can have moved while all of it is the same.
 	private ViewTree? solvedTree = null;
 	private i64 solvedChanges = 0;
@@ -89,7 +65,7 @@ public class LayoutEngine {
 	/// How much room a scroll bar takes beside what it scrolls: `ViewLook.barRoom`.
 	private f64 roomOfBar = 0.0;
 
-	f64 barRoom {
+	public f64 barRoom {
 		get => self.roomOfBar;
 		set {
 			f64 room = Math.isFinite(value) ? Math.max(0.0, value) : 0.0;
@@ -196,7 +172,7 @@ public class LayoutEngine {
 	}
 
 	/// Stacks the rows that have too little room, and puts the others back. Returns whether one lies another way now.
-	@ui private bool stackRows(NodeStorage st, i64 count) {
+	@ui private bool stackRows(ViewTree tree, NodeStorage st, i64 count) {
 		LayoutFrame fr = self.frame;
 		bool isOther = false;
 		for (i64 i = 0; i < count; i += 1) {
@@ -208,6 +184,7 @@ public class LayoutEngine {
 			bool isTight = self.leastRowWidth(st, s) > fr.currW[s] - st.padL[s] - st.padR[s] + LAYOUT_EPS;
 			if (isTight != ((flags & NODE_FLAG_STACKED) != 0)) {
 				st.flags[s] = flags ^ NODE_FLAG_STACKED;
+				tellFieldIn(tree, st.slotHandles[s]);
 				isOther = true;
 			}
 		}
@@ -277,23 +254,28 @@ public class LayoutEngine {
 		return (isHigher ? NODE_FLAG_BAR_DOWN : 0) | (isWider ? NODE_FLAG_BAR_ACROSS : 0);
 	}
 
-	/// Where the scroll view `node` shows its content in the window: its place without the bars beside it. Null before a layout.
+	/// Where the scroll view `node` shows its content in the window: its place without the bars beside it and what the bars of the system
+	/// cover. Null before a layout.
 	public Rect? shownOf(ViewTree tree, Handle<View> node) {
 		Rect? place = self.frame.rectOf(tree, node);
 		if (place == null) {
 			return null;
 		}
 		var (isDown, isAcross) = tree.barsOf(node);
-		return Rect(place.x, place.y, Math.max(0.0, place.width - (isDown ? self.roomOfBar : 0.0)), Math.max(0.0, place.height - (isAcross ? self.roomOfBar : 0.0)));
+		Insets covered = coveredOf(tree, node);
+		f64 width = place.width - covered.horizontal - (isDown ? self.roomOfBar : 0.0);
+		f64 height = place.height - covered.vertical - (isAcross ? self.roomOfBar : 0.0);
+		return Rect(place.x + covered.left, place.y + covered.top, Math.max(0.0, width), Math.max(0.0, height));
 	}
 
-	/// How wide the text of a label is before it's broken, and how high it is now. Null for other views, and before a layout.
+	/// How wide the text of a label is before it's broken, and how high it is now. Null for other views, and before a layout. The text in a row of
+	/// a list is measured only here, since the row has its size from the list.
 	public Size? textSizeOf(ViewTree tree, Handle<View> label) {
 		i64? slot = tree.slotOf(label);
-		if (slot == null || tree.storage.kinds[slot] != ControlKind.Label || !tree.storage.laidTexts[slot].isKnown) {
+		if (slot == null || tree.storage.kinds[slot] != ControlKind.Label || self.frame.rectOf(tree, label) == null) {
 			return null;
 		}
-		LaidText laid = tree.storage.laidTexts[slot];
+		LaidText laid = self.laidText(tree.storage, slot);
 		i64 most = tree.storage.mostLines[slot];
 		return Size(laid.whole.width, laid.whole.heightOf(most > 0 ? Math.min(most, laid.lines) : laid.lines));
 	}
@@ -320,7 +302,7 @@ public class LayoutEngine {
 			f64 x = fr.relX[s] + (i > 0 && p >= 0 ? fr.currX[p] : 0.0);
 			f64 left = snapToBackingScale(x, scale);
 			fr.currX[s] = left;
-			if (st.kinds[s] != ControlKind.Label || st.prefH[s] > 0.0) {
+			if (st.kinds[s] != ControlKind.Label || st.prefH[s] > 0.0 || fillsBox(st, s)) {
 				continue;
 			}
 			LaidText laid = self.laidText(st, s);
@@ -363,10 +345,18 @@ public class LayoutEngine {
 		if (self.textScale == 0.0) {
 			self.textScale = self.texts.textScale;
 		}
-		// The size that an app gives to a text is meant for the usual text.
-		f64 larger = controlHasText(k) ? self.textScale : 1.0;
+		// The size that an app gives to a text is meant for the usual text. A list gives its cells the room that they have.
+		f64 larger = controlHasText(k) && (st.flags[s] & NODE_FLAG_EXPLICIT_POS) == 0 ? self.textScale : 1.0;
 		f64 mw = st.prefW[s] * larger;
 		f64 mh = st.prefH[s] * larger;
+		if (fillsBox(st, s)) {
+			// The box has its size already, so no size of the text would change anything.
+			i64 p = st.parentSlots[s];
+			mw = Math.max(0.0, st.prefW[p] - st.padL[p] - st.padR[p]);
+			mh = Math.max(0.0, st.prefH[p] - st.padT[p] - st.padB[p]);
+			self.frame.setMeasured(s, mw, mh, 0.0);
+			return;
+		}
 		// Only a text can be narrower than it likes.
 		f64 least = Math.inf();
 		if (mw <= 0.0 || mh <= 0.0) {
@@ -726,7 +716,7 @@ public class LayoutEngine {
 
 		ch = st.firstChildren[s];
 		while (ch >= 0) {
-			if (hasPlace(st, ch)) {
+			if (hasPlace(st, ch) || isPutThere(st, ch)) {
 				f64 wantedW = fr.measW[ch];
 				f64 wantedH = fr.measH[ch];
 				if ((st.flags[ch] & NODE_FLAG_EXPLICIT_POS) != 0) {
@@ -816,7 +806,7 @@ public class LayoutEngine {
 			i64 s = fr.topoSlots[i];
 			if (isSheet(st, s)) {
 				i64 root = fr.topoSlots[0];
-				fr.place(s, 0.0, 0.0, Math.max(0.0, width - st.padL[root] - st.padR[root]), Math.min(fr.measH[s], Math.max(0.0, height - st.padT[root] - st.padB[root])));
+				fr.place(s, 0.0, 0.0, Math.max(0.0, width - st.padL[root] - st.padR[root]), Math.min(fr.measH[s], Math.max(0.0, height - st.padT[root] + self.titleRoom - st.padB[root])));
 			} else if (isOverWindow(st, s)) {
 				fr.place(s, 0.0, 0.0, width, height);
 			}
@@ -834,7 +824,7 @@ public class LayoutEngine {
 	/// Places the first `count` nodes, with the rows stacked that are too narrow and the texts broken where they have to be.
 	@ui private void settle(ViewTree tree, NodeStorage st, i64 count, f64 width, f64 height, f64 scale) {
 		self.placeAll(tree, st, count, width, height);
-		if (self.stackRows(st, count)) {
+		if (self.stackRows(tree, st, count)) {
 			self.placeAll(tree, st, count, width, height);
 		}
 		if (self.breakLabels(st, count, scale)) {
@@ -915,6 +905,8 @@ public class LayoutEngine {
 		}
 
 		// Pass 5: top-down absolute position accumulation with `backingScale` edge snapping.
+		Insets covered = Insets(st.padL[rootSlot], st.padT[rootSlot], st.padR[rootSlot], st.padB[rootSlot]);
+		Size window = Size(viewportWidth, viewportHeight);
 		for (i64 i = 0; i < topoLen; i += 1) {
 			i64 s = fr.topoSlots[i];
 			i64 p = st.parentSlots[s];
@@ -927,8 +919,11 @@ public class LayoutEngine {
 				fr.relX[s] = x - fr.currX[p];
 				fr.relY[s] = y - fr.currY[p];
 			} else if (i > 0 && p >= 0) {
-				x += fr.currX[p];
-				y += fr.currY[p];
+				Point shift = childShift(st, p);
+				fr.relX[s] += shift.x;
+				fr.relY[s] += shift.y;
+				x += fr.currX[p] + shift.x;
+				y += fr.currY[p] + shift.y;
 			}
 			f64 left = snapToBackingScale(x, backingScale);
 			f64 top = snapToBackingScale(y, backingScale);
@@ -938,6 +933,7 @@ public class LayoutEngine {
 			fr.currY[s] = top;
 			fr.currW[s] = Math.max(0.0, right - left);
 			fr.currH[s] = Math.max(0.0, bottom - top);
+			reachEdges(fr, st, s, i == 0, covered, window);
 		}
 
 		// Pass 6: double-buffer handle, parent, and dirty-rect diff into single batchArrange list.
@@ -947,6 +943,13 @@ public class LayoutEngine {
 			Handle<View> h = st.slotHandles[s];
 			i64 pSlot = st.parentSlots[s];
 			bool moved = differs(fr.currX[s], fr.prevX[s]) || differs(fr.currY[s], fr.prevY[s]) || differs(fr.currW[s], fr.prevW[s]) || differs(fr.currH[s], fr.prevH[s]) || differs(fr.relX[s], fr.prevRelX[s]) || differs(fr.relY[s], fr.prevRelY[s]);
+			if (st.roomBefore[s] != fr.prevBefore[s] || st.roomAfter[s] != fr.prevAfter[s]) {
+				// The backend hears of its content again, which has another room at its ends.
+				moved = true;
+				fr.prevBefore[s] = st.roomBefore[s];
+				fr.prevAfter[s] = st.roomAfter[s];
+				tree.markDirtySlot(s, PROP_BIT_LAYOUT);
+			}
 			if (moved || fr.prevHandles[s] != h || fr.prevParentSlots[s] != pSlot) {
 				fr.dirtySlots[dirty] = s;
 				dirty += 1;

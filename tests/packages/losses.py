@@ -17,15 +17,14 @@ import collections
 import inspect
 import os
 import re
-import shutil
 import subprocess
 import sys
-import tomllib
 import unittest
 from pathlib import Path
 
 import literal
 from literal import ROOT
+from own import Own, lists
 
 PACKAGES = ROOT / "tests" / "packages"
 STRING = r'"(?:[^"\\]|\\.)*"'
@@ -52,6 +51,15 @@ def noting(kind: type, method: str, what) -> None:
     setattr(kind, method, noted)
 
 
+def recorded(value) -> bool:
+    """Whether a value has the compiler's own errors in it, or a part of them. A moved test compares all of these."""
+    if not literal.NOW.recorded or isinstance(value, (literal.Errors, literal.Lines, literal.Output)):  # a stand-in refuses to be looked at
+        return False
+    if isinstance(value, (list, tuple, set, frozenset)):
+        return any(map(recorded, value))
+    return isinstance(value, str) and any(each in value or len(value) > 4 and value in each for each in literal.NOW.recorded)
+
+
 def checking(name: str) -> None:
     """Replaces a check of `unittest` with one that notes which values it compares with nothing of a program."""
     real = getattr(unittest.TestCase, name)
@@ -63,8 +71,9 @@ def checking(name: str) -> None:
         finally:
             check.inside -= 1
             values = max((len(each) for each in arguments[:2] if isinstance(each, tuple)), default=1)
-            isProgram = bool(arguments) and type(arguments[0]) is str and arguments[0] in literal.PROGRAMS
-            if not check.inside and not isProgram and len(set(EVENTS[before:])) < values:
+            isProgram = bool(arguments) and type(arguments[0]) is str and arguments[0] in literal.PROGRAMS or (
+                name == "assertIsNone" and arguments[0] is None and bool(literal.NOW.recorded))  # what the compiler refuses has no program
+            if not check.inside and not isProgram and not recorded(arguments[:3]) and len(set(EVENTS[before:])) < values:
                 caller = next(each for each in inspect.stack(0)[1:] if "unittest" not in each.filename and each.filename != __file__)
                 OTHER.append(f"{Path(caller.filename).name}:{caller.lineno} {name}({', '.join(repr(each)[:60] for each in arguments[:2])})")
     check.inside = 0
@@ -100,7 +109,8 @@ def watch() -> dict[str, collections.Counter]:
 
     def start(*arguments, **options):
         done = started(*arguments, **options)
-        EVENTS.append((number(done.returncode.made), "start", len(EVENTS)))
+        if isinstance(done.returncode, literal.Code):  # and no real one
+            EVENTS.append((number(done.returncode.made), "start", len(EVENTS)))
         return done
 
     def reading(test):
@@ -110,8 +120,10 @@ def watch() -> dict[str, collections.Counter]:
         for _, what, value in set(EVENTS):
             count["exit codes" if what == "exit codes" else what] += len(value) if isinstance(value, tuple) else 1
         count["further starts"] = count.pop("start", 0) - len({program for program, what, _ in EVENTS if what == "start"})
-        if OTHER and found.name not in literal.NOTES["seen"]:
-            found.why += [f"checks something else: {each}" for each in OTHER]
+        # What a test works out from the real output of its program, the moved one compares with the whole output.
+        others = [each for each in OTHER if each.startswith("reads ") or not found.outputs]
+        if others and found.name not in literal.NOTES["seen"]:
+            found.why += [f"checks something else: {each}" for each in others]
         return found
     literal.started, literal.read = start, reading
     return counts
@@ -213,8 +225,8 @@ CHANGE = """	/// The lines of `prints` or `printsErrors` with the change that BT
 
 def run(copy: Path, packages: list[str], names: list[str], **more: str) -> tuple[list[list[str]], str]:
     """Runs tests of the copy. Returns the lines of their results, and the last line of the runner."""
-    results = copy.parent / f"{copy.name}-results.txt"
-    results.unlink(missing_ok=True)
+    results = copy / "results.txt"
+    Own(copy).remove(results)
     done = subprocess.run([sys.executable, "-B", "-S", "-m", "btrc.cli", "test", *(str(copy / "tests/packages" / each) for each in packages), *names,
                            "--all", "--results", str(results), "--store", os.environ.get("BTRC_MOVE_STORE") or str(copy.parent / "store")],
                           capture_output=True, text=True, cwd=copy, env={**os.environ, "PYTHONPATH": str(copy / "engine/python"), **more})
@@ -228,14 +240,13 @@ def wrong_packages(copy: Path, moved: dict[str, dict[str, list[str]]]) -> list[s
 
 
 def change(folder: str, moved: dict[str, dict[str, list[str]]]) -> int:
-    copy = Path(folder).resolve()
-    shutil.rmtree(copy, ignore_errors=True)
-    shutil.copytree(ROOT, copy, symlinks=True, ignore=shutil.ignore_patterns("build", ".git", "__pycache__", "node_modules"))
+    own = Own.copied(ROOT, Path(folder))
+    copy = own.folder
     test = copy / "stdlib/Testing/Test.btrc"
     text = test.read_text().replace("\t/// Says that the test can only run where", CHANGE + "\t/// Says that the test can only run where", 1)
     for call in ("prints", "printsErrors"):
         text = text.replace(f'"{call}": JSONValue.Array(lines.map(', f'"{call}": JSONValue.Array(Test.changed("{call}", lines).map(', 1)
-    test.write_text(text)
+    own.write(test, text)
     right = [each for each in moved if (copy / "tests/packages" / each).is_dir()]
     lines: dict[str, collections.Counter] = {"prints": collections.Counter(), "printsErrors": collections.Counter()}
     codes, homes = [], collections.defaultdict(set)  # tests whose exit code counts, and the packages that have a test of a name
@@ -266,9 +277,9 @@ def change(folder: str, moved: dict[str, dict[str, list[str]]]) -> int:
             changes += len(failed)
             unnoticed += [f"{each}: {call}, line {at + 1}, {how}" for each in passed]
             print(f"{call} line {at + 1} {how}: {len(failed)} noticed, {len(passed)} not ({last})", flush=True)
-    test.write_text((ROOT / "stdlib/Testing/Test.btrc").read_text())
+    own.write(test, (ROOT / "stdlib/Testing/Test.btrc").read_text())
     for file in (path for each in right for path in (copy / "tests/packages" / each).rglob("*.btrc")):
-        file.write_text(file.read_text().replace("Program(), i32(0));", "Program(), i32(1));"))
+        own.write(file, file.read_text().replace("Program(), i32(0));", "Program(), i32(1));"))
     if codes:
         results, last = run(copy, right, codes)
         passed = [each[2] for each in results if each[0] == "passed" and each[2].rpartition(".")[2] in codes]
@@ -295,7 +306,7 @@ def change(folder: str, moved: dict[str, dict[str, list[str]]]) -> int:
                     out[number_] = line[:here.start()].rstrip().removesuffix("//").rstrip() if not new else (
                         line[:here.start()] + new(here) + line[here.end():])
                     places.add(f"{file.relative_to(copy / 'tests/packages')}:{number_ + 1}")
-                file.write_text("\n".join(out))
+                own.write(file, "\n".join(out))
             results, last = run(copy, wrong, [])
             rows = [Path(each[2].partition(" ")[0]).name + "/" + each[2].partition(" ")[2] for each in results if each[0] == "FAILED"]
             # A package that loses its only comment has no wrong programs any more, so its build fails as a whole.
@@ -309,7 +320,7 @@ def change(folder: str, moved: dict[str, dict[str, list[str]]]) -> int:
 
 
 if __name__ == "__main__":
-    all_moved = tomllib.loads((PACKAGES / "moved.toml").read_text())["moved"]
+    all_moved = {package: {test: new["tests"] for test, new in each["moved"].items()} for package, each in lists(PACKAGES).items()}
     chosen = sys.argv[3 if sys.argv[1] == "change" else 2:]
     of = {package: tests for package, tests in all_moved.items() if tests and (not chosen or package in chosen)}
     sys.exit(count(of) if sys.argv[1] == "count" else change(sys.argv[2], of))

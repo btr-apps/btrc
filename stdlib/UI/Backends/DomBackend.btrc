@@ -12,7 +12,7 @@ import Library.UI.Backends.{DomControls, DomDrawing, DomFrames, DomInput, DomIte
 import Library.UI.ControlCatalog;
 import Library.UI.Inspection;
 import Library.UI.Items.ShownItem;
-import Library.UI.Layout.{FormLook, TextMeasurer, ViewLook};
+import Library.UI.Layout.{EdgeRoom, FormLook, TextMeasurer, ViewLook};
 import Library.UI.RawDom;
 import Library.UI.Services.{Menu, WebMenu};
 import Library.UI.Theme;
@@ -58,6 +58,8 @@ class DomBackend implements IUIBackend {
 	private bool wasStill;
 	/// Where the menu opens that is asked for now, or null for one that a key opens.
 	private Point? menuPoint = null;
+	/// The menu that opened last.
+	@weak private WebMenu? menuShown = null;
 	private bool isClosed = false;
 
 	DomBackend(DomJobs jobs) {
@@ -411,7 +413,7 @@ class DomBackend implements IUIBackend {
 		DomScroll? scroll = peer.scroll;
 		if (scroll != null && (dirtyMask & PROP_BIT_LAYOUT) != 0) {
 			f64 zoom = tree.viewportZoomOf(handle);
-			Size content = Size(tree.viewportContentWidthOf(handle) * zoom, tree.viewportContentHeightOf(handle) * zoom);
+			Size content = contentSizeOf(tree, handle);
 			self.showContent(tree, handle, peer, scroll, content, Point(tree.viewportScrollXOf(handle) * zoom, tree.viewportScrollYOf(handle) * zoom));
 		}
 	}
@@ -864,7 +866,10 @@ class DomBackend implements IUIBackend {
 				Point place = at || Point(asked.x, asked.bottom);
 				self.menuPoint = at;
 				try {
-					(menu.peer as WebMenu?)?.showAt(Element_closest(peer.element, "dialog") || self.root, place.x, place.y);
+					self.menuShown?.hide();
+					WebMenu? shown = menu.peer as WebMenu?;
+					self.menuShown = shown;
+					shown?.showAt(Element_closest(peer.element, "dialog") || self.root, place.x, place.y);
 				} finally {
 					self.menuPoint = null;
 				}

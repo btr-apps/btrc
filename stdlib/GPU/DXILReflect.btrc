@@ -97,7 +97,8 @@ struct DXILBinding {
 /// The container of a compiled shader, read word by word.
 struct DXILCode {
 	const MemoryRange<u8> bytes;
-	const string entryPoint;
+	/// What messages call the shader.
+	const string name;
 
 	/// The word at byte `at`.
 	u32 word(i64 at) {
@@ -108,7 +109,7 @@ struct DXILCode {
 	}
 
 	InvalidArgumentError error(string problem) {
-		return dxilError(self.entryPoint, problem);
+		return dxilError(self.name, problem);
 	}
 
 	/// A view of a structured buffer needs the size of its elements, which the portable binding calls don't have.
@@ -204,8 +205,8 @@ InvalidArgumentError dxilError(string entry, string problem) {
 }
 
 /// Reads the shader in container `bytes`.
-DXILShader reflectDXIL(const MemoryRange<u8> bytes, string entryPoint) {
-	DXILCode code = DXILCode(bytes, entryPoint);
+DXILShader reflectDXIL(const MemoryRange<u8> bytes, string name) {
+	DXILCode code = DXILCode(bytes, name);
 	i64 headerBytes = Bytes.sizeOf<DXBCHeader>();
 	DXBCHeader header = bytes.length < headerBytes ? DXBCHeader() : bytes.read<DXBCHeader>();
 	if (header.magic != DXBC_MAGIC) {

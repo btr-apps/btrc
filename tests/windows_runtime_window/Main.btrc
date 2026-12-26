@@ -1,0 +1,176 @@
+//! Main: a window with a button, a slider and a list of 100,000 rows, made of the controls that Windows itself has.
+
+import Library.Core.Time.Clock;
+import Library.Interop.Windows.WideString;
+import Library.Interop.WindowsRuntime.{Raw, RuntimeList, RuntimeObject};
+import WindowChecks.Host;
+import WindowChecks.Classes.Classes;
+import WindowChecks.Classes.Raw;
+
+const i32 WIDTH = 640;
+const i32 HEIGHT = 520;
+const i64 ROWS = 100000;
+
+class Sample {
+	PropertyValueStatics values = PropertyValueStatics();
+	StackPanel panel = StackPanelStatics().make();
+	TextBlock text = TextBlockStatics().make();
+	Button button = ButtonStatics().make();
+	Slider slider = SliderStatics().make();
+	ListView list = ListViewStatics().make();
+	RuntimeHandlers handlers = RuntimeHandlers();
+	RuntimeRows? rows = null;
+	ChangingList? source = null;
+	i64 clicks = 0;
+	i64 made = 0;
+	i64 last = 0;
+	Vector<string> added = [];
+
+	Sample() {}
+
+	void fill() {
+		SolidColorBrush white = SolidColorBrushStatics().make();
+		white.color = Color(255, 255, 255, 255);
+		self.panel.background = white;
+		self.panel.requestedTheme = ElementTheme.Light;
+		self.panel.spacing = 12.0;
+		self.text.margin = Thickness(16.0, 16.0, 16.0, 0.0);
+		self.text.text = "Nothing yet";
+		self.button.margin = Thickness(16.0, 0.0, 0.0, 0.0);
+		self.button.content = self.values.createString("Press");
+		self.button.onClick(self.handlers, (RuntimeObject? sender, RoutedEventArgs? event) => {
+			self.clicks += 1;
+			self.text.text = f"{self.clicks} clicks";
+		});
+		self.slider.margin = Thickness(16.0, 0.0, 16.0, 0.0);
+		self.slider.maximum = 10.0;
+		self.slider.onValueChanged(self.handlers, (RuntimeObject? sender, RangeBaseValueChangedEventArgs? event) => {
+			if (event != null) {
+				self.text.text = f"{self.text.text}, slider at {event.newValue}";
+			}
+		});
+		RuntimeRows rows = RuntimeRows(ROWS, (i64 index) => self.row(index));
+		self.rows = rows;
+		ChangingList source = changingList(rows);
+		self.source = source;
+		self.list.height = 320.0;
+		self.list.itemsSource = source;
+		Vector<UIElement> all = [self.text, self.button, self.slider, self.list];
+		UIElementCollection? children = self.panel.children;
+		for each in all {
+			children?.append(each);
+		}
+	}
+
+	RuntimeObject row(i64 index) {
+		self.made += 1;
+		self.last = index;
+		string text = index < self.added.length ? self.added[index] : f"Row {index - self.added.length + 1}";
+		RuntimeObject? made = self.values.createString(text);
+		if (made == null) {
+			throw StateError("no text");
+		}
+		return made;
+	}
+
+	void add(string text) {
+		RuntimeRows? rows = self.rows;
+		if (rows != null) {
+			self.added.insert(0, text);
+			rows.length += 1;
+			self.source?.inserted(0);
+		}
+	}
+
+	ScrollViewer? scroller(DependencyObject? from) {
+		VisualTreeHelperStatics tree = VisualTreeHelperStatics();
+		if (from == null) {
+			return null;
+		}
+		for (i32 i = 0; i < tree.getChildrenCount(from); i += 1) {
+			DependencyObject? child = tree.getChild(from, i);
+			if (child != null && child.runtimeClass == "Windows.UI.Xaml.Controls.ScrollViewer") {
+				return scrollViewerOf(child.object);
+			}
+			ScrollViewer? inside = self.scroller(child);
+			if (inside != null) {
+				return inside;
+			}
+		}
+		return null;
+	}
+}
+
+/// The messages of this thread for some time.
+void turn(i64 milliseconds) {
+	MemoryRange<u8> message = MemoryRange.allocate<u8>(48);
+	i64 end = Clock.monotonicNanos() + milliseconds * 1000000;
+	while (Clock.monotonicNanos() < end) {
+		MsgWaitForMultipleObjects(0, 0, 0, 10, 0x1CFF);
+		while (PeekMessageW(message, 0, 0, 0, 1) != 0) {
+			TranslateMessage(message);
+			DispatchMessageW(message);
+		}
+	}
+}
+
+void show(Sample sample) {
+	u64 window = CreateWindowExW(0x08000008, utf8ToWideNullTerminated("STATIC"), utf8ToWideNullTerminated("btrc"), 0x90000000, 40, 40, WIDTH, HEIGHT, 0, 0, 0, 0);
+	DesktopWindowXamlSource source = DesktopWindowXamlSourceStatics().make();
+	IInspectable native = madeObject(askSource(source.object, numberBytes("3cbcf1bf-2f76-4e9c-96ab-e84b37972554")), "IDesktopWindowXamlSourceNative");
+	IWinRT_SourceNative_AttachToWindow(native, window);
+	SetWindowPos(IWinRT_SourceNative_WindowHandle(native), 0, 0, 0, WIDTH, HEIGHT, 0x50);
+	sample.fill();
+	source.content = sample.panel;
+	turn(1500);
+	Console.print(f"few rows are made: {sample.made > 0 && sample.made < 200}");
+	RuntimeObject? press = FrameworkElementAutomationPeerStatics().createPeerForElement(sample.button)?.getPattern(PatternInterface.Invoke);
+	if (press != null) {
+		invokeProviderOf(press.object)?.invoke();
+	}
+	turn(200);
+	sample.slider.value = 7.0;
+	turn(200);
+	Console.print(sample.text.text);
+	sample.made = 0;
+	ScrollViewer? scroller = sample.scroller(sample.list);
+	if (scroller != null) {
+		scroller.scrollToVerticalOffset(scroller.scrollableHeight / 2.0);
+		turn(700);
+		Console.print(f"in the middle: {sample.made > 0 && sample.made < 200}, {sample.last > ROWS / 3 && sample.last < ROWS / 3 * 2}");
+		scroller.scrollToVerticalOffset(0.0);
+		turn(500);
+	}
+	sample.made = 0;
+	sample.add("A row that came later");
+	turn(700);
+	ItemCollection? items = sample.list.items;
+	if (items != null) {
+		Console.print(f"after a row was added: {items.size}, {sample.made > 0 && sample.made < 200}");
+	}
+	source.content = null;
+	source.close();
+	DestroyWindow(window);
+}
+
+void main() {
+	withRuntime(true, () => {
+		Application application = ApplicationStatics().makeWith(
+			(ActivatedEventArgs? _event) => {},
+			(LaunchActivatedEventArgs? _event) => {},
+			(FileActivatedEventArgs? _event) => {},
+			(SearchActivatedEventArgs? _event) => {},
+			(ShareTargetActivatedEventArgs? _event) => {},
+			(FileOpenPickerActivatedEventArgs? _event) => {},
+			(FileSavePickerActivatedEventArgs? _event) => {},
+			(CachedFileUpdaterActivatedEventArgs? _event) => {},
+			(WindowCreatedEventArgs? _event) => {},
+			[],
+		);
+		WindowsXamlManager? manager = WindowsXamlManagerStatics().initializeForCurrentThread();
+		show(Sample());
+		manager?.close();
+		Console.print(application.runtimeClass);
+	});
+	Console.print("left");
+}

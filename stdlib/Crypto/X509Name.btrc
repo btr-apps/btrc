@@ -4,6 +4,7 @@ import Library.Core.Bytes.{ASCII, Hex};
 import Library.Crypto.ASN1;
 import Library.Crypto.X509OIDs;
 
+const u8 X509_GN_OTHER_TAG = 0xA0;
 const u8 X509_GN_MAIL_TAG = 0x81;
 const u8 X509_GN_DNS_TAG = 0x82;
 const u8 X509_GN_URI_TAG = 0x86;
@@ -17,43 +18,170 @@ const i64 X509_IPV6_BYTES = 16;
 const i64 X509_IPV4_CIDR_BYTES = 8;
 const i64 X509_IPV6_CIDR_BYTES = 32;
 
-/// RFC 5280 §4.2.1.10 X.509 `NameConstraints` (DNS, IP, and `directoryName` permitted/excluded subtrees).
-public class X509NameConstraints {
-	/// Permitted DNS name subtrees (empty means unrestricted).
-	public Vector<string> permittedDNS;
-	/// Excluded DNS name subtrees.
-	public Vector<string> excludedDNS;
-	/// Permitted IP CIDR subtrees as `(networkBytes, maskBytes)` (4B or 16B each).
-	public Vector<(const MemoryRange<u8>, const MemoryRange<u8>)> permittedIP;
-	/// Excluded IP CIDR subtrees as `(networkBytes, maskBytes)` (4B or 16B each).
-	public Vector<(const MemoryRange<u8>, const MemoryRange<u8>)> excludedIP;
-	/// Permitted `directoryName` subtrees in canonical DN form (empty means unrestricted).
-	public Vector<string> permittedDirectoryNames;
-	/// Excluded `directoryName` subtrees in canonical DN form.
-	public Vector<string> excludedDirectoryNames;
-	/// Unsupported `GeneralName` ASN.1 tags constrained by this extension (a certificate with a SAN of that type is rejected).
-	public Vector<u8> constrainedUnsupportedTags;
+/// The names that a certificate authority's `NameConstraints` permit, or those that they exclude (RFC 5280 §4.2.1.10).
+public class X509NameSubtrees {
+	/// DNS names, each with all names below it, or only those below it if it starts with a dot. `""` is every name.
+	public const MemoryRange<string> dnsNames;
+	/// One mail address, a host for all addresses at it, or `.example.com` for all at the hosts below `example.com`. `""` is every address.
+	public const MemoryRange<string> mailAddresses;
+	/// Hosts of URIs: one host, or `.example.com` for all hosts below `example.com`. `""` is every host.
+	public const MemoryRange<string> uriHosts;
+	/// IP CIDR subtrees as `(networkBytes, maskBytes)` (4B or 16B each).
+	public const MemoryRange<(const MemoryRange<u8>, const MemoryRange<u8>)> ipRanges;
+	/// `directoryName` subtrees in canonical DN form.
+	public const MemoryRange<string> directoryNames;
+	/// Tags of the kinds of `GeneralName` that no name can be held against here: this library doesn't know the kind, or what stands there is no
+	/// such name. A certificate that has a name of that kind is refused.
+	public const MemoryRange<u8> unknownTags;
 
-	public X509NameConstraints(Vector<string> permittedDNS, Vector<string> excludedDNS, Vector<(const MemoryRange<u8>, const MemoryRange<u8>)> permittedIP, Vector<(const MemoryRange<u8>, const MemoryRange<u8>)> excludedIP, Vector<string> permittedDirectoryNames, Vector<string> excludedDirectoryNames, Vector<u8> constrainedUnsupportedTags) {
-		self.permittedDNS = permittedDNS;
-		self.excludedDNS = excludedDNS;
-		self.permittedIP = permittedIP;
-		self.excludedIP = excludedIP;
-		self.permittedDirectoryNames = permittedDirectoryNames;
-		self.excludedDirectoryNames = excludedDirectoryNames;
-		self.constrainedUnsupportedTags = constrainedUnsupportedTags;
+	/// Reads a `GeneralSubtrees`. Without one it has none.
+	X509NameSubtrees(ASN1Element? list) {
+		Vector<string> hosts = [];
+		Vector<string> mails = [];
+		Vector<string> links = [];
+		Vector<(const MemoryRange<u8>, const MemoryRange<u8>)> ranges = [];
+		Vector<string> directories = [];
+		Vector<u8> unknown = [];
+		for name in list == null ? Vector<ASN1Element>() : X509NameSubtrees.namesIn(list) {
+			bool isKnown = true;
+			switch (name.tag) {
+				case X509_GN_DNS_TAG:
+					hosts.push(name.asIA5Text().toLowerASCII());
+				case X509_GN_MAIL_TAG:
+					string address = name.asIA5Text();
+					isKnown = X509NameSubtrees.isHostOrDomain(address) || X509NameUtil.isMailAddress(address);
+					if (isKnown) {
+						mails.push(address);
+					}
+				case X509_GN_URI_TAG:
+					string host = name.asIA5Text();
+					isKnown = X509NameSubtrees.isHostOrDomain(host);
+					if (isKnown) {
+						links.push(host);
+					}
+				case X509_GN_IP_TAG:
+					i64 half = name.content.length / 2;
+					if (name.content.length != X509_IPV4_CIDR_BYTES && name.content.length != X509_IPV6_CIDR_BYTES) {
+						throw FormatError("invalid IP CIDR length in NameConstraints");
+					}
+					const MemoryRange<u8> mask = name.content.subrange(half, half);
+					X509NameConstraints.validateContiguousCIDRMask(mask);
+					ranges.push((name.content.subrange(0, half), mask));
+				case X509_GN_DIRECTORY_NAME_TAG:
+					directories.push(X509DistinguishedName.ofGeneralName(name).canonical);
+				default:
+					isKnown = false;
+			}
+			if (!isKnown && !unknown.contains(name.tag)) {
+				unknown.push(name.tag);
+			}
+		}
+		self.dnsNames = hosts.memoryRange();
+		self.mailAddresses = mails.memoryRange();
+		self.uriHosts = links.memoryRange();
+		self.ipRanges = ranges.memoryRange();
+		self.directoryNames = directories.memoryRange();
+		self.unknownTags = unknown.memoryRange();
 	}
+
+	/// The names in a `GeneralSubtrees`.
+	private static Vector<ASN1Element> namesIn(ASN1Element list) {
+		Vector<ASN1Element> subtrees = list.children();
+		if (subtrees.isEmpty) {
+			throw FormatError("empty GeneralSubtrees in NameConstraints");
+		}
+		return subtrees.map<ASN1Element>((subtree) => {
+			subtree.expectTag(ASN1_TAG_SEQUENCE);
+			Vector<ASN1Element> parts = subtree.children();
+			if (parts.isEmpty) {
+				throw FormatError("empty GeneralSubtree in NameConstraints");
+			}
+			if (parts.length > 1) {
+				throw FormatError("unsupported minimum/maximum bounds in NameConstraints GeneralSubtree");
+			}
+			return parts[0];
+		});
+	}
+
+	/// How many subtrees there are that a name can be held against.
+	i64 length { get => self.dnsNames.length + self.mailAddresses.length + self.uriHosts.length + self.ipRanges.length + self.directoryNames.length; }
+
+	/// Whether `text` is a host, a dot and a host for all below it, or `""` for all.
+	private static bool isHostOrDomain(string text) {
+		return text.isEmpty || X509NameUtil.isHost(text.startsWith(".") ? text.sliceFrom(1) : text);
+	}
+
+	/// Whether `host` is `subtree`, or below it if that starts with a dot.
+	private static bool isHostIn(string host, string subtree) {
+		string name = X509NameUtil.withoutLastDot(host);
+		string within = X509NameUtil.withoutLastDot(subtree);
+		return within.isEmpty || name == within || (within.startsWith(".") && name.length > within.length && name.endsWith(within));
+	}
+
+	bool hasDNSName(string name) {
+		for subtree in self.dnsNames {
+			if (X509NameConstraints.dnsMatchesSubtree(name, subtree)) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/// The part of `address` before its last `@` counts as it's written, and the host after it in small and capital letters alike.
+	bool hasMailAddress(string address) {
+		i64 at = address.lastIndexOf("@");
+		string host = address.sliceFrom(at + 1);
+		for subtree in self.mailAddresses {
+			i64 end = subtree.lastIndexOf("@");
+			if ((end < 0 || address.slice(0, at) == subtree.slice(0, end)) && X509NameSubtrees.isHostIn(host, subtree.sliceFrom(end + 1))) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	bool hasURIHost(string host) {
+		for subtree in self.uriHosts {
+			if (X509NameSubtrees.isHostIn(host, subtree)) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	bool hasIP(const MemoryRange<u8> address) {
+		for subtree in self.ipRanges {
+			var (net, mask) = subtree;
+			if (X509NameConstraints.ipMatchesSubtree(address, net, mask)) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/// Each RDN of a canonical DN is length-prefixed, so a subtree's RDNs start `canonicalName` exactly when its string does.
+	bool hasDirectoryName(string canonicalName) {
+		for subtree in self.directoryNames {
+			if (canonicalName.startsWith(subtree)) {
+				return true;
+			}
+		}
+		return false;
+	}
+}
+
+/// RFC 5280 §4.2.1.10 X.509 `NameConstraints`: which names a certificate authority may issue certificates for. They can be about DNS names, mail
+/// addresses, URIs, IP addresses and `directoryName`s.
+public class X509NameConstraints {
+	/// What it permits. A kind of name that isn't in here is permitted.
+	public X509NameSubtrees permitted { get; private set; } = X509NameSubtrees(null);
+	/// What it excludes, even if it's permitted too.
+	public X509NameSubtrees excluded { get; private set; } = X509NameSubtrees(null);
+
+	X509NameConstraints() {}
 
 	/// How many constraints there are that a name can be held against.
-	i64 length { get => self.permittedDNS.length + self.excludedDNS.length + self.permittedIP.length + self.excludedIP.length + self.permittedDirectoryNames.length + self.excludedDirectoryNames.length; }
-
-	private static string stripTrailingDot(string s) {
-		string out = s.toLowerASCII();
-		if (out.endsWith(".")) {
-			out = out.slice(0, out.length - 1);
-		}
-		return out;
-	}
+	i64 length { get => self.permitted.length + self.excluded.length; }
 
 	/// Validates that CIDR `mask` consists of contiguous `1` bits followed by `0` bits (`1*0*`).
 	public static void validateContiguousCIDRMask(const MemoryRange<u8> mask) {
@@ -75,8 +203,8 @@ public class X509NameConstraints {
 
 	/// RFC 5280 §4.2.1.10 DNS subtree match (`"example.com"` matches exact and subdomains; `".example.com"` matches subdomains only; trailing dots normalized).
 	public static bool dnsMatchesSubtree(string dnsName, string constraint) {
-		string name = X509NameConstraints.stripTrailingDot(dnsName);
-		string pat = X509NameConstraints.stripTrailingDot(constraint);
+		string name = X509NameUtil.withoutLastDot(dnsName);
+		string pat = X509NameUtil.withoutLastDot(constraint);
 		if (pat.isEmpty) {
 			return true;
 		}
@@ -97,11 +225,11 @@ public class X509NameConstraints {
 
 	/// Returns `true` if a wildcard DNS SAN (e.g. `*.example.com`) overlaps an excluded DNS constraint (e.g. `secret.example.com` or `.sub.example.com`).
 	private static bool dnsWildcardOverlapsExcluded(string dnsName, string excludedConstraint) {
-		string name = X509NameConstraints.stripTrailingDot(dnsName);
+		string name = X509NameUtil.withoutLastDot(dnsName);
 		if (!name.startsWith("*.")) {
 			return false;
 		}
-		string ex = X509NameConstraints.stripTrailingDot(excludedConstraint);
+		string ex = X509NameUtil.withoutLastDot(excludedConstraint);
 		if (ex.isEmpty) {
 			return true;
 		}
@@ -128,106 +256,71 @@ public class X509NameConstraints {
 		return true;
 	}
 
-	/// Checks whether `dnsName` satisfies DNS name constraints (rejecting wildcard SANs overlapping any excluded subtree).
+	/// Whether it allows the DNS name `dnsName`. A wildcard is refused if any name that it stands for is excluded.
 	public bool allowsDNS(string dnsName) {
-		for ex in self.excludedDNS {
-			if (X509NameConstraints.dnsMatchesSubtree(dnsName, ex) || X509NameConstraints.dnsWildcardOverlapsExcluded(dnsName, ex)) {
+		for subtree in self.excluded.dnsNames {
+			if (X509NameConstraints.dnsWildcardOverlapsExcluded(dnsName, subtree)) {
 				return false;
 			}
 		}
-		if (!self.permittedDNS.isEmpty) {
-			bool matched = false;
-			for pm in self.permittedDNS {
-				if (X509NameConstraints.dnsMatchesSubtree(dnsName, pm)) {
-					matched = true;
-					break;
-				}
-			}
-			if (!matched) {
-				return false;
-			}
-		}
-		return true;
+		return !self.excluded.hasDNSName(dnsName) && (self.permitted.dnsNames.isEmpty || self.permitted.hasDNSName(dnsName));
 	}
 
-	/// Checks whether `ipBytes` (4B IPv4 or 16B IPv6) satisfies IP name constraints.
-	public bool allowsIP(const MemoryRange<u8> ipBytes) {
-		for ex in self.excludedIP {
-			var (net, mask) = ex;
-			if (X509NameConstraints.ipMatchesSubtree(ipBytes, net, mask)) {
-				return false;
-			}
-		}
-		if (!self.permittedIP.isEmpty) {
-			bool matched = false;
-			for pm in self.permittedIP {
-				var (net, mask) = pm;
-				if (X509NameConstraints.ipMatchesSubtree(ipBytes, net, mask)) {
-					matched = true;
-					break;
-				}
-			}
-			if (!matched) {
-				return false;
-			}
-		}
-		return true;
-	}
-
-	/// Whether `canonicalName` satisfies the `directoryName` constraints. Each RDN of a canonical DN is length-prefixed,
-	/// so a constraint's RDNs start `canonicalName` exactly when its string does.
-	public bool allowsDirectoryName(string canonicalName) {
-		for ex in self.excludedDirectoryNames {
-			if (canonicalName.startsWith(ex)) {
-				return false;
-			}
-		}
-		if (self.permittedDirectoryNames.isEmpty) {
+	/// Whether it allows the mail address `address`. If there is any constraint on mail addresses, it refuses one that has a quoted part or a comment,
+	/// since the same address can be written without, and one without a DNS name after its `@`.
+	public bool allowsMailAddress(string address) {
+		if (self.permitted.mailAddresses.isEmpty && self.excluded.mailAddresses.isEmpty) {
 			return true;
 		}
-		for pm in self.permittedDirectoryNames {
-			if (canonicalName.startsWith(pm)) {
-				return true;
-			}
-		}
-		return false;
+		return X509NameUtil.isMailAddress(address) && !self.excluded.hasMailAddress(address) && (self.permitted.mailAddresses.isEmpty || self.permitted.hasMailAddress(address));
 	}
 
-	private static void parseSubtrees(ASN1Element seq, Vector<string> dnsOut, Vector<(const MemoryRange<u8>, const MemoryRange<u8>)> ipOut, Vector<string> dirOut, Vector<u8> unsupportedTags) {
-		Vector<ASN1Element> subtrees = seq.children();
-		if (subtrees.isEmpty) {
-			throw FormatError("empty GeneralSubtrees in NameConstraints");
+	/// Whether it allows the URI `uri`, which its host decides. If there is any constraint on URIs, it refuses one that names no host, has an IP
+	/// address for it, or has a user's name before it.
+	public bool allowsURI(string uri) {
+		if (self.permitted.uriHosts.isEmpty && self.excluded.uriHosts.isEmpty) {
+			return true;
 		}
-		for sub in subtrees {
-			sub.expectTag(ASN1_TAG_SEQUENCE);
-			Vector<ASN1Element> parts = sub.children();
-			if (parts.isEmpty) {
-				throw FormatError("empty GeneralSubtree in NameConstraints");
-			}
-			if (parts.length > 1) {
-				throw FormatError("unsupported minimum/maximum bounds in NameConstraints GeneralSubtree");
-			}
-			ASN1Element gn = parts[0];
-			if (gn.tag == X509_GN_DNS_TAG) {
-				dnsOut.push(gn.asIA5Text().toLowerASCII());
-			} else if (gn.tag == X509_GN_IP_TAG) {
-				if (gn.content.length == X509_IPV4_CIDR_BYTES) {
-					const MemoryRange<u8> mask4 = gn.content.subrange(X509_IPV4_BYTES, X509_IPV4_BYTES);
-					X509NameConstraints.validateContiguousCIDRMask(mask4);
-					ipOut.push((gn.content.subrange(0, X509_IPV4_BYTES), mask4));
-				} else if (gn.content.length == X509_IPV6_CIDR_BYTES) {
-					const MemoryRange<u8> mask6 = gn.content.subrange(X509_IPV6_BYTES, X509_IPV6_BYTES);
-					X509NameConstraints.validateContiguousCIDRMask(mask6);
-					ipOut.push((gn.content.subrange(0, X509_IPV6_BYTES), mask6));
-				} else {
-					throw FormatError("invalid IP CIDR length in NameConstraints");
-				}
-			} else if (gn.tag == X509_GN_DIRECTORY_NAME_TAG) {
-				dirOut.push(X509DistinguishedName.ofGeneralName(gn).canonical);
-			} else if (!unsupportedTags.contains(gn.tag)) {
-				unsupportedTags.push(gn.tag);
+		string host = X509NameConstraints.hostOf(uri);
+		return X509NameUtil.isHost(host) && !self.excluded.hasURIHost(host) && (self.permitted.uriHosts.isEmpty || self.permitted.hasURIHost(host));
+	}
+
+	/// What stands where the URI `uri` has its host, or `""` if there is no such place, or if programs could disagree about it, as they do about
+	/// `https://one.example:80@two.example/`.
+	private static string hostOf(string uri) {
+		i64 colon = uri.indexOf(":");
+		if (colon <= 0 || !uri.sliceFrom(colon).startsWith("://")) {
+			return "";
+		}
+		for (i64 i = 0; i < colon; i += 1) {
+			u8 character = uri.byteAt(i);
+			if (!ASCII.isAlphaNum(character) && character != '+' && character != '-' && character != '.') {
+				return "";
 			}
 		}
+		i64 start = colon + 3;
+		i64 end = start;
+		while (end < uri.length && uri.byteAt(end) != '/' && uri.byteAt(end) != '?' && uri.byteAt(end) != '#') {
+			end += 1;
+		}
+		string authority = uri.slice(start, end);
+		i64 port = authority.indexOf(":");
+		return authority.contains("@") ? "" : (port < 0 ? authority : authority.slice(0, port));
+	}
+
+	/// Whether it allows the IP address `ipBytes` (4B IPv4 or 16B IPv6).
+	public bool allowsIP(const MemoryRange<u8> ipBytes) {
+		return !self.excluded.hasIP(ipBytes) && (self.permitted.ipRanges.isEmpty || self.permitted.hasIP(ipBytes));
+	}
+
+	/// Whether it allows the `directoryName` whose canonical form is `canonicalName`.
+	public bool allowsDirectoryName(string canonicalName) {
+		return !self.excluded.hasDirectoryName(canonicalName) && (self.permitted.directoryNames.isEmpty || self.permitted.hasDirectoryName(canonicalName));
+	}
+
+	/// Whether it has a constraint on the kind of `GeneralName` with the tag `tag` that no name can be held against.
+	bool hasUnknown(u8 tag) {
+		return self.permitted.unknownTags.indexOf(tag) >= 0 || self.excluded.unknownTags.indexOf(tag) >= 0;
 	}
 
 	/// Strictly parses an X.509 `NameConstraints` extension value (`2.5.29.30`).
@@ -238,13 +331,7 @@ public class X509NameConstraints {
 		if (parts.isEmpty) {
 			throw FormatError("empty NameConstraints extension");
 		}
-		Vector<string> permDNS = Vector<string>();
-		Vector<string> exclDNS = Vector<string>();
-		Vector<(const MemoryRange<u8>, const MemoryRange<u8>)> permIP = Vector<(const MemoryRange<u8>, const MemoryRange<u8>)>();
-		Vector<(const MemoryRange<u8>, const MemoryRange<u8>)> exclIP = Vector<(const MemoryRange<u8>, const MemoryRange<u8>)>();
-		Vector<string> permDir = Vector<string>();
-		Vector<string> exclDir = Vector<string>();
-		Vector<u8> unsupportedTags = Vector<u8>();
+		X509NameConstraints made = X509NameConstraints();
 		bool sawPerm = false;
 		bool sawExcl = false;
 		for item in parts {
@@ -253,18 +340,18 @@ public class X509NameConstraints {
 					throw FormatError("duplicate or out-of-order permittedSubtrees in NameConstraints");
 				}
 				sawPerm = true;
-				X509NameConstraints.parseSubtrees(item, permDNS, permIP, permDir, unsupportedTags);
+				made.permitted = X509NameSubtrees(item);
 			} else if (item.tag == X509_NC_EXCLUDED_TAG) {
 				if (sawExcl) {
 					throw FormatError("duplicate excludedSubtrees in NameConstraints");
 				}
 				sawExcl = true;
-				X509NameConstraints.parseSubtrees(item, exclDNS, exclIP, exclDir, unsupportedTags);
+				made.excluded = X509NameSubtrees(item);
 			} else {
 				throw FormatError("unexpected tag in NameConstraints");
 			}
 		}
-		return X509NameConstraints(permDNS, exclDNS, permIP, exclIP, permDir, exclDir, unsupportedTags);
+		return made;
 	}
 }
 
@@ -275,15 +362,15 @@ struct X509DistinguishedName {
 	const string canonical;
 	/// The last common name, or `""`.
 	const string commonName;
-	/// Whether there is an `emailAddress` in it.
-	const bool hasMailAddress;
+	/// The `emailAddress`es in it, with `""` for one that is no text.
+	const Vector<string> mailAddresses;
 
 	/// Reads the `Name` in `name`.
 	X509DistinguishedName(ASN1Element name) {
 		name.expectTag(ASN1_TAG_SEQUENCE);
 		StringBuilder canonical = StringBuilder(64);
 		string commonName = "";
-		bool hasMail = false;
+		Vector<string> mailAddresses = Vector<string>();
 		for relative in name.children() {
 			relative.expectTag(ASN1_TAG_SET);
 			Vector<string> attributes = Vector<string>();
@@ -294,7 +381,9 @@ struct X509DistinguishedName {
 					throw FormatError("malformed X.509 AttributeTypeAndValue");
 				}
 				string kind = pair[0].asOIDString();
-				hasMail = hasMail || kind == OID_EMAIL_ADDRESS;
+				if (kind == OID_EMAIL_ADDRESS) {
+					mailAddresses.push(pair[1].isText ? pair[1].asTextString() : "");
+				}
 				string value = "";
 				if (pair[1].isText) {
 					string text = pair[1].asTextString();
@@ -318,7 +407,7 @@ struct X509DistinguishedName {
 		}
 		self.canonical = canonical.toString();
 		self.commonName = commonName;
-		self.hasMailAddress = hasMail;
+		self.mailAddresses = mailAddresses;
 	}
 
 	/// Reads a `GeneralName` that is a `directoryName` (`[4] EXPLICIT Name`).
@@ -363,6 +452,30 @@ string x509HostText(X509Host host) {
 
 /// Compares DNS names as certificates hold them.
 class X509NameUtil {
+	/// `name` in small letters and without a dot at its end.
+	static string withoutLastDot(string name) {
+		string small = name.toLowerASCII();
+		return small.endsWith(".") ? small.slice(0, small.length - 1) : small;
+	}
+
+	/// Whether `text` is a DNS name of one host, with or without a dot at its end.
+	static bool isHost(string text) {
+		return X509NameUtil.hasValidDNSLabels(X509NameUtil.withoutLastDot(text), false);
+	}
+
+	/// Whether `text` is a mail address in its plain form: letters, digits, dots and the other characters of an RFC 5322 atom, `@`, and a host.
+	static bool isMailAddress(string text) {
+		i64 at = text.lastIndexOf("@");
+		for (i64 i = 0; i < at; i += 1) {
+			u8 character = text.byteAt(i);
+			bool special = character <= ' ' || character == 0x7F || character == '"' || character == '(' || character == ')' || character == ',' || character == '>' || character == '@';
+			if (special || (character >= ':' && character <= '<') || (character >= '[' && character <= ']')) {
+				return false;
+			}
+		}
+		return at > 0 && X509NameUtil.isHost(text.sliceFrom(at + 1));
+	}
+
 	/// Returns `true` when `name` has valid non-empty dot-separated DNS labels (`[a-z0-9-_]`, rejecting IP literals, colons, control chars,
 	/// leading/trailing dots, empty `..` labels, and all-numeric final TLD labels per RFC 1123/3696).
 	private static bool hasValidDNSLabels(string name, bool allowLeadingWildcard) {
@@ -398,14 +511,8 @@ class X509NameUtil {
 
 	/// RFC 6125 strict DNS hostname and leftmost-label wildcard matcher (rejects IP literals, NUL, `*`, leading/trailing dots, and `..`).
 	static bool matchDNSPattern(string pattern, string hostname) {
-		string p = pattern.toLowerASCII();
-		string h = hostname.toLowerASCII();
-		if (p.endsWith(".")) {
-			p = p.slice(0, p.length - 1);
-		}
-		if (h.endsWith(".")) {
-			h = h.slice(0, h.length - 1);
-		}
+		string p = X509NameUtil.withoutLastDot(pattern);
+		string h = X509NameUtil.withoutLastDot(hostname);
 		if (!X509NameUtil.hasValidDNSLabels(p, true) || !X509NameUtil.hasValidDNSLabels(h, false)) {
 			return false;
 		}

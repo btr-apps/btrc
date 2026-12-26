@@ -64,6 +64,10 @@ public const u64 PROP_BIT_MOST_LINES = u64(1) << 27;
 public const u64 PROP_BIT_ITEM = u64(1) << 28;
 /// Whether pressing a button destroys something, which `isDestructive` says.
 public const u64 PROP_BIT_DESTRUCTIVE = u64(1) << 29;
+/// Where the lines of a text lie, which `textAlignOf` says.
+public const u64 PROP_BIT_TEXT_ALIGN = u64(1) << 30;
+/// Whether a label is the heading of what follows it, which `isHeading` says.
+public const u64 PROP_BIT_HEADING = u64(1) << 31;
 /// Every property of a node, also one that this list gets later: all that a backend shows of a view that it makes once more.
 public const u64 ALL_PROPS = ~u64(0);
 
@@ -73,6 +77,11 @@ const u64 SIZING_BITS = PROP_BIT_TEXT | PROP_BIT_TITLE | PROP_BIT_FONT | PROP_BI
 /// Irreducible retained UI tree controls (containers and leaves). `Form`, `Section` and `Row` are the parts of `UI.form`, as `FormLook`
 /// says. A `Disclosure` is the small button that opens and closes what is in a row of a tree, and `isChecked` says whether that's open.
 public enum ControlKind : u8 { Window = 0, Viewport = 1, Grid = 2, Surface = 3, Toolbar = 4, Popover = 5, Dialog = 6, Label = 7, Button = 8, TextField = 9, SearchField = 10, Slider = 11, Switch = 12, Picker = 13, SegmentedControl = 14, ProgressIndicator = 15, LevelIndicator = 16, Image = 17, Canvas = 18, WebView = 19, Form = 20, Section = 21, Row = 22, Disclosure = 23 }
+
+/// How a phone shows the title of a window, in the bar that the system has for it at the top. `Large` is a large title that shrinks into the
+/// bar when a person scrolls, and `Small` is always in the bar. With `None` there's no bar, for a game, a player or a picture that goes
+/// up to the edges. A window of a desktop system has its title in its frame, whatever this says.
+public enum TitleBar : u8 { Large = 0, Small = 1, None = 2 }
 
 /// Human-readable name of `backend`.
 @noThrow public string uiBackendLabel(UIBackendKind backend) {

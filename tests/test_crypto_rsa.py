@@ -158,7 +158,7 @@ void fillPlatformRandom(MemoryRange<u8> out) {
 	throw RandomSourceError("no random numbers");
 }
 '''
-        lines = self.with_crypto("NoRandom", {"RandomApple.btrc": broken, "RandomLinux.btrc": broken}, f"""import Library.Crypto.{{BigInt, Digest, Errors, RSA, X509Key}};
+        lines = self.with_crypto("NoRandom", dict.fromkeys(("RandomApple.btrc", "RandomLinux.btrc", "RandomWindows.btrc"), broken), f"""import Library.Crypto.{{BigInt, Digest, Errors, RSA, X509Key}};
 
 string tried(Function<MemoryRange<u8>()> sign) {{
 	try {{

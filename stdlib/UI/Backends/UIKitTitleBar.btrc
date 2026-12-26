@@ -15,7 +15,7 @@ class UIKitTitleBar {
 	/// Has the bar and, under it, the controller of the content.
 	const UIViewController controller;
 	private const UIView bar;
-	private bool isHidden = false;
+	bool isHidden { get; private set; } = false;
 	/// The scroll view that the bar follows, or none.
 	private Handle<View> followed = Handle();
 
@@ -39,14 +39,12 @@ class UIKitTitleBar {
 		UINavigationController_setNavigationBarHidden_animated(self.controller, self.isHidden, false);
 	}
 
-	/// How far down the bar reaches while nothing is scrolled, or null when there is none. The safe area of UIKit says how far it reaches now,
-	/// which is less for a title that has shrunk, and it changes a moment before or after the bar does.
-	f64? endAtRest {
-		get {
-			CGRect now = UIView_frame(self.bar);
-			return self.isHidden ? null : now.origin.y + UIView_sizeThatFits(self.bar, now.size).height;
-		}
-	}
+	/// Where the bar begins, below the bars of the system.
+	f64 start { get => UIView_frame(self.bar).origin.y; }
+
+	/// How high the bar is while nothing is scrolled, and 0 when there is none. The safe area of UIKit says how far it reaches now, which is less
+	/// for a title that has shrunk, and it changes a moment before or after the bar does.
+	f64 room { get => self.isHidden ? 0.0 : UIView_sizeThatFits(self.bar, UIView_frame(self.bar).size).height; }
 
 	/// Has the large title follow the scroll view `node`, whose view is `view`. The first one keeps the title until `leave`, also when more
 	/// lie under the bar, such as two lists beside each other.

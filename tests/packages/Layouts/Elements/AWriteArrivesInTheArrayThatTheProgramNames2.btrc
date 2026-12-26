@@ -1,0 +1,103 @@
+//! Moved from test_array_elements.Elements.
+
+import Library.Core.MemoryRange;
+import Library.Testing.Test;
+
+struct Cell { public i64 n = 0; public i64[3] parts = [0; 3]; public @mut void add(i64 by) { self.n += by; } }
+
+struct Bank { public i64[4] taps = [0; 4]; public Cell[3] cells = [Cell(); 3]; public i64[2][3] rows = [[0; 3]; 2];
+	public @mut void set(i64 at, i64 value) { self.taps[at] = value; self.rows[at - 1][at] = value; self.cells[at].n = value; }
+}
+
+class Box { public Bank bank = Bank(); public i64[4] own = [0; 4]; public static i64[4] kept = [0; 4]; public static i64 at = 0; public Box() {} }
+
+class Holder { public Box box = Box(); public Vector<Bank> banks = [Bank(), Bank()]; public Holder() {}
+	public i64 next(i64 by) { Box.at += by; return Box.at; }
+	public i64 replace() { self.box = Box(); self.box.own[3] = 33; return 3; }
+}
+
+i64 two() { return 2; }
+
+void put(MemoryRange<i64> range, i64 value) { range[two()] = value; }
+
+@test void aWriteArrivesInTheArrayThatTheProgramNames2() {
+	Test.prints([
+		"static 70 70", "object 4 9", "struct 6 6 6", "rows 11 12", "cells 23 9", "list 32 5 7", "local 42 2 3",
+		"range 51 52", "closure 61 1", "order 32 2", "order 2 3", "order 4 2", "replaced 4 33", "caught 9",
+	]);
+	Holder h = Holder(); Box b = h.box; Box.at = 2;
+	Box.kept[Box.at] = 5; Box.kept[Box.at] += 2; Box.kept[Box.at] *= 10;
+	Console.print(f"static {Box.kept[2]} {Box.kept[two()]}");
+	b.own[Box.at] = 8; b.own[Box.at] += 1; h.box.own[Box.at - 1] = 4;
+	Console.print(f"object {b.own[1]} {b.own[2]}");
+	b.bank.taps[Box.at] = 3; h.box.bank.taps[Box.at] += 4; h.box.bank.set(two(), 6);
+	Console.print(f"struct {b.bank.taps[2]} {b.bank.rows[1][2]} {b.bank.cells[2].n}");
+	b.bank.rows[Box.at - 1][Box.at] = 11; b.bank.rows[Box.at - 1][Box.at - 2] += 12;
+	Console.print(f"rows {b.bank.rows[1][2]} {b.bank.rows[1][0]}");
+	b.bank.cells[Box.at].n = 21; b.bank.cells[two()].add(two()); b.bank.cells[two()].parts[Box.at] = 9;
+	Console.print(f"cells {b.bank.cells[2].n} {b.bank.cells[2].parts[2]}");
+	h.banks[1].taps[Box.at] = 31; h.banks[Box.at - 1].taps[Box.at] += 1; h.banks[1].cells[two()].add(5); h.banks[1].rows[1][two()] = 7;
+	Console.print(f"list {h.banks[1].taps[2]} {h.banks[1].cells[2].n} {h.banks[1].rows[1][2]}");
+	Bank local = Bank(); local.taps[Box.at] = 41; local.taps[Box.at] += 1; local.rows[two() - 1][Box.at] = 2; local.cells[Box.at].n += 3;
+	Console.print(f"local {local.taps[2]} {local.rows[1][2]} {local.cells[2].n}");
+	put(@memoryRange(b.own), 51); MemoryRange<i64> range = @memoryRange(b.own); range[Box.at - 2] = 52;
+	Console.print(f"range {b.own[2]} {b.own[0]}");
+	i64[4] shared = [0; 4]; Function<void()> change = () => { shared[Box.at] = 61; shared[Box.at + 1] += 1; }; change();
+	Console.print(f"closure {shared[2]} {shared[3]}");
+	Box.at = 0; b.own = [1, 2, 3, 4];
+	Console.print(f"order {b.own[h.next(1)] + b.own[h.next(1)] * 10} {Box.at}");
+	Box.at = 0; b.own[h.next(1)] = h.next(1);
+	Console.print(f"order {b.own[1]} {b.own[2]}");
+	Box.at = 0; i64 at = h.next(1); b.own[at] += h.next(1); b.bank.cells[h.next(-2)].add(h.next(2));
+	Console.print(f"order {b.own[1]} {b.bank.cells[0].n}");
+	i64 old = h.box.own[h.replace()]; h.box.own[h.replace()] = 9;
+	Console.print(f"replaced {old} {h.box.own[3]}");
+	try { b.own[Box.at + 7] = 1; } catch (IndexError e) { Console.print(f"caught {e.index}"); }
+}
+
+class Counter { public i64 live = 0; public Counter() {} }
+
+class Node {
+	public Counter counter;
+	public i32 id;
+	public Node(i32 id, Counter counter) { self.id = id; self.counter = counter; counter.live += 1; }
+	public ~Node() { self.counter.live -= 1; }
+}
+
+struct Slot { public Node node; public string name = "slot"; @mut public void set(Node node) { self.node = node; } }
+
+void fill(Counter counter) {
+	Vector<Slot> slots = [Slot(Node(1, counter)), Slot(Node(2, counter))];
+	slots[0].node = Node(4, counter);
+	slots[1].set(Node(5, counter));
+	slots[1].name = "s" + slots[0].name;
+	try { slots[2].set(Node(9, counter)); } catch (Error e) { Console.print(e.message()); }
+	Console.print(f"{slots[0].node.id} {slots[1].node.id} {slots[1].name} {counter.live}");
+}
+
+@test void countedPartsOfAnElementAreReleased() {
+	Test.prints(["index 2 out of range for length 2", "4 5 sslot 2", "0"]);
+	var counter = Counter();
+	fill(counter);
+	Console.print(f"{counter.live}");
+}
+
+struct Body {
+	public f32 x;
+	public i32 hits = 0;
+	public f32[2] at = [0, 0];
+	@realtime @mut public void scale(f32 by) { self.x = self.x * by; }
+	@mut public i32 hit() { self.hits += 1; return self.hits; }
+	public f32 twice() { return self.x * 2; }
+}
+
+@realtime void step(Vector<Body> bodies, f32 by) {
+	for (i64 i = 0; i < bodies.length; i += 1) { bodies[i].x += by; bodies[i].scale(by); bodies[i].at[1] = by; }
+}
+
+@test void theIndexIsCheckedOnce() {
+	Test.prints(["6 8 2"]);
+	Vector<Body> bodies = [Body(1), Body(2)];
+	step(bodies, 2);
+	Console.print(f"{bodies[0].x} {bodies[1].x} {bodies[1].at[1]}");
+}

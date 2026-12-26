@@ -150,5 +150,5 @@ methods = [
 	{ name = "onDeviceAdded", c-result = "HRESULT", result = "i32", closed-value = "0", params = [{ name = "pwstrDeviceId", c-type = "uintptr_t", type = "u64" }] },
 	{ name = "onDeviceRemoved", c-result = "HRESULT", result = "i32", closed-value = "0", params = [{ name = "pwstrDeviceId", c-type = "uintptr_t", type = "u64" }] },
 	{ name = "onDefaultDeviceChanged", c-result = "HRESULT", result = "i32", closed-value = "0", params = [{ name = "flow", c-type = "UINT32", type = "u32" }, { name = "role", c-type = "UINT32", type = "u32" }, { name = "pwstrDefaultDeviceId", c-type = "uintptr_t", type = "u64" }] },
-	{ name = "onPropertyValueChanged", c-result = "HRESULT", result = "i32", closed-value = "0", params = [{ name = "pwstrDeviceId", c-type = "uintptr_t", type = "u64" }, { name = "keyPtr", c-type = "uintptr_t", type = "u64" }] },
+	{ name = "onPropertyValueChanged", c-result = "HRESULT", result = "i32", closed-value = "0", params = [{ name = "pwstrDeviceId", c-type = "uintptr_t", type = "u64" }, { name = "key", c-type = "PROPERTYKEY" }] },
 ]

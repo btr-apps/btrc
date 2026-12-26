@@ -219,7 +219,9 @@ class IdeTests(unittest.TestCase):
                 question = chosen.choice([
                     lambda: server.set_buffer(path, text or ""), lambda: server.set_buffer(path, None),
                     lambda: server.diagnostics(path, whole=False), lambda: server.diagnostics(path),
-                    lambda: server.hover("Program.btrc", 6, 5), lambda: server.rest(path, save=True), None])
+                    lambda: server.hover("Program.btrc", 6, 5), lambda: server.hover("Made.btrc", 4, 3),
+                    lambda: server.rename("Made.btrc", 3, 12, "kept"), lambda: server.rename("Made.btrc", 1, 12, "two"),
+                    lambda: server.rest(path, save=True), None])
                 if question is None:
                     (ws.package / path).unlink(missing_ok=True)
                     if text:
@@ -238,6 +240,126 @@ class IdeTests(unittest.TestCase):
                 fresh.set_buffer(path, text)
             for name in (*texts, "Program"):
                 self.assertEqual(server.diagnostics(f"{name}.btrc"), fresh.diagnostics(f"{name}.btrc"), (seed, asked))
+
+    def test_a_new_name_hides_nothing(self):
+        """The program has no error with these names. But a use of the name, old or new, would mean something else."""
+        ws = Workspace(self)
+        text = ("public i64 level() {\n\treturn 3;\n}\n\n"
+                "public class Bell {\n\tpublic static i64 made = 0;\n}\n\n"
+                "public class Big extends Bell {\n\tpublic static i64 own = 7;\n\n"
+                "\tpublic i64 sum() {\n\t\treturn Big.made + Big.own;\n\t}\n\n"
+                "\tpublic i64 call(Function<i64()> given) {\n\t\tFunction<i64()> mine = () => 5;\n"
+                "\t\tif (given() > 0) {\n\t\t\ti64 near = 1;\n\t\t\treturn near + level();\n\t\t}\n\t\treturn mine();\n\t}\n}\n")
+        ws.write("Bells.btrc", text)
+        ws.write("Shop.btrc", "import Hello.Bells;\n\npublic i64 shop() {\n\treturn Big.made + Big().sum();\n}\n")
+        server = ide.IdeWorkspace(ws.package, ws.store, ws.language)
+        self.addCleanup(server.shutdown)
+
+        def renamed(before: str, name: str) -> str:
+            offset = text.index(before) + len(before)
+            word = before.rpartition(" ")[2]
+            return server.rename("Bells.btrc", text[:offset].count("\n") + 1, offset - len(word) - text.rfind("\n", 0, offset),
+                                 name).get("why", "")
+
+        for name in ("Bells.btrc", "Shop.btrc"):
+            self.assertEqual(server.diagnostics(name), [])
+        for before, name, why in (
+                # The static field of a base class, from the class that hides it and from the one that it's in.
+                ("i64 own", "made", "Bells.btrc:13: 'made' would mean Hello.Bells.Big.made and not Hello.Bells.Bell.made"),
+                ("i64 made", "own", "Bells.btrc:13: 'own' would mean Hello.Bells.Big.own and not Hello.Bells.Bell.own"),
+                # A variable, and a parameter.
+                ("> mine", "level", "Bells.btrc:20: 'level' would mean the 'level' of line 17 and not Hello.Bells.level"),
+                ("> given", "level", "Bells.btrc:20: 'level' would mean the 'level' of line 16 and not Hello.Bells.level"),
+                ("i64 level", "mine", "Bells.btrc:20: 'mine' would mean the 'mine' of line 17 and not Hello.Bells.mine"),
+                ("i64 level", "given", "Bells.btrc:20: 'given' would mean the 'given' of line 16 and not Hello.Bells.given"),
+                # These hide nothing.
+                ("i64 made", "level", ""), ("i64 call", "ask", ""), ("i64 near", "mine", ""), ("> mine", "own", "")):
+            found = renamed(before, name)
+            self.assertTrue(found.startswith(why) if why else not found, (before, name, found))
+
+    def test_a_new_name_checks_only_what_it_can_change(self):
+        """What is private to a type is looked for in no other file, and of a file only the declarations with the name are
+        checked, once with each name. Nothing that somebody asks for later has to be found out again."""
+        ws = Workspace(self)
+        hall = ("public class Hall {\n\tprivate i64 count = 0;\n\n\tprivate i64 left() {\n\t\treturn 9 - self.count;\n\t}\n\n"
+                "\tpublic i64 loud(i64 times) {\n\t\ti64 most = times * 2;\n\t\treturn most + self.left();\n\t}\n\n"
+                + "".join(f"\tpublic i64 row{n}() {{\n\t\treturn {n};\n\t}}\n\n" for n in range(20)) + "}\n")
+        ws.write("Hall.btrc", hall)
+        ws.write("Shop.btrc", "import Hello.Hall;\n\npublic i64 shop() {\n\treturn Hall().loud(times = 3);\n}\n\n"
+                              "public i64 door() {\n\ti64 count = Hall().row1();\n\ti64 left = Hall().loud(4);\n\treturn count + left;\n}\n")
+        ws.write("Other.btrc", "import Hello.Hall;\n\npublic i64 count(i64 most, i64 left) {\n\ti64 times = most;\n\treturn times + left;\n}\n")
+        server = ide.IdeWorkspace(ws.package, ws.store, ws.language)
+        self.addCleanup(server.shutdown)
+        names = "Hall.btrc", "Shop.btrc", "Other.btrc"
+        for name in names:
+            self.assertEqual(server.diagnostics(name), [])
+        facts, checked = server.decl_facts, set()
+
+        def noted(path: str, declared: dict) -> dict:
+            checked.add((Path(path).stem, (declared["label"].partition(".")[2] or declared["label"]).replace("fresh", word)))
+            return facts(path, declared)
+
+        for before, files, bodies in (
+                ("i64 left", 1, {"Hall.left", "Hall.loud"}), ("i64 count", 1, {"Hall.Hall", "Hall.left"}),
+                ("i64 most", 1, {"Hall.loud"}), ("i64 times", 1, {"Hall.loud", "Shop.shop"}),
+                ("i64 loud", 2, {"Hall.loud", "Shop.shop", "Shop.door"}), ("i64 row1", 2, {"Hall.row1", "Shop.door"})):
+            offset, word = hall.index(before) + len(before), before[4:]
+            checked.clear()
+            server.prog.engine.begin()
+            with mock.patch.object(server, "decl_facts", noted):
+                found = server.rename("Hall.btrc", hall[:offset].count("\n") + 1, offset - hall.rfind("\n", 0, offset) - 1, "fresh")
+            if word == "times":
+                self.assertEqual(found, {"why": "Shop.btrc:4: 'Hall.loud' has no parameter 'times'"})
+            else:
+                self.assertEqual(len({each["path"] for each in found["places"]}), files, (before, found))
+            self.assertEqual({".".join(each) for each in checked}, bodies, before)
+            server.prog.engine.begin()
+            for name in names:
+                self.assertEqual(server.diagnostics(name), [])
+            self.assertEqual(server.prog.engine.ran, set(), before)
+
+    def test_a_new_name_where_a_type_inherits_from_two(self):
+        """`Both` gets from `Plain` what it needs for `Drawn`, and a file for that has neither the old nor the new name."""
+        ws = Workspace(self)
+        ws.write("Drawn.btrc", "public interface Drawn {\n\ti64 draw();\n}\n")
+        ws.write("Plain.btrc", "public class Plain {\n\tpublic i64 draw() {\n\t\treturn 1;\n\t}\n}\n")
+        ws.write("Both.btrc", "import Hello.Drawn;\nimport Hello.Plain;\n\npublic class Both extends Plain implements Drawn {}\n")
+        server = ide.IdeWorkspace(ws.package, ws.store, ws.language)
+        self.addCleanup(server.shutdown)
+        self.assertEqual(server.diagnostics("Both.btrc"), [])
+        for place in (("Drawn.btrc", 2, 6), ("Plain.btrc", 2, 13)):
+            found = server.rename(*place, "paint")
+            self.assertEqual([(each["path"], each["line"]) for each in found.get("places", ())], [("Drawn.btrc", 2), ("Plain.btrc", 2)], found)
+
+    def test_two_types_with_one_name(self):
+        """The second one is the only error, whatever the two are. Nothing else about them is known."""
+        ws = Workspace(self)
+        pair = "public class Pair<T> {\n\tpublic T left;\n\n\tpublic Pair(T left) {\n\t\tself.left = left;\n\t}\n}\n"
+        server = ide.IdeWorkspace(ws.package, ws.store, ws.language)
+        self.addCleanup(server.shutdown)
+        for first, second in ((pair, "public class Pair {}\n"), (pair, "public interface Pair {\n\ti64 left();\n}\n"),
+                              (pair, "public enum Pair {\n\tSoft\n}\n")):
+            for one, other in ((first, second), (second, first)):
+                server.set_buffer("Kit.btrc", f"{one}\n{other}")
+                self.assertEqual([(each["line"], each["code"], each["message"]) for each in server.diagnostics("Kit.btrc")],
+                                 [(one.count("\n") + 2, "E0111", "'Pair' is already declared in Hello.Kit")])
+
+    def test_two_files_go_back_to_the_disk(self):
+        """A question about the one may see the other's new text first, and has to leave it for that file's own errors."""
+        ws = Workspace(self)
+        made = "import Hello.Used;\n\npublic class Bell {\n\tpublic static i64 one = 1;\n\tpublic static i64 two = 2;\n}\n\npublic i64 ring() {\n\treturn Bell.one;\n}\n"
+        used = "import Hello.Made;\n\npublic i64 use() {\n\treturn Bell.one;\n}\n"
+        ws.write("Made.btrc", made)
+        ws.write("Used.btrc", used)
+        server = ide.IdeWorkspace(ws.package, ws.store, ws.language)
+        self.addCleanup(server.shutdown)
+        for word in (None, "two", None):
+            server.set_buffer("Used.btrc", word and used.replace(".one", f".{word}"))
+            server.set_buffer("Made.btrc", word and made.replace(".one", f".{word}"))
+            self.assertEqual(server.hover("Made.btrc", 9, 15)["symbol"], word or "one")
+            self.assertEqual(server.diagnostics("Used.btrc"), [])
+        server.set_buffer("Made.btrc", made.replace("two", "three"))
+        self.assertEqual(server.diagnostics("Used.btrc"), [])
 
     def test_uses_and_another_name(self):
         """A name is found where the program means the same by it, and gets another one only if the program stays as it is."""
@@ -305,10 +427,10 @@ class IdeTests(unittest.TestCase):
         # What stands in the way: an error, another meaning, a word of the language, no name, a file of somebody else.
         for place, name, why in (
                 (at("Yard", "Dog dog", "dog"), "radio", "Yard.btrc:10:"), (at("Yard", "noise(dog)", "noise"), "yard", "yard"),
-                (at("Animal", "public i64 sound", "sound"), "weight", "Animal.btrc:7: 'Dog' needs code for 'weight' of 'Loud'"),
+                (at("Animal", "public i64 sound", "sound"), "weight", "Animal.btrc:14: 'Dog.weight' is already declared in Hello.Animal"),
                 (at("Radio", "i64 sound", "sound"), "bark", "Radio.btrc:2: 'Radio.bark' is already declared"),
                 (at("Animal", "class Dog", "Dog"), "Radio", "Yard.btrc:9: expected Hello.Radio.Radio"),
-                (at("Yard", "i64 yard", "yard"), "hum", "Yard.btrc would mean something else by 'hum'"),
+                (at("Yard", "i64 yard", "yard"), "hum", "Yard.btrc:16: 'hum' would mean Hello.Yard.hum and not Hello.Radio.hum"),
                 (at("Animal", "Dog(i64 weight)", "weight"), "kilos", "Yard.btrc:16: 'Dog.Dog' has no parameter 'weight'"),
                 (at("Yard", "Dog dog", "dog"), "class", "can't be a name"), (at("Yard", "Dog dog", "dog"), "a b", "can't be a name"),
                 (at("Yard", "makes a", "makes"), "x", "no name")):

@@ -169,7 +169,7 @@ void main() {
 		session.dispatchEvent(UISyntheticEvent.Scroll(scroll, 0.0, 1000.0));
 		session.sync();
 		// The button in the third row of the list is below its edge.
-		Handle<View> row = session.tree.firstChildOf(session.tree.nextSiblingOf(session.tree.nextSiblingOf(session.tree.firstChildOf(list.handle))));
+		Handle<View> row = session.tree.nextSiblingOf(session.tree.nextSiblingOf(session.tree.firstChildOf(list.handle)));
 		Console.print(session.host.setFocus(row));
 		Console.print(f"row: {seen(session, scroll, list.handle)}");
 	} finally {
@@ -375,6 +375,91 @@ void main() {
 """
 
 
+ENDS = """import Library.Commands.{Command, Commands, Field, Parameter};
+import Library.Testing.UI.ValueEnds;
+import Library.UI.Inspection;
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.{Session, TextParts};
+import Library.UI.View.{UI, View};
+
+string alignOf(UISession session, View field) {
+	TextAlign? align = textAlignOf(session.tree, field.handle);
+	return align == null ? "the system's" : align == TextAlign.End ? "end" : align == TextAlign.Start ? "start" : "center";
+}
+
+void main() {
+	UISession session = UISession.headless(480, 400, 120.0);
+	try {
+		Commands commands = session.commands;
+		View device = UI.picker(commands.choice("device", "Output Device", ["Speakers", "Headphones"]));
+		View name = UI.textField(commands.text("name", "Name", "Studio"));
+		View city = UI.textField(commands.text("city", "City", "Berlin")).textAlign(TextAlign.Start);
+		View muted = UI.toggle(commands.flag("muted", "Start Muted", true));
+		View loose = UI.textField(commands.text("search", "Search", ""));
+		UI.window("Settings", 480, 400).body(UI.column([loose, UI.form([UI.section("Sound", [device, name, muted, city])])])).mount(session.host);
+		Vector<f64> widths = [480.0, 130.0, 480.0];
+		for width in widths {
+			session.dispatchEvent(UISyntheticEvent.Resize(width, 400.0));
+			session.sync();
+			Console.print(f"{width}: name {alignOf(session, name)}, city {alignOf(session, city)}, without a form {alignOf(session, loose)}");
+		}
+		f64 least = Math.inf();
+		f64 most = 0.0;
+		Vector<string> labels = [];
+		for end in valueEndsOf(session) {
+			labels.push(end.label);
+			if (end.label != "City") {
+				least = Math.min(least, end.room);
+				most = Math.max(most, end.room);
+			}
+		}
+		Console.print(f"{string.join(labels, ", ")}: {most - least < 2.0 ? "one edge" : f"from {least} to {most}"}");
+	} finally { session.close(); }
+}
+"""
+
+# Each key is shown before the next one comes, so what that costs counts for each key.
+COUNTED = """import Library.Core.Reactive.{Selection, State, StateList};
+import Library.Testing.Measure;
+import Library.UI.Input.Keymap;
+import Library.UI.Inspection;
+import Library.UI.Items.ItemLayout;
+import Library.UI.Tree.Session;
+import Library.UI.View.{UI, View};
+
+/// How many objects 200 keys make, where each second one goes to the next control and the others move a slider.
+i64 made(UISession session, State<f64> level) {
+	i64 before = Measure.allocations();
+	for (i64 i = 0; i < 100; i += 1) {
+		session.dispatchEvent(UISyntheticEvent.KeyPress("Tab"));
+		level.value = f64(i % 10) * 0.1;
+		session.finishInput();
+	}
+	return Measure.allocations() - before;
+}
+
+void main() {
+	UISession session = UISession.headless(300, 400, 120.0);
+	try {
+		State<string> name = State("");
+		State<f64> level = State(0.5);
+		StateList<i64> numbers = StateList<i64>();
+		for (i64 i = 0; i < 100000; i += 1) { numbers.add(i); }
+		View list = UI.items<i64>(numbers, (number) => UI.label(f"{number.value}"), ItemLayout.Rows(20.0), Selection());
+		UI.window("Keys", 300, 400).body(UI.column([UI.textField(name, "Name"), UI.slider(level), UI.label(f"{level.value > 0.45 ? "loud" : "soft"}"), list])).mount(session.host);
+		session.sync();
+		made(session, level);
+		i64 all = made(session, level);
+		// The event has the key as a text, which the session of an app never reads.
+		i64 before = Measure.allocations();
+		for (i64 i = 0; i < 100; i += 1) { KeyChord.parse("Tab"); }
+		i64 parsed = Measure.allocations() - before;
+		Console.print(f"{all - parsed} objects");
+	} finally { session.close(); }
+}
+"""
+
+
 class Form(test_stdlib_ui.UiProgram):
     packages = (*test_stdlib_ui.UI_DEPS, "Library.Testing", "Library.Testing.UI")
 
@@ -405,6 +490,10 @@ class Form(test_stdlib_ui.UiProgram):
         its window, or a picture, took the focus and nothing was seen of it."""
         self.assertEqual(self._run_ui_prog(STOPS), ["piano, plan, text, press, songs"])
 
+    def test_a_key_makes_no_object(self):
+        """The session shows the change of each key at once, with 100,000 rows in the window."""
+        self.assertEqual(self._run_ui_prog(COUNTED), ["0 objects"])
+
     def test_what_ends_as_it_was_is_no_step(self):
         self.assertEqual(self._run_ui_prog(SAME), [
             "nothing has changed: 0 steps, 0 in the journal", "two changes: 2 steps, Microphone, true",
@@ -424,6 +513,13 @@ class Form(test_stdlib_ui.UiProgram):
             "at the end: 150 high, content 294, scrolled 144, switch at 30",
             "a section less: 150 high, content 224, scrolled 74, switch at 100",
             "high again: 400 high, content 400, scrolled 0, switch at 174"])
+
+    def test_the_values_of_a_form_end_at_one_edge(self):
+        """The text of a field ends there too, as long as it's beside its label and the app hasn't said otherwise. The room is measured in a
+        picture, so it's what a person sees."""
+        self.assertEqual(self._run_ui_prog(ENDS), [
+            "480: name end, city start, without a form the system's", "130: name start, city start, without a form the system's",
+            "480: name end, city start, without a form the system's", "Output Device, Name, Start Muted, City: one edge"])
 
     @live_macos
     def test_a_form_looks_as_in_the_settings_of_macos(self):

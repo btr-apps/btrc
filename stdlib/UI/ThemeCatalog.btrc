@@ -17,6 +17,10 @@ public enum Font : u8 { Caption = 0, Body = 1, Subheadline = 2, Headline = 3, Ti
 
 public enum FontWeight : u8 { Regular = 0, Medium = 1, Semibold = 2, Bold = 3 }
 
+/// Where the lines of a text lie in their view. The start is where a person begins to read: on the left in English, and on the right in
+/// Arabic and Hebrew.
+public enum TextAlign : u8 { Start = 0, Center = 1, End = 2 }
+
 /// The font of a text: what the text is for, or a size and a weight that the app gives itself. Both can have a family of the app's own.
 public struct TextFont {
 	/// What the text is for. Then the system's own font for that counts, and not `size` and `weight`. Null when the app gives them.
@@ -27,9 +31,11 @@ public struct TextFont {
 	/// The family of the font, such as `Avenir Next`, or null for the system's, which also counts when there is no such family here. With
 	/// a `role`, the size and the weight are still the system's.
 	public const string? family;
+	/// Whether all digits are equally wide, so that a number that changes keeps its place.
+	public const bool hasEqualDigits;
 
 	/// A size and a weight of the app's own.
-	public TextFont(f64 size, FontWeight weight = FontWeight.Regular, string? family = null, Font? role = null) {
+	public TextFont(f64 size, FontWeight weight = FontWeight.Regular, string? family = null, Font? role = null, bool hasEqualDigits = false) {
 		if (!Math.isFinite(size) || size < 1.0) {
 			throw InvalidArgumentError("a text is at least 1 point high");
 		}
@@ -37,10 +43,16 @@ public struct TextFont {
 		self.size = size;
 		self.weight = weight;
 		self.family = family;
+		self.hasEqualDigits = hasEqualDigits;
 	}
 
 	TextFont withFamily(string name) {
-		return TextFont(self.size, self.weight, name, self.role);
+		return TextFont(self.size, self.weight, name, self.role, self.hasEqualDigits);
+	}
+
+	/// The same font with digits that are equally wide.
+	TextFont withEqualDigits() {
+		return TextFont(self.size, self.weight, self.family, self.role, true);
 	}
 
 	/// The font that a system has for `role`.

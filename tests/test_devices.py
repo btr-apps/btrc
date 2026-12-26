@@ -9,6 +9,7 @@ import io
 import json
 import os
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -17,7 +18,10 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from tests.devices import DEVICES, Missing, available, device, run_on, suite
+from btrc.build import packed
+from btrc.store import Store, write
+from patience import connection_of
+from tests.devices import DEVICES, Missing, available, device, run_on, suite, windows
 from tests.devices.android import PHONES, Emulator
 
 HERE = Path(__file__).parent / "devices"
@@ -30,6 +34,16 @@ from tests.devices import suite
 suite.end_with_runner()
 print(subprocess.Popen(["sleep", "90"]).pid, flush=True)
 time.sleep(90)
+"""
+# A test that waits for a program as long as that runs, and then for ever, or with an argument for one that does nothing.
+WAITS = """import pathlib, subprocess, sys, threading
+from tests.devices import suite
+suite.WAITING, suite.SILENT, suite.LOOK = 2, 6, 0.2
+suite.Lines.started = pathlib.Path("/none/started")
+threading.Thread(target=suite.end_when_waiting, daemon=True).start()
+subprocess.Popen(["sleep", "4"]).wait()
+print("its program has ended", flush=True)
+threading.Event().wait() if len(sys.argv) < 2 else subprocess.Popen(["sleep", "20"], stdout=-3, stderr=-3).wait()
 """
 RUNNER = f"import sys, time; from tests.devices import suite; suite.child([sys.executable, '-c', {CHILD!r}]); time.sleep(90)"
 SCRATCH = """import subprocess, sys, time
@@ -99,6 +113,54 @@ class TestDevices(unittest.TestCase):
                 self.assertEqual(said.exists() and said.read_text(), wanted == suite.UNSETTLED and (
                     "no place" if there is True else "phone went away while it ran this program"))
 
+    def test_a_wait_for_nothing_ends(self):
+        with socket.create_server(("127.0.0.1", 0)) as listener:
+            failing = subprocess.Popen([sys.executable, "-c", "raise SystemExit('no port')"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            with self.assertRaisesRegex(AssertionError, "It ended with 1 and said '' and 'no port"):
+                connection_of(failing, listener, 60)
+        for more in ([], ["on a program that does nothing"]):
+            waits = subprocess.run([sys.executable, "-c", WAITS, *more], capture_output=True, text=True, timeout=50)
+            self.assertEqual((waits.returncode, waits.stdout), (suite.WAITED, "its program has ended\n"))
+            self.assertIn("in <module>", waits.stderr)
+
+    def test_a_tool_in_the_store_is_there_whole_or_not_at_all(self):
+        with tempfile.TemporaryDirectory() as folder:
+            store, tools, there = Store(Path(folder)), Path(folder, "tools"), []
+            for name in ("ours", "used", "old"):
+                for part in ("Tool/Main.btrc", "Tool/build/Tool"):
+                    (file := tools / name / part).parent.mkdir(parents=True, exist_ok=True)
+                    file.write_text(name)
+                    os.utime(file, (0, 0))
+                os.utime(tools / name, None if name == "used" else (0, 0))  # as `tool` does when something needs it
+            ours = {file for file in (tools / "ours").rglob("*") if file.is_file()}
+            write(store.root / "swept", packed(1))
+            delete = Path.unlink
+
+            def look(file, *words, **options):
+                there.append({each.name for each in tools.glob("[!.]*")})
+                delete(file, *words, **options)
+            with mock.patch.object(Path, "unlink", look):
+                suite.clear(store, ours)
+                self.assertEqual(there, [], "there was room for all")
+                with mock.patch.object(suite, "ROOM", 0):
+                    suite.clear(store, ours)
+            self.assertEqual(there, [{"ours", "used"}] * 2)
+            self.assertEqual({name: sum(file.is_file() for file in (tools / name).rglob("*")) for name in os.listdir(tools)}, {"ours": 2, "used": 2})
+
+    def test_the_last_program_that_uses_a_port_closes_its_way(self):
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(windows, "ssh") as ssh:
+            asked = lambda: [each.args[2] for each in ssh.call_args_list if "-R" in each.args]  # noqa: E731
+            here = windows.DEVICE("windows")
+            here.home = Path(folder)
+            server, client = (here.reaching({("tcp", 7), ("udp", 8)}) for _ in range(2))
+            with client:
+                with server:
+                    self.assertEqual(asked(), ["forward"])
+                self.assertEqual(asked(), ["forward"], "the client still needs it")
+            self.assertEqual(asked(), ["forward", "cancel"])
+            with here.reaching({("tcp", 7)}):
+                self.assertEqual(asked(), ["forward", "cancel", "forward"])
+
     def test_a_runner_that_is_killed_leaves_nothing_behind(self):
         for name, script in (("a class of tests", RUNNER), ("a worker that fills the store", STORE)):
             with self.subTest(name), subprocess.Popen(
@@ -162,9 +224,9 @@ class TestDevices(unittest.TestCase):
             with self.subTest(name):
                 if why := device(name).missing():
                     self.skipTest(f"no {name} here: {why}")
-                if device(name).target in ("android", "web"):
+                if device(name).target == "android" or name == "chrome-one-thread":
                     self.skipTest("App.file doesn't open files there yet")
-                self.assertEqual(run_on(name, BROUGHT).output.splitlines(), ["one file", "a file in a folder"])
+                self.assertEqual(run_on(name, BROUGHT).output.splitlines(), ["one file", "a file in a folder", "loaded: one file"])
 
     def test_a_device_that_is_missing_is_an_error(self):
         for name in DEVICES:
@@ -185,6 +247,13 @@ class TestDevices(unittest.TestCase):
             os.killpg(own.pid, signal.SIGKILL)
             self.assertEqual(own.wait(60), -signal.SIGKILL)
         os.kill(int(other), signal.SIGKILL)
+
+    def test_only_what_an_app_asks_for_can_be_refused(self):
+        for name, package, word, has in (("android", "ui_ios", "camera", "nothing, and the device can refuse microphone, camera, photos"),
+                                         ("iphone", "audio_session", "camera", "microphone, and the device can refuse microphone, photos, location$"),
+                                         ("linux-arm64", "audio_session", "microphone", "microphone, and the device can refuse nothing")):
+            with self.subTest(name), self.assertRaisesRegex(ValueError, rf"no to '{word}' on {name}: \[app.asks\] has {has}"):
+                run_on(name, Path(__file__).parent / package, refuses=[word])
 
     @unittest.skipUnless(sys.platform == "linux", "the emulator runs on Linux")
     def test_a_phone_that_starts_a_program_in_its_own_place_is_still_there(self):

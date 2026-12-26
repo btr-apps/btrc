@@ -2,7 +2,7 @@
 # any other program would find there.
 [package]
 name = "PhoneApp"
-stdlib = ["Library.Core", "Library.Commands", "Library.Image", "Library.System", "Library.UI"]
+stdlib = ["Library.Core", "Library.Commands", "Library.Image", "Library.System", "Library.Testing.UI", "Library.UI"]
 
 [app]
 name = "Phone App"
@@ -33,11 +33,13 @@ symbols = [
 	"UIView.accessibilityElements", "UIView.accessibilityTraits", "UIView.superview", "UIView.hitTest:withEvent:", "UIView.convertRect:toView:", "UIView.isDescendantOfView:",
 	"UIControl.sendActionsForControlEvents:", "UISwitch.isOn", "UISwitch.setOn:animated:", "UISlider.value", "UISlider.setValue:animated:",
 	"UIButton.menu", "UIMenu.children", "UIMenuElement.title", "UIMenuLeaf.performWithSender:target:",
-	"UIResponder.becomeFirstResponder", "UIResponder.isFirstResponder", "UIKeyInput.insertText:", "UITextField.delegate",
+	"UIResponder.becomeFirstResponder", "UIResponder.isFirstResponder", "UIResponder.pressesBegan:withEvent:", "NSSet.setWithObject:", "NSArray.arrayWithObject:", "NSArray.firstObject", "UIKeyInput.insertText:", "UITextField.delegate",
 	"UITextFieldDelegate.textFieldShouldReturn:", "UILabel.text",
 	"UIScrollView.setContentOffset:", "UIScrollView.contentSize", "UIScrollView.adjustedContentInset", "UIView.safeAreaInsets", "UIView.sizeThatFits:",
 	"UIWindow.rootViewController", "UIResponder.keyCommands", "UIResponder.nextResponder", "UIKeyCommand.input", "UIKeyCommand.modifierFlags",
 	"UIKeyCommand.action", "UIApplication.sendAction:to:from:forEvent:", "UIView.layer", "CALayer.borderWidth",
+	"UIViewController.presentedViewController", "UIAlertController.title", "UIAlertController.message", "UIAlertController.actions",
+	"UIAlertController.preferredAction", "UIAlertController.setPreferredAction:", "UIAlertAction.title", "UIAlertAction.style",
 	"UIWindow.windowScene", "UIWindowScene.traitOverrides", "UIMutableTraits.setAccessibilityContrast:", "UIView.traitCollection", "UILabel.textColor",
 	"UIColor.resolvedColorWithTraitCollection:", "UIColor.getRed:green:blue:alpha:", "UIColor.labelColor", "UIColor.secondaryLabelColor",
 	"UIColor.systemRedColor", "UIColor.systemBlueColor", "UIColor.systemBackgroundColor",
@@ -49,7 +51,7 @@ symbols = [
 ObjcClass = { types = ["Class"], ownership = "borrowed" }
 UIView = { types = [
 	"UIResponder", "UIWindow", "UIView", "UIControl", "UIButton", "UILabel", "UISlider", "UISwitch", "UIScrollView", "UIKeyInput",
-	"UITextField", "UIViewController",
+	"UITextField", "UIViewController", "UIAlertController",
 ] }
 CALayer = { types = ["CALayer"] }
 UIWindowScene = { types = ["UIWindowScene"] }
@@ -61,7 +63,8 @@ UIColor = { types = ["UIColor"] }
 UITextFieldDelegate = { types = ["UITextFieldDelegate"] }
 UIApplication = { types = ["UIApplication"] }
 UIEvent = { types = ["UIEvent"] }
-UIMenuElement = { types = ["UIMenuElement", "UIMenu", "UIMenuLeaf", "UIKeyCommand"] }
+UIKey = { types = ["UIKey"] }
+UIMenuElement = { types = ["UIMenuElement", "UIMenu", "UIMenuLeaf", "UIKeyCommand", "UIAlertAction"] }
 CADisplayLink = { types = ["CADisplayLink"] }
 NSRunLoop = { types = ["NSRunLoop"] }
 NSArray = { types = ["NSArray"] }
@@ -90,6 +93,27 @@ c-result = "void"
 result = "void"
 params = [{ name = "error", c-type = "id", role = "handle", handle = "NSError" }]
 
+# A key of a keyboard and its press, as UIKit gives them to the view that has the keys. No program can make UIKit's own.
+[[native.bindings.delegates]]
+name = "TypedKey"
+objc-name = "PhoneAppTypedKey"
+thread = "ui"
+super = "UIKey"
+methods = [
+	{ name = "number", selector = "keyCode", c-result = "long", result = "i64", params = [] },
+	{ name = "held", selector = "modifierFlags", c-result = "long", result = "i64", params = [] },
+	{ name = "written", selector = "charactersIgnoringModifiers", c-result = "id", result = "nullable_handle:NSString", encoding = "@@:", params = [] },
+]
+
+[[native.bindings.delegates]]
+name = "TypedPress"
+objc-name = "PhoneAppTypedPress"
+thread = "ui"
+super = "UIPress"
+methods = [
+	{ name = "key", selector = "key", c-result = "id", result = "nullable_handle:UIKey", encoding = "@@:", params = [] },
+]
+
 # What an `id` is.
 [native.bindings.overrides]
 "CADisplayLink.displayLinkWithTarget:selector:" = { parameters = { target = "handle:RefreshTarget" } }
@@ -100,6 +124,9 @@ class_getName = { result = "text" }
 "UIColor.getRed:green:blue:alpha:" = { parameters = { red = "out", green = "out", blue = "out", alpha = "out" } }
 "NSArray.objectAtIndex:" = { result = "nullable_handle:UIView" }
 "NSArray.objectAtIndexedSubscript:" = { result = "nullable_handle:UIMenuElement" }
+"NSArray.arrayWithObject:" = { parameters = { anObject = "handle:TypedKey" } }
+"NSArray.firstObject" = { result = "nullable_handle:UIKey" }
+"NSSet.setWithObject:" = { parameters = { object = "handle:TypedPress" } }
 "UIApplication.sendAction:to:from:forEvent:" = { parameters = { target = "nullable_handle:UIView", sender = "nullable_handle:UIMenuElement" } }
 "NSArray.valueForKey:" = { result = "handle:NSArray" }
 "UITextField.delegate" = { result = "nullable_handle:UITextFieldDelegate" }

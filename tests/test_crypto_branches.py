@@ -23,8 +23,10 @@ from manifests import here, manifest
 # One operation on a secret, named by the first argument; the secrets are the arguments after it.
 SECRET_OPERATIONS = """import Library.Core.Memory.Runtime;
 import Library.Core.Bytes.Hex;
+import Library.Core.Text.SecretText;
 import Library.Crypto.{AESGCM, BigInt, ChaCha20, ConstantTime, Digest, Ed25519, Errors, HKDF, HMAC, KeyPair, MLKEM, NISTCurve, Poly1305, RSA};
-import Library.Crypto.{SecretStream, SHA3, X25519, X509Key};
+import Library.Crypto.{PBKDF2, SecretStream, SHA3, X25519, X509Key};
+import Library.Net.TLSKeySchedule;
 
 /// Around the blocks of the ciphers and hashes, and more than one batch of blocks.
 Vector<i64> lengths() {
@@ -89,7 +91,15 @@ void compare(MemoryRange<u8> key, MemoryRange<u8> text, i64 changed) {
 	mac[changed] ^= 1;
 	MemoryRange<u8> tag = Poly1305.compute(key, text);
 	tag[changed & 15] ^= 1;
-	Console.print(f"{ConstantTime.equals(key, other)} {HMAC.verify(HashAlgorithm.SHA256, key, text, mac)} {Poly1305.verify(key, text, tag)}");
+	Console.print(f"{ConstantTime.equals(key, other)} {SecretText(key) == SecretText(other)} {HMAC.verify(HashAlgorithm.SHA256, key, text, mac)} {Poly1305.verify(key, text, tag)}");
+}
+
+/// Refuses the last message of TLS's handshake, in which one byte is wrong, as the handshake does. Both sides make it from a secret.
+MemoryRange<u8> finished(MemoryRange<u8> trafficSecret, MemoryRange<u8> transcriptHash, i64 changed) {
+	MemoryRange<u8> expected = TLSKeySchedule.computeFinishedVerifyData(HashAlgorithm.SHA256, trafficSecret, transcriptHash);
+	MemoryRange<u8> received = expected.clone();
+	received[changed] ^= 1;
+	return (ConstantTime.equals(received, expected) ? "taken" : "refused").toBytes();
 }
 
 MemoryRange<u8> run(string operation) {
@@ -142,6 +152,12 @@ MemoryRange<u8> run(string operation) {
 		compare(secret(2), secret(3), i64(secret(4)[0]));
 		return message;
 	}
+	if (operation == "finished") {
+		return finished(secret(2), digest.subrange(0, 32), i64(secret(3)[0]));
+	}
+	if (operation == "password") {
+		return PBKDF2.deriveKey(HashAlgorithm.SHA256, secret(2), digest, 3, 40);
+	}
 	if (operation == "macs") {
 		for algorithm in [HashAlgorithm.SHA256, HashAlgorithm.SHA384, HashAlgorithm.SHA512] {
 			for length in lengths() {
@@ -155,7 +171,7 @@ MemoryRange<u8> run(string operation) {
 		return message;
 	}
 	if (operation == "pem") {
-		return X509PrivateKey.parsePEMBytes(secret(2)).sign(X509SignatureAlgorithm.Ed25519, message);
+		return X509PrivateKey.parsePEM(secret(2)).sign(X509SignatureAlgorithm.Ed25519, message);
 	}
 	if (operation == "rsa-d") {
 		return RSA.signPKCS1v15(RSAPrivateKey(number(2), number(3), number(4)), message);
@@ -217,7 +233,7 @@ class TestNoBranchOnSecrets(_SharedStoreTestCase):
             raise real_headers.missing(cls.__name__, "clang with the llvm-profdata of its version")
         cls._profdata, folder = str(tools[0]), Path(cls._tmp.name) / "SecretOperations"
         folder.mkdir()
-        (folder / "btrc.toml").write_text(manifest("SecretOperations", "Library.Core", "Library.Crypto"))
+        (folder / "btrc.toml").write_text(manifest("SecretOperations", "Library.Core", "Library.Crypto", "Library.Net"))
         (folder / "Main.btrc").write_text(SECRET_OPERATIONS)
         made = build(folder, cls._store, jobs=4)
         if made.diagnostics:
@@ -276,6 +292,18 @@ class TestNoBranchOnSecrets(_SharedStoreTestCase):
             if operation in ("aes", "chacha"):
                 for changed in ("01", "08", "0f"):
                     self.same_branches(f"{operation}-refused", (*one, "00"), (*two, changed), same_result=True)
+
+    def test_a_password_and_the_end_of_a_handshake(self) -> None:
+        pick = random.Random(8)
+        for length in (12, 64, 100):  # above 64 bytes HMAC takes the password's hash
+            self.same_branches("password", (pick.randbytes(length).hex(),), (pick.randbytes(length).hex(),))
+        for changed in ("01", "1f"):
+            self.same_branches("finished", (pick.randbytes(32).hex(), "00"), (pick.randbytes(32).hex(), changed), same_result=True)
+
+    def test_comparisons(self) -> None:
+        pick = random.Random(13)
+        for changed in ("01", "0f", "10", "1f"):
+            self.same_branches("compare", (*(key := (pick.randbytes(32).hex(), pick.randbytes(100).hex())), "00"), (*key, changed), same_result=True)
 
     def test_a_private_key_in_pem(self) -> None:
         def pem(seed: bytes) -> str:

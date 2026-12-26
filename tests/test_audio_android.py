@@ -53,7 +53,7 @@ def built(package, target="", processor="", profile="", **variables) -> str:
 def packed(phone, folder: str) -> Path:
     """The APK of the app."""
     command, headers = phone.compiler()[0], HOME / "android/headers"
-    program = built(APP, "android", phone.processor, "app", BTRC_CC=script(phone.home / "cc", command), SDKROOT=str(headers))
+    program = built(APP, "android", phone.processor, "app", BTRC_CC=script(phone.home / phone.cc, command), SDKROOT=str(headers))
     apk = Path(folder, "audio.apk")
     subprocess.run([built(ROOT / "tools/android-package"), "apk", APP, program, "--out", apk], check=True)
     return apk

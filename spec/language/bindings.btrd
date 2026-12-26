@@ -101,6 +101,10 @@ ExternParam externPtrParam<T : struct>(String cType, Type<T> type, @declares Var
 @extern @irreducible("@abiUnion(cType) type name")
 ExternParam externUnionParam<T>(String cType, Type<T> type, @declares Variable<T> name);
 
+/// One structure that C takes by value, from the memory with it that btrc has the address of.
+@extern @irreducible("@abiInside(cType) type name")
+ExternParam externInsideParam<T>(String cType, Type<T> type, @declares Variable<T> name);
+
 /// One parameter that gets a constant, `NULL` or one of the header such as `SQLITE_TRANSIENT`, and not what btrc passes.
 @extern @irreducible("@abiConstant(value) type name")
 ExternParam externConstantParam<T>(String value, Type<T> type, @declares Variable<T> name);
@@ -562,7 +566,7 @@ Declaration externMethodFn<R>(String object, String table, String functions, Str
 
 /// Whether the object `of` has the function behind such a bridge.
 @extern @irreducible("@externMethodFound(object, table, functions, method, of)")
-bool externMethodFound(String object, String table, String functions, String method, Address<u8> of);
+bool externMethodFound<T>(String object, String table, String functions, String method, T of);
 
 /// Frees a C record allocated by `@externRecordAlloc`.
 @extern @irreducible("@externRecordFree(ptr);")
@@ -627,6 +631,7 @@ ExternRecordField externRecordField<S : struct, T>(String cField, Type<S> owner,
 	comRuntime = "@externComRuntime;",
 	cBridge = "@externFn(\"{symbol}\", \"{c_result}\") {raw_result} {raw_name}({raw_params});",
 	methodBridge = "@externMethodFn(\"{object}\", \"{table}\", \"{functions}\", \"{entry}\", \"{first}\", \"{c_result}\") {raw_result} {raw_name}({raw_params});",
+	respondsBridge = "@externObjcMsg(\"respondsToSelector:\", \"BOOL\") bool hlp_objc_responds(@abi(\"id\") Address<u8> recv_obj, @abi(\"SEL\") Address<u8> cmd_sel, @abi(\"SEL\") Address<u8> wanted);",
 	objcBridge = "@externObjcMsg(\"{symbol}\", \"{c_result}\") {raw_result} {raw_name}({raw_params});",
 	jniCtorBridge = "@externJni(\"{owner}\", \"{symbol}\", \"{sig}\", \"ctor\") {raw_result} {raw_name}({raw_params});",
 	jniClsBridge = "@externJni(\"{owner}\", \"{symbol}\", \"{sig}\", \"static\") {raw_result} {raw_name}({raw_params});",
@@ -636,6 +641,7 @@ ExternRecordField externRecordField<S : struct, T>(String cField, Type<S> owner,
 	wasmHelperBridge = "@externWasm(\"count\", \"\", \"{symbol}\", \"undefined\") {raw_result} {raw_name}({raw_params});",
 	abiParam = "@abi(\"{c_type}\") {raw_type} {name}",
 	abiUnionParam = "@abiUnion(\"{c_type}\") {raw_type} {name}",
+	abiInsideParam = "@abiInside(\"{c_type}\") {raw_type} {name}",
 	pointerBridge = "@externPointerFn(\"{symbol}\") {raw_result} {raw_name}({raw_params});",
 	declared = "@externDeclaration(\"{text}\");",
 	cConstant = "#define {name} {value}",
@@ -677,6 +683,7 @@ surface module;
 	check = "\tif ({absent}) {{\n\t\tthrow PlatformError(\"{op}\", detail = \"{why}\");\n\t}}",
 	noLibrary = "this computer has no library with this function",
 	noFunction = "the library has no such function for this object",
+	tooOld = "this computer's system is too old for it, it needs {system}",
 	checkRealtime = "\tif ({absent}) {{\n\t\t{ret_zero}\n\t}}",
 	at = "self.{name}_at",
 	atParam = "@abi(\"void *\") Address<u8> at",
@@ -865,6 +872,7 @@ surface handle;
 	rtGuard = "\tif ({missing}) {{\n\t\t{ret_zero}\n\t}}",
 	mustHave = "\tif ({missing}) {{\n\t\tthrow PlatformError(\"{op}\", -1);\n\t}}",
 	nullArg = "@externIsNull({name}_raw)",
+	noSelector = "!hlp_objc_responds({of}, @externObjcSel(\"respondsToSelector:\"), {selector})",
 	noMethod = "!@externMethodFound(\"{object}\", \"{table}\", \"{functions}\", \"{entry}\", {of})",
 	retVoid = "return;",
 	viewArg = "{name}.rawHandleRt()",

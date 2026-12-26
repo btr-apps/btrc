@@ -211,14 +211,14 @@ struct Finger {
 		UIResponder_becomeFirstResponder(self.reach(field));
 	}
 
-	/// Presses Tab, or Shift+Tab. A key with a command goes to the first one that has it, from the view with the keys outwards.
+	/// Presses Tab, or Shift+Tab.
 	void pressTab(bool isBack = false) {
-		UIView? at = null;
-		for view in self.views {
-			// The controller of a view comes after it.
-			UIView? next = UIResponder_nextResponder(view);
-			at = UIResponder_isFirstResponder(view) ? view : next != null && UIResponder_isFirstResponder(next) ? next : at;
-		}
+		self.useKey(self.first, "\t", isBack ? SHIFT : 0);
+	}
+
+	/// Presses a key that has a command. It goes to the first one that has it, from the view or controller `first` outwards.
+	void useKey(UIView? first, string key, i64 keysHeld) {
+		UIView? at = first;
 		while (at != null) {
 			NSArray? commands = UIResponder_keyCommands(at);
 			for (u64 i = 0; commands != null && i < NSArray_count(commands); i += 1) {
@@ -228,14 +228,52 @@ struct Finger {
 				}
 				i64 held = UIKeyCommand_modifierFlags(command);
 				ObjcSel? action = UIKeyCommand_action(command);
-				if (action != null && textFromUIKit(UIKeyCommand_input(command)) == "\t" && held == (isBack ? SHIFT : 0)) {
+				if (action != null && textFromUIKit(UIKeyCommand_input(command)) == key && held == keysHeld) {
 					UIApplication_sendAction_to_from_forEvent(UIApplication_sharedApplication(), action, at, command, null);
 					return;
 				}
 			}
 			at = UIResponder_nextResponder(at);
 		}
-		throw StateError("nobody takes Tab");
+		throw StateError("nobody takes the key");
+	}
+
+	/// The view or the controller that UIKit gives the keys of a keyboard first.
+	private UIView? first {
+		get {
+			for view in self.views {
+				if (UIResponder_isFirstResponder(view)) {
+					return view;
+				}
+				// The controller of a view comes after it.
+				UIView? next = UIResponder_nextResponder(view);
+				if (next != null && UIResponder_isFirstResponder(next)) {
+					return next;
+				}
+			}
+			return UIWindow_rootViewController(self.window);
+		}
+	}
+
+	/// Presses the key that has this number on a USB keyboard, for one that has no command and writes nothing here.
+	void pressKey(i64 number) {
+		UIView? first = self.first;
+		if (first == null || !UIResponder_isFirstResponder(first)) {
+			throw StateError("nobody has the keys");
+		}
+		NSString nothing = textForUIKit("");
+		TypedKey key = TypedKey(() => number, () => 0, () => nothing);
+		try {
+			UIKey? shown = NSArray_firstObject(NSArray_arrayWithObject(key));
+			TypedPress press = TypedPress(() => shown);
+			try {
+				UIResponder_pressesBegan_withEvent(first, NSSet_setWithObject(press), null);
+			} finally {
+				press.close();
+			}
+		} finally {
+			key.close();
+		}
 	}
 
 	/// What VoiceOver calls the control that has the mark of the focus, or "nothing".
@@ -256,6 +294,18 @@ struct Finger {
 			}
 		}
 		return "nothing";
+	}
+
+	/// What VoiceOver calls the view that gets what a person types, or "nothing".
+	string typing {
+		get {
+			for view in self.views {
+				if (UIResponder_isFirstResponder(view)) {
+					return textFromUIKit(UIView_accessibilityLabel(view));
+				}
+			}
+			return "nothing";
+		}
 	}
 
 	bool hasKeyboard(string field) {

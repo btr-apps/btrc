@@ -58,6 +58,8 @@ class UIKitWindow {
 	const UIKitTitleBar titleBar;
 	/// The view that holds all others. It's as large as the window, and goes on under the bar with the title.
 	const UIView root;
+	/// The window with all that UIKit shows over the content.
+	UIView whole { get => self.win; }
 	UIKitWindowEvents? events = null;
 	private string title;
 	/// What the system keeps of the scene that the window has, or had.
@@ -66,6 +68,8 @@ class UIKitWindow {
 	string sceneName { get; private set; } = "";
 	/// Whether the system has taken the scene away.
 	private bool isLeft = false;
+	/// Whether the app has asked the system to take the scene away.
+	private bool isClosing = false;
 	/// What an iPad calls if it keeps a window that should close.
 	private UIKitSceneRefused? refused = null;
 	/// Where the keyboard ends up on the display, or null before the first one.
@@ -189,11 +193,12 @@ class UIKitWindow {
 		self.tellChanged();
 	}
 
-	/// Whether the system still has the scene, or keeps it to bring it back.
+	/// Whether the system still has the scene, or keeps it to bring it back. It counts a scene that the app has closed until it has told
+	/// everyone that it's gone.
 	bool isKept {
 		get {
 			UISceneSession? kept = self.kept;
-			return kept == null || NSSet_containsObject(UIApplication_openSessions(UIApplication_sharedApplication()), kept);
+			return kept == null || !self.isClosing && NSSet_containsObject(UIApplication_openSessions(UIApplication_sharedApplication()), kept);
 		}
 	}
 
@@ -228,20 +233,19 @@ class UIKitWindow {
 		}
 	}
 
-	/// The room at the edges that the display's round corners, the system's bars and the keyboard cover. It has the title at its full height,
-	/// so nothing moves for a title that shrinks.
+	/// The room at the edges that the display's round corners, the system's bars and the keyboard cover, without the bar of the title.
 	Insets safeArea {
 		get {
 			UIEdgeInsets area = hasGlass() ? UIView_edgeInsetsForLayoutRegion(self.root, UIViewLayoutRegion_safeAreaLayoutRegionWithCornerAdaptation(BELOW_CORNERS)) : UIView_safeAreaInsets(self.root);
-			return Insets(area.left, self.titleBar.endAtRest || area.top, area.right, Math.max(area.bottom, self.covered));
+			return Insets(area.left, self.titleBar.isHidden ? area.top : self.titleBar.start, area.right, Math.max(area.bottom, self.covered));
 		}
 	}
 
-	/// The part of `safeArea` that UIKit itself leaves free in a scroll view. It knows nothing of the keyboard.
+	/// What UIKit itself leaves free in a scroll view: the title at its full height too, but not the keyboard, of which it knows nothing.
 	Insets ownRoom {
 		get {
 			UIEdgeInsets area = UIView_safeAreaInsets(self.root);
-			return Insets(area.left, self.titleBar.endAtRest || area.top, area.right, area.bottom);
+			return Insets(area.left, self.titleBar.isHidden ? area.top : self.titleBar.start + self.titleBar.room, area.right, area.bottom);
 		}
 	}
 
@@ -304,8 +308,14 @@ class UIKitWindow {
 		UIApplication app = UIApplication_sharedApplication();
 		UIWindowScene? scene = self.scene;
 		if (scene != null && UIApplication_supportsMultipleScenes(app)) {
-			UIKitSceneRefused refused = self.refused || UIKitSceneRefused((_error) => {});
+			UIKitSceneRefused refused = self.refused || UIKitSceneRefused((_error) => {
+				UIKitWindow? live = @weak(self);
+				if (live != null) {
+					live.isClosing = false;
+				}
+			});
 			self.refused = refused;
+			self.isClosing = true;
 			UIApplication_requestSceneSessionDestruction_options_errorHandler(app, UIScene_session(scene), null, refused);
 		}
 	}

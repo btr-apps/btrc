@@ -7,7 +7,7 @@ import Library.UI.ControlCatalog;
 import Library.UI.Services.Menu;
 import Library.UI.UIKit.RawUIKit;
 import Library.UI.View.View;
-import Library.UI.Virtual.ScrollAxis;
+import Library.UI.Virtual.{ScrollAxis, ViewportMode};
 
 /// How long the content of a scroll view is at most. UIKit places what is in it with 32-bit numbers, which are exact to an eighth
 /// of a point up to here.
@@ -101,6 +101,15 @@ class ScrollPeer {
 	@noThrow void close() {
 		self.events.close();
 	}
+}
+
+/// Lets a finger move the content of `view` to the sides that `mode` has.
+void allowScroll(UIView view, ViewportMode mode) {
+	bool isDown = mode == ViewportMode.ScrollY || mode == ViewportMode.PanZoom2D;
+	bool isAcross = mode == ViewportMode.ScrollX || mode == ViewportMode.PanZoom2D;
+	UIScrollView_setScrollEnabled(view, isDown || isAcross);
+	UIScrollView_setAlwaysBounceVertical(view, isDown);
+	UIScrollView_setAlwaysBounceHorizontal(view, isAcross);
 }
 
 /// What is missing at an edge that is `covered` so far, when UIKit leaves `own` free.

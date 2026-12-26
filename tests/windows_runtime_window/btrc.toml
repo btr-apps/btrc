@@ -1,0 +1,90 @@
+# A window with controls of Windows itself, whose list has 100,000 rows of the program. tests/test_windows_runtime.py puts
+# Windows' own metadata beside this file.
+[package]
+name = "WindowChecks"
+stdlib = ["Library.Core", "Library.Interop.Windows", "Library.Interop.WindowsRuntime"]
+
+[dependencies]
+"WindowChecks.Classes" = { path = "Classes" }
+
+[[native.bindings]]
+module = "WindowChecks.Classes"
+os = ["windows"]
+conventions = "winrt"
+idl = ["Windows.UI.Xaml.winmd", "Windows.Foundation.winmd", "Windows.UI.winmd", "Windows.System.winmd", "Windows.ApplicationModel.winmd"]
+declarations = ["Classes/btrc.toml"]
+symbols = [
+	"Windows.UI.Xaml.Application.OnActivated",
+	"Windows.UI.Xaml.Application.OnLaunched",
+	"Windows.UI.Xaml.Application.OnFileActivated",
+	"Windows.UI.Xaml.Application.OnSearchActivated",
+	"Windows.UI.Xaml.Application.OnShareTargetActivated",
+	"Windows.UI.Xaml.Application.OnFileOpenPickerActivated",
+	"Windows.UI.Xaml.Application.OnFileSavePickerActivated",
+	"Windows.UI.Xaml.Application.OnCachedFileUpdaterActivated",
+	"Windows.UI.Xaml.Application.OnWindowCreated",
+	"Windows.UI.Xaml.Hosting.WindowsXamlManager.InitializeForCurrentThread",
+	"Windows.UI.Xaml.Hosting.WindowsXamlManager.Close",
+	"Windows.UI.Xaml.Hosting.DesktopWindowXamlSource",
+	"Windows.UI.Xaml.Hosting.DesktopWindowXamlSource.Content",
+	"Windows.UI.Xaml.Hosting.DesktopWindowXamlSource.Close",
+	"Windows.UI.Xaml.FrameworkElement.Margin",
+	"Windows.UI.Xaml.FrameworkElement.Height",
+	"Windows.UI.Xaml.FrameworkElement.ActualHeight",
+	"Windows.UI.Xaml.FrameworkElement.RequestedTheme",
+	"Windows.UI.Xaml.Controls.Panel.Children",
+	"Windows.UI.Xaml.Controls.Panel.Background",
+	"Windows.UI.Xaml.Controls.UIElementCollection.Append",
+	"Windows.UI.Xaml.Controls.StackPanel",
+	"Windows.UI.Xaml.Controls.StackPanel.Spacing",
+	"Windows.UI.Xaml.Controls.Button",
+	"Windows.UI.Xaml.Controls.Primitives.ButtonBase.Click",
+	"Windows.UI.Xaml.Controls.ContentControl.Content",
+	"Windows.UI.Xaml.Controls.Slider",
+	"Windows.UI.Xaml.Controls.Primitives.RangeBase.Maximum",
+	"Windows.UI.Xaml.Controls.Primitives.RangeBase.Value",
+	"Windows.UI.Xaml.Controls.Primitives.RangeBase.ValueChanged",
+	"Windows.UI.Xaml.Controls.Primitives.RangeBaseValueChangedEventArgs.NewValue",
+	"Windows.UI.Xaml.Controls.TextBlock",
+	"Windows.UI.Xaml.Controls.TextBlock.Text",
+	"Windows.UI.Xaml.Controls.ListView",
+	"Windows.UI.Xaml.Controls.ItemsControl.ItemsSource",
+	"Windows.UI.Xaml.Controls.ItemsControl.Items",
+	"Windows.UI.Xaml.Controls.ItemCollection.Size",
+	"Windows.UI.Xaml.Media.VisualTreeHelper.GetChild",
+	"Windows.UI.Xaml.Media.VisualTreeHelper.GetChildrenCount",
+	"Windows.UI.Xaml.Media.SolidColorBrush",
+	"Windows.UI.Xaml.Media.SolidColorBrush.Color",
+	"Windows.UI.Xaml.Controls.ScrollViewer.VerticalOffset",
+	"Windows.UI.Xaml.Controls.ScrollViewer.ScrollableHeight",
+	"Windows.UI.Xaml.Controls.ScrollViewer.ScrollToVerticalOffset",
+	"Windows.UI.Xaml.Automation.Peers.FrameworkElementAutomationPeer.CreatePeerForElement",
+	"Windows.UI.Xaml.Automation.Peers.AutomationPeer.GetPattern",
+	"Windows.UI.Xaml.Automation.Provider.IInvokeProvider.Invoke",
+	"Windows.Foundation.PropertyValue.CreateString",
+]
+
+[[native.libraries]]
+os = ["windows"]
+modules = ["WindowChecks.Host"]
+system = "user32"
+
+[[native.bindings]]
+module = "WindowChecks.Host"
+os = ["windows"]
+declarations = ["host.toml"]
+symbols = ["CreateWindowExW", "SetWindowPos", "DestroyWindow", "PeekMessageW", "TranslateMessage", "DispatchMessageW", "MsgWaitForMultipleObjects", "askSource", "IWinRT_SourceNative_AttachToWindow", "IWinRT_SourceNative_WindowHandle"]
+
+[native.bindings.resources]
+IInspectable.module = "Library.Interop.WindowsRuntime.Raw"
+
+[native.bindings.overrides]
+CreateWindowExW = { parameters = { kind = "wide_text", title = "wide_text" } }
+SetWindowPos.status = "none"
+DestroyWindow.status = "none"
+PeekMessageW = { status = "none", parameters = { message = "raw_buffer" } }
+TranslateMessage = { status = "none", parameters = { message = "raw_buffer" } }
+DispatchMessageW = { status = "none", parameters = { message = "raw_buffer" } }
+MsgWaitForMultipleObjects = { status = "none", blocking = "" }
+IWinRT_SourceNative_WindowHandle.parameters.window = "out"
+askSource = { of = "IWinRT_SourceObject_QueryInterface", parameters = { id = "raw_buffer", result = "out_handle:IInspectable" } }

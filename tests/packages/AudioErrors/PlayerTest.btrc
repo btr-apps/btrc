@@ -1,0 +1,69 @@
+//! Moved from test_audio_players.PlayerTest.
+
+import Library.Audio.DSP.{AudioBusMixer, EffectChain, SignalGraph};
+import Library.Audio.Devices.{AudioBlock, StereoOutput};
+import Library.Core.Concurrency.{SPSCRing, Task};
+
+void anAudioThreadCannotEditAGraph() {
+	SignalGraph graph = SignalGraph(48000.0);
+	VoidTask audio = spawn(() => { graph.prepare(64); }); // 33: error E0136: closure in 'anAudioThreadCannotEditAGraph' forbids 'sharedMut', reached a write to an object via anAudioThreadCannotEditAGraph > SignalGraph.prepare: another thread can use 'graph' too, so leave that to an Atomic, or to @send code
+	audio.join();
+}
+
+void theErrorForAGraphInPlaceOfItsPlayerNamesTheMethodThatGivesOne1() {
+	StereoOutput output = StereoOutput(SignalGraph(48000.0)); // 37: error E0103: expected IStereoSource, found SignalGraph: its 'takePlayer()' gives one
+}
+
+void theErrorForAGraphInPlaceOfItsPlayerNamesTheMethodThatGivesOne2() {
+	StereoOutput output = StereoOutput(AudioBusMixer(48000.0, 64)); // 37: error E0103: expected IStereoSource, found AudioBusMixer: its 'takePlayer()' gives one
+}
+
+void read(SPSCReader<i64> values) {}
+
+/// The same for each type that hands over what's expected, and for no other method.
+void theErrorForAGraphInPlaceOfItsPlayerNamesTheMethodThatGivesOne3() {
+	read(SPSCRing<i64>(8)); // 7: error E0103: expected SPSCReader<i64>, found SPSCRing<i64>: its 'takeReader()' gives one
+}
+
+void theErrorForAGraphInPlaceOfItsPlayerNamesTheMethodThatGivesOne4() {
+	read(5); // 7: error E0103: expected SPSCReader<i64>, found a number
+}
+
+void twoThreadsCannotHaveOnePlayer1() {
+	SignalGraphPlayer player = SignalGraph(48000.0).takePlayer();
+	VoidTask one = spawn(() => {
+		MemoryRange<f32> left = MemoryRange.allocate<f32>(64);
+		MemoryRange<f32> right = MemoryRange.allocate<f32>(64);
+		player.processBlock(left, right, 64);
+	});
+	MemoryRange<f32> left = MemoryRange.allocate<f32>(64);
+	MemoryRange<f32> right = MemoryRange.allocate<f32>(64);
+	player.processBlock(left, right, 64); // 2: error E0136: this can't be used here: another thread uses 'player' until 'one' is joined, and it writes to it
+	one.join();
+}
+
+void twoThreadsCannotHaveOnePlayer2() {
+	AudioBusMixerPlayer player = AudioBusMixer(48000.0, 64).takePlayer();
+	VoidTask one = spawn(() => {
+		MemoryRange<f32> left = MemoryRange.allocate<f32>(64);
+		MemoryRange<f32> right = MemoryRange.allocate<f32>(64);
+		player.clearBusInputs();
+	});
+	MemoryRange<f32> left = MemoryRange.allocate<f32>(64);
+	MemoryRange<f32> right = MemoryRange.allocate<f32>(64);
+	player.clearBusInputs(); // 2: error E0136: 'twoThreadsCannotHaveOnePlayer2' reaches a write to an object via twoThreadsCannotHaveOnePlayer2 > AudioBusMixerPlayer.clearBusInputs > PlanReader.put > Slot.put: another thread uses 'player' until 'one' is joined // 2: error E0136: this can't be used here: another thread uses 'player' until 'one' is joined, and 'AudioBusMixerPlayer.clearBusInputs', which doesn't say @send, changes it
+	one.join();
+}
+
+void twoThreadsCannotHaveOnePlayer3() {
+	EffectChainPlayer player = EffectChain().takePlayer();
+	VoidTask one = spawn(() => {
+		MemoryRange<f32> left = MemoryRange.allocate<f32>(64);
+		MemoryRange<f32> right = MemoryRange.allocate<f32>(64);
+		player.processBlock(left, right, 64);
+	});
+	MemoryRange<f32> left = MemoryRange.allocate<f32>(64);
+	MemoryRange<f32> right = MemoryRange.allocate<f32>(64);
+	player.processBlock(left, right, 64); // 2: error E0136: this can't be used here: another thread uses 'player' until 'one' is joined, and it writes to it
+	one.join();
+}
