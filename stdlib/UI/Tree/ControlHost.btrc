@@ -655,30 +655,7 @@ public class ControlHost {
 	/// rows a little above and below what it shows, and those aren't there for a person. Whoever wants to know what is at a point asks this,
 	/// for a press as well as for the wheel, a drag, a menu, hovering and a screen reader.
 	public Handle<View> hitTest(f64 x, f64 y) {
-		if (!Math.isFinite(x) || !Math.isFinite(y)) {
-			return Handle();
-		}
-		Point at = Point(x, y);
-		LayoutFrame fr = self.layout.frame;
-		for (i64 i = fr.visibleNodeCount - 1; i >= 0; i -= 1) {
-			i64 s = fr.topoSlotAt(i);
-			if (fr.rectAtSlot(s).contains(at)) {
-				Handle<View> h = self.tree.handleAtSlot(s);
-				if (self.isShown(h) && self.isInView(s, at)) {
-					return h;
-				}
-			}
-		}
-		return Handle();
-	}
-
-	/// Whether every view that scrolls around the node in `slot` shows the point `at`.
-	private bool isInView(i64 slot, Point at) {
-		i64 cutter = cutterOf(self.tree.storage, slot);
-		while (cutter >= 0 && self.layout.frame.rectAtSlot(cutter).contains(at)) {
-			cutter = cutterOf(self.tree.storage, cutter);
-		}
-		return cutter < 0;
+		return Math.isFinite(x) && Math.isFinite(y) ? nodeAt(self, Point(x, y)) : Handle();
 	}
 
 	/// The node whose handler takes a click on `target`: its own, or else the nearest container around it that has one. A

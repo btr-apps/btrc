@@ -3,6 +3,7 @@
 import Library.Core.Collections.Handle;
 import Library.Geometry.{Point, Rect};
 import Library.UI.ControlCatalog;
+import Library.UI.Layout.LayoutFrame;
 import Library.UI.Tree.{ControlHost, FocusScopes, NodeStorage, ViewTree};
 import Library.UI.View.View;
 import Library.UI.Virtual.ViewportMode;
@@ -80,6 +81,23 @@ i64 cutterOf(NodeStorage nodes, i64 slot) {
 		}
 	}
 	return -1;
+}
+
+/// The node in front that a person sees at `at`, or none.
+Handle<View> nodeAt(ControlHost host, Point at) {
+	LayoutFrame frame = host.layout.frame;
+	for (i64 i = frame.visibleNodeCount - 1; i >= 0; i -= 1) {
+		i64 slot = frame.topoSlotAt(i);
+		i64 cutter = slot;
+		while (cutter >= 0 && frame.rectAtSlot(cutter).contains(at)) {
+			cutter = cutterOf(host.tree.storage, cutter);
+		}
+		Handle<View> node = host.tree.handleAtSlot(slot);
+		if (cutter < 0 && host.isShown(node)) {
+			return node;
+		}
+	}
+	return Handle();
 }
 
 /// The innermost view around `node` that scrolls, or none before its window, dialog or popover.
