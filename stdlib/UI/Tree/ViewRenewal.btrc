@@ -6,9 +6,6 @@ import Library.UI.ControlCatalog;
 import Library.UI.Tree.{ControlHost, ViewTree};
 import Library.UI.View.View;
 
-/// All that a backend shows of a node.
-const u64 ALL_PROPS = (PROP_BIT_MOST_LINES << 1) - 1;
-
 /// Lets the backend of `host`, which has no views any more, make those of all nodes. The next frame gives them what they show and
 /// their places.
 void renewViewsOf(ControlHost host) {

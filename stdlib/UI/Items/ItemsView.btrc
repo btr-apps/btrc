@@ -1,7 +1,7 @@
 //! ItemsView: shows the items that are seen, in slots that are used again and again.
 
 import Library.Core.Collections.{FlatIntMap, Handle};
-import Library.Core.Reactive.{Bindings, Filtered, Selection, State, StateList};
+import Library.Core.Reactive.{Bindings, Filtered, Selection, State, StateList, ViewPlace};
 import Library.Geometry.{Point, Rect};
 import Library.Image.Color;
 import Library.UI.ControlCatalog;
@@ -14,9 +14,6 @@ import Library.UI.Virtual.{ViewportMode, VirtualIndex};
 
 /// Up to how many items a selection from one item to another grows or shrinks one by one.
 const i64 FEW_ITEMS = 64;
-
-/// How often a view looks for its place in one frame while a filter runs.
-const i64 MOST_ROUNDS = 3;
 
 /// Heights that differ by less are the same.
 const f64 SAME_HEIGHT = 0.001;
@@ -64,9 +61,8 @@ class ItemsView<T> {
 	/// will be, so the bar stays as it was and only follows the person.
 	private f64 bar = 0.0;
 	private f64 barLength = 0.0;
-	/// The place of the first item in view, and for how many there is room from there on.
-	private i64 first = 0;
-	private i64 room = 0;
+	/// The number of the first item in view, and for how many there is room from there on.
+	private const ViewPlace viewPlace = ViewPlace(0, 0);
 	/// The heights of fitted rows, and the usual one of them.
 	private VirtualIndex? heights = null;
 	private f64 usualHeight = 0.0;
@@ -107,7 +103,7 @@ class ItemsView<T> {
 	/// the selection have changed.
 	void show(ControlHost host) {
 		IItems<T> all = self.items();
-		IItems<T> items = all.soFar(self.first, self.room);
+		IItems<T> items = all.soFar(self.viewPlace);
 		IFilteredItems<T>? filter = items as IFilteredItems<T>?;
 		ItemLayout layout = self.layout();
 		bool followsEnd = self.followsEnd();
@@ -120,19 +116,15 @@ class ItemsView<T> {
 		}
 		self.followPosition();
 		var settled = self.settle(items, filter, layout, size, wanted, followsEnd);
-		for (i64 round = 0; filter != null && round < MOST_ROUNDS; round += 1) {
-			// The rows of another place than before are looked at now, so that none is seen that the filter takes away. The list can
-			// get another length by that, and then the view is at another place again.
+		if (filter != null) {
+			// Only now it's known which rows are seen. The filter looks at those, and that can give them other numbers.
 			var (there, scroll, _bar) = settled;
 			i64 top = there.firstInView(scroll);
 			var (_first, bottom) = there.seen(scroll);
-			i64 length = items.length;
-			bool wasRunning = filter.isRunning;
-			items = all.soFar(top, Math.max(there.room, bottom - top));
-			if (items.length == length && filter.isRunning == wasRunning) {
-				break;
-			}
-			settled = self.settle(items, filter, layout, size, wanted, followsEnd);
+			self.viewPlace.first = top;
+			self.viewPlace.room = Math.max(there.room, bottom - top);
+			items = all.soFar(self.viewPlace);
+			settled = self.settle(items, filter, layout, size, wanted, followsEnd, scroll - there.startOf(top));
 		}
 		var (places, scroll, moved) = settled;
 		bool isRunning = filter != null && filter.isRunning;
@@ -157,9 +149,9 @@ class ItemsView<T> {
 		self.from = from;
 		self.bar = bar;
 		self.barLength = barLength;
-		self.first = places.firstInView(from);
-		self.room = Math.max(places.room, end - self.first);
-		places.heights?.keep(self.room);
+		self.viewPlace.first = places.firstInView(from);
+		self.viewPlace.room = Math.max(places.room, end - self.viewPlace.first);
+		places.heights?.keep(self.viewPlace.room);
 		if (bar != wanted) {
 			self.scrolled.value = bar;
 		}
@@ -205,10 +197,10 @@ class ItemsView<T> {
 	}
 
 	/// Where the items are, how far they're scrolled then, and where a bar is that goes only as far as they do. `wanted` is where a
-	/// person has scrolled the bar to.
-	private (ItemPlaces, f64, f64) settle(IItems<T> items, IFilteredItems<T>? filter, ItemLayout layout, Size size, f64 wanted, bool followsEnd) {
+	/// person has scrolled the bar to. `into` is how far that is into the row where the filter says that `viewPlace` is now.
+	private (ItemPlaces, f64, f64) settle(IItems<T> items, IFilteredItems<T>? filter, ItemLayout layout, Size size, f64 wanted, bool followsEnd, f64? into = null) {
 		ItemPlaces places = ItemPlaces.of(layout, items.length, size, self.gap, self.heightsFor(layout, items));
-		f64 kept = self.keptPlace(items, filter, places, wanted, followsEnd);
+		f64 kept = self.keptPlace(items, filter, places, wanted, followsEnd, into);
 		// While a filter runs there can be fewer items than the view has room for. Those that are there stay where they are then, and
 		// the space below them is for the next ones, but nobody can scroll further into it.
 		bool isRunning = filter != null && filter.isRunning;
@@ -336,7 +328,7 @@ class ItemsView<T> {
 
 	/// How far the view has to be scrolled, so that what a person looks at stays where it is on the screen when items come or
 	/// go above it or get another size. At the start it stays at the start. `bar` is where a person has scrolled the bar to.
-	private f64 keptPlace(IItems<T> items, IFilteredItems<T>? filter, ItemPlaces places, f64 bar, bool followsEnd) {
+	private f64 keptPlace(IItems<T> items, IFilteredItems<T>? filter, ItemPlaces places, f64 bar, bool followsEnd, f64? into) {
 		ItemPlaces? before = self.places;
 		if (before == null) {
 			return followsEnd ? places.end : bar;
@@ -372,7 +364,7 @@ class ItemsView<T> {
 		bool wasSeen = highest < I64_MAX;
 		if (!wasSeen && !isEmpty && wanted != self.from) {
 			// A person has scrolled past all of them.
-			return wanted;
+			return into != null ? places.startOf(self.viewPlace.first) + into : wanted;
 		}
 		// When a filter takes the first one away, the next one that it lets through moves up to its place. Those above the view may not
 		// have been looked at yet, so they stay out of it. If the next one hasn't been found, the view waits for it, also when others
@@ -491,10 +483,10 @@ class ItemsView<T> {
 		if (selection != null) {
 			self.letSelect(view, item, selection);
 		}
-		view.with((live, node) => {
+		view.withAll((live, node) => {
 			live.handlersFor(node).shownItem = () => {
 				ItemsView<T>? list = @weak(self);
-				return ShownItem(item.currentIndex, list != null ? list.count : 0, selection != null ? selection.has<T>(item.currentKey) : null, null, null);
+				return ShownItem(item.currentKey.bits, item.currentIndex, list != null ? list.count : 0, selection != null ? selection.has<T>(item.currentKey) : null, null, null);
 			};
 		});
 		self.reserve(self.slots.length + 1);
@@ -548,7 +540,7 @@ class ItemsView<T> {
 	bool press(ControlHost host, KeyChord pressed) {
 		Selection? selection = self.selection;
 		ItemPlaces? places = self.places;
-		IItems<T> items = self.items().soFar(self.first, self.room);
+		IItems<T> items = self.items().soFar(self.viewPlace);
 		if (selection == null || places == null || items.length == 0) {
 			return false;
 		}
@@ -596,7 +588,7 @@ class ItemsView<T> {
 	/// Whether a person sees the item at this place, or has it right below the view.
 	private bool isInView(IItems<T> items, i64 index) {
 		i64 slot = self.slotOf[index] || -1;
-		return slot >= 0 && index >= self.first && index < items.length && self.slots[slot].item.currentKey == items.keyAt(index);
+		return slot >= 0 && index >= self.viewPlace.first && index < items.length && self.slots[slot].item.currentKey == items.keyAt(index);
 	}
 
 	private void selectAll(Selection selection, IItems<T> items) {
@@ -660,7 +652,7 @@ class ItemsView<T> {
 	/// Lets a click on a cell select its item, and shows whether it is. A cell that has its own handler or colour keeps it. A
 	/// menu selects the item in any case, unless it's one of those that are selected.
 	private void letSelect(View cell, Item<T> item, Selection selection) {
-		cell.with((host, node) => {
+		cell.withAll((host, node) => {
 			host.onMenuOpened(node, () => {
 				bool isNew = !selection.has<T>(item.key);
 				if (isNew) {

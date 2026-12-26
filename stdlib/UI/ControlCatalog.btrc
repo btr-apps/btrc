@@ -62,6 +62,10 @@ public const u64 PROP_BIT_OPTIONS = u64(1) << 26;
 public const u64 PROP_BIT_MOST_LINES = u64(1) << 27;
 /// Which item of a list the node shows, how many there are, and whether it's selected or open. `shownItemOf` gives that.
 public const u64 PROP_BIT_ITEM = u64(1) << 28;
+/// Whether pressing a button destroys something, which `isDestructive` says.
+public const u64 PROP_BIT_DESTRUCTIVE = u64(1) << 29;
+/// Every property of a node, also one that this list gets later: all that a backend shows of a view that it makes once more.
+public const u64 ALL_PROPS = ~u64(0);
 
 /// What the size of a control depends on that isn't the size the app gives it.
 const u64 SIZING_BITS = PROP_BIT_TEXT | PROP_BIT_TITLE | PROP_BIT_FONT | PROP_BIT_OPTIONS | PROP_BIT_ICON;

@@ -1,8 +1,9 @@
-"""A page that runs a program for the web in a browser: Chrome and Safari both open it.
+"""The page in which a browser runs a program for the web: Chrome and Safari both open it.
 
-It's for programs without a window. The page gives them what btrc uses of WASI: arguments, an output, clocks and random
-numbers. btrc has no files on the web, so a run there takes none and leaves none. The browser gets the page from a small
-server here and sends the result back to it. The page that btrc gives to an app is another one, in spec/targets/web.btrd.
+A program that uses the browser brings its page with it, from spec/targets/web.btrd, and any other one gets a small page.
+Both begin with a script of ours that takes the place of what a test needs otherwise than a person: arguments, an output that
+comes back, an exit status, and a wait. A small server gives the page to the browser and gets the result. btrc has no files on
+the web, so a run there takes none and leaves none.
 """
 
 from __future__ import annotations
@@ -14,15 +15,16 @@ import threading
 from collections.abc import Callable
 from pathlib import Path
 
+from tests import web_chrome
+
 from . import Streams
 
-PAGE = r"""<!doctype html><html><head><meta charset="utf-8"><title>btrc</title></head><body><script type="module">
-const output = [], NOT_SUPPORTED = 58;
+OURS = r"""<script>(() => {
+const output = [], NOT_SUPPORTED = 58, start = WebAssembly.instantiate;
 class Ended extends Error { constructor(status) { super("the program has ended"); this.status = status; } }
-const texts = ["btrc", ...await (await fetch("arguments.json")).json()].map((each) => new TextEncoder().encode(each + "\0"));
+let texts, memory;
 // Each piece of output has a head: the number of its file, and its length.
 const write = (file, piece) => output.push(new Uint32Array([file, piece.length]), piece);
-let memory;
 const view = () => new DataView(memory.buffer), bytes = () => new Uint8Array(memory.buffer);
 const nanoseconds = (milliseconds) => BigInt(Math.round(milliseconds * 1000)) * 1000n;
 const time = (clock) => nanoseconds(clock === 0 ? performance.timeOrigin + performance.now() : performance.now());
@@ -40,6 +42,11 @@ const system = {
 			at += each.length;
 		}
 	},
+	environ_sizes_get: (count, size) => {
+		view().setUint32(count, 0, true);
+		view().setUint32(size, 0, true);
+	},
+	environ_get: () => {},
 	clock_res_get: (_, to) => view().setBigUint64(to, 5000n, true),
 	clock_time_get: (clock, _, to) => view().setBigUint64(to, time(clock), true),
 	random_get: (at, size) => {
@@ -75,26 +82,32 @@ const system = {
 	},
 };
 
-// What a program without a window uses of the browser.
-const web = { "WebCrypto.getRandomValues": (at, size) => system.random_get(at, size) };
-
-let exit = 0;
-try {
-	const program = await WebAssembly.compileStreaming(fetch("program.wasm")), imports = {};
-	for (const { module, name } of WebAssembly.Module.imports(program))
-		(imports[module] ??= {})[name] = (...words) => {
-			if (module === "wasi_snapshot_preview1") return system[name] ? system[name](...words) ?? 0 : NOT_SUPPORTED;
-			if (web[`${module}.${name}`]) return web[`${module}.${name}`](...words);
-			throw new Error(`this page has no ${module}.${name}`);
-		};
-	const { exports } = await WebAssembly.instantiate(program, imports);
+// A name that nothing here has ends the program with an error, because a function without a result can't tell that it did nothing.
+WebAssembly.instantiate = async (program, given) => {
+	texts = ["btrc", ...await (await fetch("arguments.json")).json()].map((each) => new TextEncoder().encode(each + "\0"));
+	const imports = {};
+	for (const { module, name } of WebAssembly.Module.imports(program)) {
+		const own = module === "wasi_snapshot_preview1", known = own ? system[name] : given[module]?.[name];
+		(imports[module] ??= {})[name] = own ? (...words) => (known ? known(...words) ?? 0 : NOT_SUPPORTED)
+			: known ?? (() => { throw new Error(`this page has no ${module}.${name}`); });
+	}
+	const { exports } = await start(program, imports);
 	memory = exports.memory;
-	exports._start();
-} catch (error) {
-	exit = error instanceof Ended ? error.status : 134;
-	if (!(error instanceof Ended)) write(2, new TextEncoder().encode(`${error}\n${error.stack ?? ""}\n`));
-}
-await fetch(`done?${exit}`, { method: "POST", body: new Blob(output) });
+	return { exports: { ...exports, _start: () => {
+		let exit = 0;
+		try {
+			exports._start();
+		} catch (error) {
+			exit = error instanceof Ended ? error.status : 134;
+			if (!(error instanceof Ended)) write(2, new TextEncoder().encode(`${error}\n${error.stack ?? ""}\n`));
+		}
+		fetch(`done?${exit}`, { method: "POST", body: new Blob(output) });
+	} } };
+};
+})();</script>"""
+SMALL = """<!doctype html><html><head><meta charset="utf-8"><title>btrc</title></head><body><script type="module">
+const { exports } = await WebAssembly.instantiate(await WebAssembly.compileStreaming(fetch("program.wasm")), {});
+exports._start();
 </script></body></html>"""
 
 
@@ -103,7 +116,9 @@ class Page:
 
     def __init__(self, program: Path, arguments: list[str]):
         self.exit, self.output, self.ended = 0, b"", threading.Event()
-        parts = {"/": ("text/html; charset=utf-8", PAGE.encode()), "/program.wasm": ("application/wasm", program.read_bytes()),
+        data = program.read_bytes()
+        page = (web_chrome.page_of(data).decode() or SMALL).replace("<script", f"{OURS}<script", 1)
+        parts = {"/": ("text/html; charset=utf-8", page.encode()), "/program.wasm": ("application/wasm", data),
                  "/arguments.json": ("application/json", json.dumps(arguments).encode())}
 
         class Handler(http.server.BaseHTTPRequestHandler):

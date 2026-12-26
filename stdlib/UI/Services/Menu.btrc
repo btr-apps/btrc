@@ -115,7 +115,7 @@ struct KeptMenu {
 	}
 }
 
-/// A menu of commands. A click presses the command, as a click on a button does.
+/// A menu of commands. A click presses the command, as a click on a button does. What it says of itself isn't a state.
 public class Menu {
 	/// The system's menu, which a `TrayItem` and a `MenuBar` show too. Where the system has none, it's one that only the program can use.
 	IMenuPeer peer;
@@ -199,7 +199,7 @@ public class Menu {
 		for row in rows {
 			Command? command = row.command;
 			if (command != null) {
-				entries.push(MenuEntry(command.name, command.label, command.shortcut));
+				entries.push(MenuEntry(command.name, command.label, self.commands.keysOf(command)));
 			} else if (row.title.isEmpty) {
 				entries.push(MenuEntry());
 			} else {

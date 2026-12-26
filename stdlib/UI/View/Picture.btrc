@@ -6,7 +6,6 @@ import Library.Core.Reactive.Background;
 import Library.Image.{ColorProfile, ColorSpace, Image, PixelFormat};
 import Library.UI.ControlCatalog;
 import Library.UI.Tree.ControlHost;
-import Library.UI.Tree.ViewTree;
 import Library.UI.View.ImageFit;
 import Library.UI.View.View;
 
@@ -15,7 +14,7 @@ View pictureView(@ui Function<Image?()> picture, ImageFit fit) {
 	return View(ControlKind.Image).with((host, node) => {
 		host.tree.setImageFit(node, fit);
 	}).bind<Image?>(picture, (host, node, now) => {
-		if (now == null || ViewTree.canShow(now)) {
+		if (now == null || canShow(now)) {
 			converted.cancel();
 			host.tree.setImage(node, now);
 		} else {

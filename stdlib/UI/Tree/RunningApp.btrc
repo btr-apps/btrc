@@ -45,6 +45,12 @@ class RunningApp implements IKeptByProgram {
 
 	/// Opens all windows, each with its content in the first picture.
 	void open() {
+		IUIApplication system = self.system;
+		bool? isPacked = system.isPackedForManyWindows;
+		if (isPacked != null && isPacked != (self.newWindow != null)) {
+			throw StateError(isPacked ? "btrc.toml says `many-windows = true` under [app], but UI.run got no `newWindow`" : "UI.run got a `newWindow`, but btrc.toml doesn't say `many-windows = true` under [app]");
+		}
+		self.commands.isKept = (shortcut) => system.keepsKeys(shortcut);
 		bool canOpenMore = self.newWindow != null && self.system.hasManyWindows;
 		if (canOpenMore) {
 			// It stands first in its menu, so it comes before the commands of the app.
@@ -55,7 +61,7 @@ class RunningApp implements IKeptByProgram {
 			throw InvalidArgumentError("UI.run needs at least one window");
 		}
 		if (canOpenMore) {
-			self.offerWindow(freeShortcut(self.commands.all(), ["Primary+N", "Primary+Shift+N"]));
+			self.offerWindow(freeShortcut(self.commands, ["Primary+N", "Primary+Shift+N"]));
 		}
 		MenuBar bar = MenuBar(self.commands);
 		self.bar = bar;
@@ -159,12 +165,12 @@ class RunningApp implements IKeptByProgram {
 	}
 }
 
-/// The first of `shortcuts` that none of `commands` has, or none.
-string freeShortcut(Vector<Command> commands, Vector<string> shortcuts) {
+/// The first of `shortcuts` that none of `commands` has, or none. One that the system keeps for itself is as good as none.
+string freeShortcut(Commands commands, Vector<string> shortcuts) {
 	for shortcut in shortcuts {
 		KeyChord? wanted = KeyChord.parse(shortcut);
 		bool isFree = wanted != null;
-		for command in commands {
+		for command in commands.all() {
 			KeyChord? taken = KeyChord.parse(command.shortcut);
 			if (wanted != null && taken != null && taken.matches(wanted, true) && taken.matches(wanted, false)) {
 				isFree = false;
