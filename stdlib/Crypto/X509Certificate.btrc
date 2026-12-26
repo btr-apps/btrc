@@ -73,7 +73,7 @@ public class X509Certificate {
 	public const X509PublicKey publicKey;
 	/// Outer and TBS signature algorithm (verified byte-identical at parse time).
 	public const X509SignatureAlgorithm signatureAlgorithm;
-	/// Parsed RSA-PSS salt length (`-1` for non-PSS algorithms).
+	/// How long the salt of a signature with RSASSA-PSS is, and 0 for the other algorithms.
 	public const i64 pssSaltLen;
 	/// Raw signature bytes extracted from the outer `BIT STRING`.
 	public const MemoryRange<u8> signatureBytes;
@@ -101,7 +101,12 @@ public class X509Certificate {
 	public Vector<const MemoryRange<u8>> sanIPAddresses = Vector<const MemoryRange<u8>>();
 	/// Subject Alternative Name `directoryName` entries in canonical DN form.
 	public Vector<string> sanDirectoryNames = Vector<string>();
-	/// Tags of the other kinds of `GeneralName` that this certificate has, in `SubjectAltName` or, for a mail address, in its subject.
+	/// Mail addresses in the `SubjectAltName` (`rfc822Name`), as they are written there.
+	public Vector<string> sanMailAddresses = Vector<string>();
+	/// URIs in the `SubjectAltName`, as they are written there.
+	public Vector<string> sanURIs = Vector<string>();
+	/// Tags of the kinds of `GeneralName` that this certificate has and whose constraints a chain's check doesn't know, so that it refuses any:
+	/// all but the first three above. A mail address in the subject counts too.
 	public Vector<u8> sanOtherTags = Vector<u8>();
 	/// Optional `SubjectKeyIdentifier` bytes (`2.5.29.14`).
 	public Optional<const MemoryRange<u8>> subjectKeyId = null;
@@ -186,7 +191,7 @@ public class X509Certificate {
 			throw FormatError("X.509 certificate validity notBefore exceeds notAfter");
 		}
 		if (subject.hasMailAddress) {
-			self.sanOtherTags.push(X509_GN_MAIL_TAG);
+			self.addOtherTag(X509_GN_MAIL_TAG);
 		}
 		// What may follow comes in this order: issuerUniqueID, subjectUniqueID, the extensions.
 		u8 last = 0;
@@ -302,18 +307,31 @@ public class X509Certificate {
 	private void readAlternativeNames(const MemoryRange<u8> value) {
 		self.hasSANExtension = true;
 		for name in ASN1.parseItems(value, "SubjectAltName") {
-			if (name.tag == X509_GN_DNS_TAG) {
-				self.sanDNSNames.push(name.asIA5Text());
-			} else if (name.tag == X509_GN_IP_TAG) {
-				if (name.content.length != X509_IPV4_BYTES && name.content.length != X509_IPV6_BYTES) {
-					throw FormatError("malformed SAN iPAddress byte length (must be 4 or 16)");
-				}
-				self.sanIPAddresses.push(name.content);
-			} else if (name.tag == X509_GN_DIRECTORY_NAME_TAG) {
-				self.sanDirectoryNames.push(X509DistinguishedName.ofGeneralName(name).canonical);
-			} else if (!self.sanOtherTags.contains(name.tag)) {
-				self.sanOtherTags.push(name.tag);
+			switch (name.tag) {
+				case X509_GN_DNS_TAG:
+					self.sanDNSNames.push(name.asIA5Text());
+				case X509_GN_IP_TAG:
+					if (name.content.length != X509_IPV4_BYTES && name.content.length != X509_IPV6_BYTES) {
+						throw FormatError("malformed SAN iPAddress byte length (must be 4 or 16)");
+					}
+					self.sanIPAddresses.push(name.content);
+				case X509_GN_DIRECTORY_NAME_TAG:
+					self.sanDirectoryNames.push(X509DistinguishedName.ofGeneralName(name).canonical);
+				case X509_GN_MAIL_TAG:
+					self.sanMailAddresses.push(name.asIA5Text());
+					self.addOtherTag(name.tag);
+				case X509_GN_URI_TAG:
+					self.sanURIs.push(name.asIA5Text());
+					self.addOtherTag(name.tag);
+				default:
+					self.addOtherTag(name.tag);
 			}
+		}
+	}
+
+	private void addOtherTag(u8 tag) {
+		if (!self.sanOtherTags.contains(tag)) {
+			self.sanOtherTags.push(tag);
 		}
 	}
 
@@ -367,11 +385,13 @@ public class X509Certificate {
 	public static X509Certificate parsePEM(string pemText, bool forTrustAnchor = false) {
 		Vector<PEMBlock> blocks = ASN1.decodePEMBlocks(pemText);
 		for blk in blocks {
-			if (blk.label == "CERTIFICATE") {
-				return X509Certificate.parseDER(blk.der, forTrustAnchor);
-			}
-			if (blk.label == "TRUSTED CERTIFICATE") {
-				return X509Certificate.parseTrustedDER(blk.der, forTrustAnchor);
+			switch (blk.label) {
+				case "CERTIFICATE":
+					return X509Certificate.parseDER(blk.der, forTrustAnchor);
+				case "TRUSTED CERTIFICATE":
+					return X509Certificate.parseTrustedDER(blk.der, forTrustAnchor);
+				default:
+					break;
 			}
 		}
 		throw FormatError("no CERTIFICATE PEM block found");
@@ -388,10 +408,13 @@ public class X509Certificate {
 		Vector<X509Certificate> out = Vector<X509Certificate>(blocks.length);
 		for block in blocks {
 			try {
-				if (block.label == "TRUSTED CERTIFICATE") {
-					out.push(X509Certificate.parseTrustedDER(block.der, forTrustAnchor));
-				} else if (block.label == "CERTIFICATE") {
-					out.push(X509Certificate.parseDER(block.der, forTrustAnchor));
+				switch (block.label) {
+					case "CERTIFICATE":
+						out.push(X509Certificate.parseDER(block.der, forTrustAnchor));
+					case "TRUSTED CERTIFICATE":
+						out.push(X509Certificate.parseTrustedDER(block.der, forTrustAnchor));
+					default:
+						break;
 				}
 			} catch (IError e) {
 				if (problems == null) {

@@ -1,0 +1,253 @@
+//! SoftwarePainter: draws boxes, lines, pictures, text and waves into an image, on the CPU.
+
+import Library.Core.Math;
+
+import Library.Geometry.{Point, Rect};
+import Library.Image.{Color, Image};
+import Library.UI.Backends.RoundedBox;
+import Library.UI.BitmapFont;
+import Library.UI.Layout.{TextLines, TextMeasurer};
+import Library.UI.ThemeCatalog;
+import Library.UI.View.{Canvas, ImageFit};
+
+const f64 ALPHA_EPS = 0.001;
+const f64 TEXT_CLIP_MIN_COORD = -65536.0;
+const f64 MIN_TEXT_MAX_WIDTH = 4.0;
+
+/// A line that is closer to level or upright than this is level or upright.
+const f64 LEVEL = 0.000001;
+
+/// The pixels that may be drawn: from `(left, top)` on, up to and without `(right, bottom)`.
+struct PixelClip {
+	i64 left = 0;
+	i64 top = 0;
+	i64 right = 0;
+	i64 bottom = 0;
+
+	bool isEmpty { get => self.left >= self.right || self.top >= self.bottom; }
+
+	/// Those of them that `area` touches, on an image with `scale` pixels for a point. An area with a number that isn't
+	/// finite touches none.
+	@realtime PixelClip within(Rect area, f64 scale) {
+		f64 left = area.x * scale;
+		f64 top = area.y * scale;
+		f64 right = (area.x + area.width) * scale;
+		f64 bottom = (area.y + area.height) * scale;
+		if (!Math.isFinite(left) || !Math.isFinite(top) || !Math.isFinite(right) || !Math.isFinite(bottom)) {
+			return PixelClip();
+		}
+		return PixelClip(
+			i64(Math.floor(Math.clamp(left, f64(self.left), f64(self.right)))), i64(Math.floor(Math.clamp(top, f64(self.top), f64(self.bottom)))),
+			i64(Math.ceil(Math.clamp(right, f64(self.left), f64(self.right)))), i64(Math.ceil(Math.clamp(bottom, f64(self.top), f64(self.bottom)))),
+		);
+	}
+}
+
+/// The color `top` over the color `below`, neither of them multiplied by its alpha.
+@realtime f32x4 mixed(f32x4 top, f32x4 below) {
+	f32 left = below.a * (1.0 - top.a);
+	f32 alpha = top.a + left;
+	if (alpha <= 0.0) {
+		return f32x4(0.0);
+	}
+	return f32x4((top.r * top.a + below.r * left) / alpha, (top.g * top.a + below.g * left) / alpha, (top.b * top.a + below.b * left) / alpha, alpha);
+}
+
+/// Draws into `surface`, in points from its top left corner. Nothing here allocates, apart from text.
+class SoftwarePainter {
+	Image surface;
+	/// How many pixels a point has.
+	f64 scale = 1.0;
+	PixelClip clip = PixelClip();
+
+	SoftwarePainter(Image surface) {
+		self.surface = surface;
+	}
+
+	/// The box, seen through the clip.
+	@realtime private RoundedBox boxAt(Rect at, f64 radius, f64 borderWidth, PixelClip clip) {
+		return RoundedBox(at.x, at.y, at.width, at.height, radius, borderWidth, self.scale, clip.left, clip.top, clip.right, clip.bottom);
+	}
+
+	/// Draws `count` pixels from `(x, y)` on that all are at the same `distance` from the outline of `box`.
+	@inline @realtime private void paint(RoundedBox box, i64 x, i64 y, i64 count, f64 distance, Color fill, Color border, f64 opacity) {
+		self.surface.blendRun(x, y, count, box.isBorder(distance) ? border : fill, box.coverage(distance) * opacity);
+	}
+
+	/// Draws a box with round corners, and its border inside of the outline.
+	@realtime void box(Rect at, f64 radius, Color fill, Color border, f64 borderWidth, f64 opacity) {
+		RoundedBox box = self.boxAt(at, radius, borderWidth, self.clip);
+		for (i64 y = box.top; y < box.bottom; y += 1) {
+			BoxRow row = box.rowAt(y);
+			for (i64 x = row.start; x < row.runStart; x += 1) {
+				self.paint(box, x, y, 1, box.distanceAt(x, row.below), fill, border, opacity);
+			}
+			self.paint(box, row.runStart, y, row.runEnd - row.runStart, row.distance, fill, border, opacity);
+			for (i64 x = row.runEnd; x < row.end; x += 1) {
+				self.paint(box, x, y, 1, box.distanceAt(x, row.below), fill, border, opacity);
+			}
+		}
+	}
+
+	/// Draws `image` in a rounded box, as `fit` says, and mixes its pixels where the two sizes differ. With `Pixels` each stays
+	/// as it is. `behind` is seen through the image and where it leaves room.
+	@realtime void picture(Image image, Rect at, ImageFit fit, f64 radius, Color behind, Color border, f64 borderWidth, f64 opacity) {
+		Rect shown = placeImage(Size(f64(image.width), f64(image.height)), at.size, fit, self.scale);
+		if (shown.isEmpty) {
+			return;
+		}
+		Rect place = Rect(at.x + shown.x, at.y + shown.y, shown.width, shown.height);
+		bool fillsRoom = behind.a > 0 || borderWidth > 0.0;
+		RoundedBox box = self.boxAt(at, radius, borderWidth, fillsRoom ? self.clip : self.clip.within(place, self.scale));
+		f64 across = f64(image.width) / place.width;
+		f64 down = f64(image.height) / place.height;
+		for (i64 y = box.top; y < box.bottom; y += 1) {
+			BoxRow row = box.rowAt(y);
+			f64 v = ((f64(y) + 0.5) / self.scale - place.y) * down;
+			for (i64 x = row.start; x < row.end; x += 1) {
+				f64 distance = x >= row.runStart && x < row.runEnd ? row.distance : box.distanceAt(x, row.below);
+				if (box.isBorder(distance)) {
+					self.paint(box, x, y, 1, distance, border, border, opacity);
+					continue;
+				}
+				f64 u = ((f64(x) + 0.5) / self.scale - place.x) * across;
+				if (fit != ImageFit.Stretch && (u < 0.0 || v < 0.0 || u > f64(image.width) || v > f64(image.height))) {
+					// The room beside a picture that has another shape than the view.
+					self.paint(box, x, y, 1, distance, behind, border, opacity);
+					continue;
+				}
+				f32x4 seen = fit == ImageFit.Pixels ? image.sampleAt(Math.floor(u) + 0.5, Math.floor(v) + 0.5) : image.sampleAt(u, v);
+				if (behind.a > 0 && seen.a < 1.0) {
+					seen = mixed(seen, behind.values);
+				}
+				self.surface.blendRun(x, y, 1, Color.of(f32x4(seen.r, seen.g, seen.b, 1.0)), f64(seen.a) * opacity * box.coverage(distance));
+			}
+		}
+	}
+
+	/// Draws a straight line that ends square at both points.
+	@realtime void line(Point from, Point to, f64 width, Color ink, f64 opacity) {
+		f64 length = Math.hypot(to.x - from.x, to.y - from.y);
+		if (!Math.isFinite(length) || !Math.isFinite(from.x + from.y) || !(length > 0.0) || !(width > 0.0)) {
+			return;
+		}
+		// The line is a box around its middle, turned so that it goes along (alongX, alongY).
+		f64 alongX = (to.x - from.x) / length;
+		f64 alongY = (to.y - from.y) / length;
+		f64 middleX = (from.x + to.x) * 0.5;
+		f64 middleY = (from.y + to.y) * 0.5;
+		f64 pad = 1.0 / self.scale;
+		f64 farX = (Math.abs(alongX) * length + Math.abs(alongY) * width) * 0.5 + pad;
+		f64 farY = (Math.abs(alongY) * length + Math.abs(alongX) * width) * 0.5 + pad;
+		PixelClip seen = self.clip.within(Rect(middleX - farX, middleY - farY, 2.0 * farX, 2.0 * farY), self.scale);
+		for (i64 y = seen.top; y < seen.bottom; y += 1) {
+			f64 below = (f64(y) + 0.5) / self.scale - middleY;
+			i64 first = seen.left;
+			i64 end = seen.right;
+			if (Math.abs(alongY) > LEVEL) {
+				// Only the part of the row that the line crosses, so a long slanted line costs its own pixels.
+				f64 crossing = middleX + below * alongX / alongY;
+				f64 reach = (width * 0.5 + pad) / Math.abs(alongY);
+				first = i64(Math.floor(Math.clamp((crossing - reach) * self.scale, f64(first), f64(end))));
+				end = i64(Math.ceil(Math.clamp((crossing + reach) * self.scale, f64(first), f64(end))));
+			}
+			for (i64 x = first; x < end; x += 1) {
+				f64 beside = (f64(x) + 0.5) / self.scale - middleX;
+				f64 past = Math.abs(beside * alongX + below * alongY) - length * 0.5;
+				f64 off = Math.abs(below * alongX - beside * alongY) - width * 0.5;
+				f64 distance = Math.hypot(Math.max(past, 0.0), Math.max(off, 0.0)) + Math.min(Math.max(past, off), 0.0);
+				self.surface.blendRun(x, y, 1, ink, Math.clamp(0.5 - distance * self.scale, 0.0, 1.0) * opacity);
+			}
+		}
+	}
+
+	/// Draws the loudest of the peaks of each column of pixels, up and down from the middle of `area`.
+	@realtime void wave(const MemoryRange<f32> peaks, Rect area, Color ink, f64 opacity) {
+		PixelClip seen = self.clip.within(area, self.scale);
+		f64 middle = (area.y + area.height * 0.5) * self.scale;
+		for (i64 x = seen.left; x < seen.right; x += 1) {
+			f64 half = waveHeight(peaks, area, (f64(x) / self.scale), 1.0 / self.scale) * 0.5 * self.scale;
+			f64 top = middle - half;
+			f64 bottom = middle + half;
+			i64 end = Math.min(seen.bottom, i64(Math.ceil(bottom)));
+			for (i64 y = Math.max(seen.top, i64(Math.floor(top))); y < end; y += 1) {
+				f64 covered = Math.min(bottom, f64(y + 1)) - Math.max(top, f64(y));
+				self.surface.blendRun(x, y, 1, ink, covered * opacity);
+			}
+		}
+	}
+
+	/// Writes `text` into `area`, in lines as wide as that and in the middle from top to bottom. The last line
+	/// ends in three dots when there is more text than `most` lines, or than the area has room for. 0 is no limit.
+	void paragraph(string text, f64 fontSize, i64 most, Rect area, Color ink, f64 opacity) {
+		f64 step = fontSize * DRAWN_LINE;
+		i64 columns = drawnColumns(area.width, fontSize);
+		i64 room = Math.max(1, i64(Math.floor((area.height + COLUMN_EPS) / step)));
+		i64 lines = area.width > 0.0 ? Math.min(countTextLines(text, columns), most > 0 ? Math.min(most, room) : room) : 1;
+		f64 high = f64(lines - 1) * step + f64(BITMAP_FONT_HEIGHT);
+		f64 top = area.y + Math.max(1.0, (area.height - high) * 0.5);
+		i64 at = 0;
+		for (i64 i = 0; i < lines && at >= 0; i += 1) {
+			TextLine line = textLineAt(text, at, columns);
+			bool isCut = i == lines - 1 && line.next >= 0;
+			if (isCut) {
+				line = cutTextLineAt(text, at, columns);
+			}
+			f64 y = top + f64(i) * step;
+			self.text(text, area.x, y, area.width, ink, opacity, line.start, line.end);
+			if (isCut) {
+				self.text("...", area.x + f64(line.columns * BITMAP_FONT_ADVANCE), y, Math.max(0.0, area.width - f64(line.columns * BITMAP_FONT_ADVANCE)), ink, opacity);
+			}
+			at = line.next;
+		}
+	}
+
+	/// Writes `text` from `(x, y)` on, and at most `width` wide: its bytes from `from` to before `to`.
+	void text(string text, f64 x, f64 y, f64 width, Color ink, f64 opacity, i64 from = 0, i64 to = I64_MAX) {
+		if (text.isEmpty || !Math.isFinite(x) || !Math.isFinite(y) || !Math.isFinite(width) || !Math.isFinite(opacity) || width <= MIN_TEXT_MAX_WIDTH || opacity <= ALPHA_EPS) {
+			return;
+		}
+		i64 times = Math.max(1, i64(Math.round(self.scale)));
+		f64 across = f64(self.surface.width);
+		f64 left = x * self.scale;
+		f64 top = y * self.scale;
+		f64 end = (x + width) * self.scale;
+		if (!Math.isFinite(left) || !Math.isFinite(top) || !Math.isFinite(end) || left >= across || end <= 0.0 || top >= f64(self.surface.height) || top + f64(BITMAP_FONT_HEIGHT * times) <= 0.0 || left < TEXT_CLIP_MIN_COORD || top < TEXT_CLIP_MIN_COORD) {
+			return;
+		}
+		f64 alpha = Math.clamp(f64(ink.a) / 255.0 * opacity, 0.0, 1.0);
+		Color shown = ink.withAlpha(u8(Math.clamp(i64(Math.round(alpha * 255.0)), 0, 255)));
+		i64 right = Math.min(self.clip.right, i64(Math.floor(Math.clamp(end, 0.0, across))));
+		BitmapFont.drawText5x7(self.surface, i64(Math.round(left)), i64(Math.round(top)), text, shown, times, self.clip.left, self.clip.top, right, self.clip.bottom, from, to);
+	}
+
+	/// Draws the shapes of a canvas in the view at `view`, which cuts them off.
+	void shapes(Canvas canvas, Rect view, ThemeMode theme, f64 opacity) {
+		PixelClip around = self.clip;
+		self.clip = around.within(view, self.scale);
+		for shape in canvas.shapes {
+			Color ink = themeColor(theme, shape.ink);
+			Point from = Point(view.x + shape.from.x, view.y + shape.from.y);
+			Point to = Point(view.x + shape.to.x, view.y + shape.to.y);
+			Rect area = Rect(from.x, from.y, to.x - from.x, to.y - from.y);
+			switch (shape.kind) {
+				case ShapeKind.Box:
+					self.box(area, shape.radius, ink, ink, 0.0, opacity);
+				case ShapeKind.Outline:
+					self.box(area, shape.radius, ink.withAlpha(0), ink, shape.width, opacity);
+				case ShapeKind.Line:
+					self.line(from, to, shape.width, ink, opacity);
+				case ShapeKind.Text:
+					PixelClip cut = self.clip;
+					self.clip = cut.within(area, self.scale);
+					self.text(canvas.texts[shape.content], area.x, area.y + (area.height - f64(BITMAP_FONT_HEIGHT)) * 0.5, area.width, ink, opacity);
+					self.clip = cut;
+				case ShapeKind.Picture:
+					self.picture(canvas.pictures[shape.content], area, ImageFit.Stretch, 0.0, ink.withAlpha(0), ink, 0.0, opacity);
+				case ShapeKind.Wave:
+					self.wave(canvas.waves[shape.content], area, ink, opacity);
+			}
+		}
+		self.clip = around;
+	}
+}

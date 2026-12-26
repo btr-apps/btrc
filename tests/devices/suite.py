@@ -202,7 +202,9 @@ def report(here, words: list[str], what: Callable[[], str]) -> None:
 def program(name: str, executable: str, arguments: list[str]) -> int:
     """What a test starts in place of its program."""
     here = device(name)
-    variables = {key: value for key, value in GIVEN.items() if os.environ.get(key) != value and key not in ("PWD", "OLDPWD", "SHLVL", "_")}
+    # What the test has set. The device has nothing of this computer's environment, so what is for programs goes there in any case.
+    variables = {key: value for key, value in GIVEN.items() if (os.environ.get(key) != value or key.startswith("BTRC_GUI_"))
+                 and key not in ("PWD", "OLDPWD", "SHLVL", "_")}
     own = Path.cwd()
     with open(os.environ["BTRC_DEVICES_STARTED"], "a") as started:
         started.write(".")
@@ -271,8 +273,10 @@ def listed(name: str) -> list[dict]:
 
 def judged(name: str, how: str, test: str, why: str) -> list[str]:
     """How a test ended, seen by what `cannot.toml` says of it on this device."""
-    reason = next((each["why"] for each in listed(name) if test in each["tests"]), "")
-    if reason and how in ("passed", "here"):
+    of = test[len("setUpClass ("):-1] if test.startswith("setUpClass (") else test.rpartition(".")[0]
+    whole = next((each["why"] for each in listed(name) if of in each["tests"]), "")  # its class is there
+    reason = whole or next((each["why"] for each in listed(name) if test in each["tests"]), "")
+    if reason and (how == "passed" or how == "here" and not whole):
         return ["FAILED", test, f"it passes, but cannot.toml says that {name} can't run it: {reason}"]
     return ["can't", test, reason] if reason and (how == "FAILED" or why == LEFT_OUT) else [how, test, why]
 
@@ -308,9 +312,10 @@ def replace_build(name: str) -> None:
         return result
 
     build.build = built
-    if not here.shares_files:
-        import shared_tools
-        shared_tools.memory_of = lambda process: here.memory(process.pid)
+    import manifests  # before the tests take `here` from it, which names the folder of a build
+    manifests.here = lambda: build.joined(here.target, here.processor)
+    import shared_tools
+    shared_tools.memory_of = lambda process: here.memory(process.pid)  # the process here only starts the program there
 
 
 def be_patient(names: list[str]) -> None:
@@ -335,6 +340,7 @@ class Lines(unittest.TextTestResult):
 
     started = Path(os.devnull)  # has a byte for each program that was started on the device
     prepared = None  # whether that has happened before the first test of the class
+    before = 0       # what the file had when the test began, and nothing for setUpClass
 
     def startTest(self, test) -> None:
         super().startTest(test)
@@ -366,8 +372,9 @@ class Lines(unittest.TextTestResult):
 
     def stopTest(self, test) -> None:
         super().stopTest(test)
-        if self.how[0] == "passed" and not self.prepared and self.started.stat().st_size == self.before:
-            self.how = "here", ""
+        if not self.prepared and self.started.stat().st_size == self.before:
+            how, why = self.how
+            self.how = ("here", "") if how == "passed" else (how, f"before it started a program there: {why}" if how == "FAILED" else why)
         print("\nRESULT", json.dumps([self.how[0], test.id(), self.how[1][-3000:]]), flush=True)
 
 
@@ -425,7 +432,8 @@ def main(words: list[str]) -> int:
         return 1
     os.environ["BTRC_SHARED_STORE"] = str(HOME / "store")
 
-    ours = {file for file in (HOME / "store").rglob("*") if file.is_file()}
+    small = sys.platform == "darwin"  # the Mac's disk. On a PC the store has so many files that a look at each takes minutes
+    ours = {file for file in (HOME / "store").rglob("*") if file.is_file()} if small else set()
 
     gate, running = threading.Condition(), set()
 
@@ -449,7 +457,7 @@ def main(words: list[str]) -> int:
 
     def run(each: str) -> list[list[str]]:
         with gate:
-            if sys.platform == "darwin":  # the Mac's disk is small
+            if small:
                 tidy()
             running.add(each)
         try:

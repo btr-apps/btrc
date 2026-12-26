@@ -176,11 +176,13 @@ def check(checker, declaration: Core) -> None:
                                                      f"or in a lambda, on a variable from outside it")
             type_name = inner.resolve(next(p.of for p in inner.feature.parameters if p.takes == "Field"))[1]
         check_weak_type(checker, type_name, feat.weak_category, feat.label, node.word)
-    tag, parameters = closes_label(checker.language), []
+    tag, parameters, own = closes_label(checker.language), [], checker.table.own
+    generic, written = {each[0] for each in own["generics"]}, dict(zip(own["labels"], own["parameters"]))
     for node in nodes:
         if node.feature.closes and isinstance(node.values[0], Core) and "Variable" in node.values[0].feature.declares:
-            parameters.append(local := marked(node.values[0], "declares"))
-            if not closes_info(checker, local.type)[0]:
+            if closes_info(checker, (local := marked(node.values[0], "declares")).type)[0]:
+                parameters.append(local)
+            elif written.get(local.text) not in generic:  # an instance can have a type with nothing to close
                 raise CheckError(node.word, "E0141",
                                  f"'{tag}' parameter '{local.text}' must have a type with '{tag}' functions")
     if checker.table.generated:  # the destructor of each object ends it, and a listener can keep the one that it gets

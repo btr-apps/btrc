@@ -88,7 +88,7 @@
 
       devShells = each (pkgs: {
         default = pkgs.mkShell ({
-          packages = [ pkgs.python314 ];
+          packages = [ pkgs.python314 ] ++ lib.optional pkgs.stdenv.hostPlatform.isLinux pkgs.lldb;  # Xcode has it on a Mac
         } // lib.optionalAttrs pkgs.stdenv.isDarwin {
           buildInputs = [ (appleSdk pkgs) ];
         } // lib.optionalAttrs pkgs.stdenv.isLinux {

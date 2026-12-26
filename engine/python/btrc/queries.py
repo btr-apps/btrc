@@ -85,12 +85,27 @@ class Graph(dict):
             self.load(part)
         return [node for node in self if node[0] in names]
 
-    def packed(self) -> dict[str, tuple]:
+    def loaded(self) -> dict[str, dict]:
         parts = {}
         for node, entry in self.items():
             parts.setdefault(self.part(node), {})[node] = entry
-        return self.saved | {part: (data := marshal.dumps(nodes), sha256(data).digest())
-                             for part, nodes in parts.items()}
+        return parts
+
+    def packed(self) -> dict[str, tuple]:
+        return self.saved | {part: sealed(nodes) for part, nodes in self.loaded().items()}
+
+    def release(self, each: Callable[[], None]) -> None:
+        """Puts the parts back as they are saved, which frees their nodes until something asks for one. The more of them
+        there are, the slower Python's collector is. `each` is called before every part, and can end this."""
+        for part, nodes in self.loaded().items():
+            each()
+            self.saved[part] = sealed(nodes)
+            for node in nodes:
+                del self[node]
+
+
+def sealed(nodes: dict) -> tuple[bytes, bytes]:
+    return (data := marshal.dumps(nodes)), sha256(data).digest()
 
 
 class Untracked(list):

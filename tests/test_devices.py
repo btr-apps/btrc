@@ -15,6 +15,7 @@ from pathlib import Path
 from unittest import mock
 
 from tests.devices import DEVICES, Missing, available, device, run_on, suite
+from tests.devices.android import PHONES, Emulator
 
 HERE = Path(__file__).parent / "devices"
 PROGRAM, RANDOM = HERE / "program", HERE / "random"
@@ -93,6 +94,21 @@ class TestDevices(unittest.TestCase):
             os.killpg(own.pid, signal.SIGKILL)
             self.assertEqual(own.wait(60), -signal.SIGKILL)
         os.kill(int(other), signal.SIGKILL)
+
+    @unittest.skipUnless(sys.platform == "linux", "the emulator runs on Linux")
+    def test_a_phone_that_starts_a_program_in_its_own_place_is_still_there(self):
+        # In that moment Linux says that the process has no words at all.
+        with tempfile.TemporaryDirectory() as raw:
+            kept, script, words = Path(raw) / "pid", Path(raw) / "steps.sh", ["-avd", "android", str(PHONES["android"][1])]
+            script.write_text('n=$1; shift; if [ $n -gt 0 ]; then exec /bin/sh "$0" $((n - 1)) "$@"; fi; : > "$0.done"; read end')
+            with subprocess.Popen(["/bin/sh", script, "1000", *words], stdin=subprocess.PIPE) as started:
+                kept.write_text(str(started.pid))
+                phone, looks = Emulator("android"), 0
+                while not script.with_suffix(".sh.done").exists():
+                    self.assertTrue(phone.booting(kept), f"gone at look {looks}")
+                    looks += 1
+                self.assertGreater(looks, 100)
+            self.assertFalse(phone.booting(kept))
 
     def test_a_device_that_nobody_knows(self):
         with self.assertRaisesRegex(ValueError, "there's no device 'toaster'"):

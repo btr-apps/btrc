@@ -9,10 +9,14 @@ import re
 
 from .reader import LITERAL, ONE, REPEAT, qualifiers, split
 
+def divided(a: int, b: int) -> int | None:
+    """The whole number of times that one is in another, cut toward 0 as every target does."""
+    return (abs(a) // abs(b) if (a < 0) == (b < 0) else -(abs(a) // abs(b))) if b else None
+
+
 # What @bounds calls each step between two whole numbers, and what the step gives, or None.
 STEPS = {"plus": lambda a, b: a + b, "minus": lambda a, b: a - b, "times": lambda a, b: a * b,
-         "dividedBy": lambda a, b: a // b if a >= 0 < b else None,
-         "remainder": lambda a, b: a % b if a >= 0 < b else None,
+         "dividedBy": divided, "remainder": lambda a, b: a - b * divided(a, b) if b else None,
          "leftShift": lambda a, b: a << b if a >= 0 <= b < 63 else None,
          "rightShift": lambda a, b: a >> b if a >= 0 <= b < 63 else None}
 STEP = re.compile(r"@(\w+)\((-?\d+);(-?\d+)\)")
@@ -29,12 +33,20 @@ def worked_out(text: str, lowest: float = float("-inf"), highest: float = float(
     return text
 
 
+def float_bits(written: str, mantissa: int) -> str:
+    """The bits of the 16-bit number nearest to one that isn't negative. `mantissa` counts the bit that isn't stored."""
+    top, bottom = (value := float(written)).as_integer_ratio()
+    bias = (1 << 15 - mantissa) - 1
+    exponent = max(top.bit_length() - bottom.bit_length(), 1 - bias) if value else 1 - bias
+    return hex(round(value * 2.0 ** (mantissa - 1 - exponent)) + (exponent + bias - 1 << mantissa - 1))
+
+
 def no_length(text: str, spelled: str) -> str:
     """Why a text is no length, or "" for a number, and for a step that has a type parameter in it."""
     if text[:1].isdecimal() or text[:1] in {"-", "@"}:
         wrong = STEP.search(text) if text[0] == "@" else text == "0" or not text.isdecimal()
         return f"a length is a whole number from 1, not {spelled if text[0] == '@' else text}" if wrong else ""
-    return f"a length is a whole number, or a constant of a module that is one{f", not '{spelled}'" * bool(text)}"
+    return f"a length is a whole number, or a constant that is one{f", not '{spelled}'" * bool(text)}"
 
 
 def plural(count: int | str, word: str) -> str:

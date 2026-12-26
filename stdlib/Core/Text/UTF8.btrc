@@ -286,7 +286,14 @@ public class UTF8 {
 		return at + 2 < text.length && text.byteAt(at) == 0xED && text.byteAt(at + 1) >= 0xA0 && text.byteAt(at + 1) <= 0xBF && (text.byteAt(at + 2) & 0xC0) == 0x80;
 	}
 
-	private static void pushUTF16Units(Vector<u16> units, string text) {
+	/// Adds the UTF-16 code units of `text` to `units`, as `encodeUTF16Units` gives them. Who converts many texts clears `units` before
+	/// each and asks for no memory again.
+	/// ```btrc
+	/// Vector<u16> units = [];
+	/// UTF8.pushUTF16Units(units, "a😀");
+	/// Console.print(units.length); // => 3
+	/// ```
+	public static void pushUTF16Units(Vector<u16> units, string text) {
 		i64 i = 0;
 		while (i < text.length) {
 			var (cp, step) = UTF8.decodeNextString(text, i);

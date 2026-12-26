@@ -10,9 +10,6 @@ type ForeignFn;
 @emit("", types = "#ifndef {macro}\n#if defined(__x86_64__)\n#error \"the headers were read for {macro}, and this compiler makes code for __x86_64__\"\n#elif defined(__aarch64__)\n#error \"the headers were read for {macro}, and this compiler makes code for __aarch64__\"\n#else\n#error \"the headers were read for {macro}, and this compiler makes code for another processor\"\n#endif\n#endif")
 irreducible externProcessor;
 
-@emit("", types = "#error \"only the headers of {system} were there to read: SDKROOT needs the SDK of the target\"")
-irreducible externHeadersOf;
-
 @emit("", types = "#ifndef btrc__{guard}__\n#define btrc__{guard}__\n#pragma pack(push{limit})\ntypedef struct {{{fields} }} {cType};\n#pragma pack(pop)\n#endif")
 irreducible externRecordCopy;
 
@@ -530,6 +527,12 @@ irreducible externLocalHandle;
 @include("stddef.h")
 irreducible externNull;
 
+@emit("/* {helper.cbSlot}__close__ calls {T.drop} */")
+irreducible externCbEnds;
+
+@emit("/* {helper.cbSlot}__close__ calls {T.drop} */")
+irreducible externCbHolderEnds;
+
 @emit("(({ptr}) == NULL)")
 @include("stddef.h")
 irreducible externIsNull;
@@ -544,6 +547,9 @@ irreducible externStrLen;
 
 @emit("({range}.rangeAddr)")
 irreducible externRangeStart;
+
+@emit("(({text})->start)")
+irreducible externTextStart;
 
 @emit("if (({count}) > 0) {{\n\tmemmove((void *)({dst}), (const void *)({src}), (size_t)({count}));\n}}")
 @include("stddef.h", "string.h")
@@ -699,9 +705,13 @@ irreducible externCbTrampoline;
 @include("stddef.h")
 irreducible externCbTrampoline;
 
+@emit("static _Atomic(uintptr_t) {name}__st__ = 0U;", declarations = "static _Atomic(uintptr_t) {name}__st__;")
+@include("stdatomic.h", "stdint.h")
+irreducible externCbStaticPlace;
+
 @when(R, void)
-@emit("static _Atomic(uintptr_t) {name}__st__ = 0U;\n{cResult} {name}__tramp__({parameters:, |void}) {{\n\tbtrc__cb_frame__ frame__ = {{ NULL, NULL }};\n\tvoid *cl__ = {helper.cbSlot}__enter__(atomic_load_explicit(&{name}__st__, memory_order_acquire), &frame__);\n\tif (cl__ == NULL) {{\n\t\t(void)\"{fallback}\";\n\t\treturn;\n\t}}\n\t{dispatch}(cl__{parameters.pass:});\n\t{helper.cbSlot}__leave__(&frame__);\n}}",
-	declarations = "static _Atomic(uintptr_t) {name}__st__;\n{cResult} {name}__tramp__({parameters:, |void});")
+@emit("{cResult} {name}__tramp__({parameters:, |void}) {{\n\tbtrc__cb_frame__ frame__ = {{ NULL, NULL }};\n\tvoid *cl__ = {helper.cbSlot}__enter__(atomic_load_explicit(&{name}_place__st__, memory_order_acquire), &frame__);\n\tif (cl__ == NULL) {{\n\t\t(void)\"{fallback}\";\n\t\treturn;\n\t}}\n\t{dispatch}(cl__{parameters.pass:});\n\t{helper.cbSlot}__leave__(&frame__);\n}}",
+	declarations = "{cResult} {name}__tramp__({parameters:, |void});")
 @include("stdatomic.h", "stddef.h")
 irreducible externCbStaticTrampoline;
 
@@ -712,21 +722,21 @@ irreducible externCbStaticTrampoline;
 irreducible externCbStaticTrampoline;
 
 @when(R, address)
-@emit("static _Atomic(uintptr_t) {name}__st__ = 0U;\n{cResult} {name}__tramp__({parameters:, |void}) {{\n\tbtrc__cb_frame__ frame__ = {{ NULL, NULL }};\n\tvoid *cl__ = {helper.cbSlot}__enter__(atomic_load_explicit(&{name}__st__, memory_order_acquire), &frame__);\n\tif (cl__ == NULL) {{\n\t\treturn ({cResult})(uintptr_t)({fallback});\n\t}}\n\t{result} res__ = {dispatch}(cl__{parameters.pass:});\n\t{helper.cbSlot}__leave__(&frame__);\n\treturn ({cResult})(uintptr_t)res__;\n}}",
-	declarations = "static _Atomic(uintptr_t) {name}__st__;\n{cResult} {name}__tramp__({parameters:, |void});")
+@emit("{cResult} {name}__tramp__({parameters:, |void}) {{\n\tbtrc__cb_frame__ frame__ = {{ NULL, NULL }};\n\tvoid *cl__ = {helper.cbSlot}__enter__(atomic_load_explicit(&{name}_place__st__, memory_order_acquire), &frame__);\n\tif (cl__ == NULL) {{\n\t\treturn ({cResult})(uintptr_t)({fallback});\n\t}}\n\t{result} res__ = {dispatch}(cl__{parameters.pass:});\n\t{helper.cbSlot}__leave__(&frame__);\n\treturn ({cResult})(uintptr_t)res__;\n}}",
+	declarations = "{cResult} {name}__tramp__({parameters:, |void});")
 @include("stdatomic.h", "stddef.h", "stdint.h")
 irreducible externCbStaticTrampoline;
 
-@emit("static _Atomic(uintptr_t) {name}__st__ = 0U;\n{cResult} {name}__tramp__({parameters:, |void}) {{\n\tbtrc__cb_frame__ frame__ = {{ NULL, NULL }};\n\tvoid *cl__ = {helper.cbSlot}__enter__(atomic_load_explicit(&{name}__st__, memory_order_acquire), &frame__);\n\tif (cl__ == NULL) {{\n\t\treturn ({cResult})({fallback});\n\t}}\n\t{result} res__ = {dispatch}(cl__{parameters.pass:});\n\t{helper.cbSlot}__leave__(&frame__);\n\treturn ({cResult})res__;\n}}",
-	declarations = "static _Atomic(uintptr_t) {name}__st__;\n{cResult} {name}__tramp__({parameters:, |void});")
+@emit("{cResult} {name}__tramp__({parameters:, |void}) {{\n\tbtrc__cb_frame__ frame__ = {{ NULL, NULL }};\n\tvoid *cl__ = {helper.cbSlot}__enter__(atomic_load_explicit(&{name}_place__st__, memory_order_acquire), &frame__);\n\tif (cl__ == NULL) {{\n\t\treturn ({cResult})({fallback});\n\t}}\n\t{result} res__ = {dispatch}(cl__{parameters.pass:});\n\t{helper.cbSlot}__leave__(&frame__);\n\treturn ({cResult})res__;\n}}",
+	declarations = "{cResult} {name}__tramp__({parameters:, |void});")
 @include("stdatomic.h", "stddef.h")
 irreducible externCbStaticTrampoline;
 
-@emit("{helper.cbSlot}__swap__(&{trampoline}__st__, 0U, (uintptr_t)({slot}))")
+@emit("{helper.cbSlot}__swap__(&{slotAt}__st__, 0U, (uintptr_t)({slot}))")
 @include("stdbool.h", "stdint.h")
 irreducible externCbStaticSet;
 
-@emit("(void){helper.cbSlot}__swap__(&{trampoline}__st__, (uintptr_t)({slot}), 0U);")
+@emit("(void){helper.cbSlot}__swap__(&{slotAt}__st__, (uintptr_t)({slot}), 0U);")
 @include("stdint.h")
 irreducible externCbStaticClear;
 

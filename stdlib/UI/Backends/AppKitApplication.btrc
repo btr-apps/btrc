@@ -1,0 +1,133 @@
+//! AppKitApplication: an app of macOS, with its windows and its event loop.
+
+import Library.Core.Concurrency.MainQueue;
+import Library.Geometry.Rect;
+import Library.UI.Backends.{AppKitBackend, AppKitControls, AppKitLook, AppKitWake, AppKitWindow, UIBackend};
+import Library.UI.Input.Keymap;
+import Library.UI.RawAppKit;
+import Library.UI.Services.{AppKitServices, UIServices};
+import Library.UI.ThemeCatalog;
+
+/// What a session starts with as the rate of a window that is on no display, until `followWindow` tells the real one. No picture is
+/// shown until then.
+const f64 RATE_WITHOUT_DISPLAY = 1.0;
+
+struct AppKitPlace {
+	const AppKitWindow window;
+	const AppKitBackend backend;
+
+	@noThrow AppKitPlace(@closes AppKitWindow window, @closes AppKitBackend backend) {
+		self.window = window;
+		self.backend = backend;
+	}
+}
+
+class AppKitApplication implements IUIApplication {
+	private Vector<AppKitPlace> places = [];
+	private Function<void()>? another = null;
+	/// How many windows the app has asked for, which the loop opens next.
+	private i64 wanted = 0;
+	public IUIServices services { get; private set; } = AppKitServices();
+
+	AppKitApplication() {}
+
+	public bool isApple { get => true; }
+	public bool hasManyWindows { get => true; }
+	public bool? isPackedForManyWindows { get => null; }
+
+	/// What macOS and the menu of every app have: quit, hide, change the app or the window, log out, lock, Spotlight and pictures of the
+	/// screen.
+	public bool keepsKeys(string shortcut) {
+		return isOneOfKeys(shortcut, ["Cmd+Q", "Alt+Cmd+Q", "Shift+Cmd+Q", "Ctrl+Cmd+Q", "Cmd+H", "Alt+Cmd+H", "Cmd+Tab", "Shift+Cmd+Tab", "Cmd+`", "Cmd+Space", "Alt+Cmd+Escape", "Shift+Cmd+3", "Shift+Cmd+4", "Shift+Cmd+5"], true);
+	}
+
+	public void run(Function<void()> open, Function<void()>? another, Function<void()> end) {
+		self.another = another;
+		NSApplication app = ensureAppKitApplication();
+		AppKitWake wake = AppKitWake();
+		try {
+			self.runUntilClosed(app, open, end);
+		} finally {
+			wake.close();
+		}
+	}
+
+	private void runUntilClosed(NSApplication app, Function<void()> open, Function<void()> end) {
+		try {
+			open();
+			while (!self.places.isEmpty) {
+				self.handleNext(app);
+				self.openWanted();
+				self.closeLeft();
+			}
+		} finally {
+			end();
+			for place in self.places {
+				place.backend.close();
+				place.window.close();
+			}
+			self.places.clear();
+		}
+	}
+
+	/// Sleeps until something happens, and gives it to the window that it's for.
+	private void handleNext(NSApplication app) {
+		NSEvent? event = NSApplication_nextEventMatchingMask_untilDate_inMode_dequeue(app, APPKIT_EVENT_MASK_ANY, NSDate_distantFuture(), NSDefaultRunLoopMode(), true);
+		if (event == null) {
+			return;
+		}
+		i64 number = NSEvent_windowNumber(event);
+		AppKitBackend target = self.places[0].backend;
+		for place in self.places {
+			target = place.window.number == number ? place.backend : target;
+		}
+		target.handleEvent(app, event);
+		NSApplication_updateWindows(app);
+	}
+
+	/// Opens the windows that were asked for. The loop can wait, and the handler that asked can't.
+	private void openWanted() {
+		Function<void()>? another = self.another;
+		while (self.wanted > 0) {
+			self.wanted -= 1;
+			if (another != null) {
+				another();
+			}
+		}
+	}
+
+	@noThrow public void askForWindow() {
+		self.wanted += 1;
+		try {
+			wakeAppKit();
+		} catch (IError ignored) {}
+	}
+
+	/// Ends the windows that a person has closed.
+	private void closeLeft() {
+		for (i64 i = self.places.length - 1; i >= 0; i -= 1) {
+			AppKitPlace place = self.places[i];
+			if (place.window.isLeft) {
+				self.places.removeAt(i);
+				place.backend.session?.closeAtOnce();
+				place.backend.close();
+				place.window.close();
+			}
+		}
+	}
+
+	public OpenedWindow openWindow(string title, f64 width, f64 height) {
+		ThemeMode theme = systemTheme();
+		AppKitPlace place = AppKitPlace(AppKitWindow.create(title, theme), AppKitBackend(theme));
+		AppKitWindow window = place.window;
+		self.places.push(place);
+		window.setContentSize(width, height);
+		place.backend.attachWindow(window);
+		var (rate, scale) = window.display;
+		return OpenedWindow(place.backend, window.contentSize, rate || RATE_WITHOUT_DISPLAY, scale || window.backingScaleFactor, theme, place.backend);
+	}
+}
+
+IUIApplication platformApplication() {
+	return AppKitApplication();
+}

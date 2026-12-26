@@ -1,7 +1,8 @@
-# The C interface of AAudio that `Library.Audio.Devices` plays and records through on Android.
+# The C interface of AAudio that `Library.Audio.Devices` plays and records through on Android, and what only Java knows: which devices
+# there are, and which app has the sound.
 [package]
 name = "Library.Audio.Devices.Android"
-stdlib = ["Library.Core"]
+stdlib = ["Library.Core", "Library.Interop.Android"]
 
 # How AAudio is bound, for Library.Audio.Devices.Android.
 
@@ -88,3 +89,68 @@ params = [
 calls = [
 	{ symbol = "AAudioStreamBuilder_setErrorCallback", fn = "callback", ctx = "userData", fn-c-type = "AAudioStream_errorCallback" },
 ]
+
+# An app has these through its context. A program without an app, such as one in adb's shell, has only AAudio.
+[[native.bindings]]
+module = "Library.Audio.Devices.Android.RawAudioManager"
+os = ["android"]
+sdk-jar = ["platforms/android-36/android.jar"]
+symbols = [
+	"android/content/Context.getSystemService(Ljava/lang/String;)Ljava/lang/Object;", "android/content/Context.AUDIO_SERVICE",
+	"android/content/Context.registerReceiver(Landroid/content/BroadcastReceiver;Landroid/content/IntentFilter;)Landroid/content/Intent;",
+	"android/content/Context.unregisterReceiver", "android/content/IntentFilter.new(Ljava/lang/String;)V",
+	"android/media/AudioManager.ACTION_AUDIO_BECOMING_NOISY", "android/media/AudioManager.isMusicActive",
+	"android/media/AudioManager.requestAudioFocus(Landroid/media/AudioFocusRequest;)I", "android/media/AudioManager.abandonAudioFocusRequest",
+	"android/media/AudioManager.AUDIOFOCUS_GAIN", "android/media/AudioManager.AUDIOFOCUS_GAIN_TRANSIENT",
+	"android/media/AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK", "android/media/AudioManager.AUDIOFOCUS_LOSS",
+	"android/media/AudioManager.AUDIOFOCUS_LOSS_TRANSIENT", "android/media/AudioManager.AUDIOFOCUS_REQUEST_GRANTED",
+	"android/media/AudioFocusRequest$Builder.new(I)V", "android/media/AudioFocusRequest$Builder.setAudioAttributes",
+	"android/media/AudioFocusRequest$Builder.setOnAudioFocusChangeListener(Landroid/media/AudioManager$OnAudioFocusChangeListener;Landroid/os/Handler;)Landroid/media/AudioFocusRequest$Builder;",
+	"android/media/AudioFocusRequest$Builder.build",
+	"android/media/AudioAttributes$Builder.new()V", "android/media/AudioAttributes$Builder.setUsage", "android/media/AudioAttributes$Builder.setContentType",
+	"android/media/AudioAttributes$Builder.build",
+	"android/media/AudioManager.getDevices", "android/media/AudioManager.GET_DEVICES_ALL", "android/media/AudioManager.registerAudioDeviceCallback",
+	"android/media/AudioManager.unregisterAudioDeviceCallback",
+	"android/media/AudioDeviceInfo.getId", "android/media/AudioDeviceInfo.getType", "android/media/AudioDeviceInfo.getAddress",
+	"android/media/AudioDeviceInfo.getProductName", "android/media/AudioDeviceInfo.isSource", "java/lang/CharSequence.toString",
+	"android/media/AudioDeviceInfo.TYPE_BUILTIN_EARPIECE", "android/media/AudioDeviceInfo.TYPE_BUILTIN_SPEAKER", "android/media/AudioDeviceInfo.TYPE_BUILTIN_MIC",
+	"android/media/AudioDeviceInfo.TYPE_WIRED_HEADSET", "android/media/AudioDeviceInfo.TYPE_WIRED_HEADPHONES", "android/media/AudioDeviceInfo.TYPE_HDMI",
+	"android/media/AudioDeviceInfo.TYPE_UNKNOWN", "android/media/AudioDeviceInfo.TYPE_FM", "android/media/AudioDeviceInfo.TYPE_FM_TUNER",
+	"android/media/AudioDeviceInfo.TYPE_TV_TUNER", "android/media/AudioDeviceInfo.TYPE_TELEPHONY", "android/media/AudioDeviceInfo.TYPE_BUS",
+	"android/media/AudioDeviceInfo.TYPE_REMOTE_SUBMIX", "android/media/AudioDeviceInfo.TYPE_BUILTIN_SPEAKER_SAFE",
+]
+
+[native.bindings.resources]
+Context = { module = "Library.Interop.Android.RawAndroidApp" }
+Handler = { module = "Library.Interop.Android.RawAndroidApp" }
+# `Context.getSystemService` gives an `Object`, whatever it is. Any thread can use the audio manager.
+AudioManager = { types = ["Landroid/media/AudioManager;", "Ljava/lang/Object;"], send = true }
+AudioFocusRequest = { types = ["Landroid/media/AudioFocusRequest;"], send = true }
+
+[native.bindings.overrides]
+"android/media/AudioManager.registerAudioDeviceCallback" = { parameters = { arg0 = "handle:AndroidDeviceChanges", arg1 = "nullable_handle:Handler" } }
+"android/media/AudioManager.unregisterAudioDeviceCallback" = { parameters = { arg0 = "handle:AndroidDeviceChanges" } }
+"android/content/Context.registerReceiver(Landroid/content/BroadcastReceiver;Landroid/content/IntentFilter;)Landroid/content/Intent;" = { parameters = { arg0 = "handle:AndroidBroadcasts" } }
+"android/content/Context.unregisterReceiver" = { parameters = { arg0 = "handle:AndroidBroadcasts" } }
+
+# Android calls these three on the main thread.
+[[native.bindings.delegates]]
+name = "AndroidFocusChanges"
+thread = "worker"
+protocols = ["android/media/AudioManager$OnAudioFocusChangeListener"]
+methods = [{ name = "changed", selector = "onAudioFocusChange" }]
+
+[[native.bindings.delegates]]
+name = "AndroidDeviceChanges"
+thread = "worker"
+super = "android/media/AudioDeviceCallback"
+methods = [
+	{ name = "added", selector = "onAudioDevicesAdded" },
+	{ name = "removed", selector = "onAudioDevicesRemoved" },
+]
+
+[[native.bindings.delegates]]
+name = "AndroidBroadcasts"
+thread = "worker"
+super = "android/content/BroadcastReceiver"
+methods = [{ name = "received", selector = "onReceive" }]

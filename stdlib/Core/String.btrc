@@ -138,11 +138,6 @@ public class string implements IFormattable, IHashable, IStoragePin {
 		return units.sliceTo(UTF8.writeUTF16(self, units) + 1);
 	}
 
-	/// This string's UTF-8 bytes where they are, to read. Making the range copies nothing, and it keeps the string alive.
-	@realtime @noThrow public const MemoryRange<u8> viewBytes() {
-		return MemoryRange<u8>(self, self.start, self.bytes);
-	}
-
 	/// Copies this string's bytes into a fresh zero-terminated `MemoryRange<u8>`. Throws `NULError` if one of them is a NUL.
 	@ui public MemoryRange<u8> toNullTerminatedBytes() {
 		self.requireNoNUL();

@@ -1,0 +1,381 @@
+//! SoundTape: the part of an `AudioRecorder` that runs on the audio thread.
+
+import Library.Audio.Devices.AudioBlock;
+import Library.Audio.Devices.AudioRing;
+import Library.Audio.Devices.StreamProgress;
+import Library.Core.Concurrency.{Atomic, AtomicSlot, Slot, SPSCRing};
+
+/// Which sound of a stream a recorder takes.
+public enum RecordedSound : u8 {
+	/// What the inputs hear, before the callback has it.
+	Input = 0,
+	/// What the callback plays.
+	Output = 1,
+}
+
+/// Who may use a tape: nobody has it now, the audio thread is just writing on it, or it's closed for good.
+const i64 TAPE_FREE = 0;
+const i64 TAPE_IN_USE = 1;
+const i64 TAPE_CLOSED = 2;
+
+/// What the main thread, the job that writes the file and the audio thread tell each other. Any thread can use it.
+class TapeSignals {
+	private const Atomic<i64> use = Atomic<i64>(TAPE_FREE);
+	private const Atomic<bool> stopping = Atomic<bool>(false);
+	private const Atomic<bool> writing = Atomic<bool>(false);
+	private const Atomic<i64> recorded = Atomic<i64>(0);
+	private const Atomic<i64> gaps = Atomic<i64>(0);
+	private const DeviceTime begin = DeviceTime();
+	private const Atomic<bool> begun = Atomic<bool>(false);
+	private const Atomic<bool> done = Atomic<bool>(false);
+
+	TapeSignals() {}
+
+	/// Lets the audio thread write a block. It never waits: returns false when the tape is closed.
+	@dsp @send bool tryBegin() {
+		return self.use.trySet(TAPE_FREE, TAPE_IN_USE);
+	}
+
+	@dsp @send void end() {
+		self.use.set(TAPE_FREE);
+	}
+
+	/// Closes the tape, also when no audio thread runs. After that nothing more comes. Returns false while the audio thread writes a
+	/// block, which takes microseconds: then try again.
+	@noThrow @realtime @send bool tryClose() {
+		return self.isClosed || self.use.trySet(TAPE_FREE, TAPE_CLOSED);
+	}
+
+	@noThrow @realtime @send bool isClosed { get => self.use.get() == TAPE_CLOSED; }
+
+	/// Whether the app has said that this is all. The next block isn't on the tape any more.
+	@noThrow @realtime @send bool isStopping { get => self.stopping.get(); }
+
+	/// Returns false if that was said before.
+	@noThrow @realtime @send bool stop() {
+		return self.stopping.trySet(false, true);
+	}
+
+	/// Whether a job is to write, but hasn't begun. One is enough.
+	@noThrow @realtime @send bool tryAskToWrite() {
+		return self.writing.trySet(false, true);
+	}
+
+	@noThrow @realtime @send void beginWriting() {
+		self.writing.set(false);
+	}
+
+	/// Frames that came since the tape began, those that were lost included.
+	@noThrow @realtime @send i64 frames { get => self.recorded.get(); }
+
+	/// How often the disk was too slow.
+	@noThrow @realtime @send i64 gapCount { get => self.gaps.get(); }
+
+	@dsp @send void add(i64 frames) {
+		self.recorded.add(frames);
+	}
+
+	@dsp @send void noteGap() {
+		self.gaps.add(1);
+	}
+
+	/// Says which frame of the stream is the first on the tape, and when it passed the microphone or passes the speaker.
+	@dsp @send void setBegin(i64 frame, i64 time) {
+		self.begin.set(frame, time);
+		self.begun.set(true);
+	}
+
+	@send AudioStreamTime? first { get => self.begun.get() ? self.begin.get() : null; }
+
+	/// Whether the file is finished, or there will be none.
+	@noThrow @realtime @send bool isDone { get => self.done.get(); }
+
+	@noThrow @realtime @send void setDone() {
+		self.done.set(true);
+	}
+}
+
+/// Sound that had no room on the tape: `frames` of it, in front of the frame `at` of the ring.
+struct TapeGap {
+	i64 at;
+	i64 frames;
+}
+
+/// How many gaps can wait for the job. If there are more, they are one.
+const i64 TAPE_GAP_ROOM = 64;
+
+/// Takes one kind of sound of a stream. The audio thread has it, and a job has the other ends of its rings.
+class SoundTape {
+	/// The tape after this one in a `TapeList`.
+	const Slot<SoundTape> after = Slot<SoundTape>();
+	const TapeSignals signals;
+	private const RecordedSound sound;
+	/// Which channels of the block, in the order of the file.
+	private const MemoryRange<i64> channels;
+	private const AudioRingWriter samples;
+	private const SPSCWriter<TapeGap> gaps;
+	/// Has the job write. It gives a job, and returns false if there was no room for it.
+	private const @dsp @send Function<bool()> write;
+	/// Frames in the ring at which the job is asked.
+	private const i64 partFrames;
+	private const i64 room;
+	/// Frames that went into the ring, and those that were lost since the last one of them.
+	private i64 kept = 0;
+	private i64 lost = 0;
+	private bool hasBegun = false;
+
+	SoundTape(TapeSignals signals, RecordedSound sound, const MemoryRange<i64> channels, @exclusive AudioRingWriter samples, @exclusive SPSCWriter<TapeGap> gaps, i64 partFrames, @dsp @send Function<bool()> write) {
+		self.signals = signals;
+		self.sound = sound;
+		self.channels = channels.clone();
+		self.room = samples.availableWrite;
+		self.samples = samples;
+		self.gaps = gaps;
+		self.partFrames = partFrames;
+		self.write = write;
+	}
+
+	/// Takes the sound of a block, if it's this tape's kind.
+	@dsp void record(AudioBlock block, RecordedSound sound) {
+		if (sound != self.sound || self.signals.isStopping || !self.signals.tryBegin()) {
+			return;
+		}
+		bool isInput = sound == RecordedSound.Input;
+		if (!self.hasBegun) {
+			self.hasBegun = true;
+			self.signals.setBegin(block.firstFrame, isInput ? block.inputTime : block.outputTime);
+		}
+		i64 frames = block.frames;
+		if (self.samples.availableWrite >= frames && (self.lost == 0 || self.gaps.tryPush(TapeGap(self.kept, self.lost)))) {
+			// The gap is there before the sound after it, so the job can't miss it.
+			self.lost = 0;
+			self.kept += self.samples.put(isInput ? block.inputs : block.outputs, frames, self.channels);
+		} else {
+			if (self.lost == 0) {
+				self.signals.noteGap();
+			}
+			self.lost += frames;
+		}
+		self.signals.add(frames);
+		if (self.room - self.samples.availableWrite >= self.partFrames && self.signals.tryAskToWrite() && !self.write()) {
+			self.signals.beginWriting();
+		}
+		self.signals.end();
+	}
+}
+
+/// Tapes, each of which has the next one. A tape is in one list.
+class TapeList {
+	private const Slot<SoundTape> first = Slot<SoundTape>();
+
+	TapeList() {}
+
+	@dsp void add(@exclusive SoundTape tape) {
+		SoundTape? others = self.first.take();
+		if (others != null) {
+			tape.after.put(others);
+		}
+		self.first.put(tape);
+	}
+
+	/// Takes the first tape off the list.
+	@exclusive @dsp SoundTape? take() {
+		SoundTape? tape = self.first.take();
+		SoundTape? others = tape == null ? null : tape.after.take();
+		if (others != null) {
+			self.first.put(others);
+		}
+		return tape;
+	}
+
+	/// Takes all of them, as one tape with the others after it.
+	@exclusive @dsp SoundTape? takeAll() {
+		return self.first.take();
+	}
+
+	/// Puts back what `takeAll` has taken, in a list that is empty.
+	@dsp void putAll(@exclusive SoundTape tapes) {
+		self.first.put(tapes);
+	}
+
+	/// Moves the tapes that are closed to `ended`, and all others to `open`.
+	@dsp void sort(TapeList open, TapeList ended) {
+		SoundTape? each = self.take();
+		@proven("each round takes a tape off the list") while (each != null) {
+			if (each.signals.isClosed) {
+				ended.add(each);
+			} else {
+				open.add(each);
+			}
+			each = self.take();
+		}
+	}
+
+	/// Puts the sound of a block on each tape for this kind.
+	@dsp void record(AudioBlock block, RecordedSound sound) {
+		SoundTape? each = self.first.peek();
+		@proven("a list ends, since a tape is in it once") while (each != null) {
+			each.record(block, sound);
+			each = each.after.peek();
+		}
+	}
+}
+
+/// How tapes come to the audio thread and go again. Any thread can use it, but only one job at a time.
+class TapeExchange {
+	private const AtomicSlot<SoundTape> coming = AtomicSlot<SoundTape>();
+	private const AtomicSlot<SoundTape> leaving = AtomicSlot<SoundTape>();
+
+	TapeExchange() {}
+
+	/// Brings a tape. The next block is on it, if the stream runs.
+	@send void bring(@exclusive SoundTape tape) {
+		TapeList all = TapeList();
+		TapeList closed = TapeList();
+		// Only this puts tapes there, so once the slot is empty it stays so. The audio thread needs a moment at most to take them.
+		while (!self.coming.isEmpty) {
+			SoundTape? tapes = self.coming.tryTake();
+			if (tapes != null) {
+				TapeList waiting = TapeList();
+				waiting.putAll(tapes);
+				waiting.sort(all, closed);
+			}
+		}
+		all.add(tape);
+		SoundTape? tapes = all.takeAll();
+		if (tapes != null) {
+			self.coming.tryPut(tapes);
+		}
+	}
+
+	/// The tapes that came.
+	@exclusive @dsp @send SoundTape? tryTake() {
+		return self.coming.tryTake();
+	}
+
+	/// Whether there is room for tapes that end. Only the audio thread puts them there, so it stays so.
+	@dsp @send bool canLeave { get => self.leaving.isEmpty; }
+
+	/// Lets go of tapes, which a job ends.
+	@dsp @send void leave(@exclusive SoundTape tapes) {
+		self.leaving.tryPut(tapes);
+	}
+
+	/// Ends the tapes that the audio thread has let go of.
+	@send void clear() {
+		self.leaving.tryTake();
+	}
+}
+
+/// The tapes that a stream writes on, for its audio thread.
+class RunningTapes {
+	private const TapeExchange exchange;
+	/// The audio thread writes on those in one list, and the other one is empty: `change` moves them there and back.
+	private const TapeList running = TapeList();
+	private const TapeList open = TapeList();
+	private const TapeList ended = TapeList();
+
+	RunningTapes(TapeExchange exchange) {
+		self.exchange = exchange;
+	}
+
+	/// Takes the tapes that came, and lets go of those that are closed.
+	@dsp void change() {
+		SoundTape? came = self.exchange.tryTake();
+		self.running.sort(self.open, self.ended);
+		if (came != null) {
+			self.running.putAll(came);
+			self.running.sort(self.open, self.ended);
+		}
+		SoundTape? open = self.open.takeAll();
+		if (open != null) {
+			self.running.putAll(open);
+		}
+		if (self.exchange.canLeave) {
+			SoundTape? ended = self.ended.takeAll();
+			if (ended != null) {
+				self.exchange.leave(ended);
+			}
+		}
+	}
+
+	@dsp void record(AudioBlock block, RecordedSound sound) {
+		self.running.record(block, sound);
+	}
+}
+
+/// How much sound a tape has room for while the disk is busy. One that sleeps may take that long.
+const f64 TAPE_SECONDS = 2.0;
+/// How many parts that is. The job writes one at a time, so a crash loses about this much.
+const i64 TAPE_PARTS = 16;
+
+/// The end of a tape that the job reads.
+class TapeReader {
+	const AudioRingReader samples;
+	const SPSCReader<TapeGap> gaps;
+	const f64 sampleRate;
+	const i64 channels;
+	const i64 partFrames;
+
+	TapeReader(@exclusive AudioRingReader samples, @exclusive SPSCReader<TapeGap> gaps, f64 sampleRate, i64 channels, i64 partFrames) {
+		self.samples = samples;
+		self.gaps = gaps;
+		self.sampleRate = sampleRate;
+		self.channels = channels;
+		self.partFrames = partFrames;
+	}
+}
+
+/// What a recorder wants of a stream. The engine's jobs have it.
+class RecordingOrder {
+	const TapeSignals signals;
+	private const RecordedSound sound;
+	/// Channels of the callback's block, or `null` for all of them.
+	private const Vector<i64>? channels;
+	/// Gives the recorder its end of the tape. Each of these gives a job, and returns false if there was no room for it.
+	private const @dsp @send Function<bool(AtomicSlot<TapeReader>)> begin;
+	private const @dsp @send Function<bool()> write;
+	/// Has it write the last sound and close the file.
+	private const @dsp @send Function<bool()> finish;
+	private bool hasBegun = false;
+
+	RecordingOrder(TapeSignals signals, RecordedSound sound, @exclusive Vector<i64>? channels, @dsp @send Function<bool(AtomicSlot<TapeReader>)> begin, @dsp @send Function<bool()> write, @dsp @send Function<bool()> finish) {
+		self.signals = signals;
+		self.sound = sound;
+		self.channels = channels;
+		self.begin = begin;
+		self.write = write;
+		self.finish = finish;
+	}
+
+	/// Makes the tape as soon as the stream has been open, which says how many samples a second and how many channels there are. Both
+	/// stay, also on another device: a channel that one doesn't have is silent then.
+	void follow(f64 sampleRate, i64 inputs, i64 outputs, i64 blockFrames, TapeExchange tapes) {
+		if (self.hasBegun || self.signals.isClosed || sampleRate == 0.0) {
+			return;
+		}
+		self.hasBegun = true;
+		Vector<i64> chosen = self.channels || [];
+		i64 there = self.sound == RecordedSound.Input ? inputs : outputs;
+		for (i64 c = 0; self.channels == null && c < there; c += 1) {
+			chosen.push(c);
+		}
+		MemoryRange<i64> picks = MemoryRange.allocate<i64>(chosen.length);
+		for (i64 c = 0; c < chosen.length; c += 1) {
+			picks[c] = chosen[c];
+		}
+		i64 partFrames = Math.max(i64(TAPE_SECONDS * sampleRate) / TAPE_PARTS, blockFrames);
+		AudioRing ring = AudioRing(chosen.length, TAPE_PARTS * partFrames);
+		SPSCRing<TapeGap> gaps = SPSCRing<TapeGap>(TAPE_GAP_ROOM);
+		AtomicSlot<TapeReader> reader = AtomicSlot<TapeReader>();
+		reader.tryPut(TapeReader(ring.takeReader(), gaps.takeReader(), sampleRate, chosen.length, partFrames));
+		self.begin(reader);
+		tapes.bring(SoundTape(self.signals, self.sound, picks, ring.takeWriter(), gaps.takeWriter(), partFrames, self.write));
+	}
+
+	/// The stream is over, and with it the recording.
+	@noThrow @send void end() {
+		self.signals.stop();
+		self.finish();
+	}
+}

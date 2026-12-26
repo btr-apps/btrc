@@ -1,0 +1,23 @@
+//! Values: gives the app what other threads have for the main thread, when the system's loop is woken.
+
+import Library.Core.Concurrency.MainQueue;
+
+/// Gives the app what other threads have for the main thread, for all windows and also when none is open. The backend calls it when
+/// `MainThread.wakeWith` has woken the system's loop. An error goes to `tellOfError`.
+///
+/// It returns false if something may be left. Then the backend wakes the loop once more.
+public bool takeValues() {
+	try {
+		MainThread.takeAtOnce();
+	} catch (IError error) {
+		tellOfError(error);
+	}
+	return !MainThread.hasLeft();
+}
+
+/// Tells of an error that no function of the app can catch, because the system has called: the standard error says it.
+@noThrow public void tellOfError(IError error) {
+	try {
+		Console.printError(error.message());
+	} catch (IError ignored) {}
+}

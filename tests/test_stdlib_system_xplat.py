@@ -333,25 +333,25 @@ void main() {
 	Console.print(f"{mono >= 0}:{wall >= 0}:{singleThread}:{waitUnsupported}:{powerHonest}:{powerStructEq}:{plat.target == TargetOS.Web}:{page == 65536}:{hostNameUnsupported}:{ua == null}:{envSetUnsupported}:{envBadName}:{cfg == \"/config/btrc\"}:{fileUnsupported}:{dirUnsupported}:{procUnsupported}:{exeUnsupported}:{shellWordsOk}:{mmapUnsupported}:{snap.wallNanos >= 0}:{ttyFalse}:{styled.contains(\"web\")}:{sleepUnsupported}:{identityUnsupported}:{cwdUnsupported}:{batteryOk}:{usageUnknown}");
 }
 """)
-            r_sys = build.build(sys_copy, td / "store_sys", target="web", jobs=2, check_only=True)
-            self.assertEqual(r_sys.diagnostics, [], r_sys.diagnostics)
-            r_app = build.build(app, td / "store_app", target="web", jobs=2)
-            self.assertEqual(r_app.diagnostics, [], r_app.diagnostics)
-            self.assertTrue(r_app.outputs)
-
-            joined_c = "\n".join(Path(p).read_text() for p in r_app.outputs if "Library.Interop.Web" in p or "Library.System" in p)
-            for marker in (
-                '"static Navigator.battery()BatteryManager',
-                '"get BatteryManager.charging(u32)boolean"',
-                '" Storage.getItem(u32,DOMString)DOMString',
-            ):
-                self.assertIn(marker, joined_c, f"Expected the call `{marker}` of the browser in emitted C")
-            self.assertIn("__wasi_clock_time_get(", joined_c)
-            # What a page keeps in localStorage is not an environment variable.
-            env_c = next(Path(p).read_text() for p in r_app.outputs if p.endswith("Library.System.HostEnvBackend.c"))
-            self.assertNotIn("Interop__Web", env_c)
-
             with real_headers.system("web", self) as web:
+                r_sys = build.build(sys_copy, td / "store_sys", target="web", jobs=2, check_only=True)
+                self.assertEqual(r_sys.diagnostics, [], r_sys.diagnostics)
+                r_app = build.build(app, td / "store_app", target="web", jobs=2)
+                self.assertEqual(r_app.diagnostics, [], r_app.diagnostics)
+                self.assertTrue(r_app.outputs)
+
+                joined_c = "\n".join(Path(p).read_text() for p in r_app.outputs if "Library.Interop.Web" in p or "Library.System" in p)
+                for marker in (
+                    '"static Navigator.battery()BatteryManager',
+                    '"get BatteryManager.charging(u32)boolean"',
+                    '" Storage.getItem(u32,DOMString)DOMString',
+                ):
+                    self.assertIn(marker, joined_c, f"Expected the call `{marker}` of the browser in emitted C")
+                self.assertIn("__wasi_clock_time_get(", joined_c)
+                # What a page keeps in localStorage is not an environment variable.
+                env_c = next(Path(p).read_text() for p in r_app.outputs if p.endswith("Library.System.HostEnvBackend.c"))
+                self.assertNotIn("Interop__Web", env_c)
+
                 web.compile(r_app.outputs, td)
                 # WASI has the clocks but no page. Select the same fallback for browser imports
                 # that the C target uses on a host, keeping WASI's headers and runtime.
