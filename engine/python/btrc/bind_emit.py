@@ -297,7 +297,7 @@ def emit_module(surf: Surface, conv: Convention, mod: ClassifiedModule, unit: Ra
                 header=_check_lit(h, "header", "<>" if is_sdk else ""))
             for h, is_sdk in mod.headers if mod.reader == "c" and (h, is_sdk) not in unit.objc_headers
             and not unit.declared]
-    for macro in sorted(conv.syntax_set("processors") & conv.syntax_set("predefined")):
+    for macro in sorted(conv.syntax_union("processors") & conv.syntax_union("predefined")):
         hdrs.insert(0, surf.part("module", "processor").format(macro=macro))
     if conv.foreign:
         hdrs.insert(0, surf.part("module", "otherSystem").format(system=conv.foreign))
@@ -308,10 +308,12 @@ def emit_module(surf: Surface, conv: Convention, mod: ClassifiedModule, unit: Ra
     given = {name: rule for rule in conv.rules_of("runtime_prelude") for name in bshare.listed(rule, "symbols")}
     classes = sorted((h for h in mod.handles.values() if not h.is_synthetic), key=lambda x: x.name)
     for h in classes:
-        for sym in (h.retain, "" if h.module else h.release):  # the module with the class ends an object
+        for sym in (h.retain, "" if h.module else h.release, h.lends):  # the module with the class ends an object
             rule = given.get(sym, {})
-            if (ln := _emit_helper(surf, conv, mod.reader, sym, unit, raw_void, raw_void, h.raw_type, h.c_type,
-                                   emitted_hlp, h.explicit_c_type)):
+            lends = bool(sym) and sym == h.lends
+            if (ln := _emit_helper(surf, conv, mod.reader, sym, unit, raw_void, raw_void, h.raw_type,
+                                   conv.first_token("objc_id") if lends else h.c_type,
+                                   emitted_hlp, lends or h.explicit_c_type)):
                 blocks.append(bshare.waits(surf, mod.waits.get(sym)) + ln)
                 if rule and rule["role"] not in preludes:
                     preludes.add(rule["role"])

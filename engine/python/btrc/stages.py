@@ -156,9 +156,8 @@ class Stages(Annotations, Constants, Run):
         for each in (parsed or {}).get("declarations", []):
             if (each["label"], each["n"]) == (label, n):
                 known, [declares] = yield from self.interfaces(path, [each])
-                return {"hash": each["hash"], "mentions": each["mentions"], **({"annotations": known} if known else {}),
-                        "declares": declares, "owner": each["owner"],
-                        **({"contracts": each["contracts"]} if "contracts" in each else {})}
+                return {**{name: each[name] for name in ("hash", "mentions", "owner", "contracts")},
+                        "annotations": known, "declares": declares}
         return None
 
     # Names
@@ -393,7 +392,7 @@ class Stages(Annotations, Constants, Run):
             yield from self.mark_private(table, shapes, asked_priv)
         own = descriptions.build_own(module, table["packages"][table["owner"][path]], label, n, types, declaration)
         owner = declaration["owner"] and full(visible, declaration["owner"])
-        native, gen = table["native"][table["owner"][path]], table["generated"].get(path)
+        native, gen = table["native"][table["owner"][path]], table["generated"].get(path, [])
         tree = self.trees.get(path, {}).get((label, n))
         if tree is None:
             [parsed] = yield Untracked([("parse", path)])
@@ -407,16 +406,12 @@ class Stages(Annotations, Constants, Run):
             job = {**self.base, "module": module, "tree": tree, "own": own, "owner": owner,
                    "functions": functions, "types": shapes, "type_names": type_names,
                    "variables": {word: {**info, "const_value": values[word]} for word, info in variables.items()},
-                   "native": native, "rules": rules, **({"generated": gen} if gen else {}),
-                   **({"annotations": declaration["annotations"]} if "annotations" in declaration else {}),
-                   **({"tests": tests} if tests else {}),
-                   **({"lines": True} if self.emit_lines else {}), **({"profile_tpl": prof_tpl} if prof_tpl else {})}
+                   "native": native, "rules": rules, "generated": gen, "annotations": declaration["annotations"],
+                   "tests": tests, "lines": self.emit_lines, "profile_tpl": prof_tpl}
             shape_keys = {k: (s["_d"], s.get("private")) for k, s in shapes.items()}
-            extra_key = ("profile_opts", self.emit_lines, prof_tpl, gen) if (self.emit_lines or prof_tpl or gen) else ()
             output = yield Job("check", tag, jobs.check, job, key("check", self.identity, self.target.name, module,
                                declaration["hash"], own, owner, functions, shape_keys, type_names, variables, native,
-                               *([read] if read else ()), *extra_key,
-                               *filter(None, [job.get("annotations"), rules, tests])))
+                               read, self.emit_lines, prof_tpl, gen, declaration["annotations"], rules, tests))
             result = json.loads(output)
             used = result.pop("values", {})
             if any(values[word] != value for word, value in used.items()):  # it was saved for other values

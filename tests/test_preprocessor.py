@@ -16,16 +16,16 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
-from header_text import HeaderReader  # noqa: E402
+from header_text import MOST_TOKENS, TOKEN, HeaderReader, macros, own_ranges, tokens  # noqa: E402
 from test_interop_safety import Interop  # noqa: E402
 
-from btrc import bind_c, bind_eval, bind_pp, bind_scan, conventions, loader  # noqa: E402
+from btrc import bind_headers, conventions, loader  # noqa: E402
 
 CLANG = shutil.which("clang") or ""
 TRIPLES = {"linux": "x86_64-linux-gnu", "windows": "x86_64-windows-gnu", "android": "aarch64-linux-android28",
            "web": "wasm32-wasi", "linux aarch64": "aarch64-linux-gnu", "windows aarch64": "aarch64-windows-gnu"}
 if sys.platform == "darwin":
-    TRIPLES.update(macos="arm64-apple-macosx14.0", ios="arm64-apple-ios17.0")
+    TRIPLES.update(macos="arm64-apple-macosx", ios="arm64-apple-ios")  # the target's flags say which version
 # What depends on the version of a compiler or on its flags, and isn't in the tables. Zig, the compiler for Windows,
 # has other versions of Windows and its C library than clang.
 FLAGS = re.compile(r"_WIN32_WINNT|__MSVCRT_VERSION__|__(NO_INLINE|NO_MATH_ERRNO|PIC|PIE|pic|pie|VERSION|(clang|wasm)_\w+)__|__GCC_HAVE_DWARF2_CFI_ASM")
@@ -39,20 +39,22 @@ def in_folders(convention, folders) -> conventions.Convention:
 
 def find_header(name: str, convention: conventions.Convention) -> Path:
     """The file that is read for one of the headers in `$SDKROOT`."""
-    convention = dataclasses.replace(convention, command=(*convention.command, *bind_scan.sdk_flags(convention, "cc")))
-    source = bind_pp.Source(convention, bind_pp.includes(convention, [(name, True, "")]))
-    return next(place[1] for _, kind, place in source.marks if kind == "enter" and place[1])
+    convention = dataclasses.replace(convention, command=(*convention.command, *bind_headers.sdk_flags(convention, "cc")))
+    text = bind_headers.Source(convention, bind_headers.includes(convention, [(name, True, "")])).text.decode()
+    return Path(re.search(r'(?m)^# \d+ "(/[^"]*)" 1\b', text)[1]).resolve()
 
 
 def read_c_headers(convention, headers: list[tuple[str, bool]], folders=(), type_ranges=None, symbols=()) -> conventions.RawUnit:
     """What the binder's reader makes of headers, each with whether it is one of the SDK."""
     convention, files = in_folders(convention, folders), [(name, is_sdk, "") for name, is_sdk in headers]
     if "-nostdinc" in convention.command:  # it's for another system than this one
-        convention = dataclasses.replace(convention, command=(*convention.command, *bind_scan.sdk_flags(convention, "cc")))
-    known = bind_pp.Source(convention, bind_pp.includes(convention, files)).macros
+        convention = dataclasses.replace(convention, command=(*convention.command, *bind_headers.sdk_flags(convention, "cc")))
+    source = bind_headers.Source(convention, bind_headers.includes(convention, files))
     # Probe the macro values without asking to link any function that has the same name.
-    macros = {name for name, (params, _, header, _) in known.items() if params is None and header}
-    return bind_c.read_files(convention, files, set(symbols), macros, [], type_ranges, "bool").unit
+    own = source.text.decode(errors="replace").partition(f'# 1 "{bind_headers.MANIFEST}"')[2]
+    named = {name for name, (parameters, _) in macros(source).items() if parameters is None and f"#define {name}" in own}
+    return bind_headers.read_files(dataclasses.replace(convention, store=os.environ["BTRC_TOOL_STORE"]), files, set(symbols), named, [],
+                                   type_ranges or own_ranges(), "bool")[1]
 
 
 @unittest.skipUnless(CLANG and "version 21." in subprocess.run([CLANG, "--version"], capture_output=True, text=True).stdout,
@@ -65,25 +67,27 @@ class AnotherSystem(unittest.TestCase):
         cls.language = loader.load(ROOT / "spec")
         cls.conventions = conventions.load_conventions(cls.language)
 
-    def source(self, target: str, text: str, folders=()) -> bind_pp.Source:
+    def source(self, target: str, text: str, folders=()) -> bind_headers.Source:
         system, _, processor = target.partition(" ")
         family = {"macos": "apple", "ios": "apple", "windows": "windows"}.get(system, "posix")
         convention = self.conventions[family].compiled_for(self.language.targets, system, [], processor=processor)
         if folders:
             convention = dataclasses.replace(convention, command=(*convention.command, "-iquote", str(folders[0])))
-        return bind_pp.Source(in_folders(convention, folders), text)
+        return bind_headers.Source(in_folders(convention, folders), text)
 
     def clang(self, target: str, source: str, *flags: str) -> str:
         compiler, own = ("/usr/bin/clang", {}) if "apple" in TRIPLES[target] else (
             CLANG, {**os.environ, "NIX_HARDENING_ENABLE": ""})  # Apple's clang knows more than LLVM's
-        return subprocess.run([compiler, "-target", TRIPLES[target], "-std=c11", "-pedantic-errors", "-w", "-x", "c",
+        version = [flag for each in self.language.targets[target.split()[0]].target.all("flags") for flag in each.texts()
+                   if "-version-min=" in flag]
+        return subprocess.run([compiler, "-target", TRIPLES[target], *version, "-std=c11", "-pedantic-errors", "-w", "-x", "c",
                                "-E", *flags, "-"], input=source, capture_output=True, encoding="utf-8", errors="replace",
                               check=True, env=own).stdout
 
     def test_the_macros_before_the_first_line_are_the_ones_of_the_target(self):
         spelled = {each for rule in self.conventions["posix"].rules_of("spelling") for each in rule["words"].split(",")}
         for target in TRIPLES:
-            ours = {name: macro[:2] for name, macro in self.source(target, "").macros.items()
+            ours = {name: macro[:2] for name, macro in macros(self.source(target, "")).items()
                     if name not in spelled and macro[1] != name  # a word that stays in the text for the reader
                     and not name.startswith("__is_target_")}  # Apple's compiler answers these and doesn't list them
             theirs = {name: (parameters and parameters.split(","), body) for name, parameters, body in re.findall(
@@ -98,7 +102,7 @@ class AnotherSystem(unittest.TestCase):
         asked = ("os(macos)", "os(ios)", "os(linux)", "vendor(apple)", "vendor(pc)", "environment(simulator)")
         text = "".join(f"#if __is_target_{each}\nint yes{n};\n#else\nint no{n};\n#endif\n" for n, each in enumerate(asked))
         for target in ("macos", "ios"):
-            self.assertEqual(bind_scan.C_TOKEN.findall(self.clang(target, text, "-P")), self.source(target, text).toks, target)
+            self.assertEqual(TOKEN.findall(self.clang(target, text, "-P")), tokens(self.source(target, text)), target)
 
     def test_the_headers_that_come_with_a_compiler(self):
         basic = Path(subprocess.run(["cc", "-print-file-name=include"], capture_output=True, text=True).stdout.strip())
@@ -108,7 +112,7 @@ class AnotherSystem(unittest.TestCase):
             source = self.source(target, text, [basic])
             self.assertEqual("", source.error, target)
             says = self.clang(target, text, "-P", "-ffreestanding", "-nostdinc", "-isystem", str(basic))
-            ours, theirs = source.toks, bind_eval.C_TOKEN.findall(says)
+            ours, theirs = tokens(source), TOKEN.findall(says)
             self.assertEqual(theirs[theirs.index("MOST"):], ours[ours.index("MOST"):], target)
 
     def test_the_lines_that_count_are_the_ones_the_compiler_reads(self):
@@ -138,8 +142,8 @@ class AnotherSystem(unittest.TestCase):
             for target in TRIPLES:
                 reader = self.source(target, source, folders)
                 says = self.clang(target, source, "-P", "-iquote", folders[0], *(f"-I{each}" for each in folders))
-                self.assertEqual(" ".join(bind_eval.C_TOKEN.findall(says)).replace(" ;", ";"),
-                                 " ".join(reader.toks).replace(" ;", ";").replace(";;", ";"), target)
+                self.assertEqual(" ".join(TOKEN.findall(says)).replace(" ;", ";"),
+                                 " ".join(tokens(reader)).replace(" ;", ";").replace(";;", ";"), target)
 
     def test_a_macro_is_replaced_where_the_compiler_replaces_it(self):
         """C11 6.10.3: what is replaced again and what isn't, `#`, `##`, no argument, and any number of arguments."""
@@ -168,7 +172,7 @@ class AnotherSystem(unittest.TestCase):
         for target in TRIPLES:
             reader = self.source(target, source)
             says = re.sub(r"(?m)^#.*$", "", self.clang(target, source, "-P"))
-            self.assertEqual(" ".join(bind_eval.C_TOKEN.findall(says)), " ".join(reader.toks), target)
+            self.assertEqual(" ".join(TOKEN.findall(says)), " ".join(tokens(reader)), target)
 
     def test_a_header_with_another_name_includes_the_next_one(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -178,10 +182,10 @@ class AnotherSystem(unittest.TestCase):
                 (Path(folder) / path).parent.mkdir(exist_ok=True, parents=True)
                 (Path(folder) / path).write_text(text)
             source = "#include <api.h>\n"
-            says = bind_eval.C_TOKEN.findall(self.clang("linux", source, "-P", *(f"-I{each}" for each in folders)))
+            says = TOKEN.findall(self.clang("linux", source, "-P", *(f"-I{each}" for each in folders)))
             self.assertEqual("int first ; int more ; int third ;", " ".join(says))
             self.assertEqual("int first ; int more ; int third ;",
-                             " ".join(self.source("linux", source, folders).toks).replace("; ;", ";"))
+                             " ".join(tokens(self.source("linux", source, folders))).replace("; ;", ";"))
 
 
 @unittest.skipUnless(shutil.which("cc"), "needs a C compiler")
@@ -197,7 +201,7 @@ class ThisSystem(unittest.TestCase):
             (Path(folder).resolve() / "own.h").write_text(header)
             convention = in_folders(self.conventions["posix"], [Path(folder).resolve()])
             with self.assertRaises(conventions.BindingError) as caught:
-                bind_c.read_files(convention, [("own.h", True, "")], {"a"}, set(), [], {}, "bool")
+                bind_headers.read_files(convention, [("own.h", True, "")], {"a"}, set(), [], {}, "bool")
             return str(caught.exception)
 
     def test_a_condition_that_the_compiler_refuses(self):
@@ -206,7 +210,7 @@ class ThisSystem(unittest.TestCase):
 
     def test_an_unfinished_macro_call_is_a_header_error_with_or_without_requested_values(self):
         for names in ([], ["LIMIT"]):
-            source = bind_pp.Source(self.conventions["posix"], "#define LIMIT 1\n#define USE(x) x\nUSE(\n", names)
+            source = bind_headers.Source(self.conventions["posix"], "#define LIMIT 1\n#define USE(x) x\nUSE(\n", names)
             self.assertIn("unterminated", source.error)
 
     def test_a_header_that_the_compiler_cannot_follow(self):
@@ -215,8 +219,8 @@ class ThisSystem(unittest.TestCase):
                 ("int a;\n#if 1\n#error for no one\n#endif\n", r"own\.h:3:\d+: error: .*for no one"),
                 ('#include "own.h"\n', r"own\.h:1:\d+: error: (?:#include|'#include') nested (too deeply|depth .*)")):
             self.assertRegex(self.fails(header), message)
-        source = bind_pp.Source(self.conventions["posix"], "#if 0\n#error for no one\n#include <no/such.h>\n#endif\nint a;\n")
-        self.assertEqual((["int", "a", ";"], ""), (source.toks[:3], source.error))
+        source = bind_headers.Source(self.conventions["posix"], "#if 0\n#error for no one\n#include <no/such.h>\n#endif\nint a;\n")
+        self.assertEqual((["int", "a", ";"], ""), (tokens(source)[:3], source.error))
 
     @unittest.skipUnless(sys.platform == "darwin" and os.environ.get("SDKROOT"), "reads the headers of macOS")
     def test_a_header_of_objective_c_is_read_as_the_compiler_reads_it(self):
@@ -238,7 +242,7 @@ class ThisSystem(unittest.TestCase):
     @unittest.skipUnless(sys.platform == "darwin" and os.environ.get("SDKROOT"), "reads the headers of macOS")
     def test_the_macros_after_a_header_are_the_ones_the_compiler_has(self):
         for header in ("stdio.h", "sys/socket.h", "CoreFoundation/CoreFoundation.h", "Metal/Metal.h"):
-            source = bind_pp.Source(self.conventions["posix"], f"#include <{header}>\n")
+            source = bind_headers.Source(self.conventions["posix"], f"#include <{header}>\n")
             says = subprocess.run(["cc", "-std=c11", "-w", "-E", "-dD", "-xc", "-"], input=f"#include <{header}>\n",
                                   capture_output=True, encoding="utf-8", errors="replace", check=True).stdout  # -dM ignores pragmas
             theirs = {}
@@ -246,7 +250,7 @@ class ThisSystem(unittest.TestCase):
                 theirs[name] = (parameters, body) if change == "define" else None
             theirs = {name: macro for name, macro in theirs.items() if macro}
             ours = {name: ("" if parameters is None else f"({','.join(parameters)})", body)
-                    for name, (parameters, body, *_) in source.macros.items()}
+                    for name, (parameters, body) in macros(source).items()}
             spelled = {each for rule in self.conventions["posix"].rules_of("spelling") for each in rule["words"].split(",")}
             self.assertEqual({}, {name: (theirs.get(name), ours.get(name)) for name in (theirs.keys() | ours.keys()) - spelled
                                   if theirs.get(name) != ours.get(name)}, header)
@@ -369,13 +373,13 @@ class ValuesOfMacros(unittest.TestCase):
         reader = self.readers()()
         # Each expansion has twice as many tokens as the previous one, plus the operator.
         source, steps, tokens = "#define A0 1\n", 0, 1
-        while tokens <= bind_eval.MAX_TOKENS:
+        while tokens <= MOST_TOKENS:
             source += f"#define A{steps + 1} A{steps} | A{steps}\n"
             steps, tokens = steps + 1, 2 * tokens + 1
         fits, over = f"A{steps - 1}", f"A{steps}"
         reader.read_text(source, names=[fits, over])
         self.assertEqual(("1", ""), (reader.unit.consts[fits].value, reader.unit.consts[over].value))
-        self.assertEqual(f"a macro has more than {bind_eval.MAX_TOKENS} tokens", reader.unit.consts[over].type_hint)
+        self.assertEqual(f"a macro has more than {MOST_TOKENS} tokens", reader.unit.consts[over].type_hint)
 
     def test_a_type_of_another_width(self):
         """glibc's `register_t` is an `int` with the width of a register."""
@@ -390,7 +394,7 @@ class ValuesOfMacros(unittest.TestCase):
         reader.read_text(self.SOURCE + "const char *text = TEXT(HEX);\n")
         self.assertEqual({name: str(value) for name, value in self.WORTH.items()},
                          {name: each.value for name, each in reader.unit.consts.items() if name in self.WORTH})
-        self.assertIn('"(0x10)"', reader.source.toks)
+        self.assertIn('"(0x10)"', tokens(reader.source))
 
     @unittest.skipUnless(shutil.which("cc"), "needs a C compiler")
     def test_a_quoted_argument_has_a_space_where_the_header_has_one(self):

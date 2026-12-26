@@ -92,7 +92,8 @@ def _build_intent_class() -> bytes:
         (0x0001, add_utf8("putExtra"), add_utf8("(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;")),
         (0x0001, add_utf8("getAction"), add_utf8("()Ljava/lang/String;")),
         (0x0009, add_utf8("echoBytes"), add_utf8("([B)[B")),
-        (0x0009, add_utf8("badInts"), add_utf8("([I)V")),
+        (0x0009, add_utf8("ints"), add_utf8("([I)V")),
+        (0x0009, add_utf8("rowsOfInts"), add_utf8("([[I)V")),
     ]
     out = bytearray(b"\xca\xfe\xba\xbe\x00\x00\x00\x34")
     out += _u2(len(pool))
@@ -629,14 +630,18 @@ class XplatBinderRound1Tests(unittest.TestCase):
                                "ExceptionCheck", "ExceptionClear"):
                     self.assertIn(needle, intent_c)
                 self.assertNotIn("jniRetain", intent_c)
-                # Audit #33: unmarshaled `[I` array descriptor is rejected (no broken raw MemoryRange map).
-                tables(pkg,
-                    '[[native.bindings]]\nmodule = "JniApp.Intent"\nconventions = "android"\n'
-                    'sdk-jar = ["android.jar"]\nsymbols = ["Intent.badInts"]\n'
-                )
-                (pkg / "Main.btrc").write_text("import JniApp.Intent;\nvoid main() {}\n")
-                r_ints = build.build(pkg, store, language=LANGUAGE, target="android")
-                self.assertTrue(_has_diag(r_ints, "E0144", "cannot classify"), r_ints.diagnostics)
+                # An array of numbers is a class and no memory of the program's, and an array of arrays is refused.
+                (pkg / "Main.btrc").write_text("import JniApp.Intent;\nvoid main() { Intent_ints(I32Array.make(2)); }\n")
+                for name in ("ints", "rowsOfInts"):
+                    tables(pkg,
+                        '[[native.bindings]]\nmodule = "JniApp.Intent"\nconventions = "android"\n'
+                        f'sdk-jar = ["android.jar"]\nsymbols = ["Intent.{name}"]\n'
+                    )
+                    found = build.build(pkg, store, language=LANGUAGE, target="android")
+                    if name == "ints":
+                        self.assertEqual(found.diagnostics, [], found.diagnostics)
+                    else:
+                        self.assertTrue(_has_diag(found, "E0144", "cannot classify"), found.diagnostics)
         finally:
             if old_sdk is None:
                 os.environ.pop("SDKROOT", None)

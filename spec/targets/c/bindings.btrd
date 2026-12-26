@@ -131,6 +131,7 @@ irreducible externUnionParam;
 
 @emit("{type} {name}", name = "{name}", arg = "{value}", abi = "void *", objcArg = "{value}", objcAbi = "void *",
 	pre = "", post = "")
+@include("stddef.h")
 irreducible externConstantParam;
 
 @emit("{T} *{name}", name = "{name}", arg = "&btrc__out__{name}", abi = "{cType} *",
@@ -263,7 +264,7 @@ irreducible externObjcMsg;
 @include("objc/message.h", "objc/runtime.h", "stdint.h")
 irreducible externObjcMsg;
 
-@emit("", types = "extern id objc_retain(id);\nextern void objc_release(id);")
+@emit("", types = "extern id objc_retain(id);\nextern void objc_release(id);\nextern id objc_autorelease(id);")
 @include("objc/runtime.h")
 irreducible externObjcRuntime;
 

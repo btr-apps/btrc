@@ -62,25 +62,23 @@ public class Found {
 	public Map<string, JSONValue> functions = {};
 	public Map<string, JSONValue> constants = {};
 
-	/// The answer. Each name is beside its declaration and no key, since a key says of which kind an object is.
-	public string text() {
-		return JSON.stringify(JSONValue.Object({
-			"types": listed(self.types),
-			"functions": listed(self.functions),
-			"consts": listed(self.constants),
-		}));
+	/// The answer: the functions, the types, the types that have a tag, and the constants. Each part has a line for each name:
+	/// the name, a tab, and the declaration as JSON. The binder reads a line only when it needs that name, so an answer can have
+	/// everything that a file declares. What a declaration has as the dataclass has it by default can be left out.
+	public Vector<MemoryRange<u8>> parts() {
+		return [self.functions, self.types, {}, self.constants].map((Map<string, JSONValue> each) => rowsOf(each));
 	}
 }
 
-JSONValue listed(Map<string, JSONValue> declarations) {
-	Vector<JSONValue> rows = [];
-	for name in declarations.keys() {
-		JSONValue? each = declarations[name];
-		if (each != null) {
-			rows.push(JSONValue.Array([JSONValue.Text(name), each]));
-		}
+MemoryRange<u8> rowsOf(Map<string, JSONValue> declarations) {
+	StringBuilder rows = StringBuilder();
+	for name, each in declarations {
+		rows.append(name);
+		rows.appendByte('\t');
+		rows.append(JSON.stringify(each));
+		rows.appendByte('\n');
 	}
-	return JSONValue.Array(rows);
+	return rows.toString().toBytes();
 }
 
 /// A type as a file writes it.

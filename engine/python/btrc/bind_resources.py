@@ -1,9 +1,10 @@
 """The tables of a binding that speak of C types: whose objects a class holds, and which of their values are errors."""
 
 import re
+from functools import partial
 
 from . import bind_rules as br
-from .bind_handles import spec_ok
+from .bind_handles import rule_of
 from .bind_params import is_id
 from .bind_shared import check_bind
 from .bind_values import tag_aliases
@@ -33,7 +34,7 @@ def _spellings(written: str, conv: Convention, unit: RawUnit, needed: bool = Tru
     ref = br.resolve_alias(RawTypeRef(name, name), unit, conv, lambda *_: False)
     if stars or ref.pointers or name in conv.syntax_union("objc_id", "objc_sel"):
         return [(f"{name} {'*' * stars}".rstrip(), "")], ""
-    if ref.c_tag in keywords or ref.base in conv.syntax_set("void_tok") or (
+    if ref.c_tag in keywords or ref.base in conv.syntax_union("void_tok") or (
             ref.base in unit.types and unit.types[ref.base].kind in STRUCT_KINDS):
         names, tag = tag_aliases(name, conv, unit)
         return [(f"{each} *", "") for each in names] + ([(f"{tag[1]} *", tag[0])] if tag else []), ""
@@ -72,10 +73,7 @@ def with_resources(conv: Convention, entry: dict, unit: RawUnit, surf: Surface) 
     owner, `retain` and `release` for a counted one, and one that something else ends is `ownership = "borrowed"`. Where
     the table says nothing, it is as the system's convention has it for the first type that it knows. `prefixes` adds
     each type of the convention whose name begins so. With `closes` a program has to close each object itself."""
-    def known(raw: str, tag: str) -> dict[str, str]:
-        return next((h for h in conv.handles if not h.get("catchAll") and re.match(h["pattern"], raw)
-                     and spec_ok(h, raw, tag, conv, unit, surf)), {})
-
+    known = partial(rule_of, conv, unit, surf)
     exact, wide, ends = [], [], ("Ref", " *")
     yes = {True: surf.part("wrapper", "trueBool"), False: surf.part("wrapper", "zeroBool")}
     for name, spec in entry.get("resources", {}).items():

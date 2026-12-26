@@ -22,11 +22,10 @@ from btrc.build import packed  # noqa: E402
 from btrc.run import BuildError  # noqa: E402
 from btrc.store import Store, write  # noqa: E402
 
-GREET = """import Library.System.File;
-import Words.Greeting;
+GREET = """import Words.Greeting;
 
 i32 main(Vector<string> args) {
-	File.writeText(args[2], greeting(File.readText(args[1])));
+	Console.print(greeting(args[1]));
 	return 0;
 }
 """
@@ -71,7 +70,7 @@ class Tools(unittest.TestCase):
             os.environ.pop(each, None)
         self.write("words/btrc.toml", '[package]\nname = "Words"\nstdlib = ["Library.Core"]\n')
         self.words("Hello")
-        self.write("greet/btrc.toml", '[package]\nname = "Greet"\nstdlib = ["Library.Core", "Library.System"]\n\n'
+        self.write("greet/btrc.toml", '[package]\nname = "Greet"\nstdlib = ["Library.Core"]\n\n'
                                       '[dependencies]\nWords = { path = "../words" }\n')
         self.write("greet/Main.btrc", GREET)
         changed = mock.patch.object(tools, "FOLDER", str(self.tools))
@@ -88,9 +87,7 @@ class Tools(unittest.TestCase):
 
     def greets(self, expected: str) -> str:
         program = tools.tool(self.store, "greet")
-        (self.root / "in").write_text("Ada")
-        subprocess.run([program, self.root / "in", self.root / "out"], check=True, timeout=60)
-        self.assertEqual((self.root / "out").read_text(), expected)
+        self.assertEqual(subprocess.check_output([program, "Ada"], text=True, timeout=60), expected + "\n")
         return program
 
     def test_a_tool_is_built_once_and_again_when_a_file_of_it_changes(self):
@@ -111,14 +108,17 @@ class Tools(unittest.TestCase):
             self.greets("Hello, Ada")
 
     def test_what_is_wrong_with_a_tool_is_said_with_its_name(self):
-        self.write("greet/Main.btrc", GREET.replace("args[2]", "args.other"))
-        with self.assertRaisesRegex(BuildError, r"(?s)tools/greet can't be built:.*Main\.btrc:5.*'other'"):
+        self.write("greet/Main.btrc", GREET.replace("args[1]", "args.other"))
+        with self.assertRaisesRegex(BuildError, r"(?s)tools/greet can't be built:.*Main\.btrc:4.*'other'"):
             tools.tool(self.store, "greet")
 
-    def test_a_tool_needs_no_tool(self):
-        with mock.patch.dict(os.environ, {"BTRC_TOOL": "greet"}), self.assertRaisesRegex(
-                BuildError, "tools/greet can't be built from a package that needs tools/other"):
-            tools.tool(self.store, "other")
+    def test_a_tool_that_needs_itself_is_an_error(self):
+        """A tool can need others while it's built: one with Library.System has headers, which tools/header-reader reads."""
+        with mock.patch.dict(os.environ, {"BTRC_TOOL": "greet other"}), self.assertRaisesRegex(
+                BuildError, "tools/other can't be built from a package that needs tools/greet"):
+            tools.tool(self.store, "greet")
+        with mock.patch.dict(os.environ, {"BTRC_TOOL": "other"}):
+            self.greets("Hello, Ada")
 
     def test_the_store_keeps_a_tool_that_is_used(self):
         used, day = tools.tool(self.store, "greet"), 86400
@@ -131,7 +131,7 @@ class Tools(unittest.TestCase):
             os.utime(each, times=2 * (time.time() - 40 * day,))
         store = Store(self.store)
         write(self.store / "swept", packed(1))  # the last sweep was long ago
-        self.assertGreater(store.sweep(30 * day, set()), 0)
+        self.assertGreater(store.sweep(30 * day), 0)
         self.assertEqual((os.path.exists(used), os.path.exists(newer)), (False, True))
 
     def test_a_tool_that_stays_open_answers_one_request_after_another(self):
@@ -143,7 +143,7 @@ class Tools(unittest.TestCase):
         def ask(*parts: bytes) -> list[bytes]:
             return tools.ask(self.store, "answers", *parts)
 
-        self.addCleanup(lambda: [each.communicate() for each in tools.OPEN.values()] and tools.OPEN.clear())
+        self.addCleanup(lambda: [tools.OPEN.pop(each).communicate() for each in list(tools.OPEN) if each[1] == "answers"])
         every = bytes(range(256)) * 4096
         self.assertEqual(ask(b"", every), [b"1", every])
         self.assertEqual(ask(b""), [b"2", b""])
@@ -155,7 +155,7 @@ class Tools(unittest.TestCase):
             made = list(threads.map(lambda n: ask(b"", str(n).encode()), range(64)))
         self.assertEqual([each[1] for each in made], [str(n).encode() for n in range(64)])
         self.assertEqual(sorted(int(each[0]) for each in made), list(range(5, 69)))
-        next(iter(tools.OPEN.values())).kill()
+        next(process for (_, name, _), process in tools.OPEN.items() if name == "answers").kill()
         with self.assertRaisesRegex(BuildError, "tools/answers ended before it answered"):
             ask(b"")
         self.assertEqual(ask(b""), [b"1", b""])

@@ -281,7 +281,17 @@ class InteropPackagesTests(unittest.TestCase):
                     "Main.btrc": (
                         "import Library.Core.Text.Locale;\n"
                         "import Library.Interop.Android.AndroidLog;\n"
+                        "import Library.Interop.Android.RawAndroidApp;\n"
                         "import AndroidApp.Power;\n"
+                        "@blocking(threadWait) void hear(Activity activity) {\n"
+                        "\tAndroidActivityEvents events = AndroidActivityEvents((any, saved) => {}, (any) => {}, (any) => {},\n"
+                        "\t\t(any) => {}, (any) => {}, (any, state) => {}, (any) => { Console.print(any == null); });\n"
+                        "\ttry {\n"
+                        "\t\tApplication? app = Activity_getApplication(activity);\n"
+                        "\t\tConsole.print(Activity_isDestroyed(activity));\n"
+                        "\t\tif (app != null) { Application_registerActivityLifecycleCallbacks(app, events); }\n"
+                        "\t} finally { events.close(); }\n"
+                        "}\n"
                         "void main() {\n"
                         '\tlogWrite(LogPriority.Info, "btrc", Locale.normalizeTag("fr_fr"));\n'
                         "\tConsole.print(PARTIAL_WAKE_LOCK());\n"
@@ -290,7 +300,7 @@ class InteropPackagesTests(unittest.TestCase):
                 })
                 with zipfile.ZipFile(and_pkg / "android.jar", "w") as zf:
                     zf.writestr("android/os/PowerManager.class", build_synthetic_classfile())
-                self._check_c11(and_pkg, "android", native_sdks.android(self), "AndroidLog")
+                self._check_c11(and_pkg, "android", native_sdks.android_app(self, tmp / "android"), "RawAndroidApp")
 
             web_pkg = _make_consumer(tmp, "WebApp", [("Library.Interop.Web", STDLIB / "Interop" / "Web")], {
                 "host.webidl": (

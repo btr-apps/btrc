@@ -107,7 +107,7 @@ ExternParam externPtrParam<T : struct>(String cType, Type<T> type, @declares Var
 @extern @irreducible("@abiUnion(cType) type name")
 ExternParam externUnionParam<T>(String cType, Type<T> type, @declares Variable<T> name);
 
-/// One parameter that gets a constant of the header, such as `SQLITE_TRANSIENT`, and not what btrc passes.
+/// One parameter that gets a constant, `NULL` or one of the header such as `SQLITE_TRANSIENT`, and not what btrc passes.
 @extern @irreducible("@abiConstant(value) type name")
 ExternParam externConstantParam<T>(String value, Type<T> type, @declares Variable<T> name);
 
@@ -167,7 +167,7 @@ Declaration externPointerFn<R>(String symbol, Type<R> result, @declares Function
 Declaration externObjcMsg<R>(String selector, String cResult, Type<R> result, @declares Function<R> name,
 	ExternParam parameters);
 
-/// Includes the Objective-C runtime header and ARC `objc_retain`/`objc_release` C11 prototypes.
+/// Includes the Objective-C runtime header and the C11 prototypes of `objc_retain`, `objc_release` and `objc_autorelease`.
 @extern @irreducible("@externObjcRuntime;")
 Declaration externObjcRuntime();
 
@@ -880,6 +880,7 @@ surface cbEnd;
 	fnType = "{effects}Function<{ret}({params})>",
 	foreignFn = "ForeignFn",
 	cVoidPtr = "void *",
+	cNull = "NULL",
 	readViewName = "ForeignReadView",
 	writeViewName = "ForeignWriteView",
 	objcRoot = "NSObject",
@@ -912,6 +913,7 @@ surface cbEnd;
 	staticTrampDecl = "@externCbStaticTrampoline(\"{c_result}\", \"{fallback}\", {dispatch}) {raw_result} {name}({params});",
 	dispFn = "{attrs}{raw_result} {name}({ctx_type} {ctx_name}{extra_params}) {{\n{pre}\t{ret_pfx}{callee}({args});\n}}",
 	castExpr = "{type}({expr})",
+	dispObject = "{attrs}{raw_result} {name}({ctx_type} {ctx_name}{extra_params}) {{\n{pre}\t{type}? given_obj = {callee}({args});\n\t{raw_result} given_raw = @externNull<u8>();\n\tif (given_obj != null) {{\n\t\tgiven_raw = given_obj.rawHandleRt();\n\t}}\n\tif (!@externIsNull(given_raw)) {{\n{keep}\t}}\n\treturn given_raw;\n}}",
 	dispRetPfx = "return ",
 	cbClass = "public class {name} {{\n\tprivate Address<u8> slot = @externNull<u8>();\n\n\tpublic {name}({fn_type} cb_handler) {{\n\t\tself.slot = @externCbNew(self, cb_handler, 0, {rt_flag});\n\t}}\n\n\t{waits}~{name}() {{\n\t\tbool done = @externCbClose(self.slot);\n\t\t@externCbDrop(self.slot);\n\t}}\n\n\t@closes @noThrow {waits}public void close() {{\n\t\tbool done = @externCbClose(self.slot);\n\t}}\n\n\tForeignFn fnPtr() {{\n\t\tif (@externCbClosed(self.slot)) {{\n\t\t\tthrow PlatformError(\"{name}\", -1);\n\t\t}}\n\t\treturn @externCbFn({tramp});\n\t}}\n\n\t@ui Address<u8> slotRaw() {{\n\t\tif (@externCbClosed(self.slot)) {{\n\t\t\tthrow PlatformError(\"{name}\", -1);\n\t\t}}\n\t\treturn self.slot;\n\t}}\n\n\t@realtime @noThrow Address<u8> slotRawRt() {{\n\t\tif (@externCbClosed(self.slot)) {{\n\t\t\treturn @externNull<u8>();\n\t\t}}\n\t\treturn self.slot;\n\t}}\n}}",
 	cbStaticClass = "public class {name} {{\n\tprivate Address<u8> slot = @externNull<u8>();\n\n\tpublic {name}({fn_type} cb_handler) {{\n\t\tAddress<u8> s = @externCbNew(self, cb_handler, 0, {rt_flag});\n\t\tif (!@externCbStaticSet({tramp}, s)) {{\n\t\t\tbool done = @externCbClose(s);\n\t\t\t@externCbDrop(s);\n\t\t\tthrow PlatformError(\"{name}\", -1);\n\t\t}}\n\t\tself.slot = s;\n\t}}\n\n\t{waits}~{name}() {{\n\t\t@externCbStaticClear({tramp}, self.slot);\n\t\tbool done = @externCbClose(self.slot);\n\t\t@externCbDrop(self.slot);\n\t}}\n\n\t@closes @noThrow {waits}public void close() {{\n\t\t@externCbStaticClear({tramp}, self.slot);\n\t\tbool done = @externCbClose(self.slot);\n\t}}\n\n\tForeignFn fnPtr() {{\n\t\tif (@externCbClosed(self.slot)) {{\n\t\t\tthrow PlatformError(\"{name}\", -1);\n\t\t}}\n\t\treturn @externCbFn({tramp});\n\t}}\n}}",
@@ -925,13 +927,17 @@ surface cbEnd;
 	javaProto = "{name}",
 	javaMethod = "@javaMethod(\"{selector}\", \"{encoding}\", \"{how}\", {tramp})",
 	javaDecl = "@externJavaClass(\"{cls_name}\", \"{super_name}{protos}\", \"{made_by}\", \"{own}\") {factory}(@abi(\"void *\") Address<u8> slot{methods});",
-	javaRelease = "@externJniReleaseRef(self.raw);",
+	javaRelease = "@externJniReleaseRef(self.instance);",
 	comIid = "@comIid(\"{bytes}\")",
 	comMethod = "@comMethod({tramp})",
 	comDecl = "@externComVtbl({iids}) {factory}(@abi(\"void *\") Address<u8> slot{methods});",
-	sinkClass = "public class {name} {{\n\tprivate Address<u8> slot = @externNull<u8>();\n\tprivate Address<u8> raw = @externNull<u8>();\n\n\tpublic {name}({params}) {{\n\t\t{holder} cb_hold = {holder}({args});\n\t\tAddress<u8> s = @externCbNew(self, cb_hold, 1, false);\n\t\tAddress<u8> obj = {factory}(s);\n\t\tif (@externIsNull(obj)) {{\n\t\t\tbool done = @externCbClose(s);\n\t\t\t@externCbDrop(s);\n\t\t\tthrow PlatformError(\"{name}\", -1);\n\t\t}}\n\t\tself.slot = s;\n\t\tself.raw = obj;\n\t}}\n\n\t{waits}~{name}() {{\n\t\tif (@externCbClose(self.slot)) {{\n\t\t\t{release}\n\t\t}}\n\t\t@externCbDrop(self.slot);\n\t}}\n\n\t@closes @noThrow {waits}public void close() {{\n\t\tif (@externCbClose(self.slot)) {{\n\t\t\t{release}\n\t\t}}\n\t}}\n\n\t@ui Address<u8> rawHandle() {{\n\t\tif (@externCbClosed(self.slot)) {{\n\t\t\tthrow PlatformError(\"{name}\", -1);\n\t\t}}\n\t\treturn self.raw;\n\t}}\n}}",
-	objcRelease = "@externObjcRelease(self.raw);",
-	comRelease = "@externComRelease(self.raw);",
+	sinkClass = "public class {name}{sinkParent} {{\n\tprivate Address<u8> slot = @externNull<u8>();\n\tprivate Address<u8> instance = @externNull<u8>();\n\n\tpublic {name}({params}) {{\n{sinkFirst}\t\t{holder} cb_hold = {holder}({args});\n\t\tAddress<u8> s = @externCbNew(self, cb_hold, 1, false);\n\t\tAddress<u8> obj = {factory}(s);\n\t\tif (@externIsNull(obj)) {{\n\t\t\tbool done = @externCbClose(s);\n\t\t\t@externCbDrop(s);\n\t\t\tthrow PlatformError(\"{name}\", -1);\n\t\t}}\n\t\tself.slot = s;\n\t\tself.instance = obj;\n\t}}\n\n\t{waits}~{name}() {{\n\t\tif (@externCbClose(self.slot)) {{\n\t\t\t{release}\n\t\t}}\n\t\t@externCbDrop(self.slot);\n\t}}\n\n\t@closes @noThrow {waits}public void close() {{\n\t\tif (@externCbClose(self.slot)) {{\n\t\t\t{release}\n\t\t}}\n\t}}\n\n\t@ui {sinkOverride}Address<u8> rawHandle() {{\n\t\tif (@externCbClosed(self.slot)) {{\n\t\t\tthrow PlatformError(\"{name}\", -1);\n\t\t}}\n\t\treturn self.instance;\n\t}}\n{sinkRealtime}}}",
+	sinkParent = " extends {parent}",
+	sinkFirst = "\t\tsuper(@externNull<u8>());\n",
+	sinkOverride = "override ",
+	sinkRealtime = "\n\t@realtime @noThrow override Address<u8> rawHandleRt() {{\n\t\tif (@externCbClosed(self.slot)) {{\n\t\t\treturn @externNull<u8>();\n\t\t}}\n\t\treturn self.instance;\n\t}}\n",
+	objcRelease = "@externObjcRelease(self.instance);",
+	comRelease = "@externComRelease(self.instance);",
 	viewStruct = "/// Memory that C owns, as long as the manifest says. Outside of it a read gives 0, a write changes nothing,\n/// and a copy copies nothing and gives `false`: nothing here throws, so that realtime code can use it.\npublic struct {name} {{\n\tprivate Address<u8> raw = @externNull<u8>();\n{memory}\n\t@realtime @noThrow {name}(Address<u8> raw{count}) {{\n\t\tself.raw = raw;{bytes}\n\t}}\n\n\t@realtime @noThrow public bool isNull() {{\n\t\treturn @externIsNull(self.raw);\n\t}}\n\n\t@realtime @noThrow public u64 rawAddress() {{\n\t\treturn @externPtrAddress(self.raw);\n\t}}\n\n\t@realtime @noThrow Address<u8> rawHandleRt() {{\n\t\treturn self.raw;\n\t}}\n}}",
 	viewReadOnly = "\n\t@realtime @noThrow public ForeignReadView asReadOnly() {\n\t\treturn ForeignReadView(self.raw, self.bytes);\n\t}\n",
 	viewLength = ", i64({length})",
@@ -964,7 +970,7 @@ surface runtime_preludeFields;
 surface handle_macroFields;
 @surface("words word", words = "[A-Za-z_]\\w*(,[A-Za-z_]\\w*)*", word = "[A-Za-z_]\\w*")
 surface spellingFields;
-@surface("family type selector encoding own", family = "objc|java")
+@surface("family type selector encoding own", family = "objc|java", lends = "[A-Za-z_]\\w*")
 surface delegateFields;
 @surface("flags", flags = "(-l\\w[\\w.+-]*|-framework,[A-Za-z_]\\w*)(,(-l\\w[\\w.+-]*|-framework,[A-Za-z_]\\w*))*")
 surface link_flagsFields;
