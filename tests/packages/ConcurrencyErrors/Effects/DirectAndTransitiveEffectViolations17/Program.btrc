@@ -1,4 +1,4 @@
-//! Moved from test_effects.Effects.
+//! @noThrow, @realtime, @dsp, @alloc, @ui, @blocking, @allocates, @arenaAllocates, @requires, @ensures.
 
 import ConcurrencyErrors.Effects.DirectAndTransitiveEffectViolations17.Mid;
 

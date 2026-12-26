@@ -1,4 +1,4 @@
-//! Moved from test_state_list.StateLists.
+//! StateList, Selection and Filtered: keys that stay with their items, what is followed, and undo.
 
 import Library.Commands.Commands;
 import Library.Core.Collections.Handle;

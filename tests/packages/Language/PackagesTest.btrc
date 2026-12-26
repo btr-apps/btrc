@@ -1,4 +1,4 @@
-//! Moved from test_packages.Packages.
+//! Packages: a package that depends on other packages, and what each can see of the others.
 
 import Library.Testing.Test;
 

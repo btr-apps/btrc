@@ -1,4 +1,4 @@
-//! Moved from test_image_color.RowsAtATime.
+//! Colors, sizes and formats that Library.Image reads and writes, against files and values made here from the formats' rules.
 
 import Library.Core.Bytes.ByteWriter;
 import Library.Image.JPEGWriter;

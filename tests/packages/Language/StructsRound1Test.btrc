@@ -1,4 +1,4 @@
-//! Moved from test_structs_more.StructsRound1.
+//! Round-1 soundness, language-ergonomics, GPU struct, and by-value FFI regression tests.
 
 import Library.Testing.Test;
 

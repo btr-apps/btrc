@@ -1,4 +1,4 @@
-//! Moved from test_enums.Enums.
+//! Enums: plain integer-backed enums, spare-value Optionals, and tagged-union data enums.
 
 enum DupParam { A(i64 x, i64 x) } // 30: error E0111: 'x' is already declared in this scope
 

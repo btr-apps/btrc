@@ -1,4 +1,5 @@
-//! Moved from test_scripting_random.RandomScripts.
+//! Random scripts, and what stops them. The scripts of these seeds are those of 3,200 that the first engine for scripts, which went through
+//! the bytecode one instruction at a time, ended in another way or with another count.
 
 import Library.Scripting.{Engine, Error, Permissions, Value};
 import Library.Testing.Test;

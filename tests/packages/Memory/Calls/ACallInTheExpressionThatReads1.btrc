@@ -1,4 +1,4 @@
-//! Moved from test_changes.Calls.
+//! Code of the program's that runs at a place that doesn't name it, and changes there what a proof rests on.
 
 import Library.Core.Math;
 import Library.Testing.Test;
@@ -57,6 +57,8 @@ f64 clean(f64 x) { return Math.isFinite(x) ? Math.clamp(x, 0.0, 2.0) : 0.0; }
 
 @noThrow i64 half(Vector<i64> v, i64 i) { return i >= 0 && i < v.length ? (v[i] & 255) / 2 : 0; }
 
+/// `Math` is of a @native package, and `clean` and `clamp` are given only numbers. A division is such a call
+/// too. All are @noThrow, so it is an error if an index is checked.
 @test void aFunctionThatCallsOnlyFunctionsOfNumbers() {
 	Test.prints(["2 0 0.5 1 6"]);
 	Vector<f64> all = [4.0, -1.0, 0.5];
@@ -97,6 +99,7 @@ void tell(Function<i32()> code) {
     try { Console.print(code()); } catch (IndexError e) { Console.print("caught"); }
 }
 
+/// It calls nothing and can't allocate. `last` is @realtime, so it is an error if its index is checked.
 @test void aMethodThatChangesOnlyItsOwnStructure() {
 	Test.prints(["4", "caught", "caught", "caught", "caught"]);
     tell(() => Bank().last());
