@@ -124,14 +124,15 @@ public class WebIDL {
 		self.found.types[name] = declaration("RawType", more);
 	}
 
-	/// An enum is a list of texts. One with anything else in it is marked, because its values would have other numbers.
+	/// An enum is a list of texts, and each one's value is its place. One with anything else in it is marked, because its values
+	/// would have other numbers.
 	void addEnum(string name, Vector<string> body, bool isClosed) {
 		Vector<JSONValue> values = [];
 		bool isWrong = !isClosed;
 		for (i64 i = 0; i < body.length; i += 1) {
 			string token = body[i];
 			if (isWhole(token)) {
-				values.push(JSONValue.Text(token.slice(1, token.length - 1)));
+				values.push(JSONValue.Array([JSONValue.Text(token.slice(1, token.length - 1)), JSONValue.Int(values.length)]));
 			}
 			isWrong = isWrong || (i % 2 == 0 ? !isWhole(token) : token != ",");
 		}
