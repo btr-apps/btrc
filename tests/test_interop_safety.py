@@ -227,6 +227,29 @@ class LateCallbacks(Interop):
                 "\t\t}\n\t\tend_calls();\n\t} finally {\n\t\ttick.close();\n"
                 "\t}\n\tConsole.print(taken == 1000);\n}\n")
 
+    def test_two_threads_close_the_same_callback(self):
+        # Each closure has an object of its own that says when it ends, so a second release would count too.
+        header = LATE + (
+            "#include <stdatomic.h>\nstatic atomic_int ended;\n"
+            "static inline void note(void) { atomic_fetch_add(&ended, 1); }\n"
+            "static inline int32_t noted(void) { return atomic_load(&ended); }\n"
+            "static inline void keep_worker(tick_fn fn, void *ctx) { (void)fn; (void)ctx; }\n")
+        manifest = ('symbols = ["note", "noted"]\n' + TICK + 'thread = "caller"\n' + self.CALL
+                    + TICK.replace("Tick", "Work") + 'thread = "worker"\n' + self.CALL.replace("keep", "keep_worker"))
+        with thread_sanitizer(self, self.folder):
+            self.prints(
+                ["600"], manifest, header,
+                "import Library.Core.Concurrency.Task;\n\nclass Noisy {\n\tpublic i32 own = 5;\n\n\t~Noisy() {\n\t\tnote();\n\t}\n}\n\n"
+                "class Both {\n\tpublic Tick? plain = null;\n\tpublic Work? worker = null;\n}\n\n"
+                "Both made() {\n\tNoisy first = Noisy();\n\tNoisy second = Noisy();\n\tBoth both = Both();\n"
+                "\tboth.plain = Tick((i32 n) => n + first.own);\n\tboth.worker = Work((i32 n) => n + second.own);\n"
+                "\treturn both;\n}\n\n"
+                "void one() {\n\tBoth both = made();\n"
+                "\tVoidTask other = spawn(() => {\n\t\tboth.plain?.close();\n\t\tboth.worker?.close();\n\t});\n"
+                "\tboth.plain?.close();\n\tboth.worker?.close();\n\tother.join();\n}\n\n"
+                "void main() {\n\tfor (i32 i = 0; i < 300; i += 1) {\n\t\tone();\n\t}\n"
+                "\tConsole.print(noted());\n}\n")
+
     def test_a_realtime_thread_leaves_the_closure_to_another(self):
         # The callback calls C, and C calls one that isn't realtime, which drops the first. So the realtime thread is
         # the last to leave a dropped callback, and no check of what btrc code calls can see that.
