@@ -1,7 +1,7 @@
 //! GtkProgram: what a program with windows of GTK has once, for all of them.
 
 import Library.UI.Backends.{GtkLibrary, GtkPlacing, GtkWindow};
-import Library.UI.RawGtk;
+import Library.UI.Gtk.RawGtk;
 
 /// A window, as long as the program has it.
 struct WindowPlace {

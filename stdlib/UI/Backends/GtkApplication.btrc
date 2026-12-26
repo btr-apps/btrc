@@ -3,7 +3,7 @@
 import Library.Core.Concurrency.{Atomic, MainQueue};
 import Library.UI.Backends.{GtkBackend, GtkInstance, GtkKeys, GtkLibrary, GtkLooks, GtkWindow, UIBackend};
 import Library.UI.Services.{GtkServices, UIServices};
-import Library.UI.RawGtk;
+import Library.UI.Gtk.RawGtk;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.{Session, Values};
 

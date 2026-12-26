@@ -9,7 +9,7 @@ import Library.UI.Backends.{GtkLibrary, GtkProgram, GtkText};
 import Library.UI.ControlCatalog;
 import Library.UI.Layout.{FormLook, ViewLook};
 import Library.UI.MaterialCatalog;
-import Library.UI.RawGtk;
+import Library.UI.Gtk.RawGtk;
 import Library.UI.Theme;
 import Library.UI.ThemeCatalog;
 

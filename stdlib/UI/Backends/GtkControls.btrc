@@ -6,7 +6,7 @@ import Library.UI.ControlCatalog;
 import Library.UI.IconCatalog;
 import Library.UI.Inspection;
 import Library.UI.Items.ShownItem;
-import Library.UI.RawGtk;
+import Library.UI.Gtk.RawGtk;
 import Library.UI.Tree.ViewTree;
 import Library.UI.View.View;
 

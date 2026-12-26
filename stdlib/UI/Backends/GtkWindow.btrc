@@ -4,7 +4,7 @@ import Library.Geometry.{Point, Rect};
 import Library.System.Env;
 import Library.UI.Backends.{GtkLibrary, GtkPlacing, GtkProgram, GtkSheet, GtkSignals};
 import Library.UI.FrameBuffer;
-import Library.UI.RawGtk;
+import Library.UI.Gtk.RawGtk;
 import Library.UI.Tree.Values;
 
 /// GTK counts pictures in a thousand seconds.

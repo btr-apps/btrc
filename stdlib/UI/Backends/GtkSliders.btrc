@@ -2,7 +2,7 @@
 
 import Library.Core.Collections.Handle;
 import Library.UI.Backends.GtkPeers;
-import Library.UI.RawGtk;
+import Library.UI.Gtk.RawGtk;
 import Library.UI.Tree.ControlHost;
 import Library.UI.View.View;
 

@@ -9,7 +9,7 @@ import Library.Geometry.Point;
 import Library.UI.Backends.{GtkBackend, GtkKeys, GtkLibrary, GtkSignals, GtkWindow};
 import Library.UI.Input.{HeldKeys, Keymap};
 import Library.UI.Inspection;
-import Library.UI.RawGtk;
+import Library.UI.Gtk.RawGtk;
 import Library.UI.Tree.{ControlHost, Session};
 import Library.UI.View.View;
 

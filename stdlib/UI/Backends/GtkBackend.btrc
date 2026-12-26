@@ -16,7 +16,7 @@ import Library.UI.IconCatalog;
 import Library.UI.Inspection;
 import Library.UI.Layout.{FormLook, TextMeasurer, ViewLook};
 import Library.UI.MaterialCatalog;
-import Library.UI.RawGtk;
+import Library.UI.Gtk.RawGtk;
 import Library.UI.Services.{GtkServices, Menu};
 import Library.UI.{Theme, ThemeCatalog};
 import Library.UI.Tree.{ControlHost, Session, ViewTree};

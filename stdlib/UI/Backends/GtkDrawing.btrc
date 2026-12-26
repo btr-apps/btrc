@@ -6,7 +6,7 @@
 import Library.Geometry.{Point, Rect};
 import Library.Image.{Color, Image, PixelFormat};
 import Library.UI.Backends.{GtkLibrary, GtkLooks, GtkText};
-import Library.UI.RawGtk;
+import Library.UI.Gtk.RawGtk;
 import Library.UI.ThemeCatalog;
 import Library.UI.View.{Canvas, ImageFit};
 

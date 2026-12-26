@@ -4,7 +4,7 @@ import Library.Core.Collections.Handle;
 import Library.Geometry.Rect;
 import Library.UI.Backends.{GtkBackend, GtkControls, GtkLibrary, GtkPeers, GtkSliders, GtkText, GtkWindow};
 import Library.UI.ControlCatalog;
-import Library.UI.RawGtk;
+import Library.UI.Gtk.RawGtk;
 import Library.UI.View.View;
 
 /// Reads the widgets that a `GtkBackend` has made, and uses them as a person does. Null and false stand for a node that has no such

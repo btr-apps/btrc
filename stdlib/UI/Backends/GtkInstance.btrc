@@ -5,7 +5,7 @@
 
 import Library.System.{Directory, Path, Process};
 import Library.UI.Backends.{GtkLibrary, GtkSignals};
-import Library.UI.RawGtk;
+import Library.UI.Gtk.RawGtk;
 
 /// The action of the desktop entry that opens one more window, as the entries of GNOME's own apps have it.
 const string NEW_WINDOW_ACTION = "new-window";

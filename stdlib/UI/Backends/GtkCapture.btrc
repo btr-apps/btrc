@@ -5,7 +5,7 @@
 import Library.Geometry.{Point, Rect};
 import Library.UI.Backends.{GtkDrawing, GtkLibrary, GtkWindow};
 import Library.UI.FrameBuffer;
-import Library.UI.RawGtk;
+import Library.UI.Gtk.RawGtk;
 
 /// Draws what `area` of `window` shows into `into`, with `scale` pixels for a point.
 void captureWindow(GtkObject window, Rect area, f64 scale, FrameBuffer into) {

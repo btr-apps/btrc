@@ -1,7 +1,7 @@
 //! GtkLibrary: opens GTK 4 and libadwaita, which the program isn't linked with, and says what this computer has of them.
 
 import Library.Core.Error;
-import Library.UI.RawGtk;
+import Library.UI.Gtk.RawGtk;
 
 /// The oldest GTK that has all that the backend calls: 4.12, which computers have since 2023.
 const u32 GTK_MAJOR = 4;

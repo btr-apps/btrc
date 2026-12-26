@@ -5,7 +5,7 @@
 
 import Library.Geometry.{Point, Rect};
 import Library.UI.Backends.{GtkLibrary, GtkSignals};
-import Library.UI.RawGtk;
+import Library.UI.Gtk.RawGtk;
 import Library.UI.Tree.Values;
 
 /// A widget in a box, and where it is there, in points.

@@ -8,7 +8,7 @@ import Library.UI.ControlCatalog;
 import Library.UI.IconCatalog;
 import Library.UI.Items.ShownItem;
 import Library.UI.MaterialCatalog;
-import Library.UI.RawGtk;
+import Library.UI.Gtk.RawGtk;
 import Library.UI.Services.Menu;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.{ControlHost, ViewTree};

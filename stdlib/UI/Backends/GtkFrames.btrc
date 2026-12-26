@@ -1,7 +1,7 @@
 //! GtkFrames: tells the refreshes of the display that a window of GTK is on.
 
 import Library.UI.Backends.{GtkLibrary, GtkSignals};
-import Library.UI.RawGtk;
+import Library.UI.Gtk.RawGtk;
 import Library.UI.Tree.Values;
 
 const i64 NANOS_IN_A_MICRO = 1000;

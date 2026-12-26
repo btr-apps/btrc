@@ -7,7 +7,7 @@ import Library.Core.Concurrency.{MainQueue, MainReceivers};
 import Library.Core.Reactive.Background;
 import Library.Geometry.Rect;
 import Library.UI.Backends.{GtkKeys, GtkLibrary, GtkProgram, GtkSignals};
-import Library.UI.RawGtk;
+import Library.UI.Gtk.RawGtk;
 import Library.UI.Services.{FilePicker, PickedFile, UIServices};
 import Library.UI.Tree.Values;
 

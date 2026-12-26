@@ -1,6 +1,6 @@
 //! GtkSignals: calls a function of the program when an object of GTK sends a signal.
 
-import Library.UI.RawGtk;
+import Library.UI.Gtk.RawGtk;
 import Library.UI.Tree.Values;
 
 /// How large a `GClosure` is that has no data of its own.

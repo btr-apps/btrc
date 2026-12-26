@@ -9,7 +9,7 @@ import Library.Image.Color;
 import Library.UI.Backends.{GtkLibrary, GtkLooks};
 import Library.UI.ControlCatalog;
 import Library.UI.Layout.TextMeasurer;
-import Library.UI.RawGtk;
+import Library.UI.Gtk.RawGtk;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ViewTree;
 import Library.UI.View.View;

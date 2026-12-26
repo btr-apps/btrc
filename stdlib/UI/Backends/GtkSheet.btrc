@@ -2,7 +2,7 @@
 
 import Library.Geometry.Rect;
 import Library.UI.Backends.{GtkLibrary, GtkPlacing, GtkSignals};
-import Library.UI.RawGtk;
+import Library.UI.Gtk.RawGtk;
 
 /// The room over the content and the header bar of a window, which only a window of libadwaita has.
 struct WindowCover {

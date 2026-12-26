@@ -2,7 +2,7 @@
 
 import Library.UI.Backends.GtkLibrary;
 import Library.UI.Input.{HeldKeys, Keymap};
-import Library.UI.RawGtk;
+import Library.UI.Gtk.RawGtk;
 
 /// X11's numbers of the keys that write nothing, which Wayland uses too. Each key of the number pad has one of its own.
 const u32 KEY_F1 = 0xFFBE;
