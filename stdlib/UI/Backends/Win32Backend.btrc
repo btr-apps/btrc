@@ -341,6 +341,11 @@ public class Win32Backend implements IUIBackend, IFrameCapture {
 	}
 
 	public void showWindow() {
+		UISession? session = self.live;
+		if (session != null) {
+			// The first picture has to get the graphics card, which takes a while. The window would be empty until then.
+			self.picture.show(session);
+		}
 		self.window.show();
 	}
 

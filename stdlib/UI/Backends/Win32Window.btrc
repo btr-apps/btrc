@@ -52,11 +52,13 @@ public class Win32Window {
 	private const Win32Program program;
 	private i64 owner = -1;
 	private bool isInBackground;
-	/// What `fillAboveContent` works with, for each new size of the window.
+	/// What `fillAboveContent` works with, for each new size of the window, and `fillContent`.
 	private MemoryRange<POINT> corner = MemoryRange.allocate<POINT>(1);
 	private MemoryRange<RECT> line = MemoryRange.allocate<RECT>(1);
 	/// Whether a menu bar is between the title and the content.
 	bool hasBar = false;
+	/// Whether Windows is putting it on the display now, where it has no picture yet.
+	bool isOpening { get; private set; } = false;
 	/// Who takes the messages of the window before Windows does.
 	WindowHandler? follower = null;
 	/// Asks whether the window may close, when a person wants that. Without it, it closes.
@@ -167,20 +169,14 @@ public class Win32Window {
 	/// Shows the window in front and gives it the keys. With `BTRC_GUI_BACKGROUND=1` it is shown behind the others.
 	public void show() {
 		HWND window = self.handle();
-		bool isNew = IsWindowVisible(window) == 0;
-		if (isNew) {
-			// Windows shows white in a window until its first picture is there, so nobody sees it before.
-			setWindowNumber(window, DWMWA_CLOAK, 1);
-		}
+		self.isOpening = IsWindowVisible(window) == 0;
 		if (self.isInBackground) {
 			SetWindowPos(window, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
 		} else {
 			ShowWindow(window, SW_SHOW);
 		}
 		UpdateWindow(window);
-		if (isNew) {
-			setWindowNumber(window, DWMWA_CLOAK, 0);
-		}
+		self.isOpening = false;
 	}
 
 	public void setTitle(string title) {
@@ -212,6 +208,15 @@ public class Win32Window {
 		i32 top = self.corner[0].y - whole.top;
 		self.line[0] = RECT(left, top - 1, left + content.right, top);
 		HDC context = GetWindowDC(window);
+		FillRect(context, self.line, brush);
+		ReleaseDC(window, context);
+	}
+
+	/// Fills the content with `brush`, also where the controls are.
+	void fillContent(Win32Brush brush) {
+		HWND window = self.handle();
+		self.line[0] = GetClientRect(window);
+		HDC context = GetDCEx(window, DCX_CACHE);
 		FillRect(context, self.line, brush);
 		ReleaseDC(window, context);
 	}
