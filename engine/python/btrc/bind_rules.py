@@ -149,9 +149,8 @@ def enum_scalar(ref: RawTypeRef, conv: Convention, unit: RawUnit) -> str:
 
 def find_choice_type(sym: str, unit: RawUnit):
     """Finds a `choice_set` by symbol name, checking ordinary typedefs before C enum tags."""
-    if (td := unit.types.get(sym)) is not None and td.kind == "choice_set":
-        return td
-    return td if (td := unit.tags.get(sym)) is not None and td.kind == "choice_set" else None
+    return next((each for each in (unit.types.get(sym), unit.tags.get(sym)) if each is not None
+                 and each.kind == "choice_set"), None)
 
 
 def resolve_alias(ref: RawTypeRef, unit: RawUnit, conv: Convention, has_specific_handle,

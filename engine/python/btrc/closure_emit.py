@@ -243,10 +243,3 @@ def emit_callable(writer, core: Core, emit) -> tuple[str, int, str]:
     # In this frame it counts nothing: the variables that it takes are there until the statement ends.
     extra |= {"lent": [writer.lent[core]], "made": [writer.hold_temp(core.type, made, False)]}
     return filled(emit.named["lentExpr"]), 0, ""
-
-
-def prepend_closures(writer, text: str) -> str:
-    """Prepends and drains hoisted closure definitions ahead of `text`."""
-    out = "\n\n".join(filter(None, [*writer.closures, text]))
-    writer.closures.clear()
-    return out

@@ -1,0 +1,218 @@
+"""A build after an edit gives what a full build gives: the same C, program, errors and graph.
+
+A build after an edit unpacks only the parts of the saved graph that the edit reaches. A part that it should have
+unpacked and didn't would be noticed by nobody: the build would keep an answer that isn't right any more. So here a
+package goes through a row of random edits with one store and one saved graph all the way, and after each of them the
+same files are built from nothing. `BTRC_EDIT_SEEDS="2 3 4"` makes other rows.
+
+From the repository root:
+    nix develop -c env PYTHONPATH=.:tests:engine/python python3 -B -m unittest tests.test_edits
+"""
+
+import marshal
+import os
+import random
+import shutil
+import tempfile
+import unittest
+from pathlib import Path
+
+from manifests import here, manifest, tables
+
+from btrc import build as builds
+from btrc.queries import DEPENDENCIES, DEPENDENTS, VALUE
+
+SEEDS = [int(seed) for seed in os.environ.get("BTRC_EDIT_SEEDS", "1").split()]
+
+
+class Module:
+    """A module with functions, a class and a generic function, which uses those of the modules that it imports."""
+
+    def __init__(self, package: str, name: str, uses: list["Module"], number: int):
+        self.package, self.name, self.uses, self.note = package, name, uses, ""
+        self.functions = {f"f{number}n{each}": each for each in range(3)}  # and the number that each adds
+        self.size, self.wrong, self.more = number, "", ""
+
+    def text(self) -> str:
+        calls = "".join(f" + {[*each.functions][-1]}(x) + Box{each.name}(x).size() + first{each.name}<i64>(x, 2)"
+                        for each in self.uses)
+        lines = [f"//! A module.{self.note}", "", *(f"import {each.package}.{each.name};" for each in self.uses), self.more, "",
+                 f"public class Box{self.name} {{", "\ti64 side;", f"\tpublic Box{self.name}(i64 side) {{", "\t\tself.side = side;",
+                 "\t}", "\tpublic i64 size() {", f"\t\treturn self.side * {self.size};", "\t}", "}", "",
+                 f"public class Pair{self.name}<T> {{", "\tpublic T one;", "\tpublic T two;",
+                 f"\tpublic Pair{self.name}(T one, T two) {{", "\t\tself.one = one;", "\t\tself.two = two;", "\t}", "}", "",
+                 f"public T first{self.name}<T>(T one, T two) {{", f"\tPair{self.name}<T> both = Pair{self.name}<T>(one, two);",
+                 f"\treturn both.{'two' if self.size % 2 else 'one'};", "}", ""]
+        for place, (name, number) in enumerate(self.functions.items()):
+            lines += [f"public i64 {name}(i64 x) {{", f"\treturn x + {number}{calls if not place else ''};", "}", ""]
+        return "\n".join([*lines, self.wrong, ""])
+
+
+class Edits:
+    """The files of a package, and the edits that they can get."""
+
+    def __init__(self, folder: Path, chance: random.Random):
+        self.folder, self.chance, self.made, self.written = folder, chance, 0, {}
+        self.modules, self.core, self.parts, self.chosen = [], False, [], "One"
+        for _ in range(5):
+            self.a_new_file()
+        self.parts = [self.module("Parts", []), self.module("Parts", [])]
+
+    def module(self, package: str, uses: list[Module]) -> Module:
+        self.made += 1
+        return Module(package, f"M{self.made}", uses, self.made)
+
+    def one(self) -> Module:
+        return self.chance.choice(self.modules + self.parts)
+
+    def users(self, module: Module) -> list[Module]:
+        return [each for each in self.modules if module in each.uses]
+
+    # The edits
+
+    def a_body(self) -> None:
+        module = self.one()
+        module.functions[self.chance.choice([*module.functions])] += 100
+
+    def a_method(self) -> None:
+        self.one().size += 1
+
+    def a_comment(self) -> None:
+        self.one().note += " More."
+
+    def a_new_function(self) -> None:
+        self.made += 1
+        self.one().functions[f"g{self.made}"] = self.made
+
+    def a_renamed_function(self) -> None:
+        module, self.made = self.one(), self.made + 1
+        module.functions[f"r{self.made}"] = module.functions.pop([*module.functions][-1])
+
+    def a_function_less(self) -> None:
+        if len((module := self.one()).functions) > 1:
+            module.functions.popitem()
+
+    def a_new_file(self) -> None:
+        self.modules.append(self.module("Edits", self.chance.sample(self.modules, min(2, len(self.modules)))))
+
+    def a_renamed_file(self) -> None:
+        self.made += 1
+        self.chance.choice(self.modules).name = f"M{self.made}"
+
+    def a_deleted_file(self) -> None:
+        self.modules.remove(gone := self.chance.choice(self.modules[1:]))
+        for each in self.users(gone):
+            each.uses.remove(gone)
+
+    def a_new_import(self) -> None:
+        at = self.chance.randrange(1, len(self.modules))
+        if new := [each for each in self.modules[:at] if each not in self.modules[at].uses]:
+            self.modules[at].uses.append(self.chance.choice(new))
+
+    def an_import_less(self) -> None:
+        if (module := self.chance.choice(self.modules)).uses:
+            module.uses.pop()
+
+    def another_package(self) -> None:
+        """The manifest and an import say that the package uses another one, or no longer."""
+        part, using = self.parts[0], self.users(self.parts[0])
+        for each in using or [self.modules[-1]]:
+            (each.uses.remove if using else each.uses.append)(part)
+
+    def another_file_for_a_module(self) -> None:
+        self.chosen = "Two" if self.chosen == "One" else "One"
+
+    def a_package_of_btrc(self) -> None:
+        self.core = not self.core
+
+    def a_mistake(self) -> None:
+        self.chance.choice(self.modules).wrong = self.chance.choice([
+            "public i64 wrong() {\n\treturn true;\n}", "public i64 wrong() {\n\treturn missing();\n}", "public i64 wrong( {",
+            "import Edits.Nowhere;"])
+
+    def a_deleted_file_that_is_used(self) -> None:
+        if used := [each for each in self.modules if self.users(each)]:
+            self.chance.choice(used).wrong = "deleted"
+
+    def save(self) -> None:
+        """Writes the files that differ now."""
+        uses = {"Parts": "../Parts"} if self.users(self.parts[0]) else {}
+        system = here()
+        files = {
+            "Edits/btrc.toml": manifest("Edits", *["Library.Core"] * self.core, folders=uses)
+            + f'\n[[platform.modules]]\nmodule = "Edits.Chosen"\nos = ["{system}"]\nfile = "{self.chosen}.btrc"\n',
+            "Parts/btrc.toml": manifest("Parts"),
+            "Edits/One.btrc": "public i64 chosen() {\n\treturn 1;\n}\n", "Edits/Two.btrc": "public i64 chosen() {\n\treturn 2;\n}\n",
+            **{f"{each.package}/{each.name}.btrc": each.text() for each in self.modules + self.parts if each.wrong != "deleted"}}
+        last = self.modules[-1]
+        slots = "\tSlotPool<i64> slots = SlotPool<i64>(4);\n\tConsole.print(slots.keyOf(0));\n" if self.core else ""
+        files["Edits/Program.btrc"] = "\n".join([
+            "import Edits.Chosen;", f"import Edits.{last.name};", *["import Library.Core.Memory.SlotPool;"] * self.core, "",
+            "void main() {", f"\tConsole.print({[*last.functions][0]}(1) + chosen());", f"{slots}}}", ""])
+        for name in self.written.keys() - files:
+            (self.folder / name).unlink()
+        for name, text in files.items():
+            if self.written.get(name) != text:
+                (self.folder / name).parent.mkdir(exist_ok=True)
+                (self.folder / name).write_text(text)
+        self.written = files
+
+    def repair(self) -> None:
+        for each in self.modules:
+            each.wrong = ""
+
+
+KINDS = [name for name, each in vars(Edits).items() if name.startswith(("a_", "an_", "another_"))]
+
+
+class EditsGiveWhatAFullBuildGives(unittest.TestCase):
+    def test_a_row_of_random_edits(self) -> None:
+        for seed in SEEDS:
+            with self.subTest(seed=seed), tempfile.TemporaryDirectory(prefix="btrc-edits-") as folder:
+                self.row(Path(folder).resolve(), random.Random(seed))
+
+    def row(self, folder: Path, chance: random.Random) -> None:
+        edits, package = Edits(folder, chance), folder / "Edits"
+        edits.save()
+        self.same(package, folder, "the first build")
+        kinds = KINDS * 2
+        chance.shuffle(kinds)
+        for number, kind in enumerate(kinds):
+            getattr(edits, kind)()
+            edits.save()
+            self.same(package, folder, f"edit {number}, {kind}, after {kinds[max(0, number - 3):number]}")
+            if chance.random() < 0.6:  # otherwise the next edit is made while this one is wrong
+                edits.repair()
+
+    def same(self, package: Path, folder: Path, what: str) -> None:
+        found = self.made(package, folder / "store")
+        (package / "build").rename(folder / "kept")
+        # What a full build does for a declaration that hasn't changed since the last one is in the store of full builds.
+        wanted = self.made(package, folder / "full")
+        shutil.rmtree(package / "build")
+        (folder / "kept").rename(package / "build")
+        for part, right in wanted.items():
+            now = found[part]
+            if isinstance(right, dict):  # only the files or the nodes that differ, since there are thousands of them
+                differ = sorted((name for name in now | right if now.get(name) != right.get(name)), key=repr)[:3]
+                now, right = ([[name, each.get(name)] for name in differ] for each in (now, right))
+            self.assertEqual(now, right, f"{part} after {what}")
+
+    def made(self, package: Path, store: Path) -> dict:
+        result = builds.build(package, store, jobs=4)
+        folder, right = package / "build" / here(), not result.diagnostics
+        graph = {}
+        if right:
+            _, (parts, _) = builds.kept(builds.state_path(str(package), here()), whole=True)
+            for part in parts.values():
+                graph |= marshal.loads(part)
+        return {
+            "diagnostics": sorted(result.diagnostics),
+            "C": {str(file.relative_to(folder)): file.read_text() for file in sorted(folder.rglob("*.[ch]"))} if right else {},
+            "program": Path(result.executable).read_bytes() if right else b"",
+            "graph": {node: [entry[VALUE], sorted(map(repr, entry[DEPENDENCIES])), sorted(map(repr, entry[DEPENDENTS]))]
+                      for node, entry in graph.items()}}
+
+
+if __name__ == "__main__":
+    unittest.main()
