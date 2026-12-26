@@ -368,9 +368,10 @@ void speakState(GtkObject widget, i64 state, bool? isOn) {
 	}
 }
 
-/// The properties that change what a screen reader calls a node of this `kind`.
+/// The properties that change what a screen reader calls a node of this `kind`. An opener has a name from the start, when a new node says
+/// only that it's enabled.
 u64 nameBits(ControlKind kind) {
-	return PROP_BIT_ARIA_LABEL | PROP_BIT_TITLE | (kind == ControlKind.Disclosure ? PROP_BIT_CHECKED : 0);
+	return PROP_BIT_ARIA_LABEL | PROP_BIT_TITLE | (kind == ControlKind.Disclosure ? PROP_BIT_CHECKED | PROP_BIT_ENABLED : 0);
 }
 
 /// What a screen reader calls `node`: the app's name, or for the button that opens a row GTK's own word in the language of the person.

@@ -1,0 +1,57 @@
+//! GtkRows: while a list has the keys, GTK's focus is at the row that a person has chosen last, as in GTK's own lists.
+//!
+//! A screen reader says what has the focus. So it says the list when a person goes there with Tab, and then each row that an arrow leads to.
+//! For the session the list has the keys all the time.
+
+import Library.Core.Collections.{Handle, HandleMap};
+import Library.UI.Backends.{GtkPeers, GtkWindow};
+import Library.UI.Items.ShownItem;
+import Library.UI.Tree.{ControlHost, FocusScopes};
+import Library.UI.View.View;
+
+class GtkRows {
+	/// The row that has GTK's focus, or none.
+	private Handle<View> focused = Handle();
+	/// The row that was chosen last since `follow`, or none.
+	private Handle<View> chosen = Handle();
+	/// Whether the widget with the focus shows another item now, which nobody has chosen.
+	private bool isLeft = false;
+
+	/// Takes that `cell` shows another item, or one that is chosen now.
+	void take(Handle<View> cell, bool isChosen) {
+		if (isChosen) {
+			self.chosen = cell;
+		} else if (cell == self.focused) {
+			self.isLeft = true;
+		}
+	}
+
+	/// Another node has got the keys. If it's a `list` with a chosen row in view, that row gets the focus.
+	void begin(HandleMap<View, NodePeer> peers, ControlHost? host, Handle<View> list) {
+		self.focused = Handle();
+		if (host == null || !isListOf(host, list)) {
+			return;
+		}
+		for (i64 slot = 0; slot < peers.slotCount; slot += 1) {
+			if (peers.valueAt(slot).isChosen == true && FocusScopes.isIn(host.tree, peers.handleAt(slot), list)) {
+				self.chosen = peers.handleAt(slot);
+			}
+		}
+	}
+
+	/// Moves GTK's focus to what was chosen in the frame, if the `list` has the keys.
+	void follow(HandleMap<View, NodePeer> peers, ControlHost? host, Handle<View> list, GtkWindow? window) {
+		Handle<View> row = self.chosen;
+		bool isLeft = self.isLeft;
+		self.chosen = Handle();
+		self.isLeft = false;
+		if (row.isNone && !isLeft || host == null || !host.tree.isValid(list) || !isListOf(host, list)) {
+			return;
+		}
+		bool isInList = host.tree.isValid(row) && FocusScopes.isIn(host.tree, row, list);
+		if (isInList || isLeft) {
+			self.focused = isInList ? row : Handle();
+			window?.focus(peers[isInList ? row : list].widget);
+		}
+	}
+}

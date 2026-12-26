@@ -564,7 +564,7 @@ symbols = [
 	"gtk_widget_paintable_new", "gtk_widget_set_visible", "gtk_widget_get_visible", "gtk_widget_should_layout", "gtk_widget_get_mapped",
 	"gtk_widget_set_sensitive", "gtk_widget_set_opacity", "gtk_widget_set_hexpand", "gtk_widget_set_vexpand", "gtk_widget_set_valign", "gtk_widget_set_halign", "GTK_ALIGN_END",
 	"gtk_widget_get_first_child", "gtk_widget_get_next_sibling", "gtk_widget_get_direction", "gtk_widget_set_direction", "GTK_TEXT_DIR_NONE", "GTK_TEXT_DIR_LTR", "GTK_TEXT_DIR_RTL",
-	"GTK_ALIGN_START", "GTK_ALIGN_CENTER", "gtk_widget_set_overflow", "GTK_OVERFLOW_HIDDEN", "gtk_widget_grab_focus",
+	"GTK_ALIGN_START", "GTK_ALIGN_CENTER", "gtk_widget_set_overflow", "GTK_OVERFLOW_HIDDEN", "gtk_widget_grab_focus", "gtk_widget_set_focusable",
 	"gtk_widget_activate", "gtk_widget_add_css_class", "gtk_widget_has_css_class", "gtk_widget_remove_css_class", "gtk_widget_set_parent",
 	"gtk_widget_unparent", "gtk_widget_get_parent", "gtk_widget_get_width", "gtk_widget_get_height", "gtk_widget_measure", "gtk_widget_size_allocate",
 	"gtk_widget_queue_allocate", "gtk_widget_queue_resize", "gtk_widget_compute_point", "gtk_widget_compute_bounds", "gtk_widget_create_pango_layout",
@@ -580,7 +580,7 @@ symbols = [
 	"GTK_INTERFACE_CONTRAST_NO_PREFERENCE", "GTK_INTERFACE_COLOR_SCHEME_DARK", "GTK_INTERFACE_COLOR_SCHEME_LIGHT",
 	"gtk_style_context_add_provider_for_display", "gtk_accessible_say_text", "gtk_accessible_say_place", "gtk_accessible_say_state",
 	"gtk_accessible_say_number", "gtk_accessible_reset_relation", "gtk_accessible_reset_state", "gtk_accessible_reset_property",
-	"GTK_ACCESSIBLE_RELATION_POS_IN_SET", "GTK_ACCESSIBLE_RELATION_SET_SIZE", "GTK_ACCESSIBLE_STATE_SELECTED", "GTK_ACCESSIBLE_STATE_EXPANDED", "GTK_ACCESSIBLE_STATE_HIDDEN",
+	"GTK_ACCESSIBLE_RELATION_POS_IN_SET", "GTK_ACCESSIBLE_RELATION_LABELLED_BY", "gtk_accessible_say_label", "GTK_ACCESSIBLE_RELATION_SET_SIZE", "GTK_ACCESSIBLE_STATE_SELECTED", "GTK_ACCESSIBLE_STATE_EXPANDED", "GTK_ACCESSIBLE_STATE_HIDDEN",
 	"GTK_ACCESSIBLE_PROPERTY_LEVEL", "GTK_ACCESSIBLE_ROLE_OPTION", "GTK_ACCESSIBLE_ROLE_TREE_ITEM", "GTK_ACCESSIBLE_ROLE_LIST", "gtk_test_accessible_check_number", "gtk_widget_get_realized",
 	"gtk_viewport_set_scroll_to_focus", "g_set_prgname", "g_set_application_name", "g_get_application_name", "g_key_file_new", "g_key_file_load_from_file", "g_key_file_has_group",
 	"g_key_file_get_locale_string", "g_application_id_is_valid", "g_application_new", "g_application_register",
@@ -752,6 +752,8 @@ gtk_accessible_get_at_context = { result = "owned" }
 gtk_css_provider_new = { thread = "ui", result = "owned" }
 gtk_accessible_say_text = { of = "gtk_accessible_update_property", variadic = ["const char *", "int"] }
 gtk_accessible_say_place = { of = "gtk_accessible_update_relation", variadic = ["int", "int", "int", "int"] }
+# The labels end with a null, and the relations with -1.
+gtk_accessible_say_label = { of = "gtk_accessible_update_relation", variadic = ["GtkAccessible *", "void *", "int"], parameters = { varg1 = "null" } }
 gtk_accessible_say_state = { of = "gtk_accessible_update_state", variadic = ["int", "int"] }
 gtk_accessible_say_number = { of = "gtk_accessible_update_property", variadic = ["int", "int"] }
 gtk_test_accessible_check_number = { of = "gtk_test_accessible_check_relation", variadic = ["int"] }

@@ -9,7 +9,7 @@ import Library.Commands.{Command, Commands};
 import Library.Core.Collections.{Handle, HandleMap};
 import Library.Geometry.{Point, Rect};
 import Library.Image.Color;
-import Library.UI.Backends.{GtkCapture, GtkControls, GtkDrawing, GtkFrames, GtkInput, GtkLibrary, GtkLooks, GtkPeers, GtkPlacing, GtkProgram, GtkReader, GtkSheet, GtkSignals, GtkSliders, GtkText, GtkWindow, UIBackend};
+import Library.UI.Backends.{GtkCapture, GtkControls, GtkDrawing, GtkFrames, GtkInput, GtkLibrary, GtkLooks, GtkPeers, GtkPlacing, GtkProgram, GtkReader, GtkRows, GtkSheet, GtkSignals, GtkSliders, GtkText, GtkWindow, UIBackend};
 import Library.UI.ControlCatalog;
 import Library.UI.FrameBuffer;
 import Library.UI.IconCatalog;
@@ -47,6 +47,7 @@ public class GtkBackend implements IUIBackend, IFrameCapture {
 	private Vector<Handle<View>> scrollers = [];
 	/// The node that has the keys in GTK's window, or none.
 	private Handle<View> focusShown = Handle();
+	private const GtkRows rows = GtkRows();
 	private Handle<View> windowNode = Handle();
 	private const GtkLooks looks;
 	private const GtkTextMeasurer labelTexts;
@@ -213,6 +214,7 @@ public class GtkBackend implements IUIBackend, IFrameCapture {
 				self.askForFrame();
 			}
 			session.showFrame(seenAt);
+			self.rows.follow(self.peers, self.eventHost, self.focusShown, self.window);
 		}
 	}
 
@@ -234,6 +236,7 @@ public class GtkBackend implements IUIBackend, IFrameCapture {
 		UISession? session = self.session;
 		if (session != null && !session.isClosed) {
 			session.sync();
+			self.rows.follow(self.peers, self.eventHost, self.focusShown, self.window);
 		}
 	}
 
@@ -399,6 +402,12 @@ public class GtkBackend implements IUIBackend, IFrameCapture {
 		return peer != null && isGtkControl(peer.kind);
 	}
 
+	private bool takesKeys(Handle<View> node) {
+		NodePeer? peer = self.peers[node];
+		ControlHost? host = self.eventHost;
+		return peer != null && host != null && controlIsFocusable(peer.kind) && host.handlers[node].key != null;
+	}
+
 	/// Whether the keys go to a field in which a person types.
 	bool isTyping {
 		get {
@@ -407,14 +416,14 @@ public class GtkBackend implements IUIBackend, IFrameCapture {
 		}
 	}
 
-	/// The node of the control that has the keys in GTK's window, or none.
+	/// The node that has the keys in GTK's window: a control, or a list or a canvas that does something with them. None for another.
 	private Handle<View> focusedNode() {
 		GtkWindow? window = self.window;
 		GtkObject? at = window == null || window.isClosed ? null : gtk_window_get_focus(window.widget);
 		while (at != null) {
 			// A field has the keys in a widget of its own.
 			Handle<View>? node = self.nodes[at.rawAddress()];
-			if (node != null && self.isControl(node)) {
+			if (node != null && (self.isControl(node) || self.takesKeys(node))) {
 				return node;
 			}
 			at = gtk_widget_get_parent(at);
@@ -797,14 +806,16 @@ public class GtkBackend implements IUIBackend, IFrameCapture {
 		self.moveDocument(handle, scroll);
 	}
 
-	/// Gives the keys to the widget of `handle` when it has got the focus, and to the window when it has lost it.
+	/// Gives the keys to the widget of `handle` when it has got the focus, and to the window when it has lost it. What a list or a canvas
+	/// does with them says the session. Its widget has them for the screen reader.
 	private void showFocus(Handle<View> handle, NodePeer peer, bool isFocused) {
 		GtkWindow? window = self.window;
 		if (window == null || window.isClosed || isFocused == (self.focusShown == handle)) {
 			return;
 		}
 		self.focusShown = isFocused ? handle : Handle();
-		window.focus(isFocused && isGtkControl(peer.kind) ? peer.widget : null);
+		window.focus(isFocused && peer.kind != ControlKind.WebView ? peer.widget : null);
+		self.rows.begin(self.peers, self.eventHost, self.focusShown);
 	}
 
 	public void updateProps(ViewTree tree, Handle<View> handle, u64 dirtyMask) {
@@ -836,7 +847,9 @@ public class GtkBackend implements IUIBackend, IFrameCapture {
 		if ((dirtyMask & PROP_BIT_ENABLED) != 0) {
 			gtk_widget_set_sensitive(peer.widget, tree.isEnabled(handle) ? 1 : 0);
 		}
-		peer.syncItem(self.eventHost, handle, dirtyMask);
+		if (peer.syncItem(self.peers, self.eventHost, handle, dirtyMask)) {
+			self.rows.take(handle, peer.isChosen);
+		}
 		if ((dirtyMask & nameBits(kind)) != 0 && kind != ControlKind.Window) {
 			speak(peer.widget, readerNameOf(tree, handle, kind));
 		}

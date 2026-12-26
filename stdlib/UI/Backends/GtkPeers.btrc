@@ -164,9 +164,8 @@ class NodePeer {
 	/// The classes that say what its text is for, and in which color of the theme.
 	private string font = "";
 	private string ink = "";
-	/// The font of the app's own that a control has, and whether it was given any font yet.
+	/// The font of the app's own that a control has.
 	private TextFont? ownFont = null;
-	private bool hasFont = false;
 	private string role = "";
 	private string action = "";
 	private string mark = "";
@@ -174,6 +173,10 @@ class NodePeer {
 	private const Vector<KeptHandler> handlers = [];
 	/// The key of the item that a screen reader has been told of, if it shows one of a list.
 	private u64? itemKey = null;
+	/// Whether it has the role of a list or of a row.
+	private bool hasRole = false;
+	/// Whether that item is in the selection.
+	bool isChosen { get; private set; } = false;
 
 	private NodePeer(ControlKind kind, GtkObject widget, PlacedBox? box, ScrollPeer? scroll, GtkDrawing? drawing, SegmentPeer? segments) {
 		self.kind = kind;
@@ -231,36 +234,63 @@ class NodePeer {
 		segments.chosen = tree.selectedIndexOf(node);
 	}
 
-	/// Tells a screen reader which item of a list it shows, or that it shows none any more, when that has changed.
-	void syncItem(ControlHost? host, Handle<View> node, u64 dirtyMask) {
-		if (host == null) {
-			return;
+	/// Says to a screen reader that it's a list, or a row of one. GTK takes that only from a widget that isn't in a window, so one that
+	/// comes while the window is shown leaves its box for a moment.
+	private void giveRole(i64 role) {
+		self.hasRole = true;
+		GtkObject? around = gtk_widget_get_realized(self.widget) == 0 ? null : gtk_widget_get_parent(self.widget);
+		if (around != null) {
+			gtk_widget_unparent(self.widget);
 		}
-		if (self.scroll != null && isListOf(host, node) && gtk_widget_get_realized(self.widget) == 0) {
-			setChoice(self.widget, "accessible-role", GTK_ACCESSIBLE_ROLE_LIST());
+		setChoice(self.widget, "accessible-role", role);
+		if (around != null) {
+			gtk_widget_set_parent(self.widget, around);
+		}
+	}
+
+	/// Tells a screen reader which item of a list it shows, or that it shows none any more, when that has changed. True if it shows another
+	/// item than before, or one that has just been chosen.
+	bool syncItem(HandleMap<View, NodePeer> peers, ControlHost? host, Handle<View> node, u64 dirtyMask) {
+		if (host == null) {
+			return false;
+		}
+		if (self.scroll != null && !self.hasRole && isListOf(host, node)) {
+			self.giveRole(GTK_ACCESSIBLE_ROLE_LIST());
 		}
 		if ((dirtyMask & PROP_BIT_ITEM) == 0) {
-			return;
+			return false;
 		}
 		ShownItem? item = shownItemOf(host, node);
 		u64? before = self.itemKey;
 		if (item == null && before == null) {
-			return;
+			return false;
 		}
+		bool wasChosen = self.isChosen;
+		self.isChosen = item.isSelected == true;
 		self.itemKey = item.key;
 		// For a screen reader the item before leaves the window, and another one comes. So its focus doesn't stay at the widget.
 		bool isOther = before != null && before != item.key;
 		if (isOther) {
 			speakState(self.widget, GTK_ACCESSIBLE_STATE_HIDDEN(), true);
 		}
-		if (item != null && gtk_widget_get_realized(self.widget) == 0) {
+		if (item != null && !self.hasRole) {
 			// GTK names these two by all texts in them when a screen reader asks, and a "list item" by none.
-			setChoice(self.widget, "accessible-role", item.level == null ? GTK_ACCESSIBLE_ROLE_OPTION() : GTK_ACCESSIBLE_ROLE_TREE_ITEM());
+			self.giveRole(item.level == null ? GTK_ACCESSIBLE_ROLE_OPTION() : GTK_ACCESSIBLE_ROLE_TREE_ITEM());
+			gtk_widget_set_focusable(self.widget, 1);
+		}
+		if (before == null && item.level != null) {
+			// The button that opens a row has a name too, which isn't a part of the row's.
+			Handle<View> opener = openerIn(host.tree, node);
+			GtkObject? content = opener.isNone ? null : peers[host.tree.nextSiblingOf(opener)].widget;
+			if (content != null) {
+				gtk_accessible_say_label(self.widget, code(GTK_ACCESSIBLE_RELATION_LABELLED_BY()), content, -1);
+			}
 		}
 		speakItem(self.widget, item);
 		if (isOther) {
 			speakState(self.widget, GTK_ACCESSIBLE_STATE_HIDDEN(), false);
 		}
+		return isOther || self.isChosen && !wasChosen;
 	}
 
 	/// Makes GTK's widgets for a node of `kind`. The node of a window takes the window's box `root`.
@@ -271,6 +301,7 @@ class NodePeer {
 		}
 		if (kind == ControlKind.Canvas) {
 			GtkDrawing drawing = GtkDrawing(looks);
+			gtk_widget_set_focusable(drawing.widget, 1);
 			return NodePeer(kind, drawing.widget, null, null, drawing, null);
 		}
 		if (kind == ControlKind.Image) {
@@ -352,8 +383,7 @@ class NodePeer {
 
 	/// Shows a text in the font of the class `name`, or in one of the app's `own`.
 	private void setFont(string name, TextFont? own) {
-		bool isOther = self.hasFont && (name != self.font || own != self.ownFont);
-		self.hasFont = true;
+		bool isOther = name != self.font || own != self.ownFont;
 		self.ownFont = own;
 		self.font = swapClass(self.widget, self.font, name);
 		if (isOther) {
@@ -493,9 +523,25 @@ struct NodePlace {
 	const PlacedBox? box;
 }
 
+/// The button in `node` that opens and closes a row of a tree, or none.
+Handle<View> openerIn(ViewTree tree, Handle<View> node) {
+	if (tree.kindOf(node) == ControlKind.Disclosure) {
+		return node;
+	}
+	Handle<View> child = tree.firstChildOf(node);
+	while (tree.isValid(child)) {
+		Handle<View> found = openerIn(tree, child);
+		if (!found.isNone) {
+			return found;
+		}
+		child = tree.nextSiblingOf(child);
+	}
+	return Handle();
+}
+
 /// Tells a screen reader which items the widgets of `peers` show.
 void syncItems(HandleMap<View, NodePeer> peers, ControlHost host) {
 	for (i64 slot = 0; slot < peers.slotCount; slot += 1) {
-		peers.valueAt(slot)?.syncItem(host, peers.handleAt(slot), PROP_BIT_ITEM);
+		peers.valueAt(slot)?.syncItem(peers, host, peers.handleAt(slot), PROP_BIT_ITEM);
 	}
 }
