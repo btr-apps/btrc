@@ -50,7 +50,7 @@ public class Appearance {
 		if (self.person.textSize == 1.0 || room.height == 0.0 || !holdsText(piece)) {
 			return room;
 		}
-		f64 height = Math.max(0.0, room.height + self.text(Font.Body, TextUse.Control, part).line * (self.person.textSize - 1.0));
+		f64 height = Math.max(0.0, room.height + self.text(piece, Font.Body, TextUse.Control, part).line * (self.person.textSize - 1.0));
 		// What is as wide as it's high, such as a button with only an icon, stays so.
 		return Room(height, room.padding, room.gap, room.across, room.width == room.height ? height : room.width);
 	}
@@ -93,18 +93,18 @@ public class Appearance {
 		return self.theme.mixing();
 	}
 
-	/// How a text for `role` is set.
-	public TextStyle text(Font role, TextUse use, Part part) {
-		TextStyle style = self.theme.text(role, use, part);
+	/// How a text for `role` is set on `piece`.
+	public TextStyle text(Piece piece, Font role, TextUse use, Part part) {
+		TextStyle style = self.theme.text(piece, role, use, part);
 		if (!self.person.boldText) {
 			return style;
 		}
 		return TextStyle(style.face, style.size, style.line, Math.min(HEAVIEST, style.weight + BOLDER), style.tracking, style.wordSpace, style.cut, style.hasEqualDigits);
 	}
 
-	/// How `icon` is drawn, as large as the person's texts are.
-	public Glyph glyph(IconKind icon, Part part) {
-		Glyph glyph = self.theme.glyph(icon, part);
+	/// How `icon` is drawn on `piece`, as large as the person's texts are.
+	public Glyph glyph(Piece piece, IconKind icon, Part part) {
+		Glyph glyph = self.theme.glyph(piece, icon, part);
 		f64 larger = self.person.textSize;
 		return larger == 1.0 ? glyph : Glyph(glyph.icon, glyph.size * larger, glyph.form, glyph.stroke * larger, glyph.cut);
 	}
@@ -143,6 +143,7 @@ public class Appearance {
 		next.melts = 0.0;
 		next.text = self.paint(colors.text, part);
 		next.icon = null;
+		next.quiet = null;
 		next.edge = line == null ? null : self.outline(look.edge || look.line, line, piece, part);
 		next.line = null;
 		next.ring = null;

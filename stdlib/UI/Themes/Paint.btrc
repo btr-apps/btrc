@@ -92,8 +92,9 @@ public struct Paint {
 /// On which side of the outline a line lies. One that is outside takes no room in the layout.
 public enum EdgeSide : u8 { Inside = 0, Outside = 1 }
 
-/// Which part of the outline a line follows. `Start` is where a person begins to read.
-public enum EdgeSpan : u8 { All = 0, Top = 1, Bottom = 2, Start = 3, End = 4 }
+/// Which part of the outline a line follows. `Start` is where a person begins to read. The last three are for rows below each other that share
+/// one outline: `NoBottom` for the first, `Sides` for those between, and `NoTop` for the last.
+public enum EdgeSpan : u8 { All = 0, Top = 1, Bottom = 2, Start = 3, End = 4, Sides = 5, NoBottom = 6, NoTop = 7 }
 
 /// A line along the outline. It's at least one pixel of the display wide, however small `width` is, so a hairline of 0.5 points is sharp on
 /// every display.
@@ -104,7 +105,7 @@ public struct Edge {
 	/// The room between the line and the surface, as a focus ring has it.
 	public const f64 gap;
 	public const EdgeSpan span;
-	/// How much shorter the line is at each of its ends, in points, as below a row whose text doesn't begin at the edge.
+	/// How much shorter the line is at each of its ends, in points, as below a row whose text doesn't begin at the edge. Then its ends are round.
 	public const f64 inset;
 
 	public Edge(Paint paint, f64 width, EdgeSide side = EdgeSide.Inside, f64 gap = 0.0, EdgeSpan span = EdgeSpan.All, f64 inset = 0.0) {

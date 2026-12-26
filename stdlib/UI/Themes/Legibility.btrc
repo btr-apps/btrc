@@ -71,15 +71,18 @@ public class Legibility {
 			Piece piece = Piece(number);
 			if (isShown(piece)) {
 				for role in rolesOf(piece) {
-					self.askStates(shown, piece, role, mode);
+					for meaning in meaningsOf(piece) {
+						self.askStates(shown, piece, role, meaning, mode);
+					}
 				}
 			}
 		}
 	}
 
-	private void askStates(Appearance shown, Piece piece, Role role, ThemeMode mode) {
+	private void askStates(Appearance shown, Piece piece, Role role, Meaning meaning, ThemeMode mode) {
 		Part part = self.theme.part(piece, 120.0, mode);
 		part.role = role;
+		part.meaning = meaning;
 		part.value = 0.5;
 		for pointer in [0, HOVERED, PRESSED, HOVERED | PRESSED, OPEN, TARGET] {
 			part.isHovered = (pointer & HOVERED) != 0;
@@ -195,9 +198,10 @@ public class Legibility {
 		Unreadable? next = worst;
 		for (i64 end = 0; end < 2; end += 1) {
 			next = self.worse(next, piece, part, through(seen(look.text, ground, f64(end), isSolid), below, look.opacity), shown, least);
-			Paint? icon = look.icon;
-			if (icon != null) {
-				next = self.worse(next, piece, part, through(seen(icon, ground, f64(end), isSolid), below, look.opacity), shown, least);
+			for paint in [look.icon, look.quiet] {
+				if (paint != null) {
+					next = self.worse(next, piece, part, through(seen(paint, ground, f64(end), isSolid), below, look.opacity), shown, least);
+				}
 			}
 		}
 		return next;
@@ -304,11 +308,16 @@ Vector<Role> rolesOf(Piece piece) {
 	switch (piece) {
 		case Piece.Button:
 			return [Role.Main, Role.Plain, Role.Quiet, Role.Danger, Role.Send];
-		case Piece.MenuItem, Piece.Badge, Piece.Message:
+		case Piece.MenuItem:
 			return [Role.Plain, Role.Danger];
 		default:
 			return [Role.Plain];
 	}
+}
+
+/// What `piece` can be about.
+Vector<Meaning> meaningsOf(Piece piece) {
+	return piece == Piece.Badge || piece == Piece.Message ? [Meaning.None, Meaning.Info, Meaning.Done, Meaning.Warning, Meaning.Failed] : [Meaning.None];
 }
 
 /// A shape that's filled as far as something is on or done.
@@ -341,6 +350,7 @@ f64 leastContrast(Piece piece, ThemeMode mode) {
 /// The state of `part` in words.
 string stateIn(Part part) {
 	Vector<string> words = [f"{part.role}", f"{part.scale}"];
+	note(words, f"{part.meaning}", part.meaning != Meaning.None);
 	note(words, "disabled", !part.isEnabled);
 	note(words, "on", part.isOn);
 	note(words, "mixed", part.isMixed);

@@ -103,7 +103,9 @@ public class Redmond extends DrawnTheme {
 	private const Move knob = Move.along(0.367, Curve.bezier(0.1, 0.9, 0.2, 1.0));
 	private const Move travel = Move.along(0.25, Curve.bezier(0.55, 0.55, 0.0, 1.0));
 
-	private const Typeface sans = Typeface("Selawik");
+	/// The free font has the widths of the one in Windows, but its strong letters run a little wider.
+	private const Typeface regular = Typeface("Selawik", onWindows = "Segoe UI Variable");
+	private const Typeface strong = Typeface("Selawik", onWindows = "Segoe UI Variable", tracking = -0.0115);
 
 	public Redmond() {
 		super();
@@ -236,12 +238,11 @@ public class Redmond extends DrawnTheme {
 
 	/// The knob gets larger under the pointer. Under a finger it gets longer, toward the middle of the track.
 	public override Look switchThumb(Part part) {
-		f64 toMiddle = part.isOn == part.isRightToLeft ? 1.5 : -1.5;
 		Look look = Look.on(self.paint(part, !part.isEnabled ? DISABLED : part.isOn ? ON_ACCENT : SECONDARY), self.paint(part, TEXT), part.height / 2.0);
 		if (part.isOn && part.isEnabled) {
 			look = look.bordered(Edge(self.roundLight(part, part.height), 1.0));
 		}
-		return part.isPressed ? look.grown(5.0, 2.0).moved(x = toMiddle) : part.isHovered ? look.grown(2.0, 2.0) : look;
+		return part.isPressed ? look.grown(5.0, 2.0).moved(x = part.isOn ? -1.5 : 1.5) : part.isHovered ? look.grown(2.0, 2.0) : look;
 	}
 
 	public override Look sliderTrack(Part part) {
@@ -346,7 +347,7 @@ public class Redmond extends DrawnTheme {
 
 	/// The lower part is as dark as the edge of the window and holds the buttons.
 	public override Look dialog(Part part) {
-		Paint ground = Paint.gradient(part.color(DIALOG), part.color(BASE), 90.0, length = 0.0, start = Math.max(0.0, part.height - DIALOG_BUTTONS));
+		Paint ground = Paint.gradient(part.color(DIALOG), part.color(BASE), 90.0, length = 0.5, start = Math.max(0.0, part.height - DIALOG_BUTTONS));
 		Look look = Look.on(ground, self.paint(part, TEXT), OPEN).withQuiet(self.paint(part, SECONDARY));
 		return self.inset(look, self.paint(part, DIALOG_LINE)).shadowed(part.isDark ? self.dialogDepthInDark : self.dialogDepth);
 	}
@@ -395,7 +396,10 @@ public class Redmond extends DrawnTheme {
 		switch (piece) {
 			case Piece.Dialog:
 				return self.look(piece, part).faded(0.0, 1.05);
-			case Piece.Menu, Piece.Popover:
+			case Piece.Menu:
+				// It unrolls from half its height, out from under the button that opened it.
+				return self.look(piece, part).faded(0.0).grown(-2.0, -2.0 - part.height / 2.0).moved(y = -part.height / 4.0);
+			case Piece.Popover:
 				return self.look(piece, part).faded(0.0).moved(y = -8.0);
 			case Piece.Message:
 				return self.look(piece, part).faded(0.0).moved(y = 24.0);
@@ -446,25 +450,25 @@ public class Redmond extends DrawnTheme {
 	/// Two weights, and the size makes the order. A line in a control is as high as the letters need.
 	public override TextStyle text(Piece piece, Font role, TextUse use, Part part) {
 		if (role == Font.Caption || piece == Piece.Tooltip) {
-			return TextStyle(self.sans, 12.0, 16.0);
+			return TextStyle(self.regular, 12.0, 16.0);
 		}
 		if (piece == Piece.Badge) {
-			return TextStyle(self.sans, 11.0, 14.0);
+			return TextStyle(self.regular, 11.0, 14.0);
 		}
 		if (role == Font.Title && (piece == Piece.Dialog || part.place == Place.Dialog)) {
-			return TextStyle(self.sans, 20.0, 28.0, 600.0, -0.0114);
+			return TextStyle(self.strong, 20.0, 28.0, 600.0);
 		}
 		switch (role) {
 			case Font.LargeTitle:
-				return TextStyle(self.sans, 40.0, 52.0, 600.0, -0.0149);
+				return TextStyle(self.strong, 40.0, 52.0, 600.0);
 			case Font.Title:
-				return TextStyle(self.sans, 28.0, 36.0, 600.0, -0.012);
+				return TextStyle(self.strong, 28.0, 36.0, 600.0);
 			case Font.Headline:
-				return TextStyle(self.sans, 20.0, 28.0, 600.0, -0.0114);
+				return TextStyle(self.strong, 20.0, 28.0, 600.0);
 			case Font.Subheadline:
-				return TextStyle(self.sans, 14.0, 20.0, 600.0, -0.01);
+				return TextStyle(self.strong, 14.0, 20.0, 600.0);
 			default:
-				return TextStyle(self.sans, 14.0, 20.0, piece == Piece.Header ? 600.0 : 400.0, piece == Piece.Header ? -0.01 : 0.0);
+				return piece == Piece.Header ? TextStyle(self.strong, 14.0, 20.0, 600.0) : TextStyle(self.regular, 14.0, 20.0);
 		}
 	}
 
@@ -563,7 +567,7 @@ public class Redmond extends DrawnTheme {
 	private Look opened(Part part, f64 corner) {
 		Look look = Look.on(Paint.through(part.isDark ? self.paneInDark : self.pane), self.paint(part, TEXT), corner).withQuiet(self.paint(part, SECONDARY));
 		Color light = part.color(part.isDark ? Tone(0x2C2C2CF5, 0x2C2C2CF5) : Tone(0xFCFCFCD9, 0xFCFCFCD9));
-		return self.inset(look.light(Paint(light, light, blend = Blend.Luminosity)), self.paint(part, OPENED_LINE));
+		return self.inset(look.light(Paint(light, light, blend = Blend.Luminosity)), self.paint(part, OPENED_LINE)).cutting();
 	}
 
 	/// `look` with two lines around it when it has the focus, so that one of them can be seen on every ground. `outside` is how far the control

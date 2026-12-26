@@ -51,9 +51,13 @@ public struct Look {
 	public f64 higher = 0.0;
 	/// Whether the content gets larger and smaller with the surface, or stays as it is.
 	public bool movesContent = true;
+	/// Whether the content is cut off at the surface, as in a menu that unrolls.
+	public bool cutsContent = false;
 	/// The text, and the icons unless `icon` says something else.
 	public Paint text = Paint.flat(Color.black);
 	public Paint? icon = null;
+	/// What is less important than the text beside it: a placeholder, the keys of a command, a description. Null is the text's.
+	public Paint? quiet = null;
 	/// How much of the whole part can be seen, with all that is in it, from 0 to 1.
 	public f64 opacity = 1.0;
 	/// How large the whole part is drawn, around its middle, and how far from its place, in points and in parts of its own size.
@@ -80,6 +84,13 @@ public struct Look {
 		Look look = Look();
 		look.text = text;
 		return look;
+	}
+
+	/// The same look with another color for what is less important than its text.
+	public Look withQuiet(Paint quiet) {
+		Look next = self;
+		next.quiet = quiet;
+		return next;
 	}
 
 	/// The same look with `amount` of `color` over its ground.
@@ -142,6 +153,13 @@ public struct Look {
 		Look next = self;
 		next.wider = wider;
 		next.higher = higher;
+		return next;
+	}
+
+	/// The same look whose content is seen only inside the surface.
+	public Look cutting() {
+		Look next = self;
+		next.cutsContent = true;
 		return next;
 	}
 

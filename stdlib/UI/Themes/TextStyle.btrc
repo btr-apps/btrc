@@ -9,7 +9,7 @@ public enum TextUse : u8 { Control = 0, Reading = 1, Code = 2 }
 /// A family of fonts for all systems: the one that ships with the theme, and the one to use instead where a system has it. A theme makes each
 /// once.
 ///
-/// A font that stands in for another has other proportions. `size`, `ascent` and `descent` correct that, so that a text of 14 points has the
+/// A font that stands in for another has other proportions. `size`, `ascent`, `descent` and `tracking` correct that, so that a text of 14 points has the
 /// height, the length and the place that it has in the original.
 public class Typeface {
 	/// The family in the theme's package. Its licence allows an app to have it.
@@ -24,8 +24,10 @@ public class Typeface {
 	/// The height of a line above and below the baseline, as part of the text's size. Null is what the font itself says.
 	public const f64? ascent;
 	public const f64? descent;
+	/// How much further its letters stand from each other than the style says, as part of the size. Below 0 they stand closer.
+	public const f64 tracking;
 
-	public Typeface(string shipped, string? onApple = null, string? onWindows = null, string? onAndroid = null, string? onLinux = null, f64 size = 1.0, f64? ascent = null, f64? descent = null) {
+	public Typeface(string shipped, string? onApple = null, string? onWindows = null, string? onAndroid = null, string? onLinux = null, f64 size = 1.0, f64? ascent = null, f64? descent = null, f64 tracking = 0.0) {
 		self.shipped = shipped;
 		self.onApple = onApple;
 		self.onWindows = onWindows;
@@ -34,6 +36,7 @@ public class Typeface {
 		self.size = size;
 		self.ascent = ascent;
 		self.descent = descent;
+		self.tracking = tracking;
 	}
 }
 
