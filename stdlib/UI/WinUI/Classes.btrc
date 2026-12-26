@@ -37,8 +37,8 @@ public class Application extends RuntimeObject {
 		}
 	}
 
-	/// Calls `handler` at each `UnhandledException`, until `offUnhandledException` gets the number that this gives.
-	public i64 onUnhandledException(@ui Function<void(RuntimeObject? sender, UnhandledExceptionEventArgs? e)> handler) {
+	/// Calls `handler` at each `UnhandledException` as long as `handlers` is there, or until `offUnhandledException` gets the number that this gives.
+	public i64 onUnhandledException(RuntimeHandlers handlers, @ui Function<void(RuntimeObject? sender, UnhandledExceptionEventArgs? e)> handler) {
 		KeptObjectObjectHandler kept = KeptObjectObjectHandler(ObjectObjectHandler((IInspectable? value0, IInspectable? value1) => {
 			try {
 				handler(objectOf(value0), unhandledExceptionEventArgsOf(value1));
@@ -48,14 +48,14 @@ public class Application extends RuntimeObject {
 			}
 		}));
 		i64 token = IWinRT_Microsoft_UI_Xaml_IApplication_add_UnhandledException(self.iApplication(), kept.handler);
-		self.keep("UnhandledException", token, kept);
+		handlers.keep(self.object, "UnhandledException", token, kept);
 		return token;
 	}
 
 	/// Takes a handler of `UnhandledException` away.
-	public void offUnhandledException(i64 token) {
+	public void offUnhandledException(RuntimeHandlers handlers, i64 token) {
 		IWinRT_Microsoft_UI_Xaml_IApplication_remove_UnhandledException(self.iApplication(), token);
-		self.drop("UnhandledException", token);
+		handlers.drop(self.object, "UnhandledException", token);
 	}
 
 	/// `DispatcherShutdownMode`.
@@ -128,7 +128,7 @@ public class ApplicationStatics extends RuntimeObject {
 		var (inside, object) = IWinRT_Microsoft_UI_Xaml_IApplicationFactory_CreateInstance(self.iApplicationFactory(), objectOfOuterApplication(kept.handler));
 		around.begin(inside);
 		Application made = Application(asMicrosoft_UI_Xaml_IApplication(madeObject(object, "Microsoft.UI.Xaml.Application")));
-		made.keep("outer", 0, kept);
+		made.keep(kept);
 		return made;
 	}
 }
@@ -380,585 +380,6 @@ public class XamlReaderStatics extends RuntimeObject {
 	}
 }
 
-/// `Microsoft.UI.Xaml.Window`.
-public class Window extends RuntimeObject {
-	private IInspectable? iWindowKept = null;
-	private IInspectable? iWindow2Kept = null;
-
-	public Window(IInspectable object) {
-		super(object);
-	}
-
-	private IInspectable iWindow() {
-		IInspectable part = self.iWindowKept || asMicrosoft_UI_Xaml_IWindow(self.object);
-		self.iWindowKept = part;
-		return part;
-	}
-
-	private IInspectable iWindow2() {
-		IInspectable part = self.iWindow2Kept || asMicrosoft_UI_Xaml_IWindow2(self.object);
-		self.iWindow2Kept = part;
-		return part;
-	}
-
-	/// `Content`.
-	public UIElement? content {
-		get => uiElementOf(IWinRT_Microsoft_UI_Xaml_IWindow_get_Content(self.iWindow()));
-		set {
-			IWinRT_Microsoft_UI_Xaml_IWindow_put_Content(self.iWindow(), value == null ? null : asMicrosoft_UI_Xaml_IUIElement(value.object));
-		}
-	}
-
-	/// Calls `handler` at each `Activated`, until `offActivated` gets the number that this gives.
-	public i64 onActivated(@ui Function<void(RuntimeObject? sender, WindowActivatedEventArgs? args)> handler) {
-		KeptObjectObjectHandler kept = KeptObjectObjectHandler(ObjectObjectHandler((IInspectable? value0, IInspectable? value1) => {
-			try {
-				handler(objectOf(value0), windowActivatedEventArgsOf(value1));
-				return 0;
-			} catch (IError error) {
-				return statusOf(error);
-			}
-		}));
-		i64 token = IWinRT_Microsoft_UI_Xaml_IWindow_add_Activated(self.iWindow(), kept.handler);
-		self.keep("Activated", token, kept);
-		return token;
-	}
-
-	/// Takes a handler of `Activated` away.
-	public void offActivated(i64 token) {
-		IWinRT_Microsoft_UI_Xaml_IWindow_remove_Activated(self.iWindow(), token);
-		self.drop("Activated", token);
-	}
-
-	/// `Title`.
-	public string title {
-		get => textOf(IWinRT_Microsoft_UI_Xaml_IWindow_get_Title(self.iWindow()));
-		set {
-			IWinRT_Microsoft_UI_Xaml_IWindow_put_Title(self.iWindow(), textFor(value));
-		}
-	}
-
-	/// `Activate`.
-	public void activate() {
-		IWinRT_Microsoft_UI_Xaml_IWindow_Activate(self.iWindow());
-	}
-
-	/// `Close`.
-	public void close() {
-		IWinRT_Microsoft_UI_Xaml_IWindow_Close(self.iWindow());
-	}
-
-	/// Calls `handler` at each `Closed`, until `offClosed` gets the number that this gives.
-	public i64 onClosed(@ui Function<void(RuntimeObject? sender, WindowEventArgs? args)> handler) {
-		KeptObjectObjectHandler kept = KeptObjectObjectHandler(ObjectObjectHandler((IInspectable? value0, IInspectable? value1) => {
-			try {
-				handler(objectOf(value0), windowEventArgsOf(value1));
-				return 0;
-			} catch (IError error) {
-				return statusOf(error);
-			}
-		}));
-		i64 token = IWinRT_Microsoft_UI_Xaml_IWindow_add_Closed(self.iWindow(), kept.handler);
-		self.keep("Closed", token, kept);
-		return token;
-	}
-
-	/// Takes a handler of `Closed` away.
-	public void offClosed(i64 token) {
-		IWinRT_Microsoft_UI_Xaml_IWindow_remove_Closed(self.iWindow(), token);
-		self.drop("Closed", token);
-	}
-
-	/// Calls `handler` at each `SizeChanged`, until `offSizeChanged` gets the number that this gives.
-	public i64 onSizeChanged(@ui Function<void(RuntimeObject? sender, WindowSizeChangedEventArgs? args)> handler) {
-		KeptObjectObjectHandler kept = KeptObjectObjectHandler(ObjectObjectHandler((IInspectable? value0, IInspectable? value1) => {
-			try {
-				handler(objectOf(value0), windowSizeChangedEventArgsOf(value1));
-				return 0;
-			} catch (IError error) {
-				return statusOf(error);
-			}
-		}));
-		i64 token = IWinRT_Microsoft_UI_Xaml_IWindow_add_SizeChanged(self.iWindow(), kept.handler);
-		self.keep("SizeChanged", token, kept);
-		return token;
-	}
-
-	/// Takes a handler of `SizeChanged` away.
-	public void offSizeChanged(i64 token) {
-		IWinRT_Microsoft_UI_Xaml_IWindow_remove_SizeChanged(self.iWindow(), token);
-		self.drop("SizeChanged", token);
-	}
-
-	/// `AppWindow`.
-	public AppWindow? appWindow {
-		get => appWindowOf(IWinRT_Microsoft_UI_Xaml_IWindow2_get_AppWindow(self.iWindow2()));
-	}
-}
-
-/// The object as a `Window`. Using it is an error if it isn't one.
-public Window? windowOf(IInspectable? object) {
-	return object == null ? null : Window(object);
-}
-
-/// What the class `Microsoft.UI.Xaml.Window` has for all of its objects, and what makes them.
-public class WindowStatics extends RuntimeObject {
-	private IInspectable? iWindowFactoryKept = null;
-
-	public WindowStatics() {
-		super(factoryOf("Microsoft.UI.Xaml.Window"));
-	}
-
-	private IInspectable iWindowFactory() {
-		IInspectable part = self.iWindowFactoryKept || asMicrosoft_UI_Xaml_IWindowFactory(self.object);
-		self.iWindowFactoryKept = part;
-		return part;
-	}
-
-	/// Makes an object.
-	public Window make() {
-		var (inside, object) = IWinRT_Microsoft_UI_Xaml_IWindowFactory_CreateInstance(self.iWindowFactory(), null); // no object is around this one, so what's inside isn't needed
-		IInspectable made = madeObject(object, "Microsoft.UI.Xaml.Window");
-		return Window(made);
-	}
-}
-
-/// `Microsoft.UI.Xaml.UIElement`.
-public class UIElement extends DependencyObject {
-	private IInspectable? iuiElementKept = null;
-
-	public UIElement(IInspectable object) {
-		super(object);
-	}
-
-	private IInspectable iuiElement() {
-		IInspectable part = self.iuiElementKept || asMicrosoft_UI_Xaml_IUIElement(self.object);
-		self.iuiElementKept = part;
-		return part;
-	}
-
-	/// `XamlRoot`.
-	public XamlRoot? xamlRoot {
-		get => xamlRootOf(IWinRT_Microsoft_UI_Xaml_IUIElement_get_XamlRoot(self.iuiElement()));
-		set {
-			IWinRT_Microsoft_UI_Xaml_IUIElement_put_XamlRoot(self.iuiElement(), value == null ? null : asMicrosoft_UI_Xaml_IXamlRoot(value.object));
-		}
-	}
-
-	/// `Opacity`.
-	public f64 opacity {
-		get => IWinRT_Microsoft_UI_Xaml_IUIElement_get_Opacity(self.iuiElement());
-		set {
-			IWinRT_Microsoft_UI_Xaml_IUIElement_put_Opacity(self.iuiElement(), value);
-		}
-	}
-
-	/// `Visibility`.
-	public Visibility visibility {
-		get => Visibility(IWinRT_Microsoft_UI_Xaml_IUIElement_get_Visibility(self.iuiElement()));
-		set {
-			IWinRT_Microsoft_UI_Xaml_IUIElement_put_Visibility(self.iuiElement(), i32(value));
-		}
-	}
-
-	/// `IsHitTestVisible`.
-	public bool isHitTestVisible {
-		get => IWinRT_Microsoft_UI_Xaml_IUIElement_get_IsHitTestVisible(self.iuiElement());
-		set {
-			IWinRT_Microsoft_UI_Xaml_IUIElement_put_IsHitTestVisible(self.iuiElement(), value);
-		}
-	}
-
-	/// `IsTabStop`.
-	public bool isTabStop {
-		get => IWinRT_Microsoft_UI_Xaml_IUIElement_get_IsTabStop(self.iuiElement());
-		set {
-			IWinRT_Microsoft_UI_Xaml_IUIElement_put_IsTabStop(self.iuiElement(), value);
-		}
-	}
-
-	/// `UseSystemFocusVisuals`.
-	public bool useSystemFocusVisuals {
-		get => IWinRT_Microsoft_UI_Xaml_IUIElement_get_UseSystemFocusVisuals(self.iuiElement());
-		set {
-			IWinRT_Microsoft_UI_Xaml_IUIElement_put_UseSystemFocusVisuals(self.iuiElement(), value);
-		}
-	}
-
-	/// `Focus`.
-	public bool focus(FocusState value) {
-		return IWinRT_Microsoft_UI_Xaml_IUIElement_Focus(self.iuiElement(), i32(value));
-	}
-
-	/// `UpdateLayout`.
-	public void updateLayout() {
-		IWinRT_Microsoft_UI_Xaml_IUIElement_UpdateLayout(self.iuiElement());
-	}
-
-	/// `Translation`.
-	public Vector3 translation {
-		get => IWinRT_Microsoft_UI_Xaml_IUIElement_get_Translation(self.iuiElement());
-		set {
-			IWinRT_Microsoft_UI_Xaml_IUIElement_put_Translation(self.iuiElement(), value);
-		}
-	}
-
-	/// `Shadow`.
-	public Shadow? shadow {
-		get => shadowOf(IWinRT_Microsoft_UI_Xaml_IUIElement_get_Shadow(self.iuiElement()));
-		set {
-			IWinRT_Microsoft_UI_Xaml_IUIElement_put_Shadow(self.iuiElement(), value == null ? null : asMicrosoft_UI_Xaml_Media_IShadow(value.object));
-		}
-	}
-
-	/// `CapturePointer`.
-	public bool capturePointer(Pointer? value) {
-		return IWinRT_Microsoft_UI_Xaml_IUIElement_CapturePointer(self.iuiElement(), value == null ? null : asMicrosoft_UI_Xaml_Input_IPointer(value.object));
-	}
-
-	/// `ReleasePointerCapture`.
-	public void releasePointerCapture(Pointer? value) {
-		IWinRT_Microsoft_UI_Xaml_IUIElement_ReleasePointerCapture(self.iuiElement(), value == null ? null : asMicrosoft_UI_Xaml_Input_IPointer(value.object));
-	}
-
-	/// `PointerCaptures`.
-	public VectorViewOfPointer? pointerCaptures {
-		get => vectorViewOfPointerOf(IWinRT_Microsoft_UI_Xaml_IUIElement_get_PointerCaptures(self.iuiElement()));
-	}
-
-	/// Calls `handler` at each `PointerPressed`, until `offPointerPressed` gets the number that this gives.
-	public i64 onPointerPressed(@ui Function<void(RuntimeObject? sender, PointerRoutedEventArgs? e)> handler) {
-		KeptObjectObjectHandler kept = KeptObjectObjectHandler(ObjectObjectHandler((IInspectable? value0, IInspectable? value1) => {
-			try {
-				handler(objectOf(value0), pointerRoutedEventArgsOf(value1));
-				return 0;
-			} catch (IError error) {
-				return statusOf(error);
-			}
-		}));
-		i64 token = IWinRT_Microsoft_UI_Xaml_IUIElement_add_PointerPressed(self.iuiElement(), kept.handler);
-		self.keep("PointerPressed", token, kept);
-		return token;
-	}
-
-	/// Takes a handler of `PointerPressed` away.
-	public void offPointerPressed(i64 token) {
-		IWinRT_Microsoft_UI_Xaml_IUIElement_remove_PointerPressed(self.iuiElement(), token);
-		self.drop("PointerPressed", token);
-	}
-
-	/// Calls `handler` at each `PointerMoved`, until `offPointerMoved` gets the number that this gives.
-	public i64 onPointerMoved(@ui Function<void(RuntimeObject? sender, PointerRoutedEventArgs? e)> handler) {
-		KeptObjectObjectHandler kept = KeptObjectObjectHandler(ObjectObjectHandler((IInspectable? value0, IInspectable? value1) => {
-			try {
-				handler(objectOf(value0), pointerRoutedEventArgsOf(value1));
-				return 0;
-			} catch (IError error) {
-				return statusOf(error);
-			}
-		}));
-		i64 token = IWinRT_Microsoft_UI_Xaml_IUIElement_add_PointerMoved(self.iuiElement(), kept.handler);
-		self.keep("PointerMoved", token, kept);
-		return token;
-	}
-
-	/// Takes a handler of `PointerMoved` away.
-	public void offPointerMoved(i64 token) {
-		IWinRT_Microsoft_UI_Xaml_IUIElement_remove_PointerMoved(self.iuiElement(), token);
-		self.drop("PointerMoved", token);
-	}
-
-	/// Calls `handler` at each `PointerReleased`, until `offPointerReleased` gets the number that this gives.
-	public i64 onPointerReleased(@ui Function<void(RuntimeObject? sender, PointerRoutedEventArgs? e)> handler) {
-		KeptObjectObjectHandler kept = KeptObjectObjectHandler(ObjectObjectHandler((IInspectable? value0, IInspectable? value1) => {
-			try {
-				handler(objectOf(value0), pointerRoutedEventArgsOf(value1));
-				return 0;
-			} catch (IError error) {
-				return statusOf(error);
-			}
-		}));
-		i64 token = IWinRT_Microsoft_UI_Xaml_IUIElement_add_PointerReleased(self.iuiElement(), kept.handler);
-		self.keep("PointerReleased", token, kept);
-		return token;
-	}
-
-	/// Takes a handler of `PointerReleased` away.
-	public void offPointerReleased(i64 token) {
-		IWinRT_Microsoft_UI_Xaml_IUIElement_remove_PointerReleased(self.iuiElement(), token);
-		self.drop("PointerReleased", token);
-	}
-
-	/// Calls `handler` at each `PointerCanceled`, until `offPointerCanceled` gets the number that this gives.
-	public i64 onPointerCanceled(@ui Function<void(RuntimeObject? sender, PointerRoutedEventArgs? e)> handler) {
-		KeptObjectObjectHandler kept = KeptObjectObjectHandler(ObjectObjectHandler((IInspectable? value0, IInspectable? value1) => {
-			try {
-				handler(objectOf(value0), pointerRoutedEventArgsOf(value1));
-				return 0;
-			} catch (IError error) {
-				return statusOf(error);
-			}
-		}));
-		i64 token = IWinRT_Microsoft_UI_Xaml_IUIElement_add_PointerCanceled(self.iuiElement(), kept.handler);
-		self.keep("PointerCanceled", token, kept);
-		return token;
-	}
-
-	/// Takes a handler of `PointerCanceled` away.
-	public void offPointerCanceled(i64 token) {
-		IWinRT_Microsoft_UI_Xaml_IUIElement_remove_PointerCanceled(self.iuiElement(), token);
-		self.drop("PointerCanceled", token);
-	}
-
-	/// Calls `handler` at each `PointerCaptureLost`, until `offPointerCaptureLost` gets the number that this gives.
-	public i64 onPointerCaptureLost(@ui Function<void(RuntimeObject? sender, PointerRoutedEventArgs? e)> handler) {
-		KeptObjectObjectHandler kept = KeptObjectObjectHandler(ObjectObjectHandler((IInspectable? value0, IInspectable? value1) => {
-			try {
-				handler(objectOf(value0), pointerRoutedEventArgsOf(value1));
-				return 0;
-			} catch (IError error) {
-				return statusOf(error);
-			}
-		}));
-		i64 token = IWinRT_Microsoft_UI_Xaml_IUIElement_add_PointerCaptureLost(self.iuiElement(), kept.handler);
-		self.keep("PointerCaptureLost", token, kept);
-		return token;
-	}
-
-	/// Takes a handler of `PointerCaptureLost` away.
-	public void offPointerCaptureLost(i64 token) {
-		IWinRT_Microsoft_UI_Xaml_IUIElement_remove_PointerCaptureLost(self.iuiElement(), token);
-		self.drop("PointerCaptureLost", token);
-	}
-
-	/// Calls `handler` at each `PointerWheelChanged`, until `offPointerWheelChanged` gets the number that this gives.
-	public i64 onPointerWheelChanged(@ui Function<void(RuntimeObject? sender, PointerRoutedEventArgs? e)> handler) {
-		KeptObjectObjectHandler kept = KeptObjectObjectHandler(ObjectObjectHandler((IInspectable? value0, IInspectable? value1) => {
-			try {
-				handler(objectOf(value0), pointerRoutedEventArgsOf(value1));
-				return 0;
-			} catch (IError error) {
-				return statusOf(error);
-			}
-		}));
-		i64 token = IWinRT_Microsoft_UI_Xaml_IUIElement_add_PointerWheelChanged(self.iuiElement(), kept.handler);
-		self.keep("PointerWheelChanged", token, kept);
-		return token;
-	}
-
-	/// Takes a handler of `PointerWheelChanged` away.
-	public void offPointerWheelChanged(i64 token) {
-		IWinRT_Microsoft_UI_Xaml_IUIElement_remove_PointerWheelChanged(self.iuiElement(), token);
-		self.drop("PointerWheelChanged", token);
-	}
-
-	/// Calls `handler` at each `PreviewKeyDown`, until `offPreviewKeyDown` gets the number that this gives.
-	public i64 onPreviewKeyDown(@ui Function<void(RuntimeObject? sender, KeyRoutedEventArgs? e)> handler) {
-		KeptObjectObjectHandler kept = KeptObjectObjectHandler(ObjectObjectHandler((IInspectable? value0, IInspectable? value1) => {
-			try {
-				handler(objectOf(value0), keyRoutedEventArgsOf(value1));
-				return 0;
-			} catch (IError error) {
-				return statusOf(error);
-			}
-		}));
-		i64 token = IWinRT_Microsoft_UI_Xaml_IUIElement_add_PreviewKeyDown(self.iuiElement(), kept.handler);
-		self.keep("PreviewKeyDown", token, kept);
-		return token;
-	}
-
-	/// Takes a handler of `PreviewKeyDown` away.
-	public void offPreviewKeyDown(i64 token) {
-		IWinRT_Microsoft_UI_Xaml_IUIElement_remove_PreviewKeyDown(self.iuiElement(), token);
-		self.drop("PreviewKeyDown", token);
-	}
-
-	/// Calls `handler` at each `GotFocus`, until `offGotFocus` gets the number that this gives.
-	public i64 onGotFocus(@ui Function<void(RuntimeObject? sender, RoutedEventArgs? e)> handler) {
-		KeptObjectObjectHandler kept = KeptObjectObjectHandler(ObjectObjectHandler((IInspectable? value0, IInspectable? value1) => {
-			try {
-				handler(objectOf(value0), routedEventArgsOf(value1));
-				return 0;
-			} catch (IError error) {
-				return statusOf(error);
-			}
-		}));
-		i64 token = IWinRT_Microsoft_UI_Xaml_IUIElement_add_GotFocus(self.iuiElement(), kept.handler);
-		self.keep("GotFocus", token, kept);
-		return token;
-	}
-
-	/// Takes a handler of `GotFocus` away.
-	public void offGotFocus(i64 token) {
-		IWinRT_Microsoft_UI_Xaml_IUIElement_remove_GotFocus(self.iuiElement(), token);
-		self.drop("GotFocus", token);
-	}
-
-	/// Calls `handler` at each `LostFocus`, until `offLostFocus` gets the number that this gives.
-	public i64 onLostFocus(@ui Function<void(RuntimeObject? sender, RoutedEventArgs? e)> handler) {
-		KeptObjectObjectHandler kept = KeptObjectObjectHandler(ObjectObjectHandler((IInspectable? value0, IInspectable? value1) => {
-			try {
-				handler(objectOf(value0), routedEventArgsOf(value1));
-				return 0;
-			} catch (IError error) {
-				return statusOf(error);
-			}
-		}));
-		i64 token = IWinRT_Microsoft_UI_Xaml_IUIElement_add_LostFocus(self.iuiElement(), kept.handler);
-		self.keep("LostFocus", token, kept);
-		return token;
-	}
-
-	/// Takes a handler of `LostFocus` away.
-	public void offLostFocus(i64 token) {
-		IWinRT_Microsoft_UI_Xaml_IUIElement_remove_LostFocus(self.iuiElement(), token);
-		self.drop("LostFocus", token);
-	}
-
-	/// Calls `handler` at each `ContextRequested`, until `offContextRequested` gets the number that this gives.
-	public i64 onContextRequested(@ui Function<void(UIElement? sender, ContextRequestedEventArgs? args)> handler) {
-		KeptObjectObjectHandler kept = KeptObjectObjectHandler(ObjectObjectHandler((IInspectable? value0, IInspectable? value1) => {
-			try {
-				handler(uiElementOf(value0), contextRequestedEventArgsOf(value1));
-				return 0;
-			} catch (IError error) {
-				return statusOf(error);
-			}
-		}));
-		i64 token = IWinRT_Microsoft_UI_Xaml_IUIElement_add_ContextRequested(self.iuiElement(), kept.handler);
-		self.keep("ContextRequested", token, kept);
-		return token;
-	}
-
-	/// Takes a handler of `ContextRequested` away.
-	public void offContextRequested(i64 token) {
-		IWinRT_Microsoft_UI_Xaml_IUIElement_remove_ContextRequested(self.iuiElement(), token);
-		self.drop("ContextRequested", token);
-	}
-
-	/// Calls `handler` at each `BringIntoViewRequested`, until `offBringIntoViewRequested` gets the number that this gives.
-	public i64 onBringIntoViewRequested(@ui Function<void(UIElement? sender, BringIntoViewRequestedEventArgs? args)> handler) {
-		KeptObjectObjectHandler kept = KeptObjectObjectHandler(ObjectObjectHandler((IInspectable? value0, IInspectable? value1) => {
-			try {
-				handler(uiElementOf(value0), bringIntoViewRequestedEventArgsOf(value1));
-				return 0;
-			} catch (IError error) {
-				return statusOf(error);
-			}
-		}));
-		i64 token = IWinRT_Microsoft_UI_Xaml_IUIElement_add_BringIntoViewRequested(self.iuiElement(), kept.handler);
-		self.keep("BringIntoViewRequested", token, kept);
-		return token;
-	}
-
-	/// Takes a handler of `BringIntoViewRequested` away.
-	public void offBringIntoViewRequested(i64 token) {
-		IWinRT_Microsoft_UI_Xaml_IUIElement_remove_BringIntoViewRequested(self.iuiElement(), token);
-		self.drop("BringIntoViewRequested", token);
-	}
-
-	/// Calls `handler` at each `DoubleTapped`, until `offDoubleTapped` gets the number that this gives.
-	public i64 onDoubleTapped(@ui Function<void(RuntimeObject? sender, DoubleTappedRoutedEventArgs? e)> handler) {
-		KeptObjectObjectHandler kept = KeptObjectObjectHandler(ObjectObjectHandler((IInspectable? value0, IInspectable? value1) => {
-			try {
-				handler(objectOf(value0), doubleTappedRoutedEventArgsOf(value1));
-				return 0;
-			} catch (IError error) {
-				return statusOf(error);
-			}
-		}));
-		i64 token = IWinRT_Microsoft_UI_Xaml_IUIElement_add_DoubleTapped(self.iuiElement(), kept.handler);
-		self.keep("DoubleTapped", token, kept);
-		return token;
-	}
-
-	/// Takes a handler of `DoubleTapped` away.
-	public void offDoubleTapped(i64 token) {
-		IWinRT_Microsoft_UI_Xaml_IUIElement_remove_DoubleTapped(self.iuiElement(), token);
-		self.drop("DoubleTapped", token);
-	}
-}
-
-/// The object as a `UIElement`. Using it is an error if it isn't one.
-public UIElement? uiElementOf(IInspectable? object) {
-	return object == null ? null : UIElement(object);
-}
-
-/// `Microsoft.UI.Xaml.XamlRoot`.
-public class XamlRoot extends RuntimeObject {
-	private IInspectable? iXamlRootKept = null;
-
-	public XamlRoot(IInspectable object) {
-		super(object);
-	}
-
-	private IInspectable iXamlRoot() {
-		IInspectable part = self.iXamlRootKept || asMicrosoft_UI_Xaml_IXamlRoot(self.object);
-		self.iXamlRootKept = part;
-		return part;
-	}
-
-	/// `RasterizationScale`.
-	public f64 rasterizationScale {
-		get => IWinRT_Microsoft_UI_Xaml_IXamlRoot_get_RasterizationScale(self.iXamlRoot());
-	}
-}
-
-/// The object as a `XamlRoot`. Using it is an error if it isn't one.
-public XamlRoot? xamlRootOf(IInspectable? object) {
-	return object == null ? null : XamlRoot(object);
-}
-
-/// `Microsoft.UI.Xaml.WindowActivatedEventArgs`.
-public class WindowActivatedEventArgs extends RuntimeObject {
-	private IInspectable? iWindowActivatedEventArgsKept = null;
-
-	public WindowActivatedEventArgs(IInspectable object) {
-		super(object);
-	}
-
-	private IInspectable iWindowActivatedEventArgs() {
-		IInspectable part = self.iWindowActivatedEventArgsKept || asMicrosoft_UI_Xaml_IWindowActivatedEventArgs(self.object);
-		self.iWindowActivatedEventArgsKept = part;
-		return part;
-	}
-
-	/// `WindowActivationState`.
-	public WindowActivationState windowActivationState {
-		get => WindowActivationState(IWinRT_Microsoft_UI_Xaml_IWindowActivatedEventArgs_get_WindowActivationState(self.iWindowActivatedEventArgs()));
-	}
-}
-
-/// The object as a `WindowActivatedEventArgs`. Using it is an error if it isn't one.
-public WindowActivatedEventArgs? windowActivatedEventArgsOf(IInspectable? object) {
-	return object == null ? null : WindowActivatedEventArgs(object);
-}
-
-/// `Microsoft.UI.Xaml.Controls.MenuBar`.
-public class MenuBar extends Control {
-	private IInspectable? iMenuBarKept = null;
-
-	public MenuBar(IInspectable object) {
-		super(object);
-	}
-
-	private IInspectable iMenuBar() {
-		IInspectable part = self.iMenuBarKept || asMicrosoft_UI_Xaml_Controls_IMenuBar(self.object);
-		self.iMenuBarKept = part;
-		return part;
-	}
-
-	/// `Items`.
-	public VectorOfMenuBarItem? items {
-		get => vectorOfMenuBarItemOf(IWinRT_Microsoft_UI_Xaml_Controls_IMenuBar_get_Items(self.iMenuBar()));
-	}
-}
-
-/// The object as a `MenuBar`. Using it is an error if it isn't one.
-public MenuBar? menuBarOf(IInspectable? object) {
-	return object == null ? null : MenuBar(object);
-}
-
 /// `Microsoft.UI.Xaml.Controls.Control`.
 public class Control extends FrameworkElement {
 	private IInspectable? iControlKept = null;
@@ -971,6 +392,14 @@ public class Control extends FrameworkElement {
 		IInspectable part = self.iControlKept || asMicrosoft_UI_Xaml_Controls_IControl(self.object);
 		self.iControlKept = part;
 		return part;
+	}
+
+	/// `Template`.
+	public ControlTemplate? template {
+		get => controlTemplateOf(IWinRT_Microsoft_UI_Xaml_Controls_IControl_get_Template(self.iControl()));
+		set {
+			IWinRT_Microsoft_UI_Xaml_Controls_IControl_put_Template(self.iControl(), value == null ? null : asMicrosoft_UI_Xaml_Controls_IControlTemplate(value.object));
+		}
 	}
 
 	/// `IsEnabled`.
@@ -1117,6 +546,667 @@ public class FrameworkElement extends UIElement {
 /// The object as a `FrameworkElement`. Using it is an error if it isn't one.
 public FrameworkElement? frameworkElementOf(IInspectable? object) {
 	return object == null ? null : FrameworkElement(object);
+}
+
+/// `Microsoft.UI.Xaml.UIElement`.
+public class UIElement extends DependencyObject {
+	private IInspectable? iuiElementKept = null;
+
+	public UIElement(IInspectable object) {
+		super(object);
+	}
+
+	private IInspectable iuiElement() {
+		IInspectable part = self.iuiElementKept || asMicrosoft_UI_Xaml_IUIElement(self.object);
+		self.iuiElementKept = part;
+		return part;
+	}
+
+	/// `XamlRoot`.
+	public XamlRoot? xamlRoot {
+		get => xamlRootOf(IWinRT_Microsoft_UI_Xaml_IUIElement_get_XamlRoot(self.iuiElement()));
+		set {
+			IWinRT_Microsoft_UI_Xaml_IUIElement_put_XamlRoot(self.iuiElement(), value == null ? null : asMicrosoft_UI_Xaml_IXamlRoot(value.object));
+		}
+	}
+
+	/// `Opacity`.
+	public f64 opacity {
+		get => IWinRT_Microsoft_UI_Xaml_IUIElement_get_Opacity(self.iuiElement());
+		set {
+			IWinRT_Microsoft_UI_Xaml_IUIElement_put_Opacity(self.iuiElement(), value);
+		}
+	}
+
+	/// `Visibility`.
+	public Visibility visibility {
+		get => Visibility(IWinRT_Microsoft_UI_Xaml_IUIElement_get_Visibility(self.iuiElement()));
+		set {
+			IWinRT_Microsoft_UI_Xaml_IUIElement_put_Visibility(self.iuiElement(), i32(value));
+		}
+	}
+
+	/// `IsHitTestVisible`.
+	public bool isHitTestVisible {
+		get => IWinRT_Microsoft_UI_Xaml_IUIElement_get_IsHitTestVisible(self.iuiElement());
+		set {
+			IWinRT_Microsoft_UI_Xaml_IUIElement_put_IsHitTestVisible(self.iuiElement(), value);
+		}
+	}
+
+	/// `IsTabStop`.
+	public bool isTabStop {
+		get => IWinRT_Microsoft_UI_Xaml_IUIElement_get_IsTabStop(self.iuiElement());
+		set {
+			IWinRT_Microsoft_UI_Xaml_IUIElement_put_IsTabStop(self.iuiElement(), value);
+		}
+	}
+
+	/// `UseSystemFocusVisuals`.
+	public bool useSystemFocusVisuals {
+		get => IWinRT_Microsoft_UI_Xaml_IUIElement_get_UseSystemFocusVisuals(self.iuiElement());
+		set {
+			IWinRT_Microsoft_UI_Xaml_IUIElement_put_UseSystemFocusVisuals(self.iuiElement(), value);
+		}
+	}
+
+	/// `Focus`.
+	public bool focus(FocusState value) {
+		return IWinRT_Microsoft_UI_Xaml_IUIElement_Focus(self.iuiElement(), i32(value));
+	}
+
+	/// `UpdateLayout`.
+	public void updateLayout() {
+		IWinRT_Microsoft_UI_Xaml_IUIElement_UpdateLayout(self.iuiElement());
+	}
+
+	/// `Translation`.
+	public Vector3 translation {
+		get => IWinRT_Microsoft_UI_Xaml_IUIElement_get_Translation(self.iuiElement());
+		set {
+			IWinRT_Microsoft_UI_Xaml_IUIElement_put_Translation(self.iuiElement(), value);
+		}
+	}
+
+	/// `Shadow`.
+	public Shadow? shadow {
+		get => shadowOf(IWinRT_Microsoft_UI_Xaml_IUIElement_get_Shadow(self.iuiElement()));
+		set {
+			IWinRT_Microsoft_UI_Xaml_IUIElement_put_Shadow(self.iuiElement(), value == null ? null : asMicrosoft_UI_Xaml_Media_IShadow(value.object));
+		}
+	}
+
+	/// `CapturePointer`.
+	public bool capturePointer(Pointer? value) {
+		return IWinRT_Microsoft_UI_Xaml_IUIElement_CapturePointer(self.iuiElement(), value == null ? null : asMicrosoft_UI_Xaml_Input_IPointer(value.object));
+	}
+
+	/// `ReleasePointerCapture`.
+	public void releasePointerCapture(Pointer? value) {
+		IWinRT_Microsoft_UI_Xaml_IUIElement_ReleasePointerCapture(self.iuiElement(), value == null ? null : asMicrosoft_UI_Xaml_Input_IPointer(value.object));
+	}
+
+	/// `PointerCaptures`.
+	public VectorViewOfPointer? pointerCaptures {
+		get => vectorViewOfPointerOf(IWinRT_Microsoft_UI_Xaml_IUIElement_get_PointerCaptures(self.iuiElement()));
+	}
+
+	/// Calls `handler` at each `PointerPressed` as long as `handlers` is there, or until `offPointerPressed` gets the number that this gives.
+	public i64 onPointerPressed(RuntimeHandlers handlers, @ui Function<void(RuntimeObject? sender, PointerRoutedEventArgs? e)> handler) {
+		KeptObjectObjectHandler kept = KeptObjectObjectHandler(ObjectObjectHandler((IInspectable? value0, IInspectable? value1) => {
+			try {
+				handler(objectOf(value0), pointerRoutedEventArgsOf(value1));
+				return 0;
+			} catch (IError error) {
+				return statusOf(error);
+			}
+		}));
+		i64 token = IWinRT_Microsoft_UI_Xaml_IUIElement_add_PointerPressed(self.iuiElement(), kept.handler);
+		handlers.keep(self.object, "PointerPressed", token, kept);
+		return token;
+	}
+
+	/// Takes a handler of `PointerPressed` away.
+	public void offPointerPressed(RuntimeHandlers handlers, i64 token) {
+		IWinRT_Microsoft_UI_Xaml_IUIElement_remove_PointerPressed(self.iuiElement(), token);
+		handlers.drop(self.object, "PointerPressed", token);
+	}
+
+	/// Calls `handler` at each `PointerMoved` as long as `handlers` is there, or until `offPointerMoved` gets the number that this gives.
+	public i64 onPointerMoved(RuntimeHandlers handlers, @ui Function<void(RuntimeObject? sender, PointerRoutedEventArgs? e)> handler) {
+		KeptObjectObjectHandler kept = KeptObjectObjectHandler(ObjectObjectHandler((IInspectable? value0, IInspectable? value1) => {
+			try {
+				handler(objectOf(value0), pointerRoutedEventArgsOf(value1));
+				return 0;
+			} catch (IError error) {
+				return statusOf(error);
+			}
+		}));
+		i64 token = IWinRT_Microsoft_UI_Xaml_IUIElement_add_PointerMoved(self.iuiElement(), kept.handler);
+		handlers.keep(self.object, "PointerMoved", token, kept);
+		return token;
+	}
+
+	/// Takes a handler of `PointerMoved` away.
+	public void offPointerMoved(RuntimeHandlers handlers, i64 token) {
+		IWinRT_Microsoft_UI_Xaml_IUIElement_remove_PointerMoved(self.iuiElement(), token);
+		handlers.drop(self.object, "PointerMoved", token);
+	}
+
+	/// Calls `handler` at each `PointerReleased` as long as `handlers` is there, or until `offPointerReleased` gets the number that this gives.
+	public i64 onPointerReleased(RuntimeHandlers handlers, @ui Function<void(RuntimeObject? sender, PointerRoutedEventArgs? e)> handler) {
+		KeptObjectObjectHandler kept = KeptObjectObjectHandler(ObjectObjectHandler((IInspectable? value0, IInspectable? value1) => {
+			try {
+				handler(objectOf(value0), pointerRoutedEventArgsOf(value1));
+				return 0;
+			} catch (IError error) {
+				return statusOf(error);
+			}
+		}));
+		i64 token = IWinRT_Microsoft_UI_Xaml_IUIElement_add_PointerReleased(self.iuiElement(), kept.handler);
+		handlers.keep(self.object, "PointerReleased", token, kept);
+		return token;
+	}
+
+	/// Takes a handler of `PointerReleased` away.
+	public void offPointerReleased(RuntimeHandlers handlers, i64 token) {
+		IWinRT_Microsoft_UI_Xaml_IUIElement_remove_PointerReleased(self.iuiElement(), token);
+		handlers.drop(self.object, "PointerReleased", token);
+	}
+
+	/// Calls `handler` at each `PointerCanceled` as long as `handlers` is there, or until `offPointerCanceled` gets the number that this gives.
+	public i64 onPointerCanceled(RuntimeHandlers handlers, @ui Function<void(RuntimeObject? sender, PointerRoutedEventArgs? e)> handler) {
+		KeptObjectObjectHandler kept = KeptObjectObjectHandler(ObjectObjectHandler((IInspectable? value0, IInspectable? value1) => {
+			try {
+				handler(objectOf(value0), pointerRoutedEventArgsOf(value1));
+				return 0;
+			} catch (IError error) {
+				return statusOf(error);
+			}
+		}));
+		i64 token = IWinRT_Microsoft_UI_Xaml_IUIElement_add_PointerCanceled(self.iuiElement(), kept.handler);
+		handlers.keep(self.object, "PointerCanceled", token, kept);
+		return token;
+	}
+
+	/// Takes a handler of `PointerCanceled` away.
+	public void offPointerCanceled(RuntimeHandlers handlers, i64 token) {
+		IWinRT_Microsoft_UI_Xaml_IUIElement_remove_PointerCanceled(self.iuiElement(), token);
+		handlers.drop(self.object, "PointerCanceled", token);
+	}
+
+	/// Calls `handler` at each `PointerCaptureLost` as long as `handlers` is there, or until `offPointerCaptureLost` gets the number that this gives.
+	public i64 onPointerCaptureLost(RuntimeHandlers handlers, @ui Function<void(RuntimeObject? sender, PointerRoutedEventArgs? e)> handler) {
+		KeptObjectObjectHandler kept = KeptObjectObjectHandler(ObjectObjectHandler((IInspectable? value0, IInspectable? value1) => {
+			try {
+				handler(objectOf(value0), pointerRoutedEventArgsOf(value1));
+				return 0;
+			} catch (IError error) {
+				return statusOf(error);
+			}
+		}));
+		i64 token = IWinRT_Microsoft_UI_Xaml_IUIElement_add_PointerCaptureLost(self.iuiElement(), kept.handler);
+		handlers.keep(self.object, "PointerCaptureLost", token, kept);
+		return token;
+	}
+
+	/// Takes a handler of `PointerCaptureLost` away.
+	public void offPointerCaptureLost(RuntimeHandlers handlers, i64 token) {
+		IWinRT_Microsoft_UI_Xaml_IUIElement_remove_PointerCaptureLost(self.iuiElement(), token);
+		handlers.drop(self.object, "PointerCaptureLost", token);
+	}
+
+	/// Calls `handler` at each `PointerWheelChanged` as long as `handlers` is there, or until `offPointerWheelChanged` gets the number that this gives.
+	public i64 onPointerWheelChanged(RuntimeHandlers handlers, @ui Function<void(RuntimeObject? sender, PointerRoutedEventArgs? e)> handler) {
+		KeptObjectObjectHandler kept = KeptObjectObjectHandler(ObjectObjectHandler((IInspectable? value0, IInspectable? value1) => {
+			try {
+				handler(objectOf(value0), pointerRoutedEventArgsOf(value1));
+				return 0;
+			} catch (IError error) {
+				return statusOf(error);
+			}
+		}));
+		i64 token = IWinRT_Microsoft_UI_Xaml_IUIElement_add_PointerWheelChanged(self.iuiElement(), kept.handler);
+		handlers.keep(self.object, "PointerWheelChanged", token, kept);
+		return token;
+	}
+
+	/// Takes a handler of `PointerWheelChanged` away.
+	public void offPointerWheelChanged(RuntimeHandlers handlers, i64 token) {
+		IWinRT_Microsoft_UI_Xaml_IUIElement_remove_PointerWheelChanged(self.iuiElement(), token);
+		handlers.drop(self.object, "PointerWheelChanged", token);
+	}
+
+	/// Calls `handler` at each `PreviewKeyDown` as long as `handlers` is there, or until `offPreviewKeyDown` gets the number that this gives.
+	public i64 onPreviewKeyDown(RuntimeHandlers handlers, @ui Function<void(RuntimeObject? sender, KeyRoutedEventArgs? e)> handler) {
+		KeptObjectObjectHandler kept = KeptObjectObjectHandler(ObjectObjectHandler((IInspectable? value0, IInspectable? value1) => {
+			try {
+				handler(objectOf(value0), keyRoutedEventArgsOf(value1));
+				return 0;
+			} catch (IError error) {
+				return statusOf(error);
+			}
+		}));
+		i64 token = IWinRT_Microsoft_UI_Xaml_IUIElement_add_PreviewKeyDown(self.iuiElement(), kept.handler);
+		handlers.keep(self.object, "PreviewKeyDown", token, kept);
+		return token;
+	}
+
+	/// Takes a handler of `PreviewKeyDown` away.
+	public void offPreviewKeyDown(RuntimeHandlers handlers, i64 token) {
+		IWinRT_Microsoft_UI_Xaml_IUIElement_remove_PreviewKeyDown(self.iuiElement(), token);
+		handlers.drop(self.object, "PreviewKeyDown", token);
+	}
+
+	/// Calls `handler` at each `GotFocus` as long as `handlers` is there, or until `offGotFocus` gets the number that this gives.
+	public i64 onGotFocus(RuntimeHandlers handlers, @ui Function<void(RuntimeObject? sender, RoutedEventArgs? e)> handler) {
+		KeptObjectObjectHandler kept = KeptObjectObjectHandler(ObjectObjectHandler((IInspectable? value0, IInspectable? value1) => {
+			try {
+				handler(objectOf(value0), routedEventArgsOf(value1));
+				return 0;
+			} catch (IError error) {
+				return statusOf(error);
+			}
+		}));
+		i64 token = IWinRT_Microsoft_UI_Xaml_IUIElement_add_GotFocus(self.iuiElement(), kept.handler);
+		handlers.keep(self.object, "GotFocus", token, kept);
+		return token;
+	}
+
+	/// Takes a handler of `GotFocus` away.
+	public void offGotFocus(RuntimeHandlers handlers, i64 token) {
+		IWinRT_Microsoft_UI_Xaml_IUIElement_remove_GotFocus(self.iuiElement(), token);
+		handlers.drop(self.object, "GotFocus", token);
+	}
+
+	/// Calls `handler` at each `LostFocus` as long as `handlers` is there, or until `offLostFocus` gets the number that this gives.
+	public i64 onLostFocus(RuntimeHandlers handlers, @ui Function<void(RuntimeObject? sender, RoutedEventArgs? e)> handler) {
+		KeptObjectObjectHandler kept = KeptObjectObjectHandler(ObjectObjectHandler((IInspectable? value0, IInspectable? value1) => {
+			try {
+				handler(objectOf(value0), routedEventArgsOf(value1));
+				return 0;
+			} catch (IError error) {
+				return statusOf(error);
+			}
+		}));
+		i64 token = IWinRT_Microsoft_UI_Xaml_IUIElement_add_LostFocus(self.iuiElement(), kept.handler);
+		handlers.keep(self.object, "LostFocus", token, kept);
+		return token;
+	}
+
+	/// Takes a handler of `LostFocus` away.
+	public void offLostFocus(RuntimeHandlers handlers, i64 token) {
+		IWinRT_Microsoft_UI_Xaml_IUIElement_remove_LostFocus(self.iuiElement(), token);
+		handlers.drop(self.object, "LostFocus", token);
+	}
+
+	/// Calls `handler` at each `ContextRequested` as long as `handlers` is there, or until `offContextRequested` gets the number that this gives.
+	public i64 onContextRequested(RuntimeHandlers handlers, @ui Function<void(UIElement? sender, ContextRequestedEventArgs? args)> handler) {
+		KeptObjectObjectHandler kept = KeptObjectObjectHandler(ObjectObjectHandler((IInspectable? value0, IInspectable? value1) => {
+			try {
+				handler(uiElementOf(value0), contextRequestedEventArgsOf(value1));
+				return 0;
+			} catch (IError error) {
+				return statusOf(error);
+			}
+		}));
+		i64 token = IWinRT_Microsoft_UI_Xaml_IUIElement_add_ContextRequested(self.iuiElement(), kept.handler);
+		handlers.keep(self.object, "ContextRequested", token, kept);
+		return token;
+	}
+
+	/// Takes a handler of `ContextRequested` away.
+	public void offContextRequested(RuntimeHandlers handlers, i64 token) {
+		IWinRT_Microsoft_UI_Xaml_IUIElement_remove_ContextRequested(self.iuiElement(), token);
+		handlers.drop(self.object, "ContextRequested", token);
+	}
+
+	/// Calls `handler` at each `BringIntoViewRequested` as long as `handlers` is there, or until `offBringIntoViewRequested` gets the number that this gives.
+	public i64 onBringIntoViewRequested(RuntimeHandlers handlers, @ui Function<void(UIElement? sender, BringIntoViewRequestedEventArgs? args)> handler) {
+		KeptObjectObjectHandler kept = KeptObjectObjectHandler(ObjectObjectHandler((IInspectable? value0, IInspectable? value1) => {
+			try {
+				handler(uiElementOf(value0), bringIntoViewRequestedEventArgsOf(value1));
+				return 0;
+			} catch (IError error) {
+				return statusOf(error);
+			}
+		}));
+		i64 token = IWinRT_Microsoft_UI_Xaml_IUIElement_add_BringIntoViewRequested(self.iuiElement(), kept.handler);
+		handlers.keep(self.object, "BringIntoViewRequested", token, kept);
+		return token;
+	}
+
+	/// Takes a handler of `BringIntoViewRequested` away.
+	public void offBringIntoViewRequested(RuntimeHandlers handlers, i64 token) {
+		IWinRT_Microsoft_UI_Xaml_IUIElement_remove_BringIntoViewRequested(self.iuiElement(), token);
+		handlers.drop(self.object, "BringIntoViewRequested", token);
+	}
+
+	/// Calls `handler` at each `DoubleTapped` as long as `handlers` is there, or until `offDoubleTapped` gets the number that this gives.
+	public i64 onDoubleTapped(RuntimeHandlers handlers, @ui Function<void(RuntimeObject? sender, DoubleTappedRoutedEventArgs? e)> handler) {
+		KeptObjectObjectHandler kept = KeptObjectObjectHandler(ObjectObjectHandler((IInspectable? value0, IInspectable? value1) => {
+			try {
+				handler(objectOf(value0), doubleTappedRoutedEventArgsOf(value1));
+				return 0;
+			} catch (IError error) {
+				return statusOf(error);
+			}
+		}));
+		i64 token = IWinRT_Microsoft_UI_Xaml_IUIElement_add_DoubleTapped(self.iuiElement(), kept.handler);
+		handlers.keep(self.object, "DoubleTapped", token, kept);
+		return token;
+	}
+
+	/// Takes a handler of `DoubleTapped` away.
+	public void offDoubleTapped(RuntimeHandlers handlers, i64 token) {
+		IWinRT_Microsoft_UI_Xaml_IUIElement_remove_DoubleTapped(self.iuiElement(), token);
+		handlers.drop(self.object, "DoubleTapped", token);
+	}
+}
+
+/// The object as a `UIElement`. Using it is an error if it isn't one.
+public UIElement? uiElementOf(IInspectable? object) {
+	return object == null ? null : UIElement(object);
+}
+
+/// `Microsoft.UI.Xaml.Controls.ControlTemplate`.
+public class ControlTemplate extends FrameworkTemplate {
+	public ControlTemplate(IInspectable object) {
+		super(object);
+	}
+}
+
+/// The object as a `ControlTemplate`. Using it is an error if it isn't one.
+public ControlTemplate? controlTemplateOf(IInspectable? object) {
+	return object == null ? null : ControlTemplate(object);
+}
+
+/// `Microsoft.UI.Xaml.FrameworkTemplate`.
+public class FrameworkTemplate extends DependencyObject {
+	public FrameworkTemplate(IInspectable object) {
+		super(object);
+	}
+}
+
+/// The object as a `FrameworkTemplate`. Using it is an error if it isn't one.
+public FrameworkTemplate? frameworkTemplateOf(IInspectable? object) {
+	return object == null ? null : FrameworkTemplate(object);
+}
+
+/// `Microsoft.UI.Xaml.Controls.ItemContainer`.
+public class ItemContainer extends Control {
+	private IInspectable? iItemContainerKept = null;
+
+	public ItemContainer(IInspectable object) {
+		super(object);
+	}
+
+	private IInspectable iItemContainer() {
+		IInspectable part = self.iItemContainerKept || asMicrosoft_UI_Xaml_Controls_IItemContainer(self.object);
+		self.iItemContainerKept = part;
+		return part;
+	}
+
+	/// `Child`.
+	public UIElement? child {
+		get => uiElementOf(IWinRT_Microsoft_UI_Xaml_Controls_IItemContainer_get_Child(self.iItemContainer()));
+		set {
+			IWinRT_Microsoft_UI_Xaml_Controls_IItemContainer_put_Child(self.iItemContainer(), value == null ? null : asMicrosoft_UI_Xaml_IUIElement(value.object));
+		}
+	}
+
+	/// `IsSelected`.
+	public bool isSelected {
+		get => IWinRT_Microsoft_UI_Xaml_Controls_IItemContainer_get_IsSelected(self.iItemContainer());
+		set {
+			IWinRT_Microsoft_UI_Xaml_Controls_IItemContainer_put_IsSelected(self.iItemContainer(), value);
+		}
+	}
+}
+
+/// The object as a `ItemContainer`. Using it is an error if it isn't one.
+public ItemContainer? itemContainerOf(IInspectable? object) {
+	return object == null ? null : ItemContainer(object);
+}
+
+/// What the class `Microsoft.UI.Xaml.Controls.ItemContainer` has for all of its objects, and what makes them.
+public class ItemContainerStatics extends RuntimeObject {
+	private IInspectable? iItemContainerFactoryKept = null;
+
+	public ItemContainerStatics() {
+		super(factoryOf("Microsoft.UI.Xaml.Controls.ItemContainer"));
+	}
+
+	private IInspectable iItemContainerFactory() {
+		IInspectable part = self.iItemContainerFactoryKept || asMicrosoft_UI_Xaml_Controls_IItemContainerFactory(self.object);
+		self.iItemContainerFactoryKept = part;
+		return part;
+	}
+
+	/// Makes an object.
+	public ItemContainer make() {
+		var (inside, object) = IWinRT_Microsoft_UI_Xaml_Controls_IItemContainerFactory_CreateInstance(self.iItemContainerFactory(), null); // no object is around this one, so what's inside isn't needed
+		IInspectable made = madeObject(object, "Microsoft.UI.Xaml.Controls.ItemContainer");
+		return ItemContainer(made);
+	}
+}
+
+/// `Microsoft.UI.Xaml.Window`.
+public class Window extends RuntimeObject {
+	private IInspectable? iWindowKept = null;
+	private IInspectable? iWindow2Kept = null;
+
+	public Window(IInspectable object) {
+		super(object);
+	}
+
+	private IInspectable iWindow() {
+		IInspectable part = self.iWindowKept || asMicrosoft_UI_Xaml_IWindow(self.object);
+		self.iWindowKept = part;
+		return part;
+	}
+
+	private IInspectable iWindow2() {
+		IInspectable part = self.iWindow2Kept || asMicrosoft_UI_Xaml_IWindow2(self.object);
+		self.iWindow2Kept = part;
+		return part;
+	}
+
+	/// `Content`.
+	public UIElement? content {
+		get => uiElementOf(IWinRT_Microsoft_UI_Xaml_IWindow_get_Content(self.iWindow()));
+		set {
+			IWinRT_Microsoft_UI_Xaml_IWindow_put_Content(self.iWindow(), value == null ? null : asMicrosoft_UI_Xaml_IUIElement(value.object));
+		}
+	}
+
+	/// Calls `handler` at each `Activated` as long as `handlers` is there, or until `offActivated` gets the number that this gives.
+	public i64 onActivated(RuntimeHandlers handlers, @ui Function<void(RuntimeObject? sender, WindowActivatedEventArgs? args)> handler) {
+		KeptObjectObjectHandler kept = KeptObjectObjectHandler(ObjectObjectHandler((IInspectable? value0, IInspectable? value1) => {
+			try {
+				handler(objectOf(value0), windowActivatedEventArgsOf(value1));
+				return 0;
+			} catch (IError error) {
+				return statusOf(error);
+			}
+		}));
+		i64 token = IWinRT_Microsoft_UI_Xaml_IWindow_add_Activated(self.iWindow(), kept.handler);
+		handlers.keep(self.object, "Activated", token, kept);
+		return token;
+	}
+
+	/// Takes a handler of `Activated` away.
+	public void offActivated(RuntimeHandlers handlers, i64 token) {
+		IWinRT_Microsoft_UI_Xaml_IWindow_remove_Activated(self.iWindow(), token);
+		handlers.drop(self.object, "Activated", token);
+	}
+
+	/// `Title`.
+	public string title {
+		get => textOf(IWinRT_Microsoft_UI_Xaml_IWindow_get_Title(self.iWindow()));
+		set {
+			IWinRT_Microsoft_UI_Xaml_IWindow_put_Title(self.iWindow(), textFor(value));
+		}
+	}
+
+	/// `Activate`.
+	public void activate() {
+		IWinRT_Microsoft_UI_Xaml_IWindow_Activate(self.iWindow());
+	}
+
+	/// `Close`.
+	public void close() {
+		IWinRT_Microsoft_UI_Xaml_IWindow_Close(self.iWindow());
+	}
+
+	/// Calls `handler` at each `Closed` as long as `handlers` is there, or until `offClosed` gets the number that this gives.
+	public i64 onClosed(RuntimeHandlers handlers, @ui Function<void(RuntimeObject? sender, WindowEventArgs? args)> handler) {
+		KeptObjectObjectHandler kept = KeptObjectObjectHandler(ObjectObjectHandler((IInspectable? value0, IInspectable? value1) => {
+			try {
+				handler(objectOf(value0), windowEventArgsOf(value1));
+				return 0;
+			} catch (IError error) {
+				return statusOf(error);
+			}
+		}));
+		i64 token = IWinRT_Microsoft_UI_Xaml_IWindow_add_Closed(self.iWindow(), kept.handler);
+		handlers.keep(self.object, "Closed", token, kept);
+		return token;
+	}
+
+	/// Takes a handler of `Closed` away.
+	public void offClosed(RuntimeHandlers handlers, i64 token) {
+		IWinRT_Microsoft_UI_Xaml_IWindow_remove_Closed(self.iWindow(), token);
+		handlers.drop(self.object, "Closed", token);
+	}
+
+	/// Calls `handler` at each `SizeChanged` as long as `handlers` is there, or until `offSizeChanged` gets the number that this gives.
+	public i64 onSizeChanged(RuntimeHandlers handlers, @ui Function<void(RuntimeObject? sender, WindowSizeChangedEventArgs? args)> handler) {
+		KeptObjectObjectHandler kept = KeptObjectObjectHandler(ObjectObjectHandler((IInspectable? value0, IInspectable? value1) => {
+			try {
+				handler(objectOf(value0), windowSizeChangedEventArgsOf(value1));
+				return 0;
+			} catch (IError error) {
+				return statusOf(error);
+			}
+		}));
+		i64 token = IWinRT_Microsoft_UI_Xaml_IWindow_add_SizeChanged(self.iWindow(), kept.handler);
+		handlers.keep(self.object, "SizeChanged", token, kept);
+		return token;
+	}
+
+	/// Takes a handler of `SizeChanged` away.
+	public void offSizeChanged(RuntimeHandlers handlers, i64 token) {
+		IWinRT_Microsoft_UI_Xaml_IWindow_remove_SizeChanged(self.iWindow(), token);
+		handlers.drop(self.object, "SizeChanged", token);
+	}
+
+	/// `AppWindow`.
+	public AppWindow? appWindow {
+		get => appWindowOf(IWinRT_Microsoft_UI_Xaml_IWindow2_get_AppWindow(self.iWindow2()));
+	}
+}
+
+/// The object as a `Window`. Using it is an error if it isn't one.
+public Window? windowOf(IInspectable? object) {
+	return object == null ? null : Window(object);
+}
+
+/// What the class `Microsoft.UI.Xaml.Window` has for all of its objects, and what makes them.
+public class WindowStatics extends RuntimeObject {
+	private IInspectable? iWindowFactoryKept = null;
+
+	public WindowStatics() {
+		super(factoryOf("Microsoft.UI.Xaml.Window"));
+	}
+
+	private IInspectable iWindowFactory() {
+		IInspectable part = self.iWindowFactoryKept || asMicrosoft_UI_Xaml_IWindowFactory(self.object);
+		self.iWindowFactoryKept = part;
+		return part;
+	}
+
+	/// Makes an object.
+	public Window make() {
+		var (inside, object) = IWinRT_Microsoft_UI_Xaml_IWindowFactory_CreateInstance(self.iWindowFactory(), null); // no object is around this one, so what's inside isn't needed
+		IInspectable made = madeObject(object, "Microsoft.UI.Xaml.Window");
+		return Window(made);
+	}
+}
+
+/// `Microsoft.UI.Xaml.XamlRoot`.
+public class XamlRoot extends RuntimeObject {
+	private IInspectable? iXamlRootKept = null;
+
+	public XamlRoot(IInspectable object) {
+		super(object);
+	}
+
+	private IInspectable iXamlRoot() {
+		IInspectable part = self.iXamlRootKept || asMicrosoft_UI_Xaml_IXamlRoot(self.object);
+		self.iXamlRootKept = part;
+		return part;
+	}
+
+	/// `RasterizationScale`.
+	public f64 rasterizationScale {
+		get => IWinRT_Microsoft_UI_Xaml_IXamlRoot_get_RasterizationScale(self.iXamlRoot());
+	}
+}
+
+/// The object as a `XamlRoot`. Using it is an error if it isn't one.
+public XamlRoot? xamlRootOf(IInspectable? object) {
+	return object == null ? null : XamlRoot(object);
+}
+
+/// `Microsoft.UI.Xaml.WindowActivatedEventArgs`.
+public class WindowActivatedEventArgs extends RuntimeObject {
+	private IInspectable? iWindowActivatedEventArgsKept = null;
+
+	public WindowActivatedEventArgs(IInspectable object) {
+		super(object);
+	}
+
+	private IInspectable iWindowActivatedEventArgs() {
+		IInspectable part = self.iWindowActivatedEventArgsKept || asMicrosoft_UI_Xaml_IWindowActivatedEventArgs(self.object);
+		self.iWindowActivatedEventArgsKept = part;
+		return part;
+	}
+
+	/// `WindowActivationState`.
+	public WindowActivationState windowActivationState {
+		get => WindowActivationState(IWinRT_Microsoft_UI_Xaml_IWindowActivatedEventArgs_get_WindowActivationState(self.iWindowActivatedEventArgs()));
+	}
+}
+
+/// The object as a `WindowActivatedEventArgs`. Using it is an error if it isn't one.
+public WindowActivatedEventArgs? windowActivatedEventArgsOf(IInspectable? object) {
+	return object == null ? null : WindowActivatedEventArgs(object);
+}
+
+/// `Microsoft.UI.Xaml.Controls.MenuBar`.
+public class MenuBar extends Control {
+	private IInspectable? iMenuBarKept = null;
+
+	public MenuBar(IInspectable object) {
+		super(object);
+	}
+
+	private IInspectable iMenuBar() {
+		IInspectable part = self.iMenuBarKept || asMicrosoft_UI_Xaml_Controls_IMenuBar(self.object);
+		self.iMenuBarKept = part;
+		return part;
+	}
+
+	/// `Items`.
+	public VectorOfMenuBarItem? items {
+		get => vectorOfMenuBarItemOf(IWinRT_Microsoft_UI_Xaml_Controls_IMenuBar_get_Items(self.iMenuBar()));
+	}
+}
+
+/// The object as a `MenuBar`. Using it is an error if it isn't one.
+public MenuBar? menuBarOf(IInspectable? object) {
+	return object == null ? null : MenuBar(object);
 }
 
 /// What the class `Microsoft.UI.Xaml.Controls.MenuBar` has for all of its objects, and what makes them.
@@ -1477,8 +1567,8 @@ public class AppWindow extends RuntimeObject {
 		get => appWindowTitleBarOf(IWinRT_Microsoft_UI_Windowing_IAppWindow_get_TitleBar(self.iAppWindow()));
 	}
 
-	/// Calls `handler` at each `Changed`, until `offChanged` gets the number that this gives.
-	public i64 onChanged(@ui Function<void(AppWindow? sender, AppWindowChangedEventArgs? args)> handler) {
+	/// Calls `handler` at each `Changed` as long as `handlers` is there, or until `offChanged` gets the number that this gives.
+	public i64 onChanged(RuntimeHandlers handlers, @ui Function<void(AppWindow? sender, AppWindowChangedEventArgs? args)> handler) {
 		KeptObjectObjectHandler kept = KeptObjectObjectHandler(ObjectObjectHandler((IInspectable? value0, IInspectable? value1) => {
 			try {
 				handler(appWindowOf(value0), appWindowChangedEventArgsOf(value1));
@@ -1488,14 +1578,14 @@ public class AppWindow extends RuntimeObject {
 			}
 		}));
 		i64 token = IWinRT_Microsoft_UI_Windowing_IAppWindow_add_Changed(self.iAppWindow(), kept.handler);
-		self.keep("Changed", token, kept);
+		handlers.keep(self.object, "Changed", token, kept);
 		return token;
 	}
 
 	/// Takes a handler of `Changed` away.
-	public void offChanged(i64 token) {
+	public void offChanged(RuntimeHandlers handlers, i64 token) {
 		IWinRT_Microsoft_UI_Windowing_IAppWindow_remove_Changed(self.iAppWindow(), token);
-		self.drop("Changed", token);
+		handlers.drop(self.object, "Changed", token);
 	}
 }
 
@@ -2128,8 +2218,8 @@ public class ButtonBase extends ContentControl {
 		return part;
 	}
 
-	/// Calls `handler` at each `Click`, until `offClick` gets the number that this gives.
-	public i64 onClick(@ui Function<void(RuntimeObject? sender, RoutedEventArgs? e)> handler) {
+	/// Calls `handler` at each `Click` as long as `handlers` is there, or until `offClick` gets the number that this gives.
+	public i64 onClick(RuntimeHandlers handlers, @ui Function<void(RuntimeObject? sender, RoutedEventArgs? e)> handler) {
 		KeptObjectObjectHandler kept = KeptObjectObjectHandler(ObjectObjectHandler((IInspectable? value0, IInspectable? value1) => {
 			try {
 				handler(objectOf(value0), routedEventArgsOf(value1));
@@ -2139,14 +2229,14 @@ public class ButtonBase extends ContentControl {
 			}
 		}));
 		i64 token = IWinRT_Microsoft_UI_Xaml_Controls_Primitives_IButtonBase_add_Click(self.iButtonBase(), kept.handler);
-		self.keep("Click", token, kept);
+		handlers.keep(self.object, "Click", token, kept);
 		return token;
 	}
 
 	/// Takes a handler of `Click` away.
-	public void offClick(i64 token) {
+	public void offClick(RuntimeHandlers handlers, i64 token) {
 		IWinRT_Microsoft_UI_Xaml_Controls_Primitives_IButtonBase_remove_Click(self.iButtonBase(), token);
-		self.drop("Click", token);
+		handlers.drop(self.object, "Click", token);
 	}
 }
 
@@ -2215,8 +2305,8 @@ public class ToggleSwitch extends Control {
 		}
 	}
 
-	/// Calls `handler` at each `Toggled`, until `offToggled` gets the number that this gives.
-	public i64 onToggled(@ui Function<void(RuntimeObject? sender, RoutedEventArgs? e)> handler) {
+	/// Calls `handler` at each `Toggled` as long as `handlers` is there, or until `offToggled` gets the number that this gives.
+	public i64 onToggled(RuntimeHandlers handlers, @ui Function<void(RuntimeObject? sender, RoutedEventArgs? e)> handler) {
 		KeptObjectObjectHandler kept = KeptObjectObjectHandler(ObjectObjectHandler((IInspectable? value0, IInspectable? value1) => {
 			try {
 				handler(objectOf(value0), routedEventArgsOf(value1));
@@ -2226,14 +2316,14 @@ public class ToggleSwitch extends Control {
 			}
 		}));
 		i64 token = IWinRT_Microsoft_UI_Xaml_Controls_IToggleSwitch_add_Toggled(self.iToggleSwitch(), kept.handler);
-		self.keep("Toggled", token, kept);
+		handlers.keep(self.object, "Toggled", token, kept);
 		return token;
 	}
 
 	/// Takes a handler of `Toggled` away.
-	public void offToggled(i64 token) {
+	public void offToggled(RuntimeHandlers handlers, i64 token) {
 		IWinRT_Microsoft_UI_Xaml_Controls_IToggleSwitch_remove_Toggled(self.iToggleSwitch(), token);
-		self.drop("Toggled", token);
+		handlers.drop(self.object, "Toggled", token);
 	}
 }
 
@@ -2285,8 +2375,8 @@ public class TextBox extends Control {
 		}
 	}
 
-	/// Calls `handler` at each `TextChanged`, until `offTextChanged` gets the number that this gives.
-	public i64 onTextChanged(@ui Function<void(RuntimeObject? sender, TextChangedEventArgs? e)> handler) {
+	/// Calls `handler` at each `TextChanged` as long as `handlers` is there, or until `offTextChanged` gets the number that this gives.
+	public i64 onTextChanged(RuntimeHandlers handlers, @ui Function<void(RuntimeObject? sender, TextChangedEventArgs? e)> handler) {
 		KeptObjectObjectHandler kept = KeptObjectObjectHandler(ObjectObjectHandler((IInspectable? value0, IInspectable? value1) => {
 			try {
 				handler(objectOf(value0), textChangedEventArgsOf(value1));
@@ -2296,18 +2386,18 @@ public class TextBox extends Control {
 			}
 		}));
 		i64 token = IWinRT_Microsoft_UI_Xaml_Controls_ITextBox_add_TextChanged(self.iTextBox(), kept.handler);
-		self.keep("TextChanged", token, kept);
+		handlers.keep(self.object, "TextChanged", token, kept);
 		return token;
 	}
 
 	/// Takes a handler of `TextChanged` away.
-	public void offTextChanged(i64 token) {
+	public void offTextChanged(RuntimeHandlers handlers, i64 token) {
 		IWinRT_Microsoft_UI_Xaml_Controls_ITextBox_remove_TextChanged(self.iTextBox(), token);
-		self.drop("TextChanged", token);
+		handlers.drop(self.object, "TextChanged", token);
 	}
 
-	/// Calls `handler` at each `TextCompositionStarted`, until `offTextCompositionStarted` gets the number that this gives.
-	public i64 onTextCompositionStarted(@ui Function<void(TextBox? sender, TextCompositionStartedEventArgs? args)> handler) {
+	/// Calls `handler` at each `TextCompositionStarted` as long as `handlers` is there, or until `offTextCompositionStarted` gets the number that this gives.
+	public i64 onTextCompositionStarted(RuntimeHandlers handlers, @ui Function<void(TextBox? sender, TextCompositionStartedEventArgs? args)> handler) {
 		KeptObjectObjectHandler kept = KeptObjectObjectHandler(ObjectObjectHandler((IInspectable? value0, IInspectable? value1) => {
 			try {
 				handler(textBoxOf(value0), textCompositionStartedEventArgsOf(value1));
@@ -2317,18 +2407,18 @@ public class TextBox extends Control {
 			}
 		}));
 		i64 token = IWinRT_Microsoft_UI_Xaml_Controls_ITextBox_add_TextCompositionStarted(self.iTextBox(), kept.handler);
-		self.keep("TextCompositionStarted", token, kept);
+		handlers.keep(self.object, "TextCompositionStarted", token, kept);
 		return token;
 	}
 
 	/// Takes a handler of `TextCompositionStarted` away.
-	public void offTextCompositionStarted(i64 token) {
+	public void offTextCompositionStarted(RuntimeHandlers handlers, i64 token) {
 		IWinRT_Microsoft_UI_Xaml_Controls_ITextBox_remove_TextCompositionStarted(self.iTextBox(), token);
-		self.drop("TextCompositionStarted", token);
+		handlers.drop(self.object, "TextCompositionStarted", token);
 	}
 
-	/// Calls `handler` at each `TextCompositionEnded`, until `offTextCompositionEnded` gets the number that this gives.
-	public i64 onTextCompositionEnded(@ui Function<void(TextBox? sender, TextCompositionEndedEventArgs? args)> handler) {
+	/// Calls `handler` at each `TextCompositionEnded` as long as `handlers` is there, or until `offTextCompositionEnded` gets the number that this gives.
+	public i64 onTextCompositionEnded(RuntimeHandlers handlers, @ui Function<void(TextBox? sender, TextCompositionEndedEventArgs? args)> handler) {
 		KeptObjectObjectHandler kept = KeptObjectObjectHandler(ObjectObjectHandler((IInspectable? value0, IInspectable? value1) => {
 			try {
 				handler(textBoxOf(value0), textCompositionEndedEventArgsOf(value1));
@@ -2338,14 +2428,14 @@ public class TextBox extends Control {
 			}
 		}));
 		i64 token = IWinRT_Microsoft_UI_Xaml_Controls_ITextBox_add_TextCompositionEnded(self.iTextBox(), kept.handler);
-		self.keep("TextCompositionEnded", token, kept);
+		handlers.keep(self.object, "TextCompositionEnded", token, kept);
 		return token;
 	}
 
 	/// Takes a handler of `TextCompositionEnded` away.
-	public void offTextCompositionEnded(i64 token) {
+	public void offTextCompositionEnded(RuntimeHandlers handlers, i64 token) {
 		IWinRT_Microsoft_UI_Xaml_Controls_ITextBox_remove_TextCompositionEnded(self.iTextBox(), token);
-		self.drop("TextCompositionEnded", token);
+		handlers.drop(self.object, "TextCompositionEnded", token);
 	}
 
 	/// `SelectAll`.
@@ -2491,8 +2581,8 @@ public class RangeBase extends Control {
 		}
 	}
 
-	/// Calls `handler` at each `ValueChanged`, until `offValueChanged` gets the number that this gives.
-	public i64 onValueChanged(@ui Function<void(RuntimeObject? sender, RangeBaseValueChangedEventArgs? e)> handler) {
+	/// Calls `handler` at each `ValueChanged` as long as `handlers` is there, or until `offValueChanged` gets the number that this gives.
+	public i64 onValueChanged(RuntimeHandlers handlers, @ui Function<void(RuntimeObject? sender, RangeBaseValueChangedEventArgs? e)> handler) {
 		KeptObjectObjectHandler kept = KeptObjectObjectHandler(ObjectObjectHandler((IInspectable? value0, IInspectable? value1) => {
 			try {
 				handler(objectOf(value0), rangeBaseValueChangedEventArgsOf(value1));
@@ -2502,14 +2592,14 @@ public class RangeBase extends Control {
 			}
 		}));
 		i64 token = IWinRT_Microsoft_UI_Xaml_Controls_Primitives_IRangeBase_add_ValueChanged(self.iRangeBase(), kept.handler);
-		self.keep("ValueChanged", token, kept);
+		handlers.keep(self.object, "ValueChanged", token, kept);
 		return token;
 	}
 
 	/// Takes a handler of `ValueChanged` away.
-	public void offValueChanged(i64 token) {
+	public void offValueChanged(RuntimeHandlers handlers, i64 token) {
 		IWinRT_Microsoft_UI_Xaml_Controls_Primitives_IRangeBase_remove_ValueChanged(self.iRangeBase(), token);
-		self.drop("ValueChanged", token);
+		handlers.drop(self.object, "ValueChanged", token);
 	}
 
 	/// `SmallChange`.
@@ -2643,8 +2733,8 @@ public class Selector extends ItemsControl {
 		}
 	}
 
-	/// Calls `handler` at each `SelectionChanged`, until `offSelectionChanged` gets the number that this gives.
-	public i64 onSelectionChanged(@ui Function<void(RuntimeObject? sender, SelectionChangedEventArgs? e)> handler) {
+	/// Calls `handler` at each `SelectionChanged` as long as `handlers` is there, or until `offSelectionChanged` gets the number that this gives.
+	public i64 onSelectionChanged(RuntimeHandlers handlers, @ui Function<void(RuntimeObject? sender, SelectionChangedEventArgs? e)> handler) {
 		KeptObjectObjectHandler kept = KeptObjectObjectHandler(ObjectObjectHandler((IInspectable? value0, IInspectable? value1) => {
 			try {
 				handler(objectOf(value0), selectionChangedEventArgsOf(value1));
@@ -2654,14 +2744,14 @@ public class Selector extends ItemsControl {
 			}
 		}));
 		i64 token = IWinRT_Microsoft_UI_Xaml_Controls_Primitives_ISelector_add_SelectionChanged(self.iSelector(), kept.handler);
-		self.keep("SelectionChanged", token, kept);
+		handlers.keep(self.object, "SelectionChanged", token, kept);
 		return token;
 	}
 
 	/// Takes a handler of `SelectionChanged` away.
-	public void offSelectionChanged(i64 token) {
+	public void offSelectionChanged(RuntimeHandlers handlers, i64 token) {
 		IWinRT_Microsoft_UI_Xaml_Controls_Primitives_ISelector_remove_SelectionChanged(self.iSelector(), token);
-		self.drop("SelectionChanged", token);
+		handlers.drop(self.object, "SelectionChanged", token);
 	}
 }
 
@@ -2786,8 +2876,8 @@ public class SelectorBar extends Control {
 		}
 	}
 
-	/// Calls `handler` at each `SelectionChanged`, until `offSelectionChanged` gets the number that this gives.
-	public i64 onSelectionChanged(@ui Function<void(SelectorBar? sender, SelectorBarSelectionChangedEventArgs? args)> handler) {
+	/// Calls `handler` at each `SelectionChanged` as long as `handlers` is there, or until `offSelectionChanged` gets the number that this gives.
+	public i64 onSelectionChanged(RuntimeHandlers handlers, @ui Function<void(SelectorBar? sender, SelectorBarSelectionChangedEventArgs? args)> handler) {
 		KeptObjectObjectHandler kept = KeptObjectObjectHandler(ObjectObjectHandler((IInspectable? value0, IInspectable? value1) => {
 			try {
 				handler(selectorBarOf(value0), selectorBarSelectionChangedEventArgsOf(value1));
@@ -2797,14 +2887,14 @@ public class SelectorBar extends Control {
 			}
 		}));
 		i64 token = IWinRT_Microsoft_UI_Xaml_Controls_ISelectorBar_add_SelectionChanged(self.iSelectorBar(), kept.handler);
-		self.keep("SelectionChanged", token, kept);
+		handlers.keep(self.object, "SelectionChanged", token, kept);
 		return token;
 	}
 
 	/// Takes a handler of `SelectionChanged` away.
-	public void offSelectionChanged(i64 token) {
+	public void offSelectionChanged(RuntimeHandlers handlers, i64 token) {
 		IWinRT_Microsoft_UI_Xaml_Controls_ISelectorBar_remove_SelectionChanged(self.iSelectorBar(), token);
-		self.drop("SelectionChanged", token);
+		handlers.drop(self.object, "SelectionChanged", token);
 	}
 }
 
@@ -2932,18 +3022,6 @@ public class SelectorBarItem extends ItemContainer {
 /// The object as a `SelectorBarItem`. Using it is an error if it isn't one.
 public SelectorBarItem? selectorBarItemOf(IInspectable? object) {
 	return object == null ? null : SelectorBarItem(object);
-}
-
-/// `Microsoft.UI.Xaml.Controls.ItemContainer`.
-public class ItemContainer extends Control {
-	public ItemContainer(IInspectable object) {
-		super(object);
-	}
-}
-
-/// The object as a `ItemContainer`. Using it is an error if it isn't one.
-public ItemContainer? itemContainerOf(IInspectable? object) {
-	return object == null ? null : ItemContainer(object);
 }
 
 /// `Windows.Foundation.Collections.IVectorView`1`.
@@ -3536,8 +3614,8 @@ public class ScrollViewer extends ContentControl {
 		}
 	}
 
-	/// Calls `handler` at each `ViewChanged`, until `offViewChanged` gets the number that this gives.
-	public i64 onViewChanged(@ui Function<void(RuntimeObject? sender, ScrollViewerViewChangedEventArgs? args)> handler) {
+	/// Calls `handler` at each `ViewChanged` as long as `handlers` is there, or until `offViewChanged` gets the number that this gives.
+	public i64 onViewChanged(RuntimeHandlers handlers, @ui Function<void(RuntimeObject? sender, ScrollViewerViewChangedEventArgs? args)> handler) {
 		KeptObjectObjectHandler kept = KeptObjectObjectHandler(ObjectObjectHandler((IInspectable? value0, IInspectable? value1) => {
 			try {
 				handler(objectOf(value0), scrollViewerViewChangedEventArgsOf(value1));
@@ -3547,14 +3625,14 @@ public class ScrollViewer extends ContentControl {
 			}
 		}));
 		i64 token = IWinRT_Microsoft_UI_Xaml_Controls_IScrollViewer_add_ViewChanged(self.iScrollViewer(), kept.handler);
-		self.keep("ViewChanged", token, kept);
+		handlers.keep(self.object, "ViewChanged", token, kept);
 		return token;
 	}
 
 	/// Takes a handler of `ViewChanged` away.
-	public void offViewChanged(i64 token) {
+	public void offViewChanged(RuntimeHandlers handlers, i64 token) {
 		IWinRT_Microsoft_UI_Xaml_Controls_IScrollViewer_remove_ViewChanged(self.iScrollViewer(), token);
-		self.drop("ViewChanged", token);
+		handlers.drop(self.object, "ViewChanged", token);
 	}
 
 	/// `ScrollToHorizontalOffset`.
@@ -3684,8 +3762,8 @@ public class MenuFlyoutItem extends MenuFlyoutItemBase {
 		}
 	}
 
-	/// Calls `handler` at each `Click`, until `offClick` gets the number that this gives.
-	public i64 onClick(@ui Function<void(RuntimeObject? sender, RoutedEventArgs? e)> handler) {
+	/// Calls `handler` at each `Click` as long as `handlers` is there, or until `offClick` gets the number that this gives.
+	public i64 onClick(RuntimeHandlers handlers, @ui Function<void(RuntimeObject? sender, RoutedEventArgs? e)> handler) {
 		KeptObjectObjectHandler kept = KeptObjectObjectHandler(ObjectObjectHandler((IInspectable? value0, IInspectable? value1) => {
 			try {
 				handler(objectOf(value0), routedEventArgsOf(value1));
@@ -3695,14 +3773,14 @@ public class MenuFlyoutItem extends MenuFlyoutItemBase {
 			}
 		}));
 		i64 token = IWinRT_Microsoft_UI_Xaml_Controls_IMenuFlyoutItem_add_Click(self.iMenuFlyoutItem(), kept.handler);
-		self.keep("Click", token, kept);
+		handlers.keep(self.object, "Click", token, kept);
 		return token;
 	}
 
 	/// Takes a handler of `Click` away.
-	public void offClick(i64 token) {
+	public void offClick(RuntimeHandlers handlers, i64 token) {
 		IWinRT_Microsoft_UI_Xaml_Controls_IMenuFlyoutItem_remove_Click(self.iMenuFlyoutItem(), token);
-		self.drop("Click", token);
+		handlers.drop(self.object, "Click", token);
 	}
 
 	/// `KeyboardAcceleratorTextOverride`.

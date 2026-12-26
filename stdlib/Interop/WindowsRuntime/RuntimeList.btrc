@@ -115,7 +115,7 @@ public class ChangingList extends RuntimeObject {
 public ChangingList changingList(IRuntimeItems items) {
 	ListParts parts = ListParts(items, ListNumbers("b32bdca4-5e52-5b27-bc5d-d66a1a268c2a", "a6487363-b074-5c60-ab16-866dce4ee54d", "092b849b-60b1-52be-a44a-6fe8e933cbe4", "44a94f2d-04f8-5091-b336-be7892dd10be", "7b81c56a-0985-518d-baa9-0da9ae009f65"));
 	ChangingList made = ChangingList(parts.show(), parts);
-	made.keep("list", 0, parts);
+	made.keep(parts);
 	return made;
 }
 

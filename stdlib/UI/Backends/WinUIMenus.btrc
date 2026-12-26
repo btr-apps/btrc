@@ -13,12 +13,15 @@ class WinUIMenus {
 	private const ToggleMenuFlyoutItemStatics markedRows = ToggleMenuFlyoutItemStatics();
 	private const MenuFlyoutSubItemStatics submenus = MenuFlyoutSubItemStatics();
 	private const MenuFlyoutSeparatorStatics lines = MenuFlyoutSeparatorStatics();
+	/// What the rows of the menu do that was opened last.
+	private RuntimeHandlers handlers = RuntimeHandlers();
 
 	WinUIMenus() {}
 
 	/// Opens `menu` at a point of `root`. False if it has no rows now.
 	bool open(Win32MenuPeer menu, UIElement root, f64 x, f64 y, @ui Function<void(IError)> onError) {
 		MenuFlyout shown = self.menus.make();
+		self.handlers = RuntimeHandlers();
 		VectorOfMenuFlyoutItemBase? rows = shown.items;
 		if (rows == null || !self.fill(rows, menu, onError)) {
 			return false;
@@ -59,7 +62,7 @@ class WinUIMenus {
 		row.text = entry.label;
 		row.isEnabled = canRun;
 		row.keyboardAcceleratorTextOverride = keys == null ? "" : keys.format(false);
-		row.onClick((RuntimeObject? _sender, RoutedEventArgs? _event) => {
+		row.onClick(self.handlers, (RuntimeObject? _sender, RoutedEventArgs? _event) => {
 			try {
 				menu.choose(name);
 			} catch (IError error) {

@@ -15,6 +15,7 @@ class WinUIWindow {
 	/// The window as Windows knows it.
 	private const HWND handle;
 	private const bool isInBackground = worksInBackground();
+	private const RuntimeHandlers handlers = RuntimeHandlers();
 	/// The window has another size, another display or another place.
 	@ui Function<void(bool)>? onChanged = null;
 	/// The person or the app has closed it.
@@ -42,13 +43,13 @@ class WinUIWindow {
 			// A program has no sign of its own yet, and WinUI would show that of any program.
 			bar.iconShowOptions = IconShowOptions.HideIconAndSystemMenu;
 		}
-		native.onSizeChanged((RuntimeObject? _sender, WindowSizeChangedEventArgs? _event) => {
+		native.onSizeChanged(self.handlers, (RuntimeObject? _sender, WindowSizeChangedEventArgs? _event) => {
 			@weak(self)?.tell(true);
 		});
-		frame?.onChanged((AppWindow? _sender, AppWindowChangedEventArgs? _event) => {
+		frame?.onChanged(self.handlers, (AppWindow? _sender, AppWindowChangedEventArgs? _event) => {
 			@weak(self)?.tell(false);
 		});
-		native.onClosed((RuntimeObject? _sender, WindowEventArgs? _event) => {
+		native.onClosed(self.handlers, (RuntimeObject? _sender, WindowEventArgs? _event) => {
 			@weak(self)?.end();
 		});
 		self.setContentSize(width, height);

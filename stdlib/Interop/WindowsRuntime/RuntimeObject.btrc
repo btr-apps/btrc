@@ -20,12 +20,51 @@ public interface IKeptHandler {
 	@ui void end();
 }
 
-/// An object of the Windows Runtime. The object itself lives as long as anything has it, but its handlers only as long as this does.
+class HandlerEntry {
+	const IInspectable object;
+	const string event;
+	const i64 token;
+	const IKeptHandler handler;
+
+	HandlerEntry(IInspectable object, string event, i64 token, IKeptHandler handler) {
+		self.object = object;
+		self.event = event;
+		self.token = token;
+		self.handler = handler;
+	}
+}
+
+/// The handlers that a part of a program has added. They work as long as this is there, whatever becomes of btrc's objects for
+/// what has the events, so a window, a control or a menu that is open has one of its own. A function that adds a handler
+/// takes this first.
+public class RuntimeHandlers {
+	private Vector<HandlerEntry> all = [];
+
+	public RuntimeHandlers() {}
+
+	/// Keeps a handler of an event, which adding it gave this number, until `drop` gets the same.
+	public void keep(IInspectable object, string event, i64 token, IKeptHandler handler) {
+		self.all.push(HandlerEntry(object, event, token, handler));
+	}
+
+	@ui public void drop(IInspectable object, string event, i64 token) {
+		for (i64 i = 0; i < self.all.length; i += 1) {
+			HandlerEntry each = self.all[i];
+			if (each.token == token && each.event == event && each.object === object) {
+				self.all.removeAt(i);
+				each.handler.end();
+				return;
+			}
+		}
+	}
+}
+
+/// An object of the Windows Runtime, which lives as long as anything has it.
 public class RuntimeObject {
 	/// The object as COM has it. Only the classes of the packages need it.
 	public const IInspectable object;
-	/// The handlers, each by its event and the number that adding it gave.
-	private Map<string, IKeptHandler> handlers = {};
+	/// What the object calls in the program: the items of a list, or functions in place of its own.
+	private Vector<IKeptHandler> keptParts = [];
 
 	public RuntimeObject(IInspectable object) {
 		self.object = object;
@@ -34,13 +73,9 @@ public class RuntimeObject {
 	/// The whole name of the object's class, such as `Windows.Foundation.Uri`.
 	public string runtimeClass { get => textOf(IInspectable_GetRuntimeClassName(self.object)); }
 
-	/// Keeps a handler of an event until `drop` gets the same name and number, or this ends.
-	public void keep(string event, i64 token, IKeptHandler handler) {
-		self.handlers[f"{event}{token}"] = handler;
-	}
-
-	@ui public void drop(string event, i64 token) {
-		self.handlers.remove(f"{event}{token}")?.end();
+	/// Has a part that the object calls end with this.
+	public void keep(IKeptHandler part) {
+		self.keptParts.push(part);
 	}
 }
 

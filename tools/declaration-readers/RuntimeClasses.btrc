@@ -153,7 +153,7 @@ public class RuntimeClasses {
 			RuntimeType own = element.kind == TypeKind.Class ? self.types.find(element.name).ownInterface() : element;
 			items = f"RuntimeObjects(items.map(({type} each) => {self.tables.ask(own)}(each.object)), \"{dashed(self.types.idOf(own, self.wanted))}\")";
 		}
-		self.lists[name] = f"/// Makes a list for a function that takes one. It works as long as this object is there.\npublic {name} {beginSmall(name)}(Vector<{type}> items) \{\n\tvar (object, parts) = runtimeList({items}, ListNumbers({string.join(numbers, ", ")}));\n\t{name} made = {name}(object);\n\tmade.keep(\"list\", 0, parts);\n\treturn made;\n\}\n";
+		self.lists[name] = f"/// Makes a list for a function that takes one. It works as long as this object is there.\npublic {name} {beginSmall(name)}(Vector<{type}> items) \{\n\tvar (object, parts) = runtimeList({items}, ListNumbers({string.join(numbers, ", ")}));\n\t{name} made = {name}(object);\n\tmade.keep(parts);\n\treturn made;\n\}\n";
 	}
 
 	/// The class with what a class has for all of its objects. An object of it keeps the class's factory.
@@ -229,7 +229,7 @@ public class RuntimeClasses {
 			takes.push(f"@ui Function<void({kinds})> {own}");
 			functions.push(f"\t\t\t({raw}) => \{\n\t\t\t\ttry \{\n\t\t\t\t\t{own}({gives});\n\t\t\t\t\treturn 0;\n\t\t\t\t\} catch (IError error) \{\n\t\t\t\t\treturn statusOf(error);\n\t\t\t\t\}\n\t\t\t\},\n");
 		}
-		into.members.push(f"\t/// Makes an object that calls these functions of the program in place of the ones that the class has. They work as long as\n\t/// this object is there. It also has the interfaces of the objects in `also`.\n\tpublic {name} makeWith({string.join(takes, ", ")}, Vector<RuntimeObject> also) \{\n\t\tRuntimeOuter around = RuntimeOuter(also);\n\t\tKept{outer} kept = Kept{outer}({outer}(\n\t\t\t(u64 count, u64 ids) => -2147467263,\n\t\t\t(u64 result) => around.name(result),\n\t\t\t(u64 result) => -2147467263,\n{string.join(functions, "")}\t\t\t(ForeignReadView id, u64 result) => \{\n\t\t\t\tid.copyBytesAt(0, around.asked);\n\t\t\t\treturn around.ask(result);\n\t\t\t\}));\n\t\tvar (inside, object) = {call}, objectOf{outer}(kept.handler));\n\t\taround.begin(inside);\n\t\t{name} made = {name}({self.tables.ask(self.types.find(type.name).ownInterface())}(madeObject(object, \"{type.name}\")));\n\t\tmade.keep(\"outer\", 0, kept);\n\t\treturn made;\n\t\}\n");
+		into.members.push(f"\t/// Makes an object that calls these functions of the program in place of the ones that the class has. They work as long as\n\t/// this object is there. It also has the interfaces of the objects in `also`.\n\tpublic {name} makeWith({string.join(takes, ", ")}, Vector<RuntimeObject> also) \{\n\t\tRuntimeOuter around = RuntimeOuter(also);\n\t\tKept{outer} kept = Kept{outer}({outer}(\n\t\t\t(u64 count, u64 ids) => -2147467263,\n\t\t\t(u64 result) => around.name(result),\n\t\t\t(u64 result) => -2147467263,\n{string.join(functions, "")}\t\t\t(ForeignReadView id, u64 result) => \{\n\t\t\t\tid.copyBytesAt(0, around.asked);\n\t\t\t\treturn around.ask(result);\n\t\t\t\}));\n\t\tvar (inside, object) = {call}, objectOf{outer}(kept.handler));\n\t\taround.begin(inside);\n\t\t{name} made = {name}({self.tables.ask(self.types.find(type.name).ownInterface())}(madeObject(object, \"{type.name}\")));\n\t\tmade.keep(kept);\n\t\treturn made;\n\t\}\n");
 	}
 
 	/// How a function of C passes what it gets to one of the program: its parameters, those of the other, and what that gets.
@@ -389,8 +389,8 @@ public class RuntimeClasses {
 		RuntimeType delegate = adds.parameters[0].type;
 		HandlerShape shape = self.tables.handler(delegate);
 		var (raw, kinds, gives) = self.passed(self.tables.methods(delegate)[0], shape);
-		into.members.push(f"\t/// Calls `handler` at each `{member}`, until `off{member}` gets the number that this gives.\n\tpublic i64 on{member}(@ui Function<void({kinds})> handler) \{\n\t\tKept{shape.name} kept = Kept{shape.name}({shape.name}(({raw}) => \{\n\t\t\ttry \{\n\t\t\t\thandler({gives});\n\t\t\t\treturn 0;\n\t\t\t\} catch (IError error) \{\n\t\t\t\treturn statusOf(error);\n\t\t\t\}\n\t\t\}));\n\t\ti64 token = {self.tables.call(found.owner, adds.name)}({own}, kept.handler);\n\t\tself.keep(\"{member}\", token, kept);\n\t\treturn token;\n\t\}\n");
-		into.members.push(f"\t/// Takes a handler of `{member}` away.\n\tpublic void off{member}(i64 token) \{\n\t\t{self.tables.call(found.owner, found.methods[1].name)}({own}, token);\n\t\tself.drop(\"{member}\", token);\n\t\}\n");
+		into.members.push(f"\t/// Calls `handler` at each `{member}` as long as `handlers` is there, or until `off{member}` gets the number that this gives.\n\tpublic i64 on{member}(RuntimeHandlers handlers, @ui Function<void({kinds})> handler) \{\n\t\tKept{shape.name} kept = Kept{shape.name}({shape.name}(({raw}) => \{\n\t\t\ttry \{\n\t\t\t\thandler({gives});\n\t\t\t\treturn 0;\n\t\t\t\} catch (IError error) \{\n\t\t\t\treturn statusOf(error);\n\t\t\t\}\n\t\t\}));\n\t\ti64 token = {self.tables.call(found.owner, adds.name)}({own}, kept.handler);\n\t\thandlers.keep(self.object, \"{member}\", token, kept);\n\t\treturn token;\n\t\}\n");
+		into.members.push(f"\t/// Takes a handler of `{member}` away.\n\tpublic void off{member}(RuntimeHandlers handlers, i64 token) \{\n\t\t{self.tables.call(found.owner, found.methods[1].name)}({own}, token);\n\t\thandlers.drop(self.object, \"{member}\", token);\n\t\}\n");
 	}
 
 	/// The name of a type in btrc, whose class or enum this writes if it isn't there yet.

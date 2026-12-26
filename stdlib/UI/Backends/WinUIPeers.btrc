@@ -2,6 +2,7 @@
 
 import Library.Core.Collections.Handle;
 import Library.Geometry.Rect;
+import Library.Interop.WindowsRuntime.RuntimeObject;
 import Library.UI.Backends.WinUIViews;
 import Library.UI.ControlCatalog;
 import Library.UI.Services.Menu;
@@ -34,8 +35,13 @@ class WinUIPeer {
 	const ControlKind kind;
 	/// The control, the text or the picture of the node, or the canvas with the views in it.
 	const FrameworkElement core;
-	/// What stands for the node in the view around it: `core`, or a canvas with it and what belongs to it.
+	/// What stands for the node in the view around it: `core`, a canvas with it and what belongs to it, or `item` with these in it.
 	FrameworkElement view;
+	/// The canvas with `core` and what belongs to it, once it's needed.
+	private Canvas? wrapping = null;
+	/// What tells UI Automation of an item of a list, once the node has shown one. The canvas of a cell can't: WinUI shows only
+	/// controls, texts and pictures there.
+	ItemContainer? item = null;
 	/// Where the views of other nodes in it are. A control has none.
 	const UIElementCollection? inside;
 	const WinUIScroll? scroll;
@@ -49,6 +55,8 @@ class WinUIPeer {
 	Vector<Thumb> knobs = [];
 	/// What a click with the right button opens.
 	KeptMenu? menu = null;
+	/// What the control tells the session.
+	const RuntimeHandlers handlers = RuntimeHandlers();
 	Handle<View> parent = Handle();
 	/// Where the layout has put it, in points of the window.
 	Rect rect = Rect();
@@ -74,26 +82,53 @@ class WinUIPeer {
 
 	/// Puts a canvas around it, so that a box or a sign can stand beside it. Its place among the other views stays.
 	Canvas wrap(WinUIViews views, UIElementCollection? around) {
-		Canvas? known = self.view === self.core ? null : self.view as Canvas?;
+		Canvas? known = self.wrapping;
 		if (known != null) {
 			return known;
 		}
 		Canvas made = views.canvas();
+		self.wrapping = made;
+		ItemContainer? item = self.item;
+		if (item == null) {
+			self.standIn(made, around);
+		} else {
+			item.child = made;
+		}
+		made.children?.append(self.core);
+		self.frame = Rect(0.0, 0.0, -1.0, -1.0);
+		return made;
+	}
+
+	/// Puts what tells UI Automation of an item around it.
+	ItemContainer asItem(WinUIViews views, UIElementCollection? around) {
+		ItemContainer? known = self.item;
+		if (known != null) {
+			return known;
+		}
+		ItemContainer made = views.item();
+		UIElement inner = self.view;
+		self.item = made;
+		self.standIn(made, around);
+		made.child = inner;
+		return made;
+	}
+
+	/// Has `made` stand for the node in place of `view`, which is in nothing then.
+	private void standIn(FrameworkElement made, UIElementCollection? around) {
+		FrameworkElement before = self.view;
 		if (around != null) {
-			var (index, isThere) = around.indexOf(self.core);
+			var (index, isThere) = around.indexOf(before);
 			if (isThere) {
 				around.removeAt(index);
 				around.insertAt(index, made);
 			}
 		}
-		made.children?.append(self.core);
-		made.opacity = self.core.opacity;
-		made.visibility = self.core.visibility;
-		self.core.opacity = 1.0;
-		self.core.visibility = Visibility.Visible;
+		made.opacity = before.opacity;
+		made.visibility = before.visibility;
+		before.opacity = 1.0;
+		before.visibility = Visibility.Visible;
 		self.view = made;
 		self.frame = Rect(0.0, 0.0, -1.0, -1.0);
-		return made;
 	}
 }
 
@@ -135,7 +170,14 @@ WinUIPeer peerFor(WinUIViews views, ControlKind kind) {
 		case ControlKind.Viewport:
 			Canvas document = views.canvas();
 			ScrollViewer view = views.scroller(document);
-			return WinUIPeer(kind, view, document.children, WinUIScroll(view, document));
+			WinUIPeer made = WinUIPeer(kind, view, document.children, WinUIScroll(view, document));
+			// The view tree scrolls to what has the keys. WinUI would do it a second time, and to another place.
+			document.onBringIntoViewRequested(made.handlers, (UIElement? _sender, BringIntoViewRequestedEventArgs? event) => {
+				if (event != null) {
+					event.handled = true;
+				}
+			});
+			return made;
 		default:
 			Canvas canvas = views.canvas();
 			return WinUIPeer(kind, canvas, canvas.children);

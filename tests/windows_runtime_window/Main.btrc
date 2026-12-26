@@ -18,6 +18,7 @@ class Sample {
 	Button button = ButtonStatics().make();
 	Slider slider = SliderStatics().make();
 	ListView list = ListViewStatics().make();
+	RuntimeHandlers handlers = RuntimeHandlers();
 	RuntimeRows? rows = null;
 	ChangingList? source = null;
 	i64 clicks = 0;
@@ -37,13 +38,13 @@ class Sample {
 		self.text.text = "Nothing yet";
 		self.button.margin = Thickness(16.0, 0.0, 0.0, 0.0);
 		self.button.content = self.values.createString("Press");
-		self.button.onClick((RuntimeObject? sender, RoutedEventArgs? event) => {
+		self.button.onClick(self.handlers, (RuntimeObject? sender, RoutedEventArgs? event) => {
 			self.clicks += 1;
 			self.text.text = f"{self.clicks} clicks";
 		});
 		self.slider.margin = Thickness(16.0, 0.0, 16.0, 0.0);
 		self.slider.maximum = 10.0;
-		self.slider.onValueChanged((RuntimeObject? sender, RangeBaseValueChangedEventArgs? event) => {
+		self.slider.onValueChanged(self.handlers, (RuntimeObject? sender, RangeBaseValueChangedEventArgs? event) => {
 			if (event != null) {
 				self.text.text = f"{self.text.text}, slider at {event.newValue}";
 			}

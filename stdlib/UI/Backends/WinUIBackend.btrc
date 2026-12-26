@@ -61,6 +61,8 @@ class WinUIBackend implements IUIBackend, IFrameCapture {
 	/// Where the right button was pressed whose menu opens now.
 	private Point? clicked = null;
 	private f64 scale;
+	/// What the window's view tells the session.
+	private const RuntimeHandlers handlers = RuntimeHandlers();
 	private bool isResizing = false;
 	private bool isFrameWanted = false;
 	private bool isMinimized = false;
@@ -115,28 +117,28 @@ class WinUIBackend implements IUIBackend, IFrameCapture {
 	}
 
 	private void watchRoot(Canvas root) {
-		root.onPointerPressed((RuntimeObject? _sender, PointerRoutedEventArgs? event) => {
+		root.onPointerPressed(self.handlers, (RuntimeObject? _sender, PointerRoutedEventArgs? event) => {
 			@weak(self)?.takePointer(PointerStep.Press, event);
 		});
-		root.onPointerMoved((RuntimeObject? _sender, PointerRoutedEventArgs? event) => {
+		root.onPointerMoved(self.handlers, (RuntimeObject? _sender, PointerRoutedEventArgs? event) => {
 			@weak(self)?.takePointer(PointerStep.Move, event);
 		});
-		root.onPointerReleased((RuntimeObject? _sender, PointerRoutedEventArgs? event) => {
+		root.onPointerReleased(self.handlers, (RuntimeObject? _sender, PointerRoutedEventArgs? event) => {
 			@weak(self)?.takePointer(PointerStep.Release, event);
 		});
-		root.onPointerCanceled((RuntimeObject? _sender, PointerRoutedEventArgs? event) => {
+		root.onPointerCanceled(self.handlers, (RuntimeObject? _sender, PointerRoutedEventArgs? event) => {
 			@weak(self)?.takePointer(PointerStep.Cancel, event);
 		});
-		root.onPointerCaptureLost((RuntimeObject? _sender, PointerRoutedEventArgs? event) => {
+		root.onPointerCaptureLost(self.handlers, (RuntimeObject? _sender, PointerRoutedEventArgs? event) => {
 			@weak(self)?.takePointer(PointerStep.Cancel, event);
 		});
-		root.onPointerWheelChanged((RuntimeObject? _sender, PointerRoutedEventArgs? event) => {
+		root.onPointerWheelChanged(self.handlers, (RuntimeObject? _sender, PointerRoutedEventArgs? event) => {
 			@weak(self)?.takePointer(PointerStep.Wheel, event);
 		});
-		root.onPreviewKeyDown((RuntimeObject? _sender, KeyRoutedEventArgs? event) => {
+		root.onPreviewKeyDown(self.handlers, (RuntimeObject? _sender, KeyRoutedEventArgs? event) => {
 			@weak(self)?.takeKey(event);
 		});
-		root.onContextRequested((UIElement? _sender, ContextRequestedEventArgs? event) => {
+		root.onContextRequested(self.handlers, (UIElement? _sender, ContextRequestedEventArgs? event) => {
 			@weak(self)?.takeRequest(event);
 		});
 	}
@@ -461,63 +463,63 @@ class WinUIBackend implements IUIBackend, IFrameCapture {
 	private void watch(Handle<View> node, WinUIPeer peer) {
 		WinUIScroll? scroll = peer.scroll;
 		if (scroll != null) {
-			scroll.view.onViewChanged((RuntimeObject? _sender, ScrollViewerViewChangedEventArgs? _event) => {
+			scroll.view.onViewChanged(peer.handlers, (RuntimeObject? _sender, ScrollViewerViewChangedEventArgs? _event) => {
 				@weak(self)?.followScroll(node);
 			});
 		}
 		if (!isWinUIControl(peer.kind)) {
 			return;
 		}
-		peer.core.onGotFocus((RuntimeObject? _sender, RoutedEventArgs? _event) => {
+		peer.core.onGotFocus(peer.handlers, (RuntimeObject? _sender, RoutedEventArgs? _event) => {
 			@weak(self)?.takeFocus(node, true);
 		});
-		peer.core.onLostFocus((RuntimeObject? _sender, RoutedEventArgs? _event) => {
+		peer.core.onLostFocus(peer.handlers, (RuntimeObject? _sender, RoutedEventArgs? _event) => {
 			@weak(self)?.takeFocus(node, false);
 		});
 		Button? button = peer.core as Button?;
-		button?.onClick((RuntimeObject? _sender, RoutedEventArgs? _event) => {
+		button?.onClick(peer.handlers, (RuntimeObject? _sender, RoutedEventArgs? _event) => {
 			@weak(self)?.answer((session) => {
 				session.host.dispatchClick(node);
 			});
 		});
 		ToggleSwitch? toggle = peer.core as ToggleSwitch?;
-		toggle?.onToggled((RuntimeObject? sender, RoutedEventArgs? _event) => {
+		toggle?.onToggled(peer.handlers, (RuntimeObject? sender, RoutedEventArgs? _event) => {
 			ToggleSwitch? changed = toggleSwitchOf(sender.object);
 			if (changed != null) {
 				@weak(self)?.takeToggle(node, changed);
 			}
 		});
 		ComboBox? picker = peer.core as ComboBox?;
-		picker?.onSelectionChanged((RuntimeObject? sender, SelectionChangedEventArgs? _event) => {
+		picker?.onSelectionChanged(peer.handlers, (RuntimeObject? sender, SelectionChangedEventArgs? _event) => {
 			ComboBox? changed = comboBoxOf(sender.object);
 			if (changed != null) {
 				@weak(self)?.takeChoice(node, i64(changed.selectedIndex));
 			}
 		});
 		SelectorBar? bar = peer.core as SelectorBar?;
-		bar?.onSelectionChanged((SelectorBar? _sender, SelectorBarSelectionChangedEventArgs? _event) => {
+		bar?.onSelectionChanged(peer.handlers, (SelectorBar? _sender, SelectorBarSelectionChangedEventArgs? _event) => {
 			@weak(self)?.takeSegment(node);
 		});
 		Slider? slider = peer.core as Slider?;
-		slider?.onValueChanged((RuntimeObject? sender, RangeBaseValueChangedEventArgs? _event) => {
+		slider?.onValueChanged(peer.handlers, (RuntimeObject? sender, RangeBaseValueChangedEventArgs? _event) => {
 			@weak(self)?.takeSliderOf(node);
 		});
-		slider?.onDoubleTapped((RuntimeObject? _sender, DoubleTappedRoutedEventArgs? _event) => {
+		slider?.onDoubleTapped(peer.handlers, (RuntimeObject? _sender, DoubleTappedRoutedEventArgs? _event) => {
 			@weak(self)?.answer((session) => {
 				session.host.dispatchDoubleClick(node);
 			});
 		});
-		self.watchField(node, peer.core as TextBox?);
+		self.watchField(node, peer.core as TextBox?, peer.handlers);
 	}
 
-	private void watchField(Handle<View> node, TextBox? field) {
-		field?.onTextChanged((RuntimeObject? _sender, TextChangedEventArgs? _event) => {
+	private void watchField(Handle<View> node, TextBox? field, RuntimeHandlers handlers) {
+		field?.onTextChanged(handlers, (RuntimeObject? _sender, TextChangedEventArgs? _event) => {
 			@weak(self)?.takeTextOf(node, false, false);
 		});
-		field?.onTextCompositionStarted((TextBox? _sender, TextCompositionStartedEventArgs? _event) => {
+		field?.onTextCompositionStarted(handlers, (TextBox? _sender, TextCompositionStartedEventArgs? _event) => {
 			@weak(self)?.takeTextOf(node, true, false);
 		});
-		field?.onTextCompositionEnded((TextBox? _sender, TextCompositionEndedEventArgs? _event) => {
+		field?.onTextCompositionEnded(handlers, (TextBox? _sender, TextCompositionEndedEventArgs? _event) => {
 			@weak(self)?.takeTextOf(node, false, true);
 		});
 	}
@@ -681,6 +683,8 @@ class WinUIBackend implements IUIBackend, IFrameCapture {
 		}
 		if ((dirtyMask & PROP_BIT_ITEM) != 0) {
 			self.tellItem(handle, peer);
+		} else if (peer.kind == ControlKind.Label && (dirtyMask & (PROP_BIT_TEXT | PROP_BIT_TITLE)) != 0) {
+			self.nameItem(handle, peer);
 		}
 		if ((dirtyMask & PROP_BIT_FOCUSED) != 0) {
 			self.showFocus(handle, tree.isFocused(handle));
@@ -699,12 +703,31 @@ class WinUIBackend implements IUIBackend, IFrameCapture {
 	private void tellItem(Handle<View> node, WinUIPeer peer) {
 		UISession? session = self.live;
 		ShownItem? item = session == null ? null : shownItemOf(session.host, node);
-		if (item == null) {
-			self.views.setItem(peer.core, 0, 0, 0);
+		if (item == null && peer.item == null) {
 			return;
 		}
+		ItemContainer spoken = peer.asItem(self.views, self.aroundOf(peer));
+		self.placeAgain(node, peer);
 		i64? level = item.level;
-		self.views.setItem(peer.core, spokenNumber(item.index + 1), spokenNumber(item.count), level == null ? 0 : spokenNumber(level + 1));
+		self.views.setItem(spoken, spokenNumber((item.index || -1) + 1), spokenNumber(item.count || 0), level == null ? 0 : spokenNumber(level + 1));
+		spoken.isSelected = item.isSelected == true;
+		self.nameItem(node, peer);
+	}
+
+	/// Names the item that `node` is or is in by the texts in it, which is what a person reads there.
+	private void nameItem(Handle<View> node, WinUIPeer peer) {
+		ViewTree? tree = self.tree;
+		Handle<View> around = node;
+		WinUIPeer? each = peer;
+		while (each != null && each.item == null) {
+			around = each.parent;
+			each = self.peers[around];
+		}
+		ItemContainer? item = each.item;
+		if (tree != null && item != null && tree.isValid(around)) {
+			string label = tree.ariaLabelOf(around).trim();
+			self.views.setName(item, label.isEmpty ? string.join(textsIn(tree, around, []), ", ") : label);
+		}
 	}
 
 	/// Shows the box behind `node`, or none.
@@ -966,4 +989,21 @@ class WinUIBackend implements IUIBackend, IFrameCapture {
 	~WinUIBackend() {
 		self.close();
 	}
+}
+
+/// The texts of the labels in `node`, in their order, after the ones in `found`.
+Vector<string> textsIn(ViewTree tree, Handle<View> node, Vector<string> found) {
+	if (tree.kindOf(node) == ControlKind.Label && tree.isVisible(node)) {
+		string text = tree.textOf(node);
+		text = text.isEmpty ? tree.titleOf(node) : text;
+		if (!text.isEmpty) {
+			found.push(text);
+		}
+	}
+	Handle<View> child = tree.firstChildOf(node);
+	while (tree.isValid(child)) {
+		textsIn(tree, child, found);
+		child = tree.nextSiblingOf(child);
+	}
+	return found;
 }

@@ -36,6 +36,7 @@ public class WinUIApplication implements IUIApplication {
 	private HWND? bell = null;
 	private u64 made = 0;
 	private Application? application = null;
+	private const RuntimeHandlers handlers = RuntimeHandlers();
 	private WinUIViews? views = null;
 	private WinUIMenus? menus = null;
 	private Function<void()>? opening = null;
@@ -132,7 +133,7 @@ public class WinUIApplication implements IUIApplication {
 		self.application = application;
 		// A hidden window rests beside the ones of the app, so the app says itself when it's over.
 		application.dispatcherShutdownMode = DispatcherShutdownMode.OnExplicitShutdown;
-		application.onUnhandledException((RuntimeObject? _sender, UnhandledExceptionEventArgs? event) => {
+		application.onUnhandledException(self.handlers, (RuntimeObject? _sender, UnhandledExceptionEventArgs? event) => {
 			if (event != null) {
 				event.handled = true;
 				self.fail(StateError(f"WinUI: {event.message}"));

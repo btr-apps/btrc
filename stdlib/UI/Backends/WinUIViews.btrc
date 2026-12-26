@@ -8,6 +8,7 @@ import Library.UI.{RawWin32, RawWinUI};
 import Library.UI.WinUI.{Classes, Raw};
 
 const string XAML_NAMES = "http://schemas.microsoft.com/winfx/2006/xaml/presentation";
+const string XAML_WORDS = "http://schemas.microsoft.com/winfx/2006/xaml";
 /// How many colors keep a brush. An animation can go through many more.
 const i64 MOST_BRUSHES = 256;
 /// How far a popover stands above the window, for its shadow.
@@ -35,6 +36,9 @@ class WinUIViews {
 	private const ThemeShadowStatics shadows = ThemeShadowStatics();
 	private const WindowStatics windows = WindowStatics();
 	private const XamlReaderStatics reader = XamlReaderStatics();
+	private const ItemContainerStatics items = ItemContainerStatics();
+	/// The look of an item, which has none: the cell in it draws everything.
+	private ControlTemplate? bare = null;
 	private const PropertyValueStatics values = PropertyValueStatics();
 	private const AutomationPropertiesStatics names = AutomationPropertiesStatics();
 	private const VisualTreeHelperStatics parts = VisualTreeHelperStatics();
@@ -48,6 +52,7 @@ class WinUIViews {
 		try {
 			self.brushes.clear();
 			self.families.clear();
+			self.bare = null;
 		} catch (IError ignored) {}
 	}
 
@@ -58,6 +63,16 @@ class WinUIViews {
 	/// A view that puts each view in it where that wants to be, and cuts none of them off.
 	Canvas canvas() {
 		return self.canvases.make();
+	}
+
+	/// What UI Automation knows as an item. It shows only what is in it, takes no keys, and leaves the pointer to the window.
+	ItemContainer item() {
+		ControlTemplate? look = self.bare || controlTemplateOf(self.reader.load(f"<ControlTemplate xmlns='{XAML_NAMES}' xmlns:x='{XAML_WORDS}'><Grid x:Name='PART_ContainerRoot'/></ControlTemplate>").object);
+		self.bare = look;
+		ItemContainer made = self.items.make();
+		made.isTabStop = false;
+		made.template = look;
+		return made;
 	}
 
 	Border border() {
@@ -140,12 +155,6 @@ class WinUIViews {
 		document.verticalAlignment = VerticalAlignment.Top;
 		made.isTabStop = false;
 		made.content = document;
-		// The view tree scrolls to what has the keys. WinUI would do it a second time, and to another place.
-		document.onBringIntoViewRequested((UIElement? _sender, BringIntoViewRequestedEventArgs? event) => {
-			if (event != null) {
-				event.handled = true;
-			}
-		});
 		return made;
 	}
 
