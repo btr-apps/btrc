@@ -71,6 +71,22 @@ public struct RegexMatch {
 /// in it in several ways, the first choice of each `|` counts, and repeats take as much as they can.
 ///
 /// No pattern makes a search slow: its time is at most the length of the text times that of the pattern.
+///
+/// Compile a pattern once and keep it. All threads can search with the same one, so it can be a static field:
+///
+/// ```btrc
+/// import Library.Core.Text.Regex;
+///
+/// class Words {
+/// 	static Regex Number = Regex.compile("[0-9]+");
+/// }
+///
+/// void main() {
+/// 	Console.print(Words.Number.replaceAll("3 of 12", "n")); // => n of n
+/// }
+/// ```
+///
+/// Each search with these functions makes its own lists. Code that searches one text after the other keeps a `RegexSearch`.
 public struct Regex {
 	/// The text it was compiled from.
 	public const string pattern;
@@ -78,58 +94,49 @@ public struct Regex {
 
 	/// Compiles `pattern`. Throws a `FormatError` that says what is wrong with it and where.
 	public static Regex compile(string pattern) {
-		RegexCompiler compiler = RegexCompiler(pattern);
-		compiler.compile();
-		return Regex(pattern, compiler.program);
+		return Regex(pattern, RegexCompiler(pattern).compile());
 	}
 
 	/// Whether there is a match anywhere in `text`.
 	public bool isMatch(string text) {
-		return RegexSearch(self.program, text).find(0, true) != null;
+		return RegexSearch(self).isMatch(text);
 	}
 
 	/// The first match that starts at byte `from` or later, or `null`. What is before `from` still counts for `^`
 	/// and `\b`.
 	public RegexMatch? find(string text, i64 from = 0) {
-		if (from < 0 || from > text.length) {
-			return null;
-		}
-		return RegexSearch(self.program, text).find(from);
+		RegexSearch search = RegexSearch(self);
+		return search.find(text, from) ? search.match() : null;
 	}
 
 	/// Every match from left to right. None overlaps the one before it.
 	public Vector<RegexMatch> findAll(string text) {
 		Vector<RegexMatch> found = Vector<RegexMatch>();
-		RegexSearch search = RegexSearch(self.program, text);
-		i64 from = 0;
-		while (from <= text.length) {
-			RegexMatch? match = search.find(from);
-			if (match == null) {
-				break;
-			}
-			found.push(match);
-			from = match.end;
-			if (match.end == match.start) {
-				var (_, size) = search.characterAt(from);
-				from += size;
-			}
+		RegexSearch search = RegexSearch(self);
+		for (bool isFound = search.find(text); isFound; isFound = search.findNext()) {
+			found.push(search.match());
 		}
 		return found;
 	}
 
 	/// `text` with `replacement` in place of every match. Nothing in `replacement` has a special meaning.
 	public string replaceAll(string text, string replacement) {
-		return self.replaceEach(text, (RegexMatch match) => replacement);
+		return self.replace(text, (RegexSearch search) => replacement);
 	}
 
 	/// `text` with what `replace` returns for each match in its place.
 	public string replaceEach(string text, Function<string(RegexMatch)> replace) {
+		return self.replace(text, (RegexSearch search) => replace(search.match()));
+	}
+
+	private string replace(string text, Function<string(RegexSearch)> replacement) {
 		StringBuilder out = StringBuilder(text.length);
+		RegexSearch search = RegexSearch(self);
 		i64 copied = 0;
-		for match in self.findAll(text) {
-			out.append(text.slice(copied, match.start));
-			out.append(replace(match));
-			copied = match.end;
+		for (bool isFound = search.find(text); isFound; isFound = search.findNext()) {
+			out.append(text.slice(copied, search.start));
+			out.append(replacement(search));
+			copied = search.end;
 		}
 		out.append(text.sliceFrom(copied));
 		return out.toString();
@@ -153,82 +160,192 @@ struct RegexThreads {
 	}
 }
 
-/// Searches one text, with lists that it uses again for every step and every match.
-class RegexSearch {
-	RegexProgram program;
-	string text;
-	RegexThreads current = RegexThreads();
-	RegexThreads next = RegexThreads();
+/// Searches one text after the other for a pattern, and keeps the last match.
+///
+/// Its lists grow to what the pattern needs, and then a search allocates nothing. Each thread needs its own, but they can share the
+/// `Regex`:
+///
+/// ```btrc
+/// import Library.Core.Text.Regex;
+///
+/// void main() {
+/// 	RegexSearch pair = RegexSearch(Regex.compile("([a-z]+)=([0-9]+)"));
+/// 	i64 bytes = 0;
+/// 	for line in ["width=640", "# a comment", "height=480"] {
+/// 		if (pair.find(line)) {
+/// 			bytes += pair.end - pair.start;
+/// 		}
+/// 	}
+/// 	Console.print(f"{bytes} {pair.group(1) || "none"}"); // => 19 none
+/// }
+/// ```
+public class RegexSearch {
+	private const RegexProgram program;
+	private string text = "";
+	/// The threads at one character and at the next, by turns. Each search begins with the first, so the same text needs the same room.
+	private const RegexThreads even = RegexThreads();
+	private const RegexThreads odd = RegexThreads();
 	/// The step at which each instruction was last reached, so that a step takes it once.
-	Vector<i64> reached = Vector<i64>();
-	i64 step = 0;
+	private Vector<i64> reached = Vector<i64>();
+	private i64 step = 0;
 	/// The bounds of the thread at hand: two for the whole match, then two for each group.
-	Vector<i64> bounds = Vector<i64>();
+	private Vector<i64> bounds = Vector<i64>();
 	/// Places still to visit. Below zero, `-1 - n` says that bound n gets back the value beneath it.
-	Vector<i64> pending = Vector<i64>();
+	private Vector<i64> pending = Vector<i64>();
+	/// The bounds of the last match, if `isFound`.
+	private Vector<i64> best = Vector<i64>();
+	private bool isFound = false;
 
-	public RegexSearch(RegexProgram program, string text) {
-		self.program = program;
-		self.text = text;
-		self.reached.resize(program.ops.length, 0);
-		self.bounds.resize((program.groups + 1) * 2, -1);
+	public RegexSearch(Regex pattern) {
+		self.program = pattern.program;
+		i64 width = (self.program.groups + 1) * 2;
+		self.reached.resize(self.program.steps.length, 0);
+		self.bounds.resize(width, -1);
+		self.best.resize(width, -1);
 	}
 
-	/// The first match from `from` on, and the longest one there, or with `any` just one that shows there is a match.
-	public RegexMatch? find(i64 from, bool any = false) {
-		Vector<i64> best = [];
+	/// Whether there is a match anywhere in `text`. This ends at the first sign of one, so it leaves no match to ask for.
+	public bool isMatch(string text) {
+		self.text = text;
+		bool found = self.search(0, true);
+		self.isFound = false;
+		return found;
+	}
+
+	/// Looks for the first match in `text` that starts at byte `from` or later, and says whether there is one. What is before `from` still
+	/// counts for `^` and `\b`.
+	public bool find(string text, i64 from = 0) {
+		self.text = text;
+		return self.search(from, false);
+	}
+
+	/// Looks for the next match in the same text, after the last one. `false` once there is none.
+	public bool findNext() {
+		if (!self.isFound) {
+			return false;
+		}
+		i64 from = self.end;
+		if (from == self.start) {
+			var (_, size) = self.characterAt(from);
+			from += size;
+		}
+		return self.search(from, false);
+	}
+
+	/// Where the last match starts. Throws a `StateError` if the last search found none.
+	public i64 start { get => self.found()[0]; }
+
+	/// Where the last match ends. Throws a `StateError` if the last search found none.
+	public i64 end { get => self.found()[1]; }
+
+	/// Where group `number` of the last match starts and ends, or `null` if it took no part in it or there is no match. Group 0 is the whole
+	/// match.
+	public (i64, i64)? groupSpan(i64 number) {
+		if (number < 0 || number > self.program.groups) {
+			throw IndexError(number, self.program.groups + 1);
+		}
+		i64 from = self.isFound ? self.best[number * 2] : -1;
+		return from < 0 ? null : (from, self.best[number * 2 + 1]);
+	}
+
+	/// The text of group `number` of the last match, or `null` if it took no part in it or there is no match. This makes a string.
+	public string? group(i64 number) {
+		(i64, i64)? span = self.groupSpan(number);
+		if (span == null) {
+			return null;
+		}
+		var (from, to) = span;
+		return self.text.slice(from, to);
+	}
+
+	/// The last match as a value that stays when the search goes on. Throws a `StateError` if the last search found none.
+	public RegexMatch match() {
+		Vector<i64> bounds = self.found();
+		return RegexMatch(bounds[0], bounds[1], self.text.slice(bounds[0], bounds[1]), self.text, bounds.slice(2, bounds.length));
+	}
+
+	private Vector<i64> found() {
+		if (!self.isFound) {
+			throw StateError("the last search found no match");
+		}
+		return self.best;
+	}
+
+	/// Looks for the first match from `from` on, and the longest one there, or with `any` just for one that shows there is a match.
+	private bool search(i64 from, bool any) {
+		self.isFound = false;
+		if (from < 0 || from > self.text.length) {
+			return false;
+		}
 		i64 width = self.bounds.length;
 		i64 pos = from;
-		self.current.clear();
+		RegexThreads current = self.even;
+		RegexThreads next = self.odd;
+		current.clear();
 		self.step += 1;
 		while (true) {
-			if (best.length == 0) {
+			if (!self.isFound) {
+				if (current.places.isEmpty) {
+					pos = self.nextStart(pos);
+				}
 				// A match can start here. It comes after every one that started earlier.
-				for (i64 at = 0; at < width; at += 1) {
-					self.bounds[at] = -1;
+				for (i64 bound = 0; bound < width; bound += 1) {
+					self.bounds[bound] = -1;
 				}
 				self.bounds[0] = pos;
-				self.follow(self.program.start, pos, self.current);
+				self.follow(self.program.start, pos, current);
 			}
 			var (c, size) = pos < self.text.length ? self.characterAt(pos) : (-1, 0);
-			RegexThreads threads = self.current;
-			self.next.clear();
+			next.clear();
 			self.step += 1;
-			for (i64 at = 0; at < threads.places.length; at += 1) {
-				i64 place = threads.places[at];
+			for (i64 at = 0; at < current.places.length; at += 1) {
+				i64 place = current.places[at];
 				i64 row = at * width;
-				i64 start = threads.bounds[row];
-				if (best.length > 0 && start > best[0]) {
+				if (self.isFound && current.bounds[row] > self.best[0]) {
 					break;
 				}
-				if (self.program.ops[place] == RegexOp.Match) {
-					best = threads.bounds.slice(row, row + width);
-					best[1] = pos;
+				if (self.program.steps[place].op == RegexOp.Match) {
+					self.isFound = true;
+					for (i64 bound = 0; bound < width; bound += 1) {
+						self.best[bound] = current.bounds[row + bound];
+					}
+					self.best[1] = pos;
 					if (any) {
-						break;
+						return true;
 					}
 				} else if (size > 0 && self.accepts(place, c)) {
 					for (i64 bound = 0; bound < width; bound += 1) {
-						self.bounds[bound] = threads.bounds[row + bound];
+						self.bounds[bound] = current.bounds[row + bound];
 					}
-					self.follow(self.program.next[place], pos + size, self.next);
+					self.follow(self.program.steps[place].next, pos + size, next);
 				}
 			}
-			self.current = self.next;
-			self.next = threads;
-			if (size == 0 || (best.length > 0 && (any || self.current.places.length == 0))) {
-				break;
+			RegexThreads done = current;
+			current = next;
+			next = done;
+			if (size == 0 || self.isFound && current.places.isEmpty) {
+				return self.isFound;
 			}
 			pos += size;
 		}
-		if (best.length == 0) {
-			return null;
+		return false;
+	}
+
+	/// The first place from `pos` on whose byte can start a match, or the end of the text.
+	private i64 nextStart(i64 pos) {
+		RegexStarts starts = self.program.starts;
+		if (starts.isAnywhere) {
+			return pos;
 		}
-		return RegexMatch(best[0], best[1], self.text.slice(best[0], best[1]), self.text, best.slice(2, width));
+		i64 at = pos;
+		while (at < self.text.length && !starts.has(self.text.byteAt(at))) {
+			at += 1;
+		}
+		return at;
 	}
 
 	/// The character at `pos` and its size in bytes. Broken UTF-8 is the character -1, and so is the end.
-	public (i64, i64) characterAt(i64 pos) {
+	private (i64, i64) characterAt(i64 pos) {
 		if (pos >= self.text.length) {
 			return (-1, 1);
 		}
@@ -241,14 +358,14 @@ class RegexSearch {
 	}
 
 	private bool accepts(i64 place, i64 c) {
-		i64 value = self.program.values[place];
-		switch (self.program.ops[place]) {
+		RegexStep step = self.program.steps[place];
+		switch (step.op) {
 			case RegexOp.Character:
-				return c == value;
+				return c == step.value;
 			case RegexOp.Any:
 				return c != '\n';
 			default:
-				return self.program.sets[value].has(c);
+				return self.program.isInSet(step.value, c);
 		}
 	}
 
@@ -259,7 +376,6 @@ class RegexSearch {
 
 	/// Adds every instruction to `threads` that takes a character or ends the match and that `start` leads to at `pos`.
 	private void follow(i64 start, i64 pos, RegexThreads threads) {
-		RegexProgram program = self.program;
 		self.pending.push(start);
 		while (true) {
 			i64? popped = self.pending.pop();
@@ -276,13 +392,14 @@ class RegexSearch {
 			}
 			self.reached[place] = self.step;
 			bool open = true;
-			switch (program.ops[place]) {
+			RegexStep step = self.program.steps[place];
+			switch (step.op) {
 				case RegexOp.Jump:
 					open = true;
 				case RegexOp.Split:
-					self.pending.push(program.other[place]);
+					self.pending.push(step.other);
 				case RegexOp.Save:
-					i64 bound = program.values[place];
+					i64 bound = step.value;
 					self.pending.push(self.bounds[bound]);
 					self.pending.push(-1 - bound);
 					self.bounds[bound] = pos;
@@ -300,7 +417,7 @@ class RegexSearch {
 					threads.bounds.extend(self.bounds);
 			}
 			if (open) {
-				self.pending.push(program.next[place]);
+				self.pending.push(step.next);
 			}
 		}
 	}
