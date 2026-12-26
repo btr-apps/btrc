@@ -12,6 +12,8 @@ public class AppFacts {
 	/// What a person sees as the version, and the number that grows with each one.
 	public const string version;
 	public const i64 build;
+	/// Whether a person can open more windows of the app.
+	public const bool hasManyWindows;
 	/// What the app asks a person for, by the words of `Asks`, and the reason for each.
 	public const Map<string, string> asks;
 	/// What it asks Android for besides, by Android's own names.
@@ -27,6 +29,8 @@ public class AppFacts {
 		self.version = textIn(app, "version") || "1.0";
 		TOMLValue? build = app["build"];
 		self.build = build != null ? TOML.asInt(build) || 1 : 1;
+		TOMLValue? windows = app["many-windows"];
+		self.hasManyWindows = windows != null && TOML.asBool(windows) == true;
 		Map<string, string> asks = {};
 		for word, reason in tableIn(app, "asks") {
 			asks[word] = TOML.asString(reason) || "";

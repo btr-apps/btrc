@@ -44,12 +44,14 @@ native = false
 
 # How a person and the system name the app that the package is: under its icon, by an identifier like com.example.counter, and its
 # version with the number that grows with each one. What Android can be asked for and `asks` has no word for is in
-# `android.permissions`, by Android's names.
+# `android.permissions`, by Android's names. `many-windows` says that a person can open more windows of the app, for which it gives
+# `UI.run` a `newWindow`: a system wants to know that before the app runs.
 [app]
 name = "{text}"
 identifier = '(?a:[A-Za-z][\w-]*(?:\.[A-Za-z][\w-]*)+)'
 version = "{text}"
 build = 0
+many-windows = false
 android.permissions = ['(?a:[A-Za-z]\w*(?:\.[A-Za-z]\w*)*)']
 
 # What the app asks a person for, each with the reason that the system shows. tools/app-facts has Apple's names for these, and
