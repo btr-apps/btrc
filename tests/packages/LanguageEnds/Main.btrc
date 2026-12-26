@@ -1,0 +1,14 @@
+//! The program of these tests, and of the endings that they look at.
+
+import LanguageEndsTests.Endings;
+import Library.System.Env;
+import Library.Testing.TestProgram;
+
+i32 main(Vector<string> args) {
+	string? ending = Env.get(ENDING);
+	if (ending != null) {
+		endAs(ending);
+		return 0;
+	}
+	return TestProgram.run(@tests(), args);
+}
