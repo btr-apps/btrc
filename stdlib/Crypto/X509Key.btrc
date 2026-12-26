@@ -164,7 +164,7 @@ HashAlgorithm parseDigestAlgorithmId(ASN1Element algSeq) {
 	}
 }
 
-/// Parses an X.509 `AlgorithmIdentifier` returning `(algorithm, pssSaltLen)` with strict RFC 4055/5758/8410 param checks.
+/// Parses an X.509 `AlgorithmIdentifier` returning `(algorithm, pssSaltLen)`, the second 0 unless it is RSASSA-PSS, with strict RFC 4055/5758/8410 param checks.
 /// When `allowLegacyAnchor` is `true` (trust anchors only), unrecognized/SHA-1 OIDs map to `UnsupportedLegacy`.
 public (X509SignatureAlgorithm, i64) parseX509SignatureAlgorithm(ASN1Element algSeq, bool allowLegacyAnchor = false) {
 	algSeq.expectTag(ASN1_TAG_SEQUENCE);
@@ -177,19 +177,19 @@ public (X509SignatureAlgorithm, i64) parseX509SignatureAlgorithm(ASN1Element alg
 		if (parts.length == 2) {
 			parts[1].expectNull();
 		}
-		return (X509SignatureAlgorithm.RsaPkcs1Sha256, -1);
+		return (X509SignatureAlgorithm.RsaPkcs1Sha256, 0);
 	}
 	if (oidStr == OID_SHA384_WITH_RSA) {
 		if (parts.length == 2) {
 			parts[1].expectNull();
 		}
-		return (X509SignatureAlgorithm.RsaPkcs1Sha384, -1);
+		return (X509SignatureAlgorithm.RsaPkcs1Sha384, 0);
 	}
 	if (oidStr == OID_SHA512_WITH_RSA) {
 		if (parts.length == 2) {
 			parts[1].expectNull();
 		}
-		return (X509SignatureAlgorithm.RsaPkcs1Sha512, -1);
+		return (X509SignatureAlgorithm.RsaPkcs1Sha512, 0);
 	}
 	if (oidStr == OID_RSA_PSS) {
 		if (parts.length != 2) {
@@ -201,28 +201,28 @@ public (X509SignatureAlgorithm, i64) parseX509SignatureAlgorithm(ASN1Element alg
 		if (parts.length != 1) {
 			throw FormatError("ECDSA AlgorithmIdentifier must omit parameters per RFC 5758");
 		}
-		return (X509SignatureAlgorithm.EcdsaSha256, -1);
+		return (X509SignatureAlgorithm.EcdsaSha256, 0);
 	}
 	if (oidStr == OID_ECDSA_WITH_SHA384) {
 		if (parts.length != 1) {
 			throw FormatError("ECDSA AlgorithmIdentifier must omit parameters per RFC 5758");
 		}
-		return (X509SignatureAlgorithm.EcdsaSha384, -1);
+		return (X509SignatureAlgorithm.EcdsaSha384, 0);
 	}
 	if (oidStr == OID_ECDSA_WITH_SHA512) {
 		if (parts.length != 1) {
 			throw FormatError("ECDSA AlgorithmIdentifier must omit parameters per RFC 5758");
 		}
-		return (X509SignatureAlgorithm.EcdsaSha512, -1);
+		return (X509SignatureAlgorithm.EcdsaSha512, 0);
 	}
 	if (oidStr == OID_ED25519) {
 		if (parts.length != 1) {
 			throw FormatError("Ed25519 AlgorithmIdentifier must omit parameters per RFC 8410");
 		}
-		return (X509SignatureAlgorithm.Ed25519, -1);
+		return (X509SignatureAlgorithm.Ed25519, 0);
 	}
 	if (allowLegacyAnchor) {
-		return (X509SignatureAlgorithm.UnsupportedLegacy, -1);
+		return (X509SignatureAlgorithm.UnsupportedLegacy, 0);
 	}
 	throw FormatError(f"unsupported X.509 signature algorithm OID '{oidStr}'");
 }
@@ -326,45 +326,45 @@ public struct X509PublicKey {
 		self.pssMinSaltLen = pssMinSaltLen;
 	}
 
-	private bool checkPSSKeyConstraints(X509SignatureAlgorithm algo, HashAlgorithm hashAlgo, i64 pssSaltLen) {
+	private bool checkPSSKeyConstraints(X509SignatureAlgorithm algo, HashAlgorithm hashAlgo, i64? pssSaltLen) {
 		X509SignatureAlgorithm? req = self.pssRequiredAlgo;
 		if (req != null && req != algo) {
 			return false;
 		}
 		i64? minSalt = self.pssMinSaltLen;
 		if (minSalt != null) {
-			i64 effSalt = pssSaltLen == -1 ? hashDigestSize(hashAlgo) : pssSaltLen;
-			if (effSalt < minSalt) {
+			i64 used = pssSaltLen != null ? pssSaltLen : hashDigestSize(hashAlgo);
+			if (used < minSalt) {
 				return false;
 			}
 		}
 		return true;
 	}
 
-	/// Verifies `signature` over `message` under `algo`.
+	/// Verifies `signature` over `message` under `algo`. A salt of RSASSA-PSS has `pssSaltLen` bytes, or as many as the hash.
 	/// When `strictCurveHash` is `true` (TLS 1.3 `CertificateVerify`), P-256 requires SHA-256 and P-384 requires SHA-384;
 	/// when `false` (X.509 certificates), ECDSA P-256 and P-384 accept SHA-256, SHA-384, or SHA-512 per RFC 5758.
-	public bool verifySignature(X509SignatureAlgorithm algo, const MemoryRange<u8> message, const MemoryRange<u8> signature, i64 pssSaltLen = -1, bool strictCurveHash = false) {
+	public bool verifySignature(X509SignatureAlgorithm algo, const MemoryRange<u8> message, const MemoryRange<u8> signature, i64? pssSaltLen = null, bool strictCurveHash = false) {
 		try {
 			switch (algo) {
 				case X509SignatureAlgorithm.RsaPkcs1Sha256:
 					RSAPublicKey? rk = self.rsaKey;
-					return self.kind == X509PublicKeyKind.RSA && !self.isPSSOnly && rk != null && RSA.verifyPKCS1v15WithHash(rk, HashAlgorithm.SHA256, message, signature);
+					return self.kind == X509PublicKeyKind.RSA && !self.isPSSOnly && rk != null && RSA.verifyPKCS1v15(rk, message, signature, HashAlgorithm.SHA256);
 				case X509SignatureAlgorithm.RsaPkcs1Sha384:
 					RSAPublicKey? rk = self.rsaKey;
-					return self.kind == X509PublicKeyKind.RSA && !self.isPSSOnly && rk != null && RSA.verifyPKCS1v15WithHash(rk, HashAlgorithm.SHA384, message, signature);
+					return self.kind == X509PublicKeyKind.RSA && !self.isPSSOnly && rk != null && RSA.verifyPKCS1v15(rk, message, signature, HashAlgorithm.SHA384);
 				case X509SignatureAlgorithm.RsaPkcs1Sha512:
 					RSAPublicKey? rk = self.rsaKey;
-					return self.kind == X509PublicKeyKind.RSA && !self.isPSSOnly && rk != null && RSA.verifyPKCS1v15WithHash(rk, HashAlgorithm.SHA512, message, signature);
+					return self.kind == X509PublicKeyKind.RSA && !self.isPSSOnly && rk != null && RSA.verifyPKCS1v15(rk, message, signature, HashAlgorithm.SHA512);
 				case X509SignatureAlgorithm.RsaPssSha256:
 					RSAPublicKey? rk = self.rsaKey;
-					return self.kind == X509PublicKeyKind.RSA && rk != null && self.checkPSSKeyConstraints(algo, HashAlgorithm.SHA256, pssSaltLen) && RSA.verifyPSSWithHash(rk, HashAlgorithm.SHA256, message, signature, pssSaltLen);
+					return self.kind == X509PublicKeyKind.RSA && rk != null && self.checkPSSKeyConstraints(algo, HashAlgorithm.SHA256, pssSaltLen) && RSA.verifyPSS(rk, message, signature, HashAlgorithm.SHA256, pssSaltLen);
 				case X509SignatureAlgorithm.RsaPssSha384:
 					RSAPublicKey? rk = self.rsaKey;
-					return self.kind == X509PublicKeyKind.RSA && rk != null && self.checkPSSKeyConstraints(algo, HashAlgorithm.SHA384, pssSaltLen) && RSA.verifyPSSWithHash(rk, HashAlgorithm.SHA384, message, signature, pssSaltLen);
+					return self.kind == X509PublicKeyKind.RSA && rk != null && self.checkPSSKeyConstraints(algo, HashAlgorithm.SHA384, pssSaltLen) && RSA.verifyPSS(rk, message, signature, HashAlgorithm.SHA384, pssSaltLen);
 				case X509SignatureAlgorithm.RsaPssSha512:
 					RSAPublicKey? rk = self.rsaKey;
-					return self.kind == X509PublicKeyKind.RSA && rk != null && self.checkPSSKeyConstraints(algo, HashAlgorithm.SHA512, pssSaltLen) && RSA.verifyPSSWithHash(rk, HashAlgorithm.SHA512, message, signature, pssSaltLen);
+					return self.kind == X509PublicKeyKind.RSA && rk != null && self.checkPSSKeyConstraints(algo, HashAlgorithm.SHA512, pssSaltLen) && RSA.verifyPSS(rk, message, signature, HashAlgorithm.SHA512, pssSaltLen);
 				case X509SignatureAlgorithm.EcdsaSha256:
 					return self.verifyECDSA(HashAlgorithm.SHA256, message, signature, strictCurveHash);
 				case X509SignatureAlgorithm.EcdsaSha384:
@@ -700,7 +700,7 @@ public class X509PrivateKey {
 					throw InvalidKeyError("RSA-PSS private key parameters forbid this hash algorithm");
 				}
 				HashAlgorithm hashAlgo = algo == X509SignatureAlgorithm.RsaPssSha256 ? HashAlgorithm.SHA256 : (algo == X509SignatureAlgorithm.RsaPssSha384 ? HashAlgorithm.SHA384 : HashAlgorithm.SHA512);
-				return RSA.signPSSWithHash(rk, hashAlgo, message);
+				return RSA.signPSS(rk, message, hashAlgo);
 			case X509SignatureAlgorithm.RsaPkcs1Sha256, X509SignatureAlgorithm.RsaPkcs1Sha384, X509SignatureAlgorithm.RsaPkcs1Sha512:
 				RSAPrivateKey? rk = self.rsaKey;
 				if (self.kind != X509PublicKeyKind.RSA || rk == null) {
@@ -710,7 +710,7 @@ public class X509PrivateKey {
 					throw InvalidKeyError("id-RSASSA-PSS private key cannot produce RSA PKCS#1 v1.5 signatures");
 				}
 				HashAlgorithm hashAlgo = algo == X509SignatureAlgorithm.RsaPkcs1Sha256 ? HashAlgorithm.SHA256 : (algo == X509SignatureAlgorithm.RsaPkcs1Sha384 ? HashAlgorithm.SHA384 : HashAlgorithm.SHA512);
-				return RSA.signPKCS1v15WithHash(rk, hashAlgo, message);
+				return RSA.signPKCS1v15(rk, message, hashAlgo);
 			case X509SignatureAlgorithm.EcdsaSha512:
 				throw InvalidKeyError("ECDSA SHA-512 signing is not supported");
 			case X509SignatureAlgorithm.UnsupportedLegacy:

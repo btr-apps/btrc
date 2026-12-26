@@ -73,7 +73,7 @@ public class X509Certificate {
 	public const X509PublicKey publicKey;
 	/// Outer and TBS signature algorithm (verified byte-identical at parse time).
 	public const X509SignatureAlgorithm signatureAlgorithm;
-	/// Parsed RSA-PSS salt length (`-1` for non-PSS algorithms).
+	/// How long the salt of a signature with RSASSA-PSS is, and 0 for the other algorithms.
 	public const i64 pssSaltLen;
 	/// Raw signature bytes extracted from the outer `BIT STRING`.
 	public const MemoryRange<u8> signatureBytes;

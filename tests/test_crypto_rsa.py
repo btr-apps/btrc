@@ -131,9 +131,9 @@ void main() {{
 	MemoryRange<u8> message = "message".toBytes();
 	for each in [plain, RSAPrivateKey.fromCRT({', '.join(map(number, (key.n, E, *key[1:])))})] {{
 		Console.print(tried(() => RSA.signPKCS1v15(each, message)));
-		Console.print(tried(() => RSA.signPKCS1v15WithHash(each, HashAlgorithm.SHA512, message)));
+		Console.print(tried(() => RSA.signPKCS1v15(each, message, HashAlgorithm.SHA512)));
 		Console.print(tried(() => RSA.signPSS(each, message)));
-		Console.print(tried(() => RSA.signPSSWithSalt(each, message, MemoryRange.allocate<u8>(32))));
+		Console.print(tried(() => RSA.signPSS(each, message, salt = MemoryRange.allocate<u8>(32))));
 		X509PrivateKey certified = X509PrivateKey.fromRSA(each);
 		Console.print(tried(() => certified.sign(X509SignatureAlgorithm.RsaPkcs1Sha256, message)));
 		Console.print(tried(() => certified.sign(X509SignatureAlgorithm.RsaPssSha256, message)));

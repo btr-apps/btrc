@@ -388,13 +388,13 @@ void main() {
 	RSAPrivateKey crtBadDp = RSAPrivateKey.fromCRT(rn, re, rd, rp, rq, rdp + BigInt.one(), rdq, rqinv);
 	RSAPrivateKey crtBadDq = RSAPrivateKey.fromCRT(rn, re, rd, rp, rq, rdp, rdq + BigInt.one(), rqinv);
 	RSAPublicKey rsaPub = crtGood.publicKey();
-	MemoryRange<u8> sigGood = RSA.signPKCS1v15WithHash(crtGood, HashAlgorithm.SHA384, msg);
-	MemoryRange<u8> sigBadDp = RSA.signPKCS1v15WithHash(crtBadDp, HashAlgorithm.SHA384, msg);
-	MemoryRange<u8> sigBadDq = RSA.signPKCS1v15WithHash(crtBadDq, HashAlgorithm.SHA384, msg);
+	MemoryRange<u8> sigGood = RSA.signPKCS1v15(crtGood, msg, HashAlgorithm.SHA384);
+	MemoryRange<u8> sigBadDp = RSA.signPKCS1v15(crtBadDp, msg, HashAlgorithm.SHA384);
+	MemoryRange<u8> sigBadDq = RSA.signPKCS1v15(crtBadDq, msg, HashAlgorithm.SHA384);
 	bool crtOk = ConstantTime.equals(sigGood, sigBadDp) && ConstantTime.equals(sigGood, sigBadDq)
-		&& RSA.verifyPKCS1v15WithHash(rsaPub, HashAlgorithm.SHA384, msg, sigGood)
-		&& RSA.verifyPSSWithHash(rsaPub, HashAlgorithm.SHA384, msg, pss384)
-		&& RSA.verifyPSSWithHash(rsaPub, HashAlgorithm.SHA512, msg, pss512);
+		&& RSA.verifyPKCS1v15(rsaPub, msg, sigGood, HashAlgorithm.SHA384)
+		&& RSA.verifyPSS(rsaPub, msg, pss384, HashAlgorithm.SHA384)
+		&& RSA.verifyPSS(rsaPub, msg, pss512, HashAlgorithm.SHA512);
 	Console.print(pss384.length == 256 && pss512.length == 256 && pkcs384.length == 256 && p384DerSig.length >= 98 && crtOk);
 
 	// 5. Sealing into given memory and one-shot agree + TLSRecordCipher openRecordInto
@@ -569,7 +569,7 @@ void main() {
 		badMaskRejected = true;
 	}
 	RSAPublicKey? rsaPub = leafRsaPss.publicKey.rsaKey;
-	bool rsaEdgeOk = rsaPub != null && !RSA.verifyPSSWithHash(rsaPub, HashAlgorithm.SHA256, "m".toBytes(), MemoryRange.allocate<u8>(256), -2);
+	bool rsaEdgeOk = rsaPub != null && !RSA.verifyPSS(rsaPub, "m".toBytes(), MemoryRange.allocate<u8>(256), HashAlgorithm.SHA256, -2);
 	Console.print(pssOmittedSha1Rejected && badMaskRejected && rsaEdgeOk);
 
 	// 5. Round-2 P0/Critical fixes: wildcard/trailing-dot/per-tag NameConstraints, canonical DN injectivity,

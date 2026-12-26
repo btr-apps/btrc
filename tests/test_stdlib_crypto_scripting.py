@@ -650,7 +650,7 @@ void main() {{
 	pssTopBit.copyFrom(pssEm);
 	pssTopBit[0] = 0x80;
 	bool pTopBit = !RSA.verifyPSS(pub, msg, BigInt.fromBigEndian(pssTopBit).modPow(dBig, pub.n).toBigEndian(256));
-	bool pWrongSalt = !RSA.verifyPSS(pub, msg, pssGood, 16);
+	bool pWrongSalt = !RSA.verifyPSS(pub, msg, pssGood, saltLen = 16);
 	Console.print(bBadDi && bShortPs && bTrail && bSGeN && pBadBc && pTopBit && pWrongSalt);
 
 	// 4. Ed25519 non-canonical -0 (x == 0, sign == 1) rejection
