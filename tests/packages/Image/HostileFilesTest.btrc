@@ -1,6 +1,8 @@
 //! Moved from test_image_files.HostileFiles.
 
+import Library.Core.Memory.Runtime;
 import Library.Core.Time.Clock;
+import Library.Image.ICCProfile;
 import Library.Image.{Color, ColorSpace, Exif, ExifTables, Image, JPEGCodec, PixelFormat, PNGCodec, QOICodec};
 import Library.System.File;
 import Library.Testing.Test;
@@ -80,4 +82,18 @@ i64 fastest(string name) {
 		}
 		Console.print(line.toString());
 	}
+}
+
+i64 allocations(MemoryRange<u8> file) {
+	i64 before = Runtime.allocationCount();
+	ICCProfile.parse(file);
+	return Runtime.allocationCount() - before;
+}
+
+@test void onlyOneDescriptionOfAProfileIsRead() {
+	Test.prints(["0", "408 tags, Wide"]);
+	MemoryRange<u8> many = File.readBytes("data/OnlyOneDescriptionOfAProfileIsRead/400.icc");
+	Console.print(allocations(many) - allocations(File.readBytes("data/OnlyOneDescriptionOfAProfileIsRead/2.icc")));
+	ICCProfile profile = ICCProfile.parse(many);
+	Console.print(f"{profile.header.tagCount} tags, {profile.description}");
 }

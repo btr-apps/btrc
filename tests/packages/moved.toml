@@ -277,6 +277,7 @@
 "test_image_jpeg.ReducedSizes.test_colors_stored_at_half_the_width_keep_their_detail_at_half_the_size" = ["Image colorsStoredAtHalfTheWidthKeepTheirDetailAtHalfTheSize"]
 "test_image_files.HostileFiles.test_a_cut_interlaced_png_costs_less_than_a_whole_one" = ["Image aCutInterlacedPngCostsLessThanAWholeOne"]
 "test_image_files.HostileFiles.test_a_cut_interlaced_png_is_filled_from_the_left_and_above" = ["Image aCutInterlacedPngIsFilledFromTheLeftAndAbove"]
+"test_image_files.HostileFiles.test_only_one_description_of_a_profile_is_read" = ["Image onlyOneDescriptionOfAProfileIsRead"]
 "test_image_files.DamagedExif.test_what_is_whole_is_read_and_the_rest_is_named" = ["Image whatIsWholeIsReadAndTheRestIsNamed"]
 "test_image_files.DamagedPictures.test_images_made_from_a_damaged_one_say_so" = ["Image imagesMadeFromADamagedOneSaySo"]
 "test_image_color.ProfilesRead.test_jpeg_profiles_are_honored" = ["Image jpegProfilesAreHonored"]
@@ -292,6 +293,7 @@
 "test_image_color.ImageSizes.test_a_png_of_exactly_the_limit_is_read" = ["Image aPngOfExactlyTheLimitIsRead"]
 "test_image_color.FileStarts.test_the_start_of_a_file_tells_its_size_and_colors" = ["Image theStartOfAFileTellsItsSizeAndColors"]
 "test_image_color.RowsAtATime.test_a_jpeg_written_in_strips_is_the_jpeg_of_the_whole_image" = ["Image aJpegWrittenInStripsIsTheJpegOfTheWholeImage"]
+"test_image_profiles.InkColors.test_the_colors_of_inks_count_against_the_limit" = ["Image theColorsOfInksCountAgainstTheLimit"]
 "test_image_profiles.ProfilesInPieces.test_a_photo_with_a_damaged_profile_is_shown" = ["Image aPhotoWithADamagedProfileIsShown"]
 "test_image_profiles.ProfilesInPieces.test_decode_and_read_info_say_the_same_about_inks" = ["Image decodeAndReadInfoSayTheSameAboutInks"]
 "test_stdlib_jpeg.TestStdlibJpeg.test_an_image_of_another_format_becomes_rgba8" = ["Image anImageOfAnotherFormatBecomesRgba8"]
@@ -309,6 +311,7 @@
 "test_stdlib_media_ml.TestStdlibMedia.test_data_driven_raw_demosaic" = ["Image dataDrivenRawDemosaic"]
 "test_stdlib_media_ml.TestStdlibMedia.test_image_buffer_geometry_resampling_and_mipmaps" = ["Image imageBufferGeometryResamplingAndMipmaps"]
 "test_stdlib_media_ml.TestStdlibMedia.test_qoi_codec_and_typed_exif_le_be_parsing" = ["Image qoiCodecAndTypedExifLeBeParsing"]
+"test_image_codes.TestMediaCodes.test_every_number_of_exif_comes_back" = ["Image everyTagOfExifComesBackAndHasItsName", "Image everyTypeOfAFieldComesBack"]
 
 [moved.Language]
 "test_language.Programs.test_a_for_loop_has_its_own_variable" = ["Language aForLoopHasItsOwnVariable"]
@@ -530,6 +533,7 @@
 "test_stdlib_ml.TestStdlibML.test_autograd_tied_weights_ilayer_mha_and_identity_optimizers" = ["ML autogradTiedWeightsIlayerMhaAndIdentityOptimizers"]
 "test_stdlib_ml.TestStdlibML.test_safetensors_and_gguf_codecs_and_malformed_rejections" = ["ML safetensorsAndGgufCodecsAndMalformedRejections"]
 "test_stdlib_ml.TestStdlibML.test_tensor_ops_norms_rope_and_quantization" = ["ML tensorOpsNormsRopeAndQuantization"]
+"test_codes.TestCodes.test_every_value_comes_back" = ["ML everyTypeOfNumbersComesBackFromBothFormats", "ML everyTypeOfMetadataComesBack", "Testing everyPhaseComesBackAndHasItsName"]
 
 [moved.Memory]
 "test_soundness.Soundness.test_a_closure_can_be_a_call_that_returns_nothing" = ["Memory aClosureCanBeACallThatReturnsNothing"]
@@ -667,7 +671,8 @@
 "test_stdlib_system_net.TestLibrarySystem.test_sync_jobs_and_process_metrics" = ["Net syncJobsAndProcessMetrics"]
 "test_stdlib_system_net.TestLibrarySystem.test_tables_error_path_and_env_clock" = ["Net tablesErrorPathAndEnvClock"]
 "test_stdlib_system_net.TestLibraryNet.test_http_round1_smuggling_and_ctl_hardening" = ["Net httpRound1SmugglingAndCtlHardening"]
-"test_stdlib_system_net.TestLibraryNet.test_live_tcp_udp_unix_loopback_and_dns" = ["Net liveTcpUdpUnixLoopbackAndDns"]
+"test_stdlib_system_net.TestLibraryNet.test_live_tcp_udp_loopback_and_dns" = ["Net liveTcpUdpLoopbackAndDns"]
+"test_stdlib_system_net.TestLibraryNet.test_live_unix_loopback" = ["Net liveUnixLoopback"]
 "test_stdlib_system_net.TestLibraryNet.test_url_mime_http_status_and_codec" = ["Net urlMimeHttpStatusAndCodec"]
 "test_net_codes.TestNetCodes.test_every_alert_of_the_rfc_has_a_name" = ["Net everyAlertOfTheRfcHasAName"]
 "test_security_net.TestNetSecurityHardening.test_net_security_hardening_url_dns_rpc_http_and_channel" = ["Net netSecurityHardeningUrlDnsRpcHttpAndChannel"]
@@ -835,9 +840,6 @@
 [left.Game]
 
 [left.Image]
-"test_image_files.HostileFiles.test_only_one_description_of_a_profile_is_read" = "checks something else: test_image_files.py:53 assertEqual(b'desc', b'desc')"
-"test_image_profiles.InkColors.test_the_colors_of_inks_count_against_the_limit" = "checks something else: test_image_profiles.py:149 assertLess(19200, 20000)"
-"test_image_codes.TestMediaCodes.test_every_number_of_exif_comes_back" = "checks something else: reads stdlib/Image/ExifTables.btrc"
 
 [left.Language]
 "test_native.Native.test_a_cell_is_used_where_it_is" = "changes Library.Core"
@@ -864,7 +866,6 @@
 "test_packages.Packages.test_a_declaration_says_once_who_can_use_it" = "aDeclarationSaysOnceWhoCanUseIt6: expected 1: error E0122: 'public' is for a declaration with a name, which other code can use, got no error"
 
 [left.ML]
-"test_codes.TestCodes.test_every_value_comes_back" = "checks something else: reads stdlib/ML/DType.btrc"
 
 [left.Memory]
 "test_storage.Containers.test_a_copy_of_a_writer_keeps_its_own_text_when_the_other_is_finished" = "changes Library.Core"
@@ -880,8 +881,8 @@
 "test_cycles.Report.test_no_other_build_lists_anything" = "noOtherBuildListsAnything: it ended with exit code 1: btrc: these objects are never freed, because they keep each other: 1 x Node.next -> Node made at ReportTest.btrc:16; '@weak' on Node.next ends this"
 
 [left.Net]
-"test_net_limits.TestWriteDeadline.test_tcp_write_to_a_slow_peer_has_one_deadline" = "tcpWriteToASlowPeerHasOneDeadline: connect '127.0.0.1:36613': connection refused (code 111)"
-"test_net_limits.TestWriteDeadline.test_tcp_write_to_a_peer_that_never_reads" = "tcpWriteToAPeerThatNeverReads: connect '127.0.0.1:35181': connection refused (code 111)"
+"test_net_limits.TestWriteDeadline.test_tcp_write_to_a_peer_that_never_reads" = "tcpWriteToAPeerThatNeverReads: connect '127.0.0.1:36665': connection refused (code 111)"
+"test_net_limits.TestWriteDeadline.test_tcp_write_to_a_slow_peer_has_one_deadline" = "tcpWriteToASlowPeerHasOneDeadline: connect '127.0.0.1:44741': connection refused (code 111)"
 
 [left.Scripting]
 "test_scripting_values.ScriptValues.test_the_host_lets_go_of_a_list_at_any_time" = "a main that isn't a declaration of its own"
