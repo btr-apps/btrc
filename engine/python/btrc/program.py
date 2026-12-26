@@ -125,22 +125,25 @@ class Program(Embedded, EffectQueries, Stages):
     def resolve_lines(self, path: str, decls: list[tuple[str, int]], made: list[dict]):
         """Resolves a declaration's own markers. `\x00N<tok>\x00` is the number of the line that the token is on.
         After `\x00L<tok>\x00` each line of code gets the target's directive for that line, up to the next
-        such marker, since the target's compiler counts on by itself."""
+        such marker, since the target's compiler counts on by itself. What has none, and what comes behind a blank
+        line, isn't the program's: it is on the first line of a file `runtime`."""
         if not any(LINE_MARKER.search(each["definition"]) for each in made):
             return made
         [parsed] = yield [("parse", path)]
         place = self.places(path, parsed)
         rel = re.sub(r"[\r\n]", "", self.display(path).replace(os.sep, "/").replace("\\", "\\\\").replace('"', '\\"'))
         tpl = self.target.line_template.replace("{file}", rel)
+        runtime = self.emit_lines and self.target.line_template.replace("{file}", "runtime").replace("{line}", "1")
         resolved = []
         for key, each in zip(decls, made):
-            lines, directive = [], ""
+            lines, directive = [], runtime
             for text in each["definition"].split("\n"):
                 if (found := LINE_MARKER.search(text)) and found[1] == "L":
                     directive = tpl.replace("{line}", str(place(*key, int(found[2]))[0]))
                 else:
                     lines += [directive] * bool(directive and text.strip()) + [
                         LINE_MARKER.sub(lambda m: str(place(*key, int(m[2]))[0]), text)]
+                    directive = directive if text.strip() else runtime
             resolved.append({**each, "definition": "\n".join(lines)})
         return resolved
 

@@ -199,6 +199,7 @@ QUERIES = {
     "diagnostics": IdeWorkspace.diagnostics, "symbols": IdeWorkspace.symbols, "hover": IdeWorkspace.hover,
     "definition": IdeWorkspace.definition, "completions": IdeWorkspace.completions,
     "arguments": IdeWorkspace.arguments, "doc": IdeWorkspace.doc, "build": IdeWorkspace.build,
+    "variables": IdeWorkspace.variables, "shape": IdeWorkspace.shape,
     "dependencies": IdeWorkspace.dependencies, "live": IdeWorkspace.live, "patch": IdeWorkspace.patch,
     "language": lambda ws: outline.entry(ws.language),
     "outline": lambda ws, **given: outline.outline(ws.language, **given)}

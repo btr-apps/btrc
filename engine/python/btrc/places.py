@@ -81,7 +81,7 @@ class Places:
 
     def decl_facts(self, real: str, declared: dict) -> dict:
         """What the check of a declaration says about each of its tokens."""
-        nothing = {"hovers": [], "defs": [], "locals": []}
+        nothing = {"hovers": [], "defs": [], "locals": [], "captures": []}
         if (job := self.prog.check_of(real, declared)) is None:
             return nothing
         if (known := self.facts_cache.pop(job.key, None)) is None:
@@ -176,6 +176,28 @@ class Places:
             token = 0 if field else each["tokens"][made["token"]] if each["tokens"] else made["token"]
             return self.place(path, source, starts[min(each["first"] + token, len(starts) - 1)], name or owner)
         return None
+
+    # What a debugger shows
+
+    def variables(self, path: str, line: int) -> dict | None:
+        """The variables that the function around a line declares, each with its type and line and whether the caller
+        gives it, and the names of those that each function value in it takes along."""
+        real = self.norm(path)
+        if not (self.query(("module", real)) and self.query(("parse", real))):
+            return None
+        reading = self.prog.reading(real)
+        if (declared := self.around(reading, offset_of(reading.source, line + 1, 1) - 1)) is None:
+            return None
+        facts = self.decl_facts(real, declared)
+        return {"captures": facts["captures"], "variables": [
+            {"name": name, "type": type, "given": given, "line": location(reading.source, span[0])[0]}
+            for token, name, type, given in facts["locals"] if (span := tok_span(declared, reading.tokens, token))]}
+
+    def shape(self, module: str, name: str) -> dict | None:
+        """The fields of a type, and the values of an enum."""
+        path = self.query(("table",))["names"].get(module)
+        found = path and self.query(("signatures", path))["types"].get(name)
+        return {"values": found.get("variants") or {}, "fields": [each[0] for each in found["fields"]]} if found else None
 
     # What can stand at the cursor
 

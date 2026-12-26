@@ -769,8 +769,8 @@ helper libraryState;
 @emit("int main(int argc__, char **argv__) {{\n\tbtrc__argc__ = argc__;\n\tbtrc__argv__ = argv__;\n\t{helper.ownThread} = true;\n\t{helper.reportAtEnd}();\n\t{helper.linesAtEnd}();")
 helper entryStart;
 
-@emit("{helper.entryState}\n\nstatic int32_t main__(void) {{\n\t{body:\n}\n}}\n\n{helper.entryStart}\n\tint32_t code__ = main__();\n\treturn {helper.entryFinish}(code__);\n}}",
-	profile_live = "{helper.entryState}\n\n{helper.liveImpl}\n\nstatic int32_t main__(void) {{\n\t{body:\n}\n}}\n\n{helper.entryStart}\n\t(void)setvbuf(stdout, NULL, _IONBF, 0);\n\tint32_t code__ = main__();\n\treturn {helper.entryFinish}(code__);\n}}")
+@emit("\n{helper.entryState}\n\nstatic int32_t main__(void) {{\n\t{body:\n}\n}}\n\n{helper.entryStart}\n\tint32_t code__ = main__();\n\treturn {helper.entryFinish}(code__);\n}}",
+	profile_live = "\n{helper.entryState}\n\n{helper.liveImpl}\n\nstatic int32_t main__(void) {{\n\t{body:\n}\n}}\n\n{helper.entryStart}\n\t(void)setvbuf(stdout, NULL, _IONBF, 0);\n\tint32_t code__ = main__();\n\treturn {helper.entryFinish}(code__);\n}}")
 @include("stddef.h", "stdint.h", "stdio.h")
 irreducible mainExit;
 

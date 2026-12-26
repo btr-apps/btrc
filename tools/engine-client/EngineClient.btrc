@@ -47,23 +47,30 @@ public class EngineClient {
 		return self.lastId;
 	}
 
-	/// Sends a question and waits for its answer. Throws an `EngineError` when the engine has none.
+	/// Sends a question and waits for its answer. Throws an `EngineError` when the engine has none. The answers to earlier questions
+	/// that went out with `send` are passed over.
 	public JSONNode ask(string query, Map<string, JSONValue>? parameters = null) {
 		i64 id = self.send(query, parameters || Map<string, JSONValue>());
 		RPCReader answers = self.answers || RPCReader(self.child.output);
 		self.answers = answers;
-		string? line = answers.next();
-		if (line == null) {
-			throw EngineError(f"the engine ended before it answered '{query}'");
+		while (true) {
+			string? line = answers.next();
+			if (line == null) {
+				throw EngineError(f"the engine ended before it answered '{query}'");
+			}
+			JSONNode answer = JSON.read(line);
+			i64 number = answer["id"].integerOr(id);
+			if (number > id) {
+				throw EngineError(f"the engine answered question {number} instead of {id}");
+			}
+			if (number == id) {
+				if (answer["error"].exists) {
+					throw EngineError(answer["error"].text);
+				}
+				return answer["result"];
+			}
 		}
-		JSONNode answer = JSON.read(line);
-		if (answer["error"].exists) {
-			throw EngineError(answer["error"].text);
-		}
-		if (answer["id"].integer != id) {
-			throw EngineError(f"the engine answered question {answer["id"].integer} instead of {id}");
-		}
-		return answer["result"];
+		throw EngineError(f"the engine gave no answer to '{query}'");
 	}
 
 	/// Ends the engine.

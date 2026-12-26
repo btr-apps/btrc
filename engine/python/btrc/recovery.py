@@ -281,7 +281,7 @@ def fmt_sig(language, name: str, params: list[str], res: str | None, labels: Ite
 
 def collect_facts(loaded, checker: Checker, checked, labels: Callable[[dict], Iterable[str]]) -> dict:
     """Extracts declaration-relative hover, definition, and local facts from a checked `Core` tree."""
-    hovers, defs, local_decls = [], [], []
+    hovers, defs, local_decls, taken = [], [], [], []
 
     def add(token: int, type: str, name: str = "", detail: str = "", place: tuple = ()) -> None:
         if token >= 0:
@@ -290,6 +290,8 @@ def collect_facts(loaded, checker: Checker, checked, labels: Callable[[dict], It
 
     for node in every(checked):
         use = effects.origin(node.word)
+        if node.closure:
+            taken.append([each.text for each in node.closure.get("captures", ())])
         if node.type:
             add(use, loaded.spell(node.type))
         for param, val in zip(node.feature.parameters, node.values):
@@ -299,7 +301,7 @@ def collect_facts(loaded, checker: Checker, checked, labels: Callable[[dict], It
                 add(token, type, val.text, f"{type} {val.text}", ("global", val.module, val.text, "")
                     if val.module is not None else ("local", val.token, val.text) if val.token >= 0 else ())
                 if token >= 0 and param.has("declares"):
-                    local_decls.append((token, val.text, type, val.type))
+                    local_decls.append((token, val.text, type, val.borrowed))
             elif param.takes == "Function" and isinstance(val, dict):
                 sig = fmt_sig(loaded, val["name"], val["parameters"], val["result"], labels(val))
                 add(effects.origin(node.named), sig, val["name"], sig, (
@@ -323,7 +325,7 @@ def collect_facts(loaded, checker: Checker, checked, labels: Callable[[dict], It
                 if isinstance(named, symbol_table.UserType):
                     add(effects.origin(val), loaded.spell(named.name), named.word, loaded.spell(named.name),
                         ("global", named.module, named.word, ""))
-    return {"hovers": hovers, "defs": defs, "locals": local_decls}
+    return {"hovers": hovers, "defs": defs, "locals": local_decls, "captures": taken}
 
 
 def tok_span(decl: dict, tokens: Tokens, tok: int) -> tuple[int, int] | None:
