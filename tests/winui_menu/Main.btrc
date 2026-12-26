@@ -1,0 +1,35 @@
+//! Main: the window "Spoken" with WinUI, and the menu of its slider: UI Automation opens it, and its item "Louder" sets the slider. That way WinUI
+//! raises the same event as for a click with the right button. That the button itself gets there is up to Windows and WinUI, and isn't shown here.
+//! The driver is menu.ps1.
+
+import Library.Core.Concurrency.MainQueue;
+import Library.Core.Reactive.Background;
+import Library.Core.Text.ConsoleOutput;
+import Library.System.Process;
+import Library.UI.Backends.{WinUI, WinUIApplication};
+import UILook.Spoken;
+
+const string EXPECTED = "before '-6 dB'\nmenu 'Louder'\nafter '-3 dB', the menu is closed";
+
+i32 main() {
+	ConsoleOutput.useThread();
+	if (!useWinUI()) {
+		Console.print("this machine has no WinUI");
+		return 2;
+	}
+	Spoken spoken = Spoken();
+	Background<string> driving = Background("");
+	WinUIApplication system = WinUIApplication();
+	system.run(() => {
+		spoken.open(system);
+		MainThread.startThreads();
+		// The driver closes the window when it's done.
+		driving.run(() => Process.run("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "menu.ps1", f"{Process.pid()}"], timeoutMs = 90000).stdout);
+	}, null, () => {
+		spoken.close();
+	});
+	string said = driving.value.replace("\r\n", "\n").trim();
+	Console.print(f"{said}{driving.error}");
+	Console.print(said == EXPECTED ? "the slider has its menu" : "the slider's menu does something else");
+	return said == EXPECTED ? 0 : 1;
+}

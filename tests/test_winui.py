@@ -1,5 +1,5 @@
 """Windows of WinUI 3 that use themselves as a person does: `tests/winui_settings` with a list and with controls of several sizes, and
-`tests/winui_look`, and what a screen reader gets of `tests/winui_spoken`. All are built here. They run only where BTRC_WINUI=yes says that the
+`tests/winui_look`, what a screen reader gets of `tests/winui_spoken`, and the menu in `tests/winui_menu`. All are built here. They run only where BTRC_WINUI=yes says that the
 runtime of the Windows App SDK is installed and its licence is accepted.
 
 From the repository root:
@@ -43,13 +43,16 @@ class TestWinUI(unittest.TestCase):
                 self.assertEqual((printed.strip().rpartition("\n")[2].partition(",")[0], done.returncode), (steps, 0), printed + done.stderr)
 
     def test_a_settings_window_is_used(self) -> None:
-        self._use("winui_settings", "34 of 34 steps")
+        self._use("winui_settings", "35 of 35 steps")
 
     def test_the_look(self) -> None:
         self._use("winui_look", "20 of 20 steps")
 
     def test_a_screen_reader_gets_the_words_for_a_value(self) -> None:
         self._use("winui_spoken", "the reader has the words")
+
+    def test_a_slider_has_its_menu(self) -> None:
+        self._use("winui_menu", "the slider has its menu")
 
 
 if __name__ == "__main__":
