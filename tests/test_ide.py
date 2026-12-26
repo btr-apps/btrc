@@ -196,7 +196,7 @@ class IdeTests(unittest.TestCase):
             )
             loaded = jobs.language({"language": str(mini), "identity": "mini-rec"})
             src = "def alpha begin give 1 ~ bad stuff ~ give 2 ~ finish\ndef beta begin give 3 ~ finish\n"
-            parsed, _ = recovery.parse_recovering(loaded, src)
+            parsed = recovery.Reading(loaded, src).parsed
             self.assertEqual([d["label"] for d in parsed["declarations"]], ["alpha", "beta"])
             self.assertEqual(len(parsed["diagnostics"]), 1)
             self.assertEqual(parsed["diagnostics"][0][2], "E0001")

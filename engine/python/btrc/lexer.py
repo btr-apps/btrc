@@ -125,8 +125,8 @@ def write_out(written: Tokens, lists: frozenset[str], symbols: tuple[str, ...]) 
     return tokens
 
 
-def scan_text(source: str, offset: int, tokens: Tokens, braces: list[int]) -> int:
-    """Scans text of an interpolated string from `offset` up to `{` or the closing `"`."""
+def scan_text(source: str, offset: int, tokens: Tokens, braces: list[int], first: int) -> int:
+    """Scans text of an interpolated string, which starts at `first`, from `offset` up to `{` or the closing `"`."""
     start = offset
     while offset < len(source) and source[offset] != "\n":
         character = source[offset]
@@ -145,7 +145,7 @@ def scan_text(source: str, offset: int, tokens: Tokens, braces: list[int]) -> in
         else:
             check_escapes(source, offset, found.end())
             offset = found.end()
-    raise LexError(offset if offset < len(source) else start, "a string is in double quotes on one line")
+    raise LexError(first, "a string is in double quotes on one line")
 
 
 def lex(source: str, symbols: tuple[str, ...]) -> Tokens:
@@ -165,7 +165,7 @@ def lex(source: str, symbols: tuple[str, ...]) -> Tokens:
         lists = frozenset(symbol for symbol in symbols if len(symbol) > 1 and symbol.endswith("("))
         cached = _scanners[symbols] = (scanner, name_openers, other_openers, lists)
     scanner, name_openers, other_openers, lists = cached
-    tokens, offset, braces, size = Tokens(source), 0, [], len(source)
+    tokens, offset, first, braces, size = Tokens(source), 0, 0, [], len(source)
     while offset < size:
         found = scanner.match(source, offset)
         if found is None:
@@ -191,10 +191,11 @@ def lex(source: str, symbols: tuple[str, ...]) -> Tokens:
                         braces.pop()
                         opens = True
             if opens:
-                end = scan_text(source, end, tokens, braces)
+                first = first if braces or source[offset] == "}" else offset
+                end = scan_text(source, end, tokens, braces, first)
         offset = end
     if braces:
-        raise LexError(offset, "a string is in double quotes on one line")
+        raise LexError(first, "a string is in double quotes on one line")
     tokens.add(END, offset, offset)
     return write_out(tokens, lists, symbols) if any(symbol in source for symbol in lists) else tokens
 

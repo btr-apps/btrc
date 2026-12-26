@@ -89,6 +89,11 @@ class Stages(Annotations, Constants, Run):
         parsed["key"] = parse_key
         return parsed
 
+    def trees_of(self, path: str, known: str) -> dict[tuple, str]:
+        """The trees of a file's declarations, by the key of its parse."""
+        raw = self.find(known) or jobs.parse({**self.base, "source": self.read(path)})
+        return {(each["label"], each["n"]): each["tree"] for each in json.loads(raw).get("declarations", [])}
+
     def package_rule(self, root: str):
         files, folders = yield [("files", root), ("uses", root)]
         declared, old = os.path.join(root, MANIFEST), [path for path in files if path.endswith(os.sep + OLD)]
@@ -396,8 +401,7 @@ class Stages(Annotations, Constants, Run):
         tree = self.trees.get(path, {}).get((label, n))
         if tree is None:
             [parsed] = yield Untracked([("parse", path)])
-            raw = self.find(parsed["key"]) or jobs.parse({**self.base, "source": self.read(path)})
-            self.trees[path] = {(e["label"], e["n"]): e["tree"] for e in json.loads(raw).get("declarations", [])}
+            self.trees[path] = self.trees_of(path, parsed["key"])
             tree = self.trees[path][(label, n)]
         tag = f"{module}.{label}" + (f"<{', '.join(types)}>" if types else "")
         read, retry, rules = {}, False, []

@@ -29,7 +29,7 @@ from pathlib import Path
 
 from . import reader, scheduler, toolchain
 from .build import (ENGINE, ROOT, Damaged, Inputs, Result, Step, joined, kept, packed, stamp_of, state_key, state_path,
-                    stdlib_files, tagged)
+                    stdlib_files)
 from .queries import FIRST, Engine, Peek, Untracked, as_rules
 from .scheduler import STAGES, Again, Job, Pool
 from .store import Store, digest, key, write
@@ -88,10 +88,8 @@ class Run:
             self.flags, self.link_flags = chosen_flags, self.target.flags_of("link", self.profile)
             self.emit_lines = bool(self.target.line_template
                                    and {self.profile or "default", "*"} & self.target.line_profiles)
-            self.state = state_path(self.package, self.target_name, self.profile)
-            saved, self.graph = kept(self.state, True, self.store.root)
-            place = [self.package, str(self.store.root)]
-            self.last = saved if saved and [saved["roots"][-1], saved["store"]] == place else None
+            saved, self.graph = self.saved_state(self.target_name, self.profile)
+            self.last = saved if saved and self.is_here(saved) else None
             self.record = self.last or {"inputs": {}, "saved": 0, "outputs": {  # those it doesn't write now go
                 self.package + path[len(saved["roots"][-1]):]: [*[None] * 4, ("no node",)]
                 for path in saved["outputs"]} if saved else {}}
@@ -138,6 +136,14 @@ class Run:
                 self.asked.communicate()  # what stopped this build came before the question
         return Result(steps, value["diagnostics"], value.get("executable"), self.reads, self.store.lookups,
                       time.perf_counter() - started, in_workers, value.get("outputs", ()), value.get("why", ""))
+
+    def saved_state(self, target: str, profile: str) -> tuple:
+        self.state = state_path(self.package, target, profile)
+        return kept(self.state, True, self.store.root)
+
+    def is_here(self, saved: dict) -> bool:
+        """Whether a record is of a build in this folder and with this store."""
+        return [saved["roots"][-1], saved["store"]] == [self.package, str(self.store.root)]
 
     @staticmethod
     def no_compiler() -> str:
@@ -237,16 +243,15 @@ class Run:
             "list": self.inputs.files(self.compiles), "inputs": live_stamps, "tools": self.tools,
             "watched": self.watched, "folders": self.folders, "extra_inputs": live_extra, "absent_inputs": live_absent,
             "outputs": self.outputs, "saved": time.time_ns(), "steps": [(step.stage, step.name) for step in steps],
-            "diagnostics": value["diagnostics"], "executable": value["executable"],
+            "diagnostics": value["diagnostics"], "executable": value["executable"], "owed": value.get("owed", ()),
             "direct": (tools := graph.get(("toolchain",))) and tools[0]["compile"]}
         data = packed(record, self.engine.stale(), graph.packed())
         write(self.state, data)
         write(state_key(self.store.root, data), b"")
         if not self.inputs.target:
             write(os.path.join(self.output, "default-target"), self.target.name.encode())
-        name = ":".join(filter(None, (self.package, tagged(self.target_name, self.profile))))
-        write(self.store.root / "live" / key(name), packed({"package": name, "graph": self.state}))
-        self.store.sweep(self.keep_seconds, key(name))
+        write(self.store.root / "live" / key(self.state), packed({"graph": self.state}))
+        self.store.sweep(self.keep_seconds, key(self.state))
 
     # Helpers for rules
 

@@ -7,12 +7,13 @@ left out.
 """
 
 from collections.abc import Callable, Iterable
+from dataclasses import dataclass, replace
 
 from . import effects, jobs, restrictions, symbol_table
 from .flow_analysis import every, operands
 from .lexer import END, NAME, SYMBOL, LexError, Tokens, lex, location
 from .loader import TYPE, VALUE
-from .parser import MANY, NODE, WORD, Grammar, ParseError, Parser, State
+from .parser import LEAF, MANY, NODE, WORD, Grammar, ParseError, Parser, State, below
 from .reader import ONE, split
 from .types import Checker
 
@@ -53,6 +54,7 @@ class RepairingParser(Parser):
         self.errors: list[list] = []
         self.known: dict[tuple, tuple] = {}  # the items of lists that were parsed, and the token after each
         self.place, self.fitting = -1, set()  # the furthest place that wanted a token, and those that fit there
+        self.kept: dict[int, Item] = {}  # what the text before had too, by where it starts now
 
     def note(self, words) -> None:
         if self.position > self.place:
@@ -101,6 +103,10 @@ class RepairingParser(Parser):
     def declarations(self, kind: str) -> list[tuple]:
         found, base, kinds = [], 0, self.tokens.kinds
         while kinds[base] != END:
+            if (item := self.kept.get(self.tokens.starts[base])) is not None and item.fits(self.tokens, base):
+                found.append((base, item, base + item.size))
+                base += item.size
+                continue
             self.known, repairs = {}, 0
             while (node := self.attempt(kind, base)) is None and kinds[base] != END and repairs < REPAIRS:
                 self.repair(kind, base)
@@ -177,23 +183,97 @@ def incomplete(declarations: list[dict], tokens: Tokens | None) -> set[int]:
     return {min(each)[1] for each in around if each}
 
 
-def parse_recovering(loaded, source: str) -> tuple[dict, Tokens | None]:
-    """Parses a text that is being edited: what a build's parse gives, and the tokens."""
-    errors, text = [], source
-    while True:
-        try:
-            tokens = lex(text, loaded.symbols)
-            break
-        except LexError as error:  # the rest of the line is left out
-            errors.append([*location(source, error.offset), "E0001", str(error)])
-            line = text[error.offset:].split("\n", 1)[0]
-            if not line.strip():
-                return {"declarations": [], "imports": [], "diagnostics": errors, "has_forbids": False}, None
-            text = text[:error.offset] + " " * len(line) + text[error.offset + len(line):]
-    parser = RepairingParser(tokens, loaded.grammar)
-    parser.errors = errors
-    found = parser.declarations(loaded.top)
-    return jobs.Declarations(loaded, source, parser.tokens, errors).read(found), parser.tokens
+@dataclass(slots=True)
+class Item:
+    """A declaration at the top of a text. `found` is what the parse of the text would have for it alone, and `counts`
+    how often each name that it declares was declared before it and is after it. It holds for the next text too,
+    wherever its tokens stand there, as long as those numbers are the same."""
+    tree: list
+    base: int  # its first token, how many it has, and where they start and end in the text
+    size: int
+    start: int
+    end: int
+    found: dict
+    counts: dict[str, tuple[int, int]]
+    stays: bool
+
+    def fits(self, tokens: Tokens, base: int) -> bool:
+        last = base + self.size - 1
+        return last < len(tokens.ends) and tokens.ends[last] - tokens.starts[base] == self.end - self.start
+
+    def moved(self, base: int, start: int) -> Item:
+        """The same declaration at another place."""
+        by, declared = base - self.base, self.found["declarations"]
+        found = {**self.found, "declarations": [
+            {**each, "first": each["first"] + by, "end": each["end"] + by} for each in declared]} if by else self.found
+        return replace(self, base=base, start=start, end=self.end + start - self.start, found=found)
+
+
+class Reading:
+    """A text that is being edited, as its parse found it: `parsed` is what a build's parse gives, and `declarations`
+    has the trees too. With the reading of the text before it, only the declarations that changed are parsed."""
+
+    def __init__(self, loaded, source: str, last: Reading | None = None):
+        self.source, self.items, self.counts, errors, tokens = source, [], {}, [], None
+        while tokens is None:
+            try:
+                tokens = lex(source, loaded.symbols)
+            except LexError as error:  # the rest of the line is left out, or all if the error is at the end
+                errors.append([*location(source, error.offset), "E0001", str(error)])
+                line = source[error.offset:].split("\n", 1)[0]
+                source = source[:error.offset] + " " * len(line) + source[error.offset + len(line):] if (
+                    line.strip()) else ""
+        parser = RepairingParser(tokens, loaded.grammar)
+        parser.errors, parser.kept = errors, last.unchanged(source) if last else {}
+        for base, found, end in parser.declarations(loaded.top):
+            self.items.append(self.item(loaded, parser.tokens, base, found, end))
+        self.text, self.tokens, found = source, parser.tokens, [each.found for each in self.items]
+        self.declarations = [each for one in found for each in one["declarations"]]
+        self.parsed = {
+            "declarations": [{name: each[name] for name in each if name not in ("tree", "end", "implicit")}
+                             for each in self.declarations],
+            **{name: [each for one in found for each in one[name]] for name in ("imports", "diagnostics")},
+            "has_forbids": any(one["has_forbids"] for one in found), "key": ""}
+        self.parsed["diagnostics"] += errors
+
+    def item(self, loaded, tokens: Tokens, base: int, found: list | Item, end: int) -> Item:
+        """The declaration with these tokens, whose tree is `found`, or that the last text had too."""
+        start, tree, before = tokens.starts[base], found, {**self.counts}
+        if isinstance(found, Item):
+            if all(before.get(name, 0) == count for name, (count, _) in found.counts.items()):
+                self.counts.update((name, count) for name, (_, count) in found.counts.items())
+                return found.moved(base, start)
+            tree = found.tree
+        reader = jobs.Declarations(loaded, self.source, tokens, [])
+        reader.counts = self.counts
+        read = reader.read([(base, tree, end)])
+        counts = {name: (before.get(name, 0), now) for name, now in self.counts.items() if now != before.get(name, 0)}
+        # An error and an import have a line and a column, and what was repaired isn't in the text.
+        repaired = isinstance(tokens, Repaired) and any(
+            tokens.starts[at] == tokens.ends[at] for at in range(base, end))
+        return Item(tree, base, end - base, start, tokens.ends[end - 1], read, counts,
+                    not (read["diagnostics"] or read["imports"] or repaired))
+
+    def unchanged(self, source: str) -> dict[int, Item]:
+        """The declarations that another text can have too, by where they start in it: those in front of all that
+        differs and those behind it. The token behind one has to be the same, because the parser has looked at it."""
+        old, found = self.text, {}
+        size, more = min(len(old), len(source)), len(source) - len(old)
+        front = common(size, lambda count: old[:count] == source[:count])
+        back = len(old) - common(size - front, lambda count: old[-count:] == source[-count:])
+        for item, after in zip(self.items, [*self.items[1:], None]):
+            if item.stays and ((after.start + 1 if after else len(old)) <= front or item.start >= back):
+                found[item.start + (more if item.start >= back else 0)] = item
+        return found
+
+
+def common(most: int, equal: Callable[[int], bool]) -> int:
+    """The largest number up to `most` that is `equal`, where all below one that is are too."""
+    least = 0
+    while least < most:
+        middle = (least + most + 1) // 2
+        least, most = (middle, most) if equal(middle) else (least, middle - 1)
+    return least
 
 
 def left_out(language, node: list, token: int) -> bool:
