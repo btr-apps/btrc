@@ -1,4 +1,4 @@
-//! Moved from test_array_elements.Elements.
+//! A change to a part of an element: a field of it, or a call of its @mut method.
 
 struct Slot { public i64 id; @mut public void add() { self.id += 1; } }
 

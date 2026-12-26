@@ -1,4 +1,5 @@
-//! Moved from test_structs.Structs.
+//! Value `struct`s, `@align(N)`, `@derives`, `MemoryRange`/lock-free rings, interface devirtualization, Salsa invalidation, and by-value
+//! C/ObjC struct FFI.
 
 struct R { string s; @mut void set(string n) { self.s = n; } }
 

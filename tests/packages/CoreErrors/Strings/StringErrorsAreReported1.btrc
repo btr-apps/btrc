@@ -1,4 +1,4 @@
-//! Moved from test_strings.Strings.
+//! Strings and string literals: UTF-8 bytes, escaping, optionals and prelude resolution.
 
 /// A string cannot span lines or lack a closing quote.
 void stringErrorsAreReported1() {

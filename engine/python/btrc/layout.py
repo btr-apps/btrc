@@ -256,7 +256,8 @@ def check_assignable(checker, feature: Feature, target: Core, direct: bool = Fal
         if named.constant or named.made or checker.types[named.type].reference_counted:
             raise CheckError(target.word, "E0108", f"'{named.name}' is " + (
                 "a constant, so it can't be assigned" if named.constant else
-                "one value for all threads, so it can't be assigned: a field of an object can"))
+                "one value for all threads, so it can't be assigned: give an object a field for it, and that object to "
+                "the code that uses it"))
     elif target.feature.otherwise or any(p.has("memberOf") and p.takes == "Field" for p in ps):
         base = next((v for p, v in zip(ps, target.values) if p.takes == "value" and isinstance(v, Core)), None)
         if base is not None and base.type and (bt := checker.types.get(base.type)):

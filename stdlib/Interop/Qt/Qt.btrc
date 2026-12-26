@@ -5,7 +5,7 @@
 //! that the program called, and is thrown there. While Qt waits for events, that is `QApplication.exec`, which it ends.
 
 import Library.Core.Text.UTF8;
-import Library.Interop.Qt.{QtLives, QtMemory, QtObject, QtTables, Raw, RawCalls};
+import Library.Interop.Qt.{QtLives, QtMemory, QtObject, QtSpeech, QtTables, Raw, RawCalls};
 
 /// The numbers of the events that Qt leaves to programs: one that only this file posts, and the one of a `QtWaker`.
 const i32 OWN_EVENT = 1000;
@@ -123,6 +123,8 @@ public class Qt {
 	public const QtMemory memory;
 	const QtLives lives;
 	const QtTables tables;
+	/// What screen readers get for the values of controls.
+	const QtSpeech speech = QtSpeech();
 	/// The object of Qt that gets all signals and events for the program, and the function that Qt calls for them.
 	private u64 receiver = 0;
 	private const Map<i32, @ui Function<void(QtArguments)>> handlers = {};

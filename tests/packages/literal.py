@@ -35,8 +35,20 @@ from btrc import build as engine  # noqa: E402
 
 # What test_limits.py allows only in the files of the targets.
 TARGET_TEXT = re.compile("@(?:%s)\\(" % "|".join(tomllib.loads((ROOT / "limits.toml").read_text())["target_text"]["annotations"]))
-# What a person says about tests that move.
-NOTES = tomllib.loads((Path(__file__).parent / "notes.toml").read_text())
+
+
+def notes(folder: Path) -> dict[str, dict]:
+    """What people say about tests that move: notes.toml in `folder`, and the one in each package, which has the same tables."""
+    found = tomllib.loads((folder / "notes.toml").read_text())
+    for path in sorted(folder.glob("*/notes.toml")):
+        for table, tests in tomllib.loads(path.read_text()).items():
+            if table not in found:
+                raise SystemExit(f"{path}: there's no table '{table}'. The tables are {', '.join(found)}")
+            found[table] |= tests
+    return found
+
+
+NOTES = notes(Path(__file__).parent)
 MOST_LINES = 200  # a longer output is no text that somebody reads
 MOST_DATA = 65536  # bytes in all the files that a program reads
 
@@ -224,7 +236,7 @@ def sources(package: Path) -> dict[str, bytes]:
 
 
 def corpus_packages(package: Path, manifest: dict) -> tuple[list[str], list[str]]:
-    """The packages of the standard library and those of tests/corpus that a package names."""
+    """The packages of the standard library that a package names, and those of tests/corpus. One of tools/ has its folder too."""
     stdlib, corpus = list(manifest["package"].get("stdlib", [])), []
     for name, where in manifest.get("dependencies", {}).items():
         folder = (package / where.get("path", "?")).resolve()
@@ -232,6 +244,10 @@ def corpus_packages(package: Path, manifest: dict) -> tuple[list[str], list[str]
             if folder != (known := ROOT / "stdlib" / "Core") and sources(folder) != sources(known):
                 refuse("changes Library.Core")
             stdlib.append(name)
+        elif folder.is_relative_to(ROOT / "stdlib"):
+            stdlib.append(name)
+        elif folder.is_relative_to(ROOT / "tools"):
+            corpus.append(f"{name} = {folder.relative_to(ROOT)}")
         elif (known := ROOT / "tests" / "corpus" / folder.name).is_dir():
             if folder != known and sources(folder) != sources(known):
                 refuse("changes another package")
