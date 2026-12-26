@@ -183,8 +183,9 @@ def read_files(conv: Convention, files: list[tuple[str, bool, str]], wanted: set
     def read(*sources: Source) -> tuple[dict, list]:
         # The tool itself uses functions of C, and it can't read their declarations before it's built.
         if stands_here and os.environ.get("BTRC_TOOL") and (known := Path(files[0][2]).with_suffix(".rows")).is_file():
-            macros = re.findall(r"(?m)^#define (\w+)", sources[0].text.decode())
-            return {"included": [[]], "macros": macros}, [known.read_bytes()]
+            macros = dict(re.findall(r"(?m)^#define (\w+) ?(.*)", sources[0].text.decode()))
+            held = [f"{name}={body}" for name, body in macros.items()]
+            return {"included": [[]], "macros": macros, "held": held}, [known.read_bytes()]
         found, *kinds = ask(conv, "header-reader", asked, *(each.text for each in sources))
         found = json.loads(found)
         for each, included in zip(sources, found["included"]):
@@ -216,4 +217,4 @@ def read_files(conv: Convention, files: list[tuple[str, bool, str]], wanted: set
     if statements is not None:
         statements.update(*(Rows(each).items() for each in kinds[5:]))
     conv = replace(conv, syntax={**conv.syntax, "predefined": tuple(said["macros"])})  # what the compiler really has
-    return conv.with_char("__CHAR_UNSIGNED__" in unit.macros), unit
+    return conv.with_macros(said["held"]), unit
