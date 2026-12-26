@@ -176,7 +176,7 @@ struct RegexThreads {
 /// 			bytes += pair.end - pair.start;
 /// 		}
 /// 	}
-/// 	Console.print(f"{bytes} {pair.group(1) || "none"}"); // => 19 none
+/// 	Console.print(f"{bytes} {pair.group(1) || "none"}"); // => 19 height
 /// }
 /// ```
 public class RegexSearch {
