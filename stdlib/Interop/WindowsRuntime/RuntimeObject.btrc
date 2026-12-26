@@ -77,20 +77,22 @@ public string textOf(HString? text) {
 	return wideToUTF8(WindowsGetStringRawBuffer(text).readWideStringAt(0, i64(WindowsGetStringLen(text))));
 }
 
-/// Makes an object of a class whose objects need nothing to begin with.
-public IInspectable activated(string name) {
-	return made(RoActivateInstance(textFor(name)), name);
+/// Makes an object of a class whose objects need nothing to begin with, by what `factoryOf` gave for the class.
+public IInspectable activatedBy(IInspectable factory, string name) {
+	return madeObject(IActivationFactory_ActivateInstance(factory), name);
 }
 
-/// What a class has for all: its static functions and the ones that make objects.
+/// What a class has for all: its static functions and the ones that make objects. The first call for a class may load its
+/// library, so a program asks once, when it starts, and keeps what it gets.
 public IInspectable factoryOf(string name) {
 	GUID id = GUID(0x00000035, 0, 0); // IActivationFactory
 	id.Data4[0] = 0xC0;
 	id.Data4[7] = 0x46;
-	return made(RoGetActivationFactory(textFor(name), id), name);
+	return madeObject(RoGetActivationFactory(textFor(name), id), name);
 }
 
-IInspectable made(IInspectable? object, string name) {
+/// The object that a class made, or an error that names the class.
+public IInspectable madeObject(IInspectable? object, string name) {
 	if (object == null) {
 		throw StateError(f"Windows made no object of the class {name}");
 	}

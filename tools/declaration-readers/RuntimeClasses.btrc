@@ -47,10 +47,12 @@ public class RuntimeClasses {
 		self.tables = tables;
 	}
 
-	/// Adds what a name means: a type, or `Type.Member`. A type with arguments has them as `Some.IVector<Object>`.
+	/// Adds what a name means: a type with what makes one, or `Type.Member`. A type with arguments has them as `Some.IVector<Object>`.
 	public void add(string name) {
 		if (!name.endsWith(">") && self.types.has(name)) {
-			self.nameFor(self.typeNamed(name));
+			RuntimeType type = self.typeNamed(name);
+			self.nameFor(type);
+			self.addMaker(type);
 			return;
 		}
 		i64 dot = name.lastIndexOf(".");
@@ -100,7 +102,7 @@ public class RuntimeClasses {
 			string? above = self.types.find(type.name).parent();
 			parent = above == null ? parent : self.classFor(self.types.find(above).type).name;
 		}
-		made.head = f"/// `{type.name}`.\npublic class {name} extends {parent} \{\n{self.constructorOf(type, name)}";
+		made.head = f"/// `{type.name}`.\npublic class {name} extends {parent} \{\n\tpublic {name}(IInspectable object) \{\n\t\tsuper(object);\n\t\}\n";
 		return made;
 	}
 
@@ -118,26 +120,42 @@ public class RuntimeClasses {
 		return made;
 	}
 
-	/// The constructor. It takes an object that is there already, or makes one if the class can.
-	string constructorOf(RuntimeType type, string name) {
-		string make = "";
-		if (type.kind == TypeKind.Class) {
-			RuntimeDefinition known = self.types.find(type.name);
-			for each in self.wanted.words("runtime_composable") {
-				for factory in known.named(each) {
-					RuntimeType owner = self.types.find(factory).type;
-					for method in self.tables.methods(owner) {
-						if (method.parameters.length == 2) { // the outer object, and the inner one
-							make = f"{self.tables.call(owner, method.name)}({self.tables.ask(owner)}(factoryOf(\"{type.name}\")), null)[1]";
-						}
+	/// Adds the function that makes an object, if the class can make one that needs nothing. Its factory is kept, so only the first
+	/// object of a class waits for the library that has the class.
+	void addMaker(RuntimeType type) {
+		if (type.kind != TypeKind.Class) {
+			return;
+		}
+		RuntimeDefinition known = self.types.find(type.name);
+		for each in self.wanted.words("runtime_activatable") {
+			if (known.named(each).contains("")) {
+				self.writeMaker(type, [f"IInspectable made = activatedBy(self.object, \"{type.name}\");"]);
+				return;
+			}
+		}
+		for each in self.wanted.words("runtime_composable") {
+			for factory in known.named(each) {
+				RuntimeType owner = self.types.find(factory).type;
+				for method in self.tables.methods(owner) {
+					if (method.parameters.length == 2) { // the outer object, and the inner one
+						string part = partOf(self.staticsFor(type), owner);
+						self.writeMaker(type, [
+							f"var (inside, object) = {self.tables.call(owner, method.name)}(self.{part}(), null); // no object is around this one, so what's inside isn't needed",
+							f"IInspectable made = madeObject(object, \"{type.name}\");",
+						]);
+						return;
 					}
 				}
 			}
-			for each in self.wanted.words("runtime_activatable") {
-				make = known.named(each).contains("") ? f"activated(\"{type.name}\")" : make;
-			}
 		}
-		return make == "" ? f"\tpublic {name}(IInspectable object) \{\n\t\tsuper(object);\n\t\}\n" : f"\t/// Makes one, or takes one that's there.\n\tpublic {name}(IInspectable? object = null) \{\n\t\tsuper(object || {make});\n\t\}\n";
+	}
+
+	void writeMaker(RuntimeType type, Vector<string> lines) {
+		RuntimeClassText into = self.staticsFor(type);
+		string name = self.nameFor(type);
+		if (into.written.add("make")) {
+			into.members.push(f"\t/// Makes an object.\n\tpublic {name} make() \{\n\t\t{string.join(lines, "\n\t\t")}\n\t\treturn {name}(made);\n\t\}\n");
+		}
 	}
 
 	/// Adds a member of a type, or of the class above it that has the member.
@@ -208,7 +226,7 @@ public class RuntimeClasses {
 				get = f"get => {self.given(each.result, f"{call}({own})")};";
 			} else {
 				type = self.inBtrc(each.parameters[0].type);
-				set = f"set => {call}({own}, {self.taken(each.parameters[0].type, "value")});";
+				set = f"set \{\n\t\t\t{call}({own}, {self.taken(each.parameters[0].type, "value")});\n\t\t\}";
 			}
 		}
 		into.members.push(f"\t/// `{member}`.\n\tpublic {type} {beginSmall(member)} \{\n{get == "" ? "" : f"\t\t{get}\n"}{set == "" ? "" : f"\t\t{set}\n"}\t\}\n");

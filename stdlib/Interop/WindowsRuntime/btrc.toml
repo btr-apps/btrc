@@ -30,21 +30,22 @@ system = "api-ms-win-core-winrt-l1-1-0"
 [[native.bindings]]
 module = "Library.Interop.WindowsRuntime.Raw"
 os = ["windows"]
-sdk-header = ["windows.h", "inspectable.h", "roapi.h"]
+sdk-header = ["windows.h", "inspectable.h", "activation.h", "roapi.h"]
 symbols = [
-	"RoInitialize", "RoUninitialize", "RO_INIT_SINGLETHREADED", "RO_INIT_MULTITHREADED", "RoGetActivationFactory", "RoActivateInstance",
-	"IInspectable_GetRuntimeClassName",
+	"RoInitialize", "RoUninitialize", "RO_INIT_SINGLETHREADED", "RO_INIT_MULTITHREADED", "RoGetActivationFactory",
+	"IInspectable_GetRuntimeClassName", "IActivationFactory_ActivateInstance",
 ]
 
 [native.bindings.resources]
 # Every object of the Windows Runtime. tools/declaration-readers declares an interface as a type whose name begins with `IWinRT_`.
-IInspectable = { types = ["IInspectable"], prefixes = ["IWinRT_"] }
+IInspectable = { types = ["IInspectable", "IActivationFactory"], prefixes = ["IWinRT_"] }
 HString.module = "Library.Interop.WindowsRuntime.RawText"
 
 [native.bindings.overrides]
 RoInitialize = { status = "none" }
-RoGetActivationFactory = { blocking = "io", parameters = { activatableClassId = "nullable", factory = "out_handle:IInspectable" } }
-RoActivateInstance = { blocking = "io", parameters = { activatableClassId = "nullable", instance = "out" } }
+# Like CoCreateInstance, it loads the library of a class at the first call. Only the thread with the windows may ask for the ones of controls.
+RoGetActivationFactory = { parameters = { activatableClassId = "nullable", factory = "out_handle:IInspectable" } }
+IActivationFactory_ActivateInstance = { parameters = { instance = "out" } }
 IInspectable_GetRuntimeClassName = { parameters = { arg1 = "out" } }
 
 [[platform.modules]]
