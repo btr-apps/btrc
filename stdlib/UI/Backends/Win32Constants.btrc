@@ -43,6 +43,7 @@ const u32 WM_VSCROLL = 0x0115;
 const u32 WM_MEASUREITEM = 0x002C;
 const u32 WM_DRAWITEM = 0x002B;
 const u32 WM_INITMENUPOPUP = 0x0117;
+const u32 WM_ENTERIDLE = 0x0121;
 const u32 WM_UPDATEUISTATE = 0x0128;
 const u32 WM_CTLCOLOREDIT = 0x0133;
 const u32 WM_PRINTCLIENT = 0x0318;
@@ -75,6 +76,14 @@ const u32 WM_APP_ASK = 0x8003;
 const u32 WM_APP_TRAY = 0x8004;
 /// Asks for one more window of the app.
 const u32 WM_APP_WINDOW = 0x8005;
+/// The dialog with the question of a window is gone: the button that was pressed, and Windows' error, if it had one.
+const u32 WM_APP_ANSWER = 0x8006;
+
+// commctrl.h: task dialogs.
+/// Presses the button with this number.
+const u32 TDM_CLICK_BUTTON = 0x0466;
+/// What `WM_ENTERIDLE` says of a dialog and not of a menu.
+const u64 MSGF_DIALOGBOX = 0;
 
 // winuser.h: styles of windows.
 const u32 WS_OVERLAPPEDWINDOW = 0x00CF0000;

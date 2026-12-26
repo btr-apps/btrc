@@ -1,0 +1,173 @@
+//! Win32Question: the question of a window as a task dialog of Windows.
+//!
+//! Windows keeps the thread that shows one until a person has answered. So each has a thread of its own, and the windows of the app go on,
+//! also when two of them ask at once.
+
+import Library.Interop.Windows.WideString;
+import Library.UI.Backends.{Win32Constants, Win32Program};
+import Library.UI.Question;
+import Library.UI.Win32.{RawTaskDialog, RawWin32};
+
+/// The button that Escape and the box in the title bar press, and the number of the first of the others.
+const i32 CANCEL_BUTTON = 2;
+const i32 FIRST_BUTTON = 100;
+const i32 TDF_ALLOW_DIALOG_CANCELLATION = 0x0008;
+const i32 TDF_POSITION_RELATIVE_TO_WINDOW = 0x1000;
+
+/// What the thread of a dialog gets, which nothing changes.
+struct AskedDialog {
+	const string name;
+	const string title;
+	const string text;
+	/// The buttons from left to right, with a zero between two of them.
+	const string labels;
+	/// Whether the last button cancels, and whether Return presses that one, since the first destroys something.
+	const bool hasCancel;
+	const bool isRisky;
+	/// Whether a person can leave it without a button.
+	const bool canLeave;
+
+	/// Shows it over `owner`, waits until it's gone, and returns the button.
+	i32 ask(HWND owner) {
+		Vector<string> words = self.labels.split("\0");
+		TASKDIALOG_BUTTON buttons = TASKDIALOG_BUTTON(words.length);
+		for (i64 i = 0; i < words.length; i += 1) {
+			buttons[i].nButtonID = self.hasCancel && i == words.length - 1 ? CANCEL_BUTTON : FIRST_BUTTON + i32(i);
+			buttons[i].pszButtonText = utf8ToWideNullTerminated(words[i]);
+		}
+		TASKDIALOGCONFIG config = TASKDIALOGCONFIG();
+		config.hwndParent = owner;
+		config.dwFlags = TDF_POSITION_RELATIVE_TO_WINDOW | (self.canLeave ? TDF_ALLOW_DIALOG_CANCELLATION : 0);
+		config.pszWindowTitle = utf8ToWideNullTerminated(self.name);
+		config.pszMainInstruction = utf8ToWideNullTerminated(self.title);
+		config.pszContent = utf8ToWideNullTerminated(self.text);
+		config.pButtons = buttons;
+		config.nDefaultButton = self.isRisky ? CANCEL_BUTTON : FIRST_BUTTON;
+		return TaskDialogIndirect(config);
+	}
+}
+
+/// The question that a window has now.
+class Win32Question {
+	private const HWND owner;
+	/// The one whose dialog there is, and the one that waits until that is gone.
+	private Question? shown = null;
+	private Question? next = null;
+	/// The places of the answers in the order of the buttons.
+	private Vector<i64> order = [];
+	/// A button that the dialog has for sure.
+	private i32 anyButton = FIRST_BUTTON;
+	/// The dialog, once Windows has told of it.
+	HWND? dialog { get; private set; } = null;
+
+	Win32Question(HWND owner) {
+		self.owner = owner;
+	}
+
+	/// Shows `question` soon, and returns true at once. Return always presses a button of a task dialog, so it can't show one in which all of
+	/// them destroy something.
+	bool show(Question question) {
+		if (!RawTaskDialogLibrary.isLoaded() || question.usualPlace == null && cancelOf(question) == null) {
+			return false;
+		}
+		if (self.shown != null) {
+			self.next = question;
+		} else {
+			self.begin(question);
+		}
+		return true;
+	}
+
+	/// Windows puts the most likely answer first, and the one that cancels last.
+	private void begin(Question question) {
+		i64? cancel = cancelOf(question);
+		Vector<i64> order = [];
+		for (i64 place = question.answers.length - 1; place >= 0; place -= 1) {
+			if (cancel != place) {
+				order.push(place);
+			}
+		}
+		if (cancel != null) {
+			order.push(cancel);
+		}
+		self.order = order;
+		self.anyButton = cancel == order[0] ? CANCEL_BUTTON : FIRST_BUTTON;
+		self.shown = question;
+		// A single `&` in a label would underline the letter after it.
+		string labels = string.join(order.map<string>((place) => question.answers[place].label.replace("\0", "").replace("&", "&&")), "\0");
+		AskedDialog asked = AskedDialog(name = windowText(self.owner), title = question.title, text = question.text, labels = labels, hasCancel = cancel != null, isRisky = question.usualPlace == null, canLeave = question.cancelPlace != null);
+		HWND owner = self.owner;
+		spawn(() => {
+			i32 button = 0;
+			i32 error = 0;
+			try {
+				button = asked.ask(owner);
+			} catch (PlatformError failed) {
+				error = i32(failed.code);
+			}
+			try {
+				PostMessageW(owner, WM_APP_ANSWER, u64(button), i64(error));
+			} catch (PlatformError ignored) {
+				// The window was closed meanwhile.
+			}
+		}).detach();
+	}
+
+	/// Windows says that the dialog with the number `number` is there.
+	void meet(u64 number) {
+		Question? shown = self.shown;
+		if (shown == null || self.dialog != null) {
+			return;
+		}
+		HWND? each = FindWindowExW(null, null, utf8ToWideNullTerminated(PLAIN_CLASS), null);
+		while (each != null && each.rawAddress() != number) {
+			each = FindWindowExW(null, each, utf8ToWideNullTerminated(PLAIN_CLASS), null);
+		}
+		self.dialog = each;
+		if (!shown.isOpen) {
+			self.press();
+		}
+	}
+
+	/// Takes the dialog away without an answer. One that isn't there yet goes as soon as it is.
+	@noThrow void close() {
+		self.next = null;
+		self.press();
+	}
+
+	@noThrow private void press() {
+		HWND? dialog = self.dialog;
+		if (dialog != null) {
+			try {
+				PostMessageW(dialog, TDM_CLICK_BUTTON, u64(self.anyButton), 0);
+			} catch (IError ignored) {}
+		}
+	}
+
+	/// The dialog is gone: by `button`, or because Windows had `error`.
+	void end(i32 button, i32 error) {
+		Question? shown = self.shown;
+		Question? next = self.next;
+		self.shown = null;
+		self.next = null;
+		self.dialog = null;
+		if (next != null) {
+			self.begin(next);
+		} else if (shown != null && shown.isOpen) {
+			if (error < 0) {
+				shown.withdraw();
+				throw PlatformError("TaskDialogIndirect", error);
+			}
+			i64 at = i64(button - FIRST_BUTTON);
+			if (at < 0 || !shown.answer(self.order[at])) {
+				shown.leave();
+			}
+		}
+	}
+}
+
+/// The place of the answer that cancels, or null when there is none.
+i64? cancelOf(Question question) {
+	i64? place = question.cancelPlace;
+	return place != null && question.answers[place].role == AnswerRole.Cancel ? place : null;
+}

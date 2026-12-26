@@ -611,6 +611,7 @@ modules = [
 	"Backends/Win32Placed.btrc",
 	"Backends/Win32Program.btrc",
 	"Backends/Win32Read.btrc",
+	"Backends/Win32Question.btrc",
 	"Backends/Win32Reader.btrc",
 	"Backends/Win32Reading.btrc",
 	"Backends/Win32Scroll.btrc",

@@ -42,6 +42,13 @@ os = ["windows"]
 modules = ["Library.UI.Win32.RawCommonControls"]
 load = ["comctl32.dll"]
 
+# Only version 6 has task dialogs.
+
+[[native.libraries]]
+os = ["windows"]
+modules = ["Library.UI.Win32.RawTaskDialog"]
+load = ["comctl32.dll"]
+
 [[native.bindings]]
 module = "Library.UI.Win32.RawWin32"
 os = ["windows"]
@@ -418,6 +425,27 @@ params = [
 	{ name = "own", c-type = "DWORD_PTR", type = "u64" },
 ]
 calls = [{ name = "followCalls", symbol = "SetWindowSubclass", fn = "pfnSubclass" }]
+
+[[native.bindings]]
+module = "Library.UI.Win32.RawTaskDialog"
+os = ["windows"]
+sdk-header = ["windows.h", "commctrl.h"]
+symbols = ["TaskDialogIndirect", "TASKDIALOGCONFIG", "TASKDIALOG_BUTTON"]
+
+[native.bindings.resources]
+HWND.module = "Library.UI.Win32.RawWin32"
+
+[native.bindings.fields]
+cbSize = "size"
+pButtons = "count:cButtons"
+pRadioButtons = "count:cRadioButtons"
+pszWindowTitle = "text"
+pszMainInstruction = "text"
+pszContent = "text"
+pszButtonText = "text"
+
+[native.bindings.overrides]
+TaskDialogIndirect = { blocking = "io", parameters = { arg0 = "handle:TASKDIALOGCONFIG", arg1 = "out", arg2 = "null", arg3 = "null" } }
 
 [[native.bindings]]
 module = "Library.UI.Win32.RawDirectWrite"
