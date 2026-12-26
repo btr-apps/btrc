@@ -1,0 +1,40 @@
+//! Whole numbers of a script have 64 bits, and one that needs more is an error.
+
+import Library.Scripting.{Engine, Error};
+import Library.Testing.Expect;
+import ScriptingTests.Limited;
+
+const string MOST = "9223372036854775807";
+const string LEAST = "-9223372036854775808";
+/// How a script writes the least number: its digits alone are one too many.
+const string LEAST_WRITTEN = "(-9223372036854775807 - 1)";
+
+@test void anIntegerThatIsTooLargeIsAnError() {
+	for each in [
+		(f"{MOST} + 1", f"{MOST} + 1"),
+		(f"-{MOST} - 2", f"-{MOST} - 2"),
+		("3037000500 * 3037000500", "3037000500 * 3037000500"),
+		("3 * -3074457345618258603", "3 * -3074457345618258603"),
+		(f"-1 * {LEAST_WRITTEN}", f"-1 * {LEAST}"),
+		(f"{LEAST_WRITTEN} * -1", f"{LEAST} * -1"),
+		(f"-{LEAST_WRITTEN}", f"-({LEAST})"),
+		(f"let n = {MOST}; n += 1; n", f"{MOST} + 1"),
+		(f"0 - {LEAST_WRITTEN}", f"0 - {LEAST}"),
+	] {
+		var (source, what) = each;
+		Expect.equal(attempt(ScriptEngine(), source), f"error: integer overflow in {what}");
+	}
+	Expect.equal(attempt(ScriptEngine(), f"let r = 0; try \{ r = {MOST} * 2; \} catch (e) \{ r = e; \} r"), f"integer overflow in {MOST} * 2");
+}
+
+@test void theLargestAndTheLeastIntegerAreFine() {
+	for each in [
+		("9223372036854775806 + 1", MOST), (f"-{MOST} - 1", LEAST), ("4611686018427387904 * -2", LEAST), (f"{LEAST_WRITTEN} * 1", LEAST),
+		(f"0 * {LEAST_WRITTEN}", "0"), (f"{LEAST_WRITTEN} + {MOST}", "-1"), (f"-1 * {MOST}", f"-{MOST}"), (f"-{MOST}", f"-{MOST}"),
+	] {
+		var (source, value) = each;
+		Expect.equal(attempt(ScriptEngine(), source), value, source);
+	}
+	// 2^63 as a number with a fraction.
+	Expect.equal(attempt(ScriptEngine(), f"{MOST} + 1.0").parseF64() || 0.0, 9223372036854775808.0);
+}

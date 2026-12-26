@@ -1,0 +1,17 @@
+//! Views of the same memory with items of another type.
+
+import Library.Testing.Expect;
+
+f32 sumBeforeAndAfter(MemoryRange<u32> words, MemoryRange<f32> numbers) {
+	f32 before = numbers[0];
+	words[0] = 0x40000000;
+	f32 after = numbers[0];
+	return before + after;
+}
+
+/// A C compiler may think that memory of one type doesn't change when another is written, and give 2 here.
+@test void aWriteIsSeenThroughAViewOfAnotherType() {
+	Vector<u32> all = [0x3F800000];
+	MemoryRange<u32> words = all.memoryRange();
+	Expect.equal(sumBeforeAndAfter(words, words.reinterpret<f32>()), 3.0);
+}
