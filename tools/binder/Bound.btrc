@@ -1,8 +1,23 @@
-//! Bound: what the binder has decided of a module and its functions, as btrc sends it. The names in the JSON are those of the
-//! dataclasses `ClassifiedModule`, `BoundFunc` and so on in conventions.py.
+//! Bound: what the binder has decided of a module, its classes and its functions, from which it writes the module's text.
 
-import Binder.Templates;
-import Library.Core.Data.JSONNode;
+import Binder.Words;
+
+/// What a class of the module is made from: its name, or the C type and the pattern that it fits.
+struct Origin {
+	const string type;
+	const string tag;
+	const string pattern;
+
+	Origin(string type = "", string tag = "", string pattern = "") {
+		self.type = type;
+		self.tag = tag;
+		self.pattern = pattern;
+	}
+
+	bool isSame(Origin other) {
+		return self.type == other.type && self.tag == other.tag && self.pattern == other.pattern;
+	}
+}
 
 /// The class of a handle: an object of the system or of a library, or memory of C.
 class HandleClass {
@@ -11,41 +26,65 @@ class HandleClass {
 	const string ownership;
 	const string rawType;
 	const string cType;
-	const bool hasOwnType;
-	const string retain;
-	const string release;
+	bool hasOwnType = false;
+	string retain = "";
+	string release = "";
 	/// Whether the program has to close it on every path, and what closes the object itself before `release` gives it back.
-	const bool closes;
-	const string closer;
+	bool closes = false;
+	string closer = "";
 	/// What takes away the owner that an object gets when a closure gives it to C.
-	const string lends;
+	string lends = "";
+	bool isNullable = false;
+	/// Whether an object that comes back through a pointer has to be retained.
+	bool retainsOut = false;
+	/// The type that C has for it as a parameter, if that is another one.
+	string abiType = "";
 	/// `readOnly` or `readWrite` if it stands for memory.
-	const string memory;
-	const bool isSynthetic;
-	const bool isShared;
-	const bool isLent;
+	string memory = "";
+	bool isSynthetic = false;
+	bool isShared = false;
+	/// Whether it is the view of a struct, which realtime code can have.
+	bool isLent = false;
+	bool isPointer = true;
 	/// The other binding that has the class.
-	const string module;
-	/// What the class of an array has besides: its interface, and its methods.
-	const Vector<string> holds;
+	string module = "";
+	/// What the class of an array has besides, its interface and its methods, and the class of the elements if they are objects.
+	Vector<string> holds = [];
+	string element = "";
+	Origin origin = Origin();
 
-	HandleClass(JSONNode said) {
-		self.name = said["name"].text;
-		self.ownership = said["ownership"].text;
-		self.rawType = said["raw_type"].text;
-		self.cType = said["c_type"].text;
-		self.hasOwnType = said["explicit_c_type"].boolean;
-		self.retain = said["retain"].text;
-		self.release = said["release"].text;
-		self.closes = said["closes"].boolean;
-		self.closer = said["closer"].text;
-		self.lends = said["lends"].text;
-		self.memory = said["memory"].text;
-		self.isSynthetic = said["is_synthetic"].boolean;
-		self.isShared = said["send"].boolean;
-		self.isLent = said["lent"].boolean;
-		self.module = said["module"].text;
-		self.holds = listOf(said["holds"]);
+	HandleClass(string name, string ownership, string rawType, string cType) {
+		self.name = name;
+		self.ownership = ownership;
+		self.rawType = rawType;
+		self.cType = cType;
+	}
+
+	/// The same class, for an object that has to be retained when it comes back through a pointer, or needn't.
+	HandleClass retaining(bool isOut) {
+		if (isOut == self.retainsOut) {
+			return self;
+		}
+		HandleClass made = HandleClass(self.name, self.ownership, self.rawType, self.cType);
+		made.hasOwnType = self.hasOwnType;
+		made.retain = self.retain;
+		made.release = self.release;
+		made.closes = self.closes;
+		made.closer = self.closer;
+		made.lends = self.lends;
+		made.isNullable = self.isNullable;
+		made.retainsOut = isOut;
+		made.abiType = self.abiType;
+		made.memory = self.memory;
+		made.isSynthetic = self.isSynthetic;
+		made.isShared = self.isShared;
+		made.isLent = self.isLent;
+		made.isPointer = self.isPointer;
+		made.module = self.module;
+		made.holds = self.holds;
+		made.element = self.element;
+		made.origin = self.origin;
+		return made;
 	}
 
 	bool isCounted { get => self.ownership == "rc" && !self.retain.isEmpty; }
@@ -56,52 +95,55 @@ class HandleClass {
 
 /// A parameter as the wrapper has it, and as C has it.
 class BoundParameter {
-	const string name;
+	string name;
 	const string role;
-	const string type;
+	string type;
 	const string rawType;
-	const string cType;
-	const bool isNullable;
-	const string ownership;
-	const string handle;
-	const string element;
-	const i64 count;
+	string cType;
+	bool isNullable = false;
+	string ownership = "";
+	string handle = "";
+	string element = "";
+	i64 count = 0;
 	/// What is asked of its value, or how C gets it.
-	const string check;
+	string check = "";
 	/// Its place among those of C, and that of its length.
-	const i64 place;
-	const i64 lengthPlace;
-	const string lengthType;
-	const string lengthCType;
+	i64 place = -1;
+	i64 lengthPlace = -1;
+	string lengthType = "";
+	string lengthCType = "";
 
-	BoundParameter(JSONNode said) {
-		self.name = said["name"].text;
-		self.role = said["role"].text;
-		self.type = said["btrc_type"].text;
-		self.rawType = said["raw_type"].text;
-		self.cType = said["c_type"].text;
-		self.isNullable = said["nullable"].boolean;
-		self.ownership = said["ownership"].text;
-		self.handle = said["handle"].text;
-		self.element = said["elem_type"].text;
-		self.count = said["count"].integer;
-		self.check = said["check"].text;
-		self.place = said["orig_idx"].integer;
-		self.lengthPlace = said["paired_idx"].integer;
-		self.lengthType = said["len_type"].text;
-		self.lengthCType = said["len_c_type"].text;
+	BoundParameter(string name, string role, string type, string rawType, string cType) {
+		self.name = name;
+		self.role = role;
+		self.type = type;
+		self.rawType = rawType;
+		self.cType = cType;
 	}
 
 	/// Whether the function gives it back.
 	bool isResult { get => ["out_scalar", "inout_scalar", "out_handle", "out_view", "out_array", "inout_buffer"].contains(self.role); }
 }
 
-Vector<BoundParameter> parametersOf(JSONNode said) {
-	Vector<BoundParameter> made = [];
-	for each in said.items {
-		made.push(BoundParameter(each));
+/// What a function gives back, as the wrapper has it.
+struct BoundResult {
+	/// `unit`, `scalar`, `handle`, `text`, `view` or `copy`.
+	const string role;
+	const string type;
+	const bool isNullable;
+	const string ownership;
+	const string handle;
+	/// Its type as btrc and C have it before the wrapper takes it.
+	const string raw;
+
+	BoundResult(string role, string type, string raw, bool isNullable = false, string ownership = "", string handle = "") {
+		self.role = role;
+		self.type = type;
+		self.raw = raw;
+		self.isNullable = isNullable;
+		self.ownership = ownership;
+		self.handle = handle;
 	}
-	return made;
 }
 
 class BoundFunction {
@@ -110,62 +152,49 @@ class BoundFunction {
 	const string key;
 	/// `c_fn`, `objc_msg`, `jvm_fn` or `idl_fn`.
 	const string kind;
-	const string owner;
-	const bool isStatic;
-	const string signature;
-	const string rawResult;
-	const string cResult;
-	const string role;
-	const string type;
-	const bool isNullable;
-	const string ownership;
-	const string handle;
+	string owner = "";
+	bool isStatic = false;
+	string signature = "";
+	string cResult = "";
+	BoundResult result = BoundResult("unit", "", "");
 	/// How it says that it failed.
-	const Map<string, string> status;
-	const Vector<BoundParameter> parameters;
-	const string thread;
-	const string waits;
+	Map<string, string> status = {};
+	Vector<BoundParameter> parameters = [];
+	string thread = "";
+	string waits = "";
+	string header = "";
 	/// Its name in the module, and what its wrapper gives back.
-	const string safeName;
-	const string wholeResult;
-	const bool isRealtime;
-	const string length;
+	string safeName = "";
+	string wholeResult = "";
+	bool isRealtime = false;
+	/// How long the memory of the result is: a name from the manifest, and then the text that gives it.
+	string length = "";
 	/// Where an object has it, as `@externMethodFn` says it.
-	const Map<string, string> method;
+	Map<string, string> method = {};
 	/// The class that has it as a method and calls it through a pointer.
-	const string table;
+	string table = "";
 	/// The system that it needs, if a program can run on an older one.
-	const string newer;
+	string newer = "";
 	/// The callbacks that C has kept and calls in this function.
-	const Vector<string> runs;
+	Vector<string> runs = [];
 
-	BoundFunction(JSONNode said) {
-		self.name = said["name"].text;
-		self.key = said["sym_key"].text;
-		self.kind = said["kind"].text;
-		self.owner = said["owner"].text;
-		self.isStatic = said["is_static"].boolean;
-		self.signature = said["jni_sig"].text;
-		self.rawResult = said["raw_result"].text;
-		self.cResult = said["c_result"].text;
-		self.role = said["ret_role"].text;
-		self.type = said["ret_type"].text;
-		self.isNullable = said["ret_nullable"].boolean;
-		self.ownership = said["ret_ownership"].text;
-		self.handle = said["ret_handle"].text;
-		self.status = textsOf(said["status"]);
-		self.parameters = parametersOf(said["params"]);
-		self.thread = said["thread"].text;
-		self.waits = said["blocking"].text;
-		self.safeName = said["safe_name"].text;
-		self.wholeResult = said["emitted_result"].text;
-		self.isRealtime = said["realtime"].boolean;
-		self.length = said["length"].text;
-		self.method = textsOf(said["method"]);
-		self.table = said["table"].text;
-		self.newer = said["newer"].text;
-		self.runs = listOf(said["runs"]);
+	BoundFunction(string name, string key, string kind) {
+		self.name = name;
+		self.key = key;
+		self.kind = kind;
 	}
+
+	string rawResult { get => self.result.raw; }
+
+	string role { get => self.result.role; }
+
+	string type { get => self.result.type; }
+
+	bool isNullable { get => self.result.isNullable; }
+
+	string ownership { get => self.result.ownership; }
+
+	string handle { get => self.result.handle; }
 
 	bool isMessage { get => self.kind == "objc_msg"; }
 
@@ -189,20 +218,21 @@ class BoundFunction {
 class BoundConstant {
 	const string name;
 	const string symbol;
+	/// `scalar`, `cstr`, `handle` and so on.
 	const string kind;
 	const string type;
 	const string handle;
 	const bool isNullable;
 	const string value;
 
-	BoundConstant(JSONNode said) {
-		self.name = said["name"].text;
-		self.symbol = said["symbol"].text;
-		self.kind = said["kind"].text;
-		self.type = said["btrc_type"].text;
-		self.handle = said["handle"].text;
-		self.isNullable = said["nullable"].boolean;
-		self.value = said["value"].text;
+	BoundConstant(string name, string symbol, string kind, string type, string handle = "", bool isNullable = false, string value = "") {
+		self.name = name;
+		self.symbol = symbol;
+		self.kind = kind;
+		self.type = type;
+		self.handle = handle;
+		self.isNullable = isNullable;
+		self.value = value;
 	}
 }
 
@@ -213,37 +243,61 @@ class BoundTable {
 	const string lookup;
 	const Vector<BoundFunction> functions;
 
-	BoundTable(JSONNode said) {
-		self.name = said.items[0]["name"].text;
-		self.owner = said.items[0]["owner"].text;
-		self.lookup = said.items[0]["lookup"].text;
-		self.functions = functionsOf(said.items[1]);
+	BoundTable(string name, string owner, string lookup, Vector<BoundFunction> functions) {
+		self.name = name;
+		self.owner = owner;
+		self.lookup = lookup;
+		self.functions = functions;
 	}
 }
 
-Vector<BoundFunction> functionsOf(JSONNode said) {
-	Vector<BoundFunction> made = [];
-	for each in said.items {
-		made.push(BoundFunction(each));
+/// An enum of the headers with its values.
+class BoundEnum {
+	const string name;
+	const string type;
+	const Vector<(string, string)> values;
+
+	BoundEnum(string name, string type, Vector<(string, string)> values) {
+		self.name = name;
+		self.type = type;
+		self.values = values;
 	}
-	return made;
 }
 
-/// A function as the headers have it.
-class ForeignFunction {
-	const string result;
-	/// Its name in the library, where a macro gives it another one.
-	const string symbol;
-	/// The type of each parameter: as the header writes it, with the word of its tag, and with the `const` of a value too.
-	const Vector<string> types;
-	const Vector<string> tagged;
-	const Vector<string> declared;
+/// A header of the binding, and whether it is one of the system's.
+struct HeaderName {
+	const string name;
+	const bool isSystem;
 
-	ForeignFunction(JSONNode said) {
-		self.result = said["result"].text;
-		self.symbol = said["symbol"].text;
-		self.types = listOf(said["types"]);
-		self.tagged = listOf(said["tagged"]);
-		self.declared = listOf(said["declared"]);
+	HeaderName(string name, bool isSystem) {
+		self.name = name;
+		self.isSystem = isSystem;
+	}
+}
+
+/// All that a binding's module has.
+class BoundModule {
+	const string name;
+	const string reader;
+	Vector<HeaderName> headers = [];
+	Map<string, HandleClass> handles = {};
+	Vector<BoundFunction> functions = [];
+	Vector<BoundConstant> constants = [];
+	Vector<BoundEnum> enums = [];
+	/// The files that the library of the functions can have.
+	Vector<string> files = [];
+	Vector<BoundTable> tables = [];
+	Vector<string> linkFlags = [];
+	Set<string> views = Set<string>();
+	/// Each function that can wait, with the kind of its work.
+	Map<string, string> waits = {};
+	/// The text of its other classes and closures.
+	Vector<string> blocks = [];
+	/// The names that the module has already.
+	const Set<string> taken = Set<string>();
+
+	BoundModule(string name, string reader) {
+		self.name = name;
+		self.reader = reader;
 	}
 }

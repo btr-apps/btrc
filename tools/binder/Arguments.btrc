@@ -1,0 +1,664 @@
+//! Arguments: how each parameter of a function of the headers is passed. The manifest says it, or the header's own words, or else the
+//! convention by the type.
+
+import Binder.{Bound, Calls, Language, Matching, Memory, Names, Overrides, Rows, Rules, Types, Unit, Words};
+import ToolRequests.Requests;
+
+/// The roles whose length is a parameter of its own, before the name of that parameter.
+private const Vector<string> WITH_LENGTH = ["buffer:", "nullable_buffer:", "text:", "inout_buffer:", "nullable_inout_buffer:"];
+private const Vector<string> TEXTS = ["text", "wide_text", "str_array"];
+private const Vector<string> OF_HANDLES = ["", "consumed", "nullable_consumed", "borrowed", "nonnull", "nullable"];
+
+/// A parameter whose length C gets as another one.
+private struct Paired {
+	const string mode;
+	const i64 place;
+
+	Paired(string mode, i64 place) {
+		self.mode = mode;
+		self.place = place;
+	}
+}
+
+class Arguments {
+	private const Matcher matcher;
+	private const Language language;
+	private const Rules rules;
+	private const Calls calls;
+	private const CFunction function;
+	private const string key;
+	/// What the manifest says of the parameters, and what a declared callback says of those of its call.
+	private const Map<string, string> said;
+	private const Call? call;
+	private const Vector<Parameter> given;
+	private const Vector<string> names = [];
+	private const Map<string, i64> places = {};
+	/// The lengths, which the function of btrc doesn't have.
+	private const Set<i64> skipped = Set<i64>();
+	private const Set<i64> leftOut = Set<i64>();
+	private const Map<i64, Paired> paired = {};
+	/// The place of the length that the header itself names.
+	private const Map<i64, i64> counted = {};
+	private const Set<string> used = Set<string>();
+
+	Arguments(Matcher matcher, Calls calls, CFunction function, string key, Vector<Parameter> given, Map<string, string> said, Call? call) {
+		self.matcher = matcher;
+		self.language = matcher.language;
+		self.rules = matcher.rules;
+		self.calls = calls;
+		self.function = function;
+		self.key = key;
+		self.given = given;
+		self.said = said;
+		self.call = call;
+	}
+
+	/// The name of a parameter in the header, or the one that it gets.
+	private string nameAt(i64 at) {
+		string name = self.given[at].name;
+		return name.isEmpty ? self.names[at] : name;
+	}
+
+	private string what(i64 at) {
+		return f"'{self.nameAt(at)}' of '{self.key}'";
+	}
+
+	/// The parameters of the function in btrc.
+	Vector<BoundParameter> classify() {
+		Set<string> taken = self.matcher.reserved.unionWith(Set<string>());
+		Vector<BoundParameter> made = [];
+		BoundParameter? receiver = self.receiver(taken);
+		if (receiver != null) {
+			made.push(receiver);
+		}
+		self.nameAll(taken);
+		self.findLengths();
+		for (i64 at = 0; at < self.given.length; at += 1) {
+			if (!self.skipped.has(at)) {
+				BoundParameter each = self.parameter(at);
+				each.place = at;
+				made.push(each);
+			}
+		}
+		for each in made {
+			self.passUnion(each);
+		}
+		Vector<string> unknown = self.said.keys().filter((string name) => !self.used.has(name));
+		unknown.sort();
+		refuse(!unknown.isEmpty, () => f"override for '{self.key}' references unknown parameter '{unknown[0]}'");
+		return made;
+	}
+
+	/// The name of the parameter that the manifest means with `name`.
+	string named(string name) {
+		i64? at = self.places[name];
+		return at == null ? name : self.names[at];
+	}
+
+	private void nameAll(Set<string> taken) {
+		for (i64 at = 0; at < self.given.length; at += 1) {
+			self.names.push(parameterName(self.given[at].name, at, taken));
+		}
+		for (i64 at = 0; at < self.given.length; at += 1) {
+			self.places[f"arg{at}"] = at;
+		}
+		for (i64 at = 0; at < self.given.length; at += 1) {
+			self.places[self.names[at]] = at;
+		}
+		for (i64 at = 0; at < self.given.length; at += 1) {
+			if (!self.given[at].name.isEmpty) {
+				self.places[self.given[at].name] = at;
+			}
+		}
+		for name, role in self.said {
+			i64? at = self.places[name];
+			if (at != null && (role == self.language.templates.part("host", "leftOut") || role.startsWith("constant:"))) {
+				self.leftOut.add(at);
+			}
+		}
+	}
+
+	/// What the manifest says of a parameter, by the first of its names that it has.
+	private string roleAt(i64 at, bool isUse) {
+		for name in [self.given[at].name, self.names[at], f"arg{at}"] {
+			string? role = self.said[name];
+			if (role != null) {
+				if (isUse) {
+					self.used.add(name);
+				}
+				return role;
+			}
+		}
+		return "";
+	}
+
+	/// Finds the lengths that a header or the manifest names, wherever they are.
+	private void findLengths() {
+		for (i64 at = 0; at < self.given.length; at += 1) {
+			string count = self.given[at].type.count;
+			i64? length = count.isEmpty || self.leftOut.has(at) ? null : self.places[count];
+			if (length != null) {
+				refuse(length == at || self.skipped.has(length) || self.matcher.lengthType(self.given[length]).isEmpty, () => f"invalid SAL length parameter '{count}' in '{self.key}'");
+				self.skipped.add(length);
+				self.counted[at] = length;
+			}
+		}
+		for (i64 at = 0; at < self.given.length; at += 1) {
+			string role = self.skipped.has(at) ? "" : self.roleAt(at, false);
+			if (!beginsWithOneOf(role, WITH_LENGTH)) {
+				continue;
+			}
+			refuse(!self.given[at].type.count.isEmpty, () => f"buffer override conflicts with SAL count on '{self.nameAt(at)}' in '{self.key}'");
+			string mode = partBefore(role, ":");
+			string name = partAfter(role, ":");
+			i64? length = self.places[name];
+			if (length == null) {
+				throw Refusal([f"buffer override on '{self.nameAt(at)}' names unknown length '{name}' in '{self.key}'"]);
+			}
+			refuse(length == at || self.skipped.has(length), () => f"invalid paired length parameter '{name}' in '{self.key}'");
+			if (mode.endsWith("inout_buffer")) {
+				refuse(self.matcher.changedLengthType(self.given[length]).isEmpty, () => f"inout_buffer length '{name}' must be non-const integer pointer in '{self.key}'");
+			} else {
+				refuse(self.matcher.lengthType(self.given[length]).isEmpty, () => f"buffer length parameter '{name}' must be integer in '{self.key}'");
+			}
+			self.skipped.add(length);
+			self.paired[at] = Paired(mode, length);
+		}
+	}
+
+	/// The object that a method of Objective-C, Java or WebIDL belongs to, as the first parameter.
+	private BoundParameter? receiver(Set<string> taken) {
+		const CFunction function = self.function;
+		bool isKnown = function.isMessage || function.kind == "jvm_fn" || function.kind == "idl_fn";
+		if (function.owner.isEmpty || function.isStatic || !isKnown) {
+			return null;
+		}
+		string type = function.isMessage ? f"{function.owner} *" : function.kind == "jvm_fn" ? f"L{function.owner};" : function.owner;
+		HandleClass? handle = self.matcher.match(type);
+		if (handle == null) {
+			throw Refusal([f"cannot classify receiver '{function.owner}' of '{self.key}'"]);
+		}
+		bool isConsumed = function.consumesSelf;
+		if (function.isMessage && !handle.retain.isEmpty && !isConsumed) {
+			HandleClass? result = self.matcher.classOf(self.matcher.resolve(function.result));
+			isConsumed = result != null && result.retain == handle.retain && consumesReceiver(function, self.rules);
+		}
+		string object = self.rules.word("objc_id");
+		string cType = !function.isMessage ? handle.rawType : object.isEmpty ? handle.cType : object;
+		BoundParameter made = BoundParameter(parameterName("target", 0, taken), function.isMessage ? "objc_self" : "handle", handle.name, handle.rawType, cType);
+		made.ownership = isConsumed ? "consumed" : "borrowed";
+		made.handle = handle.name;
+		made.place = -2;
+		return made;
+	}
+
+	/// C takes a transparent union as a union, unless the handle's class names another type.
+	private void passUnion(BoundParameter made) {
+		HandleClass? handle = self.matcher.module.handles[made.handle];
+		if (made.place < 0 || !made.check.isEmpty || handle != null && !handle.abiType.isEmpty) {
+			return;
+		}
+		TypeName type = self.given[made.place].type;
+		if (type.pointers == 0 && self.matcher.types.isPointerUnion(type.base, type.tag)) {
+			made.cType = self.matcher.inC(type);
+			made.check = "in_union";
+		}
+	}
+
+	/// A handle that a function is given, or with `isOut` the place where it leaves one.
+	private BoundParameter ofHandle(string name, TypeName type, HandleClass handle, bool isNullable, string ownership = "borrowed", bool isOut = false) {
+		string raw = isOut ? self.matcher.address(handle.rawType) : handle.rawType;
+		BoundParameter made = BoundParameter(name, isOut ? "out_handle" : "handle", self.matcher.optional(handle.name, isNullable), raw, self.matcher.inC(type));
+		made.isNullable = isNullable;
+		made.ownership = ownership;
+		made.handle = handle.name;
+		made.element = isOut ? handle.rawType : "";
+		return made;
+	}
+
+	/// A parameter whose length C gets as another one.
+	private BoundParameter withLength(BoundParameter made, i64 length) {
+		made.lengthPlace = length;
+		made.lengthType = self.matcher.lengthType(self.given[length]);
+		made.lengthCType = self.matcher.inC(self.given[length].type);
+		return made;
+	}
+
+	private BoundParameter buffer(string name, TypeName type, string element, i64 length) {
+		BoundParameter made = BoundParameter(name, "buffer", self.matcher.range(element, type.isConst), self.matcher.address(element), self.matcher.inC(type));
+		made.element = element;
+		made.check = self.matcher.elementCheck(type);
+		return self.withLength(made, length);
+	}
+
+	private BoundParameter parameter(i64 at) {
+		Parameter given = self.given[at];
+		string name = self.names[at];
+		TypeName type = self.matcher.resolve(self.matcher.types.argument(given.type, (string raw, string tag) => self.matcher.isHandle(raw, tag)));
+		string role = self.roleAt(at, true);
+		if (self.leftOut.has(at)) {
+			return self.leftOutAt(at, type, partAfter(role, ":"));
+		}
+		if (role.startsWith("callback_fn:")) {
+			return self.calls.parameter(name, given, type, self.call, partAfter(role, ":"), self.key);
+		}
+		if (type.isPromise || self.matcher.types.isCallback(type)) {
+			throw Refusal([f"{type.isPromise ? "Promise" : "callback"} parameter {self.what(at)} ({given.type.raw}) not bindable"]);
+		}
+		if (type.arrayLength != null) {
+			return self.array(at, type, role);
+		}
+		refuse(role == "out_array" || role == "in_array", () => f"{role} override on non-array {self.what(at)}");
+		return self.saidAt(at, type, role) || self.countedAt(at, type, role) || self.textAt(at, type, role) || self.plainAt(at, type, role);
+	}
+
+	/// The next parameter, if it isn't the length of another one.
+	private Parameter? nextOf(i64 at) {
+		return at + 1 < self.given.length && !self.skipped.has(at + 1) ? self.given[at + 1] : null;
+	}
+
+	/// A buffer whose length the header names.
+	private BoundParameter? countedAt(i64 at, TypeName type, string role) {
+		if (type.count.isEmpty) {
+			return null;
+		}
+		i64? length = self.counted[at];
+		string? element = length != null && type.pointers == 1 && role.isEmpty ? self.matcher.elementOf(type) : null;
+		if (length == null || element == null || type.isInBytes && !self.language.isByte(element)) {
+			throw Refusal([f"SAL buffer {self.what(at)} ({self.given[at].type.raw}) not bindable"]);
+		}
+		return self.buffer(self.names[at], type, element, length);
+	}
+
+	/// What the types and the names in the header say of a parameter.
+	private BoundParameter plainAt(i64 at, TypeName type, string role) {
+		Parameter given = self.given[at];
+		string name = self.names[at];
+		if (role == "out") {
+			BoundParameter? out = self.outAt(at, type, role);
+			if (out == null) {
+				throw Refusal([f"out override on incompatible {self.what(at)}"]);
+			}
+			return out;
+		}
+		BoundParameter? made = self.sequenceAt(at, type, role) || self.bufferAt(at, type, role) || self.valueAt(at, type, role);
+		if (made != null) {
+			return made;
+		}
+		bool canBeNull = type.nullable == true || given.isOptional;
+		(string, string)? known = role.isEmpty ? self.matcher.textOrBytes(type, "inp") : null;
+		if (known != null) {
+			var (kind, inBtrc) = known;
+			BoundParameter text = BoundParameter(name, kind, self.matcher.optional(inBtrc, canBeNull), self.language.pointer, type.raw);
+			text.isNullable = canBeNull;
+			return text;
+		}
+		BoundParameter? first = role.isEmpty && type.direction == "out" ? self.outAt(at, type, "") : null;
+		if (first != null) {
+			return first;
+		}
+		HandleClass? handle = self.matcher.classOf(type);
+		if (handle != null) {
+			return self.handleAt(at, type, role, handle);
+		}
+		HandleClass? inside = role.isEmpty && type.pointers == 0 ? self.matcher.match(f"{type.raw} *", type.tag) : null;
+		if (inside != null && inside.ownership == "allocated") { // the C compiler passes the structure itself
+			BoundParameter struct_ = self.ofHandle(name, type, inside, false);
+			struct_.check = "inside";
+			return struct_;
+		}
+		bool isOutByName = role.isEmpty && type.direction.isEmpty && self.matcher.outNames.has(given.name.toLowerASCII());
+		BoundParameter? last = isOutByName ? self.outAt(at, type, "") : null;
+		if (last == null) {
+			throw Refusal([f"cannot classify parameter {self.what(at)}: its type '{given.type.raw}' is not bindable"]);
+		}
+		return last;
+	}
+
+	/// A sequence of WebIDL.
+	private BoundParameter? sequenceAt(i64 at, TypeName type, string role) {
+		if (type.element.isEmpty) {
+			return null;
+		}
+		refuse(!role.isEmpty && role != "nullable", () => f"incompatible override '{role}' on sequence {self.what(at)}");
+		string element = self.matcher.elementOfSequence(type.element);
+		if (element.isEmpty || element == self.language.empty) {
+			return null;
+		}
+		bool isNullable = type.nullable == true || self.given[at].isOptional || role == "nullable";
+		string inBtrc = self.matcher.optional(self.matcher.range(element, false), isNullable);
+		BoundParameter made = BoundParameter(self.names[at], "scalar", inBtrc, inBtrc, type.raw);
+		made.isNullable = isNullable;
+		made.element = element;
+		return made;
+	}
+
+	/// A pointer whose length is the parameter behind it, which its name or its type says.
+	private BoundParameter? bufferAt(i64 at, TypeName type, string role) {
+		Parameter? next = self.nextOf(at);
+		if (next == null || type.pointers != 1 || !role.isEmpty || type.direction == "out" || self.matcher.hasRule("text", type, "inp")) {
+			return null;
+		}
+		string? element = self.matcher.elementOf(type);
+		if (element == null || self.matcher.lengthType(next).isEmpty || !self.matcher.isLengthOf(next, type)) {
+			return null;
+		}
+		self.skipped.add(at + 1);
+		return self.buffer(self.names[at], type, element, at + 1);
+	}
+
+	private BoundParameter handleAt(i64 at, TypeName type, string role, HandleClass handle) {
+		refuse(!OF_HANDLES.contains(role), () => f"incompatible override '{role}' on handle {self.what(at)}");
+		bool isSaid = role == "consumed" || role == "nullable_consumed";
+		bool isConsumed = handle.release == self.function.name || isSaid || type.owner == "consumed" && role != "borrowed";
+		bool canEnd = handle.ownership == "unique" || handle.ownership == "rc" && !handle.retain.isEmpty;
+		refuse(isConsumed && (role == "borrowed" || !canEnd), () => f"parameter {self.what(at)} cannot {role == "borrowed" ? "borrow" : "consume"} handle '{handle.name}'");
+		bool? nullable = type.nullable;
+		bool isNullable = nullable == null ? self.given[at].isOptional || handle.isNullable && !type.isInNonNull : nullable;
+		isNullable = role != "nonnull" && (role == "nullable" || role == "nullable_consumed" || isNullable);
+		BoundParameter made = self.ofHandle(self.names[at], type, handle, isNullable, isConsumed ? "consumed" : "borrowed");
+		if (self.function.isMessage) {
+			made.cType = handle.cType;
+		} else if (self.function.kind != "c_fn") {
+			made.cType = handle.rawType;
+		} else if (!handle.abiType.isEmpty) {
+			made.cType = handle.abiType;
+		}
+		return made;
+	}
+
+	/// An error for a pointer to a struct that is a value if the pointer can be null, or is the first of several structs.
+	private void checkOne(i64 at, TypeName type, string role) {
+		bool canBeNull = role == "nullable" || role != "out" && (type.nullable == true || self.given[at].isOptional);
+		refuse(canBeNull, () => f"{self.what(at)} can be null, and '{type.base}' is a value: with 'nullable_handle:{type.base}' it's an object");
+		Parameter? next = self.nextOf(at);
+		refuse(next != null && !self.matcher.lengthType(next).isEmpty && self.matcher.isCount(next), () => f"array of structs {self.what(at)} is not supported");
+	}
+
+	/// A writable pointer to a handle, a number or a struct that is a value.
+	private BoundParameter? outAt(i64 at, TypeName type, string role) {
+		if (type.pointers < 1 || (type.pointers > 1 ? type.isMiddleConst : type.isConst)) {
+			return null;
+		}
+		string inner = type.pointers == 1 ? type.base : f"{type.base} {"*".repeat(type.pointers - 1)}";
+		HandleClass? handle = self.matcher.match(inner, type.tag);
+		bool isUnion = self.rules.isC && type.pointers == 1 && self.matcher.types.isPointerUnion(type.base, type.tag);
+		if (handle != null && handle.ownership != "allocated" && !isUnion) {
+			bool isNullable = type.innerNull == true || handle.rawType == self.language.pointer && type.innerNull != false;
+			return self.ofHandle(self.names[at], type, handle, isNullable, ownershipOfOut(type, handle), true);
+		}
+		if (type.pointers != 1) {
+			return null;
+		}
+		Row? value = self.matcher.valueOf(type);
+		if (value != null) {
+			self.checkOne(at, type, role);
+			return self.outNumber(at, value["to"], value["foreign"], "out_struct");
+		}
+		Row? number = type.tag.isEmpty ? self.rules.types[type.base] : null;
+		return number == null || number["to"] == self.language.empty ? null : self.outNumber(at, number["to"], type.base, "");
+	}
+
+	private BoundParameter outNumber(i64 at, string element, string cType, string check) {
+		BoundParameter made = BoundParameter(self.names[at], "out_scalar", element, self.matcher.address(element), cType);
+		made.element = element;
+		made.check = check;
+		return made;
+	}
+
+	/// A number, an enum, a struct that is a value, or a pointer to such a struct that C only reads.
+	private BoundParameter? valueAt(i64 at, TypeName type, string role) {
+		bool isC = self.function.kind == "c_fn" || self.function.isMessage;
+		Row? struct_ = self.matcher.valueOf(type);
+		if (type.pointers == 1 && type.isConst && isC && struct_ != null && !self.matcher.isHandle(type.raw, type.tag)) {
+			self.checkOne(at, type, role);
+			refuse(!role.isEmpty, () => f"incompatible override '{role}' on the pointer {self.what(at)}");
+			BoundParameter pointer = BoundParameter(self.names[at], "scalar", struct_["to"], struct_["to"], struct_["foreign"]);
+			pointer.check = "const_ptr";
+			return pointer;
+		}
+		Row? known = self.matcher.numberOrValue(type);
+		string choice = known != null || type.pointers != 0 ? "" : self.matcher.enumOf(type);
+		if (known == null && choice.isEmpty) {
+			return null;
+		}
+		string number = known == null ? choice : known["to"];
+		bool isNullable = type.nullable == true || self.given[at].isOptional || role == "nullable";
+		refuse(number == self.language.empty || !role.isEmpty && role != "nullable" || isNullable && isC, () => f"invalid scalar parameter {self.what(at)}");
+		string inBtrc = self.matcher.optional(number, isNullable);
+		string cType = known != null && !known["value"].isEmpty ? known["foreign"] : self.matcher.inC(type);
+		BoundParameter made = BoundParameter(self.names[at], "scalar", inBtrc, isC ? number : inBtrc, cType);
+		made.isNullable = isNullable;
+		made.check = known == null ? "" : known["check"];
+		return made;
+	}
+
+	/// What the manifest says of a parameter, if that is more than how its type is taken.
+	private BoundParameter? saidAt(i64 at, TypeName type, string role) {
+		Paired? pair = self.paired[at];
+		if (pair != null) {
+			return self.pairedAt(at, type, pair);
+		}
+		string kind = partBefore(role, ":");
+		string name = partAfter(role, ":");
+		bool isNullable = kind.startsWith("nullable_");
+		switch (withoutStart(kind, "nullable_")) {
+			case "as":
+				return self.integerAt(at, type, role, name);
+			case "inout":
+				return self.inoutAt(at, type);
+			case "view", "out_view":
+				return self.viewAt(at, type, role, name, kind == "out_view");
+			case "out_handle":
+				return self.outHandleAt(at, type, role, name, isNullable);
+			case "handle":
+				HandleClass? handle = self.calls.named(role, type, self.key, "");
+				return handle == null ? null : self.ofHandle(self.names[at], type, handle, isNullable);
+			case "callback_ctx":
+				return self.contextAt(at, type, role, name, isNullable);
+			case "raw_buffer":
+				string? element = self.matcher.severalOf(type);
+				if (element == null || type.pointers != 1 || !type.count.isEmpty) {
+					throw Refusal([f"{role} override on incompatible {self.what(at)}"]);
+				}
+				BoundParameter made = BoundParameter(self.names[at], "raw_buffer", self.matcher.optional(self.matcher.range(element, type.isConst), isNullable), self.matcher.address(element), self.matcher.inC(type));
+				made.isNullable = isNullable;
+				made.element = element;
+				made.check = self.isNumber(type, element) ? self.matcher.elementCheck(type) : "";
+				return made;
+			default:
+				return null;
+		}
+	}
+
+	/// Whether the elements are numbers: structs have checks of their own.
+	private bool isNumber(TypeName type, string element) {
+		string? number = self.matcher.elementOf(type);
+		return number != null && number == element;
+	}
+
+	private BoundParameter pairedAt(i64 at, TypeName type, Paired pair) {
+		string name = self.names[at];
+		if (pair.mode == "text") {
+			BoundParameter? text = self.textAt(at, type, "text");
+			if (text == null) {
+				throw Refusal([f"text override on incompatible {self.what(at)}"]);
+			}
+			return self.withLength(text, pair.place);
+		}
+		bool isNullable = pair.mode.startsWith("nullable_");
+		bool isBoth = pair.mode.endsWith("inout_buffer");
+		string? element = type.pointers == 1 ? self.matcher.severalOf(type) : null;
+		if (element == null && !isBoth) { // several structs or handles in one object, which knows how many
+			HandleClass? handle = self.matcher.classOf(type);
+			if (handle != null) {
+				return self.withLength(self.ofHandle(name, type, handle, isNullable), pair.place);
+			}
+		}
+		if (element == null || pair.mode != "buffer" && type.isConst) {
+			throw Refusal([f"{pair.mode} override on incompatible {self.what(at)}"]);
+		}
+		if (pair.mode == "buffer") {
+			BoundParameter made = self.buffer(name, type, element, pair.place);
+			made.check = self.isNumber(type, element) ? made.check : "";
+			return made;
+		}
+		BoundParameter both = BoundParameter(name, "inout_buffer", self.matcher.optional(self.matcher.range(element, false), isNullable), self.matcher.address(element), self.matcher.inC(type));
+		both.isNullable = isNullable;
+		both.element = element;
+		both.check = self.matcher.elementCheck(type);
+		both.lengthPlace = pair.place;
+		both.lengthType = self.matcher.changedLengthType(self.given[pair.place]);
+		both.lengthCType = withoutStar(self.matcher.inC(self.matcher.resolve(self.given[pair.place].type)));
+		return both;
+	}
+
+	/// A number that the program gives as another type of whole numbers.
+	private BoundParameter integerAt(i64 at, TypeName type, string role, string wanted) {
+		Row known = self.matcher.numberOrValue(type) || Row();
+		string number = known["to"].isEmpty && type.pointers == 0 ? self.matcher.types.numberOfEnum(type) : known["to"];
+		HandleClass? handle = self.matcher.classOf(type);
+		Range? range = self.language.ranges[wanted];
+		if (handle != null && handle.ownership == "borrowed" && range != null && !range.isSigned && range.width == U64_MAX) {
+			number = wanted; // the number of a window or a module, which the program has as a number only
+		}
+		Range? own = self.language.ranges[number];
+		if (range == null || own == null || range.width > own.width) {
+			throw Refusal([f"override '{role}' needs an integer type that fits in {self.what(at)} (type '{type.raw}')"]);
+		}
+		BoundParameter made = BoundParameter(self.names[at], "scalar", wanted, wanted, self.matcher.inC(type));
+		made.check = range.isSigned ? known["check"] : "";
+		return made;
+	}
+
+	private BoundParameter inoutAt(i64 at, TypeName type) {
+		refuse(type.pointers != 1 || type.isConst || !type.count.isEmpty, () => f"inout override on incompatible {self.what(at)}");
+		Row known = type.tag.isEmpty ? self.rules.type(type.base) : Row();
+		TypeName inner = tagged(type.base, type.tag);
+		string number = known["value"].isEmpty ? known["to"] : "";
+		string check = number.isEmpty ? "" : known["check"];
+		number = number.isEmpty ? self.matcher.enumOf(inner) : number;
+		refuse(number.isEmpty || number == self.language.empty, () => f"inout override on non-scalar {self.what(at)}");
+		BoundParameter made = BoundParameter(self.names[at], "inout_scalar", number, self.matcher.address(number), self.matcher.inC(inner));
+		made.element = number;
+		made.check = check;
+		return made;
+	}
+
+	private BoundParameter viewAt(i64 at, TypeName type, string role, string view, bool isOut) {
+		string access = self.language.views[view] || "";
+		bool isWrong = isOut ? type.pointers != 2 || type.isMiddleConst || access == "rw" && type.isConst : type.pointers != 1 || access == "ro" && !type.isConst;
+		refuse(access.isEmpty || !type.count.isEmpty || isWrong, () => f"{isOut ? "out_view" : "view"} override '{role}' on incompatible {self.what(at)}");
+		self.matcher.module.views.add(view);
+		string pointer = self.language.pointer;
+		BoundParameter made = BoundParameter(self.names[at], isOut ? "out_view" : "view", view, isOut ? self.matcher.address(pointer) : pointer, self.matcher.inC(type));
+		made.handle = view;
+		made.element = isOut ? pointer : "";
+		return made;
+	}
+
+	private BoundParameter outHandleAt(i64 at, TypeName type, string role, string name, bool isNullable) {
+		TypeName inner = pointerTo(type.base, type.tag);
+		HandleClass? handle = null;
+		if (!type.isConst) {
+			bool isAny = self.matcher.starsOfVoid(type) > 0 || type.pointers == 2 && self.calls.standsFor(name, inner);
+			handle = isAny ? self.matcher.handles.ofRole(name) : type.pointers == 2 ? self.matcher.match(inner.raw, type.tag) : null;
+		}
+		if (handle == null || handle.name != name || handle.ownership == "allocated" || handle.rawType != self.language.pointer) {
+			throw Refusal([f"out_handle override '{role}' on incompatible {self.what(at)}"]);
+		}
+		return self.ofHandle(self.names[at], type, handle, isNullable, ownershipOfOut(type, handle), true);
+	}
+
+	private BoundParameter contextAt(i64 at, TypeName type, string role, string name, bool isNullable) {
+		refuse(!self.calls.takesContext(name) || self.matcher.starsOfVoid(type) != 1 && !self.calls.hasContext(name, self.matcher.inC(type)), () => f"callback_ctx override '{role}' on incompatible {self.what(at)}");
+		BoundParameter made = BoundParameter(self.names[at], "callback_ctx", self.matcher.optional(name, isNullable), self.language.pointer, self.matcher.inC(type));
+		made.isNullable = isNullable;
+		made.handle = name;
+		return made;
+	}
+
+	/// An array of a fixed length.
+	private BoundParameter array(i64 at, TypeName type, string role) {
+		i64 length = type.arrayLength || 0;
+		Row? value = self.matcher.valueOf(type);
+		if (value != null && role.isEmpty && type.pointers == 0 && type.count.isEmpty && length > 0) {
+			BoundParameter structs = BoundParameter(self.names[at], "in_array", self.matcher.range(value["to"], type.isConst), self.matcher.address(value["to"]), value["foreign"]);
+			structs.count = length;
+			structs.check = type.isConst ? "in_structs" : "inout_structs";
+			return structs;
+		}
+		Row known = self.rules.type(type.base);
+		bool isNumeric = type.tag.isEmpty && type.count.isEmpty && type.pointers == 0 && length > 0 && known.has("to") && known["value"].isEmpty && known["to"] != self.language.empty;
+		string kind = role;
+		if (isNumeric && !type.isConst && role.isEmpty) {
+			for rule in self.rules.of("out_array") {
+				kind = rule["elem"] == type.base && rule["count"] == f"{length}" ? "out_array" : kind;
+			}
+		}
+		refuse(!isNumeric || kind != "in_array" && kind != "out_array" || kind == "out_array" && type.isConst, () => f"fixed-size array {self.what(at)} ({self.given[at].type.raw}) not bindable");
+		string element = self.rules.elementOf(type.base);
+		string inBtrc = kind == "in_array" ? self.matcher.range(element, type.isConst) : element;
+		string word = type.isConst ? self.rules.constWord : "";
+		BoundParameter made = BoundParameter(self.names[at], kind, inBtrc, self.matcher.address(element), f"{word}{word.isEmpty ? "" : " "}{type.base} *");
+		made.element = element;
+		made.count = length;
+		return made;
+	}
+
+	/// A pointer that the function of btrc doesn't have. C gets null or a constant, whatever it points to. The call has the constant itself:
+	/// null in a variable doesn't end a list of arguments for GCC.
+	private BoundParameter leftOutAt(i64 at, TypeName type, string constant) {
+		Parameter given = self.given[at];
+		bool isC = self.function.kind == "c_fn" || self.function.isMessage;
+		bool isPointer = self.matcher.unfold(type).pointers > 0 || self.matcher.types.isCallback(type) || type.arrayLength != null;
+		refuse(!isC || !isPointer, () => f"only a pointer of a C function can be left out, not {self.what(at)}");
+		refuse(!constant.isEmpty && !self.matcher.unit.macros.has(constant), () => f"override '{self.key}.parameters.{self.nameAt(at)}' names '{constant}', which no header defines");
+		bool isNeverNull = self.function.neverNull.contains(at) || type.nullable == false || type.nullable == null && (type.isInNonNull || !type.direction.isEmpty);
+		refuse(constant.isEmpty && isNeverNull, () => f"parameter {self.what(at)} is never null, so it can't be left out");
+		BoundParameter made = BoundParameter(self.names[at], "left_out", "", self.language.pointer, constant.isEmpty ? self.language.callback("cNull") : constant);
+		bool isUnion = constant.isEmpty && self.matcher.types.isPointerUnion(given.type.base, given.type.tag); // its first member is null
+		made.check = isUnion ? "" : "c_constant";
+		return made;
+	}
+
+	/// A text, a text of 16-bit units, or a list of texts.
+	private BoundParameter? textAt(i64 at, TypeName type, string role) {
+		string kind = withoutStart(role, "nullable_");
+		if (!TEXTS.contains(kind)) {
+			kind = role.isEmpty && self.matcher.hasRule("str_array", type, "inp") ? "str_array" : "";
+		}
+		if (kind.isEmpty) {
+			return null;
+		}
+		string wide = self.language.module("rawU16");
+		string element = self.matcher.elementOf(type) || "";
+		if (kind == "text" && type.pointers == 1 && element == wide) {
+			kind = "utf16"; // A string for the program, and units for C
+		} else if (kind == "text" && self.matcher.hasRule("object_text", type, "inp")) {
+			kind = "object_text";
+		}
+		bool isFine = kind == "utf16" || self.matcher.hasRule(kind, type, "inp");
+		isFine = isFine || kind == "text" && type.pointers == 1 && !self.matcher.isHandle(type.raw, type.tag) && self.language.isByte(element);
+		isFine = isFine || kind == "wide_text" && type.pointers == 1 && element == wide || kind == "str_array" && type.pointers == 2 && self.language.isByte(element);
+		refuse(!isFine, () => f"{kind} override on incompatible {self.what(at)}");
+		bool isNullable = role.startsWith("nullable_") || type.nullable == true || role.isEmpty && self.given[at].isOptional;
+		string inBtrc = kind == "wide_text" ? self.matcher.range(wide, type.isConst) : kind == "str_array" ? self.matcher.texts : self.matcher.text;
+		string units = kind == "utf16" || kind == "wide_text" ? wide : "";
+		string raw = !units.isEmpty ? self.matcher.address(wide) : kind == "str_array" ? self.language.module("ptrListType") : self.language.pointer;
+		BoundParameter made = BoundParameter(self.names[at], kind, self.matcher.optional(inBtrc, isNullable), raw, type.raw);
+		made.isNullable = isNullable;
+		made.element = units;
+		made.check = type.isConst ? "" : "own text"; // C can write into it
+		return made;
+	}
+}
+
+private bool beginsWithOneOf(string text, Vector<string> starts) {
+	for each in starts {
+		if (text.startsWith(each)) {
+			return true;
+		}
+	}
+	return false;
+}

@@ -1,15 +1,8 @@
 //! Unit: all that the files of a binding declare, and what the binder asks of them.
 
-import Binder.{Rows, Source};
+import Binder.{Rows, Words};
 import Library.Core.Data.{JSON, JSONNode};
 import ToolRequests.Requests;
-
-/// Ends the work on a binding with an error, if something is wrong.
-void refuse(bool isWrong, @lazy Function<string()> why) {
-	if (isWrong) {
-		throw Refusal([why()]);
-	}
-}
 
 /// Declarations by their names. Those of another reader are lines of JSON, and each is read when something first asks for it.
 class Table<T : class> {
@@ -180,7 +173,7 @@ private Vector<Parameter> parametersIn(JSONNode said) {
 	Vector<Parameter> made = [];
 	if (said.exists) {
 		for each in said.items {
-			made.push(Parameter(each["name"].text, nameOf(each["type"]), isOptional: each["optional"].booleanOr(false)));
+			made.push(Parameter(each["name"].text, nameOf(each["type"]), isOptional = each["optional"].booleanOr(false)));
 		}
 	}
 	return made;
@@ -198,6 +191,21 @@ private CFunction functionOf(JSONNode said) {
 	return made;
 }
 
+private CTypeKind kindOf(string name) {
+	switch (name) {
+		case "aggregate":
+			return CTypeKind.Struct;
+		case "choice_set":
+			return CTypeKind.Enum;
+		case "callable_sig":
+			return CTypeKind.Signature;
+		case "type_alias":
+			return CTypeKind.Alias;
+		default:
+			throw Refusal([f"no reader has a type of the kind '{name}'"]);
+	}
+}
+
 private CType typeOf(JSONNode said) {
 	CType made = CType(said["name"].text, kindOf(said["kind"].text), textOrNull(said["header"]));
 	if (said["target"].exists && !said["target"].isNull) {
@@ -211,6 +219,8 @@ private CType typeOf(JSONNode said) {
 	}
 	made.underlying = said["underlying"].textOr("");
 	made.isCloseable = said["closeable"].booleanOr(false);
+	made.hasFailed = said["eval_failed"].booleanOr(false);
+	made.tag = said["c_tag"].textOr("");
 	return made;
 }
 

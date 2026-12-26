@@ -146,26 +146,26 @@ bool isTypeOfC(string text) {
 
 Map<string, string> textsOf(JSONNode said) {
 	Map<string, string> made = Map<string, string>();
-	for each in said.fields {
-		made[each.key] = each.value.text;
+	if (said.exists) {
+		for each in said.fields {
+			made[each.key] = each.value.text;
+		}
 	}
 	return made;
 }
 
 Vector<string> listOf(JSONNode said) {
 	Vector<string> made = [];
-	for each in said.items {
-		made.push(each.text);
+	if (said.exists) {
+		for each in said.items {
+			made.push(each.text);
+		}
 	}
 	return made;
 }
 
 Set<string> setOf(JSONNode said) {
-	Set<string> made = Set<string>();
-	for each in said.items {
-		made.add(each.text);
-	}
-	return made;
+	return setFrom(listOf(said));
 }
 
 /// A template with a value for each `{name}`. Two braces stand for one.

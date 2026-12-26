@@ -1,36 +1,40 @@
 //! ModuleText: the whole text of the module that a binding is.
 
-import Binder.{Bound, Classes, Externs, Libraries, Templates, Wrappers};
-import Library.Core.Data.JSONNode;
+import Binder.{Bound, Classes, Externs, Language, Libraries, Rules, Templates, Unit, Words, Wrappers};
 
-/// Writes the module that a request describes.
+/// Writes the module that the binder has decided on.
 class ModuleWriter {
-	private const JSONNode said;
-	private const JSONNode module;
+	private const BoundModule module;
+	private const Language language;
 	private const Templates texts;
-	private const Map<string, ForeignFunction> functions = Map<string, ForeignFunction>();
-	private const Map<string, HandleClass> handles = Map<string, HandleClass>();
+	private const Rules rules;
+	private const Unit unit;
 	/// The structs of numbers.
-	private const Set<string> structs;
+	private const Set<string> structs = Set<string>();
 	private const Vector<string> headers = [];
 	private const Vector<string> blocks = [];
 
-	ModuleWriter(JSONNode said) {
-		self.said = said;
-		self.module = said["module"];
-		self.texts = Templates(said);
-		self.structs = setOf(said["structs"]);
-		for each in said["functions"].fields {
-			self.functions[each.key] = ForeignFunction(each.value);
-		}
-		for each in self.module["handles"].fields {
-			self.handles[each.key] = HandleClass(each.value);
+	ModuleWriter(BoundModule module, Language language, Rules rules, Unit unit) {
+		self.module = module;
+		self.language = language;
+		self.texts = language.templates;
+		self.rules = rules;
+		self.unit = unit;
+		for name, type in rules.types {
+			if (!type["value"].isEmpty) {
+				self.structs.add(type["to"]);
+			}
 		}
 	}
 
 	/// The declarations of the functions that keep and end objects, with what else the C file needs for them.
-	private void addHelpers(ExternWriter externs, Vector<HandleClass> classes, Map<string, string> waits) {
-		Map<string, string> preludes = textsOf(self.said["preludes"]);
+	private void addHelpers(ExternWriter externs, Vector<HandleClass> classes) {
+		Map<string, string> preludes = {};
+		for rule in self.rules.of("runtime_prelude") {
+			for symbol in rule.list("symbols") {
+				preludes[symbol] = rule["role"];
+			}
+		}
 		Set<string> added = Set<string>();
 		for handle in classes {
 			Vector<string> symbols = [handle.retain];
@@ -43,7 +47,7 @@ class ModuleWriter {
 				if (line.isEmpty) {
 					continue;
 				}
-				self.blocks.push(waitMark(self.texts, waits[symbol] || "") + line);
+				self.blocks.push(waitMark(self.texts, self.module.waits[symbol] || "") + line);
 				string? prelude = preludes[symbol];
 				if (prelude != null && added.add(prelude)) {
 					self.headers.push(self.texts.part("module", prelude));
@@ -53,50 +57,55 @@ class ModuleWriter {
 	}
 
 	private void addHeaders() {
-		for each in self.said["processors"].items {
-			self.headers.push(self.texts.fill("module", "processor", {"macro": each.text}));
+		const Vector<string> known = self.rules.words("predefined");
+		Vector<string> processors = self.rules.words("processors").filter((string each) => known.contains(each));
+		processors.sort();
+		processors.reverse();
+		for each in processors {
+			self.headers.push(self.texts.fill("module", "processor", {"macro": each}));
 		}
-		for each in self.said["headers"].items {
-			bool isSystem = each.items[1].boolean;
-			string name = quotable(each.items[0].text, "header", isSystem ? "<>" : "");
-			self.headers.push(self.texts.fill("module", isSystem ? "sysHeader" : "localHeader", {"header": name}));
+		const Vector<string> declared = self.unit.declared;
+		if (self.rules.isC && declared.isEmpty) {
+			for each in self.module.headers {
+				if (!self.unit.objectiveC.has(placeOfHeader(each.name, each.isSystem))) {
+					string name = quotable(each.name, "header", each.isSystem ? "<>" : "");
+					self.headers.push(self.texts.fill("module", each.isSystem ? "sysHeader" : "localHeader", {"header": name}));
+				}
+			}
 		}
-		for each in self.said["declared"].items {
+		for each in declared {
 			// A constant text is in the module itself.
-			if (!each.text.startsWith("#") || !each.text.contains("\"")) {
-				self.headers.push(self.texts.fill("module", "declared", {"text": quotable(each.text, "declaration")}));
+			if (!each.startsWith("#") || !each.contains("\"")) {
+				self.headers.push(self.texts.fill("module", "declared", {"text": quotable(each, "declaration")}));
 			}
 		}
 	}
 
 	private void addEnums() {
-		for each in self.module["enums"].items {
+		for each in self.module.enums {
 			Vector<string> variants = [];
-			for one in each.items[2].items {
-				variants.push(self.texts.fill("choice_set", "variant", {"name": one.items[0].text, "value": one.items[1].text}));
+			for one in each.values {
+				var (name, value) = one;
+				variants.push(self.texts.fill("choice_set", "variant", {"name": name, "value": value}));
 			}
 			self.blocks.push(self.texts.whole("choice_set", {
-				"name": each.items[0].text, "underlying": each.items[1].text, "variants": string.join(variants, ",\n"),
+				"name": each.name, "underlying": each.type, "variants": string.join(variants, ",\n"),
 			}));
 		}
 	}
 
 	private string wrapper(BoundFunction function, Library? library) {
-		return WrapperWriter(self.texts, function, self.handles, self.structs, library).text();
+		return WrapperWriter(self.texts, function, self.module.handles, self.structs, library).text();
 	}
 
 	string text() {
-		JSONNode module = self.module;
-		string name = module["module"].text;
-		string reader = module["reader"].text;
-		Vector<string> files = listOf(module["load"]);
-		Map<string, string> waits = textsOf(module["waits"]);
-		Vector<BoundFunction> functions = functionsOf(module["functions"]);
-		ExternWriter externs = ExternWriter(self.texts, self.functions, reader, self.said["object"].text, self.said["selector"].text);
+		const BoundModule module = self.module;
+		Vector<BoundFunction> functions = module.functions;
+		ExternWriter externs = ExternWriter(self.texts, self.unit, self.rules);
 		self.addHeaders();
-		Vector<HandleClass> classes = self.handles.values().filter((HandleClass each) => !each.isSynthetic);
+		Vector<HandleClass> classes = module.handles.values().filter((HandleClass each) => !each.isSynthetic);
 		classes.sortByKey((HandleClass each) => each.name);
-		self.addHelpers(externs, classes, waits);
+		self.addHelpers(externs, classes);
 		bool asks = false;
 		for each in functions {
 			self.blocks.push(externs.declaration(each));
@@ -105,46 +114,43 @@ class ModuleWriter {
 		if (asks) {
 			self.blocks.push(self.texts.part("module", "respondsBridge"));
 		}
-		self.blocks.extend(foreignViews(self.texts, setOf(module["used_views"])));
+		self.blocks.extend(foreignViews(self.texts, module.views));
 		for each in classes {
 			if (each.module.isEmpty) {
-				self.blocks.push(handleClass(self.texts, each, waits[each.release] || "", self.said["reader"].text != "java"));
+				self.blocks.push(handleClass(self.texts, each, module.waits[each.release] || "", !self.rules.isJava));
 			}
 		}
-		self.blocks.extend(listOf(self.said["blocks"]));
+		self.blocks.extend(module.blocks);
 		self.addEnums();
-		bool isDeclared = self.said["declared"].items.length > 0;
-		for each in module["consts"].items {
-			BoundConstant constant = BoundConstant(each);
-			bool isC = reader == "c" && !(isDeclared && constant.kind == "cstr");
-			self.blocks.push(constantReader(self.texts, isC, constant, self.handles));
+		bool isDeclared = !self.unit.declared.isEmpty;
+		for each in module.constants {
+			self.blocks.push(constantReader(self.texts, self.rules.isC && !(isDeclared && each.kind == "cstr"), each, module.handles));
 		}
-		Library library = Library(self.texts, self.functions);
+		Library library = Library(self.texts, self.unit, self.rules.constWord);
 		for each in functions {
-			self.blocks.push(self.wrapper(each, files.isEmpty ? null : library));
+			self.blocks.push(self.wrapper(each, module.files.isEmpty ? null : library));
 		}
-		for each in module["tables"].items {
-			BoundTable table = BoundTable(each);
+		for table in module.tables {
 			self.blocks.extend(table.functions.map((BoundFunction one) => externs.declaration(one)));
 			Vector<string> made = table.functions.map((BoundFunction one) => self.wrapper(one, library));
-			self.blocks.push(library.table(table, self.handles[table.owner], !files.isEmpty, made));
+			self.blocks.push(library.table(table, module.handles[table.owner], !module.files.isEmpty, made));
 		}
 		Vector<string> all = self.blocks;
-		if (!files.isEmpty) {
-			var (declaration, end) = library.around(name, files, functions, self.blocks);
+		if (!module.files.isEmpty) {
+			var (declaration, end) = library.around(module.name, module.files, functions, self.blocks);
 			all = [declaration];
 			all.extend(self.blocks);
 			all.push(end);
 		}
 		Vector<string> headers = self.shared();
 		headers.extend(self.headers);
-		return self.texts.whole("module", {"module": name, "body": string.join(all, "\n\n"), "headers": string.join(headers, "\n")});
+		return self.texts.whole("module", {"module": module.name, "body": string.join(all, "\n\n"), "headers": string.join(headers, "\n")});
 	}
 
 	/// The imports of the modules that have classes of this one.
 	private Vector<string> shared() {
 		Set<string> modules = Set<string>();
-		for name, handle in self.handles {
+		for name, handle in self.module.handles {
 			if (!handle.module.isEmpty) {
 				modules.add(handle.module);
 			}
