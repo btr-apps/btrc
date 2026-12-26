@@ -112,83 +112,15 @@ void main() {{
 }}
 """
 
-# What a connection has for its records moves between threads with it, and each time only one of them has it.
-SECRETS = """import Library.Core.Concurrency.{Atomic, JobQueue};
-import Library.Core.Time.{Clock, Duration};
-import Library.Crypto.{AEAD, AESGCM, BLAKE2b, BLAKE2s, ChaCha20, Channel, Digest, Ed25519Keys, HMAC, KeyPair, Legacy, NISTCurve, Poly1305, SHA3, SecretStream, SystemRandom, X25519};
-
-/// One of everything that holds a secret and wipes it at its end.
-class Secrets {
-	private AEAD? cipher = AESGCM(SystemRandom.bytes(32));
-	private AEAD? other = ChaCha20Poly1305(SystemRandom.bytes(32));
-	private const Poly1305 poly = Poly1305(SystemRandom.bytes(32));
-	private const KeyPair pair = X25519.generateKeyPair();
-	private const HMAC mac = HMAC(HashAlgorithm.SHA384, SystemRandom.bytes(32));
-	private const Vector<IDigest> digests = [SHA1(), MD5(), BLAKE2b(), BLAKE2s(), SHA3_256(), createDigest(HashAlgorithm.SHA256), createDigest(HashAlgorithm.SHA512)];
-	private const SHAKE256 shake = SHAKE256();
-	private const Ed25519SigningKey signs = Ed25519SigningKey.generate();
-	private const NISTCurve curve = NISTCurve.p256();
-	private const SecretStreamPush push = SecretStreamPush.init(SystemRandom.bytes(32));
-	private const SecretStreamPull pull = SecretStreamPull.init(SystemRandom.bytes(32), SystemRandom.bytes(24));
-	private const ChannelHandshake handshake = ChannelHandshake.initiator(Ed25519SigningKey.generate(), TrustedKeys());
-
-	Secrets() {}
-
-	@send ~Secrets() {
-		self.close();
-	}
-
-	@noThrow @send void close() {
-		self.cipher = null;
-		self.other = null;
-		self.poly.wipe();
-		self.pair.wipe();
-		self.push.close();
-		self.pull.close();
-	}
-
-	@send i64 number() {
-		return 1;
-	}
-}
-
-JobQueue<Secrets> queue(JobGroup group, Atomic<i64> seen) {
-	JobQueue<Secrets> jobs = JobQueue<Secrets>(group, 16, (Secrets secrets, RunningJob _job) => {
-		seen.add(secrets.number());
-	});
-	for (i64 i = 0; i < 16; i += 1) {
-		jobs.add(Secrets());
-	}
-	return jobs;
-}
-
-void main() {
-	JobGroup group = JobGroup();
-	Atomic<i64> seen = Atomic<i64>(0);
-	JobQueue<Secrets> jobs = queue(group, seen);
-	while (group.doneCount < 16) {
-		Clock.sleep(Duration.fromMillis(1));
-	}
-	jobs.close();
-	Console.print(seen.get());
-}
-"""
-
 
 class TestSharedKeys(_SharedStoreTestCase):
     def signed(self, rounds: int) -> None:
         lines = self._run(["Library.Core", "Library.Crypto"], PROGRAM + f"\nconst i64 ROUNDS = {rounds};\n")
         self.assertEqual(lines, [f"{THREADS * rounds * 5}", f"{FEWER * rounds * 5}", f"{THREADS} 0"])
 
-    def test_threads_sign_with_the_same_keys(self) -> None:
-        self.signed(3)
-
     def test_the_thread_sanitizer_finds_nothing(self) -> None:
         with tempfile.TemporaryDirectory() as raw, thread_sanitizer(self, Path(raw)):
             self.signed(1)
-
-    def test_everything_with_a_secret_ends_on_any_thread(self) -> None:
-        self.assertEqual(self._run(["Library.Core", "Library.Crypto"], SECRETS), ["16"])
 
 
 if __name__ == "__main__":

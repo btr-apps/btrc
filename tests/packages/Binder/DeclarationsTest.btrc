@@ -1,0 +1,105 @@
+//! What the reader finds in the declarations of C.
+//! Written by hand.
+
+import BinderTests.Asked;
+import Library.Testing.{Expect, Test};
+
+/// `typedef __u16 __bitwise __le16;`, where the macro stands for nothing.
+@test void aTypeStandsForAnother() {
+	Found found = Found.read("typedef unsigned short __u16;\ntypedef __u16 __le16;\ntypedef signed char __s8;\n");
+	Expect.equal(found.targetOf("__le16"), "__u16");
+	Expect.equal(found.targetOf("__s8"), "signed char");
+}
+
+@test void aListOfTextsIsAPointerToThem() {
+	Found found = Found.read("int run(char *const argv[], char *const envp[]);\n");
+	for each in found.function("run")["params"].items {
+		Expect.equal(each["type"]["raw"].text, "char * const *");
+	}
+	Expect.equal(found.function("run")["params"].items.length, 2);
+}
+
+/// What is left of a call of a macro is a `;`, or nothing.
+@test void aCallThatDeclaresNothingEndsNoOtherDeclaration() {
+	Found found = Found.read("extern long one(void);\n\nint two(void);\n;\n\ntypedef int number;\nint three(void);\n");
+	Vector<string> results = [];
+	for name, each in found.functions {
+		results.push(f"{name}: {each["result"]["raw"].text}");
+	}
+	results.sort();
+	Expect.equalItems(results, ["one: long", "three: int", "two: int"]);
+	Expect.equal(found.targetOf("number"), "int");
+}
+
+/// DECLARE_HANDLE of Windows declares a struct and a pointer to it.
+@test void aHandleOfWindowsIsAType() {
+	Found found = Found.read(linesOf([
+		"struct HFIRST__ { int unused; }; typedef struct HFIRST__ *HFIRST;", "int one(void);",
+		"struct HSECOND__ { int unused; }; typedef struct HSECOND__ *HSECOND;",
+	]));
+	Vector<string> types = found.types.keys();
+	types.sort();
+	Expect.equalItems(types, ["HFIRST", "HSECOND"]);
+	Expect.equalItems(found.functions.keys(), ["one"]);
+}
+
+/// `{0}` stands where only the C compiler knows the length.
+@test void aFieldHasTheLengthOfEachDimension() {
+	Found found = Found.read("struct all { float matrix[3][4]; const char *keys[(1 + 1)]; char odd[sizeof(float)]; int rest[]; };\n");
+	Expect.equalItems(found.fieldsOf("all"), [
+		"matrix: float [3][4] {3, 4}", "keys: const char * [2] {2}", "odd: char [] {0}", "rest: int [] {0}",
+	]);
+}
+
+@test void oneDeclarationHasFieldsOfBitsAndSeveralNames() {
+	Found found = Found.read("struct all { unsigned low : 3, high : 2 + 3; int : 0; _Alignas(8) int a, *b, c[2]; };\n");
+	Expect.equalItems(found.fieldsOf("all"), ["low: unsigned : 3", "high: unsigned : 5", ": int : 0", "a: int", "b: int *", "c: int [2] {2}"]);
+}
+
+@test void wordsOfObjectiveCAreNamesInC() {
+	Expect.equalItems(Found.read("struct all { int nullable; int out; int id; };\n").fieldsOf("all"), ["nullable: int", "out: int", "id: int"]);
+}
+
+/// What `btrc-build bind` writes a file of declarations from.
+@test void eachNameHasTheTokensOfItsDeclaration() {
+	string text = linesOf([
+		"typedef struct point { int x, y; } point;", "struct list { struct node { int n; } first; const point *points; };",
+		"typedef enum mode { FAST = 1, SLOW } mode;", "typedef union { int whole; float part; } either;", "struct hidden;",
+		"extern int counter;", "__attribute__((const)) int area_v2(point size);", "typedef int number, *place;",
+		"typedef struct hidden hidden;", "struct hidden;", "struct point;", "static inline int twice(int n) { return 2 * n; }",
+		"int area_v2(point size);",
+	]);
+	Found found = Found.read(text, {"area": "area_v2"}, wordsOfC(), true);
+	string point = "typedef struct point { int x , y ; } point";
+	string list = "struct list { struct node { int n ; } first ; const point * points ; }";
+	string mode = "typedef enum mode { FAST = 1 , SLOW } mode";
+	Map<string, string> expected = {
+		"struct point": point, "point": point, "struct list": list, "struct node": list, "enum mode": mode, "mode": mode, "FAST": mode,
+		"SLOW": mode, "either": "typedef union { int whole ; float part ; } either", "struct hidden": "struct hidden",
+		"counter": "extern int counter", "area_v2": "__attribute__ ( ( const ) ) int area_v2 ( point size )",
+		"number": "typedef int number , * place", "place": "typedef int number , * place", "hidden": "typedef struct hidden hidden",
+		"twice": "static inline int twice ( int n ) { return 2 * n ; }",
+	};
+	Expect.equal(found.statements.length, expected.length);
+	for name, tokens in expected {
+		Vector<string> words = [];
+		for each in Expect.notNull(found.statements[name], name).items {
+			words.push(each.text);
+		}
+		Expect.equal(string.join(words, " "), tokens, name);
+	}
+	Expect.equal(found.function("area")["symbol"].text, "area_v2", "the name in the library");
+	Expect.isFalse(found.function("area_v2")["symbol"].exists);
+}
+
+/// `__nonnull((1, 2))` of glibc names the parameters, and `__nonnull` of Apple the result.
+@test void parametersThatAreNeverNullSayNothingAboutTheResult() {
+	Found found = Found.readObjectiveC(linesOf([
+		"char *one(char *a, char *b) __attribute__((__nonnull__ (1, 2)));", "char *two(char *a) __nonnull;",
+		"typedef char *_Nonnull (^Make)(void);",
+	]));
+	Expect.equal(numbersIn(found.function("one")["never_null"]), "{0, 1}");
+	Expect.equal(nullOf(found.function("one")["result"]), "");
+	Expect.equal(nullOf(found.function("two")["result"]), "never");
+	Expect.equal(nullOf(found.type("Make")["target"]["fn_ptr"]["result"]), "never");
+}

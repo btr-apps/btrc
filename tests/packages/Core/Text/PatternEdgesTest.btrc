@@ -1,0 +1,30 @@
+//! Patterns of paths and of text at their edges.
+
+import Library.Core.Text.{Glob, Regex};
+import Library.Testing.Expect;
+
+/// `**` stands for whole folders, and for none.
+@test void foldersInAGlob() {
+	for each in [
+		("a/**/b", "a/xb", false), ("**/foo.btrc", "barfoo.btrc", false), ("foo**/bar", "foobar", false), ("foo**/bar", "foo/bar", true), ("a/**/b", "a/b", true),
+		("a/**/b", "a/x/b", true), ("a/**/b", "a/x/y/b", true), ("**/foo.btrc", "foo.btrc", true), ("**/foo.btrc", "bar/foo.btrc", true),
+	] {
+		var (pattern, path, isMatch) = each;
+		Expect.equal(Glob.matchPath(pattern, path), isMatch, f"{pattern} and {path}");
+	}
+}
+
+/// A pattern that isn't complete, has nothing to repeat, is nested too deep, or would have too many states.
+@test void patternsWithoutAMeaningOrAnEnd() {
+	for pattern in ["[abc", "(abc", "*abc", "(".repeat(70) + "a" + ")".repeat(70), "((((a{10}){10}){10}){10})"] {
+		bool isMisformed = false;
+		try {
+			Regex.compile(pattern);
+		} catch (FormatError error) {
+			isMisformed = true;
+		}
+		Expect.isTrue(isMisformed, pattern);
+	}
+	Expect.isTrue(Regex.compile("[\\D]+").isMatch("abc"));
+	Expect.isFalse(Regex.compile("^[\\D]+$").isMatch("123"));
+}

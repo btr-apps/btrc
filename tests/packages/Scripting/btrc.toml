@@ -1,4 +1,4 @@
 # Tests. Most were moved from Python by move.py.
 [package]
 name = "ScriptingTests"
-stdlib = ["Library.Core", "Library.Scripting", "Library.Testing"]
+stdlib = ["Library.Core", "Library.Scripting", "Library.System", "Library.Testing"]
