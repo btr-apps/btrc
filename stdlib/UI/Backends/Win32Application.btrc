@@ -7,7 +7,7 @@ import Library.UI.Backends.{UIBackend, Win32Backend, Win32Constants, Win32Frames
 import Library.UI.{RawCommonControls, RawWin32};
 import Library.UI.Services.{UIServices, Win32Services};
 import Library.UI.ThemeCatalog;
-import Library.UI.Tree.Session;
+import Library.UI.Tree.{Session, Values};
 
 struct Win32Place {
 	const u64 number;
@@ -90,7 +90,10 @@ class Win32Application implements IUIApplication {
 					self.showFrame(first);
 					return 0;
 				case WM_APP_WAKE:
-					self.takeValues();
+					HWND? bell = self.bell;
+					if (!takeValues() && bell != null) {
+						PostMessageW(bell, WM_APP_WAKE, 0, 0);
+					}
 					return 0;
 				case WM_APP_ASK:
 					self.given.takeWork();
@@ -99,7 +102,9 @@ class Win32Application implements IUIApplication {
 					self.given.takeTray(u32(first), u32(second & 0xFFFFFFFF));
 					return 0;
 				case WM_MEASUREITEM, WM_DRAWITEM:
-					return self.program?.menus.answer(message, second) || passToWindow(window, message, first, second);
+					Win32Program? program = self.program;
+					i64? answer = program == null ? null : program.menus.answer(message, second);
+					return answer || passToWindow(window, message, first, second);
 				case WM_SETTINGCHANGE, WM_SYSCOLORCHANGE, WM_DWMCOLORIZATIONCOLORCHANGED:
 					self.takeChoices();
 					return passToWindow(window, message, first, second);
@@ -136,19 +141,6 @@ class Win32Application implements IUIApplication {
 				place.backend.takeChoices(before);
 			}
 			self.given.renewTrays(false);
-		}
-	}
-
-	/// Gives the app what other threads have for this one, whichever window it is for.
-	private void takeValues() {
-		try {
-			MainThread.takeAtOnce();
-		} catch (IError error) {
-			Console.printError(error.message());
-		}
-		HWND? bell = self.bell;
-		if (MainThread.hasLeft() && bell != null) {
-			PostMessageW(bell, WM_APP_WAKE, 0, 0);
 		}
 	}
 

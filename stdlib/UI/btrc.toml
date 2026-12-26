@@ -652,6 +652,7 @@ SetMenuInfo = { status = "none", parameters = { arg1 = "handle:MENUINFO" } }
 # It handles the messages of the app until the menu is closed.
 TrackPopupMenuEx = { status = "none", blocking = "", parameters = { arg5 = "null" } }
 ExcludeClipRect = { status = "none", parameters = { arg0 = "as:u64" } }
+GetCurrentProcess = { status = "nullWin" }
 SetForegroundWindow = { status = "none" }
 GetActiveWindow = { status = "none", result = "nullable_handle:HWND" }
 RegisterWindowMessageW = { status = "none", parameters = { arg0 = "wide_text" } }
@@ -767,11 +768,12 @@ cbSize = "size"
 
 [native.bindings.overrides]
 CoInitializeEx = { status = "none", parameters = { arg0 = "null" } }
-makeNames = { of = "CoCreateInstance", parameters = { arg1 = "null", arg4 = "out_handle:IAccPropServices" } }
+# Windows keeps the library of such an object, so only the first one reads a file.
+makeNames = { of = "CoCreateInstance", blocking = "", parameters = { arg1 = "null", arg4 = "out_handle:IAccPropServices" } }
 IAccPropServices_SetHwndPropStr = { parameters = { arg5 = "wide_text" } }
-makeFileDialog = { of = "CoCreateInstance", parameters = { arg1 = "null", arg4 = "out_handle:FileDialog" } }
+makeFileDialog = { of = "CoCreateInstance", blocking = "", parameters = { arg1 = "null", arg4 = "out_handle:FileDialog" } }
 freeShellText = { of = "CoTaskMemFree", parameters = { arg0 = "view:ForeignWriteView" } }
-SHCreateItemFromParsingName = { parameters = { arg0 = "wide_text", arg1 = "null", arg3 = "out_handle:IShellItem" } }
+SHCreateItemFromParsingName = { blocking = "", parameters = { arg0 = "wide_text", arg1 = "null", arg3 = "out_handle:IShellItem" } }
 Shell_NotifyIconW = { status = "none", parameters = { arg1 = "handle:NOTIFYICONDATAW" } }
 IFileDialog_SetTitle = { parameters = { arg1 = "wide_text" } }
 IFileDialog_SetFileName = { parameters = { arg1 = "wide_text" } }

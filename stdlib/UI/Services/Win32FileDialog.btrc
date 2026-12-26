@@ -1,5 +1,6 @@
 //! Win32FileDialog: the dialogs with which Windows asks for files and folders.
 
+import Library.Core.Text.UTF8;
 import Library.Interop.Windows.WideString;
 import Library.UI.{RawShell, RawWin32};
 import Library.UI.Services.FilePicker;
@@ -32,7 +33,7 @@ GUID guidOf(u32 first, u16 second, u16 third, u64 last) {
 /// Asks which files or folders to open, and returns their paths, or none if the person has chosen none. A dialog of Windows asks for
 /// files or for folders, so it's files when both are allowed.
 Vector<string> askForPaths(FilePickerOptions options, HWND? owner) {
-	FileDialog dialog = makeFileDialog(guidOf(0xDC1C5A9C, 0xE88A, 0x4DDE, 0xA5A160F82A20AEF7), null, COM_IN_PROCESS, guidOf(0xD57C7288, 0xD4AD, 0x4768, 0xBE029D969532D960));
+	FileDialog dialog = makeFileDialog(guidOf(0xDC1C5A9C, 0xE88A, 0x4DDE, 0xA5A160F82A20AEF7), COM_IN_PROCESS, guidOf(0xD57C7288, 0xD4AD, 0x4768, 0xBE029D969532D960));
 	u32 how = FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | (options.canChooseFiles ? FOS_FILEMUSTEXIST : FOS_PICKFOLDERS) | (options.allowsMultipleSelection ? FOS_ALLOWMULTISELECT : 0);
 	Vector<string> paths = [];
 	if (!shows(dialog, options, how, owner)) {
@@ -48,7 +49,7 @@ Vector<string> askForPaths(FilePickerOptions options, HWND? owner) {
 
 /// Asks where to save a file, and returns its path, or null if the person doesn't want to.
 string? askForPlace(FilePickerOptions options, HWND? owner) {
-	FileDialog dialog = makeFileDialog(guidOf(0xC0B4E2F3, 0xBA21, 0x4773, 0x8DBA335EC946EB8B), null, COM_IN_PROCESS, guidOf(0x42F85136, 0xDB7E, 0x439C, 0x85F1E4075D135FC8));
+	FileDialog dialog = makeFileDialog(guidOf(0xC0B4E2F3, 0xBA21, 0x4773, 0x8DBA335EC946EB8B), COM_IN_PROCESS, guidOf(0x42F85136, 0xDB7E, 0x439C, 0x85F1E4075D135FC8));
 	if (!options.allowedExtensions.isEmpty) {
 		IFileDialog_SetDefaultExtension(dialog, utf8ToWideNullTerminated(options.allowedExtensions[0]));
 	}
@@ -87,9 +88,9 @@ bool shows(FileDialog dialog, FilePickerOptions options, u32 how, HWND? owner) {
 }
 
 string pathOf(IShellItem item) {
-	ForeignWriteView text = IShellItem_GetDisplayName(item, SIGDN_FILESYSPATH);
+	var text = IShellItem_GetDisplayName(item, SIGDN_FILESYSPATH);
 	try {
-		return text.asReadOnly().readWideStringAt(0, PATH_UNITS);
+		return UTF8.decodeUTF16UnitsNullTerminated(text.asReadOnly().readWideStringAt(0, PATH_UNITS));
 	} finally {
 		freeShellText(text);
 	}

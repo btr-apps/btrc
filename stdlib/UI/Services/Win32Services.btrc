@@ -1,6 +1,7 @@
 //! Win32Services: the clipboard, the dialogs for files, the menus and the icons beside the clock of Windows.
 
 import Library.Core.Reactive.Background;
+import Library.Core.Text.UTF8;
 import Library.Interop.Windows.WideString;
 import Library.UI.Backends.{Win32Constants, Win32Menus, Win32Palette, Win32Program, Win32Window};
 import Library.UI.{RawClipboard, RawWin32};
@@ -230,9 +231,9 @@ string? textOfClipboard() {
 		return null;
 	}
 	i64 units = i64(GlobalSize(memory)) / 2;
-	ForeignWriteView text = GlobalLock(memory);
+	var text = GlobalLock(memory);
 	try {
-		return text.asReadOnly().readWideStringAt(0, units);
+		return UTF8.decodeUTF16UnitsNullTerminated(text.asReadOnly().readWideStringAt(0, units));
 	} finally {
 		GlobalUnlock(memory);
 	}
@@ -241,7 +242,7 @@ string? textOfClipboard() {
 /// Puts `text` on the open clipboard, which owns the memory from then on.
 void giveToClipboard(string text) {
 	const MemoryRange<u8> bytes = utf8ToWideNullTerminated(text).asBytes();
-	Win32Memory memory = GlobalAlloc(GMEM_MOVEABLE, u64(bytes.length));
+	Win32Memory memory = GlobalAlloc(GMEM_MOVEABLE, bytes.length);
 	GlobalLock(memory).writeBytesAt(0, bytes);
 	GlobalUnlock(memory);
 	if (SetClipboardData(CF_UNICODETEXT, memory) == null) {
