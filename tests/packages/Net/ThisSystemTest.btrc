@@ -1,6 +1,7 @@
 //! What a program needs of the system that it runs on. Written by hand: the builds for other systems in test_stdlib_net_xplat only
 //! compile the same calls.
 
+import Library.Core.Concurrency.Task;
 import Library.Net.{HTTPClient, HTTP, IPAddr, SocketAddr, TCP, TrustStore};
 import Library.Testing.{Expect, Test};
 
