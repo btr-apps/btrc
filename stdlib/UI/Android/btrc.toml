@@ -152,8 +152,15 @@ Executor = { types = ["Ljava/util/concurrent/Executor;"] }
 # `newer` functions are there since a later Android than the oldest one that programs run on, and who calls one asks for the version first.
 [native.bindings.overrides]
 "android/app/Activity.getOnBackInvokedDispatcher" = { newer = true }
+"android/app/UiModeManager.addContrastChangeListener" = { newer = true }
+"android/app/UiModeManager.getContrast" = { newer = true }
+"android/app/UiModeManager.removeContrastChangeListener" = { newer = true }
 "android/view/View.setStateDescription" = { newer = true }
+"android/view/accessibility/AccessibilityManager.addHighContrastTextStateChangeListener" = { newer = true }
+"android/view/accessibility/AccessibilityManager.isHighContrastTextEnabled" = { newer = true }
+"android/view/accessibility/AccessibilityManager.removeHighContrastTextStateChangeListener" = { newer = true }
 "android/view/accessibility/AccessibilityNodeInfo.setExpandedState" = { newer = true }
+"android/view/accessibility/AccessibilityNodeInfo.setStateDescription" = { newer = true }
 "android/view/accessibility/AccessibilityNodeInfo.setUniqueId" = { newer = true }
 "android/view/View.setBackground" = { parameters = { arg0 = "nullable_handle:Drawable" } }
 "android/content/Context.obtainStyledAttributes(Landroid/util/AttributeSet;[III)Landroid/content/res/TypedArray;" = { parameters = { arg0 = "nullable_handle:AttributeSet" } }
