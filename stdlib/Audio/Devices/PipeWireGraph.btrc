@@ -161,22 +161,16 @@ class PipeWireConnection {
 	/// Ends the thread, then everything that lives on the connection. The streams must be gone.
 	@noThrow @send void dispose() {
 		PwThreadLoop? loop = self.loop;
-		PwContext? context = self.context;
-		self.loop = null;
-		self.context = null;
-		self.core = null;
 		if (loop != null) {
 			try {
 				pw_thread_loop_stop(loop);
 			} catch (IError notStarted) {}
 		}
-		if (context != null) {
-			context.close();
-		}
+		self.core = null;
+		// PipeWire frees the context here, and the loop once the function has ended, which has the last reference to it.
+		self.context = null;
 		self.errors.close();
-		if (loop != null) {
-			loop.close();
-		}
+		self.loop = null;
 	}
 }
 
@@ -678,7 +672,7 @@ class PipeWireGraph {
 				}
 				pw_proxy_destroy(registry);
 				self.connection.unlock();
-				self.lists.clear();
+				self.lists = [];
 			} catch (IError connectionIsGone) {}
 		}
 		self.connection.dispose();

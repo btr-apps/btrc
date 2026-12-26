@@ -732,7 +732,7 @@ class WasapiWatch {
 	Atomic<i64> changes = Atomic<i64>(1);
 	/// Keeps COM's multithreaded apartment alive without a thread in it. That keeps the reports coming, and lets the app's
 	/// threads that are in no apartment use COM.
-	COMMtaUsage apartment;
+	private COMMtaUsage? apartment;
 	IMMDeviceEnumerator? devices = null;
 	WasapiNotifySink? sink = null;
 
@@ -791,7 +791,7 @@ class WasapiWatch {
 
 	/// Call it after `end`, once nothing of COM's is left here.
 	@noThrow @send void leave() {
-		self.apartment.close();
+		self.apartment = null;
 	}
 }
 
