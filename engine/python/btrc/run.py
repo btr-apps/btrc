@@ -64,6 +64,9 @@ class Run:
         self.last, self.graph, self.tools, self.unsure = last, ({}, [], {}), [{}, "", ""], False
         self.written, self.roots, self.watched = set(), list(inputs.roots), {p: stamp_of(p) for p in stdlib_files()}
         self.reads, self.loaded, self.generated, self.asked = 0, {}, {}, None
+        self.early: toolchain.Early | None = None
+        self.spare = None  # the same one, until a file has it
+        self.answering: toolchain.Background | None = None
         self.others, self.outputs = {}, {}
 
     def run(self, started: float, turn: int = 0) -> Result:
@@ -105,12 +108,17 @@ class Run:
             self.engine = Engine(self.rules(), graph, stale, pool, self.store)
             self.start()
             try:
+                known = self.engine.graph.get(("toolchain",))
+                if known and known[0]["compile"] and any(node[0] == "object" for node in self.engine.maybe):
+                    self.early = self.spare = toolchain.Early(known[0]["compile"])
                 value = self.engine.run(("build",))
                 self.settle()
                 steps = [Step(*step) for step in sorted(set(self.engine.steps), key=in_order)]
                 if not self.check_only:
                     self.save(value, steps)
             finally:
+                if self.early:
+                    self.early.end()
                 pool.stop()
                 in_workers = pool.in_workers
             diagnostics, executable = value["diagnostics"], value["executable"]
@@ -419,7 +427,7 @@ class Run:
         """Before a job that runs `cc` itself, and at the end: until then the compiler is the last build's, if that is
         still as it was, so nothing waits for the answer."""
         if self.unsure or self.tools is None:
-            last, self.tools = self.tools, self.answer()
+            last, self.tools = self.tools, self.answering and self.answering.result() or self.answer()
             if last not in (None, self.tools):
                 raise Again(self.inputs.cc)
         self.unsure = False
@@ -456,12 +464,16 @@ class Run:
                "command": None if inc_dirs else (tools and tools["compile"])}
         if job["command"] is None:
             self.settle()
+        elif self.unsure and not self.answering:
+            self.answering = toolchain.Background(self.answer)  # while the first files compile
+        early, self.spare = self.spare if self.early and self.early.command == job["command"] else None, None
         reads = {path: self.outputs.get(path) or self.stamps.get(path) for path in (made["path"], *headers)}
-        output = yield Job("compile", made["label"], lambda given: toolchain.compile_c([given])[0], job,
+        output = yield Job("compile", made["label"],
+                           early.compile if early else lambda given: toolchain.compile_c([given])[0], job,
                            key("compile", self.code("toolchain.py"), self.target_name, compiler, made["digest"],
                                [each.replace(owner, ".") for each in cflags] if inc_dirs else cflags, inc_digs),
                            process=True, reads=reads,
-                           several=toolchain.compile_c if job["command"] else None)
+                           several=toolchain.compile_c if job["command"] and not early else None)
         name, folder = made["label"].split()[0], joined(self.target_name, self.profile)
         out = os.path.join(self.output, directory, folder, f"{name}.o")
         self.write(out, output)

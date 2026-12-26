@@ -132,14 +132,41 @@ class Background(threading.Thread):
         return self.value
 
 
+class Early:
+    """A C compiler that starts before there is C for it. Its own start takes longer than a small file, and an edit has to
+    be parsed and checked in that time. It gets the file through its input, and the object is the same."""
+
+    def __init__(self, command: list[str]):
+        self.command, self.folder = command, tempfile.TemporaryDirectory(prefix="btrc-")
+        self.object = Path(self.folder.name, "0.o")
+        self.process = subprocess.Popen([*fill(command, self.object), "-o", self.object.name, "-"], cwd=self.folder.name,
+                                        stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                                        close_fds=False)
+
+    def compile(self, job: dict) -> bytes:
+        with suppress(OSError, ValueError, subprocess.TimeoutExpired):  # it can have ended by itself
+            self.process.communicate(NAMED + c_of(job), timeout=120)
+            if self.process.returncode == 0:
+                return self.object.read_bytes()
+        return compile_c([job])[0]  # which says what's wrong
+
+    def end(self) -> None:
+        self.process.kill()
+        self.process.communicate()
+        self.folder.cleanup()
+
+
+def c_of(job: dict) -> bytes:
+    return Path(*job["digests"]).read_bytes() if job["text"] is None else job["text"].encode()
+
+
 def compile_c(jobs: list[dict]) -> list[bytes]:
     """The object files of some C files, from one start of the compiler, which takes as long as the C of four modules.
     `cc` itself gets one file at a time."""
     with tempfile.TemporaryDirectory(prefix="btrc-") as directory:
         files = [Path(directory, f"{number}.c") for number in range(len(jobs))]
         for file, job in zip(files, jobs):
-            text = Path(*job["digests"]).read_bytes() if job["text"] is None else job["text"].encode()
-            file.write_bytes(NAMED + text)
+            file.write_bytes(NAMED + c_of(job))
         command = fill(jobs[0]["command"] or [jobs[0]["cc"], *jobs[0]["flags"], *ONE], files[0])
         process = start([*command, *(file.name for file in files)], cwd=directory)
         if process.returncode != 0:
