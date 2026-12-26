@@ -126,11 +126,9 @@ def _has_bad_alias(name: str, unit: RawUnit, conv: Convention, surf: Surface | N
         if td is None or td.kind != "type_alias" or td.target is None:
             return td is None or is_c and td.kind != "type_alias"
         tgt, number = td.target, conv.type_maps.get(td.target.base)
-        if is_c and (tgt.pointers > 0 or tgt.array_len is not None or tgt.fn_ptr or tgt.c_tag):
-            return True
-        if number is None and (not tgt.base or _has_keyword(tgt.base, conv)):
-            return True
-        if number and is_c and known and not _compat_scalar(known, number["to"], surf):
+        if (is_c and (tgt.pointers > 0 or tgt.array_len is not None or tgt.fn_ptr or tgt.c_tag)
+                or number is None and (not tgt.base or _has_keyword(tgt.base, conv))
+                or number and is_c and known and not _compat_scalar(known, number["to"], surf)):
             return True
     return False
 
@@ -149,9 +147,8 @@ def enum_scalar(ref: RawTypeRef, conv: Convention, unit: RawUnit) -> str:
 
 def find_choice_type(sym: str, unit: RawUnit):
     """Finds a `choice_set` by symbol name, checking ordinary typedefs before C enum tags."""
-    if (td := unit.types.get(sym)) is not None and td.kind == "choice_set":
-        return td
-    return td if (td := unit.tags.get(sym)) is not None and td.kind == "choice_set" else None
+    return next((each for each in (unit.types.get(sym), unit.tags.get(sym)) if each is not None
+                 and each.kind == "choice_set"), None)
 
 
 def resolve_alias(ref: RawTypeRef, unit: RawUnit, conv: Convention, has_specific_handle,
@@ -229,16 +226,13 @@ def status_rule(fn: RawFunc, ov: dict, conv: Convention, infallible: set[str]) -
 
 def ret_ownership(fn: RawFunc, h: HandleSpec, ov: dict, conv: Convention) -> str:
     """Whether a returned handle is `retained` (+1) or `borrowed` (+0)."""
-    if ov.get("result") in ("retained", "borrowed", "owned"):
-        return "retained" if ov["result"] in ("retained", "owned") else "borrowed"
-    if fn.result.ownership_attr in ("retained", "not_retained"):
-        return "retained" if fn.result.ownership_attr == "retained" else "borrowed"
-    if h.ownership in ("unique", "borrowed"):
-        return "retained" if h.ownership == "unique" else "borrowed"
+    for said, owned, lent in ((ov.get("result"), ("retained", "owned"), "borrowed"),
+                              (fn.result.ownership_attr, ("retained",), "not_retained"),
+                              (h.ownership, ("unique",), "borrowed")):
+        if said in (*owned, lent):
+            return "retained" if said in owned else "borrowed"
     words = set(WORD_SPLIT.findall(fn.name))
-    for r in conv.rules_of("ownership_name"):
-        if r.get("target") and r["target"] != fn.kind:
-            continue
+    for r in (rule for rule in conv.rules_of("ownership_name") if rule.get("target", "") in ("", fn.kind)):
         for tag, key in (("retained", "owned"), ("borrowed", "borrowed")):
             ws = listed(r, key)
             if prefix_hit(fn.name, ws) if r.get("match") == "prefix" else not words.isdisjoint(ws):
@@ -338,11 +332,9 @@ def is_non_handle_type(raw: str, c_tag: str, unit: RawUnit, conv: Convention, ra
                 or conv.reader not in ("c", "java") and (tgt.nullable is True or not tgt.base.isidentifier())):
             return True
         known = None if tgt.c_tag else conv.type_maps.get(tgt.base)
-        if known and is_ptr and (has_star or stars == 0 or known["to"] != raw_void):
-            return True
-        if known and not is_ptr and (not is_c or stars > 0 or known["to"] != raw_type):
-            return True
-        if known is None and is_c and _has_keyword(tgt.base, conv):
+        if (known and is_ptr and (has_star or stars == 0 or known["to"] != raw_void)
+                or known and not is_ptr and (not is_c or stars > 0 or known["to"] != raw_type)
+                or known is None and is_c and _has_keyword(tgt.base, conv)):
             return True
     return False
 

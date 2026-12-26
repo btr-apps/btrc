@@ -228,6 +228,10 @@ interface ISealer { i32 seal(); }
 
 class Sealer implements ISealer {
 	@dataIndependentTiming public i32 seal() { return timing_bit(); }
+
+	@dataIndependentTiming public i32 like<T>(T other) { return timing_bit(); }
+
+	@dataIndependentTiming public static i32 quick() { return timing_bit(); }
 }
 
 class LoudSealer extends Sealer {
@@ -239,6 +243,31 @@ struct Key {
 
 	@dataIndependentTiming public i32 seal() { return self.number + timing_bit(); }
 }
+
+/// As the curves of Library.Crypto are.
+abstract class Curve {
+	i32 whileMade;
+
+	@dataIndependentTiming Curve() { self.whileMade = timing_bit(); }
+
+	abstract i32 sign();
+}
+
+class CurveOf<N : Number> extends Curve {
+	private u64[N] limbs = [1; N];
+
+	@dataIndependentTiming override i32 sign() { return timing_bit() * 10 + i32(self.limbs[self.limbs.length - 1]); }
+}
+
+struct Point {
+	i32 whileMade;
+
+	@dataIndependentTiming Point(i32 more) { self.whileMade = timing_bit() + more; }
+
+	@dataIndependentTiming Point moved(i32 more) { return Point(self.whileMade + timing_bit() + more); }
+}
+
+@dataIndependentTiming @realtime i32 live() { return timing_bit(); }
 
 void say(string what, i32 bit) {
 	Console.print(f"{what} {bit} {timing_bit()}");
@@ -253,6 +282,13 @@ void main() {
 	ISealer sealer = LoudSealer();
 	say("method", sealer.seal());
 	say("structure", Key(4).seal());
+	Curve curve = CurveOf<4>();
+	say("constructor", curve.whileMade);
+	say("generic override", curve.sign());
+	say("generic method", Sealer().like("text"));
+	say("static method", Sealer.quick());
+	say("structure made", Point(1).moved(1).whileMade);
+	say("realtime", live());
 	Function<i32()> kept = during;
 	say("function value", kept());
 	Task<i32> other = spawn(during);
@@ -266,6 +302,12 @@ early 11 0
 failed 0 0
 method 10 0
 structure 5 0
+constructor 1 0
+generic override 11 0
+generic method 1 0
+static method 1 0
+structure made 5 0
+realtime 1 0
 function value 1 0
 thread 1 0
 """
@@ -315,7 +357,7 @@ void main() { Console.print(@hasInstructions(aes) ? i64(four(u32x4(1), u32x4(2))
 
     def test_the_timing_bit_is_set_for_a_function_and_put_back_however_it_ends(self):
         binding = ('[[native.bindings]]\nmodule = "Timing.Raw"\nconventions = "bit"\nconventions-file = "bit.btrd"\n'
-                   'header = ["bit.h"]\nsymbols = ["timing_bit"]\n')
+                   'header = ["bit.h"]\nsymbols = ["timing_bit"]\n[native.bindings.overrides.timing_bit]\nrealtime = true\n')
         package = make_package(self.folder, "Timing", {
             "Main.btrc": TIMING, "bit.h": TIMING_HEADER, "btrc.toml": binding,
             "bit.btrd": "//! One function.\n\n@extends(c) @reader(c)\nconvention bit;\n"})

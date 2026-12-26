@@ -131,7 +131,7 @@ class Tools(unittest.TestCase):
             os.utime(each, times=2 * (time.time() - 40 * day,))
         store = Store(self.store)
         write(self.store / "swept", packed(1))  # the last sweep was long ago
-        self.assertGreater(store.sweep(30 * day, set()), 0)
+        self.assertGreater(store.sweep(30 * day), 0)
         self.assertEqual((os.path.exists(used), os.path.exists(newer)), (False, True))
 
     def test_a_tool_that_stays_open_answers_one_request_after_another(self):

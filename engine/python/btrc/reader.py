@@ -478,10 +478,11 @@ def repeat_group(inner: list[tuple], separator: str | None, where: str) -> tuple
     return REPEAT, tuple(inner), separator
 
 
-def only_one(features: list[Feature], label: str) -> Feature | None:
-    if len(features) > 1:
-        raise LanguageError(f"{features[-1].where}: '{features[-1].name}': a language has one {label} feature")
-    return features[0] if features else None
+def only_one(features: list[Feature], label: str, fits) -> Feature | None:
+    """The feature that fits, if there is one. `label` says which it is where there are two."""
+    if len(found := [feature for feature in features if fits(feature)]) > 1:
+        raise LanguageError(f"{found[-1].where}: '{found[-1].name}': a language has one {label} feature")
+    return found[0] if found else None
 
 
 def once(features: list[Feature], key, rule: str) -> dict[str, Feature]:
