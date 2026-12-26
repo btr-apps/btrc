@@ -29,21 +29,14 @@ class Win32Reading implements IRead {
 
 	/// Tells what is new of `node`. `changed` has the bits of `updateProps`.
 	void tell(ControlHost host, Handle<View> node, u64 changed) {
-		Win32Reader? reader = self.reader;
-		if (reader == null) {
-			return;
-		}
 		if ((changed & PROP_BIT_ITEM) != 0) {
-			reader.tellItem(host, node);
-		}
-		if ((changed & (PROP_BIT_CHECKED | PROP_BIT_VALUE)) != 0) {
-			reader.tellValue(host.tree, node);
+			self.reader?.tellItem(host, node);
 		}
 	}
 
 	/// Tells that `node` has the keys, which has no control of Windows that would say so.
-	void tellFocus(Handle<View> node) {
-		self.reader?.tellFocus(node);
+	void tellFocus(ControlHost host, Handle<View> node) {
+		self.reader?.tellFocus(host, node);
 	}
 
 	void forget(Handle<View> node) {
