@@ -1,6 +1,6 @@
 # What the package `Library.UI.Qt` has of Qt 6, for apps that say `useQt()`. No build reads this file: `btrc-build bind` on this folder writes
-# the package beside it from the headers of Qt, and asks a C++ compiler for the sizes and places in it. An app needs neither: the program
-# opens the Qt of the machine, or shows its windows without it.
+# the package into `made` from the headers of Qt, and asks a C++ compiler for the sizes and places in it. Those files then replace the ones
+# in the folder above. An app needs neither: the program opens the Qt of the machine, or shows its windows without it.
 [package]
 name = "Library.UI.Qt.Request"
 stdlib = []
@@ -15,7 +15,7 @@ sdk-header = [
 	"QMenuBar", "QMouseEvent", "QPainter", "QPaintEvent", "QProgressBar", "QPushButton", "QScreen", "QScrollArea", "QScrollBar", "QSlider",
 	"QStyle", "QStyleHints", "QToolButton", "QTranslator", "QWindow",
 ]
-declarations = ["../btrc.toml"]
+declarations = ["made/btrc.toml"]
 symbols = [
 	"QApplication.QApplication", "QApplication.exec", "QApplication.activePopupWidget", "QApplication.activeWindow", "QCoreApplication.quit",
 	"QCoreApplication.installTranslator", "QCoreApplication.translate", "QTranslator.QTranslator", "QTranslator.load(QLocale, QString, QString, QString, QString)",

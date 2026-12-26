@@ -1,7 +1,8 @@
 # What the package `Library.UI.WinUI` has of WinUI 3, for apps that say `useWinUI()`. No build reads this file: `btrc-build bind` on this
-# folder writes the package beside it from Microsoft's own description. These files have it, and are needed only then, in `metadata`: the ones
-# that begin with `Microsoft` are in the packages Microsoft.WindowsAppSDK.WinUI, .InteractiveExperiences and .Foundation 2.7.2 of nuget.org,
-# the others in Windows' folder System32/WinMetadata. The program finds the runtime on the machine, or shows the controls of Win32.
+# folder writes the package into `made` from Microsoft's own description. Those files then replace the ones in the folder above. These files
+# have the description, and are needed only then, in `metadata`: the ones that begin with `Microsoft` are in the packages
+# Microsoft.WindowsAppSDK.WinUI, .InteractiveExperiences and .Foundation 2.7.2 of nuget.org, the others in Windows' folder
+# System32/WinMetadata. The program finds the runtime on the machine, or shows the controls of Win32.
 [package]
 name = "Library.UI.WinUI.Request"
 stdlib = []
@@ -23,7 +24,7 @@ idl = [
 	"metadata/Windows.ApplicationModel.winmd",
 	"metadata/Windows.Storage.winmd",
 ]
-declarations = ["../btrc.toml"]
+declarations = ["made/btrc.toml"]
 symbols = [
 	"Microsoft.UI.Xaml.Application",
 	"Microsoft.UI.Xaml.Application.OnLaunched",

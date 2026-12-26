@@ -2,3 +2,4 @@ build/
 __pycache__/
 # What Microsoft says of its own classes is read by `btrc-build bind` and never kept here.
 stdlib/UI/WinUI/request/metadata/
+stdlib/UI/*/request/made/
