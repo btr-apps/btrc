@@ -3,6 +3,7 @@
 import Library.Core.Math.Curve;
 import Library.Fonts.SourceSans.SourceSansFamily;
 import Library.Image.Color;
+import Library.UI.Symbols.Spectrum.SpectrumSymbols;
 import Library.UI.{IconCatalog, ThemeCatalog};
 import Library.UI.Themes.{DrawnTheme, Glyph, Look, Move, Paint, Palette, Part, TextStyle};
 
@@ -109,6 +110,7 @@ public class SanJose extends DrawnTheme {
 
 	public SanJose() {
 		super();
+		self.symbols = SpectrumSymbols();
 		self.color(Ink.Canvas, Color.hex(FRAME.light), Color.hex(FRAME.dark));
 		self.color(Ink.Surface, Color.hex(CONTENT.light), Color.hex(CONTENT.dark));
 		self.color(Ink.Elevated, Color.hex(RAISED.light), Color.hex(RAISED.dark));

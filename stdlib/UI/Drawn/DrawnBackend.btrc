@@ -6,7 +6,7 @@ import Library.Geometry.{Point, Rect};
 import Library.Image.Color;
 import Library.UI.{ControlCatalog, FrameBuffer, Inspection, Person, Theme, ThemeCatalog};
 import Library.UI.Backends.UIBackend;
-import Library.UI.Drawn.{ControlState, DrawnControls, DrawnMenu, DrawnPointer, DrawnTexts};
+import Library.UI.Drawn.{ControlState, DrawnControls, DrawnMenu, DrawnPointer, DrawnTexts, DrawnThumbs};
 import Library.UI.Input.{HeldKeys, Keymap};
 import Library.UI.Layout.{FormLook, TextMeasurer, ViewLook};
 import Library.UI.Painter.SoftwarePainter;
@@ -47,6 +47,10 @@ public class DrawnBackend implements IUIBackend, IFrameCapture {
 	private bool isFinger = false;
 	/// The choice of a segmented control that a press began on, or -1.
 	private i64 pressedChoice = -1;
+	/// The view whose thumb the person holds, or none, where the press was, and how far the view had scrolled then.
+	private Handle<View> held = Handle();
+	private Point heldAt = Point(0.0, 0.0);
+	private f64 heldFrom = 0.0;
 	/// The menus of the nodes that have one, by their slots, and the one that is open.
 	private const Map<i64, NodeCommands> menus = {};
 	private DrawnMenu? menu = null;
@@ -126,7 +130,7 @@ public class DrawnBackend implements IUIBackend, IFrameCapture {
 			Room bar = self.appearance.room(Piece.Bar, part);
 			Room dialog = self.appearance.room(Piece.Dialog, part);
 			// The shade behind a dialog is a part of the theme, so the window needs no darkness of its own.
-			return ViewLook(padding = dialog.padding, toolbarInsets = Insets.symmetric(bar.padding, 8.0), rowHeight = row.height, rowMargin = row.padding, dimming = 0.0);
+			return ViewLook(padding = dialog.padding, toolbarInsets = Insets.symmetric(bar.padding, 8.0), rowHeight = row.height, rowMargin = row.padding, dimming = 0.0, answersAtEnd = self.theme.answersAtEnd, answersRoom = self.theme.answersRoom);
 		}
 	}
 
@@ -307,6 +311,12 @@ public class DrawnBackend implements IUIBackend, IFrameCapture {
 			return;
 		}
 		ControlHost host = session.host;
+		self.held = self.isFinger ? Handle() : self.thumbAt(host, at);
+		if (!self.held.isNone) {
+			self.heldAt = at;
+			self.heldFrom = ScrolledView.of(host.tree, self.held, Size(0.0, 0.0)).at;
+			return;
+		}
 		DrawnMenu? menu = self.openMenu(host);
 		self.isHeldOpen = false;
 		self.hasMoved = true;
@@ -332,6 +342,51 @@ public class DrawnBackend implements IUIBackend, IFrameCapture {
 		}
 	}
 
+	/// The view whose thumb is at `at`, or none. The room between the thumb and the edge of the view belongs to it. One that isn't seen can't be
+	/// taken.
+	private Handle<View> thumbAt(ControlHost host, Point at) {
+		ViewTree tree = host.tree;
+		Handle<View> node = host.hitTest(at.x, at.y);
+		while (tree.isValid(node)) {
+			Rect? thumb = hasThumb(tree, node) ? self.controls.thumbOf(node) : null;
+			if (thumb != null) {
+				f64 room = self.appearance.room(Piece.ScrollThumb, self.anywhere(Place.Window)).padding;
+				if (at.x >= thumb.x - room && at.y >= thumb.y - room && at.x < thumb.x + thumb.width + room && at.y < thumb.y + thumb.height + room) {
+					return node;
+				}
+			}
+			node = tree.parentOf(node);
+		}
+		return Handle();
+	}
+
+	/// Scrolls the view whose thumb the person holds as far as the pointer at `at` says.
+	private void dragThumb(UISession session, Point at) {
+		ViewTree tree = session.tree;
+		Handle<View> node = self.held;
+		Rect? place = tree.isValid(node) ? session.host.layout.frame.rectOf(tree, node) : null;
+		if (place == null) {
+			self.held = Handle();
+			return;
+		}
+		Size size = Size(place.width, place.height);
+		ScrolledView view = ScrolledView.of(tree, node, size);
+		f64 moved = view.isSideways ? at.x - self.heldAt.x : at.y - self.heldAt.y;
+		f64 to = Math.max(0.0, Math.min(view.most, self.heldFrom + moved * scrolledByThumb(tree, node, size, self.appearance, self.anywhere(Place.Window))));
+		if (to != view.at) {
+			session.dispatchEvent(UISyntheticEvent.Scroll(node, view.isSideways ? to - view.at : 0.0, view.isSideways ? 0.0 : to - view.at));
+		}
+	}
+
+	/// Hears that the person scrolls at `at`, by so many points of the content.
+	public void scroll(Point at, f64 deltaX, f64 deltaY) {
+		self.point(at);
+		UISession? session = self.session;
+		if (session != null) {
+			session.dispatchEvent(UISyntheticEvent.Scroll(session.host.hitTest(at.x, at.y), deltaX, deltaY));
+		}
+	}
+
 	private bool isOnMenu(ControlHost host, DrawnMenu menu, Point at) {
 		Rect? place = host.layout.frame.rectOf(host.tree, menu.panel);
 		return place != null && at.x >= place.x && at.y >= place.y && at.x < place.x + place.width && at.y < place.y + place.height;
@@ -342,6 +397,10 @@ public class DrawnBackend implements IUIBackend, IFrameCapture {
 		self.point(at, self.isFinger);
 		UISession? session = self.session;
 		if (session == null) {
+			return;
+		}
+		if (!self.held.isNone) {
+			self.dragThumb(session, at);
 			return;
 		}
 		DrawnMenu? menu = self.openMenu(session.host);
@@ -359,6 +418,10 @@ public class DrawnBackend implements IUIBackend, IFrameCapture {
 		self.point(at, self.isFinger);
 		UISession? session = self.session;
 		if (session == null) {
+			return;
+		}
+		if (!self.held.isNone) {
+			self.held = Handle();
 			return;
 		}
 		DrawnMenu? menu = self.openMenu(session.host);
@@ -422,12 +485,14 @@ public class DrawnBackend implements IUIBackend, IFrameCapture {
 		Point? at = self.pointer;
 		self.controls.useScale(self.scale);
 		// Nothing is under a finger before it presses.
-		Handle<View> hovered = at == null || self.isFinger ? Handle() : host.pressedBy(host.hitTest(at.x, at.y));
+		Handle<View> thumb = !self.held.isNone ? self.held : at == null || self.isFinger ? Handle() : self.thumbAt(host, at);
+		Handle<View> hovered = at == null || self.isFinger || !thumb.isNone ? Handle() : host.pressedBy(host.hitTest(at.x, at.y));
 		DrawnMenu? menu = self.openMenu(host);
 		if (menu != null) {
 			hovered = menu.activeNode;
 		}
-		self.controls.useTouch(Touch(hovered, host.pressedBy(session.pressedNode), menu == null ? Handle() : menu.owner, self.isFinger));
+		i64 hoveredChoice = at == null ? -1 : self.choiceUnder(session, hovered, at);
+		self.controls.useTouch(Touch(hovered, host.pressedBy(session.pressedNode), menu == null ? Handle() : menu.owner, hoveredChoice, self.pressedChoice, thumb, !self.held.isNone, self.isFinger));
 		return self.controls.refresh(host, seconds);
 	}
 

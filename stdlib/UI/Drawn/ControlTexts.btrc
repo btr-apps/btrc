@@ -75,6 +75,17 @@ Vector<ControlText> textsOf(ViewTree tree, Handle<View> node, Appearance appeara
 			// In the middle of what is left beside the icon, so that both together are in the middle of the button.
 			Rect beside = fromStart(besideSign(all, tree, node, appearance, Piece.Button, part), size.width, part);
 			return [ControlText(title.isEmpty ? tree.textOf(node) : title, beside, styleOf(appearance, Piece.Button, font, part, scale), TextAlign.Center)];
+		case ControlKind.Switch:
+			Room track = appearance.room(Piece.SwitchTrack, part);
+			if (!track.hasWords && !appearance.person.marksOnSwitches) {
+				return [];
+			}
+			// In the half that the thumb isn't in. The marks are the two that are on the switches of machines.
+			string word = !track.hasWords ? (part.isOn ? "I" : "O") : part.isOn ? appearance.theme.wordOn : appearance.theme.wordOff;
+			f64 thumb = appearance.room(Piece.SwitchThumb, part).width;
+			f64 free = Math.max(0.0, (track.hasWords ? size.width : track.width) - 2.0 * track.padding - thumb);
+			Rect half = fromStart(Rect(track.padding + (part.isOn ? 0.0 : thumb), 0.0, free, size.height), size.width, part);
+			return [ControlText(word, half, styleOf(appearance, Piece.SwitchTrack, track.hasWords ? font : TextFont.of(Font.Caption), part, scale), TextAlign.Center)];
 		case ControlKind.TextField, ControlKind.SearchField:
 			Piece field = pieceAt(tree, node, 0);
 			f64 padding = appearance.room(field, part).padding;

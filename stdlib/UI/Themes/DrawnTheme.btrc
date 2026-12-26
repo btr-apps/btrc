@@ -33,6 +33,15 @@ public class DrawnTheme extends Theme {
 	public SymbolSet symbols = OwnSymbols();
 	/// Where menus open. A button's menu is below it at the start with `OverChosen`.
 	public MenuPlace menuPlace = MenuPlace.BelowStart;
+	/// Whether the buttons of a question stand at its end and are as wide as they need, instead of sharing its whole width, and how much room is
+	/// above them in addition to the usual gap of 8.
+	public bool answersAtEnd = false;
+	public f64 answersRoom = 8.0;
+	/// For how many seconds the thumb of a view is still seen after that has scrolled. With 0 it's always seen.
+	public f64 thumbStays = 1.0;
+	/// What a switch says where `Room.hasWords` is true.
+	public string wordOn = "On";
+	public string wordOff = "Off";
 
 	public DrawnTheme() {
 		super();
@@ -54,6 +63,8 @@ public class DrawnTheme extends Theme {
 				return Room(20.0, 2.0, width = 36.0);
 			case Piece.SliderTrack, Piece.SliderFill, Piece.ProgressTrack, Piece.ProgressFill:
 				return Room(4.0, 0.0);
+			case Piece.TrackEnd:
+				return Room(0.0, 0.0);
 			case Piece.ScrollThumb:
 				return Room(0.0, 2.0, width = 8.0);
 			case Piece.Divider:
@@ -100,6 +111,8 @@ public class DrawnTheme extends Theme {
 				return self.sliderTrack(part);
 			case Piece.SliderFill:
 				return self.sliderFill(part);
+			case Piece.TrackEnd:
+				return self.trackEnd(part);
 			case Piece.SliderThumb:
 				return self.sliderThumb(part);
 			case Piece.ProgressTrack:
@@ -200,7 +213,9 @@ public class DrawnTheme extends Theme {
 			case Role.Plain:
 				return self.touched(self.surface(part, Ink.Elevated, 6.0).bordered(self.hairline(part)), part);
 			case Role.Quiet:
-				return self.touched(Look.bare(self.words(part)).round(Corners.all(6.0)), part);
+				// On a picture it has a ground, because nobody knows what is below it there.
+				Look look = part.place == Place.Picture ? self.surface(part, Ink.Elevated, 6.0).bordered(self.hairline(part)) : Look.bare(self.words(part)).round(Corners.all(6.0));
+				return self.touched(look, part);
 		}
 	}
 
@@ -246,6 +261,12 @@ public class DrawnTheme extends Theme {
 		return Look.on(Paint.flat(part.ink(Ink.Accent)), self.words(part), part.height / 2.0);
 	}
 
+	/// The dot at the end of the track of a slider or a progress bar, below the thumb. A theme that has one gives it a look here, and in `room` its
+	/// size as the height. It lies in the middle of the track's round end, and the padding moves it further in.
+	public Look trackEnd(Part part) {
+		return Look.bare(self.words(part));
+	}
+
 	public Look sliderThumb(Part part) {
 		return self.touched(self.sliderFill(part), part);
 	}
@@ -280,8 +301,9 @@ public class DrawnTheme extends Theme {
 		return self.popover(part);
 	}
 
+	/// While it's pressed, one that takes something away has the color of the others, which can be read on that ground.
 	public Look menuItem(Part part) {
-		return self.touched(Look.bare(part.role == Role.Danger ? Paint.flat(part.ink(Ink.Danger)) : self.words(part)).round(Corners.all(4.0)), part);
+		return self.touched(Look.bare(part.role == Role.Danger && !part.isPressed ? Paint.flat(part.ink(Ink.Danger)) : self.words(part)).round(Corners.all(4.0)), part);
 	}
 
 	/// A row of a list, a sidebar or a form.
@@ -331,7 +353,7 @@ public class DrawnTheme extends Theme {
 	}
 
 	public Look badge(Part part) {
-		return Look.on(Paint.flat(part.ink(Ink.Selection)), self.words(part), 6.0);
+		return part.place == Place.Picture ? self.surface(part, Ink.Elevated, 6.0).bordered(self.hairline(part)) : Look.on(Paint.flat(part.ink(Ink.Selection)), self.words(part), 6.0);
 	}
 
 	/// A part of `piece` in a window of this theme, as large as its room, for a test or a gallery. `width` counts where the room has none.

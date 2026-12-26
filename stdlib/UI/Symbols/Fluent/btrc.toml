@@ -1,0 +1,5 @@
+# Icons from github.com/microsoft/fluentui-system-icons, MIT, copyright Microsoft Corporation. The licence comes with every app that has them.
+[package]
+name = "Library.UI.Symbols.Fluent"
+stdlib = ["Library.UI", "Library.UI.Symbols"]
+files = ["LICENSE.txt"]

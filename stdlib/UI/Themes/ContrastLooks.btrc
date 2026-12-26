@@ -40,7 +40,7 @@ ContrastLook contrastLookOf(Piece piece, Part part) {
 			return ContrastLook(contrastMark(part, state).text, contrastMark(part, state).ground || Ink.Surface, null);
 		case Piece.SliderTrack:
 			return ContrastLook(isDisabled ? Ink.TextSecondary : Ink.TextPrimary, Ink.TextPrimary, null);
-		case Piece.SliderFill, Piece.ProgressFill:
+		case Piece.SliderFill, Piece.ProgressFill, Piece.TrackEnd:
 			return ContrastLook(isDisabled ? Ink.TextSecondary : Ink.Accent, Ink.TextPrimary, null);
 		case Piece.SliderThumb, Piece.ScrollThumb:
 			return ContrastLook(isDisabled ? Ink.TextSecondary : isRest ? Ink.TextPrimary : Ink.Accent, Ink.TextPrimary, null);

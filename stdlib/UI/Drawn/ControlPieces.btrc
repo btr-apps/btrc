@@ -3,6 +3,7 @@
 import Library.Core.Collections.Handle;
 import Library.Geometry.Rect;
 import Library.UI.{ControlCatalog, MaterialCatalog};
+import Library.UI.Drawn.DrawnThumbs;
 import Library.UI.Themes.{Appearance, Look, Part};
 import Library.UI.Tree.ViewTree;
 import Library.UI.View.View;
@@ -33,18 +34,25 @@ i64 pieceCountOf(ViewTree tree, Handle<View> node, Piece? given) {
 	switch (tree.kindOf(node)) {
 		case ControlKind.Window, ControlKind.Toolbar, ControlKind.Popover, ControlKind.Dialog, ControlKind.Button, ControlKind.Disclosure, ControlKind.TextField, ControlKind.SearchField, ControlKind.Picker, ControlKind.Section:
 			return 1;
-		case ControlKind.Switch, ControlKind.ProgressIndicator, ControlKind.LevelIndicator:
+		case ControlKind.Switch:
 			return 2;
-		case ControlKind.Slider:
+		case ControlKind.ProgressIndicator, ControlKind.LevelIndicator:
 			return 3;
+		case ControlKind.Slider:
+			return 4;
 		case ControlKind.SegmentedControl:
 			return 1 + tree.optionsOf(node).length;
 		case ControlKind.Row:
 			// The line between it and the row above.
 			return tree.isFirstChild(node) ? 0 : 1;
 		default:
-			return given != null || tree.coversWindow(node) || tree.materialOf(node) != MaterialKind.None || isPlainBox(tree, node) ? 1 : 0;
+			return (hasBox(tree, node, given) ? 1 : 0) + (hasThumb(tree, node) ? 1 : 0);
 	}
+}
+
+/// Whether `node`, which is no control, has a box: as an item of a list, or because an app has given it a ground.
+bool hasBox(ViewTree tree, Handle<View> node, Piece? given) {
+	return given != null || tree.coversWindow(node) || tree.materialOf(node) != MaterialKind.None || isPlainBox(tree, node);
 }
 
 /// Whether an app has given `node` a ground or a border of its own.
@@ -81,12 +89,15 @@ Piece pieceAt(ViewTree tree, Handle<View> node, i64 at, Piece? given = null) {
 		case ControlKind.Switch:
 			return at == 0 ? Piece.SwitchTrack : Piece.SwitchThumb;
 		case ControlKind.ProgressIndicator, ControlKind.LevelIndicator:
-			return at == 0 ? Piece.ProgressTrack : Piece.ProgressFill;
+			return at == 0 ? Piece.ProgressTrack : at == 1 ? Piece.ProgressFill : Piece.TrackEnd;
 		case ControlKind.Slider:
-			return at == 0 ? Piece.SliderTrack : at == 1 ? Piece.SliderFill : Piece.SliderThumb;
+			return at == 0 ? Piece.SliderTrack : at == 1 ? Piece.SliderFill : at == 2 ? Piece.TrackEnd : Piece.SliderThumb;
 		case ControlKind.SegmentedControl:
 			return at == 0 ? Piece.SegmentTrack : Piece.Segment;
 		default:
+			if (hasThumb(tree, node) && at == (hasBox(tree, node, given) ? 1 : 0)) {
+				return Piece.ScrollThumb;
+			}
 			return tree.coversWindow(node) ? Piece.Shade : given != null ? Piece.Row : isPlainBox(tree, node) && tree.materialOf(node) == MaterialKind.None ? Piece.Window : pieceOfMaterial(tree.materialOf(node));
 	}
 }
@@ -113,17 +124,24 @@ Rect placeOfPiece(ViewTree tree, Handle<View> node, i64 at, Size size, Appearanc
 	return part.isRightToLeft ? Rect(size.width - place.x - place.width, place.y, place.width, place.height) : place;
 }
 
+/// Where the dot at the end of a track that is `high` lies in a control of `size`: in the middle of the track's round end.
+Rect trackEndIn(Size size, f64 high, Appearance appearance, Part part) {
+	Room dot = appearance.room(Piece.TrackEnd, part);
+	return Rect(size.width - dot.padding - (high + dot.height) / 2.0, (size.height - dot.height) / 2.0, dot.height, dot.height);
+}
+
 /// The same for a person who reads from the left.
 Rect placeFromStart(ViewTree tree, Handle<View> node, i64 at, Size size, Appearance appearance, Part part) {
 	f64 middle = size.height / 2.0;
 	switch (tree.kindOf(node)) {
 		case ControlKind.Switch:
 			Room track = appearance.room(Piece.SwitchTrack, part);
+			f64 width = track.hasWords ? size.width : track.width;
 			if (at == 0) {
-				return Rect(0.0, middle - track.height / 2.0, track.width, track.height);
+				return Rect(0.0, middle - track.height / 2.0, width, track.height);
 			}
 			Room thumb = appearance.room(Piece.SwitchThumb, part);
-			f64 x = tree.isChecked(node) ? track.width - track.padding - thumb.width : track.padding;
+			f64 x = tree.isChecked(node) ? width - track.padding - thumb.width : track.padding;
 			return Rect(x, middle - thumb.height / 2.0, thumb.width, thumb.height);
 		case ControlKind.Slider:
 			f64 high = appearance.room(Piece.SliderTrack, part).height;
@@ -137,11 +155,16 @@ Rect placeFromStart(ViewTree tree, Handle<View> node, i64 at, Size size, Appeara
 					return Rect(begins, middle - high / 2.0, size.width - begins, high);
 				case 1:
 					return Rect(0.0, middle - high / 2.0, between > 0.0 ? Math.max(0.0, x - between) : x + thumb.width / 2.0, high);
+				case 2:
+					return trackEndIn(size, high, appearance, part);
 				default:
 					return Rect(x, middle - thumb.height / 2.0, thumb.width, thumb.height);
 			}
 		case ControlKind.ProgressIndicator, ControlKind.LevelIndicator:
 			f64 high = appearance.room(Piece.ProgressTrack, part).height;
+			if (at == 2) {
+				return trackEndIn(size, high, appearance, part);
+			}
 			f64 filled = size.width * shareOf(tree, node);
 			f64 between = appearance.room(Piece.ProgressFill, part).between;
 			f64 begins = at == 0 && between > 0.0 && filled > 0.0 ? Math.min(size.width, filled + between) : 0.0;
