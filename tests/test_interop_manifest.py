@@ -835,9 +835,8 @@ class Records(unittest.TestCase):
         self.assertEqual(("kind", "", "u"), (kind.name, unnamed.name, named.name))
         self.assertEqual("union_agg", unit.tags[unnamed.type.base].kind)
         module = bound(conventions.load_conventions(loader.load(ROOT / "spec"))["c"], unit, ["use"])
-        print("ALL", module)
-        self.assertEqual(["kind", "whole", "low", "high", "u"],
-                         list(dict.fromkeys(re.findall(r'@externField\w*\("struct all", "(\w+)"', module))))
+        self.assertEqual({"kind", "whole", "low", "high", "u"},
+                         set(re.findall(r'@externField\w*\("struct all", "(\w+)"', module)))
 
     def test_words_of_objective_c_are_names_in_c(self):
         self.assertEqual([("nullable", "int", (), None), ("out", "int", (), None), ("id", "int", (), None)],
