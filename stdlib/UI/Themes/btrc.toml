@@ -4,4 +4,4 @@
 # imports.
 [package]
 name = "Library.UI.Themes"
-stdlib = ["Library.Core", "Library.Image", "Library.UI"]
+stdlib = ["Library.Core", "Library.Geometry", "Library.Image", "Library.UI"]

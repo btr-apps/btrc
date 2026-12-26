@@ -149,7 +149,7 @@ void main() {
 # A system whose person can switch high contrast on for all apps.
 CONTRAST = test_ui_contract.RENEWED[:test_ui_contract.RENEWED.index("void main()")].replace(
     "public Told() {}", "public bool isStrong = false;\n\tpublic ThemeMode mode = ThemeMode.Light;\n\tpublic Told() {}").replace(
-    "Person person { get => Person.Usual; }", "Person person { get => Person(moreContrast = self.isStrong); }").replace(
+    "Person person { get => Person(); }", "Person person { get => Person(moreContrast = self.isStrong); }").replace(
     "public void setThemeMode(ThemeMode _mode) {}", "public void setThemeMode(ThemeMode mode) { self.mode = mode; }").replace(
     "themeColor(ThemeMode.Dark, ink)", "self.theme?.colorOf(ink, self.mode) || themeColor(self.mode, ink)").replace(
     "public void useTheme(Theme? _theme) {}", "Theme? theme = null;\n\tpublic void useTheme(Theme? theme) { self.theme = theme; }") + WARM + """

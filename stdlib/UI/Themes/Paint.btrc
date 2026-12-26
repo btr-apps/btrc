@@ -92,8 +92,9 @@ public struct Paint {
 /// On which side of the outline a line lies. One that is outside takes no room in the layout.
 public enum EdgeSide : u8 { Inside = 0, Outside = 1 }
 
-/// Which part of the outline a line follows. `Start` is where a person begins to read.
-public enum EdgeSpan : u8 { All = 0, Top = 1, Bottom = 2, Start = 3, End = 4 }
+/// Which part of the outline a line follows. `Start` is where a person begins to read. The last three are for rows below each other that share
+/// one outline: `NoBottom` for the first, `Sides` for those between, and `NoTop` for the last.
+public enum EdgeSpan : u8 { All = 0, Top = 1, Bottom = 2, Start = 3, End = 4, Sides = 5, NoBottom = 6, NoTop = 7 }
 
 /// A line along the outline. It's at least one pixel of the display wide, however small `width` is, so a hairline of 0.5 points is sharp on
 /// every display.

@@ -1,0 +1,4 @@
+# Tests of how the looks of a theme move, by their numbers and without a window.
+[package]
+name = "ThemesTests"
+stdlib = ["Library.Core", "Library.Geometry", "Library.Image", "Library.Testing", "Library.UI", "Library.UI.Painter", "Library.UI.Themes", "Library.UI.Themes.Motion"]

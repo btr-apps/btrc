@@ -1,12 +1,338 @@
 //! An outline that isn't a box with round corners.
 
-/// An outline by its distances from the middle, in directions that are equally far from each other. The first goes to the end of the line, and
-/// the next ones go down from there. 1 is half of the shorter side of the part, so one shape fits every size, and two shapes with the same
-/// number of directions can go over into each other. A theme makes each once.
-public class Shape {
-	public const Vector<f64> distances;
+import Library.Core.MemoryRange;
+import Library.Geometry.Point;
 
+/// In how many directions a shape has its distance, and how many vectors of four numbers that makes. All shapes have the same directions, so
+/// that every one can go over into every other, and the painter needs only one way to draw them.
+const i64 SHAPE_DIRECTIONS = 360;
+const i64 SHAPE_VECTORS = 90;
+
+/// How many straight lines stand for the arc of a corner, and for the curve from a side into it.
+const i64 ARC_STEPS = 12;
+const i64 CURVE_STEPS = 6;
+/// Lengths below this are none.
+const f64 SHAPE_EPSILON = 1.0e-6;
+
+/// A corner of a polygon. `radius` is that of the arc in it, in the same unit as `x` and `y`. `smooth` is how gently the sides go over into the
+/// arc, from 0 to 1. Where two corners have no room for that, both take less.
+public struct ShapePoint {
+	public const f64 x;
+	public const f64 y;
+	public const f64 radius;
+	public const f64 smooth;
+
+	public ShapePoint(f64 x, f64 y, f64 radius = 0.0, f64 smooth = 0.0) {
+		self.x = x;
+		self.y = y;
+		self.radius = radius;
+		self.smooth = smooth;
+	}
+}
+
+/// An outline by its distances from the middle, in directions that are equally far from each other. The first goes to the end of the line, and
+/// the next ones go down from there. 1 is half of the shorter side of the part, so one shape fits every size, and a shape goes over into
+/// another one direction by direction. What can't be seen from the middle isn't there. A theme makes each once.
+///
+/// ```btrc
+/// import Library.UI.Themes.Shape;
+///
+/// void main() {
+/// 	Shape cookie = Shape.star(9, 0.8, 0.5);
+/// 	Shape square = Shape.of([ShapePoint(0.0, 0.0), ShapePoint(1.0, 0.0), ShapePoint(1.0, 1.0), ShapePoint(0.0, 1.0)]);
+/// 	Console.print(Math.round(square.at(0.0) * 100.0)); // => 100
+/// 	Console.print(Math.round(square.at(45.0) * 100.0)); // => 141
+/// 	Console.print(cookie.at(-90.0) > cookie.at(-70.0)); // => true
+/// }
+/// ```
+public class Shape {
+	private const MemoryRange<f32x4> distances = MemoryRange.allocate<f32x4>(SHAPE_VECTORS);
+
+	/// The shape with these distances, which are as many as you like, equally far from each other.
 	public Shape(Vector<f64> distances) {
-		self.distances = distances;
+		if (distances.isEmpty) {
+			throw InvalidArgumentError("a Shape needs a distance");
+		}
+		for (i64 i = 0; i < SHAPE_DIRECTIONS; i += 1) {
+			f64 place = f64(i) * f64(distances.length) / f64(SHAPE_DIRECTIONS);
+			i64 before = i64(place);
+			f64 from = distances[before % distances.length];
+			f64 to = distances[(before + 1) % distances.length];
+			self.set(i, from + (to - from) * (place - f64(before)));
+		}
+	}
+
+	/// The polygon with these corners, as large as fits, in the middle. With `repeats` it's these corners again and again around the point
+	/// (0.5, 0.5), and with `isMirrored` every second time in the other direction.
+	public static Shape of(Vector<ShapePoint> corners, i64 repeats = 1, bool isMirrored = false) {
+		if (corners.length * repeats * (isMirrored ? 2 : 1) < 3) {
+			throw InvalidArgumentError("a Shape needs three corners");
+		}
+		return Shape(ShapeOutline(repeats == 1 && !isMirrored ? corners : repeated(corners, repeats, isMirrored)).distances());
+	}
+
+	/// A star with `points` points, the first one at the top. `inner` is how far the corners between them are from the middle, when the points
+	/// are at 1, and `radius` that of all corners.
+	public static Shape star(i64 points, f64 inner, f64 radius) {
+		Vector<ShapePoint> corners = Vector<ShapePoint>(2 * points);
+		for (i64 i = 0; i < 2 * points; i += 1) {
+			f64 angle = f64(i) * Math.pi() / f64(points) - Math.pi() / 2.0;
+			f64 distance = i % 2 == 0 ? 1.0 : inner;
+			corners.push(ShapePoint(distance * Math.cos(angle), distance * Math.sin(angle), radius));
+		}
+		return Shape.of(corners);
+	}
+
+	/// A circle.
+	public static Shape circle() {
+		return Shape([1.0]);
+	}
+
+	/// The same shape, turned by `degrees` in the direction of a clock.
+	public Shape turned(f64 degrees) {
+		Vector<f64> distances = Vector<f64>(SHAPE_DIRECTIONS);
+		for (i64 i = 0; i < SHAPE_DIRECTIONS; i += 1) {
+			distances.push(self.at(f64(i) * 360.0 / f64(SHAPE_DIRECTIONS) - degrees));
+		}
+		return Shape(distances);
+	}
+
+	/// How far the outline is from the middle in the direction `degrees`.
+	public f64 at(f64 degrees) {
+		f64 turn = degrees / 360.0;
+		f64 place = (turn - Math.floor(turn)) * f64(SHAPE_DIRECTIONS);
+		i64 before = i64(place) % SHAPE_DIRECTIONS;
+		f64 from = self.get(before);
+		return from + (self.get((before + 1) % SHAPE_DIRECTIONS) - from) * (place - Math.floor(place));
+	}
+
+	private f64 get(i64 direction) {
+		f32x4 four = self.distances[direction / 4];
+		switch (direction % 4) {
+			case 0:
+				return f64(four.x);
+			case 1:
+				return f64(four.y);
+			case 2:
+				return f64(four.z);
+			default:
+				return f64(four.w);
+		}
+	}
+
+	private void set(i64 direction, f64 distance) {
+		f32x4 four = self.distances[direction / 4];
+		switch (direction % 4) {
+			case 0:
+				four.x = f32(distance);
+			case 1:
+				four.y = f32(distance);
+			case 2:
+				four.z = f32(distance);
+			default:
+				four.w = f32(distance);
+		}
+		self.distances[direction / 4] = four;
+	}
+
+	/// Writes the distances into `row`, four in each vector.
+	public void write(MemoryRange<f32x4> row) {
+		row.copyRange(0, self.distances, 0, SHAPE_VECTORS);
+	}
+}
+
+/// `corners` again and again around (0.5, 0.5), which is at (0, 0) then.
+Vector<ShapePoint> repeated(Vector<ShapePoint> corners, i64 repeats, bool isMirrored) {
+	Vector<ShapePoint> all = Vector<ShapePoint>(corners.length * repeats * (isMirrored ? 2 : 1));
+	i64 sectors = isMirrored ? 2 * repeats : repeats;
+	f64 sector = 2.0 * Math.pi() / f64(sectors);
+	f64 first = Math.atan2(corners[0].y - 0.5, corners[0].x - 0.5);
+	for (i64 i = 0; i < sectors; i += 1) {
+		bool isBack = isMirrored && i % 2 == 1;
+		for (i64 j = 0; j < corners.length; j += 1) {
+			i64 place = isBack ? corners.length - 1 - j : j;
+			// The first corner lies on the line in which the others are mirrored.
+			if (isBack && place == 0) {
+				continue;
+			}
+			ShapePoint corner = corners[place];
+			f64 angle = Math.atan2(corner.y - 0.5, corner.x - 0.5);
+			f64 distance = Math.hypot(corner.x - 0.5, corner.y - 0.5);
+			f64 turned = (isBack ? sector - angle + 2.0 * first : angle) + sector * f64(i);
+			all.push(ShapePoint(distance * Math.cos(turned), distance * Math.sin(turned), corner.radius, corner.smooth));
+		}
+	}
+	return all;
+}
+
+/// One corner while the outline is made: the directions to the corners before and after it, and how much of its two sides it wants.
+struct Corner {
+	const Point place;
+	const Point before;
+	const Point after;
+	const f64 radius;
+	const f64 smooth;
+	/// How much of each side the arc takes, and how much the arc and the curves into it.
+	const f64 arc;
+	const f64 whole;
+
+	Corner(ShapePoint corner, ShapePoint before, ShapePoint after) {
+		self.place = Point(corner.x, corner.y);
+		self.before = unitOf(Point(before.x - corner.x, before.y - corner.y));
+		self.after = unitOf(Point(after.x - corner.x, after.y - corner.y));
+		self.radius = corner.radius;
+		self.smooth = corner.smooth;
+		f64 cosine = self.before.x * self.after.x + self.before.y * self.after.y;
+		f64 sine = Math.sqrt(Math.max(0.0, 1.0 - cosine * cosine));
+		self.arc = sine > 1.0e-3 ? corner.radius * (cosine + 1.0) / sine : 0.0;
+		self.whole = self.arc * (1.0 + corner.smooth);
+	}
+
+	/// How gentle the way from a side into the arc is when the corner gets `room` of that side.
+	f64 smoothIn(f64 room) {
+		if (room > self.whole) {
+			return self.smooth;
+		}
+		return room > self.arc ? self.smooth * (room - self.arc) / (self.whole - self.arc) : 0.0;
+	}
+}
+
+Point unitOf(Point vector) {
+	f64 length = Math.hypot(vector.x, vector.y);
+	return length > 0.0 ? Point(vector.x / length, vector.y / length) : Point(0.0, 0.0);
+}
+
+/// The point at `place + direction * distance`.
+Point along(Point place, Point direction, f64 distance) {
+	return Point(place.x + direction.x * distance, place.y + direction.y * distance);
+}
+
+/// The outline of a polygon with round corners as many short lines, and how far they are from the middle. The way into a corner is that of
+/// Figma's smooth corners, which Android's shapes have too: a curve that begins further out and meets the arc where both have one direction.
+class ShapeOutline {
+	private Vector<Point> points = [];
+
+	ShapeOutline(Vector<ShapePoint> polygon) {
+		i64 count = polygon.length;
+		Vector<Corner> corners = Vector<Corner>(count);
+		for (i64 i = 0; i < count; i += 1) {
+			corners.push(Corner(polygon[i], polygon[(i + count - 1) % count], polygon[(i + 1) % count]));
+		}
+		for (i64 i = 0; i < count; i += 1) {
+			Corner corner = corners[i];
+			self.round(corner, roomOf(corner, corners[(i + count - 1) % count]), roomOf(corner, corners[(i + 1) % count]));
+		}
+	}
+
+	/// How much of the side between `corner` and `other` the first one gets. When both want too much, the curves give way first.
+	private static f64 roomOf(Corner corner, Corner other) {
+		f64 side = Math.hypot(other.place.x - corner.place.x, other.place.y - corner.place.y);
+		f64 arcs = corner.arc + other.arc;
+		f64 wholes = corner.whole + other.whole;
+		if (arcs > side) {
+			return corner.arc * side / arcs;
+		}
+		return wholes > side ? corner.arc + (corner.whole - corner.arc) * (side - arcs) / (wholes - arcs) : corner.whole;
+	}
+
+	private void round(Corner corner, f64 roomBefore, f64 roomAfter) {
+		f64 cut = Math.min(Math.min(roomBefore, roomAfter), corner.arc);
+		if (cut < SHAPE_EPSILON) {
+			self.points.push(corner.place);
+			return;
+		}
+		f64 radius = corner.radius * cut / corner.arc;
+		Point middle = along(corner.place, unitOf(Point(corner.before.x + corner.after.x, corner.before.y + corner.after.y)), Math.hypot(radius, cut));
+		Point first = along(corner.place, corner.before, cut);
+		Point last = along(corner.place, corner.after, cut);
+		Point begin = self.curve(corner, corner.before, first, last, middle, radius, cut, corner.smoothIn(roomBefore), false);
+		f64 from = Math.atan2(begin.y - middle.y, begin.x - middle.x);
+		Point end = arcEnd(last, first, middle, radius, corner.smoothIn(roomAfter));
+		f64 way = Math.atan2(end.y - middle.y, end.x - middle.x) - from;
+		way -= 2.0 * Math.pi() * Math.round(way / (2.0 * Math.pi()));
+		for (i64 i = 0; i <= ARC_STEPS; i += 1) {
+			f64 angle = from + way * f64(i) / f64(ARC_STEPS);
+			self.points.push(Point(middle.x + radius * Math.cos(angle), middle.y + radius * Math.sin(angle)));
+		}
+		self.curve(corner, corner.after, last, first, middle, radius, cut, corner.smoothIn(roomAfter), true);
+	}
+
+	/// Where the arc ends on the side of `near`, when a part of it belongs to the curve.
+	private static Point arcEnd(Point near, Point far, Point middle, f64 radius, f64 smooth) {
+		Point between = Point(near.x + ((near.x + far.x) / 2.0 - near.x) * smooth, near.y + ((near.y + far.y) / 2.0 - near.y) * smooth);
+		return along(middle, unitOf(Point(between.x - middle.x, between.y - middle.y)), radius);
+	}
+
+	/// Adds the curve from the side in `direction` into the arc, or with `isBack` the one out of it, and returns where it meets the arc.
+	private Point curve(Corner corner, Point direction, Point near, Point far, Point middle, f64 radius, f64 cut, f64 smooth, bool isBack) {
+		Point end = arcEnd(near, far, middle, radius, smooth);
+		if (smooth <= 0.0) {
+			return end;
+		}
+		Point start = along(corner.place, direction, cut * (1.0 + smooth));
+		// The last control point is where the side meets the line that touches the arc in its end.
+		Point touch = Point(-(end.y - middle.y), end.x - middle.x);
+		f64 cross = direction.x * touch.y - direction.y * touch.x;
+		f64 distance = ((end.x - corner.place.x) * touch.y - (end.y - corner.place.y) * touch.x) / (Math.abs(cross) > SHAPE_EPSILON ? cross : 1.0);
+		Point second = Math.abs(cross) > SHAPE_EPSILON ? along(corner.place, direction, distance) : near;
+		Point one = Point((start.x + 2.0 * second.x) / 3.0, (start.y + 2.0 * second.y) / 3.0);
+		for (i64 i = 0; i < CURVE_STEPS; i += 1) {
+			f64 t = isBack ? 1.0 - f64(i + 1) / f64(CURVE_STEPS) : f64(i) / f64(CURVE_STEPS);
+			f64 u = 1.0 - t;
+			f64 a = u * u * u;
+			f64 b = 3.0 * u * u * t;
+			f64 c = 3.0 * u * t * t;
+			f64 d = t * t * t;
+			self.points.push(Point(a * start.x + b * one.x + c * second.x + d * end.x, a * start.y + b * one.y + c * second.y + d * end.y));
+		}
+		return end;
+	}
+
+	/// The distances from the middle of the box around the outline, as parts of half of the box's longer side. Each line fills the directions
+	/// that it covers, and the one that is furthest out counts.
+	Vector<f64> distances() {
+		f64 left = Math.inf();
+		f64 top = Math.inf();
+		f64 right = -Math.inf();
+		f64 bottom = -Math.inf();
+		for point in self.points {
+			left = Math.min(left, point.x);
+			top = Math.min(top, point.y);
+			right = Math.max(right, point.x);
+			bottom = Math.max(bottom, point.y);
+		}
+		Point middle = Point((left + right) / 2.0, (top + bottom) / 2.0);
+		f64 half = Math.max(right - left, bottom - top) / 2.0;
+		if (!(half > 0.0)) {
+			throw InvalidArgumentError("the corners of a Shape are all in one place");
+		}
+		Vector<f64> all = [];
+		all.resize(SHAPE_DIRECTIONS, 0.0);
+		for (i64 i = 0; i < self.points.length; i += 1) {
+			Point from = self.points[i];
+			Point to = self.points[(i + 1) % self.points.length];
+			cover(all, Point((from.x - middle.x) / half, (from.y - middle.y) / half), Point((to.x - middle.x) / half, (to.y - middle.y) / half));
+		}
+		return all;
+	}
+
+	/// Lets `all` have the distance of the line between `from` and `to` wherever that is further out.
+	private static void cover(Vector<f64> all, Point from, Point to) {
+		f64 step = 2.0 * Math.pi() / f64(SHAPE_DIRECTIONS);
+		f64 begin = Math.atan2(from.y, from.x) / step;
+		f64 way = Math.atan2(to.y, to.x) / step - begin;
+		way -= f64(SHAPE_DIRECTIONS) * Math.round(way / f64(SHAPE_DIRECTIONS));
+		f64 low = Math.min(begin, begin + way);
+		f64 high = Math.max(begin, begin + way);
+		f64 cross = from.x * to.y - from.y * to.x;
+		for (i64 i = i64(Math.ceil(low - SHAPE_EPSILON)); f64(i) <= high + SHAPE_EPSILON; i += 1) {
+			f64 x = Math.cos(f64(i) * step);
+			f64 y = Math.sin(f64(i) * step);
+			f64 across = x * (to.y - from.y) - y * (to.x - from.x);
+			// A line that goes straight to the middle covers one direction, and its far end counts there.
+			f64 distance = Math.abs(across) > 1.0e-9 ? cross / across : Math.max(Math.hypot(from.x, from.y), Math.hypot(to.x, to.y));
+			i64 place = (i % SHAPE_DIRECTIONS + SHAPE_DIRECTIONS) % SHAPE_DIRECTIONS;
+			all[place] = Math.max(all[place], distance);
+		}
 	}
 }

@@ -139,6 +139,11 @@ public class DrawnTheme extends Theme {
 		return self.arriving(piece, part);
 	}
 
+	/// How many seconds `piece` keeps a look while it's busy, before it's asked for the next with another `Part.beat`. 0 for one that stays.
+	public f64 beat(Piece piece, Part part) {
+		return 0.0;
+	}
+
 	/// How `change` gets there. `distance` is how far it goes, in points, or 0 for what has no distance.
 	public Move move(Change change, Piece piece, Part part, f64 distance) {
 		return Move.on(Spring.Quick);
@@ -149,13 +154,13 @@ public class DrawnTheme extends Theme {
 		return ColorMixing.Stored;
 	}
 
-	/// How a text for `role` is set.
-	public TextStyle text(Font role, TextUse use, Part part) {
+	/// How a text for `role` is set on `piece`. The piece of a label is the one that it stands on, such as a row or a card.
+	public TextStyle text(Piece piece, Font role, TextUse use, Part part) {
 		return TextStyle.of(role);
 	}
 
-	/// How `icon` is drawn.
-	public Glyph glyph(IconKind icon, Part part) {
+	/// How `icon` is drawn on `piece`.
+	public Glyph glyph(Piece piece, IconKind icon, Part part) {
 		return Glyph(icon, 16.0);
 	}
 
