@@ -368,6 +368,9 @@ class GtkServices implements IUIServices {
 		}).callback, dialog, activeWindow());
 	}
 
+	/// The dialog stays until the person closes it, and its answer doesn't count any more.
+	public void closeAsk() {}
+
 	/// Gives `answer` the file that `PickedFile.keep` gave this text for, or none if the app can't open it.
 	public void reopen(string kept, @ui Function<void(Vector<PickedFile>)> answer) {
 		answerPaths([kept], true, answer);

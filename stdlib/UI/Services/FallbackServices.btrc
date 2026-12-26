@@ -105,6 +105,8 @@ public class FallbackServices implements IUIServices {
 		throw PlatformError(NO_FILE_DIALOG, -1);
 	}
 
+	public void closeAsk() {}
+
 	public void reopen(string _kept, @ui Function<void(Vector<PickedFile>)> _answer) {
 		throw PlatformError(NO_FILE_DIALOG, -1);
 	}

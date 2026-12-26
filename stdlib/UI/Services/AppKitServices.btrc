@@ -347,6 +347,13 @@ class PanelQuestion {
 		}
 	}
 
+	/// Takes the panel off the screen as Cancel does.
+	void close() {
+		if (self.answer != null) {
+			NSSavePanel_cancel(self.panel, null);
+		}
+	}
+
 	/// Passes on what the user chose, which is nothing if they didn't accept.
 	void end(bool accepted) {
 		@ui Function<void(Vector<string>)>? answer = self.answer;
@@ -554,7 +561,19 @@ class AppKitTray implements ITrayPeer {
 }
 
 class AppKitServices implements IUIServices {
+	/// The panel that is open, which AppKit keeps.
+	@weak private PanelQuestion? asked = null;
+
 	AppKitServices() {}
+
+	private void ask(PanelQuestion question) {
+		self.asked = question;
+		question.ask();
+	}
+
+	public void closeAsk() {
+		self.asked?.close();
+	}
 
 	public void readClipboard(string? name, @ui Function<void(string?, string)> answer) {
 		NSString? text = NSPasteboard_stringForType(resolvePasteboard(name), makeAppKitString("public.utf8-plain-text"));
@@ -569,15 +588,15 @@ class AppKitServices implements IUIServices {
 	}
 
 	public void askOpen(FilePickerOptions options, @ui Function<void(Vector<PickedFile>)> answer) {
-		PanelQuestion(makeOpenPanel(options), true, (paths) => {
+		self.ask(PanelQuestion(makeOpenPanel(options), true, (paths) => {
 			answerPaths(paths, false, answer);
-		}).ask();
+		}));
 	}
 
 	public void askSave(FilePickerOptions options, @ui Function<Run(PickedFile)> write, @ui Function<void(PickedFile?, string)> answer) {
-		PanelQuestion(makeSavePanel(options), false, (paths) => {
+		self.ask(PanelQuestion(makeSavePanel(options), false, (paths) => {
 			saveAtPath(paths.isEmpty ? null : paths[0], write, answer);
-		}).ask();
+		}));
 	}
 
 	public void reopen(string kept, @ui Function<void(Vector<PickedFile>)> answer) {

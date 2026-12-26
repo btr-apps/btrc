@@ -53,6 +53,9 @@ class WebServices implements IUIServices {
 		});
 	}
 
+	/// The dialog stays until the person closes it, and its answer doesn't count any more.
+	public void closeAsk() {}
+
 	/// A page can't open a file again without asking.
 	public void reopen(string _kept, @ui Function<void(Vector<PickedFile>)> answer) {
 		answer([]);

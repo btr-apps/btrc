@@ -117,6 +117,9 @@ class QtServices implements IUIServices {
 		dialog.open();
 	}
 
+	/// The dialog stays until the person closes it, and its answer doesn't count any more.
+	public void closeAsk() {}
+
 	public void reopen(string kept, @ui Function<void(Vector<PickedFile>)> answer) {
 		answerPaths([kept], true, answer);
 	}

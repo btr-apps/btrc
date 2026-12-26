@@ -302,7 +302,7 @@ symbols = [
 	"NSSavePanel.savePanel", "NSSavePanel.setTitle:", "NSSavePanel.title", "NSSavePanel.setNameFieldStringValue:",
 	"NSSavePanel.nameFieldStringValue", "NSSavePanel.setAllowedFileTypes:", "NSSavePanel.setDirectoryURL:",
 	"NSSavePanel.setCanCreateDirectories:", "NSSavePanel.beginWithCompletionHandler:",
-	"NSSavePanel.beginSheetModalForWindow:completionHandler:", "NSSavePanel.URL",
+	"NSSavePanel.beginSheetModalForWindow:completionHandler:", "NSSavePanel.URL", "NSSavePanel.cancel:",
 	"NSStatusBar.systemStatusBar", "NSStatusBar.statusItemWithLength:", "NSStatusBar.removeStatusItem:",
 	"NSStatusItem.button", "NSStatusItem.setMenu:", "NSStatusItem.menu",
 	"NSWindow.displayLinkWithTarget:selector:", "CADisplayLink.addToRunLoop:forMode:", "CADisplayLink.setPaused:",

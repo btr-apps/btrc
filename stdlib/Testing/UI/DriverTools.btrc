@@ -22,6 +22,7 @@ import Library.UI.ControlCatalog;
 import Library.UI.Inspection;
 import Library.UI.FrameBuffer;
 import Library.UI.Input.{HeldKeys, Keymap, Pointer};
+import Library.UI.Services.{FilePicker, FileQuestion};
 import Library.UI.ThemeCatalog;
 import Library.UI.View.View;
 
@@ -215,6 +216,9 @@ class DriverTools {
 			return DriverTools.events(args.commands, inputs, args.list("events"));
 		});
 		made.register(Command("ping", description = "Tells whether the app answers, and how it shows"), (args) => tools.status());
+		made.registerBackground(Command("pick", description = "Answers the question for files that the app asks now, as a person does in the dialog. The app then reads the files at these paths, or writes the one where it saves", parameters = [
+			CommandParameter("files", ParameterKind.List, description = "Whole paths from the root of the disk, or nothing to cancel"),
+		]), (args) => DriverTools.pick(args.texts("files")));
 		made.register(Command("inspect", description = "Lists every node, or tells of one", parameters = [handle, tag]), (args) => tools.inspect(args));
 		made.registerBackground(Command("screenshot", description = "Takes a picture, and writes it as PNG if there's a path", parameters = [CommandParameter("path", required = false)]), (args) => tools.screenshot(args));
 		made.registerBackground(Command("telemetry", description = "Tells what the process uses, how frames were paced, and whether it stalled"), (args) => tools.measured(args));
@@ -461,7 +465,30 @@ class DriverTools {
 	}
 
 	private JSONValue status() {
-		return JSONValue.Object({"pong": JSONValue.Bool(true), "background": JSONValue.Bool(self.background), "view_rebuilds": JSONValue.Int(self.target.viewRebuildCount), "display_refresh_hz": JSONValue.Number(self.target.displayRefreshHz), "socket": JSONValue.Text(self.socketPath)});
+		return JSONValue.Object({"pong": JSONValue.Bool(true), "questions": DriverTools.questions(), "background": JSONValue.Bool(self.background), "view_rebuilds": JSONValue.Int(self.target.viewRebuildCount), "display_refresh_hz": JSONValue.Number(self.target.displayRefreshHz), "socket": JSONValue.Text(self.socketPath)});
+	}
+
+	private static Run pick(Vector<string> paths) {
+		FileQuestion? question = FileQuestion.waiting;
+		if (question == null) {
+			throw StateError("the app asks for no files now");
+		}
+		return question.answer(paths);
+	}
+
+	/// What the app waits for a person to answer.
+	private static JSONValue questions() {
+		FileQuestion? question = FileQuestion.waiting;
+		if (question == null) {
+			return JSONValue.Array([]);
+		}
+		FilePickerOptions options = question.options;
+		return JSONValue.Array([JSONValue.Object({
+			"kind": JSONValue.Text(question.isSave ? "save" : "open"), "title": JSONValue.Text(options.title), "tool": JSONValue.Text("pick"),
+			"endings": JSONValue.Array(options.allowedExtensions.map<JSONValue>((each) => JSONValue.Text(each))),
+			"several": JSONValue.Bool(options.allowsMultipleSelection && !question.isSave), "folders": JSONValue.Bool(options.canChooseDirectories && !question.isSave),
+			"name": JSONValue.Text(options.defaultFileName),
+		})]);
 	}
 
 	private JSONValue inspect(CommandArguments args) {
@@ -478,7 +505,7 @@ class DriverTools {
 			}
 			return JSONValue.Object({"node": JSONValue.Null});
 		}
-		return JSONValue.Object({"nodes": JSONValue.Array(nodes.map((node) => node.toJSON())), "count": JSONValue.Int(nodes.length), "view_rebuilds": JSONValue.Int(self.target.viewRebuildCount), "display_refresh_hz": JSONValue.Number(self.target.displayRefreshHz), "backing_scale": JSONValue.Number(self.target.backingScale)});
+		return JSONValue.Object({"nodes": JSONValue.Array(nodes.map((node) => node.toJSON())), "count": JSONValue.Int(nodes.length), "questions": DriverTools.questions(), "view_rebuilds": JSONValue.Int(self.target.viewRebuildCount), "display_refresh_hz": JSONValue.Number(self.target.displayRefreshHz), "backing_scale": JSONValue.Number(self.target.backingScale)});
 	}
 
 	/// Takes the picture at once, and compresses and writes it in the background.

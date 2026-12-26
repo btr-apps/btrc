@@ -92,6 +92,10 @@ public interface IUIServices {
 	/// gets the file, or null and the error, or null and "" if the person has canceled.
 	void askSave(FilePickerOptions options, @ui Function<Run(PickedFile)> write, @ui Function<void(PickedFile?, string)> answer);
 
+	/// Takes the dialog of `askOpen` or `askSave` off the screen, because a program has answered. Its answer doesn't count any more, so a backend
+	/// may call it or not. Without a dialog it does nothing.
+	void closeAsk();
+
 	/// Gives `answer` the file that `PickedFile.keep` gave the text `kept` for, or none if the app can't open it.
 	void reopen(string kept, @ui Function<void(Vector<PickedFile>)> answer);
 
