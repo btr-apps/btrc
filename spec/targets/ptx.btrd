@@ -4,7 +4,7 @@
 //! here, and every later card takes them. A stage that draws has no template, so it is `E0143`: CUDA only computes.
 //!
 //! A kernel's parameters are `p0`, `p1` and so on, in their order: a buffer is its address and its bytes, a value its bytes, a
-//! texture 16 texture objects (see `ptxInputs`), and a sampler nothing that is read. A group has 64 threads in a row.
+//! texture 16 texture objects and a number (see `ptxInputs`), and a sampler nothing that is read. A group has 64 threads in a row.
 
 @partial
 @format(text)
@@ -48,8 +48,9 @@ helper ptxVectors;
 /// from anywhere else gives 0 and a store does nothing. A value is its bytes as the CPU has them. CUDA's texture objects have their
 /// filter in them, so a texture is a table with an object for each parameter of the kernel: `(object texture sampler)` is the one
 /// that filters as that sampler says, and `(object texture texture)` the one that gives texels as they are. All of them take
-/// coordinates from 0 to 1.
-@emit("", helpers = "(macro place ($d) (op \".reg .b32 #0; {{ .reg .b32 %a, %b, %c; mov.b32 %a, %ctaid.$d; mov.b32 %b, %ntid.$d; mov.b32 %c, %tid.$d; mad.lo.u32 #0, %a, %b, %c; }}\"))\n(lazy %thread (parts (place x) (place y) (place z)))\n(lazy %inGroup (parts (get b32 mov.b32 %tid.x) (get b32 mov.b32 %tid.y) (get b32 mov.b32 %tid.z)))\n(lazy %group (parts (get b32 mov.b32 %ctaid.x) (get b32 mov.b32 %ctaid.y) (get b32 mov.b32 %ctaid.z)))\n(macro buffer ($n $bytes) (parts (op \".reg .b64 #0; ld.param.u64 #0, [p$n]; cvta.to.global.u64 #0, #0;\") (op \".reg .b32 #0; {{ .reg .b64 %a; ld.param.u64 %a, [p$n+8]; div.u64 %a, %a, $bytes; min.u64 %a, %a, 4294967295; cvt.u32.u64 #0, %a; }}\")))\n(macro object ($texture $sampler) (op \".reg .b64 #0; ld.param.u64 #0, [p#1+8*#2];\" $texture $sampler))\n(macro four ($r) (parts (lane 0 $r) (lane 1 $r) (lane 2 $r) (lane 3 $r)))\n(macro lane ($n $r) (op \".reg .b32 #0; mov.b32 #0, #1_$n;\" $r))\n(macro texels2 ($v $o $level $x $y) (four (op \".reg .b32 #0_<4>; tex.level.2d.v4.$v.f32 {{#0_0, #0_1, #0_2, #0_3}}, [#1, {{#3, #4}}], #2;\" $o $level $x $y)))\n(macro texels3 ($g $v $o $level $x $y $z) (four (op \".reg .b32 #0_<4>; tex.level.$g.v4.$v.f32 {{#0_0, #0_1, #0_2, #0_3}}, [#1, {{#3, #4, #5, #5}}], #2;\" $o $level $x $y $z)))\n(macro extent ($what $o $level) (op \".reg .b32 #0; txq.level.$what.b32 #0, [#1], #2;\" $o $level))\n(macro centre ($i $size) (div:%t_f32 (add:%t_f32 (to.f32.u32 $i) 0ffl32:0.5) (to.f32.u32 $size)))\n(macro column ($o $level $at) (centre (part $at 0) (extent width $o $level)))\n(macro row ($o $level $at) (centre (part $at 1) (extent height $o $level)))\n(macro depth ($o $level $at) (centre (part $at 2) (extent depth $o $level)))\n(macro fetched ($v $t $level $at ($o (object $t $t))) (texels2 $v $o (to.f32.u32 $level) (column $o $level $at) (row $o $level $at)))\n(macro fetched.layer ($v $t $level $at $layer ($o (object $t $t))) (texels3 a2d $v $o (to.f32.u32 $level) $layer (column $o $level $at) (row $o $level $at)))\n(macro fetched.3 ($v $t $level $at ($o (object $t $t))) (texels3 3d $v $o (to.f32.u32 $level) (column $o $level $at) (row $o $level $at) (depth $o $level $at)))\n(macro size2 ($o $level) (parts (extent width $o $level) (extent height $o $level)))\n(macro size3 ($o $level) (parts (extent width $o $level) (extent height $o $level) (extent depth $o $level)))")
+/// coordinates from 0 to 1. They give 0 for a channel that the format lacks, so behind them stand the bits of a 1, or none, for the
+/// alpha.
+@emit("", helpers = "(macro place ($d) (op \".reg .b32 #0; {{ .reg .b32 %a, %b, %c; mov.b32 %a, %ctaid.$d; mov.b32 %b, %ntid.$d; mov.b32 %c, %tid.$d; mad.lo.u32 #0, %a, %b, %c; }}\"))\n(lazy %thread (parts (place x) (place y) (place z)))\n(lazy %inGroup (parts (get b32 mov.b32 %tid.x) (get b32 mov.b32 %tid.y) (get b32 mov.b32 %tid.z)))\n(lazy %group (parts (get b32 mov.b32 %ctaid.x) (get b32 mov.b32 %ctaid.y) (get b32 mov.b32 %ctaid.z)))\n(macro buffer ($n $bytes) (parts (op \".reg .b64 #0; ld.param.u64 #0, [p$n]; cvta.to.global.u64 #0, #0;\") (op \".reg .b32 #0; {{ .reg .b64 %a; ld.param.u64 %a, [p$n+8]; div.u64 %a, %a, $bytes; min.u64 %a, %a, 4294967295; cvt.u32.u64 #0, %a; }}\")))\n(macro object ($texture $sampler) (op \".reg .b64 #0; ld.param.u64 #0, [p#1+8*#2];\" $texture $sampler))\n(macro four ($t $r) (parts (lane 0 $r) (lane 1 $r) (lane 2 $r) (op \".reg .b32 #0; {{ .reg .b32 %a; ld.param.u32 %a, [p#1+128]; or.b32 #0, #2_3, %a; }}\" $t $r)))\n(macro lane ($n $r) (op \".reg .b32 #0; mov.b32 #0, #1_$n;\" $r))\n(macro texels2 ($v $t $o $level $x $y) (four $t (op \".reg .b32 #0_<4>; tex.level.2d.v4.$v.f32 {{#0_0, #0_1, #0_2, #0_3}}, [#1, {{#3, #4}}], #2;\" $o $level $x $y)))\n(macro texels3 ($g $v $t $o $level $x $y $z) (four $t (op \".reg .b32 #0_<4>; tex.level.$g.v4.$v.f32 {{#0_0, #0_1, #0_2, #0_3}}, [#1, {{#3, #4, #5, #5}}], #2;\" $o $level $x $y $z)))\n(macro extent ($what $o $level) (op \".reg .b32 #0; txq.level.$what.b32 #0, [#1], #2;\" $o $level))\n(macro centre ($i $size) (div:%t_f32 (add:%t_f32 (to.f32.u32 $i) 0ffl32:0.5) (to.f32.u32 $size)))\n(macro column ($o $level $at) (centre (part $at 0) (extent width $o $level)))\n(macro row ($o $level $at) (centre (part $at 1) (extent height $o $level)))\n(macro depth ($o $level $at) (centre (part $at 2) (extent depth $o $level)))\n(macro fetched ($v $t $level $at ($o (object $t $t))) (texels2 $v $t $o (to.f32.u32 $level) (column $o $level $at) (row $o $level $at)))\n(macro fetched.layer ($v $t $level $at $layer ($o (object $t $t))) (texels3 a2d $v $t $o (to.f32.u32 $level) $layer (column $o $level $at) (row $o $level $at)))\n(macro fetched.3 ($v $t $level $at ($o (object $t $t))) (texels3 3d $v $t $o (to.f32.u32 $level) (column $o $level $at) (row $o $level $at) (depth $o $level $at)))\n(macro size2 ($o $level) (parts (extent width $o $level) (extent height $o $level)))\n(macro size3 ($o $level) (parts (extent width $o $level) (extent height $o $level) (extent depth $o $level)))")
 helper ptxInputs;
 
 /// Memory that a workgroup shares: a variable of the entry point in the address space `shared`, which its threads clear
@@ -162,9 +163,9 @@ irreducible structDeclaration;
 @emit("", resource = "(lazy %v_{name} (seq (variable %v {ReadBuffer<E>} (buffer {n} {E.stride})) %v))", place = ".param .u64 p{n}[2]") irreducible gpuReadBufferParam;
 @emit("", resource = "(lazy %v_{name} (seq (variable %v {ReadWriteBuffer<E>} (buffer {n} {E.stride})) %v))", place = ".param .u64 p{n}[2]") irreducible gpuRwBufferParam;
 @emit("", resource = "(lazy %v_{name} (seq (variable %v {WriteBuffer<E>} (buffer {n} {E.stride})) %v))", place = ".param .u64 p{n}[2]") irreducible gpuWriteBufferParam;
-@emit("", resource = "(lazy %v_{name} (mem texture %t_void {n}))", place = ".param .u64 p{n}[16]") irreducible gpuTexture2DParam;
-@emit("", resource = "(lazy %v_{name} (mem texture %t_void {n}))", place = ".param .u64 p{n}[16]") irreducible gpuTexture2DArrayParam;
-@emit("", resource = "(lazy %v_{name} (mem texture %t_void {n}))", place = ".param .u64 p{n}[16]") irreducible gpuTexture3DParam;
+@emit("", resource = "(lazy %v_{name} (mem texture %t_void {n}))", place = ".param .u64 p{n}[17]") irreducible gpuTexture2DParam;
+@emit("", resource = "(lazy %v_{name} (mem texture %t_void {n}))", place = ".param .u64 p{n}[17]") irreducible gpuTexture2DArrayParam;
+@emit("", resource = "(lazy %v_{name} (mem texture %t_void {n}))", place = ".param .u64 p{n}[17]") irreducible gpuTexture3DParam;
 @emit("", resource = "(lazy %v_{name} (mem sampler %t_void {n}))", place = ".param .u64 p{n}") irreducible gpuSamplerParam;
 @emit("", resource = "(lazy %v_{name} (seq (variable %v {T} (at (mem value {T} {n}))) %v))", place = ".param .align {T.align} .b8 p{n}[{T.stride}]") irreducible gpuValueParam;
 
@@ -371,9 +372,9 @@ irreducible conditional;
 @partial irreducible sample2D;
 @partial irreducible sample2DArray;
 @partial irreducible sample3D;
-@emit("(texels2 f32 (object {texture} {sampler}) {level} (part {at} 0) (part {at} 1))") irreducible sampleLevel2D;
-@emit("(texels3 a2d f32 (object {texture} {sampler}) {level} {layer} (part {at} 0) (part {at} 1))") irreducible sampleLevel2DArray;
-@emit("(texels3 3d f32 (object {texture} {sampler}) {level} (part {at} 0) (part {at} 1) (part {at} 2))") irreducible sampleLevel3D;
+@emit("(texels2 f32 {texture} (object {texture} {sampler}) {level} (part {at} 0) (part {at} 1))") irreducible sampleLevel2D;
+@emit("(texels3 a2d f32 {texture} (object {texture} {sampler}) {level} {layer} (part {at} 0) (part {at} 1))") irreducible sampleLevel2DArray;
+@emit("(texels3 3d f32 {texture} (object {texture} {sampler}) {level} (part {at} 0) (part {at} 1) (part {at} 2))") irreducible sampleLevel3D;
 @emit("(size2 (object {texture} {texture}) {level})") irreducible size2D;
 @emit("(size2 (object {texture} {texture}) {level})") irreducible size2DArray;
 @emit("(size3 (object {texture} {texture}) {level})") irreducible size3D;

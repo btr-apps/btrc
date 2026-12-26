@@ -321,19 +321,14 @@ class SoftwareTextureData {
 		}
 	}
 
-	/// The offset of the texel nearest to the one named, so that a load outside the texture reads its edge.
-	@send i64 nearestTexel(i32 x, i32 y, i32 mipLevel, i32 layer) {
-		i32 mip = Math.clamp(mipLevel, 0, self.mipLevels - 1);
-		i32 slice = Math.clamp(layer, 0, self.sliceCountForMip(mip) - 1);
-		i32 inX = Math.clamp(x, 0, textureMipExtent(self.width, mip) - 1);
-		i32 inY = Math.clamp(y, 0, textureMipExtent(self.height, mip) - 1);
-		return self.texelOffset(inX, inY, mip, slice);
+	/// Where a texel of a level that the texture has lies, or null if the level has no such texel.
+	@send i64? offsetInside(i32 x, i32 y, i32 mip, i32 layer) {
+		bool isInside = x >= 0 && y >= 0 && x < textureMipExtent(self.width, mip) && y < textureMipExtent(self.height, mip) && layer >= 0 && layer < self.sliceCountForMip(mip);
+		return isInside ? self.texelOffset(x, y, mip, layer) : null;
 	}
 
-	/// Whether the texture has such a texel. A store to one that it doesn't have does nothing.
-	@send bool hasTexel(i32 x, i32 y, i32 mipLevel, i32 layer) {
-		return mipLevel >= 0 && mipLevel < self.mipLevels && layer >= 0 && layer < self.sliceCountForMip(mipLevel) && x >= 0 && y >= 0 && x < textureMipExtent(self.width, mipLevel) && y < textureMipExtent(self.height, mipLevel);
-	}
+	/// What a load outside of the texture gives for an alpha: 0, or 1 as always if the format has none.
+	@inline @send u32 outsideAlpha { get => channelCount(self.format) == 4 ? 0 : 1; }
 }
 
 /// Fills all samples of a mip level's slice with one color. `scratch` has room for one texel.

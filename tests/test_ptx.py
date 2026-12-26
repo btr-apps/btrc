@@ -129,15 +129,17 @@ class PtxText(GpuCase):
         made = self.ptx("@gpu(compute) public void k(ReadBuffer<f32> a, ReadBuffer<f32> c, WriteBuffer<f32> b) { u32 i = GPU.globalId().x; var from = (i & 1) == 0 ? a : c; b[i] = from[i]; }")
         self.assertRegex(made["text"], r"(selp|mov)\.b64 %\w+, ")
 
-    def test_a_texture_is_sixteen_objects(self):
-        """The one with the texture's own number gives texels as they are, and the one with a sampler's number filters."""
+    def test_a_texture_is_sixteen_objects_and_an_alpha(self):
+        """The one with the texture's own number gives texels as they are, and the one with a sampler's number filters.
+        The number behind them is the alpha of a format without one."""
         made = self.ptx("""@gpu(compute) public void k(Texture2D<f32> picture, Sampler smooth, WriteBuffer<f32x4> b) {
 	u32 i = GPU.globalId().x;
 	b[i] = load(picture, u32x2(i, 0), 0) + sampleLevel(picture, smooth, f32x2(0.5, 0.25), 0.0) + f32(size(picture, 0).x);
 }""")
-        self.assertEqual(made["parameters"], [".param .u64 p0[16]", ".param .u64 p1", ".param .u64 p2[2]"])
+        self.assertEqual(made["parameters"], [".param .u64 p0[17]", ".param .u64 p1", ".param .u64 p2[2]"])
         self.assertIn("[p0+8*0]", made["text"])
         self.assertIn("[p0+8*1]", made["text"])
+        self.assertIn("[p0+128]", made["text"])
         self.assertIn("tex.level.2d.v4.f32.f32", made["used"])
 
     def test_a_layer_count_uses_a_query_the_cuda_driver_supports(self):

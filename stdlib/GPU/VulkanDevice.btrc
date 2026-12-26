@@ -252,6 +252,8 @@ class VkFeatureChain {
 		on.v12.shaderInt8 = has.v12.shaderInt8;
 		on.v12.scalarBlockLayout = has.v12.scalarBlockLayout;
 		on.v12.uniformBufferStandardLayout = has.v12.uniformBufferStandardLayout;
+		// The same for a texel outside of a texture, which gives zeros. Every device with Vulkan 1.3 has it.
+		on.v13.robustImageAccess = has.v13.robustImageAccess;
 		on.v13.dynamicRendering = 1;
 		return on;
 	}

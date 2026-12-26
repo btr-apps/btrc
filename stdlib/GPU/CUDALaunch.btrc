@@ -1,9 +1,11 @@
 //! CUDALaunch: passes buffers, textures and values to kernels and runs them.
 
 import Library.Core.Bytes.Bits;
+import Library.Core.Math;
 import Library.GPU.CUDAKernels;
 import Library.GPU.CUDAMemory;
 import Library.GPU.CUDATextures;
+import Library.GPU.Format;
 import Library.GPU.RawCUDA;
 import Library.GPU.ResourceTable;
 
@@ -28,7 +30,7 @@ class CUDALauncher {
 		Vector<CUDAHostSlot> memory = Vector<CUDAHostSlot>(i64(CUDA_MAX_ARGUMENTS));
 		CUDAParamArray pointers = CUDAParamArray(i64(CUDA_MAX_ARGUMENTS));
 		for (i64 i = 0; i < i64(CUDA_MAX_ARGUMENTS); i += 1) {
-			CUDAHostSlot one = cuMemAllocHost(CUDA_VALUE_BYTES);
+			CUDAHostSlot one = cuMemAllocHost(CUDA_TEXTURE_BYTES);
 			memory.push(one);
 			pointers.set(i, one);
 		}
@@ -81,13 +83,14 @@ class CUDALauncher {
 	}
 
 	/// Writes an object for the texels of the texture as they are, and one for each of `samplers`, a bit for each slot. They are
-	/// at the numbers of their parameters.
+	/// at the numbers of their parameters. Behind them stands a 1 for the alpha that the format lacks.
 	private void passTexture(i64 slot, u32 samplers) {
 		CUDATexture? texture = self.slots[slot].texture;
 		if (texture == null) {
 			return;
 		}
 		self.memory[slot].writeU64At(slot * 8, texture.objectFor(null));
+		self.memory[slot].writeU64At(CUDA_ALPHA_PLACE, channelCount(texture.format) == 4 ? 0 : (isInteger(texture.format) ? 1 : u64(Math.f32ToBits(1.0))));
 		for (u32 left = samplers; left != 0; left &= left - 1) {
 			i64 at = i64(Bits.ctz32(left));
 			CUDASampler? sampler = at < i64(CUDA_MAX_ARGUMENTS) ? self.slots[at].sampler : null;

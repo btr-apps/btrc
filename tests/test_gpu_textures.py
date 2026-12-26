@@ -69,8 +69,8 @@ u32x2 inside(u32 n, u32x2 all) {
 @gpu(compute) void numbers(Texture2D<u32> from, WriteBuffer<f32x4> to, u32 level) {
 	u32 me = GPU.globalId().x;
 	u32x2 all = size(from, level);
-	u32x4 found = load(from, inside(me, all), level);
-	to[me] = f32x4(f32(found.x), f32(found.y), f32(found.z), f32(all.x * 100 + all.y));
+	u32x4 found = me < 250 ? load(from, inside(me, all), level) : load(from, u32x2(me, all.y), level);
+	to[me] = f32x4(f32(found.x), f32(found.y), f32(found.z), f32(found.w) + f32(all.x * 100 + all.y));
 }
 
 @gpu(compute) void samples(Texture2D<f32> from, Sampler how, WriteBuffer<f32x4> to, f32 levels) {
@@ -236,7 +236,8 @@ void filters(Rig own, Rig right) {
 		}
 	}
 	for mip in [GPUFilterMode.Nearest, GPUFilterMode.Linear] {
-		SamplerDesc how = SamplerDesc(mipFilter = mip, lodMinClamp = 0.5, lodMaxClamp = 2.5);
+		// No level lies halfway between two, where a device may take either.
+		SamplerDesc how = SamplerDesc(mipFilter = mip, lodMinClamp = 0.6, lodMaxClamp = 2.4);
 		compare(f"levels, filter {i32(mip)}", own, right, CLOSE * 2.0, (rig) => {
 			GPUTexture from = filled(rig.dev, GPUTextureDesc(32, 16, GPUFormat.RGBA8Unorm, USAGE, mipLevels = 5)); try {
 			GPUSampler sampler = rig.dev.createSampler(how); try {
@@ -292,8 +293,8 @@ void copies(Rig own, Rig right) {
 			for (i64 i = 0; i < copied.length; i += 1) {
 				found.push(i % 256 < 18 ? f32(copied[i]) : f32(0.0));
 			}
-			for (i64 i = 0; i < 9 * 256; i += 1) {
-				found.push(f32(read[i]));
+			for (i64 i = 0; i < 9 * 26; i += 1) {
+				found.push(f32(read[i / 26 * from.mipRowPitch(0) + i % 26]));
 			}
 			return found;
 		} finally { rows.close(); } } finally { from.close(); }
@@ -318,7 +319,7 @@ FORMATS = ("r8unorm", "rg8unorm", "rgba8unorm", "rgba8unorm-srgb", "r16float", "
 EXPECTED = [*(f"{name}: 0 of 1024 are wrong" for name in (
     *FORMATS, "r16uint", "r32uint", "rg32uint", "rgba32uint", *(f"address {mode}, filter {n}" for mode in range(4) for n in range(2)), "levels, filter 0",
     "levels, filter 1", "layers", "slices", "two textures and two samplers", "a part of a copy in a new texture")),
-    f"bytes that are read back: 0 of {256 * 5 + 9 * 256} are wrong"]
+    f"bytes that are read back: 0 of {256 * 5 + 9 * 26} are wrong"]
 
 CUDA = HEAD + """import Library.GPU.CUDABackend;
 

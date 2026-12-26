@@ -8,8 +8,10 @@ import Library.GPU.ShaderModule;
 
 const i32 CUDA_MAX_ARGUMENTS = 16;
 const i64 CUDA_VALUE_BYTES = 128;
-// A texture is a table with an object for each parameter that a kernel can have. See `ptxInputs` in spec/targets/ptx.btrd.
-const i64 CUDA_TEXTURE_BYTES = 128;
+// A texture is a table with an object for each parameter that a kernel can have, and the bits that its alpha gets behind them.
+// See `ptxInputs` in spec/targets/ptx.btrd.
+const i64 CUDA_ALPHA_PLACE = 128;
+const i64 CUDA_TEXTURE_BYTES = 136;
 const i64 CUDA_SAMPLER_BYTES = 8;
 const i64 CUDA_LOG_BYTES = 8192;
 const i32 CUDA_JIT_ERROR_LOG = 5;

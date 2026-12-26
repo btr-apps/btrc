@@ -297,7 +297,8 @@ GPUParameter gpuWriteTexture2DParam<F : gpuFormat>(Type<WriteTexture2D<F>> type,
 @irreducible("type name")
 GPUParameter gpuSamplerParam(Type<Sampler> type, @declares Variable<Sampler> name);
 
-/// The texel at a column, a row and a level, without a filter.
+/// The texel at a column, a row and a level, without a filter. Outside of the texture it has zeros, and an alpha of 1 if
+/// the format has none. The texture has to have the level.
 @irreducible("load(texture, at, level)") @contextual("load")
 Vec4<T> load2D<T : gpuTexel>(Texture2D<T> texture, Vec2<u32> at, u32 level);
 @irreducible("load(texture, at, layer, level)") @contextual("load")
