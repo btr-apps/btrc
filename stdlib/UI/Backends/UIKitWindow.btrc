@@ -56,6 +56,8 @@ class UIKitWindow {
 	private const NSArray tabKeys;
 	/// The view that holds all others. It's as large as the window.
 	const UIView root;
+	/// The window with all that UIKit shows over the content.
+	UIView whole { get => self.win; }
 	UIKitWindowEvents? events = null;
 	private const string title;
 	/// What the system keeps of the scene that the window has, or had.

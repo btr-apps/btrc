@@ -2,10 +2,13 @@
 //!
 //! The sheets are UIKit's own: UIKit moves them, dims what is behind them, and lets a person pull them down. While the window is narrow, the
 //! view of a popover is in the page of its sheet and not in the window. One that isn't open is in a page that nobody sees.
+//!
+//! The question of the window takes its turn here too, since UIKit moves only one of all these at a time.
 
 import Library.Core.Collections.Handle;
 import Library.Geometry.Point;
-import Library.UI.Backends.{UIKitBackend, UIKitControls, UIKitInput, UIKitMenus};
+import Library.UI.Backends.{UIKitBackend, UIKitControls, UIKitInput, UIKitMenus, UIKitQuestion};
+import Library.UI.Question;
 import Library.UI.Tree.{ControlHost, FocusScopes, Session, ViewTree};
 import Library.UI.UIKit.RawUIKit;
 import Library.UI.View.View;
@@ -103,6 +106,7 @@ class UIKitSheets {
 	/// Whether UIKit moves a sheet now. It opens and closes only one at a time.
 	private bool isMoving = false;
 	private const UIKitDone moved;
+	private const UIKitQuestion question = UIKitQuestion();
 
 	/// Shows the sheets over `host`, the controller of the window.
 	UIKitSheets(UIKitHost host) {
@@ -172,7 +176,14 @@ class UIKitSheets {
 
 	/// Opens and closes what has changed since the last frame, one sheet after the other.
 	void present(UISession session) {
-		if (self.sheets.isEmpty || self.isMoving) {
+		if (self.isMoving) {
+			return;
+		}
+		if (self.question.isShown) {
+			// The sheets under it wait until it's gone.
+			if (self.question.isOver) {
+				self.dismissQuestion();
+			}
 			return;
 		}
 		ControlHost host = session.host;
@@ -181,6 +192,10 @@ class UIKitSheets {
 				self.hideFrom(i, self.shown[i].isGone || host.tree.isSheet(self.shown[i].node));
 				return;
 			}
+		}
+		if (self.question.isDue) {
+			self.showQuestion();
+			return;
 		}
 		for (i64 i = self.sheets.length - 1; i >= 0; i -= 1) {
 			UIKitSheet sheet = self.sheets[i];
@@ -198,6 +213,40 @@ class UIKitSheets {
 				self.show(sheet);
 				return;
 			}
+		}
+	}
+
+	/// Shows `question` over the window and its sheets, as soon as UIKit has time for it.
+	void ask(Question question) {
+		self.question.put(question);
+		self.backend?.askForFrame();
+	}
+
+	/// Shows the question that is due over all that UIKit shows now.
+	private void showQuestion() {
+		UIViewController top = self.host;
+		UIViewController? above = UIViewController_presentedViewController(top);
+		while (above != null) {
+			if (UIViewController_isBeingDismissed(above)) {
+				self.backend?.askForFrame();
+				return;
+			}
+			top = above;
+			above = UIViewController_presentedViewController(top);
+		}
+		UIViewController alert = self.question.show((question, place) => {
+			@weak(self)?.rest();
+			question.answer(place);
+		});
+		self.isMoving = true;
+		UIViewController_presentViewController_animated_completion(top, alert, true, self.moved);
+	}
+
+	private void dismissQuestion() {
+		UIViewController? alert = self.question.leave();
+		if (alert != null) {
+			self.isMoving = true;
+			UIViewController_dismissViewControllerAnimated_completion(alert, true, self.moved);
 		}
 	}
 
@@ -271,6 +320,7 @@ class UIKitSheets {
 	}
 
 	@closes @noThrow void close() {
+		self.question.forget();
 		for sheet in self.sheets {
 			sheet.end();
 		}

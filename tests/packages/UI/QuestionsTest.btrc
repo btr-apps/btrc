@@ -1,0 +1,214 @@
+//! What a window asks a person: on a system with a question of its own, with a theme, and as a driver sees it.
+
+import Library.Commands.{Command, Commands};
+import Library.Core.Collections.Handle;
+import Library.Core.Data.JSON;
+import Library.Core.Reactive.State;
+import Library.Testing.{Test, TestRunner};
+import Library.Testing.UI.UIDriver;
+import Library.UI.Backends.{DrawnUIBackend, UIBackend};
+import Library.UI.ControlCatalog;
+import Library.UI.Inspection;
+import Library.UI.Question;
+import Library.UI.Theme;
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.Session;
+import Library.UI.View.{UI, View};
+
+/// A system that has questions of its own, and shows them to nobody.
+class AskingBackend extends DrawnUIBackend implements IUIQuestions {
+	i64 shown = 0;
+	i64 closed = 0;
+
+	AskingBackend() {
+		super(400, 300, ThemeMode.Dark, 1.0);
+	}
+
+	public bool showQuestion(Question _question) {
+		self.shown += 1;
+		return true;
+	}
+
+	@noThrow public void closeQuestion() {
+		self.closed += 1;
+	}
+}
+
+/// How often the commands have run.
+class Ran {
+	i64 cleared = 0;
+	i64 restarted = 0;
+}
+
+/// A window with a field and three commands.
+class Asked {
+	const AskingBackend backend;
+	const UISession session;
+	const State<string> name = State("song");
+	const Ran ran = Ran();
+
+	Asked() {
+		AskingBackend backend = AskingBackend();
+		self.backend = backend;
+		UISession session = UISession.withBackend(backend, 400.0, 300.0, 120.0);
+		self.session = session;
+		Ran ran = self.ran;
+		session.commands.register(Command("song.clear", "Clear", "All tracks go.", destructive = true, needsConfirmation = true), (_args) => {
+			ran.cleared += 1;
+			return JSONValue.Null;
+		});
+		session.commands.register(Command("song.restart", "Restart", needsConfirmation = true), (_args) => {
+			ran.restarted += 1;
+			return JSONValue.Null;
+		});
+		session.commands.register(Command("song.save", "Save"), (_args) => {
+			throw StateError("the disk is full");
+			return JSONValue.Null;
+		});
+		UI.window("Song", 400, 300).body(UI.column([UI.textField(self.name).id("name"), UI.toggle(State(false)).id("loud")])).mount(session.host);
+		session.sync();
+		session.host.setFocus(session.tree.findByTag("name"));
+	}
+
+	/// What the window asks, how many dialogs the library shows, and what has run.
+	string state() {
+		self.session.sync();
+		Question? question = self.session.question;
+		i64 dialogs = 0;
+		for node in self.session.inspectTree() {
+			dialogs += node.kind == ControlKind.Dialog ? 1 : 0;
+		}
+		string asks = "nothing";
+		if (question != null) {
+			asks = f"{question.title} [{question.text}] {string.join(question.answers.map<string>((answer) => f"{answer.label}:{answerRoleName(answer.role)}"), " ")}";
+		}
+		string focus = self.session.tree.isValid(self.session.host.focusedHandle) ? self.session.tree.tagOf(self.session.host.focusedHandle) : "none";
+		return f"{asks}, dialogs {dialogs}, focus {focus}, cleared {self.ran.cleared}, restarted {self.ran.restarted}";
+	}
+
+	bool key(string chord) {
+		return self.session.dispatchEvent(UISyntheticEvent.KeyPress(chord));
+	}
+}
+
+@test void theSystemAsksAndTheWindowBehindTakesNothing() {
+	Test.prints([
+		"Clear? [All tracks go.] Cancel:cancel Clear:destroys, dialogs 0, focus none, cleared 0, restarted 0",
+		"shown 1, has a dialog true, turns false, focus false",
+		"true true false", "nothing, dialogs 0, focus name, cleared 1, restarted 0", "has a dialog false, turns true",
+	]);
+	Asked app = Asked();
+	app.session.commands.press("song.clear");
+	Console.print(app.state());
+	Handle<View> loud = app.session.tree.findByTag("loud");
+	Console.print(f"shown {app.backend.shown}, has a dialog {app.session.host.hasDialog}, turns {app.session.dispatchEvent(UISyntheticEvent.ToggleSwitch(loud))}, focus {app.session.host.setFocus(loud)}");
+	Question? question = app.session.question;
+	Console.print(f"{question != null} {app.session.dispatchEvent(UISyntheticEvent.Answer(1))} {question != null && question.answer(1)}");
+	Console.print(app.state());
+	Console.print(f"has a dialog {app.session.host.hasDialog}, turns {app.session.dispatchEvent(UISyntheticEvent.ToggleSwitch(loud))}");
+	app.session.close();
+}
+
+@test void aKeyBeforeTheSystemShowsItAnswersToo() {
+	Test.prints([
+		"true", "nothing, dialogs 0, focus name, cleared 0, restarted 0",
+		"false", "Clear? [All tracks go.] Cancel:cancel Clear:destroys, dialogs 0, focus none, cleared 0, restarted 0",
+		"true", "nothing, dialogs 0, focus name, cleared 0, restarted 1",
+	]);
+	Asked app = Asked();
+	app.session.commands.press("song.clear");
+	Console.print(f"{app.key("Escape")}");
+	Console.print(app.state());
+	app.session.commands.press("song.clear");
+	Console.print(f"{app.key("Return")}");
+	Console.print(app.state());
+	app.session.commands.press("song.restart");
+	Console.print(f"{app.key("Return")}");
+	Console.print(app.state());
+	app.session.close();
+}
+
+@test void theNextQuestionTakesThePlaceAndAClosedWindowAsksNothing() {
+	Test.prints([
+		"Save didn't work [the disk is full] OK:usual, dialogs 0, focus none, cleared 0, restarted 0", "false, shown 2, closed 1",
+		"true, shown 2, closed 2", "false, closed 3",
+	]);
+	Asked app = Asked();
+	app.session.commands.press("song.clear");
+	Question? first = app.session.question;
+	app.session.commands.press("song.save");
+	Console.print(app.state());
+	Console.print(f"{first != null && first.answer(1)}, shown {app.backend.shown}, closed {app.backend.closed}");
+	Console.print(f"{app.key("Escape")}, shown {app.backend.shown}, closed {app.backend.closed}");
+	app.session.commands.press("song.clear");
+	Question? last = app.session.question;
+	app.session.close();
+	Console.print(f"{last != null && last.answer(1)}, closed {app.backend.closed}");
+}
+
+@test void anAppWithAThemeAsksInADialogOfItsOwnLook() {
+	Test.prints([
+		"Clear? [All tracks go.] Cancel:cancel Clear:destroys, dialogs 1, focus , cleared 0, restarted 0", "shown 0",
+		"true", "nothing, dialogs 0, focus name, cleared 1, restarted 0",
+	]);
+	Asked app = Asked();
+	app.session.useTheme(Theme());
+	app.session.commands.press("song.clear");
+	Console.print(app.state());
+	Console.print(f"shown {app.backend.shown}");
+	Console.print(f"{app.session.dispatchEvent(UISyntheticEvent.Answer(1))}");
+	Console.print(app.state());
+	app.session.close();
+}
+
+@test void aKeyAndADriverAtOnceGiveOneAnswer() {
+	Test.prints(["true false false", "nothing, dialogs 0, focus name, cleared 0, restarted 1"]);
+	Asked app = Asked();
+	app.session.commands.press("song.restart");
+	bool key = app.key("Return");
+	Console.print(f"{key} {app.session.dispatchEvent(UISyntheticEvent.Answer(1))} {app.session.dispatchEvent(UISyntheticEvent.Answer(0))}");
+	Console.print(app.state());
+	app.session.close();
+}
+
+/// Calls a tool of the driver, and gives what it answers: `part` of that, or all of it for an empty name.
+string asked(UIDriver driver, string tool, Map<string, JSONValue> arguments, string part = "") {
+	string reply = "";
+	JSONValue call = JSONValue.Object({"name": JSONValue.Text(tool), "arguments": JSONValue.Object(arguments)});
+	driver.answer(JSON.stringify(JSONValue.Object({"jsonrpc": JSONValue.Text("2.0"), "id": JSONValue.Int(1), "method": JSONValue.Text("tools/call"), "params": call})), (text) => {
+		reply = text;
+	});
+	Map<string, JSONValue> answer = JSON.asObject(JSON.parse(reply)) || {};
+	Map<string, JSONValue> result = JSON.asObject(answer["result"]) || {};
+	Map<string, JSONValue>? content = JSON.asObject(result["structuredContent"]);
+	if (content == null) {
+		return reply;
+	}
+	return JSON.stringify(part.isEmpty ? JSONValue.Object(content) : content[part] || JSONValue.Text("missing"));
+}
+
+@test void aDriverReadsTheQuestionAndAnswersIt() {
+	Test.prints([
+		"{\"answers\": [{\"label\": \"Cancel\", \"role\": \"cancel\"}, {\"label\": \"Clear\", \"role\": \"destroys\"}], \"text\": \"All tracks go.\", \"title\": \"Clear?\"}",
+		"names the answers: true", "true", "nothing, dialogs 0, focus name, cleared 1, restarted 0", "null", "asks nothing: true",
+	]);
+	Asked app = Asked();
+	TestDir folder = TestDir.create();
+	try {
+		UIDriver driver = UIDriver.bind(folder.path("d.sock"), app.session);
+		try {
+			app.session.commands.press("song.clear");
+			Console.print(asked(driver, "inspect", {}, "question"));
+			Console.print(f"names the answers: {asked(driver, "answer", {"label": JSONValue.Text("Yes")}).contains("'Cancel', 'Clear'")}");
+			Console.print(asked(driver, "answer", {"label": JSONValue.Text("Clear")}, "dispatched"));
+			Console.print(app.state());
+			Console.print(asked(driver, "inspect", {}, "question"));
+			Console.print(f"asks nothing: {asked(driver, "answer", {"label": JSONValue.Text("Clear")}).contains("asks nothing")}");
+		} finally {
+			driver.close();
+		}
+	} finally {
+		folder.close();
+	}
+	app.session.close();
+}
