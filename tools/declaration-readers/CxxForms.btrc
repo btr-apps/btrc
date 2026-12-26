@@ -1,0 +1,261 @@
+//! CxxForms: how each type of a C++ library is written in C and in btrc, and how a value of it gets from one to the other.
+
+import DeclarationReaders.{CxxAnswers, CxxHeaders, CxxNames, CxxQuestions, Declarations};
+import Library.Core.Bytes.ASCII;
+
+public enum CxxFormKind {
+	Nothing, Number, Flag, Enum, Text, Letters,
+	/// A pointer or a reference to an object that knows when it ends, such as a QObject.
+	Object,
+	/// Any other class whose objects have an address: a pointer, a reference, or a copy.
+	Value,
+	/// A few numbers that are copied as they are.
+	Record,
+	/// What the support package has a value for, which the caller doesn't give.
+	Kept,
+	Unknown,
+}
+
+public class CxxForm {
+	public const CxxFormKind kind;
+	/// In a declaration of C.
+	public const string c;
+	/// In btrc, without the `?` of a pointer that can be null.
+	public const string btrc;
+	/// The class or enum of C++, or how to read it from memory.
+	public const string name;
+	/// Whether it's an address: of the object itself, or of where the value is.
+	public const bool isAddress;
+	/// Whether there can be none.
+	public const bool canBeNull;
+	/// The words of the compiler for the type.
+	public const string text;
+
+	public CxxForm(CxxFormKind kind, string c, string btrc, string name, bool isAddress, bool canBeNull, string text) {
+		self.kind = kind;
+		self.c = c;
+		self.btrc = btrc;
+		self.name = name;
+		self.isAddress = isAddress;
+		self.canBeNull = canBeNull;
+		self.text = text;
+	}
+}
+
+/// What the compiler said of a class.
+public class CxxFacts {
+	public const i64 size;
+	public const i64 align;
+	/// Whether C++ passes a value in registers, as C does.
+	public const bool isPlain;
+	public const bool isEnum;
+	public const bool hasTable;
+	public const bool isObject;
+	public const bool isAbstract;
+	/// Whether an object can be moved to another address as its bytes.
+	public const bool isMovable;
+
+	public CxxFacts(Vector<i64> numbers) {
+		self.size = numbers[0];
+		self.align = numbers[1];
+		self.isPlain = numbers[2] == 1;
+		self.isEnum = numbers[3] == 1;
+		self.hasTable = numbers[5] == 1;
+		self.isObject = numbers.length > 6 && numbers[6] == 1;
+		self.isAbstract = numbers.length > 7 && numbers[7] == 1;
+		self.isMovable = numbers.length > 8 && numbers[8] == 1;
+	}
+}
+
+/// A number of C++: its type in C, in btrc, how it's read out of memory, and its size.
+class CxxNumber {
+	const string c;
+	const string btrc;
+	const string read;
+	const i64 size;
+
+	CxxNumber(Vector<string> words) {
+		self.c = words[0];
+		self.btrc = words[1];
+		self.read = words[2];
+		self.size = words[3].parseI64() || 0;
+	}
+}
+
+public class CxxForms {
+	const CxxQuestions questions;
+	const CxxAnswers answers;
+	const Wanted wanted;
+	private const Map<string, CxxNumber> numbers;
+	private const Map<string, string> kept;
+	/// The structures of numbers that the package needs, by the name in C++, each with its declaration in C.
+	const Map<string, string> records = {};
+	private const Map<string, CxxFacts> known = {};
+
+	public CxxForms(CxxQuestions questions, CxxAnswers answers, Wanted wanted) {
+		self.questions = questions;
+		self.answers = answers;
+		self.wanted = wanted;
+		Map<string, CxxNumber> numbers = {};
+		for row in wanted.words("cxx_numbers") {
+			Vector<string> words = row.split(" ");
+			numbers[string.join(words.slice(4, words.length), " ")] = CxxNumber(words);
+		}
+		self.numbers = numbers;
+		Map<string, string> kept = {};
+		for row in wanted.words("cxx_kept") {
+			i64 end = row.indexOf(" ");
+			kept[row.sliceFrom(end + 1)] = row.slice(0, end);
+		}
+		self.kept = kept;
+	}
+
+	public CxxFacts factsOf(string name) {
+		CxxFacts? known = self.known[name];
+		if (known != null) {
+			return known;
+		}
+		CxxKnown? asked = self.questions.classes[name];
+		if (asked == null) {
+			throw FormatError(f"nothing was asked about '{name}'");
+		}
+		CxxFacts made = CxxFacts(self.answers.numbers(f"btrcA{asked.number}"));
+		self.known[name] = made;
+		return made;
+	}
+
+	/// The form of a parameter, a result or a field.
+	public CxxForm of(CxxUse use) {
+		CxxType type = self.answers.type(use.number);
+		string plain = type.plain;
+		i64 depth = type.depth;
+		bool isAddress = depth == 1;
+		bool canBeNull = type.kind == CxxTypeKind.Pointer;
+		CxxNumber? number = self.numbers[plain];
+		string? kept = self.kept[type.text];
+		if (kept != null) {
+			return CxxForm(CxxFormKind.Kept, "uint64_t", "u64", kept, false, false, type.text);
+		}
+		if (plain == "void") {
+			return CxxForm(depth == 0 ? CxxFormKind.Nothing : CxxFormKind.Number, depth == 0 ? "void" : "uint64_t", depth == 0 ? "" : "u64", "readU64At", false, false, type.text);
+		}
+		if (type.text == "const char *") {
+			return CxxForm(CxxFormKind.Letters, "const char *", "string", "", false, false, type.text);
+		}
+		if (depth > 1 || type.kind == CxxTypeKind.Moved) {
+			return self.unknown(type);
+		}
+		if (self.wanted.words("cxx_text").has(plain)) {
+			return canBeNull ? self.unknown(type) : CxxForm(CxxFormKind.Text, isAddress ? f"const {plain} *" : plain, "string", plain, isAddress, false, type.text);
+		}
+		for each in self.wanted.words("cxx_sets") {
+			if (plain.startsWith(f"{each}<") && depth == 0) {
+				return CxxForm(CxxFormKind.Number, "int32_t", "i32", "readI32At", false, false, type.text);
+			}
+		}
+		if (number != null) {
+			bool isFlag = number.btrc == "bool";
+			return depth > 0 ? self.unknown(type) : CxxForm(isFlag ? CxxFormKind.Flag : CxxFormKind.Number, number.c, number.btrc, number.read, false, false, type.text);
+		}
+		if (self.questions.enums.has(plain)) {
+			CxxFacts facts = CxxFacts(self.answers.numbers(f"btrcS{use.number}"));
+			return depth > 0 || facts.size != 4 ? self.unknown(type) : CxxForm(CxxFormKind.Enum, "int32_t", nameOf(plain), plain, false, false, type.text);
+		}
+		if (!self.questions.classes.has(plain)) {
+			return self.unknown(type);
+		}
+		CxxFacts facts = self.factsOf(plain);
+		if (facts.isObject) {
+			return depth == 0 ? self.unknown(type) : CxxForm(CxxFormKind.Object, "uint64_t", nameOf(plain), plain, true, canBeNull, type.text);
+		}
+		if (self.isRecord(plain)) {
+			bool isGiven = depth == 0 || type.isToConst && !canBeNull;
+			return isGiven ? CxxForm(CxxFormKind.Record, isAddress ? f"const {nameOf(plain)} *" : nameOf(plain), nameOf(plain), plain, isAddress, false, type.text) : self.unknown(type);
+		}
+		return CxxForm(CxxFormKind.Value, "uint64_t", nameOf(plain), plain, isAddress, canBeNull, type.text);
+	}
+
+	private CxxForm unknown(CxxType type) {
+		return CxxForm(CxxFormKind.Unknown, "uint64_t", "u64", "", type.depth > 0, type.kind == CxxTypeKind.Pointer, type.text);
+	}
+
+	/// Whether objects of a class are a few numbers, which C has at the same places. The compiler said where each is.
+	public bool isRecord(string name) {
+		if (self.records.has(name)) {
+			return true;
+		}
+		CxxFacts facts = self.factsOf(name);
+		CxxKnown? known = self.questions.classes[name];
+		if (known == null || !facts.isPlain || facts.hasTable || known.fields.isEmpty) {
+			return false;
+		}
+		Vector<string> parts = [];
+		i64 end = 0;
+		for (i64 i = 0; i < known.fields.length; i += 1) {
+			CxxForm form = self.of(known.fields[i]);
+			var (size, align) = self.spaceOf(form);
+			end = (end + align - 1) / Math.max(align, 1) * align;
+			if (size == 0 || self.answers.field(known.fields[i].number) != end) {
+				return false;
+			}
+			end += size;
+			parts.push(f"{form.c} {known.made.fields[i].name};");
+		}
+		if ((end + facts.align - 1) / facts.align * facts.align != facts.size) {
+			return false;
+		}
+		self.records[name] = f"typedef struct {nameOf(name)} \{ {string.join(parts, " ")} \} {nameOf(name)};";
+		return true;
+	}
+
+	/// The size and the alignment of a field in C, or zeros for one that no record has.
+	private (i64, i64) spaceOf(CxxForm form) {
+		if (form.kind == CxxFormKind.Record && !form.isAddress) {
+			CxxFacts facts = self.factsOf(form.name);
+			return (facts.size, facts.align);
+		}
+		if (form.kind == CxxFormKind.Enum) {
+			return (4, 4);
+		}
+		if (form.kind == CxxFormKind.Number || form.kind == CxxFormKind.Flag) {
+			i64 size = self.sizeOf(form.name);
+			return (size, size);
+		}
+		return (0, 0);
+	}
+
+	/// The size of a number, by the function that reads it.
+	public i64 sizeOf(string read) {
+		for _name, each in self.numbers {
+			if (each.read == read) {
+				return each.size;
+			}
+		}
+		return 0;
+	}
+}
+
+/// The name in btrc and in C: `QtAlignmentFlag` for `Qt::AlignmentFlag`.
+public string nameOf(string name) {
+	return string.join(name.split("::").map<string>(capital), "");
+}
+
+public string capital(string name) {
+	return name == "" ? "" : f"{name.slice(0, 1).toUpperASCII()}{name.sliceFrom(1)}";
+}
+
+/// A name with a small first letter: `qWidget` for `QWidget`, and `x` for `X`.
+public string small(string name) {
+	return name == "" ? "" : f"{name.slice(0, 1).toLowerASCII()}{name.sliceFrom(1)}";
+}
+
+/// The name of a parameter in btrc, which can't be one of its words.
+public string parameterName(string name, i64 place) {
+	string plain = name.endsWith("_") ? name.slice(0, name.length - 1) : name;
+	switch (plain) {
+		case "": return f"value{place}";
+		case "in", "default", "string", "self", "case", "class", "enum", "func", "object", "override", "static", "const", "is", "as", "null", "super", "throw", "var", "extends", "import", "qt":
+			return f"{plain}{place}";
+		default: return small(plain);
+	}
+}

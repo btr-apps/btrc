@@ -1,0 +1,284 @@
+//! CxxNames: the types in the names that a C++ compiler gives to functions, by the rules of the Itanium C++ ABI, which GCC and clang
+//! follow on Linux, macOS and Android. `_ZN7QWidget6resizeERK5QSize` is `QWidget::resize(const QSize &)`.
+
+import Library.Core.Bytes.ASCII;
+
+public enum CxxTypeKind { Named, Const, Pointer, Reference, Moved }
+
+/// A type as the compiler sees it, without the other names that the headers have for it.
+public class CxxType {
+	public const CxxTypeKind kind;
+	/// The name of a type that is no pointer, reference or constant: `QFlags<Qt::AlignmentFlag>`.
+	public const string name;
+	/// What a pointer or a reference leads to, or what is constant.
+	public const CxxType? inner;
+
+	public CxxType(CxxTypeKind kind, string name, CxxType? inner = null) {
+		self.kind = kind;
+		self.name = name;
+		self.inner = inner;
+	}
+
+	/// The type as C++ has it.
+	public string text {
+		get {
+			CxxType? inner = self.inner;
+			string within = inner == null ? self.name : inner.text;
+			string gap = within.endsWith("*") ? "" : " ";
+			switch (self.kind) {
+				case CxxTypeKind.Named: return within;
+				case CxxTypeKind.Const: return within.endsWith("*") ? f"{within}const" : f"const {within}";
+				case CxxTypeKind.Pointer: return f"{within}{gap}*";
+				case CxxTypeKind.Reference: return f"{within}{gap}&";
+				case CxxTypeKind.Moved: return f"{within}{gap}&&";
+			}
+		}
+	}
+
+	/// The type without `const`, pointers and references.
+	public string plain {
+		get {
+			CxxType? inner = self.inner;
+			return inner == null ? self.name : inner.plain;
+		}
+	}
+
+	/// How many pointers and references there are to follow.
+	public i64 depth {
+		get {
+			CxxType? inner = self.inner;
+			return inner == null ? 0 : inner.depth + (self.kind == CxxTypeKind.Const ? 0 : 1);
+		}
+	}
+
+	/// Whether what the pointer or reference leads to can't be changed.
+	public bool isToConst {
+		get {
+			CxxType? inner = self.inner;
+			return self.kind != CxxTypeKind.Const && inner != null && inner.kind == CxxTypeKind.Const;
+		}
+	}
+}
+
+/// The names of C++'s own types, by their letters.
+string ownType(string letters) {
+	switch (letters) {
+		case "v": return "void";
+		case "b": return "bool";
+		case "w": return "wchar_t";
+		case "c": return "char";
+		case "a": return "signed char";
+		case "h": return "unsigned char";
+		case "s": return "short";
+		case "t": return "unsigned short";
+		case "i": return "int";
+		case "j": return "unsigned int";
+		case "l": return "long";
+		case "m": return "unsigned long";
+		case "x": return "long long";
+		case "y": return "unsigned long long";
+		case "n": return "__int128";
+		case "o": return "unsigned __int128";
+		case "f": return "float";
+		case "d": return "double";
+		case "e": return "long double";
+		case "z": return "...";
+		case "Dn": return "std::nullptr_t";
+		case "Du": return "char8_t";
+		case "Ds": return "char16_t";
+		case "Di": return "char32_t";
+		default: return "";
+	}
+}
+
+/// What stands for a name of the standard library, by the letter after `S`, or "".
+string shortName(u8 letter) {
+	switch (letter) {
+		case 't': return "std";
+		case 'a': return "std::allocator";
+		case 'b': return "std::basic_string";
+		case 's': return "std::string";
+		case 'i': return "std::istream";
+		case 'o': return "std::ostream";
+		case 'd': return "std::iostream";
+		default: return "";
+	}
+}
+
+public class CxxNames {
+	private const string text;
+	private i64 at = 0;
+	/// What `S_`, `S0_` and so on stand for.
+	private const Vector<CxxType> seen = [];
+
+	private CxxNames(string text) {
+		self.text = text;
+	}
+
+	/// The type that the compiler was asked for with `BtrcType<T>`, from the name of what it knows of it.
+	public static CxxType asked(string symbol) {
+		CxxNames names = CxxNames(symbol);
+		string start = "_ZTI8BtrcTypeI";
+		if (!symbol.startsWith(start)) {
+			throw FormatError(f"'{symbol}' isn't the name of a type that was asked for");
+		}
+		names.at = start.length;
+		names.seen.push(CxxType(CxxTypeKind.Named, "BtrcType"));
+		return names.type();
+	}
+
+	/// The parameters of the function with this name.
+	public static Vector<CxxType> parametersOf(string symbol) {
+		CxxNames names = CxxNames(symbol);
+		names.at = 2;
+		names.named(true);
+		Vector<CxxType> types = [];
+		while (names.at < symbol.length && names.byte() != '.' && names.byte() != '@') {
+			types.push(names.type());
+		}
+		if (types.length == 1 && types[0].text == "void") {
+			types.clear();
+		}
+		return types;
+	}
+
+	private u8 byte() {
+		if (self.at >= self.text.length) {
+			throw FormatError(f"the name '{self.text}' ends too early");
+		}
+		return self.text.byteAt(self.at);
+	}
+
+	private CxxType keep(CxxType type) {
+		self.seen.push(type);
+		return type;
+	}
+
+	private CxxType type() {
+		u8 first = self.byte();
+		CxxTypeKind? around = null;
+		switch (first) {
+			case 'P': around = CxxTypeKind.Pointer;
+			case 'R': around = CxxTypeKind.Reference;
+			case 'O': around = CxxTypeKind.Moved;
+			case 'K': around = CxxTypeKind.Const;
+			default: around = null;
+		}
+		if (around != null) {
+			self.at += 1;
+			return self.keep(CxxType(around, "", self.type()));
+		}
+		if (first == 'F' || first == 'A' || first == 'M' || first == 'V') {
+			throw FormatError(f"a function, an array or a volatile type in '{self.text}'");
+		}
+		if (first == 'N' || first == 'S' || ASCII.isDigit(first)) {
+			return self.named(false);
+		}
+		i64 length = first == 'D' ? 2 : 1;
+		string own = ownType(self.text.slice(self.at, Math.min(self.at + length, self.text.length)));
+		if (own == "") {
+			throw FormatError(f"nothing is known of '{self.text.sliceFrom(self.at)}' in '{self.text}'");
+		}
+		self.at += length;
+		return CxxType(CxxTypeKind.Named, own);
+	}
+
+	/// One name, such as `QWidget`, `C1` for a constructor or `aS` for an operator.
+	private string part() {
+		u8 first = self.byte();
+		if (ASCII.isDigit(first)) {
+			i64 length = 0;
+			while (ASCII.isDigit(self.byte())) {
+				length = length * 10 + i64(self.byte() - '0');
+				self.at += 1;
+			}
+			self.at += length;
+			return self.text.slice(self.at - length, self.at);
+		}
+		self.at += first == 'L' ? 1 : 2;
+		return first == 'L' ? self.part() : self.text.slice(self.at - 2, self.at);
+	}
+
+	/// What an `S` stands for, or `null` for the namespace `std`.
+	private CxxType? known() {
+		self.at += 1;
+		u8 next = self.byte();
+		self.at += 1;
+		string short = shortName(next);
+		if (short != "") {
+			return short == "std" ? null : CxxType(CxxTypeKind.Named, short);
+		}
+		i64 number = 0;
+		bool isFirst = next == '_';
+		while (next != '_') {
+			number = number * 36 + i64(ASCII.isDigit(next) ? next - '0' : next - 'A' + 10);
+			next = self.byte();
+			self.at += 1;
+		}
+		return self.seen[isFirst ? 0 : number + 1];
+	}
+
+	/// The name of a class, an enum or, with `isFunction`, of a function, whose whole name nothing can stand for later.
+	private CxxType named(bool isFunction) {
+		bool isNested = self.byte() == 'N';
+		self.at += isNested ? 1 : 0;
+		while (isNested && (self.byte() == 'K' || self.byte() == 'V' || self.byte() == 'R' || self.byte() == 'O')) {
+			self.at += 1; // the object of the function is constant
+		}
+		string name = "";
+		CxxType? whole = null;
+		bool isKnown = false;
+		bool isEnd = false;
+		while (!isEnd) {
+			u8 next = self.byte();
+			if (next == 'S') {
+				CxxType? stands = self.known();
+				name = stands == null ? "std" : stands.text;
+				whole = stands;
+				isKnown = true;
+				if (stands == null && !isNested) {
+					continue; // `std::` before one name
+				}
+			} else if (next == 'I') {
+				string within = self.arguments();
+				name = f"{name}<{within}>";
+				isKnown = false;
+			} else {
+				string part = self.part();
+				name = name == "" ? part : f"{name}::{part}";
+				isKnown = false;
+			}
+			isEnd = isNested ? self.byte() == 'E' : self.at >= self.text.length || self.byte() != 'I';
+			if (!isKnown) {
+				CxxType made = CxxType(CxxTypeKind.Named, name);
+				whole = made;
+				if (!(isEnd && isFunction)) {
+					self.seen.push(made);
+				}
+			}
+		}
+		self.at += isNested ? 1 : 0;
+		return whole || CxxType(CxxTypeKind.Named, name);
+	}
+
+	private string arguments() {
+		self.at += 1;
+		Vector<string> texts = [];
+		while (self.byte() != 'E') {
+			u8 next = self.byte();
+			if (next == 'L') {
+				i64 end = self.text.indexOf("E", self.at);
+				texts.push(self.text.slice(self.at + 2, end));
+				self.at = end + 1;
+			} else if (next == 'J') {
+				texts.push(self.arguments());
+			} else if (next == 'X') {
+				throw FormatError(f"a calculation in '{self.text}'");
+			} else {
+				texts.push(self.type().text);
+			}
+		}
+		self.at += 1;
+		return string.join(texts, ", ");
+	}
+}

@@ -1,0 +1,366 @@
+//! CxxQuestions: what a binding of a C++ library asks the C++ compiler about, as a file of C++ that says it.
+//!
+//! The headers don't say how large an object is, where a class has its functions, or what a type really is, and nothing here guesses.
+//! The compiler makes assembly text of the file, and `CxxAnswers` finds each answer in it by its letter and number. Where the headers
+//! were read wrong, the file doesn't compile: a pointer to a function has its exact parameters and its result in its type.
+
+import DeclarationReaders.{CxxHeaders, Declarations};
+
+/// What each file of questions begins with.
+const string[27] PRELUDE = [
+	"#include <new>",
+	"#include <type_traits>",
+	"#include <typeinfo>",
+	"#include <utility>",
+	"#define KEEP __attribute__((used))",
+	"template <class T> struct BtrcType {};",
+	"template <int N> struct BtrcTag {};",
+	"template <class T> using BtrcPlain = std::remove_cv_t<std::remove_pointer_t<std::remove_reference_t<T>>>;",
+	"template <class T, class = void> struct BtrcSize {",
+	"\tstatic constexpr long size = 0, align = 0, plain = 0, enumeration = std::is_enum_v<T>, object = 0, virtuals = 0, copies = 0, moves = 0;",
+	"};",
+	"template <class T> struct BtrcSize<T, std::void_t<decltype(sizeof(T))>> {",
+	"\tstatic constexpr long size = sizeof(T), align = alignof(T), enumeration = std::is_enum_v<T>, object = std::is_class_v<T>;",
+	"\tstatic constexpr long copies = std::is_copy_constructible_v<T>, moves = std::is_move_constructible_v<T>;",
+	"\tstatic constexpr long virtuals = std::is_polymorphic_v<T>;",
+	"\t// What decides whether a value goes in registers: a copy, a move and an end that are only bytes.",
+	"\tstatic constexpr long plain = std::is_trivially_destructible_v<T> && (copies || moves)",
+	"\t\t&& (!copies || std::is_trivially_copy_constructible_v<T>) && (!moves || std::is_trivially_move_constructible_v<T>);",
+	"};",
+	"#define FACT(NAME, ...) BtrcSize<__VA_ARGS__>::NAME",
+	"#define FACTS(...) FACT(size, __VA_ARGS__), FACT(align, __VA_ARGS__), FACT(plain, __VA_ARGS__), FACT(enumeration, __VA_ARGS__), FACT(object, __VA_ARGS__), FACT(virtuals, __VA_ARGS__)",
+	"template <class T> constexpr long btrcLong(const T &value) {",
+	"\tif constexpr (std::is_class_v<T>) return static_cast<long>(static_cast<int>(value)); else return static_cast<long>(value);",
+	"}",
+	"template <int N, class C> KEEP void btrcEnd(C *at) { if constexpr (std::is_destructible_v<C>) at->C::~C(); }",
+	"template <int N, class C> KEEP void btrcCopy(void *at, const C *from) { if constexpr (std::is_copy_constructible_v<C> && !std::is_abstract_v<C>) new (at) C(*from); }",
+	"template <int N, auto M> struct BtrcField { KEEP static constexpr auto btrcAt = M; };",
+];
+
+/// A name in `symbols`: `QWidget.show`, `QPainter.drawText(QPointF, QString) as drawTextAt`, `override QWidget.paintEvent` or `QSize`.
+public class CxxSymbol {
+	public const string text;
+	/// The class, or "" for a function outside of one.
+	public const string owner;
+	/// The function, or "" for a class or an enum itself.
+	public const string member;
+	/// The types that choose one of several functions, or `null` if the name has none.
+	public const string? types;
+	/// The name in btrc, or "".
+	public const string alias;
+	/// Whether classes of btrc can have a function in its place.
+	public const bool isReplaced;
+
+	public CxxSymbol(string text) {
+		self.text = text;
+		i64 named = text.lastIndexOf(" as ");
+		self.alias = named < 0 ? "" : text.sliceFrom(named + 4).trim();
+		string rest = (named < 0 ? text : text.slice(0, named)).trim();
+		bool isReplaced = rest.startsWith("override ");
+		self.isReplaced = isReplaced;
+		rest = isReplaced ? rest.sliceFrom(9).trim() : rest;
+		i64 open = rest.indexOf("(");
+		self.types = open < 0 ? null : string.join(rest.slice(open + 1, rest.lastIndexOf(")")).split(" ").filter((each) => each != "const"), "").replace("&", "");
+		string name = open < 0 ? rest : rest.slice(0, open).trim();
+		i64 dot = name.lastIndexOf(".");
+		self.owner = dot < 0 && open < 0 ? name : name.slice(0, Math.max(dot, 0));
+		self.member = dot < 0 && open < 0 ? "" : name.sliceFrom(dot + 1);
+	}
+}
+
+/// A type that a function has, with the numbers of its questions.
+public class CxxUse {
+	/// As the headers write it.
+	public const string text;
+	public const i64 number;
+	/// The class or enum that the headers have for it, or "".
+	public const string name;
+	/// Whether the compiler was asked for the number that a default value is.
+	public bool hasValue = false;
+
+	public CxxUse(string text, i64 number, string name) {
+		self.text = text;
+		self.number = number;
+		self.name = name;
+	}
+}
+
+/// A function that the binding has.
+public class CxxChosen {
+	public const CxxSymbol symbol;
+	public const CxxFunction function;
+	public const i64 number;
+	public CxxUse? result = null;
+	public Vector<CxxUse> parameters = [];
+	/// Whether it has a parameter that only the library itself can give, so that its type can't be checked.
+	public bool isHidden = false;
+
+	public CxxChosen(CxxSymbol symbol, CxxFunction function, i64 number) {
+		self.symbol = symbol;
+		self.function = function;
+		self.number = number;
+	}
+}
+
+/// A class that the binding has, for a name in `symbols`, a parameter, a result or because another one extends it.
+public class CxxKnown {
+	public const CxxClass made;
+	public const i64 number;
+	/// The numbers of the questions for its public bases, in the order of the class, and for its fields.
+	public const Vector<i64> bases = [];
+	public const Vector<CxxUse> fields = [];
+	public const Vector<string> lines = [];
+
+	public CxxKnown(CxxClass made, i64 number) {
+		self.made = made;
+		self.number = number;
+	}
+}
+
+public class CxxQuestions {
+	public const CxxHeaders headers;
+	public const Vector<CxxChosen> chosen = [];
+	public const Map<string, CxxKnown> classes = {};
+	/// The enums that the binding has, each with the number of its question.
+	public const Map<string, i64> enums = {};
+	private const Wanted wanted;
+	private const Vector<string> last = [];
+	private i64 count = 0;
+
+	public CxxQuestions(CxxHeaders headers, Wanted wanted) {
+		self.headers = headers;
+		self.wanted = wanted;
+		for name in wanted.names {
+			CxxSymbol symbol = CxxSymbol(name);
+			if (symbol.member != "") {
+				self.choose(symbol);
+			} else if (headers.classes.has(symbol.owner)) {
+				self.classNamed(symbol.owner);
+			} else if (headers.enums.has(symbol.owner)) {
+				self.enumNamed(symbol.owner, self.last, name, false);
+			} else {
+				throw FormatError(f"the headers have no '{name}'");
+			}
+		}
+	}
+
+	private i64 next() {
+		self.count += 1;
+		return self.count;
+	}
+
+	/// Adds a question. An error of the compiler in it names `reason`, a symbol of the manifest, as its file.
+	private void ask(Vector<string> lines, string reason, string question) {
+		lines.push(f"#line 1 \"{reason.replace("\"", "'")}\"");
+		lines.push(question);
+	}
+
+	private void choose(CxxSymbol symbol) {
+		CxxClass? owner = self.headers.classes[symbol.owner];
+		if (owner == null && symbol.owner != "") {
+			throw FormatError(f"the headers have no class '{symbol.owner}', which '{symbol.text}' needs");
+		}
+		Vector<CxxFunction> named = (owner == null ? self.headers.functions : owner.functions).filter((each) => each.name == symbol.member && !each.isDeleted);
+		if (named.isEmpty) {
+			string above = owner == null ? "" : self.ownerAbove(owner, symbol.member);
+			throw FormatError(above == "" ? f"the headers have no '{symbol.text}'" : f"'{symbol.member}' is a function of '{above}', not of '{symbol.owner}'");
+		}
+		string? types = symbol.types;
+		Vector<CxxFunction> fitting = types == null ? named : named.filter((each) => each.signature == types);
+		// Two functions with the same parameters differ in `const`, and the one for a constant object is for every object.
+		Vector<CxxFunction> best = fitting.length > 1 && fitting.filter((each) => each.signature != fitting[0].signature).isEmpty ? fitting.filter((each) => each.isConst) : fitting;
+		if (best.length != 1) {
+			string all = string.join(named.map<string>((each) => f"{each.name}({each.signature})"), ", ");
+			throw FormatError(f"'{symbol.text}' has to say which function it is: {all}");
+		}
+		CxxFunction function = best[0];
+		if (function.trouble != "") {
+			throw FormatError(f"'{symbol.text}' can't be bound: {function.trouble}");
+		}
+		if (symbol.isReplaced && !function.isVirtual) {
+			throw FormatError(f"'{symbol.text}': C++ has no way to replace this function, which isn't virtual");
+		}
+		i64 number = self.next();
+		CxxChosen made = CxxChosen(symbol, function, number);
+		CxxKnown? known = owner == null ? null : self.classNamed(owner.name);
+		Vector<string> lines = known == null ? self.last : known.lines;
+		if (!function.isConstructor) {
+			made.result = self.use(lines, symbol, owner, function.result);
+		}
+		for each in function.parameters {
+			if (self.wanted.words("cxx_hidden").has(each.type)) {
+				made.isHidden = true;
+			} else {
+				CxxUse use = self.use(lines, symbol, owner, each.type);
+				made.parameters.push(use);
+				bool isPlain = each.value == "" || each.value.contains("nullptr") || each.value.contains("::nullopt") || self.headers.classes.has(use.name) || each.type.contains("*");
+				if (!isPlain && each.value.parseF64() == null) {
+					use.hasValue = true;
+					string kept = owner == null ? "KEEP extern const" : "KEEP static constexpr";
+					self.ask(lines, symbol.text, f"{kept} long btrcV{use.number}[] = \{ btrcLong<BtrcPlain<{each.type}>>({each.value}) \};");
+				}
+			}
+		}
+		if (made.isHidden) {
+			self.chosen.push(made);
+			return;
+		}
+		string types2 = string.join(function.parameters.map<string>((each) => each.type), ", ");
+		if (owner == null || known == null) {
+			self.ask(lines, symbol.text, f"KEEP extern {function.result} (*const btrcF{number})({types2}) = &{function.name};");
+		} else if (function.isConstructor) {
+			Vector<string> given = [];
+			Vector<string> passed = [];
+			for (i64 i = 0; i < function.parameters.length; i += 1) {
+				given.push(f", {function.parameters[i].type} a{i}");
+				passed.push(f"static_cast<{function.parameters[i].type} &&>(a{i})");
+			}
+			self.ask(lines, symbol.text, f"KEEP Btrc_{known.number}(BtrcTag<{number}>{string.join(given, "")}) : {owner.name}({string.join(passed, ", ")}) \{\}");
+		} else {
+			string scope = function.isStatic ? "" : f"{owner.name}::";
+			self.ask(lines, symbol.text, f"KEEP static constexpr {function.result} ({scope}*btrcF{number})({types2}){function.isConst ? " const" : ""} = &Btrc_{known.number}::{function.name};");
+		}
+		self.chosen.push(made);
+	}
+
+	/// The name of the class that `owner` has the function `member` from, or "".
+	private string ownerAbove(CxxClass owner, string member) {
+		for base in owner.bases {
+			CxxClass? above = self.headers.classes[self.nameIn(owner.name, base)];
+			if (above == null) {
+				continue;
+			}
+			string found = above.functions.filter((each) => each.name == member).isEmpty ? self.ownerAbove(above, member) : above.name;
+			if (found != "") {
+				return found;
+			}
+		}
+		return "";
+	}
+
+	/// The class or enum that `type` names in the class `scope`, its bases, and what they are in, or "".
+	private string nameIn(string scope, string type) {
+		string plain = string.join(type.split(" ").filter((word) => word != "const" && word != "&" && word != "&&" && word != "*"), "");
+		string around = scope;
+		bool isLast = false;
+		while (!isLast) {
+			isLast = around == "";
+			string name = isLast ? plain : f"{around}::{plain}";
+			if (self.headers.classes.has(name) || self.headers.enums.has(name)) {
+				return name;
+			}
+			for base in self.headers.classes[around].bases || [] {
+				string above = base == plain || base == around ? "" : self.nameIn(base, plain);
+				if (above != "") {
+					return above;
+				}
+			}
+			i64 end = around.lastIndexOf("::");
+			around = end < 0 ? "" : around.slice(0, end);
+		}
+		return "";
+	}
+
+	/// Asks what a type is.
+	private CxxUse use(Vector<string> lines, CxxSymbol symbol, CxxClass? owner, string type) {
+		string name = self.nameIn(owner.name || "", type);
+		CxxUse made = CxxUse(type, self.next(), name);
+		string kept = owner == null ? "KEEP extern const" : "KEEP static constexpr";
+		self.ask(lines, symbol.text, f"{kept} std::type_info const *{owner == null ? "const " : ""}btrcT{made.number} = &typeid(BtrcType<{type}>);");
+		self.ask(lines, symbol.text, f"{kept} long btrcS{made.number}[] = \{ FACTS(BtrcPlain<{type}>) \};");
+		if (self.headers.classes.has(name)) {
+			self.classNamed(name);
+		} else if (name != "") {
+			self.enumNamed(name, lines, symbol.text, owner != null);
+		}
+		return made;
+	}
+
+	private void enumNamed(string name, Vector<string> lines, string reason, bool isInside) {
+		CxxEnum? found = self.headers.enums[name];
+		if (found == null || self.enums.has(name)) {
+			return;
+		}
+		i64 number = self.next();
+		self.enums[name] = number;
+		string values = string.join(found.values.map<string>((each) => f"static_cast<long>({name}::{each})"), ", ");
+		self.ask(lines, reason, f"{isInside ? "KEEP static constexpr" : "KEEP extern const"} long btrcE{number}[] = \{ {values} \};");
+	}
+
+	private CxxKnown? classNamed(string name) {
+		CxxKnown? known = self.classes[name];
+		CxxClass? found = self.headers.classes[name];
+		if (known != null || found == null) {
+			return known;
+		}
+		i64 number = self.next();
+		CxxKnown made = CxxKnown(found, number);
+		self.classes[name] = made;
+		string root = self.oneOf("cxx_object");
+		string moved = self.oneOf("cxx_moved");
+		string moves = moved == "" ? "0" : f"{moved}<{name}>::isRelocatable";
+		string isObject = root == "" ? "0" : f"std::is_base_of_v<{root}, {name}>";
+		self.ask(self.last, name, f"KEEP extern const long btrcA{number}[] = \{ FACTS({name}), {isObject}, std::is_abstract_v<{name}>, {moves} \};");
+		self.ask(self.last, name, f"template void btrcEnd<{number}, {name}>({name} *);");
+		self.ask(self.last, name, f"template void btrcCopy<{number}, {name}>(void *, const {name} *);");
+		for base in found.bases {
+			string above = self.nameIn(name, base);
+			if (self.classNamed(above) != null) {
+				i64 place = self.next();
+				made.bases.push(place);
+				self.ask(self.last, name, f"KEEP extern const long btrcB{place} = (char *)static_cast<{above} *>(({name} *)0x10000) - (char *)0x10000;");
+			}
+		}
+		if (!found.hasOtherFields && found.bases.isEmpty) {
+			for each in found.fields {
+				CxxUse use = CxxUse(each.type, self.next(), self.nameIn(name, each.type));
+				made.fields.push(use);
+				// Only an explicit instantiation may name a private field.
+				self.ask(self.last, name, f"template struct BtrcField<{use.number}, &{name}::{each.name}>;");
+			}
+		}
+		return made;
+	}
+
+	/// The only word that the convention has for a role, or "".
+	private string oneOf(string role) {
+		for word in self.wanted.words(role) {
+			return word;
+		}
+		return "";
+	}
+
+	/// The file for the compiler. The lines that include the headers stand before it.
+	public string text() {
+		Vector<string> lines = ["#line 1 \"the questions of btrc-build\""];
+		for line in PRELUDE {
+			lines.push(line);
+		}
+		for name, known in self.classes {
+			if (known.made.isFinal) {
+				if (!known.lines.isEmpty) {
+					throw FormatError(f"'{name}' is final, and its functions can't be bound yet");
+				}
+				continue;
+			}
+			lines.push(f"struct Btrc_{known.number} : {name} \{");
+			for line in known.lines {
+				lines.push(line);
+			}
+			lines.push(f"virtual void btrcKey();\n\};\nvoid Btrc_{known.number}::btrcKey() \{\}");
+		}
+		lines.push("extern \"C\" {");
+		string version = self.oneOf("cxx_version");
+		if (version != "") {
+			lines.push(f"KEEP extern const char btrcV0[] = {version};");
+		}
+		lines.push("}");
+		for line in self.last {
+			lines.push(line);
+		}
+		for fact in self.wanted.words("cxx_facts") {
+			lines.push(f"static_assert({fact}, \"Library.Interop.Qt relies on this\");");
+		}
+		return f"{string.join(lines, "\n")}\n";
+	}
+}

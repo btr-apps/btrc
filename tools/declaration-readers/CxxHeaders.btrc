@@ -33,6 +33,8 @@ public class CxxFunction {
 	public bool isDeleted = false;
 	/// Whether an object tells others with it that something has happened, as the convention's mark says.
 	public bool isSignal = false;
+	/// Whether the headers have what it does, so that the library may not have it.
+	public bool isInHeaders = false;
 	/// Why a binding can't have it, or "".
 	public string trouble = "";
 
@@ -52,6 +54,10 @@ public class CxxClass {
 	/// The classes that are named as its public bases.
 	public const Vector<string> bases = [];
 	public const Vector<CxxFunction> functions = [];
+	/// What an object has in memory beside its bases: each name with its type.
+	public const Vector<CxxParameter> fields = [];
+	/// Whether there is something else in it, such as an array or a union, or a field of a few bits.
+	public bool hasOtherFields = false;
 	/// Whether no class can have it as its base.
 	public bool isFinal = false;
 
@@ -128,6 +134,8 @@ public class CxxHeaders {
 	public const Map<string, CxxEnum> enums = {};
 	/// The functions outside of classes.
 	public const Vector<CxxFunction> functions = [];
+	/// The functions of classes that the headers define outside of the class.
+	public const Set<string> defined = Set<string>();
 	private const CxxTokens tokens;
 	private const Vector<string> words;
 	/// The words after `public` that mark signals.
@@ -179,8 +187,8 @@ public class CxxHeaders {
 				at = self.classAt(prefix, at, end, access != CxxAccess.Private);
 			} else {
 				i64 next = self.after(at, end);
-				if (word != "friend" && access != CxxAccess.Private) {
-					self.function(owner == null ? "" : owner.name, prefix, owner, access, isSignal, at, next);
+				if (word != "friend") {
+					self.member(prefix, owner, access, isSignal, at, next);
 				}
 				at = next;
 			}
@@ -301,7 +309,14 @@ public class CxxHeaders {
 				self.structScope(made, body + 1, close);
 			}
 		}
-		return self.afterStatement(close + 1, end);
+		i64 next = self.afterStatement(close + 1, end);
+		if (next > close + 2 && prefix.endsWith("::")) { // a field whose type stands before it
+			CxxClass? around = self.classes[prefix.slice(0, prefix.length - 2)];
+			if (around != null) {
+				around.hasOtherFields = true;
+			}
+		}
+		return next;
 	}
 
 	/// The body of a struct, which begins with public declarations.
@@ -331,7 +346,7 @@ public class CxxHeaders {
 			} else {
 				i64 next = self.after(at, end);
 				if (word != "friend") {
-					self.function(made.name, "", made, CxxAccess.Public, false, at, next);
+					self.member("", made, CxxAccess.Public, false, at, next);
 				}
 				at = next;
 			}
@@ -398,12 +413,48 @@ public class CxxHeaders {
 		return self.afterStatement(close + 1, end);
 	}
 
-	/// Reads the declaration from `start` to `end` if it's one of a function.
-	private void function(string ownerName, string prefix, CxxClass? owner, CxxAccess access, bool isSignal, i64 start, i64 end) {
+	/// Reads the declaration of a function or a field from `start` to `end`.
+	private void member(string prefix, CxxClass? owner, CxxAccess access, bool isSignal, i64 start, i64 end) {
 		i64 open = self.parametersOf(start, end);
-		if (open == 0) {
+		if (open > 0 && access != CxxAccess.Private) {
+			self.function(prefix, owner, access, isSignal, start, open, end);
+		} else if (open == 0 && owner != null) {
+			self.field(owner, start, end);
+		}
+	}
+
+	private void field(CxxClass owner, i64 start, i64 end) {
+		Vector<string> type = [];
+		i64 at = start;
+		while (at < end && self.words[at] != ";" && self.words[at] != "=" && self.words[at] != "{") {
+			string word = self.words[at];
+			if (word == "static" || word == "Q_OBJECT") {
+				return;
+			}
+			if (word == "[" && self.wordAt(at + 1) == "[") {
+				at = self.tokens.ends[at] + 1;
+				continue;
+			}
+			if (word == ":" || word == "," || word == "[" || word == "(") {
+				owner.hasOtherFields = true;
+				return;
+			}
+			if (!isPlainWord(word)) {
+				type.push(word);
+			}
+			at += 1;
+		}
+		if (type.length < 2) {
 			return;
 		}
+		CxxParameter field = CxxParameter();
+		field.name = type[type.length - 1];
+		type.pop();
+		field.type = string.join(type, " ");
+		owner.fields.push(field);
+	}
+
+	private void function(string prefix, CxxClass? owner, CxxAccess access, bool isSignal, i64 start, i64 open, i64 end) {
 		i64 first = open - 1;
 		string name = self.words[first];
 		for (i64 i = start; i < open; i += 1) {
@@ -414,10 +465,15 @@ public class CxxHeaders {
 			}
 		}
 		bool isDestructor = first > start && self.words[first - 1] == "~";
-		if (first > start && self.words[first - 1] == "::") {
-			return; // what is declared elsewhere gets its body here
+		if (first > start && self.words[first - 1] == "::") { // what is declared elsewhere gets its body here
+			i64 from = first;
+			while (from >= start + 2 && self.words[from - 1] == "::") {
+				from -= 2;
+			}
+			self.defined.add(f"{prefix}{string.join(self.words.slice(from, first + 1), "")}");
+			return;
 		}
-		CxxFunction made = CxxFunction(owner == null ? "" : ownerName, isDestructor ? f"~{name}" : (owner == null ? f"{prefix}{name}" : name));
+		CxxFunction made = CxxFunction(owner == null ? "" : owner.name, isDestructor ? f"~{name}" : (owner == null ? f"{prefix}{name}" : name));
 		made.access = access;
 		made.isSignal = isSignal;
 		i64 last = isDestructor ? first - 1 : first;
@@ -461,7 +517,7 @@ public class CxxHeaders {
 				}
 				return open < end ? open : 0;
 			}
-			if (word == ";" || word == "=" || word == "\{" || word == ":") {
+			if (word == ";" || word == "=" || word == "{" || word == ":") {
 				return 0;
 			}
 			if (word == "(") {
@@ -538,15 +594,18 @@ public class CxxHeaders {
 				made.isVirtual = true;
 			} else if (word == "->") {
 				i64 from = at + 1;
-				while (at < end && self.words[at] != "\{" && self.words[at] != ";") {
+				while (at < end && self.words[at] != "{" && self.words[at] != ";") {
 					at += 1;
 				}
+				made.isInHeaders = self.wordAt(at) == "{";
 				made.result = string.join(self.words.slice(from, at), " ");
 				return;
 			} else if (word == "=") {
 				made.isDeleted = self.wordAt(at + 1) == "delete";
+				made.isInHeaders = self.wordAt(at + 1) == "default";
 				return;
-			} else if (word == "\{" || word == ";" || word == ":") {
+			} else if (word == "{" || word == ";" || word == ":") {
+				made.isInHeaders = word != ";";
 				return;
 			}
 			at = self.tokens.ends[at] + 1;
