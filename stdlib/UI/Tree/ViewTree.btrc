@@ -493,6 +493,10 @@ public class ViewTree {
 	public f64 viewportContentHeightOf(Handle<View> handle) {
 		return self.storage.contentH[self.requireSlot(handle)];
 	}
+	/// Whether a bar takes room beside the content of a scroll view, and one below it: `ViewLook.barRoom`. None does where they lie over it.
+	public (bool, bool) barsOf(Handle<View> handle) {
+		return barsIn(self.storage.flags[self.requireSlot(handle)]);
+	}
 	public Color? backgroundOf(Handle<View> handle) {
 		i64 s = self.requireSlot(handle);
 		return (self.storage.flags[s] & NODE_FLAG_HAS_BG) != 0 ? self.storage.bgColors[s] : null;

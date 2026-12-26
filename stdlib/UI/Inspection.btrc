@@ -60,9 +60,11 @@ public class UIInspectNode {
 	public const string placeholder;
 	/// The option that a picker or a segmented control has chosen, or empty.
 	public const string choice;
+	/// The value as a person reads it, such as "-6 dB", or empty when `value` says it all.
+	public const string valueText;
 	private const Size? measured;
 
-	public UIInspectNode(Handle<View> handle, Handle<View> parentHandle, string tag, ControlKind kind, string role, string title, string text, f64 value, bool checked, bool enabled, bool visible, bool focused, Rect frame, i64 childCount, f64 fontSize = 13.0, Color? foreground = null, Color? background = null, i64 zIndex = 0, string ariaLabel = "", string placeholder = "", string choice = "", Size? textSize = null) {
+	public UIInspectNode(Handle<View> handle, Handle<View> parentHandle, string tag, ControlKind kind, string role, string title, string text, f64 value, bool checked, bool enabled, bool visible, bool focused, Rect frame, i64 childCount, f64 fontSize = 13.0, Color? foreground = null, Color? background = null, i64 zIndex = 0, string ariaLabel = "", string placeholder = "", string choice = "", Size? textSize = null, string valueText = "") {
 		self.handle = handle;
 		self.parentHandle = parentHandle;
 		self.tag = tag;
@@ -84,6 +86,7 @@ public class UIInspectNode {
 		self.ariaLabel = ariaLabel;
 		self.placeholder = placeholder;
 		self.choice = choice;
+		self.valueText = valueText;
 		self.measured = textSize;
 	}
 
@@ -145,6 +148,7 @@ public class UIInspectNode {
 		obj["ariaLabel"] = JSONValue.Text(self.ariaLabel);
 		obj["placeholder"] = JSONValue.Text(self.placeholder);
 		obj["choice"] = JSONValue.Text(self.choice);
+		obj["valueText"] = JSONValue.Text(self.valueText);
 		return JSONValue.Object(obj);
 	}
 }

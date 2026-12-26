@@ -109,7 +109,7 @@ View rowOf(View view) {
 	bool isButton = view.kind == ControlKind.Button && label.isEmpty;
 	bool stacks = !label.isEmpty && view.kind != ControlKind.Switch;
 	// A width that the app gives stays.
-	bool isShared = !label.isEmpty && view.fixedWidth == 0.0 && isLong(view);
+	bool isShared = !label.isEmpty && !view.hasWidth && isLong(view);
 	Vector<View> cells = [view];
 	if (!label.isEmpty) {
 		cells = [follows(UI.label(label), (live, node, look) => {
