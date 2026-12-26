@@ -159,9 +159,11 @@ __attribute__((weak, destructor)) void countedPrint__(void) {
 }
 """
 WRAPPER = r"""#!/bin/sh
-case " $* " in *" -### "*) exit 1 ;; *" - "*) ;; *) exec cc "$@" ;; esac
+case " $* " in *" -### "*) exit 1 ;; *" 0.c "*) ;; *) exec cc "$@" ;; esac
 { cat "$0.h"; sed -E -e 's/^(static inline void \*btrc__retain__\(void \*retained__\) \{)$/\1 if (retained__ != 0) { __atomic_fetch_add(\&counted__[0], 1, __ATOMIC_RELAXED); }/' \
-	-e 's/^(static inline void btrc__release__\(void \*released\) \{)$/\1 if (released != 0) { __atomic_fetch_add(\&counted__[1], 1, __ATOMIC_RELAXED); }/'; } | cc "$@"
+	-e 's/^(static inline void btrc__release__\(void \*released\) \{)$/\1 if (released != 0) { __atomic_fetch_add(\&counted__[1], 1, __ATOMIC_RELAXED); }/' 0.c; } > counted.c
+mv counted.c 0.c
+exec cc "$@"
 """
 
 PROGRAM = """

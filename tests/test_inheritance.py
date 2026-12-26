@@ -462,7 +462,10 @@ class Fails extends Base {
                  "class A implements IShape { f64 area() { return 1.0; } }"),
                 ("10:7: error E0130: 'A' needs code for 'area' of 'IShape'",
                  "class A implements IShape { private f64 area() { return 1.0; } }"),
-                ("10:29: error E0111: 'IA.f' is already declared in Hello.Program", "interface IA { i64 f(); i64 f(); }")):
+                ("10:29: error E0111: 'IA.f' is already declared in Hello.Program", "interface IA { i64 f(); i64 f(); }"),
+                ("10:18: error E0101: the constructor of 'A' is named 'A'", "class A { public B() { } }"),
+                ("10:95: error E0101: 'super.' is for a function that is called on an object",
+                 "class A { public f64 f() { return 1.0; } } class B extends A { public static f64 g() { return super.f(); } }")):
             with self.subTest(text):
                 self.reports(f"Program.btrc:{expected}", "Console.print(true);", before=CLIP + text + "\n")
 
