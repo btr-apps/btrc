@@ -22,6 +22,7 @@ import textmate  # noqa: E402
 from btrc import jobs  # noqa: E402
 from btrc.build import LANGUAGE, build  # noqa: E402
 from btrc.lexer import CHARACTER, NAME, NUMBER, STRING, lex  # noqa: E402
+from btrc.tools import tool  # noqa: E402
 from manifests import manifest  # noqa: E402
 
 TRACK = """//! Track: a drum track.
@@ -132,7 +133,7 @@ class Editor:
         self.process.stdin.write(b"Content-Length: %d\r\n\r\n%s" % (len(body), body))
         self.process.stdin.flush()
 
-    def next(self, timeout: float = 120) -> tuple[float, dict]:
+    def next(self, timeout: float = 600) -> tuple[float, dict]:
         at, message = self.messages.get(timeout=timeout)
         if message.get("method") == "textDocument/publishDiagnostics":
             self.errors[message["params"]["uri"]] = message["params"]["diagnostics"]
@@ -173,7 +174,7 @@ class EditorServer(unittest.TestCase):
         store = os.environ.get("BTRC_EDITOR_STORE") or home.name
         made = build(ROOT / "tools" / "btrc-editor", store)
         assert made.diagnostics == [], made.diagnostics
-        cls.program = made.executable
+        cls.program, cls.store = made.executable, store
         cls.environment = {**os.environ, "PYTHONPATH": str(ROOT / "engine" / "python"), "BTRC_ENGINE": json.dumps(
             [sys.executable, "-B", "-m", "btrc.cli", "--store", store])}
 
@@ -346,6 +347,7 @@ class EditorServer(unittest.TestCase):
         self.assertEqual({each["title"] for each in marks("TrackTest").values()}, {"Run"})
 
         self.open("Beat", BEAT)
+        tool(self.store, "btrc-docs")  # a checkout builds it when something first needs it, which can take minutes
         found = marks("Beat")
         self.assertEqual([*found], [(3, ""), (10, "")])
         self.assertEqual(run("Beat", (3, "")), {"passed": True, "output": "", "line": 0, "millis": unittest.mock.ANY})
