@@ -155,7 +155,7 @@ class Win32Application implements IUIApplication {
 					return place.backend.takeKey(window, next.wParam, next.lParam);
 				}
 				if (isPress) {
-					return place.backend.takePress(window, next.pt.x, next.pt.y);
+					return place.backend.takePress(window, next.lParam);
 				}
 				return place.backend.takeWheel(window, lowHalf(next.lParam), highHalf(next.lParam), highHalf(i64(next.wParam)), message == WM_MOUSEHWHEEL);
 			}

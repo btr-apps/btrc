@@ -523,7 +523,7 @@ GetWindowRect = { parameters = { arg1 = "out" } }
 ClientToScreen = { parameters = { arg1 = "raw_buffer" } }
 ScreenToClient = { parameters = { arg1 = "raw_buffer" } }
 AdjustWindowRectExForDpi = { parameters = { arg0 = "raw_buffer" } }
-SetWindowTextW = { parameters = { arg1 = "wide_text" } }
+SetWindowTextW = { status = "none", parameters = { arg1 = "wide_text" } }
 GetWindowTextW = { status = "none", parameters = { arg1 = "buffer:arg2" } }
 GetWindowTextLengthW = { status = "none" }
 GetClassNameW = { status = "none", parameters = { arg1 = "buffer:arg2" } }

@@ -1,6 +1,7 @@
 //! Win32Constants: numbers of the Windows headers that the Win32 backend uses, by the names that they have there.
 
 // winuser.h: messages.
+const u32 WM_NULL = 0x0000;
 const u32 WM_MOVE = 0x0003;
 const u32 WM_SIZE = 0x0005;
 const u32 WM_SETFOCUS = 0x0007;

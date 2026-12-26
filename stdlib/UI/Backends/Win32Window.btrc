@@ -57,8 +57,14 @@ public class Win32Window {
 	/// Asks whether the window may close, when a person wants that. Without it, it closes.
 	public @ui Function<bool()>? onClose = null;
 	public bool isClosed { get; private set; } = false;
-	/// Whether the person has closed the window, and only `close` is left to do.
+	/// Whether the person or the app has closed the window, and only `close` is left to do.
 	bool isLeft { get; private set; } = false;
+
+	/// Has the loop close the window once it's done with what it does now.
+	void leave() {
+		self.isLeft = true;
+		PostMessageW(self.handle(), WM_NULL, 0, 0);
+	}
 
 	private Win32Window(Win32Program program, string title, bool isInBackground) {
 		self.program = program;

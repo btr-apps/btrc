@@ -409,18 +409,21 @@ public class Win32Backend implements IUIBackend {
 		return self.input.key(session, peer != null && isWin32Field(peer.kind) ? window : null, isOpen, key, about);
 	}
 
-	/// Takes a press on a control that something else in the window covers, such as the layer of a dialog. True if it did.
-	bool takePress(HWND window, i32 x, i32 y) {
+	/// Takes a press at `at` on a control that something else in the window covers, such as the layer of a dialog. True if it did.
+	bool takePress(HWND window, i64 at) {
 		UISession? session = self.live;
 		Handle<View> node = session == null ? Handle() : self.nodeOfWindow(window);
 		if (session == null || node.isNone) {
 			return false;
 		}
-		Point at = self.pointAt(x, y);
-		if (session.host.hitTest(at.x, at.y) == node) {
+		MemoryRange<POINT> place = MemoryRange.allocate<POINT>(1);
+		place[0] = POINT(lowHalf(at), highHalf(at));
+		ClientToScreen(window, place);
+		Point point = self.pointAt(place[0].x, place[0].y);
+		if (session.host.hitTest(point.x, point.y) == node) {
 			return false;
 		}
-		self.input.press(session, self.window.handle(), at);
+		self.input.press(session, self.window.handle(), point);
 		return true;
 	}
 
@@ -522,6 +525,10 @@ public class Win32Backend implements IUIBackend {
 
 	public void showWindow() {
 		self.window.show();
+	}
+
+	public void closeWindow() {
+		self.window.leave();
 	}
 
 	@inline @realtime public UIBackendKind backendKind { get => UIBackendKind.Win32; }
