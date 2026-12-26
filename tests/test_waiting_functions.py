@@ -78,6 +78,8 @@ SOUNDS_ONLY = """
     UIViewController.sheetPresentationController UIViewController.setModalPresentationStyle: UIPresentationController.setDelegate:
     UISheetPresentationController.setDetents: UISheetPresentationController.invalidateDetents
     UISheetPresentationController.setPrefersGrabberVisible: UISheetPresentationControllerDetent.customDetentWithIdentifier:resolver:
+    adw_bottom_sheet_get_open adw_bottom_sheet_set_open g_application_get_dbus_connection g_signal_connect_closure g_signal_handler_disconnect
+    gtk_file_dialog_open_finish gtk_file_dialog_open_multiple_finish gtk_window_present
 """.split()
 
 KNOWN = {*DOES_NOT_WAIT.split(), *SOUNDS_ONLY, *NOT_HERE}

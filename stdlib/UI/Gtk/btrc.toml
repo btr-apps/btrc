@@ -277,8 +277,8 @@ g_get_application_name.thread = "ui"
 g_key_file_new = { thread = "ui", result = "owned" }
 g_key_file_load_from_file = { parameters = { error = "null" } }
 g_key_file_get_locale_string = { parameters = { locale = "null", error = "null" } }
-g_application_register = { parameters = { cancellable = "null", error = "null" } }
-g_dbus_connection_flush_sync = { parameters = { cancellable = "null", error = "null" } }
+g_application_register = { blocking = "io", parameters = { cancellable = "null", error = "null" } }
+g_dbus_connection_flush_sync = { blocking = "io", parameters = { cancellable = "null", error = "null" } }
 gtk_test_accessible_check_text = { of = "gtk_test_accessible_check_property", variadic = ["const char *"] }
 gtk_file_dialog_new = { thread = "ui", result = "owned" }
 gtk_file_dialog_open = { parameters = { parent = "nullable", cancellable = "null" } }
