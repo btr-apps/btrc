@@ -4,6 +4,8 @@ output and a file.
     nix develop -c env PYTHONPATH=.:tests:engine/python python3 -B -m unittest tests.test_devices
 """
 
+import contextlib
+import io
 import json
 import os
 import signal
@@ -79,6 +81,23 @@ class TestDevices(unittest.TestCase):
             self.assertEqual({test: how for test, (how, _) in found.items()}, {
                 "test_no_place": "unsettled", "test_too_long": "unsettled", "test_waits": "passed"}, said.stderr)
             self.assertEqual(found["test_no_place"][1], "no place")
+
+    def test_a_device_that_goes_away_settles_nothing(self):
+        lost, silent = ConnectionResetError("the way is gone"), RuntimeError("no answer for 10 minutes")
+        for ends, there, wanted in ((0, False, 0), (3, True, 3), (3, False, suite.UNSETTLED), (3, silent, suite.UNSETTLED),
+                                    (lost, True, lost), (lost, False, suite.UNSETTLED), (suite.Unsettled("no place"), True, suite.UNSETTLED)):
+            with (self.subTest(ends=ends, there=there), tempfile.TemporaryDirectory() as folder,
+                  mock.patch.dict(os.environ, {"BTRC_DEVICES_STARTED": f"{folder}/started"}), mock.patch.object(suite, "device") as known,
+                  contextlib.redirect_stderr(io.StringIO())):
+                known().shares_files, known().run.side_effect, known().running.side_effect = True, [ends], [there]
+                try:
+                    found = suite.program("phone", "Program", [])
+                except ConnectionResetError as error:
+                    found = error
+                self.assertEqual(found, wanted)
+                said = Path(folder, "started.unsettled")
+                self.assertEqual(said.exists() and said.read_text(), wanted == suite.UNSETTLED and (
+                    "no place" if there is True else "phone went away while it ran this program"))
 
     def test_a_runner_that_is_killed_leaves_nothing_behind(self):
         for name, script in (("a class of tests", RUNNER), ("a worker that fills the store", STORE)):

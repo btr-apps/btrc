@@ -30,6 +30,7 @@ import tempfile
 import threading
 import time
 import tomllib
+import traceback
 import unittest
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
@@ -225,7 +226,7 @@ def awaited(here) -> None:
             if here.running():
                 return
         time.sleep(2)
-    raise RuntimeError(f"{here.name} has ended, and nobody has started it again for 10 minutes")
+    raise Unsettled(f"{here.name} wasn't ready for a program in 10 minutes")
 
 
 def kept(here) -> None:
@@ -248,9 +249,31 @@ def report(here, words: list[str], what: Callable[[], str]) -> None:
         print(what(), file=file)
 
 
+def is_there(here) -> bool:
+    try:
+        return here.running()
+    except RuntimeError:  # it hasn't answered for a long time
+        return False
+
+
 def program(name: str, executable: str, arguments: list[str]) -> int:
-    """What a test starts in place of its program."""
-    here = device(name)
+    """What a test starts in place of its program. When the device goes away meanwhile, how the program ended says nothing."""
+    here, gone = device(name), f"{name} went away while it ran this program"
+    try:
+        status = on_device(here, executable, arguments)
+        if not status or is_there(here):
+            return status
+    except Unsettled as error:
+        gone = str(error)
+    except Exception:
+        if is_there(here):
+            raise
+        traceback.print_exc()
+    Path(f"{os.environ['BTRC_DEVICES_STARTED']}.unsettled").write_text(gone)
+    return UNSETTLED
+
+
+def on_device(here, executable: str, arguments: list[str]) -> int:
     # What the test has set. The device has nothing of this computer's environment, so what is for programs goes there in any case.
     variables = {key: value for key, value in GIVEN.items() if (os.environ.get(key) != value or key.startswith("BTRC_GUI_"))
                  and key not in ("PWD", "OLDPWD", "SHLVL", "_")}
@@ -258,11 +281,7 @@ def program(name: str, executable: str, arguments: list[str]) -> int:
     with open(os.environ["BTRC_DEVICES_STARTED"], "a") as started:
         started.write(".")
     if here.shares_files:
-        try:
-            return here.run(Path(executable), arguments, 600, own, Streams(0, 1, 2), variables)
-        except Unsettled as error:
-            Path(f"{os.environ['BTRC_DEVICES_STARTED']}.unsettled").write_text(str(error))
-            return UNSETTLED
+        return here.run(Path(executable), arguments, 600, own, Streams(0, 1, 2), variables)
     # The phone gets the temporary folders of the test that its program knows of, one beside the other, and finds each by a
     # relative path. What the program changes there is changed here at its end.
     temporary = os.path.realpath(tempfile.gettempdir())
@@ -306,7 +325,7 @@ def program(name: str, executable: str, arguments: list[str]) -> int:
             awaited(here)
         names = b"|".join(re.escape(each).encode() for each in known if Path(temporary, each).is_dir()) or b"$."
         # What the program says of a path is what the test would read of its own program.
-        words = [(re.compile(re.escape(on_phone).encode() + rb"/program\b"), f"{executable}.on-{name}".encode()),
+        words = [(re.compile(re.escape(on_phone).encode() + rb"/program\b"), f"{executable}.on-{here.name}".encode()),
                  (re.compile(re.escape(on_phone).encode() + rb"/room\b"), temporary.encode()),
                  (re.compile(rb"(?<![\w./])" + re.escape(up).encode() + rb"(?=(?:" + names + rb")\b)"), f"{temporary}/".encode())]
         try:
@@ -437,7 +456,7 @@ class Lines(unittest.TextTestResult):
             how, why = self.how
             self.how = ("here", "") if how == "passed" else (how, f"before it started a program there: {why}" if how == "FAILED" else why)
         said = Path(f"{self.started}.unsettled")
-        if self.how[0] == "FAILED" and (said.exists() or "TimeoutExpired" in self.how[1]):
+        if said.exists() or self.how[0] == "FAILED" and "TimeoutExpired" in self.how[1]:
             self.how = "unsettled", said.read_text() if said.exists() else self.how[1]
         said.unlink(missing_ok=True)
         print("\nRESULT", json.dumps([self.how[0], test.id(), self.how[1][-3000:]]), flush=True)
