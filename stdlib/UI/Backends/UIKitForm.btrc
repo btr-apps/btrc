@@ -1,0 +1,235 @@
+//! UIKitForm: forms as the settings of iOS show them, in groups with round corners and with a line between two rows.
+//!
+//! Where the parts are and how round they are, a table of UIKit says that has such groups. It's made once for each size of text, and
+//! nobody sees it.
+
+import Library.Geometry.Rect;
+import Library.UI.Backends.{UIKitControls, UIKitFonts};
+import Library.UI.ControlCatalog;
+import Library.UI.Layout.{FormLook, LayoutAlign};
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.NodeStorage;
+import Library.UI.UIKit.RawUIKit;
+
+const i64 TABLE_IN_GROUPS = 2;
+const u64 TOP_LEFT_CORNER = 1;
+/// How round a group is before iOS 26, which doesn't say it.
+const f64 OLDER_CORNER = 10.0;
+/// A table of this size shows both groups with every size of text. UIKit makes no rows that it doesn't show, and a window that has
+/// just been made has no size yet.
+const f64 ENOUGH = 2000.0;
+/// Closer lengths are the same one.
+const f64 SAME_LENGTH = 0.5;
+
+/// What a table with groups says about them.
+struct GroupNumbers {
+	/// From the top of the table to the first heading, and from the last row to the end.
+	f64 top = 0.0;
+	f64 bottom = 0.0;
+	/// From the end of a group to the next heading.
+	f64 between = 0.0;
+	/// From a heading to its group, and how far it's moved in.
+	f64 headingGap = 0.0;
+	f64 headingInset = 0.0;
+	Font headingFont = Font.Headline;
+	f64 rowHeight = 0.0;
+	/// The room beside and above the text of a row.
+	f64 side = 0.0;
+	f64 above = 0.0;
+	f64 corner = OLDER_CORNER;
+}
+
+/// How wide the groups of a form are.
+struct FormWidth {
+	/// The margin beside them.
+	f64 margin = 0.0;
+	/// How wide they are at most.
+	f64 most = 0.0;
+}
+
+/// The size and the place of `view` in `table`.
+CGRect placeIn(UIView table, UIView view) {
+	return UIView_convertRect_toView(view, UIView_bounds(view), table);
+}
+
+/// The role whose font is that of `label`.
+Font roleOf(UIView label) {
+	UIFont? shown = UILabel_font(label);
+	for role in [Font.Headline, Font.Subheadline, Font.Body, Font.Caption, Font.Title] {
+		UIFont font = UIFont_preferredFontForTextStyle(styleFor(role));
+		if (shown != null && textOf(UIFont_fontName(font)) == textOf(UIFont_fontName(shown)) && UIFont_pointSize(font) == UIFont_pointSize(shown)) {
+			return role;
+		}
+	}
+	return Font.Headline;
+}
+
+/// Asks a table with two groups in `root`, the view of a window, for its numbers.
+GroupNumbers measureGroups(UIView root) {
+	UIView? made = UITableView_alloc();
+	if (made == null) {
+		throw PlatformError("UITableView.alloc", -1);
+	}
+	UIKitTableRows rows = UIKitTableRows((_table) => 2, (_table, _section) => 1, (_table, _at) => {
+		try {
+			UIView? cell = UITableViewCell_new();
+			UIView? label = cell != null ? UITableViewCell_textLabel(cell) : null;
+			if (label != null) {
+				UILabel_setText(label, makeNSString("A"));
+			}
+			return cell;
+		} catch (IError ignored) {
+			return null;
+		}
+	}, (_table, _section) => {
+		try {
+			return makeNSString("A");
+		} catch (IError ignored) {
+			return null;
+		}
+	});
+	try {
+		CGSize window = UIView_bounds(root).size;
+		UIView table = UITableView_initWithFrame_style(made, CGRect(CGPoint(0.0, 0.0), CGSize(window.width > 0.0 ? window.width : ENOUGH, ENOUGH)), TABLE_IN_GROUPS);
+		UITableView_setDataSource(table, rows);
+		UIView_addSubview(root, table);
+		UIView_layoutIfNeeded(table);
+		GroupNumbers found = numbersOf(table);
+		UITableView_setDataSource(table, null);
+		UIView_removeFromSuperview(table);
+		return found;
+	} finally {
+		rows.close();
+	}
+}
+
+GroupNumbers numbersOf(UIView table) {
+	UIView? first = UITableView_cellForRowAtIndexPath(table, NSIndexPath_indexPathForRow_inSection(0, 0));
+	UIView? last = UITableView_cellForRowAtIndexPath(table, NSIndexPath_indexPathForRow_inSection(0, 1));
+	UIView? above = UITableView_headerViewForSection(table, 0);
+	UIView? below = UITableView_headerViewForSection(table, 1);
+	UIView? heading = above != null ? UITableViewHeaderFooterView_textLabel(above) : null;
+	UIView? next = below != null ? UITableViewHeaderFooterView_textLabel(below) : null;
+	if (first == null || last == null || heading == null || next == null) {
+		throw PlatformError("UITableView shows no groups", -1);
+	}
+	CGRect row = placeIn(table, first);
+	CGRect end = placeIn(table, last);
+	CGRect title = placeIn(table, heading);
+	CGRect all = UITableView_rectForSection(table, 1);
+	UIEdgeInsets room = UIView_layoutMargins(UITableViewCell_contentView(first));
+	GroupNumbers found = GroupNumbers();
+	found.top = title.origin.y;
+	found.bottom = all.origin.y + all.size.height - end.origin.y - end.size.height;
+	found.between = placeIn(table, next).origin.y - row.origin.y - row.size.height;
+	found.headingGap = row.origin.y - title.origin.y - title.size.height;
+	found.headingInset = title.origin.x - row.origin.x;
+	found.headingFont = roleOf(heading);
+	found.rowHeight = row.size.height;
+	found.side = room.left;
+	found.above = room.top;
+	found.corner = hasGlass() ? UIView_effectiveRadiusForCorner(first, TOP_LEFT_CORNER) : OLDER_CORNER;
+	return found;
+}
+
+/// How a window of UIKit lays out forms.
+class UIKitFormLook {
+	private const UIView root;
+	private const UIKitHost host;
+	private GroupNumbers? known = null;
+
+	/// The look of the forms in the window of `host`, whose view is `root`.
+	UIKitFormLook(UIView root, UIKitHost host) {
+		self.root = root;
+		self.host = host;
+	}
+
+	GroupNumbers numbers {
+		get {
+			GroupNumbers? known = self.known;
+			if (known != null) {
+				return known;
+			}
+			GroupNumbers found = measureGroups(self.root);
+			self.known = found;
+			return found;
+		}
+	}
+
+	/// Asks UIKit again when the numbers are needed, after the person has chosen another size of text.
+	void forget() {
+		self.known = null;
+	}
+
+	/// What a window of another size can have otherwise.
+	FormWidth width {
+		get {
+			f64 readable = UILayoutGuide_layoutFrame(UIView_readableContentGuide(self.root)).size.width;
+			return FormWidth(UIViewController_systemMinimumLayoutMargins(self.host).leading, readable > 0.0 ? readable : DEFAULT_MAX_EXTENT);
+		}
+	}
+
+	FormLook look {
+		get {
+			GroupNumbers numbers = self.numbers;
+			FormWidth width = self.width;
+			// A switch is the highest control that doesn't grow with the text. A row with one is as high as a row with a text.
+			f64 above = Math.clamp((numbers.rowHeight - sizeOfSwitch().height) / 2.0, 0.0, numbers.above);
+			// With the largest texts iOS puts what belongs to a label below it.
+			bool stacks = UIContentSizeCategoryIsAccessibilityCategory(UITraitCollection_preferredContentSizeCategory(UIView_traitCollection(self.root)));
+			return FormLook(Insets(width.margin, numbers.top, width.margin, numbers.bottom), numbers.rowHeight, Insets.symmetric(numbers.side, above),
+				mostWidth = width.most, sectionGap = numbers.between, headingFont = numbers.headingFont, headingGap = numbers.headingGap, headingInset = numbers.headingInset,
+				stacksBelow = stacks ? DEFAULT_MAX_EXTENT : 320.0, buttonAlign = LayoutAlign.Stretch);
+		}
+	}
+
+	/// What the view of a part of a form has in it before its rows: the ground of the form, or the line above a row. A section has its
+	/// color and its corners instead.
+	UIView? decorate(ControlKind kind, UIView view) {
+		switch (kind) {
+			case ControlKind.Form, ControlKind.Row:
+				UIView? made = UIView_new();
+				if (made != null) {
+					UIView_setBackgroundColor(made, kind == ControlKind.Form ? UIColor_systemGroupedBackgroundColor() : UIColor_separatorColor());
+					UIView_setUserInteractionEnabled(made, false);
+					UIView_addSubview(view, made);
+				}
+				return made;
+			case ControlKind.Section:
+				UIView_setBackgroundColor(view, UIColor_secondarySystemGroupedBackgroundColor());
+				CALayer_setCornerRadius(UIView_layer(view), self.numbers.corner);
+				CALayer_setCornerCurve(UIView_layer(view), kCACornerCurveContinuous());
+				UIView_setAccessibilityContainerType(view, UI_ACCESSIBILITY_GROUP);
+				return null;
+			default:
+				return null;
+		}
+	}
+
+	/// Where the line above the row at `row` is in it, in a section at `section`. The first row has none.
+	Rect lineOf(Rect row, Rect section, f64 scale) {
+		f64 side = self.numbers.side;
+		return row.y - section.y < SAME_LENGTH ? Rect() : Rect(side, 0.0, Math.max(0.0, row.width - 2.0 * side), 1.0 / scale);
+	}
+}
+
+/// The ground of a form at `form`, in its coordinates. Where the form ends at the edge of what is free in the window, the ground goes on
+/// below the bars of the system up to the edge of the window.
+Rect groundOf(Rect form, Size window, Insets covered) {
+	f64 left = form.x - covered.left < SAME_LENGTH ? 0.0 : form.x;
+	f64 top = form.y - covered.top < SAME_LENGTH ? 0.0 : form.y;
+	f64 right = form.x + form.width > window.width - covered.right - SAME_LENGTH ? window.width : form.x + form.width;
+	f64 bottom = form.y + form.height > window.height - covered.bottom - SAME_LENGTH ? window.height : form.y + form.height;
+	return Rect(left - form.x, top - form.y, right - left, bottom - top);
+}
+
+/// The place that a control at `room` gets in the row of a form at `row`, both in the window: all of its height, so that a finger
+/// needn't aim, and for a button that fills the row all of it.
+Rect roomInRow(ControlKind kind, Rect room, Rect row, f64 side) {
+	bool isAlone = Math.abs(room.y + room.height / 2.0 - row.y - row.height / 2.0) < SAME_LENGTH;
+	if (!isAlone || kind == ControlKind.Switch || kind == ControlKind.Label) {
+		return room;
+	}
+	bool fills = kind == ControlKind.Button && room.width + 2.0 * side > row.width - SAME_LENGTH;
+	return fills ? row : Rect(room.x, row.y, room.width, row.height);
+}

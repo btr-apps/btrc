@@ -4,13 +4,13 @@
 //! nothing for their menus until one opens.
 
 import Library.Geometry.Point;
-import Library.UI.Services.Menu;
+import Library.UI.Services.UIKitServices;
 import Library.UI.UIKit.RawUIKit;
 
 /// The menu for a place in the window, and the view that UIKit lifts while it's open.
 struct OpenMenu {
 	const UIView view;
-	const Menu menu;
+	const UIKitMenu menu;
 }
 
 class UIKitMenus {
@@ -25,7 +25,7 @@ class UIKitMenus {
 		self.preview = preview;
 		UIKitMenuMaker maker = UIKitMenuMaker((_suggested) => {
 			try {
-				return @weak(self).shown.menu.peer?.nativeMenu();
+				return @weak(self).shown.menu?.nativeMenu();
 			} catch (IError ignored) {
 				return null;
 			}

@@ -27,8 +27,9 @@ file = "Backends/MissingApplication.btrc"
 [[platform.modules]]
 os = ["ios", "ipados"]
 modules = [
-	"Backends/UIKitBackend.btrc", "Backends/UIKitCapture.btrc", "Backends/UIKitControls.btrc", "Backends/UIKitDrawing.btrc",
-	"Backends/UIKitFrames.btrc", "Backends/UIKitInput.btrc", "Backends/UIKitKeys.btrc", "Backends/UIKitMenus.btrc",
+	"Backends/UIKitBackend.btrc", "Backends/UIKitCapture.btrc", "Backends/UIKitColors.btrc", "Backends/UIKitControls.btrc",
+	"Backends/UIKitDrawing.btrc", "Backends/UIKitFonts.btrc", "Backends/UIKitForm.btrc", "Backends/UIKitFrames.btrc",
+	"Backends/UIKitInput.btrc", "Backends/UIKitKeys.btrc", "Backends/UIKitMenus.btrc",
 	"Backends/UIKitPeers.btrc", "Backends/UIKitSliders.btrc", "Backends/UIKitText.btrc",
 	"Backends/UIKitWake.btrc", "Backends/UIKitWindow.btrc", "Services/UIKitServices.btrc",
 ]

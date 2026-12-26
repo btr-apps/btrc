@@ -3,7 +3,7 @@
 //! On an iPhone a window is as large as the display. On an iPad a person makes it as large as they like, and UIKit tells its size.
 
 import Library.Geometry.Rect;
-import Library.UI.Backends.UIKitControls;
+import Library.UI.Backends.{UIKitColors, UIKitControls};
 import Library.UI.ThemeCatalog;
 import Library.UI.UIKit.RawUIKit;
 
@@ -34,10 +34,12 @@ class UIKitWindowEvents {
 
 class UIKitWindow {
 	private const UIView win;
-	private const UIKitHost host;
+	const UIKitHost host;
 	/// The view that holds all others. It's as large as the window.
 	const UIView root;
 	UIKitWindowEvents? events = null;
+	/// What an iPad calls if it keeps a window that should close.
+	private UIKitSceneRefused? refused = null;
 	/// How far the keyboard reaches into the window from below.
 	private f64 keyboard = 0.0;
 	/// Whether the window has asked for its place on the display.
@@ -174,6 +176,17 @@ class UIKitWindow {
 		UIView_setOverrideUserInterfaceStyle(self.win, theme == ThemeMode.Light ? STYLE_LIGHT : STYLE_DARK);
 	}
 
+	/// Asks an iPad to take the window away. An iPhone has one window for an app, and keeps it.
+	void askToClose() {
+		UIApplication app = UIApplication_sharedApplication();
+		UIWindowScene? scene = self.scene;
+		if (scene != null && UIApplication_supportsMultipleScenes(app)) {
+			UIKitSceneRefused refused = self.refused || UIKitSceneRefused((_error) => {});
+			self.refused = refused;
+			UIApplication_requestSceneSessionDestruction_options_errorHandler(app, UIScene_session(scene), null, refused);
+		}
+	}
+
 	/// Shows the window, and lets it hear of keys.
 	void show() {
 		self.isShown = true;
@@ -199,6 +212,7 @@ class UIKitWindow {
 			UIWindow_setRootViewController(self.win, null);
 			UIWindow_setWindowScene(self.win, null);
 		} catch (IError ignored) {}
+		self.refused?.close();
 		self.host.close();
 	}
 

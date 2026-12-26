@@ -1,10 +1,10 @@
-//! UIKitServices: the clipboard, menus and the file picker of iOS and iPadOS. There is no tray on these systems.
+//! UIKitServices: the clipboard, the menus and the file picker of iOS and iPadOS. These systems have no place for a tray.
 
 import Library.Core.Concurrency.Atomic;
 import Library.Core.Reactive.{Background, State};
 import Library.System.{Directory, Path};
 import Library.UI.Backends.UIKitControls;
-import Library.UI.Services.{FilePicker, PickedFile};
+import Library.UI.Services.{FilePicker, PickedFile, UIServices};
 import Library.UI.UIKit.RawUIKit;
 
 const string NO_WINDOW = "there is no window that could ask for a file";
@@ -20,103 +20,68 @@ UIPasteboard resolvePasteboard(string? boardName) {
 	return board;
 }
 
-/// Gives `answer` the text of the clipboard, or null and why it couldn't be read. iOS may ask the person first whether the app may have
-/// what another app has copied, and the call waits for that, so it's made in a job.
-void platformReadClipboard(string? name, @ui Function<void(string?, string)> answer) {
-	Run.start<string?>(() => {
-		NSString? text = UIPasteboard_string(resolvePasteboard(name));
-		return text != null ? textOf(text) : null;
-	}, (text) => {
-		answer(text, "");
-	}).whenDone((run) => {
-		if (run.error != "") {
-			answer(null, run.error);
-		}
-	});
-}
-
-/// Puts `text` on the clipboard, or nothing for null, and gives `answer` the error, or "".
-void platformWriteClipboard(string? text, string? name, @ui Function<void(string)> answer) {
-	UIPasteboard board = resolvePasteboard(name);
-	if (text != null) {
-		UIPasteboard_setString(board, makeNSString(text));
-	} else {
-		UIPasteboard_setItems(board, NSMutableArray_arrayWithCapacity(0));
-	}
-	answer("");
-}
-
-/// One row of a menu: a command, another menu, or a line for an empty label.
-struct MenuEntry {
-	const string id;
-	const string label;
-	const PlatformMenuPeer? submenu;
-}
-
-/// The rows for a menu, which are made before the menu shows them.
-class PlatformMenuItems {
-	Vector<MenuEntry> entries = [];
-
-	PlatformMenuItems() {}
-
-	void addSeparator() {
-		self.entries.push(MenuEntry("", "", null));
-	}
-
-	/// Adds a menu, or a row that chooses `id`. UIKit's menus show no shortcuts.
-	void addItem(string id, string label, string _shortcut, PlatformMenuPeer? submenu) {
-		self.entries.push(MenuEntry(id, label, submenu));
-	}
-}
-
 /// A menu of UIKit. It's made anew each time that it opens, with what the commands say then.
-class PlatformMenuPeer {
-	const string title;
+class UIKitMenu implements IMenuPeer {
+	public string title { get; private set; }
 	private @ui Function<void(string)>? invoke;
 	private @ui Function<(bool, bool)(string)>? stateOf;
 	/// What runs before the menu opens.
-	@ui Function<void()>? onUpdate = null;
-	private PlatformMenuItems shown = PlatformMenuItems();
+	private @ui Function<void()>? onUpdate = null;
+	private Vector<MenuEntry> entries = [];
 	private const UIKitMenuChoice chosen;
 	private bool isClosed = false;
 
-	PlatformMenuPeer(string title, @ui Function<void(string)> onInvoke, @ui Function<(bool, bool)(string)> stateOf) {
+	/// `onInvoke` runs what a person chooses. `stateOf` says whether a row can be chosen now, and whether it has a mark.
+	UIKitMenu(string title, @ui Function<void(string)> onInvoke, @ui Function<(bool, bool)(string)> stateOf) {
 		self.title = title;
 		self.invoke = onInvoke;
 		self.stateOf = stateOf;
 		self.chosen = UIKitMenuChoice((entry) => {
 			try {
 				if (entry != null) {
-					@weak(self)?.triggerNativeItem(textOf(UIAction_identifier(entry)));
+					@weak(self)?.choose(textOf(UIAction_identifier(entry)));
 				}
 			} catch (IError ignored) {}
 		});
 	}
 
-	i64 nativeItemCount { get => self.shown.entries.length; }
+	public i64 rowCount { get => self.entries.length; }
 
-	PlatformMenuItems newItems() {
-		return PlatformMenuItems();
+	public bool isLineAt(i64 index) {
+		return index >= 0 && index < self.entries.length && self.entries[index].isLine;
 	}
 
-	/// Shows `items` in place of the ones that are in the menu.
-	void show(PlatformMenuItems items) {
-		self.shown = items;
+	public void beforeOpening(@ui Function<void()> update) {
+		self.onUpdate = update;
 	}
 
-	bool isSeparatorAt(i64 index) {
-		return index >= 0 && index < self.shown.entries.length && self.shown.entries[index].label.isEmpty;
+	/// Lets the app give the menu other rows, right before it opens.
+	void update() {
+		@ui Function<void()>? onUpdate = self.onUpdate;
+		if (onUpdate != null) {
+			onUpdate();
+		}
 	}
 
-	bool triggerNativeItem(string id) {
+	public void show(Vector<MenuEntry> entries) {
+		if (!self.isClosed) {
+			self.entries = entries;
+		}
+	}
+
+	public bool choose(string name) {
 		@ui Function<void(string)>? invoke = self.invoke;
-		if (self.isClosed || invoke == null || id.isEmpty) {
+		@ui Function<(bool, bool)(string)>? stateOf = self.stateOf;
+		if (invoke == null || stateOf == null || name.isEmpty) {
 			return false;
 		}
-		for entry in self.shown.entries {
-			if (entry.id == id) {
-				invoke(id);
-				return true;
+		for entry in self.entries {
+			if (entry.name == name) {
+				var (canRun, _isOn) = stateOf(name);
+				if (canRun) {
+					invoke(name);
+				}
+				return canRun;
 			}
 		}
 		return false;
@@ -125,24 +90,26 @@ class PlatformMenuPeer {
 	/// The menu as it is now. What stands between two lines is a menu of its own that UIKit shows in place.
 	UIMenuElement nativeMenu() {
 		NSArray sections = NSMutableArray_arrayWithCapacity(4);
-		NSArray rows = NSMutableArray_arrayWithCapacity(u64(self.shown.entries.length));
-		for entry in self.shown.entries {
-			if (entry.label.isEmpty) {
+		NSArray rows = NSMutableArray_arrayWithCapacity(u64(self.entries.length));
+		for entry in self.entries {
+			if (entry.isLine) {
 				NSMutableArray_addObject(sections, sectionOf(rows));
-				rows = NSMutableArray_arrayWithCapacity(u64(self.shown.entries.length));
+				rows = NSMutableArray_arrayWithCapacity(u64(self.entries.length));
 			} else {
-				NSMutableArray_addObject(rows, entry.submenu?.nativeMenu() || self.rowOf(entry));
+				UIKitMenu? submenu = entry.submenu as UIKitMenu?;
+				NSMutableArray_addObject(rows, submenu?.nativeMenu() || self.rowOf(entry));
 			}
 		}
 		NSMutableArray_addObject(sections, sectionOf(rows));
 		return UIMenu_menuWithTitle_children(makeNSString(self.title), sections);
 	}
 
+	/// UIKit's menus show no shortcuts beside such a row.
 	private UIMenuElement rowOf(MenuEntry entry) {
-		UIMenuElement row = UIAction_actionWithTitle_image_identifier_handler(makeNSString(entry.label), null, makeNSString(entry.id), self.chosen);
+		UIMenuElement row = UIAction_actionWithTitle_image_identifier_handler(makeNSString(entry.label), null, makeNSString(entry.name), self.chosen);
 		@ui Function<(bool, bool)(string)>? stateOf = self.stateOf;
 		if (stateOf != null) {
-			var (canRun, isOn) = stateOf(entry.id);
+			var (canRun, isOn) = stateOf(entry.name);
 			UIAction_setAttributes(row, canRun ? 0 : MENU_DISABLED);
 			UIAction_setState(row, isOn ? MENU_ON : 0);
 		}
@@ -150,9 +117,9 @@ class PlatformMenuPeer {
 	}
 
 	/// An iPhone has no menu bar, and the shortcuts of the commands work without one.
-	void installAsMainMenu() {}
+	public void installAsMenuBar() {}
 
-	@closes @noThrow void close() {
+	@noThrow public void close() {
 		if (self.isClosed) {
 			return;
 		}
@@ -163,7 +130,7 @@ class PlatformMenuPeer {
 		self.chosen.close();
 	}
 
-	~PlatformMenuPeer() {
+	~UIKitMenu() {
 		self.close();
 	}
 }
@@ -352,42 +319,10 @@ UIViewController openPicker(FilePickerOptions options) {
 	return picker;
 }
 
-/// Asks which files to open, and returns. `answer` gets them later, or none if the person didn't choose any.
-void platformAskOpen(FilePickerOptions options, @ui Function<void(Vector<PickedFile>)> answer) {
-	FileQuestion((urls) => {
-		answerUrls(urls, answer);
-	}).ask(openPicker(options));
-}
-
 /// The name of a file to save, with an ending that the app allows.
 string nameToSave(FilePickerOptions options) {
 	string name = options.defaultFileName.isEmpty ? UNNAMED : options.defaultFileName;
 	return options.allowedExtensions.isEmpty || name.contains(".") ? name : f"{name}.{options.allowedExtensions[0]}";
-}
-
-/// Lets `write` write the file into a folder of the app, and then asks where it should go, since iOS asks only for a file that is there.
-/// `answer` gets the file at its place, or null and the error, or null and "" if the person has canceled.
-void platformAskSave(FilePickerOptions options, @ui Function<Run(PickedFile)> write, @ui Function<void(PickedFile?, string)> answer) {
-	string name = nameToSave(options);
-	Run.start<string>(() => Directory.makeTempDir(), (folder) => {
-		saveAtPath(Path.join(folder, name), write, (file, error) => {
-			if (file == null) {
-				removeFolder(folder);
-				answer(null, error);
-				return;
-			}
-			askForPlace(Path.join(folder, name), options, (urls) => {
-				removeFolder(folder);
-				answerUrls(urls, (files) => {
-					answer(files.isEmpty ? null : files[0], urls.isEmpty || !files.isEmpty ? "" : NOT_SAVED);
-				});
-			});
-		});
-	}).whenDone((run) => {
-		if (run.error != "") {
-			answer(null, run.error);
-		}
-	});
 }
 
 /// Asks where a copy of the file at `path` should go. `placed` gets its URL there, or none if the person has canceled.
@@ -407,52 +342,76 @@ void removeFolder(string folder) {
 	}, (_isGone) => {});
 }
 
-/// Gives `answer` no file, since `ChosenContent` has no text to keep.
-void platformReopen(string _kept, @ui Function<void(Vector<PickedFile>)> answer) {
-	answer([]);
-}
+class UIKitServices implements IUIServices {
+	UIKitServices() {}
 
-(bool, Vector<string>) platformProbeOpen(FilePickerOptions options) {
-	UIViewController picker = openPicker(options);
-	return (UIDocumentPickerViewController_allowsMultipleSelection(picker) == options.allowsMultipleSelection, Vector<string>());
-}
-
-/// There is no picker for saving before there is a file, so this only knows the name.
-(bool, string?) platformProbeSave(FilePickerOptions options) {
-	string name = nameToSave(options);
-	return (true, name.isEmpty ? null : name);
-}
-
-/// iOS has no place for a tray, so this only keeps what it's told.
-class PlatformTrayPeer {
-	string nativeTitle;
-	string nativeTooltip;
-	private string icon;
-	bool hasNativeMenu = false;
-
-	PlatformTrayPeer(string title, string tooltip, string symbolIcon) {
-		self.nativeTitle = title;
-		self.nativeTooltip = tooltip;
-		self.icon = symbolIcon;
+	/// iOS may ask the person first whether the app may have what another app has copied, and the call waits for that, so it's made in
+	/// a job.
+	public void readClipboard(string? name, @ui Function<void(string?, string)> answer) {
+		Run.start<string?>(() => {
+			NSString? text = UIPasteboard_string(resolvePasteboard(name));
+			return text != null ? textOf(text) : null;
+		}, (text) => {
+			answer(text, "");
+		}).whenDone((run) => {
+			if (run.error != "") {
+				answer(null, run.error);
+			}
+		});
 	}
 
-	bool hasNativeIcon { get => !self.icon.isEmpty; }
-
-	void setTitle(string title) {
-		self.nativeTitle = title;
+	public void writeClipboard(string? text, string? name, @ui Function<void(string)> answer) {
+		UIPasteboard board = resolvePasteboard(name);
+		if (text != null) {
+			UIPasteboard_setString(board, makeNSString(text));
+		} else {
+			UIPasteboard_setItems(board, NSMutableArray_arrayWithCapacity(0));
+		}
+		answer("");
 	}
 
-	void setTooltip(string tooltip) {
-		self.nativeTooltip = tooltip;
+	public void askOpen(FilePickerOptions options, @ui Function<void(Vector<PickedFile>)> answer) {
+		FileQuestion((urls) => {
+			answerUrls(urls, answer);
+		}).ask(openPicker(options));
 	}
 
-	void setSymbolIcon(string sfSymbol) {
-		self.icon = sfSymbol;
+	/// Lets `write` write the file into a folder of the app, and then asks where it should go, since iOS asks only for a file that is there.
+	/// `answer` gets the file at its place, or null and the error, or null and "" if the person has canceled.
+	public void askSave(FilePickerOptions options, @ui Function<Run(PickedFile)> write, @ui Function<void(PickedFile?, string)> answer) {
+		string name = nameToSave(options);
+		Run.start<string>(() => Directory.makeTempDir(), (folder) => {
+			saveAtPath(Path.join(folder, name), write, (file, error) => {
+				if (file == null) {
+					removeFolder(folder);
+					answer(null, error);
+					return;
+				}
+				askForPlace(Path.join(folder, name), options, (urls) => {
+					removeFolder(folder);
+					answerUrls(urls, (files) => {
+						answer(files.isEmpty ? null : files[0], urls.isEmpty || !files.isEmpty ? "" : NOT_SAVED);
+					});
+				});
+			});
+		}).whenDone((run) => {
+			if (run.error != "") {
+				answer(null, run.error);
+			}
+		});
 	}
 
-	void setMenu(PlatformMenuPeer? menu) {
-		self.hasNativeMenu = menu != null;
+	/// `ChosenContent` has no text to keep, so there is no file for one.
+	public void reopen(string _kept, @ui Function<void(Vector<PickedFile>)> answer) {
+		answer([]);
 	}
 
-	@closes @noThrow void close() {}
+	public IMenuPeer? newMenu(string title, @ui Function<void(string)> onInvoke, @ui Function<(bool, bool)(string)> stateOf) {
+		return UIKitMenu(title, onInvoke, stateOf);
+	}
+
+	/// iOS has no place for a tray.
+	public ITrayPeer? newTray(string _title, string _tooltip, string _symbol) {
+		return null;
+	}
 }

@@ -5,10 +5,11 @@
 import Library.Core.Bytes.Hash;
 import Library.Core.Collections.{Handle, HandleMap};
 import Library.Geometry.Rect;
-import Library.UI.Backends.UIKitControls;
+import Library.UI.Backends.{UIKitControls, UIKitFonts};
 import Library.UI.ControlCatalog;
 import Library.UI.Inspection;
 import Library.UI.Layout.TextMeasurer;
+import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ViewTree;
 import Library.UI.UIKit.RawUIKit;
 import Library.UI.View.View;
@@ -16,7 +17,7 @@ import Library.UI.View.View;
 /// Wider than any line.
 const f64 ENDLESS = 1e7;
 /// The changes after which a label has another text to break.
-const u64 TEXT_BITS = PROP_BIT_TEXT | PROP_BIT_TITLE | PROP_BIT_FONT_SIZE;
+const u64 TEXT_BITS = PROP_BIT_TEXT | PROP_BIT_TITLE | PROP_BIT_FONT;
 /// Those after which it looks different besides.
 const u64 LOOK_BITS = PROP_BIT_MOST_LINES | PROP_BIT_BACKGROUND | PROP_BIT_BORDER_COLOR;
 const u64 LABEL_BITS = TEXT_BITS | LOOK_BITS;
@@ -109,25 +110,41 @@ class UIKitTextMeasurer implements ITextMeasurer {
 	/// Whether the app's language is written from right to left, so that a text is at the right of its label.
 	private const bool isMirrored = UIApplication_userInterfaceLayoutDirection(UIApplication_sharedApplication()) != 0;
 
+	/// How large the view of a control likes to be.
+	@ui Function<Size(ViewTree, Handle<View>)>? sizeOfView = null;
+
 	UIKitTextMeasurer() {}
 
-	@ui public TextExtent measure(Handle<View> label, string text, f64 fontSize) {
-		SetText set = SetText(text, self.fonts.of(fontSize));
+	@ui public f64 textScale { get => self.fonts.textScale; }
+
+	@ui public TextExtent measure(Handle<View> label, string text, TextFont font) {
+		SetText set = SetText(text, self.fonts.of(font));
 		self.texts[label] = set;
 		return TextExtent(set.longestIn(ENDLESS), set.linesIn(ENDLESS), set.lineHeight);
 	}
 
-	@ui public i64 countLines(Handle<View> label, string text, f64 fontSize, f64 width) {
+	@ui public i64 countLines(Handle<View> label, string text, TextFont font, f64 width) {
 		SetText? known = self.texts[label];
-		SetText set = known || SetText(text, self.fonts.of(fontSize));
+		SetText set = known || SetText(text, self.fonts.of(font));
 		if (known == null) {
 			self.texts[label] = set;
 		}
 		return set.linesIn(width);
 	}
 
-	@ui public ControlExtent sizeOfControl(ControlKind kind, f64 fontSize) {
-		return extentOfControl(kind, self.fonts.of(fontSize));
+	@ui public Size sizeOfControl(ViewTree tree, Handle<View> control) {
+		@ui Function<Size(ViewTree, Handle<View>)>? sizeOfView = self.sizeOfView;
+		Size own = sizeOfView != null ? sizeOfView(tree, control) : Size(FINGER, FINGER);
+		if (tree.kindOf(control) != ControlKind.Picker) {
+			return own;
+		}
+		// A picker keeps its size when another option is chosen, so it has the room for the longest one.
+		SystemFont font = self.fonts.of(tree.fontOf(control));
+		f64 widest = 0.0;
+		for option in tree.optionsOf(control) {
+			widest = Math.max(widest, SetText(option, font).longestIn(ENDLESS));
+		}
+		return Size(own.width + Math.max(0.0, widest - SetText(shownTitle(tree, control, ControlKind.Picker), font).longestIn(ENDLESS)), own.height);
 	}
 
 	/// Where the view of `label` is in its place `room`: as wide as its longest line. UIKit draws a label again for each new width,

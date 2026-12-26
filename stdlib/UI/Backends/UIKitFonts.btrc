@@ -1,0 +1,101 @@
+//! UIKitFonts: the system's fonts in the size that the person has chosen for text.
+
+import Library.UI.Backends.UIKitControls;
+import Library.UI.ThemeCatalog;
+import Library.UI.UIKit.RawUIKit;
+
+/// How iOS calls the text style for `role`.
+NSString styleFor(Font role) {
+	switch (role) {
+		case Font.Caption:
+			return UIFontTextStyleCaption1();
+		case Font.Body:
+			return UIFontTextStyleBody();
+		case Font.Subheadline:
+			return UIFontTextStyleSubheadline();
+		case Font.Headline:
+			return UIFontTextStyleHeadline();
+		case Font.Title:
+			return UIFontTextStyleTitle2();
+		case Font.LargeTitle:
+			return UIFontTextStyleLargeTitle();
+	}
+}
+
+f64 weightFor(FontWeight weight) {
+	switch (weight) {
+		case FontWeight.Regular:
+			return UIFontWeightRegular();
+		case FontWeight.Medium:
+			return UIFontWeightMedium();
+		case FontWeight.Semibold:
+			return UIFontWeightSemibold();
+		case FontWeight.Bold:
+			return UIFontWeightBold();
+	}
+}
+
+/// How much larger than usual the person has the usual text.
+f64 textScaleNow() {
+	NSString body = UIFontTextStyleBody();
+	UITraitCollection usual = UITraitCollection_traitCollectionWithPreferredContentSizeCategory(UIContentSizeCategoryLarge());
+	return UIFont_pointSize(UIFont_preferredFontForTextStyle(body)) / UIFont_pointSize(UIFont_preferredFontForTextStyle_compatibleWithTraitCollection(body, usual));
+}
+
+/// A font of the system as the person has it.
+class SystemFont {
+	/// What the app has asked for.
+	const TextFont asked;
+	const UIFont font;
+	/// How high one line of it is.
+	const f64 lineHeight;
+
+	SystemFont(TextFont asked, f64 textScale) {
+		Font? role = asked.role;
+		UIFont font = role != null ? UIFont_preferredFontForTextStyle(styleFor(role)) : UIFont_systemFontOfSize_weight(asked.size * textScale, weightFor(asked.weight));
+		self.asked = asked;
+		self.font = font;
+		self.lineHeight = UIFont_lineHeight(font);
+	}
+
+	bool isFor(TextFont asked) {
+		return self.asked.role == asked.role && self.asked.size == asked.size && self.asked.weight == asked.weight;
+	}
+}
+
+/// The fonts that a window has used. An app has a few, so one is found by looking at all of them.
+class SystemFonts {
+	private Vector<SystemFont> made = [];
+	f64 textScale { get; private set; } = textScaleNow();
+
+	SystemFont of(TextFont asked) {
+		for font in self.made {
+			if (font.isFor(asked)) {
+				return font;
+			}
+		}
+		SystemFont font = SystemFont(asked, self.textScale);
+		self.made.push(font);
+		return font;
+	}
+
+	/// Makes all of them again when they are needed, after a person has chosen another size of text.
+	void forget() {
+		self.made.clear();
+		self.textScale = textScaleNow();
+	}
+}
+
+/// `text` in `font`. With `followsInk` it's drawn in the color that a drawing has set.
+NSAttributedString textInFont(string text, SystemFont font, bool followsInk) {
+	NSAttributedString? made = NSAttributedString_alloc();
+	if (made == null) {
+		throw PlatformError("NSAttributedString.alloc", -1);
+	}
+	NSMutableDictionary looks = NSMutableDictionary_dictionaryWithCapacity(2);
+	NSMutableDictionary_setObject_forKey(looks, font.font, kCTFontAttributeName());
+	if (followsInk) {
+		NSMutableDictionary_setValue_forKey(looks, NSNumber_numberWithBool(true), kCTForegroundColorFromContextAttributeName());
+	}
+	return NSAttributedString_initWithString_attributes(made, makeNSString(text), looks);
+}

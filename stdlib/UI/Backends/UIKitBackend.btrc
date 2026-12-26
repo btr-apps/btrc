@@ -6,13 +6,14 @@
 import Library.Commands.{Command, Commands};
 import Library.Core.Collections.{Handle, HandleMap};
 import Library.Geometry.{Point, Rect};
-import Library.UI.Backends.{UIBackend, UIKitCapture, UIKitControls, UIKitDrawing, UIKitFrames, UIKitInput, UIKitKeys, UIKitMenus, UIKitPeers, UIKitSliders, UIKitText, UIKitWindow};
+import Library.Image.Color;
+import Library.UI.Backends.{UIBackend, UIKitCapture, UIKitColors, UIKitControls, UIKitDrawing, UIKitFonts, UIKitForm, UIKitFrames, UIKitInput, UIKitKeys, UIKitMenus, UIKitPeers, UIKitSliders, UIKitText, UIKitWindow};
 import Library.UI.ControlCatalog;
 import Library.UI.FrameBuffer;
 import Library.UI.Input.Keymap;
 import Library.UI.Inspection;
-import Library.UI.Layout.TextMeasurer;
-import Library.UI.Services.Menu;
+import Library.UI.Layout.{FormLook, TextMeasurer};
+import Library.UI.Services.{Menu, UIKitServices};
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.{ControlHost, Session, ViewTree};
 import Library.UI.UIKit.RawUIKit;
@@ -43,6 +44,11 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 	/// The colors that canvases draw with.
 	private const InkColors inks;
 	private const UIKitTextMeasurer measurer = UIKitTextMeasurer();
+	private const UIKitFormLook forms;
+	/// How wide forms are in the window as it was last.
+	private FormWidth formWidth = FormWidth();
+	/// Whether the person wants more contrast.
+	private bool hasContrast = UIAccessibilityDarkerSystemColorsEnabled();
 	private f64? scaleOverride = null;
 	/// Whether a scroll view gets its place from here now.
 	private bool isMovingContent = false;
@@ -53,7 +59,10 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 		ThemeMode theme = window.theme;
 		self.window = window;
 		self.themeMode = theme;
-		self.inks = InkColors(theme);
+		self.inks = InkColors(window.root, theme);
+		self.forms = UIKitFormLook(window.root, window.host);
+		self.formWidth = self.forms.width;
+		self.measurer.sizeOfView = (tree, handle) => @weak(self)?.sizeOf(tree, handle) || Size(FINGER, FINGER);
 		window.events = UIKitWindowEvents(() => {
 			@weak(self)?.followWindow();
 		}, () => {
@@ -68,6 +77,12 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 
 	public UIBackendKind backendKind { get => UIBackendKind.UIKit; }
 	public ITextMeasurer texts { get => self.measurer; }
+
+	public Color colorOf(Ink ink) {
+		return self.inks.colorOf(ink);
+	}
+
+	public FormLook formLook { get => self.forms.look; }
 
 	private void ensureOpen() {
 		if (self.isClosed) {
@@ -94,6 +109,11 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 	public void showWindow() {
 		self.ensureOpen();
 		self.window.show();
+	}
+
+	public void closeWindow() {
+		self.ensureOpen();
+		self.window.askToClose();
 	}
 
 	@noThrow public void askForFrame() {
@@ -135,21 +155,34 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 		if (rate != null) {
 			self.frames?.setRate(rate);
 		}
+		FormWidth formWidth = self.forms.width;
+		if (formWidth.margin != self.formWidth.margin || formWidth.most != self.formWidth.most) {
+			self.formWidth = formWidth;
+			self.forms.forget();
+			session.readColorsAgain();
+		}
 		session.followWindow(size, rate, self.scaleOverride == null ? scale : null, self.window.safeArea);
 	}
 
-	/// Follows the person, who has chosen the light or the dark appearance, until the app itself has chosen one.
+	/// Follows the person, who has chosen the light or the dark appearance or more contrast. The app itself can have chosen a theme.
 	private void followTheme() {
 		UISession? session = self.live;
 		ThemeMode theme = self.window.theme;
+		bool hasContrast = UIAccessibilityDarkerSystemColorsEnabled();
 		if (session != null && theme != self.themeMode) {
+			self.hasContrast = hasContrast;
 			session.dispatchEvent(UISyntheticEvent.SetTheme(theme));
+		} else if (session != null && hasContrast != self.hasContrast) {
+			self.hasContrast = hasContrast;
+			self.inks.setTheme(theme);
+			session.readColorsAgain();
 		}
 	}
 
 	/// Shows all texts and controls in the size that the person has chosen for text now.
 	void followTextSize() {
 		self.measurer.forgetAll();
+		self.forms.forget();
 		self.live?.measureAgain();
 	}
 
@@ -234,7 +267,7 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 		if (!before.isNone) {
 			self.destroyNativeNode(before);
 		}
-		UIView? view = kind == ControlKind.Window ? self.window.root : makeControl(kind, self.measurer.fonts.of(typeScaleSize(Font.Body)));
+		UIView? view = kind == ControlKind.Window ? self.window.root : makeControl(kind, self.measurer.fonts.of(TextFont.of(Font.Body)));
 		if (view == null) {
 			throw PlatformError("UIKit made no view", -1);
 		}
@@ -255,7 +288,7 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 				listen(view, kind, calls);
 			}
 			self.places[handle] = NodePlace(Handle(), null);
-			self.peers[handle] = NodePeer(kind, view, inside, calls, scroll, canvas, picture);
+			self.peers[handle] = NodePeer(kind, view, inside, calls, scroll, canvas, picture, self.forms.decorate(kind, view));
 		} catch (IError error) {
 			calls?.close();
 			scroll?.close();
@@ -335,18 +368,31 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 		UIView_removeFromSuperview(view);
 	}
 
-	/// Whether `handle` is in a toolbar.
-	private bool isInBar(Handle<View> handle) {
+	/// The next node of this `kind` around `handle`, or none.
+	private Handle<View> around(Handle<View> handle, ControlKind kind) {
 		Handle<View> node = handle;
 		while (!node.isNone) {
 			NodePeer? peer = self.peers[node];
-			if (peer != null && peer.kind == ControlKind.Toolbar) {
-				return true;
+			if (peer != null && peer.kind == kind) {
+				return node;
 			}
 			NodePlace? place = self.places[node];
 			node = place != null ? place.parent : Handle();
 		}
-		return false;
+		return node;
+	}
+
+	private ButtonPlace buttonPlaceOf(Handle<View> handle) {
+		if (!self.around(handle, ControlKind.Row).isNone) {
+			return ButtonPlace.InRow;
+		}
+		return self.around(handle, ControlKind.Toolbar).isNone ? ButtonPlace.Alone : ButtonPlace.InBar;
+	}
+
+	/// How large the view of the control `handle` likes to be.
+	private Size sizeOf(ViewTree _tree, Handle<View> handle) {
+		NodePeer? peer = self.peers[handle];
+		return peer == null ? Size(FINGER, FINGER) : sizeOfView(peer.kind, peer.view, !self.around(handle, ControlKind.Row).isNone);
 	}
 
 	public void updateProps(ViewTree tree, Handle<View> handle, u64 dirtyMask) {
@@ -355,8 +401,8 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 		if (peer == null) {
 			return;
 		}
-		bool isButton = peer.kind == ControlKind.Button || peer.kind == ControlKind.Picker;
-		showProps(tree, handle, peer.kind, peer.view, self.measurer.fonts, isButton && self.isInBar(handle), peer.calls.chosen, dirtyMask);
+		ButtonPlace place = isUsedControl(peer.kind) ? self.buttonPlaceOf(handle) : ButtonPlace.Alone;
+		showProps(tree, handle, peer.kind, peer.view, self.measurer.fonts, place, place == ButtonPlace.InRow ? self.forms.numbers.side : 0.0, peer.calls.chosen, dirtyMask);
 		if (peer.kind == ControlKind.Label && (dirtyMask & LABEL_BITS) != 0) {
 			self.measurer.follow(tree, handle, dirtyMask);
 			self.placeAgain(handle);
@@ -419,11 +465,9 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 			Menu? menu = peer.menu.menu;
 			if (peer != null && menu != null) {
 				self.menuPoint = at;
-				@ui Function<void()>? update = menu.peer.onUpdate;
-				if (update != null) {
-					update();
-				}
-				return menu.itemCount > 0 ? OpenMenu(peer.view, menu) : null;
+				UIKitMenu? shown = menu.peer as UIKitMenu?;
+				shown?.update();
+				return shown == null || shown.rowCount == 0 ? null : OpenMenu(peer.view, shown);
 			}
 			NodePlace? place = self.places[node];
 			node = place != null ? place.parent : Handle();
@@ -449,7 +493,9 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 	/// Puts the view of `handle` at `rect` of the window, in the view of `parent`. UIKit isn't told what it knows.
 	private void placeView(Handle<View> handle, NodePeer peer, Handle<View> parent, Rect rect) {
 		Point origin = self.originIn(parent);
-		Rect room = Rect(rect.x - origin.x, rect.y - origin.y, rect.width, rect.height);
+		Handle<View> row = isUsedControl(peer.kind) ? self.around(parent, ControlKind.Row) : Handle();
+		Rect whole = row.isNone ? rect : roomInRow(peer.kind, rect, self.rectOf(row) || rect, self.forms.numbers.side);
+		Rect room = Rect(whole.x - origin.x, whole.y - origin.y, whole.width, whole.height);
 		Rect frame = peer.kind == ControlKind.Label ? self.measurer.placeOf(handle, room) : placeInRoom(peer.kind, peer.view, room);
 		// UIKit gives the window's own view its frame.
 		if (peer.kind != ControlKind.Window && self.places[handle].frame != frame) {
@@ -460,6 +506,11 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 			}
 		}
 		self.places[handle] = NodePlace(parent, rect, frame);
+		UIView? part = peer.part;
+		if (part != null) {
+			Rect place = peer.kind == ControlKind.Form ? groundOf(rect, self.window.contentSize, self.window.safeArea) : self.forms.lineOf(rect, self.rectOf(parent) || rect, self.scale);
+			UIView_setFrame(part, CGRect(CGPoint(place.x, place.y), CGSize(place.width, place.height)));
+		}
 	}
 
 	/// Places the view of `handle` where it is, after a change of how much of its place it takes.

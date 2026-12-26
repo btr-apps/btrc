@@ -76,9 +76,11 @@ struct NodePeer {
 	/// What a canvas draws, and the picture of an image or a canvas.
 	const CanvasPeer? canvas;
 	const PictureLayer? picture;
+	/// The ground of a form, or the line above a row.
+	const UIView? part;
 	const KeptMenu? menu;
 
-	@noThrow NodePeer(ControlKind kind, UIView view, UIView inside, ControlCalls? calls, ScrollPeer? scroll, CanvasPeer? canvas, PictureLayer? picture, KeptMenu? menu = null) {
+	@noThrow NodePeer(ControlKind kind, UIView view, UIView inside, ControlCalls? calls, ScrollPeer? scroll, CanvasPeer? canvas, PictureLayer? picture, UIView? part, KeptMenu? menu = null) {
 		self.kind = kind;
 		self.view = view;
 		self.inside = inside;
@@ -86,12 +88,13 @@ struct NodePeer {
 		self.scroll = scroll;
 		self.canvas = canvas;
 		self.picture = picture;
+		self.part = part;
 		self.menu = menu;
 	}
 
 	/// The same peer with another menu, or with none.
 	@noThrow NodePeer withMenu(KeptMenu? menu) {
-		return NodePeer(self.kind, self.view, self.inside, self.calls, self.scroll, self.canvas, self.picture, menu);
+		return NodePeer(self.kind, self.view, self.inside, self.calls, self.scroll, self.canvas, self.picture, self.part, menu);
 	}
 
 	/// Takes the view out of its parent, and closes what it calls and its menu.

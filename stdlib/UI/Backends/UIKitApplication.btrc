@@ -5,6 +5,7 @@
 
 import Library.Geometry.Rect;
 import Library.UI.Backends.{UIBackend, UIKitBackend, UIKitControls, UIKitWake, UIKitWindow};
+import Library.UI.Services.{UIKitServices, UIServices};
 import Library.UI.Tree.Session;
 import Library.UI.UIKit.RawUIKit;
 
@@ -35,6 +36,8 @@ class UIKitApplication implements IUIApplication {
 	private Function<void()>? open = null;
 	private UIKitSceneRefused? refused = null;
 	private UIKitWake? wake = null;
+
+	public IUIServices services { get; private set; } = UIKitServices();
 
 	UIKitApplication() {}
 
@@ -146,7 +149,7 @@ class UIKitApplication implements IUIApplication {
 		}
 		Size size = place.window.contentSize;
 		var (rate, scale) = place.window.display;
-		return OpenedWindow(place.backend, size.isEmpty ? Size(width, height) : size, rate || RATE_WITHOUT_DISPLAY, scale || 1.0, place.backend.themeMode);
+		return OpenedWindow(place.backend, size.isEmpty ? Size(width, height) : size, rate || RATE_WITHOUT_DISPLAY, scale || 1.0, place.backend.themeMode, place.backend);
 	}
 
 	/// Asks an iPad for a scene more when a window has none. On an iPhone an app has one.

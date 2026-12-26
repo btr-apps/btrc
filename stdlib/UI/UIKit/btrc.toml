@@ -104,6 +104,16 @@ symbols = [
 	"UIResponder.becomeFirstResponder", "UIResponder.resignFirstResponder", "UIResponder.isFirstResponder",
 	"UIResponder.pressesBegan:withEvent:",
 	"UITraitCollection.displayScale", "UITraitCollection.userInterfaceStyle", "UITraitCollection.layoutDirection",
+	# The numbers and the look of a table, for forms.
+	"UITableView.alloc", "UITableView.initWithFrame:style:", "UITableView.setDataSource:", "UITableView.rectForSection:",
+	"UITableView.rectForHeaderInSection:", "UITableView.cellForRowAtIndexPath:", "UITableView.headerViewForSection:",
+	"UITableViewCell.new", "UITableViewCell.textLabel", "UITableViewCell.contentView", "UITableViewCell.separatorInset",
+	"UITableViewHeaderFooterView.textLabel", "NSIndexPath.indexPathForRow:inSection:",
+	"UIView.effectiveRadiusForCorner:", "UIView.layoutMargins", "UIView.layoutIfNeeded", "UIView.convertRect:toView:",
+	"UIView.readableContentGuide", "UILayoutGuide.layoutFrame", "UIViewController.systemMinimumLayoutMargins",
+	"UILabel.font", "UILabel.textColor", "UIFont.pointSize", "UIFont.fontName", "UIFont.preferredFontForTextStyle:",
+	"UIFontTextStyleBody", "UIFontTextStyleHeadline", "UIFontTextStyleSubheadline", "UIFontTextStyleCaption1", "UIFontTextStyleTitle2",
+	"UIFontTextStyleLargeTitle", "UIFontTextStyleFootnote",
 	# Controls.
 	"UIControl.setEnabled:", "UIControl.isEnabled", "UIControl.addTarget:action:forControlEvents:",
 	"UIControl.removeTarget:action:forControlEvents:", "UIControl.sendActionsForControlEvents:", "UIControl.isTracking",
@@ -131,6 +141,15 @@ symbols = [
 	"UIFont.systemFontOfSize:", "UIFont.lineHeight", "UIFontMetrics.defaultMetrics", "UIFontMetrics.scaledValueForValue:",
 	"UIColor.colorWithRed:green:blue:alpha:", "UIColor.clearColor", "UIColor.systemBackgroundColor", "UIColor.labelColor",
 	"UIColor.systemOrangeColor", "UIColor.secondaryLabelColor", "UIColor.systemGroupedBackgroundColor", "UIColor.systemRedColor",
+	"UIColor.secondarySystemBackgroundColor", "UIColor.tertiarySystemBackgroundColor", "UIColor.secondarySystemGroupedBackgroundColor",
+	"UIColor.separatorColor", "UIColor.tintColor", "UIColor.whiteColor", "UIColor.systemGreenColor", "UIColor.systemGray4Color",
+	"UIColor.resolvedColorWithTraitCollection:", "UIColor.getRed:green:blue:alpha:",
+	"UITraitCollection.traitCollectionWithUserInterfaceStyle:", "UITraitCollection.traitCollectionWithPreferredContentSizeCategory:",
+	"UITraitCollection.preferredContentSizeCategory", "UIContentSizeCategoryIsAccessibilityCategory", "UIContentSizeCategoryLarge",
+	"UIFont.systemFontOfSize:weight:", "UIFont.preferredFontForTextStyle:compatibleWithTraitCollection:",
+	"UIFontWeightRegular", "UIFontWeightMedium", "UIFontWeightSemibold", "UIFontWeightBold",
+	"UIControl.setContentHorizontalAlignment:", "UIView.setAccessibilityContainerType:",
+	"UIScene.session", "UIApplication.requestSceneSessionDestruction:options:errorHandler:",
 	"UIVisualEffectView.new", "UIVisualEffectView.setEffect:", "UIVisualEffectView.contentView",
 	"UIBlurEffect.effectWithStyle:", "UIGlassEffect.effectWithStyle:", "UIGlassEffect.setInteractive:",
 	"UIGlassContainerEffect.new", "UIGlassContainerEffect.setSpacing:",
@@ -168,8 +187,10 @@ ObjcClass = { types = ["Class"], ownership = "borrowed" }
 UIView = { types = [
 	"UIResponder", "UIWindow", "UIView", "UIControl", "UIButton", "UILabel", "UITextField", "UISearchTextField", "UISlider",
 	"UISwitch", "UISegmentedControl", "UIProgressView", "UIImageView", "UIVisualEffectView", "UIScrollView",
-	"UITextInput", "UITextInputTraits",
+	"UITextInput", "UITextInputTraits", "UITableView", "UITableViewCell", "UITableViewHeaderFooterView",
 ] }
+NSIndexPath = { types = ["NSIndexPath"] }
+UILayoutGuide = { types = ["UILayoutGuide"] }
 UIViewController = { types = ["UIViewController", "UIDocumentPickerViewController"] }
 UIPresentation = { types = ["UIPresentationController", "UISheetPresentationController"] }
 UIGestureRecognizer = { types = ["UIGestureRecognizer", "UIPinchGestureRecognizer", "UILongPressGestureRecognizer", "UITapGestureRecognizer"] }
@@ -202,6 +223,31 @@ NSError = { types = ["NSError"] }
 UIKitDetentContext = { types = ["id"] }
 CgDecodePtr = { types = ["CGFloat *"], ownership = "borrowed", nullable = true }
 
+# The rows of the table that a form takes its numbers from.
+[[native.bindings.delegates]]
+name = "UIKitTableRows"
+objc-name = "BtrcUiKitTableRows"
+thread = "ui"
+super = "NSObject"
+protocols = ["UITableViewDataSource"]
+methods = [
+	{ name = "sections", selector = "numberOfSectionsInTableView:", c-result = "NSInteger", result = "i64", encoding = "q@:@", params = [
+		{ name = "table", c-type = "id", role = "handle", handle = "UIView" },
+	] },
+	{ name = "rows", selector = "tableView:numberOfRowsInSection:", c-result = "NSInteger", result = "i64", encoding = "q@:@q", params = [
+		{ name = "table", c-type = "id", role = "handle", handle = "UIView" },
+		{ name = "section", c-type = "NSInteger", type = "i64" },
+	] },
+	{ name = "cell", selector = "tableView:cellForRowAtIndexPath:", c-result = "id", result = "nullable_handle:UIView", encoding = "@@:@@", params = [
+		{ name = "table", c-type = "id", role = "handle", handle = "UIView" },
+		{ name = "at", c-type = "id", role = "handle", handle = "NSIndexPath" },
+	] },
+	{ name = "heading", selector = "tableView:titleForHeaderInSection:", c-result = "id", result = "nullable_handle:NSString", encoding = "@@:@q", params = [
+		{ name = "table", c-type = "id", role = "handle", handle = "UIView" },
+		{ name = "section", c-type = "NSInteger", type = "i64" },
+	] },
+]
+
 # UIKit asks it which menu a long press opens, and what it lifts for it. A `CGPoint` is passed like its two numbers.
 [[native.bindings.delegates]]
 name = "UIKitMenuSource"
@@ -227,6 +273,8 @@ methods = [
 object_getClass = { parameters = { obj = "handle:UIView" } }
 class_getName = { result = "text" }
 CFRunLoopObserverCreateWithHandler = { parameters = { block = "callback_fn:UIKitLoopObserver" } }
+"UIApplication.requestSceneSessionDestruction:options:errorHandler:" = { parameters = { errorHandler = "callback_fn:UIKitSceneRefused" } }
+"UIColor.getRed:green:blue:alpha:" = { parameters = { red = "out", green = "out", blue = "out", alpha = "out" } }
 "UIApplication.requestSceneSessionActivation:userActivity:options:errorHandler:" = { parameters = { errorHandler = "callback_fn:UIKitSceneRefused" } }
 UIApplicationMain = { status = "none", parameters = { argv = "nullable_str_array" } }
 CGBitmapContextCreate = { parameters = { data = "raw_buffer" } }
@@ -258,6 +306,7 @@ CTLineGetTypographicBounds = { parameters = { ascent = "out", descent = "out", l
 "UIPresentationController.setDelegate:" = { parameters = { delegate = "nullable_handle:UIKitSheetEvents" } }
 "UIControl.addTarget:action:forControlEvents:" = { parameters = { target = "nullable_handle:UIKitActionTarget" } }
 "UIControl.removeTarget:action:forControlEvents:" = { parameters = { target = "nullable_handle:UIKitActionTarget" } }
+"UITableView.setDataSource:" = { parameters = { dataSource = "nullable_handle:UIKitTableRows" } }
 "UITextField.setDelegate:" = { parameters = { delegate = "nullable_handle:UIKitFieldEvents" } }
 "UIScrollView.setDelegate:" = { parameters = { delegate = "nullable_handle:UIKitScrollEvents" } }
 "UIGestureRecognizer.setDelegate:" = { parameters = { delegate = "nullable_handle:UIKitTouchFilter" } }

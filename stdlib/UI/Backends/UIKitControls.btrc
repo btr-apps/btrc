@@ -4,10 +4,10 @@ import Library.Core.Collections.Handle;
 import Library.Core.Text.UTF8;
 import Library.Geometry.Rect;
 import Library.Image.{Color, Image};
+import Library.UI.Backends.{UIKitColors, UIKitFonts};
 import Library.UI.ControlCatalog;
 import Library.UI.IconCatalog;
 import Library.UI.Inspection;
-import Library.UI.Layout.TextMeasurer;
 import Library.UI.MaterialCatalog;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ViewTree;
@@ -21,12 +21,15 @@ const u64 TOUCH_CANCEL = 1 << 8;
 const u64 VALUE_CHANGED = 1 << 12;
 const u64 EDITING_CHANGED = 1 << 17;
 const u64 ALL_CONTROL_EVENTS = 0xFFFFFFFF;
-const i64 STYLE_LIGHT = 1;
-const i64 STYLE_DARK = 2;
 const i64 BUTTON_CUSTOM = 0;
 const i64 INDICATOR_NONE = 1;
 const i64 INDICATOR_POPUP = 2;
+const i64 FIELD_PLAIN = 0;
 const i64 FIELD_ROUNDED = 3;
+const i64 ALIGN_CENTER = 0;
+const i64 ALIGN_LEADING = 4;
+const i64 ALIGN_TRAILING = 5;
+const i64 UI_ACCESSIBILITY_GROUP = 4;
 const i64 CLEAR_WHILE_EDITING = 1;
 const i64 RETURN_KEY_SEARCH = 6;
 const i64 RETURN_KEY_DONE = 9;
@@ -44,7 +47,6 @@ const u32 CG_IMAGE_ALPHA_LAST = 3;
 const i32 CG_RENDERING_INTENT_DEFAULT = 0;
 const i64 RGBA_BITS_PER_COMPONENT = 8;
 const i64 RGBA_BITS_PER_PIXEL = 32;
-const f64 RGBA_CHANNEL_MAX = 255.0;
 const u64 NS_UTF8 = 4;
 const f64 LEVEL_WARNING_RATIO = 0.75;
 const f64 LEVEL_CRITICAL_RATIO = 0.9;
@@ -53,8 +55,12 @@ const f64 FINGER = 44.0;
 /// The room between the text of a button and its edge, and between its icon and its text.
 const f64 BUTTON_SIDE = 14.0;
 const f64 BUTTON_ICON_GAP = 6.0;
-/// The room that the arrows of a picker take beside its text.
-const f64 PICKER_ARROWS = 26.0;
+/// How wide a control likes to be that has no width of its own: a slider or a bar, and a field.
+const f64 LONG_CONTROL = 140.0;
+const f64 LONG_FIELD = 180.0;
+
+/// Where a button stands, which decides how iOS draws it.
+enum ButtonPlace { Alone, InBar, InRow }
 
 /// An `NSString` with all of `text`: a NUL stays in it, and what is no UTF-8 shows as U+FFFD.
 NSString makeNSString(string text) {
@@ -70,14 +76,6 @@ string textOf(NSString? from) {
 	MemoryRange<u8> bytes = MemoryRange.allocate<u8>(i64(NSData_length(data)));
 	NSData_getBytes_length(data, bytes);
 	return string.fromBytes(bytes);
-}
-
-UIColor uiColorOf(Color color) {
-	return UIColor_colorWithRed_green_blue_alpha(f64(color.r) / RGBA_CHANNEL_MAX, f64(color.g) / RGBA_CHANNEL_MAX, f64(color.b) / RGBA_CHANNEL_MAX, f64(color.a) / RGBA_CHANNEL_MAX);
-}
-
-CGColor cgColorOf(Color color) {
-	return CGColorCreateSRGB(f64(color.r) / RGBA_CHANNEL_MAX, f64(color.g) / RGBA_CHANNEL_MAX, f64(color.b) / RGBA_CHANNEL_MAX, f64(color.a) / RGBA_CHANNEL_MAX);
 }
 
 /// A `CGImage` with a copy of the pixels of `image`, which is `RGBA8` in sRGB.
@@ -133,101 +131,25 @@ UIVisualEffect? effectOf(MaterialKind material) {
 	}
 }
 
-/// The system's font in one size, as the person has it.
-class SystemFont {
-	/// The size that the app has asked for.
-	const f64 asked;
-	const UIFont font;
-	/// How high one line of it is.
-	const f64 lineHeight;
-
-	SystemFont(f64 asked) {
-		UIFont font = UIFont_systemFontOfSize(UIFontMetrics_scaledValueForValue(UIFontMetrics_defaultMetrics(), phoneSize(asked)));
-		self.asked = asked;
-		self.font = font;
-		self.lineHeight = UIFont_lineHeight(font);
-	}
-}
-
-/// The size that a text has on iOS for one of `size` on a Mac. The steps of `Font` have sizes of their own on each.
-f64 phoneSize(f64 size) {
-	if (size == typeScaleSize(Font.Caption)) {
-		return 12.0;
-	} else if (size == typeScaleSize(Font.Body)) {
-		return 17.0;
-	} else if (size == typeScaleSize(Font.Subheadline)) {
-		return 15.0;
-	} else if (size == typeScaleSize(Font.Headline)) {
-		return 17.0;
-	} else if (size == typeScaleSize(Font.Title)) {
-		return 22.0;
-	} else if (size == typeScaleSize(Font.LargeTitle)) {
-		return 34.0;
-	}
-	return size;
-}
-
-/// The fonts that a window has used. An app has a few sizes, so one is found by looking at all of them.
-class SystemFonts {
-	private Vector<SystemFont> made = [];
-
-	SystemFont of(f64 asked) {
-		for font in self.made {
-			if (font.asked == asked) {
-				return font;
-			}
-		}
-		SystemFont font = SystemFont(asked);
-		self.made.push(font);
-		return font;
-	}
-
-	/// Makes all of them again when they are needed, after a person has chosen another size of text.
-	void forget() {
-		self.made.clear();
-	}
-}
-
-/// `text` in `font`. With `followsInk` it's drawn in the color that a drawing has set.
-NSAttributedString textInFont(string text, SystemFont font, bool followsInk) {
-	NSAttributedString? made = NSAttributedString_alloc();
-	if (made == null) {
-		throw PlatformError("NSAttributedString.alloc", -1);
-	}
-	NSMutableDictionary looks = NSMutableDictionary_dictionaryWithCapacity(2);
-	NSMutableDictionary_setObject_forKey(looks, font.font, kCTFontAttributeName());
-	if (followsInk) {
-		NSMutableDictionary_setValue_forKey(looks, NSNumber_numberWithBool(true), kCTForegroundColorFromContextAttributeName());
-	}
-	return NSAttributedString_initWithString_attributes(made, makeNSString(text), looks);
-}
-
 /// How large a switch is with its whole shape. Its intrinsic size is two points narrower than what it draws.
-CGSize sizeOfSwitch(UIView view) {
-	return UIView_sizeThatFits(view, CGSize(0.0, 0.0));
+CGSize sizeOfSwitch() {
+	UIView? shown = UISwitch_new();
+	return shown != null ? UIView_sizeThatFits(shown, CGSize(0.0, 0.0)) : CGSize(FINGER, FINGER);
 }
 
-/// How large a control of UIKit likes to be with text in `font`. UIKit says it for those whose size it fixes.
-ControlExtent extentOfControl(ControlKind kind, SystemFont font) {
+/// How large the view of a control likes to be. In a row of a form the row gives it the room for a finger, and elsewhere it has that
+/// itself.
+Size sizeOfView(ControlKind kind, UIView view, bool isInRow) {
+	CGSize own = kind == ControlKind.Switch ? UIView_sizeThatFits(view, CGSize(0.0, 0.0)) : UIView_intrinsicContentSize(view);
+	f64 height = isInRow || kind == ControlKind.ProgressIndicator || kind == ControlKind.LevelIndicator ? Math.max(1.0, own.height) : Math.max(FINGER, own.height);
 	switch (kind) {
-		case ControlKind.Button:
-			return ControlExtent(FINGER, FINGER, 2.0 * BUTTON_SIDE, FINGER - font.lineHeight);
+		case ControlKind.Slider, ControlKind.ProgressIndicator, ControlKind.LevelIndicator:
+			return Size(LONG_CONTROL, height);
 		case ControlKind.TextField, ControlKind.SearchField:
-			return ControlExtent(180.0, Math.max(FINGER, font.lineHeight * 1.5));
-		case ControlKind.Picker:
-			return ControlExtent(140.0, Math.max(FINGER, font.lineHeight * 1.5));
-		case ControlKind.Slider:
-			return ControlExtent(140.0, FINGER);
-		case ControlKind.Switch:
-			UIView? shown = UISwitch_new();
-			CGSize own = shown != null ? sizeOfSwitch(shown) : CGSize(FINGER, FINGER);
-			return ControlExtent(own.width, Math.max(FINGER, own.height));
-		case ControlKind.SegmentedControl:
-			return ControlExtent(180.0, Math.max(FINGER, font.lineHeight * 1.5));
-		case ControlKind.ProgressIndicator, ControlKind.LevelIndicator:
-			return ControlExtent(140.0, 16.0);
+			// Its intrinsic width is that of what a person has typed.
+			return Size(LONG_FIELD, height);
 		default:
-			return ControlExtent(80.0, FINGER);
+			return Size(isInRow ? own.width : Math.max(FINGER, own.width), height);
 	}
 }
 
@@ -238,7 +160,7 @@ Rect placeInRoom(ControlKind kind, UIView view, Rect room) {
 		return room;
 	}
 	bool isSwitch = kind == ControlKind.Switch;
-	CGSize own = isSwitch ? sizeOfSwitch(view) : UIView_intrinsicContentSize(view);
+	CGSize own = isSwitch ? UIView_sizeThatFits(view, CGSize(0.0, 0.0)) : UIView_intrinsicContentSize(view);
 	f64 width = isSwitch ? own.width : room.width;
 	f64 left = room.x + room.width - width;
 	return Rect(left, room.y + (room.height - own.height) * 0.5, width, own.height);
@@ -260,7 +182,7 @@ UIView? makeField(bool isSearch, SystemFont first) {
 /// The view of UIKit for a node of this `kind`, or null if UIKit makes none. A text has the size `first` until the node says another.
 UIView? makeControl(ControlKind kind, SystemFont first) {
 	switch (kind) {
-		case ControlKind.Window, ControlKind.Grid, ControlKind.Canvas, ControlKind.WebView:
+		case ControlKind.Window, ControlKind.Grid, ControlKind.Canvas, ControlKind.WebView, ControlKind.Form, ControlKind.Section, ControlKind.Row:
 			return UIView_new();
 		case ControlKind.Viewport:
 			UIView? view = UIScrollView_new();
@@ -308,28 +230,52 @@ UIView? makeControl(ControlKind kind, SystemFont first) {
 	}
 }
 
-/// Shows the title and the icon of a button, or the chosen option of a picker. In a toolbar it's a button of Liquid Glass.
-void showButton(ViewTree tree, Handle<View> handle, ControlKind kind, UIView view, SystemFonts fonts, bool isInBar) {
+/// What a button or a picker shows as its title.
+string shownTitle(ViewTree tree, Handle<View> handle, ControlKind kind) {
 	bool isPicker = kind == ControlKind.Picker;
 	string first = isPicker ? tree.chosenOptionOf(handle) : tree.titleOf(handle);
-	string title = !first.isEmpty ? first : isPicker ? tree.titleOf(handle) : tree.textOf(handle);
-	UIButtonConfiguration look = isInBar && hasGlass() ? UIButtonConfiguration_glassButtonConfiguration() : UIButtonConfiguration_grayButtonConfiguration();
-	if (!title.isEmpty) {
-		UIButtonConfiguration_setAttributedTitle(look, textInFont(title, fonts.of(tree.fontSizeOf(handle)), false));
+	return !first.isEmpty ? first : isPicker ? tree.titleOf(handle) : tree.textOf(handle);
+}
+
+UIButtonConfiguration buttonLook(ButtonPlace place) {
+	switch (place) {
+		case ButtonPlace.Alone:
+			return UIButtonConfiguration_grayButtonConfiguration();
+		case ButtonPlace.InBar:
+			return hasGlass() ? UIButtonConfiguration_glassButtonConfiguration() : UIButtonConfiguration_plainButtonConfiguration();
+		case ButtonPlace.InRow:
+			return UIButtonConfiguration_plainButtonConfiguration();
 	}
+}
+
+/// Shows the title and the icon of a button, or the chosen option of a picker. In a toolbar it's a button of Liquid Glass. In a row of a
+/// form a button is a row with a text in the color of the app, `side` points from its edges, and a picker shows its option at the end.
+void showButton(ViewTree tree, Handle<View> handle, ControlKind kind, UIView view, SystemFonts fonts, ButtonPlace place, f64 side) {
+	bool isPicker = kind == ControlKind.Picker;
+	bool isInRow = place == ButtonPlace.InRow;
+	string title = shownTitle(tree, handle, kind);
+	UIButtonConfiguration look = buttonLook(place);
+	TextFont font = tree.fontOf(handle);
+	if (!title.isEmpty) {
+		UIButtonConfiguration_setAttributedTitle(look, textInFont(title, fonts.of(font), false));
+	}
+	f64 inset = !isInRow ? BUTTON_SIDE : isPicker ? 0.0 : side;
 	UIButtonConfiguration_setTitleLineBreakMode(look, TRUNCATE_AT_END);
-	UIButtonConfiguration_setContentInsets(look, NSDirectionalEdgeInsets(0.0, BUTTON_SIDE, 0.0, BUTTON_SIDE));
+	UIButtonConfiguration_setContentInsets(look, NSDirectionalEdgeInsets(0.0, inset, 0.0, inset));
 	UIButtonConfiguration_setIndicator(look, isPicker ? INDICATOR_POPUP : INDICATOR_NONE);
 	IconKind icon = isPicker ? IconKind.None : tree.iconOf(handle);
 	if (icon != IconKind.None) {
 		UIButtonConfiguration_setImage(look, UIImage_systemImageNamed(makeNSString(iconSfSymbol(icon))));
 		UIButtonConfiguration_setImagePadding(look, title.isEmpty ? 0.0 : BUTTON_ICON_GAP);
 	}
-	Color? ink = tree.foregroundOf(handle);
-	if (ink != null) {
-		UIButtonConfiguration_setBaseForegroundColor(look, uiColorOf(ink));
+	Color? own = tree.foregroundOf(handle);
+	if (own != null) {
+		UIButtonConfiguration_setBaseForegroundColor(look, shownColor(tree.foregroundInkOf(handle), own));
+	} else if (isInRow && isPicker) {
+		UIButtonConfiguration_setBaseForegroundColor(look, UIColor_secondaryLabelColor());
 	}
 	UIButton_setConfiguration(view, look);
+	UIControl_setContentHorizontalAlignment(view, !isInRow ? ALIGN_CENTER : isPicker ? ALIGN_TRAILING : ALIGN_LEADING);
 	if (isPicker) {
 		UIView_setAccessibilityValue(view, makeNSString(title));
 	}
@@ -375,8 +321,8 @@ void showLevel(ViewTree tree, Handle<View> handle, UIView view, u64 dirty) {
 
 void showText(ViewTree tree, Handle<View> handle, ControlKind kind, UIView view, SystemFonts fonts, u64 dirty) {
 	bool isLabel = kind == ControlKind.Label;
-	if ((dirty & PROP_BIT_FONT_SIZE) != 0) {
-		UIFont font = fonts.of(tree.fontSizeOf(handle)).font;
+	if ((dirty & PROP_BIT_FONT) != 0) {
+		UIFont font = fonts.of(tree.fontOf(handle)).font;
 		if (isLabel) {
 			UILabel_setFont(view, font);
 		} else {
@@ -401,15 +347,15 @@ void showText(ViewTree tree, Handle<View> handle, ControlKind kind, UIView view,
 	Color? ink = (dirty & PROP_BIT_FOREGROUND) != 0 ? tree.foregroundOf(handle) : null;
 	if (ink != null) {
 		if (isLabel) {
-			UILabel_setTextColor(view, uiColorOf(ink));
+			UILabel_setTextColor(view, shownColor(tree.foregroundInkOf(handle), ink));
 		} else {
-			UITextField_setTextColor(view, uiColorOf(ink));
+			UITextField_setTextColor(view, shownColor(tree.foregroundInkOf(handle), ink));
 		}
 	}
 }
 
-/// Shows what `dirty` names of the node `handle` in its view.
-void showProps(ViewTree tree, Handle<View> handle, ControlKind kind, UIView view, SystemFonts fonts, bool isInBar, UIKitMenuChoice? chosen, u64 dirty) {
+/// Shows what `dirty` names of the node `handle` in its view. A button stands at `place`, `side` points from the edges of a row.
+void showProps(ViewTree tree, Handle<View> handle, ControlKind kind, UIView view, SystemFonts fonts, ButtonPlace place, f64 side, UIKitMenuChoice? chosen, u64 dirty) {
 	if ((dirty & PROP_BIT_VISIBLE) != 0) {
 		UIView_setHidden(view, !tree.isVisible(handle));
 	}
@@ -429,14 +375,17 @@ void showProps(ViewTree tree, Handle<View> handle, ControlKind kind, UIView view
 	}
 	switch (kind) {
 		case ControlKind.Label, ControlKind.TextField, ControlKind.SearchField:
+			if (kind == ControlKind.TextField && place == ButtonPlace.InRow) {
+				UITextField_setBorderStyle(view, FIELD_PLAIN);
+			}
 			showText(tree, handle, kind, view, fonts, dirty);
 		case ControlKind.Button:
-			if ((dirty & (PROP_BIT_TITLE | PROP_BIT_ICON | PROP_BIT_FONT_SIZE | PROP_BIT_FOREGROUND)) != 0) {
-				showButton(tree, handle, kind, view, fonts, isInBar);
+			if ((dirty & (PROP_BIT_TITLE | PROP_BIT_ICON | PROP_BIT_FONT | PROP_BIT_FOREGROUND)) != 0) {
+				showButton(tree, handle, kind, view, fonts, place, side);
 			}
 		case ControlKind.Picker:
-			if ((dirty & (PROP_BIT_TITLE | PROP_BIT_OPTIONS | PROP_BIT_SELECTED_INDEX | PROP_BIT_FONT_SIZE | PROP_BIT_FOREGROUND)) != 0) {
-				showButton(tree, handle, kind, view, fonts, isInBar);
+			if ((dirty & (PROP_BIT_TITLE | PROP_BIT_OPTIONS | PROP_BIT_SELECTED_INDEX | PROP_BIT_FONT | PROP_BIT_FOREGROUND)) != 0) {
+				showButton(tree, handle, kind, view, fonts, place, side);
 			}
 			if ((dirty & (PROP_BIT_OPTIONS | PROP_BIT_SELECTED_INDEX)) != 0 && chosen != null) {
 				showOptions(tree, handle, view, chosen);
@@ -476,7 +425,7 @@ void showProps(ViewTree tree, Handle<View> handle, ControlKind kind, UIView view
 			if ((dirty & PROP_BIT_MATERIAL) != 0) {
 				UIVisualEffectView_setEffect(view, effectOf(tree.materialOf(handle)));
 			}
-		case ControlKind.Window, ControlKind.Viewport, ControlKind.Grid, ControlKind.Canvas, ControlKind.WebView:
+		case ControlKind.Window, ControlKind.Viewport, ControlKind.Grid, ControlKind.Canvas, ControlKind.WebView, ControlKind.Form, ControlKind.Section, ControlKind.Row:
 			break;
 	}
 	if ((dirty & (PROP_BIT_BACKGROUND | PROP_BIT_CORNER_RADIUS | PROP_BIT_BORDER_WIDTH | PROP_BIT_BORDER_COLOR)) != 0) {
@@ -490,7 +439,7 @@ void showBox(ViewTree tree, Handle<View> handle, UIView view) {
 	Color? border = tree.borderColorOf(handle);
 	f64 radius = tree.cornerRadiusOf(handle);
 	if (fill != null) {
-		UIView_setBackgroundColor(view, uiColorOf(fill));
+		UIView_setBackgroundColor(view, shownColor(tree.backgroundInkOf(handle), fill));
 	}
 	if (fill == null && border == null && radius <= 0.0) {
 		return;

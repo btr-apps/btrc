@@ -1,0 +1,97 @@
+//! UIKitColors: the system's colors for what an app says a color is for.
+
+import Library.Image.Color;
+import Library.UI.ThemeCatalog;
+import Library.UI.UIKit.RawUIKit;
+
+const i64 STYLE_LIGHT = 1;
+const i64 STYLE_DARK = 2;
+const f64 RGBA_CHANNEL_MAX = 255.0;
+
+UIColor uiColorOf(Color color) {
+	return UIColor_colorWithRed_green_blue_alpha(f64(color.r) / RGBA_CHANNEL_MAX, f64(color.g) / RGBA_CHANNEL_MAX, f64(color.b) / RGBA_CHANNEL_MAX, f64(color.a) / RGBA_CHANNEL_MAX);
+}
+
+CGColor cgColorOf(Color color) {
+	return CGColorCreateSRGB(f64(color.r) / RGBA_CHANNEL_MAX, f64(color.g) / RGBA_CHANNEL_MAX, f64(color.b) / RGBA_CHANNEL_MAX, f64(color.a) / RGBA_CHANNEL_MAX);
+}
+
+/// The color of iOS for `ink`. It follows the light and the dark appearance and the contrast by itself.
+UIColor colorForInk(Ink ink) {
+	switch (ink) {
+		case Ink.Canvas:
+			return UIColor_systemBackgroundColor();
+		case Ink.Surface:
+			return UIColor_secondarySystemBackgroundColor();
+		case Ink.Elevated:
+			return UIColor_tertiarySystemBackgroundColor();
+		case Ink.TextPrimary:
+			return UIColor_labelColor();
+		case Ink.TextSecondary:
+			return UIColor_secondaryLabelColor();
+		case Ink.Accent:
+			return UIColor_tintColor();
+		case Ink.AccentForeground:
+			return UIColor_whiteColor();
+		case Ink.Border:
+			return UIColor_separatorColor();
+		case Ink.Danger:
+			return UIColor_systemRedColor();
+		case Ink.Warning:
+			return UIColor_systemOrangeColor();
+		case Ink.Success:
+			return UIColor_systemGreenColor();
+		case Ink.Selection:
+			return UIColor_systemGray4Color();
+	}
+}
+
+/// What a color in `ink` looks like now, or `own`, a color of the app's own.
+UIColor shownColor(Ink? ink, Color own) {
+	return ink != null ? colorForInk(ink) : uiColorOf(own);
+}
+
+u8 channelOf(f64 share) {
+	return u8(Math.round(Math.clamp(share, 0.0, 1.0) * RGBA_CHANNEL_MAX));
+}
+
+/// The colors of the system as they are in one theme, for what isn't a view of UIKit.
+class InkColors {
+	private const UIView root;
+	private ThemeMode theme;
+	private Vector<CGColor?> made = [];
+
+	/// The colors in the window whose view is `root`.
+	InkColors(UIView root, ThemeMode theme) {
+		self.root = root;
+		self.theme = theme;
+	}
+
+	/// Shows the colors of `theme` from now on, or those of the same one again after the person has chosen more contrast.
+	void setTheme(ThemeMode theme) {
+		self.theme = theme;
+		self.made.clear();
+	}
+
+	Color colorOf(Ink ink) {
+		// Only the window knows about the contrast. It learns of another theme later than this.
+		UITraitCollection traits = self.theme == ThemeMode.HighContrast ? UIView_traitCollection(self.root) : UITraitCollection_traitCollectionWithUserInterfaceStyle(self.theme == ThemeMode.Light ? STYLE_LIGHT : STYLE_DARK);
+		var (_isKnown, red, green, blue, alpha) = UIColor_getRed_green_blue_alpha(UIColor_resolvedColorWithTraitCollection(colorForInk(ink), traits));
+		return Color(channelOf(red), channelOf(green), channelOf(blue), channelOf(alpha));
+	}
+
+	/// The color for Core Graphics. Each is made when it's first used.
+	CGColor? of(Ink ink) {
+		i64 number = i64(ink);
+		if (number >= self.made.length) {
+			self.made.resize(number + 1, null);
+		}
+		CGColor? known = self.made[number];
+		if (known != null) {
+			return known;
+		}
+		CGColor? color = cgColorOf(self.colorOf(ink));
+		self.made[number] = color;
+		return color;
+	}
+}

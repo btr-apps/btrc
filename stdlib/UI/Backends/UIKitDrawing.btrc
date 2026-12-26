@@ -4,39 +4,10 @@
 
 import Library.Geometry.{Point, Rect};
 import Library.Image.Image;
-import Library.UI.Backends.UIKitControls;
+import Library.UI.Backends.{UIKitColors, UIKitControls, UIKitFonts};
 import Library.UI.ThemeCatalog;
 import Library.UI.UIKit.RawUIKit;
 import Library.UI.View.{Canvas, ImageFit};
-
-/// The colors of a theme for Core Graphics. Each is made when it's first used.
-class InkColors {
-	private ThemeMode theme;
-	private Vector<CGColor?> made = [];
-
-	InkColors(ThemeMode theme) {
-		self.theme = theme;
-	}
-
-	void setTheme(ThemeMode theme) {
-		self.theme = theme;
-		self.made.clear();
-	}
-
-	CGColor? of(Ink ink) {
-		i64 number = i64(ink);
-		if (number >= self.made.length) {
-			self.made.resize(number + 1, null);
-		}
-		CGColor? known = self.made[number];
-		if (known != null) {
-			return known;
-		}
-		CGColor? color = cgColorOf(themeColor(self.theme, ink));
-		self.made[number] = color;
-		return color;
-	}
-}
 
 /// A text of a canvas as the system sets it, without a color.
 class CanvasLine {
@@ -48,7 +19,7 @@ class CanvasLine {
 	const f64 descent;
 
 	CanvasLine(string text, Font font, SystemFonts fonts) {
-		CTLine line = CTLineCreateWithAttributedString(textInFont(text, fonts.of(typeScaleSize(font)), true));
+		CTLine line = CTLineCreateWithAttributedString(textInFont(text, fonts.of(TextFont.of(font)), true));
 		self.text = text;
 		self.font = font;
 		self.line = line;
