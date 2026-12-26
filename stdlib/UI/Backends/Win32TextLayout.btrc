@@ -8,9 +8,9 @@ const f32 ENDLESS = 1.0e6;
 
 /// Who has the last copy of it calls `release`.
 struct TextLayout {
-	private const ForeignWriteView own;
+	const IDWriteTextLayout own;
 
-	TextLayout(ForeignWriteView own) {
+	TextLayout(IDWriteTextLayout own) {
 		self.own = own;
 	}
 
@@ -18,9 +18,6 @@ struct TextLayout {
 	static TextLayout of(IDWriteFactory factory, MemoryRange<u16> units, IDWriteTextFormat format) {
 		return TextLayout(IDWriteFactory_CreateTextLayout(factory, units, format, ENDLESS, ENDLESS));
 	}
-
-	/// By which Direct2D draws it.
-	u64 address { get => self.own.rawAddress(); }
 
 	DWRITE_TEXT_METRICS size { get => IDWriteTextLayout_GetMetrics(self.own); }
 
