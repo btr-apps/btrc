@@ -28,7 +28,7 @@ from hashlib import sha256
 
 from .build import opened
 from .scheduler import Job, Pool
-from .store import Store
+from .store import Store, placed
 
 # A node in the saved graph: [value, the nodes it read, the nodes that read it, the cache entries it used,
 # how many nodes it read at each step of its rule]. The nodes that read it are the keys of a dict, which marshal saves
@@ -101,6 +101,12 @@ class Graph(dict):
 
     def packed(self) -> dict[str, tuple]:
         return self.saved | {part: self.same.get(part) or sealed(nodes) for part, nodes in self.loaded().items()}
+
+    def keep(self, state: str) -> dict[str, tuple]:
+        """Writes the parts that have changed since the last time, and returns the places of all."""
+        for part, piece in (pieces := placed(state, self.packed())).items():
+            (self.saved if part in self.saved else self.same)[part] = piece
+        return pieces
 
     def release(self, each: Callable[[], None]) -> None:
         """Puts the parts back as they are saved, which frees their nodes until something asks for one. The more of them
