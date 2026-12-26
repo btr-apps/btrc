@@ -12,6 +12,8 @@ import math
 import random
 import struct
 from fractions import Fraction
+from functools import cache
+from typing import NamedTuple
 
 from gpu_software_shaders import MSL
 
@@ -479,8 +481,13 @@ void depths(Rig rig, string name, DepthStencilState state, f32 near, f32 far, Me
 }
 
 /// Draws triangles, each through a viewport and a scissor of its own, and prints the covered pixels of each row as
-/// bits. A case is 32 words: the viewport, the scissor, and three vertices.
-void views(Rig rig, MemoryRange<u8> cases) {
+/// bits. A case is 32 words: the viewport, the scissor, and three vertices. A device whose textures are smaller than
+/// LARGEST gets the `smaller` ones.
+void views(Rig rig, MemoryRange<u8> larger, MemoryRange<u8> smaller) {
+	bool isLarge = rig.dev.limits.maxTextureDimension2D >= LARGEST;
+	i32 side = isLarge ? LARGEST : SMALLER;
+	Console.print(f"views up to: {side}");
+	MemoryRange<u8> cases = isLarge ? larger : smaller;
 	GPURenderPipeline pipe = rig.pipeline("shown", GPUTopology.TriangleList); try {
 	GPUTexture tex = rig.dev.createTexture(16, 16, GPUFormat.RGBA8Unorm, DRAWN); try {
 		MemoryRange<u8> vertices = MemoryRange.allocate<u8>(96);
@@ -551,8 +558,10 @@ void manyTriangles(Rig rig) {
 
 SIZE = 16
 CELL = 256
-# The largest side of a texture. A viewport starts within 2 times that, and its sides are at most that long.
+# The largest side of a texture, on most devices and on those with the least that WebGPU asks for. A viewport starts within 2
+# times that, and its sides are at most that long.
 LARGEST = 16384
+SMALLER = 8192
 
 
 def packed(form: str, value) -> bytes:
@@ -776,7 +785,7 @@ DIRECTIONS = directions()
 COMPARED = [(f32(rng.uniform(-0.2, 1.2)), f32(rng.uniform(-0.2, 1.2)), f32(rng.uniform(0.2, 0.8)), 0.0) for rng in [random.Random(17)] for _ in range(80)]
 
 
-def view_cases(count: int, seed: int) -> list[tuple[tuple[float, ...], tuple[int, ...], list[tuple[float, float, float]]]]:
+def view_cases(count: int, seed: int, largest: int) -> list[tuple[tuple[float, ...], tuple[int, ...], list[tuple[float, float, float]]]]:
     """Viewports up to the limits, scissors, and triangles (x, y, w) whose corners are near the target, elsewhere in the
     viewport, or far outside of it."""
     rng = random.Random(seed)
@@ -784,10 +793,10 @@ def view_cases(count: int, seed: int) -> list[tuple[tuple[float, ...], tuple[int
     for n in range(count):
         view = []
         for _ in range(2):
-            size = rng.choice((LARGEST, rng.uniform(1, LARGEST), rng.randrange(1, 64)))
+            size = rng.choice((largest, rng.uniform(1, largest), rng.randrange(1, 64)))
             on_target = rng.choice((rng.uniform(-size, 16), -size + rng.randrange(1, 16)))
-            start = on_target if rng.random() < 0.9 else rng.uniform(-2 * LARGEST, 2 * LARGEST - 1 - size)
-            view.append((f32(max(-2 * LARGEST, min(2 * LARGEST - 1 - size, start))), f32(size)))
+            start = on_target if rng.random() < 0.9 else rng.uniform(-2 * largest, 2 * largest - 1 - size)
+            view.append((f32(max(-2 * largest, min(2 * largest - 1 - size, start))), f32(size)))
         (x, width), (y, height) = view
         left, top = rng.randrange(8) if n % 3 == 0 else 0, rng.randrange(8) if n % 3 == 0 else 0
         scissor = (left, top, rng.randrange(1, 17 - left) if n % 3 == 0 else 16, rng.randrange(1, 17 - top) if n % 3 == 0 else 16)
@@ -804,9 +813,7 @@ def view_cases(count: int, seed: int) -> list[tuple[tuple[float, ...], tuple[int
     return cases
 
 
-# The largest viewport over the target, from its first pixel to its last one, and at the lowest and the highest start that
-# WebGPU allows, where it shows nothing. The two triangles share the diagonal, which goes through centers of pixels.
-ENDS = [(float(at), float(at), float(LARGEST), float(LARGEST)) for at in (0, -LARGEST // 2, 8 - LARGEST, 16 - LARGEST, -2 * LARGEST, LARGEST - 1)]
+# The two triangles share the diagonal, which goes through centers of pixels.
 HALVES = [[(-1.0, -1.0, 1.0), (1.0, -1.0, 1.0), (-1.0, 1.0, 1.0)], [(1.0, 1.0, 1.0), (-1.0, 1.0, 1.0), (1.0, -1.0, 1.0)]]
 
 
@@ -824,12 +831,25 @@ def visible_halves(view: tuple[float, ...]) -> list[list[tuple[float, float, flo
     return [[(a, -b, 1.0), (b, -b, 1.0), (a, -a, 1.0)], [(b, -a, 1.0), (a, -a, 1.0), (b, -b, 1.0)]]
 
 
-VIEWS = view_cases(400, 18)
-VIEW_PAIRS = {}
-for view in ENDS:
-    start = len(VIEWS)
-    VIEWS.extend((view, (0, 0, SIZE, SIZE), corners) for corners in HALVES + visible_halves(view))
-    VIEW_PAIRS[view] = slice(start, len(VIEWS))
+class Views(NamedTuple):
+    """The viewports, scissors and triangles for a device whose textures have sides up to `largest`, and where the pairs of
+    triangles are that cover each of the largest viewports."""
+
+    largest: int
+    cases: list[tuple[tuple[float, ...], tuple[int, ...], list[tuple[float, float, float]]]]
+    pairs: dict[tuple[float, ...], slice]
+
+
+@cache
+def views_up_to(largest: int) -> Views:
+    """Among them the largest viewport over the target, from its first pixel to its last one, and at the lowest and the
+    highest start that WebGPU allows, where it shows nothing."""
+    cases, pairs = view_cases(400, 18, largest), {}
+    for at in (0, -largest // 2, 8 - largest, 16 - largest, -2 * largest, largest - 1):
+        view, start = (float(at), float(at), float(largest), float(largest)), len(cases)
+        cases.extend((view, (0, 0, SIZE, SIZE), corners) for corners in HALVES + visible_halves(view))
+        pairs[view] = slice(start, len(cases))
+    return Views(largest, cases, pairs)
 
 
 # Positions (x, y, z, w) with a number that isn't finite, or so large that only an f64 holds what the viewport makes of it.
@@ -838,14 +858,14 @@ WILD = [[(odd if k == n else c) for k, c in enumerate((-1.0, -1.0, 0.5, 1.0))] f
 HUGE = [(3e38, 3e38, 0.5, 1.0), (-3e38, 1.0, 5e-21, 1e-20), (0.0, 3e38, 0.5, 3e38), (1.0, 1.0, 5e-26, 1e-25)]
 
 
-def view_words() -> list[int]:
-    """The cases of `views`: those of VIEWS, and triangles with one corner of WILD or HUGE in the largest viewport."""
-    made = []
-    for view, scissor, corners in VIEWS:
+def view_words(views: Views) -> list[int]:
+    """The cases of `views`, and triangles with one corner of WILD or HUGE in the largest viewport."""
+    made, side = [], views.largest
+    for view, scissor, corners in views.cases:
         made += [bits(v) for v in view] + list(scissor) + [bits(v) for x, y, w in corners for v in (x, y, 0.5 * w, w, 1.0, 1.0, 1.0, 1.0)]
     for corner in WILD + HUGE:
         corners = [corner, (3.0, -1.0, 0.5, 1.0), (-1.0, 3.0, 0.5, 1.0)]
-        made += [bits(v) for v in (-LARGEST / 2, -LARGEST / 2, LARGEST, LARGEST)] + [0, 0, 16, 16] + [bits(v) for at in corners for v in (*at, 1.0, 1.0, 1.0, 1.0)]
+        made += [bits(v) for v in (-side / 2, -side / 2, side, side)] + [0, 0, 16, 16] + [bits(v) for at in corners for v in (*at, 1.0, 1.0, 1.0, 1.0)]
     return made
 
 
@@ -929,7 +949,7 @@ def scene_calls(software: bool) -> list[str]:
     net = ground()
     calls.append(f'shapes(rig, "ground", GPUTopology.TriangleList, {len(net) // 8}, {text(net)}, 64, 1, ColorTargetState(blendEnabled = true, srcColorBlend = GPUBlendFactor.One, dstColorBlend = GPUBlendFactor.One));')
     calls += ["manyTriangles(rig);", f"inBands(rig, {text(LAYERS)});"]
-    calls.append(f"views(rig, {text(view_words())});")
+    calls.append(f"views(rig, {text(view_words(views_up_to(LARGEST)))}, {text(view_words(views_up_to(SMALLER)))});")
     for form, bias, near, far, shape in DEPTHS:
         state = f"DepthStencilState(GPUFormat.{form}, GPUCompareOp.Always, depthWrite = true, depthBias = DepthBias({bias[0]!r}, slopeScale = {bias[1]!r}, clamp = {bias[2]!r}))"
         calls.append(f'depths(rig, "depth {form}", {state}, {near}, {far}, {text(screen_triangle(shape))});')
@@ -971,4 +991,5 @@ def program(kind: str) -> str:
         source = "import Library.GPU.NativeDevice;\nimport Library.System.Env;\nimport Library.System.File;\n" + PRELUDE + DEVICE_RIG.replace("SHADER_MODULE", module).replace("BACKEND", kind)
         calls = [guarded(call) for call in calls]
     source = (source + COLORS + SAMPLING + DRAWING).replace("EVERYWHERE", text(everywhere((0.25, 0.5, 0.75, 1.0))))
+    source = source.replace("LARGEST", str(LARGEST)).replace("SMALLER", str(SMALLER))
     return source + "\nvoid main() {\n\tRig rig = Rig(); try {\n\t\t" + "\n\t\t".join(calls) + "\n\t} finally { rig.close(); }\n}\n"

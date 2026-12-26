@@ -25,8 +25,8 @@ from typing import NamedTuple
 from gpu_expected import needs_gpu, no_gpu
 from gpu_software_scenes import (
     BLEND_FACTORS, BLEND_OPS, BLENDS, CELL, COMPARED, COORDINATES, CUBE, CUBE_TEXELS, DEPTHS, DIRECTIONS, EXACT, HALVES, HUGE, LARGEST, LEVEL_TEXELS, LINES,
-    MIP_TEXELS, MIPS, MODES, PERSPECTIVE, POINTS, RAW, SIZE, SLOPE, SPECIAL, STEPS, STORED, TEXTURE, TRIANGLES, VALUES, VIEW_PAIRS, VIEWS, VOLUME, VOLUME_PLACES,
-    VOLUME_TEXELS, WILD, bits, f32, packed, program,
+    MIP_TEXELS, MIPS, MODES, PERSPECTIVE, POINTS, RAW, SIZE, SLOPE, SPECIAL, STEPS, STORED, TEXTURE, TRIANGLES, VALUES, VOLUME, VOLUME_PLACES, VOLUME_TEXELS,
+    WILD, Views, bits, f32, packed, program, views_up_to,
 )  # fmt: skip
 from gpu_software_shaders import HLSL
 from test_stdlib_gpu_faults import vulkan_drivers
@@ -349,9 +349,9 @@ def view_mask(view: tuple[float, ...], scissor: tuple[int, ...], rounded: tuple[
     return [sum(1 << x for x in range(SIZE) if seen(view, scissor, x, y) and in_triangle(rounded, x * CELL + 128, y * CELL + 128)) for y in range(SIZE)]
 
 
-def check_view_pairs(test: unittest.TestCase, lines: list[str], drops_far: bool = False) -> None:
+def check_view_pairs(test: unittest.TestCase, lines: list[str], views: Views, drops_far: bool = False) -> None:
     """Both halves cover each visible pixel exactly once, even on the diagonal, before and after trimming."""
-    for view, rows in VIEW_PAIRS.items():
+    for view, rows in views.pairs.items():
         left, top, width, height = view
         across = sum(1 << x for x in range(SIZE) if left <= x < left + width)
         square = [across if top <= y < top + height else 0 for y in range(SIZE)]
@@ -541,9 +541,9 @@ class SoftwareDeviceTests(unittest.TestCase):
                     self.assertEqual(value, float(compared_share(at, how == "Linear")))
 
     def test_viewports_up_to_the_limits_place_every_corner_exactly(self):
-        lines = printed()["view"]
-        self.assertEqual(len(lines), len(VIEWS) + len(WILD) + len(HUGE))
-        for (view, scissor, corners), line in zip(VIEWS, lines):
+        lines, views = printed()["view"], views_up_to(LARGEST)
+        self.assertEqual((printed()["views up to"], len(lines)), ([str(LARGEST)], len(views.cases) + len(WILD) + len(HUGE)))
+        for (view, scissor, corners), line in zip(views.cases, lines):
             at = [on_screen(view, corner) for corner in corners]
             rounded = tuple(round(c * CELL) for place in at for c in place)
             with self.subTest((view, scissor, corners)):
@@ -551,16 +551,16 @@ class SoftwareDeviceTests(unittest.TestCase):
 
     def test_the_largest_viewport_shows_each_pixel_once_wherever_it_starts(self):
         """The two triangles over it share its diagonal: together they cover what is inside, and no pixel twice."""
-        check_view_pairs(self, printed()["view"])
+        check_view_pairs(self, printed()["view"], views_up_to(LARGEST))
 
     def test_a_position_that_is_not_finite_draws_nothing(self):
-        for corner, line in zip(WILD, printed()["view"][len(VIEWS) :]):
+        for corner, line in zip(WILD, printed()["view"][len(views_up_to(LARGEST).cases) :]):
             with self.subTest(corner):
                 self.assertEqual(words(line), [0] * SIZE)
 
     def test_a_corner_far_outside_is_cut_off_within_a_step(self):
         view = (-LARGEST / 2, -LARGEST / 2, LARGEST, LARGEST)
-        for (x, y, _, w), line in zip(HUGE, printed()["view"][len(VIEWS) + len(WILD) :], strict=True):
+        for (x, y, _, w), line in zip(HUGE, printed()["view"][len(views_up_to(LARGEST).cases) + len(WILD) :], strict=True):
             corners = [on_screen(view, corner) for corner in ((x, y, w), (3.0, -1.0, 1.0), (-1.0, 3.0, 1.0))]
             exact = tuple(c * CELL for place in corners for c in place)
             for n, row in enumerate(words(line)):
@@ -781,15 +781,15 @@ class DeviceTests(unittest.TestCase):
         of the viewport cuts can be drawn or not: Vulkan cuts the triangle there, Metal rounds the side outwards, and
         Direct3D 12 rounds it down. When a triangle is much larger than the target, devices cut it with less precision:
         see `Freedom`. The RTX 4090 keeps to the 2 steps."""
-        lines = self.lines["view"]
-        self.assertEqual(len(lines), len(VIEWS) + len(WILD) + len(HUGE))
-        for (view, scissor, corners), line in zip(VIEWS, lines):
+        lines, views = self.lines["view"], self.views
+        self.assertEqual(len(lines), len(views.cases) + len(WILD) + len(HUGE))
+        for (view, scissor, corners), line in zip(views.cases, lines):
             at = [on_screen(view, corner) for corner in corners]
             rounded = tuple(round(c * CELL) for place in at for c in place)
             size = max(max(c) - min(c) for c in zip(*at))
             sides = [(Fraction(first), Fraction(first) + Fraction(count)) for first, count in zip(view[:2], view[2:])]
             drawn, want = words(line), view_mask(view, scissor, rounded)
-            if self.freedom.drops_far and view in VIEW_PAIRS and corners in HALVES and not any(drawn):
+            if self.freedom.drops_far and view in views.pairs and corners in HALVES and not any(drawn):
                 continue
             for y, (row, expected) in enumerate(zip(drawn, want, strict=True)):
                 for x in range(SIZE):
@@ -798,18 +798,18 @@ class DeviceTests(unittest.TestCase):
                     center = Fraction(2 * x + 1, 2), Fraction(2 * y + 1, 2)
                     cut = any(abs(c - side) < 1 for c, both in zip(center, sides) for side in both)
                     if not cut and not beside_edge(at, *center, Fraction(2, CELL) + size * self.freedom.cut):
-                        masks = [words(s) for s in lines[VIEW_PAIRS[view]]] if view in VIEW_PAIRS else [drawn]
+                        masks = [words(s) for s in lines[views.pairs[view]]] if view in views.pairs else [drawn]
                         labels = ["drawn"] if len(masks) == 1 else ["first", "second", "trimmed first", "trimmed second"]
                         rows = [label + " " + " ".join(f"{bits:04x}" for bits in mask)
                                 for label, mask in zip(["expected", *labels], [want, *masks])]
                         self.fail(f"{view}, {scissor}, {corners} at ({x}, {y})\n" + "\n".join(rows))
 
     def check_largest_views(self) -> None:
-        check_view_pairs(self, self.lines["view"], self.freedom.drops_far)
+        check_view_pairs(self, self.lines["view"], self.views, self.freedom.drops_far)
 
     def check_wild_positions(self) -> None:
         """NaN draws nothing anywhere. What infinity does is left open."""
-        for corner, line in zip(WILD, self.lines["view"][len(VIEWS) :]):
+        for corner, line in zip(WILD, self.lines["view"][len(self.views.cases) :]):
             if any(math.isnan(c) for c in corner):
                 self.assertEqual(words(line), [0] * SIZE, corner)
 
@@ -927,6 +927,7 @@ class DeviceTests(unittest.TestCase):
 
     def check_device(self, output: list[str], freedom: Freedom) -> None:
         self.lines, self.freedom = by_name(output), freedom
+        self.views = views_up_to(int(self.lines["views up to"][0]))
         # A device may have no targets of 2 or 8 samples. All else has to be drawn.
         for refusal in self.lines.get("refused", []):
             self.assertRegex(refusal, "ample")
