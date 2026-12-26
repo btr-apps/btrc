@@ -29,7 +29,7 @@ from pathlib import Path
 
 from tests import real_headers
 
-from . import ROOT, Device, Streams, Unsettled, alone, preparing
+from . import ROOT, Device, Streams, Unsettled, alone, preparing, taken
 
 LIVE = Path(os.environ.get("BTRC_WINDOWS_LIVE") or Path.home() / ".cache/btrc/work/win-live/bin/windows-live.sh")
 GUEST = LIVE.parents[1]
@@ -257,15 +257,6 @@ def feed(source: int | io.IOBase, way: socket.socket) -> None:
         while data := os.read(source if isinstance(source, int) else source.fileno(), 1 << 16) if source != subprocess.DEVNULL else b"":
             way.sendall(struct.pack("<q", len(data)) + data)
         way.sendall(struct.pack("<q", 0))
-
-
-def taken(lock) -> bool:
-    """Takes a lock if nobody has it. It's free again when the file is closed."""
-    try:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
-        return False
-    return True
 
 
 def source() -> str:

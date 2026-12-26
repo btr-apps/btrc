@@ -260,6 +260,15 @@ def alone(path: Path):
         yield
 
 
+def taken(lock) -> bool:
+    """Takes a lock if nobody has it. It's free again when the file is closed."""
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return False
+    return True
+
+
 def started(here: Device) -> bool:
     """Starts the device if it isn't running, and returns whether it had to."""
     with alone(here.home / "starting"):

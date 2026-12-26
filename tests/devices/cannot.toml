@@ -499,7 +499,7 @@ tests = [
 ]
 
 [[cannot]]
-why = "a page has no processes, no environment and no POSIX"
+why = "a page has no processes, `Env` has no variables there, and there is no POSIX"
 on = ["chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
 tests = [
 	"setUpClass (tests.test_system_process.TestSystemProcess)",
@@ -761,13 +761,6 @@ tests = [
 ]
 
 [[cannot]]
-why = "open: btrc has no file dialog for Windows yet, and one of the samples opens one"
-on = ["windows"]
-tests = [
-	"tests.test_stdlib_ui.TestStdlibUi.test_docs_samples_and_cross_target_c11",
-]
-
-[[cannot]]
 why = "open: Windows has Unix sockets, and btrc doesn't use them there yet"
 on = ["windows"]
 tests = [
@@ -800,6 +793,7 @@ why = "an app has one window on an iPhone"
 on = ["iphone", "iphone27"]
 tests = [
 	"tests.test_main_values.MainValues.test_values_arrive_after_the_first_window_has_closed",
+	"tests.test_ui_run.Run.test_a_person_opens_one_more_window",
 ]
 
 [[cannot]]

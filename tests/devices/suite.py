@@ -7,7 +7,9 @@ never forgotten, but none whose tests are all in tests/packages now, and no clas
 device, until its file changes. A build for this computer becomes one for the device, and the test gets a script in
 place of the program, with the same arguments, input, output and exit status. A test that builds for another system, or
 that looks into the files of the build, checks nothing about the device: it's "here" if it passes and has started no
-program on the device. One line says how each test ended.
+program on the device. One line says how each test ended. A test that has no result is "not run", with the reason, and
+the round fails. From its start `round.tsv`, beside the output of the tests, has a line for every test there is, so that
+one that was stopped also tells what it didn't get to.
 `cannot.toml` names the tests that a device can't run, and why: one of them that passes is a failure.
 A test whose program reached a time limit, or that the device didn't get to run, is "unsettled" and has to run again.
 """
@@ -62,6 +64,7 @@ LOOK = 20  # seconds between two looks at that
 WAITED = 76  # the exit status of a class that did so
 LEFT_OUT = "cannot.toml leaves it out"
 MOVED = "its copy in tests/packages runs on the device"
+AS_BEFORE = "started nothing there the last time, and its file is as it was"
 RUNNING: set[int] = set()  # the classes of tests that run now, each a group of processes
 
 
@@ -375,7 +378,9 @@ def on_device(here, executable: str, arguments: list[str]) -> int:
         try:
             # A test that reads the number of a port connects to it at once.
             with here.reaching(listening()), here.reached(on_phone) as look, translated(
-                1, words, look if b"TCPListener" in runs.read_bytes() else lambda: None) as output, translated(2, words) as errors:
+                1, words, look if b"TCPListener" in runs.read_bytes() else lambda: None) as output, (
+                    # One pipe for both keeps their order.
+                    contextlib.nullcontext(subprocess.STDOUT) if Streams(0, 1, 2).are_one() else translated(2, words)) as errors:
                 status = here.run(runs, [*map(there, arguments)], 600, room, Streams(0, output, errors),
                                   {key: there(value) for key, value in variables.items()}, place, on_phone)
             if status == 128 + signal.SIGTERM:
@@ -558,6 +563,20 @@ def digest(name: str) -> str:
     return hashlib.sha256(file.read_bytes()).hexdigest() if file.exists() else ""
 
 
+def completed(tests: set[str], lines: list[list[str]]) -> list[list[str]]:
+    """The results of a class, and a line for each of its tests that gave none."""
+    # What happened to the class itself, such as its setUpClass, says why.
+    how, test, why = next((line for line in lines if line[1] not in tests), ("", "", "its class ended before it"))
+    if test:
+        why = f"{test} {how}: {why}"
+    return lines + [[how if how in ("skipped", "can't") else "not run", each, why] for each in sorted(tests - {line[1] for line in lines})]
+
+
+def written(how: str, test: str, why: str) -> str:
+    """The line of a test, with the last line of its reason."""
+    return f"{how}\t{test}\t{next((line for line in reversed(why.splitlines()) if line.strip()), '')[:300]}\n"
+
+
 def clear(store, ours: set[Path]) -> None:
     """Deletes what isn't one of the files `ours` from a store when that is too much. The store does it itself, as after a build: it knows
     which folders are one thing, so a tool is there with all its files or not at all, and others can build beside it."""
@@ -607,15 +626,26 @@ def main(words: list[str]) -> int:
     logs.mkdir(parents=True, exist_ok=True)
     kept_here = logs / "here.json"  # the classes that had nothing for this device, and what their file was
     had_nothing = json.loads(kept_here.read_text()) if kept_here.exists() else {}
-    if names:
-        chosen = list(classes(names))
-    else:
+    every = classes(names or [f"tests.{each.stem}" for each in sorted((ROOT / "tests").glob("test_*.py"))])
+    table = {test: ["not run", test, "the round was stopped before it"] for tests in every.values() for test in tests}
+    chosen = list(every)
+    if not names:
         os.environ["BTRC_DEVICES_PACKAGES"] = " ".join(packages())
-        every = classes([f"tests.{each.stem}" for each in sorted((ROOT / "tests").glob("test_*.py"))])
         left = {each for each, tests in every.items() if tests - set(moved())}
         chosen = [each for each in every if each in left and had_nothing.get(each) != digest(each)]
         print(f"# {len(chosen)} classes of {len(every)}. {len(every) - len(left)} have moved to tests/packages, and "
               f"{len(left) - len(chosen)} started nothing on {name} and are as they were", file=sys.stderr, flush=True)
+        for each in every.keys() - set(chosen):
+            table |= {test: ["here", test, AS_BEFORE] if each in left else ["skipped", test, MOVED] for test in every[each]}
+    before = [line for line in table.values() if line[0] != "not run"]
+
+    def note(lines: list[list[str]]) -> None:
+        table.update({line[1]: line for line in lines})
+        if not names:
+            (new := logs / "round.tsv.new").write_text("".join(written(*line) for line in table.values()))
+            new.replace(logs / "round.tsv")
+
+    note(before)
     os.environ.pop("BTRC_SHARED_STORE", None)
     os.environ["BTRC_TOOL_STORE"] = str(HOME / "tools")
     again = [sys.executable, "-B", "-m", "tests.devices.suite"]
@@ -669,23 +699,23 @@ def main(words: list[str]) -> int:
             lines.append(["FAILED", each, f"a test waited for something that never came. {each}.txt says where"])
         elif ended or not lines:
             lines.append(["unsettled", each, ended] if ended else ["FAILED", each, f"no result: {said[-500:]}"])
-        lines = [judged(name, *line) for line in lines]
+        lines = completed(every[each], [judged(name, *line) for line in lines])
         with gate:
             had_nothing.pop(each, None)
             if all(how in ("here", "skipped") for how, _, _ in lines):
                 had_nothing[each] = digest(each)
             kept_here.write_text(json.dumps(had_nothing, indent=1, sort_keys=True))
-        for how, test, why in lines:
-            first = next((line for line in reversed(why.splitlines()) if line.strip()), "")
-            print(f"{how}\t{test}\t{first[:300]}", flush=True)
+            note(lines)
+        print("".join(written(*line) for line in lines), end="", flush=True)
         print(f"# {each}: {time.monotonic() - began:.0f} s", file=sys.stderr, flush=True)
         return lines
 
     with scratch() as folder, ThreadPoolExecutor(jobs) as pool:
-        every = [line for lines in pool.map(run, chosen) for line in lines]
-    counts = {how: sum(line[0] == how for line in every) for how in ("passed", "here", "FAILED", "can't", "skipped", "unsettled")}
+        list(pool.map(run, chosen))
+    print("".join(written(*line) for line in before), end="")
+    counts = {how: sum(line[0] == how for line in table.values()) for how in ("passed", "here", "FAILED", "can't", "skipped", "unsettled", "not run")}
     print(f"{name}: " + ", ".join(f"{count} {how}" for how, count in counts.items()) + f". The whole output is in {logs}.")
-    return 1 if counts["FAILED"] or counts["unsettled"] else 0
+    return 1 if counts["FAILED"] or counts["unsettled"] or counts["not run"] else 0
 
 
 if __name__ == "__main__":
