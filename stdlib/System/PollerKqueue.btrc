@@ -17,7 +17,7 @@ class PlatformPoller {
 	/// The change that causes that event.
 	private const MemoryRange<kevent64_s> ring;
 
-	PlatformPoller(AtomicArray<i64> handles) {
+	PlatformPoller(AtomicArray<i64> handles, PlaceLocks locks) {
 		MemoryRange<kevent64_s> ring = MemoryRange.allocate<kevent64_s>(1);
 		ring[0] = kevent64_s(KQUEUE_WAKE, i16(EVFILT_USER()), 0, u32(NOTE_TRIGGER()), 0, 0);
 		self.ring = ring;

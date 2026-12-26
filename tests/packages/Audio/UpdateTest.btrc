@@ -1,0 +1,168 @@
+//! Moved from test_audio_devices.UpdateTests.
+
+import Library.Audio.DSP.IStereoSource;
+import Library.Audio.DSP.Resampler;
+import Library.Audio.DSP.SignalGraph;
+import Library.Audio.Devices.AudioBlock;
+import Library.Audio.Devices.AudioDevice;
+import Library.Audio.Devices.AudioDeviceHost;
+import Library.Audio.Devices.AudioStream;
+import Library.Audio.Devices.DeviceBackend;
+import Library.Audio.Devices.VirtualAudioBackend;
+import Library.Audio.Devices.{AudioRing, StereoOutput};
+import Library.Core.Concurrency.Atomic;
+import Library.Core.Time.Clock;
+import Library.Testing.Test;
+
+/// What main reads of the blocks that `Through` got.
+class Notes {
+	private const Atomic<f64> least = Atomic<f64>(1000.0);
+	private const Atomic<f64> most = Atomic<f64>(0.0);
+	private const Atomic<i64> longestBlock = Atomic<i64>(0);
+	private const Atomic<i64> count = Atomic<i64>(0);
+	private const f64 settled;
+
+	/// The delay counts for sound that is heard `settledAt` seconds after the clock began, or later.
+	public Notes(f64 settledAt = 0.0) { self.settled = settledAt; }
+
+	@dsp @send public f64 leastDelay { get => self.least.get(); }
+	@dsp @send public f64 mostDelay { get => self.most.get(); }
+	@dsp @send public f64 settledAt { get => self.settled; }
+	@dsp @send public i64 longest { get => self.longestBlock.get(); }
+	@dsp @send public i64 blocks { get => self.count.get(); }
+
+	@dsp @send void addBlock(i64 frames) {
+		self.count.add(1);
+		if (frames > self.longest) { self.longestBlock.set(frames); }
+	}
+
+	@dsp @send void addDelay(f64 millis) {
+		if (millis < self.leastDelay) { self.least.set(millis); }
+		if (millis > self.mostDelay) { self.most.set(millis); }
+	}
+}
+
+class Through implements IAudioCallback {
+	private const Notes notes;
+
+	public Through(Notes notes) { self.notes = notes; }
+
+	@dsp public void process(AudioBlock block) {
+		Vector<MemoryRange<f32>> outputs = block.outputs;
+		Vector<MemoryRange<f32>> inputs = block.inputs;
+		i64 frames = block.frames;
+		for (i64 c = 0; c < outputs.length && c < inputs.length; c += 1) {
+			outputs[c].tryCopyRange(0, inputs[c], 0, frames);
+		}
+		self.notes.addBlock(frames);
+		if (block.inputTime != 0 && block.outputTime > i64(self.notes.settledAt * 1000000000.0)) {
+			self.notes.addDelay(f64(block.outputTime - block.inputTime) / 1000000.0);
+		}
+	}
+}
+
+class Counting implements IAudioDeviceBackend {
+	public VirtualAudioBackend devicesOf = VirtualAudioBackend.simple(48000.0, 128, 0, 2);
+	public i64 listings = 0;
+	public i64 failures = 0;
+
+	@realtime public AudioBackendKind kind { get => AudioBackendKind.Virtual; }
+	public string name { get => "Counting"; }
+
+	public Vector<AudioDevice> devices() {
+		self.listings += 1;
+		if (self.failures > 0) {
+			self.failures -= 1;
+			throw StateError("a device went away while it was listed");
+		}
+		return self.devicesOf.devices();
+	}
+
+	public i64 deviceVersion() {
+		return self.devicesOf.deviceVersion();
+	}
+
+	public bool runsTogether(DeviceRequest request) {
+		return self.devicesOf.runsTogether(request);
+	}
+
+	public DeviceStream open(DeviceRequest request) {
+		return self.devicesOf.open(request);
+	}
+}
+
+@test void aChangeIsNotLostWhenTheDevicesCannotBeListed() {
+	Test.prints(["a device went away while it was listed", "true headphones false"]);
+	Counting backend = Counting();
+	backend.devicesOf.plugIn(VirtualAudioBackend.device("headphones", 48000.0, 128, 0, 2));
+	AudioDeviceHost host = AudioDeviceHost.withBackend(backend);
+	AudioStream stream = host.open(AudioStreamConfig(output = AudioEndpoint()), Through(Notes()));
+	try {
+		backend.devicesOf.setDefault("headphones", false);
+		backend.failures = 1;
+		try { host.update(); } catch (StateError e) { Console.print(e.message()); }
+		bool changed = host.update();
+		AudioDevice? now = stream.output;
+		Console.print(f"{changed} {now == null ? "none" : now.id} {host.update()}");
+	} finally {
+		stream.close();
+	}
+}
+
+@test void aFailedStreamDoesNotListTheDevicesAtEachUpdate() {
+	Test.prints(["true true", "true 1 true"]);
+	Counting backend = Counting();
+	AudioDeviceHost host = AudioDeviceHost.withBackend(backend);
+	AudioStream stream = host.open(AudioStreamConfig(output = AudioEndpoint("virtual")), Through(Notes()));
+	try {
+		AudioDevice device = backend.devices()[0];
+		backend.devicesOf.unplug("virtual");
+		host.update();
+		backend.listings = 0;
+		i64 start = Clock.monotonicMillis();
+		for (i64 i = 0; i < 1000; i += 1) { host.update(); }
+		Clock.sleepMillis(1200);
+		host.update();
+		i64 tries = backend.listings;
+		// A new pause starts after 250 ms, 500 ms, 1 s and so on.
+		i64 most = 2 + (Clock.monotonicMillis() - start) / 250;
+		Console.print(f"{tries > 0} {tries <= most}");
+		backend.devicesOf.plugIn(device);
+		Console.print(f"{host.update()} {backend.listings - tries} {stream.state == AudioStreamState.Stopped}");
+	} finally {
+		stream.close();
+	}
+}
+
+@test void aStreamKeepsItsRateAndItsLongestBlockWhenItMoves() {
+	Test.prints([
+		"48000 128 0", "true 48000 128 1000", "the output runs at 44100 Hz and is converted from 48000 Hz",
+		"the device takes 1115 frames at a time, which the callback gets in blocks of 128 at most",
+	]);
+	VirtualAudioBackend backend = VirtualAudioBackend.simple(48000.0, 128, 0, 2);
+	backend.plugIn(VirtualAudioBackend.device("headphones", 44100.0, 1024, 0, 2));
+	AudioDeviceHost host = AudioDeviceHost.withBackend(backend);
+	SignalGraph graph = SignalGraph(48000.0);
+	graph.connect(graph.addSineOsc(1000.0, 0.5), graph.addOutput());
+	graph.prepare(128);
+	AudioStream stream = host.open(AudioStreamConfig(output = AudioEndpoint()), StereoOutput(graph.takePlayer()));
+	try {
+		stream.start();
+		backend.run(0.1);
+		Console.print(f"{stream.sampleRate} {stream.bufferFrames} {stream.conversions.length}");
+		backend.setDefault("headphones", false);
+		bool changed = host.update();
+		i64 before = backend.played("headphones", 0).length;
+		backend.run(1.1);
+		Vector<f32> heard = backend.played("headphones", 0);
+		i64 waves = 0;
+		// The virtual device plays at the rate of its stream, as if the system converted it.
+		for (i64 i = heard.length - 48000; i < heard.length; i += 1) {
+			waves += heard[i - 1] < 0.0 && heard[i] >= 0.0 ? 1 : 0;
+		}
+		Console.print(f"{changed} {stream.sampleRate} {stream.bufferFrames} {waves}");
+		for note in stream.conversions { Console.print(note); }
+	} finally {
+		stream.close();
+	}
+}

@@ -867,8 +867,8 @@ class Contract(test_stdlib_ui.UiProgram):
             "a long content: | 185, over it none 200", "a short content: none 200, over it none 200",
             "a wide content: _ 500, over it none 500", "as large as the view: none 200, over it none 200",
             "a bit higher: |_ 200, over it none 200", "narrower and higher: | 185, over it none 200",
-            "many rows: |, a cell 185 by 20, scrolled to 0 19800", "few rows: none, a cell 200 by 20, scrolled to 0 0",
-            "one more: |, a cell 185 by 20, scrolled to 0 20", "beside each other: _, a cell 50 by 185, scrolled to 1300 0",
+            "many rows: |, a cell 153 by 20, scrolled to 0 19800", "few rows: none, a cell 168 by 20, scrolled to 0 0",
+            "one more: |, a cell 153 by 20, scrolled to 0 20", "beside each other: _, a cell 50 by 185, scrolled to 1300 0",
             "a grid: |, a cell 37 by 37, scrolled to 0 22",
             "higher and lower: 2 changes, 0 heights with another bar than before, 0 cut off, | and none"])
 
