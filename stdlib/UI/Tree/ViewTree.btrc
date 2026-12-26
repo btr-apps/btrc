@@ -562,7 +562,7 @@ public class ViewTree {
 		}
 	}
 
-	private void setColorProp(Handle<View> handle, MemoryRange<Color> arr, Color color, u32 flagBit, u64 dirtyBit) {
+	private void setColorProp(Handle<View> handle, MemoryRange<Color> arr, Color color, u64 flagBit, u64 dirtyBit) {
 		i64 s = self.requireSlot(handle);
 		arr[s] = color;
 		self.storage.flags[s] = self.storage.flags[s] | flagBit;
@@ -627,9 +627,9 @@ public class ViewTree {
 		}
 	}
 
-	private void setFlagBit(i64 slot, u32 flagBit, bool on, u64 dirtyBit) {
-		u32 cur = self.storage.flags[slot];
-		u32 next = on ? (cur | flagBit) : (cur & (~flagBit));
+	private void setFlagBit(i64 slot, u64 flagBit, bool on, u64 dirtyBit) {
+		u64 cur = self.storage.flags[slot];
+		u64 next = on ? (cur | flagBit) : (cur & (~flagBit));
 		if (next != cur) {
 			self.storage.flags[slot] = next;
 			self.markDirtySlot(slot, dirtyBit);

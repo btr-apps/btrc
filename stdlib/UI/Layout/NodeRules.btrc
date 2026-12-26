@@ -5,7 +5,7 @@ import Library.UI.Layout.LayoutAlign;
 import Library.UI.Tree.NodeStorage;
 
 /// Whether a node with these `flags` has its label above its control now, or its buttons above each other.
-@inline @ui bool isStackedRow(u32 flags) {
+@inline @ui bool isStackedRow(u64 flags) {
 	return (flags & NODE_FLAG_STACKS) != 0 && ((flags & NODE_FLAG_HORIZONTAL) == 0 || (flags & NODE_FLAG_STACKED) != 0);
 }
 
