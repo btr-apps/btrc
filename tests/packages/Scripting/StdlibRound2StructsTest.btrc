@@ -1,4 +1,4 @@
-//! Moved from test_stdlib_scripting_structs.TestStdlibRound2Structs.
+//! Tests for `Library.Scripting` and Round-2 value-struct layout, hashing, codec, and DSP invariants.
 
 import Library.Scripting.Value;
 import Library.Testing.Test;

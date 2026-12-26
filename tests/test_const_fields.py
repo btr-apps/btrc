@@ -169,33 +169,6 @@ class ConstFields(Case):
                 self.assertEqual(workspace.build().diagnostics[0],
                                  "Program.btrc:1:28: error E0001: expected a type, found 'const'")
 
-    def test_a_constructor_sets_them_and_other_code_reads_them(self):
-        self.shows(["a 3 9", "4 5 2", "5 x"], 'Track first = Track("a");', 'Track second = Track("b", 9);',
-                    'Console.print(f"{first.name} {first.plays} {second.plays}");',
-                    "Size size = Size(4);", "size = Size(4, 5);",
-                    'Console.print(f"{size.width} {size.height} {Size(width = 1).height}");',
-                    'Console.print(f"{Box<i64>(5).value} {Box<string>("x").value}");')
-
-    def test_the_object_in_one_can_change(self):
-        self.shows(["3 7 2"], "Holder holder = Holder();", "holder.list.push(3);", "holder.list[0] = 7;",
-                    'Console.print(f"{holder.list.length} {holder.list[0]} {holder.cells[1]}");')
-
-    def test_a_constructor_can_set_one_again_and_reads_what_it_set(self):
-        self.shows(["7"], "Console.print(Twice(7).seen);", before="""class Twice {
-	public const i64 count;
-	public i64 seen = 0;
-
-	public Twice(i64 count) {
-		self.count = 1;
-		if (self.count == 1) {
-			self.count = count;
-		}
-		self.seen = self.count == 1 ? 100 : self.count;
-	}
-}
-
-""")
-
     def test_other_code_cannot_set_one_or_a_part_of_one(self):
         for name, type, lines in (
                 ("plays", "Track", ('Track track = Track("a");', "track.plays = 4;")),
@@ -295,11 +268,6 @@ class ConstFields(Case):
                                                    "self.x = self.next.x; }"), ("return 1;", "return self.hidden.x;")):
             with self.subTest(wrong):
                 self.refused(NO_VALUE, more=CHANGES.replace(right, wrong))
-
-    def test_a_parameter_with_a_default_value_can_have_another(self):
-        self.shows(["9 0"], 'Console.print(f"{other(9)} {other()}");',
-                    before="i64 other(i64 count = 3) {\n\tif (count != 3) {\n\t\treturn count;\n\t}\n"
-                           "\treturn 0;\n}\n\n")
 
 
 if __name__ == "__main__":

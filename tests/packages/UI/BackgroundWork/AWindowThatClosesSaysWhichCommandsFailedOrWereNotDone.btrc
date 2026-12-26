@@ -1,4 +1,4 @@
-//! Moved from test_background.BackgroundWork.
+//! Background and MainQueue: work on other threads whose results come back to the main thread, in a program and in a window.
 
 import Library.Commands.{Command, Commands};
 import Library.Core.Reactive.Background;

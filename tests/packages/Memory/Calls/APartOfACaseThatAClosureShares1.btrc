@@ -1,4 +1,4 @@
-//! Moved from test_changes.Calls.
+//! Code of the program's that runs at a place that doesn't name it, and changes there what a proof rests on.
 
 import Library.Testing.Test;
 
@@ -31,6 +31,7 @@ i32 read(Holder h) {
     return h.list[3];
 }
 
+/// The closure is made in the arm, and the shared variable where the arm starts.
 @test void aPartOfACaseThatAClosureShares1() {
 	Test.prints(["caught"]);
 	Holder h = Holder();

@@ -1,4 +1,4 @@
-//! Moved from test_bounds_proofs.Checked.
+//! Which indexes and divisors the compiler proves, which it has to check when the program runs, and what a check costs.
 
 import Library.Testing.Test;
 import MemoryTests.Checked.AConstantThatGetsAnotherValue2.Size;

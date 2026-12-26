@@ -1,4 +1,4 @@
-//! Moved from test_changes.Destructors.
+//! Code of the program's that runs at a place that doesn't name it, and changes there what a proof rests on.
 
 import Library.Testing.Test;
 
@@ -28,6 +28,8 @@ i32 read(Holder h) {
     return -1;
 }
 
+/// What a condition makes ends before the branch starts, and what the right side of an operator makes ends with that
+/// side. So what the condition found out about the list holds no more in the branch.
 @test void anObjectInACondition1() {
 	Test.prints(["caught"]);
 	Holder h = Holder();

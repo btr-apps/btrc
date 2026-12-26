@@ -1,4 +1,4 @@
-//! Moved from test_core_text.RegularExpressions.
+//! Text in `Library.Core`: what `string` and the `Text` and `Data` modules do with text that is unusual or wrong.
 
 import Library.Core.Text.Regex;
 import Library.Testing.Test;

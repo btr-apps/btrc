@@ -1,4 +1,5 @@
-//! Moved from test_stdlib_jpeg.TestStdlibJpeg.
+//! Comprehensive tests for `Library.Image.JPEGCodec` (Baseline DCT SOF0 encoder & decoder) and of images in other formats that become
+//! RGBA8.
 
 import Library.Core.Bytes.ByteWriter;
 import Library.Core.Bytes.{Bytes, CRC32};
@@ -98,6 +99,7 @@ MemoryRange<u8> buildCameraExif() {
 	return b.toMemoryRange();
 }
 
+/// Tests APP1 EXIF + multi-chunk APP2 ICC passthrough in JPEGCodec and ExifReader.parseJPEG.
 @test void jpegExifIccPassthroughAndExifParseJpeg() {
 	Test.prints(["true", "true", "true", "true", "true"]);
 	Image src = Image.allocate(24, 16);
@@ -296,6 +298,7 @@ MemoryRange<u8> toRange(Vector<u8> v) {
 	return r;
 }
 
+/// Regression tests for DC refine |= idempotency, AC refine ZRL overflow, and finishScan 0xFF 0x00 skipping.
 @test void jpegProgressiveStrictnessRegressions() {
 	Test.prints(["true", "true", "true", "true"]);
 	Image imgIdem = JPEGCodec.decode(toRange([255, 216, 255, 219, 0, 67, 0, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 255, 194, 0, 11, 8, 0, 8, 0, 8, 1, 1, 17, 0, 255, 196, 0, 21, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 255, 196, 0, 21, 16, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 240, 255, 218, 0, 8, 1, 1, 0, 0, 0, 1, 191, 255, 218, 0, 8, 1, 1, 0, 0, 0, 16, 128, 255, 218, 0, 8, 1, 1, 0, 0, 0, 16, 128, 255, 218, 0, 8, 1, 1, 0, 1, 63, 0, 0, 255, 217]));
@@ -396,6 +399,7 @@ f64 computePsnr(Image a, Image b) {
 	Console.print(hfDec.width == 32 && hfDec.height == 32 && computePsnr(hiFreq, hfDec) >= 34.0);
 }
 
+/// Encoded here from the rules of ISO/IEC 10918-1 annex H: 2 to 16 bits, 1 to 4 components, restarts, two scans.
 @test void losslessSamplesWithEveryPredictor() {
 	Test.prints([
 		"19 23 1 16 true", "19 23 1 16 true", "19 23 1 16 true", "19 23 1 16 true", "19 23 1 16 true",
