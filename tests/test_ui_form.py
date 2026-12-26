@@ -118,6 +118,66 @@ void main() {
 }
 """
 
+FOCUS = """import Library.Commands.{Command, Commands, Field, Parameter};
+import Library.Core.Collections.Handle;
+import Library.Core.Reactive.StateList;
+import Library.Geometry.Rect;
+import Library.UI.Inspection;
+import Library.UI.Items.ItemLayout;
+import Library.UI.Tree.Session;
+import Library.UI.View.{UI, View};
+
+/// Where the node with the focus is in the window, and how far `form` and `list` are scrolled.
+string seen(UISession session, Handle<View> form, Handle<View> list) {
+	session.sync();
+	Rect place = session.host.layout.frame.rectOf(session.tree, session.host.focusedHandle) || Rect();
+	return f"{session.tree.textOf(session.host.focusedHandle)} {i64(place.y)} to {i64(place.bottom)}, scrolled {i64(session.tree.viewportScrollYOf(form))} and {i64(session.tree.viewportScrollYOf(list))}";
+}
+
+void main() {
+	UISession session = UISession.headless(300, 200, 120.0);
+	try {
+		Commands commands = session.commands;
+		Vector<View> fields = [];
+		for (i64 i = 0; i < 10; i += 1) {
+			fields.push(UI.textField(commands.text(f"field{i}", f"Field {i}", f"{i}")));
+		}
+		Command press = commands.action("press", "Press", () => {});
+		StateList<i64> numbers = StateList<i64>([0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+		View list = UI.items<i64>(numbers, (_number) => UI.button(press), ItemLayout.Rows(30.0)).height(60.0);
+		fields.push(list);
+		View form = UI.form([UI.section("", fields)]);
+		UI.window("Fields", 300, 200).body(form).mount(session.host);
+		session.sync();
+		Handle<View> scroll = session.tree.firstChildOf(form.handle);
+		session.host.setFocus(fields[3].handle);
+		Console.print(seen(session, scroll, list.handle));
+		// The keyboard of a phone comes up, and goes.
+		session.dispatchEvent(UISyntheticEvent.Resize(300.0, 100.0));
+		Console.print(f"lower: {seen(session, scroll, list.handle)}");
+		session.dispatchEvent(UISyntheticEvent.Resize(300.0, 200.0));
+		Console.print(f"higher: {seen(session, scroll, list.handle)}");
+		session.dispatchEvent(UISyntheticEvent.Scroll(scroll, 0.0, 1000.0));
+		session.dispatchEvent(UISyntheticEvent.Resize(300.0, 190.0));
+		Console.print(f"scrolled away: {seen(session, scroll, list.handle)}");
+		session.host.dispatchSetText(fields[3].handle, "3a");
+		Console.print(f"typed: {seen(session, scroll, list.handle)}");
+		for (i64 i = 0; i < 6; i += 1) { session.host.focusNext(); }
+		Console.print(f"Tab: {seen(session, scroll, list.handle)}");
+		for (i64 i = 0; i < 9; i += 1) { session.host.focusPrev(); }
+		Console.print(f"back: {seen(session, scroll, list.handle)}");
+		session.dispatchEvent(UISyntheticEvent.Scroll(scroll, 0.0, 1000.0));
+		session.sync();
+		// The third row of the list is below its edge.
+		Handle<View> row = session.tree.nextSiblingOf(session.tree.nextSiblingOf(session.tree.firstChildOf(list.handle)));
+		Console.print(session.host.setFocus(row));
+		Console.print(f"row: {seen(session, scroll, list.handle)}");
+	} finally {
+		session.close();
+	}
+}
+"""
+
 NARROW = """import Library.Commands.{Command, Commands, Field, Parameter};
 import Library.Core.Collections.Handle;
 import Library.Core.Reactive.State;
@@ -180,6 +240,19 @@ void main() {
 
 
 class Form(test_stdlib_ui.UiProgram):
+    def test_what_has_the_focus_is_in_view(self):
+        self.assertEqual(self._run_ui_prog(FOCUS), [
+            # The text of the field with the focus, where it is in the window, and how far the form and the list in it are scrolled.
+            "3 146 to 174, scrolled 0 and 0",
+            "lower: 3 60 to 88, scrolled 86 and 0",
+            "higher: 3 60 to 88, scrolled 86 and 0",
+            "scrolled away: 3 -166 to -138, scrolled 312 and 0",
+            "typed: 3a 12 to 40, scrolled 134 and 0",
+            "Tab: 9 150 to 178, scrolled 236 and 0",
+            "back: 0 12 to 40, scrolled 14 and 0",
+            "true",
+            "row:  122 to 152, scrolled 322 and 42"])
+
     def test_a_row_stacks_before_a_word_breaks_and_a_high_form_scrolls(self):
         self.assertEqual(self._run_ui_prog(NARROW), [
             # How the control lies to its label, where it is and how wide, and the height of its row.

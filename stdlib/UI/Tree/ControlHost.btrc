@@ -539,7 +539,7 @@ public class ControlHost {
 			self.arranged = 0;
 			self.toArrange = changed;
 			try {
-				if (!self.sizeHandlers.tell(self.tree, fr, changed)) {
+				if (!self.sizeHandlers.tell(self.tree, fr, changed) && !self.focus.keepInView(self)) {
 					break;
 				}
 				self.bindings.settle(MOST_LAYOUT_PASSES);
@@ -632,27 +632,12 @@ public class ControlHost {
 		if (!prev.isNone && self.tree.isValid(prev)) {
 			self.tree.setFocused(prev, false);
 		}
+		self.focus.isRevealed = self.focus.isRevealed || handle != prev;
 		self.focus.focused = handle;
 		if (!handle.isNone) {
 			self.tree.setFocused(handle, true);
 		}
 		return true;
-	}
-
-	/// Gives the focus to `target`, or to the nearest view around it that takes keys, as a press on it does.
-	void focusAt(Handle<View> target) {
-		if (self.setFocus(target)) {
-			return;
-		}
-		Handle<View> node = target;
-		while (self.tree.isValid(node)) {
-			if (self.handlers[node].key != null) {
-				self.setFocus(node);
-				return;
-			}
-			ControlKind kind = self.tree.kindOf(node);
-			node = kind == ControlKind.Window || isLayer(kind) ? Handle() : self.tree.parentOf(node);
-		}
 	}
 
 	/// Gives a key to the node that has the focus, and returns whether it did something with it.
@@ -736,7 +721,7 @@ public class ControlHost {
 		if (!self.isInteractable(target)) {
 			return false;
 		}
-		self.focusAt(target);
+		self.focus.press(self, target);
 		ControlKind kind = self.tree.kindOf(target);
 		if (kind == ControlKind.Switch) {
 			return self.dispatchToggle(target);
@@ -749,7 +734,7 @@ public class ControlHost {
 		if (!self.isInteractable(target)) {
 			return false;
 		}
-		self.focusAt(target);
+		self.focus.press(self, target);
 		return self.callClickHandler(target, true);
 	}
 
@@ -817,6 +802,7 @@ public class ControlHost {
 			self.textBefore = self.tree.textOf(target);
 		}
 		self.tree.setText(target, text);
+		self.focus.isRevealed = true;
 		self.editedNode = target;
 		@ui Function<void(Handle<View>, string)>? cb = self.handlers[target].text;
 		if (cb != null) {

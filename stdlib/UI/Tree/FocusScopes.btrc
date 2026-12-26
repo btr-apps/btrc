@@ -1,10 +1,11 @@
 //! FocusScopes: which node the keyboard writes to, and how a dialog or a popover keeps the focus and gives it back.
 
 import Library.Core.Collections.Handle;
+import Library.Geometry.Rect;
 import Library.UI.ControlCatalog;
 import Library.UI.Layout.LayoutFrame;
 import Library.UI.Tree.ControlHost;
-import Library.UI.Tree.NodeStorage;
+import Library.UI.Tree.{NodeStorage, ViewportScroll};
 import Library.UI.Tree.ViewTree;
 import Library.UI.View.View;
 
@@ -27,6 +28,11 @@ class FocusScopes {
 	Handle<View> dialog = Handle();
 	/// Whether Tab goes to every control, or only to what a person types in. That is a setting of macOS.
 	bool reachesAll = true;
+	/// Whether the next layout scrolls the node with the focus into view, because it has just got the focus or somebody types in it.
+	bool isRevealed = false;
+	/// Whether it was in view after the last layout, and how large the views around it that scroll were then, all together.
+	private bool wasInView = false;
+	private Size around = Size();
 	/// All dialogs and popovers of the window, and those of them that are open, in the order in which they opened.
 	private Vector<Handle<View>> layers = [];
 	private Vector<FocusScope> open = [];
@@ -154,6 +160,23 @@ class FocusScopes {
 		return scrolling;
 	}
 
+	/// Gives the focus to `target`, or to the nearest view around it that takes keys, as a press on it does. What is pressed stays under
+	/// the finger, so nothing scrolls.
+	void press(ControlHost host, Handle<View> target) {
+		Handle<View> node = target;
+		bool isTaken = host.setFocus(target);
+		while (!isTaken && host.tree.isValid(node)) {
+			ControlKind kind = host.tree.kindOf(node);
+			if (host.handlers[node].key != null) {
+				host.setFocus(node);
+				isTaken = true;
+			} else {
+				node = kind == ControlKind.Window || isLayer(kind) ? Handle() : host.tree.parentOf(node);
+			}
+		}
+		self.isRevealed = false;
+	}
+
 	/// Moves the focus `step` (1 or -1) on in paint order, past nodes that can't take it and around the ends.
 	Handle<View> move(ControlHost host, i64 step) {
 		self.follow(host);
@@ -176,6 +199,30 @@ class FocusScopes {
 		}
 		host.setFocus(Handle());
 		return Handle();
+	}
+
+	/// Scrolls the node with the focus into view after a layout, if it has just got the focus, or if the room for it has another size now,
+	/// as when the keyboard of a phone comes up. Where a person has scrolled it out of view it stays. Returns whether something has
+	/// moved, so that the layout has to go on.
+	bool keepInView(ControlHost host) {
+		if (self.focused.isNone) {
+			return false;
+		}
+		Rect place = host.layout.frame.rectOf(host.tree, self.focused) || Rect();
+		Size around = Size();
+		bool isInView = true;
+		Handle<View> viewport = viewportAround(host, self.focused);
+		while (!viewport.isNone) {
+			Rect shown = host.layout.frame.rectOf(host.tree, viewport) || Rect();
+			around = Size(around.width + shown.width, around.height + shown.height);
+			isInView = isInView && place.right > shown.x && place.x < shown.right && place.bottom > shown.y && place.y < shown.bottom;
+			viewport = viewportAround(host, viewport);
+		}
+		bool isDue = self.isRevealed || self.wasInView && around != self.around;
+		self.isRevealed = false;
+		self.around = around;
+		self.wasInView = isInView || isDue;
+		return isDue && scrollIntoView(host, self.focused);
 	}
 
 	/// Leaves the dialog or the popover that opened last, as Escape does. False when none is open, or when it doesn't say what
