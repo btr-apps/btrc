@@ -9,6 +9,7 @@ Parts are kept as marshal writes them: a tree has some thousand lists, which Pyt
 and again.
 """
 
+import json
 import marshal
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
@@ -148,7 +149,7 @@ class Reading:
     def read(self, item: Item, tokens: Tokens, tree: list, counts: dict[str, int]) -> dict:
         reader = jobs.Declarations(self.loaded, self.source, tokens, [])
         reader.counts = counts
-        return reader.read([(item.base, tree, item.base + item.size)])
+        return json.loads(jobs.encode(reader.read([(item.base, tree, item.base + item.size)])))  # as the store has it
 
     def item(self, base: int, tree: list | Item, end: int, parts: list[Part]) -> Item:
         """The declaration with these tokens, by its tree or as the last text had it."""

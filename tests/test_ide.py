@@ -172,6 +172,63 @@ class IdeTests(unittest.TestCase):
         self.assertEqual(resps[0]["result"], [])
         self.assertIn("square", [s["name"] for s in resps[1]["result"]])
 
+    def test_dropped_questions_leave_nothing_wrong(self):
+        """Edits, files that come and go, and questions that end at any step because another one is there. In the end
+        the errors are those that a new server finds."""
+        import random
+        from btrc.editing import Dropped
+        used = "i64 two() {\n\treturn made(1) + 1;\n}\n"
+        texts = {"Made": ["import Hello.Geometry;\n\npublic i64 made(i64 a) {\n\treturn a;\n}\n", "public i64 made(i64 a) {\n\treturn a +;\n}\n",
+                          "public string made(i64 a) {\n\treturn a;\n}\n", None],
+                 "Used": ["import Hello.Made;\n\n" + used, used, "import Hello.Gone;\n\n" + used.replace("1)", "a)"), None]}
+        for seed in range(12):
+            chosen, ws, chance, asked = random.Random(seed), Workspace(self), 0.0, []
+            server = ide.IdeWorkspace(ws.package, ws.store, ws.language)
+            self.addCleanup(server.shutdown)
+            server.prog.engine.stops = lambda: chosen.random() < chance
+            for _ in range(40):
+                name = chosen.choice([*texts])
+                path, text = f"{name}.btrc", chosen.choice(texts[name])
+                question = chosen.choice([
+                    lambda: server.set_buffer(path, text or ""), lambda: server.set_buffer(path, None),
+                    lambda: server.diagnostics(path, whole=False), lambda: server.diagnostics(path),
+                    lambda: server.hover("Program.btrc", 6, 5), lambda: server.rest(path, save=True), None])
+                if question is None:
+                    (ws.package / path).unlink(missing_ok=True)
+                    if text:
+                        ws.write(path, text)
+                    question = lambda: server.overlays.get(server.norm(path)) or server.set_buffer(path, None)
+                asked.append((path, text))
+                chance = chosen.choice([0, 0.01, 0.1])
+                try:
+                    question()
+                except Dropped:
+                    pass
+            chance = 0.0
+            fresh = ide.IdeWorkspace(ws.package, ws.store, ws.language)
+            self.addCleanup(fresh.shutdown)
+            for path, text in server.overlays.items():
+                fresh.set_buffer(path, text)
+            for name in (*texts, "Program"):
+                self.assertEqual(server.diagnostics(f"{name}.btrc"), fresh.diagnostics(f"{name}.btrc"), (seed, asked))
+
+    def test_the_next_start_begins_with_what_was_saved(self):
+        """Also after an edit, and with a file whose text was never on the disk as it was when that was saved."""
+        ws = Workspace(self)
+        text = "class Held {\n\ti64 kept = 1;\n\n\ti64 next { get => self.kept + 1; }\n}\n"
+        ws.write("Held.btrc", text)
+        for edited, checked in ((True, True), (False, False)):
+            server = ide.IdeWorkspace(ws.package, ws.store, ws.language)
+            self.addCleanup(server.shutdown)
+            for each in (text.replace("+ 1", "+ 2"), None) if edited else ():
+                server.set_buffer("Held.btrc", each)
+                self.assertEqual(server.diagnostics("Held.btrc"), [])
+                server.rest("Program.btrc", save=True)  # nothing imports Held, so the saved graph has less of it
+            for name in ("Held.btrc", "Program.btrc"):
+                self.assertEqual(server.diagnostics(name), [])
+            self.assertEqual(any(node[0] == "check" for node in server.prog.engine.ran), checked)
+            server.keep()
+
     def test_a_text_read_after_another_is_what_it_is_alone(self):
         """Only what changed is read again. The type has what a member alone can lack: a parameter, fields that the
         constructor is made of, and two members with one name."""

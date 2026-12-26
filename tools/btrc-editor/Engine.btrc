@@ -10,12 +10,11 @@ import Library.System.{ChildPipe, Process, Terminal};
 /// The number that the editor's messages have among those of the engines.
 const i64 FROM_EDITOR = 0;
 
-/// How long nobody has to type before an engine saves what it knows, and how long after that it does so again.
-const i64 KEEP_MS = 2000;
+/// How long after an engine saved what it knows it does so again.
 const i64 KEEP_AGAIN_MS = 30000;
 
 /// What a question to the engine is about.
-enum QuestionKind { Text, Close, Files, Errors, AllErrors, Hover, Definition, Completion, Arguments, Doc, Format, Keep }
+enum QuestionKind { Text, Close, Files, Errors, AllErrors, Hover, Definition, Completion, Arguments, Doc, Format, Rest, Keep }
 
 /// A question that the engine hasn't answered yet, and which request of the editor wants the answer.
 class Question {
@@ -66,6 +65,8 @@ class Question {
 					return "doc";
 				case QuestionKind.Format:
 					return "syntax";
+				case QuestionKind.Rest:
+					return "rest";
 				case QuestionKind.Keep:
 					return "keep";
 			}
@@ -133,6 +134,8 @@ class Engine {
 	/// Whether it knows something that it hasn't saved for its next start, and when it last saved that.
 	bool hasNews = false;
 	private i64 keptAt = 0;
+	/// The file whose checks it has prepared since the last change, or an empty text.
+	string readyFor = "";
 
 	Engine(i64 number, string package, string target, BlockingQueue<Arrival> arrivals) {
 		self.number = number;
@@ -162,16 +165,20 @@ class Engine {
 	/// Whether a new question is answered at once, because the engine has nothing to do or can leave it.
 	bool canLeave { get => self.waiting.values().filter((each) => !each.canDrop).isEmpty; }
 
-	/// When to save what it knows, if nobody has typed since `changedAt`: soon for the first time, and then not all the time.
-	i64 keepsAt(i64 changedAt) {
-		return Math.max(changedAt + KEEP_MS, self.keptAt == 0 ? 0 : self.keptAt + KEEP_AGAIN_MS);
+	/// Has it put its memory in order while nobody types, prepare the checks of a file, and save what it knows from time to time.
+	void rest(string path) {
+		self.readyFor = path;
+		Question question = Question(QuestionKind.Rest, path);
+		bool saves = self.hasNews && (self.keptAt == 0 || Clock.monotonicMillis() >= self.keptAt + KEEP_AGAIN_MS);
+		question.parameters["save"] = JSONValue.Bool(saves);
+		question.canDrop = true;
+		self.ask(question);
 	}
 
-	/// Saves what it knows.
-	void keep() {
+	/// Notes that it has saved what it knows.
+	void hasSaved() {
 		self.hasNews = false;
 		self.keptAt = Clock.monotonicMillis();
-		self.ask(Question(QuestionKind.Keep));
 	}
 
 	/// Whether it's saving.

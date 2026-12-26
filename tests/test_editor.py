@@ -57,6 +57,7 @@ class Editor:
         self.process = subprocess.Popen([server], stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=environment)
         self.messages: queue.Queue = queue.Queue()
         self.errors: dict[str, list] = {}  # what each file shows now
+        self.versions: dict[str, int] = {}  # and the number of the text that has these errors
         self.requests: list[dict] = []
         self.asked = 0
         threading.Thread(target=self.read, daemon=True).start()
@@ -76,6 +77,7 @@ class Editor:
         at, message = self.messages.get(timeout=timeout)
         if message.get("method") == "textDocument/publishDiagnostics":
             self.errors[message["params"]["uri"]] = message["params"]["diagnostics"]
+            self.versions[message["params"]["uri"]] = message["params"].get("version")
         elif "method" in message:
             self.requests.append(message)
         return at, message
@@ -164,12 +166,19 @@ class EditorServer(unittest.TestCase):
                          [("beats", 5, "Vector<i64>"), ("sum", 3, "i64 sum(i64 from)")])
         self.assertEqual(sorted(items, key=lambda each: each["sortText"]), items)
         self.assertIsNone(editor.ask("textDocument/hover", self.at("Main", 1, 0))["result"])
+        self.assertIn("The sum of all beats", editor.ask("completionItem/resolve", items[1])["result"]["documentation"]["value"])
+        self.assertEqual(editor.ask("completionItem/resolve", {"label": "x"})["result"], {"label": "x"})
+        called = editor.ask("textDocument/signatureHelp", self.at("Main", 6, 42))["result"]
+        self.assertEqual(called, {"signatures": [{"label": "i64 sum(i64 from)", "parameters": [{"label": "i64 from"}]}],
+                                  "activeSignature": 0, "activeParameter": 0})
+        self.assertIsNone(editor.ask("textDocument/signatureHelp", self.at("Main", 5, 3))["result"])
 
         # An error on the line being typed waits for a pause. The one that it makes in a file that isn't open shows too.
         self.change("Main", 6, 42, 43, "\"a\"")
         changed = time.monotonic()
         at, errors = editor.shown(self.uri("Main"), bool)
         self.assertGreaterEqual(at - changed, 0.35)
+        self.assertEqual(editor.versions[self.uri("Main")], 2)
         self.assertEqual([(each["range"]["start"], each["severity"]) for each in errors], [(place(6, 42), 1)])
         self.change("Main", 6, 42, 45, "1")
         editor.shown(self.uri("Main"), lambda errors: errors == [])
@@ -183,6 +192,11 @@ class EditorServer(unittest.TestCase):
         self.change("Track", 8, 2, 2, "  ")
         edits = editor.ask("textDocument/formatting", self.at("Track", 0, 0))["result"]
         self.assertEqual(edits, [{"range": {"start": place(8, 2), "end": place(8, 4)}, "newText": ""}])
+        # A new text doesn't wait for the check of an older one, and only the last one's errors stay.
+        for _ in range(20):
+            self.change("Track", 8, 2, 4, "(")
+            self.change("Track", 8, 2, 3, "  ")
+        editor.shown(self.uri("Track"), lambda errors: errors == [])
         self.change("Track", 8, 2, 4, "(")
         self.assertIsNone(editor.ask("textDocument/formatting", self.at("Track", 0, 0))["result"])
         editor.send("textDocument/didClose", {"textDocument": {"uri": self.uri("Track")}})

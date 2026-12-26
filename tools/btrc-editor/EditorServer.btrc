@@ -152,7 +152,7 @@ class EditorServer {
 			self.lastKeepEnds = Clock.monotonicMillis() + LAST_KEEP_MS;
 			for engine in self.engines.values() {
 				if (engine.hasNews && engine.canLeave) {
-					engine.keep();
+					engine.ask(Question(QuestionKind.Keep));
 				}
 			}
 		} else if (method == "completionItem/resolve") {
@@ -444,15 +444,29 @@ class EditorServer {
 					next.checked = next.document.version;
 					self.askErrors(engine, QuestionKind.Errors, next.document.path);
 				}
-			} else if (engine.isIdle && engine.hasNews && now >= engine.keepsAt(self.changedAt)) {
-				engine.keep();
 			} else if (engine.isIdle && now >= self.changedAt + PAUSE_MS) {
-				string? path = engine.unchecked.pop();
+				string latest = self.latestOf(engine);
+				string? path = engine.readyFor != latest ? null : engine.unchecked.pop();
 				if (path != null) {
 					self.askErrors(engine, QuestionKind.AllErrors, path);
+					// All that it loads for the other files isn't needed for the next letter.
+					engine.readyFor = engine.unchecked.isEmpty ? "" : latest;
+				} else if (engine.readyFor != latest) {
+					engine.rest(latest);
 				}
 			}
 		}
+	}
+
+	/// The open file of an engine's package that changed last, or an empty text if none is open.
+	private string latestOf(Engine engine) {
+		OpenFile? latest = null;
+		for file in self.files.values() {
+			if (file.package == engine.package && file.target == engine.target && (latest == null || file.changedAt > latest.changedAt)) {
+				latest = file;
+			}
+		}
+		return latest == null ? "" : latest.document.path;
 	}
 
 	/// Asks for the errors of a file: its own, or with those that only a look at the whole program finds.
@@ -477,10 +491,8 @@ class EditorServer {
 			}
 		}
 		for engine in self.engines.values() {
-			if (engine.isIdle && !engine.unchecked.isEmpty) {
+			if (engine.isIdle && (!engine.unchecked.isEmpty || engine.readyFor != self.latestOf(engine))) {
 				until = Math.min(until, self.changedAt + PAUSE_MS);
-			} else if (engine.isIdle && engine.hasNews) {
-				until = Math.min(until, engine.keepsAt(self.changedAt));
 			}
 		}
 		return Math.max(0, until - now);
@@ -522,6 +534,10 @@ class EditorServer {
 		} else if (question.kind == QuestionKind.Errors || question.kind == QuestionKind.AllErrors) {
 			engine.hasNews = true;
 			self.takeErrors(engine, question, result);
+		} else if (question.kind == QuestionKind.Rest) {
+			if (JSON.asBool(question.parameters["save"]) == true) {
+				engine.hasSaved();
+			}
 		} else if (question.kind == QuestionKind.Files) {
 			engine.files.clear();
 			for each in result.items {
@@ -546,6 +562,8 @@ class EditorServer {
 			}
 		} else if (question.kind == QuestionKind.AllErrors) {
 			engine.unchecked.push(question.path);
+		} else if (question.kind == QuestionKind.Rest) {
+			engine.readyFor = "";
 		} else if (file != null && isCurrent) {
 			file.checked = -1;
 		}

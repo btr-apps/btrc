@@ -46,13 +46,25 @@ class Turns(Engine):
             each for node, changed in self.done.items() if changed and node in self.graph
             for each in self.graph[node][DEPENDENTS] if each not in self.done}
 
+    def prune(self, roots: set) -> list[tuple]:
+        """What is gone can be asked for again in the same turn."""
+        removed = super().prune(roots)
+        for node in removed:
+            self.done.pop(node, None)
+        self.changed = [node for node in self.changed if node in self.graph]
+        return removed
+
     def ask(self, nodes: list) -> Generator:
         """What a build starts early, because something will need it. Here nothing may."""
         yield from ()
 
-    def step(self, task: Generator, sent) -> None:
+    def pause(self) -> None:
+        """Ends what can wait if another question is there."""
         if self.stops():
             raise Dropped
+
+    def step(self, task: Generator, sent) -> None:
+        self.pause()
         super().step(task, sent)
 
     def run(self, root: tuple, first: tuple = FIRST):
@@ -92,12 +104,25 @@ class OverlayProgram(Program):
         self.last = self.last if self.last and self.is_here(self.last) else None
         self.record = self.last or {"inputs": {}, "outputs": {}, "saved": 0}
 
+    def rest(self, path: str, save: bool) -> None:
+        """What to do while nobody types: frees what no check has asked for lately, saves the graph, and loads what the
+        checks of an open file need, so that the next letter doesn't wait for that."""
+        self.engine.graph.release(self.engine.pause)
+        if save:
+            self.keep()
+        used = self.engine.run(("parse", path)) and self.engine.run(("module", path)) is not None
+        for each in self.reading(path).declarations if used else ():
+            self.engine.pause()
+            if each["declares"].get("body"):
+                self.check_of(path, each)
+
     def keep(self) -> None:
         """Saves the graph. What a build wrote for the package's bindings stays, whoever needs it."""
         self.written.update(self.outputs)
         owed = [*self.engine.owed()]
         self.engine.prune({(name, path) for name in ASKED for path in self.digests} | {("effect diagnostics",)})
         self.engine.touched.clear()
+        self.engine.graph.load("")  # `save` looks at some of it
         self.save({"diagnostics": [], "executable": None, "owed": owed}, [])
 
     # Texts

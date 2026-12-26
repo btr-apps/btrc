@@ -134,6 +134,9 @@ class IdeWorkspace(Places):
         """Saves what is known, for the next start."""
         self.prog.keep()
 
+    def rest(self, path: str | Path, save: bool = False) -> None:
+        self.prog.rest(self.norm(path), save)
+
     def diagnostics(self, path: str | Path, whole: bool = True) -> list[dict]:
         """A file's errors. `whole` includes those that only the whole program shows."""
         real = self.norm(path)
@@ -190,7 +193,7 @@ class Lines:
 
 
 QUERIES = {
-    "shutdown": IdeWorkspace.shutdown, "keep": IdeWorkspace.keep, "open": IdeWorkspace.open,
+    "shutdown": IdeWorkspace.shutdown, "keep": IdeWorkspace.keep, "rest": IdeWorkspace.rest, "open": IdeWorkspace.open,
     "change": IdeWorkspace.open, "text": IdeWorkspace.close, "close": IdeWorkspace.close, "files": IdeWorkspace.files,
     "syntax": lambda ws: grammar_of(ws.prog.language, ws.prog.store.root),  # the file for the formatter
     "diagnostics": IdeWorkspace.diagnostics, "symbols": IdeWorkspace.symbols, "hover": IdeWorkspace.hover,
