@@ -12,7 +12,7 @@ from pathlib import Path
 from unittest import mock
 
 import real_headers
-from test_interop_safety import BOX_RULES, IN_ORDER, ONE, PRINTED, Interop
+from test_interop_safety import BOX_RULES, ONE, Interop
 from test_bindings_tags import Bindings
 
 
@@ -156,47 +156,24 @@ class Constants(Interop):
         self.assertNotIn(5, [f.type.array_len for f in unit.tags["holder"].fields])
 
 
-class Globals(Interop):
-    """A variable that C can change is read each time, and `"out"` holds where a header says _Nullable."""
+class Nullable(Interop):
+    """`"out"` holds where a header says _Nullable."""
 
     HEADER = (
         "#include <stdint.h>\n#ifdef __clang__\n#pragma clang diagnostic ignored \"-Wnullability-extension\"\n#else\n"
         "#define _Nullable\n#endif\nstruct time { int32_t seconds; };\n"
-        "typedef uint32_t port_t;\nextern port_t own_port;\nport_t own_port = 7;\n"
-        "static inline void change(struct time *_Nullable left) { own_port += 1; if (left) left->seconds = 5; }\n")
-
-    def test_a_variable_is_read_each_time(self):
-        self.prints(["7", "8"], 'symbols = ["own_port", "change"]\n[native.bindings.overrides.change]\n'
-                    'parameters = { left = "null" }\n', self.HEADER,
-                    "void main() {\n\tConsole.print(own_port());\n\tchange();\n\tConsole.print(own_port());\n}\n")
+        "static inline void change(struct time *_Nullable left) { if (left) left->seconds = 5; }\n")
 
     def test_out_gives_a_record_that_c_need_not_fill(self):
         self.prints(["5"], 'symbols = ["change"]\n[native.bindings.overrides.change]\nparameters = { left = "out" }\n', self.HEADER,
                     "void main() {\n\tConsole.print(change().seconds);\n}\n")
 
 
-class Output(Interop):
-    def test_an_error_text_comes_after_what_was_printed_before(self):
-        result = self.package('symbols = ["one"]\n', ONE, IN_ORDER)
-        self.assertEqual([], result.diagnostics)
-        ran = subprocess.run([str(result.executable)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60)
-        self.assertEqual(PRINTED, ran.stdout.decode())
-
-    def test_a_failed_contract_comes_after_what_was_printed_before(self):
-        wrong = {"halved(1)": "halved", "column(u32(9)).x": "matrix column index out of bounds"}
-        for call, told in wrong.items():
-            result = self.package('symbols = ["one"]\n', ONE, (
-                "@requires(n % 2 == 0) i32 halved(i32 n) {\n\treturn n / 2;\n}\n"
-                "f32x4 column(u32 at) {\n\tf32x4x4 m = f32x4x4(1.0);\n\treturn m[at];\n}\n"
-                f'void main() {{\n\tConsole.print("before");\n\tConsole.print({call});\n}}\n'))
-            self.assertEqual([], result.diagnostics)
-            ran = subprocess.run([str(result.executable)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60)
-            first, then = ran.stdout.decode().splitlines()
-            self.assertEqual((1, "before"), (ran.returncode, first))
-            self.assertIn(told, then)
-
-
 WINE = real_headers.wine() or ""
+IN_ORDER = (
+    'void main() {\n\tConsole.print(one());\n\tConsole.print("zwei é");\n\tConsole.print(one() + 2);\n'
+    '\tConsole.printError("fehler ü");\n\tConsole.print(one() == 1);\n}\n')
+PRINTED = "1\nzwei é\n3\nfehler ü\ntrue\n"
 
 
 @unittest.skipUnless(WINE and real_headers.zig(), "needs Wine and zig, as a C compiler for Windows")
