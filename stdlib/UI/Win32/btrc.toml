@@ -222,7 +222,7 @@ WinEvent = { types = ["HANDLE"], release = "CloseHandle", closes = false, send =
 CreateEventW = { status = "nullWin", parameters = { arg0 = "null", arg3 = "nullable_wide_text" } }
 SetEvent = { status = "none" }
 VirtualAlloc = { status = "nullWin", result = "view:ForeignWriteView", parameters = { arg0 = "null" } }
-WaitForSingleObject = { status = "none", blocking = "threadWait", thread = "worker" }
+WaitForSingleObject = { status = "none", thread = "worker" }
 
 [[native.bindings]]
 module = "Library.UI.Win32.RawRegistry"
