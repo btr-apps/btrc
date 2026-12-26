@@ -79,6 +79,7 @@ class AndroidEvents {
 				View_setAccessibilityDelegate(view, self.speech);
 			case ControlKind.Slider:
 				SeekBar_setOnSeekBarChangeListener(view, self.slides);
+				View_setAccessibilityDelegate(view, self.speech);
 			case ControlKind.Switch:
 				CompoundButton_setOnCheckedChangeListener(view, self.toggles);
 			case ControlKind.Disclosure:
