@@ -190,13 +190,13 @@ import Library.UI.Items.{Item, ItemLayout};
 import Library.UI.Tree.Session;
 import Library.UI.View.{UI, View};
 
-/// What a person sees at a point: the text of a row, the title of a button, or else what kind of node it is.
+/// What a person sees at a point: the text of a row, or the title of a button.
 string at(UISession session, f64 x, f64 y) {
 	Handle<View> node = session.host.hitTest(x, y);
 	if (node.isNone) { return "no node"; }
 	string text = session.tree.textOf(node);
 	string title = session.tree.titleOf(node);
-	return !text.isEmpty ? text : !title.isEmpty ? title : f"{session.tree.kindOf(node)}";
+	return !text.isEmpty ? text : !title.isEmpty ? title : "nothing";
 }
 
 void press(UISession session, f64 x, f64 y) {
@@ -234,7 +234,9 @@ void main() {
 		isOpen.value = true;
 		session.dispatchEvent(UISyntheticEvent.Scroll(notes.handle, 0.0, 40.0));
 		session.sync();
-		Console.print(f"above the notes: {at(session, 20.0, 360.0)}");
+		Handle<View> over = session.host.hitTest(20.0, 360.0);
+		while (!over.isNone && over != more.handle) { over = session.tree.parentOf(over); }
+		Console.print(f"above the notes the popover: {over == more.handle}");
 		isOpen.value = false;
 		session.sync();
 		Console.print(f"without the popover: {at(session, 20.0, 360.0)}");
@@ -497,7 +499,8 @@ void main() {
         """A list has rows above and below what it shows, so that a scroll shows no gap. None of them takes what is meant for a neighbor."""
         self.assertEqual(self.lines(BESIDE, UI), [
             "at first: Count, row 0, below", "scrolled: Count, row 20, below",
-            "a press above: counted 1, selected 0", "a press on a row: counted 1, selected 1", "above the notes: ControlKind.Popover", "without the popover: below"])
+            "a press above: counted 1, selected 0", "a press on a row: counted 1, selected 1",
+            "above the notes the popover: true", "without the popover: below"])
 
     def test_a_log_follows_its_end_only_while_the_reader_is_there(self):
         self.assertEqual(self.lines(LOG, UI), ["at the end: line 40 to line 49", "scrolled back: line 20 to line 29", "one more line: line 20 to line 29",
