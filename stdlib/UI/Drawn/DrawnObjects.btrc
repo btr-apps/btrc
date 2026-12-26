@@ -2,7 +2,7 @@
 //! it moves.
 
 import Library.Core.Collections.Handle;
-import Library.GPU.{CommandEncoder, Device, Format, Queue, Settings};
+import Library.GPU.{CommandEncoder, Device, Format, Queue, RenderPassDesc, Settings};
 import Library.UI.Models.{Model, ModelLight, ModelTiles};
 import Library.UI.Painter.PictureTexture;
 import Library.UI.Themes.Glyph;
@@ -100,12 +100,25 @@ public class DrawnObjects {
 	}
 }
 
+/// The texture that objects are drawn into when the painter has none.
+class ObjectLayers {
+	const GPUTexture texture;
+
+	ObjectLayers(GPUDevice device, i64 layers) {
+		self.texture = device.createTextureWithDesc(GPUTextureDesc(i32(PICTURE_SIDE), i32(PICTURE_SIDE), GPUFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_COPY_SRC, GPUTextureDimension.D2Array, depthOrArrayLayers = i32(layers), label = "objects"));
+	}
+
+	~ObjectLayers() {
+		self.texture.close();
+	}
+}
+
 /// The same for a window that is painted on the CPU: the objects are drawn on a device of their own, and copied into the pictures that the
 /// painter reads. That takes much longer than on the GPU, so it's for tests and for pictures without a display.
 public class CopiedObjects {
 	public const DrawnObjects objects;
 	private const GPUDevice device;
-	private const GPUTexture texture;
+	private const ObjectLayers drawn;
 	private const PictureTexture pictures;
 	/// How often each picture had been drawn when it was copied last.
 	private const Vector<i64> copied;
@@ -114,24 +127,18 @@ public class CopiedObjects {
 	public CopiedObjects(GPUDevice device, PictureTexture pictures, i64 count = 8) {
 		i64 first = pictures.takeLayers(count);
 		// The layers have the same numbers in both.
-		GPUTexture texture = device.createTextureWithDesc(GPUTextureDesc(i32(PICTURE_SIDE), i32(PICTURE_SIDE), GPUFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_COPY_SRC, GPUTextureDimension.D2Array, depthOrArrayLayers = i32(first + count), label = "objects"));
+		ObjectLayers drawn = ObjectLayers(device, first + count);
 		Vector<i32> layers = Vector<i32>(count);
+		Vector<i64> copied = Vector<i64>(count);
 		for (i64 i = 0; i < count; i += 1) {
 			layers.push(i32(first + i));
+			copied.push(0);
 		}
-		self.objects = DrawnObjects(device, texture, layers);
+		self.objects = DrawnObjects(device, drawn.texture, layers);
 		self.device = device;
-		self.texture = texture;
+		self.drawn = drawn;
 		self.pictures = pictures;
-		self.copied = Vector<i64>.filled(count, 0);
-	}
-
-	@closes @noThrow public void close() {
-		self.texture.close();
-	}
-
-	~CopiedObjects() {
-		self.close();
+		self.copied = copied;
 	}
 
 	/// Draws the pictures that have changed, and copies them. Call it before the painter draws.
@@ -147,7 +154,7 @@ public class CopiedObjects {
 			ModelTile tile = self.objects.tiles.tileAt(i);
 			if (tile.drawings != self.copied[i]) {
 				self.copied[i] = tile.drawings;
-				self.pictures.write(PictureSpot(i64(tile.layer), 0, 0, i64(tile.width), i64(tile.height)), self.texture.readMipBytes(0, tile.layer), self.texture.mipRowPitch(0));
+				self.pictures.write(PictureSpot(i64(tile.layer), 0, 0, i64(tile.width), i64(tile.height)), self.drawn.texture.readMipBytes(0, tile.layer), self.drawn.texture.mipRowPitch(0));
 			}
 		}
 	}
