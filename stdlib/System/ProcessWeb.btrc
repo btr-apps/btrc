@@ -57,7 +57,7 @@ string? platformFindExecutable(string name) {
 	return null;
 }
 
-PlatformChildProcess platformSpawnProcess(string program, Vector<string> args, Map<string, string>? env, string? cwd, bool inheritEnv, PlatformChildPipe? input, PlatformChildPipe? output) {
+PlatformChildProcess platformSpawnProcess(ChildStart start) {
 	throw noChildren("Process.spawn", program);
 }
 

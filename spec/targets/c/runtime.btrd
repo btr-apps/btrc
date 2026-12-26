@@ -723,6 +723,13 @@ native Library.Core.Concurrency.Thread.Thread.wake;
 helper hasThreads;
 @emit("{helper.clock}({since1970})")
 native Library.Core.Time.Clock.Clock.read;
+// Whether `main` is one that btrc has built. With it comes what makes a new process of the program its guard: when the variable
+// is there, the guard's function runs in place of `main`. The loader calls this, so `main` doesn't have to ask.
+@emit("(btrc__argc__ > 0)",
+	declarations = "extern int btrc__argc__;",
+	helpers = "void Library__System__GuardProgram__runGuard(void);\n\nstatic __attribute__((constructor)) void btrc__start_guard__(void) {{\n\tif (getenv(\"BTRC_GUARD\") != NULL) {{\n\t\t(void)unsetenv(\"BTRC_GUARD\");\n\t\t{helper.ownThread} = true;\n\t\tLibrary__System__GuardProgram__runGuard();\n\t\t_exit(0);\n\t}}\n}}")
+@include("stdbool.h", "stddef.h", "stdlib.h", "unistd.h")
+native Library.System.GuardProgram.GuardProgram.isThere;
 @emit("btrc__cpu_count__()",
 	helpers = "static inline int64_t btrc__cpu_count__(void) {{\n#if defined(_SC_NPROCESSORS_ONLN)\n\tlong n__ = sysconf(_SC_NPROCESSORS_ONLN);\n\treturn n__ > 0 ? (int64_t)n__ : 1;\n#else\n\treturn 1;\n#endif\n}}")
 @include("stdint.h", "unistd.h")

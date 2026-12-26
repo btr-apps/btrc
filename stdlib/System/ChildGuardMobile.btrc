@@ -1,0 +1,11 @@
+//! iOS and iPadOS let no app start another program, so there is nothing to guard.
+
+class ChildGuard {
+	@inline static i32 begin(i32? output, i32? errors) {
+		return 0;
+	}
+
+	@inline @noThrow static void runs(i32 child, i32 pid) {}
+
+	@inline @noThrow static void ends(i32 child) {}
+}

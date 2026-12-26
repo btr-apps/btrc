@@ -3,7 +3,7 @@
 import Library.Core.Text.ConsoleOutput;
 import Library.Core.Time.Clock;
 import Library.System.{Directory, Env, File, Path, Process, Signal, SignalListener, StdioStream, Terminal};
-import SystemChecks.{ConsoleWindow, SignalChecks};
+import SystemChecks.{ConsoleWindow, GuardChecks, SignalChecks};
 
 /// Longer than the check that reads takes on a busy machine. If that check is ended, its readers end too.
 const i64 LONGEST_READ_MILLIS = 300000;
@@ -47,8 +47,18 @@ void echo(StdioStream stream) {
 public i32 child(string mode, Vector<string> args, string own) {
 	if (mode == "code") {
 		return i32(args[0].parseI64() || 0);
+	} else if (mode == "parentOfTwo") {
+		return parentOfTwo(own, args[0]);
 	} else if (mode == "signals") {
 		return signalChild(own);
+	} else if (mode == "endRequest") {
+		return endRequestChild();
+	} else if (mode == "both") {
+		// By turns to its two output streams.
+		for (i64 i = 0; i < 3; i += 1) {
+			Stdio.writeStdout(f"out {i}\n");
+			Stdio.writeStderr(f"error {i}\n");
+		}
 	} else if (mode == "args") {
 		for arg in args {
 			Console.print(f"[{arg}]");

@@ -1,0 +1,215 @@
+//! What the guard of a program does: it waits for the end of the program, and then ends what the program has left behind.
+//!
+//! The guard is a process of the program's own file that never gets to `main`. It's in a session of its own and holds back every signal, so
+//! that Ctrl-C, the end of the terminal and a signal to the program's whole group don't reach it. Only `SIGKILL` ends it early.
+//!
+//! A process belongs to the program if it's a child that the program has told of, or if its parent does and both are in the same session.
+//! One that has lost its parent belongs to it if it's still in the program's group and session and holds a pipe that such a child writes
+//! to. These are the ones that a run ends too when its time is up. One that makes a session of its own means to go on, as a daemon does, and is
+//! left alone.
+
+import Library.Core.Bytes.ByteReader;
+import Library.Core.Time.{Clock, Duration};
+import Library.Interop.Posix.FileDescriptor;
+import Library.Interop.Posix.Raw;
+import Library.System.GuardNews;
+import Library.System.Process;
+import Library.System.ProcessFacts;
+import Library.System.ProcessTable;
+import Library.System.Signal;
+
+/// How long the guard goes on ending processes by force.
+const i64 GUARD_FORCE_MILLIS = 2000;
+
+/// The longest pause between two looks at the processes.
+const i64 GUARD_PAUSE_MILLIS = 50;
+
+/// So many records the guard reads at once.
+const i64 GUARD_NEWS_ROOM = 128;
+
+/// A child that the program has told of.
+class GuardedChild {
+	/// When the program was about to start it.
+	const i64 began;
+	const Vector<i64> pipes = [];
+	/// What the system says of it, or `null` as long as the program hasn't told its number.
+	ProcessFacts? facts = null;
+
+	GuardedChild(GuardNews news) {
+		self.began = news.number;
+		if (news.first != 0) {
+			self.pipes.push(news.first);
+		}
+		if (news.second != 0) {
+			self.pipes.push(news.second);
+		}
+	}
+}
+
+class GuardProgram {
+	private i32 program = 0;
+	private i32 group = 0;
+	private i32 session = 0;
+	private const Map<i32, GuardedChild> children = {};
+	/// The processes that were found, and those of them that the guard may not end.
+	private const Vector<ProcessFacts> found = [];
+	private const Vector<ProcessFacts> refused = [];
+
+	GuardProgram() {}
+
+	/// Whether this program's file can be the guard: whether btrc has built its `main`. The code for this also has what starts the guard
+	/// in place of `main`, so a program that starts no child has none of it.
+	@noThrow @native static bool isThere();
+
+	void hear(GuardNews news) {
+		if (news.step == i32(GuardStep.Program)) {
+			self.program = i32(news.number);
+			self.group = i32(news.first);
+			self.session = i32(news.second);
+		} else if (news.step == i32(GuardStep.Begins)) {
+			self.children[news.child] = GuardedChild(news);
+		} else if (news.step == i32(GuardStep.Runs)) {
+			// While it's the program's child, the number can't be that of another process.
+			ProcessFacts? facts = readProcessFacts(i32(news.number));
+			GuardedChild? child = self.children[news.child];
+			if (child != null && facts != null && facts.parent == self.program) {
+				child.facts = facts;
+			}
+		} else {
+			self.children.remove(news.child);
+		}
+	}
+
+	/// Whether `one`, which has lost its parent if that is `adopter`, belongs to a child. `ended` is when the program did.
+	private bool isOwn(ProcessFacts one, i32 adopter, i64 ended) {
+		bool isBeside = one.group == self.group && one.session == self.session;
+		for (i64 i = 0; i < self.children.length; i += 1) {
+			GuardedChild child = self.children.valueAt(i);
+			ProcessFacts? facts = child.facts;
+			if (facts != null) {
+				if (facts == one || (isBeside && !child.pipes.isEmpty && one.isLaterThan(facts) && holdsPipe(one.pid, child.pipes) == true)) {
+					return true;
+				}
+			} else if (isBeside && one.parent == adopter && one.started >= child.began && one.started <= ended) {
+				// The program ended while this child started.
+				return true;
+			}
+		}
+		return false;
+	}
+
+	private void signal(ProcessFacts one, bool byForce) {
+		try {
+			signalProcess(one, byForce ? Signal.SIGKILL : Signal.SIGTERM);
+			if (!byForce) {
+				// One that is stopped gets no signal before it goes on.
+				signalProcess(one, Signal.SIGCONT);
+			}
+		} catch (PlatformError notAllowed) {
+			self.refused.push(one);
+		}
+	}
+
+	/// Looks at every process once, and sends each that belongs to the program its signal, parents before their children: a shell goes on
+	/// with its next command when the one before it ends. Returns whether any of them still runs.
+	private bool look(i64 ended, bool byForce) {
+		i32 own = getpid();
+		i32 adopter = getppid();
+		Vector<ProcessFacts> others = [];
+		Vector<ProcessFacts> ours = [];
+		Map<i32, i32> sessions = {};
+		for pid in processNumbers() {
+			ProcessFacts? one = pid == own ? null : readProcessFacts(pid);
+			if (one == null) {
+				continue;
+			}
+			if (self.found.contains(one) || self.isOwn(one, adopter, ended)) {
+				ours.push(one);
+				sessions[one.pid] = one.session;
+			} else {
+				others.push(one);
+			}
+		}
+		bool hasMore = true;
+		while (hasMore) {
+			hasMore = false;
+			Vector<ProcessFacts> rest = [];
+			for one in others {
+				if (sessions[one.parent] == one.session) {
+					ours.push(one);
+					sessions[one.pid] = one.session;
+					hasMore = true;
+				} else {
+					rest.push(one);
+				}
+			}
+			others = rest;
+		}
+		bool isLeft = false;
+		for one in ours {
+			if (one.hasEnded) {
+				continue;
+			}
+			bool isNew = !self.found.contains(one);
+			if (isNew) {
+				self.found.push(one);
+			}
+			if ((isNew || byForce) && !self.refused.contains(one)) {
+				self.signal(one, byForce);
+			}
+			isLeft = isLeft || !self.refused.contains(one);
+		}
+		return isLeft;
+	}
+
+	/// Looks again until none is left or `millis` are over. Returns whether one is.
+	private bool endThem(i64 ended, i64 millis, bool byForce) {
+		i64 deadline = Clock.monotonicNanos() + millis * NANOS_PER_MILLI;
+		i64 pause = 1;
+		while (self.look(ended, byForce)) {
+			if (Clock.monotonicNanos() >= deadline) {
+				return true;
+			}
+			Clock.sleepMillis(pause);
+			pause = Math.min(pause * 2, GUARD_PAUSE_MILLIS);
+		}
+		return false;
+	}
+
+	/// Ends what the program has left: it asks each process first, and ends those by force that still run after two seconds.
+	void end() {
+		i64 ended = processClock();
+		if (!self.children.isEmpty && self.endThem(ended, CHILD_GRACE_MILLIS, false)) {
+			self.endThem(ended, GUARD_FORCE_MILLIS, true);
+		}
+	}
+}
+
+/// All that the guard does. The target's text for `GuardProgram.isThere` calls it before `main`, and ends the process after it.
+@noThrow void runGuard() {
+	try {
+		GuardProgram guard = GuardProgram();
+		FileDescriptor news = FileDescriptor(i32(STDIN_FILENO()));
+		try {
+			MemoryRange<u8> room = MemoryRange.allocate<u8>(GUARD_NEWS_ROOM * GUARD_NEWS_BYTES);
+			i64 kept = 0;
+			i64 got = 1;
+			while (got > 0) {
+				got = news.readBytes(room.sliceFrom(kept));
+				kept += got;
+				i64 whole = kept - kept % GUARD_NEWS_BYTES;
+				ByteReader reader = ByteReader(room.sliceTo(whole));
+				while (!reader.isEOF) {
+					guard.hear(reader.read<GuardNews>());
+				}
+				room.copyRange(0, room, whole, kept - whole);
+				kept -= whole;
+			}
+		} finally {
+			news.close();
+		}
+		guard.end();
+	} catch (IError ignored) {
+		// Nobody is left to tell.
+	}
+}
