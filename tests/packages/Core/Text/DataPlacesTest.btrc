@@ -1,0 +1,119 @@
+//! What TOML and JSON say again of what they have read, and where they say that a mistake is.
+
+import Library.Core.Data.{JSON, JSONNode, TOML};
+import Library.Testing.Expect;
+
+/// What `write` makes of the text once `read` has read it, or the message of the error.
+string again(Function<string(string)> readAndWrite, string text) {
+	try {
+		return readAndWrite(text).trim();
+	} catch (FormatError error) {
+		return error.message();
+	}
+}
+
+string tomlAgain(string text) {
+	return again((each) => TOML.stringify(TOML.parse(each)), text);
+}
+
+string jsonAgain(string text) {
+	return again((each) => JSON.stringify(JSON.parse(each)), text);
+}
+
+@test void tomlDatesAndTimes() {
+	Expect.equal(tomlAgain("a = 1979-05-27T07:32:00Z"), "a = 1979-05-27T07:32:00Z");
+	Expect.equal(tomlAgain("a = 1979-05-27t00:32:00.5-07:00"), "a = 1979-05-27T00:32:00.5-07:00");
+	Expect.equal(tomlAgain("a = 1979-05-27 07:32:00"), "a = 1979-05-27T07:32:00");
+	Expect.equal(tomlAgain("a = 1979-05-27T07:32:00+00:00"), "a = 1979-05-27T07:32:00Z");
+	Expect.equal(tomlAgain("a = 2000-02-29"), "a = 2000-02-29");
+	Expect.equal(tomlAgain("a = 07:32:00"), "a = 07:32:00");
+	Expect.equal(tomlAgain("a = 00:32:00.9999999999"), "a = 00:32:00.999999999");
+	Expect.equal(tomlAgain("a = [1979-05-27, 07:32:00]"), "a = [1979-05-27, 07:32:00]");
+	for date in [
+		"1979-02-29", "1979-13-01", "1979-5-27", "24:00:00", "07:32", "07:32:60", "07:32:00Z", "07:32:00.", "1979-05-27T07:32Z", "1979-05-27T", "1979-05-27T07:32:00+24:00", "1979-05-27T07:32:00+0700", "1979-05-27x",
+	] {
+		Expect.equal(tomlAgain(f"a = {date}"), f"line 1, column 5 in a: '{date}' is no TOML date or time");
+	}
+}
+
+@test void aMistakeInTomlHasItsPlace() {
+	Expect.equal(tomlAgain("[server]\nport = 80\nport = 81"), "line 3, column 1 in server.port: duplicate TOML key 'port'");
+	Expect.equal(tomlAgain("[[s]]\na = 1\n[[s]]\nb = {c = [1, {d = 01}]}"), "line 4, column 19 in s[1].b.c[1].d: leading zero in TOML number");
+	Expect.equal(tomlAgain("[a]\n[a]"), "line 2, column 2 in a: duplicate TOML table header 'a'");
+	Expect.equal(tomlAgain("\"é é\".b = [1,\n  tru]"), "line 2, column 3 in [\"é é\"].b[1]: invalid digit in TOML number");
+	Expect.equal(tomlAgain("é = 1"), "line 1, column 1: empty or invalid TOML bare key");
+	Expect.equal(tomlAgain("a = 1\rb = 2"), "line 1, column 6 in a: a carriage return needs a line feed after it");
+	Expect.equal(tomlAgain("a = \"\"\"\r\"\"\""), "line 1, column 8 in a: a carriage return needs a line feed after it");
+}
+
+@test void aMistakeInJsonHasItsPlace() {
+	Expect.equal(jsonAgain("{\"user\": {\"name\": tru}}"), "line 1, column 19 in user.name: expected JSON literal 'true'");
+	Expect.equal(jsonAgain("{\"a\": [1, {\"b\" 2}]}"), "line 1, column 16 in a[1].b: expected ':' after JSON object key");
+	Expect.equal(jsonAgain("[\"é\",\n [[], {}, 1, 01]]"), "line 2, column 15 in [1][3]: leading zero in JSON number");
+	Expect.equal(jsonAgain("{\"odd key\": [1 2]}"), "line 1, column 16 in [\"odd key\"]: expected ',' or ']' in JSON array");
+	Expect.equal(jsonAgain("{\"a\": {\"b\": 1}, \"c\": \"open"), "line 1, column 22 in c: unterminated JSON string");
+	Expect.equal(jsonAgain("{\"a\": {\"b\": 1},}"), "line 1, column 16: expected string key in JSON object");
+	Expect.equal(jsonAgain("[1, 2"), "line 1, column 6: unterminated JSON array");
+	Expect.equal(jsonAgain(""), "line 1, column 1: unexpected end of JSON input");
+	Expect.equal(jsonAgain("[1e999]"), "line 1, column 2 in [0]: this JSON number is too large");
+}
+
+string ports(JSONNode value) {
+	JSONItems servers = value["servers"].items;
+	string out = "";
+	for server in servers {
+		out = out + f"{server["port"].path}={server["port"].number} ";
+	}
+	return out + servers[0]["port"].path;
+}
+
+string keys(JSONNode value) {
+	string out = "";
+	for field in value["user"].fields {
+		out = out + f"{field.key}:{field.value.path} ";
+	}
+	return out;
+}
+
+string valueOrMessage(Function<string()> read) {
+	try {
+		return read();
+	} catch (FormatError error) {
+		return error.message();
+	}
+}
+
+void checkReads(JSONNode value) {
+	Expect.equal(valueOrMessage(() => value["user"]["name"].text), "Ada");
+	Expect.equal(valueOrMessage(() => f"{value["user"]["age"].integer}"), "36");
+	Expect.equal(valueOrMessage(() => f"{value["user"]["age"].number}"), "36");
+	Expect.equal(valueOrMessage(() => value["servers"].items[1]["odd key"].text), "yes");
+	Expect.equal(valueOrMessage(() => f"{value["on"].boolean} {value["on"].booleanOr(false)}"), "true true");
+	// A missing value is an error only when it is read, and names the first key that isn't there.
+	Expect.equal(valueOrMessage(() => value["user"]["mail"].text), "user.mail: this value is missing");
+	Expect.equal(valueOrMessage(() => value["users"]["first"]["mail"].text), "users: this value is missing");
+	Expect.equal(valueOrMessage(() => value["users"]["first"]["mail"].textOr("nobody")), "nobody");
+	Expect.equal(valueOrMessage(() => f"{value["none"]["x"].integerOr(7)} {value["none"].integerOr(8)}"), "7 8");
+	Expect.equal(valueOrMessage(() => f"{value["none"].exists} {value["none"].isNull} {value["nope"].exists} {value["nope"].isNull}"), "true true false false");
+	// A value of another kind is always an error.
+	Expect.equal(valueOrMessage(() => f"{value["user"]["name"].integerOr(1)}"), "user.name: expected a whole number, but it is text");
+	Expect.equal(valueOrMessage(() => value["user"]["name"]["x"].textOr("nobody")), "user.name: expected an object, but it is text");
+	Expect.equal(valueOrMessage(() => value["servers"].items[1]["port"].text), "servers[1].port: expected text, but it is a number with a fraction or outside i64");
+	Expect.equal(valueOrMessage(() => f"{value["big"].integer}"), "big: expected a whole number, but it is a number with a fraction or outside i64");
+	Expect.equal(valueOrMessage(() => value["servers"].items[2].path), "servers[2]: expected an item, but there are 2");
+	Expect.equal(valueOrMessage(() => f"{value["servers"]["port"].exists}"), "servers: expected an object, but it is an array");
+	Expect.equal(valueOrMessage(() => JSON.read("[1]")["a"].text), "expected an object, but it is an array");
+	Expect.equal(valueOrMessage(() => JSON.read("[1, 2]").items[1].path), "[1]");
+	// Loops go forward one value at a time, and an index may also go back.
+	Expect.equal(valueOrMessage(() => ports(value)), "servers[0].port=80 servers[1].port=81.5 servers[0].port");
+	Expect.equal(valueOrMessage(() => keys(value)), "name:user.name age:user.age ");
+	Expect.equal(valueOrMessage(() => JSON.stringify(value["servers"].items[1].value)), "{\"odd key\": \"yes\", \"port\": 81.5}");
+	Expect.equal(valueOrMessage(() => JSON.stringify(value.value)), "{\"user\": {\"name\": \"Ada\", \"age\": 36}, \"none\": null, \"on\": true, \"big\": 9.223372036854776e+18, \"servers\": [{\"port\": 80}, {\"odd key\": \"yes\", \"port\": 81.5}], \"empty\": []}");
+}
+
+/// The reader that goes through the text gives what one does that looks into values which are there already.
+@test void jsonIsReadByItsKeys() {
+	string text = "{\"user\": {\"name\": \"Ada\", \"age\": 36}, \"none\": null, \"on\": true, \"big\": 9223372036854775808,\n\"servers\": [{\"port\": 80}, {\"odd key\": \"yes\", \"port\": 81.5}], \"empty\": []}";
+	checkReads(JSON.read(text));
+	checkReads(JSON.view(JSON.parse(text)));
+}

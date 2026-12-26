@@ -368,9 +368,9 @@ class Run:
         # Top-level modules of a @prelude package are imported unasked; subfolders remain opt-in.
         preludes = [[path for path, _ in package["modules"] if path in modules and os.path.dirname(path) == root]
                     * package["prelude"] for root, package in zip(self.roots, packages)]
-        named = {name.rpartition(".")[0] for name in self.language.prelude.values()}  # what the language's forms use
         return {"modules": modules, "names": names, "others": others, "owner": owner, "uses": uses, "inside": inside,
-                "language": [names[name] for name in sorted(named) if name in names],
+                "language": {each: names[name] for each in sorted(self.language.prelude.values())
+                             if (name := each.rpartition(".")[0]) in names},
                 "implicit": [[path for other in each for path in preludes[other]] for each in uses],
                 "generated": generated, "companions": companions, "packages": [p["name"] for p in packages],
                 "prelude": [p["prelude"] for p in packages], "native": [p["native"] for p in packages],
