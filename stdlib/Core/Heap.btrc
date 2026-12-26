@@ -145,14 +145,15 @@ const u64 MOST_BYTES = u64(1) << 60;
 		}
 		return;
 	}
-	// A thread that only frees what others allocated has a heap too, for its batches: else it would need a lock for each block.
+	// A thread that only frees what others allocated has a heap too, for its batches: else it would need a lock for each
+	// block.
 	Address<HeapUnit>? heap = takeHeap();
 	if (heap == null) {
 		setLink(block, 0, null);
 		returnBlocks(owner, block);
 	} else if (isSame(heap, owner)) {
 		putOwn(heap, header, block);
-	} else {
+	} else if (!wantsSpare(heap, numberAt(header, OWNER)) || !keepSpare(heap, block, numberAt(header, OWNER))) {
 		addToBatch(heap, owner, block, numberAt(header, OWNER));
 	}
 }
@@ -167,10 +168,6 @@ const u64 MOST_BYTES = u64(1) << 60;
 	if (!isGood) {
 		endForBlock();
 	}
-}
-
-@noThrow void endForBlock() {
-	endProgram("a block of memory was freed twice, or it never was one");
 }
 
 /// How many bytes a block has room for.

@@ -1,4 +1,4 @@
-//! Moved from test_inline.Inline.
+//! @inline functions, methods, operators and properties across modules and interfaces.
 
 @inline @inline i64 f(i64 x) { // 9: error E0122: '@inline' is already on this declaration
 	return x;

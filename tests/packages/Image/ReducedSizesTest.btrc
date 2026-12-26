@@ -1,4 +1,4 @@
-//! Moved from test_image_jpeg.ReducedSizes.
+//! JPEGs of every kind against the pixels of libjpeg, reduced sizes, and files that would take too long.
 
 import Library.Image.{Color, ColorSpace, Exif, ExifTables, Image, JPEGCodec, PixelFormat, PNGCodec, QOICodec};
 import Library.System.File;

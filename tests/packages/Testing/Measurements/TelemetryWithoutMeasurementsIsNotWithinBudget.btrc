@@ -1,4 +1,4 @@
-//! Moved from test_testing_tools.Measurements.
+//! What nobody measured is never 0, and a check that asks for it fails.
 
 import Library.Core.Data.JSON;
 import Library.Testing.Test;

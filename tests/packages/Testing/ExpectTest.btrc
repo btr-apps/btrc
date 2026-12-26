@@ -1,0 +1,172 @@
+//! What a check does when it holds and when it doesn't, and what a runner says of a suite.
+
+import Library.Core.Data.JSON;
+import Library.Testing.Expect;
+import Library.Testing.TestRunner;
+
+@test void checksThatHold() {
+	Expect.isTrue(i64(2) + 2 == 4);
+	Expect.isFalse(i64(1) > 2);
+	Expect.equal(i64(42), 42);
+	Expect.equal("btrc", "btrc");
+	Expect.equal(f64(2.5), 2.5);
+	Expect.notEqual(i64(1), 2);
+	Expect.near(3.14159, 3.1416, 1e-3);
+	Expect.lessThan(i64(3), 5);
+	Expect.lessOrEqual(i64(5), 5);
+	Expect.greaterThan(i64(9), 4);
+	Expect.greaterOrEqual(i64(4), 4);
+	Expect.contains("hello world", "world");
+	Vector<i64> nums = [10, 20, 30];
+	Expect.containsItem(nums, 20);
+	i64? optVal = 77;
+	i64 unwrapped = Expect.notNull(optVal);
+	i64? nilVal = null;
+	Expect.isNull(nilVal);
+	string caughtMsg = Expect.throws(() => {
+		throw InvalidArgumentError("bad-input");
+	}, "bad-input");
+	Expect.equal(unwrapped, 77);
+	Expect.contains(caughtMsg, "bad-input");
+}
+
+/// A number that isn't one is neither near nor in order, and a tolerance has to be finite.
+@test void checksThatDoNotHold() {
+	bool failedNearNan = false;
+	try {
+		Expect.near(Math.nan(), 1.0, 0.1, "nan-check");
+	} catch (AssertionError e) {
+		failedNearNan = e.check == "near" && e.detail == "nan-check" && e.message().contains("near");
+	}
+	bool failedThrows = false;
+	try {
+		Expect.throws(() => {
+			i64 x = 1;
+		}, "boom");
+	} catch (AssertionError e) {
+		failedThrows = e.check == "throws" && e.actual.contains("no error");
+	}
+	bool failedEq = false;
+	try {
+		Expect.equal("left", "right", "mismatch");
+	} catch (AssertionError e) {
+		failedEq = e.check == "equal" && e.expected == "\"right\"" && e.actual == "\"left\"";
+	}
+	Expect.throws(() => {
+		Expect.near(1.0, 1.0, Math.inf());
+	}, "tolerance");
+	Expect.throws(() => {
+		Expect.near(1.0, 1.0, -0.1);
+	}, "tolerance");
+	Expect.throws(() => {
+		Expect.lessOrEqual(Math.nan(), 5.0);
+	}, "lessOrEqual");
+	Expect.throws(() => {
+		Expect.greaterOrEqual(Math.nan(), 5.0);
+	}, "greaterOrEqual");
+	Expect.isTrue(failedNearNan);
+	Expect.isTrue(failedThrows);
+	Expect.isTrue(failedEq);
+}
+
+@test void vectorsAreComparedItemByItem() {
+	Vector<i64> takes = [1, 2, 3];
+	Vector<string> names = ["kick", "snare"];
+	Expect.equalItems(takes, [1, 2, 3]);
+	Expect.equalItems(names, ["kick", "snare"]);
+	Expect.contains(Expect.throws(() => {
+		Expect.equalItems(takes, [1, 5, 3]);
+	}), ": expected 5 as item 1, got 2");
+	Expect.contains(Expect.throws(() => {
+		Expect.equalItems(takes, [1, 2]);
+	}), ": expected 2 items, got 3 items");
+	Expect.contains(Expect.throws(() => {
+		Expect.equalItems(names, ["kick", "hat"], "drums");
+	}), " (drums): expected \"hat\" as item 1, got \"snare\"");
+}
+
+struct Take {
+	public string name;
+	public i64 bars = 4;
+}
+
+/// A failed check says what it is, where it is, what it expected and what it got. `at` is the line of the first one.
+@test void aFailedCheckShowsTheValues() {
+	Vector<i64> takes = [1, 2];
+	i64? chosen = 7;
+	SourceLocation at = @sourceLocation();
+	Vector<Function<void()>> failing = [
+		() => {
+			Expect.equal(i64(3), 4);
+		},
+		() => {
+			Expect.equal("", "kick ");
+		},
+		() => {
+			Expect.equal("a".repeat(300), "b");
+		},
+		() => {
+			Expect.equal(Take("intro"), Take("intro", 8));
+		},
+		() => {
+			Expect.notEqual("kick", "kick");
+		},
+		() => {
+			Expect.lessThan(i64(7), 5);
+		},
+		() => {
+			Expect.lessOrEqual(f64(2.5), 1.5);
+		},
+		() => {
+			Expect.greaterThan(i64(4), 4);
+		},
+		() => {
+			Expect.greaterOrEqual(i64(3), 4);
+		},
+		() => {
+			Expect.containsItem(takes, 3);
+		},
+		() => {
+			Expect.isNull(chosen);
+		},
+	];
+	Vector<string> wanted = [
+		"[equal] 4, got 3", "[equal] \"kick \", got \"\"", f"[equal] \"b\", got \"{"a".repeat(300)}\"", "[equal] Take(name = \"intro\", bars = 8), got Take(name = \"intro\", bars = 4)",
+		"[notEqual] another value than \"kick\"", "[lessThan] less than 5, got 7", "[lessOrEqual] at most 1.5, got 2.5", "[greaterThan] more than 4, got 4",
+		"[greaterOrEqual] at least 4, got 3", "[containsItem] a list with 3, got [1, 2]", "[isNull] null, got 7",
+	];
+	for (i64 i = 0; i < failing.length; i += 1) {
+		i64 space = wanted[i].indexOf(" ");
+		string why = Expect.throws(failing[i]);
+		Expect.equal(why, f"assertion failed {wanted[i].slice(0, space)} at {at.module}:{at.line + 3 + i * 3}: expected{wanted[i].sliceFrom(space)}");
+	}
+}
+
+/// The program's own runner, which a program can have in place of `@test`.
+@test void aRunnerCountsAndNamesItsTests() {
+	TestSuite suite = TestSuite("MathSuite").add("fast_adds", () => {
+		Expect.equal(i64(1) + 2, 3);
+	}).add("fails", () => {
+		Expect.equal(i64(1), 2, "intentional");
+	}).add("fast_near_pi", () => {
+		Expect.near(Math.pi(), 3.14159, 1e-4);
+	});
+	TestRunner runner = TestRunner().addSuite(suite);
+	TestSummary full = runner.runAll();
+	Expect.equalItems([full.total, full.passed, full.failed, full.skipped], [3, 2, 1, 0]);
+	Expect.isFalse(full.allPassed);
+	TestSummary filtered = runner.runAll("fast");
+	Expect.equalItems([filtered.total, filtered.passed, filtered.failed, filtered.skipped], [3, 2, 0, 1]);
+	Expect.isTrue(filtered.allPassed);
+	JSONValue parsed = JSON.parse(JSON.stringify(full.toJSONValue()));
+	Expect.isTrue(JSON.asObject(full.toJSONValue()) != null);
+	string human = full.toHumanSummary();
+	Vector<TestResult> copyRes = full.results;
+	copyRes.clear();
+	Expect.equal(full.results.length, 3);
+	TestSummary satSum = TestSummary([TestResult("S", "a", TestStatus.Passed, I64_MAX - 5), TestResult("S", "b", TestStatus.Passed, 100)]);
+	Expect.equal(Expect.notNull(satSum.totalDurationNanos), I64_MAX);
+	Expect.isTrue(JSON.asObject(parsed) != null);
+	Expect.contains(human, "[PASS] MathSuite.fast_adds");
+	Expect.contains(human, "[FAIL] MathSuite.fails");
+}

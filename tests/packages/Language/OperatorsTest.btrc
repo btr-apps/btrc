@@ -1,4 +1,4 @@
-//! Moved from test_operators.Operators.
+//! Operators on classes, derived comparisons, indexing, and Map/Vector/string operators.
 
 import Library.Testing.Test;
 
@@ -93,6 +93,7 @@ class Gain {
             public i64 replace() { self.list = [7, 7, 7]; return 0; }
         }
 
+/// The object and the index are found once and first, whatever the program calls for them.
 @test void compoundAssignmentFindsItsPlaceOnce() {
 	Test.prints(["11 8", "1 5 9 3", "1 7"]);
 	Vector<Vector<i64>> grid = [[1, 2], [3, 4]];

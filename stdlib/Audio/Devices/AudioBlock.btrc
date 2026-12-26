@@ -71,14 +71,18 @@ public class AudioBlock {
 	/// When the first output frame passes the speaker.
 	@realtime public i64 outputTime { get; private set; } = 0;
 
+	/// When the device asked for this block. The callback runs then, and `outputTime` is later by the way to the speaker.
+	@realtime public i64 time { get; private set; } = 0;
+
 	/// Whether nothing of the stream is heard when this block begins, since it has just started or has faded out. It fades in from
 	/// here, so whatever sound comes first, it doesn't click.
 	@realtime bool isAfterSilence { get; private set; } = false;
 
 	/// Sets what the next call is about.
-	@inline @dsp void begin(i64 frames, i64 firstFrame, i64 inputTime, i64 outputTime, bool isAfterSilence) {
+	@inline @dsp void begin(i64 frames, i64 firstFrame, i64 time, i64 inputTime, i64 outputTime, bool isAfterSilence) {
 		self.count = frames;
 		self.firstFrame = firstFrame;
+		self.time = time;
 		self.inputTime = inputTime;
 		self.outputTime = outputTime;
 		self.isAfterSilence = isAfterSilence;

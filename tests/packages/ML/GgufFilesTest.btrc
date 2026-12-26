@@ -1,4 +1,4 @@
-//! Moved from test_ml_formats.GgufFiles.
+//! GGUF and Safetensors against files built here by hand, byte by byte, from the two formats' own rules.
 
 import Library.Core.Bytes.ByteWriter;
 import Library.Core.Time.Clock;
@@ -81,6 +81,7 @@ i64 nanos(MemoryRange<u8> file) {
 	Console.print(slow < ordinary * 8 ? "alike" : f"{ordinary} and {slow} ns");
 }
 
+/// Two rows of one Q4_0 block each: a scale, then 16 bytes with value i in the low and i + 16 in the high bits.
 @test void quantizedRowsAreLoadedFromAMappedFile() {
 	Test.needs(TestNeed.Folders);
 	Test.prints(["2x32: 3.5 3.5 12 -16"]);

@@ -1,4 +1,4 @@
-//! Moved from test_closes.ClosesObligations.
+//! Tests for `@closes` linear resource obligation tracking (`E0141`, `E0122`).
 
 import Library.Testing.Test;
 

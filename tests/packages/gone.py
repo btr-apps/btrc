@@ -16,7 +16,7 @@ import textwrap
 import unittest
 from pathlib import Path
 
-from own import lists
+from own import Own, lists
 
 UNITTEST = {*dir(unittest.TestCase), "load_tests", "setUpModule", "tearDownModule"}
 NAMED = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
@@ -163,7 +163,7 @@ def tell(folder: Path, name: str, words: list[str]) -> None:
             comment = "\n".join(line for each in words for line in textwrap.wrap(each, 136, break_long_words=False) or [""])
             before = found[1] if not found[1].startswith("//!") else ""
             at = found.start(2) - len(before)
-            path.write_text(text[:at] + textwrap.indent(comment, "/// ", lambda _: True).replace("/// \n", "///\n") + "\n" + text[at:])
+            Own(folder).write(path, text[:at] + textwrap.indent(comment, "/// ", lambda _: True).replace("/// \n", "///\n") + "\n" + text[at:])
             return
 
 
@@ -191,7 +191,7 @@ def delete(root: Path, package: str, ours: str, going: dict[str, list[str]]) -> 
     for path, line in words.items():
         text = path.read_text()
         head = re.match(r"(//![^\n]*\n)+", text)[0]
-        path.write_text(line + "\n" + "".join(f"{each}\n" for each in head.splitlines()[1:]) + text[len(head):])
+        Own(root / "tests").write(path, line + "\n" + "".join(f"{each}\n" for each in head.splitlines()[1:]) + text[len(head):])
     gone = []
     for file in sorted({test.partition(".")[0] for test in leaving}):
         source, others = Source(root / "tests" / f"{file}.py"), imported_by(root, file)
@@ -204,22 +204,27 @@ def delete(root: Path, package: str, ours: str, going: dict[str, list[str]]) -> 
         prune(root, source, others)
         hasTests = any(isinstance(kind, ast.ClassDef) and tests_in(root, source.tree, kind) for kind in source.tree.body)
         if hasTests or others:
-            source.path.write_text("\n".join(source.lines) + "\n")
+            Own(root / "tests").write(source.path, "\n".join(source.lines) + "\n")
         else:
-            source.path.unlink()
+            Own(root / "tests").remove(source.path)
             gone.append(file)
     return sorted(staying), gone
 
 
 def settled(folder: Path, ours: str, names: list[str]) -> bool:
-    """Whether what stands for a test is in modules that nobody writes again, so that its Python form isn't needed."""
+    """Whether what stands for a test is in modules that nobody writes again, so that its Python form isn't needed. A module of wrong
+    programs can stand for one with its own name."""
     texts = [[text for path in (folder / name.split(" ")[0]).rglob("*.btrc") if "build" not in path.parts
-              and re.search(rf"\b{name.split(' ')[1]}\b", text := path.read_text())] for name in names]
+              and (re.search(rf"\b{name.split(' ')[1]}\b", text := path.read_text()) or path.stem.lower() == name.split(" ")[1].lower())]
+             for name in names]
     return all(found and not any(text.startswith(ours) for text in found) for found in texts)
 
 
 def forget(folder: Path, tests: set[str]) -> None:
-    """Takes the lines of these tests out of all notes."""
+    """Takes the lines of these tests out of all notes. The notes of a package go if they say nothing more."""
     for path in [folder / "notes.toml", *folder.glob("*/notes.toml")]:
-        lines = path.read_text().splitlines(keepends=True)
-        path.write_text("".join(line for line in lines if not (line.startswith('"') and line.split('"')[1] in tests)))
+        lines = [line for line in path.read_text().splitlines(keepends=True) if not (line.startswith('"') and line.split('"')[1] in tests)]
+        if path.parent == folder or any(line.strip() and not line.startswith("[") for line in lines):
+            Own(folder).write(path, "".join(lines))
+        else:
+            Own(folder).remove(path)

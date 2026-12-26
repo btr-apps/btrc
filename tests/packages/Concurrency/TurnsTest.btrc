@@ -1,0 +1,99 @@
+//! Turns: one thread at a time works on each thing, and what the others leave is done.
+
+import Library.Core.Concurrency.{Atomic, AtomicArray, Task, Turns};
+import Library.Testing.{Expect, Test};
+
+const i32 COPY = 1;
+const i32 ADD = 2;
+
+/// Things whose copies are made in turns. A copy that is late or made by two threads at once is wrong.
+class Copies {
+	const Turns turns;
+	const AtomicArray<i64> wanted;
+	const AtomicArray<i64> copied;
+	const AtomicArray<i64> inside;
+	const Atomic<i64> wrong = Atomic<i64>(0);
+	Copies(i64 count) {
+		self.turns = Turns(count);
+		self.wanted = AtomicArray<i64>(count, 0);
+		self.copied = AtomicArray<i64>(count, 0);
+		self.inside = AtomicArray<i64>(count, 0);
+	}
+
+	@send void finish(i64 at) {
+		self.wrong.add(self.inside.add(at, 1));
+		self.copied.set(at, self.wanted.get(at));
+		self.inside.add(at, -1);
+	}
+
+	@send void endTurn(i64 at) {
+		for (i32 left = self.turns.next(at); left != 0; left = self.turns.next(at)) {
+			self.finish(at);
+		}
+	}
+
+	/// Changes a thing, and has it copied by whoever has the turn.
+	@send void change(i64 at) {
+		self.wanted.add(at, 1);
+		if (self.turns.leave(at, COPY)) {
+			self.endTurn(at);
+		}
+	}
+
+	/// Changes a thing and copies it here. Returns whether nobody had copied an older state by the time that this goes on.
+	@send bool changeHere(i64 at) {
+		i64 mine = self.wanted.add(at, 1) + 1;
+		self.turns.take(at);
+		self.finish(at);
+		bool isDone = self.copied.get(at) >= mine;
+		self.endTurn(at);
+		return isDone;
+	}
+}
+
+@test void whatIsLeftIsThereOnceForTheOneThatHasTheTurn() {
+	Turns turns = Turns(2);
+	Expect.isTrue(turns.leave(0, COPY));
+	Expect.isFalse(turns.leave(0, ADD));
+	Expect.isFalse(turns.leave(0, ADD));
+	Expect.isTrue(turns.leave(1, ADD), "each thing has turns of its own");
+	Expect.equal(turns.next(0), COPY | ADD);
+	Expect.isFalse(turns.leave(0, COPY), "the turn goes on until nothing is left");
+	Expect.equal(turns.next(0), COPY);
+	Expect.equal(turns.next(0), 0);
+	turns.take(0);
+	Expect.isFalse(turns.leave(0, ADD));
+	Expect.equal(turns.next(0), ADD);
+	Expect.equal(turns.next(0), 0);
+	Expect.equal(turns.next(1), ADD);
+	Expect.equal(turns.next(1), 0);
+	Expect.throws(() => {
+		turns.leave(2, COPY);
+	}, "out of range");
+}
+
+@test void nothingThatThreadsLeaveIsLostOrDoneByTwoAtOnce() {
+	const Copies copies = Copies(3);
+	Vector<Task<bool>> all = [];
+	for (i64 thread = 0; thread < 6; thread += 1) {
+		const bool waits = thread >= 4;
+		all.push(spawn(() => {
+			bool isRight = true;
+			for (i64 i = 0; i < 20000; i += 1) {
+				if (waits) {
+					isRight = copies.changeHere(i % 3) && isRight;
+				} else {
+					copies.change(i % 3);
+				}
+			}
+			return isRight;
+		}));
+	}
+	for one in all {
+		Expect.isTrue(one.take(), "a thread that has taken the turn finds its own change copied");
+	}
+	Expect.equal(copies.wrong.get(), 0);
+	for (i64 at = 0; at < 3; at += 1) {
+		Expect.equal(copies.copied.get(at), copies.wanted.get(at));
+	}
+}

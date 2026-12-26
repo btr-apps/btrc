@@ -1,4 +1,4 @@
-//! Moved from test_order.Order.
+//! Operands and arguments run in the order that they are written in, with every C compiler: C itself promises none.
 
 import Library.Testing.Test;
 

@@ -1,0 +1,9 @@
+# Tests of this package that somebody has written by hand, and the Python tests that they stand for.
+[written]
+
+# Python tests that stay. Each reason begins with what a test in btrc hasn't got.
+[stays]
+"test_game_no_room.NoRoom.test_an_entity_that_a_scene_has_no_room_for" = "second language: its allocator says no where the test wants it"
+"test_game_no_room.NoRoom.test_a_component_that_a_store_has_no_room_for" = "second language: its allocator says no where the test wants it"
+"test_game_no_room.NoRoom.test_a_frame_that_a_renderer_has_no_room_for" = "second language: its allocator says no where the test wants it"
+"test_game_no_room.NoRoom.test_a_parameter_that_a_tape_has_no_room_for" = "second language: its allocator says no where the test wants it"

@@ -1,4 +1,4 @@
-//! Moved from test_text_bytes.TextFromBytes.
+//! Text of bytes that aren't UTF-8: what a program reads, writes and shows of them.
 
 import Library.Core.Bytes.Hex;
 import Library.Image.{Exif, ExifTables};
