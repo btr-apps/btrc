@@ -109,9 +109,9 @@ PickedFile fileAt(string path) {
 	File.writeText(picture, "not really");
 	File.writeText(text, "words");
 	Console.print(failure(() => { commands.execute("photos.add"); }));
-	Console.print(failure(() => { commands.execute("photos.add", {"files": JSONValue.List([JSONValue.Text("c.png")])}); }));
+	Console.print(failure(() => { commands.execute("photos.add", {"files": JSONValue.Array([JSONValue.Text("c.png")])}); }));
 	for path in [Path.join(folder, "none.png"), picture, text] {
-		CommandRun run = commands.start("photos.add", {"files": JSONValue.List([JSONValue.Text(path)]), "index": JSONValue.Int(1)});
+		CommandRun run = commands.start("photos.add", {"files": JSONValue.Array([JSONValue.Text(path)]), "index": JSONValue.Int(1)});
 		commands.waitForRuns();
 		if (run.error != "") {
 			Console.print(run.error.startsWith("there is nothing at") ? "there is nothing there" : run.error);
@@ -121,6 +121,6 @@ PickedFile fileAt(string path) {
 	File.remove(text);
 	commands.execute("note.add", {"text": JSONValue.Text("hello")});
 	Console.print(failure(() => { commands.execute("note.add"); }));
-	commands.execute("songs.move", {"items": JSONValue.List([JSONValue.Int(i64(shelf.songs.keyAt(1).bits))]), "index": JSONValue.Int(3)});
-	Console.print(failure(() => { commands.execute("songs.move", {"items": JSONValue.List([JSONValue.Text("one")])}); }));
+	commands.execute("songs.move", {"items": JSONValue.Array([JSONValue.Int(i64(shelf.songs.keyAt(1).bits))]), "index": JSONValue.Int(3)});
+	Console.print(failure(() => { commands.execute("songs.move", {"items": JSONValue.Array([JSONValue.Text("one")])}); }));
 }

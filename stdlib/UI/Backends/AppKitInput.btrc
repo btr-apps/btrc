@@ -135,7 +135,7 @@ class AppKitInput {
 			case APPKIT_SCROLL_WHEEL:
 				f64 step = NSEvent_hasPreciseScrollingDeltas(event) ? 1.0 : WHEEL_LINE;
 				Pointer at = Pointer(window.pointOf(event), nanosOf(event), heldIn(event));
-				return session.dispatchEvent(UISyntheticEvent.Wheel(at, -NSEvent_scrollingDeltaX(event) * step, -NSEvent_scrollingDeltaY(event) * step));
+				return session.dispatchEvent(UISyntheticEvent.Wheel(at, (0.0 - NSEvent_scrollingDeltaX(event)) * step, (0.0 - NSEvent_scrollingDeltaY(event)) * step));
 			case APPKIT_TABLET_PROXIMITY:
 				self.isEraser = NSEvent_pointingDeviceType(event) == APPKIT_ERASER;
 				return false;
@@ -156,7 +156,7 @@ class AppKitInput {
 		CGPoint tilt = isPen ? NSEvent_tilt(event) : CGPoint(0.0, 0.0);
 		return Pointer(
 			window.pointOf(event), nanosOf(event), heldIn(event), isPen ? PointerKind.Pen : PointerKind.Mouse, buttonOf(event),
-			isClick ? i64(NSEvent_clickCount(event)) : 0, f64(NSEvent_pressure(event)), Point(tilt.x * FULL_TILT, -tilt.y * FULL_TILT), isPen && self.isEraser,
+			isClick ? i64(NSEvent_clickCount(event)) : 0, f64(NSEvent_pressure(event)), Point(tilt.x * FULL_TILT, (0.0 - tilt.y) * FULL_TILT), isPen && self.isEraser,
 		);
 	}
 
