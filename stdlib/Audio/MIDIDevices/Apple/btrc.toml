@@ -3,6 +3,11 @@
 name = "Library.Audio.MIDIDevices.Apple"
 stdlib = ["Library.Core"]
 
+[[native.libraries]]
+os = ["macos", "ios", "ipados"]
+modules = ["Library.Audio.MIDIDevices.Apple.RawCoreMIDI"]
+framework = "CoreMIDI"
+
 [[native.bindings]]
 module = "Library.Audio.MIDIDevices.Apple.RawCoreMIDI"
 os = ["macos", "ios", "ipados"]
@@ -13,7 +18,7 @@ symbols = [
 	"MIDIObjectGetIntegerProperty", "MIDIObjectGetStringProperty",
 	"MIDISendEventList", "MIDIFlushOutput", "MIDIEventList",
 	"kMIDIPropertyUniqueID", "kMIDIPropertyDisplayName", "kMIDIPropertyManufacturer", "kMIDIPropertyDriverOwner", "kMIDIPropertyOffline",
-	"kMIDIPropertyPrivate", "kMIDIProtocol_2_0",
+	"kMIDIProtocol_2_0",
 	"NSString.stringWithUTF8String:", "NSString.UTF8String",
 ]
 

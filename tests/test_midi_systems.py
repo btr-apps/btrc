@@ -135,8 +135,8 @@ void main() {
 
     @unittest.skipUnless(sys.platform == "darwin", "needs CoreMIDI")
     def test_messages_go_through_coremidi_and_back(self):
-        # The two ports are private, so no other program sees them. Between their creation and that setting it could, so this waits until
-        # nobody makes music here.
+        # The two ports are private, so no other program sees them. Between their creation and that setting it could, so this doesn't run
+        # while somebody makes music here.
         if subprocess.run(["pgrep", "-x", "Logic Pro"], capture_output=True).returncode == 0:
             self.skipTest("Logic Pro is open")
         self.assertEqual(self.run_inside("""import Library.Audio.MIDIMessage;
@@ -167,14 +167,23 @@ void play(u32 source, MIDIMessage message) {
 }
 
 void main() {
-	MIDIEngine midi = MIDIEngine(() => CoreMIDIBackend(true));
 	// A synthesizer that another program plays.
 	MIDIBus arrived = MIDIBus(() => true);
-	BroadcastReader arrivals = arrived.newReader();
 	MIDISource into = MIDISource(arrived, 1);
 	AppleAudioClock clock = AppleAudioClock();
 	MIDIPlayedBlock block = MIDIPlayedBlock((list, context) => { playAll(list, into, clock); });
+	try {
+		playBoth(block, arrived.newReader());
+	} finally {
+		block.close();
+	}
+}
+
+void playBoth(MIDIPlayedBlock block, BroadcastReader arrivals) {
+	HiddenEndpoints hidden = HiddenEndpoints();
+	MIDIEngine midi = MIDIEngine(() => CoreMIDIBackend(hidden));
 	u32 synth = hide(MIDIDestinationCreateWithProtocol(MIDIClient.get(), appleText("btrc test synth"), kMIDIProtocol_2_0(), block));
+	hidden.add(synth, false);
 	MIDIOutput output = midi.openOutput(idOf(synth));
 	until("the synthesizer", () => output.state == MIDIState.Connected);
 	Console.print(output.deviceName);
@@ -195,10 +204,14 @@ void main() {
 	// A keyboard that is plugged in while the app runs, and pulled out with a key down.
 	u32 keyboard = hide(MIDISourceCreateWithProtocol(MIDIClient.get(), appleText("btrc test keys"), kMIDIProtocol_2_0()));
 	Vector<string> heard = [];
-	MIDIInput keys = midi.openInput(idOf(keyboard), (message) => { heard.push(f"{message.kind} {message.note}"); });
+	string id = idOf(keyboard);
+	MIDIInput keys = midi.openInput(id, (message) => { heard.push(f"{message.kind} {message.note}"); });
+	until("nothing", () => keys.state == MIDIState.Waiting);
+	hidden.add(keyboard, true);
 	until("the keyboard", () => keys.state == MIDIState.Connected);
 	play(keyboard, MIDIMessage.noteOn(64));
 	until("a key", () => heard.length == 1);
+	hidden.remove(keyboard, true);
 	MIDIEndpointDispose(keyboard);
 	until("its end", () => heard.length == 2 && keys.state != MIDIState.Connected);
 	Console.print(string.join(heard, ", "));
@@ -206,11 +219,10 @@ void main() {
 	keys.close();
 	midi.close();
 	MIDIEndpointDispose(synth);
-	block.close();
 }
 """, {
             'symbols = [\n\t"MIDIClientCreateWithBlock"': 'symbols = [\n\t"MIDISourceCreateWithProtocol", "MIDIDestinationCreateWithProtocol", '
-            '"MIDIEndpointDispose", "MIDIObjectSetIntegerProperty", "MIDIReceivedEventList", "MIDIClientCreateWithBlock"',
+            '"MIDIEndpointDispose", "MIDIObjectSetIntegerProperty", "kMIDIPropertyPrivate", "MIDIReceivedEventList", "MIDIClientCreateWithBlock"',
             "[native.bindings.overrides]\n": '[native.bindings.overrides]\nMIDISourceCreateWithProtocol = { parameters = { outSrc = "out" } }\n'
             'MIDIDestinationCreateWithProtocol = { parameters = { outDest = "out", readBlock = "callback_fn:MIDIPlayedBlock" } }\n',
         }), ["btrc test synth", "MIDIKind.NoteOn 60 true", "MIDIKind.NoteOn 62 true", "MIDIKind.NoteOn 64, MIDIKind.NoteOff 64"])

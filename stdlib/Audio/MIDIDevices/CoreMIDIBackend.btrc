@@ -136,10 +136,46 @@ Vector<u32> endpoints(bool isInput) {
 	return all;
 }
 
+/// The endpoints that a program made for itself. The system's lists don't have them, not even for that program.
+class HiddenEndpoints {
+	private const Mutex<Vector<u32>> sources = Mutex<Vector<u32>>([]);
+	private const Mutex<Vector<u32>> destinations = Mutex<Vector<u32>>([]);
+
+	HiddenEndpoints() {}
+
+	@send private Mutex<Vector<u32>> of(bool isInput) {
+		return isInput ? self.sources : self.destinations;
+	}
+
+	@send void add(u32 endpoint, bool isInput) {
+		self.of(isInput).lock().value.push(endpoint);
+		MIDIWatchers.tell();
+	}
+
+	@send void remove(u32 endpoint, bool isInput) {
+		MutexGuard<Vector<u32>> guard = self.of(isInput).lock();
+		guard.value.removeWhere((each) => each == endpoint);
+		MIDIWatchers.tell();
+	}
+
+	@exclusive @send Vector<u32> all(bool isInput) {
+		return self.of(isInput).lock().value.clone();
+	}
+}
+
+/// The endpoints of the system and those of the program itself.
+Vector<u32> withHidden(bool isInput, HiddenEndpoints hidden) {
+	Vector<u32> all = endpoints(isInput);
+	for each in hidden.all(isInput) {
+		all.push(each);
+	}
+	return all;
+}
+
 /// Puts the devices of one direction in a list. The system also remembers those that aren't plugged in.
-void addDevices(bool isInput, bool showsPrivate, Vector<MIDIDevice> into) {
-	for endpoint in endpoints(isInput) {
-		if (numberOf(endpoint, kMIDIPropertyOffline()) == 0 && (showsPrivate || numberOf(endpoint, kMIDIPropertyPrivate()) == 0)) {
+void addDevices(bool isInput, HiddenEndpoints hidden, Vector<MIDIDevice> into) {
+	for endpoint in withHidden(isInput, hidden) {
+		if (numberOf(endpoint, kMIDIPropertyOffline()) == 0) {
 			MIDIDeviceKind kind = isOfProgram(endpoint) ? MIDIDeviceKind.Program : textOf(endpoint, kMIDIPropertyDriverOwner()) == LOOP_DRIVER ? MIDIDeviceKind.Loop : MIDIDeviceKind.Hardware;
 			into.push(MIDIDevice(f"{numberOf(endpoint, kMIDIPropertyUniqueID())}", textOf(endpoint, kMIDIPropertyDisplayName()), isInput, kind, textOf(endpoint, kMIDIPropertyManufacturer())));
 		}
@@ -147,8 +183,8 @@ void addDevices(bool isInput, bool showsPrivate, Vector<MIDIDevice> into) {
 }
 
 /// The endpoint of a device. Its unique number stays the same when it's plugged in again.
-u32 endpointOf(MIDIDevice device) {
-	for endpoint in endpoints(device.isInput) {
+u32 endpointOf(MIDIDevice device, HiddenEndpoints hidden) {
+	for endpoint in withHidden(device.isInput, hidden) {
 		if (f"{numberOf(endpoint, kMIDIPropertyUniqueID())}" == device.id) {
 			return endpoint;
 		}
@@ -255,11 +291,11 @@ class CoreMIDIOutput extends MIDIConnection {
 class CoreMIDIBackend implements IMIDIBackend {
 	/// Its number among those who want to know of changes, or 0.
 	private i64 number = 0;
-	private const bool showsPrivate;
+	private const HiddenEndpoints hidden;
 
-	/// With `showsPrivate` the list has the ports too that a program made for itself, as a test does.
-	CoreMIDIBackend(bool showsPrivate = false) {
-		self.showsPrivate = showsPrivate;
+	/// `hidden` are endpoints that the system's lists don't have, as those of a test.
+	CoreMIDIBackend(HiddenEndpoints? hidden = null) {
+		self.hidden = hidden || HiddenEndpoints();
 	}
 
 	@send ~CoreMIDIBackend() {
@@ -271,8 +307,8 @@ class CoreMIDIBackend implements IMIDIBackend {
 	@exclusive public Vector<MIDIDevice> devices() {
 		MIDIClient.get();
 		Vector<MIDIDevice> all = [];
-		addDevices(true, self.showsPrivate, all);
-		addDevices(false, self.showsPrivate, all);
+		addDevices(true, self.hidden, all);
+		addDevices(false, self.hidden, all);
 		return all;
 	}
 
@@ -287,10 +323,10 @@ class CoreMIDIBackend implements IMIDIBackend {
 	public bool keepsTime { get => true; }
 
 	@exclusive public MIDIConnection openInput(MIDIDevice device, MIDISource source) {
-		return CoreMIDIInput(endpointOf(device), source);
+		return CoreMIDIInput(endpointOf(device, self.hidden), source);
 	}
 
 	@exclusive public MIDIConnection openOutput(MIDIDevice device) {
-		return CoreMIDIOutput(endpointOf(device));
+		return CoreMIDIOutput(endpointOf(device, self.hidden));
 	}
 }
