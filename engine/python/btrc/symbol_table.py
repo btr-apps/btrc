@@ -308,10 +308,8 @@ class SymbolTable:
         self.annotations: dict[str, list] = job.get("annotations", {})
         self.tests: list[list] = job.get("tests", [])  # those of the package, if the declaration lists them
         # Each variable of a module that is named here: its Local, made from its module and its type.
-        self.variables = {
-            name: Local(name, found["type"], True, True, found["module"], found.get("const_value"),
-                        settable=found["settable"])
-            for name, found in job["variables"].items()}
+        self.variables = {name: Local(name, found["type"], True, True, found["module"], found.get("const_value"),
+                                      settable=found["settable"]) for name, found in job["variables"].items()}
         self.types = types or Types(language, job["types"])
         read_only.top_level(self.types, self.variables, self.functions)
         self.scopes: list[dict[tuple[str, int], Local]] = [{}]

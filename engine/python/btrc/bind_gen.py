@@ -16,7 +16,7 @@ from . import (bind_cb, bind_checks, bind_emit, bind_headers, bind_load, bind_st
 from .bind_classify import Classifier
 from .bind_com import c_name
 from .bind_emit import emit_module  # noqa: F401
-from .bind_shared import check_bind, dedup_link_flags, finalize_flags
+from .bind_shared import dedup_link_flags, finalize_flags
 from .bind_resources import name_errors
 from .conventions import BindingError, RawUnit
 from .scheduler import Again, Job
@@ -242,8 +242,7 @@ def read_unit(job: dict, loaded, surf: conventions.Surface, seen: tuple[dict, di
     """Reads the foreign declarations of a job as a build does. `seen` gets the digest of each header, and the places
     without one. `statements` gets the tokens of each name's declaration."""
     all_convs = conventions.load_conventions(loaded, [(rel, Path(real)) for rel, real in job.get("conv_files", ())])
-    check_bind((conv := all_convs.get(job["conventions"])) is None, f"unknown convention '{job['conventions']}'")
-    conv = replace(conv, store=job["store"])
+    conv = replace(all_convs[job["conventions"]], store=job["store"])
     if conv.reader != "c":
         paths = [real for _, _, real in job["files"]]
         overrides = [f"-{owner}.{method['selector']}" for each in job.get("extras", {}).get("delegates", ())

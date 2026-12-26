@@ -318,9 +318,8 @@ class Writer(Control):
                 return slot.separator.join([*boxed, *self.emit_contracts(self.preconditions)]), 0, ""
             if slot.name in ("result", "before", "after"):
                 return self.type(core.type, slot.named) if slot.name == "result" else self.around(slot), 0, ""
-            if slot.name == "kept":
-                return slot.separator.join(workgroups.keep(self, core)), 0, ""
-            return self.cleanup_slot(core, slot), 0, ""
+            return slot.separator.join(workgroups.keep(self, core)) if slot.name == "kept" else (
+                self.cleanup_slot(core, slot)), 0, ""
         parameter, value = feature.parameters[index], core.values[index]
         if not isinstance(value, list):
             if slot.named and isinstance(value, Core):

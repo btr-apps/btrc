@@ -334,6 +334,7 @@ class ClosesFlow:
             if consume:
                 self.check_own(env, loc, node.word)
             if state == OPEN and consume in ("close", "transfer", "store"):
+                self.checker.moved.add(loc)
                 env[loc] = STORED if consume == "store" else CLOSED
                 return OPEN if consume == "transfer" else env[loc]
             return state
