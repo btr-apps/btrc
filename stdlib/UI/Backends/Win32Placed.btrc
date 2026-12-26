@@ -24,15 +24,34 @@ class Win32Placed {
 		self.node = node;
 	}
 
+	/// Writes the element to `result`, as one that has others beside it.
 	void give(Win32Reader reader, ForeignWriteView result) {
-		SimpleSink simple = self.simple || SimpleSink(
-			(result) => @weak(self)?.giveOptions(result) || IS_GONE,
-			(_id, result) => @weak(self)?.giveNone(result) || IS_GONE,
-			(id, result) => @weak(self)?.giveProperty(id, result) || IS_GONE,
-			(result) => @weak(self)?.giveHost(result) || IS_GONE,
-			(_id, result) => @weak(self)?.givePart(result) || HAS_NO_PART);
-		self.simple = simple;
-		simpleToFragment(simple, reader.numbers.fragment, result.rawAddress());
+		self.begin();
+		SimpleSink? simple = self.simple;
+		if (simple != null) {
+			simpleToFragment(simple, reader.numbers.fragment, result.rawAddress());
+		}
+	}
+
+	/// Writes the element to `result` as Windows wants it when it asks for the one of a window: by the interface that all elements have.
+	void giveAsWindow(Win32Reader reader, ForeignWriteView result) {
+		self.begin();
+		SimpleSink? simple = self.simple;
+		if (simple != null) {
+			simplePart(simple, reader.numbers.simple, result.rawAddress());
+		}
+	}
+
+	/// Makes the object that Windows gets, unless it's there.
+	private void begin() {
+		if (self.simple == null) {
+			self.simple = SimpleSink(
+				(result) => @weak(self)?.giveOptions(result) || IS_GONE,
+				(_id, result) => @weak(self)?.giveNone(result) || IS_GONE,
+				(id, result) => @weak(self)?.giveProperty(id, result) || IS_GONE,
+				(result) => @weak(self)?.giveHost(result) || IS_GONE,
+				(_id, result) => @weak(self)?.givePart(result) || HAS_NO_PART);
+		}
 	}
 
 	/// Asks the view, and turns an error into the number that Windows takes.
