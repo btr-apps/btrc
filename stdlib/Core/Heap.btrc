@@ -131,8 +131,8 @@ const u64 MOST_BYTES = u64(1) << 60;
 @noThrow void releaseSlowly(Address<HeapUnit> block, Address<HeapUnit> header) {
 	checkBlock(block, header);
 	Address<HeapUnit>? owner = linkAt(header, OWNER);
-	Address<HeapUnit>? heap = ownHeap();
 	if (owner == null) {
+		Address<HeapUnit>? heap = ownHeap();
 		if (numberAt(header, PREVIOUS) == KIND_LARGE) {
 			giveLarge(block, header);
 		} else {
@@ -143,8 +143,11 @@ const u64 MOST_BYTES = u64(1) << 60;
 				keepRow(heap, header, count);
 			}
 		}
-	} else if (heap == null) {
-		// The thread has allocated nothing, or it ends. It needs no heap for this.
+		return;
+	}
+	// A thread that only frees what others allocated has a heap too, for its batches: else it would need a lock for each block.
+	Address<HeapUnit>? heap = takeHeap();
+	if (heap == null) {
 		setLink(block, 0, null);
 		returnBlocks(owner, block);
 	} else if (isSame(heap, owner)) {

@@ -1,0 +1,145 @@
+//! QtMenus: menus of commands as menus of Qt, for a view, the menu bar and the icon beside the clock.
+
+import Library.Geometry.Point;
+import Library.Interop.Qt.Qt;
+import Library.UI.Backends.{QtControls, QtKeys, QtPeers};
+import Library.UI.Qt.{Classes, Raw};
+import Library.UI.Services.UIServices;
+
+/// A menu whose rows `Menu` gives. Qt has none of it until it's shown, so each window and each icon can show it.
+class QtMenuPeer implements IMenuPeer {
+	private const string name;
+	private const @ui Function<void(string)> onInvoke;
+	private const @ui Function<(bool, bool)(string)> stateOf;
+	private const @ui Function<void(QtMenuPeer)> install;
+	private @ui Function<void()>? update = null;
+	private Vector<MenuEntry> entries = [];
+	private bool isClosed = false;
+
+	QtMenuPeer(string title, @ui Function<void(string)> onInvoke, @ui Function<(bool, bool)(string)> stateOf, @ui Function<void(QtMenuPeer)> install) {
+		self.name = title;
+		self.onInvoke = onInvoke;
+		self.stateOf = stateOf;
+		self.install = install;
+	}
+
+	public string title { get => self.name; }
+	public i64 rowCount { get => self.entries.length; }
+
+	public bool isLineAt(i64 index) {
+		return index >= 0 && index < self.entries.length && self.entries[index].isLine;
+	}
+
+	public void beforeOpening(@ui Function<void()> update) {
+		self.update = update;
+	}
+
+	public void show(Vector<MenuEntry> entries) {
+		self.entries = entries;
+	}
+
+	public bool choose(string name) {
+		if (self.isClosed || name.isEmpty) {
+			return false;
+		}
+		self.prepare();
+		for entry in self.entries {
+			if (entry.name == name) {
+				var (canRun, _isOn) = self.stateOf(name);
+				if (canRun) {
+					self.onInvoke(name);
+				}
+				return canRun;
+			}
+		}
+		return false;
+	}
+
+	public void installAsMenuBar() {
+		self.install(self);
+	}
+
+	/// Gets the rows of now.
+	private void prepare() {
+		@ui Function<void()>? update = self.update;
+		if (update != null) {
+			update();
+		}
+	}
+
+	/// Opens it at a point of the display. False if it has no rows.
+	bool open(Qt qt, QWidget window, Point at) {
+		self.prepare();
+		if (self.isClosed || self.entries.isEmpty) {
+			return false;
+		}
+		QMenu menu = makeQMenu(qt, window);
+		menu.setAttribute(QtWidgetAttribute.WA_DeleteOnClose, true);
+		self.fill(menu);
+		menu.popup(QPoint(i32(Math.round(at.x)), i32(Math.round(at.y))));
+		return true;
+	}
+
+	/// Puts the rows into `into`. A menu in it gets its own right before it opens.
+	private void fill(QMenu into) {
+		for entry in self.entries {
+			QtMenuPeer? inner = entry.submenu as QtMenuPeer?;
+			if (entry.isLine) {
+				into.addSeparator();
+			} else if (inner != null) {
+				QMenu? made = into.addMenu(withoutMarks(entry.label));
+				inner.followOpening(made);
+			} else {
+				self.addRow(into, entry);
+			}
+		}
+	}
+
+	private void addRow(QMenu into, MenuEntry entry) {
+		string keys = qtShortcut(entry.shortcut);
+		string name = entry.name;
+		// What stands after a tab is at the end of the row. The session has the keys itself, so Qt only shows them.
+		QAction? row = into.addAction(keys.isEmpty ? withoutMarks(entry.label) : f"{withoutMarks(entry.label)}\t{keys}");
+		if (row == null) {
+			return;
+		}
+		var (canRun, isOn) = self.stateOf(name);
+		row.setEnabled(canRun);
+		if (isOn) {
+			row.setCheckable(true);
+			row.setChecked(true);
+		}
+		@ui Function<void(string)> onInvoke = self.onInvoke;
+		row.onTriggered((bool _isChecked) => onInvoke(name));
+	}
+
+	/// Has `shown` get the rows of now each time that a person opens it.
+	private void followOpening(QMenu? shown) {
+		shown?.onAboutToShow(() => {
+			QtMenuPeer? own = @weak(self);
+			if (own != null) {
+				own.prepare();
+				shown?.clear();
+				if (shown != null) {
+					own.fill(shown);
+				}
+			}
+		});
+	}
+
+	/// Shows each menu in this one as a menu of a menu bar.
+	void fillBar(QMenuBar bar) {
+		self.prepare();
+		for entry in self.entries {
+			QtMenuPeer? inner = entry.submenu as QtMenuPeer?;
+			if (inner != null) {
+				inner.followOpening(bar.addMenu(withoutMarks(entry.label)));
+			}
+		}
+	}
+
+	@noThrow public void close() {
+		self.isClosed = true;
+		self.update = null;
+	}
+}

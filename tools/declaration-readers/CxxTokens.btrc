@@ -1,0 +1,140 @@
+//! CxxTokens: the words and signs of preprocessed C++, and which brackets belong together.
+
+import Library.Core.Bytes.ASCII;
+
+/// What a line marker of the preprocessor says of a header of the system.
+const string SYSTEM_MARK = "3";
+
+/// The tokens of the headers of a library, without those of the system's headers, which they include. The library's own can be among
+/// those of the system: then `folders` has how the names of its folders begin.
+public class CxxTokens {
+	public const Vector<string> words = [];
+	/// For each opening bracket the place of the one that closes it, and for every other token its own place.
+	public const Vector<i64> ends = [];
+	private const Vector<i64> open = [];
+
+	public CxxTokens(string text, Set<string> folders) {
+		i64 at = 0;
+		bool isKept = true;
+		while (at < text.length) {
+			if (text.byteAt(at) == '#') {
+				i64 end = lineEnd(text, at);
+				if (text.slice(at, end).startsWith("# ")) { // the others are pragmas
+					isKept = isOfLibrary(text.slice(at, end), folders);
+				}
+				at = end + 1;
+			} else if (isKept) {
+				at = self.line(text, at);
+			} else {
+				at = lineEnd(text, at) + 1;
+			}
+		}
+	}
+
+	/// Adds the tokens from `start` to the end of the line, and returns where the next line begins. A raw text can have more lines.
+	private i64 line(string text, i64 start) {
+		i64 at = start;
+		while (at < text.length && text.byteAt(at) != '\n') {
+			u8 byte = text.byteAt(at);
+			if (byte == ' ' || byte == '\t' || byte == '\r') {
+				at += 1;
+				continue;
+			}
+			i64 end = tokenEnd(text, at);
+			self.add(text.slice(at, end));
+			at = end;
+		}
+		return at + 1;
+	}
+
+	private void add(string word) {
+		i64 place = self.words.length;
+		self.words.push(word);
+		self.ends.push(place);
+		if (word == "(" || word == "[" || word == "{") {
+			self.open.push(place);
+		} else if ((word == ")" || word == "]" || word == "}") && !self.open.isEmpty) {
+			self.ends[self.open[self.open.length - 1]] = place;
+			self.open.pop();
+		}
+	}
+
+	/// The place after the `>` for the `<` at `start`, or after the `<` itself if it opens nothing, as in `operator <`.
+	public i64 afterAngles(i64 start, i64 end) {
+		i64 depth = 0;
+		i64 at = start;
+		while (at < end) {
+			string word = self.words[at];
+			if (word == "<") {
+				depth += 1;
+			} else if (word == ">") {
+				depth -= 1;
+				if (depth == 0) {
+					return at + 1;
+				}
+			} else if (word == ";") {
+				break;
+			}
+			at = self.ends[at] + 1;
+		}
+		return start + 1;
+	}
+
+	public bool isWord(i64 at) {
+		return at >= 0 && at < self.words.length && isNameByte(self.words[at].byteAt(0)) && !ASCII.isDigit(self.words[at].byteAt(0));
+	}
+}
+
+/// Whether the line `# 12 "file" 1 3` begins text of the library.
+bool isOfLibrary(string marker, Set<string> folders) {
+	i64 quote = marker.lastIndexOf("\"");
+	if (quote < 0 || !marker.sliceFrom(quote + 1).split(" ").contains(SYSTEM_MARK)) {
+		return true;
+	}
+	for folder in folders {
+		if (marker.contains(f"/{folder}")) {
+			return true;
+		}
+	}
+	return false;
+}
+
+i64 lineEnd(string text, i64 start) {
+	i64 at = start;
+	while (at < text.length && text.byteAt(at) != '\n') {
+		at += 1;
+	}
+	return at;
+}
+
+bool isNameByte(u8 byte) {
+	return ASCII.isAlphaNum(byte) || byte == '_' || byte == '$' || byte >= 128;
+}
+
+i64 tokenEnd(string text, i64 start) {
+	u8 first = text.byteAt(start);
+	i64 at = start + 1;
+	if (first == '"' || first == '\'') {
+		while (at < text.length && text.byteAt(at) != first) {
+			at += text.byteAt(at) == '\\' ? 2 : 1;
+		}
+		return Math.min(at + 1, text.length);
+	}
+	if (isNameByte(first)) {
+		while (at < text.length && isNameByte(text.byteAt(at))) {
+			at += 1;
+		}
+		if (at < text.length && text.byteAt(at) == '"' && text.slice(start, at).endsWith("R")) {
+			i64 paren = text.indexOf("(", at);
+			string last = f"){text.slice(at + 1, Math.max(at + 1, paren))}\"";
+			i64 close = text.indexOf(last, at);
+			return close < 0 ? text.length : close + last.length;
+		}
+		return at;
+	}
+	string two = text.slice(start, Math.min(start + 2, text.length));
+	if (two == "::" || two == "->" || two == "&&") {
+		return start + 2;
+	}
+	return two == ".." ? Math.min(start + 3, text.length) : at;
+}

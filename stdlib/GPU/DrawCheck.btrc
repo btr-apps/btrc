@@ -314,6 +314,7 @@ class GPUDrawCheck {
 		u64 buffers = self.newBuffers | self.movedBuffers;
 		Vector<GPUBindingNeed> needs = pipe.needs;
 		i64 count = needs.length;
+		bool samples = false;
 		for (i64 i = 0; i < count; i += 1) {
 			GPUBindingNeed need = needs[i];
 			if (i64(need.slot) >= self.slots) {
@@ -329,13 +330,19 @@ class GPUDrawCheck {
 					if ((self.newTextures & bit) != 0) {
 						self.checkTexture(need, (self.pipelinesSet << 16) | (i + 1));
 					}
-					if (need.samplers != 0 && ((self.newTextures & bit) != 0 || (self.newSamplers & u64(need.samplers)) != 0)) {
-						self.checkSampling(need);
-					}
+					samples = samples || self.readsAnew(need);
 				case SlotKind.Sampler:
 					if ((self.newSamplers & bit) != 0) {
 						self.checkSampler(need);
 					}
+			}
+		}
+		if (samples) {
+			// Only now, since a sampler that the shader has another use for is a mistake whatever it reads.
+			for (i64 i = 0; i < count; i += 1) {
+				if (self.readsAnew(needs[i])) {
+					self.checkSampling(needs[i]);
+				}
 			}
 		}
 		if (pipe.isRegistered && self.newTextures != 0) {
@@ -345,6 +352,11 @@ class GPUDrawCheck {
 		self.newBuffers = 0;
 		self.movedBuffers = 0;
 		self.newTextures = 0;
+	}
+
+	/// Whether the shader reads the texture of `need` with a sampler, and one of the two has changed since the last draw.
+	@inline @realtime private bool readsAnew(GPUBindingNeed need) {
+		return need.samplers != 0 && ((self.newTextures >> u64(need.slot) & 1) != 0 || (self.newSamplers & u64(need.samplers)) != 0);
 	}
 
 	/// Notes that a function can read and write every texture that is bound.
@@ -575,6 +587,9 @@ void requireShape(GPUTextureFacts facts, ShaderTextureShape shape, i32 slot) {
 	}
 	ShaderNumberKind has = formatNumbers(facts.format);
 	ShaderNumberKind? numbers = shape.numbers;
+	if (numbers == ShaderNumberKind.Depth && has != numbers) {
+		throw InvalidArgumentError(f"the shader compares depths in its texture {slot}, and {webgpuFormatName(facts.format)} isn't a depth format");
+	}
 	if (numbers != null && numbers != has && !(numbers == ShaderNumberKind.Float && has == ShaderNumberKind.Depth)) {
 		throw InvalidArgumentError(f"the shader's texture {slot} is {webgpuFormatName(facts.format)}, and the shader reads another kind of number");
 	}

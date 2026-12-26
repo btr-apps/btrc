@@ -1,0 +1,29 @@
+//! WinUI: shows the windows of an app with WinUI 3, the controls of Windows 11, where the machine has them.
+//!
+//! An app says it once, before `UI.run`. An app that doesn't has nothing of WinUI in its program.
+//!
+//! ```btrc
+//! import Library.UI.Backends.WinUI;
+//!
+//! void main() {
+//! 	Console.print(useWinUI() ? "WinUI 3" : "the controls that the system has itself");
+//! }
+//! ```
+
+import Library.Interop.WindowsRuntime.AppRuntime;
+import Library.UI.Backends.WinUIApplication;
+import Library.UI.Services.UIServices;
+
+/// The package of Microsoft's Windows App SDK 2 that has WinUI. A machine gets it with an app of the Store that uses it, or with the
+/// installer that Microsoft gives away.
+const string APP_RUNTIME = "Microsoft.WindowsAppRuntime.2_8wekyb3d8bbwe";
+
+/// Has the app run on WinUI 3 from now on. It gives `false` on a machine that lacks Microsoft's Windows App SDK 2, with a Windows before 11
+/// 22H2, and on every other system. Then the app has the windows that it has without this.
+public bool useWinUI() {
+	if (!addPackage(APP_RUNTIME, [0, 0, 0, 0])) {
+		return false;
+	}
+	useApplication(WinUIApplication());
+	return true;
+}
