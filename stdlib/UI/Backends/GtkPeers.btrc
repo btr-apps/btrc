@@ -423,7 +423,9 @@ class NodePeer {
 		Color? border = tree.borderColorOf(node);
 		// Only what the app draws has the app's corners. All else keeps the theme's.
 		f64 radius = background.isEmpty && border == null ? 0.0 : tree.cornerRadiusOf(node);
-		Look look = Look(background, isLabel ? "" : cssColorOf(textColor, textInk, true, isStrong), border, tree.borderWidthOf(node), radius, isLabel ? null : ownFontOf(font, looks.textScale));
+		// A container shows no text, and what is in it would inherit its font, but only hear with the next picture that it's another one.
+		bool hasText = !isLabel && !controlIsContainer(self.kind);
+		Look look = Look(background, isLabel ? "" : cssColorOf(textColor, textInk, true, isStrong), border, tree.borderWidthOf(node), radius, hasText ? ownFontOf(font, looks.textScale) : null);
 		self.setLook(looks, looks.take(look));
 		if (look.hasOwnColor && self.ownLook == null) {
 			self.ownLook = OwnLook(self.widget);

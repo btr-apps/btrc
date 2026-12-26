@@ -28,6 +28,7 @@ import Library.Core.Time.Clock;
 import Library.Geometry.Rect;
 import Library.UI.Backends.{GtkBackend, GtkWindow};
 import Library.UI.Services.{Clipboard, Menu};
+import Library.UI.Theme;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.Session;
 import Library.UI.View.{UI, View, Window};
@@ -115,6 +116,12 @@ void use(GtkWindow window, GtkBackend backend) {
 			backend.shown.setTextScale(1.5);
 			wait(backend, 0.5);
 			Console.print(f"larger texts: {backend.texts.textScale}, places: {places(backend, session)}");
+			session.useTheme(Theme().family("monospace"));
+			wait(backend, 0.5);
+			Console.print(f"a font of its own, places: {places(backend, session)}");
+			session.useTheme(null);
+			wait(backend, 0.5);
+			Console.print(f"the system's again, places: {places(backend, session)}");
 			backend.closeWindow();
 			wait(backend, 0.1);
 			Console.print(f"left {window.isLeft}");
@@ -319,7 +326,8 @@ class GtkTests(test_stdlib_ui.UiProgram):
             "a rate of its own: true", "places: true, wrong:", "spoken: true, a wrong name: false",
             "muted true, count 1, shown 'Pressed 1 times'", "slider: 0 steps while it's held, 1 after, at 0.8", "undone: 0.5, shown 0.5",
             "menu bar: true, a row that can't run: false, menu of the label: true", "count 2", "clipboard: ½ of it",
-            "larger texts: 1.5, places: true, wrong:", "left true"])
+            "larger texts: 1.5, places: true, wrong:", "a font of its own, places: true, wrong:",
+            "the system's again, places: true, wrong:", "left true"])
 
     def test_values_of_other_threads_arrive_whatever_is_open(self):
         self.assertEqual(self.lines(VALUES), [
