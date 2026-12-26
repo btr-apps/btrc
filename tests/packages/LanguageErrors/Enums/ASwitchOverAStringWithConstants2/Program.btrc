@@ -1,0 +1,13 @@
+//! Moved from test_enums.Enums.
+
+import LanguageErrors.Enums.ASwitchOverAStringWithConstants2.Names;
+
+const string SAME = PNG;
+
+void aSwitchOverAStringWithConstants2() {
+	string later = "a";
+	switch ("a") {
+		case SAME, PNG: return; // 14: error E0135: duplicate value "image/png"
+		default: return;
+	}
+}

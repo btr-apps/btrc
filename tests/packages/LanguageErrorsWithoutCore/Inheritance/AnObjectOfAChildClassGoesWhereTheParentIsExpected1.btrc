@@ -1,0 +1,70 @@
+//! Moved from test_inheritance.Inheritance.
+
+class Animal {
+	public i64 legs = 4;
+	private i64 secret = 1;
+
+	public Animal(i64 legs) {
+		self.legs = legs;
+	}
+
+	public ~Animal() {
+		Console.print(1000 + self.legs);
+	}
+
+	public i64 speak(i64 times) {
+		return self.legs * times;
+	}
+
+	public i64 walk() {
+		return self.legs + self.pace();
+	}
+
+	private i64 pace() {
+		return self.secret;
+	}
+}
+
+class Dog extends Animal {
+	public i64 barks = 2;
+
+	public Dog() {
+		super(4);
+	}
+
+	public ~Dog() {
+		Console.print(2000 + self.barks);
+	}
+
+	public override i64 speak(i64 times) {
+		return self.barks * times + super.speak(times);
+	}
+}
+
+class Puppy extends Dog {
+	public override i64 speak(i64 times) {
+		return super.speak(times) + 1;
+	}
+}
+
+i64 heard(Animal animal) {
+	return animal.speak(2);
+}
+
+class Cat extends Animal {
+	public Cat() {
+		super(3);
+	}
+}
+
+Animal pick(bool first, Dog dog, Cat cat) {
+	if (first) {
+		return dog;
+	}
+	return cat;
+}
+
+void anObjectOfAChildClassGoesWhereTheParentIsExpected1() {
+	Animal animal = Dog();
+	Dog dog = animal; // 12: error E0103: expected Dog, found Animal
+}
