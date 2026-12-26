@@ -20,7 +20,7 @@ WRITE = "="  # in a summary, beside the effects of the code: it changes an objec
 STATIC = "~"  # what a function does that reaches a static field whose object the program changes
 VALUE = ("", "a function value#", 0)  # what a call of a value reaches whose type lets it leave objects to the caller
 OWN, SELF = 2, 4  # added to a call's `caught`: what the call has can't be changed by another thread, or is `self`
-CLASS = "@"  # before the class of the object that a call has, as the last of its type arguments
+CLASS = ":"  # before the class of the object that a call has, as the last of its type arguments. No type starts so
 
 
 def supposed(checker, declaration: Core, asked: Iterable[Core | str], known: list) -> Iterator[tuple]:
