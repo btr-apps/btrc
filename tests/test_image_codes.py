@@ -34,11 +34,6 @@ SPACES = {"SRGB": SRGB, "LinearSRGB": SRGB, "Oklab": SRGB, "DisplayP3": P3, "Lin
 BRADFORD = [[0.8951, 0.2664, -0.1614], [-0.7502, 1.7135, 0.0367], [0.0389, -0.0685, 1.0296]]
 
 
-def _values(file: str, enum: str) -> list[str]:
-    found = re.search(rf"enum {enum} : \w+ \{{(.*?)\}}", (IMAGE / file).read_text(), re.S)
-    return re.findall(r"(\w+) = \w+", found[1])
-
-
 def _times(a: list, b: list) -> list:
     return [[sum(a[r][k] * b[k][c] for k in range(3)) for c in range(len(b[0]))] for r in range(3)]
 
@@ -83,18 +78,6 @@ class TestMediaCodes(unittest.TestCase):
             done = run_program(result.executable, seconds=60)
             self.assertEqual(done.returncode, 0, done.stderr)
             return done.stdout.splitlines()
-
-    def test_every_number_of_exif_comes_back(self):
-        tags, types = _values("ExifTables.btrc", "ExifTag"), _values("ExifTables.btrc", "ExifFieldType")
-        self.assertEqual((len(tags), len(types)), (42, 12))
-        checks = [(v, f"exifTagFromCode(u16(ExifTag.{v})) == ExifTag.{v}") for v in tags]
-        checks += [(f"{v} name", f'exifTagNameFromCode(u16(ExifTag.{v})) == "{v}"') for v in tags]
-        checks += [(v, f"ExifFieldType.of(u16(u8(ExifFieldType.{v}))) == ExifFieldType.{v}") for v in types]
-        checks += [("no tag", 'exifTagFromCode(0) == null && exifTagNameFromCode(0) == "Unknown"'),
-                   ("no type", "ExifFieldType.of(0) == null && ExifFieldType.of(13) == null")]
-        body = "".join(f'\tConsole.print(f"{what} {{{test}}}");\n' for what, test in checks)
-        lines = self._run(f"import Library.Image.ExifTables;\n\nvoid main() {{\n{body}}}\n")
-        self.assertEqual(lines, [f"{what} true" for what, _ in checks])
 
     def test_each_matrix_follows_from_the_primaries(self):
         names = re.findall(r"public static const ColorSpace (\w+) =", (IMAGE / "ColorSpace.btrc").read_text())

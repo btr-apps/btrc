@@ -1,4 +1,4 @@
-//! Moved from test_image_drawing.AnyFile.
+//! Drawing into a `Library.Image.Image` in every format, reading between its pixels, and opening a file of any kind.
 
 import Library.Image.{Color, Image, JPEGCodec, PNGCodec, QOICodec, TIFFCodec};
 import Library.Testing.Test;
