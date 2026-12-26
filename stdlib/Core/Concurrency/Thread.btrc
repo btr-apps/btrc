@@ -10,12 +10,13 @@ public class Thread {
 	/// Runs `entry` on a new thread of the system, and returns whether there is one. Once the thread has let go of `entry`,
 	/// it sets `isOver` to 1 and wakes all who wait for that. `isOver` is a field of `owner`, which the thread keeps until
 	/// then. The thread lets go of it last, so an object in one of its fields could outlive the wait.
+	/// In a page with one thread `entry` runs before this returns, until it waits for the first time. It gets a stack of its own if
+	/// the browser can suspend it, and runs to its end otherwise.
 	@blocking(spawn) @allocates @native static bool start(@send Function<void()> entry, Ending owner, AtomicCell<i32> isOver);
 
 	/// Sleeps while `cell` is `expected`, until a wake-up comes or `nanos` nanoseconds have passed. It can also end early,
 	/// so the caller looks at `cell` again. Returns how much of `nanos` is left, and 0 if the time ran out. `I64_MAX` is no
-	/// limit. The result is below 0 where nothing can wait: in a page without threads. A caller that may throw throws
-	/// `cantWait` then.
+	/// limit. The result is below 0 where the caller can't wait: see `OWN_WAITS`. A caller that may throw throws `cantWait` then.
 	@blocking(threadWait) @native static i64 wait(AtomicCell<i32> cell, i32 expected, i64 nanos);
 
 	/// Wakes one thread that sleeps on `cell`, or all of them.
@@ -32,15 +33,20 @@ public class Thread {
 		return Memory.read(Memory.own<i64>(OWN_THREADS), 0) != 0;
 	}
 
-	/// The error of `what`, which would have to wait in a page without threads. There nobody could end the wait, and the page
-	/// would stand still meanwhile.
-	static PlatformError cantWait(string what) {
-		return PlatformError(what, kind = ErrorKind.Unsupported, detail = "this page has no threads, so nothing can wait in it");
+	/// Whether the caller can wait now, for whoever would do something else otherwise.
+	@inline @noThrow @realtime @send static bool canWait() {
+		return Memory.read(Memory.own<i64>(OWN_WAITS), 0) != 0;
 	}
 
-	/// A number that no other thread has while this one lives.
+	/// The error of `what`, which would have to wait in a page without threads. There nobody could end the wait, and the page
+	/// would stand still meanwhile. `instead` says what the program can do.
+	static PlatformError cantWait(string what, string instead = "") {
+		return PlatformError(what, kind = ErrorKind.Unsupported, detail = f"this page has no threads, so nothing can wait in it{instead}");
+	}
+
+	/// A number that no other thread has while this one lives, and no other job with a stack of its own.
 	@inline @realtime @send static u64 current() {
-		return @addressInt(Memory.own<i64>(OWN_ALLOCATIONS));
+		return @addressInt(Memory.own<i64>(OWN_SEAT));
 	}
 }
 
@@ -62,6 +68,9 @@ class Ending {
 				return false;
 			}
 			left = Thread.wait(self.isOver, 0, left);
+			if (left < 0) {
+				throw Thread.cantWait("Task.join", ": a MainQueue brings what the task has made");
+			}
 		}
 		return true;
 	}

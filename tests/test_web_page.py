@@ -178,6 +178,64 @@ void main() {
 """
 
 
+WAITING = """import Library.Core.Concurrency.{MainQueue, MainReceivers, Mutex, Task};
+import Library.Core.Time.Clock;
+
+class Kept implements IKeptByProgram {}
+
+void main() {
+	MainThread.keep(Kept());
+	Mutex<string> given = Mutex<string>("");
+	CondVar changed = CondVar();
+	VoidTask first = spawn(() => {
+		Console.print("first begins");
+		Clock.sleepMillis(60);
+		Console.print("first goes on");
+		given.lock().value = "text of the first";
+		changed.wakeAll();
+	});
+	VoidTask second = spawn(() => {
+		Console.print("second begins");
+		MutexGuard<string> guard = given.lock();
+		while (guard.value == "") {
+			changed.wait(guard);
+		}
+		Console.print(f"second has the {guard.value}");
+		VoidTask inner = spawn(() => {
+			Clock.sleepMillis(20);
+			throw StateError("the inner one can't");
+		});
+		guard.unlock();
+		try {
+			inner.join();
+		} catch (IError error) {
+			Console.print(error.message());
+		}
+		i64 all = 0;
+		for (i64 at = 0; at < 200; at += 1) {
+			Clock.sleepNanos(1);
+			all += at;
+		}
+		Console.print(all);
+	});
+	try {
+		Clock.sleepMillis(1);
+	} catch (IError error) {
+		Console.print(error.message());
+	}
+	try {
+		first.join();
+	} catch (IError error) {
+		Console.print(error.message());
+	}
+	// They go on after `main`, and the program doesn't name them at its end.
+	first.detach();
+	second.detach();
+	Console.print("main ends");
+}
+"""
+
+
 class PageTest(unittest.TestCase):
     """Builds programs for the web and opens them in a browser."""
 
@@ -240,6 +298,14 @@ void main() {
         chrome.wait_lines(1)
         self.assertEqual(chrome.lines, [])
         self.assertIn("refused", " ".join(chrome.errors))
+
+    def test_a_task_waits_in_a_page_with_one_thread(self):
+        """Its browser suspends it, and does the other things of the program meanwhile."""
+        browser = self.open(self.program("Waiting", WAITING), lines=9)
+        self.assertEqual((browser.lines, browser.errors), ([
+            "first begins", "second begins", "Clock.sleep: this page has no threads, so nothing can wait in it",
+            "Task.join: this page has no threads, so nothing can wait in it: a MainQueue brings what the task has made", "main ends", "first goes on",
+            "second has the text of the first", "the inner one can't", "19900"], []), browser.told())
 
     def test_a_thread_waits_for_the_answer_to_an_http_request(self):
         package = self.folder / "Requests"
