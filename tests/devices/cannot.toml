@@ -674,6 +674,40 @@ tests = [
 ]
 
 [[cannot]]
+why = "prepares files on this computer as Unix has them: with modes, links, devices, times and names that Windows doesn't have or that don't go with a copy. tests/system has those of Windows"
+on = ["windows"]
+tests = [
+	"tests.test_system_files.TestSystemFiles.test_a_backslash_is_part_of_a_name",
+	"tests.test_system_files.TestSystemFiles.test_a_file_larger_than_memory_is_an_error",
+	"tests.test_system_files.TestSystemFiles.test_a_file_that_may_not_be_written_is_not_replaced",
+	"tests.test_system_files.TestSystemFiles.test_a_time_before_1970",
+	"tests.test_system_files.TestSystemFiles.test_atomic_write_uses_the_umask_for_a_new_file_and_a_given_mode_as_it_is",
+	"tests.test_system_files.TestSystemFiles.test_copy_keeps_the_mode",
+	"tests.test_system_files.TestSystemFiles.test_copy_to_a_device_leaves_the_device",
+	"tests.test_system_files.TestSystemFiles.test_create_all_reads_the_path_as_the_system_does",
+	"tests.test_system_files.TestSystemFiles.test_free_bytes",
+	"tests.test_system_files.TestSystemFiles.test_info_has_nanoseconds_and_the_identity",
+	"tests.test_system_files.TestSystemFiles.test_join_stays_in_the_folder_for_a_name_with_a_backslash",
+	"tests.test_system_files.TestSystemFiles.test_names_of_one_file_have_one_identity",
+	"tests.test_system_files.TestSystemFiles.test_read_what_tells_no_size",
+	"tests.test_system_files.TestSystemFiles.test_remove_all_does_not_follow_a_folder_that_is_swapped_for_a_link",
+	"tests.test_system_files.TestSystemFiles.test_remove_all_removes_links_and_not_what_they_name",
+	"tests.test_system_files.TestSystemFiles.test_remove_all_says_what_it_may_not_remove",
+	"tests.test_system_files.TestSystemFiles.test_remove_all_stays_in_its_folder_for_any_name",
+	"tests.test_system_files.TestSystemFiles.test_the_real_path",
+	"tests.test_system_files.TestSystemFiles.test_the_temporary_folder_is_read_as_the_system_reads_it",
+	"tests.test_system_files.TestSystemFiles.test_walk",
+	"tests.test_system_files.TestSystemFiles.test_walk_says_which_folder_it_may_not_enter",
+]
+
+[[cannot]]
+why = "looks at this computer: at the program's process by its number here"
+on = ["windows"]
+tests = [
+	"tests.test_system_signals.Signals.test_live_ends_its_program",
+]
+
+[[cannot]]
 why = "Windows has no `sh`, no modes of files and no numbers of users, which the test looks for. tests/system has what Windows does"
 on = ["windows"]
 tests = [
