@@ -212,23 +212,23 @@ from pathlib import Path
 from unittest import mock
 from test_stdlib_gpu_rules import find_glslang
 from test_stdlib_gpu_xplat import LANGUAGE, build, cross_target_sdkroot, find_vulkan_loader, make_gpu_app
-folder, profile, jobs = Path(sys.argv[1]), sys.argv[2], int(sys.argv[3])
+folder, profile, jobs, store = Path(sys.argv[1]), sys.argv[2], int(sys.argv[3]), Path(sys.argv[4])
 loader, glslang = find_vulkan_loader(), find_glslang()
 if loader is None or glslang is None:
     sys.exit("found no Vulkan loader or no glslang")
 app = make_gpu_app(folder, "GpuBenchmark", sys.stdin.read())
 with cross_target_sdkroot("linux", folder) as inc, mock.patch.dict(os.environ, {"C_INCLUDE_PATH": str(inc), "LIBRARY_PATH": str(loader)}):
-    made = build.build(app, folder / "store", jobs=jobs, language=LANGUAGE, profile=profile)
+    made = build.build(app, store, jobs=jobs, language=LANGUAGE, profile=profile)
 if made.diagnostics:
     sys.exit("\\n".join(map(str, made.diagnostics)))
 print(json.dumps({"program": str(made.executable), "build": str(Path(made.executable).parents[2]), "include": str(inc), "loader": str(loader), "glslang": glslang}))
 """
 
 
-def built(tree: Path, folder: Path, profile: str, jobs: int) -> dict:
-    """The benchmark program, built by a tree's own compiler with its own library."""
+def built(tree: Path, folder: Path, profile: str, jobs: int, store: Path | None = None) -> dict:
+    """The benchmark program, built by a tree's own compiler with its own library, in a new store or in `store`."""
     folder.mkdir()
-    ran = subprocess.run([sys.executable, "-B", "-c", BUILD, str(folder), profile, str(jobs)], input=PROGRAM,
+    ran = subprocess.run([sys.executable, "-B", "-c", BUILD, str(folder), profile, str(jobs), str(store or folder / "store")], input=PROGRAM,
                          capture_output=True, text=True, cwd=tree, env=os.environ | {"PYTHONPATH": "tests:engine/python"})
     if ran.returncode:
         sys.exit(ran.stderr)
@@ -262,8 +262,8 @@ def counting_bodies(text: str) -> str:
     return text
 
 
-def counting(made: dict, jobs: int) -> tuple[str, list[str]]:
-    """The same program from a copy of its C that also counts, and the names of its counters."""
+def counting(made: dict, jobs: int) -> dict:
+    """Adds the same program from a copy of its C that also counts, and the names of its counters."""
     folder = Path(made["folder"]) / "counting"
     folder.mkdir()
     names = list(COUNTERS)
@@ -308,7 +308,7 @@ def counting(made: dict, jobs: int) -> tuple[str, list[str]]:
         sys.exit(makefile.stderr[-4000:])
     program = folder / "program"
     subprocess.run(["cc", *map(str, objects), f"-L{made['loader']}", "-lvulkan", "-lm", "-lpthread", "-o", str(program)], check=True)
-    return str(program), names
+    return made | {"counting": str(program), "names": names}
 
 
 def output(made: dict, program: str, arguments: list[str], driver: str | None) -> list[str]:
@@ -320,11 +320,10 @@ def output(made: dict, program: str, arguments: list[str], driver: str | None) -
     return ran.stdout.splitlines()
 
 
-def counts(tree: Path, folder: Path, options: argparse.Namespace) -> dict[str, list[dict[str, float]]]:
-    """For each loop, what each frame counted for one call. The device's name stands under the key ''."""
-    made = built(tree, folder, "", options.jobs)
-    program, names = counting(made, options.jobs)
-    device, *lines = output(made, program, [str(options.calls), str(options.textures), "3", str(len(names)), *options.loops], options.driver)
+def counts(made: dict, options: argparse.Namespace) -> dict[str, list[dict[str, float]]]:
+    """For each loop, what each frame of a program from `counting` counted for one call. The device's name stands under the key ''."""
+    names = made["names"]
+    device, *lines = output(made, made["counting"], [str(options.calls), str(options.textures), "3", str(len(names)), *options.loops], options.driver)
     found: dict[str, list[dict[str, float]]] = defaultdict(list)
     found[""] = [{device: 1}]
     for line in lines:
@@ -355,7 +354,7 @@ def main() -> None:
     with tempfile.TemporaryDirectory(prefix="btrc-gpu-bench-") as directory:
         if options.count:
             for number, tree in enumerate(trees):
-                found = counts(tree, Path(directory) / str(number), options)
+                found = counts(counting(built(tree, Path(directory) / str(number), "", options.jobs), options.jobs), options)
                 print(f"{tree.name} on {next(iter(found.pop('')[0]))}, {options.calls} calls a frame, counted for each call")
                 for loop, frames in found.items():
                     if not any(frame["retain"] for frame in frames):
