@@ -1,0 +1,48 @@
+[package]
+name = "AudioAndroid"
+stdlib = ["Library.Core", "Library.Audio", "Library.Audio.Devices", "Library.Interop.Android"]
+
+[app]
+name = "Audio test"
+identifier = "btrc.audiotest"
+
+[app.asks]
+microphone = "Records for a moment, to test btrc."
+
+# The app's own activity, a clock on its thread, and another request for the sound that plays the part of another app.
+[[native.bindings]]
+module = "AudioAndroid.RawTest"
+os = ["android"]
+sdk-jar = ["platforms/android-36/android.jar"]
+symbols = [
+	"android/app/Activity.finishAndRemoveTask", "android/os/Handler.postDelayed(Ljava/lang/Runnable;J)Z",
+	"android/content/Context.getSystemService(Ljava/lang/String;)Ljava/lang/Object;", "android/content/Context.AUDIO_SERVICE",
+	"android/media/AudioManager.requestAudioFocus(Landroid/media/AudioManager$OnAudioFocusChangeListener;II)I",
+	"android/media/AudioManager.abandonAudioFocus(Landroid/media/AudioManager$OnAudioFocusChangeListener;)I",
+	"android/media/AudioManager.STREAM_MUSIC", "android/media/AudioManager.AUDIOFOCUS_GAIN", "android/media/AudioManager.AUDIOFOCUS_GAIN_TRANSIENT",
+]
+
+[native.bindings.resources]
+Activity = { module = "Library.Interop.Android.RawAndroidApp" }
+Context = { module = "Library.Interop.Android.RawAndroidApp" }
+Handler = { module = "Library.Interop.Android.RawAndroidApp" }
+AudioManager = { types = ["Landroid/media/AudioManager;", "Ljava/lang/Object;"] }
+
+[[native.bindings.delegates]]
+name = "TestActivity"
+made-by = "system"
+thread = "caller"
+super = "android/app/Activity"
+methods = [{ name = "created", selector = "onCreate", super = "first" }]
+
+[[native.bindings.delegates]]
+name = "Tick"
+thread = "caller"
+protocols = ["java/lang/Runnable"]
+methods = [{ name = "run", selector = "run" }]
+
+[[native.bindings.delegates]]
+name = "OtherApp"
+thread = "caller"
+protocols = ["android/media/AudioManager$OnAudioFocusChangeListener"]
+methods = [{ name = "changed", selector = "onAudioFocusChange" }]

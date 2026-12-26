@@ -1,0 +1,92 @@
+# The app that tests/test_ui_ios.py uses on an iPhone. It looks at UIKit through a small binding of its own, so what it finds is what
+# any other program would find there.
+[package]
+name = "PhoneApp"
+stdlib = ["Library.Core", "Library.Commands", "Library.Image", "Library.System", "Library.UI"]
+
+[app]
+name = "Phone App"
+many-windows = true
+
+[[native.libraries]]
+os = ["ios", "ipados"]
+modules = ["PhoneApp.RawFinger"]
+framework = "UIKit"
+
+[[native.bindings]]
+module = "PhoneApp.RawFinger"
+os = ["ios", "ipados"]
+sdk-header = [
+	"stdlib.h", "objc/runtime.h", "CoreGraphics/CGGeometry.h", "Foundation/NSString.h", "Foundation/NSData.h", "Foundation/NSArray.h",
+	"Foundation/NSRunLoop.h", "QuartzCore/CADisplayLink.h",
+	"UIKit/UIKit.h",
+]
+symbols = [
+	"exit", "sel_registerName", "NSRunLoop.mainRunLoop", "NSRunLoopCommonModes",
+	"CADisplayLink.displayLinkWithTarget:selector:", "CADisplayLink.addToRunLoop:forMode:", "CADisplayLink.invalidate", "CADisplayLink.timestamp",
+	"object_getClass", "class_getName",
+	"NSString.stringWithCharacters:length:", "NSString.dataUsingEncoding:allowLossyConversion:", "NSData.length", "NSData.getBytes:length:",
+	"NSArray.count", "NSArray.objectAtIndex:", "NSArray.objectAtIndexedSubscript:",
+	"UIApplication.sharedApplication", "UIApplication.keyWindow", "UIApplication.connectedScenes", "NSSet.allObjects",
+	"NSArray.valueForKey:", "NSArray.componentsJoinedByString:",
+	"UIView.subviews", "UIView.bounds", "UIView.isHidden", "UIView.isUserInteractionEnabled", "UIView.accessibilityLabel",
+	"UIView.accessibilityElements", "UIView.accessibilityTraits", "UIView.superview", "UIView.hitTest:withEvent:", "UIView.convertRect:toView:", "UIView.isDescendantOfView:",
+	"UIControl.sendActionsForControlEvents:", "UISwitch.isOn", "UISwitch.setOn:animated:", "UISlider.value", "UISlider.setValue:animated:",
+	"UIButton.menu", "UIMenu.children", "UIMenuElement.title", "UIMenuLeaf.performWithSender:target:",
+	"UIResponder.becomeFirstResponder", "UIResponder.isFirstResponder", "UIKeyInput.insertText:", "UITextField.delegate",
+	"UITextFieldDelegate.textFieldShouldReturn:", "UILabel.text",
+	"UIScrollView.setContentOffset:", "UIScrollView.contentSize",
+	"UIWindow.rootViewController", "UIResponder.keyCommands", "UIResponder.nextResponder", "UIKeyCommand.input", "UIKeyCommand.modifierFlags",
+	"UIKeyCommand.action", "UIApplication.sendAction:to:from:forEvent:", "UIView.layer", "CALayer.borderWidth",
+	"UIWindow.windowScene", "UIWindowScene.traitOverrides", "UIMutableTraits.setAccessibilityContrast:", "UIView.traitCollection", "UILabel.textColor",
+	"UIColor.resolvedColorWithTraitCollection:", "UIColor.getRed:green:blue:alpha:", "UIColor.labelColor", "UIColor.secondaryLabelColor",
+	"UIColor.systemRedColor", "UIColor.systemBlueColor", "UIColor.systemBackgroundColor",
+]
+
+[native.bindings.resources]
+ObjcClass = { types = ["Class"], ownership = "borrowed" }
+UIView = { types = [
+	"UIResponder", "UIWindow", "UIView", "UIControl", "UIButton", "UILabel", "UISlider", "UISwitch", "UIScrollView", "UIKeyInput",
+	"UITextField", "UIViewController",
+] }
+CALayer = { types = ["CALayer"] }
+UIWindowScene = { types = ["UIWindowScene"] }
+UITraitCollection = { types = ["UITraitCollection"] }
+UITraitOverrides = { types = ["UITraitOverrides", "UIMutableTraits"] }
+UIColor = { types = ["UIColor"] }
+UITextFieldDelegate = { types = ["UITextFieldDelegate"] }
+UIApplication = { types = ["UIApplication"] }
+UIEvent = { types = ["UIEvent"] }
+UIMenuElement = { types = ["UIMenuElement", "UIMenu", "UIMenuLeaf", "UIKeyCommand"] }
+CADisplayLink = { types = ["CADisplayLink"] }
+NSRunLoop = { types = ["NSRunLoop"] }
+NSArray = { types = ["NSArray"] }
+NSSet = { types = ["NSSet"] }
+NSString = { types = ["NSString"] }
+NSData = { types = ["NSData"] }
+
+# What the display calls for each refresh.
+[[native.bindings.delegates]]
+name = "RefreshTarget"
+objc-name = "PhoneAppRefreshTarget"
+thread = "ui"
+super = "NSObject"
+methods = [
+	{ name = "onRefresh", selector = "onRefresh:", c-result = "void", result = "void", encoding = "v@:@", params = [
+		{ name = "link", c-type = "id", role = "handle", handle = "CADisplayLink" },
+	] },
+]
+
+# What an `id` is.
+[native.bindings.overrides]
+"CADisplayLink.displayLinkWithTarget:selector:" = { parameters = { target = "handle:RefreshTarget" } }
+object_getClass = { parameters = { obj = "handle:UIView" } }
+class_getName = { result = "text" }
+"UIWindowScene.traitOverrides" = { result = "handle:UITraitOverrides" }
+"UIColor.getRed:green:blue:alpha:" = { parameters = { red = "out", green = "out", blue = "out", alpha = "out" } }
+"NSArray.objectAtIndex:" = { result = "nullable_handle:UIView" }
+"NSArray.objectAtIndexedSubscript:" = { result = "nullable_handle:UIMenuElement" }
+"UIApplication.sendAction:to:from:forEvent:" = { parameters = { target = "nullable_handle:UIView", sender = "nullable_handle:UIMenuElement" } }
+"NSArray.valueForKey:" = { result = "handle:NSArray" }
+"UITextField.delegate" = { result = "nullable_handle:UITextFieldDelegate" }
+"UIMenuLeaf.performWithSender:target:" = { parameters = { sender = "nullable_handle:UIView", target = "nullable_handle:UIView" } }

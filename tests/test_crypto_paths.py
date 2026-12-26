@@ -33,14 +33,15 @@ MemoryRange<u8> anyBytes(Random random, i64 length) {
 	return made;
 }
 
-/// A key whose blocks and hash take the way that is asked for.
-AESGCMKey keyBy(MemoryRange<u8> key, bool usesAES, bool usesCarryless) {
-	AESGCMKey made = AESGCMKey(key);
+/// A cipher whose blocks and hash take the way that is asked for.
+AESGCM cipherBy(MemoryRange<u8> key, bool usesAES, bool usesCarryless) {
+	AESGCM cipher = AESGCM(key);
+	AESGCMKey made = cipher.key;
 	AESBlocks blocks = AESBlocks();
 	made.round.expand(key, blocks, usesAES);
 	var (first, second) = blocks.block(made.round, 0);
 	made.hash.split(Bits.bswap64(first), Bits.bswap64(second), usesCarryless);
-	return made;
+	return cipher;
 }
 
 /// How many texts one way seals differently from the other, or can't open.
@@ -52,10 +53,10 @@ public i64 differentGCM(i64 most) {
 		MemoryRange<u8> nonce = anyBytes(random, length % 5 == 0 ? 1 + length % 40 : 12);
 		MemoryRange<u8> text = anyBytes(random, length);
 		MemoryRange<u8> more = anyBytes(random, i64(random.nextU32() % 150));
-		AESGCMKey plain = keyBy(key, false, false);
+		AESGCM plain = cipherBy(key, false, false);
 		MemoryRange<u8> expected = plain.seal(nonce, text, more);
 		for (i64 way = 1; way < 4; way += 1) {
-			AESGCMKey fast = keyBy(key, (way & 1) != 0, (way & 2) != 0);
+			AESGCM fast = cipherBy(key, (way & 1) != 0, (way & 2) != 0);
 			MemoryRange<u8> made = fast.seal(nonce, text, more);
 			if (!(made == expected) || !(fast.open(nonce, expected, more) == text) || !(plain.open(nonce, made, more) == text)) { wrong += 1; }
 		}
@@ -116,8 +117,8 @@ public void answers() {
 	MemoryRange<u8> text = Hex.decode("d9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a721c3c0c95956809532fcf0e2449a6b525b16aedf5aa0de657ba637b39");
 	MemoryRange<u8> more = Hex.decode("feedfacedeadbeeffeedfacedeadbeefabaddad2");
 	string expected = "522dc1f099567d07f47f37a32a84427d643a8cdcbfe5c0c97598a2bd2555d1aa8cb08e48590dbb3da7b08b1056828838c5f61e6393ba7a0abcc9f66276fc6ece0f4e1768cddf8853bb2d551b";
-	Console.print(Hex.encode(keyBy(key, false, false).seal(nonce, text, more)) == expected);
-	Console.print(!@hasInstructions(aes) || Hex.encode(AESGCMKey(key).seal(nonce, text, more)) == expected);
+	Console.print(Hex.encode(cipherBy(key, false, false).seal(nonce, text, more)) == expected);
+	Console.print(!@hasInstructions(aes) || Hex.encode(AESGCM(key).seal(nonce, text, more)) == expected);
 	Console.print(SHA256.hashStringHex("abc") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
 }
 """

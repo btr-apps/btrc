@@ -1,8 +1,10 @@
-//! HALDeviceUse: what the streams of one host change about a Mac's audio device, and how it's set back.
+//! HALDevicesInUse: what the streams of this program change about a Mac's audio devices, and how it's set back.
 
 import Library.Audio.Devices.CoreAudioBytes;
 import Library.Audio.Devices.CoreAudioConstants;
+import Library.Audio.Devices.CoreAudioEndpoint;
 import Library.Audio.Devices.CoreAudioHAL;
+import Library.Core.Concurrency.Mutex;
 import Library.Core.Time.Clock;
 import Library.System.Process;
 
@@ -49,7 +51,12 @@ class HALDeviceUse {
 			wish = Math.clamp(wish, i64(sizes[0]), i64(sizes[1]));
 		}
 		self.wishes.push(wish);
-		self.useFrames(self.smallestWish);
+		try {
+			self.useFrames(self.smallestWish);
+		} catch (IError refused) {
+			self.leave(wish);
+			throw refused;
+		}
 		return wish;
 	}
 
@@ -146,5 +153,96 @@ class HALDeviceUse {
 			}
 			Clock.sleepMillis(10);
 		}
+	}
+}
+
+/// The devices that streams of this program use now, and those that they have used last.
+class HALDevicesInUse {
+	private Vector<HALDeviceUse> uses = [];
+
+	HALDevicesInUse() {}
+
+	/// The one with the HAL's number `id`.
+	private HALDeviceUse of(u32 id, string name) {
+		for use in self.uses {
+			if (use.id == id) {
+				return use;
+			}
+		}
+		HALDeviceUse made = HALDeviceUse(id, name);
+		self.uses.removeWhere((use) => !use.isNeeded);
+		self.uses.push(made);
+		return made;
+	}
+
+	/// Adds a stream, as `HALDeviceUse.join` does. Returns its wish and the frames that the device's blocks have now.
+	(i64, i64) join(u32 id, string name, i64 frames) {
+		HALDeviceUse use = self.of(id, name);
+		i64 wish = use.join(frames);
+		return (wish, use.bufferFrames);
+	}
+
+	void take(u32 id, string name, f64 rate) {
+		self.of(id, name).take(rate);
+	}
+
+	/// Takes back what a stream wanted: its wish, if it had one, and the device for this program alone.
+	@noThrow void leave(u32 id, i64? wish, bool wasExclusive) {
+		for use in self.uses {
+			if (use.id == id) {
+				if (wish != null) {
+					use.leave(wish);
+				}
+				if (wasExclusive) {
+					use.giveBack();
+				}
+			}
+		}
+	}
+}
+
+/// What one stream changed about its device. A device has one buffer size and one rate for the whole program, whichever engine or host
+/// its streams belong to. So there is one list, and a stream that comes and one that goes change the device one after the other.
+class HALHold extends CoreAudioHold {
+	private static Mutex<HALDevicesInUse> devices = Mutex<HALDevicesInUse>(HALDevicesInUse());
+	private const u32 id;
+	private const string name;
+	private bool isExclusive = false;
+	private i64? wish = null;
+
+	/// `id` is the HAL's number of the device, and errors have its `name`.
+	HALHold(u32 id, string name) {
+		super();
+		self.id = id;
+		self.name = name;
+	}
+
+	/// Asks for blocks of `frames` frames, or with zero for the device's own. Returns how many they have now.
+	i64 join(i64 frames) {
+		MutexGuard<HALDevicesInUse> guard = HALHold.devices.lock();
+		var (wish, deviceFrames) = guard.value.join(self.id, self.name, frames);
+		self.wish = wish;
+		return deviceFrames;
+	}
+
+	/// Keeps other programs off the device, and sets its rate.
+	void take(f64 rate) {
+		MutexGuard<HALDevicesInUse> guard = HALHold.devices.lock();
+		guard.value.take(self.id, self.name, rate);
+		self.isExclusive = true;
+	}
+
+	@noThrow @send override void release() {
+		i64? wish = self.wish;
+		self.wish = null;
+		bool wasExclusive = self.isExclusive;
+		self.isExclusive = false;
+		if (wish == null && !wasExclusive) {
+			return;
+		}
+		try {
+			MutexGuard<HALDevicesInUse> guard = HALHold.devices.lock();
+			guard.value.leave(self.id, wish, wasExclusive);
+		} catch (IError neverComes) {}
 	}
 }

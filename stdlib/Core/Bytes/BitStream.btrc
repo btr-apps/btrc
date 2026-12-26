@@ -46,6 +46,11 @@ public class BitReader {
 	/// The first byte of which no bit was read.
 	@inline @realtime public i64 bytePosition { get => (self.position + 7) >> 3; }
 
+	/// The bytes from byte `start` up to the first one of which no bit was read, for a checksum of what was just read.
+	public const MemoryRange<u8> bytesSince(i64 start) {
+		return self.data.subrange(start, self.bytePosition - start);
+	}
+
 	/// How many bits are left.
 	@inline @realtime public i64 bitsRemaining { get => self.data.length * 8 - self.position; }
 

@@ -1,0 +1,160 @@
+//! AudioRecorder: records the sound of a stream into a file of any length, for an app with a window.
+
+import Library.Audio.Devices.AudioBlock;
+import Library.Audio.Devices.AudioStreamControls;
+import Library.Audio.Devices.EngineJobs;
+import Library.Audio.Devices.RecorderJobs;
+import Library.Audio.Devices.SoundTape;
+import Library.Audio.SampleFormat;
+import Library.Core.Concurrency.{AtomicSlot, JobQueue, JobTable, MainQueue};
+import Library.Core.Reactive.State;
+
+/// A sound file that an `AudioEngine` records, made with `AudioEngine.recordFile` or with `AudioStreamControls.record`. It belongs to the
+/// main thread, and each call returns at once.
+///
+/// The file grows in the background while it records, by an eighth of a second at a time, and is whole after each of these parts: if the
+/// program crashes, only the last one is missing. If the disk is too slow for two seconds, `gaps` counts it, and silence takes the
+/// place of what was lost. The end of the program finishes the file.
+///
+/// A window with a record button:
+///
+/// ```btrc
+/// import Library.Audio.Devices.{AudioEngine, AudioRecorder, VirtualAudioBackend};
+/// import Library.Core.Concurrency.MainQueue;
+/// import Library.System.Directory;
+///
+/// void main() {
+/// 	string path = f"{Directory.makeTempDir()}/take 1.wav";
+/// 	VirtualAudioBackend devices = VirtualAudioBackend.simple(48000.0, 128); // An app leaves this out and gets its system's.
+/// 	AudioEngine audio = AudioEngine(records = true, connect = () => devices);
+/// 	AudioRecorder take = audio.recordFile(path); // The command of a button, which shows `take.isRecording` and `take.seconds`.
+/// 	while (take.seconds < 1.0) { devices.run(0.01); MainThread.waitForValues(1000000); }
+/// 	take.stop();
+/// 	while (!take.isSaved) { MainThread.waitForValues(1000000000); }
+/// 	Console.print(f"{take.isRecording} '{take.failure}'"); // => false ''
+/// }
+/// ```
+public class AudioRecorder {
+	private const AudioStreamControls stream;
+	/// Whether the stream is there only for this.
+	private const bool hasOwnStream;
+	private const UnstartedJobQueue<EngineRequest> engine;
+	private const TapeSignals signals;
+	private const UnstartedJobQueue<RecorderRequest> requests;
+	private const MainQueue<RecorderReport> reports;
+	private const @ui Function<void()>? whenSaved;
+	private const State<bool> recording = State(true);
+	private const State<bool> saved = State(false);
+	private const State<f64> length = State(0.0);
+	private const State<i64> late = State(0);
+	private const State<string> problem = State("");
+
+	AudioRecorder(AudioStreamControls stream, bool hasOwnStream, UnstartedJobQueue<EngineRequest> engine, string path, RecordedSound sound, Vector<i64>? channels, SampleFormat format, @ui Function<void()>? whenSaved) {
+		MainQueue<RecorderReport> reports = MainQueue<RecorderReport>((report) => {
+			@weak(self)?.show(report);
+		});
+		i64 number = newJobNumber();
+		TapeSignals signals = TapeSignals();
+		RecorderOpening opening = RecorderOpening(path, format, signals, reports.sender);
+		UnstartedJobQueue<RecorderRequest> requests = UnstartedJobQueue<RecorderRequest>(JobGroup(1), RECORDER_REQUEST_ROOM, (RecorderRequest request, RunningJob job) => {
+			RecorderJobs.answer(number, opening, request);
+		});
+		self.stream = stream;
+		self.hasOwnStream = hasOwnStream;
+		self.engine = engine;
+		self.signals = signals;
+		self.reports = reports;
+		self.requests = requests;
+		self.whenSaved = whenSaved;
+		requests.add(RecorderRequest.Open(requests), JobPriority.Critical);
+		@dsp @send Function<bool(AtomicSlot<TapeReader>)> begin = (tape) => !requests.add(RecorderRequest.Begin(tape), JobPriority.Critical).isNone;
+		@dsp @send Function<bool()> write = () => !requests.add(RecorderRequest.WriteOn, JobPriority.Critical).isNone;
+		@dsp @send Function<bool()> finish = () => !requests.add(RecorderRequest.Finish, JobPriority.Critical).isNone;
+		AtomicSlot<RecordingOrder> order = AtomicSlot<RecordingOrder>();
+		order.tryPut(RecordingOrder(signals, sound, channels?.clone(), begin, write, finish));
+		stream.signals.addOrders(1);
+		if (engine.add(EngineRequest.Record(stream.number, order), JobPriority.Critical).isNone) {
+			stream.signals.addOrders(-1);
+			signals.stop();
+			requests.add(RecorderRequest.Finish, JobPriority.Critical);
+			throw StateError(BUSY_DEVICES);
+		}
+	}
+
+	public ~AudioRecorder() {
+		self.end();
+	}
+
+	/// Whether it records, or will as soon as the stream runs. It's false after `stop`, after the end of the stream, and when there can be no
+	/// file.
+	public bool isRecording { get => self.recording.value; }
+
+	/// Whether the file is finished and on the disk.
+	public bool isSaved { get => self.saved.value; }
+
+	/// Seconds of sound so far. It changes with each part.
+	public f64 seconds { get => self.length.value; }
+
+	/// Why there is no file or only a part of it, or why the device can't record, in words, or "".
+	public string failure { get => self.problem.value != "" || !self.recording.value ? self.problem.value : self.stream.failure; }
+
+	/// How often sound was missing: the disk was too slow, or the computer had too much to do.
+	public i64 gaps { get => self.late.value + self.stream.status.gaps; }
+
+	/// The first frame in the file and when it passed the microphone, for a recorded output when it passes the speaker. An app that plays
+	/// along puts the take at the right place with it. It's `null` until there is one.
+	public AudioStreamTime? start { get => self.signals.first; }
+
+	/// The stream, for its device and its level.
+	public AudioStreamControls sound { get => self.stream; }
+
+	/// Ends the recording, and finishes the file. `isSaved` or `failure` says how that went.
+	public void stop() {
+		self.recording.value = false;
+		self.end();
+		if (self.hasOwnStream) {
+			self.stream.close();
+		}
+	}
+
+	@noThrow private void end() {
+		if (self.signals.stop()) {
+			self.requests.add(RecorderRequest.Finish, JobPriority.Critical);
+		}
+	}
+
+	private void show(RecorderReport report) {
+		switch (report) {
+			case RecorderReport.Written(seconds, gaps):
+				self.length.value = seconds;
+				self.late.value = gaps;
+			case RecorderReport.Saved:
+				self.letGo();
+				self.saved.value = true;
+				@ui Function<void()>? then = self.whenSaved;
+				if (then != null) {
+					then();
+				}
+			case RecorderReport.Failed(reason):
+				self.problem.value = reason;
+				self.letGo();
+		}
+	}
+
+	/// The file is over. The engine frees the memory between the threads the next time that it looks after the stream.
+	private void letGo() {
+		self.recording.value = false;
+		if (self.hasOwnStream) {
+			self.stream.close();
+		} else {
+			self.engine.add(EngineRequest.Follow(self.stream.number));
+		}
+	}
+}
+
+/// The callback of a stream that is only recorded.
+class ListeningCallback implements IAudioCallback {
+	ListeningCallback() {}
+
+	@dsp public void process(AudioBlock block) {}
+}
