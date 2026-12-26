@@ -687,7 +687,7 @@ helper jniOwn;
 @emit("{{ \"{methodName}\", \"{descriptor}\", (void (*)(void)){trampoline}__tramp__ }}", text = "\"{methodName} {descriptor} {how}\\n\"")
 irreducible externJavaMethod;
 
-@emit("uint8_t *{name}({slot}) {{\n\tstatic const btrc__java_method__ methods__[] = {{ {{ NULL, NULL, NULL }}{methods+:, } }};\n#if defined(__ANDROID__)\n\t__attribute__((section(\"btrc_java\"), used)) static const char text__[] = \"{clsName}\\n{superNames}\\n{madeBy}\\n\" {methods.text: };\n\tstatic _Atomic(jclass) type__ = NULL;\n\t(void)text__;\n\treturn {helper.javaMake}(&type__, \"{clsName}\", \"{own}\", methods__ + 1, (sizeof(methods__) / sizeof(methods__[0])) - 1U, {slot.name});\n#else\n\t(void)methods__;\n\t(void)\"{clsName}:{superNames}:{madeBy}:{own}\" {methods.text: };\n\treturn {slot.name};\n#endif\n}}",
+@emit("uint8_t *{name}({slot}) {{\n\tstatic const btrc__java_method__ methods__[] = {{ {{ NULL, NULL, NULL }}{methods+:, } }};\n#if defined(__ANDROID__)\n\t__attribute__((section(\"btrc_java\"), used, retain)) static const char text__[] = \"{clsName}\\n{superNames}\\n{madeBy}\\n\" {methods.text: };\n\tstatic _Atomic(jclass) type__ = NULL;\n\t(void)text__;\n\treturn {helper.javaMake}(&type__, \"{clsName}\", \"{own}\", methods__ + 1, (sizeof(methods__) / sizeof(methods__[0])) - 1U, {slot.name});\n#else\n\t(void)methods__;\n\t(void)\"{clsName}:{superNames}:{madeBy}:{own}\" {methods.text: };\n\treturn {slot.name};\n#endif\n}}",
 	declarations = "uint8_t *{name}({slot});")
 @include("stdatomic.h", "stddef.h", "stdint.h")
 irreducible externJavaClass;

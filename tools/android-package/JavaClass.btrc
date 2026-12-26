@@ -56,6 +56,8 @@ public class JavaClass {
 	public const bool isMadeBySystem;
 	public const Vector<JavaMethod> methods;
 
+	public bool isActivity { get => self.isMadeBySystem && self.superclass == "android/app/Activity"; }
+
 	JavaClass(string text) {
 		Vector<string> lines = text.split("\n");
 		if (lines.length < 3) {
@@ -129,6 +131,11 @@ const MemoryRange<u8> sectionOf(const MemoryRange<u8> data, string name, string 
 	return data.sliceTo(0);
 }
 
+/// A number that is as long as an address in the file.
+i64 readAddress(ByteReader file, bool isLong) {
+	return isLong ? i64(file.readU64LE()) : i64(file.readU32LE());
+}
+
 /// The table of an ELF file that says where its sections are.
 class SectionTable {
 	const MemoryRange<u8> data;
@@ -145,19 +152,16 @@ class SectionTable {
 		if (file.readU32LE() != ELF_MAGIC) {
 			throw FormatError(f"{path} isn't a library for Android");
 		}
+		bool isLong = file.readU8() == 2;
 		self.data = data;
 		self.file = file;
-		self.isLong = file.readU8() == 2;
-		file.seek(self.isLong ? 40 : 32);
-		self.start = self.address();
-		file.seek(self.isLong ? 58 : 46);
+		self.isLong = isLong;
+		file.seek(isLong ? 40 : 32);
+		self.start = readAddress(file, isLong);
+		file.seek(isLong ? 58 : 46);
 		self.size = i64(file.readU16LE());
 		self.count = i64(file.readU16LE());
 		self.names = i64(file.readU16LE());
-	}
-
-	i64 address() {
-		return self.isLong ? i64(self.file.readU64LE()) : i64(self.file.readU32LE());
 	}
 
 	/// Where the name of a section begins among the names.
@@ -168,7 +172,7 @@ class SectionTable {
 
 	public const MemoryRange<u8> section(i64 at) {
 		self.file.seek(self.start + at * self.size + (self.isLong ? 24 : 16));
-		i64 offset = self.address();
-		return self.data.subrange(offset, self.address());
+		i64 offset = readAddress(self.file, self.isLong);
+		return self.data.subrange(offset, readAddress(self.file, self.isLong));
 	}
 }
