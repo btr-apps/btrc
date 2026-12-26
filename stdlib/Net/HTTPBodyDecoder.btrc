@@ -1,0 +1,125 @@
+//! HTTPBodyDecoder: finds the body of an HTTP/1.1 request in the bytes that come in, piece by piece (RFC 9112, 6 and 7).
+
+import Library.Core.Bytes.{ASCII, ByteQueue};
+import Library.Net.HTTP;
+import Library.Net.HTTPReader;
+
+/// How long the line with the size of a chunk can be, and how many bytes all such lines and the trailer can have beside the sizes.
+const i64 HTTP_CHUNK_LINE_BYTES = 1024;
+const i64 HTTP_CHUNK_EXTRA_BYTES = 16384;
+/// A size of a chunk has at most so many digits, which is more than any body has.
+const i64 HTTP_CHUNK_DIGITS = 15;
+
+/// What comes next in a chunked body.
+enum HTTPChunkStep : i32 { Size = 0, Data = 1, DataEnd = 2, Trailer = 3 }
+
+/// Goes through one body after the other without allocating anything.
+class HTTPBodyDecoder {
+	private bool isChunked = false;
+	private HTTPChunkStep step = HTTPChunkStep.Size;
+	/// What is left of the body, or of the chunk.
+	private i64 left = 0;
+	private i64 extra = 0;
+	private const HTTPHeaders trailer = HTTPHeaders();
+	/// Whether the body has ended.
+	bool isOver { get; private set; } = true;
+
+	HTTPBodyDecoder() {}
+
+	/// A body of `length` bytes, or a chunked one for null.
+	void start(i64? length) {
+		self.isChunked = length == null;
+		self.step = HTTPChunkStep.Size;
+		self.left = length || 0;
+		self.extra = 0;
+		self.isOver = length != null && length == 0;
+	}
+
+	/// Whether there is room in `input` for all of a body whose length is known.
+	bool fits(ByteQueue input) {
+		return !self.isChunked && input.limit >= self.left;
+	}
+
+	/// Whether all of a body whose length is known waits in `input`.
+	bool isWhole(ByteQueue input) {
+		return !self.isChunked && input.length >= self.left;
+	}
+
+	/// The next bytes of the body, which are taken from `input` and hold until something else is done with it. Null if none have come.
+	MemoryRange<u8>? next(ByteQueue input) {
+		while (!self.isOver) {
+			if (!self.isChunked || self.step == HTTPChunkStep.Data) {
+				i64 count = Math.min(self.left, input.length);
+				if (count == 0) {
+					return null;
+				}
+				self.left -= count;
+				if (self.left == 0) {
+					self.isOver = !self.isChunked;
+					self.step = HTTPChunkStep.DataEnd;
+				}
+				return input.take(count);
+			}
+			if (self.step == HTTPChunkStep.DataEnd) {
+				if (input.length < 2) {
+					return null;
+				}
+				MemoryRange<u8> end = input.take(2);
+				if (end[0] != '\r' || end[1] != '\n') {
+					throw FormatError("a chunk doesn't end where it says");
+				}
+				self.step = HTTPChunkStep.Size;
+				continue;
+			}
+			i64? length = input.find("\r\n");
+			if ((length || input.length) > HTTP_CHUNK_LINE_BYTES) {
+				throw FormatError("a line between the chunks of a body is too long");
+			}
+			if (length == null) {
+				return null;
+			}
+			MemoryRange<u8> line = input.take(length + 2).sliceTo(length);
+			if (self.step == HTTPChunkStep.Size) {
+				self.takeSize(line);
+			} else if (line.isEmpty) {
+				self.isOver = true;
+			} else {
+				self.addExtra(line.length);
+				self.trailer.clear();
+				HTTPReader.addHeaderLine(line, self.trailer);
+			}
+		}
+		return null;
+	}
+
+	private void addExtra(i64 count) {
+		self.extra += count;
+		if (self.extra > HTTP_CHUNK_EXTRA_BYTES) {
+			throw FormatError("a chunked body has more beside its chunks than it should");
+		}
+	}
+
+	/// Reads the size of the next chunk, in hexadecimal digits. What may follow behind `;` means nothing here.
+	private void takeSize(const MemoryRange<u8> line) {
+		i64 size = 0;
+		i64 at = 0;
+		while (at < line.length && ASCII.hexNibble(line[at]) >= 0) {
+			size = size * 16 + i64(ASCII.hexNibble(line[at]));
+			at += 1;
+			if (at > HTTP_CHUNK_DIGITS) {
+				throw FormatError("the size of a chunk is too large");
+			}
+		}
+		i64 digits = at;
+		while (at < line.length && isBlank(line[at])) {
+			at += 1;
+		}
+		if (digits == 0 || (at < line.length && line[at] != ';') || (at == line.length && at > digits)) {
+			throw FormatError("the size of a chunk isn't a number");
+		}
+		validateHeaderBytes(line.sliceFrom(at));
+		self.addExtra(line.length - digits);
+		self.left = size;
+		self.step = size == 0 ? HTTPChunkStep.Trailer : HTTPChunkStep.Data;
+	}
+}

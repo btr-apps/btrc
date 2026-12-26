@@ -1,0 +1,168 @@
+//! HTTPService: what all connections of an `HTTPServer` share: its routes, its limits, its names and its memory for bodies.
+
+import Library.Core.Bytes.ASCII;
+import Library.Core.Concurrency.Atomic;
+import Library.Core.Time.Duration;
+import Library.Net.HTTP;
+import Library.Net.HTTPRoutes;
+import Library.Net.HTTPStatus;
+import Library.Net.WebSocket;
+
+/// What clients of an `HTTPServer` may take of it. All limits are there from the start, and null is for none.
+public struct HTTPServerLimits {
+	/// How many connections there can be at once. The server makes its places for them when it starts, and further clients wait in the system's
+	/// queue until one is free.
+	public i64 maxConnections = 1024;
+	/// How many of these can come from one address. All addresses of an IPv6 network of 64 bits count as one, since one client has all of them.
+	public i64? maxConnectionsPerAddress = 256;
+	/// How long the first line and the headers of a request can be together, and how many headers there can be.
+	public i64 maxHeaderBytes = 16384;
+	public i64 maxHeaders = 128;
+	/// The most bytes that the body of a request has for a route that gets all of it at once. Uploads have a limit of their own.
+	public i64 maxBodyBytes = 1048576;
+	/// How many such bodies can be in memory at once, other than small ones. Another request gets status 503.
+	public i64 maxBodies = 64;
+	/// How long a client has for the headers of a request, and for the handshake of TLS.
+	public i32? headerTimeoutMs = 10000;
+	/// How long a connection stays open without a request.
+	public i32? idleTimeoutMs = 60000;
+	/// How long the app has for an `HTTPAnswer`. After that the client gets status 504.
+	public i32? answerTimeoutMs = 60000;
+	/// How many bytes a second a client has to send or to read at least, on average and after ten seconds.
+	public i64? minBytesPerSecond = 500;
+	/// The most bytes that a message of a web socket has.
+	public i64 maxMessageBytes = WEB_SOCKET_MAX_MESSAGE_BYTES;
+}
+
+/// How long a slow client has at first, before its bytes per second count.
+const i64 HTTP_PACE_START_NANOS = 10000000000;
+
+/// How many bytes went one way since a moment, to tell a slow client from one that only pretends to be there.
+struct HTTPPace {
+	private i64 since = 0;
+	private i64 bytes = 0;
+
+	HTTPPace() {}
+
+	@mut void start(i64 now) {
+		self.since = now;
+		self.bytes = 0;
+	}
+
+	@mut void add(i64 count) {
+		self.bytes += count;
+	}
+
+	/// Notes that `count` bytes went since the start.
+	@mut void set(i64 count) {
+		self.bytes = count;
+	}
+
+	/// When the client is too slow if nothing more comes until then.
+	i64? deadline(i64? minBytesPerSecond) {
+		return minBytesPerSecond == null ? null : self.since + HTTP_PACE_START_NANOS + self.bytes * NANOS_PER_SECOND / Math.max(minBytesPerSecond, 1);
+	}
+}
+
+/// The names that a server answers to.
+class HTTPHostNames {
+	private const Vector<string> names;
+	private const bool isAny;
+
+	HTTPHostNames(Vector<string> names) {
+		self.names = names.clone();
+		self.isAny = names.contains("*");
+	}
+
+	/// Whether the server answers to `host`, which is what a request has as `Host`: a name or an address, with or without a port.
+	///
+	/// A page of a stranger can give its own name the address of this server, and then ask it for things in the browser of somebody who may.
+	/// That's why a name has to be one of the server's. An address is always fine, because no such page has it as its name.
+	@send bool has(const MemoryRange<u8> host) {
+		if (self.isAny) {
+			return true;
+		}
+		const MemoryRange<u8> name = withoutPort(host);
+		for own in self.names {
+			if (isTextIgnoringCase(name, own)) {
+				return true;
+			}
+		}
+		return isAddress(name);
+	}
+}
+
+/// What all connections of a server share. Any thread can use all of it.
+///
+/// The routes and the names are closures here and no objects, because then the compiler sees that a request belongs to its connection alone.
+struct HTTPService {
+	public const HTTPServerLimits limits;
+	/// How many bodies are in memory that didn't come in one piece with their headers.
+	public const Atomic<i64> bodies;
+	/// Whether a `Host` is a name of the server, as `HTTPHostNames.has` says.
+	public const @send Function<bool(const MemoryRange<u8>)> answersTo;
+	/// The route for a method and a target, as `HTTPRouteTable.find` gives it, and the methods for a target.
+	public const @send Function<HTTPRoute(HTTPMethod, const MemoryRange<u8>)> find;
+	public const @send Function<string(const MemoryRange<u8>)> allowed;
+	public const @send Function<void(HTTPRequest, IError)>? onError;
+	/// Whether no connection takes a new request any more.
+	public const Atomic<bool> isStopping;
+
+	/// The answer after `error`, which a function of the app has thrown.
+	HTTPResponse failure(HTTPRequest request, IError error) {
+		try {
+			throw error;
+		} catch (HTTPError e) {
+			return HTTPResponse.withText(e.statusCode, e.message());
+		} catch (IError e) {
+			@send Function<void(HTTPRequest, IError)>? onError = self.onError;
+			if (onError != null) {
+				try {
+					onError(request, error);
+				} catch (IError ignored) {}
+			}
+			return HTTPResponse.withText(500, HTTPStatus.reasonPhrase(500));
+		}
+	}
+}
+
+/// The host without the port behind it, and without the dot that a full name can end with.
+@send const MemoryRange<u8> withoutPort(const MemoryRange<u8> host) {
+	i64 end = host.length;
+	while (end > 0 && ASCII.isDigit(host[end - 1])) {
+		end -= 1;
+	}
+	end = end > 0 && host[end - 1] == ':' ? end - 1 : host.length;
+	if (end > 1 && host[end - 1] == '.') {
+		end -= 1;
+	}
+	return host.sliceTo(end);
+}
+
+/// Whether `host` is an IPv4 address or an IPv6 address in brackets, rather than a name.
+@send bool isAddress(const MemoryRange<u8> host) {
+	if (host.length > 2 && host[0] == '[' && host[host.length - 1] == ']') {
+		for (i64 i = 1; i < host.length - 1; i += 1) {
+			if (ASCII.hexNibble(host[i]) < 0 && host[i] != ':' && host[i] != '.') {
+				return false;
+			}
+		}
+		return true;
+	}
+	i64 dots = 0;
+	i64 digits = 0;
+	for (i64 i = 0; i < host.length; i += 1) {
+		if (host[i] == '.') {
+			dots += 1;
+			if (digits == 0) {
+				return false;
+			}
+			digits = 0;
+		} else if (ASCII.isDigit(host[i])) {
+			digits += 1;
+		} else {
+			return false;
+		}
+	}
+	return dots == 3 && digits > 0;
+}

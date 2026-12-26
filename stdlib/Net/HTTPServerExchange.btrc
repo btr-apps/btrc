@@ -1,0 +1,297 @@
+//! HTTPServerExchange: one request at a server and its answer, whichever version of HTTP brings them.
+
+import Library.Core.Bytes.ByteQueue;
+import Library.Net.HTTP;
+import Library.Net.HTTPAnswer;
+import Library.Net.HTTPFiles;
+import Library.Net.HTTPReader;
+import Library.Net.HTTPRoutes;
+import Library.Net.HTTPService;
+import Library.Net.HTTPStatus;
+import Library.Net.HTTPUpload;
+import Library.Net.SocketAddr;
+import Library.Net.WebSocket;
+import Library.System.Poller;
+
+const i64 HTTP_TARGET_ROOM_BYTES = 256;
+
+/// How far a request is.
+enum HTTPExchangeStep : i32 {
+	/// It takes the body.
+	Body = 0,
+	/// The app has yet to answer.
+	Waiting = 1,
+	/// `response` is there.
+	Answered = 2,
+	/// `response` is there, and what comes into `outbox` follows it.
+	Events = 3,
+	/// `response` is there, and after it the connection belongs to `listener`.
+	Socket = 4,
+}
+
+/// A request from its headers to the end of its answer: finds the route, takes the body and calls the app. A connection uses the same object
+/// for one request after the other.
+class HTTPServerExchange {
+	private const HTTPService service;
+	private const PollPlace place;
+	const HTTPRequest request = HTTPRequest(HTTPMethod.Get, "/");
+	HTTPExchangeStep step { get; private set; } = HTTPExchangeStep.Answered;
+	HTTPResponse? response { get; private set; } = null;
+	HTTPOutbox? outbox { get; private set; } = null;
+	WebSocketListener? listener { get; private set; } = null;
+	private HTTPRoute? route = null;
+	private IHTTPUpload? upload = null;
+	private HTTPAnswerSlot? slot = null;
+	/// The memory of a body that didn't come in one piece, and how long the request says that it is.
+	private ByteQueue? body = null;
+	private i64 expected = 0;
+	private i64 received = 0;
+	private i64? maxBytes = null;
+	/// The target of the request, which has to outlive the bytes that it came in.
+	private MemoryRange<u8> target = MemoryRange.allocate<u8>(HTTP_TARGET_ROOM_BYTES);
+	/// What a route sends that has the same answer for all.
+	private const HTTPResponse fixedResponse = HTTPResponse(HTTP_STATUS_OK);
+	private MemoryRange<u8> fixedBytes = MemoryRange.allocate<u8>(0);
+
+	HTTPServerExchange(HTTPService service, PollPlace place) {
+		self.service = service;
+		self.place = place;
+	}
+
+	/// Makes this the exchange for a request with no headers yet.
+	void startOver(HTTPMethod method, string version, const MemoryRange<u8> target, SocketAddr? client) {
+		if (target.length > self.target.length) {
+			self.target = MemoryRange.allocate<u8>(Math.max(target.length, 2 * self.target.length));
+		}
+		self.target.copyFrom(target);
+		self.request.startOver(method, version, self.target.sliceTo(target.length));
+		self.request.client = client;
+		self.step = HTTPExchangeStep.Body;
+		self.received = 0;
+	}
+
+	/// Whether the body has to go through `receive`: the app wants it bit by bit, or a part of it went there already.
+	bool takesPieces { get => self.upload != null || self.received > 0; }
+
+	/// Finds out what is to be done with the request, whose headers are there. Afterwards it either takes a body of `length` bytes, or of any
+	/// length for null, or it has the answer already.
+	void begin(i64? length) {
+		self.expected = length || 0;
+		try {
+			const MemoryRange<u8> target = self.request.targetRange();
+			HTTPRoute route = (self.service.find)(self.request.method, target);
+			self.request.setRoute(route);
+			@send Function<HTTPCheck(HTTPRequest)>? before = route.before;
+			switch (before == null ? HTTPCheck.GoOn : before(self.request)) {
+				case HTTPCheck.GoOn:
+					break;
+				case HTTPCheck.User(name):
+					self.request.setUser(name);
+				case HTTPCheck.Answer(response):
+					self.answer(response);
+					return;
+			}
+			self.route = route;
+			self.maxBytes = self.service.limits.maxBodyBytes;
+			switch (route.work) {
+				case HTTPRouteWork.Upload(handler, maxBytes):
+					self.maxBytes = maxBytes;
+					self.checkLength(length || 0);
+					self.upload = handler(self.request);
+				case HTTPRouteWork.Missing:
+					self.answer(self.refusal((self.service.allowed)(target)));
+				default:
+					self.checkLength(length || 0);
+			}
+		} catch (IError e) {
+			self.fail(e);
+		}
+	}
+
+	/// The answer to a request that has no route. `allowed` are the methods for which its path has one.
+	private HTTPResponse refusal(string allowed) {
+		if (allowed.isEmpty) {
+			return HTTPResponse.withText(HTTP_STATUS_NOT_FOUND, HTTPStatus.reasonPhrase(HTTP_STATUS_NOT_FOUND));
+		}
+		HTTPResponse refusal = HTTPResponse(self.request.method == HTTPMethod.Options ? HTTP_STATUS_NO_CONTENT : 405);
+		refusal.headers.add("Allow", allowed);
+		return refusal;
+	}
+
+	private void checkLength(i64 length) {
+		i64? maxBytes = self.maxBytes;
+		if (maxBytes != null && length > maxBytes) {
+			throw HTTPError(413, f"the body has more than {maxBytes} bytes");
+		}
+	}
+
+	/// Takes the next bytes of the body.
+	void receive(const MemoryRange<u8> bytes) {
+		try {
+			self.received += bytes.length;
+			self.checkLength(self.received);
+			IHTTPUpload? upload = self.upload;
+			if (upload != null) {
+				upload.receive(bytes);
+				return;
+			}
+			ByteQueue body = self.body || self.startBody();
+			body.push(bytes);
+			self.request.body = body.waiting();
+		} catch (IError e) {
+			self.fail(e);
+		}
+	}
+
+	/// Memory for a body that doesn't come in one piece. It's given back at the end of the request.
+	private ByteQueue startBody() {
+		if (self.service.bodies.add(1) >= self.service.limits.maxBodies) {
+			self.service.bodies.add(-1);
+			throw HTTPError(503, "too many requests with large bodies at once");
+		}
+		ByteQueue body = ByteQueue(Math.min(self.expected, self.service.limits.maxBodyBytes), limit = self.service.limits.maxBodyBytes);
+		self.body = body;
+		return body;
+	}
+
+	/// Calls the app once the body is there in full. `body` is all of it if none went through `receive`.
+	void finish(MemoryRange<u8>? body) {
+		HTTPRoute? route = self.route;
+		if (route == null) {
+			return;
+		}
+		if (body != null) {
+			self.request.body = body;
+		}
+		try {
+			switch (route.work) {
+				case HTTPRouteWork.Missing:
+					return;
+				case HTTPRouteWork.Always(statusCode, headers, body):
+					if (self.fixedBytes.length < headers.length + body.length) {
+						self.fixedBytes = MemoryRange.allocate<u8>(headers.length + body.length);
+					}
+					headers.copyIntoRange(self.fixedBytes);
+					self.fixedResponse.statusCode = statusCode;
+					self.fixedResponse.headers.clear();
+					HTTPReader.readHeaders(self.fixedBytes.sliceTo(headers.length), self.fixedResponse.headers, false);
+					self.fixedResponse.body = self.fixedBytes.subrange(headers.length, body.length);
+					body.copyIntoRange(self.fixedResponse.body);
+					self.answer(self.fixedResponse);
+				case HTTPRouteWork.Answer(handler):
+					self.answer(handler(self.request));
+				case HTTPRouteWork.Upload(_, _):
+					IHTTPUpload? upload = self.upload;
+					self.upload = null;
+					if (upload != null) {
+						self.answer(upload.finish());
+					}
+				case HTTPRouteWork.Later(handler):
+					HTTPAnswerSlot slot = HTTPAnswerSlot(self.place);
+					self.slot = slot;
+					self.step = HTTPExchangeStep.Waiting;
+					handler(self.request, HTTPAnswer(slot));
+				case HTTPRouteWork.Events(handler):
+					HTTPOutbox outbox = HTTPOutbox(self.place);
+					self.outbox = outbox;
+					handler(self.request, HTTPEvents(outbox));
+					HTTPResponse response = HTTPResponse(HTTP_STATUS_OK);
+					response.headers.add("Content-Type", "text/event-stream");
+					response.headers.add("Cache-Control", "no-store");
+					self.response = response;
+					self.step = HTTPExchangeStep.Events;
+				case HTTPRouteWork.Socket(handler, allows):
+					HTTPResponse response = acceptWebSocket(self.request);
+					self.checkOrigin(allows);
+					HTTPOutbox outbox = HTTPOutbox(self.place);
+					self.outbox = outbox;
+					self.listener = handler(self.request, WebSocketSender(outbox));
+					self.response = response;
+					self.step = HTTPExchangeStep.Socket;
+			}
+		} catch (IError e) {
+			self.fail(e);
+		}
+	}
+
+	/// Refuses a page of another site that wants to open a web socket. A browser says which site it is, and nothing else has to.
+	private void checkOrigin(@send Function<bool(string)> allows) {
+		string? origin = self.request.headers["Origin"];
+		if (origin == null || allows(origin)) {
+			return;
+		}
+		i64 slashes = origin.indexOf("://");
+		string host = self.request.headers["Host"] || "";
+		if (slashes < 0 || host.isEmpty || origin.sliceFrom(slashes + 3).toLowerASCII() != host.toLowerASCII()) {
+			throw HTTPError(403, "a page of another site can't open this web socket");
+		}
+	}
+
+	/// Looks whether the app has answered by now a request that it didn't answer at once.
+	void lookForAnswer() {
+		HTTPAnswerSlot? slot = self.slot;
+		if (self.step != HTTPExchangeStep.Waiting || slot == null) {
+			return;
+		}
+		HTTPResponse? response = slot.response.tryTake();
+		if (response != null) {
+			self.answer(response);
+		} else if (slot.isAbandoned.get()) {
+			self.fail(StateError("the app let go of an HTTPAnswer without an answer"));
+		}
+	}
+
+	/// Settles the answer.
+	void answer(HTTPResponse response) {
+		if (response.statusCode < HTTP_STATUS_OK || response.statusCode > 999) {
+			self.fail(InvalidArgumentError(f"{response.statusCode} isn't the status of an answer"));
+			return;
+		}
+		self.cancelUpload();
+		self.response = response;
+		self.step = HTTPExchangeStep.Answered;
+	}
+
+	/// Answers with what `error` gives.
+	void fail(IError error) {
+		self.cancelUpload();
+		self.outbox?.close();
+		self.response = self.service.failure(self.request, error);
+		self.step = HTTPExchangeStep.Answered;
+	}
+
+	private void cancelUpload() {
+		IHTTPUpload? upload = self.upload;
+		self.upload = null;
+		if (upload != null) {
+			try {
+				upload.cancel();
+			} catch (IError e) {
+				self.service.failure(self.request, e);
+			}
+		}
+	}
+
+	/// Lets go of everything that belongs to the request. If its answer hasn't gone out, whoever still works on it hears that nobody waits.
+	void end() {
+		self.cancelUpload();
+		HTTPAnswerSlot? slot = self.slot;
+		self.slot = null;
+		if (slot != null) {
+			slot.isOver.set(true);
+		}
+		if (self.step != HTTPExchangeStep.Socket) {
+			self.outbox?.close();
+		}
+		self.outbox = null;
+		self.listener = null;
+		self.response = null;
+		self.route = null;
+		self.step = HTTPExchangeStep.Answered;
+		if (self.body != null) {
+			self.body = null;
+			self.request.body = self.target.sliceTo(0);
+			self.service.bodies.add(-1);
+		}
+	}
+}

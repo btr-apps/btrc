@@ -91,6 +91,8 @@ modules = [
 	"TLSRecord.btrc",
 	"TLS.btrc",
 	"TLSServer.btrc",
+	"HTTPConnection.btrc",
+	"HTTPServer.btrc",
 ]
 
 [[platform.modules]]
