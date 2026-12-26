@@ -118,6 +118,8 @@ i32 main() {
 		return 3;
 	} else if (what == "asked") {
 		// Ends a second after it was asked to, with a file that isn't there otherwise.
+		// The thread that waits for the guard's end is there before the listener.
+		Process.run("sh", ["-c", "exit 0"]);
 		Vector<i64> asked = [];
 		EndRequest.handle(() => { asked.push(Clock.monotonicMillis()); });
 		tell(path, [i64(Process.pid())]);
@@ -189,6 +191,11 @@ class TestProgramEnd(unittest.TestCase):
         return [int(number) for number, state, args in (line.split(None, 2) for line in shown.splitlines() if len(line.split(None, 2)) == 3)
                 if str(self.sleep) in args and not args.startswith(str(self.tool)) and "Z" not in state]
 
+    def guards(self, program: subprocess.Popen) -> list[int]:
+        shown = subprocess.run(["ps", "-A", "-o", "pid=", "-o", "ppid=", "-o", "stat=", "-o", "args="], capture_output=True, text=True, check=True).stdout
+        return [int(number) for number, parent, state, args in (line.split(None, 3) for line in shown.splitlines() if len(line.split(None, 3)) == 4)
+                if int(parent) == program.pid and args.startswith("btrc-guard") and "Z" not in state]
+
     def runs(self, number: int) -> bool:
         state = subprocess.run(["ps", "-o", "stat=", "-p", str(number)], capture_output=True, text=True).stdout.strip()
         return bool(state) and "Z" not in state
@@ -255,18 +262,37 @@ class TestProgramEnd(unittest.TestCase):
     def test_a_guard_that_was_killed_is_replaced(self):
         program = self.start("again")
         first = self.numbers()
-        shown = subprocess.run(["ps", "-A", "-o", "pid=", "-o", "ppid=", "-o", "args="], capture_output=True, text=True, check=True).stdout
-        guards = [int(number) for number, parent, args in (line.split(None, 2) for line in shown.splitlines() if len(line.split(None, 2)) == 3)
-                  if int(parent) == program.pid and args.startswith("btrc-guard")]
-        self.assertEqual(len(guards), 1)
-        os.kill(guards[0], signal.SIGTERM)  # which it doesn't hear
+        [guard] = self.guards(program)
+        os.kill(guard, signal.SIGTERM)  # which it doesn't hear
         time.sleep(0.2)
-        self.assertTrue(self.runs(guards[0]))
-        os.kill(guards[0], signal.SIGKILL)
+        self.assertTrue(self.runs(guard))
+        os.kill(guard, signal.SIGKILL)
         Path(f"{self.path}.go").touch()
         self.assertEqual(sorted(self.running()), sorted(first + self.numbers(".2")))
         program.kill()
         self.all_end()
+
+    def test_a_guard_that_is_killed_between_two_children_is_replaced(self):
+        """Nothing is told after its end, so only that itself can show it. One that is stopped before has the last news unread."""
+        for is_stopped in (False, True):
+            with self.subTest(is_stopped=is_stopped):
+                for file in self.path.parent.glob("numbers*"):
+                    file.unlink()
+                program = self.start("again")
+                self.numbers()
+                ended = self.guards(program)
+                self.assertEqual(len(ended), 1)
+                if is_stopped:
+                    os.kill(ended[0], signal.SIGSTOP)
+                Path(f"{self.path}.go").touch()
+                self.numbers(".2")
+                for _ in range(4):
+                    os.kill(ended[-1], signal.SIGKILL)
+                    self.assertTrue(self.soon(lambda: set(self.guards(program)) - set(ended)), "no guard follows")
+                    ended += set(self.guards(program)) - set(ended)
+                self.assertEqual(len(self.running()), 2)
+                program.kill()
+                self.all_end()
 
     @unittest.skipUnless(sys.platform == "darwin", "macOS alone has this sandbox")
     def test_a_sandboxed_app_may_not_list_the_processes(self):

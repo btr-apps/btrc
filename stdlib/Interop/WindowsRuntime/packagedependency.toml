@@ -1,0 +1,4 @@
+# Written by hand, since the header (appmodel.h) has a union for a version, which a binding can't pass. The functions are in
+# Windows 11 from version 22H2 on. A version of a package is one number here: 16 bits for each of its four parts, the first highest.
+TryCreatePackageDependency = "int32_t TryCreatePackageDependency(const void *user, const wchar_t *packageFamilyName, uint64_t minVersion, int32_t architectures, int32_t lifetimeKind, const wchar_t *lifetimeArtifact, int32_t options, _Out_ wchar_t **packageDependencyId);"
+AddPackageDependency = "int32_t AddPackageDependency(const wchar_t *packageDependencyId, int32_t rank, int32_t options, _Out_ void **packageDependencyContext, _Out_ wchar_t **packageFullName);"
