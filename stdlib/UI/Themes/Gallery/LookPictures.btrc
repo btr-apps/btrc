@@ -47,25 +47,26 @@ public class LookPictures {
 	/// A picture of `size` points with `scale` pixels for each, where `parts` lie on `ground`, the first one lowest.
 	public Image draw(Vector<PlacedPart> parts, Size size, Color ground, f64 scale) {
 		self.rows.fit(parts.length);
-		// Row 0 of the looks is nothing, and so is row 0 of the parts.
+		for (i64 i = 0; i < parts.length; i += 1) {
+			Part part = parts[i].part;
+			part.theme = self.appearance.theme;
+			part.pixelsPerPoint = scale;
+			self.rows.put(i, self.appearance.look(parts[i].piece, part), part);
+		}
+		// Row 0 of the looks is nothing, and so is row 0 of the parts and of the outlines.
 		i64 rows = parts.length + 1;
-		DrawList list = DrawList(DrawListSize(instances = rows * MOST_INSTANCES_OF_PART, parts = rows, groups = 1, looks = rows, shapes = rows));
+		DrawList list = DrawList(DrawListSize(instances = rows * MOST_INSTANCES_OF_PART, parts = rows, groups = 1, looks = rows, shapes = self.rows.outlineLength + 1));
 		list.pixelsPerPoint = f32(scale);
 		list.background = ground.values;
 		MemoryRange<f32x4> outline = MemoryRange.allocate<f32x4>(SHAPE_VECTORS);
 		for (i64 i = 0; i < parts.length; i += 1) {
-			PlacedPart placed = parts[i];
-			Part part = placed.part;
-			part.theme = self.appearance.theme;
-			part.pixelsPerPoint = scale;
-			self.rows.put(i, self.appearance.look(placed.piece, part), part);
 			LookRow look = self.rows.rowOf(i);
 			if (look.shape > 0) {
 				self.rows.copyOutline(i64(look.shape) - 1, outline);
 				list.setShape(i64(look.shape), outline);
 			}
 			list.setLook(i + 1, look);
-			Rect place = placed.place;
+			Rect place = parts[i].place;
 			list.setPart(i + 1, DrawnPart(f32x4(f32(place.x), f32(place.y), f32(place.width), f32(place.height)), look = u32(i + 1)));
 			addInstances(list, u32(i + 1), look);
 		}

@@ -1,0 +1,4 @@
+# Lays the parts that each theme draws beside pictures of the prototype that it was designed as.
+[package]
+name = "ThemePicturesTests"
+stdlib = ["Library.Core", "Library.Geometry", "Library.Image", "Library.System", "Library.Testing", "Library.UI", "Library.UI.Themes", "Library.UI.Themes.Gallery"]

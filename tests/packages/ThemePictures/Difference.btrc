@@ -1,0 +1,53 @@
+//! Difference: how far two pictures of a control are from each other, as one number.
+
+import Library.Geometry.Rect;
+import Library.Image.{Color, Image};
+
+/// How far what's drawn is from what should be, from 0 for the same picture to 1 for one that has nothing of the other.
+///
+/// Each pixel counts by how far it is from the ground in either picture, so a shadow that can hardly be seen weighs little, a button much, and
+/// free ground nothing. `most` is the largest distance of one pixel in one color, of 255.
+struct Difference {
+	const f64 share;
+	const i64 most;
+}
+
+i64 apart(Color a, Color b) {
+	return Math.abs(i64(a.r) - i64(b.r)) + Math.abs(i64(a.g) - i64(b.g)) + Math.abs(i64(a.b) - i64(b.b));
+}
+
+i64 mostApart(Color a, Color b) {
+	return Math.max(Math.abs(i64(a.r) - i64(b.r)), Math.max(Math.abs(i64(a.g) - i64(b.g)), Math.abs(i64(a.b) - i64(b.b))));
+}
+
+/// Whether the pixel at `(x, y)` belongs to one of `places`, or lies right beside it.
+bool isIn(Vector<Rect> places, f64 x, f64 y, f64 scale) {
+	for place in places {
+		if (x >= place.x * scale - 2.0 && x < place.right * scale + 2.0 && y >= place.y * scale - 2.0 && y < place.bottom * scale + 2.0) {
+			return true;
+		}
+	}
+	return false;
+}
+
+/// Compares `made` with the part of `sheet` at `place`, which is in points. Both lie on `ground`. What lies in `without` doesn't count.
+Difference difference(Image made, Image sheet, Rect place, Color ground, Vector<Rect> without, f64 scale) {
+	i64 left = i64(Math.round(place.x * scale));
+	i64 top = i64(Math.round(place.y * scale));
+	i64 apartAll = 0;
+	i64 drawnAll = 0;
+	i64 most = 0;
+	for (i64 y = 0; y < made.height; y += 1) {
+		for (i64 x = 0; x < made.width; x += 1) {
+			if (isIn(without, f64(x) + 0.5, f64(y) + 0.5, scale)) {
+				continue;
+			}
+			Color own = made.colorAt(x, y);
+			Color wanted = sheet.colorAt(left + x, top + y);
+			apartAll += apart(own, wanted);
+			drawnAll += Math.max(apart(own, ground), apart(wanted, ground));
+			most = Math.max(most, mostApart(own, wanted));
+		}
+	}
+	return Difference(drawnAll > 0 ? f64(apartAll) / f64(drawnAll) : 0.0, most);
+}

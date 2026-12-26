@@ -1,0 +1,98 @@
+//! What has to be seen in every theme and every mode. No prototype has more contrast, so there are no pictures to compare with for that.
+
+import Library.Geometry.Rect;
+import Library.Image.{Color, Image, PNGCodec};
+import Library.System.{Env, File};
+import Library.Testing.Expect;
+import Library.UI.ThemeCatalog;
+import Library.UI.Themes.{DrawnTheme, Part, SanJose, SoMa};
+import Library.UI.Themes.Gallery.{LookPictures, PartStates, ThemeGallery};
+import ThemePicturesTests.Difference;
+
+/// The contrast that WCAG 1.4.11 asks of what a control is recognized by, against what's beside it.
+const f64 EDGE_CONTRAST = 3.0;
+
+/// How much of a control has to change at least when it gets the focus.
+const f64 SEEN = 0.02;
+
+Vector<GalleryTheme> allThemes() {
+	return [GalleryTheme("SoMa", () => SoMa()), GalleryTheme("San Jose", () => SanJose())];
+}
+
+/// The largest contrast that a pixel of `image` has with `ground`.
+f64 mostContrast(Image image, Color ground) {
+	f64 most = 1.0;
+	for (i64 y = 0; y < image.height; y += 1) {
+		for (i64 x = 0; x < image.width; x += 1) {
+			most = Math.max(most, image.colorAt(x, y).contrast(ground));
+		}
+	}
+	return most;
+}
+
+/// A control with the focus looks different from one without it, in every mode.
+@test void aFocusIsSeen() {
+	Vector<string> unseen = [];
+	for each in allThemes() {
+		DrawnTheme theme = each.make();
+		LookPictures pictures = LookPictures(theme);
+		for mode in [ThemeMode.Light, ThemeMode.Dark, ThemeMode.HighContrast] {
+			Color ground = groundOf(theme, mode);
+			for piece in [Piece.Button, Piece.Field, Piece.SearchField, Piece.Picker, Piece.Checkbox, Piece.Radio, Piece.Tab] {
+				Vector<ShownState> states = statesOf(theme, piece, mode);
+				for (i64 i = 0; i + 3 < states.length; i += 1) {
+					// Each run of states begins with the one at rest, and the fourth of it has the focus.
+					if (!states[i].name.endsWith("rest")) {
+						continue;
+					}
+					Image rest = pictures.draw(states[i].parts, states[i].size, ground, 2.0);
+					Image focused = pictures.draw(states[i + 3].parts, states[i + 3].size, ground, 2.0);
+					if (difference(rest, focused, Rect(0.0, 0.0, states[i].size.width, states[i].size.height), ground, [], 2.0).share < SEEN) {
+						unseen.push(f"{each.name}, {mode}: {piece} {states[i + 3].name}");
+					}
+				}
+			}
+		}
+	}
+	Expect.isTrue(unseen.isEmpty, f"no focus is seen in\n{string.join(unseen, "\n")}");
+}
+
+/// With more contrast every control stands out from the window, by its ground or by its line.
+@test void withMoreContrastEveryControlHasAnEdge() {
+	Vector<string> faint = [];
+	for each in allThemes() {
+		DrawnTheme theme = each.make();
+		LookPictures pictures = LookPictures(theme);
+		Color ground = groundOf(theme, ThemeMode.HighContrast);
+		for piece in [Piece.Button, Piece.Field, Piece.SearchField, Piece.Picker, Piece.Checkbox, Piece.Radio, Piece.SwitchTrack, Piece.SliderTrack] {
+			for state in statesOf(theme, piece, ThemeMode.HighContrast) {
+				// A quiet button is only its text until the pointer is over it.
+				if (state.name.contains("disabled") || state.name.startsWith(f"{Role.Quiet}")) {
+					continue;
+				}
+				f64 most = mostContrast(pictures.draw(state.parts, state.size, ground, 2.0), ground);
+				if (most < EDGE_CONTRAST) {
+					faint.push(f"{each.name}: {piece} {state.name} has {most}");
+				}
+			}
+		}
+	}
+	Expect.isTrue(faint.isEmpty, string.join(faint, "\n"));
+}
+
+/// Writes every part in every state into the folder `THEME_PICTURES`, if that's set.
+@test void everyPartCanBeDrawn() {
+	string folder = Env.getOr("THEME_PICTURES", "");
+	for each in allThemes() {
+		DrawnTheme theme = each.make();
+		for mode in [ThemeMode.Light, ThemeMode.Dark, ThemeMode.HighContrast] {
+			for (i64 i = 0; Piece.of(i) != null; i += 1) {
+				Image line = lineOf(theme, Piece(i), mode);
+				Expect.greaterThan(line.width, 0);
+				if (folder != "") {
+					File.writeBytes(f"{folder}/all-{each.name}-{mode}-{i}-{Piece(i)}.png", PNGCodec.encode(line));
+				}
+			}
+		}
+	}
+}

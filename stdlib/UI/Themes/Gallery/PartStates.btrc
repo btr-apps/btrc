@@ -137,7 +137,7 @@ public Vector<ShownState> statesOf(DrawnTheme theme, Piece piece, ThemeMode mode
 void addStates(Vector<ShownState> all, DrawnTheme theme, Piece piece, Part part, string before) {
 	Vector<StateKind> kinds = isActedOn(piece) ? usualStates() : [StateKind("rest")];
 	if (canBeOn(piece)) {
-		kinds.pushAll(chosenStates());
+		kinds.extend(chosenStates());
 	}
 	for kind in kinds {
 		all.push(shown(theme, piece, kind.of(part), f"{before}{kind.name}"));

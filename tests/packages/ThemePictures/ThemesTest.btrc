@@ -1,0 +1,72 @@
+//! Each theme against the pictures of its prototype, cell by cell.
+
+import Library.Geometry.Rect;
+import Library.Image.{Color, Image, PNGCodec};
+import Library.System.{Env, File};
+import Library.Testing.Expect;
+import Library.UI.ThemeCatalog;
+import Library.UI.Themes.{DrawnTheme, SanJose, SoMa};
+import Library.UI.Themes.Gallery.LookPictures;
+import ThemePicturesTests.{Difference, PrototypeSheet};
+
+/// A cell counts as the same picture up to this share. The two painters round differently at the edge of a shape.
+const f64 SAME = 0.03;
+
+/// The part of a picture's name after which it's written into the folder `THEME_PICTURES`, if that's set: the prototype at the left, ours in the
+/// middle, and at the right how far they are apart, four times as strong.
+void write(string name, Image sheet, Rect place, Image made, f64 scale) {
+	string folder = Env.getOr("THEME_PICTURES", "");
+	if (folder == "") {
+		return;
+	}
+	i64 left = i64(Math.round(place.x * scale));
+	i64 top = i64(Math.round(place.y * scale));
+	Image all = Image.allocate(3 * made.width, made.height);
+	for (i64 y = 0; y < made.height; y += 1) {
+		for (i64 x = 0; x < made.width; x += 1) {
+			Color wanted = sheet.colorAt(left + x, top + y);
+			Color own = made.colorAt(x, y);
+			u8 far = u8(Math.min(255, 4 * mostApart(own, wanted)));
+			all.setColorAt(x, y, wanted);
+			all.setColorAt(made.width + x, y, own);
+			all.setColorAt(2 * made.width + x, y, Color(far, far, far));
+		}
+	}
+	File.writeBytes(f"{folder}/{name}.png", PNGCodec.encode(all));
+}
+
+/// Draws every cell of `name`, and fails with the list of those that are too far from the prototype.
+void compare(string name, DrawnTheme theme) {
+	LookPictures pictures = LookPictures(theme);
+	Vector<string> wrong = [];
+	f64 all = 0.0;
+	i64 count = 0;
+	for mode in [ThemeMode.Light, ThemeMode.Dark] {
+		for scale in [1, 2] {
+			PrototypeSheet sheet = PrototypeSheet(name, mode, scale);
+			for cell in sheet.cells {
+				Image made = pictures.draw(cell.parts, Size(cell.place.width, cell.place.height), cell.ground, sheet.scale);
+				Difference found = difference(made, sheet.picture, cell.place, cell.ground, cell.content, sheet.scale);
+				write(f"{sheet.name}-{cell.name}", sheet.picture, cell.place, made, sheet.scale);
+				all += found.share;
+				count += 1;
+				if (found.share > SAME) {
+					wrong.push(f"{sheet.name} {cell.name}: {percent(found.share)} apart, at most {found.most} of 255");
+				}
+			}
+		}
+	}
+	Expect.isTrue(wrong.isEmpty, f"{wrong.length} of {count} cells of {name}, {percent(all / f64(count))} on average\n{string.join(wrong, "\n")}");
+}
+
+string percent(f64 share) {
+	return f"{Math.round(share * 1000.0) / 10.0}%";
+}
+
+@test void sanJoseLooksLikeItsPrototype() {
+	compare("san-jose", SanJose());
+}
+
+@test void soMaLooksLikeItsPrototype() {
+	compare("soma", SoMa());
+}

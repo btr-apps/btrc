@@ -26,12 +26,16 @@ const Tone RAISED_LINE = Tone(0xFFFFFF00, 0x323232FF, 0xFFFFFFFF);
 /// The line that a surface has only for more contrast.
 const Tone CONTRAST_LINE = Tone(0xFFFFFF00, 0xFFFFFF00, 0xFFFFFFFF);
 
+/// A placeholder, and the keys of a command.
+const Tone QUIET = Tone(0x717171FF, 0x8A8A8AFF, 0xFFFFFFFF);
 const Tone SECONDARY = Tone(0x505050FF, 0xAFAFAFFF, 0xFFFFFFFF);
 const Tone TEXT = Tone(0x292929FF, 0xDBDBDBFF, 0xFFFFFFFF);
 /// Headings, and words under the pointer.
 const Tone STRONG = Tone(0x131313FF, 0xF2F2F2FF, 0xFFFFFFFF);
 /// Words on a ground that's light blue with more contrast.
 const Tone ON_ACTIVE = Tone(0x131313FF, 0xF2F2F2FF, 0x000000FF);
+
+const Tone ON_ACTIVE_QUIET = Tone(0x717171FF, 0x8A8A8AFF, 0x000000FF);
 
 /// What is chosen, on or filled.
 const Tone CHOSEN = Tone(0x292929FF, 0xDBDBDBFF, 0x78C8FFFF);
@@ -48,8 +52,11 @@ const Tone NEGATIVE_FILL = Tone(0xD73220FF, 0xCD2E1DFF, 0xFF9494FF);
 const Tone ACTIVE_NEGATIVE_FILL = Tone(0xB72818FF, 0xB12617FF, 0xFFFFFFFF);
 const Tone NEGATIVE = Tone(0xD73220FF, 0xFC432EFF, 0xFF9494FF);
 const Tone POSITIVE_FILL = Tone(0x05834EFF, 0x068850FF, 0x76F5A2FF);
-/// Words on blue, red and green.
+const Tone NOTICE_FILL = Tone(0xFC7D00FF, 0xE06400FF, 0xFFE05CFF);
+const Tone NEUTRAL_FILL = Tone(0x505050FF, 0x6D6D6DFF, 0xFFFFFFFF);
+/// Words on blue, red, green and gray. Orange is the one color with black on it.
 const Tone ON_COLOR = Tone(0xFFFFFFFF, 0xFFFFFFFF, 0x000000FF);
+const Tone ON_NOTICE = Tone(0x000000FF, 0x000000FF, 0x000000FF);
 
 /// What can't be used has grays of its own and never less opacity.
 const Tone DISABLED_FILL = Tone(0xE9E9E9FF, 0x2C2C2CFF, 0x000000FF);
@@ -297,7 +304,8 @@ public class SanJose extends DrawnTheme {
 		if (!part.isEnabled) {
 			return Look.bare(ink(part, DISABLED_TEXT)).round(Corners.all(corner));
 		}
-		return touched(isActive(part) ? plate(part, ACTIVE_FILL, ON_ACTIVE, corner) : Look.bare(ink(part, TEXT)).round(Corners.all(corner)), part);
+		Look look = isActive(part) ? plate(part, ACTIVE_FILL, ON_ACTIVE, corner) : Look.bare(ink(part, TEXT)).round(Corners.all(corner));
+		return touched(look.withQuiet(ink(part, isActive(part) ? ON_ACTIVE_QUIET : QUIET)), part);
 	}
 
 	public override Look row(Part part) {
@@ -359,12 +367,11 @@ public class SanJose extends DrawnTheme {
 	}
 
 	public override Look message(Part part) {
-		bool hasFailed = part.isWrong || part.role == Role.Danger;
-		return plate(part, hasFailed ? NEGATIVE_FILL : POSITIVE_FILL, ON_COLOR, 10.0).shadowed(self.depth(part, true));
+		return meant(part, 10.0).shadowed(self.depth(part, true));
 	}
 
 	public override Look badge(Part part) {
-		return plate(part, FILL, TEXT, 7.0).bordered(contrastLine(part));
+		return meant(part, 7.0);
 	}
 
 	/// A menu comes from four points nearer to what opened it, a dialog rises, and a message and a floating bar come from below the edge.
@@ -410,15 +417,25 @@ public class SanJose extends DrawnTheme {
 		}
 	}
 
-	public override TextStyle text(Font role, TextUse use, Part part) {
+	/// The label of a button that commits something is bold, and that of a tool is medium. A menu has medium labels too.
+	public override TextStyle text(Piece piece, Font role, TextUse use, Part part) {
 		if (use == TextUse.Reading && role == Font.Body) {
 			return self.regular(16.0, 24.0);
 		}
+		if (role == Font.Caption || piece == Piece.Tooltip || piece == Piece.Badge) {
+			return self.regular(part.isTouched ? 14.0 : 12.0, part.isTouched ? 18.0 : 16.0);
+		}
 		switch (role) {
-			case Font.Caption:
-				return self.regular(12.0, 16.0);
 			case Font.Body, Font.Subheadline:
-				return part.isTouched ? self.regular(17.0, 22.0) : self.regular(14.0, 18.0);
+				f64 size = labelSize(part);
+				f64 line = size + 4.0;
+				if (piece == Piece.Header || piece == Piece.Button && part.role != Role.Quiet || piece == Piece.Row && part.place == Place.Sidebar && part.isOn) {
+					return self.bold(size, line);
+				}
+				if (piece == Piece.Button || piece == Piece.MenuItem || piece == Piece.Picker || piece == Piece.Segment) {
+					return TextStyle(self.sans, size, line, 520.0, -0.0173, 0.0424);
+				}
+				return self.regular(size, line);
 			case Font.Headline:
 				return self.bold(16.0, 20.0);
 			case Font.Title:
@@ -429,7 +446,7 @@ public class SanJose extends DrawnTheme {
 	}
 
 	/// Outlines with round ends. Only a state is filled, such as a heart that somebody likes.
-	public override Glyph glyph(IconKind icon, Part part) {
+	public override Glyph glyph(Piece piece, IconKind icon, Part part) {
 		f64 size = part.scale == Scale.Small ? 16.0 : part.scale == Scale.Large ? 20.0 : 18.0;
 		return Glyph(icon, size, GlyphForm.Outline, 1.5 * size / 20.0, 20.0);
 	}
@@ -459,13 +476,14 @@ public class SanJose extends DrawnTheme {
 		return isHeld ? Look.bare(ink(part, TEXT)).round(Corners.all(corner)) : plate(part, FILL, TEXT, corner).bordered(contrastLine(part));
 	}
 
-	/// The box of a field. A field that has the keys gets a dark line.
+	/// The box of a field. One that has the keys gets a dark line, and a ring too if the person came to it with the keyboard.
 	private Look box(Part part, f64 corner) {
 		if (!part.isEnabled) {
 			return plate(part, CONTENT, DISABLED_TEXT, corner).bordered(firm(part, DISABLED_LINE));
 		}
 		Tone line = part.isWrong ? NEGATIVE : part.isFocused ? ACTIVE_CHOSEN : part.isHovered || part.isPressed || part.isTarget ? ACTIVE_LINE : LINE;
-		return plate(part, CONTENT, TEXT, corner).bordered(firm(part, line));
+		Look look = plate(part, CONTENT, TEXT, corner).bordered(firm(part, line)).withQuiet(ink(part, QUIET));
+		return part.isFocusFromKeys ? ringed(look, part) : look;
 	}
 
 	/// The chosen one has a short bar before it and no ground.
@@ -478,14 +496,15 @@ public class SanJose extends DrawnTheme {
 		return touched(part.isOn ? look.lined(Edge(ink(part, CHOSEN), FIRM, span = EdgeSpan.Start, inset = inset)) : look, part);
 	}
 
-	/// Selected rows beside each other are one shape, so only its outer corners are round.
+	/// Selected rows beside each other are one shape: only its outer corners are round, and no line is between them.
 	private Look tableRow(Part part) {
 		Look look = Look.bare(ink(part, !part.isEnabled ? DISABLED_TEXT : part.isOn ? STRONG : SECONDARY));
 		if (part.isOn) {
 			f64 above = part.isOnBefore ? 0.0 : 5.0;
 			f64 below = part.isOnAfter ? 0.0 : 5.0;
 			look.ground = Paint.flat(faded(part.color(ACCENT), part.isHovered || part.isPressed ? SELECTED_HOVERED_ROW : SELECTED_ROW));
-			return ringed(look.round(Corners(above, above, below, below)).bordered(Edge(ink(part, ACCENT), 1.0)), part);
+			EdgeSpan span = part.isOnBefore && part.isOnAfter ? EdgeSpan.Sides : part.isOnBefore ? EdgeSpan.NoTop : part.isOnAfter ? EdgeSpan.NoBottom : EdgeSpan.All;
+			return ringed(look.round(Corners(above, above, below, below)).bordered(Edge(ink(part, ACCENT), 1.0, span = span)), part);
 		}
 		if (part.isTarget) {
 			look.ground = Paint.flat(faded(part.color(ACCENT), SELECTED_ROW));
@@ -536,6 +555,12 @@ f64 heightOf(Part part) {
 	return part.isTouched ? height * 1.25 : height;
 }
 
+/// The size of a label, which grows with its control. Those for a finger are a fifth larger.
+f64 labelSize(Part part) {
+	f64 size = part.scale == Scale.Small ? 12.0 : part.scale == Scale.Large ? 16.0 : 14.0;
+	return part.isTouched ? Math.round(size * 1.2) : size;
+}
+
 /// The corner of a tool or a field, which grows a little with its height.
 f64 cornerOf(Part part) {
 	return part.height <= 20.0 ? 6.0 : part.height <= 24.0 ? 7.0 : part.height <= 32.0 ? 8.0 : part.height <= 40.0 ? 9.0 : 10.0;
@@ -547,6 +572,22 @@ Paint ink(Part part, Tone tone) {
 
 Look plate(Part part, Tone ground, Tone text, f64 corner) {
 	return Look.on(ink(part, ground), ink(part, text), corner);
+}
+
+/// The ground of a message or a badge, whose color says what it's about.
+Look meant(Part part, f64 corner) {
+	switch (part.meaning) {
+		case Meaning.None:
+			return plate(part, NEUTRAL_FILL, ON_COLOR, corner);
+		case Meaning.Info:
+			return plate(part, ACCENT_FILL, ON_COLOR, corner);
+		case Meaning.Done:
+			return plate(part, POSITIVE_FILL, ON_COLOR, corner);
+		case Meaning.Warning:
+			return plate(part, NOTICE_FILL, ON_NOTICE, corner);
+		case Meaning.Failed:
+			return plate(part, NEGATIVE_FILL, ON_COLOR, corner);
+	}
 }
 
 Edge firm(Part part, Tone tone) {
