@@ -185,18 +185,18 @@ i32 main(Vector<string> args) {
 BESIDE = """import Library.Commands.Commands;
 import Library.Core.Collections.Handle;
 import Library.Core.Reactive.{Selection, State, StateList};
-import Library.Geometry.{Point, Rect};
+import Library.UI.Inspection;
 import Library.UI.Items.{Item, ItemLayout};
 import Library.UI.Tree.Session;
 import Library.UI.View.{UI, View};
 
-/// What a person sees at a point: the text of a row, or the title of a button.
+/// What a person sees at a point: the text of a row, the title of a button, or else what kind of node it is.
 string at(UISession session, f64 x, f64 y) {
 	Handle<View> node = session.host.hitTest(x, y);
 	if (node.isNone) { return "no node"; }
 	string text = session.tree.textOf(node);
 	string title = session.tree.titleOf(node);
-	return !text.isEmpty ? text : !title.isEmpty ? title : "nothing";
+	return !text.isEmpty ? text : !title.isEmpty ? title : f"{session.tree.kindOf(node)}";
 }
 
 void press(UISession session, f64 x, f64 y) {
@@ -215,25 +215,29 @@ void main() {
 		State<bool> isOpen = State(false);
 		View count = UI.button(session.commands.action("count", "Count", () => { counted += 1; })).height(40.0);
 		View more = UI.popover(UI.label("more").height(60.0), isOpen);
-		View list = UI.items<string>(rows, (row) => UI.label(row.value), ItemLayout.Rows(24.0), selection = chosen).height(200.0);
-		View notes = UI.scroll(UI.column([UI.label("notes").height(20.0), more, UI.label("the end").height(900.0)], gap = 0.0)).height(50.0);
+		View list = UI.items<string>(rows, (row) => UI.label(row.value), ItemLayout.Rows(24.0), selection = chosen);
+		View notes = UI.scroll(UI.column([UI.label("notes").height(20.0), more, UI.label("the end").height(900.0)], gap = 0.0));
 		UI.window("Songs", 400, 600).body(UI.column([count, list, UI.label("below").height(100.0), notes], gap = 0.0)).mount(session.host);
 		session.sync();
-		Console.print(f"at first: {at(session, 20.0, 30.0)}, {at(session, 20.0, 55.0)}, {at(session, 20.0, 250.0)}");
+		// The list has 40 to 270, what is below it 270 to 370, and the notes 370 to 600.
+		Console.print(f"at first: {at(session, 20.0, 30.0)}, {at(session, 20.0, 55.0)}, {at(session, 20.0, 290.0)}");
 		for (i64 i = 0; i < 10; i += 1) {
 			session.dispatchEvent(UISyntheticEvent.Scroll(list.handle, 0.0, 47.0));
 			session.sync();
 		}
-		Console.print(f"scrolled: {at(session, 20.0, 30.0)}, {at(session, 20.0, 55.0)}, {at(session, 20.0, 250.0)}, below the notes {at(session, 20.0, 395.0)}");
+		Console.print(f"scrolled: {at(session, 20.0, 30.0)}, {at(session, 20.0, 55.0)}, {at(session, 20.0, 290.0)}");
 		press(session, 20.0, 30.0);
 		Console.print(f"a press above: counted {counted}, selected {chosen.length}");
 		press(session, 20.0, 55.0);
 		Console.print(f"a press on a row: counted {counted}, selected {chosen.length}");
-		// What opens over the window goes beyond the view that it belongs to.
+		// What opens over the window goes beyond the view that it belongs to, and the content of that view doesn't.
 		isOpen.value = true;
+		session.dispatchEvent(UISyntheticEvent.Scroll(notes.handle, 0.0, 40.0));
 		session.sync();
-		Rect over = session.host.layout.frame.rectOf(session.tree, more.handle) || Rect();
-		Console.print(f"a popover: {over.bottom > 390.0}, {at(session, over.x + 20.0, over.bottom - 20.0)}");
+		Console.print(f"above the notes: {at(session, 20.0, 360.0)}");
+		isOpen.value = false;
+		session.sync();
+		Console.print(f"without the popover: {at(session, 20.0, 360.0)}");
 	} finally { session.close(); }
 }
 """
@@ -492,8 +496,8 @@ void main() {
     def test_a_press_beside_a_list_goes_to_what_a_person_sees_there(self):
         """A list has rows above and below what it shows, so that a scroll shows no gap. None of them takes what is meant for a neighbor."""
         self.assertEqual(self.lines(BESIDE, UI), [
-            "at first: Count, row 0, below", "scrolled: Count, row 20, below, below the notes nothing",
-            "a press above: counted 1, selected 0", "a press on a row: counted 1, selected 1", "a popover: true, more"])
+            "at first: Count, row 0, below", "scrolled: Count, row 20, below",
+            "a press above: counted 1, selected 0", "a press on a row: counted 1, selected 1", "above the notes: ControlKind.Popover", "without the popover: below"])
 
     def test_a_log_follows_its_end_only_while_the_reader_is_there(self):
         self.assertEqual(self.lines(LOG, UI), ["at the end: line 40 to line 49", "scrolled back: line 20 to line 29", "one more line: line 20 to line 29",
