@@ -373,7 +373,6 @@ class View {
 		for (i64 i = self.isAtStart && !self.keys.isEmpty ? list.placeOf(self.keys[0]) - 1 : -1; i >= 0 && self.isAtStart; i -= 1) {
 			self.isAtStart = list[i] % parts != 0;
 		}
-		if (wrong == "" && !all.isRunning && self.keys.length != Math.min(all.length, ROOM)) { wrong = f"it shows {self.keys.length} of {all.length}"; }
 		return wrong == "" ? "" : f"{wrong}: {self.log}";
 	}
 
@@ -448,13 +447,17 @@ void main() {
 						if (kind == 1) { list.move(some, random.nextRange(0, list.length + 1)); } else if (kind == 2) { list.insert(Math.max(0, list.placeOf(view.keys[0])), 0); } else { for each in views { each.beforeRemoval(list, some); } list.remove(some); }
 					}
 				}
-				bindings.runChanged();
+				i64 ran = bindings.runChanged();
 				frames += 1;
 				bool isRunning = shown.isRunning;
 				partial += isRunning ? 1 : 0;
-				settled += isRunning ? 0 : 1;
+				settled = isRunning || ran > 0 ? 0 : settled + 1;
 			}
 			if (settled < 2) { wrong.push(f"turn {turn} never ends"); }
+			// Asking whether the filter runs can bring it to its end. The views hear of that, so it's settled once none of them asks again.
+			for view in views {
+				if (wrong.isEmpty && view.keys.length != Math.min(shown.length, ROOM)) { wrong.push(f"after turn {turn} it shows {view.keys.length} of {shown.length}"); }
+			}
 		}
 	}
 	for each in wrong { Console.print(each); }

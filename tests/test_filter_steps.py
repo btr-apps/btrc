@@ -1,8 +1,13 @@
 """The rows that views of a filter get, compared after every step with those of a plain loop.
 
 What the clock and the other threads decide comes from a seed here: when the time of a frame is over, in which order the threads
-look at their parts, when the main thread hears of it, and which view asks first. So a wrong row comes back with its seed."""
+look at their parts, when the main thread hears of it, and which view asks first. So a wrong row comes back with its seed.
 
+The seeds are the numbers from 1 on. Each is a program run of its own with 80 filters, which needs some seconds. BTRC_FILTER_SEEDS="87" runs
+that one alone, and after a change to the filter BTRC_FILTER_SEEDS="$(seq -s ' ' 200)" is worth its time: 8 seeds were right when 2 of 200
+weren't."""
+
+import os
 import re
 import shutil
 import subprocess
@@ -14,6 +19,8 @@ from unittest import mock
 
 import test_stdlib_ui
 from btrc import manifest
+
+SEEDS = [int(seed) for seed in os.environ.get("BTRC_FILTER_SEEDS", "1 2 3 4 5 6 7 8").split()]
 
 # Goes to the end of FilteredRows.btrc.
 STEPS = """
@@ -238,7 +245,6 @@ class View {
 		self.isAtStart = self.keys.isEmpty ? self.isAtStart : self.place.first == 0 && self.nextRow(list, parts, 0) == list.placeOf(self.keys[0]);
 		self.isSure = !all.isRunning;
 		self.hasScrolled = false;
-		if (wrong == "" && !all.isRunning && self.keys.length != Math.min(all.length, ROOM)) { wrong = f"it shows {self.keys.length} of {all.length}"; }
 		string what = f"{wrong}, asked for {asked}, got {first} of {length}";
 		return wrong == "" ? "" : what;
 	}
@@ -328,17 +334,22 @@ void main() {
 					if (!views[number].keys.isEmpty) { did = f"{did} {number}: {change(steps, list, views[number], views)}"; }
 				}
 				i64 first = steps.next(views.length);
+				i64 ran = 0;
 				string firsts = "";
 				for (i64 i = 0; i < views.length; i += 1) {
 					i64 number = (first + i) % views.length;
-					bindings[number].runChanged();
+					ran += bindings[number].runChanged();
 					firsts = f"{firsts} {number}:{views[number].place.first}";
 					if (!steps.wrong.isEmpty) { break; }
 				}
 				if (isLoud || !steps.wrong.isEmpty) { Console.print(f"turn {turn}, frame {frame}, filter {parts.value}, {did},{firsts}"); }
 				partial += shown.isRunning ? 1 : 0;
-				settled += shown.isRunning ? 0 : 1;
+				settled = shown.isRunning || ran > 0 ? 0 : settled + 1;
 				steps.endFrame();
+			}
+			// Asking whether the filter runs can bring it to its end. The views hear of that, so it's settled once none of them asks again.
+			for view in views {
+				if (steps.wrong.isEmpty && view.keys.length != Math.min(shown.length, ROOM)) { steps.wrong.push(f"in the end it shows {view.keys.length} of {shown.length}"); }
 			}
 		}
 	}
@@ -396,7 +407,7 @@ class FilterSteps(test_stdlib_ui.UiProgram):
                 folder, result = self._build_ui_prog(PROGRAM.replace("ROWS", "6000"))
             with folder:
                 self.assertEqual(result.diagnostics, [])
-                for seed in range(1, 9):
+                for seed in SEEDS:
                     with self.subTest(seed=seed):
                         ran = subprocess.run([result.executable, str(seed)], capture_output=True, text=True, timeout=120)
                         self.assertEqual((ran.stdout, ran.stderr),
