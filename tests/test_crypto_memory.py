@@ -19,9 +19,11 @@ import unittest
 from collections.abc import Iterator, Mapping
 from unittest import mock
 
+import manifests
 import real_headers
 import shared_tools
 from shared_tools import without_sanitizer
+from test_crypto_stack import compiler as with_options
 from test_net_limits import KILL_AFTER, LimitsTestCase, peer
 from test_stdlib_tls import _find_openssl3
 
@@ -224,20 +226,20 @@ void main() {
 """
 
 
-# Does what the first argument says, says that it is ready, and stays until it is killed, so that its memory can be read.
+# Does what the first argument says, says that it is ready, and stays until its input ends, so that its memory can be read.
 SECRETS = """import Library.Core.Memory.Runtime;
 import Library.Crypto.X509Key;
 import Library.Net.{IPAddr, SocketAddr, TCP, TLS, TLSConfig, TLSServer, TLSWireTable};
-import Library.Core.Time.Clock;
 import Library.System.{File, Terminal};
 
 void stay() {
+	string mark = f"this program was asked to {Runtime.arg(1)}";
 	Stdio.writeStdout("ready\\n");
-	Clock.sleepMillis(60000);
+	Stdio.readStdin(1);
+	Console.print(mark);
 }
 
-/// Reads the private key in `path` as the documentation says, and wipes the text.
-X509PrivateKey readKey(string path) {
+MemoryRange<u8> readFile(string path) {
 	MemoryRange<u8> text = MemoryRange.allocate<u8>(File.info(path).size);
 	File file = File.openRead(path);
 	try {
@@ -248,12 +250,18 @@ X509PrivateKey readKey(string path) {
 	} finally {
 		file.close();
 	}
+	return text;
+}
+
+/// Reads the private key in `path` as the documentation says, and wipes the text.
+X509PrivateKey readKey(string path) {
+	MemoryRange<u8> text = readFile(path);
 	X509PrivateKey key = X509PrivateKey.parsePEMBytes(text);
 	text.wipe();
 	return key;
 }
 
-/// Keeps the key in `path` until this is killed.
+/// Keeps the key in `path` until the input ends.
 void holdKey(string path) {
 	X509PrivateKey key = readKey(path);
 	stay();
@@ -294,13 +302,15 @@ void echo(string step, bool isServer, i64 length) {
 			filled += stream.read(text.sliceFrom(filled));
 		}
 		stream.writeAll(text);
-		text.wipe();
+		if (step != "left") {
+			text.wipe();
+		}
 		if (step == "renewed") {
 			stream.requestKeyUpdate();
 			stream.writeText("!");
 			stream.read(MemoryRange.allocate<u8>(1));
 		}
-		if (step != "closed") {
+		if (step != "closed" && step != "left") {
 			stay();
 		}
 	} finally {
@@ -326,6 +336,9 @@ void main() {
 	string step = Runtime.arg(1);
 	if (step == "hold") {
 		holdKey(Runtime.arg(2));
+	} else if (step == "leave") {
+		readFile(Runtime.arg(2));
+		stay();
 	} else if (step == "drop" || step == "use") {
 		useKey(Runtime.arg(2), step == "use");
 		stay();
@@ -336,10 +349,10 @@ void main() {
 """
 
 
-# Makes a key, uses it, and lets go of it as the first argument says. Then it says that it is ready and stays until it is killed.
+# Makes a key, uses it, and wipes it or lets go of it as the first argument says. Then it says that it is ready and stays until its input ends.
 FREED = """import Library.Core.Memory.Runtime;
-import Library.Core.Time.Clock;
 import Library.Crypto.Poly1305;
+import Library.System.Terminal;
 
 /// The same bytes as `freed_key` in the test. The program doesn't have them before it makes them.
 u8 keyByte(i64 seed, i64 at) {
@@ -362,6 +375,13 @@ u64 sum(MemoryRange<u8> bytes) {
 	return total;
 }
 
+void stay(u64 total) {
+	string mark = f"this program was asked to {Runtime.arg(1)}";
+	Console.printError(f"ready {total}");
+	Stdio.readStdin(1);
+	Console.printError(mark);
+}
+
 u64 variable(i64 seed) {
 	u8[32] key = [0; 32];
 	for (i64 at = 0; at < 32; at += 1) {
@@ -370,6 +390,25 @@ u64 variable(i64 seed) {
 	u64 total = sum(@memoryRange(key));
 	@memoryRange(key).wipe();
 	return total;
+}
+
+u64 range(i64 seed, bool wipes) {
+	MemoryRange<u8> key = made(seed);
+	u64 total = sum(key);
+	if (wipes) {
+		key.wipe();
+	}
+	return total;
+}
+
+/// Stays while the program still has the key's memory.
+void hold(i64 seed, bool wipes) {
+	MemoryRange<u8> key = made(seed);
+	u64 total = sum(key);
+	if (wipes) {
+		key.wipe();
+	}
+	stay(total);
 }
 
 /// An object that has the key inside it, and wipes itself when it ends.
@@ -381,30 +420,28 @@ Poly1305 authenticator(i64 seed) {
 	return mac;
 }
 
-u64 run(string how, i64 seed) {
-	if (how == "variable") {
-		return variable(seed);
-	}
-	if (how == "object") {
-		authenticator(seed);
-		return 0;
-	}
-	MemoryRange<u8> key = made(seed);
-	u64 total = sum(key);
-	if (how == "range") {
-		key.wipe();
-	}
-	return total;
-}
-
 void main() {
 	string how = Runtime.arg(1);
 	i64 seed = Runtime.arg(2).parseI64() || 0;
-	Poly1305? living = how == "living object" ? authenticator(seed) : null;
-	u64 total = living == null ? run(how, seed) : 0;
-	Console.printError(f"ready {total}");
-	Clock.sleepMillis(60000);
-	living?.wipe();
+	u64 total = 0;
+	if (how == "held" || how == "held and wiped") {
+		hold(seed, how == "held and wiped");
+		return;
+	}
+	if (how == "living object") {
+		Poly1305 living = authenticator(seed);
+		stay(0);
+		living.wipe();
+		return;
+	}
+	if (how == "object") {
+		authenticator(seed);
+	} else if (how == "variable") {
+		total = variable(seed);
+	} else {
+		total = range(seed, how == "range");
+	}
+	stay(total);
 }
 """
 
@@ -415,17 +452,22 @@ def freed_key(seed: int) -> bytes:
 
 @contextlib.contextmanager
 def memory(command: list[object], stream: str) -> Iterator[bytes]:
-    """What a program has in its memory when it says on `stream` that it is ready."""
-    child = subprocess.Popen([*map(str, command)], **{stream: subprocess.PIPE})
+    """What a program has in its memory when it says on `stream` that it is ready. What isn't in there says something only if the memory
+    was read, so the program holds a mark that has to be."""
+    child = subprocess.Popen([*map(str, command)], stdin=subprocess.PIPE, **{stream: subprocess.PIPE})
     try:
         said = getattr(child, stream).readline()
         if not said.startswith(b"ready"):
             raise AssertionError(said)
-        yield shared_tools.memory_of(child)
+        held = shared_tools.memory_of(child)
+        if f"this program was asked to {command[1]}".encode() not in held:
+            raise AssertionError(f"{len(held)} bytes were read, and they aren't the program's memory")
+        yield held
     finally:
         child.kill()
         child.wait()
         getattr(child, stream).close()
+        child.stdin.close()  # on another device the program goes on when this one is killed, which only started it there
 
 
 def expand(secret: bytes, label: str, length: int) -> bytes:
@@ -454,7 +496,8 @@ class TestAllocations(LimitsTestCase):
 @unittest.skipUnless(sys.platform == "linux", "reads another process's memory through /proc")
 class TestNoCompilerRemovesAWipe(LimitsTestCase):
     """A C compiler may leave out a write to memory that nothing reads before it is freed, so a key that was overwritten with zeros can
-    still be there. The keys that nobody wipes show that the search finds them."""
+    still be there. The keys that nobody wipes show that the search finds them. An allocator may overwrite what it
+    gets back, so a wiped key is looked for before that as well."""
 
     def test_a_wiped_key_is_gone(self) -> None:
         for compiler, options in (("gcc", "-O2"), ("gcc", "-O3"), ("gcc", "-O3 -flto"), ("clang", "-O2"), ("clang", "-O3")):
@@ -463,23 +506,26 @@ class TestNoCompilerRemovesAWipe(LimitsTestCase):
                 if found is None:
                     raise real_headers.missing(self.id(), compiler)
                 name = re.sub(r"\W", "", f"Freed{compiler}{options}")
-                script = self.tmp / f"{name}.sh"
-                script.write_text(f'#!/bin/sh\nexec {found} "$@" {options}\n')
-                script.chmod(0o755)
-                with mock.patch.dict(os.environ, {"BTRC_CC": str(script)}):
+                with mock.patch.dict(os.environ, with_options(self.tmp, found, options)):
                     program = self.build(name, FREED, profile="release")
                 key = freed_key(5)
                 # Poly1305 keeps the second half of its key as four words of 32 bits in numbers of 64.
                 forms = {at: key[at:at + 8] for at in range(0, 32, 8)} | {f"word {at}": key[at:at + 4] + bytes(4) + key[at + 4:at + 8] for at in (16, 24)}
                 left = {}
-                for how in ("kept", "range", "variable", "living object", "object"):
+                for how in ("held", "held and wiped", "kept", "range", "variable", "living object", "object"):
                     with memory([program, how, 5], "stderr") as held:
                         left[how] = [form for form, part in forms.items() if part in held]
-                self.assertEqual(left, {"kept": [0, 8, 16, 24], "range": [], "variable": [], "living object": ["word 16", "word 24"], "object": []})
+                if manifests.here() != "linux":  # other allocators overwrite some of what they get back
+                    left["kept"] = [0, 8, 16, 24]
+                self.assertEqual(left, {"held": [0, 8, 16, 24], "held and wiped": [], "kept": [0, 8, 16, 24], "range": [], "variable": [],
+                                        "living object": ["word 16", "word 24"], "object": []})
 
 
 @unittest.skipUnless(sys.platform == "linux", "reads another process's memory through /proc")
 class TestSecretsAreWiped(LimitsTestCase):
+    """The program gives no memory back, so what it has let go of is there as it left it. A key's text and a message that it doesn't wipe
+    show that the search finds them."""
+
     maxDiff = None
 
     @classmethod
@@ -489,7 +535,8 @@ class TestSecretsAreWiped(LimitsTestCase):
         cls.openssl = _find_openssl3()
         if cls.openssl is None:
             raise unittest.SkipTest("needs OpenSSL 3 to make keys")
-        cls.program = cls.build("Secrets", SECRETS)
+        with shared_tools.nothing_given_back(cls.tmp):
+            cls.program = cls.build("Secrets", SECRETS)
 
     def ossl(self, *arguments: object) -> str:
         return subprocess.run([self.openssl, *map(str, arguments)], check=True, capture_output=True, text=True, timeout=60).stdout
@@ -519,10 +566,12 @@ class TestSecretsAreWiped(LimitsTestCase):
                 text = {f"text {line} {at}": body[at:at + 24].encode() for line, body in enumerate(file.read_text().split("\n")[1:-2])
                         for at in range(0, len(body) - 23, 8)}
                 with self.subTest(file.name):
+                    with self.ready("leave", file) as held:
+                        self.assertEqual([what for what, part in text.items() if part not in held], [])
                     with self.ready("hold", file) as held:
                         self.assertTrue(any(part in held for part in secret.values()))
                         self.assert_gone(text, held, "hold")
-                    for step in ("drop", "use"):  # signing uses freed memory again, so that alone wouldn't show what reading leaves there
+                    for step in ("drop", "use"):
                         with self.ready(step, file) as held:
                             self.assert_gone({**text, **secret}, held, step)
 
@@ -558,16 +607,18 @@ class TestSecretsAreWiped(LimitsTestCase):
                 if name.endswith("_0"):
                     secrets[f"{name} next"] = after = expand(secret, "traffic upd", len(secret))
                     self.assertEqual(secrets.pop(f"{name[:-1]}N", after), after)
+        self.assertEqual(len(secrets), 11)  # five from the log, a key for each but the exporter's, and what comes next for two
         return held, secrets, text
 
     def test_a_tls_connection_leaves_nothing(self) -> None:
         handshake = ("CLIENT_HANDSHAKE_TRAFFIC_SECRET", "SERVER_HANDSHAKE_TRAFFIC_SECRET")
+        held, _, text = self.session("left", "client", 0x1301, 100)
+        self.assertIn(text, held)
         for role in ("client", "server"):
             for suite in (0x1301, 0x1302, 0x1303):
                 for length in (100, 40000):
                     with self.subTest(role=role, suite=hex(suite), length=length):
                         held, secrets, _ = self.session("open", role, suite, length)
-                        self.assertEqual(len(secrets), 11)  # five from the log, a key for each but the exporter's, and what comes next for two
                         self.assertTrue(all(secrets[name] in held for name in ("CLIENT_TRAFFIC_SECRET_0", "SERVER_TRAFFIC_SECRET_0", "EXPORTER_SECRET")))
                         self.assert_gone(parts({name: secret for name, secret in secrets.items() if name.startswith(handshake)}), held, "open")
                         held, secrets, _ = self.session("renewed", role, suite, length)
