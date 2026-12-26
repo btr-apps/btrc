@@ -130,7 +130,7 @@ class DomBackend implements IUIBackend {
 				DomPeer? peer = self.peers.valueAt(slot);
 				if (peer != null) {
 					// The first views were made before anyone could ask the session about them.
-					self.showUse(session.host, self.peers.handleAt(slot), peer);
+					self.showUse(session.host, self.peers.handleAt(slot), peer, peer.rect.x || 0.0);
 					self.showPlace(session.host, self.peers.handleAt(slot), peer);
 				}
 			}
@@ -488,10 +488,7 @@ class DomBackend implements IUIBackend {
 		}
 		UISession? session = self.session;
 		if (peer.rect == null && session != null) {
-			self.showUse(session.host, handle, peer);
-			if (peer.kind == ControlKind.Label && self.endsRow(session.host.tree, handle, x)) {
-				Element_setAttribute(peer.element, "data-end", "");
-			}
+			self.showUse(session.host, handle, peer, x);
 		}
 		if (peer.kind == ControlKind.Row && session != null) {
 			self.showLine(session.host.tree, handle, peer);
@@ -540,7 +537,8 @@ class DomBackend implements IUIBackend {
 
 	/// Tells the browser how a person uses `node`. A view that a finger drags or zooms gets the moves of the finger, which would scroll the
 	/// page or zoom it otherwise. Tab stops at a drawing that does something. The button that opens a row has the name of what is beside it.
-	private void showUse(ControlHost host, Handle<View> node, DomPeer peer) {
+	/// A label at `x` can be the value of a setting.
+	private void showUse(ControlHost host, Handle<View> node, DomPeer peer, f64 x) {
 		if (!peer.isCover && host.tree.coversWindow(node)) {
 			self.makeCover(node, peer);
 		}
@@ -563,6 +561,8 @@ class DomBackend implements IUIBackend {
 			if (opened != null && host.tree.ariaLabelOf(node).isEmpty) {
 				Element_setAttribute(peer.element, "aria-labelledby", Element_id(opened.element));
 			}
+		} else if (peer.kind == ControlKind.Label && self.endsRow(host.tree, node, x)) {
+			Element_setAttribute(peer.element, "data-end", "");
 		}
 	}
 

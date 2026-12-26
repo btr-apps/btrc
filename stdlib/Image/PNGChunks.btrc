@@ -19,16 +19,25 @@ enum PNGChunkType : u32 { IHDR = 0x49484452, PLTE = 0x504C5445, IDAT = 0x4944415
 /// The largest color profile read from an `iCCP` chunk (`16` MiB).
 const i64 PNG_MAX_PROFILE_BYTES = 16777216;
 
-/// Writes one chunk with its length and checksum.
-void writePNGChunk(ByteWriter out, PNGChunkType chunkType, const MemoryRange<u8> payload) {
-	if (payload.length > PNG_MAX_CHUNK_BYTES) {
+/// Writes one chunk with its length and checksum. Its data is `payload` with some bytes before and after it.
+void writePNGChunk(ByteWriter out, PNGChunkType chunkType, const MemoryRange<u8> payload, const MemoryRange<u8> before = MemoryRange.allocate<u8>(0), const MemoryRange<u8> after = MemoryRange.allocate<u8>(0)) {
+	i64 length = before.length + payload.length + after.length;
+	if (length > PNG_MAX_CHUNK_BYTES) {
 		throw FormatError("PNG: chunk payload exceeds 2^31 - 1 byte limit");
 	}
-	i64 start = out.length;
-	out.write(PNGChunkHeader(u32(payload.length), u32(chunkType)));
-	out.writeBytes(payload);
+	out.write(PNGChunkHeader(u32(length), u32(chunkType)));
 	// The checksum is of the name and the data.
-	out.writeU32BE(CRC32.compute(out.toMemoryRange().sliceFrom(start + 4)));
+	MemoryRange<u8> name = MemoryRange.allocate<u8>(4);
+	Bytes.writeU32BE(name, 0, u32(chunkType));
+	CRC32 checksum = CRC32();
+	checksum.update(name);
+	checksum.update(before);
+	checksum.update(payload);
+	checksum.update(after);
+	out.writeBytes(before);
+	out.writeBytes(payload);
+	out.writeBytes(after);
+	out.writeU32BE(checksum.finish());
 }
 
 /// What PNG's fifth filter predicts a byte from: the one to the left, above, or left above that is closest to their gradient.

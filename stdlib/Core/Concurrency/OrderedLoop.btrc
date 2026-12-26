@@ -1,0 +1,95 @@
+//! OrderedLoop: makes values on all processors and gives them out in order, which `Parallel.inOrder` stands for.
+
+import Library.Core.Collections.Handle;
+import Library.Core.Concurrency.{BlockingQueue, JobQueue, Thread};
+import Library.Core.IError;
+import Library.Core.Math;
+import Library.Core.Vector;
+
+/// How many values can be in the making or wait for their turn, for each processor.
+const i64 AHEAD = 2;
+
+/// What a thread has made, or that it couldn't.
+class OrderedValue<T> {
+	i64 number;
+	T? value;
+
+	@send OrderedValue(i64 number) {
+		self.number = number;
+		self.value = null;
+	}
+
+	/// Leaves `value` null if `make` throws.
+	@send void fill(@send Function<T(i64)> make) {
+		try {
+			self.value = make(self.number);
+		} catch (IError forTheCaller) {}
+	}
+}
+
+/// One loop.
+class OrderedLoop<T> {
+	private const @send Function<T(i64)> make;
+	private const JobQueue<i64> jobs;
+	private const BlockingQueue<OrderedValue<T>> made;
+	/// The jobs and the values of the next numbers, each at its number modulo `ahead`.
+	private const i64 ahead;
+	private Vector<Handle<i64>> waiting = [];
+	private Vector<OrderedValue<T>?> ready = [];
+
+	OrderedLoop(@send Function<T(i64)> make) {
+		i64 ahead = Thread.cpuCount() * AHEAD;
+		BlockingQueue<OrderedValue<T>> made = BlockingQueue<OrderedValue<T>>();
+		self.ahead = ahead;
+		self.make = make;
+		self.made = made;
+		self.jobs = JobQueue<i64>(JobGroup(), ahead, (i64 number, RunningJob _job) => {
+			OrderedValue<T> value = OrderedValue<T>(number);
+			value.fill(make);
+			made.push(value);
+		});
+		for (i64 i = 0; i < ahead; i += 1) {
+			self.waiting.push(Handle<i64>());
+			self.ready.push(null);
+		}
+	}
+
+	/// When it returns, nothing calls `make` any more, also after an error.
+	void run(i64 count, Function<void(T)> take) {
+		i64 begun = 0;
+		try {
+			for (i64 next = 0; next < count; next += 1) {
+				for (; begun < Math.min(count, next + self.ahead); begun += 1) {
+					self.waiting[begun % self.ahead] = self.jobs.add(begun, JobPriority.Background);
+				}
+				take(self.valueOf(next));
+			}
+		} finally {
+			self.jobs.close();
+		}
+	}
+
+	/// The value with this number. If no thread has begun with it, this one makes it. So the loop ends also when all threads are busy with
+	/// something else, or wait for loops of their own.
+	private T valueOf(i64 number) {
+		i64 at = number % self.ahead;
+		if (self.ready[at] == null && !self.jobs.cancel(self.waiting[at])) {
+			while (self.ready[at] == null) {
+				OrderedValue<T>? made = self.made.pop();
+				if (made != null) {
+					self.ready[made.number % self.ahead] = made;
+				}
+			}
+		}
+		OrderedValue<T>? made = self.ready[at];
+		self.ready[at] = null;
+		if (made != null) {
+			T? value = made.value;
+			if (value != null) {
+				return value;
+			}
+		}
+		// Nobody has begun with it, or it has failed. Then the caller gets the error itself from here.
+		return self.make(number);
+	}
+}

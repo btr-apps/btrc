@@ -84,8 +84,6 @@ string sharpOf(Ink ink) {
 
 /// How a button, a picker and a field look in a browser that paints them as plain boxes. They stay its own controls, with its menu of a
 /// picker. Safari has the ones of the system, so they stay as they are, and so do all of them where a person has forced the colors.
-///
-/// A picker with `base-select` is as wide as what is chosen. So it's measured without, as wide as its widest option.
 string boxRules() {
 	string box = ":is(button.n:not(.disclosure),select.n,input.n:is([type=text],[type=search]))";
 	string pressed = ":is(button.n:not(.disclosure),select.n)";
@@ -97,9 +95,10 @@ string boxRules() {
 		// The shade lies over the background, which can also be one of the app.
 		f"@media (hover:hover)\{{pressed}:enabled:hover\{box-shadow:inset 0 0 0 100vmax color-mix(in srgb,var(--ink3) 5%,transparent)\}\}",
 		f"{pressed}:enabled:active\{box-shadow:inset 0 0 0 100vmax color-mix(in srgb,var(--ink3) 12%,transparent)\}",
-		"input.n:is([type=text],[type=search]){padding:0 8px}select.n{padding:0 4px}",
-		"@supports (appearance:base-select){@media not (pointer:coarse){main select.n{appearance:base-select;min-width:0;min-height:0;padding:0 8px;align-items:center}",
-		"select.n::picker-icon{content:'';width:.4em;height:.4em;margin-inline:auto .15em;border:solid;border-width:0 1.5px 1.5px 0;rotate:45deg;translate:0 -.1em}}}",
+		"input.n:is([type=text],[type=search]){padding:0 8px}",
+		// The two halves of an arrow in the color of the text. `base-select` could draw one too, but with that an arrow key opens the menu.
+		"select.n{appearance:none;-webkit-appearance:none;padding:0 26px 0 8px;background-repeat:no-repeat;background-size:5px 5px;background-position:right 14px center,right 9px center;",
+		"background-image:linear-gradient(45deg,transparent 42%,currentColor 42% 58%,transparent 58%),linear-gradient(135deg,transparent 42%,currentColor 42% 58%,transparent 58%)}",
 		"}}",
 	], "");
 }
@@ -124,7 +123,7 @@ string domSheet() {
 		"html,body{margin:0;height:100%;overflow:hidden;overscroll-behavior:none;font-family:system-ui,sans-serif;-webkit-text-size-adjust:100%;text-size-adjust:100%}",
 		"main,main *,.ruler *{box-sizing:border-box}",
 		"main{position:fixed;inset:0;overflow:clip;contain:strict;-webkit-user-select:none;user-select:none;-webkit-tap-highlight-color:transparent;cursor:default}",
-		".n{position:absolute;margin:0;font-family:inherit;left:calc(var(--x)*1px);top:calc(var(--y)*1px);width:calc(var(--w)*1px);height:calc(var(--h)*1px)}",
+		".n{position:absolute;margin:0;font:inherit;left:calc(var(--x)*1px);top:calc(var(--y)*1px);width:calc(var(--w)*1px);height:calc(var(--h)*1px)}",
 		".n:not([style]){display:none}",
 		"input.n,select.n,button.n{-webkit-user-select:auto;user-select:auto}",
 		"form.n{background:var(--form)}",
@@ -287,7 +286,7 @@ string styleOf(ViewTree tree, Handle<View> node, ControlKind kind, ThemeMode the
 	}
 	if (behind != null) {
 		Ink? role = tree.backgroundInkOf(node);
-		style.append(f"background:{cssPaint(behind, role)};");
+		style.append(f"background-color:{cssPaint(behind, role)};");
 	}
 	if (border != null && width > 0.0) {
 		// An outline takes no room, so what is in the view stays where the layout has put it.

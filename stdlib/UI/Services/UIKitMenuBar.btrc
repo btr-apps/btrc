@@ -93,8 +93,9 @@ class UIKitMenuBar {
 		if (command != null) {
 			var (menu, name) = command;
 			var (canRun, isOn) = menu.stateNow(name);
-			UICommand_setTitle(row, makeNSString(menu.labelOf(name)));
-			UICommand_setAttributes(row, canRun ? 0 : MENU_DISABLED);
+			MenuEntry entry = menu.entryOf(name) || MenuEntry();
+			UICommand_setTitle(row, makeNSString(entry.label));
+			UICommand_setAttributes(row, attributesOf(entry, canRun));
 			UICommand_setState(row, isOn ? MENU_ON : 0);
 		}
 	}
