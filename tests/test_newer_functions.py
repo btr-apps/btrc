@@ -15,6 +15,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
+import header_text  # noqa: E402
 import shared_tools  # noqa: E402, F401
 from native_macos import live_macos  # noqa: E402
 from test_xplat_binder_more import _build_intent_class  # noqa: E402
@@ -106,10 +107,14 @@ class NewerFunctions(unittest.TestCase):
     def test_the_error_names_the_function_and_the_version(self):
         symbols = [f"NSProcessInfo.{name}" for name in ("processInfo", "always", "exact")]
         for target, version, least in (("macos", "macOS 99.1", "14.0"), ("ios", "iOS 98.2", "17.0")):
-            with self.subTest(target=target):
+            with self.subTest(target=target), mock.patch.dict(os.environ, {"BTRC_CC": " ".join(header_text.objc_compiler())}):
                 self.assertEqual([], self.said(self.package(symbols), target))
-                [said] = self.said(self.package([*symbols, "NSProcessInfo.later"]), target)
+                asks = self.package([*symbols, "NSProcessInfo.later"])
+                [said] = self.said(asks, target)
                 self.assertIn(f"'NSProcessInfo.later' needs {version}, and a program can run on a system from {least} on", said)
+                remedy = said[said.index('"NSProcessInfo.later"'):]  # the line that the message gives repairs it
+                (asks / "btrc.toml").write_text((asks / "btrc.toml").read_text() + f"\n[native.bindings.overrides]\n{remedy}\n")
+                self.assertEqual([], self.said(asks, target))
 
     def test_the_rules_for_c_know_the_systems_too(self):
         for target, version, least in (("macos", "macOS 99.1", "14.0"), ("ipados", "iOS 98.2", "17.0"),
