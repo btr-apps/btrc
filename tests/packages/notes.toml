@@ -23,6 +23,11 @@
 "test_stdlib_system_net.TestLibraryNet.test_live_unix_loopback" = "sockets with a path, which only Unix has here"
 "test_stdlib_system_net.TestLibrarySystem.test_tables_error_path_and_env_clock" = "RawPosix, which only Unix has"
 
+# Tests that aren't moved although their programs are literal.
+[stays]
+"test_audio_destructors.DestructorsInside.test_a_plan_that_is_published_while_another_one_is" = "the destructor of its plan changes a static field, which no program with threads may do, and other tests of Audio start threads"
+"test_core_text.RegularExpressions.test_a_search_that_is_kept_allocates_nothing" = "a program that ends right after it has joined a thread can say that C still has the thread's Ending, on a busy computer"
+
 # Tests written by hand in place of one that reads the library's sources, which a moved one can't.
 [written]
 "test_codes.TestCodes.test_every_value_comes_back" = ["ML everyTypeOfNumbersComesBackFromBothFormats", "ML everyTypeOfMetadataComesBack", "Testing everyPhaseComesBackAndHasItsName"]

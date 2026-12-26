@@ -1,0 +1,45 @@
+//! Moved from test_static_fields.FirstUse.
+
+import Library.Core.Error;
+import Library.Testing.Test;
+
+interface INamed { string name(); }
+
+class Row implements INamed {
+	private static Row nothing = Row(3);
+	private static Vector<Row> all = [Row(1), Row(2)];
+	private i64 id;
+	private Row(i64 id) { self.id = id; }
+	public string name() { return f"row {self.id}"; }
+	public static string first() { return f"{Row.all.length} {Row.say(Row.nothing)}"; }
+	static string say(INamed named) { return named.name(); }
+}
+
+struct Cell {
+	public static Vector<Cell> some = [Cell(4)];
+	private i64 id;
+	private Cell(i64 id) { self.id = id; }
+	public i64 now() { return self.id; }
+}
+
+@test void aPrivateConstructorMakesTheValueOfAClassWithAnInterface() {
+	Test.prints(["2 row 3 4"]);
+	Console.print(f"{Row.first()} {Cell.some[0].now()}");
+}
+
+class Table {
+	public static i32 tries = 0;
+	public static Vector<i32> all = [Table.next()];
+	static i32 next() {
+		Table.tries += 1;
+		if (Table.tries < 3) { throw StateError(f"try {Table.tries}"); }
+		return Table.tries;
+	}
+}
+
+@test void aValueThatCannotBeMadeIsTriedAgain() {
+	Test.prints(["try 1", "try 2", "3", "3"]);
+	for (i32 i = 0; i < 4; i += 1) {
+		try { Console.print(f"{Table.all[0]}"); } catch (StateError e) { Console.print(e.message()); }
+	}
+}
