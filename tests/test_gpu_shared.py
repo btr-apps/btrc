@@ -22,10 +22,11 @@ from pathlib import Path
 
 import direct3d
 import gpu_devices
+from gpu_expected import needs_gpu, no_gpu
 from real_headers import REAL_WINDOWS
 from test_gpu import build, verify_dxil, verify_metal_live, verify_spirv
 from test_gpu_math import GpuCase
-from test_stdlib_gpu_faults import find_lavapipe
+from test_stdlib_gpu_faults import vulkan_drivers
 from test_stdlib_gpu_vk_d3d12 import build_d3d12_program, find_cuda_driver, find_wine, find_zig_bin, run_windows_program
 from test_stdlib_gpu_xplat import LANGUAGE, cross_target_sdkroot, find_vulkan_loader, make_gpu_app
 from test_stdlib_gpu_xplat import build as program_builder
@@ -614,8 +615,7 @@ class OnDevices(GpuCase):
     def check(self, ran: subprocess.CompletedProcess, without: dict[str, str] | None = None) -> str:
         """Compares what the program printed and returns the device's name. `without` has what the device says about
         the functions that it can't run."""
-        if "found no GPU" in ran.stderr:
-            self.skipTest(ran.stderr.strip())
+        needs_gpu(ran)
         self.assertEqual((ran.returncode, ran.stderr), (0, ""), ran.stdout)
         device, *lines = ran.stdout.splitlines()
         print(device, file=sys.stderr)
@@ -639,12 +639,12 @@ class OnDevices(GpuCase):
     def test_vulkan(self):
         loader = find_vulkan_loader()
         if loader is None:
-            self.skipTest("found no Vulkan loader")
+            no_gpu("vulkan", "found no Vulkan loader")
         with tempfile.TemporaryDirectory() as folder:
             tmp = Path(folder)
             with cross_target_sdkroot("linux", tmp):
                 executable = self.built_here(tmp, "Vulkan")
-            for driver in (None, *filter(None, [find_lavapipe()])):
+            for driver in vulkan_drivers():
                 with self.subTest(driver=driver or "this computer's"):
                     device = self.check(self.run_linux(executable, loader, **({"VK_DRIVER_FILES": driver} if driver else {})))
                     self.assertEqual("llvmpipe" in device, driver is not None, "another driver ran than the one asked for")
@@ -653,7 +653,7 @@ class OnDevices(GpuCase):
     def test_cuda(self):
         driver = find_cuda_driver()
         if driver is None:
-            self.skipTest("found no NVIDIA driver with CUDA")
+            no_gpu("cuda", "found no NVIDIA driver with CUDA")
         with tempfile.TemporaryDirectory() as folder:
             tmp = Path(folder)
             with cross_target_sdkroot("linux", tmp):
@@ -667,7 +667,7 @@ class OnDevices(GpuCase):
         groups = 100
         made = gpu_devices.run("ptx", path, "Shaders_qWide_qwide", [bytes(16), bytes(8), bytes(4)], groups * 64)
         if made is None:
-            self.skipTest("found no NVIDIA GPU with CUDA")
+            no_gpu("cuda", "found no NVIDIA GPU with CUDA")
         whole, signed, sums = made
         self.assertEqual(struct.unpack("<2Q", whole), (5000000000 * 64 * groups, 63 << 33))
         self.assertEqual(struct.unpack("<q", signed), (-(63 << 33),))
@@ -676,7 +676,7 @@ class OnDevices(GpuCase):
     @unittest.skipUnless(sys.platform == "win32" or sys.platform.startswith("linux"), "needs Windows, or Linux with Wine")
     def test_direct3d_12(self):
         if find_zig_bin() is None or (find_wine() is None and sys.platform != "win32"):
-            self.skipTest("found no zig to link a Windows program with, or no Wine to run it")
+            no_gpu("d3d12", "found no zig to link a Windows program with, or no Wine to run it")
         with tempfile.TemporaryDirectory() as folder:
             tmp = Path(folder)
             self.program(tmp, "D3D12")
