@@ -75,6 +75,8 @@ class DomPeer {
 	bool isStop = false;
 	/// What a screen reader calls the cell of a list or the list, or "" for any other view.
 	string itemRole = "";
+	/// Whether it's a list, also before it has an item.
+	bool isList = false;
 	/// What a cell of a list shows.
 	DomCell? cell = null;
 	/// The item of a list that has the keys for a screen reader, or null, and the cell that shows it.

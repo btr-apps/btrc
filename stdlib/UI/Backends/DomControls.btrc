@@ -218,7 +218,7 @@ void syncDomControl(ViewTree tree, Handle<View> node, DomPeer peer, u64 changed)
 			Element_removeAttribute(element, "aria-label");
 		} else {
 			Element_setAttribute(element, "aria-label", spoken);
-			if (peer.itemRole.isEmpty && (kind == ControlKind.Grid || kind == ControlKind.Viewport || kind == ControlKind.Label)) {
+			if (peer.itemRole.isEmpty && !peer.isList && (kind == ControlKind.Grid || kind == ControlKind.Viewport || kind == ControlKind.Label)) {
 				Element_setAttribute(element, "role", kind == ControlKind.Label ? "note" : "group");
 			}
 		}

@@ -144,7 +144,8 @@ class DomLook {
 		get {
 			f64 line = lineHeightOf(self.sizeOf(TextFont.of(Font.Body))) + ROOM_OF_ROW;
 			if (self.isTouch) {
-				return ViewLook(padding = 16.0, toolbarInsets = Insets.symmetric(16.0, 8.0), smallCorner = 8.0, mediumCorner = 12.0, largeCorner = 20.0, rowHeight = Math.max(self.isApple ? 44.0 : 48.0, line), sheetsBelow = WIDE_PAGE, dimming = DIMMING);
+				f64 finger = self.isApple ? 44.0 : 48.0;
+				return ViewLook(padding = 16.0, toolbarInsets = Insets.symmetric(16.0, 8.0), smallCorner = 8.0, mediumCorner = 12.0, largeCorner = 20.0, rowHeight = Math.max(finger, line), sheetsBelow = WIDE_PAGE, dimming = DIMMING, openerWidth = finger);
 			}
 			return ViewLook(padding = 16.0, toolbarInsets = Insets.symmetric(12.0, 8.0), mediumCorner = 10.0, rowHeight = Math.max(32.0, line), sheetsBelow = WIDE_PAGE_WITH_MOUSE, dimming = DIMMING);
 		}

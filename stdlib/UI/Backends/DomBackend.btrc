@@ -11,6 +11,7 @@ import Library.Image.Color;
 import Library.UI.Backends.{DomControls, DomDrawing, DomFrames, DomInput, DomItems, DomJobs, DomLook, DomPeers, DomStyle, DomText, DomWindow, UIBackend};
 import Library.UI.ControlCatalog;
 import Library.UI.Inspection;
+import Library.UI.Items.ShownItem;
 import Library.UI.Layout.{FormLook, TextMeasurer, ViewLook};
 import Library.UI.RawDom;
 import Library.UI.Services.{Menu, WebMenu};
@@ -475,6 +476,11 @@ class DomBackend implements IUIBackend {
 			Element_setAttribute(peer.element, "data-touch", "pan");
 		}
 		if (peer.scroll != null) {
+			if (peer.itemRole.isEmpty && isListOf(host, node)) {
+				// Its first item says which kind of list it is.
+				peer.isList = true;
+				Element_setAttribute(peer.element, "role", "list");
+			}
 			self.showStop(host, node, peer);
 		} else if (peer.kind == ControlKind.Canvas && (host.handlers[node].key != null || host.handlers[node].click != null || host.handlers[node].drag != null)) {
 			HTMLElement_setTabIndex(peer.element, 0);
