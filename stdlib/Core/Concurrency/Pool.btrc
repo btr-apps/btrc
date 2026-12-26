@@ -8,6 +8,7 @@ import Library.Core.Math;
 import Library.Core.Memory.Memory;
 import Library.Core.Concurrency.Mutex;
 import Library.Core.Concurrency.LineCells;
+import Library.Core.Concurrency.LongSleep;
 import Library.Core.Concurrency.WorkDeque;
 import Library.Core.Memory.Storage;
 import Library.Core.Concurrency.Thread;
@@ -459,7 +460,8 @@ class Pool {
 			shared.set(LOOKING, 0, MemoryOrder.SequentiallyConsistent);
 			if (!self.hasWork(seat)) {
 				Memory.atomicFetchAdd(self.awake, -1, i32(MemoryOrder.SequentiallyConsistent));
-				Thread.wait(self.bell, heard, I64_MAX);
+				LongSleep sleep = LongSleep(I64_MAX);
+				while (sleep.goesOn(Thread.wait(self.bell, heard, sleep.part()))) {}
 				Memory.atomicFetchAdd(self.awake, 1, i32(MemoryOrder.SequentiallyConsistent));
 			}
 			shared.add(ASLEEP, -1, MemoryOrder.SequentiallyConsistent);

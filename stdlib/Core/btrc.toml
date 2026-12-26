@@ -14,4 +14,6 @@ modules = [
 	{ os = ["linux", "web"], modules = ["Heap.btrc", "Memory/HeapChunks.btrc", "Memory/HeapUnit.btrc", "Memory/ThreadHeap.btrc"] },
 	{ module = "Library.Core.Memory.HeapPages", os = ["linux"], file = "Memory/HeapPagesLinux.btrc" },
 	{ module = "Library.Core.Memory.HeapPages", os = ["web"], file = "Memory/HeapPagesWeb.btrc" },
+	{ module = "Library.Core.Memory.HeapRest", os = ["linux"], file = "Memory/HeapRestLinux.btrc" },
+	{ module = "Library.Core.Memory.HeapRest", os = ["macos", "ios", "ipados", "windows", "web", "android"], file = "Memory/HeapRestNone.btrc" },
 ]

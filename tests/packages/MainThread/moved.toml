@@ -1,0 +1,14 @@
+# The tests in Python that btrc tests have taken the place of, each with a digest of what it was then, and the literal ones that
+# stay, with the reason. move.py writes this file.
+
+[moved]
+"test_main_queue.MainQueues.test_each_value_is_taken_or_dropped_once" = { digest = "saaf233bedc2f233", tests = ["MainThread eachValueIsTakenOrDroppedOnce", "MainThread aProgramEndsWhileItsJobsStillSend"] }
+"test_main_queue.MainQueues.test_what_takes_the_values_is_not_shared_with_the_pool" = { digest = "s9df23fcfd309277", tests = ["MainThread whatTakesTheValuesIsNotSharedWithThePool"] }
+"test_stdlib_core.TestStdlibCorePrelude.test_phase_s0_lockfree_pools_and_subscription_closes" = { digest = "sdd7f7864757f1c0", tests = ["MainThread aRingForOneWriter", "MainThread aRingForManyWriters", "MainThread twoThreadsWriteIntoOneRing", "MainThread aSlotHasRoomForOne", "MainThread aSlotBetweenTwoThreads", "Core anErrorInOneFunctionDoesNotKeepTheOthersFromTheChange", "Core bindingsThatAreGoneShowNothingMore", "CoreErrors aDoorThatNobodyCloses"] }
+"test_timer.MainThreadWorkTests.test_a_handler_makes_a_queue_whose_jobs_run_once_the_threads_are_there" = { digest = "s2d176bf442317c5", tests = ["MainThread aHandlerMakesAQueueWhoseJobsRunOnceTheThreadsAreThere"] }
+"test_timer.MainThreadWorkTests.test_an_object_of_a_table_ends_in_the_job_that_lets_go_of_it" = { digest = "s5cb1d72e1757eb6", tests = ["MainThread anObjectOfATableEndsInTheJobThatLetsGoOfIt"] }
+"test_timer.TimerTests.test_a_timer_calls_once_for_each_time_that_it_is_set_and_not_before" = { digest = "s746c5eec95937f3", tests = ["MainThread aTimerCallsOnceForEachTimeThatItIsSetAndNotBefore"] }
+"test_timer.TimerTests.test_a_timer_that_has_ended_never_calls_again" = { digest = "sb1a6467f8d451a4", tests = ["MainThread aTimerThatHasEndedNeverCallsAgain"] }
+"test_timer.TimerTests.test_many_threads_set_many_timers" = { digest = "s95acae426f24cd5", tests = ["MainThread manyThreadsSetManyTimers"] }
+
+[left]

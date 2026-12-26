@@ -1,0 +1,7 @@
+//! What a program can't do with the metadata of a model.
+
+import Library.ML.GGUF;
+
+void theNumbersOfAnArrayCannotBeChanged(GGUFNumbers numbers) {
+	numbers.length = 100; // 17: error E0108: 'length' has no setter, so it can't be assigned
+}

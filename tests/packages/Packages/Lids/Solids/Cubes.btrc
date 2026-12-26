@@ -1,0 +1,5 @@
+//! A module in a folder of the package.
+
+public i64 volume(i64 side) {
+	return side * side * side;
+}

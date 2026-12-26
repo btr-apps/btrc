@@ -1,0 +1,7 @@
+//! The program of these tests.
+
+import Library.Testing.TestProgram;
+
+i32 main(Vector<string> args) {
+	return TestProgram.run(@tests(), args);
+}

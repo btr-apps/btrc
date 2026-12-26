@@ -1,0 +1,195 @@
+//! What tests/test_audio_android.py runs as a music app on Android that plays on while it's put away. Its two songs are silent files in its
+//! folder. AWAY has the test put the app away and BACK bring it back, KEY press a media key, and LOOK note what Android shows, after which
+//! the test leaves a file.
+
+import AudioAway.RawTest;
+import Library.Audio.Devices.{AudioEngine, AudioPlayer};
+import Library.Audio.NowPlaying.{NowPlaying, Track};
+import Library.Commands.{Command, Commands};
+import Library.Core.Concurrency.{MainQueue, MainReceivers};
+import Library.Core.Reactive.State;
+import Library.Core.Text.ConsoleOutput;
+import Library.Core.Time.Clock;
+import Library.Interop.Android.{AndroidApp, RawAndroidApp};
+import Library.System.File;
+
+const Vector<string> SONGS = ["So What", "Blue in Green"];
+const i64 LONGEST_WAIT = 60000000000;
+
+void say(string line) {
+	Console.print(line);
+	ConsoleOutput.flush();
+}
+
+/// Something that comes by itself, and what the test does after it.
+class Step {
+	const string what;
+	const Function<bool()> isSo;
+	const Function<void()> after;
+
+	Step(string what, Function<bool()> isSo, Function<void()> after) {
+		self.what = what;
+		self.isSo = isSo;
+		self.after = after;
+	}
+}
+
+/// The app, which Android's main thread looks after a hundred times a second, as the UI library would.
+class MusicApp implements IKeptByProgram {
+	private const AudioEngine audio = AudioEngine();
+	private const Commands commands = Commands();
+	private const State<i64> number = State(0);
+	private const State<AudioPlayer> player;
+	private NowPlaying? shown = null;
+	private const Vector<Step> steps = [];
+	private i64 next = 0;
+	private i64 end = 0;
+	private i64 looks = 0;
+	/// When the app was put away, and the place in the song then.
+	private i64 awaySince = 0;
+	private f64 awayPlace = 0.0;
+	private Activity? activity = null;
+	private Handler? handler = null;
+	private TestActivity? life = null;
+	private Tick? clock = null;
+
+	MusicApp() {
+		self.player = State(self.audio.openFile("song0.wav"));
+	}
+
+	void begin() {
+		Command next = self.commands.action("song.next", "Next Song", () => { self.go(1); }, isEnabled = () => self.number.value == 0);
+		self.shown = NowPlaying(self.commands, () => Track(self.player.value, SONGS[self.number.value], artist = "Miles Davis", album = "Kind of Blue"), next = next);
+		self.plan();
+		self.clock = Tick(() => {
+			self.tick();
+		});
+		self.life = TestActivity((activity, _state) => {
+			try {
+				if (activity == null) {
+					return;
+				}
+				AndroidApp.enter(activity);
+				self.activity = activity;
+				Looper? looper = Looper_getMainLooper();
+				if (self.handler == null && looper != null) {
+					self.handler = Handler_new(looper);
+					self.end = Clock.monotonicNanos() + LONGEST_WAIT;
+					self.tick();
+				}
+			} catch (IError error) {
+				self.fail(error.message());
+			}
+		});
+	}
+
+	private void go(i64 step) {
+		self.player.value.close();
+		self.number.value += step;
+		self.player.value = self.audio.openFile(f"song{self.number.value}.wav");
+		self.player.value.play();
+	}
+
+	private f64 place { get => self.player.value.seconds.peek(); }
+
+	private void look() {
+		self.looks += 1;
+		say(f"LOOK {self.looks}");
+	}
+
+	private bool hasLooked { get => File.exists(f"looked{self.looks}"); }
+
+	private void plan() {
+		self.wait("the app on the screen", () => AndroidApp.activity() != null, () => {
+			self.player.value.play();
+		});
+		self.wait("sound", () => self.place > 0.2, () => {
+			say("AWAY");
+		});
+		self.wait("the app put away", () => AndroidApp.activity() == null, () => {
+			self.awaySince = Clock.monotonicNanos();
+			self.awayPlace = self.place;
+		});
+		self.wait("three seconds away", () => Clock.monotonicNanos() - self.awaySince > 3000000000, () => {
+			say(f"away: {self.player.value.isPlaying}, goes on: {self.place > self.awayPlace + 1.0} '{self.shown?.failure || ""}'");
+			self.look();
+		});
+		self.wait("a look", () => self.hasLooked, () => {
+			say("KEY pause");
+		});
+		self.wait("a pause", () => !self.player.value.isPlaying, () => {
+			say("paused");
+			self.look();
+		});
+		self.wait("a second look", () => self.hasLooked, () => {
+			say("KEY next");
+		});
+		self.wait("the next song", () => self.number.value == 1 && self.place > 0.2, () => {
+			say(f"{SONGS[1]}: {self.player.value.isPlaying} '{self.shown?.failure || ""}'");
+			self.look();
+		});
+		self.wait("a third look", () => self.hasLooked, () => {
+			say("BACK");
+		});
+		self.wait("the app brought back", () => AndroidApp.activity() != null, () => {
+			self.shown = null;
+			self.awaySince = Clock.monotonicNanos();
+		});
+		self.wait("nothing to show", () => Clock.monotonicNanos() - self.awaySince > 1000000000, () => {
+			say(f"back: {self.player.value.isPlaying}");
+			self.look();
+		});
+		self.wait("a last look", () => self.hasLooked, () => {
+			say("done");
+			self.leave();
+		});
+	}
+
+	private void wait(string what, Function<bool()> isSo, Function<void()> after) {
+		self.steps.push(Step(what, isSo, after));
+	}
+
+	private void leave() {
+		self.next = self.steps.length;
+		Activity? activity = self.activity;
+		if (activity != null) {
+			Activity_finishAndRemoveTask(activity);
+		}
+	}
+
+	@noThrow private void tick() {
+		try {
+			MainThread.takeAll();
+			if (self.next < self.steps.length && self.steps[self.next].isSo()) {
+				Step done = self.steps[self.next];
+				self.next += 1;
+				self.end = Clock.monotonicNanos() + LONGEST_WAIT;
+				done.after();
+			}
+			if (self.next < self.steps.length && Clock.monotonicNanos() > self.end) {
+				self.fail(f"it never came: {self.steps[self.next].what}, at {self.place} '{self.shown?.failure || ""}' '{self.player.value.failure}'");
+				return;
+			}
+			Handler? handler = self.handler;
+			Tick? clock = self.clock;
+			if (handler != null && clock != null && self.next < self.steps.length) {
+				Handler_postDelayed(handler, clock, 10);
+			}
+		} catch (IError error) {
+			self.fail(error.message());
+		}
+	}
+
+	@noThrow private void fail(string reason) {
+		try {
+			say(reason);
+			self.leave();
+		} catch (IError ignored) {}
+	}
+}
+
+void main() {
+	MusicApp app = MusicApp();
+	app.begin();
+	MainThread.keep(app);
+}

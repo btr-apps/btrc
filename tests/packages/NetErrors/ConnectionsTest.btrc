@@ -1,0 +1,31 @@
+//! What holds the keys of a connection is closed on every path, and a connection stays with the thread that accepted it.
+
+import Library.Core.Concurrency.Task;
+import Library.Net.{IPAddr, SocketAddr, TLS, TLSConfig, TLSKeySchedule, TLSServer, TLSWireTable};
+
+void theKeysOfAHandshakeAreClosed() { // 1: error E0141: 'keys' must be closed before leaving this scope
+	TLSKeySchedule keys = TLSKeySchedule(TLSCipherSuite.Aes128GcmSha256);
+	Console.print(keys.cipherSuite == TLSCipherSuite.Aes128GcmSha256);
+}
+
+void theKeysOfRecordsAreClosed() { // 1: error E0141: 'cipher' must be closed before leaving this scope
+	TLSRecordCipher cipher = TLSRecordCipher(TLSCipherSuite.Aes128GcmSha256, MemoryRange.allocate<u8>(32));
+	Console.print(cipher.isClosed);
+}
+
+void aConnectionIsClosed() { // 1: error E0141: 'stream' must be closed before leaving this scope
+	TLSStream stream = TLSStream.connect(SocketAddr.v4(IPv4Addr.localhost(), 443), TLSConfig("localhost"));
+	Console.print(stream.isClosed);
+}
+
+void serve(TLSPendingConnection connection) {
+	connection.handshake().close();
+}
+
+/// A task can't take over an object that another thread has made, even one that nobody else uses.
+void anotherThreadCannotFinishTheHandshakeOfAConnection(TLSServer server) {
+	TLSPendingConnection? connection = server.accept();
+	if (connection != null) {
+		spawn(() => serve(connection)).join(); // 3: error E0141: 'connection' may not be closed if an error occurs, in the body of 'spawn'
+	}
+}

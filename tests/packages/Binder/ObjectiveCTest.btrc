@@ -1,0 +1,41 @@
+//! What the reader finds in classes, methods and properties of Objective-C.
+//! Written by hand.
+
+import BinderTests.Asked;
+import Library.Core.Data.JSONNode;
+import Library.Testing.{Expect, Test};
+
+@test void aClassWithAProtocolIsAClass() {
+	Found found = Found.readObjectiveC("typedef Class<NSObject> Appearance;\nClass objc_lookUpClass(const char *name);\n");
+	Expect.equal(found.targetOf("Appearance"), "Class");
+	Expect.isFalse(found.types.has("Class"));
+}
+
+/// Words such as `oneway` and `null_unspecified` stand only in the type of a method or a property, and are no part of the type.
+@test void theWordsOfAMethodAreNoPartOfItsType() {
+	string open = "extern __attribute((visibility(\"default\")))";
+	Found found = Found.readObjectiveC(linesOf([
+		"@class NSString, NSError;", "#pragma clang assume_nonnull begin",
+		f"{open} __attribute__((availability(macos,introduced=10.7)))", "@interface Curve",
+		"@property (null_unspecified) NSString *title;", "@property (nullable, readonly) NSString *note;",
+		"+ (Curve *)curveWithPoints:(float)c1x :(float)c1y :(float)c2x :(float)c2y;", "- (oneway void)release;",
+		"- (null_unspecified NSString *)name:(out NSError **)error;", "@end",
+	]) + f"{open} NSString *nameOf(Curve *curve, __nullable id other, ...);\n#pragma clang assume_nonnull end\n");
+	Vector<string> names = [];
+	for each in found.function("Curve.curveWithPoints::::")["params"].items {
+		names.push(each["name"].text);
+	}
+	Expect.equalItems(names, ["c1x", "c1y", "c2x", "c2y"]);
+	Expect.equal(found.function("Curve.release")["result"]["raw"].text, "void");
+	JSONNode name = found.function("Curve.name:");
+	Expect.equal(name["result"]["raw"].text, "NSString *");
+	Expect.equal(nullOf(name["result"]), "null");
+	Expect.equal(name["params"].items[0]["type"]["raw"].text, "NSError **");
+	Expect.equal(nullOf(found.function("Curve.title")["result"]), "null");
+	Expect.equal(nullOf(found.function("Curve.note")["result"]), "null");
+	Expect.isFalse(found.functions.has("Curve.setNote:"), "it is only read");
+	JSONNode free = found.function("nameOf");
+	Expect.equal(nullOf(free["result"]), "never");
+	Expect.equal(nullOf(free["params"].items[1]["type"]), "null");
+	Expect.isTrue(free["variadic"].boolean);
+}
