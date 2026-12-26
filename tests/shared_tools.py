@@ -64,6 +64,8 @@ KEEP = """#include <stdlib.h>
 static inline void btrc_test_keeps(void *given) { (void)given; }
 #define free btrc_test_keeps
 #define _aligned_free btrc_test_keeps
+// As with a sanitizer, the program has its memory from another heap than btrc's, whose own `free` has this name too.
+#define btrc__heap_brought__
 """
 
 
