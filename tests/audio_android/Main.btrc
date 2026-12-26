@@ -1,0 +1,280 @@
+//! What tests/test_audio_android.py runs as an app on Android: silent streams while another app takes the sound, while the app is put
+//! away, and when headphones are pulled, the list of devices, and the question for the microphone. A line that begins with TAP names a
+//! button that the test presses, and SEE a text that it has to find. HEADPHONES has it pull them, AWAY put the app away, and BACK bring
+//! it back.
+
+import AudioAndroid.RawTest;
+import Library.Audio.Devices.{AudioBlock, AudioDevice, AudioEngine, AudioPurpose, AudioStream, AudioStreamControls};
+import Library.Core.Concurrency.{Atomic, MainQueue, MainReceivers};
+import Library.Core.Text.ConsoleOutput;
+import Library.Core.Time.Clock;
+import Library.Interop.Android.{AndroidApp, RawAndroidApp};
+
+/// Silence that counts its blocks.
+class Silent implements IAudioCallback {
+	private const Atomic<i64> blocks;
+	Silent(Atomic<i64> blocks) {
+		self.blocks = blocks;
+	}
+	@dsp public void process(AudioBlock block) {
+		self.blocks.add(1, MemoryOrder.Relaxed);
+	}
+}
+
+void say(string line) {
+	Console.print(line);
+	ConsoleOutput.flush();
+}
+
+string stateOf(AudioStreamControls? stream) {
+	return stream == null ? "none" : f"{stream.state} '{stream.failure}'";
+}
+
+/// Counts the blocks that have what the microphone hears.
+class Listening implements IAudioCallback {
+	private const Atomic<i64> blocks;
+	Listening(Atomic<i64> blocks) {
+		self.blocks = blocks;
+	}
+	@dsp public void process(AudioBlock block) {
+		self.blocks.add(block.inputs.length > 0 ? 1 : 0, MemoryOrder.Relaxed);
+	}
+}
+
+/// Something that comes by itself, and what the test does after it.
+class Step {
+	const string what;
+	const Function<bool()> isSo;
+	const Function<void()> after;
+
+	Step(string what, Function<bool()> isSo, Function<void()> after) {
+		self.what = what;
+		self.isSo = isSo;
+		self.after = after;
+	}
+}
+
+/// The test, which Android's main thread looks after a hundred times a second, as the UI library would.
+class AudioTest implements IKeptByProgram {
+	private const AudioEngine audio;
+	private AudioStreamControls? music = null;
+	private AudioStreamControls? synth = null;
+	private const Atomic<i64> musicBlocks = Atomic<i64>(0);
+	private const Atomic<i64> synthBlocks = Atomic<i64>(0);
+	private AudioStreamControls? take = null;
+	private const Atomic<i64> takeBlocks = Atomic<i64>(0);
+	/// When the app was put away, and how many blocks there were then.
+	private i64 awaySince = 0;
+	private i64 awayMusic = 0;
+	private i64 awaySynth = 0;
+	private const Vector<Step> steps = [];
+	private i64 next = 0;
+	private i64 end = 0;
+	private string answer = "";
+	private Activity? activity = null;
+	private AudioManager? manager = null;
+	private Handler? handler = null;
+	private TestActivity? life = null;
+	private Tick? clock = null;
+	private OtherApp? other = null;
+
+	AudioTest() {
+		self.audio = AudioEngine();
+	}
+
+	/// Takes the activity, and begins once with the steps.
+	void begin() {
+		i64 before = self.audio.outputs.length; // This asks for them before there is an app. They come later by themselves.
+		say(f"{before} devices before the app");
+		self.clock = Tick(() => {
+			self.tick();
+		});
+		self.other = OtherApp((_change) => {});
+		self.life = TestActivity((activity, _state) => {
+			try {
+				if (activity != null && self.activity == null) {
+					AndroidApp.enter(activity);
+					self.enter(activity);
+				}
+			} catch (IError error) {
+				self.fail(error, "");
+			}
+		});
+	}
+
+	private void enter(Activity activity) {
+		self.activity = activity;
+		Looper? looper = Looper_getMainLooper();
+		Context? context = AndroidApp.context();
+		if (looper == null || context == null) {
+			throw StateError("the app has no main thread or no context");
+		}
+		self.handler = Handler_new(looper);
+		self.manager = Context_getSystemService(context, AUDIO_SERVICE());
+		self.plan();
+		self.end = Clock.monotonicNanos() + 60000000000;
+		self.tick();
+	}
+
+	private string states { get => f"{stateOf(self.music)}, {stateOf(self.synth)}"; }
+
+	private bool are(AudioStreamState music, AudioStreamState synth) {
+		AudioStreamControls? first = self.music;
+		AudioStreamControls? second = self.synth;
+		return first != null && second != null && first.state == music && second.state == synth;
+	}
+
+	/// How many callbacks came too late, by the system's own count, of how many.
+	private string lateOf(AudioStreamControls? stream, Atomic<i64> blocks) {
+		return f"{stream == null ? -1 : stream.status.gaps} of {blocks.get()}";
+	}
+
+	private void wait(string what, Function<bool()> isSo, Function<void()> after) {
+		self.steps.push(Step(what, isSo, after));
+	}
+
+	private void takeSound(i32 how) {
+		AudioManager? manager = self.manager;
+		OtherApp? other = self.other;
+		if (manager != null && other != null) {
+			say(f"another app asks for the sound: {AudioManager_requestAudioFocus(manager, other, STREAM_MUSIC(), how)}");
+		}
+	}
+
+	private void giveSoundBack() {
+		AudioManager? manager = self.manager;
+		OtherApp? other = self.other;
+		if (manager != null && other != null) {
+			AudioManager_abandonAudioFocus(manager, other);
+		}
+	}
+
+	private void ask() {
+		self.answer = "";
+		self.audio.askForMicrophone((access) => {
+			self.answer = f"{access} '{self.audio.microphoneFailure}'";
+		});
+	}
+
+	private void plan() {
+		self.wait("the phone's own devices", () => self.audio.outputs.length > 1 && AndroidApp.activity() != null, () => {
+			for each in self.audio.outputs {
+				say(f"output {each.name}");
+			}
+			self.music = self.audio.open(AudioStreamConfig(AudioEndpoint()), Silent(self.musicBlocks));
+			self.synth = self.audio.open(AudioStreamConfig(AudioEndpoint(), purpose = AudioPurpose.Instrument), Silent(self.synthBlocks));
+			self.music?.start();
+			self.synth?.start();
+		});
+		self.wait("both", () => self.are(AudioStreamState.Running, AudioStreamState.Running), () => {
+			self.takeSound(AUDIOFOCUS_GAIN_TRANSIENT());
+		});
+		self.wait("another app for a moment", () => self.are(AudioStreamState.Interrupted, AudioStreamState.Interrupted), () => {
+			say(self.states);
+			self.giveSoundBack();
+		});
+		self.wait("the sound back", () => self.are(AudioStreamState.Running, AudioStreamState.Running), () => {
+			self.takeSound(AUDIOFOCUS_GAIN());
+		});
+		self.wait("another app for good", () => self.are(AudioStreamState.Stopped, AudioStreamState.Running), () => {
+			say(self.states);
+			self.giveSoundBack();
+			self.music?.start();
+		});
+		self.wait("music again", () => self.are(AudioStreamState.Running, AudioStreamState.Running), () => {
+			say("AWAY");
+		});
+		self.wait("the app put away", () => AndroidApp.activity() == null, () => {
+			self.awaySince = Clock.monotonicNanos();
+			self.awayMusic = self.musicBlocks.get();
+			self.awaySynth = self.synthBlocks.get();
+		});
+		self.wait("three seconds away", () => Clock.monotonicNanos() - self.awaySince > 3000000000, () => {
+			bool playsOn = self.musicBlocks.get() > self.awayMusic && self.synthBlocks.get() > self.awaySynth;
+			say(f"away: {self.states}, plays on: {playsOn}");
+			say("BACK");
+		});
+		self.wait("the app brought back", () => AndroidApp.activity() != null, () => {
+			self.awayMusic = self.musicBlocks.get();
+			self.awaySynth = self.synthBlocks.get();
+		});
+		self.wait("sound after that", () => self.musicBlocks.get() > self.awayMusic && self.synthBlocks.get() > self.awaySynth, () => {
+			say(f"back: {self.states}");
+			say("HEADPHONES");
+		});
+		self.wait("pulled headphones", () => self.are(AudioStreamState.Stopped, AudioStreamState.Running), () => {
+			say(self.states);
+			self.ask();
+			say("TAP Don.t allow|Deny");
+		});
+		self.wait("a first no", () => self.answer != "", () => {
+			say(self.answer);
+			self.ask();
+			say("SEE Records for a moment, to test btrc.");
+			say("TAP OK");
+		});
+		self.wait("the reason", () => self.answer == "" && AndroidApp.activity() == null, () => {
+			say("TAP While using the app|Allow");
+		});
+		self.wait("a yes", () => self.answer != "", () => {
+			say(self.answer);
+			self.ask();
+		});
+		self.wait("a yes without a question", () => self.answer != "", () => {
+			say(self.answer);
+			self.take = self.audio.open(AudioStreamConfig(AudioEndpoint(), input = AudioEndpoint(), purpose = AudioPurpose.Instrument), Listening(self.takeBlocks));
+			self.take?.start();
+		});
+		self.wait("sound from the microphone", () => self.takeBlocks.get() > 20, () => {
+			say(f"records: {stateOf(self.take)}");
+			for each in self.audio.inputs {
+				say(f"input {each.name}");
+			}
+			say(f"late: {self.lateOf(self.music, self.musicBlocks)} for music, {self.lateOf(self.synth, self.synthBlocks)} for an instrument");
+			say("done");
+			Activity? activity = self.activity;
+			if (activity != null) {
+				Activity_finishAndRemoveTask(activity);
+			}
+		});
+	}
+
+	@noThrow private void tick() {
+		try {
+			MainThread.takeAll();
+			if (self.next < self.steps.length && self.steps[self.next].isSo()) {
+				Step done = self.steps[self.next];
+				self.next += 1;
+				self.end = Clock.monotonicNanos() + 60000000000;
+				done.after();
+			}
+			if (self.next < self.steps.length && Clock.monotonicNanos() > self.end) {
+				self.fail(null, f"it never came: {self.steps[self.next].what}: {self.states} '{self.answer}'");
+				return;
+			}
+			Handler? handler = self.handler;
+			Tick? clock = self.clock;
+			if (handler != null && clock != null && self.next < self.steps.length) {
+				Handler_postDelayed(handler, clock, 10);
+			}
+		} catch (IError error) {
+			self.fail(error, "");
+		}
+	}
+
+	@noThrow private void fail(IError? error, string reason) {
+		try {
+			say(error == null ? reason : error.message());
+			Activity? activity = self.activity;
+			if (activity != null) {
+				Activity_finishAndRemoveTask(activity);
+			}
+		} catch (IError ignored) {}
+	}
+}
+
+void main() {
+	AudioTest test = AudioTest();
+	test.begin();
+	MainThread.keep(test);
+}

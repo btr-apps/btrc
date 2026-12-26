@@ -1,9 +1,10 @@
 //! AAudioBackend: audio on Android through the NDK's `aaudio/AAudio.h`.
 //!
-//! The NDK can't list devices. The defaults are always there; `add` makes one known that the app found with Android's
-//! `AudioManager`. Each direction of a device is a stream of its own, and nothing says whether two of them share a clock, so
+//! The NDK can't list devices, and it says nothing of calls and other apps. An app has the rest from Java, through `AndroidRoutes` and
+//! `AndroidFocus`. A program without an app, such as one in adb's shell, has only the default devices. Each direction of a device is a stream of its own, and nothing says whether two of them share a clock, so
 //! an input always goes through the bridge that follows the output's.
 
+import Library.Audio.Devices.{AndroidFocus, AndroidRoutes};
 import Library.Audio.Devices.AudioDevice;
 import Library.Audio.Devices.AudioPurpose;
 import Library.Audio.Devices.AudioSystemEvents;
@@ -12,6 +13,7 @@ import Library.Audio.Devices.Android.RawAAudio;
 import Library.Audio.Devices.Linux.RawLinuxClock;
 import Library.Core.Concurrency.{Atomic, AtomicSlot};
 import Library.Core.Time.Clock;
+import Library.Interop.Android.AndroidApp;
 
 /// Longest a stream that was asked to stop is waited for.
 const i64 AAUDIO_STOP_TIMEOUT_NS = 1000000000;
@@ -112,15 +114,18 @@ class AAudioDeviceStream extends DeviceStream {
 	/// Empty whenever the stream doesn't run.
 	const AtomicSlot<AAudioRun> slot;
 	AAudioLoss loss;
+	/// Only an output has one.
+	private const AndroidFocus? focus;
 	bool isRunning = false;
 
-	AAudioDeviceStream(AAudioStreamHandle stream, @closes AAudioDataCallback blocks, @closes AAudioErrorCallback errors, DeviceFormat format, AtomicSlot<AAudioRun> slot, AAudioLoss loss) {
+	AAudioDeviceStream(AAudioStreamHandle stream, @closes AAudioDataCallback blocks, @closes AAudioErrorCallback errors, DeviceFormat format, AtomicSlot<AAudioRun> slot, AAudioLoss loss, AndroidFocus? focus) {
 		super(format);
 		self.stream = stream;
 		self.blocks = blocks;
 		self.errors = errors;
 		self.slot = slot;
 		self.loss = loss;
+		self.focus = focus;
 	}
 
 	@send ~AAudioDeviceStream() {
@@ -138,6 +143,7 @@ class AAudioDeviceStream extends DeviceStream {
 		}
 		self.slot.tryPut(AAudioRun(stream, self.format, callback));
 		self.isRunning = true;
+		self.focus?.start();
 		AAudioStream_requestStart(stream);
 	}
 
@@ -155,6 +161,7 @@ class AAudioDeviceStream extends DeviceStream {
 				AAudioStream_waitForStateChange(stream, i32(AAUDIO_STREAM_STATE_STOPPING()), AAUDIO_STOP_TIMEOUT_NS);
 			}
 		} catch (IError gone) {}
+		self.focus?.stop();
 		return run.callback;
 	}
 
@@ -172,49 +179,55 @@ class AAudioDeviceStream extends DeviceStream {
 		if (errors != null) {
 			errors.close();
 		}
+		self.focus?.leave();
 	}
-}
-
-/// A device that the app found, by the number that Android gives it while it is plugged in.
-struct AAudioKnownDevice {
-	string id;
-	string name;
-	i32 number;
 }
 
 /// Native Android backend.
-class AAudioBackend implements IAudioDeviceBackend, IAudioSystemEvents {
+class AAudioBackend implements IAudioDeviceBackend, IAudioSystemEvents, IMicrophoneAccess {
 	public const AudioBackendKind kind = AudioBackendKind.AAudio;
-	private const AudioSystemNews news = AudioSystemNews();
-	Vector<AAudioKnownDevice> known = [];
+	private const AudioSystemNews news;
+	private const AndroidRoutes routes;
+	/// The devices of the last list, with the numbers that Android gives them until they are unplugged.
+	private Vector<AndroidDevice> known = [];
 
-	public AAudioBackend() {}
+	public AAudioBackend() {
+		AudioSystemNews news = AudioSystemNews();
+		self.news = news;
+		self.routes = AndroidRoutes(news);
+	}
 
 	public string name { get => "AAudio"; }
 
-	/// Makes a device known that the app got from `AudioManager.getDevices`, with the number of its `AudioDeviceInfo`. Android
-	/// gives it another number each time it is plugged in; `id` is the app's own and can be stored.
-	public void add(i32 number, string id, string name) {
-		if (number <= 0 || id == "") {
-			throw InvalidArgumentError("AAudioBackend: a device needs a positive number and an id");
-		}
-		self.remove(id);
-		self.known.push(AAudioKnownDevice(id, name, number));
-	}
-
-	/// Forgets a device that the app added, when Android says that it is gone.
-	public void remove(string id) {
-		self.known.removeWhere((device) => device.id == id);
-		self.news.tell(AudioSystemEvent.Devices);
-	}
-
-	private i32 numberOf(string id) {
-		for device in self.known {
-			if (device.id == id) {
-				return device.number;
+	/// What a person has decided for the app. A program without an app may do what the shell may that started it.
+	public MicrophoneAccess microphoneAccess {
+		get {
+			try {
+				return AndroidApp.isRunning() ? accessOf(AndroidApp.accessTo("microphone")) : MicrophoneAccess.Allowed;
+			} catch (IError noReason) {
+				return MicrophoneAccess.Undecided; // `askForMicrophone` says what is missing.
 			}
 		}
-		return i32(AAUDIO_UNSPECIFIED());
+	}
+
+	public void askForMicrophone(@realtime @send Function<void(MicrophoneAccess)> answered) {
+		AndroidApp.ask("microphone", (access) => {
+			answered(accessOf(access));
+		});
+	}
+
+	/// The number of a device in one direction. Android has another one each time that the device is plugged in.
+	private i32 numberOf(string id, string name, bool isInput) {
+		if (id == "default") {
+			return i32(AAUDIO_UNSPECIFIED());
+		}
+		for device in self.known {
+			i32 number = isInput ? device.input : device.output;
+			if (device.id == id && number != 0) {
+				return number;
+			}
+		}
+		throw StateError(f"the audio device '{name}' is gone");
 	}
 
 	private static AAudioBuilder createBuilder(bool isInput, i32 number) {
@@ -241,24 +254,9 @@ class AAudioBackend implements IAudioDeviceBackend, IAudioSystemEvents {
 			AAudioStreamBuilder_setInputPreset(builder, i32(preset));
 			return;
 		}
-		i64 usage = AAUDIO_USAGE_MEDIA();
-		i64 content = AAUDIO_CONTENT_TYPE_MUSIC();
-		switch (purpose) {
-			case AudioPurpose.Movie:
-				content = AAUDIO_CONTENT_TYPE_MOVIE();
-			case AudioPurpose.Game:
-				usage = AAUDIO_USAGE_GAME();
-			case AudioPurpose.Voice:
-				usage = AAUDIO_USAGE_VOICE_COMMUNICATION();
-				content = AAUDIO_CONTENT_TYPE_SPEECH();
-			case AudioPurpose.Alert:
-				usage = AAUDIO_USAGE_NOTIFICATION();
-				content = AAUDIO_CONTENT_TYPE_SONIFICATION();
-			default:
-				break;
-		}
-		AAudioStreamBuilder_setUsage(builder, i32(usage));
-		AAudioStreamBuilder_setContentType(builder, i32(content));
+		AndroidSound sound = androidSoundOf(purpose);
+		AAudioStreamBuilder_setUsage(builder, i32(sound.usage));
+		AAudioStreamBuilder_setContentType(builder, i32(sound.content));
 	}
 
 	/// `AAudio.h` names the channels of streams with one and two of them; for more, only Android 12 tells.
@@ -294,8 +292,11 @@ class AAudioBackend implements IAudioDeviceBackend, IAudioSystemEvents {
 		if (standard.inputs.count > 0 || standard.outputs.count > 0) {
 			found.push(standard);
 		}
+		self.known = self.routes.list();
 		for device in self.known {
-			AudioDevice listed = AudioDevice(device.id, device.name, AAudioBackend.describe(device.number, true, false), AAudioBackend.describe(device.number, false, false));
+			AudioDeviceChannels inputs = device.input == 0 ? AudioDeviceChannels.none() : AAudioBackend.describe(device.input, true, false);
+			AudioDeviceChannels outputs = device.output == 0 ? AudioDeviceChannels.none() : AAudioBackend.describe(device.output, false, false);
+			AudioDevice listed = AudioDevice(device.id, device.name, inputs, outputs);
 			if (listed.inputs.count > 0 || listed.outputs.count > 0) {
 				found.push(listed);
 			}
@@ -303,8 +304,8 @@ class AAudioBackend implements IAudioDeviceBackend, IAudioSystemEvents {
 		return found;
 	}
 
-	/// Android ends the streams on a device that goes, and those on the default one when it changes. That is all the NDK says;
-	/// an app hears the rest from `AudioManager` and passes it on with `add` and `remove`.
+	/// Android ends the streams on a device that goes, and those on the default one when it changes. That is all the NDK says, and
+	/// `AndroidRoutes` hears the rest.
 	public i64 deviceVersion() {
 		return self.news.changeCount;
 	}
@@ -332,7 +333,7 @@ class AAudioBackend implements IAudioDeviceBackend, IAudioSystemEvents {
 		}
 		// A block is at least what the device moves at a time, and two of them wait in its buffer.
 		i64 block = Math.max(request.bufferFrames, channels.bufferFrames);
-		AAudioBuilder builder = AAudioBackend.createBuilder(isInput, self.numberOf(device.id));
+		AAudioBuilder builder = AAudioBackend.createBuilder(isInput, self.numberOf(device.id, device.name, isInput));
 		AAudioBackend.describeUse(builder, request);
 		AAudioStreamBuilder_setSharingMode(builder, i32(request.exclusive ? AAUDIO_SHARING_MODE_EXCLUSIVE() : AAUDIO_SHARING_MODE_SHARED()));
 		AAudioStreamBuilder_setSampleRate(builder, i32(Math.round(request.sampleRate)));
@@ -343,10 +344,10 @@ class AAudioBackend implements IAudioDeviceBackend, IAudioSystemEvents {
 		}
 		i64 count = channels.count;
 		DeviceFormat format = DeviceFormat(request.sampleRate, channels.sampleRate, isInput ? count : 0, isInput ? 0 : count, block, block, isInput ? block : 0, isInput ? 0 : 2 * block);
-		return AAudioBackend.openStream(builder, format, AAudioLoss(self.news), device.name, request.exclusive);
+		return AAudioBackend.openStream(builder, format, AAudioLoss(self.news), device.name, request.exclusive, isInput ? null : AndroidFocus(request.purpose, self.news));
 	}
 
-	private static DeviceStream openStream(AAudioBuilder builder, DeviceFormat wanted, AAudioLoss loss, string name, bool exclusive) {
+	private static DeviceStream openStream(AAudioBuilder builder, DeviceFormat wanted, AAudioLoss loss, string name, bool exclusive, AndroidFocus? focus) {
 		AtomicSlot<AAudioRun> slot = AtomicSlot<AAudioRun>();
 		DeviceFormat format = wanted;
 		i32 goOn = i32(AAUDIO_CALLBACK_RESULT_CONTINUE());
@@ -386,7 +387,7 @@ class AAudioBackend implements IAudioDeviceBackend, IAudioSystemEvents {
 			blocks.close();
 			throw StateError("AAudio returned no stream");
 		}
-		return AAudioDeviceStream(stream, blocks, errors, format, slot, loss);
+		return AAudioDeviceStream(stream, blocks, errors, format, slot, loss, focus);
 	}
 
 	/// What the stream runs with, or an error if that isn't what was asked for. Sets how much of its buffer is used.
@@ -417,5 +418,18 @@ class AAudioBackend implements IAudioDeviceBackend, IAudioSystemEvents {
 			format.outputLatency = i64(used);
 		}
 		return format;
+	}
+}
+
+MicrophoneAccess accessOf(AndroidAccess access) {
+	switch (access) {
+		case AndroidAccess.Allowed:
+			return MicrophoneAccess.Allowed;
+		case AndroidAccess.Refused:
+			return MicrophoneAccess.Refused;
+		case AndroidAccess.Asking:
+			return MicrophoneAccess.Asking;
+		default:
+			return MicrophoneAccess.Undecided;
 	}
 }

@@ -1,0 +1,163 @@
+//! AndroidRoutes: the devices that an app has on Android, and what Android says about them. The NDK can't list them.
+
+import Library.Audio.Devices.AndroidFocus;
+import Library.Audio.Devices.AudioSystemEvents;
+import Library.Audio.Devices.Android.RawAudioManager;
+import Library.Core.Concurrency.{Atomic, Mutex};
+import Library.Interop.Android.{AndroidApp, RawAndroidApp};
+
+/// A device, by the numbers that Android gives its two directions while it's plugged in. A direction that it doesn't have is 0.
+struct AndroidDevice {
+	string id;
+	string name;
+	i32 input;
+	i32 output;
+}
+
+/// What Android tells a program that has an app.
+class AndroidListeners {
+	private const Context context;
+	private const AudioManager manager;
+	private const AndroidDeviceChanges changes;
+	private const AndroidBroadcasts broadcasts;
+
+	AndroidListeners(Context context, AudioManager manager, AudioSystemNews news) {
+		self.context = context;
+		self.manager = manager;
+		self.changes = AndroidDeviceChanges((_devices) => {
+			tellQuietly(news, AudioSystemEvent.Devices);
+		}, (_devices) => {
+			tellQuietly(news, AudioSystemEvent.Devices);
+		});
+		self.broadcasts = AndroidBroadcasts((_context, _intent) => {
+			tellQuietly(news, AudioSystemEvent.Unplugged);
+		});
+		AudioManager_registerAudioDeviceCallback(manager, self.changes, null);
+		Context_registerReceiver(context, self.broadcasts, IntentFilter_new(ACTION_AUDIO_BECOMING_NOISY()));
+	}
+
+	@send ~AndroidListeners() {
+		try {
+			AudioManager_unregisterAudioDeviceCallback(self.manager, self.changes);
+			Context_unregisterReceiver(self.context, self.broadcasts);
+		} catch (IError isGone) {}
+		self.changes.close();
+		self.broadcasts.close();
+	}
+}
+
+/// The devices for one backend. The app can come after it, since Android makes the activity when `main` has ended.
+class AndroidRoutes {
+	private const Mutex<Vector<AndroidListeners>> listeners;
+	private const Atomic<bool> isUsed;
+	private const AudioSystemNews news;
+
+	AndroidRoutes(AudioSystemNews news) {
+		Mutex<Vector<AndroidListeners>> listeners = Mutex<Vector<AndroidListeners>>([]);
+		Atomic<bool> isUsed = Atomic<bool>(true);
+		self.listeners = listeners;
+		self.isUsed = isUsed;
+		self.news = news;
+		listenTo(listeners, news);
+		AndroidApp.whenShown(() => {
+			if (isUsed.get()) {
+				listenTo(listeners, news);
+				news.tell(AudioSystemEvent.Returned);
+			}
+			return isUsed.get();
+		});
+	}
+
+	@send ~AndroidRoutes() {
+		self.isUsed.set(false);
+	}
+
+	/// The devices that the user can choose from, without those that Android has for itself.
+	Vector<AndroidDevice> list() {
+		AudioManager? manager = audioManager();
+		AudioDeviceInfoArray? all = manager == null ? null : AudioManager_getDevices(manager, GET_DEVICES_ALL());
+		Vector<AndroidDevice> found = [];
+		if (all == null) {
+			return found;
+		}
+		for each in all {
+			i32 type = AudioDeviceInfo_getType(each);
+			if (!isForUsers(type)) {
+				continue;
+			}
+			bool isInput = AudioDeviceInfo_isSource(each);
+			string name = nameOf(each, type);
+			addDevice(found, AndroidDevice(f"{type} {AudioDeviceInfo_getAddress(each)} {name}", name, isInput ? AudioDeviceInfo_getId(each) : 0, isInput ? 0 : AudioDeviceInfo_getId(each)));
+		}
+		return found;
+	}
+}
+
+/// Begins to listen once there is an app.
+@send void listenTo(Mutex<Vector<AndroidListeners>> listeners, AudioSystemNews news) {
+	Context? context = AndroidApp.context();
+	AudioManager? manager = audioManager();
+	if (context != null && manager != null) {
+		MutexGuard<Vector<AndroidListeners>> guard = listeners.lock();
+		if (guard.value.isEmpty) {
+			guard.value.push(AndroidListeners(context, manager, news));
+		}
+	}
+}
+
+@noThrow @send void tellQuietly(AudioSystemNews news, AudioSystemEvent event) {
+	try {
+		news.tell(event);
+	} catch (IError outOfMemory) {}
+}
+
+/// Adds one direction of a device. A headset comes as two that say the same of themselves, and it's one device here.
+void addDevice(Vector<AndroidDevice> found, AndroidDevice device) {
+	i64 same = 0;
+	for (i64 i = 0; i < found.length; i += 1) {
+		AndroidDevice other = found[i];
+		string id = same == 0 ? device.id : f"{device.id} {same + 1}";
+		if (other.id != id) {
+			continue;
+		}
+		if (device.input != 0 && other.input == 0 || device.output != 0 && other.output == 0) {
+			other.input = Math.max(other.input, device.input);
+			other.output = Math.max(other.output, device.output);
+			found[i] = other;
+			return;
+		}
+		same += 1;
+	}
+	AndroidDevice added = device;
+	added.id = same == 0 ? device.id : f"{device.id} {same + 1}";
+	found.push(added);
+}
+
+/// Whether a device is one that a person knows. The others are ways inside the phone, such as to a call, and the radio.
+bool isForUsers(i32 type) {
+	return ![
+		TYPE_UNKNOWN(), TYPE_FM(), TYPE_FM_TUNER(), TYPE_TV_TUNER(), TYPE_TELEPHONY(), TYPE_BUS(), TYPE_REMOTE_SUBMIX(), TYPE_BUILTIN_SPEAKER_SAFE(), TYPE_ECHO_REFERENCE,
+	].contains(type);
+}
+
+/// `AudioDeviceInfo` has it for the system's own apps only.
+const i32 TYPE_ECHO_REFERENCE = 28;
+
+/// Android calls the phone's own devices by the name of the phone.
+string nameOf(AudioDeviceInfo device, i32 type) {
+	CharSequence? product = AudioDeviceInfo_getProductName(device);
+	string own = product == null ? "" : CharSequence_toString(product);
+	if (type == TYPE_BUILTIN_SPEAKER()) {
+		return "Speaker";
+	}
+	if (type == TYPE_BUILTIN_EARPIECE()) {
+		return "Earpiece";
+	}
+	if (type == TYPE_BUILTIN_MIC()) {
+		return "Microphone";
+	}
+	if (type == TYPE_WIRED_HEADPHONES() || type == TYPE_WIRED_HEADSET()) {
+		return "Headphones";
+	}
+	return own != "" ? own : type == TYPE_HDMI() ? "HDMI" : f"Device {AudioDeviceInfo_getId(device)}";
+}

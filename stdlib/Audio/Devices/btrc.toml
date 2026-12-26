@@ -4,7 +4,7 @@
 # Android 10 and 16. They haven't run on a real phone or tablet.
 [package]
 name = "Library.Audio.Devices"
-stdlib = ["Library.Core", "Library.Audio", "Library.Audio.Devices.Android", "Library.Audio.Devices.Apple", "Library.Audio.Devices.Linux", "Library.Audio.Devices.Windows", "Library.Interop.Posix", "Library.System"]
+stdlib = ["Library.Core", "Library.Audio", "Library.Audio.Devices.Android", "Library.Audio.Devices.Apple", "Library.Audio.Devices.Linux", "Library.Audio.Devices.Windows", "Library.Interop.Android", "Library.Interop.Posix", "Library.System"]
 
 # Which modules each system has, for Library.Audio.Devices.
 
@@ -61,4 +61,4 @@ modules = ["WasapiBackend.btrc", "WasapiDevices.btrc", "WasapiFormat.btrc"]
 
 [[platform.modules]]
 os = ["android"]
-modules = ["AAudioBackend.btrc"]
+modules = ["AAudioBackend.btrc", "AndroidFocus.btrc", "AndroidRoutes.btrc"]
