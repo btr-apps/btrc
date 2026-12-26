@@ -65,7 +65,7 @@ public class MountainView extends DrawnTheme {
 		super();
 		self.scheme = Scheme(seed);
 		for (i64 i = 0; i <= i64(Ink.Selection); i += 1) {
-			Ink ink = Ink(i);
+			Ink ink = Ink(u8(i));
 			ColorRole? role = Scheme.roleOf(ink);
 			if (role != null) {
 				self.color(ink, self.scheme.of(role, ThemeMode.Light), self.scheme.of(role, ThemeMode.Dark), self.scheme.of(role, ThemeMode.HighContrast));

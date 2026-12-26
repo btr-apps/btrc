@@ -28,7 +28,7 @@ i64 difference(Color one, Color other) {
 	Scheme made = Scheme(Color.hex(0x6750A4FF));
 	for mode in [ThemeMode.Light, ThemeMode.Dark, ThemeMode.HighContrast] {
 		for (i64 i = 0; i < 48; i += 1) {
-			ColorRole role = ColorRole(i);
+			ColorRole role = ColorRole(u8(i));
 			// The library of the maker makes the dimmest ground in the dark a little warmer than its own rule says.
 			i64 most = role == ColorRole.SurfaceDim ? 3 : 2;
 			Expect.isTrue(difference(standard.of(role, mode), made.of(role, mode)) <= most, f"{role} {mode}: {standard.of(role, mode)} {made.of(role, mode)}");

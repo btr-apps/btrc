@@ -99,7 +99,7 @@ public class Scheme extends Palette {
 		HCT? source = seed != null ? HCT.of(seed) : null;
 		for (i64 i = 0; i < 3 * COLOR_ROLES; i += 1) {
 			Color standard = Color.hex(SCHEME_COLORS[i]);
-			self.colors.push(source != null ? made(ColorRole(i / 3), i % 3, standard, source.hue) : standard);
+			self.colors.push(source != null ? made(ColorRole(u8(i / 3)), i % 3, standard, source.hue) : standard);
 		}
 	}
 
