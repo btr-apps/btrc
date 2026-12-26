@@ -6,13 +6,40 @@ import Library.Image.Color;
 /// UI appearance theme modes.
 public enum ThemeMode : u8 { Light = 0, Dark = 1, HighContrast = 2 }
 
-/// Semantic color roles mapped across Light, Dark, and HighContrast themes. `Surface` is the background of windows and
-/// panels, `Elevated` that of cards and popovers, and `Canvas` what is behind the content. `AccentForeground` is for text
-/// on `Accent`, and `Border` for hairlines.
-public enum Ink : u8 { Surface = 0, Elevated = 1, Canvas = 2, TextPrimary = 3, TextSecondary = 4, Accent = 5, AccentForeground = 6, Border = 7, Danger = 8, Warning = 9, Success = 10 }
+/// What a color is for. Each system has its own color for each, which follows what the person has chosen there, such as the accent
+/// color, dark windows or more contrast. `Surface` is the background of windows and panels, `Elevated` that of cards and popovers, and
+/// `Canvas` what is behind the content. `AccentForeground` is for text on `Accent`, and `Border` for hairlines. `Selection` is behind a
+/// selected row, whose texts keep their colors.
+public enum Ink : u8 { Surface = 0, Elevated = 1, Canvas = 2, TextPrimary = 3, TextSecondary = 4, Accent = 5, AccentForeground = 6, Border = 7, Danger = 8, Warning = 9, Success = 10, Selection = 11 }
 
-/// Dynamic Type typography scale levels.
+/// What a text is for. Each system has its own size and weight for each. `Body` is the usual text, and in a control the control's own.
 public enum Font : u8 { Caption = 0, Body = 1, Subheadline = 2, Headline = 3, Title = 4, LargeTitle = 5 }
+
+public enum FontWeight : u8 { Regular = 0, Medium = 1, Semibold = 2, Bold = 3 }
+
+/// The font of a text: what the text is for, or a size and a weight that the app gives itself.
+public struct TextFont {
+	/// What the text is for. Then the system's own font for that counts, and not `size` and `weight`. Null when the app gives them.
+	public const Font? role;
+	/// In points, for a person who hasn't chosen larger text. For a role it's what we draw in a window of our own.
+	public const f64 size;
+	public const FontWeight weight;
+
+	/// A size and a weight of the app's own.
+	public TextFont(f64 size, FontWeight weight = FontWeight.Regular, Font? role = null) {
+		if (!Math.isFinite(size) || size < 1.0) {
+			throw InvalidArgumentError("a text is at least 1 point high");
+		}
+		self.role = role;
+		self.size = size;
+		self.weight = weight;
+	}
+
+	/// The font that a system has for `role`.
+	@inline public static TextFont of(Font role) {
+		return TextFont(typeScaleSize(role), typeScaleWeight(role), role);
+	}
+}
 
 /// The room between views, and around the content of a panel or a dialog, where the app gives no number.
 public const f64 STANDARD_GAP = 8.0;
@@ -113,15 +140,29 @@ struct ThemedColor {
 			return ThemedColor(0x92400EFF, 0xF5B442FF, 0xFFE05CFF);
 		case Ink.Success:
 			return ThemedColor(0x15733AFF, 0x54D686FF, 0x76F5A2FF);
+		case Ink.Selection:
+			return ThemedColor(0x0C5CD640, 0x4C9AFF40, 0x78C8FF40);
 	}
 }
 
-/// The color that `token` has in `mode`.
+/// The color that `token` has in `mode` in a window that we draw. A view asks `host.look.colorOf`, which knows the system's color.
 @inline @realtime public Color themeColor(ThemeMode mode, Ink token) {
 	return themedColor(token).inMode(mode);
 }
 
-/// Point size for Dynamic Type `scale`.
+/// How heavy a text of the kind `scale` is in a window that we draw.
+@inline @realtime public FontWeight typeScaleWeight(Font scale) {
+	switch (scale) {
+		case Font.Caption, Font.Body, Font.Subheadline:
+			return FontWeight.Regular;
+		case Font.Headline, Font.Title:
+			return FontWeight.Semibold;
+		case Font.LargeTitle:
+			return FontWeight.Bold;
+	}
+}
+
+/// How large a text of the kind `scale` is in a window that we draw, in points.
 @inline @realtime public f64 typeScaleSize(Font scale) {
 	switch (scale) {
 		case Font.Caption:

@@ -4,6 +4,7 @@ import Library.Core.Concurrency.MainQueue;
 import Library.Geometry.Rect;
 import Library.UI.Backends.{AppKitBackend, AppKitControls, AppKitWake, AppKitWindow, UIBackend};
 import Library.UI.RawAppKit;
+import Library.UI.Services.{AppKitServices, UIServices};
 import Library.UI.ThemeCatalog;
 
 /// What a session starts with as the rate of a window that is on no display, until `followWindow` tells the real one. No picture is
@@ -22,6 +23,7 @@ struct AppKitPlace {
 
 class AppKitApplication implements IUIApplication {
 	private Vector<AppKitPlace> places = [];
+	public IUIServices services { get; private set; } = AppKitServices();
 
 	AppKitApplication() {}
 
@@ -84,7 +86,7 @@ class AppKitApplication implements IUIApplication {
 		window.setContentSize(width, height);
 		place.backend.attachWindow(window);
 		var (rate, scale) = window.display;
-		return OpenedWindow(place.backend, window.contentSize, rate || RATE_WITHOUT_DISPLAY, scale || window.backingScaleFactor, theme);
+		return OpenedWindow(place.backend, window.contentSize, rate || RATE_WITHOUT_DISPLAY, scale || window.backingScaleFactor, theme, place.backend);
 	}
 }
 

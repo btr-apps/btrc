@@ -12,9 +12,6 @@ import Library.UI.Tree.ControlHost;
 import Library.UI.View.View;
 import Library.UI.Virtual.{ViewportMode, VirtualIndex};
 
-/// How opaque the colour behind a selected item is, so its text is still easy to read.
-const u8 SELECTED_ALPHA = 0x40;
-
 /// Up to how many items a selection from one item to another grows or shrinks one by one.
 const i64 FEW_ITEMS = 64;
 
@@ -668,8 +665,8 @@ class ItemsView<T> {
 			}
 			if (host.tree.backgroundOf(node) == null) {
 				host.bind(node, (live) => {
-					Color accent = themeColor(live.themeMode, Ink.Accent);
-					live.tree.setBackground(node, item.isSelected ? accent.withAlpha(SELECTED_ALPHA) : Color.transparent);
+					Color selected = live.look.colorOf(Ink.Selection);
+					live.tree.setBackground(node, item.isSelected ? selected : Color.transparent, item.isSelected ? Ink.Selection : null);
 				});
 			}
 		});

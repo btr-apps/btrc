@@ -72,6 +72,15 @@ class MainReceivers {
 		}
 	}
 
+	IKeptByProgram? find(Function<bool(IKeptByProgram)> isWanted) {
+		for thing in self.kept {
+			if (isWanted(thing)) {
+				return thing;
+			}
+		}
+		return null;
+	}
+
 	@noThrow void tellOfWrite() {
 		for (i64 i = 0; i < self.watchers.length; i += 1) {
 			self.watchers[i].watcher?.onStateWritten();

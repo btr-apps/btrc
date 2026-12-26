@@ -5,18 +5,20 @@
 
 import Library.Core.Bytes.Hash;
 import Library.Core.Collections.{Handle, HandleMap};
+import Library.Geometry.Rect;
 import Library.UI.Backends.AppKitControls;
 import Library.UI.ControlCatalog;
 import Library.UI.Inspection;
 import Library.UI.Layout.TextMeasurer;
 import Library.UI.RawAppKit;
+import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ViewTree;
 import Library.UI.View.View;
 
 /// Wider than any line.
 const f64 ENDLESS = 1e7;
 /// The changes after which a label has another text to break.
-const u64 TEXT_BITS = PROP_BIT_TEXT | PROP_BIT_TITLE | PROP_BIT_FONT_SIZE;
+const u64 TEXT_BITS = PROP_BIT_TEXT | PROP_BIT_TITLE | PROP_BIT_FONT;
 /// Those after which it looks different besides.
 const u64 LOOK_BITS = PROP_BIT_MOST_LINES | PROP_BIT_BACKGROUND | PROP_BIT_BORDER_COLOR;
 const u64 LABEL_BITS = TEXT_BITS | LOOK_BITS;
@@ -39,21 +41,21 @@ NSAttributedString textInSystemFont(string text, NSFont font, bool followsInk) {
 	return whole;
 }
 
-/// The system's font in one size.
+/// The system's font for a text.
 class SystemFont {
-	const f64 size;
+	const TextFont wanted;
 	const NSFont font;
 	/// How high one line of it is in a label.
 	const f64 lineHeight;
 
-	SystemFont(f64 size) {
-		NSFont? font = NSFont_systemFontOfSize(size);
+	SystemFont(TextFont wanted) {
+		NSFont? font = NSFont_systemFontOfSize(wanted.size);
 		NSView? label = NSTextField_labelWithString(makeAppKitString("x"));
 		if (font == null || label == null) {
 			throw PlatformError("NSFont.systemFontOfSize:", -1);
 		}
 		NSControl_setFont(label, font);
-		self.size = size;
+		self.wanted = wanted;
 		self.font = font;
 		self.lineHeight = NSView_intrinsicContentSize(label).height;
 	}
@@ -138,6 +140,10 @@ class SetText {
 	}
 }
 
+TextExtent extentOf(SetText set) {
+	return TextExtent(set.longestIn(ENDLESS), set.linesIn(ENDLESS), set.lineHeight);
+}
+
 /// What a label shows besides its text.
 struct LabelLook {
 	/// The most lines, or 0 without a limit.
@@ -160,31 +166,34 @@ class AppKitTextMeasurer implements ITextMeasurer {
 		self.isMirrored = app != null && NSApplication_userInterfaceLayoutDirection(app) != 0;
 	}
 
-	/// An app has a few sizes, so the font is found by looking at all of them.
-	private SystemFont fontOf(f64 size) {
+	/// An app has a few fonts, so the right one is found by looking at all of them.
+	private SystemFont fontOf(TextFont wanted) {
 		for font in self.fonts {
-			if (font.size == size) {
+			if (font.wanted == wanted) {
 				return font;
 			}
 		}
-		SystemFont made = SystemFont(size);
+		SystemFont made = SystemFont(wanted);
 		self.fonts.push(made);
 		return made;
 	}
 
-	@ui public ControlExtent sizeOfControl(ControlKind kind, f64 _fontSize) {
-		return desktopControlExtent(kind);
+	/// macOS has no text size for all apps.
+	@ui public f64 textScale { get => 1.0; }
+
+	@ui public Size sizeOfControl(ViewTree tree, Handle<View> control) {
+		return desktopControlSize(tree, control, (text, font) => extentOf(SetText(text, self.fontOf(font))));
 	}
 
-	@ui public TextExtent measure(Handle<View> label, string text, f64 fontSize) {
-		SetText set = SetText(text, self.fontOf(fontSize));
+	@ui public TextExtent measure(Handle<View> label, string text, TextFont font) {
+		SetText set = SetText(text, self.fontOf(font));
 		self.texts[label] = set;
-		return TextExtent(set.longestIn(ENDLESS), set.linesIn(ENDLESS), set.lineHeight);
+		return extentOf(set);
 	}
 
-	@ui public i64 countLines(Handle<View> label, string text, f64 fontSize, f64 width) {
+	@ui public i64 countLines(Handle<View> label, string text, TextFont font, f64 width) {
 		SetText? known = self.texts[label];
-		SetText set = known || SetText(text, self.fontOf(fontSize));
+		SetText set = known || SetText(text, self.fontOf(font));
 		if (known == null) {
 			self.texts[label] = set;
 		}

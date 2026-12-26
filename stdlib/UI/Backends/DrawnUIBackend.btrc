@@ -10,7 +10,7 @@ import Library.UI.BitmapFont;
 import Library.UI.Backends.UIBackend;
 import Library.UI.ControlCatalog;
 import Library.UI.Inspection;
-import Library.UI.Layout.{LayoutEngine, TextMeasurer};
+import Library.UI.Layout.{FormLook, LayoutEngine, TextMeasurer};
 import Library.UI.MaterialCatalog;
 import Library.UI.FrameBuffer;
 import Library.UI.ThemeCatalog;
@@ -19,6 +19,10 @@ import Library.UI.Tree.NodeStorage;
 import Library.UI.Tree.Session;
 import Library.UI.Tree.ViewTree;
 import Library.UI.View.{Canvas, View};
+
+/// How round the group behind a section of a form is, and how far the line between two rows is from its edges.
+const f64 SECTION_RADIUS = 10.0;
+const f64 ROW_LINE_INSET = 10.0;
 
 /// Draws every control itself, on the CPU and only when somebody asks for a picture. The same tree gives the same pixels on every
 /// system, so tests and screenshots of windows without a display use it.
@@ -69,6 +73,12 @@ public class DrawnUIBackend implements IUIBackend, IFrameCapture {
 	@inline @realtime public UIBackendKind backendKind { get => UIBackendKind.Drawn; }
 	public const ITextMeasurer texts = DrawnTextMeasurer();
 
+	public Color colorOf(Ink ink) {
+		return themeColor(self.themeMode, ink);
+	}
+
+	public FormLook formLook { get => desktopFormLook(); }
+
 	@inline @noThrow public void bindScene(ViewTree tree, LayoutEngine layout) {
 		self.boundTree = tree;
 		self.boundLayout = layout;
@@ -118,12 +128,14 @@ public class DrawnUIBackend implements IUIBackend, IFrameCapture {
 
 	public void attachSession(UISession? _session) {}
 
+	public void showWindow() {}
+
+	public void closeWindow() {}
+
 	/// Nobody shows its pictures by itself, so it only counts.
 	@noThrow public void askForFrame() {
 		self.askedFrameCount += 1;
 	}
-
-	public void showWindow() {}
 
 	public void updateProps(ViewTree tree, Handle<View> handle, u64 dirtyMask) {
 		self.boundTree = tree;
@@ -232,7 +244,7 @@ public class DrawnUIBackend implements IUIBackend, IFrameCapture {
 			if (txt.isEmpty) {
 				txt = tree.titleOf(handle);
 			}
-			painter.paragraph(txt, tree.fontSizeOf(handle), tree.mostLinesOf(handle), Rect(x + inset, y, w - 2.0 * inset, h), fgColor, op);
+			painter.paragraph(txt, tree.fontOf(handle).size, tree.mostLinesOf(handle), Rect(x + inset, y, w - 2.0 * inset, h), fgColor, op);
 		} else if (kind == ControlKind.Canvas || kind == ControlKind.Image) {
 			Canvas? drawing = kind == ControlKind.Canvas ? tree.drawingOf(handle) : null;
 			Image? attachedImg = tree.imageOf(handle);
@@ -250,7 +262,12 @@ public class DrawnUIBackend implements IUIBackend, IFrameCapture {
 		} else if (kind == ControlKind.WebView) {
 			Color cBg = customBg || surf;
 			painter.box(Rect(x, y, w, h), rad, cBg, borderColor, Math.max(1.0, borderW), op);
+		} else if (kind == ControlKind.Section) {
+			painter.box(Rect(x, y, w, h), SECTION_RADIUS, customBg || elev, borderColor, 1.0, op);
 		} else {
+			if (kind == ControlKind.Row && !tree.isFirstChild(handle)) {
+				painter.box(Rect(x + ROW_LINE_INSET, y, Math.max(0.0, w - 2.0 * ROW_LINE_INSET), 1.0), 0.0, bdr, bdr, 0.0, op);
+			}
 			if (customBg != null) {
 				painter.box(Rect(x, y, w, h), rad, customBg, borderColor, borderW, op);
 			} else if (mat != MaterialKind.None) {

@@ -7,22 +7,7 @@
 name = "Library.UI"
 stdlib = ["Library.Core", "Library.Geometry", "Library.System", "Library.Commands", "Library.Image"]
 
-# The services of each system, platform module filtering, and macOS AppKit SDK bindings.
-
-[[platform.modules]]
-module = "Library.UI.Services.PlatformServices"
-os = ["macos"]
-file = "Services/AppKitServices.btrc"
-
-[[platform.modules]]
-module = "Library.UI.Services.PlatformServices"
-os = ["linux"]
-file = "Services/GtkServices.btrc"
-
-[[platform.modules]]
-module = "Library.UI.Services.PlatformServices"
-os = ["ios", "ipados", "windows", "android", "web"]
-file = "Services/FallbackServices.btrc"
+# The application of each system, the modules that only one system has, and what macOS gives in AppKit.
 
 [[platform.modules]]
 module = "Library.UI.Backends.PlatformApplication"
@@ -45,7 +30,7 @@ modules = [
 	"Backends/GtkBackend.btrc", "Backends/GtkCapture.btrc", "Backends/GtkControls.btrc", "Backends/GtkDrawing.btrc",
 	"Backends/GtkFrames.btrc", "Backends/GtkInput.btrc", "Backends/GtkKeys.btrc", "Backends/GtkLibrary.btrc", "Backends/GtkLooks.btrc",
 	"Backends/GtkPeers.btrc", "Backends/GtkPlacing.btrc", "Backends/GtkProgram.btrc", "Backends/GtkSignals.btrc", "Backends/GtkText.btrc",
-	"Backends/GtkWindow.btrc",
+	"Backends/GtkWindow.btrc", "Services/GtkServices.btrc",
 ]
 
 [[platform.modules]]
@@ -61,6 +46,7 @@ modules = [
 	"Backends/AppKitWindow.btrc",
 	"Backends/AppKitKeys.btrc",
 	"Backends/AppKitInput.btrc",
+	"Services/AppKitServices.btrc",
 ]
 
 [[native.bindings]]

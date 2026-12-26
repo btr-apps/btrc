@@ -1,7 +1,7 @@
 //! Clipboard: the text that a person copies in one app and pastes in another.
 
 import Library.Core.Reactive.Background;
-import Library.UI.Services.PlatformServices;
+import Library.UI.Services.UIServices;
 
 /// The clipboard of the system.
 ///
@@ -58,7 +58,7 @@ string checkedName(string name) {
 
 Run read(string? name, @ui Function<void(string?)> take) {
 	Run run = Run();
-	platformReadClipboard(name, (text, error) => {
+	servicesOfProgram().readClipboard(name, (text, error) => {
 		run.end(error != "" ? error : run.use(() => {
 			take(text);
 		}));
@@ -68,7 +68,7 @@ Run read(string? name, @ui Function<void(string?)> take) {
 
 Run write(string? text, string? name) {
 	Run run = Run();
-	platformWriteClipboard(text, name, (error) => {
+	servicesOfProgram().writeClipboard(text, name, (error) => {
 		run.end(error);
 	});
 	return run;

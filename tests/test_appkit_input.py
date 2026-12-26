@@ -168,14 +168,14 @@ void use(AppKitBackend backend, UISession session) {
 	typed("Rom");
 	key(0x1B, 53);
 	go(backend, session);
-	Console.print(f"shown: {backend.nativeTextOf(name) || "none"}, {backend.nativeTextOf(city) || "none"}");
+	Console.print(f"shown: {backend.shown.textOf(name) || "none"}, {backend.shown.textOf(city) || "none"}");
 	typed("Bern");
 	key(0xD, 36);
 	key(i32('k'), 40, COMMAND);
 	go(backend, session);
 	typed("Oslo");
 	go(backend, session);
-	Console.print(f"shown: {backend.nativeTextOf(city) || "none"}");
+	Console.print(f"shown: {backend.shown.textOf(city) || "none"}");
 }
 """
 
@@ -189,11 +189,11 @@ void use(AppKitBackend backend, UISession session) {
 	session.sync();
 	f64 total = 0.0;
 	session.host.onScroll(view, (_node, _x, y) => { total += y; });
-	Rect? seen = backend.scrollVisibleRectOf(view);
+	Rect? seen = backend.shown.visibleRectOf(view);
 	if (seen == null) { Console.print("nothing is seen"); return; }
 	// AppKit scrolls a little, as with two fingers.
 	for (i64 i = 1; i <= 50; i += 1) {
-		backend.scrollViewportTo(view, 0.0, f64(i) * 40.0);
+		backend.shown.scrollTo(view, 0.0, f64(i) * 40.0);
 		go(backend, session);
 	}
 	Console.print(f"at {session.tree.viewportScrollYOf(view)}, moved {total}");
@@ -201,11 +201,11 @@ void use(AppKitBackend backend, UISession session) {
 	session.tree.setViewportCamera(view, 0.0, 2000000.0, 1.0);
 	session.sync();
 	go(backend, session);
-	Rect at = backend.scrollVisibleRectOf(view) || seen;
-	backend.scrollViewportTo(view, 0.0, at.y + 40.0);
+	Rect at = backend.shown.visibleRectOf(view) || seen;
+	backend.shown.scrollTo(view, 0.0, at.y + 40.0);
 	go(backend, session);
 	Console.print(f"at {session.tree.viewportScrollYOf(view)}, the document is short: {at.y < 1000000.0}");
-	backend.scrollViewportTo(view, 0.0, 0.0);
+	backend.shown.scrollTo(view, 0.0, 0.0);
 	go(backend, session);
 	Console.print(f"at {session.tree.viewportScrollYOf(view)}");
 }
