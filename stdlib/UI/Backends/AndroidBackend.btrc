@@ -250,7 +250,7 @@ public class AndroidBackend implements IUIBackend {
 		if (!before.isNone) {
 			self.destroyNativeNode(before);
 		}
-		AndroidView view = kind == ControlKind.Window ? self.window.root : makeControl(kind, self.look.context);
+		AndroidView view = kind == ControlKind.Window ? self.window.root : makeControl(kind, self.look);
 		View_setId(view, i32(handle.slot + 1));
 		ScrollPeer? scroll = kind == ControlKind.Viewport ? ScrollPeer(self.look.context, view, self.look.density) : null;
 		AndroidEvents? events = self.events;

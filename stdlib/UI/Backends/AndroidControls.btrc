@@ -65,10 +65,13 @@ AndroidView makeField(Context context, bool isSearch) {
 }
 
 /// The view of Android for a node of this `kind`.
-AndroidView makeControl(ControlKind kind, Context context) {
+AndroidView makeControl(ControlKind kind, AndroidLook look) {
+	Context context = look.context;
 	switch (kind) {
 		case ControlKind.Label:
 			AndroidView label = makeText(context);
+			look.fontOf(TextFont.of(Font.Body)).dress(label);
+			TextView_setTextColor(label, argbOf(look.colorOf(Ink.TextPrimary)));
 			TextView_setGravity(label, GRAVITY_START);
 			TextUtilsTruncateAt? end = TextUtils_TruncateAt_valueOf("END");
 			if (end != null) {
@@ -333,7 +336,8 @@ void showBox(ViewTree tree, Handle<View> handle, ControlKind kind, AndroidView v
 	if (radius <= 0.0 && isOver && fill != null) {
 		radius = SHEET_CORNER;
 	}
-	if (fill == null && border == null && radius <= 0.0) {
+	// A control has a ground of its own.
+	if (fill == null && border == null && (radius <= 0.0 || isUsedControl(kind))) {
 		return;
 	}
 	Drawable box = GradientDrawable_new();
