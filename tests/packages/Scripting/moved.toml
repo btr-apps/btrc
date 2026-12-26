@@ -28,9 +28,23 @@
 "test_stdlib_scripting_structs.TestStdlibScripting.test_language_semantics_closures_collections_try_catch_and_host_callbacks" = { digest = "3aea3e26dc16f5dc", tests = ["Scripting languageSemanticsClosuresCollectionsTryCatchAndHostCallbacks"] }
 "test_stdlib_scripting_structs.TestStdlibScripting.test_strict_sandbox_uncatchable_budgets_depth_memory_and_permissions" = { digest = "7ac4d15ef01e9efe", tests = ["Scripting strictSandboxUncatchableBudgetsDepthMemoryAndPermissions"] }
 "test_stdlib_scripting_structs.TestStdlibRound2Structs.test_script_value_splitmix_exact_int_float_and_bounded_cyclic_map_hash" = { digest = "8f8f47155e457d0c", tests = ["Scripting scriptValueSplitmixExactIntFloatAndBoundedCyclicMapHash"] }
+"test_codes.TestCodes.test_every_keyword_of_the_scripting_language_is_read_as_one" = { digest = "sc13b0cb69924a02", tests = ["Scripting aKeywordIsNoName"] }
+"test_scripting_limits.ScriptLimits.test_an_integer_that_is_too_large_is_an_error" = { digest = "s4755d1d2aa6bb41", tests = ["Scripting anIntegerThatIsTooLargeIsAnError", "Scripting theLargestAndTheLeastIntegerAreFine"] }
+"test_scripting_limits.ScriptLimits.test_the_memory_limit_is_for_what_is_in_use" = { digest = "s356385d886f00e9", tests = ["Scripting whatACallHasUsedIsGivenBack", "Scripting whatStaysInUseHasItsLimit", "Scripting aPieceOfATextCountsAsAllOfIt", "Scripting aScriptThatStoppedAtTheLimitGoesOn", "Scripting whatTheHostGives", "Scripting aListThatHoldsItselfIsFreed"] }
+"test_scripting_memory.ScriptMemory.test_a_script_gives_the_same_while_a_search_is_under_way" = { digest = "s005d89a52aff07a", tests = ["Scripting aScriptGivesTheSameWhileASearchIsUnderWay"] }
+"test_scripting_memory.ScriptMemory.test_a_script_gives_the_same_with_any_limit_or_stops_at_it" = { digest = "sf432970152aa1fd", tests = ["Scripting aScriptGivesTheSameWithAnyLimitOrStopsAtIt"] }
+"test_scripting_memory.ScriptMemory.test_the_search_takes_time_in_proportion_to_what_the_script_allocates" = { digest = "se739ba2ecddade3", tests = ["Scripting theSearchTakesTimeInProportionToWhatTheScriptAllocates"] }
+"test_scripting_memory.ScriptMemory.test_values_that_only_refer_to_each_other_are_freed" = { digest = "s78ab2747494f4dd", tests = ["Scripting valuesThatOnlyReferToEachOtherAreFreed"] }
+"test_scripting_random.RandomScripts.test_scripts_stop_where_they_should" = { digest = "s35ac1ee3c503af7", tests = ["Scripting scriptsStopWhereTheyShould"] }
+"test_scripting_values.ScriptValues.test_a_script_value_can_change_once_its_reader_has_joined" = { digest = "sf12e54507aeb71c", tests = ["Scripting aValueCanChangeOnceItsReaderHasJoined", "ScriptingErrors aValueThatAThreadReads", "ScriptingErrors aListThatAThreadReads", "ScriptingErrors aMapThatAThreadReads"] }
+"test_scripting_values.ScriptValues.test_the_host_lets_go_of_a_list_at_any_time" = { digest = "s5107b5c72cea204", tests = ["Scripting theHostLetsGoOfAListThatTheScriptReads", "Scripting aSearchFreesAListInAListOfTheHost", "Scripting aListLastsLongerThanItsEngine"] }
+"test_scripting_work.ScriptErrorLines.test_the_error_of_a_limit_has_the_line_of_the_script" = { digest = "s7ee47007e16aead", tests = ["Scripting theErrorOfALimitHasTheLineOfTheScript"] }
+"test_scripting_work.ScriptWork.test_a_step_that_goes_through_a_list_or_a_script_counts_its_length" = { digest = "sa3f0a85b9aa0558", tests = ["Scripting aStepThatGoesThroughAListOrAScriptCountsItsLength"] }
+"test_scripting_work.ScriptWork.test_a_step_that_goes_through_a_text_counts_its_length" = { digest = "s21e826ef7fda064", tests = ["Scripting aStepThatGoesThroughATextCountsItsLength"] }
+"test_scripting_work.ScriptWork.test_the_compiler_counts_the_length_of_the_names_it_compares" = { digest = "se0dc697167fd76c", tests = ["Scripting theCompilerCountsTheLengthOfTheNamesItCompares"] }
+"test_scripting_work.ScriptWork.test_the_compiler_counts_tokens_that_make_no_instruction" = { digest = "s9a767ae5dba7d88", tests = ["Scripting theCompilerCountsTokensThatMakeNoInstruction"] }
+"test_scripting_work.ScriptWork.test_the_length_of_a_name_costs_nothing_when_the_script_runs" = { digest = "s795961780c077c8", tests = ["Scripting theLengthOfANameCostsNothingWhenTheScriptRuns"] }
+"test_text_bytes.SystemText.test_a_script_error_shows_the_whole_character" = { digest = "s5b0e77fba75e132", tests = ["Scripting anErrorShowsTheWholeCharacter"] }
 
 [left]
-"test_scripting_values.ScriptValues.test_the_host_lets_go_of_a_list_at_any_time" = "a main that isn't a declaration of its own"
 "test_scripting_memory.ScriptMemory.test_a_clock_may_change_a_list_or_call_the_engine_during_a_search" = "aClockMayChangeAListOrCallTheEngineDuringASearch: it ended with exit code 1: btrc: these objects are never freed, because they keep each other: 1 x the function at ScriptMemory/AClockMayChangeAListOrCallTheEngineDuringASearch.btrc:77 -> Vector<ScriptEngine> -> ScriptEngine.machine -> ScriptMachine.p"
-"test_scripting_memory.ScriptMemory.test_values_that_only_refer_to_each_other_are_freed" = "valuesThatOnlyReferToEachOtherAreFreed: it didn't end in 10s"
-"test_scripting_memory.ScriptMemory.test_a_script_gives_the_same_while_a_search_is_under_way" = "aScriptGivesTheSameWhileASearchIsUnderWay: it didn't end in 10s"

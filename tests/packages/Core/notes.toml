@@ -36,6 +36,7 @@
 "test_core_text.ZipNames.test_other_programs_read_the_names" = ["Core otherProgramsReadTheNames", "Core namesOfOtherProgramsKeepTheirBytes"]
 "test_main_queue.MainQueues.test_only_the_main_thread_has_the_queues" = ["CoreErrors aQueueOfItsOwn", "CoreErrors anObjectToKeep", "CoreErrors anObjectToLetGo", "CoreErrors whatIsKept", "CoreErrors allThatWaits", "CoreErrors waitingForMore", "CoreErrors watchingWrites", "CoreErrors aStateOfItsOwn"]
 "test_stdlib_core.TestStdlibCorePrelude.test_round1_soundness_aliasing_overflow_sort_map_and_ieee754" = ["Core lengthsThatOverflow", "Core aListCannotChangeWhileItIsSorted", "Core anErrorWhileAListIsSortedLosesNoItem", "Core aMapLetsGoOfWhatIsRemoved", "Core nanIsOneKey", "Core twoThreadsViewOneList", "Core functionsAtTheEndsOfTheirRange", "Bytes aWriteIsSeenThroughAViewOfAnotherType", "CoreErrors aRangeOfBytesIsNoRangeOfBools", "CoreErrors theBytesOfBoolsCannotBeWritten"]
+"test_stdlib_core_extra.TestStdlibCoreExtra.test_a_watcher_hears_of_the_next_write_whatever_was_written_before" = ["Core aWatcherHearsOfTheNextWriteWhateverWasWrittenBefore"]
 "test_stdlib_core_extra.TestStdlibCoreExtra.test_audit_regressions_and_negative_cases" = ["Core aWrongChecksumIsAnError", "Core prefixCodesOfBrotli", "Core foldersInAGlob", "Core patternsWithoutAMeaningOrAnEnd", "Core textOfOtherWidths", "Core aPoolOfBuffersTakesEachBackOnce"]
 "test_stdlib_core_extra.TestStdlibCoreExtra.test_bytes_bits_bitstream_hashes_base64_and_math_python_cross_check" = ["Core bytesInBothOrders", "Core bitsOfAWord", "Core fieldsOfAFewBits", "Core base64AndHexadecimalDigits", "Core hashesOfText", "Core randomNumbersComeFromTheirSeed", "Core numbersOf128Bits", "Bytes thePublishedChecksums"]
 "test_stdlib_core_extra.TestStdlibCoreExtra.test_compression_python_zlib_gzip_zipfile_interop_and_brotli" = ["Core streamsOfZlib", "Core otherProgramsReadWhatThisOneCompresses", "Core brotliReadsWhatItWrote", "Core noMoreThanTheLimitComesOut", "Core storedAndCompressedFiles", "Core archivesThatAreRefused"]
@@ -58,7 +59,6 @@
 "test_profiles.ProfilesAndLines.test_run_gives_the_program_its_arguments" = "it tests the profiles of the build"
 "test_profiles.ProfilesAndLines.test_select_btrd_files_handles_reducible_body_and_comment_split_target" = "it tests the profiles of the build"
 "test_profiles.ProfilesAndLines.test_unknown_profile_reports_e0004" = "it tests the profiles of the build"
-"test_scripting_memory.ScriptMemory.test_a_clock_may_change_a_list_or_call_the_engine_during_a_search" = "a btrc test fails on an engine that is never freed, and this one is not: a map of the host that refers to itself keeps it"
 "test_strings.Strings.test_a_text_that_is_too_long_for_quotes_in_c" = "it looks at the emitted C; Core aTextThatIsTooLongForAStringOfC has the output"
 "test_strings.Strings.test_f_strings_format_text_numbers_bools_and_formattable_objects" = "it looks at the emitted C; Core valuesBetweenTheText has the output"
 "test_strings.Strings.test_string_literals_print_escape_and_measure_utf8_bytes" = "it looks at the emitted C; Core escapesAndBytes has the output"

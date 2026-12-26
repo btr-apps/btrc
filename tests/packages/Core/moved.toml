@@ -127,12 +127,50 @@
 "test_strings.Strings.test_string_errors_are_reported" = { digest = "21a7e86d59b42aba", tests = ["CoreErrors stringErrorsAreReported1", "CoreErrors stringErrorsAreReported2", "CoreErrors stringErrorsAreReported3", "CoreErrorsWithoutCore stringErrorsAreReported"] }
 "test_text_buffer.TextBuffers.test_only_a_package_with_native_code_asks_whether_an_object_is_unique" = { digest = "a4bf345805c3f693", tests = ["CoreErrors onlyAPackageWithNativeCodeAsksWhetherAnObjectIsUnique"] }
 "test_vectors.Vectors.test_vector_swizzle_arity_and_assignability_errors" = { digest = "63fc397c5b12951d", tests = ["CoreErrorsWithoutCore vectorSwizzleArityAndAssignabilityErrors1", "CoreErrorsWithoutCore vectorSwizzleArityAndAssignabilityErrors2", "CoreErrorsWithoutCore vectorSwizzleArityAndAssignabilityErrors3", "CoreErrorsWithoutCore vectorSwizzleArityAndAssignabilityErrors4", "CoreErrorsWithoutCore vectorSwizzleArityAndAssignabilityErrors5", "CoreErrorsWithoutCore vectorSwizzleArityAndAssignabilityErrors6", "CoreErrorsWithoutCore vectorSwizzleArityAndAssignabilityErrors7"] }
+"test_collections.Collections.test_a_loop_over_anything_that_gives_pairs" = { digest = "s6e6d73b26bdeb9f", tests = ["Core aListThatMakesItsPairs", "Core aLoopHasPairsOfItsOwn", "Core objectsInPairsEndWithTheirList", "CoreErrors aListOfThreesGivesNoPairs"] }
+"test_commands.Commands.test_a_command_line_asks_for_a_secret" = { digest = "sfdf966cc744dc56", tests = ["Core aCommandLineAsksForASecret"] }
+"test_commands.Commands.test_a_confirmation_is_for_the_same_arguments" = { digest = "sf45fa152517fa40", tests = ["Core aConfirmationIsForTheSameArguments"] }
+"test_commands.Commands.test_a_confirmation_is_for_the_same_secret" = { digest = "sc6660bdf482abad", tests = ["Core aConfirmationIsForTheSameSecret"] }
+"test_commands.Commands.test_a_secret_stays_out_of_the_journal_and_of_errors" = { digest = "sb69a45c64c0c04c", tests = ["Core aSecretStaysOutOfTheJournalAndOfErrors"] }
+"test_commands.Commands.test_command_lines_that_are_wrong" = { digest = "s896310ae6f3416f", tests = ["Core commandLinesThatAreWrong"] }
+"test_commands.Commands.test_help" = { digest = "sf83bd57f74f5593", tests = ["Core helpAndVersion", "Core aCommandThatIsMeantWhenNoneIsNamed"] }
+"test_commands.Commands.test_mcp" = { digest = "sd3099b55f45072f", tests = ["Core aServerNamesItselfAndItsTools", "Core callsHaveResultsAndRevisions", "Core messagesThatAreWrong"] }
+"test_core_maps.TheProgramInside.test_a_destructor_that_changes_the_container_where_a_call_makes_its_operand" = { digest = "se708fa6677a7d42", tests = ["Core aDestructorThatChangesTheContainerWhereACallMakesItsOperand"] }
+"test_core_maps.TheProgramInside.test_every_evicted_entry_is_heard_of_when_a_hash_throws" = { digest = "s7129ba38d7f7b48", tests = ["Core everyEvictedEntryIsHeardOfWhenAHashThrows"] }
+"test_core_operations.CoreOperations.test_bytes" = { digest = "s64413e23833ef4e", tests = ["Core bytesDoWhatLoopsDo"] }
+"test_core_operations.CoreOperations.test_bytes_that_wait_are_one_range" = { digest = "sdc2443b25e9d58d", tests = ["Core bytesThatWaitAreOneRange"] }
+"test_core_operations.CoreOperations.test_lists" = { digest = "sce72834b501c11b", tests = ["Core listsDoWhatLoopsDo"] }
+"test_core_operations.CoreOperations.test_numbers" = { digest = "s1432ebeaa5771c7", tests = ["Core finiteAndAlignedNumbers"] }
+"test_core_operations.CoreOperations.test_queues_and_slots" = { digest = "s7fd24e03379042b", tests = ["Core queuesAndSlots"] }
+"test_core_text.BrotliStreams.test_damaged_streams" = { digest = "sf7ae6c862847b9d", tests = ["Core damagedStreams"] }
+"test_core_text.BrotliStreams.test_every_transform_of_a_word" = { digest = "s8fd322fa8d96d5b", tests = ["Core everyTransformOfAWord"] }
+"test_core_text.BrotliStreams.test_every_word_of_the_dictionary" = { digest = "sc1cdb2cbfd95962", tests = ["Core everyWordOfTheDictionary"] }
+"test_core_text.BrotliStreams.test_streams_of_another_encoder" = { digest = "s543b4dc6fc4ae12", tests = ["Core streamsOfAnotherEncoder"] }
+"test_core_text.Characters.test_split_by_nothing_gives_whole_characters" = { digest = "s51fd64a3e8713e9", tests = ["Core splitByNothingGivesWholeCharacters"] }
+"test_core_text.Data.test_a_mistake_in_json_has_its_place" = { digest = "se3937351d704726", tests = ["Core aMistakeInJsonHasItsPlace"] }
+"test_core_text.Data.test_a_mistake_in_toml_has_its_place" = { digest = "sd231e1d1fed2d31", tests = ["Core aMistakeInTomlHasItsPlace"] }
+"test_core_text.Data.test_json_is_read_by_its_keys" = { digest = "s0a1c8fae26b5b08", tests = ["Core jsonIsReadByItsKeys"] }
+"test_core_text.Data.test_toml_dates_and_times" = { digest = "s8df1b28435131ce", tests = ["Core tomlDatesAndTimes"] }
+"test_core_text.DeflateCodes.test_only_the_codes_that_zlib_takes" = { digest = "see0e8f6d75781a8", tests = ["Core onlyTheCodesThatZlibTakes"] }
+"test_core_text.RegularExpressions.test_a_glob_of_open_classes_takes_as_long_as_it_is" = { digest = "sba9351a59e056a1", tests = ["Core aGlobOfOpenClassesTakesAsLongAsItIs"] }
+"test_core_text.RegularExpressions.test_a_pattern_of_open_classes_takes_as_long_as_it_is" = { digest = "s985b039a873d400", tests = ["Core aPatternOfOpenClassesTakesAsLongAsItIs"] }
+"test_core_text.RegularExpressions.test_a_search_that_is_kept_allocates_nothing" = { digest = "sad1921e32466f09", tests = ["Core aSearchThatIsKeptAllocatesNothing", "Core whatASearchHasBetweenItsMatches", "Core onePatternServesSeveralThreads", "Core whereMatchesStart"] }
+"test_core_text.RegularExpressions.test_the_longest_first_match_and_its_groups_are_those_of_an_exact_search" = { digest = "sad5ddf9d5d122f0", tests = ["Core theLongestFirstMatchAndItsGroupsAreThoseOfAnExactSearch"] }
+"test_core_text.RegularExpressions.test_what_a_pattern_means_or_an_error" = { digest = "s61a462cc4ac9570", tests = ["Core whatAPatternMeans", "Core patternsThatAreRefused"] }
+"test_core_text.Searches.test_a_search_takes_as_long_as_the_texts" = { digest = "s25f0bc961d96eae", tests = ["Core aSearchTakesAsLongAsTheTexts"] }
+"test_core_text.ZipNames.test_a_count_of_entries_that_the_directory_has_no_room_for" = { digest = "s8ccfc83cc1f9eb0", tests = ["Core aCountOfEntriesThatTheDirectoryHasNoRoomFor"] }
+"test_core_text.ZipNames.test_other_programs_read_the_names" = { digest = "s2d59fa788878e25", tests = ["Core otherProgramsReadTheNames", "Core namesOfOtherProgramsKeepTheirBytes"] }
+"test_main_queue.MainQueues.test_only_the_main_thread_has_the_queues" = { digest = "sb6eafd52195c2f3", tests = ["CoreErrors aQueueOfItsOwn", "CoreErrors anObjectToKeep", "CoreErrors anObjectToLetGo", "CoreErrors whatIsKept", "CoreErrors allThatWaits", "CoreErrors waitingForMore", "CoreErrors watchingWrites", "CoreErrors aStateOfItsOwn"] }
+"test_stdlib_core.TestStdlibCorePrelude.test_round1_soundness_aliasing_overflow_sort_map_and_ieee754" = { digest = "s32f7fd949022378", tests = ["Core lengthsThatOverflow", "Core aListCannotChangeWhileItIsSorted", "Core anErrorWhileAListIsSortedLosesNoItem", "Core aMapLetsGoOfWhatIsRemoved", "Core nanIsOneKey", "Core twoThreadsViewOneList", "Core functionsAtTheEndsOfTheirRange", "Bytes aWriteIsSeenThroughAViewOfAnotherType", "CoreErrors aRangeOfBytesIsNoRangeOfBools", "CoreErrors theBytesOfBoolsCannotBeWritten"] }
+"test_stdlib_core_extra.TestStdlibCoreExtra.test_a_watcher_hears_of_the_next_write_whatever_was_written_before" = { digest = "s5294468f3f36c69", tests = ["Core aWatcherHearsOfTheNextWriteWhateverWasWrittenBefore"] }
+"test_stdlib_core_extra.TestStdlibCoreExtra.test_audit_regressions_and_negative_cases" = { digest = "sd6e1b8d238ce77f", tests = ["Core aWrongChecksumIsAnError", "Core prefixCodesOfBrotli", "Core foldersInAGlob", "Core patternsWithoutAMeaningOrAnEnd", "Core textOfOtherWidths", "Core aPoolOfBuffersTakesEachBackOnce"] }
+"test_stdlib_core_extra.TestStdlibCoreExtra.test_bytes_bits_bitstream_hashes_base64_and_math_python_cross_check" = { digest = "se73809def6a50c6", tests = ["Core bytesInBothOrders", "Core bitsOfAWord", "Core fieldsOfAFewBits", "Core base64AndHexadecimalDigits", "Core hashesOfText", "Core randomNumbersComeFromTheirSeed", "Core numbersOf128Bits", "Bytes thePublishedChecksums"] }
+"test_stdlib_core_extra.TestStdlibCoreExtra.test_compression_python_zlib_gzip_zipfile_interop_and_brotli" = { digest = "sb5d61b75d48854c", tests = ["Core streamsOfZlib", "Core otherProgramsReadWhatThisOneCompresses", "Core brotliReadsWhatItWrote", "Core noMoreThanTheLimitComesOut", "Core storedAndCompressedFiles", "Core archivesThatAreRefused"] }
+"test_stdlib_core_extra.TestStdlibCoreExtra.test_json_python_parity_toml_and_time_pre1970" = { digest = "s6dac01d5960e597", tests = ["Core jsonIsWrittenAsPythonWritesIt", "Core jsonThatIsRefused", "Core aTapeIsSearchedByItsFieldsAndItems", "Core tomlInAllItsForms", "Core tomlThatIsRefused", "Core datesBeforeAndAfter1970", "Core timeOnAClockThatATestMoves"] }
+"test_text_bytes.TextFromBytes.test_only_utf_8_becomes_a_string" = { digest = "s95ce1833f97bc83", tests = ["Core piecesOfTextWithBrokenOnesBetween", "Core oneByteAndAPartOfTheBytes"] }
+"test_unicode.CodePoints.test_the_edges_of_every_property" = { digest = "sfd2240089f6cd5a", tests = ["Core theEdgesOfEveryProperty"] }
 
 [left]
-"test_core_maps.TheProgramInside.test_a_destructor_that_changes_the_container_where_a_call_makes_its_operand" = "a program that Python makes, too long for a module"
-"test_core_maps.TheProgramInside.test_every_evicted_entry_is_heard_of_when_a_hash_throws" = "no main without arguments"
-"test_core_text.RegularExpressions.test_a_search_that_is_kept_allocates_nothing" = "aSearchThatIsKeptAllocatesNothing: it ended with exit code 1: btrc: these objects are never freed, because C still has them: 1 x Ending, made at runtime:1"
-"test_collections.Collections.test_a_loop_over_anything_that_gives_pairs" = "aLoopOverAnythingThatGivesPairs: expected 14: error E0103: expected an object, found Vector<(i64, i64, i64)>, got 14: error E0103: expected Map<K, V>, found Vector<(i64, i64, i64)>"
 "test_vectors.Vectors.test_a_shader_can_call_a_helper_that_main_cannot" = "an error about main"
 "test_vectors.Vectors.test_dsp_and_gpu_effect_and_stage_checks" = "an error about main"
 "test_vectors.Vectors.test_main_cannot_read_a_compute_id_through_a_callback" = "an error about main"

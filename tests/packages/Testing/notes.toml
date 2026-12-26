@@ -1,5 +1,17 @@
 # What a person says about the tests of this package that were written by hand, by the names of their Python forms.
 
+[written]
+"test_stdlib_testing.TestLibraryTesting.test_expect_test_runner_and_test_dir" = ["Testing checksThatHold", "Testing checksThatDoNotHold", "Testing aRunnerCountsAndNamesItsTests", "Testing aFolderThatNothingLeaves", "SystemErrors aFolderOfATest"]
+"test_stdlib_testing.TestLibraryTesting.test_goals_f64_two_registries_and_cross_target_c11" = ["Testing goalsAreHeldAgainstWhatWasMeasured", "Testing theTypesOfAReportOnThisSystem"]
+"test_stdlib_testing.TestLibraryTesting.test_vrr_qa_tables_ui_telemetry_and_live_watchdog_with_symbolication" = ["Testing aFrameLastsOnePeriodOfItsDisplay", "Testing aRingOfFrames", "Testing framesGoToTheFileOfTheEnvironment", "Testing aStandstillIsSeenWithThePlaceInTheProgram", "Testing aWatchdogWithManyStandstills", "SystemErrors aThreadThatWatchesTheFrames"]
+"test_test_functions.TestFunctions.test_the_list_has_every_test_of_the_package" = ["Testing theListHasEveryTestOfAClass"]
+"test_testing_checks.Audit.test_voiceover_hears_the_names" = ["Testing voiceOverReadsTheNames"]
+"test_testing_checks.Audit.test_what_is_in_a_popover_does_not_overlap" = ["Testing onlyWhatIsInTheSamePopoverOverlaps"]
+"test_testing_checks.Runs.test_a_walk_can_be_repeated_from_its_trace" = ["Testing aWalkCanBeRepeatedFromItsTrace"]
+"test_testing_tools.Expectations.test_a_failed_check_shows_the_values" = ["Testing aFailedCheckShowsTheValues"]
+"test_testing_tools.Expectations.test_vectors_are_compared_item_by_item" = ["Testing vectorsAreComparedItemByItem"]
+"test_testing_tools.Measurements.test_a_suite_holds_its_own_steps_to_its_budget" = ["Testing aSuiteHoldsItsOwnStepsToItsBudget"]
+
 # These check a tool, the build or the emitted C, not the library.
 [stays]
 "test_system_signals.Signals.test_debug_ends_the_debugger_but_not_for_ctrl_c" = "it tests btrc-build debug"

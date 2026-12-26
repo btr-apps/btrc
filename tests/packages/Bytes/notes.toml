@@ -1,5 +1,15 @@
 # What a person says about the tests of this package that were written by hand, by the names of their Python forms.
 
+[written]
+"test_core_bytes.Ranges.test_a_checksum_of_many_bytes_is_the_one_of_its_single_bytes" = ["Bytes everyShortLengthFromEveryStartInAWord", "Bytes manyBytes"]
+"test_core_bytes.Ranges.test_a_checksum_of_text_allocates_nothing" = ["Bytes aChecksumOfTextAllocatesNothing"]
+"test_core_bytes.Ranges.test_checksums" = ["Bytes thePublishedChecksums", "Bytes aChecksumInPiecesIsTheOneOfTheWhole"]
+"test_core_bytes.Ranges.test_copies_values_that_hold_an_object" = ["Bytes valuesThatHoldAnObject"]
+"test_core_bytes.Ranges.test_copies_within_a_range_and_between_two" = ["Bytes numbersAndStructs", "Bytes texts", "Bytes placesOutsideOfTheRange"]
+"test_core_bytes.Ranges.test_words_at_any_address" = ["Bytes wordsWithTheLowestByteFirst", "Bytes wordsWithTheHighestByteFirst", "Bytes theLargestOffsetIsRefused", "Bytes fourWordsAtOnce"]
+"test_core_bytes.Ranges.test_words_of_three_bytes" = ["Bytes wordsOfThreeBytes"]
+"test_core_containers.WithNothingInIt.test_every_change_of_an_empty_container" = ["Bytes everyChangeOfAnEmptyContainer"]
+
 # These check a tool, the build or the emitted C, not the library.
 [stays]
 "test_core_bytes.Ranges.test_a_big_endian_processor_is_refused" = "it tells the C compiler that the processor is big-endian"

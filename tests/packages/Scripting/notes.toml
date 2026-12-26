@@ -18,3 +18,7 @@
 "test_scripting_work.ScriptWork.test_the_compiler_counts_tokens_that_make_no_instruction" = ["Scripting theCompilerCountsTokensThatMakeNoInstruction"]
 "test_scripting_work.ScriptWork.test_the_length_of_a_name_costs_nothing_when_the_script_runs" = ["Scripting theLengthOfANameCostsNothingWhenTheScriptRuns"]
 "test_text_bytes.SystemText.test_a_script_error_shows_the_whole_character" = ["Scripting anErrorShowsTheWholeCharacter"]
+
+# These check a tool, the build or the emitted C, not the library.
+[stays]
+"test_scripting_memory.ScriptMemory.test_a_clock_may_change_a_list_or_call_the_engine_during_a_search" = "a btrc test fails on an engine that is never freed, and this one is not: a map of the host that refers to itself keeps it"
