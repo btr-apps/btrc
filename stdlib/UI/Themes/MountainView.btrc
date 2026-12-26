@@ -51,10 +51,10 @@ public class MountainView extends DrawnTheme {
 	/// The springs of the expressive scheme, whose damping and stiffness the standard gives: 0.6 and 800, and 0.8 and 380. A stiffness k is a
 	/// spring of 2 pi / sqrt(k) seconds, and the bounce is what is missing to a damping of 1.
 	private const Move fastForm = Move.on(Spring(0.22214, 0.4));
-	private const Move form = Move.on(Spring(0.32232, 0.2));
+	private const Move largeForm = Move.on(Spring(0.32232, 0.2));
 	/// And those for colors and opacity, which are 3800 and 1600 stiff.
 	private const Move fastColor = Move.on(Spring(0.10193, 0.0));
-	private const Move color = Move.on(Spring(0.15708, 0.0));
+	private const Move largeColor = Move.on(Spring(0.15708, 0.0));
 
 	/// Two shadows for each level, one of a light that comes from somewhere and one of the light all around.
 	private const Vector<Shadow> level1 = [Shadow(1.0, 2.0, Color(0, 0, 0, 77)), Shadow(1.0, 3.0, Color(0, 0, 0, 38), spread = 1.0)];
@@ -73,8 +73,8 @@ public class MountainView extends DrawnTheme {
 	];
 	private const Move waitingForm = Move.on(Spring(0.44429, 0.4));
 
-	private const Typeface face = Typeface("Google Sans Flex");
-	private const Typeface code = Typeface("Roboto Mono");
+	private const Typeface flex = Typeface("Google Sans Flex");
+	private const Typeface mono = Typeface("Roboto Mono");
 
 	/// The theme with the colors for `seed`, or with those of the standard.
 	public MountainView(Color? seed = null) {
@@ -137,9 +137,9 @@ public class MountainView extends DrawnTheme {
 			case Piece.ScrollThumb:
 				return Room(24.0, 2.0, width = part.isHovered || part.isPressed ? 8.0 : 4.0);
 			case Piece.Menu:
-				return Room(0.0, 4.0, gap = 2.0, across = 4.0, width = 112.0);
+				return Room(0.0, 4.0, gap = 0.0, across = 4.0, width = 112.0);
 			case Piece.MenuItem:
-				return Room(part.isTouched ? 48.0 : 44.0, 12.0);
+				return Room(part.isTouched ? 48.0 : 44.0, 12.0, between = 4.0);
 			case Piece.Row:
 				return Room(part.isTouched || part.place == Place.Sidebar ? 56.0 : 48.0, 16.0, gap = part.place == Place.Sidebar ? 8.0 : 12.0, across = 8.0, between = part.place == Place.Sidebar ? 0.0 : 2.0);
 			case Piece.Header:
@@ -153,7 +153,7 @@ public class MountainView extends DrawnTheme {
 			case Piece.Card, Piece.Popover:
 				return Room(0.0, 16.0, across = 16.0);
 			case Piece.Dialog:
-				return Room(0.0, 24.0, across = 24.0, width = 280.0);
+				return Room(0.0, 24.0, gap = 16.0, across = 24.0, width = 280.0);
 			case Piece.Tooltip:
 				return Room(24.0, 8.0, gap = 4.0, width = 40.0);
 			case Piece.Message:
@@ -182,7 +182,7 @@ public class MountainView extends DrawnTheme {
 				padding -= wider * (before + after);
 			}
 		}
-		return Room(height, Math.max(0.0, padding), gap);
+		return Room(height, Math.max(0.0, padding), gap, between = bySize(part.scale, 18.0, 12.0, 8.0, 8.0));
 	}
 
 	public override Look window(Part part) {
@@ -203,7 +203,7 @@ public class MountainView extends DrawnTheme {
 				bool isTool = part.place == Place.Bar || part.place == Place.Field || part.place == Place.List;
 				look = part.isOn ? self.on(part, ColorRole.SecondaryContainer, ColorRole.OnSecondaryContainer, 0.0) : Look.bare(self.paint(part, isTool ? ColorRole.OnSurfaceVariant : ColorRole.Primary));
 		}
-		return self.touched(look.round(Corners.all(self.buttonCorner(part))), part);
+		return self.withTouch(look.round(Corners.all(self.buttonCorner(part))), part);
 	}
 
 	/// Round at rest, tight under the finger, and between the two when it's on.
@@ -221,7 +221,8 @@ public class MountainView extends DrawnTheme {
 	}
 
 	public override Look searchField(Part part) {
-		return self.field(part).round(Corners.all(self.half(part)));
+		Look look = self.on(part, groundOn(part) == ColorRole.SurfaceContainer ? ColorRole.SurfaceContainerHigh : ColorRole.SurfaceContainerHighest, ColorRole.OnSurface, self.half(part));
+		return self.usable(part.isHovered && !part.isFocused ? look.tint(self.role(part, ColorRole.OnSurface), HOVERED) : look, part);
 	}
 
 	/// A button that opens a menu.
@@ -310,8 +311,8 @@ public class MountainView extends DrawnTheme {
 	public override Look segment(Part part) {
 		Look look = part.isOn ? self.on(part, ColorRole.Primary, ColorRole.OnPrimary, 0.0) : self.on(part, groundOn(part), ColorRole.OnSurfaceVariant, 0.0);
 		f64 round = self.half(part);
-		f64 inner = part.isPressed ? EXTRA_SMALL : part.isOn ? round : SMALL;
-		return self.touched(look.round(self.inRow(part, round, inner)), part);
+		f64 inner = part.isPressed ? EXTRA_SMALL : part.isOn ? round : bySize(part.scale, EXTRA_SMALL, SMALL, SMALL, LARGE);
+		return self.withTouch(look.round(self.inRow(part, round, inner)), part);
 	}
 
 	/// The line below the chosen tab is as wide as its words.
@@ -320,7 +321,7 @@ public class MountainView extends DrawnTheme {
 		if (part.isOn) {
 			look = look.lined(Edge(self.paint(part, ColorRole.Primary), 3.0, span = EdgeSpan.Bottom, inset = 16.0));
 		}
-		return self.touched(look, part);
+		return self.withTouch(look, part);
 	}
 
 	public override Look scrollThumb(Part part) {
@@ -338,18 +339,18 @@ public class MountainView extends DrawnTheme {
 	/// The outer ones follow the corners of the menu, and a chosen one has the third hue.
 	public override Look menuItem(Part part) {
 		Look look = part.isOn ? self.on(part, ColorRole.TertiaryContainer, ColorRole.OnTertiaryContainer, 0.0) : Look.bare(self.paint(part, part.role == Role.Danger ? ColorRole.Error : ColorRole.OnSurface)).withQuiet(self.paint(part, ColorRole.OnSurfaceVariant));
-		return self.touched(look.round(self.inColumn(part, MEDIUM, part.isOn ? MEDIUM : EXTRA_SMALL)), part);
+		return self.withTouch(look.round(self.inColumn(part, MEDIUM, part.isOn ? MEDIUM : EXTRA_SMALL)), part);
 	}
 
 	/// Rows are tiles with small gaps. Their corners grow under the pointer, and more when they are pressed or chosen.
 	public override Look row(Part part) {
 		if (part.place == Place.Sidebar) {
 			Look item = part.isOn ? self.on(part, ColorRole.SecondaryContainer, ColorRole.OnSecondaryContainer, 0.0) : Look.bare(self.paint(part, ColorRole.OnSurfaceVariant));
-			return self.touched(item.round(Corners.all(self.half(part))), part);
+			return self.withTouch(item.round(Corners.all(self.half(part))), part);
 		}
 		Look look = part.isOn ? self.on(part, ColorRole.SecondaryContainer, ColorRole.OnSecondaryContainer, 0.0) : self.on(part, ColorRole.SurfaceBright, ColorRole.OnSurface, 0.0);
 		bool isTight = !(part.isOn || part.isPressed || part.isFocused || part.isTarget);
-		return self.touched(look.round(self.inColumn(part, LARGE, isTight ? (part.isHovered ? MEDIUM : EXTRA_SMALL) : LARGE)), part);
+		return self.withTouch(look.round(self.inColumn(part, LARGE, isTight ? (part.isHovered ? MEDIUM : EXTRA_SMALL) : LARGE)), part);
 	}
 
 	public override Look header(Part part) {
@@ -421,11 +422,11 @@ public class MountainView extends DrawnTheme {
 		switch (change) {
 			case Change.Place:
 				// What a person drags stays under the finger.
-				return part.isPressed && (piece == Piece.SliderThumb || piece == Piece.SliderFill) ? Move.none() : isLarge ? self.form : self.fastForm;
+				return part.isPressed && (piece == Piece.SliderThumb || piece == Piece.SliderFill) ? Move.none() : isLarge ? self.largeForm : self.fastForm;
 			case Change.Form, Change.Room, Change.Arrive, Change.Leave:
-				return isLarge ? self.form : self.fastForm;
+				return isLarge ? self.largeForm : self.fastForm;
 			case Change.Color, Change.Text, Change.Depth, Change.Focus, Change.FadeIn, Change.FadeOut:
-				return isLarge ? self.color : self.fastColor;
+				return isLarge ? self.largeColor : self.fastColor;
 		}
 	}
 
@@ -514,7 +515,7 @@ public class MountainView extends DrawnTheme {
 	}
 
 	/// `look` with what the pointer, the finger and the keys add: a layer in the color of what is on it, and a ring.
-	private Look touched(Look look, Part part) {
+	private Look withTouch(Look look, Part part) {
 		f64 strength = (part.isHovered || part.isOpen ? HOVERED : 0.0) + (part.isTarget ? DRAGGED : part.isPressed ? PRESSED : 0.0);
 		return self.usable(self.ringed(strength > 0.0 ? look.tint(look.text.from, strength) : look, part), part);
 	}
