@@ -9,6 +9,18 @@ import Library.UI.Backends.{WinUI, WinUIApplication, WinUIBackend};
 import Library.UI.FrameBuffer;
 import UILook.Look;
 
+Image imageOf(FrameBuffer frame) {
+	Image image = Image.allocate(frame.width, frame.height);
+	MemoryRange<u8> pixels = frame.pixels();
+	image.bytes.copyRange(0, pixels, 0, pixels.length);
+	return image;
+}
+
+/// Whether the title bar in `image` has the light ground of Windows, which no high contrast here has.
+bool isBarLight(Image image, f64 scale) {
+	return image.colorAt(i64(12.0 * scale), i64(6.0 * scale)).luminance > 0.7;
+}
+
 /// How many pixels of the title bar in `image` differ from its ground, between its left edge and its buttons.
 i64 titlePixels(Image image, f64 scale) {
 	i64 left = i64(12.0 * scale);
@@ -50,6 +62,16 @@ i32 main() {
 			leaving.run(() => Process.run("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "contrast-off.ps1"], timeoutMs = 60000).stdout);
 		};
 	}
+	// Windows changes the frames of all windows one or two seconds after it has told them that the contrast is off.
+	made.hasUsualFrame = (session) => {
+		WinUIBackend? backend = session.backend as WinUIBackend?;
+		if (backend == null) {
+			return true;
+		}
+		FrameBuffer frame = FrameBuffer();
+		backend.captureWindow(frame);
+		return isBarLight(imageOf(frame), frame.backingScale);
+	};
 	WinUIApplication system = WinUIApplication();
 	system.run(() => made.open(system), null, () => {
 		made.session?.closeAtOnce();
@@ -57,16 +79,14 @@ i32 main() {
 	bool hasTitles = true;
 	for each in whole {
 		var (name, frame) = each;
-		Image image = Image.allocate(frame.width, frame.height);
-		MemoryRange<u8> pixels = frame.pixels();
-		image.bytes.copyRange(0, pixels, 0, pixels.length);
+		Image image = imageOf(frame);
 		File.writeBytes(f"whole-{name}.png", PNGCodec.encode(image));
 		// The four letters of "Look" have more than this at any scale.
 		if (titlePixels(image, frame.backingScale) < 20) {
 			Console.print(f"{name}: the title bar shows no title");
 			hasTitles = false;
 		}
-		if (name == "contrast-left" && image.colorAt(i64(12.0 * frame.backingScale), i64(6.0 * frame.backingScale)).luminance < 0.7) {
+		if (name == "contrast-left" && !isBarLight(image, frame.backingScale)) {
 			Console.print(f"{name}: the title bar isn't light again");
 			hasTitles = false;
 		}

@@ -110,6 +110,8 @@ public class LookWindow {
 	public @ui Function<void(UISession, string)>? also = null;
 	/// Turns the person's high contrast off, if the program can. Then the window is looked at once more after its other steps.
 	public @ui Function<void()>? leaveContrast = null;
+	/// Whether the system draws the window's own frame without it already, which can come a while after it has told the programs.
+	public @ui Function<bool(UISession)> hasUsualFrame = (_session) => true;
 	/// How many steps there are, which step comes next, and whether what it waits for is over.
 	private i64 steps = LOOK_STEPS;
 	private i64 coming = 0;
@@ -190,7 +192,7 @@ public class LookWindow {
 				if (step == FIRST) {
 					self.lookForFirst(session);
 				} else if (step == OVER) {
-					self.isOver.set(self.coming == GONE_STEP ? self.dialogOf(session).isEmpty : !session.backend.hasHighContrast);
+					self.isOver.set(self.coming == GONE_STEP ? self.dialogOf(session).isEmpty : !session.backend.hasHighContrast && self.hasUsualFrame(session));
 				} else {
 					self.coming = step + 1;
 					self.isOver.set(false);
