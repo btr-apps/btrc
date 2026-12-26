@@ -1,0 +1,46 @@
+//! Methods and a block of the program that give objects. The caller gets one that lives until the pool ends, and owns the one of a
+//! method such as `copy`. A closure that gives none gives null.
+//! Written by hand.
+
+import InteropTests.Givers;
+import Library.Testing.{Expect, Test};
+
+bool same(Thing? one, Thing other) {
+	return one != null && one.rawAddress() == other.rawAddress();
+}
+
+void giveFromAMethodAndABlock(Thing thing) {
+	bool some = true;
+	Giver giver = Giver((u64 zone) => thing, () => some ? thing : null);
+	try {
+		Expect.isTrue(same(NSObject_autoContentAccessingProxy(giver), thing));
+		Expect.isTrue(same(NSObject_copy(giver), thing));
+		some = false;
+		giveFromABlock(thing);
+		Expect.isTrue(NSObject_autoContentAccessingProxy(giver) == null);
+	} finally {
+		giver.close();
+	}
+	Expect.isTrue(NSObject_retainCount(thing) > 1, "the pool has it too");
+}
+
+void giveFromABlock(Thing thing) {
+	Work work = Work((Any? a, Any? b, Any? c) => thing);
+	try {
+		Expect.isTrue(same(NSExpression_expressionValueWithObject_context(
+			NSExpression_expressionForBlock_arguments(work, null), null, null,
+		), thing));
+	} finally {
+		work.close();
+	}
+}
+
+/// After the pool the program is the only owner again.
+@test void aMethodAndABlockGiveAnObject() {
+	Thing thing = Expect.notNull(NSObject_new());
+	Expect.equal(NSObject_retainCount(thing), 1);
+	Pool pool = Expect.notNull(NSAutoreleasePool_new());
+	giveFromAMethodAndABlock(thing);
+	NSAutoreleasePool_drain(pool);
+	Expect.equal(NSObject_retainCount(thing), 1);
+}

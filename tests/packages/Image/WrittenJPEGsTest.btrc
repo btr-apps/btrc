@@ -1,0 +1,184 @@
+//! What a JPEG of the highest quality loses, and the same pixels from one thread and from many.
+
+import Library.Core.Bytes.ByteWriter;
+import Library.Image.{Color, Image, JPEGCodec, PixelFormat};
+import Library.Testing.Expect;
+import ImageTests.{MadeBytes, MadeJPEG};
+
+/// How far the channel is that a JPEG of quality 100 changes most.
+i64 worst(Image image) {
+	Image again = JPEGCodec.decode(JPEGCodec.encode(image, 100));
+	i64 most = 0;
+	for (i64 y = 0; y < image.height; y += 1) {
+		for (i64 x = 0; x < image.width; x += 1) {
+			Color a = image.colorAt(x, y);
+			Color b = again.colorAt(x, y);
+			most = Math.max(most, Math.max(Math.abs(i64(a.r) - i64(b.r)), Math.max(Math.abs(i64(a.g) - i64(b.g)), Math.abs(i64(a.b) - i64(b.b)))));
+		}
+	}
+	return most;
+}
+
+/// A block for each frequency, with `low` where its cosines are negative and `high` elsewhere.
+Image waves(Color low, Color high, PixelFormat format) {
+	Image image = Image.allocate(64, 64, format);
+	for (i64 y = 0; y < 64; y += 1) {
+		for (i64 x = 0; x < 64; x += 1) {
+			f64 across = Math.cos(f64((x % 8 * 2 + 1) * (x / 8)) * Math.pi() / 16.0);
+			f64 down = Math.cos(f64((y % 8 * 2 + 1) * (y / 8)) * Math.pi() / 16.0);
+			image.setColorAt(x, y, across * down < 0.0 ? low : high);
+		}
+	}
+	return image;
+}
+
+/// All divisors are 1 there, so what a picture loses is only the rounding of its coefficients and colors.
+@test void quality100GivesBackNoiseAndTheLargestCoefficients() {
+	Image noise = Image.allocate(37, 29);
+	Noise random = Noise(1);
+	for (i64 i = 0; i < noise.bytes.length; i += 1) {
+		noise.bytes[i] = i % 4 == 3 ? 255 : u8(random.below(256));
+	}
+	Expect.lessOrEqual(worst(noise), 3);
+	Expect.lessOrEqual(worst(noise.toFormat(PixelFormat.Gray8)), 1);
+	Expect.lessOrEqual(worst(waves(Color(0, 0, 0), Color(255, 255, 255), PixelFormat.Gray8)), 1);
+	Expect.lessOrEqual(worst(waves(Color(0, 0, 255), Color(255, 255, 0), PixelFormat.RGBA8)), 1);
+	Expect.lessOrEqual(worst(waves(Color(255, 0, 0), Color(0, 255, 255), PixelFormat.RGBA8)), 1);
+}
+
+/// The first 384 of the rows, all from blocks that are whole in both files, and what is wrong with them.
+string decoded(MemoryRange<u8> file, i64 least) {
+	Image image = JPEGCodec.decodeScaled(file, least, 1);
+	i64 rows = image.width * 12 / 5;
+	u64 sum = 0;
+	for (i64 at = 0; at < rows * image.width * 4; at += 1) {
+		sum = sum * 31 + u64(image.bytes[at]);
+	}
+	string? problem = image.problem;
+	return f"{image.width}, {rows} rows, {sum}{problem == null ? "" : f", {problem.split(", so only")[0]}, {Math.min(image.completeRows, rows)}"}";
+}
+
+/// Pictures whose colors are stored with 1 / `h` of the columns and 1 / `v` of the rows. With 67,200 pixels all processors decode an image.
+/// Its first 408 of 420 rows are 65,280, which one does. Returns how many errors the files have, and all of them should say the same.
+i64 comparesThreads(i64 h, i64 v, JPEGLayout layout, bool isDamaged) {
+	i64 width = 160;
+	Function<MemoryRange<u8>(i64)> file = (height) => {
+		Vector<Plane> planes = [
+			Plane(width, height, (x, y) => i64(Math.round(128.0 + 60.0 * Math.sin(f64(x) / 11.0) + 50.0 * Math.cos(f64(y) / 9.0))), h, v),
+		];
+		for sign in [f64(80.0), -80.0] {
+			planes.push(Plane((width + h - 1) / h, (height + v - 1) / v, (x, y) => i64(Math.round(128.0 + sign * Math.sin(f64(x + y) / 7.0)))));
+		}
+		return jpeg(planes, layout);
+	};
+	MemoryRange<u8> many = file(420);
+	MemoryRange<u8> one = file(408);
+	Vector<MemoryRange<u8>> pairs = [many, one];
+	if (isDamaged) {
+		// Two thirds of the data, and one restart marker out of order.
+		i64 end = many.length * 2 / 3;
+		pairs.push(many.sliceTo(end));
+		pairs.push(one.sliceTo(Math.min(end, one.length)));
+		for each in [many, one] {
+			pairs.push(swapped(each));
+		}
+	}
+	i64 errors = 0;
+	for (i64 i = 0; i < pairs.length; i += 2) {
+		for least in [i64(1000), 60, 1] {
+			string alone = decoded(pairs[i + 1], least);
+			errors += alone.contains("JPEG: ") ? 1 : 0;
+			for (i64 again = 0; again < 5; again += 1) {
+				Expect.equal(decoded(pairs[i], least), alone, f"{h} x {v}, {layout.restart}, pair {i / 2}");
+			}
+		}
+	}
+	return errors;
+}
+
+/// The file with the fourth kind of restart marker in place of the sixth, once. Files without markers stay as they are.
+MemoryRange<u8> swapped(MemoryRange<u8> file) {
+	MemoryRange<u8> out = file.clone();
+	for at in restartsOf(file) {
+		if (file[at + 1] == 0xD3) {
+			out[at + 1] = 0xD5;
+			break;
+		}
+	}
+	return out;
+}
+
+/// Not tested: several threads that decode from the same bytes at once. They can't share them until there is a read-only range.
+@test(timeoutMs = 120000) void severalThreadsGiveTheSamePixelsAndErrors() {
+	i64 errors = 0;
+	for shape in [i64(11), 21, 12, 22] {
+		i64 h = shape / 10;
+		i64 v = shape % 10;
+		i64 columns = (160 + 8 * h - 1) / (8 * h);
+		errors += comparesThreads(h, v, JPEGLayout(), true);
+		errors += comparesThreads(h, v, JPEGLayout(restart = columns), true);
+		errors += comparesThreads(h, v, JPEGLayout(restart = 5), false);
+		errors += comparesThreads(h, v, JPEGLayout(restart = 3 * columns), false);
+		errors += comparesThreads(h, v, JPEGLayout(restart = 7 * columns + 1), false);
+		errors += comparesThreads(h, v, JPEGLayout(progressive = true, restart = 5), false);
+	}
+	Expect.equal(errors, 36);
+}
+
+/// The value at a pixel of a plane of half the size: three quarters of the nearest sample and one of the next, on each side.
+f64 smoothed(Plane plane, i64 x, i64 y) {
+	Function<f64(i64)> along = (row) => {
+		i64 next = Math.clamp(x / 2 + (x % 2 == 1 ? 1 : -1), 0, plane.width - 1);
+		return f64(3 * plane.at(x / 2, row) + plane.at(next, row)) / 4.0;
+	};
+	i64 next = Math.clamp(y / 2 + (y % 2 == 1 ? 1 : -1), 0, plane.height - 1);
+	return (3.0 * along(y / 2) + along(next)) / 4.0;
+}
+
+@test(timeoutMs = 60000) void aJpegIsReadAtTheSmallestSizeThatIsLargeEnough() {
+	i64 width = 52;
+	i64 height = 36;
+	Vector<Plane> planes = [
+		Plane(width, height, (x, y) => i64(Math.round(128.0 + 70.0 * Math.sin(f64(x) / 11.0) + 40.0 * Math.cos(f64(y) / 9.0))), 2, 2),
+	];
+	for sign in [f64(60.0), -60.0] {
+		planes.push(Plane(width / 2, height / 2, (x, y) => i64(Math.round(120.0 + sign * Math.sin(f64(x + y) / 7.0)))));
+	}
+	for layout in [JPEGLayout(), JPEGLayout(restart = 3), JPEGLayout(progressive = true, restart = 5)] {
+		// Components that are stored directly as red, green and blue, two of them at half the size.
+		MemoryRange<u8> file = jpeg(planes, layout, [adobe(0)]);
+		Vector<string> sizes = [];
+		for least in [i64(1), 13, 14, 27, 1000] {
+			Image image = JPEGCodec.decodeScaled(file, least, 1);
+			sizes.push(f"{image.width} x {image.height} {image.format.name}");
+		}
+		Expect.equalItems(sizes, ["7 x 5 RGBA8", "13 x 9 RGBA8", "26 x 18 RGBA8", "52 x 36 RGBA8", "52 x 36 RGBA8"]);
+		for step in [i64(8), 4, 2, 1] {
+			Image image = JPEGCodec.decodeScaled(file, (width + step - 1) / step, 1);
+			// The final partial blocks also produce opaque pixels.
+			for (i64 i = 3; i < image.bytes.length; i += 4) {
+				Expect.equal(image.bytes[i], 255);
+			}
+			for (i64 y = 0; y < height / step; y += 1) {
+				for (i64 x = 0; x < width / step; x += 1) {
+					Color got = image.colorAt(x, y);
+					for (i64 c = 0; c < 3; c += 1) {
+						Plane plane = planes[c];
+						f64 wanted = 0.0;
+						if (step == 1 && c > 0) {
+							wanted = smoothed(plane, x, y);
+						} else {
+							i64 sum = 0;
+							for (i64 i = 0; i < step * step; i += 1) {
+								sum += plane.at((x * step + i % step) / (c > 0 ? 2 : 1), (y * step + i / step) / (c > 0 ? 2 : 1));
+							}
+							wanted = f64(sum) / f64(step * step);
+						}
+						i64 value = i64(c == 0 ? got.r : c == 1 ? got.g : got.b);
+						Expect.near(f64(value), wanted, 2.0, f"1/{step}, pixel {x}, {y}, color {c}");
+					}
+				}
+			}
+		}
+	}
+}

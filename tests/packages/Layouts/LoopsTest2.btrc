@@ -1,0 +1,89 @@
+//! A loop over an array reads it where it is stored, unless something can change it before the loop ends.
+
+import Library.Core.MemoryRange;
+import Library.Testing.Test;
+
+struct Span { public i32 first; public i32 value; }
+
+const Span[3] SPANS = [Span(1, 10), Span(7, 20), Span(12, 40)];
+
+struct Bank { public i32[3] taps = [1, 2, 3]; public i32 n = 0;
+	public i32 total() { i32 sum = 0; for each in self.taps { sum += each; } return sum; }
+	@mut public i32 same() { i32 sum = 0; for each in self.taps { sum += each; self.taps[2] = 10; } return sum; }
+	@mut public i32 other(H h) { i32 sum = 0; for each in self.taps { sum += each; h.bank = Bank(); h.bank.taps[2] = 50; } return sum; }
+	@mut public i32 list(Vector<Bank> all) { i32 sum = 0; for each in self.taps { sum += each; all[0].taps[2] = 50; } return sum; }
+	@mut public i32 whole(Vector<Bank> all) { i32 sum = 0; Bank made = Bank([7, 7, 7], 1); for each in self.taps { sum += each; all[0] = made; } return sum; }
+}
+
+class H {
+	public Bank bank = Bank(); public i32[3] taps = [1, 2, 3]; public i32[2][3] rows = [[1, 2, 3], [4, 5, 6]];
+	public H() {}
+	public i32 total() { i32 sum = 0; for each in self.taps { sum += each; } return sum; }
+	public i32 calls() { i32 sum = 0; for each in self.taps { sum += each; self.set(); } return sum; }
+	public void set() { self.taps[2] = 100; }
+	public i32 stored() { i32 sum = 0; for each in self.taps { sum += each; self.taps[2] = 100; } return sum; }
+	public i32 row(i32 at) { i32 sum = 0; for each in self.rows[at] { sum += each; self.rows[at][2] = 100; } return sum; }
+	public i32 nested() { i32 sum = 0; for row in self.rows { for each in row { sum += each; } self.rows[1][0] = 50; } return sum; }
+	public i32 nestedOnly() { i32 sum = 0; for row in self.rows { for each in row { sum += each; } } return sum; }
+	public i32 early(i32 wanted) { for each in self.taps { if (each == wanted) { return each * 100; } } return -1; }
+	public i32 through() { MemoryRange<i32> range = @memoryRange(self.taps); i32 sum = 0; for each in self.taps { sum += each; range[2] = 70; } return sum; }
+}
+
+void fill(MemoryRange<i32> range) { range[2] = 9; }
+
+i32 one(i32 n) { return n; }
+
+@test void aLoopHasTheElementsThatTheArrayHadWhenItBegan() {
+	Test.prints([
+		"spans 70", "bank 6 6 13", "other 6 53", "list 6 53 53 21", "object 6 6 103", "calls 6 103",
+		"range 6 73 200 -1", "rows 21 21 6 61", "own 6", "own 12", "range 6", "range 6", "closure 6",
+		"kept 3 4 true false", "object 6", "object 1009",
+	]);
+	i32 sum = 0;
+	for span in SPANS { sum += one(span.value); }
+	Console.print(f"spans {sum}");
+	Bank bank = Bank();
+	H h = H();
+	Console.print(f"bank {bank.total()} {bank.same()} {bank.total()}");
+	Console.print(f"other {h.bank.other(h)} {h.bank.total()}");
+	Vector<Bank> all = [Bank()];
+	Console.print(f"list {all[0].list(all)} {all[0].total()} {all[0].whole(all)} {all[0].total()}");
+	Console.print(f"object {h.total()} {h.stored()} {h.total()}");
+	h.taps[2] = 3;
+	Console.print(f"calls {h.calls()} {h.total()}");
+	h.taps[2] = 3;
+	Console.print(f"range {h.through()} {h.total()} {h.early(2)} {h.early(5)}");
+	Console.print(f"rows {h.nestedOnly()} {h.nested()} {h.row(0)} {h.row(1)}");
+	i32[3] own = [1, 2, 3];
+	sum = 0;
+	for each in own { sum += one(each); own[2] = 60; }
+	Console.print(f"own {sum}");
+	own[2] = 3; sum = 0;
+	for each in own { sum += one(each); }
+	for each in own { sum += each; own = [0, 0, 0]; }
+	Console.print(f"own {sum}");
+	own = [1, 2, 3]; sum = 0;
+	MemoryRange<i32> range = @memoryRange(own);
+	for each in own { sum += each; range[2] = 70; }
+	Console.print(f"range {sum}");
+	own[2] = 3; sum = 0;
+	for each in own { sum += each; fill(range); }
+	Console.print(f"range {sum}");
+	own[2] = 3; sum = 0;
+	Function<void()> change = () => { own[2] = 90; };
+	for each in own { sum += each; change(); }
+	Console.print(f"closure {sum}");
+	own[2] = 3; sum = 0;
+	const i32[3] kept = own;
+	Function<i32()> read = () => kept[2];
+	own[2] = 4;
+	const i32[3] after = own;
+	i32 last = after[2];
+	Console.print(f"kept {read()} {last} {after == own} {kept == own}");
+	H old = h; sum = 0;
+	old.taps = [1, 2, 3];
+	for each in h.taps { sum += each; h = H(); h.taps[2] = 1000; }
+	Console.print(f"object {sum}");
+	for each in h.taps { h = old; h.taps[1] = 5; sum += each; }
+	Console.print(f"object {sum}");
+}

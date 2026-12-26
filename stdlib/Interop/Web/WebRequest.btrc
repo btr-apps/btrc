@@ -31,21 +31,17 @@ public class WebAnswer {
 	if (!Runtime.hasThreads()) {
 		throw PlatformError(operation, path = path, kind = ErrorKind.Unsupported, detail = CANNOT_WAIT);
 	}
-	XMLHttpRequest request = requestOf(method, address, headers, timeoutMs, false);
-	XMLHttpRequest_send(request, body || MemoryRange.allocate<u8>(0));
-	return answerOf(request);
-}
-
-XMLHttpRequest requestOf(string method, string address, Vector<(string, string)> headers, u32 timeoutMs, bool comesLater) {
 	XMLHttpRequest request = XMLHttpRequest_constructor();
-	XMLHttpRequest_open(request, method, address, comesLater);
+	WaitingRequest waiting = XMLHttpRequest_valueOf(request);
+	WaitingRequest_open(waiting, method, address, false);
 	XMLHttpRequest_setResponseType(request, "arraybuffer");
 	XMLHttpRequest_setTimeout(request, timeoutMs);
 	for header in headers {
 		var (name, value) = header;
 		XMLHttpRequest_setRequestHeader(request, name, value);
 	}
-	return request;
+	WaitingRequest_send(waiting, body || MemoryRange.allocate<u8>(0));
+	return answerOf(request);
 }
 
 /// What came of a request that has ended, or null if there is no answer that the page may read.
@@ -64,7 +60,9 @@ public class WebQuestion implements IKeptByProgram {
 
 	/// Sends a request, and calls `heard` with the answer, or with null if there is none that the page may read. The page goes on meanwhile.
 	public WebQuestion(string method, string address, @ui Function<void(WebAnswer?)> heard) {
-		XMLHttpRequest request = requestOf(method, address, [], 0, true);
+		XMLHttpRequest request = XMLHttpRequest_constructor();
+		XMLHttpRequest_open(request, method, address);
+		XMLHttpRequest_setResponseType(request, "arraybuffer");
 		self.request = request;
 		self.over = OnLoaded(() => {
 			try {

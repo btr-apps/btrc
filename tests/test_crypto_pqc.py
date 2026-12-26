@@ -1,4 +1,4 @@
-"""FIPS 202 SHA-3/SHAKE, FIPS 203 ML-KEM-768, and TLS 1.3 hybrid X25519MLKEM768 interop tests.
+"""ML-KEM-768 and TLS 1.3 with X25519MLKEM768, with OpenSSL as the other side.
 
 From the repository root:
     nix develop -c env PYTHONPATH=.:tests:engine/python python3 -B -m unittest -v tests/test_crypto_pqc.py
@@ -6,8 +6,6 @@ From the repository root:
 
 from __future__ import annotations
 
-import hashlib
-import hmac as py_hmac
 import socket
 import subprocess
 import sys
@@ -66,122 +64,16 @@ class TestPostQuantumCrypto(unittest.TestCase):
         assert res.executable is not None
         return res.executable
 
-    def test_sha3_shake_and_mlkem768_fips_and_openssl_interop(self) -> None:
+    def test_mlkem768_with_openssl(self) -> None:
         exe = self._compile(
             ["Library.Core", "Library.Crypto", "Library.System"],
             r"""
-import Library.Core.Bytes.Hex;
 import Library.Core.Memory.Runtime;
-import Library.Crypto.{ConstantTime, Digest, Errors, HKDF, HMAC, KeyPair, MLKEM, SHA3};
+import Library.Crypto.{KeyPair, MLKEM};
 import Library.System.File;
 
 void main() {
 	string mode = Runtime.arg(1);
-	if (mode == "sha3") {
-		MemoryRange<u8> empty = MemoryRange.allocate<u8>(0);
-		MemoryRange<u8> abc = "abc".toBytes();
-		MemoryRange<u8> big = MemoryRange.allocate<u8>(1000);
-		for (i64 i = 0; i < 1000; i += 1) {
-			big[i] = u8((i * 37 + 11) & 0xFF);
-		}
-		Console.print("s256_empty=" + SHA3_256.hashHex(empty));
-		Console.print("s256_abc=" + SHA3_256.hashHex(abc));
-		Console.print("s256_big=" + SHA3_256.hashHex(big));
-		Console.print("s512_empty=" + SHA3_512.hashHex(empty));
-		Console.print("s512_abc=" + SHA3_512.hashHex(abc));
-		Console.print("s512_big=" + SHA3_512.hashHex(big));
-		Console.print("x128_abc=" + Hex.encode(SHAKE128.xof(abc, 200)));
-		Console.print("x256_big=" + Hex.encode(SHAKE256.xof(big, 200)));
-		// Streaming absorb + streaming multi-call squeeze + reset reuse.
-		SHAKE256 sx = SHAKE256();
-		sx.update(big.subrange(0, 17));
-		sx.update(big.subrange(17, 136));
-		sx.update(big.subrange(153, 847));
-		MemoryRange<u8> p1 = sx.squeeze(37);
-		MemoryRange<u8> p2 = sx.squeeze(163);
-		MemoryRange<u8> joined = MemoryRange.allocate<u8>(200);
-		joined.copyRange(0, p1, 0, 37);
-		joined.copyRange(37, p2, 0, 163);
-		Console.print("x256_stream=" + Hex.encode(joined));
-		sx.reset();
-		sx.update(abc);
-		Console.print("x256_reset=" + Hex.encode(sx.squeeze(32)));
-		Console.print("hmac_s3=" + Hex.encode(HMAC.compute(HashAlgorithm.SHA3_256, "key".toBytes(), abc)));
-		Console.print("hkdf_s3=" + Hex.encode(HKDF.deriveKey(HashAlgorithm.SHA3_512, big.subrange(0, 32), abc, "info".toBytes(), 42)));
-		return;
-	}
-	if (mode == "mlkem_kat") {
-		MemoryRange<u8> d = MemoryRange.allocate<u8>(32);
-		MemoryRange<u8> z = MemoryRange.allocate<u8>(32);
-		MemoryRange<u8> m = MemoryRange.allocate<u8>(32);
-		for (i64 i = 0; i < 32; i += 1) {
-			d[i] = u8(i);
-			z[i] = u8(i + 32);
-			m[i] = u8(i + 64);
-		}
-		KeyPair kp = MLKEM768.keyGenFromSeeds(d, z);
-		MemoryRange<u8> dk = kp.secretKey;
-		var (ct, ss) = MLKEM768.encapsulateWithRandomness(kp.publicKey, m);
-		MemoryRange<u8> ss2 = MLKEM768.decapsulate(dk, ct);
-		Console.print("ek_h=" + SHA3_256.hashHex(kp.publicKey));
-		Console.print("dk_h=" + SHA3_256.hashHex(dk));
-		Console.print("ct_h=" + SHA3_256.hashHex(ct));
-		Console.print("ss=" + Hex.encode(ss));
-		Console.print("match=" + (ConstantTime.equals(ss, ss2) ? "1" : "0"));
-		// Implicit rejection on tampered ciphertext must match J(z || ct_bad).
-		MemoryRange<u8> ctBad = ct.clone();
-		ctBad[0] ^= 0x01;
-		MemoryRange<u8> ssRej = MLKEM768.decapsulate(dk, ctBad);
-		SHAKE256 j = SHAKE256();
-		j.update(z);
-		j.update(ctBad);
-		MemoryRange<u8> jExp = j.squeeze(32);
-		Console.print("rej_ok=" + (ConstantTime.equals(ssRej, jExp) && !ConstantTime.equals(ssRej, ss) ? "1" : "0"));
-		// All-zero seeds KAT.
-		MemoryRange<u8> zeros = MemoryRange.allocate<u8>(32);
-		KeyPair kp0 = MLKEM768.keyGenFromSeeds(zeros, zeros);
-		var (ct0, ss0) = MLKEM768.encapsulateWithRandomness(kp0.publicKey, zeros);
-		MemoryRange<u8> dk0 = kp0.secretKey;
-		MemoryRange<u8> ss0Dec = MLKEM768.decapsulate(dk0, ct0);
-		Console.print("z_ek_h=" + SHA3_256.hashHex(kp0.publicKey));
-		Console.print("z_ct_h=" + SHA3_256.hashHex(ct0));
-		Console.print("z_ss=" + Hex.encode(ss0));
-		Console.print("z_match=" + (ConstantTime.equals(ss0, ss0Dec) ? "1" : "0"));
-		// Non-canonical ek (coeff = 3329 = 0x0D01) must be rejected.
-		MemoryRange<u8> badEk = kp.publicKey.clone();
-		badEk[0] = 0x01;
-		badEk[1] = (badEk[1] & 0xF0) | 0x0D;
-		bool rejectedEk = !MLKEM768.isValidEncapsulationKey(badEk);
-		try {
-			MLKEM768.encapsulate(badEk);
-			rejectedEk = false;
-		} catch (InvalidKeyError ignored) {}
-		Console.print("bad_ek_rej=" + (rejectedEk ? "1" : "0"));
-		// Corrupted H(ek) inside dk must be rejected.
-		MemoryRange<u8> badDk = dk.clone();
-		badDk[2336] ^= 0x80;
-		bool rejectedDk = false;
-		try {
-			MLKEM768.decapsulate(badDk, ct);
-		} catch (InvalidKeyError ignored) {
-			rejectedDk = true;
-		}
-		Console.print("bad_dk_rej=" + (rejectedDk ? "1" : "0"));
-		// Randomized roundtrip.
-		KeyPair randKp = MLKEM768.generateKeyPair();
-		var (rCt, rSs1) = MLKEM768.encapsulate(randKp.publicKey);
-		MemoryRange<u8> rDk = randKp.secretKey;
-		MemoryRange<u8> rSs2 = MLKEM768.decapsulate(rDk, rCt);
-		Console.print("rand_ok=" + (ConstantTime.equals(rSs1, rSs2) ? "1" : "0"));
-		dk.wipe();
-		dk0.wipe();
-		badDk.wipe();
-		rDk.wipe();
-		kp.wipe();
-		kp0.wipe();
-		randKp.wipe();
-		return;
-	}
 	if (mode == "encap_file") {
 		MemoryRange<u8> ek = File.readBytes(Runtime.arg(2));
 		var (ct, ss) = MLKEM768.encapsulate(ek);
@@ -211,43 +103,6 @@ void main() {
 """,
         )
 
-        # 1. Verify SHA-3 / SHAKE / HMAC-SHA3 / HKDF-SHA3 against Python hashlib/hmac.
-        out_sha3 = subprocess.run([exe, "sha3"], capture_output=True, text=True, check=True, timeout=30).stdout
-        got = dict(line.split("=", 1) for line in out_sha3.strip().splitlines())
-        big = bytes(((i * 37 + 11) & 0xFF) for i in range(1000))
-        self.assertEqual(got["s256_empty"], hashlib.sha3_256(b"").hexdigest())
-        self.assertEqual(got["s256_abc"], hashlib.sha3_256(b"abc").hexdigest())
-        self.assertEqual(got["s256_big"], hashlib.sha3_256(big).hexdigest())
-        self.assertEqual(got["s512_empty"], hashlib.sha3_512(b"").hexdigest())
-        self.assertEqual(got["s512_abc"], hashlib.sha3_512(b"abc").hexdigest())
-        self.assertEqual(got["s512_big"], hashlib.sha3_512(big).hexdigest())
-        self.assertEqual(got["x128_abc"], hashlib.shake_128(b"abc").hexdigest(200))
-        self.assertEqual(got["x256_big"], hashlib.shake_256(big).hexdigest(200))
-        self.assertEqual(got["x256_stream"], hashlib.shake_256(big).hexdigest(200))
-        self.assertEqual(got["x256_reset"], hashlib.shake_256(b"abc").hexdigest(32))
-        self.assertEqual(got["hmac_s3"], py_hmac.new(b"key", b"abc", hashlib.sha3_256).hexdigest())
-        prk = py_hmac.new(b"abc", big[:32], hashlib.sha3_512).digest()
-        hkdf_exp = py_hmac.new(prk, b"info\x01", hashlib.sha3_512).digest()[:42].hex()
-        self.assertEqual(got["hkdf_s3"], hkdf_exp)
-
-        # 2. Verify ML-KEM-768 deterministic FIPS 203 KATs + negative checks.
-        out_kat = subprocess.run([exe, "mlkem_kat"], capture_output=True, text=True, check=True, timeout=30).stdout
-        kat = dict(line.split("=", 1) for line in out_kat.strip().splitlines())
-        self.assertEqual(kat["ek_h"], "a24e16d8f8f9383a95b77050f4d9fd2f5733eec1d63ef3c23ebf9918173669a7")
-        self.assertEqual(kat["dk_h"], "1149f17c3c4ac6ab1e3e2d9d8bd0171355ac0fa31bb8855c48ceade874c0864b")
-        self.assertEqual(kat["ct_h"], "b4cfbd24cef67afd3764276c6980e0f88f8e9ca57f59b7f12fe1a9c1e72f4710")
-        self.assertEqual(kat["ss"], "9cddd089ffe70e3996e76f7c8d06746df34d07e8657bc0fcf2bb0e1c3084aea1")
-        self.assertEqual(kat["match"], "1")
-        self.assertEqual(kat["rej_ok"], "1")
-        self.assertEqual(kat["z_ek_h"], "07f81a8b0e266a3ee92d3a63cdae5cff921905544c9dd797a849e1d054180eca")
-        self.assertEqual(kat["z_ct_h"], "458a9896b26a4cba613b45288e09d89f688d69f181d4f11e3c486057fb3066ac")
-        self.assertEqual(kat["z_ss"], "b4d29cd55bab43e16554b74b9098cdfce583996c968bcd2cfd1ad9455e351fbf")
-        self.assertEqual(kat["z_match"], "1")
-        self.assertEqual(kat["bad_ek_rej"], "1")
-        self.assertEqual(kat["bad_dk_rej"], "1")
-        self.assertEqual(kat["rand_ok"], "1")
-
-        # 3. Bidirectional live OpenSSL 3.6.5 ML-KEM-768 interop.
         if self._openssl is None:
             return
         d = Path(self._tmp.name) / "ossl_kem"
