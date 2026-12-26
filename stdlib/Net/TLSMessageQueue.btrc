@@ -1,0 +1,66 @@
+//! TLSMessageQueue: handshake messages of TLS, put together from the records that they come in.
+
+import Library.Core.Bytes.{ByteQueue, Bytes};
+import Library.Net.TLSKeySchedule;
+import Library.Net.TLSWireTable;
+
+const i64 TLS_MAX_HANDSHAKE_BYTES = 262144;
+const i64 TLS_HANDSHAKE_ROOM_BYTES = 4096;
+const i64 TLS_HANDSHAKE_HEADER_BYTES = 4;
+
+/// The handshake messages that aren't whole or haven't been read yet. A record can hold several, and a message can lie in several records.
+class TLSMessageQueue {
+	private const ByteQueue bytes = ByteQueue(TLS_HANDSHAKE_ROOM_BYTES, limit = TLS_MAX_HANDSHAKE_BYTES + TLS_HANDSHAKE_HEADER_BYTES);
+
+	TLSMessageQueue() {}
+
+	i64 length { get => self.bytes.length; }
+
+	void push(const MemoryRange<u8> content) {
+		if (self.bytes.length + content.length > self.bytes.limit) {
+			throw TLSError("buffered TLS handshake messages exceed the maximum size", TLSAlertDescription.RecordOverflow);
+		}
+		self.bytes.push(content);
+	}
+
+	/// Throws if a message has begun: the keys change only between two of them.
+	void requireEmpty() {
+		if (!self.bytes.isEmpty) {
+			throw TLSError("handshake message coalesced across encryption key change boundary", TLSAlertDescription.UnexpectedMessage);
+		}
+	}
+
+	/// The type of the next message and the length of its body, or null if its header isn't whole yet.
+	(u8, i64)? head() {
+		if (self.bytes.length < TLS_HANDSHAKE_HEADER_BYTES) {
+			return null;
+		}
+		MemoryRange<u8> head = self.bytes.waiting(TLS_HANDSHAKE_HEADER_BYTES);
+		return (head[0], i64(Bytes.readU24BE(head, 1)));
+	}
+
+	/// A copy of the next message once it is whole. After the last one that has come, nothing of them stays in memory.
+	MemoryRange<u8>? tryPop() {
+		(u8, i64)? head = self.head();
+		if (head == null) {
+			return null;
+		}
+		var (_, length) = head;
+		if (length > TLS_MAX_HANDSHAKE_BYTES) {
+			throw TLSError("TLS handshake message exceeds 256 KiB limit", TLSAlertDescription.RecordOverflow);
+		}
+		if (self.bytes.length < TLS_HANDSHAKE_HEADER_BYTES + length) {
+			return null;
+		}
+		MemoryRange<u8> message = MemoryRange.allocate<u8>(TLS_HANDSHAKE_HEADER_BYTES + length);
+		self.bytes.moveTo(message);
+		if (self.bytes.isEmpty) {
+			self.bytes.wipe();
+		}
+		return message;
+	}
+
+	@noThrow void wipe() {
+		self.bytes.wipe();
+	}
+}

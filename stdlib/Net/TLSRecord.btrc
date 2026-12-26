@@ -6,6 +6,7 @@ import Library.Crypto.Digest;
 import Library.Crypto.X509Certificate;
 import Library.Net.SocketDeadline;
 import Library.Net.TLSKeySchedule;
+import Library.Net.TLSMessageQueue;
 import Library.Net.TLSWireCodec;
 import Library.Net.TLSWireTable;
 import Library.Net.Transport;
@@ -14,13 +15,10 @@ const u8 TLS_ALERT_LEVEL_WARNING = 1;
 const u8 TLS_ALERT_LEVEL_FATAL = 2;
 const u8 TLS_KEY_UPDATE_NOT_REQUESTED = 0;
 const u8 TLS_KEY_UPDATE_REQUESTED = 1;
-const i64 TLS_MAX_HANDSHAKE_BYTES = 262144;
-const i64 TLS_HANDSHAKE_ROOM_BYTES = 4096;
 /// How many records of one kind may follow each other without any data, so that a peer can't keep a reader busy for nothing.
 const i64 TLS_MAX_IDLE_RECORDS = 32;
 const i64 TLS_MAX_KEY_UPDATES_WITHOUT_DATA = 8;
 const i64 TLS_MAX_USER_CANCELED_ALERTS = 4;
-const i64 TLS_HANDSHAKE_HEADER_BYTES = 4;
 const i64 TLS_KEY_UPDATE_BYTES = TLS_HANDSHAKE_HEADER_BYTES + 1;
 const i64 TLS_MAX_RECORD_BYTES = TLS_RECORD_HEADER_BYTES + TLS_MAX_CIPHERTEXT_BYTES;
 /// How much early data a server that takes none skips before it gives up, which is as much as servers commonly allow.
@@ -39,7 +37,7 @@ class TLSRecordEngine {
 	/// What is left of the last record of application data, decrypted in place in `incoming`.
 	private MemoryRange<u8> data;
 	/// The handshake messages that aren't whole or haven't been read yet.
-	private ByteQueue messages = ByteQueue(TLS_HANDSHAKE_ROOM_BYTES, limit = TLS_MAX_HANDSHAKE_BYTES + TLS_HANDSHAKE_HEADER_BYTES);
+	private TLSMessageQueue messages = TLSMessageQueue();
 	private TLSRecordCipher? readCipher = null;
 	private TLSRecordCipher? writeCipher = null;
 	private MemoryRange<u8> exporterSecret;
@@ -278,9 +276,12 @@ class TLSRecordEngine {
 				if (self.established) {
 					self.takeRecord(nowNs);
 				} else {
-					var (recordType, content) = self.nextRecord(nowNs);
-					if (recordType == u8(TLSContentType.Alert)) {
-						self.handleAlert(content);
+					(u8, MemoryRange<u8>)? record = self.nextRecord(nowNs);
+					if (record != null) {
+						var (recordType, content) = record;
+						if (recordType == u8(TLSContentType.Alert)) {
+							self.handleAlert(content);
+						}
 					}
 				}
 			}
@@ -423,22 +424,57 @@ class TLSRecordEngine {
 		}
 	}
 
-	/// The type of the next record, and its content, which lies in the receive buffer until the record after it is read.
+	/// The type and the length of the record whose header waits.
 	///
 	/// The version in a record's header says nothing and isn't looked at (RFC 8446 section 5.1).
-	private (u8, MemoryRange<u8>) nextRecord(i64? deadlineNs) {
-		while (true) {
+	private (u8, i64) nextHeader() {
+		TLSRecordHeader header = self.incoming.waiting().read<TLSRecordHeader>();
+		u8 outerType = header.contentType;
+		i64 length = i64(header.length);
+		if (outerType < u8(TLSContentType.ChangeCipherSpec) || outerType > u8(TLSContentType.ApplicationData)) {
+			throw TLSError(f"not a TLS record: its first byte is {outerType}", TLSAlertDescription.UnexpectedMessage);
+		}
+		if (length > (outerType == u8(TLSContentType.ApplicationData) ? TLS_MAX_CIPHERTEXT_BYTES : TLS_MAX_PLAINTEXT_BYTES)) {
+			throw TLSError(f"a TLS record of {length} bytes is over the limit", TLSAlertDescription.RecordOverflow);
+		}
+		return (outerType, length);
+	}
+
+	/// Takes in what has come, without waiting, until `count` unused bytes are there. Returns whether they are.
+	private bool receiveNow(i64 count) {
+		while (self.incoming.length < count) {
+			i64? n = self.transport.readNow(self.incoming.room(TLS_MAX_RECORD_BYTES));
+			if (n == null) {
+				return false;
+			}
+			if (n <= 0) {
+				throw TLSError("the connection ended without a close_notify", TLSAlertDescription.UnexpectedMessage);
+			}
+			self.incoming.keep(n);
+		}
+		return true;
+	}
+
+	/// Waits until the whole next record is there. Without `waits` it only takes in what has come, and returns false if that isn't enough.
+	private bool awaitRecord(i64? deadlineNs, bool waits) {
+		if (waits) {
 			self.receive(TLS_RECORD_HEADER_BYTES, deadlineNs);
-			TLSRecordHeader header = self.incoming.waiting().read<TLSRecordHeader>();
-			u8 outerType = header.contentType;
-			i64 length = i64(header.length);
-			if (outerType < u8(TLSContentType.ChangeCipherSpec) || outerType > u8(TLSContentType.ApplicationData)) {
-				throw TLSError(f"not a TLS record: its first byte is {outerType}", TLSAlertDescription.UnexpectedMessage);
-			}
-			if (length > (outerType == u8(TLSContentType.ApplicationData) ? TLS_MAX_CIPHERTEXT_BYTES : TLS_MAX_PLAINTEXT_BYTES)) {
-				throw TLSError(f"a TLS record of {length} bytes is over the limit", TLSAlertDescription.RecordOverflow);
-			}
-			self.receive(TLS_RECORD_HEADER_BYTES + length, deadlineNs);
+		} else if (!self.receiveNow(TLS_RECORD_HEADER_BYTES)) {
+			return false;
+		}
+		var (_, length) = self.nextHeader();
+		if (!waits) {
+			return self.receiveNow(TLS_RECORD_HEADER_BYTES + length);
+		}
+		self.receive(TLS_RECORD_HEADER_BYTES + length, deadlineNs);
+		return true;
+	}
+
+	/// The type of the next record, and its content, which lies in the receive buffer until the record after it is read. Null if `waits` is
+	/// off and no whole record has come yet.
+	private (u8, MemoryRange<u8>)? nextRecord(i64? deadlineNs, bool waits = true) {
+		while (self.awaitRecord(deadlineNs, waits)) {
+			var (outerType, length) = self.nextHeader();
 			MemoryRange<u8> record = self.incoming.take(TLS_RECORD_HEADER_BYTES + length);
 			MemoryRange<u8> content = record.sliceFrom(TLS_RECORD_HEADER_BYTES);
 			TLSRecordCipher? cipher = self.readCipher;
@@ -467,7 +503,7 @@ class TLSRecordEngine {
 				}
 			}
 		}
-		throw TLSError("unreachable record loop", TLSAlertDescription.InternalError);
+		return null;
 	}
 
 	/// Whether a record that doesn't belong here is early data. This server never takes any, so it skips it (RFC 8446 section 4.2.10).
@@ -511,48 +547,24 @@ class TLSRecordEngine {
 		throw TLSAlertError(description);
 	}
 
-	private void keepHandshakeBytes(const MemoryRange<u8> content) {
-		if (self.messages.length + content.length > TLS_MAX_HANDSHAKE_BYTES + TLS_HANDSHAKE_HEADER_BYTES) {
-			throw TLSError("buffered TLS handshake messages exceed the maximum size", TLSAlertDescription.RecordOverflow);
-		}
-		self.messages.push(content);
+	/// Throws if a handshake message has begun: the keys change only between two of them.
+	void requireMessageEnd() {
+		self.messages.requireEmpty();
 	}
 
-	void requireHandshakeBoundary() {
-		if (self.messages.length > 0) {
-			throw TLSError("handshake message coalesced across encryption key change boundary", TLSAlertDescription.UnexpectedMessage);
-		}
-	}
-
-	/// A copy of the next handshake message once it is whole. After the last one that has come, nothing of them stays in memory.
-	private MemoryRange<u8>? tryPopHandshakeMessage() {
-		if (self.messages.length < TLS_HANDSHAKE_HEADER_BYTES) {
-			return null;
-		}
-		i64 length = i64(Bytes.readU24BE(self.messages.waiting(), 1));
-		if (length > TLS_MAX_HANDSHAKE_BYTES) {
-			throw TLSError("TLS handshake message exceeds 256 KiB limit", TLSAlertDescription.RecordOverflow);
-		}
-		if (self.messages.length < TLS_HANDSHAKE_HEADER_BYTES + length) {
-			return null;
-		}
-		MemoryRange<u8> message = MemoryRange.allocate<u8>(TLS_HANDSHAKE_HEADER_BYTES + length);
-		self.messages.moveTo(message);
-		if (self.messages.length == 0) {
-			self.messages.wipe();
-		}
-		return message;
-	}
-
-	/// The next handshake message: its type, all of it, and its body.
-	(u8, MemoryRange<u8>, MemoryRange<u8>) readNextHandshakeMessage() {
-		i64? deadlineNs = self.readDeadline();
+	/// The next handshake message: its type, all of it, and its body. Null if `waits` is off and it hasn't come in full yet.
+	(u8, MemoryRange<u8>, MemoryRange<u8>)? nextHandshakeMessage(bool waits) {
+		i64? deadlineNs = waits ? self.readDeadline() : null;
 		while (true) {
-			MemoryRange<u8>? popped = self.tryPopHandshakeMessage();
+			MemoryRange<u8>? popped = self.messages.tryPop();
 			if (popped != null) {
 				return (popped[0], popped, popped.sliceFrom(TLS_HANDSHAKE_HEADER_BYTES));
 			}
-			var (recordType, content) = self.nextRecord(deadlineNs);
+			(u8, MemoryRange<u8>)? record = self.nextRecord(deadlineNs, waits);
+			if (record == null) {
+				return null;
+			}
+			var (recordType, content) = record;
 			if (recordType == u8(TLSContentType.Alert)) {
 				if (self.handleAlert(content)) {
 					throw TLSError("peer sent close_notify before handshake completed", TLSAlertDescription.UnexpectedMessage);
@@ -562,9 +574,18 @@ class TLSRecordEngine {
 			if (recordType != u8(TLSContentType.Handshake) || content.isEmpty) {
 				throw TLSError("unexpected or empty record during TLS handshake", TLSAlertDescription.UnexpectedMessage);
 			}
-			self.keepHandshakeBytes(content);
+			self.messages.push(content);
 		}
-		throw TLSError("unreachable handshake reader", TLSAlertDescription.InternalError);
+		return null;
+	}
+
+	/// Waits for the next handshake message: its type, all of it, and its body.
+	(u8, MemoryRange<u8>, MemoryRange<u8>) readNextHandshakeMessage() {
+		(u8, MemoryRange<u8>, MemoryRange<u8>)? message = self.nextHandshakeMessage(true);
+		if (message == null) {
+			throw TLSError("no handshake message has come", TLSAlertDescription.InternalError);
+		}
+		return message;
 	}
 
 	/// Notes what the ServerHello has settled.
@@ -583,7 +604,7 @@ class TLSRecordEngine {
 
 	/// Decrypts whatever arrives from now on under `secret`.
 	void changeReadKey(const MemoryRange<u8> secret) {
-		self.requireHandshakeBoundary();
+		self.messages.requireEmpty();
 		self.readCipher?.close();
 		self.readCipher = TLSRecordCipher(self.cipherSuite, secret);
 	}
@@ -624,11 +645,10 @@ class TLSRecordEngine {
 		if (content.isEmpty) {
 			throw TLSError("zero-length post-handshake Handshake record", TLSAlertDescription.DecodeError);
 		}
-		self.keepHandshakeBytes(content);
-		if (self.messages.length >= TLS_HANDSHAKE_HEADER_BYTES) {
-			MemoryRange<u8> head = self.messages.waiting();
-			u8 headType = head[0];
-			i64 headLen = i64(Bytes.readU24BE(head, 1));
+		self.messages.push(content);
+		(u8, i64)? head = self.messages.head();
+		if (head != null) {
+			var (headType, headLen) = head;
 			if (headType == u8(TLSHandshakeType.KeyUpdate)) {
 				if (headLen != 1) {
 					throw TLSError("KeyUpdate message must be exactly 1 byte", TLSAlertDescription.DecodeError);
@@ -642,7 +662,7 @@ class TLSRecordEngine {
 			}
 		}
 		while (true) {
-			MemoryRange<u8>? popped = self.tryPopHandshakeMessage();
+			MemoryRange<u8>? popped = self.messages.tryPop();
 			if (popped == null) {
 				break;
 			}
@@ -726,9 +746,19 @@ class TLSRecordEngine {
 
 	/// Like `read`, but waits until `deadlineNs` instead of within the read time-out.
 	i64 readBefore(MemoryRange<u8> buffer, i64? deadlineNs) {
-		if (buffer.length == 0 || !self.awaitData(deadlineNs)) {
-			return 0;
+		return !buffer.isEmpty && self.awaitData(deadlineNs) == true ? self.takeData(buffer) : 0;
+	}
+
+	/// Like `read`, but doesn't wait: null if no data has come yet, and 0 at the end.
+	i64? readNow(MemoryRange<u8> buffer) {
+		bool? hasData = self.awaitData(null, false);
+		if (hasData == null) {
+			return null;
 		}
+		return hasData ? self.takeData(buffer) : 0;
+	}
+
+	private i64 takeData(MemoryRange<u8> buffer) {
 		i64 take = Math.min(buffer.length, self.data.length);
 		buffer.copyFrom(self.data);
 		self.data = self.data.sliceFrom(take);
@@ -749,8 +779,8 @@ class TLSRecordEngine {
 	}
 
 	/// Waits for application data, and returns false if the peer has ended its side instead. A time-out leaves the stream as it was. If a write
-	/// has failed, the end is an error, and never a time-out, after which a reader would try again.
-	private bool awaitData(i64? deadlineNs) {
+	/// has failed, the end is an error, and never a time-out, after which a reader would try again. Null if `waits` is off and neither has come.
+	private bool? awaitData(i64? deadlineNs, bool waits = true) {
 		if (self.poisoned) {
 			throw StateError("TLSStream is closed after a fatal TLS error");
 		}
@@ -765,8 +795,11 @@ class TLSRecordEngine {
 			if (found != null) {
 				throw found;
 			}
-			if (!self.peerClosed && self.readData(deadlineNs)) {
-				return true;
+			if (!self.peerClosed) {
+				bool? hasData = self.readData(deadlineNs, waits);
+				if (hasData == null || hasData) {
+					return hasData;
+				}
 			}
 		} catch (PlatformError e) {
 			if (e.kind != ErrorKind.TimedOut) {
@@ -784,12 +817,15 @@ class TLSRecordEngine {
 		return false;
 	}
 
-	/// Reads records until one has data, or returns false if the peer ends its side first.
-	private bool readData(i64? deadlineNs) {
+	/// Reads records until one has data, or returns false if the peer ends its side first. Null if `waits` is off and neither has come.
+	private bool? readData(i64? deadlineNs, bool waits) {
 		i64 emptyRecords = 0;
 		i64 nonDataRecords = 0;
 		while (true) {
-			u8 recordType = self.takeRecord(deadlineNs);
+			u8? recordType = self.takeRecord(deadlineNs, waits);
+			if (recordType == null) {
+				return null;
+			}
 			if (!self.data.isEmpty) {
 				return true;
 			}
@@ -810,9 +846,14 @@ class TLSRecordEngine {
 		return false;
 	}
 
-	/// Reads one record after the handshake, and returns its type. Its data, if it has any, is in `data` then.
-	private u8 takeRecord(i64? deadlineNs) {
-		var (recordType, content) = self.nextRecord(deadlineNs);
+	/// Reads one record after the handshake, and returns its type. Its data, if it has any, is in `data` then. Null if `waits` is off and no
+	/// whole record has come yet.
+	private u8? takeRecord(i64? deadlineNs, bool waits = true) {
+		(u8, MemoryRange<u8>)? record = self.nextRecord(deadlineNs, waits);
+		if (record == null) {
+			return null;
+		}
+		var (recordType, content) = record;
 		if (recordType == u8(TLSContentType.Handshake)) {
 			self.handlePostHandshakeBytes(content);
 		} else if (self.messages.length > 0) {
@@ -865,20 +906,57 @@ class TLSRecordEngine {
 			bool continues = false;
 			bool isOut = self.finishRecord(deadlineNs, false, true);
 			while (isOut && off < data.length && !self.pollReadable(0)) {
-				TLSRecordCipher? cipher = self.writeCipher;
-				if (cipher == null) {
-					throw StateError("no active TLS write cipher");
-				}
-				if (self.owesKeyUpdate || cipher.needsRekey) {
-					self.startRecord(self.sealKeyUpdate(false));
-				} else {
-					i64 chunk = Math.min(data.length - off, TLS_MAX_PLAINTEXT_BYTES);
-					self.sendBuffer.copyRange(TLS_RECORD_HEADER_BYTES, data, off, chunk);
-					self.startRecord(cipher.seal(TLSContentType.ApplicationData, self.sendBuffer, chunk));
-					off += chunk;
-				}
+				off += self.startDataRecord(data.sliceFrom(off));
 				isOut = self.finishRecord(deadlineNs, continues, true);
 				continues = true;
+			}
+			return (off, isOut && off == data.length);
+		} catch (IError e) {
+			self.endWriting(e);
+			throw e;
+		}
+	}
+
+	/// Puts the next record into the send buffer, and returns how many bytes of `data` are in it: none if a new key has to go first.
+	private i64 startDataRecord(const MemoryRange<u8> data) {
+		TLSRecordCipher? cipher = self.writeCipher;
+		if (cipher == null) {
+			throw StateError("no active TLS write cipher");
+		}
+		if (self.owesKeyUpdate || cipher.needsRekey) {
+			self.startRecord(self.sealKeyUpdate(false));
+			return 0;
+		}
+		i64 count = Math.min(data.length, TLS_MAX_PLAINTEXT_BYTES);
+		self.sendBuffer.copyRange(TLS_RECORD_HEADER_BYTES, data, 0, count);
+		self.startRecord(cipher.seal(TLSContentType.ApplicationData, self.sendBuffer, count));
+		return count;
+	}
+
+	/// Sends what there is room for now of the record in the send buffer, and returns whether nothing of it is left.
+	private bool sendNow() {
+		if (self.recordIsOut) {
+			return true;
+		}
+		try {
+			var (count, isOut) = self.transport.writeNow(self.unsent);
+			self.unsent = self.unsent.sliceFrom(count);
+			self.recordIsOut = isOut;
+			return isOut;
+		} catch (IError e) {
+			throw self.writeError(e);
+		}
+	}
+
+	/// Like `writeUntilReadable`, but takes and sends only what there is room for now.
+	(i64, bool) writeNow(const MemoryRange<u8> data) {
+		self.requireWritable();
+		try {
+			i64 off = 0;
+			bool isOut = self.sendNow();
+			while (isOut && off < data.length) {
+				off += self.startDataRecord(data.sliceFrom(off));
+				isOut = self.sendNow();
 			}
 			return (off, isOut && off == data.length);
 		} catch (IError e) {

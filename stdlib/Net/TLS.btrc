@@ -15,6 +15,8 @@ public class TLSStream extends ByteStream implements ITransport {
 	TLSRecordEngine engine;
 	/// The peer's address, or null if the stream runs over something other than TCP or the peer had already gone.
 	public const SocketAddr? peerAddress;
+	/// The server's side of a handshake that isn't over.
+	private TLSServerHandshake? handshake = null;
 
 	TLSStream(@closes ITransport transport, SocketAddr? peerAddress, bool isServer) {
 		self.peerAddress = peerAddress;
@@ -125,6 +127,16 @@ public class TLSStream extends ByteStream implements ITransport {
 		return self.engine.writeUntilReadable(data, deadlineNs);
 	}
 
+	/// Like `read`, but doesn't wait: null if no data has come yet, and 0 once the peer has ended its side.
+	public i64? readNow(MemoryRange<u8> buffer) {
+		return self.engine.readNow(buffer);
+	}
+
+	/// Like `writeUntilReadable`, but takes and sends only what there is room for now.
+	public (i64, bool) writeNow(const MemoryRange<u8> data) {
+		return self.engine.writeNow(data);
+	}
+
 	/// Tells the peer that nothing more will come, and goes on reading what the peer still sends. Every later write fails.
 	public void closeWrite() {
 		self.engine.closeWrite();
@@ -198,20 +210,48 @@ public class TLSStream extends ByteStream implements ITransport {
 
 	/// Runs the server's side of the handshake over `transport`, which leads to `peer` if that is known.
 	static TLSStream serverOverTransport(@closes ITransport transport, SocketAddr? peer, TLSServerConfig config) {
-		TLSStream stream = TLSStream(transport, peer, true);
-		TLSRecordEngine engine = stream.engine;
+		TLSStream stream = TLSStream.startServer(transport, peer, config);
 		try {
-			try {
-				engine.setTimeouts(config.readTimeoutMs, config.writeTimeoutMs, config.closeTimeoutMs);
-				engine.startHandshake(config.handshakeTimeoutMs);
-				TLSServerHandshake.run(engine, config);
-			} catch (IError e) {
-				throw engine.handshakeError("server", e);
-			}
+			stream.shakeHands(true);
 		} catch (IError e) {
 			stream.close();
 			throw e;
 		}
 		return stream;
+	}
+
+	/// A server's stream over `transport`, whose handshake `shakeHands` runs.
+	static TLSStream startServer(@closes ITransport transport, SocketAddr? peer, TLSServerConfig config) {
+		TLSStream stream = TLSStream(transport, peer, true);
+		try {
+			stream.engine.setTimeouts(config.readTimeoutMs, config.writeTimeoutMs, config.closeTimeoutMs);
+			stream.engine.startHandshake(config.handshakeTimeoutMs);
+			stream.handshake = TLSServerHandshake(stream.engine, config);
+		} catch (IError e) {
+			stream.close();
+			throw e;
+		}
+		return stream;
+	}
+
+	/// Goes on with a server's handshake until it's over. Without `waits` it does only what the client's messages allow that have come, and
+	/// returns whether that is all. After an error the stream is closed.
+	///
+	/// What the server sends in the handshake is a few thousand bytes, for which a new connection has room. So that never waits either.
+	bool shakeHands(bool waits) {
+		TLSServerHandshake? handshake = self.handshake;
+		if (handshake == null) {
+			return true;
+		}
+		try {
+			if (!handshake.goOn(waits)) {
+				return false;
+			}
+			self.handshake = null;
+			return true;
+		} catch (IError e) {
+			self.handshake = null;
+			throw self.engine.handshakeError("server", e);
+		}
 	}
 }

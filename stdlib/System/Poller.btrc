@@ -53,6 +53,11 @@ public struct PollPlace {
 	/// Its number, from 0 to one less than the poller's `capacity`.
 	public const i64 index;
 
+	/// The place with the number `index` of the same poller.
+	@send public PollPlace other(i64 index) {
+		return self.core.place(index);
+	}
+
 	/// Calls the place from now on when there is something to read from `handle` or an end. The first call comes at once if that is so
 	/// already. The handle must not wait by itself.
 	@send public void watch(i64 handle) {

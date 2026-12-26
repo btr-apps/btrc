@@ -77,6 +77,8 @@ class SlotTransport implements ITransport {
 		self.write(data);
 	}
 
+	public i64? readNow(MemoryRange<u8> buffer) { return self.readBefore(buffer, null); }
+	public (i64, bool) writeNow(const MemoryRange<u8> data) { return self.writeUntilReadable(data, null); }
 	public (i64, bool) writeUntilReadable(const MemoryRange<u8> data, i64? deadlineNs) {
 		self.writeAllBefore(data, deadlineNs);
 		return (data.length, true);

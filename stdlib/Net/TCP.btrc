@@ -106,6 +106,20 @@ public class TCPStream extends ByteStream implements ITransport {
 		return (count, count == data.length);
 	}
 
+	/// Reads what has come, without waiting: null if that's nothing yet, and 0 at the end.
+	public i64? readNow(MemoryRange<u8> buffer) {
+		return self.sock.readNow(buffer);
+	}
+
+	/// Writes what there is room for now. Returns how many bytes that is, and whether it is all of `data`.
+	public (i64, bool) writeNow(const MemoryRange<u8> data) {
+		i64 count = self.sock.writeNow(data);
+		return (count, count == data.length);
+	}
+
+	/// The system's number for the socket, which a `Poller` waits for.
+	i64 handle { get => self.sock.handle; }
+
 	private i64 writeParts(const MemoryRange<u8> data, i64? deadlineNs, bool watches) {
 		i64 offset = 0;
 		while (offset < data.length) {
@@ -182,8 +196,21 @@ public class TCPListener {
 
 	/// Accepts the next incoming TCP connection and returns a connected `TCPStream`.
 	public TCPStream accept() {
-		return TCPStream(self.sock.accept());
+		PlatformRawSocket? client = self.sock.accept();
+		if (client == null) {
+			throw StateError("no connection has come");
+		}
+		return TCPStream(client);
 	}
+
+	/// The next incoming connection if one is there already.
+	@exclusive TCPStream? acceptNow() {
+		PlatformRawSocket? client = self.sock.accept(false);
+		return client == null ? null : TCPStream(client);
+	}
+
+	/// The system's number for the socket, which a `Poller` waits for.
+	i64 handle { get => self.sock.handle; }
 
 	/// Polls for an incoming pending connection up to `timeoutMs` milliseconds.
 	public bool pollAcceptable(i32 timeoutMs) {

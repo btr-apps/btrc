@@ -35,6 +35,13 @@ public interface ITransport extends IByteStream {
 	/// are taken but not sent go out before anything written later; without more data, call it again with none. A transport that never waits
 	/// takes and sends all.
 	(i64, bool) writeUntilReadable(const MemoryRange<u8> data, i64? deadlineNs);
+
+	/// Reads what has come, without waiting: null if that's nothing yet, and 0 at the end. Whoever has a `Poller` reads until null before it
+	/// waits for more.
+	i64? readNow(MemoryRange<u8> buffer);
+
+	/// Like `writeUntilReadable`, but takes and sends only what there is room for now.
+	(i64, bool) writeNow(const MemoryRange<u8> data);
 }
 
 /// A connection in memory, to try a protocol without the system's sockets. It never waits: a read of nothing returns 0.
@@ -126,6 +133,16 @@ public class MemoryTransport extends ByteStream implements ITransport {
 	public (i64, bool) writeUntilReadable(const MemoryRange<u8> data, i64? deadlineNs) {
 		self.writeAll(data);
 		return (data.length, true);
+	}
+
+	/// Reads up to `buffer.length` bytes, or returns null if there are none, and 0 once this end is closed.
+	public i64? readNow(MemoryRange<u8> buffer) {
+		return self.incoming.isEmpty && !self.isClosed ? null : self.read(buffer);
+	}
+
+	/// The same as `writeAll`, which never waits.
+	public (i64, bool) writeNow(const MemoryRange<u8> data) {
+		return self.writeUntilReadable(data, null);
 	}
 
 	/// Whether this transport has been closed.

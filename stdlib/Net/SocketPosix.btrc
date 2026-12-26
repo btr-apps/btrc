@@ -104,6 +104,9 @@ class PlatformRawSocket {
 		return self.fd.raw();
 	}
 
+	/// The number that a `Poller` waits for.
+	i64 handle { get => i64(self.fd.raw()); }
+
 	private void setReuseAddr(bool enabled) {
 		Vector<i32> flag = [enabled ? 1 : 0];
 		MemoryRange<i32> view = flag.memoryRange();
@@ -229,13 +232,17 @@ class PlatformRawSocket {
 		return code == i32(ECONNABORTED()) || code == i32(EPROTO()) || code == i32(ENETDOWN()) || code == i32(ENETUNREACH()) || code == i32(EHOSTUNREACH());
 	}
 
-	/// Accepts the next incoming TCP connection. A client that gives up before then is passed over.
-	PlatformRawSocket accept() {
+	/// Accepts the next incoming TCP connection, and waits for one with `waits`. Returns null if none is there. A client that gives up before
+	/// then is passed over.
+	@exclusive PlatformRawSocket? accept(bool waits = true) {
 		while (true) {
 			i32 clientFd = -1;
 			try {
 				clientFd = accept(self.rawFd());
 			} catch (PlatformError e) {
+				if (!waits && e.kind == ErrorKind.WouldBlock) {
+					return null;
+				}
 				if (!PlatformRawSocket.lostBeforeAccept(e.code)) {
 					self.waitToRetry(e, i16(POLLIN()), null, "TCPListener.accept");
 				}
@@ -250,7 +257,7 @@ class PlatformRawSocket {
 			}
 			return client;
 		}
-		throw PlatformError("accept", kind = ErrorKind.Other, detail = "unreachable");
+		return null;
 	}
 
 	/// Reads up to `buffer.length` bytes, waiting for the first until `deadlineNs`.
@@ -288,6 +295,48 @@ class PlatformRawSocket {
 				return wrote;
 			} catch (PlatformError e) {
 				self.waitToRetry(e, i16(POLLOUT()), deadlineNs, "TCPStream.write");
+			}
+		}
+		return 0;
+	}
+
+	/// Reads what has come, without waiting: null if that's nothing yet, and 0 at the end. After a read that took all there was, the next one
+	/// returns null without asking the system, since a poller tells of anything new.
+	i64? readNow(MemoryRange<u8> buffer) {
+		if (self.drained) {
+			self.drained = false;
+			return null;
+		}
+		while (true) {
+			try {
+				i64 got = recv(self.rawFd(), buffer, 0);
+				self.drained = got > 0 && got < buffer.length;
+				return got;
+			} catch (PlatformError e) {
+				if (e.kind == ErrorKind.WouldBlock) {
+					return null;
+				}
+				if (e.kind != ErrorKind.Interrupted) {
+					throw e;
+				}
+			}
+		}
+		return null;
+	}
+
+	/// Writes as much of `data` as there is room for now, which can be nothing.
+	i64 writeNow(const MemoryRange<u8> data) {
+		self.full = false;
+		while (!data.isEmpty) {
+			try {
+				return posixWriteSocketNoSigpipe(self.rawFd(), data);
+			} catch (PlatformError e) {
+				if (e.kind == ErrorKind.WouldBlock) {
+					return 0;
+				}
+				if (e.kind != ErrorKind.Interrupted) {
+					throw e;
+				}
 			}
 		}
 		return 0;

@@ -87,9 +87,13 @@ class TLSHandshake {
 		self.send(TLSWireCodec.frameHandshake(TLSHandshakeType.Finished, verifyData));
 	}
 
-	void readFinished(const MemoryRange<u8> peerSecret) {
-		MemoryRange<u8> expected = TLSKeySchedule.computeFinishedVerifyData(self.hashAlgo, peerSecret, self.transcriptHash());
-		if (!ConstantTime.equals(self.read(TLSHandshakeType.Finished), expected)) {
+	/// What the body of the peer's Finished has to be, after all the messages that `transcript` has.
+	MemoryRange<u8> expectedFinished(const MemoryRange<u8> peerSecret) {
+		return TLSKeySchedule.computeFinishedVerifyData(self.hashAlgo, peerSecret, self.transcriptHash());
+	}
+
+	static void checkFinished(const MemoryRange<u8> body, const MemoryRange<u8> expected) {
+		if (!ConstantTime.equals(body, expected)) {
 			throw TLSError("the peer's Finished doesn't match the handshake", TLSAlertDescription.DecryptError);
 		}
 	}
@@ -221,7 +225,7 @@ class TLSClientHandshake extends TLSHandshake {
 				return self.agree(kex, hello, message);
 			}
 			self.usedHRR = true;
-			self.stream.requireHandshakeBoundary();
+			self.stream.requireMessageEnd();
 			TLSNamedGroup? asked = hello.selectedGroup;
 			if (asked == null && hello.cookie == null) {
 				throw TLSError("HelloRetryRequest asks for no change", TLSAlertDescription.IllegalParameter);
@@ -277,7 +281,8 @@ class TLSClientHandshake extends TLSHandshake {
 			self.stream.changeWriteKey(clientSecret);
 			ParsedEncryptedExtensions extensions = TLSWireCodec.parseEncryptedExtensions(self.read(TLSHandshakeType.EncryptedExtensions), self.offeredSNI, self.config.alpnProtocols);
 			ParsedCertificateRequest? request = self.readServerCertificate();
-			self.readFinished(serverSecret);
+			MemoryRange<u8> expected = self.expectedFinished(serverSecret);
+			TLSHandshake.checkFinished(self.read(TLSHandshakeType.Finished), expected);
 			var (clientAppSecret, serverAppSecret, exporterSecret) = ks.deriveApplicationSecretsWithExporter(self.transcriptHash());
 			try {
 				self.stream.changeReadKey(serverAppSecret);
@@ -346,7 +351,12 @@ class TLSClientHandshake extends TLSHandshake {
 	}
 }
 
+/// The message of the client that a server reads next in a handshake.
+enum TLSServerStep : i32 { Hello = 0, SecondHello = 1, Certificate = 2, CertificateVerify = 3, Finished = 4 }
+
 /// The server's side of a handshake (RFC 8446 section 4).
+///
+/// It is made of one step for each message of the client, so that a server with many connections can go on whenever one has come.
 class TLSServerHandshake extends TLSHandshake {
 	private static TLSCipherSuite selectSuite(TLSServerConfig config, Vector<u16> clientSuites) {
 		for s in config.cipherSuites {
@@ -394,16 +404,75 @@ class TLSServerHandshake extends TLSHandshake {
 	}
 
 	private TLSServerConfig config;
-	private TLSNamedGroup group;
-	private TLSSignatureScheme sigScheme;
-	private string alpn;
+	/// The message of the client that is read next, or null once there's none.
+	private TLSServerStep? step = TLSServerStep.Hello;
+	private TLSNamedGroup group = TLSNamedGroup.X25519;
+	private TLSSignatureScheme sigScheme = TLSSignatureScheme.Ed25519;
+	private string alpn = "";
+	private string serverName = "";
+	/// The first ClientHello, if the client was asked for another one, and what it was asked for.
+	private ParsedClientHello? first = null;
+	private bool asksForShare = false;
+	private MemoryRange<u8> cookie = MemoryRange.allocate<u8>(0);
+	/// The client's certificate, until the client has proved that it has the key.
+	private X509Certificate? certificate = null;
+	/// What is needed once the client's Finished has come.
+	private MemoryRange<u8> clientSecret = MemoryRange.allocate<u8>(0);
+	private MemoryRange<u8> clientAppSecret = MemoryRange.allocate<u8>(0);
+	private MemoryRange<u8> exporterSecret = MemoryRange.allocate<u8>(0);
 
-	private TLSServerHandshake(TLSRecordEngine stream, TLSServerConfig config, ParsedClientHello hello) {
-		super(stream, TLSServerHandshake.selectSuite(config, hello.cipherSuites));
+	TLSServerHandshake(TLSRecordEngine stream, TLSServerConfig config) {
+		super(stream, TLSCipherSuite.Aes128GcmSha256);
 		self.config = config;
-		self.group = TLSServerHandshake.selectGroup(config, hello);
-		self.sigScheme = TLSServerHandshake.selectScheme(config, hello);
-		self.alpn = TLSServerHandshake.selectALPN(config, hello.alpnProtocols);
+	}
+
+	@send ~TLSServerHandshake() {
+		self.wipeSecrets();
+	}
+
+	@noThrow @send private void wipeSecrets() {
+		self.clientSecret.wipe();
+		self.clientAppSecret.wipe();
+		self.exporterSecret.wipe();
+	}
+
+	/// Takes the client's messages until the last one. Without `waits` it takes only those that have come, and returns whether that is all.
+	bool goOn(bool waits) {
+		if (self.config.requireClientCert && self.config.clientTrustStore == null) {
+			throw TLSError("TLSServerConfig requireClientCert requires an explicit clientTrustStore", TLSAlertDescription.InternalError);
+		}
+		while (true) {
+			TLSServerStep? step = self.step;
+			if (step == null) {
+				self.wipeSecrets();
+				return true;
+			}
+			(u8, MemoryRange<u8>, MemoryRange<u8>)? next = self.stream.nextHandshakeMessage(waits);
+			if (next == null) {
+				return false;
+			}
+			var (kind, message, body) = next;
+			switch (step) {
+				case TLSServerStep.Hello:
+					self.takeHello(TLSServerHandshake.parseHello(self.stream, kind, body), message);
+				case TLSServerStep.SecondHello:
+					self.takeSecondHello(TLSServerHandshake.parseHello(self.stream, kind, body), message);
+				case TLSServerStep.Certificate:
+					self.takeCertificate(self.expect(TLSHandshakeType.Certificate, kind, body), message);
+				case TLSServerStep.CertificateVerify:
+					self.takeCertificateVerify(self.expect(TLSHandshakeType.CertificateVerify, kind, body), message);
+				case TLSServerStep.Finished:
+					self.takeFinished(self.expect(TLSHandshakeType.Finished, kind, body), message);
+			}
+		}
+		return true;
+	}
+
+	private MemoryRange<u8> expect(TLSHandshakeType expected, u8 kind, MemoryRange<u8> body) {
+		if (kind != u8(expected)) {
+			throw TLSHandshake.outOfOrder(expected, kind);
+		}
+		return body;
 	}
 
 	private static TLSSignatureScheme selectScheme(TLSServerConfig config, ParsedClientHello hello) {
@@ -414,50 +483,54 @@ class TLSServerHandshake extends TLSHandshake {
 		return scheme;
 	}
 
-	private static (MemoryRange<u8>, ParsedClientHello) readClientHello(TLSRecordEngine stream) {
-		var (kind, message, body) = stream.readNextHandshakeMessage();
+	private static ParsedClientHello parseHello(TLSRecordEngine stream, u8 kind, const MemoryRange<u8> body) {
 		if (kind != u8(TLSHandshakeType.ClientHello)) {
 			throw TLSError("expected ClientHello", TLSAlertDescription.UnexpectedMessage);
 		}
-		stream.requireHandshakeBoundary();
+		stream.requireMessageEnd();
 		ParsedClientHello hello = TLSWireCodec.parseClientHello(body);
 		if (!hello.supportsTLS13) {
 			throw TLSError("the client speaks nothing newer than TLS 1.2", TLSAlertDescription.ProtocolVersion);
 		}
-		return (message, hello);
+		return hello;
 	}
 
-	static void run(TLSRecordEngine stream, TLSServerConfig config) {
-		if (config.requireClientCert && config.clientTrustStore == null) {
-			throw TLSError("TLSServerConfig requireClientCert requires an explicit clientTrustStore", TLSAlertDescription.InternalError);
+	private void takeHello(ParsedClientHello hello, const MemoryRange<u8> message) {
+		self.stream.expectChangeCipherSpec();
+		self.stream.skipEarlyData(hello.offeredEarlyData);
+		self.useSuite(TLSServerHandshake.selectSuite(self.config, hello.cipherSuites));
+		self.group = TLSServerHandshake.selectGroup(self.config, hello);
+		self.sigScheme = TLSServerHandshake.selectScheme(self.config, hello);
+		self.alpn = TLSServerHandshake.selectALPN(self.config, hello.alpnProtocols);
+		self.transcript.update(message);
+		Optional<const MemoryRange<u8>> clientShare = TLSServerHandshake.findShare(hello.keyShares, self.group);
+		if (clientShare == null || self.config.alwaysRetries) {
+			self.retry(hello, clientShare == null);
+		} else {
+			self.answer(hello, clientShare);
 		}
-		var (message, hello) = TLSServerHandshake.readClientHello(stream);
-		stream.expectChangeCipherSpec();
-		stream.skipEarlyData(hello.offeredEarlyData);
-		TLSServerHandshake handshake = TLSServerHandshake(stream, config, hello);
-		handshake.transcript.update(message);
-		Optional<const MemoryRange<u8>> clientShare = TLSServerHandshake.findShare(hello.keyShares, handshake.group);
-		if (clientShare == null || config.alwaysRetries) {
-			hello = handshake.retry(hello, clientShare == null);
-			clientShare = TLSServerHandshake.findShare(hello.keyShares, handshake.group);
-		}
-		if (clientShare == null) {
-			throw TLSError("second ClientHello missing requested key_share group", TLSAlertDescription.IllegalParameter);
-		}
-		handshake.complete(hello, clientShare);
 	}
 
-	/// Asks for another ClientHello, one with a share for the chosen group if `asksForShare`, and checks that it is the same otherwise.
-	private ParsedClientHello retry(ParsedClientHello first, bool asksForShare) {
+	/// Asks for another ClientHello, one with a share for the chosen group if `asksForShare`.
+	private void retry(ParsedClientHello first, bool asksForShare) {
 		self.usedHRR = true;
-		MemoryRange<u8> cookie = SystemRandom.bytes(TLS_HRR_COOKIE_BYTES);
+		self.first = first;
+		self.asksForShare = asksForShare;
+		self.cookie = SystemRandom.bytes(TLS_HRR_COOKIE_BYTES);
 		// RFC 8446 section 4.2.8: a HelloRetryRequest names no group that the client has already sent a share for.
 		TLSNamedGroup? asked = asksForShare ? self.group : null;
-		MemoryRange<u8> request = TLSWireCodec.buildServerHello(TLSWireCodec.hrrSentinelRandom(), first.legacySessionId, self.suite, asked, null, cookie);
+		MemoryRange<u8> request = TLSWireCodec.buildServerHello(TLSWireCodec.hrrSentinelRandom(), first.legacySessionId, self.suite, asked, null, self.cookie);
 		self.transcript.replaceWithMessageHash(self.hashAlgo);
 		self.sendHello(request, first.legacySessionId);
+		self.step = TLSServerStep.SecondHello;
+	}
 
-		var (message, second) = TLSServerHandshake.readClientHello(self.stream);
+	/// Checks that the second ClientHello has what it was asked for, and is the same as the first otherwise.
+	private void takeSecondHello(ParsedClientHello second, const MemoryRange<u8> message) {
+		ParsedClientHello? first = self.first;
+		if (first == null) {
+			throw TLSError("a second ClientHello without a first", TLSAlertDescription.InternalError);
+		}
 		self.stream.skipEarlyData(false);
 		if (second.offeredEarlyData) {
 			throw TLSError("second ClientHello after HRR offers early data", TLSAlertDescription.IllegalParameter);
@@ -469,11 +542,11 @@ class TLSServerHandshake extends TLSHandshake {
 			throw TLSError("second ClientHello after HRR dropped selected cipher suite", TLSAlertDescription.IllegalParameter);
 		}
 		const MemoryRange<u8>? gotCookie = second.cookie;
-		if (gotCookie == null || !ConstantTime.equals(gotCookie, cookie)) {
+		if (gotCookie == null || !ConstantTime.equals(gotCookie, self.cookie)) {
 			throw TLSError("missing or invalid cookie in second ClientHello", TLSAlertDescription.IllegalParameter);
 		}
 		// RFC 8446 section 4.1.2: a share that was asked for is the only one, and otherwise the shares stay as they are.
-		if (second.keyShareCount != (asksForShare ? 1 : first.keyShareCount)) {
+		if (second.keyShareCount != (self.asksForShare ? 1 : first.keyShareCount)) {
 			throw TLSError("second ClientHello after HRR has another number of key shares than it was asked for", TLSAlertDescription.IllegalParameter);
 		}
 		if (TLSServerHandshake.selectALPN(self.config, second.alpnProtocols) != self.alpn) {
@@ -483,7 +556,12 @@ class TLSServerHandshake extends TLSHandshake {
 			throw TLSError("second ClientHello after HRR changed its signature schemes", TLSAlertDescription.IllegalParameter);
 		}
 		self.transcript.update(message);
-		return second;
+		Optional<const MemoryRange<u8>> clientShare = TLSServerHandshake.findShare(second.keyShares, self.group);
+		if (clientShare == null) {
+			throw TLSError("second ClientHello missing requested key_share group", TLSAlertDescription.IllegalParameter);
+		}
+		self.first = null;
+		self.answer(second, clientShare);
 	}
 
 	/// This side's share for `group`, and the secret it gives together with `clientShare`.
@@ -491,7 +569,9 @@ class TLSServerHandshake extends TLSHandshake {
 		return ECDHEKeyExchange.encapsulate(group, clientShare);
 	}
 
-	private void complete(ParsedClientHello hello, const MemoryRange<u8> clientShare) {
+	/// Sends everything that the server says in the handshake.
+	private void answer(ParsedClientHello hello, const MemoryRange<u8> clientShare) {
+		self.serverName = hello.serverName;
 		// The client's share is used before the ServerHello goes out: after it an alert needs the key that a bad share can't give.
 		var (ownShare, sharedSecret) = TLSServerHandshake.agree(self.group, clientShare);
 		TLSKeySchedule ks = TLSKeySchedule(self.suite);
@@ -499,30 +579,28 @@ class TLSServerHandshake extends TLSHandshake {
 			MemoryRange<u8> random = SystemRandom.bytes(TLS_RANDOM_BYTES);
 			self.sendHello(TLSWireCodec.buildServerHello(random, hello.legacySessionId, self.suite, self.group, ownShare, null), hello.legacySessionId);
 			var (clientSecret, serverSecret) = ks.deriveHandshakeSecrets(sharedSecret, self.transcriptHash());
+			self.clientSecret = clientSecret;
 			try {
 				self.stream.setNegotiated(self.suite, self.group);
 				self.stream.changeReadKey(clientSecret);
 				self.stream.changeWriteKey(serverSecret);
 				self.sendFlight(serverSecret);
-				var (clientAppSecret, serverAppSecret, exporterSecret) = ks.deriveApplicationSecretsWithExporter(self.transcriptHash());
-				try {
-					self.stream.changeWriteKey(serverAppSecret);
-					self.readFlight(clientSecret);
-					self.stream.changeReadKey(clientAppSecret);
-					self.stream.establish(exporterSecret, self.alpn, hello.serverName, self.usedHRR);
-				} finally {
-					clientAppSecret.wipe();
-					serverAppSecret.wipe();
-					exporterSecret.wipe();
-				}
 			} finally {
-				clientSecret.wipe();
 				serverSecret.wipe();
+			}
+			var (clientAppSecret, serverAppSecret, exporterSecret) = ks.deriveApplicationSecretsWithExporter(self.transcriptHash());
+			self.clientAppSecret = clientAppSecret;
+			self.exporterSecret = exporterSecret;
+			try {
+				self.stream.changeWriteKey(serverAppSecret);
+			} finally {
+				serverAppSecret.wipe();
 			}
 		} finally {
 			sharedSecret.wipe();
 			ks.close();
 		}
+		self.step = self.config.clientTrustStore != null ? TLSServerStep.Certificate : TLSServerStep.Finished;
 	}
 
 	/// Sends a ServerHello or HelloRetryRequest, and after the first of them the ChangeCipherSpec that middleboxes look for.
@@ -546,17 +624,13 @@ class TLSServerHandshake extends TLSHandshake {
 		self.sendFinished(serverSecret);
 	}
 
-	/// The client's certificate, if the server has asked for one, and its Finished.
-	private void readFlight(const MemoryRange<u8> clientSecret) {
+	private void takeCertificate(const MemoryRange<u8> body, const MemoryRange<u8> message) {
 		TrustStore? store = self.config.clientTrustStore;
-		if (store != null) {
-			self.readClientCertificate(store);
+		if (store == null) {
+			throw TLSError("a client certificate that nobody asked for", TLSAlertDescription.InternalError);
 		}
-		self.readFinished(clientSecret);
-	}
-
-	private void readClientCertificate(TrustStore store) {
-		ParsedCertificateMsg shown = TLSWireCodec.parseCertificateMessage(self.read(TLSHandshakeType.Certificate), false);
+		self.transcript.update(message);
+		ParsedCertificateMsg shown = TLSWireCodec.parseCertificateMessage(body, false);
 		if (shown.requestContext.length != 0) {
 			throw TLSError("client Certificate request_context mismatch", TLSAlertDescription.IllegalParameter);
 		}
@@ -564,10 +638,29 @@ class TLSServerHandshake extends TLSHandshake {
 			if (self.config.requireClientCert) {
 				throw TLSError("client failed to provide required mTLS certificate", TLSAlertDescription.CertificateRequired);
 			}
+			self.step = TLSServerStep.Finished;
 			return;
 		}
-		X509Certificate certificate = store.verifyPeerChain(shown.certsDER, "", self.config.verificationTimeUnix, false, true);
-		self.readCertificateVerify(certificate.publicKey, false);
+		self.certificate = store.verifyPeerChain(shown.certsDER, "", self.config.verificationTimeUnix, false, true);
+		self.step = TLSServerStep.CertificateVerify;
+	}
+
+	private void takeCertificateVerify(const MemoryRange<u8> body, const MemoryRange<u8> message) {
+		X509Certificate? certificate = self.certificate;
+		if (certificate == null) {
+			throw TLSError("a CertificateVerify without a certificate", TLSAlertDescription.InternalError);
+		}
+		TLSHandshake.checkCertificateVerify(certificate.publicKey, false, self.transcriptHash(), body);
+		self.transcript.update(message);
 		self.stream.setPeerCertificate(certificate, true, null);
+		self.step = TLSServerStep.Finished;
+	}
+
+	private void takeFinished(const MemoryRange<u8> body, const MemoryRange<u8> message) {
+		TLSHandshake.checkFinished(body, self.expectedFinished(self.clientSecret));
+		self.transcript.update(message);
+		self.stream.changeReadKey(self.clientAppSecret);
+		self.stream.establish(self.exporterSecret, self.alpn, self.serverName, self.usedHRR);
+		self.step = null;
 	}
 }
