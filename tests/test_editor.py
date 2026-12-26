@@ -523,7 +523,7 @@ class EditorServer(unittest.TestCase):
         self.assertIn('it prints 2 lines, not 1: "and more" is too much', ended["output"])
         ended = run("TrackTest", endless)
         self.assertEqual((ended["passed"], ended["line"]), (False, 0), ended)
-        self.assertIn("it didn't end in 100 ms", ended["output"])
+        self.assertIn("it didn't end in 100ms", ended["output"])
         ended = run("TrackTest", other)
         self.assertEqual((ended["passed"], ended["needs"]), (False, elsewhere), ended)
         self.assertEqual([each["params"]["value"]["message"] for each in editor.requests if each["method"] == "$/progress"][-1],
