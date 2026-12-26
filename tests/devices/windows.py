@@ -2,7 +2,8 @@ r"""Windows 11 in a virtual machine that somebody else started: this only uses i
 guest has, in the folder beside its key and the number of its port. Without the variable it's the guest in ~/.cache/btrc/work/win-live.
 
 A program of ours stays on the guest's desktop, `agent`, and starts the others: it gets a program with its folder through one TCP port,
-passes on what the program reads and writes, and sends back what it has changed in the folder. When the runner is ended, so is the program.
+passes on what the program reads and writes, and sends back what it has changed in the folder. Each program comes once, with a first start
+that ends before the program does anything, since Windows looks at a new one for up to a minute and a half. When the runner is ended, so is the program.
 Another agent says what a program has in its memory and on which ports it listens. The program and this computer reach each other's TCP ports
 through ssh, as the guest has no other network.
 """
@@ -34,7 +35,7 @@ from . import ROOT, Device, Streams, Unsettled, alone, preparing, taken
 LIVE = Path(os.environ.get("BTRC_WINDOWS_LIVE") or Path.home() / ".cache/btrc/work/win-live/bin/windows-live.sh")
 GUEST = LIVE.parents[1]
 BUSY = 300  # seconds that the guest may take for an answer
-BESIDE = 4  # as many programs run there at the same time. A test can need two, a server and its client. The next agent only answers questions
+BESIDE = 3  # as many programs run there at the same time. A test can need two, a server and its client. The next agent only answers questions
 OUTPUT, ERRORS, LAST = 0, 1, 2  # what a part of an agent's answer is
 
 
@@ -175,12 +176,11 @@ class Guest(Device):
             if file.is_dir() or file.is_file():  # and not a link that leads nowhere
                 files.append({"name": name, "size": -1 if file.is_dir() else file.stat().st_size})
                 data += [] if file.is_dir() else [file.read_bytes()]
-        files.append({"name": f"{program.stem}.exe", "size": len(own := program.read_bytes())})
-        asked = json.dumps({"folder": there, "program": f"{there}/{program.stem}.exe", "arguments": arguments, "variables": variables, "place": place,
-                            "millis": int(timeout * 1000), "files": files}).encode()
-        with self.agent() as port, socket.create_connection(("127.0.0.1", port), 60) as way, way.makefile("rb") as back:
-            way.settimeout(timeout + BUSY)
-            way.sendall(b"".join([struct.pack("<q", len(asked)), asked, *data, own]))
+        with self.agent() as port, self.asked(port, {
+            "folder": there, "program": f"{there}/{program.stem}.exe", "kept": self.kept(port, program.read_bytes()), "arguments": arguments,
+            "variables": variables, "place": place, "millis": int(timeout * 1000), "files": files,
+        }, timeout) as (way, back):
+            way.sendall(b"".join(data))
             threading.Thread(target=feed, args=[streams.input, way], daemon=True).start()
             while (part := received(back))[0] != LAST:
                 streams.write(posix(part[1], there, program.stem), errors=part[0] == ERRORS)
@@ -201,14 +201,30 @@ class Guest(Device):
                     file.write_bytes(back.read(each["size"]))
         return said["exit"] & 0xFF
 
+    @staticmethod
+    @contextlib.contextmanager
+    def asked(port: int, what: dict, timeout: float = 0):
+        """A connection to an agent, for its answer to `what`."""
+        with socket.create_connection(("127.0.0.1", port), 60) as way, way.makefile("rb") as back:
+            way.settimeout(timeout + BUSY)
+            way.sendall(struct.pack("<q", len(asked := json.dumps(what).encode())) + asked)
+            yield way, back
+
+    def kept(self, port: int, program: bytes) -> str:
+        """Where the guest has this program, ready to start. It comes there once: Windows looks at each new file with a program for up to a
+        minute and a half before it lets it start, and that isn't the time of the test."""
+        at = f"C:/n/programs/{(digest := hashlib.sha256(program).hexdigest())}.exe"
+        with alone(self.home / f"program-{digest[0]}"), preparing(), self.asked(port, {"keep": at, "size": len(program)}) as (way, back):
+            while (part := received(back))[0] != LAST:
+                way.sendall(program)
+        if part[1] != b"here":
+            raise RuntimeError(f"the guest didn't take a program: {part[1].decode()}")
+        return at
 
     def ask(self, what: str, of: str) -> bytes:
         """`what` is about the program that runs in the folder whose name begins with `of`."""
         port = json.loads(self.state(BESIDE).read_text())["port"]
-        asked = json.dumps({"what": what, "in": "C:/n", "of": of}).encode()
-        with socket.create_connection(("127.0.0.1", port), 60) as way, way.makefile("rb") as back:
-            way.settimeout(BUSY)
-            way.sendall(struct.pack("<q", len(asked)) + asked)
+        with self.asked(port, {"what": what, "in": "C:/n", "of": of}) as (_, back):
             return received(back)[1]
 
     def memory(self, number: int) -> bytes:

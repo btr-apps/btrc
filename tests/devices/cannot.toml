@@ -5,6 +5,13 @@
 # tests/packages says there itself what it needs.
 
 [[cannot]]
+why = "the guest has no network, so that Windows waits longer for a name than btrc does"
+on = ["windows"]
+tests = [
+	"tests.test_net_sockets.TestSockets.test_an_unknown_name_gives_the_code_of_the_system",
+]
+
+[[cannot]]
 why = "iOS lets no app start another program"
 on = ["iphone"]
 tests = [
