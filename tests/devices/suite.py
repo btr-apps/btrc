@@ -122,36 +122,45 @@ def end_when_waiting() -> None:
 
 @contextlib.contextmanager
 def scratch():
-    """Gives a function that makes a folder for the temporary files of one class of tests. All of them are gone when this process ends. A
-    process that is killed can't remove its own, so the next one does it."""
-    kept = HOME / "scratch"  # has a file for each such process, which is called by its number and names the folders
-    kept.mkdir(parents=True, exist_ok=True)
+    """Gives a function that has a folder for the temporary files of one class of tests, for `with`. All of them are gone when this process
+    ends. A process that is killed can't remove its own, so the next one does it."""
+    def remove(note: Path) -> None:
+        """The file goes first, since another runner can have a folder of the same name as soon as this one is gone."""
+        with contextlib.suppress(FileNotFoundError):
+            made = Path(note.read_text())
+            note.unlink()
+            end_all_of(made)
+            shutil.rmtree(made, ignore_errors=True)
+
+    kept = HOME / "folders"  # has a folder for each such process, which is called by its number, with a file for each folder that it has now
+    (own := kept / str(os.getpid())).mkdir(parents=True, exist_ok=True)
     for left in kept.iterdir():
         if subprocess.run(["ps", "-p", left.name], stdout=subprocess.DEVNULL).returncode:
-            with contextlib.suppress(FileNotFoundError):  # another runner has just done it
-                for folder in left.read_text().splitlines():
-                    shutil.rmtree(folder, ignore_errors=True)
-            left.unlink(missing_ok=True)
-    own, numbers = kept / str(os.getpid()), itertools.count()
-    own.write_text("")
+            for note in left.iterdir():
+                remove(note)
+            with contextlib.suppress(OSError):  # another runner has just done it
+                left.rmdir()
+    numbers = itertools.count()
 
-    def folder() -> Path:
+    @contextlib.contextmanager
+    def folder():
         while True:  # the name is short, because Chrome puts a socket there, whose path has at most 107 bytes
             with contextlib.suppress(FileExistsError):
                 (made := Path(tempfile.gettempdir(), f"{next(numbers):x}")).mkdir(mode=0o700)
-                with own.open("a") as file:
-                    print(made, file=file)
-                return made
+                break
+        (note := own / made.name).write_text(str(made))
+        try:
+            yield made
+        finally:
+            remove(note)
 
     def end() -> None:
         for tests in list(RUNNING):
             with contextlib.suppress(ProcessLookupError, PermissionError):  # macOS says the second when all of them have just ended
                 os.killpg(tests, signal.SIGKILL)
-        for made in own.read_text().splitlines():
-            if Path(made).exists():
-                end_all_of(made)
-                shutil.rmtree(made, ignore_errors=True)
-        own.unlink()
+        for note in own.iterdir():
+            remove(note)
+        own.rmdir()
 
     before = signal.signal(signal.SIGTERM, lambda *_: (end(), os._exit(128 + signal.SIGTERM)))
     try:
@@ -673,8 +682,7 @@ def main(words: list[str]) -> int:
                 print(f"# {each} waits: {lack}", file=sys.stderr, flush=True)
                 time.sleep(20)
             time.sleep(3 if len(running) > 1 else 0)  # until the one before has some of its memory
-        own = folder()
-        with (logs / f"{each}.txt").open("w") as log:
+        with folder() as own, (logs / f"{each}.txt").open("w") as log:
             tests = child([*again, "tests", name, each], {"TMPDIR": str(own)}, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT)
             RUNNING.add(tests.pid)
             status = None
@@ -686,8 +694,6 @@ def main(words: list[str]) -> int:
                 os.killpg(tests.pid, signal.SIGKILL)
             RUNNING.discard(tests.pid)
             tests.wait()
-        end_all_of(own)
-        shutil.rmtree(own, ignore_errors=True)
         said = (logs / f"{each}.txt").read_text(errors="replace")
         lines = [json.loads(line[7:]) for line in said.splitlines() if line.startswith("RESULT ")]
         if status == WAITED:

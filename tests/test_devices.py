@@ -49,10 +49,11 @@ RUNNER = f"import sys, time; from tests.devices import suite; suite.child([sys.e
 SCRATCH = """import subprocess, sys, time
 from tests.devices import suite
 with suite.scratch() as folder:
-    (own := folder()).joinpath("big").write_text("text")
-    suite.RUNNING.add(suite.child([sys.executable, "-c", "import time; time.sleep(90)", own]).pid)
-    print(own, flush=True)
-    time.sleep(90)
+    with folder() as own:
+        own.joinpath("big").write_text("text")
+        suite.RUNNING.add(suite.child([sys.executable, "-c", "import time; time.sleep(90)", own]).pid)
+        print(own, flush=True)
+        time.sleep(90)
 """
 STORE = """import os, time, shared_store
 from concurrent.futures import ProcessPoolExecutor
@@ -227,6 +228,15 @@ class TestDevices(unittest.TestCase):
                     self.assertLess(time.monotonic(), end, f"{name} still runs")
                     time.sleep(0.05)
 
+    def test_a_runner_leaves_a_folder_whose_name_another_one_has_now(self):
+        with tempfile.TemporaryDirectory() as home, mock.patch.object(suite, "HOME", Path(home)), mock.patch.object(tempfile, "tempdir", home):
+            with suite.scratch() as folder:
+                with folder() as own:
+                    self.assertTrue(own.is_dir())
+                self.assertFalse(own.exists())
+                own.mkdir()
+            self.assertTrue(own.exists())
+
     def test_a_runner_that_is_stopped_leaves_no_files(self):
         with tempfile.TemporaryDirectory() as home:
             def begin():
@@ -246,7 +256,7 @@ class TestDevices(unittest.TestCase):
             with last:
                 last.terminate()
             self.assertFalse(old.exists())
-            self.assertEqual((own.exists(), list(Path(home, "scratch").iterdir())), (False, []))
+            self.assertEqual((own.exists(), list(Path(home, "folders").iterdir())), (False, []))
 
     def test_a_program_on_each_device(self):
         with tempfile.TemporaryDirectory(prefix="btrc-devices-") as folder:
