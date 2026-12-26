@@ -1,0 +1,39 @@
+//! A destructor of a processor's state that calls code of the program, which could edit the chain that lets go of the state.
+
+import Library.Audio.DSP.{AudioParameters, AudioProcessor, EffectChain};
+import Library.Core.Math.ParameterRange;
+
+/// What the program does at a call.
+class Places {
+	static Function<void()>? change = null;
+	static void pass() {
+		Function<void()>? change = Places.change;
+		if (change != null) {
+			change();
+		}
+	}
+}
+
+class HookState implements IAudioProcessorState {
+	HookState() {}
+	~HookState() {
+		Places.pass();
+	} // 2: error E0136
+	@dsp public void reset() {}
+	@dsp public void processBlock(MemoryRange<f32> left, MemoryRange<f32> right, i64 frames) {}
+}
+
+class Hook extends AudioProcessorBase {
+	Hook() {
+		super([AudioParameter("unused", "", ParameterRange(0.0, 1.0, 0.0))]);
+	}
+	@exclusive public override IAudioProcessorState newState(f64 sampleRate, i64 maxBlockSize) {
+		return HookState();
+	}
+}
+
+void aStateWhoseDestructorEditsIsRefused() {
+	EffectChain chain = EffectChain();
+	chain.add(Hook());
+	EffectChainPlayer player = chain.takePlayer();
+}

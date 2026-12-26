@@ -1,0 +1,163 @@
+//! What is left of sound when its program ends or is killed, and a program that can have few files open. Each of these tests starts its own
+//! program again, with a variable that tells the second one what to do.
+
+import AudioTests.{Recordings, VirtualSound};
+import Library.Audio.{SampleFormat, WAVCodec};
+import Library.Audio.Devices.{AudioEngine, AudioFileBytes, AudioPlayer, AudioRecorder, AudioStream, AudioStreamControls, VirtualAudioBackend};
+import Library.Core.Concurrency.Task;
+import Library.Core.Text.ConsoleOutput;
+import Library.Core.Time.Clock;
+import Library.System.{Env, File, Process, ProgramEnd};
+import Library.Testing.{Expect, Test};
+
+/// The variable with the file that the second program uses.
+const string FILE = "BTRC_AUDIO_TEST_FILE";
+/// The variable that says whether the second program goes on until it's killed.
+const string GOES_ON = "BTRC_AUDIO_TEST_GOES_ON";
+
+/// Runs last, since it was given first.
+class Check implements IProgramEndWork {
+	const @send Function<Vector<f32>()> played;
+	Check(@send Function<Vector<f32>()> played) {
+		self.played = played;
+	}
+	@send public void run() {
+		Vector<f32> heard = self.played();
+		Console.print(f"{heard.length > 0 && heard[heard.length - 1] == 0.0} {largestStep(heard) < 0.01}");
+	}
+}
+
+void endWhilePlaying() {
+	VirtualAudioBackend devices = VirtualAudioBackend.simple(48000.0, 128);
+	ProgramEnd.call(Check(() => devices.played("virtual", 0)));
+	spawn(() => {
+		while (true) {
+			devices.run(0.001);
+			Clock.sleepMillis(1);
+		}
+	}).detach();
+	AudioEngine audio = AudioEngine(connect = () => devices);
+	AudioStreamControls sound = audio.open(playing(), Steady(0.5));
+	sound.start();
+	until(devices, "the whole sound", () => {
+		Vector<f32> heard = devices.played("virtual", 0);
+		return heard.length > 0 && heard[heard.length - 1] == 0.5;
+	});
+	Console.print("playing");
+}
+
+@test(timeoutMs = 120000) void aProgramThatEndsWhileItPlaysFadesOut() {
+	Test.needs(TestNeed.ChildProcesses);
+	if (Env.has(FILE)) {
+		endWhilePlaying();
+		return;
+	}
+	ProcessOutput end = Process.run(Process.executablePath(), ["aProgramThatEndsWhileItPlaysFadesOut"], {FILE: "none"}, timeoutMs = 100000);
+	Expect.equal(end.exitCode, i32(0), end.stderr);
+	Expect.equal(end.stderr, "");
+	// The last sample that was heard is silent, and no step on the way there was a large one. The program says so after its test is over.
+	Expect.isTrue(end.stdout.startsWith("playing\n") && end.stdout.endsWith("\ntrue true\n"), end.stdout);
+}
+
+/// Records two seconds into `path`, and says how many frames there were.
+void recordTwoSeconds(string path) {
+	VirtualAudioBackend devices = numberedDevices();
+	AudioEngine audio = AudioEngine(records = true, connect = () => devices);
+	AudioRecorder take = audio.recordFile(path);
+	until(devices, "two seconds", () => take.seconds > 2.0);
+	Console.print(i64(take.seconds * 48000.0));
+	ConsoleOutput.flush();
+	if (Env.has(GOES_ON)) {
+		until(devices, "the end", () => false);
+	}
+}
+
+@test(timeoutMs = 240000) void aFileIsWholeUpToTheLastPartAfterACrash() {
+	Test.needs(TestNeed.ChildProcesses);
+	string? path = Env.get(FILE);
+	if (path != null) {
+		recordTwoSeconds(path);
+		return;
+	}
+	inFolder((folder) => {
+		for name in ["crash.wav", "crash.flac"] {
+			string file = f"{folder}/{name}";
+			ChildProcess first = Process.spawn(Process.executablePath(), ["aFileIsWholeUpToTheLastPartAfterACrash"], {FILE: file, GOES_ON: "yes"}, pipes = true);
+			i64 said = 0;
+			try {
+				MemoryRange<u8> line = MemoryRange.allocate<u8>(64);
+				said = string.fromBytes(line, first.output.read(line)).trim().parseI64();
+				first.kill(Signal.SIGKILL);
+				first.wait();
+			} finally {
+				first.close();
+			}
+			Expect.greaterThan(said, 96000, name);
+			// The last part of a take isn't in the file yet, and a FLAC file ends with a whole frame of 4096 samples.
+			Expect.greaterOrEqual(framesOf(file), said - 6000 - (name.endsWith(".flac") ? 4096 : 0), name);
+			Expect.equal(contentOf(file), "48000 2 0 silent 0 wrong", name);
+		}
+	});
+}
+
+@test(timeoutMs = 240000) void theEndOfTheProgramWritesTheLastSample() {
+	Test.needs(TestNeed.ChildProcesses);
+	string? path = Env.get(FILE);
+	if (path != null) {
+		recordTwoSeconds(path);
+		return;
+	}
+	inFolder((folder) => {
+		for name in ["end.wav", "end.flac"] {
+			string file = f"{folder}/{name}";
+			ProcessOutput end = Process.run(Process.executablePath(), ["theEndOfTheProgramWritesTheLastSample"], {FILE: file}, timeoutMs = 100000);
+			Expect.equal(end.exitCode, i32(0), end.stderr);
+			Expect.equal(end.stderr, "");
+			i64 said = end.stdout.split("\n")[0].parseI64();
+			Expect.greaterThan(said, 96000, name);
+			Expect.greaterOrEqual(framesOf(file), said, name);
+			Expect.equal(contentOf(file), "48000 2 0 silent 0 wrong", name);
+		}
+	});
+}
+
+i64 lengthOf(string path) {
+	return AudioFileBytes(path).length;
+}
+
+/// Opens many more files than this program can have open at once.
+void openManyTimes(string path) {
+	File.writeBytes(path, WAVCodec.encode(WAVAudio(8000, SampleFormat.I16, [MemoryRange.allocate<f32>(8000)])));
+	i64 sum = 0;
+	for (i64 i = 0; i < 1000; i += 1) {
+		sum += lengthOf(path);
+	}
+	// A header of 44 bytes, and two bytes for each of 8000 samples.
+	Expect.equal(sum, 1000 * 16044);
+	VirtualAudioBackend devices = VirtualAudioBackend.simple(48000.0, 128);
+	AudioEngine audio = AudioEngine(connect = () => devices);
+	for (i64 i = 0; i < 100; i += 1) {
+		AudioPlayer player = audio.openFile(path);
+		until(devices, "an open file", () => player.duration > 0.0 || player.failure != "");
+		Expect.equal(player.failure, "", f"file {i}");
+		player.close();
+	}
+	Console.print("closed");
+}
+
+@test(timeoutMs = 240000) void aPlayerThatEndsClosesItsFile() {
+	Test.needs(TestNeed.POSIX);
+	Test.needs(TestNeed.ChildProcesses);
+	string? path = Env.get(FILE);
+	if (path != null) {
+		openManyTimes(path);
+		return;
+	}
+	inFolder((folder) => {
+		string limited = "ulimit -n 64 && exec \"$0\" \"$1\"";
+		ProcessOutput end = Process.run("/bin/sh", ["-c", limited, Process.executablePath(), "aPlayerThatEndsClosesItsFile"], {FILE: f"{folder}/count.wav"}, timeoutMs = 200000);
+		Expect.equal(end.exitCode, i32(0), f"{end.stdout}{end.stderr}");
+		Expect.isTrue(end.stdout.startsWith("closed\n"), end.stdout);
+		Expect.equal(end.stderr, "");
+	});
+}

@@ -1,0 +1,62 @@
+//! What the tests of `AudioEngine` share: sound that is easy to know again, and waits for what devices in memory do.
+
+import Library.Audio.Devices.{AudioBlock, AudioStream, VirtualAudioBackend};
+import Library.Core.Concurrency.MainQueue;
+import Library.Core.Time.Clock;
+import Library.Testing.Test;
+
+/// Plays the same sample all the time, and adds what the input hears.
+class Steady implements IAudioCallback {
+	const f32 value;
+	public Steady(f32 value) {
+		self.value = value;
+	}
+	@dsp public void process(AudioBlock block) {
+		Vector<MemoryRange<f32>> outputs = block.outputs;
+		Vector<MemoryRange<f32>> inputs = block.inputs;
+		for (i64 c = 0; c < outputs.length; c += 1) {
+			if (c < inputs.length) {
+				outputs[c].tryCopyRange(0, inputs[c], 0, block.frames);
+			} else {
+				outputs[c].tryFillRange(self.value, 0, block.frames);
+			}
+		}
+	}
+}
+
+AudioStreamConfig playing(string id = "") {
+	return AudioStreamConfig(output = AudioEndpoint(id));
+}
+
+/// Lets the devices run and the main thread take what the jobs say, until `isSo`.
+void until(VirtualAudioBackend devices, string what, Function<bool()> isSo) {
+	i64 end = Clock.monotonicNanos() + 20000000000;
+	while (!isSo()) {
+		if (Clock.monotonicNanos() > end) {
+			throw StateError(f"it never came: {what}");
+		}
+		devices.run(0.005);
+		MainThread.waitForValues(2000000);
+	}
+}
+
+/// The largest step between two samples, which a click makes.
+f32 largestStep(Vector<f32> samples) {
+	f32 largest = 0.0;
+	f32 before = 0.0;
+	for sample in samples {
+		largest = Math.max(largest, Math.abs(sample - before));
+		before = sample;
+	}
+	return largest;
+}
+
+/// Runs `body` with a folder that is gone afterwards.
+void inFolder(Function<void(string)> body) {
+	TestDir folder = TestDir.create();
+	try {
+		body(folder.path());
+	} finally {
+		folder.close();
+	}
+}

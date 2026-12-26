@@ -1,0 +1,139 @@
+//! What streams do when a call comes, headphones are pulled or an interface goes.
+
+import AudioTests.VirtualSound;
+import Library.Audio.Devices.{AudioDevice, AudioEngine, AudioStream, AudioStreamControls, AudioStreamStatus, VirtualAudioBackend};
+import Library.Audio.Devices.{AudioPurpose, AudioSystemEvents, DeviceBackend};
+import Library.Core.Concurrency.{Atomic, MainQueue};
+import Library.Core.Collections.Handle;
+import Library.Core.Reactive.StateList;
+import Library.Core.Time.Clock;
+import Library.Testing.Test;
+
+string states(AudioStreamControls music, AudioStreamControls synth) {
+	return f"{music.state} {music.isStarted} '{music.failure}', {synth.state} {synth.isStarted} '{synth.failure}'";
+}
+
+@test(timeoutMs = 120000) void aCallAndPulledHeadphonesStopMusicAndASynthGoesOn() {
+	Test.prints([
+		"AudioStreamState.Interrupted true '', AudioStreamState.Interrupted true ''",
+		"AudioStreamState.Stopped false '', AudioStreamState.Running true ''",
+		"AudioStreamState.Stopped false '', AudioStreamState.Running true ''",
+		"true",
+	]);
+	VirtualAudioBackend devices = VirtualAudioBackend.simple(48000.0, 128);
+	AudioEngine audio = AudioEngine(connect = () => devices);
+	AudioStreamControls music = audio.open(playing(), Steady(0.25));
+	AudioStreamControls synth = audio.open(AudioStreamConfig(AudioEndpoint(), purpose = AudioPurpose.Instrument), Steady(0.25));
+	Function<bool()> bothRun = () => music.state == AudioStreamState.Running && synth.state == AudioStreamState.Running;
+	music.start();
+	synth.start();
+	until(devices, "both", bothRun);
+	devices.tell(AudioSystemEvent.Interrupted);
+	until(devices, "a call", () => music.state == AudioStreamState.Interrupted && synth.state == AudioStreamState.Interrupted);
+	Console.print(states(music, synth));
+	devices.tell(AudioSystemEvent.Resumed(true));
+	until(devices, "its end", bothRun);
+	devices.tell(AudioSystemEvent.Interrupted);
+	devices.tell(AudioSystemEvent.Resumed(false));
+	until(devices, "the end of another call", () => music.state == AudioStreamState.Stopped && !music.isStarted && synth.state == AudioStreamState.Running);
+	Console.print(states(music, synth));
+	music.start();
+	until(devices, "music again", bothRun);
+	devices.tell(AudioSystemEvent.Unplugged);
+	until(devices, "a quiet room", () => music.state == AudioStreamState.Stopped && !music.isStarted);
+	Console.print(states(music, synth));
+	devices.tell(AudioSystemEvent.Interrupted);
+	until(devices, "a third call", () => synth.state == AudioStreamState.Interrupted);
+	music.start(); // Whoever starts something in a call wants to hear whether it works.
+	until(devices, "music in the call", () => music.state == AudioStreamState.Running);
+	devices.tell(AudioSystemEvent.Returned);
+	until(devices, "the synth", bothRun);
+	Console.print(largestStep(devices.played("virtual", 0)) < 0.01);
+}
+
+@test(timeoutMs = 120000) void aGuitarWhoseInterfaceGoesWaitsForAStartBeforeItPlaysThroughASpeaker() {
+	Test.prints([
+		"false 'Virtual interface' is gone. A stream that plays what it records can howl on other devices, so it goes on with them only when it's started again",
+		"0",
+		"''",
+		"''",
+	]);
+	VirtualAudioBackend devices = VirtualAudioBackend.simple(48000.0, 128);
+	devices.plugIn(VirtualAudioBackend.device("interface", 48000.0, 128, 2, 2, true));
+	devices.setSound("virtual", (channel, seconds) => 0.25);
+	AudioEngine audio = AudioEngine(records = true, connect = () => devices);
+	AudioStreamControls guitar = audio.open(AudioStreamConfig(AudioEndpoint(), AudioEndpoint()), Steady(0.0));
+	guitar.start();
+	until(devices, "the guitar", () => guitar.state == AudioStreamState.Running && guitar.status.inputId == "interface");
+	devices.unplug("interface");
+	devices.setDefault("virtual", true);
+	devices.setDefault("virtual", false);
+	until(devices, "the other devices", () => guitar.state == AudioStreamState.Stopped && guitar.status.inputId == "virtual");
+	Console.print(f"{guitar.isStarted} {guitar.failure}");
+	Console.print(largestStep(devices.played("virtual", 0)));
+	guitar.start();
+	until(devices, "the microphone", () => guitar.state == AudioStreamState.Running && guitar.level == 0.25);
+	Console.print(f"'{guitar.failure}'");
+	guitar.stop();
+	until(devices, "a stop", () => guitar.state == AudioStreamState.Stopped);
+	Console.print(f"'{guitar.failure}'");
+}
+
+/// Counts how often somebody looks.
+class Watched implements IAudioDeviceBackend, IAudioSystemEvents {
+	const VirtualAudioBackend all;
+	const Atomic<i64> looks;
+	public const AudioBackendKind kind = AudioBackendKind.Virtual;
+
+	@send Watched(VirtualAudioBackend devices, Atomic<i64> looks) {
+		self.all = devices;
+		self.looks = looks;
+	}
+
+	public string name { get => "Watched"; }
+	public Vector<AudioDevice> devices() {
+		return self.all.devices();
+	}
+	public i64 deviceVersion() {
+		self.looks.add(1);
+		return self.all.deviceVersion();
+	}
+	public bool runsTogether(DeviceRequest request) {
+		return self.all.runsTogether(request);
+	}
+	public DeviceStream open(DeviceRequest request) {
+		return self.all.open(request);
+	}
+	public void listen(@send Function<void(AudioSystemEvent)> told) {
+		self.all.listen(told);
+	}
+	public bool isListening { get => true; }
+}
+
+@test(timeoutMs = 120000) void nobodyLooksAtTheDevicesWhileNothingPlays() {
+	Test.prints(["0 looks"]);
+	VirtualAudioBackend devices = VirtualAudioBackend.simple(48000.0, 128);
+	Atomic<i64> looks = Atomic<i64>(0);
+	AudioEngine audio = AudioEngine(connect = () => Watched(devices, looks));
+	i64 _none = audio.outputs.length;
+	AudioStreamControls sound = audio.open(playing(), Steady(0.25));
+	AudioStreamControls missing = audio.open(playing("headphones"), Steady(0.25));
+	missing.start();
+	Function<void(i64)> rest = (nanoseconds) => {
+		i64 end = Clock.monotonicNanos() + nanoseconds;
+		while (Clock.monotonicNanos() < end) {
+			devices.run(0.005);
+			MainThread.waitForValues(5000000);
+		}
+	};
+	sound.start();
+	until(devices, "a stream", () => sound.state == AudioStreamState.Running && missing.state == AudioStreamState.Failed);
+	sound.stop();
+	until(devices, "a stop", () => sound.state == AudioStreamState.Stopped);
+	rest(400000000); // The last look from the time when it ran.
+	i64 before = looks.get();
+	rest(1500000000);
+	Console.print(f"{looks.get() - before} looks");
+	devices.plugIn(VirtualAudioBackend.device("headphones", 48000.0, 128, 0, 2, false));
+	until(devices, "the headphones", () => missing.state == AudioStreamState.Running && audio.outputs.length == 2);
+}

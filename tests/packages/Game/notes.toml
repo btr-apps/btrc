@@ -1,6 +1,7 @@
 # Tests of this package that somebody has written by hand, and the Python tests that they stand for.
 [written]
 "test_game_scene.Components.test_a_value_that_ends_finds_the_store_in_order" = ["Game aValueThatEndsFindsTheStoreInOrder"]
+"test_game_frames.FailingFrames.test_a_time_that_is_refused_leaves_the_view_free" = ["Game aTimeThatIsRefusedLeavesTheViewFree"]
 
 # Python tests that stay. Each reason begins with what a test in btrc hasn't got.
 [stays]
