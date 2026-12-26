@@ -29,7 +29,7 @@ struct GalleryCell {
 
 /// The picture in a cell of the window. It's made again when the cell shows something else, and the old one is seen until then.
 class CellPicture {
-	private const Background<Image?> made = Background<Image?>(null);
+	private Background<Image?> made = Background<Image?>(null);
 	private string shown = "";
 
 	Image? of(GalleryTheme theme, GalleryCell cell, ThemeMode mode) {

@@ -26,19 +26,21 @@ class PrototypeSheet {
 	const string name;
 	const f64 scale;
 	const Image picture;
-	const Vector<PrototypeCell> cells = [];
+	const Vector<PrototypeCell> cells;
 
 	/// Reads `data/<theme>.json` and the sheet beside it.
 	PrototypeSheet(string theme, ThemeMode mode, i64 scale) {
 		string word = mode == ThemeMode.Light ? "light" : "dark";
-		self.name = f"{theme}-{word}-{scale}x";
+		string name = f"{theme}-{word}-{scale}x";
+		self.name = name;
 		self.scale = f64(scale);
-		self.picture = PNGCodec.decode(File.readBytes(f"data/{self.name}.png"));
+		self.picture = PNGCodec.decode(File.readBytes(f"data/{name}.png"));
+		Vector<PrototypeCell> cells = [];
 		for cell in JSON.read(File.readText(f"data/{theme}.json"))["cells"].items {
 			JSONNode seen = cell[word];
 			Vector<PlacedPart> parts = [];
 			for piece in seen["pieces"].items {
-				parts.push(PlacedPart(pieceNamed(piece["piece"].text), placeOf(piece["at"]), partOf(piece, mode)));
+				parts.push(PlacedPart(named<Piece>(piece["piece"].text), placeOf(piece["at"]), partOf(piece, mode)));
 			}
 			Vector<Rect> content = [];
 			for list in ["texts", "symbols", "pictures"] {
@@ -48,8 +50,9 @@ class PrototypeSheet {
 					}
 				}
 			}
-			self.cells.push(PrototypeCell(cell["id"].text, placeOf(cell["cell"]), colorOf(seen["ground"].text), parts, content));
+			cells.push(PrototypeCell(cell["id"].text, placeOf(cell["cell"]), colorOf(seen["ground"].text), parts, content));
 		}
+		self.cells = cells;
 	}
 }
 
@@ -67,13 +70,15 @@ Color colorOf(string text) {
 	return Color(bytes[0], bytes[1], bytes[2]);
 }
 
-Piece pieceNamed(string name) {
-	for (i64 i = 0; Piece.of(i) != null; i += 1) {
-		if (f"{Piece(i)}" == name) {
-			return Piece(i);
+/// The value of an enum with this name.
+T named<T : discrete>(string name) {
+	for (i64 i = 0; i < 256; i += 1) {
+		T? value = T.of(i);
+		if (value != null && f"{value}" == name) {
+			return value;
 		}
 	}
-	throw FormatError(f"there is no piece {name}");
+	throw FormatError(f"nothing here is called {name}");
 }
 
 /// The facts of a part, by the names that `Part` has for them.
@@ -86,19 +91,13 @@ Part partOf(JSONNode node, ThemeMode mode) {
 			case "piece", "at":
 				continue;
 			case "role":
-				for role in [Role.Main, Role.Plain, Role.Quiet, Role.Danger, Role.Send] {
-					part.role = f"{role}" == value.text ? role : part.role;
-				}
+				part.role = named<Role>(value.text);
 			case "scale":
-				part.scale = value.text == "Small" ? Scale.Small : value.text == "Large" ? Scale.Large : Scale.Regular;
+				part.scale = named<Scale>(value.text);
 			case "place":
-				for (i64 i = 0; Place.of(i) != null; i += 1) {
-					part.place = f"{Place(i)}" == value.text ? Place(i) : part.place;
-				}
+				part.place = named<Place>(value.text);
 			case "meaning":
-				for (i64 i = 0; Meaning.of(i) != null; i += 1) {
-					part.meaning = f"{Meaning(i)}" == value.text ? Meaning(i) : part.meaning;
-				}
+				part.meaning = named<Meaning>(value.text);
 			case "index":
 				part.index = value.integer;
 			case "count":

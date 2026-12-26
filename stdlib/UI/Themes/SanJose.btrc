@@ -447,7 +447,7 @@ public class SanJose extends DrawnTheme {
 
 	/// Outlines with round ends. Only a state is filled, such as a heart that somebody likes.
 	public override Glyph glyph(Piece piece, IconKind icon, Part part) {
-		f64 size = part.scale == Scale.Small ? 16.0 : part.scale == Scale.Large ? 20.0 : 18.0;
+		f64 size = 16.0 + 2.0 * f64(i64(part.scale));
 		return Glyph(icon, size, GlyphForm.Outline, 1.5 * size / 20.0, 20.0);
 	}
 
@@ -549,15 +549,15 @@ bool isFloating(Part part) {
 	return part.place == Place.List || part.place == Place.Card || part.place == Place.Picture;
 }
 
-/// The three sizes of controls. Those for a finger are a quarter larger.
+/// How high a control is. Those for a finger are a quarter larger.
 f64 heightOf(Part part) {
-	f64 height = part.scale == Scale.Small ? 24.0 : part.scale == Scale.Large ? 40.0 : 32.0;
+	f64 height = 24.0 + 8.0 * f64(i64(part.scale));
 	return part.isTouched ? height * 1.25 : height;
 }
 
 /// The size of a label, which grows with its control. Those for a finger are a fifth larger.
 f64 labelSize(Part part) {
-	f64 size = part.scale == Scale.Small ? 12.0 : part.scale == Scale.Large ? 16.0 : 14.0;
+	f64 size = 12.0 + 2.0 * f64(i64(part.scale));
 	return part.isTouched ? Math.round(size * 1.2) : size;
 }
 

@@ -5,7 +5,7 @@ import Library.Image.{Color, Image, PNGCodec};
 import Library.System.{Env, File};
 import Library.Testing.Expect;
 import Library.UI.ThemeCatalog;
-import Library.UI.Themes.{DrawnTheme, Part, SanJose, SoMa};
+import Library.UI.Themes.{DrawnTheme, MountainView, SanJose, SoMa};
 import Library.UI.Themes.Gallery.{LookPictures, PartStates, ThemeGallery};
 import ThemePicturesTests.Difference;
 
@@ -16,11 +16,11 @@ const f64 EDGE_CONTRAST = 3.0;
 const f64 SEEN = 0.02;
 
 Vector<GalleryTheme> allThemes() {
-	return [GalleryTheme("SoMa", () => SoMa()), GalleryTheme("San Jose", () => SanJose())];
+	return [GalleryTheme("SoMa", () => SoMa()), GalleryTheme("Mountain View", () => MountainView()), GalleryTheme("San Jose", () => SanJose())];
 }
 
 /// The largest contrast that a pixel of `image` has with `ground`.
-f64 mostContrast(Image image, Color ground) {
+f64 mostContrast(const Image image, Color ground) {
 	f64 most = 1.0;
 	for (i64 y = 0; y < image.height; y += 1) {
 		for (i64 x = 0; x < image.width; x += 1) {
@@ -86,11 +86,11 @@ f64 mostContrast(Image image, Color ground) {
 	for each in allThemes() {
 		DrawnTheme theme = each.make();
 		for mode in [ThemeMode.Light, ThemeMode.Dark, ThemeMode.HighContrast] {
-			for (i64 i = 0; Piece.of(i) != null; i += 1) {
-				Image line = lineOf(theme, Piece(i), mode);
+			for piece in allPieces() {
+				Image line = lineOf(theme, piece, mode);
 				Expect.greaterThan(line.width, 0);
 				if (folder != "") {
-					File.writeBytes(f"{folder}/all-{each.name}-{mode}-{i}-{Piece(i)}.png", PNGCodec.encode(line));
+					File.writeBytes(f"{folder}/{each.name}-{mode}-{piece}.png", PNGCodec.encode(line));
 				}
 			}
 		}

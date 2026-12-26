@@ -5,7 +5,7 @@ import Library.Image.{Color, Image, PNGCodec};
 import Library.System.{Env, File};
 import Library.Testing.Expect;
 import Library.UI.ThemeCatalog;
-import Library.UI.Themes.{DrawnTheme, SanJose, SoMa};
+import Library.UI.Themes.{DrawnTheme, MountainView, SanJose, SoMa};
 import Library.UI.Themes.Gallery.LookPictures;
 import ThemePicturesTests.{Difference, PrototypeSheet};
 
@@ -14,7 +14,7 @@ const f64 SAME = 0.03;
 
 /// The part of a picture's name after which it's written into the folder `THEME_PICTURES`, if that's set: the prototype at the left, ours in the
 /// middle, and at the right how far they are apart, four times as strong.
-void write(string name, Image sheet, Rect place, Image made, f64 scale) {
+void write(string name, const Image sheet, Rect place, const Image made, f64 scale) {
 	string folder = Env.getOr("THEME_PICTURES", "");
 	if (folder == "") {
 		return;
@@ -65,6 +65,10 @@ string percent(f64 share) {
 
 @test void sanJoseLooksLikeItsPrototype() {
 	compare("san-jose", SanJose());
+}
+
+@test void mountainViewLooksLikeItsPrototype() {
+	compare("mountain-view", MountainView());
 }
 
 @test void soMaLooksLikeItsPrototype() {
