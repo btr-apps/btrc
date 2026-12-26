@@ -1,54 +1,64 @@
 //! Win32Backend: shows a window with the controls of Windows, and draws everything else with Direct2D and DirectWrite.
+//!
+//! The controls are windows in the window, and so is each scroll view, which cuts off the controls that it holds. A popover and a dialog
+//! are windows over it. All of these are drawn by this program, and each has its own picture, so only what has changed is drawn.
 
 import Library.Commands.{Command, Commands};
 import Library.Core.Collections.{Handle, HandleMap};
 import Library.Geometry.{Point, Rect};
+import Library.Image.Color;
 import Library.Interop.Windows.WideString;
-import Library.UI.Backends.{UIBackend, Win32Constants, Win32Drawing, Win32Frames, Win32Input, Win32Look, Win32Peers, Win32Program, Win32Text, Win32Window};
+import Library.UI.Backends.{UIBackend, Win32Areas, Win32Constants, Win32ControlLook, Win32Controls, Win32Drawing, Win32Frames, Win32Input, Win32Look, Win32Peers, Win32Program, Win32Text, Win32Window};
 import Library.UI.ControlCatalog;
 import Library.UI.FrameBuffer;
-import Library.UI.Input.HeldKeys;
 import Library.UI.Inspection;
-import Library.UI.Layout.TextMeasurer;
+import Library.UI.Layout.{LayoutEngine, TextMeasurer};
 import Library.UI.RawWin32;
 import Library.UI.ThemeCatalog;
-import Library.UI.Tree.{ControlHost, Session, ViewTree};
+import Library.UI.Tree.{ControlHost, NodeStorage, Session, ViewTree};
 import Library.UI.View.View;
 
 /// What a session starts with as the rate of a display that Windows says nothing about.
 const f64 RATE_WITHOUT_DISPLAY = 1.0;
-/// `BM_CLICK` and `WM_COMMAND` name a control by its number, which is that of its slot after this.
-const i64 FIRST_CONTROL = 1;
 
 /// The views of one window of Windows.
 public class Win32Backend implements IUIBackend {
 	/// The window that it fills, which it closes at the end.
 	const Win32Window window;
-	private const HandleMap<View, Win32Peer> peers = HandleMap<View, Win32Peer>();
 	private const Win32Program program;
+	private const HandleMap<View, Win32Peer> peers = HandleMap<View, Win32Peer>();
+	/// The nodes with a window of their own, in no order.
+	private const Vector<Handle<View>> windows = [];
+	/// The windows that are drawn here, the window itself first.
+	private const Vector<Win32Area> areas = [];
+	/// Which of them each node is in, by its slot.
+	private const Vector<i32> areaAt = [];
 	private const Win32TextMeasurer labelTexts;
 	private const Win32Look look;
-	private const Win32Surface surface;
-	private const ControlFonts fonts;
+	private const Win32Controls controls;
 	private const Win32Input input = Win32Input();
 	private const Win32Frames frames;
-	/// Whose the controls are, as the program knows it.
-	private i64 controls = -1;
-	/// The controls that have to move.
-	private const Vector<Handle<View>> moved = [];
+	/// Whose the controls and the drawn windows are, as the program knows it.
+	private i64 owner = -1;
+	/// The controls that have to be drawn again.
+	private const Vector<Handle<View>> stale = [];
 	/// Who gets what a person does in the window.
 	@weak UISession? session = null;
 	public ThemeMode themeMode { get; private set; }
 	private f64 scale;
-	private i64 batchDepth = 0;
 	private bool isResizing = false;
-	private bool isDirty = true;
+	private bool isMoved = true;
+	private i64 looks = 0;
 	private bool isFrameWanted = false;
 	private bool isMinimized = false;
 	/// The node that has the keys in Windows, or none when the window itself has them.
 	private Handle<View> focusShown = Handle();
+	/// The control under the pointer, and the slider that is dragged.
+	private Handle<View> hovered = Handle();
+	private Handle<View> dragged = Handle();
+	private i64 lastFrame = 0;
 	public bool isClosed { get; private set; } = false;
-	/// How many pictures of the window were drawn.
+	/// How many pictures were made since the window opened, for a test.
 	public i64 drawnCount { get; private set; } = 0;
 
 	/// Opens a window whose content is `width` by `height` points large. `bell` gets the refreshes of its display, with `number`.
@@ -61,12 +71,14 @@ public class Win32Backend implements IUIBackend {
 		self.themeMode = theme;
 		self.scale = scaleOf(known);
 		self.labelTexts = texts;
-		self.fonts = ControlFonts(program.fonts.family);
 		self.look = Win32Look(texts, program.fonts);
-		self.surface = Win32Surface(known, program.drawing);
+		self.controls = Win32Controls(program, texts, theme);
 		self.frames = Win32Frames(bell, number, refreshRateOf(known) || RATE_WITHOUT_DISPLAY);
-		self.controls = program.follow((control, message, first, second, place) => @weak(self)?.handleControl(control, message, first, second, place));
-		self.window.follower = (window, message, first, second, place) => @weak(self)?.handle(window, message, first, second);
+		Win32Area whole = Win32Area(Handle(), known, false, program.drawing);
+		whole.isShown = true;
+		self.areas.push(whole);
+		self.owner = program.follow((window, message, first, second, place) => @weak(self)?.handlePart(window, message, first, second, place));
+		window.follower = (window, message, first, second, place) => @weak(self)?.handle(window, message, first, second);
 	}
 
 	private void ensureOpen() {
@@ -82,93 +94,368 @@ public class Win32Backend implements IUIBackend {
 		}
 	}
 
+	// What Windows says.
+
 	/// Handles a message of the window, and tells the session of an error, which Windows can't take. Null leaves the message to Windows.
 	private i64? handle(HWND window, u32 message, u64 first, i64 second) {
 		UISession? session = self.live;
+		if (session == null) {
+			return null;
+		}
 		try {
 			return self.answer(session, window, message, first, second);
 		} catch (IError error) {
-			if (session == null) {
-				throw error;
-			}
 			session.report(error);
-			return 0;
+			return null;
 		}
 	}
 
-	private i64? answer(UISession? session, HWND window, u32 message, u64 first, i64 second) {
+	private i64? answer(UISession session, HWND window, u32 message, u64 first, i64 second) {
 		switch (message) {
-			case WM_PAINT:
-				ValidateRect(window);
-				self.paint();
-				return 0;
-			case WM_ERASEBKGND:
-				return 1;
 			case WM_SIZE:
 				self.takeSize(first == SIZE_MINIMIZED);
 				return 0;
 			case WM_DPICHANGED:
-				self.takeScale(f64(lowHalf(i64(first))) / PIXELS_AN_INCH);
+				self.takeScale(session);
 				return 0;
 			case WM_MOVE, WM_DISPLAYCHANGE:
 				self.followWindow(false);
+				self.movePopups();
 				return null;
-			case WM_COMMAND:
-				if (session != null && second != 0) {
-					self.takeCommand(session, dataOf(u64(second), GWLP_ID) - FIRST_CONTROL, u32((first >> 16) & 0xFFFF));
+			case WM_NCACTIVATE:
+				// The title bar stays as it is while a popover or a dialog of the window has the keys.
+				HWND? front = GetForegroundWindow();
+				bool isOurs = first == 0 && front != null && GetAncestor(front, GA_ROOTOWNER)?.rawAddress() == window.rawAddress();
+				return isOurs ? DefWindowProcW(window, message, 1, second) : null;
+			case WM_SETFOCUS:
+				HWND? control = self.peers[self.focusShown].control;
+				if (control != null) {
+					SetFocus(control);
 				}
 				return 0;
-			case WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_LBUTTONUP, WM_CAPTURECHANGED:
-				return session != null && self.input.pointer(session, window, message, second, self.scale) ? 0 : null;
+			default:
+				return self.answerArea(session, self.areas[0], message, first, second);
+		}
+	}
+
+	/// Handles a message of a control, a scroll view, a popover or a dialog.
+	private i64? handlePart(HWND window, u32 message, u64 first, i64 second, i64 place) {
+		UISession? session = self.live;
+		Handle<View> node = place < self.peers.slotCount ? self.peers.handleAt(place) : Handle();
+		Win32Peer? peer = node.isNone ? null : self.peers[node];
+		if (session == null || peer == null) {
+			return null;
+		}
+		try {
+			Win32Area? area = peer.area;
+			if (area != null) {
+				return self.answerArea(session, area, message, first, second);
+			}
+			return self.answerControl(session, node, peer, window, message, first, second);
+		} catch (IError error) {
+			session.report(error);
+			return null;
+		}
+	}
+
+	/// Handles a message of a window that is drawn here.
+	private i64? answerArea(UISession session, Win32Area area, u32 message, u64 first, i64 second) {
+		switch (message) {
+			case WM_PAINT:
+				ValidateRect(area.window);
+				area.isDirty = true;
+				self.show();
+				return 0;
+			case WM_ERASEBKGND:
+				return 1;
+			case WM_MOUSEACTIVATE:
+				return area.isPopup ? MA_NOACTIVATE : null;
+			case WM_COMMAND:
+				self.takeCommand(session, self.nodeOf(second), u32((first >> 16) & 0xFFFF));
+				return 0;
+			case WM_NOTIFY:
+				self.takeSegment(session, self.nodeAt(i64(first)));
+				return 0;
+			case WM_HSCROLL:
+				self.takeSlider(session, self.nodeOf(second), first & 0xFFFF);
+				return 0;
+			case WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC:
+				return self.colorField(session.host.tree, self.nodeOf(second), first);
+			case WM_CTLCOLORLISTBOX:
+				return self.controls.colorWith(first, themeColor(self.themeMode, Ink.TextPrimary), themeColor(self.themeMode, Ink.Elevated));
+			case WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_MOUSELEAVE, WM_LBUTTONUP, WM_CAPTURECHANGED:
+				if (message == WM_MOUSEMOVE) {
+					self.hover(session, Handle());
+					self.controls.tellLeave(area.window);
+				}
+				if (self.input.pointer(session, area, message, Point(area.rect.x + f64(lowHalf(second)) / self.scale, area.rect.y + f64(highHalf(second)) / self.scale))) {
+					area.isDirty = true;
+					self.askForFrame();
+				}
+				return 0;
 			default:
 				return null;
 		}
 	}
 
-	/// Handles a message of one of its controls before Windows does.
-	private i64? handleControl(HWND control, u32 message, u64 first, i64 second, i64 place) {
-		UISession? session = self.live;
-		if (message == WM_SETFOCUS && session != null) {
-			Handle<View> node = self.peers.handleAt(place);
-			if (!node.isNone && node != self.focusShown) {
-				self.focusShown = node;
-				session.host.setFocus(node);
-			}
+	/// Handles a message of the control of `node` before Windows does. What changes how it looks goes to Windows from here.
+	private i64? answerControl(UISession session, Handle<View> node, Win32Peer peer, HWND control, u32 message, u64 first, i64 second) {
+		bool isDrawn = !isWin32Field(peer.kind);
+		switch (message) {
+			case WM_SETFOCUS:
+				if (node != self.focusShown) {
+					self.focusShown = node;
+					session.host.setFocus(node);
+				}
+				return self.passOn(control, message, first, second, isDrawn);
+			case WM_KILLFOCUS:
+				if (session.host.editedNode == node) {
+					session.host.endTextEditing();
+				}
+				return self.passOn(control, message, first, second, isDrawn);
+			case WM_ENABLE, WM_SETTEXT, BM_SETSTATE, BM_SETCHECK, CB_SETCURSEL, WM_UPDATEUISTATE:
+				return self.passOn(control, message, first, second, isDrawn);
+			case WM_PAINT:
+				if (!isDrawn) {
+					return null;
+				}
+				self.paintControl(session, node, peer, control);
+				return 0;
+			case WM_ERASEBKGND:
+				return isDrawn ? 1 : null;
+			case WM_MOUSEMOVE:
+				self.hover(session, node);
+				self.controls.tellLeave(control);
+				if (self.dragged == node) {
+					self.dragSlider(session, node, peer, second, false);
+					return 0;
+				}
+				return null;
+			case WM_MOUSELEAVE:
+				self.hover(session, Handle());
+				return null;
+			case WM_LBUTTONDOWN:
+				if (peer.kind == ControlKind.Slider) {
+					self.dragged = node;
+					SetFocus(control);
+					SetCapture(control);
+					self.dragSlider(session, node, peer, second, false);
+					return 0;
+				}
+				if (peer.kind == ControlKind.SegmentedControl) {
+					SetFocus(control);
+					i64 count = Math.max(1, session.host.tree.optionsOf(node).length);
+					i64 index = Math.clamp(i64(lowHalf(second)) * count / i64(Math.max(1, peer.place.width)), 0, count - 1);
+					SendMessageW(control, TCM_SETCURSEL, u64(index), 0);
+					session.host.dispatchSelect(node, index);
+					return 0;
+				}
+				return null;
+			case WM_LBUTTONUP, WM_CAPTURECHANGED:
+				if (self.dragged != node) {
+					return null;
+				}
+				if (message == WM_LBUTTONUP) {
+					self.dragSlider(session, node, peer, second, true);
+				} else {
+					session.host.commitSlider();
+				}
+				self.dragged = Handle();
+				ReleaseCapture();
+				self.markControl(node);
+				return 0;
+			case WM_LBUTTONDBLCLK:
+				if (peer.kind == ControlKind.Slider) {
+					session.host.dispatchDoubleClick(node);
+					return 0;
+				}
+				return null;
+			default:
+				return null;
 		}
-		return null;
+	}
+
+	/// Lets Windows handle a message, and then draws a control again that may look another way now.
+	private i64 passOn(HWND control, u32 message, u64 first, i64 second, bool isDrawn) {
+		i64 answer = passToControl(control, message, first, second);
+		if (isDrawn) {
+			InvalidateRect(control, 0);
+		}
+		return answer;
+	}
+
+	/// The node of a control that a message names by its window, or none.
+	private Handle<View> nodeOf(i64 window) {
+		return window == 0 ? Handle() : self.nodeAt(dataOf(u64(window), GWLP_ID));
+	}
+
+	/// The node of a control that Windows knows by `number`, or none.
+	private Handle<View> nodeAt(i64 number) {
+		i64 slot = number - FIRST_CONTROL;
+		return slot >= 0 && slot < self.peers.slotCount ? self.peers.handleAt(slot) : Handle();
+	}
+
+	/// The node of a control whose window is `window`, or none.
+	private Handle<View> nodeOfWindow(HWND window) {
+		Handle<View> node = self.nodeAt(GetWindowLongPtrW(window, GWLP_ID));
+		return self.peers[node].control?.rawAddress() == window.rawAddress() ? node : Handle();
 	}
 
 	/// Handles what a control says of itself.
-	private void takeCommand(UISession session, i64 slot, u32 what) {
-		Handle<View> node = slot >= 0 && slot < self.peers.slotCount ? self.peers.handleAt(slot) : Handle();
+	private void takeCommand(UISession session, Handle<View> node, u32 what) {
 		Win32Peer? peer = node.isNone ? null : self.peers[node];
-		if (peer == null || !session.host.tree.isValid(node)) {
+		HWND? control = peer.control;
+		ControlHost host = session.host;
+		if (peer == null || control == null || !host.tree.isValid(node) || self.controls.isTelling) {
 			return;
 		}
-		if (peer.kind == ControlKind.Button && what == BN_CLICKED) {
-			session.host.held = HeldKeys();
-			session.host.dispatchClick(node);
+		if (peer.kind == ControlKind.Button && (what == BN_CLICKED || what == BN_DBLCLK)) {
+			host.dispatchClick(node);
+		} else if (peer.kind == ControlKind.Switch && what == BN_CLICKED) {
+			bool isOn = SendMessageW(control, BM_GETCHECK, 0, 0) != 0;
+			if (host.tree.isChecked(node) == isOn) {
+				host.withQuiet(() => {
+					host.tree.setChecked(node, !isOn);
+				});
+			}
+			host.dispatchToggle(node);
+		} else if (peer.kind == ControlKind.Picker && what == CBN_SELCHANGE) {
+			i64 index = SendMessageW(control, CB_GETCURSEL, 0, 0);
+			if (index >= 0) {
+				host.dispatchSelect(node, index);
+			}
+		} else if (isWin32Field(peer.kind) && what == EN_CHANGE) {
+			string text = windowText(control);
+			if (text != host.tree.textOf(node)) {
+				host.dispatchSetText(node, text);
+			}
 		}
 	}
 
-	/// Gives a key to the session before Windows gets it. True if it did something with it.
-	bool takeKey(u64 key, i64 about) {
-		UISession? session = self.live;
-		return session != null && self.input.key(session, key, about);
+	/// Follows a segmented control that Windows has moved with a key.
+	private void takeSegment(UISession session, Handle<View> node) {
+		Win32Peer? peer = node.isNone ? null : self.peers[node];
+		HWND? control = peer.control;
+		if (peer != null && control != null && peer.kind == ControlKind.SegmentedControl) {
+			i64 index = SendMessageW(control, TCM_GETCURSEL, 0, 0);
+			if (index >= 0 && index != session.host.tree.selectedIndexOf(node)) {
+				session.host.dispatchSelect(node, index);
+			}
+		}
 	}
 
-	/// Whether `window` is that of this backend, or in it.
-	bool has(HWND window) {
-		return !self.isClosed && !self.window.isClosed && GetAncestor(window, GA_ROOT)?.rawAddress() == self.window.handle().rawAddress();
+	/// Follows a slider that Windows has moved with a key.
+	private void takeSlider(UISession session, Handle<View> node, u64 what) {
+		Win32Peer? peer = node.isNone ? null : self.peers[node];
+		HWND? control = peer.control;
+		if (peer != null && control != null && peer.kind == ControlKind.Slider) {
+			f64 part = f64(SendMessageW(control, TBM_GETPOS, 0, 0)) / f64(SLIDER_STEPS);
+			self.setSlider(session, node, part, what == TB_ENDTRACK);
+		}
 	}
+
+	private void dragSlider(UISession session, Handle<View> node, Win32Peer peer, i64 at, bool isEnd) {
+		f64 room = Math.max(1.0, f64(peer.place.width) / self.scale - 2.0 * THUMB);
+		self.setSlider(session, node, Math.clamp((f64(lowHalf(at)) / self.scale - THUMB) / room, 0.0, 1.0), isEnd);
+	}
+
+	private void setSlider(UISession session, Handle<View> node, f64 part, bool isEnd) {
+		ViewTree tree = session.host.tree;
+		f64 low = tree.minValueOf(node);
+		session.host.dispatchSlider(node, low + (tree.maxValueOf(node) - low) * part, isEnd);
+	}
+
+	private i64? colorField(ViewTree tree, Handle<View> node, u64 context) {
+		if (node.isNone || !tree.isValid(node)) {
+			return null;
+		}
+		Color ink = tree.foregroundOf(node) || themeColor(self.themeMode, tree.isEnabled(node) ? Ink.TextPrimary : Ink.TextSecondary);
+		return self.controls.colorWith(context, ink, tree.backgroundOf(node) || themeColor(self.themeMode, Ink.Elevated));
+	}
+
+	/// Follows the pointer to another control, or to none.
+	private void hover(UISession session, Handle<View> node) {
+		if (node != self.hovered) {
+			self.markControl(self.hovered);
+			self.markControl(node);
+			self.hovered = node;
+			self.askForFrame();
+		}
+	}
+
+	// What the program's loop gives before Windows gets it.
+
+	/// Whether `window` is that of this backend, or in it or over it.
+	bool has(HWND window) {
+		return !self.isClosed && !self.window.isClosed && GetAncestor(window, GA_ROOTOWNER)?.rawAddress() == self.window.handle().rawAddress();
+	}
+
+	/// The point of the window for one of the desktop.
+	private Point pointAt(i32 x, i32 y) {
+		MemoryRange<POINT> at = MemoryRange.allocate<POINT>(1);
+		at[0] = POINT(x, y);
+		ScreenToClient(self.window.handle(), at);
+		return Point(f64(at[0].x) / self.scale, f64(at[0].y) / self.scale);
+	}
+
+	/// Gives a key for `window` to the session before Windows gets it. True if Windows shouldn't get it.
+	bool takeKey(HWND window, u64 key, i64 about) {
+		UISession? session = self.live;
+		if (session == null) {
+			return false;
+		}
+		Win32Peer? peer = self.peers[self.nodeOfWindow(window)];
+		bool isOpen = peer != null && peer.kind == ControlKind.Picker && SendMessageW(window, CB_GETDROPPEDSTATE, 0, 0) != 0;
+		return self.input.key(session, peer != null && isWin32Field(peer.kind) ? window : null, isOpen, key, about);
+	}
+
+	/// Takes a press on a control that something else in the window covers, such as the layer of a dialog. True if it did.
+	bool takePress(HWND window, i32 x, i32 y) {
+		UISession? session = self.live;
+		Handle<View> node = session == null ? Handle() : self.nodeOfWindow(window);
+		if (session == null || node.isNone) {
+			return false;
+		}
+		Point at = self.pointAt(x, y);
+		if (session.host.hitTest(at.x, at.y) == node) {
+			return false;
+		}
+		self.input.press(session, self.window.handle(), at);
+		return true;
+	}
+
+	/// Takes a turn of the wheel at the place `x`, `y` of the desktop. False if Windows' own control needs it, such as an open list.
+	bool takeWheel(HWND window, i32 x, i32 y, i32 turn, bool isAcross) {
+		UISession? session = self.live;
+		Win32Peer? peer = self.peers[self.nodeOfWindow(window)];
+		if (session == null || peer != null && peer.kind == ControlKind.Picker && SendMessageW(window, CB_GETDROPPEDSTATE, 0, 0) != 0) {
+			return false;
+		}
+		self.input.wheel(session, self.pointAt(x, y), turn, isAcross);
+		if (self.input.scroll.isMoving) {
+			self.askForFrame();
+		}
+		return true;
+	}
+
+	/// The person has chosen another theme for apps.
+	void takeTheme(ThemeMode theme) {
+		UISession? session = self.live;
+		if (session != null && theme != self.themeMode) {
+			session.dispatchEvent(UISyntheticEvent.SetTheme(theme));
+		}
+	}
+
+	// The window and its display.
 
 	public void attachSession(UISession? session) {
 		self.ensureOpen();
 		self.session = session;
 		if (session != null) {
 			session.gestures.doubleClickNanos = i64(GetDoubleClickTime()) * 1000000;
+			session.host.focus.reachesAll = true;
 		}
-		self.isDirty = true;
+		self.markAll();
 		self.followWindow(false);
 	}
 
@@ -192,19 +479,16 @@ public class Win32Backend implements IUIBackend {
 			return;
 		}
 		self.followWindow(true);
-		self.isDirty = true;
-		self.paint();
+		self.markAll();
+		self.show();
 		if (self.isFrameWanted) {
 			self.frames.ask();
 		}
 	}
 
 	/// The window is on a display with another scale. Its content stays as large as it was in points.
-	private void takeScale(f64 scale) {
-		UISession? session = self.live;
-		if (session != null) {
-			self.window.setContentSize(session.viewportW, session.viewportH);
-		}
+	private void takeScale(UISession session) {
+		self.window.setContentSize(session.viewportW, session.viewportH);
 		self.followWindow(true);
 	}
 
@@ -218,37 +502,22 @@ public class Win32Backend implements IUIBackend {
 	/// Makes the frame that was asked for, when a refresh has come.
 	void showFrame() {
 		self.isFrameWanted = false;
-		self.live?.showFrame(self.frames.seenAt());
-		self.paint();
-	}
-
-	/// Draws the window, if something in it has changed.
-	private void paint() {
 		UISession? session = self.live;
-		if (session == null || self.window.isClosed || self.isMinimized) {
+		if (session == null) {
 			return;
 		}
-		HWND window = self.window.handle();
-		RECT size = GetClientRect(window);
-		// A target that was lost is made again once.
-		for (i64 i = 0; i < 2; i += 1) {
-			Win32Painter painter = self.surface.begin(u32(size.right), u32(size.bottom), Point(0.0, 0.0), self.scale);
-			try {
-				painter.clear(themeColor(self.themeMode, Ink.Canvas));
-				self.look.draw(painter, session.host, self.themeMode, (node) => self.hasControl(node));
-			} finally {
-				if (self.surface.end()) {
-					i = 2;
-				}
-			}
+		i64 now = self.frames.seenAt();
+		if (self.input.scroll.isMoving) {
+			f64 seconds = self.lastFrame > 0 ? f64(now - self.lastFrame) / NANOS_IN_A_SECOND : 0.0;
+			f64 period = 1.0 / session.displayRefreshHz;
+			self.input.scroll.moveOn(session, seconds > 0.0 && seconds < 4.0 * period ? seconds : period);
 		}
-		self.isDirty = false;
-		self.drawnCount += 1;
-	}
-
-	private bool hasControl(Handle<View> node) {
-		Win32Peer? peer = self.peers[node];
-		return peer != null && peer.control != null;
+		self.lastFrame = now;
+		session.showFrame(now);
+		self.show();
+		if (self.input.scroll.isMoving) {
+			self.askForFrame();
+		}
 	}
 
 	public void showWindow() {
@@ -258,17 +527,261 @@ public class Win32Backend implements IUIBackend {
 	@inline @realtime public UIBackendKind backendKind { get => UIBackendKind.Win32; }
 	public ITextMeasurer texts { get => self.labelTexts; }
 
+	// Its picture.
+
+	/// The area that `node` is in: its own, or that of the nearest node around it that has one.
+	private Win32Area areaOf(ViewTree tree, Handle<View> node) {
+		Handle<View> around = node;
+		while (!around.isNone && tree.isValid(around)) {
+			Win32Area? own = self.peers[around].area;
+			if (own != null) {
+				return own;
+			}
+			around = tree.parentOf(around);
+		}
+		return self.areas[0];
+	}
+
+	private void markAll() {
+		self.isMoved = true;
+		for area in self.areas {
+			area.isDirty = true;
+		}
+		for node in self.windows {
+			self.markControl(node);
+		}
+	}
+
+	private void markControl(Handle<View> node) {
+		if (self.peers[node].control != null && !self.stale.contains(node)) {
+			self.stale.push(node);
+		}
+	}
+
+	/// Moves and draws what has changed.
+	private void show() {
+		UISession? session = self.live;
+		if (session == null || self.window.isClosed || self.isMinimized) {
+			return;
+		}
+		ControlHost host = session.host;
+		if (self.isMoved) {
+			self.isMoved = false;
+			self.settle(host.tree, host.layout.frame);
+		}
+		self.paint(host.tree, host.layout.frame, host.root);
+		for node in self.stale {
+			HWND? control = self.peers[node].control;
+			if (control != null) {
+				RedrawWindow(control, RDW_INVALIDATE | RDW_UPDATENOW);
+			}
+		}
+		self.stale.clear();
+	}
+
+	/// Gives each window its place and its parent, and hides those whose nodes aren't seen.
+	private void settle(ViewTree tree, LayoutFrame frame) {
+		NodeStorage nodes = tree.storage;
+		self.looks += 1;
+		Size size = self.window.contentSize;
+		self.areas[0].rect = Rect(0.0, 0.0, size.width, size.height);
+		for (i64 i = 0; i < frame.visibleNodeCount; i += 1) {
+			i64 slot = frame.topoSlotAt(i);
+			i64 parent = nodes.parentSlots[slot];
+			if (slot >= self.areaAt.length) {
+				self.areaAt.resize(slot + 1, 0);
+			}
+			i32 around = parent >= 0 && parent < self.areaAt.length ? self.areaAt[parent] : 0;
+			self.areaAt[slot] = around;
+			Handle<View> node = tree.handleAtSlot(slot);
+			Win32Peer? peer = node.isNone ? null : self.peers[node];
+			if (peer == null || peer.control == null && peer.area == null) {
+				continue;
+			}
+			peer.seen = self.looks;
+			Rect rect = frame.rectAtSlot(slot);
+			Win32Area? own = peer.area;
+			if (own != null) {
+				self.areaAt[slot] = i32(self.indexOf(own));
+				self.placeArea(peer, own, self.areas[around], rect);
+			} else {
+				self.placeControl(tree, node, peer, self.areas[around], rect);
+			}
+		}
+		for area in self.areas {
+			area.finishMoves();
+		}
+		for node in self.windows {
+			Win32Peer? peer = self.peers[node];
+			if (peer != null && peer.isShown && peer.seen != self.looks) {
+				self.hide(peer);
+			}
+		}
+	}
+
+	private i64 indexOf(Win32Area area) {
+		for (i64 i = 0; i < self.areas.length; i += 1) {
+			if (self.areas[i] === area) {
+				return i;
+			}
+		}
+		return 0;
+	}
+
+	private void hide(Win32Peer peer) {
+		peer.isShown = false;
+		Win32Area? area = peer.area;
+		HWND? window = area != null ? area.window : peer.control;
+		if (area != null) {
+			area.isShown = false;
+		}
+		if (window != null) {
+			HWND? focused = area == null ? null : GetFocus();
+			if (focused != null && GetAncestor(focused, GA_ROOT)?.rawAddress() == window.rawAddress()) {
+				// Otherwise Windows gives the keys to another program.
+				SetFocus(self.window.handle());
+			}
+			ShowWindow(window, SW_HIDE);
+		}
+	}
+
+	private void placeArea(Win32Peer peer, Win32Area own, Win32Area around, Rect rect) {
+		bool isLarger = own.rect.size != rect.size;
+		PixelPlace place = PixelPlace.of(rect, own.isPopup ? Point() : around.rect.origin, self.scale);
+		if (own.rect != rect) {
+			own.isDirty = own.isDirty || isLarger || !own.isPopup;
+			own.rect = rect;
+		}
+		if (own.isPopup) {
+			MemoryRange<POINT> origin = MemoryRange.allocate<POINT>(1);
+			origin[0] = POINT(0, 0);
+			ClientToScreen(self.window.handle(), origin);
+			SetWindowPos(own.window, HWND_TOP, origin[0].x + place.left, origin[0].y + place.top, place.width, place.height, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+		} else {
+			self.moveWindow(peer, own.window, around, place);
+		}
+		own.isDirty = own.isDirty || !own.isShown;
+		own.isShown = true;
+		peer.isShown = true;
+	}
+
+	/// Moves a window that is in `around`. It gets there from another area when its node was moved in the tree.
+	private void moveWindow(Win32Peer peer, HWND window, Win32Area around, PixelPlace place) {
+		if (peer.around !== around) {
+			SetParent(window, around.window);
+			peer.around = around;
+			peer.place = PixelPlace(0, 0, -1, -1);
+		}
+		if (peer.isShown && place == peer.place) {
+			return;
+		}
+		around.move(window, place, peer.isShown ? 0 : SWP_SHOWWINDOW);
+		peer.place = place;
+		peer.isShown = true;
+	}
+
+	private void placeControl(ViewTree tree, Handle<View> node, Win32Peer peer, Win32Area around, Rect rect) {
+		HWND? control = peer.control;
+		if (control == null) {
+			return;
+		}
+		Rect inner = isWin32Field(peer.kind) ? self.controls.fieldRect(peer.kind, tree.fontSizeOf(node), rect) : rect;
+		PixelPlace place = PixelPlace.of(inner, around.rect.origin, self.scale);
+		if (place.width <= 0 || place.height <= 0) {
+			return;
+		}
+		bool isLarger = place.width != peer.place.width || place.height != peer.place.height;
+		self.moveWindow(peer, control, around, place);
+		if (isLarger) {
+			self.controls.fit(control, peer.kind, place, tree.optionsOf(node).length);
+			self.markControl(node);
+		}
+	}
+
+	private void movePopups() {
+		for area in self.areas {
+			if (area.isPopup && area.isShown) {
+				self.isMoved = true;
+			}
+		}
+		if (self.isMoved) {
+			self.show();
+		}
+	}
+
+	/// Draws the areas in which something has changed.
+	private void paint(ViewTree tree, LayoutFrame frame, Handle<View> root) {
+		bool isAny = false;
+		for area in self.areas {
+			if (area.isDirty && area.isShown) {
+				area.begin(self.scale, self.look.groundOf(tree, area.node.isNone ? root : area.node, self.themeMode));
+				isAny = true;
+			}
+		}
+		if (!isAny) {
+			return;
+		}
+		try {
+			for (i64 i = 0; i < frame.visibleNodeCount; i += 1) {
+				i64 slot = frame.topoSlotAt(i);
+				Win32Painter? painter = slot < self.areaAt.length ? self.areas[self.areaAt[slot]].painter : null;
+				Handle<View> node = painter == null ? Handle() : tree.handleAtSlot(slot);
+				if (painter != null && !node.isNone) {
+					self.look.drawNode(painter, tree, node, frame.rectAtSlot(slot), self.themeMode);
+				}
+			}
+			for area in self.areas {
+				Win32Painter? painter = area.painter;
+				if (painter != null && !area.node.isNone && tree.kindOf(area.node) == ControlKind.Viewport) {
+					self.input.scroll.draw(painter, tree, area.node, area.rect, self.themeMode);
+				}
+			}
+		} finally {
+			for area in self.areas {
+				area.end();
+			}
+		}
+		self.drawnCount += 1;
+		if (self.areas[0].isDirty) {
+			// The graphics card was reset.
+			self.askForFrame();
+		}
+	}
+
+	private void paintControl(UISession session, Handle<View> node, Win32Peer peer, HWND control) {
+		bool isPressed = self.dragged == node || peer.kind != ControlKind.Slider && self.controls.isPressed(control, peer.kind);
+		bool isFocused = session.host.focusedHandle == node;
+		Color ground = self.look.groundOf(session.host.tree, session.host.tree.parentOf(node), self.themeMode);
+		self.controls.paint(session.host.tree, node, control, peer.place, self.scale, ground, self.themeMode, ControlState(self.hovered == node, isPressed, isFocused));
+	}
+
+	// The nodes.
+
 	public void createNativeNode(Handle<View> handle, ControlKind kind) {
 		self.ensureOpen();
 		Handle<View> before = self.peers.handleAt(handle.slot);
 		if (!before.isNone) {
 			self.destroyNativeNode(before);
 		}
-		HWND? control = null;
-		if (kind == ControlKind.Button) {
-			control = self.program.openControl("BUTTON", WS_CHILD | WS_TABSTOP, self.window.handle(), self.controls, handle.slot, handle.slot + FIRST_CONTROL);
+		HWND whole = self.window.handle();
+		if (isDrawnArea(kind)) {
+			bool isPopup = kind != ControlKind.Viewport;
+			HWND made = self.program.open("", (isPopup ? WS_POPUP : WS_CHILD) | WS_CLIPCHILDREN | WS_CLIPSIBLINGS, isPopup ? WS_EX_TOOLWINDOW : 0, whole, self.owner, handle.slot);
+			if (isPopup) {
+				setWindowNumber(made, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND);
+				setWindowNumber(made, DWMWA_USE_IMMERSIVE_DARK_MODE, self.themeMode == ThemeMode.Light ? 0 : 1);
+			}
+			Win32Area area = Win32Area(handle, made, isPopup, self.program.drawing);
+			self.areas.push(area);
+			self.windows.push(handle);
+			self.peers[handle] = Win32Peer(kind, null, area);
+			return;
 		}
-		self.peers[handle] = Win32Peer(kind, control);
+		HWND? control = self.controls.open(kind, whole, self.owner, handle.slot);
+		if (control != null) {
+			self.windows.push(handle);
+		}
+		self.peers[handle] = Win32Peer(kind, control, null);
 	}
 
 	public void destroyNativeNode(Handle<View> handle) {
@@ -277,25 +790,48 @@ public class Win32Backend implements IUIBackend {
 		self.labelTexts.forget(handle);
 		self.look.forget(handle);
 		self.focusShown = self.focusShown == handle ? Handle() : self.focusShown;
-		HWND? control = peer.control;
-		if (control != null) {
-			DestroyWindow(control);
+		self.hovered = self.hovered == handle ? Handle() : self.hovered;
+		self.dragged = self.dragged == handle ? Handle() : self.dragged;
+		if (peer == null) {
+			return;
 		}
-		self.isDirty = true;
+		Win32Area? area = peer.area;
+		HWND? window = area != null ? area.window : peer.control;
+		if (window != null) {
+			for (i64 i = self.windows.length - 1; i >= 0; i -= 1) {
+				if (self.windows[i] == handle) {
+					self.windows.removeAt(i);
+				}
+			}
+			self.hide(peer);
+			if (area != null) {
+				self.leaveArea(area);
+			}
+			DestroyWindow(window);
+		}
+		self.markAll();
 	}
 
-	public void attachChild(Handle<View> parent, Handle<View> child) {
-		Win32Peer? peer = self.peers[child];
-		if (peer != null) {
-			peer.parent = parent;
+	/// Forgets `area`, and takes the windows out of it that are still in it, since Windows would end them with it.
+	private void leaveArea(Win32Area area) {
+		for node in self.windows {
+			Win32Peer? peer = self.peers[node];
+			HWND? window = peer.area != null ? peer.area.window : peer.control;
+			if (peer != null && window != null && peer.around === area) {
+				SetParent(window, self.window.handle());
+				peer.around = self.areas[0];
+			}
 		}
+		self.areas.removeAt(self.indexOf(area));
 	}
 
-	public void detachChild(Handle<View> _parent, Handle<View> child) {
-		Win32Peer? peer = self.peers[child];
-		if (peer != null) {
-			peer.parent = Handle();
-		}
+	/// The parents are read from the tree when the windows get their places.
+	public void attachChild(Handle<View> _parent, Handle<View> _child) {
+		self.isMoved = true;
+	}
+
+	public void detachChild(Handle<View> _parent, Handle<View> _child) {
+		self.markAll();
 	}
 
 	public void setMenu(Handle<View> _handle, @ui Function<Vector<Command>(Point?)>? _shown, Commands _commands) {}
@@ -306,31 +842,24 @@ public class Win32Backend implements IUIBackend {
 		if (peer == null) {
 			return;
 		}
-		self.isDirty = true;
 		if (peer.kind == ControlKind.Window && (dirtyMask & PROP_BIT_TITLE) != 0) {
 			self.window.setTitle(tree.titleOf(handle));
 		}
+		self.areaOf(tree, handle).isDirty = true;
+		if (peer.area != null) {
+			// The box of a scroll view is behind it.
+			self.areaOf(tree, tree.parentOf(handle)).isDirty = true;
+		}
 		HWND? control = peer.control;
 		if (control != null) {
-			self.updateControl(tree, handle, control, dirtyMask);
+			self.controls.update(tree, handle, peer.kind, control, dirtyMask, self.scale);
+			self.markControl(handle);
+		}
+		if ((dirtyMask & PROP_BIT_VISIBLE) != 0) {
+			self.isMoved = true;
 		}
 		if ((dirtyMask & PROP_BIT_FOCUSED) != 0) {
 			self.showFocus(handle, control, tree.isFocused(handle));
-		}
-	}
-
-	private void updateControl(ViewTree tree, Handle<View> handle, HWND control, u64 dirtyMask) {
-		if ((dirtyMask & PROP_BIT_TITLE) != 0) {
-			SetWindowTextW(control, utf8ToWideNullTerminated(tree.titleOf(handle)));
-		}
-		if ((dirtyMask & PROP_BIT_ENABLED) != 0) {
-			EnableWindow(control, tree.isEnabled(handle) ? 1 : 0);
-		}
-		if ((dirtyMask & PROP_BIT_FONT_SIZE) != 0) {
-			SendMessageW(control, WM_SETFONT, self.fonts.of(tree.fontSizeOf(handle), self.scale).rawAddress(), 1);
-		}
-		if ((dirtyMask & PROP_BIT_VISIBLE) != 0) {
-			ShowWindow(control, tree.isVisible(handle) ? SW_SHOWNA : SW_HIDE);
 		}
 	}
 
@@ -343,68 +872,42 @@ public class Win32Backend implements IUIBackend {
 		SetFocus(isFocused && control != null ? control : self.window.handle());
 	}
 
-	public void beginBatchArrange() {
-		self.batchDepth += 1;
-	}
+	public void beginBatchArrange() {}
 
+	/// A place is read from the layout when the picture is made, for all nodes at once.
 	public void arrangeNode(Handle<View> handle, f64 x, f64 y, f64 width, f64 height) {
 		self.ensureOpen();
 		if (!Math.isFinite(x) || !Math.isFinite(y) || !Math.isFinite(width) || !Math.isFinite(height) || width < 0.0 || height < 0.0) {
 			throw InvalidArgumentError("Win32Backend.arrangeNode requires finite non-negative geometry");
 		}
-		Win32Peer? peer = self.peers[handle];
-		if (peer == null) {
-			return;
-		}
-		peer.rect = Rect(x, y, width, height);
-		self.isDirty = true;
-		if (peer.control != null) {
-			self.moved.push(handle);
+		self.isMoved = true;
+		UISession? session = self.live;
+		if (session != null) {
+			self.areaOf(session.host.tree, handle).isDirty = true;
 		}
 	}
 
-	public void endBatchArrange() {
-		self.batchDepth = Math.max(0, self.batchDepth - 1);
-		if (self.batchDepth == 0) {
-			self.moveControls();
-		}
-	}
-
-	/// Moves all controls at once that have another place now. The edges of two controls that touch stay on the same pixel.
-	private void moveControls() {
-		if (self.moved.isEmpty) {
-			return;
-		}
-		Win32Places places = BeginDeferWindowPos(i32(self.moved.length));
-		for node in self.moved {
-			Win32Peer? peer = self.peers[node];
-			HWND? control = peer.control;
-			Rect? rect = peer.rect;
-			if (peer == null || control == null || rect == null) {
-				continue;
-			}
-			i32 left = i32(Math.round(rect.x * self.scale));
-			i32 top = i32(Math.round(rect.y * self.scale));
-			i32 width = i32(Math.round(rect.right * self.scale)) - left;
-			i32 height = i32(Math.round(rect.bottom * self.scale)) - top;
-			if (left == peer.left && top == peer.top && width == peer.width && height == peer.height) {
-				continue;
-			}
-			peer.left = left;
-			peer.top = top;
-			peer.width = width;
-			peer.height = height;
-			places = DeferWindowPos(places, control, 0, left, top, width, height, SWP_NOZORDER | SWP_NOACTIVATE);
-		}
-		EndDeferWindowPos(places);
-		self.moved.clear();
-	}
+	public void endBatchArrange() {}
 
 	public void setThemeMode(ThemeMode theme) {
 		self.ensureOpen();
 		self.themeMode = theme;
 		self.window.setThemeMode(theme);
-		self.isDirty = true;
+		for area in self.areas {
+			if (area.isPopup) {
+				setWindowNumber(area.window, DWMWA_USE_IMMERSIVE_DARK_MODE, theme == ThemeMode.Light ? 0 : 1);
+			}
+		}
+		self.controls.setTheme(theme);
+		for node in self.windows {
+			Win32Peer? peer = self.peers[node];
+			HWND? control = peer.control;
+			if (peer != null && control != null) {
+				self.controls.dress(control, peer.kind);
+			}
+		}
+		self.markAll();
+		self.askForFrame();
 	}
 
 	public void resizeSurface(f64 width, f64 height) {
@@ -417,7 +920,7 @@ public class Win32Backend implements IUIBackend {
 				self.isResizing = false;
 			}
 		}
-		self.isDirty = true;
+		self.markAll();
 	}
 
 	public void setBackingScale(f64 scale) {
@@ -426,7 +929,17 @@ public class Win32Backend implements IUIBackend {
 			throw InvalidArgumentError(f"Win32Backend backingScale must be in (0, {UI_MAX_BACKING_SCALE}]");
 		}
 		self.scale = scale;
-		self.isDirty = true;
+		UISession? session = self.live;
+		if (session != null) {
+			for node in self.windows {
+				Win32Peer? peer = self.peers[node];
+				HWND? control = peer.control;
+				if (peer != null && control != null) {
+					self.controls.setFont(session.host.tree, node, peer.kind, control, scale);
+				}
+			}
+		}
+		self.markAll();
 	}
 
 	@closes @noThrow public void close() {
@@ -436,17 +949,14 @@ public class Win32Backend implements IUIBackend {
 		self.isClosed = true;
 		self.frames.close();
 		try {
-			for peer in self.peers.slots {
-				HWND? control = peer.control;
-				if (control != null) {
-					DestroyWindow(control);
-				}
-			}
 			self.peers.clear();
-			self.fonts.clear();
+			self.windows.clear();
+			self.areas.clear();
 		} catch (IError ignored) {}
-		self.program.forget(self.controls);
+		self.program.forget(self.owner);
+		// Windows ends the controls and the popovers with their window.
 		self.window.close();
+		self.controls.close();
 	}
 
 	~Win32Backend() {

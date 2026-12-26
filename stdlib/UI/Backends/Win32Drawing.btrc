@@ -4,7 +4,6 @@ import Library.Geometry.{Point, Rect};
 import Library.Image.{Color, Image, PixelFormat};
 import Library.UI.Backends.{Win32Constants, Win32Text};
 import Library.UI.RawDirect2D;
-import Library.UI.RawWin32;
 import Library.UI.ThemeCatalog;
 import Library.UI.View.{Canvas, ImageFit};
 
@@ -324,57 +323,37 @@ class Win32Painter {
 	}
 }
 
-/// What a window shows. It draws into the window's own target, which is lost when the graphics card is.
-class Win32Surface {
-	private const HWND window;
+/// Draws the controls that Windows lets draw themselves, one after the other, into the device context that each of them has then.
+class Win32ControlCanvas {
 	private const ID2D1Factory factory;
 	private Win32Painter? painter = null;
-	private D2D_SIZE_U size = D2D_SIZE_U(0, 0);
 
-	Win32Surface(HWND window, ID2D1Factory factory) {
+	Win32ControlCanvas(ID2D1Factory factory) {
 		self.factory = factory;
-		self.window = window;
 	}
 
-	/// Begins a picture of `width` by `height` pixels, with the point `origin` at its top left corner.
-	Win32Painter begin(u32 width, u32 height, Point origin, f64 scale) {
-		Win32Painter? known = self.painter;
-		D2D_SIZE_U wanted = D2D_SIZE_U(Math.max(1, width), Math.max(1, height));
-		if (known == null) {
-			D2D1_RENDER_TARGET_PROPERTIES how = D2D1_RENDER_TARGET_PROPERTIES();
-			how.pixelFormat = D2D1_PIXEL_FORMAT(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE);
-			D2D1_HWND_RENDER_TARGET_PROPERTIES at = D2D1_HWND_RENDER_TARGET_PROPERTIES();
-			at.hwnd = self.window;
-			at.pixelSize = wanted;
-			at.presentOptions = D2D1_PRESENT_OPTIONS_IMMEDIATELY;
-			known = Win32Painter(self.targetFor(how, at));
-			self.painter = known;
-		} else if (wanted.width != self.size.width || wanted.height != self.size.height) {
-			ID2D1HwndRenderTarget_Resize(known.target, wanted);
-		}
-		self.size = wanted;
-		known.begin(origin, scale);
-		return known;
+	/// Begins to draw a control of `width` by `height` pixels into `context`.
+	Win32Painter begin(u64 context, i32 width, i32 height, f64 scale) {
+		Win32Painter painter = self.painter || self.open();
+		MemoryRange<RECT> area = MemoryRange.allocate<RECT>(1);
+		area[0] = RECT(0, 0, width, height);
+		ID2D1DCRenderTarget_BindDC(painter.target, context, area);
+		painter.begin(Point(0.0, 0.0), scale);
+		return painter;
 	}
 
-	/// The graphics card draws, or the processor on a computer whose card can't.
-	private D2DTarget targetFor(D2D1_RENDER_TARGET_PROPERTIES how, D2D1_HWND_RENDER_TARGET_PROPERTIES at) {
-		try {
-			return ID2D1Factory_CreateHwndRenderTarget(self.factory, how, at);
-		} catch (PlatformError refused) {
-			D2D1_RENDER_TARGET_PROPERTIES slow = how;
-			slow.type = D2D1_RENDER_TARGET_TYPE_SOFTWARE;
-			return ID2D1Factory_CreateHwndRenderTarget(self.factory, slow, at);
-		}
+	private Win32Painter open() {
+		D2D1_RENDER_TARGET_PROPERTIES how = D2D1_RENDER_TARGET_PROPERTIES();
+		how.pixelFormat = D2D1_PIXEL_FORMAT(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE);
+		Win32Painter made = Win32Painter(ID2D1Factory_CreateDCRenderTarget(self.factory, how));
+		self.painter = made;
+		return made;
 	}
 
-	/// Shows the picture. False if the target was lost, and the picture has to be drawn again.
-	bool end() {
+	void end() {
 		Win32Painter? painter = self.painter;
 		if (painter != null && !painter.end()) {
 			self.painter = null;
-			return false;
 		}
-		return true;
 	}
 }

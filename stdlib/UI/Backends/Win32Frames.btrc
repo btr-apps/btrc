@@ -6,10 +6,14 @@
 import Library.Core.Concurrency.{Atomic, Task};
 import Library.Core.Time.Clock;
 import Library.UI.Backends.Win32Constants;
-import Library.UI.{RawWin32, RawWin32Events};
+import Library.UI.{RawCompositor, RawWin32, RawWin32Events};
 
 const f64 NANOS_IN_A_SECOND = 1.0e9;
 const u32 WITHOUT_END = 0xFFFFFFFF;
+/// A wait that is shorter than this has waited for nothing.
+const i64 AT_ONCE = 200000;
+/// The longest wait for one refresh, in milliseconds. A display that is off has none.
+const u32 LONGEST_WAIT = 100;
 
 /// What the window and the thread that waits for it share.
 class RefreshLink {
@@ -20,12 +24,42 @@ class RefreshLink {
 	/// How long the display shows a picture, in nanoseconds.
 	const Atomic<i64> period;
 	private const Atomic<bool> isEnding = Atomic<bool>(false);
+	/// Whether Windows tells the refreshes of the fastest display that shows something, as Windows 11 does. Before, it's the one that the
+	/// desktop is composed for.
+	const bool hasClock;
 
 	RefreshLink(HWND bell, u64 number, f64 rate) {
 		self.bell = bell;
 		self.number = number;
 		self.asked = CreateEventW(0, 0, null);
 		self.period = Atomic<i64>(i64(NANOS_IN_A_SECOND / rate));
+		self.hasClock = RawCompositorLibrary.has(RawCompositorFunction.DCompositionWaitForCompositorClock);
+	}
+
+	@send private void waitOnce() {
+		if (self.hasClock) {
+			DCompositionWaitForCompositorClock(0, LONGEST_WAIT);
+		} else {
+			DwmFlush();
+		}
+	}
+
+	/// Waits for the refresh that is due at `due`, and returns when the next one is. A faster display beside the window's has some in
+	/// between, which are left out.
+	@send private i64 waitForRefresh(i64 due) {
+		i64 period = self.period.get();
+		i64 now = 0;
+		while (now < due - period / 8 || now == 0) {
+			i64 begun = Clock.monotonicNanos();
+			self.waitOnce();
+			now = Clock.monotonicNanos();
+			if (now < due && now - begun < AT_ONCE) {
+				// Without a compositor the wait ends at once. Then the time says when the next refresh is.
+				Clock.sleepNanos(due - now);
+				now = due;
+			}
+		}
+		return (now - due > period / 2 ? now : Math.min(due, now)) + period;
 	}
 
 	@send void ask() {
@@ -39,20 +73,13 @@ class RefreshLink {
 
 	/// Posts the next refresh each time one is asked for, until `end`.
 	@send void run() {
-		i64 last = 0;
+		i64 due = 0;
 		while (true) {
 			WaitForSingleObject(self.asked, WITHOUT_END);
 			if (self.isEnding.get()) {
 				return;
 			}
-			i32 waited = DwmFlush();
-			// Without a window manager the wait ends at once, or it fails. Then the time says when the next refresh is.
-			i64 period = self.period.get();
-			i64 rest = last + period - Clock.monotonicNanos();
-			if (rest > 0 && (waited < 0 || rest > period / 2)) {
-				Clock.sleepNanos(rest);
-			}
-			last = Clock.monotonicNanos();
+			due = self.waitForRefresh(due);
 			if (self.isEnding.get()) {
 				return;
 			}

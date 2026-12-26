@@ -2,8 +2,9 @@
 
 import Library.Core.Concurrency.MainQueue;
 import Library.Geometry.Rect;
+import Library.Interop.Windows.WideString;
 import Library.UI.Backends.{UIBackend, Win32Backend, Win32Constants, Win32Frames, Win32Program, Win32Window};
-import Library.UI.{RawCommonControls, RawWin32};
+import Library.UI.{RawCommonControls, RawRegistry, RawWin32};
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.Session;
 
@@ -24,6 +25,8 @@ class Win32Application implements IUIApplication {
 	/// its own.
 	private HWND? bell = null;
 	private u64 made = 0;
+	/// What the person had chosen for apps when it was looked at last.
+	private ThemeMode theme = systemTheme();
 
 	Win32Application() {
 		self.program = Win32Program();
@@ -79,6 +82,9 @@ class Win32Application implements IUIApplication {
 				case WM_APP_WAKE:
 					self.takeValues(window);
 					return 0;
+				case WM_SETTINGCHANGE:
+					self.takeTheme();
+					return DefSubclassProc(window, message, first, second);
 				default:
 					return DefSubclassProc(window, message, first, second);
 			}
@@ -93,6 +99,17 @@ class Win32Application implements IUIApplication {
 			if (place.number == number) {
 				place.backend.showFrame();
 				return;
+			}
+		}
+	}
+
+	/// Windows says that some setting has changed, but not to a program in words that it could read. So this looks at the one it knows.
+	private void takeTheme() {
+		ThemeMode theme = systemTheme();
+		if (theme != self.theme) {
+			self.theme = theme;
+			for place in self.places {
+				place.backend.takeTheme(theme);
 			}
 		}
 	}
@@ -114,7 +131,7 @@ class Win32Application implements IUIApplication {
 		MsgWaitForMultipleObjectsEx(0, WITHOUT_END, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
 		MSG next = MSG();
 		while (PeekMessageW(next, 0, 0, PM_REMOVE) != 0) {
-			if (!self.takeKey(next)) {
+			if (!self.takeInput(next)) {
 				TranslateMessage(next);
 				DispatchMessageW(next);
 			}
@@ -122,14 +139,25 @@ class Win32Application implements IUIApplication {
 		}
 	}
 
-	private bool takeKey(MSG next) {
+	/// Gives a key, a press or a turn of the wheel to the window that it is for before Windows does. True if Windows shouldn't get it.
+	private bool takeInput(MSG next) {
 		HWND? window = next.hwnd;
-		if (window == null || next.message != WM_KEYDOWN && next.message != WM_SYSKEYDOWN) {
+		u32 message = next.message;
+		bool isKey = message == WM_KEYDOWN || message == WM_SYSKEYDOWN;
+		bool isWheel = message == WM_MOUSEWHEEL || message == WM_MOUSEHWHEEL;
+		bool isPress = message == WM_LBUTTONDOWN || message == WM_LBUTTONDBLCLK;
+		if (window == null || !isKey && !isWheel && !isPress) {
 			return false;
 		}
 		for place in self.places {
 			if (place.backend.has(window)) {
-				return place.backend.takeKey(next.wParam, next.lParam);
+				if (isKey) {
+					return place.backend.takeKey(window, next.wParam, next.lParam);
+				}
+				if (isPress) {
+					return place.backend.takePress(window, next.pt.x, next.pt.y);
+				}
+				return place.backend.takeWheel(window, lowHalf(next.lParam), highHalf(next.lParam), highHalf(i64(next.wParam)), message == WM_MOUSEHWHEEL);
 			}
 		}
 		return false;
@@ -141,14 +169,14 @@ class Win32Application implements IUIApplication {
 			Win32Place place = self.places[i];
 			if (place.backend.window.isLeft) {
 				self.places.removeAt(i);
-				place.backend.session?.close();
+				place.backend.session?.closeAtOnce();
 				place.backend.close();
 			}
 		}
 	}
 
 	public OpenedWindow openWindow(string title, f64 width, f64 height) {
-		ThemeMode theme = systemTheme();
+		ThemeMode theme = self.theme;
 		HWND? bell = self.bell;
 		if (bell == null) {
 			throw StateError("a window opens while the app runs");
@@ -162,9 +190,25 @@ class Win32Application implements IUIApplication {
 	}
 }
 
-/// Whether the person has chosen light or dark apps, or a high contrast.
+/// Asks for a whole number.
+const u32 RRF_RT_REG_DWORD = 0x10;
+const string THEME_KEY = "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize";
+const u32 HCF_HIGHCONTRASTON = 1;
+/// How long a `HIGHCONTRASTW` is.
+const u32 CONTRAST_LENGTH = 16;
+
+/// Whether the person has chosen light or dark apps, or a high contrast. Windows before 10 has no such choice, and its apps are light.
 ThemeMode systemTheme() {
-	return ThemeMode.Dark;
+	MemoryRange<u32> contrast = MemoryRange.allocate<u32>(i64(CONTRAST_LENGTH / 4));
+	contrast[0] = CONTRAST_LENGTH;
+	if (SystemParametersInfoW(SPI_GETHIGHCONTRAST, CONTRAST_LENGTH, contrast.asBytes(), 0) != 0 && (contrast[1] & HCF_HIGHCONTRASTON) != 0) {
+		return ThemeMode.HighContrast;
+	}
+	MemoryRange<u32> isLight = MemoryRange.allocate<u32>(1);
+	MemoryRange<u32> length = MemoryRange.allocate<u32>(1);
+	length[0] = 4;
+	i32 failed = RegGetValueW(utf8ToWideNullTerminated(THEME_KEY), utf8ToWideNullTerminated("AppsUseLightTheme"), RRF_RT_REG_DWORD, isLight.asBytes(), length);
+	return failed == 0 && isLight[0] == 0 ? ThemeMode.Dark : ThemeMode.Light;
 }
 
 IUIApplication platformApplication() {

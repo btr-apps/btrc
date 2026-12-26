@@ -1,0 +1,189 @@
+//! Win32Scroll: scrolling with the wheel, two fingers on a touch pad and the bars at the edges of a scroll view.
+
+import Library.Core.Collections.Handle;
+import Library.Geometry.{Point, Rect};
+import Library.UI.Backends.Win32Drawing;
+import Library.UI.ControlCatalog;
+import Library.UI.Inspection;
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.{ControlHost, Session, ViewTree};
+import Library.UI.View.View;
+import Library.UI.Virtual.ViewportMode;
+
+/// What a wheel tells for one notch.
+const f64 WHEEL_NOTCH = 120.0;
+/// How far one line of a wheel goes, in points.
+const f64 WHEEL_LINE = 20.0;
+/// How long it takes until about two thirds of a notch are scrolled, in seconds.
+const f64 WHEEL_EASE = 0.045;
+/// Less than this is no scroll any more, in points.
+const f64 LEAST_SCROLL = 0.5;
+/// How wide the room for a bar is, the bar itself, and the bar under the pointer. How short its thumb can be.
+const f64 BAR_ROOM = 12.0;
+const f64 BAR_WIDTH = 3.0;
+const f64 BAR_WIDE = 6.0;
+const f64 LEAST_THUMB = 28.0;
+
+/// One bar of a scroll view: where its thumb is on its track, along the direction that it scrolls.
+struct ScrollBar {
+	const bool isAcross;
+	/// The room of the bar in the window.
+	const Rect track;
+	/// Where the thumb begins on it, how long it is, and how far the content goes for a point of the thumb.
+	const f64 start;
+	const f64 thumb;
+	const f64 ratio;
+
+	Rect thumbRect(f64 width) {
+		return self.isAcross ? Rect(self.track.x + self.start, self.track.bottom - width - 2.0, self.thumb, width) : Rect(self.track.right - width - 2.0, self.track.y + self.start, width, self.thumb);
+	}
+}
+
+/// The bar of the scroll view `node` for one direction, or null when all of its content is seen.
+ScrollBar? barOf(ViewTree tree, Handle<View> node, Rect view, bool isAcross) {
+	ViewportMode mode = tree.viewportModeOf(node);
+	if (mode != ViewportMode.PanZoom2D && mode != (isAcross ? ViewportMode.ScrollX : ViewportMode.ScrollY)) {
+		return null;
+	}
+	f64 zoom = tree.viewportZoomOf(node);
+	f64 content = (isAcross ? tree.viewportContentWidthOf(node) : tree.viewportContentHeightOf(node)) * zoom;
+	f64 at = (isAcross ? tree.viewportScrollXOf(node) : tree.viewportScrollYOf(node)) * zoom;
+	f64 seen = isAcross ? view.width : view.height;
+	if (!(content > seen + 1.0) || seen <= LEAST_THUMB) {
+		return null;
+	}
+	Rect track = isAcross ? Rect(view.x, view.bottom - BAR_ROOM, view.width, BAR_ROOM) : Rect(view.right - BAR_ROOM, view.y, BAR_ROOM, view.height);
+	f64 thumb = Math.max(LEAST_THUMB, seen * seen / content);
+	f64 ratio = (content - seen) / (seen - thumb);
+	return ScrollBar(isAcross, track, Math.clamp(at / ratio, 0.0, seen - thumb), thumb, ratio);
+}
+
+/// The wheel and the bars of one window.
+class Win32Scroll {
+	/// What a notch of the wheel has left to scroll, and where.
+	private Handle<View> target = Handle();
+	private f64 restX = 0.0;
+	private f64 restY = 0.0;
+	/// The scroll view whose bar is under the pointer or dragged.
+	Handle<View> hovered { get; private set; } = Handle();
+	private bool isAcross = false;
+	private bool isDragged = false;
+	/// Where on the thumb the pointer is.
+	private f64 grip = 0.0;
+
+	Win32Scroll() {}
+
+	bool isMoving { get => self.restX != 0.0 || self.restY != 0.0; }
+
+	/// Scrolls what is at `at` by `x` and `y` points. A wheel with notches does it in several pictures, a touch pad at once.
+	void scroll(UISession session, Point at, f64 x, f64 y, bool hasNotches) {
+		Handle<View> target = session.host.hitTest(at.x, at.y);
+		if (!hasNotches) {
+			self.stop();
+			session.dispatchEvent(UISyntheticEvent.Scroll(target, x, y));
+			return;
+		}
+		if (target != self.target && self.scrollerOf(session.host, target) != self.scrollerOf(session.host, self.target)) {
+			self.stop();
+		}
+		self.target = target;
+		self.restX += x;
+		self.restY += y;
+	}
+
+	private Handle<View> scrollerOf(ControlHost host, Handle<View> node) {
+		Handle<View> around = node;
+		while (!around.isNone && host.tree.isValid(around) && host.tree.kindOf(around) != ControlKind.Viewport) {
+			around = host.tree.parentOf(around);
+		}
+		return host.tree.isValid(around) ? around : Handle();
+	}
+
+	void stop() {
+		self.restX = 0.0;
+		self.restY = 0.0;
+	}
+
+	/// Scrolls the part of a notch that a picture after `seconds` shows.
+	void moveOn(UISession session, f64 seconds) {
+		f64 part = 1.0 - Math.exp(-seconds / WHEEL_EASE);
+		f64 x = Math.abs(self.restX) < LEAST_SCROLL ? self.restX : self.restX * part;
+		f64 y = Math.abs(self.restY) < LEAST_SCROLL ? self.restY : self.restY * part;
+		self.restX -= x;
+		self.restY -= y;
+		// A list uses its rows again, so the row that was under the pointer can be another one now.
+		if (!session.host.tree.isValid(self.target) || !session.dispatchEvent(UISyntheticEvent.Scroll(self.target, x, y))) {
+			self.stop();
+		}
+	}
+
+	/// Follows the pointer over the scroll view `node`, and returns whether its bars have to be drawn again.
+	bool hover(UISession session, Handle<View> node, Rect view, Point at) {
+		if (self.isDragged) {
+			return false;
+		}
+		ScrollBar? down = node.isNone ? null : barOf(session.host.tree, node, view, false);
+		ScrollBar? across = node.isNone ? null : barOf(session.host.tree, node, view, true);
+		bool isDown = down != null && down.track.contains(at);
+		bool isAcross = !isDown && across != null && across.track.contains(at);
+		Handle<View> now = isDown || isAcross ? node : Handle();
+		bool isNew = now != self.hovered || isAcross != self.isAcross;
+		self.hovered = now;
+		self.isAcross = isAcross;
+		return isNew;
+	}
+
+	/// Begins to drag the bar that is under the pointer. A press beside its thumb brings the thumb there. False if there is none.
+	bool press(UISession session, Rect view, Point at) {
+		if (self.hovered.isNone || !session.host.tree.isValid(self.hovered)) {
+			return false;
+		}
+		ScrollBar? bar = barOf(session.host.tree, self.hovered, view, self.isAcross);
+		if (bar == null) {
+			return false;
+		}
+		self.stop();
+		self.isDragged = true;
+		f64 place = bar.isAcross ? at.x - bar.track.x : at.y - bar.track.y;
+		bool isOnThumb = place >= bar.start && place < bar.start + bar.thumb;
+		self.grip = isOnThumb ? place - bar.start : bar.thumb * 0.5;
+		self.drag(session, view, at);
+		return true;
+	}
+
+	/// Scrolls to where the pointer has dragged the bar. False if none is dragged.
+	bool drag(UISession session, Rect view, Point at) {
+		if (!self.isDragged) {
+			return false;
+		}
+		ScrollBar? bar = session.host.tree.isValid(self.hovered) ? barOf(session.host.tree, self.hovered, view, self.isAcross) : null;
+		if (bar == null) {
+			self.isDragged = false;
+			return false;
+		}
+		f64 wanted = (bar.isAcross ? at.x - bar.track.x : at.y - bar.track.y) - self.grip;
+		f64 delta = (wanted - bar.start) * bar.ratio;
+		session.dispatchEvent(UISyntheticEvent.Scroll(self.hovered, bar.isAcross ? delta : 0.0, bar.isAcross ? 0.0 : delta));
+		return true;
+	}
+
+	/// Ends a drag of a bar. False if there was none.
+	bool release() {
+		bool was = self.isDragged;
+		self.isDragged = false;
+		return was;
+	}
+
+	/// Draws the bars of the scroll view `node`.
+	void draw(Win32Painter painter, ViewTree tree, Handle<View> node, Rect view, ThemeMode theme) {
+		self.drawBar(painter, barOf(tree, node, view, false), node, theme);
+		self.drawBar(painter, barOf(tree, node, view, true), node, theme);
+	}
+
+	private void drawBar(Win32Painter painter, ScrollBar? bar, Handle<View> node, ThemeMode theme) {
+		if (bar != null) {
+			f64 width = node == self.hovered && bar.isAcross == self.isAcross ? BAR_WIDE : BAR_WIDTH;
+			painter.fill(bar.thumbRect(width), width * 0.5, themeColor(theme, Ink.TextSecondary), 0.7);
+		}
+	}
+}

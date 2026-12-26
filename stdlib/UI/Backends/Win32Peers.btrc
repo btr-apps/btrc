@@ -1,32 +1,56 @@
-//! Win32Peers: what Windows has for one node: a control, or only its place in what the window draws.
+//! Win32Peers: what Windows has for one node: a control, a window that this program draws, or only a place in one.
 
-import Library.Core.Collections.Handle;
-import Library.Geometry.Rect;
+import Library.UI.Backends.{Win32Areas, Win32Constants};
 import Library.UI.ControlCatalog;
 import Library.UI.RawWin32;
-import Library.UI.View.View;
 
 /// One node as the backend keeps it.
 class Win32Peer {
 	const ControlKind kind;
 	/// The control of Windows, for a kind that has one.
 	const HWND? control;
-	Handle<View> parent = Handle();
-	/// Where it is in the window, in points, once it is arranged.
-	Rect? rect = null;
-	/// The pixels that Windows was told last.
-	i32 left = 0;
-	i32 top = 0;
-	i32 width = -1;
-	i32 height = -1;
+	/// The window that this program draws, for a scroll view, a popover and a dialog.
+	const Win32Area? area;
+	/// The window that the control is in.
+	Win32Area? around = null;
+	/// What Windows was told last of the control's place.
+	PixelPlace place = PixelPlace(0, 0, -1, -1);
+	bool isShown = false;
+	/// The last look at all places that has found it.
+	i64 seen = 0;
 
-	Win32Peer(ControlKind kind, HWND? control) {
+	Win32Peer(ControlKind kind, HWND? control, Win32Area? area) {
 		self.kind = kind;
 		self.control = control;
+		self.area = area;
 	}
 }
 
-/// Whether Windows has a control for `kind`.
-@realtime bool isWin32ControlKind(ControlKind kind) {
-	return kind == ControlKind.Button;
+/// The class of Windows' control for `kind` and its style, or "" for a kind that this program draws.
+(string, u32) controlClassOf(ControlKind kind) {
+	switch (kind) {
+		case ControlKind.Button:
+			return ("BUTTON", WS_TABSTOP);
+		case ControlKind.Switch:
+			return ("BUTTON", WS_TABSTOP | BS_AUTOCHECKBOX);
+		case ControlKind.TextField, ControlKind.SearchField:
+			return ("EDIT", WS_TABSTOP | ES_AUTOHSCROLL);
+		case ControlKind.Picker:
+			return ("COMBOBOX", WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST);
+		case ControlKind.Slider:
+			return ("msctls_trackbar32", WS_TABSTOP | TBS_NOTICKS);
+		case ControlKind.SegmentedControl:
+			return ("SysTabControl32", WS_TABSTOP | TCS_BUTTONS | TCS_FIXEDWIDTH);
+		default:
+			return ("", 0);
+	}
+}
+
+@realtime bool isWin32Field(ControlKind kind) {
+	return kind == ControlKind.TextField || kind == ControlKind.SearchField;
+}
+
+/// Whether the node is a window that this program draws.
+@realtime bool isDrawnArea(ControlKind kind) {
+	return kind == ControlKind.Viewport || kind == ControlKind.Popover || kind == ControlKind.Dialog;
 }

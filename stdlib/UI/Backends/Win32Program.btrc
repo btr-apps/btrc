@@ -21,6 +21,9 @@ const u32 ALL_CONTROLS = 0x40FF;
 const u32 MEM_COMMIT_RESERVE = 0x3000;
 const u32 PAGE_READWRITE = 0x04;
 const i64 FIRST_ROOM = 65536;
+/// How long a `TCITEMW` is, and where its text begins in it.
+const i64 TAB_ITEM_LENGTH = 40;
+const i64 TAB_ITEM_TEXT = 16;
 
 /// What a window does with a message: its own window, the message, its two values, and the place of the window among those of the same
 /// owner. Null leaves the message to Windows.
@@ -38,13 +41,27 @@ class MessageRoom {
 
 	/// Writes `text` there, and returns the address as a message has it.
 	i64 hold(string text) {
+		return self.holdAt(0, text);
+	}
+
+	/// Writes the description of a tab there, whose name is `text`, and returns its address.
+	i64 holdTab(string text) {
+		i64 start = self.holdAt(TAB_ITEM_LENGTH, text) - TAB_ITEM_LENGTH;
+		MemoryRange<u64> item = MemoryRange.allocate<u64>(TAB_ITEM_LENGTH / 8);
+		item[0] = u64(TCIF_TEXT);
+		item[TAB_ITEM_TEXT / 8] = u64(start + TAB_ITEM_LENGTH);
+		self.room.writeBytesAt(0, item.asBytes());
+		return start;
+	}
+
+	private i64 holdAt(i64 place, string text) {
 		const MemoryRange<u8> bytes = utf8ToWideNullTerminated(text).asBytes();
-		if (bytes.length > self.length) {
-			self.length = Math.max(bytes.length, self.length * 2);
+		if (place + bytes.length > self.length) {
+			self.length = Math.max(place + bytes.length, self.length * 2);
 			self.room = VirtualAlloc(self.length, MEM_COMMIT_RESERVE, PAGE_READWRITE);
 		}
-		self.room.writeBytesAt(0, bytes);
-		return i64(self.room.rawAddress());
+		self.room.writeBytesAt(place, bytes);
+		return i64(self.room.rawAddress()) + place;
 	}
 }
 
@@ -162,6 +179,11 @@ class Win32Program {
 	/// Sends `message` with a text.
 	i64 send(HWND window, u32 message, u64 first, string text) {
 		return SendMessageW(window, message, first, self.room.hold(text));
+	}
+
+	/// Adds a tab with a name to a tab control.
+	i64 sendTab(HWND window, i64 index, string text) {
+		return SendMessageW(window, TCM_INSERTITEMW, u64(index), self.room.holdTab(text));
 	}
 
 	/// Throws what a handler threw since the last time.

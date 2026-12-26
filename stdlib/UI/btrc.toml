@@ -408,8 +408,11 @@ methods = [
 [[platform.modules]]
 os = ["windows"]
 modules = [
+	"Backends/Win32Areas.btrc",
 	"Backends/Win32Backend.btrc",
 	"Backends/Win32Constants.btrc",
+	"Backends/Win32ControlLook.btrc",
+	"Backends/Win32Controls.btrc",
 	"Backends/Win32Drawing.btrc",
 	"Backends/Win32Frames.btrc",
 	"Backends/Win32Input.btrc",
@@ -417,6 +420,7 @@ modules = [
 	"Backends/Win32Look.btrc",
 	"Backends/Win32Peers.btrc",
 	"Backends/Win32Program.btrc",
+	"Backends/Win32Scroll.btrc",
 	"Backends/Win32Text.btrc",
 	"Backends/Win32Window.btrc",
 ]
@@ -435,6 +439,17 @@ system = "d2d1"
 os = ["windows"]
 modules = ["Library.UI.RawDirectWrite"]
 system = "dwrite"
+
+[[native.libraries]]
+os = ["windows"]
+modules = ["Library.UI.RawRegistry"]
+system = "advapi32"
+
+# Windows 11 has the clock of the compositor. Before, the library lacks it, and `Win32Frames` waits for the desktop's.
+[[native.libraries]]
+os = ["windows"]
+modules = ["Library.UI.RawCompositor"]
+load = ["dcomp.dll"]
 
 # Version 6 of the common controls, which Windows opens only for a program that asks for it. So the program opens it itself,
 # after `Win32Program` has asked.
@@ -460,8 +475,8 @@ symbols = [
 	"DwmSetWindowAttribute", "DwmExtendFrameIntoClientArea", "DwmFlush", "DwmGetCompositionTimingInfo", "SetWindowTheme", "MonitorFromWindow",
 	"GetMonitorInfoW", "EnumDisplaySettingsW", "SystemParametersInfoW", "GetKeyState", "MapVirtualKeyW", "SetCapture", "ReleaseCapture", "GetCapture",
 	"GetDoubleClickTime", "GetCursorPos", "arrowCursor", "SetCursor", "SetScrollInfo", "GetScrollInfo", "ShowScrollBar", "GetPointerType",
-	"GetPointerInfo", "RECT", "POINT", "MSG", "PAINTSTRUCT", "WNDCLASSEXW", "ACTCTXW", "BITMAPINFO", "MARGINS", "MONITORINFO", "MONITORINFOEXW",
-	"DEVMODEW", "SCROLLINFO", "DWM_TIMING_INFO", "POINTER_INFO",
+	"GetPointerInfo", "TrackMouseEvent", "RECT", "POINT", "MSG", "PAINTSTRUCT", "WNDCLASSEXW", "ACTCTXW", "BITMAPINFO", "MARGINS", "MONITORINFO",
+	"MONITORINFOEXW", "DEVMODEW", "SCROLLINFO", "DWM_TIMING_INFO", "POINTER_INFO", "TRACKMOUSEEVENT",
 ]
 
 [native.bindings.resources]
@@ -570,6 +585,7 @@ SetCursor = { status = "none", result = "nullable_handle:Win32Cursor" }
 SetScrollInfo = { status = "none", parameters = { arg2 = "handle:SCROLLINFO" } }
 GetScrollInfo = { status = "none", parameters = { arg2 = "handle:SCROLLINFO" } }
 ShowScrollBar = { status = "none" }
+TrackMouseEvent = { status = "none", parameters = { arg0 = "handle:TRACKMOUSEEVENT" } }
 GetPointerType = { status = "none", parameters = { arg1 = "out" } }
 GetPointerInfo = { status = "none", parameters = { arg1 = "handle:POINTER_INFO" } }
 
@@ -588,6 +604,25 @@ WinEvent = { types = ["HANDLE"], release = "CloseHandle", closes = false, send =
 CreateEventW = { status = "nullWin", parameters = { arg0 = "null", arg3 = "nullable_wide_text" } }
 SetEvent = { status = "none" }
 WaitForSingleObject = { status = "none", blocking = "threadWait", thread = "worker" }
+
+[[native.bindings]]
+module = "Library.UI.RawRegistry"
+os = ["windows"]
+sdk-header = ["windows.h", "winreg.h"]
+symbols = ["RegGetValueW"]
+
+[native.bindings.overrides]
+RegGetValueW = { status = "none", parameters = { arg0 = "constant:HKEY_CURRENT_USER", arg1 = "wide_text", arg2 = "wide_text", arg4 = "null", arg5 = "raw_buffer", arg6 = "raw_buffer" } }
+
+[[native.bindings]]
+module = "Library.UI.RawCompositor"
+os = ["windows"]
+sdk-header = ["dcomp.h"]
+declarations = ["compositor.toml"]
+symbols = ["DCompositionWaitForCompositorClock"]
+
+[native.bindings.overrides]
+DCompositionWaitForCompositorClock = { status = "none", blocking = "threadWait", thread = "worker", parameters = { arg1 = "null" } }
 
 [[native.bindings]]
 module = "Library.UI.RawCommonControls"
@@ -676,7 +711,6 @@ symbols = [
 
 [native.bindings.resources]
 HWND.module = "Library.UI.RawWin32"
-HDC.module = "Library.UI.RawWin32"
 IDWriteTextLayout.module = "Library.UI.RawDirectWrite"
 # What draws into a window or a device context is a render target, and the brush of one color a brush. The header for C doesn't say so.
 D2DTarget = { types = ["ID2D1RenderTarget *", "ID2D1HwndRenderTarget *", "ID2D1DCRenderTarget *"], ownership = "counted", retain = "btrc__com_addref_call__", release = "btrc__com_release_call__" }
@@ -686,7 +720,7 @@ D2DBrush = { types = ["ID2D1Brush *", "ID2D1SolidColorBrush *"], ownership = "co
 D2D1CreateFactory = { parameters = { arg2 = "null", arg3 = "out_handle:ID2D1Factory" } }
 ID2D1Factory_CreateHwndRenderTarget = { parameters = { arg3 = "out_handle:D2DTarget" } }
 ID2D1Factory_CreateDCRenderTarget = { parameters = { arg2 = "out_handle:D2DTarget" } }
-ID2D1DCRenderTarget_BindDC = { parameters = { arg2 = "raw_buffer" } }
+ID2D1DCRenderTarget_BindDC = { parameters = { arg1 = "as:u64", arg2 = "raw_buffer" } }
 ID2D1RenderTarget_CreateSolidColorBrush = { parameters = { arg2 = "null", arg3 = "out_handle:D2DBrush" } }
 ID2D1RenderTarget_CreateBitmap = { parameters = { arg2 = "nullable_raw_buffer", arg5 = "out_handle:ID2D1Bitmap" } }
 ID2D1RenderTarget_DrawBitmap = { parameters = { arg5 = "null" } }

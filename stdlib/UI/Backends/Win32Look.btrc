@@ -4,14 +4,13 @@ import Library.Core.Collections.{Handle, HandleMap};
 import Library.Core.Bytes.ASCII;
 import Library.Geometry.{Point, Rect};
 import Library.Image.{Color, Image};
-import Library.UI.Backends.{Win32Drawing, Win32Text};
+import Library.UI.Backends.{Win32Drawing, Win32Peers, Win32Text};
 import Library.UI.ControlCatalog;
 import Library.UI.IconCatalog;
 import Library.UI.Inspection;
-import Library.UI.Layout.LayoutEngine;
 import Library.UI.MaterialCatalog;
 import Library.UI.ThemeCatalog;
-import Library.UI.Tree.{ControlHost, NodeStorage, ViewTree};
+import Library.UI.Tree.ViewTree;
 import Library.UI.View.{Canvas, ImageFit, View};
 
 /// How much of its colors a view keeps that is switched off.
@@ -36,40 +35,20 @@ class Win32Look {
 		self.icons.remove(node);
 	}
 
-	/// Draws the views of the window that `host` shows, in the order of its layout. `isControl` says which of them Windows draws.
-	void draw(Win32Painter painter, ControlHost host, ThemeMode theme, @ui Function<bool(Handle<View>)> isControl) {
-		ViewTree tree = host.tree;
-		LayoutFrame frame = host.layout.frame;
-		NodeStorage nodes = tree.storage;
-		for (i64 i = 0; i < frame.visibleNodeCount; i += 1) {
-			i64 slot = frame.topoSlotAt(i);
-			Handle<View> node = tree.handleAtSlot(slot);
-			if (node.isNone || isControl(node)) {
-				continue;
-			}
-			// A view is seen through all viewports around it.
-			i64 clips = 0;
-			i64 around = nodes.parentSlots[slot];
-			while (around >= 0) {
-				if (nodes.kinds[around] == ControlKind.Viewport) {
-					painter.clip(frame.rectAtSlot(around));
-					clips += 1;
-				}
-				around = nodes.parentSlots[around];
-			}
-			self.drawNode(painter, tree, node, frame.rectAtSlot(slot), theme);
-			while (clips > 0) {
-				painter.unclip();
-				clips -= 1;
-			}
-		}
-	}
-
-	private void drawNode(Win32Painter painter, ViewTree tree, Handle<View> node, Rect area, ThemeMode theme) {
+	/// Draws the view of `node`, and what is around the control of one.
+	void drawNode(Win32Painter painter, ViewTree tree, Handle<View> node, Rect area, ThemeMode theme) {
 		ControlKind kind = tree.kindOf(node);
 		f64 opacity = tree.opacityOf(node) * (tree.isEnabled(node) ? 1.0 : DISABLED_OPACITY);
-		if (kind == ControlKind.Window) {
-			painter.fill(area, 0.0, tree.backgroundOf(node) || themeColor(theme, Ink.Canvas));
+		if (kind == ControlKind.Window || kind == ControlKind.Popover || kind == ControlKind.Dialog) {
+			// Its window has this color already.
+			return;
+		}
+		if (isWin32Field(kind)) {
+			self.drawField(painter, tree, node, kind, area, theme, opacity);
+			return;
+		}
+		if (kind == ControlKind.ProgressIndicator || kind == ControlKind.LevelIndicator) {
+			self.drawLevel(painter, tree, node, kind, area, theme, opacity);
 			return;
 		}
 		self.drawBox(painter, tree, node, kind, area, theme, opacity);
@@ -87,19 +66,51 @@ class Win32Look {
 		}
 	}
 
+	/// The color of a view's own box, or null if it has none.
+	private static Color? fillOf(ViewTree tree, Handle<View> node, ControlKind kind, ThemeMode theme) {
+		Color? own = tree.backgroundOf(node);
+		MaterialKind material = tree.materialOf(node);
+		if (own != null) {
+			return own;
+		}
+		if (material != MaterialKind.None) {
+			return materialTint(theme, material);
+		}
+		switch (kind) {
+			case ControlKind.Window:
+				return themeColor(theme, Ink.Canvas);
+			case ControlKind.Surface:
+				return themeColor(theme, Ink.Surface);
+			case ControlKind.Toolbar, ControlKind.Popover, ControlKind.Dialog:
+				return themeColor(theme, Ink.Elevated);
+			default:
+				return null;
+		}
+	}
+
+	/// The color that is seen behind what `node` holds, from its own box and those around it.
+	Color groundOf(ViewTree tree, Handle<View> node, ThemeMode theme) {
+		if (node.isNone || !tree.isValid(node)) {
+			return themeColor(theme, Ink.Canvas);
+		}
+		ControlKind kind = tree.kindOf(node);
+		Color? fill = Win32Look.fillOf(tree, node, kind, theme);
+		if (fill != null && fill.a == 255) {
+			return fill;
+		}
+		Color below = self.groundOf(tree, tree.parentOf(node), theme);
+		return fill == null ? below : fill.over(below);
+	}
+
 	/// The box behind a view, if it has a color, a material or a border.
 	private void drawBox(Win32Painter painter, ViewTree tree, Handle<View> node, ControlKind kind, Rect area, ThemeMode theme, f64 opacity) {
-		Color? fill = tree.backgroundOf(node);
+		Color? fill = Win32Look.fillOf(tree, node, kind, theme);
 		Color? border = tree.borderColorOf(node);
 		f64 width = tree.borderWidthOf(node);
 		MaterialKind material = tree.materialOf(node);
-		bool isPanel = kind == ControlKind.Surface || kind == ControlKind.Toolbar || kind == ControlKind.Popover || kind == ControlKind.Dialog;
 		if (material != MaterialKind.None) {
-			fill = fill || materialTint(theme, material);
 			border = border || materialBorder(theme, material);
 			width = Math.max(1.0, width);
-		} else if (isPanel) {
-			fill = fill || themeColor(theme, kind == ControlKind.Surface ? Ink.Surface : Ink.Elevated);
 		}
 		if (tree.isFocused(node)) {
 			border = themeColor(theme, Ink.Accent);
@@ -112,6 +123,36 @@ class Win32Look {
 		if (border != null) {
 			painter.outline(area, radius, width, border, opacity);
 		}
+	}
+
+	/// The frame around a field, whose text Windows shows. The line below it says whether a person types there.
+	private void drawField(Win32Painter painter, ViewTree tree, Handle<View> node, ControlKind kind, Rect area, ThemeMode theme, f64 opacity) {
+		bool isFocused = tree.isFocused(node);
+		painter.fill(area, FIELD_RADIUS, tree.backgroundOf(node) || themeColor(theme, Ink.Elevated), opacity);
+		painter.outline(area, FIELD_RADIUS, 1.0, themeColor(theme, Ink.Border), opacity);
+		f64 line = isFocused ? 2.0 : 1.0;
+		painter.fill(Rect(area.x + 2.0, area.bottom - line, area.width - 4.0, line), 0.0, themeColor(theme, isFocused ? Ink.Accent : Ink.TextSecondary), opacity);
+		if (kind == ControlKind.SearchField) {
+			self.drawIcon(painter, node, IconKind.Search, Rect(area.x + 8.0, area.y + (area.height - SEARCH_SIGN) * 0.5, SEARCH_SIGN, SEARCH_SIGN), themeColor(theme, Ink.TextSecondary), opacity);
+		}
+	}
+
+	private void drawLevel(Win32Painter painter, ViewTree tree, Handle<View> node, ControlKind kind, Rect area, ThemeMode theme, f64 opacity) {
+		f64 part = Math.clamp(tree.progressOf(node), 0.0, 1.0);
+		Ink ink = Ink.Accent;
+		if (kind == ControlKind.LevelIndicator) {
+			f64 low = tree.minValueOf(node);
+			f64 span = tree.maxValueOf(node) - low;
+			f64 value = tree.valueOf(node);
+			if (span > 0.0 && Math.isFinite(value) && (low != 0.0 || span != 1.0 || value != 0.0)) {
+				part = Math.clamp((value - low) / span, 0.0, 1.0);
+			}
+			ink = part >= LEVEL_DANGER ? Ink.Danger : (part >= LEVEL_WARNING ? Ink.Warning : Ink.Success);
+		}
+		f64 high = Math.min(area.height, LEVEL_HEIGHT);
+		Rect track = Rect(area.x, area.y + (area.height - high) * 0.5, area.width, high);
+		painter.fill(track, high * 0.5, themeColor(theme, Ink.Border), opacity);
+		painter.fill(Rect(track.x, track.y, track.width * part, high), high * 0.5, themeColor(theme, ink), opacity);
 	}
 
 	private void drawLabel(Win32Painter painter, ViewTree tree, Handle<View> node, Rect area, ThemeMode theme, f64 opacity) {
@@ -155,6 +196,22 @@ class Win32Look {
 	}
 }
 
+/// The room that a field leaves on both sides of its text, and for the sign in front of it.
+const f64 FIELD_INSET = 10.0;
+const f64 SEARCH_ROOM = 30.0;
+const f64 SEARCH_SIGN = 14.0;
+const f64 FIELD_RADIUS = 4.0;
+const f64 LEVEL_HEIGHT = 4.0;
+/// From which part of its range on a level is high, and too high.
+const f64 LEVEL_WARNING = 0.75;
+const f64 LEVEL_DANGER = 0.9;
+
+string characterOf(i32 code) {
+	StringBuilder made = StringBuilder();
+	made.appendChar(code);
+	return made.toString();
+}
+
 /// The character of `icon` in the font of Windows for symbols.
 string symbolOf(IconKind icon) {
 	string digits = iconFluentGlyph(icon);
@@ -163,7 +220,5 @@ string symbolOf(IconKind icon) {
 		i32 digit = i32(ASCII.toLowerByte(digits.byteAt(i)));
 		code = code * 16 + (digit >= 'a' ? digit - 'a' + 10 : digit - '0');
 	}
-	StringBuilder made = StringBuilder();
-	made.appendChar(code);
-	return made.toString();
+	return characterOf(code);
 }
