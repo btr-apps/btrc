@@ -1,0 +1,140 @@
+//! Resources: what a Windows program has in itself for the system to read, such as its icon and its version. They stand in a section of the
+//! file as a tree: the kind, then the number, then the language.
+
+import Library.Core.Bytes.{ByteWriter, Bytes};
+
+/// Where a file for Windows says where its headers begin, and where they have the section table and the place of the resources.
+const i64 HEADER_PLACE = 0x3C;
+const i64 SECTION_COUNT = 6;
+const i64 OPTIONAL_SIZE = 20;
+const i64 OPTIONAL = 24;
+const i64 SECTION_ALIGNMENT = 32;
+const i64 FILE_ALIGNMENT = 36;
+const i64 IMAGE_SIZE = 56;
+const i64 HEADERS_SIZE = 60;
+/// The place of the resources in a program of 64 bits.
+const i64 RESOURCES = 128;
+const i64 SECTION = 40;
+const u16 PROGRAM_64 = 0x20B;
+/// A section with data that a program only reads.
+const u32 READ_DATA = 0x40000040;
+const u32 IS_FOLDER = 0x80000000;
+const u16 ENGLISH = 1033;
+
+/// One resource, by its kind and its number, as in `RT_ICON` 3 and the first icon.
+public struct Resource {
+	const u16 kind;
+	const u16 number;
+	const MemoryRange<u8> data;
+
+	Resource(u16 kind, u16 number, MemoryRange<u8> data) {
+		self.kind = kind;
+		self.number = number;
+		self.data = data;
+	}
+}
+
+i64 upTo(i64 value, i64 step) {
+	return (value + step - 1) / step * step;
+}
+
+/// The program `file` with `resources`, which are in the order of their kinds and numbers. It has none before.
+public MemoryRange<u8> withResources(MemoryRange<u8> file, Vector<Resource> resources) {
+	i64 head = i64(Bytes.readU32LE(file, HEADER_PLACE));
+	i64 optional = head + OPTIONAL;
+	if (Bytes.readU16LE(file, optional) != PROGRAM_64) {
+		throw FormatError("the program isn't one of 64 bits for Windows");
+	}
+	if (Bytes.readU32LE(file, optional + RESOURCES) != 0) {
+		throw FormatError("the program has resources already");
+	}
+	i64 count = i64(Bytes.readU16LE(file, head + SECTION_COUNT));
+	i64 sections = optional + i64(Bytes.readU16LE(file, head + OPTIONAL_SIZE));
+	i64 next = sections + count * SECTION;
+	if (next + SECTION > i64(Bytes.readU32LE(file, optional + HEADERS_SIZE))) {
+		throw FormatError("the program has no room for one more section");
+	}
+	i64 last = next - SECTION;
+	i64 end = i64(Bytes.readU32LE(file, last + 12)) + i64(Bytes.readU32LE(file, last + 8));
+	i64 address = upTo(end, i64(Bytes.readU32LE(file, optional + SECTION_ALIGNMENT)));
+	i64 step = i64(Bytes.readU32LE(file, optional + FILE_ALIGNMENT));
+	MemoryRange<u8> tree = treeOf(resources, address);
+	i64 at = upTo(file.length, step);
+	ByteWriter out = ByteWriter();
+	out.writeBytes(file);
+	out.writeBytes(MemoryRange.allocate<u8>(at - file.length));
+	out.writeBytes(tree);
+	out.writeBytes(MemoryRange.allocate<u8>(upTo(tree.length, step) - tree.length));
+	MemoryRange<u8> made = out.take();
+	Bytes.writeU16LE(made, head + SECTION_COUNT, u16(count + 1));
+	Bytes.writeU32LE(made, optional + IMAGE_SIZE, u32(upTo(address + tree.length, i64(Bytes.readU32LE(file, optional + SECTION_ALIGNMENT)))));
+	Bytes.writeU32LE(made, optional + RESOURCES, u32(address));
+	Bytes.writeU32LE(made, optional + RESOURCES + 4, u32(tree.length));
+	ByteWriter entry = ByteWriter();
+	entry.writeString(".rsrc\0\0\0");
+	for number in [tree.length, address, upTo(tree.length, step), at, 0, 0, 0] {
+		entry.writeU32LE(u32(number));
+	}
+	entry.writeU32LE(READ_DATA);
+	MemoryRange<u8> section = entry.take();
+	for (i64 i = 0; i < SECTION; i += 1) {
+		made[next + i] = section[i];
+	}
+	return made;
+}
+
+/// The section with the tree, which is at `address` while the program runs: first the kinds, then the numbers of each kind, then the language
+/// of each, then the places of the data, and the data.
+MemoryRange<u8> treeOf(Vector<Resource> resources, i64 address) {
+	Vector<i64> firsts = [];
+	for (i64 i = 0; i < resources.length; i += 1) {
+		if (i == 0 || resources[i].kind != resources[i - 1].kind) {
+			firsts.push(i);
+		}
+	}
+	i64 numbers = 16 + 8 * firsts.length;
+	i64 languages = numbers + 16 * firsts.length + 8 * resources.length;
+	i64 places = languages + 24 * resources.length;
+	i64 data = places + 16 * resources.length;
+	ByteWriter out = ByteWriter();
+	writeFolder(out, firsts.length);
+	for (i64 i = 0; i < firsts.length; i += 1) {
+		out.writeU32LE(u32(resources[firsts[i]].kind));
+		out.writeU32LE(IS_FOLDER | u32(numbers + 16 * i + 8 * firsts[i]));
+	}
+	for (i64 i = 0; i < firsts.length; i += 1) {
+		i64 end = i + 1 < firsts.length ? firsts[i + 1] : resources.length;
+		writeFolder(out, end - firsts[i]);
+		for (i64 each = firsts[i]; each < end; each += 1) {
+			out.writeU32LE(u32(resources[each].number));
+			out.writeU32LE(IS_FOLDER | u32(languages + 24 * each));
+		}
+	}
+	for (i64 i = 0; i < resources.length; i += 1) {
+		writeFolder(out, 1);
+		out.writeU32LE(u32(ENGLISH));
+		out.writeU32LE(u32(places + 16 * i));
+	}
+	i64 at = data;
+	for each in resources {
+		out.writeU32LE(u32(address + at));
+		out.writeU32LE(u32(each.data.length));
+		out.writeU32LE(0);
+		out.writeU32LE(0);
+		at += upTo(each.data.length, 8);
+	}
+	for each in resources {
+		out.writeBytes(each.data);
+		out.writeBytes(MemoryRange.allocate<u8>(upTo(each.data.length, 8) - each.data.length));
+	}
+	return out.take();
+}
+
+/// The head of a folder with `count` entries, which have numbers and no names.
+void writeFolder(ByteWriter out, i64 count) {
+	out.writeU32LE(0);
+	out.writeU32LE(0);
+	out.writeU32LE(0);
+	out.writeU16LE(0);
+	out.writeU16LE(u16(count));
+}

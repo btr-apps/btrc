@@ -47,7 +47,8 @@ public class ClassFile {
 	const Wanted wanted;
 	const ByteReader bytes;
 	Vector<PoolEntry> pool = [PoolEntry.Unused];
-	bool closeable = false;
+	/// The class that this one extends, and its interfaces.
+	const Vector<string> above = [];
 
 	/// Reads the pool, and what the class is. `origin` is the file's name for errors.
 	public ClassFile(const MemoryRange<u8> data, string origin, Wanted wanted) {
@@ -64,10 +65,12 @@ public class ClassFile {
 		if (!isClassName(self.name)) {
 			throw self.wrong(f"'{self.name}' can't be the name of a class");
 		}
-		self.bytes.skip(2);
-		Set<string> closeable = wanted.words("java_closeable");
+		i64 extended = self.count(); // Object extends nothing
+		if (extended > 0) {
+			self.above.push(self.classAt(extended));
+		}
 		for (i64 left = self.count(); left > 0; left -= 1) {
-			self.closeable = closeable.has(self.classAt(self.count())) || self.closeable;
+			self.above.push(self.classAt(self.count()));
 		}
 	}
 
@@ -151,13 +154,13 @@ public class ClassFile {
 	}
 
 	/// Adds the class itself, under its short name and as a descriptor writes it.
-	public void typeInto(Found found) {
+	public void typeInto(Found found, bool canBeClosed) {
 		for name in [shortName(self.name), f"L{self.name};"] {
 			if (!found.types.has(name)) {
 				found.types[name] = declaration("RawType", {
 					"name": JSONValue.Text(shortName(self.name)),
 					"kind": JSONValue.Text("contract"),
-					"closeable": JSONValue.Bool(self.closeable),
+					"closeable": JSONValue.Bool(canBeClosed),
 					"header": JSONValue.Text(self.origin),
 				});
 			}
@@ -276,7 +279,6 @@ public class ClassFile {
 		string gives = types[types.length - 1];
 		TypeName result = TypeName(makes ? f"L{self.name};" : isReplaced && (gives.startsWith("L") || gives.startsWith("[")) ? "V" : gives);
 		result.nullable = makes ? false : self.nullable(annotations);
-		result.ownership = result.raw.startsWith("L") || result.raw.startsWith("[") ? "retained" : "";
 		Vector<JSONValue> parameters = [];
 		for (i64 i = 0; i < types.length - 1; i += 1) {
 			TypeName each = TypeName(types[i]);

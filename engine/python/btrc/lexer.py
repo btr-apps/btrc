@@ -32,21 +32,23 @@ class LexError(Exception):
 
 
 class Tokens:
-    """A source text's tokens as parallel arrays: each token's kind, and where it starts and ends."""
+    """A source text's tokens as parallel arrays: each token's kind, where it starts and ends, and its text."""
 
     def __init__(self, source: str):
         self.source = source
         self.kinds: list[int] = []
         self.starts: list[int] = []
         self.ends: list[int] = []
+        self.words: list[str] = []
 
-    def add(self, kind: int, start: int, end: int) -> None:
+    def add(self, kind: int, start: int, end: int, text: str = "") -> None:
         self.kinds.append(kind)
         self.starts.append(start)
         self.ends.append(end)
+        self.words.append(text or self.source[start:end])
 
     def text(self, index: int) -> str:
-        return self.source[self.starts[index]:self.ends[index]]
+        return self.words[index]
 
     def bracketed(self, index: int) -> str:
         """The text in the brackets after a token, on one line."""
@@ -86,10 +88,6 @@ class Listed(Tokens):
         super().__init__(written.source)
         self.written = written  # the tokens as the program has them
         self.places: list[int] = []  # where each token is among those
-        self.texts: dict[int, str] = {}  # the symbol that each item of a list stands for
-
-    def text(self, index: int) -> str:
-        return self.texts.get(index) or super().text(index)
 
 
 def write_out(written: Tokens, lists: frozenset[str], symbols: tuple[str, ...]) -> Listed:
@@ -102,12 +100,10 @@ def write_out(written: Tokens, lists: frozenset[str], symbols: tuple[str, ...]) 
         if item:
             symbol, item = opener[:-1] + text, False
             if symbol in symbols:
-                tokens.texts[len(tokens.kinds)] = symbol
-                kind, offset = SYMBOL, start or offset
+                kind, offset, text = SYMBOL, start or offset, symbol
             elif kind == NAME and opener[:-1] in symbols:  # a name that the program declared, after the symbol
-                tokens.texts[len(tokens.kinds)] = opener[:-1]
                 tokens.places.append(place)
-                tokens.add(SYMBOL, start or offset, offset)
+                tokens.add(SYMBOL, start or offset, offset, opener[:-1])
             else:
                 raise LexError(offset, f"expected a name, found '{text}'" if kind != NAME else f"there's no '{symbol}'")
         elif not opener and kind == SYMBOL and text in lists:
@@ -121,12 +117,12 @@ def write_out(written: Tokens, lists: frozenset[str], symbols: tuple[str, ...]) 
         elif opener and kind == SYMBOL and text in BRACKETS:
             depth += BRACKETS[text]
         tokens.places.append(place)
-        tokens.add(kind, offset, written.ends[place])
+        tokens.add(kind, offset, written.ends[place], text)
     return tokens
 
 
-def scan_text(source: str, offset: int, tokens: Tokens, braces: list[int]) -> int:
-    """Scans text of an interpolated string from `offset` up to `{` or the closing `"`."""
+def scan_text(source: str, offset: int, tokens: Tokens, braces: list[int], first: int) -> int:
+    """Scans text of an interpolated string, which starts at `first`, from `offset` up to `{` or the closing `"`."""
     start = offset
     while offset < len(source) and source[offset] != "\n":
         character = source[offset]
@@ -145,7 +141,7 @@ def scan_text(source: str, offset: int, tokens: Tokens, braces: list[int]) -> in
         else:
             check_escapes(source, offset, found.end())
             offset = found.end()
-    raise LexError(offset if offset < len(source) else start, "a string is in double quotes on one line")
+    raise LexError(first, "a string is in double quotes on one line")
 
 
 def lex(source: str, symbols: tuple[str, ...]) -> Tokens:
@@ -165,7 +161,7 @@ def lex(source: str, symbols: tuple[str, ...]) -> Tokens:
         lists = frozenset(symbol for symbol in symbols if len(symbol) > 1 and symbol.endswith("("))
         cached = _scanners[symbols] = (scanner, name_openers, other_openers, lists)
     scanner, name_openers, other_openers, lists = cached
-    tokens, offset, braces, size = Tokens(source), 0, [], len(source)
+    tokens, offset, first, braces, size = Tokens(source), 0, 0, [], len(source)
     while offset < size:
         found = scanner.match(source, offset)
         if found is None:
@@ -191,10 +187,11 @@ def lex(source: str, symbols: tuple[str, ...]) -> Tokens:
                         braces.pop()
                         opens = True
             if opens:
-                end = scan_text(source, end, tokens, braces)
+                first = first if braces or source[offset] == "}" else offset
+                end = scan_text(source, end, tokens, braces, first)
         offset = end
     if braces:
-        raise LexError(offset, "a string is in double quotes on one line")
+        raise LexError(first, "a string is in double quotes on one line")
     tokens.add(END, offset, offset)
     return write_out(tokens, lists, symbols) if any(symbol in source for symbol in lists) else tokens
 

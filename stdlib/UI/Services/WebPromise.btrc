@@ -1,0 +1,53 @@
+//! WebPromise: what the browser answers later.
+
+import Library.Core.Concurrency.{MainQueue, MainReceivers};
+import Library.UI.RawDom;
+
+/// Waits for a promise of the browser, and stays until then.
+class Awaited implements IKeptByProgram {
+	private const OnResult failed;
+	private const OnResult done;
+	private string error = "";
+
+	/// Gives `take` the result, or null and why there is none.
+	Awaited(Promised promised, @ui Function<void(Result?, string)> take) {
+		self.failed = OnResult((reason) => {
+			try {
+				string said = reason == null ? "" : Result_toString(reason);
+				@weak(self)?.fail(said);
+			} catch (IError ignored) {}
+		});
+		// This one is called in any case, since the first gives nothing on.
+		self.done = OnResult((value) => {
+			try {
+				take(value, @weak(self).error || "");
+			} catch (IError thrown) {
+				tellConsole(thrown);
+			}
+			try {
+				@weak(self)?.end();
+			} catch (IError ignored) {}
+		});
+		hearResult(self.done, hearError(self.failed, promised));
+	}
+
+	private void fail(string reason) {
+		self.error = reason.isEmpty ? "the browser didn't say why it failed" : reason;
+	}
+
+	private void end() {
+		self.failed.close();
+		self.done.close();
+		MainThread.letGo(self);
+	}
+}
+
+@noThrow void tellConsole(IError error) {
+	try {
+		Console.printError(error.message());
+	} catch (IError ignored) {}
+}
+
+void await(Promised promised, @ui Function<void(Result?, string)> take) {
+	MainThread.keep(Awaited(promised, take));
+}

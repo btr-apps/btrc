@@ -1,0 +1,163 @@
+//! AndroidIcons: the icons of the catalog on Android, whose system has no set of icons that an app can use.
+
+import Library.Geometry.{Point, Rect};
+import Library.UI.Android.RawAndroid;
+import Library.UI.Backends.AndroidLook;
+import Library.UI.IconCatalog;
+
+/// The paths of the catalog are in a square of this size.
+const f64 PATH_SIDE = 16.0;
+/// How wide the lines of an icon are there.
+const f32 ICON_LINE = 1.5;
+/// How many degrees an angle of 1 has.
+const f64 DEGREES = 57.29577951308232;
+const f64 FULL_TURN = 360.0;
+
+/// Reads a path as SVG writes it, one command or one number after the other.
+class PathText {
+	private const string text;
+	private i64 at = 0;
+
+	PathText(string text) {
+		self.text = text;
+	}
+
+	private void skipSpace() {
+		while (self.at < self.text.length && (self.text.byteAt(self.at) == ' ' || self.text.byteAt(self.at) == ',')) {
+			self.at += 1;
+		}
+	}
+
+	bool isAtEnd {
+		get {
+			self.skipSpace();
+			return self.at >= self.text.length;
+		}
+	}
+
+	/// The letter that comes next, or `before` if a number does, which repeats the last command.
+	u8 command(u8 before) {
+		self.skipSpace();
+		u8 next = self.text.byteAt(self.at);
+		if (next >= 'A' && next <= 'Z' || next >= 'a' && next <= 'z') {
+			self.at += 1;
+			return next;
+		}
+		return before;
+	}
+
+	f64 number() {
+		self.skipSpace();
+		i64 start = self.at;
+		if (self.at < self.text.length && self.text.byteAt(self.at) == '-') {
+			self.at += 1;
+		}
+		while (self.at < self.text.length && (self.text.byteAt(self.at) >= '0' && self.text.byteAt(self.at) <= '9' || self.text.byteAt(self.at) == '.')) {
+			self.at += 1;
+		}
+		f64? read = self.text.slice(start, self.at).parseF64();
+		if (read == null) {
+			throw FormatError(f"a path has a number at {start}: {self.text}");
+		}
+		return read;
+	}
+}
+
+/// Adds the part of a circle with the `radius` from `from` to `to`. SVG says of the four that there are which one it is.
+void addArc(AndroidPath path, Point from, Point to, f64 radius, bool isLarge, bool isClockwise) {
+	f64 x = (from.x - to.x) * 0.5;
+	f64 y = (from.y - to.y) * 0.5;
+	f64 half = x * x + y * y;
+	if (half <= 0.0) {
+		return;
+	}
+	f64 round = Math.max(radius, Math.sqrt(half));
+	f64 far = Math.sqrt(Math.max(0.0, (round * round - half) / half)) * (isLarge == isClockwise ? -1.0 : 1.0);
+	Point middle = Point((from.x + to.x) * 0.5 + far * y, (from.y + to.y) * 0.5 - far * x);
+	f64 start = Math.atan2(from.y - middle.y, from.x - middle.x) * DEGREES;
+	f64 turn = Math.atan2(to.y - middle.y, to.x - middle.x) * DEGREES - start;
+	if (isClockwise && turn <= 0.0) {
+		turn += FULL_TURN;
+	} else if (!isClockwise && turn >= 0.0) {
+		turn -= FULL_TURN;
+	}
+	Path_arcTo(path, f32(middle.x - round), f32(middle.y - round), f32(middle.x + round), f32(middle.y + round), f32(start), f32(turn), false);
+}
+
+/// The path of Android for `text`, with the commands of SVG that the catalog uses. A small letter counts from the last point.
+AndroidPath pathOf(string text) {
+	AndroidPath path = Path_new();
+	PathText reader = PathText(text);
+	Point at = Point();
+	Point start = Point();
+	u8 command = 'M';
+	while (!reader.isAtEnd) {
+		command = reader.command(command);
+		bool isFromLast = command >= 'a';
+		Point from = isFromLast ? at : Point();
+		switch (isFromLast ? command - 32 : command) {
+			case 'M':
+				at = Point(from.x + reader.number(), from.y + reader.number());
+				start = at;
+				Path_moveTo(path, f32(at.x), f32(at.y));
+				// More points after the first are lines.
+				command = isFromLast ? 'l' : 'L';
+			case 'L':
+				at = Point(from.x + reader.number(), from.y + reader.number());
+				Path_lineTo(path, f32(at.x), f32(at.y));
+			case 'H':
+				at = Point(from.x + reader.number(), at.y);
+				Path_lineTo(path, f32(at.x), f32(at.y));
+			case 'V':
+				at = Point(at.x, from.y + reader.number());
+				Path_lineTo(path, f32(at.x), f32(at.y));
+			case 'A':
+				f64 radius = reader.number();
+				reader.number();
+				reader.number();
+				bool isLarge = reader.number() != 0.0;
+				bool isClockwise = reader.number() != 0.0;
+				Point to = Point(from.x + reader.number(), from.y + reader.number());
+				addArc(path, at, to, radius, isLarge, isClockwise);
+				at = to;
+			case 'Z':
+				Path_close(path);
+				at = start;
+			default:
+				throw FormatError(f"a path has a command that isn't known here: {text}");
+		}
+	}
+	return path;
+}
+
+/// Whether the inside of `icon` is filled, as those of a player are.
+@noThrow bool isFilled(IconKind icon) {
+	return icon == IconKind.Play || icon == IconKind.Pause || icon == IconKind.Stop || icon == IconKind.Record;
+}
+
+/// Draws `icon` in the middle of `area`, which is in pixels.
+void drawIcon(AndroidCanvas canvas, IconKind icon, Rect area, i32 argb) {
+	f64 side = Math.min(area.width, area.height);
+	if (icon == IconKind.None || side <= 0.0) {
+		return;
+	}
+	Paint paint = TextPaint_new();
+	Paint_setAntiAlias(paint, true);
+	Paint_setColor(paint, argb);
+	Paint_setStyle(paint, always(Paint_Style_valueOf(isFilled(icon) ? "FILL" : "STROKE")));
+	Paint_setStrokeWidth(paint, ICON_LINE);
+	Paint_setStrokeCap(paint, always(Paint_Cap_valueOf("ROUND")));
+	Paint_setStrokeJoin(paint, always(Paint_Join_valueOf("ROUND")));
+	i32 before = Canvas_save(canvas);
+	Canvas_translate(canvas, f32(area.x + (area.width - side) * 0.5), f32(area.y + (area.height - side) * 0.5));
+	Canvas_scale(canvas, f32(side / PATH_SIDE), f32(side / PATH_SIDE));
+	Canvas_drawPath(canvas, pathOf(iconVectorPath(icon)), paint);
+	Canvas_restoreToCount(canvas, before);
+}
+
+/// `icon` as a picture with `side` pixels at each edge, for a button.
+Drawable drawableOf(Resources resources, IconKind icon, i32 side, i32 argb) {
+	Bitmap picture = emptyBitmap(side, side);
+	drawIcon(Canvas_new(picture), icon, Rect(0.0, 0.0, f64(side), f64(side)), argb);
+	return BitmapDrawable_new(resources, picture);
+}

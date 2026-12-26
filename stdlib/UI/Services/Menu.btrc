@@ -252,7 +252,7 @@ public class Menu {
 		for row in rows {
 			Command? command = row.command;
 			if (command != null) {
-				entries.push(MenuEntry(command.name, command.label, self.commands.keysOf(command)));
+				entries.push(MenuEntry(command.name, command.label, self.commands.keysOf(command), isDestructive = command.destructive));
 			} else if (row.title.isEmpty) {
 				entries.push(MenuEntry());
 			} else {
