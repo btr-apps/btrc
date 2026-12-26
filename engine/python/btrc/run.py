@@ -93,7 +93,7 @@ class Run:
             here = saved and [saved["roots"][-1], saved["store"]] == [self.package, str(self.store.root)]
             self.last = saved if here else None
             self.record = self.last or {"inputs": {}, "saved": 0, "outputs": {  # those it doesn't write now go
-                self.package + path[len(saved["roots"][-1]):]: [None] * 5
+                self.package + path[len(saved["roots"][-1]):]: [*[None] * 4, ("no node",)]
                 for path in saved["outputs"]} if saved else {}}
             self.compiles = bool(self.probe)
             if self.compiles and (self.inputs.cc or not self.check_only):
