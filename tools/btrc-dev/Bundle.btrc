@@ -98,12 +98,12 @@ JSONValue describe(string name, const MemoryRange<u8> data) {
 	return JSONValue.Object({"name": JSONValue.Text(name), "sha256": JSONValue.Text(SHA256.hashHex(data)), "bytes": JSONValue.Int(data.length)});
 }
 
-/// What a system starts as an app, and what is left to do before it does.
+/// What a system starts as an app.
 struct PackedApp {
 	/// The folder of the app.
 	const string folder;
-	/// What the system still needs, or "".
-	const string missing = "";
+	/// What is left to do before the system starts it, or "".
+	const string left = "";
 	/// The same as one file, or "" where nobody gives an app on like that.
 	const string archive = "";
 }
@@ -122,7 +122,9 @@ PackedApp? packApp(AppFacts app, string program, Vector<string> libraries, strin
 	}
 	if (Bytes.readU32BE(made, 0) == ELF) {
 		writeLinuxApp(app, program, libraries, folder);
-		return PackedApp(folder, archive = f"{folder}.tar.gz");
+		string archive = f"{folder}.tar.gz";
+		string left = f"To have the app among those of the desktop, unpack {archive} into ~/.local with tar's --strip-components=1. Or start bin/{Path.fileName(program)} in its folder, wherever that is.";
+		return PackedApp(folder, left, archive);
 	}
 	if (Bytes.readU16BE(made, 0) == WINDOWS) {
 		string named = Path.join(out, folderNameOf(app));
@@ -134,7 +136,8 @@ PackedApp? packApp(AppFacts app, string program, Vector<string> libraries, strin
 
 /// Copies what the build `built` made into the folder `out`, and writes `bundle.json` there, which names each file with its size and
 /// its SHA-256. A program for the web is there with its page, `index.html`, so a web server only has to give out the folder. An app is there
-/// as its system starts it, with its name, its icon, its files and what it asks a person for. Returns what an app still needs, or "".
+/// as its system starts it, with its name, its icon, its files and what it asks a person for. Returns what is left to do before the system
+/// starts it, or "".
 public string writeBundle(JSONNode built, string package, string profile, string out, Signer signer) {
 	Vector<string> sources = [];
 	for each in built["outputs"].items {
@@ -176,5 +179,5 @@ public string writeBundle(JSONNode built, string package, string profile, string
 		"package": JSONValue.Text(Path.fileName(File.realPath(package))), "target": JSONValue.Text(target.isEmpty ? "default" : target), "profile": JSONValue.Text(profile), "outputs": JSONValue.Array(files),
 	});
 	File.writeText(Path.join(out, "bundle.json"), f"{JSON.stringify(bundle, sortKeys = true, indent = 2, escapeNonASCII = true)}\n");
-	return packed.missing || "";
+	return packed.left || "";
 }
