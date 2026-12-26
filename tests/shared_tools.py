@@ -57,6 +57,26 @@ def memory_on_linux(process: int) -> bytes:
     return held
 
 
+KEEP = """#include <stdlib.h>
+#ifdef _WIN32
+#include <malloc.h>
+#endif
+static inline void btrc_test_keeps(void *given) { (void)given; }
+#define free btrc_test_keeps
+#define _aligned_free btrc_test_keeps
+// As with a sanitizer, the program has its memory from another heap than btrc's, whose own `free` has this name too.
+#define btrc__heap_brought__
+"""
+
+
+def nothing_given_back(folder: Path):
+    """Inside of `with`, builds make programs that give no memory back. So everything that such a program doesn't wipe stays in its memory
+    on every system, whatever the allocator there does with what it gets back."""
+    header = folder / "keep.h"
+    header.write_text(KEEP)
+    return mock.patch.dict(os.environ, BTRC_CC=f"{os.environ.get('BTRC_CC') or 'cc'} -include {header}")
+
+
 def own_store(test: unittest.TestCase) -> None:
     """For a test of the store itself: its builds find nothing in a shared store."""
     without = mock.patch.dict(os.environ)
