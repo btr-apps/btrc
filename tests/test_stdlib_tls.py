@@ -22,6 +22,7 @@ sys.path.insert(0, str(ROOT / "engine" / "python"))
 from btrc.build import build  # noqa: E402
 from first_line import first_line  # noqa: E402
 from manifests import manifest  # noqa: E402
+from tests import real_headers  # noqa: E402
 
 # A `clang` triple for each platform whose C this Mac compiles but does not run. Android names API 28, the first with `aligned_alloc`,
 # `getrandom` and `posix_spawn`.
@@ -958,9 +959,11 @@ void main() {
             shutil.copytree(ROOT / "stdlib" / "Net", net_copy, ignore=shutil.ignore_patterns("build"))
             apple = ("macos", "ios", "ipados") if sys.platform == "darwin" and os.environ.get("SDKROOT") else ()
             for tgt in (*apple, "web"):
-                for label, pkg_dir in (("Crypto", crypto_copy), ("Net", net_copy)):
-                    res = build(pkg_dir, td / f"s_{label}_{tgt}", target=tgt, jobs=4, check_only=True)
-                    self.assertEqual(res.diagnostics, [], f"{label} target={tgt}: {res.diagnostics}")
+                # The sizes in the web's own headers are others than here, and Net reads files on the web.
+                with real_headers.for_target(tgt, self):
+                    for label, pkg_dir in (("Crypto", crypto_copy), ("Net", net_copy)):
+                        res = build(pkg_dir, td / f"s_{label}_{tgt}", target=tgt, jobs=4, check_only=True)
+                        self.assertEqual(res.diagnostics, [], f"{label} target={tgt}: {res.diagnostics}")
             win_sdk = native_sysroot("windows", td / "win_sdk")
             if win_sdk is None:
                 self.skipTest("no MinGW-w64 headers in the Nix store")

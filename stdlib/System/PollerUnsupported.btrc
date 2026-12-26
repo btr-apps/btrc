@@ -13,11 +13,7 @@ class PlatformPoller {
 		return 0;
 	}
 
-	@send i64 awaitRead(i64 handle, u32 place, u32 use) {
-		return 0;
-	}
-
-	@send i64 awaitRoom(i64 handle, u32 place, u32 use) {
+	@send i64 awaitNext(i64 handle, u32 place, u32 use, bool wantsRead, bool wantsRoom) {
 		return 0;
 	}
 

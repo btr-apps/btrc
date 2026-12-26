@@ -52,14 +52,13 @@ class PlatformPoller {
 		return 0;
 	}
 
-	/// Nothing to ask the kernel for, since it tells of each change.
-	@inline @send i64 awaitRead(i64 handle, u32 place, u32 use) {
-		return 0;
-	}
-
-	/// Watches a handle for room until there is some. Watched for longer, it would tell of room after every write that the other end has read.
-	/// Returns what there is to tell at once: an end, if the other end is gone already, which the kernel answers with EPIPE.
-	@send i64 awaitRoom(i64 handle, u32 place, u32 use) {
+	/// Watches a handle for room, if its owner `wantsRoom`, until there is some. Watched for longer, it would tell of room after every write
+	/// that the other end has read. Of all else the kernel tells at each change. Returns what there is to tell at once: an end, if the other
+	/// end is gone already, which the kernel answers with EPIPE.
+	@send i64 awaitNext(i64 handle, u32 place, u32 use, bool wantsRead, bool wantsRoom) {
+		if (!wantsRoom) {
+			return 0;
+		}
 		try {
 			self.change(handle, EVFILT_WRITE(), EV_ADD() | EV_ONESHOT(), (u64(use) << 32) | u64(place));
 		} catch (PlatformError e) {

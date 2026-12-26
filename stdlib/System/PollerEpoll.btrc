@@ -60,15 +60,13 @@ class PlatformPoller {
 		return 0;
 	}
 
-	/// Nothing to ask the kernel for, since it tells of each change.
-	@inline @send i64 awaitRead(i64 handle, u32 place, u32 use) {
-		return 0;
-	}
-
-	/// Watches a handle for room too, and brings an event at once if there is some already. Watched for it from the start, a Unix socket
-	/// would tell of room after every write that the other end has read. Once it has been asked for, that is so until the handle is removed.
-	@send i64 awaitRoom(i64 handle, u32 place, u32 use) {
-		control(self.epoll, EPOLL_CTL_MOD(), handle, (u64(use) << 32) | u64(place), EPOLLIN() | EPOLLRDHUP() | EPOLLOUT());
+	/// Watches a handle for room too if its owner `wantsRoom`, and brings an event at once if there is some already. Watched for it from the
+	/// start, a Unix socket would tell of room after every write that the other end has read. Once it has been asked for, that is so until the
+	/// handle is removed. Of all else the kernel tells at each change.
+	@inline @send i64 awaitNext(i64 handle, u32 place, u32 use, bool wantsRead, bool wantsRoom) {
+		if (wantsRoom) {
+			control(self.epoll, EPOLL_CTL_MOD(), handle, (u64(use) << 32) | u64(place), EPOLLIN() | EPOLLRDHUP() | EPOLLOUT());
+		}
 		return 0;
 	}
 

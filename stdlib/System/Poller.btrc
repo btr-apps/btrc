@@ -201,17 +201,16 @@ class PollCore {
 	/// Has the place called when what its owner waits for comes. A handle that can't be asked for that is as good as at its end.
 	@send private void awaitNext(i64 place, PollInterest next) {
 		i64 handle = self.handles.get(place);
-		if (next == PollInterest.Nothing || handle < 0) {
+		if (handle < 0) {
 			return;
 		}
 		u32 use = PollCore.useOf(self.heard.get(place, MemoryOrder.Acquire));
+		bool wantsRead = next == PollInterest.Read || next == PollInterest.ReadAndRoom;
+		bool wantsRoom = next == PollInterest.Room || next == PollInterest.ReadAndRoom;
 		try {
-			if (next != PollInterest.Room && !self.tellMissedRead(place)) {
-				self.tellOf(place, use, self.system.awaitRead(handle, u32(place), use));
-			}
-			if (next != PollInterest.Read) {
-				self.tellOf(place, use, self.system.awaitRoom(handle, u32(place), use));
-			}
+			// After a read that was missed the place is called again, and says then what it waits for.
+			wantsRead = wantsRead && !self.tellMissedRead(place);
+			self.tellOf(place, use, self.system.awaitNext(handle, u32(place), use, wantsRead, wantsRoom));
 		} catch (PlatformError lost) {
 			self.tellOf(place, use, POLL_END);
 		}
@@ -303,6 +302,7 @@ class PollCore {
 			self.awaitNext(place.index, self.work(place, Readiness(had & POLL_REASONS)));
 		} catch (IError fault) {
 			self.failed.add(1);
+			self.awaitNext(place.index, PollInterest.Nothing);
 		}
 		had = self.heard.get(place.index, MemoryOrder.Relaxed);
 		while ((had & POLL_REASONS) == 0 && !self.heard.trySet(place.index, had, had & ~POLL_BUSY)) {
