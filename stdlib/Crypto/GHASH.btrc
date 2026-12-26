@@ -11,6 +11,7 @@
 //! which is so on x86-64 and arm64.
 
 import Library.Core.Bytes.{Bits, Bytes};
+import Library.Crypto.ConstantTime;
 
 /// How many blocks are multiplied before the sum is reduced.
 const i64 GHASH_LANES = 8;
@@ -61,7 +62,7 @@ class GHASHKey {
 
 	@instructions(carryless) private void splitOwn(u64 high, u64 low) {
 		// Times x: what goes out at the top comes back as the rest of the polynomial.
-		u64 back = 0 - (high >> 63);
+		u64 back = ConstantTime.mask(high >> 63);
 		u32x4 first = GHASH.joined(((high << 1) | (low >> 63)) ^ (back & 0xC200000000000000), (low << 1) ^ (back & 1));
 		u32x4 power = first;
 		for (i64 lane = 0; lane < GHASH_LANES; lane += 1) {
