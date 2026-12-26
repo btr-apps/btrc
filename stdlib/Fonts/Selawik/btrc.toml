@@ -1,0 +1,6 @@
+# Selawik, a sans serif with the widths of Segoe UI, in a regular and a semibold file. The files are as their makers give them out, under the SIL Open Font License in OFL.txt, which goes along with every app that
+# has this font.
+[package]
+name = "Library.Fonts.Selawik"
+stdlib = ["Library.Core", "Library.Fonts"]
+files = ["selawk.ttf", "selawksb.ttf", "OFL.txt"]

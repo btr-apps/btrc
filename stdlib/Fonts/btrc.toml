@@ -1,0 +1,6 @@
+# Fonts that an app brings with it: a TrueType file with its axes, how wide each letter is and how close two of them stand, the outline of a
+# letter, and its picture in gray. It has no windows and asks no system, so a text has the same length and the same letters everywhere, in
+# tests too. The families that btrc has are packages in folders here, and an app only gets the files of those that it uses.
+[package]
+name = "Library.Fonts"
+stdlib = ["Library.Core"]

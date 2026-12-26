@@ -27,7 +27,7 @@ const f32 PART_REST = 1.0 / 2048.0;
 ///
 /// Only `fit` needs memory, and a move when a theme gives it for the first time.
 public class LookRows {
-	private const MoveTable table = MoveTable();
+	private const MoveTable table;
 	private const MovingRows rows;
 	private const ColorMixing mixing;
 	/// The outlines of the parts that have a shape of their own, and which row has which one, or -1. Few parts have one.
@@ -41,15 +41,17 @@ public class LookRows {
 	private i64 waves = 0;
 
 	public LookRows(ColorMixing mixing) {
+		MoveTable table = MoveTable();
+		self.table = table;
 		self.mixing = mixing;
 		MemoryRange<f32> limits = MemoryRange.allocate<f32>(LOOK_NUMBERS);
 		for (i64 at = 0; at < LOOK_NUMBERS; at += 1) {
 			limits[at] = isColorAt(at) ? COLOR_REST : at >= AT_WHOLE || at == AT_CONTENT || at == AT_NOISE ? PART_REST : POINT_REST;
 		}
-		self.rows = MovingRows(startsOfLook(), limits, self.table);
+		self.rows = MovingRows(startsOfLook(), limits, table);
 		MemoryRange<f32> near = MemoryRange.allocate<f32>(SHAPE_VECTORS);
 		near.fill(PART_REST);
-		self.outlines = MovingRows([0, SHAPE_VECTORS], near, self.table);
+		self.outlines = MovingRows([0, SHAPE_VECTORS], near, table);
 	}
 
 	/// How many rows there are.
@@ -123,7 +125,7 @@ public class LookRows {
 		for (i64 group = 0; group < LOOK_GROUPS; group += 1) {
 			if (self.rows.isOther(row, group)) {
 				f64 distance = group == GROUP_FORM ? self.rows.distance(row, group) : 0.0;
-				self.rows.go(row, group, self.table.numberOf(appearance.move(changeOf(group, whole), piece, part, distance)));
+				self.rows.go(row, group, self.table.numberOf(appearance.move(LookRows.changeOf(group, whole), piece, part, distance)));
 			}
 		}
 		if (look.shape != null || self.outlineOf[row] >= 0) {
@@ -211,7 +213,7 @@ public class LookRows {
 	/// A part turns forward by up to one turn as its look says, so that a sign for waiting can go on. Every other angle is the shorter way around.
 	/// The numbers stay small, however long that sign turns.
 	private void settleTurn(i64 row, f64 turn) {
-		f32 whole = 360.0 * Math.floor(self.rows.endAt(row, AT_SHIFT).z / 360.0);
+		f32 whole = f32(360.0 * Math.floor(f64(self.rows.endAt(row, AT_SHIFT).z) / 360.0));
 		if (whole != 0.0) {
 			self.rows.shift(row, AT_SHIFT, f32x4(0.0, 0.0, -whole, 0.0));
 		}
