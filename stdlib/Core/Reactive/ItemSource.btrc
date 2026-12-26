@@ -1,6 +1,9 @@
 //! ItemSource: what `Filtered` and `Outline` need of a list: its items by key and by place, and which of them changed last.
 
 import Library.Core.Collections.Handle;
+import Library.Core.Error;
+import Library.Core.Memory.Storage;
+import Library.Core.Reactive.ItemTable;
 import Library.Core.Reactive.State;
 import Library.Core.Vector;
 
@@ -54,6 +57,8 @@ class ChangeRecord {
 /// A list that others show a part of. What it says here is not followed: a reader calls `follow` once.
 abstract class ItemSource<T> {
 	State<i64> version = State(0);
+	/// The items by their keys. It can have others too, which the list has taken out and may bring back.
+	const ItemTable<T> table = ItemTable<T>();
 	/// There is one as soon as somebody has asked for it.
 	ChangeRecord? changes = null;
 
@@ -74,16 +79,27 @@ abstract class ItemSource<T> {
 	abstract i64 count();
 
 	/// How many slots their keys can have.
-	abstract i64 slotCount();
+	i64 slotCount() {
+		return self.table.slotCount;
+	}
 
 	/// The key of the item at a place.
 	abstract Handle<T> at(i64 place);
+
+	/// Writes the keys of the items from place `from` up to `end` into `keys`, the first of them to its slot `at`.
+	abstract void copyKeys(i64 from, i64 end, Storage<Handle<T>> keys, i64 at);
 
 	/// Where the item with this key is, or -1.
 	abstract i64 find(Handle<T> key);
 
 	/// The item with a key of the list.
-	abstract T valueOf(Handle<T> key);
+	T valueOf(Handle<T> key) {
+		T? item = self.table.get(key);
+		if (item == null) {
+			throw StateError("a list lost an item, which is an error in Library.Core");
+		}
+		return item;
+	}
 
 	/// Another number after each change of the item. They rise: a later change of any item gives it a higher one than `lastRevision`.
 	abstract i64 revisionOf(Handle<T> key);

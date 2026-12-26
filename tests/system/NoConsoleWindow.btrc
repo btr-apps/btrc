@@ -8,6 +8,8 @@ bool hasConsoleWindow() {
 
 void leaveConsole() {}
 
+void takeOwnConsole() {}
+
 /// Asks this program to end, and returns the signal. It isn't that of Ctrl-C, which a shell turns off for what it starts in the background.
 Signal askOneselfToEnd() {
 	Process.run("kill", ["-TERM", f"{Process.pid()}"]);

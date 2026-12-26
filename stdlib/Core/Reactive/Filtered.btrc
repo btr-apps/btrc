@@ -1,7 +1,7 @@
 //! Filtered: the items of a list that a function picks.
 
 import Library.Core.Collections.Handle;
-import Library.Core.Reactive.{FilteredRows, ItemSource, StateList};
+import Library.Core.Reactive.{FilterWave, FilteredRows, ItemSource, StateList};
 
 /// The items that a function picks, in the order that they have. `filtered` and `filteredBy` of a `StateList` or a `StateRing`
 /// make one.
@@ -23,14 +23,14 @@ public class Filtered<T> implements IItems<T> {
 
 	/// With a function that only the main thread can run, because it reads states.
 	static Filtered<T> onMain(ItemSource<T> items, @ui Function<bool(T)> isShown) {
-		return Filtered<T>(FilteredRows<T>(items, () => FilterTest<T>(isShown, null)));
+		return Filtered<T>(FilteredRows<T>(items, () => FilterTest<T>(isShown, null), null));
 	}
 
 	static Filtered<T> onThreads(ItemSource<T> items, @ui Function<@ui @send Function<bool(T)>()> filter) {
 		return Filtered<T>(FilteredRows<T>(items, () => {
 			@ui @send Function<bool(T)> test = filter();
 			return FilterTest<T>(test, test);
-		}));
+		}, (hear) => FilterThreads<T>(hear)));
 	}
 
 	/// How many items are picked.
@@ -65,9 +65,9 @@ public class Filtered<T> implements IItems<T> {
 	/// what reads them runs again then. If the filter lets so few items through that there's no time to fill the view, these are only the
 	/// rows that have been found, until there are enough.
 	///
-	/// With `filtered` the main thread takes half a millisecond of each frame for them, which is enough for ten thousand quick looks.
-	/// With `filteredBy` other threads look at them, which pays for a function that takes longer than a copy of an item, such as a
-	/// search.
+	/// The main thread takes half a millisecond of each frame for them, which is enough for about twenty thousand quick looks. With
+	/// `filteredBy` it does that in the first frame only, and other threads look at the items that are left then, where the list has them.
+	/// So a short list never waits for a thread, and a long one is done sooner whatever a look costs.
 	public IItems<T> soFar(i64 first, i64 count) {
 		self.rows.show(first, count);
 		return self.shown;
@@ -77,8 +77,18 @@ public class Filtered<T> implements IItems<T> {
 	public bool isRunning { get => self.rows.isRunning(); }
 }
 
+/// What a view asks the rows of a filter, beside the rows. What `Filtered.soFar` returns is one.
+public interface IFilteredItems<T> {
+	/// Whether there are items left that the newest filter hasn't looked at.
+	bool isRunning { get; }
+
+	/// Where the item with this key is, or the next row after it if the filter has taken it away. Behind the last row that's their
+	/// number, and -1 if the list doesn't have the item any more.
+	i64 placeFrom(Handle<T> key);
+}
+
 /// The rows of a `Filtered` as far as they're known.
-class RowsSoFar<T> implements IItems<T> {
+class RowsSoFar<T> implements IItems<T>, IFilteredItems<T> {
 	private const FilteredRows<T> rows;
 
 	RowsSoFar(FilteredRows<T> rows) {
@@ -101,6 +111,12 @@ class RowsSoFar<T> implements IItems<T> {
 
 	public i64 placeOf(Handle<T> key) {
 		return self.rows.placeOf(key, false);
+	}
+
+	public bool isRunning { get => self.rows.isRunning(); }
+
+	public i64 placeFrom(Handle<T> key) {
+		return self.rows.placeFrom(key);
 	}
 
 	public IItems<T> soFar(i64 first, i64 count) {

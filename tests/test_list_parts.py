@@ -6,10 +6,11 @@ import test_stdlib_ui
 
 FILTERED = """
 import Library.Core.Collections.Handle;
-import Library.Core.Concurrency.MainQueue;
+import Library.Core.Concurrency.{Atomic, MainQueue};
 import Library.Core.Math.Random;
 import Library.Core.Memory.Runtime;
 import Library.Core.Reactive.{Bindings, Filtered, Selection, State, StateList, StateRing};
+import Library.Core.Time.Clock;
 
 void compare(string what, IItems<i64> all, Filtered<i64> shown, i64 least) {
 	i64 row = 0;
@@ -154,6 +155,31 @@ void main() {
 	}
 	fails.value = false;
 	Console.print(f"{failing.length == list.length}");
+
+	// An item changes while other threads look at the list. They go on with the ones that they were given.
+	StateList<string> names = StateList<string>();
+	for (i64 i = 0; i < 3000; i += 1) { names.add(f"old {i}"); }
+	Atomic<bool> goOn = Atomic<bool>(false);
+	Atomic<i64> looksAtNew = Atomic<i64>(0);
+	Filtered<string> held = names.filteredBy(() => {
+		return (each) => {
+			i64 until = Clock.monotonicNanos() + 2000000;
+			// The main thread has time for the first items only, and the others wait.
+			while (each == "old 0" && Clock.monotonicNanos() < until) {}
+			while (each.length > 7 && !goOn.get()) {}
+			looksAtNew.add(each.startsWith("new") ? 1 : 0);
+			return true;
+		};
+	});
+	Bindings view = Bindings();
+	view.add(() => { i64 _rows = held.soFar(0, 40).length; });
+	for (i64 i = 1500; i < 2500; i += 1) { names.changeItem(names.keyAt(i), (each) => f"new {i}"); }
+	goOn.set(true);
+	for (i64 wait = 0; wait < 2000 && held.isRunning; wait += 1) {
+		MainThread.waitForValues(10000000);
+		view.runChanged();
+	}
+	Console.print(f"{held.isRunning} {held.length} {held[2499]} {looksAtNew.get()}");
 }
 """
 
@@ -274,13 +300,22 @@ class View {
 	public Vector<Handle<i64>> keys = [];
 	public i64 first = 0;
 	public i64 wanted = 0;
-	public void show(Filtered<i64> all) {
+	/// The rows that were there before and pass the filter, and that this doesn't show any more though nobody has scrolled.
+	public i64 lost = 0;
+	private bool isIn(Handle<i64> key) {
+		for each in self.keys { if (each == key) { return true; } }
+		return false;
+	}
+	public void show(StateList<i64> list, Filtered<i64> all, i64 parts) {
+		Handle<i64> top = self.keys.isEmpty || self.wanted >= 0 ? Handle<i64>() : self.keys[0];
 		IItems<i64> items = all.soFar(self.first, ROOM);
 		for (i64 round = 0; round < 3; round += 1) {
 			i64 length = items.length;
 			// The first row that was shown and is still there stays the first one.
 			i64 kept = -1;
 			for (i64 i = 0; self.wanted < 0 && i < self.keys.length && kept < 0; i += 1) { kept = items.placeOf(self.keys[i]); }
+			IFilteredItems<i64>? filter = items as IFilteredItems<i64>?;
+			if (kept < 0 && self.wanted < 0 && !self.keys.isEmpty && filter != null) { kept = filter.placeFrom(self.keys[0]); }
 			self.first = Math.clamp(self.wanted >= 0 ? self.wanted : Math.max(0, kept), 0, Math.max(0, length - ROOM));
 			items = all.soFar(self.first, ROOM);
 			if (items.length == length) { break; }
@@ -290,6 +325,8 @@ class View {
 			self.keys.push(items.keyAt(i));
 			if (items.get(i) < 0) { throw StateError("no number"); }
 		}
+		i64 place = list.placeOf(top);
+		self.lost += place >= 0 && list[place] % parts == 0 && !self.isIn(top) ? 1 : 0;
 		self.wanted = -1;
 	}
 }
@@ -320,12 +357,16 @@ void main() {
 	});
 	i64 frames = 0;
 	i64 partial = 0;
+	i64 lost = 0;
 	Vector<string> wrong = [];
 	Vector<i64> filters = [2, 3, 1, 5000, 7, 100, 1, 999983, 3, 20000, 1000001, 2, 1];
 	for shown in [plain, threads] {
 		View view = View();
 		Bindings bindings = Bindings();
-		bindings.add(() => { view.show(shown); });
+		// Something else follows the filter too, and hears of new rows before the view does.
+		i64 changes = 0;
+		bindings.add(() => { changes += shown.isRunning ? 1 : 0; });
+		bindings.add(() => { view.show(list, shown, parts.value); });
 		for (i64 turn = 0; turn < 60; turn += 1) {
 			parts.value = filters[turn % filters.length];
 			i64 settled = 0;
@@ -344,7 +385,7 @@ void main() {
 					if (kind == 0) { list.remove(some); } else if (kind == 1) { list.move(some, random.nextRange(0, list.length + 1)); } else { list.insert(list.placeOf(view.keys[0]), 0); }
 				}
 				bindings.runChanged();
-				if (view.wanted >= 0) { view.show(shown); }
+				if (view.wanted >= 0) { view.show(list, shown, parts.value); }
 				frames += 1;
 				bool isRunning = shown.isRunning;
 				partial += isRunning ? 1 : 0;
@@ -354,8 +395,38 @@ void main() {
 			}
 			if (settled < 2) { wrong.push(f"turn {turn} never ends"); }
 		}
+		lost += view.lost;
 	}
-	Console.print(f"wrong {wrong}, partial {partial > 50} of {frames > 200}");
+	Console.print(f"wrong {wrong}, lost {lost}, partial {partial > 50} of {frames > 200}");
+}
+"""
+
+# Items with a destructor that only the main thread can run. `filteredBy` could end them elsewhere, and the compiler refuses that.
+OWNED = """
+import Library.Core.Reactive.{Filtered, StateList};
+
+class Counter { public i64 ended = 0; }
+
+class Entry {
+	private Counter counter;
+	public i64 number;
+	public Entry(Counter counter, i64 number) { self.counter = counter; self.number = number; }
+	public ~Entry() { self.counter.ended += 1; }
+}
+
+class View<T> {
+	public string kindOf(IItems<T> items) {
+		return (items as Filtered<T>?) == null ? "list" : "filter";
+	}
+}
+
+void main() {
+	Counter counter = Counter();
+	StateList<Entry> list = StateList<Entry>([Entry(counter, 1), Entry(counter, 2)]);
+	Filtered<Entry> shown = list.filtered((each) => each.number > 1);
+	Console.print(f"{shown.length} {View<Entry>().kindOf(shown)} {View<Entry>().kindOf(list)}");
+	list.setAll([]);
+	Console.print(f"{shown.length} {counter.ended}");
 }
 """
 
@@ -499,13 +570,16 @@ class ListParts(test_stdlib_ui.UiProgram):
     packages = ("Library.Core",)
 
     def test_a_filtered_list_is_what_a_new_one_would_be(self):
-        self.assertEqual(self._run_ui_prog(FILTERED), ["true", *["40 true false"] * 8, "allocated 0", "no", "no", "true"])
+        self.assertEqual(self._run_ui_prog(FILTERED), ["true", *["40 true false"] * 8, "allocated 0", "no", "no", "true", "false 3000 new 2499 1000"])
 
     def test_a_program_reads_all_rows_of_a_new_filter(self):
         self.assertEqual(self._run_ui_prog(WHOLE.replace("ROWS", "100000")), ["wrong []", "true true true false true"])
 
     def test_a_view_shows_only_rows_that_a_new_filter_lets_through(self):
-        self.assertEqual(self._run_ui_prog(SHOWN.replace("ROWS", "100000")), ["wrong [], partial true of true"])
+        self.assertEqual(self._run_ui_prog(SHOWN.replace("ROWS", "100000")), ["wrong [], lost 0, partial true of true"])
+
+    def test_a_filter_on_the_main_thread_takes_items_that_only_that_one_can_end(self):
+        self.assertEqual(self._run_ui_prog(OWNED), ["1 filter list", "0 2"])
 
     def test_a_tree_is_what_a_new_one_would_be(self):
         self.assertEqual(self._run_ui_prog(TREE), ["true", "true", "1019 1 253", "allocated 0"])
