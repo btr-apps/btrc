@@ -20,6 +20,7 @@ import Library.Testing.UIWatchdog;
 import Library.UI.ControlCatalog;
 import Library.UI.Inspection;
 import Library.UI.FrameBuffer;
+import Library.UI.Input.{HeldKeys, Keymap};
 import Library.UI.ThemeCatalog;
 import Library.UI.View.View;
 
@@ -140,18 +141,22 @@ class DriverTools {
 		CommandParameter tag = CommandParameter("tag", ParameterKind.Text, false, "The node's tag");
 		CommandParameter x = CommandParameter("x", ParameterKind.Number, description = "In logical pixels");
 		CommandParameter y = CommandParameter("y", ParameterKind.Number, description = "In logical pixels");
+		CommandParameter held = CommandParameter("held", description = "The modifier keys that are held, such as Shift or Cmd+Alt", fallback = JSONValue.Text(""));
 		made.register(Command("click", description = "Clicks a node, or the place (x, y)", parameters = [
-			handle, tag,
+			handle, tag, held,
 			CommandParameter("x", ParameterKind.Number, false, "In logical pixels"),
 			CommandParameter("y", ParameterKind.Number, false, "In logical pixels"),
 		]), (args) => tools.click(args));
-		made.register(Command("pointerMove", description = "Moves the pointer", parameters = [x, y]), (args) => tools.send(UISyntheticEvent.PointerMove(args.number("x"), args.number("y"), Clock.monotonicNanos())));
-		made.register(Command("pointerDown", description = "Presses the pointer", parameters = [x, y]), (args) => tools.send(UISyntheticEvent.PointerDown(args.number("x"), args.number("y"), Clock.monotonicNanos())));
-		made.register(Command("pointerUp", description = "Releases the pointer", parameters = [x, y]), (args) => tools.send(UISyntheticEvent.PointerUp(args.number("x"), args.number("y"), Clock.monotonicNanos())));
+		made.register(Command("pointerMove", description = "Moves the pointer", parameters = [x, y, held]), (args) => tools.send(UISyntheticEvent.PointerMove(args.number("x"), args.number("y"), Clock.monotonicNanos(), DriverTools.keysIn(args))));
+		made.register(Command("pointerDown", description = "Presses the pointer", parameters = [x, y, held]), (args) => tools.send(UISyntheticEvent.PointerDown(args.number("x"), args.number("y"), Clock.monotonicNanos(), DriverTools.keysIn(args))));
+		made.register(Command("pointerUp", description = "Releases the pointer", parameters = [x, y, held]), (args) => tools.send(UISyntheticEvent.PointerUp(args.number("x"), args.number("y"), Clock.monotonicNanos(), DriverTools.keysIn(args))));
+		made.register(Command("pinch", description = "Zooms with two fingers around (x, y)", parameters = [
+			x, y, CommandParameter("factor", ParameterKind.Number, description = "How many times larger what is there gets"),
+		]), (args) => tools.pinch(args));
 		made.register(Command("drag", description = "Drags from (x0, y0) to (x1, y1)", parameters = [
 			CommandParameter("x0", ParameterKind.Number), CommandParameter("y0", ParameterKind.Number),
 			CommandParameter("x1", ParameterKind.Number), CommandParameter("y1", ParameterKind.Number),
-			CommandParameter("steps", ParameterKind.Integer, description = f"How many moves it makes, 1 to {DRIVER_MAX_DRAG_STEPS}", fallback = JSONValue.Int(DRIVER_DEFAULT_DRAG_STEPS)),
+			CommandParameter("steps", ParameterKind.Integer, description = f"How many moves it makes, 1 to {DRIVER_MAX_DRAG_STEPS}", fallback = JSONValue.Int(DRIVER_DEFAULT_DRAG_STEPS)), held,
 		]), (args) => tools.drag(args));
 		made.register(Command("textInput", description = "Types a text into the field that is named, or that has the focus", parameters = [CommandParameter("text"), handle, tag]), (args) => {
 			Handle<View> node = tools.inputNode(args, ControlKind.TextField, ControlKind.SearchField);
@@ -272,28 +277,51 @@ class DriverTools {
 		return only;
 	}
 
+	/// The modifier keys that a request names in `held`.
+	private static HeldKeys keysIn(CommandArguments args) {
+		string text = args.text("held");
+		if (text.isEmpty) {
+			return HeldKeys();
+		}
+		// A shortcut of these keys and any other one.
+		KeyChord? keys = KeyChord.parse(text + "+a");
+		if (keys == null) {
+			throw InvalidArgumentError(f"'held' has other keys than Shift, Ctrl, Alt and Cmd: '{text}'");
+		}
+		return HeldKeys(keys.shift, keys.ctrl || keys.primary, keys.alt, keys.meta || keys.primary);
+	}
+
+	private JSONValue pinch(CommandArguments args) {
+		f64 factor = args.number("factor");
+		if (factor <= 0.0) {
+			throw InvalidArgumentError("'factor' must be above 0");
+		}
+		return self.send(UISyntheticEvent.Pinch(args.number("x"), args.number("y"), factor));
+	}
+
 	/// Releases a press at `(x, y)`, and adds to `answer` whether the app took both, and if only the press, why.
-	private JSONValue release(bool pressed, f64 x, f64 y, i64 timestampNanos, Map<string, JSONValue> answer) {
-		bool held = !self.target.pressedNode.isNone;
-		bool released = self.target.dispatchEvent(UISyntheticEvent.PointerUp(x, y, timestampNanos));
+	private JSONValue release(bool pressed, f64 x, f64 y, i64 timestampNanos, HeldKeys held, Map<string, JSONValue> answer) {
+		bool isPressed = !self.target.pressedNode.isNone;
+		bool released = self.target.dispatchEvent(UISyntheticEvent.PointerUp(x, y, timestampNanos, held));
 		answer["dispatched"] = JSONValue.Bool(released);
 		if (pressed && !released) {
 			string wentAway = "the target went away before the release: it was removed, disabled or hidden";
-			answer["reason"] = JSONValue.Text(held ? "the release was over something else than the press" : wentAway);
+			answer["reason"] = JSONValue.Text(isPressed ? "the release was over something else than the press" : wentAway);
 		}
 		return JSONValue.Object(answer);
 	}
 
 	private JSONValue click(CommandArguments args) {
 		Handle<View> named = self.namedNode(args);
+		HeldKeys held = DriverTools.keysIn(args);
 		if (!named.isNone) {
-			return self.sendTo(named, UISyntheticEvent.Click(named));
+			return self.sendTo(named, UISyntheticEvent.Click(named, held));
 		}
 		f64 x = args.number("x");
 		f64 y = args.number("y");
 		i64 now = Clock.monotonicNanos();
-		bool pressed = self.target.dispatchEvent(UISyntheticEvent.PointerDown(x, y, now));
-		return self.release(pressed, x, y, now + 1, {"x": JSONValue.Number(x), "y": JSONValue.Number(y)});
+		bool pressed = self.target.dispatchEvent(UISyntheticEvent.PointerDown(x, y, now, held));
+		return self.release(pressed, x, y, now + 1, held, {"x": JSONValue.Number(x), "y": JSONValue.Number(y)});
 	}
 
 	private JSONValue drag(CommandArguments args) {
@@ -305,14 +333,15 @@ class DriverTools {
 		if (steps < 1 || steps > DRIVER_MAX_DRAG_STEPS) {
 			throw InvalidArgumentError(f"'steps' must be in 1..{DRIVER_MAX_DRAG_STEPS}");
 		}
+		HeldKeys held = DriverTools.keysIn(args);
 		i64 now = Clock.monotonicNanos();
-		bool pressed = self.target.dispatchEvent(UISyntheticEvent.PointerDown(x0, y0, now));
+		bool pressed = self.target.dispatchEvent(UISyntheticEvent.PointerDown(x0, y0, now, held));
 		for (i64 i = 1; i <= steps; i += 1) {
 			f64 part = f64(i) / f64(steps);
 			f64 left = 1.0 - part;
-			self.target.dispatchEvent(UISyntheticEvent.PointerMove(left * x0 + part * x1, left * y0 + part * y1, now + i));
+			self.target.dispatchEvent(UISyntheticEvent.PointerMove(left * x0 + part * x1, left * y0 + part * y1, now + i, held));
 		}
-		return self.release(pressed, x1, y1, now + steps + 1, {"steps": JSONValue.Int(steps)});
+		return self.release(pressed, x1, y1, now + steps + 1, held, {"steps": JSONValue.Int(steps)});
 	}
 
 	private JSONValue resize(CommandArguments args) {
