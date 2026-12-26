@@ -1,0 +1,156 @@
+//! An object that has to be closed is closed once on every way.
+
+import Library.GPU.Device;
+import Library.GPU.Format;
+
+class Canvas {
+	private const GPUDevice device;
+	@closes private GPUTexture? texture = null;
+
+	Canvas(GPUDevice device) {
+		self.device = device;
+	}
+
+	~Canvas() { // 2: error E0141: 'self.texture' must be closed before leaving this function
+		GPUTexture? last = self.texture;
+
+	}
+
+	/// Whether that needed another texture.
+	bool resize(i32 width) {
+		GPUTexture? old = self.texture;
+		if (old != null) {
+			if (old.width == width) {
+				return false;
+			}
+			old.close();
+			self.texture = null;
+		}
+		self.texture = self.device.createTexture(width, 4, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED);
+		return true;
+	}
+
+	void ready() {
+		GPUTexture? now = self.texture;
+		if (now == null) {
+			now = self.device.createTexture(8, 4, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED);
+			self.texture = now;
+		}
+		Console.print(now.width);
+	}
+}
+
+void aClassClosesTheTextureThatItsFieldCanHave2() {
+	GPUDevice device = GPUDevice.createSoftware();
+	try {
+		Canvas canvas = Canvas(device);
+		canvas.ready();
+		Console.print(f"{canvas.resize(8)} {canvas.resize(16)}");
+		canvas.ready();
+	} finally {
+		device.close();
+	}
+}
+
+class Port {
+	private bool isOpen = true;
+	public Port() {}
+	~Port() {
+		self.close();
+		self.isOpen = true; // 3: error E0141: 'self' was already closed
+	}
+	@noThrow public void check() {
+		Console.print("check");
+	}
+	@closes @noThrow public void close() {
+		if (self.isOpen) {
+			Console.print("closed");
+		}
+		self.isOpen = false;
+	}
+}
+
+void aDestructorClosesItsOwnObjectOnce2() {
+	Port port = Port();
+	port.close();
+	Console.print("end");
+}
+
+interface IC {
+	@closes void close();
+}
+
+class Bad implements IC { // 7: error E0141: 'close' must keep '@closes', from 'IC'
+	public void close() {}
+}
+
+/// Missing @closes on interface impl -> E0141
+void interfaceAndInheritanceClosesPreservation1() {
+	Console.print(i64(1));
+}
+
+class Base {
+	@closes public void close() {}
+}
+
+class Sub extends Base {
+	public override void close() {} // 23: error E0141: 'close' must keep '@closes', from 'Base'
+}
+
+/// Missing @closes on subclass override -> E0141
+void interfaceAndInheritanceClosesPreservation3() {
+	Console.print(i64(1));
+}
+
+class C {
+	@closes public static void f() {} // 2: error E0122: '@closes' is for a function or a field of an object, or a parameter
+}
+
+/// A static method, constructor or destructor can't carry @closes, and a method can only have it once.
+void rejectsDoubleCloseUseAfterCloseBorrowedCloseAndMisuse9() {}
+
+class GPUFence {
+	public i64 id;
+	public GPUFence(i64 id) {
+		self.id = id;
+	}
+	@noThrow public i64 tag() {
+		return self.id;
+	}
+	@closes @noThrow public void wait(i64 ms) {
+		i64 x = ms;
+	}
+	@closes @noThrow public void close() {}
+	@closes @noThrow public void finish() {
+		self.close();
+	}
+}
+
+@noThrow GPUFence openFence(i64 id) {
+	return GPUFence(id);
+}
+
+@noThrow GPUFence? maybeFence(bool ok, i64 id) {
+	return ok ? GPUFence(id) : null;
+}
+
+void mayFail(bool fail) {
+	if (fail) {
+		throw Error("boom");
+	}
+}
+
+@noThrow void safeStep(GPUFence f) {
+	i64 t = f.tag();
+}
+
+class Stage { // 7: error E0141: 'Stage' has nothing that closes 'dev'
+	@closes private GPUFence dev;
+	Stage(@closes GPUFence dev) {
+		self.dev = dev;
+	}
+}
+
+void rejectsLeaksOnAllPathsOverwritesThrowsAndDiscards11() {
+	Stage s = Stage(openFence(1));
+}

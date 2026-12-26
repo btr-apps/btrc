@@ -1,0 +1,484 @@
+//! An object that has to be closed is closed once on every way.
+
+import Library.GPU.Device;
+import Library.GPU.Format;
+
+class Canvas {
+	private const GPUDevice device;
+	@closes private GPUTexture? texture = null;
+
+	Canvas(GPUDevice device) {
+		self.device = device;
+	}
+
+	~Canvas() {
+		GPUTexture? last = self.texture;
+		if (last != null) {
+			last.close();
+		}
+	}
+
+	/// Whether that needed another texture.
+	bool resize(i32 width) {
+		GPUTexture? old = self.texture;
+		if (old != null) {
+			if (old.width == width) {
+				return false;
+			}
+			self.texture = null; // 17: error E0141: 'self.texture' must be closed before being overwritten
+		}
+		self.texture = self.device.createTexture(width, 4, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED);
+		return true;
+	}
+
+	void ready() {
+		GPUTexture? now = self.texture;
+		if (now == null) {
+			now = self.device.createTexture(8, 4, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED);
+			self.texture = now;
+		}
+		Console.print(now.width);
+	}
+}
+
+void aClassClosesTheTextureThatItsFieldCanHave1() {
+	GPUDevice device = GPUDevice.createSoftware();
+	try {
+		Canvas canvas = Canvas(device);
+		canvas.ready();
+		Console.print(f"{canvas.resize(8)} {canvas.resize(16)}");
+		canvas.ready();
+	} finally {
+		device.close();
+	}
+}
+
+class Port {
+	private bool isOpen = true;
+	public Port() {}
+	~Port() {
+		self.close();
+		self.check(); // 3: error E0141: 'self' was already closed
+	}
+	@noThrow public void check() {
+		Console.print("check");
+	}
+	@closes @noThrow public void close() {
+		if (self.isOpen) {
+			Console.print("closed");
+		}
+		self.isOpen = false;
+	}
+}
+
+void aDestructorClosesItsOwnObjectOnce1() {
+	Port port = Port();
+	port.close();
+	Console.print("end");
+}
+
+class GPUFence {
+	public i64 id;
+	public GPUFence(i64 id) {
+		self.id = id;
+	}
+	@noThrow public i64 tag() {
+		return self.id;
+	}
+	@closes @noThrow public void wait(i64 ms) {
+		i64 x = ms;
+	}
+	@closes @noThrow public void close() {}
+	@closes @noThrow public void finish() {
+		self.close();
+	}
+}
+
+@noThrow GPUFence openFence(i64 id) {
+	return GPUFence(id);
+}
+
+@noThrow GPUFence? maybeFence(bool ok, i64 id) {
+	return ok ? GPUFence(id) : null;
+}
+
+void mayFail(bool fail) {
+	if (fail) {
+		throw Error("boom");
+	}
+}
+
+@noThrow void safeStep(GPUFence f) {
+	i64 t = f.tag();
+}
+
+class Keep {
+	public Function<i64()>? work = null;
+}
+
+i64 ask(Function<i64()> work) {
+	return work();
+}
+
+i64 twice(Function<i64()> work) {
+	return ask(work) + ask(() => work() + 1);
+}
+
+i64 keep(Keep keep, Function<i64()> work) {
+	keep.work = work;
+	return 1;
+}
+
+i64 later(Keep to, Function<i64()> work) {
+	return keep(to, () => work());
+}
+
+interface IRun {
+	i64 run(Function<i64()> work);
+}
+
+class Now implements IRun {
+	public i64 run(Function<i64()> work) {
+		return work();
+	}
+}
+
+class Late implements IRun {
+	Keep keep = Keep();
+	public i64 run(Function<i64()> work) {
+		self.keep.work = work;
+		return 1;
+	}
+}
+
+void aLambdaCanUseAnOpenObjectWhereNothingKeepsTheLambda1() {
+	Keep to = Keep();
+	var f = openFence(4);
+	try {
+		keep(to, () => f.tag()); // error E0141: 'f' must be closed here, but 'keep' can keep the closure that has it
+	} finally {
+		f.close();
+	}
+}
+
+void aLambdaCanUseAnOpenObjectWhereNothingKeepsTheLambda2() {
+	Keep to = Keep();
+	var f = openFence(4);
+	try {
+		later(to, () => f.tag()); // error E0141: 'f' must be closed here, but 'later' can keep the closure that has it
+	} finally {
+		f.close();
+	}
+}
+
+void aLambdaCanUseAnOpenObjectWhereNothingKeepsTheLambda3() {
+	Keep to = Keep();
+	var f = openFence(4);
+	try {
+		IRun some = Now();
+		some.run(() => f.tag()); // error E0141: 'f' must be closed here, but 'IRun.run' can keep the closure that has it
+	} finally {
+		f.close();
+	}
+}
+
+void aLambdaCanUseAnOpenObjectWhereNothingKeepsTheLambda4() {
+	Keep to = Keep();
+	var f = openFence(4);
+	try {
+		ask(() => {
+			to.work = () => f.tag(); // 14: error E0141: 'f' must be closed here, not captured while open
+			return 1;
+		});
+	} finally {
+		f.close();
+	}
+}
+
+void aLambdaCanUseAnOpenObjectWhereNothingKeepsTheLambda5() {
+	Keep to = Keep();
+	var f = openFence(4);
+	try {
+		ask(() => {
+			f.close(); // 4: error E0141: only the code that has to close this object can close it or give it away
+			return 1;
+		});
+	} finally {
+		f.close();
+	}
+}
+
+void aLambdaCanUseAnOpenObjectWhereNothingKeepsTheLambda6() {
+	Keep to = Keep();
+	var f = openFence(4);
+	try {
+		ask(() => {
+			f.finish(); // 4: error E0141: only the code that has to close this object can close it or give it away
+			return 1;
+		});
+	} finally {
+		f.close();
+	}
+}
+
+void empty(Vector<GPUFence> all) {
+	all.clear(); // error E0141: 'Vector.clear' can't be used with 'GPUFence': 'ended' must be closed before leaving this scope: what keeps it says '@closes' on that parameter (../Core/Memory/Memory.btrc:103)
+}
+
+void aListCanNotDropAnObjectThatHasToBeClosed() {
+	Vector<GPUFence> all = [];
+	empty(all);
+}
+
+interface IC {
+	void ping();
+}
+
+class Bad implements IC { // 7: error E0141: 'ping' adds '@closes', which 'IC' doesn't have
+	@closes public void ping() {}
+}
+
+/// Adding @closes on interface impl that didn't have it -> E0141
+void interfaceAndInheritanceClosesPreservation2() {
+	Console.print(i64(1));
+}
+
+/// Double close
+void rejectsDoubleCloseUseAfterCloseBorrowedCloseAndMisuse1() {
+	var f = openFence(1);
+	f.close();
+	f.close(); // 2: error E0141: 'f' was already closed
+}
+
+/// Use after close
+void rejectsDoubleCloseUseAfterCloseBorrowedCloseAndMisuse2() {
+	var f = openFence(1);
+	f.close();
+	Console.print(f.tag()); // 16: error E0141: 'f' was already closed
+}
+
+/// Maybe-closed then closed again
+void rejectsDoubleCloseUseAfterCloseBorrowedCloseAndMisuse3() {
+	var f = openFence(1);
+	if (true) {
+		f.close();
+	}
+	f.close(); // 2: error E0141: 'f' may already be closed
+}
+
+/// Closing inside loop without breaking -> double close on 2nd iteration
+void rejectsDoubleCloseUseAfterCloseBorrowedCloseAndMisuse4() {
+	var f = openFence(1);
+	for (i64 i = 0; i < 2; i += 1) {
+		f.close(); // 3: error E0141: 'f' may already be closed
+	}
+}
+
+void badClose(GPUFence f) {
+	f.close(); // 2: error E0141: 'f' is borrowed: mark parameter 'f' with '@closes'
+}
+
+/// Closing a borrowed non-@closes parameter
+void rejectsDoubleCloseUseAfterCloseBorrowedCloseAndMisuse5() {
+	var f = openFence(1);
+	badClose(f); // 2: error E0141: 'f' may not be closed if an error occurs
+	f.close();
+}
+
+/// Capturing an open @closes local in a closure
+void rejectsDoubleCloseUseAfterCloseBorrowedCloseAndMisuse6() {
+	var f = openFence(1);
+	var cb = () => { // 11: error E0141: 'f' must be closed here, not captured while open
+		Console.print(f.tag());
+	};
+	f.close();
+}
+
+void bad(@closes i64 x) {} // 10: error E0141: '@closes' parameter 'x' must have a type with '@closes' functions
+
+/// @closes parameter on non-@closes type
+void rejectsDoubleCloseUseAfterCloseBorrowedCloseAndMisuse7() {
+	bad(i64(1));
+}
+
+class C { // 7: error E0141: 'C' has nothing that closes 'x'
+	@closes public i64 x = 0;
+}
+
+/// A field marked @closes needs an owner that closes it.
+void rejectsDoubleCloseUseAfterCloseBorrowedCloseAndMisuse8() {
+	var c = C();
+}
+
+/// Forgotten at function end
+void rejectsLeaksOnAllPathsOverwritesThrowsAndDiscards1() { // 1: error E0141: 'f' must be closed before leaving this scope
+	var f = openFence(1);
+}
+
+/// Forgotten at inner block exit
+void rejectsLeaksOnAllPathsOverwritesThrowsAndDiscards2() {
+	{ // 2: error E0141: 'f' must be closed before leaving this scope
+		var f = openFence(1);
+	}
+}
+
+/// Forgotten on one branch of if/else
+void rejectsLeaksOnAllPathsOverwritesThrowsAndDiscards3() { // 1: error E0141: 'f' may not be closed before leaving this scope
+	var f = openFence(1);
+	if (true) {
+		f.close();
+	}
+}
+
+/// Forgotten on early return
+void rejectsLeaksOnAllPathsOverwritesThrowsAndDiscards4() {
+	var f = openFence(1);
+	if (true) {
+		return; // 3: error E0141: 'f' must be closed before exiting
+	}
+	f.close();
+}
+
+/// Forgotten on throwing call without try/finally
+void rejectsLeaksOnAllPathsOverwritesThrowsAndDiscards5() {
+	var f = openFence(1);
+	mayFail(false); // 2: error E0141: 'f' may not be closed if an error occurs
+	f.close();
+}
+
+/// Overwritten while open
+void rejectsLeaksOnAllPathsOverwritesThrowsAndDiscards6() {
+	var f = openFence(1);
+	f = openFence(2); // 4: error E0141: 'f' must be closed before being overwritten
+	f.close();
+}
+
+/// Discarded temporary returning @closes type
+void rejectsLeaksOnAllPathsOverwritesThrowsAndDiscards7() {
+	openFence(1); // 2: error E0141: resource of type 'GPUFence' must be closed, stored, or returned
+}
+
+void rejectsLeaksOnAllPathsOverwritesThrowsAndDiscards8() {
+	safeStep(openFence(1)); // 11: error E0141: 'safeStep' doesn't close the 'GPUFence' that it gets here: mark its parameter 1 with '@closes' and close it there, or have the 'GPUFence' in a variable and close it
+}
+
+class Stage {
+	private GPUFence dev;
+	Stage(GPUFence dev) {
+		self.dev = dev;
+	}
+}
+
+void rejectsLeaksOnAllPathsOverwritesThrowsAndDiscards9() {
+	Stage s = Stage(openFence(1)); // 18: error E0141: 'Stage' doesn't close the 'GPUFence' that it gets here: mark its parameter 1 and the field that keeps it with '@closes', or have the 'GPUFence' in a variable and close it
+}
+
+void step(GPUFence? fence) {}
+
+void rejectsLeaksOnAllPathsOverwritesThrowsAndDiscards10() {
+	step(openFence(1)); // 7: error E0141: 'step' doesn't close the 'GPUFence' that it gets here: mark its parameter 1 with '@closes' and close it there, or have the 'GPUFence' in a variable and close it
+}
+
+void badAdopt(@closes GPUFence f) {} // 1: error E0141: 'f' must be closed before leaving this function
+
+/// Callee with @closes parameter forgets to close it
+void rejectsLeaksOnAllPathsOverwritesThrowsAndDiscards12() {
+	var f = openFence(1);
+	badAdopt(f);
+}
+
+/// Unclosed resource inside loop iteration
+void rejectsLeaksOnAllPathsOverwritesThrowsAndDiscards13() {
+	for (i64 i = 0; i < 3; i += 1) {
+		var f = openFence(i);
+		if (i == 1) {
+			continue; // 4: error E0141: 'f' must be closed before leaving
+		}
+		f.close();
+	}
+}
+
+/// Unclosed optional @closes
+void rejectsLeaksOnAllPathsOverwritesThrowsAndDiscards14() { // 1: error E0141: 'f' must be closed before leaving this scope
+	var f = maybeFence(true, 1);
+}
+
+/// Compound && / || must not mark optional @closes ABSENT on unguaranteed paths.
+void soundnessCompoundConditionsTryScopeLoopsCallablesAndMoves1() { // 1: error E0141: 'opt' may not be closed before leaving this scope
+	bool cond2 = false;
+	GPUFence? opt = maybeFence(true, 1);
+	if (opt != null && cond2) {
+		opt.close();
+	}
+}
+
+void soundnessCompoundConditionsTryScopeLoopsCallablesAndMoves2() {
+	bool cond2 = true;
+	GPUFence? opt = maybeFence(true, 1);
+	if (opt == null || cond2) {
+		return; // 3: error E0141: 'opt' must be closed before exiting
+	}
+	opt.close();
+}
+
+/// try-scoped local leaked on caught throw must be rejected.
+void soundnessCompoundConditionsTryScopeLoopsCallablesAndMoves3() {
+	try {
+		var f = openFence(1);
+		mayFail(true); // 3: error E0141: 'f' may not be closed if an error occurs
+		f.close();
+	} catch (IError e) {}
+}
+
+/// Multi-iteration loop shift overwrite must reach fixpoint and reject.
+void soundnessCompoundConditionsTryScopeLoopsCallablesAndMoves4() {
+	GPUFence? a = null;
+	GPUFence? b = null;
+	for (i64 i = 0; i < 3; i += 1) {
+		b = a; // 5: error E0141: 'b' must be closed before being overwritten
+		a = openFence(i);
+	}
+	if (a != null) {
+		a.close();
+	}
+}
+
+/// Closure calls returning @closes types must track discard and unclosed result.
+void soundnessCompoundConditionsTryScopeLoopsCallablesAndMoves5() {
+	Function<GPUFence()> factory = () => openFence(1);
+	factory(); // 2: error E0141: resource of type 'GPUFence' must be closed, stored, or returned
+}
+
+void soundnessCompoundConditionsTryScopeLoopsCallablesAndMoves6() { // 1: error E0141: 'f' must be closed before leaving this scope
+	Function<GPUFence()> factory = () => openFence(1);
+	var f = factory();
+}
+
+/// Bound method value on @closes method and function value on @closes parameter must be rejected.
+void soundnessCompoundConditionsTryScopeLoopsCallablesAndMoves7() {
+	var f = openFence(1);
+	var cb = f.close; // 12: error E0141: 'GPUFence.close' uses '@closes' and can't be a function value
+}
+
+@noThrow void adopt(@closes GPUFence f) {
+	f.close();
+}
+
+void soundnessCompoundConditionsTryScopeLoopsCallablesAndMoves8() {
+	var fn = adopt; // 11: error E0141: 'adopt' uses '@closes' and can't be a function value
+}
+
+/// Move transfer marks source closed, rejecting use-after-move and double-close.
+void soundnessCompoundConditionsTryScopeLoopsCallablesAndMoves9() {
+	var a = openFence(1);
+	var b = a;
+	b.close();
+	Console.print(a.tag()); // 16: error E0141: 'a' was already closed
+}
+
+void soundnessCompoundConditionsTryScopeLoopsCallablesAndMoves10() {
+	var a = openFence(1);
+	var b = a;
+	b.close();
+	a.close(); // 2: error E0141: 'a' was already closed
+}

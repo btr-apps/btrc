@@ -1,0 +1,68 @@
+//! Only the constructors of its own type set a `public const` field, and what a program has tested about one holds as long as its object.
+
+import Library.Testing.Test;
+
+class Row {
+	@range(min = 0) public const i64 length;
+	public i64 reads = 0;
+
+	public Row(i64 length) {
+		self.length = length < 0 ? 0 : length;
+	}
+
+	i64 getUnchecked(i64 index) {
+		return 40 + index;
+	}
+
+	@proven(index < length => getUnchecked) @inline public i64 operator [](i64 index) {
+		if (index < 0 || index >= self.length) {
+			throw IndexError(index, self.length);
+		}
+		return 0;
+	}
+
+	public void touch() {
+		self.reads += 1;
+	}
+}
+
+@test void aLengthThatAnotherPackageTestedHoldsAcrossCalls1() {
+	Test.prints(["348", "42", "0"]);
+	Row row = Row(8);
+	i64 sum = 0;
+	for (i64 i = 0; i < row.length; i += 1) {
+		sum += row[i];
+		row.touch();
+	}
+	Console.print(sum);
+	if (row.length > 2) {
+		row.touch();
+		Console.print(row[2]);
+	}
+	Console.print(row[7]);
+}
+
+struct Part {
+	@range(min = 0) public const i64 at;
+}
+
+@test void aStructKeepsTheRangeOfAConstFieldWhateverMakesIt() {
+	Test.prints(["0 3 5 true"]);
+	MemoryRange<Part> parts = MemoryRange.allocate(4);
+	parts[1] = Part(3);
+	Map<Part, i64> known = {Part(2): 5};
+	Console.print(f"{parts[0].at} {parts[1].at} {known[Part(2)]} {Part(1) == Part(1)}");
+}
+
+class Song {
+	@range(min = 0) public const i64 count;
+
+	public Song(@range(min = 0) i64 count) {
+		self.count = count;
+	}
+}
+
+@test void whatAConstructorGivesOneWithARangeIsProven() {
+	Test.prints(["4"]);
+	Console.print(Song(4).count);
+}

@@ -1,0 +1,35 @@
+//! An object that has to be closed is closed once on every way.
+
+class Port {
+	private bool isOpen = true;
+	public Port() {}
+	~Port() {
+		if (self.isOpen) {
+			self.close();
+		}
+		self.close(); // 3: error E0141: 'self' was already closed
+	}
+	@noThrow public void check() {
+		Console.print("check");
+	}
+	@closes @noThrow public void close() {
+		if (self.isOpen) {
+			Console.print("closed");
+		}
+		self.isOpen = false;
+	}
+}
+
+void aDestructorClosesItsOwnObjectOnce4() {
+	Port port = Port();
+	port.close();
+	Console.print("end");
+}
+
+class C {
+	@closes ~C() {} // 2: error E0122: '@closes' is for a function or a field of an object, or a parameter
+}
+
+void rejectsDoubleCloseUseAfterCloseBorrowedCloseAndMisuse11() {
+	var c = C();
+}
