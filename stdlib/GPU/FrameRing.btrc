@@ -131,6 +131,9 @@ class FrameRing {
 		if (nowNs != null && nowNs < 0) {
 			throw InvalidArgumentError("present timestamp must be non-negative");
 		}
+		if (self.resources.lacksContent(frame.textureId)) {
+			throw StateError("nothing was drawn into the frame to present: begin a render pass with it, or use GPUQueue.submitAndPresent, which fills it with zeros");
+		}
 	}
 
 	/// Notes that `frame` is on its way to the display. It's free again when the device reaches `submittedFence`.

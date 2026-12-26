@@ -49,7 +49,7 @@ struct D3D12StageSource {
 	void addNeeds(Vector<GPUBindingNeed> found, BindingStage stage) {
 		for b in self.shader.bindings {
 			// The size counts whole rows of 16 bytes, and the last one may be used only in part.
-			found.push(GPUBindingNeed(stage, b.slot, b.kind, b.readOnly, Math.max(b.byteSize - 15, 0), texture = b.texture));
+			found.push(GPUBindingNeed(stage, b.slot, b.kind, b.readOnly, Math.max(b.byteSize - 15, 0), texture = b.texture, samplers = b.samplers, compares = b.compares));
 		}
 	}
 }
@@ -284,7 +284,7 @@ struct D3D12CompiledVariant {
 class D3D12RenderPipelineEntry {
 	// It keeps everything that another variant is made from.
 	const D3D12_GRAPHICS_PIPELINE_STATE_DESC record;
-	Vector<D3D12CompiledVariant> compiled = [];
+	const Vector<D3D12CompiledVariant> compiled = [];
 	// The next variant to give up for a new one. The first is the pipeline's own.
 	i64 oldest = 1;
 	const D3D12Layout layout;

@@ -5,8 +5,8 @@
 //! and offsets and no device, so it is the same for Vulkan and Direct3D 12.
 //!
 //! It is a two-level segregated fit: free pieces are in lists by size, sixteen sizes for each power of two, with one
-//! bit for each list that has a piece. Placing and freeing take the same few steps however much there is, and all of
-//! its own memory is taken at the start.
+//! bit for each list that has a piece. Placing and freeing take the same few steps however much there is. Its two
+//! tables double when a program has more blocks or resources than ever before, and apart from that no call takes memory.
 //!
 //! What a backend does is the same for both.
 //!
@@ -55,22 +55,18 @@
 //!
 //! 1. It doesn't count a submission as finished because of the loss, or a readback would pass for complete. The resources
 //!    and their placements stay in the queue of retired resources. Closing a resource works as before.
-//! 2. It remembers the loss and makes no more resources: from then on, `openBlock` throws. It must not return false,
-//!    because the allocator takes that for a full heap, and the program is told that memory ran out.
+//! 2. It makes no more resources: `GPUDeviceLoss` remembers the loss, and the device refuses every later call.
 //! 3. The program closes the device, which goes as above. The wait ends, maybe with an error, and after that the GPU uses
 //!    nothing any more, so every resource goes, whatever its serial number. The driver still takes the calls that destroy
 //!    resources and give memory back, and Vulkan demands them before the device itself is destroyed.
 //! 4. A new device gets a new allocator. A placement of the old one names a block of the old device.
 //!
 //! In Vulkan, a kind is a memory type. A block that the CPU can see is mapped once, when it is opened, because Vulkan
-//! maps a piece of memory only once at a time. A buffer in it is at the address of the block plus `offset`. The loss is
-//! VK_ERROR_DEVICE_LOST from a submission, a fence or a wait. vkAllocateMemory doesn't return it, so `openBlock` looks at
-//! what the backend remembered. After the loss, mapped memory can still be written and read until its block is closed,
-//! but what is in it means nothing.
+//! maps a piece of memory only once at a time. A buffer in it is at the address of the block plus `offset`. After a loss,
+//! mapped memory can still be written and read until its block is closed, but what is in it means nothing.
 //!
 //!     class VkBlocks implements IGPUBlockSource {
 //!         public bool openBlock(i32 block, i32 kind, i64 bytes) {
-//!             if (self.deviceIsLost) { throw StateError("the Vulkan device was lost"); }
 //!             VkDeviceMemory? made = ... vkAllocateMemory, or null if that heap is full ...
 //!             self.memory[i64(block)] = made;
 //!             ... vkMapMemory for all of it, if the type is host visible ...
@@ -121,6 +117,12 @@ const i64 CLASS_BITS = 4;
 const i64 CLASS_MASK = 15;
 const i64 CLASS_ROWS = 44;
 const u32 ROW_BITS = 0xFFFF;
+
+/// How many blocks and pieces the tables have room for at first, and how many more one resource can need: a new block, and what is left
+/// free on both sides.
+const i64 FIRST_BLOCKS = 64;
+const i64 FIRST_PIECES = 4096;
+const i64 PIECES_AT_ONCE = 3;
 
 /// How many pieces of a size's own class are tried, before a class in which every piece is large enough.
 const i32 CLOSE_FITS = 8;
@@ -213,15 +215,13 @@ public class GPUMemoryAllocator {
 	i64 granularity;
 	i64 maxBlocks;
 	i64 openBlocks = 0;
-	i64 maxResources;
 	i64 resources = 0;
 
-	MemoryRange<MemoryPiece> pieces;
-	i64 piecesMade = 1;
+	// By their numbers. The first is none.
+	Vector<MemoryPiece> pieces;
 	i32 unusedPiece = 0;
 	// Block numbers that were given back, each with the next one, plus 1.
-	MemoryRange<i32> nextBlock;
-	i64 blocksMade = 0;
+	Vector<i32> nextBlock = Vector<i32>(FIRST_BLOCKS);
 	i32 unusedBlock = 0;
 
 	// The first piece of each size class, one bit for each class with a piece, and one for each row with a class.
@@ -231,10 +231,10 @@ public class GPUMemoryAllocator {
 
 	/// `blockBytes` has the preferred block size of each kind of memory, a power of two of 64 KB or more, or 0 for a kind
 	/// that isn't used. `granularity` is Vulkan's `bufferImageGranularity`. No more than `maxBlocks` pieces of memory are
-	/// taken from the device at a time, and no more than `maxResources` resources can exist.
-	public GPUMemoryAllocator(IGPUBlockSource source, Vector<i64> blockBytes, i64 granularity = 1, i64 maxBlocks = 1024, i64 maxResources = 65536) {
-		if (blockBytes.isEmpty || maxBlocks < 1 || maxBlocks > 1048576 || maxResources < 1 || maxResources > 268435456) {
-			throw InvalidArgumentError("GPUMemoryAllocator needs a kind of memory, and room for 1 to 1048576 blocks and 1 to 268435456 resources");
+	/// taken from the device at a time.
+	public GPUMemoryAllocator(IGPUBlockSource source, Vector<i64> blockBytes, i64 granularity = 1, i64 maxBlocks = 1024) {
+		if (blockBytes.isEmpty || maxBlocks < 1) {
+			throw InvalidArgumentError("GPUMemoryAllocator needs a kind of memory and room for a block");
 		}
 		if (!Bits.isPow2(u64(granularity)) || granularity > MIN_BLOCK_BYTES) {
 			throw InvalidArgumentError(f"a granularity of {granularity} isn't a power of two up to {MIN_BLOCK_BYTES}");
@@ -254,10 +254,9 @@ public class GPUMemoryAllocator {
 		self.kept = MemoryRange.allocate<i32>(kinds);
 		self.granularity = granularity;
 		self.maxBlocks = maxBlocks;
-		self.maxResources = maxResources;
-		// Between two free pieces there is a resource, so no block has more than one free piece more than resources.
-		self.pieces = MemoryRange.allocate<MemoryPiece>(1 + 2 * maxResources + maxBlocks);
-		self.nextBlock = MemoryRange.allocate<i32>(maxBlocks);
+		Vector<MemoryPiece> none = Vector<MemoryPiece>(FIRST_PIECES);
+		none.push(MemoryPiece(-1, 0, 0, 0, state = PieceState.Unused));
+		self.pieces = none;
 		self.classFirst = MemoryRange.allocate<i32>(kinds * (CLASS_ROWS << CLASS_BITS));
 		self.classBits = MemoryRange.allocate<u32>(kinds * CLASS_ROWS);
 		self.rowBits = MemoryRange.allocate<u64>(kinds);
@@ -282,9 +281,8 @@ public class GPUMemoryAllocator {
 		if (size <= 0 || size > MAX_BLOCK_BYTES || !Bits.isPow2(u64(alignment)) || alignment > MAX_BLOCK_BYTES) {
 			throw InvalidArgumentError(f"can't place {size} bytes at a multiple of {alignment}");
 		}
-		if (self.resources == self.maxResources) {
-			throw StateError(f"GPUMemoryAllocator was made for {self.maxResources} resources, and all of them exist");
-		}
+		// Taken before anything changes, so that a program without memory for it has lost nothing.
+		self.pieces.makeRoom(PIECES_AT_ONCE);
 		PieceState state = tiling == GPUMemoryTiling.Linear ? PieceState.Linear : PieceState.Optimal;
 		if (alone || size > self.blockBytes[i64(kind)] / 2) {
 			return self.placeAlone(kind, size, state);
@@ -446,8 +444,8 @@ public class GPUMemoryAllocator {
 			self.unusedBlock = self.nextBlock[i64(block)];
 			return block;
 		}
-		self.blocksMade += 1;
-		return i32(self.blocksMade - 1);
+		self.nextBlock.push(0);
+		return i32(self.nextBlock.length - 1);
 	}
 
 	private void giveBlockNumber(i32 block) {
@@ -542,7 +540,7 @@ public class GPUMemoryAllocator {
 
 	private bool release(GPUPlacement placement) {
 		i32 at = placement.piece;
-		if (at <= 0 || i64(at) >= self.piecesMade) {
+		if (at <= 0 || i64(at) >= self.pieces.length) {
 			return false;
 		}
 		MemoryPiece piece = self.pieces[i64(at)];
@@ -608,15 +606,14 @@ public class GPUMemoryAllocator {
 	/// Gives `piece` a number.
 	private i32 newPiece(MemoryPiece piece) {
 		i32 at = self.unusedPiece;
-		MemoryPiece made = piece;
-		if (at != 0) {
-			MemoryPiece old = self.pieces[i64(at)];
-			self.unusedPiece = old.next;
-			made.use = old.use;
-		} else {
-			at = i32(self.piecesMade);
-			self.piecesMade += 1;
+		if (at == 0) {
+			self.pieces.push(piece);
+			return i32(self.pieces.length - 1);
 		}
+		MemoryPiece old = self.pieces[i64(at)];
+		self.unusedPiece = old.next;
+		MemoryPiece made = piece;
+		made.use = old.use;
 		self.pieces[i64(at)] = made;
 		return at;
 	}

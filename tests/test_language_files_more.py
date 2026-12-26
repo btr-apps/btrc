@@ -811,7 +811,7 @@ class LanguageFilesMore(Case):
         from btrc.reader import LanguageError
         loaded = jobs.language({"language": str(ROOT / "spec"), "identity": "conv-test"})
         convs = conventions.load_conventions(loaded)
-        self.assertEqual(set(convs), {"c", "posix", "apple", "windows", "android", "web"})
+        self.assertEqual(set(convs), {"c", "posix", "apple", "windows", "android", "web", "wasi"})
         self.assertEqual(convs["apple"].reader, "c")
         self.assertEqual(convs["android"].reader, "java")
         self.assertEqual(convs["web"].reader, "idl")

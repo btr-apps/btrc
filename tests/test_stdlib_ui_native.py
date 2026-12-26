@@ -648,7 +648,7 @@ void main() {
 				i64 sc = Math.max(1, i64(Math.round(cap.backingScale)));
 				Color redPx = cap.colorAt(52 * sc, 52 * sc);
 				Color bgPx = cap.colorAt(390 * sc, 290 * sc);
-				Color expectedBg = themeColor(ThemeMode.Dark, Ink.Canvas);
+				Color expectedBg = be.colorOf(Ink.Canvas);
 				i64 nonBg = 0;
 				for (i64 y = 0; y < cap.height; y += 2) {
 					for (i64 x = 0; x < cap.width; x += 2) {
@@ -668,7 +668,8 @@ void main() {
 
 				// Audit #13: UISession.dispatchEvent SetTheme, Resize, and SetScale forward cleanly to AppKitBackend in lockstep.
 				bool evLight = ses.dispatchEvent(UISyntheticEvent.SetTheme(ThemeMode.Light));
-				bool sesLightOk = evLight && ses.themeMode == ThemeMode.Light && be.themeMode == ThemeMode.Light && be.shown.appearanceOf(root) == "NSAppearanceNameAqua" && be.shown.appearanceOf(surf) == "NSAppearanceNameAqua";
+				// What has a material of the system also has its vibrant appearance.
+				bool sesLightOk = evLight && ses.themeMode == ThemeMode.Light && be.themeMode == ThemeMode.Light && be.shown.appearanceOf(root) == "NSAppearanceNameAqua" && be.shown.appearanceOf(surf) == "NSAppearanceNameVibrantLight";
 				bool evHc = ses.dispatchEvent(UISyntheticEvent.SetTheme(ThemeMode.HighContrast));
 				string hcRootApp = be.shown.appearanceOf(root) || "";
 				string hcSurfApp = be.shown.appearanceOf(surf) || "";
@@ -855,7 +856,7 @@ void main() {
         cross_code = """
 import Library.Commands.{Command, Commands};
 import Library.Core.Collections.Handle;
-import Library.Core.Reactive.{State, StateList};
+import Library.Core.Reactive.{Background, State, StateList};
 import Library.Image.Image;
 import Library.UI.BitmapFont;
 import Library.Core.Math.Curve;
@@ -864,7 +865,7 @@ import Library.UI.Items.{Item, ItemLayout};
 import Library.UI.Layout.GridTrack;
 import Library.UI.FrameBuffer;
 import Library.UI.Services.Clipboard;
-import Library.UI.Services.{AppKitServices, FilePicker};
+import Library.UI.Services.FilePicker;
 import Library.UI.Services.Menu;
 import Library.UI.Services.TrayItem;
 import Library.UI.ThemeCatalog;
@@ -905,8 +906,7 @@ void main() {
 	}
 
 	FilePickerOptions opts = FilePickerOptions("Open");
-	AppKitPanel _o = AppKitPanels.toOpen(opts);
-	AppKitPanel _s = AppKitPanels.toSave(opts);
+	Run _asked = FilePicker.open(opts, (_picked) => {});
 
 	UISession ses = UISession.headless(128, 96, 120.0, ThemeMode.Dark, 1.0);
 	try {

@@ -123,7 +123,7 @@ class LiveWindow(unittest.TestCase):
             (package / f"{name}.btrc").write_text(text)
         stays = "focus name, name Wal, loud true, text at 120.0, songs at 400.0 from Song 20"
         run, printed, done = LiveRun(self, package, ROOT / "spec"), [f"first, {stays}"], ["start"]
-        run.until(lambda: run.events(), 1800)  # all of UI is built first
+        run.until(lambda: run.events())
         # Another text, a view more before the others, one less, and then the end.
         for old, new, said in (('UI.label("first")', 'UI.label("second")', "second"),
                                ("UI.column([\n", 'UI.column([\n\t\tUI.label("more"),\n', "more"),

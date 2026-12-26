@@ -19,7 +19,7 @@ const i64 D3D12_MOST_SAMPLERS = 2048;
 /// A heap of descriptors that shaders can reach. It hands out room and never takes any back. When it's full, a new heap
 /// takes its place, and every table is written again at its next use.
 class D3D12ShaderHeap {
-	ID3D12Device device;
+	const ID3D12Device device;
 	i32 type;
 	i64 capacity;
 	i64 most;
@@ -86,7 +86,7 @@ class D3D12TableSet {
 	const u32 parameter;
 	const GPUSetTable table;
 	// Where each table begins in the heap, by its number in `table`.
-	Vector<i64> starts = [];
+	const Vector<i64> starts = [];
 	i64 heapNumber = 0;
 
 	D3D12TableSet(Vector<DXILBinding> registers, u32 parameter) {

@@ -24,6 +24,7 @@ from btrc.build import LANGUAGE, build  # noqa: E402
 from btrc.lexer import CHARACTER, NAME, NUMBER, STRING, lex  # noqa: E402
 from btrc.tools import tool  # noqa: E402
 from manifests import manifest  # noqa: E402
+from patience import next_message  # noqa: E402
 
 TRACK = """//! Track: a drum track.
 
@@ -56,6 +57,8 @@ PLATFORM = '\n[[platform.modules]]\nmodule = "Drums.Far"\nos = ["windows"]\nfile
 TESTS = """import Drums.Track;
 import Library.Testing.Expect;
 
+class Node { public Node? next = null; }
+
 /// What a track does.
 class TrackTest {
 	@test void addsAll() {
@@ -64,6 +67,11 @@ class TrackTest {
 
 	@test void isWrong() {
 		Expect.equal(Track().sum(0), 7);
+	}
+
+	@test void leavesARing() {
+		Node node = Node();
+		node.next = node;
 	}
 }
 """
@@ -114,6 +122,7 @@ class Editor:
     """The editor's side: sends requests, and keeps what the server says without being asked."""
 
     def __init__(self, server: str, environment: dict[str, str]):
+        self.environment = environment
         self.process = subprocess.Popen([server], stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=environment)
         self.messages: queue.Queue = queue.Queue()
         self.errors: dict[str, list] = {}  # what each file shows now
@@ -133,8 +142,8 @@ class Editor:
         self.process.stdin.write(b"Content-Length: %d\r\n\r\n%s" % (len(body), body))
         self.process.stdin.flush()
 
-    def next(self, timeout: float = 600) -> tuple[float, dict]:
-        at, message = self.messages.get(timeout=timeout)
+    def next(self) -> tuple[float, dict]:
+        at, message = next_message(self.messages, self.environment)
         if message.get("method") == "textDocument/publishDiagnostics":
             self.errors[message["params"]["uri"]] = message["params"]["diagnostics"]
             self.versions[message["params"]["uri"]] = message["params"].get("version")
@@ -323,26 +332,33 @@ class EditorServer(unittest.TestCase):
             return editor.answer("workspace/executeCommand", {key: command[key] for key in ("command", "arguments")})
 
         found = marks("TrackTest")
-        good, wrong = found
-        self.assertEqual([*found], [(5, "TrackTest.TrackTest.addsAll"), (9, "TrackTest.TrackTest.isWrong")])
-        self.assertEqual([each["title"] for each in found.values()], ["Run", "Run"])
+        good, wrong, ring = found
+        self.assertEqual([*found], [(7, "TrackTest.TrackTest.addsAll"), (11, "TrackTest.TrackTest.isWrong"),
+                                    (15, "TrackTest.TrackTest.leavesARing")])
+        self.assertEqual([each["title"] for each in found.values()], ["Run"] * 3)
         ended = run("TrackTest", good)
         self.assertEqual((ended["passed"], ended["line"]), (True, 0), ended)
         said = [each["params"]["value"] for each in editor.requests if each["method"] == "$/progress"]
         self.assertEqual([each["message"] for each in said], ["builds Drum kit", "runs", "passed"])
         self.assertEqual(said[0]["title"], "TrackTest.TrackTest.addsAll")
-        self.assertEqual([each["title"] for each in marks("TrackTest").values()], ["\u2713 Run again", "Run"])
+        self.assertEqual([each["title"] for each in marks("TrackTest").values()], ["\u2713 Run again", "Run", "Run"])
+        ended = run("TrackTest", ring)  # which passes, and what is wrong is only in the program's errors
+        self.assertEqual((ended["passed"], ended["line"]), (False, 17), ended)
+        self.assertTrue(ended["output"].startswith("btrc: these objects are never freed"), ended)
         ended = run("TrackTest", wrong)
-        self.assertEqual((ended["passed"], ended["line"]), (False, 11), ended)
+        self.assertEqual((ended["passed"], ended["line"]), (False, 13), ended)
         self.assertIn("expected 7, got 6", ended["output"])
-        self.assertEqual([each["title"] for each in marks("TrackTest").values()], ["\u2713 Run again", "\u2717 Run again"])
-        [error] = editor.shown(self.uri("TrackTest"), bool)[1]
-        self.assertEqual(error["range"]["start"]["line"], 10)
-        self.assertIn("expected 7, got 6", error["message"])
+        self.assertEqual([each["title"][0] for each in marks("TrackTest").values()], ["\u2713", "\u2717", "\u2717"])
+        errors = editor.shown(self.uri("TrackTest"), lambda errors: len(errors) == 2)[1]
+        shown = {each["range"]["start"]["line"]: each["message"] for each in errors}
+        self.assertEqual([*sorted(shown)], [12, 16])
+        self.assertIn("expected 7, got 6", shown[12])
+        self.assertIn("never freed", shown[16])
         self.assertIn("workspace/codeLens/refresh", [each["method"] for each in editor.requests])
         self.change("TrackTest", 0, 0, 0, "\n")  # what failed moves with its line, and goes when that changes
-        [error] = editor.shown(self.uri("TrackTest"), lambda errors: errors and errors[0]["range"]["start"]["line"] == 11)[1]
-        self.change("TrackTest", 11, 2, 2, " ")
+        editor.shown(self.uri("TrackTest"), lambda errors: {each["range"]["start"]["line"] for each in errors} == {13, 17})
+        self.change("TrackTest", 13, 2, 2, " ")
+        self.change("TrackTest", 17, 2, 2, " ")
         editor.shown(self.uri("TrackTest"), lambda errors: errors == [])
         self.assertEqual({each["title"] for each in marks("TrackTest").values()}, {"Run"})
 
@@ -357,7 +373,10 @@ class EditorServer(unittest.TestCase):
             """What the program says and the server says of it, until all that is wanted has come."""
             said = []
             while not all(any(each in line for line in said) for each in wanted):
-                message = editor.next()[1]
+                try:
+                    message = editor.next()[1]
+                except AssertionError as error:
+                    raise AssertionError(f"{error}: {wanted} instead of {said}") from None
                 if message.get("method") == "$/progress":
                     said.append(message["params"]["value"].get("message", ""))
                 elif message.get("method") == "window/logMessage":
