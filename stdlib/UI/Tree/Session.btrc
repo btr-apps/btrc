@@ -234,11 +234,19 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 	}
 
 	/// Measures all texts and controls again and shows them in their new sizes, for a backend whose system has other ones now, such
-	/// as after a person has chosen larger text.
+	/// as after a person has chosen larger text. The colors and the look of a form are read again as well.
 	public void measureAgain() {
 		self.ensureOpen();
-		self.host.layout.forgetExtents();
-		changeAll(self.host, PROP_BIT_FONT_SIZE | PROP_BIT_LAYOUT);
+		self.host.layout.forgetTextScale();
+		changeAll(self.host, PROP_BIT_FONT | PROP_BIT_LAYOUT);
+		self.host.look.readAgain();
+	}
+
+	/// Shows the system's colors as they are now, for a backend whose person has chosen another accent color or more contrast. A switch
+	/// between light and dark is `SetTheme`.
+	public void readColorsAgain() {
+		self.ensureOpen();
+		self.host.look.readAgain();
 	}
 
 	/// Makes the views of all nodes again, for a backend that got another window from the system and has let go of the old views.

@@ -19,7 +19,7 @@ import Library.UI.Tree.NodeColors;
 import Library.UI.Tree.NodeHandlers;
 import Library.UI.Tree.NodeMenu;
 import Library.UI.Tree.NodeStorage;
-import Library.UI.Tree.SizeHandlers;
+import Library.UI.Tree.{SizeHandlers, SystemLook};
 import Library.UI.Tree.{ViewRenewal, ViewTree};
 import Library.UI.View.View;
 
@@ -37,7 +37,8 @@ public class ControlHost {
 	public f64 viewportHeight { get; private set; } = 0.0;
 	/// How many pixels a point has. What snaps to pixels in a binding reads it, and runs again on another display.
 	State<f64> pixels;
-	State<ThemeMode> activeTheme;
+	/// How the system looks, for a binding.
+	public const SystemLook look;
 	/// How many calls of `withQuiet` are running. While there is one, no input handler of the app is called.
 	public i64 quietDepth { get; private set; } = 0;
 	const FocusScopes focus = FocusScopes();
@@ -88,7 +89,7 @@ public class ControlHost {
 		self.backend = backend;
 		self.sink = HostReconcileSink(backend);
 		self.pixels = State(backingScale);
-		self.activeTheme = State(theme);
+		self.look = SystemLook(backend, theme);
 	}
 
 	public Handle<View> root {
@@ -113,9 +114,9 @@ public class ControlHost {
 
 	/// The theme. A binding that reads it runs again when it changes.
 	public ThemeMode themeMode {
-		get => self.activeTheme.value;
+		get => self.look.mode;
 		set {
-			self.activeTheme.value = value;
+			self.look.mode = value;
 		}
 	}
 
@@ -978,7 +979,7 @@ public class ControlHost {
 		}
 		Rect rect = self.layout.frame.rectOf(self.tree, handle) || Rect(0.0, 0.0, 0.0, 0.0);
 		ControlKind kind = self.tree.kindOf(handle);
-		return UIInspectNode(handle, self.tree.parentOf(handle), self.tree.tagOf(handle), kind, controlRole(kind), self.tree.titleOf(handle), self.tree.textOf(handle), self.tree.valueOf(handle), self.tree.isChecked(handle), self.tree.isEnabled(handle), self.tree.isVisible(handle), self.tree.isFocused(handle), rect, self.visibleChildCountOf(handle), self.tree.fontSizeOf(handle), foregroundShown(self.tree, self.activeTheme.peek(), handle), backgroundBehind(self.tree, self.activeTheme.peek(), handle), self.tree.zIndexOf(handle), self.tree.ariaLabelOf(handle), self.tree.placeholderOf(handle), self.tree.chosenOptionOf(handle), self.layout.textSizeOf(self.tree, handle));
+		return UIInspectNode(handle, self.tree.parentOf(handle), self.tree.tagOf(handle), kind, controlRole(kind), self.tree.titleOf(handle), self.tree.textOf(handle), self.tree.valueOf(handle), self.tree.isChecked(handle), self.tree.isEnabled(handle), self.tree.isVisible(handle), self.tree.isFocused(handle), rect, self.visibleChildCountOf(handle), self.tree.fontOf(handle).size, foregroundShown(self.tree, self.backend, handle), backgroundBehind(self.tree, self.backend, self.look.modeNow, handle), self.tree.zIndexOf(handle), self.tree.ariaLabelOf(handle), self.tree.placeholderOf(handle), self.tree.chosenOptionOf(handle), self.layout.textSizeOf(self.tree, handle));
 	}
 
 	/// Projects every visible node in solved Z-sorted topological order for `Library.Testing.UI`.

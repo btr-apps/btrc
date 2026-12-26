@@ -218,7 +218,7 @@ NSView? createNativeControlView(ControlKind kind, NSView? windowRoot) {
 				NSScrollView_setHasHorizontalScroller(sv, false);
 			}
 			return sv;
-		case ControlKind.Grid:
+		case ControlKind.Grid, ControlKind.Form, ControlKind.Section, ControlKind.Row:
 			return makeFlippedView("BtrcUiFlippedView");
 		case ControlKind.Surface:
 			return makeFlippedView("BtrcUiFlippedVisualEffectView");
@@ -383,8 +383,8 @@ void syncControlVisualProps(ViewTree tree, Handle<View> handle, ControlKind kind
 			}
 		}
 	}
-	if ((dirtyMask & PROP_BIT_FONT_SIZE) != 0 && (kind == ControlKind.Label || kind == ControlKind.Button || kind == ControlKind.TextField || kind == ControlKind.SearchField || kind == ControlKind.Picker || kind == ControlKind.SegmentedControl)) {
-		NSFont? font = NSFont_systemFontOfSize(tree.fontSizeOf(handle));
+	if ((dirtyMask & PROP_BIT_FONT) != 0 && (kind == ControlKind.Label || kind == ControlKind.Button || kind == ControlKind.TextField || kind == ControlKind.SearchField || kind == ControlKind.Picker || kind == ControlKind.SegmentedControl)) {
+		NSFont? font = NSFont_systemFontOfSize(tree.fontOf(handle).size);
 		if (font != null) {
 			NSControl_setFont(v, font);
 		}

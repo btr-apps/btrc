@@ -525,14 +525,14 @@ void main() {
 				ses.tree.setLocalPosition(lbl, 104.0, 64.0);
 				ses.tree.setPreferredSize(lbl, 140.0, 22.0);
 				ses.tree.setText(lbl, "Native AppKit");
-				ses.tree.setFontSize(lbl, 15.0);
+				ses.tree.setFont(lbl, TextFont(15.0));
 				ses.tree.setForeground(lbl, Color.hex(0xF0F4F8FF));
 
 				ses.tree.setLocalPosition(btn, 12.0, 104.0);
 				ses.tree.setPreferredSize(btn, 110.0, 32.0);
 				ses.tree.setTitle(btn, "Run");
 				ses.tree.setIcon(btn, IconKind.Play);
-				ses.tree.setFontSize(btn, 13.0);
+				ses.tree.setFont(btn, TextFont(13.0));
 
 				ses.tree.setLocalPosition(tf, 132.0, 104.0);
 				ses.tree.setPreferredSize(tf, 120.0, 26.0);
@@ -704,7 +704,7 @@ void main() {
 import Library.Commands.{Command, Commands};
 import Library.Core.Data.JSON;
 import Library.UI.Services.Clipboard;
-import Library.UI.Services.FilePicker;
+import Library.UI.Services.{AppKitServices, FilePicker};
 import Library.UI.Services.Menu;
 import Library.UI.Services.TrayItem;
 
@@ -805,9 +805,9 @@ void main() {
 	Vector<string> exts = [".png", "raw"];
 	FilePickerOptions openOpts = FilePickerOptions("Choose Photos", true, true, true, exts);
 	bool extNormalized = openOpts.allowedExtensions.length == 2 && openOpts.allowedExtensions[0] == "png";
-	FilePickerResult openRes = FilePicker.probeOpenPanel(openOpts);
+	AppKitPanel openRes = AppKitPanels.toOpen(openOpts);
 	FilePickerOptions saveOpts = FilePickerOptions("Export Image", true, false, false, exts, "render.png");
-	FilePickerResult saveRes = FilePicker.probeSavePanel(saveOpts);
+	AppKitPanel saveRes = AppKitPanels.toSave(saveOpts);
 	bool rejBadName = false;
 	bool rejBadDir = false;
 	bool rejBadExt = false;
@@ -816,8 +816,8 @@ void main() {
 	try { FilePickerOptions("T", true, false, false, null, "", "/tmp/../etc"); } catch (InvalidArgumentError _e) { rejBadDir = true; }
 	Vector<string> badExts = ["*.png"];
 	try { FilePickerOptions("T", true, false, false, badExts); } catch (InvalidArgumentError _e) { rejBadExt = true; }
-	try { FilePicker.probeOpenPanel(FilePickerOptions("T", false, false)); } catch (InvalidArgumentError _e) { rejNoChoice = true; }
-	bool pickerOk = extNormalized && openRes.accepted && openRes.firstPath == "Choose Photos" && saveRes.accepted && saveRes.firstPath == "render.png" && rejBadName && rejBadDir && rejBadExt && rejNoChoice;
+	try { AppKitPanels.toOpen(FilePickerOptions("T", false, false)); } catch (InvalidArgumentError _e) { rejNoChoice = true; }
+	bool pickerOk = extNormalized && openRes.isRight && openRes.title == "Choose Photos" && saveRes.isRight && saveRes.fileName == "render.png" && rejBadName && rejBadDir && rejBadExt && rejNoChoice;
 
 	Console.print(f"{clipOk}:{menuOk}:{trayOk}:{pickerOk}");
 }
@@ -863,7 +863,7 @@ import Library.UI.Items.{Item, ItemLayout};
 import Library.UI.Layout.GridTrack;
 import Library.UI.FrameBuffer;
 import Library.UI.Services.Clipboard;
-import Library.UI.Services.FilePicker;
+import Library.UI.Services.{AppKitServices, FilePicker};
 import Library.UI.Services.Menu;
 import Library.UI.Services.TrayItem;
 import Library.UI.ThemeCatalog;
@@ -904,8 +904,8 @@ void main() {
 	}
 
 	FilePickerOptions opts = FilePickerOptions("Open");
-	FilePickerResult _o = FilePicker.probeOpenPanel(opts);
-	FilePickerResult _s = FilePicker.probeSavePanel(opts);
+	AppKitPanel _o = AppKitPanels.toOpen(opts);
+	AppKitPanel _s = AppKitPanels.toSave(opts);
 
 	UISession ses = UISession.headless(128, 96, 120.0, ThemeMode.Dark, 1.0);
 	try {

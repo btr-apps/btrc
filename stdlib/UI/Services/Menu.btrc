@@ -20,7 +20,7 @@
 
 import Library.Commands.Command;
 import Library.Commands.Commands;
-import Library.UI.Services.PlatformServices;
+import Library.UI.Services.{FallbackServices, UIServices};
 
 /// A row of a menu: a command, a line between two sections, or a menu with rows of its own.
 struct MenuRow {
@@ -117,8 +117,8 @@ struct KeptMenu {
 
 /// A menu of commands. A click presses the command, as a click on a button does.
 public class Menu {
-	/// The system's menu, which a `TrayItem` and a `MenuBar` show too.
-	PlatformMenuPeer peer;
+	/// The system's menu, which a `TrayItem` and a `MenuBar` show too. Where the system has none, it's one that only the program can use.
+	IMenuPeer peer;
 	private const Commands commands;
 	private const @ui Function<Vector<Command>()>? refresh;
 	private Vector<KeptMenu> submenus = [];
@@ -134,27 +134,28 @@ public class Menu {
 	public Menu(string title, Vector<Command> shown, Commands commands, @ui Function<Vector<Command>()>? refresh = null) {
 		self.commands = commands;
 		self.refresh = refresh;
-		self.peer = PlatformMenuPeer(title, (name) => {
+		@ui Function<void(string)> press = (name) => {
 			if (@weak(self)?.canRun(name) == true) {
 				commands.press(name);
 			}
-		}, (name) => (@weak(self)?.canRun(name) == true, commands.isOn(name) == true));
+		};
+		self.peer = servicesOfProgram().newMenu(title, press, (name) => (@weak(self)?.canRun(name) == true, commands.isOn(name) == true)) || HiddenMenu(title, press);
 		if (refresh != null) {
-			self.peer.onUpdate = () => {
+			self.peer.beforeOpening(() => {
 				@weak(self)?.update();
-			};
+			});
 		}
 		self.setCommands(shown);
 	}
 
 	public string title { get => self.peer.title; }
 	/// How many rows there are, with the lines.
-	public i64 itemCount { get => self.peer.nativeItemCount; }
+	public i64 itemCount { get => self.peer.rowCount; }
 
 	/// Whether the row at `index` is a line between two sections.
 	public bool isSeparatorAt(i64 index) {
 		self.ensureOpen();
-		return self.peer.isSeparatorAt(index);
+		return self.peer.isLineAt(index);
 	}
 
 	private void ensureOpen() {
@@ -193,22 +194,22 @@ public class Menu {
 		self.ensureOpen();
 		self.changes += 1;
 		i64 change = self.changes;
-		var made = self.peer.newItems();
+		Vector<MenuEntry> entries = [];
 		Vector<KeptMenu> subs = [];
 		for row in rows {
 			Command? command = row.command;
 			if (command != null) {
-				made.addItem(command.name, command.label, command.shortcut, null);
+				entries.push(MenuEntry(command.name, command.label, command.shortcut));
 			} else if (row.title.isEmpty) {
-				made.addSeparator();
+				entries.push(MenuEntry());
 			} else {
 				Menu sub = Menu(row.title, [], self.commands);
 				sub.isInBar = self.isInBar;
-				PlatformMenuPeer subPeer = sub.peer;
+				IMenuPeer subPeer = sub.peer;
 				KeptMenu kept = KeptMenu(sub);
 				subs.push(kept);
 				kept.menu.setRows(row.rows);
-				made.addItem("", row.title, "", subPeer);
+				entries.push(MenuEntry(label = row.title, submenu = subPeer));
 			}
 		}
 		// Making them can run a destructor that closes this menu or gives it other rows. Those are newer than these.
@@ -217,7 +218,7 @@ public class Menu {
 		}
 		Vector<KeptMenu> oldSubs = self.submenus;
 		self.submenus = subs;
-		self.peer.show(made);
+		self.peer.show(entries);
 		for old in oldSubs {
 			old.menu.close();
 		}
@@ -232,7 +233,7 @@ public class Menu {
 	}
 
 	private bool click(string name) {
-		if (self.peer.triggerNativeItem(name)) {
+		if (self.peer.choose(name)) {
 			return true;
 		}
 		for kept in self.submenus {
@@ -271,9 +272,9 @@ public class MenuBar {
 		self.commands = commands;
 		self.root = Menu("MainMenu", [], commands);
 		self.root.isInBar = true;
-		self.root.peer.onUpdate = () => {
+		self.root.peer.beforeOpening(() => {
 			@weak(self)?.update();
-		};
+		});
 		self.update();
 	}
 
@@ -293,7 +294,7 @@ public class MenuBar {
 	/// Makes this the menu bar of the app: `NSApplication.mainMenu` on macOS.
 	public void install() {
 		self.ensureOpen();
-		self.root.peer.installAsMainMenu();
+		self.root.peer.installAsMenuBar();
 	}
 
 	/// Clicks the row of the command called `name`. False if no menu has it, if the command can't run now, or while the window
