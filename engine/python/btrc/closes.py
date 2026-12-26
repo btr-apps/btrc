@@ -51,6 +51,7 @@ class ClosesFlow:
         self.info = cache(lambda name: info_fn(checker, name) if name else (False, False))
         self.handlers: list[dict] = []
         self.loops: list[dict] = []
+        self.getters: dict[Core, tuple[dict, int]] = {}  # the function that gets a value, and as which parameter
 
     def join(self, envs: list[dict | None]) -> dict[Local, int] | None:
         live = [each for each in envs if each is not None]
@@ -351,6 +352,8 @@ class ClosesFlow:
         for p, v in zip(feat.parameters, node.values):
             if p.takes == "Arguments":
                 closed = [v[idx] for idx in fn.get("closes_params", ()) if idx < len(v)]
+                self.getters.update({releases.itself(self.checker.language, each): (fn, at)
+                                     for at, each in enumerate(v) if isinstance(each, Core)})
             elif p.takes == "Variable" and not p.has("declares") and isinstance(v, Local):
                 self.check_alive(env, v, node.word)
         recv = next((v for p, v in zip(feat.parameters, node.values)
@@ -378,8 +381,8 @@ class ClosesFlow:
             self.emit_exit("err", env, node.word)
         if self.info(node.type)[0] and (fn or feat.callable == "apply") and not feat.accessor:
             if not consume:
-                self.refuse(node.word, f"resource of type '{self.checker.language.spell(node.type)}' "
-                            f"must be closed, stored, or returned")
+                self.refuse(node.word, releases.unclosed(self.checker.language, node, self.tag,
+                                                         *self.getters.get(node, ({}, 0))))
             return OPEN
         return STORED
 
