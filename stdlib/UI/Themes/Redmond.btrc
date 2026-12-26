@@ -1,6 +1,7 @@
 //! Redmond: a gray window with lighter paper on it, controls that stand up through the light on their edge, and one accent.
 
 import Library.Core.Math.Curve;
+import Library.Fonts.Selawik.SelawikFamily;
 import Library.Image.Color;
 import Library.UI.{IconCatalog, ThemeCatalog};
 import Library.UI.Themes.{DrawnTheme, Glyph, Look, Move, Paint, Palette, Part, TextStyle};
@@ -104,7 +105,11 @@ public class Redmond extends DrawnTheme {
 	private const Move knob = Move.along(0.367, Curve.bezier(0.1, 0.9, 0.2, 1.0));
 	private const Move travel = Move.along(0.25, Curve.bezier(0.55, 0.55, 0.0, 1.0));
 
-	private const Typeface sans = Typeface("Selawik", onWindows = "Segoe UI Variable");
+	/// The free font has the widths of the one in Windows. Only its strong letters run a little wider, and more so in large texts.
+	private const Typeface sans = Typeface(selawik(), onWindows = "Segoe UI Variable", fits = [
+		Fit(400.0, 400.0), Fit(600.0, 600.0, -0.01, size = 14.0), Fit(600.0, 600.0, -0.011, size = 18.0), Fit(600.0, 600.0, -0.0114, size = 20.0),
+		Fit(600.0, 600.0, -0.012, size = 28.0), Fit(600.0, 600.0, -0.0149, size = 40.0),
+	]);
 
 	public Redmond() {
 		super();
