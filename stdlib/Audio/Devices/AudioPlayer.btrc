@@ -1,5 +1,6 @@
 //! AudioPlayer: plays a sound file of any length, for an app with a window.
 
+import Library.Audio.Devices.AudioBlock;
 import Library.Audio.Devices.AudioEngine;
 import Library.Audio.Devices.AudioStream;
 import Library.Audio.Devices.AudioStreamControls;
@@ -141,14 +142,25 @@ public class AudioPlayer {
 		}
 	}
 
-	/// The place that is heard now, without following it.
-	f64 currentPlace { get => self.place.peek(); }
+	/// The place that is heard now, without following it. After a jump it's the one that was asked for, until that is heard.
+	f64 currentPlace {
+		get {
+			AudioStreamTime? last = self.signals.lastPlace;
+			if (last == null || self.ended.peek() || self.rate.peek() == 0.0) {
+				return self.place.peek();
+			}
+			// The frame has not been heard yet: it's on its way through the device.
+			f64 ahead = f64(last.nanoseconds - Clock.monotonicNanos()) / 1000000000.0;
+			return Math.clamp(f64(last.frame) / self.rate.peek() - Math.max(ahead, 0.0), 0.0, self.length.peek());
+		}
+	}
 
-	/// The same for a view, which gets the next one by reading this one.
+	/// The same for a view, which is told of the next one because it has read this one.
 	f64 shownPlace {
 		get {
 			self.signals.ask();
-			return self.place.value;
+			f64 _told = self.place.value;
+			return self.currentPlace;
 		}
 	}
 
@@ -195,19 +207,11 @@ public class AudioPlayer {
 
 	private void showPlace() {
 		self.late.value = self.signals.lateCount;
-		if (self.signals.jumpOfPlace != self.signals.lastJump || self.ended.peek()) {
-			// The sound of an earlier jump, on its last way. The view still waits for an answer.
-			self.signals.ask();
-			return;
+		f64 heard = self.currentPlace;
+		if (heard == self.place.peek()) {
+			self.signals.ask(); // The view has nothing new to show, such as while the sound from before a jump goes on, and still waits.
 		}
-		// The frame has not been heard yet: it's on its way through the device.
-		f64 ahead = f64(self.signals.timeOfPlace - Clock.monotonicNanos()) / 1000000000.0;
-		f64 seconds = f64(self.signals.frameOfPlace) / self.rate.peek() - Math.max(ahead, 0.0);
-		f64 shown = Math.clamp(seconds, 0.0, self.length.peek());
-		if (shown == self.place.peek()) {
-			self.signals.ask();
-		}
-		self.place.value = shown;
+		self.place.value = heard;
 	}
 }
 

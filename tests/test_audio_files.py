@@ -322,6 +322,38 @@ void main() {
 """)
         self.assertEqual(lines, ["0 true", "25", "0 true", "10 false", "0 0"])
 
+    def test_who_reads_the_place_and_the_level_only_once_gets_what_is_heard_now(self):
+        lines = self.run_lines(PLAYING + """
+void main() {
+	string path = f"{Directory.makeTempDir()}/count.flac";
+	File.writeBytes(path, FLACCodec.encode(FLACAudio(48000, 24, [count(480000, 1)]), 4096));
+	VirtualAudioBackend devices = VirtualAudioBackend.simple(48000.0, 128);
+	AudioEngine audio = engineOf(devices);
+	AudioPlayer player = audio.openFile(path);
+	player.play();
+	until(devices, "sound", () => frameOf(last(devices, 0)) > 4800);
+	Function<void(string)> compare = (what) => {
+		i64 frame = frameOf(last(devices, 0));
+		bool isPlace = Math.abs(player.seconds.value - f64(frame) / 48000.0) < 0.02;
+		bool isLevel = Math.abs(player.sound.level - f64(last(devices, 0))) < 0.001;
+		Console.print(f"{what}: {isPlace} {isLevel}");
+	};
+	for (i64 round = 1; round <= 3; round += 1) {
+		// Nobody looks for a second and a half.
+		for (i64 i = 0; i < 150; i += 1) { devices.run(0.01); Clock.sleepNanos(1000000); }
+		compare(f"after {frameOf(last(devices, 0)) / 48000} s");
+	}
+	player.pause();
+	until(devices, "a pause", () => player.sound.state == AudioStreamState.Stopped);
+	f64 paused = player.seconds.value;
+	Clock.sleepNanos(150000000);
+	Console.print(f"{player.seconds.value == paused} {paused > 4.5} {player.sound.level}");
+	player.seconds.value = 2.0;
+	Console.print(player.seconds.value);
+}
+""")
+        self.assertEqual(lines, ["after 1 s: true true", "after 3 s: true true", "after 4 s: true true", "true true 0", "2"])
+
     def test_jumps_and_pauses_never_click(self):
         lines = self.run_lines(PLAYING + """
 void main() {

@@ -2,6 +2,7 @@
 
 import Library.Audio.Devices.AudioBlock;
 import Library.Audio.Devices.AudioRing;
+import Library.Audio.Devices.StreamProgress;
 import Library.Audio.Realtime.PlanSwitch;
 import Library.Core.Concurrency.{Atomic, Slot};
 import Library.Core.Time.Clock;
@@ -17,12 +18,12 @@ class PlaybackSignals {
 	private const Atomic<bool> over = Atomic<bool>(false);
 	private const Atomic<bool> reading = Atomic<bool>(false);
 	private const Atomic<i64> late = Atomic<i64>(0);
-	/// Whether the window has shown the last place and wants the next one. The audio thread writes the four below only then, so
-	/// that the main thread reads all of them from the same block.
+	/// Whether the window has shown the last place and wants to be told of the next one.
 	private const Atomic<bool> asked = Atomic<bool>(false);
+	/// The frame after the last block, and when it passes the speaker. The audio thread sets it for each block, and only then says
+	/// which jump it belongs to.
+	private const DeviceTime place = DeviceTime();
 	private const Atomic<i64> placeJump = Atomic<i64>(-1);
-	private const Atomic<i64> placeFrame = Atomic<i64>(0);
-	private const Atomic<i64> placeTime = Atomic<i64>(0);
 
 	PlaybackSignals() {}
 
@@ -62,23 +63,21 @@ class PlaybackSignals {
 		self.asked.set(true);
 	}
 
-	@noThrow @realtime @send bool isAsked { get => self.asked.get(); }
-
-	/// The frame that passes the speaker at `time`, for the jump that it belongs to.
-	@noThrow @realtime @send void setPlace(i64 jump, i64 frame, i64 time) {
-		self.placeJump.set(jump);
-		self.placeFrame.set(frame);
-		self.placeTime.set(time);
-		self.asked.set(false);
+	/// Whether the window wants to be told. It's told once.
+	@noThrow @realtime @send bool tryAnswer() {
+		return self.asked.trySet(true, false);
 	}
 
-	@noThrow @realtime @send bool isPlace(i64 jump, i64 frame) {
-		return self.placeJump.get() == jump && self.placeFrame.get() == frame;
+	/// Says that `frame` passes the speaker at `time`, and which jump it belongs to.
+	@dsp @send void setPlace(i64 jump, i64 frame, i64 time) {
+		self.place.set(frame, time);
+		self.placeJump.set(jump, MemoryOrder.SequentiallyConsistent);
 	}
 
-	@noThrow @realtime @send i64 jumpOfPlace { get => self.placeJump.get(); }
-	@noThrow @realtime @send i64 frameOfPlace { get => self.placeFrame.get(); }
-	@noThrow @realtime @send i64 timeOfPlace { get => self.placeTime.get(); }
+	/// The last place of the last jump, or `null` while nothing of that was heard. For the main thread, which is the only one that jumps.
+	@send AudioStreamTime? lastPlace {
+		get => self.placeJump.get(MemoryOrder.SequentiallyConsistent) == self.jump.get() ? self.place.get() : null;
+	}
 }
 
 /// Sound of a file from one frame on. The job that made it goes on writing, and the audio thread reads.
@@ -186,6 +185,9 @@ class FileCallback implements IAudioCallback {
 	/// When the last sample passes the speaker, or 0, and the jump whose end was told.
 	private i64 endTime = 0;
 	private i64 endTold = -1;
+	/// The place that the window knows.
+	private i64 jumpTold = -1;
+	private i64 frameTold = 0;
 
 	FileCallback(@exclusive PlanReader<FileSound> sounds, PlaybackSignals signals, f64 sampleRate, PlaybackCalls calls) {
 		self.sounds = sounds;
@@ -288,9 +290,12 @@ class FileCallback implements IAudioCallback {
 	@dsp private void tell(AudioBlock block, i64 jump, i64 frame, bool isOver) {
 		i64 now = Clock.monotonicNanos();
 		i64 time = (block.outputTime == 0 ? now : block.outputTime) + i64(f64(block.frames) * 1000000000.0 / block.sampleRate);
-		if (self.signals.isAsked && !self.signals.isPlace(jump, frame)) {
-			self.signals.setPlace(jump, frame, time);
-			if (!self.calls.tellPlace()) {
+		self.signals.setPlace(jump, frame, time);
+		if ((jump != self.jumpTold || frame != self.frameTold) && self.signals.tryAnswer()) {
+			if (self.calls.tellPlace()) {
+				self.jumpTold = jump;
+				self.frameTold = frame;
+			} else {
 				self.signals.ask();
 			}
 		}

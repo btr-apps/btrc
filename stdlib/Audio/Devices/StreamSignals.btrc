@@ -12,6 +12,9 @@ class StreamSignals {
 	private const Atomic<bool> asked = Atomic<bool>(false);
 	private const Atomic<f32> outputPeak = Atomic<f32>(0.0);
 	private const Atomic<f32> inputPeak = Atomic<f32>(0.0);
+	/// The loudest samples of the last block.
+	private const Atomic<f32> outputNow = Atomic<f32>(0.0);
+	private const Atomic<f32> inputNow = Atomic<f32>(0.0);
 
 	StreamSignals() {}
 
@@ -38,6 +41,15 @@ class StreamSignals {
 	/// The loudest samples since the levels before these.
 	@send f64 output { get => f64(self.outputPeak.get()); }
 	@send f64 input { get => f64(self.inputPeak.get()); }
+
+	/// The loudest samples of the last block, for somebody who hasn't asked before.
+	@send f64 lastOutput { get => f64(self.outputNow.get()); }
+	@send f64 lastInput { get => f64(self.inputNow.get()); }
+
+	@inline @dsp @send void noteBlock(f32 output, f32 input) {
+		self.outputNow.set(output);
+		self.inputNow.set(input);
+	}
 
 	@inline @dsp @send bool areLevels(f32 output, f32 input) {
 		return self.outputPeak.get() == output && self.inputPeak.get() == input;
@@ -68,8 +80,11 @@ class MeteredCallback implements IAudioCallback {
 
 	@dsp public void process(AudioBlock block) {
 		self.callback.process(block);
-		self.output = MeteredCallback.loudest(self.output, block.outputs, block.frames);
-		self.input = MeteredCallback.loudest(self.input, block.inputs, block.frames);
+		f32 output = MeteredCallback.loudest(block.outputs, block.frames);
+		f32 input = MeteredCallback.loudest(block.inputs, block.frames);
+		self.signals.noteBlock(output, input);
+		self.output = Math.max(self.output, output);
+		self.input = Math.max(self.input, input);
 		if (!self.signals.isAsked || self.signals.areLevels(self.output, self.input)) {
 			// The window shows them already.
 			self.output = 0.0;
@@ -86,8 +101,8 @@ class MeteredCallback implements IAudioCallback {
 		self.input = 0.0;
 	}
 
-	@dsp private static f32 loudest(f32 before, Vector<MemoryRange<f32>> channels, i64 frames) {
-		f32 loudest = before;
+	@dsp private static f32 loudest(Vector<MemoryRange<f32>> channels, i64 frames) {
+		f32 loudest = 0.0;
 		for (i64 c = 0; c < channels.length; c += 1) {
 			loudest = Math.max(loudest, peakOf(channels[c], frames));
 		}

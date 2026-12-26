@@ -6,6 +6,10 @@ import Library.Audio.Devices.AudioStreamStatus;
 import Library.Audio.Devices.EngineJobs;
 import Library.Audio.Devices.StreamSignals;
 import Library.Core.Reactive.{State, StateList};
+import Library.Core.Time.Clock;
+
+/// How long a level that a window was told of counts, in nanoseconds. That is several frames of a display.
+const i64 LEVEL_AGE = 100000000;
 
 /// A stream of an `AudioEngine`, for the main thread. Each call returns at once, and a job does what it says. A view that reads
 /// one of the values changes when it does.
@@ -20,6 +24,7 @@ public class AudioStreamControls {
 	private const State<bool> started = State(false);
 	private const State<f64> outputPeak = State(0.0);
 	private const State<f64> inputPeak = State(0.0);
+	private i64 levelTime = 0;
 	/// The devices that the app asked for last.
 	private AudioEndpoint? output;
 	private AudioEndpoint? input;
@@ -53,20 +58,16 @@ public class AudioStreamControls {
 	bool wantsToRun { get => self.started.peek(); }
 
 	/// The loudest sample that went to the output since the level before, from 0.0 to 1.0, or above that if it was too loud.
-	/// There is one for each frame of the window that reads it.
-	public f64 level {
-		get {
-			self.signals.ask();
-			return self.outputPeak.value;
-		}
-	}
+	/// There is one for each frame of the window that reads it. Who reads it only once gets the loudest sample of the last block.
+	public f64 level { get => self.levelNow(self.outputPeak, self.signals.lastOutput); }
 
 	/// The same for the input, before the callback had it.
-	public f64 inputLevel {
-		get {
-			self.signals.ask();
-			return self.inputPeak.value;
-		}
+	public f64 inputLevel { get => self.levelNow(self.inputPeak, self.signals.lastInput); }
+
+	private f64 levelNow(State<f64> told, f64 last) {
+		self.signals.ask();
+		f64 level = told.value;
+		return Clock.monotonicNanos() - self.levelTime < LEVEL_AGE ? level : last;
 	}
 
 	/// Starts the callback, now or as soon as the devices are open. The sound fades in over a few milliseconds.
@@ -141,6 +142,7 @@ public class AudioStreamControls {
 		self.shown.value = status;
 		if (status.state != AudioStreamState.Running) {
 			self.signals.setLevels(0.0, 0.0);
+			self.signals.noteBlock(0.0, 0.0);
 			self.outputPeak.value = 0.0;
 			self.inputPeak.value = 0.0;
 		}
@@ -151,6 +153,7 @@ public class AudioStreamControls {
 
 	void showLevels() {
 		if (self.shown.peek().state == AudioStreamState.Running) {
+			self.levelTime = Clock.monotonicNanos();
 			self.outputPeak.value = self.signals.output;
 			self.inputPeak.value = self.signals.input;
 		}
