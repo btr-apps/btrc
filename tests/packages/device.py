@@ -35,8 +35,9 @@ def build(here, package: Path) -> tuple[Path, dict[str, str]]:
         try:
             return here.built(now), left
         except RuntimeError as error:
-            wrong = {at[1]: at[0] for at in reversed([*ERROR.finditer(str(error))]) if (now / at[1]).is_file() and at[1] != "Main.btrc"}
-            if not wrong:
+            wrong = {at[1]: at[0] for at in reversed([*ERROR.finditer(str(error))])}
+            # An error in a library is none that leaving out a module of the tests may hide, and its file isn't in the copy.
+            if not wrong or any(each == "Main.btrc" or ".." in Path(each).parts or not (now / each).is_file() for each in wrong):
                 raise
         left |= wrong
         now = Path(os.environ.get("BTRC_DEVICES_STORE") or HOME) / "packages" / here.name / package.name

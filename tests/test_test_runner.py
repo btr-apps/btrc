@@ -240,6 +240,12 @@ class TestRunner(unittest.TestCase):
         code, lines = self.run_tests("Right", "multiplies")
         self.assertEqual((code, re.sub(" in .*", "", lines[-1])), (1, "0 passed, 0 failed,"))
 
+    def test_a_full_name_means_only_that_test(self):
+        code, lines = self.run_tests("Right", "Some.warns")  # and not Some.warnsAsItSays
+        self.assertEqual((code, re.sub(" in .*", "", lines[-1])), (1, "0 passed, 1 failed,"))
+        code, lines = self.run_tests("Right", "Some.warnsA")
+        self.assertEqual((code, re.sub(" in .*", "", lines[-1])), (0, "1 passed, 0 failed,"))
+
 
 if __name__ == "__main__":
     unittest.main()

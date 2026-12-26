@@ -2,6 +2,7 @@
 
 import Library.Core.Bytes.Hex;
 import Library.Core.Data.{JSON, JSONNode};
+import Library.Core.Time.Clock;
 import Library.Crypto.SHA256;
 import Library.System.{Directory, Env, File, Path};
 
@@ -84,8 +85,16 @@ class KeptResults {
 
 	void keep(string hash, string package, Vector<KnownTest> tests) {
 		string text = JSON.stringify(JSONValue.Array(tests.map((test) => test.toJSON())));
-		File.atomicWriteText(Path.join(self.programs, hash), text);
-		File.atomicWriteText(Path.join(self.packages, package), text);
+		KeptResults.put(Path.join(self.programs, hash), text);
+		KeptResults.put(Path.join(self.packages, package), text);
+	}
+
+	/// Puts a file in place of another in one step, for others that read it now. It doesn't wait for the disk as `File.atomicWriteText`
+	/// does, which takes minutes on a computer with a busy one: a file that a power failure damages counts as none.
+	private static void put(string path, string text) {
+		string made = f"{path}.{Clock.monotonicNanos()}";
+		File.writeText(made, text);
+		File.rename(made, path);
 	}
 
 	/// Deletes the results of programs that nobody has built for a month.
