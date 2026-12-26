@@ -1,0 +1,88 @@
+//! WebMIDIBackend: the MIDI devices of a page, through the Web MIDI API.
+//!
+//! A browser gives them to the page's thread alone, and only after a person has allowed it. It asks them as soon as the app opens an input or
+//! an output or reads the list of devices, and until the answer comes there is none. It passes no system exclusive messages, since a page
+//! would have to ask for more than an instrument needs.
+
+import Library.Audio.MIDIMessage;
+import Library.Audio.MIDIDevices.{MIDIBackend, MIDIDevice, WebMIDI};
+import Library.Core.Concurrency.{Atomic, ThreadBound};
+import Library.Interop.Web.PageThread;
+
+/// A port that is open, for the jobs.
+class WebMIDIConnection extends MIDIConnection {
+	private const ThreadBound<WebMIDI> midi;
+	private const i64 number;
+	private const Atomic<bool> hasRefused = Atomic<bool>(false);
+
+	WebMIDIConnection(ThreadBound<WebMIDI> midi, i64 number) {
+		super();
+		self.midi = midi;
+		self.number = number;
+	}
+
+	@send public override void send(MIDIMessage message) {
+		if (message.kind == MIDIKind.SystemExclusive) {
+			if (self.hasRefused.trySet(false, true)) {
+				Console.printError("a page can't send system exclusive messages");
+			}
+			return;
+		}
+		i64 number = self.number;
+		self.midi.tell((midi) => {
+			midi.value.send(number, message);
+		});
+	}
+
+	@send public override void cancel() {
+		i64 number = self.number;
+		self.midi.tell((midi) => {
+			midi.value.cancel(number);
+		});
+	}
+
+	@closes @noThrow @send public override void close() {
+		i64 number = self.number;
+		try {
+			self.midi.ask<bool>((midi) => {
+				midi.value.close(number);
+				return true;
+			});
+		} catch (IError isGone) {}
+	}
+}
+
+/// The devices of the browser. Everything of its own happens on the page's thread, which the jobs wait for.
+class WebMIDIBackend implements IMIDIBackend {
+	private const WebMIDIFacts facts;
+	private const ThreadBound<WebMIDI> midi;
+
+	WebMIDIBackend() {
+		WebMIDIFacts facts = WebMIDIFacts();
+		self.facts = facts;
+		self.midi = ThreadBound<WebMIDI>(PageThread(), () => WebMIDI(facts));
+	}
+
+	@exclusive public Vector<MIDIDevice> devices() {
+		return self.midi.ask<Vector<MIDIDevice>>((midi) => midi.value.devices());
+	}
+
+	public void listen(IMIDIChanges changes) {
+		self.midi.ask<bool>((midi) => {
+			midi.value.begin(changes);
+			return true;
+		});
+	}
+
+	public i64? lookPause { get => null; }
+
+	public bool keepsTime { get => self.facts.canTakeBack.get(); }
+
+	@exclusive public MIDIConnection openInput(MIDIDevice device, MIDISource source) {
+		return WebMIDIConnection(self.midi, self.midi.ask<i64>((midi) => midi.value.openInput(device, source)));
+	}
+
+	@exclusive public MIDIConnection openOutput(MIDIDevice device) {
+		return WebMIDIConnection(self.midi, self.midi.ask<i64>((midi) => midi.value.openOutput(device)));
+	}
+}
