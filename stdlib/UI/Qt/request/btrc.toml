@@ -62,6 +62,8 @@ symbols = [
 	"QFileDialog.QFileDialog(QWidget *, QString, QString, QString)", "QFileDialog.setAcceptMode", "QFileDialog.setFileMode",
 	"QFileDialog.setNameFilter", "QFileDialog.setDefaultSuffix", "QFileDialog.selectFile", "QFileDialog.filesSelected",
 	"QDialog.open", "QDialog.rejected",
+	"QMessageBox.QMessageBox(QWidget *)", "QMessageBox.setText", "QMessageBox.setInformativeText", "QMessageBox.addButton(QString, ButtonRole)",
+	"QMessageBox.setDefaultButton(QPushButton *)", "QMessageBox.setEscapeButton(QAbstractButton *)",
 	"QPainter.QPainter(QPaintDevice *)", "QPainter.save", "QPainter.restore", "QPainter.translate(QPointF)", "QPainter.rotate",
 	"QPainter.setRenderHint", "QPainter.setClipRect(QRectF, Qt::ClipOperation)", "QPainter.setFont", "QPainter.setPen(QPen)",
 	"QPainter.setPen(Qt::PenStyle) as setPenStyle", "QPainter.setBrush(QBrush)", "QPainter.setBrush(Qt::BrushStyle) as setBrushStyle",
@@ -76,6 +78,6 @@ symbols = [
 	"QFontMetrics.QFontMetrics(QFont)", "QFontMetrics.height", "QFontMetrics.leading", "QFontMetrics.fontDpi",
 	"QFontMetrics.horizontalAdvance(QString, int)", "QFontMetrics.boundingRect(QRect, int, QString, int, int *)",
 	"QFontMetrics.elidedText", "QFontMetricsF.QFontMetricsF(QFont)", "QFontMetricsF.horizontalAdvance(QString, int)",
-	"QIcon.QIcon()", "QIcon.isNull", "QIcon.fromTheme(QString)", "QIcon.paint(QPainter *, QRect, Qt::Alignment, Mode, State)",
+	"QIcon.QIcon()", "QIcon.QIcon(QPixmap)", "QPixmap.fromImage(QImage, Qt::ImageConversionFlags)", "QIcon.isNull", "QIcon.fromTheme(QString)", "QIcon.paint(QPainter *, QRect, Qt::Alignment, Mode, State)",
 	"QVariant.QVariant(QString)", "QRect", "QRectF", "QSize", "QPoint", "QPointF",
 ]
