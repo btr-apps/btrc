@@ -1,5 +1,6 @@
 //! btrc-dev: the commands `live`, `watch`, `debug` and `bundle` of `btrc-build`.
 
+import AppleApp.AppSignature;
 import BtrcDev.{Bundle, LiveSession};
 import EngineClient.{EngineClient, ProgramRun};
 import Library.Commands.{Command, CommandArguments, CommandLine};
@@ -160,7 +161,9 @@ i32 waitForDebugger(ChildProcess debugger, SignalListener signals) {
 	return 0;
 }
 
-/// Builds a package and copies what the build made into a folder. Returns whether there was nothing wrong.
+/// Builds a package and copies what the build made into a folder. Returns whether there was nothing wrong. An app for Linux is a folder and a
+/// .tar.gz. Unpacked into ~/.local with tar's --strip-components=1, it's among the apps of the desktop, and in any other folder a person
+/// starts the program in `bin`.
 bool bundle(CommandArguments args) {
 	string package = args.text("package");
 	string profile = args.text("profile");
@@ -173,7 +176,10 @@ bool bundle(CommandArguments args) {
 			return false;
 		}
 		string out = args.text("out");
-		writeBundle(built, package, profile, out.isEmpty ? Path.joinAll([package, "build", "bundle"]) : out);
+		string left = writeBundle(built, package, profile, out.isEmpty ? Path.joinAll([package, "build", "bundle"]) : out, Signer(args.text("identity"), args.text("provisioning")));
+		if (!left.isEmpty) {
+			Console.printError(left);
+		}
 		return true;
 	} finally {
 		engine.close();
@@ -212,6 +218,8 @@ i32 main(Vector<string> args) {
 	});
 	line.register(Command("bundle", description = "Builds a package, and copies the results into a folder with a list of them", parameters = [
 		package, option("profile", "release", "The target's profile"), processor, library, option("out", "", "The folder, build/bundle by itself"),
+		option("identity", "", "The name of the certificate in this Mac's keychain that signs an app for Apple's systems"),
+		option("provisioning", "", "Apple's file that lets an iPhone or an iPad run the app, whose name ends in .mobileprovision"),
 	]), (given) => {
 		result = bundle(given) ? 0 : 1;
 		return JSONValue.Null;

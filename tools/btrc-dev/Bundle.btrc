@@ -1,8 +1,13 @@
 //! Bundle: what a build has made, in a folder of its own that can be given to others.
 
+import AppFacts.AppFacts;
+import AppleApp.{AppFolder, AppSignature, MachProgram};
+import Library.Core.Bytes.Bytes;
 import Library.Core.Data.{JSON, JSONNode, TOML};
 import Library.Crypto.SHA256;
 import Library.System.{Directory, File, Path};
+import LinuxApp.LinuxFolder;
+import WindowsApp.WindowsFolder;
 
 /// The name under which a page asks for its program.
 const string PAGE_PROGRAM = "program.wasm";
@@ -14,6 +19,10 @@ const i64 WASM_HEADER = 8;
 const string WEB_TABLE = "web";
 const string MEMORY_KEY = "memory-megabytes";
 const i64 MEGABYTE = 1048576;
+
+/// What a program for Linux and one for Windows begin with.
+const u32 ELF = 0x7F454C46;
+const u16 WINDOWS = 0x4D5A;
 
 /// Reads a WebAssembly file from its start to its end.
 class WasmReader {
@@ -89,18 +98,71 @@ JSONValue describe(string name, const MemoryRange<u8> data) {
 	return JSONValue.Object({"name": JSONValue.Text(name), "sha256": JSONValue.Text(SHA256.hashHex(data)), "bytes": JSONValue.Int(data.length)});
 }
 
-/// Copies what the build `built` made into the folder `out`, and writes `bundle.json` there, which names each file with its size and
-/// its SHA-256. A program for the web is there with its page, `index.html`, so a web server only has to give out the folder.
-public void writeBundle(JSONNode built, string package, string profile, string out) {
-	Vector<string> sources = [];
-	if (!built["executable"].isNull) {
-		sources.push(built["executable"].text);
+/// What a system starts as an app.
+struct PackedApp {
+	/// The folder of the app.
+	const string folder;
+	/// What is left to do before the system starts it, or "".
+	const string left = "";
+	/// The same as one file, or "" where nobody gives an app on like that.
+	const string archive = "";
+}
+
+/// Makes an app in the folder `out` from `program` and the `libraries` beside it, or returns null if their system runs them as they are.
+/// Each system packs an app in its own way, and `app` has what it takes for that: the name, the icon and the files. An iPhone runs nothing
+/// but an app, and for the other systems the package says whether it's one. Android has a tool of its own, tools/android-package.
+PackedApp? packApp(AppFacts app, string program, Vector<string> libraries, string target, string out, Signer signer) {
+	MemoryRange<u8> made = File.readBytes(program);
+	string folder = Path.join(out, app.fileName);
+	if (isMachProgram(made)) {
+		return app.isApp || !readProgram(program).isOnMac ? PackedApp(f"{folder}.app", writeApp(app, program, libraries, f"{folder}.app", signer)) : null;
 	}
+	if (!app.isApp || made.length < 4 || target.startsWith("android")) {
+		return null;
+	}
+	if (Bytes.readU32BE(made, 0) == ELF) {
+		writeLinuxApp(app, program, libraries, folder);
+		string archive = f"{folder}.tar.gz";
+		string left = f"To have the app among those of the desktop, unpack {archive} into ~/.local with tar's --strip-components=1. Or start bin/{Path.fileName(program)} in its folder, wherever that is.";
+		return PackedApp(folder, left, archive);
+	}
+	if (Bytes.readU16BE(made, 0) == WINDOWS) {
+		string named = Path.join(out, folderNameOf(app));
+		writeWindowsApp(app, program, libraries, named);
+		return PackedApp(named, archive = f"{named}.zip");
+	}
+	return null;
+}
+
+/// Copies what the build `built` made into the folder `out`, and writes `bundle.json` there, which names each file with its size and
+/// its SHA-256. A program for the web is there with its page, `index.html`, so a web server only has to give out the folder. An app is there
+/// as its system starts it, with its name, its icon, its files and what it asks a person for. Returns what is left to do before the system
+/// starts it, or "".
+public string writeBundle(JSONNode built, string package, string profile, string out, Signer signer) {
+	Vector<string> sources = [];
 	for each in built["outputs"].items {
 		sources.push(each.text);
 	}
 	Directory.createAll(out);
 	Vector<JSONValue> files = [];
+	PackedApp? packed = null;
+	string target = built["target"].text;
+	if (!built["executable"].isNull) {
+		string program = built["executable"].text;
+		packed = packApp(AppFacts(package), program, sources, target, out, signer);
+		sources.insert(0, program);
+	}
+	if (packed != null) {
+		sources = [];
+		if (!packed.archive.isEmpty) {
+			files.push(describe(Path.fileName(packed.archive), File.readBytes(packed.archive)));
+		}
+		for entry in Directory.walk(packed.folder) {
+			if (entry.isFile) {
+				files.push(describe(Path.relativeTo(entry.path, out), File.readBytes(entry.path)));
+			}
+		}
+	}
 	for source in sources {
 		MemoryRange<u8> data = File.readBytes(source);
 		string page = source.endsWith(".wasm") ? pageOf(data) : "";
@@ -113,9 +175,9 @@ public void writeBundle(JSONNode built, string package, string profile, string o
 			files.push(describe("index.html", page.toBytes()));
 		}
 	}
-	string target = built["target"].text;
 	JSONValue bundle = JSONValue.Object({
 		"package": JSONValue.Text(Path.fileName(File.realPath(package))), "target": JSONValue.Text(target.isEmpty ? "default" : target), "profile": JSONValue.Text(profile), "outputs": JSONValue.Array(files),
 	});
 	File.writeText(Path.join(out, "bundle.json"), f"{JSON.stringify(bundle, sortKeys = true, indent = 2, escapeNonASCII = true)}\n");
+	return packed.left || "";
 }

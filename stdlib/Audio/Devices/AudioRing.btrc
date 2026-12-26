@@ -71,14 +71,16 @@ public class AudioRingWriter {
 		}
 	}
 
-	/// Puts in up to `frames` frames and returns how many had room. A channel that `channels` doesn't have is silent.
-	@dsp public i64 put(Vector<MemoryRange<f32>> channels, i64 frames) {
+	/// Puts in up to `frames` frames and returns how many had room. A channel that `channels` doesn't have is silent. `picks` says for
+	/// each channel of the ring which one of `channels` it gets; without it they have the same order.
+	@dsp public i64 put(Vector<MemoryRange<f32>> channels, i64 frames, const MemoryRange<i64>? picks = null) {
 		i64 count = Math.clamp(self.availableWrite, 0, Math.max(0, frames));
 		for (i64 i = 0; i < count; i += 1) {
 			for (i64 c = 0; c < self.channels; c += 1) {
 				f32 sample = 0.0;
-				if (c < channels.length) {
-					MemoryRange<f32> source = channels[c];
+				i64 from = picks == null ? c : pickOf(picks, c);
+				if (from >= 0 && from < channels.length) {
+					MemoryRange<f32> source = channels[from];
 					sample = i < source.length ? source[i] : 0.0;
 				}
 				self.samples.tryPush(sample);
@@ -89,6 +91,10 @@ public class AudioRingWriter {
 		}
 		return count;
 	}
+}
+
+@dsp i64 pickOf(const MemoryRange<i64> picks, i64 channel) {
+	return channel >= 0 && channel < picks.length ? picks[channel] : -1;
 }
 
 /// The end of an `AudioRing` that takes sound out.

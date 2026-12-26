@@ -1,0 +1,73 @@
+//! ProgramEnd: work that has to be done before the program is gone.
+//! ```btrc
+//! import Library.System.ProgramEnd;
+//!
+//! class Farewell implements IProgramEndWork {
+//! 	Farewell() {}
+//! 	@send public void run() { Console.print("goodbye"); }
+//! }
+//!
+//! void main() {
+//! 	ProgramEnd.call(Farewell());
+//! 	Console.print("hello");
+//! 	// => hello
+//! 	// => goodbye
+//! }
+//! ```
+
+import Library.Core.Concurrency.Mutex;
+import Library.System.ProgramEndCall;
+
+/// Something that has to be done before the program is gone.
+public interface IProgramEndWork {
+	/// Does it, on the thread that ends the program. An error is dropped.
+	@send void run();
+}
+
+/// The work that is still to be done.
+class EndingWork {
+	Vector<IProgramEndWork> waiting = [];
+	/// Whether the system calls `callAll` when the program ends.
+	bool isArmed = false;
+
+	EndingWork() {}
+}
+
+/// Does work when the program ends.
+public class ProgramEnd {
+	private static Mutex<EndingWork> all = Mutex<EndingWork>(EndingWork());
+
+	/// Runs `work` once when the program ends: after `main` has returned or something has ended the program with an exit
+	/// status, as a failed check does. The last work that was given is done first. It runs on the thread that ends the program,
+	/// while the other threads go on, and what `main` had is gone by then.
+	///
+	/// Nothing runs it when the program crashes or another one kills it. So iOS and Android end an app, and a browser a page.
+	/// Keep the work short, since the user has closed the program and may start it again at once.
+	@blocking(threadWait) @send public static void call(@exclusive IProgramEndWork work) {
+		MutexGuard<EndingWork> guard = ProgramEnd.all.lock();
+		if (!guard.value.isArmed) {
+			callAtProgramEnd();
+			guard.value.isArmed = true;
+		}
+		guard.value.waiting.push(work);
+	}
+
+	/// The work that is next, or `null` when all is done.
+	@blocking(threadWait) @send private static IProgramEndWork? takeNext() {
+		return ProgramEnd.all.lock().value.waiting.pop();
+	}
+
+	/// Does all of it.
+	@noThrow @blocking(threadWait) @send static void callAll() {
+		bool isDone = false;
+		while (!isDone) {
+			try {
+				IProgramEndWork? work = ProgramEnd.takeNext();
+				isDone = work == null;
+				if (work != null) {
+					work.run();
+				}
+			} catch (IError nobodyIsLeftToHearOfIt) {}
+		}
+	}
+}
