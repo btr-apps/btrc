@@ -1,0 +1,8 @@
+//! PlatformMIDI on Linux.
+
+import Library.Audio.MIDIDevices.{MIDIBackend, SequencerBackend};
+
+/// The system's own MIDI.
+@send IMIDIBackend createPlatformMIDIBackend() {
+	return SequencerBackend();
+}

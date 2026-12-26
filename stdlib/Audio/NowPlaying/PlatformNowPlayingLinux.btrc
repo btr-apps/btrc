@@ -1,0 +1,7 @@
+//! PlatformNowPlaying on Linux: the desktop finds the program as a player on D-Bus.
+
+import Library.Audio.NowPlaying.{BackgroundPlace, MPRISPlayer, NowPlayingSystem};
+
+INowPlayingSystem platformNowPlaying() {
+	return BackgroundPlace(() => MPRISPlayer());
+}

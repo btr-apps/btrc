@@ -2,7 +2,8 @@
 
 An edit asks processors for a state, and it lets go of processors and plans, whose destructors run then. All of that can be
 code of the program, so an edit can find its own mixer changed after it. The destructor of a state can't do that: the audio
-thread has the state, so the compiler refuses one that changes what threads share. Each test runs an edit again and again, and the
+thread has the state, so the compiler refuses one that changes what threads share. The one of a plan may end on any thread too, and
+publishes the next plan with what every thread may use. Each test runs an edit again and again, and the
 change comes in the first call of the program's code that the edit makes, then in the second, until it makes no more. After each
 run, everything that is still there is heard once, and nothing else is: each part of the sound is another power of two.
 
@@ -97,6 +98,7 @@ import Library.Audio.DSP.SignalGraph;
 import Library.Audio.DSP.IStereoSource;
 import Library.Audio.Realtime.PlanSwitch;
 import Library.Core.Collections.Handle;
+import Library.Core.Concurrency.Atomic;
 import Library.Core.Math.ParameterRange;
 """
 
@@ -420,10 +422,28 @@ void main() {
 
     def test_a_plan_that_is_published_while_another_one_is(self):
         self.none_wrong("""
+/// Publishes a plan in the call of the program's code that `left` counts down to. A plan can end on any thread, so every thread may
+/// use all of this.
+class Again {
+	private const PlanSwitch<Plan> plans;
+	public const Atomic<i64> left = Atomic<i64>(0);
+	public const Atomic<bool> isPublished = Atomic<bool>(false);
+	public Again(PlanSwitch<Plan> plans) { self.plans = plans; }
+	@send public void pass() {
+		if (self.left.get() > 0 && self.left.add(-1) == 1) {
+			self.isPublished.set(true);
+			self.plans.publish(Plan(3));
+		}
+	}
+}
 class Plan {
 	public const i64 number;
-	public Plan(i64 number) { self.number = number; }
-	~Plan() { Places.pass(); }
+	private const Again? again;
+	public Plan(i64 number, Again? again = null) {
+		self.number = number;
+		self.again = again;
+	}
+	~Plan() { self.again?.pass(); }
 }
 /// The number of the plan that the next block plays, or -1.
 i64 current(PlanReader<Plan> reader) {
@@ -433,24 +453,35 @@ i64 current(PlanReader<Plan> reader) {
 	reader.put(plan);
 	return number;
 }
-(Function<void()>, Function<void()>, Function<bool()>) run(bool isPlaying) {
-	PlanSwitch<Plan> plans = PlanSwitch<Plan>();
-	PlanReader<Plan> reader = plans.takeReader();
-	plans.publish(Plan(0));
-	// The first plan is either on its way back when the next edit comes, or it was never heard.
-	if (isPlaying) {
-		current(reader);
-		plans.publish(Plan(1));
-		current(reader);
-	}
-	Function<bool()> isRight = () => {
+/// How many places an edit has where the program's code can publish.
+i64 placesIn(bool isPlaying) {
+	for (i64 places = 0; places < 500; places += 1) {
+		PlanSwitch<Plan> plans = PlanSwitch<Plan>();
+		PlanReader<Plan> reader = plans.takeReader();
+		Again again = Again(plans);
+		plans.publish(Plan(0, again));
+		// The first plan is either on its way back when the next edit comes, or it was never heard.
+		if (isPlaying) {
+			current(reader);
+			plans.publish(Plan(1, again));
+			current(reader);
+		}
+		again.left.set(places + 1);
+		plans.publish(Plan(2, again));
+		again.left.set(0);
 		i64 now = current(reader);
 		plans.publish(Plan(4));
-		return (now == 2 || now == 3) && current(reader) == 4;
-	};
-	return (() => { plans.publish(Plan(2)); }, () => { plans.publish(Plan(3)); }, isRight);
+		i64 last = current(reader);
+		plans.freeReplaced(); // A plan has the switch, so none may stay in it.
+		if (!again.isPublished.get()) { return places; }
+		if (now != 2 && now != 3 || last != 4) {
+			Places.now.wrong += 1;
+			Console.print(f"call {places + 1} of the program while it plays {isPlaying}: {now} and then {last}");
+		}
+	}
+	return 500;
 }
-void main() { tell(Math.min(atEachPlace("heard", () => run(true)), atEachPlace("unheard", () => run(false)))); }
+void main() { tell(Math.min(placesIn(true), placesIn(false))); }
 """)
 
 
