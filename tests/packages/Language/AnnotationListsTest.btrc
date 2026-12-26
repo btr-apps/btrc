@@ -1,0 +1,69 @@
+//! Annotations written as one list say what they say one by one.
+
+import Library.Testing.Test;
+
+class CounterOfLists {
+	i64 count = 0;
+
+	public CounterOfLists() {}
+
+	@(requires(self.count >= (0)), noThrow) // the caller's rule
+	public void add(@(range(min = 1)) i64 step) {
+		self.count = self.count + step;
+	}
+
+	/// How many there are.
+	@(get, inline) public i64 value() {
+		return self.count;
+	}
+}
+
+@(dsp, inline) f32 halfOfLists(f32 value) {
+	return value * 0.5;
+}
+
+@(realtime) i64 oneOfLists() {
+	return 1;
+}
+
+@test void annotationsInLists() {
+	Test.prints(["2", "1.5", "1"]);
+	CounterOfLists counter = CounterOfLists();
+	counter.add(2);
+	Console.print(counter.value);
+	Console.print(halfOfLists(3.0));
+	Console.print(oneOfLists());
+}
+
+class CounterSeparate {
+	i64 count = 0;
+
+	public CounterSeparate() {}
+
+	@requires(self.count >= (0)) @noThrow // the caller's rule
+	public void add(@range(min = 1) i64 step) {
+		self.count = self.count + step;
+	}
+
+	/// How many there are.
+	@get @inline public i64 value() {
+		return self.count;
+	}
+}
+
+@dsp @inline f32 halfSeparate(f32 value) {
+	return value * 0.5;
+}
+
+@realtime i64 oneSeparate() {
+	return 1;
+}
+
+@test void theSameAnnotationsOneByOne() {
+	Test.prints(["2", "1.5", "1"]);
+	CounterSeparate counter = CounterSeparate();
+	counter.add(2);
+	Console.print(counter.value);
+	Console.print(halfSeparate(3.0));
+	Console.print(oneSeparate());
+}

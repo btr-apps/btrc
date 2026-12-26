@@ -1,0 +1,4 @@
+//! The names in a list of annotations have no sign of their own.
+
+@(@realtime) void f() { // 3: error E0001: expected a name, found '@realtime'
+}

@@ -1,0 +1,64 @@
+//! A value of another thread is taken whenever it comes: from an empty queue, before anybody can be woken, and while a function runs that has a loop of the
+//! system in it.
+
+import Library.Core.Concurrency.{Atomic, JobQueue, MainQueue};
+import Library.Core.Time.Clock;
+import Library.Testing.Test;
+import Library.UI.Tree.Values;
+import Library.UI.Virtual.LODRefinery;
+
+/// Takes the values like the loop of a system: only when it was woken.
+class Loop {
+	Atomic<i64> rings = Atomic<i64>(0);
+	i64 heard = 0;
+
+	Loop() {
+		Atomic<i64> rings = self.rings;
+		MainThread.wakeWith(() => { rings.add(1); });
+	}
+
+	/// Goes on until nobody wakes it, and returns how often it was woken.
+	i64 run() {
+		i64 before = self.heard;
+		while (self.heard < self.rings.get()) {
+			self.heard += 1;
+			if (!takeValues()) { self.rings.add(1); }
+		}
+		return self.heard - before;
+	}
+}
+
+@test void aValueIsTakenWheneverItComes() {
+	Test.prints(["none: false", "sent before: woken 1 times, 1 seen", "dialog opens", "dialog closes after 1, 1 seen", "after it 2 seen", "3 seen, left false", "2 of a budget of 64, then 0"]);
+	Vector<i64> seen = [];
+	MainQueue<i64> early = MainQueue<i64>((value) => { seen.push(value); });
+	Console.print(f"none: {early.takeOne()}");
+	early.sender.send(1);
+	Loop loop = Loop();
+	Console.print(f"sent before: woken {loop.run()} times, {seen.length} seen");
+
+	Vector<string> steps = [];
+	MainSender<i64> later = early.sender;
+	MainQueue<string> dialogs = MainQueue<string>((title) => {
+		steps.push(f"{title} opens");
+		later.send(2);
+		// The loop of the system while the dialog is open.
+		i64 woken = loop.run();
+		steps.push(f"{title} closes after {woken}, {seen.length} seen");
+	});
+	dialogs.sender.send("dialog");
+	i64 woken = loop.run();
+	steps.push(f"after it {seen.length} seen");
+	for step in steps { Console.print(step); }
+	early.sender.send(3);
+	loop.run();
+	Console.print(f"{seen.length} seen, left {MainThread.hasLeft()}");
+
+	LODRefinery<i64> refinery = LODRefinery<i64>(4, 4, 4, 4, JobGroup(2, 2), 0);
+	try {
+		for (i64 i = 0; i < 2; i += 1) { i64 item = i; refinery.requestRefine(item, LODStage.Full, item, () => item * 10); }
+		i64 applied = 0;
+		while (applied < 2) { applied += refinery.drainCompleted(64); Clock.sleepMillis(1); }
+		Console.print(f"{applied} of a budget of 64, then {refinery.drainCompleted(64)}");
+	} finally { refinery.close(); }
+}

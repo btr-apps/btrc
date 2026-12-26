@@ -1,0 +1,21 @@
+//! What a StateList needs besides its items.
+
+import Library.Core.Reactive.StateList;
+import Library.System.ProcessMetrics;
+import Library.Testing.Expect;
+
+const i64 ROWS = 131072;
+
+/// An item is a number of 8 bytes here. The rest is its key, its place and its last change, and spare room while the list grows.
+@test void aListTakesLittleMoreMemoryThanItsItems() {
+	Vector<i64> rows = [];
+	for (i64 i = 0; i < ROWS; i += 1) { rows.push(i); }
+	i64 before = ProcessMetrics.sample().rssBytes;
+	StateList<i64> list = StateList<i64>();
+	list.addAll(rows);
+	i64 filled = ProcessMetrics.sample().rssBytes;
+	for (i64 i = 0; i < ROWS / 4; i += 1) { list.insert(ROWS / 2 + i, i); }
+	i64 more = ProcessMetrics.sample().rssBytes;
+	Expect.isTrue((filled - before) / rows.length < 100, f"{(filled - before) / rows.length} bytes for each item");
+	Expect.isTrue((more - filled) / (list.length - rows.length) < 500, f"{(more - filled) / (list.length - rows.length)} bytes for each item that was inserted");
+}

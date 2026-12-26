@@ -1,0 +1,3 @@
+//! `const` is there once, also before a type that can begin with it.
+
+class Track { public const const MemoryRange<i64>? all = null; } // 28: error E0001: expected a type, found 'const'

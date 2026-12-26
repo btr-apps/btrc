@@ -1,0 +1,100 @@
+//! At rest, nothing wakes a window.
+
+import Library.Core.Reactive.State;
+import Library.Testing.Test;
+import Library.UI.Backends.DrawnUIBackend;
+import Library.UI.Tree.{Display, Session};
+import Library.UI.View.{UI, Window};
+
+/// A window on a display with 120 pictures a second, which gives a signal only after it was asked for one.
+class Shown {
+	const UISession session;
+	private const DrawnUIBackend backend;
+	private i64 answered = 0;
+
+	Shown(Window window) {
+		DrawnUIBackend backend = DrawnUIBackend(320, 200);
+		self.backend = backend;
+		self.session = UISession.withBackend(backend, 320.0, 200.0, 120.0);
+		window.mount(self.session.host);
+	}
+
+	/// Gives the signal at `at` if the session has asked, and returns whether it has.
+	bool refresh(i64 at) {
+		bool isAsked = self.backend.askedFrameCount > self.answered;
+		self.answered = self.backend.askedFrameCount;
+		if (isAsked) { self.session.showFrame(at); }
+		return isAsked;
+	}
+}
+
+class Clocked {
+	private const Shown first;
+	private const Shown other;
+	private i64 now = 0;
+
+	Clocked(Shown first, Shown other) {
+		self.first = first;
+		self.other = other;
+	}
+
+	/// How many pictures the two windows have in a second.
+	string second() {
+		i64 firsts = 0;
+		i64 others = 0;
+		for (i64 i = 0; i < 120; i += 1) {
+			self.now += 8333333;
+			firsts += self.first.refresh(self.now) ? 1 : 0;
+			others += self.other.refresh(self.now) ? 1 : 0;
+		}
+		return f"{firsts} and {others}";
+	}
+}
+
+/// Counts how often a binding has run.
+class Reads {
+	i64 count = 0;
+
+	Reads() {}
+
+	string show(i64 number) {
+		self.count += 1;
+		return f"{number}";
+	}
+}
+
+f64 shareOf(Display? display) {
+	return display == null ? 0.0 : f64(display.seenAt % 100) / 100.0;
+}
+
+@test void twoWindowsAtRestHaveNoPictures() {
+	Test.prints(["at rest: 0 and 0", "after a write: 0 and 0, read 2 times", "one moves: 120 and 0, the other has read 2 times", "at rest again: 0 and 0"]);
+	State<i64> number = State(0);
+	State<bool> isMoving = State(false);
+	Reads reads = Reads();
+	Window player = UI.window("Player", 320.0, 200.0);
+	State<Display?> display = State<Display?>(null);
+	player.body(UI.progress(isMoving.value ? shareOf(display.value) : 0.0));
+	Window list = UI.window("List", 320.0, 200.0);
+	list.body(UI.label(reads.show(number.value)));
+	Shown first = Shown(player);
+	Shown other = Shown(list);
+	Clocked both = Clocked(first, other);
+	display.value = first.session.display;
+	try {
+		both.second();
+		Console.print(f"at rest: {both.second()}");
+		number.value = 1;
+		both.second();
+		Console.print(f"after a write: {both.second()}, read {reads.count} times");
+		isMoving.value = true;
+		both.second();
+		Console.print(f"one moves: {both.second()}, the other has read {reads.count} times");
+		isMoving.value = false;
+		both.second();
+		Console.print(f"at rest again: {both.second()}");
+	} finally {
+		first.session.close();
+		other.session.close();
+	}
+}

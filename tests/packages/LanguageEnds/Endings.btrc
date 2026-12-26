@@ -1,0 +1,73 @@
+//! What ends a program: conditions that a caller breaks, errors that nobody catches, and fields that need each other.
+
+import Library.Core.Collections.{Deque, RangeMaximum, RingWindow};
+import Library.Core.Concurrency.Task;
+import Library.Core.Time.Clock;
+
+@requires(x > 0)
+i64 positive(i64 x) { return x; }
+
+@ensures(result > 10)
+i64 large(i64 x) { return x; }
+
+class Base { public i64 v; public Base(i64 v) { self.v = v; } }
+class Sub extends Base {
+	@requires(n > 0)
+	public Sub(i64 n) { super(i64(10) / n); }
+}
+
+class Custom implements IError {
+	@send public string message() { return "custom-boom"; }
+}
+
+// Only the method that replaces another one shows that these fields need each other, so it's found when the program runs.
+class Asked { public i64 value() { return 1; } }
+class AskA extends Asked { public override i64 value() { return A.all.length; } }
+class AskB extends Asked { public override i64 value() { return B.all.length; } }
+class A { public static Vector<i64> all = [Both.ask(AskB())]; }
+class B { public static Vector<i64> all = [Both.ask(AskA())]; }
+class Both { public static i64 ask(Asked one) { Clock.sleepMillis(20); return one.value(); } }
+
+/// Ends the program in the way that `name` says. It throws only what is to leave `main`.
+void endAs(string name) {
+	i64 below = i64(3) - 4;
+	switch (name) {
+		case "a precondition":
+			Console.print(positive(-1));
+		case "a postcondition":
+			Console.print(large(5));
+		case "a constructor's precondition":
+			Sub sub = Sub(0);
+			Console.print(sub.v);
+		case "the size of a RangeMaximum":
+			var made = RangeMaximum(below);
+			Console.print(made.length);
+		case "the size of a Deque":
+			var made = Deque<i64>(below);
+			Console.print(made.length);
+		case "the size of a RingWindow":
+			var made = RingWindow<i64>(below);
+			Console.print(made.length);
+		case "an error":
+			throw Error("kaboom");
+		case "an error with another one in its finally":
+			try {
+				throw Custom();
+			} finally {
+				try {
+					throw ArithmeticError("ignored");
+				} catch (ArithmeticError e) {
+					Console.print("inner-handled");
+				}
+			}
+		case "fields that need each other":
+			Task<i64> one = spawn(() => { return A.all.length; });
+			Task<i64> two = spawn(() => { return B.all.length; });
+			Console.print(f"{one.join() + two.join()}");
+		default:
+			throw InvalidArgumentError(f"there's no ending '{name}'");
+	}
+}
+
+/// The variable that names the ending when this program starts itself again.
+const string ENDING = "BTRC_TEST_ENDING";

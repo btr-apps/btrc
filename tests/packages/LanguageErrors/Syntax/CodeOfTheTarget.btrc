@@ -1,0 +1,6 @@
+//! Only the files of a target say which code it writes.
+
+@emit("41 + 1") // 7: error E0001: expected a type, found '"41 + 1"'
+i32 f() {
+	return 1;
+}
