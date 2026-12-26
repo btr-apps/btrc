@@ -61,7 +61,7 @@ public struct HTTPClientConfig {
 	public i64? verificationTimeUnix = null;
 	/// Whether to request OCSP stapling during TLS 1.3 handshakes.
 	public bool requestOCSPStapling = false;
-	/// The certificate and key shown to a server that asks for one (mutual TLS).
+	/// The certificate and key shown to a server that asks for one (mutual TLS). `TLSConfig.readIdentity` reads them from files.
 	public X509Identity? identity = null;
 	/// How long a whole request may take, in milliseconds (null for no limit): looking up the name, every redirect and the last byte of the
 	/// answer included. The limits below hold for single steps and never go beyond it.

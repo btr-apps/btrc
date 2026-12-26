@@ -67,13 +67,16 @@ class PlatformPoller {
 	private const Atomic<bool> isRung = Atomic<bool>(false);
 	/// For each place, the socket that it watches, or -1. The core of the poller sets that before it asks here for anything.
 	private const AtomicArray<i64> handles;
+	/// The core has the lock of a place while it asks here for anything, and this has it while it notes an answer and asks anew.
+	private const PlaceLocks locks;
 	/// For each place, how its question stands, and the memory that the system writes to until it has answered.
 	private const AtomicArray<i64> asked;
 	private const MemoryRange<u64> memory;
 
-	PlatformPoller(AtomicArray<i64> handles) {
+	PlatformPoller(AtomicArray<i64> handles, PlaceLocks locks) {
 		i64 capacity = handles.length;
 		self.handles = handles;
+		self.locks = locks;
 		self.asked = AtomicArray<i64>(capacity, 0);
 		self.memory = MemoryRange.allocate<u64>(capacity * ASK_WORDS);
 		Vector<WinHandle> drivers = [openDriver()];
@@ -259,13 +262,22 @@ class PlatformPoller {
 				continue;
 			}
 			i64 place = i64(raw[i].Context) - 1;
-			var (use, heard) = self.answered(place, i32(raw[i].Status & 0xFFFFFFFF));
+			var (use, heard) = self.answeredAlone(place, i32(raw[i].Status & 0xFFFFFFFF));
 			if (heard != 0) {
 				into[kept] = PollEvent(u32(place), use, heard);
 				kept += 1;
 			}
 		}
 		return (kept, woken);
+	}
+
+	@send private (u32, i64) answeredAlone(i64 place, i32 status) {
+		self.locks.lock(place);
+		try {
+			return self.answered(place, status);
+		} finally {
+			self.locks.unlock(place);
+		}
 	}
 
 	/// Notes that the question of a place was answered. Returns what is to be told, and for which use of the place.
