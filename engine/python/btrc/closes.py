@@ -101,12 +101,6 @@ class ClosesFlow:
         if loc is not None and loc.borrowed and loc not in self.closes_params:
             self.refuse(word, f"'{loc.text}' is borrowed: mark parameter '{loc.text}' with '{self.tag}'")
 
-    def check_kept(self, env: dict[Local, int], loc: Local | None, word: Word) -> None:
-        """A lambda takes no obligation, and could close the object a second time."""
-        self.check_alive(env, loc, word)
-        if env.get(loc) in (*UNCLOSED, LENT):
-            self.refuse(word, f"'{loc.text}' must be closed here, not captured while open")
-
     def run(self, declaration: Core) -> bool:
         """Follows the code of a function. Whether this is one: what a closure runs isn't."""
         self.declaration = declaration
@@ -287,10 +281,12 @@ class ClosesFlow:
                 for call, at in given or ():
                     self.checker.lent.append((call, at, node.word, f"'{loc.text}' must be closed here, but "
                                               f"'{releases.called(call)['name']}' can keep the closure that has it"))
-                if given is None:
-                    self.check_kept(env, loc, node.word)
-                else:
+                if given is not None:
                     lent[loc] = LENT
+                    continue
+                self.check_alive(env, loc, node.word)
+                if env.get(loc) in (*UNCLOSED, LENT):  # the closure could close the object a second time
+                    self.refuse(node.word, f"'{loc.text}' must be closed here, not captured while open")
             inner = ClosesFlow(self.checker, [], self.info_fn, self.tag)
             inner.declaration = self.declaration
             if (after := inner.stmt(marked(node, "body"), lent, [])) is not None:

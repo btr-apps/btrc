@@ -347,9 +347,9 @@ FieldDeclaration uninitializedField<T>(Type<T> type, @declares Field<T> name);
 /// The constructor, named after its class. `Counter(5)` makes a new object and runs this on it.
 ///
 /// In a class that extends another, it starts with a call of the parent's constructor, and
-/// without one it calls that with no arguments. Until that call returns, the object is an object
-/// of the parent class: a method called on it runs the parent's code, never an override here that
-/// would read fields which aren't set yet.
+/// without one it calls that with no arguments. Until all fields of this class are set, the object
+/// is an object of the parent class: a method that other code calls on it runs the parent's code,
+/// never an override here that would read fields which aren't set yet.
 ///
 /// ```btrc
 /// class Clip { public string name; public Clip(string name) { self.name = name; } }
