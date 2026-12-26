@@ -147,15 +147,16 @@ class DomLook {
 		}
 	}
 
-	/// The room and the corners of the system that the browser runs on. A row is high enough for a finger, or for a large text.
+	/// The room and the corners of the system that the browser runs on. A row is high enough for a finger, or for a large text. The color of
+	/// a selected row has round corners, so it stays off the sides of its list.
 	ViewLook view {
 		get {
 			f64 line = lineHeightOf(self.sizeOf(TextFont.of(Font.Body))) + ROOM_OF_ROW;
 			if (self.isTouch) {
 				f64 finger = self.isApple ? 44.0 : 48.0;
-				return ViewLook(padding = 16.0, toolbarInsets = Insets.symmetric(16.0, 8.0), smallCorner = 8.0, mediumCorner = 12.0, largeCorner = 20.0, rowHeight = Math.max(finger, line), sheetsBelow = WIDE_PAGE, dimming = DIMMING, openerWidth = finger, barRoom = self.barRoom);
+				return ViewLook(padding = 16.0, toolbarInsets = Insets.symmetric(16.0, 8.0), smallCorner = 8.0, mediumCorner = 12.0, largeCorner = 20.0, rowHeight = Math.max(finger, line), sheetsBelow = WIDE_PAGE, dimming = DIMMING, openerWidth = finger, barRoom = self.barRoom, selectionMargin = SELECTION_MARGIN, questionFont = Font.Headline);
 			}
-			return ViewLook(padding = 16.0, toolbarInsets = Insets.symmetric(12.0, 8.0), mediumCorner = 10.0, rowHeight = Math.max(32.0, line), sheetsBelow = WIDE_PAGE_WITH_MOUSE, dimming = DIMMING, barRoom = self.barRoom);
+			return ViewLook(padding = 16.0, toolbarInsets = Insets.symmetric(12.0, 8.0), mediumCorner = 10.0, rowHeight = Math.max(32.0, line), sheetsBelow = WIDE_PAGE_WITH_MOUSE, dimming = DIMMING, barRoom = self.barRoom, selectionMargin = SELECTION_MARGIN, questionFont = Font.Headline);
 		}
 	}
 
@@ -177,6 +178,8 @@ const f64 WIDE_PAGE_WITH_MOUSE = 480.0;
 const f64 ROOM_OF_ROW = 12.0;
 /// How dark a page gets behind a dialog or a sheet.
 const f64 DIMMING = 0.3;
+/// How far the color of a selected row is from the sides of its list.
+const f64 SELECTION_MARGIN = 8.0;
 
 /// The color that a browser writes as `rgb(12, 92, 214)`, `rgba(0, 0, 0, 0.5)` or `color(srgb 0.1 0.2 0.3 / 0.5)`.
 Color colorIn(string text) {
