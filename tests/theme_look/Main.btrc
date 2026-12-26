@@ -16,7 +16,7 @@ import Library.System.File;
 import Library.UI.{ControlCatalog, FrameBuffer, ThemeCatalog};
 import Library.UI.Drawn.DrawnBackend;
 import Library.UI.Layout.LayoutFrame;
-import Library.UI.Themes.{Cupertino, DrawnTheme, MountainView, Redmond, SoMa, TextSetter};
+import Library.UI.Themes.{Cupertino, DesignDistrict, DrawnTheme, MountainView, Redmond, SoMa, TextSetter};
 import Library.UI.Tree.Session;
 import Library.UI.View.{UI, View, Window};
 import ThemeLook.Film;
@@ -65,6 +65,8 @@ DrawnTheme themeNamed(string name) {
 	switch (name) {
 		case "Cupertino":
 			return Cupertino();
+		case "DesignDistrict":
+			return DesignDistrict();
 		case "Redmond":
 			return Redmond();
 		case "SoMa":

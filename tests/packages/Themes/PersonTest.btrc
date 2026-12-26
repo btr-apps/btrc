@@ -6,7 +6,7 @@ import Library.Testing.{Expect, Test};
 import Library.UI.Backends.DrawnUIBackend;
 import Library.UI.{Person, ThemeCatalog};
 import Library.UI.Motion.Spring;
-import Library.UI.Themes.{Appearance, DrawnTheme, Legibility, Look, MountainView, Move, Paint, Part, Redmond, SeenColor, SoMa, TextStyle};
+import Library.UI.Themes.{Appearance, DesignDistrict, DrawnTheme, Legibility, Look, MountainView, Move, Paint, Part, Redmond, SeenColor, SoMa, TextStyle};
 
 /// Glass bars, a shadow and a swing for everything, and a gray text that can't be read on a hovered plain button.
 class Loud extends DrawnTheme {
@@ -53,7 +53,7 @@ string shown(Look look) {
 		"#000000, text #78C8FF, line #78C8FF 1, ring 0, corner 9, shadows 0, 1 of 1 at 0",
 		"#78C8FF, text #000000, line #78C8FF 1, ring 2, corner 9, shadows 0, 1 of 1 at 0",
 		"#000000, text #E2E8F2, line #E2E8F2 1, ring 0, corner 9, shadows 0, 1 of 1 at 0",
-		"#000000, text #FFFFFF, line #FFFFFF 1, ring 0, corner 12, shadows 0, 1 of 1 at 0"
+		"#000000, text #FFFFFF, line #FFFFFF 1, ring 0, corner 12, shadows 0, 1 of 1 at 0",
 	]);
 	Loud theme = Loud();
 	Appearance seen = Appearance(theme, Person(moreContrast = true), DrawnUIBackend(100, 100, ThemeMode.HighContrast));
@@ -79,7 +79,7 @@ string shown(Look look) {
 		"a form 0.4 and 0, a color 0.25, a fade 0",
 		"a card comes from 0.5 0.8 20, and 0 1 0",
 		"#FFFFFF80 glass, text #FFFFFFCC, line #00000000 0, ring 0, corner 12, shadows 1, 1 of 1 at 0",
-		"#F0F0F0, text #FFFFFFCC, line #00000000 0, ring 0, corner 12, shadows 1, 1 of 1 at 0"
+		"#F0F0F0, text #FFFFFFCC, line #00000000 0, ring 0, corner 12, shadows 1, 1 of 1 at 0",
 	]);
 	Loud theme = Loud();
 	Part part = theme.part(Piece.Button, 120.0);
@@ -100,7 +100,7 @@ string shown(Look look) {
 @test void aTextThatCantBeReadIsNamedWithItsState() {
 	Test.prints([
 		"Piece.Button Role.Plain, Scale.Regular, hovered in Place.Window, ThemeMode.Light: the text #909090 has a contrast of 2.8 to #F1F1F2, and needs 4.5. #6C6C6C has it",
-		"#000000 #92B4D6 #5686D6"
+		"#000000 #92B4D6 #5686D6",
 	]);
 	Legibility found = Legibility(Loud());
 	Unreadable? gray = null;
@@ -114,8 +114,8 @@ string shown(Look look) {
 }
 
 @test void everyThemeCanBeRead() {
-	Vector<DrawnTheme> themes = [DrawnTheme(), SoMa(), MountainView(), Redmond()];
-	Vector<string> names = ["the plain one", "SoMa", "MountainView", "Redmond"];
+	Vector<DrawnTheme> themes = [DrawnTheme(), SoMa(), MountainView(), Redmond(), DesignDistrict()];
+	Vector<string> names = ["the plain one", "SoMa", "MountainView", "Redmond", "DesignDistrict"];
 	Vector<string> wrong = [];
 	for (i64 i = 0; i < themes.length; i += 1) {
 		Legibility found = Legibility(themes[i]);

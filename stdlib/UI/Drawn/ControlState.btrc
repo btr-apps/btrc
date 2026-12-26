@@ -49,6 +49,8 @@ struct Touch {
 	/// The node that a press at the pointer would be for, and the one that is pressed.
 	const Handle<View> hovered = Handle();
 	const Handle<View> pressed = Handle();
+	/// The control whose menu is open.
+	const Handle<View> opened = Handle();
 	const bool isFinger = false;
 	const bool isActive = true;
 }
@@ -70,6 +72,7 @@ Part stateOf(ControlHost host, Handle<View> node, DrawnTheme theme, Person perso
 	part.isEnabled = tree.isEnabled(node);
 	part.isHovered = touch.hovered == node && part.isEnabled;
 	part.isPressed = touch.pressed == node && part.isEnabled;
+	part.isOpen = touch.opened == node && !node.isNone;
 	part.isFocused = tree.showsFocus(node) || tree.isFocused(node) && controlHoldsText(tree.kindOf(node));
 	part.isFocusFromKeys = tree.showsFocus(node);
 	part.isOn = tree.isChecked(node);
@@ -194,4 +197,18 @@ Role roleOf(ViewTree tree, Handle<View> node, Place place) {
 		return Role.Main;
 	}
 	return place == Place.Bar || place == Place.Sidebar || tree.kindOf(node) == ControlKind.Disclosure ? Role.Quiet : Role.Plain;
+}
+
+/// Whether `piece` moves to its new place, now that `part` is what `before` was.
+bool isGliding(Piece piece, Part before, Part part) {
+	switch (piece) {
+		case Piece.SwitchThumb, Piece.SliderThumb, Piece.SliderFill, Piece.ProgressFill:
+			return before.isOn != part.isOn || before.value != part.value;
+		case Piece.Button:
+			// One that the layout has made larger is that large at once.
+			bool isOther = before.isPressed != part.isPressed || before.isPressedBefore != part.isPressedBefore || before.isPressedAfter != part.isPressedAfter;
+			return isOther && before.width == part.width && before.height == part.height;
+		default:
+			return false;
+	}
 }

@@ -1,0 +1,34 @@
+//! Pose: where a solid is in its model, and which way it's turned.
+
+import Library.Geometry.Quaternion;
+
+/// A place and a turn. A solid is made around its own middle, with its front to the viewer, and a pose puts it into the model.
+public struct Pose {
+	public const f32x3 place;
+	public const Quaternion turn;
+
+	public Pose(f32x3 place, Quaternion turn = Quaternion.identity()) {
+		self.place = place;
+		self.turn = turn;
+	}
+
+	public static Pose at(f32 x, f32 y, f32 z) {
+		return Pose(f32x3(x, y, z));
+	}
+
+	/// The front looks up, so an outline lies flat: a record on its player.
+	public static Pose flat(f32 x, f32 y, f32 z) {
+		return Pose(f32x3(x, y, z), Quaternion.fromAxisAngle(f32x3(1.0, 0.0, 0.0), f32(-Math.pi() / 2.0)));
+	}
+
+	/// The same pose after a turn by `angle` around an axis through `pivot`.
+	public Pose turned(f32x3 pivot, f32x3 axis, f32 angle) {
+		Quaternion more = Quaternion.fromAxisAngle(axis, angle);
+		return Pose(more.rotate(self.place - pivot) + pivot, more * self.turn);
+	}
+
+	/// Where a point of the solid is in the model.
+	public f32x3 point(f32x3 local) {
+		return self.turn.rotate(local) + self.place;
+	}
+}
