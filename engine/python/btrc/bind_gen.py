@@ -11,21 +11,20 @@ import sys
 from dataclasses import replace
 from pathlib import Path
 
-from . import (bind_c, bind_cb, bind_checks, bind_emit, bind_load, bind_pp, bind_scan, bind_structs, bind_views,
-               conventions, jobs, reader, templates, tools)
+from . import (bind_c, bind_cb, bind_checks, bind_emit, bind_headers, bind_load, bind_pp, bind_scan, bind_structs,
+               bind_views, conventions, jobs, reader, templates, tools)
 from .bind_classify import Classifier
 from .bind_com import c_name
 from .bind_emit import emit_module  # noqa: F401
 from .bind_shared import check_bind, dedup_link_flags, finalize_flags
 from .bind_resources import name_errors
-from .conventions import BindingError, RawConst, RawFunc, RawParam, RawType, RawTypeRef, RawUnit
+from .conventions import BindingError, RawUnit
 from .queries import Untracked
 from .scheduler import Again, Job
 from .store import digest, key
 
 EXTRAS = ("resources", "errors", "error-text", "infallible", "handle-arrays", "callbacks", "delegates",
           "com-sinks", "fields", "tables")
-FOUND = {"RawConst": RawConst, "RawFunc": RawFunc, "RawParam": RawParam, "RawType": RawType, "RawTypeRef": RawTypeRef}
 
 
 def bind_dir(run, root: str) -> str:
@@ -215,26 +214,13 @@ def note_files(source: bind_pp.Source, own: list[Path], names: list[str], seen: 
                 seen[1][place] = None
 
 
-def declared(each: dict):
-    """One object of a tool's answer, which says of which kind it is."""
-    kind = FOUND.get(each.pop("is", ""), dict)
-    if kind is RawType and "variants" in each:
-        each["variants"] = [(name, value) for value, name in enumerate(each["variants"])]
-    return kind(**each)
-
-
-def read_foreign(conv: conventions.Convention, store: str, names: list[str], paths: list[str]) -> RawUnit:
+def read_foreign(conv: conventions.Convention, names: list[str], paths: list[str]) -> RawUnit:
     """What tools/declaration-readers finds in files that aren't C headers: the functions and constants with these
     names, and the types that they need. No package that a tool is built from has a binding of such a file."""
     wanted = {"reader": conv.reader, "syntax": conv.syntax, "types": [*conv.type_maps], "names": names,
               "threads": conv.rules_of("thread")}
-    try:
-        [said] = tools.ask(store, "declaration-readers", json.dumps(wanted).encode(), *(
-            part for path in paths for part in (os.fsencode(path), Path(path).read_bytes())))
-    except tools.Refused as error:
-        raise BindingError(": ".join(error.args)) from None
-    found = json.loads(said, object_hook=declared)
-    return RawUnit(**{kind: dict(rows) for kind, rows in found.items()})
+    return RawUnit(*map(bind_headers.Rows, bind_headers.ask(conv, "declaration-readers", json.dumps(wanted).encode(), *(
+        part for path in paths for part in (os.fsencode(path), Path(path).read_bytes())))))
 
 
 def read_unit(job: dict, loaded, surf: conventions.Surface, seen: tuple[dict, dict] = ({}, {}),
@@ -243,9 +229,10 @@ def read_unit(job: dict, loaded, surf: conventions.Surface, seen: tuple[dict, di
     without one. `statements` gets the tokens of each name's declaration."""
     all_convs = conventions.load_conventions(loaded, [(rel, Path(real)) for rel, real in job.get("conv_files", ())])
     check_bind((conv := all_convs.get(job["conventions"])) is None, f"unknown convention '{job['conventions']}'")
+    conv = replace(conv, store=job["store"])
     if conv.reader != "c":
         paths = [real for _, _, real in job["files"]]
-        return conv, read_foreign(conv, job["store"], job["symbols"], paths) if paths else RawUnit()
+        return conv, read_foreign(conv, job["symbols"], paths) if paths else RawUnit()
     c_reader = read_c(job, conv, surf.ranges, surf.part("module", "rawBool"), seen, statements)
     c_reader.unit.declared = [row for name, _, real in job["files"] if real for row in bind_pp.rows(real)]
     return c_reader.conv, c_reader.unit

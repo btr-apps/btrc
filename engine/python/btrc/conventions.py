@@ -203,7 +203,7 @@ class RawType:
     kind: str
     target: RawTypeRef | None = None
     fields: list[RawParam] = field(default_factory=list)
-    variants: list[tuple[str, int]] = field(default_factory=list)
+    variants: list[list] = field(default_factory=list)  # each name with its value
     underlying: str = ""
     closeable: bool = False
     eval_failed: bool = False
@@ -282,6 +282,7 @@ class Convention:
     foreign: str = ""
     command: tuple[str, ...] = ("cc", "-std=c11", "-w")  # the C compiler, and what it always gets
     char_unsigned: bool = False  # whether a plain `char` has no sign
+    store: str = ""  # the one that has the tools that read declarations
     _sets: dict[str, frozenset[str]] = field(default_factory=dict, repr=False, compare=False)
 
     def __post_init__(self) -> None:
