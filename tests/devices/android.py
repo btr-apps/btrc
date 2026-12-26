@@ -31,6 +31,7 @@ SDK, JAVA = "libexec/android-sdk", "platforms/android-36"
 PORT = int(os.environ.get("BTRC_DEVICES_PORT") or 5600)
 PHONES = {"android": (36, PORT), "android-10": (29, PORT + 2)}  # the API level of each, and the port of its emulator
 API = 28  # the oldest version that programs are built for, which is the first with `aligned_alloc` and `posix_spawn`
+BUSY = 600  # seconds that a phone may take for an answer, while this computer gives its time to others
 # Runs `command`, a file because a line for `adb` can't be long, and meanwhile puts a picture of the screen in place of each .png file that is
 # empty at two looks. {0} is the folder, and {1} the one in its `room` where the program starts.
 LOOK = """look() {{
@@ -48,6 +49,13 @@ sh {0}/command
 status=$?
 kill $looking 2> /dev/null
 exit $status"""
+# Lets the phone's firewall lead a connection to 127.0.0.1 to this computer, which the emulator has at 10.0.2.2. The phone hands out port
+# numbers of its own that this computer doesn't, so that no program there gets one that leads here.
+REACHING = """echo 1 > /proc/sys/net/ipv4/conf/all/route_localnet
+echo 10000 32000 > /proc/sys/net/ipv4/ip_local_port_range
+back="POSTROUTING -s 127.0.0.1 -d 10.0.2.2 -j MASQUERADE"
+iptables -w 60 -t nat -C $back 2> /dev/null || iptables -w 60 -t nat -A $back
+"""
 # Starts the app {0} with the activity {1} and the extras {2}, and waits until its process has ended. The property makes the
 # system start the process with a script, which goes to the folder and takes a file for the output. The files get the owner
 # and the label of the app's own folder. What the app ended with stands in the log of Zygote, which starts all apps: there
@@ -131,7 +139,7 @@ class Emulator(Device):
                 copy.with_suffix(".new").replace(copy)
         return [str(self.parts["ndk"] / "bin/clang"), f"--target={self.processor}-linux-android{API}", "-D_GNU_SOURCE"], headers
 
-    def adb(self, *words, check: bool = True, timeout: float = 120) -> str:
+    def adb(self, *words, check: bool = True, timeout: float = BUSY) -> str:
         done = subprocess.run([self.parts["platform-tools"] / "adb", "-s", f"emulator-{self.port}", *map(str, words)], env=self.variables,
                               stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace", timeout=timeout)
         if check and done.returncode:
@@ -144,14 +152,14 @@ class Emulator(Device):
         first, last = ([self.parts["platform-tools"] / "adb", "-s", f"emulator-{self.port}", *words] if words[0] == "shell" else words
                        for words in (source, target))
         with subprocess.Popen(first, env=self.variables, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as pack:
-            done = subprocess.run(last, env=self.variables, stdin=pack.stdout, capture_output=True, text=True, errors="replace", timeout=120)
+            done = subprocess.run(last, env=self.variables, stdin=pack.stdout, capture_output=True, text=True, errors="replace", timeout=BUSY)
             said = pack.stderr.read().decode(errors="replace")
         wrong = [line for line in f"{done.stderr}{said}".splitlines() if not re.search(r"Permission denied|previous errors|had errors", line)]
         if done.returncode or pack.returncode and wrong:
             raise RuntimeError(f"a folder couldn't be copied: {' '.join(wrong) or done.stderr}")
 
     def running(self) -> bool:
-        end = time.monotonic() + 600
+        end = time.monotonic() + BUSY
         while True:  # a phone that is there but busy lets `adb` wait
             with contextlib.suppress(subprocess.TimeoutExpired):
                 return self.adb("shell", "getprop", "sys.boot_completed", check=False, timeout=60) == "1"
@@ -215,23 +223,30 @@ class Emulator(Device):
                                    + " 2>&1" * (streams.errors == subprocess.STDOUT)))
                 self.adb("push", command, f"{there}/command")
                 done = self.shell(RUN.format(there, shlex.quote(place)), timeout, there, streams)
+            after = room.with_name(f"{room.name}.after")  # `room` stays as it was if the way back fails
+            after.mkdir()
+            self.copy(["shell", "-T", f"tar -c -C {there}/room ."], ["tar", "-x", "-p", "-C", after])
             shutil.rmtree(room)
-            room.mkdir()
-            self.copy(["shell", "-T", f"tar -c -C {there}/room ."], ["tar", "-x", "-p", "-C", room])
+            after.rename(room)
             return done
         finally:
             self.adb("shell", "rm", "-rf", there)
 
     @contextlib.contextmanager
-    def reaching(self, ports: set[int]):
-        """Inside of `with`, these ports of 127.0.0.1 on the phone lead to the same ones of this computer."""
-        for port in ports:
-            self.adb("reverse", f"tcp:{port}", f"tcp:{port}")
+    def reaching(self, ports: set[tuple[str, int]]):
+        """Inside of `with`, these ports of 127.0.0.1 on the phone, "tcp" or "udp", lead to the same ones of this computer. `adb reverse`
+        isn't used for it: it takes each connection, also one that this computer refuses, and it lost what came right before the
+        end of 88 connections of 100."""
+        if not ports:
+            yield
+            return
+        rules = "; ".join(f"iptables -w 60 -t nat -{{0}} OUTPUT -p {kind} -d 127.0.0.1 --dport {port} -j DNAT --to-destination 10.0.2.2:{port}"
+                          for kind, port in sorted(ports))
+        self.adb("shell", f"su 0 sh -c {shlex.quote('set -e; ' + REACHING + rules.format('A'))}")
         try:
             yield
         finally:
-            for port in ports:
-                self.adb("reverse", "--remove", f"tcp:{port}", check=False)
+            self.adb("shell", f"su 0 sh -c {shlex.quote(rules.format('D'))}", check=False)
 
     @staticmethod
     def folder() -> str:

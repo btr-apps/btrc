@@ -41,18 +41,22 @@ FREE = 82e9  # bytes of the disk that stay free
 PATIENCE = 300  # seconds that a program may take at least: a test's own limit is for this computer when it does nothing else
 
 
-def listening() -> set[int]:
-    """The ports on which the test listens, which started this process."""
-    own, process = set(), os.getppid()
-    while process > 1:
-        with contextlib.suppress(OSError):
-            own |= {os.readlink(file) for file in Path(f"/proc/{process}/fd").iterdir()}
-        words = Path(f"/proc/{process}/cmdline").read_bytes().split(b"\0")
-        if b"tests.devices.suite" in words:
-            break
-        process = int(Path(f"/proc/{process}/stat").read_text().rpartition(")")[2].split()[1])
-    lines = [line.split() for file in ("/proc/net/tcp", "/proc/net/tcp6") if Path(file).exists() for line in Path(file).read_text().splitlines()[1:]]
-    return {int(line[1].rpartition(":")[2], 16) for line in lines if line[3] == "0A" and f"socket:[{line[9]}]" in own}
+def listening() -> set[tuple[str, int]]:
+    """The ports, of "tcp" or "udp", on which the test that started this process listens, or a program that it started."""
+    test = os.getppid()
+    while test > 1 and b"tests.devices.suite" not in Path(f"/proc/{test}/cmdline").read_bytes().split(b"\0"):
+        test = int(Path(f"/proc/{test}/stat").read_text().rpartition(")")[2].split()[1])
+    own, family = set(), [test]
+    for each in family:
+        with contextlib.suppress(OSError):  # one that has just ended
+            own |= {os.readlink(file) for file in Path(f"/proc/{each}/fd").iterdir()}
+            family += [int(child) for file in Path(f"/proc/{each}/task").glob("*/children") for child in file.read_text().split()]
+    found = set()
+    for kind, waits in (("tcp", "0A"), ("udp", "07")):
+        for file in (Path(f"/proc/net/{kind}"), Path(f"/proc/net/{kind}6")):
+            lines = [line.split() for line in file.read_text().splitlines()[1:]] if file.exists() else []
+            found |= {(kind, int(line[1].rpartition(":")[2], 16)) for line in lines if line[3] == waits and f"socket:[{line[9]}]" in own}
+    return found
 
 
 def entries(folder: Path) -> dict[str, tuple]:

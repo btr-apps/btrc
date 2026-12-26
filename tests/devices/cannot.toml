@@ -44,6 +44,7 @@ why = "Android's rules let its shell user, who runs these programs, make no Unix
 on = ["android"]
 tests = [
 	"tests.test_stdlib_system_net.TestLibraryNet.test_live_unix_loopback",
+	"tests.test_net_sockets.TestSockets.test_a_limit_of_zero_takes_what_is_there",
 ]
 
 [[cannot]]
@@ -71,7 +72,7 @@ tests = [
 
 [[cannot]]
 why = "looks at this computer: at the C of a build for it, or at its C compiler"
-on = ["iphone"]
+on = ["iphone", "android", "android-10"]
 tests = [
 	"setUpClass (tests.test_crypto_branches.TestNoBranchOnSecrets)",
 ]
@@ -133,4 +134,20 @@ why = "the peer is on this computer, and adb's bridge accepts each connection it
 on = ["android", "android-10"]
 tests = [
 	"tests.test_net_limits.TestDefaultDeadlines.test_connect",
+]
+
+[[cannot]]
+why = "looks at this computer: connects from there to a port of the phone. tests/net has both sides on the phone"
+on = ["android", "android-10"]
+tests = [
+	"tests.test_net_sockets.TestSockets.test_a_client_that_gave_up_does_not_end_the_listener",
+	"tests.test_net_sockets.TestSockets.test_a_datagram_says_when_it_was_cut",
+	"tests.test_stdlib_tls_interop.TestStdlibTls13Interop.test_live_openssl3_interop_p384_mtls_https_redirects_gzip_and_s_server",
+]
+
+[[cannot]]
+why = "looks at this computer: at its link-local addresses"
+on = ["android", "android-10"]
+tests = [
+	"tests.test_net_sockets.TestSockets.test_an_address_keeps_its_interface",
 ]
