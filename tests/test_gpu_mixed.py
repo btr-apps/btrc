@@ -7,6 +7,7 @@ From the repository root:
 import unittest
 from pathlib import Path
 
+from manifests import manifest
 from test_gpu import build
 from test_gpu_math import GpuCase
 
@@ -42,6 +43,34 @@ public string words(f32 x) { return f"{x}"; }
 public f32 letters(f32 x) { return f32(words(x).length); }
 """
 
+UNPROVEN = """u32 host(u32 a, u32 b) { return a / b; }
+u32 part(u32 a, u32 b) { return a / b; }
+T rest<T : unsigned>(T a, T b) { return a % b; }
+u32 pick(u32[4] all, u32 i) { return all[i]; }
+@gpu(compute) public void helped(ReadBuffer<u32> given, ReadWriteBuffer<u32> output) {
+	output[0] = part(given[0], given[1]) + rest(given[0], given[1]) + pick([1, 2, 3, 4], given[2]);
+}
+@gpu(compute) public void divided(ReadBuffer<u32> given, ReadWriteBuffer<u32> output) {
+	i32 least = i32(given[0]);
+	least = least / i32(given[1]);
+}
+@gpu(compute) public void again(ReadBuffer<u32> given, ReadWriteBuffer<u32> output) {
+	output[0] = given[0];
+	output[0] %= given[1];
+}
+@gpu(compute) public void picked(ReadBuffer<u32> given, ReadWriteBuffer<u32> output) {
+	u32[4] all = [1, 2, 3, 4];
+	output[0] = all[given[0]];
+}
+@gpu(compute) public void proven(ReadBuffer<u32> given, ReadWriteBuffer<u32> output) {
+	u32 by = given[0];
+	i32 least = i32(given[1]);
+	if (by == 0 || least == 0) { return; }
+	u32[4] all = [1, 2, 3, 4];
+	output[0] = all[given[2] % 4] / by + u32(i32(by) / least + i32(by) % 3);
+}
+"""
+
 
 class Mixed(GpuCase):
 
@@ -69,6 +98,31 @@ class Mixed(GpuCase):
                 found = build(package, self.store, target=target, check_only=True).diagnostics
                 self.assertTrue(found)
                 self.assertEqual({each.partition(": error E0143")[0].rpartition(":")[0] for each in found}, {"Shared.btrc:4"}, found)
+
+    def test_an_unproven_index_or_divisor_is_an_error_where_it_is_written(self):
+        """Nothing can throw there, so none of them has a check. In a function that a kernel calls it's the same."""
+        divisor, index = "this divisor isn't proven not to be zero: compare it with 0", (
+            "this index isn't proven to be in range: compare it with the length")
+        package = self.package("Unproven", {"Main.btrc": UNPROVEN})
+        for target in TARGETS:
+            with self.subTest(target):
+                self.assertEqual(build(package, self.store, target=target, check_only=True).diagnostics, [
+                    f"Main.btrc:{line}:{column}: error E0136: {text}" for line, column, text in (
+                        (2, 37, divisor), (3, 45, divisor), (4, 42, index), (10, 18, divisor), (14, 20, divisor), (18, 23, index))])
+
+    def test_the_same_in_a_library_is_an_error_at_the_call(self):
+        """It has the place in the library too, where the app's author can read what the value has to be."""
+        library = self.package("Shares", {"Parts.btrc": "public u32 part(u32 all, u32 by) {\n\treturn whole(all) / by;\n}\n"
+                                                        "public u32 whole(u32 all) { return all + 1; }\npublic u32 host(u32 a, u32 b) { return a / b; }\n"})
+        package = self.package("Reader", {
+            "btrc.toml": manifest("Reader", "Library.Core", folders={"Shares": library}),
+            "Main.btrc": "import Shares.Parts;\n\n@gpu(compute) public void run(ReadBuffer<u32> given, ReadWriteBuffer<u32> output) {\n"
+                         "\toutput[0] = 1 + part(given[0], given[1]);\n}\n"})
+        for target in TARGETS:
+            with self.subTest(target):
+                [found] = build(package, self.store, target=target, check_only=True).diagnostics
+                self.assertRegex(found, r"^Main.btrc:4:18: error E0136: this divisor isn't proven not to be zero: compare it "
+                                        r"with 0 \(\S*Parts.btrc:2\)$")
 
     def test_a_package_without_a_kernel_is_compiled_whole(self):
         package = self.package("Shapes", {"Shared.btrc": SHARED})

@@ -1,13 +1,14 @@
 //! NodeStorage: dense SoA backing arrays and slot growth for `ViewTree`.
 
-import Library.UI.Layout.LayoutAlign;
 import Library.Core.Collections.Handle;
 import Library.Core.Reactive.Bindings;
 import Library.Image.{Color, Image};
 import Library.UI.ControlCatalog;
 import Library.UI.IconCatalog;
-import Library.UI.Layout.GridTrack;
+import Library.UI.Layout.{GridTrack, LayoutAlign, TextMeasurer};
 import Library.UI.MaterialCatalog;
+import Library.UI.Theme;
+import Library.UI.ThemeCatalog;
 import Library.UI.View.Canvas;
 import Library.UI.View.ImageFit;
 import Library.UI.View.View;
@@ -23,11 +24,48 @@ const u32 NODE_FLAG_HAS_FG = 64;
 const u32 NODE_FLAG_HAS_BORDER = 128;
 const u32 NODE_FLAG_EXPLICIT_POS = 256;
 const u32 NODE_FLAG_HAS_ALIGN_SELF = 512;
+/// A row whose label may stand above its control, and one where it does because the row is too narrow, as the layout has found.
+const u32 NODE_FLAG_STACKS = 1024;
+const u32 NODE_FLAG_STACKED = 2048;
+const u32 NODE_FLAG_DESTRUCTIVE = 4096;
+/// What a node has from the look of the system, as `LookParts` gives it: its gap, its padding, and its corners. Three bits say which
+/// corner: 0 is a radius that the app has set, 1 to 4 are those of `Corner`, and 7 is the one for this kind of node.
+const u32 NODE_FLAG_LOOK_GAP = 8192;
+const u32 NODE_FLAG_LOOK_PADDING = 16384;
+const u32 NODE_FLAG_SMALL_CORNER = 32768;
+const u32 NODE_FLAG_LOOK_CORNER = 7 * NODE_FLAG_SMALL_CORNER;
+/// A view that goes, and is only seen until it has faded: it takes no room and no input.
+const u32 NODE_FLAG_LEAVING = 262144;
+/// A scroll view whose bars the layout decides on, and the bars that stand beside the content now, where they take room: the one at its
+/// side, and the one below it.
+const u32 NODE_FLAG_LEAVES_BARS = 524288;
+const u32 NODE_FLAG_BAR_DOWN = 1048576;
+const u32 NODE_FLAG_BAR_ACROSS = 2097152;
+const u32 NODE_FLAG_BARS = NODE_FLAG_BAR_DOWN | NODE_FLAG_BAR_ACROSS;
+/// A layer that is as large as the whole window, wherever it is in the tree, and takes no room there: the one that dims what is behind a
+/// dialog.
+const u32 NODE_FLAG_OVER_WINDOW = 8388608;
+const u32 NODE_FLAG_LOOK = NODE_FLAG_LOOK_GAP | NODE_FLAG_LOOK_PADDING | NODE_FLAG_LOOK_CORNER;
 
 const i64 MAX_NODE_STORAGE_CAP = 1048576;
 const f64 DEFAULT_MAX_EXTENT = 1000000.0;
-const f64 DEFAULT_FONT_SIZE = 13.0;
 const f64 DEFAULT_CORNER_RADIUS = 6.0;
+
+/// Whether a node of `kind` has round corners when nobody says so: a card, a sheet, a button and a field. What only holds or shows
+/// something hasn't, since it can fill the window.
+@inline @noThrow bool isRound(ControlKind kind) {
+	switch (kind) {
+		case ControlKind.Surface, ControlKind.Popover, ControlKind.Dialog, ControlKind.Button, ControlKind.TextField, ControlKind.SearchField, ControlKind.Picker, ControlKind.SegmentedControl:
+			return true;
+		default:
+			return false;
+	}
+}
+
+/// The bars in the `flags` of a scroll view: whether there is one beside the content, and one below it.
+@inline @noThrow (bool, bool) barsIn(u32 flags) {
+	return ((flags & NODE_FLAG_BAR_DOWN) != 0, (flags & NODE_FLAG_BAR_ACROSS) != 0);
+}
 
 /// A binding that ends with its node, and the next one of the same node.
 class NodeBinding {
@@ -61,9 +99,27 @@ class NodeBinding {
 	}
 }
 
+/// The text of a label as the layout has it: how large it is, and how it was broken last. Another text or font takes it away.
+/// For a control, `whole` is how large the backend says that it likes to be.
+struct LaidText {
+	const bool isKnown = false;
+	const TextExtent whole = TextExtent(0.0, 1, 0.0);
+	/// The last width that was too small for the text, and its lines there.
+	const f64 width = 0.0;
+	const i64 broken = 0;
+	/// How many lines the label has now, before its limit.
+	const i64 lines = 1;
+	/// The width of its widest word, or 0 while nobody has asked.
+	const f64 word = 0.0;
+}
+
 /// Dense preallocated SoA node storage owned by `ViewTree` (package-internal).
 class NodeStorage {
 	i64 cap;
+	/// Whether popovers are sheets now, since the window is narrow and the system shows them so there.
+	bool hasSheets = false;
+	/// Where a control stands that is below its label.
+	LayoutAlign stackedAlign = LayoutAlign.Start;
 	/// The live node in each slot. A node that is being destroyed is none here, while its slot isn't free yet.
 	MemoryRange<Handle<View>> slotHandles;
 	Vector<ControlKind> kinds;
@@ -87,10 +143,19 @@ class NodeStorage {
 	MemoryRange<f64> opacities;
 	MemoryRange<f64> borderWidths;
 	MemoryRange<f64> cornerRadii;
-	MemoryRange<f64> fontSizes;
+	/// What the view of each node says of its font. `fontOf` has the font that a person sees.
+	private Vector<TextFont> fonts;
+	/// The look of the app's own, if it has one.
+	Theme? theme = null;
+	MemoryRange<LaidText> laidTexts;
+	/// The most lines that a label shows, or 0 without a limit.
+	MemoryRange<i64> mostLines;
 	MemoryRange<i64> selectedIndices;
 	MemoryRange<Color> bgColors;
 	MemoryRange<Color> fgColors;
+	/// What the two colors are for, or null for a color of the app's own.
+	Vector<Ink?> bgInks;
+	Vector<Ink?> fgInks;
 	MemoryRange<Color> borderColors;
 	Vector<MaterialKind> materials;
 	Vector<IconKind> icons;
@@ -163,12 +228,18 @@ class NodeStorage {
 		self.opacities = MemoryRange.allocate<f64>(capacity);
 		self.borderWidths = MemoryRange.allocate<f64>(capacity);
 		self.cornerRadii = MemoryRange.allocate<f64>(capacity);
-		self.fontSizes = MemoryRange.allocate<f64>(capacity);
+
+		self.laidTexts = MemoryRange.allocate<LaidText>(capacity);
+		self.mostLines = MemoryRange.allocate<i64>(capacity);
 		self.selectedIndices = MemoryRange.allocate<i64>(capacity);
 		self.bgColors = MemoryRange.allocate<Color>(capacity);
 		self.fgColors = MemoryRange.allocate<Color>(capacity);
+
 		self.borderColors = MemoryRange.allocate<Color>(capacity);
 		self.materials = Vector<MaterialKind>(capacity);
+		self.fonts = Vector<TextFont>(capacity);
+		self.bgInks = Vector<Ink?>(capacity);
+		self.fgInks = Vector<Ink?>(capacity);
 		self.icons = Vector<IconKind>(capacity);
 		self.prefW = MemoryRange.allocate<f64>(capacity);
 		self.prefH = MemoryRange.allocate<f64>(capacity);
@@ -219,6 +290,9 @@ class NodeStorage {
 		for (i64 i = 0; i < capacity; i += 1) {
 			self.kinds.push(ControlKind.Grid);
 			self.materials.push(MaterialKind.None);
+			self.fonts.push(TextFont.of(Font.Body));
+			self.bgInks.push(null);
+			self.fgInks.push(null);
 			self.icons.push(IconKind.None);
 			self.viewportModes.push(ViewportMode.Fixed);
 			self.alignments.push(LayoutAlign.Stretch);
@@ -275,12 +349,18 @@ class NodeStorage {
 		self.opacities = NodeStorage.moved(self.opacities, larger.opacities);
 		self.borderWidths = NodeStorage.moved(self.borderWidths, larger.borderWidths);
 		self.cornerRadii = NodeStorage.moved(self.cornerRadii, larger.cornerRadii);
-		self.fontSizes = NodeStorage.moved(self.fontSizes, larger.fontSizes);
+
+		self.laidTexts = NodeStorage.moved(self.laidTexts, larger.laidTexts);
+		self.mostLines = NodeStorage.moved(self.mostLines, larger.mostLines);
 		self.selectedIndices = NodeStorage.moved(self.selectedIndices, larger.selectedIndices);
 		self.bgColors = NodeStorage.moved(self.bgColors, larger.bgColors);
 		self.fgColors = NodeStorage.moved(self.fgColors, larger.fgColors);
+
 		self.borderColors = NodeStorage.moved(self.borderColors, larger.borderColors);
 		self.materials = NodeStorage.movedList(self.materials, larger.materials);
+		self.fonts = NodeStorage.movedList(self.fonts, larger.fonts);
+		self.bgInks = NodeStorage.movedList(self.bgInks, larger.bgInks);
+		self.fgInks = NodeStorage.movedList(self.fgInks, larger.fgInks);
 		self.icons = NodeStorage.movedList(self.icons, larger.icons);
 		self.prefW = NodeStorage.moved(self.prefW, larger.prefW);
 		self.prefH = NodeStorage.moved(self.prefH, larger.prefH);
@@ -337,12 +417,18 @@ class NodeStorage {
 		self.maxVals[s] = 1.0;
 		self.progresses[s] = 0.0;
 		self.opacities[s] = 1.0;
-		self.borderWidths[s] = 1.0;
-		self.cornerRadii[s] = DEFAULT_CORNER_RADIUS;
-		self.fontSizes[s] = DEFAULT_FONT_SIZE;
+		// What an app shows or draws itself gets no frame that it hasn't asked for.
+		bool isPlain = kind == ControlKind.Image || kind == ControlKind.Canvas;
+		self.borderWidths[s] = isPlain ? 0.0 : 1.0;
+		self.cornerRadii[s] = isRound(kind) ? DEFAULT_CORNER_RADIUS : 0.0;
+		self.fonts[s] = TextFont.of(Font.Body);
+		self.laidTexts[s] = LaidText();
+		self.mostLines[s] = 0;
 		self.selectedIndices[s] = 0;
 		self.bgColors[s] = Color.transparent;
 		self.fgColors[s] = Color.transparent;
+		self.bgInks[s] = null;
+		self.fgInks[s] = null;
 		self.borderColors[s] = Color.transparent;
 		self.materials[s] = MaterialKind.None;
 		self.icons[s] = IconKind.None;
@@ -383,6 +469,114 @@ class NodeStorage {
 		self.imageFits.remove(s);
 		self.drawings.remove(s);
 		self.optionLists[s] = null;
+	}
+
+	/// The font of the text in slot `s`, with what the theme says of it. Whoever measures, breaks or draws a text takes it from here.
+	@inline @ui TextFont fontOf(i64 s) {
+		TextFont said = self.fonts[s];
+		return self.theme?.fontOf(said) || said;
+	}
+
+	/// Gives the text in slot `s` a font, and returns whether it had another one.
+	bool setFont(i64 s, TextFont font) {
+		bool isOther = self.fonts[s] != font;
+		self.fonts[s] = font;
+		return isOther;
+	}
+
+	/// What the label in slot `s` of `storage` shows: its text, or without one its title.
+	@inline @ui static string shownText(NodeStorage storage, i64 s) {
+		return storage.texts[s].isEmpty ? storage.titles[s] : storage.texts[s];
+	}
+
+	/// Takes away what the node in slot `s` has from the look of the system, as far as `flags` names it, since it gets its own now.
+	void dropFlags(i64 s, u32 flags) {
+		self.flags[s] = self.flags[s] & ~flags;
+	}
+
+	/// The next node after the one in slot `s` among all that are in `top`, a parent before its children, or -1.
+	i64 nextIn(i64 s, i64 top) {
+		if (self.firstChildren[s] >= 0) {
+			return self.firstChildren[s];
+		}
+		i64 at = s;
+		while (at >= 0 && at != top) {
+			if (self.nextSiblings[at] >= 0) {
+				return self.nextSiblings[at];
+			}
+			at = self.parentSlots[at];
+		}
+		return -1;
+	}
+
+	/// Whether the node in slot `s` is `other`, or in it.
+	bool isIn(i64 s, i64 other) {
+		i64 at = s;
+		while (at >= 0 && at != other) {
+			at = self.parentSlots[at];
+		}
+		return at >= 0;
+	}
+
+	/// Puts the node in slot `s`, which has no parent, behind the other children of `parent`.
+	void link(i64 s, i64 parent) {
+		i64 last = self.lastChildren[parent];
+		self.parentSlots[s] = parent;
+		if (last >= 0) {
+			self.nextSiblings[last] = s;
+			self.prevSiblings[s] = last;
+		} else {
+			self.firstChildren[parent] = s;
+		}
+		self.lastChildren[parent] = s;
+		self.childCounts[parent] += 1;
+	}
+
+	/// Takes the node in slot `s` away from its parent, and returns the parent's slot, or -1 if it has none.
+	i64 unlink(i64 s) {
+		i64 parent = self.parentSlots[s];
+		if (parent < 0) {
+			return -1;
+		}
+		i64 before = self.prevSiblings[s];
+		i64 after = self.nextSiblings[s];
+		if (before >= 0) {
+			self.nextSiblings[before] = after;
+		} else {
+			self.firstChildren[parent] = after;
+		}
+		if (after >= 0) {
+			self.prevSiblings[after] = before;
+		} else {
+			self.lastChildren[parent] = before;
+		}
+		self.parentSlots[s] = -1;
+		self.prevSiblings[s] = -1;
+		self.nextSiblings[s] = -1;
+		self.childCounts[parent] -= 1;
+		return parent;
+	}
+
+	/// Lets `binding` end with the node in slot `s`.
+	void addBinding(i64 s, Binding binding) {
+		NodeBinding entry = NodeBinding(binding);
+		NodeBinding? next = self.bindings[s];
+		while (next != null && next.binding.isClosed) {
+			next = next.next;
+		}
+		entry.next = next;
+		self.bindings[s] = entry;
+	}
+
+	/// How many open bindings the node in slot `s` has.
+	i64 bindingCount(i64 s) {
+		i64 count = 0;
+		NodeBinding? entry = self.bindings[s];
+		while (entry != null) {
+			count += entry.binding.isClosed ? 0 : 1;
+			entry = entry.next;
+		}
+		return count;
 	}
 
 	/// Takes the bindings of slot `s` out, and returns them with `rest` after them. It needs no memory.

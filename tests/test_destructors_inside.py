@@ -219,8 +219,8 @@ void main() {
 
     def test_a_backend_that_fails_or_calls_back(self):
         """A backend that fails, moves the nodes or destroys one while the host tells it where they are."""
-        self.none_wrong("Commands Geometry UI", """Commands.Command Commands.Commands Core.Collections.Handle Geometry.Rect
-                        UI.ControlCatalog UI.ThemeCatalog UI.Tree.ControlHost UI.Tree.ViewTree UI.View.View""", """
+        self.none_wrong("Commands Geometry Image UI", """Commands.Command Commands.Commands Core.Collections.Handle Geometry.Rect
+                        UI.Backends.UIBackend UI.ControlCatalog UI.Layout.FormLook UI.Layout.TextMeasurer UI.Layout.ViewLook UI.Theme UI.ThemeCatalog Image.Color UI.Tree.ControlHost UI.Tree.Session UI.Tree.ViewTree UI.View.View Geometry.Point""", """
 /// Keeps what the host tells it, and calls `inside` in its call number `at`.
 class Recorder implements IUIBackend {
 	public Map<Handle<View>, Rect> places = Map<Handle<View>, Rect>();
@@ -238,6 +238,11 @@ class Recorder implements IUIBackend {
 		}
 	}
 	public UIBackendKind backendKind { get => UIBackendKind.Drawn; }
+	public ITextMeasurer texts { get => DrawnTextMeasurer(); }
+	public void attachSession(UISession? _session) {}
+	@noThrow public void askForFrame() {}
+	public void showWindow() {}
+	public void closeWindow() {}
 	public void createNativeNode(Handle<View> handle, ControlKind kind) {
 		self.count();
 		self.nodes.add(handle);
@@ -255,7 +260,7 @@ class Recorder implements IUIBackend {
 		self.parents.remove(child);
 		self.count();
 	}
-	public void setMenu(Handle<View> _handle, @ui Function<Vector<Command>()>? _shown, Commands _commands) {}
+	public void setMenu(Handle<View> _handle, @ui Function<Vector<Command>(Point?)>? _shown, Commands _commands) {}
 	public void updateProps(ViewTree tree, Handle<View> handle, u64 dirtyMask) {}
 	public void beginBatchArrange() {}
 	public void arrangeNode(Handle<View> handle, f64 x, f64 y, f64 width, f64 height) {
@@ -263,7 +268,14 @@ class Recorder implements IUIBackend {
 		self.places[handle] = Rect(x, y, width, height);
 	}
 	public void endBatchArrange() {}
+	public void shiftNode(Handle<View> _handle, f64 _x, f64 _y) {}
 	public void setThemeMode(ThemeMode mode) {}
+	public Color colorOf(Ink ink) { return themeColor(ThemeMode.Dark, ink); }
+	public FormLook formLook { get => desktopFormLook(); }
+	public ViewLook viewLook { get => ViewLook(); }
+	public bool reducesMotion { get => false; }
+	public bool hasHighContrast { get => false; }
+	public void useTheme(Theme? _theme) {}
 	public void resizeSurface(f64 width, f64 height) {}
 	public void setBackingScale(f64 scale) {}
 }
@@ -365,7 +377,7 @@ void main() {
 """)
 
     def test_a_layout_that_grows(self):
-        self.none_wrong("Geometry UI", """Core.Collections.Handle Geometry.Rect UI.ControlCatalog UI.Layout.LayoutEngine
+        self.none_wrong("Geometry UI", """Core.Collections.Handle Geometry.Rect UI.ControlCatalog UI.Layout.LayoutEngine UI.Layout.LayoutFrame
                         UI.Tree.ViewTree UI.View.View""", """
 void addRows(ViewTree tree, Handle<View> root, Vector<Handle<View>> rows, i64 count) {
 	for (i64 index = 0; index < count; index += 1) {

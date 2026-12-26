@@ -163,7 +163,7 @@ public class BlockingQueue<T> {
 	}
 
 	/// The oldest item, or `null` if there is none or another thread uses the queue right now.
-	@send @exclusive private T? takeAtOnce() {
+	@send @exclusive T? takeAtOnce() {
 		MutexGuard<QueueItems<T>>? guard = self.items.tryLock();
 		return guard == null ? null : self.take(guard);
 	}

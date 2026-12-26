@@ -2,15 +2,16 @@
 
 import Library.Commands.Command;
 import Library.Core.Collections.Handle;
+import Library.Image.Color;
 import Library.UI.ControlCatalog;
 import Library.UI.MaterialCatalog;
 import Library.UI.ThemeCatalog;
-import Library.UI.Tree.ControlHost;
+import Library.UI.Tree.{ControlHost, LookParts, ViewRenewal};
 import Library.UI.Layout.LayoutAlign;
 import Library.UI.View.UI;
 import Library.UI.View.View;
 
-/// How wide a question is.
+/// How wide a question is where the window has room for that.
 const f64 QUESTION_WIDTH = 380.0;
 
 /// Above all that an app places over each other.
@@ -18,15 +19,30 @@ const i64 QUESTION_LEVEL = 1000;
 
 /// `content` on a surface of its own, which the system draws as `material`.
 View raised(ControlKind kind, MaterialKind material, View content) {
-	return View(kind, [content.pad().grow()]).corner(Corner.Large).with((host, node) => {
+	return View(kind, [content.pad().grow()]).with((host, node) => {
+		takeCorner(host, node, null);
 		host.tree.setAlign(node, LayoutAlign.Stretch);
 		host.tree.setMaterial(node, material);
 	});
 }
 
-/// A dialog with `content`, in the middle of a layer that keeps all input from what is below.
-View dialogView(View content) {
-	return UI.layers([raised(ControlKind.Dialog, MaterialKind.Sheet, content).align(LayoutAlign.Center)]);
+/// A dialog with `content`, in the middle of a layer that dims the whole window, as much as the system does, and keeps all input from it.
+/// The dialog is at most as large as the window without its safe area and its margins. `leave` takes it away when a person presses Escape.
+View dialogView(View content, @ui Function<void()> leave) {
+	return UI.layers([dismissed(raised(ControlKind.Dialog, MaterialKind.Sheet, content), leave).align(LayoutAlign.Center)]).with((host, node) => {
+		host.tree.setCoversWindow(node);
+		host.bind(node, (live) => {
+			leaveMargins(live, node);
+			live.tree.setBackground(node, Color(0, 0, 0, u8(Math.round(live.look.view.dimming * 255.0))));
+		});
+	});
+}
+
+/// Calls `leave` when a person leaves `layer` with Escape.
+View dismissed(View layer, @ui Function<void()> leave) {
+	return layer.with((host, node) => {
+		host.onDismissed(node, leave);
+	});
 }
 
 View answerButton(string label, Ink background, Ink ink, @ui Function<void()> choose) {
@@ -38,18 +54,27 @@ View answerButton(string label, Ink background, Ink ink, @ui Function<void()> ch
 	});
 }
 
+/// The buttons of a question, beside each other and equally wide. Where one of them has no room for its title they stand above each other,
+/// with the last one on top, as in the system's own questions.
+View answers(Vector<View> buttons) {
+	return UI.row(buttons).with((host, node) => {
+		host.tree.setStacks(node, true);
+	});
+}
+
 /// Asks in a dialog over the window whether `command` should run, and returns the dialog's node. The button with the command's
 /// label calls `run`. Both buttons take the dialog away.
 Handle<View> askBefore(ControlHost host, Command command, @ui Function<void()> run) {
 	Handle<View> question = Handle();
-	View no = answerButton("Cancel", Ink.Elevated, Ink.TextPrimary, () => {
+	@ui Function<void()> leave = () => {
 		@weak(host)?.destroySubtree(question);
-	});
+	};
+	View no = answerButton("Cancel", Ink.Elevated, Ink.TextPrimary, leave);
 	View yes = answerButton(command.label, command.destructive ? Ink.Danger : Ink.Accent, Ink.AccentForeground, () => {
 		@weak(host)?.destroySubtree(question);
 		run();
 	});
-	question = overWindow(host, f"{command.label}?", command.description, [no, yes]);
+	question = overWindow(host, f"{command.label}?", command.description, [no, yes], leave);
 	// Return gives the answer that does no harm.
 	host.setFocus(command.destructive ? no.handle : yes.handle);
 	return question;
@@ -58,23 +83,23 @@ Handle<View> askBefore(ControlHost host, Command command, @ui Function<void()> r
 /// Tells in a dialog over the window why `command` failed, and returns the dialog's node. Its button takes the dialog away.
 Handle<View> tellFailure(ControlHost host, Command command, string error) {
 	Handle<View> dialog = Handle();
-	View close = answerButton("OK", Ink.Accent, Ink.AccentForeground, () => {
+	@ui Function<void()> leave = () => {
 		@weak(host)?.destroySubtree(dialog);
-	});
-	dialog = overWindow(host, f"{command.label} didn't work", error, [close]);
+	};
+	View close = answerButton("OK", Ink.Accent, Ink.AccentForeground, leave);
+	dialog = overWindow(host, f"{command.label} didn't work", error, [close], leave);
 	host.setFocus(close.handle);
 	return dialog;
 }
 
 /// Shows a dialog with a title, a text and buttons over all that the window has.
-Handle<View> overWindow(ControlHost host, string title, string text, Vector<View> buttons) {
+Handle<View> overWindow(ControlHost host, string title, string text, Vector<View> buttons, @ui Function<void()> leave) {
 	Vector<View> parts = [UI.label(title).font(Font.Title)];
 	if (!text.isEmpty) {
 		parts.push(UI.label(text).color(Ink.TextSecondary));
 	}
-	parts.push(UI.row(buttons));
-	return dialogView(UI.column(parts).width(QUESTION_WIDTH)).with((_host, node) => {
-		host.tree.setGridPlacement(node, 0, 0);
+	parts.push(answers(buttons));
+	return dialogView(UI.column(parts).width(QUESTION_WIDTH), leave).with((_host, node) => {
 		host.tree.setZIndex(node, QUESTION_LEVEL);
 	}).mount(host, host.root);
 }

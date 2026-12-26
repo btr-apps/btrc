@@ -1,0 +1,137 @@
+//! UIServices: what a system gives an app besides windows: the clipboard, the questions for files, menus, and an icon beside the clock.
+
+import Library.Core.Concurrency.{MainQueue, MainReceivers};
+import Library.Core.Reactive.Background;
+import Library.UI.Backends.{PlatformApplication, UIBackend};
+import Library.UI.Services.{FilePicker, PickedFile};
+
+/// A row of a menu of the system: a command, a line between two sections, or a menu in this menu.
+public struct MenuEntry {
+	/// The command's name, which `onInvoke` gets when a person chooses the row. Empty for a line and for a menu.
+	public const string name;
+	/// What the row shows. Empty for a line.
+	public const string label;
+	/// The command's keys, such as `"Primary+S"`, or empty.
+	public const string shortcut;
+	/// The menu that the row opens. `IUIServices.newMenu` has made it.
+	public const IMenuPeer? submenu;
+	/// Whether the command takes something away that a person may want back. A system that has a look for that shows the row in it, such as
+	/// red on an iPhone.
+	public const bool isDestructive;
+
+	public MenuEntry(string name = "", string label = "", string shortcut = "", IMenuPeer? submenu = null, bool isDestructive = false) {
+		self.name = name;
+		self.label = label;
+		self.shortcut = shortcut;
+		self.submenu = submenu;
+		self.isDestructive = isDestructive;
+	}
+
+	public bool isLine { get => self.label.isEmpty && self.submenu == null; }
+}
+
+/// A menu of the system. The `Menu` that has made it fills it and closes it.
+public interface IMenuPeer {
+	string title { get; }
+
+	/// How many rows the system's menu has, with the lines.
+	i64 rowCount { get; }
+
+	bool isLineAt(i64 index);
+
+	/// Calls `update` each time right before the menu opens, so that it can get other rows with `show`.
+	void beforeOpening(@ui Function<void()> update);
+
+	/// Shows `entries` in place of the rows that are there. When it fails, those stay.
+	void show(Vector<MenuEntry> entries);
+
+	/// Does what a click on the row of the command `name` does. False if this menu has no such row, or if it can't be chosen now. It
+	/// doesn't look into the menus in this one.
+	bool choose(string name);
+
+	/// Makes this the menu bar of the app, or does nothing where apps have none.
+	void installAsMenuBar();
+
+	@noThrow void close();
+}
+
+/// An icon with a menu beside the clock or in the menu bar of the system, which `TrayItem` keeps and closes.
+public interface ITrayPeer {
+	/// What the system shows now.
+	string title { get; }
+	string tooltip { get; }
+	bool hasIcon { get; }
+	bool hasMenu { get; }
+
+	void setTitle(string title);
+	void setTooltip(string tooltip);
+	/// Shows the system's symbol called `name`, or none for an empty name.
+	void setSymbol(string name);
+	void setMenu(IMenuPeer? menu);
+
+	@noThrow void close();
+}
+
+/// What a system gives an app besides windows. It belongs to the `IUIApplication`, since one program can run on two toolkits, such as
+/// GTK and Qt on Linux. `Clipboard`, `FilePicker`, `Menu` and `TrayItem` use it.
+///
+/// Nothing here waits for a person. An answer comes later on the main thread, or before the function returns.
+public interface IUIServices {
+	/// Gives `answer` the text of the clipboard called `name`, or of the system's for null. Without a text it's null, and the second
+	/// value says why it couldn't be read, or is empty.
+	void readClipboard(string? name, @ui Function<void(string?, string)> answer);
+
+	/// Puts `text` on the clipboard, or nothing for null, and gives `answer` the error, or "".
+	void writeClipboard(string? text, string? name, @ui Function<void(string)> answer);
+
+	/// Asks which files to open. `answer` gets them, or none if the person didn't choose any.
+	void askOpen(FilePickerOptions options, @ui Function<void(Vector<PickedFile>)> answer);
+
+	/// Asks where to save a file, and lets `write` write it, before or after the question. When it's written and has its place, `answer`
+	/// gets the file, or null and the error, or null and "" if the person has canceled.
+	void askSave(FilePickerOptions options, @ui Function<Run(PickedFile)> write, @ui Function<void(PickedFile?, string)> answer);
+
+	/// Gives `answer` the file that `PickedFile.keep` gave the text `kept` for, or none if the app can't open it.
+	void reopen(string kept, @ui Function<void(Vector<PickedFile>)> answer);
+
+	/// Makes a menu without rows, or gives null where the system has no menus. `onInvoke` runs the command that a person chooses.
+	/// `stateOf` says of a command whether it can be chosen now, and whether it has a mark. Both are asked right before a row is shown.
+	IMenuPeer? newMenu(string title, @ui Function<void(string)> onInvoke, @ui Function<(bool, bool)(string)> stateOf);
+
+	/// Makes an icon, or gives null where the system has no place for one, as on a phone and in a browser.
+	ITrayPeer? newTray(string title, string tooltip, string symbol);
+}
+
+/// The one application object of the program, which the program keeps.
+class ApplicationPlace implements IKeptByProgram {
+	const IUIApplication system;
+
+	ApplicationPlace(IUIApplication system) {
+		self.system = system;
+	}
+}
+
+/// What the app runs on. The first use picks it, and it stays. `UI.run`, a clipboard and a menu get the same one.
+IUIApplication applicationOfProgram() {
+	ApplicationPlace? known = placeOfApplication();
+	return known != null ? known.system : useApplication(platformApplication());
+}
+
+ApplicationPlace? placeOfApplication() {
+	IKeptByProgram? found = MainThread.kept((thing) => (thing as ApplicationPlace?) != null);
+	return found != null ? found as ApplicationPlace? : null;
+}
+
+/// Makes `system` what the app runs on, for `UI.run` and for a test with an application of its own.
+public IUIApplication useApplication(IUIApplication system) {
+	ApplicationPlace? before = placeOfApplication();
+	if (before != null) {
+		MainThread.letGo(before);
+	}
+	MainThread.keep(ApplicationPlace(system));
+	return system;
+}
+
+IUIServices servicesOfProgram() {
+	return applicationOfProgram().services;
+}

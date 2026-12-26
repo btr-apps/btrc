@@ -76,12 +76,22 @@ class Count {
 	private Atomic<i64> n = Atomic<i64>(0);
 	@send void add() { self.n.add(1); }
 }
-class Part {
+class Label {
 	const Count count;
-	Part(Count count) { self.count = count; }
+	Label(Count count) { self.count = count; }
+}
+class Part extends Label {
+	i64 uses = 0;
+	Part(Count count) { super(count); }
 }
 class Shelf {
 	Count count = Count();
+	Slot<Label> labels = Slot<Label>();
+	void fineLabelThatNothingChanges() {
+		Label label = Label(self.count);
+		self.labels.put(label);
+		self.labels.put(label);
+	}
 	Slot<Part> parts = Slot<Part>();
 	void wrongPart() {
 		Part part = Part(self.count);

@@ -56,7 +56,6 @@ public class FileDescriptor {
 				passInterrupted(e);
 			}
 		}
-		return 0;
 	}
 
 	/// Writes up to `data.length` bytes and returns how many.
@@ -68,7 +67,6 @@ public class FileDescriptor {
 				passInterrupted(e);
 			}
 		}
-		return 0;
 	}
 
 	/// Writes every byte in `data`.
@@ -92,7 +90,6 @@ public class FileDescriptor {
 				passInterrupted(e);
 			}
 		}
-		return 0;
 	}
 
 	/// Writes at an explicit byte offset without moving the file cursor.
@@ -104,7 +101,6 @@ public class FileDescriptor {
 				passInterrupted(e);
 			}
 		}
-		return 0;
 	}
 
 	/// Moves the descriptor offset relative to `whence` (`SEEK_SET`, `SEEK_CUR`, `SEEK_END`).

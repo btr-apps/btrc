@@ -12,6 +12,7 @@ Commands:
   docs-test <path>  Compile and run fenced doc samples, which can use Library.Core
   bind <pkg>        Write the C declarations that its bindings keep, from the library's headers
   lsp               Run the language server, which an editor starts
+  dap               Run a program under the debugger for an editor, which starts this
   queries [pkg]     Answer the questions of the language server or another tool, a line of JSON each
   add <pkg> <where> [version]     Depend on the package in a folder, or in a git repository: the version is a tag or
                     a whole commit, and without one the newest tag like v1.2.3
@@ -41,8 +42,8 @@ from .build import ENGINE, LANGUAGE, Inputs, alone, build
 VALUES = {"--jobs": os.cpu_count() or 1, "--store": os.path.expanduser("~/.cache/btrc/store"), "--keep-days": 30.0,
           "--language": LANGUAGE, "--target": "", "--processor": "", "--profile": "", "--as": ""}
 ENGINE_OPTIONS = ("--jobs", "--store", "--keep-days", "--language", "--target")
-TOOLS = {"docs": "btrc-docs", "docs-test": "btrc-docs", "test": "btrc-docs", "lsp": "btrc-editor", "live": "btrc-dev",
-         "watch": "btrc-dev", "debug": "btrc-dev", "bundle": "btrc-dev"}
+TOOLS = {"docs": "btrc-docs", "docs-test": "btrc-docs", "test": "btrc-docs", "lsp": "btrc-editor", "dap": "btrc-editor",
+         "live": "btrc-dev", "watch": "btrc-dev", "debug": "btrc-dev", "bundle": "btrc-dev"}
 CHANGES = "add update".split()  # the commands that change what a package depends on
 
 
@@ -200,7 +201,7 @@ def dispatch_cmd(cmd: str, rest: list[str], vals: dict, args: list[str], own: bo
             print(f"btrc-build: {res.why}", file=sys.stderr)
         elif res.why:
             print(f"btrc-build: this C compiler makes no program for {vals['--target'] or 'the target'}, only the C in "
-                  f"{os.path.dirname(res.outputs[0])}: {res.why}\nBTRC_CC names another compiler", file=sys.stderr)
+                  f"{os.path.dirname(res.outputs[0])}: {res.why}", file=sys.stderr)
         if res.diagnostics or res.why and (res.outputs or cmd == "run"):
             return 1
         if cmd == "run":

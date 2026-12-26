@@ -1,0 +1,181 @@
+//! AppKitReader: what the views of AppKit show, and a person's clicks and scrolls, for tests of a real window.
+
+import Library.Core.Collections.Handle;
+import Library.Geometry.Rect;
+import Library.UI.Backends.{AppKitBackend, AppKitControls, AppKitDrawing, AppKitPeers};
+import Library.UI.ControlCatalog;
+import Library.UI.RawAppKit;
+import Library.UI.View.View;
+
+Rect frameOfView(NSView view) {
+	CGRect r = NSView_frame(view);
+	return Rect(r.origin.x, r.origin.y, Math.max(0.0, r.size.width), Math.max(0.0, r.size.height));
+}
+
+/// Reads the views that an `AppKitBackend` has made, and uses them as a person does. Null and false stand for a node that has no such
+/// view.
+public struct AppKitReader {
+	private const AppKitBackend backend;
+
+	AppKitReader(AppKitBackend backend) {
+		self.backend = backend;
+	}
+
+	/// Reads the live native `NSView.frame` in parent-relative coordinates, or `null`.
+	public Rect? frameOf(Handle<View> handle) {
+		self.backend.ensureOpen();
+		NSView? v = self.backend.viewOf(handle);
+		return v != null ? frameOfView(v) : null;
+	}
+
+	/// Returns the live Objective-C runtime class name of `handle`'s native peer view, or `null`.
+	public string? classOf(Handle<View> handle) {
+		self.backend.ensureOpen();
+		NSView? v = self.backend.viewOf(handle);
+		return v != null ? appKitText(NSView_className(v)) : null;
+	}
+
+	/// What VoiceOver says for `handle`'s native view: its accessibility label, or `null` when it has none.
+	public string? accessibilityLabelOf(Handle<View> handle) {
+		self.backend.ensureOpen();
+		NSView? v = self.backend.viewOf(handle);
+		NSString? spoken = v != null ? NSAccessibility_accessibilityLabel(v) : null;
+		return spoken != null ? appKitText(spoken) : null;
+	}
+
+	/// What VoiceOver says for the value of `handle`'s native view in place of its number, or null when it says the number.
+	public string? valueTextOf(Handle<View> handle) {
+		self.backend.ensureOpen();
+		NSView? v = self.backend.viewOf(handle);
+		NSString? spoken = v != null ? NSAccessibility_accessibilityValueDescription(v) : null;
+		return spoken != null ? appKitText(spoken) : null;
+	}
+
+	/// Reads the native `NSSwitch.state` (`true` when `1`, `false` when `0`) for a `Switch` peer, or `null`.
+	public bool? switchStateOf(Handle<View> handle) {
+		self.backend.ensureOpen();
+		NSView? v = self.backend.viewOf(handle, ControlKind.Switch);
+		return v != null ? (NSSwitch_state(v) != 0) : null;
+	}
+
+	/// The text that AppKit shows in a label or a field, or null for another view.
+	public string? textOf(Handle<View> handle) {
+		self.backend.ensureOpen();
+		NodePeer? peer = self.backend.peers[handle];
+		return peer != null && (peer.kind == ControlKind.Label || isAppKitField(peer.kind)) ? appKitText(NSControl_stringValue(peer.view)) : null;
+	}
+
+	/// Reads the live selected index of a native `Picker` (`NSPopUpButton`) or `SegmentedControl`, or `null`.
+	public i64? selectedIndexOf(Handle<View> handle) {
+		self.backend.ensureOpen();
+		NodePeer? peer = self.backend.peers[handle];
+		if (peer == null) {
+			return null;
+		}
+		ControlKind k = peer.kind;
+		NSView v = peer.view;
+		if (k == ControlKind.Picker) {
+			return NSPopUpButton_indexOfSelectedItem(v);
+		}
+		if (k == ControlKind.SegmentedControl) {
+			return NSSegmentedControl_selectedSegment(v);
+		}
+		return null;
+	}
+
+	/// Reads the live numeric value of a native `ProgressIndicator`, `LevelIndicator`, or `Slider`, or `null`.
+	public f64? valueOf(Handle<View> handle) {
+		self.backend.ensureOpen();
+		NodePeer? peer = self.backend.peers[handle];
+		if (peer == null) {
+			return null;
+		}
+		ControlKind k = peer.kind;
+		NSView v = peer.view;
+		if (k == ControlKind.ProgressIndicator) {
+			return NSProgressIndicator_doubleValue(v);
+		}
+		if (k == ControlKind.LevelIndicator || k == ControlKind.Slider) {
+			return NSControl_doubleValue(v);
+		}
+		return null;
+	}
+
+	/// Whether AppKit shows a picture or an icon in an image, or a picture in a canvas.
+	public bool hasImage(Handle<View> handle) {
+		self.backend.ensureOpen();
+		NodePeer? peer = self.backend.peers[handle];
+		if (peer == null) {
+			return false;
+		}
+		PictureLayer? picture = peer.picture;
+		return picture != null && !picture.isEmpty || peer.kind == ControlKind.Image && NSImageView_image(peer.view) != null;
+	}
+
+	/// Reads the native `NSAppearance.name` currently assigned to `handle`'s view, or `null`.
+	public string? appearanceOf(Handle<View> handle) {
+		self.backend.ensureOpen();
+		NSView? v = self.backend.viewOf(handle);
+		if (v == null) {
+			return null;
+		}
+		NSAppearance? app = NSAppearanceCustomization_effectiveAppearance(v);
+		if (app == null) {
+			return null;
+		}
+		NSString? nsName = NSAppearance_name(app);
+		return nsName != null ? appKitText(nsName) : null;
+	}
+
+	/// Returns whether `handle`'s native `NSView` (or `Viewport` document view) uses top-left-origin flipped coordinates.
+	public bool isFlipped(Handle<View> handle) {
+		self.backend.ensureOpen();
+		ScrollPeer? scroll = self.backend.scrollOf(handle);
+		NSView? v = scroll != null ? scroll.document : self.backend.viewOf(handle);
+		return v != null && NSView_isFlipped(v);
+	}
+
+	/// Reads `NSScrollView.documentVisibleRect` for a `Viewport` peer, or `null`.
+	public Rect? visibleRectOf(Handle<View> handle) {
+		self.backend.ensureOpen();
+		NSView? sv = self.backend.viewOf(handle, ControlKind.Viewport);
+		if (sv == null) {
+			return null;
+		}
+		CGRect r = NSScrollView_documentVisibleRect(sv);
+		return Rect(r.origin.x, r.origin.y, Math.max(0.0, r.size.width), Math.max(0.0, r.size.height));
+	}
+
+	/// Scrolls the scroll view `handle` as a person does, with the point `(x, y)` of its document at the top left. The session
+	/// hears of it with the next `pumpEvents`.
+	public bool scrollTo(Handle<View> handle, f64 x, f64 y) {
+		self.backend.ensureOpen();
+		NodePeer? peer = self.backend.peers[handle];
+		ScrollPeer? scroll = self.backend.scrollOf(handle);
+		if (peer == null || scroll == null || !Math.isFinite(x) || !Math.isFinite(y)) {
+			return false;
+		}
+		NSClipView_scrollToPoint(scroll.clip, CGPoint(x, y));
+		NSScrollView_reflectScrolledClipView(peer.view, scroll.clip);
+		return true;
+	}
+
+	/// Dispatches a real native AppKit `NSControl.performClick:` on `handle`, exercising `BtrcUiActionTarget`.
+	public bool click(Handle<View> handle) {
+		self.backend.ensureOpen();
+		NodePeer? peer = self.backend.peers[handle];
+		if (peer == null || peer.target == null) {
+			return false;
+		}
+		NSControl_performClick(peer.view, null);
+		return true;
+	}
+
+	/// Sends `handle`'s wired native `NSControl.sendAction:to:` through AppKit to its `BtrcUiActionTarget`.
+	public bool sendAction(Handle<View> handle) {
+		self.backend.ensureOpen();
+		NodePeer? peer = self.backend.peers[handle];
+		ActionTarget? called = peer == null ? null : peer.target;
+		return peer != null && called != null && NSControl_sendAction_to(peer.view, self.backend.action, called.target);
+	}
+}

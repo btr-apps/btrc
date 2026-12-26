@@ -3,7 +3,7 @@
 from collections.abc import Callable, Iterable, Iterator
 from functools import cache
 
-from . import exclusive, layout, sharing
+from . import exclusive, layout, releases, sharing
 from .closes import Tasks
 from .flow_analysis import every, in_order, marked, variable
 from .inference import Core
@@ -41,6 +41,7 @@ class Groups:
         self.types, self.language, self.tasks = checker.types, checker.language, Tasks(checker)
         self.send = self.language.spell_forbids(self.language.box_effects)
         self.shares = cache(lambda type: shares(type) or self.tasks.has(type))
+        self.hides = cache(lambda type: any(map(shares, releases.kept(self.types, type))))
         self.unsafe = lambda type: unsafe(type) or self.language.present(type) in self.suppose
         self.groups: dict[Local, set[Local]] = {}
         self.own: set[Local] = {*alone}
@@ -203,7 +204,8 @@ class Groups:
                 operands = [(other, has) for other, has in operands if other is not each]
             self.leads[node] = self.reach(values).union(*(has for each, has in operands if self.shares(each.type)))
             reached = {*matched}.union(self.reach(values), *(has for _, has in operands))
-            reached |= {each for each in made if self.shares(each.type) or reached and self.runs(each.type)}
+            reached |= {each for each in made if self.shares(each.type) or reached and (
+                self.runs(each.type) or self.keeps(each.type, reached))}
             shared = (field := layout.static_field(self.types, node)) and self.shares(node.type)
             if shared and field.made:
                 at = field.owner.module, f"{field.owner.word}.{field.name}"
@@ -246,7 +248,7 @@ class Groups:
             else:  # an object gives only closures that were checked when it got them
                 reached = self.reach([each for each in (*values, *given) if not self.shares(each.type)])
             return {each for each in reached if self.unsafe(each.type)} | reached & self.alone(node)
-        if node.type is None or self.shares(node.type):
+        if node.type is None or self.shares(node.type) or self.keeps(node.type, reached):
             return reached if node.type is not None else set()
         if not reached or not self.runs(node.type):
             return set()
@@ -258,6 +260,12 @@ class Groups:
                 found.add(self.ending.setdefault(each, Local(each.text, "", False)))
         self.own |= found
         return found
+
+    def keeps(self, type: str, reached: set[Local]) -> bool:
+        """Whether a value that any thread can use may have in it what it was given, and its methods read what other
+        code can change."""
+        return self.starts and not reached <= {*self.ending.values()} and self.hides(type) and self.supposed(
+            self.language.present(type))
 
     def runs(self, type: str) -> bool:
         """Whether the end of a value of a type can run code of the program's, which can change what the value was given

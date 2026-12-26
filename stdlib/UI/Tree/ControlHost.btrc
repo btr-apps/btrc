@@ -3,86 +3,25 @@
 //! focus traversal, pointer capture, slider gestures, and full `UIInspectNode` snapshots.
 
 import Library.Commands.{Command, Commands};
-import Library.Core.Bytes.Hash;
 import Library.Core.Collections.{Handle, HandleMap};
 import Library.Core.Reactive.Bindings;
 import Library.Core.Reactive.State;
 import Library.Geometry.{Point, Rect};
+import Library.UI.Backends.UIBackend;
 import Library.UI.ControlCatalog;
-import Library.UI.Input.Drag;
+import Library.UI.Input.{Drag, HeldKeys, Keymap};
 import Library.UI.Inspection;
-import Library.UI.Layout.LayoutEngine;
+import Library.UI.Items.ShownItem;
+import Library.UI.Layout.{LayoutEngine, LayoutFrame};
+import Library.UI.Motion.Motions;
 import Library.UI.ThemeCatalog;
-import Library.UI.Tree.NodeColors;
-import Library.UI.Tree.NodeHandlers;
-import Library.UI.Tree.NodeMenu;
-import Library.UI.Tree.NodeStorage;
-import Library.UI.Tree.SizeHandlers;
-import Library.UI.Tree.ViewTree;
+import Library.UI.Tree.{FocusScopes, HitTest, LookParts, NodeColors, NodeHandlers, NodeMenu, NodeStorage, SizeHandlers, SliderDrags, SystemLook, ValueText, ViewRebuilds, ViewRenewal, ViewTree};
 import Library.UI.View.View;
 
-/// Backend abstraction implemented by native OS backends (`AppKitBackend`, etc.) and `DrawnUIBackend`.
-public interface IUIBackend {
-	/// Identifies this backend family.
-	UIBackendKind backendKind { get; }
-
-	/// Allocates the backend peer for retained node `handle`.
-	void createNativeNode(Handle<View> handle, ControlKind kind);
-
-	/// Releases the backend peer for `handle`.
-	void destroyNativeNode(Handle<View> handle);
-
-	/// Attaches `child`'s peer beneath `parent`'s peer.
-	void attachChild(Handle<View> parent, Handle<View> child);
-
-	/// Detaches `child`'s peer from `parent`'s peer.
-	void detachChild(Handle<View> parent, Handle<View> child);
-
-	/// Synchronizes only the dirty properties indicated by `dirtyMask`.
-	void updateProps(ViewTree tree, Handle<View> handle, u64 dirtyMask);
-
-	/// Gives `handle`'s peer a menu, which the system opens for a right click there, or takes it away if `shown` is null.
-	/// `shown` gives the commands each time, right before the menu opens. Without any, or after an error, no menu opens.
-	///
-	/// The backend keeps `shown` as long as the node has the menu, and the host keeps the backend. So `shown` holds the host
-	/// with `@weak(host)`, or neither ever ends.
-	void setMenu(Handle<View> handle, @ui Function<Vector<Command>()>? shown, Commands commands);
-
-	/// Opens a batched geometry transaction (`CATransaction`, `BeginDeferWindowPos`, etc.).
-	void beginBatchArrange();
-
-	/// Updates one node's solved frame inside an open batch arrange transaction.
-	void arrangeNode(Handle<View> handle, f64 x, f64 y, f64 width, f64 height);
-
-	/// Commits the open batched geometry transaction.
-	void endBatchArrange();
-
-	/// Updates the backend's active theme mode (`Light`, `Dark`, or `HighContrast`).
-	void setThemeMode(ThemeMode mode);
-
-	/// Resizes the backend surface or host window content area to logical `(width, height)`.
-	void resizeSurface(f64 width, f64 height);
-
-	/// Updates the backend's display backing scale factor.
-	void setBackingScale(f64 scale);
-}
-
-class HostReconcileSink implements IUIReconcileSink {
-	IUIBackend backend;
-
-	public HostReconcileSink(IUIBackend backend) {
-		self.backend = backend;
-	}
-
-	public void onNodeDirty(ViewTree tree, Handle<View> handle, u64 dirtyMask) {
-		self.backend.updateProps(tree, handle, dirtyMask);
-	}
-}
-
-/// How many destroyed views `ControlHost` remembers to notice one being built again.
-const i64 DESTROYED_VIEWS_REMEMBERED = 1024;
-
 /// Shared host coordinating `ViewTree`, `LayoutEngine`, and any `IUIBackend` without view rebuilds.
+///
+/// Of its values, only `look`, `themeMode` and `backingScale` are states that a binding follows. The others, such as `focusedHandle` and
+/// `viewportWidth`, say what is true at the moment in which somebody asks. `onSizeChanged` tells of a view's size.
 public class ControlHost {
 	public const ViewTree tree;
 	public const LayoutEngine layout;
@@ -91,17 +30,24 @@ public class ControlHost {
 	Handle<View> rootNode = Handle();
 	public f64 viewportWidth { get; private set; } = 0.0;
 	public f64 viewportHeight { get; private set; } = 0.0;
-	f64 scaleFactor = 1.0;
-	State<ThemeMode> activeTheme;
+	/// How many pixels a point has. What snaps to pixels in a binding reads it, and runs again on another display.
+	State<f64> pixels;
+	/// How the system looks, for a binding.
+	public const SystemLook look;
 	/// How many calls of `withQuiet` are running. While there is one, no input handler of the app is called.
 	public i64 quietDepth { get; private set; } = 0;
-	public Handle<View> focusedHandle { get; private set; } = Handle();
+	const FocusScopes focus = FocusScopes();
 	Handle<View> capturedNode = Handle();
+	/// Hears that a person has used something in the window. The session sets it.
+	@ui Function<void()>? onUsed = null;
+	/// The modifier keys that were held at the last input of the pointer. A handler of a click reads them here.
+	public HeldKeys held = HeldKeys();
+	/// Whether the system is one of Apple's, where Command is the key for shortcuts and for a selection of several items.
+	public bool isApple = false;
 	/// How often a view was destroyed and one of the same kind and tag was then built in its place (under the same
 	/// parent), instead of the first one being updated or reused. A rebuilt subtree counts once.
-	public i64 viewRebuilds { get; private set; } = 0;
-	/// How many views were destroyed at each `placeOf`. Its room is made at the start, so destroying one needs no memory.
-	Map<u64, i64> destroyedViews = Map<u64, i64>(DESTROYED_VIEWS_REMEMBERED);
+	public i64 viewRebuilds { get => self.rebuilds.total; }
+	private const ViewRebuilds rebuilds = ViewRebuilds();
 	public i64 batchArrangeTransactions { get; private set; } = 0;
 	public i64 totalArrangedNodes { get; private set; } = 0;
 	/// How many frames were solved.
@@ -113,16 +59,19 @@ public class ControlHost {
 	SizeHandlers sizeHandlers = SizeHandlers();
 	/// The functions that show states in the nodes. `syncFrame` runs the ones that have to run again.
 	public const Bindings bindings = Bindings();
+	/// Another number after all texts were measured again, for a view that keeps sizes of its own.
+	i64 measurement = 0;
+	/// The room at the edges of the window that `leaveFree` keeps free.
+	Insets safeArea = Insets();
 	/// The field whose text was changed, until the change has ended.
 	Handle<View> editedNode = Handle();
 	string textBefore = "";
 	/// The commands that the buttons press, or none. The window sets them before its views are mounted.
 	public Commands? commands = null;
 
-	bool sliderActive = false;
-	Handle<View> sliderNode = Handle();
-	f64 sliderInitialVal = 0.0;
-	f64 sliderCurrentVal = 0.0;
+	const SliderDrags sliders = SliderDrags();
+	/// What moves now, for the views with `animate`.
+	const Motions motions = Motions();
 
 	/// The handlers of the nodes that have some.
 	HandleMap<View, NodeHandlers> handlers = HandleMap<View, NodeHandlers>();
@@ -133,11 +82,13 @@ public class ControlHost {
 			throw InvalidArgumentError("ControlHost backingScale must be finite and positive");
 		}
 		self.tree = ViewTree(initialCapacity);
-		self.layout = LayoutEngine(initialCapacity);
+		self.layout = LayoutEngine(initialCapacity, backend.texts);
 		self.backend = backend;
 		self.sink = HostReconcileSink(backend);
-		self.scaleFactor = backingScale;
-		self.activeTheme = State(theme);
+		self.pixels = State(backingScale);
+		self.look = SystemLook(backend, theme);
+		self.layout.barRoom = self.look.viewNow.barRoom;
+		self.motions.isReduced = backend.reducesMotion;
 	}
 
 	public Handle<View> root {
@@ -151,21 +102,28 @@ public class ControlHost {
 	}
 
 	public f64 backingScale {
-		get => self.scaleFactor;
+		get => self.pixels.value;
 		set {
 			if (!Math.isFinite(value) || value <= 0.0) {
 				throw InvalidArgumentError("backingScale must be finite and positive");
 			}
-			self.scaleFactor = value;
+			self.pixels.value = value;
 		}
 	}
 
 	/// The theme. A binding that reads it runs again when it changes.
 	public ThemeMode themeMode {
-		get => self.activeTheme.value;
+		get => self.look.mode;
 		set {
-			self.activeTheme.value = value;
+			self.motions.moveAtOnce();
+			self.look.mode = value;
 		}
+	}
+
+	/// Reads again how the system looks, for its colors, its room and its bars.
+	void readLook() {
+		self.look.readAgain();
+		self.layout.barRoom = self.look.viewNow.barRoom;
 	}
 
 	@inline @realtime public bool isQuiet { get => self.quietDepth > 0; }
@@ -226,43 +184,24 @@ public class ControlHost {
 	public Handle<View> createNode(ControlKind kind, string tag = "") {
 		Handle<View> h = self.tree.createNode(kind, tag);
 		try {
+			self.motions.begin(self, h);
+			if (isLayer(kind)) {
+				self.focus.add(h);
+			}
 			self.backend.createNativeNode(h, kind);
 		} catch (IError err) {
 			if (self.tree.isValid(h)) {
 				self.tree.destroySubtree(h);
 			}
+			self.focus.forget(h, kind);
 			throw err;
 		}
 		if (self.rootNode.isNone && kind == ControlKind.Window) {
 			self.rootNode = h;
-			self.countRebuild(Handle(), h);
+			leaveFree(self, self.safeArea);
+			self.rebuilds.count(self.tree, Handle(), h);
 		}
 		return h;
-	}
-
-	/// A number for the parent, kind and tag of a view, which takes no memory to make.
-	private u64 placeOf(Handle<View> parent, Handle<View> handle) {
-		return Hash.combine(Hash.combine(parent.bits, u64(self.tree.kindOf(handle))), Hash.of(self.tree.tagOf(handle)));
-	}
-
-	private void countRebuild(Handle<View> parent, Handle<View> built) {
-		if (self.destroyedViews.isEmpty) {
-			return;
-		}
-		u64 place = self.placeOf(parent, built);
-		i64 gone = self.destroyedViews[place] || 0;
-		if (gone > 0) {
-			self.viewRebuilds += 1;
-			self.destroyedViews[place] = gone - 1;
-		}
-	}
-
-	private void rememberDestroyed(Handle<View> parent, Handle<View> handle) {
-		if (self.destroyedViews.length >= DESTROYED_VIEWS_REMEMBERED) {
-			self.destroyedViews.clear();
-		}
-		u64 place = self.placeOf(parent, handle);
-		self.destroyedViews[place] = (self.destroyedViews[place] || 0) + 1;
 	}
 
 	/// Puts `child` at the end of `parent`. When the backend can't, `child` is under no parent.
@@ -270,10 +209,11 @@ public class ControlHost {
 		Handle<View> oldParent = self.tree.parentOf(child);
 		self.tree.appendChild(parent, child);
 		if (oldParent.isNone) {
-			self.countRebuild(parent, child);
+			self.rebuilds.count(self.tree, parent, child);
 		}
 		try {
 			if (!oldParent.isNone) {
+				self.motions.arrive(self, child);
 				self.backend.detachChild(oldParent, child);
 			}
 			self.backend.attachChild(parent, child);
@@ -301,7 +241,7 @@ public class ControlHost {
 	/// Forgets the functions that a node which ends has been given.
 	private void clearNodeHandlers(Handle<View> handle) {
 		self.handlers.remove(handle);
-		self.sizeHandlers.byNode.remove(handle);
+		self.sizeHandlers.remove(handle);
 		self.editedNode = self.editedNode == handle ? Handle() : self.editedNode;
 	}
 
@@ -310,7 +250,7 @@ public class ControlHost {
 	public void destroySubtree(Handle<View> subtreeRoot) {
 		Handle<View> oldParent = self.tree.parentOf(subtreeRoot);
 		if (!oldParent.isNone || self.rootNode == subtreeRoot) {
-			self.rememberDestroyed(oldParent, subtreeRoot);
+			self.rebuilds.remember(self.tree, oldParent, subtreeRoot);
 		}
 		i64 slot = self.tree.takeSubtree(subtreeRoot);
 		IError? failed = null;
@@ -322,6 +262,7 @@ public class ControlHost {
 			}
 		}
 		while (slot >= 0) {
+			ControlKind kind = self.tree.storage.kinds[slot];
 			var (next, h) = self.tree.freeSlot(slot);
 			slot = next;
 			try {
@@ -330,11 +271,12 @@ public class ControlHost {
 				failed = failed || error;
 			}
 			self.clearNodeHandlers(h);
-			self.focusedHandle = self.focusedHandle == h ? Handle() : self.focusedHandle;
+			self.focus.forget(h, kind);
 			self.capturedNode = self.capturedNode == h ? Handle() : self.capturedNode;
-			self.sliderActive = self.sliderActive && self.sliderNode != h;
+			self.sliders.end(h);
 			self.rootNode = self.rootNode == h ? Handle() : self.rootNode;
 		}
+		self.focus.follow(self);
 		if (failed != null) {
 			throw failed;
 		}
@@ -370,7 +312,8 @@ public class ControlHost {
 		}
 	}
 
-	private bool isAttachedAndVisible(Handle<View> handle) {
+	/// Whether `handle` and all that it is in are visible, up to the window. One that only fades isn't any more.
+	bool isShown(Handle<View> handle) {
 		i64? slotOpt = self.tree.slotOf(handle);
 		if (slotOpt == null) {
 			return false;
@@ -386,7 +329,7 @@ public class ControlHost {
 			rootSlot = rs;
 		}
 		while (cur >= 0) {
-			if ((st.flags[cur] & NODE_FLAG_VISIBLE) == 0) {
+			if ((st.flags[cur] & (NODE_FLAG_VISIBLE | NODE_FLAG_LEAVING)) != NODE_FLAG_VISIBLE) {
 				return false;
 			}
 			if (rootSlot == cur) {
@@ -413,12 +356,14 @@ public class ControlHost {
 		return true;
 	}
 
+	/// Whether `handle` takes input now: it is shown and enabled, and no dialog is open over it.
 	bool isInteractable(Handle<View> handle) {
-		return self.isAttachedAndVisible(handle) && self.isEffectivelyEnabled(handle);
+		Handle<View> dialog = self.focus.dialog;
+		return self.isShown(handle) && self.isEffectivelyEnabled(handle) && (dialog.isNone || FocusScopes.isIn(self.tree, handle, dialog));
 	}
 
 	/// The handlers of `handle`, which gets some if it has none.
-	private NodeHandlers handlersFor(Handle<View> handle) {
+	NodeHandlers handlersFor(Handle<View> handle) {
 		self.requireValidHandle(handle);
 		NodeHandlers own = self.handlers[handle] || NodeHandlers();
 		self.handlers[handle] = own;
@@ -447,6 +392,11 @@ public class ControlHost {
 	public void onDragged(Handle<View> handle, @ui Function<void(Handle<View>, Drag)> handler) {
 		self.handlersFor(handle).drag = handler;
 	}
+	/// Calls `handler` when two fingers on `handle` or in it move apart or together, with the point of the window between them,
+	/// and how many times larger they make what is there.
+	public void onPinched(Handle<View> handle, @ui Function<void(Handle<View>, Point, f64)> handler) {
+		self.handlersFor(handle).pinch = handler;
+	}
 	/// Calls `handler` when the layout has given `handle` another size, and for its first one. What the handler changes is
 	/// in the same frame.
 	public void onResized(Handle<View> handle, @ui Function<void(Handle<View>, Size)> handler) {
@@ -468,6 +418,32 @@ public class ControlHost {
 		self.handlersFor(handle).scroll = handler;
 	}
 
+	/// Calls `press` with each key that is pressed while `handle` has the focus and that no command took. It returns whether
+	/// the key did something. A press of the pointer in `handle` gives it the focus then.
+	public void onKey(Handle<View> handle, @ui Function<bool(KeyChord)> press) {
+		self.handlersFor(handle).key = press;
+	}
+
+	/// Calls `measure` after each solve of the layout, so that `handle` can follow the sizes of what is in it. It returns
+	/// whether it has changed something, and then the frame is solved again.
+	void onSolved(Handle<View> handle, @ui Function<bool()> measure) {
+		self.requireValidHandle(handle);
+		self.sizeHandlers.setMeasurer(handle, measure);
+	}
+
+	/// Calls `leave` when a person leaves the dialog or the popover `handle` with Escape.
+	public void onDismissed(Handle<View> handle, @ui Function<void()> leave) {
+		self.handlersFor(handle).dismiss = leave;
+	}
+
+	/// Leaves the popover or the dialog `handle`, as Escape does. The backend calls it when a person has swiped the system's sheet away.
+	public void dismiss(Handle<View> handle) {
+		@ui Function<void()>? leave = self.handlers[handle].dismiss;
+		if (leave != null) {
+			leave();
+		}
+	}
+
 	/// Calls `select` before a menu opens on `handle` or in it. `select` selects the item that `handle` shows, so that the
 	/// commands of the menu act on it, and returns whether that has changed the selection.
 	public void onMenuOpened(Handle<View> handle, @ui Function<bool()> select) {
@@ -485,19 +461,30 @@ public class ControlHost {
 		}
 		if (shown == null) {
 			self.backend.setMenu(handle, null, commands);
+			self.handlersFor(handle).menu = null;
 			return;
 		}
-		@ui Function<Vector<Command>()> asked = shown;
-		self.backend.setMenu(handle, () => {
+		self.handlersFor(handle).menu = shown;
+		self.giveMenu(handle);
+	}
+
+	/// Gives the backend the menu of `handle`, if it has one.
+	void giveMenu(Handle<View> handle) {
+		@ui Function<Vector<Command>()>? asked = self.handlers[handle].menu;
+		Commands? commands = self.commands;
+		if (asked == null || commands == null) {
+			return;
+		}
+		self.backend.setMenu(handle, (at) => {
 			ControlHost? host = @weak(self);
-			return host != null ? NodeMenu.commandsAt(host, handle, asked) : Vector<Command>();
+			return host != null ? NodeMenu.commandsAt(host, handle, at, asked) : Vector<Command>();
 		}, commands);
 	}
 
 	/// Clears all registered input callback closures across every node (breaks closure retain cycles on teardown).
 	public void clearAllHandlers() {
 		self.handlers.clear();
-		self.sizeHandlers.byNode.clear();
+		self.sizeHandlers.clear();
 	}
 
 	/// Runs the bindings whose states have changed, reconciles dirty props, solves the layout at `backingScale`, and arranges
@@ -513,6 +500,10 @@ public class ControlHost {
 		} catch (IError error) {
 			failed = error;
 		}
+		if (viewportW != self.viewportWidth || viewportH != self.viewportHeight) {
+			showSheets(self, viewportW);
+			self.motions.moveAtOnce();
+		}
 		var (arranged, layoutError) = self.arrangeFrame(viewportW, viewportH);
 		failed = failed || layoutError;
 		if (failed != null) {
@@ -520,6 +511,9 @@ public class ControlHost {
 		}
 		return arranged;
 	}
+
+	/// Whether `syncFrame` would do something, unless the window has another size.
+	bool needsSync { get => self.tree.dirtyNodeCount > 0 || self.arranged < self.toArrange || self.bindings.hasChanged; }
 
 	/// Solves the layout, and tells the nodes that have another size now. What they and the bindings change then is solved
 	/// again, so it's in this frame. A handler that never comes to rest goes on in the next one.
@@ -537,13 +531,13 @@ public class ControlHost {
 				fr.invalidateSlot(fr.dirtySlotAt(i));
 			}
 			self.toArrange = 0;
-			changed = self.layout.solve(self.tree, self.rootNode, viewportW, viewportH, self.scaleFactor);
+			changed = self.layout.solve(self.tree, self.rootNode, viewportW, viewportH, self.pixels.peek());
 			self.frames += 1;
 			i64 frame = self.frames;
 			self.arranged = 0;
 			self.toArrange = changed;
 			try {
-				if (!self.sizeHandlers.tell(self.tree, fr, changed)) {
+				if (!self.sizeHandlers.tell(self.tree, fr, changed) && !self.focus.keepInView(self)) {
 					break;
 				}
 				self.bindings.settle(MOST_LAYOUT_PASSES);
@@ -565,9 +559,10 @@ public class ControlHost {
 				self.setFocus(Handle());
 			}
 			self.capturedNode = Handle();
-			self.sliderActive = false;
+			self.sliders.clear();
 			return (0, null);
 		}
+		self.focus.follow(self);
 		Handle<View> foc = self.focusedHandle;
 		if (!foc.isNone && !self.isInteractable(foc)) {
 			self.setFocus(Handle());
@@ -576,8 +571,9 @@ public class ControlHost {
 		if (!cap.isNone && !self.isInteractable(cap)) {
 			self.capturedNode = Handle();
 		}
-		if (self.sliderActive && !self.isInteractable(self.sliderNode)) {
-			self.sliderActive = false;
+		SliderDrag? drag = self.sliders.last;
+		if (drag != null) {
+			self.sliders.keepOnly((node) => self.isInteractable(node));
 		}
 		var (changed, failed) = self.solveFrame(viewportW, viewportH);
 		LayoutFrame fr = self.layout.frame;
@@ -585,6 +581,7 @@ public class ControlHost {
 		self.viewportWidth = viewportW;
 		self.viewportHeight = viewportH;
 		if (changed > 0) {
+			self.motions.follow(self, fr, changed);
 			self.backend.beginBatchArrange();
 			try {
 				for (i64 i = 0; i < changed && self.frames == frame; i += 1) {
@@ -598,6 +595,7 @@ public class ControlHost {
 			self.batchArrangeTransactions += 1;
 			self.totalArrangedNodes += changed;
 		}
+		self.motions.endFrame();
 		return (changed, failed);
 	}
 
@@ -610,13 +608,23 @@ public class ControlHost {
 			Handle<View> h = self.tree.handleAtSlot(slot);
 			if (self.tree.isValid(h)) {
 				Rect place = fr.rectAtSlot(slot);
-				self.backend.arrangeNode(h, place.x, place.y, place.width, place.height);
+				Size size = self.motions.sizeNow(slot, Size(place.width, place.height));
+				self.backend.arrangeNode(h, place.x, place.y, size.width, size.height);
+				self.motions.showShift(self, slot, h);
 			}
 		}
 	}
 
+	/// The node that has the focus, or none.
+	public Handle<View> focusedHandle { get => self.focus.focused; }
+
+	/// Whether a dialog is open, so that nothing outside of it takes input.
+	public bool hasDialog { get => !self.focus.dialog.isNone; }
+
+	/// Gives `handle` the focus, or takes it away for none. False if `handle` can't take it, as behind a dialog.
 	public bool setFocus(Handle<View> handle) {
-		if (!handle.isNone && (!self.isInteractable(handle) || !controlIsFocusable(self.tree.kindOf(handle)))) {
+		self.focus.follow(self);
+		if (!handle.isNone && !self.focus.canFocus(self, handle)) {
 			return false;
 		}
 		if (self.editedNode != handle && self.endTextEditing() && !handle.isNone && !self.isInteractable(handle)) {
@@ -626,70 +634,35 @@ public class ControlHost {
 		if (!prev.isNone && self.tree.isValid(prev)) {
 			self.tree.setFocused(prev, false);
 		}
-		self.focusedHandle = handle;
+		self.focus.isRevealed = self.focus.isRevealed || handle != prev;
+		self.focus.focused = handle;
 		if (!handle.isNone) {
 			self.tree.setFocused(handle, true);
 		}
 		return true;
 	}
 
-	/// The node painted at place `index` when it can take the focus, or none.
-	private Handle<View> focusableAt(LayoutFrame painted, i64 index) {
-		i64 slot = painted.topoSlotAt(index);
-		Handle<View> handle = self.tree.handleAtSlot(slot);
-		return self.isInteractable(handle) && controlIsFocusable(self.tree.storage.kinds[slot]) ? handle : Handle();
-	}
-
-	/// Moves the focus `step` (1 or -1) on in paint order, past nodes that can't take it and around the ends.
-	private Handle<View> moveFocus(i64 step) {
-		LayoutFrame painted = self.layout.frame;
-		i64 count = painted.visibleNodeCount;
-		i64 place = step > 0 ? -1 : count;
-		Handle<View> focused = self.focusedHandle;
-		for (i64 i = 0; i < count && !focused.isNone; i += 1) {
-			if (self.focusableAt(painted, i) == focused) {
-				place = i;
-				break;
-			}
-		}
-		for (i64 tried = 0; tried < count; tried += 1) {
-			place = (place + step + count) % count;
-			Handle<View> next = self.focusableAt(painted, place);
-			if (!next.isNone) {
-				self.setFocus(next);
-				return next;
-			}
-		}
-		self.setFocus(Handle());
-		return Handle();
+	/// Gives a key to the node that has the focus, and returns whether it did something with it.
+	bool dispatchKey(KeyChord pressed) {
+		@ui Function<bool(KeyChord)>? press = self.isInteractable(self.focusedHandle) ? self.handlers[self.focusedHandle].key : null;
+		return press != null && press(pressed);
 	}
 
 	/// Moves the focus to the next node that can take it, or to the first one.
 	public Handle<View> focusNext() {
-		return self.moveFocus(1);
+		return self.focus.move(self, 1);
 	}
 
 	/// Moves the focus to the previous node that can take it, or to the last one.
 	public Handle<View> focusPrev() {
-		return self.moveFocus(-1);
+		return self.focus.move(self, -1);
 	}
 
+	/// The node that a person sees at `(x, y)`, or none: the one in front, as far as the views around it that scroll show it. A list also has
+	/// rows a little above and below what it shows, and those aren't there for a person. Whoever wants to know what is at a point asks this,
+	/// for a press as well as for the wheel, a drag, a menu, hovering and a screen reader.
 	public Handle<View> hitTest(f64 x, f64 y) {
-		if (!Math.isFinite(x) || !Math.isFinite(y)) {
-			return Handle();
-		}
-		Point at = Point(x, y);
-		LayoutFrame fr = self.layout.frame;
-		for (i64 i = fr.visibleNodeCount - 1; i >= 0; i -= 1) {
-			i64 s = fr.topoSlotAt(i);
-			if (fr.rectAtSlot(s).contains(at)) {
-				Handle<View> h = self.tree.handleAtSlot(s);
-				if (self.isAttachedAndVisible(h)) {
-					return h;
-				}
-			}
-		}
-		return Handle();
+		return Math.isFinite(x) && Math.isFinite(y) ? nodeAt(self, Point(x, y)) : Handle();
 	}
 
 	/// The node whose handler takes a click on `target`: its own, or else the nearest container around it that has one. A
@@ -733,15 +706,28 @@ public class ControlHost {
 		return handler != null;
 	}
 
-	/// Clicks `target`. The click goes to its handler, or else to the nearest container around it that has one, as a real
-	/// click on a label goes to the card that the label is in. Returns whether something took it.
-	public bool dispatchClick(Handle<View> target) {
+	/// Whether a person can use `target` now, who does something there. So the window is the one that the commands ask in. What the
+	/// program itself sets in a control says nothing about a person.
+	private bool isUsable(Handle<View> target) {
 		if (!self.isInteractable(target)) {
 			return false;
 		}
-		self.setFocus(target);
+		@ui Function<void()>? used = self.quietDepth == 0 ? self.onUsed : null;
+		if (used != null) {
+			used();
+		}
+		return true;
+	}
+
+	/// Clicks `target`. The click goes to its handler, or else to the nearest container around it that has one, as a real
+	/// click on a label goes to the card that the label is in. Returns whether something took it.
+	public bool dispatchClick(Handle<View> target) {
+		if (!self.isUsable(target)) {
+			return false;
+		}
+		self.focus.press(self, target);
 		ControlKind kind = self.tree.kindOf(target);
-		if (kind == ControlKind.Switch) {
+		if (kind == ControlKind.Switch || kind == ControlKind.Disclosure) {
 			return self.dispatchToggle(target);
 		}
 		return self.callClickHandler(target, false) || ControlHost.actsAlone(kind);
@@ -749,16 +735,16 @@ public class ControlHost {
 
 	/// Double-clicks `target`, which reaches an `onDoubleClick` handler as `dispatchClick` reaches an `onClick` one.
 	public bool dispatchDoubleClick(Handle<View> target) {
-		if (!self.isInteractable(target)) {
+		if (!self.isUsable(target)) {
 			return false;
 		}
-		self.setFocus(target);
+		self.focus.press(self, target);
 		return self.callClickHandler(target, true);
 	}
 
 	/// Dispatches an option or segment selection index change on `target` (`Picker` / `SegmentedControl`).
 	public bool dispatchSelect(Handle<View> target, i64 index) {
-		if (index < 0 || !self.isInteractable(target)) {
+		if (index < 0 || !self.isUsable(target)) {
 			return false;
 		}
 		Vector<string> opts = self.tree.optionsOf(target);
@@ -787,6 +773,11 @@ public class ControlHost {
 		if (!Math.isFinite(deltaX) || !Math.isFinite(deltaY) || !self.isInteractable(target)) {
 			return false;
 		}
+		if (!self.motions.isGliding) {
+			// A person has scrolled, or the app.
+			self.focus.followScroll(self, target);
+			self.motions.followScroll(self, target);
+		}
 		NodeHandlers? handlers = self.handlers[target];
 		@ui Function<void(ControlHost, Handle<View>)>? place = handlers.placeOnScroll;
 		if (place != null) {
@@ -801,7 +792,7 @@ public class ControlHost {
 
 	/// Replaces the text of the field `target`, or of any node with a text handler. False when `target` takes no text.
 	public bool dispatchSetText(Handle<View> target, string text) {
-		if (!self.isInteractable(target)) {
+		if (!self.isUsable(target)) {
 			return false;
 		}
 		ControlKind kind = self.tree.kindOf(target);
@@ -820,6 +811,7 @@ public class ControlHost {
 			self.textBefore = self.tree.textOf(target);
 		}
 		self.tree.setText(target, text);
+		self.focus.isRevealed = true;
 		self.editedNode = target;
 		@ui Function<void(Handle<View>, string)>? cb = self.handlers[target].text;
 		if (cb != null) {
@@ -865,7 +857,7 @@ public class ControlHost {
 
 	/// Turns the switch `target`, or any node with a toggle handler. False when `target` doesn't turn.
 	public bool dispatchToggle(Handle<View> target) {
-		if (!self.isInteractable(target) || self.tree.kindOf(target) != ControlKind.Switch && self.handlers[target].toggle == null) {
+		if (!self.isUsable(target) || self.tree.kindOf(target) != ControlKind.Switch && self.handlers[target].toggle == null) {
 			return false;
 		}
 		bool next = !self.tree.isChecked(target);
@@ -885,71 +877,77 @@ public class ControlHost {
 		return self.isInteractable(target) && (self.tree.kindOf(target) == ControlKind.Slider || self.handlers[target].slider != null);
 	}
 
+	/// Begins a drag of the slider `target`. Others can be dragged at the same time.
 	public bool beginSliderGesture(Handle<View> target) {
 		if (!self.isSlider(target)) {
 			return false;
 		}
-		self.sliderActive = true;
-		self.sliderNode = target;
-		self.sliderInitialVal = self.tree.valueOf(target);
-		self.sliderCurrentVal = self.sliderInitialVal;
+		self.sliders.begin(target, self.tree.valueOf(target));
 		self.capturedNode = target;
 		return true;
 	}
 
+	/// Gives the slider `target` a value while it's dragged, and with `commit` the last one of the drag.
 	public bool dispatchSlider(Handle<View> target, f64 value, bool commit) {
-		if (!Math.isFinite(value) || !self.isSlider(target)) {
+		if (!Math.isFinite(value) || !self.isSlider(target) || !self.isUsable(target)) {
 			return false;
 		}
-		if (!self.sliderActive || self.sliderNode != target) {
+		if (self.sliders.of(target) == null) {
 			self.beginSliderGesture(target);
 		}
 		self.tree.setValue(target, value);
-		self.sliderCurrentVal = self.tree.valueOf(target);
+		self.sliders.move(target, self.tree.valueOf(target));
 		if (commit) {
-			self.endSliderGesture();
+			self.endSliderGesture(target);
 		}
-		if (self.quietDepth > 0) {
-			return true;
-		}
-		@ui Function<void(Handle<View>, f64, DragPhase)>? cb = self.handlers[target].slider;
-		if (cb != null) {
-			cb(target, self.sliderCurrentVal, commit ? DragPhase.End : DragPhase.Move);
-		}
+		self.tellOfSlider(target, commit ? DragPhase.End : DragPhase.Move);
 		return true;
 	}
 
-	/// Clears any active slider gesture state without reverting the slider's current value.
-	public void endSliderGesture() {
-		if (!self.sliderActive) {
-			return;
-		}
-		Handle<View> target = self.sliderNode;
-		self.sliderActive = false;
-		if (self.capturedNode == target) {
-			self.capturedNode = Handle();
+	private void tellOfSlider(Handle<View> target, DragPhase phase) {
+		@ui Function<void(Handle<View>, f64, DragPhase)>? told = self.quietDepth == 0 ? self.handlers[target].slider : null;
+		if (told != null) {
+			told(target, self.tree.valueOf(target), phase);
 		}
 	}
 
-	public bool cancelSliderGesture() {
-		if (!self.sliderActive) {
-			return false;
+	/// Ends the drag of `slider` where it is now, or for null those of all sliders. One that isn't dragged stays as it is.
+	public void commitSlider(Handle<View>? slider = null) {
+		SliderDrag? drag = slider != null ? self.sliders.of(slider) : self.sliders.last;
+		while (drag != null) {
+			self.dispatchSlider(drag.node, drag.now, true);
+			self.endSliderGesture(drag.node);
+			drag = slider != null ? null : self.sliders.last;
 		}
-		Handle<View> target = self.sliderNode;
-		f64 initial = self.sliderInitialVal;
-		self.endSliderGesture();
-		if (!self.tree.isValid(target)) {
-			return false;
-		}
-		self.tree.setValue(target, initial);
-		f64 restored = self.tree.valueOf(target);
-		if (self.quietDepth == 0) {
-			@ui Function<void(Handle<View>, f64, DragPhase)>? cb = self.handlers[target].slider;
-			if (cb != null) {
-				cb(target, restored, DragPhase.Cancel);
+	}
+
+	/// Forgets the drag of `slider`, or for null those of all sliders, without telling anybody. The values stay.
+	public void endSliderGesture(Handle<View>? slider = null) {
+		SliderDrag? drag = slider != null ? self.sliders.of(slider) : self.sliders.last;
+		while (drag != null) {
+			self.sliders.end(drag.node);
+			SliderDrag? next = self.sliders.last;
+			if (self.capturedNode == drag.node) {
+				self.capturedNode = next != null ? next.node : Handle();
 			}
+			drag = slider != null ? null : next;
 		}
-		return true;
+	}
+
+	/// Takes `slider` back to where it was before its drag, or for null all sliders that are dragged. False when none is.
+	public bool cancelSliderGesture(Handle<View>? slider = null) {
+		SliderDrag? drag = slider != null ? self.sliders.of(slider) : self.sliders.last;
+		bool isAny = false;
+		while (drag != null) {
+			self.endSliderGesture(drag.node);
+			if (self.tree.isValid(drag.node)) {
+				self.tree.setValue(drag.node, drag.before);
+				self.tellOfSlider(drag.node, DragPhase.Cancel);
+				isAny = true;
+			}
+			drag = slider != null ? null : self.sliders.last;
+		}
+		return isAny;
 	}
 
 	private i64 visibleChildCountOf(Handle<View> handle) {
@@ -976,7 +974,7 @@ public class ControlHost {
 		}
 		Rect rect = self.layout.frame.rectOf(self.tree, handle) || Rect(0.0, 0.0, 0.0, 0.0);
 		ControlKind kind = self.tree.kindOf(handle);
-		return UIInspectNode(handle, self.tree.parentOf(handle), self.tree.tagOf(handle), kind, controlRole(kind), self.tree.titleOf(handle), self.tree.textOf(handle), self.tree.valueOf(handle), self.tree.isChecked(handle), self.tree.isEnabled(handle), self.tree.isVisible(handle), self.tree.isFocused(handle), rect, self.visibleChildCountOf(handle), self.tree.fontSizeOf(handle), foregroundShown(self.tree, self.activeTheme.peek(), handle), backgroundBehind(self.tree, self.activeTheme.peek(), handle), self.tree.zIndexOf(handle), self.tree.ariaLabelOf(handle), self.tree.placeholderOf(handle), self.tree.chosenOptionOf(handle));
+		return UIInspectNode(handle, self.tree.parentOf(handle), self.tree.tagOf(handle), kind, isListOf(self, handle) ? "list" : controlRole(kind), self.tree.titleOf(handle), self.tree.textOf(handle), self.tree.valueOf(handle), self.tree.isChecked(handle), self.tree.isEnabled(handle), self.tree.isVisible(handle), self.tree.isFocused(handle), rect, self.visibleChildCountOf(handle), self.tree.fontOf(handle).size, foregroundShown(self.tree, self.backend, handle), backgroundBehind(self.tree, self.backend, self.look.modeNow, handle), self.tree.zIndexOf(handle), self.tree.ariaLabelOf(handle), self.tree.placeholderOf(handle), self.tree.chosenOptionOf(handle), self.layout.textSizeOf(self.tree, handle), valueTextOf(self, handle));
 	}
 
 	/// Projects every visible node in solved Z-sorted topological order for `Library.Testing.UI`.

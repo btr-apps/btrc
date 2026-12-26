@@ -1,0 +1,82 @@
+//! WindowsFolder: an app as Windows starts it, with its icon and its version in the program itself.
+
+import AppFacts.{AppFacts, AppFiles, AppIcon};
+import Library.Core.Bytes.ByteWriter;
+import Library.Core.Compression.Zip;
+import Library.System.{Directory, File, Path};
+import WindowsApp.{Resources, VersionFacts};
+
+/// The folder beside the program that has the files of the app.
+const string APP_FILES = "Files";
+
+const u16 ICON = 3;
+const u16 ICON_GROUP = 14;
+const u16 VERSION = 16;
+
+/// The name of the app as that of a folder, without what Windows doesn't allow in one.
+public string folderNameOf(AppFacts app) {
+	string name = app.fileName;
+	for sign in ["<", ">", ":", "\"", "\\", "|", "?", "*"] {
+		name = name.replace(sign, "-");
+	}
+	return name;
+}
+
+/// Makes the folder `out` from the program in the file `program` and the `libraries` that it loads from beside it, and `out`.zip with the same
+/// in it.
+public void writeWindowsApp(AppFacts app, string program, Vector<string> libraries, string out) {
+	string name = Path.fileName(program);
+	Vector<Resource> resources = app.icon.isEmpty ? [] : iconResources(AppIcon(app.icon));
+	resources.push(Resource(VERSION, 1, versionOf(app, name)));
+	MemoryRange<u8> made = withResources(File.readBytes(program), resources);
+	if (File.exists(out)) {
+		if (!File.exists(Path.join(out, name))) {
+			throw StateError(f"{out} is there already and isn't this app");
+		}
+		Directory.removeAll(out);
+	}
+	Directory.createAll(out);
+	File.writeBytes(Path.join(out, name), made);
+	for library in libraries {
+		File.copy(library, Path.join(out, Path.fileName(library)));
+	}
+	copyFiles(app.files, Path.join(out, APP_FILES));
+	Vector<string> names = [];
+	for entry in Directory.walk(out) {
+		if (entry.isFile) {
+			names.push(Path.relativeTo(entry.path, out).replace("\\", "/"));
+		}
+	}
+	names.sort();
+	ZipWriter archive = ZipWriter();
+	for each in names {
+		archive.addEntry(f"{Path.fileName(out)}/{each}", File.readBytes(Path.join(out, each)));
+	}
+	File.writeBytes(f"{out}.zip", archive.finish());
+}
+
+/// The picture in each size, and the list of them, by which Windows takes the one that fits.
+Vector<Resource> iconResources(AppIcon icon) {
+	// The sizes that Windows shows an icon in, from the title of a window to the largest view of a folder.
+	Vector<i64> sizes = [16, 20, 24, 32, 40, 48, 64, 256];
+	Vector<Resource> resources = [];
+	ByteWriter list = ByteWriter();
+	list.writeU16LE(0);
+	list.writeU16LE(1);
+	list.writeU16LE(u16(sizes.length));
+	for size in sizes {
+		MemoryRange<u8> picture = icon.inSize(size);
+		u16 number = u16(resources.length + 1);
+		// 256 doesn't fit into a byte, and is 0.
+		list.writeU8(u8(size & 0xFF));
+		list.writeU8(u8(size & 0xFF));
+		list.writeU16LE(0);
+		list.writeU16LE(1);
+		list.writeU16LE(32);
+		list.writeU32LE(u32(picture.length));
+		list.writeU16LE(number);
+		resources.push(Resource(ICON, number, picture));
+	}
+	resources.push(Resource(ICON_GROUP, 1, list.take()));
+	return resources;
+}

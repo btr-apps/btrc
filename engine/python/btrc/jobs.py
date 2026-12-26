@@ -10,6 +10,7 @@ from pathlib import Path
 
 from . import (bounds, changes, closure_emit, code_generator, derived, effects, interface as declarations, layout,
                loader, lowering, ownership, parts, rules, symbol_table, synthesized, templates)
+from .fields import is_literal
 from .interface import renumber, unfit
 from .languages import language, target_of
 from .lexer import NAMED, LexError, lex, location
@@ -115,10 +116,13 @@ class Declarations:
                                  else ([*plain[:4], [n or [LEAF, 0, declared["name"]] for n in plain[4]]], "public"))
                     added = self.add(type, tree, first, None, acc)
                     added["declares"]["memberwise"] = declared["reference_counted"] is None
-                    said = declared.get("consts", {})  # the range that each value given for a const field has to be in
-                    added["declares"]["param_ranges"] = [
-                        [at, *said[name]] for at, (_, _, name, *_) in enumerate(synthesized.stored(
-                            loaded, whole, declared["name"])) if said.get(name)] * added["declares"]["memberwise"]
+                    if added["declares"]["memberwise"]:
+                        said = declared.get("consts", {})  # the range that a value for a const field has to be in
+                        given = [*enumerate(synthesized.stored(loaded, whole, declared["name"]))]
+                        added["declares"].update(
+                            param_ranges=[[at, *said[name]] for at, (_, _, name, *_) in given if said.get(name)],
+                            placed={str(at): [value[1], *(each[2] for each in value[4])] for at, (*_, value) in given
+                                    if at in added["declares"]["defaults"] and is_literal(loaded, value)})
                     added.update({"implicit": True, "end": added["first"]} if end else {})
                 for each, known in synthesized.derived_members(loaded, declared, whole, [each["name"] for each in has]):
                     added = self.add(type, *lowering.expand_item(loaded, each, None), first, None)
@@ -128,8 +132,7 @@ class Declarations:
             each["tree"] = written(each["tree"])
             each["hash"] = digest(each["tree"].encode())
         return {"declarations": self.declarations, "imports": self.imports, "diagnostics": self.diagnostics,
-                "has_forbids": any(d["declares"].get("forbids") or d["declares"].get("overrides") or
-                                   {"Forbids", "Annotation"} & {*d["mentions"]} for d in self.declarations)}
+                "has_forbids": has_forbids(self.declarations)}
 
     def add(self, outer: dict | None, tree: list, first: int, table: list | None, implicit: str = "") -> dict:
         """Adds one declaration and returns it: its tree, the declaration of the type it is a member
@@ -200,6 +203,12 @@ class Declarations:
 
     def again(self, name: str, inside: str, token: int) -> None:
         self.report(token, "E0111", f"'{name}' is already declared in '{inside}'")
+
+
+def has_forbids(declared: list[dict]) -> bool:
+    """Whether some declarations have a rule about what other code does."""
+    return any(each["declares"].get("forbids") or each["declares"].get("overrides") or
+               {"Forbids", "Annotation"} & {*each["mentions"]} for each in declared)
 
 
 def numbers(node: list, found: set[int]) -> set[int]:

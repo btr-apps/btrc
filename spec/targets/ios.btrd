@@ -71,7 +71,8 @@
 	"__aarch64__", "__arm64", "__arm64__", "__block=__attribute__((__blocks__(byref)))",
 	"__clang_wide_literal_encoding__=\"UTF-32\"", "__nonnull=_Nonnull", "__null_unspecified=_Null_unspecified",
 	"__nullable=_Nullable", "__strong=", "__unsafe_unretained=", "__weak=__attribute__((objc_gc(weak)))")
-@probe("#include <TargetConditionals.h>\n#if !defined(__APPLE__) || !TARGET_OS_IOS\n#error not iOS\n#endif\nint main(void) {\n\treturn 0;\n}\n")
+@probe("#include <TargetConditionals.h>\n#if !defined(__APPLE__) || !TARGET_OS_IOS\n#error not iOS\n#endif\nint main(void) {\n\treturn 0;\n}\n",
+	compiler = "Xcode has a compiler that does: BTRC_CC=\"/usr/bin/env -u DEVELOPER_DIR /usr/bin/xcrun --sdk iphoneos clang\"")
 target ios;
 
 // iOS documents this one, which never fails.
@@ -79,6 +80,11 @@ target ios;
 	helpers = "static inline void btrc__random__(uint64_t *number__) {{\n\tarc4random_buf(number__, sizeof(*number__));\n}}")
 @include("stdint.h", "stdlib.h")
 helper random;
+
+@emit("static __attribute__((used, section(\"__DATA,btrc_live\"))) {helper.livePlace}")
+helper liveAt;
+@emit("extern {helper.livePlace} btrc__live_first__[] __asm__(\"section$start$__DATA$btrc_live\");\nextern {helper.livePlace} btrc__live_end__[] __asm__(\"section$end$__DATA$btrc_live\");")
+helper liveBounds;
 
 // What the devices of this system read: a `@gpu` function that the program calls is compiled for it too.
 @emit("static const _Alignas(16) unsigned char metal__[] = {{ {compiled.metal:, } }};\nstatic const btrc__gpu_shader__ shaders__[] = {{ {{ \"metal\", metal__, sizeof metal__ }}, {{ NULL, NULL, 0U }} }};")

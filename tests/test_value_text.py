@@ -24,6 +24,7 @@ public struct Account {
 enum Status { Waiting, Failed = 7 }
 enum Shape { Circle(f64 radius), Label(string text, Point at), Dot }
 class Store { public Store() {} }
+struct Row { public i32 n = 1; public Function<i32()> call = () => 2; }
 class Mouse { public Point at = Point(0.0, 2.0); public Mouse() {} }
 
 class Song implements IFormattable {
@@ -102,6 +103,20 @@ class ValueText(Case):
             "Console.print(text.sliceFrom(text.length - 21));",
             'Console.print(f"{shown("x".repeat(300)).length} {shown(["é".repeat(300)]).length}");',
             'Console.print(shown(Tree("a", [Tree("b", [Tree("c")])])));',
+        )
+
+    def test_a_function_has_no_text(self):
+        """The text of a call was meant. A type parameter can stand for a function, and a struct can have one: those are written."""
+        head = 'class Mouse { public string where() { return "x"; } }\nvoid look(Mouse mouse, Function<i64(i64)> twice) { '
+        for shown, at in (("now {mouse.where}", 5), ("{twice}", 1)):
+            before = f'{head}Console.print(f"{shown}"); }}\n\n'
+            at += len(before.split("\n")[1].partition('f"')[0]) + 2
+            self.reports(f"Program.btrc:2:{at}: error E0121: a function has no text: call it, as in `title()`", before=before, corpus="Gallery")
+        self.lines(
+            ["Function<i32()> Row(n = 1, call = Function<i32()>) null"],
+            "Function<i32()> one = () => 1;",
+            "Function<i32()>? none = null;",
+            'Console.print(f"{shown(one)} {Row()} {none}");',
         )
 
     def test_it_can_go_into_memory_that_is_there(self):

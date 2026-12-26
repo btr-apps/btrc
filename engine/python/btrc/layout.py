@@ -386,11 +386,12 @@ def slot_value(writer, core: Core, slot) -> str | None:
                          if p.has("declares") and p.takes == "Field"), None)
         if isinstance(declared, Word) and declared.text in writer.struct_info["by_name"]:
             return str(writer.struct_info["by_name"][declared.text][FIELD_KEYS[name]])
-    if name == "fieldIndex":
+    if name in FIELD_KEYS:
         fp = next((i for i, p in enumerate(core.feature.parameters) if p.takes == "Field" and p.has("memberOf")), None)
         ri = (core.feature.by_name.get(str(core.feature.parameters[fp].annotation("memberOf").values[0]))
               if fp is not None and isinstance(core.values[fp], Word) else None)
-        rt = writer.types.get(core.values[ri].type) if ri is not None and isinstance(core.values[ri], Core) else None
+        rt = writer.types.get(core.values[ri].type if isinstance(core.values[ri], Core) else core.types.get(
+            core.feature.parameters[ri].of)) if ri is not None else None
         fm = (aggregate_layout(writer.types, rt.layout_fields, rt.align)["by_name"].get(core.values[fp].text)
               if isinstance(rt, UserType) and not rt.heap else None)
         return str(fm[FIELD_KEYS[name]]) if fm is not None else ""
