@@ -1,4 +1,4 @@
-//! Moved from test_game_tiles.SweptBoxes.
+//! How `Tilemap.sweepAABB` moves a box against the tiles in its way.
 
 import Library.Core.Math.Random;
 import Library.Game.Tilemap;
@@ -66,6 +66,7 @@ string moved(Tilemap map, Bounds2D box, f32x2 by) {
 
 i32 tileOf(f32 at, f32 size) { return i32(Math.floor(f64(at) / f64(size))); }
 
+/// The same moves as a search that looks at every tile between the box and its goal, on 40 small maps.
 @test void aMoveEndsWhereASearchOfEveryTileEndsIt() {
 	Test.prints(["true"]);
 	Random random = Random(7);
