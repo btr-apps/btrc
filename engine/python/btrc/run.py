@@ -81,10 +81,7 @@ class Run:
             self.target_name = joined(self.target.name, self.inputs.processor)
             choice = str(self.language.surfaces["host"].all("surface")[0].named["compilerChoice"])
             self.watched[choice] = stamp_of(choice)  # `cc` can be a program that runs what this link leads to
-            # A patch has the files of the program that it's for, whose build has made most of them already.
-            profile = "live" if self.profile == "patch" else self.profile
-            self.flags = self.target.flags_for(profile)
-            self.form = f"profile_{profile}" if profile in self.target.profile_templates else ""
+            self.flags, self.form = self.target.chosen(self.profile)
             if self.flags is None:
                 raise BuildError("E0004", f"target '{self.target.name}' has no profile '{self.profile}'")
             if self.inputs.processor and self.inputs.processor not in self.target.processors:
