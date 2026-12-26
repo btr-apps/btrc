@@ -88,9 +88,9 @@ class WinUIViews {
 		return made;
 	}
 
-	Button button() {
+	Button button(bool isAsked = false) {
 		Button made = self.buttons.make();
-		self.fit(made);
+		self.fit(made, isAsked);
 		return made;
 	}
 
@@ -103,9 +103,9 @@ class WinUIViews {
 		return made;
 	}
 
-	TextBox field() {
+	TextBox field(bool isAsked = false) {
 		TextBox made = self.fields.make();
-		self.fit(made);
+		self.fit(made, isAsked);
 		return made;
 	}
 
@@ -117,9 +117,9 @@ class WinUIViews {
 		return made;
 	}
 
-	ComboBox picker() {
+	ComboBox picker(bool isAsked = false) {
 		ComboBox made = self.pickers.make();
-		self.fit(made);
+		self.fit(made, isAsked);
 		return made;
 	}
 
@@ -141,11 +141,65 @@ class WinUIViews {
 		return made;
 	}
 
-	/// Makes a control as large as it's told, with texts as large as the backend gives them.
-	private void fit(Control control) {
-		control.minWidth = 0.0;
-		control.minHeight = 0.0;
+	/// Makes a control as large as it's told, with texts as large as the backend gives them. One that is asked how large it likes to be keeps the least size that WinUI gives it.
+	private void fit(Control control, bool isAsked = false) {
+		if (!isAsked) {
+			control.minWidth = 0.0;
+			control.minHeight = 0.0;
+		}
 		control.isTextScaleFactorEnabled = false;
+	}
+
+	/// Puts a control that is only asked into `content`, where nobody sees or finds it.
+	void hide(Control control, Canvas content) {
+		control.visibility = Visibility.Collapsed;
+		control.isTextScaleFactorEnabled = false;
+		content.children?.append(control);
+	}
+
+	/// The width and the height that a hidden control likes to have with what it shows. WinUI doesn't measure one that is collapsed.
+	(f64, f64) wantedSize(Control control) {
+		control.visibility = Visibility.Visible;
+		try {
+			control.measure(Size(f32(Math.inf()), f32(Math.inf())));
+			Size wanted = control.desiredSize;
+			return (f64(wanted.Width), f64(wanted.Height));
+		} finally {
+			control.visibility = Visibility.Collapsed;
+		}
+	}
+
+	/// The room above and below what is in `control`.
+	f64 paddingAcross(Control control) {
+		Thickness around = control.padding;
+		return around.Top + around.Bottom;
+	}
+
+	/// The texts in `view` of which a part isn't seen because there is no room, for a test. A text that WinUI puts into a control itself is
+	/// cut off without an ellipsis, and WinUI says so only of one that gets an ellipsis.
+	Vector<string> cutTexts(UIElement view) {
+		Vector<TextBlock> found = [];
+		self.addTexts(view, found);
+		for text in found {
+			text.textTrimming = TextTrimming.CharacterEllipsis;
+		}
+		view.updateLayout();
+		return found.filter((text) => text.isTextTrimmed).map<string>((text) => text.text);
+	}
+
+	private void addTexts(DependencyObject view, Vector<TextBlock> found) {
+		for (i32 i = 0; i < self.parts.getChildrenCount(view); i += 1) {
+			DependencyObject? part = self.parts.getChild(view, i);
+			if (part == null) {
+				continue;
+			}
+			TextBlock? text = part.runtimeClass == "Microsoft.UI.Xaml.Controls.TextBlock" ? textBlockOf(part.object) : null;
+			if (text != null) {
+				found.push(text);
+			} else {
+				self.addTexts(part, found);
+			}
+		}
 	}
 
 	/// A scroll view with `document` in it.

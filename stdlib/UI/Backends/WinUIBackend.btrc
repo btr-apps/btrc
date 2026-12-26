@@ -10,7 +10,7 @@ import Library.Core.Collections.{Handle, HandleMap};
 import Library.Geometry.{Point, Rect};
 import Library.Image.Color;
 import Library.Interop.WindowsRuntime.RuntimeObject;
-import Library.UI.Backends.{UIBackend, Win32Backend, Win32Frames, Win32Look, Win32Menus, Win32Palette, Win32Program, Win32Text, WinUIControls, WinUIInput, WinUILook, WinUIMenus, WinUIPeers, WinUIPictures, WinUIViews, WinUIWindow};
+import Library.UI.Backends.{UIBackend, Win32Backend, Win32Frames, Win32Look, Win32Menus, Win32Palette, Win32Program, Win32Text, WinUIControls, WinUIInput, WinUILook, WinUIMeasures, WinUIMenus, WinUIPeers, WinUIPictures, WinUIViews, WinUIWindow};
 import Library.UI.ControlCatalog;
 import Library.UI.FrameBuffer;
 import Library.UI.Inspection;
@@ -46,6 +46,7 @@ public class WinUIBackend implements IUIBackend, IFrameCapture {
 	/// The pictures that have to be drawn again.
 	private const Vector<Handle<View>> stale = [];
 	private const Win32TextMeasurer labelTexts;
+	private const WinUIMeasures sizes;
 	private const Win32Palette colors;
 	private const WinUIControls controls;
 	private const WinUIPictures pictures;
@@ -78,6 +79,7 @@ public class WinUIBackend implements IUIBackend, IFrameCapture {
 		self.views = views;
 		self.menus = menus;
 		self.labelTexts = texts;
+		self.sizes = WinUIMeasures(views, texts, program.fonts, window.root);
 		self.colors = colors;
 		self.controls = WinUIControls(views, program, texts, colors);
 		self.pictures = WinUIPictures(program, texts, colors);
@@ -182,6 +184,13 @@ public class WinUIBackend implements IUIBackend, IFrameCapture {
 		self.answer((session) => {
 			self.openMenu(session, at);
 		});
+	}
+
+	/// The texts in the control of `node` that have too little room, for a test.
+	public Vector<string> cutTexts(Handle<View> node) {
+		self.ensureOpen();
+		WinUIPeer? peer = self.peers[node];
+		return peer == null ? [] : self.views.cutTexts(peer.core);
 	}
 
 	/// Opens the menu of what was clicked at a point, or without one of what has the keys. False if there is none.
@@ -383,7 +392,7 @@ public class WinUIBackend implements IUIBackend, IFrameCapture {
 	}
 
 	@inline @realtime public UIBackendKind backendKind { get => UIBackendKind.WinUI3; }
-	public ITextMeasurer texts { get => self.labelTexts; }
+	public ITextMeasurer texts { get => self.sizes; }
 
 	public Color colorOf(Ink ink) {
 		return self.colors.of(ink);

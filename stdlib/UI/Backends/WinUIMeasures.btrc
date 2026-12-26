@@ -1,0 +1,142 @@
+//! WinUIMeasures: asks WinUI how large its controls like to be.
+//!
+//! Only WinUI knows what a control needs around its text, and that can be another size in another version, with other choices of the
+//! person and at another scale. So for each kind that shows a text the window has one more control, which nobody sees. It gets the font and
+//! the text of the control that is measured, and is asked. The texts of labels are measured with DirectWrite.
+
+import Library.Core.Collections.Handle;
+import Library.Geometry.Rect;
+import Library.UI.Backends.{Win32Look, Win32Text, WinUIViews};
+import Library.UI.ControlCatalog;
+import Library.UI.IconCatalog;
+import Library.UI.Inspection;
+import Library.UI.Layout.TextMeasurer;
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.ViewTree;
+import Library.UI.View.View;
+import Library.UI.WinUI.Classes;
+
+class WinUIMeasures implements ITextMeasurer {
+	private const WinUIViews views;
+	private const Win32TextMeasurer texts;
+	private const SystemFonts fonts;
+	/// What has the controls that are asked. They are in the window, because WinUI gives a control its look and its scale there.
+	private const Canvas content;
+	private Button? button = null;
+	private TextBox? field = null;
+	private ComboBox? picker = null;
+	private SelectorBar? bar = null;
+	private SelectorBarItem? segment = null;
+
+	WinUIMeasures(WinUIViews views, Win32TextMeasurer texts, SystemFonts fonts, Canvas content) {
+		self.views = views;
+		self.texts = texts;
+		self.fonts = fonts;
+		self.content = content;
+	}
+
+	@ui public f64 textScale { get => self.texts.textScale; }
+
+	@ui public TextExtent measure(Handle<View> label, string text, TextFont font) {
+		return self.texts.measure(label, text, font);
+	}
+
+	@ui public i64 countLines(Handle<View> label, string text, TextFont font, f64 width) {
+		return self.texts.countLines(label, text, font, width);
+	}
+
+	@ui public Size sizeOfControl(ViewTree tree, Handle<View> control) {
+		SystemFont font = self.fonts.of(tree.fontOf(control));
+		switch (tree.kindOf(control)) {
+			case ControlKind.Button:
+				return self.sizeOfButton(tree.titleOf(control), tree.iconOf(control), font);
+			case ControlKind.TextField, ControlKind.SearchField:
+				// How wide a field is has nothing to do with what is in it.
+				return Size(self.texts.sizeOfControl(tree, control).width, self.heightOfField(font));
+			case ControlKind.Picker:
+				return self.sizeOfPicker(self.widest(tree.optionsOf(control), font), font);
+			case ControlKind.SegmentedControl:
+				return self.sizeOfSegments(tree.optionsOf(control).length, self.widest(tree.optionsOf(control), font), font);
+			default:
+				return self.texts.sizeOfControl(tree, control);
+		}
+	}
+
+	private Size sizeOfButton(string title, IconKind icon, SystemFont font) {
+		Button asked = self.button || self.views.button(true);
+		if (self.button == null) {
+			self.views.hide(asked, self.content);
+			self.button = asked;
+		}
+		self.views.setControlFont(asked, font.family, font.size, font.weight);
+		self.views.setContent(asked, title, title.isEmpty || icon == IconKind.None ? "" : symbolOf(icon), self.fonts.symbolsOf(font.size + 2.0).family, font.size);
+		var (width, height) = self.views.wantedSize(asked);
+		// One with only an icon is as wide as it's high.
+		return Size(title.isEmpty ? height : width, height);
+	}
+
+	private f64 heightOfField(SystemFont font) {
+		TextBox asked = self.field || self.views.field(true);
+		if (self.field == null) {
+			self.views.hide(asked, self.content);
+			self.field = asked;
+		}
+		self.views.setControlFont(asked, font.family, font.size, font.weight);
+		var (_width, height) = self.views.wantedSize(asked);
+		return height;
+	}
+
+	private Size sizeOfPicker(string option, SystemFont font) {
+		ComboBox asked = self.picker || self.views.picker(true);
+		if (self.picker == null) {
+			self.views.hide(asked, self.content);
+			self.picker = asked;
+		}
+		self.views.setControlFont(asked, font.family, font.size, font.weight);
+		asked.items?.clear();
+		self.views.addOption(asked, option);
+		asked.selectedIndex = 0;
+		var (width, height) = self.views.wantedSize(asked);
+		return Size(width, height);
+	}
+
+	/// Each segment is as wide as the widest one, and the control around them takes only height.
+	private Size sizeOfSegments(i64 count, string option, SystemFont font) {
+		SelectorBarItem asked = self.segment || self.views.segment("");
+		if (self.segment == null) {
+			self.views.hide(asked, self.content);
+			self.segment = asked;
+		}
+		self.views.setControlFont(asked, font.family, font.size, font.weight);
+		asked.text = option;
+		var (width, height) = self.views.wantedSize(asked);
+		return Size(f64(Math.max(1, count)) * width, height + self.aroundSegments);
+	}
+
+	/// How much height the control around the segments takes for itself.
+	private f64 aroundSegments {
+		get {
+			SelectorBar asked = self.bar || self.views.segmentBar();
+			if (self.bar == null) {
+				self.views.hide(asked, self.content);
+				self.bar = asked;
+				// WinUI gives it its look, and with it this number, when it's measured the first time.
+				self.views.wantedSize(asked);
+			}
+			return self.views.paddingAcross(asked);
+		}
+	}
+
+	private string widest(Vector<string> options, SystemFont font) {
+		string found = "";
+		f64 most = -1.0;
+		for option in options {
+			f64 width = SetText(self.fonts.factory, option, font).naturalWidth;
+			if (width > most) {
+				most = width;
+				found = option;
+			}
+		}
+		return found;
+	}
+}

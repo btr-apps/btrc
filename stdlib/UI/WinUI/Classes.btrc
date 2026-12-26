@@ -620,6 +620,16 @@ public class UIElement extends DependencyObject {
 		IWinRT_Microsoft_UI_Xaml_IUIElement_UpdateLayout(self.iuiElement());
 	}
 
+	/// `Measure`.
+	public void measure(Size availableSize) {
+		IWinRT_Microsoft_UI_Xaml_IUIElement_Measure(self.iuiElement(), availableSize);
+	}
+
+	/// `DesiredSize`.
+	public Size desiredSize {
+		get => IWinRT_Microsoft_UI_Xaml_IUIElement_get_DesiredSize(self.iuiElement());
+	}
+
 	/// `Translation`.
 	public Vector3 translation {
 		get => IWinRT_Microsoft_UI_Xaml_IUIElement_get_Translation(self.iuiElement());
@@ -3208,6 +3218,11 @@ public class TextBlock extends FrameworkElement {
 		set {
 			IWinRT_Microsoft_UI_Xaml_Controls_ITextBlock_put_TextTrimming(self.iTextBlock(), i32(value));
 		}
+	}
+
+	/// `IsTextTrimmed`.
+	public bool isTextTrimmed {
+		get => IWinRT_Microsoft_UI_Xaml_Controls_ITextBlock_get_IsTextTrimmed(self.iTextBlock());
 	}
 
 	/// `MaxLines`.
