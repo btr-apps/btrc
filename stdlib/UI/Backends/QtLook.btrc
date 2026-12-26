@@ -354,7 +354,10 @@ QWidget sampleOf(Qt qt, ControlKind kind, QWidget card) {
 	if (kind == ControlKind.Switch) {
 		return makeQCheckBox(qt, card);
 	}
-	return kind == ControlKind.Slider ? makeQSlider(qt, QtOrientation.Horizontal, card) : makeQLineEdit(qt, card);
+	if (kind == ControlKind.Slider) {
+		return makeQSlider(qt, QtOrientation.Horizontal, card);
+	}
+	return makeQLineEdit(qt, card);
 }
 
 /// Whether the person wants no animations. A desktop says so itself, and Plasma's switch also sets the time that they take to 0.
