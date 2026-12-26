@@ -274,7 +274,12 @@ public interface IUIBackend {
 	/// with `@weak(host)`, or neither ever ends.
 	void setMenu(Handle<View> handle, @ui Function<Vector<Command>(Point?)>? shown, Commands commands);
 
-	/// Opens a batched geometry transaction (`CATransaction`, `BeginDeferWindowPos`, etc.).
+	/// Opens a batched geometry transaction (`CATransaction`, `BeginDeferWindowPos`, etc.). One comes after `updateProps`, also when no node has
+	/// another place.
+	///
+	/// A scroll comes with `updateProps`, before the layout has said where the rows are now. So the backend scrolls there and notes the view, and
+	/// `endBatchArrange` gives the rows in it their places in the document, of which most have the one that they had. Placing them in
+	/// `updateProps` puts each of them at a wrong place and back.
 	void beginBatchArrange();
 
 	/// Updates one node's solved frame inside an open batch arrange transaction. The place is that in the window, not in the parent.

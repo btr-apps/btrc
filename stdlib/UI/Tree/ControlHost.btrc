@@ -54,6 +54,8 @@ public class ControlHost {
 	/// How many of the nodes that the last frame moved have their new place in the backend, and how many it moved.
 	i64 arranged = 0;
 	i64 toArrange = 0;
+	/// Whether the backend has got new properties since its last batch of places.
+	private bool hasNews = false;
 	public i64 totalReconciledNodes { get; private set; } = 0;
 	SizeHandlers sizeHandlers = SizeHandlers();
 	/// The functions that show states in the nodes. `syncFrame` runs the ones that have to run again.
@@ -534,6 +536,7 @@ public class ControlHost {
 		for (i64 pass = 0; pass < MOST_LAYOUT_PASSES; pass += 1) {
 			i64 flushed = self.tree.reconcile(self.sink);
 			self.totalReconciledNodes += flushed;
+			self.hasNews = flushed > 0 || self.hasNews;
 			// What an older frame or pass has solved but not arranged, because it failed or is around this one, counts as moved
 			// again.
 			for (i64 i = self.arranged; i < self.toArrange; i += 1) {
@@ -589,7 +592,8 @@ public class ControlHost {
 		i64 frame = self.frames;
 		self.viewportWidth = viewportW;
 		self.viewportHeight = viewportH;
-		if (changed > 0) {
+		if (changed > 0 || self.hasNews) {
+			self.hasNews = false;
 			self.motions.follow(self, fr, changed);
 			self.backend.beginBatchArrange();
 			try {
@@ -601,7 +605,7 @@ public class ControlHost {
 			} finally {
 				self.backend.endBatchArrange();
 			}
-			self.batchArrangeTransactions += 1;
+			self.batchArrangeTransactions += changed > 0 ? 1 : 0;
 			self.totalArrangedNodes += changed;
 		}
 		self.motions.endFrame();

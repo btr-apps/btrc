@@ -57,6 +57,7 @@ public class AppKitBackend implements IUIBackend, IFrameCapture {
 	/// Whether the window gets a size from the session now, and a scroll view its place.
 	private bool isResizing = false;
 	private bool isMovingDocument = false;
+	private bool hasMovedDocument = false;
 	private AppKitFrames? frames = null;
 	/// Whether the session waits for a frame.
 	private bool isFrameWanted = false;
@@ -309,7 +310,8 @@ public class AppKitBackend implements IUIBackend, IFrameCapture {
 			f64 toX = scroll.across.follow(now.x);
 			f64 toY = scroll.down.follow(now.y);
 			if (scroll.across.document != now.x || scroll.down.document != now.y) {
-				self.moveDocument(node, peer.view, scroll);
+				self.moveDocument(peer.view, scroll);
+				self.placeScrolled();
 			}
 			if (toX != fromX || toY != fromY) {
 				f64 zoom = host.tree.viewportZoomOf(node);
@@ -319,8 +321,8 @@ public class AppKitBackend implements IUIBackend, IFrameCapture {
 		}
 	}
 
-	/// Scrolls the document to where its axes say it is, and keeps what is in it at its place in the window.
-	private void moveDocument(Handle<View> node, NSView view, ScrollPeer scroll) {
+	/// Scrolls the document to where its axes say it is. `placeScrolled` places what is in it.
+	private void moveDocument(NSView view, ScrollPeer scroll) {
 		self.isMovingDocument = true;
 		try {
 			NSClipView_scrollToPoint(scroll.clip, CGPoint(scroll.across.document, scroll.down.document));
@@ -329,14 +331,23 @@ public class AppKitBackend implements IUIBackend, IFrameCapture {
 		} finally {
 			self.isMovingDocument = false;
 		}
-		for child in scroll.children {
-			NSView? shown = self.viewOf(child);
-			NodePlace? place = self.places[child];
-			Rect? rect = place.rect;
-			if (shown != null && rect != null) {
-				self.placeView(child, shown, node, rect);
+		scroll.hasMoved = true;
+		self.hasMovedDocument = true;
+	}
+
+	/// Gives what is in the documents that have moved its place in them. That is after the layout, so a row that scrolls with its document stays
+	/// where it is in it, and AppKit isn't told.
+	private void placeScrolled() {
+		for (i64 i = 0; self.hasMovedDocument && i < self.scrollers.length; i += 1) {
+			ScrollPeer? scroll = self.peers[self.scrollers[i]].scroll;
+			if (scroll != null && scroll.hasMoved) {
+				scroll.hasMoved = false;
+				for child in scroll.children {
+					self.placeAgain(child);
+				}
 			}
 		}
+		self.hasMovedDocument = false;
 	}
 
 	/// Puts the view of `handle` at `rect` of the window, in the view of `parent`. AppKit isn't told what it knows.
@@ -796,7 +807,7 @@ public class AppKitBackend implements IUIBackend, IFrameCapture {
 		f64 toX = scroll.across.show(at.x);
 		f64 toY = scroll.down.show(at.y);
 		if (toX != beforeX || toY != beforeY) {
-			self.moveDocument(handle, peer.view, scroll);
+			self.moveDocument(peer.view, scroll);
 		}
 	}
 
@@ -916,6 +927,7 @@ public class AppKitBackend implements IUIBackend, IFrameCapture {
 		if (self.batchArrangeDepth <= 0) {
 			return;
 		}
+		self.placeScrolled();
 		self.batchArrangeDepth -= 1;
 		CATransaction_commit();
 	}
