@@ -299,7 +299,12 @@ public class HTTPServer {
 	/// `names` is null. Clients that can speak HTTP/2 do so, unless `tls` has other `alpnProtocols`.
 	public static HTTPServer start(SocketAddr address, HTTPRoutes routes, Vector<string>? names = null, HTTPServerLimits limits = HTTPServerLimits(), @send Function<void(HTTPRequest, IError)>? onError = null, TLSServerConfig? tls = null) {
 		limits.check();
-		Vector<string> known = names == null && tls != null ? X509Certificate.parseDER(tls.identity.chainDER[0]).sanDNSNames.clone() : (names || Vector<string>()).clone();
+		Vector<string> known = (names || Vector<string>()).clone();
+		if (names == null && tls != null) {
+			for name in X509Certificate.parseDER(tls.identity.chainDER[0]).sanDNSNames {
+				known.push(name);
+			}
+		}
 		known.push("localhost");
 		HTTPServerTLS security = HTTPServerTLS(tls);
 		HTTPHostNames hosts = HTTPHostNames(known);
