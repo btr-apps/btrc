@@ -135,7 +135,7 @@ class AndroidAppTests(unittest.TestCase):
         self.assertRegex(done.output, r"(?m)^late: \d+ of [1-9]\d* for music, \d+ of [1-9]\d* for an instrument$")
         paused, stopped, runs = (f"AudioStreamState.{state} ''" for state in ("Interrupted", "Stopped", "Running"))
         self.assertEqual((done.exit, [each for each in said if not each.startswith(("output ", "input ", "late: "))]), (0, [
-            "0 devices before the app", "another app asks for the sound: 1", f"{paused}, {paused}",
+            "0 devices before the app", "packed for many windows: false", "another app asks for the sound: 1", f"{paused}, {paused}",
             "another app asks for the sound: 1", f"{stopped}, {runs}", "AWAY", f"away: {runs}, {runs}, plays on: true", "BACK",
             f"back: {runs}, {runs}", "HEADPHONES", f"{stopped}, {runs}", "TAP Don.t allow|Deny",
             "MicrophoneAccess.Refused 'this program may not record: the user can allow it in the settings of the system, under "

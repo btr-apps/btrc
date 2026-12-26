@@ -119,6 +119,8 @@ class AudioTest implements IKeptByProgram {
 		}
 		self.handler = Handler_new(looper);
 		self.manager = Context_getSystemService(context, AUDIO_SERVICE());
+		bool? hasManyWindows = AndroidApp.isPackedForManyWindows();
+		say(hasManyWindows == null ? "packed by another tool" : f"packed for many windows: {hasManyWindows}");
 		self.plan();
 		self.end = Clock.monotonicNanos() + 60000000000;
 		self.tick();
