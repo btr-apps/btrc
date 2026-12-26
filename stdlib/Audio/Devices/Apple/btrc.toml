@@ -143,6 +143,24 @@ calls = [
 	{ name = "removeOverloadListener", symbol = "AudioObjectRemovePropertyListener", fn = "inListener", ctx = "inClientData" },
 ]
 
+# The HAL calls it on a thread of its own when a property of an object has changed.
+[[native.bindings.callbacks]]
+name = "HALPropertyCallback"
+c-result = "OSStatus"
+result = "i32"
+closed-value = "0"
+thread = "worker"
+params = [
+	{ name = "inObjectID", c-type = "AudioObjectID", type = "u32" },
+	{ name = "inNumberAddresses", c-type = "UInt32", type = "u32" },
+	{ name = "inAddresses", c-type = "const AudioObjectPropertyAddress *", role = "view", view = "ForeignReadView" },
+	{ name = "inClientData", c-type = "void *", role = "context" },
+]
+calls = [
+	{ name = "addPropertyListener", symbol = "AudioObjectAddPropertyListener", fn = "inListener", ctx = "inClientData" },
+	{ name = "removePropertyListener", symbol = "AudioObjectRemovePropertyListener", fn = "inListener", ctx = "inClientData" },
+]
+
 [native.bindings.overrides.AudioObjectGetPropertyDataSize]
 parameters = { arg3 = "nullable_raw_buffer", arg4 = "out" }
 

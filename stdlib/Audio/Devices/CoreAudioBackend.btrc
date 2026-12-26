@@ -6,6 +6,7 @@
 import Library.Audio.Devices.AppleAudioClock;
 import Library.Audio.Devices.AppleMicrophone;
 import Library.Audio.Devices.AudioDevice;
+import Library.Audio.Devices.AudioSystemEvents;
 import Library.Audio.Devices.CoreAudioBytes;
 import Library.Audio.Devices.CoreAudioConstants;
 import Library.Audio.Devices.CoreAudioEndpoint;
@@ -298,13 +299,16 @@ AudioUnitHandle openUnit(CoreAudioEndpoint endpoint, AuRenderCallback callback) 
 }
 
 /// Native Apple CoreAudio backend (`macos`, `ios`, `ipados`).
-public class CoreAudioBackend implements IAudioDeviceBackend, IMicrophoneAccess {
+public class CoreAudioBackend implements IAudioDeviceBackend, IMicrophoneAccess, IAudioSystemEvents {
 	public const AudioBackendKind kind = AudioBackendKind.CoreAudio;
 	CoreAudioPlatformDevices system;
+	private const AudioSystemNews news;
 
 	/// `records` says that the app also uses inputs, which iOS lists only for such an app.
 	public CoreAudioBackend(bool records = false) {
-		self.system = CoreAudioPlatformDevices(records);
+		AudioSystemNews news = AudioSystemNews();
+		self.news = news;
+		self.system = CoreAudioPlatformDevices(records, news);
 	}
 
 	public string name { get => "CoreAudio"; }
@@ -322,6 +326,12 @@ public class CoreAudioBackend implements IAudioDeviceBackend, IMicrophoneAccess 
 	public i64 deviceVersion() {
 		return self.system.version();
 	}
+
+	public void listen(@send Function<void(AudioSystemEvent)> told) {
+		self.news.listen(told);
+	}
+
+	public bool isListening { get => true; }
 
 	public bool runsTogether(DeviceRequest request) {
 		return self.system.runsTogether(request);

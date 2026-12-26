@@ -1,0 +1,51 @@
+//! AudioSystemEvents: what a system says about its sound without being asked.
+
+import Library.Core.Concurrency.{Atomic, Mutex};
+
+/// What happened to the sound of this computer or phone.
+public enum AudioSystemEvent {
+	/// A device came, went, changed or became the default, or a stream lost its device.
+	Devices,
+	/// A call, an alarm or another app has the sound now, and this app is silent.
+	Interrupted,
+	/// The app may play again. `goesOn` says whether the system means music to go on by itself.
+	Resumed(bool goesOn),
+	/// The headphones went, so the whole room would hear what plays.
+	Unplugged,
+}
+
+/// A backend whose system says when something happens. Nobody has to look again and again then, which would keep the processor
+/// awake.
+public interface IAudioSystemEvents {
+	/// Has `told` called for everything that happens from now on, on any thread. It takes the place of the one before.
+	void listen(@send Function<void(AudioSystemEvent)> told);
+
+	/// Whether the system says something now. While it doesn't, such as when its sound server has ended, somebody has to look.
+	bool isListening { get; }
+}
+
+/// Passes on what a system says to whoever listens, and counts it. Any thread can use it.
+class AudioSystemNews {
+	/// The one that listens, or none.
+	private const Mutex<Vector<@send Function<void(AudioSystemEvent)>>> listeners = Mutex<Vector<@send Function<void(AudioSystemEvent)>>>([]);
+	private const Atomic<i64> changes = Atomic<i64>(1);
+
+	AudioSystemNews() {}
+
+	@send void listen(@send Function<void(AudioSystemEvent)> told) {
+		MutexGuard<Vector<@send Function<void(AudioSystemEvent)>>> guard = self.listeners.lock();
+		guard.value.clear();
+		guard.value.push(told);
+	}
+
+	/// How often a device changed, for a backend that has no better number.
+	@noThrow @realtime @send i64 changeCount { get => self.changes.get(); }
+
+	@send void tell(AudioSystemEvent event) {
+		self.changes.add(1);
+		MutexGuard<Vector<@send Function<void(AudioSystemEvent)>>> guard = self.listeners.lock();
+		for told in guard.value {
+			told(event);
+		}
+	}
+}
