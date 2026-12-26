@@ -218,7 +218,7 @@ void main() {
 		Atomic<i64> answered = Atomic<i64>(0);
 		MainQueue<string> questions = MainQueue<string>((question) => {
 			if (hasInput()) {
-				kept?.sender.send(question);
+				kept.sender?.send(question);
 				return;
 			}
 			if (!question.isEmpty) {
