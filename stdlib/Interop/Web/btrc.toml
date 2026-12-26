@@ -41,11 +41,11 @@ symbols = [
 ]
 
 [[native.bindings.callbacks]]
-name = "OnAnswer"
-thread = "caller"
+name = "OnLoaded"
+thread = "ui"
 mode = "c"
 params = [{ name = "context", role = "context", c-type = "void *" }]
-calls = [{ name = "listenAnswer", symbol = "XMLHttpRequest.addEventListener", fn = "callback", ctx = "callbackContext" }]
+calls = [{ name = "listenLoaded", symbol = "XMLHttpRequest.addEventListener", fn = "callback", ctx = "callbackContext" }]
 
 # It waits only for a request that `open` made so. `waitForAnswer` says that it waits.
 [native.bindings.overrides]

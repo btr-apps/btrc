@@ -60,13 +60,13 @@ WebAnswer? answerOf(XMLHttpRequest request) {
 /// A request whose answer comes later, which the program keeps until then.
 public class WebQuestion implements IKeptByProgram {
 	private const XMLHttpRequest request;
-	private const OnAnswer over;
+	private const OnLoaded over;
 
 	/// Sends a request, and calls `heard` with the answer, or with null if there is none that the page may read. The page goes on meanwhile.
 	public WebQuestion(string method, string address, @ui Function<void(WebAnswer?)> heard) {
 		XMLHttpRequest request = requestOf(method, address, [], 0, true);
 		self.request = request;
-		self.over = OnAnswer(() => {
+		self.over = OnLoaded(() => {
 			try {
 				heard(answerOf(request));
 			} catch (IError error) {
@@ -76,7 +76,7 @@ public class WebQuestion implements IKeptByProgram {
 				@weak(self)?.end();
 			} catch (IError ignored) {}
 		});
-		listenAnswer(self.over, request, "loadend", false);
+		listenLoaded(self.over, request, "loadend", false);
 		XMLHttpRequest_send(request, MemoryRange.allocate<u8>(0));
 		MainThread.keep(self);
 	}
