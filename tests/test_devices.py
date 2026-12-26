@@ -33,14 +33,15 @@ suite.end_with_runner()
 print(subprocess.Popen(["sleep", "90"]).pid, flush=True)
 time.sleep(90)
 """
-# A test that waits for a program as long as that runs, and then for ever.
-WAITS = """import subprocess, threading, time
+# A test that waits for a program as long as that runs, and then for ever, or with an argument for one that does nothing.
+WAITS = """import pathlib, subprocess, sys, threading
 from tests.devices import suite
-suite.WAITING, suite.LOOK = 2, 0.2
+suite.WAITING, suite.SILENT, suite.LOOK = 2, 6, 0.2
+suite.Lines.started = pathlib.Path("/none/started")
 threading.Thread(target=suite.end_when_waiting, daemon=True).start()
 subprocess.Popen(["sleep", "4"]).wait()
 print("its program has ended", flush=True)
-threading.Event().wait()
+threading.Event().wait() if len(sys.argv) < 2 else subprocess.Popen(["sleep", "20"], stdout=-3, stderr=-3).wait()
 """
 RUNNER = f"import sys, time; from tests.devices import suite; suite.child([sys.executable, '-c', {CHILD!r}]); time.sleep(90)"
 SCRATCH = """import subprocess, sys, time
@@ -115,9 +116,10 @@ class TestDevices(unittest.TestCase):
             failing = subprocess.Popen([sys.executable, "-c", "raise SystemExit('no port')"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
             with self.assertRaisesRegex(AssertionError, "It ended with 1 and said '' and 'no port"):
                 connection_of(failing, listener, 60)
-        waits = subprocess.run([sys.executable, "-c", WAITS], capture_output=True, text=True, timeout=60)
-        self.assertEqual((waits.returncode, waits.stdout), (suite.WAITED, "its program has ended\n"))
-        self.assertIn("in <module>", waits.stderr)
+        for more in ([], ["on a program that does nothing"]):
+            waits = subprocess.run([sys.executable, "-c", WAITS, *more], capture_output=True, text=True, timeout=50)
+            self.assertEqual((waits.returncode, waits.stdout), (suite.WAITED, "its program has ended\n"))
+            self.assertIn("in <module>", waits.stderr)
 
     def test_a_runner_that_is_killed_leaves_nothing_behind(self):
         for name, script in (("a class of tests", RUNNER), ("a worker that fills the store", STORE)):

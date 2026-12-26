@@ -1,0 +1,469 @@
+//! RuntimeList: a list of a program as an object of the Windows Runtime, for its functions that take one.
+//!
+//! Windows and WinUI read such a list through four interfaces, which stand in btrc.toml. They change it only with
+//! functions that say here that they can't. The program can change a `ChangingList`, and tells its controls so.
+
+import Library.Core.Bytes.Hex;
+import Library.Interop.WindowsRuntime.{Raw, RawLists, RuntimeObject, RuntimeTexts};
+
+const i32 S_OK = 0;
+const i32 E_NOTIMPL = -2147467263;
+const i32 E_NOINTERFACE = -2147467262;
+const i32 E_BOUNDS = -2147483637;
+const i64 POINTER_SIZE = 8;
+/// What has changed, as CollectionChange counts it.
+const i32 CHANGE_ALL = 0;
+const i32 CHANGE_INSERTED = 1;
+const i32 CHANGE_REMOVED = 2;
+const i32 CHANGE_REPLACED = 3;
+/// The number by which each interface of a list gives itself.
+const string OWN_NUMBER = "efc57513-94dd-4b12-8222-ad22a4912d19";
+const string INSPECTABLE_NUMBER = "af86e2e0-b12d-4c6a-9c5a-d7aa65101e90";
+
+/// The numbers of the interfaces that a list has, which depend on what is in it.
+public struct ListNumbers {
+	public string vector;
+	public string view;
+	public string iterable;
+	public string iterator;
+	/// The one of IObservableVector, for a list that changes.
+	public string observable;
+
+	public ListNumbers(string vector, string view, string iterable, string iterator, string observable = "") {
+		self.vector = vector;
+		self.view = view;
+		self.iterable = iterable;
+		self.iterator = iterator;
+		self.observable = observable;
+	}
+}
+
+/// Objects for a list, each by the interface that the list is made of.
+public class RuntimeObjects implements IRuntimeItems {
+	const Vector<IInspectable> items;
+	const GUID number;
+
+	/// `number` is the one of the interface.
+	public RuntimeObjects(Vector<IInspectable> items, string number) {
+		self.items = items;
+		self.number = guidOf(number);
+	}
+
+	public i64 length { get => self.items.length; }
+
+	public i32 give(i64 index, u64 address) {
+		return askInto(self.items[index], self.number, address);
+	}
+
+	public bool matches(i64 index, u64 address) {
+		return self.items[index].rawAddress() == address;
+	}
+}
+
+/// Objects that are made when a control asks for one, such as the rows of a long list, of which it shows few.
+public class RuntimeRows implements IRuntimeItems {
+	public i64 length { get; set; }
+	const @ui Function<RuntimeObject(i64)> make;
+	const GUID number = guidOf(INSPECTABLE_NUMBER);
+
+	/// `make` gets the place of a row, and makes its object.
+	public RuntimeRows(i64 length, @ui Function<RuntimeObject(i64)> make) {
+		self.length = length;
+		self.make = make;
+	}
+
+	public i32 give(i64 index, u64 address) {
+		return askInto(self.make(index).object, self.number, address);
+	}
+
+	/// No object is there to compare with, so nothing is found.
+	public bool matches(i64 _index, u64 _address) {
+		return false;
+	}
+}
+
+/// A list of objects that the program changes while controls show it, such as for the `ItemsSource` of a list of WinUI. After
+/// each change of the items it says here what has changed, and the controls ask for no more than that.
+public class ChangingList extends RuntimeObject {
+	const ListParts parts;
+
+	ChangingList(IInspectable object, ListParts parts) {
+		super(object);
+		self.parts = parts;
+	}
+
+	@ui public void inserted(i64 index) {
+		self.parts.tell(self.object, CHANGE_INSERTED, index);
+	}
+
+	@ui public void removed(i64 index) {
+		self.parts.tell(self.object, CHANGE_REMOVED, index);
+	}
+
+	@ui public void replaced(i64 index) {
+		self.parts.tell(self.object, CHANGE_REPLACED, index);
+	}
+
+	/// All of it can be another.
+	@ui public void reset() {
+		self.parts.tell(self.object, CHANGE_ALL, 0);
+	}
+}
+
+/// Makes a list for controls, which they read as long as this object is there. The numbers are those of the interfaces of a
+/// list of objects.
+public ChangingList changingList(IRuntimeItems items) {
+	ListParts parts = ListParts(items, ListNumbers("b32bdca4-5e52-5b27-bc5d-d66a1a268c2a", "a6487363-b074-5c60-ab16-866dce4ee54d", "092b849b-60b1-52be-a44a-6fe8e933cbe4", "44a94f2d-04f8-5091-b336-be7892dd10be", "7b81c56a-0985-518d-baa9-0da9ae009f65"));
+	ChangingList made = ChangingList(parts.show(), parts);
+	made.keep(parts);
+	return made;
+}
+
+/// The object for a list, which has the interfaces with the `numbers`. The caller keeps the second result as long as the list
+/// has to work.
+public (IInspectable, IKeptHandler) runtimeList(IRuntimeItems items, ListNumbers numbers) {
+	ListParts parts = ListParts(items, numbers);
+	IKeptHandler kept = parts;
+	return (parts.show(), kept);
+}
+
+/// The interfaces of one list. Their functions hold this object weakly, for it holds them.
+class ListParts implements IKeptHandler {
+	const IRuntimeItems items;
+	const MemoryRange<u8> vectorNumber;
+	const MemoryRange<u8> viewNumber;
+	const MemoryRange<u8> iterableNumber;
+	const MemoryRange<u8> iteratorNumber;
+	const MemoryRange<u8> observableNumber;
+	VectorSink? vector = null;
+	VectorViewSink? view = null;
+	IterableSink? iterable = null;
+	/// Only for a list that changes: this interface, what it tells, and whom.
+	ObservableVectorSink? observable = null;
+	VectorChangeSink? change = null;
+	i32 changed = CHANGE_ALL;
+	i64 changedAt = 0;
+	Map<i64, IInspectable> listeners = {};
+	i64 lastToken = 0;
+	/// The walks that began. One that came to its end goes when the next begins.
+	Vector<ListWalk> walks = [];
+
+	ListParts(IRuntimeItems items, ListNumbers numbers) {
+		self.items = items;
+		self.vectorNumber = numberBytes(numbers.vector);
+		self.viewNumber = numberBytes(numbers.view);
+		self.iterableNumber = numberBytes(numbers.iterable);
+		self.iteratorNumber = numberBytes(numbers.iterator);
+		self.observableNumber = numbers.observable == "" ? MemoryRange.allocate<u8>(0) : numberBytes(numbers.observable);
+	}
+
+	/// Makes the interfaces, and gives the first of them, which is the object.
+	IInspectable show() {
+		IRuntimeItems items = self.items;
+		VectorSink vector = VectorSink(
+			(ForeignWriteView count, ForeignWriteView ids) => noNumbers(count, ids),
+			(ForeignWriteView result) => nothingAt(result),
+			(ForeignWriteView result) => noTrust(result),
+			(u32 index, ForeignWriteView result) => giveOne(items, i64(index), result),
+			(ForeignWriteView result) => giveLength(items, result),
+			(ForeignWriteView result) => @weak(self)?.giveView(result) || E_NOINTERFACE,
+			(ForeignReadView value, ForeignWriteView index, ForeignWriteView found) => findOne(items, value, index, found),
+			(u32 index, ForeignReadView value) => E_NOTIMPL,
+			(u32 index, ForeignReadView value) => E_NOTIMPL,
+			(u32 index) => E_NOTIMPL,
+			(ForeignReadView value) => E_NOTIMPL,
+			() => E_NOTIMPL,
+			() => E_NOTIMPL,
+			(u32 start, u32 capacity, ForeignWriteView to, ForeignWriteView count) => giveMany(items, i64(start), i64(capacity), to, count),
+			(u32 count, ForeignReadView from) => E_NOTIMPL,
+			(ForeignReadView id, ForeignWriteView result) => @weak(self)?.answer(id, result) || E_NOINTERFACE,
+		);
+		self.vector = vector;
+		VectorViewSink view = VectorViewSink(
+			(ForeignWriteView count, ForeignWriteView ids) => noNumbers(count, ids),
+			(ForeignWriteView result) => nothingAt(result),
+			(ForeignWriteView result) => noTrust(result),
+			(u32 index, ForeignWriteView result) => giveOne(items, i64(index), result),
+			(ForeignWriteView result) => giveLength(items, result),
+			(ForeignReadView value, ForeignWriteView index, ForeignWriteView found) => findOne(items, value, index, found),
+			(u32 start, u32 capacity, ForeignWriteView to, ForeignWriteView count) => giveMany(items, i64(start), i64(capacity), to, count),
+			(ForeignReadView id, ForeignWriteView result) => @weak(self)?.passOn(id, result) || E_NOINTERFACE,
+		);
+		self.view = view;
+		IterableSink iterable = IterableSink(
+			(ForeignWriteView count, ForeignWriteView ids) => noNumbers(count, ids),
+			(ForeignWriteView result) => nothingAt(result),
+			(ForeignWriteView result) => noTrust(result),
+			(ForeignWriteView result) => @weak(self)?.begin(result) || E_NOINTERFACE,
+			(ForeignReadView id, ForeignWriteView result) => @weak(self)?.passOn(id, result) || E_NOINTERFACE,
+		);
+		self.iterable = iterable;
+		if (self.observableNumber.length > 0) {
+			self.showChanges();
+		}
+		return madeObject(vectorObject(vector, numberBytes(INSPECTABLE_NUMBER)), "IVector");
+	}
+
+	void showChanges() {
+		ObservableVectorSink observable = ObservableVectorSink(
+			(ForeignWriteView count, ForeignWriteView ids) => noNumbers(count, ids),
+			(ForeignWriteView result) => nothingAt(result),
+			(ForeignWriteView result) => noTrust(result),
+			(IInspectable? handler, ForeignWriteView token) => @weak(self)?.listen(handler, token) || E_NOTIMPL,
+			(i64 token) => @weak(self)?.forget(token) || S_OK,
+			(ForeignReadView id, ForeignWriteView result) => @weak(self)?.passOn(id, result) || E_NOINTERFACE,
+		);
+		self.observable = observable;
+		VectorChangeSink change = VectorChangeSink(
+			(ForeignWriteView count, ForeignWriteView ids) => noNumbers(count, ids),
+			(ForeignWriteView result) => nothingAt(result),
+			(ForeignWriteView result) => noTrust(result),
+			(ForeignWriteView result) => {
+				result.writeI32At(0, @weak(self).changed || CHANGE_ALL);
+				return S_OK;
+			},
+			(ForeignWriteView result) => {
+				result.writeU32At(0, u32(@weak(self).changedAt || 0));
+				return S_OK;
+			},
+		);
+		self.change = change;
+	}
+
+	@noThrow i32 listen(IInspectable? handler, ForeignWriteView token) {
+		if (handler == null) {
+			return E_NOTIMPL;
+		}
+		try {
+			self.lastToken += 1;
+			self.listeners[self.lastToken] = handler;
+			token.writeI64At(0, self.lastToken);
+			return S_OK;
+		} catch (IError error) {
+			return statusOf(error);
+		}
+	}
+
+	@noThrow i32 forget(i64 token) {
+		try {
+			self.listeners.remove(token);
+			return S_OK;
+		} catch (IError error) {
+			return statusOf(error);
+		}
+	}
+
+	/// Tells every control that listens what has changed. One can stop to listen meanwhile.
+	@ui void tell(IInspectable list, i32 changed, i64 index) {
+		VectorChangeSink? change = self.change;
+		if (change == null) {
+			return;
+		}
+		self.changed = changed;
+		self.changedAt = index;
+		IInspectable? said = changeObject(change, numberBytes(INSPECTABLE_NUMBER));
+		for listener in self.listeners.values().clone() {
+			IWinRT_ChangeHandler_Invoke(listener, list, said);
+		}
+	}
+
+	/// Answers for the object, which has asked its first interface before.
+	@noThrow i32 answer(ForeignReadView id, ForeignWriteView result) {
+		try {
+			MemoryRange<u8> asked = MemoryRange.allocate<u8>(16);
+			id.copyBytesAt(0, asked);
+			MemoryRange<u8> own = numberBytes(OWN_NUMBER);
+			VectorSink? vector = self.vector;
+			VectorViewSink? view = self.view;
+			IterableSink? iterable = self.iterable;
+			ObservableVectorSink? observable = self.observable;
+			IInspectable? found = null;
+			if (vector != null && asked == self.vectorNumber) {
+				found = vectorObject(vector, own);
+			} else if (view != null && asked == self.viewNumber) {
+				found = vectorViewObject(view, own);
+			} else if (iterable != null && asked == self.iterableNumber) {
+				found = iterableObject(iterable, own);
+			} else if (observable != null && asked == self.observableNumber) {
+				found = observableObject(observable, own);
+			}
+			return found == null ? E_NOINTERFACE : giveInterface(found, own, result.rawAddress());
+		} catch (IError error) {
+			return statusOf(error);
+		}
+	}
+
+	/// Asks the object for an interface that one of its others doesn't have itself.
+	@noThrow i32 passOn(ForeignReadView id, ForeignWriteView result) {
+		try {
+			VectorSink? vector = self.vector;
+			return vector == null ? E_NOINTERFACE : passInterface(vectorObject(vector, numberBytes(OWN_NUMBER)), id, result.rawAddress());
+		} catch (IError error) {
+			return statusOf(error);
+		}
+	}
+
+	@noThrow i32 giveView(ForeignWriteView result) {
+		try {
+			VectorViewSink? view = self.view;
+			MemoryRange<u8> own = numberBytes(OWN_NUMBER);
+			return view == null ? E_NOINTERFACE : giveInterface(vectorViewObject(view, own), own, result.rawAddress());
+		} catch (IError error) {
+			return statusOf(error);
+		}
+	}
+
+	/// Begins a walk through the list.
+	@noThrow i32 begin(ForeignWriteView result) {
+		try {
+			Vector<ListWalk> going = [];
+			for each in self.walks {
+				if (each.at < self.items.length) {
+					going.push(each);
+				} else {
+					each.end();
+				}
+			}
+			ListWalk walk = ListWalk(self.items, self.iteratorNumber);
+			going.push(walk);
+			self.walks = going;
+			return walk.show(result);
+		} catch (IError error) {
+			return statusOf(error);
+		}
+	}
+
+	@ui public void end() {
+		self.vector?.close();
+		self.view?.close();
+		self.iterable?.close();
+		self.observable?.close();
+		self.change?.close();
+		self.listeners = {};
+		for each in self.walks {
+			each.end();
+		}
+		self.walks = [];
+	}
+}
+
+/// One walk through a list.
+class ListWalk {
+	const IRuntimeItems items;
+	const MemoryRange<u8> number;
+	i64 at = 0;
+	IteratorSink? iterator = null;
+
+	ListWalk(IRuntimeItems items, const MemoryRange<u8> number) {
+		self.items = items;
+		self.number = number;
+	}
+
+	i32 giveCurrent(ForeignWriteView result) {
+		return giveOne(self.items, self.at, result);
+	}
+
+	/// Goes on by some elements, and says whether one is there.
+	i32 step(i64 count, ForeignWriteView there) {
+		self.at = Math.min(self.at + count, self.items.length);
+		there.writeByteAt(0, self.at < self.items.length ? 1 : 0);
+		return S_OK;
+	}
+
+	i32 take(i64 capacity, ForeignWriteView to, ForeignWriteView count) {
+		i64 start = self.at;
+		self.at = Math.min(start + capacity, self.items.length);
+		return giveMany(self.items, start, capacity, to, count);
+	}
+
+	i32 show(ForeignWriteView result) {
+		IteratorSink iterator = IteratorSink(
+			(ForeignWriteView count, ForeignWriteView ids) => noNumbers(count, ids),
+			(ForeignWriteView name) => nothingAt(name),
+			(ForeignWriteView trust) => noTrust(trust),
+			(ForeignWriteView current) => @weak(self)?.giveCurrent(current) || E_BOUNDS,
+			(ForeignWriteView there) => @weak(self)?.step(0, there) || E_BOUNDS,
+			(ForeignWriteView there) => @weak(self)?.step(1, there) || E_BOUNDS,
+			(u32 capacity, ForeignWriteView to, ForeignWriteView count) => @weak(self)?.take(i64(capacity), to, count) || E_BOUNDS,
+			(ForeignReadView id, ForeignWriteView other) => @weak(self)?.answer(id, other) || E_NOINTERFACE,
+		);
+		self.iterator = iterator;
+		MemoryRange<u8> own = numberBytes(OWN_NUMBER);
+		return giveInterface(iteratorObject(iterator, own), own, result.rawAddress());
+	}
+
+	@noThrow i32 answer(ForeignReadView id, ForeignWriteView result) {
+		try {
+			MemoryRange<u8> asked = MemoryRange.allocate<u8>(16);
+			id.copyBytesAt(0, asked);
+			IteratorSink? iterator = self.iterator;
+			MemoryRange<u8> own = numberBytes(OWN_NUMBER);
+			return iterator == null || asked != self.number ? E_NOINTERFACE : giveInterface(iteratorObject(iterator, own), own, result.rawAddress());
+		} catch (IError error) {
+			return statusOf(error);
+		}
+	}
+
+	@ui void end() {
+		self.iterator?.close();
+	}
+}
+
+@noThrow i32 giveOne(IRuntimeItems items, i64 index, ForeignWriteView result) {
+	try {
+		return index >= items.length ? E_BOUNDS : items.give(index, result.rawAddress());
+	} catch (IError error) {
+		return statusOf(error);
+	}
+}
+
+i32 giveLength(IRuntimeItems items, ForeignWriteView result) {
+	result.writeU32At(0, u32(items.length));
+	return S_OK;
+}
+
+@noThrow i32 giveMany(IRuntimeItems items, i64 start, i64 capacity, ForeignWriteView to, ForeignWriteView count) {
+	try {
+		i64 end = Math.min(start + capacity, items.length);
+		for (i64 i = start; i < end; i += 1) {
+			i32 status = items.give(i, to.rawAddress() + u64((i - start) * POINTER_SIZE));
+			if (status < 0) {
+				return status;
+			}
+		}
+		count.writeU32At(0, u32(Math.max(end - start, 0)));
+		return S_OK;
+	} catch (IError error) {
+		return statusOf(error);
+	}
+}
+
+@noThrow i32 findOne(IRuntimeItems items, ForeignReadView value, ForeignWriteView index, ForeignWriteView found) {
+	try {
+		i64 at = 0;
+		while (at < items.length && !items.matches(at, value.rawAddress())) {
+			at += 1;
+		}
+		index.writeU32At(0, u32(at < items.length ? at : 0));
+		found.writeByteAt(0, at < items.length ? 1 : 0);
+		return S_OK;
+	} catch (IError error) {
+		return statusOf(error);
+	}
+}
+
+/// An object needn't say which interfaces it has.
+i32 noNumbers(ForeignWriteView count, ForeignWriteView ids) {
+	count.writeU32At(0, 0);
+	return nothingAt(ids);
+}
+
+i32 nothingAt(ForeignWriteView result) {
+	result.writeU64At(0, 0);
+	return S_OK;
+}
+
+i32 noTrust(ForeignWriteView result) {
+	result.writeI32At(0, 0);
+	return S_OK;
+}

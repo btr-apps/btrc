@@ -45,6 +45,13 @@ public class GPUArguments {
 		return string.literal(@gpuName(call), @gpuNameLength(call)).replace("__", "_q");
 	}
 
+	/// The function's name as the source has it, for a person: `brighten`.
+	public static string writtenName(GPUCall call) {
+		string name = string.literal(@gpuName(call), @gpuNameLength(call));
+		i64 before = name.lastIndexOf("__");
+		return before < 0 ? name : name.sliceFrom(before + 2);
+	}
+
 	/// A number for the function, the same in each of its calls and not that of another one, while the program runs.
 	@inline @noThrow public static u64 key(GPUCall call) {
 		return @addressInt(@gpuName(call));

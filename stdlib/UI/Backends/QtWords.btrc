@@ -1,0 +1,19 @@
+//! QtWords: what Qt itself calls things, in the language of the person, as its own dialogs have it on their buttons.
+
+import Library.Interop.Qt.Qt;
+import Library.UI.Qt.Classes;
+
+/// Has Qt speak the person's language from now on, where its translations are installed. Otherwise it speaks English. The words are there as
+/// long as the program keeps what this gives.
+QTranslator speakForPerson(Qt qt) {
+	QTranslator words = makeQTranslator(qt);
+	if (words.load(QLocale.system(qt), "qtbase", "_", QLibraryInfo.path(qt, QLibraryInfoLibraryPath.TranslationsPath), "")) {
+		QCoreApplication.installTranslator(qt, words);
+	}
+	return words;
+}
+
+/// Qt's own word for one of these: "Open", "Close", "Cancel", "Help", "Apply", "Reset". It comes without the mark of a key.
+string qtWord(Qt qt, string english) {
+	return QCoreApplication.translate(qt, "QPlatformTheme", english).replace("&", "");
+}

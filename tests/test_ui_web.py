@@ -249,6 +249,19 @@ OUTSIDE = """(() => { const boxes = [...document.querySelectorAll('#n0 .section'
     return [...document.querySelectorAll('#n0 :is(input, select, button)')].filter((each) => { const { left, top, right, bottom } = each.getBoundingClientRect();
         return right - left < 20 || bottom - top < 12 || !boxes.some((box) => box.left < left && right < box.right && box.top < top && bottom < box.bottom); }).map((each) => each.outerHTML); })()"""
 
+# The labels, buttons and segments whose words need more room than they have. Safari's `scrollWidth` doesn't tell that of a button.
+CUT = """[...document.querySelectorAll('#n0 :is(.label, button, .segments span)')].filter((each) => { const range = document.createRange(), style = getComputedStyle(each);
+    range.selectNodeContents(each); return each.checkVisibility() && range.getBoundingClientRect().width + parseFloat(style.paddingLeft) + parseFloat(style.paddingRight) > each.clientWidth + 0.5; })
+    .map((each) => each.innerText)"""
+
+# How well a chosen thing and a link can be read in the colors that a person has forced, which the page can't choose.
+PAIRS = """(() => { const probe = document.body.appendChild(document.createElement('i')); probe.style.forcedColorAdjust = 'none';
+    const part = (value) => value <= 10 ? value / 255 / 12.92 : ((value / 255 + 0.055) / 1.055) ** 2.4;
+    const light = (name) => { probe.style.color = name; const [red, green, blue] = getComputedStyle(probe).color.match(/[\\d.]+/g).map(Number);
+        return 0.2126 * part(red) + 0.7152 * part(green) + 0.0722 * part(blue) + 0.05; };
+    const contrast = (one, other) => Math.max(light(one), light(other)) / Math.min(light(one), light(other));
+    const found = [contrast('HighlightText', 'Highlight'), contrast('Highlight', 'Canvas')]; probe.remove(); return found; })()"""
+
 
 class WindowTest(PageTest):
     """Opens windows of Library.UI, and looks for their words and presses them."""
@@ -290,6 +303,8 @@ class WindowTest(PageTest):
 
 
 class UIWebTest(WindowTest):
+    bar_takes_room = True  # the scroll bar of a list, in the browser as this test starts it
+
     def test_the_window_of_settings(self):
         browser = self.window("Settings", SETTINGS)
         found = self.read_out(browser)
@@ -308,9 +323,14 @@ class UIWebTest(WindowTest):
         browser.click(*browser.center(switch))
         self.shows(browser, f"document.querySelector({switch!r}).checked", True)
         browser.ask(f"document.querySelector({slider!r}).focus()")
-        browser.key("ArrowLeft", number=37)
-        self.says(browser, "79")
+        for key, number, part in (("PageUp", 33, "90"), ("PageDown", 34, "80"), ("ArrowLeft", 37, "79")):
+            browser.key(key, number=number)
+            self.says(browser, part)
         self.shows(browser, f"document.querySelector({slider!r}).ariaValueText.startsWith('79')", True)
+        # Of two keys before the next picture the second one finds what the first one has done.
+        self.assertAlmostEqual(browser.ask(f"""(() => {{ const slider = document.querySelector({slider!r});
+            for (const key of [{{ key: 'r', code: 'KeyR', ctrlKey: true }}, {{ key: 'ArrowLeft' }}]) slider.dispatchEvent(new KeyboardEvent('keydown', {{ ...key, bubbles: true, cancelable: true }}));
+            return slider.valueAsNumber; }})()"""), 0.79)
         browser.key("r", "KeyR", 82, modifiers=2)  # a browser that got it would load the page again
         self.says(browser, "80")
         self.shows(browser, f"document.querySelector({switch!r}).checked", False)
@@ -334,7 +354,7 @@ class UIWebTest(WindowTest):
         # The rows end 8 points before the scroll bar, what they show 8 points before that, and nothing of the list lies below the bar.
         self.assertEqual(browser.ask("(() => { const list = document.querySelector('.scroll'), box = list.getBoundingClientRect(); return [list.offsetWidth > list.clientWidth, "
                                     "document.querySelector('[role=option]').getBoundingClientRect().right - box.left - list.clientWidth, "
-                                    "document.querySelector('[role=option] label').getBoundingClientRect().left - box.left, list.scrollWidth - list.clientWidth]; })()"), [True, -8, 16, 0])
+                                    "document.querySelector('[role=option] label').getBoundingClientRect().left - box.left, list.scrollWidth - list.clientWidth]; })()"), [self.bar_takes_room, -8, 16, 0])
         browser.ask("document.querySelector('.scroll').scrollTop = 1e9")
         self.shows(browser, "[...document.querySelectorAll('[role=option]')].some((each) => each.checkVisibility() && each.innerText.startsWith('Row " + str(size - 1) + "'))", True)
         # The rows that the list has above what it shows lie behind the button, and take none of its presses.
@@ -348,7 +368,9 @@ class UIWebTest(WindowTest):
         browser.take_fingers()
         browser.touch(*((200, 500 - step * 20) for step in range(16)))
         browser.wait_for("document.querySelector('.scroll').scrollTop > 200")
-        browser.wait(1)
+        # The list rolls on, and a finger would only stop it then.
+        browser.wait_for("(async () => { const list = document.querySelector('.scroll'), place = list.scrollTop; await new Promise((done) => setTimeout(done, 300)); "
+                         "return list.scrollTop === place; })()")
         browser.touch((200, 300))
         self.says(browser, f"1 of {size} are selected")
         browser.key("End", number=35)
@@ -410,14 +432,18 @@ class UIWebTest(WindowTest):
         light, dark = "rgb(180, 67, 14)", "rgb(255, 157, 92)"
         browser.prefer(prefers_color_scheme="light")
         self.shows(browser, look, ["rgb(255, 248, 240)", light, light, light, light, "180,67,14"])
-        self.assertEqual(browser.ask(f"[{found('Title')}.fontFamily, {found('Title')}.fontSize, {found('plain')}.fontFamily]"),
-                         ['"Warm Serif", system-ui, sans-serif', "34px", '"Warm \\"Sans\\"", system-ui, sans-serif'])
+        title, size, plain = browser.ask(f"[{found('Title')}.fontFamily, {found('Title')}.fontSize, {found('plain')}.fontFamily]")
+        # Firefox writes a name of plain words without quotes.
+        self.assertIn(title, ('"Warm Serif", system-ui, sans-serif', "Warm Serif, system-ui, sans-serif"))
+        self.assertEqual((size, plain), ("34px", '"Warm \\"Sans\\"", system-ui, sans-serif'))
         browser.prefer(prefers_color_scheme="dark")
         self.shows(browser, look, ["rgb(32, 24, 16)", dark, dark, dark, dark, "255,157,92"])
         browser.prefer(prefers_color_scheme="dark", forced_colors="active")
         system = browser.ask("(() => { const probe = document.body.appendChild(document.createElement('i')); probe.style.color = 'Highlight'; "
                             "const color = getComputedStyle(probe).color; probe.remove(); return color; })()")
-        self.shows(browser, style("input[type=range]") + ".accentColor", system)
+        # Firefox says `auto` for its own.
+        accent = style("input[type=range]") + ".accentColor"
+        self.shows(browser, f"['auto', {system!r}].includes({accent})", True)
         browser.prefer(prefers_color_scheme="light")
         self.press(browser, "Other Look")
         self.shows(browser, f"{found('Title')}.fontFamily.includes('Warm')", False)
@@ -429,7 +455,7 @@ class UIWebTest(WindowTest):
         browser = self.window("Read", READ, "Library.Image")
         browser.resize(1000, 700, 2.0)
         self.press(browser, "Choose")
-        self.assertEqual(browser.ask("[...document.querySelectorAll('#n0 .segments span')].filter((each) => each.scrollWidth > each.clientWidth).map((each) => each.innerText)"), [])
+        self.assertEqual(browser.ask(CUT), [])
         hard = []
         for look in range(3):
             self.says(browser, f"Look {look}")
@@ -437,6 +463,8 @@ class UIWebTest(WindowTest):
                                     (7.0, {"prefers_color_scheme": "light", "prefers_contrast": "more"}), (7.0, {"prefers_color_scheme": "dark", "prefers_contrast": "more"}),
                                     (7.0, {"prefers_color_scheme": "light", "forced_colors": "active"}), (7.0, {"prefers_color_scheme": "dark", "forced_colors": "active"})):
                 browser.prefer(**features)
+                # What is chosen or a link has the person's own pair of colors then, however well that can be read.
+                own = dict(zip(("First Kind", "A link"), browser.ask(PAIRS))) if "forced_colors" in features else {}
                 for asks in (False, True):
                     if asks:
                         self.press(browser, "Ask")
@@ -447,7 +475,7 @@ class UIWebTest(WindowTest):
                     if look == 0 or "prefers_contrast" in features:
                         found.pop("A link", None)  # the accent color is the person's own, unless the app has one
                     hard += [f"look {look}, {' '.join(features.values())}: '{text}' {contrast:.1f}" for text, contrast in found.items()
-                             if contrast < least and (not asks or text in ("Really?", "Yes"))]
+                             if contrast < min(least, own.get(text, 21) - 0.1) and (not asks or text in ("Really?", "Yes"))]
                 self.press(browser, "Yes")
                 self.shows(browser, "document.querySelector('dialog').open", False)
             self.press(browser, "Next Look")
