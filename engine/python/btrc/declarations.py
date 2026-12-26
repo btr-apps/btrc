@@ -1,6 +1,7 @@
 """`btrc-build bind`: writes the C declarations that a binding uses into TOML, so that a build needs no header."""
 
 import json
+from pathlib import Path
 
 from . import bind_com, bind_gen, bind_structs, conventions, jobs, tools
 from .run import BuildError, describe
@@ -9,7 +10,7 @@ from .run import BuildError, describe
 def bind(workspace) -> list[str]:
     """Writes the files of declarations that a package's bindings name, and returns a line about each. The headers are
     read here, as a build reads them. What a file needs of them is up to tools/declarations."""
-    run, root, asked = workspace.prog, workspace.package, []
+    run, root, asked, said = workspace.prog, workspace.package, [], []
     manifest, libraries = workspace.query(("manifest", root)), workspace.query(("libraries", root))
     if wrong := manifest["diagnostics"] + libraries["diagnostics"]:
         raise BuildError("E0144", "\n".join(describe(*each) for each in wrong))
@@ -31,6 +32,15 @@ def bind(workspace) -> list[str]:
         found, convs, _, wrong, other = bind_gen.resolve_inputs(root, whole, loaded, system)
         if wrong:
             raise BuildError("E0144", wrong[0])
+        if "idl" in whole:  # no headers: the tool writes a package, with the declarations and with classes over them
+            conv = conventions.load_conventions(loaded)[whole["conventions"]]
+            paths = [path for _, _, path in found]
+            made = bind_gen.ask_reader(conv, run.store.root, whole.get("symbols", ()), paths, whole["module"])
+            (folder := Path(root, entry["declarations"][0]).parent).mkdir(exist_ok=True)
+            for name, text in zip(made[::2], made[1::2]):
+                (folder / name.decode()).write_bytes(text)
+                said.append(f"{folder / name.decode()}: {len(text.splitlines())} lines")
+            continue
         read = {}
         job = bind_gen.job_of(run, root, whole, system, (found, convs, other), not run.target.foreign)
         try:
@@ -49,4 +59,6 @@ def bind(workspace) -> list[str]:
                         for each in (entry, whole)],
             "own": {name: each[0] for name, each in bind_structs.tags_of(unit, entry.get("fields", {})).items()},
             "constant": surface.part("module", "cConstant")})
-    return [line.decode() for line in tools.ask(run.store.root, "declarations", json.dumps(asked).encode())]
+    if asked:
+        said += [line.decode() for line in tools.ask(run.store.root, "declarations", json.dumps(asked).encode())]
+    return said

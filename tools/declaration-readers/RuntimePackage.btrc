@@ -13,7 +13,7 @@ public bool isRuntime(Vector<MemoryRange<u8>> parts) {
 /// The files of the package: the name of each and its text.
 public Vector<MemoryRange<u8>> runtimePackage(Vector<MemoryRange<u8>> parts) {
 	string request = string.fromBytes(parts[0]);
-	string package = JSON.read(request)["package"].text;
+	string package = JSON.read(request)["module"].text;
 	Wanted wanted = Wanted(request);
 	RuntimeTypes types = RuntimeTypes();
 	Vector<string> origins = [];

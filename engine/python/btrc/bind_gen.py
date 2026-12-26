@@ -117,7 +117,7 @@ def resolve_inputs(root: str, entry: dict, loaded, target: str = "") -> tuple[
             wrong.append(f"unknown convention '{entry['conventions']}'")
     except reader.LanguageError as err:
         wrong.append(str(err))
-    takes = {"c": ("sdk-header", "header"), "java": ("jar", "sdk-jar"), "idl": ("idl",)}
+    takes = {"c": ("sdk-header", "header"), "java": ("jar", "sdk-jar"), "idl": ("idl",), "winmd": ("idl",)}
     wrong += [f"'{key}' is not valid for '{conv.reader}' conventions" for keys in takes.values() for key in keys
               if conv and entry.get(key) and key not in takes[conv.reader]]
     if not wrong and conv.reader == "c":  # the C compiler finds the headers
@@ -223,14 +223,19 @@ def declared(each: dict):
     return kind(**each)
 
 
+def ask_reader(conv: conventions.Convention, store: str, names: list[str], paths: list[str], module="") -> list[bytes]:
+    """What tools/declaration-readers answers about files that aren't C headers."""
+    wanted = {"reader": conv.reader, "syntax": conv.syntax, "types": [*conv.type_maps], "names": names,
+              "threads": conv.rules_of("thread"), "module": module}
+    return tools.ask(store, "declaration-readers", json.dumps(wanted).encode(), *(
+        part for path in paths for part in (os.fsencode(path), Path(path).read_bytes())))
+
+
 def read_foreign(conv: conventions.Convention, store: str, names: list[str], paths: list[str]) -> RawUnit:
     """What tools/declaration-readers finds in files that aren't C headers: the functions and constants with these
     names, and the types that they need. No package that a tool is built from has a binding of such a file."""
-    wanted = {"reader": conv.reader, "syntax": conv.syntax, "types": [*conv.type_maps], "names": names,
-              "threads": conv.rules_of("thread")}
     try:
-        [said] = tools.ask(store, "declaration-readers", json.dumps(wanted).encode(), *(
-            part for path in paths for part in (os.fsencode(path), Path(path).read_bytes())))
+        [said] = ask_reader(conv, store, names, paths)
     except tools.Refused as error:
         raise BindingError(": ".join(error.args)) from None
     found = json.loads(said, object_hook=declared)
@@ -422,6 +427,8 @@ def bindings(run, root: str):
     entries, shares, folder = {}, {}, bind_dir(run, root)
     for entry in active if not wrong else ():
         name = entry["module"]
+        if "idl" in entry and "declarations" in entry:  # `btrc-build bind` makes a package of it
+            continue
         path = os.path.join(folder, f"{name}.{run.language.name}")
         if path in entries or run.unnamed(name.split(".")) is not None:
             wrong.append(f"{'duplicate binding module' if path in entries else 'invalid binding module name'} '{name}'")

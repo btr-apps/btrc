@@ -231,7 +231,7 @@ public class RuntimeTables {
 				}
 			}
 		}
-		Vector<string> rows = ["[[native.bindings]]", f"module = \"{module}\"", "os = [\"windows\"]", "conventions = \"winrt\"", f"declarations = [\"{file}\"]", "symbols = ["];
+		Vector<string> rows = ["[[native.bindings]]", f"module = \"{module}\"", "os = [\"windows\"]", f"declarations = [\"{file}\"]", "symbols = ["];
 		for name in names {
 			rows.push(f"\t{name},");
 		}

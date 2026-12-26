@@ -1,9 +1,9 @@
 //! The Windows Runtime: how the types in a file with metadata (`.winmd`) are written in C and in btrc.
 //!
-//! tools/declaration-readers makes C declarations and btrc classes of such a file, by these words. The convention itself is
-//! the one for the C declarations, which are COM's: a class of the Windows Runtime is a set of COM interfaces.
+//! No build reads such a file. `btrc-build bind` has tools/declaration-readers make a package of it, by these words: C declarations,
+//! which are COM's, for a class of the Windows Runtime is a set of COM interfaces, and the classes of btrc over them.
 
-@extends(windows) @reader(c)
+@reader(winmd)
 convention winrt;
 
 // A type of the metadata, how it's written where the number of an interface is made of it, its type in C, and in btrc.
