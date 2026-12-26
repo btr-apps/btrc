@@ -169,7 +169,8 @@ void tell(UISession session, string what, Handle<View> dialog, i64 bars) {
 }
 
 void main() {
-	for width in [800, 375] {
+	Vector<i64> widths = [800, 375];
+	for width in widths {
 		UISession session = UISession.headless(width, 700, 120.0);
 		try {
 			Commands commands = session.commands;
