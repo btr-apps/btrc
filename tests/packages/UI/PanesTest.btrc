@@ -1,0 +1,87 @@
+//! What the panes of a split do in a window that is too narrow for all of them.
+
+import Library.Core.Collections.Handle;
+import Library.Core.Reactive.State;
+import Library.Geometry.Rect;
+import Library.Testing.{Measure, Test};
+import Library.UI.Inspection;
+import Library.UI.Tree.{NodeStorage, Session};
+import Library.UI.View.{Pane, UI, View, Window};
+
+/// Whether a view and all that it is in are visible.
+bool isSeen(UISession session, Handle<View> node) {
+	Handle<View> now = node;
+	while (!now.isNone) {
+		if (!session.tree.isVisible(now)) {
+			return false;
+		}
+		now = session.tree.parentOf(now);
+	}
+	return true;
+}
+
+void show(UISession session, string what, Vector<View> views) {
+	Vector<string> places = [];
+	for view in views {
+		Rect? at = session.host.layout.frame.rectOf(session.tree, view.handle);
+		places.push(at != null && isSeen(session, view.handle) ? f"{at.x}+{at.width}" : "closed");
+	}
+	Console.print(f"{what}: {string.join(places, ", ")}");
+}
+
+void resizeTo(UISession session, i64 width) {
+	session.dispatchEvent(UISyntheticEvent.Resize(f64(width), 400.0));
+	session.sync();
+}
+
+@test void aNarrowWindowClosesTheInspectorAndThenTheSidebar() {
+	Test.prints([
+		"900: 0+240, 245+410, 660+240", "700: 0+240, 245+300, 550+150", "620: 0+165, 170+300, 475+145", "600: 0+240, 245+355, closed", "false",
+		"400: closed, 0+400, closed", "200: closed, 0+200, closed", "sidebar opened: 0+400, closed, closed", "closed again: closed, 0+400, closed",
+		"900 again: closed, 0+655, 660+240", "0 objects",
+	]);
+	UISession session = UISession.headless(900, 400, 120.0);
+	try {
+		State<bool> isListOpen = State(true);
+		State<bool> areFactsOpen = State(true);
+		View list = UI.label("List");
+		View stage = UI.label("Stage");
+		View facts = UI.label("Facts");
+		Vector<View> views = [list, stage, facts];
+		UI.window("Panes", 900, 400).body(UI.split([
+			UI.pane(list, PaneRole.Sidebar, open = isListOpen), UI.pane(stage, min = 300.0), UI.pane(facts, PaneRole.Inspector, min = 145.0, open = areFactsOpen),
+		])).mount(session.host);
+		session.sync();
+		show(session, "900", views);
+		Vector<i64> widths = [700, 620, 600];
+		for width in widths {
+			resizeTo(session, width);
+			show(session, f"{width}", views);
+		}
+		Console.print(f"{areFactsOpen.value}");
+		Vector<i64> narrow = [400, 200];
+		for width in narrow {
+			resizeTo(session, width);
+			show(session, f"{width}", views);
+		}
+		resizeTo(session, 400);
+		isListOpen.value = true;
+		session.sync();
+		show(session, "sidebar opened", views);
+		isListOpen.value = false;
+		session.sync();
+		show(session, "closed again", views);
+		resizeTo(session, 900);
+		show(session, "900 again", views);
+		i64 before = 0;
+		for (i64 round = 0; round < 2; round += 1) {
+			before = Measure.allocations();
+			for (i64 i = 0; i < 50; i += 1) {
+				resizeTo(session, i % 2 == 0 ? 400 : 900);
+			}
+		}
+		Console.print(f"{Measure.allocations() - before} objects");
+	} finally {
+		session.close();
+	}
+}

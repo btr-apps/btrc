@@ -9,7 +9,7 @@ import Library.UI.Backends.{UIKitBackend, UIKitControls, UIKitFrames, UIKitKeys}
 import Library.UI.ControlCatalog;
 import Library.UI.Input.{HeldKeys, Pointer};
 import Library.UI.Inspection;
-import Library.UI.Tree.{ControlHost, Session};
+import Library.UI.Tree.{ControlHost, PointerTakers, Session};
 import Library.UI.UIKit.RawUIKit;
 import Library.UI.View.View;
 
@@ -29,20 +29,6 @@ enum FingerPhase : u8 {
 	Rests = 1,
 	/// The session has the press.
 	Presses = 2,
-}
-
-/// The view from `target` outwards that takes a drag, as far as its window, or none. `UISession` looks in the same way.
-Handle<View> dragTakerAt(ControlHost host, Handle<View> target) {
-	Handle<View> node = target;
-	while (host.tree.isValid(node)) {
-		if (host.handlers[node].drag != null) {
-			return node;
-		}
-		ControlKind kind = host.tree.kindOf(node);
-		bool isLast = kind == ControlKind.Window || kind == ControlKind.Popover || kind == ControlKind.Dialog || isUsedControl(kind);
-		node = isLast ? Handle() : host.tree.parentOf(node);
-	}
-	return Handle();
 }
 
 class UIKitInput {
@@ -158,7 +144,7 @@ class UIKitInput {
 			}
 			self.start = at;
 			self.phase = FingerPhase.Rests;
-			bool isDrag = !dragTakerAt(session.host, session.host.hitTest(at.x, at.y)).isNone;
+			bool isDrag = takesPressAt(session.host, at);
 			if (isDrag && session.dispatchEvent(UISyntheticEvent.PointerDown(Pointer(at, time, held, PointerKind.Finger)))) {
 				self.phase = FingerPhase.Presses;
 				UIGestureRecognizer_setState(self.touches, GESTURE_BEGAN);

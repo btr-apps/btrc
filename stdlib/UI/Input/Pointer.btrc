@@ -47,6 +47,11 @@ public struct Pointer {
 	/// Which finger it is, by a number that it keeps until it's lifted.
 	public const i64 finger = 0;
 
+	/// The same pointer, with its place counted from `corner`, such as the top left of a view.
+	@inline public Pointer from(Point corner) {
+		return Pointer(Point(self.at.x - corner.x, self.at.y - corner.y), self.time, self.held, self.kind, self.button, self.clicks, self.pressure, self.tilt, self.isEraser, self.finger);
+	}
+
 	/// The same pointer over the surface, which presses nothing.
 	Pointer lifted() {
 		return Pointer(self.at, self.time, self.held, self.kind, self.button, self.clicks, 0.0, self.tilt, self.isEraser, self.finger);

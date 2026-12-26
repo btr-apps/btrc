@@ -54,6 +54,8 @@ public class ControlHost {
 	/// How many of the nodes that the last frame moved have their new place in the backend, and how many it moved.
 	i64 arranged = 0;
 	i64 toArrange = 0;
+	/// Whether the backend has got new properties since its last batch of places.
+	private bool hasNews = false;
 	public i64 totalReconciledNodes { get; private set; } = 0;
 	SizeHandlers sizeHandlers = SizeHandlers();
 	/// The functions that show states in the nodes. `syncFrame` runs the ones that have to run again.
@@ -461,8 +463,8 @@ public class ControlHost {
 
 	/// Gives `handle` a menu, which opens for a right click there, or takes it away if `shown` is null. `shown` gives the
 	/// commands each time, right before the menu opens. A `shown` that needs this host holds it with `@weak(host)`. While there
-	/// are no `commands`, this does nothing.
-	public void setMenu(Handle<View> handle, @ui Function<Vector<Command>()>? shown) {
+	/// are no `commands`, this does nothing. With `onPress` it's a button, and a press opens the menu too.
+	public void setMenu(Handle<View> handle, @ui Function<Vector<Command>()>? shown, bool onPress = false) {
 		self.requireValidHandle(handle);
 		Commands? commands = self.commands;
 		if (commands == null) {
@@ -474,6 +476,9 @@ public class ControlHost {
 			return;
 		}
 		self.handlersFor(handle).menu = shown;
+		if (onPress) {
+			setOpensMenu(self.tree, handle);
+		}
 		self.giveMenu(handle);
 	}
 
@@ -534,6 +539,7 @@ public class ControlHost {
 		for (i64 pass = 0; pass < MOST_LAYOUT_PASSES; pass += 1) {
 			i64 flushed = self.tree.reconcile(self.sink);
 			self.totalReconciledNodes += flushed;
+			self.hasNews = flushed > 0 || self.hasNews;
 			// What an older frame or pass has solved but not arranged, because it failed or is around this one, counts as moved
 			// again.
 			for (i64 i = self.arranged; i < self.toArrange; i += 1) {
@@ -589,7 +595,8 @@ public class ControlHost {
 		i64 frame = self.frames;
 		self.viewportWidth = viewportW;
 		self.viewportHeight = viewportH;
-		if (changed > 0) {
+		if (changed > 0 || self.hasNews) {
+			self.hasNews = false;
 			self.motions.follow(self, fr, changed);
 			self.backend.beginBatchArrange();
 			try {
@@ -601,7 +608,7 @@ public class ControlHost {
 			} finally {
 				self.backend.endBatchArrange();
 			}
-			self.batchArrangeTransactions += 1;
+			self.batchArrangeTransactions += changed > 0 ? 1 : 0;
 			self.totalArrangedNodes += changed;
 		}
 		self.motions.endFrame();
@@ -653,7 +660,12 @@ public class ControlHost {
 
 	/// Gives a key to the node that has the focus, and returns whether it did something with it.
 	bool dispatchKey(KeyChord pressed) {
-		@ui Function<bool(KeyChord)>? press = self.isInteractable(self.focusedHandle) ? self.handlers[self.focusedHandle].key : null;
+		return self.giveKey(self.focusedHandle, pressed);
+	}
+
+	/// Gives a key to `node`, and returns whether it did something with it.
+	bool giveKey(Handle<View> node, KeyChord pressed) {
+		@ui Function<bool(KeyChord)>? press = self.isInteractable(node) ? self.handlers[node].key : null;
 		return press != null && press(pressed);
 	}
 
@@ -722,7 +734,7 @@ public class ControlHost {
 
 	/// Whether a person can use `target` now, who does something there. So the window is the one that the commands ask in. What the
 	/// program itself sets in a control says nothing about a person.
-	private bool isUsable(Handle<View> target) {
+	bool isUsable(Handle<View> target) {
 		if (!self.isInteractable(target)) {
 			return false;
 		}
@@ -810,7 +822,7 @@ public class ControlHost {
 			return false;
 		}
 		ControlKind kind = self.tree.kindOf(target);
-		if (kind != ControlKind.TextField && kind != ControlKind.SearchField && self.handlers[target].text == null) {
+		if (kind == ControlKind.PasswordField || !controlIsTyped(kind) && self.handlers[target].text == null) {
 			return false;
 		}
 		if (self.quietDepth > 0) {

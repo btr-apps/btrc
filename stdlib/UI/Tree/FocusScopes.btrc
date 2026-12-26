@@ -160,7 +160,7 @@ class FocusScopes {
 		if (kind == ControlKind.Disclosure && FocusScopes.isOpenedWithKeys(host, node)) {
 			return false;
 		}
-		return self.reachesAll || kind == ControlKind.TextField || kind == ControlKind.SearchField || kind == ControlKind.WebView;
+		return self.reachesAll || controlIsTyped(kind) || kind == ControlKind.WebView;
 	}
 
 	/// The first control in `outer` where Tab stops, or else the first view there that scrolls, or none.

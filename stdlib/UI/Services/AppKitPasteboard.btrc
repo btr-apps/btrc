@@ -1,0 +1,90 @@
+//! AppKitPasteboard: files and texts on the pasteboards of macOS, the one of the clipboard and the one of a drag.
+
+import Library.Commands.Content;
+import Library.Core.Math;
+import Library.System.PickedFile;
+import Library.UI.Backends.AppKitControls;
+import Library.UI.RawAppKit;
+import Library.UI.Services.ChosenPaths;
+
+/// The kinds of data that an app takes: files, a text, and a mark for items of this app, which are not on the pasteboard themselves.
+const string BOARD_FILE = "public.file-url";
+const string BOARD_TEXT = "public.utf8-plain-text";
+const string BOARD_ITEMS = "org.btrc.ui.items";
+
+/// Of how many files the endings are looked at before they're read. With more, a view that wants some endings takes the content, and gets those
+/// that fit when it's dropped or pasted.
+const i64 MOST_ENDINGS = 256;
+
+/// The files on `board`, or null for none. A link of a web page is no file.
+NSArray? filesOn(NSPasteboard? board) {
+	ObjcClass? links = objc_lookUpClass("NSURL");
+	if (board == null || links == null) {
+		return null;
+	}
+	NSMutableDictionary options = NSMutableDictionary_dictionaryWithCapacity(1);
+	NSMutableDictionary_setValue_forKey(options, NSNumber_numberWithBool(true), NSPasteboardURLReadingFileURLsOnlyKey());
+	return NSPasteboard_readObjectsForClasses_options(board, NSArray_arrayWithObject(links), options);
+}
+
+/// What is on `board`. A file has a text there as well, its name, and counts as a file alone.
+ContentOffer offerOn(NSPasteboard? board) {
+	NSArray? files = filesOn(board);
+	i64 count = files != null ? i64(NSArray_count(files)) : 0;
+	Vector<string> endings = [];
+	for (i64 i = 0; files != null && count <= MOST_ENDINGS && i < count; i += 1) {
+		NSURL? file = NSArray_objectAtIndex(files, u64(i));
+		string ending = file != null ? endingOf(appKitText(NSURL_path(file))) : "";
+		if (!endings.contains(ending)) {
+			endings.push(ending);
+		}
+	}
+	bool hasText = count == 0 && board != null && NSPasteboard_stringForType(board, makeAppKitString(BOARD_TEXT)) != null;
+	return ContentOffer(count, endings, hasText);
+}
+
+/// The text on `board`, or null for none.
+Content? textOn(NSPasteboard? board) {
+	string text = board != null ? appKitText(NSPasteboard_stringForType(board, makeAppKitString(BOARD_TEXT))) : "";
+	return text.isEmpty ? null : Content.ofText(text);
+}
+
+/// Gives `take` the files on `board` that are there. They're looked at in the background.
+void filesFrom(NSPasteboard? board, @ui Function<void(Content)> take) {
+	Vector<string> paths = [];
+	NSArray? files = filesOn(board);
+	for (u64 i = 0; files != null && i < NSArray_count(files); i += 1) {
+		NSURL? file = NSArray_objectAtIndex(files, i);
+		paths.push(file != null ? appKitText(NSURL_path(file)) : "");
+	}
+	answerPaths(paths, true, (found) => {
+		take(Content.ofFiles(found));
+	});
+}
+
+/// How many items other apps get of `content`: one for each file that is there, and one at least.
+i64 boardCountOf(Content content) {
+	return Math.max(1, content.files.length);
+}
+
+/// The item at `index` of those. The first has the text as well.
+NSPasteboardItem boardItemOf(Content content, i64 index) {
+	NSPasteboardItem? empty = NSPasteboardItem_alloc();
+	NSPasteboardItem? item = empty != null ? NSPasteboardItem_init(empty) : null;
+	if (item == null) {
+		throw PlatformError("NSPasteboardItem", -1);
+	}
+	string? path = index < content.files.length ? content.files[index].path : null;
+	NSString? link = path != null ? NSURL_absoluteString(NSURL_fileURLWithPath(makeAppKitString(path))) : null;
+	if (link != null) {
+		NSPasteboardItem_setString_forType(item, link, makeAppKitString(BOARD_FILE));
+	}
+	if (index == 0) {
+		NSPasteboardItem_setString_forType(item, makeAppKitString(""), makeAppKitString(BOARD_ITEMS));
+		string text = content.text;
+		if (!text.isEmpty) {
+			NSPasteboardItem_setString_forType(item, makeAppKitString(text), makeAppKitString(BOARD_TEXT));
+		}
+	}
+	return item;
+}

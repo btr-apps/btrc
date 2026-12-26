@@ -1,0 +1,108 @@
+//! PaneFit: how the panes of a split share its room, and which of them close while there isn't enough.
+
+import Library.UI.View.Pane;
+
+/// Shares the room of a split among its panes, whenever the room, the size of a pane or what is open changes. It allocates nothing.
+///
+/// The pane that fills the rest keeps its least size. In a narrower window the others get smaller, down to their own least sizes, and an inspector
+/// does so before a sidebar. When that isn't enough they close in the same order, and open again when there's room. A pane that somebody opens
+/// where it doesn't fit beside the filling one gets the whole room until it's closed.
+class PaneFit {
+	private const Vector<Pane> panes;
+	private const Pane filling;
+	/// The size of the split, or 0 before the first layout.
+	private f64 room = 0.0;
+	private Pane? alone = null;
+
+	PaneFit(Vector<Pane> panes, Pane filling) {
+		self.panes = panes;
+		self.filling = filling;
+	}
+
+	/// Follows the split's own size.
+	void resize(f64 room) {
+		if (room != self.room) {
+			self.room = room;
+			self.share(null);
+		}
+	}
+
+	/// Follows a drag of a divider.
+	void follow() {
+		self.share(null);
+	}
+
+	/// Follows `open` of `pane`, unless it's what this has set itself.
+	void opened(Pane pane) {
+		bool isOpen = pane.open.peek();
+		if (isOpen == pane.isFitted) {
+			return;
+		}
+		pane.isFitted = isOpen;
+		pane.waits = false;
+		if (!isOpen && pane === self.alone) {
+			self.alone = null;
+		}
+		self.share(isOpen ? pane : null);
+	}
+
+	/// Works out what each pane gets. `latest` is the one that was opened just now, which stays open before all others.
+	private void share(Pane? latest) {
+		f64 left = self.room - self.filling.least;
+		f64 needed = 0.0;
+		for pane in self.panes {
+			if (pane !== self.filling) {
+				pane.isFitted = pane.open.peek() || pane.waits;
+				needed += pane.isFitted ? pane.leastWithLine : 0.0;
+			}
+		}
+		if (self.room > 0.0) {
+			Pane? first = latest || self.alone;
+			self.alone = first != null && first.leastWithLine > left ? first : null;
+			while (needed > left) {
+				Pane? last = self.lastToKeep(first);
+				if (last == null) {
+					break;
+				}
+				needed -= last.leastWithLine;
+				last.isFitted = false;
+				last.waits = true;
+			}
+		}
+		f64 spare = self.room > 0.0 ? Math.max(0.0, left - needed) : Math.inf();
+		for (i64 rank = 0; rank <= PaneFit.rankOf(PaneRole.Inspector); rank += 1) {
+			for pane in self.panes {
+				if (pane !== self.filling && PaneFit.rankOf(pane.role) == rank) {
+					spare = self.give(pane, spare);
+				}
+			}
+		}
+		self.filling.isCovered.value = self.alone != null;
+	}
+
+	/// Gives `pane` its least size and what it wants of `spare`, and returns what is left of that.
+	private f64 give(Pane pane, f64 spare) {
+		f64 more = pane.isFitted ? Math.min(pane.size.peek() - pane.least, spare) : 0.0;
+		pane.waits = pane.waits && !pane.isFitted;
+		pane.shown.value = !pane.isFitted ? 0.0 : pane === self.alone ? self.room : pane.least + more;
+		pane.hasLine.value = pane.isFitted && pane !== self.alone;
+		pane.open.value = pane.isFitted;
+		return spare - more;
+	}
+
+	/// The pane that closes next, which is never `first`, or null.
+	private Pane? lastToKeep(Pane? first) {
+		Pane? found = null;
+		for pane in self.panes {
+			if (pane !== self.filling && pane !== first && pane.isFitted && (found == null || PaneFit.rankOf(pane.role) >= PaneFit.rankOf(found.role))) {
+				found = pane;
+			}
+		}
+		return found;
+	}
+
+	/// How early a pane with this role gives way in a narrow window. The highest goes first.
+	private static i64 rankOf(PaneRole role) {
+		return role == PaneRole.Inspector ? 2 : role == PaneRole.Sidebar ? 1 : 0;
+	}
+}

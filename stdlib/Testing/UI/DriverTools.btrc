@@ -23,6 +23,7 @@ import Library.UI.Inspection;
 import Library.UI.FrameBuffer;
 import Library.UI.Input.{HeldKeys, Keymap, Pointer};
 import Library.UI.Question;
+import Library.UI.Services.{FilePicker, FileQuestion};
 import Library.UI.ThemeCatalog;
 import Library.UI.View.View;
 
@@ -114,13 +115,21 @@ struct SampledProcess {
 	const Vector<StallEvent>? stalls;
 }
 
-/// What a window asks now, or null.
-JSONValue questionJSON(Question? question) {
-	if (question == null) {
-		return JSONValue.Null;
-	}
+/// A question of a window, which the tool `answer` answers.
+JSONValue questionJSON(Question question) {
 	Vector<JSONValue> answers = question.answers.map((answer) => JSONValue.Object({"label": JSONValue.Text(answer.label), "role": JSONValue.Text(answerRoleName(answer.role))}));
-	return JSONValue.Object({"title": JSONValue.Text(question.title), "text": JSONValue.Text(question.text), "answers": JSONValue.Array(answers)});
+	return JSONValue.Object({"title": JSONValue.Text(question.title), "text": JSONValue.Text(question.text), "answers": JSONValue.Array(answers), "tool": JSONValue.Text("answer")});
+}
+
+/// A question for files, which the tool `pick` answers.
+JSONValue fileQuestionJSON(FileQuestion question) {
+	FilePickerOptions options = question.options;
+	return JSONValue.Object({
+		"title": JSONValue.Text(options.title), "kind": JSONValue.Text(question.isSave ? "save" : "open"), "tool": JSONValue.Text("pick"),
+		"endings": JSONValue.Array(options.allowedExtensions.map<JSONValue>((each) => JSONValue.Text(each))),
+		"several": JSONValue.Bool(options.allowsMultipleSelection && !question.isSave), "folders": JSONValue.Bool(options.canChooseDirectories && !question.isSave),
+		"name": JSONValue.Text(options.defaultFileName),
+	});
 }
 
 /// The commands that look at an app's window, act on it as a person does, and measure it.
@@ -177,8 +186,16 @@ class DriverTools {
 			CommandParameter("x1", ParameterKind.Number), CommandParameter("y1", ParameterKind.Number),
 			CommandParameter("steps", ParameterKind.Integer, description = f"How many moves it makes, 1 to {DRIVER_MAX_DRAG_STEPS}", fallback = JSONValue.Int(DRIVER_DEFAULT_DRAG_STEPS)), held,
 		]), (args) => tools.drag(args));
+		made.register(Command("drop", description = "Drops files, a text or what another node gives on a node, as a person does with the pointer", parameters = [
+			handle, tag,
+			CommandParameter("files", ParameterKind.List, false, "The paths of the files", JSONValue.Array([])),
+			CommandParameter("text", description = "The text", fallback = JSONValue.Text("")),
+			CommandParameter("from", ParameterKind.Integer, false, "The handle of the node that gives something"),
+			CommandParameter("x", ParameterKind.Number, false, "From the left of the node, or its middle"),
+			CommandParameter("y", ParameterKind.Number, false, "From the top of the node, or its middle"), held,
+		]), (args) => tools.drop(args));
 		made.register(Command("textInput", description = "Types a text into the field that is named, or that has the focus", parameters = [CommandParameter("text"), handle, tag]), (args) => {
-			Handle<View> node = tools.inputNode(args, ControlKind.TextField, ControlKind.SearchField);
+			Handle<View> node = tools.inputNode(args, [ControlKind.TextField, ControlKind.SearchField, ControlKind.PasswordField]);
 			return tools.sendTo(node, UISyntheticEvent.TextInput(node, args.text("text")));
 		});
 		made.register(Command("keyPress", description = "Presses keys such as Primary+Z or Tab", parameters = [CommandParameter("chord")]), (args) => {
@@ -192,7 +209,7 @@ class DriverTools {
 		made.register(Command("scroll", description = "Scrolls the view that is named, or the only one", parameters = [
 			CommandParameter("deltaY", ParameterKind.Number), CommandParameter("deltaX", ParameterKind.Number, fallback = JSONValue.Number(0.0)), handle, tag,
 		]), (args) => {
-			Handle<View> node = tools.inputNode(args, ControlKind.Viewport);
+			Handle<View> node = tools.inputNode(args, [ControlKind.Viewport]);
 			return tools.sendTo(node, UISyntheticEvent.Scroll(node, args.number("deltaX"), args.number("deltaY")));
 		});
 		made.register(Command("setTheme", description = "Switches the appearance", parameters = [CommandParameter("mode", description = "light, dark or high_contrast")]), (args) => tools.setTheme(args.text("mode")));
@@ -201,15 +218,21 @@ class DriverTools {
 			CommandParameter("value", ParameterKind.Number),
 			CommandParameter("commit", ParameterKind.Flag, description = "Whether the drag ends there", fallback = JSONValue.Bool(true)), handle, tag,
 		]), (args) => {
-			Handle<View> node = tools.inputNode(args, ControlKind.Slider);
+			Handle<View> node = tools.inputNode(args, [ControlKind.Slider]);
 			f64 value = args.number("value");
 			bool commit = args.flag("commit");
 			return tools.sendTo(node, UISyntheticEvent.SetSlider(node, value, commit), {"value": JSONValue.Number(value), "commit": JSONValue.Bool(commit)});
 		});
 		made.register(Command("toggleSwitch", description = "Toggles a switch, or sets it", parameters = [CommandParameter("checked", ParameterKind.Flag, false, "What it should be"), handle, tag]), (args) => tools.toggle(args));
 		made.register(Command("answer", description = "Answers what the window asks, whether the system shows the question or the app", parameters = [
-			CommandParameter("label", description = "The answer, as `inspect` lists it under `question`"),
+			CommandParameter("label", description = "The answer, as `inspect` lists it under `questions`"),
 		]), (args) => tools.answer(args.text("label")));
+		made.register(Command("choose", description = "Chooses a row in the menu of a node, or of what is around it, without opening the menu", parameters = [
+			CommandParameter("row", description = "The name of a command, or name=option for one of its options"), handle, tag,
+		]), (args) => {
+			Handle<View> node = tools.namedNode(args);
+			return tools.sendTo(node, UISyntheticEvent.Choose(node, args.text("row")), {"row": JSONValue.Text(args.text("row"))});
+		});
 		Set<string> inputs = Set<string>();
 		for command in made.all() {
 			inputs.add(command.name);
@@ -220,7 +243,10 @@ class DriverTools {
 			return DriverTools.events(args.commands, inputs, args.list("events"));
 		});
 		made.register(Command("ping", description = "Tells whether the app answers, and how it shows"), (args) => tools.status());
-		made.register(Command("inspect", description = "Lists every node and what the window asks, or tells of one node", parameters = [handle, tag]), (args) => tools.inspect(args));
+		made.registerBackground(Command("pick", description = "Answers the question for files that the app asks now, as a person does in the dialog. The app then reads the files at these paths, or writes the one where it saves", parameters = [
+			CommandParameter("files", ParameterKind.List, description = "Whole paths from the root of the disk, or nothing to cancel"),
+		]), (args) => DriverTools.pick(args.texts("files")));
+		made.register(Command("inspect", description = "Lists every node and the questions that wait for an answer, or tells of one node", parameters = [handle, tag]), (args) => tools.inspect(args));
 		made.registerBackground(Command("screenshot", description = "Takes a picture, and writes it as PNG if there's a path", parameters = [CommandParameter("path", required = false)]), (args) => tools.screenshot(args));
 		made.registerBackground(Command("telemetry", description = "Tells what the process uses, how frames were paced, and whether it stalled"), (args) => tools.measured(args));
 		made.register(Command("layoutAudit", description = "Looks for faults in the layout", parameters = [
@@ -273,7 +299,7 @@ class DriverTools {
 
 	/// The node that an input is for: the one the request names, or else the one of `kind` that has the focus, or the only
 	/// one there is. It is an error when that leaves none, or several to guess from.
-	private Handle<View> inputNode(CommandArguments args, ControlKind kind, ControlKind? other = null) {
+	private Handle<View> inputNode(CommandArguments args, Vector<ControlKind> kinds) {
 		Handle<View> named = self.namedNode(args);
 		if (!named.isNone) {
 			return named;
@@ -281,7 +307,7 @@ class DriverTools {
 		i64 found = 0;
 		Handle<View> only = Handle();
 		for node in self.target.inspectTree() {
-			if (node.kind == kind || (other != null && node.kind == other)) {
+			if (kinds.contains(node.kind)) {
 				if (node.focused) {
 					return node.handle;
 				}
@@ -290,8 +316,8 @@ class DriverTools {
 			}
 		}
 		if (found == 0) {
-			string kinds = other != null ? f"{controlKindName(kind)} or {controlKindName(other)}" : controlKindName(kind);
-			throw InvalidArgumentError(f"the app shows no {kinds}");
+			string names = string.join(kinds.map<string>((kind) => controlKindName(kind)), " or ");
+			throw InvalidArgumentError(f"the app shows no {names}");
 		}
 		if (found > 1) {
 			throw InvalidArgumentError(f"the app shows {found} nodes that this could be for: name one with 'tag' or 'handle'");
@@ -311,6 +337,27 @@ class DriverTools {
 			throw InvalidArgumentError(f"'held' has other keys than Shift, Ctrl, Alt and Cmd: '{text}'");
 		}
 		return HeldKeys(keys.shift, keys.ctrl || keys.primary, keys.alt, keys.meta || keys.primary);
+	}
+
+	/// Drops something in the middle of a node, or at a place in it.
+	private JSONValue drop(CommandArguments args) {
+		Handle<View> node = self.namedNode(args);
+		Vector<string> paths = args.texts("files");
+		string text = args.text("text");
+		if (node.isNone) {
+			throw InvalidArgumentError("name the node with 'tag' or 'handle'");
+		}
+		if (paths.isEmpty && text.isEmpty && !args.has("from")) {
+			throw InvalidArgumentError("there's nothing to drop: give 'files', 'text' or 'from'");
+		}
+		Handle<View> source = args.has("from") ? Handle<View>(u64(Math.max(0, args.integer("from")))) : Handle();
+		for each in self.target.inspectTree() {
+			if (each.handle == node) {
+				Point at = Point(args.has("x") ? args.number("x") : 0.5 * each.frame.width, args.has("y") ? args.number("y") : 0.5 * each.frame.height);
+				return self.sendTo(node, UISyntheticEvent.DropOn(node, at, paths, text, source, DriverTools.keysIn(args)));
+			}
+		}
+		throw InvalidArgumentError("the app doesn't show that node");
 	}
 
 	/// The pointer that a request describes.
@@ -343,6 +390,10 @@ class DriverTools {
 		Handle<View> named = self.namedNode(args);
 		HeldKeys held = DriverTools.keysIn(args);
 		if (!named.isNone) {
+			if (self.target.inspectNode(named).opensMenu == true) {
+				// While a menu of the system is open, nobody answers a driver.
+				throw InvalidArgumentError("this button opens a menu: 'choose' chooses a row in it");
+			}
 			return self.sendTo(named, UISyntheticEvent.Click(named, held));
 		}
 		f64 x = args.number("x");
@@ -414,7 +465,7 @@ class DriverTools {
 
 	/// Toggles a switch. One that is already as `checked` says stays as it is.
 	private JSONValue toggle(CommandArguments args) {
-		Handle<View> node = self.inputNode(args, ControlKind.Switch);
+		Handle<View> node = self.inputNode(args, [ControlKind.Switch]);
 		Map<string, JSONValue> answer = {"handle": JSONValue.Int(i64(node.bits))};
 		if (args.has("checked")) {
 			bool wanted = args.flag("checked");
@@ -459,7 +510,29 @@ class DriverTools {
 	}
 
 	private JSONValue status() {
-		return JSONValue.Object({"pong": JSONValue.Bool(true), "background": JSONValue.Bool(self.background), "view_rebuilds": JSONValue.Int(self.target.viewRebuildCount), "display_refresh_hz": JSONValue.Number(self.target.displayRefreshHz), "socket": JSONValue.Text(self.socketPath)});
+		return JSONValue.Object({"pong": JSONValue.Bool(true), "questions": JSONValue.Array(self.questions()), "background": JSONValue.Bool(self.background), "view_rebuilds": JSONValue.Int(self.target.viewRebuildCount), "display_refresh_hz": JSONValue.Number(self.target.displayRefreshHz), "socket": JSONValue.Text(self.socketPath)});
+	}
+
+	private static Run pick(Vector<string> paths) {
+		FileQuestion? question = FileQuestion.waiting();
+		if (question == null) {
+			throw StateError("the app asks for no files now");
+		}
+		return question.answer(paths);
+	}
+
+	/// What the app waits for a person to answer: the question of the window, then the one for files.
+	private Vector<JSONValue> questions() {
+		Vector<JSONValue> waiting = [];
+		Question? asked = self.target.question;
+		if (asked != null) {
+			waiting.push(questionJSON(asked));
+		}
+		FileQuestion? files = FileQuestion.waiting();
+		if (files != null) {
+			waiting.push(fileQuestionJSON(files));
+		}
+		return waiting;
 	}
 
 	private JSONValue inspect(CommandArguments args) {
@@ -476,7 +549,7 @@ class DriverTools {
 			}
 			return JSONValue.Object({"node": JSONValue.Null});
 		}
-		return JSONValue.Object({"nodes": JSONValue.Array(nodes.map((node) => node.toJSON())), "question": questionJSON(self.target.question), "count": JSONValue.Int(nodes.length), "view_rebuilds": JSONValue.Int(self.target.viewRebuildCount), "display_refresh_hz": JSONValue.Number(self.target.displayRefreshHz), "backing_scale": JSONValue.Number(self.target.backingScale)});
+		return JSONValue.Object({"nodes": JSONValue.Array(nodes.map((node) => node.toJSON())), "count": JSONValue.Int(nodes.length), "questions": JSONValue.Array(self.questions()), "view_rebuilds": JSONValue.Int(self.target.viewRebuildCount), "display_refresh_hz": JSONValue.Number(self.target.displayRefreshHz), "backing_scale": JSONValue.Number(self.target.backingScale)});
 	}
 
 	/// Takes the picture at once, and compresses and writes it in the background.

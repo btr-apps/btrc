@@ -11,7 +11,7 @@ import Library.UI.Backends.{AndroidControls, AndroidKeyNames, AndroidWindow};
 import Library.UI.ControlCatalog;
 import Library.UI.Input.{HeldKeys, Pointer};
 import Library.UI.Inspection;
-import Library.UI.Tree.{ControlHost, Session};
+import Library.UI.Tree.{ControlHost, PointerTakers, Session};
 import Library.UI.View.View;
 
 /// `MotionEvent.ACTION_...`.
@@ -37,20 +37,6 @@ enum FingerPhase : u8 {
 	Presses = 2,
 	/// Two fingers zoom.
 	Pinches = 3,
-}
-
-/// The view from `target` outwards that takes a drag, as far as its window, or none. `UISession` looks in the same way.
-Handle<View> dragTakerAt(ControlHost host, Handle<View> target) {
-	Handle<View> node = target;
-	while (host.tree.isValid(node)) {
-		if (host.handlers[node].drag != null) {
-			return node;
-		}
-		ControlKind kind = host.tree.kindOf(node);
-		bool isLast = kind == ControlKind.Window || kind == ControlKind.Popover || kind == ControlKind.Dialog || isUsedControl(kind);
-		node = isLast ? Handle() : host.tree.parentOf(node);
-	}
-	return Handle();
 }
 
 /// Tells when a finger has rested as long as a person has set for a long press.
@@ -133,7 +119,7 @@ class AndroidInput {
 			}
 			self.phase = FingerPhase.Rests;
 			self.hold?.start();
-			if (!dragTakerAt(session.host, session.host.hitTest(at.x, at.y)).isNone && session.dispatchEvent(UISyntheticEvent.PointerDown(Pointer(at, time, held, PointerKind.Finger)))) {
+			if (takesPressAt(session.host, at) && session.dispatchEvent(UISyntheticEvent.PointerDown(Pointer(at, time, held, PointerKind.Finger)))) {
 				self.phase = FingerPhase.Presses;
 				self.hold?.stop();
 				keepTouch(view);

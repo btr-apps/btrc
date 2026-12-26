@@ -383,20 +383,26 @@ void use(AppKitBackend backend, UISession session) {
 """
 
 
+def lines_of(text: str, binding: str = BINDING) -> list[str]:
+    """Builds and runs a program that has the binding, and returns what it prints."""
+    with tempfile.TemporaryDirectory() as folder:
+        program = Path(folder) / "SystemInput"
+        program.mkdir()
+        (program / "btrc.toml").write_text(manifest("SystemInput", *UI_DEPS) + "\n" + binding)
+        (program / "Main.btrc").write_text(HEAD + text)
+        result = build(program, Path(folder) / "store", jobs=2)
+        if result.diagnostics:
+            raise AssertionError("\n".join(result.diagnostics))
+        done = subprocess.run([result.executable], capture_output=True, text=True, timeout=60,
+                              env={**os.environ, "BTRC_GUI_BACKGROUND": "1"})
+    if done.returncode != 0:
+        raise AssertionError(done.stdout + done.stderr)
+    return done.stdout.splitlines()
+
+
 class AppKitInput(unittest.TestCase):
     def lines(self, text: str) -> list[str]:
-        """Builds and runs a program that has the binding."""
-        with tempfile.TemporaryDirectory() as folder:
-            program = Path(folder) / "SystemInput"
-            program.mkdir()
-            (program / "btrc.toml").write_text(manifest("SystemInput", *UI_DEPS) + "\n" + BINDING)
-            (program / "Main.btrc").write_text(HEAD + text)
-            result = build(program, Path(folder) / "store", jobs=2)
-            self.assertEqual(result.diagnostics, [])
-            done = subprocess.run([result.executable], capture_output=True, text=True, timeout=60,
-                                  env={**os.environ, "BTRC_GUI_BACKGROUND": "1"})
-        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        return done.stdout.splitlines()
+        return lines_of(text)
 
     @live_session
     def test_a_drag_and_a_click_with_modifier_keys(self):

@@ -1,0 +1,121 @@
+//! What a field is for, what Return does in one, and a password, which nobody finds outside of its field and the app.
+
+import Library.Commands.{Command, Commands};
+import Library.Core.Collections.Handle;
+import Library.Core.Data.JSON;
+import Library.Core.Reactive.State;
+import Library.Core.Text.{SecretText, UTF8};
+import Library.Testing.Test;
+import Library.UI.ControlCatalog;
+import Library.UI.Input.TextPurpose;
+import Library.UI.Inspection;
+import Library.UI.Tree.{ControlHost, FieldParts, Session};
+import Library.UI.View.{UI, View};
+
+/// A window with a form to sign in.
+class SignIn {
+	const UISession session = UISession.headless(400, 300, 120.0);
+	const State<string> name = State("");
+	const State<SecretText> password = State(SecretText("".toBytes()));
+
+	SignIn() {
+		State<string> name = self.name;
+		State<SecretText> password = self.password;
+		Command enter = self.session.commands.action("enter", "Sign In", () => {
+			Console.print(f"signs in {name.value} with {password.value.bytes.length} bytes, shown as {password.value}");
+		});
+		UI.window("Account", 400, 300).body(UI.form([
+			UI.textField(name, "Email", TextPurpose.Username).id("name"),
+			UI.passwordField(password, "Password").submits(enter).id("password"),
+			UI.passwordField(State(SecretText("".toBytes())), "Again", true).id("again"),
+			UI.button(enter),
+		])).mount(self.session.host);
+		self.session.sync();
+	}
+
+	Handle<View> node(string id) {
+		return self.session.tree.findByTag(id);
+	}
+
+	/// What the tree and an inspection say of the field.
+	string seen() {
+		self.session.sync();
+		UIInspectNode? node = self.session.inspectNode(self.node("password"));
+		return f"tree '{self.session.tree.textOf(self.node("password"))}' inspected '{node != null ? node.text : "none"}'";
+	}
+}
+
+@test void aPasswordIsInTheFieldAndInTheAppAndNowhereElse() {
+	Test.prints([
+		"tree '' inspected ''", "true", "tree '(secret)' inspected '(secret)'", "7 bytes in the app, 7 for the control, 6 units",
+		"false: the same again", "steps of undo 0", "tree '' inspected '', 0 for the control",
+	]);
+	SignIn app = SignIn();
+	Console.print(app.seen());
+	Handle<View> field = app.node("password");
+	Console.print(typeSecret(app.session.host, field, "sésame".toBytes()));
+	Console.print(app.seen());
+	SecretText? shown = secretOf(app.session.host, field);
+	Console.print(f"{app.password.value.bytes.length} bytes in the app, {shown != null ? shown.bytes.length : -1} for the control, {shown != null ? unitsOf(shown).length : -1} units");
+	Console.print(f"{typeSecret(app.session.host, field, "sésame".toBytes())}: the same again");
+	Console.print(f"steps of undo {app.session.commands.undoCount}");
+	app.password.value = SecretText("".toBytes());
+	string seen = app.seen();
+	shown = secretOf(app.session.host, field);
+	Console.print(f"{seen}, {shown != null ? shown.bytes.length : -1} for the control");
+	app.session.close();
+}
+
+@test void aTextInUTF16ArrivesInUTF8() {
+	Test.prints(["true 4 bytes, 2 units", "true 3 bytes, 1 units"]);
+	SignIn app = SignIn();
+	Handle<View> field = app.node("password");
+	MemoryRange<u16> smile = UTF8.encodeUTF16Units("😀");
+	Vector<MemoryRange<u16>> texts = [smile, smile.sliceTo(1)];
+	for units in texts {
+		bool isNew = typeSecretUnits(app.session.host, field, units);
+		Console.print(f"{isNew} {app.password.value.bytes.length} bytes, {unitsOf(app.password.value).length} units");
+	}
+	app.session.close();
+}
+
+@test void returnInAFieldRunsWhatItSubmits() {
+	Test.prints(["false", "true", "signs in ali with 3 bytes, shown as (secret)", "true"]);
+	SignIn app = SignIn();
+	ControlHost host = app.session.host;
+	Console.print(canSubmit(host, app.node("name")));
+	Console.print(canSubmit(host, app.node("password")));
+	app.session.dispatchEvent(UISyntheticEvent.TextInput(app.node("name"), "ali"));
+	app.session.dispatchEvent(UISyntheticEvent.TextInput(app.node("password"), "abc"));
+	host.setFocus(app.node("password"));
+	Console.print(app.session.dispatchEvent(UISyntheticEvent.KeyPress("Return")));
+	app.session.close();
+}
+
+@test void aFieldSaysWhatItIsFor() {
+	Test.prints([
+		"TextPurpose.Username TextPurpose.Password TextPurpose.NewPassword", "a password goes into UI.passwordField, which keeps it out of every string",
+	]);
+	SignIn app = SignIn();
+	ControlHost host = app.session.host;
+	Console.print(f"{purposeOf(host.tree, app.node("name"))} {purposeOf(host.tree, app.node("password"))} {purposeOf(host.tree, app.node("again"))}");
+	try {
+		UI.textField(State(""), "Password", TextPurpose.Password);
+	} catch (InvalidArgumentError error) {
+		Console.print(error.message());
+	}
+	app.session.close();
+}
+
+@test void aCommandTakesThePasswordAsASecret() {
+	Test.prints(["asked with 3 bytes", "Null"]);
+	SignIn app = SignIn();
+	Commands commands = app.session.commands;
+	commands.register(Command("account.open", "Open", parameters = [CommandParameter("password", ParameterKind.Secret)]), (args) => {
+		Console.print(f"asked with {args.secret("password").bytes.length} bytes");
+		return JSONValue.Null;
+	});
+	typeSecret(app.session.host, app.node("password"), "abc".toBytes());
+	Console.print(JSON.isNull(commands.execute("account.open", secrets = {"password": app.password.value})) ? "Null" : "a value");
+	app.session.close();
+}

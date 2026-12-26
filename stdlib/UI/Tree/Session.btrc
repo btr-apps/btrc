@@ -5,8 +5,9 @@ import Library.Core.Memory.Runtime;
 import Library.Commands.{Command, Commands};
 import Library.Core.Collections.Handle;
 import Library.Core.Concurrency.{JobQueue, MainQueue, WriteWatchers};
+import Library.Core.Data.JSON;
 import Library.Core.Reactive.{Bindings, State};
-import Library.Core.Text.ConsoleOutput;
+import Library.Core.Text.{ConsoleOutput, SecretText};
 import Library.Core.Time.Clock;
 import Library.Geometry.{Point, Rect};
 import Library.UI.Backends.DrawnUIBackend;
@@ -16,10 +17,11 @@ import Library.UI.Input.{GestureRecognizer, HeldKeys, Keymap, Pinch, Pointer};
 import Library.UI.Inspection;
 import Library.UI.Question;
 import Library.UI.FrameBuffer;
+import Library.UI.Services.FilePicker;
 import Library.UI.Theme;
 import Library.UI.ThemeCatalog;
-import Library.UI.Tree.{ControlHost, Display, FocusScopes, LookParts, PointerInput, RunningApp, Values, ViewRenewal, ViewTree, ViewportScroll};
-import Library.UI.View.Dialog;
+import Library.UI.Tree.{ControlHost, CopyPaste, Display, Drops, FieldParts, FocusScopes, LookParts, NodeMenu, PointerInput, RunningApp, Values, ViewRenewal, ViewTree, ViewportScroll};
+import Library.UI.View.{ArgumentsForm, Dialog};
 import Library.UI.View.View;
 import Library.UI.Virtual.ViewportMode;
 
@@ -78,6 +80,10 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 	/// The app that has opened the window with `UI.run`.
 	@weak RunningApp? app = null;
 	private const State<bool> active = State(false);
+	/// What is dragged over the window and out of it.
+	public const Drops drops;
+	/// What it copies and pastes.
+	public const CopyPaste copyPaste;
 	/// With which code of the app the window was built.
 	private i64 patches = Runtime.patchCount();
 	/// The mode that the system, the app or a test has asked for last.
@@ -98,6 +104,8 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 		self.askedTheme = theme;
 		self.frameCapture = capture;
 		self.host = host;
+		self.drops = Drops(host);
+		self.copyPaste = CopyPaste(host);
 		self.commands = commands;
 		self.keymap = Keymap();
 		self.pointing = PointerInput(host);
@@ -117,6 +125,8 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 			@weak(self)?.askForFrame();
 		};
 		self.host.bindings.watchWrites(self);
+		self.drops.session = self;
+		self.copyPaste.session = self;
 		self.followContrast();
 	}
 
@@ -141,6 +151,13 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 	void takeCommands() {
 		self.commands.askFirst = (command, run) => {
 			@weak(self)?.askBefore(command, run);
+		};
+		self.commands.askArguments = (command, run) => {
+			@weak(self)?.askForArguments(command, run);
+		};
+		self.commands.askFiles = (title, endings, isSeveral, isFolders, chosen) => {
+			FilePickerOptions options = FilePickerOptions(title, !isFolders, isFolders, isSeveral, endings);
+			return FilePicker.open(options, chosen);
 		};
 		self.commands.showError = (command, error) => {
 			@weak(self)?.tell(command, error);
@@ -182,7 +199,7 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 
 	@inline @realtime public ViewTree tree { get => self.host.tree; }
 
-	private void ensureOpen() {
+	void ensureOpen() {
 		if (self.isClosed) {
 			throw StateError("UISession is closed");
 		}
@@ -196,6 +213,23 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 				run();
 			}
 		}));
+	}
+
+	/// Asks for what `command` needs, in a dialog with a field for each of its parameters.
+	private void askForArguments(Command command, @ui Function<void(Map<string, JSONValue>, Map<string, SecretText>)> run) {
+		ArgumentsForm form = ArgumentsForm(command);
+		Answer yes = Answer(command.label, command.destructive ? AnswerRole.Destroys : AnswerRole.Usual);
+		self.ask(Question(command.label, command.description, [Answer("Cancel", AnswerRole.Cancel), yes], (place) => {
+			if (place == 1) {
+				run(form.arguments, form.secrets);
+			}
+		}, form.view(() => {
+			Question? asked = @weak(self).question;
+			i64? place = asked.usualPlace;
+			if (asked != null && place != null) {
+				asked.answer(place);
+			}
+		}), () => form.isReady));
 	}
 
 	/// Shows `question` as the system's own, or in a dialog of the library where the system has none or the app has a theme. While another
@@ -222,7 +256,7 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 		self.waiting.removeAt(0);
 		self.question = question;
 		IUIQuestions? system = self.host.look.own == null ? self.backend as IUIQuestions? : null;
-		if (system == null || !system.showQuestion(question)) {
+		if (system == null || question.fields != null || !system.showQuestion(question)) {
 			self.questionView = showDialog(self.host, question);
 			return;
 		}
@@ -279,7 +313,7 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 	private bool isOutdated { get => self.patches != Runtime.patchCount(); }
 
 	/// Whether something has to be shown or moved now.
-	private bool needsFrame { get => self.isOutdated || self.host.motions.isMoving || self.host.needsSync || self.display.isTimed(self.host.bindings); }
+	bool needsFrame { get => self.isOutdated || self.drops.isMoving || self.pointing.isWaiting || self.host.motions.isMoving || self.host.needsSync || self.display.isTimed(self.host.bindings); }
 
 	/// Makes the frame that the backend was asked for. A person sees it at `seenAt`, in nanoseconds on the clock of
 	/// `Clock.monotonicNanos`, and the animations are where they have to be then. The backend calls it with the display's signal, and
@@ -399,6 +433,8 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 	/// Moves the animations and shows what has changed. Returns how many nodes were arranged.
 	private i64 moveOn(f64 seconds) {
 		self.isAsked = false;
+		self.pointing.tell();
+		self.drops.tick(self, seconds);
 		self.followPatches();
 		self.host.motions.tick(self.host, seconds);
 		return self.sync();
@@ -458,7 +494,7 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 	/// dialog, and returns whether one did. Each direction finds its own container: a strip in a list moves sideways and
 	/// leaves the list to move up and down. A container that reaches its end takes the whole scroll, and the next one
 	/// goes on to the container outside it. Any other node with a scroll handler takes every scroll that reaches it.
-	private bool scrollFrom(Handle<View> target, f64 deltaX, f64 deltaY) {
+	bool scrollFrom(Handle<View> target, f64 deltaX, f64 deltaY) {
 		ViewTree tree = self.host.tree;
 		f64 restX = deltaX;
 		f64 restY = deltaY;
@@ -514,7 +550,7 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 	}
 
 	/// Says that this is the window that a person uses now, if the app has several.
-	private void useCommands() {
+	void useCommands() {
 		RunningApp? app = self.app;
 		if (app != null) {
 			app.use(self);
@@ -544,7 +580,7 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 		return edited && !isInFront || self.host.focus.dismiss(self.host) || edited;
 	}
 
-	/// Clicks the node that has the focus, as Space and Return do. In a field, Return ends the change of its text.
+	/// Clicks the node that has the focus, as Space and Return do. In a field, Return ends the change of its text, and runs what the field submits.
 	private bool activateFocused() {
 		if (self.host.focus.isSystemAsking) {
 			Question? question = self.question;
@@ -556,8 +592,9 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 			return false;
 		}
 		ControlKind kind = self.host.tree.kindOf(focused);
-		if (kind == ControlKind.TextField || kind == ControlKind.SearchField) {
-			return self.host.endTextEditing();
+		if (controlIsTyped(kind)) {
+			bool isEnded = self.host.endTextEditing();
+			return submitFrom(self.host, focused) || isEnded;
 		}
 		bool clicks = kind == ControlKind.Button || kind == ControlKind.Switch || kind == ControlKind.Disclosure || kind == ControlKind.Canvas;
 		return clicks && self.host.dispatchClick(focused);
@@ -569,8 +606,7 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 		if (focused.isNone || !chord.isCharacter) {
 			return false;
 		}
-		ControlKind kind = self.host.tree.kindOf(focused);
-		return kind == ControlKind.TextField || kind == ControlKind.SearchField;
+		return controlIsTyped(self.host.tree.kindOf(focused));
 	}
 
 	/// Does what the key `pressed` is for, and returns whether it is for something. A character that is typed into a field isn't
@@ -670,6 +706,8 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 
 	private bool handle(UISyntheticEvent ev) {
 		switch (ev) {
+			case UISyntheticEvent.DropOn(target, at, paths, text, source, held):
+				return self.drops.dropOn(target, at, paths, text, source, held);
 			case UISyntheticEvent.Click(target, held):
 				self.host.held = held;
 				self.closeBeside(target);
@@ -683,19 +721,27 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 				return self.pointing.dragFrom(target, Point(startX, startY), Point(endX, endY), optionFine, commit);
 			case UISyntheticEvent.PointerDown(pointer):
 				self.useCommands();
-				return self.pointing.press(pointer);
+				bool isPressed = self.pointing.press(pointer);
+				if (self.pointing.isWaiting) {
+					self.askForFrame();
+				}
+				return isPressed;
 			case UISyntheticEvent.PointerMove(pointer):
-				return self.pointing.move(pointer);
+				bool isFollowed = self.pointing.move(pointer);
+				if (self.pointing.isWaiting) {
+					self.askForFrame();
+				}
+				return isFollowed;
 			case UISyntheticEvent.PointerUp(pointer):
 				return self.pointing.release(pointer);
 			case UISyntheticEvent.PointerCancel(pointer):
-				return self.pointing.isPressing(pointer) && self.pointing.cancel();
+				return self.pointing.lose(pointer);
 			case UISyntheticEvent.Hover(pointer):
 				return self.pointing.hover(pointer);
 			case UISyntheticEvent.Wheel(pointer, x, y):
 				return self.pointing.wheel(pointer, x, y);
-			case UISyntheticEvent.Pinch(x, y, factor, turn, moved):
-				return self.pointing.pinch(Pinch(Point(x, y), factor, turn, moved));
+			case UISyntheticEvent.Pinch(x, y, factor, turn, moved, phase):
+				return self.pointing.pinch(Pinch(Point(x, y), factor, turn, moved, phase));
 			case UISyntheticEvent.KeyPress(chord):
 				KeyChord? pressed = KeyChord.parse(chord);
 				return pressed != null && !self.typesInField(pressed) && self.pressKey(pressed);
@@ -704,7 +750,7 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 			case UISyntheticEvent.Resize(width, height):
 				return self.fit(Size(width, height), null, null);
 			case UISyntheticEvent.TextInput(target, text):
-				return self.host.dispatchSetText(target, text);
+				return typeText(self.host, target, text);
 			case UISyntheticEvent.SetSlider(target, value, commit):
 				return self.host.dispatchSlider(target, value, commit);
 			case UISyntheticEvent.ToggleSwitch(target):
@@ -715,6 +761,8 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 				return self.host.focusedHandle == target && self.host.setFocus(Handle());
 			case UISyntheticEvent.Answer(place):
 				return self.question?.answer(place) == true;
+			case UISyntheticEvent.Choose(target, row):
+				return NodeMenu.choose(self.host, target, row);
 			case UISyntheticEvent.SetTheme(themeMode):
 				self.askedTheme = themeMode;
 				self.showTheme(self.dueTheme);
@@ -800,6 +848,8 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 		self.isClosing = true;
 		self.host.commands = null;
 		self.commands.askFirst = null;
+		self.commands.askArguments = null;
+		self.commands.askFiles = null;
 		self.commands.showError = null;
 		self.commands.hasDialog = null;
 		try {
@@ -810,6 +860,9 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 		} catch (IError ignored) {}
 		try {
 			self.app?.forget(self);
+		} catch (IError ignored) {}
+		try {
+			self.pointing.close();
 		} catch (IError ignored) {}
 		try {
 			Handle<View> rootH = self.host.root;

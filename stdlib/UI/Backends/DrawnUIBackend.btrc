@@ -27,6 +27,8 @@ import Library.UI.View.{Canvas, View};
 
 /// How round the group behind a section of a form is, and how far the line between two rows is from its edges.
 const f64 SECTION_RADIUS = 10.0;
+/// What a password field shows for a password, however long that is.
+const string HIDDEN_DOTS = "********";
 const f64 ROW_LINE_INSET = 10.0;
 
 /// Draws every control itself, on the CPU and only when somebody asks for a picture. The same tree gives the same pixels on every
@@ -260,10 +262,12 @@ public class DrawnUIBackend implements IUIBackend, IFrameCapture {
 			}
 			painter.box(Rect(x, y, w, h), h * 0.5, elev, borderColor, 1.0, op);
 			painter.box(Rect(x, y, w * frac, h), h * 0.5, acc, acc, 0.0, op);
-		} else if (kind == ControlKind.TextField || kind == ControlKind.SearchField || kind == ControlKind.Picker || kind == ControlKind.SegmentedControl) {
+		} else if (controlIsTyped(kind) || kind == ControlKind.Picker || kind == ControlKind.SegmentedControl) {
 			Color fieldBg = customBg || elev;
 			painter.box(Rect(x, y, w, h), rad, fieldBg, borderColor, Math.max(1.0, borderW), op);
-			string valTxt = tree.textOf(handle);
+			string text = tree.textOf(handle);
+			// It draws no more of a password than that there is one.
+			string valTxt = kind == ControlKind.PasswordField && !text.isEmpty ? HIDDEN_DOTS : text;
 			string shown = valTxt.isEmpty ? (tree.titleOf(handle).isEmpty ? tree.placeholderOf(handle) : tree.titleOf(handle)) : valTxt;
 			if (shown.isEmpty) {
 				shown = tree.chosenOptionOf(handle);

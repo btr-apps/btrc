@@ -6,7 +6,7 @@ import Library.UI.ControlCatalog;
 import Library.UI.IconCatalog;
 import Library.UI.Inspection;
 import Library.UI.RawDom;
-import Library.UI.Tree.{ControlHost, NodeHandlers, ViewTree};
+import Library.UI.Tree.{ControlHost, NodeHandlers, PointerTakers, ViewTree};
 import Library.UI.View.View;
 
 /// Where a meter changes its color, as a part of its length.
@@ -31,7 +31,7 @@ bool isOnlyRead(ControlHost host, Handle<View> node) {
 			break;
 		}
 		NodeHandlers? own = host.handlers[at];
-		if (isDomControl(kind) || own != null && (own.click != null || own.doubleClick != null || own.drag != null || own.pinch != null || own.key != null || own.menu != null || own.selectItem != null || own.toggle != null)) {
+		if (isDomControl(kind) || own != null && (own.click != null || own.doubleClick != null || own.hasUse(PointerUse.Press) || own.hasUse(PointerUse.Drag) || own.given != null || own.pinch != null || own.key != null || own.menu != null || own.selectItem != null || own.toggle != null)) {
 			return false;
 		}
 		at = host.tree.parentOf(at);
@@ -110,6 +110,8 @@ Element makeControl(ControlKind kind) {
 			return makeInput("text", "n");
 		case ControlKind.SearchField:
 			return makeInput("search", "n");
+		case ControlKind.PasswordField:
+			return makeInput("password", "n");
 		case ControlKind.Slider:
 			Element slider = makeInput("range", "n");
 			HTMLInputElement_setStep(slider, "any");
