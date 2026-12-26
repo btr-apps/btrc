@@ -144,6 +144,34 @@ class Concurrency(Case):
             before=before,
         )
 
+    def test_an_atomic_array_has_an_atomic_at_each_place(self):
+        self.prints(
+            ["8 -1 -1", "1000 1000", "true false 7", "true", "1.5 0", "9 false", "0", "1001"],
+            "var counts = AtomicArray<i64>(8, -1);",
+            'Console.print(f"{counts.length} {counts.get(0)} {counts.get(7)}");',
+            "Parallel.forRange(0, 8008, (i64 i) => { counts.add(i % 8, 1, MemoryOrder.Relaxed); });",
+            'Console.print(f"{counts.get(0)} {counts.get(7)}");',
+            'Console.print(f"{counts.trySet(3, 1000, 7)} {counts.trySet(3, 1000, 8)} {counts.get(3)}");',
+            "bool isRefused = false;",
+            "for at in [i64(-1), 8, I64_MAX, I64_MIN] { try { counts.set(at, 1); isRefused = false; break; } catch (IndexError wrong) { isRefused = true; } }",
+            "Console.print(isRefused);",
+            "var gains = AtomicArray<f64>(2, 0.0);",
+            "gains.set(0, 1.5);",
+            'Console.print(f"{gains.get(0)} {gains.get(1)}");',
+            "var small = AtomicArray<u8>(300, 9);",
+            "small.set(1, 0);",
+            'Console.print(f"{small.get(299)} {AtomicArray<bool>(1, false).get(0)}");',
+            "Console.print(AtomicArray<i32>(0, 5).length);",
+            "addOne(counts);",
+            "Console.print(counts.get(0));",
+            before="""
+            @realtime @noThrow void addOne(AtomicArray<i64> counts) {
+                for (i64 i = 0; i < counts.length; i += 1) { counts.add(i, 1); }
+            }
+            """,
+        )
+        self.reports_code("E0103", "var gains = AtomicArray<f64>(1, 0.0);", "gains.add(0, 1.0);")
+
     def test_parallel_for_contextual_names_and_weak_rc_stress(self):
         before = """
         class Item {
