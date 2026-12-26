@@ -307,6 +307,9 @@ class FocusScopes {
 		Handle<View> taker = host.pressedBy(pressed);
 		self.clicked = Handle();
 		self.closer = taker == self.closer ? taker : Handle(); // a backend may tell of a press more than once
+		if (self.isSystemAsking) {
+			return false; // the system's question lies over everything, as a dialog does
+		}
 		self.follow(host);
 		bool hasLeft = false;
 		for (i64 i = self.open.length - 1; i >= 0 && i < self.open.length; i -= 1) {
