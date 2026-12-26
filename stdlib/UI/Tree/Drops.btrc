@@ -29,6 +29,8 @@ public bool canBeDragged(ViewTree tree, Handle<View> node) {
 /// What is dragged out of a view of the app, for all its windows, which have the same one.
 class OwnDrag {
 	Dragged? what = null;
+	/// The view that it's dragged out of.
+	Handle<View> view = Handle();
 
 	OwnDrag() {}
 }
@@ -56,6 +58,7 @@ class Drops {
 	bool isScrolling { get => self.speed != Point(); }
 
 	/// What the view at `at` gives when a person begins to drag there, or null. An item that isn't selected is selected first, as for a menu.
+	/// A view that does something else with a drag, such as a slider or a canvas with `onDrag`, keeps it from the views around it.
 	Dragged? begin(Point at) {
 		Handle<View> node = self.host.hitTest(at.x, at.y);
 		while (self.host.tree.isValid(node)) {
@@ -65,10 +68,12 @@ class Drops {
 				if (select != null) {
 					select();
 				}
+				self.own.view = node;
 				self.own.what = give();
 				return self.own.what;
 			}
-			node = self.around(node);
+			bool isTaken = self.host.handlers[node].drag != null || self.host.isSlider(node);
+			node = isTaken ? Handle() : self.around(node);
 		}
 		return null;
 	}

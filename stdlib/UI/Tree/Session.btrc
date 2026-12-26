@@ -341,6 +341,9 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 		return self.drops.begin(at);
 	}
 
+	/// The view that something is dragged out of since the last `beginDrag`. A backend carries its picture at the pointer.
+	public Handle<View> draggedView { get => self.drops.own.view; }
+
 	/// Says that the drag that began here has ended, wherever it was dropped or if it wasn't.
 	public void endDrag() {
 		self.drops.own.what = null;

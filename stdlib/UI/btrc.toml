@@ -171,6 +171,7 @@ sdk-header = [
 	"AppKit/NSScrollView.h", "AppKit/NSScroller.h", "AppKit/NSScreen.h", "QuartzCore/CALayer.h", "QuartzCore/CATransaction.h",
 	"AppKit/NSPasteboard.h", "AppKit/NSMenu.h", "AppKit/NSMenuItem.h", "AppKit/NSSavePanel.h", "AppKit/NSOpenPanel.h",
 	"AppKit/NSStatusBar.h", "AppKit/NSStatusBarButton.h", "AppKit/NSStatusItem.h",
+	"AppKit/NSPasteboardItem.h", "AppKit/NSDragging.h", "AppKit/NSDraggingItem.h",
 	"AppKit/NSEvent.h", "AppKit/NSTrackingArea.h", "AppKit/NSText.h", "AppKit/NSTextInputClient.h",
 	"Foundation/NSRunLoop.h", "QuartzCore/CADisplayLink.h", "CoreFoundation/CFRunLoop.h",
 ]
@@ -278,7 +279,15 @@ symbols = [
 	"kCAFilterNearest", "kCAFilterLinear", "NSView.setLayer:",
 	"CALayer.renderInContext:", "CATransaction.begin", "CATransaction.commit", "CATransaction.setDisableActions:",
 	"NSPasteboard.generalPasteboard", "NSPasteboard.pasteboardWithName:", "NSPasteboard.clearContents",
-	"NSPasteboard.setString:forType:", "NSPasteboard.stringForType:",
+	"NSPasteboard.setString:forType:", "NSPasteboard.stringForType:", "NSPasteboard.readObjectsForClasses:options:",
+	"NSPasteboardURLReadingFileURLsOnlyKey", "NSArray.arrayWithObject:", "NSArray.arrayByAddingObject:",
+	"NSPasteboardItem.alloc", "NSPasteboardItem.init", "NSPasteboardItem.setString:forType:",
+	"NSDraggingItem.alloc", "NSDraggingItem.initWithPasteboardWriter:", "NSDraggingItem.setDraggingFrame:contents:",
+	"NSView.beginDraggingSessionWithItems:event:source:", "NSWindow.registerForDraggedTypes:",
+	"NSDraggingInfo.draggingPasteboard", "NSDraggingInfo.draggingLocation", "NSDraggingInfo.draggingSequenceNumber",
+	"NSDraggingInfo.draggingSourceOperationMask",
+	"NSView.bitmapImageRepForCachingDisplayInRect:", "NSView.cacheDisplayInRect:toBitmapImageRep:",
+	"NSImage.alloc", "NSImage.initWithSize:", "NSImage.addRepresentation:",
 	"NSMenu.alloc", "NSMenu.initWithTitle:", "NSMenu.title", "NSMenu.addItem:", "NSMenu.removeAllItems",
 	"NSMenu.numberOfItems", "NSMenu.itemAtIndex:", "NSMenu.update", "NSMenu.setDelegate:",
 	"NSMenuItem.alloc", "NSMenuItem.initWithTitle:action:keyEquivalent:", "NSMenuItem.separatorItem",
@@ -325,6 +334,10 @@ NSMutableDictionary = { types = ["NSMutableDictionary", "NSDictionary"] }
 NSMenuItem = { types = ["NSMenuItem"] }
 NSURL = { types = ["NSURL"] }
 NSData = { types = ["NSData", "CFDataRef"] }
+NSDraggingInfo = { types = ["NSDraggingInfo"], ownership = "borrowed" }
+NSDraggingItem = { types = ["NSDraggingItem"] }
+NSPasteboardItem = { types = ["NSPasteboardItem"] }
+NSImageRep = { types = ["NSImageRep", "NSBitmapImageRep"] }
 CgDecodePtr = { types = ["CGFloat *"], ownership = "borrowed", nullable = true }
 
 # What an `id` is.
@@ -359,6 +372,11 @@ CTLineGetTypographicBounds = { parameters = { ascent = "out", descent = "out", l
 "NSMutableDictionary.setObject:forKey:" = { parameters = { anObject = "handle:NSFont", aKey = "handle:NSString" } }
 "NSMutableDictionary.setValue:forKey:" = { parameters = { value = "nullable_handle:NSNumber" } }
 "NSMutableDictionary.setObject:forKeyedSubscript:" = { parameters = { obj = "nullable_handle:NSNull", key = "handle:NSString" } }
+"NSArray.arrayWithObject:" = { parameters = { anObject = "handle:ObjcClass" } }
+"NSArray.arrayByAddingObject:" = { parameters = { anObject = "handle:NSDraggingItem" } }
+"NSDraggingItem.initWithPasteboardWriter:" = { parameters = { pasteboardWriter = "handle:NSPasteboardItem" } }
+"NSDraggingItem.setDraggingFrame:contents:" = { parameters = { contents = "nullable_handle:NSImage" } }
+"NSView.beginDraggingSessionWithItems:event:source:" = { parameters = { source = "handle:UIDragSource" } }
 "NSText.delegate" = { result = "nullable_handle:NSView" }
 "NSWindow.fieldEditor:forObject:" = { parameters = { object = "nullable_handle:NSView" } }
 "NSStandardKeyBindingResponding.insertText:" = { parameters = { insertString = "handle:NSString" } }
@@ -552,6 +570,37 @@ methods = [
 	] },
 	{ name = "onKeysLost", selector = "windowDidResignKey:", c-result = "void", result = "void", encoding = "v@:@", params = [
 		{ name = "notification", c-type = "uintptr_t", type = "u64" },
+	] },
+	{ name = "onDragCame", selector = "draggingEntered:", c-result = "unsigned long", result = "u64", closed-value = "0", encoding = "Q@:@", params = [
+		{ name = "drag", c-type = "id", role = "handle", handle = "NSDraggingInfo" },
+	] },
+	{ name = "onDragMoved", selector = "draggingUpdated:", c-result = "unsigned long", result = "u64", closed-value = "0", encoding = "Q@:@", params = [
+		{ name = "drag", c-type = "id", role = "handle", handle = "NSDraggingInfo" },
+	] },
+	{ name = "onDragLeft", selector = "draggingExited:", c-result = "void", result = "void", encoding = "v@:@", params = [
+		{ name = "drag", c-type = "uintptr_t", type = "u64" },
+	] },
+	{ name = "onDropped", selector = "performDragOperation:", c-result = "BOOL", result = "bool", closed-value = "false", encoding = "B@:@", params = [
+		{ name = "drag", c-type = "id", role = "handle", handle = "NSDraggingInfo" },
+	] },
+]
+
+# AppKit calls it on the main thread while something is dragged out of a window: once for each window that it's over, and at its end.
+[[native.bindings.delegates]]
+name = "UIDragSource"
+objc-name = "BtrcUiDragSource"
+thread = "ui"
+super = "NSObject"
+protocols = ["NSDraggingSource"]
+methods = [
+	{ name = "onAsked", selector = "draggingSession:sourceOperationMaskForDraggingContext:", c-result = "unsigned long", result = "u64", closed-value = "0", encoding = "Q@:@q", params = [
+		{ name = "drag", c-type = "uintptr_t", type = "u64" },
+		{ name = "place", c-type = "long", type = "i64" },
+	] },
+	{ name = "onEnded", selector = "draggingSession:endedAtPoint:operation:", c-result = "void", result = "void", encoding = "v@:@{CGPoint=dd}Q", params = [
+		{ name = "drag", c-type = "uintptr_t", type = "u64" },
+		{ name = "at", c-type = "CGPoint" },
+		{ name = "done", c-type = "unsigned long", type = "u64" },
 	] },
 ]
 

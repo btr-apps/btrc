@@ -1,0 +1,210 @@
+//! AppKitDrags: what a person drags over a window of AppKit, and out of it.
+//!
+//! AppKit moves the picture at the pointer, asks the apps below it, and shows the sign for a copy. The session says which view takes what is
+//! dragged, and what a view gives.
+
+import Library.Core.Collections.Handle;
+import Library.Geometry.{Point, Rect};
+import Library.UI.Backends.{AppKitBackend, AppKitControls, AppKitWindow};
+import Library.UI.Input.{Drop, HeldKeys};
+import Library.UI.RawAppKit;
+import Library.UI.Services.PickedFile;
+import Library.UI.Tree.Session;
+import Library.UI.View.View;
+
+/// What a window takes from AppKit's pasteboard: files, a text, and items of this app, which are not on the pasteboard themselves.
+const string DRAGGED_FILE = "public.file-url";
+const string DRAGGED_TEXT = "public.utf8-plain-text";
+const string DRAGGED_ITEMS = "org.btrc.ui.items";
+
+/// What AppKit calls a copy and a move.
+const u64 DRAG_COPY = 1;
+const u64 DRAG_MOVE = 16;
+/// AppKit's number for a drag that is over a window of this app.
+const i64 WITHIN_APP = 1;
+
+/// Of how many files the endings are looked at when a drag comes into the window. With more, a view that wants some endings takes the drag, and
+/// gets those that fit when it's dropped.
+const i64 MOST_ENDINGS = 256;
+
+class AppKitDrags {
+	@weak private AppKitBackend? backend;
+	/// What the drag has that is over the window, and AppKit's number for that drag.
+	private DragOffer offer = DragOffer();
+	private i64 number = -1;
+	/// AppKit asks it while something is dragged out of the window.
+	private UIDragSource? source = null;
+
+	AppKitDrags(AppKitBackend backend) {
+		self.backend = backend;
+	}
+
+	/// The session of the window, while there is one.
+	private UISession? open {
+		get {
+			UISession? session = self.backend?.session;
+			return session != null && !session.isClosed ? session : null;
+		}
+	}
+
+	/// Tells AppKit what `window` takes.
+	static void register(NSView window) {
+		NSArray kinds = NSMutableArray_arrayWithCapacity(3);
+		NSMutableArray_addObject(kinds, makeAppKitString(DRAGGED_FILE));
+		NSMutableArray_addObject(kinds, makeAppKitString(DRAGGED_TEXT));
+		NSMutableArray_addObject(kinds, makeAppKitString(DRAGGED_ITEMS));
+		NSWindow_registerForDraggedTypes(window, kinds);
+	}
+
+	/// Follows a drag, and returns what AppKit's pointer shows. AppKit asks many times a second, also while the pointer rests.
+	@noThrow u64 over(NSDraggingInfo drag) {
+		try {
+			UISession? session = self.open;
+			AppKitWindow? window = self.backend?.hostWindow;
+			if (session == null || window == null) {
+				return 0;
+			}
+			i64 number = NSDraggingInfo_draggingSequenceNumber(drag);
+			if (number != self.number) {
+				self.offer = offerOn(NSDraggingInfo_draggingPasteboard(drag));
+				self.number = number;
+			}
+			u64 allowed = NSDraggingInfo_draggingSourceOperationMask(drag);
+			switch (session.dragOver(window.placeOf(NSDraggingInfo_draggingLocation(drag)), self.offer, heldFor(allowed))) {
+				case DropEffect.Move:
+					return allowed & DRAG_MOVE;
+				case DropEffect.Copy:
+					return allowed & DRAG_COPY;
+				default:
+					return 0;
+			}
+		} catch (IError ignored) {
+			return 0;
+		}
+	}
+
+	/// Says that the drag has left the window.
+	@noThrow void leave() {
+		self.number = -1;
+		try {
+			self.open?.dragLeft();
+		} catch (IError ignored) {}
+	}
+
+	/// Gives what was dropped to the view below the pointer, and returns whether one takes it.
+	@noThrow bool drop(NSDraggingInfo drag) {
+		if (self.over(drag) == 0) {
+			self.leave();
+			return false;
+		}
+		self.number = -1;
+		try {
+			UISession? session = self.open;
+			AppKitWindow? window = self.backend?.hostWindow;
+			if (session == null || window == null) {
+				return false;
+			}
+			DragOffer offer = self.offer;
+			Point at = window.placeOf(NSDraggingInfo_draggingLocation(drag));
+			HeldKeys held = heldFor(NSDraggingInfo_draggingSourceOperationMask(drag));
+			NSPasteboard? board = NSDraggingInfo_draggingPasteboard(drag);
+			if (offer.fileCount == 0) {
+				string text = offer.hasText && board != null ? appKitText(NSPasteboard_stringForType(board, makeAppKitString(DRAGGED_TEXT))) : "";
+				return session.drop(at, offer, [], text, held);
+			}
+			Vector<string> paths = [];
+			NSArray? files = filesOn(board);
+			for (u64 i = 0; files != null && i < NSArray_count(files); i += 1) {
+				NSURL? file = NSArray_objectAtIndex(files, i);
+				paths.push(file != null ? appKitText(NSURL_path(file)) : "");
+			}
+			answerPaths(paths, true, (found) => {
+				UISession? open = @weak(self)?.open;
+				if (open != null) {
+					open.drop(at, offer, found, "", held);
+				}
+			});
+			return true;
+		} catch (IError ignored) {
+			return false;
+		}
+	}
+
+	/// Begins to drag what the view at `pressed` gives, and returns whether it gives something. `event` is the one that has moved the pointer.
+	bool begin(UISession session, AppKitWindow window, NSEvent event, Point pressed) {
+		NSView? root = window.rootView;
+		Dragged? what = root != null ? session.beginDrag(pressed) : null;
+		if (root == null || what == null) {
+			return false;
+		}
+		NSPasteboardItem? data = NSPasteboardItem_init(NSPasteboardItem_alloc());
+		NSPasteboardItem_setString_forType(data, makeAppKitString(""), makeAppKitString(DRAGGED_ITEMS));
+		if (!what.text.isEmpty) {
+			NSPasteboardItem_setString_forType(data, makeAppKitString(what.text), makeAppKitString(DRAGGED_TEXT));
+		}
+		Rect place = session.host.layout.frame.rectOf(session.tree, session.draggedView) || Rect();
+		CGRect frame = CGRect(CGPoint(place.x, place.y), CGSize(place.width, place.height));
+		NSDraggingItem? item = NSDraggingItem_initWithPasteboardWriter(NSDraggingItem_alloc(), data);
+		NSDraggingItem_setDraggingFrame_contents(item, frame, pictureOf(root, frame));
+		self.source?.close();
+		bool isForOthers = what.isForOthers;
+		UIDragSource source = UIDragSource((_drag, place) => {
+			return place == WITHIN_APP ? DRAG_COPY | DRAG_MOVE : isForOthers ? DRAG_COPY : 0;
+		}, (_drag, _at, _done) => {
+			UISession? open = @weak(self)?.open;
+			if (open != null) {
+				open.endDrag();
+			}
+		});
+		self.source = source;
+		NSView_beginDraggingSessionWithItems_event_source(root, NSArray_arrayByAddingObject(NSArray_array(), item), event, source);
+		return true;
+	}
+
+	~AppKitDrags() {
+		self.source?.close();
+	}
+}
+
+/// The keys that a person holds, as AppKit's `allowed` operations say it: with Option only a copy is left of them.
+@noThrow HeldKeys heldFor(u64 allowed) {
+	return HeldKeys(alt = (allowed & DRAG_COPY) != 0 && (allowed & DRAG_MOVE) == 0);
+}
+
+/// The files on `board`, or null for none. A link of a web page is no file.
+NSArray? filesOn(NSPasteboard? board) {
+	ObjcClass? links = objc_lookUpClass("NSURL");
+	if (board == null || links == null) {
+		return null;
+	}
+	NSMutableDictionary options = NSMutableDictionary_dictionaryWithCapacity(1);
+	NSMutableDictionary_setValue_forKey(options, NSNumber_numberWithBool(true), NSPasteboardURLReadingFileURLsOnlyKey());
+	return NSPasteboard_readObjectsForClasses_options(board, NSArray_arrayWithObject(links), options);
+}
+
+/// What is on `board`. A file has a text there as well, its name, and counts as a file alone.
+DragOffer offerOn(NSPasteboard? board) {
+	NSArray? files = filesOn(board);
+	i64 count = files != null ? i64(NSArray_count(files)) : 0;
+	Vector<string> endings = [];
+	for (i64 i = 0; files != null && count <= MOST_ENDINGS && i < count; i += 1) {
+		NSURL? file = NSArray_objectAtIndex(files, u64(i));
+		string ending = file != null ? endingOf(appKitText(NSURL_path(file))) : "";
+		if (!endings.contains(ending)) {
+			endings.push(ending);
+		}
+	}
+	bool hasText = count == 0 && board != null && NSPasteboard_stringForType(board, makeAppKitString(DRAGGED_TEXT)) != null;
+	return DragOffer(count, endings, hasText);
+}
+
+/// What `view` shows in `frame`, for the pointer to carry.
+NSImage? pictureOf(NSView view, CGRect frame) {
+	NSImageRep? pixels = NSView_bitmapImageRepForCachingDisplayInRect(view, frame);
+	NSImage? picture = pixels != null ? NSImage_initWithSize(NSImage_alloc(), frame.size) : null;
+	if (pixels != null && picture != null) {
+		NSView_cacheDisplayInRect_toBitmapImageRep(view, frame, pixels);
+		NSImage_addRepresentation(picture, pixels);
+	}
+	return picture;
+}

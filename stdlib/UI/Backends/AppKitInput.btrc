@@ -5,8 +5,8 @@
 
 import Library.Core.Collections.Handle;
 import Library.Geometry.Point;
-import Library.UI.Backends.{AppKitBackend, AppKitKeys, AppKitWindow};
-import Library.UI.Input.{HeldKeys, Keymap};
+import Library.UI.Backends.{AppKitBackend, AppKitDrags, AppKitKeys, AppKitWindow};
+import Library.UI.Input.{GestureRecognizer, HeldKeys, Keymap};
 import Library.UI.Inspection;
 import Library.UI.RawAppKit;
 import Library.UI.Tree.{ControlHost, Session};
@@ -31,6 +31,8 @@ bool isPointerPressed() {
 class AppKitInput {
 	/// Whether the session has the press that is going on.
 	private bool hasPress = false;
+	/// Where the button of the pointer went down, until something is dragged out of the view there, or null.
+	private Point? pressed = null;
 	/// Whether AppKit handles a Return that the session has handled already.
 	bool isAfterReturn { get; private set; } = false;
 
@@ -73,12 +75,29 @@ class AppKitInput {
 		if (kind == APPKIT_MOUSE_DOWN) {
 			bool isTheirs = !window.takesClicks || backend.isControl(session.host.hitTest(at.x, at.y));
 			self.hasPress = !isTheirs && session.dispatchEvent(UISyntheticEvent.PointerDown(at.x, at.y, time, held));
+			self.pressed = isTheirs ? null : at;
+		} else if (kind == APPKIT_MOUSE_DRAGGED && self.dragsOut(session, window, event, at)) {
+			if (self.hasPress) {
+				self.hasPress = false;
+				session.dispatchEvent(UISyntheticEvent.PointerCancel(time));
+			}
 		} else if (self.hasPress && kind == APPKIT_MOUSE_DRAGGED) {
 			session.dispatchEvent(UISyntheticEvent.PointerMove(at.x, at.y, time, held));
 		} else if (self.hasPress) {
 			self.hasPress = false;
 			session.dispatchEvent(UISyntheticEvent.PointerUp(at.x, at.y, time, held));
 		}
+	}
+
+	/// Once the pointer is far enough from where it was pressed, begins to drag what the view there gives. Returns whether that has begun now.
+	private bool dragsOut(UISession session, AppKitWindow window, NSEvent event, Point at) {
+		Point? pressed = self.pressed;
+		if (pressed == null || Math.max(Math.abs(at.x - pressed.x), Math.abs(at.y - pressed.y)) < DEFAULT_DRAG_THRESHOLD_PX) {
+			return false;
+		}
+		self.pressed = null;
+		AppKitDrags? drags = window.drags;
+		return drags != null && drags.begin(session, window, event, pressed);
 	}
 
 	/// Cuts, copies, pastes or selects in the field that `editor` edits, for a shortcut that every Mac app has. An app needs no
