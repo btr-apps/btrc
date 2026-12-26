@@ -91,8 +91,6 @@ public class TypeName {
 	public bool isPromise = false;
 	/// The type of the elements of a sequence.
 	public string element = "";
-	/// `retained` for an object that the caller has to release.
-	public string ownership = "";
 
 	public TypeName(string raw, string? base = null) {
 		self.raw = raw;
@@ -107,7 +105,6 @@ public class TypeName {
 			"nullable": nullable == null ? JSONValue.Null : JSONValue.Bool(nullable),
 			"is_promise": JSONValue.Bool(self.isPromise),
 			"seq_elem": JSONValue.Text(self.element),
-			"ownership_attr": JSONValue.Text(self.ownership),
 		});
 	}
 }

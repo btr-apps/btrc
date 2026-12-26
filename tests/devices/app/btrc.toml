@@ -1,0 +1,7 @@
+# The app that has the rights which tests/devices/android.py gives to plain programs. It has no code of its own.
+[package]
+name = "DeviceApp"
+stdlib = ["Library.Core", "Library.System"]
+
+[dependencies]
+AndroidPackage = { path = "../../../tools/android-package" }

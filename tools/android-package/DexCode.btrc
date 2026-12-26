@@ -7,7 +7,7 @@ import AndroidPackage.{DexNames, JavaClass};
 enum Opcode : u16 {
 	MoveObject = 0x08, MoveResult = 0x0A, MoveResultWide = 0x0B, MoveResultObject = 0x0C, ReturnVoid = 0x0E, Return = 0x0F, ReturnWide = 0x10,
 	ReturnObject = 0x11, Constant = 0x12, ConstantWide = 0x16, ConstantString = 0x1A, CompareLong = 0x31, IfZero = 0x38, IfNotZero = 0x39, GetWide = 0x53, GetStaticWide = 0x61, InvokeSuper = 0x75, InvokeDirect = 0x76,
-	InvokeStatic = 0x77
+	InvokeStatic = 0x77,
 }
 
 /// The field with the slot, in each class.

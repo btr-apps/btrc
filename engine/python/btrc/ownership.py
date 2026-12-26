@@ -185,6 +185,8 @@ def check(checker, declaration: Core) -> None:
             elif written.get(local.text) not in generic:  # an instance can have a type with nothing to close
                 raise CheckError(node.word, "E0141",
                                  f"'{tag}' parameter '{local.text}' must have a type with '{tag}' functions")
+    if checker.table.generated:  # the destructor of each object ends it, and a listener can keep the one that it gets
+        return
     if parameters or closes.own_fields(checker) or any(closes_info(checker, node.type)[0] or any(
             isinstance(value, dict) and (value.get("closes") or value.get("closes_params")) for value in node.values)
                          for node in nodes):

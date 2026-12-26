@@ -183,7 +183,9 @@ i32 waitForDebugger(ChildProcess debugger, SignalListener signals) {
 	return 0;
 }
 
-/// Builds a package and copies what the build made into a folder. Returns whether there was nothing wrong.
+/// Builds a package and copies what the build made into a folder. Returns whether there was nothing wrong. An app for Linux is a folder and a
+/// .tar.gz. Unpacked into ~/.local with tar's --strip-components=1, it's among the apps of the desktop, and in any other folder a person
+/// starts the program in `bin`.
 bool bundle(CommandArguments args) {
 	string package = args.text("package");
 	string profile = args.text("profile");
@@ -196,9 +198,9 @@ bool bundle(CommandArguments args) {
 			return false;
 		}
 		string out = args.text("out");
-		string missing = writeBundle(built, package, profile, out.isEmpty ? Path.joinAll([package, "build", "bundle"]) : out, Signer(args.text("identity"), args.text("provisioning")));
-		if (!missing.isEmpty) {
-			Console.printError(missing);
+		string left = writeBundle(built, package, profile, out.isEmpty ? Path.joinAll([package, "build", "bundle"]) : out, Signer(args.text("identity"), args.text("provisioning")));
+		if (!left.isEmpty) {
+			Console.printError(left);
 		}
 		return true;
 	} finally {

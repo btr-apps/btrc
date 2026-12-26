@@ -129,7 +129,7 @@ MemoryRange<u8> certify(const MemoryRange<u8> secret) {
 	const MemoryRange<u8> name = ASN1.encodeSequence([ASN1.encodeTLV(ASN1_TAG_SET, ASN1.encodeSequence([Hex.decode(COMMON_NAME), textValue(ASN1_TAG_UTF8_STRING, "Android Debug")]))]);
 	const MemoryRange<u8> validity = ASN1.encodeSequence([textValue(ASN1_TAG_UTC_TIME, "250101000000Z"), textValue(ASN1_TAG_GENERALIZED_TIME, "20600101000000Z")]);
 	const MemoryRange<u8> serial = SystemRandom.bytes(16);
-	
+
 	const MemoryRange<u8> facts = ASN1.encodeSequence([
 		ASN1.encodeTLV(0xA0, ASN1.encodeUnsignedInteger(Hex.decode("02"))), ASN1.encodeUnsignedInteger(serial), algorithm, name, validity, name, publicKeyInfo(secret),
 	]);
