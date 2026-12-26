@@ -16,6 +16,9 @@ public enum Piece : u8 {
 /// What a button is for. `Send` hands something over, as in a field for messages, which some makers give a color of its own.
 public enum Role : u8 { Main = 0, Plain = 1, Quiet = 2, Danger = 3, Send = 4 }
 
+/// What a message or a badge is about, which can decide its color.
+public enum Meaning : u8 { None = 0, Info = 1, Done = 2, Warning = 3, Failed = 4 }
+
 /// Where a part stands. `Picture` is on top of a picture or a film.
 public enum Place : u8 { Window = 0, List = 1, Bar = 2, Sidebar = 3, Card = 4, Popover = 5, Dialog = 6, Field = 7, Picture = 8 }
 
@@ -25,6 +28,7 @@ public enum Scale : u8 { Small = 0, Regular = 1, Large = 2 }
 /// All that a look, a size and a movement may depend on. A theme reads it and never changes it.
 public struct Part {
 	public Role role = Role.Main;
+	public Meaning meaning = Meaning.None;
 	public Scale scale = Scale.Regular;
 	public Place place = Place.Window;
 	/// In points, as the layout has placed it, without what its look adds.
@@ -38,8 +42,10 @@ public struct Part {
 	public bool isHovered = false;
 	/// Held down, and also while it's dragged.
 	public bool isPressed = false;
-	/// Whether the focus has to be seen here: a click gives a button the keys and shows no ring.
+	/// Whether the focus has to be seen here. A field shows it whenever it has the keys. A click gives a button the keys too, but that isn't seen.
 	public bool isFocused = false;
+	/// Whether the person came here with the keyboard. Some makers have a ring only then.
+	public bool isFocusFromKeys = false;
 	/// A switch that is on, a row that is selected, a button that stays pressed.
 	public bool isOn = false;
 	/// A checkbox for several things of which only some are on.
