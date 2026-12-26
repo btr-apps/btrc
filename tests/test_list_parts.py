@@ -427,7 +427,9 @@ void main() {
 		for (i64 turn = 0; turn < 60; turn += 1) {
 			parts.value = filters[turn % filters.length];
 			i64 settled = 0;
-			for (i64 frame = 0; frame < 3000 && settled < 2; frame += 1) {
+			// Frames are no measure here: on a computer with much to do, a thread that has a part can wait for seconds.
+			i64 until = Clock.monotonicNanos() + 60000000000;
+			for (i64 frame = 0; settled < 2 && Clock.monotonicNanos() < until; frame += 1) {
 				now = f"turn {turn}, frame {frame}";
 				if (frame > 0) { MainThread.waitForValues(2000000); }
 				// One change of the list in a frame. If a row moves and then goes, nobody can say which one is next after it.
