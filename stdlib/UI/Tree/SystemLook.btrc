@@ -4,8 +4,7 @@ import Library.Core.Reactive.State;
 import Library.Image.Color;
 import Library.UI.Backends.UIBackend;
 import Library.UI.Layout.{FormLook, ViewLook};
-import Library.UI.Theme;
-import Library.UI.ThemeCatalog;
+import Library.UI.{Person, Theme, ThemeCatalog};
 
 /// What the backend says of the look of its system. A binding that reads something here runs again when the person switches between
 /// light and dark, or chooses another accent color, more contrast or larger text.
@@ -18,10 +17,13 @@ public class SystemLook {
 	private const State<i64> changes = State(0);
 	/// What the system gives a view that says nothing, for one that isn't a binding.
 	ViewLook viewNow { get; private set; }
+	/// What the person had chosen in the system when the backend was asked last.
+	Person person { get; private set; }
 
 	SystemLook(IUIBackend backend, ThemeMode theme) {
 		self.backend = backend;
 		self.viewNow = backend.viewLook;
+		self.person = backend.person;
 		self.theme = State(theme);
 	}
 
@@ -65,6 +67,11 @@ public class SystemLook {
 	private void follow() {
 		ThemeMode _mode = self.theme.value;
 		i64 _changes = self.changes.value;
+	}
+
+	/// Asks the backend again what the person has chosen.
+	void askPerson() {
+		self.person = self.backend.person;
 	}
 
 	/// Lets everything that has read the look read it again.

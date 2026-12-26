@@ -11,7 +11,7 @@ import Library.UI.ControlCatalog;
 import Library.UI.Inspection;
 import Library.UI.Layout.TextMeasurer;
 import Library.UI.RawAppKit;
-import Library.UI.ThemeCatalog;
+import Library.UI.{Person, ThemeCatalog};
 import Library.UI.Tree.ViewTree;
 import Library.UI.View.View;
 
@@ -189,8 +189,7 @@ class AppKitTextMeasurer implements ITextMeasurer {
 	private const bool isMirrored;
 
 	AppKitTextMeasurer() {
-		NSApplication? app = NSApplication_sharedApplication();
-		self.isMirrored = app != null && NSApplication_userInterfaceLayoutDirection(app) != 0;
+		self.isMirrored = systemDirection() == Direction.RightToLeft;
 	}
 
 	/// An app has a few fonts, so the right one is found by looking at all of them.
