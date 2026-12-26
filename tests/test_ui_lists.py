@@ -432,10 +432,10 @@ void main() {
 	}
 	index.remove(0, index.itemCount);
 	Console.print(f"{wrong} wrong, {index.itemCount} left, {index.totalHeight} high, {index.itemAtOffset(5.0)}");
-	// With a limit: a person looks at 40 items here and there, and others come. All together stay as high as they are.
+	// With a limit: a person looks at 40 items here and there, and others come. Those in view are right, and those far away are only
+	// as high as their neighbours on average, but each still starts where the one before it ends.
 	VirtualIndex few = VirtualIndex.variable(100000, 8.0);
 	few.keep(60);
-	f64 sum = 800000.0;
 	Vector<f64> here = [];
 	here.resize(40, 0.0);
 	bool isExact = true;
@@ -444,19 +444,30 @@ void main() {
 		i64 first = random.nextRange(0, 99000);
 		for (i64 i = 0; i < 40; i += 1) {
 			here[i] = f64(random.nextRange(1, 40));
-			sum += here[i] - few.heightOf(first + i);
 			few.updateHeight(first + i, here[i]);
 		}
 		if (turn % 5 == 0) {
 			few.insert(first + 20, 3);
-			sum += 24.0;
 			isExact = isExact && few.heightOf(first + 21) == 8.0;
 		}
 		for (i64 i = 0; i < 20; i += 1) {
 			isExact = isExact && few.heightOf(first + i) == here[i] && few.itemAtOffset(few.offsetOf(first + i) + 0.5) == first + i;
 		}
 	}
-	Console.print(f"with a limit: exact {isExact}, sum {Math.abs(few.totalHeight - sum) < 0.01}, {few.itemCount} items, {Measure.allocations() - before} allocations");
+	i64 allocated = Measure.allocations() - before;
+	f64 top = 0.0;
+	bool isTight = true;
+	for (i64 i = 0; i < few.itemCount; i += 1) {
+		isTight = isTight && Math.abs(few.offsetOf(i) - top) < 0.01;
+		top += few.heightOf(i);
+	}
+	isTight = isTight && Math.abs(few.totalHeight - top) < 0.01;
+	Console.print(f"with a limit: exact {isExact}, no gaps {isTight}, {few.itemCount} items, {allocated} allocations");
+	// A flattened page keeps the height of its items together.
+	VirtualIndex pages = VirtualIndex.variable(100000, 8.0);
+	pages.keep(60);
+	for (i64 i = 0; i < 100000; i += 1000) { pages.updateHeight(i, 108.0); }
+	Console.print(f"after 100 pages: {Math.round(pages.totalHeight)} high, the last one {pages.heightOf(99000)}");
 }
 """
 
@@ -664,7 +675,8 @@ class Lists(test_stdlib_ui.UiProgram):
 
     def test_items_of_the_index_come_and_go(self):
         self.assertEqual(self._run_ui_prog(INDEX), [
-            "0 wrong, 0 left, 0 high, 0", "with a limit: exact true, sum true, 101200 items, 0 allocations"])
+            "0 wrong, 0 left, 0 high, 0", "with a limit: exact true, no gaps true, 101200 items, 0 allocations",
+            "after 100 pages: 810000 high, the last one 108"])
 
     def test_the_bar_while_a_filter_runs(self):
         self.maxDiff = None
