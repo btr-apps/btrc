@@ -1,0 +1,10 @@
+//! Moved from test_structs.Structs.
+
+enum Action { Key(i32 code), None }
+
+struct Binding { public Action act = Action.None; }
+
+/// Struct holding a dataEnum does NOT derive structural `==`.
+void migrationBoxLayoutOrderDspBoundsAndPlainDataEnum4() {
+	bool same = Binding(Action.Key(1)) == Binding(Action.Key(2)); // 37: error E0106: no '==' takes (Binding, Binding)
+}
