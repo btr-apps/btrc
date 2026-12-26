@@ -35,9 +35,9 @@ VALUE, DEPENDENCIES, DEPENDENTS, ACTIONS, STEPS = range(5)
 
 
 class Graph(dict):
-    """The nodes of a graph. A saved one has them in parts: what is about one declaration is in a part for its file, with
-    the file's parse, and the rest in one. A part stays as it was saved until something asks for a node in it, so an edit
-    reads and writes the parts that it reaches, and copies the others."""
+    """The nodes of a graph. A saved one has them in parts: what is about one declaration is in a part for its file,
+    with the file's parse, and the rest in one. A part stays as it was saved until something asks for a node in it, so
+    an edit unpacks and packs the parts that it reaches, and copies the others."""
 
     def __init__(self, saved: dict[str, bytes]):
         super().__init__()
@@ -99,8 +99,8 @@ def as_rules(*functions: Callable) -> dict[str, Callable]:
 
 
 class Wait:
-    """A rule that waits for the values of nodes, or a node that waits to hear whether those that it read last time, which
-    are all in the graph, have others now."""
+    """A rule that waits for the values of nodes, or a node that waits to hear whether those that it read last time,
+    which are all in the graph, have others now."""
     __slots__ = ("task", "nodes", "changes", "remaining")
 
     def __init__(self, task: Generator, nodes: list, changes: bool):

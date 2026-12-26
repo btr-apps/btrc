@@ -226,7 +226,7 @@ class Run:
             if path not in self.written and (entry[4] not in self.engine.graph or entry[4] in self.engine.ran):
                 del self.outputs[path]
                 Path(path).unlink(missing_ok=True)
-        # The files that headers and libraries come from, by the node that opened them, which this build may not have read.
+        # The files that headers and libraries come from, by the node that opened them, which can still be packed.
         opened = {node: files for node, files in self.opened.items() if graph.part(node) in graph.saved} | {
             node: [value.get(field, ()) for field in ("deps", "absent")] for node, (value, *_) in graph.items()
             if node[0] in ("bind entry", "libraries")}

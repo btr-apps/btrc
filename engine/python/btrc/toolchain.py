@@ -99,8 +99,10 @@ def probe(job: dict) -> bytes:
             del command[-1], command[(at := command.index("-o")):at + 2]
             command = [argument.replace(os.path.realpath(first), DIRECTORY) for argument in command]
             with suppress(OSError, RuntimeError):
-                tried = compile_c([{"command": command, "text": program, "module": "the probe"}] * 2)
-                found["compile"] = command if tried == [wrapped.read_bytes()] * 2 else None
+                early, job = Early(command), {"command": command, "text": program, "module": "the probe"}
+                tried = [*compile_c([job] * 2), early.compile(job)]
+                early.end()
+                found["compile"] = command if tried == [wrapped.read_bytes()] * 3 else None
         if linked.result() is None:
             return json.dumps({**found, "why": first_error(said)}).encode()
         found["ok"] = True
@@ -133,15 +135,15 @@ class Background(threading.Thread):
 
 
 class Early:
-    """A C compiler that starts before there is C for it. Its own start takes longer than a small file, and an edit has to
-    be parsed and checked in that time. It gets the file through its input, and the object is the same."""
+    """A C compiler that starts before there is C for it. Its own start takes longer than a small file, and an edit has
+    to be parsed and checked in that time. It gets the file through its input, and the object is the same."""
 
     def __init__(self, command: list[str]):
         self.command, self.folder = command, tempfile.TemporaryDirectory(prefix="btrc-")
         self.object = Path(self.folder.name, "0.o")
-        self.process = subprocess.Popen([*fill(command, self.object), "-o", self.object.name, "-"], cwd=self.folder.name,
-                                        stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
-                                        close_fds=False)
+        self.process = subprocess.Popen(
+            [*fill(command, self.object), "-o", self.object.name, "-"], cwd=self.folder.name, stdin=subprocess.PIPE,
+            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, close_fds=False)
 
     def compile(self, job: dict) -> bytes:
         with suppress(OSError, ValueError, subprocess.TimeoutExpired):  # it can have ended by itself
