@@ -59,12 +59,17 @@ def divided(arguments: list[str]) -> tuple[list[str], list[str]]:
 
 
 def start(command: list[str], own: bool, variables: dict[str, str] | None = None) -> int:
-    """Runs a program. It takes the place of a process of its `own`, and gets its signals."""
+    """Runs a program. It takes the place of a process of its `own`, and gets its signals. Windows has no such thing."""
     sys.stdout.flush()  # what the build says comes before the program's own output
     if own and os.name != "nt":
         os.execve(command[0], command, variables or os.environ)
     import subprocess
-    return subprocess.run(command, env=variables).returncode
+    with subprocess.Popen(command, env=variables) as program:
+        while True:
+            try:
+                return program.wait()
+            except KeyboardInterrupt:  # the program got it too, and ends by itself
+                continue
 
 
 def run_tool(words: list[str], options: list[str], own: bool) -> int:

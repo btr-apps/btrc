@@ -3,7 +3,6 @@ reference of its own to it."""
 
 from contextlib import contextmanager
 
-from . import releases
 from .changes import call_parts, replaces
 from .flow_analysis import declared, every
 from .inference import Core
