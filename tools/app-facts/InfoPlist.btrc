@@ -4,6 +4,8 @@ import AppFacts.{AppFacts, Asks};
 
 /// What the names of the files with the icon begin with.
 public const string APP_ICON = "AppIcon";
+/// The folder with the files that an app brings. It keeps them apart from what the system looks for by itself.
+public const string APP_FILES = "Files";
 /// The scene that each window of an app is in.
 const string SCENES = "<dict><key>UIWindowSceneSessionRoleApplication</key><array><dict><key>UISceneConfigurationName</key><string>Window</string></dict></array></dict>";
 
@@ -35,6 +37,10 @@ Vector<string> forMac(AppFacts app, string oldest) {
 	if (!app.icon.isEmpty) {
 		lines.push(textEntry("CFBundleIconFile", APP_ICON));
 	}
+	if (!app.fonts.isEmpty) {
+		// macOS takes the fonts in this folder and in all folders below it.
+		lines.push(textEntry("ATSApplicationFontsPath", APP_FILES));
+	}
 	return lines;
 }
 
@@ -60,25 +66,24 @@ Vector<string> forPhone(AppFacts app, string oldest) {
 		lines.push(entry("CFBundleIcons", iconFiles([f"{APP_ICON}60x60"])));
 		lines.push(entry("CFBundleIcons~ipad", iconFiles([f"{APP_ICON}60x60", f"{APP_ICON}76x76", f"{APP_ICON}83.5x83.5"])));
 	}
+	if (!app.fonts.isEmpty) {
+		lines.push(entry("UIAppFonts", listOf(app.fonts.map<string>((font) => f"{APP_FILES}/{font.name}"))));
+	}
 	return lines;
 }
 
 /// The names of the files with the icon. The system adds `@2x`, `~ipad` and `.png`.
 string iconFiles(Vector<string> names) {
-	string items = "";
-	for name in names {
-		items += textValue(name);
-	}
-	return f"<dict>{entry("CFBundlePrimaryIcon", f"<dict>{entry("CFBundleIconFiles", f"<array>{items}</array>")}</dict>")}</dict>";
+	return f"<dict>{entry("CFBundlePrimaryIcon", f"<dict>{entry("CFBundleIconFiles", listOf(names))}</dict>")}</dict>";
 }
 
 /// The ways to hold the device in which an app turns with it.
 string directions(Vector<string> names) {
-	string items = "";
-	for name in names {
-		items += textValue(f"UIInterfaceOrientation{name}");
-	}
-	return f"<array>{items}</array>";
+	return listOf(names.map<string>((name) => f"UIInterfaceOrientation{name}"));
+}
+
+string listOf(Vector<string> texts) {
+	return f"<array>{string.join(texts.map<string>((text) => textValue(text)), "")}</array>";
 }
 
 string entry(string key, string value) {

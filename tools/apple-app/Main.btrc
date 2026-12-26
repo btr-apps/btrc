@@ -1,6 +1,7 @@
 //! apple-app: makes an app for an iPhone, an iPad or a Mac from a program that `btrc-build build <package> --target ios` has built.
 
-import AppleApp.AppFolder;
+import AppFacts.AppFacts;
+import AppleApp.{AppFolder, AppSignature};
 import Library.Commands.{Command, CommandArguments, CommandLine};
 import Library.Core.Data.JSON;
 
@@ -9,8 +10,13 @@ i32 main(Vector<string> args) {
 	line.register(Command("app", description = "Makes the folder of an app, which the simulator can install and a Mac can open", parameters = [
 		CommandParameter("package", description = "The folder of the package, whose btrc.toml says how the app is called", positional = true),
 		CommandParameter("program", description = "The built program", positional = true), CommandParameter("out", description = "The app, whose name ends in .app"),
+		CommandParameter("identity", description = "The name of the certificate in the keychain that signs the app", fallback = JSONValue.Text("")),
+		CommandParameter("provisioning", description = "Apple's file that lets devices run the app", fallback = JSONValue.Text("")),
 	]), (given) => {
-		writeApp(given.text("package"), given.text("program"), given.text("out"));
+		string missing = writeApp(AppFacts(given.text("package")), given.text("program"), [], given.text("out"), Signer(given.text("identity"), given.text("provisioning")));
+		if (!missing.isEmpty) {
+			Console.printError(missing);
+		}
 		return JSONValue.Null;
 	});
 	return line.run(args.sliceFrom(1));

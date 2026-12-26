@@ -17,6 +17,7 @@ c-name = ['[A-Za-z_][A-Za-z0-9_]*(?: +[A-Za-z_][A-Za-z0-9_]*)*', "the name of a 
 file = ['[A-Za-z0-9_][A-Za-z0-9_+.-]*', "the name of a file: the system decides in which folders it looks"]
 library = ['[A-Za-z0-9_][A-Za-z0-9_+.-]*', "the name of a library"]
 path = ['(?:[\w+@][\w+@. -]*/)*[\w+@][\w+@. -]*', "a path inside the package"]
+brought = ['(?:[\w+@][\w+@. -]*/)*[\w+@][\w+@. -]*/?', "a file or a folder inside the package"]
 input = ['[^\x00-\x1f]+', "a path from the package's folder"]
 conventions-input = ['[^\x00-\x1f]+', "a path from the package's folder"]
 module = ['[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*', "the name of a module"]
@@ -45,15 +46,17 @@ native = false
 # How a person and the system name the app that the package is: under its icon, by an identifier like com.example.counter, and its
 # version with the number that grows with each one. What Android can be asked for and `asks` has no word for is in
 # `android.permissions`, by Android's names. `many-windows` says that a person can open more windows of the app, for which it gives
-# `UI.run` a `newWindow`: a system wants to know that before the app runs. `icon` is a square picture in the package, best with 1024
-# pixels on each side, from which the tools make the sizes that each system wants.
+# `UI.run` a `newWindow`: a system wants to know that before the app runs. `icon` is a square PNG in the package with 1024
+# pixels on each side or more, from which the tools make the sizes that each system wants. `files` are the files and folders that the app
+# brings with it, such as `["Inter.ttf", "help/"]`. A system knows the fonts among them by the names of their families when the app starts.
 [app]
 name = "{text}"
 identifier = '(?a:[A-Za-z][\w-]*(?:\.[A-Za-z][\w-]*)+)'
 version = "{text}"
 build = 0
 many-windows = false
-icon = "{text}"
+icon = "{path}"
+files = ["{brought}"]
 android.permissions = ['(?a:[A-Za-z]\w*(?:\.[A-Za-z]\w*)*)']
 
 # What the app asks a person for, each with the reason that the system shows. tools/app-facts has Apple's names for these, and

@@ -1,7 +1,7 @@
 //! Bundle: what a build has made, in a folder of its own that can be given to others.
 
 import AppFacts.AppFacts;
-import AppleApp.{AppFolder, MachProgram};
+import AppleApp.{AppFolder, AppSignature, MachProgram};
 import Library.Core.Data.{JSON, JSONNode, TOML};
 import Library.Crypto.SHA256;
 import Library.System.{Directory, File, Path};
@@ -91,37 +91,51 @@ JSONValue describe(string name, const MemoryRange<u8> data) {
 	return JSONValue.Object({"name": JSONValue.Text(name), "sha256": JSONValue.Text(SHA256.hashHex(data)), "bytes": JSONValue.Int(data.length)});
 }
 
-/// Whether the program `data` in the file `source` is given to others as an app. An iPhone runs nothing else, and on a Mac the package says it.
-bool isAppleApp(AppFacts app, const MemoryRange<u8> data, string source) {
-	return isMachProgram(data) && (app.isApp || !readProgram(source).isOnMac);
+/// What a system starts as an app, and what is left to do before it does.
+struct PackedApp {
+	/// The folder of the app.
+	const string folder;
+	/// What the system still needs, or "".
+	const string missing;
+}
+
+/// Makes an app in the folder `out` from `program` and the `libraries` beside it, or returns null if their system runs them as they are.
+/// Each system packs an app in its own way, and `app` has what it takes for that: the name, the icon and the files. An iPhone runs nothing
+/// but an app, and for a Mac the package says whether it's one.
+PackedApp? packApp(AppFacts app, string program, Vector<string> libraries, string out, Signer signer) {
+	if (!isMachProgram(File.readBytes(program)) || !(app.isApp || !readProgram(program).isOnMac)) {
+		return null;
+	}
+	string folder = Path.join(out, f"{app.fileName}.app");
+	return PackedApp(folder, writeApp(app, program, libraries, folder, signer));
 }
 
 /// Copies what the build `built` made into the folder `out`, and writes `bundle.json` there, which names each file with its size and
-/// its SHA-256. A program for the web is there with its page, `index.html`, so a web server only has to give out the folder. An app for one
-/// of Apple's systems is there as the folder that these start, with its name, its icon and what it asks a person for.
-public void writeBundle(JSONNode built, string package, string profile, string out) {
+/// its SHA-256. A program for the web is there with its page, `index.html`, so a web server only has to give out the folder. An app is there
+/// as its system starts it, with its name, its icon, its files and what it asks a person for. Returns what an app still needs, or "".
+public string writeBundle(JSONNode built, string package, string profile, string out, Signer signer) {
 	Vector<string> sources = [];
-	if (!built["executable"].isNull) {
-		sources.push(built["executable"].text);
-	}
 	for each in built["outputs"].items {
 		sources.push(each.text);
 	}
 	Directory.createAll(out);
 	Vector<JSONValue> files = [];
-	AppFacts app = AppFacts(package);
+	PackedApp? packed = null;
+	if (!built["executable"].isNull) {
+		string program = built["executable"].text;
+		packed = packApp(AppFacts(package), program, sources, out, signer);
+		sources.insert(0, program);
+	}
+	if (packed != null) {
+		sources = [];
+		for entry in Directory.walk(packed.folder) {
+			if (entry.isFile) {
+				files.push(describe(Path.relativeTo(entry.path, out), File.readBytes(entry.path)));
+			}
+		}
+	}
 	for source in sources {
 		MemoryRange<u8> data = File.readBytes(source);
-		if (isAppleApp(app, data, source)) {
-			string folder = f"{app.name.replace("/", "-")}.app";
-			writeApp(package, source, Path.join(out, folder));
-			for entry in Directory.walk(Path.join(out, folder)) {
-				if (entry.isFile) {
-					files.push(describe(Path.relativeTo(entry.path, out), File.readBytes(entry.path)));
-				}
-			}
-			continue;
-		}
 		string page = source.endsWith(".wasm") ? pageOf(data) : "";
 		string name = page.isEmpty ? Path.fileName(source) : PAGE_PROGRAM;
 		File.copy(source, Path.join(out, name));
@@ -137,4 +151,5 @@ public void writeBundle(JSONNode built, string package, string profile, string o
 		"package": JSONValue.Text(Path.fileName(File.realPath(package))), "target": JSONValue.Text(target.isEmpty ? "default" : target), "profile": JSONValue.Text(profile), "outputs": JSONValue.Array(files),
 	});
 	File.writeText(Path.join(out, "bundle.json"), f"{JSON.stringify(bundle, sortKeys = true, indent = 2, escapeNonASCII = true)}\n");
+	return packed.missing || "";
 }

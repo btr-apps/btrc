@@ -101,9 +101,12 @@ AppFacts = {{ path = "{ROOT / 'tools/app-facts'}" }}
         assert not result.diagnostics, result.diagnostics
         cls.writer = result.executable
 
-    def files(self, name: str, toml: str, program: str = "songs") -> Path:
+    def files(self, name: str, toml: str, program: str = "songs", brought: tuple[str, ...] = ()) -> Path:
         app = self.room / name
         app.mkdir()
+        for each in brought:
+            (app / each).parent.mkdir(parents=True, exist_ok=True)
+            (app / each).write_text("brought")
         (app / "btrc.toml").write_text(toml)
         subprocess.run([self.writer, app, program], check=True, timeout=60)
         return app
@@ -148,6 +151,11 @@ AppFacts = {{ path = "{ROOT / 'tools/app-facts'}" }}
         self.assertEqual((len(phone), len(pad)), (3, 4))
         self.assertTrue(plist["UIApplicationSceneManifest"]["UISceneConfigurations"]["UIWindowSceneSessionRoleApplication"])
 
+    def test_an_iphone_is_told_of_the_fonts_that_an_app_brings(self):
+        brought = ("Own.otf", "help/first.txt", "help/more/Own Bold.TTF")
+        app = self.files("fonts", PLAIN + '[app]\nfiles = ["Own.otf", "help/"]\n', brought=brought)
+        self.assertEqual(plistlib.loads((app / "Info.plist").read_bytes())["UIAppFonts"], ["Files/Own.otf", "Files/help/more/Own Bold.TTF"])
+
     def test_a_program_with_a_strange_path_is_quoted(self):
         entry = self.entry(self.files("strange", FULL, '/opt/my "100%" $app/songs') / "app.desktop")
         self.assertEqual(entry["Desktop Action new-window"]["Exec"], r'"/opt/my \\"100%%\\" \\$app/songs" --new-window')
@@ -155,25 +163,36 @@ AppFacts = {{ path = "{ROOT / 'tools/app-facts'}" }}
 
 @unittest.skipUnless(sys.platform == "darwin", "makes an app from a program for macOS")
 class AppleAppTests(unittest.TestCase):
-    def test_a_bundle_has_the_finished_app_with_its_icon(self):
-        """macOS reads the icon, and the program in the app runs."""
+    def test_a_bundle_has_the_finished_app_with_its_icon_and_files(self):
+        """macOS reads the icon, knows the signature, and runs the program in the app."""
         with tempfile.TemporaryDirectory() as folder:
             room = Path(folder)
             (package := room / "songs").mkdir()
-            (package / "btrc.toml").write_text(FULL.replace("build = 7", 'build = 7\nicon = "songs.png"').replace('"Songs"\n', '"Songs"\nstdlib = ["Library.Core"]\n', 1))
-            (package / "songs.png").write_bytes(square(200))
+            (package / "btrc.toml").write_text(FULL.replace("build = 7", 'build = 7\nicon = "songs.png"\nfiles = ["Own.otf", "help/"]').replace(
+                '"Songs"\n', '"Songs"\nstdlib = ["Library.Core"]\n', 1))
+            (package / "songs.png").write_bytes(square(1024))
+            (package / "Own.otf").write_text("a font")
+            (package / "help/more").mkdir(parents=True)
+            (package / "help/more/first.txt").write_text("how to sing")
             (package / "Main.btrc").write_text('void main() {\n\tConsole.print("a song");\n}\n')
-            self.assertEqual(cli.main(["bundle", str(package), "--store", str(room / "store"), "--out", str(room / "out")]), 0)
+            bundle = ["bundle", str(package), "--store", str(room / "store"), "--identity", "-", "--out"]
+            self.assertEqual(cli.main([*bundle, str(room / "out")]), 0)
             app = room / "out/Songs & <Sounds>.app"
             plist = plistlib.loads((app / "Contents/Info.plist").read_bytes())
-            self.assertEqual((plist["CFBundleName"], plist["CFBundleSupportedPlatforms"]), ("Songs & <Sounds>", ["MacOSX"]))
+            self.assertEqual((plist["CFBundleName"], plist["CFBundleSupportedPlatforms"], plist["ATSApplicationFontsPath"]), ("Songs & <Sounds>", ["MacOSX"], "Files"))
+            brought = app / "Contents/Resources/Files"
+            self.assertEqual({str(each.relative_to(brought)): each.read_text() for each in brought.rglob("*.*")}, {"Own.otf": "a font", "help/more/first.txt": "how to sing"})
             icon = app / "Contents/Resources" / f"{plist['CFBundleIconFile']}.icns"
             seen = subprocess.run(["/usr/bin/sips", "-g", "pixelWidth", icon], capture_output=True, text=True, check=True).stdout
             self.assertIn("pixelWidth: 1024", seen)
             program = app / "Contents/MacOS" / plist["CFBundleExecutable"]
             self.assertEqual(subprocess.run([program], capture_output=True, text=True, check=True, timeout=60).stdout, "a song\n")
             files = {each["name"] for each in json.loads((room / "out/bundle.json").read_text())["outputs"]}
-            self.assertEqual(files, {str(each.relative_to(room / "out")) for each in (program, icon, app / "Contents/Info.plist")})
+            self.assertEqual(files, {str(each.relative_to(room / "out")) for each in app.rglob("*") if each.is_file()})
+            subprocess.run(["/usr/bin/codesign", "--verify", "--strict", app], check=True, timeout=60)
+            (package / "songs.png").write_bytes(square(1023))
+            self.assertNotEqual(cli.main([*bundle, str(room / "small")]), 0)
+            self.assertFalse([*(room / "small").glob("*.app")])
 
 
 if __name__ == "__main__":

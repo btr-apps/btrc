@@ -1,5 +1,6 @@
 //! AppFacts: how an app is called, and what it asks a person for.
 
+import AppFacts.AppFiles;
 import Library.Core.Data.TOML;
 import Library.System.{File, Path};
 
@@ -16,8 +17,10 @@ public class AppFacts {
 	public const i64 build;
 	/// Whether a person can open more windows of the app.
 	public const bool hasManyWindows;
-	/// The file with the picture of the app, or "" without one.
+	/// The file with the picture of the app, or "" without one. `AppIcon` reads it.
 	public const string icon;
+	/// The files that the app brings with it.
+	public const Vector<AppFile> files;
 	/// What the app asks a person for, by the words of `Asks`, and the reason for each.
 	public const Map<string, string> asks;
 	/// What it asks Android for besides, by Android's own names.
@@ -38,18 +41,20 @@ public class AppFacts {
 		self.hasManyWindows = windows != null && TOML.asBool(windows) == true;
 		string? icon = textIn(app, "icon");
 		self.icon = icon != null ? Path.join(package, icon) : "";
+		self.files = filesOf(package, textsIn(app, "files"));
 		Map<string, string> asks = {};
 		for word, reason in tableIn(app, "asks") {
 			asks[word] = TOML.asString(reason) || "";
 		}
 		self.asks = asks;
-		Vector<string> permissions = [];
-		TOMLValue? asked = tableIn(app, "android")["permissions"];
-		for each in asked != null ? TOML.asArray(asked) || [] : [] {
-			permissions.push(TOML.asString(each) || "");
-		}
-		self.androidPermissions = permissions;
+		self.androidPermissions = textsIn(tableIn(app, "android"), "permissions");
 	}
+
+	/// The fonts among the files, which most systems have to know of when the app starts.
+	public Vector<AppFile> fonts { get => self.files.filter((file) => file.isFont); }
+
+	/// The name as that of a file or a folder.
+	public string fileName { get => self.name.replace("/", "-"); }
 }
 
 Map<string, TOMLValue> tableIn(Map<string, TOMLValue> all, string name) {
@@ -60,4 +65,13 @@ Map<string, TOMLValue> tableIn(Map<string, TOMLValue> all, string name) {
 string? textIn(Map<string, TOMLValue> all, string name) {
 	TOMLValue? found = all[name];
 	return found != null ? TOML.asString(found) : null;
+}
+
+Vector<string> textsIn(Map<string, TOMLValue> all, string name) {
+	Vector<string> texts = [];
+	TOMLValue? found = all[name];
+	for each in found != null ? TOML.asArray(found) || [] : [] {
+		texts.push(TOML.asString(each) || "");
+	}
+	return texts;
 }

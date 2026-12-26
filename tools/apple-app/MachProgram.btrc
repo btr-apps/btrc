@@ -4,6 +4,9 @@ import Library.Core.Bytes.Bytes;
 import Library.System.File;
 
 const u32 MACH_64 = 0xFEEDFACF;
+/// The place with the kind of the file, and the kind of a program. A library has another one.
+const i64 FILE_KIND = 12;
+const u32 EXECUTABLE = 2;
 const i64 HEADER_BYTES = 32;
 const i64 COMMAND_COUNT = 16;
 /// The command that names the system. Its numbers are the system and the oldest version of it.
@@ -17,11 +20,13 @@ public struct MachProgram {
 	public const string oldest;
 
 	public bool isOnMac { get => self.platform == "MacOSX"; }
+	/// Whether it's for an iPhone or an iPad itself, which only take an app that is signed, and not for the simulator.
+	public bool isOnDevice { get => self.platform == "iPhoneOS"; }
 }
 
 /// Whether a file with this content is a program for one of Apple's systems.
 public bool isMachProgram(const MemoryRange<u8> data) {
-	return data.length >= HEADER_BYTES && Bytes.readU32LE(data, 0) == MACH_64;
+	return data.length >= HEADER_BYTES && Bytes.readU32LE(data, 0) == MACH_64 && Bytes.readU32LE(data, FILE_KIND) == EXECUTABLE;
 }
 
 /// Reads the head of the program in the file `path`.
