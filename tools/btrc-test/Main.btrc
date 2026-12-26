@@ -1,11 +1,10 @@
 //! btrc-test: the command `test` of `btrc-build`.
 
 import BtrcDocs.SampleRunner;
-import BtrcTest.{DeviceSuite, KeptResults, Report, Suite, TestPackage};
+import BtrcTest.{DeviceSuite, KeptResults, Report, Room, Suite, TestPackage};
 import EngineClient.{EngineClient, ProgramRun};
 import Library.Commands.{Command, CommandArguments, CommandLine};
 import Library.Core.Data.{JSON, JSONNode};
-import Library.Core.Memory.Runtime;
 import Library.Core.Time.Clock;
 import Library.System.{Env, File, Path};
 
@@ -84,7 +83,12 @@ i32 test(CommandArguments args) {
 		return testProgram(args, packages[0].folder, words) ? 0 : 1;
 	}
 	string store = engineOption("--store", Path.join(Env.getOr("HOME", Env.getOr("USERPROFILE", ".")), ".cache/btrc/store"));
-	i64 jobs = engineOption("--jobs", "").parseI64() || Runtime.cpuCount();
+	Room room = Room.now();
+	i64? asked = engineOption("--jobs", "").parseI64();
+	i64 jobs = asked || room.jobs;
+	if (asked == null && jobs < room.processors) {
+		Console.print(room.why);
+	}
 	KeptResults kept = KeptResults(store);
 	Report report = Report(showsOutput = !words.isEmpty);
 	SuiteOptions options = SuiteOptions(words, listed(args, "without"), args.text("profile"), args.flag("all", false), jobs, listed(args, "on"));
