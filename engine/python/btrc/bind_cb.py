@@ -132,8 +132,7 @@ def _given(surf: Surface, conv: Convention, mat_h, said: str, what: str, lends: 
     that away again later, if the name of the method or its header doesn't say that the caller does."""
     made = mat_h(said)
     check_bind(made is None or not lends or not made.is_ptr or made.is_synthetic or made.ownership == "unique",
-               f"{what} can't give an object of '{said}': a method or a block of Objective-C gives one of a class in "
-               "'resources' whose objects are counted")
+               f"{what} can't give an object of '{said}': only Objective-C gets one, and 'resources' has to count it")
     keeps = [made.retain] * bool(made.retain)
     if keeps and ret_ownership(fn, made, {}, conv) == "borrowed":
         keeps.append(lends)
@@ -204,7 +203,8 @@ def _emit_callback(surf: Surface, cb: dict, unit: RawUnit, called) -> list[str]:
         rt_flag=surf.part("wrapper", "trueBool" if realtime else "zeroBool"))]
 
 
-def _emit_sink(surf: Surface, kind: str, spec: dict, rules: list[dict], unit: RawUnit, called, class_above) -> list[str]:
+def _emit_sink(surf: Surface, kind: str, spec: dict, rules: list[dict], unit: RawUnit, called,
+               class_above) -> list[str]:
     """The class for objects of another language or of COM whose methods are closures of the program. What the names of
     a delegate can be stands in the convention. Its objects are also some of the module's class for the superclass."""
     cp, name, rule = lambda k: surf.part("cb", k), spec["name"], next(iter(rules), {}) if kind == "delegate" else {}

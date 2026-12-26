@@ -151,9 +151,9 @@ def materialize_conv_handle(hname: str, conv: Convention, mod: ClassifiedModule,
 
 def class_above(conv: Convention, mod: ClassifiedModule, unit: RawUnit, surf: Surface, mat_h,
                 name: str) -> HandleSpec | None:
-    """The class of the module for objects of `name`, a class of Objective-C that the manifest extends, or else for those
-    of the nearest one that `name` extends. The new class is one of it, unless other threads use its objects or the
-    program has to end each itself."""
+    """The class of the module for objects of `name`, a class of Objective-C that the manifest extends, or else for
+    those of the nearest one that `name` extends. The new class is one of it, unless other threads use its objects or
+    the program has to end each itself."""
     for raw in (f"{each} *" for each in unit.family(name)):
         rule = rule_of(conv, unit, surf, raw)
         held = mat_h(rule["name"]) if "name" in rule else mod.handles.get(br.pascal_handle(raw, rule.get("strip", "")))
