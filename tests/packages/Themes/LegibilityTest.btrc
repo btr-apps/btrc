@@ -55,7 +55,20 @@ void mustBeReadable(DrawnTheme theme, Vector<Published> published = []) {
 }
 
 @test void cupertinoCanBeRead() {
-	mustBeReadable(Cupertino());
+	mustBeReadable(Cupertino(), [
+		Published(0xFFFFFFFF, 0x0277F9FF, 4.19, "white on the blue of a control, in the light"),
+		Published(0xFFFFFFFF, 0x117DFFFF, 3.88, "white on the blue of a control, in the dark"),
+		Published(0xFFFFFFFF, 0x2E93FFFF, 3.11, "white on the blue of a control that is held, in the dark"),
+		Published(0xBFD8F7FF, 0x0064E1FF, 3.67, "the second text of a selected row, in the light"),
+		Published(0xBFD5F3FF, 0x0059D1FF, 4.18, "the second text of a selected row, in the dark"),
+		Published(0x808080FF, 0xFFFFFFFF, 3.94, "the second text and the placeholder on the window, in the light"),
+		Published(0x7C7C7CFF, 0xF8F8F8FF, 3.93, "the second text on a card, in the light"),
+		Published(0x7C7C7CFF, 0xF7F7F7FF, 3.89, "the second text on a menu, in the light"),
+		Published(0xFF393CFF, 0xFFCDCEFF, 2.52, "the red words of a button that deletes, in the light"),
+		Published(0xF01D14FF, 0x562728FF, 2.84, "the red words of a button that deletes, in the dark"),
+		Published(0x0090FFFF, 0x3F3F3FFF, 3.22, "the symbol of a selected row in the sidebar, in the dark"),
+		Published(0x0090FFFF, 0x404040FF, 3.17, "the same on the sidebar without glass"),
+	]);
 }
 
 @test void redmondCanBeRead() {

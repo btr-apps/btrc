@@ -309,10 +309,10 @@ f32 grainAt(f32x2 pixel) {
 /// `color` with up to half a step of 8 bits more or less, by pixel. Without it, a color that changes slowly gets stripes when it's rounded.
 /// What isn't opaque gets more or less alpha, because a dark shadow has no color that could get less.
 f32x4 dithered(f32x4 color, f32x2 pixel) {
-	f32 step = (grainAt(pixel) - 0.5) / 255.0;
+	f32 more = (grainAt(pixel) - 0.5) / 255.0;
 	if (color.w >= 1.0) {
-		f32x3 moved = max(color.xyz + f32x3(step), f32x3(0.0));
+		f32x3 moved = max(color.xyz + f32x3(more), f32x3(0.0));
 		return f32x4(moved.x, moved.y, moved.z, color.w);
 	}
-	return color.w <= 0.0 ? color : color * clamp(1.0 + step / color.w, 0.0, 1.0 / color.w);
+	return color.w <= 0.0 ? color : color * clamp(1.0 + more / color.w, 0.0, 1.0 / color.w);
 }
