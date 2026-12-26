@@ -15,7 +15,7 @@ public struct DrawListSize {
 	public const i64 groups = 256;
 	public const i64 looks = 2048;
 	public const i64 shapes = 32;
-	public const i64 glasses = 32;
+	public const i64 glasses = 96;
 	/// How many layers of 1,024 by 1,024 pixels the letters have.
 	public const i64 glyphLayers = 4;
 	/// How many layers of 256 by 256 pixels the pictures have.
