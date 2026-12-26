@@ -81,6 +81,7 @@
 "test_core_text.TextForC.test_text_goes_whole_to_an_interface_that_takes_its_length" = ["Core textGoesWholeToAnInterfaceThatTakesItsLength"]
 "test_core_text.TextForC.test_text_with_a_nul_is_refused_where_c_would_cut_it" = ["Core textWithANulIsRefusedWhereCWouldCutIt"]
 "test_core_text.Compressed.test_every_member_of_a_joined_gzip_file_comes_out" = ["Core everyMemberOfAJoinedGzipFileComesOut"]
+"test_core_text.RegularExpressions.test_a_search_that_is_kept_allocates_nothing" = ["Core aSearchThatIsKeptAllocatesNothing"]
 "test_core_text.RegularExpressions.test_groups_and_replacements" = ["Core groupsAndReplacements"]
 "test_core_text.Searches.test_a_search_finds_what_comparing_at_each_place_finds" = ["Core aSearchFindsWhatComparingAtEachPlaceFinds"]
 "test_core_text.Ranges.test_the_error_names_both_numbers" = ["Core theErrorNamesBothNumbers"]

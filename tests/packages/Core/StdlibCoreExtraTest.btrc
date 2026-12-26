@@ -16,6 +16,7 @@ import Library.Core.Text.Plurals;
 import Library.Core.Text.Regex;
 import Library.Core.Text.UTF8;
 import Library.Core.Text.Unicode;
+import Library.Core.Time.Clock;
 import Library.Testing.Test;
 
 @realtime i64 flatIntLookupRt(FlatIntMap m, i64 k) { return m.has(k) ? (m[k] || -1) : -1; }
@@ -240,7 +241,7 @@ class WeakListener { public Vector<i64> log; public WeakListener(Vector<i64> log
 	cycle = null; // its function has the variable that has it
 }
 
-@test void textUtf8UnicodePluralsGlobAndRegexRedos() {
+@test(timeoutMs = 5000) void textUtf8UnicodePluralsGlobAndRegexRedos() {
 	Test.prints([
 		"utf8:true:true:true:true:5:true:true", "uni:true:true:true:true:true:7:true:true:4", "plurals:true",
 		"glob:true", "regex:true:true:true:true:2:a-b-c:true:true",
@@ -311,6 +312,10 @@ class WeakListener { public Vector<i64> log; public WeakListener(Vector<i64> log
 	Regex redos = Regex.compile("a?".repeat(25) + "a".repeat(25));
 	string a25 = "a".repeat(25);
 	string a24b = "a".repeat(24) + "b";
+	// Trying each way would take 2^25 steps.
+	i64 before = Clock.monotonicMillis();
+	bool isMatched = redos.isMatch(a25) && !redos.isMatch(a24b);
+	bool isQuick = Clock.monotonicMillis() - before < 5000;
 	var mf = reHex.find("zz 0xDEADBEEF!");
-	Console.print(f"regex:{re1.isMatch("abc123")}:{re1.isMatch("xyz bar")}:{!re1.isMatch("NOPE")}:{mf != null && mf.text == "0"}:{reHex.findAll("g 1a f9 z").length}:{reWs.replaceAll("a   b\tc", "-")}:{redos.isMatch(a25)}:{!redos.isMatch(a24b)}");
+	Console.print(f"regex:{re1.isMatch("abc123")}:{re1.isMatch("xyz bar")}:{!re1.isMatch("NOPE")}:{mf != null && mf.text == "0"}:{reHex.findAll("g 1a f9 z").length}:{reWs.replaceAll("a   b\tc", "-")}:{isMatched}:{isQuick}");
 }

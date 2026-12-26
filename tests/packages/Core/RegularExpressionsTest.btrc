@@ -1,7 +1,67 @@
 //! Moved from test_core_text.RegularExpressions.
 
+import Library.Core.Concurrency.Task;
+import Library.Core.Memory.Runtime;
 import Library.Core.Text.Regex;
 import Library.Testing.Test;
+
+class Patterns {
+	static Regex Pair = Regex.compile("(\\w+)=(\\d+)?");
+}
+
+const string LINE = "é: size=42, name=, =, last=7";
+
+/// The sum of the places of all matches and their second groups.
+i64 places(RegexSearch pair, i64 rounds) {
+	i64 sum = 0;
+	for (i64 i = 0; i < rounds; i += 1) {
+		for (bool isFound = pair.find(LINE); isFound; isFound = pair.findNext()) {
+			(i64, i64)? number = pair.groupSpan(2);
+			sum += pair.start * 100 + pair.end;
+			if (number != null) {
+				var (from, to) = number;
+				sum += (from * 100 + to) * 10000;
+			}
+		}
+	}
+	return sum;
+}
+
+@test void aSearchThatIsKeptAllocatesNothing() {
+	Test.prints([
+		"0 37404058 true", "true false true true name true", "true last=7 name= false false",
+		"the last search found no match", "true", "true", "true", "true", "[^a-y]: 3 4 6 7 8 9 10", "é: 4",
+		"x*: 0 1 2 3 4 6 7 8 9 10 11", "$: 11", "\\bz: 9", "\\D9: 6", ".: 0 1 2 3 4 7 8 9 10",
+	]);
+	RegexSearch pair = RegexSearch(Patterns.Pair);
+	i64 first = places(pair, 1);
+	i64 before = Runtime.allocationCount();
+	i64 more = places(pair, 100);
+	Console.print(f"{Runtime.allocationCount() - before} {first} {more == first * 100}");
+	Console.print(f"{pair.isMatch(LINE)} {pair.findNext()} {pair.group(0) == null} {pair.find(LINE, 13)} {pair.group(1) || ""} {pair.group(2) == null}");
+	RegexMatch kept = pair.match();
+	Console.print(f"{pair.findNext()} {pair.group(0) || ""} {kept.text} {pair.findNext()} {pair.find(LINE, 100)}");
+	try {
+		Console.print(pair.start);
+	} catch (StateError error) {
+		Console.print(error.message());
+	}
+	Vector<Task<i64>> tasks = [];
+	for (i64 i = 0; i < 4; i += 1) {
+		tasks.push(spawn(() => places(RegexSearch(Patterns.Pair), 1000)));
+	}
+	for task in tasks {
+		Console.print(task.join() == first * 1000);
+	}
+	// What a match can start with, and where a match can take nothing.
+	for pattern in ["[^a-y]", "é", "x*", "$", "\\bz", "\\D9", "."] {
+		string places = "";
+		for match in Regex.compile(pattern).findAll("abc é\n9 zz") {
+			places = f"{places} {match.start}";
+		}
+		Console.print(f"{pattern}:{places}");
+	}
+}
 
 @test void groupsAndReplacements() {
 	Test.prints([
