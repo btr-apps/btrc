@@ -132,7 +132,7 @@ void main() {
 }
 """
 
-THEMED = """import Library.Commands.{Command, Commands};
+THEMED = """import Library.Commands.{Command, Commands, Parameter};
 import Library.Core.Reactive.State;
 import Library.Image.Color;
 import Library.UI.{Theme, ThemeCatalog};
@@ -145,14 +145,14 @@ Theme warm() {
 
 void main() {
 	State<bool> isWarm = State(true);
-	State<i64> chosen = State(0);
 	State<f64> loud = State(0.5);
 	State<string> name = State("name");
 	UI.run((commands) => {
 		Command other = commands.action("other", "Other Look", () => { isWarm.value = !isWarm.value; });
+		Choice kind = commands.choice("kind", "Kind", ["One", "Two"]);
 		return [UI.window("Themed", 420, 420).body(UI.column([
 			UI.label("Title").font(Font.LargeTitle), UI.label("plain"), UI.label("a link").color(Ink.Accent), UI.button(other),
-			UI.segmented(["One", "Two"], chosen), UI.slider(loud, 0.0, 1.0), UI.textField(name, "Name"),
+			UI.picker(kind, PickerStyle.Segments), UI.slider(loud, 0.0, 1.0), UI.textField(name, "Name"),
 			UI.canvas((canvas) => { canvas.fill(canvas.bounds, Ink.Accent); }).size(40.0, 40.0),
 		]))];
 	}, theme = isWarm.value ? warm() : null);
