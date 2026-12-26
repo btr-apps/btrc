@@ -125,9 +125,9 @@ class Program(Embedded, EffectQueries, Stages):
     def resolve_lines(self, path: str, decls: list[tuple[str, int]], made: list[dict]):
         """Resolves a declaration's own markers. `\x00N<tok>\x00` is the number of the line that the token is on.
         After `\x00L<tok>\x00` each line of code gets the target's directive for that line, up to the next
-        such marker, since the target's compiler counts on by itself. What is between a function's head, which
-        isn't indented, and its first marker has the line 0, which a debugger passes. What has no marker, and what
-        comes behind a blank line, isn't the program's: it is on the first line of a file `runtime`."""
+        such marker, since the target's compiler counts on by itself. What has no marker, such as a function's head
+        with the target's own first steps, and what comes behind a blank line isn't the program's: it is on the first
+        line of a file `runtime`. So a debugger that enters a function stops at its first statement."""
         if not any(LINE_MARKER.search(each["definition"]) for each in made):
             return made
         [parsed] = yield [("parse", path)]
@@ -144,10 +144,7 @@ class Program(Embedded, EffectQueries, Stages):
                 else:
                     lines += [directive] * bool(directive and text.strip()) + [
                         LINE_MARKER.sub(lambda m: str(place(*key, int(m[2]))[0]), text)]
-                    if not text.strip():
-                        directive = runtime
-                    elif directive != runtime and not text[0].isspace():
-                        directive = tpl.replace("{line}", "0")
+                    directive = directive if text.strip() else runtime
             resolved.append({**each, "definition": "\n".join(lines)})
         return resolved
 
