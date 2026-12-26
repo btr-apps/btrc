@@ -51,7 +51,7 @@ sdk-header = [
 	"CoreGraphics/CGDataProvider.h", "CoreGraphics/CGImage.h", "CoreGraphics/CGContext.h", "CoreGraphics/CGBitmapContext.h",
 	"Foundation/NSObjCRuntime.h", "Foundation/NSScriptClassDescription.h", "Foundation/NSString.h", "Foundation/NSURL.h",
 	"Foundation/NSArray.h", "Foundation/NSData.h", "Foundation/NSDate.h", "Foundation/NSDictionary.h", "Foundation/NSValue.h",
-	"Foundation/NSNull.h", "Foundation/NSAttributedString.h", "CoreText/CTLine.h", "CoreText/CTStringAttributes.h",
+	"Foundation/NSNull.h", "Foundation/NSNotification.h", "Foundation/NSAttributedString.h", "CoreText/CTLine.h", "CoreText/CTStringAttributes.h",
 	"Foundation/NSGeometry.h",
 	"AppKit/NSGraphics.h", "AppKit/NSAppearance.h", "AppKit/NSApplication.h",
 	"AppKit/NSWindow.h", "AppKit/NSResponder.h", "AppKit/NSViewController.h",
@@ -135,7 +135,9 @@ symbols = [
 	"NSScrollView.documentVisibleRect", "NSScrollView.reflectScrolledClipView:",
 	"NSScrollView.setHasVerticalScroller:", "NSScrollView.setHasHorizontalScroller:", "NSScrollView.setAutohidesScrollers:",
 	"NSScrollView.setDrawsBackground:",
-	"NSScreen.mainScreen", "NSScreen.backingScaleFactor", "NSScreen.maximumFramesPerSecond",
+	"NSScreen.mainScreen", "NSScreen.backingScaleFactor", "NSScreen.minimumRefreshInterval", "NSWindow.screen", "NSWindow.setDelegate:",
+	"NSNotificationCenter.defaultCenter", "NSNotificationCenter.addObserver:selector:name:object:",
+	"NSNotificationCenter.removeObserver:", "NSApplicationDidChangeScreenParametersNotification",
 	"CALayer.setCornerRadius:", "CALayer.setBackgroundColor:", "CALayer.setBorderColor:", "CALayer.setBorderWidth:",
 	"CALayer.layer", "CALayer.setDelegate:", "CALayer.setActions:", "CALayer.setNeedsDisplay", "CALayer.setNeedsDisplayOnBoundsChange:",
 	"CALayer.setContents:", "CALayer.setContentsScale:", "CALayer.contentsScale", "CALayer.contentsAreFlipped", "CALayer.bounds",
@@ -195,6 +197,9 @@ class_createInstance = { result = "nullable_handle:NSView" }
 "NSSavePanel.beginSheetModalForWindow:completionHandler:" = { parameters = { handler = "callback_fn:UIPanelAnswer" } }
 "NSMenu.setDelegate:" = { parameters = { delegate = "nullable_handle:UIMenuOpening" } }
 "NSTextField.setDelegate:" = { parameters = { delegate = "nullable_handle:UIFieldEvents" } }
+"NSWindow.setDelegate:" = { parameters = { delegate = "nullable_handle:UIWindowEvents" } }
+"NSNotificationCenter.addObserver:selector:name:object:" = { parameters = { observer = "handle:UIWindowEvents", anObject = "nullable_handle:NSView" } }
+"NSNotificationCenter.removeObserver:" = { parameters = { observer = "handle:UIWindowEvents" } }
 CTLineGetTypographicBounds = { parameters = { ascent = "out", descent = "out", leading = "out" } }
 "CALayer.setDelegate:" = { parameters = { delegate = "nullable_handle:UICanvasPainter" } }
 "CALayer.setContents:" = { parameters = { contents = "nullable_handle:CGImage" } }
@@ -296,6 +301,29 @@ methods = [
 		{ name = "notification", c-type = "uintptr_t", type = "u64" },
 	] },
 	{ name = "onEnded", selector = "controlTextDidEndEditing:", c-result = "void", result = "void", encoding = "v@:@", params = [
+		{ name = "notification", c-type = "uintptr_t", type = "u64" },
+	] },
+]
+
+# AppKit calls all four on the main thread: the window has another size, is on another display, that has another scale, and the
+# settings of the displays are others. While a person pulls at the edge of a window, only these are called.
+[[native.bindings.delegates]]
+name = "UIWindowEvents"
+objc-name = "BtrcUiWindowEvents"
+thread = "ui"
+super = "NSObject"
+protocols = ["NSWindowDelegate"]
+methods = [
+	{ name = "onResized", selector = "windowDidResize:", c-result = "void", result = "void", encoding = "v@:@", params = [
+		{ name = "notification", c-type = "uintptr_t", type = "u64" },
+	] },
+	{ name = "onMoved", selector = "windowDidChangeScreen:", c-result = "void", result = "void", encoding = "v@:@", params = [
+		{ name = "notification", c-type = "uintptr_t", type = "u64" },
+	] },
+	{ name = "onScaled", selector = "windowDidChangeBackingProperties:", c-result = "void", result = "void", encoding = "v@:@", params = [
+		{ name = "notification", c-type = "uintptr_t", type = "u64" },
+	] },
+	{ name = "onDisplaysSet", selector = "onDisplaysSet:", c-result = "void", result = "void", encoding = "v@:@", params = [
 		{ name = "notification", c-type = "uintptr_t", type = "u64" },
 	] },
 ]

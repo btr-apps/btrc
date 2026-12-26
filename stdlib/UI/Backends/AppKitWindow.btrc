@@ -1,6 +1,6 @@
 //! AppKitWindow: a window of macOS that an `AppKitBackend` fills, and what the main display can do.
 
-import Library.Geometry.Point;
+import Library.Geometry.{Point, Rect};
 import Library.System.Env;
 import Library.UI.Backends.AppKitControls;
 import Library.UI.FrameBuffer;
@@ -24,10 +24,20 @@ public (f64, f64?) queryMainDisplayMetrics() {
 		return (1.0, null);
 	}
 	f64 scale = NSScreen_backingScaleFactor(screen);
-	i64 fps = NSScreen_maximumFramesPerSecond(screen);
-	f64 validScale = Math.isFinite(scale) && scale > 0.0 ? scale : 1.0;
-	f64? refreshHz = fps > 0 ? f64(fps) : null;
-	return (validScale, refreshHz);
+	return (Math.isFinite(scale) && scale > 0.0 ? scale : 1.0, refreshRateOf(screen));
+}
+
+/// How many pictures a second `screen` shows at most, or null if it doesn't say.
+f64? refreshRateOf(NSScreen screen) {
+	f64 period = NSScreen_minimumRefreshInterval(screen);
+	return Math.isFinite(period) && period > 0.0 ? 1.0 / period : null;
+}
+
+/// Calls `changed` from AppKit, which can't take an error.
+@noThrow void quietly(@ui Function<void()> changed) {
+	try {
+		changed();
+	} catch (IError ignored) {}
 }
 
 /// Owned macOS `NSWindow` + `HostViewController` + flipped root `NSView` (`@closes`, idempotent destructor).
@@ -37,6 +47,7 @@ public class AppKitWindow {
 	/// The view that holds all others.
 	NSView? rootView;
 	private bool bgMode;
+	private UIWindowEvents? events = null;
 	public bool isClosed { get; private set; } = false;
 
 	private AppKitWindow(NSView window, @closes HostViewController controller, NSView rootView, bool backgroundMode) {
@@ -92,6 +103,56 @@ public class AppKitWindow {
 			}
 			return NSWindow_backingScaleFactor(w);
 		}
+	}
+
+	/// How many pictures a second the display shows that the window is on, or null while it's on none.
+	public f64? refreshRateHz {
+		get {
+			NSView? w = self.win;
+			NSScreen? screen = w != null ? NSWindow_screen(w) : null;
+			return screen != null ? refreshRateOf(screen) : null;
+		}
+	}
+
+	/// The size of its content.
+	Size contentSize {
+		get {
+			NSView? root = self.rootView;
+			CGSize size = root != null ? NSView_frame(root).size : CGSize(0.0, 0.0);
+			return Size(size.width, size.height);
+		}
+	}
+
+	/// Calls `changed` when the window has another size, or its display another scale or rate. Null ends that.
+	void follow(@ui Function<void()>? changed) {
+		UIWindowEvents? before = self.events;
+		self.events = null;
+		NSView? w = self.win;
+		if (before != null) {
+			try {
+				if (w != null) {
+					NSWindow_setDelegate(w, null);
+				}
+				NSNotificationCenter_removeObserver(NSNotificationCenter_defaultCenter(), before);
+			} finally {
+				before.close();
+			}
+		}
+		if (changed == null || w == null) {
+			return;
+		}
+		UIWindowEvents events = UIWindowEvents((u64 _resized) => {
+			quietly(changed);
+		}, (u64 _moved) => {
+			quietly(changed);
+		}, (u64 _scaled) => {
+			quietly(changed);
+		}, (u64 _set) => {
+			quietly(changed);
+		});
+		self.events = events;
+		NSWindow_setDelegate(w, events);
+		NSNotificationCenter_addObserver_selector_name_object(NSNotificationCenter_defaultCenter(), events, sel_registerName("onDisplaysSet:"), NSApplicationDidChangeScreenParametersNotification(), null);
 	}
 
 	/// The number by which AppKit's events name the window.
@@ -203,6 +264,9 @@ public class AppKitWindow {
 			return;
 		}
 		self.isClosed = true;
+		try {
+			self.follow(null);
+		} catch (IError ignored) {}
 		NSView? w = self.win;
 		self.win = null;
 		self.rootView = null;

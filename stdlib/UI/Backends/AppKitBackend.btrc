@@ -16,6 +16,7 @@ import Library.UI.Backends.AppKitControls;
 import Library.UI.Backends.{AppKitDrawing, AppKitInput, AppKitPeers, AppKitWake, AppKitWindow, UIBackend};
 import Library.UI.ControlCatalog;
 import Library.UI.FrameBuffer;
+import Library.UI.Inspection;
 import Library.UI.RawAppKit;
 import Library.UI.Services.Menu;
 import Library.UI.ThemeCatalog;
@@ -49,6 +50,8 @@ public class AppKitBackend implements IUIBackend, IFrameCapture {
 	/// The colors that canvases draw with.
 	private const InkColors inks;
 	f64? scaleOverride = null;
+	/// Whether the window gets a size from the session now.
+	private bool isResizing = false;
 	NSString runLoopDefaultModeStr;
 	public i64 batchArrangeDepth { get; private set; } = 0;
 	public i64 directFrameWriteCount { get; private set; } = 0;
@@ -74,9 +77,14 @@ public class AppKitBackend implements IUIBackend, IFrameCapture {
 	/// Attaches or detaches a caller-owned `AppKitWindow` for root view, title, theme, and capture sync.
 	public void attachWindow(AppKitWindow? window) {
 		self.ensureOpen();
+		self.hostWindow?.follow(null);
 		self.hostWindow = window;
 		if (window != null && !window.isClosed) {
 			window.setThemeMode(self.themeMode);
+			window.follow(() => {
+				@weak(self)?.followWindow();
+			});
+			self.followDisplay();
 		}
 	}
 
@@ -87,6 +95,38 @@ public class AppKitBackend implements IUIBackend, IFrameCapture {
 		self.session = session;
 		if (session != null) {
 			session.gestures.doubleClickNanos = i64(NSEvent_doubleClickInterval() * NANOS_IN_A_SECOND);
+		}
+		self.followDisplay();
+	}
+
+	/// Shows the window's content in its size and for its display now. AppKit calls this also while a person pulls at the edge of the
+	/// window, when no other frame is drawn.
+	private void followWindow() {
+		self.followDisplay();
+		AppKitWindow? window = self.hostWindow;
+		UISession? session = self.session;
+		if (session == null || session.isClosed || window == null || window.isClosed || self.isResizing) {
+			return;
+		}
+		Size size = window.contentSize;
+		if (size.width != session.viewportW || size.height != session.viewportH) {
+			session.dispatchEvent(UISyntheticEvent.Resize(size.width, size.height));
+		}
+	}
+
+	/// Gives the session the refresh rate and the scale of the display that the window is on. A scale that somebody has set stays.
+	private void followDisplay() {
+		AppKitWindow? window = self.hostWindow;
+		UISession? session = self.session;
+		if (self.isClosed || session == null || session.isClosed || window == null || window.isClosed) {
+			return;
+		}
+		f64? rate = window.refreshRateHz;
+		if (rate != null && rate != session.displayRefreshHz) {
+			session.dispatchEvent(UISyntheticEvent.SetRefreshRate(rate));
+		}
+		if (self.scaleOverride == null && self.backingScale != session.backingScale) {
+			session.dispatchEvent(UISyntheticEvent.SetScale(self.backingScale));
 		}
 	}
 
@@ -257,7 +297,12 @@ public class AppKitBackend implements IUIBackend, IFrameCapture {
 		}
 		AppKitWindow? hw = self.hostWindow;
 		if (hw != null && !hw.isClosed) {
-			hw.setContentSize(width, height);
+			self.isResizing = true;
+			try {
+				hw.setContentSize(width, height);
+			} finally {
+				self.isResizing = false;
+			}
 			NSView? hwRoot = hw.rootView;
 			if (hwRoot != null) {
 				self.applyFrame(hwRoot, 0.0, 0.0, width, height);
@@ -276,13 +321,25 @@ public class AppKitBackend implements IUIBackend, IFrameCapture {
 		}
 	}
 
-	/// Sets an explicit backing scale factor override used by `captureFrame()`.
+	/// Shows and captures the window's content for `scale` pixels a point. Unless it's the scale of the window's display, it stays when
+	/// the window moves to another one.
 	public void setBackingScale(f64 scale) {
 		self.ensureOpen();
 		if (!Math.isFinite(scale) || scale <= 0.0 || scale > UI_MAX_BACKING_SCALE) {
 			throw InvalidArgumentError(f"AppKitBackend backingScale must be in (0, {UI_MAX_BACKING_SCALE}]");
 		}
-		self.scaleOverride = scale;
+		self.scaleOverride = null;
+		self.scaleOverride = scale == self.backingScale ? null : scale;
+		// AppKit does the same for its own controls.
+		for (i64 slot = 0; slot < self.peers.slotCount; slot += 1) {
+			Handle<View> node = self.peers.handleAt(slot);
+			NodePeer? peer = node.isNone ? null : self.peers[node];
+			PictureLayer? picture = peer.picture;
+			if (peer != null && picture != null) {
+				picture.place(self.rectOf(node).size || Size(), scale);
+				peer.canvas?.setScale(scale);
+			}
+		}
 	}
 
 	/// The view of `handle`. With a `kind`, only if it is one of that kind.
@@ -852,6 +909,9 @@ public class AppKitBackend implements IUIBackend, IFrameCapture {
 			self.peers.clear();
 			self.places.clear();
 			self.scrollers.clear();
+		} catch (IError ignored) {}
+		try {
+			self.hostWindow?.follow(null);
 		} catch (IError ignored) {}
 		self.hostWindow = null;
 		self.session = null;

@@ -5,6 +5,7 @@ import Library.Core.Memory.Runtime;
 import Library.Commands.{Command, Commands};
 import Library.Core.Collections.Handle;
 import Library.Core.Concurrency.{JobQueue, MainQueue};
+
 import Library.Core.Text.ConsoleOutput;
 import Library.Core.Time.Clock;
 import Library.Geometry.{Point, Rect};
@@ -16,9 +17,7 @@ import Library.UI.Inspection;
 import Library.UI.Motion.Animator;
 import Library.UI.FrameBuffer;
 import Library.UI.ThemeCatalog;
-import Library.UI.Tree.ControlHost;
-import Library.UI.Tree.FocusScopes;
-import Library.UI.Tree.ViewTree;
+import Library.UI.Tree.{ControlHost, Display, FocusScopes, ViewTree};
 import Library.UI.View.Dialog;
 import Library.UI.View.View;
 import Library.UI.Virtual.ViewportMode;
@@ -50,8 +49,8 @@ public class UISession implements IUIDriverTarget, IFrameCapture {
 	public const Animator animator;
 	f64 viewportW;
 	f64 viewportH;
-	public f64 displayRefreshHz { get; private set; }
-	public f64 backingScale { get; private set; }
+	/// The display that the window is on.
+	public const Display display;
 	public ThemeMode themeMode { get; private set; }
 	public const bool isAppleShortcuts;
 	public bool isClosed { get; private set; } = false;
@@ -84,8 +83,7 @@ public class UISession implements IUIDriverTarget, IFrameCapture {
 		self.animator = Animator();
 		self.viewportW = width;
 		self.viewportH = height;
-		self.displayRefreshHz = displayRefreshHz;
-		self.backingScale = backingScale;
+		self.display = Display(displayRefreshHz, backingScale);
 		self.themeMode = theme;
 		self.isAppleShortcuts = isApple;
 		host.commands = self.commands;
@@ -101,6 +99,12 @@ public class UISession implements IUIDriverTarget, IFrameCapture {
 			return @weak(self).host.hasDialog == true;
 		};
 	}
+
+	/// How many pictures a second the display shows that the window is on.
+	public f64 displayRefreshHz { get => self.display.refreshHz; }
+
+	/// How many pixels it has for each point.
+	public f64 backingScale { get => self.display.scale; }
 
 	/// Creates a deterministic headless `DrawnUIBackend` session with explicit hardware/test `displayRefreshHz`.
 	public static UISession headless(i64 width, i64 height, f64 displayRefreshHz, ThemeMode theme = ThemeMode.Dark, f64 backingScale = 1.0, i64 initialCapacity = 128, bool isApple = false) {
@@ -164,7 +168,7 @@ public class UISession implements IUIDriverTarget, IFrameCapture {
 		draw();
 		if (!self.hasThreads) {
 			// A frame that took too long has missed its refresh, and the time until the one after that is free.
-			i64 period = i64(NANOS_PER_SECOND / self.displayRefreshHz);
+			i64 period = i64(NANOS_PER_SECOND / self.display.rate.peek());
 			i64 missed = period > 0 ? (Clock.monotonicNanos() - begin) / period : 0;
 			self.runJobs(begin + (missed + 1) * period);
 		}
@@ -563,9 +567,15 @@ public class UISession implements IUIDriverTarget, IFrameCapture {
 					return false;
 				}
 				self.backend.setBackingScale(backingScale);
-				self.backingScale = backingScale;
+				self.display.pixels.value = backingScale;
 				self.host.backingScale = backingScale;
 				self.host.syncFrame(self.viewportW, self.viewportH);
+				return true;
+			case UISyntheticEvent.SetRefreshRate(hertz):
+				if (!Math.isFinite(hertz) || hertz <= 0.0) {
+					return false;
+				}
+				self.display.rate.value = hertz;
 				return true;
 		}
 	}

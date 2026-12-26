@@ -213,6 +213,11 @@ void main() {
 		session.sync();
 	});
 
+	compare("a picture and a line on another display", () => UI.canvas((canvas) => {
+		canvas.picture(picture, Rect(4.0, 4.0, 60.0, 30.0));
+		canvas.line(Point(0.0, 50.0), Point(96.0, 50.0), Ink.Accent, 5.0);
+	}), (session) => { session.dispatchEvent(UISyntheticEvent.SetScale(3.0)); });
+
 	State<string> word = State("LLL");
 	onAppKit("text", UI.canvas((canvas) => { canvas.text(word.value, Rect(4.0, 10.0, 60.0, 40.0), Ink.TextPrimary, Font.LargeTitle); }), (session) => {
 		FrameBuffer frame = FrameBuffer();
@@ -300,7 +305,8 @@ class Painting(test_stdlib_ui.UiProgram):
         self.assertEqual(self._run_ui_prog(APPKIT), [
             # A drawing makes one object, that of the binding for the context which Core Animation gives.
             f"{name}: 0 wrong, most compared true" for name in (
-                "shapes", "ImageFit.Fit", "ImageFit.Fill", "ImageFit.Stretch", "ImageFit.Pixels", "another picture, and a wider view")
+                "shapes", "ImageFit.Fit", "ImageFit.Fill", "ImageFit.Stretch", "ImageFit.Pixels", "another picture, and a wider view",
+                "a picture and a line on another display")
         ] + ["text: upright true, above 0, below 0", "no text: 0", "a line that moves: 1 allocations, true"])
 
 

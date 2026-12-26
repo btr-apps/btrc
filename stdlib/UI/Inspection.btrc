@@ -167,6 +167,8 @@ public enum UISyntheticEvent {
 	SetTheme(ThemeMode mode),
 	/// Update display backing scale factor.
 	SetScale(f64 backingScale),
+	/// The window is on a display that shows `hertz` pictures a second.
+	SetRefreshRate(f64 hertz),
 }
 
 /// Unified in-process driver target consumed by `Library.Testing.UI` (`UIDriver`, `UIMonkey`, `LayoutAudit`).
