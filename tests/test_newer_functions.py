@@ -148,7 +148,8 @@ class NewerFunctions(unittest.TestCase):
             return self.said(package, "android")
 
         with mock.patch.dict(os.environ, {"SDKROOT": str(sdk)}):
-            self.assertEqual([], said("new", "ints", "echoBytes", "getAction"))  # an SDK without the file says nothing
+            [error] = said("new", "ints")
+            self.assertIn("there's no data/api-versions.xml beside 'android.jar', and it says what an older system hasn't", error)
             (sdk / "data" / "api-versions.xml").write_text(VERSIONS)
             self.assertEqual([], said("new", "ints"))
             for name, version in (("echoBytes", 97), ("getAction", 98)):

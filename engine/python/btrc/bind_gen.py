@@ -138,11 +138,8 @@ def resolve_inputs(root: str, entry: dict, loaded, target: str = "") -> tuple[
                 wrong.append(f"sdk-jar '{name}' escapes SDKROOT")
             else:
                 files += [(name, True, path) for path in locate(name, f"cannot locate sdk-jar '{name}'", sdk)]
-                for path in (str(real.parent / each) for each in conv.syntax.get("java_versions", ())):
-                    if os.path.isfile(path):
-                        files.append((name, True, path))
-                    else:
-                        absent.append(path)
+                files += [(name, True, path) for each in conv.syntax.get("java_versions", ()) for path in locate(
+                    each, f"there's no {each} beside '{name}', and it says what an older system hasn't", real.parent)]
     return files, convs, absent, [f"{entry['module']}: {why}" for why in wrong], other if other != target else ""
 
 
