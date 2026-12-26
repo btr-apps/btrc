@@ -144,13 +144,12 @@ class AndroidWindow {
 		}
 	}
 
-	/// Shows the title that `tree` has for the window, whose top node is `node`. Returns how many pixels at each edge are covered then, with
-	/// the title, or null until Android has said it.
-	Insets? showTitle(ViewTree tree, Handle<View> node) {
-		Insets? covered = self.covered;
+	/// Shows the title that `tree` has for the window, whose top node is `node`, below what the system covers. Returns how many pixels it
+	/// takes there.
+	f64 showTitle(ViewTree tree, Handle<View> node, Insets covered) {
 		AndroidTitleBar? title = self.title;
-		if (covered == null || title == null) {
-			return covered;
+		if (title == null) {
+			return 0.0;
 		}
 		string text = tree.titleOf(node);
 		title.show(text, titleBarOf(tree, node), self.pixels, covered);
@@ -159,7 +158,7 @@ class AndroidWindow {
 			self.named = text;
 			Activity_setTitle(self.activity, text);
 		}
-		return Insets(covered.left, covered.top + title.room, covered.right, covered.bottom);
+		return title.room;
 	}
 
 	Context context { get => contextOf(self.window); }

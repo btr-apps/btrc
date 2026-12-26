@@ -48,7 +48,7 @@ class OnAndroid:
         self.assertEqual(self.said.get("keyboard"), "true for 'Name'", self.done.output)
 
     def test_talkback_reads_from_the_top_to_the_bottom(self):
-        self.assertEqual(self.said.get("order"), "Output Device, Speakers, Volume, Name, Studio, Start Muted, Reset Sound, Row 1, Row 2, Row 3, Row 4, Row 5",
+        self.assertEqual(self.said.get("order"), "Controls, Output Device, Speakers, Volume, Name, Studio, Start Muted, Reset Sound, Row 1, Row 2, Row 3, Row 4",
                          self.done.output)
 
     def test_a_long_list_has_only_the_rows_in_the_window(self):
@@ -89,7 +89,7 @@ class OnAndroid:
             "cover: fades", "behind: pressed",
             "sheet: open, its list is at the top", "a pull up: open, its list has scrolled",
             "a pull down: open, its list is at the top", "a pull down at the top: closed",
-            "spoken: Behind, Open, Gain" + self.gain[0] + ", Expand Upper, Upper", "slider: Gain" + self.gain[1],
+            "spoken: Touches, Behind, Open, Gain" + self.gain[0] + ", Expand Upper, Upper", "slider: Gain" + self.gain[1],
             "branch: opened, 1 open", "branch: closed, 0 open",
         ], done.output)
 
@@ -99,6 +99,15 @@ class OnAndroid:
             "keys: 'onea' and 'twob'",
             # An arrow is a hundredth, and a page is a tenth.
             "slider: 62", "button: pressed at 51", "button: pressed at 52"], done.output)
+
+    def test_the_title_is_large_until_a_person_scrolls(self):
+        done = run_on(self.name, self.apk, ["title"], timeout=120)
+        self.assertEqual(re.findall(r"^> (.*)", done.output, re.MULTILINE), [
+            # The large title and the one in the bar, of which a person sees only one.
+            "at rest: 'Songs' 1 and 0, the first row begins below it, Songs is read first",
+            "scrolled: 'Songs' 0 and 1, the first row begins behind it, Songs is read first",
+            "renamed: 'Albums' 0 and 1, the first row begins behind it, Albums is read first",
+            "back at the top: 'Albums' 1 and 0, the first row begins below it, Albums is read first"], done.output)
 
     def test_it_ends_without_an_error(self):
         self.assertEqual(self.done.exit, 0, self.done.output)

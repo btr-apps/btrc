@@ -422,11 +422,17 @@ Window touches(Commands commands) {
 /// A list below the title of its window, which has another name once the list is scrolled.
 Window titled() {
 	State<string> name = State("Songs");
-	StateList<string> rows = StateList<string>(Vector<string>.filled(1000, "Row"));
+	Vector<string> names = [];
+	for (i64 i = 0; i < 1000; i += 1) {
+		names.push(f"Row {i + 1}");
+	}
+	StateList<string> rows = StateList<string>(names);
 	@ui Function<void(Activity, string)> say = (activity, done) => {
 		Finger finger = Finger(activity);
-		Vector<string> spoken = finger.spoken();
-		Console.print(f"> {done}: '{name.peek()}' {finger.opacitiesOf(name.peek())}, the first row begins {finger.textsWith("Row")[0].top > finger.bottomOf(name.peek()) ? "below" : "behind"} it, {spoken.length > 0 ? spoken[0] : "nothing"} is read first");
+		string title = name.peek();
+		string seen = string.join(finger.opacitiesOf(title).map((opacity) => f"{opacity}"), " and ");
+		string place = finger.textsWith("Row")[0].top > finger.bottomOf(title) ? "below" : "behind";
+		Console.print(f"> {done}: '{title}' {seen}, the first row begins {place} it, {finger.spoken()[0]} is read first");
 	};
 	MainThread.keep(Steps([
 		(activity) => {
