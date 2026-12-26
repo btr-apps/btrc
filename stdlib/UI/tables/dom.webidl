@@ -3,7 +3,6 @@
 
 callback EventListener = undefined (Event event);
 callback FrameRequestCallback = undefined (double time);
-callback JobListener = undefined (Event event);
 callback TextCallback = undefined (DOMString text);
 
 [Exposed=Window]
@@ -51,16 +50,17 @@ interface CSSStyleDeclaration {
   DOMString getPropertyValue(DOMString property);
 };
 
-[Exposed=Window]
+[Exposed=*]
 interface MessageChannel {
   constructor();
   readonly attribute MessagePort port1;
   readonly attribute MessagePort port2;
 };
 
-[Exposed=Window]
+[Exposed=*]
 interface MessagePort {
-  attribute JobListener onmessage;
+  undefined start();
+  undefined addEventListener(DOMString type, EventListener callback, boolean capture);
   undefined postMessage(long message);
 };
 
@@ -140,6 +140,7 @@ interface Document {
   readonly attribute Element body;
   readonly attribute Element? activeElement;
   attribute DOMString title;
+  readonly attribute boolean hidden;
   Element createElement(DOMString localName);
   boolean hasFocus();
 };

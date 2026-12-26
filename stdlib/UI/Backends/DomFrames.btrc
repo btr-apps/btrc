@@ -10,6 +10,8 @@ const f64 SAME_PERIOD = 0.2;
 /// A rate that differs by less than this part is the same one.
 const f64 SAME_RATE = 0.02;
 const string REFRESH = "refresh";
+/// How many milliseconds the jobs of the start get at a time.
+const f64 PERIOD_BEFORE_MEASURING = 4.0;
 
 /// Asks the browser for one refresh at a time. A browser doesn't say how many there are a second, so this measures it: at the
 /// start with a few refreshes that show nothing, and then with every two pictures that follow each other.
@@ -22,9 +24,12 @@ class DomFrames {
 	private const Element target = EventTarget_constructor();
 	private const Event refresh = Event_constructor(REFRESH);
 	private Vector<f64> periods = [];
+	private Vector<f64> sorted = [];
 	private i64 place = 0;
 	/// The time of the last refresh, or a negative one if the one before the next wasn't asked for.
 	private f64 last = -1.0;
+	/// The time of the last refresh that this knows of.
+	private f64 known = 0.0;
 	/// When a person sees the picture that is made now, in nanoseconds.
 	private i64 seenAt = 0;
 	private bool isAsked = false;
@@ -32,8 +37,6 @@ class DomFrames {
 	private bool isClosed = false;
 	/// How many pictures the display shows a second, or 0 while that isn't known.
 	f64 rate { get; private set; } = 0.0;
-	/// When the next refresh comes, in milliseconds on the clock of the page, if one was asked for.
-	f64 next { get => self.last + self.period; }
 
 	/// Calls `refreshed` for each refresh that was asked for, with the time in nanoseconds at which a person sees its picture, and
 	/// `measured` with another rate.
@@ -45,7 +48,9 @@ class DomFrames {
 		self.shown = OnTask((_event) => {
 			i64? seenAt = @weak(self).seenAt;
 			if (seenAt != null) {
-				refreshed(seenAt);
+				try {
+					refreshed(seenAt);
+				} catch (IError ignored) {}
 			}
 		});
 	}
@@ -57,6 +62,17 @@ class DomFrames {
 	}
 
 	f64 period { get => self.rate > 0.0 ? 1000.0 / self.rate : 0.0; }
+
+	/// When the display's next refresh is after `now`, in nanoseconds. Null if a picture was due before `now` and hasn't come: it
+	/// comes at once then, unless somebody else takes the time.
+	i64? nextAfter(i64 now) {
+		f64 period = self.rate > 0.0 ? self.period : PERIOD_BEFORE_MEASURING;
+		f64 passed = f64(now) / NANOS_IN_A_MILLISECOND - self.known;
+		if (self.isWanted && self.last >= 0.0 && passed >= period) {
+			return null;
+		}
+		return i64((self.known + (Math.floor(passed / period) + 1.0) * period) * NANOS_IN_A_MILLISECOND);
+	}
 
 	@noThrow void ask() {
 		self.isWanted = true;
@@ -83,6 +99,7 @@ class DomFrames {
 				self.measure(time - self.last);
 			}
 			self.last = time;
+			self.known = time;
 			// The first picture that moves waits for the second refresh, before which nobody knows how far it has to move.
 			if (self.isWanted && self.rate > 0.0) {
 				self.isWanted = false;
@@ -103,7 +120,11 @@ class DomFrames {
 			self.periods[self.place] = period;
 			self.place = (self.place + 1) % KEPT_PERIODS;
 		}
-		Vector<f64> sorted = self.periods.clone();
+		Vector<f64> sorted = self.sorted;
+		sorted.clear();
+		for each in self.periods {
+			sorted.push(each);
+		}
 		sorted.sort();
 		f64 middle = sorted[sorted.length / 2];
 		f64 sum = 0.0;

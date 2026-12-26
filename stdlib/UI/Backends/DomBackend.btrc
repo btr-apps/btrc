@@ -7,7 +7,7 @@
 import Library.Commands.{Command, Commands};
 import Library.Core.Collections.{Handle, HandleMap};
 import Library.Geometry.{Point, Rect};
-import Library.UI.Backends.{DomControls, DomDrawing, DomFrames, DomInput, DomPeers, DomStyle, DomText, DomWindow, UIBackend};
+import Library.UI.Backends.{DomControls, DomDrawing, DomFrames, DomInput, DomJobs, DomPeers, DomStyle, DomText, DomWindow, UIBackend};
 import Library.UI.ControlCatalog;
 import Library.UI.Inspection;
 import Library.UI.Layout.TextMeasurer;
@@ -28,6 +28,7 @@ class DomBackend implements IUIBackend {
 	private const DomTextMeasurer measurer;
 	private const DomInput input = DomInput();
 	private const DomFrames frames;
+	private const DomJobs jobs;
 	private const DomPainter painter;
 	/// Who gets what a person does in the page.
 	@weak UISession? session = null;
@@ -39,7 +40,8 @@ class DomBackend implements IUIBackend {
 	private ThemeMode systemTheme;
 	private bool isClosed = false;
 
-	DomBackend() {
+	DomBackend(DomJobs jobs) {
+		self.jobs = jobs;
 		ThemeMode theme = themeOfPage();
 		self.window = DomWindow();
 		self.themeMode = theme;
@@ -51,6 +53,7 @@ class DomBackend implements IUIBackend {
 			if (session != null) {
 				session.showFrame(seenAt);
 			}
+			jobs.goOn();
 		}, (_rate) => {
 			@weak(self)?.followWindow();
 		});
@@ -67,6 +70,7 @@ class DomBackend implements IUIBackend {
 
 	public void attachSession(UISession? session) {
 		self.session = session;
+		self.jobs.attach(session, self.frames);
 		if (session != null) {
 			self.input.start(self, self.root);
 			for (i64 slot = 0; slot < self.peers.slotCount; slot += 1) {

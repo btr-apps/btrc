@@ -332,7 +332,7 @@ def validate_realtime_func(cls, fn, sym_key: str, ret_role: str, status: dict, b
     """Enforces strict `@realtime` safety on C functions marked `realtime = true`."""
     ref = cls._resolve_alias(fn.result)
     lent = ret_role == "handle" and cls._match_handle(ref.raw, ref.c_tag).lent
-    check_bind(fn.kind != "c_fn" or status or blocking or not lent and ret_role not in ("unit", "scalar", "view"),
+    check_bind(fn.kind not in ("c_fn", "idl_fn") or status or blocking or not lent and ret_role not in ("unit", "scalar", "view"),
                f"realtime override on '{sym_key}' forbids status checks, blocking, or heap/text results")
     ok_roles = ("scalar", "view", "out_view", "buffer", "inout_buffer", "raw_buffer",
                 "out_scalar", "inout_scalar", "handle", "callback_ctx", "left_out")

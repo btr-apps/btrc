@@ -1,0 +1,108 @@
+//! DomJobs: what the page does when it has shown its picture. A browser gives a program one thread, so the jobs of the app run there,
+//! between the pictures and the events.
+
+import Library.Core.Concurrency.{Atomic, MainQueue, MainReceivers};
+import Library.Core.Time.Clock;
+import Library.UI.Backends.DomFrames;
+import Library.UI.RawDom;
+import Library.UI.Tree.Session;
+
+/// How long a page that nobody sees works at a time before it looks for events.
+const i64 UNSEEN_NANOS = 10000000;
+
+/// Sends the page a message, which comes after what the browser has to do before. Until it has come, no other one is sent.
+class DomBell implements IJobWatcher {
+	private const MessagePort port;
+	private const Atomic<bool> isRung;
+
+	DomBell(MessagePort port, Atomic<bool> isRung) {
+		self.port = port;
+		self.isRung = isRung;
+	}
+
+	@noThrow @realtime @send public void onJobGiven() {
+		if (self.isRung.trySet(false, true)) {
+			MessagePort_postMessage(self.port, 0);
+		}
+	}
+}
+
+class DomJobs {
+	private const Atomic<bool> isRung = Atomic<bool>(false);
+	private const OnTask come;
+	private DomBell? bell = null;
+	/// Whether jobs wait for a picture that is due.
+	private bool isBehind = false;
+	@weak private UISession? session = null;
+	@weak private DomFrames? frames = null;
+
+	DomJobs() {
+		self.come = OnTask((_event) => {
+			try {
+				@weak(self)?.work();
+			} catch (IError ignored) {}
+		});
+	}
+
+	/// Hears from now on of each job, and of each value for the main thread.
+	void start() {
+		DomBell bell = bellOf(self.come, self.isRung);
+		self.bell = bell;
+		MainThread.tellOfJobs(bell);
+		MainThread.wakeWith(() => {
+			bell.onJobGiven();
+		});
+	}
+
+	private void ring() {
+		self.bell?.onJobGiven();
+	}
+
+	/// Gives the results of the jobs to `session`, and does them between the refreshes of `frames`.
+	void attach(UISession? session, DomFrames? frames) {
+		self.session = session;
+		self.frames = frames;
+		self.ring();
+	}
+
+	/// Goes on with the jobs after a picture that was due before them.
+	void goOn() {
+		if (self.isBehind) {
+			self.isBehind = false;
+			self.ring();
+		}
+	}
+
+	private void work() {
+		self.isRung.set(false);
+		UISession? session = self.session;
+		DomFrames? frames = self.frames;
+		if (session == null || frames == null) {
+			return;
+		}
+		bool isLeft = !session.takeValues();
+		i64 now = Clock.monotonicNanos();
+		i64? next = frames.nextAfter(now);
+		// A page that nobody sees shows no pictures, so nothing waits for one.
+		if (next == null && !Document_hidden(Window_document())) {
+			self.isBehind = true;
+			return;
+		}
+		if (session.runJobs(next || now + UNSEEN_NANOS) || isLeft) {
+			self.ring();
+		}
+	}
+
+	@closes @noThrow void close() {
+		self.come.close();
+	}
+}
+
+/// A bell whose messages come to `come`.
+@exclusive DomBell bellOf(OnTask come, Atomic<bool> isRung) {
+	MessageChannel channel = MessageChannel_constructor();
+	MessagePort port = MessageChannel_port1(channel);
+	listenPort(come, port, "message", false);
+	MessagePort_start(port);
+	return DomBell(MessageChannel_port2(channel), isRung);
+}
