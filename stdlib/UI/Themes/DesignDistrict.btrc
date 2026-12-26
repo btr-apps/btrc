@@ -156,7 +156,7 @@ public class DesignDistrict extends DrawnTheme {
 			case Piece.SwitchThumb:
 				return isSmall ? Room(18.0, 0.0, width = 24.0) : Room(27.0, 0.0, width = 36.0);
 			case Piece.SliderThumb:
-				return Room(isSmall ? 24.0 : 32.0, 0.0, width = isSmall ? 24.0 : 32.0);
+				return Room(isSmall ? 24.0 : 35.0, 0.0, width = isSmall ? 24.0 : 35.0);
 			case Piece.SegmentTrack:
 				return Room(48.0, 4.0, gap = 0.0);
 			case Piece.Segment:
