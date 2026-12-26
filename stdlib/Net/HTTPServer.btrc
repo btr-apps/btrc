@@ -6,14 +6,16 @@
 //! import Library.Core.Bytes.Hex;
 //! import Library.Crypto.SHA256;
 //! import Library.Net.{Broadcast, HTTP, HTTPClient, HTTPRoutes, HTTPServer, HTTPUpload, SocketAddr, WebSocket};
+//! import Library.System.Directory;
 //!
 //! void main() {
+//! 	string folder = Directory.makeTempDir("pictures_");
 //! 	Broadcast readers = Broadcast();
 //! 	Broadcast room = Broadcast();
 //! 	HTTPRoutes routes = HTTPRoutes();
 //! 	routes.get("/hello/{name}", (request) => HTTPResponse.withText(200, f"Hello, {request.part("name")}!"));
-//! 	routes.files("/pictures", "pictures");
-//! 	routes.upload(HTTPMethod.Put, "/pictures/{name}", (request) => HTTPUpload.toFile("pictures", request.part("name"), () => HTTPResponse(201)));
+//! 	routes.files("/pictures", folder);
+//! 	routes.upload(HTTPMethod.Put, "/pictures/{name}", (request) => HTTPUpload.toFile(folder, request.part("name"), () => HTTPResponse(201)));
 //! 	routes.upload(HTTPMethod.Post, "/digest", (request) => {
 //! 		SHA256 digest = SHA256();
 //! 		return HTTPUpload((bytes) => {
@@ -33,10 +35,11 @@
 //! 	readers.send("The server runs.");
 //! 	Console.print(HTTPClient().get(f"http://{server.address}/hello/Ada").bodyText()); // => Hello, Ada!
 //! 	server.stop();
+//! 	Directory.removeAll(folder);
 //! }
 //! ```
 //!
-//! Port 0 is any that is free. A program that only serves names one, and calls `server.wait()` in place of the last two lines.
+//! Port 0 is any that is free. A program that only serves names one, and calls `server.wait()` once the server has started.
 //!
 //! A function answers before it returns, and a connection waits for it. One that takes long, or that waits for something else, answers `later`
 //! and from any thread. What has to happen `before` all functions of a group, such as a login, stands in one place, and the routes of the
