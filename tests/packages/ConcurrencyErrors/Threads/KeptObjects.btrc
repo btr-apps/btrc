@@ -90,6 +90,11 @@ class Item {
 	Item() {}
 }
 
+/// Changes an object that a list has, if the caller got it from there.
+void addTo(Item item) {
+	item.n += 1;
+}
+
 /// Its list is a copy, but the objects in it are the same.
 class CopiesListOfObjects {
 	private const Vector<Item> items;
