@@ -1,0 +1,26 @@
+//! JPEGSquare: turns the 64 values of a JPEG's block, which has eight rows of eight.
+//!
+//! Transforms keep them in local arrays, which nothing else can point to, and every loop over them has a fixed length: that's what a C
+//! compiler needs to use the processor's vectors.
+
+import Library.Image.JPEGMarkers;
+
+/// The values with rows and columns exchanged. A place has 6 bits, 3 for the row and 3 for the column. Each of the three loops moves the
+/// highest one to the end, by putting the values of the second half between those of the first.
+@inline @noThrow T[JPEG_BLOCK_SIZE] jpegTurned<T : number>(T[JPEG_BLOCK_SIZE] from) {
+	T[JPEG_BLOCK_SIZE] once = from;
+	for (i64 i = 0; i < JPEG_BLOCK_SIZE / 2; i += 1) {
+		once[i * 2] = from[i];
+		once[i * 2 + 1] = from[i + JPEG_BLOCK_SIZE / 2];
+	}
+	T[JPEG_BLOCK_SIZE] twice = once;
+	for (i64 i = 0; i < JPEG_BLOCK_SIZE / 2; i += 1) {
+		twice[i * 2] = once[i];
+		twice[i * 2 + 1] = once[i + JPEG_BLOCK_SIZE / 2];
+	}
+	for (i64 i = 0; i < JPEG_BLOCK_SIZE / 2; i += 1) {
+		once[i * 2] = twice[i];
+		once[i * 2 + 1] = twice[i + JPEG_BLOCK_SIZE / 2];
+	}
+	return once;
+}

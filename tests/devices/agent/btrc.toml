@@ -1,6 +1,6 @@
 [package]
 name = "DeviceAgent"
-stdlib = ["Library.Core", "Library.Net", "Library.System"]
+stdlib = ["Library.Core", "Library.Interop.Windows", "Library.Net", "Library.System"]
 
 # The memory of another process.
 [[native.bindings]]
@@ -31,3 +31,21 @@ status = "none"
 arg1 = "as:u64"
 arg2 = "raw_buffer"
 arg4 = "out"
+
+# The first start of a program.
+[[native.bindings]]
+module = "DeviceAgent.RawFirstStart"
+os = ["windows"]
+conventions = "windows"
+sdk-header = ["windows.h"]
+symbols = ["CreateProcessW", "CREATE_SUSPENDED", "TerminateProcess", "WaitForSingleObject", "INFINITE"]
+
+[native.bindings.resources]
+Handle.module = "DeviceAgent.RawMemory"
+[native.bindings.overrides.CreateProcessW.parameters]
+arg0 = "nullable_wide_text"
+arg1 = "nullable_wide_text"
+arg2 = "nullable"
+arg3 = "nullable"
+arg6 = "nullable_raw_buffer"
+arg7 = "nullable_wide_text"
