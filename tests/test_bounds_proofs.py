@@ -515,22 +515,6 @@ i32 rounded(MemoryRange<i32> r, i32 at) {
 }
 """)
 
-    def test_a_constant_that_gets_another_value(self):
-        lines = ('try { Console.print(sum(range(64))); } catch (IError e) { Console.print("caught"); }',)
-        workspace = self.program(lines, "import Gallery.Size;\n" + CLASSES + """
-i32 sum(MemoryRange<i32> r) {
-    if (r.length < 64) { return -1; }
-    i32 sum = 0;
-    for (i64 i = 0; i < SIZE; i += 1) { sum += r[i]; }
-    return sum;
-}
-""", "Gallery", {"Size": ""})
-        for size, expected in ((64, "2016"), (65, "caught"), (64, "2016")):
-            workspace.write("Size.btrc", f"public const i64 SIZE = {size};\n")
-            result = workspace.build()
-            self.assertEqual(result.diagnostics, [])
-            self.assertEqual(workspace.output(result), [expected])
-
     def test_a_check_that_is_not_enough(self):
         self.keeps(["constant(range(63))", "more(range(9), 10)", "negative(range(100), -1)", "late(range(73), 10)",
                     "beyond(range(9))", "before(range(9))", "last(range(9))", "either(range(9), 9)", "after(range(9))",
@@ -909,12 +893,6 @@ i32 structure(Holder h) {
     return h.data[h.cursor.x];
 }
 """)
-
-    def test_a_mutating_method_and_the_object_that_its_struct_is_in(self):
-        for name in ("follow", "lead"):
-            workspace = self.prints(["caught"], "Holder h = Holder(range(8));", f"try {{ h.cursor.{name}(h); }}",
-                                    'catch (IError e) { Console.print("caught"); }', before=CLASSES, corpus="Gallery")
-        self.assertIsNotNone(workspace)
 
     def test_a_branch_that_does_not_leave_the_function(self):
         self.keeps(["branch(Block(range(1)), Way.Stay)", "again(Block(range(1)))", "handled(Block(range(1)))"], """

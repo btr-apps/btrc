@@ -1,4 +1,4 @@
-//! Moved from test_vectors.Vectors.
+//! Half-precision floats (`f16`, `bf16`), SIMD lane vectors, matrices, swizzles, `@dsp`, and `@gpu` effect/stage checks on CPU.
 
 import Hello.Geometry;
 import Library.Core.Collections.Handle;

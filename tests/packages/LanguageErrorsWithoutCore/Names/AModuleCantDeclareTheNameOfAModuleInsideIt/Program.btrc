@@ -1,4 +1,4 @@
-//! Moved from test_names.Names.
+//! Names: what a name is, and the names that C can't use as they are.
 
 import LanguageErrorsWithoutCore.Names.AModuleCantDeclareTheNameOfAModuleInsideIt.Program.Note;
 

@@ -16,7 +16,7 @@ import textwrap
 import unittest
 from pathlib import Path
 
-from own import lists
+from own import Own, lists
 
 UNITTEST = {*dir(unittest.TestCase), "load_tests", "setUpModule", "tearDownModule"}
 NAMED = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
@@ -163,7 +163,7 @@ def tell(folder: Path, name: str, words: list[str]) -> None:
             comment = "\n".join(line for each in words for line in textwrap.wrap(each, 136, break_long_words=False) or [""])
             before = found[1] if not found[1].startswith("//!") else ""
             at = found.start(2) - len(before)
-            path.write_text(text[:at] + textwrap.indent(comment, "/// ", lambda _: True).replace("/// \n", "///\n") + "\n" + text[at:])
+            Own(folder).write(path, text[:at] + textwrap.indent(comment, "/// ", lambda _: True).replace("/// \n", "///\n") + "\n" + text[at:])
             return
 
 
@@ -191,7 +191,7 @@ def delete(root: Path, package: str, ours: str, going: dict[str, list[str]]) -> 
     for path, line in words.items():
         text = path.read_text()
         head = re.match(r"(//![^\n]*\n)+", text)[0]
-        path.write_text(line + "\n" + "".join(f"{each}\n" for each in head.splitlines()[1:]) + text[len(head):])
+        Own(root / "tests").write(path, line + "\n" + "".join(f"{each}\n" for each in head.splitlines()[1:]) + text[len(head):])
     gone = []
     for file in sorted({test.partition(".")[0] for test in leaving}):
         source, others = Source(root / "tests" / f"{file}.py"), imported_by(root, file)
@@ -204,9 +204,9 @@ def delete(root: Path, package: str, ours: str, going: dict[str, list[str]]) -> 
         prune(root, source, others)
         hasTests = any(isinstance(kind, ast.ClassDef) and tests_in(root, source.tree, kind) for kind in source.tree.body)
         if hasTests or others:
-            source.path.write_text("\n".join(source.lines) + "\n")
+            Own(root / "tests").write(source.path, "\n".join(source.lines) + "\n")
         else:
-            source.path.unlink()
+            Own(root / "tests").remove(source.path)
             gone.append(file)
     return sorted(staying), gone
 
@@ -222,4 +222,4 @@ def forget(folder: Path, tests: set[str]) -> None:
     """Takes the lines of these tests out of all notes."""
     for path in [folder / "notes.toml", *folder.glob("*/notes.toml")]:
         lines = path.read_text().splitlines(keepends=True)
-        path.write_text("".join(line for line in lines if not (line.startswith('"') and line.split('"')[1] in tests)))
+        Own(folder).write(path, "".join(line for line in lines if not (line.startswith('"') and line.split('"')[1] in tests)))
