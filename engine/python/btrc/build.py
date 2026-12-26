@@ -23,8 +23,8 @@ COMPILER_ENVIRONMENT = ("BTRC_CC", "BTRC_AR", "NIX_CFLAGS", "NIX_LDFLAGS", "NIX_
 
 # How a file begins that btrc keeps for itself, in a store or in a build folder. What begins in another way counts as
 # not there, so this is another number whenever one of those files has something else in it.
-FORM = b"btrc 3.%d\n" % marshal.version
-HEAD = len(FORM) + 48  # with the lengths of the two parts and the hash of the second
+FORM = b"btrc 4.%d\n" % marshal.version
+HEAD = len(FORM) + 56  # with the lengths of the three parts and the hash of the second
 UNLOCKED: set[str] = set()  # the packages of which this process said that nothing keeps other builds apart
 
 
@@ -56,7 +56,7 @@ class Inputs:
                  processor: str = ""):
         self.package, self.language, self.roots, self.target, self.profile, self.check_only, self.processor = (
             package, language, (package,), target, profile, check_only, processor)
-        python = sorted(engine_files(ENGINE))
+        python = sorted(sources(ENGINE, ENGINE, (".py",)))
         schemas = tuple(os.path.join(language, name) for name in ("schema" + os.sep, "schema.btrd"))
         btrd = sorted(p for p in sources(language, language, (".btrd", ".toml")) if not p.startswith(schemas))
         schema = [META, *sorted(sources(META[:-5], META[:-5], (".btrd", ".toml")))]
@@ -91,11 +91,14 @@ def build(package, store, jobs: int = 1, language=LANGUAGE, keep_days: float = 3
     """Builds a package. With `only_look` it does nothing but look: the last build's result, if that still holds."""
     started = time.perf_counter()
     package, store, language = (os.path.realpath(path) for path in (package, store, language))
-    lock = None
+    lock = seen = None
     try:
         while True:
             named = target or read_target(os.path.join(package, "build", "default-target"))
             st = state_path(package, joined(named, processor), profile) if named and not check_only else None
+            before, seen = seen, st and stamp_of(st)
+            if before and before == seen:  # no other build has finished since it looked
+                break
             last = kept(st, trust=store)[0] if st else None
             inputs = Inputs(package, language, target, profile, check_only, processor)
             # The extension of a package's source files comes from the language, which this module doesn't
@@ -206,31 +209,52 @@ def read_target(path: str) -> str | None:
         return None
 
 
-def packed(value, more=None) -> bytes:
-    """What `kept` reads: a value, and a second one that not every reader needs. In one file they are always of one
-    build, when several run at once."""
-    first, second = marshal.dumps(value), marshal.dumps(more)
-    sizes = (len(first).to_bytes(8), len(second).to_bytes(8))
-    return b"".join((FORM, *sizes, hashlib.sha256(second).digest(), first, second))
+class Damaged(ValueError):
+    """A piece of a file isn't what was written there."""
+
+
+def packed(value, more=None, pieces: dict[str, tuple] | None = None) -> bytes:
+    """What `kept` reads: a value, a second one that not every reader needs, and pieces that `opened` reads, each with
+    its hash. In one file they are always of one build, when several run at once."""
+    pieces = pieces or {}
+    first, second = marshal.dumps(value), marshal.dumps((more, [(name, len(data), hash) for name, (
+        data, hash) in pieces.items()]))
+    third = b"".join(data for data, _ in pieces.values())
+    sizes = (len(each).to_bytes(8) for each in (first, second, third))
+    return b"".join((FORM, *sizes, hashlib.sha256(second).digest(), first, second, third))
 
 
 def kept(path: str | os.PathLike, whole: bool = False, trust: str | os.PathLike | None = None) -> tuple:
-    """The value that this version of btrc keeps in a file, and with `whole` the second one too. Both are None if the
-    file isn't there, if another version wrote it, if a part of it is missing or is another one, or if `trust` is a
-    store that didn't write it. Nothing in a part is used before the part is checked."""
+    """The value that this version of btrc keeps in a file, and with `whole` the second one with the pieces. Both are
+    None if the file isn't there, if another version wrote it, if a part of it is missing or is another one, or if
+    `trust` is a store that didn't write it. Nothing in a part is used before the part is checked: the store knows the
+    first one, which has the hash of the second, which has that of each piece. The file is read once, here. What is
+    hashed and what is unpacked later are the same bytes in memory, whatever happens to the file."""
     try:
         with open(path, "rb") as file:
             head = file.read(HEAD)
-            first, second = (int.from_bytes(head[len(FORM) + at:len(FORM) + at + 8]) for at in (0, 8))
-            if not head.startswith(FORM) or os.stat(file.fileno()).st_size != HEAD + first + second:
+            sizes = [int.from_bytes(head[at:at + 8]) for at in range(len(FORM), HEAD - 32, 8)]
+            if not head.startswith(FORM) or os.stat(file.fileno()).st_size != HEAD + sum(sizes):
                 return None, None
-            front, rest = head + file.read(first), file.read() if whole else None
+            front, rest = head + file.read(sizes[0]), memoryview(file.read() if whole else b"")
         if (trust is None or os.path.exists(state_key(trust, front))) and (
-                not whole or hashlib.sha256(rest).digest() == head[-32:]):
-            return marshal.loads(front[HEAD:]), marshal.loads(rest) if whole else None
+                not whole or hashlib.sha256(rest[:sizes[1]]).digest() == head[-32:]):
+            if not whole:
+                return marshal.loads(front[HEAD:]), None
+            (more, index), pieces, at = marshal.loads(rest[:sizes[1]]), {}, sizes[1]
+            for name, size, hash in index:
+                pieces[name], at = (rest[at:at + size], hash), at + size
+            return marshal.loads(front[HEAD:]), (more, pieces)
     except (OSError, EOFError, ValueError, TypeError, MemoryError):
         pass
     return None, None
+
+
+def opened(piece: tuple):
+    """What is in one of the pieces that `kept` returned: the bytes that are hashed here are those that are unpacked."""
+    if hashlib.sha256(piece[0]).digest() != piece[1]:
+        raise Damaged("the saved graph is damaged")
+    return marshal.loads(piece[0])
 
 
 def stamp_of(file: str | int) -> list | None:
@@ -245,15 +269,6 @@ def stamp_of(file: str | int) -> list | None:
 def folder_of(path: str) -> tuple | None:
     """Which folder a path leads to: its inode and its device. What is in it doesn't matter."""
     return os.stat(path)[1:3] if os.path.isdir(path) else None
-
-
-def engine_files(directory: str):
-    """The engine's Python files: those in its folder and in the folders inside it."""
-    for entry in os.scandir(directory):
-        if entry.name.endswith(".py"):
-            yield entry.path
-        elif entry.is_dir() and not entry.name.startswith(("_", ".")):
-            yield from engine_files(entry.path)
 
 
 def sources(directory: str, root: str, suffixes: tuple):

@@ -574,9 +574,11 @@ void run() {
 	}
 	change = null;
 	cache.onEvict = null;
-	// Everything but the last entry has to go, in whatever order it was used.
+	// Every entry with a weight has to go, in whatever order it was used. One that weighs nothing may stay if it was used last.
 	cache.put(Key(100), Item(100), 20);
-	isWhole = isWhole && cache.length == 1 && cache.totalWeight == 20;
+	isWhole = isWhole && cache.has(Key(100)) && cache.totalWeight == 20;
+	cache.remove(Key(100));
+	isWhole = isWhole && cache.totalWeight == 0;
 	Console.print(f"over {over}, whole {isWhole}, inside {calls > 10000}");
 }
 """)
