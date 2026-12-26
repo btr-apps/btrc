@@ -916,7 +916,8 @@ class ItemsView<T> {
 				});
 			}
 			if (host.tree.backgroundOf(node) == null) {
-				if (host.tree.cornerRadiusOf(node) == 0.0) {
+				// A color that goes from one side of the list to the other has no corners.
+				if (host.tree.cornerRadiusOf(node) == 0.0 && host.look.view.selectionMargin > 0.0) {
 					takeCorner(host, node, Corner.Small);
 				}
 				host.bind(node, (live) => {

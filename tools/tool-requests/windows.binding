@@ -1,0 +1,57 @@
+//! Generated safe bindings for ToolRequests.Raw. Do not edit.
+//!
+//! The binder writes the module of each binding, and it reads its requests and writes its answers with this one. So nothing can write this
+//! one when the binder is built first, and it's here instead. tests/test_binder.py compares it with what the finished binder writes.
+
+@externDeclaration("int _read(int fd, void *buffer, unsigned int count);");
+@externDeclaration("int _write(int fd, const void *buffer, unsigned int count);");
+@externDeclaration("int _setmode(int fd, int mode);");
+
+@externFn("_read", "int") i32 raw_read(@abi("int") i32 fd, @abi("void *") Address<u8> buffer, @abi("unsigned int") i64 buffer_len);
+
+@externFn("_write", "int") i32 raw_write(@abi("int") i32 fd, @abi("const void *") Address<u8> buffer, @abi("unsigned int") i64 buffer_len);
+
+@externFn("_setmode", "int") i32 raw_setmode(@abi("int") i32 fd, @abi("int") i32 mode);
+
+@externFunctionCheck("_read", "int", "int, void *, unsigned int");
+
+@externFunctionCheck("_setmode", "int", "int, int");
+
+@externFunctionCheck("_write", "int", "int, const void *, unsigned int");
+
+@externNumberCheck("int", i32);
+
+@externNumberCheck("unsigned int", u32);
+
+public i32 read(i32 fd, MemoryRange<u8> buffer) {
+	if (buffer.length > 4294967295) {
+		throw PlatformError("_read", -1);
+	}
+	i32 raw_res = raw_read(fd, @externRangeStart(buffer), buffer.length);
+	if (raw_res == -1) {
+		i32 err_code = @externErrno;
+		throw PlatformError("_read", err_code);
+	}
+	return raw_res;
+}
+
+public i32 write(i32 fd, const MemoryRange<u8> buffer) {
+	if (buffer.length > 4294967295) {
+		throw PlatformError("_write", -1);
+	}
+	i32 raw_res = raw_write(fd, @externRangeStart(buffer), buffer.length);
+	if (raw_res == -1) {
+		i32 err_code = @externErrno;
+		throw PlatformError("_write", err_code);
+	}
+	return raw_res;
+}
+
+public i32 setmode(i32 fd, i32 mode) {
+	i32 raw_res = raw_setmode(fd, mode);
+	if (raw_res == -1) {
+		i32 err_code = @externErrno;
+		throw PlatformError("_setmode", err_code);
+	}
+	return raw_res;
+}

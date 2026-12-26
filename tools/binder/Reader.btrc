@@ -1,7 +1,7 @@
 //! Reader: what C and Objective-C headers declare, one declaration after the other: functions, types, structs, enums, variables and
 //! macros.
 
-import HeaderReader.{Convention, Grammar, Names, Numbers, ObjectiveC, Rows, Source};
+import Binder.{Convention, Grammar, Names, Numbers, ObjectiveC, Rows, Source};
 
 /// The type of a constant that is a whole number, and of one that is a text.
 const string NUMBER = "<int_lit>";
