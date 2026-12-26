@@ -7,7 +7,7 @@
 "test_testing_checks.Input.test_a_click_ends_where_it_began" = { digest = "754442645adb8856", tests = ["Testing aClickEndsWhereItBegan"] }
 "test_testing_checks.Input.test_a_press_ends_with_its_node" = { digest = "70a259071c432653", tests = ["Testing aPressEndsWithItsNode"] }
 "test_testing_checks.Input.test_a_shortcut_on_space_or_return" = { digest = "95da54bcb95fe36b", tests = ["Testing aShortcutOnSpaceOrReturn"] }
-"test_testing_checks.Input.test_the_driver_says_when_nothing_took_the_input" = { digest = "707261ba5ccf3ace", tests = ["Testing theDriverSaysWhenNothingTookTheInput"] }
+"test_testing_checks.Input.test_the_driver_says_when_nothing_took_the_input" = { digest = "8c54cab76eba1b6d", tests = ["Testing theDriverSaysWhenNothingTookTheInput"] }
 "test_testing_checks.Input.test_the_monkey_fails_when_the_app_took_nothing" = { digest = "bb24611516c53781", tests = ["Testing theMonkeyFailsWhenTheAppTookNothing"] }
 "test_testing_checks.Runs.test_a_run_that_did_nothing_fails" = { digest = "317b7068afae0263", tests = ["Testing aRunThatDidNothingFails"] }
 "test_testing_checks.Runs.test_a_stall_says_when_nobody_gave_its_address" = { digest = "a33ddb9e39d1d830", tests = ["Testing aStallSaysWhenNobodyGaveItsAddress"] }
