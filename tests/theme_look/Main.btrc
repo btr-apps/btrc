@@ -25,7 +25,7 @@ import Library.System.File;
 import Library.UI.{ControlCatalog, FrameBuffer, Person, ThemeCatalog};
 import Library.UI.Drawn.DrawnBackend;
 import Library.UI.Layout.LayoutFrame;
-import Library.UI.Themes.{Cupertino, DesignDistrict, Dogpatch, DrawnTheme, MountainView, Redmond, SoMa, TextSetter};
+import Library.UI.Themes.{Cupertino, DesignDistrict, Dogpatch, DrawnTheme, MountainView, Redmond, SanJose, SoMa, TextSetter};
 import Library.UI.Tree.Session;
 import Library.UI.View.{UI, View, Window};
 import ThemeLook.{Film, Layers, Scripts, States};
@@ -80,6 +80,8 @@ DrawnTheme themeNamed(string name) {
 			return Redmond();
 		case "Dogpatch":
 			return Dogpatch();
+		case "SanJose":
+			return SanJose();
 		case "SoMa":
 			return SoMa();
 		case "MountainView":

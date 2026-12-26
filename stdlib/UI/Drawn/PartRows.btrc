@@ -87,13 +87,13 @@ class PartRows {
 		}
 	}
 
-	/// Lets the part `row` be at `place` in its control. What says a value glides there, and all else is there at once.
+	/// Lets the part `row` be at `place` in its control. What says a value glides there, and so do the edges of a pressed button and of those
+	/// beside it. All else is there at once. What is on its way stays on it when something else about the control changes.
 	void showPlace(i64 row, Rect place, Piece piece, Part part) {
 		Part? before = self.asked[row].part;
-		bool isValue = piece == Piece.SwitchThumb || piece == Piece.SliderThumb || piece == Piece.SliderFill || piece == Piece.ProgressFill;
-		if (isValue && before != null && before.isOn != part.isOn || isValue && before != null && before.value != part.value) {
+		if (before != null && isGliding(piece, before, part)) {
 			self.places.go(row, place, self.appearance, piece, part);
-		} else {
+		} else if (before == null || !self.places.isBoundFor(row, place)) {
 			self.places.put(row, place);
 		}
 	}

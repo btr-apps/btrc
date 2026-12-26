@@ -3,6 +3,9 @@
 import Library.UI.IconCatalog;
 import Library.UI.Symbols.SymbolSet;
 
+/// The smallest size, in points, at which the outlines of the grid of 20 are used.
+const f64 SMALLEST_OUTLINE = 15.5;
+
 /// The drawings of Spectrum 2 on a grid of 20. The set has no signs for stopping, recording and taking away, so those three are drawn here in
 /// the same way: outlines 1.5 wide. It has no filled ones.
 public class SpectrumSymbols extends SymbolSet {
@@ -11,7 +14,24 @@ public class SpectrumSymbols extends SymbolSet {
 	}
 
 	public override Symbol symbolOf(IconKind icon, bool isFilled, f64 size) {
-		return self.outline(icon);
+		return size < SMALLEST_OUTLINE ? self.mark(icon) : self.outline(icon);
+	}
+
+	/// The marks inside of controls, which are smaller than an icon. Spectrum draws them anew for each size, so that their lines stay as wide as
+	/// those of an icon. Here a pen of that width follows them.
+	private Symbol mark(IconKind icon) {
+		switch (icon) {
+			case IconKind.Check:
+				return Symbol("m4 10.6 3.9 3.9L16 5.8");
+			case IconKind.ChevronRight:
+				return Symbol("m7.6 4.6 5.4 5.4-5.4 5.4");
+			case IconKind.ChevronDown:
+				return Symbol("m4.6 7.6 5.4 5.4 5.4-5.4");
+			case IconKind.Close:
+				return Symbol("m4.6 4.6 10.8 10.8M15.4 4.6 4.6 15.4");
+			default:
+				return self.outline(icon);
+		}
 	}
 
 	/// The outlines.

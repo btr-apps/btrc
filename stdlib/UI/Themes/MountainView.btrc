@@ -18,17 +18,17 @@ const f64 EXTRA_LARGE = 28.0;
 /// Larger than half of anything, for round ends that stay round while something grows.
 const f64 ROUND = 1000.0;
 
-/// How strong the color of the content lies over its ground.
+/// How strong the color of the content lies over its ground, and how strong it is at least where that would make a text too weak.
 const f64 HOVERED = 0.08;
 const f64 PRESSED = 0.10;
-const f64 DRAGGED = 0.16;
+const f64 LEAST_LAYER = 0.02;
 /// What is left of a disabled control: its content and its ground, both in the color of texts.
 const f64 DISABLED_CONTENT = 0.38;
 const f64 DISABLED_GROUND = 0.10;
 const f64 SHADE = 0.32;
 
-/// How much wider a pressed button in a group gets, on each side, as a part of its width.
-const f64 PRESSED_WIDER = 0.075;
+/// How much wider a pressed button in a group gets, as a part of its width.
+const f64 PRESSED_WIDER = 0.15;
 /// How long the sign for waiting keeps a shape, in seconds, and how far it turns meanwhile: a quarter turn with each new shape, and one turn
 /// more in 4.666 seconds.
 const f64 WAITING_BEAT = 0.65;
@@ -83,6 +83,9 @@ public class MountainView extends DrawnTheme {
 	public MountainView(Color? seed = null) {
 		super();
 		self.symbols = MaterialSymbols();
+		// 24 points above the answers of a question, with the 8 that are always there.
+		self.answersAtEnd = true;
+		self.answersRoom = 16.0;
 		self.scheme = Scheme(seed);
 		for (i64 i = 0; i <= i64(Ink.Selection); i += 1) {
 			Ink ink = Ink(u8(i));
@@ -133,7 +136,7 @@ public class MountainView extends DrawnTheme {
 			case Piece.ProgressTrack, Piece.ProgressFill:
 				return part.isBusy ? Room(38.0, 0.0, width = 38.0) : Room(4.0, 0.0, between = 4.0);
 			case Piece.TrackEnd:
-				return part.isBusy ? Room(0.0, 0.0) : Room(4.0, 0.0);
+				return Room(part.isBusy || part.isMeter || !part.isProgress && part.scale == Scale.Small ? 0.0 : 4.0, 0.0);
 			case Piece.SegmentTrack:
 				return Room(40.0, 0.0, gap = 2.0);
 			case Piece.Segment:
@@ -174,23 +177,13 @@ public class MountainView extends DrawnTheme {
 	}
 
 	/// 40 points high with a mouse and with a finger, for which the standard leaves room around the button. A pressed one in a group gets wider,
-	/// and what stands beside it gives that room.
+	/// and what stands beside it gives that room. The tools of a bar and the answers of a dialog are no such group.
 	private Room buttonRoom(Part part) {
 		f64 height = bySize(part.scale, 32.0, 40.0, 56.0, 96.0);
 		f64 padding = bySize(part.scale, 12.0, 16.0, 24.0, 48.0);
 		f64 gap = bySize(part.scale, 4.0, 8.0, 8.0, 12.0);
-		if (part.count > 1 && part.place != Place.Bar) {
-			f64 wider = part.width * PRESSED_WIDER;
-			if (part.isPressed) {
-				padding += wider;
-			} else {
-				// The one at the end of a group has only one neighbor, which gives all of it.
-				f64 before = part.isPressedBefore ? (part.index == 1 ? 1.0 : 0.5) : 0.0;
-				f64 after = part.isPressedAfter ? (part.index == part.count - 2 ? 1.0 : 0.5) : 0.0;
-				padding -= wider * (before + after);
-			}
-		}
-		return Room(height, Math.max(0.0, padding), gap, between = bySize(part.scale, 18.0, 12.0, 8.0, 8.0));
+		bool isGroup = part.place == Place.Window || part.place == Place.Card || part.place == Place.Picture;
+		return Room(height, padding, gap, between = bySize(part.scale, 18.0, 12.0, 8.0, 8.0), pressedWider = isGroup ? PRESSED_WIDER : 0.0);
 	}
 
 	public override Look window(Part part) {
@@ -212,7 +205,8 @@ public class MountainView extends DrawnTheme {
 				look = part.isOn ? self.on(part, ColorRole.Secondary, ColorRole.OnSecondary, 0.0) : self.on(part, ColorRole.SecondaryContainer, ColorRole.OnSecondaryContainer, 0.0);
 			case Role.Quiet:
 				bool isTool = part.place == Place.Bar || part.place == Place.Field || part.place == Place.List;
-				look = part.isOn ? self.on(part, ColorRole.SecondaryContainer, ColorRole.OnSecondaryContainer, 0.0) : Look.bare(self.paint(part, isTool ? ColorRole.OnSurfaceVariant : ColorRole.Primary));
+				// On a picture nobody knows what is behind it, so it has a ground there.
+				look = part.isOn || part.isOpen || part.place == Place.Picture ? self.on(part, ColorRole.SecondaryContainer, ColorRole.OnSecondaryContainer, 0.0) : Look.bare(self.paint(part, isTool ? ColorRole.OnSurfaceVariant : ColorRole.Primary));
 		}
 		return self.withTouch(look.round(Corners.all(self.buttonCorner(part))), part);
 	}
@@ -233,12 +227,13 @@ public class MountainView extends DrawnTheme {
 	/// The newer field: filled, with the same corners all around and no line below. Only the caret says that it has the keys.
 	public override Look field(Part part) {
 		Look look = part.isWrong ? self.on(part, ColorRole.ErrorContainer, ColorRole.OnErrorContainer, MEDIUM) : self.on(part, MountainView.groundOn(part), ColorRole.OnSurface, MEDIUM);
-		return self.usable(part.isHovered && !part.isFocused ? look.tint(self.role(part, ColorRole.OnSurface), HOVERED) : look, part);
+		return self.usable(part.isHovered && !part.isFocused ? self.layered(look, part, HOVERED) : look, part);
 	}
 
 	public override Look searchField(Part part) {
-		Look look = self.on(part, MountainView.groundOn(part) == ColorRole.SurfaceContainer ? ColorRole.SurfaceContainerHigh : ColorRole.SurfaceContainerHighest, ColorRole.OnSurface, self.half(part));
-		return self.usable(part.isHovered && !part.isFocused ? look.tint(self.role(part, ColorRole.OnSurface), HOVERED) : look, part);
+		Look look = self.on(part, ColorRole.SurfaceContainerHighest, ColorRole.OnSurface, self.half(part));
+		look.icon = self.paint(part, ColorRole.OnSurfaceVariant);
+		return self.usable(part.isHovered && !part.isFocused ? self.layered(look, part, HOVERED) : look, part);
 	}
 
 	/// A button that opens a menu.
@@ -288,8 +283,9 @@ public class MountainView extends DrawnTheme {
 		return self.usable(self.on(part, ground, ColorRole.OnSecondaryContainer, 0.0).round(Corners(2.0, outer, outer, 2.0)), part);
 	}
 
+	/// The dot says where the way ends. The thin line of a player and a level have none.
 	public override Look trackEnd(Part part) {
-		return self.usable(self.on(part, ColorRole.OnSecondaryContainer, ColorRole.OnSecondaryContainer, 2.0), part);
+		return self.usable(self.on(part, part.isProgress ? ColorRole.Primary : ColorRole.OnSecondaryContainer, ColorRole.OnPrimary, ROUND), part);
 	}
 
 	/// While something is playing, a small slider is on, and what is past swings as a wave. It gets flat under the finger.
@@ -319,14 +315,15 @@ public class MountainView extends DrawnTheme {
 		return self.on(part, ColorRole.SecondaryContainer, ColorRole.Primary, ROUND);
 	}
 
-	/// What is done is a wave that gets flat at both ends of the way. While nobody knows how long it takes it's a small shape that turns, and turns into the next one with every beat.
+	/// What is done is a wave that gets flat at both ends of the way, and a level is flat. While nobody knows how long it takes it's a small shape
+	/// that turns, and turns into the next one with every beat.
 	public override Look progressFill(Part part) {
 		Look look = self.on(part, ColorRole.Primary, ColorRole.OnPrimary, ROUND);
 		if (part.isBusy) {
 			look = look.shaped(self.waiting[part.beat % self.waiting.length]);
 			look.turn = f64(part.beat) * WAITING_TURN;
 		} else {
-			look.wave = Wave(40.0, part.value > 0.1 && part.value < 0.95 ? 3.0 : 0.0, 1.0);
+			look.wave = Wave(40.0, !part.isMeter && part.value > 0.1 && part.value < 0.95 ? 3.0 : 0.0, 1.0);
 		}
 		return look;
 	}
@@ -375,13 +372,14 @@ public class MountainView extends DrawnTheme {
 		return self.withTouch(look.round(self.inColumn(part, MEDIUM, part.isOn ? MEDIUM : EXTRA_SMALL)), part);
 	}
 
-	/// Rows are tiles with small gaps. Their corners grow under the pointer, and more when they are pressed or chosen.
+	/// Rows are tiles with small gaps. Their corners grow under the pointer, and more when they are pressed or chosen. Those of a form are a little
+	/// darker than the window that they stand on.
 	public override Look row(Part part) {
 		if (part.place == Place.Sidebar) {
 			Look item = part.isOn ? self.on(part, ColorRole.SecondaryContainer, ColorRole.OnSecondaryContainer, 0.0) : Look.bare(self.paint(part, ColorRole.OnSurfaceVariant));
 			return self.withTouch(item.round(Corners.all(self.half(part))), part);
 		}
-		Look look = part.isOn ? self.on(part, ColorRole.SecondaryContainer, ColorRole.OnSecondaryContainer, 0.0) : self.on(part, ColorRole.SurfaceBright, ColorRole.OnSurface, 0.0);
+		Look look = part.isOn ? self.on(part, ColorRole.SecondaryContainer, ColorRole.OnSecondaryContainer, 0.0) : self.on(part, part.place == Place.Card ? ColorRole.SurfaceContainer : ColorRole.SurfaceBright, ColorRole.OnSurface, 0.0);
 		bool isTight = !(part.isOn || part.isPressed || part.isFocused || part.isTarget);
 		return self.withTouch(look.round(self.inColumn(part, LARGE, isTight ? (part.isHovered ? MEDIUM : EXTRA_SMALL) : LARGE)), part);
 	}
@@ -516,7 +514,7 @@ public class MountainView extends DrawnTheme {
 	/// Outlined at rest, and filled when what it's on is on.
 	public override Glyph glyph(Piece piece, IconKind icon, Part part) {
 		bool isFilled = part.isOn || icon == IconKind.Play || icon == IconKind.Pause || icon == IconKind.Stop;
-		bool isSmall = piece == Piece.MenuItem || part.scale == Scale.Small || piece == Piece.Button && part.place != Place.Bar && part.scale == Scale.Regular;
+		bool isSmall = piece == Piece.MenuItem || piece == Piece.Picker || part.scale == Scale.Small || piece == Piece.Button && part.place != Place.Bar && part.scale == Scale.Regular;
 		f64 size = piece == Piece.SwitchThumb ? 16.0 : part.scale == Scale.Huge ? 32.0 : isSmall ? 20.0 : 24.0;
 		return Glyph(icon, size, isFilled ? GlyphForm.Filled : GlyphForm.Outline, 2.0);
 	}
@@ -557,11 +555,43 @@ public class MountainView extends DrawnTheme {
 
 	/// `look` with what the pointer, the finger and the keys add: a layer in the color of what is on it, and a ring.
 	private Look withTouch(Look look, Part part) {
-		f64 strength = (part.isHovered || part.isOpen ? HOVERED : 0.0) + (part.isTarget ? DRAGGED : part.isPressed ? PRESSED : 0.0);
-		return self.usable(self.ringed(strength > 0.0 ? look.tint(look.text.from, strength) : look, part), part);
+		f64 strength = part.isPressed || part.isTarget ? PRESSED : part.isHovered ? HOVERED : 0.0;
+		return self.usable(self.ringed(strength > 0.0 ? self.layered(look, part, strength) : look, part), part);
 	}
 
-	/// The round layer around something small, which is `wider` than it on each side.
+	/// `look` under a layer of its text's color. The standard has the same strength everywhere, with which some of its own texts have less than
+	/// the contrast that it asks for. There the layer is as strong as they allow.
+	private Look layered(Look look, Part part, f64 strength) {
+		Color layer = look.text.from;
+		Color quiet = look.quiet.from || layer;
+		Color ground = look.ground.from || self.role(part, MountainView.behind(part));
+		f64 least = part.isHighContrast ? 7.0 : 4.5;
+		f64 left = strength;
+		while (left > LEAST_LAYER) {
+			Color seen = faded(layer, left).over(ground);
+			if (layer.contrast(seen) >= least && quiet.contrast(seen) >= least) {
+				break;
+			}
+			left -= 0.01;
+		}
+		return look.tint(layer, left);
+	}
+
+	/// What a part without a ground stands on.
+	private static ColorRole behind(Part part) {
+		switch (part.place) {
+			case Place.Window, Place.List, Place.Picture:
+				return ColorRole.Surface;
+			case Place.Bar, Place.Sidebar, Place.Popover:
+				return ColorRole.SurfaceContainer;
+			case Place.Dialog:
+				return ColorRole.SurfaceContainerHigh;
+			case Place.Card, Place.Field:
+				return ColorRole.SurfaceContainerHighest;
+		}
+	}
+
+	/// The round layer around something small, which is `wider` than it on each side. Nobody has to read anything on it.
 	private Look halo(Look look, Part part, ColorRole color, f64 wider) {
 		f64 strength = part.isPressed ? PRESSED : part.isHovered ? HOVERED : 0.0;
 		Look next = strength > 0.0 ? look.lined(Edge(Paint.flat(faded(self.role(part, color), strength)), wider, EdgeSide.Outside)) : look;

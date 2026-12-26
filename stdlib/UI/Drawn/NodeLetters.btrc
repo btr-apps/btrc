@@ -41,6 +41,8 @@ class NodeLetters {
 	/// Where in a pixel the node was when they were written, how many pixels a point had, and which places in the texture counted.
 	private f64 left = 0.0;
 	private f64 top = 0.0;
+	/// How far to the right of their places they were, in points.
+	private f64 lead = 0.0;
 	private f64 scale = 0.0;
 	private i64 generation = -1;
 
@@ -116,18 +118,19 @@ class NodeLetters {
 		self.sign = PlacedSign(shapes, sign.glyph, sign.area.x, sign.area.y + (sign.area.height - sign.glyph.size) / 2.0, sign.at);
 	}
 
-	/// Whether they have to be written for a node whose corner is at `(x, y)` in the window.
-	bool isOutdated(DrawList rows, f64 x, f64 y) {
+	/// Whether they have to be written for a node whose corner is at `(x, y)` in the window, `lead` points to the right of their places.
+	bool isOutdated(DrawList rows, f64 x, f64 y, f64 lead) {
 		f64 scale = f64(rows.pixelsPerPoint);
-		return self.generation != rows.glyphs.generation || self.scale != scale || Math.abs(x * scale - Math.floor(x * scale) - self.left) > LETTER_DRIFT
+		return self.lead != lead || self.generation != rows.glyphs.generation || self.scale != scale || Math.abs(x * scale - Math.floor(x * scale) - self.left) > LETTER_DRIFT
 			|| Math.abs(y * scale - Math.floor(y * scale) - self.top) > LETTER_DRIFT;
 	}
 
-	/// Writes them into `rows` from the instance `first` on, for a node at `(x, y)` in the window whose first part is `part`. The parts are in
-	/// their places already. Returns how many it has written.
-	i64 write(DrawList rows, i64 first, i64 part, f64 x, f64 y) {
+	/// Writes them into `rows` from the instance `first` on, for a node at `(x, y)` in the window whose first part is `part`, and `lead` points to
+	/// the right of their places. The parts are in their places already. Returns how many it has written.
+	i64 write(DrawList rows, i64 first, i64 part, f64 x, f64 y, f64 lead) {
 		f64 scale = f64(rows.pixelsPerPoint);
 		self.scale = scale;
+		self.lead = lead;
 		self.left = x * scale - Math.floor(x * scale);
 		self.top = y * scale - Math.floor(y * scale);
 		self.generation = rows.glyphs.generation;
@@ -146,12 +149,12 @@ class NodeLetters {
 			for (i64 at = 0; at < text.glyphs.length; at += 1) {
 				PlacedGlyph glyph = text.glyphs[at];
 				u32 to = change != null && change.isComing(at) ? on + 1 : on;
-				next += rows.setGlyph(next, to, glyph.shapes || face, i64(glyph.glyph), text.size, f64(glyph.x), f64(glyph.y)) ? 1 : 0;
+				next += rows.setGlyph(next, to, glyph.shapes || face, i64(glyph.glyph), text.size, f64(glyph.x) + lead, f64(glyph.y)) ? 1 : 0;
 			}
 		}
 		PlacedSign? sign = self.sign;
 		if (sign != null) {
-			next += rows.setGlyph(next, u32(part + sign.at), sign.shapes, i64(sign.glyph.icon), sign.glyph.size, sign.x, sign.y, isIcon = true) ? 1 : 0;
+			next += rows.setGlyph(next, u32(part + sign.at), sign.shapes, i64(sign.glyph.icon), sign.glyph.size, sign.x + lead, sign.y, isIcon = true) ? 1 : 0;
 		}
 		return next - first;
 	}

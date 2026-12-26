@@ -152,10 +152,13 @@ Rect placeOfPiece(ViewTree tree, Handle<View> node, i64 at, Size size, Appearanc
 	return part.isRightToLeft ? Rect(size.width - place.x - place.width, place.y, place.width, place.height) : place;
 }
 
-/// Where the dot at the end of a track that is `high` lies in a control of `size`: in the middle of the track's round end.
-Rect trackEndIn(Size size, f64 high, Appearance appearance, Part part) {
+/// Where the dot at the end of a track that is `high` lies in a control of `size`: in the middle of the track's round end. The part of the track that
+/// isn't filled begins at `begins`, and where that's no longer as wide as the dot needs, there is none.
+Rect trackEndIn(Size size, f64 high, f64 begins, Appearance appearance, Part part) {
 	Room dot = appearance.room(Piece.TrackEnd, part);
-	return Rect(size.width - dot.padding - (high + dot.height) / 2.0, (size.height - dot.height) / 2.0, dot.height, dot.height);
+	f64 x = size.width - dot.padding - (high + dot.height) / 2.0;
+	f64 side = x >= begins ? dot.height : 0.0;
+	return Rect(x + (dot.height - side) / 2.0, (size.height - side) / 2.0, side, side);
 }
 
 /// The same for a person who reads from the left.
@@ -177,26 +180,26 @@ Rect placeFromStart(ViewTree tree, Handle<View> node, i64 at, Size size, Appeara
 			// The thumb never goes beyond the ends of the track.
 			f64 x = shareOf(tree, node) * Math.max(0.0, size.width - thumb.width);
 			f64 between = appearance.room(Piece.SliderFill, part).between;
+			f64 begins = between > 0.0 ? Math.min(size.width, x + thumb.width + between) : 0.0;
 			switch (at) {
 				case 0:
-					f64 begins = between > 0.0 ? Math.min(size.width, x + thumb.width + between) : 0.0;
 					return Rect(begins, middle - high / 2.0, size.width - begins, high);
 				case 1:
 					return Rect(0.0, middle - high / 2.0, between > 0.0 ? Math.max(0.0, x - between) : x + thumb.width / 2.0, high);
 				case 2:
-					return trackEndIn(size, high, appearance, part);
+					return trackEndIn(size, high, begins, appearance, part);
 				default:
 					return Rect(x, middle - thumb.height / 2.0, thumb.width, thumb.height);
 			}
 		case ControlKind.ProgressIndicator, ControlKind.LevelIndicator:
 			f64 high = appearance.room(Piece.ProgressTrack, part).height;
-			if (at == 2) {
-				return trackEndIn(size, high, appearance, part);
-			}
 			f64 filled = size.width * shareOf(tree, node);
 			f64 between = appearance.room(Piece.ProgressFill, part).between;
-			f64 begins = at == 0 && between > 0.0 && filled > 0.0 ? Math.min(size.width, filled + between) : 0.0;
-			return Rect(begins, middle - high / 2.0, at == 0 ? size.width - begins : filled, high);
+			f64 begins = between > 0.0 && filled > 0.0 ? Math.min(size.width, filled + between) : 0.0;
+			if (at == 2) {
+				return trackEndIn(size, high, begins, appearance, part);
+			}
+			return at == 0 ? Rect(begins, middle - high / 2.0, size.width - begins, high) : Rect(0.0, middle - high / 2.0, filled, high);
 		case ControlKind.SegmentedControl:
 			if (at == 0) {
 				return Rect(0.0, 0.0, size.width, size.height);
