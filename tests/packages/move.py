@@ -1,6 +1,6 @@
 """Moves literal tests from Python to btrc: programs with the lines that they print, and programs with the error they get.
 
-    nix develop -c env PYTHONPATH=engine/python python3 -B tests/packages/move.py <Package> <test file> ...
+    nix develop -c env PYTHONPATH=engine/python python3 -B tests/packages/move.py <Package> [<test file> ...]
 
 It writes `tests/packages/<Package>`, where each program is a `@test` function, and `tests/packages/<Package>Errors`, where
 a comment beside each mistake has its error. `literal.py` finds what a test expects without a build. So a moved test that
@@ -427,14 +427,16 @@ def at(file: Path, new: Program, line: int) -> bool:
 
 
 def main(package: str, files: list[str]) -> None:
+    known = tomllib.loads(MOVED.read_text()) if MOVED.exists() else {}
+    files = files or sorted({test.partition(".")[0] for test in known[package]})  # the ones that it has now
     tests = literal.every(files)
     whole = [each for each in tests if not each.why]
-    known = tomllib.loads(MOVED.read_text()) if MOVED.exists() else {}
     moved, out = {}, {}
-    # A test with wrong programs and right ones is in both packages.
-    for name, errors in ((package, False), (f"{package}Errors", True)):
-        part = [Literal(each.name, [made for made in each.made if bool(made.errors) == errors]) for each in whole]
-        programs, left = agree(name, [each for each in part if each.made], errors)
+    # A test with wrong programs and right ones is in both packages. A package without Library.Core gets errors that one with it doesn't.
+    for name, wanted in ((package, (False,)), (f"{package}Errors", (True, True)), (f"{package}ErrorsWithoutCore", (True, False))):
+        part = [Literal(each.name, [made for made in each.made if wanted == (
+            (True, "Library.Core" in made.stdlib) if made.errors else (False,))]) for each in whole]
+        programs, left = agree(name, [each for each in part if each.made], wanted[0])
         out |= left
         for new in programs:
             moved.setdefault(new.test, []).append(f"{name} {new.name}")

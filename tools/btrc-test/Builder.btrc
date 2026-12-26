@@ -6,13 +6,13 @@ import Library.Core.Concurrency.{BlockingQueue, Task};
 import Library.Core.Data.{JSON, JSONNode};
 import Library.Core.Time.Clock;
 
-/// A package to build, or only to check.
+/// A package to build. One of wrong programs is built too, and not only checked: the engine keeps what came of a build with its
+/// errors, so that one that hasn't changed costs a look at its files.
 struct BuildRequest {
 	/// Its number in the suite.
 	const i64 package;
 	const string folder;
 	const string profile;
-	const bool isCheck;
 	/// The files that its tests read.
 	const Vector<string> data;
 }
@@ -51,7 +51,7 @@ void buildAll(BlockingQueue<BuildRequest> requests, i64 jobs, BlockingQueue<Suit
 	string program = "";
 	string hash = "";
 	try {
-		JSONNode answer = engine.ask("build", {"package": JSONValue.Text(request.folder), "profile": JSONValue.Text(request.profile), "check": JSONValue.Bool(request.isCheck)});
+		JSONNode answer = engine.ask("build", {"package": JSONValue.Text(request.folder), "profile": JSONValue.Text(request.profile)});
 		for each in answer["diagnostics"].items {
 			errors.push(each.text);
 		}

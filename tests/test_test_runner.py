@@ -1,0 +1,170 @@
+"""What a person sees of `btrc-build test`: which tests it names, why, and what it runs again.
+
+From the repository root:
+    nix develop -c env PYTHONPATH=tests:engine/python python3 -B -m unittest tests.test_test_runner
+"""
+
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tests"))
+
+from manifests import manifest  # noqa: E402
+
+import shared_tools  # noqa: E402, F401
+
+MAIN = """import Library.Testing.TestProgram;
+
+i32 main(Vector<string> args) {
+	return TestProgram.run(@tests(), args);
+}
+"""
+TESTS = """import Library.Core.Time.Clock;
+import Library.System.File;
+import Library.Testing.{Expect, Test};
+
+class Last {
+	~Last() { Console.print("gone"); }
+}
+
+i64 deeper(i64 level) {
+	return level < 0 ? 0 : deeper(level + 1) + level;
+}
+
+@test void adds() { Expect.equal(i64(1) + 1, 2); }
+
+@test void subtracts() { Expect.equal(i64(3) - 1, 1); }
+
+@test void printsToTheEnd() {
+	Test.prints(["here", "gone"]);
+	Last last = Last();
+	Console.print("here");
+}
+
+@test void printsSomethingElse() {
+	Test.prints(["one", "two"]);
+	Console.print("one\\nthree");
+}
+
+@test(timeoutMs = 300) void hangs() {
+	while (true) { Clock.sleepMillis(20); }
+}
+
+@test void crashes() { Console.print(deeper(0)); }
+
+@test void readsItsData() { Expect.equal(File.readText("data/word.txt"), "hello"); }
+
+@test void needsAScreen() {
+	Test.needs(TestNeed.Window);
+	Console.print("on a screen");
+}
+
+@test void needsTwoSystems() {
+	Test.needs(TestNeed.Linux);
+	Test.needs(TestNeed.Windows);
+}
+
+@test void measures() {
+	Test.needs(TestNeed.Alone);
+	Expect.isFalse(File.exists("data/busy"));
+}
+
+@test void isBusy() {
+	File.writeText("data/busy", "");
+	Clock.sleepMillis(300);
+	File.remove("data/busy");
+}
+"""
+WRONG = """i64 half(i64 value) { return value / 2; }
+
+void tooMany() { half(1, 2); } // error E0103: 'half' takes 1 argument, not 2
+
+void isRight() { half(2); } // error E0103: 'half' takes 1 argument, not 2
+
+void nobodySaysThis() { half("a"); }
+"""
+
+
+class TestRunner(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        folder = tempfile.TemporaryDirectory(prefix="btrc-runner-")
+        cls.addClassCleanup(folder.cleanup)
+        cls.folder = Path(folder.name)
+        cls.package("Right", {"Main.btrc": MAIN, "Some.btrc": TESTS}, "Library.Core", "Library.Testing", "Library.System")
+        (cls.folder / "Right" / "data").mkdir()
+        (cls.folder / "Right" / "data" / "word.txt").write_text("hello")
+        cls.package("Wrong", {"Some.btrc": WRONG}, "Library.Core")
+        cls.code, cls.lines = cls.run_tests(".")
+
+    @classmethod
+    def package(cls, name: str, files: dict[str, str], *uses: str) -> None:
+        (cls.folder / name).mkdir()
+        for file, text in {"btrc.toml": manifest(name, *uses), **files}.items():
+            (cls.folder / name / file).write_text(text)
+
+    @classmethod
+    def run_tests(cls, *words: str) -> tuple[int, list[str]]:
+        ran = subprocess.run([sys.executable, "-B", "-m", "btrc.cli", "test", *words, "--store", str(cls.folder / "store")],
+                             capture_output=True, text=True, timeout=300, cwd=cls.folder,
+                             env={**os.environ, "PYTHONPATH": str(ROOT / "engine" / "python")})
+        return ran.returncode, (ran.stdout + ran.stderr).splitlines()
+
+    def failure(self, test: str) -> str:
+        """The one line about a test that failed."""
+        [line] = [each for each in self.lines if each.startswith(f"FAILED {test}: ")]
+        return line
+
+    def test_each_failure_is_one_line_with_the_command_that_repeats_it(self):
+        self.assertEqual(self.code, 1)
+        failed = sorted(line.split(": ")[0] for line in self.lines if line.startswith("FAILED "))
+        self.assertEqual(failed, sorted(f"FAILED {each}" for each in (
+            "Some.crashes", "Some.hangs", "Some.printsSomethingElse", "Some.subtracts", "Some.btrc:5", "Some.btrc:7")), self.lines)
+        for test in ("Some.crashes", "Some.subtracts"):
+            self.assertTrue(self.failure(test).endswith(f"Again: btrc-build test ./Right {test}"), self.failure(test))
+
+    def test_a_test_that_hangs_is_ended(self):
+        self.assertIn("it didn't end in 300", self.failure("Some.hangs"))
+
+    def test_a_crash_ends_only_its_own_test(self):
+        self.assertRegex(self.failure("Some.crashes"), r"signal \d+ ended it|it ended with exit code \d+")
+
+    def test_lines_are_compared_after_the_test_has_ended(self):
+        self.assertIn('line 2 that it prints is "three", not "two"', self.failure("Some.printsSomethingElse"))
+
+    def test_an_error_that_no_comment_names_fails(self):
+        self.assertIn("got no error", self.failure("Some.btrc:5"))
+        self.assertIn("no comment names", self.failure("Some.btrc:7"))
+
+    def test_a_need_that_is_met_nowhere_is_listed_and_does_not_count_as_passed(self):
+        self.assertTrue(any(line.startswith("ran nowhere, ") and "Some.needsTwoSystems" in line for line in self.lines), self.lines)
+        self.assertRegex(self.lines[-1], r"^7 passed, 6 failed, 1 ran nowhere, in ")
+        code, lines = self.run_tests("Right", "needsTwoSystems")
+        self.assertEqual((code, lines[-1].split(", in ")[0]), (3, "0 passed, 0 failed, 1 ran nowhere"))
+        code, lines = self.run_tests("Right", "needsAScreen", "--without", "Window")
+        self.assertEqual((code, lines[-1].split(", in ")[0]), (3, "0 passed, 0 failed, 1 ran nowhere"))
+
+    def test_an_unchanged_program_runs_again_only_where_it_failed_or_needs_something(self):
+        code, lines = self.run_tests("Right")
+        self.assertEqual(code, 1)
+        self.assertRegex(lines[-1], r"^6 passed \(4 of them before, with the same program\), 4 failed, 1 ran nowhere, in ")
+        code, lines = self.run_tests("Right", "--all")
+        self.assertRegex(lines[-1], r"^6 passed, 4 failed, 1 ran nowhere, in ")
+        (self.folder / "Right" / "data" / "word.txt").write_text("other")
+        self.addCleanup((self.folder / "Right" / "data" / "word.txt").write_text, "hello")
+        code, lines = self.run_tests("Right")
+        self.assertTrue(any(line.startswith("FAILED Some.readsItsData: ") for line in lines), lines)
+
+    def test_a_name_that_no_test_has_fails(self):
+        code, lines = self.run_tests("Right", "multiplies")
+        self.assertEqual((code, re.sub(" in .*", "", lines[-1])), (1, "0 passed, 0 failed,"))
+
+
+if __name__ == "__main__":
+    unittest.main()

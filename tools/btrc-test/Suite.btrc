@@ -82,7 +82,7 @@ class Suite {
 	private void build(i64 number) {
 		TestPackage package = self.packages[number].source;
 		self.building += 1;
-		self.builds.push(BuildRequest(number, package.folder, self.options.profile, package.kind == PackageKind.WrongPrograms, package.data.clone()));
+		self.builds.push(BuildRequest(number, package.folder, self.options.profile, package.data.clone()));
 	}
 
 	/// Compares the errors of a package of wrong programs with its comments.

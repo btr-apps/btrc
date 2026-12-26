@@ -5,8 +5,10 @@ Commands:
                     --processor one of its processors, such as aarch64
   run <pkg>         Build and run a package, with the arguments behind `--`
   check <pkg>       Type-check a package without C compilation or linking
-  test <pkg> [arg]  Run the package's program with the arguments, then its fenced doc samples. It fails if objects of
-                    the program are left that keep each other, which a debug build lists when it ends
+  test <path...> [name...]        Run the tests of packages, or of those whose names have one of these parts, each in a
+                    process of its own. A test whose program hasn't changed since it passed doesn't run again, and one
+                    that leaves objects which keep each other fails. A package whose program lists no tests runs, with
+                    its fenced doc samples after it
   fmt <path...>     Format source files in place (or verify with --check)
   docs <path...>    Generate Markdown documentation into --out DIR
   docs-test <path>  Compile and run fenced doc samples, which can use Library.Core

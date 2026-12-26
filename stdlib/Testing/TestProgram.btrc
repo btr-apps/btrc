@@ -98,7 +98,7 @@ public class TestProgram {
 			if (word == "--records") {
 				hasRecords = true;
 			} else if (word.startsWith("--without=")) {
-				missing = word.sliceFrom("--without=".length).split(",");
+				missing = word.sliceFrom("--without=".length).split(",").filter((name) => !name.isEmpty);
 			} else {
 				names.push(word);
 			}
