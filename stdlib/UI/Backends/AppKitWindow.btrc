@@ -2,7 +2,7 @@
 
 import Library.Geometry.{Point, Rect};
 import Library.System.Env;
-import Library.UI.Backends.{AppKitControls, AppKitInput};
+import Library.UI.Backends.{AppKitControls, AppKitInput, AppKitWake};
 import Library.UI.FrameBuffer;
 import Library.UI.RawAppKit;
 import Library.UI.ThemeCatalog;
@@ -125,8 +125,14 @@ public class AppKitWindow {
 		}
 	}
 
-	/// Whether a person has closed the window.
+	/// Whether a person has closed the window, or the app wants it closed.
 	bool isLeft { get; private set; } = false;
+
+	/// Has the loop close the window once it's done with what it does now.
+	void leave() {
+		self.isLeft = true;
+		wakeAppKit();
+	}
 
 	/// The window for AppKit, or null after `close`.
 	NSView? handle { get => self.win; }

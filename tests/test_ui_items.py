@@ -176,8 +176,9 @@ import Library.UI.ControlCatalog;
 import Library.UI.Items.ItemLayout;
 import Library.UI.ThemeCatalog;
 import Library.Geometry.Point;
+import Library.Image.Color;
 import Library.UI.Backends.UIBackend;
-import Library.UI.Layout.TextMeasurer;
+import Library.UI.Layout.{FormLook, TextMeasurer};
 import Library.UI.Tree.{ControlHost, Session, ViewTree};
 import Library.UI.View.UI;
 import Library.UI.View.View;
@@ -192,6 +193,7 @@ class Menus implements IUIBackend {
 	public void attachSession(UISession? _session) {}
 	@noThrow public void askForFrame() {}
 	public void showWindow() {}
+	public void closeWindow() {}
 	public void createNativeNode(Handle<View> _handle, ControlKind _kind) {}
 	public void destroyNativeNode(Handle<View> _handle) {}
 	public void attachChild(Handle<View> _parent, Handle<View> _child) {}
@@ -204,6 +206,8 @@ class Menus implements IUIBackend {
 	public void arrangeNode(Handle<View> _handle, f64 _x, f64 _y, f64 _width, f64 _height) {}
 	public void endBatchArrange() {}
 	public void setThemeMode(ThemeMode _mode) {}
+	public Color colorOf(Ink ink) { return themeColor(ThemeMode.Dark, ink); }
+	public FormLook formLook { get => desktopFormLook(); }
 	public void resizeSurface(f64 _width, f64 _height) {}
 	public void setBackingScale(f64 _scale) {}
 }
