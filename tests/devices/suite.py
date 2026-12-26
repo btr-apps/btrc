@@ -402,7 +402,7 @@ def judged(name: str, how: str, test: str, why: str) -> list[str]:
 
 def packages() -> dict[str, dict]:
     """The packages of tests, each with the Python tests that have moved there."""
-    return tomllib.loads((ROOT / "tests/packages/moved.toml").read_text())["moved"]
+    return {file.parent.name: tomllib.loads(file.read_text())["moved"] for file in sorted((ROOT / "tests/packages").glob("*/moved.toml"))}
 
 
 def moved() -> list[str]:

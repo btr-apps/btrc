@@ -19,13 +19,12 @@ import os
 import re
 import subprocess
 import sys
-import tomllib
 import unittest
 from pathlib import Path
 
 import literal
 from literal import ROOT
-from own import Own
+from own import Own, lists
 
 PACKAGES = ROOT / "tests" / "packages"
 STRING = r'"(?:[^"\\]|\\.)*"'
@@ -321,7 +320,7 @@ def change(folder: str, moved: dict[str, dict[str, list[str]]]) -> int:
 
 
 if __name__ == "__main__":
-    all_moved = tomllib.loads((PACKAGES / "moved.toml").read_text())["moved"]
+    all_moved = {package: {test: new["tests"] for test, new in each["moved"].items()} for package, each in lists(PACKAGES).items()}
     chosen = sys.argv[3 if sys.argv[1] == "change" else 2:]
     of = {package: tests for package, tests in all_moved.items() if tests and (not chosen or package in chosen)}
     sys.exit(count(of) if sys.argv[1] == "count" else change(sys.argv[2], of))

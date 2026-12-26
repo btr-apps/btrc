@@ -1,0 +1,50 @@
+# The tests in Python that btrc tests have taken the place of, each with a digest of what it was then, and the literal ones that
+# stay, with the reason. move.py writes this file.
+
+[moved]
+"test_array_elements.Elements.test_a_changed_element_leaves_what_is_known_about_other_lists" = { digest = "b45f9917cf90e3c0", tests = ["Layouts aChangedElementLeavesWhatIsKnownAboutOtherLists1", "Layouts aChangedElementLeavesWhatIsKnownAboutOtherLists2"] }
+"test_array_elements.Elements.test_a_destructor_can_run_while_an_element_changes" = { digest = "615d261a4ceb0b9b", tests = ["Layouts aDestructorCanRunWhileAnElementChanges1", "Layouts aDestructorCanRunWhileAnElementChanges2", "Layouts aDestructorCanRunWhileAnElementChanges3", "Layouts aDestructorCanRunWhileAnElementChanges4", "Layouts aDestructorCanRunWhileAnElementChanges5"] }
+"test_array_elements.Elements.test_a_method_changes_the_list_that_its_struct_is_in" = { digest = "0844929471c6d653", tests = ["Layouts aMethodChangesTheListThatItsStructIsIn"] }
+"test_array_elements.Elements.test_a_method_that_calls_nothing_changes_its_own_structure" = { digest = "5baed3d3535bedbd", tests = ["Layouts aMethodThatCallsNothingChangesItsOwnStructure"] }
+"test_array_elements.Elements.test_a_shorter_vector_is_checked_again" = { digest = "0ea93d7b832d6315", tests = ["Layouts aShorterVectorIsCheckedAgain"] }
+"test_array_elements.Elements.test_a_struct_in_a_fixed_array_is_changed_in_place" = { digest = "2a00ce65071e5b86", tests = ["Layouts aStructInAFixedArrayIsChangedInPlace"] }
+"test_array_elements.Elements.test_a_struct_in_a_vector_is_changed_in_place" = { digest = "68adba28a9a3e43a", tests = ["Layouts aStructInAVectorIsChangedInPlace"] }
+"test_array_elements.Elements.test_a_write_arrives_in_the_array_that_the_program_names" = { digest = "e8b9b4bce7402703", tests = ["Layouts aWriteArrivesInTheArrayThatTheProgramNames1", "Layouts aWriteArrivesInTheArrayThatTheProgramNames2"] }
+"test_array_elements.Elements.test_an_index_is_read_before_the_value" = { digest = "6b1d6644c03889d1", tests = ["Layouts anIndexIsReadBeforeTheValue"] }
+"test_array_elements.Elements.test_an_operand_that_changes_the_index_of_another" = { digest = "7d90bcec37e4e07e", tests = ["Layouts anOperandThatChangesTheIndexOfAnother"] }
+"test_array_elements.Elements.test_counted_parts_of_an_element_are_released" = { digest = "770d17dc394c7f0d", tests = ["Layouts countedPartsOfAnElementAreReleased"] }
+"test_array_elements.Elements.test_the_list_keeps_its_length_while_a_method_changes_an_element" = { digest = "00153d440eb40365", tests = ["Layouts theListKeepsItsLengthWhileAMethodChangesAnElement"] }
+"test_array_elements.Elements.test_the_object_of_a_changed_element_lasts_until_the_change_is_done" = { digest = "4434dbc54c6c1dde", tests = ["Layouts theObjectOfAChangedElementLastsUntilTheChangeIsDone1", "Layouts theObjectOfAChangedElementLastsUntilTheChangeIsDone2"] }
+"test_array_elements.Elements.test_two_lists_exchange_their_values" = { digest = "fa0f61721e90430c", tests = ["Layouts twoListsExchangeTheirValues"] }
+"test_array_elements.Elements.test_what_a_place_is_found_with_runs_in_the_order_that_it_is_written_in" = { digest = "6133dd57bdf4bd57", tests = ["Layouts whatAPlaceIsFoundWithRunsInTheOrderThatItIsWrittenIn"] }
+"test_array_elements.Elements.test_what_the_change_needs_is_evaluated_before_the_element_is_read" = { digest = "795cb2a62bc6c562", tests = ["Layouts whatTheChangeNeedsIsEvaluatedBeforeTheElementIsRead"] }
+"test_array_elements.Elements.test_what_was_checked_for_null_is_still_checked" = { digest = "002a91018e7ae47d", tests = ["Layouts whatWasCheckedForNullIsStillChecked"] }
+"test_array_elements.Shifts.test_the_upper_bits_of_a_number_are_an_index_in_range" = { digest = "454038172deac9d3", tests = ["Layouts theUpperBitsOfANumberAreAnIndexInRange"] }
+"test_layouts.Records.test_a_record_is_read_and_written_with_nothing_between_its_fields" = { digest = "0578bddf7a800050", tests = ["Layouts aRecordIsReadAndWrittenWithNothingBetweenItsFields"] }
+"test_layouts.Records.test_realtime_code_reads_and_writes_a_record" = { digest = "40ff747b1667f056", tests = ["Layouts realtimeCodeReadsAndWritesARecord"] }
+"test_layouts.Records.test_the_words_of_a_layout_are_free_names" = { digest = "bed0a6ffb864c76e", tests = ["Layouts theWordsOfALayoutAreFreeNames"] }
+"test_layouts.Sizes.test_a_large_array_in_an_object_a_constant_and_a_type" = { digest = "2f8975ad178f504b", tests = ["Layouts aLargeArrayInAnObjectAConstantAndAType"] }
+"test_layouts.Addresses.test_a_field_with_the_address_of_a_value_that_nothing_else_names" = { digest = "9a649cecd00b67d0", tests = ["Layouts aFieldWithTheAddressOfAValueThatNothingElseNames"] }
+"test_layouts.Elements.test_every_way_to_write_an_element_at_an_index_that_is_not_proven" = { digest = "3be1b77c641e4855", tests = ["Layouts everyWayToWriteAnElementAtAnIndexThatIsNotProven"] }
+"test_layouts.Passing.test_a_field_that_the_call_changes_is_copied" = { digest = "225ca2a0d41b75df", tests = ["Layouts aFieldThatTheCallChangesIsCopied"] }
+"test_layouts.Passing.test_a_variable_that_never_changes_is_another_name" = { digest = "385651966b557b93", tests = ["Layouts aVariableThatNeverChangesIsAnotherName"] }
+"test_layouts.Passing.test_a_variable_that_the_call_changes_is_copied" = { digest = "c55580efd2881948", tests = ["Layouts aVariableThatTheCallChangesIsCopied"] }
+"test_layouts.Passing.test_members_that_generated_code_calls" = { digest = "7da4c95060a38c58", tests = ["Layouts membersThatGeneratedCodeCalls"] }
+"test_layouts.Meanwhile.test_a_lambda_changes_it" = { digest = "3b9b51d22c2206c9", tests = ["Layouts aLambdaChangesIt"] }
+"test_layouts.Meanwhile.test_a_method_that_the_called_one_calls_changes_it" = { digest = "adf766decac9933b", tests = ["Layouts aMethodThatTheCalledOneCallsChangesIt"] }
+"test_layouts.Meanwhile.test_a_range_over_it_changes_it" = { digest = "3321a058d210e23f", tests = ["Layouts aRangeOverItChangesIt"] }
+"test_layouts.Meanwhile.test_another_variable_has_the_same_object" = { digest = "4ee0638a78f710ad", tests = ["Layouts anotherVariableHasTheSameObject"] }
+"test_layouts.Meanwhile.test_one_element_is_changed" = { digest = "e8f2535ff644090f", tests = ["Layouts oneElementIsChanged"] }
+"test_layouts.Meanwhile.test_the_field_is_replaced_whole" = { digest = "5f367f778c47d2b8", tests = ["Layouts theFieldIsReplacedWhole"] }
+"test_static_fields.FirstUse.test_a_field_is_made_once_when_something_reads_it" = { digest = "f02eaea24ce36390", tests = ["Layouts aFieldIsMadeOnceWhenSomethingReadsIt"] }
+"test_static_fields.FirstUse.test_a_private_constructor_makes_the_value_of_a_class_with_an_interface" = { digest = "eeba283b13d23f89", tests = ["Layouts aPrivateConstructorMakesTheValueOfAClassWithAnInterface"] }
+"test_static_fields.FirstUse.test_a_value_that_cannot_be_made_is_tried_again" = { digest = "52e0b5e6296fd341", tests = ["Layouts aValueThatCannotBeMadeIsTriedAgain"] }
+"test_static_fields.FirstUse.test_threads_that_come_at_once_get_one_value" = { digest = "fb0b1fab0d08937b", tests = ["Layouts threadsThatComeAtOnceGetOneValue"] }
+"test_structs.Structs.test_a_part_of_an_element_with_references_can_be_written" = { digest = "44440e4bbfbbe5cc", tests = ["Layouts aPartOfAnElementWithReferencesCanBeWritten"] }
+
+[left]
+"test_array_elements.Elements.test_a_task_cannot_change_an_element_that_another_thread_has" = "an error in the line of main"
+"test_structs.Structs.test_generics_empty_cycles_optionals_containers_and_interfaces" = "an error in the line of main"
+"test_structs.Structs.test_migration_box_layout_order_dsp_bounds_and_plain_data_enum" = "an error in the line of main"
+"test_structs.Structs.test_mut_methods_properties_operators_statics_and_closures" = "an error in the line of main"
+"test_structs.Structs.test_pod_and_rc_structs_lifecycle_and_copy_semantics" = "an error in the line of main"
