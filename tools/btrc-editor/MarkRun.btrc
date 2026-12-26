@@ -166,7 +166,7 @@ class MarkRun {
 			if (name.isEmpty) {
 				Vector<string> command = builderCommand(["docs-test", path, "--json", "--line", f"{line}", "--package", package]);
 				ProcessText? ran = MarkRun.follow(command[0], command.sliceFrom(1), package, null, I64_MAX);
-				end = TestEnd(ran?.exitCode == 0, sampleMessage(ran?.output || ""), 0, Clock.monotonicMillis() - start);
+				end = TestEnd(ran.exitCode == 0, sampleMessage(ran.output || ""), 0, Clock.monotonicMillis() - start);
 			} else {
 				string program = MarkRun.build(package);
 				arrivals.push(Arrival(number, null));
