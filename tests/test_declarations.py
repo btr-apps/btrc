@@ -60,6 +60,7 @@ typedef struct Note { char pitch; double length; } Note;
 typedef struct Chord { char root; double length; } Chord;
 BAND_API BandMask band_mask(BandStyle style);
 BAND_API int link(int index);
+#include "song.h"
 static inline int band_twice(int value) { return 2 * value; }
 #endif
 """
@@ -86,6 +87,8 @@ class Declarations(unittest.TestCase):
         self.package.mkdir()
         (self.package / "btrc.toml").write_text(manifest("Band", "Library.Core", native=True))
         (self.package / "band.h").write_text(HEADER)
+        # As GObject's macros do, a second header says a type again. The type keeps its place before what uses it.
+        (self.package / "song.h").write_text("typedef struct Song Song;\n")
         self.file = self.package / "band.toml"
 
     def bind(self, text: str = MANIFEST) -> tuple[int, str]:
