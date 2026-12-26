@@ -1,0 +1,150 @@
+//! An object that a call takes out of the field that it was read from lives until the call has ended.
+
+import Library.Testing.{Expect, Test};
+
+/// What the objects say, in their order.
+class Said {
+	public static Vector<i64> numbers = [];
+
+	/// For a destructor, which can't throw.
+	@noThrow public static void say(i64 number) {
+		try {
+			Said.numbers.push(number);
+		} catch (IError error) {
+			Console.print("no memory for a number");
+		}
+	}
+}
+
+class Slot {
+	public Loud loud = Loud(1);
+	public Outer outer = Outer(2);
+}
+
+/// Says 10 more than its number when its method runs, and its number below 0 when it ends.
+class Loud {
+	public i64 id;
+
+	public Loud(i64 id) {
+		self.id = id;
+	}
+
+	~Loud() {
+		Said.say(-self.id);
+	}
+
+	public i64 replace(Slot s) {
+		s.loud = Loud(5);
+		s.outer = Outer(6);
+		Said.numbers.push(self.id + 10);
+		return 0;
+	}
+
+	public i64 at(i64 index) {
+		Said.numbers.push(self.id + 10);
+		return index;
+	}
+
+	@inline public i64 near(i64 index) {
+		Said.numbers.push(self.id + 10);
+		return index;
+	}
+}
+
+class Outer {
+	private Loud loud;
+	private Loud other;
+
+	public Outer(i64 id) {
+		self.loud = Loud(id);
+		self.other = Loud(id + 1);
+	}
+
+	public i64 run(Slot s) {
+		return self.loud.replace(s) + self.other.at(0) + self.loud.near(0);
+	}
+}
+
+struct Pair {
+	public Loud first;
+	public i64 n;
+}
+
+class Both {
+	public Pair pair;
+
+	public Both() {
+		self.pair = Pair(Loud(1), 0);
+	}
+}
+
+i64 swap(Slot s) {
+	s.loud = Loud(5);
+	return 0;
+}
+
+i64 other(Both b) {
+	b.pair = Pair(Loud(5), 0);
+	return 0;
+}
+
+/// No object runs a method after its end, and one runs.
+void endsLast() {
+	Vector<i64> said = Said.numbers;
+	bool hasRun = false;
+	for (i64 at = 0; at < said.length; at += 1) {
+		if (said[at] > 10) {
+			hasRun = true;
+			Expect.isFalse(said.slice(0, at).contains(10 - said[at]), f"{said[at] - 10} had ended: {said}");
+		}
+	}
+	Expect.isTrue(hasRun, f"{said}");
+}
+
+@test void aMethodReplacesItsOwnObject() {
+	Slot s = Slot();
+	s.loud.replace(s);
+	Expect.equal(f"{Said.numbers}", "[-2, -3, 11, -1]");
+	Expect.equal(s.loud.id, 5);
+}
+
+@test void anArgumentReplacesTheObject() {
+	Slot s = Slot();
+	s.loud.at(swap(s));
+	endsLast();
+	Expect.equal(s.loud.id, 5);
+}
+
+@test void anArgumentReplacesTheObjectOfAnInlineMethod() {
+	Slot s = Slot();
+	s.loud.near(swap(s));
+	endsLast();
+	Expect.equal(s.loud.id, 5);
+}
+
+/// `run` keeps nothing for its calls, since its object has the fields, and the caller keeps the object.
+/// `run` keeps nothing for its calls, since its object has the fields, and the caller keeps the object.
+@test void anObjectWhoseOwnFieldsNeverChange() {
+	Slot s = Slot();
+	s.outer.run(s);
+	Expect.equal(f"{Said.numbers}", "[-1, 12, 13, 12, -2, -3]");
+	Expect.equal(s.loud.id, 5);
+}
+
+@test void anObjectInAStructure() {
+	Both b = Both();
+	b.pair.first.at(other(b));
+	endsLast();
+	Expect.equal(b.pair.first.id, 5);
+}
+
+@test void aVariableThatAClosureChanges() {
+	Loud one = Loud(1);
+	Function<i64()> f = () => {
+		one = Loud(5);
+		return 0;
+	};
+	one.at(f());
+	endsLast();
+	Expect.equal(one.id, 5);
+}

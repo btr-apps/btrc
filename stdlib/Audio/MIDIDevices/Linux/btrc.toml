@@ -1,0 +1,34 @@
+# The kernel's MIDI sequencer, which `Library.Audio.MIDIDevices` uses on Linux through its device, `/dev/snd/seq`. No library is in between.
+[package]
+name = "Library.Audio.MIDIDevices.Linux"
+stdlib = ["Library.Core"]
+
+[[native.bindings]]
+module = "Library.Audio.MIDIDevices.Linux.RawSequencer"
+os = ["linux"]
+sdk-header = ["errno.h", "fcntl.h", "sys/ioctl.h", "sound/asequencer.h"]
+symbols = [
+	"open", "O_RDWR", "O_CLOEXEC",
+	"sequencerNumber", "sequencerClient", "sequencerPort", "sequencerSubscription", "sequencerQueue", "sequencerQueueStatus", "sequencerPool", "sequencerRemoval",
+	"snd_seq_client_info", "snd_seq_port_info", "snd_seq_port_subscribe", "snd_seq_queue_info", "snd_seq_queue_status", "snd_seq_client_pool", "snd_seq_remove_events",
+	"SNDRV_SEQ_IOCTL_CLIENT_ID", "SNDRV_SEQ_IOCTL_GET_CLIENT_INFO", "SNDRV_SEQ_IOCTL_SET_CLIENT_INFO", "SNDRV_SEQ_IOCTL_QUERY_NEXT_CLIENT",
+	"SNDRV_SEQ_IOCTL_CREATE_PORT", "SNDRV_SEQ_IOCTL_DELETE_PORT", "SNDRV_SEQ_IOCTL_QUERY_NEXT_PORT", "SNDRV_SEQ_IOCTL_SUBSCRIBE_PORT",
+	"SNDRV_SEQ_IOCTL_CREATE_QUEUE", "SNDRV_SEQ_IOCTL_GET_QUEUE_STATUS", "SNDRV_SEQ_IOCTL_SET_CLIENT_POOL", "SNDRV_SEQ_IOCTL_REMOVE_EVENTS",
+	"KERNEL_CLIENT", "SNDRV_SEQ_CLIENT_UMP_MIDI_2_0", "SNDRV_SEQ_CLIENT_SYSTEM", "SNDRV_SEQ_PORT_SYSTEM_TIMER", "SNDRV_SEQ_PORT_SYSTEM_ANNOUNCE",
+	"SNDRV_SEQ_PORT_CAP_READ", "SNDRV_SEQ_PORT_CAP_WRITE", "SNDRV_SEQ_PORT_CAP_SUBS_READ", "SNDRV_SEQ_PORT_CAP_SUBS_WRITE", "SNDRV_SEQ_PORT_CAP_NO_EXPORT",
+	"SNDRV_SEQ_PORT_CAP_INACTIVE", "SNDRV_SEQ_PORT_CAP_UMP_ENDPOINT", "SNDRV_SEQ_PORT_TYPE_MIDI_GENERIC", "SNDRV_SEQ_PORT_TYPE_HARDWARE", "SNDRV_SEQ_PORT_TYPE_APPLICATION",
+	"SNDRV_SEQ_PORT_SUBS_TIMESTAMP", "SNDRV_SEQ_PORT_SUBS_TIME_REAL", "SNDRV_SEQ_REMOVE_OUTPUT", "SNDRV_SEQ_REMOVE_TAG_MATCH",
+	"ENOSPC", "ENOENT", "EBUSY",
+]
+
+# `ioctl` once for each struct that the sequencer takes. The kernel writes its answer into the same one.
+[native.bindings.overrides]
+open = { variadic = [], status = "errno" }
+sequencerNumber = { of = "ioctl", variadic = ["int *"], status = "errno", parameters = { arg1 = "as:u32", arg2 = "out" } }
+sequencerClient = { of = "ioctl", variadic = ["struct snd_seq_client_info *"], status = "errno", parameters = { arg1 = "as:u32", arg2 = "raw_buffer" } }
+sequencerPort = { of = "ioctl", variadic = ["struct snd_seq_port_info *"], status = "errno", parameters = { arg1 = "as:u32" } }
+sequencerSubscription = { of = "ioctl", variadic = ["struct snd_seq_port_subscribe *"], status = "errno", parameters = { arg1 = "as:u32", arg2 = "raw_buffer" } }
+sequencerQueue = { of = "ioctl", variadic = ["struct snd_seq_queue_info *"], status = "errno", parameters = { arg1 = "as:u32" } }
+sequencerQueueStatus = { of = "ioctl", variadic = ["struct snd_seq_queue_status *"], status = "errno", parameters = { arg1 = "as:u32", arg2 = "raw_buffer" } }
+sequencerPool = { of = "ioctl", variadic = ["struct snd_seq_client_pool *"], status = "errno", parameters = { arg1 = "as:u32", arg2 = "raw_buffer" } }
+sequencerRemoval = { of = "ioctl", variadic = ["struct snd_seq_remove_events *"], status = "errno", parameters = { arg1 = "as:u32" } }

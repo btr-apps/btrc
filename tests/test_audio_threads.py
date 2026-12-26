@@ -240,6 +240,73 @@ void main() {
 """)
         self.assertEqual(lines, ["0 0 true true"])
 
+    def test_readers_of_a_tap_see_the_newest_frames_whole_and_in_a_row(self):
+        lines = self.runs("""
+import Library.Audio.Realtime.AudioTap;
+import Library.Core.Concurrency.{Atomic, Task};
+
+/// Writes blocks of five frames from the frame `first` on. A sample says its frame and its channel, and every second frame is negative.
+@send void write(AudioTapWriter writer, i64 first, i64 blocks) {
+	Vector<MemoryRange<f32>> block = [MemoryRange.allocate<f32>(5), MemoryRange.allocate<f32>(5), MemoryRange.allocate<f32>(5)];
+	for (i64 frame = first; frame < first + blocks * 5; frame += 5) {
+		for (i64 at = 0; at < 5; at += 1) {
+			for (i64 c = 0; c < 3; c += 1) { block[c][at] = f32(((frame + at) * 4 + c) * ((frame + at) % 2 == 0 ? 1 : -1)); }
+		}
+		writer.write(block, 5);
+	}
+}
+
+/// The number of the newest frame that a reader sees, or -1 if one of the frames before it isn't the right one.
+i64 newestOf(AudioTapReader reader) {
+	i64 newest = i64(Math.abs(f64(reader.samples(0)[reader.frames - 1]))) / 4;
+	for (i64 c = 0; c < 3; c += 1) {
+		const MemoryRange<f32> samples = reader.samples(c);
+		for (i64 i = 0; i < samples.length; i += 1) {
+			i64 frame = newest - (samples.length - 1 - i);
+			if (i64(samples[i]) != (frame < 1 ? 0 : (frame * 4 + c) * (frame % 2 == 0 ? 1 : -1))) { return -1; }
+		}
+	}
+	return newest;
+}
+
+void main() {
+	AudioTap small = AudioTap(3, 64);
+	AudioTapReader early = small.newReader(16);
+	AudioTapWriter numbers = small.takeWriter();
+	write(numbers, 1, 2);
+	Console.print(f"{early.read()} {newestOf(early)} {early.read()}");
+	write(numbers, 11, 200);
+	AudioTapReader late = small.newReader(16);
+	Console.print(f"{early.read() >= 1000} {newestOf(early) >= 1008}");
+	write(numbers, 1011, 8);
+	late.read();
+	Console.print(f"{newestOf(late) >= 1048}");
+	try { small.takeWriter(); } catch (StateError error) { Console.print(error.message()); }
+
+	AudioTap tap = AudioTap(3, 4800);
+	AudioTapReader scope = tap.newReader(480);
+	AudioTapReader tuner = tap.newReader(4800);
+	AudioTapWriter writer = tap.takeWriter();
+	Atomic<bool> isOver = Atomic<bool>(false);
+	VoidTask audio = spawn(() => {
+		write(writer, 1, 20000);
+		isOver.set(true);
+	});
+	i64 wrong = 0;
+	i64 last = 0;
+	while (last < 99990) {
+		scope.read();
+		tuner.read();
+		i64 newest = newestOf(scope);
+		wrong += newest < last || newestOf(tuner) < newest ? 1 : 0;
+		last = newest;
+	}
+	audio.join();
+	Console.print(f"{wrong} {isOver.get()}");
+}
+""")
+        self.assertEqual(lines, ["8 8 0", "true true", "true", "the tap's writer was taken already", "0 true"])
+
     def test_the_reader_gives_a_plan_back_with_its_only_reference(self):
         # With a second one, the audio thread could be the last to let go of a plan. The test above sees that only when the threads
         # meet in the few instructions between giving a plan back and letting go of it. The counts show it each time.

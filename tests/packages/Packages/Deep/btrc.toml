@@ -1,0 +1,4 @@
+# Only Parts.Rooms names this package.
+[package]
+name = "Deep"
+stdlib = ["Library.Core"]

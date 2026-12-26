@@ -167,9 +167,9 @@ def lend(writer, core: Core, called: tuple[int, int]) -> None:
     """Notes for each lambda that a call gives a function, and that keeps nothing by itself, the text that says whether
     the function only calls it, and whether no class has another method in its place."""
     function = core.values[called[0]]
-    if function is None or core.feature.parameters[called[1]].annotation("without") or any(
+    if function is None or core.feature.parameters[called[1]].annotation("without") or "tag" in function or any(
             function.get(each) for each in ("abstract", "overrides", "constructor", "names")):
-        return
+        return  # an enum's value keeps what it's given, as an object and a struct do
     if writer.reached is None:  # any function can be edited in a program that runs
         return
     chosen = function.get("virtual") and not function.get("exclusive")
