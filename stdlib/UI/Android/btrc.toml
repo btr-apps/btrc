@@ -92,7 +92,6 @@ symbols = [
 	"android/view/accessibility/AccessibilityNodeInfo.setClassName", "android/view/accessibility/AccessibilityNodeInfo.setClickable", "android/view/accessibility/AccessibilityNodeInfo.addAction(Landroid/view/accessibility/AccessibilityNodeInfo$AccessibilityAction;)V", "android/view/accessibility/AccessibilityNodeInfo.setSelected",
 	"android/view/accessibility/AccessibilityNodeInfo.setCollectionInfo", "android/view/accessibility/AccessibilityNodeInfo$CollectionInfo.obtain(IIZ)Landroid/view/accessibility/AccessibilityNodeInfo$CollectionInfo;", "android/view/accessibility/AccessibilityNodeInfo.setCollectionItemInfo", "android/view/accessibility/AccessibilityNodeInfo$CollectionItemInfo.obtain(IIIIZZ)Landroid/view/accessibility/AccessibilityNodeInfo$CollectionItemInfo;", "android/view/accessibility/AccessibilityNodeInfo.setExpandedState", "android/view/accessibility/AccessibilityNodeInfo.setUniqueId",
 	"android/view/View.isAccessibilityFocused", "android/view/View.performAccessibilityAction",
-	"android/content/pm/PackageManager.getProperty(Ljava/lang/String;Ljava/lang/String;)Landroid/content/pm/PackageManager$Property;", "android/content/pm/PackageManager$Property.getBoolean",
 	"android/view/View.setImportantForAccessibility", "android/view/View.setScreenReaderFocusable", "android/view/View.sendAccessibilityEvent",
 	# The clipboard and files.
 	"android/content/ClipboardManager.getPrimaryClip", "android/content/ClipboardManager.setPrimaryClip", "android/content/ClipboardManager.clearPrimaryClip", "android/content/ClipData.newPlainText", "android/content/ClipData.getItemCount", "android/content/ClipData.getItemAt", "android/content/ClipData$Item.coerceToText", "android/content/ClipData$Item.getUri",
@@ -117,7 +116,6 @@ symbols = [
 [native.bindings.resources]
 Activity = { module = "Library.Interop.Android.RawAndroidApp" }
 Context = { module = "Library.Interop.Android.RawAndroidApp" }
-PackageManager = { module = "Library.Interop.Android.RawAndroidApp" }
 AndroidView = { types = [
 	"Landroid/view/View;", "Landroid/view/ViewParent;", "Landroid/view/ViewGroup;", "Landroid/widget/FrameLayout;", "Landroid/widget/ScrollView;", "Landroid/widget/HorizontalScrollView;", "Landroid/widget/TextView;", "Landroid/widget/Button;", "Landroid/widget/EditText;",
 	"Landroid/widget/Switch;", "Landroid/widget/CompoundButton;", "Landroid/widget/SeekBar;", "Landroid/widget/ProgressBar;", "Landroid/widget/Spinner;", "Landroid/widget/AbsSpinner;", "Landroid/widget/AdapterView;", "Landroid/widget/RadioGroup;", "Landroid/widget/RadioButton;", "Landroid/widget/LinearLayout;", "Landroid/widget/ImageView;",
