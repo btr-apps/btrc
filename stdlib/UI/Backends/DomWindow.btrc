@@ -30,7 +30,7 @@ class DomWindow {
 		self.edges = makeElement("div");
 		Element_setClassName(self.edges, "edges");
 		Node_appendChild(Document_body(page), self.edges);
-		for query in [DARK_QUERY, FORCED_QUERY, CONTRAST_QUERY, TOUCH_QUERY] {
+		for query in [DARK_QUERY, FORCED_QUERY, CONTRAST_QUERY, TOUCH_QUERY, MOTION_QUERY] {
 			self.themes.push(Window_matchMedia(query));
 		}
 	}

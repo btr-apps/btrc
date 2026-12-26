@@ -1,7 +1,7 @@
 //! DomPeers: what `DomBackend` keeps for each node.
 
 import Library.Core.Collections.Handle;
-import Library.Geometry.Rect;
+import Library.Geometry.{Point, Rect};
 import Library.UI.Backends.{DomDrawing, DomItems};
 import Library.UI.ControlCatalog;
 import Library.UI.RawDom;
@@ -53,9 +53,14 @@ class DomPeer {
 	/// What a canvas or an image shows.
 	DomShown? shown = null;
 	KeptMenu? menu = null;
-	/// Whether the app hides this view itself, and whether the browser has it open as a dialog or a sheet.
+	/// How far from its place it's seen while it moves there.
+	Point shift = Point();
+	/// Whether the app hides this view itself, and whether it goes now and is only seen until it has faded.
 	bool isHidden = false;
+	bool isLeaving = false;
+	/// Whether the browser has it open as a dialog or a sheet, and whether it still shows a dialog that it has closed.
 	bool isOpen = false;
+	bool isFading = false;
 	/// Whether a popover is a sheet at the lower edge of the page, and how far down a finger has it now.
 	bool isSheet = false;
 	f64 swiped = 0.0;
@@ -80,10 +85,16 @@ class DomPeer {
 	string styleAt(Rect frame) {
 		string place = f"left:{frame.x}px;top:{frame.y}px;width:{frame.width}px;height:{frame.height}px;{self.look}";
 		if (self.kind != ControlKind.Label) {
-			return self.swiped > 0.0 ? f"{place}translate:0 {self.swiped}px;transition:none;" : place;
+			return self.moved(place);
 		}
 		i64 lines = self.linesIn(frame.height);
-		return lines > 1 ? f"{place}-webkit-line-clamp:{lines};" : place;
+		return self.moved(lines > 1 ? f"{place}-webkit-line-clamp:{lines};" : place);
+	}
+
+	/// The style `place` with how far from there the view is seen. The browser moves it with all that is in it, without a layout.
+	private string moved(string place) {
+		f64 down = self.shift.y + self.swiped;
+		return self.shift.x == 0.0 && down == 0.0 ? place : f"{place}translate:{self.shift.x}px {down}px;transition:none;";
 	}
 
 	/// How many lines a label shows that is `height` high.

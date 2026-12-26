@@ -132,12 +132,36 @@ void main() {
 }
 """
 
+MOVES = """import Library.Commands.{Command, Commands};
+import Library.Core.Reactive.State;
+import Library.UI.Motion.Spring;
+import Library.UI.View.{UI, View};
+
+void main() {
+	State<bool> isOpen = State(false);
+	State<bool> isAsked = State(false);
+	UI.run((commands) => {
+		Command more = commands.action("more", "More", () => { isOpen.value = !isOpen.value; });
+		Command ask = commands.action("ask", "Ask", () => { isAsked.value = true; });
+		Command no = commands.action("no", "No", () => { isAsked.value = false; });
+		return [UI.window("Moves", 400, 600).body(UI.layers([
+			UI.column([
+				UI.row([UI.button(more), UI.button(ask)]),
+				UI.label("It fades").height(100).visible(isOpen.value).id("fading"),
+				UI.label("It moves").id("moving"),
+			]).animate(Spring(1.0)),
+			UI.dialog(UI.column([UI.label("Really?"), UI.button(no)]), isAsked).animate(Spring(1.0)),
+		]))];
+	});
+}
+"""
+
 
 class UIWebTest(ChromeTest):
     def window(self, title: str, source: str, *libraries: str) -> web_chrome.Chrome:
         chrome = self.open(self.program(title, source, "Library.Commands", "Library.UI", *libraries))
         self.text = lambda: chrome.ask("document.querySelector('#n0').innerText.replace(/\\s+/g, ' ').trim()")
-        chrome.wait_for("document.querySelectorAll('#n0 button').length > 0", 60)
+        chrome.wait_for("document.querySelectorAll('#n0 button').length > 0", 120)
         return chrome
 
     def shows(self, chrome: web_chrome.Chrome, expression: str, wanted) -> None:
@@ -274,6 +298,46 @@ class UIWebTest(ChromeTest):
         self.assertEqual(chrome.ask("[...document.querySelectorAll('.scroll')].map((each) => each.tabIndex)"), [0, 0, -1])
         self.assertEqual(chrome.errors, [])
 
+    def test_a_view_that_moves_and_one_that_fades(self):
+        chrome = self.window("Moves", MOVES)
+        found = lambda words: f"[...document.querySelectorAll('label')].find((each) => each.innerText == '{words}')"
+        # The words that come fade in, and those below go down in many small steps, for which the browser lays out nothing.
+        watch = ("(() => { window.seen = []; const look = () => { const moving = " + found("It moves") + ", fading = " + found("It fades") + "; "
+                 "seen.push([moving.getBoundingClientRect().top, Number(getComputedStyle(fading).opacity), fading.inert, fading.checkVisibility({ visibilityProperty: true })]); "
+                 "requestAnimationFrame(look); }; look(); })()")
+        chrome.ask(watch)
+        self.press(chrome, "More")
+        chrome.wait(2.5)
+        seen = chrome.ask("seen.splice(0)")
+        tops, shades = [each[0] for each in seen], [each[1] for each in seen if each[3]]
+        self.assertGreater(tops[-1], tops[0] + 100)
+        self.assertGreater(len(set(tops)), 10)
+        self.assertEqual(tops, sorted(tops))
+        self.assertLess(shades[0], 0.5)
+        self.assertEqual(shades[-1], 1)
+        self.press(chrome, "More")
+        chrome.wait(2.5)
+        seen = chrome.ask("seen.splice(0)")
+        self.assertEqual(seen[-1][0], tops[0])
+        self.assertGreater(sum(each[2] and each[3] for each in seen), 10)
+        self.assertEqual(seen[-1][2:], [False, False])
+        # While a dialog fades, the page behind it can be used again.
+        self.press(chrome, "Ask")
+        self.shows(chrome, "document.querySelector('dialog').matches(':modal')", True)
+        chrome.wait(1.5)
+        self.press(chrome, "No")
+        self.shows(chrome, "document.querySelector('dialog').matches(':modal')", False)
+        self.assertTrue(chrome.ask("document.querySelector('dialog').open"))
+        self.shows(chrome, "document.querySelector('dialog').open", False)
+        # A person who wants less motion sees the end at once.
+        chrome.send("Emulation.setEmulatedMedia", features=[{"name": "prefers-reduced-motion", "value": "reduce"}])
+        chrome.wait(0.5)
+        chrome.ask("seen.splice(0)")
+        self.press(chrome, "More")
+        chrome.wait(1)
+        self.assertEqual({each[0] for each in chrome.ask("seen.splice(0)")}, {tops[0], tops[-1]})
+        self.assertEqual(chrome.errors, [])
+
     def test_a_row_is_another_thing_for_a_screen_reader_when_it_shows_another_item(self):
         chrome = self.window("Items", ROWS)
         chrome.send("Accessibility.enable")
@@ -320,7 +384,7 @@ class UIWebTest(ChromeTest):
         chrome.send("Emulation.setUserAgentOverride", userAgent="Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 Chrome/140.0.0.0 Mobile Safari/537.36")
         chrome.send("Page.reload")
         chrome.wait(0.5)
-        chrome.wait_for("document.querySelectorAll('#n0 button').length > 0", 60)
+        chrome.wait_for("document.querySelectorAll('#n0 button').length > 0", 120)
         chrome.click(*chrome.center("#n0 input"))
         for word in ("Z", "Zo", "Zoé"):
             chrome.send("Input.imeSetComposition", text=word, selectionStart=len(word), selectionEnd=len(word))

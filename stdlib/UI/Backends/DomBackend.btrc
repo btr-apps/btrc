@@ -50,6 +50,8 @@ class DomBackend implements IUIBackend {
 	private bool isCovered = false;
 	ThemeMode themeMode { get; private set; }
 	private ThemeMode systemTheme;
+	/// Whether the session knows that the person wants less motion.
+	private bool wasStill;
 	/// Where the menu opens that is asked for now, or null for one that a key opens.
 	private Point? menuPoint = null;
 	private bool isClosed = false;
@@ -64,6 +66,7 @@ class DomBackend implements IUIBackend {
 		Node_appendChild(Document_body(Window_document()), ruler);
 		DomLook look = DomLook(ruler);
 		self.look = look;
+		self.wasStill = look.isStill;
 		self.measurer = DomTextMeasurer(look, ruler, (node) => {
 			DomBackend? live = @weak(self);
 			return live == null ? null : live.elementOf(node);
@@ -106,6 +109,7 @@ class DomBackend implements IUIBackend {
 	public ITextMeasurer texts { get => self.measurer; }
 	public FormLook formLook { get => self.look.form; }
 	public ViewLook viewLook { get => self.look.view; }
+	public bool reducesMotion { get => self.look.isStill; }
 	Element root { get => self.window.root; }
 
 	public Color colorOf(Ink ink) {
@@ -155,6 +159,13 @@ class DomBackend implements IUIBackend {
 		bool isActive = self.window.isActive;
 		if (isActive != session.isActive) {
 			session.setActive(isActive);
+		}
+		// The jobs that waited for a picture don't have to when nobody sees the page any more.
+		self.jobs.goOn();
+		bool isStill = self.look.isStill;
+		if (isStill != self.wasStill) {
+			self.wasStill = isStill;
+			session.readColorsAgain();
 		}
 		ThemeMode theme = themeOfPage();
 		if (theme != self.systemTheme) {
@@ -364,6 +375,15 @@ class DomBackend implements IUIBackend {
 				self.noteItems(peer.parent);
 			}
 		}
+		if ((dirtyMask & PROP_BIT_LAYOUT) != 0 && peer.isLeaving != tree.isLeaving(handle)) {
+			peer.isLeaving = !peer.isLeaving;
+			// Nobody can press it then, and neither the keys nor a screen reader find it.
+			if (peer.isLeaving) {
+				Element_setAttribute(peer.element, "inert", "");
+			} else {
+				Element_removeAttribute(peer.element, "inert");
+			}
+		}
 		if ((dirtyMask & PROP_BIT_FOCUSED) != 0) {
 			self.showFocus(handle, peer, tree.isFocused(handle));
 		}
@@ -459,6 +479,14 @@ class DomBackend implements IUIBackend {
 		}
 	}
 
+	public void shiftNode(Handle<View> handle, f64 x, f64 y) {
+		DomPeer? peer = self.peers[handle];
+		if (peer != null && peer.kind != ControlKind.Window && peer.shift != Point(x, y)) {
+			peer.shift = Point(x, y);
+			self.writeStyle(peer);
+		}
+	}
+
 	public void endBatchArrange() {
 		self.measurer.endFrame();
 	}
@@ -492,23 +520,26 @@ class DomBackend implements IUIBackend {
 		}
 	}
 
-	/// Whether `node` and all views around it are shown.
-	private bool isSeen(Handle<View> node) {
+	/// Whether `node` and all views around it are shown, and whether none of them goes now.
+	private (bool, bool) presenceOf(Handle<View> node) {
+		bool isUsed = true;
 		DomPeer? peer = self.peers[node];
 		while (peer != null) {
 			if (peer.isHidden) {
-				return false;
+				return (false, false);
 			}
+			isUsed = isUsed && !peer.isLeaving;
 			if (peer.kind == ControlKind.Window) {
-				return true;
+				return (true, isUsed);
 			}
 			peer = self.peers[peer.parent];
 		}
-		return false;
+		return (false, false);
 	}
 
 	/// Opens the dialogs and the sheets that are seen now, and closes the others: an open one takes all presses of the page. The browser
 	/// gives the keys to something in a dialog that it opens, and to nothing behind an open one. So what the session has said comes after.
+	/// A dialog that fades is closed already, so the page can be used, and has `open` as a dialog that takes no presses from others.
 	void showDialogs() {
 		if (self.session == null) {
 			return;
@@ -516,8 +547,16 @@ class DomBackend implements IUIBackend {
 		bool hasChanged = false;
 		for node in self.layers {
 			DomPeer? peer = self.peers[node];
-			bool isOpen = peer != null && (peer.kind == ControlKind.Dialog || peer.isSheet) && self.isSeen(node);
-			if (peer == null || isOpen == peer.isOpen) {
+			if (peer == null || peer.kind != ControlKind.Dialog && !peer.isSheet) {
+				continue;
+			}
+			var (isSeen, isUsed) = self.presenceOf(node);
+			bool isOpen = peer.isSheet ? isSeen : isUsed;
+			if (peer.isFading && (isOpen || !isSeen)) {
+				peer.isFading = false;
+				Element_removeAttribute(peer.element, "open");
+			}
+			if (isOpen == peer.isOpen) {
 				continue;
 			}
 			peer.isOpen = isOpen;
@@ -532,6 +571,10 @@ class DomBackend implements IUIBackend {
 				HTMLDialogElement_showModal(peer.element);
 			} else {
 				HTMLDialogElement_close(peer.element);
+				if (isSeen) {
+					peer.isFading = true;
+					Element_setAttribute(peer.element, "open", "");
+				}
 			}
 		}
 		if (self.openSheet.isNone == self.isCovered) {
@@ -549,7 +592,7 @@ class DomBackend implements IUIBackend {
 		get {
 			for (i64 i = self.layers.length - 1; i >= 0; i -= 1) {
 				DomPeer? peer = self.peers[self.layers[i]];
-				if (peer != null && peer.isSheet && peer.isOpen) {
+				if (peer != null && peer.isSheet && peer.isOpen && !peer.isLeaving) {
 					return self.layers[i];
 				}
 			}

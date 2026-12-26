@@ -12,6 +12,8 @@ import Library.UI.ThemeCatalog;
 
 /// Whether the person points with a finger.
 const string TOUCH_QUERY = "(pointer:coarse)";
+/// Whether the person wants less motion.
+const string MOTION_QUERY = "(prefers-reduced-motion:reduce)";
 /// The text size that a browser has unless a person chooses another one, and that of Safari on a phone, whose sheet takes it from there.
 const f64 USUAL_TEXT = 16.0;
 const f64 USUAL_TEXT_OF_PHONE = 17.0;
@@ -28,6 +30,7 @@ bool isAppleSystem() {
 class DomLook {
 	const bool isApple = isAppleSystem();
 	bool isTouch { get; private set; } = false;
+	bool isStill { get => MediaQueryList_matches(Window_matchMedia(MOTION_QUERY)); }
 	/// How much larger than usual a person has the text of all pages.
 	f64 textScale { get; private set; } = 1.0;
 	/// One element for each `Ink`, which has it as its color.

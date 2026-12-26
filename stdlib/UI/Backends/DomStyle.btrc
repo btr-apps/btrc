@@ -79,6 +79,7 @@ string domSheet() {
 		"@starting-style{.n.sheet{translate:0 100%}}",
 		".sheet::before{content:'';position:absolute;left:calc(50% - 18px);top:5px;width:36px;height:5px;border-radius:3px;background:var(--ink7)}",
 		".sheet::backdrop{background:#0000004d}",
+		".sheet[inert]::backdrop{background:none}",
 		"main.covered{pointer-events:none}main.covered :is(.sheet,dialog,.menu){pointer-events:auto}",
 		".image{overflow:hidden}",
 		".image>*{position:absolute}",
