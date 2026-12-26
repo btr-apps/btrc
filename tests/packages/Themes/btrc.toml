@@ -2,7 +2,7 @@
 [package]
 name = "ThemesTests"
 stdlib = [
-	"Library.Core", "Library.Fonts", "Library.Geometry", "Library.Image", "Library.Testing", "Library.UI", "Library.UI.Drawn", "Library.UI.Painter",
+	"Library.Commands", "Library.Core", "Library.Fonts", "Library.Geometry", "Library.Image", "Library.Testing", "Library.UI", "Library.UI.Drawn", "Library.UI.Painter",
 	"Library.UI.Symbols", "Library.UI.Symbols.Fluent", "Library.UI.Symbols.Lucide", "Library.UI.Symbols.Material", "Library.UI.Symbols.Spectrum",
 	"Library.UI.Themes", "Library.UI.Themes.Motion",
 ]

@@ -242,7 +242,7 @@ class DrawnMenu {
 		if (next != self.active) {
 			self.active = next;
 			if (next >= 0) {
-				host.setFocus(self.nodes[next]);
+				host.setFocusInMenu(self.nodes[next]);
 			}
 		}
 	}

@@ -110,6 +110,13 @@ class DrawnField {
 		self.rest();
 	}
 
+	/// Takes a press at `x` in the control that asks for a menu. `keeps` says whether the field had the keys before, with something selected.
+	void ask(TextSetter setter, f64 x, bool isApple, bool keeps) {
+		self.edit.askAt(self.placeAt(setter, x), isApple, keeps);
+		self.isSelecting = false;
+		self.rest();
+	}
+
 	/// Hears that the press has moved to `x` in the control. Returns whether something else is selected now.
 	bool drag(TextSetter setter, f64 x) {
 		i64 start = self.edit.start;

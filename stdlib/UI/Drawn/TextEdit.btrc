@@ -206,6 +206,14 @@ public class TextEdit {
 		self.caretAt = self.takenTo;
 	}
 
+	/// Takes a press before the letter at `at` that asks for a menu. What is selected there stays so, and with `keeps` false nothing is. Otherwise a
+	/// system of Apple's takes the word there, and another one places the caret.
+	public void askAt(i64 at, bool isApple, bool keeps) {
+		if (!keeps || !self.hasSelection || at < self.start || at > self.end) {
+			self.pressAt(at, isApple ? 2 : 1, false);
+		}
+	}
+
 	/// Selects from the last press to `at`.
 	public void dragTo(i64 at) {
 		switch (self.taken) {

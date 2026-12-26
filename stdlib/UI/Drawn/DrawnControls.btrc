@@ -380,6 +380,9 @@ class DrawnControls {
 		Rect place = self.nodes[slot].place;
 		Size size = Size(place.width, place.height);
 		Part state = stateOf(host, node, self.appearance.theme, self.appearance.person, self.touch);
+		DrawnField? field = self.fieldAt(node);
+		// While a menu is open its rows have the focus, and the field below it still shows that it gets the keys.
+		state.isFocused = state.isFocused || field != null;
 		if (isSurface(tree, node)) {
 			Point origin = menu != null && node == menu.panel ? menu.origin : originOf(tree.kindOf(node), self.nodes[slot].place, self.pressedAt);
 			state.originX = origin.x;
@@ -396,7 +399,6 @@ class DrawnControls {
 		OwnLook own = ownLookOf(tree, node, given != null);
 		DrawnChoices? choices = isSegmented ? DrawnChoices(tree, node, self.appearance, self.setter, state, size, self.touch) : null;
 		Vector<ControlText> texts = choices != null ? choices.texts : menu != null && inMenu == Piece.MenuItem ? menu.textsOf(state.index, self.appearance, state, size) : textsOf(tree, node, self.appearance, isLabel ? pieceUnder(tree, node) : Piece.Window, state, size);
-		DrawnField? field = self.fieldAt(node);
 		if (field != null) {
 			texts = [field.arrange(texts[0], self.appearance, self.setter, state)];
 		}
