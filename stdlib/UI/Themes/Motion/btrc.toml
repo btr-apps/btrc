@@ -1,0 +1,5 @@
+# How looks move: rows of numbers that go to their ends on springs and along curves (`MovingRows`), and the looks of all that a window draws
+# as such rows (`LookRows`), which it writes as the rows that the painter reads.
+[package]
+name = "Library.UI.Themes.Motion"
+stdlib = ["Library.Core", "Library.Image", "Library.UI", "Library.UI.Painter", "Library.UI.Themes"]

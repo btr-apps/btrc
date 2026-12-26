@@ -136,7 +136,7 @@ public class Shape {
 	}
 
 	/// Writes the distances into `row`, four in each vector.
-	void write(MemoryRange<f32x4> row) {
+	public void write(MemoryRange<f32x4> row) {
 		row.copyRange(0, self.distances, 0, SHAPE_WIDTH);
 	}
 }

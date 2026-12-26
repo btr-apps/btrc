@@ -2,6 +2,7 @@
 
 import Library.Core.MemoryRange;
 import Library.UI.Motion.Spring;
+import Library.UI.Themes.Move;
 import Library.UI.Themes.Motion.MoveTable;
 
 /// The move that one group of a row is on.
@@ -20,18 +21,18 @@ struct Run {
 /// What moves is how far a number is from its end. A spring takes that and the speed to 0, so another end on the way changes neither where
 /// something is seen nor how fast it goes. A curve takes what was left at its start to 0 in its time, and begins again from where it is.
 /// After `fit` nothing here needs memory.
-class MovingRows {
+public class MovingRows {
 	/// How many vectors a row has.
-	const i64 width;
+	public const i64 width;
 	/// Where each group begins in a row, and the width at last.
-	private const MemoryRange<i64> starts;
+	private const Vector<i64> starts;
 	private const i64 groups;
 	/// How near to its end each vector has to be for its group to rest.
 	private const MemoryRange<f32> limits;
-	const MoveTable table;
+	public const MoveTable table;
 
 	/// The row that goes somewhere next: whoever wants that writes its ends in here, and then calls `go` for each group, or `put`.
-	const MemoryRange<f32x4> next;
+	public const MemoryRange<f32x4> next;
 	/// What is seen, and where it goes.
 	private MemoryRange<f32x4> shown = MemoryRange.allocate<f32x4>(0);
 	private MemoryRange<f32x4> ends = MemoryRange.allocate<f32x4>(0);
@@ -45,10 +46,10 @@ class MovingRows {
 	private MemoryRange<i64> moving = MemoryRange.allocate<i64>(0);
 	private MemoryRange<bool> isListed = MemoryRange.allocate<bool>(0);
 	/// How many rows move.
-	i64 count { get; private set; } = 0;
+	public i64 count { get; private set; } = 0;
 
 	/// Rows whose groups begin at `starts`, which ends with the width of a row. `limits` has a number for each vector.
-	MovingRows(MemoryRange<i64> starts, MemoryRange<f32> limits, MoveTable table) {
+	public MovingRows(Vector<i64> starts, MemoryRange<f32> limits, MoveTable table) {
 		self.starts = starts;
 		self.groups = starts.length - 1;
 		self.width = limits.length;
@@ -58,10 +59,10 @@ class MovingRows {
 	}
 
 	/// How many rows there is room for.
-	i64 length { get => self.isListed.length; }
+	public i64 length { get => self.isListed.length; }
 
 	/// Makes room for so many rows. The ones that are there stay.
-	void fit(i64 rows) {
+	public void fit(i64 rows) {
 		if (rows <= self.length) {
 			return;
 		}
@@ -82,30 +83,30 @@ class MovingRows {
 	}
 
 	/// What is seen of vector `at` of `row`, and where it goes.
-	@inline f32x4 shownAt(i64 row, i64 at) {
+	@inline public f32x4 shownAt(i64 row, i64 at) {
 		return self.shown[row * self.width + at];
 	}
 
-	@inline f32x4 endAt(i64 row, i64 at) {
+	@inline public f32x4 endAt(i64 row, i64 at) {
 		return self.ends[row * self.width + at];
 	}
 
 	/// The row that moves in place `place` of them, of `count`.
-	@inline i64 movingAt(i64 place) {
+	@inline public i64 movingAt(i64 place) {
 		return self.moving[place];
 	}
 
 	/// Whether something in `row` moves, or whether `group` of it does.
-	bool isMoving(i64 row) {
+	public bool isMoving(i64 row) {
 		return self.isListed[row];
 	}
 
-	bool isGroupMoving(i64 row, i64 group) {
+	public bool isGroupMoving(i64 row, i64 group) {
 		return self.runs[row * self.groups + group].move != 0;
 	}
 
 	/// Lets vector `at` of `row` be `value`, without a move. The others of its group go on.
-	void set(i64 row, i64 at, f32x4 value) {
+	public void set(i64 row, i64 at, f32x4 value) {
 		i64 place = row * self.width + at;
 		self.shown[place] = value;
 		self.ends[place] = value;
@@ -115,7 +116,7 @@ class MovingRows {
 	}
 
 	/// Lets `row` be what `next` has, without a move.
-	void put(i64 row) {
+	public void put(i64 row) {
 		for (i64 at = 0; at < self.width; at += 1) {
 			self.set(row, at, self.next[at]);
 		}
@@ -125,7 +126,7 @@ class MovingRows {
 	}
 
 	/// Whether `next` has another end for `group` of `row`.
-	bool isOther(i64 row, i64 group) {
+	public bool isOther(i64 row, i64 group) {
 		for (i64 at = self.starts[group]; at < self.starts[group + 1]; at += 1) {
 			if (self.next[at] != self.ends[row * self.width + at]) {
 				return true;
@@ -135,7 +136,7 @@ class MovingRows {
 	}
 
 	/// The largest of all the ways that the numbers of `group` have to go.
-	f64 distance(i64 row, i64 group) {
+	public f64 distance(i64 row, i64 group) {
 		f32 most = 0.0;
 		for (i64 at = self.starts[group]; at < self.starts[group + 1]; at += 1) {
 			most = Math.max(most, largestOf(self.next[at] - self.shown[row * self.width + at]));
@@ -144,7 +145,7 @@ class MovingRows {
 	}
 
 	/// Lets `group` of `row` go to what `next` has, on the move with the number `number`, from where it's seen now. With 0 it's there at once.
-	void go(i64 row, i64 group, u8 number) {
+	public void go(i64 row, i64 group, u8 number) {
 		i64 first = row * self.width;
 		i64 place = row * self.groups + group;
 		if (number == 0) {
@@ -199,7 +200,7 @@ class MovingRows {
 
 	/// Takes all rows that move on by `seconds`. A row that comes to rest with that is still among those that move until `endFrame`, so that
 	/// its last numbers are drawn too.
-	void tick(f64 seconds) {
+	public void tick(f64 seconds) {
 		self.table.begin(seconds);
 		for (i64 i = 0; i < self.count; i += 1) {
 			i64 row = self.moving[i];
@@ -210,7 +211,7 @@ class MovingRows {
 	}
 
 	/// Forgets the rows that have come to rest.
-	void endFrame() {
+	public void endFrame() {
 		// The last one takes the place of one that rests, and it was here already.
 		for (i64 i = self.count - 1; i >= 0; i -= 1) {
 			i64 row = self.moving[i];
@@ -227,7 +228,7 @@ class MovingRows {
 	}
 
 	/// Lets everything be at its end, as when a person wants no motion any more.
-	void finish() {
+	public void finish() {
 		for (i64 i = 0; i < self.count; i += 1) {
 			for (i64 group = 0; group < self.groups; group += 1) {
 				self.land(self.moving[i], group);

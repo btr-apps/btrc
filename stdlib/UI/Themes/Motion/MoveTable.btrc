@@ -10,16 +10,16 @@ const i64 MOST_MOVES = 255;
 const f64 SPEED_SPAN = 1.0 / 60.0;
 
 /// The moves that a theme has given so far. What moves names one by its number, so a frame works out each spring once, however much is on it.
-class MoveTable {
+public class MoveTable {
 	private Vector<Move> moves = [];
 	private Vector<SpringStep> steps = [];
 
-	MoveTable() {}
+	public MoveTable() {}
 
-	i64 length { get => self.moves.length; }
+	public i64 length { get => self.moves.length; }
 
 	/// The number of `move`: 0 for one that is there at once, and also for a spring on which nothing comes to rest.
-	u8 numberOf(Move move) {
+	public u8 numberOf(Move move) {
 		Spring? spring = move.spring;
 		bool isAtOnce = spring != null ? !spring.isUsable : move.curve == null || !(move.seconds > 0.0);
 		if (isAtOnce && !(move.curve != null && move.delay > 0.0)) {

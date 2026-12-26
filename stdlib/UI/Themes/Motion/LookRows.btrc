@@ -1,55 +1,65 @@
 //! LookRows: the looks of all that is drawn, each on its way from one to the next.
 
 import Library.Core.MemoryRange;
-import Library.UI.Themes.{DrawnTheme, Look, Move, Part, Shape};
-import Library.UI.Themes.Motion.{LookRow, MoveTable, MovingRows};
+import Library.UI.Painter.LookRow;
+import Library.UI.Themes.{Appearance, Look, Move, Part, Shape};
+import Library.UI.Themes.Motion.{LookNumbers, MoveTable, MovingRows};
 
-/// How near to its end something rests: a quarter of a point, and for a color less than one step of 8 bits.
+/// How near to its end something rests: for a length a twentieth of a point, for a color a quarter of a step of 8 bits, and for what is a part of
+/// something, such as a size, a twentieth of a point in 100.
 const f32 POINT_REST = 0.05;
 const f32 COLOR_REST = 1.0 / 1024.0;
-/// For what is a part of something, such as the opacity and the size.
 const f32 PART_REST = 1.0 / 2048.0;
 
 /// The looks of the parts that a window draws, each in a row with a number of its own. When a part gets another look, what differs moves
-/// there, and what doesn't goes on as it was. Shadows, gradients and lines that come or go do so in their place, from no color and to none.
+/// there, and what doesn't goes on as it was. A gradient or a line that comes or goes has its own form at once and only its color fades, and a
+/// shadow grows out of nothing, as in CSS.
 ///
 /// ```btrc ignore
-/// rows.put(3, theme.look(Piece.Button, part));
+/// rows.put(3, appearance.look(Piece.Button, part));
 /// part.isPressed = true;
-/// rows.go(3, theme.look(Piece.Button, part), theme, Piece.Button, part);
+/// rows.go(3, appearance.look(Piece.Button, part), appearance, Piece.Button, part);
 /// // In each frame:
 /// rows.tick(seconds);
-/// for (i64 i = 0; i < rows.count; i += 1) { rows.copy(rows.movingAt(i), into); }
-/// rows.endFrame();
+/// for (i64 i = 0; i < rows.count; i += 1) { table[rows.movingAt(i)] = rows.row(rows.movingAt(i)); }
+/// bool isNextNeeded = rows.endFrame();
 /// ```
 ///
-/// Only `fit` needs memory, and a theme's move when it's given for the first time.
+/// Only `fit` needs memory, and a move when a theme gives it for the first time.
 public class LookRows {
 	private const MoveTable table = MoveTable();
 	private const MovingRows rows;
-	/// The outlines of the parts that have a shape of their own. There are few, so a row of these is given to a part when it needs one.
+	private const ColorMixing mixing;
+	/// The outlines of the parts that have a shape of their own, and which row has which one, or -1. Few parts have one.
 	private const MovingRows outlines;
 	private MemoryRange<i64> outlineOf = MemoryRange.allocate<i64>(0);
-	private Vector<i64> freeOutlines = [];
-	private const ColorMixing mixing;
+	private const Vector<i64> freeOutlines = [];
 
 	public LookRows(ColorMixing mixing) {
 		self.mixing = mixing;
-		MemoryRange<f32> limits = MemoryRange.allocate<f32>(LOOK_WIDTH);
-		for (i64 at = 0; at < LOOK_WIDTH; at += 1) {
-			limits[at] = isColorAt(at) ? COLOR_REST : at >= LOOK_SCALE || at == LOOK_GLASS_LIGHT ? PART_REST : POINT_REST;
+		MemoryRange<f32> limits = MemoryRange.allocate<f32>(LOOK_NUMBERS);
+		for (i64 at = 0; at < LOOK_NUMBERS; at += 1) {
+			limits[at] = isColorAt(at) ? COLOR_REST : at >= AT_WHOLE || at == AT_CONTENT || at == AT_NOISE ? PART_REST : POINT_REST;
 		}
 		self.rows = MovingRows(startsOfLook(), limits, self.table);
-		MemoryRange<i64> starts = MemoryRange.allocate<i64>(2);
-		starts[1] = SHAPE_WIDTH;
-		MemoryRange<f32> outlineLimits = MemoryRange.allocate<f32>(SHAPE_WIDTH);
-		outlineLimits.fill(PART_REST);
-		self.outlines = MovingRows(starts, outlineLimits, self.table);
+		MemoryRange<f32> near = MemoryRange.allocate<f32>(SHAPE_WIDTH);
+		near.fill(PART_REST);
+		self.outlines = MovingRows([0, SHAPE_WIDTH], near, self.table);
 	}
 
-	/// How many rows there are, and how many of them moved in this frame.
+	/// How many rows there are.
 	public i64 length { get => self.rows.length; }
+
+	/// How many of them moved in this frame. They are the ones that `movingAt` gives, until `endFrame`.
 	public i64 count { get => self.rows.count; }
+
+	public i64 movingAt(i64 place) {
+		return self.rows.movingAt(place);
+	}
+
+	public bool isMoving(i64 row) {
+		return self.rows.isMoving(row);
+	}
 
 	/// Makes room for `rows` rows. Those that are there stay as they are.
 	public void fit(i64 rows) {
@@ -60,58 +70,66 @@ public class LookRows {
 		self.rows.fit(rows);
 		MemoryRange<i64> larger = MemoryRange.allocate<i64>(rows);
 		larger.copyRange(0, self.outlineOf, 0, old);
-		larger.sliceFrom(old).fill(-1);
+		larger.fillRange(-1, old, rows - old);
 		self.outlineOf = larger;
 	}
 
-	/// The number of the row that moved in this frame in place `place` of them.
-	public i64 movingAt(i64 place) {
-		return self.rows.movingAt(place);
-	}
-
-	/// Whether something of `row` moves.
-	public bool isMoving(i64 row) {
-		return self.rows.isMoving(row);
-	}
-
-	/// Lets `row` look like `look` at once: a part that has just come into its place, or what it comes from when it arrives.
+	/// Lets `row` look like `look` at once, and forgets how it moved: a part that has just come into its place, a cell with another item, or what
+	/// a part comes from when it arrives.
 	public void put(i64 row, Look look, bool isRightToLeft = false) {
-		LookWriter(self.mixing, isRightToLeft).write(look, self.rows.next);
+		LookNumbers(self.mixing, isRightToLeft).write(look, self.rows.next);
+		self.rows.next[AT_CONTENT] = fourOf(1.0, 0.0, 0.0, 0.0);
 		self.rows.put(row);
 		self.shape(row, look.shape, 0);
 	}
 
-	/// Lets `row` go to `look`, which is that of `part`. `theme` says how each change of it moves. `whole` is `Change.Arrive` for a part that
+	/// Lets `row` go to `look`, which is that of `part`. `appearance` says how each change of it moves. `whole` is `Change.Arrive` for a part that
 	/// has just come, whose row has what it comes from, and `Change.Leave` for one that goes.
-	public void go(i64 row, Look look, DrawnTheme theme, Piece piece, Part part, Change whole = Change.Form) {
-		LookWriter(self.mixing, part.isRightToLeft).write(look, self.rows.next);
+	public void go(i64 row, Look look, Appearance appearance, Piece piece, Part part, Change whole = Change.Form) {
+		LookNumbers(self.mixing, part.isRightToLeft).write(look, self.rows.next);
+		self.rows.next[AT_CONTENT] = fourOf(contentOf(look, part), 0.0, 0.0, 0.0);
 		self.settle(row);
 		for (i64 group = 0; group < LOOK_GROUPS; group += 1) {
-			if (!self.rows.isOther(row, group)) {
-				continue;
+			if (self.rows.isOther(row, group)) {
+				f64 distance = group == GROUP_FORM ? self.rows.distance(row, group) : 0.0;
+				self.rows.go(row, group, self.table.numberOf(appearance.move(changeOf(group, whole), piece, part, distance)));
 			}
-			Change change = whole == Change.Form ? LookRows.changeOf(group) : whole;
-			f64 distance = group == GROUP_FORM ? self.rows.distance(row, group) : 0.0;
-			self.rows.go(row, group, group == GROUP_FACTS ? 0 : self.table.numberOf(theme.move(change, piece, part, distance)));
 		}
-		self.shape(row, look.shape, self.table.numberOf(theme.move(whole, piece, part, 0.0)));
+		if (look.shape != null || self.outlineOf[row] >= 0) {
+			self.shape(row, look.shape, self.table.numberOf(appearance.move(Change.Form, piece, part, 0.0)));
+		}
 	}
 
-	private static Change changeOf(i64 group) {
+	/// How large what's on the surface is drawn, when it moves with the surface.
+	private static f64 contentOf(Look look, Part part) {
+		f64 side = Math.min(part.width, part.height);
+		if (!look.movesContent || side <= 0.0) {
+			return 1.0;
+		}
+		return Math.max(0.0, side == part.width ? 1.0 + look.wider / side : 1.0 + look.higher / side);
+	}
+
+	/// Which change the numbers of `group` are.
+	private static Change changeOf(i64 group, Change whole) {
 		switch (group) {
-			case GROUP_COLOR, GROUP_FADE:
+			case GROUP_COLOR:
 				return Change.Color;
 			case GROUP_TEXT:
 				return Change.Text;
+			case GROUP_FOCUS:
+				return Change.Focus;
 			case GROUP_DEPTH:
 				return Change.Depth;
+			case GROUP_WHOLE:
+				return whole;
+			case GROUP_FADE:
+				return whole == Change.Arrive ? Change.FadeIn : whole == Change.Leave ? Change.FadeOut : Change.Color;
 			default:
 				return Change.Form;
 		}
 	}
 
-	/// Lets `row` have the outline `shape`, on the move with the number `number`, or none. A shape can't go over into a box with round
-	/// corners or come from one, so that is at once.
+	/// Lets `row` have the outline `shape` on the move `number`, or none. A shape can't go over into a box with round corners, so that is at once.
 	private void shape(i64 row, Shape? shape, u8 number) {
 		i64 outline = self.outlineOf[row];
 		if (shape == null) {
@@ -122,12 +140,16 @@ public class LookRows {
 			return;
 		}
 		shape.write(self.outlines.next);
-		if (outline >= 0) {
-			if (self.outlines.isOther(outline, 0)) {
-				self.outlines.go(outline, 0, number);
-			}
-			return;
+		if (outline < 0) {
+			outline = self.newOutline();
+			self.outlineOf[row] = outline;
+			self.outlines.put(outline);
+		} else if (self.outlines.isOther(outline, 0)) {
+			self.outlines.go(outline, 0, number);
 		}
+	}
+
+	private i64 newOutline() {
 		if (self.freeOutlines.isEmpty) {
 			i64 old = self.outlines.length;
 			self.outlines.fit(Math.max(4, 2 * old));
@@ -135,135 +157,105 @@ public class LookRows {
 				self.freeOutlines.push(i);
 			}
 		}
-		outline = self.freeOutlines[self.freeOutlines.length - 1];
+		i64 outline = self.freeOutlines[self.freeOutlines.length - 1];
 		self.freeOutlines.removeAt(self.freeOutlines.length - 1);
-		self.outlineOf[row] = outline;
-		self.outlines.put(outline);
+		return outline;
 	}
 
-	/// Prepares `next` for `row`: what goes away keeps its form while it loses its color, and what comes has its form at once.
+	/// Prepares `next` for `row`: a paint or a line that goes away keeps its form while it loses its color, and one that comes has its form at once.
 	private void settle(i64 row) {
-		self.settlePaint(row, LOOK_GROUND, -1);
-		self.settlePaint(row, LOOK_OVER, -1);
-		self.settlePaint(row, LOOK_EDGE, LOOK_EDGE_FORM);
-		self.settlePaint(row, LOOK_LINE, LOOK_LINE_FORM);
-		self.settlePaint(row, LOOK_TEXT, -1);
-		self.settlePaint(row, LOOK_ICON, -1);
-		self.settlePaint(row, LOOK_RING, LOOK_RING + 3);
-		self.settlePaint(row, LOOK_INNER_RING, LOOK_INNER_RING + 3);
-		for (i64 at = LOOK_SHADOWS; at < LOOK_PLACE; at += 2) {
-			if (self.rows.next[at].w == 0.0) {
-				self.rows.next[at + 1] = self.rows.endAt(row, at + 1);
-			} else if (self.isUnseen(row, at)) {
-				self.rows.set(row, at + 1, self.rows.next[at + 1]);
-			}
-		}
+		self.settlePaint(row, AT_GROUND);
+		self.settlePaint(row, AT_OVER);
+		self.settleLine(row, AT_EDGE, AT_EDGE_FORM);
+		self.settleLine(row, AT_LINE, AT_LINE_FORM);
+		self.settlePaint(row, AT_TEXT);
+		self.settlePaint(row, AT_ICON);
+		self.settleLine(row, AT_INNER_RING, AT_INNER_RING + 3);
+		self.settleLine(row, AT_RING, AT_RING + 3);
 	}
 
-	/// Whether the color `at` of `row` can't be seen now. It may be on its way to one that can.
+	/// Whether nothing of the paint `at` is in `next`, and whether nothing of it is seen now in `row`.
+	private bool isGone(i64 at) {
+		return self.rows.next[at].w == 0.0 && self.rows.next[at + 1].w == 0.0;
+	}
+
 	private bool isUnseen(i64 row, i64 at) {
-		return self.rows.shownAt(row, at).w <= COLOR_REST;
+		return self.rows.shownAt(row, at).w <= COLOR_REST && self.rows.shownAt(row, at + 1).w <= COLOR_REST;
 	}
 
-	/// The same for a paint, and for the line that has it, whose form is `form`, or -1 for none.
-	private void settlePaint(i64 row, i64 paint, i64 form) {
+	private void settleLine(i64 row, i64 paint, i64 form) {
+		f32x4 end = self.rows.endAt(row, form);
+		f32x4 to = self.rows.next[form];
+		if (self.isGone(paint)) {
+			self.rows.next[form] = end;
+		} else if (self.isUnseen(row, paint)) {
+			self.rows.set(row, form, to);
+		} else if (to.w != end.w) {
+			// Between two sides of the box there is nothing.
+			f32x4 now = self.rows.shownAt(row, form);
+			self.rows.set(row, form, f32x4(now.x, now.y, now.z, to.w));
+		}
+		self.settlePaint(row, paint);
+	}
+
+	private void settlePaint(i64 row, i64 paint) {
 		MemoryRange<f32x4> next = self.rows.next;
 		i64 line = paint + 2;
 		f32x4 end = self.rows.endAt(row, line);
-		if (next[paint].w == 0.0 && next[paint + 1].w == 0.0) {
-			next[line] = end;
-			if (form >= 0) {
-				next[form] = self.rows.endAt(row, form);
-			}
-			return;
-		}
-		if (self.isUnseen(row, paint) && self.isUnseen(row, paint + 1)) {
-			self.rows.set(row, line, next[line]);
-			if (form >= 0) {
-				self.rows.set(row, form, next[form]);
-			}
-			return;
-		}
 		f32x4 to = next[line];
-		bool isFlat = next[paint] == next[paint + 1] && to.z == 0.0;
-		bool wasFlat = self.rows.shownAt(row, paint) == self.rows.shownAt(row, paint + 1) && end.z == 0.0;
-		if (isFlat && to.w == end.w) {
-			// One color looks the same with every angle and length, so the gradient that it was goes into it as it is.
+		if (self.isGone(paint)) {
 			next[line] = end;
-			return;
-		}
-		// A length in points and that of the whole surface have nothing between them, nor have a gradient and a light, or two blends.
-		if (wasFlat || to.w != end.w || (to.y < 0.0) != (end.y < 0.0) || (to.z > 0.0) != (end.z > 0.0)) {
+		} else if (self.isUnseen(row, paint)) {
 			self.rows.set(row, line, to);
-			return;
+		} else if (lieOf(to) == PAINT_FLAT && blendOf(to) == blendOf(end)) {
+			// One color looks the same wherever its ends lie, so the gradient that it was goes into it as it is.
+			next[line] = end;
+		} else if (to.w != end.w) {
+			// A gradient and a light at the pointer have nothing between them, nor have two blends.
+			self.rows.set(row, line, to);
+		} else {
+			// The shorter way around.
+			f64 turn = f64(to.x - end.x);
+			next[line] = f32x4(end.x + f32(turn - 360.0 * Math.round(turn / 360.0)), to.y, to.z, to.w);
 		}
-		// The shorter way around.
-		next[line] = f32x4(end.x + f32(LookRows.turnOf(f64(to.x - end.x))), to.y, to.z, to.w);
 	}
 
-	/// An angle in degrees as one from -180 to 180.
-	private static f64 turnOf(f64 angle) {
-		return angle - 360.0 * Math.round(angle / 360.0);
-	}
-
-	/// Moves everything on by `seconds`. The rows that moved are the first `count` ones, until `endFrame`.
+	/// Moves everything on by `seconds`.
 	public void tick(f64 seconds) {
+		self.table.begin(seconds);
 		self.rows.tick(seconds);
 		self.outlines.tick(seconds);
 	}
 
-	/// Whether the window needs a frame after this one. What has come to rest with this frame is no longer among those that move.
+	/// Ends the frame, and says whether the window needs another one. What came to rest in this one is no longer among those that move.
 	public bool endFrame() {
 		self.rows.endFrame();
 		self.outlines.endFrame();
 		return self.rows.count + self.outlines.count > 0;
 	}
 
-	/// Lets everything be at its end at once.
+	/// Lets everything be at its end with the next frame, as when a person wants no motion any more.
 	public void finish() {
 		self.rows.finish();
 		self.outlines.finish();
 	}
 
-	/// Writes what is seen of `row` into `into`, as `LookRow` says, with the colors in sRGB. No width, blur or corner is below 0, wherever a
-	/// spring goes.
-	public void copy(i64 row, MemoryRange<f32x4> into) {
-		LookWriter writer = LookWriter(self.mixing, false);
-		for (i64 at = 0; at < LOOK_WIDTH; at += 1) {
-			f32x4 value = self.rows.shownAt(row, at);
-			into[at] = isColorAt(at) ? writer.seen(value) : value;
-		}
-		into[LOOK_CORNERS] = atLeast(into[LOOK_CORNERS], f32x4(0.0));
-		into[LOOK_EDGE_FORM] = LookRows.lineOf(into[LOOK_EDGE_FORM]);
-		into[LOOK_LINE_FORM] = LookRows.lineOf(into[LOOK_LINE_FORM]);
-		into[LOOK_RING + 3] = LookRows.lineOf(into[LOOK_RING + 3]);
-		into[LOOK_INNER_RING + 3] = LookRows.lineOf(into[LOOK_INNER_RING + 3]);
-		for (i64 at = LOOK_SHADOWS; at < LOOK_PLACE; at += 2) {
-			f32x4 form = into[at + 1];
-			into[at + 1] = f32x4(form.x, form.y, Math.max(form.z, f32(0.0)), form.w);
-		}
-		into[LOOK_GLASS] = atLeast(into[LOOK_GLASS], f32x4(0.0, 0.0, 0.0, -1.0e6));
-		into[LOOK_SCALE] = atLeast(into[LOOK_SCALE], f32x4(0.0));
-		into[LOOK_FADE] = f32x4(Math.clamp01(into[LOOK_FADE].x), 0.0, 0.0, 0.0);
+	/// What the painter shows of `row` in this frame. `shapeTo` is the number of its outline plus one, whose distances `copyOutline` gives.
+	public LookRow row(i64 row) {
+		LookNumbers numbers = LookNumbers(self.mixing);
+		LookRow seen = LookRow();
+		seen.ground = self.colors(numbers, row, AT_GROUND);
+		seen.groundLine = self.line(row, AT_GROUND);
+		seen.groundPaint = self.paint(row, AT_GROUND);
+		seen.over = self.colors(numbers, row, AT_OVER);
+		seen.overLine = self.line(row, AT_OVER);
+		seen.overPaint = self.paint(row, AT_OVER);
+		seen.text = self.colors(numbers, row, AT_TEXT);
+		seen.textLine = self.line(row, AT_TEXT);
+		seen.textPaint = self.paint(row, AT_TEXT);
+		seen.icon = self.colors(numbers, row, AT_ICON);
+		seen.iconPaint = self.paint(row, AT_ICON);
+		self.showEdge(seen, numbers, row, i64(LINE_EDGE), AT_EDGE, AT_EDGE_FORM);
+		return seen;
 	}
-
-	private static f32x4 lineOf(f32x4 form) {
-		return f32x4(Math.max(form.x, f32(0.0)), form.y, form.z, form.w);
-	}
-
-	/// Whether `row` has an outline of its own, and if so, writes the distances that are seen into `into`, as `Shape` has them.
-	public bool copyOutline(i64 row, MemoryRange<f32x4> into) {
-		i64 outline = self.outlineOf[row];
-		if (outline < 0) {
-			return false;
-		}
-		for (i64 at = 0; at < SHAPE_WIDTH; at += 1) {
-			into[at] = atLeast(self.outlines.shownAt(outline, at), f32x4(0.0));
-		}
-		return true;
-	}
-}
-
-@inline @realtime f32x4 atLeast(f32x4 v, f32x4 least) {
-	return f32x4(Math.max(v.x, least.x), Math.max(v.y, least.y), Math.max(v.z, least.z), Math.max(v.w, least.w));
 }
