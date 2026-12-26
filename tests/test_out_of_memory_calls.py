@@ -4,9 +4,35 @@ From the repository root:
     nix develop -c env PYTHONPATH=tests:engine/python python3 -B -m unittest tests.test_out_of_memory_calls
 """
 
+import sys
+import tempfile
 import unittest
+from pathlib import Path
 
 import test_out_of_memory
+from test_stdlib_gpu_faults import copy_gpu
+
+# A command buffer that uses 200 buffers. Its list of them has room for 64, and there is no memory for more.
+SYNC_CHECK = """import Library.GPU.VulkanHelpers;
+import Library.GPU.VulkanSync;
+
+public i64 used(Function<void(i64)> failAt) {
+	Vector<VkSyncTrack> all = [];
+	for (i64 i = 0; i < 200; i += 1) { all.push(VkSyncTrack(1)); }
+	VkSyncRecorder recorder = VkSyncRecorder();
+	failAt(1);
+	try {
+		for each in all { recorder.useBuffer(each, VkUse.copyTarget()); }
+	} catch (OutOfMemory error) {
+		recorder.rollback();
+	} finally { failAt(0); }
+	for each in all { recorder.useBuffer(each, VkUse.copyTarget()); }
+	recorder.commit(7);
+	i64 noted = 0;
+	for each in all { noted += each.lastSerial == 7 && !each.recording ? 1 : 0; }
+	return noted;
+}
+"""
 
 
 class OutOfMemoryCalls(test_out_of_memory.FailingMemory):
@@ -95,6 +121,14 @@ void main() {
 	Console.print(f"failed {failed > 10}, wrong {wrong}");
 }
 """)
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "needs Linux, whose programs have the Vulkan backend")
+    def test_a_use_of_a_buffer_that_has_no_room(self):
+        """The next command buffer notes that it uses the buffer, or its memory could go to another one while the GPU works."""
+        with tempfile.TemporaryDirectory() as folder:
+            gpu = copy_gpu(Path(folder))
+            (gpu / "CheckSync.btrc").write_text(SYNC_CHECK)
+            self.prints(["200"], "", "GPU.CheckSync", "void main() { Console.print(used((number) => { failAt(number); })); }\n", {"Library.GPU": gpu})
 
     def test_new_textures_that_have_no_room_for_zeros(self):
         """A texture stays new until its zeros are there, so the same commands work once there is memory again."""

@@ -306,6 +306,8 @@ class VkSubmitQueue implements IGPULossReader {
 		if (self.stagedBytes > 0 && self.stagedBytes + src.length > VK_MAX_STAGED_BYTES) {
 			self.submitStaged();
 		}
+		// The buffer notes the write, so nothing can fail from there on.
+		self.staged.reserve(self.staged.length + 1);
 		VkSubmitSlot slot = self.nextSlot();
 		VkUploadPlace place = slot.staging.place(self.gpu.memory, src, src.length, VK_STAGED_ALIGNMENT);
 		i64 serial = self.lastSerial + 1;

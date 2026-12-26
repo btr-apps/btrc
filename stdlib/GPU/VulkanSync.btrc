@@ -170,8 +170,9 @@ class VkSyncRecorder {
 		if (t.recording) {
 			return;
 		}
-		t.save();
+		// In this order: one that is saved and not in the list would never be put back.
 		self.used.push(t);
+		t.save();
 		VkBuffer? buffer = t.unfilled;
 		if (buffer != null) {
 			self.unfilled.push(buffer);

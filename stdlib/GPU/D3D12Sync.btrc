@@ -82,8 +82,9 @@ class D3D12SyncRecorder {
 	/// Notes that the command list uses a resource. One whose state never changes, a buffer in CPU memory, needs no more.
 	void track(D3D12Track t) {
 		if (!t.recording) {
-			t.save();
+			// In this order: one that is saved and not in the list would never be put back.
 			self.used.push(t);
+			t.save();
 		}
 	}
 
