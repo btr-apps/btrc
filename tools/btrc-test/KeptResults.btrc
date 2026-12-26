@@ -2,14 +2,15 @@
 
 import Library.Core.Bytes.Hex;
 import Library.Core.Data.{JSON, JSONNode};
+import Library.Core.Time.Clock;
 import Library.Crypto.SHA256;
 import Library.System.{Directory, Env, File, Path};
 
 const i64 KEEP_SECONDS = 2592000;
 
 /// A test of a program, and what came of it the last time.
-struct KnownTest {
-	const string name;
+public struct KnownTest {
+	public const string name;
 	/// Its own limit in milliseconds, or 0.
 	const i64 limit;
 	/// How long it took, or 0 if it hasn't run yet.
@@ -33,16 +34,32 @@ struct KnownTest {
 }
 
 /// The files in the store that have the results of tests.
-class KeptResults {
+public class KeptResults {
 	private const string programs;
 	private const string packages;
 
-	KeptResults(string store) {
-		string folder = Path.join(store, "tests");
-		self.programs = Path.join(folder, "programs");
-		self.packages = Path.join(folder, "packages");
-		Directory.createAll(self.programs);
-		Directory.createAll(self.packages);
+	public KeptResults(string store) {
+		self.programs = KeptResults.folderIn(store, "programs");
+		self.packages = KeptResults.folderIn(store, "packages");
+	}
+
+	/// The folder of the store for one kind of results. It has to be there itself and not a link: `sweep` deletes files in it.
+	private static string folderIn(string store, string kind) {
+		string folder = Path.join(Path.join(store, "tests"), kind);
+		Directory.createAll(folder);
+		string real = File.realPath(folder);
+		if (real != Path.join(Path.join(File.realPath(store), "tests"), kind)) {
+			throw StateError(f"{folder} is {real}, and that isn't in {store}: nothing was changed");
+		}
+		return real;
+	}
+
+	/// The file with this name in one of these folders. Every file that is written or deleted here goes through it.
+	private static string fileIn(string folder, string name) {
+		if (name.isEmpty || name == "." || name == ".." || Path.fileName(name) != name) {
+			throw StateError(f"'{name}' is no name of a file in {folder}: nothing was changed");
+		}
+		return Path.join(folder, name);
 	}
 
 	/// The hash of a program and of the files that its tests read.
@@ -73,26 +90,35 @@ class KeptResults {
 	}
 
 	/// The tests of the program with this hash, or null if it never ran.
-	Vector<KnownTest>? ofProgram(string hash) {
+	public Vector<KnownTest>? ofProgram(string hash) {
 		return KeptResults.read(Path.join(self.programs, hash));
 	}
 
 	/// The tests of a package when it last ran, with whatever program.
-	Vector<KnownTest> ofPackage(string name) {
+	public Vector<KnownTest> ofPackage(string name) {
 		return KeptResults.read(Path.join(self.packages, name)) || [];
 	}
 
-	void keep(string hash, string package, Vector<KnownTest> tests) {
+	public void keep(string hash, string package, Vector<KnownTest> tests) {
 		string text = JSON.stringify(JSONValue.Array(tests.map((test) => test.toJSON())));
-		File.atomicWriteText(Path.join(self.programs, hash), text);
-		File.atomicWriteText(Path.join(self.packages, package), text);
+		KeptResults.put(self.programs, hash, text);
+		KeptResults.put(self.packages, package, text);
+	}
+
+	/// Puts a file in place of another in one step, for others that read it now. It doesn't wait for the disk as `File.atomicWriteText`
+	/// does, which takes minutes on a computer with a busy one: a file that a power failure damages counts as none.
+	private static void put(string folder, string name, string text) {
+		string path = KeptResults.fileIn(folder, name);
+		string made = KeptResults.fileIn(folder, f"{name}.{Clock.monotonicNanos()}");
+		File.writeText(made, text);
+		File.rename(made, path);
 	}
 
 	/// Deletes the results of programs that nobody has built for a month.
-	void sweep(i64 nowSeconds) {
+	public void sweep(i64 nowSeconds) {
 		for each in Directory.list(self.programs) {
 			if (each.isFile && File.info(each.path).modifiedSec < nowSeconds - KEEP_SECONDS) {
-				File.remove(each.path);
+				File.remove(KeptResults.fileIn(self.programs, each.name));
 			}
 		}
 	}

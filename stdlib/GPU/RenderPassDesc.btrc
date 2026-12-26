@@ -173,4 +173,9 @@ public struct GPUTextureDesc {
 	/// 1, 2, 4 or 8.
 	public const i32 sampleCount = 1;
 	public const string label = "";
+	/// What passes clear it to most of the time. A pass clears to what its attachment says, whatever stands here, but Direct3D 12 is
+	/// faster if both are the same. Without other values an attachment clears to these.
+	public const f64x4 clearColor = f64x4(0.0, 0.0, 0.0, 1.0);
+	public const f32 clearDepth = 1.0;
+	public const u8 clearStencil = 0;
 }

@@ -1,6 +1,6 @@
 [package]
 name = "SystemChecks"
-stdlib = ["Library.Core", "Library.System"]
+stdlib = ["Library.Core", "Library.System", "Library.Interop.Posix"]
 
 [[platform.modules]]
 module = "SystemChecks.ConsoleWindow"
@@ -9,8 +9,56 @@ file = "ConsoleWindow.btrc"
 
 [[platform.modules]]
 module = "SystemChecks.ConsoleWindow"
-os = ["macos", "ios", "linux", "android"]
+os = ["macos", "ios", "ipados", "linux", "android"]
 file = "NoConsoleWindow.btrc"
+
+[[platform.modules]]
+module = "SystemChecks.Ends"
+os = ["macos", "ios", "ipados", "linux", "android"]
+file = "EndsPosix.btrc"
+
+[[platform.modules]]
+module = "SystemChecks.Ends"
+os = ["windows"]
+file = "EndsWindows.btrc"
+
+[[platform.modules]]
+module = "SystemChecks.SocketPair"
+os = ["macos", "ios", "ipados"]
+file = "SocketPairApple.btrc"
+
+[[platform.modules]]
+module = "SystemChecks.SocketPair"
+os = ["linux", "android"]
+file = "SocketPairLinux.btrc"
+
+[[native.bindings]]
+module = "SystemChecks.RawHandles"
+os = ["macos", "ios", "ipados", "linux", "android"]
+conventions = "posix"
+sdk-header = ["fcntl.h"]
+symbols = ["fcntl", "F_GETFL", "F_SETFL", "O_NONBLOCK"]
+
+[native.bindings.overrides.fcntl]
+variadic = ["int"]
+
+[[native.bindings]]
+module = "SystemChecks.RawSocketPair"
+os = ["linux", "android"]
+conventions = "posix"
+sdk-header = ["sys/types.h", "sys/socket.h"]
+symbols = ["socketpair", "AF_UNIX", "SOCK_STREAM"]
+
+# The header of Apple's systems doesn't say that there are two numbers.
+[[native.bindings]]
+module = "SystemChecks.RawSocketPair"
+os = ["macos", "ios", "ipados"]
+conventions = "posix"
+sdk-header = ["sys/types.h", "sys/socket.h"]
+symbols = ["socketpair", "AF_UNIX", "SOCK_STREAM"]
+
+[native.bindings.overrides.socketpair.parameters]
+arg3 = "raw_buffer"
 
 [[native.bindings]]
 module = "SystemChecks.RawConsole"
@@ -21,3 +69,82 @@ symbols = ["GetConsoleWindow", "FreeConsole", "AllocConsole", "GenerateConsoleCt
 
 [native.bindings.overrides.GetConsoleWindow]
 status = "none"
+
+[[native.bindings]]
+module = "SystemChecks.RawSockets"
+os = ["windows"]
+sdk-header = ["winsock2.h", "ws2tcpip.h"]
+symbols = [
+	"WSAStartup",
+	"socket",
+	"bind",
+	"listen",
+	"accept",
+	"connect",
+	"send",
+	"recv",
+	"setsockopt",
+	"getsockname",
+	"closesocket",
+	"ioctlsocket",
+	"AF_INET",
+	"SOCK_STREAM",
+	"IPPROTO_TCP",
+	"TCP_NODELAY",
+]
+
+[native.bindings.resources]
+Socket = { types = ["SOCKET"], ownership = "borrowed", send = true }
+
+# The first bytes of the records of IPv4 and IPv6 are the same, and the address of IPv4 stands where the other has `sin6_flowinfo`.
+[native.bindings.fields]
+"SOCKADDR_IN6.sin6_flowinfo" = "memory"
+
+[native.bindings.overrides.WSAStartup]
+status = "nonZero"
+
+[native.bindings.overrides.bind]
+status = "wsa"
+[native.bindings.overrides.bind.parameters]
+arg1 = "handle:SOCKADDR_IN6"
+
+[native.bindings.overrides.listen]
+status = "wsa"
+
+[native.bindings.overrides.accept.parameters]
+arg1 = "null"
+arg2 = "null"
+
+[native.bindings.overrides.connect]
+status = "wsa"
+[native.bindings.overrides.connect.parameters]
+arg1 = "handle:SOCKADDR_IN6"
+
+[native.bindings.overrides.send]
+status = "wsa"
+[native.bindings.overrides.send.parameters]
+arg1 = "buffer:arg2"
+
+[native.bindings.overrides.recv]
+status = "wsa"
+[native.bindings.overrides.recv.parameters]
+arg1 = "buffer:arg2"
+
+[native.bindings.overrides.setsockopt]
+status = "wsa"
+[native.bindings.overrides.setsockopt.parameters]
+arg3 = "buffer:arg4"
+
+[native.bindings.overrides.getsockname]
+status = "wsa"
+[native.bindings.overrides.getsockname.parameters]
+arg1 = "handle:SOCKADDR_IN6"
+arg2 = "inout"
+
+[native.bindings.overrides.closesocket]
+status = "wsa"
+
+[native.bindings.overrides.ioctlsocket]
+status = "wsa"
+[native.bindings.overrides.ioctlsocket.parameters]
+arg2 = "inout"
