@@ -1,0 +1,141 @@
+//! QtServices: the clipboard, menus and file dialogs of Qt, for programs that show a window with it.
+//!
+//! They need the Qt that `UI.run` has opened, and otherwise answer with the reason. An icon beside the clock isn't here yet.
+
+import Library.Core.Reactive.Background;
+import Library.Interop.Qt.Qt;
+import Library.UI.Backends.QtMenus;
+import Library.UI.Qt.{Classes, Raw};
+import Library.UI.Services.{FilePicker, PickedFile, UIServices};
+
+/// The clipboard that a middle click pastes.
+const string SELECTION_BOARD = "primary";
+const string QT_NOT_OPEN = "Qt's clipboard and dialogs work while the app has a window";
+
+class QtServices implements IUIServices {
+	private Qt? qt = null;
+	private @ui Function<void(QtMenuPeer)>? showBar = null;
+	/// The menu bar that the app asked for before it ran.
+	private QtMenuPeer? early = null;
+	/// The dialogs that are open, and those that have closed since the last question.
+	private Vector<QFileDialog> dialogs = [];
+
+	QtServices() {}
+
+	/// Lets them use `qt`, until `end`. `showBar` puts a menu bar into the windows.
+	void begin(Qt qt, @ui Function<void(QtMenuPeer)> showBar) {
+		self.qt = qt;
+		self.showBar = showBar;
+		QtMenuPeer? early = self.early;
+		self.early = null;
+		if (early != null) {
+			showBar(early);
+		}
+	}
+
+	void end() {
+		self.dialogs.clear();
+		self.showBar = null;
+		self.qt = null;
+	}
+
+	/// The clipboard `name`, and in which part of it, or why there is none.
+	private (QClipboard?, QClipboardMode, string) boardNamed(string? name) {
+		Qt? qt = self.qt;
+		if (qt == null) {
+			return (null, QClipboardMode.Clipboard, QT_NOT_OPEN);
+		}
+		if (name != null && name != SELECTION_BOARD) {
+			return (null, QClipboardMode.Clipboard, f"Linux has no clipboard with the name \"{name}\"");
+		}
+		return (QGuiApplication.clipboard(qt), name == null ? QClipboardMode.Clipboard : QClipboardMode.Selection, "");
+	}
+
+	public void readClipboard(string? name, @ui Function<void(string?, string)> answer) {
+		var (board, part, problem) = self.boardNamed(name);
+		if (board == null) {
+			answer(null, problem);
+			return;
+		}
+		string text = board.text(part);
+		answer(text.isEmpty ? null : text, "");
+	}
+
+	public void writeClipboard(string? text, string? name, @ui Function<void(string)> answer) {
+		var (board, part, problem) = self.boardNamed(name);
+		if (board != null && text != null) {
+			board.setText(text, part);
+		} else if (board != null) {
+			board.clear(part);
+		}
+		answer(problem);
+	}
+
+	/// A dialog with these settings, which isn't shown yet. Qt shows the one of the desktop where it can.
+	private QFileDialog dialogFor(Qt qt, FilePickerOptions options) {
+		self.dialogs = self.dialogs.filter((each) => !each.isOver && each.isVisibleTo(null));
+		QFileDialog made = makeQFileDialog(qt, QApplication.activeWindow(qt), options.title, options.initialDirectory);
+		made.setAttribute(QtWidgetAttribute.WA_DeleteOnClose, true);
+		if (!options.allowedExtensions.isEmpty) {
+			made.setNameFilter(f"({string.join(options.allowedExtensions.map<string>((each) => f"*.{each}"), " ")})");
+		}
+		self.dialogs.push(made);
+		return made;
+	}
+
+	public void askOpen(FilePickerOptions options, @ui Function<void(Vector<PickedFile>)> answer) {
+		Qt? qt = self.qt;
+		if (qt == null) {
+			throw StateError(QT_NOT_OPEN);
+		}
+		QFileDialog dialog = self.dialogFor(qt, options);
+		dialog.setAcceptMode(QFileDialogAcceptMode.AcceptOpen);
+		// Qt asks for files or for a folder, and has nothing for both.
+		dialog.setFileMode(options.canChooseDirectories && !options.canChooseFiles ? QFileDialogFileMode.Directory : (options.allowsMultipleSelection ? QFileDialogFileMode.ExistingFiles : QFileDialogFileMode.ExistingFile));
+		dialog.onFilesSelected((paths) => answerPaths(paths, true, answer));
+		dialog.onRejected(() => answer([]));
+		dialog.open();
+	}
+
+	public void askSave(FilePickerOptions options, @ui Function<Run(PickedFile)> write, @ui Function<void(PickedFile?, string)> answer) {
+		Qt? qt = self.qt;
+		if (qt == null) {
+			throw StateError(QT_NOT_OPEN);
+		}
+		QFileDialog dialog = self.dialogFor(qt, options);
+		dialog.setAcceptMode(QFileDialogAcceptMode.AcceptSave);
+		dialog.setFileMode(QFileDialogFileMode.AnyFile);
+		if (!options.allowedExtensions.isEmpty) {
+			dialog.setDefaultSuffix(options.allowedExtensions[0]);
+		}
+		if (!options.defaultFileName.isEmpty) {
+			dialog.selectFile(options.defaultFileName);
+		}
+		dialog.onFilesSelected((paths) => saveAtPath(paths.isEmpty ? null : paths[0], write, answer));
+		dialog.onRejected(() => answer(null, ""));
+		dialog.open();
+	}
+
+	public void reopen(string kept, @ui Function<void(Vector<PickedFile>)> answer) {
+		answerPaths([kept], true, answer);
+	}
+
+	public IMenuPeer? newMenu(string title, @ui Function<void(string)> onInvoke, @ui Function<(bool, bool)(string)> stateOf) {
+		return QtMenuPeer(title, onInvoke, stateOf, (menu) => {
+			@weak(self)?.install(menu);
+		});
+	}
+
+	private void install(QtMenuPeer menu) {
+		@ui Function<void(QtMenuPeer)>? showBar = self.showBar;
+		if (showBar == null) {
+			self.early = menu;
+		} else {
+			showBar(menu);
+		}
+	}
+
+	public ITrayPeer? newTray(string _title, string _tooltip, string _symbol) {
+		return null;
+	}
+}

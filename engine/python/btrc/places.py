@@ -20,7 +20,7 @@ from .parser import LEAF, MANY, NODE
 from .reader import LITERAL
 from .reading import Reading
 from .recovery import collect_facts, described, extract_doc, fmt_sig, left_out, offset_of, tok_span
-from .symbol_table import CheckError, Local, SymbolTable, UserType, Word, usable
+from .symbol_table import CheckError, Local, SymbolTable, Types, UserType, Word, usable
 from .types import Checker
 
 KEPT = 64  # the declarations of which it keeps what their checks say
@@ -67,6 +67,7 @@ class Places:
 
     def __init__(self):
         self.facts_cache: dict[str, dict] = {}
+        self.last: tuple[dict | None, Types | None] = None, None
 
     def checked(self, tree: list, start) -> tuple[list[CheckError], object]:
         """Checks what has no error in a declaration: each error, and what `start` gives without those statements. What
@@ -87,13 +88,20 @@ class Places:
                 gone.append(json.dumps(out))
         return errors, None
 
+    def table(self, job: dict, kind: type[SymbolTable] = SymbolTable) -> SymbolTable:
+        """What a check knows of the program. The functions of a type mostly reach the same types, so those of the last
+        check are taken again if they're the same: they are much of what a check costs."""
+        types = self.last[1] if self.last[0] == job["types"] else Types(self.prog.language, job["types"])
+        types.facts, types.deriving, self.last = None, set(), (job["types"], types)
+        return kind(self.prog.language, job, types)
+
     def decl_facts(self, real: str, declared: dict) -> dict:
         """What the check of a declaration says about its tokens, and the errors in its statements."""
         if (job := self.prog.check_of(real, declared)) is None:
             return {"names": [], "captures": [], "errors": []}
         if (known := self.facts_cache.pop(job.key, None)) is None:
             def start(tree: list) -> dict:
-                checker = Checker(self.prog.language, SymbolTable(self.prog.language, job.input), self.prog.target)
+                checker = Checker(self.prog.language, self.table(job.input), self.prog.target)
                 checked = checker.declaration(tree)
                 rules.check(checker, checked)
                 ownership.check(checker, checked)
@@ -118,8 +126,8 @@ class Places:
                 if each[0] == LEAF and each[2] in visible:
                     yield each[1], each[2], each[2], ("global", visible[each[2]][1], each[2]), "TypeName"
 
-    def names(self, path: str, declared: dict) -> Iterator[Name]:
-        """What is known about a declaration's tokens. Its own name comes first, without a check."""
+    def names(self, path: str, declared: dict, facts: dict | None = None) -> Iterator[Name]:
+        """What is known about a declaration's tokens, by `decl_facts`. Its own name comes first, without a check."""
         made, tokens, label = declared["declares"], self.prog.tokens(path), declared["label"]
         if made.get("derived") or declared.get("implicit"):
             return
@@ -127,8 +135,8 @@ class Places:
         if at is not None:
             said = described(self.prog.language, made, label, made["labels"]) if kind == "Function" else ""
             own = [(at, said, said, ("global", self.query(("module", path)), label), kind)]
-        for facts in (lambda: own, lambda: self.decl_facts(path, declared)["names"]):
-            for token, type, detail, place, kind in facts():
+        for found in (lambda: own, lambda: (facts or self.decl_facts(path, declared))["names"]):
+            for token, type, detail, place, kind in found():
                 if (span := tok_span(declared, tokens, token)) is None:
                     continue
                 scope, of, name = place or ("", None, "")
@@ -251,7 +259,7 @@ class Places:
             return reading, None
         try:
             errors, _ = self.checked(json.loads(declared["tree"]), lambda tree: Seeker(
-                language, Seeking(language, job.input), self.prog.target).declaration(tree))
+                language, self.table(job.input, Seeking), self.prog.target).declaration(tree))
         except Reached as found:
             return reading, found
         return reading, next((each for each in errors if each.word.text == SOUGHT), None)

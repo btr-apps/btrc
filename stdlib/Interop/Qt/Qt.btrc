@@ -1,0 +1,473 @@
+//! Qt: what a program needs before it can use any class of Qt. `Qt.start(BOUND_VERSION)` makes it, once, on the thread of the windows,
+//! and the functions that make objects of Qt get it. Most of it is for the classes that `btrc-build bind` writes.
+//!
+//! An error in a lambda or in a function of the program that C++ calls can't go through C++. It waits until the function of Qt is done
+//! that the program called, and is thrown there. While Qt waits for events, that is `QApplication.exec`, which it ends.
+
+import Library.Core.Text.UTF8;
+import Library.Interop.Qt.{QtLives, QtMemory, QtObject, QtTables, Raw, RawCalls};
+
+/// The numbers of the events that Qt leaves to programs: one that only this file posts, and the one of a `QtWaker`.
+const i32 OWN_EVENT = 1000;
+const i32 WAKE_EVENT = 1001;
+/// `QEvent::UpdateRequest`, which a window gets when its display is ready for the next picture.
+const i32 UPDATE_REQUEST = 77;
+/// Where an event has its number.
+const u64 EVENT_KIND = 8;
+/// How many bytes an event has.
+const u64 EVENT_SIZE = 16;
+/// The places of some functions in the table of every `QObject`, and how many it has.
+const i64 METACALL_SLOT = 2;
+const i64 EVENT_SLOT = 5;
+const i64 FILTER_SLOT = 6;
+const i64 OBJECT_SLOTS = 12;
+/// What Qt says to `qt_metacall` when it calls a slot.
+const i32 INVOKE = 0;
+
+/// What a function of a package made or found, for the constructor of its class.
+public struct QtMade {
+	public const Qt qt;
+	public const u64 address;
+	/// Whether the program made it, and so ends it.
+	public const bool isMade;
+	/// Whether it's of a class of the program.
+	public const bool isExtended;
+	/// What ends it in C++, for one that Qt has no life of.
+	public const @ui Function<void(u64)>? ends;
+
+	/// A `QObject` that the program has just made.
+	public static QtMade object(Qt qt, u64 address) {
+		return QtMade(qt, address, true, false, null);
+	}
+
+	/// What C++ has at an address, and ends by itself.
+	public static QtMade found(Qt qt, u64 address) {
+		return QtMade(qt, address, false, false, null);
+	}
+
+	/// Any other object that the program has made, and what ends it.
+	public static QtMade value(Qt qt, u64 address, @ui Function<void(u64)>? ends) {
+		return QtMade(qt, address, true, false, ends);
+	}
+
+	/// A `QObject` of a class of the program. Its table is a copy of the one of `name`, which has `slots` functions, with the
+	/// program's `replaced` ones by their places. The function that ends it is at `endSlot`, and the one for events at `eventSlot`.
+	public static QtMade extended(Qt qt, u64 address, string name, i64 slots, i64 endSlot, i64 eventSlot, Vector<(i64, u64)> replaced) {
+		qt.tables.dress(address, name, slots, endSlot, eventSlot, replaced);
+		return QtMade(qt, address, true, true, null);
+	}
+
+	/// An object that C++ promises to give.
+	public static T sure<T>(T? value) {
+		if (value == null) {
+			throw StateError("Qt gave no object where it promises one");
+		}
+		return value;
+	}
+}
+
+/// The values that come with a signal.
+public struct QtArguments {
+	const QtMemory memory;
+	const u64 address;
+
+	/// Where C++ has the value at `place`, from 0.
+	public u64 at(i64 place) {
+		return self.memory.word(self.address + u64(place + 1) * 8);
+	}
+}
+
+/// Wakes the loop of Qt, from any thread.
+public struct QtWaker {
+	private const u64 receiver;
+
+	QtWaker(u64 receiver) {
+		self.receiver = receiver;
+	}
+
+	/// Has the loop call what `Qt.whenWoken` got, soon.
+	@send public void wake() {
+		post(self.receiver, WAKE_EVENT);
+	}
+}
+
+/// Gives an event to an object. Any thread may do that, and Qt ends the event.
+@send void post(u64 receiver, i32 kind) {
+	u64 event = newBytes(EVENT_SIZE);
+	QEvent_make(event, kind);
+	QCoreApplication_postEvent(receiver, event, 0);
+}
+
+/// The connection of a lambda with a signal.
+public class QtConnection {
+	private const Qt qt;
+	private const QtLife life;
+	private const i32 signal;
+	private const i32 number;
+
+	QtConnection(Qt qt, QtLife life, i32 signal, i32 number) {
+		self.qt = qt;
+		self.life = life;
+		self.signal = signal;
+		self.number = number;
+	}
+
+	/// Ends it, so that the lambda isn't called any more.
+	public void close() {
+		self.qt.disconnect(self.life, self.signal, self.number);
+	}
+}
+
+public class Qt {
+	/// The memory of C++.
+	public const QtMemory memory;
+	const QtLives lives;
+	const QtTables tables;
+	/// The object of Qt that gets all signals and events for the program, and the function that Qt calls for them.
+	private u64 receiver = 0;
+	private const Map<i32, @ui Function<void(QtArguments)>> handlers = {};
+	private i32 last = 0;
+	/// What runs after a wake, and when the display is ready for a picture of a window, by the address of its `QWindow`. Both may wait.
+	private Function<void()>? woken = null;
+	private const Map<u64, Function<void()>> pictures = {};
+	/// What Qt calls the receiver with.
+	private QtSignalCall? signalCall = null;
+	private QtWakeCall? wakeCall = null;
+	private QtPictureCall? pictureCall = null;
+	/// The first error since the last function that the program called.
+	private IError? error = null;
+	private bool isAsked = false;
+	/// The objects that Qt has ended, whose handlers are still there.
+	private const Vector<QtLife> over = [];
+	/// Room for one word.
+	private const u64 spot;
+	/// The bytes of a text while Qt copies it. So a new text takes no new memory.
+	private MemoryRange<u8> given = MemoryRange.allocate<u8>(256);
+	/// What `QApplication.make` wants as the arguments of the program: only its name, for the rest of its life.
+	public const u64 argumentCount;
+	public const u64 arguments;
+
+	private Qt() {
+		QtMemory memory = QtMemory();
+		QtLives lives = QtLives(memory);
+		u64 count = newBytes(8);
+		u64 arguments = newBytes(24);
+		memory.write(count, 1);
+		memory.write(arguments, arguments + 16);
+		memory.write(arguments + 8, 0);
+		memory.write(arguments + 16, 0x71); // "q"
+		self.memory = memory;
+		self.lives = lives;
+		self.tables = QtTables(memory, lives);
+		self.spot = newBytes(8);
+		self.argumentCount = count;
+		self.arguments = arguments;
+	}
+
+	/// Whether this computer has Qt 6.
+	public static bool isThere() {
+		return RawLibrary.isLoaded();
+	}
+
+	/// Gets ready for classes that were made with the version `bound` of Qt. It's an error if this computer has an older one.
+	public static Qt start(string bound) {
+		if (!RawLibrary.isLoaded()) {
+			throw StateError("this computer doesn't have Qt 6");
+		}
+		string here = qVersion() || "without a version";
+		if (!isAsNew(here, bound)) {
+			throw StateError(f"this program was made with Qt {bound} and can't use Qt {here}, which this computer has");
+		}
+		Qt made = Qt();
+		made.receive();
+		return made;
+	}
+
+	/// Makes the object that gets the signals.
+	private void receive() {
+		u64 made = newBytes(16);
+		QObject_make(made, 0);
+		QtSignalCall signalCall = QtSignalCall((u64 _at, u64 call, u64 number, u64 values, u64 _fourth, u64 _fifth) => {
+			if (numberIn(call) == INVOKE) {
+				@weak(self)?.take(numberIn(number), values);
+			}
+			return u64.max;
+		});
+		self.signalCall = signalCall;
+		QtWakeCall wakeCall = QtWakeCall((u64 _at, u64 event, u64 _second, u64 _third, u64 _fourth, u64 _fifth) => {
+			@weak(self)?.wake(event);
+			return 1;
+		});
+		self.wakeCall = wakeCall;
+		QtPictureCall pictureCall = QtPictureCall((u64 _at, u64 window, u64 event, u64 _third, u64 _fourth, u64 _fifth) => {
+			return @weak(self)?.showPicture(window, event) == true ? 1 : 0;
+		});
+		self.pictureCall = pictureCall;
+		u64 signals = addressOfQtSignalCall(signalCall, 0).w1;
+		u64 events = addressOfQtWakeCall(wakeCall, 0).w1;
+		u64 filter = addressOfQtPictureCall(pictureCall, 0).w1;
+		self.tables.replace(made, "the receiver of btrc", OBJECT_SLOTS, [(METACALL_SLOT, signals), (EVENT_SLOT, events), (FILTER_SLOT, filter)]);
+		self.receiver = made;
+		self.lives.onLeft = () => {
+			@weak(self)?.ask();
+		};
+	}
+
+	/// Calls the lambda of a signal.
+	@noThrow private void take(i32 number, u64 values) {
+		try {
+			@ui Function<void(QtArguments)>? handler = self.handlers[number];
+			if (handler != null) {
+				handler(QtArguments(self.memory, values));
+			}
+		} catch (IError error) {
+			self.fail(error);
+		}
+	}
+
+	/// Has Qt call `wake` from its loop.
+	private void ask() {
+		if (self.isAsked) {
+			return;
+		}
+		self.isAsked = true;
+		post(self.receiver, OWN_EVENT);
+	}
+
+	private bool isEvent(u64 event, i32 kind) {
+		return i32(self.memory.at(event + EVENT_KIND, 2).readU16At(0)) == kind;
+	}
+
+	@noThrow private void wake(u64 event) {
+		try {
+			if (self.isEvent(event, WAKE_EVENT)) {
+				Function<void()>? woken = self.woken;
+				if (woken != null) {
+					woken();
+				}
+				return;
+			}
+			self.isAsked = false;
+			self.letGo();
+			self.lives.look();
+			if (self.error != null) {
+				// Nothing of the program has asked for it since, so it's the loop that has to end.
+				QCoreApplication_exit(1);
+			}
+		} catch (IError error) {
+			self.fail(error);
+		}
+	}
+
+	/// What wakes the loop from any thread. The function that `whenWoken` got runs then.
+	public QtWaker waker { get => QtWaker(self.receiver); }
+
+	public void whenWoken(Function<void()>? woken) {
+		self.woken = woken;
+	}
+
+	/// Calls `show` each time that the display is ready for the next picture of `window`, a `QWindow` whose `requestUpdate` has asked for
+	/// that. Qt itself then draws only what has changed. Null ends it.
+	public void whenReady(QtObject window, Function<void()>? show) {
+		u64 address = window.address;
+		if (show == null) {
+			self.pictures.remove(address);
+			return;
+		}
+		if (!self.pictures.has(address)) {
+			QObject_installEventFilter(address, self.receiver);
+		}
+		self.pictures[address] = show;
+	}
+
+	/// Whether the event asked for a picture, which is made now.
+	@noThrow private bool showPicture(u64 window, u64 event) {
+		try {
+			Function<void()>? show = self.isEvent(event, UPDATE_REQUEST) ? self.pictures[window] : null;
+			if (show == null) {
+				return false;
+			}
+			show();
+		} catch (IError error) {
+			self.fail(error);
+		}
+		return true;
+	}
+
+	/// Keeps an error until the function is done that the program called.
+	@noThrow public void fail(IError error) {
+		if (self.error != null) {
+			return;
+		}
+		self.error = error;
+		try {
+			self.ask();
+		} catch (IError ignored) {}
+	}
+
+	/// Throws the error that came while a function of Qt ran.
+	@inline public void settle() {
+		if (self.error != null) {
+			self.throwKept();
+		}
+	}
+
+	private void throwKept() {
+		IError? error = self.error;
+		self.error = null;
+		if (error != null) {
+			throw error;
+		}
+	}
+
+	// Memory.
+
+	/// Room for an object of `size` bytes, until `free`.
+	public u64 space(i64 size) {
+		return newBytes(u64(size));
+	}
+
+	public void free(u64 address) {
+		endBytes(address);
+	}
+
+	public void copyBytes(u64 from, u64 to, i64 size) {
+		MemoryRange<u8> bytes = MemoryRange.allocate<u8>(size);
+		self.memory.at(from, size).copyBytesAt(0, bytes);
+		self.memory.space(to, size).writeBytesAt(0, bytes);
+	}
+
+	// Texts.
+
+	/// A text as Qt has it, until `endText`.
+	public u64 newText(string text) {
+		if (text.length > self.given.length) {
+			self.given = MemoryRange.allocate<u8>(text.length * 2);
+		}
+		text.copyIntoRange(self.given);
+		QtString made = QString_fromUtf8(self.given.sliceTo(text.length));
+		u64 place = newBytes(24);
+		self.memory.write(place, made.data);
+		self.memory.write(place + 8, made.text);
+		self.memory.write(place + 16, u64(made.length));
+		return place;
+	}
+
+	public void endText(u64 address) {
+		QtString text = QtString(self.memory.word(address), self.memory.word(address + 8), i64(self.memory.word(address + 16)));
+		endBytes(address);
+		QString_assign(text, QtString(0, 0, 0));
+	}
+
+	/// The text that Qt has at an address.
+	public string textAt(u64 address) {
+		return self.textIn(self.memory.word(address + 8), i64(self.memory.word(address + 16)));
+	}
+
+	/// The texts in the `QList<QString>` at an address.
+	public Vector<string> textsAt(u64 address) {
+		u64 first = self.memory.word(address + 8);
+		i64 length = i64(self.memory.word(address + 16));
+		Vector<string> found = Vector<string>(length);
+		for (i64 i = 0; i < length; i += 1) {
+			found.push(self.textAt(first + u64(i) * 24));
+		}
+		return found;
+	}
+
+	private string textIn(u64 address, i64 length) {
+		if (length == 0) {
+			return "";
+		}
+		MemoryRange<u8> bytes = MemoryRange.allocate<u8>(length * 2);
+		self.memory.at(address, bytes.length).copyBytesAt(0, bytes);
+		return UTF8.decodeUTF16LE(bytes, true);
+	}
+
+	/// The text that a function of Qt gave, which nobody else has.
+	public string takenText(u64 data, u64 address, u64 length) {
+		string text = self.textIn(address, i64(length));
+		QString_assign(QtString(data, address, i64(length)), QtString(0, 0, 0));
+		return text;
+	}
+
+	// Objects and signals.
+
+	/// The object of the program that stands for the one at `address`, or null.
+	public QtObject? known(u64 address) {
+		return self.lives.objectAt(address);
+	}
+
+	/// The same for one of a class of the program.
+	public QtObject? extendedAt(u64 address) {
+		QtObject? found = self.lives.objectAt(address);
+		return found != null && found.isExtended ? found : null;
+	}
+
+	/// Calls `handler` at each signal of `sender` with this name and these types, such as `clicked(bool)`, for as long as `sender`
+	/// lives or until the connection is closed.
+	public QtConnection connect(QtObject sender, string signal, @ui Function<void(QtArguments)> handler) {
+		QtLife? life = self.lives.lifeAt(sender.address);
+		if (life == null) {
+			throw StateError("an object of Qt without a life can't have connections");
+		}
+		if (life.connections.isEmpty) {
+			// The first of them ends all when the object does.
+			self.link(life, "destroyed(QObject*)", (QtArguments _values) => {
+				@weak(self)?.forget(life);
+			});
+		}
+		return self.link(life, signal, handler);
+	}
+
+	private QtConnection link(QtLife life, string signal, @ui Function<void(QtArguments)> handler) {
+		i32 index = QMetaObject_indexOfSignal(metaObjectOf(life.address), signal);
+		if (index < 0) {
+			throw StateError(f"{QMetaObject_className(metaObjectOf(life.address)) || "the class"} has no signal {signal}");
+		}
+		self.last += 1;
+		self.handlers[self.last] = handler;
+		life.connections.push(self.last);
+		self.memory.write(self.spot, QMetaObject_connect(life.address, index, self.receiver, self.last, 1, 0).w0);
+		QConnection_end(self.spot);
+		return QtConnection(self, life, index, self.last);
+	}
+
+	void disconnect(QtLife life, i32 signal, i32 number) {
+		self.handlers.remove(number);
+		if (!life.isOver) {
+			QMetaObject_disconnect(life.address, signal, self.receiver, number);
+		}
+	}
+
+	/// Qt ends the object. Its other handlers of `destroyed` come after this one, so all of them are let go a little later.
+	private void forget(QtLife life) {
+		life.isEnding = true;
+		self.over.push(life);
+		self.ask();
+	}
+
+	private void letGo() {
+		Vector<QtLife> over = self.over.slice(0, self.over.length);
+		self.over.clear();
+		for life in over {
+			for number in life.connections {
+				self.handlers.remove(number);
+			}
+			life.connections.clear();
+		}
+	}
+
+	/// The address of a function of the program that C++ can call: the one that `name` has, or a new one. `make` gives that with what
+	/// keeps it.
+	public u64 codeOf(string name, @ui Function<(QtKeptCode, u64)()> make) {
+		return self.tables.codeOf(name, make);
+	}
+}
+
+/// Whether the version `here` has everything that `bound` has: the same Qt, and at least the same minor number.
+bool isAsNew(string here, string bound) {
+	Vector<string> own = here.split(".");
+	Vector<string> wanted = bound.split(".");
+	return own[0] == wanted[0] && (own[1].parseI64() || 0) >= (wanted[1].parseI64() || 0);
+}
