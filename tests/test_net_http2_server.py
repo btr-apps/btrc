@@ -369,15 +369,13 @@ class TestHTTP2Server(ServerTestCase):
             self.assertEqual(body(8), b"hello fi")
             peer.send(settings(window=100))
             self.assertEqual((peer.answer(1).body, peer.streams[1].reset), (b"hello file\n", None))
-        big = os.urandom(200000)
-        (self.folder / "big").write_bytes(big)
         with self.peer(PREFACE + settings(window=1 << 20), gives=False) as peer:
-            peer.send(get(1, "/files/big"), get(3, "/files/big"))
+            peer.send(get(1, "/files/large"), get(3, "/files/large"))
             self.assertEqual(len(peer.body_of(1, 3, count=65535)), 65535)
             got = len(peer.streams[1].body), len(peer.streams[3].body)
             self.assertGreater(min(got), 16000)
             peer.send(window(0, 1 << 20))
-            self.assertEqual([peer.answer(stream).body == big for stream in (1, 3)], [True, True])
+            self.assertEqual([peer.answer(stream).body == self.large for stream in (1, 3)], [True, True])
 
     def test_a_fixed_answer_allocates_nothing(self) -> None:
         with self.peer() as peer:
@@ -420,10 +418,9 @@ class TestHTTP2Server(ServerTestCase):
             self.assertFalse({stream for stream in range(5, 205) if stream in peer.streams})
 
     def test_time_limits(self) -> None:
-        (self.folder / "big").write_bytes(bytes(100000))
         with self.peer(gives=False) as stuck, self.peer() as idle, self.peer(gives=False) as slow, self.peer() as waits, self.peer(PREFACE[:20]) as silent:
             start = time.monotonic()
-            stuck.send(get(1, "/files/big"))
+            stuck.send(get(1, "/files/large"))
             idle.send(get(1, "/health"))
             slow.send(frame(HEADERS, 0, 1, asks("/health")))
             waits.send(get(1, "/never"))

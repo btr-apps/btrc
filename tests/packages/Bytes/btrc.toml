@@ -1,0 +1,5 @@
+# Tests of words in ranges of bytes, copies of ranges, and checksums, against the same work one byte or one value at a time.
+# tests/test_core_bytes.py runs them once more with a C compiler that stops at an address that isn't aligned.
+[package]
+name = "BytesTests"
+stdlib = ["Library.Core", "Library.Testing"]

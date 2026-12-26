@@ -1,4 +1,4 @@
-"""Words in ranges of bytes, and copies of ranges, against the same work one byte or one value at a time.
+"""Views of bytes as other types, and all of tests/packages/Bytes, with C compilers and options that make different code of them.
 
 From the repository root:
     nix develop -c env PYTHONPATH=tests:engine/python python3 -B -m unittest tests.test_core_bytes
@@ -6,12 +6,12 @@ From the repository root:
 
 import os
 import re
+import shutil
 import struct
 import subprocess
 import sys
 import tempfile
 import unittest
-import zlib
 from pathlib import Path
 from unittest import mock
 
@@ -21,9 +21,6 @@ sys.path.insert(0, str(ROOT / "tests"))
 from btrc.build import build  # noqa: E402
 from manifests import manifest  # noqa: E402
 from real_headers import c_compiler, zig  # noqa: E402
-
-KINDS = (("U16", "u16", 2), ("I16", "i16", 2), ("U32", "u32", 4), ("I32", "i32", 4), ("U64", "u64", 8),
-         ("I64", "i64", 8))
 
 # Writes through views of the same bytes as other types, at each address, in every way that a program can write a part of an element.
 VIEWS = """
@@ -365,78 +362,20 @@ void main() { Console.print(Bytes.readU32LE(MemoryRange.allocate<u8>(4), 0)); }
         with tempfile.TemporaryDirectory() as folder:
             self.assertIn("btrc needs a little-endian processor", "\n".join(self.built(folder, code, big).diagnostics))
 
-    def test_words_at_any_address(self):
-        # Each word is read and written at every offset of a range that itself starts at an odd address, and compared with
-        # its bytes. Around both ends nothing is read or written.
-        checks = []
-        for name, kind, size in KINDS:
-            for order in ("LE", "BE"):
-                shift = "index * 8" if order == "LE" else f"({size} - 1 - index) * 8"
-                checks.append(f"""
-void check{name}{order}(MemoryRange<u8> bytes) {{
-	for (i64 offset = -9; offset <= bytes.length + 9; offset += 1) {{
-		bool isInside = offset >= 0 && offset + {size} <= bytes.length;
-		fill(bytes);
-		{kind}? tried = Bytes.tryRead{name}{order}(bytes, offset);
-		count((tried != null) == isInside && refuses(() => {{ Bytes.read{name}{order}(bytes, offset); }}) != isInside);
-		count(refuses(() => {{ Bytes.write{name}{order}(bytes, offset, 0); }}) != isInside);
-		fill(bytes);
-		if (!isInside) {{
-			count(!Bytes.tryWrite{name}{order}(bytes, offset, 1));
-			count(isFilled(bytes, bytes.length, 0));
-			continue;
-		}}
-		u64 expected = 0;
-		for (i64 index = 0; index < {size}; index += 1) {{ expected |= u64(bytes[offset + index]) << u64({shift}); }}
-		count(tried == {kind}(expected) && Bytes.read{name}{order}(bytes, offset) == {kind}(expected));
-		{kind} other = {kind}(expected * 0x9E3779B97F4A7C15 + 77);
-		Bytes.write{name}{order}(bytes, offset, other);
-		for (i64 index = 0; index < {size}; index += 1) {{
-			count(bytes[offset + index] == u8(u64(other) >> u64({shift}) & 0xFF));
-		}}
-		count(isFilled(bytes, offset, {size}));
-		fill(bytes);
-		count(Bytes.tryWrite{name}{order}(bytes, offset, other) && Bytes.read{name}{order}(bytes, offset) == other);
-		count(isFilled(bytes, offset, {size}));
-	}}
-}}""")
-        calls = "".join(f"\tcheck{name}{order}(bytes);\n" for name, _, _ in KINDS for order in ("LE", "BE"))
-        self.prints(["wrong 0 of 4256", "refused true true"], "import Library.Core.Bytes.Bytes;\n" + """
-class Checks {
-	public static i64 all = 0;
-	public static i64 wrong = 0;
-}
-void count(bool isRight) {
-	Checks.all += 1;
-	Checks.wrong += isRight ? 0 : 1;
-}
-u8 byteAt(i64 index) { return u8((index * 151 + 131) & 0xFF); }
-void fill(MemoryRange<u8> bytes) {
-	for (i64 index = 0; index < bytes.length; index += 1) { bytes[index] = byteAt(index); }
-}
-/// Whether all bytes but `size` from `offset` on are as `fill` left them.
-bool isFilled(MemoryRange<u8> bytes, i64 offset, i64 size) {
-	for (i64 index = 0; index < bytes.length; index += 1) {
-		if ((index < offset || index >= offset + size) && bytes[index] != byteAt(index)) { return false; }
-	}
-	return true;
-}
-bool refuses(Function<void()> call) {
-	try {
-		call();
-		return false;
-	} catch (FormatError error) {
-		return true;
-	}
-}
-""" + "".join(checks) + """
-void main() {
-	MemoryRange<u8> bytes = MemoryRange.allocate<u8>(40).subrange(3, 29);
-""" + calls + """	Console.print(f"wrong {Checks.wrong} of {Checks.all}");
-	i64 last = 9223372036854775807;
-	Console.print(f"refused {refuses(() => { Bytes.readU64LE(bytes, last); })} {Bytes.tryReadU64BE(bytes, last - 3) == null}");
-}
-""")
+    def test_the_btrc_tests_have_no_undefined_behaviour(self):
+        """tests/packages/Bytes with C compilers whose programs stop there, such as at an address that isn't aligned where C wants one that is.
+        The one with -O3 handles many elements at once, and may take it that there is none."""
+        for options in ("-fsanitize=undefined -fno-sanitize-recover=undefined", "-O3"):
+            with self.subTest(options=options), tempfile.TemporaryDirectory() as folder:
+                package = Path(folder) / "Bytes"
+                shutil.copytree(ROOT / "tests/packages/Bytes", package, ignore=shutil.ignore_patterns("build"))
+                script = Path(folder) / "compiler"
+                script.write_text(f'#!/bin/sh\nexec cc "$@" {options}\n')
+                script.chmod(0o755)
+                environment = os.environ | {"BTRC_CC": str(script), "PYTHONPATH": str(ROOT / "engine/python")}
+                done = subprocess.run([sys.executable, "-B", "-S", "-m", "btrc.cli", "test", str(package), "--store", f"{folder}/store"],
+                                      cwd=ROOT, capture_output=True, text=True, env=environment)
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
 
     def test_a_view_of_other_memory_can_be_written_at_any_address(self):
         half = [9, 9 << 16, 0, struct.unpack("2I", struct.pack("d", 1.5))[1]]
@@ -481,275 +420,3 @@ void main() {
                 self.assertEqual(result.diagnostics, [])
                 done = subprocess.run([result.executable], capture_output=True, text=True, timeout=60)
                 self.assertEqual((done.stdout, done.stderr, done.returncode), ("ran 288\n", "", 0))
-
-    def test_words_of_three_bytes(self):
-        self.prints(["wrong 0"], """import Library.Core.Bytes.Bytes;
-void main() {
-	MemoryRange<u8> bytes = MemoryRange.allocate<u8>(16).subrange(1, 13);
-	i64 wrong = 0;
-	for (i64 offset = -2; offset <= 14; offset += 1) {
-		for (i64 index = 0; index < 13; index += 1) { bytes[index] = u8(index * 37 + 200 & 0xFF); }
-		bool isInside = offset >= 0 && offset <= 10;
-		try {
-			u32 low = Bytes.readU24LE(bytes, offset);
-			u32 high = Bytes.readU24BE(bytes, offset);
-			u32 a = u32(bytes[offset]);
-			u32 b = u32(bytes[offset + 1]);
-			u32 c = u32(bytes[offset + 2]);
-			if (!isInside || low != (a | b << 8 | c << 16) || high != (a << 16 | b << 8 | c)) { wrong += 1; }
-			if (Bytes.tryReadU24BE(bytes, offset) != high) { wrong += 1; }
-			Bytes.writeU24LE(bytes, offset, high | 0xFF000000);
-			if (Bytes.readU24LE(bytes, offset) != high || Bytes.readU24BE(bytes, offset) != low) { wrong += 1; }
-			Bytes.writeU24BE(bytes, offset, high);
-			if (Bytes.readU24BE(bytes, offset) != high) { wrong += 1; }
-			if (offset + 3 < 13 && bytes[offset + 3] != u8((offset + 3) * 37 + 200 & 0xFF)) { wrong += 1; }
-		} catch (FormatError error) {
-			if (isInside || Bytes.tryReadU24BE(bytes, offset) != null) { wrong += 1; }
-		}
-	}
-	Console.print(f"wrong {wrong}");
-}
-""")
-
-    def test_copies_within_a_range_and_between_two(self):
-        # All lengths and offsets of a short range, so that the regions overlap in every way, for values without
-        # references, for structs, and for text, where each copy has to keep and let go of the right values.
-        self.prints(["wrong 0 of 8788", "false false false true"], """
-import Library.Core.Collections.Array;
-struct Wide {
-	public i64 first;
-	public u8 second;
-	public Wide(i64 first) {
-		self.first = first;
-		self.second = u8(first);
-	}
-	public bool operator ==(Wide other) { return self.first == other.first && self.second == other.second; }
-}
-class Checks {
-	public static i64 all = 0;
-	public static i64 wrong = 0;
-}
-void check<T : IEquatable>(Function<T(i64)> valueAt) {
-	i64 size = 12;
-	for (i64 to = 0; to <= size; to += 1) {
-		for (i64 from = 0; from <= size; from += 1) {
-			for (i64 count = 0; count <= size; count += 1) {
-				Vector<T> values = Vector<T>();
-				Vector<T> others = Vector<T>();
-				for (i64 index = 0; index < size; index += 1) {
-					values.push(valueAt(index));
-					others.push(valueAt(index + 100));
-				}
-				Array<T> row = Array.fromIterable<T>(values);
-				MemoryRange<T> range = values.memoryRange();
-				bool isInside = to + count <= size && from + count <= size;
-				bool isRight = range.tryCopyRange(to, range, from, count) == isInside;
-				if (isInside) {
-					Array<T> part = row.slice(from, from + count);
-					row.copyRange(to, row, from, count);
-					for (i64 index = 0; index < count; index += 1) {
-						isRight = isRight && part[index] == valueAt(from + index);
-					}
-				}
-				for (i64 index = 0; index < size; index += 1) {
-					bool isCopied = isInside && index >= to && index < to + count;
-					T expected = valueAt(isCopied ? index - to + from : index);
-					isRight = isRight && values[index] == expected && row[index] == expected;
-				}
-				isRight = isRight && others.memoryRange().tryCopyRange(to, range, 0, count) == (to + count <= size);
-				Checks.all += 1;
-				Checks.wrong += isRight ? 0 : 1;
-			}
-		}
-	}
-}
-void main() {
-	check<u8>((index) => u8(index));
-	check<Wide>((index) => Wide(index));
-	check<string>((index) => f"text {index}");
-	check<f64>((index) => f64(index) / 3.0);
-	i64 last = 9223372036854775807;
-	MemoryRange<u8> range = MemoryRange.allocate<u8>(8);
-	Console.print(f"wrong {Checks.wrong} of {Checks.all}");
-	Console.print(f"{range.tryCopyRange(-1, range, 0, 1)} {range.tryCopyRange(1, range, 0, last)} {range.tryCopyRange(0, range, last, 1)} {range.tryCopyRange(8, range, 8, 0)}");
-}
-""")
-
-    def test_copies_values_that_hold_an_object(self):
-        # A copy keeps what it copies and lets go of what was there, whichever way the value holds the object. So the
-        # three old objects end with the copy, and the three new ones only when both lists are gone.
-        self.prints([f"{kind}: 3 ended, 0 wrong, then 6" for kind in ("class", "optional", "struct", "enum", "tuple")], """
-import Library.Core.Collections.Array;
-class Held {
-	public static i64 ended = 0;
-	public i64 id;
-	public Held(i64 id) { self.id = id; }
-	~Held() {
-		Held.ended += 1;
-		self.id = -1;
-	}
-}
-struct Named {
-	public i64 number;
-	public Held held;
-	public Named(i64 number, Held held) {
-		self.number = number;
-		self.held = held;
-	}
-}
-enum Shape { None, With(Held held), Size(i64 size) }
-i64 idOf(Shape shape) {
-	switch (shape) {
-		case Shape.With(held): return held.id;
-		default: return -2;
-	}
-}
-string copied<T>(Function<T(i64)> made, Function<i64(T)> idOf) {
-	Vector<T> values = Vector<T>();
-	Vector<T> others = Vector<T>();
-	for (i64 index = 0; index < 3; index += 1) {
-		values.push(made(index));
-		others.push(made(index + 100));
-	}
-	Array<T> row = Array.fromIterable<T>(others);
-	others.memoryRange().tryCopyRange(0, values.memoryRange(), 0, 3);
-	row.copyRange(0, Array.fromIterable<T>(values), 0, 3);
-	Array<T> part = row.slice(0, 3);
-	i64 wrong = 0;
-	for (i64 index = 0; index < 3; index += 1) {
-		wrong += idOf(values[index]) == index && idOf(others[index]) == index ? 0 : 1;
-		wrong += idOf(row[index]) == index && idOf(part[index]) == index ? 0 : 1;
-	}
-	return f"{Held.ended} ended, {wrong} wrong";
-}
-void check<T>(string kind, Function<T(i64)> made, Function<i64(T)> idOf) {
-	Held.ended = 0;
-	string first = copied<T>(made, idOf);
-	Console.print(f"{kind}: {first}, then {Held.ended}");
-}
-void main() {
-	check<Held>("class", (id) => Held(id), (held) => held.id);
-	check<Held?>("optional", (id) => Held(id), (held) => held == null ? -2 : held.id);
-	check<Named>("struct", (id) => Named(id, Held(id)), (named) => named.held.id);
-	check<Shape>("enum", (id) => Shape.With(Held(id)), (shape) => idOf(shape));
-	check<(i64, Held)>("tuple", (id) => (id, Held(id)), (pair) => {
-		var (_, held) = pair;
-		return held.id;
-	});
-}
-""")
-
-    def test_a_checksum_of_many_bytes_is_the_one_of_its_single_bytes(self):
-        self.prints(["2800 compared, 0 wrong", "true true", "1 7 4 true", "a number reaches past the end of the bytes"], """
-import Library.Core.Bytes.{Bytes, CRC32};
-import Library.Core.Math.Random;
-
-void main() {
-	Random random = Random(11);
-	MemoryRange<u8> data = MemoryRange.allocate<u8>(5000);
-	for (i64 i = 0; i < data.length; i += 1) { data[i] = u8(random.nextU32() & 0xFF); }
-	i64 wrong = 0;
-	i64 count = 0;
-	for (i64 length = 0; length < 700; length += 1) {
-		i64 start = i64(random.nextU32() % 4000);
-		MemoryRange<u8> part = data.subrange(start, length);
-		for (i64 kind = 0; kind < 2; kind += 1) {
-			CRC32 whole = CRC32(kind == 1);
-			CRC32 one = CRC32(kind == 1);
-			CRC32 pieces = CRC32(kind == 1);
-			whole.update(part);
-			for each in part { one.updateByte(each); }
-			i64 at = 0;
-			while (at < length) {
-				i64 step = Math.min(length - at, i64(random.nextU32() % 200));
-				pieces.update(part.subrange(at, step));
-				at += step;
-			}
-			count += 2;
-			if (whole.finish() != one.finish()) { wrong += 1; }
-			if (pieces.finish() != one.finish()) { wrong += 1; }
-		}
-	}
-	Console.print(f"{count} compared, {wrong} wrong");
-	MemoryRange<u8> digits = "123456789".toBytes();
-	Console.print(f"{CRC32.compute(digits) == 0xCBF43926} {CRC32.compute(digits, castagnoli = true) == 0xE3069283}");
-	Bytes.writeU32x4LE(data, 3, u32x4(1, 2, 3, 0x04050607));
-	u32x4 read = Bytes.readU32x4LE(data, 3);
-	Console.print(f"{data[3]} {data[15]} {data[18]} {read.w == 0x04050607}");
-	try { Bytes.readU32x4LE(data, 4985); } catch (IError error) { Console.print(error.message()); }
-}
-""")
-
-    def test_a_checksum_of_text_allocates_nothing(self):
-        self.prints(["0"], """
-import Library.Core.Bytes.CRC32;
-import Library.Core.Memory.Runtime;
-void main() {
-	string text = "some text of more than sixteen bytes";
-	CRC32 sum = CRC32();
-	i64 before = Runtime.allocationCount();
-	for (i64 index = 0; index < 100; index += 1) { sum.updateString(text); }
-	i64 count = Runtime.allocationCount() - before;
-	Console.print(sum.finish() == 0 ? -1 : count);
-}
-""")
-
-    def test_checksums(self):
-        # Every length from every start in a word, and then enough bytes that every entry of every table is used.
-        def castagnoli(data: bytes) -> int:
-            state = 0xFFFFFFFF
-            for byte in data:
-                state ^= byte
-                for _ in range(8):
-                    state = state >> 1 ^ (0x82F63B78 if state & 1 else 0)
-            return state ^ 0xFFFFFFFF
-
-        state, data = 7, bytearray()
-        for _ in range(300000):
-            state = (state * 1103515245 + 12345) & 0x7FFFFFFF
-            data.append(state >> 16 & 0xFF)
-        data, short = bytes(data), 0
-        for start in range(17):
-            for length in range(70):
-                piece = data[start:start + length]
-                short = (short * 31 + zlib.crc32(piece) + 7 * castagnoli(piece)) & 0xFFFFFFFFFFFFFFFF
-        text = "naïve " * 11
-        self.prints([str(short), "true", str(zlib.crc32(data)), str(castagnoli(data)),
-                     str(zlib.crc32(text.encode())), str(castagnoli(text.encode()))], f"""
-import Library.Core.Bytes.CRC32;
-/// The checksum of a piece that begins with `cut` bytes, then has five that are added one by one, and then a thousand.
-u32 inPieces(MemoryRange<u8> data, i64 cut, bool isCastagnoli) {{
-	CRC32 sum = CRC32(isCastagnoli);
-	sum.update(data.subrange(0, cut));
-	for (i64 index = cut; index < cut + 5; index += 1) {{ sum.updateByte(data[index]); }}
-	sum.update(data.subrange(cut + 5, 1000));
-	return sum.finish();
-}}
-void main() {{
-	MemoryRange<u8> data = MemoryRange.allocate<u8>(300000);
-	u32 state = 7;
-	for (i64 index = 0; index < data.length; index += 1) {{
-		state = (state * 1103515245 + 12345) & 0x7FFFFFFF;
-		data[index] = u8((state >> 16) & 0xFF);
-	}}
-	u64 short = 0;
-	for (i64 start = 0; start < 17; start += 1) {{
-		for (i64 length = 0; length < 70; length += 1) {{
-			MemoryRange<u8> piece = data.subrange(start, length);
-			short = short * 31 + u64(CRC32.compute(piece)) + 7 * u64(CRC32.compute(piece, castagnoli = true));
-		}}
-	}}
-	Console.print(short);
-	bool isRight = true;
-	for (i64 cut = 0; cut < 40; cut += 1) {{
-		MemoryRange<u8> whole = data.subrange(0, cut + 1005);
-		isRight = isRight && inPieces(data, cut, false) == CRC32.compute(whole) && inPieces(data, cut, true) == CRC32.compute(whole, castagnoli = true);
-	}}
-	Console.print(isRight);
-	Console.print(CRC32.compute(data));
-	Console.print(CRC32.compute(data, castagnoli = true));
-	string text = "{text}";
-	Console.print(CRC32.compute(text.toBytes()));
-	Console.print(CRC32.compute(text.toBytes(), castagnoli = true));
-}}
-""")

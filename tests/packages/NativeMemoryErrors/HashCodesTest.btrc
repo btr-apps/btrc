@@ -1,0 +1,107 @@
+//! A restriction covers the hash codes that a function runs, and a hash code can change what was measured before.
+
+class Key implements IHashable {
+	public i64 id;
+	public Key(i64 id) {
+		self.id = id;
+	}
+	public u64 hashCode() {
+		Vector<i64> made = [self.id];
+		if (made[0] < 0) {
+			throw StateError("no");
+		}
+		return u64(self.id);
+	}
+}
+
+class Base {}
+
+class Child extends Base implements IHashable {
+	public Child() {
+		super();
+	}
+	public u64 hashCode() {
+		return Key(-3).hashCode();
+	}
+}
+
+struct Own implements IHashable {
+	public i64 id = -1;
+	public u64 hashCode() {
+		return Key(self.id).hashCode();
+	}
+}
+
+struct Holds {
+	public Key key = Key(1);
+}
+
+u64 any<K>(K key) {
+	return @hashWith<IHashable>(key);
+}
+
+@realtime u64 hashOfAnObject(Key key) {
+	return @hashWith<IHashable>(key); // 9: error E0136: 'hashOfAnObject' forbids 'throws', reached 'throws' via hashOfAnObject > Key.hashCode // 9: error E0136: 'hashOfAnObject' forbids 'allocates', reached 'allocates' via hashOfAnObject > Key.hashCode
+}
+
+@realtime u64 hashOfABase(Base key) {
+	return @hashWith<IHashable>(key); // 9: error E0136: 'hashOfABase' forbids 'throws', reached 'throws' via hashOfABase > IHashable.hashCode > Key.hashCode // 9: error E0136: 'hashOfABase' forbids 'allocates', reached 'allocates' via hashOfABase > IHashable.hashCode > Key.hashCode
+}
+
+@realtime u64 hashOfAStruct(Own key) {
+	return @hashWith<IHashable>(key); // 9: error E0136: 'hashOfAStruct' forbids 'throws', reached 'throws' via hashOfAStruct > Own.hashCode > Key.hashCode // 9: error E0136: 'hashOfAStruct' forbids 'allocates', reached 'allocates' via hashOfAStruct > Own.hashCode
+}
+
+@realtime u64 hashOfAField(Holds key) {
+	return @hashWith<IHashable>(key); // 9: error E0136: 'hashOfAField' forbids 'throws', reached 'throws' via hashOfAField > Key.hashCode // 9: error E0136: 'hashOfAField' forbids 'allocates', reached 'allocates' via hashOfAField > Key.hashCode
+}
+
+@realtime u64 hashOfAnObjectInACall(Key key) {
+	return any(key); // 9: error E0136: 'hashOfAnObjectInACall' forbids 'throws', reached 'throws' via hashOfAnObjectInACall > any > Key.hashCode // 9: error E0136: 'hashOfAnObjectInACall' forbids 'allocates', reached 'allocates' via hashOfAnObjectInACall > any > Key.hashCode
+}
+
+@realtime u64 hashOfABaseInACall(Base key) {
+	return any(key); // 9: error E0136: 'hashOfABaseInACall' forbids 'throws', reached 'throws' via hashOfABaseInACall > any > IHashable.hashCode > Key.hashCode // 9: error E0136: 'hashOfABaseInACall' forbids 'allocates', reached 'allocates' via hashOfABaseInACall > any > IHashable.hashCode > Key.hashCode
+}
+
+@realtime u64 hashOfAStructInACall(Own key) {
+	return any(key); // 9: error E0136: 'hashOfAStructInACall' forbids 'throws', reached 'throws' via hashOfAStructInACall > any > Own.hashCode > Key.hashCode // 9: error E0136: 'hashOfAStructInACall' forbids 'allocates', reached 'allocates' via hashOfAStructInACall > any > Own.hashCode
+}
+
+@realtime u64 hashOfAFieldInACall(Holds key) {
+	return any(key); // 9: error E0136: 'hashOfAFieldInACall' forbids 'throws', reached 'throws' via hashOfAFieldInACall > any > Key.hashCode // 9: error E0136: 'hashOfAFieldInACall' forbids 'allocates', reached 'allocates' via hashOfAFieldInACall > any > Key.hashCode
+}
+
+void aRestrictionCoversTheHashCodesThatAFunctionRuns() {
+	Console.print(hashOfAnObject(Key(1)) + hashOfAnObjectInACall(Key(1)));
+	Console.print(hashOfABase(Child()) + hashOfABaseInACall(Child()));
+	Console.print(hashOfAStruct(Own()) + hashOfAStructInACall(Own()));
+	Console.print(hashOfAField(Holds()) + hashOfAFieldInACall(Holds()));
+}
+
+class Emptier implements IHashable {
+	Vector<i64> v;
+	public Emptier(Vector<i64> v) {
+		self.v = v;
+	}
+	@noThrow public u64 hashCode() {
+		try {
+			self.v.clear();
+		} catch (IError error) {}
+		return 1;
+	}
+}
+
+@noThrow i64 third(Vector<i64> v, Emptier key) {
+	i64 i = 2;
+	if (i < v.length) {
+		u64 hash = @hashWith<IHashable>(key);
+		return v[i]; // 11: error E0136: 'third' forbids 'throws', reached 'throws' via third > Vector.operator [] > throwOutside
+	}
+	return -1;
+}
+
+void aHashCodeCanShortenTheListThatWasMeasured() {
+	Vector<i64> v = [11, 22, 33];
+	third(v, Emptier(v));
+}

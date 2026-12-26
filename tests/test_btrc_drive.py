@@ -42,11 +42,13 @@ DEFAULT_UI_TEST_DEPS = (
 
 
 def _socket_dir():
-    # Both the driver and its mock peers need room for a socket name within sun_path.
-    # The suite's TMPDIR can already be longer than that.
-    cache = Path.home() / ".cache" / "btrc"
-    cache.mkdir(parents=True, exist_ok=True)
-    return tempfile.TemporaryDirectory(prefix="bd_", dir=cache)
+    # Both the driver and its mock peers need room for a socket name within sun_path, and TMPDIR can already be longer than that. A program on
+    # another device gets only what is in TMPDIR, which is short then.
+    folder = Path(tempfile.gettempdir())
+    if len(str(folder)) > 40:
+        folder = Path.home() / ".cache" / "btrc"
+        folder.mkdir(parents=True, exist_ok=True)
+    return tempfile.TemporaryDirectory(prefix="bd_", dir=folder)
 
 
 def _frame_mcp(payload: dict) -> bytes:

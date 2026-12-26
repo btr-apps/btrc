@@ -1,0 +1,33 @@
+//! Whom a write to a state is told.
+
+import Library.Core.Concurrency.WriteWatchers;
+import Library.Core.Reactive.{Bindings, State};
+import Library.Testing.Expect;
+
+class Listener implements IWriteWatcher {
+	i64 heard = 0;
+
+	@noThrow public void onStateWritten() {
+		self.heard += 1;
+	}
+}
+
+/// A watcher hears once of all writes until the next run, also if somebody wrote before it was there.
+@test void aWatcherHearsOfTheNextWriteWhateverWasWrittenBefore() {
+	State<i64> a = State(1);
+	a.value = 2; // Before anybody watches, and no Bindings has looked at it.
+	Listener listener = Listener();
+	Bindings bindings = Bindings();
+	i64 shown = 0;
+	bindings.add(() => {
+		shown = a.value;
+	});
+	bindings.watchWrites(listener);
+	a.value = 3;
+	a.value = 4;
+	Expect.equal(listener.heard, 1);
+	bindings.runChanged();
+	Expect.equal(shown, 4);
+	a.value = 5;
+	Expect.equal(listener.heard, 2);
+}

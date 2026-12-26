@@ -47,7 +47,7 @@ def _build_and_run(tmp: Path, name: str, files: dict[str, str], target: str = ""
     if native:
         pb = pkg / "btrc.toml"
         pb.write_text(pb.read_text().replace("[package]\n", "[package]\nnative = true\n"))
-    store = tmp / f"store_{name}"
+    store = tmp / "store"
     kw = {"target": target} if target else {}
     res = run_build(pkg, store, jobs=1, **kw)
     if res.diagnostics:
@@ -58,7 +58,7 @@ def _build_and_run(tmp: Path, name: str, files: dict[str, str], target: str = ""
 
 def _check_error(tmp: Path, name: str, files: dict[str, str], code: str) -> list[str]:
     pkg = make_package(tmp, name, files)
-    res = run_build(pkg, tmp / f"store_{name}", jobs=1, check_only=True)
+    res = run_build(pkg, tmp / "store", jobs=1, check_only=True)
     assert any(code in d for d in res.diagnostics), f"expected {code}, got {res.diagnostics}"
     return res.diagnostics
 

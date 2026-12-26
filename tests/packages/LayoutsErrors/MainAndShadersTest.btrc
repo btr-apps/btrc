@@ -1,0 +1,41 @@
+//! `main` has no invocation of a shader, however it asks for its number. Each way is a `main` of its own, since only the first error
+//! of a function is reported, and that a program has one `main` is an error of its own.
+
+@noThrow u32 place() {
+	return GPU.globalId().x;
+}
+
+@gpu(compute) public void grid(u32 base) {
+	u32 i = place() + base;
+}
+
+void main() {
+	u32 id = GPU.globalId().x; // 11: error E0136: 'GPU.globalId' has effect 'gpuComputeOnly', forbidden here (gpuComputeOnly)
+}
+
+void main() { // 1: error E0113: a program has one `main`, and this is one more
+	u32 vertex = GPU.vertexIndex(); // 15: error E0136: 'GPU.vertexIndex' has effect 'gpuVertexOnly', forbidden here (gpuVertexOnly)
+}
+
+void main() { // 1: error E0113: a program has one `main`, and this is one more
+	discardPixel(); // 2: error E0136: 'discardPixel' has effect 'gpuPixelOnly', forbidden here (gpuPixelOnly)
+}
+
+void main() { // 1: error E0113: a program has one `main`, and this is one more
+	place(); // 2: error E0136: 'main' forbids 'gpuComputeOnly', reached 'gpuComputeOnly' via main > place
+}
+
+void main() { // 1: error E0113: a program has one `main`, and this is one more
+	@noThrow Function<u32()> first = place; // 35: error E0136: 'main' forbids 'gpuComputeOnly', reached 'gpuComputeOnly' via main > place
+	first();
+}
+
+void main() { // 1: error E0113: a program has one `main`, and this is one more
+	@noThrow Function<u32()> first = () => GPU.globalId().x; // 35: error E0136: 'main' forbids 'gpuComputeOnly', reached 'gpuComputeOnly' via main
+	first();
+}
+
+/// Building a call runs no shader code, but what is given to it is read here.
+void main() { // 1: error E0113: a program has one `main`, and this is one more
+	GPUCall work = GPU.call(grid, GPU.vertexIndex()); // 32: error E0136: 'GPU.vertexIndex' has effect 'gpuVertexOnly', forbidden here (gpuVertexOnly)
+}

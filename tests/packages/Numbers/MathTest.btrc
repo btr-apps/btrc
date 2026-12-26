@@ -1,0 +1,418 @@
+//! Math against exact arithmetic. A function has to be less than one unit in the last place off, wherever its argument is.
+//!
+//! Where the inverse is easier, a test looks at that: a logarithm is close if the exponentials of the numbers one unit below and above it are
+//! on both sides of the argument.
+
+import Library.Core.Math.Random;
+import Library.Crypto.BigInt;
+import Library.Testing.Expect;
+import NumbersTests.Exact;
+import NumbersTests.NumberForm;
+
+/// Arguments of every kind, always the same ones.
+class Arguments {
+	const Random source;
+
+	Arguments(u64 seed) {
+		self.source = Random(seed);
+	}
+
+	/// Any number above zero, each exponent as likely as the others.
+	f64 anything() {
+		return Math.f64FromBits(u64(self.source.nextRange(1, i64(F64.infinity))));
+	}
+
+	f64 between(f64 low, f64 high) {
+		return low + self.source.nextF64() * (high - low);
+	}
+
+	f64 nearOne() {
+		return 1.0 + self.between(-1.0, 1.0) * Exact.power(-self.source.nextRange(1, 52)).nearest();
+	}
+
+	f64 signed(f64 value) {
+		return self.source.nextBool() ? value : -value;
+	}
+
+	/// Two numbers of any size that are at most 2^60 times each other, and two small ones, 150 times.
+	Vector<(f64, f64)> pairs() {
+		Vector<(f64, f64)> found = [];
+		for (i64 i = 0; i < 150; i += 1) {
+			f64 x = self.anything();
+			f64 y = x * Exact.power(self.source.nextRange(-60, 60)).nearest() * self.between(1.0, 2.0);
+			found.push((self.signed(x), self.signed(Math.clamp(y, 5e-324, 1.7e308))));
+			found.push((self.between(-9.0, 9.0), self.between(-9.0, 9.0)));
+		}
+		return found;
+	}
+}
+
+void isClose(f64 found, Exact exact, string call) {
+	Expect.isTrue(Math.isFinite(found) && (Exact.of(found) - exact).absolute < exact.unit, f"{call} is {found}");
+}
+
+/// The numbers one unit below and above the size of `found`, where the unit is that of the numbers below it.
+(Exact, Exact) around(f64 found) {
+	u64 bits = Math.f64ToBits(found) & ~(u64(1) << 63);
+	Exact size = F64.valueOf(bits);
+	Exact unit = bits == 0 ? Exact.power(-1074) : size - F64.valueOf(bits - 1);
+	return (size - unit, size + unit);
+}
+
+/// The same with the sign of `found`, the lower one first.
+(Exact, Exact) aroundSigned(f64 found) {
+	var (low, high) = around(found);
+	return found < 0.0 ? (high.negated, low.negated) : (low, high);
+}
+
+void expectBetween(Exact low, Exact value, Exact high, string call) {
+	Expect.isTrue(low < value && value < high, f"{call} is one unit off or more");
+}
+
+@test(timeoutMs = 60000) void logarithms() {
+	ExactFunctions exactly = ExactFunctions();
+	Arguments some = Arguments(7);
+	Vector<f64> numbers = [5e-324, 2.2e-308, 1.7976931348623157e308, 1.413955153550519, 0.9999999999999999, 1.0000000000000002];
+	for (i64 i = 0; i < 150; i += 1) {
+		numbers.extend([some.anything(), some.nearOne(), some.between(0.0, 100.0)]);
+	}
+	for x in numbers {
+		if (x == 1.0 || x == 0.0) {
+			continue;
+		}
+		Exact exact = Exact.of(x);
+		var (low, high) = aroundSigned(Math.log(x));
+		expectBetween(exactly.exp(low), exact, exactly.exp(high), f"log({x})");
+		var (low2, high2) = aroundSigned(Math.log2(x));
+		expectBetween(exactly.exp(low2 * exactly.ln2), exact, exactly.exp(high2 * exactly.ln2), f"log2({x})");
+		var (low10, high10) = aroundSigned(Math.log10(x));
+		expectBetween(exactly.exp(low10 * exactly.ln10), exact, exactly.exp(high10 * exactly.ln10), f"log10({x})");
+	}
+}
+
+@test void logarithmsOfPowersAreExact() {
+	for (i64 exponent = -1074; exponent < 1024; exponent += 1) {
+		u64 bits = exponent < -1022 ? u64(1) << u64(exponent + 1074) : u64(exponent + 1023) << 52;
+		Expect.equal(Math.log2(Math.f64FromBits(bits)), f64(exponent));
+	}
+	f64 power = 1.0;
+	for (i64 exponent = 0; exponent < 23; exponent += 1) {
+		Expect.equal(Math.log10(power), f64(exponent));
+		power *= 10.0;
+	}
+}
+
+@test(timeoutMs = 60000) void exponentialsAndPowers() {
+	ExactFunctions exactly = ExactFunctions();
+	Arguments some = Arguments(8);
+	Vector<f64> numbers = [];
+	for (i64 i = 0; i < 100; i += 1) {
+		numbers.extend([some.between(-745.0, 709.7), some.between(-745.0, 709.7), some.signed(some.source.nextF64())]);
+	}
+	for (i64 i = 0; i < 30; i += 1) {
+		numbers.push(some.signed(some.source.nextF64() * Exact.power(-some.source.nextRange(1, 300)).nearest()));
+	}
+	for x in numbers {
+		isClose(Math.exp(x), exactly.exp(Exact.of(x)), f"exp({x})");
+	}
+	Vector<(f64, f64)> pairs = [(1.4129048186583744, -1990.099424472112), (0.9999999999999999, 6e18), (10.0, 22.0), (3.0, 40.0)];
+	while (pairs.length < 500) {
+		i64 kind = some.source.nextRange(0, 3);
+		f64 x = kind == 0 ? some.anything() : kind == 1 ? some.nearOne() : some.between(0.0, 10.0);
+		if (x == 1.0 || x == 0.0) {
+			continue;
+		}
+		f64 logarithm = exactly.ln(Exact.of(x)).nearest();
+		for y in [some.between(-745.0, 709.0) / logarithm, some.between(-5.0, 5.0)] {
+			if (-745.0 < y * logarithm && y * logarithm < 709.7) {
+				pairs.push((x, y));
+			}
+		}
+	}
+	for each in pairs {
+		var (x, y) = each;
+		isClose(Math.pow(x, y), exactly.exp((exactly.ln(Exact.of(x)) * Exact.of(y)).rounded()), f"pow({x}, {y})");
+	}
+}
+
+@test(timeoutMs = 60000) void angles() {
+	ExactFunctions exactly = ExactFunctions();
+	Expect.equal(Math.pi(), (exactly.quarter * Exact.power(1)).nearest());
+	Arguments some = Arguments(9);
+	// The first three are near a multiple of half of pi, the last one of them nearer than any other number.
+	Vector<f64> numbers = [728.849495632832, 45.553093477052, Exact(BigInt.fromU64(6381956970095103), 797, false).nearest(), 1e-9, 1.7976931348623157e308];
+	for (u64 turns = 1; turns < 200; turns += 1) {
+		numbers.push((exactly.quarter * Exact.whole(turns)).nearest());
+	}
+	for (i64 i = 0; i < 100; i += 1) {
+		u64 turns = u64(some.source.nextRange(1, i64(1) << some.source.nextRange(10, 60)));
+		numbers.extend([some.between(-10.0, 10.0), some.signed(some.anything()), (exactly.quarter * Exact.whole(turns)).nearest()]);
+	}
+	for x in numbers {
+		var (sine, cosine) = exactly.sineAndCosine(Exact.of(x));
+		isClose(Math.sin(x), sine, f"sin({x})");
+		isClose(Math.cos(x), cosine, f"cos({x})");
+		isClose(Math.tan(x), sine.dividedBy(cosine), f"tan({x})");
+	}
+}
+
+/// The angle of a point is between two others if it lies to the left of the lower one's ray and to the right of the higher one's.
+void isAngleOf(ExactFunctions exactly, f64 found, f64 y, f64 x, string call) {
+	Expect.isTrue(Math.abs(found) <= Math.pi() && (found < 0.0) == (y < 0.0), f"{call} is {found}");
+	var (low, high) = aroundSigned(found);
+	var (lowSine, lowCosine) = exactly.sineAndCosine(low);
+	var (highSine, highCosine) = exactly.sineAndCosine(high);
+	bool isLeftOfLow = (Exact.of(y) * lowCosine - Exact.of(x) * lowSine).sign > 0;
+	bool isRightOfHigh = (Exact.of(y) * highCosine - Exact.of(x) * highSine).sign < 0;
+	Expect.isTrue(isLeftOfLow && isRightOfHigh, f"{call} is {found}, one unit off or more");
+}
+
+@test(timeoutMs = 60000) void anglesOfAPoint() {
+	ExactFunctions exactly = ExactFunctions();
+	Arguments some = Arguments(10);
+	Vector<f64> numbers = [];
+	for (i64 i = 0; i < 150; i += 1) {
+		numbers.extend([some.signed(1.0 - Math.abs(some.nearOne() - 1.0)), some.between(-1.0, 1.0)]);
+	}
+	for x in numbers.filter((x) => Math.abs(x) < 1.0 && x != 0.0) {
+		Exact size = Exact.of(Math.abs(x));
+		f64 arcsine = Math.asin(x);
+		var (low, high) = around(arcsine);
+		Expect.isTrue((arcsine < 0.0) == (x < 0.0) && Math.abs(arcsine) <= Math.pi() / 2.0, f"asin({x}) is {arcsine}");
+		var (lowSine, lowOther) = exactly.sineAndCosine(low);
+		var (highSine, highOther) = exactly.sineAndCosine(high);
+		expectBetween(lowSine, size, highSine, f"asin({x})");
+		f64 arccosine = Math.acos(x);
+		Expect.isTrue(arccosine > 0.0 && arccosine <= Math.pi(), f"acos({x}) is {arccosine}");
+		var (below, above) = around(arccosine);
+		var (belowOther, belowCosine) = exactly.sineAndCosine(below);
+		var (aboveOther, aboveCosine) = exactly.sineAndCosine(above);
+		expectBetween(aboveCosine, Exact.of(x), belowCosine, f"acos({x})");
+		isAngleOf(exactly, Math.atan(x), x, 1.0, f"atan({x})");
+	}
+	for (i64 i = 0; i < 100; i += 1) {
+		f64 x = some.signed(some.anything());
+		isAngleOf(exactly, Math.atan(x), x, 1.0, f"atan({x})");
+	}
+	for each in some.pairs() {
+		var (y, x) = each;
+		isAngleOf(exactly, Math.atan2(y, x), y, x, f"atan2({y}, {x})");
+	}
+}
+
+@test(timeoutMs = 60000) void cubeRootsAndHypotenuses() {
+	Arguments some = Arguments(11);
+	for (i64 i = 0; i < 300; i += 1) {
+		f64 x = some.signed(some.anything());
+		f64 root = Math.cbrt(x);
+		Expect.equal(root < 0.0, x < 0.0);
+		var (low, high) = around(root);
+		expectBetween(low * low * low, Exact.of(Math.abs(x)), high * high * high, f"cbrt({x})");
+	}
+	for x, y in some.pairs() {
+		if (Math.max(Math.abs(x), Math.abs(y)) >= 1.2e308) {
+			continue;
+		}
+		var (low, high) = around(Math.hypot(x, y));
+		expectBetween(low * low, Exact.of(x) * Exact.of(x) + Exact.of(y) * Exact.of(y), high * high, f"hypot({x}, {y})");
+	}
+}
+
+/// `ldexp` rounds once, also where the result is subnormal: it is the number nearest to the exact one, and the even one of two.
+@test void scalingRoundsOnce() {
+	Arguments some = Arguments(12);
+	for (i64 i = 0; i < 500; i += 1) {
+		f64 x = some.source.nextF64();
+		i64 exponent = -some.source.nextRange(1000, 1080);
+		Exact exact = Exact.of(x) * Exact.power(exponent);
+		u64 bits = Math.f64ToBits(Math.ldexp(x, exponent));
+		Expect.isTrue(isRounded(exact, bits, F64), f"ldexp({x}, {exponent})");
+	}
+}
+
+/// Whether these are the bits of the number nearest to `exact`, and of the even one in a middle.
+bool isRounded(Exact exact, u64 bits, NumberForm form) {
+	i64 above = (exact - form.middleAfter(bits)).sign;
+	i64 below = bits == 0 ? 1 : (exact - form.middleAfter(bits - 1)).sign;
+	return bits % 2 == 0 ? below >= 0 && above <= 0 : below > 0 && above < 0;
+}
+
+/// A root is the number nearest to the exact one. That is never a middle, so the squares of the middles beside it decide.
+void checkRoot(u64 bits, u64 root, NumberForm form, string name) {
+	Exact below = form.middleAfter(root - 1);
+	Exact above = form.middleAfter(root);
+	Exact value = form.valueOf(bits);
+	Expect.isTrue(root > 0 && root < form.infinity && below * below < value && value < above * above, f"{name} of the bits {bits} is {root}");
+}
+
+@test(timeoutMs = 60000) void squareRootsAreCorrectlyRounded() {
+	Random source = Random(5);
+	Vector<u64> doubles = [1, 2, 3, (u64(1) << 52) - 1, u64(1) << 52, F64.infinity - 1];
+	for near in [f64(2.0), 9.0, 1.0] {
+		doubles.extend([Math.f64ToBits(near) - 1, Math.f64ToBits(near), Math.f64ToBits(near) + 1]);
+	}
+	for (i64 i = 0; i < 4000; i += 1) {
+		doubles.push(u64(source.nextRange(1, i64(F64.infinity))));
+	}
+	for (i64 i = 0; i < 500; i += 1) {
+		doubles.push((source.nextU64() >> u64(source.nextRange(12, 63))) | 1);
+	}
+	for bits in doubles {
+		checkRoot(bits, Math.f64ToBits(Math.sqrt(Math.f64FromBits(bits))), F64, "Math.sqrt");
+		checkRoot(bits, Math.f64ToBits(sqrt(Math.f64FromBits(bits))), F64, "sqrt");
+	}
+	Vector<u64> singles = [1, 2, 3, (u64(1) << 23) - 1, u64(1) << 23, F32.infinity - 1];
+	for (i64 i = 0; i < 4000; i += 1) {
+		singles.push(u64(source.nextRange(1, i64(F32.infinity))));
+	}
+	for bits in singles {
+		checkRoot(bits, u64(Math.f32ToBits(sqrt(Math.f32FromBits(u32(bits))))), F32, "sqrt of an f32");
+	}
+}
+
+@test void allBitsOfAProduct() {
+	Vector<u64> edges = [0, 1, 2, 0xFFFFFFFF, 0x100000000, 0x100000001, 0x7FFFFFFFFFFFFFFF, 0x8000000000000000, 0xFFFFFFFF00000000, 0xFFFFFFFFFFFFFFFE, 0xFFFFFFFFFFFFFFFF];
+	Random source = Random(11);
+	Vector<(u64, u64)> pairs = [];
+	for a in edges {
+		for b in edges {
+			pairs.push((a, b));
+		}
+	}
+	for (i64 i = 0; i < 3000; i += 1) {
+		pairs.push((source.nextU64(), source.nextU64()));
+	}
+	for (i64 i = 0; i < 1000; i += 1) {
+		pairs.push((source.nextU64() >> u64(source.nextRange(0, 64)), edges[source.nextRange(0, edges.length)]));
+	}
+	for each in pairs {
+		var (a, b) = each;
+		var (high, low) = Math.mulU64Wide(a, b);
+		BigInt product = BigInt.fromU64(a) * BigInt.fromU64(b);
+		Expect.isTrue(BigInt.fromU64(high).shiftLeft(64) + BigInt.fromU64(low) == product, f"{a} * {b}");
+	}
+}
+
+/// The same number, where one zero isn't the other, and every NaN is.
+void same(f64 found, f64 wanted, string call) {
+	bool isSame = Math.isNaN(wanted) ? Math.isNaN(found) : Math.f64ToBits(found) == Math.f64ToBits(wanted);
+	Expect.isTrue(isSame, f"{call} is {found}, not {wanted}");
+}
+
+/// Without a fraction the result is the argument, and with one the argument is small enough for an `i64`. The sign stays, also that of a zero.
+@test void wholeNumbers() {
+	Arguments some = Arguments(13);
+	Vector<f64> numbers = [1.7976931348623157e308];
+	for middle in [f64(0.0), 0.5, 1.0, 1.5, 2.5, 1000000000000000.5, 2251799813685248.5, 4503599627370495.5, 4503599627370496.0, 9007199254740992.0, 9223372036854775808.0, 5e-324] {
+		u64 bits = Math.f64ToBits(middle);
+		numbers.extend([middle, Math.f64FromBits(bits + 1), Math.f64FromBits(bits == 0 ? 0 : bits - 1)]);
+	}
+	for (i64 i = 0; i < 500; i += 1) {
+		numbers.extend([some.anything(), some.between(0.0, 10000.0), f64(some.source.nextRange(0, 1000000)) / 2.0]);
+	}
+	for size in numbers {
+		for x in [size, -size] {
+			f64 whole = size;
+			f64 above = size;
+			f64 nearest = size;
+			if (size < 4503599627370496.0) {
+				i64 digits = i64(size);
+				f64 fraction = size - f64(digits);
+				whole = f64(digits);
+				above = f64(fraction > 0.0 ? digits + 1 : digits);
+				nearest = f64(fraction >= 0.5 ? digits + 1 : digits);
+			}
+			bool isNegative = Math.f64ToBits(x) >> 63 != 0;
+			same(Math.trunc(x), isNegative ? -whole : whole, f"trunc({x})");
+			same(Math.floor(x), isNegative ? -above : whole, f"floor({x})");
+			same(Math.ceil(x), isNegative ? -whole : above, f"ceil({x})");
+			same(Math.round(x), isNegative ? -nearest : nearest, f"round({x})");
+		}
+	}
+	for x in [Math.inf(), -Math.inf(), Math.nan()] {
+		same(Math.trunc(x), x, f"trunc({x})");
+		same(Math.floor(x), x, f"floor({x})");
+		same(Math.ceil(x), x, f"ceil({x})");
+		same(Math.round(x), x, f"round({x})");
+	}
+}
+
+/// What IEEE 754 and the annex F of C say about the numbers at the edges.
+@test void specialValues() {
+	f64 inf = Math.inf();
+	f64 nan = Math.nan();
+	f64 pi = 3.141592653589793;
+	f64 right = 1.5707963267948966;
+	for root in [Math.sqrt(-0.0), sqrt(-0.0)] {
+		same(root, -0.0, "sqrt(-0.0)");
+	}
+	for each in [(f64(0.0), f64(0.0)), (inf, inf), (-inf, nan), (-1.0, nan), (-5e-324, nan), (nan, nan)] {
+		var (x, root) = each;
+		same(Math.sqrt(x), root, f"Math.sqrt({x})");
+		same(sqrt(x), root, f"sqrt({x})");
+	}
+	for each in [(-inf, f64(0.0)), (inf, inf), (-0.0, 1.0), (709.8, inf)] {
+		var (x, wanted) = each;
+		same(Math.exp(x), wanted, f"exp({x})");
+	}
+	for each in [(f64(-0.0), -inf), (inf, inf), (-1.0, nan), (1.0, 0.0)] {
+		var (x, wanted) = each;
+		same(Math.log(x), wanted, f"log({x})");
+	}
+	same(Math.log2(0.0), -inf, "log2(0.0)");
+	same(Math.log10(-inf), nan, "log10(-inf)");
+	same(Math.log10(nan), nan, "log10(nan)");
+	for each in [
+		(nan, f64(0.0), f64(1.0)), (1.0, nan, 1.0), (-2.0, 3.0, -8.0), (-2.0, 0.5, nan), (-0.0, -3.0, -inf), (0.0, -2.0, inf), (2.0, 1e300, inf), (2.0, -1e300, 0.0),
+		(0.5, inf, 0.0), (-1.0, inf, 1.0), (-inf, 3.0, -inf), (inf, -1.0, 0.0),
+	] {
+		var (x, y, wanted) = each;
+		same(Math.pow(x, y), wanted, f"pow({x}, {y})");
+	}
+	same(Math.sin(-0.0), -0.0, "sin(-0.0)");
+	same(Math.sin(inf), nan, "sin(inf)");
+	same(Math.cos(0.0), 1.0, "cos(0.0)");
+	same(Math.tan(-0.0), -0.0, "tan(-0.0)");
+	for each in [(f64(-0.0), f64(-0.0)), (inf, right), (-inf, -right), (nan, nan)] {
+		var (x, wanted) = each;
+		same(Math.atan(x), wanted, f"atan({x})");
+	}
+	for each in [(f64(1.0), right), (-1.0, -right), (1.5, nan), (-0.0, -0.0)] {
+		var (x, wanted) = each;
+		same(Math.asin(x), wanted, f"asin({x})");
+	}
+	for each in [(f64(1.0), f64(0.0)), (-1.0, pi), (0.0, right), (-1.5, nan)] {
+		var (x, wanted) = each;
+		same(Math.acos(x), wanted, f"acos({x})");
+	}
+	for each in [(f64(-27.0), f64(-3.0)), (-0.0, -0.0), (-inf, -inf)] {
+		var (x, wanted) = each;
+		same(Math.cbrt(x), wanted, f"cbrt({x})");
+	}
+	for each in [(f64(3.0), f64(4.0), f64(5.0)), (nan, -inf, inf), (nan, 1.0, nan), (0.0, -0.0, 0.0), (1.7e308, 1.7e308, inf)] {
+		var (x, y, wanted) = each;
+		same(Math.hypot(x, y), wanted, f"hypot({x}, {y})");
+	}
+}
+
+/// F.10.1.4 in the annex F of C has the angle of each point at an edge. Its size depends on the sizes and on the sign of `x`, and its sign is that of `y`.
+@test void theAngleOfAPointAtAnEdge() {
+	f64 inf = Math.inf();
+	f64 pi = 3.141592653589793;
+	// For y = 0, 1 and infinity, with x = -infinity, -1, -0, 0, 1 and infinity.
+	Vector<f64> xs = [-inf, -1.0, -0.0, 0.0, 1.0, inf];
+	for y, angles in {
+		0.0: [pi, pi, pi, 0.0, 0.0, 0.0],
+		1.0: [pi, 2.356194490192345, 1.5707963267948966, 1.5707963267948966, 0.7853981633974483, 0.0],
+		inf: [2.356194490192345, 1.5707963267948966, 1.5707963267948966, 1.5707963267948966, 1.5707963267948966, 0.7853981633974483],
+	} {
+		for (i64 i = 0; i < xs.length; i += 1) {
+			same(Math.atan2(y, xs[i]), angles[i], f"atan2({y}, {xs[i]})");
+			same(Math.atan2(-y, xs[i]), -angles[i], f"atan2({-y}, {xs[i]})");
+		}
+		same(Math.atan2(y, Math.nan()), Math.nan(), f"atan2({y}, nan)");
+	}
+	for x in [-inf, -1.0, -0.0, 0.0, 1.0, inf, Math.nan()] {
+		same(Math.atan2(Math.nan(), x), Math.nan(), f"atan2(nan, {x})");
+	}
+}
