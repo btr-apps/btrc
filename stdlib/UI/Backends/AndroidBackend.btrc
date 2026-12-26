@@ -180,7 +180,7 @@ public class AndroidBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 
 	private void showFrame(i64 seenAt) {
 		UISession? session = self.live;
-		if (session == null) {
+		if (session == null || !self.window.isKnown) {
 			return;
 		}
 		try {
@@ -197,6 +197,7 @@ public class AndroidBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 		}
 		session.showFrame(seenAt);
 		try {
+			self.window.showContent();
 			self.sheets.follow(session.host);
 			Handle<View> front = frontLayer(session.host, self.layers);
 			self.window.setBack(!front.isNone);
@@ -242,6 +243,10 @@ public class AndroidBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 		}
 		f64 density = self.look.density;
 		session.followWindow(size, rate, density, Insets(covered.left / density, covered.top / density, covered.right / density, covered.bottom / density));
+		if (!self.window.isKnown) {
+			self.window.isKnown = true;
+			self.askForFrame();
+		}
 	}
 
 	/// Follows Android, which has another size of text or another density for the activity now.
