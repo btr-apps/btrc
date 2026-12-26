@@ -105,7 +105,7 @@ public struct Edge {
 	/// The room between the line and the surface, as a focus ring has it.
 	public const f64 gap;
 	public const EdgeSpan span;
-	/// How much shorter the line is at each of its ends, in points, as below a row whose text doesn't begin at the edge.
+	/// How much shorter the line is at each of its ends, in points, as below a row whose text doesn't begin at the edge. Then its ends are round.
 	public const f64 inset;
 
 	public Edge(Paint paint, f64 width, EdgeSide side = EdgeSide.Inside, f64 gap = 0.0, EdgeSpan span = EdgeSpan.All, f64 inset = 0.0) {
@@ -154,6 +154,15 @@ public struct Corners {
 		self.bottomEnd = bottomEnd;
 		self.bottomStart = bottomStart;
 		self.smooth = smooth;
+	}
+
+	/// The corners of an outline that lies `distance` points further out, or further in below 0. A square corner stays square.
+	public Corners further(f64 distance) {
+		return Corners(self.next(self.topStart, distance), self.next(self.topEnd, distance), self.next(self.bottomEnd, distance), self.next(self.bottomStart, distance), self.smooth);
+	}
+
+	private f64 next(f64 radius, f64 distance) {
+		return radius == 0.0 ? 0.0 : Math.max(0.0, radius + distance);
 	}
 
 	/// Four equal corners.

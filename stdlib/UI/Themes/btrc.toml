@@ -5,6 +5,7 @@
 [package]
 name = "Library.UI.Themes"
 stdlib = [
-	"Library.Core", "Library.Fonts", "Library.Fonts.GoogleSansFlex", "Library.Fonts.HankenGrotesk", "Library.Fonts.RobotoMono",
-	"Library.Fonts.SourceSans", "Library.Fonts.SourceSerif", "Library.Geometry", "Library.Image", "Library.System", "Library.UI",
+	"Library.Core", "Library.Fonts", "Library.Fonts.GoogleSansFlex", "Library.Fonts.HankenGrotesk", "Library.Fonts.Inter", "Library.Fonts.RobotoMono",
+	"Library.Fonts.Selawik", "Library.Fonts.SourceSans", "Library.Fonts.SourceSerif", "Library.Geometry", "Library.Image", "Library.System", "Library.UI",
+	"Library.UI.Symbols",
 ]

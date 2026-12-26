@@ -80,7 +80,7 @@ f32 shapeNumber(DrawList list, i64 shape, i64 direction) {
 }
 
 /// How much of a letter covers a pixel: one pixel of the texture where both are as large, and else a mix of four. A blurred one is a sum
-/// over 25 places around it.
+/// over 81 places around it.
 f32 inkAt(GlyphTexture glyphs, Fill fill, f32x2 pixel) {
 	f32x2 at = glyphPlace(fill, pixel);
 	f32 sigma = fill.turn.z * fill.corners.w;
@@ -89,8 +89,8 @@ f32 inkAt(GlyphTexture glyphs, Fill fill, f32x2 pixel) {
 	}
 	f32 sum = 0.0;
 	f32 all = 0.0;
-	for (i64 n = 0; n < 25; n += 1) {
-		f32x2 away = f32x2(f32(n % 5) - 2.0, f32(n / 5) - 2.0);
+	for (i64 n = 0; n < 81; n += 1) {
+		f32x2 away = f32x2(f32(n % 9) - 4.0, f32(n / 9) - 4.0) * BLUR_STEP;
 		f32 weight = exp(-0.5 * dot(away, away));
 		sum += weight * inkBetween(glyphs, fill, at + away * sigma);
 		all += weight;

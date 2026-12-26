@@ -142,8 +142,9 @@ Rect placeFromStart(ViewTree tree, Handle<View> node, i64 at, Size size, Appeara
 			f64 wide = (size.width - 2.0 * track.padding - (choices - 1.0) * track.gap) / choices;
 			return Rect(track.padding + f64(at - 1) * (wide + track.gap), track.padding, wide, size.height - 2.0 * track.padding);
 		case ControlKind.Row:
-			f64 padding = appearance.room(Piece.Row, part).padding;
-			return Rect(padding, 0.0, Math.max(0.0, size.width - padding), appearance.room(Piece.Divider, part).height);
+			Room line = appearance.room(Piece.Divider, part);
+			f64 begins = part.isRightToLeft ? line.across : line.padding;
+			return Rect(begins, 0.0, Math.max(0.0, size.width - line.padding - line.across), line.height);
 		default:
 			return Rect(0.0, 0.0, size.width, size.height);
 	}

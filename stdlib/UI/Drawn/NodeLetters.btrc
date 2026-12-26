@@ -1,0 +1,110 @@
+//! NodeLetters: the letters and the icon of one control in their places, for the painter.
+
+import Library.Fonts.{FontFace, GlyphOutline};
+import Library.Geometry.Rect;
+import Library.UI.Drawn.ControlTexts;
+import Library.UI.Painter.DrawList;
+import Library.UI.Themes.{Glyph, TextSetter};
+
+/// How far from its place a letter may be drawn, in pixels, before all of them are written again.
+const f64 LETTER_DRIFT = 1.0 / 256.0;
+
+/// An icon in its place in the part `at`.
+struct PlacedSign {
+	const IGlyphShapes shapes;
+	const Glyph glyph;
+	const f64 x;
+	const f64 y;
+	const i64 at;
+}
+
+/// The texts and the icon of one node. A node keeps one and fills it again when something changes, which asks for no memory unless a text is
+/// longer than all before.
+///
+/// Which picture of a letter fits depends on where in a pixel it begins. So the letters are written again when their part has moved by
+/// a part of a pixel, and stay as they are when a list has scrolled by whole ones.
+class NodeLetters {
+	private const Vector<PlacedText> texts = [];
+	/// The part that each text is on, counted from the first of its node.
+	private const Vector<i64> parts = [];
+	private i64 count = 0;
+	private PlacedSign? sign = null;
+	/// Where in a pixel the node was when they were written, how many pixels a point had, and which places in the texture counted.
+	private f64 left = 0.0;
+	private f64 top = 0.0;
+	private f64 scale = 0.0;
+	private i64 generation = -1;
+
+	NodeLetters() {}
+
+	/// How many instances they need at most. A letter without anything to draw needs none.
+	i64 room {
+		get {
+			i64 room = self.sign == null ? 0 : 1;
+			for (i64 i = 0; i < self.count; i += 1) {
+				room += self.texts[i].glyphs.length;
+			}
+			return room;
+		}
+	}
+
+	/// Forgets what is there.
+	void clear() {
+		self.count = 0;
+		self.sign = null;
+		self.generation = -1;
+	}
+
+	/// Adds `text`, which is on the part `at`, whose upper left corner is at `(x, y)` in the control. It has at most `lines` lines.
+	@ui void add(TextSetter setter, ControlText text, i64 at, f64 x, f64 y, i64 lines, bool isRightToLeft) {
+		if (self.count == self.texts.length) {
+			self.texts.push(PlacedText());
+			self.parts.push(0);
+		}
+		Rect area = text.area;
+		f64 high = lines == 1 ? text.style.line : setter.measure(text.style, text.text, area.width, lines).height;
+		Rect middle = Rect(area.x - x, area.y - y + (area.height - high) / 2.0, area.width, high);
+		setter.set(text.style, text.text, middle, text.align, lines, self.texts[self.count], isRightToLeft);
+		self.parts[self.count] = at;
+		self.count += 1;
+	}
+
+	void addSign(IGlyphShapes shapes, ControlSign sign) {
+		self.sign = PlacedSign(shapes, sign.glyph, sign.area.x, sign.area.y + (sign.area.height - sign.glyph.size) / 2.0, sign.at);
+	}
+
+	/// Whether they have to be written for a node whose corner is at `(x, y)` in the window.
+	bool isOutdated(DrawList rows, f64 x, f64 y) {
+		f64 scale = f64(rows.pixelsPerPoint);
+		return self.generation != rows.glyphs.generation || self.scale != scale || Math.abs(x * scale - Math.floor(x * scale) - self.left) > LETTER_DRIFT
+			|| Math.abs(y * scale - Math.floor(y * scale) - self.top) > LETTER_DRIFT;
+	}
+
+	/// Writes them into `rows` from the instance `first` on, for a node at `(x, y)` in the window whose first part is `part`. The parts are in
+	/// their places already. Returns how many it has written.
+	i64 write(DrawList rows, i64 first, i64 part, f64 x, f64 y) {
+		f64 scale = f64(rows.pixelsPerPoint);
+		self.scale = scale;
+		self.left = x * scale - Math.floor(x * scale);
+		self.top = y * scale - Math.floor(y * scale);
+		self.generation = rows.glyphs.generation;
+		i64 next = first;
+		for (i64 i = 0; i < self.count; i += 1) {
+			PlacedText text = self.texts[i];
+			FontFace? face = text.face;
+			if (face == null) {
+				continue;
+			}
+			u32 on = u32(part + self.parts[i]);
+			for (i64 at = 0; at < text.glyphs.length; at += 1) {
+				PlacedGlyph glyph = text.glyphs[at];
+				next += rows.setGlyph(next, on, face, i64(glyph.glyph), text.size, f64(glyph.x), f64(glyph.y)) ? 1 : 0;
+			}
+		}
+		PlacedSign? sign = self.sign;
+		if (sign != null) {
+			next += rows.setGlyph(next, u32(part + sign.at), sign.shapes, i64(sign.glyph.icon), sign.glyph.size, sign.x, sign.y, isIcon = true) ? 1 : 0;
+		}
+		return next - first;
+	}
+}
