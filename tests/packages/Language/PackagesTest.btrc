@@ -1,0 +1,20 @@
+//! Moved from test_packages.Packages.
+
+import Library.Testing.Test;
+
+class Token {
+	public i64 n;
+
+	private Token(i64 n) {
+		self.n = n;
+	}
+
+	public static Token of(i64 n) {
+		return Token(n);
+	}
+}
+
+@test void privateIsForTheClassItself() {
+	Test.prints(["3"]);
+	Console.print(Token.of(3).n);
+}

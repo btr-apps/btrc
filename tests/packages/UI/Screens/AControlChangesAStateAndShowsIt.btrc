@@ -1,0 +1,326 @@
+//! Moved from test_ui_screens.Screens.
+
+import Library.Commands.{Command, Commands, Field, Parameter};
+import Library.Core.Concurrency.MainQueue;
+import Library.Core.Data.JSON;
+import Library.Core.Math.ParameterRange;
+import Library.Core.Reactive.State;
+import Library.Geometry.{PanZoom, Point, Rect};
+import Library.Image.Image;
+import Library.Image.{Color, ColorSpace, PixelFormat};
+import Library.Testing.Test;
+import Library.UI.FrameBuffer;
+import Library.UI.Input.Drag;
+import Library.UI.Inspection;
+import Library.UI.Layout.LayoutAlign;
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.ControlHost;
+import Library.UI.Tree.NodeStorage;
+import Library.UI.Tree.Session;
+import Library.UI.View.Axis;
+import Library.UI.View.Canvas;
+import Library.UI.View.ImageFit;
+import Library.UI.View.Pane;
+import Library.UI.View.UI;
+import Library.UI.View.View;
+import Library.UI.View.Window;
+
+void show(UISession session, string name, View view) {
+	Rect? at = session.host.layout.frame.rectOf(session.tree, view.handle);
+	Console.print(at != null ? f"{name}: {i64(at.x)} {i64(at.y)} {i64(at.width)} {i64(at.height)}" : f"{name}: none");
+}
+
+void refused(string name, Function<void()> run) {
+	try {
+		run();
+		Console.print(f"{name}: accepted");
+	} catch (InvalidArgumentError _error) {
+		Console.print(f"{name}: refused");
+	} catch (StateError _error) {
+		Console.print(f"{name}: too late");
+	}
+}
+
+@test void aControlChangesAStateAndShowsIt() {
+	Test.prints(["one column true", "slider 0.25", "Sea 240, enabled false", "Lake 400, slider 1", "Lake"]);
+	UISession session = UISession.headless(400, 300, 120.0);
+	try {
+		State<f64> tile = State(160.0);
+		State<bool> grid = State(true);
+		State<string> name = State("Lake");
+		View size = UI.slider(tile, min = 80.0, max = 400.0).labeled("Size");
+		View asGrid = UI.toggle(grid).labeled("Show as a long word");
+		View title = UI.textField(name, "Name").labeled("Name");
+		View shown = UI.label(f"{name.value} {i64(tile.value)}").enabled(grid.value);
+		UI.window("Controls", 400, 300).body(UI.form([size, UI.section("More", [asGrid, title]), shown])).mount(session.host);
+		session.sync();
+		Rect? first = session.host.layout.frame.rectOf(session.tree, size.handle);
+		Rect? other = session.host.layout.frame.rectOf(session.tree, title.handle);
+		Console.print(f"one column {first != null && other != null && first.x == other.x && other.y > first.y}");
+		Console.print(f"slider {session.tree.valueOf(size.handle)}");
+		session.host.dispatchSlider(size.handle, 0.5, false);
+		session.host.dispatchToggle(asGrid.handle);
+		session.host.dispatchSetText(title.handle, "Sea");
+		session.sync();
+		Console.print(f"{session.tree.textOf(shown.handle)}, enabled {session.tree.isEnabled(shown.handle)}");
+		session.host.cancelTextEditing();
+		tile.value = 400.0;
+		session.sync();
+		Console.print(f"{session.tree.textOf(shown.handle)}, slider {session.tree.valueOf(size.handle)}");
+		Console.print(session.tree.textOf(title.handle));
+	} finally {
+		session.close();
+	}
+}
+
+@test void aLayerOverAStageNeverMovesIt() {
+	Test.prints([
+		"stage: 0 0 800 500", "panel: 580 464 220 36", "stage alone: 0 0 800 500", "second mount: too late", "nodes 0",
+	]);
+	UISession session = UISession.headless(800, 500, 120.0);
+	try {
+		State<bool> shown = State(true);
+		State<string> name = State("one");
+		View stage = UI.label("Stage");
+		View panel = UI.surface(UI.label(name.value)).size(220, 36).align(LayoutAlign.End).visible(shown.value);
+		Window window = UI.window("Layers", 800, 500).body(UI.layers([stage, panel]));
+		window.mount(session.host);
+		session.sync();
+		show(session, "stage", stage);
+		show(session, "panel", panel);
+		shown.value = false;
+		session.sync();
+		show(session, "stage alone", stage);
+		ControlHost host = session.host;
+		refused("second mount", () => { window.mount(host); });
+		window.unmount(session.host);
+		Console.print(f"nodes {session.tree.nodeCount}");
+	} finally {
+		session.close();
+	}
+}
+
+/// Compares two versions of a photo at a line, and shows the part that will stay: a prefab.
+View comparison(State<f64> line, Rect kept) {
+	return UI.canvas((canvas) => {
+		Rect all = canvas.bounds;
+		// The line is 2 points wide, and stays inside at both ends.
+		f64 x = 1.0 + (all.width - 2.0) * line.value;
+		canvas.line(Point(x, 0.0), Point(x, all.height), Ink.Border, 2.0);
+		canvas.outline(Rect(kept.x * all.width, kept.y * all.height, kept.width * all.width, kept.height * all.height), Ink.Accent);
+	});
+}
+
+void shapes(string name, Canvas? canvas) {
+	if (canvas == null) {
+		Console.print(f"{name}: none");
+		return;
+	}
+	for shape in canvas.shapes {
+		Console.print(f"{name}: {shape.from.x} {shape.from.y} {shape.to.x} {shape.to.y}");
+	}
+}
+
+void showPicture(UISession session, View view) {
+	Image? picture = session.tree.imageOf(view.handle);
+	Console.print(picture != null ? f"picture {picture.width}" : "no picture");
+}
+
+void place(string name, Size picture, Size view, ImageFit fit, f64 backingScale = 1.0) {
+	Rect at = placeImage(picture, view, fit, backingScale);
+	Console.print(f"{name}: {at.x} {at.y} {at.width} {at.height}");
+}
+
+@test void aPictureAndACanvasFollowTheirView() {
+	Test.prints([
+		"pixels: 30 10 640 480", "pixels at 2x: 10 70 480 360", "pixels in a small view: 0 40 160 120",
+		"fit: 180 0 640 480", "fill: 0 -125 1000 750", "stretch: 0 0 100 50", "empty: 0 0 0 0", "picture 16",
+		"picture 8", "picture 8", "picture 4", "true #FFFFFF", "at first: 200 0 200 200", "at first: 100 100 300 150",
+		"smaller: 199 0 199 100", "smaller: 50 50 150 75",
+	]);
+	Size screen = Size(320.0, 240.0);
+	place("pixels", screen, Size(700.0, 500.0), ImageFit.Pixels);
+	place("pixels at 2x", screen, Size(500.0, 500.0), ImageFit.Pixels, 2.0);
+	place("pixels in a small view", screen, Size(160.0, 200.0), ImageFit.Pixels);
+	place("fit", screen, Size(1000.0, 480.0), ImageFit.Fit);
+	place("fill", screen, Size(1000.0, 500.0), ImageFit.Fill);
+	place("stretch", screen, Size(100.0, 50.0), ImageFit.Stretch);
+	place("empty", Size(), Size(100.0, 50.0), ImageFit.Fit);
+	UISession session = UISession.headless(400, 200, 120.0);
+	try {
+		State<Image> shown = State(Image.allocate(16, 12));
+		State<f64> line = State(0.5);
+		View photo = UI.image(shown.value);
+		View over = comparison(line, Rect(0.25, 0.5, 0.5, 0.25));
+		UI.window("Pictures", 400, 200).body(UI.layers([photo, over])).mount(session.host);
+		session.sync();
+		showPicture(session, photo);
+		shown.value = Image.allocate(8, 8);
+		session.sync();
+		showPicture(session, photo);
+		// A picture in another format is converted in the background, and the one before it is seen meanwhile.
+		Image linear = Image.allocate(4, 4, PixelFormat.RGBA32F, ColorSpace.LinearSRGB);
+		linear.fill(Color.white);
+		shown.value = linear;
+		session.sync();
+		showPicture(session, photo);
+		while (session.tree.imageOf(photo.handle).width == 8) {
+			MainThread.waitForValues(1000000000);
+		}
+		showPicture(session, photo);
+		Console.print(f"{session.tree.imageOf(photo.handle).format == PixelFormat.RGBA8} {session.tree.imageOf(photo.handle)?.colorAt(3, 3)}");
+		shapes("at first", session.tree.drawingOf(over.handle));
+		line.value = 1.0;
+		session.dispatchEvent(UISyntheticEvent.Resize(200.0, 100.0));
+		session.sync();
+		shapes("smaller", session.tree.drawingOf(over.handle));
+	} finally {
+		session.close();
+	}
+}
+
+@test void aPointerDragsADividerAndEscapeTakesItBack() {
+	Test.prints([
+		"a small move: 240", "dragged: 300", "Escape: 240", "after Escape: 240", "released: 260, 0 steps",
+		"typed, Escape: Song, 0 steps", "typed, Return: Sea, 1 steps", "slider: 0.6, 2 steps", "button: Song, 3 steps",
+	]);
+	UISession session = UISession.headless(1000, 400, 120.0);
+	try {
+		Commands commands = session.commands;
+		Text title = commands.text("song.title", "Title", "Song");
+		Parameter volume = commands.number("song.volume", "Volume", 0.5);
+		Command reset = commands.action("song.reset", "Reset", () => { title.reset(); });
+		Pane side = UI.pane(UI.label("List"), PaneRole.Sidebar);
+		View field = UI.textField(title).height(30);
+		View button = UI.button(reset).size(100, 30);
+		View slider = UI.slider(volume).size(200, 30);
+		UI.window("Pointer", 1000, 400).body(UI.split([side, UI.pane(UI.column([field, button, slider], gap = 0, align = LayoutAlign.Start))])).mount(session.host);
+		session.sync();
+		// The divider is between 240 and 245.
+		session.dispatchEvent(UISyntheticEvent.PointerDown(242.0, 100.0, 1000000));
+		session.dispatchEvent(UISyntheticEvent.PointerMove(244.0, 100.0, 2000000));
+		Console.print(f"a small move: {side.size.value}");
+		session.dispatchEvent(UISyntheticEvent.PointerMove(302.0, 120.0, 3000000));
+		Console.print(f"dragged: {side.size.value}");
+		session.dispatchEvent(UISyntheticEvent.KeyPress("Escape"));
+		Console.print(f"Escape: {side.size.value}");
+		session.dispatchEvent(UISyntheticEvent.PointerMove(500.0, 120.0, 4000000));
+		session.dispatchEvent(UISyntheticEvent.PointerUp(500.0, 120.0, 5000000));
+		Console.print(f"after Escape: {side.size.value}");
+		session.dispatchEvent(UISyntheticEvent.PointerDown(242.0, 100.0, 6000000));
+		session.dispatchEvent(UISyntheticEvent.PointerMove(252.0, 100.0, 7000000));
+		session.dispatchEvent(UISyntheticEvent.PointerUp(262.0, 100.0, 8000000));
+		session.sync();
+		Console.print(f"released: {side.size.value}, {commands.undoCount} steps");
+
+		session.host.setFocus(field.handle);
+		session.dispatchEvent(UISyntheticEvent.TextInput(field.handle, "Sea"));
+		session.dispatchEvent(UISyntheticEvent.KeyPress("Escape"));
+		Console.print(f"typed, Escape: {title.value}, {commands.undoCount} steps");
+		session.dispatchEvent(UISyntheticEvent.TextInput(field.handle, "Sea"));
+		session.dispatchEvent(UISyntheticEvent.KeyPress("Return"));
+		Console.print(f"typed, Return: {title.value}, {commands.undoCount} steps");
+
+		// The slider goes from 265 to 465, and its value from 0.5 by 0.005 for each point.
+		session.dispatchEvent(UISyntheticEvent.PointerDown(300.0, 75.0, 1000000000));
+		for (i64 step = 1; step <= 20; step += 1) {
+			session.dispatchEvent(UISyntheticEvent.PointerMove(300.0 + f64(step), 75.0, 1000000000 + step));
+		}
+		session.dispatchEvent(UISyntheticEvent.PointerUp(320.0, 75.0, 1000000100));
+		Console.print(f"slider: {volume.text}, {commands.undoCount} steps");
+		session.dispatchEvent(UISyntheticEvent.PointerDown(300.0, 45.0, 2000000000));
+		session.dispatchEvent(UISyntheticEvent.PointerUp(300.0, 45.0, 2000000100));
+		Console.print(f"button: {title.value}, {commands.undoCount} steps");
+	} finally {
+		session.close();
+	}
+}
+
+@test void anEditOfADocumentIsOneUndoStep() {
+	Test.prints([
+		"at first: 80% Speakers false Song, 0 steps", "while dragging: 50% Speakers false Song, 0 steps",
+		"dragged: 40% Speakers false Song, 1 steps", "cancelled: 40% Speakers false Song, 1 steps",
+		"changed: 40% Headphones true So, 4 steps", "typing taken back: 40% Headphones true So, 4 steps",
+		"reset: 80% Headphones false So, 5 steps", "reset undone: 40% Headphones true So, 4 steps",
+		"all undone: 80% Speakers false Song, 0 steps", "all again: 80% Headphones false So, 5 steps",
+		"by a call: 100% Speakers false So, 7 steps", "option: refused", "outside a command: too late",
+		"after a part failed: 30% Speakers false So, 8 steps", "and undone: 100% Speakers false So, 7 steps",
+	]);
+	UISession session = UISession.headless(400, 300, 120.0);
+	try {
+		Commands commands = Commands();
+		Parameter volume = commands.number("sound.volume", "Volume", 0.8, unit = Unit.Percent);
+		Parameter cutoff = commands.number("sound.cutoff", "Cutoff", 200.0, 20.0, 20000.0, Unit.Hertz, Taper.Logarithmic);
+		Choice device = commands.choice("sound.device", "Output", ["Speakers", "Headphones"]);
+		Flag muted = commands.flag("sound.muted", "Start Muted");
+		Text title = commands.text("sound.title", "Title", "Song");
+		Command reset = commands.action("sound.reset", "Reset Sound", () => {
+			volume.reset();
+			muted.reset();
+		});
+		ControlHost host = session.host;
+		host.commands = commands;
+		View slider = UI.slider(volume);
+		View picker = UI.picker(device);
+		View toggle = UI.toggle(muted);
+		View field = UI.textField(title);
+		View button = UI.button(reset);
+		View percent = UI.label(volume.text);
+		UI.window("Sound", 400, 300).body(UI.form([slider, UI.slider(cutoff), picker, toggle, field, button, percent])).mount(host);
+		session.sync();
+		Function<void(string)> state = (what) => {
+			host.syncFrame(400.0, 300.0);
+			Console.print(f"{what}: {host.tree.textOf(percent.handle)} {device.text} {muted.value} {title.value}, {commands.undoCount} steps");
+		};
+		state("at first");
+		Vector<f64> places = [0.7, 0.6, 0.5];
+		for step in places {
+			host.dispatchSlider(slider.handle, step, false);
+		}
+		state("while dragging");
+		host.dispatchSlider(slider.handle, 0.4, true);
+		state("dragged");
+		host.dispatchSlider(slider.handle, 0.1, false);
+		host.cancelSliderGesture();
+		state("cancelled");
+		host.dispatchToggle(toggle.handle);
+		host.dispatchSelect(picker.handle, 1);
+		host.dispatchSetText(field.handle, "Son");
+		host.dispatchSetText(field.handle, "So");
+		host.endTextEditing();
+		state("changed");
+		host.dispatchSetText(field.handle, "S");
+		host.cancelTextEditing();
+		state("typing taken back");
+		host.dispatchClick(button.handle);
+		state("reset");
+		commands.undo();
+		state("reset undone");
+		while (commands.undo()) {}
+		state("all undone");
+		while (commands.redo()) {}
+		state("all again");
+		commands.execute("sound.device", {"value": JSONValue.Text("Speakers")});
+		commands.execute("sound.volume", {"value": JSONValue.Int(3)});
+		state("by a call");
+		refused("option", () => { commands.execute("sound.device", {"value": JSONValue.Text("Radio")}); });
+		refused("outside a command", () => { volume.value = 0.5; });
+		commands.register(Command("sound.try", "Try"), (_args) => {
+			try {
+				commands.transaction("Part", () => {
+					volume.value = 0.2;
+					throw InvalidArgumentError("no");
+				});
+			} catch (InvalidArgumentError _error) {}
+			volume.value = 0.3;
+			return JSONValue.Null;
+		});
+		commands.execute("sound.try");
+		state("after a part failed");
+		commands.undo();
+		state("and undone");
+		commands.unregister("sound.try"); // its function has the commands
+	} finally {
+		session.close();
+	}
+}

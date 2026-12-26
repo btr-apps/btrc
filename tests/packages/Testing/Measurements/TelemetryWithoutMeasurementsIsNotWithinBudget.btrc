@@ -1,0 +1,28 @@
+//! Moved from test_testing_tools.Measurements.
+
+import Library.Core.Data.JSON;
+import Library.Testing.Test;
+import Library.Testing.UITelemetry;
+
+void show(UITelemetry telemetry) {
+	TelemetryStats stats = telemetry.summarize();
+	Map<string, JSONValue> shown = JSON.asObject(stats.toJSONValue()) || {};
+	bool says = JSON.asString(shown["max_alloc_delta"]) == "not measured";
+	Console.print(f"{stats.withinBudget} {stats.maxAllocDelta == null} {says} {JSON.asString(shown["p99_ns"]) || "timed"}");
+}
+
+@test void telemetryWithoutMeasurementsIsNotWithinBudget() {
+	Test.prints([
+		"false true true not measured", "true false false timed", "false true true timed",
+		"false false false not measured",
+	]);
+	UITelemetry telemetry = UITelemetry(120.0);
+	show(telemetry);
+	telemetry.recordFrame(1000, 1000, 1000, 1000, 1000, 1000, 0);
+	show(telemetry);
+	telemetry.recordFrame(1000, 1000, 1000, 1000, 1000, 1000);
+	show(telemetry);
+	UITelemetry stopped = UITelemetry(120.0);
+	stopped.recordFrame(0, 0, 0, 0, 0, 0, 0);
+	show(stopped);
+}

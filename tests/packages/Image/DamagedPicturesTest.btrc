@@ -1,0 +1,35 @@
+//! Moved from test_image_files.DamagedPictures.
+
+import Library.Image.ColorProfile;
+import Library.Image.{Color, ColorSpace, Exif, ExifTables, Image, JPEGCodec, PixelFormat, PNGCodec, QOICodec};
+import Library.Image.{ColorProfile, ColorSpace, Resize, TIFFCodec};
+import Library.System.File;
+import Library.Testing.Test;
+
+string space(Image image) {
+	ColorSpace? space = image.colorSpace;
+	return space == null ? "none" : space.name;
+}
+
+string pixel(Image image, i64 x = 0) {
+	Color atR = image.colorAt(x, 0); u8 r = atR.r; u8 g = atR.g; u8 b = atR.b; u8 a = atR.a;
+	return f"{r} {g} {b} {a}";
+}
+
+@test void imagesMadeFromADamagedOneSaySo() {
+	Test.prints([
+		"32 of 48, 6, true", "32 of 48, 6, true", "32 of 48, 6, true", "32 of 48, 6, true", "32 of 48, 6, true",
+		"32 of 48, 6, true", "23 of 30, 6, true", "20 of 20, 6, true", "0 of 5, 6, true", "0 of 48, 6, true",
+		"0 of 48, 6, true", "0 of 40, 6, true", "0 of 24, 6, true", "0 of 24, 6, true", "0 of 24, 6, true",
+		"32 of 48, 6, true", "0 1 JPEG: the data of a scan ends too early, so only 32 of 48 rows are whole",
+	]);
+	Image image = JPEGCodec.decode(File.readBytes("data/ImagesMadeFromADamagedOneSaySo/cut.jpg"));
+	ColorProfile? profile = ColorProfile.of(ColorSpace.DisplayP3);
+	Vector<Image> all = [image, image.toColorSpace(ColorSpace.DisplayP3), image.toColorSpace(ColorSpace.SRGB), image.toFormat(PixelFormat.RGBA16),
+		image.toFormat(PixelFormat.RGBA8), image.flipHorizontal(), image.crop(3, 9, 10, 30), image.crop(3, 9, 10, 20), image.crop(0, 40, 5, 5), image.flipVertical(),
+		image.rotate180(), image.rotate90CW(), image.resized(20, 24, ResizeFilter.Bilinear), image.resized(20, 24), image.generateMipmaps()[1]];
+	if (profile != null) { all.push(image.tagged(profile)); }
+	string problem = image.problem || "whole";
+	for one in all { Console.print(f"{one.completeRows} of {one.height}, {one.orientation}, {(one.problem || "whole") == problem}"); }
+	Console.print(f"{image.upright().completeRows} {image.upright().orientation} {problem}");
+}

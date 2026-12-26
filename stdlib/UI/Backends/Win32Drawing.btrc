@@ -1,0 +1,419 @@
+//! Win32Drawing: draws boxes, lines, texts and pictures in a window or a control of Windows, with Direct2D and in points.
+
+import Library.Geometry.{Point, Rect};
+import Library.Image.{Color, Image, PixelFormat};
+import Library.UI.Backends.{Win32Constants, Win32Palette, Win32Text};
+import Library.UI.Win32.RawDirect2D;
+import Library.UI.ThemeCatalog;
+import Library.UI.View.{Canvas, ImageFit};
+
+const GUID IID_ID2D1Factory = GUID(0x06152247, 0x6f50, 0x465a, [0x92, 0x45, 0x11, 0x8b, 0xfd, 0x3b, 0x60, 0x07]);
+const u32 D2D1_FACTORY_TYPE_SINGLE_THREADED = 0;
+const u32 D2D1_RENDER_TARGET_TYPE_DEFAULT = 0;
+const u32 D2D1_RENDER_TARGET_TYPE_SOFTWARE = 1;
+const u32 D2D1_PRESENT_OPTIONS_RETAIN_CONTENTS = 1;
+const u32 D2D1_PRESENT_OPTIONS_IMMEDIATELY = 2;
+const u32 D2D1_ALPHA_MODE_PREMULTIPLIED = 1;
+const u32 D2D1_ALPHA_MODE_IGNORE = 3;
+const u32 DXGI_FORMAT_B8G8R8A8_UNORM = 87;
+const u32 D2D1_ANTIALIAS_MODE_ALIASED = 1;
+const u32 D2D1_TEXT_ANTIALIAS_MODE_DEFAULT = 0;
+const u32 D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE = 2;
+const u32 D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR = 0;
+const u32 D2D1_BITMAP_INTERPOLATION_MODE_LINEAR = 1;
+const u32 D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT = 4;
+/// `D2DERR_RECREATE_TARGET` as a signed number: the graphics card is gone or was reset.
+const i32 D2DERR_RECREATE_TARGET = -2003238900;
+
+/// The program's connection to Direct2D.
+ID2D1Factory openDirect2D() {
+	return D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, IID_ID2D1Factory);
+}
+
+@inline @realtime D3DCOLORVALUE colorOf(Color color, f64 opacity = 1.0) {
+	return D3DCOLORVALUE(f32(color.r) / 255.0, f32(color.g) / 255.0, f32(color.b) / 255.0, f32(color.a) / 255.0 * f32(opacity));
+}
+
+@inline @realtime D2D_RECT_F edgesOf(Rect area) {
+	return D2D_RECT_F(f32(area.x), f32(area.y), f32(area.right), f32(area.bottom));
+}
+
+/// The pixels of a picture as Direct2D takes them: blue first, and multiplied with their alpha.
+MemoryRange<u8> premultiplied(Image picture) {
+	i64 length = picture.width * picture.height * 4;
+	MemoryRange<u8> pixels = MemoryRange.allocate<u8>(length);
+	i64 at = 0;
+	bool isPlain = picture.format == PixelFormat.RGBA8;
+	for (i64 y = 0; y < picture.height; y += 1) {
+		i64 row = y * picture.strideBytes;
+		for (i64 x = 0; x < picture.width; x += 1) {
+			i64 from = row + x * 4;
+			Color color = isPlain ? Color(picture.bytes[from], picture.bytes[from + 1], picture.bytes[from + 2], picture.bytes[from + 3]) : picture.colorAt(x, y);
+			u32 alpha = u32(color.a);
+			pixels[at] = u8((u32(color.b) * alpha + 127) / 255);
+			pixels[at + 1] = u8((u32(color.g) * alpha + 127) / 255);
+			pixels[at + 2] = u8((u32(color.r) * alpha + 127) / 255);
+			pixels[at + 3] = color.a;
+			at += 4;
+		}
+	}
+	return pixels;
+}
+
+/// A picture as one drawing has it. Another one makes it anew.
+class DrawnPicture {
+	const Image picture;
+	private ID2D1Bitmap? made = null;
+	private i64 drawing = -1;
+
+	DrawnPicture(Image picture) {
+		self.picture = picture;
+	}
+
+	ID2D1Bitmap on(Win32Painter painter) {
+		ID2D1Bitmap? known = self.made;
+		if (known != null && self.drawing == painter.number) {
+			return known;
+		}
+		ID2D1Bitmap made = painter.take(self.picture);
+		self.made = made;
+		self.drawing = painter.number;
+		return made;
+	}
+}
+
+/// Room for pixels that GDI has drawn, in one drawing.
+class Win32Pixels {
+	const ID2D1Bitmap room;
+	/// The drawing that it was made for.
+	const i64 drawing;
+
+	Win32Pixels(Win32Painter painter, i32 width, i32 height) {
+		self.drawing = painter.number;
+		self.room = painter.roomFor(width, height);
+	}
+
+	/// Copies all of its pixels from the address `from`, where a row has `stride` bytes.
+	void take(u64 from, u32 stride) {
+		ID2D1Bitmap_CopyFromMemory(self.room, from, stride);
+	}
+}
+
+/// How many texts and pictures of a canvas are looked at from the place where the next one is expected.
+const i64 MOST_SKIPPED = 8;
+
+/// The texts and pictures of a canvas in the order of its shapes, so that the next drawing makes only what is new.
+class CanvasContent {
+	private Vector<SetText> lastTexts = [];
+	private Vector<SetText> texts = [];
+	/// Those of earlier drawings that show nothing now, for the next ones that are new.
+	private const Vector<SetText> spareTexts = [];
+	private Vector<DrawnPicture> lastPictures = [];
+	private Vector<DrawnPicture> pictures = [];
+	private i64 nextText = 0;
+	private i64 nextPicture = 0;
+	private const SystemFonts fonts;
+
+	CanvasContent(SystemFonts fonts) {
+		self.fonts = fonts;
+	}
+
+	SetText textOf(string text, TextFont wanted) {
+		SystemFont shown = self.fonts.of(wanted);
+		for (i64 i = self.nextText; i < Math.min(self.lastTexts.length, self.nextText + MOST_SKIPPED); i += 1) {
+			SetText known = self.lastTexts[i];
+			if (known.shows(text, shown)) {
+				self.skipTo(i);
+				self.nextText = i + 1;
+				self.texts.push(known);
+				return known;
+			}
+		}
+		SetText? spare = self.spareTexts.isEmpty ? null : self.spareTexts.removeAt(self.spareTexts.length - 1);
+		spare?.set(text, shown);
+		SetText made = spare || SetText(self.fonts, text, shown);
+		self.texts.push(made);
+		return made;
+	}
+
+	/// Keeps the texts from the next one to `end`, which aren't shown any more, for new ones. There are never more than twice as many as
+	/// the drawing has.
+	private void skipTo(i64 end) {
+		for (i64 i = self.nextText; i < end; i += 1) {
+			if (self.spareTexts.length <= self.lastTexts.length) {
+				self.spareTexts.push(self.lastTexts[i]);
+			}
+		}
+	}
+
+	DrawnPicture pictureOf(Image picture) {
+		for (i64 i = self.nextPicture; i < Math.min(self.lastPictures.length, self.nextPicture + MOST_SKIPPED); i += 1) {
+			DrawnPicture known = self.lastPictures[i];
+			if (known.picture === picture) {
+				self.nextPicture = i + 1;
+				self.pictures.push(known);
+				return known;
+			}
+		}
+		DrawnPicture made = DrawnPicture(picture);
+		self.pictures.push(made);
+		return made;
+	}
+
+	/// Ends a drawing, and lets go of what it didn't use.
+	void finish() {
+		self.skipTo(self.lastTexts.length);
+		Vector<SetText> texts = self.lastTexts;
+		self.lastTexts = self.texts;
+		self.texts = texts;
+		self.texts.clear();
+		Vector<DrawnPicture> pictures = self.lastPictures;
+		self.lastPictures = self.pictures;
+		self.pictures = pictures;
+		self.pictures.clear();
+		self.nextText = 0;
+		self.nextPicture = 0;
+	}
+}
+
+/// Draws in one target of Direct2D. A color is set for each shape, so there is one brush.
+class Win32Painter {
+	private static i64 made = 0;
+
+	const D2DTarget target;
+	private const D2DBrush brush;
+	private const D2D_MATRIX_3X2_F moved = D2D_MATRIX_3X2_F();
+	/// What pictures that were made for this target know it by.
+	const i64 number;
+	/// How many pixels a point has.
+	f64 pixelsPerPoint { get; private set; } = 1.0;
+	/// Whether what is written now are signs and not letters.
+	private bool isForSigns = false;
+	/// The part of the pixels that is drawn.
+	private MemoryRange<D2D_RECT_F> part = MemoryRange.allocate<D2D_RECT_F>(1);
+
+	Win32Painter(D2DTarget target) {
+		self.target = target;
+		self.brush = ID2D1RenderTarget_CreateSolidColorBrush(target, D3DCOLORVALUE(0.0, 0.0, 0.0, 1.0));
+		Win32Painter.made += 1;
+		self.number = Win32Painter.made;
+	}
+
+	/// Begins a drawing whose point `origin` is at the top left corner, for a display with `scale` pixels for a point.
+	void begin(Point origin, f64 scale) {
+		self.pixelsPerPoint = scale;
+		ID2D1RenderTarget_SetDpi(self.target, f32(PIXELS_AN_INCH * scale), f32(PIXELS_AN_INCH * scale));
+		ID2D1RenderTarget_BeginDraw(self.target);
+		self.moveTo(origin);
+	}
+
+	private void moveTo(Point origin) {
+		D2D_MATRIX_3X2_F moved = self.moved;
+		moved.m11 = 1.0;
+		moved.m22 = 1.0;
+		moved.dx = f32(-origin.x);
+		moved.dy = f32(-origin.y);
+		ID2D1RenderTarget_SetTransform(self.target, moved);
+	}
+
+	/// Shows what was drawn. False if the target can't be used any more.
+	bool end() {
+		return ID2D1RenderTarget_EndDraw(self.target) != D2DERR_RECREATE_TARGET;
+	}
+
+	void clear(Color color) {
+		ID2D1RenderTarget_Clear(self.target, colorOf(color));
+	}
+
+	private D2DBrush of(Color color, f64 opacity) {
+		ID2D1SolidColorBrush_SetColor(self.brush, colorOf(color, opacity));
+		return self.brush;
+	}
+
+	/// Fills `area`. Corners that are too round for it become half circles.
+	void fill(Rect area, f64 radius, Color color, f64 opacity = 1.0) {
+		if (area.isEmpty || color.a == 0) {
+			return;
+		}
+		f64 round = Math.clamp(radius, 0.0, Math.min(area.width, area.height) * 0.5);
+		if (round > 0.0) {
+			ID2D1RenderTarget_FillRoundedRectangle(self.target, D2D1_ROUNDED_RECT(edgesOf(area), f32(round), f32(round)), self.of(color, opacity));
+		} else {
+			ID2D1RenderTarget_FillRectangle(self.target, edgesOf(area), self.of(color, opacity));
+		}
+	}
+
+	/// Draws the outline of `area` inside of it. Direct2D draws half of a line on each side.
+	void outline(Rect area, f64 radius, f64 width, Color color, f64 opacity = 1.0) {
+		if (!(width > 0.0) || area.isEmpty || color.a == 0) {
+			return;
+		}
+		if (width * 2.0 >= Math.min(area.width, area.height)) {
+			self.fill(area, radius, color, opacity);
+			return;
+		}
+		// A line is a whole number of pixels wide, so its edges are sharp.
+		f64 wide = Math.max(1.0, Math.round(width * self.pixelsPerPoint)) / self.pixelsPerPoint;
+		Rect middle = Rect(area.x + wide * 0.5, area.y + wide * 0.5, area.width - wide, area.height - wide);
+		f64 round = Math.clamp(radius, 0.0, Math.min(area.width, area.height) * 0.5) - wide * 0.5;
+		if (round > 0.0) {
+			ID2D1RenderTarget_DrawRoundedRectangle(self.target, D2D1_ROUNDED_RECT(edgesOf(middle), f32(round), f32(round)), self.of(color, opacity), f32(wide));
+		} else {
+			ID2D1RenderTarget_DrawRectangle(self.target, edgesOf(middle), self.of(color, opacity), f32(wide));
+		}
+	}
+
+	void box(Rect area, f64 radius, Color fill, Color border, f64 width, f64 opacity) {
+		self.fill(area, radius, fill, opacity);
+		self.outline(area, radius, width, border, opacity);
+	}
+
+	void line(Point from, Point to, f64 width, Color color, f64 opacity = 1.0) {
+		if (width > 0.0) {
+			ID2D1RenderTarget_DrawLine(self.target, D2D_POINT_2F(f32(from.x), f32(from.y)), D2D_POINT_2F(f32(to.x), f32(to.y)), self.of(color, opacity), f32(width));
+		}
+	}
+
+	void circle(Point middle, f64 radius, Color color, f64 opacity = 1.0) {
+		ID2D1RenderTarget_FillEllipse(self.target, D2D1_ELLIPSE(D2D_POINT_2F(f32(middle.x), f32(middle.y)), f32(radius), f32(radius)), self.of(color, opacity));
+	}
+
+	/// Draws only in `area` until `unclip`.
+	void clip(Rect area) {
+		ID2D1RenderTarget_PushAxisAlignedClip(self.target, edgesOf(area), D2D1_ANTIALIAS_MODE_ALIASED);
+	}
+
+	void unclip() {
+		ID2D1RenderTarget_PopAxisAlignedClip(self.target);
+	}
+
+	/// Draws `text` from its top left corner `at` on.
+	void text(SetText text, Point at, Color color, f64 opacity = 1.0) {
+		if (text.font.isForSigns != self.isForSigns) {
+			// The thin lines of a sign would get colored edges on a display for which the person has chosen those.
+			self.isForSigns = text.font.isForSigns;
+			ID2D1RenderTarget_SetTextAntialiasMode(self.target, self.isForSigns ? D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE : D2D1_TEXT_ANTIALIAS_MODE_DEFAULT);
+		}
+		ID2D1RenderTarget_DrawTextLayout(self.target, D2D_POINT_2F(f32(at.x), f32(at.y)), text.layout.own, self.of(color, opacity), D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
+	}
+
+	/// The pixels of `picture` for this target.
+	ID2D1Bitmap take(Image picture) {
+		D2D1_BITMAP_PROPERTIES how = D2D1_BITMAP_PROPERTIES();
+		how.pixelFormat = D2D1_PIXEL_FORMAT(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED);
+		how.dpiX = f32(PIXELS_AN_INCH);
+		how.dpiY = f32(PIXELS_AN_INCH);
+		return ID2D1RenderTarget_CreateBitmap(self.target, D2D_SIZE_U(u32(picture.width), u32(picture.height)), premultiplied(picture), u32(picture.width * 4), how);
+	}
+
+	/// Room for `width` by `height` pixels as GDI has them, which leaves the fourth byte empty.
+	ID2D1Bitmap roomFor(i32 width, i32 height) {
+		D2D1_BITMAP_PROPERTIES how = D2D1_BITMAP_PROPERTIES();
+		how.pixelFormat = D2D1_PIXEL_FORMAT(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE);
+		how.dpiX = f32(PIXELS_AN_INCH);
+		how.dpiY = f32(PIXELS_AN_INCH);
+		return ID2D1RenderTarget_CreateBitmap(self.target, D2D_SIZE_U(u32(width), u32(height)), null, 0, how);
+	}
+
+	/// Draws the first `width` by `height` of `pixels` in `area`, which has just as many.
+	void pixels(Win32Pixels pixels, i32 width, i32 height, Rect area, f64 opacity) {
+		self.part[0] = D2D_RECT_F(0.0, 0.0, f32(width), f32(height));
+		ID2D1RenderTarget_DrawBitmap(self.target, pixels.room, edgesOf(area), f32(opacity), D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR, self.part);
+	}
+
+	void picture(DrawnPicture picture, Rect area, bool hasSquares = false, f64 opacity = 1.0) {
+		if (!area.isEmpty) {
+			ID2D1RenderTarget_DrawBitmap(self.target, picture.on(self), edgesOf(area), f32(opacity), hasSquares ? D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR : D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, null);
+		}
+	}
+
+	/// Draws the shapes of `canvas` in `area`, which cuts them off.
+	void shapes(Canvas canvas, CanvasContent content, Rect area, Win32Palette colors, f64 opacity) {
+		self.clip(area);
+		try {
+			for shape in canvas.shapes {
+				Rect place = Rect(area.x + shape.from.x, area.y + shape.from.y, shape.to.x - shape.from.x, shape.to.y - shape.from.y);
+				if (!Math.isFinite(place.x + place.y + place.width + place.height) || !Math.isFinite(shape.width) || !Math.isFinite(shape.radius)) {
+					continue;
+				}
+				Color ink = colors.of(shape.ink);
+				switch (shape.kind) {
+					case ShapeKind.Box:
+						self.fill(place, shape.radius, ink, opacity);
+					case ShapeKind.Outline:
+						self.outline(place, shape.radius, shape.width, ink, opacity);
+					case ShapeKind.Line:
+						self.line(place.origin, Point(area.x + shape.to.x, area.y + shape.to.y), shape.width, ink, opacity);
+					case ShapeKind.Text:
+						self.canvasText(content.textOf(canvas.texts[shape.content], colors.fontOf(shape.font)), place, ink, opacity);
+					case ShapeKind.Picture:
+						self.picture(content.pictureOf(canvas.pictures[shape.content]), place, false, opacity);
+					case ShapeKind.Wave:
+						self.wave(canvas.waves[shape.content], place, area, ink, opacity);
+				}
+			}
+		} finally {
+			content.finish();
+			self.unclip();
+		}
+	}
+
+	/// Writes `text` in the middle of the height of `area`, which cuts it off.
+	private void canvasText(SetText text, Rect area, Color ink, f64 opacity) {
+		if (area.isEmpty || text.text.isEmpty) {
+			return;
+		}
+		self.clip(area);
+		self.text(text, Point(area.x, area.y + (area.height - text.font.lineHeight) * 0.5), ink, opacity);
+		self.unclip();
+	}
+
+	/// Draws the loudest of the peaks of each column of pixels, up and down from the middle of `area`.
+	private void wave(const MemoryRange<f32> peaks, Rect area, Rect around, Color ink, f64 opacity) {
+		f64 pixel = 1.0 / self.pixelsPerPoint;
+		f64 middle = area.y + area.height * 0.5;
+		i64 first = i64(Math.floor(Math.max(around.x, area.x) * self.pixelsPerPoint));
+		i64 end = i64(Math.ceil(Math.min(around.right, area.right) * self.pixelsPerPoint));
+		D2DBrush brush = self.of(ink, opacity);
+		for (i64 column = first; column < end; column += 1) {
+			f64 x = f64(column) * pixel;
+			f64 height = waveHeight(peaks, area, x, pixel);
+			ID2D1RenderTarget_FillRectangle(self.target, edgesOf(Rect(x, middle - height * 0.5, pixel, height)), brush);
+		}
+	}
+}
+
+/// Draws the controls that Windows lets draw themselves, one after the other, into the device context that each of them has then.
+class Win32ControlCanvas {
+	private const ID2D1Factory factory;
+	private Win32Painter? painter = null;
+	private MemoryRange<RECT> area = MemoryRange.allocate<RECT>(1);
+
+	Win32ControlCanvas(ID2D1Factory factory) {
+		self.factory = factory;
+	}
+
+	/// Begins to draw a control of `width` by `height` pixels into `context`, whose corner is `left`, `top` there.
+	Win32Painter begin(u64 context, i32 width, i32 height, f64 scale, i32 left = 0, i32 top = 0) {
+		Win32Painter painter = self.painter || self.open();
+		self.area[0] = RECT(left, top, left + width, top + height);
+		ID2D1DCRenderTarget_BindDC(painter.target, context, self.area);
+		painter.begin(Point(0.0, 0.0), scale);
+		return painter;
+	}
+
+	private Win32Painter open() {
+		D2D1_RENDER_TARGET_PROPERTIES how = D2D1_RENDER_TARGET_PROPERTIES();
+		how.pixelFormat = D2D1_PIXEL_FORMAT(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE);
+		Win32Painter made = Win32Painter(ID2D1Factory_CreateDCRenderTarget(self.factory, how));
+		self.painter = made;
+		return made;
+	}
+
+	void end() {
+		Win32Painter? painter = self.painter;
+		if (painter != null && !painter.end()) {
+			self.painter = null;
+		}
+	}
+}

@@ -1,0 +1,8 @@
+# The command `test` of btrc-build: builds packages of tests and runs each test in a process of its own.
+[package]
+name = "BtrcTest"
+stdlib = ["Library.Core", "Library.Commands", "Library.Crypto", "Library.System"]
+
+[dependencies]
+BtrcDocs = { path = "../btrc-docs" }
+EngineClient = { path = "../engine-client" }

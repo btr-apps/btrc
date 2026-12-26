@@ -1,0 +1,37 @@
+//! Every value of the types that files of weights name. The loops find a new value by themselves.
+
+import Library.ML.DType;
+import Library.ML.GGUF;
+import Library.Testing.Expect;
+
+@test void everyTypeOfNumbersComesBackFromBothFormats() {
+	i64 count = 0;
+	for (i64 code = 0; code < 256; code += 1) {
+		DType? found = DType.of(code);
+		if (found == null) {
+			continue;
+		}
+		DType type = found;
+		count += 1;
+		Expect.isTrue(dtypeFromGGUFType(dtypeGGUFType(type)) == type, f"{type} in GGUF");
+		if (dtypeIsQuantized(type)) {
+			Expect.equal(dtypeSafetensorsName(type), "", f"{type} has no name in Safetensors");
+		} else {
+			Expect.isTrue(dtypeFromSafetensorsName(dtypeSafetensorsName(type)) == type, f"{type} in Safetensors");
+		}
+	}
+	Expect.equal(count, 8);
+	Expect.isTrue(dtypeFromSafetensorsName("") == null);
+}
+
+@test void everyTypeOfMetadataComesBack() {
+	i64 count = 0;
+	for (i64 code = 0; code < 65536; code += 1) {
+		GGUFValueType? found = GGUFValueType.of(code);
+		if (found != null) {
+			count += 1;
+			Expect.equal(i64(u32(found)), code, f"{found}");
+		}
+	}
+	Expect.equal(count, 13);
+}

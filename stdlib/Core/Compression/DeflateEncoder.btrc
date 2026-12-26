@@ -1,58 +1,50 @@
-//! DeflateEncoder: writes a raw Deflate stream (RFC 1951). It finds which bytes came before, and writes each block in the way that
-//! takes the fewest bits.
+//! DeflateEncoder: writes a raw Deflate stream (RFC 1951), each block in the way that takes the fewest bits.
 
-import Library.Core.Bytes.Bits;
 import Library.Core.Bytes.BitStream;
-import Library.Core.Bytes.Bytes;
-import Library.Core.Compression.CodeRange;
-import Library.Core.Compression.Inflater;
-import Library.Core.Compression.PrefixCode;
-import Library.Core.Compression.PrefixEncoder;
+import Library.Core.Compression.{CodeRange, CopyFinder, Inflater, PrefixCode, PrefixEncoder};
 import Library.Core.Math;
 import Library.Core.MemoryRange;
 
-/// A block has at most this many bytes, since one that is stored as it is can't have more.
-const i64 DEFLATE_BLOCK_BYTES = 65535;
-/// The format has copies of 3 bytes too, but these seldom take fewer bits than the bytes themselves.
-const i64 DEFLATE_MIN_COPY = 4;
-const i64 DEFLATE_MAX_COPY = 258;
-/// A copy of this many bytes is long enough to look for no longer one.
-const i64 DEFLATE_GOOD_COPY = 32;
+/// A block has at most this many symbols, and one that is stored as it is at most this many bytes.
+const i64 DEFLATE_MOST_SYMBOLS = 65535;
+/// A block with this many symbols ends, so that the next one gets codes of its own. One with fewer goes on, since its codes take room too.
+const i64 DEFLATE_FULL_BLOCK = 16384;
+/// Input is compressed in parts of this many bytes, which know nothing of each other but the 32 KiB before them. So threads can work on
+/// several, and the result doesn't depend on whether they do.
+const i64 DEFLATE_PART_BYTES = 1048576;
 /// At how many earlier places to look for a copy, and for a better one that begins a byte later.
 const i64 DEFLATE_ATTEMPTS = 16;
 const i64 DEFLATE_LATER_ATTEMPTS = 4;
-/// About how many bits the codes of a copy take, besides those that say how far back it is.
+/// A copy of this many bytes is taken without a look for a better one that begins later.
+const i64 DEFLATE_FAIR_COPY = 8;
+/// About how many bits a copy takes, to know from how many bytes on one pays off.
 const i64 DEFLATE_COPY_BITS = 10;
 /// Where nothing is found, a copy is still looked for at every eighth byte.
 const i64 DEFLATE_MAX_STEP = 8;
-/// How a symbol is kept: a byte as it is, a copy as its distance above this many bits and its length below.
-const u32 DEFLATE_DISTANCE_SHIFT = 9;
-const u32 DEFLATE_LENGTH_MASK = 511;
+/// After each look at this many bytes the encoder decides whether copies are worth it. If they saved less than one bit in 12, as in many
+/// photos, the next bytes are taken as they are: as many at first, and twice as many each time, up to `DEFLATE_MOST_SKIPPED`.
+const i64 DEFLATE_LOOK_BYTES = 2048;
+const i64 DEFLATE_LEAST_SAVING = 12;
+const i64 DEFLATE_MOST_SKIPPED = 30720;
+/// How many bytes of a stretch are counted to know how many bits one takes.
+const i64 DEFLATE_SAMPLE = 2048;
 const i64 DEFLATE_CODE_LENGTHS = 19;
 
-/// Compresses one input. Everything it needs is allocated once, for no more than the input can use.
+/// Compresses one part of an input. Everything it needs is allocated once, for no more than the part can use.
 class DeflateEncoder {
 	private const MemoryRange<u8> input;
 	private const BitWriter out;
-	/// The last place whose first bytes have each hash, and for each place in the window the one before it with the same hash. A
-	/// place keeps its low 16 bits. One that is too old or was never written does no harm: `find` compares the bytes there.
-	private MemoryRange<u16> last;
-	private MemoryRange<u16> earlier;
-	/// The symbols of the block, and how many there are.
+	private const CopyFinder finder;
+	/// The symbols of the block, how many there are, and how often each comes.
 	private MemoryRange<u32> symbols;
 	private i64 symbolCount = 0;
-	/// About how many bits a byte of the block takes by itself, times 16.
-	private i64 byteBits = 128;
-	/// The shift that leaves of a word the first bytes, those that are hashed.
-	private u64 hashShift = 32;
-	/// How many bits the copy saves that `find` found last.
-	private i64 saved = 0;
+	private MemoryRange<u32> literalCounts = MemoryRange.allocate<u32>(INFLATE_FIXED_LITERALS);
+	private MemoryRange<u32> distanceCounts = MemoryRange.allocate<u32>(INFLATE_MAX_DISTANCES);
+	/// How many bytes to take as they are the next time when copies save too little.
+	private i64 skipped = DEFLATE_LOOK_BYTES;
 	private const PrefixEncoder literals = PrefixEncoder(INFLATE_FIXED_LITERALS);
 	private const PrefixEncoder distances = PrefixEncoder(INFLATE_MAX_DISTANCES);
-	/// The code of each length less 3, and of each distance less 1: one below 256 has its own place, and the others have one for
-	/// every 128 after those.
-	private MemoryRange<u8> lengthCodes = MemoryRange.allocate<u8>(256);
-	private MemoryRange<u8> distanceCodes = MemoryRange.allocate<u8>(512);
+	private const PrefixEncoder sample = PrefixEncoder(256);
 	/// What a block says about its codes: their lengths one after the other, and those as symbols of a code of their own, each with
 	/// the number that follows it above its lowest 8 bits.
 	private MemoryRange<u8> lengths = MemoryRange.allocate<u8>(INFLATE_FIXED_LITERALS + INFLATE_MAX_DISTANCES);
@@ -60,217 +52,188 @@ class DeflateEncoder {
 	private i64 runCount = 0;
 	private const PrefixEncoder lengthCode = PrefixEncoder(DEFLATE_CODE_LENGTHS);
 
+	/// For `input`, whose first bytes can be ones that the reader has already.
 	DeflateEncoder(const MemoryRange<u8> input) {
 		self.input = input;
 		self.out = BitWriter(input.length / 2 + 64);
-		i64 places = 256;
-		while (places < input.length && places < INFLATE_WINDOW_BYTES) {
-			places *= 2;
-		}
-		self.last = MemoryRange.allocate<u16>(places);
-		self.earlier = MemoryRange.allocate<u16>(places);
-		self.symbols = MemoryRange.allocate<u32>(Math.min(input.length, DEFLATE_BLOCK_BYTES));
-		for (i64 code = 0; code < LENGTHS.length; code += 1) {
-			i64 first = LENGTHS[code].base - LENGTHS[0].base;
-			self.lengthCodes.fillRange(u8(code), first, Math.min(1 << LENGTHS[code].extra, self.lengthCodes.length - first));
-		}
-		for (i64 code = 0; code < DISTANCES.length; code += 1) {
-			i64 first = DISTANCES[code].base - 1;
-			i64 count = 1 << DISTANCES[code].extra;
-			if (first < 256) {
-				self.distanceCodes.fillRange(u8(code), first, count);
-			} else {
-				self.distanceCodes.fillRange(u8(code), 256 + (first >> 7), count >> 7);
-			}
-		}
+		self.finder = CopyFinder(input);
+		self.symbols = MemoryRange.allocate<u32>(Math.min(input.length, DEFLATE_MOST_SYMBOLS));
 	}
 
-	MemoryRange<u8> encode() {
-		i64 at = 0;
-		while (true) {
-			i64 end = Math.min(self.input.length, at + DEFLATE_BLOCK_BYTES);
-			bool isLast = end == self.input.length;
-			self.gather(at, end);
-			self.writeBlock(self.input.subrange(at, end - at), isLast);
-			if (isLast) {
-				return self.out.finishLSB();
+	/// The input from `begin` on, compressed. If more parts follow, this one ends with a whole byte, so that the next one can begin.
+	@exclusive MemoryRange<u8> encodeFrom(i64 begin, bool isLast) {
+		self.finder.remember(0, begin);
+		i64 at = begin;
+		bool isFirst = true;
+		while (isFirst || at < self.input.length) {
+			i64 start = at;
+			self.symbolCount = 0;
+			self.literalCounts.fill(0);
+			self.distanceCounts.fill(0);
+			self.literalCounts[INFLATE_END_OF_BLOCK] = 1;
+			while (at < self.input.length && self.symbolCount < DEFLATE_FULL_BLOCK) {
+				i64 end = Math.min(self.input.length, at + DEFLATE_MOST_SYMBOLS - self.symbolCount);
+				self.learn(at, end, isFirst);
+				isFirst = false;
+				at = self.gather(at, end);
 			}
-			at = end;
+			isFirst = false;
+			self.writeBlock(self.input.subrange(start, at - start), isLast && at == self.input.length);
+		}
+		if (!isLast) {
+			self.writeStored(MemoryRange.allocate<u8>(0), false);
 		}
 		return self.out.finishLSB();
 	}
 
-	@inline private i64 distanceCode(i64 distance) {
-		i64 from = distance - 1;
-		return i64(self.distanceCodes[(from < 256 ? from : 256 + (from >> 7)) & 511]);
-	}
-
-	@inline private static i64 hashOf(u64 word, u64 shift) {
-		return i64(((word << shift) * 0x9E3779B97F4A7C15) >> 49);
-	}
-
-	/// Sets `byteBits` for the block from `begin` to `end`.
-	private void measureBytes(i64 begin, i64 end) {
-		MemoryRange<u32> counts = self.literals.counts;
+	/// Works out how many bits each symbol will take about, before the bytes from `begin` to `end` are looked at.
+	private void learn(i64 begin, i64 end, bool isFirst) {
+		CopyFinder finder = self.finder;
+		MemoryRange<u32> counts = self.sample.counts;
 		counts.fill(0);
 		const MemoryRange<u8> input = self.input;
-		// Some thousands of them are enough, with an odd step, so that they come from each byte of a pixel.
-		i64 step = (end - begin) / 8192 | 1;
+		// An odd step, so that they come from each byte of a pixel.
+		i64 step = (end - begin) / DEFLATE_SAMPLE | 1;
 		i64 count = 0;
 		for (i64 at = begin; at < end; at += step) {
 			counts[i64(input[at])] += 1;
 			count += 1;
 		}
-		self.literals.choose(PREFIX_CODE_MAX_LENGTH);
-		self.byteBits = count > 0 ? self.literals.bitCount() * 16 / count : 16;
+		self.sample.choose(PREFIX_CODE_MAX_LENGTH);
+		i64 average = count > 0 ? Math.max(1, self.sample.bitCount() * 16 / count) : 128;
+		// Where bytes take few bits, as the small differences in a picture do, a short copy takes more than its bytes.
+		finder.useHashOf(Math.clamp(DEFLATE_COPY_BITS * 16 / average + 2, DEFLATE_MIN_COPY, INFLATE_WORD_BYTES), begin);
+		if (isFirst) {
+			finder.averageBits = average;
+			self.learnBytes(self.sample.lengths);
+			return;
+		}
+		// The codes for what the block has so far, or those of the block before, which are still here.
+		if (self.symbolCount > 0) {
+			self.chooseCodes();
+		}
+		self.learnBytes(self.literals.lengths);
+		i64 bits = 0;
+		count = 0;
+		for (i64 value = 0; value < 256; value += 1) {
+			bits += i64(self.literals.counts[value]) * i64(self.literals.lengths[value]);
+			count += i64(self.literals.counts[value]);
+		}
+		finder.averageBits = count > 0 ? bits * 16 / count : average;
+		for (i64 code = 0; code < LENGTHS.length; code += 1) {
+			i64 length = i64(self.literals.lengths[INFLATE_FIRST_LENGTH + code]);
+			finder.lengthBits[code] = u8((length == 0 ? DEFLATE_NEW_BITS : length) + LENGTHS[code].extra);
+		}
+		for (i64 code = 0; code < DISTANCES.length; code += 1) {
+			i64 length = i64(self.distances.lengths[code]);
+			finder.distanceBits[code] = u8((length == 0 ? DEFLATE_NEW_BITS : length) + DISTANCES[code].extra);
+		}
 	}
 
-	/// Fills `symbols` for the block from `begin` to `end`, and counts them.
-	private void gather(i64 begin, i64 end) {
-		self.measureBytes(begin, end);
-		// Where bytes take few bits, as the small differences in a picture do, a short copy takes more than its bytes.
-		i64 shortest = DEFLATE_COPY_BITS * 16 / self.byteBits + 1;
-		i64 hashed = Math.clamp(shortest + 1, DEFLATE_MIN_COPY, INFLATE_WORD_BYTES);
-		u64 shift = u64(8 * (INFLATE_WORD_BYTES - hashed));
-		if (self.hashShift != shift) {
-			// The window has the hashes of the block before.
-			self.hashShift = shift;
-			self.remember(Math.max(begin - INFLATE_WINDOW_BYTES, 0), begin);
+	private void learnBytes(const MemoryRange<u8> lengths) {
+		for (i64 value = 0; value < 256; value += 1) {
+			self.finder.byteBits[value] = lengths[value] == 0 ? u8(DEFLATE_NEW_BITS) : lengths[value];
 		}
-		MemoryRange<u32> literalCounts = self.literals.counts;
-		MemoryRange<u32> distanceCounts = self.distances.counts;
+	}
+
+	/// Chooses the codes for the symbols that the block has.
+	private void chooseCodes() {
+		self.literals.counts.copyRange(0, self.literalCounts, 0, self.literalCounts.length);
+		self.distances.counts.copyRange(0, self.distanceCounts, 0, self.distanceCounts.length);
+		self.literals.choose(PREFIX_CODE_MAX_LENGTH);
+		self.distances.choose(PREFIX_CODE_MAX_LENGTH);
+	}
+
+	/// Adds the symbols for the bytes from `begin` to `end`, or a bit further if the last copy is longer, and returns where they end.
+	private i64 gather(i64 begin, i64 end) {
+		CopyFinder finder = self.finder;
+		MemoryRange<u32> literalCounts = self.literalCounts;
+		MemoryRange<u32> distanceCounts = self.distanceCounts;
 		MemoryRange<u32> symbols = self.symbols;
 		const MemoryRange<u8> input = self.input;
-		literalCounts.fill(0);
-		distanceCounts.fill(0);
-		literalCounts[INFLATE_END_OF_BLOCK] = 1;
-		i64 count = 0;
+		i64 count = self.symbolCount;
 		i64 at = begin;
 		i64 copied = begin;
+		i64 lookEnd = begin + DEFLATE_LOOK_BYTES;
+		i64 won = 0;
 		while (at < end) {
-			self.saved = 0;
-			u32 copy = self.find(at, end, Math.max(shortest, DEFLATE_MIN_COPY) - 1, DEFLATE_ATTEMPTS);
 			i64 start = at;
-			i64 tried = at + 1;
-			// A copy from the next byte on may save more.
-			while (copy != 0 && i64(copy & DEFLATE_LENGTH_MASK) < DEFLATE_GOOD_COPY && tried < end) {
-				u32 later = self.find(tried, end, i64(copy & DEFLATE_LENGTH_MASK), DEFLATE_LATER_ATTEMPTS);
-				tried += 1;
-				if (later == 0) {
-					break;
+			u32 copy = 0;
+			if (at >= lookEnd) {
+				if (won * 16 * DEFLATE_LEAST_SAVING < DEFLATE_LOOK_BYTES * finder.averageBits) {
+					start = finder.skip(at, Math.min(end, at + self.skipped));
+					self.skipped = Math.min(self.skipped * 2, DEFLATE_MOST_SKIPPED);
+				} else {
+					self.skipped = Math.max(self.skipped / 4, DEFLATE_LOOK_BYTES);
 				}
-				copy = later;
-				start += 1;
-			}
-			if (copy == 0) {
-				// Where nothing was found for long, look at fewer places.
-				start = Math.min(end, at + Math.min(1 + ((at - copied) >> 8), DEFLATE_MAX_STEP));
-				self.remember(tried, start);
+				won = 0;
+				lookEnd = start + DEFLATE_LOOK_BYTES;
+				copied = start;
+			} else {
+				finder.saved = 0;
+				copy = finder.find(at, DEFLATE_MIN_COPY - 1, DEFLATE_ATTEMPTS);
+				i64 tried = at + 1;
+				// A copy from the next byte on may save more.
+				while (copy != 0 && i64(copy & DEFLATE_LENGTH_MASK) < DEFLATE_FAIR_COPY && tried < end) {
+					u32 later = finder.find(tried, i64(copy & DEFLATE_LENGTH_MASK), DEFLATE_LATER_ATTEMPTS);
+					tried += 1;
+					if (later == 0) {
+						break;
+					}
+					copy = later;
+					start += 1;
+				}
+				if (copy == 0) {
+					// Where nothing was found for long, look at fewer places.
+					start = Math.min(end, at + Math.min(1 + ((at - copied) >> 8), DEFLATE_MAX_STEP));
+					finder.remember(tried, start);
+				} else {
+					won += finder.saved;
+					finder.repeated = i64(copy >> DEFLATE_DISTANCE_SHIFT);
+					copied = start + i64(copy & DEFLATE_LENGTH_MASK);
+					// All places in a run have the same bytes, so the last ones are enough.
+					bool isRun = i64(copy >> DEFLATE_DISTANCE_SHIFT) < INFLATE_WORD_BYTES;
+					finder.remember(isRun ? Math.max(tried, copied - 2 * INFLATE_WORD_BYTES) : tried, copied);
+				}
 			}
 			for (; at < start; at += 1) {
 				literalCounts[i64(input[at])] += 1;
 				symbols[count] = u32(input[at]);
 				count += 1;
 			}
-			if (copy == 0) {
-				continue;
+			if (copy != 0) {
+				i64 length = i64(copy & DEFLATE_LENGTH_MASK);
+				literalCounts[INFLATE_FIRST_LENGTH + finder.lengthCode(length)] += 1;
+				distanceCounts[finder.distanceCode(i64(copy >> DEFLATE_DISTANCE_SHIFT))] += 1;
+				symbols[count] = copy;
+				count += 1;
+				at += length;
 			}
-			i64 length = i64(copy & DEFLATE_LENGTH_MASK);
-			literalCounts[INFLATE_FIRST_LENGTH + i64(self.lengthCodes[length - 3])] += 1;
-			distanceCounts[self.distanceCode(i64(copy >> DEFLATE_DISTANCE_SHIFT))] += 1;
-			symbols[count] = copy;
-			count += 1;
-			at += length;
-			copied = at;
-			self.remember(tried, at);
 		}
 		self.symbolCount = count;
+		return at;
 	}
 
-	/// Keeps the places from `begin` to `end` for `find`.
-	private void remember(i64 begin, i64 end) {
-		const MemoryRange<u8> input = self.input;
-		MemoryRange<u16> last = self.last;
-		MemoryRange<u16> earlier = self.earlier;
-		i64 count = last.length;
-		if (count < 1 || earlier.length != count) {
-			return;
-		}
-		u64 shift = self.hashShift;
-		i64 stop = Math.min(end, input.length - INFLATE_WORD_BYTES + 1);
-		for (i64 at = begin; at < stop; at += 1) {
-			i64 hash = DeflateEncoder.hashOf(Bytes.readU64LE(input, at), shift) & (count - 1);
-			earlier[at & (count - 1)] = last[hash];
-			last[hash] = u16(at & 65535);
-		}
-	}
-
-	/// The copy for the bytes from `at` on that saves the most bits, as a symbol, or 0 if none has more than `least` bytes and saves
-	/// more than `saved`. It keeps `at` for the next ones.
-	private u32 find(i64 at, i64 end, i64 least, i64 attempts) {
-		const MemoryRange<u8> input = self.input;
-		MemoryRange<u16> last = self.last;
-		MemoryRange<u16> earlier = self.earlier;
-		i64 count = last.length;
-		if (count < 1 || earlier.length != count || at > input.length - INFLATE_WORD_BYTES) {
-			return 0;
-		}
-		i64 hash = DeflateEncoder.hashOf(Bytes.readU64LE(input, at), self.hashShift) & (count - 1);
-		u16 place = last[hash];
-		earlier[at & (count - 1)] = place;
-		last[hash] = u16(at & 65535);
-		i64 longest = Math.min(end - at, DEFLATE_MAX_COPY);
-		i64 best = least;
-		if (best >= longest) {
-			return 0;
-		}
-		// A longer copy ends in these four bytes.
-		u32 ending = Bytes.readU32LE(input, at + best - 3);
-		i64 farthest = Math.min(at, INFLATE_WINDOW_BYTES);
-		i64 distance = 0;
-		u32 found = 0;
-		for (i64 attempt = 0; attempt < attempts; attempt += 1) {
-			i64 next = (at - i64(place)) & 65535;
-			if (next <= distance || next > farthest) {
-				break;
+	/// Writes `bytes` as they are.
+	private void writeStored(const MemoryRange<u8> bytes, bool isLast) {
+		i64 at = 0;
+		while (true) {
+			i64 count = Math.min(bytes.length - at, DEFLATE_MOST_SYMBOLS);
+			// A stored block begins at a whole byte, and then has its length twice.
+			self.out.writeBitsLSB(isLast && at + count == bytes.length ? 1 : 0, 3);
+			self.out.alignLSB();
+			self.out.writeBitsLSB(u64(count) | (u64(~count & 0xFFFF) << 16), 32);
+			self.out.writeAlignedBytes(bytes.subrange(at, count));
+			at += count;
+			if (at == bytes.length) {
+				return;
 			}
-			distance = next;
-			if (Bytes.readU32LE(input, at - distance + best - 3) == ending) {
-				i64 length = DeflateEncoder.sameBytes(input, at - distance, at, longest);
-				i64 saved = ((length * self.byteBits) >> 4) - DEFLATE_COPY_BITS - DISTANCES[self.distanceCode(distance)].extra;
-				if (length > best && saved > self.saved) {
-					best = length;
-					self.saved = saved;
-					found = (u32(distance) << DEFLATE_DISTANCE_SHIFT) | u32(length);
-					if (length >= DEFLATE_GOOD_COPY || length == longest) {
-						break;
-					}
-					ending = Bytes.readU32LE(input, at + best - 3);
-				}
-			}
-			place = earlier[i64(place) & (count - 1)];
 		}
-		return found;
-	}
-
-	/// How many bytes are the same from `one` on as from `other` on, up to `most`.
-	@inline private static i64 sameBytes(const MemoryRange<u8> input, i64 one, i64 other, i64 most) {
-		i64 same = 0;
-		while (same <= most - INFLATE_WORD_BYTES) {
-			u64 differ = Bytes.readU64LE(input, one + same) ^ Bytes.readU64LE(input, other + same);
-			if (differ != 0) {
-				return same + (Bits.ctz64(differ) >> 3);
-			}
-			same += INFLATE_WORD_BYTES;
-		}
-		while (same < most && input[one + same] == input[other + same]) {
-			same += 1;
-		}
-		return same;
 	}
 
 	/// Writes the symbols of a block with the codes that take the fewest bits, or `bytes` as they are if that takes no more.
 	private void writeBlock(const MemoryRange<u8> bytes, bool isLast) {
+		self.chooseCodes();
 		i64 extra = 0;
 		for (i64 code = 0; code < LENGTHS.length; code += 1) {
 			extra += i64(self.literals.counts[INFLATE_FIRST_LENGTH + code]) * LENGTHS[code].extra;
@@ -278,8 +241,6 @@ class DeflateEncoder {
 		for (i64 code = 0; code < DISTANCES.length; code += 1) {
 			extra += i64(self.distances.counts[code]) * DISTANCES[code].extra;
 		}
-		self.literals.choose(PREFIX_CODE_MAX_LENGTH);
-		self.distances.choose(PREFIX_CODE_MAX_LENGTH);
 		i64 own = self.describeCodes() + self.literals.bitCount() + self.distances.bitCount() + extra;
 		i64 fixed = extra;
 		for (i64 symbol = 0; symbol < INFLATE_FIXED_LITERALS; symbol += 1) {
@@ -288,15 +249,12 @@ class DeflateEncoder {
 		for count in self.distances.counts {
 			fixed += i64(count) * INFLATE_FIXED_DISTANCE_BITS;
 		}
-		u64 lastBit = isLast ? 1 : 0;
-		// A stored block begins at a whole byte, and then has its length twice.
-		if (39 + bytes.length * 8 <= Math.min(own, fixed)) {
-			self.out.writeBitsLSB(lastBit, 3);
-			self.out.alignLSB();
-			self.out.writeBitsLSB(u64(bytes.length) | (u64(~bytes.length & 0xFFFF) << 16), 32);
-			self.out.writeAlignedBytes(bytes);
+		i64 pieces = bytes.length / DEFLATE_MOST_SYMBOLS + 1;
+		if (39 * pieces + bytes.length * 8 <= Math.min(own, fixed)) {
+			self.writeStored(bytes, isLast);
 			return;
 		}
+		u64 lastBit = isLast ? 1 : 0;
 		if (fixed <= own) {
 			self.out.writeBitsLSB(lastBit | 2, 3);
 			for (i64 symbol = 0; symbol < INFLATE_FIXED_LITERALS; symbol += 1) {
@@ -414,13 +372,13 @@ class DeflateEncoder {
 				ready += i64(code & 15);
 				continue;
 			}
-			i64 index = i64(self.lengthCodes[length - 3]);
+			i64 index = self.finder.lengthCode(length);
 			u32 code = literals[INFLATE_FIRST_LENGTH + index];
 			bits |= u64(code >> 4) << u64(ready);
 			ready += i64(code & 15);
 			bits |= u64(length - LENGTHS[index].base) << u64(ready);
 			ready += LENGTHS[index].extra;
-			index = self.distanceCode(distance);
+			index = self.finder.distanceCode(distance);
 			code = distances[index];
 			bits |= u64(code >> 4) << u64(ready);
 			ready += i64(code & 15);

@@ -1,0 +1,61 @@
+//! Progress: how far long work has come, and whether anybody still needs it.
+//! ```btrc
+//! import Library.Core.Concurrency.Progress;
+//!
+//! @send i64 sumTo(i64 count, Progress progress) {
+//! 	i64 sum = 0;
+//! 	for (i64 i = 0; i < count; i += 1) {
+//! 		progress.report(f64(i) / f64(count));
+//! 		sum += i;
+//! 	}
+//! 	return sum;
+//! }
+//!
+//! void main() {
+//! 	Progress progress = Progress((f64 share) => { Console.print(f"{share * 100.0} %"); });
+//! 	i64 sum = sumTo(2, progress);
+//! 	// => 0 %
+//! 	// => 50 %
+//! 	Console.print(sum); // => 1
+//! 	progress.cancel();
+//! 	try {
+//! 		sumTo(2, progress);
+//! 	} catch (CanceledError error) {
+//! 		Console.print(error.message()); // => canceled
+//! 	}
+//! }
+//! ```
+//!
+//! `Run.startWithProgress` and `Background.runWithProgress` give their work one of these, and `Run.progress` is what a window shows of it.
+
+import Library.Core.Concurrency.Atomic;
+import Library.Core.Error;
+import Library.Core.Math;
+
+/// Work that takes long reports here how much of it is done. Whoever started it hears of that, and can cancel it.
+public class Progress {
+	private const @send Function<void(f64)> changed;
+	private const Atomic<bool> canceled = Atomic<bool>(false);
+
+	/// `changed` gets the share that is done, on the thread that reports it.
+	@send public Progress(@send Function<void(f64)> changed) {
+		self.changed = changed;
+	}
+
+	/// Whether nobody needs the work any more.
+	@noThrow @realtime @send public bool isCanceled { get => self.canceled.get(MemoryOrder.Relaxed); }
+
+	/// Lets the work end at its next `report`.
+	@noThrow @realtime @send public void cancel() {
+		self.canceled.set(true, MemoryOrder.Relaxed);
+	}
+
+	/// Says how much of the work is done, from 0 to 1. Throws a `CanceledError` if nobody needs the work any more, which ends it. So work
+	/// calls this after each piece of it, about every 10 ms.
+	@send public void report(f64 share) {
+		if (self.isCanceled) {
+			throw CanceledError();
+		}
+		self.changed(Math.clamp(share, 0.0, 1.0));
+	}
+}

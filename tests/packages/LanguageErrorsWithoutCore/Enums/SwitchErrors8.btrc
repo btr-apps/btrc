@@ -1,0 +1,16 @@
+//! Moved from test_enums.Enums.
+
+const i64 LIMIT = 10;
+
+enum Quality { Draft, Full }
+
+enum Other { One, Two }
+
+enum Edit { Trim(f64 start, f64 end), Reverse }
+
+/// Integer switch missing default.
+void switchErrors8() {
+	switch (i64(1)) { // 2: error E0135: 'switch' on i64 needs a default
+		case 1: Console.print(i64(1));
+	}
+}
