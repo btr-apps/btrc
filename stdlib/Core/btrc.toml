@@ -11,4 +11,7 @@ modules = [
 	{ module = "Library.Core.Errors.HostErrors", os = ["macos", "ios", "ipados"], file = "Errors/HostErrorsApple.btrc" },
 	{ module = "Library.Core.Errors.HostErrors", os = ["windows"], file = "Errors/HostErrorsWindows.btrc" },
 	{ module = "Library.Core.Errors.HostErrors", os = ["web"], file = "Errors/HostErrorsWeb.btrc" },
+	{ os = ["linux", "web"], modules = ["Heap.btrc", "Memory/HeapChunks.btrc", "Memory/HeapUnit.btrc", "Memory/ThreadHeap.btrc"] },
+	{ module = "Library.Core.Memory.HeapPages", os = ["linux"], file = "Memory/HeapPagesLinux.btrc" },
+	{ module = "Library.Core.Memory.HeapPages", os = ["web"], file = "Memory/HeapPagesWeb.btrc" },
 ]

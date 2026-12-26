@@ -72,7 +72,7 @@ public class AppKitBackend implements IUIBackend, IFrameCapture {
 		ensureFlippedViewClass();
 		self.themeMode = theme;
 		self.systemMode = systemTheme();
-		self.colors = AppKitColors(appearanceForTheme(theme), theme);
+		self.colors = AppKitColors(appearanceFor(theme), theme);
 		self.runLoopDefaultModeStr = makeAppKitString("kCFRunLoopDefaultMode");
 		self.labelTexts.backend = self;
 	}
