@@ -286,6 +286,7 @@ public class RSAPrivateKey {
 
 	/// Creates an RSA private key with PKCS#1 CRT parameters. Ones that don't fit the key aren't used: it then signs with `d` alone.
 	@dataIndependentTiming public static RSAPrivateKey fromCRT(BigInt n, BigInt e, BigInt d, BigInt p, BigInt q, BigInt dP, BigInt dQ, BigInt qInv) {
+		validateRSAModulusAndExponent(n, e);
 		RSAPrimes? primes = RSAPrimes.of(n, p, q, dP, dQ, qInv);
 		return primes == null ? RSAPrivateKey(n, e, d) : RSAPrivateKeyOfPrimes(n, e, d, primes);
 	}
