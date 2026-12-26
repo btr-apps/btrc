@@ -23,3 +23,29 @@ namespace WebStorage {
   Storage? localStorage();
   Storage? sessionStorage();
 };
+
+// A canvas in memory (https://html.spec.whatwg.org/multipage/canvas.html). Unlike an element of the page, a thread beside it can have one too.
+// `ImageData.data` is an array of bytes, which a program takes as the bytes of a text.
+interface OffscreenCanvas {
+  constructor(unsigned long width, unsigned long height);
+  OffscreenCanvasRenderingContext2D? getContext(DOMString kind);
+};
+
+interface OffscreenCanvasRenderingContext2D {
+  attribute DOMString font;
+  undefined fillText(DOMString text, double x, double y);
+  TextMetrics measureText(DOMString text);
+  ImageData getImageData(long x, long y, long width, long height);
+};
+
+interface TextMetrics {
+  readonly attribute double width;
+  readonly attribute double actualBoundingBoxLeft;
+  readonly attribute double actualBoundingBoxRight;
+  readonly attribute double actualBoundingBoxAscent;
+  readonly attribute double actualBoundingBoxDescent;
+};
+
+interface ImageData {
+  readonly attribute ByteString data;
+};

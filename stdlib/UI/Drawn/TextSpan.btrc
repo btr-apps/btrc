@@ -1,0 +1,52 @@
+//! TextSpan: a piece of a text, and the numbers by which the systems know its places.
+
+/// The letters of a text from the byte `start` up to the byte `end`. With both the same it's the place before the letter there.
+public struct TextSpan {
+	public const i64 start;
+	public const i64 end;
+
+	public bool isEmpty { get => self.end <= self.start; }
+
+	/// The `count` units of UTF-16 from the unit `first` of `text` on. The input methods of Apple's systems, Windows, Android and the browser count in
+	/// these. A place within a letter becomes the one after it, and one beyond the end becomes the end.
+	///
+	/// ```btrc
+	/// TextSpan span = TextSpan.ofUnits("a😀bc", 3, 1);
+	/// Console.print(f"{span.start} to {span.end}"); // => 5 to 6
+	/// ```
+	public static TextSpan ofUnits(string text, i64 first, i64 count) {
+		i64 start = byteOfUnit(text, first);
+		return TextSpan(start, count <= 0 ? start : byteOfUnit(text, first + count));
+	}
+
+	/// This span within a text of `length` bytes.
+	TextSpan within(i64 length) {
+		i64 start = Math.clamp(self.start, 0, length);
+		return TextSpan(start, Math.clamp(self.end, start, length));
+	}
+}
+
+/// How many units of UTF-16 the first `at` bytes of `text` have.
+public i64 unitsBefore(string text, i64 at) {
+	i64 units = 0;
+	for (i64 each = 0; each < Math.min(at, text.length); each += 1) {
+		units += unitsOf(text.byteAt(each));
+	}
+	return units;
+}
+
+/// Before which byte of `text` the unit `unit` of UTF-16 is.
+i64 byteOfUnit(string text, i64 unit) {
+	i64 units = 0;
+	i64 at = 0;
+	while (at < text.length && (units < unit || unitsOf(text.byteAt(at)) == 0)) {
+		units += unitsOf(text.byteAt(at));
+		at += 1;
+	}
+	return at;
+}
+
+/// How many units a character of UTF-8 has that begins with `byte`, or 0 if none begins with it.
+@inline i64 unitsOf(u8 byte) {
+	return byte >= 0xF0 ? 2 : (byte & 0xC0) == 0x80 ? 0 : 1;
+}

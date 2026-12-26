@@ -332,6 +332,7 @@ class DrawnControls {
 		self.moveSurfaces();
 		if (self.isMoved || self.parts.places.count > 0) {
 			self.isMoved = false;
+			self.rows.glyphs.begin();
 			i64 generation = self.rows.glyphs.generation;
 			self.arrange(host);
 			if (self.rows.glyphs.generation != generation) {
@@ -413,8 +414,8 @@ class DrawnControls {
 			}
 			Rect whole = Rect(0.0, 0.0, size.width, size.height);
 			Rect place = at == frame ? placeOfFocus(tree, node, size, self.appearance, part) : at == thumb ? placeOfThumb(tree, node, size, self.appearance, part) : isTile ? whole : placeOfPiece(tree, node, at, size, self.appearance, part);
-			if (isField && (at == SELECTION_PART || at == CARET_PART)) {
-				place = field == null ? Rect(0.0, 0.0, 0.0, 0.0) : at == CARET_PART ? field.caret : field.selection;
+			if (isField && at >= SELECTION_PART && at <= MARK_PART) {
+				place = field == null ? Rect(0.0, 0.0, 0.0, 0.0) : at == CARET_PART ? field.caret : at == SELECTION_PART ? field.selection : field.mark;
 				part.beat = field == null || at != CARET_PART ? 0 : field.beatAfter(0.0, self.appearance.caretBeat);
 			}
 			part.width = place.width;
