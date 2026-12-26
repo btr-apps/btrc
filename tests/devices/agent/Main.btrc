@@ -1,0 +1,122 @@
+//! Runs programs on a system that this computer reaches only through one TCP port, for tests/devices/windows.py. It stays there, because
+//! each session of ssh takes seconds and this takes milliseconds. It runs one program at a time, so several of it stay there.
+//!
+//! A connection is one run. Both ways, 8 bytes say how long the JSON after them is, and then come the bytes of the files
+//! that it lists, in that order. A size of -1 stands for a folder.
+
+import Library.Core.Bytes.{ByteReader, ByteWriter};
+import Library.Core.Data.{JSON, JSONNode};
+import Library.Core.Memory.Runtime;
+import Library.Net.{SocketAddr, TCP};
+import Library.System.{Directory, File, Path, Process};
+
+/// How long nobody has to ask for anything until this program ends.
+const i32 IDLE_MILLIS = 1800000;
+
+MemoryRange<u8> received(TCPStream from, i64 count) {
+	return count == 0 ? MemoryRange.allocate<u8>(0) : from.readExact(count);
+}
+
+/// Puts the files of a request into its folder, and returns what they hold, by name. Folders are in it with nothing.
+Map<string, MemoryRange<u8>?> unpack(TCPStream from, string folder, JSONNode files) {
+	Map<string, MemoryRange<u8>?> given = {};
+	for file in files.items {
+		string name = file["name"].text;
+		i64 size = file["size"].integer;
+		string path = Path.join(folder, name);
+		if (size < 0) {
+			Directory.createAll(path);
+			given[name] = null;
+			continue;
+		}
+		MemoryRange<u8> data = received(from, size);
+		Directory.createAll(Path.parent(path));
+		File.writeBytes(path, data);
+		given[name] = data;
+	}
+	return given;
+}
+
+/// What is in `work` now. A file that is as it was given has no bytes in the answer: `isSame` says so.
+void pack(string work, Map<string, MemoryRange<u8>?> given, Vector<JSONValue> files, Vector<MemoryRange<u8>> bytes) {
+	for each in Directory.walk(work, skipUnreadable = true) {
+		string name = Path.relativeTo(each.path, work).replace("\\", "/");
+		if (each.isDirectory) {
+			files.push(JSONValue.Object({"name": JSONValue.Text(name), "size": JSONValue.Int(-1)}));
+			continue;
+		}
+		MemoryRange<u8> data = File.readBytes(each.path);
+		MemoryRange<u8>? before = given[f"work/{name}"];
+		bool isSame = before != null && before == data;
+		files.push(JSONValue.Object({"name": JSONValue.Text(name), "size": JSONValue.Int(isSame ? 0 : data.length), "isSame": JSONValue.Bool(isSame)}));
+		if (!isSame) {
+			bytes.push(data);
+		}
+	}
+}
+
+void answer(TCPStream stream) {
+	i64 length = ByteReader(stream.readExact(8)).readI64LE();
+	JSONNode asked = JSON.read(string.fromBytes(stream.readExact(length)));
+	string folder = asked["folder"].text;
+	Directory.createAll(folder);
+	Vector<JSONValue> files = [];
+	Vector<MemoryRange<u8>> bytes = [];
+	Map<string, JSONValue> said = {};
+	try {
+		Map<string, MemoryRange<u8>?> given = unpack(stream, folder, asked["files"]);
+		MemoryRange<u8> input = received(stream, asked["input"].integer);
+		Vector<string> arguments = [];
+		for each in asked["arguments"].items {
+			arguments.push(each.text);
+		}
+		Map<string, string> variables = {};
+		for each in asked["variables"].fields {
+			variables[each.key] = each.value.text;
+		}
+		string work = Path.join(folder, "work");
+		try {
+			ProcessOutput output = Process.run(asked["program"].text, arguments, env = variables, cwd = Path.join(work, asked["place"].text), stdinData = input, timeoutMs = i32(asked["millis"].integer));
+			said["exit"] = JSONValue.Int(output.exitCode);
+			said["output"] = JSONValue.Int(output.stdoutBytes.length);
+			said["errors"] = JSONValue.Int(output.stderrBytes.length);
+			bytes.push(output.stdoutBytes);
+			bytes.push(output.stderrBytes);
+			pack(work, given, files, bytes);
+		} catch (PlatformError error) {
+			said["why"] = JSONValue.Text(error.message());
+			said["isLate"] = JSONValue.Bool(error.kind == ErrorKind.TimedOut);
+		}
+	} finally {
+		Directory.removeAll(folder);
+	}
+	said["files"] = JSONValue.Array(files);
+	string text = JSON.stringify(JSONValue.Object(said));
+	ByteWriter head = ByteWriter();
+	head.writeI64LE(text.length);
+	stream.writeAll(head.take());
+	stream.writeText(text);
+	for each in bytes {
+		stream.writeAll(each);
+	}
+}
+
+/// The argument is the file that gets the number of the port, which the system chooses.
+void main() {
+	TCPListener listener = TCPListener.bind(SocketAddr.parse("127.0.0.1:0"));
+	try {
+		File.atomicWriteText(Runtime.arg(1), f"{listener.localAddr().port}");
+		while (listener.pollAcceptable(IDLE_MILLIS)) {
+			TCPStream stream = listener.accept();
+			try {
+				answer(stream);
+			} catch (IError error) {
+				Console.printError(error.message());
+			} finally {
+				stream.close();
+			}
+		}
+	} finally {
+		listener.close();
+	}
+}
