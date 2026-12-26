@@ -128,7 +128,8 @@ class QtControls {
 			text = text || self.colors.of(Ink.Danger);
 		}
 		Color? lines = isInLine(peer.kind) ? self.colors.lineSourceOf(peer.kind) : null;
-		QPalette palette = self.colors.paletteWith([(QPaletteColorRole.Window, lines), (QPaletteColorRole.ButtonText, text), (QPaletteColorRole.Text, text), (QPaletteColorRole.WindowText, text), (QPaletteColorRole.Button, ground), (QPaletteColorRole.Base, ground)]);
+		Color? rail = peer.kind == ControlKind.Slider ? self.colors.accentOfRails() : null;
+		QPalette palette = self.colors.paletteWith([(QPaletteColorRole.Window, lines), (QPaletteColorRole.Highlight, rail), (QPaletteColorRole.Accent, rail), (QPaletteColorRole.ButtonText, text), (QPaletteColorRole.Text, text), (QPaletteColorRole.WindowText, text), (QPaletteColorRole.Button, ground), (QPaletteColorRole.Base, ground)]);
 		peer.core.setPalette(palette);
 	}
 
