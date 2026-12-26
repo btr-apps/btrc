@@ -1,4 +1,4 @@
-# The log of Android.
+# The log of Android, and the app that a program is there: its context, its activity, and what the user lets it do.
 [package]
 name = "Library.Interop.Android"
 stdlib = ["Library.Core"]
@@ -9,12 +9,37 @@ stdlib = ["Library.Core"]
 module = "Library.Interop.Android.RawNDK"
 os = ["android"]
 conventions = "posix"
-sdk-header = ["android/log.h"]
-symbols = ["__android_log_write"]
+sdk-header = ["android/log.h", "android/api-level.h"]
+symbols = ["__android_log_write", "android_get_device_api_level"]
 
 [native.bindings.overrides.__android_log_write]
 status = "none"
 
+[[native.bindings]]
+module = "Library.Interop.Android.RawAndroidApp"
+os = ["android"]
+sdk-jar = ["platforms/android-36/android.jar"]
+symbols = [
+	"android/content/Context.checkSelfPermission", "android/content/Context.getApplicationContext", "android/app/Activity.getApplication",
+	"android/app/Activity.isDestroyed", "android/app/Application.registerActivityLifecycleCallbacks",
+	"android/content/pm/PackageManager.PERMISSION_GRANTED",
+]
+
+# Android calls these on the main thread.
+[[native.bindings.delegates]]
+name = "AndroidActivityEvents"
+thread = "worker"
+protocols = ["android/app/Application$ActivityLifecycleCallbacks"]
+methods = [
+	{ name = "created", selector = "onActivityCreated" },
+	{ name = "started", selector = "onActivityStarted" },
+	{ name = "resumed", selector = "onActivityResumed" },
+	{ name = "paused", selector = "onActivityPaused" },
+	{ name = "stopped", selector = "onActivityStopped" },
+	{ name = "saved", selector = "onActivitySaveInstanceState" },
+	{ name = "destroyed", selector = "onActivityDestroyed" },
+]
+
 [[platform.modules]]
 os = ["android"]
-modules = ["AndroidLog.btrc"]
+modules = ["AndroidApp.btrc", "AndroidLog.btrc"]
