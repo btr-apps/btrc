@@ -84,7 +84,7 @@ public class Appearance {
 				Spring? spring = move.spring;
 				return spring == null || spring.bounce == 0.0 ? move : Move.on(Spring(spring.seconds, 0.0), move.delay);
 			case Change.Form, Change.Depth, Change.Focus, Change.Place, Change.Room, Change.Arrive, Change.Leave:
-				return Move.none;
+				return Move.none();
 		}
 	}
 
@@ -119,14 +119,21 @@ public class Appearance {
 		}
 		Look next = look;
 		next.ground = solid(look.ground);
-		next.over = solid(look.over);
+		Blend blend = look.over?.blend || Blend.Over;
+		// What only changes the colors behind the glass has nothing to change on a solid ground.
+		next.over = look.ground?.material != null && (blend == Blend.Luminosity || blend == Blend.Hue) ? null : solid(look.over);
 		return next;
 	}
 
 	/// `look` with the colors that `piece` has for more contrast.
 	private Look contrasted(Look look, Piece piece, Part part) {
 		ContrastLook colors = contrastLookOf(piece, part);
-		Look next = look;
+		// A theme can draw a surface with lines around it, such as a dot in a disc. All of that is the surface here.
+		f64 around = Math.max(reachOf(look.edge), reachOf(look.line));
+		Look next = look.grown(look.wider + 2.0 * around, look.higher + 2.0 * around);
+		if (around > 0.0) {
+			next.corner = look.corner.further(around);
+		}
 		Ink? ground = colors.ground;
 		Ink? line = colors.line;
 		next.ground = ground == null ? null : self.paint(ground, part);
@@ -145,8 +152,8 @@ public class Appearance {
 			next.ground = self.paint(Ink.Canvas, part).faded(CONTRAST_SHADE);
 		}
 		if (divider != null && (piece == Piece.Row || piece == Piece.Header)) {
-			// The line between two rows stays.
-			next.line = Edge(self.paint(Ink.TextPrimary, part), Math.max(divider.width, 1.0), divider.side, divider.gap, divider.span, divider.inset);
+			// The line between two rows stays, and so does the bar beside a chosen one.
+			next.line = Edge(next.text, Math.max(divider.width, 1.0), divider.side, divider.gap, divider.span, divider.inset);
 		}
 		// The line around a field says by itself that it has the focus.
 		if (part.isFocused && piece != Piece.Field && piece != Piece.SearchField) {
@@ -156,13 +163,13 @@ public class Appearance {
 		return next;
 	}
 
-	/// The line around `piece` in the color for `ink`, no thinner than the theme's `own`. A bar has it only on the side to the content.
+	/// The line around `piece` in the color for `ink`. A bar has it only on the side to the content, as the theme's `own` has.
 	private Edge outline(Edge? own, Ink ink, Piece piece, Part part) {
 		EdgeSpan span = piece == Piece.Bar ? EdgeSpan.Bottom : piece == Piece.Sidebar ? EdgeSpan.End : EdgeSpan.All;
 		if (span != EdgeSpan.All && own != null && own.span != EdgeSpan.All) {
 			span = own.span;
 		}
-		return Edge(self.paint(ink, part), Math.max(own?.width || 0.0, contrastLineOf(piece, part)), own?.side || EdgeSide.Inside, own?.gap || 0.0, span);
+		return Edge(self.paint(ink, part), contrastLineOf(piece, part), span = span);
 	}
 
 	private Paint paint(Ink ink, Part part) {
@@ -174,6 +181,11 @@ public class Appearance {
 Paint? solid(Paint? paint) {
 	Material? material = paint?.material;
 	return material == null ? paint : Paint.flat(material.solid);
+}
+
+/// How far `edge` goes beyond the surface.
+f64 reachOf(Edge? edge) {
+	return edge != null && edge.side == EdgeSide.Outside && edge.span == EdgeSpan.All ? Math.max(0.0, edge.gap + edge.width) : 0.0;
 }
 
 /// Whether `piece` is as high as a line of text and what's around it.
