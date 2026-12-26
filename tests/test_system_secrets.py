@@ -8,14 +8,22 @@ wallet of the person whose computer this is: Apple's part runs in the iOS simula
 
 from __future__ import annotations
 
+import os
+import re
+import secrets
 import shutil
 import subprocess
+import sys
 import unittest
 from pathlib import Path
 
+from btrc.build import build
 from test_build import ROOT
 from test_net_limits import LimitsTestCase
+from test_system_dbus import private_bus
 from tests import devices, real_headers
+
+import secret_service
 
 PACKAGE = ROOT / "stdlib/System/Secrets"
 PROGRAM = Path(__file__).parent / "secrets"
@@ -48,7 +56,7 @@ class Entries implements ISecretEntries {
 		return self.kept[key]?.clone();
 	}
 
-	public void write(string key, const MemoryRange<u8> bytes) {
+	public void write(string key, MemoryRange<u8> bytes) {
 		self.step();
 		self.longest = Math.max(self.longest, bytes.length);
 		self.kept[key] = bytes.clone();
@@ -196,6 +204,123 @@ class TestSecrets(LimitsTestCase):
 
     def test_on_windows(self) -> None:
         self.check("windows")
+
+
+@unittest.skipUnless(sys.platform == "linux", "the Secret Service is Linux' own")
+class TestSecretService(LimitsTestCase):
+    """Each test has a bus and a home of its own, so that no program of the person is asked for anything."""
+
+    maxDiff = None
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        super().setUpClass()
+        if not shutil.which("dbus-daemon"):
+            real_headers.not_tested("the secrets of Linux: there is no dbus-daemon here")
+            raise unittest.SkipTest("no dbus-daemon")
+        result = build(PROGRAM, cls.tmp / "store", jobs=4)
+        if result.diagnostics:
+            raise AssertionError(result.diagnostics)
+        cls.program = result.executable
+
+    def setUp(self) -> None:
+        self.home = self.tmp / self._testMethodName
+        self.home.mkdir(mode=0o700)
+        self.env = {"PATH": os.environ["PATH"], "HOME": str(self.home), "XDG_RUNTIME_DIR": str(self.home), "LC_ALL": "C.UTF-8"}
+
+    def start_bus(self) -> None:
+        _, self.env["DBUS_SESSION_BUS_ADDRESS"] = private_bus(self, self.home)
+
+    def store(self, *command: str, stdin: int | None = None, ready: str = "ready") -> subprocess.Popen:
+        """Starts a store, and returns it when it has said that it's ready."""
+        store = subprocess.Popen(command, env=self.env, stdin=stdin, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        self.addCleanup(store.stdout.close)
+        self.addCleanup(store.wait, 20)
+        self.addCleanup(store.kill)
+        self.assertEqual(store.stdout.readline().strip(), ready)
+        return store
+
+    def played(self, way: str) -> subprocess.Popen:
+        return self.store(sys.executable, "-B", secret_service.__file__, way)
+
+    def says(self, *words: str) -> str:
+        done = subprocess.run([self.program, *words], env=self.env, capture_output=True, text=True, timeout=300)
+        self.assertEqual((done.stderr, done.returncode), ("", 0))
+        return done.stdout.strip()
+
+    def test_where_there_is_no_store(self) -> None:
+        self.assertEqual(self.says("isAvailable"), "false")
+        self.assertRegex(self.says("show", "nobody"), r"^FAILED Secrets.read.*there is no desktop with a store for secrets")
+        self.start_bus()
+        self.assertEqual(self.says("isAvailable"), "false")
+        self.assertRegex(self.says("keep", "nobody", "00"), r"^FAILED Secrets.write.*the desktop has no store for secrets$")
+
+    def test_with_a_store_that_the_test_plays(self) -> None:
+        self.start_bus()
+        store = self.played("open")
+        self.assertEqual(self.says("isAvailable"), "true")
+        secret = secret_service.SECRET.hex()
+        self.assertEqual([self.says(*words) for words in (("keep", "a", secret), ("show", "a"), ("show", "b"), ("forget", "a"), ("show", "a"))],
+                         ["", secret, "null", "true", "null"])
+        self.assertEqual(self.says(), f"{CHECKS} passed")
+        store.kill()
+        self.assertEqual(set(store.stdout.read().split("\n")), {"SearchItems", "OpenSession", "ReadAlias", "CreateItem", "GetSecret", "SetSecret", "Delete", ""})
+
+    def test_a_store_that_asks_the_person(self) -> None:
+        """Its answer comes after more than a second, so that the wait goes on after the first look at the store."""
+        denied = r"^FAILED Secrets.write.*the person hasn't unlocked the store$"
+        for way, wanted in {
+            "locked": ["", "01ff", "Unlock Prompt ReadAlias"], "refused": [denied, "null", "Unlock Prompt"], "empty": ["", "01ff", "CreateCollection Prompt"],
+            "leaves": [r"^FAILED Secrets.write.*the store has ended while it asked the person$", r"^FAILED Secrets.read.*the desktop has no store", "Prompt"],
+        }.items():
+            with self.subTest(way=way):
+                self.home = self.tmp / f"{self._testMethodName}-{way}"
+                self.home.mkdir(mode=0o700)
+                self.start_bus()
+                store = self.played(way)
+                self.assertRegex(self.says("keep", "a", "01ff"), wanted[0] or "^$")
+                self.assertRegex(self.says("show", "a"), wanted[1])
+                store.kill()
+                self.assertLessEqual(set(wanted[2].split()), set(store.stdout.read().split()))
+
+    def test_a_store_that_gives_something_else(self) -> None:
+        """An entry that another program replaces all the time is found again, and a wrong text or a weak key is an error."""
+        for way, kept, shown in (("replaced", "^$", "^01ff$"), ("damaged", "^$", r"^FAILED .*a secret that can't be decrypted$"),
+                                 *((f"weak={key}", r"^FAILED .*a key that can't be one$", "^null$") for key in (0, 1, -1))):
+            with self.subTest(way=way):
+                self.home = self.tmp / f"{self._testMethodName}-{way}"
+                self.home.mkdir(mode=0o700)
+                self.start_bus()
+                self.played(way)
+                self.assertRegex(self.says("keep", "a", "01ff"), kept)
+                self.assertRegex(self.says("show", "a"), shown)
+
+    def test_with_the_store_of_gnome(self) -> None:
+        """GNOME Keyring writes its files in the home of the test. What it has kept is there again when it has started again."""
+        keyring = os.environ.get("BTRC_KEYRING")
+        if not keyring:
+            self.skipTest(real_headers.not_tested("the store of GNOME: BTRC_KEYRING doesn't name it"))
+        self.start_bus()
+        password, secret = secrets.token_hex(16), secrets.token_hex(3000)
+        for turn in range(2):
+            store = subprocess.Popen([keyring, "--foreground", "--unlock", "--components=secrets"], env=self.env, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                                     stderr=(log := (self.home / f"log{turn}").open("w")), text=True)
+            log.close()
+            self.addCleanup(store.wait, 20)
+            self.addCleanup(store.kill)
+            store.stdin.write(password)
+            store.stdin.close()
+            self.wait_until(lambda: self.says("isAvailable") == "true")
+            if turn == 0:
+                self.assertEqual(self.says("keep", "a", secret), "")
+                self.assertEqual(self.says(), f"{CHECKS} passed")
+            self.assertEqual(self.says("show", "a"), secret)
+            store.terminate()
+            store.wait(20)
+        files = [path for path in self.home.rglob("*.keyring")]
+        self.assertTrue(files)
+        for path in files:
+            self.assertNotIn(bytes.fromhex(secret)[:32], path.read_bytes())
 
 
 if __name__ == "__main__":
