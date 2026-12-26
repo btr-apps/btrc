@@ -31,19 +31,15 @@ const i64 D3D12_CPU_HEAP_PART = 4;
 class D3D12Heaps implements IGPUBlockSource {
 	ID3D12Device device;
 	Vector<ID3D12Heap?> heaps;
-	// Where the part of each heap starts that no resource has had. It has zeros, as every new heap does.
-	Vector<i64> unused;
 
 	D3D12Heaps(ID3D12Device device) {
 		self.device = device;
 		self.heaps = Vector<ID3D12Heap?>();
-		self.unused = Vector<i64>();
 	}
 
 	public bool openBlock(i32 block, i32 kind, i64 bytes) {
 		i64 count = Math.max(self.heaps.length, i64(block) + 1);
 		self.heaps.resize(count, null);
-		self.unused.resize(count, 0);
 		D3D12_HEAP_DESC desc = D3D12_HEAP_DESC();
 		desc.SizeInBytes = u64(bytes);
 		desc.Properties.Type = d3d12HeapOf(kind);
@@ -56,7 +52,6 @@ class D3D12Heaps implements IGPUBlockSource {
 			}
 			return false;
 		}
-		self.unused[i64(block)] = 0;
 		return true;
 	}
 
@@ -66,12 +61,6 @@ class D3D12Heaps implements IGPUBlockSource {
 		} catch (IError ignored) {}
 	}
 
-	/// Notes that a resource has these bytes of a heap now. Returns whether none had any of them before.
-	bool use(i32 block, i64 offset, i64 size) {
-		i64 from = self.unused[i64(block)];
-		self.unused[i64(block)] = Math.max(from, offset + size);
-		return offset >= from;
-	}
 }
 
 /// A resource in its place. Both are given back when nothing holds this any more, so whatever the GPU still uses has to
@@ -80,14 +69,11 @@ class D3D12Placed {
 	ID3D12Resource? resource;
 	GPUPlacement place;
 	D3D12Memory memory;
-	// Whether it has only zeros at first. Otherwise it has what a resource before it left there.
-	bool isZero;
 
-	D3D12Placed(ID3D12Resource resource, GPUPlacement place, D3D12Memory memory, bool isZero) {
+	D3D12Placed(ID3D12Resource resource, GPUPlacement place, D3D12Memory memory) {
 		self.resource = resource;
 		self.place = place;
 		self.memory = memory;
-		self.isZero = isZero;
 	}
 
 	~D3D12Placed() {
@@ -127,15 +113,15 @@ class D3D12Memory {
 	}
 
 	/// Makes a buffer of `byteLength` bytes, whose first state is `state`.
-	D3D12Placed makeBuffer(D3D12_RESOURCE_DESC desc, i32 heap, i64 byteLength, i32 state, bool alone = false) {
+	D3D12Placed makeBuffer(D3D12_RESOURCE_DESC desc, i32 heap, i64 byteLength, i32 state) {
 		// Direct3D gives every buffer whole pieces of 64 KB.
-		return self.make(desc, d3d12BufferKind(heap), Math.alignUp(byteLength, D3D12_PLACE_BYTES), D3D12_PLACE_BYTES, state, alone);
+		return self.make(desc, d3d12BufferKind(heap), Math.alignUp(byteLength, D3D12_PLACE_BYTES), D3D12_PLACE_BYTES, state, false);
 	}
 
 	/// Makes a texture in the common state. A `small` one can start at any multiple of 4 KB, if the device agrees. One
-	/// that is a `target`, which passes draw to, has memory of its own.
-	D3D12Placed makeTexture(D3D12_RESOURCE_DESC texture, bool small, bool target) {
-		bool close = small && !target;
+	/// that passes draw to has memory of its own, and `clear` says what they clear it to most of the time.
+	D3D12Placed makeTexture(D3D12_RESOURCE_DESC texture, bool small, D3D12_CLEAR_VALUE? clear) {
+		bool close = small && clear == null;
 		D3D12_RESOURCE_DESC desc = texture;
 		desc.Alignment = close ? u64(D3D12_SMALL_PLACE_BYTES) : 0;
 		D3D12_RESOURCE_ALLOCATION_INFO needs = ID3D12Device_GetResourceAllocationInfo(self.device, 0, 1, desc);
@@ -143,10 +129,10 @@ class D3D12Memory {
 			desc.Alignment = 0;
 			needs = ID3D12Device_GetResourceAllocationInfo(self.device, 0, 1, desc);
 		}
-		return self.make(desc, D3D12_KIND_TEXTURES, i64(needs.SizeInBytes), i64(needs.Alignment), D3D12_RESOURCE_STATE_COMMON, target);
+		return self.make(desc, D3D12_KIND_TEXTURES, i64(needs.SizeInBytes), i64(needs.Alignment), D3D12_RESOURCE_STATE_COMMON, clear != null, clear);
 	}
 
-	private D3D12Placed make(D3D12_RESOURCE_DESC desc, i32 kind, i64 size, i64 alignment, i32 state, bool alone) {
+	private D3D12Placed make(D3D12_RESOURCE_DESC desc, i32 kind, i64 size, i64 alignment, i32 state, bool alone, D3D12_CLEAR_VALUE? clear = null) {
 		GPUPlacement? at = self.allocator.allocate(kind, size, alignment, GPUMemoryTiling.Linear, alone);
 		if (at == null) {
 			throw self.isFull(size);
@@ -155,14 +141,14 @@ class D3D12Memory {
 			if (at.isAlone) {
 				D3D12_HEAP_PROPERTIES own = D3D12_HEAP_PROPERTIES();
 				own.Type = d3d12HeapOf(kind);
-				return D3D12Placed(ID3D12Device_CreateCommittedResource(self.device, own, 0, desc, state, IID_ID3D12Resource), at, self, true);
+				return D3D12Placed(ID3D12Device_CreateCommittedResource(self.device, own, 0, desc, state, clear, IID_ID3D12Resource), at, self);
 			}
 			ID3D12Heap? heap = self.heaps.heaps[i64(at.block)];
 			if (heap == null) {
 				throw StateError("a Direct3D 12 heap is closed");
 			}
-			ID3D12Resource made = ID3D12Device_CreatePlacedResource(self.device, heap, u64(at.offset), desc, state, IID_ID3D12Resource);
-			return D3D12Placed(made, at, self, self.heaps.use(at.block, at.offset, at.size));
+			ID3D12Resource made = ID3D12Device_CreatePlacedResource(self.device, heap, u64(at.offset), desc, state, clear, IID_ID3D12Resource);
+			return D3D12Placed(made, at, self);
 		} catch (PlatformError err) {
 			self.allocator.free(at);
 			if (err.code == E_OUTOFMEMORY) {

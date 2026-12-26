@@ -1,0 +1,20 @@
+//! Moved from test_enums.Enums.
+
+import LanguageTests.Enums.ASwitchOverAStringWithConstants.Names;
+import Library.Testing.Test;
+
+const string GIF = "image/gif";
+
+i64 kindOf(string name) {
+	switch (name) {
+		case PNG, GIF: return 1;
+		case "text/plain", "text": return 2;
+		case CAFE: return 3;
+		default: return 0;
+	}
+}
+
+@test void aSwitchOverAStringWithConstants() {
+	Test.prints(["1 1 2 2 3 0"]);
+	Console.print(f"{kindOf("image/png")} {kindOf(GIF)} {kindOf("text/plain")} {kindOf("text")} {kindOf("café")} {kindOf("PNG")}");
+}
