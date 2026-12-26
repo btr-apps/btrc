@@ -145,7 +145,7 @@
 "test_collections.Collections.test_vector_literals_build_vectors_and_infer_types" = "7a25ec1a34ebfdc3"
 "test_collections.Collections.test_vector_literals_stay_expressions_under_short_circuit_and_release_objects" = "c9d25148b03e9b56"
 "test_vectors.Vectors.test_f16_and_bf16_arithmetic_conversions_and_formatting" = "a0421764b6145042"
-"test_vectors.Vectors.test_gpu_entry_validation_and_buffer_restrictions" = "7aab6be5bb3aeb0e"
+"test_vectors.Vectors.test_gpu_entry_validation_and_buffer_restrictions" = "d3a5eff271f634c6"
 "test_vectors.Vectors.test_main_can_prepare_a_call_with_an_instance_input" = "cf8c05fa3436b3ef"
 "test_vectors.Vectors.test_matrices_multiply_transpose_and_columns" = "3212bf9c461fe571"
 "test_vectors.Vectors.test_vector_swizzle_arity_and_assignability_errors" = "63fc397c5b12951d"
