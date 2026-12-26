@@ -503,6 +503,9 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 			self.measurer.follow(tree, handle, dirtyMask);
 			self.placeAgain(handle);
 		}
+		if (peer.scroll != null && (dirtyMask & PROP_BIT_ENABLED) != 0) {
+			self.items.begin(handle, peer.view);
+		}
 		if ((dirtyMask & PROP_BIT_ITEM) != 0) {
 			self.items.follow(self.places[handle].parent || Handle(), handle);
 		}

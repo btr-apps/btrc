@@ -5,6 +5,8 @@ import Library.System.{File, Path};
 
 /// The table `[app]` of a package's btrc.toml. Without one, the name of the package has to do.
 public class AppFacts {
+	/// Whether the package has that table, and so is an app with windows and not a program for the command line.
+	public const bool isApp;
 	/// What stands under the icon.
 	public const string name;
 	/// `com.example.counter`, by which the system knows the app.
@@ -26,6 +28,7 @@ public class AppFacts {
 		Map<string, TOMLValue> all = TOML.parse(File.readText(Path.join(package, "btrc.toml")));
 		Map<string, TOMLValue> app = tableIn(all, "app");
 		string named = textIn(tableIn(all, "package"), "name") || "App";
+		self.isApp = all["app"] != null;
 		self.name = textIn(app, "name") || named;
 		self.identifier = textIn(app, "identifier") || f"btrc.{named.toLowerASCII()}";
 		self.version = textIn(app, "version") || "1.0";

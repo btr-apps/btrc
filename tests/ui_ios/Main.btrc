@@ -5,7 +5,7 @@
 import Library.Commands.{Command, Commands, Field, Parameter};
 import Library.Core.Concurrency.{MainQueue, Task};
 import Library.Core.Memory.Runtime;
-import Library.Core.Reactive.{Selection, State, StateList};
+import Library.Core.Reactive.{Background, Selection, State, StateList};
 import Library.Core.Time.Clock;
 import Library.UI.Items.ItemLayout;
 import Library.UI.View.{UI, View, Window};
@@ -14,11 +14,12 @@ import PhoneApp.{Finger, FormPicture, RawFinger};
 /// Long enough for some frames, in which a slider comes to rest and the list shows its rows.
 const i64 BETWEEN_STEPS_NANOS = 300000000;
 
-/// Does the steps one after the other on the main thread, and ends the app after the last or with the first error.
+/// Does the steps one after the other on the main thread, and ends the app after the last or with the first error. With `goesOn` something else
+/// ends it later.
 class Steps {
 	private const MainQueue<i64> numbers;
 
-	Steps(Vector<@ui Function<void()>> steps) {
+	Steps(Vector<@ui Function<void()>> steps, bool goesOn = false) {
 		i64 count = steps.length;
 		MainQueue<i64> numbers = MainQueue<i64>((number) => {
 			try {
@@ -27,7 +28,7 @@ class Steps {
 				Console.print(f"> step {number + 1}: {error.message()}");
 				exit(1);
 			}
-			if (number == count - 1) {
+			if (number == count - 1 && !goesOn) {
 				exit(0);
 			}
 		});
@@ -41,6 +42,20 @@ class Steps {
 		});
 		sending.detach();
 	}
+}
+
+/// Measures the form in a picture of the display, on a thread that can wait for the picture, and ends the app.
+void sayForm(f64 width, f64 middle) {
+	Run _measuring = Run.start<string>(() => {
+		try {
+			return measureForm(takePicture(), width, middle).text;
+		} catch (IError error) {
+			return error.message();
+		}
+	}, (text) => {
+		Console.print(f"> form: {text}");
+		exit(0);
+	});
 }
 
 void main() {
@@ -86,9 +101,9 @@ void main() {
 			() => {},
 			() => {
 				Finger finger = Finger();
-				Console.print(f"> form: {measureForm(takePicture(), finger.width, finger.middleOf("Output Device")).text}");
+				sayForm(finger.width, finger.middleOf("Output Device"));
 			},
-		]) : hasReader ? Steps([
+		], goesOn = true) : hasReader ? Steps([
 			() => {},
 			() => {
 				Vector<UIView> seen = Finger().elements();

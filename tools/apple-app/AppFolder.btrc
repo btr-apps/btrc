@@ -11,7 +11,7 @@ public void writeApp(string package, string program, string out) {
 		throw InvalidArgumentError(f"the name of an app ends in .app, and {out} doesn't");
 	}
 	MachProgram about = readProgram(program);
-	bool isOnMac = about.platform == "MacOSX";
+	bool isOnMac = about.isOnMac;
 	string executable = Path.fileName(program);
 	string inside = isOnMac ? Path.join(out, "Contents") : out;
 	string folder = isOnMac ? Path.join(inside, "MacOS") : out;

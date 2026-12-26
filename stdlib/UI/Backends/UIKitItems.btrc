@@ -14,6 +14,9 @@ import Library.UI.Tree.{ControlHost, Session, ViewTree};
 import Library.UI.UIKit.RawUIKit;
 import Library.UI.View.View;
 
+/// What VoiceOver calls a view with items: "Songs, list".
+const i64 UI_ACCESSIBILITY_LIST = 2;
+
 /// Whether what is below an item of a tree is shown.
 const i64 EXPANDED = 1;
 const i64 COLLAPSED = 2;
@@ -103,6 +106,14 @@ class UIKitItems {
 		self.leave(known);
 		if (isRead) {
 			UIAccessibilityPostNotification(UIAccessibilityLayoutChangedNotification(), self.viewOf(list));
+		}
+	}
+
+	/// Follows `node`, which is new. For VoiceOver a list is one from the start, also without items.
+	void begin(Handle<View> node, UIView view) {
+		UISession? session = self.session;
+		if (session != null && isListOf(session.host, node)) {
+			UIView_setAccessibilityContainerType(view, UI_ACCESSIBILITY_LIST);
 		}
 	}
 

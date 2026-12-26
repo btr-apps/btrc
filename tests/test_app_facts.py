@@ -5,6 +5,7 @@ From the repository root:
 """
 
 import configparser
+import json
 import plistlib
 import subprocess
 import sys
@@ -16,6 +17,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
+from btrc import cli  # noqa: E402
 from btrc.build import build  # noqa: E402
 
 MAIN = """
@@ -153,23 +155,25 @@ AppFacts = {{ path = "{ROOT / 'tools/app-facts'}" }}
 
 @unittest.skipUnless(sys.platform == "darwin", "makes an app from a program for macOS")
 class AppleAppTests(unittest.TestCase):
-    def test_a_program_becomes_an_app_with_its_icon(self):
-        """The tool makes an app from itself, which macOS then reads and starts."""
+    def test_a_bundle_has_the_finished_app_with_its_icon(self):
+        """macOS reads the icon, and the program in the app runs."""
         with tempfile.TemporaryDirectory() as folder:
             room = Path(folder)
-            result = build(ROOT / "tools/apple-app", room / "store", jobs=2)
-            self.assertFalse(result.diagnostics)
             (package := room / "songs").mkdir()
             (package / "btrc.toml").write_text(FULL.replace("build = 7", 'build = 7\nicon = "songs.png"'))
             (package / "songs.png").write_bytes(square(200))
-            app, program = room / "Songs.app", Path(result.executable)
-            subprocess.run([program, "app", package, program, "--out", app], check=True, timeout=60)
+            (package / "Main.btrc").write_text('void main() {\n\tConsole.print("a song");\n}\n')
+            self.assertEqual(cli.main(["bundle", str(package), "--store", str(room / "store"), "--out", str(room / "out")]), 0)
+            app = room / "out/Songs & <Sounds>.app"
             plist = plistlib.loads((app / "Contents/Info.plist").read_bytes())
-            self.assertEqual((plist["CFBundleSupportedPlatforms"], plist["CFBundleExecutable"]), (["MacOSX"], program.name))
+            self.assertEqual((plist["CFBundleName"], plist["CFBundleSupportedPlatforms"]), ("Songs & <Sounds>", ["MacOSX"]))
             icon = app / "Contents/Resources" / f"{plist['CFBundleIconFile']}.icns"
             seen = subprocess.run(["/usr/bin/sips", "-g", "pixelWidth", icon], capture_output=True, text=True, check=True).stdout
             self.assertIn("pixelWidth: 1024", seen)
-            subprocess.run([app / "Contents/MacOS" / program.name, "--help"], check=True, timeout=60, stdout=subprocess.DEVNULL)
+            program = app / "Contents/MacOS" / plist["CFBundleExecutable"]
+            self.assertEqual(subprocess.run([program], capture_output=True, text=True, check=True, timeout=60).stdout, "a song\n")
+            files = {each["name"] for each in json.loads((room / "out/bundle.json").read_text())["outputs"]}
+            self.assertEqual(files, {str(each.relative_to(room / "out")) for each in (program, icon, app / "Contents/Info.plist")})
 
 
 if __name__ == "__main__":

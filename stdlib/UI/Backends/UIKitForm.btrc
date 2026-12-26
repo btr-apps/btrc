@@ -204,7 +204,7 @@ class UIKitFormLook {
 	ViewLook viewLook(bool isDark) {
 		GroupNumbers numbers = self.numbers;
 		return ViewLook(padding = SYSTEM_MARGIN, smallCorner = 8.0, mediumCorner = 12.0, largeCorner = hasGlass() ? numbers.corner : ALERT_CORNER, rowHeight = Math.max(FINGER, numbers.rowHeight),
-			sheetsBelow = WIDE_WINDOW, dimming = isDark ? 0.48 : 0.2);
+			sheetsBelow = WIDE_WINDOW, dimming = isDark ? 0.48 : 0.2, openerWidth = FINGER);
 	}
 
 	/// What the view of a part of a form has in it before its rows: the ground of the form, or the line above a row. A section has its

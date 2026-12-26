@@ -2,7 +2,7 @@
 # any other program would find there.
 [package]
 name = "PhoneApp"
-stdlib = ["Library.Core", "Library.Commands", "Library.UI"]
+stdlib = ["Library.Core", "Library.Commands", "Library.Image", "Library.System", "Library.UI"]
 
 [app]
 name = "Phone App"

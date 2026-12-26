@@ -15,12 +15,19 @@ public struct MachProgram {
 	public const string platform;
 	/// The oldest version that it runs on, such as "17.0".
 	public const string oldest;
+
+	public bool isOnMac { get => self.platform == "MacOSX"; }
+}
+
+/// Whether a file with this content is a program for one of Apple's systems.
+public bool isMachProgram(const MemoryRange<u8> data) {
+	return data.length >= HEADER_BYTES && Bytes.readU32LE(data, 0) == MACH_64;
 }
 
 /// Reads the head of the program in the file `path`.
 public MachProgram readProgram(string path) {
 	MemoryRange<u8> data = File.readBytes(path);
-	if (data.length < HEADER_BYTES || Bytes.readU32LE(data, 0) != MACH_64) {
+	if (!isMachProgram(data)) {
 		throw FormatError(f"{path} is no program for one of Apple's systems");
 	}
 	i64 at = HEADER_BYTES;
