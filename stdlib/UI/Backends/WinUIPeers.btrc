@@ -42,6 +42,10 @@ class WinUIPeer {
 	/// What tells UI Automation of an item of a list, once the node has shown one. The canvas of a cell can't: WinUI shows only
 	/// controls, texts and pictures there.
 	ItemContainer? item = null;
+	/// Whether it was asked already if it shows an item.
+	bool isAsked = false;
+	/// Whether UI Automation knows it as a list, because the views in it are items.
+	bool isList = false;
 	/// Where the views of other nodes in it are. A control has none.
 	const UIElementCollection? inside;
 	const WinUIScroll? scroll;

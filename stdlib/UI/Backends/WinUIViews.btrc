@@ -273,6 +273,11 @@ class WinUIViews {
 		self.names.setLevel(view, level);
 	}
 
+	/// Says to a screen reader that `view` is a list, or a tree, and not only something that scrolls.
+	void setList(UIElement view, bool isTree) {
+		self.names.setAutomationControlType(view, isTree ? AutomationControlType.Tree : AutomationControlType.List);
+	}
+
 	void setPadding(Control control, f64 left, f64 top, f64 right, f64 bottom) {
 		control.padding = Thickness(left, top, right, bottom);
 	}

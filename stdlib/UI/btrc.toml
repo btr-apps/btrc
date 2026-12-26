@@ -1070,6 +1070,7 @@ symbols = [
 	"Microsoft.UI.Xaml.Automation.AutomationProperties.SetPositionInSet",
 	"Microsoft.UI.Xaml.Automation.AutomationProperties.SetSizeOfSet",
 	"Microsoft.UI.Xaml.Automation.AutomationProperties.SetLevel",
+	"Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationControlType",
 	"Microsoft.UI.Xaml.Controls.Control.IsEnabled",
 	"Microsoft.UI.Xaml.Controls.Control.FontSize",
 	"Microsoft.UI.Xaml.Controls.Control.FontFamily",

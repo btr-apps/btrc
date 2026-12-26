@@ -182,6 +182,7 @@ symbols = [
 	"IWinRT_Microsoft_UI_Xaml_IFrameworkElement_put_VerticalAlignment",
 	"IWinRT_Microsoft_UI_Xaml_IFrameworkElement_get_RequestedTheme",
 	"IWinRT_Microsoft_UI_Xaml_IFrameworkElement_put_RequestedTheme",
+	"IWinRT_Microsoft_UI_Xaml_Automation_IAutomationPropertiesStatics2_SetAutomationControlType",
 	"IWinRT_Microsoft_UI_Xaml_Automation_IAutomationPropertiesStatics_SetName",
 	"IWinRT_Microsoft_UI_Xaml_Automation_IAutomationPropertiesStatics_SetPositionInSet",
 	"IWinRT_Microsoft_UI_Xaml_Automation_IAutomationPropertiesStatics_SetSizeOfSet",
@@ -420,6 +421,7 @@ symbols = [
 	"asMicrosoft_UI_Xaml_IBringIntoViewRequestedEventArgs",
 	"asMicrosoft_UI_Input_IPointerPoint",
 	"asMicrosoft_UI_Xaml_Automation_IAutomationPropertiesStatics",
+	"asMicrosoft_UI_Xaml_Automation_IAutomationPropertiesStatics2",
 	"asMicrosoft_UI_Xaml_Controls_IPanel",
 	"asWindows_Foundation_Collections_IVector_Microsoft_UI_Xaml_UIElement",
 	"asMicrosoft_UI_Xaml_Controls_ICanvasFactory",
@@ -526,6 +528,7 @@ asMicrosoft_UI_Xaml_Input_IContextRequestedEventArgs = { of = "IWinRT_Object_Que
 asMicrosoft_UI_Xaml_IBringIntoViewRequestedEventArgs = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Microsoft_UI_Xaml_IBringIntoViewRequestedEventArgs", result = "out_handle:IInspectable" } }
 asMicrosoft_UI_Input_IPointerPoint = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Microsoft_UI_Input_IPointerPoint", result = "out_handle:IInspectable" } }
 asMicrosoft_UI_Xaml_Automation_IAutomationPropertiesStatics = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Microsoft_UI_Xaml_Automation_IAutomationPropertiesStatics", result = "out_handle:IInspectable" } }
+asMicrosoft_UI_Xaml_Automation_IAutomationPropertiesStatics2 = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Microsoft_UI_Xaml_Automation_IAutomationPropertiesStatics2", result = "out_handle:IInspectable" } }
 asMicrosoft_UI_Xaml_Controls_IPanel = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Microsoft_UI_Xaml_Controls_IPanel", result = "out_handle:IInspectable" } }
 asWindows_Foundation_Collections_IVector_Microsoft_UI_Xaml_UIElement = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Windows_Foundation_Collections_IVector_Microsoft_UI_Xaml_UIElement", result = "out_handle:IInspectable" } }
 asMicrosoft_UI_Xaml_Controls_ICanvasFactory = { of = "IWinRT_Object_QueryInterface", parameters = { id = "constant:IID_Microsoft_UI_Xaml_Controls_ICanvasFactory", result = "out_handle:IInspectable" } }
