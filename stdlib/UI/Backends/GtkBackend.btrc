@@ -834,10 +834,10 @@ public class GtkBackend implements IUIBackend, IFrameCapture {
 		if ((dirtyMask & LOOK_BITS) != 0 && kind != ControlKind.Window) {
 			self.syncLook(tree, handle, peer);
 		}
-		if ((dirtyMask & PROP_BIT_TITLE) != 0 && kind == ControlKind.Row) {
-			for child in self.childrenOf(handle) {
-				self.showRole(tree, handle, child);
-			}
+		if (kind == ControlKind.Button && (dirtyMask & PROP_BIT_TITLE) != 0) {
+			// A button that is a whole row of a form has no edge of its own, as in `AdwButtonRow`.
+			Handle<View> row = tree.parentOf(handle);
+			peer.setRole(!row.isNone && tree.kindOf(row) == ControlKind.Row && tree.titleOf(row).isEmpty ? "flat" : "");
 		}
 		if ((dirtyMask & PROP_BIT_MATERIAL) != 0 && controlIsContainer(kind) && kind != ControlKind.Window && kind != ControlKind.Viewport) {
 			peer.setMaterial(materialClass(kind, tree.materialOf(handle)));
@@ -872,14 +872,6 @@ public class GtkBackend implements IUIBackend, IFrameCapture {
 		}
 		Look look = Look(cssColorOf(tree.backgroundOf(handle), tree.backgroundInkOf(handle), false, isStrong), isLabel ? "" : cssColorOf(textColor, textInk, true, isStrong), tree.borderColorOf(handle), tree.borderWidthOf(handle), tree.cornerRadiusOf(handle), isLabel || font.role != null ? null : TextFont(font.size * self.labelTexts.textScale, font.weight));
 		peer.setLook(self.looks, self.looks.take(look));
-	}
-
-	/// Shows a button that is a whole row of a form as `AdwButtonRow` does: without an edge of its own.
-	private void showRole(ViewTree tree, Handle<View> row, Handle<View> child) {
-		NodePeer? peer = self.peers[child];
-		if (peer != null && peer.kind == ControlKind.Button) {
-			peer.setRole(self.peers[row].kind == ControlKind.Row && tree.titleOf(row).isEmpty ? "flat" : "");
-		}
 	}
 
 	private void syncScroll(ViewTree tree, Handle<View> handle, NodePeer peer, ScrollPeer scroll) {
