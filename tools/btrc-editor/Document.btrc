@@ -130,6 +130,16 @@ class Document {
 		return JSONValue.Object({"start": self.position(start), "end": self.position(end)});
 	}
 
+	/// The text of a line of the engine, without the space at its start.
+	JSONValue rangeOfLine(i64 line) {
+		i64 start = self.offsetOf(line, 1);
+		i64 end = self.endOfLine(self.lineOf(start));
+		while (start < end && ASCII.isSpace(self.text.byteAt(start))) {
+			start += 1;
+		}
+		return self.range(start, end);
+	}
+
 	private bool isInWord(i64 at) {
 		u8 byte = at < self.text.length ? self.text.byteAt(at) : 0;
 		return byte >= 0x80 || byte == '_' || ASCII.isAlphaNum(byte);

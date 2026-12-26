@@ -170,6 +170,15 @@ class IdeWorkspace(Uses):
         return [{"path": f, "line": ln, "column": col, "code": code, "message": msg, "whole": number >= len(raw)}
                 for number, (f, ln, col, code, msg) in enumerate([*raw, *program])]
 
+    def tests(self, path: str) -> list[dict]:
+        """The tests in a file, each with the name that a run of only this one takes, and its line."""
+        real, table = self.norm(path), self.query(("table",))
+        if (module := table["modules"].get(real)) is None:
+            return []
+        suite = module.removeprefix(table["packages"][table["owner"][real]] + ".")
+        return [{"name": ".".join(filter(None, [suite, owner, name])), "line": line} for each, owner, name, _, line in
+                self.query(("tests", table["owner"][real])) if each == module]
+
     def symbols(self, path: str | Path) -> list[dict]:
         real = self.norm(path)
         if self.query(("parse", real)) is None:
@@ -207,7 +216,7 @@ QUERIES = {
     "definition": IdeWorkspace.definition, "completions": IdeWorkspace.completions,
     "arguments": IdeWorkspace.arguments, "doc": IdeWorkspace.doc, "build": IdeWorkspace.build,
     "uses": IdeWorkspace.uses, "rename": IdeWorkspace.rename, "kinds": IdeWorkspace.kinds,
-    "variables": IdeWorkspace.variables, "cases": IdeWorkspace.cases,
+    "variables": IdeWorkspace.variables, "cases": IdeWorkspace.cases, "tests": IdeWorkspace.tests,
     "dependencies": IdeWorkspace.dependencies, "live": IdeWorkspace.live, "patch": IdeWorkspace.patch,
     "language": lambda ws: outline.entry(ws.language),
     "outline": lambda ws, **given: outline.outline(ws.language, **given)}

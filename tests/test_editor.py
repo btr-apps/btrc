@@ -10,6 +10,7 @@ import tempfile
 import threading
 import time
 import unittest
+import unittest.mock
 import zipfile
 from pathlib import Path
 from xml.etree import ElementTree
@@ -17,7 +18,10 @@ from xml.etree import ElementTree
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
-from btrc.build import build  # noqa: E402
+import textmate  # noqa: E402
+from btrc import jobs  # noqa: E402
+from btrc.build import LANGUAGE, build  # noqa: E402
+from btrc.lexer import CHARACTER, NAME, NUMBER, STRING, lex  # noqa: E402
 from manifests import manifest  # noqa: E402
 
 TRACK = """//! Track: a drum track.
@@ -48,6 +52,60 @@ void main() {
 """
 WINDOWS = "public i64 far(i64 x) {\n\treturn x;\n}\n"
 PLATFORM = '\n[[platform.modules]]\nmodule = "Drums.Far"\nos = ["windows"]\nfile = "FarWindows.btrc"\n'
+TESTS = """import Drums.Track;
+import Library.Testing.Expect;
+
+/// What a track does.
+class TrackTest {
+	@test void addsAll() {
+		Expect.equal(Track().sum(0), 6);
+	}
+
+	@test void isWrong() {
+		Expect.equal(Track().sum(0), 7);
+	}
+}
+"""
+BEAT = """/// How many beats there are.
+///
+/// ```btrc
+/// void main() { Console.print(1 + 1); } // => 2
+/// ```
+public i64 count() {
+	return 2;
+}
+
+/// ```btrc
+/// void main() { Console.print(1 + 1); } // => 3
+/// ```
+public i64 other() {
+	return 2;
+}
+"""
+RUNNER = """import Drums.Beat;
+import Library.Core.Time.Clock;
+import Library.Testing.TestRunner;
+
+i32 main(Vector<string> args) {
+	if (args.length > 1) {
+		TestSuite suite = TestSuite("TrackTest.TrackTest");
+		for test in @tests() {
+			suite.add(test.name, test.body, test.at);
+		}
+		TestSummary summary = suite.run(args[1]);
+		Console.print(summary.toHumanSummary());
+		return summary.allPassed ? 0 : 1;
+	}
+	i64 last = 0;
+	while (true) {
+		if (count() != last) {
+			last = count();
+			Console.print(f"beat {last}");
+		}
+		Clock.sleepMillis(5);
+	}
+}
+"""
 
 
 class Editor:
@@ -242,33 +300,127 @@ class EditorServer(unittest.TestCase):
         editor.send("exit")
         self.assertEqual(editor.process.wait(20), 0)
 
+    def test_tests_and_a_program_that_runs(self):
+        """A mark at each test and sample, which runs it, and a program that gets each edit while it runs."""
+        for name, text in (("TrackTest", TESTS), ("Beat", BEAT), ("Main", RUNNER)):
+            (self.package / f"{name}.btrc").write_text(text)
+        (self.package / "btrc.toml").write_text(manifest("Drums", "Library.Core", "Library.Testing"))
+        editor = self.editor
+        editor.answer("initialize", {"capabilities": {"window": {"workDoneProgress": True}, "workspace": {
+            "codeLens": {"refreshSupport": True}}}})
+        editor.send("initialized", {})
+        self.open("TrackTest", TESTS)
+
+        def marks(name: str) -> dict:
+            found = editor.answer("textDocument/codeLens", {"textDocument": {"uri": self.uri(name)}})
+            return {(each["range"]["start"]["line"], each["command"]["arguments"][0]["name"]): each["command"]
+                    for each in found}
+
+        def run(name: str, at: tuple) -> dict:
+            command = marks(name)[at]
+            return editor.answer("workspace/executeCommand", {key: command[key] for key in ("command", "arguments")})
+
+        found = marks("TrackTest")
+        good, wrong = found
+        self.assertEqual([*found], [(5, "TrackTest.TrackTest.addsAll"), (9, "TrackTest.TrackTest.isWrong")])
+        self.assertEqual([each["title"] for each in found.values()], ["Run", "Run"])
+        ended = run("TrackTest", good)
+        self.assertEqual((ended["passed"], ended["line"]), (True, 0), ended)
+        self.assertEqual([each["title"] for each in marks("TrackTest").values()], ["\u2713 Run again", "Run"])
+        ended = run("TrackTest", wrong)
+        self.assertEqual((ended["passed"], ended["line"]), (False, 11), ended)
+        self.assertIn("expected 7, got 6", ended["output"])
+        self.assertEqual([each["title"] for each in marks("TrackTest").values()], ["\u2713 Run again", "\u2717 Run again"])
+        [error] = editor.shown(self.uri("TrackTest"), bool)[1]
+        self.assertEqual(error["range"]["start"]["line"], 10)
+        self.assertIn("expected 7, got 6", error["message"])
+        self.assertIn("workspace/codeLens/refresh", [each["method"] for each in editor.requests])
+        self.change("TrackTest", 0, 0, 0, "\n")  # what failed moves with its line, and goes when that changes
+        [error] = editor.shown(self.uri("TrackTest"), lambda errors: errors and errors[0]["range"]["start"]["line"] == 11)[1]
+        self.change("TrackTest", 11, 2, 2, " ")
+        editor.shown(self.uri("TrackTest"), lambda errors: errors == [])
+        self.assertEqual({each["title"] for each in marks("TrackTest").values()}, {"Run"})
+
+        self.open("Beat", BEAT)
+        found = marks("Beat")
+        self.assertEqual([*found], [(3, ""), (10, "")])
+        self.assertEqual(run("Beat", (3, "")), {"passed": True, "output": "", "line": 0, "millis": unittest.mock.ANY})
+        self.assertIn("but it printed\n2", run("Beat", (10, ""))["output"])
+
+        def happens(*wanted: str) -> list[str]:
+            """What the program says and the server says of it, until all that is wanted has come."""
+            said = []
+            while not all(any(each in line for line in said) for each in wanted):
+                message = editor.next()[1]
+                if message.get("method") == "$/progress":
+                    said.append(message["params"]["value"].get("message", ""))
+                elif message.get("method") == "window/logMessage":
+                    said.append(message["params"]["message"])
+            return said
+
+        path = self.package / "Beat.btrc"
+        editor.answer("workspace/executeCommand", {"command": "btrc.live", "arguments": [self.uri("Main")]})
+        happens("starts", "runs", "beat 2")
+        for old, new, *said in (("return 2", "return 3", "Reloaded Beat", "beat 3"),
+                                ("return 3", "return true", "Not reloaded: an error"),
+                                ("return true", "return 4", "Reloaded Beat", "beat 4"),
+                                ("count() {", "count(i64 more = 1) {", "Restarted: count has changed", "runs", "beat 4")):
+            path.write_text(path.read_text().replace(old, new))
+            editor.send("textDocument/didSave", {"textDocument": {"uri": self.uri("Beat")}})
+            happens(*said)
+        editor.answer("workspace/executeCommand", {"command": "btrc.stopLive"})
+        happens("stopped")
+
     def test_extension(self):
+        """Its files are written here, and the grammar colors each token as what the language has it."""
         folder = Path(self.home.name, "extension")
         folder.mkdir()
-        about = {"name": "btrc", "displayName": "btrc", "description": "Colors", "version": "1.2.3", "publisher": "nobody",
-                 "icon": "icon.png", "engines": {"vscode": "^1.0.0"}}
-        (folder / "package.json").write_text(json.dumps(about))
-        (folder / "icon.png").write_bytes(bytes(range(256)))
-        (folder / ".hidden").write_text("no")
-        (folder / "grammar.json").write_text(json.dumps({"scopeName": "source.btrc", "repository": {
-            "texts": {"match": "é"}, "keywords": {"name": "a", "match": ""}, "types": {"name": "b", "match": ""}}}))
-        ran = subprocess.run([self.program, "extension", folder], env=self.environment, capture_output=True, text=True, timeout=120)
-        self.assertEqual((ran.returncode, ran.stderr, ran.stdout), (0, "", f"{folder}/btrc-1.2.3.vsix\n"))
-        grammar = json.loads((folder / "grammar.json").read_text())
-        self.assertEqual((list(grammar), grammar["repository"]["texts"]), (["scopeName", "repository"], {"match": "é"}))
-        words = {name: re.fullmatch(r"\\b\(\?:(.*)\)\\b", grammar["repository"][name]["match"])[1].split("|")
-                 for name in ("keywords", "types")}
-        self.assertLessEqual({"class", "while", "import", "return", "extends"}, {*words["keywords"]})
-        self.assertFalse({"main", "true", "null", "Console"} & {*words["keywords"]})
-        self.assertLessEqual({"i64", "bool", "string", "void"}, {*words["types"]})
-        with zipfile.ZipFile(folder / "btrc-1.2.3.vsix") as archive:
+        command = [self.program, "extension", folder]
+        ran = subprocess.run(command, env=self.environment, capture_output=True, text=True, timeout=120)
+        self.assertIn("extension.js", ran.stderr)  # this program isn't made here
+        files = {"extension.js": b"// nothing", "icon.png": bytes(range(256))}
+        for name, data in {**files, ".hidden": b"no"}.items():
+            (folder / name).write_bytes(data)
+        ran = subprocess.run(command, env=self.environment, capture_output=True, text=True, timeout=120)
+        self.assertEqual((ran.returncode, ran.stderr), (0, ""))
+        about, grammar, rules = (json.loads((folder / f"{name}.json").read_text())
+                                 for name in ("package", "grammar", "language"))
+        self.assertEqual(ran.stdout, f"{folder}/btrc-{about['version']}.vsix\n")
+        with zipfile.ZipFile(ran.stdout.strip()) as archive:
             self.assertIsNone(archive.testzip())
-            self.assertCountEqual(archive.namelist(), ["[Content_Types].xml", "extension.vsixmanifest",
-                                                       "extension/grammar.json", "extension/icon.png", "extension/package.json"])
-            self.assertEqual(archive.read("extension/icon.png"), bytes(range(256)))
+            self.assertCountEqual(archive.namelist(), [
+                "[Content_Types].xml", "extension.vsixmanifest", *(f"extension/{name}" for name in (
+                    *files, "package.json", "grammar.json", "language.json"))])
+            self.assertEqual(archive.read("extension/icon.png"), files["icon.png"])
             identity = ElementTree.fromstring(archive.read("extension.vsixmanifest")).find("*/{*}Identity")
             ElementTree.fromstring(archive.read("[Content_Types].xml"))
-        self.assertEqual((identity.get("Id"), identity.get("Version"), identity.get("Publisher")), ("btrc", "1.2.3", "nobody"))
+        self.assertEqual([identity.get(name) for name in ("Id", "Version", "Publisher")],
+                         [about[name] for name in ("name", "version", "publisher")])
+        for name in ("main", "icon"):
+            self.assertIn(Path(about[name]).name, files)
+
+        language = jobs.language({"language": LANGUAGE, "identity": "extension"})
+        words = {word: textmate.colors(grammar, f"{word}(")[0] for word in (*language.keywords, *language.types)}
+        for word, color in words.items():
+            self.assertRegex(color, "^(keyword|storage|constant|entity|variable)", word)
+            if word in language.types:
+                self.assertEqual(color, "storage.type.builtin.btrc", word)
+        self.assertEqual({word for word, color in words.items() if color.startswith("entity")},
+                         {"Console", "Function"} | {word for word in words if word.startswith("print")} | {"main"})
+        wanted = {NUMBER: "constant.numeric.btrc", CHARACTER: "string.quoted.single.btrc", STRING: "string"}
+        for path in sorted((ROOT / "tests" / "corpus").glob("*/*.btrc")):
+            source = path.read_text()
+            colors, tokens = textmate.colors(grammar, source), lex(source, language.symbols)
+            for kind, start, end, word in zip(tokens.kinds, tokens.starts, tokens.ends, tokens.words):
+                color, at = colors.get(start, ""), f"{path.name}:{source.count(chr(10), 0, start) + 1}: {word}"
+                if kind in wanted:
+                    self.assertTrue(color.startswith(wanted[kind]), (at, color))
+                elif kind == NAME and source[start:end] == word and word in words:
+                    self.assertEqual(color, words[word], at)
+            for comment in re.finditer(r"^\s*(//.*)$", source, re.MULTILINE):
+                self.assertTrue(colors[comment.start(1)].startswith("comment"), (path.name, comment[1]))
+        self.assertEqual(rules["comments"], {"lineComment": "//"})
+        self.assertEqual({*map(tuple, rules["brackets"])}, {("(", ")"), ("[", "]"), ("{", "}")})
 
 
 if __name__ == "__main__":

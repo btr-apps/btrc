@@ -14,7 +14,7 @@ const i64 FROM_EDITOR = 0;
 const i64 KEEP_AGAIN_MS = 30000;
 
 /// What a question to the engine is about.
-enum QuestionKind { Text, Close, Files, Errors, AllErrors, Hover, Definition, Completion, Arguments, Doc, Format, Uses, CanRename, Rename, Kinds, Rest, Keep }
+enum QuestionKind { Text, Close, Files, Errors, AllErrors, Hover, Definition, Completion, Arguments, Doc, Format, Uses, CanRename, Rename, Kinds, Tests, Rest, Keep }
 
 /// A question that the engine hasn't answered yet, and which request of the editor wants the answer.
 class Question {
@@ -71,6 +71,8 @@ class Question {
 					return "rename";
 				case QuestionKind.Kinds:
 					return "kinds";
+				case QuestionKind.Tests:
+					return "tests";
 				case QuestionKind.Rest:
 					return "rest";
 				case QuestionKind.Keep:
@@ -80,7 +82,7 @@ class Question {
 	}
 }
 
-/// A message, and which program sent it: the editor or the engine with that number. A null text is the end of its messages.
+/// A message, and which program sent it: the editor, or the engine or the run of a test or a package with that number. A null text is the end of its messages.
 class Arrival {
 	const i64 from;
 	const string? text;

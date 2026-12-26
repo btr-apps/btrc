@@ -63,19 +63,20 @@ class Edits:
         self.emitted: dict[str, str] = {}
 
     def next(self, diagnostics: list[str]) -> dict | None:
-        """What is new since the last time, now that the package was built with these errors: whether the program has to
-        start again, and else the target's files that changed. None if nothing was built since then."""
+        """What is new since the last time, now that the package was built with these errors: what makes the program start
+        again, or an empty text, and else the target's files that changed. None if nothing was built since then."""
         record = kept(self.state, trust=self.store)[0] or {"saved": 0}
         last, self.seen = self.seen, (record["saved"], diagnostics)
         if last == self.seen or diagnostics:
-            return None if last == self.seen else {"diagnostics": diagnostics, "restart": False, "files": []}
+            return None if last == self.seen else {"diagnostics": diagnostics, "restart": "", "files": []}
         graph = Graph(kept(self.state, True, self.store)[1][1])
         now, out = interfaces(graph), os.path.dirname(self.state) + os.sep + f"{self.target.name}-debug"
         own = {os.path.join(out, f"{graph['module', path][0]}.{self.target.extension}") for path in entries(graph)}
         emitted = {path: entry[3] for path, entry in record["outputs"].items()
                    if path.endswith(f".{self.target.extension}") and path not in own}
         found = {"diagnostics": [], "files": [path for path in emitted if emitted[path] != self.emitted.get(path)],
-                 "restart": any(said != self.interfaces.get(name, said) for name, said in now.items())}
+                 "restart": next((str(name[-1] if name[0] != "declaration" else name[2]) for name, said in now.items()
+                                  if said != self.interfaces.get(name, said)), "")}
         self.interfaces, self.emitted = now, emitted
         return found
 

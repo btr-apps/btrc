@@ -11,10 +11,18 @@ public class EngineError extends Error {
 	}
 }
 
+/// The command that starts `btrc-build` with these words. `BTRC_ENGINE` has the one that this program was started with, as a list in
+/// JSON. `btrc-build` sets that for a program of `tools/`. Without it the command is the `btrc-build` of the `PATH`.
+public Vector<string> builderCommand(Vector<string> words) {
+	Vector<string> command = [];
+	for word in JSON.read(Env.getOr("BTRC_ENGINE", "[\"btrc-build\"]")).items {
+		command.push(word.text);
+	}
+	command.extend(words);
+	return command;
+}
+
 /// The engine, which runs as a child of this program until `close`.
-///
-/// `BTRC_ENGINE` has the command that starts it, up to its word `queries`, as a list in JSON. `btrc-build` sets that for a program of
-/// `tools/` that it starts. Without it the command is the `btrc-build` of the `PATH`.
 public class EngineClient {
 	/// A program that doesn't wait for one answer before the next question uses this and `send`, and reads the answers on another
 	/// thread. It can't use `ask` then.
@@ -25,11 +33,7 @@ public class EngineClient {
 	/// `package` is the folder of the package that an editor's questions are about, and `target` the system that it's checked for,
 	/// or an empty text for the one that it runs on. The other questions need neither.
 	public EngineClient(string? package = null, string target = "") {
-		Vector<string> command = [];
-		for word in JSON.read(Env.getOr("BTRC_ENGINE", "[\"btrc-build\"]")).items {
-			command.push(word.text);
-		}
-		command.push("queries");
+		Vector<string> command = builderCommand(["queries"]);
 		if (package != null) {
 			command.push(package);
 		}

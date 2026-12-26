@@ -2,7 +2,7 @@
 
 import EngineClient.EngineClient;
 import Library.Core.Data.{JSON, JSONNode};
-import Library.System.{Directory, File, Path, Process};
+import Library.System.{ChildPipe, Directory, File, Path, Process};
 
 const i64 STOP_MILLISECONDS = 5000;
 
@@ -16,31 +16,52 @@ public class LiveSession {
 	private const string package;
 	private const string folder;
 	private const string manifest;
-	private const string log;
+	private const Function<void(string, Map<string, JSONValue>)> tell;
+	private const bool pipes;
 	private ChildProcess? program = null;
 	private string executable = "";
 	private i64 generation = 0;
 
-	/// `log` is a file that gets a line of JSON for each thing that the session does, or empty.
-	public LiveSession(EngineClient engine, string package, string log = "") {
+	/// `tell` hears of each thing that the session does. `start` has the program's process id in `process`. `restart` comes before the
+	/// `start` of a program that a patch wasn't enough for, with what has changed in `why`. `patch` has the `files` with the C of the
+	/// modules that changed. `errors` has the texts of what is wrong with the code.
+	///
+	/// With `pipes` this program reads what the other one writes: see `output`.
+	public LiveSession(EngineClient engine, string package, Function<void(string, Map<string, JSONValue>)> tell, bool pipes = false) {
 		self.engine = engine;
 		self.package = package;
 		string folder = Path.joinAll([package, "build", "live"]);
 		self.folder = folder;
 		self.manifest = Path.join(folder, "manifest.txt");
-		self.log = log;
+		self.tell = tell;
+		self.pipes = pipes;
+	}
+
+	/// What the program writes, if it was started with a pipe for that.
+	public ChildPipe? output {
+		get {
+			ChildProcess? program = self.program;
+			return program == null || !self.pipes ? null : program.output;
+		}
 	}
 
 	/// Whether the program was started, and not ended for an error in the code since then.
 	public bool hasProgram { get => self.program != null; }
+
+	/// The process id of the program, or 0 while there is none.
+	public i64 processId {
+		get {
+			ChildProcess? program = self.program;
+			return program == null ? 0 : i64(program.pid);
+		}
+	}
 
 	/// The exit code of a program that has ended by itself.
 	public i32? exitCode() {
 		return self.program?.tryWait();
 	}
 
-	/// Builds what was edited since the last call and brings it into the program, which the first call starts. Prints what is wrong
-	/// with the code.
+	/// Builds what was edited since the last call and brings it into the program, which the first call starts.
 	public void update() {
 		JSONNode found = self.engine.ask("live");
 		if (found.isNull || self.hasErrors(found)) {
@@ -49,8 +70,8 @@ public class LiveSession {
 		ChildProcess? program = self.program;
 		if (program == null) {
 			self.start();
-		} else if (found["restart"].boolean) {
-			self.note("restart", {});
+		} else if (!found["restart"].text.isEmpty) {
+			self.say("restart", {"why": found["restart"].value});
 			self.stop();
 			self.start();
 		} else {
@@ -58,16 +79,17 @@ public class LiveSession {
 		}
 	}
 
+	private void say(string event, Map<string, JSONValue> more) {
+		Function<void(string, Map<string, JSONValue>)> tell = self.tell;
+		tell(event, more);
+	}
+
 	private bool hasErrors(JSONNode built) {
-		Vector<JSONValue> errors = [];
-		for each in built["diagnostics"].items {
-			Console.printError(each.text);
-			errors.push(JSONValue.Text(each.text));
+		bool has = built["diagnostics"].items.length > 0;
+		if (has) {
+			self.say("errors", {"errors": built["diagnostics"].value});
 		}
-		if (errors.length > 0) {
-			self.note("errors", {"errors": JSONValue.Array(errors)});
-		}
-		return errors.length > 0;
+		return has;
 	}
 
 	private void start() {
@@ -82,13 +104,14 @@ public class LiveSession {
 			File.remove(self.manifest);
 		}
 		self.executable = built["executable"].text;
-		ChildProcess program = Process.spawn(self.executable, [], {"BTRC_LIVE_MANIFEST": self.manifest});
+		ChildProcess program = Process.spawn(self.executable, [], {"BTRC_LIVE_MANIFEST": self.manifest}, pipes = self.pipes);
 		self.program = program;
-		self.note("start", {"process": JSONValue.Int(i64(program.pid))});
+		self.say("start", {"process": JSONValue.Int(i64(program.pid))});
 	}
 
 	private void patch(ChildProcess program, JSONNode files) {
 		Vector<JSONValue> patched = [];
+		Vector<JSONValue> wrongs = [];
 		string libraries = "";
 		self.generation += 1;
 		Directory.createAll(self.folder);
@@ -99,25 +122,15 @@ public class LiveSession {
 				patched.push(JSONValue.Text(file.text));
 				libraries += f"{library}\n";
 			} else {
-				Console.printError(wrong.text);
+				wrongs.push(wrong.value);
 			}
 		}
 		if (patched.length > 0) {
 			File.atomicWriteText(self.manifest, f"{self.generation}\n{libraries}");
-			self.note("patch", {"files": JSONValue.Array(patched)});
+			self.say("patch", {"files": JSONValue.Array(patched)});
 		}
-	}
-
-	private void note(string event, Map<string, JSONValue> more) {
-		if (self.log.isEmpty) {
-			return;
-		}
-		more["event"] = JSONValue.Text(event);
-		File file = File.openAppend(self.log);
-		try {
-			file.writeAll(f"{JSON.stringify(JSONValue.Object(more), sortKeys = true)}\n".toBytes());
-		} finally {
-			file.close();
+		if (wrongs.length > 0) {
+			self.say("errors", {"errors": JSONValue.Array(wrongs)});
 		}
 	}
 

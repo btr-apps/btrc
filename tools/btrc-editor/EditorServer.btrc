@@ -1,6 +1,6 @@
 //! EditorServer: answers an editor with the language server protocol, from what the engines of the open packages say.
 
-import BtrcEditor.{Document, Engine, OpenFile, Package};
+import BtrcEditor.{Document, Engine, LiveRun, OpenFile, Package, TestRun};
 import Formatter.{Formatter, Grammar};
 import Library.Core.Concurrency.BlockingQueue;
 import Library.Core.Data.{JSON, JSONNode, JSONRPC};
@@ -16,9 +16,11 @@ const i64 LONG_WAIT_MS = 3600000;
 /// How long the editor waits at the end for the engines to save what they know. It gives a server two seconds.
 const i64 LAST_KEEP_MS = 1500;
 const string WATCH_ID = "watch-files";
+const string PROGRESS_ID = "live";
+const string REFRESH_ID = "lenses";
 
 /// What the server can do, for the answer to `initialize`.
-const string CAPABILITIES = "{\"positionEncoding\":\"utf-16\",\"textDocumentSync\":{\"openClose\":true,\"change\":2},\"hoverProvider\":true,\"definitionProvider\":true,\"documentFormattingProvider\":true,\"completionProvider\":{\"triggerCharacters\":[\".\",\"@\"],\"resolveProvider\":true},\"signatureHelpProvider\":{\"triggerCharacters\":[\"(\",\",\"]},\"referencesProvider\":true,\"renameProvider\":{\"prepareProvider\":true},\"semanticTokensProvider\":{\"legend\":{\"tokenTypes\":[\"variable\",\"parameter\",\"function\",\"property\",\"type\",\"decorator\"],\"tokenModifiers\":[]},\"range\":true}}";
+const string CAPABILITIES = "{\"positionEncoding\":\"utf-16\",\"textDocumentSync\":{\"openClose\":true,\"change\":2,\"save\":true},\"hoverProvider\":true,\"definitionProvider\":true,\"documentFormattingProvider\":true,\"completionProvider\":{\"triggerCharacters\":[\".\",\"@\"],\"resolveProvider\":true},\"signatureHelpProvider\":{\"triggerCharacters\":[\"(\",\",\"]},\"referencesProvider\":true,\"renameProvider\":{\"prepareProvider\":true},\"semanticTokensProvider\":{\"legend\":{\"tokenTypes\":[\"variable\",\"parameter\",\"function\",\"property\",\"type\",\"decorator\"],\"tokenModifiers\":[]},\"range\":true},\"codeLensProvider\":{},\"executeCommandProvider\":{\"commands\":[\"btrc.runTest\",\"btrc.live\",\"btrc.stopLive\"]}}";
 const string WATCHERS = "{\"registrations\":[{\"id\":\"files\",\"method\":\"workspace/didChangeWatchedFiles\",\"registerOptions\":{\"watchers\":[{\"globPattern\":\"**/*.btrc\"},{\"globPattern\":\"**/btrc.toml\"}]}}]}";
 
 /// The number that the protocol has for a kind of completion. Those that it doesn't have are shown as keywords.
@@ -48,9 +50,14 @@ class EditorServer {
 	private Map<string, i64> starts = Map<string, i64>();
 	/// The files that aren't open and show errors, with the number of the engine that found them.
 	private Map<string, i64> withErrors = Map<string, i64>();
+	/// The tests that run now, by the numbers of their messages, and the program that runs while its files are edited.
+	private Map<i64, TestRun> tests = Map<i64, TestRun>();
+	private LiveRun? live = null;
 	private i64 started = 0;
 	private i64 changedAt = 0;
 	private bool canWatch = false;
+	private bool canRefresh = false;
+	private bool canShowProgress = false;
 	private bool isStopping = false;
 	/// The request to shut down, while engines still save what they know, and until when they may.
 	private JSONValue? lastRequest = null;
@@ -77,6 +84,7 @@ class EditorServer {
 			}
 			i32? code = self.exitCode;
 			if (code != null) {
+				self.live?.end();
 				return code;
 			}
 			if (self.isStopping) {
@@ -128,7 +136,7 @@ class EditorServer {
 		} catch (RPCFailure failure) {
 			// Nobody knows the id of a message that can't be read, and the protocol wants null for it.
 			JSONValue? asked = failure.number == RPCError.Parse ? JSONValue.Null : failure.id || id;
-			if (asked != null && JSON.asString(asked) != WATCH_ID) {
+			if (asked != null && ![WATCH_ID, PROGRESS_ID, REFRESH_ID].contains(JSON.asString(asked) || "")) {
 				self.send(JSONRPC.error(asked, failure.number, failure.message()));
 			}
 		} catch (IError error) {
@@ -147,7 +155,10 @@ class EditorServer {
 			throw RPCFailure(RPCError.InvalidRequest, "the server is shutting down");
 		} else if (method == "initialize") {
 			self.traces = parameters["trace"].textOr("off") != "off";
-			self.canWatch = parameters["capabilities"]["workspace"]["didChangeWatchedFiles"]["dynamicRegistration"].booleanOr(false);
+			JSONNode editor = parameters["capabilities"];
+			self.canWatch = editor["workspace"]["didChangeWatchedFiles"]["dynamicRegistration"].booleanOr(false);
+			self.canRefresh = editor["workspace"]["codeLens"]["refreshSupport"].booleanOr(false);
+			self.canShowProgress = editor["window"]["workDoneProgress"].booleanOr(false);
 			self.send(JSONRPC.result(id, JSONValue.Object({
 				"capabilities": JSON.parse(CAPABILITIES), "serverInfo": JSONValue.Object({"name": JSONValue.Text("btrc")}),
 			})));
@@ -162,6 +173,8 @@ class EditorServer {
 			}
 		} else if (method == "completionItem/resolve") {
 			self.askDoc(id, parameters);
+		} else if (method == "workspace/executeCommand") {
+			self.execute(id, parameters["command"].text, parameters["arguments"]);
 		} else {
 			self.ask(EditorServer.kindOf(method), id, parameters);
 		}
@@ -196,6 +209,9 @@ class EditorServer {
 		if (method == "textDocument/semanticTokens/range") {
 			return QuestionKind.Kinds;
 		}
+		if (method == "textDocument/codeLens") {
+			return QuestionKind.Tests;
+		}
 		throw RPCFailure(RPCError.UnknownMethod, f"there is no method '{method}'");
 	}
 
@@ -210,6 +226,11 @@ class EditorServer {
 			self.change(file["uri"].text, parameters["contentChanges"], valueOf(file["version"]));
 		} else if (method == "textDocument/didClose") {
 			self.closeFile(file["uri"].text);
+		} else if (method == "textDocument/didSave") {
+			LiveRun? live = self.live;
+			if (live != null) {
+				live.saved();
+			}
 		} else if (method == "workspace/didChangeWatchedFiles") {
 			self.filesChanged(parameters["changes"]);
 		} else if (method == "$/cancelRequest") {
@@ -299,10 +320,97 @@ class EditorServer {
 	}
 
 	private void cancel(JSONValue id) {
+		for run in self.tests.values() {
+			if (JSON.stringify(run.id) == JSON.stringify(id)) {
+				run.stop();
+			}
+		}
 		for engine in self.engines.values() {
 			if (engine.drop(id)) {
 				self.send(JSONRPC.error(id, RPCError.Cancelled, "cancelled"));
 			}
+		}
+	}
+
+	// What runs beside the editor.
+
+	/// Does what a command of the editor says.
+	private void execute(JSONValue id, string command, JSONNode given) {
+		if (command == "btrc.runTest") {
+			JSONNode test = given.items[0];
+			string path = pathOf(test["uri"].text) || "";
+			string? package = packageOf(path);
+			if (package == null) {
+				throw RPCFailure(RPCError.InvalidArguments, "this file is in no package");
+			}
+			self.started += 1;
+			self.tests[self.started] = TestRun(id, self.started, package, path, test["name"].textOr(""), test["line"].integer, self.arrivals);
+			return;
+		}
+		if (command == "btrc.live") {
+			string? package = packageOf(pathOf(given.items[0].text) || "");
+			if (package == null) {
+				throw RPCFailure(RPCError.InvalidArguments, "this file is in no package");
+			}
+			self.live?.end();
+			self.started += 1;
+			self.live = LiveRun(self.started, package, self.arrivals);
+			if (self.canShowProgress) {
+				self.send(JSONRPC.request(JSONValue.Text(PROGRESS_ID), "window/workDoneProgress/create", {"token": JSONValue.Text(PROGRESS_ID)}));
+			}
+			self.progress("begin", "starts", title = Path.fileName(package));
+		} else if (command == "btrc.stopLive") {
+			self.live?.end();
+		} else {
+			throw RPCFailure(RPCError.InvalidArguments, f"there is no command '{command}'");
+		}
+		self.send(JSONRPC.result(id, JSONValue.Null));
+	}
+
+	/// Answers the request that a test ran for, and marks where it failed.
+	private void testEnded(TestRun run, TestEnd end) {
+		OpenFile? file = self.files[run.path];
+		if (file != null) {
+			file.ended(run.name, end.passed ? null : ShownError(end.line == 0 ? run.line : end.line, end.output.isEmpty ? "the test failed" : end.output));
+			self.publish(file.document.uri, file.shown(Clock.monotonicMillis()), file.document.numberInEditor);
+		}
+		self.send(JSONRPC.result(run.id, end.shape()));
+		if (self.canRefresh) {
+			self.send(JSONRPC.request(JSONValue.Text(REFRESH_ID), "workspace/codeLens/refresh", Map<string, JSONValue>()));
+		}
+	}
+
+	/// Shows how far the program is that runs while its files are edited. `kind` is `begin`, `report` or `end`.
+	private void progress(string kind, string text, string title = "") {
+		if (!self.canShowProgress) {
+			return;
+		}
+		Map<string, JSONValue> value = {"kind": JSONValue.Text(kind), "message": JSONValue.Text(text)};
+		if (!title.isEmpty) {
+			value["title"] = JSONValue.Text(title);
+		}
+		self.notify("$/progress", {"token": JSONValue.Text(PROGRESS_ID), "value": JSONValue.Object(value)});
+	}
+
+	/// Shows what has happened to the program that runs while its files are edited.
+	private void takeLive(string event, JSONNode facts) {
+		if (event == "output") {
+			self.notify("window/logMessage", {"type": JSONValue.Int(4), "message": facts["text"].value});
+		} else if (event == "start") {
+			self.progress("report", "runs");
+		} else if (event == "restart") {
+			self.progress("report", f"Restarted: {facts["why"].text} has changed");
+		} else if (event == "patch") {
+			Vector<string> changed = [];
+			for each in facts["files"].items {
+				changed.push(Path.stem(each.text));
+			}
+			self.progress("report", f"Reloaded {string.join(changed, ", ")}");
+		} else if (event == "errors") {
+			i64 count = facts["errors"].items.length;
+			self.progress("report", count == 1 ? "Not reloaded: an error" : f"Not reloaded: {count} errors");
+		} else if (event == "ended") {
+			self.progress("end", facts["error"].exists ? facts["error"].text : facts["code"].exists ? f"ended with {facts["code"].integer}" : "stopped");
 		}
 	}
 
@@ -527,6 +635,21 @@ class EditorServer {
 	// What the engines answer.
 
 	private void takeAnswer(i64 from, string? text) {
+		TestRun? run = self.tests.remove(from);
+		if (run != null) {
+			self.testEnded(run, TestEnd.read(text || "{}"));
+			return;
+		}
+		LiveRun? live = self.live;
+		if (live != null && live.number == from) {
+			if (text == null) {
+				self.live = null;
+			} else {
+				JSONNode message = JSON.read(text);
+				self.takeLive(message["event"].text, message["facts"]);
+			}
+			return;
+		}
 		Engine? engine = self.engines[from];
 		if (engine == null) {
 			return;
@@ -684,6 +807,8 @@ class EditorServer {
 				return self.edits(file, result, question.item || JSONValue.Null);
 			case QuestionKind.Kinds:
 				return EditorServer.colors(file.document, result);
+			case QuestionKind.Tests:
+				return EditorServer.lenses(file, result);
 			default:
 				return JSONValue.Null;
 		}
@@ -761,6 +886,25 @@ class EditorServer {
 			self.tell(f"'{found["old"].text}' is also in files for other systems, which stay as they are: {string.join(files, ", ")}");
 		}
 		return JSONValue.Object({"changes": JSONValue.Object(changes)});
+	}
+
+	/// A mark above each test and each sample in a doc comment, which runs it and says how the last run ended.
+	private static JSONValue lenses(OpenFile file, JSONNode tests) {
+		Vector<JSONValue> made = [];
+		for each in marksOf(file.document.text, tests) {
+			string state = file.hasFailed(each.name) ? "✗ Run again" : file.passed.has(each.name) ? "✓ Run again" : "Run";
+			i64 start = file.document.offsetOf(each.line, 1);
+			made.push(JSONValue.Object({
+				"range": file.document.range(start, start),
+				"command": JSONValue.Object({
+					"title": JSONValue.Text(state), "command": JSONValue.Text("btrc.runTest"),
+					"arguments": JSONValue.Array([JSONValue.Object({
+						"uri": JSONValue.Text(file.document.uri), "line": JSONValue.Int(each.line), "name": JSONValue.Text(each.isSample ? "" : each.name),
+					})]),
+				}),
+			}));
+		}
+		return JSONValue.Array(made);
 	}
 
 	/// The kinds of names as the protocol has them: five numbers each, the first two counted from the name before.

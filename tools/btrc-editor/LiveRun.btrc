@@ -1,0 +1,99 @@
+//! LiveRun: a package's program that runs while its files are edited, and gets each edit when a file is saved.
+
+import BtrcEditor.{Engine, Guard};
+import EngineClient.{EngineClient, LiveSession};
+import Library.Core.Concurrency.{BlockingQueue, Task};
+import Library.Core.Data.JSON;
+import Library.Core.Text.UTF8;
+import Library.Core.Time.Duration;
+import Library.System.ChildPipe;
+
+/// How often it looks whether the program has ended by itself.
+const i64 LOOK_MS = 250;
+
+/// The program of one package. A thread builds, and starts and changes the program, so the editor waits for none of that. What happens
+/// arrives as JSON from `number`: the name of an `event` and its `facts`, as `LiveSession` tells them. `output` has a `text`, and
+/// `ended` the exit `code` or an `error`.
+class LiveRun {
+	const i64 number;
+	const string package;
+	private const BlockingQueue<bool> saves = BlockingQueue<bool>();
+
+	LiveRun(i64 number, string package, BlockingQueue<Arrival> arrivals) {
+		self.number = number;
+		self.package = package;
+		BlockingQueue<bool> saves = self.saves;
+		saves.push(true);
+		spawn(() => { LiveRun.follow(number, package, saves, arrivals); }).detach();
+	}
+
+	/// Looks at the files again, because one was saved.
+	void saved() {
+		self.saves.push(true);
+	}
+
+	/// Ends the program, some time after this returns.
+	void end() {
+		self.saves.close();
+	}
+
+	private static void tell(i64 number, BlockingQueue<Arrival> arrivals, string event, Map<string, JSONValue> facts) {
+		arrivals.push(Arrival(number, JSON.stringify(JSONValue.Object({"event": JSONValue.Text(event), "facts": JSONValue.Object(facts)}))));
+	}
+
+	private static void follow(i64 number, string package, BlockingQueue<bool> saves, BlockingQueue<Arrival> arrivals) {
+		try {
+			i32? code = LiveRun.run(number, package, saves, arrivals);
+			LiveRun.tell(number, arrivals, "ended", code == null ? {} : {"code": JSONValue.Int(i64(code))});
+		} catch (IError error) {
+			LiveRun.tell(number, arrivals, "ended", {"error": JSONValue.Text(error.message())});
+		}
+		arrivals.push(Arrival(number, null));
+	}
+
+	/// Passes on what the program writes. `read` fills some memory and returns how many bytes that were.
+	private static void pass(@send Function<i64(MemoryRange<u8>)> read, i64 number, BlockingQueue<Arrival> arrivals) {
+		try {
+			MemoryRange<u8> room = MemoryRange.allocate<u8>(4096);
+			i64 size = read(room);
+			while (size > 0) {
+				LiveRun.tell(number, arrivals, "output", {"text": JSONValue.Text(UTF8.decodeLossy(room.sliceTo(size)))});
+				size = read(room);
+			}
+		} catch (IError ignored) {} // the program has ended
+	}
+
+	/// Runs the program until it ends or `saves` is closed. Returns its exit code if it has ended by itself.
+	private static i32? run(i64 number, string package, BlockingQueue<bool> saves, BlockingQueue<Arrival> arrivals) {
+		EngineClient engine = EngineClient(package);
+		Guard? guard = null;
+		try {
+			LiveSession session = LiveSession(engine, package, (event, facts) => { LiveRun.tell(number, arrivals, event, facts); }, pipes = true);
+			try {
+				i64 followed = 0;
+				while (!saves.isClosed) {
+					if (saves.popWithin(LOOK_MS * NANOS_PER_MILLI) == true) {
+						session.update();
+						ChildPipe? output = session.output;
+						if (output != null && session.processId != followed) {
+							followed = session.processId;
+							guard?.end();
+							guard = Guard(followed);
+							spawn(() => { LiveRun.pass((room) => output.read(room), number, arrivals); }).detach();
+						}
+					}
+					i32? code = session.exitCode();
+					if (code != null) {
+						return code;
+					}
+				}
+			} finally {
+				session.close();
+			}
+		} finally {
+			engine.close();
+			guard?.end();
+		}
+		return null;
+	}
+}
