@@ -729,9 +729,12 @@
 "test_stdlib_system_win_oracle.TestLibrarySystemWindowsRealSdkAndFormat.test_win_process_format_and_path_root_live_host" = ["System winProcessFormatAndPathRootLiveHost"]
 
 [moved.Testing]
+"test_stdlib_testing.TestLibraryTesting.test_qa_suite_pcg32_and_live_hz_budget" = ["Testing qaSuitePcg32AndLiveHzBudget"]
+"test_stdlib_testing.TestLibraryTesting.test_ui_driver_output_path_drive_traversal_and_ancestor_symlinks" = ["Testing uiDriverOutputPathDriveTraversalAndAncestorSymlinks"]
 "test_testing_checks.Input.test_a_click_ends_where_it_began" = ["Testing aClickEndsWhereItBegan"]
 "test_testing_checks.Input.test_a_press_ends_with_its_node" = ["Testing aPressEndsWithItsNode"]
 "test_testing_checks.Input.test_a_shortcut_on_space_or_return" = ["Testing aShortcutOnSpaceOrReturn"]
+"test_testing_checks.Input.test_the_driver_says_when_nothing_took_the_input" = ["Testing theDriverSaysWhenNothingTookTheInput"]
 "test_testing_checks.Input.test_the_monkey_fails_when_the_app_took_nothing" = ["Testing theMonkeyFailsWhenTheAppTookNothing"]
 "test_testing_checks.Runs.test_a_run_that_did_nothing_fails" = ["Testing aRunThatDidNothingFails"]
 "test_testing_checks.Runs.test_a_stall_says_when_nobody_gave_its_address" = ["Testing aStallSaysWhenNobodyGaveItsAddress"]
@@ -759,8 +762,6 @@
 "test_testing_tools.Windows.test_the_audit_sees_unreadable_text_and_buttons_without_a_name" = ["Testing theAuditSeesUnreadableTextAndButtonsWithoutAName"]
 "test_testing_tools.Windows.test_the_first_key_after_a_change_of_commands_allocates_nothing" = ["Testing theFirstKeyAfterAChangeOfCommandsAllocatesNothing"]
 "test_testing_tools.Windows.test_the_harness_fails_a_goal_nobody_measured_and_an_app_that_did_nothing" = ["Testing theHarnessFailsAGoalNobodyMeasuredAndAnAppThatDidNothing"]
-"test_stdlib_testing.TestLibraryTesting.test_qa_suite_pcg32_and_live_hz_budget" = ["Testing qaSuitePcg32AndLiveHzBudget"]
-"test_stdlib_testing.TestLibraryTesting.test_ui_driver_output_path_drive_traversal_and_ancestor_symlinks" = ["Testing uiDriverOutputPathDriveTraversalAndAncestorSymlinks"]
 
 [moved.UI]
 "test_stdlib_ui.TestStdlibUi.test_all_composed_scaffolds_with_distinct_tag_prefixes" = ["UI allComposedScaffoldsWithDistinctTagPrefixes"]
@@ -894,9 +895,8 @@
 
 [left.Testing]
 "test_testing_checks.Audit.test_what_is_in_a_popover_does_not_overlap" = "no main without arguments"
-"test_testing_tools.Expectations.test_vectors_are_compared_item_by_item" = "vectorsAreComparedItemByItem: line 1 that it prints is \"assertion failed [equalItems] at TestingTests.Expectations.VectorsAreComparedItemByItem:16: expected 5 as item 1, got 2\", not \"assertion failed [equalItems] at Program.Program:8: expected 5 as item 1, got 2\""
 "test_testing_tools.Expectations.test_a_failed_check_shows_the_values" = "aFailedCheckShowsTheValues: line 1 that it prints is \"assertion failed [equal] at TestingTests.Expectations.AFailedCheckShowsTheValues:31: expected 4, got 3\", not \"assertion failed [equal] at Program.Program:15: expected 4, got 3\""
-"test_testing_checks.Input.test_the_driver_says_when_nothing_took_the_input" = "theDriverSaysWhenNothingTookTheInput: Unix socket path length 106 exceeds 103-byte limit"
+"test_testing_tools.Expectations.test_vectors_are_compared_item_by_item" = "vectorsAreComparedItemByItem: line 1 that it prints is \"assertion failed [equalItems] at TestingTests.Expectations.VectorsAreComparedItemByItem:16: expected 5 as item 1, got 2\", not \"assertion failed [equalItems] at Program.Program:8: expected 5 as item 1, got 2\""
 
 [left.UI]
 "test_ui_widgets.Widgets.test_nothing_is_left_of_a_window_that_has_ended" = "nothingIsLeftOfAWindowThatHasEnded: it ended with exit code 1: btrc: these objects are never freed, because they keep each other: 2 x Loop.me -> Loop made at Widgets/NothingIsLeftOfAWindowThatHasEnded.btrc:144; '@weak' on Loop.me ends this"

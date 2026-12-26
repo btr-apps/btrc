@@ -729,16 +729,19 @@
 "test_stdlib_system_win_oracle.TestLibrarySystemWindowsRealSdkAndFormat.test_win_process_format_and_path_root_live_host" = "965fd021baf3db9d"
 
 [Testing]
+"test_stdlib_testing.TestLibraryTesting.test_qa_suite_pcg32_and_live_hz_budget" = "d8c7d172c9a5870e"
+"test_stdlib_testing.TestLibraryTesting.test_ui_driver_output_path_drive_traversal_and_ancestor_symlinks" = "dbbea218b05d0619"
 "test_testing_checks.Input.test_a_click_ends_where_it_began" = "754442645adb8856"
 "test_testing_checks.Input.test_a_press_ends_with_its_node" = "70a259071c432653"
 "test_testing_checks.Input.test_a_shortcut_on_space_or_return" = "95da54bcb95fe36b"
+"test_testing_checks.Input.test_the_driver_says_when_nothing_took_the_input" = "64348d8be263d1b3"
 "test_testing_checks.Input.test_the_monkey_fails_when_the_app_took_nothing" = "bb24611516c53781"
 "test_testing_checks.Runs.test_a_run_that_did_nothing_fails" = "317b7068afae0263"
 "test_testing_checks.Runs.test_a_stall_says_when_nobody_gave_its_address" = "a33ddb9e39d1d830"
 "test_testing_checks.Runs.test_the_harness_holds_every_part_to_the_budget" = "45c627b2f7bcea32"
 "test_testing_checks.Audit.test_an_app_that_shows_nothing_fails" = "a6dd71b825cbc386"
 "test_testing_checks.Audit.test_every_control_needs_a_name" = "322c6ac62fa9c7ef"
-"test_testing_checks.Audit.test_text_that_a_control_cuts_off_fails" = "4194e77dae2eab6b"
+"test_testing_checks.Audit.test_text_that_a_control_cuts_off_fails" = "eb6989179e9ae9f3"
 "test_testing_checks.Audit.test_unknown_colors_are_not_measured" = "b0c4f7addc57cf9c"
 "test_testing_checks.Overlay.test_the_overlay_shows_what_was_measured" = "6f4c71773870e7ef"
 "test_testing_tools.Measurements.test_a_budget_fails_when_what_it_asks_for_was_not_measured" = "67a4849e9f7dc13e"
@@ -750,7 +753,7 @@
 "test_testing_tools.Measurements.test_allocations_are_counted_for_each_thread" = "3876630557418869"
 "test_testing_tools.Measurements.test_telemetry_without_measurements_is_not_within_budget" = "b66a952b5543d086"
 "test_testing_tools.Windows.test_a_click_reaches_the_container_it_is_in" = "add6173dbc7bd9aa"
-"test_testing_tools.Windows.test_a_key_press_is_compared_as_numbers" = "fbff4b0eb14effb0"
+"test_testing_tools.Windows.test_a_key_press_is_compared_as_numbers" = "f2712bfba1123ab1"
 "test_testing_tools.Windows.test_a_list_follows_the_scroll_and_selects_the_clicked_row" = "df21faa67b0c4c98"
 "test_testing_tools.Windows.test_a_resize_and_a_captured_frame_allocate_nothing" = "dcb6c98e1f0a74db"
 "test_testing_tools.Windows.test_a_view_that_is_built_again_is_counted" = "629bba5aa42e4a8b"
@@ -759,8 +762,6 @@
 "test_testing_tools.Windows.test_the_audit_sees_unreadable_text_and_buttons_without_a_name" = "00c69692181dddc9"
 "test_testing_tools.Windows.test_the_first_key_after_a_change_of_commands_allocates_nothing" = "45ea8c7d710bcdd5"
 "test_testing_tools.Windows.test_the_harness_fails_a_goal_nobody_measured_and_an_app_that_did_nothing" = "d6232663109f150a"
-"test_stdlib_testing.TestLibraryTesting.test_qa_suite_pcg32_and_live_hz_budget" = "d8c7d172c9a5870e"
-"test_stdlib_testing.TestLibraryTesting.test_ui_driver_output_path_drive_traversal_and_ancestor_symlinks" = "dbbea218b05d0619"
 
 [UI]
 "test_stdlib_ui.TestStdlibUi.test_all_composed_scaffolds_with_distinct_tag_prefixes" = "ce6e7eb1007f4698"

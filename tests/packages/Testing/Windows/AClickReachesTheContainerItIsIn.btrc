@@ -104,13 +104,12 @@ i64 cost(Keymap keys, Commands commands, string chord) {
 
 @test void aKeyPressIsComparedAsNumbers() {
 	Test.prints([
-		"Cmd+A Ctrl+A a", "Ctrl+A Ctrl+A a", "Ctrl+A Ctrl+A a", "Alt+A Alt+A a", "Alt+A Alt+A a", "Alt+A Alt+A a",
-		"Shift+A Shift+A a", "Cmd+A Meta+A a", "Cmd+A Meta+A a", "Cmd+A Meta+A a", "Cmd+A Meta+A a",
-		"Ctrl+Alt+Shift+Cmd+ARROWRIGHT Ctrl+Alt+Shift+Meta+ARROWRIGHT arrowright",
-		"AUDIOVOLUMEMUTE AUDIOVOLUMEMUTE audiovolumemute", "é é é", "true", "true", "true", "true", "true", "true",
-		"true", "clear none none", "true true 0", "0 0 0 0 0",
+		"⌘A Ctrl+A a", "⌃A Ctrl+A a", "⌃A Ctrl+A a", "⌥A Alt+A a", "⌥A Alt+A a", "⌥A Alt+A a", "⇧A Shift+A a",
+		"⌘A Meta+A a", "⌘A Meta+A a", "⌘A Meta+A a", "⌘A Meta+A a", "⌃⌥⇧⌘→ Ctrl+Alt+Shift+Meta+Right right",
+		"⎋ Esc escape", "AUDIOVOLUMEMUTE AUDIOVOLUMEMUTE audiovolumemute", "é é é", "true", "true", "true", "true",
+		"true", "true", "true", "clear none none", "true true 0", "0 0 0 0 0",
 	]);
-	for text in ["primary+a", "Ctrl+A", "control+a", "Alt+a", "option+a", "opt+a", " Shift + A ", "cmd+a", "command+a", "meta+a", "SUPER+a", "Ctrl+Alt+Shift+Cmd+ArrowRight", "audiovolumemute", "é"] {
+	for text in ["primary+a", "Ctrl+A", "control+a", "Alt+a", "option+a", "opt+a", " Shift + A ", "cmd+a", "command+a", "meta+a", "SUPER+a", "Ctrl+Alt+Shift+Cmd+Right", "Escape", "audiovolumemute", "é"] {
 		KeyChord? chord = KeyChord.parse(text);
 		Console.print(chord != null ? f"{chord.format(true)} {chord.format(false)} {chord.key}" : "none");
 	}

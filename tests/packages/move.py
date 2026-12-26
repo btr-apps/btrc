@@ -422,9 +422,10 @@ def run(package: str) -> list[tuple[str, str]]:
     return [(each[4] or each[1], each[2]) for each in failed]
 
 
-def agree(package: str, tests: list[Literal], errors: bool) -> tuple[list[Program], dict[str, str]]:
-    """Writes the tests until all that are left pass. Returns their programs, and why the others were left out."""
-    apart, out = set(), {}
+def agree(package: str, tests: list[Literal], errors: bool, doubtful: set[str]) -> tuple[list[Program], dict[str, str]]:
+    """Writes the tests until all that are left pass. Returns their programs, and why the others were left out. The doubtful ones, which
+    didn't pass the last time, have a module of their own from the start."""
+    apart, out = {f"{each.name}#{number}" for each in tests if each.name in doubtful for number in range(1, len(each.made) + 1)}, {}
     while True:
         programs, left = split([each for each in tests if each.name not in out], apart)
         out |= left
@@ -481,7 +482,7 @@ def main(package: str, files: list[str]) -> None:
     for name, wanted in ((package, (False,)), (f"{package}Errors", (True, True)), (f"{package}ErrorsWithoutCore", (True, False))):
         part = [Literal(each.name, [made for made in each.made if wanted == (
             (True, "Library.Core" in made.stdlib) if made.errors else (False,))]) for each in whole]
-        programs, left = agree(name, [each for each in part if each.made], wanted[0])
+        programs, left = agree(name, [each for each in part if each.made], wanted[0], {*all_left.get(package, ())})
         out |= left
         for new in programs:
             moved.setdefault(new.test, []).append(f"{name} {new.name}")

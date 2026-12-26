@@ -4,8 +4,11 @@ import Library.Commands.Commands;
 import Library.Core.Collections.Handle;
 import Library.Core.Data.JSON;
 import Library.Geometry.Rect;
+import Library.System.Path;
+import Library.Testing.Expect;
 import Library.Testing.QASuite;
 import Library.Testing.Test;
+import Library.Testing.TestRunner;
 import Library.Testing.UI.AutoQAHarness;
 import Library.Testing.UI.UIDriver;
 import Library.Testing.UI.UIMonkey;
@@ -191,6 +194,91 @@ void during(string what, Function<void(UISession, Handle<View>)> between) {
 			}
 		}
 	});
+}
+
+void ask(UIDriver driver, string method, Map<string, JSONValue> params) {
+	JSONValue call = JSONValue.Object({"name": JSONValue.Text(method), "arguments": JSONValue.Object(params)});
+	JSONValue request = JSONValue.Object({"id": JSONValue.Int(1), "method": JSONValue.Text("tools/call"), "params": call});
+	string said = "{}";
+	driver.answer(JSON.stringify(request), (reply) => { said = reply; });
+	Map<string, JSONValue> answer = JSON.asObject(JSON.parse(said)) || Map<string, JSONValue>();
+	Map<string, JSONValue> error = JSON.asObject(answer["error"]) || Map<string, JSONValue>();
+	Map<string, JSONValue> told = JSON.asObject(answer["result"]) || Map<string, JSONValue>();
+	Map<string, JSONValue> result = JSON.asObject(told["structuredContent"]) || Map<string, JSONValue>();
+	Console.print(JSON.asString(error["message"]) || f"{method} {JSON.asBool(result["dispatched"]) == true}");
+	if (result.has("reason")) {
+		Console.print(JSON.asString(result["reason"]) || "no text");
+	}
+}
+
+@test void theDriverSaysWhenNothingTookTheInput() {
+	Test.prints([
+		"drag false", "drag false", "pointerUp false", "pointerMove false", "click false", "click false", "click false",
+		"toggleSwitch false", "toggleSwitch false", "textInput false", "setSlider false",
+		"the app shows no TextField or SearchField", "the app shows no Slider", "the app shows no Switch",
+		"the app shows no Viewport", "textInput true",
+		"the app shows 2 nodes that this could be for: name one with 'tag' or 'handle'", "textInput true",
+		"|one field|the one with the focus", "false", "true", "drag true", "drag false",
+		"the target went away before the release: it was removed, disabled or hidden", "drag false",
+		"the release was over something else than the press",
+	]);
+	TestDir folder = TestDir.create();
+	try {
+		string socket = Path.join(folder.root, "s.sock");
+		opened((UISession session, Handle<View> root) => {
+			session.tree.setText(node(session, root, ControlKind.Label, "label", 80.0, 20.0), "Hello");
+			button(session, root, "plain");
+			session.sync();
+			UIDriver driver = UIDriver.bind(socket, session);
+			try {
+				JSONValue out = JSONValue.Int(-50);
+				JSONValue x = JSONValue.Int(600);
+				JSONValue y = JSONValue.Int(390);
+				ask(driver, "drag", {"x0": x, "y0": y, "x1": x, "y1": JSONValue.Int(300)});
+				ask(driver, "drag", {"x0": out, "y0": out, "x1": out, "y1": x});
+				ask(driver, "pointerUp", {"x": x, "y": y});
+				ask(driver, "pointerMove", {"x": x, "y": y});
+				ask(driver, "click", {"x": x, "y": y});
+				ask(driver, "click", {"tag": JSONValue.Text("plain")});
+				ask(driver, "click", {"tag": JSONValue.Text("label")});
+				ask(driver, "toggleSwitch", {"tag": JSONValue.Text("label")});
+				ask(driver, "toggleSwitch", {"tag": JSONValue.Text("label"), "checked": JSONValue.Bool(false)});
+				ask(driver, "textInput", {"tag": JSONValue.Text("label"), "text": JSONValue.Text("hi")});
+				ask(driver, "setSlider", {"tag": JSONValue.Text("label"), "value": y});
+				ask(driver, "textInput", {"text": JSONValue.Text("hi")});
+				ask(driver, "setSlider", {"value": y});
+				ask(driver, "toggleSwitch", Map<string, JSONValue>());
+				ask(driver, "scroll", {"deltaY": y});
+				Handle<View> first = node(session, root, ControlKind.TextField, "first", 80.0, 24.0);
+				session.sync();
+				ask(driver, "textInput", {"text": JSONValue.Text("one field")});
+				Handle<View> second = node(session, root, ControlKind.TextField, "second", 80.0, 24.0);
+				session.sync();
+				ask(driver, "textInput", {"text": JSONValue.Text("which one?")});
+				session.host.setFocus(second);
+				ask(driver, "textInput", {"text": JSONValue.Text("the one with the focus")});
+				Console.print(f"{session.tree.textOf(root)}|{session.tree.textOf(first)}|{session.tree.textOf(second)}");
+				Console.print(session.dispatchEvent(UISyntheticEvent.Blur(first)));
+				Console.print(session.dispatchEvent(UISyntheticEvent.Blur(second)));
+				Handle<View> slider = node(session, root, ControlKind.Slider, "slider", 200.0, 30.0);
+				session.sync();
+				Rect at = Expect.notNull(session.inspectNode(slider)).frame;
+				Map<string, JSONValue> along = {"x0": JSONValue.Number(at.x + 20.0), "y0": JSONValue.Number(at.y + 15.0), "x1": JSONValue.Number(at.x + 120.0), "y1": JSONValue.Number(at.y + 15.0)};
+				ask(driver, "drag", along);
+				session.host.onSliderChanged(slider, (moved, _value, _phase) => { session.host.destroySubtree(moved); });
+				ask(driver, "drag", along);
+				Handle<View> play = button(session, root, "play");
+				session.host.onClick(play, (Handle<View> clicked) => { Console.print("play"); });
+				session.sync();
+				Rect from = Expect.notNull(session.inspectNode(play)).frame;
+				ask(driver, "drag", {"x0": JSONValue.Number(from.x + 3.0), "y0": JSONValue.Number(from.y + 3.0), "x1": x, "y1": y});
+			} finally {
+				driver.close();
+			}
+		});
+	} finally {
+		folder.close();
+	}
 }
 
 @test void theMonkeyFailsWhenTheAppTookNothing() {
