@@ -116,7 +116,7 @@ class Chrome:
                 ["/bin/sh", "-c", f'exec "$@" 3<&{to_read} 4>&{to_write}', "sh", program, "--headless=new",
                  "--remote-debugging-pipe", f"--user-data-dir={self.home}", "--no-first-run", "--no-default-browser-check",
                  "--disable-extensions", "--disable-background-networking", "--disable-component-update", "--mute-audio",
-                 "--hide-scrollbars=false", f"--window-size={width},{height}", *flags, "about:blank"],
+                 f"--window-size={width},{height}", *flags, "about:blank"],
                 pass_fds=(to_read, to_write), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=errors)
         os.close(to_read)
         os.close(to_write)
@@ -227,6 +227,35 @@ class Chrome:
     def picture(self, path: Path) -> None:
         path.write_bytes(base64.b64decode(self.send("Page.captureScreenshot", format="png")["data"]))
 
+    def contrasts(self) -> dict[str, float]:
+        """How well each text that shows can be read: the most contrast that a pixel has with the color that most pixels around it have.
+        A text of a control that can't be used isn't looked at."""
+        data = self.send("Page.captureScreenshot", format="png")["data"]
+        return self.ask("""(async () => {
+            const picture = await createImageBitmap(await (await fetch('data:image/png;base64,""" + data + """')).blob());
+            const context = new OffscreenCanvas(picture.width, picture.height).getContext('2d'), scale = picture.width / innerWidth, found = {};
+            context.drawImage(picture, 0, 0);
+            const part = (value) => value <= 10 ? value / 255 / 12.92 : ((value / 255 + 0.055) / 1.055) ** 2.4;
+            const light = (color) => 0.2126 * part(color >> 16) + 0.7152 * part(color >> 8 & 255) + 0.0722 * part(color & 255);
+            const texts = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT), range = document.createRange();
+            for (let text; text = texts.nextNode();) {
+                const over = text.parentElement;
+                if (!text.data.trim() || !over.checkVisibility({ visibilityProperty: true, opacityProperty: true }) || over.closest(':disabled, script, style, option')) continue;
+                range.selectNodeContents(text);
+                const { x, y, width, height } = range.getBoundingClientRect(), top = document.elementFromPoint(x + width / 2, y + height / 2);
+                if (width < 1 || !top || !top.contains(over) && !over.parentElement.contains(top)) continue;
+                const { data } = context.getImageData(x * scale, y * scale, Math.ceil(width * scale), Math.ceil(height * scale)), counts = new Map();
+                for (let i = 0; i < data.length; i += 4) {
+                    const color = data[i] << 16 | data[i + 1] << 8 | data[i + 2];
+                    counts.set(color, (counts.get(color) ?? 0) + 1);
+                }
+                const ground = light([...counts].reduce((most, each) => each[1] > most[1] ? each : most)[0]);
+                const most = Math.max(...[...counts.keys()].map((color) => { const own = light(color); return (Math.max(own, ground) + 0.05) / (Math.min(own, ground) + 0.05); }));
+                found[text.data.trim()] = Math.min(most, found[text.data.trim()] ?? 21);
+            }
+            return found;
+        })()""")
+
     def pointer(self, kind: str, x: float, y: float, **more) -> None:
         self.send("Input.dispatchMouseEvent", type=kind, x=x, y=y, **more)
 
@@ -256,10 +285,20 @@ class Chrome:
             self.key(each, text=each)
 
     def center(self, selector: str) -> tuple[float, float]:
-        """The middle of an element."""
-        found = self.ask(f"(() => {{ const each = document.querySelector({json.dumps(selector)}); if (!each) return null; "
-                         "const place = each.getBoundingClientRect(); "
-                         "return [place.x + place.width / 2, place.y + place.height / 2]; })()")
-        if found is None:
-            raise ChromeError(f"the page has no {selector}. {self.told()}")
-        return tuple(found)
+        """The middle of the first element that `selector` finds, where a person can press it."""
+        return self.middle(f"document.querySelector({json.dumps(selector)})", selector)
+
+    def middle(self, element: str, name: str, seconds: float = 20.0) -> tuple[float, float]:
+        """The middle of what the JavaScript `element` gives, as soon as the page has it and nothing else lies over that point. Without this
+        a test could press a control that nobody sees, or another one, and not notice."""
+        until = time.monotonic() + seconds
+        while True:
+            found = self.ask(f"""(() => {{ const each = {element}; if (!each) return 'the page has none';
+                const place = each.getBoundingClientRect(), x = place.x + place.width / 2, y = place.y + place.height / 2;
+                const top = document.elementFromPoint(x, y); if (each.contains(top)) return [x, y];
+                return `at ${{x}}, ${{y}} lies ${{top ? top.cloneNode(false).outerHTML + ' ' + (top.innerText ?? '').slice(0, 60) : 'nothing of the page'}}`; }})()""")
+            if isinstance(found, list):
+                return tuple(found)
+            if time.monotonic() > until:
+                raise ChromeError(f"nobody can press {name}: {found}. {self.told()}")
+            self.wait(0.02)
