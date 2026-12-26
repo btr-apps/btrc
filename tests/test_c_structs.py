@@ -4,10 +4,16 @@ that a manifest adds because no header says them."""
 from __future__ import annotations
 
 import os
+import subprocess
+import sys
+import unittest
 from unittest import mock
 
+import manifests
 from native_sdks import _script
-from test_interop_safety import Interop
+from test_interop_safety import ROOT, Interop
+
+from btrc import build
 
 PLAIN = """
 #include <stdbool.h>
@@ -24,6 +30,102 @@ static inline double mark_sum(const struct mark *m) {
 	return m->kind + m->at.x + m->at.y + m->sides[2] + (double)m->type;
 }
 static inline struct mark mark_moved(struct mark m, double by) { m.at.x += by; return m; }
+"""
+
+APPLE = """
+[[native.bindings]]
+module = "App.RawArtwork"
+conventions = "apple"
+sdk-header = ["CoreGraphics/CGGeometry.h", "Foundation/NSObject.h", "AppKit/NSImage.h", "MediaPlayer/MPMediaItem.h"]
+header = ["room.h"]
+symbols = [
+	"MPMediaItemArtwork.alloc", "MPMediaItemArtwork.initWithBoundsSize:requestHandler:", "MPMediaItemArtwork.imageWithSize:",
+	"NSImage.alloc", "NSImage.initWithSize:", "NSImage.size", "CGRect", "room_in",
+]
+
+[native.bindings.resources]
+ObjectRef = { types = ["id", "MPMediaItemArtwork", "NSImage"], retain = "CFRetain", release = "CFRelease" }
+
+[native.bindings.overrides]
+"MPMediaItemArtwork.initWithBoundsSize:requestHandler:" = { parameters = { requestHandler = "callback_fn:DrawArtwork" } }
+
+[[native.bindings.callbacks]]
+name = "DrawArtwork"
+thread = "caller"
+mode = "objcBlock"
+c-result = "id"
+result = "nullable_handle:ObjectRef"
+params = [{ name = "size", c-type = "CGSize" }]
+
+[[native.bindings.delegates]]
+name = "Rooms"
+thread = "ui"
+super = "NSObject"
+protocols = ["RoomGiver"]
+handle-pattern = '^room_giver$'
+handle-c-type = "room_giver"
+methods = [
+	{ name = "room", selector = "roomIn:by:", encoding = "{CGRect={CGPoint=dd}{CGSize=dd}}@:{CGRect={CGPoint=dd}{CGSize=dd}}d" },
+]
+"""
+
+ROOM = """#include <CoreGraphics/CGGeometry.h>
+#include <objc/message.h>
+#include <objc/runtime.h>
+typedef struct room_giver_object *room_giver;
+#if defined(__OBJC__)
+@protocol RoomGiver
+- (CGRect)roomIn:(CGRect)whole by:(CGFloat)by;
+@end
+#endif
+static inline CGRect room_in(room_giver giver, CGRect whole, CGFloat by) {
+#if defined(__x86_64__)
+	CGRect (*ask)(id, SEL, CGRect, CGFloat) = (CGRect (*)(id, SEL, CGRect, CGFloat))objc_msgSend_stret;
+#else
+	CGRect (*ask)(id, SEL, CGRect, CGFloat) = (CGRect (*)(id, SEL, CGRect, CGFloat))objc_msgSend;
+#endif
+	return ask((id)giver, sel_registerName("roomIn:by:"), whole, by);
+}
+"""
+
+APPLE_PROGRAM = """import App.RawArtwork;
+
+ObjectRef? emptyImage(CGSize size) {
+	try {
+		ObjectRef? empty = NSImage_alloc();
+		return empty == null ? null : NSImage_initWithSize(empty, size);
+	} catch (IError error) {
+		return null;
+	}
+}
+
+void showArtwork() {
+	DrawArtwork draw = DrawArtwork((size) => emptyImage(CGSize(size.width / 2.0, size.height * 2.0)));
+	try {
+		ObjectRef? empty = MPMediaItemArtwork_alloc();
+		ObjectRef? artwork = empty == null ? null
+			: MPMediaItemArtwork_initWithBoundsSize_requestHandler(empty, CGSize(600.0, 400.0), draw);
+		ObjectRef? shown = artwork == null ? null : MPMediaItemArtwork_imageWithSize(artwork, CGSize(64.0, 48.0));
+		if (shown != null) {
+			CGSize size = NSImage_size(shown);
+			Console.print(f"{size.width} by {size.height}");
+		}
+	} finally {
+		draw.close();
+	}
+}
+
+void main() {
+	showArtwork();
+	Rooms rooms = Rooms((whole, by) => CGRect(CGPoint(whole.origin.x + by, whole.origin.y + by),
+		CGSize(whole.size.width - 2.0 * by, whole.size.height - 2.0 * by)));
+	try {
+		CGRect left = room_in(rooms, CGRect(CGPoint(1.0, 2.0), CGSize(30.0, 40.0)), 0.5);
+		Console.print(f"{left.origin.x} {left.origin.y} {left.size.width} {left.size.height}");
+	} finally {
+		rooms.close();
+	}
+}
 """
 
 PACKED = """
@@ -234,6 +336,69 @@ class StructsOfAHeader(Interop):
             '\tConsole.print(f"{made.kind} {made.at.x} {made.at.y} {made.sides[2]} {made.on} '
             '{made.type} sum {mark_sum(made)}");\n'
             '\tConsole.print(f"{mark_moved(made, 5.0).at.x} {made.at.x} {mark().type}");\n}\n')
+
+    def test_c_gives_a_callback_structs_by_value_and_gets_one(self):
+        """A small one, one that is larger than two registers, and one with a tag alone. A closed callback gives zeros."""
+        header = (
+            "#include <stdint.h>\ntypedef struct spot { double x, y; } spot;\ntypedef struct area { spot from; spot to; int32_t id; } area;\n"
+            "struct pair { int32_t a; int32_t b; };\ntypedef spot (*middle_fn)(void *ctx, area of, spot more, struct pair last);\n"
+            "typedef area (*grown_fn)(void *ctx, area of, float by);\n"
+            "static inline spot middle_of(middle_fn f, void *ctx) { area a = {{1, 2}, {3, 6}, 7}; spot s = {10, 20};\n"
+            "\tstruct pair p = {100, 200}; return f(ctx, a, s, p); }\n"
+            "static grown_fn kept;\nstatic void *kept_ctx;\n"
+            "static inline area grown_again(void) { area a = {{1, 2}, {3, 6}, 7}; return kept(kept_ctx, a, 0.5f); }\n"
+            "static inline area grown(grown_fn f, void *ctx) { kept = f; kept_ctx = ctx; return grown_again(); }\n")
+        manifest = (
+            'symbols = ["grown_again"]\n[[native.bindings.callbacks]]\nname = "Middle"\nsig-type = "middle_fn"\nthread = "caller"\n'
+            'calls = [{ name = "middleOf", symbol = "middle_of", fn = "f", ctx = "ctx", fn-c-type = "middle_fn" }]\n'
+            '[[native.bindings.callbacks]]\nname = "Grown"\nthread = "caller"\nc-result = "area"\nresult = "area"\n'
+            'params = [{ name = "ctx", c-type = "void *", role = "context" }, { name = "of", c-type = "area" }, { name = "by", c-type = "float" }]\n'
+            'calls = [{ name = "grownBy", symbol = "grown", fn = "f", ctx = "ctx", fn-c-type = "grown_fn" }]\n')
+        self.prints(["12 124, last 200", "0.5 1.5 3.5 6.5 14", "closed: 0 0"], manifest, header, """void main() {
+	i32 seen = 0;
+	spot found = spot();
+	area made = area();
+	Middle middle = Middle((of, more, last) => {
+		seen = last.b;
+		return spot((of.from.x + of.to.x) / 2.0 + more.x, (of.from.y + of.to.y) / 2.0 + more.y + f64(last.a));
+	});
+	try {
+		found = middleOf(middle);
+	} finally {
+		middle.close();
+	}
+	Grown grown = Grown((of, by) => {
+		f64 more = f64(by);
+		return area(spot(of.from.x - more, of.from.y - more), spot(of.to.x + more, of.to.y + more), of.id * 2);
+	});
+	try {
+		made = grownBy(grown);
+	} finally {
+		grown.close();
+	}
+	area empty = grown_again();
+	Console.print(f"{found.x} {found.y}, last {seen}");
+	Console.print(f"{made.from.x} {made.from.y} {made.to.x} {made.to.y} {made.id}");
+	Console.print(f"closed: {empty.to.y} {empty.id}");
+}
+""")
+
+    @unittest.skipUnless(sys.platform == "darwin", "needs macOS")
+    def test_objective_c_gives_a_block_and_a_delegate_structs_by_value(self):
+        """The player asks for a track's picture of a size, and a method gets and gives a rectangle."""
+        named = manifests.manifest("App", folders={"Library.Core": ROOT / "stdlib" / "Core"})
+        package = self.folder / "App"
+        package.mkdir()
+        for name, text in (("btrc.toml", APPLE + named), ("room.h", ROOM), ("Program.btrc", APPLE_PROGRAM)):
+            (package / name).write_text(text)
+        made = build.build(package, self.folder / "store")
+        self.assertEqual([], made.diagnostics)
+        ran = subprocess.run([made.executable], capture_output=True, text=True, timeout=60)
+        self.assertEqual((0, ["32 by 96", "1.5 2.5 29 39"]), (ran.returncode, ran.stdout.splitlines()), ran.stderr)
+        head, _, encoding = APPLE.partition(', encoding = "')
+        (package / "btrc.toml").write_text(head + encoding.partition('"')[2] + named)
+        self.assertIn("'Rooms.room' has a structure by its value, so it needs an 'encoding'",
+                      "\n".join(build.build(package, self.folder / "store", check_only=True).diagnostics))
 
     def test_an_unnamed_zero_width_field_can_leave_the_layout_unchanged(self):
         self.prints(
