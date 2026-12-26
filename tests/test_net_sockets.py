@@ -391,11 +391,13 @@ class TestSockets(LimitsTestCase):
         found = link_local()
         if found is None:
             self.skipTest("this machine has no link-local address")
-        # On a Mac with a load above 100 such a connection didn't reach its listener within 20 s, and one between two sockets of Python not within 3.
+        # Some Macs at times accept no such connection on any interface, not even between two sockets of Python.
         try:
             lines = self.lines("link-local", f"[{found[0]}%{found[1]}]:0", limit=6 * KILL_AFTER)
         except subprocess.TimeoutExpired:
-            self.fail(f"nothing was accepted; without btrc a connection arrives: {is_reached_without_btrc(*found)}")
+            if not is_reached_without_btrc(*found):
+                self.skipTest("this machine doesn't accept a connection to its own link-local address without btrc either")
+            self.fail("nothing was accepted, and without btrc a connection arrives")
         self.assertEqual(lines, ["scoped", "true"])
 
     def test_a_limit_of_zero_takes_what_is_there(self) -> None:
