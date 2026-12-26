@@ -43,7 +43,7 @@ class DomLook {
 	/// How much room a scroll bar of the browser takes beside the content, or 0 where the bars lie over it.
 	f64 barRoom { get; private set; } = 0.0;
 	/// An empty view with a bar: it's as wide as that.
-	private const Element bar = makeBox("div", "scroll");
+	private const Element bar = makeBox("div", "bar");
 
 	DomLook(Element hidden) {
 		Node_appendChild(Document_head(Window_document()), self.rules);

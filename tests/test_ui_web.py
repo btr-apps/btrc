@@ -193,7 +193,7 @@ READ = """import Library.Commands.{Command, Commands, Field, Parameter};
 import Library.Core.Data.JSON;
 import Library.Core.Reactive.{Outline, Selection, State, StateList};
 import Library.Image.Color;
-import Library.UI.{Theme, ThemeCatalog};
+import Library.UI.{IconCatalog, Theme, ThemeCatalog};
 import Library.UI.View.{UI, View};
 
 /// The two looks of an app's own that the programs for the other systems have.
@@ -307,6 +307,7 @@ class UIWebTest(ChromeTest):
         chrome.ask(f"document.querySelector({slider!r}).focus()")
         chrome.key("ArrowLeft", number=37)
         self.says(chrome, "79")
+        self.shows(chrome, f"document.querySelector({slider!r}).ariaValueText.startsWith('79')", True)
         chrome.key("r", "KeyR", 82, modifiers=2)  # a browser that got it would load the page again
         self.says(chrome, "80")
         self.shows(chrome, f"document.querySelector({switch!r}).checked", False)
@@ -327,6 +328,9 @@ class UIWebTest(ChromeTest):
             self.press(chrome, "Ten Times More")
             self.shows(chrome, f"Number({first}.ariaSetSize)", size)
         self.assertLess(chrome.ask("document.querySelectorAll('main *').length"), few * 1.2)
+        # The rows end where the scroll bar begins, and nothing of the list lies below it.
+        self.assertEqual(chrome.ask("(() => { const list = document.querySelector('.scroll'), box = list.getBoundingClientRect(); return [list.offsetWidth > list.clientWidth, "
+                                    "document.querySelector('[role=option]').getBoundingClientRect().right - box.left - list.clientWidth, list.scrollWidth - list.clientWidth]; })()"), [True, 0, 0])
         chrome.ask("document.querySelector('.scroll').scrollTop = 1e9")
         self.shows(chrome, "[...document.querySelectorAll('[role=option]')].some((each) => each.checkVisibility() && each.innerText.startsWith('Row " + str(size - 1) + "'))", True)
         # The rows that the list has above what it shows lie behind the button, and take none of its presses.
@@ -598,6 +602,7 @@ class UIWebTest(ChromeTest):
         self.assertEqual(chrome.ask("[...document.querySelectorAll('.menu button')].map((each) => each.disabled)"), [False, False, True, False])
         # The browser keeps Ctrl+N for itself, so nothing here says that it does something in the app.
         self.assertEqual(chrome.ask("[...document.querySelectorAll('.menu button')].map((each) => each.querySelector('kbd')?.innerText ?? '')"), ["Ctrl+H", "", "", ""])
+        self.assertNotEqual(*chrome.ask("[...document.querySelectorAll('.menu button')].slice(2).map((each) => { each.disabled = false; return getComputedStyle(each).color; })"))
         chrome.key("ArrowDown", number=40)
         chrome.key("Enter", number=13, text="\r")
         self.says(chrome, "said: copied")
