@@ -230,7 +230,7 @@ class Engine {
 		string wanted = JSON.stringify(id);
 		for number in self.waiting.keys() {
 			Question? question = self.waiting[number];
-			JSONValue? asked = question?.id;
+			JSONValue? asked = question.id;
 			if (asked != null && JSON.stringify(asked) == wanted) {
 				self.waiting[number] = Question(QuestionKind.Text);
 				return question;
