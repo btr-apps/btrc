@@ -104,8 +104,11 @@ def run_windows(test: unittest.TestCase, program: Path, folder: Path, seconds: i
                    "WINEDLLOVERRIDES": "winemenubuilder.exe=d;mscoree=d;mshtml=d"}
     # A run that is ended leaves the processes behind that Wine started for it.
     test.addCleanup(subprocess.run, [Path(runner).with_name("wineserver"), "-k"], env=environment, timeout=60, check=False)
-    return subprocess.run([runner, program], cwd=folder, env=environment, capture_output=True, encoding="utf-8", errors="replace",
-                          timeout=seconds)
+    # Into files: one of those processes can go on for good, and would hold the end of a pipe.
+    with (home / "output").open("wb") as output, (home / "errors").open("wb") as errors:
+        code = subprocess.run([runner, program], cwd=folder, env=environment, stdout=output, stderr=errors, timeout=seconds).returncode
+    said = [(home / name).read_text(encoding="utf-8", errors="replace") for name in ("output", "errors")]
+    return subprocess.CompletedProcess([runner, program], code, *said)
 
 
 @functools.cache
