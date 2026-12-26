@@ -523,6 +523,72 @@ void main() {
 }
 """
 
+# Lists on systems whose selected row goes from side to side, or stays away from them.
+FILLED = """import Library.Core.Reactive.StateList;
+import Library.UI.Layout.LayoutAlign;
+import Library.UI.Tree.Session;
+import Library.UI.View.{UI, View};
+
+void main() {
+	StateList<string> songs = StateList<string>(["So What", "Blue in Green"]);
+	Vector<View> views = [UI.items<string>(songs, (song) => UI.label(song.value)), UI.scroll(UI.label("Notes")), UI.scroll(UI.label("Low")).height(40.0),
+		UI.scroll(UI.label("End")).height(30.0).align(LayoutAlign.End)];
+	UISession session = UISession.headless(430, 100, 60.0);
+	try {
+		UI.window("Music", 430, 100).body(UI.row(views, gap = 10.0)).mount(session.host);
+		session.sync();
+		for view in views { Console.print(f"{session.inspectNode(view.handle).frame}"); }
+	} finally { session.close(); }
+}
+"""
+
+MARGINS = RENEWED[:RENEWED.index("void main()")].replace("ViewLook viewLook { get => ViewLook(); }", """ViewLook viewLook { get; private set; } = ViewLook();
+	public void lookLike(ViewLook look) { self.viewLook = look; }""").replace("import Library.Core.Reactive.{State, StateList};", "import Library.Core.Reactive.{Selection, State, StateList};").replace(
+    "import Library.UI.Layout.{", "import Library.UI.Items.ItemLayout;\nimport Library.UI.Layout.{") + """
+string placeOf(UISession session, Handle<View> node) {
+	Rect place = session.host.layout.frame.rectOf(session.tree, node) || Rect();
+	return f"{place.x} to {place.right}";
+}
+
+/// Where the first row of a list is that is 200 points wide, and where what it shows is.
+void show(string name, ViewLook look, ItemLayout layout, f64? margin, @ui Function<View()> cell) {
+	Told backend = Told();
+	backend.lookLike(look);
+	UISession session = UISession.withBackend(backend, 200.0, 200.0, 60.0);
+	try {
+		StateList<i64> numbers = StateList<i64>([1, 2, 3]);
+		View list = UI.items<i64>(numbers, (_number) => cell(), layout, Selection(), margin = margin);
+		UI.window("Margins", 200.0, 200.0).body(list).mount(session.host);
+		session.sync();
+		Handle<View> row = session.tree.firstChildOf(list.handle);
+		Handle<View> inside = session.tree.firstChildOf(row);
+		string before = f"{placeOf(session, row)}, {inside.isNone ? "nothing in it" : placeOf(session, inside)}";
+		// The system says another number while the app runs.
+		backend.lookLike(ViewLook(rowMargin = 30.0));
+		session.measureAgain();
+		session.sync();
+		row = session.tree.firstChildOf(list.handle);
+		inside = session.tree.firstChildOf(row);
+		Console.print(f"{name}: {before}; then {placeOf(session, row)}, {inside.isNone ? "nothing in it" : placeOf(session, inside)}");
+	} finally { session.close(); }
+}
+
+void main() {
+	ViewLook phone = ViewLook(rowMargin = 16.0);
+	ViewLook mac = ViewLook(rowMargin = 16.0, selectionMargin = 10.0);
+	@ui Function<View()> text = () => UI.label("text").grow();
+	@ui Function<View()> padded = () => UI.row([UI.label("text").grow()]).pad(8.0);
+	@ui Function<View()> further = () => UI.row([UI.label("text").grow()]).pad(24.0);
+	show("a text on a phone", phone, ItemLayout.SystemRows, null, text);
+	show("a text on a Mac", mac, ItemLayout.Rows(24.0), null, text);
+	show("a row", mac, ItemLayout.Rows(60.0), null, padded);
+	show("a row with more room", mac, ItemLayout.FittedRows(60.0), null, further);
+	show("none", mac, ItemLayout.Rows(24.0), 0.0, text);
+	show("less than the selection", mac, ItemLayout.Rows(24.0), 4.0, text);
+	show("a grid", mac, ItemLayout.Grid(90.0), null, text);
+}
+"""
+
 WINDOWS = WINDOWS.replace("TOLD", RENEWED[RENEWED.index("class Told"):RENEWED.index("void main()")])
 
 
@@ -579,6 +645,19 @@ class Contract(test_stdlib_ui.UiProgram):
             "tool 16 4 33 20, padded 0 28 800 66, own 0 100 800 25, sheet 300 164 200 300 false", "open false",
             "window 0, dimming 0, dialog 30, list 0, row 4, column 0, button 6",
             "a button with IconKind.Play, then IconKind.Pause, Play"])
+
+    def test_the_rows_of_a_list_keep_off_its_sides(self):
+        """The system says how far, or the app. What a cell leaves itself counts too, and a grid goes up to the sides."""
+        self.assertEqual(self._run_ui_prog(MARGINS), [
+            "a text on a phone: 0 to 200, 16 to 184; then 0 to 200, 30 to 170", "a text on a Mac: 10 to 190, 16 to 184; then 0 to 200, 30 to 170",
+            "a row: 10 to 190, 24 to 176; then 0 to 200, 38 to 162", "a row with more room: 10 to 190, 40 to 160; then 0 to 200, 54 to 146",
+            "none: 0 to 200, nothing in it; then 0 to 200, nothing in it", "less than the selection: 4 to 196, 4 to 196; then 0 to 200, 4 to 196",
+            "a grid: 0 to 100, nothing in it; then 0 to 100, nothing in it"])
+
+    def test_a_list_and_a_scrolled_view_fill_the_height_of_a_row(self):
+        """They have no height of their own, so in the middle of the row nobody would see them. What the app says counts."""
+        self.assertEqual(self._run_ui_prog(FILLED), [
+            "Rect(0, 0, 100, 100)", "Rect(110, 0, 100, 100)", "Rect(220, 30, 100, 40)", "Rect(330, 70, 100, 30)"])
 
     def test_the_room_of_a_scroll_bar(self):
         """Bars that take room get it from the content, and only where there is something to scroll. A text that is longer beside its bar
