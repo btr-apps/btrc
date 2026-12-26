@@ -23,6 +23,7 @@ from test_net_limits import KILL_AFTER, LimitsTestCase
 
 PROGRAM = """import Library.Core.Bytes.Hex;
 import Library.Core.Concurrency.Task;
+import Library.Core.Memory.Runtime;
 import Library.Core.Time.{Clock, Duration};
 import Library.Crypto.SHA256;
 import Library.Net.{Broadcast, HTTP, HTTPAnswer, HTTPRoutes, HTTPServer, HTTPService, HTTPUpload, SocketAddr, WebSocket};
@@ -34,6 +35,7 @@ void main(Vector<string> args) {
 	Broadcast room = Broadcast();
 	HTTPRoutes routes = HTTPRoutes();
 	routes.always("/health", HTTPResponse.withText(200, "fine"));
+	routes.get("/allocations", (request) => HTTPResponse.withText(200, f"{Runtime.allocationCount()}"));
 	routes.get("/hello/{name}", (request) => HTTPResponse.withText(200, f"Hello, {request.part("name")}!"));
 	@send Function<HTTPResponse(HTTPRequest)> seen = (request) => {
 		HTTPHeaders headers = request.headers;
@@ -315,6 +317,19 @@ class TestHTTPServer(ServerTestCase):
             wire.sock.sendall(b"GET /health HTTP/1.0\r\nConnection: keep-alive\r\n\r\nGET /health HTTP/1.0\r\n\r\n")
             self.assertEqual([wire.answer().headers["connection"] for _ in range(2)], ["keep-alive", "close"])
             self.assertTrue(wire.ends())
+
+    def test_a_fixed_answer_allocates_nothing(self) -> None:
+        with self.wire() as wire:
+            def answers(target: str, count: int) -> bytes:
+                for _ in range(count):
+                    wire.sock.sendall(request(target))
+                    body = wire.answer().body
+                return body
+            answers("/health", 10)
+            before = int(answers("/allocations", 1))
+            answers("/health", 1000)
+            # The handler that tells the number needs some itself.
+            self.assertLess(int(answers("/allocations", 1)) - before, 100)
 
     def test_files(self) -> None:
         got = self.one(request("/files/a.txt"))

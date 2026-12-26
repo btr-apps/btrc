@@ -164,7 +164,7 @@ class HTTP2Request implements IHeaderReceiver {
 				self.exchange.setTarget(value);
 			case 8:
 				try {
-					self.exchange.request.headers.addBytes("Host".toBytes(), value);
+					self.exchange.request.headers.addValue("Host", value);
 				} catch (FormatError e) {
 					self.refuse(e.message());
 				}

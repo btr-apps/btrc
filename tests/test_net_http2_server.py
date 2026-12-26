@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import itertools
 import os
 import struct
 import time
@@ -377,6 +378,22 @@ class TestHTTP2Server(ServerTestCase):
             self.assertGreater(min(got), 16000)
             peer.send(window(0, 1 << 20))
             self.assertEqual([peer.answer(stream).body == big for stream in (1, 3)], [True, True])
+
+    def test_a_fixed_answer_allocates_nothing(self) -> None:
+        with self.peer() as peer:
+            streams = itertools.count(1, 2)
+
+            def answers(path: str, count: int) -> bytes:
+                for _ in range(count):
+                    stream = next(streams)
+                    peer.send(get(stream, path))
+                    body = peer.answer(stream).body
+                return body
+            answers("/health", 10)
+            before = int(answers("/allocations", 1))
+            answers("/health", 1000)
+            # The handler that tells the number needs some itself.
+            self.assertLess(int(answers("/allocations", 1)) - before, 100)
 
     def test_floods(self) -> None:
         def reset(stream: int, code: int = CANCEL) -> bytes:

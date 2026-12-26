@@ -174,7 +174,7 @@ class HTTP1Session implements IHTTPSession {
 				if (!headers.lists("Expect", "100-continue")) {
 					throw HTTPError(417);
 				}
-				wire.output.push("HTTP/1.1 100 Continue\r\n\r\n".toBytes());
+				pushText(wire.output, "HTTP/1.1 100 Continue\r\n\r\n");
 			}
 		} catch (HTTPError e) {
 			self.refuse(e.statusCode, e.message(), wire, now);

@@ -281,6 +281,14 @@ public class HTTPHeaders {
 		self.take(room, name.length);
 	}
 
+	/// The same for a value as it stands in a message, and a name that this program chooses.
+	void addValue(string name, const MemoryRange<u8> value) {
+		MemoryRange<u8> room = self.room(name.length, value.length);
+		name.copyIntoRange(room);
+		room.copyRange(name.length, value, 0, value.length);
+		self.take(room, name.length);
+	}
+
 	/// Memory for the bytes of one more header.
 	private MemoryRange<u8> room(i64 nameLength, i64 valueLength) {
 		i64 count = nameLength + valueLength;
