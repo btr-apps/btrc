@@ -263,6 +263,15 @@ tests = [
 ]
 
 [[cannot]]
+why = "looks at this computer: links a changed driver into a program for macOS"
+on = ["iphone", "iphone27", "ipad"]
+tests = [
+	"tests.test_stdlib_gpu_failing_driver.MetalFailureTests",
+	"tests.test_stdlib_gpu_failing_driver.MetalDescriptionTests",
+	"tests.test_stdlib_gpu_failing_driver.MetalFrameTests",
+]
+
+[[cannot]]
 why = "looks at this computer: starts its ffmpeg"
 on = ["android", "android-10", "windows", "chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
 tests = [
