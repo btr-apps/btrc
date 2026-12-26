@@ -1,0 +1,103 @@
+//! The pages that `btrc-build docs` writes from doc comments.
+//! Written by hand.
+
+import BtrcDocs.{DocFile, Pages};
+import EngineClient.EngineClient;
+import Library.System.{Directory, File, Path, Process};
+import Library.Testing.{Expect, Test};
+
+/// Runs `btrc-build` with these words.
+public ProcessOutput btrcBuild(Vector<string> words) {
+	Vector<string> command = builderCommand(words);
+	return Process.run(command[0], command.sliceFrom(1), timeoutMs = 590000);
+}
+
+/// Gives `work` an empty folder, which is deleted afterwards.
+public void inAFolder(Function<void(string)> work) {
+	string folder = Directory.makeTempDir("btrc-docs-");
+	try {
+		work(folder);
+	} finally {
+		Directory.removeAll(folder);
+	}
+}
+
+/// Writes the pages of `files` into `docs` in the folder, and returns their names in the order of the alphabet.
+Vector<string> write(string folder, Vector<string> files) {
+	EngineClient engine = EngineClient();
+	try {
+		writePages(DocFile.readAll(engine, files, "btrc"), Path.join(folder, "docs"), "btrc");
+	} finally {
+		engine.close();
+	}
+	Vector<string> names = Directory.list(Path.join(folder, "docs")).map((each) => each.name);
+	names.sort();
+	return names;
+}
+
+string page(string folder, string name) {
+	return File.readText(Path.join(folder, f"docs/{name}"));
+}
+
+i64 count(string text, string part) {
+	return text.split(part).length - 1;
+}
+
+@test(timeoutMs = 120000) void aFileOfAProgramAndOneOfALanguageGetAPage() {
+	inAFolder((folder) => {
+		string program = Path.join(folder, "Geometry.btrc");
+		string language = Path.join(folder, "tuples.btrd");
+		string square = "public i32 square(i32 x) {\n\treturn x * x;\n}\n";
+		File.writeText(program, f"//! Small integer helpers.\n\n/// The square of a number. Overflow wraps.\n{square}");
+		File.writeText(language, "//! Tuples.\n\n/// One name inside a pattern.\nnode Binding;\n");
+		Expect.equalItems(write(folder, [program, language]), ["Geometry.md", "index.md", "tuples.md"]);
+		string geometry = page(folder, "Geometry.md");
+		for part in ["# Geometry\n", "Small integer helpers.", "## `square`", "i32 square(i32)", "Overflow wraps."] {
+			Expect.contains(geometry, part);
+		}
+		Expect.contains(page(folder, "tuples.md"), "One name inside a pattern.");
+		Expect.contains(page(folder, "index.md"), "[Geometry](Geometry.md)");
+	});
+}
+
+@test(timeoutMs = 120000) void filesWithOneNameGetTheNameOfTheirFolder() {
+	inAFolder((folder) => {
+		Vector<string> files = [];
+		for name in ["subA", "subB"] {
+			Directory.createAll(Path.join(folder, name));
+			files.push(Path.join(folder, f"{name}/Item.btrc"));
+		}
+		File.writeText(files[0], "public i64 undoc(i64 n) { return n; }\n");
+		File.writeText(files[1], "public i64 other() { return 2; }\n");
+		Expect.equalItems(write(folder, files), ["index.md", "subA_Item.md", "subB_Item.md"]);
+		Expect.contains(page(folder, "subA_Item.md"), "## `undoc`", "what is public is there without a comment too");
+	});
+}
+
+/// The constructor that a class gets by itself has the comment of the class, and an accessor that of its property.
+@test(timeoutMs = 120000) void aCommentIsOnThePageOnce() {
+	inAFolder((folder) => {
+		string file = Path.join(folder, "Item.btrc");
+		string members = "\t/// Count property.\n\tpublic i64 count { get; set; } = 0;\n\tpublic T x;\n";
+		File.writeText(file, "/// Box doc.\npublic class Box<T> {\n" + members + "}\n");
+		write(folder, [file]);
+		Expect.equal(count(page(folder, "Item.md"), "Box doc."), 1);
+		Expect.equal(count(page(folder, "Item.md"), "Count property."), 1);
+	});
+}
+
+/// The first build of the command takes most of the time.
+@test(timeoutMs = 600000) void aFileThatCannotBeReadIsAnErrorAndGetsNoPage() {
+	inAFolder((folder) => {
+		string broken = Path.join(folder, "Broken.btrc");
+		string docs = Path.join(folder, "docs");
+		File.writeText(broken, "/// Says hello.\npublic void hello( {}\n");
+		Map<string, string> says = {broken: "E0001", Path.join(folder, "Missing.btrc"): "Missing.btrc"};
+		for path, said in says {
+			ProcessOutput ended = btrcBuild(["docs", path, "--out", docs]);
+			Expect.equal(ended.exitCode, 1, path);
+			Expect.contains(ended.stderr, said);
+			Expect.isFalse(File.exists(docs));
+		}
+	});
+}

@@ -553,6 +553,8 @@ public class Commands implements IUndoLog {
 		i64 before = entry.steps.length;
 		Vector<LoggedCommand>? log = self.depth == 0 ? self.logged : null;
 		LoggedCommand? line = log != null ? LoggedCommand(command.name, JSON.stringify(JSONValue.Object(values.values), sortKeys = true)) : null;
+		i64 number = self.runNumber;
+		self.runNumber = self.newNumber();
 		self.depth += 1;
 		try {
 			JSONValue result = handler(values);
@@ -564,6 +566,7 @@ public class Commands implements IUndoLog {
 			throw self.takeBack(entry, error, before);
 		} finally {
 			self.depth -= 1;
+			self.runNumber = number;
 		}
 	}
 
@@ -573,10 +576,14 @@ public class Commands implements IUndoLog {
 		if (self.running) {
 			UndoEntry outer = self.openRun();
 			i64 before = outer.steps.length;
+			i64 number = self.runNumber;
+			self.runNumber = self.newNumber();
 			try {
 				body();
 			} catch (IError error) {
 				throw self.takeBack(outer, error, before);
+			} finally {
+				self.runNumber = number;
 			}
 			return;
 		}
@@ -614,7 +621,8 @@ public class Commands implements IUndoLog {
 	@inline @realtime public bool isRunning { get => self.running && !self.undoing; }
 
 	/// Another number for each run. All calls of `preview` for one drag have the same, so a value needs to record its old state
-	/// only once for each number. It isn't a state.
+	/// only once for each number. A command or transaction inside a run has a number of its own: if it fails and the run goes on, the value
+	/// has to be what it was before that part. It isn't a state.
 	@realtime public i64 runNumber { get; private set; } = 0;
 
 	/// Counts every change: a command that ran, an undo and a redo. A binding that reads this follows them, and so does one that reads

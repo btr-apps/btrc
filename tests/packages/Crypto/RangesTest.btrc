@@ -1,0 +1,162 @@
+//! The calls of a cipher that write into memory of the caller: what they read may lie in it, and a refused call leaves it alone.
+
+import Library.Core.Bytes.{Bytes, Hex};
+import Library.Crypto.{AEAD, AESGCM, ChaCha20};
+import Library.Testing.Expect;
+import CryptoTests.{KnownAnswersTest, PlainCiphers};
+
+const i64 TEXT_BYTES = 100;
+
+/// Memory of `length` bytes that has `part` at `at` and 0xEE everywhere else.
+MemoryRange<u8> around(i64 length, i64 at, const MemoryRange<u8> part) {
+	MemoryRange<u8> made = MemoryRange.allocate<u8>(length);
+	made.fill(0xEE);
+	made.copyRange(at, part, 0, part.length);
+	return made;
+}
+
+/// The calls of one cipher on one text.
+class RangeCalls {
+	private AEAD cipher;
+	private MemoryRange<u8> nonce;
+	private MemoryRange<u8> text;
+	private MemoryRange<u8> beside;
+	private MemoryRange<u8> sealed;
+
+	/// `wanted` is what the plain cipher makes of the text.
+	RangeCalls(AEAD cipher, MemoryRange<u8> nonce, MemoryRange<u8> text, MemoryRange<u8> beside, MemoryRange<u8> wanted) {
+		self.cipher = cipher;
+		self.nonce = nonce;
+		self.text = text;
+		self.beside = beside;
+		self.sealed = wanted;
+		Expect.isTrue(cipher.seal(nonce, text, beside) == wanted, "the text is sealed as the standard says");
+	}
+
+	/// Puts each argument at every place of the memory that gets the result.
+	void expectOverlaps() {
+		i64 room = self.sealed.length + 32;
+		for (i64 at = 0; at + self.nonce.length <= room; at += 1) {
+			MemoryRange<u8> out = around(room, at, self.nonce);
+			self.cipher.sealInto(out.subrange(at, self.nonce.length), self.text, self.beside, out);
+			Expect.isTrue(out.sliceTo(self.sealed.length) == self.sealed, f"sealInto, nonce at {at}");
+			out = around(room, at, self.nonce);
+			self.cipher.openInto(out.subrange(at, self.nonce.length), self.sealed, self.beside, out);
+			Expect.isTrue(out.sliceTo(self.text.length) == self.text, f"openInto, nonce at {at}");
+		}
+		for (i64 at = 0; at + self.beside.length <= room; at += 1) {
+			MemoryRange<u8> out = around(room, at, self.beside);
+			self.cipher.sealInto(self.nonce, self.text, out.subrange(at, self.beside.length), out);
+			Expect.isTrue(out.sliceTo(self.sealed.length) == self.sealed, f"sealInto, additional data at {at}");
+			out = around(room, at, self.beside);
+			self.cipher.openInto(self.nonce, self.sealed, out.subrange(at, self.beside.length), out);
+			Expect.isTrue(out.sliceTo(self.text.length) == self.text, f"openInto, additional data at {at}");
+		}
+		for (i64 at = 0; at + self.sealed.length <= room; at += 1) {
+			MemoryRange<u8> out = around(room, at, self.text);
+			self.cipher.sealInto(self.nonce, out.subrange(at, self.text.length), self.beside, out);
+			Expect.isTrue(out.sliceTo(self.sealed.length) == self.sealed, f"sealInto, text at {at}");
+			out = around(room, at, self.sealed);
+			self.cipher.openInto(self.nonce, out.subrange(at, self.sealed.length), self.beside, out);
+			Expect.isTrue(out.sliceTo(self.text.length) == self.text, f"openInto, sealed text at {at}");
+		}
+		// In place, a part of the text can be the nonce or the additional data.
+		for (i64 at = 0; at + self.nonce.length <= self.text.length; at += 1) {
+			MemoryRange<u8> buffer = around(self.sealed.length, 0, self.text);
+			MemoryRange<u8> part = self.text.subrange(at, self.nonce.length);
+			self.cipher.sealInPlace(buffer.subrange(at, self.nonce.length), buffer, buffer.subrange(at, self.nonce.length));
+			Expect.isTrue(buffer == self.cipher.seal(part, self.text, part), f"sealInPlace, nonce and additional data at {at}");
+		}
+	}
+
+	/// Calls something that has to throw, looks at the memory that it writes to, and uses the cipher again.
+	private void expectRefusal(string what, Function<void()> call, const MemoryRange<u8> out, const MemoryRange<u8> wanted) {
+		Expect.throws(call, "", what);
+		Expect.isTrue(out == wanted, f"{what}: what it leaves");
+		Expect.isTrue(self.cipher.seal(self.nonce, self.text, self.beside) == self.sealed, f"sealing after {what}");
+		Expect.isTrue(self.cipher.open(self.nonce, self.sealed, self.beside) == self.text, f"opening after {what}");
+	}
+
+	/// Calls with nonces of lengths that the cipher doesn't take.
+	void expectNonceRefused(i64 length) {
+		MemoryRange<u8> nonce = MemoryRange.allocate<u8>(length);
+		MemoryRange<u8> out = around(self.sealed.length + 8, 0, self.nonce);
+		MemoryRange<u8> before = out.clone();
+		self.expectRefusal(f"sealInto with a nonce of {length}", () => self.cipher.sealInto(nonce, self.text, self.beside, out), out, before);
+		self.expectRefusal(f"openInto with a nonce of {length}", () => self.cipher.openInto(nonce, self.sealed, self.beside, out), out, before);
+		MemoryRange<u8> sealed = self.sealed.clone();
+		self.expectRefusal(f"sealInPlace with a nonce of {length}", () => self.cipher.sealInPlace(nonce, sealed, self.beside), sealed, self.sealed);
+		self.expectRefusal(f"openInPlace with a nonce of {length}", () => self.cipher.openInPlace(nonce, sealed, self.beside), sealed, self.sealed);
+	}
+
+	/// Calls with memory of a wrong length, and with a sealed text that somebody changed.
+	void expectWrongTextsRefused() {
+		MemoryRange<u8> out = around(self.sealed.length + 8, 0, MemoryRange.allocate<u8>(0));
+		MemoryRange<u8> before = out.clone();
+		self.expectRefusal("sealInto without room", () => self.cipher.sealInto(self.nonce, self.text, self.beside, out.sliceTo(self.sealed.length - 1)), out, before);
+		self.expectRefusal("openInto without room", () => self.cipher.openInto(self.nonce, self.sealed, self.beside, out.sliceTo(self.text.length - 1)), out, before);
+		self.expectRefusal("openInto, shorter than a tag", () => self.cipher.openInto(self.nonce, self.sealed.sliceTo(15), self.beside, out), out, before);
+		self.expectRefusal("sealInPlace, shorter than a tag", () => self.cipher.sealInPlace(self.nonce, out.sliceTo(15), self.beside), out, before);
+		self.expectRefusal("openInPlace, shorter than a tag", () => self.cipher.openInPlace(self.nonce, out.sliceTo(15), self.beside), out, before);
+		MemoryRange<u8> changed = self.sealed.clone();
+		changed[changed.length - 1] ^= 1;
+		MemoryRange<u8> kept = changed.clone();
+		self.expectRefusal("openInPlace with a wrong tag", () => self.cipher.openInPlace(self.nonce, changed, self.beside), changed, kept);
+		// Zeros where the text would be, and nothing behind it.
+		before.sliceTo(self.text.length).fill(0);
+		self.expectRefusal("openInto with a wrong tag", () => self.cipher.openInto(self.nonce, changed, self.beside, out), out, before);
+	}
+}
+
+/// 100 bytes to seal, each 7 more than the one before.
+MemoryRange<u8> textToSeal() {
+	MemoryRange<u8> text = MemoryRange.allocate<u8>(TEXT_BYTES);
+	for (i64 i = 0; i < TEXT_BYTES; i += 1) {
+		text[i] = u8((i * 7) & 0xFF);
+	}
+	return text;
+}
+
+@test(timeoutMs = 60000) void aesGcmWritesIntoMemoryOfItsCaller() {
+	for each in [(i64(16), i64(12)), (32, 12), (32, 16), (32, 7)] {
+		var (keyBytes, nonceBytes) = each;
+		MemoryRange<u8> key = counting(0, keyBytes);
+		MemoryRange<u8> nonce = counting(0, nonceBytes);
+		RangeCalls calls = RangeCalls(AESGCM(key), nonce, textToSeal(), counting(99, 119), plainGCM(PlainAES(key), nonce, textToSeal(), counting(99, 119)));
+		calls.expectOverlaps();
+		calls.expectWrongTextsRefused();
+		calls.expectNonceRefused(0);
+	}
+}
+
+@test(timeoutMs = 60000) void chacha20Poly1305WritesIntoMemoryOfItsCaller() {
+	MemoryRange<u8> key = counting(0, 32);
+	MemoryRange<u8> nonce = counting(0, 12);
+	RangeCalls calls = RangeCalls(ChaCha20Poly1305(key), nonce, textToSeal(), counting(99, 119), plainChaChaPoly(key, nonce, textToSeal(), counting(99, 119)));
+	calls.expectOverlaps();
+	calls.expectWrongTextsRefused();
+	for length in [i64(0), 11, 13, 24] {
+		calls.expectNonceRefused(length);
+	}
+}
+
+/// draft-irtf-cfrg-xchacha-03, 2.2 and 2.3: the first 16 bytes of the nonce make another key, which is a block of ChaCha20 without its last addition.
+MemoryRange<u8> plainXChaChaPoly(const MemoryRange<u8> key, const MemoryRange<u8> nonce, const MemoryRange<u8> text, const MemoryRange<u8> beside) {
+	MemoryRange<u8> block = plainChaChaBlocks(key, Bytes.readU32LE(nonce, 0), nonce.subrange(4, 12), 1, isBare = true);
+	MemoryRange<u8> inner = behindEachOther([block.sliceTo(16), block.sliceFrom(48)]);
+	return plainChaChaPoly(inner, behindEachOther([MemoryRange.allocate<u8>(4), nonce.sliceFrom(16)]), text, beside);
+}
+
+@test(timeoutMs = 60000) void xchacha20Poly1305WritesIntoMemoryOfItsCaller() {
+	// The draft's 2.2.1, for the plain cipher.
+	MemoryRange<u8> block = plainChaChaBlocks(counting(0, 32), 0x09000000, Hex.decode("0000004a0000000031415927"), 1, isBare = true);
+	Expect.equal(Hex.encode(behindEachOther([block.sliceTo(16), block.sliceFrom(48)])), "82413b4227b27bfed30e42508a877d73a0f9e4d58a74a853c12ec41326d3ecdc");
+	MemoryRange<u8> key = counting(0, 32);
+	MemoryRange<u8> nonce = counting(0, 24);
+	RangeCalls calls = RangeCalls(XChaCha20Poly1305(key), nonce, textToSeal(), counting(99, 119), plainXChaChaPoly(key, nonce, textToSeal(), counting(99, 119)));
+	calls.expectOverlaps();
+	calls.expectWrongTextsRefused();
+	for length in [i64(0), 12, 23, 25] {
+		calls.expectNonceRefused(length);
+	}
+}

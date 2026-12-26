@@ -1,0 +1,20 @@
+# What a person says about the tests of this package that were written by hand, by the names of their Python forms.
+
+[written]
+
+# These check a tool, the build or the emitted C, not the library.
+[stays]
+"test_system_signals.Signals.test_debug_ends_the_debugger_but_not_for_ctrl_c" = "it tests btrc-build debug"
+"test_system_signals.Signals.test_live_ends_its_program" = "it tests btrc-build live"
+"test_testing_checks.Drive.test_a_difference_needs_a_limit" = "it tests btrc-drive"
+"test_testing_checks.Drive.test_invalid_inputs_fail_before_the_driver_writes_a_picture" = "it tests btrc-drive"
+"test_testing_checks.Drive.test_the_exit_code_says_what_happened" = "it tests btrc-drive"
+"test_testing_journeys.Journeys.test_expect_and_query_compare_what_the_app_shows" = "it tests btrc-drive"
+"test_testing_journeys.Journeys.test_input_that_nobody_took_fails" = "it tests btrc-drive"
+"test_testing_journeys.Journeys.test_wait_lasts_until_what_it_expects_or_its_limit" = "it tests btrc-drive"
+"test_testing_tools.Measurements.test_nothing_is_timed_on_a_target_whose_clock_reads_0" = "it runs with a changed copy of Library.Core"
+"test_testing_tools.TestCommand.test_a_failing_test_is_named" = "it tests btrc-build test"
+"test_testing_tools.TestCommand.test_a_filter_that_matches_nothing_fails" = "it tests btrc-build test"
+"test_testing_tools.TestCommand.test_a_package_with_dependencies_and_doc_samples" = "it tests btrc-build test"
+"test_testing_tools.TestCommand.test_a_package_with_nothing_to_test_fails" = "it tests btrc-build test"
+"test_testing_tools.TestCommand.test_a_program_that_does_not_end_is_stopped" = "it tests btrc-build test"
