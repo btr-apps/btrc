@@ -367,6 +367,80 @@ class Errors(Case):
     """Every error says its file, line, column and code, and says what is wrong in the program's
     own terms."""
 
+    def test_a_type_in_a_file_with_a_syntax_error_brings_no_other_error(self):
+        """Every rule that looks into a value passes over what isn't known, since the file itself says what is wrong."""
+        before = """import Gallery.Kinds;
+import Library.Core.Concurrency.{Mutex, Task};
+
+struct Row {
+	i64 at;
+	Kinds? kinds;
+	Vector<Kinds> all;
+}
+
+struct Twice {
+	Row row;
+	Row[2] rows;
+	(Row, i64) pair;
+}
+
+enum Found {
+	Nothing,
+	One(Row row, Kinds kinds)
+}
+
+class Table {
+	const Map<string, Row> rows = {};
+	Twice? twice = null;
+	private Row last;
+
+	Table(Row last) {
+		self.last = last;
+	}
+
+	~Table() {
+		Console.print(self.last.at);
+	}
+
+	@send i64 count() {
+		return self.rows.length;
+	}
+
+	void put(string name, Row row) {
+		self.rows[name] = row;
+		self.last = row;
+	}
+}
+
+Row? find(Table table, string name) {
+	return table.rows[name];
+}
+
+Task<i64> later(Table table) {
+	return spawn(() => table.count());
+}
+
+i64 numberOf(Found found) {
+	switch (found) {
+		case Found.Nothing:
+			return 0;
+		case Found.One(row, kinds):
+			return row.at;
+	}
+}
+
+T same<T>(T value) {
+	return value;
+}
+
+"""
+        self.reports("Kinds.btrc:3:15: error E0001: expected a name, found '='",
+                     "Table table = Table(Row(1, null, []));", "Row? row = same(find(table, \"a\"));",
+                     "if (row != null) {", "\ttable.put(\"b\", row);", "}", "Vector<Row> rows = [];",
+                     "rows.sortBy((a, b) => a.at - b.at);", "Console.print(later(table).join() + rows.length);",
+                     "var held = Mutex<Table>(table);",
+                     before=before, corpus="Gallery", Kinds="public class Kinds {\n\tpublic i32 v = 3;\n\toverride i32 = ;\n}\n")
+
     def test_a_program_cant_supply_target_code_or_use_an_unknown_annotation(self):
         self.reports("Program.btrc:1:7: error E0001: expected a type, found '\"41 + 1\"'", "Console.print(f());",
                      before='@emit("41 + 1")\ni32 f() {\n\treturn 1;\n}\n\n')
