@@ -62,7 +62,7 @@ symbols = [
 	"SetLayeredWindowAttributes", "HideCaret", "ShowCaret", "LoadLibraryExW", "LoadStringW", "CreateMenu", "CreatePopupMenu", "InsertMenuItemW",
 	"DeleteMenu", "GetMenuItemCount", "DestroyMenu", "SetMenu", "DrawMenuBar", "SetMenuInfo", "TrackPopupMenuEx", "ExcludeClipRect",
 	"GetCurrentProcess", "SetForegroundWindow", "AllowSetForegroundWindow", "GetActiveWindow", "RegisterWindowMessageW", "GetCommandLineW",
-	"FindWindowExW", "GetWindowThreadProcessId", "GetSystemMetricsForDpi", "CreateIconIndirect", "DestroyIcon", "iconInside", "thisProgram", "RECT", "POINT", "MSG", "PAINTSTRUCT",
+	"FindWindowExW", "GetWindowThreadProcessId", "threadOf", "GetConsoleWindow", "GetSystemMetricsForDpi", "CreateIconIndirect", "DestroyIcon", "iconInside", "thisProgram", "RECT", "POINT", "MSG", "PAINTSTRUCT",
 	"WNDCLASSEXW", "ACTCTXW", "BITMAPINFO", "MARGINS", "MONITORINFO", "MONITORINFOEXW", "DEVMODEW", "SCROLLINFO", "DWM_TIMING_INFO", "POINTER_INFO",
 	"TRACKMOUSEEVENT", "COMBOBOXINFO", "MENUITEMINFOW", "MENUINFO", "ICONINFO",
 ]
@@ -199,8 +199,10 @@ GetActiveWindow = { status = "none", result = "nullable_handle:HWND" }
 RegisterWindowMessageW = { status = "none", parameters = { arg0 = "wide_text" } }
 AllowSetForegroundWindow = { status = "none" }
 GetCommandLineW = { status = "nullWin", result = "view:ForeignWriteView" }
-FindWindowExW = { status = "none", result = "nullable_handle:HWND", parameters = { arg0 = "nullable", arg1 = "nullable", arg2 = "wide_text", arg3 = "nullable_wide_text" } }
+FindWindowExW = { status = "none", result = "nullable_handle:HWND", parameters = { arg0 = "nullable", arg1 = "nullable", arg2 = "nullable_wide_text", arg3 = "nullable_wide_text" } }
 GetWindowThreadProcessId = { status = "none", parameters = { arg1 = "raw_buffer" } }
+GetConsoleWindow = { status = "none", result = "nullable_handle:HWND" }
+threadOf = { of = "GetWindowThreadProcessId", status = "none", parameters = { arg1 = "null" } }
 GetSystemMetricsForDpi = { status = "none" }
 iconInside = { of = "LoadImageW", status = "none", result = "nullable_handle:Win32Icon", parameters = { arg1 = "wide_text" } }
 thisProgram = { of = "GetModuleHandleW", status = "nullWin", parameters = { arg0 = "null" } }
