@@ -496,7 +496,7 @@ class TestAllocations(LimitsTestCase):
 class TestNoCompilerRemovesAWipe(LimitsTestCase):
     """A C compiler may leave out a write to memory that nothing reads before it is freed, so a key that was overwritten with zeros can
     still be there. The keys that nobody wipes show that the search finds them. An allocator may overwrite what it
-    gets back, so a wiped key is looked for before that as well. There a compiler keeps an ordinary write too."""
+    gets back, so a wiped key is looked for before that as well."""
 
     def test_a_wiped_key_is_gone(self) -> None:
         for compiler, options in (("gcc", "-O2"), ("gcc", "-O3"), ("gcc", "-O3 -flto"), ("clang", "-O2"), ("clang", "-O3")):
