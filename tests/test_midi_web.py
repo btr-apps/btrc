@@ -101,26 +101,26 @@ LIBRARIES = "Library.Audio", "Library.Audio.MIDIDevices", "Library.Commands", "L
 class MIDITest(PageTest):
     """Opens a page with the test's devices."""
 
-    def show(self, title: str, source: str, *libraries: str) -> web_chrome.Chrome:
+    def show(self, title: str, source: str, *libraries: str) -> web_chrome.Browser:
         program = self.program(title, source, *libraries)
         web_chrome.write_page(program, program.parent / "page")
         server = web_chrome.Server(program.parent / "page", isolated=self.device == "chrome")
         self.addCleanup(server.close)
-        chrome = web_chrome.Chrome(400, 400, 1.0, 600)
+        chrome = self.browser(400, 400, 1.0, 600)
         self.addCleanup(chrome.close)
-        chrome.send("Page.addScriptToEvaluateOnNewDocument", source=DEVICES)
+        chrome.before(DEVICES)
         chrome.open(server.url)
         chrome.wait_for("allow !== null", 120)
         return chrome
 
-    def sent(self, chrome: web_chrome.Chrome) -> list:
+    def sent(self, chrome: web_chrome.Browser) -> list:
         return json.loads(chrome.ask("JSON.stringify(sent)"))
 
 
 class WindowTests(MIDITest):
     """An app with a window, which runs on the page's thread."""
 
-    def text(self, chrome: web_chrome.Chrome, text: str) -> None:
+    def text(self, chrome: web_chrome.Browser, text: str) -> None:
         chrome.wait_for(f"document.body.innerText.includes({text!r})", 120)
 
     def test_a_keyboard_plays_once_the_person_allows_it(self):
