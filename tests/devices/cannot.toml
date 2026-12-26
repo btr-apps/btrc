@@ -81,9 +81,15 @@ tests = [
 
 [[cannot]]
 why = "looks at this computer: at the C of a build for it, or at its C compiler"
-on = ["iphone", "android", "android-10"]
+on = ["iphone", "android", "android-10", "windows"]
 tests = [
 	"setUpClass (tests.test_crypto_branches.TestNoBranchOnSecrets)",
+]
+
+[[cannot]]
+why = "looks at this computer: at the C of a build for it, or at its C compiler"
+on = ["iphone", "android", "android-10"]
+tests = [
 	"tests.test_stdlib_gpu_software.DeviceTests.test_vulkan_without_24_bits_of_depth_draws_the_scenes_too",
 ]
 

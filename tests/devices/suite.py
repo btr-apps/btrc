@@ -335,6 +335,7 @@ class Lines(unittest.TextTestResult):
 
     started = Path(os.devnull)  # has a byte for each program that was started on the device
     prepared = None  # whether that has happened before the first test of the class
+    before = 0       # what the file had when the test began, and nothing for setUpClass
 
     def startTest(self, test) -> None:
         super().startTest(test)
