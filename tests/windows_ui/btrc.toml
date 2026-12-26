@@ -3,13 +3,19 @@
 name = "WindowsUI"
 stdlib = ["Library.Commands", "Library.Core", "Library.Interop.Windows", "Library.UI"]
 
+[app]
+name = "Windows UI"
+identifier = "com.example.windows-ui"
+version = "1.0"
+icon = "icon.png"
+
 [[native.bindings]]
 module = "WindowsUI.Raw"
 os = ["windows"]
 sdk-header = ["windows.h", "winuser.h"]
 symbols = [
 	"FindWindowExW", "PostMessageW", "GetClientRect", "GetGUIThreadInfo", "GetCurrentProcessId", "GetWindowThreadProcessId",
-	"GetWindowTextLengthW", "GetWindowTextW", "GetClassNameW", "RECT", "GUITHREADINFO",
+	"GetWindowTextLengthW", "GetWindowTextW", "SendMessageW", "GetClassNameW", "PeekMessageW", "RECT", "GUITHREADINFO", "MSG",
 ]
 
 [native.bindings.resources]
@@ -19,6 +25,8 @@ HWND = { ownership = "borrowed", nullable = false, send = true }
 cbSize = "size"
 
 [native.bindings.overrides]
+SendMessageW = { status = "none" }
+PeekMessageW = { status = "none", blocking = "", parameters = { arg0 = "handle:MSG", arg1 = "null" } }
 FindWindowExW = { status = "none", result = "nullable_handle:HWND", parameters = { arg0 = "nullable", arg1 = "nullable", arg2 = "wide_text", arg3 = "nullable_wide_text" } }
 GetClientRect = { parameters = { arg1 = "out" } }
 GetGUIThreadInfo = { parameters = { arg1 = "handle:GUITHREADINFO" } }

@@ -585,6 +585,7 @@ methods = [
 os = ["windows"]
 modules = [
 	"Backends/Win32Answers.btrc",
+	"Backends/Win32AppIcon.btrc",
 	"Backends/Win32Areas.btrc",
 	"Backends/Win32Backend.btrc",
 	"Backends/Win32Capture.btrc",
