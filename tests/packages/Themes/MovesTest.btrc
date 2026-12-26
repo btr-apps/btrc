@@ -445,6 +445,34 @@ class Swinging extends DrawnTheme {
 	Expect.equal(rows.rowOf(0).overPaint % 256, PAINT_FLAT);
 }
 
+@test void aThirdColorComesOutOfTheMiddleOfTwo() {
+	Swinging theme = Swinging();
+	Appearance appearance = Appearance(theme, Person());
+	LookRows rows = LookRows(ColorMixing.Stored);
+	rows.fit(1);
+	Part part = theme.part(Piece.Card, 100.0);
+	Look two = Look.on(Paint.gradient(Color.black, Color.white), Paint.flat(Color.black), 0.0);
+	Look three = Look.on(Paint.gradient(Color.black, Color.white, middle = Color(255, 0, 0), middleAt = 0.25), Paint.flat(Color.black), 0.0);
+	rows.put(0, two, part);
+	// The painter mixes two colors as always.
+	Expect.equal(rows.rowOf(0).groundLine.middleAt, f32(0.0));
+	rows.go(0, three, appearance, Piece.Card, part);
+	rows.tick(0.1);
+	rows.endFrame();
+	LookRow seen = rows.rowOf(0);
+	Expect.near(f64(seen.groundLine.middleAt), 0.375, 0.001);
+	Expect.near(f64(seen.groundMiddle.x), 0.75, 0.001);
+	Expect.near(f64(seen.groundMiddle.y), 0.25, 0.001);
+	rows.tick(0.2);
+	rows.endFrame();
+	seen = rows.rowOf(0);
+	Expect.near(f64(seen.groundLine.middleAt), 0.25, 0.001);
+	Expect.near(f64(seen.groundMiddle.x), 1.0, 0.001);
+	rows.go(0, two, appearance, Piece.Card, part);
+	rows.tick(0.3);
+	Expect.equal(rows.rowOf(0).groundLine.middleAt, f32(0.0));
+}
+
 @test void aWaveNeedsFramesUntilItIsFlatOrGone() {
 	Swinging theme = Swinging();
 	Appearance appearance = Appearance(theme, Person());

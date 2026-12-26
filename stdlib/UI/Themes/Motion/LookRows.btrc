@@ -178,7 +178,8 @@ public class LookRows {
 	public void goBy(i64 row, Look look, Move move, Part part) {
 		LookNumbers(self.mixing, part.isRightToLeft).write(look, part, self.rows.next);
 		self.settle(row);
-		self.settleTurn(row, look.turn);
+		self.settleTurn(row, look);
+		self.spin(row, look.spin);
 		self.wave(row, look.wave);
 		u8 number = self.table.numberOf(move);
 		for (i64 group = 0; group < LOOK_GROUPS; group += 1) {
@@ -307,11 +308,11 @@ public class LookRows {
 
 	/// Whether nothing of the paint `at` is in `next`, and whether nothing of it is seen now in `row`.
 	private bool isGone(i64 at) {
-		return self.rows.next[at].w == 0.0 && self.rows.next[at + 1].w == 0.0;
+		return self.rows.next[at].w == 0.0 && self.rows.next[at + 1].w == 0.0 && (at != AT_GROUND || self.rows.next[AT_GROUND_MIDDLE].w == 0.0);
 	}
 
 	private bool isUnseen(i64 row, i64 at) {
-		return self.rows.shownAt(row, at).w <= COLOR_REST && self.rows.shownAt(row, at + 1).w <= COLOR_REST;
+		return self.rows.shownAt(row, at).w <= COLOR_REST && self.rows.shownAt(row, at + 1).w <= COLOR_REST && (at != AT_GROUND || self.rows.shownAt(row, AT_GROUND_MIDDLE).w <= COLOR_REST);
 	}
 
 	private void settleLine(i64 row, i64 paint, i64 form) {
@@ -383,6 +384,11 @@ public class LookRows {
 		LookRow look = plainLook();
 		look.ground = self.colorsOf(numbers, row, AT_GROUND);
 		look.groundLine = self.lineOf(row, AT_GROUND);
+		f32x4 way = self.rows.shownAt(row, AT_GROUND + 3);
+		if (way.w != 0.0) {
+			look.groundMiddle = numbers.seen(self.rows.shownAt(row, AT_GROUND_MIDDLE));
+			look.groundLine.middleAt = Math.clamp(way.z / f32(100.0), f32(0.001), f32(1.0));
+		}
 		look.groundPaint = self.paintOf(row, AT_GROUND);
 		look.over = self.colorsOf(numbers, row, AT_OVER);
 		look.overLine = self.lineOf(row, AT_OVER);
@@ -463,7 +469,8 @@ public class LookRows {
 	/// The numbers of how a paint lies and how it blends. One whose two colors are the same is flat, wherever they lie.
 	private u32 paintOf(i64 row, i64 paint) {
 		f32x4 way = self.rows.shownAt(row, paint + 3);
-		bool isFlat = self.rows.shownAt(row, paint) == self.rows.shownAt(row, paint + 1);
+		f32x4 from = self.rows.shownAt(row, paint);
+		bool isFlat = from == self.rows.shownAt(row, paint + 1) && (paint != AT_GROUND || way.w == 0.0 || from == self.rows.shownAt(row, AT_GROUND_MIDDLE));
 		return (isFlat ? PAINT_FLAT : lieOf(way)) + 256 * blendOf(way);
 	}
 
