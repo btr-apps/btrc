@@ -1,6 +1,7 @@
 //! android-package: makes an APK from a program that `btrc-build build <package> --target android --profile app` has built.
 
 import AndroidPackage.{Archive, DexFile, JavaClass, Manifest, Signature};
+import AppFacts.AppFacts;
 import Library.Commands.{Command, CommandArguments, CommandLine};
 import Library.Core.Data.JSON;
 import Library.System.{File, Path};
@@ -22,16 +23,18 @@ void writePackage(string package, Vector<string> libraries, string out, string k
 	Archive archive = Archive();
 	Vector<JavaClass> classes = [];
 	Map<string, MemoryRange<u8>> parts = {};
+	bool usesNetwork = false;
 	for path in libraries {
 		MemoryRange<u8> data = File.readBytes(path);
 		parts[folderOf(data, path)] = data;
+		usesNetwork = usesNetwork || textsIn(sectionOf(data, ".dynstr", path)).contains("socket"); // the system's function, which needs a permission
 		classes = JavaClass.declaredIn(data, path); // every processor has the same ones
 	}
 	Vector<JavaClass> activities = classes.filter((JavaClass each) => each.isActivity);
 	if (activities.length != 1) {
 		throw StateError(f"{libraries[0]} has {activities.length} classes of an activity, and an app needs one: does it call UI.run?");
 	}
-	archive.add("AndroidManifest.xml", writeManifest(AppFacts(package), activities[0], isDebuggable));
+	archive.add("AndroidManifest.xml", writeManifest(AppFacts(package), activities[0], usesNetwork, isDebuggable));
 	archive.add("classes.dex", writeDex(classes));
 	for folder, data in parts {
 		archive.add(f"lib/{folder}/libmain.so", data);
