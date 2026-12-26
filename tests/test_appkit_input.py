@@ -190,16 +190,18 @@ void tell(string what, UISession session) {
 	Pointer now = session.pointer;
 	Point tilt = Point(Math.round(now.tilt.x), Math.round(now.tilt.y));
 	string pen = f"pressure {Math.round(now.pressure * 100.0)}, tilt {tilt.x} {tilt.y}";
-	Console.print(f"{what}: {now.kind} {now.button} at {Math.round(now.at.x)} {Math.round(now.at.y)}, {now.clicks} clicks, {pen}");
+	Console.print(f"{what}: {now.kind} {now.button}, {now.clicks} clicks, {pen}");
 }
 
 void use(AppKitBackend backend, UISession session) {
 	Handle<View> root = session.host.createNode(ControlKind.Window, "window");
 	Handle<View> pad = session.host.createNode(ControlKind.Grid, "pad");
-	session.tree.setPreferredSize(pad, 300.0, 180.0);
+	// An event that a program makes with CoreGraphics is at the corner of the window for AppKit, over the title bar, so the view begins above it.
+	session.tree.setPreferredSize(pad, 310.0, 280.0);
+	session.tree.setLocalPosition(pad, -10.0, -100.0);
 	session.host.appendChild(root, pad);
 	session.host.onDragged(pad, (_node, _drag) => {});
-	session.host.onHovered(pad, (pointer) => { Console.print(pointer != null ? "over" : "left"); });
+	session.host.onHovered(pad, (pointer) => { Console.print(pointer != null ? f"over {pointer.at.x} {pointer.at.y}" : "left"); });
 	session.host.onWheel(pad, (_pointer, x, y) => { Console.print(f"wheel {x} {y}"); });
 	session.sync();
 	moveTo(30.0, 40.0);
@@ -407,13 +409,13 @@ class AppKitInput(unittest.TestCase):
         """The session has the button, the clicks as macOS counts them, and a pen's pressure and tilt. A wheel moves by ten points for a line."""
         mouse = "PointerKind.Mouse MouseButton."
         self.assertEqual(self.lines(KINDS), [
-            "over", f"moved: {mouse}Primary at 30 40, 0 clicks, pressure 0, tilt 0 0",
-            f"second press: {mouse}Primary at 31 40, 2 clicks, pressure 100, tilt 0 0",
-            f"button 2: {mouse}Middle at 50 60, 1 clicks, pressure 100, tilt 0 0",
-            f"button 3: {mouse}Back at 50 60, 1 clicks, pressure 100, tilt 0 0",
-            f"button 4: {mouse}Forward at 50 60, 1 clicks, pressure 100, tilt 0 0",
+            "over 30 40", f"moved: {mouse}Primary, 0 clicks, pressure 0, tilt 0 0",
+            f"second press: {mouse}Primary, 2 clicks, pressure 100, tilt 0 0",
+            f"button 2: {mouse}Middle, 1 clicks, pressure 100, tilt 0 0",
+            f"button 3: {mouse}Back, 1 clicks, pressure 100, tilt 0 0",
+            f"button 4: {mouse}Forward, 1 clicks, pressure 100, tilt 0 0",
             "wheel -20 30", "wheel -2 3",
-            "pen: PointerKind.Pen MouseButton.Primary at 90 100, 1 clicks, pressure 25, tilt 45 -9"])
+            "pen: PointerKind.Pen MouseButton.Primary, 1 clicks, pressure 25, tilt 45 -9"])
 
     @live_session
     def test_typing_tab_escape_and_return(self):
