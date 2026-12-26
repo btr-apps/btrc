@@ -81,6 +81,7 @@ public class Appearance {
 		Look next = look;
 		next.wave = null;
 		next.turn = 0.0;
+		next.spin = 0.0;
 		if (part.isBusy && part.beat % 2 == 1 && self.theme.beat(piece, part) > 0.0) {
 			next.opacity = look.opacity * BUSY_OPACITY;
 		}
@@ -99,6 +100,18 @@ public class Appearance {
 
 	/// For how many seconds the caret is seen, and then not, or 0. It stands still for a person who wants less motion.
 	public f64 caretBeat { get => self.person.lessMotion ? 0.0 : self.theme.caretBeat; }
+
+	/// For how many seconds the words that stand for work keep a look, or 0. For a person who wants less motion or more contrast they stand still
+	/// and look like all others.
+	public f64 busyBeat { get => self.person.lessMotion || self.person.moreContrast ? 0.0 : self.theme.busyBeat; }
+
+	/// How these words look, which have `color` otherwise.
+	public Look busyWords(Color color, Part part) {
+		return part.isHighContrast || self.person.lessMotion ? Look.bare(Paint.flat(color)) : self.theme.busyWords(color, part);
+	}
+
+	/// How blurred the letters are at first that come into a label, as part of their size.
+	public f64 wordBlur { get => self.person.lessMotion ? 0.0 : self.theme.wordBlur; }
 
 	/// How many seconds `piece` keeps a look while it's busy, or 0.
 	public f64 beat(Piece piece, Part part) {

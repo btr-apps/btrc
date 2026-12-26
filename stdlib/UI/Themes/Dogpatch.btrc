@@ -46,6 +46,9 @@ const Tone DANGER_HOVER = Tone(0xE02E2AFF, 0xE02E2AFF);
 const Tone DANGER_TEXT = Tone(0xFA423EFF, 0xFF6764FF);
 const Tone BOX_LINE = Tone(0xCDCDCDFF, 0x5D5D5DFF, 0xCDCDCDFF);
 const Tone BOX = Tone(0x181818FF, 0xEDEDEDFF, 0xFFFFFFFF);
+/// Words that stand for work, and the light that runs through them.
+const Tone WORKING = Tone(0x5D5D5DFF, 0x8F8F8FFF);
+const Tone WORKING_LIGHT = Tone(0xCDCDCDFF, 0xFFFFFFFF);
 const Tone SLIDER_TRACK = Tone(0xDFDFDFFF, 0x414141FF);
 const Tone SLIDER_RANGE = Tone(0x767676FF, 0x8F8F8FFF, 0xCDCDCDFF);
 const Tone SLIDER_THUMB = Tone(0xFFFFFFFF, 0x0D0D0DFF);
@@ -65,6 +68,12 @@ const Tone FAILED_TEXT = Tone(0x911E1BFF, 0xFF6764FF);
 const f64 INSIDE = 10.0;
 /// A window narrower than this shows a dialog as a sheet at its lower edge.
 const f64 NARROW = 768.0;
+/// The light takes this many seconds from one start to the next, in steps. It has left the words after a part of that. From its middle to where it
+/// ends is a third of the words, as in the kit.
+const f64 LIGHT_SECONDS = 2.0;
+const i64 LIGHT_STEPS = 48;
+const f64 LIGHT_SHARE = 0.7;
+const f64 LIGHT_REACH = 0.34;
 /// What appears begins a little smaller.
 const f64 COMING = 0.98;
 
@@ -113,6 +122,10 @@ public class Dogpatch extends DrawnTheme {
 
 	public Dogpatch() {
 		super();
+		self.busyBeat = LIGHT_SECONDS / f64(LIGHT_STEPS);
+		self.busyMove = Move.none();
+		self.wordMove = Move.along(0.2, Curve.bezier(0.25, 0.1, 0.25, 1.0));
+		self.wordBlur = 0.105;
 		self.color(Ink.Canvas, Color.hex(CANVAS.light), Color.hex(CANVAS.dark));
 		self.color(Ink.Surface, Color.hex(GROUND.light), Color.hex(GROUND.dark));
 		self.color(Ink.Elevated, Color.hex(ELEVATED.light), Color.hex(ELEVATED.dark));
@@ -378,6 +391,14 @@ public class Dogpatch extends DrawnTheme {
 		}
 	}
 
+	/// A light runs through the words from their start to their end. It comes from half of their length before them, and goes as far beyond.
+	public override Look busyWords(Color _color, Part part) {
+		f64 way = f64(part.beat % LIGHT_STEPS) / f64(LIGHT_STEPS) / LIGHT_SHARE;
+		f64 middle = part.width * (2.0 * way - 0.5);
+		f64 reach = part.width * LIGHT_REACH;
+		return Look.bare(Paint.band(part.color(WORKING), part.color(WORKING_LIGHT), 2.0 * reach, middle - reach));
+	}
+
 	/// A menu is a little smaller first. A dialog comes from 20 points below, a sheet from below the window, and a message from above its place.
 	public override Look arriving(Piece piece, Part part) {
 		switch (piece) {
@@ -448,7 +469,10 @@ public class Dogpatch extends DrawnTheme {
 
 	/// Thin outlines, which are smaller at the end of a control. The signs of a player are filled.
 	public override Glyph glyph(Piece piece, IconKind icon, Part part) {
-		bool isSmall = part.scale == Scale.Small || piece == Piece.Picker || piece == Piece.SearchField || icon == IconKind.ChevronRight || icon == IconKind.ChevronDown;
+		if (piece == Piece.Picker) {
+			return Glyph(IconKind.ChevronUpDown, 16.0, GlyphForm.Outline, 1.2);
+		}
+		bool isSmall = part.scale == Scale.Small || piece == Piece.SearchField || icon == IconKind.ChevronRight || icon == IconKind.ChevronDown;
 		return isSmall ? Glyph(icon, 16.0, GlyphForm.Outline, 1.2) : Glyph(icon, 20.0, GlyphForm.Outline, 1.33);
 	}
 

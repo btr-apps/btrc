@@ -7,16 +7,18 @@ import Library.Core.Reactive.State;
 import Library.Geometry.Point;
 import Library.Image.Color;
 import Library.Testing.Goals;
-import Library.Testing.Test;
+import Library.Testing.{Expect, Test};
 import Library.Testing.UI.GoalsView;
 import Library.Testing.UI.TelemetryView;
 import Library.UI.Backends.UIBackend;
 import Library.UI.ControlCatalog;
+import Library.UI.IconCatalog;
+import Library.UI.Inspection;
 import Library.UI.Layout.GridTrack;
 import Library.UI.Layout.{FormLook, TextMeasurer, ViewLook};
 import Library.UI.MaterialCatalog;
 import Library.UI.{Person, Theme, ThemeCatalog};
-import Library.UI.Tree.{ControlHost, Session, ViewTree};
+import Library.UI.Tree.{ControlHost, OptionParts, Session, ViewTree};
 import Library.UI.View.UI;
 import Library.UI.View.View;
 
@@ -110,4 +112,26 @@ void tryAll(string name, Function<Function<void()>(ControlHost, Handle<View>)> p
 		.addGoal(GoalSpec("one", "One", "perf", "metric", GoalComparator.Equal, 0.0, "count", "test", "m1"))
 		.addGoal(GoalSpec("two", "Two", "perf", "other", GoalComparator.Equal, 0.0, "count", "test", ""));
 	tryAll("goals", (host, root) => () => { goalsView(goals.evaluate({"metric": 0.0}), goals.milestones).mount(host, root); });
+}
+
+@test void aNodeKnowsTheIconsOfItsOptionsAsLongAsItLives() {
+	Choice part = Commands().choice("part", "Part", ["Tracks", "Files"]);
+	ControlHost host = ControlHost(Failing(), 16);
+	Handle<View> root = host.createNode(ControlKind.Window, "root");
+	View tabs = UI.picker(part, PickerStyle.Tabs, [IconKind.Playlist, IconKind.Folder]);
+	tabs.mount(host, root);
+	Expect.isTrue(isTabs(host.tree, tabs.handle));
+	Vector<IconKind> icons = optionIconsOf(host.tree, tabs.handle);
+	Expect.isTrue(icons.length == 2 && icons[0] == IconKind.Playlist && icons[1] == IconKind.Folder);
+	UIInspectNode seen = Expect.notNull(host.inspectNode(tabs.handle));
+	Expect.isTrue(seen.kind == ControlKind.SegmentedControl && seen.isTabs);
+	Expect.equal(seen.choice, "Tracks");
+	i64 slot = tabs.handle.slot;
+	tabs.unmount(host);
+	View segments = UI.picker(part, PickerStyle.Segments);
+	segments.mount(host, root);
+	Expect.equal(segments.handle.slot, slot, "the new control has the place of the old one");
+	Expect.isFalse(isTabs(host.tree, segments.handle));
+	Expect.isTrue(optionIconsOf(host.tree, segments.handle).isEmpty);
+	Expect.throws(() => { UI.picker(part, PickerStyle.Tabs, [IconKind.Folder]); }, "2 options can't have 1 icons");
 }

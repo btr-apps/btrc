@@ -1,6 +1,6 @@
 //! GlyphTexture: the pictures of letters and symbols that a painter draws from, each once for a size, in one texture of gray pixels.
 
-import Library.Fonts.{GlyphOutline, GlyphPicture};
+import Library.Fonts.{GlyphOutline, GlyphPicture, LetterPicture};
 import Library.UI.Painter.ChangedRows;
 
 /// How wide and high a layer of the texture is, in pixels.
@@ -79,12 +79,17 @@ public class GlyphTexture {
 	}
 
 	/// Where `glyph` of `shapes` is, for a text that is `pixels` high and begins `quarter` quarters of a pixel to the right of a whole
-	/// one. It's drawn if it isn't there yet. Null means that it's too large for the texture.
+	/// one. It's drawn if it isn't there yet. Null means that it's too large for the texture, or that its picture isn't there yet.
 	public GlyphSpot? spotOf(IGlyphShapes shapes, i64 glyph, f64 pixels, i64 quarter) {
 		GlyphKey key = GlyphKey(shapes.number, u32(glyph), u32(Math.round(Math.clamp(pixels, 0.0, 4096.0) * 64.0)), u32(quarter));
 		GlyphSpot? found = self.spots[key];
 		if (found != null) {
 			return found;
+		}
+		IGlyphPictures? pictures = shapes as IGlyphPictures?;
+		if (pictures != null) {
+			LetterPicture? picture = pictures.pictureOf(glyph, pixels);
+			return picture == null || picture.hasColors ? null : self.spotFor(key, picture);
 		}
 		f64 shift = f64(quarter) / f64(GLYPH_QUARTERS);
 		GlyphBounds bounds = GlyphPicture.boundsOf(shapes, glyph, pixels, shift, self.space);
@@ -93,28 +98,48 @@ public class GlyphTexture {
 			self.spots[key] = space;
 			return space;
 		}
-		if (bounds.width > GLYPH_SIDE || bounds.height > GLYPH_SIDE) {
+		GlyphSpot? spot = self.take(bounds.width, bounds.height, bounds.left, bounds.top);
+		if (spot != null) {
+			GlyphPicture.draw(shapes, glyph, pixels, shift, self.space, self.texels.sliceFrom(startOf(spot)), GLYPH_SIDE);
+			self.spots[key] = spot;
+		}
+		return spot;
+	}
+
+	/// Where the finished `picture` is, which is put into the texture for that.
+	private GlyphSpot? spotFor(GlyphKey key, LetterPicture picture) {
+		GlyphSpot? spot = picture.isEmpty ? GlyphSpot(0, 0, 0, 0, 0, 0, 0) : self.take(picture.width, picture.height, picture.left, picture.top);
+		if (spot == null) {
 			return null;
 		}
-		i64? shelf = self.shelfFor(bounds.width, bounds.height);
+		for (i64 row = 0; row < spot.height; row += 1) {
+			self.texels.subrange(startOf(spot) + row * GLYPH_SIDE, spot.width).copyFrom(picture.pixels.subrange(row * spot.width, spot.width));
+		}
+		self.spots[key] = spot;
+		return spot;
+	}
+
+	/// Room for a picture, whose rows count as changed from now on. Null if it's too large.
+	private GlyphSpot? take(i64 width, i64 height, i64 left, i64 top) {
+		if (width > GLYPH_SIDE || height > GLYPH_SIDE) {
+			return null;
+		}
+		i64? shelf = self.shelfFor(width, height);
 		if (shelf == null) {
 			self.empty();
 			self.generation += 1;
-			shelf = self.shelfFor(bounds.width, bounds.height);
+			shelf = self.shelfFor(width, height);
 		}
 		if (shelf == null) {
 			return null;
 		}
 		GlyphShelf room = self.shelves[shelf];
-		GlyphSpot spot = GlyphSpot(room.used, room.top, room.layer, bounds.width, bounds.height, bounds.left, bounds.top);
-		room.used += bounds.width;
+		GlyphSpot spot = GlyphSpot(room.used, room.top, room.layer, width, height, left, top);
+		room.used += width;
 		self.shelves[shelf] = room;
-		i64 start = (room.layer * GLYPH_SIDE + room.top) * GLYPH_SIDE + spot.column;
-		GlyphPicture.draw(shapes, glyph, pixels, shift, self.space, self.texels.sliceFrom(start), GLYPH_SIDE);
-		for (i64 row = 0; row < bounds.height; row += 1) {
+		for (i64 row = 0; row < height; row += 1) {
 			self.changedRows.add(room.layer * GLYPH_SIDE + room.top + row);
 		}
-		self.spots[key] = spot;
 		return spot;
 	}
 
@@ -148,4 +173,9 @@ public class GlyphTexture {
 		}
 		return f32(self.texels[(layer * GLYPH_SIDE + row) * GLYPH_SIDE + column]) / 255.0;
 	}
+}
+
+/// Which byte of the texture the first pixel of `spot` is.
+@inline i64 startOf(GlyphSpot spot) {
+	return (spot.layer * GLYPH_SIDE + spot.row) * GLYPH_SIDE + spot.column;
 }

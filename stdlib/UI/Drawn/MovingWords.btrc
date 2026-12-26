@@ -1,0 +1,243 @@
+//! MovingWords: which labels of a window have words that stand for work, and which let some letters cross over to others.
+
+import Library.Fonts.{FontFace, GlyphOutline};
+import Library.Geometry.Rect;
+import Library.Image.Color;
+import Library.UI.Drawn.{ControlState, DrawnNode, PartRows};
+import Library.UI.Painter.DrawList;
+import Library.UI.Themes.{Appearance, DrawnTheme, Look, Move, Paint, Part, TextSetter};
+
+/// How many labels can let letters cross over at once.
+const i64 MOST_WORD_CHANGES = 16;
+/// A text that has been there for a shorter time, in seconds, hasn't been read, so the next one is there at once.
+const f64 UNREAD_SECONDS = 0.4;
+/// How near two letters are that count as the same one in the same place, in points.
+const f64 SAME_PLACE = 1.0 / 64.0;
+
+/// Some letters of a label that cross over to others. Those that both texts have at the same place stay, so in `3:41` and `3:42` only the last
+/// one changes. A window has a fixed number of these.
+///
+/// The letters that stay are on the label's own part, those that come on the next part, and those that go on the one after it.
+class WordChange {
+	/// The label's slot, or -1 for one that is free.
+	i64 slot = -1;
+	/// Whether nothing of it has been shown.
+	bool isNew = false;
+	/// The color that the letters had that go.
+	Color color = Color.black;
+	/// The letters before the last change, and which of them hadn't quite come then.
+	private const PlacedText before = PlacedText();
+	private const Vector<bool> wereComing = [];
+	/// Which of the letters now are among those that come.
+	private const Vector<bool> areComing = [];
+	private const PlacedText leaving = PlacedText();
+
+	WordChange() {}
+
+	void begin(i64 slot, PlacedText shown, f64 x, Color color) {
+		self.slot = slot;
+		self.isNew = true;
+		self.color = color;
+		self.areComing.truncate(0);
+		self.keep(shown, x);
+	}
+
+	/// Remembers `shown`, which is `x` points from the label's corner, before the label gets another text.
+	void keep(PlacedText shown, f64 x) {
+		self.before.face = shown.face;
+		self.before.size = shown.size;
+		self.before.glyphs.truncate(0);
+		self.wereComing.truncate(0);
+		for (i64 at = 0; at < shown.glyphs.length; at += 1) {
+			PlacedGlyph glyph = shown.glyphs[at];
+			self.before.glyphs.push(PlacedGlyph(glyph.glyph, f32(f64(glyph.x) + x), glyph.y, glyph.at, glyph.shapes));
+			self.wereComing.push(self.isComing(at));
+		}
+	}
+
+	/// Compares what was there with `now`, which is `x` points from the label's corner. Both are from left to right and from above to below.
+	void compare(PlacedText now, f64 x) {
+		if (self.isNew) {
+			self.leaving.face = self.before.face;
+			self.leaving.size = self.before.size;
+			self.leaving.glyphs.truncate(0);
+		}
+		self.areComing.truncate(0);
+		Vector<PlacedGlyph> old = self.before.glyphs;
+		i64 next = 0;
+		for glyph in now.glyphs {
+			while (next < old.length && isBefore(old[next], glyph, x)) {
+				self.leave(next);
+				next += 1;
+			}
+			bool isSame = next < old.length && !isAfter(old[next], glyph, x) && old[next].glyph == glyph.glyph;
+			self.areComing.push(!isSame || self.wereComing[next]);
+			if (isSame) {
+				next += 1;
+			}
+		}
+		while (next < old.length) {
+			self.leave(next);
+			next += 1;
+		}
+	}
+
+	/// Lets the letter `at` of those before go. One that goes later, while others cross over already, is gone at once.
+	private void leave(i64 at) {
+		if (self.isNew) {
+			self.leaving.glyphs.push(self.before.glyphs[at]);
+		}
+	}
+
+	/// Lets its letters come and go, which are on the two parts after `row`, the part of those that stay. `textSize` is that of the text.
+	void show(PartRows parts, i64 row, Part state, Color color, Rect words, f64 textSize, Size size) {
+		parts.places.put(row + 1, words);
+		parts.places.put(row + 2, Rect(0.0, 0.0, size.width, size.height));
+		Move? move = parts.appearance.theme.wordMove;
+		if (!self.isNew && parts.lookOf[row + 1] >= 0 || move == null) {
+			return;
+		}
+		self.isNew = false;
+		Asked? asked = parts.asked[row];
+		Look coming = asked != null ? parts.appearance.busyWords(color, asked.part) : Look.bare(Paint.flat(color));
+		Look going = Look.bare(Paint.flat(self.color));
+		Look first = coming.faded(0.0);
+		Look last = going.faded(0.0);
+		first.blur = parts.appearance.wordBlur * textSize;
+		last.blur = first.blur;
+		parts.putWords(row + 1, first, state);
+		parts.putWords(row + 2, going, state);
+		parts.looks.goBy(parts.lookOf[row + 1], coming, move, state);
+		parts.looks.goBy(parts.lookOf[row + 2], last, move, state);
+	}
+
+	bool isComing(i64 at) {
+		return at < self.areComing.length && self.areComing[at];
+	}
+
+	i64 leavingCount { get => self.leaving.glyphs.length; }
+
+	/// Writes the letters that go, which are on `part`, from the instance `first` on. Returns the instance after them.
+	i64 writeLeaving(DrawList rows, i64 first, u32 part) {
+		FontFace? face = self.leaving.face;
+		i64 next = first;
+		if (face != null) {
+			for glyph in self.leaving.glyphs {
+				next += rows.setGlyph(next, part, glyph.shapes || face, i64(glyph.glyph), self.leaving.size, f64(glyph.x), f64(glyph.y)) ? 1 : 0;
+			}
+		}
+		return next;
+	}
+}
+
+/// Whether `old`, from the label's corner, stands before `now`, which is `x` points further to the right than it says.
+bool isBefore(PlacedGlyph old, PlacedGlyph now, f64 x) {
+	return f64(old.y) < f64(now.y) - SAME_PLACE || Math.abs(f64(old.y - now.y)) <= SAME_PLACE && f64(old.x) < f64(now.x) + x - SAME_PLACE;
+}
+
+/// The same for after it.
+bool isAfter(PlacedGlyph old, PlacedGlyph now, f64 x) {
+	return f64(old.y) > f64(now.y) + SAME_PLACE || Math.abs(f64(old.y - now.y)) <= SAME_PLACE && f64(old.x) > f64(now.x) + x + SAME_PLACE;
+}
+
+/// The labels of one window whose words move by themselves.
+class MovingWords {
+	/// How long the window has been there, in seconds.
+	f64 clock = 0.0;
+	/// The slots of the labels whose words stand for work.
+	const Vector<i64> busy = [];
+	const Vector<WordChange> changes = [];
+	/// For how many seconds there have been some that stand for work, and how many seconds a beat of theirs has.
+	private f64 busyFor = 0.0;
+	private f64 length = 0.0;
+
+	MovingWords() {
+		for (i64 at = 0; at < MOST_WORD_CHANGES; at += 1) {
+			self.changes.push(WordChange());
+		}
+	}
+
+	/// Forgets all labels.
+	void clear() {
+		self.busy.truncate(0);
+		for change in self.changes {
+			change.slot = -1;
+		}
+	}
+
+	/// Forgets the label in `slot`.
+	void end(i64 slot) {
+		self.rest(slot);
+		WordChange? change = self.changeOf(slot);
+		if (change != null) {
+			change.slot = -1;
+		}
+	}
+
+	/// The change of the label in `slot`, or null if none of its letters cross over. -1 gives one that is free.
+	WordChange? changeOf(i64 slot) {
+		for change in self.changes {
+			if (change.slot == slot) {
+				return change;
+			}
+		}
+		return null;
+	}
+
+	/// Says that the words of the label in `slot` stand for work.
+	void work(i64 slot) {
+		self.rest(slot);
+		self.busy.push(slot);
+	}
+
+	/// Says that they don't, or not any more.
+	void rest(i64 slot) {
+		i64 at = self.busy.indexOf(slot);
+		if (at >= 0) {
+			self.busy.swapRemove(at);
+		}
+	}
+
+	/// Lets the label in `slot`, which is the part `row`, look as `asked` says: on what it lies, in which state, and in which color of its own, if it
+	/// has one. Then its look has nothing but that, and so has that of words that stand for work. Another one has the text of the part that it's on.
+	/// `color` is what the letters have in any case.
+	void show(PartRows parts, i64 slot, i64 row, Asked asked, Color color, Rect words) {
+		parts.places.put(row, words);
+		Part part = asked.part;
+		if (part.isBusy) {
+			part.width = words.width;
+			part.height = words.height;
+			part.beat = self.beat;
+			Asked? before = parts.asked[row];
+			bool wasBusy = parts.lookOf[row] >= 0 && before != null && before.part.isBusy;
+			parts.asked[row] = Asked(asked.piece, part, OwnLook(text = color));
+			self.work(slot);
+			if (!wasBusy) {
+				parts.putWords(row, parts.appearance.busyWords(color, part), part);
+			}
+			return;
+		}
+		self.rest(slot);
+		parts.asked[row] = null;
+		Color? named = asked.own.text;
+		if (named == null) {
+			parts.forgetLook(row);
+		} else {
+			parts.putWords(row, Look.bare(Paint.flat(named)), part);
+		}
+	}
+
+	/// Which beat it is of the words that stand for work.
+	i64 beat { get => self.length <= 0.0 ? 0 : i64(Math.floor(self.busyFor / self.length)); }
+
+	/// Hears that `seconds` have passed and that a beat is `length` long. Returns whether a new one has begun.
+	bool beatAfter(f64 seconds, f64 length) {
+		i64 before = self.beat;
+		self.length = length;
+		self.busyFor = self.busy.isEmpty ? 0.0 : self.busyFor + seconds;
+		return !self.busy.isEmpty && self.beat != before;
+	}
+
+	/// In how many seconds the next beat begins, or null if there's none.
+	f64? nextBeat { get => self.busy.isEmpty || self.length <= 0.0 ? null : self.length * (Math.floor(self.busyFor / self.length) + 1.0) - self.busyFor; }
+}

@@ -10,6 +10,7 @@ import Library.Core.Text.TextBuffer;
 import Library.Geometry.{PanZoom, Rect};
 import Library.Image.Image;
 import Library.UI.ControlCatalog;
+import Library.UI.IconCatalog;
 import Library.UI.Input.{Drag, Keymap};
 import Library.UI.Items.{Item, ItemLayout, ItemsView, ScrollPosition, ShownItem};
 import Library.UI.Layout.{EdgeRoom, GridTrack, LayoutAlign, ViewLook};
@@ -17,7 +18,7 @@ import Library.UI.MaterialCatalog;
 import Library.UI.Theme;
 import Library.UI.ThemeCatalog;
 import Library.UI.Services.UIServices;
-import Library.UI.Tree.{ControlHost, LookParts, RunningApp};
+import Library.UI.Tree.{ControlHost, LookParts, OptionParts, RunningApp};
 import Library.UI.View.Axis;
 import Library.UI.View.Canvas;
 import Library.UI.View.CurveEditor;
@@ -37,6 +38,8 @@ public enum PickerStyle : u8 {
 	Menu = 0,
 	/// All options beside each other, for two to five short ones.
 	Segments = 1,
+	/// The parts of a window beside each other. The chosen one is what the window shows.
+	Tabs = 2,
 }
 
 /// How far each level of a tree is moved in.
@@ -355,11 +358,16 @@ public class UI {
 		});
 	}
 
-	/// Lets a person pick one of the options of `value`, as one undo step.
-	public static View picker(Choice value, PickerStyle style = PickerStyle.Menu) {
+	/// Lets a person pick one of the options of `value`, as one undo step. `icons` has one for each option, in the same order, and `None` for
+	/// an option without one. They stand before the words where the control can show both. A screen reader always says the words.
+	public static View picker(Choice value, PickerStyle style = PickerStyle.Menu, Vector<IconKind> icons = []) {
+		if (!icons.isEmpty && icons.length != value.options.length) {
+			throw InvalidArgumentError(f"a picker with {value.options.length} options can't have {icons.length} icons");
+		}
 		ControlKind kind = style == PickerStyle.Menu ? ControlKind.Picker : ControlKind.SegmentedControl;
 		View picker = View(kind).with((host, node) => {
 			host.tree.setOptions(node, value.options);
+			setOptionLook(host.tree, node, icons, style == PickerStyle.Tabs);
 			host.onSelected(node, (_node, index) => {
 				UI.edit<i64>(value, index, DragPhase.End);
 			});
