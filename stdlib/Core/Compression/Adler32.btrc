@@ -82,4 +82,13 @@ public struct Adler32 {
 		h.update(data);
 		return h.finish();
 	}
+
+	/// The checksum of two stretches of bytes, one after the other, from the checksum of each and how many bytes the second has.
+	@realtime public static u32 join(u32 first, u32 second, @range(min = 0) i64 secondLength) {
+		// Each byte of the second adds what the first left in the low sum to the high one. Both sums begin with the 1 of an empty stretch.
+		u64 before = u64(first & ADLER32_LOW16_MASK) + u64(ADLER32_MOD) - 1;
+		u64 low = (before + u64(second & ADLER32_LOW16_MASK)) % u64(ADLER32_MOD);
+		u64 high = (u64(first >> ADLER32_HIGH16_SHIFT) + u64(second >> ADLER32_HIGH16_SHIFT) + u64(secondLength) % u64(ADLER32_MOD) * before) % u64(ADLER32_MOD);
+		return (u32(high) << ADLER32_HIGH16_SHIFT) | u32(low);
+	}
 }
