@@ -79,6 +79,11 @@ public class DrawnBackend implements IUIBackend, IFrameCapture {
 		self.measurer = DrawnTexts(appearance, setter);
 	}
 
+	/// Whether the window can be seen: all letters that it shows are there, or can't come. A host opens a window hidden, lays it out, and shows it
+	/// when this is true. If a person saw it before that, all of it would move when the letters come, because they are wider or narrower than
+	/// anybody can know without them. What needs another font later has the nearest weight in the meantime.
+	@ui public bool isReady { get => !self.setter.isWaiting; }
+
 	public UIBackendKind backendKind { get => UIBackendKind.Drawn; }
 	public ITextMeasurer texts { get => self.measurer; }
 	public Person person { get => self.appearance.person; }

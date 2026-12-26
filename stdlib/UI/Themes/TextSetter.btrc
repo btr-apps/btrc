@@ -8,7 +8,7 @@ import Library.Geometry.Rect;
 import Library.System.App;
 import Library.UI.Layout.TextLines;
 import Library.UI.ThemeCatalog;
-import Library.UI.Themes.TextStyle;
+import Library.UI.Themes.{DrawnTheme, Part, TextStyle};
 
 const i64 ELLIPSIS = 0x2026;
 /// Wider than any text, for one that never breaks by itself.
@@ -54,8 +54,9 @@ struct SetLine {
 
 /// Sets texts in the fonts of themes. An app has one for all its windows, since it keeps the fonts that it has loaded.
 ///
-/// A font is loaded in the background when a text needs it for the first time. Until it's there, `measure` counts all letters as equally
-/// wide, and `set` places none. `changed` goes up when a font has come, so a view that reads it is laid out again.
+/// A font is loaded in the background when a text needs it for the first time. Until it's there, the text has the nearest weight of its family.
+/// Without any of the family, `measure` counts all letters as equally wide, and `set` places none. `changed` goes up when a font has come, so a
+/// view that reads it is laid out again. `prepare` and `DrawnBackend.isReady` see to it that nobody sees a window without its letters.
 public class TextSetter {
 	/// How many fonts have come so far.
 	public const State<i64> changed = State<i64>(0);
@@ -154,7 +155,9 @@ public class TextSetter {
 		f64 size = style.size * type.size;
 		f64? own = type.cut;
 		f64? asked = style.cut;
-		FontFace? face = self.faceFor(type.shipped.sourceFor(style.weight), fit.axis, own != null ? own : asked != null ? asked : style.size);
+		FontSource source = type.shipped.sourceFor(style.weight);
+		var (axis, cut) = source.axesFor(fit.axis, own != null ? own : asked != null ? asked : style.size);
+		FontFace? face = self.faceFor(type.shipped, source, axis, cut);
 		// The numbers of the style are parts of its own size, and those of a line are parts of the font's.
 		LineSetting line = LineSetting(size, (style.tracking + fit.tracking) / type.size, (style.wordSpace + fit.wordSpace) / type.size, style.hasEqualDigits, self.othersFor(style.weight));
 		if (face == null) {
@@ -178,17 +181,42 @@ public class TextSetter {
 		return self.others[Math.clamp(i64(Math.round(weight / 100.0)), 1, KEY_WEIGHTS) - 1];
 	}
 
-	/// The font of `source` at a weight and a cut, or null while it's made.
-	@ui private FontFace? faceFor(FontSource source, f64 axis, f64 cut) {
+	/// The font of `source` at a weight and a cut. While that is made, it's the one of `family` that is nearest to it, or null without any.
+	@ui private FontFace? faceFor(FontFamily family, FontSource source, f64 axis, f64 cut) {
+		FontFace? nearest = null;
+		f64 least = Math.infinity();
+		bool isAsked = false;
 		for face in self.faces {
-			if (face.axis == axis && face.cut == cut && face.font.source.file == source.file) {
-				return face.face;
+			FontFace? made = face.face;
+			bool isSame = face.axis == axis && face.cut == cut && face.font.source.file == source.file;
+			if (isSame && made != null) {
+				return made;
+			}
+			isAsked = isAsked || isSame;
+			f64 distance = Math.abs(face.axis - axis) + Math.abs(face.cut - cut);
+			if (made != null && distance < least && family.has(face.font.source)) {
+				nearest = made;
+				least = distance;
 			}
 		}
-		LoadedFace made = LoadedFace(self.fontFor(source), axis, cut, self.changed);
-		self.faces.push(made);
-		made.make();
-		return null;
+		if (!isAsked) {
+			LoadedFace made = LoadedFace(self.fontFor(source), axis, cut, self.changed);
+			self.faces.push(made);
+			made.make();
+		}
+		return nearest;
+	}
+
+	/// Starts to load the fonts that `theme` has for the texts of a window. An app does it before anything else: they are read while the window is
+	/// made, and are there for its first frame.
+	@ui public void prepare(DrawnTheme theme, ThemeMode mode) {
+		Part part = Part();
+		part.theme = theme;
+		part.mode = mode;
+		for role in [Font.Body, Font.Headline, Font.LargeTitle, Font.Title, Font.Subheadline, Font.Caption] {
+			self.settingOf(theme.text(Piece.Window, role, TextUse.Control, part));
+		}
+		self.settingOf(theme.text(Piece.Button, Font.Body, TextUse.Control, part));
 	}
 
 	@ui private LoadedFont fontFor(FontSource source) {
