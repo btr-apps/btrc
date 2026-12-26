@@ -47,6 +47,12 @@ NSView? viewOfWatch(UIAppearanceWatch watch) {
 	return wrapped != null ? NSValue_nonretainedObjectValue(wrapped) : null;
 }
 
+/// The editor that AppKit puts into the field of `window` in which a person types, or null while there is no such field.
+NSView? editorIn(NSView? window) {
+	NSView? shared = window != null ? NSWindow_fieldEditor_forObject(window, false, null) : null;
+	return shared != null && NSText_delegate(shared) != null ? shared : null;
+}
+
 /// Owned macOS `NSWindow` + `HostViewController` + flipped root `NSView` (`@closes`, idempotent destructor).
 public class AppKitWindow {
 	private NSView? win;
@@ -268,9 +274,7 @@ public class AppKitWindow {
 	/// The editor that AppKit puts into the field in which a person types, or null while there is no such field.
 	NSView? editor {
 		get {
-			NSView? w = self.win;
-			NSView? shared = w != null ? NSWindow_fieldEditor_forObject(w, false, null) : null;
-			return shared != null && NSText_delegate(shared) != null ? shared : null;
+			return editorIn(self.win);
 		}
 	}
 

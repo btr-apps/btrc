@@ -7,10 +7,17 @@ import Library.UI.Input.Keymap;
 import Library.UI.RawAppKit;
 import Library.UI.Services.{AppKitServices, UIServices};
 import Library.UI.ThemeCatalog;
+import Library.UI.Tree.{Session, Values};
 
 /// What a session starts with as the rate of a window that is on no display, until `followWindow` tells the real one. No picture is
 /// shown until then.
 const f64 RATE_WITHOUT_DISPLAY = 1.0;
+
+/// What an app answers when AppKit asks whether it may end the program.
+const u64 TERMINATE_NEVER = 0;
+const u64 TERMINATE_NOW = 1;
+/// The place where the event that asks an app to end says why, at the end of a person's session: 'why?'.
+const u32 QUIT_REASON = 0x7768793F;
 
 struct AppKitPlace {
 	const AppKitWindow window;
@@ -25,6 +32,7 @@ struct AppKitPlace {
 class AppKitApplication implements IUIApplication {
 	private Vector<AppKitPlace> places = [];
 	private Function<void()>? another = null;
+	private Function<void()>? end = null;
 	/// How many windows the app has asked for, which the loop opens next.
 	private i64 wanted = 0;
 	public IUIServices services { get; private set; } = AppKitServices();
@@ -43,12 +51,75 @@ class AppKitApplication implements IUIApplication {
 
 	public void run(Function<void()> open, Function<void()>? another, Function<void()> end) {
 		self.another = another;
+		self.end = end;
 		NSApplication app = ensureAppKitApplication();
 		AppKitWake wake = AppKitWake();
+		UIAppEvents events = UIAppEvents((u64 _app) => {
+			AppKitApplication? live = @weak(self);
+			return live != null ? live.quit() : TERMINATE_NOW;
+		}, (u64 _sender) => {
+			@weak(self)?.selectAll();
+		}, (u64 _item) => @weak(self)?.listInUse != null);
 		try {
+			NSApplication_setDelegate(app, events);
 			self.runUntilClosed(app, open, end);
 		} finally {
+			NSApplication_setDelegate(app, null);
+			events.close();
 			wake.close();
+		}
+	}
+
+	/// Ends the app as closing its last window does, once the loop goes on. A window with an open question comes to the front, and the app goes
+	/// on. At the end of the person's session AppKit ends the program itself, so the app has to be done here.
+	@noThrow private u64 quit() {
+		try {
+			for place in self.places {
+				if (place.backend.session?.question != null) {
+					place.window.show();
+					return TERMINATE_NEVER;
+				}
+			}
+			NSAppleEventManager? events = NSAppleEventManager_sharedAppleEventManager();
+			NSAppleEventDescriptor? asked = events != null ? NSAppleEventManager_currentAppleEvent(events) : null;
+			Function<void()>? end = self.end;
+			if (end != null && asked != null && NSAppleEventDescriptor_attributeDescriptorForKeyword(asked, QUIT_REASON) != null) {
+				end();
+				return TERMINATE_NOW;
+			}
+			for place in self.places {
+				place.window.leave();
+			}
+		} catch (IError error) {
+			tellOfError(error);
+		}
+		return TERMINATE_NEVER;
+	}
+
+	/// The session of the window that has the keys, while a list in it has the focus.
+	private UISession? listInUse {
+		get {
+			NSApplication? app = NSApplication_sharedApplication();
+			NSView? used = app != null ? NSApplication_keyWindow(app) : null;
+			for place in self.places {
+				UISession? session = place.backend.session;
+				if (used != null && session != null && place.window.number == NSWindow_windowNumber(used) && session.host.handlers[session.host.focusedHandle].isList == true) {
+					return session;
+				}
+			}
+			return null;
+		}
+	}
+
+	@noThrow private void selectAll() {
+		try {
+			KeyChord? pressed = KeyChord.parse("Primary+A");
+			UISession? session = self.listInUse;
+			if (pressed != null && session != null) {
+				session.pressKey(pressed);
+			}
+		} catch (IError error) {
+			tellOfError(error);
 		}
 	}
 

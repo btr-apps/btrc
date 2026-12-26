@@ -1,0 +1,168 @@
+//! AppKitMenuBar: the menus that every app of macOS has beside those of its commands, and the undo of a field.
+
+import Library.UI.Backends.{AppKitControls, AppKitKeys, AppKitWindow};
+import Library.UI.RawAppKit;
+
+const string FILE_MENU = "File";
+const string EDIT_MENU = "Edit";
+const string WINDOW_MENU = "Window";
+const string HELP_MENU = "Help";
+
+/// An item for something that AppKit does itself. Its action goes to whatever has the focus, from there to its window, and then to the app.
+NSMenuItem systemItem(string label, string action, string key = "", u64 held = APPKIT_COMMAND) {
+	NSMenuItem? made = NSMenuItem_alloc();
+	NSMenuItem? item = made != null ? NSMenuItem_initWithTitle_action_keyEquivalent(made, makeAppKitString(label), action.isEmpty ? null : sel_registerName(action), makeAppKitString(key)) : null;
+	if (item == null) {
+		throw PlatformError("NSMenuItem.initWithTitle:action:keyEquivalent:", -1);
+	}
+	NSMenuItem_setKeyEquivalentModifierMask(item, held);
+	return item;
+}
+
+/// A menu with these items, where null is a line.
+NSMenu systemMenu(string title, Vector<NSMenuItem?> items) {
+	NSMenu? made = NSMenu_alloc();
+	NSMenu? menu = made != null ? NSMenu_initWithTitle(made, makeAppKitString(title)) : null;
+	if (menu == null) {
+		throw PlatformError("NSMenu.initWithTitle:", -1);
+	}
+	for item in items {
+		NSMenu_addItem(menu, item || NSMenuItem_separatorItem());
+	}
+	return menu;
+}
+
+/// The item that opens `menu`.
+NSMenuItem itemFor(string title, NSMenu menu) {
+	NSMenuItem item = systemItem(title, "");
+	NSMenuItem_setSubmenu(item, menu);
+	return item;
+}
+
+/// What macOS calls this app, as in "Quit Songs".
+string appName() {
+	NSRunningApplication? running = NSRunningApplication_currentApplication();
+	NSString? name = running != null ? NSRunningApplication_localizedName(running) : null;
+	return name != null ? appKitText(name) : "";
+}
+
+/// The menus that macOS wants in each app: the one with the app's name, and the one with its windows. AppKit fills Services and the list of
+/// the windows, so both stay the same menus for as long as the app runs.
+class AppKitSystemMenus {
+	private const NSMenuItem ofApp;
+	private const NSMenuItem ofWindows;
+	private const NSMenu windows;
+	/// What stands first in the menu of the windows: the rows that the app has there, and the one that closes a window if there's no menu "File".
+	private Vector<NSMenuItem> lent = [];
+
+	AppKitSystemMenus(NSApplication app) {
+		string name = appName();
+		NSMenu services = systemMenu("Services", []);
+		self.ofApp = itemFor(name, systemMenu(name, [
+			systemItem(f"About {name}", "orderFrontStandardAboutPanel:"), null,
+			itemFor("Services", services), null,
+			systemItem(f"Hide {name}", "hide:", "h"), systemItem("Hide Others", "hideOtherApplications:", "h", APPKIT_COMMAND | APPKIT_OPTION),
+			systemItem("Show All", "unhideAllApplications:"), null,
+			systemItem(f"Quit {name}", "terminate:", "q"),
+		]));
+		NSMenu windows = systemMenu(WINDOW_MENU, [
+			systemItem("Minimize", "performMiniaturize:", "m"), systemItem("Zoom", "performZoom:"), null, systemItem("Bring All to Front", "arrangeInFront:"),
+		]);
+		self.windows = windows;
+		self.ofWindows = itemFor(WINDOW_MENU, windows);
+		NSApplication_setServicesMenu(app, services);
+		NSApplication_setWindowsMenu(app, windows);
+	}
+
+	/// Puts these menus around those of the app in `bar`, and what macOS does itself into its menus "File" and "Edit". An item of the app
+	/// with the same keys stands before it, so that one gets them.
+	void complete(NSMenu bar) {
+		for item in self.lent {
+			NSMenu_removeItem(self.windows, item);
+		}
+		self.lent.clear();
+		bool hasFile = false;
+		i64 help = -1;
+		NSMenuItem? asked = null;
+		for (i64 at = 0; at < NSMenu_numberOfItems(bar); at += 1) {
+			NSMenuItem? item = NSMenu_itemAtIndex(bar, at);
+			NSMenu? menu = item != null ? NSMenuItem_submenu(item) : null;
+			if (menu == null) {
+				continue;
+			}
+			string title = appKitText(NSMenu_title(menu));
+			if (title == FILE_MENU) {
+				hasFile = true;
+				NSMenu_addItem(menu, NSMenuItem_separatorItem());
+				NSMenu_addItem(menu, closeItem());
+			} else if (title == EDIT_MENU) {
+				NSMenu_addItem(menu, NSMenuItem_separatorItem());
+				for each in [systemItem("Cut", "cut:", "x"), systemItem("Copy", "copy:", "c"), systemItem("Paste", "paste:", "v"), systemItem("Select All", "selectAll:", "a")] {
+					NSMenu_addItem(menu, each);
+				}
+			} else if (title == WINDOW_MENU) {
+				asked = item;
+				self.takeRows(menu);
+			} else if (title == HELP_MENU) {
+				help = at;
+			}
+		}
+		if (!hasFile) {
+			self.lend(closeItem());
+		}
+		NSMenu_insertItem_atIndex(bar, self.ofWindows, help >= 0 ? help : NSMenu_numberOfItems(bar));
+		if (asked != null) {
+			NSMenu_removeItem(bar, asked);
+		}
+		NSMenu_insertItem_atIndex(bar, self.ofApp, 0);
+	}
+
+	/// Moves the rows of `menu`, which the app has for its windows, to the start of the system's.
+	private void takeRows(NSMenu menu) {
+		while (NSMenu_numberOfItems(menu) > 0) {
+			NSMenuItem? item = NSMenu_itemAtIndex(menu, 0);
+			if (item == null) {
+				return;
+			}
+			NSMenu_removeItem(menu, item);
+			self.lend(item);
+		}
+		self.lend(NSMenuItem_separatorItem());
+	}
+
+	/// Puts `item` before the system's own in the menu of the windows, until the bar is completed again.
+	private void lend(NSMenuItem item) {
+		NSMenu_insertItem_atIndex(self.windows, item, self.lent.length);
+		self.lent.push(item);
+	}
+}
+
+NSMenuItem closeItem() {
+	return systemItem("Close", "performClose:", "w");
+}
+
+/// What a person has typed into the field that `editor` edits and can take back, or do again for `isRedo`. Null when there's nothing.
+NSUndoManager? typedIn(NSView? editor, bool isRedo) {
+	NSUndoManager? typed = editor != null ? NSResponder_undoManager(editor) : null;
+	return typed != null && (isRedo ? NSUndoManager_canRedo(typed) : NSUndoManager_canUndo(typed)) ? typed : null;
+}
+
+/// Takes back what was typed last into the field that `editor` edits. False when there's nothing.
+bool undoTyped(NSView? editor, bool isRedo) {
+	NSUndoManager? typed = typedIn(editor, isRedo);
+	if (typed == null) {
+		return false;
+	}
+	if (isRedo) {
+		NSUndoManager_redo(typed);
+	} else {
+		NSUndoManager_undo(typed);
+	}
+	return true;
+}
+
+/// The editor of the field in which a person types, in the window that has the keys.
+NSView? usedEditor() {
+	NSApplication? app = NSApplication_sharedApplication();
+	return editorIn(app != null ? NSApplication_keyWindow(app) : null);
+}

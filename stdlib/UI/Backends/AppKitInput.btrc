@@ -9,6 +9,7 @@ import Library.UI.Backends.{AppKitBackend, AppKitKeys, AppKitWindow};
 import Library.UI.Input.{HeldKeys, Keymap};
 import Library.UI.Inspection;
 import Library.UI.RawAppKit;
+import Library.UI.Services.AppKitMenuBar;
 import Library.UI.Tree.{ControlHost, Session};
 import Library.UI.View.View;
 
@@ -115,6 +116,9 @@ class AppKitInput {
 		bool isTyped = editor != null && (NSTextInputClient_hasMarkedText(editor) || isPlain && name != "escape" && name != "tab" && !isReturn);
 		if (pressed != null && !isTyped) {
 			if (editor != null && held == HeldKeys(meta = true) && AppKitInput.edit(editor, name)) {
+				return;
+			}
+			if (editor != null && name == "z" && held == HeldKeys(shift = held.shift, meta = true) && undoTyped(editor, held.shift)) {
 				return;
 			}
 			NSMenu? menu = held.meta ? NSApplication_mainMenu(app) : null;
