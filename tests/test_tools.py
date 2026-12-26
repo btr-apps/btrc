@@ -20,7 +20,7 @@ sys.path.insert(0, str(ROOT / "engine" / "python"))
 from btrc import tools  # noqa: E402
 from btrc.build import packed  # noqa: E402
 from btrc.run import BuildError  # noqa: E402
-from btrc.store import Store, write  # noqa: E402
+from btrc.store import Store, keep, write  # noqa: E402
 
 GREET = """import Library.System.File;
 import Words.Greeting;
@@ -119,6 +119,22 @@ class Tools(unittest.TestCase):
         with mock.patch.dict(os.environ, {"BTRC_TOOL": "greet"}), self.assertRaisesRegex(
                 BuildError, "tools/greet can't be built from a package that needs tools/other"):
             tools.tool(self.store, "other")
+
+    def test_two_builds_that_make_a_folder_at_the_same_moment(self):
+        with tempfile.TemporaryDirectory() as td:
+            place, rename = os.path.join(td, "tools", "one"), os.rename
+
+            def later(made: str, name: str) -> None:  # the other build is done between the question and the name
+                os.makedirs(name)
+                Path(name, "tool").write_bytes(b"theirs")
+                rename(made, name)
+
+            with mock.patch("os.rename", later):
+                keep(place, {"tool": b"ours"})
+            self.assertEqual(Path(place, "tool").read_bytes(), b"theirs")
+            self.assertEqual(os.listdir(os.path.dirname(place)), ["one"])
+            with mock.patch("os.rename", side_effect=PermissionError("no")), self.assertRaises(PermissionError):
+                keep(os.path.join(td, "tools", "two"), {"tool": b"ours"})
 
     def test_the_store_keeps_a_tool_that_is_used(self):
         used, day = tools.tool(self.store, "greet"), 86400
