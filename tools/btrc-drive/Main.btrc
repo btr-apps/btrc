@@ -14,7 +14,6 @@ import Library.System.Env;
 import Library.System.File;
 import Library.System.Path;
 import Library.System.Process;
-import Library.System.Signal;
 import Library.System.StdioStream;
 import Library.System.Terminal;
 import Library.Testing.UI.DriverTools;
@@ -235,25 +234,7 @@ ChildProcess spawnManagedApp(string appBin, Vector<string> appArgs, string sockP
 
 @noThrow void terminateAndReap(ChildProcess child, i64 graceMs = MANAGED_KILL_GRACE_MS) {
 	try {
-		if (child.isClosed || child.tryWait() != null) {
-			return;
-		}
-		try {
-			child.kill(Signal.SIGTERM);
-		} catch (IError ignored) {}
-		Deadline grace = Deadline.after(Duration.fromMillis(graceMs > 0 ? graceMs : 1));
-		i64 sleepMs = MANAGED_POLL_INITIAL_MS;
-		while (child.tryWait() == null) {
-			if (grace.isExpired) {
-				try {
-					child.kill(Signal.SIGKILL);
-				} catch (IError ignored) {}
-				break;
-			}
-			Clock.sleepMillis(sleepMs);
-			sleepMs = nextPollSleepMs(sleepMs);
-		}
-		child.wait();
+		child.stop(graceMs);
 	} catch (IError ignored) {}
 }
 
@@ -328,17 +309,10 @@ JSONValue runManagedApp(string appBin, Vector<string> appArgs, CUJScript? script
 			} finally {
 				client.close();
 			}
-			Deadline waitExit = Deadline.after(Duration.fromMillis(i64(timeoutMs)));
-			i64 sleepMs = MANAGED_POLL_INITIAL_MS;
-			while (child.tryWait() == null) {
-				if (waitExit.isExpired) {
-					terminateAndReap(child, MANAGED_KILL_GRACE_MS);
-					throw StateError(f"application '{appBin}' did not exit within {timeoutMs}ms after quit");
-				}
-				Clock.sleepMillis(sleepMs);
-				sleepMs = nextPollSleepMs(sleepMs);
+			i32? exitCode = child.waitFor(i64(timeoutMs));
+			if (exitCode == null) {
+				throw StateError(f"application '{appBin}' did not exit within {timeoutMs}ms after quit");
 			}
-			i32 exitCode = child.wait();
 			if (exitCode != 0) {
 				throw StateError(f"application '{appBin}' exited with non-zero status {exitCode}");
 			}

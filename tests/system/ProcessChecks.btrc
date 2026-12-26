@@ -2,7 +2,7 @@
 
 import Library.Core.Concurrency.Task;
 import Library.Core.Time.Clock;
-import Library.System.{ChildPipe, Directory, Env, File, Path, Process, ProcessMetrics};
+import Library.System.{ChildPipe, Directory, Env, File, Path, Process, ProcessMetrics, Signal};
 import SystemChecks.Checks;
 
 const i64 ORDERED_LINES = 20000;
@@ -195,6 +195,39 @@ string readFrom(ChildPipe pipe, i64 count) {
 	return string.fromBytes(bytes, have);
 }
 
+/// Waiting for a child with a limit, and ending one that doesn't end by itself.
+void checkStop(Checks check, string own) {
+	for (i64 round = 0; round < 3; round += 1) {
+		ChildProcess waiting = Process.spawn(own, ["cat"], pipes = true);
+		try {
+			i64 began = Clock.monotonicMillis();
+			i32? none = waiting.waitFor(30);
+			i64 waited = Clock.monotonicMillis() - began;
+			check.that(none == null && waited >= 29 && waiting.waitFor(0) == null && waiting.waitFor(-1) == null, f"a child that runs has no exit code after {waited} ms");
+			if (round == 0) {
+				waiting.input.close();
+				check.that(waiting.waitFor(60000) == 0 && waiting.waitFor(0) == 0, "waiting ends with the child");
+				check.that(waiting.stop() == 0, "stopping a child that has ended gives its exit code");
+			} else {
+				check.that(waiting.stop() != 0 && Clock.monotonicMillis() - began < 60000, "a child that is asked to end");
+				check.that(waiting.wait() != 0, "its exit code stays");
+			}
+		} finally {
+			waiting.close();
+		}
+	}
+	if (hostPathStyle() == PathStyle.Posix) {
+		ChildProcess stubborn = Process.spawn(own, ["stubborn"], pipes = true);
+		try {
+			check.that(readFrom(stubborn.output, 5) == "ready", "it listens");
+			stubborn.stop(50);
+			check.that(stubborn.terminationSignal == Process.signalNumber(Signal.SIGKILL), "a child that doesn't end when it's asked to is ended");
+		} finally {
+			stubborn.close();
+		}
+	}
+}
+
 /// A child that this program talks to while it runs.
 /// What a child reads and writes with `Stdio.stream()`: a cut character comes back at once, and bytes that are no UTF-8 stay as they are.
 void checkStream(Checks check, string own) {
@@ -350,6 +383,7 @@ public void checkProcesses(Checks check, string own, string top) {
 	});
 
 	checkPipes(check, own);
+	checkStop(check, own);
 	checkStream(check, own);
 
 	i64 began = Clock.monotonicNanos();
