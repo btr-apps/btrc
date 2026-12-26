@@ -21,7 +21,7 @@ class Packages(unittest.TestCase):
     def test_every_test_of_the_packages_passes(self):
         """What ran nowhere is skipped here, with what it needs. BTRC_PACKAGES_STORE names a store that is kept between runs."""
         with tempfile.TemporaryDirectory(prefix="btrc-packages-") as folder:
-            ran = subprocess.run([sys.executable, "-B", "-S", "-m", "btrc.cli", "test", "tests/packages",
+            ran = subprocess.run([sys.executable, "-B", "-S", "-m", "btrc.cli", "test", "tests/packages", "--forget",
                                   "--store", os.environ.get("BTRC_PACKAGES_STORE") or f"{folder}/store"],
                                  capture_output=True, text=True, cwd=ROOT, env={**os.environ, "PYTHONPATH": str(ROOT / "engine" / "python")})
         lines = ran.stdout.splitlines()

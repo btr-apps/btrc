@@ -1,6 +1,7 @@
 //! SocketWindows: TCP and UDP sockets through Winsock.
 
 import Library.Core.Concurrency.Atomic;
+import Library.Core.Time.{Clock, Duration};
 import Library.Net.IPAddr;
 import Library.Net.RawWinNet;
 import Library.Net.SocketAddr;
@@ -17,8 +18,10 @@ const i32 WIN_TCP_INITIAL_RTO = -1744830447;
 const u32 WIN_ASK_ONCE = 0x00FE00FE;
 /// `SIO_BASE_HANDLE` of `mswsock.h` (`_WSAIOR(IOC_WS2, 34)`).
 const u32 WIN_BASE_HANDLE = 0x48000022;
+/// `SO_CONNECT_TIME` of `mswsock.h`: for how many seconds a socket has been connected, or -1.
+const i32 WIN_CONNECT_TIME = 0x700C;
 const i32 WIN_CONNECT_CHECK_MS = 250;
-const i32 WIN_SO_ERROR_BYTES = 4;
+const i32 WIN_OPTION_BYTES = 4;
 /// The most that one `send` gets. A socket with any room at all takes everything that a call gives it, however much that is and
 /// whether or not the peer reads, so a time limit and an early answer of the peer would come too late.
 const i64 WIN_SEND_BYTES = 262144;
@@ -293,13 +296,13 @@ class PlatformRawSocket {
 		setsockopt(self.sock.raw(), i32(IPPROTO_TCP()), i32(TCP_NODELAY()), view.asBytes());
 	}
 
-	private i32 readSocketError() {
-		MemoryRange<i32> errBuf = MemoryRange.allocate<i32>(1);
-		var (_, got) = getsockopt(self.sock.raw(), i32(SOL_SOCKET()), i32(SO_ERROR()), errBuf.asBytes());
-		if (got < WIN_SO_ERROR_BYTES) {
-			throw PlatformError("getsockopt", kind = ErrorKind.Other, detail = "short SO_ERROR read");
+	private i32 option(i32 name) {
+		MemoryRange<i32> value = MemoryRange.allocate<i32>(1);
+		var (_, got) = getsockopt(self.sock.raw(), i32(SOL_SOCKET()), name, value.asBytes());
+		if (got < WIN_OPTION_BYTES) {
+			throw PlatformError("getsockopt", kind = ErrorKind.Other, detail = f"{got} bytes of option {name}");
 		}
-		return errBuf[0];
+		return value[0];
 	}
 
 	/// Waits for any of `events`, an error or a hang-up, returning what happened or 0 once the deadline has passed.
@@ -357,20 +360,27 @@ class PlatformRawSocket {
 
 	/// Whether the connection to `addr` that `startConnect` began is there by now. Throws if it has failed.
 	///
-	/// The socket is asked for its error whatever `WSAPoll` says, since that doesn't report a failure before Windows 10 version 2004.
+	/// The socket is asked for its error whatever `WSAPoll` says, since that doesn't report a failure before Windows 10 version 2004. And
+	/// `WSAPoll` can know of a failure a moment before the socket has its error, so what counts is the time since when it's connected.
 	bool isConnected(SocketAddr addr) {
 		i16 rev = self.waitFor(i16(POLLOUT()), SocketDeadline.after(0));
-		i32 soErr = self.readSocketError();
-		if (soErr != 0) {
-			throw PlatformError("connect", soErr, addr.toString());
+		i64? patience = SocketDeadline.after(WIN_CONNECT_CHECK_MS);
+		while (true) {
+			i32 failure = self.option(i32(SO_ERROR()));
+			if (failure != 0) {
+				throw PlatformError("connect", failure, addr.toString());
+			}
+			if ((rev & i16(POLLNVAL())) != 0) {
+				throw PlatformError("connect", path = addr.toString(), kind = ErrorKind.Other, detail = "poll says POLLNVAL: the socket isn't open");
+			}
+			if (rev == 0 || self.option(WIN_CONNECT_TIME) >= 0) {
+				return rev != 0;
+			}
+			if (SocketDeadline.isOver(patience)) {
+				throw PlatformError("connect", path = addr.toString(), kind = ErrorKind.Other, detail = "it failed, and Windows gives no reason");
+			}
+			Clock.sleepNanos(NANOS_PER_MILLI);
 		}
-		if ((rev & i16(POLLNVAL())) != 0) {
-			throw PlatformError("connect", path = addr.toString(), kind = ErrorKind.Other, detail = "poll says POLLNVAL: the socket isn't open");
-		}
-		if ((rev & (i16(POLLERR()) | i16(POLLHUP()))) != 0) {
-			self.peerAddr();
-		}
-		return rev != 0;
 	}
 
 	/// Binds a connectionless UDP socket to IPv4 or IPv6 `addr`.

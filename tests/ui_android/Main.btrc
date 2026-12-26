@@ -316,6 +316,7 @@ Window touches(Commands commands) {
 	Command behind = commands.action("touch.behind", "Behind", () => {
 		Console.print("> behind: pressed");
 	});
+	Parameter gain = commands.number("touch.gain", "Gain", -6.0, unit = Unit.Decibels, min = -60.0, max = 0.0);
 	Command open = commands.action("touch.open", "Open", () => {
 		isOpen.value = true;
 	});
@@ -371,6 +372,7 @@ Window touches(Commands commands) {
 		(activity) => {
 			say(activity, "a pull down at the top");
 			Console.print(f"> spoken: {string.join(Finger(activity).spoken(), ", ")}");
+			Console.print(f"> slider: {Finger(activity).spokenValueOf("Gain")}");
 			Console.print(f"> branch: {Finger(activity).turnBranch("Upper")}, {opened.length} open");
 		},
 		(activity) => {
@@ -381,6 +383,7 @@ Window touches(Commands commands) {
 		// It takes so long that a busy phone has time to press while it fades.
 		UI.layers([UI.button(behind), UI.button(cover).visible(isCovered.value)]).animate(Spring(20.0, 0.0)),
 		UI.button(open),
+		UI.slider(gain),
 		UI.items<string>(tree, (part) => UI.branch<string>(tree, part, UI.label(part.value)), ItemLayout.SystemRows).height(200.0),
 		UI.popover(UI.items<string>(rows, (row) => UI.label(row.value), ItemLayout.Rows(44.0)).height(300.0), isOpen),
 	]));

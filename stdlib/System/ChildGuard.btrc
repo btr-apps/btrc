@@ -4,11 +4,15 @@
 //! The first child starts it. It reads a pipe whose other end only this program has, so the system tells it of the program's end. The
 //! program writes there what it needs to know, and nothing that this program does is needed at the end.
 //!
+//! A thread waits for the guard's end, and starts the next one at once if somebody has killed it. The pipe can't tell this program: after
+//! `SIGKILL` it stays open for a moment and takes what the guard never reads, and while no child starts or ends nothing is written.
+//!
 //! The guard is this program's own file, started once more. A copy of this process made by `fork`, which would need no file, isn't
 //! better: it would keep a copy of each page of memory that this program changes from then on, for as long as this program runs.
 
 import Library.Core.Concurrency.Mutex;
 import Library.Core.Bytes.ByteWriter;
+import Library.Core.Time.Clock;
 import Library.Interop.Posix.FileDescriptor;
 import Library.Interop.Posix.Raw;
 import Library.System.ChildPipeBackend;
@@ -22,10 +26,19 @@ import Library.System.ProcessFacts;
 import Library.System.ProcessMux;
 import Library.System.ProcessSpawn;
 import Library.System.ProcessTable;
+import Library.System.QuietThread;
+
+/// If one guard after the other ends soon, or none can start, the next one follows after a pause: this long at first, and twice as long each
+/// time, up to the longest.
+const i64 GUARD_FIRST_PAUSE_MILLIS = 10;
+const i64 GUARD_LAST_PAUSE_MILLIS = 1000;
 
 /// The guard, and what it was told of the children that haven't ended. If somebody ends the guard, the next one is told all of it.
 class GuardLink {
+	/// The number of its process, or 0.
 	private i32 guard = 0;
+	/// Whether a thread waits for its end. It also takes the number back.
+	private bool isWatched = false;
 	private PipePair? pipe = null;
 	private QuietPipeWriter? writer = null;
 	private Map<i32, GuardNews> begun = {};
@@ -42,11 +55,11 @@ class GuardLink {
 
 	/// Starts a guard, and tells it of the children that there are.
 	private void start() {
-		if (self.guard != 0) {
+		if (self.guard != 0 && !self.isWatched) {
 			// The one before was ended by somebody, and only this program can take its number back.
 			waitpid(self.guard, i32(WNOHANG()));
-			self.guard = 0;
 		}
+		self.guard = 0;
 		self.pipe?.close();
 		self.writer = null;
 		PipePair pipe = privatePipe();
@@ -56,6 +69,32 @@ class GuardLink {
 		self.guard = startPosixChild(own, ["btrc-guard", Path.fileName(own)], posixChildEnv({GUARD_VARIABLE: "0"}, true), "/", streams, ChildKind.Guard);
 		pipe.closeReader();
 		self.writer = QuietPipeWriter(pipe.writer.raw());
+		self.watch();
+		try {
+			self.tellAll();
+		} catch (PlatformError ended) {
+			// It has ended already, and the thread starts the next one. Without a thread the next news does.
+		}
+	}
+
+	/// Has a thread wait for the guard's end, unless one does.
+	private void watch() {
+		if (self.isWatched) {
+			return;
+		}
+		const i32 guard = self.guard;
+		try {
+			startQuietThread(() => {
+				ChildGuard.watch(guard);
+			});
+			self.isWatched = true;
+		} catch (IError full) {
+			// The system has no room for a thread now. The next guard's start tries it again.
+		}
+	}
+
+	/// Tells the guard of this program, and of the children that there are.
+	private void tellAll() {
 		ProcessFacts? program = readProcessFacts(getpid());
 		if (program != null) {
 			self.write(GuardNews(i32(GuardStep.Program), 0, i64(program.pid), i64(program.group), i64(program.session)));
@@ -80,12 +119,42 @@ class GuardLink {
 		self.start();
 	}
 
+	/// The guard `ended` was killed. Returns the one to wait for now, which this starts if nobody has. Null if the system can't.
+	i32? replace(i32 ended) {
+		if (self.guard == ended || self.guard == 0) {
+			try {
+				self.start();
+			} catch (PlatformError full) {
+				return null;
+			}
+		}
+		return self.guard;
+	}
+
+	/// The guard `ended` has ended by itself, so this program's file is another one by now. The next child tries it again. Returns false if
+	/// there is a newer guard.
+	bool giveUp(i32 ended) {
+		if (self.guard != ended) {
+			return false;
+		}
+		self.guard = 0;
+		self.writer = null;
+		self.isWatched = false;
+		return true;
+	}
+
 	i32 begin(GuardStep step, i64 number, i64 first, i64 second) {
 		self.count += 1;
 		i32 child = self.count;
 		GuardNews news = GuardNews(i32(step), child, number, first, second);
 		self.begun[child] = news;
-		self.tell(news);
+		try {
+			self.tell(news);
+		} catch (PlatformError none) {
+			// Without a guard nobody says when this child ends.
+			self.begun.remove(child);
+			throw none;
+		}
 		return child;
 	}
 
@@ -116,6 +185,16 @@ class GuardLink {
 	}
 }
 
+/// Waits for the end of the child `pid`. Returns whether a signal has ended it, or whether that isn't known, because this program ignores
+/// the end of its children.
+@send bool wasKilled(i32 pid) {
+	try {
+		return (waitPosixPid(pid) & WAIT_SIGNAL_MASK) != 0;
+	} catch (PlatformError unknown) {
+		return true;
+	}
+}
+
 /// The guard of this program. Each call is about one child, which `begin` gives a number. 0 is a child without a guard.
 class ChildGuard {
 	private static Mutex<GuardLink> link = Mutex<GuardLink>(GuardLink());
@@ -135,6 +214,26 @@ class ChildGuard {
 			return ChildGuard.link.lock().value.begin(GuardStep.Begins, processClock(), first, second);
 		} catch (PlatformError none) {
 			return 0;
+		}
+	}
+
+	/// Waits for the end of the guard, and then of the next one, for as long as this program runs.
+	@send static void watch(i32 first) {
+		i32 guard = first;
+		i64 pause = 0;
+		while (true) {
+			i64 began = Clock.monotonicMillis();
+			if (!wasKilled(guard) && ChildGuard.link.lock().value.giveUp(guard)) {
+				return;
+			}
+			pause = Clock.monotonicMillis() - began < GUARD_LAST_PAUSE_MILLIS ? pause : 0;
+			i32? next = null;
+			while (next == null) {
+				Clock.sleepMillis(pause);
+				pause = Math.clamp(pause * 2, GUARD_FIRST_PAUSE_MILLIS, GUARD_LAST_PAUSE_MILLIS);
+				next = ChildGuard.link.lock().value.replace(guard);
+			}
+			guard = next || guard;
 		}
 	}
 
