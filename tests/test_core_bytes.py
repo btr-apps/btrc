@@ -6,7 +6,6 @@ From the repository root:
 
 import os
 import re
-import shutil
 import struct
 import subprocess
 import sys
@@ -21,7 +20,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 
 from btrc.build import build  # noqa: E402
 from manifests import manifest  # noqa: E402
-from real_headers import zig  # noqa: E402
+from real_headers import c_compiler, zig  # noqa: E402
 
 KINDS = (("U16", "u16", 2), ("I16", "i16", 2), ("U32", "u32", 4), ("I32", "i32", 4), ("U64", "u64", 8),
          ("I64", "i64", 8))
@@ -474,7 +473,7 @@ void main() {
         # The programs for Windows, Android and the web are made by zig's clang. Nix has its clang add an option that the binder can't read.
         if sys.platform == "linux":
             others = [f"env ZIG_GLOBAL_CACHE_DIR={cache.name} {found[0]} cc" for found in [zig()] if found]
-            others += ["env NIX_HARDENING_ENABLE= clang"] if shutil.which("clang") else []
+            others += [f"env NIX_HARDENING_ENABLE= {found}" for found in [c_compiler("clang")] if found]
             kinds += [(each, options) for each in others for options in ("-O2", "-O3")]
         for command, options in kinds:
             with self.subTest(command=command, options=options), tempfile.TemporaryDirectory() as folder:

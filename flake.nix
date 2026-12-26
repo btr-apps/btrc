@@ -69,7 +69,12 @@
       devShells = each (pkgs: {
         default = pkgs.mkShell ({
           packages = [ pkgs.python314 ];
-        } // lib.optionalAttrs pkgs.stdenv.isLinux { SDKROOT = sdkRoot pkgs; });
+        } // lib.optionalAttrs pkgs.stdenv.isLinux {
+          SDKROOT = sdkRoot pkgs;
+          # For the tests that need clang beside gcc. As a package it would take the name `cc`.
+          BTRC_CLANG = "${pkgs.llvmPackages.clang}/bin/clang";
+          BTRC_LLVM_PROFDATA = "${pkgs.llvmPackages.llvm}/bin/llvm-profdata";
+        });
       });
     };
 }
