@@ -1,0 +1,556 @@
+//! Moved from test_array_elements.Elements.
+
+import Library.Core.Concurrency.Mutex;
+import Library.Core.MemoryRange;
+import Library.Testing.Test;
+
+class Note { public i64 id; public Note(i64 id) { self.id = id; } }
+
+struct Slot {
+	public i64 n = 0;
+	public Note note = Note(0);
+	public @mut void change(O o, i64 id) { o.list = []; self.note = Note(id); self.n = id; }
+	public @mut void push(O o, i64 id) { o.list.push(Slot(id)); self.n = id; }
+	public @mut void swap(O o, i64 id) { o.box = Box(); self.note = Note(id); self.n = id; }
+}
+
+class Box { public Slot[2] slots = [Slot(5), Slot(6)]; public i64[4] array = [0, 0, 0, 0]; public Vector<i64> values = [1, 2]; public Box() {} }
+
+class O { public Vector<Slot> list = [Slot(1), Slot(2)]; public Box box = Box(); public O() {} }
+
+i64 make(O o) { o.box = Box(); return 7; }
+
+i64 more(O o) { for (i64 i = 0; i < 100; i += 1) { o.box.values.push(i); } return 8; }
+
+@test void theObjectOfAChangedElementLastsUntilTheChangeIsDone1() {
+	Test.prints([
+		"list 11 11 0",
+		"a list can't grow or shrink while a MemoryRange of it is open, or while a method changes one of its values",
+		"push 3 1", "box 13 6", "array 7 0", "values 8 10 202",
+	]);
+	O o = O();
+	Vector<Slot> list = o.list;
+	o.list[1].change(o, 11);
+	Console.print(f"list {list[1].n} {list[1].note.id} {o.list.length}");
+	o.list = [Slot(3)];
+	try { o.list[0].push(o, 12); } catch (Error e) { Console.print(e.message()); }
+	Console.print(f"push {o.list[0].n} {o.list.length}");
+	Box box = o.box;
+	o.box.slots[1].swap(o, 13);
+	Console.print(f"box {box.slots[1].n} {o.box.slots[1].n}");
+	box = o.box;
+	o.box.array[2] = make(o);
+	Console.print(f"array {box.array[2]} {o.box.array[2]}");
+	o.box.values[0] = more(o);
+	o.box.values[1] += more(o);
+	Console.print(f"values {o.box.values[0]} {o.box.values[1]} {o.box.values.length}");
+}
+
+struct Cell { public i32[4] at = [0; 4]; public f32 other = 0.5; }
+
+struct Grid { public Cell[3] cells = [Cell(); 3]; public i32[2][4] rows = [[0; 4]; 2]; }
+
+class Old { public i32[4] old = [0; 4]; }
+
+class Board extends Old {
+	public static i32[4] all = [0; 4];
+	public i32[4] own = [0; 4];
+	public i32[4096] large = [0; 4096];
+	public Cell cell = Cell();
+	public Grid grid = Grid();
+	public Vector<Cell> list = [Cell(), Cell()];
+	public Mutex<Cell> locked = Mutex<Cell>(Cell());
+}
+
+void write(MemoryRange<i32> range, i64 i) { range[i] = 7; }
+
+i64 index(i64 i) { return i; }
+
+void outside(string way, Function<void()> call) {
+	try { call(); Console.print(f"{way}: no error"); } catch (IndexError error) {}
+}
+
+void way0(Board board, i32[4] given, i64 i) { i32[4] own = [0; 4];  own[i] = 7; if (own[i] != 7 || own[i + 1] != 0) { Console.print("own[i] = 7;: another"); } }
+
+void way1(Board board, i32[4] given, i64 i) { i32[4] own = [0; 4];  own[i] += 7; if (own[i] != 7 || own[i + 1] != 0) { Console.print("own[i] += 7;: another"); } }
+
+void way2(Board board, i32[4] given, i64 i) { i32[4] own = [0; 4];  own[i] -= -7; if (own[i] != 7 || own[i + 1] != 0) { Console.print("own[i] -= -7;: another"); } }
+
+void way3(Board board, i32[4] given, i64 i) { i32[4] own = [0; 4];  own[i] |= 7; if (own[i] != 7 || own[i + 1] != 0) { Console.print("own[i] |= 7;: another"); } }
+
+void way4(Board board, i32[4] given, i64 i) { i32[4] own = [0; 4];  own[i] = own[i] + 7; if (own[i] != 7 || own[i + 1] != 0) { Console.print("own[i] = own[i] + 7;: another"); } }
+
+void way5(Board board, i32[4] given, i64 i) { i32[4] own = [0; 4];  own[index(i)] = i32(index(7)); if (own[i] != 7 || own[i + 1] != 0) { Console.print("own[index(i)] = i32(index(7));: another"); } }
+
+void way6(Board board, i32[4] given, i64 i) { i32[4] own = [0; 4];  Function<void()> way = () => { own[i] = 7; }; way(); if (own[i] != 7 || own[i + 1] != 0) { Console.print("Function<void()> way = () => { own[i] = 7; }; way();: another"); } }
+
+void way7(Board board, i32[4] given, i64 i) { i32[4] own = [0; 4];  @memoryRange(own)[i] = 7; if (own[i] != 7 || own[i + 1] != 0) { Console.print("@memoryRange(own)[i] = 7;: another"); } }
+
+void way8(Board board, i32[4] given, i64 i) { i32[4] own = [0; 4];  write(@memoryRange(own), i); if (own[i] != 7 || own[i + 1] != 0) { Console.print("write(@memoryRange(own), i);: another"); } }
+
+void way9(Board board, i32[4] given, i64 i) { i32[4] own = [0; 4];  @memoryRange(own).subrange(1, 3)[i - 1] = 7; if (own[i] != 7 || own[i + 1] != 0) { Console.print("@memoryRange(own).subrange(1, 3)[i - 1] = 7;: another"); } }
+
+void way10(Board board, i32[4] given, i64 i) { i32[4] own = [0; 4];  given[i] = 7; if (given[i] != 7 || given[i + 1] != 0) { Console.print("given[i] = 7;: another"); } }
+
+void way11(Board board, i32[4] given, i64 i) { i32[4] own = [0; 4];  given[i] += 7; if (given[i] != 7 || given[i + 1] != 0) { Console.print("given[i] += 7;: another"); } }
+
+void way12(Board board, i32[4] given, i64 i) { i32[4] own = [0; 4];  given[i] -= -7; if (given[i] != 7 || given[i + 1] != 0) { Console.print("given[i] -= -7;: another"); } }
+
+void way13(Board board, i32[4] given, i64 i) { i32[4] own = [0; 4];  given[i] |= 7; if (given[i] != 7 || given[i + 1] != 0) { Console.print("given[i] |= 7;: another"); } }
+
+void way14(Board board, i32[4] given, i64 i) { i32[4] own = [0; 4];  given[i] = given[i] + 7; if (given[i] != 7 || given[i + 1] != 0) { Console.print("given[i] = given[i] + 7;: another"); } }
+
+void way15(Board board, i32[4] given, i64 i) { i32[4] own = [0; 4];  given[index(i)] = i32(index(7)); if (given[i] != 7 || given[i + 1] != 0) { Console.print("given[index(i)] = i32(index(7));: another"); } }
+
+void way16(Board board, i32[4] given, i64 i) { i32[4] own = [0; 4];  Function<void()> way = () => { given[i] = 7; }; way(); if (given[i] != 7 || given[i + 1] != 0) { Console.print("Function<void()> way = () => { given[i] = 7; }; way();: another"); } }
+
+void way17(Board board, i32[4] given, i64 i) { i32[4] own = [0; 4];  @memoryRange(given)[i] = 7; if (given[i] != 7 || given[i + 1] != 0) { Console.print("@memoryRange(given)[i] = 7;: another"); } }
+
+void way18(Board board, i32[4] given, i64 i) { i32[4] own = [0; 4];  write(@memoryRange(given), i); if (given[i] != 7 || given[i + 1] != 0) { Console.print("write(@memoryRange(given), i);: another"); } }
+
+void way19(Board board, i32[4] given, i64 i) { i32[4] own = [0; 4];  @memoryRange(given).subrange(1, 3)[i - 1] = 7; if (given[i] != 7 || given[i + 1] != 0) { Console.print("@memoryRange(given).subrange(1, 3)[i - 1] = 7;: another"); } }
+
+void way20(Board board, i32[4] given, i64 i) { i32[4] own = [0; 4];  board.own[i] = 7; if (board.own[i] != 7 || board.own[i + 1] != 0) { Console.print("board.own[i] = 7;: another"); } }
+
+void way21(Board board, i32[4] given, i64 i) { i32[4] own = [0; 4];  board.own[i] += 7; if (board.own[i] != 7 || board.own[i + 1] != 0) { Console.print("board.own[i] += 7;: another"); } }
+
+void way22(Board board, i32[4] given, i64 i) { i32[4] own = [0; 4];  board.own[i] -= -7; if (board.own[i] != 7 || board.own[i + 1] != 0) { Console.print("board.own[i] -= -7;: another"); } }
+
+void way23(Board board, i32[4] given, i64 i) { i32[4] own = [0; 4];  board.own[i] |= 7; if (board.own[i] != 7 || board.own[i + 1] != 0) { Console.print("board.own[i] |= 7;: another"); } }
+
+void way24(Board board, i32[4] given, i64 i) { i32[4] own = [0; 4];  board.own[i] = board.own[i] + 7; if (board.own[i] != 7 || board.own[i + 1] != 0) { Console.print("board.own[i] = board.own[i] + 7;: another"); } }
+
+void way25(Board board, i32[4] given, i64 i) { i32[4] own = [0; 4];  board.own[index(i)] = i32(index(7)); if (board.own[i] != 7 || board.own[i + 1] != 0) { Console.print("board.own[index(i)] = i32(index(7));: another"); } }
+
+void way26(Board board, i32[4] given, i64 i) { i32[4] own = [0; 4];  Function<void()> way = () => { board.own[i] = 7; }; way(); if (board.own[i] != 7 || board.own[i + 1] != 0) { Console.print("Function<void()> way = () => { board.own[i] = 7; }; way();: another"); } }
+
+void way27(Board board, i32[4] given, i64 i) { i32[4] own = [0; 4];  @memoryRange(board.own)[i] = 7; if (board.own[i] != 7 || board.own[i + 1] != 0) { Console.print("@memoryRange(board.own)[i] = 7;: another"); } }
+
+void way28(Board board, i32[4] given, i64 i) { i32[4] own = [0; 4];  write(@memoryRange(board.own), i); if (board.own[i] != 7 || board.own[i + 1] != 0) { Console.print("write(@memoryRange(board.own), i);: another"); } }
+
+void way29(Board board, i32[4] given, i64 i) { i32[4] own = [0; 4];  @memoryRange(board.own).subrange(1, 3)[i - 1] = 7; if (board.own[i] != 7 || board.own[i + 1] != 0) { Console.print("@memoryRange(board.own).subrange(1, 3)[i - 1] = 7;: another"); } }
+
+void way30(Board board, i32[4] given, i64 i) { i32[4] own = [0; 4]; Board.all[1] = 0; Board.all[i] = 7; if (Board.all[i] != 7 || Board.all[i + 1] != 0) { Console.print("Board.all[i] = 7;: another"); } }
+
+void way31(Board board, i32[4] given, i64 i) { i32[4] own = [0; 4]; Board.all[1] = 0; Board.all[i] += 7; if (Board.all[i] != 7 || Board.all[i + 1] != 0) { Console.print("Board.all[i] += 7;: another"); } }
+
+void way32(Board board, i32[4] given, i64 i) { i32[4] own = [0; 4]; Board.all[1] = 0; Board.all[i] -= -7; if (Board.all[i] != 7 || Board.all[i + 1] != 0) { Console.print("Board.all[i] -= -7;: another"); } }
+
+void way33(Board board, i32[4] given, i64 i) { i32[4] own = [0; 4]; Board.all[1] = 0; Board.all[i] |= 7; if (Board.all[i] != 7 || Board.all[i + 1] != 0) { Console.print("Board.all[i] |= 7;: another"); } }
+
+void way34(Board board, i32[4] given, i64 i) { i32[4] own = [0; 4]; Board.all[1] = 0; Board.all[i] = Board.all[i] + 7; if (Board.all[i] != 7 || Board.all[i + 1] != 0) { Console.print("Board.all[i] = Board.all[i] + 7;: another"); } }
+
+void way35(Board board, i32[4] given, i64 i) { i32[4] own = [0; 4]; Board.all[1] = 0; Board.all[index(i)] = i32(index(7)); if (Board.all[i] != 7 || Board.all[i + 1] != 0) { Console.print("Board.all[index(i)] = i32(index(7));: another"); } }
+
+void way36(Board board, i32[4] given, i64 i) { i32[4] own = [0; 4]; Board.all[1] = 0; Function<void()> way = () => { Board.all[i] = 7; }; way(); if (Board.all[i] != 7 || Board.all[i + 1] != 0) { Console.print("Function<void()> way = () => { Board.all[i] = 7; }; way();: another"); } }
+
+void way37(Board board, i32[4] given, i64 i) { i32[4] own = [0; 4];  board.old[i] = 7; if (board.old[i] != 7 || board.old[i + 1] != 0) { Console.print("board.old[i] = 7;: another"); } }
+
+void way38(Board board, i32[4] given, i64 i) { i32[4] own = [0; 4];  board.old[i] += 7; if (board.old[i] != 7 || board.old[i + 1] != 0) { Console.print("board.old[i] += 7;: another"); } }
+
+void way39(Board board, i32[4] given, i64 i) { i32[4] own = [0; 4];  board.old[i] -= -7; if (board.old[i] != 7 || board.old[i + 1] != 0) { Console.print("board.old[i] -= -7;: another"); } }
+
+void way40(Board board, i32[4] given, i64 i) { i32[4] own = [0; 4];  board.old[i] |= 7; if (board.old[i] != 7 || board.old[i + 1] != 0) { Console.print("board.old[i] |= 7;: another"); } }
+
+void way41(Board board, i32[4] given, i64 i) { i32[4] own = [0; 4];  board.old[i] = board.old[i] + 7; if (board.old[i] != 7 || board.old[i + 1] != 0) { Console.print("board.old[i] = board.old[i] + 7;: another"); } }
+
+void way42(Board board, i32[4] given, i64 i) { i32[4] own = [0; 4];  board.old[index(i)] = i32(index(7)); if (board.old[i] != 7 || board.old[i + 1] != 0) { Console.print("board.old[index(i)] = i32(index(7));: another"); } }
+
+void way43(Board board, i32[4] given, i64 i) { i32[4] own = [0; 4];  Function<void()> way = () => { board.old[i] = 7; }; way(); if (board.old[i] != 7 || board.old[i + 1] != 0) { Console.print("Function<void()> way = () => { board.old[i] = 7; }; way();: another"); } }
+
+void way44(Board board, i32[4] given, i64 i) { i32[4] own = [0; 4];  @memoryRange(board.old)[i] = 7; if (board.old[i] != 7 || board.old[i + 1] != 0) { Console.print("@memoryRange(board.old)[i] = 7;: another"); } }
+
+void way45(Board board, i32[4] given, i64 i) { i32[4] own = [0; 4];  write(@memoryRange(board.old), i); if (board.old[i] != 7 || board.old[i + 1] != 0) { Console.print("write(@memoryRange(board.old), i);: another"); } }
+
+void way46(Board board, i32[4] given, i64 i) { i32[4] own = [0; 4];  @memoryRange(board.old).subrange(1, 3)[i - 1] = 7; if (board.old[i] != 7 || board.old[i + 1] != 0) { Console.print("@memoryRange(board.old).subrange(1, 3)[i - 1] = 7;: another"); } }
+
+void way47(Board board, i32[4] given, i64 i) { i32[4] own = [0; 4];  board.large[i] = 7; if (board.large[i] != 7 || board.large[i + 1] != 0) { Console.print("board.large[i] = 7;: another"); } }
+
+void way48(Board board, i32[4] given, i64 i) { i32[4] own = [0; 4];  board.large[i] += 7; if (board.large[i] != 7 || board.large[i + 1] != 0) { Console.print("board.large[i] += 7;: another"); } }
+
+void way49(Board board, i32[4] given, i64 i) { i32[4] own = [0; 4];  board.large[i] -= -7; if (board.large[i] != 7 || board.large[i + 1] != 0) { Console.print("board.large[i] -= -7;: another"); } }
+
+void way50(Board board, i32[4] given, i64 i) { i32[4] own = [0; 4];  board.large[i] |= 7; if (board.large[i] != 7 || board.large[i + 1] != 0) { Console.print("board.large[i] |= 7;: another"); } }
+
+void way51(Board board, i32[4] given, i64 i) { i32[4] own = [0; 4];  board.large[i] = board.large[i] + 7; if (board.large[i] != 7 || board.large[i + 1] != 0) { Console.print("board.large[i] = board.large[i] + 7;: another"); } }
+
+void way52(Board board, i32[4] given, i64 i) { i32[4] own = [0; 4];  board.large[index(i)] = i32(index(7)); if (board.large[i] != 7 || board.large[i + 1] != 0) { Console.print("board.large[index(i)] = i32(index(7));: another"); } }
+
+void way53(Board board, i32[4] given, i64 i) { i32[4] own = [0; 4];  Function<void()> way = () => { board.large[i] = 7; }; way(); if (board.large[i] != 7 || board.large[i + 1] != 0) { Console.print("Function<void()> way = () => { board.large[i] = 7; }; way();: another"); } }
+
+void way54(Board board, i32[4] given, i64 i) { i32[4] own = [0; 4];  @memoryRange(board.large)[i] = 7; if (board.large[i] != 7 || board.large[i + 1] != 0) { Console.print("@memoryRange(board.large)[i] = 7;: another"); } }
+
+void way55(Board board, i32[4] given, i64 i) { i32[4] own = [0; 4];  write(@memoryRange(board.large), i); if (board.large[i] != 7 || board.large[i + 1] != 0) { Console.print("write(@memoryRange(board.large), i);: another"); } }
+
+void way56(Board board, i32[4] given, i64 i) { i32[4] own = [0; 4];  @memoryRange(board.large).subrange(1, 3)[i - 1] = 7; if (board.large[i] != 7 || board.large[i + 1] != 0) { Console.print("@memoryRange(board.large).subrange(1, 3)[i - 1] = 7;: another"); } }
+
+void way57(Board board, i32[4] given, i64 i) { i32[4] own = [0; 4];  board.cell.at[i] = 7; if (board.cell.at[i] != 7 || board.cell.at[i + 1] != 0) { Console.print("board.cell.at[i] = 7;: another"); } }
+
+void way58(Board board, i32[4] given, i64 i) { i32[4] own = [0; 4];  board.cell.at[i] += 7; if (board.cell.at[i] != 7 || board.cell.at[i + 1] != 0) { Console.print("board.cell.at[i] += 7;: another"); } }
+
+void way59(Board board, i32[4] given, i64 i) { i32[4] own = [0; 4];  board.cell.at[i] -= -7; if (board.cell.at[i] != 7 || board.cell.at[i + 1] != 0) { Console.print("board.cell.at[i] -= -7;: another"); } }
+
+void way60(Board board, i32[4] given, i64 i) { i32[4] own = [0; 4];  board.cell.at[i] |= 7; if (board.cell.at[i] != 7 || board.cell.at[i + 1] != 0) { Console.print("board.cell.at[i] |= 7;: another"); } }
+
+void way61(Board board, i32[4] given, i64 i) { i32[4] own = [0; 4];  board.cell.at[i] = board.cell.at[i] + 7; if (board.cell.at[i] != 7 || board.cell.at[i + 1] != 0) { Console.print("board.cell.at[i] = board.cell.at[i] + 7;: another"); } }
+
+void way62(Board board, i32[4] given, i64 i) { i32[4] own = [0; 4];  board.cell.at[index(i)] = i32(index(7)); if (board.cell.at[i] != 7 || board.cell.at[i + 1] != 0) { Console.print("board.cell.at[index(i)] = i32(index(7));: another"); } }
+
+void way63(Board board, i32[4] given, i64 i) { i32[4] own = [0; 4];  Function<void()> way = () => { board.cell.at[i] = 7; }; way(); if (board.cell.at[i] != 7 || board.cell.at[i + 1] != 0) { Console.print("Function<void()> way = () => { board.cell.at[i] = 7; }; way();: another"); } }
+
+void way64(Board board, i32[4] given, i64 i) { i32[4] own = [0; 4];  board.grid.rows[i - 1][i] = 7; if (board.grid.rows[i - 1][i] != 7 || board.grid.rows[i - 1][i + 1] != 0) { Console.print("board.grid.rows[i - 1][i] = 7;: another"); } }
+
+void way65(Board board, i32[4] given, i64 i) { i32[4] own = [0; 4];  board.grid.rows[i - 1][i] += 7; if (board.grid.rows[i - 1][i] != 7 || board.grid.rows[i - 1][i + 1] != 0) { Console.print("board.grid.rows[i - 1][i] += 7;: another"); } }
+
+void way66(Board board, i32[4] given, i64 i) { i32[4] own = [0; 4];  board.grid.rows[i - 1][i] -= -7; if (board.grid.rows[i - 1][i] != 7 || board.grid.rows[i - 1][i + 1] != 0) { Console.print("board.grid.rows[i - 1][i] -= -7;: another"); } }
+
+void way67(Board board, i32[4] given, i64 i) { i32[4] own = [0; 4];  board.grid.rows[i - 1][i] |= 7; if (board.grid.rows[i - 1][i] != 7 || board.grid.rows[i - 1][i + 1] != 0) { Console.print("board.grid.rows[i - 1][i] |= 7;: another"); } }
+
+void way68(Board board, i32[4] given, i64 i) { i32[4] own = [0; 4];  board.grid.rows[i - 1][i] = board.grid.rows[i - 1][i] + 7; if (board.grid.rows[i - 1][i] != 7 || board.grid.rows[i - 1][i + 1] != 0) { Console.print("board.grid.rows[i - 1][i] = board.grid.rows[i - 1][i] + 7;: another"); } }
+
+void way69(Board board, i32[4] given, i64 i) { i32[4] own = [0; 4];  board.grid.rows[i - 1][index(i)] = i32(index(7)); if (board.grid.rows[i - 1][i] != 7 || board.grid.rows[i - 1][i + 1] != 0) { Console.print("board.grid.rows[i - 1][index(i)] = i32(index(7));: another"); } }
+
+void way70(Board board, i32[4] given, i64 i) { i32[4] own = [0; 4];  Function<void()> way = () => { board.grid.rows[i - 1][i] = 7; }; way(); if (board.grid.rows[i - 1][i] != 7 || board.grid.rows[i - 1][i + 1] != 0) { Console.print("Function<void()> way = () => { board.grid.rows[i - 1][i] = 7; }; way();: another"); } }
+
+void way71(Board board, i32[4] given, i64 i) { i32[4] own = [0; 4];  board.grid.cells[i].at[i] = 7; if (board.grid.cells[i].at[i] != 7 || board.grid.cells[i].at[i + 1] != 0) { Console.print("board.grid.cells[i].at[i] = 7;: another"); } }
+
+void way72(Board board, i32[4] given, i64 i) { i32[4] own = [0; 4];  board.grid.cells[i].at[i] += 7; if (board.grid.cells[i].at[i] != 7 || board.grid.cells[i].at[i + 1] != 0) { Console.print("board.grid.cells[i].at[i] += 7;: another"); } }
+
+void way73(Board board, i32[4] given, i64 i) { i32[4] own = [0; 4];  board.grid.cells[i].at[i] -= -7; if (board.grid.cells[i].at[i] != 7 || board.grid.cells[i].at[i + 1] != 0) { Console.print("board.grid.cells[i].at[i] -= -7;: another"); } }
+
+void way74(Board board, i32[4] given, i64 i) { i32[4] own = [0; 4];  board.grid.cells[i].at[i] |= 7; if (board.grid.cells[i].at[i] != 7 || board.grid.cells[i].at[i + 1] != 0) { Console.print("board.grid.cells[i].at[i] |= 7;: another"); } }
+
+void way75(Board board, i32[4] given, i64 i) { i32[4] own = [0; 4];  board.grid.cells[i].at[i] = board.grid.cells[i].at[i] + 7; if (board.grid.cells[i].at[i] != 7 || board.grid.cells[i].at[i + 1] != 0) { Console.print("board.grid.cells[i].at[i] = board.grid.cells[i].at[i] + 7;: another"); } }
+
+void way76(Board board, i32[4] given, i64 i) { i32[4] own = [0; 4];  board.grid.cells[i].at[index(i)] = i32(index(7)); if (board.grid.cells[i].at[i] != 7 || board.grid.cells[i].at[i + 1] != 0) { Console.print("board.grid.cells[i].at[index(i)] = i32(index(7));: another"); } }
+
+void way77(Board board, i32[4] given, i64 i) { i32[4] own = [0; 4];  Function<void()> way = () => { board.grid.cells[i].at[i] = 7; }; way(); if (board.grid.cells[i].at[i] != 7 || board.grid.cells[i].at[i + 1] != 0) { Console.print("Function<void()> way = () => { board.grid.cells[i].at[i] = 7; }; way();: another"); } }
+
+void way78(Board board, i32[4] given, i64 i) { i32[4] own = [0; 4];  board.list[i - 1].at[i] = 7; if (board.list[i - 1].at[i] != 7 || board.list[i - 1].at[i + 1] != 0) { Console.print("board.list[i - 1].at[i] = 7;: another"); } }
+
+void way79(Board board, i32[4] given, i64 i) { i32[4] own = [0; 4];  board.list[i - 1].at[i] += 7; if (board.list[i - 1].at[i] != 7 || board.list[i - 1].at[i + 1] != 0) { Console.print("board.list[i - 1].at[i] += 7;: another"); } }
+
+void way80(Board board, i32[4] given, i64 i) { i32[4] own = [0; 4];  board.list[i - 1].at[i] -= -7; if (board.list[i - 1].at[i] != 7 || board.list[i - 1].at[i + 1] != 0) { Console.print("board.list[i - 1].at[i] -= -7;: another"); } }
+
+void way81(Board board, i32[4] given, i64 i) { i32[4] own = [0; 4];  board.list[i - 1].at[i] |= 7; if (board.list[i - 1].at[i] != 7 || board.list[i - 1].at[i + 1] != 0) { Console.print("board.list[i - 1].at[i] |= 7;: another"); } }
+
+void way82(Board board, i32[4] given, i64 i) { i32[4] own = [0; 4];  board.list[i - 1].at[i] = board.list[i - 1].at[i] + 7; if (board.list[i - 1].at[i] != 7 || board.list[i - 1].at[i + 1] != 0) { Console.print("board.list[i - 1].at[i] = board.list[i - 1].at[i] + 7;: another"); } }
+
+void way83(Board board, i32[4] given, i64 i) { i32[4] own = [0; 4];  board.list[i - 1].at[index(i)] = i32(index(7)); if (board.list[i - 1].at[i] != 7 || board.list[i - 1].at[i + 1] != 0) { Console.print("board.list[i - 1].at[index(i)] = i32(index(7));: another"); } }
+
+void way84(Board board, i32[4] given, i64 i) { i32[4] own = [0; 4];  Function<void()> way = () => { board.list[i - 1].at[i] = 7; }; way(); if (board.list[i - 1].at[i] != 7 || board.list[i - 1].at[i + 1] != 0) { Console.print("Function<void()> way = () => { board.list[i - 1].at[i] = 7; }; way();: another"); } }
+
+void way85(Board board, i32[4] given, i64 i) { i32[4] own = [0; 4]; Grid grid = Grid(); grid.cells[i].at[i] = 7; if (grid.cells[i].at[i] != 7 || grid.cells[i].at[i + 1] != 0) { Console.print("grid.cells[i].at[i] = 7;: another"); } }
+
+void way86(Board board, i32[4] given, i64 i) { i32[4] own = [0; 4]; Grid grid = Grid(); grid.cells[i].at[i] += 7; if (grid.cells[i].at[i] != 7 || grid.cells[i].at[i + 1] != 0) { Console.print("grid.cells[i].at[i] += 7;: another"); } }
+
+void way87(Board board, i32[4] given, i64 i) { i32[4] own = [0; 4]; Grid grid = Grid(); grid.cells[i].at[i] -= -7; if (grid.cells[i].at[i] != 7 || grid.cells[i].at[i + 1] != 0) { Console.print("grid.cells[i].at[i] -= -7;: another"); } }
+
+void way88(Board board, i32[4] given, i64 i) { i32[4] own = [0; 4]; Grid grid = Grid(); grid.cells[i].at[i] |= 7; if (grid.cells[i].at[i] != 7 || grid.cells[i].at[i + 1] != 0) { Console.print("grid.cells[i].at[i] |= 7;: another"); } }
+
+void way89(Board board, i32[4] given, i64 i) { i32[4] own = [0; 4]; Grid grid = Grid(); grid.cells[i].at[i] = grid.cells[i].at[i] + 7; if (grid.cells[i].at[i] != 7 || grid.cells[i].at[i + 1] != 0) { Console.print("grid.cells[i].at[i] = grid.cells[i].at[i] + 7;: another"); } }
+
+void way90(Board board, i32[4] given, i64 i) { i32[4] own = [0; 4]; Grid grid = Grid(); grid.cells[i].at[index(i)] = i32(index(7)); if (grid.cells[i].at[i] != 7 || grid.cells[i].at[i + 1] != 0) { Console.print("grid.cells[i].at[index(i)] = i32(index(7));: another"); } }
+
+void way91(Board board, i32[4] given, i64 i) { i32[4] own = [0; 4]; Grid grid = Grid(); Function<void()> way = () => { grid.cells[i].at[i] = 7; }; way(); if (grid.cells[i].at[i] != 7 || grid.cells[i].at[i + 1] != 0) { Console.print("Function<void()> way = () => { grid.cells[i].at[i] = 7; }; way();: another"); } }
+
+void way92(Board board, i32[4] given, i64 i) { i32[4] own = [0; 4]; Grid grid = Grid(); grid.rows[i - 1][i] = 7; if (grid.rows[i - 1][i] != 7 || grid.rows[i - 1][i + 1] != 0) { Console.print("grid.rows[i - 1][i] = 7;: another"); } }
+
+void way93(Board board, i32[4] given, i64 i) { i32[4] own = [0; 4]; Grid grid = Grid(); grid.rows[i - 1][i] += 7; if (grid.rows[i - 1][i] != 7 || grid.rows[i - 1][i + 1] != 0) { Console.print("grid.rows[i - 1][i] += 7;: another"); } }
+
+void way94(Board board, i32[4] given, i64 i) { i32[4] own = [0; 4]; Grid grid = Grid(); grid.rows[i - 1][i] -= -7; if (grid.rows[i - 1][i] != 7 || grid.rows[i - 1][i + 1] != 0) { Console.print("grid.rows[i - 1][i] -= -7;: another"); } }
+
+void way95(Board board, i32[4] given, i64 i) { i32[4] own = [0; 4]; Grid grid = Grid(); grid.rows[i - 1][i] |= 7; if (grid.rows[i - 1][i] != 7 || grid.rows[i - 1][i + 1] != 0) { Console.print("grid.rows[i - 1][i] |= 7;: another"); } }
+
+void way96(Board board, i32[4] given, i64 i) { i32[4] own = [0; 4]; Grid grid = Grid(); grid.rows[i - 1][i] = grid.rows[i - 1][i] + 7; if (grid.rows[i - 1][i] != 7 || grid.rows[i - 1][i + 1] != 0) { Console.print("grid.rows[i - 1][i] = grid.rows[i - 1][i] + 7;: another"); } }
+
+void way97(Board board, i32[4] given, i64 i) { i32[4] own = [0; 4]; Grid grid = Grid(); grid.rows[i - 1][index(i)] = i32(index(7)); if (grid.rows[i - 1][i] != 7 || grid.rows[i - 1][i + 1] != 0) { Console.print("grid.rows[i - 1][index(i)] = i32(index(7));: another"); } }
+
+void way98(Board board, i32[4] given, i64 i) { i32[4] own = [0; 4]; Grid grid = Grid(); Function<void()> way = () => { grid.rows[i - 1][i] = 7; }; way(); if (grid.rows[i - 1][i] != 7 || grid.rows[i - 1][i + 1] != 0) { Console.print("Function<void()> way = () => { grid.rows[i - 1][i] = 7; }; way();: another"); } }
+
+void way99(Board board, i32[4] given, i64 i) { i32[4] own = [0; 4]; MemoryRange<Cell> all = board.list.memoryRange(); all[i - 1].at[i] = 7; if (all[i - 1].at[i] != 7 || all[i - 1].at[i + 1] != 0) { Console.print("all[i - 1].at[i] = 7;: another"); } }
+
+void way100(Board board, i32[4] given, i64 i) { i32[4] own = [0; 4]; MemoryRange<Cell> all = board.list.memoryRange(); all[i - 1].at[i] += 7; if (all[i - 1].at[i] != 7 || all[i - 1].at[i + 1] != 0) { Console.print("all[i - 1].at[i] += 7;: another"); } }
+
+void way101(Board board, i32[4] given, i64 i) { i32[4] own = [0; 4]; MemoryRange<Cell> all = board.list.memoryRange(); all[i - 1].at[i] -= -7; if (all[i - 1].at[i] != 7 || all[i - 1].at[i + 1] != 0) { Console.print("all[i - 1].at[i] -= -7;: another"); } }
+
+void way102(Board board, i32[4] given, i64 i) { i32[4] own = [0; 4]; MemoryRange<Cell> all = board.list.memoryRange(); all[i - 1].at[i] |= 7; if (all[i - 1].at[i] != 7 || all[i - 1].at[i + 1] != 0) { Console.print("all[i - 1].at[i] |= 7;: another"); } }
+
+void way103(Board board, i32[4] given, i64 i) { i32[4] own = [0; 4]; MemoryRange<Cell> all = board.list.memoryRange(); all[i - 1].at[i] = all[i - 1].at[i] + 7; if (all[i - 1].at[i] != 7 || all[i - 1].at[i + 1] != 0) { Console.print("all[i - 1].at[i] = all[i - 1].at[i] + 7;: another"); } }
+
+void way104(Board board, i32[4] given, i64 i) { i32[4] own = [0; 4]; MemoryRange<Cell> all = board.list.memoryRange(); all[i - 1].at[index(i)] = i32(index(7)); if (all[i - 1].at[i] != 7 || all[i - 1].at[i + 1] != 0) { Console.print("all[i - 1].at[index(i)] = i32(index(7));: another"); } }
+
+void way105(Board board, i32[4] given, i64 i) { i32[4] own = [0; 4]; MemoryRange<Cell> all = board.list.memoryRange(); Function<void()> way = () => { all[i - 1].at[i] = 7; }; way(); if (all[i - 1].at[i] != 7 || all[i - 1].at[i + 1] != 0) { Console.print("Function<void()> way = () => { all[i - 1].at[i] = 7; }; way();: another"); } }
+
+void way106(Board board, i32[4] given, i64 i) { i32[4] own = [0; 4]; MutexGuard<Cell> guard = board.locked.lock(); guard.value.at[i] = 7; if (guard.value.at[i] != 7 || guard.value.at[i + 1] != 0) { Console.print("guard.value.at[i] = 7;: another"); } }
+
+void way107(Board board, i32[4] given, i64 i) { i32[4] own = [0; 4]; MutexGuard<Cell> guard = board.locked.lock(); guard.value.at[i] += 7; if (guard.value.at[i] != 7 || guard.value.at[i + 1] != 0) { Console.print("guard.value.at[i] += 7;: another"); } }
+
+void way108(Board board, i32[4] given, i64 i) { i32[4] own = [0; 4]; MutexGuard<Cell> guard = board.locked.lock(); guard.value.at[i] -= -7; if (guard.value.at[i] != 7 || guard.value.at[i + 1] != 0) { Console.print("guard.value.at[i] -= -7;: another"); } }
+
+void way109(Board board, i32[4] given, i64 i) { i32[4] own = [0; 4]; MutexGuard<Cell> guard = board.locked.lock(); guard.value.at[i] |= 7; if (guard.value.at[i] != 7 || guard.value.at[i + 1] != 0) { Console.print("guard.value.at[i] |= 7;: another"); } }
+
+void way110(Board board, i32[4] given, i64 i) { i32[4] own = [0; 4]; MutexGuard<Cell> guard = board.locked.lock(); guard.value.at[i] = guard.value.at[i] + 7; if (guard.value.at[i] != 7 || guard.value.at[i + 1] != 0) { Console.print("guard.value.at[i] = guard.value.at[i] + 7;: another"); } }
+
+void way111(Board board, i32[4] given, i64 i) { i32[4] own = [0; 4]; MutexGuard<Cell> guard = board.locked.lock(); guard.value.at[index(i)] = i32(index(7)); if (guard.value.at[i] != 7 || guard.value.at[i + 1] != 0) { Console.print("guard.value.at[index(i)] = i32(index(7));: another"); } }
+
+void way112(Board board, i32[4] given, i64 i) { i32[4] own = [0; 4]; MutexGuard<Cell> guard = board.locked.lock(); Function<void()> way = () => { guard.value.at[i] = 7; }; way(); if (guard.value.at[i] != 7 || guard.value.at[i + 1] != 0) { Console.print("Function<void()> way = () => { guard.value.at[i] = 7; }; way();: another"); } }
+
+void way113(Board board, i32[4] given, i64 i) { i32[4] own = [0; 4]; Board? maybe = board; if (maybe == null) { return; } maybe.own[i] = 7; if (maybe.own[i] != 7 || maybe.own[i + 1] != 0) { Console.print("maybe.own[i] = 7;: another"); } }
+
+void way114(Board board, i32[4] given, i64 i) { i32[4] own = [0; 4]; Board? maybe = board; if (maybe == null) { return; } maybe.own[i] += 7; if (maybe.own[i] != 7 || maybe.own[i + 1] != 0) { Console.print("maybe.own[i] += 7;: another"); } }
+
+void way115(Board board, i32[4] given, i64 i) { i32[4] own = [0; 4]; Board? maybe = board; if (maybe == null) { return; } maybe.own[i] -= -7; if (maybe.own[i] != 7 || maybe.own[i + 1] != 0) { Console.print("maybe.own[i] -= -7;: another"); } }
+
+void way116(Board board, i32[4] given, i64 i) { i32[4] own = [0; 4]; Board? maybe = board; if (maybe == null) { return; } maybe.own[i] |= 7; if (maybe.own[i] != 7 || maybe.own[i + 1] != 0) { Console.print("maybe.own[i] |= 7;: another"); } }
+
+void way117(Board board, i32[4] given, i64 i) { i32[4] own = [0; 4]; Board? maybe = board; if (maybe == null) { return; } maybe.own[i] = maybe.own[i] + 7; if (maybe.own[i] != 7 || maybe.own[i + 1] != 0) { Console.print("maybe.own[i] = maybe.own[i] + 7;: another"); } }
+
+void way118(Board board, i32[4] given, i64 i) { i32[4] own = [0; 4]; Board? maybe = board; if (maybe == null) { return; } maybe.own[index(i)] = i32(index(7)); if (maybe.own[i] != 7 || maybe.own[i + 1] != 0) { Console.print("maybe.own[index(i)] = i32(index(7));: another"); } }
+
+void way119(Board board, i32[4] given, i64 i) { i32[4] own = [0; 4]; Board? maybe = board; if (maybe == null) { return; } Function<void()> way = () => { maybe.own[i] = 7; }; way(); if (maybe.own[i] != 7 || maybe.own[i + 1] != 0) { Console.print("Function<void()> way = () => { maybe.own[i] = 7; }; way();: another"); } }
+
+@test void everyWayToWriteAnElementAtAnIndexThatIsNotProven() {
+	Test.prints(["all"]);
+	way0(Board(), [0; 4], index(1));
+	outside("own[i] = 7;", () => way0(Board(), [0; 4], index(5000)));
+	way1(Board(), [0; 4], index(1));
+	outside("own[i] += 7;", () => way1(Board(), [0; 4], index(5000)));
+	way2(Board(), [0; 4], index(1));
+	outside("own[i] -= -7;", () => way2(Board(), [0; 4], index(5000)));
+	way3(Board(), [0; 4], index(1));
+	outside("own[i] |= 7;", () => way3(Board(), [0; 4], index(5000)));
+	way4(Board(), [0; 4], index(1));
+	outside("own[i] = own[i] + 7;", () => way4(Board(), [0; 4], index(5000)));
+	way5(Board(), [0; 4], index(1));
+	outside("own[index(i)] = i32(index(7));", () => way5(Board(), [0; 4], index(5000)));
+	way6(Board(), [0; 4], index(1));
+	outside("Function<void()> way = () => { own[i] = 7; }; way();", () => way6(Board(), [0; 4], index(5000)));
+	way7(Board(), [0; 4], index(1));
+	outside("@memoryRange(own)[i] = 7;", () => way7(Board(), [0; 4], index(5000)));
+	way8(Board(), [0; 4], index(1));
+	outside("write(@memoryRange(own), i);", () => way8(Board(), [0; 4], index(5000)));
+	way9(Board(), [0; 4], index(1));
+	outside("@memoryRange(own).subrange(1, 3)[i - 1] = 7;", () => way9(Board(), [0; 4], index(5000)));
+	way10(Board(), [0; 4], index(1));
+	outside("given[i] = 7;", () => way10(Board(), [0; 4], index(5000)));
+	way11(Board(), [0; 4], index(1));
+	outside("given[i] += 7;", () => way11(Board(), [0; 4], index(5000)));
+	way12(Board(), [0; 4], index(1));
+	outside("given[i] -= -7;", () => way12(Board(), [0; 4], index(5000)));
+	way13(Board(), [0; 4], index(1));
+	outside("given[i] |= 7;", () => way13(Board(), [0; 4], index(5000)));
+	way14(Board(), [0; 4], index(1));
+	outside("given[i] = given[i] + 7;", () => way14(Board(), [0; 4], index(5000)));
+	way15(Board(), [0; 4], index(1));
+	outside("given[index(i)] = i32(index(7));", () => way15(Board(), [0; 4], index(5000)));
+	way16(Board(), [0; 4], index(1));
+	outside("Function<void()> way = () => { given[i] = 7; }; way();", () => way16(Board(), [0; 4], index(5000)));
+	way17(Board(), [0; 4], index(1));
+	outside("@memoryRange(given)[i] = 7;", () => way17(Board(), [0; 4], index(5000)));
+	way18(Board(), [0; 4], index(1));
+	outside("write(@memoryRange(given), i);", () => way18(Board(), [0; 4], index(5000)));
+	way19(Board(), [0; 4], index(1));
+	outside("@memoryRange(given).subrange(1, 3)[i - 1] = 7;", () => way19(Board(), [0; 4], index(5000)));
+	way20(Board(), [0; 4], index(1));
+	outside("board.own[i] = 7;", () => way20(Board(), [0; 4], index(5000)));
+	way21(Board(), [0; 4], index(1));
+	outside("board.own[i] += 7;", () => way21(Board(), [0; 4], index(5000)));
+	way22(Board(), [0; 4], index(1));
+	outside("board.own[i] -= -7;", () => way22(Board(), [0; 4], index(5000)));
+	way23(Board(), [0; 4], index(1));
+	outside("board.own[i] |= 7;", () => way23(Board(), [0; 4], index(5000)));
+	way24(Board(), [0; 4], index(1));
+	outside("board.own[i] = board.own[i] + 7;", () => way24(Board(), [0; 4], index(5000)));
+	way25(Board(), [0; 4], index(1));
+	outside("board.own[index(i)] = i32(index(7));", () => way25(Board(), [0; 4], index(5000)));
+	way26(Board(), [0; 4], index(1));
+	outside("Function<void()> way = () => { board.own[i] = 7; }; way();", () => way26(Board(), [0; 4], index(5000)));
+	way27(Board(), [0; 4], index(1));
+	outside("@memoryRange(board.own)[i] = 7;", () => way27(Board(), [0; 4], index(5000)));
+	way28(Board(), [0; 4], index(1));
+	outside("write(@memoryRange(board.own), i);", () => way28(Board(), [0; 4], index(5000)));
+	way29(Board(), [0; 4], index(1));
+	outside("@memoryRange(board.own).subrange(1, 3)[i - 1] = 7;", () => way29(Board(), [0; 4], index(5000)));
+	way30(Board(), [0; 4], index(1));
+	outside("Board.all[i] = 7;", () => way30(Board(), [0; 4], index(5000)));
+	way31(Board(), [0; 4], index(1));
+	outside("Board.all[i] += 7;", () => way31(Board(), [0; 4], index(5000)));
+	way32(Board(), [0; 4], index(1));
+	outside("Board.all[i] -= -7;", () => way32(Board(), [0; 4], index(5000)));
+	way33(Board(), [0; 4], index(1));
+	outside("Board.all[i] |= 7;", () => way33(Board(), [0; 4], index(5000)));
+	way34(Board(), [0; 4], index(1));
+	outside("Board.all[i] = Board.all[i] + 7;", () => way34(Board(), [0; 4], index(5000)));
+	way35(Board(), [0; 4], index(1));
+	outside("Board.all[index(i)] = i32(index(7));", () => way35(Board(), [0; 4], index(5000)));
+	way36(Board(), [0; 4], index(1));
+	outside("Function<void()> way = () => { Board.all[i] = 7; }; way();", () => way36(Board(), [0; 4], index(5000)));
+	way37(Board(), [0; 4], index(1));
+	outside("board.old[i] = 7;", () => way37(Board(), [0; 4], index(5000)));
+	way38(Board(), [0; 4], index(1));
+	outside("board.old[i] += 7;", () => way38(Board(), [0; 4], index(5000)));
+	way39(Board(), [0; 4], index(1));
+	outside("board.old[i] -= -7;", () => way39(Board(), [0; 4], index(5000)));
+	way40(Board(), [0; 4], index(1));
+	outside("board.old[i] |= 7;", () => way40(Board(), [0; 4], index(5000)));
+	way41(Board(), [0; 4], index(1));
+	outside("board.old[i] = board.old[i] + 7;", () => way41(Board(), [0; 4], index(5000)));
+	way42(Board(), [0; 4], index(1));
+	outside("board.old[index(i)] = i32(index(7));", () => way42(Board(), [0; 4], index(5000)));
+	way43(Board(), [0; 4], index(1));
+	outside("Function<void()> way = () => { board.old[i] = 7; }; way();", () => way43(Board(), [0; 4], index(5000)));
+	way44(Board(), [0; 4], index(1));
+	outside("@memoryRange(board.old)[i] = 7;", () => way44(Board(), [0; 4], index(5000)));
+	way45(Board(), [0; 4], index(1));
+	outside("write(@memoryRange(board.old), i);", () => way45(Board(), [0; 4], index(5000)));
+	way46(Board(), [0; 4], index(1));
+	outside("@memoryRange(board.old).subrange(1, 3)[i - 1] = 7;", () => way46(Board(), [0; 4], index(5000)));
+	way47(Board(), [0; 4], index(1));
+	outside("board.large[i] = 7;", () => way47(Board(), [0; 4], index(5000)));
+	way48(Board(), [0; 4], index(1));
+	outside("board.large[i] += 7;", () => way48(Board(), [0; 4], index(5000)));
+	way49(Board(), [0; 4], index(1));
+	outside("board.large[i] -= -7;", () => way49(Board(), [0; 4], index(5000)));
+	way50(Board(), [0; 4], index(1));
+	outside("board.large[i] |= 7;", () => way50(Board(), [0; 4], index(5000)));
+	way51(Board(), [0; 4], index(1));
+	outside("board.large[i] = board.large[i] + 7;", () => way51(Board(), [0; 4], index(5000)));
+	way52(Board(), [0; 4], index(1));
+	outside("board.large[index(i)] = i32(index(7));", () => way52(Board(), [0; 4], index(5000)));
+	way53(Board(), [0; 4], index(1));
+	outside("Function<void()> way = () => { board.large[i] = 7; }; way();", () => way53(Board(), [0; 4], index(5000)));
+	way54(Board(), [0; 4], index(1));
+	outside("@memoryRange(board.large)[i] = 7;", () => way54(Board(), [0; 4], index(5000)));
+	way55(Board(), [0; 4], index(1));
+	outside("write(@memoryRange(board.large), i);", () => way55(Board(), [0; 4], index(5000)));
+	way56(Board(), [0; 4], index(1));
+	outside("@memoryRange(board.large).subrange(1, 3)[i - 1] = 7;", () => way56(Board(), [0; 4], index(5000)));
+	way57(Board(), [0; 4], index(1));
+	outside("board.cell.at[i] = 7;", () => way57(Board(), [0; 4], index(5000)));
+	way58(Board(), [0; 4], index(1));
+	outside("board.cell.at[i] += 7;", () => way58(Board(), [0; 4], index(5000)));
+	way59(Board(), [0; 4], index(1));
+	outside("board.cell.at[i] -= -7;", () => way59(Board(), [0; 4], index(5000)));
+	way60(Board(), [0; 4], index(1));
+	outside("board.cell.at[i] |= 7;", () => way60(Board(), [0; 4], index(5000)));
+	way61(Board(), [0; 4], index(1));
+	outside("board.cell.at[i] = board.cell.at[i] + 7;", () => way61(Board(), [0; 4], index(5000)));
+	way62(Board(), [0; 4], index(1));
+	outside("board.cell.at[index(i)] = i32(index(7));", () => way62(Board(), [0; 4], index(5000)));
+	way63(Board(), [0; 4], index(1));
+	outside("Function<void()> way = () => { board.cell.at[i] = 7; }; way();", () => way63(Board(), [0; 4], index(5000)));
+	way64(Board(), [0; 4], index(1));
+	outside("board.grid.rows[i - 1][i] = 7;", () => way64(Board(), [0; 4], index(5000)));
+	way65(Board(), [0; 4], index(1));
+	outside("board.grid.rows[i - 1][i] += 7;", () => way65(Board(), [0; 4], index(5000)));
+	way66(Board(), [0; 4], index(1));
+	outside("board.grid.rows[i - 1][i] -= -7;", () => way66(Board(), [0; 4], index(5000)));
+	way67(Board(), [0; 4], index(1));
+	outside("board.grid.rows[i - 1][i] |= 7;", () => way67(Board(), [0; 4], index(5000)));
+	way68(Board(), [0; 4], index(1));
+	outside("board.grid.rows[i - 1][i] = board.grid.rows[i - 1][i] + 7;", () => way68(Board(), [0; 4], index(5000)));
+	way69(Board(), [0; 4], index(1));
+	outside("board.grid.rows[i - 1][index(i)] = i32(index(7));", () => way69(Board(), [0; 4], index(5000)));
+	way70(Board(), [0; 4], index(1));
+	outside("Function<void()> way = () => { board.grid.rows[i - 1][i] = 7; }; way();", () => way70(Board(), [0; 4], index(5000)));
+	way71(Board(), [0; 4], index(1));
+	outside("board.grid.cells[i].at[i] = 7;", () => way71(Board(), [0; 4], index(5000)));
+	way72(Board(), [0; 4], index(1));
+	outside("board.grid.cells[i].at[i] += 7;", () => way72(Board(), [0; 4], index(5000)));
+	way73(Board(), [0; 4], index(1));
+	outside("board.grid.cells[i].at[i] -= -7;", () => way73(Board(), [0; 4], index(5000)));
+	way74(Board(), [0; 4], index(1));
+	outside("board.grid.cells[i].at[i] |= 7;", () => way74(Board(), [0; 4], index(5000)));
+	way75(Board(), [0; 4], index(1));
+	outside("board.grid.cells[i].at[i] = board.grid.cells[i].at[i] + 7;", () => way75(Board(), [0; 4], index(5000)));
+	way76(Board(), [0; 4], index(1));
+	outside("board.grid.cells[i].at[index(i)] = i32(index(7));", () => way76(Board(), [0; 4], index(5000)));
+	way77(Board(), [0; 4], index(1));
+	outside("Function<void()> way = () => { board.grid.cells[i].at[i] = 7; }; way();", () => way77(Board(), [0; 4], index(5000)));
+	way78(Board(), [0; 4], index(1));
+	outside("board.list[i - 1].at[i] = 7;", () => way78(Board(), [0; 4], index(5000)));
+	way79(Board(), [0; 4], index(1));
+	outside("board.list[i - 1].at[i] += 7;", () => way79(Board(), [0; 4], index(5000)));
+	way80(Board(), [0; 4], index(1));
+	outside("board.list[i - 1].at[i] -= -7;", () => way80(Board(), [0; 4], index(5000)));
+	way81(Board(), [0; 4], index(1));
+	outside("board.list[i - 1].at[i] |= 7;", () => way81(Board(), [0; 4], index(5000)));
+	way82(Board(), [0; 4], index(1));
+	outside("board.list[i - 1].at[i] = board.list[i - 1].at[i] + 7;", () => way82(Board(), [0; 4], index(5000)));
+	way83(Board(), [0; 4], index(1));
+	outside("board.list[i - 1].at[index(i)] = i32(index(7));", () => way83(Board(), [0; 4], index(5000)));
+	way84(Board(), [0; 4], index(1));
+	outside("Function<void()> way = () => { board.list[i - 1].at[i] = 7; }; way();", () => way84(Board(), [0; 4], index(5000)));
+	way85(Board(), [0; 4], index(1));
+	outside("grid.cells[i].at[i] = 7;", () => way85(Board(), [0; 4], index(5000)));
+	way86(Board(), [0; 4], index(1));
+	outside("grid.cells[i].at[i] += 7;", () => way86(Board(), [0; 4], index(5000)));
+	way87(Board(), [0; 4], index(1));
+	outside("grid.cells[i].at[i] -= -7;", () => way87(Board(), [0; 4], index(5000)));
+	way88(Board(), [0; 4], index(1));
+	outside("grid.cells[i].at[i] |= 7;", () => way88(Board(), [0; 4], index(5000)));
+	way89(Board(), [0; 4], index(1));
+	outside("grid.cells[i].at[i] = grid.cells[i].at[i] + 7;", () => way89(Board(), [0; 4], index(5000)));
+	way90(Board(), [0; 4], index(1));
+	outside("grid.cells[i].at[index(i)] = i32(index(7));", () => way90(Board(), [0; 4], index(5000)));
+	way91(Board(), [0; 4], index(1));
+	outside("Function<void()> way = () => { grid.cells[i].at[i] = 7; }; way();", () => way91(Board(), [0; 4], index(5000)));
+	way92(Board(), [0; 4], index(1));
+	outside("grid.rows[i - 1][i] = 7;", () => way92(Board(), [0; 4], index(5000)));
+	way93(Board(), [0; 4], index(1));
+	outside("grid.rows[i - 1][i] += 7;", () => way93(Board(), [0; 4], index(5000)));
+	way94(Board(), [0; 4], index(1));
+	outside("grid.rows[i - 1][i] -= -7;", () => way94(Board(), [0; 4], index(5000)));
+	way95(Board(), [0; 4], index(1));
+	outside("grid.rows[i - 1][i] |= 7;", () => way95(Board(), [0; 4], index(5000)));
+	way96(Board(), [0; 4], index(1));
+	outside("grid.rows[i - 1][i] = grid.rows[i - 1][i] + 7;", () => way96(Board(), [0; 4], index(5000)));
+	way97(Board(), [0; 4], index(1));
+	outside("grid.rows[i - 1][index(i)] = i32(index(7));", () => way97(Board(), [0; 4], index(5000)));
+	way98(Board(), [0; 4], index(1));
+	outside("Function<void()> way = () => { grid.rows[i - 1][i] = 7; }; way();", () => way98(Board(), [0; 4], index(5000)));
+	way99(Board(), [0; 4], index(1));
+	outside("all[i - 1].at[i] = 7;", () => way99(Board(), [0; 4], index(5000)));
+	way100(Board(), [0; 4], index(1));
+	outside("all[i - 1].at[i] += 7;", () => way100(Board(), [0; 4], index(5000)));
+	way101(Board(), [0; 4], index(1));
+	outside("all[i - 1].at[i] -= -7;", () => way101(Board(), [0; 4], index(5000)));
+	way102(Board(), [0; 4], index(1));
+	outside("all[i - 1].at[i] |= 7;", () => way102(Board(), [0; 4], index(5000)));
+	way103(Board(), [0; 4], index(1));
+	outside("all[i - 1].at[i] = all[i - 1].at[i] + 7;", () => way103(Board(), [0; 4], index(5000)));
+	way104(Board(), [0; 4], index(1));
+	outside("all[i - 1].at[index(i)] = i32(index(7));", () => way104(Board(), [0; 4], index(5000)));
+	way105(Board(), [0; 4], index(1));
+	outside("Function<void()> way = () => { all[i - 1].at[i] = 7; }; way();", () => way105(Board(), [0; 4], index(5000)));
+	way106(Board(), [0; 4], index(1));
+	outside("guard.value.at[i] = 7;", () => way106(Board(), [0; 4], index(5000)));
+	way107(Board(), [0; 4], index(1));
+	outside("guard.value.at[i] += 7;", () => way107(Board(), [0; 4], index(5000)));
+	way108(Board(), [0; 4], index(1));
+	outside("guard.value.at[i] -= -7;", () => way108(Board(), [0; 4], index(5000)));
+	way109(Board(), [0; 4], index(1));
+	outside("guard.value.at[i] |= 7;", () => way109(Board(), [0; 4], index(5000)));
+	way110(Board(), [0; 4], index(1));
+	outside("guard.value.at[i] = guard.value.at[i] + 7;", () => way110(Board(), [0; 4], index(5000)));
+	way111(Board(), [0; 4], index(1));
+	outside("guard.value.at[index(i)] = i32(index(7));", () => way111(Board(), [0; 4], index(5000)));
+	way112(Board(), [0; 4], index(1));
+	outside("Function<void()> way = () => { guard.value.at[i] = 7; }; way();", () => way112(Board(), [0; 4], index(5000)));
+	way113(Board(), [0; 4], index(1));
+	outside("maybe.own[i] = 7;", () => way113(Board(), [0; 4], index(5000)));
+	way114(Board(), [0; 4], index(1));
+	outside("maybe.own[i] += 7;", () => way114(Board(), [0; 4], index(5000)));
+	way115(Board(), [0; 4], index(1));
+	outside("maybe.own[i] -= -7;", () => way115(Board(), [0; 4], index(5000)));
+	way116(Board(), [0; 4], index(1));
+	outside("maybe.own[i] |= 7;", () => way116(Board(), [0; 4], index(5000)));
+	way117(Board(), [0; 4], index(1));
+	outside("maybe.own[i] = maybe.own[i] + 7;", () => way117(Board(), [0; 4], index(5000)));
+	way118(Board(), [0; 4], index(1));
+	outside("maybe.own[index(i)] = i32(index(7));", () => way118(Board(), [0; 4], index(5000)));
+	way119(Board(), [0; 4], index(1));
+	outside("Function<void()> way = () => { maybe.own[i] = 7; }; way();", () => way119(Board(), [0; 4], index(5000)));
+	Console.print("all");
+}

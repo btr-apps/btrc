@@ -7,7 +7,6 @@ import Library.Core.Memory.Memory;
 /// after it. The browser needs JavaScript Promise Integration for that. Without it, and wherever there are threads, a job runs to its
 /// end in `begin`.
 class JobStack {
-	private Ending ending = Ending();
 	/// 1 once the job may go on.
 	private AtomicCell<i32> isAwake = @cell(i32(0));
 
@@ -18,12 +17,14 @@ class JobStack {
 
 	/// Runs `job` until it ends or suspends itself, and returns whether it has ended. A stack takes the next job when it has none.
 	@blocking(spawn) @allocates bool begin(@noThrow @send Function<void()> job) {
-		Memory.atomicStore(self.ending.isOver, 0, i32(MemoryOrder.Relaxed));
-		if (Thread.runBeside() || !Thread.start(job, self.ending, self.ending.isOver)) {
+		Ending ending = Ending();
+		if (Thread.runBeside() || !ending.start(job)) {
 			job();
 			return true;
 		}
-		return Memory.atomicLoad(self.ending.isOver, i32(MemoryOrder.Relaxed)) != 0;
+		bool hasEnded = ending.hasEnded;
+		ending.leave();
+		return hasEnded;
 	}
 
 	/// Suspends the calling job, which is the one of this stack, until `goOn`. Where `canSuspend` is false it does nothing.
