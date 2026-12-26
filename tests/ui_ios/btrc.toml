@@ -38,6 +38,9 @@ symbols = [
 	"UIScrollView.setContentOffset:", "UIScrollView.contentSize",
 	"UIWindow.rootViewController", "UIResponder.keyCommands", "UIResponder.nextResponder", "UIKeyCommand.input", "UIKeyCommand.modifierFlags",
 	"UIKeyCommand.action", "UIApplication.sendAction:to:from:forEvent:", "UIView.layer", "CALayer.borderWidth",
+	"UIWindow.windowScene", "UIWindowScene.traitOverrides", "UIMutableTraits.setAccessibilityContrast:", "UIView.traitCollection", "UILabel.textColor",
+	"UIColor.resolvedColorWithTraitCollection:", "UIColor.getRed:green:blue:alpha:", "UIColor.labelColor", "UIColor.secondaryLabelColor",
+	"UIColor.systemRedColor", "UIColor.systemBlueColor", "UIColor.systemBackgroundColor",
 ]
 
 [native.bindings.resources]
@@ -47,6 +50,10 @@ UIView = { types = [
 	"UITextField", "UIViewController",
 ] }
 CALayer = { types = ["CALayer"] }
+UIWindowScene = { types = ["UIWindowScene"] }
+UITraitCollection = { types = ["UITraitCollection"] }
+UITraitOverrides = { types = ["UITraitOverrides", "UIMutableTraits"] }
+UIColor = { types = ["UIColor"] }
 UITextFieldDelegate = { types = ["UITextFieldDelegate"] }
 UIApplication = { types = ["UIApplication"] }
 UIEvent = { types = ["UIEvent"] }
@@ -75,6 +82,8 @@ methods = [
 "CADisplayLink.displayLinkWithTarget:selector:" = { parameters = { target = "handle:RefreshTarget" } }
 object_getClass = { parameters = { obj = "handle:UIView" } }
 class_getName = { result = "text" }
+"UIWindowScene.traitOverrides" = { result = "handle:UITraitOverrides" }
+"UIColor.getRed:green:blue:alpha:" = { parameters = { red = "out", green = "out", blue = "out", alpha = "out" } }
 "NSArray.objectAtIndex:" = { result = "nullable_handle:UIView" }
 "NSArray.objectAtIndexedSubscript:" = { result = "nullable_handle:UIMenuElement" }
 "UIApplication.sendAction:to:from:forEvent:" = { parameters = { target = "nullable_handle:UIView", sender = "nullable_handle:UIMenuElement" } }

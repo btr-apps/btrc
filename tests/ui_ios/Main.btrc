@@ -1,13 +1,13 @@
 //! The app that tests/test_ui_ios.py uses: settings above a list with as many rows as its first argument says. With "windows" as its
 //! second one it opens a second window, with "keys" it goes from control to control with Tab, with "reader" it asks for the rows as
-//! VoiceOver does, and with "form" it measures the settings in a picture of the display.
+//! VoiceOver does, with "form" it measures the settings in a picture of the display, and with "contrast" it looks at the colors of texts.
 
 import Library.Commands.{Command, Commands, Field, Parameter};
 import Library.Core.Memory.Runtime;
 import Library.Core.Reactive.{Background, Selection, State, StateList};
 import Library.UI.Items.ItemLayout;
 import Library.UI.View.{UI, View, Window};
-import PhoneApp.{Finger, FormPicture, RawFinger};
+import PhoneApp.{Finger, FormPicture, RawFinger, TextColors};
 
 /// How long the app rests before a step, in seconds, and how many frames the display shows meanwhile. A slider comes to rest in them, and
 /// the list shows its rows. A simulator with much to do shows none for a while, so the time alone says nothing.
@@ -84,6 +84,7 @@ void main() {
 	bool hasKeys = words.contains("keys");
 	bool hasReader = words.contains("reader");
 	bool hasPicture = words.contains("form");
+	bool hasColors = words.contains("contrast");
 	/// The element that VoiceOver stands on.
 	UIView? stood = null;
 	State<i64> added = State(0);
@@ -115,6 +116,14 @@ void main() {
 			() => {},
 			() => {},
 			() => { Console.print(f"> scenes: {titlesOfScenes()}"); },
+		]) : hasColors ? Steps([
+			() => {},
+			() => {
+				Console.print(f"> as usual: {sayColors()}");
+				askForMoreContrast();
+			},
+			() => {},
+			() => { Console.print(f"> with more contrast: {sayColors()}"); },
 		]) : hasPicture ? Steps([
 			() => {},
 			() => {},
@@ -229,6 +238,9 @@ void main() {
 			UI.form([UI.picker(device), UI.slider(volume), UI.textField(name, "Name"), UI.toggle(muted), UI.button(reset)]),
 			UI.items<string>(rows, (row) => UI.label(row.value), ItemLayout.Rows(44.0), Selection()).grow(),
 		]));
+		if (hasColors) {
+			return [UI.window("Colors", 390.0, 800.0).body(textsInColors())];
+		}
 		return hasTwo ? [phone, UI.window("Second", 390.0, 800.0).body(UI.label("The second window"))] : [phone];
 	}, newWindow = (_commands) => {
 		added.value += 1;

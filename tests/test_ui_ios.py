@@ -60,6 +60,15 @@ class TestPhone(unittest.TestCase):
             "top again: Row 2",
         ], done.output)
 
+    def test_texts_have_the_colors_of_the_system_also_when_a_person_asks_for_more_contrast(self):
+        """iOS has a second set of its colors for that, and an app that runs gets it at once. A text needs 4.5 to 1 there. As usual the
+        system itself stays below that, and then only its own colors count."""
+        done = run_on(self.phone, APP, [ROWS, "contrast"])
+        self.assertEqual(done.exit, 0, done.output)
+        least = {when: float(ratio) for when, ratio in re.findall(r"^> (.*): the system's, at least ([\d.]+) to 1$", done.output, re.MULTILINE)}
+        self.assertEqual(list(least), ["as usual", "with more contrast"], done.output)
+        self.assertGreaterEqual(least["as usual"], 3, done.output)
+        self.assertGreaterEqual(least["with more contrast"], 4.5, done.output)
 
     def test_a_form_has_round_groups_with_room_around_and_in_them(self):
         """UIKit tells a program the shape of a group only while a table is shown in the view of a controller, from iOS 27 on."""
