@@ -111,7 +111,7 @@ public struct AppKitReader {
 		if (v == null) {
 			return null;
 		}
-		NSAppearance? app = NSAppearanceCustomization_appearance(v);
+		NSAppearance? app = NSAppearanceCustomization_effectiveAppearance(v);
 		if (app == null) {
 			return null;
 		}

@@ -4,39 +4,10 @@
 
 import Library.Geometry.{Point, Rect};
 import Library.Image.Image;
-import Library.UI.Backends.{AppKitControls, AppKitText};
+import Library.UI.Backends.{AppKitControls, AppKitLook, AppKitText};
 import Library.UI.RawAppKit;
 import Library.UI.ThemeCatalog;
 import Library.UI.View.{Canvas, ImageFit};
-
-/// The colors of a theme for Core Graphics. Each is made when it's first used.
-class InkColors {
-	private ThemeMode theme;
-	private Vector<CGColor?> made = [];
-
-	InkColors(ThemeMode theme) {
-		self.theme = theme;
-	}
-
-	void setTheme(ThemeMode theme) {
-		self.theme = theme;
-		self.made.clear();
-	}
-
-	CGColor? of(Ink ink) {
-		i64 number = i64(ink);
-		if (number >= self.made.length) {
-			self.made.resize(number + 1, null);
-		}
-		CGColor? known = self.made[number];
-		if (known != null) {
-			return known;
-		}
-		CGColor? color = cgColorOf(themeColor(self.theme, ink));
-		self.made[number] = color;
-		return color;
-	}
-}
 
 /// A text of a canvas as the system sets it, without a color.
 class CanvasLine {
@@ -48,9 +19,9 @@ class CanvasLine {
 	const f64 descent;
 
 	CanvasLine(string text, Font font) {
-		NSFont? face = NSFont_systemFontOfSize(typeScaleSize(font));
+		NSFont? face = appKitFontOf(TextFont.of(font));
 		if (face == null) {
-			throw PlatformError("NSFont.systemFontOfSize:", -1);
+			throw PlatformError("NSFont.preferredFontForTextStyle:options:", -1);
 		}
 		CTLine? line = CTLineCreateWithAttributedString(textInSystemFont(text, face, true));
 		if (line == null) {
@@ -119,11 +90,11 @@ class KeptInOrder<T> {
 class CanvasDrawing {
 	Canvas? canvas = null;
 	private const CALayer layer;
-	private const InkColors inks;
+	private const AppKitColors inks;
 	private const KeptInOrder<CanvasLine> lines = KeptInOrder<CanvasLine>();
 	private const KeptInOrder<CanvasPicture> pictures = KeptInOrder<CanvasPicture>();
 
-	CanvasDrawing(CALayer layer, InkColors inks) {
+	CanvasDrawing(CALayer layer, AppKitColors inks) {
 		self.layer = layer;
 		self.inks = inks;
 	}
@@ -287,8 +258,8 @@ struct CanvasPeer {
 	}
 
 	/// Gives `view` a layer that `drawing` draws.
-	static CanvasPeer of(NSView view, InkColors inks) {
-		CALayer layer = makeLayer();
+	static CanvasPeer of(NSView view, AppKitColors inks) {
+		CALayer layer = makeStillLayer();
 		CanvasDrawing drawing = CanvasDrawing(layer, inks);
 		UICanvasPainter painter = UICanvasPainter((u64 _layer, CGContext? context) => {
 			try {
@@ -374,7 +345,7 @@ class PictureLayer {
 		if (around == null) {
 			throw PlatformError("NSView.layer", -1);
 		}
-		CALayer made = makeLayer();
+		CALayer made = makeStillLayer();
 		CALayer_setMasksToBounds(around, true);
 		CALayer_addSublayer(around, made);
 		self.layer = made;
@@ -396,16 +367,4 @@ class PictureLayer {
 			self.height = size.height;
 		}
 	}
-}
-
-/// A layer that shows a new content at once. Without this it would fade from the old one to the new one.
-CALayer makeLayer() {
-	CALayer? layer = CALayer_layer();
-	NSMutableDictionary? still = NSMutableDictionary_dictionaryWithCapacity(1);
-	if (layer == null || still == null) {
-		throw PlatformError("CALayer.layer", -1);
-	}
-	NSMutableDictionary_setObject_forKeyedSubscript(still, NSNull_null(), makeAppKitString("contents"));
-	CALayer_setActions(layer, still);
-	return layer;
 }

@@ -2,7 +2,7 @@
 
 import Library.Core.Concurrency.MainQueue;
 import Library.Geometry.Rect;
-import Library.UI.Backends.{AppKitBackend, AppKitControls, AppKitWake, AppKitWindow, UIBackend};
+import Library.UI.Backends.{AppKitBackend, AppKitControls, AppKitLook, AppKitWake, AppKitWindow, UIBackend};
 import Library.UI.RawAppKit;
 import Library.UI.Services.{AppKitServices, UIServices};
 import Library.UI.ThemeCatalog;
@@ -88,17 +88,6 @@ class AppKitApplication implements IUIApplication {
 		var (rate, scale) = window.display;
 		return OpenedWindow(place.backend, window.contentSize, rate || RATE_WITHOUT_DISPLAY, scale || window.backingScaleFactor, theme, place.backend);
 	}
-}
-
-/// Whether the person has chosen the light or the dark appearance of macOS.
-ThemeMode systemTheme() {
-	NSAppearance? now = NSApplication_effectiveAppearance(ensureAppKitApplication());
-	NSString? name = now != null ? NSAppearance_name(now) : null;
-	string known = name != null ? appKitText(name) : "";
-	if (known.contains("HighContrast")) {
-		return ThemeMode.HighContrast;
-	}
-	return known.contains("Dark") ? ThemeMode.Dark : ThemeMode.Light;
 }
 
 IUIApplication platformApplication() {

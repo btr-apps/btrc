@@ -141,6 +141,7 @@ public interface IUIBackend {
 	void beginBatchArrange();
 
 	/// Updates one node's solved frame inside an open batch arrange transaction. The place is that in the window, not in the parent.
+	/// It's what the person sees of the control or of the text, without a shadow or a margin that the system's view has around it.
 	void arrangeNode(Handle<View> handle, f64 x, f64 y, f64 width, f64 height);
 
 	/// Commits the open batched geometry transaction.
