@@ -331,6 +331,19 @@ class IdeTests(unittest.TestCase):
             found = server.rename(*place, "paint")
             self.assertEqual([(each["path"], each["line"]) for each in found.get("places", ())], [("Drawn.btrc", 2), ("Plain.btrc", 2)], found)
 
+    def test_two_types_with_one_name(self):
+        """The second one is the only error, whatever the two are. Nothing else about them is known."""
+        ws = Workspace(self)
+        pair = "public class Pair<T> {\n\tpublic T left;\n\n\tpublic Pair(T left) {\n\t\tself.left = left;\n\t}\n}\n"
+        server = ide.IdeWorkspace(ws.package, ws.store, ws.language)
+        self.addCleanup(server.shutdown)
+        for first, second in ((pair, "public class Pair {}\n"), (pair, "public interface Pair {\n\ti64 left();\n}\n"),
+                              (pair, "public enum Pair {\n\tSoft\n}\n")):
+            for one, other in ((first, second), (second, first)):
+                server.set_buffer("Kit.btrc", f"{one}\n{other}")
+                self.assertEqual([(each["line"], each["code"], each["message"]) for each in server.diagnostics("Kit.btrc")],
+                                 [(one.count("\n") + 2, "E0111", "'Pair' is already declared in Hello.Kit")])
+
     def test_two_files_go_back_to_the_disk(self):
         """A question about the one may see the other's new text first, and has to leave it for that file's own errors."""
         ws = Workspace(self)

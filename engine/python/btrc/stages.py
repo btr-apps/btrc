@@ -70,7 +70,7 @@ class Stages(Annotations, Constants, Run):
 
     def rules(self) -> dict:
         return {**super().rules(), "package": self.package_rule, "harmless": partial(harmless, self), **as_rules(
-            self.parse, self.declarations, self.declaration, self.signatures, self.replaces, self.replaced,
+            self.parse, self.declarations, self.declaration, self.twice, self.signatures, self.replaces, self.replaced,
             self.annotations, self.annotation, self.rule_names, self.exported_types, self.module_variables,
             self.function_signature, self.type_raw, self.has_generics, self.names, self.types, self.variables,
             self.shape, self.private_members, self.has_private, self.check, self.forward, self.diagnostics)}
@@ -165,6 +165,13 @@ class Stages(Annotations, Constants, Run):
                 return {**{name: each[name] for name in ("hash", "mentions", "owner", "contracts")},
                         "annotations": known, "declares": declares}
         return None
+
+    def twice(self, path: str):
+        """The types that a file declares more than once. It isn't known which one their members and users mean, so that
+        is their only error."""
+        [parsed] = yield [("parse", path)]
+        return sorted({label for label, _ in repeated(self.language, (parsed or {}).get("declarations", [])) if any(
+            each["declares"].get("kind") == "TypeName" for each in parsed["declarations"] if each["label"] == label)})
 
     # Names
 
@@ -342,8 +349,9 @@ class Stages(Annotations, Constants, Run):
             [generic] = yield [(*self.on, "check", path, label, n)]
             if not generic or generic["diagnostics"]:
                 return None
-        declaration, module, healthy = yield [("declaration", path, label, n), ("module", path), ("healthy", path)]
-        if declaration is None or module is None or not healthy:
+        declaration, module, healthy, twice = yield [
+            ("declaration", path, label, n), ("module", path), ("healthy", path), ("twice", path)]
+        if declaration is None or module is None or not healthy or split(declaration["owner"] or label)[0] in twice:
             return None
         mentions, interface = declaration["mentions"], declaration["declares"]
         named_arg = (True,) if mentions.get("Arguments") else ()
@@ -471,7 +479,8 @@ class Stages(Annotations, Constants, Run):
             errors += [(*key_of, *report) for report in reports]
             name, place = declaration["declares"]["name"], (*key_of, declaration["declares"].get("token"))
             if key_of in again:
-                errors.append((*place, "E0111", f"'{key_of[0]}' is already declared in {module}"))
+                if split(declaration["owner"] or "")[0] not in {label for label, _ in again}:
+                    errors.append((*place, "E0111", f"'{key_of[0]}' is already declared in {module}"))
             elif not declaration["owner"] and name in scope["inside"]:
                 errors.append((*place, "E0111", f"'{name}' is already declared: {module}.{name} is a module"))
             entries += declaration["entry"]
