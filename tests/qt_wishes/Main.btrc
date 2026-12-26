@@ -62,7 +62,8 @@ class Wishes {
 	}
 
 	private void look(UISession session, i64 number) {
-		string now = f"{session.themeMode}, less motion {session.backend.reducesMotion}";
+		string ground = session.backend.colorOf(Ink.Canvas).luminance < 0.5 ? "dark" : "light";
+		string now = f"{session.themeMode}, {ground}, less motion {session.backend.reducesMotion}";
 		if (self.isDue) {
 			self.isDue = false;
 			self.pictures.push(Shot(session, f"wish-{self.pictures.length}"));

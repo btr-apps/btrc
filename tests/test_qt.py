@@ -203,13 +203,13 @@ BUS = """\
 """
 # What desktop_portal.py changes, one after the other, as the app hears it.
 WISHES = """\
-ThemeMode.Light, less motion false
-ThemeMode.HighContrast, less motion false
-ThemeMode.HighContrast, less motion true
-ThemeMode.Light, less motion true
-ThemeMode.Light, less motion false
-ThemeMode.Dark, less motion false
-ThemeMode.HighContrast, less motion false
+ThemeMode.Light, light, less motion false
+ThemeMode.HighContrast, light, less motion false
+ThemeMode.HighContrast, light, less motion true
+ThemeMode.Light, light, less motion true
+ThemeMode.Light, light, less motion false
+ThemeMode.Dark, dark, less motion false
+ThemeMode.HighContrast, dark, less motion false
 """
 
 

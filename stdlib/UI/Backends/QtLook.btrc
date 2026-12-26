@@ -77,6 +77,8 @@ class QtColors {
 	private const Map<Ink, Color> known = {};
 	private const Map<u32, QBrush> brushes = {};
 	ThemeMode mode { get; private set; }
+	/// Whether the window is dark. Null if that's the desktop's choice, and it doesn't say so.
+	private bool? isDark;
 	/// The look of the app's own, or null for the desktop's.
 	private Theme? own = null;
 	/// Whether the window is light or dark and the desktop isn't. Null before somebody has asked.
@@ -87,12 +89,14 @@ class QtColors {
 	QtColors(Qt qt, ThemeMode mode) {
 		self.qt = qt;
 		self.mode = mode;
+		self.isDark = isDarkIn(qt, mode);
 		self.spot = makeQImage(qt, 1, 1, QImageFormat.Format_ARGB32);
 	}
 
 	/// The desktop has other colors now, or the window is light or dark.
 	void change(ThemeMode mode) {
 		self.mode = mode;
+		self.isDark = isDarkIn(self.qt, mode);
 		self.isOther = null;
 		self.forget();
 	}
@@ -129,13 +133,14 @@ class QtColors {
 		bool? isOther = self.isOther;
 		if (isOther == null) {
 			bool isDark = self.colorIn(found, QPaletteColorRole.Window).luminance < self.colorIn(found, QPaletteColorRole.WindowText).luminance;
-			isOther = self.mode == ThemeMode.Dark && !isDark || self.mode == ThemeMode.Light && isDark;
+			bool? wanted = self.isDark;
+			isOther = wanted != null && wanted != isDark;
 			self.isOther = isOther;
 		}
 		if (isOther == false) {
 			return found;
 		}
-		return self.mode == ThemeMode.Dark ? self.breeze(BREEZE_DARK_WINDOW, BREEZE_DARK_TEXT, BREEZE_DARK_VIEW, BREEZE_DARK_BUTTON) : self.breeze(BREEZE_LIGHT_WINDOW, BREEZE_LIGHT_TEXT, BREEZE_LIGHT_VIEW, BREEZE_LIGHT_BUTTON);
+		return self.isDark == true ? self.breeze(BREEZE_DARK_WINDOW, BREEZE_DARK_TEXT, BREEZE_DARK_VIEW, BREEZE_DARK_BUTTON) : self.breeze(BREEZE_LIGHT_WINDOW, BREEZE_LIGHT_TEXT, BREEZE_LIGHT_VIEW, BREEZE_LIGHT_BUTTON);
 	}
 
 	/// A palette with these colors. Qt works out the others from them, such as those of the edges and of what is disabled.
@@ -280,6 +285,27 @@ f64 barRoomOf(QWidget widget) {
 		return 0.0;
 	}
 	return f64(style.pixelMetric(QStylePixelMetric.PM_ScrollBarExtent, null, widget));
+}
+
+/// Whether a window in `mode` is dark. One with high contrast is as the desktop, and null if that doesn't say which it is.
+bool? isDarkIn(Qt qt, ThemeMode mode) {
+	if (mode != ThemeMode.HighContrast) {
+		return mode == ThemeMode.Dark;
+	}
+	QtColorScheme found = QGuiApplication.styleHints(qt)?.colorScheme() || QtColorScheme.Unknown;
+	return found == QtColorScheme.Unknown ? null : found == QtColorScheme.Dark;
+}
+
+/// Asks the desktop for its light or its dark colors, and says whether that is new. High contrast has those that the person has chosen, also after
+/// the app has asked for others.
+bool askForColors(Qt qt, ThemeMode mode) {
+	QStyleHints? hints = QGuiApplication.styleHints(qt);
+	bool isDark = mode == ThemeMode.Dark;
+	if (hints == null || mode != ThemeMode.HighContrast && (hints.colorScheme() == QtColorScheme.Dark) == isDark) {
+		return false;
+	}
+	hints.setColorScheme(mode == ThemeMode.HighContrast ? QtColorScheme.Unknown : (isDark ? QtColorScheme.Dark : QtColorScheme.Light));
+	return true;
 }
 
 /// The theme that the desktop has now.

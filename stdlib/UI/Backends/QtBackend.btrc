@@ -385,14 +385,10 @@ public class QtBackend implements IUIBackend, IFrameCapture {
 
 	public void setThemeMode(ThemeMode mode) {
 		self.ensureOpen();
-		self.colors.change(mode);
-		QStyleHints? hints = QGuiApplication.styleHints(self.qt);
-		// A high contrast has the colors of the desktop, whether they're light or dark.
-		bool isDark = mode == ThemeMode.Dark;
-		if (hints != null && mode != ThemeMode.HighContrast && (hints.colorScheme() == QtColorScheme.Dark) != isDark) {
-			hints.setColorScheme(isDark ? QtColorScheme.Dark : QtColorScheme.Light);
+		if (askForColors(self.qt, mode)) {
 			self.desktop = desktopTheme(self.qt);
 		}
+		self.colors.change(mode);
 		self.dressWindow();
 		self.dressAll();
 	}
