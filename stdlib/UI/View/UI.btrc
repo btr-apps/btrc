@@ -248,7 +248,7 @@ public class UI {
 			});
 			if (parameter != null) {
 				host.onDoubleClick(node, (_node) => {
-					parameter.set(parameter.initial);
+					UI.edit<f64>(value, parameter.initial, DragPhase.End);
 				});
 			}
 		}).bind<f64>(() => range.positionOf(value.value), (host, node, now) => {
@@ -257,7 +257,8 @@ public class UI {
 		return parameter != null ? UI.named(slider, parameter.label) : slider;
 	}
 
-	/// Shows a step of an edit in `value`. For a document's field, the whole edit is one undo step.
+	/// Shows a step of an edit in `value`. For a document's field, the whole edit is one undo step, and none if it ends with the value that
+	/// it began with.
 	static void edit<T>(IValue<T> value, T next, DragPhase phase) {
 		Field<T>? field = value as Field<T>?;
 		if (field == null) {
@@ -332,7 +333,7 @@ public class UI {
 		View picker = View(kind).with((host, node) => {
 			host.tree.setOptions(node, value.options);
 			host.onSelected(node, (_node, index) => {
-				value.set(index);
+				UI.edit<i64>(value, index, DragPhase.End);
 			});
 		}).bind<i64>(() => value.value, (host, node, now) => {
 			host.tree.setSelectedIndex(node, now);
@@ -381,10 +382,12 @@ public class UI {
 		ItemsView<T> shown = ItemsView<T>(items, cell, layout, selection, gap, followsEnd, position);
 		return View(ControlKind.Viewport).grow().with((host, node) => {
 			shown.node = node;
-			host.onKey(node, (pressed) => {
-				ControlHost? live = @weak(host);
-				return live != null && shown.press(live, pressed);
-			});
+			if (selection != null) {
+				host.onKey(node, (pressed) => {
+					ControlHost? live = @weak(host);
+					return live != null && shown.press(live, pressed);
+				});
+			}
 			host.onSolved(node, () => {
 				ControlHost? live = @weak(host);
 				return live != null && shown.measure(live);
