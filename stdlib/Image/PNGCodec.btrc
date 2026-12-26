@@ -13,9 +13,9 @@ public class PNGCodec {
 	/// `sRGB` or `cICP` chunk or a profile. XYZ, Oklab and 8-bit linear light are converted first, to sRGB or Display P3.
 	/// An image that is stored sideways is turned.
 	///
-	/// This is for small images, such as icons: it works on one thread, and the caller waits for it. An app saves a photo in the background,
-	/// where `encodeOnThreads` makes the same file. `Background.progress` is for the window's progress bar and `Background.cancel` for its
-	/// Cancel button:
+	/// This is for small images, such as icons: it works on one thread, and the caller waits for it. 1 megapixel takes about 0.1 s in a page
+	/// with one thread, whose pictures wait for that. An app saves a photo in the background, where `encodeOnThreads` makes the same file.
+	/// `Background.progress` is for the window's progress bar and `Background.cancel` for its Cancel button:
 	///
 	/// ```btrc
 	/// import Library.Core.Concurrency.{AtomicSlot, MainQueue};
