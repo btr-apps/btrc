@@ -30,6 +30,7 @@ const Tone CHOSEN_LINE = Tone(0x0000000A, 0xFFFFFF14, 0xF7F7F7FF);
 /// The red of the one main button goes to magenta, the same in light and dark. The brighter red is for the light at the pointer.
 const Tone RED = Tone(0xE61E4DFF, 0xE61E4DFF);
 const Tone MAGENTA = Tone(0xD70466FF, 0xD70466FF);
+const Tone RED_TO_MAGENTA = Tone(0xE31C5FFF, 0xE31C5FFF);
 const Tone BRIGHT = Tone(0xFF385CFF, 0xFF385CFF);
 const Tone CORE = Tone(0xDA1249FF, 0xFF385CFF);
 const Tone OFF_FILL = Tone(0xDDDDDDFF, 0x515151FF);
@@ -163,6 +164,9 @@ public class DesignDistrict extends DrawnTheme {
 				return Room(40.0, 20.0, gap = 8.0);
 			case Piece.Tab:
 				return Room(56.0, 12.0, gap = 8.0);
+			case Piece.Divider:
+				// As far from both edges as the content of a card and of a menu.
+				return Room(1.0, 24.0, across = 24.0);
 			case Piece.Menu:
 				return Room(0.0, 0.0, gap = 0.0, across = 12.0, width = 265.0);
 			case Piece.MenuItem:
@@ -523,7 +527,7 @@ public class DesignDistrict extends DrawnTheme {
 	private Paint brand(Part part) {
 		f64 angle = part.isRightToLeft ? 180.0 : 0.0;
 		if (self.isOwnRed(part)) {
-			return Paint.gradient(part.color(RED), part.color(MAGENTA), angle);
+			return Paint.gradient(part.color(RED), part.color(MAGENTA), angle, middle = part.color(RED_TO_MAGENTA));
 		}
 		Color accent = part.ink(Ink.Accent);
 		return Paint.gradient(accent, nextHue(accent), angle);

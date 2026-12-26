@@ -1,5 +1,6 @@
 //! TextSetter: how wide and high a text is in a theme's font, and where each of its letters goes.
 
+import Library.Core.Concurrency.AtomicSlot;
 import Library.Core.Reactive.{Background, State};
 import Library.Fonts.{FontFace, FontFamily, FontFile};
 import Library.Geometry.Rect;
@@ -171,41 +172,36 @@ public class TextSetter {
 /// A file of a font, and what has become of it.
 class LoadedFont {
 	const FontSource source;
-	FontFile? file = null;
 	string error = "";
+	private MemoryRange<u8>? bytes = null;
 	private Run? loading = null;
-	private Run? reading = null;
 	private const Vector<LoadedFace> waiting = [];
 
 	LoadedFont(FontSource source) {
 		self.source = source;
 	}
 
-	/// Reads it in the background, and then makes the faces that wait for it.
+	/// Reads it in the background, and then has the faces made that wait for it.
 	@ui void load() {
-		string name = self.source.file;
-		Run loading = App.file(name).load((bytes) => {
-			MemoryRange<u8> own = bytes.clone(); // the other thread gets bytes that nobody else has
-			Run reading = Run.start<FontFile>(() => FontFile(own), (file) => {
-				self.file = file;
-				for face in self.waiting {
-					face.make();
-				}
-				self.waiting.truncate(0);
-			});
-			self.reading = reading;
-			reading.whenDone((ended) => { self.error = ended.error == "" ? "" : f"{name}: {ended.error}"; });
+		Run loading = App.file(self.source.file).load((bytes) => {
+			self.bytes = bytes;
+			for face in self.waiting {
+				face.make();
+			}
+			self.waiting.truncate(0);
 		});
 		self.loading = loading;
-		loading.whenDone((ended) => {
-			if (ended.error != "") {
-				self.error = ended.error;
-			}
-		});
+		loading.whenDone((ended) => { self.error = ended.error; });
 	}
 
-	@ui void wait(LoadedFace face) {
-		self.waiting.push(face);
+	/// The whole file, for a thread that has it alone, or null if it isn't there yet. Then `face` is made when it comes.
+	@ui @exclusive MemoryRange<u8>? bytesFor(LoadedFace face) {
+		MemoryRange<u8>? bytes = self.bytes;
+		if (bytes == null) {
+			self.waiting.push(face);
+			return null;
+		}
+		return bytes.clone();
 	}
 }
 
@@ -228,19 +224,20 @@ class LoadedFace {
 
 	/// Makes it in the background, once its file is there.
 	@ui void make() {
-		FontFile? file = self.font.file;
-		if (file == null) {
-			self.font.wait(self);
+		MemoryRange<u8>? bytes = self.font.bytesFor(self);
+		if (bytes == null) {
 			return;
 		}
 		f64 axis = self.axis;
 		f64 cut = self.cut;
-		Run making = Run.start<FontFace>(() => file.face(axis, cut), (face) => {
+		string name = self.font.source.file;
+		AtomicSlot<MemoryRange<u8>> handed = AtomicSlot<MemoryRange<u8>>(bytes);
+		Run making = Run.start<FontFace>(() => FontFile(handed.take()).face(axis, cut), (face) => {
 			self.face = face;
 			self.changed.value += 1;
 		});
 		self.making = making;
-		making.whenDone((ended) => { self.error = ended.error; });
+		making.whenDone((ended) => { self.error = ended.error == "" ? "" : f"{name}: {ended.error}"; });
 	}
 }
 

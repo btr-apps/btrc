@@ -19,7 +19,7 @@ void writeLetters(ControlHost host, Handle<View> node, Rect place, Appearance ap
 	bool isLabel = tree.kindOf(node) == ControlKind.Label;
 	bool isItem = shownItemOf(host, node) != null;
 	OwnLook own = ownLookOf(tree, node, isItem);
-	for text in textsOf(tree, node, appearance, Piece.Window, part, Size(place.width, place.height)) {
+	for text in textsOf(tree, node, appearance, isLabel ? pieceUnder(tree, node) : Piece.Window, part, Size(place.width, place.height)) {
 		Look look = around;
 		if (!isLabel) {
 			Part asked = text.at > 0 ? choiceOf(part, tree, node, text.at - 1) : part;

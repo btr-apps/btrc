@@ -3,7 +3,8 @@
 //!
 //!     PYTHONPATH=engine/python python3 -B -m btrc.cli run tests/theme_look -- <folder> SoMa
 //!
-//! The pictures are `<folder>/SoMa-light.png` and `SoMa-dark.png`. A new theme gets a line in `themeNamed`.
+//! The pictures are `<folder>/SoMa-light.png` and `SoMa-dark.png`. A new theme gets a line in `themeNamed`. With `film` before the names it writes
+//! the pictures of a film instead, in which a person uses some of the controls.
 
 import Library.Commands.{Command, Commands, Field, Parameter};
 import Library.Core.Collections.Handle;
@@ -15,9 +16,10 @@ import Library.System.File;
 import Library.UI.{ControlCatalog, FrameBuffer, ThemeCatalog};
 import Library.UI.Drawn.DrawnBackend;
 import Library.UI.Layout.LayoutFrame;
-import Library.UI.Themes.{DesignDistrict, DrawnTheme, SoMa};
+import Library.UI.Themes.{Cupertino, DesignDistrict, DrawnTheme, MountainView, SoMa};
 import Library.UI.Tree.Session;
 import Library.UI.View.{UI, View, Window};
+import ThemeLook.Film;
 
 const f64 WIDTH = 640.0;
 const f64 HEIGHT = 600.0;
@@ -61,10 +63,14 @@ void tellPlaces(UISession session) {
 
 DrawnTheme themeNamed(string name) {
 	switch (name) {
+		case "Cupertino":
+			return Cupertino();
 		case "DesignDistrict":
 			return DesignDistrict();
 		case "SoMa":
 			return SoMa();
+		case "MountainView":
+			return MountainView();
 		default:
 			throw InvalidArgumentError(f"there's no theme '{name}' in themeNamed of tests/theme_look");
 	}
@@ -95,7 +101,13 @@ void main() {
 	if (words.length < 3) {
 		throw InvalidArgumentError("give a folder and the names of the themes");
 	}
-	for theme in words.slice(2, words.length) {
+	bool isFilm = words[2] == "film";
+	for theme in words.sliceFrom(isFilm ? 3 : 2) {
+		if (isFilm) {
+			film(words[1], f"{theme}-light", themeNamed(theme), ThemeMode.Light);
+			film(words[1], f"{theme}-dark", themeNamed(theme), ThemeMode.Dark);
+			continue;
+		}
 		picture(words[1], theme, f"{theme}-light", ThemeMode.Light);
 		picture(words[1], theme, f"{theme}-dark", ThemeMode.Dark);
 	}

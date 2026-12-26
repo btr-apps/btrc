@@ -5,6 +5,9 @@ import Library.UI.Motion.Spring;
 import Library.UI.Themes.Move;
 import Library.UI.Themes.Motion.MoveTable;
 
+/// A curve that has so little time left, in seconds, is at its end: the times of the frames don't add up exactly.
+const f64 TIME_REST = 1.0e-9;
+
 /// The move that one group of a row is on.
 struct Run {
 	/// Its number in the table, or 0 when the group is at its end.
@@ -270,7 +273,7 @@ public class MovingRows {
 			}
 			return;
 		}
-		if (time >= move.delay + move.seconds * run.share) {
+		if (time + TIME_REST >= move.delay + move.seconds * run.share) {
 			self.land(row, group);
 			return;
 		}

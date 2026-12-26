@@ -104,8 +104,8 @@ f32x2 cornerOf(Fill fill, u32 vertex) {
 			inked = inkAround(letters, fill, at);
 		} else {
 			f32 all = 0.0;
-			for (u32 n = 0; n < 25; n += 1) {
-				f32x2 away = f32x2(f32(n % 5) - 2.0, f32(n / 5) - 2.0);
+			for (u32 n = 0; n < 81; n += 1) {
+				f32x2 away = f32x2(f32(n % 9) - 4.0, f32(n / 9) - 4.0) * BLUR_STEP;
 				f32 weight = exp(-0.5 * dot(away, away));
 				inked += weight * inkAround(letters, fill, at + away * sigma);
 				all += weight;
