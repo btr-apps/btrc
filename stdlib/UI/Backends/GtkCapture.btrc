@@ -16,19 +16,22 @@ void captureWindow(GtkObject window, Rect area, f64 scale, FrameBuffer into) {
 	if (renderer == null) {
 		throw StateError("GtkBackend.captureFrame needs a window that is shown");
 	}
-	f64 windowWidth = f64(gtk_widget_get_width(window));
-	f64 windowHeight = f64(gtk_widget_get_height(window));
+	// With the frame that it has on a display without shadows.
+	var (isFound, whole) = gtk_widget_compute_bounds(window, window);
+	if (isFound == 0) {
+		throw StateError("GtkBackend.captureFrame needs a window that has a place");
+	}
 	GtkObject seen = need(gtk_widget_paintable_new(window), "gtk_widget_paintable_new");
 	GtkObject drawn = need(gtk_snapshot_new(), "gtk_snapshot_new");
 	gtk_snapshot_scale(drawn, f32(scale), f32(scale));
-	gdk_paintable_snapshot(seen, drawn, windowWidth, windowHeight);
+	gdk_paintable_snapshot(seen, drawn, f64(whole.size.width), f64(whole.size.height));
 	GtkNode? node = gtk_snapshot_free_to_node(drawn);
 	if (node == null) {
 		throw StateError("GtkBackend.captureFrame needs a window that has been drawn");
 	}
 	i64 width = i64(Math.clamp(Math.ceil(area.width * scale), 1.0, UI_MAX_SURFACE_DIM));
 	i64 height = i64(Math.clamp(Math.ceil(area.height * scale), 1.0, UI_MAX_SURFACE_DIM));
-	Rect pixels = Rect(Math.round(area.x * scale), Math.round(area.y * scale), f64(width), f64(height));
+	Rect pixels = Rect(Math.round((area.x - f64(whole.origin.x)) * scale), Math.round((area.y - f64(whole.origin.y)) * scale), f64(width), f64(height));
 	GtkObject texture = need(gsk_renderer_render_texture(renderer, node, rectOf(pixels)), "gsk_renderer_render_texture");
 	into.resize(width, height, scale);
 	GtkDownloader? copier = gdk_texture_downloader_new(texture);

@@ -8,13 +8,15 @@ import Library.UI.RawGtk;
 
 /// GTK counts pictures in a thousand seconds.
 const f64 MILLIHERTZ = 1000.0;
+const f64 MICROS_IN_A_SECOND = 1000000.0;
+/// A content that is larger than what the title and the buttons need.
+const f64 LARGE_CONTENT = 2000.0;
 
 /// A window of GTK. Whoever makes it closes it.
 public class GtkWindow {
 	const GtkObject widget;
 	/// Everything that the layout places is in here, below the header bar.
 	const PlacedBox root;
-	private const GtkObject header;
 	const GtkObject surface;
 	/// Opens the app's own menu. It's hidden as long as the app has none.
 	private const GtkObject menuButton;
@@ -60,7 +62,6 @@ public class GtkWindow {
 		}
 		gtk_window_set_title(widget, title);
 		self.widget = widget;
-		self.header = header;
 		// Its surface knows the display, its scale and its frames.
 		gtk_widget_realize(widget);
 		self.surface = need(gtk_native_get_surface(widget), "gtk_native_get_surface");
@@ -125,13 +126,23 @@ public class GtkWindow {
 		});
 	}
 
-	/// The refresh rate and the scale of the display that the window is on. The rate is null while it's on none, or when the
-	/// display doesn't say it.
-	public (f64?, f64?) display {
+	/// The refresh rate and the scale of the display that the window is on. The rate is null while it's on none.
+	public (f64?, f64?) display { get => (self.isClosed ? null : self.rate, self.isClosed ? null : self.backingScaleFactor); }
+
+	/// The refresh rate of the display, or the one that GTK's clock counts with if the display doesn't say it.
+	private f64? rate {
 		get {
-			GtkObject? monitor = self.isClosed ? null : self.monitor;
-			i32 rate = monitor == null ? 0 : gdk_monitor_get_refresh_rate(monitor);
-			return (rate > 0 ? f64(rate) / MILLIHERTZ : null, self.isClosed ? null : self.backingScaleFactor);
+			GtkObject? monitor = self.monitor;
+			if (monitor == null) {
+				return null;
+			}
+			i32 told = gdk_monitor_get_refresh_rate(monitor);
+			if (told > 0) {
+				return f64(told) / MILLIHERTZ;
+			}
+			GtkObject clock = need(gdk_surface_get_frame_clock(self.surface), "gdk_surface_get_frame_clock");
+			var (micros, _shown) = gdk_frame_clock_get_refresh_info(clock, gdk_frame_clock_get_frame_time(clock));
+			return micros > 0 ? MICROS_IN_A_SECOND / f64(micros) : null;
 		}
 	}
 
@@ -153,11 +164,14 @@ public class GtkWindow {
 	/// The size of its content, without the header bar.
 	Size contentSize { get => self.given.isEmpty ? self.asked : self.given; }
 
-	/// How high the header bar is.
-	private i32 headerHeight {
+	/// How much the window needs around its content: the header bar, and a frame on a display that can't show shadows.
+	private Size edges {
 		get {
-			var (_least, natural) = gtk_widget_measure(self.header, code(GTK_ORIENTATION_VERTICAL()), -1);
-			return natural;
+			self.root.setLeast(Size(LARGE_CONTENT, LARGE_CONTENT));
+			var (_leastWidth, width) = gtk_widget_measure(self.widget, code(GTK_ORIENTATION_HORIZONTAL()), -1);
+			var (_leastHeight, height) = gtk_widget_measure(self.widget, code(GTK_ORIENTATION_VERTICAL()), -1);
+			self.root.setLeast(Size());
+			return Size(f64(width) - LARGE_CONTENT, f64(height) - LARGE_CONTENT);
 		}
 	}
 
@@ -168,7 +182,8 @@ public class GtkWindow {
 			throw InvalidArgumentError(f"the content of a window is 1 to {UI_MAX_SURFACE_DIM} points wide and high");
 		}
 		self.asked = Size(width, height);
-		gtk_window_set_default_size(self.widget, i32(Math.round(width)), i32(Math.round(height)) + self.headerHeight);
+		Size edges = self.edges;
+		gtk_window_set_default_size(self.widget, i32(Math.round(width + edges.width)), i32(Math.round(height + edges.height)));
 	}
 
 	public void setTitle(string title) {
