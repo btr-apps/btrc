@@ -37,6 +37,14 @@ public class Runtime {
 		return Thread.runBeside();
 	}
 
+	/// How often live reload has brought newer code into this program since it started. It's -1 in a program that was built or started in
+	/// another way, whose code stays as it is.
+	@inline @noThrow @realtime public static i64 patchCount() {
+		return Runtime.patches();
+	}
+
+	@realtime @native static i64 patches();
+
 	/// Returns process argument `index`, throwing `IndexError` if out of range. Argument 0 is the program.
 	///
 	/// An argument has the bytes that the system gave. That is UTF-8, unless it names a file whose name isn't: on Windows,

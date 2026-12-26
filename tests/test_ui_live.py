@@ -1,0 +1,143 @@
+"""What a person sees and does in a window goes on when live reload brings newer code.
+
+From the repository root:
+    nix develop -c env PYTHONPATH=tests:engine/python python3 -B -m unittest test_ui_live
+"""
+
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+from manifests import manifest
+from tool_commands import LiveRun
+
+ROOT = Path(__file__).resolve().parents[1]
+MODEL = """import Library.Core.Reactive.{State, StateList};
+
+public class Model {
+	public const State<string> name = State("");
+	public const State<bool> isLoud = State(false);
+	public const StateList<string> songs;
+
+	public Model() {
+		Vector<string> names = [];
+		for (i64 i = 0; i < 1000; i += 1) { names.push(f"Song {i}"); }
+		self.songs = StateList<string>(names);
+	}
+}
+"""
+
+SCREEN = """import Library.UI.Items.ItemLayout;
+import Library.UI.View.{UI, View};
+import Live.Model;
+
+View lines() {
+	Vector<View> lines = [];
+	for (i64 i = 0; i < 40; i += 1) { lines.push(UI.label(f"line {i}")); }
+	return UI.scroll(UI.column(lines)).id("text");
+}
+
+public View screen(Model model) {
+	return UI.column([
+		UI.label("first").id("title"),
+		UI.textField(model.name).id("name"),
+		UI.toggle(model.isLoud).id("loud"),
+		lines(),
+		UI.items<string>(model.songs, (song) => UI.label(song.value), ItemLayout.Rows(20.0)).id("songs"),
+	]);
+}
+"""
+
+MAIN = """import Library.Core.Collections.Handle;
+import Library.Core.Time.Clock;
+import Library.UI.ControlCatalog;
+import Library.UI.Inspection;
+import Library.UI.Tree.{Session, ViewTree};
+import Library.UI.View.{UI, View};
+import Live.{Model, Screen};
+
+/// What a person sees in the window, and what has the focus.
+string seen(UISession session) {
+	ViewTree tree = session.tree;
+	UIInspectNode? list = session.inspectNode(tree.findByTag("songs"));
+	f64 top = list == null ? 0.0 : list.frame.y;
+	string title = "";
+	string song = "none";
+	f64 highest = Math.inf();
+	for node in session.inspectTree() {
+		if (node.kind != ControlKind.Label || !node.visible) { continue; }
+		if (!node.text.startsWith("Song")) {
+			title = title.isEmpty ? node.text : title;
+		} else if (node.frame.bottom > top && node.frame.y < highest) {
+			highest = node.frame.y;
+			song = node.text;
+		}
+	}
+	Handle<View> focused = session.host.focusedHandle;
+	f64 text = tree.viewportScrollYOf(tree.findByTag("text"));
+	f64 songs = tree.viewportScrollYOf(tree.findByTag("songs"));
+	return f"{title}, focus {focused.isNone ? "none" : tree.tagOf(focused)}, name {tree.textOf(tree.findByTag("name"))}, loud {tree.isChecked(tree.findByTag("loud"))}, text at {text}, songs at {songs} from {song}";
+}
+
+void main() {
+	Model model = Model();
+	UISession session = UISession.headless(400, 600, 60.0);
+	try {
+		UI.window("Live", 400.0, 600.0).body(screen(model)).mount(session.host);
+		session.frame(0.016, () => {});
+		Handle<View> field = session.tree.findByTag("name");
+		session.host.setFocus(field);
+		session.host.dispatchSetText(field, "Wal");
+		session.host.dispatchToggle(session.tree.findByTag("loud"));
+		session.host.setFocus(field);
+		session.dispatchEvent(UISyntheticEvent.Scroll(session.tree.findByTag("text"), 0.0, 120.0));
+		session.dispatchEvent(UISyntheticEvent.Scroll(session.tree.findByTag("songs"), 0.0, 400.0));
+		session.frame(0.016, () => {});
+		string before = "";
+		while (session.tree.textOf(session.tree.findByTag("title")) != "last") {
+			string now = seen(session);
+			if (now != before) { Console.print(now); }
+			before = now;
+			session.frame(0.016, () => {});
+			Clock.sleepMillis(5);
+		}
+		session.host.dispatchSetText(session.tree.findByTag("name"), "Waltz");
+		Console.print(f"{seen(session)}, the app has {model.name.value}");
+	} finally {
+		session.close();
+	}
+}
+"""
+
+
+class LiveWindow(unittest.TestCase):
+    def test_an_edit_shows_in_the_window_that_is_open(self):
+        """The app's state, the focus, a text that is being typed, and how far each view is scrolled stay."""
+        directory = tempfile.TemporaryDirectory(prefix="btrc-ui-live-")
+        self.addCleanup(directory.cleanup)
+        package = Path(directory.name) / "Live"
+        package.mkdir()
+        (package / "btrc.toml").write_text(manifest("Live", "Library.Core", "Library.UI"))
+        for name, text in (("Model", MODEL), ("Screen", SCREEN), ("Main", MAIN)):
+            (package / f"{name}.btrc").write_text(text)
+        stays = "focus name, name Wal, loud true, text at 120.0, songs at 400.0 from Song 20"
+        run, printed, done = LiveRun(self, package, ROOT / "spec"), [f"first, {stays}"], ["start"]
+        run.until(lambda: run.events(), 1800)  # all of UI is built first
+        # Another text, a view more before the others, one less, and then the end.
+        for old, new, said in (('UI.label("first")', 'UI.label("second")', "second"),
+                               ("UI.column([\n", 'UI.column([\n\t\tUI.label("more"),\n', "more"),
+                               ('\t\tUI.label("more"),\n', "", "second"), ('"second"', '"last"', "last")):
+            run.until(lambda: run.output.read_text().splitlines() == printed)
+            time.sleep(0.2)
+            path = package / "Screen.btrc"
+            path.write_text(path.read_text().replace(old, new))
+            done.append("patch")
+            run.until_events(*done)
+            printed.append(f"{said}, {stays}")
+        printed[-1] = printed[-1].replace("name Wal", "name Waltz") + ", the app has Waltz"
+        self.assertEqual(run.ended(), (0, "".join(f"{line}\n" for line in printed), ""))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -400,6 +400,13 @@ class NodeStorage {
 		self.prevSiblings[s] = -1;
 		self.nextSiblings[s] = -1;
 		self.childCounts[s] = 0;
+		self.tags[s] = tag;
+		self.setDefaults(s);
+	}
+
+	/// Gives the node in slot `s` what a new one of its kind has. Its kind, its tag and its place in the tree stay.
+	void setDefaults(i64 s) {
+		ControlKind kind = self.kinds[s];
 		self.flags[s] = NODE_FLAG_ENABLED | NODE_FLAG_VISIBLE;
 		self.values[s] = 0.0;
 		self.minVals[s] = 0.0;
@@ -449,7 +456,6 @@ class NodeStorage {
 		self.alignments[s] = LayoutAlign.Stretch;
 		self.selfAligns[s] = LayoutAlign.Stretch;
 		self.gridConfigs[s] = null;
-		self.tags[s] = tag;
 		self.titles[s] = "";
 		self.texts[s] = "";
 		self.placeholders[s] = "";

@@ -206,6 +206,46 @@ public class ViewTree {
 		return handle;
 	}
 
+	/// Gives `node` what a new one of its kind has, and closes its bindings, for a newer version of its view. Its place in the tree stays,
+	/// and so do its children, the focus, and how far it's scrolled.
+	void renew(Handle<View> node) {
+		NodeStorage nodes = self.storage;
+		i64 slot = self.requireSlot(node);
+		NodeBinding.closeAll(nodes.takeBindings(slot, null));
+		u32 focused = nodes.flags[slot] & NODE_FLAG_FOCUSED;
+		ViewportMode mode = nodes.viewportModes[slot];
+		var (x, y, zoom) = (nodes.scrollX[slot], nodes.scrollY[slot], nodes.zoomVals[slot]);
+		nodes.setDefaults(slot);
+		nodes.flags[slot] = nodes.flags[slot] | focused;
+		nodes.viewportModes[slot] = mode;
+		nodes.scrollX[slot] = x;
+		nodes.scrollY[slot] = y;
+		nodes.zoomVals[slot] = zoom;
+		self.markDirtySlot(slot, ALL_PROPS);
+	}
+
+	/// The children of `node`, from the first to the last.
+	Vector<Handle<View>> childrenOf(Handle<View> node) {
+		Vector<Handle<View>> children = [];
+		i64 slot = self.storage.firstChildren[self.requireSlot(node)];
+		while (slot >= 0) {
+			children.push(self.storage.slotHandles[slot]);
+			slot = self.storage.nextSiblings[slot];
+		}
+		return children;
+	}
+
+	/// Puts `children` into this order, behind the other children of `parent`. They are in it already.
+	void order(Handle<View> parent, Vector<Handle<View>> children) {
+		i64 slot = self.requireSlot(parent);
+		for child in children {
+			i64 at = self.requireSlot(child);
+			self.storage.unlink(at);
+			self.storage.link(at, slot);
+		}
+		self.markDirtySlot(slot, PROP_BIT_CHILDREN | PROP_BIT_LAYOUT);
+	}
+
 	private void detachSlot(i64 childSlot) {
 		i64 parent = self.storage.unlink(childSlot);
 		if (parent >= 0) {

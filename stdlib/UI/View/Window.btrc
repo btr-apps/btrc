@@ -14,7 +14,8 @@ public class Window {
 	/// The size that the window opens with, in points.
 	public const f64 width;
 	public const f64 height;
-	View? content = null;
+	private @ui Function<View()>? content = null;
+	private View? shown = null;
 	Vector<View> tools = [];
 	View? mounted = null;
 	/// The session that shows it, if `UI.run` has opened it.
@@ -50,8 +51,9 @@ public class Window {
 		self.session.backend?.closeWindow();
 	}
 
-	/// What the window shows.
-	public Window body(View content) {
+	/// What the window shows. It's read when the window opens. While live reload runs the app, it's read again after each edit, so the
+	/// window then shows what the newest functions build, and what a person does in it goes on.
+	public Window body(@lazy @ui Function<View()> content) {
 		self.content = content;
 		return self;
 	}
@@ -77,9 +79,9 @@ public class Window {
 				leaveRoom(live, node, null);
 			}));
 		}
-		View? content = self.content;
-		if (content != null) {
-			parts.push(content.grow());
+		View? shown = self.build();
+		if (shown != null) {
+			parts.push(shown.grow());
 		}
 		View root = View(ControlKind.Window, parts).with((live, node) => {
 			live.tree.setTitle(node, self.title);
@@ -87,7 +89,29 @@ public class Window {
 		});
 		Handle<View> made = root.mount(host, Handle());
 		self.mounted = root;
+		self.shown = shown;
+		host.renew = () => {
+			ControlHost? live = @weak(host);
+			if (live != null) {
+				@weak(self)?.renew(live);
+			}
+		};
 		return made;
+	}
+
+	private View? build() {
+		@ui Function<View()>? content = self.content;
+		return content == null ? null : content();
+	}
+
+	/// Builds what the window shows once more. An app that gives the window the same view again has nothing newer to show.
+	private void renew(ControlHost host) {
+		View? old = self.shown;
+		View? now = self.build();
+		if (old != null && now != null && now !== old) {
+			now.grow().replace(host, old);
+			self.shown = now;
+		}
 	}
 
 	/// Takes the window's nodes away and ends their bindings.

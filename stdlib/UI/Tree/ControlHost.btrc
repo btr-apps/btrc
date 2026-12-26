@@ -69,6 +69,9 @@ public class ControlHost {
 	/// The commands that the buttons press, or none. The window sets them before its views are mounted.
 	public Commands? commands = null;
 
+	/// Builds what the window shows once more, with the newest version of the app's functions. The window sets it.
+	@ui Function<void()>? renew = null;
+
 	const SliderDrags sliders = SliderDrags();
 	/// What moves now, for the views with `animate`.
 	const Motions motions = Motions();
@@ -164,6 +167,38 @@ public class ControlHost {
 			throw error;
 		}
 		return node;
+	}
+
+	/// Lets `fill` set up `node` as if it were new, for a newer version of the view that it shows. What a person does there goes on: the
+	/// focus, the scrolling, and a text that they are changing, if the node shows that text again.
+	void refill(Handle<View> node, @ui Function<void(Handle<View>)> fill) {
+		self.requireValidHandle(node);
+		string typed = self.editedNode == node ? self.tree.textOf(node) : "";
+		@ui Function<void(Handle<View>, string, bool)>? end = self.handlers[node].textEnd;
+		bool hadMenu = self.handlers[node].menu != null;
+		self.handlers.remove(node);
+		self.sizeHandlers.remove(node);
+		self.tree.renew(node);
+		self.motions.begin(self, node);
+		i64? slot = self.tree.slotOf(node);
+		if (slot != null) {
+			self.layout.frame.invalidateSlot(slot);
+		}
+		fill(node);
+		if (hadMenu && self.handlers[node].menu == null) {
+			self.setMenu(node, null);
+		}
+		if (self.editedNode == node && self.tree.textOf(node) != typed) {
+			// It's another field now, so the change of the old one has ended.
+			self.editedNode = Handle();
+			if (end != null) {
+				end(node, typed, true);
+			}
+		}
+		@ui Function<void(ControlHost, Handle<View>)>? place = self.handlers[node].placeOnScroll;
+		if (place != null) {
+			place(self, node);
+		}
 	}
 
 	/// Destroys `node` with all that is in it if it's still there, as after an error while it was filled.
