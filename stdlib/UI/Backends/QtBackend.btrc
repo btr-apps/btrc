@@ -98,10 +98,11 @@ public class QtBackend implements IUIBackend, IFrameCapture {
 
 	// What a person does.
 
-	/// Runs `work` for the session, and tells that of an error, which Qt can't take.
+	/// Runs `work` for the session, and tells that of an error, which Qt can't take. While the widgets get what the tree says, Qt tells only
+	/// what comes from that, such as that a hidden one has lost the keys, and the tree knows it already.
 	private void answer(@ui Function<void(UISession)> work) {
 		UISession? session = self.live;
-		if (session == null || self.controls.isQuiet) {
+		if (session == null || self.controls.isQuiet || session.tree.reconciling) {
 			return;
 		}
 		try {

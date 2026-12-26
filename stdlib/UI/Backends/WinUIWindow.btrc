@@ -77,7 +77,14 @@ class WinUIWindow {
 		Size size = self.contentSize;
 		Canvas content = self.root;
 		native.content = null;
-		self.whole.children?.clear();
+		UIElementCollection? before = self.whole.children;
+		if (before != null) {
+			// An element can be in one other at a time.
+			var (at, isThere) = before.indexOf(content);
+			if (isThere) {
+				before.removeAt(at);
+			}
+		}
 		self.whole = null;
 		self.bar = bar;
 		if (bar == null) {

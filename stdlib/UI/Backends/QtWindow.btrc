@@ -152,11 +152,11 @@ class QtWindow {
 		i64 width = i64(image.width());
 		i64 height = i64(image.height());
 		i64 row = i64(image.bytesPerLine());
-		into.resize(width, height);
-		MemoryRange<u8> pixels = into.pixels();
+		into.resize(width, height, self.scale);
+		i64 stride = into.surface.strideBytes;
 		u64 from = image.bits();
 		for (i64 y = 0; y < height; y += 1) {
-			self.qt.memory.at(from + u64(y * row), width * 4).copyBytesAt(0, pixels.subrange(y * width * 4, width * 4));
+			self.qt.memory.at(from + u64(y * row), width * 4).copyBytesAt(0, into.surface.bytes.subrange(y * stride, width * 4));
 		}
 	}
 
