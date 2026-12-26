@@ -68,7 +68,7 @@ class FinishedAnswers(unittest.TestCase):
         written = self.read([("windows.toml", False, str(OWN / "windows.toml"))], set(names))
         with real_headers.system("windows", self):
             convention = self.windows.compiled_for(self.language.targets, "windows", [])
-            convention = replace(convention, command=(*convention.command, *bind_headers.sdk_flags(convention, "cc")))
+            convention = replace(convention, command=(*convention.command, *bind_headers.sdk_flags(convention, ["cc"])))
             self.assertEqual(self.shapes(self.read([("io.h", True, "")], set(names), convention), names), self.shapes(written, names))
 
 

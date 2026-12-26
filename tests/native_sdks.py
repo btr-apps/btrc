@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import NamedTuple, NoReturn
 
 ZIG = "/nix/store/*-zig-0*/bin/zig"
+MUSL = f"/nix/store/*-linux-musl-gcc-wrapper-*/bin/{os.uname().machine}-unknown-linux-musl-gcc"
 NDK = "/nix/store/*-android-sdk-ndk-*/libexec/android-sdk/ndk/*/toolchains/llvm/prebuilt/*"
 CLASSES = "/nix/store/*-android-sdk-platforms-*/libexec/android-sdk/platforms/android-36/android.jar"
 ALSA = "/nix/store/*-alsa-lib-*-dev/include"
@@ -104,6 +105,20 @@ def linux(test: unittest.TestCase, libc: str, folder: Path) -> Sdk:
                     (here / name).symlink_to(Path(at) / name)
     return Sdk(folder, [str(zig), "cc", "-target", f"x86_64-linux-{abi}", "-D_DEFAULT_SOURCE", "-D_GNU_SOURCE",
                         *(part for path in sound for part in ("-idirafter", str(path)))])
+
+
+def musl(test: unittest.TestCase, folder: Path) -> dict[str, str]:
+    """What a build's environment needs to make programs with musl that run on this machine."""
+    machine = os.uname().machine
+    if not sys.platform.startswith("linux"):
+        _missing(test, "Linux, which programs with musl run on")
+    return {"BTRC_CC": _script(folder / "cc-musl", [str(_zig(test)), "cc", "-target", f"{machine}-linux-musl", "-D_GNU_SOURCE"])}
+
+
+def original_musl(test: unittest.TestCase, folder: Path, *flags: str) -> dict[str, str]:
+    """The same with GCC and the musl of its authors, which zig changes. Without `-static` in `flags`, a program loads it."""
+    compiler = _found(MUSL) or _missing(test, f"GCC for musl in its Nix store ({MUSL})")
+    return {"BTRC_CC": _script(folder / f"cc-original-musl{''.join(flags)}", [str(compiler)], shlex.join(flags))}
 
 
 def apple(test: unittest.TestCase, platform: str) -> Sdk:
