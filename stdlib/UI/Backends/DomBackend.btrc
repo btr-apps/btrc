@@ -68,8 +68,9 @@ class DomBackend implements IUIBackend, IUIQuestions {
 	DomBackend(DomJobs jobs) {
 		self.jobs = jobs;
 		ThemeMode theme = themeOfPage();
-		self.window = DomWindow();
-		self.question = DomQuestion(self.window.root);
+		DomWindow window = DomWindow();
+		self.window = window;
+		self.question = DomQuestion(window.root);
 		self.themeMode = theme;
 		self.systemTheme = theme;
 		Element ruler = makeBox("form", "ruler");

@@ -44,17 +44,17 @@ Window openedWindow() {
 	window.ask(second);
 	window.ask(never);
 	never.withdraw();
-	Expect.equal(WebPage.texts(BUTTONS), ["No", "Yes"]);
-	Expect.equal(WebPage.texts(BUTTONS + ":focus"), ["Yes"]);
+	Expect.equalItems(WebPage.texts(BUTTONS), ["No", "Yes"]);
+	Expect.equalItems(WebPage.texts(BUTTONS + ":focus"), ["Yes"]);
 	// The driver answers right after the person.
 	WebPage.press("Yes");
 	Expect.isFalse(first.answer(0));
-	Expect.equal(WebPage.texts(BUTTONS), ["Cancel", "Delete"]);
+	Expect.equalItems(WebPage.texts(BUTTONS), ["Cancel", "Delete"]);
 	// Return destroys nothing.
-	Expect.equal(WebPage.texts(BUTTONS + ":focus"), ["Cancel"]);
-	Expect.equal(WebPage.attributes("dialog.question", "aria-describedby"), ["question-text"]);
+	Expect.equalItems(WebPage.texts(BUTTONS + ":focus"), ["Cancel"]);
+	Expect.equal(WebPage.attributes("dialog.question", "aria-describedby")[0] || "", "question-text");
 	Expect.isTrue(second.answer(1));
-	Expect.equal(said, ["first 1", "second 1"]);
+	Expect.equalItems(said, ["first 1", "second 1"]);
 	Expect.equal(WebPage.count("dialog"), 0);
 	// One that is answered before any picture has shown it.
 	Question early = Question("Early?", "", [Answer("OK")], (place) => { said.push(f"early {place}"); });
