@@ -136,7 +136,7 @@ OWN = {  # Metal source of an app's own, and whether it samples the floats with 
     "a function that isn't called": ("static float4 unused(texture2d<float> a, sampler s) { return a.sample(s, float2(0.5f), level(0)); }\n",
                                      "to[0] = a.read(uint2(0)) + b.sample(s, float2(0.5f), level(0)) + unused(b, t);", FINE),
 }
-ERROR = "this device can't filter rgba32float, the format of the shader's texture 0: give sampler {} the filters GPUFilterMode.Nearest"
+ERROR = "this device can't filter rgba32float, the format of texture {} of the shader '{}': give its sampler {} the filters GPUFilterMode.Nearest"
 
 
 class Sampling(GpuCase):
@@ -171,8 +171,8 @@ class Sampling(GpuCase):
             main = MAIN.replace("OWN", "\n\t\t".join(own))
             filters, first = self.run_program(tmp, HELPER, main)
             _, second = self.run_program(tmp, swapped, main)
-        by_parameter = lambda texture: "fine" if filters else ERROR.replace("texture 0", f"texture {texture}").format(3)
-        expected = [f"{name}: {'fine' if filters or found == FINE else ERROR.format(0)}" for name, (*_, found) in OWN.items()] if own else []
+        by_parameter = lambda texture: "fine" if filters else ERROR.format(texture, "mixed", 3)
+        expected = [f"{name}: {'fine' if filters or found == FINE else ERROR.format(0, "go", 0)}" for name, (*_, found) in OWN.items()] if own else []
         self.assertEqual(first, [f"floats with a linear sampler: {by_parameter(0)}", "floats with a nearest sampler: fine", "only nearest samplers: fine", *expected])
         self.assertEqual(second[:3], ["floats with a linear sampler: fine", f"floats with a nearest sampler: {by_parameter(1)}", "only nearest samplers: fine"])
 

@@ -208,11 +208,11 @@ ERRORS = [
     "shared too much: the threads of a workgroup share 488 bytes in this shader, and the device allows 480",
     "smooth colors: no error",
     "sharp counts: no error",
-    "smooth counts: this device can't filter rgba32uint, the format of the shader's texture 0: give sampler 0 the filters GPUFilterMode.Nearest",
+    "smooth counts: this device can't filter rgba32uint, the format of texture 0 of the shader 'main': give its sampler 0 the filters GPUFilterMode.Nearest",
     "compared colors: the shader's sampler 0 has a compareOp, and the shader reads plain texels with it",
     "compared depths: no error",
     "depths without a comparison: the shader compares with sampler 0, which has no compareOp",
-    "comparison with colors: the shader compares texture 0 with sampler 0, and rgba8unorm isn't a depth format",
+    "comparison with colors: the shader 'main' compares its texture 0 with sampler 0, and rgba8unorm isn't a depth format",
     "whole numbers between corners: the pixel shader reads input 0 as whole numbers, which can't be interpolated: declare it flat",
 ]
 CORNER = """#version 450

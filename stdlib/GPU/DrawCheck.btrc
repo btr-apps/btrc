@@ -51,7 +51,7 @@ struct GPUTextureSeen {
 
 /// Checks the draws and dispatches of command buffers. It keeps its lists, so a frame allocates nothing.
 class GPUDrawCheck {
-	GPUResourceTable table;
+	const GPUResourceTable table;
 	GPULimits limits;
 	i64 slots;
 	// What is bound, by stage and slot: `stagePlace` says where.
@@ -62,7 +62,7 @@ class GPUDrawCheck {
 	GPUVerticesSeen[MAX_VERTEX_BUFFER_SLOTS] vertexBuffers = [GPUVerticesSeen(); MAX_VERTEX_BUFFER_SLOTS];
 	i64 vertexSlots;
 	// By the slot of the resource table.
-	Vector<GPUTextureSeen> texturesSeen = [];
+	const Vector<GPUTextureSeen> texturesSeen = [];
 	// How many indexes the bound index buffer has from its offset on, or -1 without one.
 	i64 indexCount = -1;
 	GPUPipelineFacts? pipeline = null;
@@ -368,6 +368,13 @@ class GPUDrawCheck {
 		}
 	}
 
+	/// The function that runs in a stage of the pipeline, by its name.
+	private string shaderIn(BindingStage stage) {
+		GPUPipelineFacts? pipe = self.pipeline;
+		string name = pipe == null ? "" : (stage == BindingStage.Pixel ? pipe.pixelShader : pipe.firstShader);
+		return name.isEmpty ? "the shader" : f"the shader '{name}'";
+	}
+
 	/// Checks that each sampler which the shader reads the texture of `need` with can do that for its format.
 	private void checkSampling(GPUBindingNeed need) {
 		GPUTextureFacts texture = self.table.textures[self.textures[stagePlace(need.stage, need.slot)].slot];
@@ -375,10 +382,10 @@ class GPUDrawCheck {
 			i32 slot = i32(Bits.ctz32(left));
 			GPUSamplerFacts sampler = self.samplerFacts(need.stage, slot);
 			if (sampler.compares && !isDepth(texture.format)) {
-				throw InvalidArgumentError(f"the shader compares texture {need.slot} with sampler {slot}, and {webgpuFormatName(texture.format)} isn't a depth format");
+				throw InvalidArgumentError(f"{self.shaderIn(need.stage)} compares its texture {need.slot} with sampler {slot}, and {webgpuFormatName(texture.format)} isn't a depth format");
 			}
 			if (sampler.filters && !texture.canFilter) {
-				throw InvalidArgumentError(f"this device can't filter {webgpuFormatName(texture.format)}, the format of the shader's texture {need.slot}: give sampler {slot} the filters GPUFilterMode.Nearest");
+				throw InvalidArgumentError(f"this device can't filter {webgpuFormatName(texture.format)}, the format of texture {need.slot} of {self.shaderIn(need.stage)}: give its sampler {slot} the filters GPUFilterMode.Nearest");
 			}
 		}
 	}

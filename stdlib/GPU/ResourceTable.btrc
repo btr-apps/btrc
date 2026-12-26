@@ -128,9 +128,9 @@ struct GPUVertexNeed {
 
 /// What a pipeline needs from the commands before a draw or a dispatch.
 class GPUPipelineFacts {
-	Vector<GPUBindingNeed> needs = [];
-	Vector<GPUVertexNeed> vertexNeeds = [];
-	Vector<GPUFormat> colorFormats = [];
+	const Vector<GPUBindingNeed> needs = [];
+	const Vector<GPUVertexNeed> vertexNeeds = [];
+	const Vector<GPUFormat> colorFormats = [];
 	GPUFormat? depthFormat = null;
 	i32 sampleCount = 1;
 	/// Whether this is a render pipeline, and not a compute one.
@@ -142,6 +142,9 @@ class GPUPipelineFacts {
 	string? fixedInstanceBase = null;
 	/// The entry name of a shader that the device doesn't have yet.
 	string? missingShader = null;
+	/// The functions that run in the first stage and for the pixels, by name.
+	string firstShader = "";
+	string pixelShader = "";
 	/// Whether a function that the program registered with the software device is among the shaders. It doesn't say what it
 	/// reads and writes, so that can be every texture that is bound.
 	bool isRegistered = false;
@@ -188,6 +191,11 @@ class GPUPipelineFacts {
 		if (shader == null) {
 			return;
 		}
+		if (stage == BindingStage.Pixel) {
+			self.pixelShader = shader.entryPoint;
+		} else {
+			self.firstShader = shader.entryPoint;
+		}
 		for b in shader.bindings {
 			if (self.declared(stage, b.slot, slotKindOf(b.kind)) == null) {
 				self.needs.push(GPUBindingNeed(stage, b.slot, b.kind, b.readOnly, b.byteSize, texture = b.texture, samplers = b.samplers, compares = b.compares));
@@ -222,7 +230,8 @@ class GPUPipelineFacts {
 				found[i] = need;
 			}
 		}
-		self.needs = found;
+		self.needs.clear();
+		self.needs.extend(found);
 	}
 }
 
@@ -255,22 +264,22 @@ public class GPUResourceTable {
 	GPUFeatures features = GPUFeatures();
 	/// The last ticket that a submission got.
 	i64 submittedTicket = 0;
-	HandleAllocator<GPUBuffer> bufferIds = HandleAllocator<GPUBuffer>();
-	HandleAllocator<GPUTexture> textureIds = HandleAllocator<GPUTexture>();
-	HandleAllocator<GPUSampler> samplerIds = HandleAllocator<GPUSampler>();
-	HandleAllocator<GPURenderPipeline> renderIds = HandleAllocator<GPURenderPipeline>();
-	HandleAllocator<GPUComputePipeline> computeIds = HandleAllocator<GPUComputePipeline>();
-	Vector<GPUBufferFacts> buffers = [];
-	Vector<GPUTextureFacts> textures = [];
-	Vector<GPUSamplerFacts> samplers = [];
+	const HandleAllocator<GPUBuffer> bufferIds = HandleAllocator<GPUBuffer>();
+	const HandleAllocator<GPUTexture> textureIds = HandleAllocator<GPUTexture>();
+	const HandleAllocator<GPUSampler> samplerIds = HandleAllocator<GPUSampler>();
+	const HandleAllocator<GPURenderPipeline> renderIds = HandleAllocator<GPURenderPipeline>();
+	const HandleAllocator<GPUComputePipeline> computeIds = HandleAllocator<GPUComputePipeline>();
+	const Vector<GPUBufferFacts> buffers = [];
+	const Vector<GPUTextureFacts> textures = [];
+	const Vector<GPUSamplerFacts> samplers = [];
 	/// Which parts of the textures have content.
-	GPUTextureContents contents = GPUTextureContents();
+	const GPUTextureContents contents = GPUTextureContents();
 	/// Whether the device is lost, for everything that has this table.
-	GPUDeviceLoss loss = GPUDeviceLoss();
-	Vector<GPUPipelineFacts?> renderPipelines = [];
-	Vector<GPUPipelineFacts?> computePipelines = [];
+	const GPUDeviceLoss loss = GPUDeviceLoss();
+	const Vector<GPUPipelineFacts?> renderPipelines = [];
+	const Vector<GPUPipelineFacts?> computePipelines = [];
 	// Of the command buffer that was checked last.
-	GPUPassUses uses = GPUPassUses();
+	const GPUPassUses uses = GPUPassUses();
 
 	GPUResourceTable() {}
 
