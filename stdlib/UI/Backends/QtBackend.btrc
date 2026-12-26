@@ -53,7 +53,6 @@ public class QtBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 	/// The mark around a view that the program draws, while `ViewTree.showsFocus` says so.
 	private QtBox? ring = null;
 	private Handle<View> marked = Handle();
-	private f64 scale;
 	/// How much room a scroll bar takes beside the content.
 	private f64 barRoom;
 	private bool isResizing = false;
@@ -72,12 +71,13 @@ public class QtBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 		self.colors = colors;
 		self.fonts = fonts;
 		self.labelTexts = texts;
-		self.controls = QtControls(qt, colors, fonts, texts);
-		self.pictures = QtPictures(qt, colors, fonts);
+		QtPictures pictures = QtPictures(qt, colors, fonts);
+		self.pictures = pictures;
+		self.controls = QtControls(qt, colors, fonts, texts, pictures);
 		self.input = QtInput(qt);
 		self.filter = QtFilter(qt);
 		self.question = QtQuestion(qt);
-		self.scale = window.scale;
+		pictures.scale = window.scale;
 		self.barRoom = barRoomOf(window.whole);
 		self.desktop = theme;
 		self.filter.backend = self;
@@ -436,7 +436,7 @@ public class QtBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 			throw InvalidArgumentError(f"QtBackend backingScale must be in (0, {UI_MAX_BACKING_SCALE}]");
 		}
 		// Qt follows the display by itself, and its painter counts in points.
-		self.scale = scale;
+		self.pictures.scale = scale;
 	}
 
 	// The nodes.
@@ -725,7 +725,7 @@ public class QtBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 				own.pictures.box(painter, Rect(0.0, 0.0, size.width, size.height), look);
 			}
 			if (isPicture) {
-				own.pictures.draw(painter, tree, node, size, own.scale);
+				own.pictures.draw(painter, tree, node, size);
 			}
 		});
 	}

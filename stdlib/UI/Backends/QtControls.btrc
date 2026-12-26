@@ -25,12 +25,15 @@ const f64 QT_LEVEL_DANGER = 0.9;
 string withoutMarks(string text) {
 	return text.contains("&") ? text.replace("&", "&&") : text;
 }
+/// How large Qt's styles show the symbol of a button.
+const f64 BUTTON_SYMBOL = 16.0;
 
 class QtControls {
 	private const Qt qt;
 	private const QtColors colors;
 	private const QtFonts fonts;
 	private const QtTextMeasurer texts;
+	private const QtPictures pictures;
 	private const string openWord;
 	private const string closeWord;
 	/// Calls it with the peer and the number of a segment that a person has chosen.
@@ -38,11 +41,12 @@ class QtControls {
 	/// Whether the program sets a control now, which then tells of a change that nobody has made.
 	bool isQuiet { get; private set; } = false;
 
-	QtControls(Qt qt, QtColors colors, QtFonts fonts, QtTextMeasurer texts) {
+	QtControls(Qt qt, QtColors colors, QtFonts fonts, QtTextMeasurer texts, QtPictures pictures) {
 		self.qt = qt;
 		self.colors = colors;
 		self.fonts = fonts;
 		self.texts = texts;
+		self.pictures = pictures;
 		self.openWord = qtWord(qt, "Open");
 		self.closeWord = qtWord(qt, "Close");
 	}
@@ -159,11 +163,9 @@ class QtControls {
 			return;
 		}
 		IconKind icon = tree.iconOf(node);
-		QIcon picture = qIconOf(self.qt, icon);
-		string title = tree.titleOf(node);
-		button.setIcon(picture);
-		// Where the theme has no such symbol, a button without a title says its name.
-		button.setText(withoutMarks(title.isEmpty && icon != IconKind.None && picture.isNull() ? tree.ariaLabelOf(node) : title));
+		Color ink = tree.foregroundOf(node) || self.colors.of(tree.isDestructive(node) ? Ink.Danger : Ink.TextPrimary);
+		button.setIcon(self.pictures.iconOf(icon, ink, i64(Math.ceil(BUTTON_SYMBOL * self.pictures.scale))));
+		button.setText(withoutMarks(tree.titleOf(node)));
 	}
 
 	private void tellField(ViewTree tree, Handle<View> node, QtPeer peer, u64 changed) {
