@@ -40,6 +40,8 @@ class Constants:
         if None in found:
             return None
         values = yield [("const value", file, name, (*seen, (path, word))) for name, (file, _) in zip(names, found)]
+        if any(isinstance(each, str) for each in values):  # another text's name
+            return values[0] if text == names[0] else None
         return type_names.whole(self.language.types, text, dict(zip(names, values)),
                                 [own[word]["type"], *(type for _, type in found)])
 

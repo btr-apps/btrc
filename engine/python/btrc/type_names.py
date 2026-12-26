@@ -67,8 +67,8 @@ def constant(language: Language, node: list, leaf: Callable = name, context=None
 def quoted(language: Language, node: list) -> str:
     """The text in quotes that an expression is, or "" for another one."""
     literal = language.grammar.patterns[node[1]][0]
-    takes = [parameter.takes for parameter in literal.parameters]
-    return node[4][0][2] if literal.result in language.texts and takes == ["String"] else ""
+    alone = len(node[4]) == 1 and literal.parameters[0].takes == "String"  # a literal can have a default value after it
+    return node[4][0][2] if literal.result in language.texts and alone else ""
 
 
 def names(text: str) -> list[str]:
