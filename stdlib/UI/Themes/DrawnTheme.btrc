@@ -6,6 +6,10 @@ import Library.UI.Motion.Spring;
 import Library.UI.Symbols.{OwnSymbols, SymbolSet};
 import Library.UI.Themes.{Glyph, Look, Move, Paint, Part, TextStyle};
 
+/// Where the menu of a control opens: below it, with their left edges or their right edges in one line, or for a picker so that the chosen row
+/// lies over it. In a language that is read from the right, start is the right. Without room below it opens above.
+public enum MenuPlace : u8 { BelowStart = 0, BelowEnd = 1, OverChosen = 2 }
+
 /// A theme that draws every control itself, the same on every system. A `Theme` keeps the system's own controls and gives them colors and
 /// fonts. This one also says how much room a part takes, how it looks at this moment, what it comes from and goes to, how a change moves, how a
 /// text is set, and how an icon is drawn. It never says what a control does.
@@ -27,6 +31,8 @@ import Library.UI.Themes.{Glyph, Look, Move, Paint, Part, TextStyle};
 public class DrawnTheme extends Theme {
 	/// The drawings of the icons. A theme with others sets them in its constructor.
 	public SymbolSet symbols = OwnSymbols();
+	/// Where menus open. A button's menu is below it at the start with `OverChosen`.
+	public MenuPlace menuPlace = MenuPlace.BelowStart;
 
 	public DrawnTheme() {
 		super();
@@ -51,7 +57,8 @@ public class DrawnTheme extends Theme {
 			case Piece.ScrollThumb:
 				return Room(0.0, 2.0, width = 8.0);
 			case Piece.Divider:
-				return Room(1.0, self.room(Piece.Row, part).padding);
+				// Between the sections of a menu, `gap` is above and below it.
+				return part.place == Place.Popover ? Room(1.0, 0.0, gap = 4.0) : Room(1.0, self.room(Piece.Row, part).padding);
 			case Piece.Bar, Piece.Message:
 				return Room(44.0, 16.0);
 			case Piece.Sidebar:
@@ -168,7 +175,13 @@ public class DrawnTheme extends Theme {
 		return TextStyle.of(role);
 	}
 
-	/// How `icon` is drawn on `piece`.
+	/// The color of a label for `role`, such as a heading that is darker than the text below it, or null for that of the look that it lies on.
+	/// `piece` is the one that it stands on, as for `text`.
+	public Color? textColor(Piece piece, Font role, Part part) {
+		return null;
+	}
+
+	/// How `icon` is drawn on `piece`. Its color is `icon` of the look that it lies on.
 	public Glyph glyph(Piece piece, IconKind icon, Part part) {
 		return Glyph(icon, 16.0);
 	}

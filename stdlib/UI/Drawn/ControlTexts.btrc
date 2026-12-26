@@ -76,7 +76,7 @@ Vector<ControlText> textsOf(ViewTree tree, Handle<View> node, Appearance appeara
 			Rect beside = fromStart(besideSign(all, tree, node, appearance, Piece.Button, part), size.width, part);
 			return [ControlText(title.isEmpty ? tree.textOf(node) : title, beside, styleOf(appearance, Piece.Button, font, part, scale), TextAlign.Center)];
 		case ControlKind.TextField, ControlKind.SearchField:
-			Piece field = pieceAt(tree, node, 0, false);
+			Piece field = pieceAt(tree, node, 0);
 			f64 padding = appearance.room(field, part).padding;
 			string typed = tree.textOf(node);
 			Rect padded = Rect(padding, 0.0, Math.max(0.0, size.width - 2.0 * padding), size.height);
