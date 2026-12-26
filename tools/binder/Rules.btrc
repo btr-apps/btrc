@@ -103,7 +103,7 @@ string patternOf(string text) {
 	return made.toString();
 }
 
-private Vector<i64> numbersIn(string version) {
+Vector<i64> numbersIn(string version) {
 	Vector<i64> found = [];
 	bool isAfterDigit = false;
 	for (i64 at = 0; at < version.length; at += 1) {
@@ -117,7 +117,7 @@ private Vector<i64> numbersIn(string version) {
 	return found;
 }
 
-private bool isOlder(string version, string other) {
+bool isOlder(string version, string other) {
 	Vector<i64> left = numbersIn(version);
 	Vector<i64> right = numbersIn(other);
 	for (i64 at = 0; at < left.length && at < right.length; at += 1) {
@@ -143,12 +143,12 @@ class Rules {
 	Rules(JSONNode said) {
 		self.name = said["name"].text;
 		self.reader = said["reader"].text;
+		Vector<string> words = listOf(said["syntax"]["const_tok"]);
+		self.constWord = words.isEmpty ? "" : words[0];
+		self.system = said["system"]["name"].textOr("").isEmpty ? null : SystemVersions(Row(textsOf(said["system"])));
 		for each in said["syntax"].fields {
 			self.syntax[each.key] = listOf(each.value);
 		}
-		Vector<string> words = self.syntax["const_tok"] || [];
-		self.constWord = words.isEmpty ? "" : words[0];
-		self.system = said["system"].fields.isEmpty ? null : SystemVersions(Row(textsOf(said["system"])));
 		for each in said["types"].fields {
 			self.types[each.key] = Row(textsOf(each.value));
 		}

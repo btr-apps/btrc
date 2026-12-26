@@ -23,6 +23,13 @@ class Language {
 
 	Language(JSONNode said, Templates templates) {
 		self.templates = templates;
+		self.floats = setOf(said["floats"]);
+		self.scalars = setOf(said["scalars"]);
+		self.names = setOf(said["names"]);
+		self.pointer = templates.part("module", "rawPtr");
+		self.empty = templates.part("module", "rawVoid");
+		self.flag = templates.part("module", "rawBool");
+		self.byte = templates.part("module", "rawByte");
 		for each in said["ranges"].fields {
 			Whole? low = wholeIn(each.value.items[0].text);
 			Whole? high = wholeIn(each.value.items[1].text);
@@ -30,18 +37,11 @@ class Language {
 				self.ranges[each.key] = Range(low, high);
 			}
 		}
-		self.floats = setOf(said["floats"]);
-		self.scalars = setOf(said["scalars"]);
-		self.names = setOf(said["names"]);
 		for each in said["layouts"].fields {
 			self.layouts[each.key] = listOf(each.value);
 		}
 		self.views[templates.part("cb", "readViewName")] = "ro";
 		self.views[templates.part("cb", "writeViewName")] = "rw";
-		self.pointer = templates.part("module", "rawPtr");
-		self.empty = templates.part("module", "rawVoid");
-		self.flag = templates.part("module", "rawBool");
-		self.byte = templates.part("module", "rawByte");
 	}
 
 	string module(string part, Map<string, string> given = {}) {

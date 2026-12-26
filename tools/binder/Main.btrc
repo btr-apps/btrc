@@ -30,7 +30,7 @@ void main() {
 	answerRequests((Vector<MemoryRange<u8>> parts) => {
 		JSONNode said = JSON.read(string.fromBytes(parts[0]));
 		if (said["module"].exists) {
-			return [ModuleWriter(said).text().toBytes()];
+			throw Refusal(["the module of a binding: not written yet"]);
 		}
 		return said["names"].exists ? [namedTypes(said)] : declarations(said, parts.sliceFrom(1));
 	});

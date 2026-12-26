@@ -274,7 +274,7 @@ string ownershipOf(CFunction function, HandleClass handle, string said, Rules ru
 	return "borrowed";
 }
 
-private bool hasCommon(Vector<string> some, Vector<string> others) {
+bool hasCommon(Vector<string> some, Vector<string> others) {
 	for each in some {
 		if (others.contains(each)) {
 			return true;

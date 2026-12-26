@@ -3,10 +3,12 @@
 import Binder.{Bound, Handles, Language, Rows, Rules, Types, Unit, Words};
 
 /// What a wrapper calls its own variables, so no parameter can have such a name.
-const Vector<string> WRAPPER_NAMES = [
-	"raw_res", "res_out", "str_len", "str_buf", "str_out", "str_out_len", "str_out_buf", "str_out_tmp", "err_code", "raw_s", "raw_c", "recv_obj",
-	"cmd_sel", "e_prep",
-];
+Vector<string> wrapperNames() {
+	return [
+		"raw_res", "res_out", "str_len", "str_buf", "str_out", "str_out_len", "str_out_buf", "str_out_tmp", "err_code", "raw_s", "raw_c", "recv_obj",
+		"cmd_sel", "e_prep",
+	];
+}
 
 class Matcher {
 	const Types types;
@@ -31,7 +33,7 @@ class Matcher {
 		self.unit = types.unit;
 		self.handles = handles;
 		self.module = module;
-		self.reserved = types.language.names.unionWith(setFrom(WRAPPER_NAMES));
+		self.reserved = types.language.names.unionWith(setFrom(wrapperNames()));
 		self.lengthNames = types.rules.wordsOf("buffer_pair", "lenNames", isLower = true);
 		self.lengthTypes = types.rules.wordsOf("buffer_unnamed", "lenTypes");
 		self.outNames = types.rules.wordsOf("out_name", "names", isLower = true);

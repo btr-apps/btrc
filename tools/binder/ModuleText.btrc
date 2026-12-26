@@ -67,7 +67,7 @@ class ModuleWriter {
 		const Vector<string> declared = self.unit.declared;
 		if (self.rules.isC && declared.isEmpty) {
 			for each in self.module.headers {
-				if (!self.unit.objectiveC.has(placeOfHeader(each.name, each.isSystem))) {
+				if (!self.unit.isObjectiveC(each.name, each.isSystem)) {
 					string name = quotable(each.name, "header", each.isSystem ? "<>" : "");
 					self.headers.push(self.texts.fill("module", each.isSystem ? "sysHeader" : "localHeader", {"header": name}));
 				}

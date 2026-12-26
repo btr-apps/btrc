@@ -3,7 +3,7 @@
 import Binder.{Bound, Language, Rules, Words};
 
 /// A C type of a result that is memory, and the view that shows it, if that isn't a copy.
-private struct MemoryResult {
+struct MemoryResult {
 	const string cType;
 	const string view;
 
@@ -117,10 +117,10 @@ class Memory {
 	}
 }
 
-private Vector<BoundParameter> askedOf(BoundFunction function) {
+Vector<BoundParameter> askedOf(BoundFunction function) {
 	return function.parameters.filter((BoundParameter each) => !["out_scalar", "out_handle", "out_view", "out_array", "callback_fn"].contains(each.role));
 }
 
-private string typesOf(Vector<BoundParameter> parameters) {
+string typesOf(Vector<BoundParameter> parameters) {
 	return string.join(parameters.map((BoundParameter each) => each.type), "|");
 }

@@ -1,16 +1,16 @@
 //! Arguments: how each parameter of a function of the headers is passed. The manifest says it, or the header's own words, or else the
 //! convention by the type.
 
-import Binder.{Bound, Calls, Language, Matching, Memory, Names, Overrides, Rows, Rules, Types, Unit, Words};
+import Binder.{Bound, Calls, Handles, Language, Matching, Memory, Names, Overrides, Rows, Rules, Types, Unit, Words};
 import ToolRequests.Requests;
 
 /// The roles whose length is a parameter of its own, before the name of that parameter.
-private const Vector<string> WITH_LENGTH = ["buffer:", "nullable_buffer:", "text:", "inout_buffer:", "nullable_inout_buffer:"];
-private const Vector<string> TEXTS = ["text", "wide_text", "str_array"];
-private const Vector<string> OF_HANDLES = ["", "consumed", "nullable_consumed", "borrowed", "nonnull", "nullable"];
+bool hasLength(string role) {
+	return beginsWithOneOf(role, ["buffer:", "nullable_buffer:", "text:", "inout_buffer:", "nullable_inout_buffer:"]);
+}
 
 /// A parameter whose length C gets as another one.
-private struct Paired {
+struct Paired {
 	const string mode;
 	const i64 place;
 
@@ -145,7 +145,7 @@ class Arguments {
 		}
 		for (i64 at = 0; at < self.given.length; at += 1) {
 			string role = self.skipped.has(at) ? "" : self.roleAt(at, false);
-			if (!beginsWithOneOf(role, WITH_LENGTH)) {
+			if (!hasLength(role)) {
 				continue;
 			}
 			refuse(!self.given[at].type.count.isEmpty, () => f"buffer override conflicts with SAL count on '{self.nameAt(at)}' in '{self.key}'");
@@ -303,9 +303,9 @@ class Arguments {
 		}
 		HandleClass? inside = role.isEmpty && type.pointers == 0 ? self.matcher.match(f"{type.raw} *", type.tag) : null;
 		if (inside != null && inside.ownership == "allocated") { // the C compiler passes the structure itself
-			BoundParameter struct_ = self.ofHandle(name, type, inside, false);
-			struct_.check = "inside";
-			return struct_;
+			BoundParameter made = self.ofHandle(name, type, inside, false);
+			made.check = "inside";
+			return made;
 		}
 		bool isOutByName = role.isEmpty && type.direction.isEmpty && self.matcher.outNames.has(given.name.toLowerASCII());
 		BoundParameter? last = isOutByName ? self.outAt(at, type, "") : null;
@@ -348,7 +348,7 @@ class Arguments {
 	}
 
 	private BoundParameter handleAt(i64 at, TypeName type, string role, HandleClass handle) {
-		refuse(!OF_HANDLES.contains(role), () => f"incompatible override '{role}' on handle {self.what(at)}");
+		refuse(!["", "consumed", "nullable_consumed", "borrowed", "nonnull", "nullable"].contains(role), () => f"incompatible override '{role}' on handle {self.what(at)}");
 		bool isSaid = role == "consumed" || role == "nullable_consumed";
 		bool isConsumed = handle.release == self.function.name || isSaid || type.owner == "consumed" && role != "borrowed";
 		bool canEnd = handle.ownership == "unique" || handle.ownership == "rc" && !handle.retain.isEmpty;
@@ -409,11 +409,11 @@ class Arguments {
 	/// A number, an enum, a struct that is a value, or a pointer to such a struct that C only reads.
 	private BoundParameter? valueAt(i64 at, TypeName type, string role) {
 		bool isC = self.function.kind == "c_fn" || self.function.isMessage;
-		Row? struct_ = self.matcher.valueOf(type);
-		if (type.pointers == 1 && type.isConst && isC && struct_ != null && !self.matcher.isHandle(type.raw, type.tag)) {
+		Row? value = self.matcher.valueOf(type);
+		if (type.pointers == 1 && type.isConst && isC && value != null && !self.matcher.isHandle(type.raw, type.tag)) {
 			self.checkOne(at, type, role);
 			refuse(!role.isEmpty, () => f"incompatible override '{role}' on the pointer {self.what(at)}");
-			BoundParameter pointer = BoundParameter(self.names[at], "scalar", struct_["to"], struct_["to"], struct_["foreign"]);
+			BoundParameter pointer = BoundParameter(self.names[at], "scalar", value["to"], value["to"], value["foreign"]);
 			pointer.check = "const_ptr";
 			return pointer;
 		}
@@ -625,7 +625,7 @@ class Arguments {
 	/// A text, a text of 16-bit units, or a list of texts.
 	private BoundParameter? textAt(i64 at, TypeName type, string role) {
 		string kind = withoutStart(role, "nullable_");
-		if (!TEXTS.contains(kind)) {
+		if (!["text", "wide_text", "str_array"].contains(kind)) {
 			kind = role.isEmpty && self.matcher.hasRule("str_array", type, "inp") ? "str_array" : "";
 		}
 		if (kind.isEmpty) {
@@ -654,7 +654,7 @@ class Arguments {
 	}
 }
 
-private bool beginsWithOneOf(string text, Vector<string> starts) {
+bool beginsWithOneOf(string text, Vector<string> starts) {
 	for each in starts {
 		if (text.startsWith(each)) {
 			return true;

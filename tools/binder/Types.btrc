@@ -1,6 +1,6 @@
 //! Types: what the types of the headers stand for, through all the names that they have there, and which number each is in btrc.
 
-import Binder.{Language, Rows, Rules, Unit, Words};
+import Binder.{Language, Names, Rows, Rules, Unit, Words};
 
 /// The declarations that a name leads to, one after the other.
 struct Chain {

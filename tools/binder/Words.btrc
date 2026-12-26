@@ -4,7 +4,9 @@ import Binder.Names;
 import ToolRequests.Requests;
 
 /// What a name ends with in a wrapper beside a parameter's own: no other parameter can have such a name.
-const Vector<string> ENDINGS = ["raw", "buf", "bufs", "ptrs", "tmp", "out", "arr", "wrap", "len", "i", "jref", "h"];
+Vector<string> endings() {
+	return ["raw", "buf", "bufs", "ptrs", "tmp", "out", "arr", "wrap", "len", "i", "jref", "h"];
+}
 
 Set<string> setFrom(Vector<string> all) {
 	Set<string> made = Set<string>();
@@ -160,14 +162,14 @@ string parameterName(string raw, i64 at, Set<string> taken) {
 		name = f"{name}_{at}";
 	}
 	taken.add(name);
-	for ending in ENDINGS {
+	for ending in endings() {
 		taken.add(f"{name}_{ending}");
 	}
 	return name;
 }
 
-private bool hasEnding(string name, Set<string> taken) {
-	for ending in ENDINGS {
+bool hasEnding(string name, Set<string> taken) {
+	for ending in endings() {
 		if (taken.has(f"{name}_{ending}")) {
 			return true;
 		}
@@ -221,7 +223,7 @@ Vector<string> partsOf(string name) {
 	return found;
 }
 
-private bool isLowerOrDigit(u8 letter) {
+bool isLowerOrDigit(u8 letter) {
 	return letter >= 'a' && letter <= 'z' || isDigit(letter);
 }
 
@@ -308,7 +310,7 @@ string typeText(string type, string what) {
 	return text;
 }
 
-private bool isPlainType(string text) {
+bool isPlainType(string text) {
 	bool isInName = false;
 	bool isAtStart = true;
 	for (i64 at = 0; at < text.length; at += 1) {

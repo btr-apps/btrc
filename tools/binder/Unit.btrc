@@ -5,7 +5,7 @@ import Library.Core.Data.{JSON, JSONNode};
 import ToolRequests.Requests;
 
 /// Declarations by their names. Those of another reader are lines of JSON, and each is read when something first asks for it.
-class Table<T : class> {
+class Table<T> {
 	private const Map<string, T> known;
 	private const Map<string, string> lines;
 	private const Function<T(JSONNode)>? read;
@@ -57,6 +57,8 @@ class Unit {
 	bool hasOwn = false;
 	/// The headers of the manifest that the C file doesn't include, since they are Objective-C.
 	Set<string> objectiveC = Set<string>();
+	/// Where each header of the manifest is, a system's by its name in angle brackets.
+	Map<string, string> places = Map<string, string>();
 	/// A class's protocols, and its superclass at the end.
 	Map<string, Vector<string>> parents = Map<string, Vector<string>>();
 	Set<string> macros = Set<string>();
@@ -66,26 +68,20 @@ class Unit {
 	/// The declarations that a package's own file has.
 	Vector<string> declared = [];
 
-	Unit(Declarations found) {
-		self.functions = Table<CFunction>(found.functions);
-		self.types = Table<CType>(found.types);
-		self.tags = Table<CType>(found.tags);
-		self.constants = Table<Constant>(found.constants);
+	/// Those that this tool has read, and in `parts` the lines of another reader: for its functions, its types, its tags and its constants.
+	Unit(Declarations found, Vector<MemoryRange<u8>> parts = []) {
+		self.functions = Table<CFunction>(found.functions, linesOf(parts, 0), functionOf);
+		self.types = Table<CType>(found.types, linesOf(parts, 1), typeOf);
+		self.tags = Table<CType>(found.tags, linesOf(parts, 2), typeOf);
+		self.constants = Table<Constant>(found.constants, linesOf(parts, 3), constantOf);
 		self.sized = Table<Constant>(found.sized);
 		self.parents = found.parents;
 	}
 
-	/// The declarations of another reader: a part for its functions, its types, its tags and its constants.
-	static Unit read(Vector<MemoryRange<u8>> parts) {
-		return Unit(linesOf(parts, 0), linesOf(parts, 1), linesOf(parts, 2), linesOf(parts, 3));
-	}
-
-	private Unit(Map<string, string> functions, Map<string, string> types, Map<string, string> tags, Map<string, string> constants) {
-		self.functions = Table<CFunction>(Map<string, CFunction>(), functions, functionOf);
-		self.types = Table<CType>(Map<string, CType>(), types, typeOf);
-		self.tags = Table<CType>(Map<string, CType>(), tags, typeOf);
-		self.constants = Table<Constant>(Map<string, Constant>(), constants, constantOf);
-		self.sized = Table<Constant>(Map<string, Constant>());
+	/// Whether a header of the manifest is Objective-C, which the C file of the binding doesn't include.
+	bool isObjectiveC(string name, bool isSystem) {
+		string? place = self.places[isSystem ? f"<{name}>" : name];
+		return place != null && self.objectiveC.has(place);
 	}
 
 	/// Whether the C file of the binding has nothing from the header at `path`. Without headers nothing is known.
@@ -137,7 +133,7 @@ class Unit {
 	}
 }
 
-private Map<string, string> linesOf(Vector<MemoryRange<u8>> parts, i64 at) {
+Map<string, string> linesOf(Vector<MemoryRange<u8>> parts, i64 at) {
 	Map<string, string> made = Map<string, string>();
 	if (at < parts.length) {
 		for line in string.fromBytes(parts[at]).split("\n") {
@@ -150,16 +146,16 @@ private Map<string, string> linesOf(Vector<MemoryRange<u8>> parts, i64 at) {
 	return made;
 }
 
-private string? textOrNull(JSONNode said) {
+string? textOrNull(JSONNode said) {
 	string text = said.textOr("");
 	return text.isEmpty ? null : text;
 }
 
-private bool? flagOrNull(JSONNode said) {
+bool? flagOrNull(JSONNode said) {
 	return said.exists && !said.isNull ? said.boolean : null;
 }
 
-private TypeName nameOf(JSONNode said) {
+TypeName nameOf(JSONNode said) {
 	TypeName made = TypeName(said["raw"].text, said["base"].text);
 	made.pointers = said["pointers"].integerOr(0);
 	made.isConst = said["is_const"].booleanOr(false);
@@ -169,7 +165,7 @@ private TypeName nameOf(JSONNode said) {
 	return made;
 }
 
-private Vector<Parameter> parametersIn(JSONNode said) {
+Vector<Parameter> parametersIn(JSONNode said) {
 	Vector<Parameter> made = [];
 	if (said.exists) {
 		for each in said.items {
@@ -179,7 +175,7 @@ private Vector<Parameter> parametersIn(JSONNode said) {
 	return made;
 }
 
-private CFunction functionOf(JSONNode said) {
+CFunction functionOf(JSONNode said) {
 	CFunction made = CFunction(said["name"].text, nameOf(said["result"]), parametersIn(said["params"]), said["variadic"].booleanOr(false));
 	made.kind = said["kind"].textOr("c_fn");
 	made.owner = said["owner"].textOr("");
@@ -191,7 +187,7 @@ private CFunction functionOf(JSONNode said) {
 	return made;
 }
 
-private CTypeKind kindOf(string name) {
+CTypeKind kindOf(string name) {
 	switch (name) {
 		case "aggregate":
 			return CTypeKind.Struct;
@@ -206,7 +202,7 @@ private CTypeKind kindOf(string name) {
 	}
 }
 
-private CType typeOf(JSONNode said) {
+CType typeOf(JSONNode said) {
 	CType made = CType(said["name"].text, kindOf(said["kind"].text), textOrNull(said["header"]));
 	if (said["target"].exists && !said["target"].isNull) {
 		made.target = nameOf(said["target"]);
@@ -224,7 +220,7 @@ private CType typeOf(JSONNode said) {
 	return made;
 }
 
-private Constant constantOf(JSONNode said) {
+Constant constantOf(JSONNode said) {
 	Constant made = Constant(said["name"].text, textOrNull(said["header"]), null);
 	made.value = said["value"].text;
 	made.type = said["type_hint"].textOr("");

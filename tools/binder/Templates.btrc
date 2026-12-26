@@ -1,7 +1,7 @@
 //! Templates: the texts of btrc that the language's files give the binder (`surface` in spec/language/bindings.btrd), and what fills them.
 //! No file of this program has a line of the module that it writes: another language can write another one.
 
-import Binder.Names;
+import Binder.{Names, Words};
 import Library.Core.Data.JSONNode;
 import ToolRequests.Requests;
 
