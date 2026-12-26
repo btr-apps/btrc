@@ -81,7 +81,8 @@ public class Run {
 	///
 	/// An object that `work` changes, or reads while others could change it, is handed over through a `BlockingQueue`.
 	public static Run start<T>(@send Function<T()> work, @ui Function<void(T)> done) {
-		return Run.startWithProgress<T>((_progress) => work(), done);
+		Background<Kept<T>?> once = Background<Kept<T>?>(null);
+		return Run.keeping<T>(once, once.run(() => Kept<T>(work()), Run.taking<T>(done)));
 	}
 
 	/// The same for work that says how much of it is done. `progress` is for the window's progress bar, and `cancel` for its Cancel button:
@@ -111,12 +112,19 @@ public class Run {
 	/// ```
 	public static Run startWithProgress<T>(@send Function<T(Progress)> work, @ui Function<void(T)> done) {
 		Background<Kept<T>?> once = Background<Kept<T>?>(null);
-		Run run = once.runWithProgress((progress) => Kept<T>(work(progress)), (made) => {
+		return Run.keeping<T>(once, once.runWithProgress((progress) => Kept<T>(work(progress)), Run.taking<T>(done)));
+	}
+
+	private static @ui Function<void(Kept<T>?)> taking<T>(@ui Function<void(T)> done) {
+		return (Kept<T>? made) => {
 			if (made != null) {
 				done(made.value);
 			}
-		});
-		// So the run keeps it for as long as it needs it.
+		};
+	}
+
+	/// Lets `run` keep the `Background` that does its work for as long as it needs it.
+	private static Run keeping<T>(Background<Kept<T>?> once, Run run) {
 		run.whenDone((_ended) => {
 			once.cancel();
 		});
@@ -227,9 +235,11 @@ class BackgroundShare {
 	}
 }
 
+/// Work in one of two forms. `reporting` is called with `progress`.
 struct BackgroundWork<T> {
-	@send Function<T(Progress)> make;
-	Progress progress;
+	@send Function<T()>? plain = null;
+	@send Function<T(Progress)>? reporting = null;
+	Progress? progress = null;
 }
 
 /// What came of the work: a value, or an error. Neither if there's only a new share that is done.
@@ -273,7 +283,14 @@ public class Background<T> {
 			Kept<T>? made = null;
 			string error = "";
 			try {
-				made = Kept<T>(work.make(work.progress));
+				@send Function<T()>? plain = work.plain;
+				@send Function<T(Progress)>? reporting = work.reporting;
+				Progress? progress = work.progress;
+				if (plain != null) {
+					made = Kept<T>(plain());
+				} else if (reporting != null && progress != null) {
+					made = Kept<T>(reporting(progress));
+				}
 			} catch (IError failed) {
 				error = failed.message();
 				error = error == "" ? "the work failed" : error;
@@ -330,12 +347,16 @@ public class Background<T> {
 	/// one has to call `MainThread.waitForValues`, also for work whose value it doesn't need. `main` doesn't wait for work when
 	/// it returns. If nothing has ever looked, the program says on the standard error how much of its work never ran.
 	public Run run(@send Function<T()> work, @ui Function<void(T)>? done = null) {
-		return self.runWithProgress((_progress) => work(), done);
+		return self.begin(BackgroundWork<T>(plain = work), done);
 	}
 
 	/// The same for work that says how much of it is done, for `progress`: see `Run.startWithProgress`. It ends at its next `report` when it's
 	/// canceled, or when newer work replaces it.
 	public Run runWithProgress(@send Function<T(Progress)> work, @ui Function<void(T)>? done = null) {
+		return self.begin(BackgroundWork<T>(reporting = work), done);
+	}
+
+	private Run begin(BackgroundWork<T> work, @ui Function<void(T)>? done) {
 		Run? before = self.current;
 		Run run = Run(() => {
 			@weak(self)?.takeBack();
@@ -345,16 +366,17 @@ public class Background<T> {
 		self.current = run;
 		self.newest.value = run;
 		self.done = done;
-		BackgroundShare news = BackgroundShare();
-		MainSender<BackgroundResult<T>> sender = self.results.sender;
-		Progress progress = Progress((share) => {
-			if (news.put(share)) {
-				sender.send(BackgroundResult<T>(generation, null, ""));
-			}
-		});
-		self.news = news;
-		self.working = progress;
-		self.job = self.jobs.add(BackgroundWork<T>(work, progress), scoreOf(self.priority, 0), 0, generation);
+		if (work.reporting != null) {
+			BackgroundShare news = BackgroundShare();
+			MainSender<BackgroundResult<T>> sender = self.results.sender;
+			self.news = news;
+			self.working = Progress((share) => {
+				if (news.put(share)) {
+					sender.send(BackgroundResult<T>(generation, null, ""));
+				}
+			});
+		}
+		self.job = self.jobs.add(BackgroundWork<T>(work.plain, work.reporting, self.working), scoreOf(self.priority, 0), 0, generation);
 		if (self.job.isNone) {
 			self.take(BackgroundResult<T>(generation, null, "there is no room for more work in the background"));
 		} else {
