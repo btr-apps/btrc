@@ -21,11 +21,6 @@ const u64 CLOSED_LIST = 0xFFFFFFFFFFFFFFFF;
 const u64 LARGE_STEP = 1000;
 const u64 SMALL_STEP = 100;
 
-/// Hands a message to the control itself.
-i64 passToControl(HWND control, u32 message, u64 first, i64 second) {
-	return DefSubclassProc(control, message, first, second);
-}
-
 struct ColoredBrush {
 	const u32 color;
 	const Win32Brush brush;
@@ -39,11 +34,14 @@ class Win32Controls {
 	private const Win32ControlCanvas canvas;
 	private const ControlFonts fonts;
 	private const Vector<ColoredBrush> brushes = [];
+	/// The open lists of the pickers, by their numbers.
+	private const Map<u64, HWND> lists = {};
 	private const Win32Palette colors;
 	/// Whether a control hears from here what it is now, which it then tells as if a person had done it.
 	bool isTelling { get; private set; } = false;
 	/// Windows tells once that the pointer has left a window, if it was asked.
 	private u64 asked = 0;
+	private const PAINTSTRUCT painting = PAINTSTRUCT();
 
 	Win32Controls(Win32Program program, Win32TextMeasurer texts, Win32Palette colors) {
 		self.program = program;
@@ -66,6 +64,14 @@ class Win32Controls {
 			SendMessageW(made, TBM_SETRANGEMAX, 0, SLIDER_STEPS);
 			SendMessageW(made, TBM_SETLINESIZE, 0, i64(SMALL_STEP));
 			SendMessageW(made, TBM_SETPAGESIZE, 0, i64(LARGE_STEP));
+		}
+		if (kind == ControlKind.Picker) {
+			HWND? list = self.listOf(made);
+			if (list != null) {
+				self.lists[list.rawAddress()] = list;
+				self.program.watch(list, owner, slot, true);
+				setWindowNumber(list, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUNDSMALL);
+			}
 		}
 		self.dress(made, kind);
 		return made;
@@ -206,17 +212,58 @@ class Win32Controls {
 
 	/// Draws `control` into the device context that Windows has for it.
 	void paint(ViewTree tree, Handle<View> node, HWND control, PixelPlace place, f64 scale, Color ground, ControlState state) {
-		PAINTSTRUCT about = PAINTSTRUCT();
-		HDC context = BeginPaint(control, about);
+		self.paintWith(control, place.width, place.height, scale, (painter, area) => {
+			self.look.draw(painter, tree, node, area, ground, state);
+		});
+	}
+
+	private void paintWith(HWND window, i32 width, i32 height, f64 scale, @ui Function<void(Win32Painter, Rect)> draw) {
+		HDC context = BeginPaint(window, self.painting);
 		try {
-			Win32Painter painter = self.canvas.begin(context.rawAddress(), place.width, place.height, scale);
+			Win32Painter painter = self.canvas.begin(context.rawAddress(), width, height, scale);
 			try {
-				self.look.draw(painter, tree, node, Rect(0.0, 0.0, f64(place.width) / scale, f64(place.height) / scale), ground, state);
+				draw(painter, Rect(0.0, 0.0, f64(width) / scale, f64(height) / scale));
 			} finally {
 				self.canvas.end();
 			}
 		} finally {
-			EndPaint(control, about);
+			EndPaint(window, self.painting);
+		}
+	}
+
+	/// The open list of a picker. Windows makes it with the picker.
+	HWND? listOf(HWND control) {
+		COMBOBOXINFO about = COMBOBOXINFO();
+		return GetComboBoxInfo(control, about) != 0 ? about.hwndList : null;
+	}
+
+	/// Handles a message for the open list of a picker, which is drawn here as the one of Windows 11.
+	i64? answerList(ViewTree tree, Handle<View> node, u64 number, u32 message, u64 first, i64 second, f64 scale) {
+		HWND? control = self.lists[number];
+		if (control == null) {
+			return null;
+		}
+		switch (message) {
+			case WM_ERASEBKGND:
+				return 1;
+			case WM_PAINT:
+				RECT size = GetClientRect(control);
+				i64 top = passToControl(number, LB_GETTOPINDEX, 0, 0);
+				i64 chosen = passToControl(number, LB_GETCURSEL, 0, 0);
+				f64 row = f64(passToControl(number, LB_GETITEMHEIGHT, 0, 0)) / scale;
+				self.paintWith(control, size.right, size.bottom, scale, (painter, area) => {
+					self.look.list(painter, tree, node, area, top, chosen, row);
+				});
+				return 0;
+			case WM_MOUSEMOVE, WM_KEYDOWN, WM_VSCROLL, WM_MOUSEWHEEL, LB_SETCURSEL, LB_SETTOPINDEX:
+				// The list would draw the row that it changes at once, as Windows 95 did.
+				passToControl(number, WM_SETREDRAW, 0, 0);
+				i64 answer = passToControl(number, message, first, second);
+				passToControl(number, WM_SETREDRAW, 1, 0);
+				InvalidateRect(control, 0);
+				return answer;
+			default:
+				return null;
 		}
 	}
 

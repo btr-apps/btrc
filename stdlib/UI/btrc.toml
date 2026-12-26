@@ -468,8 +468,8 @@ symbols = [
 	"DwmSetWindowAttribute", "DwmExtendFrameIntoClientArea", "DwmFlush", "DwmGetCompositionTimingInfo", "SetWindowTheme", "MonitorFromWindow",
 	"GetMonitorInfoW", "EnumDisplaySettingsW", "SystemParametersInfoW", "GetKeyState", "MapVirtualKeyW", "SetCapture", "ReleaseCapture", "GetCapture",
 	"GetDoubleClickTime", "GetCursorPos", "arrowCursor", "SetCursor", "SetScrollInfo", "GetScrollInfo", "ShowScrollBar", "GetPointerType",
-	"GetPointerInfo", "TrackMouseEvent", "RECT", "POINT", "MSG", "PAINTSTRUCT", "WNDCLASSEXW", "ACTCTXW", "BITMAPINFO", "MARGINS", "MONITORINFO",
-	"MONITORINFOEXW", "DEVMODEW", "SCROLLINFO", "DWM_TIMING_INFO", "POINTER_INFO", "TRACKMOUSEEVENT",
+	"GetPointerInfo", "TrackMouseEvent", "GetComboBoxInfo", "RECT", "POINT", "MSG", "PAINTSTRUCT", "WNDCLASSEXW", "ACTCTXW", "BITMAPINFO", "MARGINS",
+	"MONITORINFO", "MONITORINFOEXW", "DEVMODEW", "SCROLLINFO", "DWM_TIMING_INFO", "POINTER_INFO", "TRACKMOUSEEVENT", "COMBOBOXINFO",
 ]
 
 [native.bindings.resources]
@@ -516,6 +516,8 @@ GetWindowRect = { parameters = { arg1 = "out" } }
 ClientToScreen = { parameters = { arg1 = "raw_buffer" } }
 ScreenToClient = { parameters = { arg1 = "raw_buffer" } }
 AdjustWindowRectExForDpi = { parameters = { arg0 = "raw_buffer" } }
+DefWindowProcW = { parameters = { arg0 = "as:u64" } }
+GetComboBoxInfo = { status = "none", parameters = { arg1 = "handle:COMBOBOXINFO" } }
 SetWindowTextW = { status = "none", parameters = { arg1 = "wide_text" } }
 GetWindowTextW = { status = "none", parameters = { arg1 = "buffer:arg2" } }
 GetWindowTextLengthW = { status = "none" }
@@ -631,6 +633,7 @@ dwSize = "size"
 
 [native.bindings.overrides]
 InitCommonControlsEx = { status = "none", parameters = { arg0 = "handle:INITCOMMONCONTROLSEX" } }
+DefSubclassProc = { blocking = "", parameters = { arg0 = "as:u64" } }
 
 # Windows calls it on the thread of the window with each message for one of the program's windows.
 [[native.bindings.callbacks]]
@@ -640,7 +643,7 @@ contextless = true
 c-result = "LRESULT"
 result = "i64"
 params = [
-	{ name = "window", c-type = "HWND", role = "handle", handle = "HWND" },
+	{ name = "window", c-type = "HWND", type = "u64" },
 	{ name = "message", c-type = "UINT", type = "u32" },
 	{ name = "first", c-type = "WPARAM", type = "u64" },
 	{ name = "second", c-type = "LPARAM", type = "i64" },
@@ -658,7 +661,7 @@ contextless = true
 c-result = "LRESULT"
 result = "i64"
 params = [
-	{ name = "window", c-type = "HWND", role = "handle", handle = "HWND" },
+	{ name = "window", c-type = "HWND", type = "u64" },
 	{ name = "message", c-type = "UINT", type = "u32" },
 	{ name = "first", c-type = "WPARAM", type = "u64" },
 	{ name = "second", c-type = "LPARAM", type = "i64" },

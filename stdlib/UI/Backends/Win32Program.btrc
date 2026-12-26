@@ -25,9 +25,9 @@ const i64 FIRST_ROOM = 65536;
 const i64 TAB_ITEM_LENGTH = 40;
 const i64 TAB_ITEM_TEXT = 16;
 
-/// What a window does with a message: its own window, the message, its two values, and the place of the window among those of the same
+/// What a window does with a message: the number of the window, the message, its two values, and the place of the window among those of the same
 /// owner. Null leaves the message to Windows.
-alias WindowHandler = @ui Function<i64?(HWND, u32, u64, i64, i64)>;
+alias WindowHandler = @ui Function<i64?(u64, u32, u64, i64, i64)>;
 
 /// Memory with an address that messages can name. It lasts as long as the program, and the next text takes the place of the last.
 class MessageRoom {
@@ -94,7 +94,7 @@ class Win32Program {
 		plain.style = 0;
 		RegisterClassExW(plain);
 		self.messages = Win32Messages((window, message, first, second, isControl, own) => {
-			return window == null ? 0 : @weak(self)?.take(window, message, first, second, isControl != 0, own) || 0;
+			return @weak(self)?.take(window, message, first, second, isControl != 0, own) || 0;
 		});
 	}
 
@@ -128,7 +128,7 @@ class Win32Program {
 	}
 
 	/// Handles one message. Windows can't take an error.
-	@noThrow private i64 take(HWND window, u32 message, u64 first, i64 second, bool isControl, u64 own) {
+	@noThrow private i64 take(u64 window, u32 message, u64 first, i64 second, bool isControl, u64 own) {
 		try {
 			i64 owner = i64(own >> 32) - 1;
 			WindowHandler? handler = owner >= 0 && owner < self.handlers.length ? self.handlers[owner] : null;
@@ -140,7 +140,7 @@ class Win32Program {
 			self.keep(error);
 		}
 		try {
-			return isControl || message == WM_NCDESTROY ? DefSubclassProc(window, message, first, second) : DefWindowProcW(window, message, first, second);
+			return isControl || message == WM_NCDESTROY ? passToControl(window, message, first, second) : passToWindow(window, message, first, second);
 		} catch (IError error) {
 			self.keep(error);
 			return 0;
@@ -211,6 +211,16 @@ class Win32Program {
 			throw error;
 		}
 	}
+}
+
+/// Hands a message to the control itself, whose window has the number `window`.
+i64 passToControl(u64 window, u32 message, u64 first, i64 second) {
+	return DefSubclassProc(window, message, first, second);
+}
+
+/// Does with a message what every window does.
+i64 passToWindow(u64 window, u32 message, u64 first, i64 second) {
+	return DefWindowProcW(window, message, first, second);
 }
 
 /// The text of a window: its title, or what a field or a button shows.

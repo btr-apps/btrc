@@ -25,6 +25,10 @@ const f64 KNOB = 6.0;
 /// The radius of a slider's thumb, and how high its track is.
 const f64 THUMB = 10.0;
 const f64 TRACK = 4.0;
+/// The mark beside the chosen row of an open list, and how far its texts are moved in.
+const f64 MARK_WIDTH = 3.0;
+const f64 MARK_HEIGHT = 16.0;
+const f64 LIST_INSET = 14.0;
 const u64 DOWN_ARROW = 0xE70D;
 
 /// `top` over `below`, with so much of its color.
@@ -149,6 +153,26 @@ class Win32ControlLook {
 			painter.text(text, Point(area.x + ICON_GAP + 2.0, area.y + (area.height - text.font.lineHeight) * 0.5), ink, opacity);
 		}
 		painter.text(self.arrow, Point(area.right - ICON_GAP - CHEVRON, area.y + (area.height - self.arrow.font.lineHeight) * 0.5), self.colors.of(Ink.TextSecondary), opacity);
+	}
+
+	/// The open list of a picker: `area` begins with the row `top`, and `chosen` is the one under the pointer.
+	void list(Win32Painter painter, ViewTree tree, Handle<View> node, Rect area, i64 top, i64 chosen, f64 row) {
+		Color ground = self.colors.of(Ink.Elevated);
+		Color ink = self.colors.of(Ink.TextPrimary);
+		painter.clear(ground);
+		Vector<string> options = tree.optionsOf(node);
+		SystemFont font = self.fonts.of(tree.fontOf(node));
+		f64 y = area.y;
+		for (i64 i = Math.max(0, top); i < options.length && y < area.bottom; i += 1) {
+			if (i == chosen) {
+				painter.fill(Rect(area.x + 4.0, y + 2.0, area.width - 8.0, row - 4.0), CONTROL_RADIUS, mixed(ink, 0.09, ground));
+				painter.fill(Rect(area.x + 4.0, y + (row - MARK_HEIGHT) * 0.5, MARK_WIDTH, MARK_HEIGHT), MARK_WIDTH * 0.5, self.colors.of(Ink.Accent));
+			}
+			SetText text = SetText(self.fonts.factory, options[i], font);
+			text.fit(Math.max(1.0, area.width - 2.0 * LIST_INSET), font.lineHeight, 1);
+			painter.text(text, Point(area.x + LIST_INSET, y + (row - font.lineHeight) * 0.5), ink);
+			y += row;
+		}
 	}
 
 	private void segments(Win32Painter painter, ViewTree tree, Handle<View> node, Rect area, ControlState state, f64 opacity) {

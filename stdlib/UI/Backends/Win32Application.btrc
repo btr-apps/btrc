@@ -26,6 +26,8 @@ class Win32Application implements IUIApplication {
 	/// its own.
 	private HWND? bell = null;
 	private u64 made = 0;
+	/// The message that is handled now.
+	private const MSG next = MSG();
 
 	Win32Application() {}
 
@@ -34,7 +36,7 @@ class Win32Application implements IUIApplication {
 
 	public void run(Function<void()> open, Function<void()> end) {
 		Win32Calls calls = Win32Calls((window, message, first, second, _id, _own) => {
-			return window == null ? 0 : @weak(self)?.takeCall(window, message, first, second) || 0;
+			return @weak(self)?.takeCall(window, message, first, second) || 0;
 		});
 		try {
 			Win32Program program = Win32Program();
@@ -73,20 +75,20 @@ class Win32Application implements IUIApplication {
 	}
 
 	/// Handles what other threads have posted: that a refresh of a display has come, or that they have values for this one.
-	@noThrow private i64 takeCall(HWND window, u32 message, u64 first, i64 second) {
+	@noThrow private i64 takeCall(u64 window, u32 message, u64 first, i64 second) {
 		try {
 			switch (message) {
 				case WM_APP_FRAME:
 					self.showFrame(first);
 					return 0;
 				case WM_APP_WAKE:
-					self.takeValues(window);
+					self.takeValues();
 					return 0;
 				case WM_SETTINGCHANGE, WM_SYSCOLORCHANGE, WM_DWMCOLORIZATIONCOLORCHANGED:
 					self.takeChoices();
-					return DefSubclassProc(window, message, first, second);
+					return passToControl(window, message, first, second);
 				default:
-					return DefSubclassProc(window, message, first, second);
+					return passToControl(window, message, first, second);
 			}
 		} catch (IError error) {
 			self.program?.keep(error);
@@ -117,12 +119,13 @@ class Win32Application implements IUIApplication {
 		}
 	}
 
-	private void takeValues(HWND window) {
+	private void takeValues() {
 		for place in self.places {
 			UISession? session = place.backend.session;
 			if (session != null && !session.isClosed) {
-				if (!session.takeValues()) {
-					PostMessageW(window, WM_APP_WAKE, 0, 0);
+				HWND? bell = self.bell;
+				if (!session.takeValues() && bell != null) {
+					PostMessageW(bell, WM_APP_WAKE, 0, 0);
 				}
 				return;
 			}
@@ -132,7 +135,7 @@ class Win32Application implements IUIApplication {
 	/// Sleeps until messages come, and handles all that are there.
 	private void handleNext(Win32Program program) {
 		MsgWaitForMultipleObjectsEx(0, WITHOUT_END, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
-		MSG next = MSG();
+		MSG next = self.next;
 		while (PeekMessageW(next, 0, 0, PM_REMOVE) != 0) {
 			if (!self.takeInput(next)) {
 				TranslateMessage(next);
@@ -144,12 +147,12 @@ class Win32Application implements IUIApplication {
 
 	/// Gives a key, a press or a turn of the wheel to the window that it is for before Windows does. True if Windows shouldn't get it.
 	private bool takeInput(MSG next) {
-		HWND? window = next.hwnd;
 		u32 message = next.message;
 		bool isKey = message == WM_KEYDOWN || message == WM_SYSKEYDOWN;
 		bool isWheel = message == WM_MOUSEWHEEL || message == WM_MOUSEHWHEEL;
 		bool isPress = message == WM_LBUTTONDOWN || message == WM_LBUTTONDBLCLK;
-		if (window == null || !isKey && !isWheel && !isPress) {
+		HWND? window = isKey || isWheel || isPress ? next.hwnd : null;
+		if (window == null) {
 			return false;
 		}
 		for place in self.places {

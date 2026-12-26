@@ -46,7 +46,7 @@ class Win32Surface {
 			D2D1_HWND_RENDER_TARGET_PROPERTIES at = D2D1_HWND_RENDER_TARGET_PROPERTIES();
 			at.hwnd = self.window;
 			at.pixelSize = wanted;
-			at.presentOptions = D2D1_PRESENT_OPTIONS_IMMEDIATELY;
+			at.presentOptions = D2D1_PRESENT_OPTIONS_IMMEDIATELY | D2D1_PRESENT_OPTIONS_RETAIN_CONTENTS;
 			known = Win32Painter(self.targetFor(how, at));
 			self.painter = known;
 		} else if (wanted.width != self.size.width || wanted.height != self.size.height) {
@@ -90,8 +90,9 @@ class Win32Area {
 	/// Where it is in the window, in points.
 	Rect rect = Rect();
 	bool isShown = false;
-	/// Whether something in it has changed since it was drawn.
-	bool isDirty = true;
+	/// The part of it that has changed since it was drawn, in points of the window. Nothing has for an empty one.
+	Rect changed { get; private set; } = Rect();
+	private bool isAllChanged = true;
 	/// Draws in it, while a picture is made.
 	Win32Painter? painter = null;
 	/// Moves of its controls that Windows does at once.
@@ -104,19 +105,38 @@ class Win32Area {
 		self.surface = Win32Surface(window, factory);
 	}
 
-	/// Begins its picture.
+	bool isDirty { get => self.isAllChanged || !self.changed.isEmpty; }
+
+	/// Has `part` drawn again with the next picture.
+	@realtime void mark(Rect part) {
+		self.changed = self.changed.unionWith(part);
+	}
+
+	@realtime void markAll() {
+		self.isAllChanged = true;
+	}
+
+	/// Begins its picture, in which only what has changed is drawn.
 	void begin(f64 scale, Color ground) {
 		PixelPlace size = PixelPlace.of(self.rect, self.rect.origin, scale);
 		Win32Painter painter = self.surface.begin(u32(size.width), u32(size.height), self.rect.origin, scale);
+		// A curve and a letter can reach a pixel beyond the place of their view.
+		Rect part = self.changed;
+		self.changed = self.isAllChanged ? self.rect : Rect(Math.floor(part.x - 1.0), Math.floor(part.y - 1.0), Math.ceil(part.width + 3.0), Math.ceil(part.height + 3.0));
+		self.isAllChanged = false;
+		painter.clip(self.changed);
 		painter.clear(ground);
 		self.painter = painter;
 	}
 
 	/// Shows its picture, unless the graphics card is gone. Then it stays to be drawn.
 	void end() {
-		if (self.painter != null) {
+		Win32Painter? painter = self.painter;
+		if (painter != null) {
 			self.painter = null;
-			self.isDirty = !self.surface.end();
+			self.changed = Rect();
+			painter.unclip();
+			self.isAllChanged = !self.surface.end();
 		}
 	}
 

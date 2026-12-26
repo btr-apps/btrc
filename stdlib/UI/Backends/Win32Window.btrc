@@ -91,7 +91,7 @@ public class Win32Window {
 		return made;
 	}
 
-	private i64? take(HWND window, u32 message, u64 first, i64 second, i64 place) {
+	private i64? take(u64 window, u32 message, u64 first, i64 second, i64 place) {
 		WindowHandler? follower = self.follower;
 		i64? answer = follower != null && !self.isClosed ? follower(window, message, first, second, place) : null;
 		if (answer != null) {

@@ -148,6 +148,7 @@ class Win32Painter {
 
 	const D2DTarget target;
 	private const D2DBrush brush;
+	private const D2D_MATRIX_3X2_F moved = D2D_MATRIX_3X2_F();
 	/// What pictures that were made for this target know it by.
 	const i64 number;
 	/// How many pixels a point has.
@@ -169,7 +170,7 @@ class Win32Painter {
 	}
 
 	private void moveTo(Point origin) {
-		D2D_MATRIX_3X2_F moved = D2D_MATRIX_3X2_F();
+		D2D_MATRIX_3X2_F moved = self.moved;
 		moved.m11 = 1.0;
 		moved.m22 = 1.0;
 		moved.dx = f32(-origin.x);
@@ -328,6 +329,7 @@ class Win32Painter {
 class Win32ControlCanvas {
 	private const ID2D1Factory factory;
 	private Win32Painter? painter = null;
+	private MemoryRange<RECT> area = MemoryRange.allocate<RECT>(1);
 
 	Win32ControlCanvas(ID2D1Factory factory) {
 		self.factory = factory;
@@ -336,9 +338,8 @@ class Win32ControlCanvas {
 	/// Begins to draw a control of `width` by `height` pixels into `context`.
 	Win32Painter begin(u64 context, i32 width, i32 height, f64 scale) {
 		Win32Painter painter = self.painter || self.open();
-		MemoryRange<RECT> area = MemoryRange.allocate<RECT>(1);
-		area[0] = RECT(0, 0, width, height);
-		ID2D1DCRenderTarget_BindDC(painter.target, context, area);
+		self.area[0] = RECT(0, 0, width, height);
+		ID2D1DCRenderTarget_BindDC(painter.target, context, self.area);
 		painter.begin(Point(0.0, 0.0), scale);
 		return painter;
 	}
