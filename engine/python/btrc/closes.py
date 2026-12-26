@@ -87,7 +87,8 @@ class ClosesFlow:
                 self.refuse(word, f"'{loc.text}' is closed{tail}: only a function with '{self.tag}' can leave it so")
             if st in UNCLOSED and not stays:
                 verb = "may not be" if st == MAYBE or tail.startswith(" if") else "must be"
-                self.refuse(word, f"'{loc.text}' {verb} closed{tail}")
+                given = f": what keeps it says '{self.tag}' on that parameter" * bool(self.checker.table.own["types"])
+                self.refuse(word, f"'{loc.text}' {verb} closed{tail}{given}")
 
     def check_alive(self, env: dict[Local, int], loc: Local | None, word: Word) -> None:
         if (st := env.get(loc)) in (CLOSED, MAYBE):
