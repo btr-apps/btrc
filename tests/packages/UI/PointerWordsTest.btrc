@@ -90,7 +90,7 @@ Point on(UISession session, View view, f64 x, f64 y) {
 		i64 after = points + stroke.points.length;
 		if (after != before) {
 			points = after;
-			own?.commands.record(() => { points = before; }, () => { points = after; });
+			own.commands?.record(() => { points = before; }, () => { points = after; });
 		}
 	}, step = draw);
 	UISession session = windowOf(pad);

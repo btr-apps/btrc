@@ -26,7 +26,7 @@ class StrokeInput {
 
 	/// Begins a stroke when `node` takes one, and returns whether it does.
 	bool begin(Handle<View> node, Pointer pointer) {
-		if (self.host.handlers[node]?.stroke == null) {
+		if (self.host.handlers[node].stroke == null) {
 			return false;
 		}
 		self.node = node;

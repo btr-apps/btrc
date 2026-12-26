@@ -44,7 +44,7 @@ class AppKitDrags {
 	/// The session of the window, while there is one.
 	private UISession? open {
 		get {
-			UISession? session = self.backend?.session;
+			UISession? session = self.backend.session;
 			return session != null && !session.isClosed ? session : null;
 		}
 	}
@@ -62,7 +62,7 @@ class AppKitDrags {
 	@noThrow u64 over(NSDraggingInfo drag) {
 		try {
 			UISession? session = self.open;
-			AppKitWindow? window = self.backend?.hostWindow;
+			AppKitWindow? window = self.backend.hostWindow;
 			if (session == null || window == null) {
 				return 0;
 			}
@@ -89,7 +89,7 @@ class AppKitDrags {
 	@noThrow void leave() {
 		self.number = -1;
 		try {
-			self.open?.drops.leave();
+			self.open.drops?.leave();
 		} catch (IError ignored) {}
 	}
 
@@ -102,7 +102,7 @@ class AppKitDrags {
 		self.number = -1;
 		try {
 			UISession? session = self.open;
-			AppKitWindow? window = self.backend?.hostWindow;
+			AppKitWindow? window = self.backend.hostWindow;
 			if (session == null || window == null) {
 				return false;
 			}
@@ -121,7 +121,7 @@ class AppKitDrags {
 				paths.push(file != null ? appKitText(NSURL_path(file)) : "");
 			}
 			answerPaths(paths, true, (found) => {
-				UISession? open = @weak(self)?.open;
+				UISession? open = @weak(self).open;
 				if (open != null) {
 					open.drops.drop(at, Content.ofFiles(found), held);
 				}
@@ -154,7 +154,7 @@ class AppKitDrags {
 		UIDragSource source = UIDragSource((_drag, place) => {
 			return place == WITHIN_APP ? DRAG_COPY | DRAG_MOVE : isForOthers ? DRAG_COPY : 0;
 		}, (_drag, _at, _done) => {
-			UISession? open = @weak(self)?.open;
+			UISession? open = @weak(self).open;
 			if (open != null) {
 				open.drops.end();
 			}

@@ -33,7 +33,7 @@ public Handle<View> takerAt(ControlHost host, Point at, PointerUse use) {
 /// In which directions a drag that `node` takes goes. For a finger that goes the other way `PointerMove` returns false once: the session has given
 /// the drag up, and the system scrolls what the view is in.
 public Axis dragAxisOf(ControlHost host, Handle<View> node) {
-	return host.handlers[node]?.along || Axis.Both;
+	return host.handlers[node].along || Axis.Both;
 }
 
 Handle<View> takerFrom(ControlHost host, Handle<View> target, PointerUse use) {

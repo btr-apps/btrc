@@ -18,7 +18,7 @@ string found(UISession session, Commands commands) {
 	labels.sortBy((a, b) => a.frame.y < b.frame.y ? -1 : a.frame.y > b.frame.y ? 1 : 0);
 	return string.join(labels.map<string>((label) => {
 		UIInspectNode? row = session.inspectNode(label.parentHandle);
-		Color? ground = row?.background;
+		Color? ground = row.background;
 		return f"{label.text}{ground != null && ground.a > 0 ? "*" : ""}";
 	}), ", ");
 }

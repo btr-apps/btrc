@@ -297,7 +297,7 @@ public class Commands implements IUndoLog {
 		if (!found.canRun()) {
 			return false;
 		}
-		FilesType? files = found.types?.files;
+		FilesType? files = found.types.files;
 		if (files != null) {
 			self.askThenGive(found.command, files);
 			return true;
