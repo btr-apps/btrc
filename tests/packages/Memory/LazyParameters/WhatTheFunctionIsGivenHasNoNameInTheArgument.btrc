@@ -1,4 +1,4 @@
-//! Moved from test_lazy.LazyParameters.
+//! Tests for `@lazy` parameters: an argument that the function reads whenever it calls the parameter.
 
 import Library.Testing.Test;
 

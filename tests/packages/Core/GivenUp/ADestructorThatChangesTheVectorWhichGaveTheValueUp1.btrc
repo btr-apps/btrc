@@ -1,4 +1,4 @@
-//! Moved from test_core_containers.GivenUp.
+//! The destructor of what a method gives up runs when the container is whole, and not halfway through the method.
 
 import Library.Testing.Test;
 

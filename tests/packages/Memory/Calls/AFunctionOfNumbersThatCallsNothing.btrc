@@ -1,4 +1,4 @@
-//! Moved from test_changes.Calls.
+//! Code of the program's that runs at a place that doesn't name it, and changes there what a proof rests on.
 
 import Library.Testing.Test;
 
@@ -46,6 +46,7 @@ class Bits { public static i64 low(i64 a) { return a & 7; } }
     return h.list[3];
 }
 
+/// It needs no restriction of its own. `read` is @noThrow, so it is an error if its index is checked.
 @test void aFunctionOfNumbersThatCallsNothing() {
 	Test.prints(["4"]);
 	Holder h = Holder();

@@ -1,4 +1,4 @@
-//! Moved from test_array_elements.Elements.
+//! A change to a part of an element: a field of it, or a call of its @mut method.
 
 import Library.Testing.Test;
 
@@ -64,6 +64,8 @@ T after<T>(Held held, T value) {
 	return value;
 }
 
+/// It clears or replaces the list where the new value or the method ends its object. Where a function value is made,
+/// nothing else runs.
 @test void aDestructorCanRunWhileAnElementChanges1() {
 	Test.prints(["1 0", ""]);
 	Vector<string> said = [];
@@ -154,6 +156,7 @@ class Bank {
 
 void tell(string what, IndexError error) { Console.print(f"{what} {error.index}"); }
 
+/// And each element of a list or an array that can be that structure. All else that is known goes on.
 @test void aMethodThatCallsNothingChangesItsOwnStructure() {
 	Test.prints(["same 101", "10", "own 100", "3 303", "10 6"]);
 	Vector<Voice> all = [Voice(1)];
@@ -184,6 +187,7 @@ class Ring {
 	i64[4] own = [0; 4];
 }
 
+/// An index that is checked is found in a statement of its own. The array must not be, or a copy is written to.
 @test void aWriteArrivesInTheArrayThatTheProgramNames1() {
 	Test.prints(["5", "8"]);
 	Ring.kept[Ring.count] = 5;

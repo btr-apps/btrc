@@ -1,4 +1,4 @@
-//! Moved from test_language.Classes.
+//! Classes. Their objects are reference counted: each is destroyed when its last reference is dropped.
 
 import LanguageTests.Classes.AnArgumentOutlivesTheFieldItWasReadFrom.Counters;
 import Library.Testing.Test;

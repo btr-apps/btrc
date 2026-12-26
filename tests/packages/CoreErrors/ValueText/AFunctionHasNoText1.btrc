@@ -1,4 +1,4 @@
-//! Moved from test_value_text.ValueText.
+//! Tests for the text of any value: `f"{value}"` with a struct, an enum, a list, or whatever a generic function has.
 
 class Mouse { public string where() { return "x"; } }
 

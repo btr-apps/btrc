@@ -1,4 +1,4 @@
-//! Moved from test_ui_painting.Painting.
+//! What the software painter draws, to the byte, and that it works out distances only near an outline.
 
 import Library.Core.Bytes.Hash;
 import Library.Core.Collections.Handle;
@@ -107,6 +107,13 @@ void shape(SceneRandom random, ControlHost host, Handle<View> parent) {
 	}
 }
 
+/// The checksums are from the painter that worked out the distance to the outline for every pixel. Positions and
+/// sizes are eighths, which no picture's scale turns into whole pixels, and a group is 16 pictures. Nine are of 24 December
+/// 2026, when images came to be mixed in 32 bits: 69 of all 7,251,448 bytes changed, each by 1.
+/// All are new since 25 December 2026, when the background of an image came to be seen through it. Without that the
+/// painter still gave the old ones.
+/// On 26 December 2026 all but one changed, because a label breaks its text at words, ends it with dots and has no indent.
+/// Without the texts of labels, the painter gives the same 25 as before that.
 @test void randomShapesKeepTheirPixels() {
 	Test.prints([
 		"4789081752779900012", "16919982500293023702", "2552061855809284648", "6437997376846754181",
