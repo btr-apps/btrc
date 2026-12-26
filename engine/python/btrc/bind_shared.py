@@ -39,8 +39,7 @@ def waits(surf: Surface, kind: str | None) -> str:
 
 
 def hlp_name(sym: str) -> str:
-    clean = re.sub(r"_+", "_", re.sub(r"[^A-Za-z0-9_]+", "_", sym)).strip("_") or "fn"
-    return f"hlp_{clean}"
+    return "hlp_" + (re.sub(r"[^A-Za-z0-9]+", "_", sym).strip("_") or "fn")
 
 
 def wrap_opt_handle(surf: Surface, hname: str, is_ptr: bool, retain_sym: str,

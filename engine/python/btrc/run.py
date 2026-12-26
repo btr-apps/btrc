@@ -93,7 +93,7 @@ class Run:
             here = saved and [saved["roots"][-1], saved["store"]] == [self.package, str(self.store.root)]
             self.last = saved if here else None
             self.record = self.last or {"inputs": {}, "saved": 0, "outputs": {  # those it doesn't write now go
-                self.package + path[len(saved["roots"][-1]):]: [None] * 5
+                self.package + path[len(saved["roots"][-1]):]: [*[None] * 4, ("no node",)]
                 for path in saved["outputs"]} if saved else {}}
             self.compiles = bool(self.probe)
             if self.compiles and (self.inputs.cc or not self.check_only):
@@ -238,9 +238,8 @@ class Run:
             "list": self.inputs.files(self.compiles), "inputs": live_stamps, "tools": self.tools,
             "watched": self.watched, "folders": self.folders, "extra_inputs": live_extra, "absent_inputs": live_absent,
             "outputs": self.outputs, "saved": time.time_ns(), "steps": [(step.stage, step.name) for step in steps],
-            "diagnostics": value["diagnostics"], "executable": value["executable"], "direct": None}
-        if tools := graph.get(("toolchain",)):
-            record["direct"] = tools[0]["compile"]
+            "diagnostics": value["diagnostics"], "executable": value["executable"],
+            "direct": (tools := graph.get(("toolchain",))) and tools[0]["compile"]}
         data = packed(record, (graph.packed(), self.engine.stale()))
         write(self.state, data)
         write(state_key(self.store.root, data), b"")

@@ -105,10 +105,12 @@ class Writer(Control):
         return inner
 
     def finish_section(self, core: Core, text: str) -> str:
-        """A file section has no surrounding statement to carry an expression's extra lines."""
+        """A section of the file, after the functions of its closures. It has no surrounding statement to carry an
+        expression's extra lines."""
         if any(self.statements[0]):
             self.cannot_hoist(core)
-        return closure_emit.prepend_closures(self, text)
+        made, self.closures[:] = [*self.closures, text], []
+        return "\n\n".join(filter(None, made))
 
     def cannot_hoist(self, core: Core) -> None:
         raise CheckError(core.word, "E0143", f"target '{self.target.name}' doesn't support "

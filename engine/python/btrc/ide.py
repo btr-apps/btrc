@@ -328,9 +328,9 @@ class IdeWorkspace:
             iface = d["declares"]
             if d["label"] != want_label:
                 continue
-            if sym and owner != sym and iface.get("kind") == "TypeName":
-                if any(fname == sym for fname, *_ in iface.get("fields", ())):
-                    return self.place(tpath, tsrc, ttokens.starts[min(d["first"], lim)], sym)
+            if sym and owner != sym and iface.get("kind") == "TypeName" and any(
+                    fname == sym for fname, *_ in iface.get("fields", ())):
+                return self.place(tpath, tsrc, ttokens.starts[min(d["first"], lim)], sym)
             tok = d["first"] + (d["tokens"][iface["token"]] if d["tokens"] else iface["token"])
             return self.place(tpath, tsrc, ttokens.starts[min(tok, lim)], sym or owner)
         return None
