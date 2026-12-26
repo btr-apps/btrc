@@ -17,10 +17,10 @@ const f64 EXTRA_LARGE = 28.0;
 /// Larger than half of anything, for round ends that stay round while something grows.
 const f64 ROUND = 1000.0;
 
-/// How strong the color of the content lies over its ground.
+/// How strong the color of the content lies over its ground, and how strong it is at least where that would make a text too weak.
 const f64 HOVERED = 0.08;
 const f64 PRESSED = 0.10;
-const f64 DRAGGED = 0.16;
+const f64 LEAST_LAYER = 0.02;
 /// What is left of a disabled control: its content and its ground, both in the color of texts.
 const f64 DISABLED_CONTENT = 0.38;
 const f64 DISABLED_GROUND = 0.10;
@@ -196,7 +196,8 @@ public class MountainView extends DrawnTheme {
 				look = part.isOn ? self.on(part, ColorRole.Secondary, ColorRole.OnSecondary, 0.0) : self.on(part, ColorRole.SecondaryContainer, ColorRole.OnSecondaryContainer, 0.0);
 			case Role.Quiet:
 				bool isTool = part.place == Place.Bar || part.place == Place.Field || part.place == Place.List;
-				look = part.isOn || part.isOpen ? self.on(part, ColorRole.SecondaryContainer, ColorRole.OnSecondaryContainer, 0.0) : Look.bare(self.paint(part, isTool ? ColorRole.OnSurfaceVariant : ColorRole.Primary));
+				// On a picture nobody knows what is behind it, so it has a ground there.
+				look = part.isOn || part.isOpen || part.place == Place.Picture ? self.on(part, ColorRole.SecondaryContainer, ColorRole.OnSecondaryContainer, 0.0) : Look.bare(self.paint(part, isTool ? ColorRole.OnSurfaceVariant : ColorRole.Primary));
 		}
 		return self.withTouch(look.round(Corners.all(self.buttonCorner(part))), part);
 	}
@@ -217,13 +218,13 @@ public class MountainView extends DrawnTheme {
 	/// The newer field: filled, with the same corners all around and no line below. Only the caret says that it has the keys.
 	public override Look field(Part part) {
 		Look look = part.isWrong ? self.on(part, ColorRole.ErrorContainer, ColorRole.OnErrorContainer, MEDIUM) : self.on(part, MountainView.groundOn(part), ColorRole.OnSurface, MEDIUM);
-		return self.usable(part.isHovered && !part.isFocused ? look.tint(self.role(part, ColorRole.OnSurface), HOVERED) : look, part);
+		return self.usable(part.isHovered && !part.isFocused ? self.layered(look, part, HOVERED) : look, part);
 	}
 
 	public override Look searchField(Part part) {
 		Look look = self.on(part, ColorRole.SurfaceContainerHighest, ColorRole.OnSurface, self.half(part));
 		look.icon = self.paint(part, ColorRole.OnSurfaceVariant);
-		return self.usable(part.isHovered && !part.isFocused ? look.tint(self.role(part, ColorRole.OnSurface), HOVERED) : look, part);
+		return self.usable(part.isHovered && !part.isFocused ? self.layered(look, part, HOVERED) : look, part);
 	}
 
 	/// A button that opens a menu.
@@ -540,11 +541,43 @@ public class MountainView extends DrawnTheme {
 
 	/// `look` with what the pointer, the finger and the keys add: a layer in the color of what is on it, and a ring.
 	private Look withTouch(Look look, Part part) {
-		f64 strength = (part.isHovered ? HOVERED : 0.0) + (part.isTarget ? DRAGGED : part.isPressed ? PRESSED : 0.0);
-		return self.usable(self.ringed(strength > 0.0 ? look.tint(look.text.from, strength) : look, part), part);
+		f64 strength = part.isPressed || part.isTarget ? PRESSED : part.isHovered ? HOVERED : 0.0;
+		return self.usable(self.ringed(strength > 0.0 ? self.layered(look, part, strength) : look, part), part);
 	}
 
-	/// The round layer around something small, which is `wider` than it on each side.
+	/// `look` under a layer of its text's color. The standard has the same strength everywhere, with which some of its own texts have less than
+	/// the contrast that it asks for. There the layer is as strong as they allow.
+	private Look layered(Look look, Part part, f64 strength) {
+		Color layer = look.text.from;
+		Color quiet = look.quiet.from || layer;
+		Color ground = look.ground.from || self.role(part, MountainView.behind(part));
+		f64 least = part.isHighContrast ? 7.0 : 4.5;
+		f64 left = strength;
+		while (left > LEAST_LAYER) {
+			Color seen = faded(layer, left).over(ground);
+			if (layer.contrast(seen) >= least && quiet.contrast(seen) >= least) {
+				break;
+			}
+			left -= 0.01;
+		}
+		return look.tint(layer, left);
+	}
+
+	/// What a part without a ground stands on.
+	private static ColorRole behind(Part part) {
+		switch (part.place) {
+			case Place.Window, Place.List, Place.Picture:
+				return ColorRole.Surface;
+			case Place.Bar, Place.Sidebar, Place.Popover:
+				return ColorRole.SurfaceContainer;
+			case Place.Dialog:
+				return ColorRole.SurfaceContainerHigh;
+			case Place.Card, Place.Field:
+				return ColorRole.SurfaceContainerHighest;
+		}
+	}
+
+	/// The round layer around something small, which is `wider` than it on each side. Nobody has to read anything on it.
 	private Look halo(Look look, Part part, ColorRole color, f64 wider) {
 		f64 strength = part.isPressed ? PRESSED : part.isHovered ? HOVERED : 0.0;
 		Look next = strength > 0.0 ? look.lined(Edge(Paint.flat(faded(self.role(part, color), strength)), wider, EdgeSide.Outside)) : look;
