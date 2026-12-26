@@ -1,0 +1,32 @@
+[package]
+name = "AudioAway"
+stdlib = ["Library.Core", "Library.Audio", "Library.Audio.Devices", "Library.Audio.NowPlaying", "Library.Commands", "Library.Interop.Android", "Library.System"]
+
+[app]
+name = "Audio away"
+identifier = "btrc.audioaway"
+background-sound = true
+
+# The app's own activity, and a clock on its thread.
+[[native.bindings]]
+module = "AudioAway.RawTest"
+os = ["android"]
+sdk-jar = ["platforms/android-36/android.jar"]
+symbols = ["android/app/Activity.finishAndRemoveTask", "android/os/Handler.postDelayed(Ljava/lang/Runnable;J)Z"]
+
+[native.bindings.resources]
+Activity = { module = "Library.Interop.Android.RawAndroidApp" }
+Handler = { module = "Library.Interop.Android.RawAndroidApp" }
+
+[[native.bindings.delegates]]
+name = "TestActivity"
+made-by = "system"
+thread = "caller"
+super = "android/app/Activity"
+methods = [{ name = "created", selector = "onCreate", super = "first" }]
+
+[[native.bindings.delegates]]
+name = "Tick"
+thread = "caller"
+protocols = ["java/lang/Runnable"]
+methods = [{ name = "run", selector = "run" }]
