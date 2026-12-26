@@ -28,7 +28,7 @@ file = "Backends/GtkApplication.btrc"
 os = ["linux"]
 modules = [
 	"Backends/GtkBackend.btrc", "Backends/GtkCapture.btrc", "Backends/GtkControls.btrc", "Backends/GtkDrawing.btrc",
-	"Backends/GtkFrames.btrc", "Backends/GtkInput.btrc", "Backends/GtkKeys.btrc", "Backends/GtkLibrary.btrc", "Backends/GtkLooks.btrc",
+	"Backends/GtkFrames.btrc", "Backends/GtkInput.btrc", "Backends/GtkInstance.btrc", "Backends/GtkKeys.btrc", "Backends/GtkLibrary.btrc", "Backends/GtkLooks.btrc",
 	"Backends/GtkPeers.btrc", "Backends/GtkPlacing.btrc", "Backends/GtkProgram.btrc", "Backends/GtkReader.btrc", "Backends/GtkSignals.btrc", "Backends/GtkSliders.btrc", "Backends/GtkText.btrc",
 	"Backends/GtkWindow.btrc", "Services/GtkServices.btrc",
 ]
@@ -560,7 +560,14 @@ symbols = [
 	"gtk_popover_popup", "gtk_popover_popdown", "gtk_css_provider_new", "gtk_css_provider_load_from_string",
 	"gtk_style_context_remove_provider_for_display", "gtk_settings_get_for_display", "GTK_INTERFACE_CONTRAST_MORE",
 	"GTK_INTERFACE_CONTRAST_NO_PREFERENCE", "GTK_INTERFACE_COLOR_SCHEME_DARK", "GTK_INTERFACE_COLOR_SCHEME_LIGHT",
-	"gtk_style_context_add_provider_for_display", "gtk_accessible_say_text", "gtk_test_accessible_check_text", "gtk_accessible_get_at_context",
+	"gtk_style_context_add_provider_for_display", "gtk_accessible_say_text", "gtk_accessible_say_place", "gtk_accessible_say_state",
+	"gtk_accessible_say_number", "gtk_accessible_reset_relation", "gtk_accessible_reset_state", "gtk_accessible_reset_property",
+	"GTK_ACCESSIBLE_RELATION_POS_IN_SET", "GTK_ACCESSIBLE_RELATION_SET_SIZE", "GTK_ACCESSIBLE_STATE_SELECTED", "GTK_ACCESSIBLE_STATE_EXPANDED",
+	"GTK_ACCESSIBLE_PROPERTY_LEVEL", "GTK_ACCESSIBLE_ROLE_LIST_ITEM", "gtk_test_accessible_check_number", "gtk_widget_get_realized",
+	"gtk_viewport_set_scroll_to_focus", "g_set_prgname", "g_application_id_is_valid", "g_application_new", "g_application_register",
+	"g_application_get_is_registered", "g_application_get_is_remote", "g_application_activate", "g_application_get_dbus_connection",
+	"g_dbus_connection_flush_sync",
+	 "gtk_test_accessible_check_text", "gtk_accessible_get_at_context",
 	"GTK_ACCESSIBLE_PROPERTY_LABEL", "gtk_file_dialog_new", "gtk_file_dialog_set_title", "gtk_file_dialog_set_initial_name",
 	"gtk_file_dialog_set_initial_folder", "gtk_file_dialog_set_filters", "gtk_file_dialog_open_finish", "gtk_file_dialog_open_multiple_finish",
 	"gtk_file_dialog_save_finish", "gtk_file_dialog_select_folder_finish", "gtk_file_dialog_select_multiple_folders_finish", "gtk_file_filter_new",
@@ -577,7 +584,7 @@ types = [
 	"GtkMenuButton", "GtkCssProvider", "GtkStyleProvider", "GtkEventController", "GtkAccessible", "GtkFileDialog", "GtkFileFilter",
 	"GtkSettings", "GtkSnapshot", "GtkATContext", "GdkDisplay", "GdkMonitor", "GdkSurface", "GdkFrameClock", "GdkClipboard", "GdkContentProvider",
 	"GdkPaintable", "GdkTexture", "GskRenderer", "PangoLayout", "GListModel", "GListStore", "GFile", "GMenu", "GMenuModel",
-	"GMenuItem", "GSimpleAction", "GSimpleActionGroup", "GAction", "GActionMap", "GActionGroup", "GAsyncResult",
+	"GMenuItem", "GSimpleAction", "GSimpleActionGroup", "GAction", "GActionMap", "GActionGroup", "GAsyncResult", "GtkViewport", "GApplication", "GDBusConnection",
 	"AdwWindow", "AdwToolbarView", "AdwHeaderBar", "AdwWindowTitle", "AdwOverlaySplitView", "AdwStyleManager", "AdwToggleGroup",
 	"AdwToggle",
 ]
@@ -712,6 +719,15 @@ gtk_widget_insert_action_group = { parameters = { group = "nullable" } }
 gtk_accessible_get_at_context = { result = "owned" }
 gtk_css_provider_new = { thread = "ui", result = "owned" }
 gtk_accessible_say_text = { of = "gtk_accessible_update_property", variadic = ["const char *", "int"] }
+gtk_accessible_say_place = { of = "gtk_accessible_update_relation", variadic = ["int", "int", "int", "int"] }
+gtk_accessible_say_state = { of = "gtk_accessible_update_state", variadic = ["int", "int"] }
+gtk_accessible_say_number = { of = "gtk_accessible_update_property", variadic = ["int", "int"] }
+gtk_test_accessible_check_number = { of = "gtk_test_accessible_check_relation", variadic = ["int"] }
+g_application_new = { thread = "ui", result = "owned" }
+g_application_id_is_valid.thread = "ui"
+g_set_prgname.thread = "ui"
+g_application_register = { parameters = { cancellable = "null", error = "null" } }
+g_dbus_connection_flush_sync = { parameters = { cancellable = "null", error = "null" } }
 gtk_test_accessible_check_text = { of = "gtk_test_accessible_check_property", variadic = ["const char *"] }
 gtk_file_dialog_new = { thread = "ui", result = "owned" }
 gtk_file_dialog_open = { parameters = { parent = "nullable", cancellable = "null" } }

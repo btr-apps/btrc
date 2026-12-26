@@ -810,6 +810,7 @@ public class GtkBackend implements IUIBackend, IFrameCapture {
 		if ((dirtyMask & PROP_BIT_ENABLED) != 0) {
 			gtk_widget_set_sensitive(peer.widget, tree.isEnabled(handle) ? 1 : 0);
 		}
+		peer.syncItem(self.eventHost, handle, dirtyMask);
 		if ((dirtyMask & (PROP_BIT_ARIA_LABEL | PROP_BIT_TITLE)) != 0 && kind != ControlKind.Window) {
 			string spoken = spokenNameOf(kind, tree.ariaLabelOf(handle), tree.titleOf(handle));
 			speak(peer.widget, spoken.isEmpty && (kind == ControlKind.Section || kind == ControlKind.Row) ? tree.titleOf(handle) : spoken);

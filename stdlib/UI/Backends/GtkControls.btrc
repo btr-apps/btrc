@@ -5,6 +5,7 @@ import Library.UI.Backends.GtkLibrary;
 import Library.UI.ControlCatalog;
 import Library.UI.IconCatalog;
 import Library.UI.Inspection;
+import Library.UI.Items.ShownItem;
 import Library.UI.RawGtk;
 import Library.UI.Tree.ViewTree;
 import Library.UI.View.View;
@@ -311,6 +312,36 @@ i64? roleOf(ControlKind kind) {
 			return GTK_ACCESSIBLE_ROLE_IMG();
 		default:
 			return null;
+	}
+}
+
+/// Says to a screen reader which item of a list `widget` shows, counted from 1. The list has only the widgets that are seen.
+void speakItem(GtkObject widget, ShownItem? item) {
+	if (item == null) {
+		gtk_accessible_reset_relation(widget, code(GTK_ACCESSIBLE_RELATION_POS_IN_SET()));
+		gtk_accessible_reset_relation(widget, code(GTK_ACCESSIBLE_RELATION_SET_SIZE()));
+		speakState(widget, GTK_ACCESSIBLE_STATE_SELECTED(), null);
+		speakState(widget, GTK_ACCESSIBLE_STATE_EXPANDED(), null);
+		gtk_accessible_reset_property(widget, code(GTK_ACCESSIBLE_PROPERTY_LEVEL()));
+		return;
+	}
+	gtk_accessible_say_place(widget, code(GTK_ACCESSIBLE_RELATION_POS_IN_SET()), i32(item.index + 1), code(GTK_ACCESSIBLE_RELATION_SET_SIZE()), i32(item.count), -1);
+	speakState(widget, GTK_ACCESSIBLE_STATE_SELECTED(), item.isSelected);
+	speakState(widget, GTK_ACCESSIBLE_STATE_EXPANDED(), item.isOpen);
+	i64? level = item.level;
+	if (level == null) {
+		gtk_accessible_reset_property(widget, code(GTK_ACCESSIBLE_PROPERTY_LEVEL()));
+	} else {
+		gtk_accessible_say_number(widget, code(GTK_ACCESSIBLE_PROPERTY_LEVEL()), i32(level + 1), -1);
+	}
+}
+
+/// Says one of the states of `widget`, or for null that it has no such state.
+void speakState(GtkObject widget, i64 state, bool? isOn) {
+	if (isOn == null) {
+		gtk_accessible_reset_state(widget, code(state));
+	} else {
+		gtk_accessible_say_state(widget, code(state), isOn ? 1 : 0, -1);
 	}
 }
 

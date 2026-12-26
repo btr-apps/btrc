@@ -79,6 +79,14 @@ public struct GtkReader {
 		return peer != null && gtk_accessible_get_at_context(peer.widget) != null && gtk_test_accessible_check_text(peer.widget, code(GTK_ACCESSIBLE_PROPERTY_LABEL()), name) == null;
 	}
 
+	/// Whether a screen reader says for the widget of `handle` that it's the item `place`, counted from 1, of `count`.
+	public bool speaksPlace(Handle<View> handle, i64 place, i64 count) {
+		NodePeer? peer = self.peerOf(handle);
+		return peer != null && gtk_accessible_get_at_context(peer.widget) != null
+			&& gtk_test_accessible_check_number(peer.widget, code(GTK_ACCESSIBLE_RELATION_POS_IN_SET()), i32(place)) == null
+			&& gtk_test_accessible_check_number(peer.widget, code(GTK_ACCESSIBLE_RELATION_SET_SIZE()), i32(count)) == null;
+	}
+
 	/// Clicks the control `handle` through GTK, as Space does. False if it's no control.
 	public bool click(Handle<View> handle) {
 		NodePeer? peer = self.peerOf(handle);

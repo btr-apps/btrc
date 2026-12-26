@@ -5,10 +5,12 @@ import Library.Geometry.Rect;
 import Library.UI.Backends.{GtkControls, GtkDrawing, GtkLibrary, GtkLooks, GtkPlacing, GtkSignals};
 import Library.UI.ControlCatalog;
 import Library.UI.IconCatalog;
+import Library.UI.Items.ShownItem;
 import Library.UI.MaterialCatalog;
 import Library.UI.RawGtk;
 import Library.UI.Services.Menu;
 import Library.UI.ThemeCatalog;
+import Library.UI.Tree.ControlHost;
 import Library.UI.View.View;
 import Library.UI.Virtual.ScrollAxis;
 
@@ -29,6 +31,11 @@ class ScrollPeer {
 	ScrollPeer(GtkObject view, PlacingCalls calls) {
 		PlacedBox document = PlacedBox(calls);
 		gtk_scrolled_window_set_child(view, document.widget);
+		GtkObject? viewport = gtk_widget_get_parent(document.widget);
+		if (viewport != null) {
+			// The session scrolls to what has the focus.
+			gtk_viewport_set_scroll_to_focus(viewport, 0);
+		}
 		self.document = document;
 		self.acrossPlace = need(gtk_scrolled_window_get_hadjustment(view), "gtk_scrolled_window_get_hadjustment");
 		self.downPlace = need(gtk_scrolled_window_get_vadjustment(view), "gtk_scrolled_window_get_vadjustment");
@@ -145,6 +152,18 @@ class NodePeer {
 		self.scroll = scroll;
 		self.drawing = drawing;
 		self.segments = segments;
+	}
+
+	/// Tells a screen reader which item of a list it shows, or that it shows none any more, when that has changed.
+	void syncItem(ControlHost? host, Handle<View> node, u64 dirtyMask) {
+		if ((dirtyMask & PROP_BIT_ITEM) == 0 || host == null) {
+			return;
+		}
+		ShownItem? item = shownItemOf(host, node);
+		if (item != null && gtk_widget_get_realized(self.widget) == 0) {
+			setChoice(self.widget, "accessible-role", GTK_ACCESSIBLE_ROLE_LIST_ITEM());
+		}
+		speakItem(self.widget, item);
 	}
 
 	/// Makes GTK's widgets for a node of `kind`. The node of a window takes the window's box `root`.

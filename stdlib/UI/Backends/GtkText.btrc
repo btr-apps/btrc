@@ -77,6 +77,7 @@ Size naturalSize(GtkObject widget) {
 /// The text of one control, and how it was broken last.
 struct SetLabel {
 	const GtkObject layout;
+	/// Pango leaves no room between two lines, and a line needn't be whole points high.
 	const f64 lineHeight;
 	f64 width = 0.0;
 	i64 lines = 0;
@@ -167,8 +168,7 @@ class GtkTextMeasurer implements ITextMeasurer {
 		pango_layout_set_wrap(layout, code(PANGO_WRAP_WORD_CHAR()));
 		var (_width, height) = sizeOf(layout);
 		i64 lines = Math.max(1, i64(pango_layout_get_line_count(layout)));
-		// GTK gives a label whole points.
-		SetLabel made = SetLabel(layout, Math.ceil(height) / f64(lines), -1.0, lines);
+		SetLabel made = SetLabel(layout, height / f64(lines), -1.0, lines);
 		self.texts[label] = made;
 		return made;
 	}
@@ -176,7 +176,9 @@ class GtkTextMeasurer implements ITextMeasurer {
 	@ui public TextExtent measure(Handle<View> label, string text, TextFont _font) {
 		SetLabel made = self.set(label, text);
 		var (width, _height) = sizeOf(made.layout);
-		return TextExtent(Math.ceil(width), made.lines, made.lineHeight);
+		// GTK gives a label whole points. The first line gets them, and the next ones begin where Pango puts them.
+		f64 first = Math.ceil(made.lineHeight);
+		return TextExtent(Math.ceil(width), made.lines, first, made.lineHeight - first);
 	}
 
 	@ui public i64 countLines(Handle<View> label, string text, TextFont _font, f64 width) {
