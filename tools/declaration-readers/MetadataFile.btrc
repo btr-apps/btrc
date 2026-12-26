@@ -1,0 +1,454 @@
+//! MetadataFile: the tables of a file with the metadata of types, as partition II of ECMA-335 describes them. Windows has its own
+//! types in `WinMetadata/*.winmd`, and a library for Windows brings such files for its own.
+
+import DeclarationReaders.Declarations;
+import Library.Core.Bytes.{ByteReader, Bytes};
+import Library.Core.Text.UTF8;
+
+const u32 METADATA = 0x424A5342;
+/// How many tables the format has numbers for.
+const i64 TABLES = 45;
+
+/// The tables that the reader of types asks for.
+public const i64 TYPE_REFERENCE = 1;
+public const i64 TYPE = 2;
+public const i64 FIELD = 4;
+public const i64 METHOD = 6;
+public const i64 PARAMETER = 8;
+public const i64 INTERFACE = 9;
+public const i64 MEMBER_REFERENCE = 10;
+public const i64 CONSTANT = 11;
+public const i64 ATTRIBUTE = 12;
+public const i64 EVENTS = 18;
+public const i64 EVENT = 20;
+public const i64 PROPERTIES = 21;
+public const i64 PROPERTY = 23;
+public const i64 ACCESSOR = 24;
+public const i64 TYPE_INSTANCE = 27;
+
+/// The columns of a table, in chapter 22 of the format. `2` and `4` are numbers of so many bytes, `s`, `g` and `b` are places among
+/// the texts, the GUIDs and the bytes, a number after `#` is a row of that table, and a letter after `@` a row of one of several tables.
+string columnsOf(i64 table) {
+	switch (table) {
+		case 0:
+			return "2 s g g g";
+		case 1:
+			return "@r s s";
+		case 2:
+			return "4 s s @t #4 #6";
+		case 3, 5, 7, 19, 22:
+			return "2";
+		case 4:
+			return "2 s b";
+		case 6:
+			return "4 2 2 s b #8";
+		case 8:
+			return "2 2 s";
+		case 9:
+			return "#2 @t";
+		case 10:
+			return "@p s b";
+		case 11:
+			return "2 @c b";
+		case 12:
+			return "@a @u b";
+		case 13:
+			return "@f b";
+		case 14:
+			return "2 @d b";
+		case 15:
+			return "2 4 #2";
+		case 16:
+			return "4 #4";
+		case 17:
+			return "b";
+		case 18:
+			return "#2 #20";
+		case 20:
+			return "2 s @t";
+		case 21:
+			return "#2 #23";
+		case 23:
+			return "2 s b";
+		case 24:
+			return "2 #6 @h";
+		case 25:
+			return "#2 @m @m";
+		case 26:
+			return "s";
+		case 27:
+			return "b";
+		case 28:
+			return "2 @o s #26";
+		case 29:
+			return "4 #4";
+		case 32:
+			return "4 2 2 2 2 4 b s s";
+		case 33:
+			return "4";
+		case 34:
+			return "4 4 4";
+		case 35:
+			return "2 2 2 2 4 b s s b";
+		case 36:
+			return "4 #35";
+		case 37:
+			return "4 4 4 #35";
+		case 38:
+			return "4 s b";
+		case 39:
+			return "4 4 s s @i";
+		case 40:
+			return "4 4 s @i";
+		case 41:
+			return "#2 #2";
+		case 42:
+			return "2 2 @g s";
+		case 43:
+			return "@m b";
+		case 44:
+			return "#42 @t";
+		default:
+			return "";
+	}
+}
+
+/// The tables that a column can mean whose number says which one it is, in its lowest bits. A table that none has is -1.
+Vector<i64> choicesOf(string letter) {
+	switch (letter) {
+		case "t":
+			return [2, 1, 27];
+		case "c":
+			return [4, 8, 23];
+		case "a":
+			return [6, 4, 1, 2, 8, 9, 10, 0, 14, 23, 20, 17, 26, 27, 32, 35, 38, 39, 40, 42, 44, 43];
+		case "f":
+			return [4, 8];
+		case "d":
+			return [2, 6, 32];
+		case "p":
+			return [2, 1, 26, 6, 27];
+		case "h":
+			return [20, 23];
+		case "m":
+			return [6, 10];
+		case "o":
+			return [4, 6];
+		case "i":
+			return [38, 35, 39];
+		case "u":
+			return [-1, -1, 6, 10, -1];
+		case "r":
+			return [0, 26, 35, 1];
+		case "g":
+			return [2, 6];
+		default:
+			throw FormatError(f"no column is of the kind {letter}");
+	}
+}
+
+/// A row of a table. The first one is 1, and 0 is none.
+public struct MetadataRow {
+	public const i64 table;
+	public const i64 row;
+
+	public MetadataRow(i64 table, i64 row) {
+		self.table = table;
+		self.row = row;
+	}
+
+	/// One number for both, for a map.
+	public i64 key { get => self.table << 32 | self.row; }
+}
+
+/// Where a column is in a row, how many bytes it has, and which tables it can mean.
+struct MetadataColumn {
+	const i64 offset;
+	const i64 size;
+	const string kind;
+
+	MetadataColumn(i64 offset, i64 size, string kind) {
+		self.offset = offset;
+		self.size = size;
+		self.kind = kind;
+	}
+}
+
+class MetadataTable {
+	const i64 rows;
+	i64 start = 0;
+	i64 rowSize = 0;
+	Vector<MetadataColumn> columns = [];
+
+	MetadataTable(i64 rows) {
+		self.rows = rows;
+	}
+}
+
+public class MetadataFile {
+	/// The file's name, for errors.
+	public const string origin;
+	const MemoryRange<u8> data;
+	const MemoryRange<u8> texts;
+	const MemoryRange<u8> guids;
+	const MemoryRange<u8> blobs;
+	Vector<MetadataTable> tables = [];
+	/// The rows of attributes, interfaces and constants by the row that each belongs to.
+	Map<i64, Vector<i64>> attributes = {};
+	Map<i64, Vector<i64>> interfaces = {};
+	Map<i64, i64> constants = {};
+
+	public MetadataFile(const MemoryRange<u8> file, string origin) {
+		self.origin = origin;
+		const MemoryRange<u8> metadata = metadataIn(file, origin);
+		Map<string, const MemoryRange<u8>> streams = streamsIn(metadata, origin);
+		const MemoryRange<u8> none = MemoryRange.allocate<u8>(0);
+		self.data = streams["#~"] || none;
+		self.texts = streams["#Strings"] || none;
+		self.guids = streams["#GUID"] || none;
+		self.blobs = streams["#Blob"] || none;
+		self.readTables();
+		for (i64 i = 1; i <= self.count(ATTRIBUTE); i += 1) {
+			grouped(self.attributes, self.target(ATTRIBUTE, i, 0).key, i);
+		}
+		for (i64 i = 1; i <= self.count(INTERFACE); i += 1) {
+			grouped(self.interfaces, self.number(INTERFACE, i, 0), i);
+		}
+		for (i64 i = 1; i <= self.count(CONSTANT); i += 1) {
+			self.constants[self.target(CONSTANT, i, 1).key] = i;
+		}
+	}
+
+	/// The attributes of a row.
+	public Vector<i64> attributesOf(MetadataRow of) {
+		return self.attributes[of.key] || [];
+	}
+
+	/// The rows that say which interfaces a type has.
+	public Vector<i64> interfacesOf(i64 type) {
+		return self.interfaces[type] || [];
+	}
+
+	/// The whole number that is the constant of a field, or `null` if it has none.
+	public i64? constantOf(i64 field) {
+		i64? row = self.constants[MetadataRow(FIELD, field).key];
+		return row == null ? null : i64(self.bytes(CONSTANT, row, 2).readI32LE());
+	}
+
+	public FormatError wrong(string what) {
+		return FormatError(f"{self.origin}: {what}");
+	}
+
+	/// Finds where each table begins. Its columns depend on how many rows the others have.
+	void readTables() {
+		ByteReader head = ByteReader(self.data, f"{self.origin}: the tables end too early");
+		head.skip(6);
+		i64 sizes = i64(head.readU8());
+		head.skip(1);
+		u64 present = head.readU64LE();
+		head.skip(8);
+		if (present >> u64(TABLES) != 0) {
+			throw self.wrong("there is a table that ECMA-335 doesn't have");
+		}
+		for (i64 i = 0; i < TABLES; i += 1) {
+			self.tables.push(MetadataTable((present >> u64(i) & 1) == 1 ? i64(head.readU32LE()) : 0));
+		}
+		i64 start = head.position;
+		for (i64 i = 0; i < TABLES; i += 1) {
+			MetadataTable table = self.tables[i];
+			table.start = start;
+			for column in columnsOf(i).split(" ") {
+				i64 size = self.sizeOf(column, sizes);
+				table.columns.push(MetadataColumn(table.rowSize, size, column));
+				table.rowSize += size;
+			}
+			start += table.rows * table.rowSize;
+		}
+		if (start > self.data.length) {
+			throw self.wrong("the tables end too early");
+		}
+	}
+
+	i64 sizeOf(string column, i64 sizes) {
+		switch (column) {
+			case "":
+				return 0;
+			case "2":
+				return 2;
+			case "4":
+				return 4;
+			case "s":
+				return (sizes & 1) != 0 ? 4 : 2;
+			case "g":
+				return (sizes & 2) != 0 ? 4 : 2;
+			case "b":
+				return (sizes & 4) != 0 ? 4 : 2;
+			default:
+				if (column.startsWith("#")) {
+					return self.tables[column.sliceFrom(1).parseI64() || 0].rows < 65536 ? 2 : 4;
+				}
+				Vector<i64> choices = choicesOf(column.sliceFrom(1));
+				i64 most = 0;
+				for table in choices {
+					most = table < 0 ? most : Math.max(most, self.tables[table].rows);
+				}
+				return most < 1 << (16 - bitsFor(choices.length)) ? 2 : 4;
+		}
+	}
+
+	/// How many rows a table has.
+	public i64 count(i64 table) {
+		return self.tables[table].rows;
+	}
+
+	/// The number in a column of a row, as it stands there.
+	public i64 number(i64 table, i64 row, i64 column) {
+		MetadataTable from = self.tables[table];
+		if (row < 1 || row > from.rows) {
+			throw self.wrong(f"table {table} has no row {row}");
+		}
+		MetadataColumn cell = from.columns[column];
+		i64 at = from.start + (row - 1) * from.rowSize + cell.offset;
+		return cell.size == 2 ? i64(Bytes.readU16LE(self.data, at)) : i64(Bytes.readU32LE(self.data, at));
+	}
+
+	/// The row that a column means.
+	public MetadataRow target(i64 table, i64 row, i64 column) {
+		return self.chosen(self.number(table, row, column), self.tables[table].columns[column].kind.sliceFrom(1));
+	}
+
+	/// The row that a number means whose lowest bits say in which table it is.
+	public MetadataRow chosen(i64 number, string kind) {
+		Vector<i64> choices = choicesOf(kind);
+		i64 bits = bitsFor(choices.length);
+		i64 choice = number & ((1 << bits) - 1);
+		if (choice >= choices.length || choices[choice] < 0) {
+			throw self.wrong(f"a column of the kind {kind} means no table");
+		}
+		return MetadataRow(choices[choice], number >> bits);
+	}
+
+	/// The rows of another table that belong to a row: from the one that its column names to the one before the next row's.
+	public (i64, i64) owned(i64 table, i64 row, i64 column, i64 of) {
+		i64 end = row < self.count(table) ? self.number(table, row + 1, column) : self.count(of) + 1;
+		return (self.number(table, row, column), end);
+	}
+
+	/// The text that a column has.
+	public string text(i64 table, i64 row, i64 column) {
+		i64 start = self.number(table, row, column);
+		i64 end = start;
+		while (end < self.texts.length && self.texts[end] != 0) {
+			end += 1;
+		}
+		if (end >= self.texts.length) {
+			throw self.wrong("a text has no end");
+		}
+		return UTF8.decodeLossy(self.texts.subrange(start, end - start));
+	}
+
+	/// The bytes that a column has: a signature, a constant or what an attribute is given.
+	public ByteReader bytes(i64 table, i64 row, i64 column) {
+		ByteReader from = ByteReader(self.blobs, f"{self.origin}: some bytes end too early");
+		from.seek(self.number(table, row, column));
+		return ByteReader(from.readBytes(packed(from)), f"{self.origin}: a signature ends too early");
+	}
+}
+
+void grouped(Map<i64, Vector<i64>> groups, i64 key, i64 row) {
+	Vector<i64>? group = groups[key];
+	if (group == null) {
+		groups[key] = [row];
+	} else {
+		group.push(row);
+	}
+}
+
+/// How many bits say which of so many tables a number means.
+i64 bitsFor(i64 choices) {
+	i64 bits = 0;
+	while (1 << bits < choices) {
+		bits += 1;
+	}
+	return bits;
+}
+
+/// A number that takes one, two or four bytes, by its first bits.
+public i64 packed(ByteReader from) {
+	i64 first = i64(from.readU8());
+	if (first < 0x80) {
+		return first;
+	}
+	if (first < 0xC0) {
+		return (first & 0x3F) << 8 | i64(from.readU8());
+	}
+	return (first & 0x1F) << 24 | i64(from.readU24BE());
+}
+
+/// The part of a program file with the metadata. The addresses in such a file are those that its parts have once it's loaded.
+const MemoryRange<u8> metadataIn(const MemoryRange<u8> file, string origin) {
+	string tooShort = f"{origin}: the file ends too early";
+	ByteReader head = ByteReader(file, tooShort);
+	head.skip(0x3C);
+	i64 at = i64(head.readU32LE());
+	if (at > file.length - 24 || Bytes.readU32LE(file, at) != 0x4550) {
+		throw FormatError(f"{origin}: this is no file with metadata");
+	}
+	head.seek(at + 6);
+	i64 sections = i64(head.readU16LE());
+	head.skip(12);
+	i64 optional = i64(head.readU16LE());
+	head.skip(2);
+	i64 start = head.position;
+	bool isWide = head.readU16LE() == 0x20B;
+	head.seek(start + (isWide ? 112 : 96) + 14 * 8);
+	i64 header = i64(head.readU32LE());
+	Vector<(i64, i64, i64)> places = [];
+	for (i64 i = 0; i < sections; i += 1) {
+		head.seek(start + optional + i * 40 + 12);
+		i64 address = i64(head.readU32LE());
+		i64 size = i64(head.readU32LE());
+		places.push((address, size, i64(head.readU32LE())));
+	}
+	i64 found = placeOf(header, places, origin);
+	head.seek(found + 8);
+	i64 metadata = placeOf(i64(head.readU32LE()), places, origin);
+	i64 length = i64(head.readU32LE());
+	head.seek(metadata);
+	return head.readBytes(length);
+}
+
+/// Where in the file an address is, by the address, the size and the place of each part.
+i64 placeOf(i64 address, Vector<(i64, i64, i64)> places, string origin) {
+	for place in places {
+		var (start, size, at) = place;
+		if (address >= start && address < start + size) {
+			return at + address - start;
+		}
+	}
+	throw FormatError(f"{origin}: no part of the file has the address {address}");
+}
+
+Map<string, const MemoryRange<u8>> streamsIn(const MemoryRange<u8> metadata, string origin) {
+	ByteReader head = ByteReader(metadata, f"{origin}: the metadata ends too early");
+	if (head.readU32LE() != METADATA) {
+		throw FormatError(f"{origin}: this is no metadata");
+	}
+	head.skip(8);
+	head.skip(i64(head.readU32LE()));
+	head.skip(2);
+	Map<string, const MemoryRange<u8>> streams = {};
+	for (i64 left = i64(head.readU16LE()); left > 0; left -= 1) {
+		i64 start = i64(head.readU32LE());
+		i64 size = i64(head.readU32LE());
+		string name = "";
+		for (u8 letter = head.readU8(); letter != 0; letter = head.readU8()) {
+			name += string.fromByte(letter);
+		}
+		head.skip((4 - (name.length + 1) % 4) % 4);
+		ByteReader all = ByteReader(metadata, f"{origin}: the stream {name} ends too early");
+		all.seek(Math.min(start, metadata.length));
+		streams[name] = all.readBytes(size);
+	}
+	return streams;
+}

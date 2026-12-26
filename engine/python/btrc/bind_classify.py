@@ -160,7 +160,8 @@ class Classifier:
                    else f"variadic override on incompatible function '{sym_key}'")
         if not ov.get("newer"):
             bind_load.refuse(self.conv, sym_key, fn.availability,
-                             ". With `newer = true` in its override it throws there")
+                             ". Is it asked for first? Then [native.bindings.overrides] of this module needs "
+                             f'"{sym_key}" = {{ newer = true }}')
         p_ov = {**ov.get("parameters", {}), **(given or {})}
         if self.facts is not None:
             p_ov |= self.facts.of_params(fn, p_ov, self)
