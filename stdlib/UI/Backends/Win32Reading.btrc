@@ -1,0 +1,102 @@
+//! Win32Reading: answers what a screen reader asks about the views of a window, and tells it what has changed.
+
+import Library.Core.Collections.Handle;
+import Library.Geometry.{Point, Rect};
+import Library.UI.Backends.{Win32Areas, Win32Constants, Win32Peers, Win32Read, Win32Reader, Win32Views, Win32Window};
+import Library.UI.ControlCatalog;
+import Library.UI.Tree.{ControlHost, Session};
+import Library.UI.View.View;
+import Library.UI.Win32.RawWin32;
+
+class Win32Reading implements IRead {
+	private const Win32Views views;
+	/// Whose views it reads, as long as the window is open.
+	@weak UISession? session = null;
+	/// What screen readers get, once one has asked.
+	private Win32Reader? reader = null;
+
+	Win32Reading(Win32Views views) {
+		self.views = views;
+	}
+
+	/// Gives a screen reader the element of the window of `node`, or of the whole one.
+	i64? answer(Handle<View> node, u64 first, i64 second) {
+		Win32Reader reader = self.reader || Win32Reader();
+		reader.shown = self;
+		self.reader = reader;
+		return reader.answer(node, first, second);
+	}
+
+	/// Tells what is new of `node`. `changed` has the bits of `updateProps`.
+	void tell(ControlHost host, Handle<View> node, u64 changed) {
+		Win32Reader? reader = self.reader;
+		if (reader == null) {
+			return;
+		}
+		if ((changed & PROP_BIT_ITEM) != 0) {
+			reader.tellItem(host, node);
+		}
+		if ((changed & (PROP_BIT_CHECKED | PROP_BIT_VALUE)) != 0) {
+			reader.tellValue(host.tree, node);
+		}
+	}
+
+	/// Tells that `node` has the keys, which has no control of Windows that would say so.
+	void tellFocus(Handle<View> node) {
+		self.reader?.tellFocus(node);
+	}
+
+	void forget(Handle<View> node) {
+		self.reader?.forget(node);
+	}
+
+	void end() {
+		self.session = null;
+		self.reader?.end();
+	}
+
+	public ControlHost? readHost { get => self.session.host; }
+
+	public HWND readRoot { get => self.views.window.handle(); }
+
+	public HWND? readWindowOf(Handle<View> node) {
+		Win32Peer? peer = self.views.peers[node];
+		return peer.control || peer.area.window;
+	}
+
+	public Handle<View> readNodeOf(u64 window) {
+		for node in self.views.windows {
+			Win32Peer? peer = self.views.peers[node];
+			if (peer.control?.rawAddress() == window || peer.area.window?.rawAddress() == window) {
+				return node;
+			}
+		}
+		return Handle();
+	}
+
+	public Rect readPlaceOf(Handle<View> node) {
+		Rect rect = node.isNone ? self.views.areas[0].rect : (self.views.peers[node].rect || Rect());
+		MemoryRange<POINT> corner = MemoryRange.allocate<POINT>(1);
+		ClientToScreen(self.views.window.handle(), corner);
+		return Rect(f64(corner[0].x) + rect.x * self.views.scale, f64(corner[0].y) + rect.y * self.views.scale, rect.width * self.views.scale, rect.height * self.views.scale);
+	}
+
+	public Handle<View> readNodeAt(f64 x, f64 y) {
+		Point at = self.views.pointAt(i32(x), i32(y));
+		UISession? session = self.session;
+		return session == null ? Handle() : session.host.hitTest(at.x, at.y);
+	}
+
+	public void readPress(Handle<View> node) {
+		HWND? control = self.views.peers[node].control;
+		if (control != null) {
+			PostMessageW(control, BM_CLICK, 0, 0);
+		}
+	}
+
+	public bool readIsSeen(Handle<View> node) {
+		UISession? session = self.session;
+		Win32Peer? peer = self.views.peers[node];
+		return session != null && peer != null && peer.rect.intersects(self.views.areaOf(session.host.tree, session.host.tree.parentOf(node)).clip);
+	}
+}

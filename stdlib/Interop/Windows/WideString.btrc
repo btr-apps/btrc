@@ -52,6 +52,37 @@ public MemoryRange<u16> utf8ToWideNullTerminated(string text) {
 	return units.memoryRange();
 }
 
+/// Writes `text` as UTF-16 into `into`, without a NUL at the end, and returns how many units that are. It allocates nothing, for a text that
+/// changes often. `into` needs room for `text.length` units. Bytes that are no UTF-8 become U+FFFD, and a NUL is left out.
+public i64 writeWideText(string text, MemoryRange<u16> into) {
+	if (into.length < text.length) {
+		throw InvalidArgumentError("writeWideText needs room for text.length units");
+	}
+	i64 written = 0;
+	i64 i = 0;
+	while (i < text.length) {
+		u8 first = text.byteAt(i);
+		if (first < 0x80) {
+			into[written] = u16(first);
+			written += first == 0 ? 0 : 1;
+			i += 1;
+			continue;
+		}
+		var (decoded, step) = UTF8.decodeNextString(text, i);
+		i32 char = decoded < 0 ? 0xFFFD : decoded;
+		i += Math.max(1, step);
+		if (char < 0x10000) {
+			into[written] = u16(char);
+			written += 1;
+		} else {
+			into[written] = u16(0xD800 | ((char - 0x10000) >> 10));
+			into[written + 1] = u16(0xDC00 | ((char - 0x10000) & 0x3FF));
+			written += 2;
+		}
+	}
+	return written;
+}
+
 /// The text that a Windows call writes into a buffer. `write` makes the call and returns its result: the length of the text, or a
 /// larger number than fits, and then it gets a larger buffer. What 0 means is up to `write`: it asks `GetLastError` itself, before
 /// anything else does.

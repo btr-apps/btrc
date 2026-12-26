@@ -106,7 +106,7 @@ class PrimeField<N : Number> {
 			made.limbs[i] = limb;
 			borrow = next;
 		}
-		u64 keep = 0 - (borrow & (top ^ 1));
+		u64 keep = ConstantTime.mask(borrow & (top ^ 1));
 		for (i64 i = 0; i < t.limbs.length; i += 1) {
 			made.limbs[i] = ConstantTime.selectU64Mask(keep, t.limbs[i], made.limbs[i]);
 		}
@@ -201,7 +201,7 @@ class PrimeField<N : Number> {
 			t.limbs[i] = limb;
 			borrow = next;
 		}
-		u64 mask = 0 - borrow;
+		u64 mask = ConstantTime.mask(borrow);
 		u64 carry = 0;
 		for (i64 i = 0; i < t.limbs.length; i += 1) {
 			var (limb, next) = Limbs.add(t.limbs[i], self.prime.limbs[i] & mask, carry);
