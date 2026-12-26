@@ -6,6 +6,7 @@ import Library.Core.Collections.Handle;
 import Library.Core.Text.TextBuffer;
 import Library.Image.Color;
 import Library.UI.ControlCatalog;
+import Library.UI.Motion.Spring;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.{ControlHost, LookParts};
 import Library.UI.Layout.LayoutAlign;
@@ -161,7 +162,7 @@ public class View {
 	public View visible(@lazy @ui Function<bool()> shown) {
 		self.shownWhen = shown;
 		return self.withAll(View.bound<bool>(shown, (host, node, now) => {
-			host.tree.setVisible(node, now);
+			host.motions.setVisible(host, node, now);
 		}));
 	}
 
@@ -182,7 +183,7 @@ public class View {
 	/// How opaque the view is, from 0 to 1.
 	public View opacity(@lazy @ui Function<f64()> amount) {
 		return self.withAll(View.bound<f64>(amount, (host, node, now) => {
-			host.tree.setOpacity(node, now);
+			host.motions.setOpacity(host, node, now);
 		}));
 	}
 
@@ -246,7 +247,7 @@ public class View {
 		return self.with((host, node) => {
 			host.bind(node, (live) => {
 				Ink now = ink();
-				live.tree.setForeground(node, live.look.colorOf(now), now);
+				live.motions.setForeground(live, node, live.look.colorOf(now), now);
 			});
 		});
 	}
@@ -256,7 +257,7 @@ public class View {
 		return self.withBehind((host, node) => {
 			host.bind(node, (live) => {
 				Ink now = ink();
-				live.tree.setBackground(node, live.look.colorOf(now), now);
+				live.motions.setBackground(live, node, live.look.colorOf(now), now);
 			});
 		});
 	}
@@ -264,15 +265,31 @@ public class View {
 	/// A color of the app's own for the view's text, such as the one of a track. It's the same in every theme.
 	public View ownColor(@lazy @ui Function<Color()> color) {
 		return self.bind<Color>(color, (host, node, now) => {
-			host.tree.setForeground(node, now);
+			host.motions.setForeground(host, node, now, null);
 		});
 	}
 
 	/// A color of the app's own behind the view. It's the same in every theme.
 	public View ownBackground(@lazy @ui Function<Color()> color) {
 		return self.withBehind(View.bound<Color>(color, (host, node, now) => {
-			host.tree.setBackground(node, now);
+			host.motions.setBackground(host, node, now, null);
 		}));
+	}
+
+	/// Lets the view take its time: when its place, its size, its opacity or its color changes, it goes there on `spring`, and when it
+	/// comes or goes with `visible` it fades. The same holds for all that is in it, up to a view that scrolls.
+	///
+	/// ```btrc ignore
+	/// UI.column([title, details.visible(isOpen.value)]).animate()
+	/// ```
+	///
+	/// A change on the way goes on from where the view is, with the speed that it has. The state has its new value at once, and only
+	/// what is seen takes time. The view is there at once for a person who wants less motion, while the edge of the window or a divider
+	/// is dragged, and when the theme changes. An app needs no other way to move something, so it never counts frames.
+	public View animate(Spring spring = Spring.Quick) {
+		return self.withAll((host, node) => {
+			host.motions.add(host, node, spring);
+		});
 	}
 
 	/// How round the view's corners are. The system says how many points that is. A surface, a popover and a dialog have the system's

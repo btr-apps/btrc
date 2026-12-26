@@ -33,6 +33,8 @@ const u32 NODE_FLAG_LOOK_GAP = 8192;
 const u32 NODE_FLAG_LOOK_PADDING = 16384;
 const u32 NODE_FLAG_SMALL_CORNER = 32768;
 const u32 NODE_FLAG_LOOK_CORNER = 7 * NODE_FLAG_SMALL_CORNER;
+/// A view that goes, and is only seen until it has faded: it takes no room and no input.
+const u32 NODE_FLAG_LEAVING = 262144;
 const u32 NODE_FLAG_LOOK = NODE_FLAG_LOOK_GAP | NODE_FLAG_LOOK_PADDING | NODE_FLAG_LOOK_CORNER;
 
 const i64 MAX_NODE_STORAGE_CAP = 1048576;
@@ -448,6 +450,21 @@ class NodeStorage {
 	/// Takes away what the node in slot `s` has from the look of the system, as far as `flags` names it, since it gets its own now.
 	void dropFlags(i64 s, u32 flags) {
 		self.flags[s] = self.flags[s] & ~flags;
+	}
+
+	/// The next node after the one in slot `s` among all that are in `top`, a parent before its children, or -1.
+	i64 nextIn(i64 s, i64 top) {
+		if (self.firstChildren[s] >= 0) {
+			return self.firstChildren[s];
+		}
+		i64 at = s;
+		while (at >= 0 && at != top) {
+			if (self.nextSiblings[at] >= 0) {
+				return self.nextSiblings[at];
+			}
+			at = self.parentSlots[at];
+		}
+		return -1;
 	}
 
 	/// Whether the node in slot `s` is `other`, or in it.

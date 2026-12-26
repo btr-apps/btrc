@@ -94,6 +94,8 @@ View divider(Pane pane, Pane filling, View fillingView, bool across, bool isAfte
 			if (live == null) {
 				return;
 			}
+			// The divider stays under the finger.
+			live.motions.moveAtOnce();
 			f64 distance = across ? drag.x : drag.y;
 			f64 spare = Math.max(0.0, shownSize(live, fillingView, across) - filling.least);
 			pane.drag(isAfter ? -distance : distance, drag.phase, pane.size.peek() + spare);

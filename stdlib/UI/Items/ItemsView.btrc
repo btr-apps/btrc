@@ -174,7 +174,7 @@ class ItemsView<T> {
 		}
 		for slot in self.slots {
 			// A filter that still runs takes the rows that are read for those that are seen, so nothing else is read then.
-			if ((slot.index >= 0 || !isRunning) && (self.give(slot, items, first) || !isCounted)) {
+			if ((slot.index >= 0 || !isRunning) && (self.give(host, slot, items, first) || !isCounted)) {
 				markItem(host, slot.view.handle);
 			}
 		}
@@ -427,7 +427,7 @@ class ItemsView<T> {
 	/// Lets a slot show its item as it is now. A free slot goes on with the item that it had. When that is gone it gets the
 	/// one at `first`, so that no slot keeps an item that the list doesn't have. Returns whether it's another item, or at another
 	/// place, or no longer selected or not.
-	private bool give(ItemSlot<T> slot, IItems<T> items, i64 first) {
+	private bool give(ControlHost host, ItemSlot<T> slot, IItems<T> items, i64 first) {
 		i64 place = slot.index >= 0 ? slot.index : items.placeOf(slot.item.currentKey);
 		i64 index = place >= 0 ? place : first;
 		Handle<T> key = items.keyAt(index);
@@ -435,6 +435,10 @@ class ItemsView<T> {
 		Selection? selection = self.selection;
 		bool isSelected = selection != null && selection.has<T>(key);
 		bool isOther = !slot.item.isAt(key, index, isSelected);
+		if (key != slot.item.currentKey || slot.index >= 0 && !host.tree.isVisible(slot.view.handle)) {
+			// Nothing glides or fades from what the item before had in this cell.
+			host.motions.arrive(host, slot.view.handle);
+		}
 		slot.item.setIndex(index);
 		slot.item.setSelected(isSelected);
 		if (!slot.item.isCurrent(key, revision)) {
