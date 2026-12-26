@@ -108,8 +108,8 @@ public class TextEdit {
 	}
 
 	/// Does what the keys `pressed` are for in a text on a system of Apple's or another one. They are for something else if that is `None`, as
-	/// those for copying are when nothing is selected.
-	public EditResult press(KeyChord pressed, bool isApple) {
+	/// those for copying are when nothing is selected. An arrow goes the way that it shows, so with `isFromRight` the left one goes on in the text.
+	public EditResult press(KeyChord pressed, bool isApple, bool isFromRight = false) {
 		HeldKeys held = pressed.held(isApple);
 		EditStep step = isApple ? held.meta ? EditStep.All : held.alt ? EditStep.Word : EditStep.Letter : held.ctrl ? EditStep.Word : EditStep.Letter;
 		bool isOther = isApple ? held.ctrl : held.alt || held.meta;
@@ -119,7 +119,8 @@ public class TextEdit {
 		if (isOther) {
 			return EditResult.None;
 		}
-		switch (pressed.move) {
+		MoveKey move = !isFromRight ? pressed.move : pressed.move == MoveKey.Left ? MoveKey.Right : pressed.move == MoveKey.Right ? MoveKey.Left : pressed.move;
+		switch (move) {
 			case MoveKey.Left:
 				return self.go(self.hasSelection && !held.shift && step == EditStep.Letter ? self.start : self.before(step), held.shift);
 			case MoveKey.Right:

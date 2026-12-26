@@ -421,7 +421,7 @@ class DrawnControls {
 			Rect whole = Rect(0.0, 0.0, size.width, size.height);
 			Rect place = at == frame ? placeOfFocus(choices != null ? choices.focused : whole, self.appearance, part) : choices != null ? choices.placeAt(at) : isTile ? whole : placeOfPiece(tree, node, at, size, self.appearance, part);
 			if (isField && at >= SELECTION_PART && at <= MARK_PART) {
-				place = field == null ? Rect(0.0, 0.0, 0.0, 0.0) : at == CARET_PART ? field.caret : at == SELECTION_PART ? field.selection : field.mark;
+				place = field == null ? Rect(0.0, 0.0, 0.0, 0.0) : at == CARET_PART ? field.caret : at == MARK_PART ? field.mark : field.selections[at - SELECTION_PART];
 				part.beat = field == null || at != CARET_PART ? 0 : field.beatAfter(0.0, self.appearance.caretBeat);
 			}
 			part.width = place.width;

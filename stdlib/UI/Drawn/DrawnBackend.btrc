@@ -346,7 +346,7 @@ public class DrawnBackend implements IUIBackend, IFrameCapture {
 		bool isApple = session.isAppleShortcuts;
 		if (at != null) {
 			self.controls.arrangeField(host);
-			field.ask(self.setter, at.x - place.x, isApple, hadKeys);
+			field.ask(at.x - place.x, isApple, hadKeys);
 			self.controls.change(node);
 		}
 		bool hasSelection = field.edit.hasSelection;
@@ -414,7 +414,7 @@ public class DrawnBackend implements IUIBackend, IFrameCapture {
 			self.controls.arrangeField(host);
 			Point? inside = self.insideField(host, field, at);
 			if (inside != null) {
-				field.press(self.setter, inside, nanos, held.shift);
+				field.press(inside, nanos, held.shift);
 				self.controls.change(field.node);
 			}
 		}
@@ -499,8 +499,9 @@ public class DrawnBackend implements IUIBackend, IFrameCapture {
 		}
 		DrawnField? field = self.fieldIn(session.host);
 		if (field != null && field.isSelecting) {
+			self.controls.arrangeField(session.host);
 			Point? inside = self.insideField(session.host, field, at);
-			if (inside != null && !self.isFinger && field.drag(self.setter, inside.x)) {
+			if (inside != null && !self.isFinger && field.drag(inside.x)) {
 				self.controls.change(field.node);
 			}
 			return;
@@ -614,7 +615,8 @@ public class DrawnBackend implements IUIBackend, IFrameCapture {
 
 	/// Gives `field` the keys `pressed`, and returns whether they were for its text.
 	private bool pressInField(UISession session, DrawnField field, KeyChord pressed) {
-		EditResult result = field.edit.press(pressed, session.isAppleShortcuts);
+		self.controls.arrangeField(session.host);
+		EditResult result = field.edit.press(pressed, session.isAppleShortcuts, field.line.isFromRightAt(field.edit.caret));
 		if (result == EditResult.None) {
 			return false;
 		}
@@ -726,7 +728,7 @@ public class DrawnBackend implements IUIBackend, IFrameCapture {
 			return null;
 		}
 		self.controls.arrangeField(session.host);
-		Rect inside = field.rectOf(self.setter, span);
+		Rect inside = field.rectOf(span);
 		return Rect(place.x + inside.x, place.y + inside.y, inside.width, inside.height);
 	}
 
@@ -739,7 +741,7 @@ public class DrawnBackend implements IUIBackend, IFrameCapture {
 			return null;
 		}
 		self.controls.arrangeField(session.host);
-		return field.placeAt(self.setter, inside.x);
+		return field.placeAt(inside.x);
 	}
 
 	/// Gives the app the new text of `field`. It can answer with another one, as a field does that takes only digits.
