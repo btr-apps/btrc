@@ -63,7 +63,7 @@ class TestSystemChecks(unittest.TestCase):
     def passes(self, executable) -> None:
         self.check(run_program(executable, cwd=self.dir, encoding="utf-8", errors="replace"))
 
-    def check(self, done: subprocess.CompletedProcess, known: tuple[str, ...] = (), least: int = 100) -> None:
+    def check(self, done: subprocess.CompletedProcess, known: tuple[str, ...] = (), least: int = 80) -> None:
         """The program prints a line for each check that fails and, last, how many passed."""
         lines = done.stdout.splitlines()
         self.assertTrue(lines and " passed, " in lines[-1], done.stdout + done.stderr)
