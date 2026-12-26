@@ -204,7 +204,11 @@ class Guest(Device):
         ways = set()
 
         def look() -> None:
-            for at in map(str, json.loads(self.ask("ports", there.rpartition("/")[2]) or "[]")):
+            try:
+                listening = json.loads(self.ask("ports", there.rpartition("/")[2]) or "[]")
+            except Unsettled:  # what the program prints still goes on
+                return
+            for at in map(str, listening):
                 host, _, port = at.rpartition(":")
                 way = f"[::1]:{port}:[::1]:{port}" if "[" in host else f"127.0.0.1:{port}:127.0.0.1:{port}"
                 if way not in ways:

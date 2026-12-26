@@ -221,10 +221,14 @@ tests = [
 ]
 
 [[cannot]]
-why = "looks at this computer: at a server of it whose queue is full, and `ssh` takes the connection in its place"
+why = "looks at this computer: at a server of it whose queue is full. `ssh` takes the connection in its place, or nobody listens there"
 on = ["windows"]
 tests = [
 	"tests.test_net_limits.TestDefaultDeadlines.test_connect",
+	"tests.test_net_sockets.TestNames.test_a_silent_address_costs_a_quarter_of_a_second",
+	"tests.test_net_sockets.TestNames.test_all_addresses_are_silent",
+	"tests.test_net_sockets.TestNames.test_an_address_that_answers_late_still_wins",
+	"tests.test_net_sockets.TestNames.test_the_families_take_turns",
 ]
 
 [[cannot]]
@@ -252,6 +256,13 @@ tests = [
 	"tests.test_debugger.Debugger.test_threads",
 	"tests.test_debugger.Debugger.test_throw",
 	"tests.test_debugger.Debugger.test_values",
+]
+
+[[cannot]]
+why = "looks at this computer: the editor's program there starts the compiler, which isn't in the guest"
+on = ["windows"]
+tests = [
+	"tests.test_debugger.Debugger.test_errors_of_the_compiler",
 ]
 
 [[cannot]]
