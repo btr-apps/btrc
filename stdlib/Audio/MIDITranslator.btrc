@@ -1,10 +1,11 @@
 //! MIDITranslator: between the bytes that a MIDI 1.0 cable carries and `MIDIMessage`, both ways.
 //! ```btrc
-//! import Library.Audio.MIDITranslator;
+//! import Library.Audio.{MIDIMessage, MIDITranslator};
 //!
 //! void main() {
 //! 	MIDITranslator cable = MIDITranslator();
-//! 	for byte in Vector<u8>([0x90, 60, 127, 60, 0]) { // Middle C goes down, and up again.
+//! 	Vector<u8> heard = [0x90, 60, 127, 60, 0]; // Middle C goes down, and up again.
+//! 	for byte in heard {
 //! 		MIDIMessage? message = cable.read(byte);
 //! 		if (message != null) { Console.print(f"{message.kind} {message.note} {message.velocity}"); }
 //! 	}

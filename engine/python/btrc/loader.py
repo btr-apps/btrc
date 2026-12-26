@@ -10,10 +10,9 @@ annotation and every kind of parameter, so a language can use only what the comp
 import re
 from pathlib import Path
 
-from .features import ACCESS, TYPE, VALUE, collect_variant_categories, part_literals, resolve
+from .features import ACCESS, TYPE, VALUE, check_declaration, collect_variant_categories, part_literals, resolve
 from .lexer import ALONE
-from .meta import (Meta, declare_alias, declare_extra, files_of, read_type_meta, register_categories,
-                   type_components, validate_aliases)
+from .meta import Meta, declare_extra, files_of, parse_derives, register_categories, validate_aliases
 from .reader import Bare, Declaration, Feature, LanguageError, a, once, only_one, qualifiers, read, split
 from .type_text import Spelling, worked_out
 
@@ -52,6 +51,7 @@ class Type:
     flattens = False  # whether one of itself is itself: see @flattens
     components = 0  # lane count for @components(N) generic vector types
     layout: tuple | None = None  # POD (size, align) or multipliers, and the most bytes and local bytes: @layout
+    slots = templates = ()  # its templates ask for no more than others, and none has to be there: see reader.Feature
     align = 0  # the least alignment of its values, where a program gives one: see @align
     derives: tuple = ()  # @derives (req_cats, grant_cat, min_fields, makes) on a generic type
     category: str | None = None  # the first category it is in, which a message names it by
@@ -198,6 +198,8 @@ class Language(Spelling):
             others.append(declaration)
             return
         self.meta.check(declaration.annotations, keyword)
+        if not self.meta.checked:
+            check_declaration(declaration)
         if keyword == "target":
             self.targets[name].target = declaration
         elif keyword == "language" and not self.name:
@@ -217,52 +219,34 @@ class Language(Spelling):
             raise LanguageError(f"{where}: a language's files don't declare a `{keyword}`")
 
     def declare_type(self, declaration: Declaration) -> None:
-        name, where, prelude = declaration.name, declaration.where, declaration.all("prelude")
-        if prelude:
-            value = prelude[0].values[0] if len(prelude) == 1 and len(prelude[0].values) == 1 else None
-            if not isinstance(value, Bare) or "." not in value:
-                raise LanguageError(f"{where}: @prelude on a type names its full type, as Module.Type")
-            if any(each.name not in ("prelude", "is") for each in declaration.annotations):
-                raise LanguageError(f"{where}: a @prelude type takes no other annotation than @is")
-            self.prelude[name] = str(value)
-            self.prelude_is[str(value)] = {str(each) for given in declaration.all("is") for each in given.values}
+        name, given = declaration.name, {each.name: each.values for each in declaration.annotations}
+        categories = [str(value) for each in declaration.all("is") for value in each.values]
+        if "alias" in given:
+            self.aliases[name] = target = given["alias"][0].replace(" ", "")
+            self.alias_names.setdefault(target, name)
+            self.alias_where[name] = declaration.where
+            return
+        made = Type(name, frozenset(categories), *given.get("range", (None, None)), *given.get("precision", ()))
+        made.generics, made.variadic = declaration.generics, declaration.variadic
+        if "prelude" in given:
+            self.prelude[name] = full = str(given["prelude"][0])
+            self.prelude_is[full] = {*categories}
             if declaration.generics:
-                made = Type(name, frozenset())
-                made.generics, made.variadic = declaration.generics, declaration.variadic
                 self.prelude_generic[name] = made
             return
-        if declare_alias(self, declaration):
-            return
-        categories = [str(value) for each in declaration.all("is") for value in each.values]
-        limits = [value for each in declaration.all("range") for value in each.values] or [None, None]
-        mantissa = [value for each in declaration.all("precision") for value in each.values]
-        if any(type(limit) not in (int, float, type(None)) for limit in limits) or any(
-                type(bits) is not int for bits in mantissa):
-            raise LanguageError(f"{where}: @range takes two numbers, and @precision a whole number")
-        made = Type(name, frozenset(categories), *limits, *mantissa)
         made.category = categories[0] if categories else None
-        made.generics, made.variadic = declaration.generics, declaration.variadic
-        made.flattens, made.native = bool(declaration.all("flattens")), bool(declaration.all("native"))
-        made.components = type_components(declaration)
-        counted, void = (declaration.all(each) for each in ("referenceCounted", "void"))
-        made.counted = tuple(str(v) for each in counted for v in each.values)
-        made.heap = bool(counted) and not made.counted
-        made.reference_counted = made.heap
-        allow = void[0].named.get("allow") if void else None
-        made.valueless = str(void[0].values[0]) if void and void[0].values else None
-        made.allows_void = str(allow) if isinstance(allow, Bare) else None
-        made.void = bool(void) and made.valueless is None and allow is None
-        if counted and (not made.generics or any(not isinstance(v, Bare) or str(v) not in made.generics
-                                                 for each in counted for v in each.values)):
-            raise LanguageError(f"{where}: @referenceCounted on a type names one of its type parameters")
-        if void and (allow is not None and (made.valueless is not None or not isinstance(allow, Bare)
-                                            or made.allows_void not in made.generics)
-                     or allow is None and (made.valueless in made.generics) != (
-                         bool(made.generics) or made.valueless is not None)):
-            raise LanguageError(f"{where}: @{void[0].name} on a type names one of its type parameters")
-        if made.flattens and (len(made.generics) != 1 or made.variadic is not None):
-            raise LanguageError(f"{where}: @flattens goes on a generic type with one type parameter")
-        read_type_meta(declaration, made, where)
+        made.flattens, made.native = "flattens" in given, "native" in given
+        [made.components] = given.get("components", [0])
+        made.counted = tuple(map(str, given.get("referenceCounted", ())))
+        made.heap = made.reference_counted = "referenceCounted" in given and not made.counted
+        for void in declaration.all("void"):
+            made.valueless = str(void.values[0]) if void.values else None
+            made.allows_void = str(void.named["allow"]) if void.named else None
+            made.void = not (void.values or void.named)
+        for layout in declaration.all("layout"):
+            size, align = (*layout.values, 1)[:2]  # a type parameter as the only value is how many it has
+            made.layout = size, align, layout.number("most"), layout.number("local")
+        made.derives = parse_derives(declaration.all("derives"))
         (self.generic if made.generics else self.types)[name] = made
 
 

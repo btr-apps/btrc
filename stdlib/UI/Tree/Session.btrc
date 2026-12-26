@@ -150,6 +150,8 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 
 	/// How many pixels it has for each point.
 	public f64 backingScale { get => self.display.scale; }
+	/// The room at the edges of the window that the bars of the system, a notch or the keyboard cover now.
+	public Insets safeArea { get => self.host.safeArea; }
 
 	/// Creates a deterministic headless `DrawnUIBackend` session with explicit hardware/test `displayRefreshHz`.
 	public static UISession headless(i64 width, i64 height, f64 displayRefreshHz, ThemeMode theme = ThemeMode.Dark, f64 backingScale = 1.0, i64 initialCapacity = 128, bool isApple = false) {
