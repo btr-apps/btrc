@@ -240,8 +240,6 @@ class RawUnit:
     objc_types: set[str] = field(default_factory=set)  # the types and tags that only Objective-C headers declare
     classes: set[str] = field(default_factory=set)  # and the names of its classes and protocols
     declared: list[str] = field(default_factory=list)  # the declarations that a package's own file has
-    # The tokens of the declaration of each name, `struct x` for a tag, for those who ask with an empty dict.
-    statements: dict[str, list[str]] | None = None
 
     def not_in_c(self, path: Path | None) -> bool:
         """Whether the C file of a binding has nothing from the header at `path`. Without headers nothing is known."""

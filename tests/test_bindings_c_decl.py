@@ -3,7 +3,6 @@
 import os
 import sys
 import tempfile
-import time
 import unittest
 from pathlib import Path
 
@@ -12,7 +11,7 @@ sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc import bind_classify, conventions, jobs as bjobs
 from foreign_files import found
-from header_text import HeaderReader, compiles
+from header_text import HeaderReader, compiles, spent
 from test_preprocessor import read_c_headers
 
 
@@ -564,6 +563,18 @@ class BindingCDeclAndPerfTests(unittest.TestCase):
         self.assertNotIn("S1", r_sc.unit.consts)
         self.assertNotIn("S2", r_sc.unit.consts)
 
+    def read_beside_plain(self, target, text, names=()):
+        """What the reader made of `text`, the processor time it took, and the time for 4,000 plain typedefs measured beside it: the
+        load of the computer makes both slower. Each is the best of three. The plain ones take 60 ms on an M1 Max."""
+        took = {}
+        for _ in range(3):
+            for each in ("\n".join(f"typedef int T_{i};" for i in range(4000)) + "\n", text):
+                t0 = spent()
+                reader = HeaderReader(self.convs[target], type_ranges=self.tr)
+                reader.read_text(each, names=names if each is text else [])
+                took[each is text] = min(took.get(each is text, 1e9), spent() - t0)
+        return reader, took[True], took[False]
+
     def test_recursion_guards_linear_scaling_and_live_macos_sdks(self) -> None:
         # Deeply nested inputs must never trigger RecursionError / E0900 or quadratic blowup.
         for src in (
@@ -576,13 +587,8 @@ class BindingCDeclAndPerfTests(unittest.TestCase):
             "#if " + "(" * 1500 + "1" + ")" * 1500 + "\nint x;\n#endif\n",
             "#if " + "!" * 1500 + "1\nint x;\n#endif\n",
         ):
-            took = []
-            for _ in range(3):
-                t0 = time.process_time()
-                r = HeaderReader(self.convs["apple"], type_ranges=self.tr)
-                r.read_text(src)
-                took.append(time.process_time() - t0)
-            self.assertLess(min(took), 0.5, src[:40])
+            _, took, plain = self.read_beside_plain("apple", src)
+            self.assertLess(took, plain * 8, src[:40])
         # Adversarial O(N) scaling guards (no cubic/quadratic blowup).
         nested = "16"
         for k in range(200):
@@ -783,13 +789,8 @@ class BindingCDeclAndPerfTests(unittest.TestCase):
                        for t in range(1, 1600)), ("E_1599", "1600")),
             ("unclosed_str_3000", "windows", '"' + '\\"' * 3000 + '\\', None),
         ):
-            took = []
-            for _ in range(3):
-                t0 = time.process_time()
-                r = HeaderReader(self.convs[cn], type_ranges=self.tr)
-                r.read_text(src, names=[check_c[0]] if check_c else [])  # as a binding does
-                took.append(time.process_time() - t0)
-            self.assertLess(min(took), 0.5, label)
+            r, took, plain = self.read_beside_plain(cn, src, [check_c[0]] if check_c else [])  # as a binding does
+            self.assertLess(took, plain * 8, label)
             if check_c is not None:
                 self.assertEqual(r.unit.consts[check_c[0]].value, check_c[1], label)
         # Live macOS SDK cleanliness: dispatch, NSException, Metal, AppKit (incl. umbrella), CoreGraphics.
