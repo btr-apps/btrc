@@ -310,6 +310,13 @@ class Writer(Control):
                 self.pre_done = True
                 boxed = closure_emit.box_params(self, self.fn_params) if self.scopes else []
                 return slot.separator.join([*boxed, *self.emit_contracts(self.preconditions)]), 0, ""
+            if slot.name == "before":  # and `after`, around a call of the body, which then has no hooks itself
+                lines, self.fn_leave = self.hooks(self.fn_hooks)
+                self.fn_hooks = []
+                return slot.separator.join(lines), 0, ""
+            if slot.name == "after":
+                lines, self.fn_leave = self.fn_leave, []
+                return slot.separator.join(reversed(lines)), 0, ""
             if slot.name == "result":
                 return self.type(core.type, slot.named), 0, ""
             if slot.name == "kept":

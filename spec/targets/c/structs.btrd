@@ -135,6 +135,7 @@ irreducible structDeclaration;
 
 @when(O, referenceCounted)
 @emit("static void {name}__set__({O} *{self}, void *inside__{parameters+:, }) {{\n\t{preconditions:\n}\n\t{initStart}\n\tif ({helper.failed}()) {{\n\t\t{unwind:\n}\n\t}}\n\t{body:\n}\n\t{cleanup:\n}\n}}\n\n{O} {name}({parameters:, |void}) {{\n\t{O} made = {{ 0 }};\n\t{name}__set__(&made, NULL{parameters.name+:, });\n\tif ({helper.failed}()) {{\n\t\t{O.drop}(made);\n\t\treturn ({O}){{ 0 }};\n\t}}\n\treturn made;\n}}{parameters.defaults+:\n\n}",
+	apart = "static __attribute__((noinline)) void {name}__apart__({O} *{self}, void *inside__{parameters+:, });\n\nstatic void {name}__set__({O} *{self}, void *inside__{parameters+:, }) {{\n\t{before:\n}\n\t{name}__apart__({self}, inside__{parameters.name+:, });\n\t{after:\n}\n}}\n\nstatic __attribute__((noinline)) void {name}__apart__({O} *{self}, void *inside__{parameters+:, }) {{\n\t{preconditions:\n}\n\t{initStart}\n\tif ({helper.failed}()) {{\n\t\t{unwind:\n}\n\t}}\n\t{body:\n}\n\t{cleanup:\n}\n}}\n\n{O} {name}({parameters:, |void}) {{\n\t{O} made = {{ 0 }};\n\t{name}__set__(&made, NULL{parameters.name+:, });\n\tif ({helper.failed}()) {{\n\t\t{O.drop}(made);\n\t\treturn ({O}){{ 0 }};\n\t}}\n\treturn made;\n}}{parameters.defaults+:\n\n}",
 	initStart = "{O.start}({self});",
 	declarations = "{O} {name}({parameters:, |void});{parameters.defaultDeclarations+:\n}",
 	defaults = "{parameters.defaults:\n\n}",
@@ -143,6 +144,7 @@ irreducible structDeclaration;
 irreducible structConstructor;
 
 @emit("static void {name}__set__({O} *{self}{parameters+:, }) {{\n\t{preconditions:\n}\n\t{initStart}\n\tif ({helper.failed}()) {{\n\t\t{unwind:\n}\n\t}}\n\t{body:\n}\n\t{cleanup:\n}\n}}\n\n{O} {name}({parameters:, |void}) {{\n\t{O} made = {{ 0 }};\n\t{name}__set__(&made{parameters.name+:, });\n\tif ({helper.failed}()) {{\n\t\treturn ({O}){{ 0 }};\n\t}}\n\treturn made;\n}}{parameters.defaults+:\n\n}",
+	apart = "static __attribute__((noinline)) void {name}__apart__({O} *{self}{parameters+:, });\n\nstatic void {name}__set__({O} *{self}{parameters+:, }) {{\n\t{before:\n}\n\t{name}__apart__({self}{parameters.name+:, });\n\t{after:\n}\n}}\n\nstatic __attribute__((noinline)) void {name}__apart__({O} *{self}{parameters+:, }) {{\n\t{preconditions:\n}\n\t{initStart}\n\tif ({helper.failed}()) {{\n\t\t{unwind:\n}\n\t}}\n\t{body:\n}\n\t{cleanup:\n}\n}}\n\n{O} {name}({parameters:, |void}) {{\n\t{O} made = {{ 0 }};\n\t{name}__set__(&made{parameters.name+:, });\n\tif ({helper.failed}()) {{\n\t\treturn ({O}){{ 0 }};\n\t}}\n\treturn made;\n}}{parameters.defaults+:\n\n}",
 	initStart = "{O.start}({self});",
 	declarations = "{O} {name}({parameters:, |void});{parameters.defaultDeclarations+:\n}",
 	defaults = "{parameters.defaults:\n\n}",
@@ -238,6 +240,7 @@ helper taken<T>;
 
 @mutating @when(O, struct) @when(R, void)
 @emit("void {name}({O} *{self}{inside+:, }{parameters+:, }) {{\n\t(void){self};\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
+	apart = "static __attribute__((noinline)) void {name}__apart__({O} *{self}{inside+:, }{parameters+:, });\n\nvoid {name}({O} *{self}{inside+:, }{parameters+:, }) {{\n\t{before:\n}\n\t{name}__apart__({self}{inside.name+:, }{parameters.name+:, });\n\t{after:\n}\n}}\n\nstatic __attribute__((noinline)) void {name}__apart__({O} *{self}{inside+:, }{parameters+:, }) {{\n\t(void){self};\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
 	declarations = "void {name}({O} *{self}{inside+:, }{parameters+:, });\n#define {name}__fails__ {check}{parameters.defaultDeclarations+:\n}",
 	helpers = "", direct = "", defaults = "{parameters.defaults:\n\n}",
 	inlineDeclarations = "static inline void {name}({O} *{self}{inside+:, }{parameters+:, });{parameters.defaultDeclarations+:\n}",
@@ -250,6 +253,7 @@ irreducible method;
 
 @mutating @when(O, struct)
 @emit("{result} {name}({O} *{self}{inside+:, }{parameters+:, }) {{\n\t(void){self};\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
+	apart = "static __attribute__((noinline)) {result} {name}__apart__({O} *{self}{inside+:, }{parameters+:, });\n\n{result} {name}({O} *{self}{inside+:, }{parameters+:, }) {{\n\t{before:\n}\n\t{result} result__ = {name}__apart__({self}{inside.name+:, }{parameters.name+:, });\n\t{after:\n}\n\treturn result__;\n}}\n\nstatic __attribute__((noinline)) {result} {name}__apart__({O} *{self}{inside+:, }{parameters+:, }) {{\n\t(void){self};\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
 	declarations = "{result} {name}({O} *{self}{inside+:, }{parameters+:, });\n#define {name}__fails__ {check}{parameters.defaultDeclarations+:\n}",
 	helpers = "", direct = "", defaults = "{parameters.defaults:\n\n}",
 	inlineDeclarations = "static inline {result} {name}({O} *{self}{inside+:, }{parameters+:, });{parameters.defaultDeclarations+:\n}",
@@ -262,6 +266,7 @@ irreducible method;
 
 @when(O, struct) @when(R, void)
 @emit("void {name}({O.taken}{self}{parameters+:, }) {{\n\t(void){self};\n\t{body:\n}\n}}\n\nvoid {name}__direct__(void *self__{parameters+:, }) {{\n\t{name}({O.given}(({O.boxType} *)self__)->value__{parameters.name+:, });\n}}{parameters.defaults+:\n\n}",
+	apart = "static __attribute__((noinline)) void {name}__apart__({O.taken}{self}{parameters+:, });\n\nvoid {name}({O.taken}{self}{parameters+:, }) {{\n\t{before:\n}\n\t{name}__apart__({self}{parameters.name+:, });\n\t{after:\n}\n}}\n\nstatic __attribute__((noinline)) void {name}__apart__({O.taken}{self}{parameters+:, }) {{\n\t(void){self};\n\t{body:\n}\n}}\n\nvoid {name}__direct__(void *self__{parameters+:, }) {{\n\t{name}({O.given}(({O.boxType} *)self__)->value__{parameters.name+:, });\n}}{parameters.defaults+:\n\n}",
 	declarations = "void {name}({O.taken}{self}{parameters+:, });\nvoid {name}__direct__(void *self__{parameters+:, });\n#define {name}__fails__ {check}{parameters.defaultDeclarations+:\n}",
 	helpers = "", direct = "", defaults = "{parameters.defaults:\n\n}",
 	inlineDeclarations = "static inline void {name}({O.taken}{self}{parameters+:, });\nstatic inline void {name}__direct__(void *self__{parameters+:, });\n#define {name}__entry__ {name}{parameters.defaultDeclarations+:\n}",
@@ -274,6 +279,7 @@ irreducible method;
 
 @when(O, struct)
 @emit("{result} {name}({O.taken}{self}{parameters+:, }) {{\n\t(void){self};\n\t{body:\n}\n}}\n\n{result} {name}__direct__(void *self__{parameters+:, }) {{\n\treturn {name}({O.given}(({O.boxType} *)self__)->value__{parameters.name+:, });\n}}{parameters.defaults+:\n\n}",
+	apart = "static __attribute__((noinline)) {result} {name}__apart__({O.taken}{self}{parameters+:, });\n\n{result} {name}({O.taken}{self}{parameters+:, }) {{\n\t{before:\n}\n\t{result} result__ = {name}__apart__({self}{parameters.name+:, });\n\t{after:\n}\n\treturn result__;\n}}\n\nstatic __attribute__((noinline)) {result} {name}__apart__({O.taken}{self}{parameters+:, }) {{\n\t(void){self};\n\t{body:\n}\n}}\n\n{result} {name}__direct__(void *self__{parameters+:, }) {{\n\treturn {name}({O.given}(({O.boxType} *)self__)->value__{parameters.name+:, });\n}}{parameters.defaults+:\n\n}",
 	declarations = "{result} {name}({O.taken}{self}{parameters+:, });\n{result} {name}__direct__(void *self__{parameters+:, });\n#define {name}__fails__ {check}{parameters.defaultDeclarations+:\n}",
 	helpers = "", direct = "", defaults = "{parameters.defaults:\n\n}",
 	inlineDeclarations = "static inline {result} {name}({O.taken}{self}{parameters+:, });\nstatic inline {result} {name}__direct__(void *self__{parameters+:, });\n#define {name}__entry__ {name}{parameters.defaultDeclarations+:\n}",
@@ -286,6 +292,7 @@ irreducible method;
 
 @mutating @when(O, struct) @when(R, void)
 @emit("{result} {name}({O} *{self}{inside+:, }{parameters+:, }) {{\n\t(void){self};\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
+	apart = "static __attribute__((noinline)) {result} {name}__apart__({O} *{self}{inside+:, }{parameters+:, });\n\n{result} {name}({O} *{self}{inside+:, }{parameters+:, }) {{\n\t{before:\n}\n\t{name}__apart__({self}{inside.name+:, }{parameters.name+:, });\n\t{after:\n}\n}}\n\nstatic __attribute__((noinline)) {result} {name}__apart__({O} *{self}{inside+:, }{parameters+:, }) {{\n\t(void){self};\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
 	declarations = "{result} {name}({O} *{self}{inside+:, }{parameters+:, });\n#define {name}__fails__ {check}{parameters.defaultDeclarations+:\n}",
 	helpers = "", direct = "", defaults = "{parameters.defaults:\n\n}",
 	inlineDeclarations = "static inline {result} {name}({O} *{self}{inside+:, }{parameters+:, });{parameters.defaultDeclarations+:\n}",
@@ -296,6 +303,7 @@ irreducible genericMethod;
 
 @mutating @when(O, struct)
 @emit("{result} {name}({O} *{self}{inside+:, }{parameters+:, }) {{\n\t(void){self};\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
+	apart = "static __attribute__((noinline)) {result} {name}__apart__({O} *{self}{inside+:, }{parameters+:, });\n\n{result} {name}({O} *{self}{inside+:, }{parameters+:, }) {{\n\t{before:\n}\n\t{result} result__ = {name}__apart__({self}{inside.name+:, }{parameters.name+:, });\n\t{after:\n}\n\treturn result__;\n}}\n\nstatic __attribute__((noinline)) {result} {name}__apart__({O} *{self}{inside+:, }{parameters+:, }) {{\n\t(void){self};\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
 	declarations = "{result} {name}({O} *{self}{inside+:, }{parameters+:, });\n#define {name}__fails__ {check}{parameters.defaultDeclarations+:\n}",
 	helpers = "", direct = "", defaults = "{parameters.defaults:\n\n}",
 	inlineDeclarations = "static inline {result} {name}({O} *{self}{inside+:, }{parameters+:, });{parameters.defaultDeclarations+:\n}",
@@ -306,6 +314,7 @@ irreducible genericMethod;
 
 @when(O, struct) @when(R, void)
 @emit("{result} {name}({O.taken}{self}{parameters+:, }) {{\n\t(void){self};\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
+	apart = "static __attribute__((noinline)) {result} {name}__apart__({O.taken}{self}{parameters+:, });\n\n{result} {name}({O.taken}{self}{parameters+:, }) {{\n\t{before:\n}\n\t{name}__apart__({self}{parameters.name+:, });\n\t{after:\n}\n}}\n\nstatic __attribute__((noinline)) {result} {name}__apart__({O.taken}{self}{parameters+:, }) {{\n\t(void){self};\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
 	declarations = "{result} {name}({O.taken}{self}{parameters+:, });\n#define {name}__fails__ {check}{parameters.defaultDeclarations+:\n}",
 	helpers = "", direct = "", defaults = "{parameters.defaults:\n\n}",
 	inlineDeclarations = "static inline {result} {name}({O.taken}{self}{parameters+:, });{parameters.defaultDeclarations+:\n}",
@@ -316,6 +325,7 @@ irreducible genericMethod;
 
 @when(O, struct)
 @emit("{result} {name}({O.taken}{self}{parameters+:, }) {{\n\t(void){self};\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
+	apart = "static __attribute__((noinline)) {result} {name}__apart__({O.taken}{self}{parameters+:, });\n\n{result} {name}({O.taken}{self}{parameters+:, }) {{\n\t{before:\n}\n\t{result} result__ = {name}__apart__({self}{parameters.name+:, });\n\t{after:\n}\n\treturn result__;\n}}\n\nstatic __attribute__((noinline)) {result} {name}__apart__({O.taken}{self}{parameters+:, }) {{\n\t(void){self};\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
 	declarations = "{result} {name}({O.taken}{self}{parameters+:, });\n#define {name}__fails__ {check}{parameters.defaultDeclarations+:\n}",
 	helpers = "", direct = "", defaults = "{parameters.defaults:\n\n}",
 	inlineDeclarations = "static inline {result} {name}({O.taken}{self}{parameters+:, });{parameters.defaultDeclarations+:\n}",

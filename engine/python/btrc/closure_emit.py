@@ -142,6 +142,9 @@ def chosen(writer, core: Core, emit, name: str = ""):
         form = "sharing"
     elif "kept" in emit.named and not writer.env_map.keys().isdisjoint(flow_analysis.declared(core)):
         form = "kept"
+    elif "apart" in emit.named and not writer.profile_tpl and any(
+            "apart" in writer.target.emits[each.name][-1].named for each in writer.fn_hooks):
+        form = "apart"
     return emit.named.get(form) or emit.named.get(writer.profile_tpl, emit.template)
 
 
