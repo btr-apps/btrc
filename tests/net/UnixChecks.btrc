@@ -1,5 +1,5 @@
 import Library.Net.UnixSocket;
-import Library.System.{Directory, Path};
+import Library.System.{Env, Path, TargetOS};
 import Library.Testing.Expect;
 import NetChecks.Report;
 
@@ -41,12 +41,20 @@ void talksOver(string path) {
 }
 
 public void checkUnixSockets(Report report) {
-	string folder = Directory.makeTempDir("btrc_net_");
-	string path = Path.join(folder, "socket");
+	// The path is short and begins in the program's own folder: a phone's folder for temporary files has a longer one than an address can have.
+	string path = "net.socket";
 	if (hostPathStyle() == PathStyle.Windows) {
 		report.check("Unix sockets: a clear error", () => refusesPath(path));
 	} else {
-		report.check("Unix sockets: a line", () => talksOver(path));
+		report.check("Unix sockets: a line", () => {
+			try {
+				talksOver(path);
+			} catch (PlatformError e) {
+				if (PlatformInfo.current().target != TargetOS.Android || e.kind != ErrorKind.PermissionDenied) {
+					throw e;
+				}
+				report.leaveOut("Unix sockets on Android, where a program of adb's shell may not make one, and an app may");
+			}
+		});
 	}
-	Directory.removeAll(folder);
 }

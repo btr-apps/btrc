@@ -1,0 +1,9 @@
+//! Two sockets that are connected with each other, on Linux and Android.
+
+import Library.Interop.Posix.FileDescriptor;
+import SystemChecks.RawSocketPair;
+
+public PipePair socketPair() {
+	var (one, other) = socketpair(i32(AF_UNIX()), i32(SOCK_STREAM()), 0);
+	return PipePair(FileDescriptor(one), FileDescriptor(other));
+}
