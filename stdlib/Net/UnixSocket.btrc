@@ -245,7 +245,7 @@ public class UnixListener {
 
 	/// Accepts an incoming connection, waiting at most `timeoutMs` milliseconds (null for no limit).
 	/// Returns `null` when that time is over without a client, and after `stop`.
-	@send public UnixStream? accept(i32? timeoutMs = null) {
+	@exclusive @send public UnixStream? accept(i32? timeoutMs = null) {
 		PlatformUnixStream? accepted = self.backend.accept(SocketDeadline.after(timeoutMs));
 		return accepted == null ? null : UnixStream(accepted);
 	}

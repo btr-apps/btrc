@@ -9,28 +9,28 @@ import Library.Net.TLSTerms;
 import Library.Net.Transport;
 import Library.Net.TrustStore;
 
-/// A connection that `TLSServer.accept` has taken and whose client hasn't shown yet that it speaks TLS.
+/// A connection that `TLSServer.accept` has taken and whose client hasn't shown yet that it speaks TLS. Any thread can use it.
 public class TLSPendingConnection {
-	private TCPStream? tcp;
+	/// The connection, until the handshake or `close` takes it.
+	private const AtomicSlot<TCPStream> tcp = AtomicSlot<TCPStream>();
 	private const TLSServerTerms terms;
 	/// The client's address, or null if it has already gone.
 	public const SocketAddr? peerAddress;
 
 	TLSPendingConnection(@closes TCPStream tcp, TLSServerTerms terms) {
-		self.tcp = tcp;
 		self.terms = terms;
 		self.peerAddress = TLSStream.addressOf(tcp);
+		self.tcp.tryPut(tcp);
 	}
 
-	~TLSPendingConnection() {
+	@send ~TLSPendingConnection() {
 		self.close();
 	}
 
 	/// Runs the handshake, which waits for the client for up to the configuration's `handshakeTimeoutMs`, and hands on the connection.
 	/// It works once: afterwards, or if it throws, there is nothing left here to close.
-	public TLSStream handshake() {
-		TCPStream? tcp = self.tcp;
-		self.tcp = null;
+	@exclusive @send public TLSStream handshake() {
+		TCPStream? tcp = self.tcp.tryTake();
 		if (tcp == null) {
 			throw StateError("the handshake of this connection has already run, or it is closed");
 		}
@@ -43,11 +43,9 @@ public class TLSPendingConnection {
 		return TLSStream.serverWithTerms(tcp, self.peerAddress, self.terms);
 	}
 
-	/// Drops the connection if its handshake hasn't run. Safe to call more than once.
-	@closes @noThrow public void close() {
-		TCPStream? left = self.tcp;
-		self.tcp = null;
-		left?.close();
+	/// Drops the connection if its handshake hasn't begun. Safe to call more than once.
+	@closes @noThrow @send public void close() {
+		self.tcp.tryTake()?.close();
 	}
 }
 
