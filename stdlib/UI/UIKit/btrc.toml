@@ -58,7 +58,8 @@ symbols = [
 	"NSSet.anyObject", "NSSet.count", "NSSet.allObjects",
 	"NSOrderedSet.orderedSetWithObject:", "NSOrderedSet.firstObject",
 	"NSMutableOrderedSet.orderedSetWithCapacity:", "NSMutableOrderedSet.addObject:", "NSOrderedSet.lastObject",
-	"NSURL.fileURLWithPath:", "NSURL.path", "NSURL.startAccessingSecurityScopedResource",
+	"NSURL.fileURLWithPath:isDirectory:", "NSURL.path", "NSURL.startAccessingSecurityScopedResource",
+	"NSURL.stopAccessingSecurityScopedResource",
 	"NSData.dataWithBytes:length:", "NSData.getBytes:length:", "NSData.length",
 	"NSNotificationCenter.defaultCenter", "NSNotificationCenter.addObserver:selector:name:object:",
 	"NSNotificationCenter.removeObserver:", "NSNotification.object", "NSNotification.userInfo",
@@ -181,7 +182,8 @@ NSNull = { types = ["NSNull"] }
 NSAttributedString = { types = ["NSAttributedString", "CFAttributedStringRef"] }
 NSMutableDictionary = { types = ["NSMutableDictionary", "NSDictionary"] }
 NSData = { types = ["NSData", "CFDataRef"] }
-NSURL = { types = ["NSURL"] }
+# It never changes, and Apple says that every thread may use it.
+NSURL = { types = ["NSURL"], send = true }
 NSSet = { types = ["NSSet"] }
 NSOrderedSet = { types = ["NSOrderedSet", "NSMutableOrderedSet"] }
 NSNotification = { types = ["NSNotification"] }

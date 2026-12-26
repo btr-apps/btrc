@@ -1,9 +1,16 @@
 //! UIKitServices: the clipboard, menus and the file picker of iOS and iPadOS. There is no tray on these systems.
 
+import Library.Core.Concurrency.Atomic;
+import Library.Core.Reactive.{Background, State};
+import Library.System.{Directory, Path};
 import Library.UI.Backends.UIKitControls;
+import Library.UI.Services.{FilePicker, PickedFile};
 import Library.UI.UIKit.RawUIKit;
 
 const string NO_WINDOW = "there is no window that could ask for a file";
+const string NOT_SAVED = "iOS has saved the file, but the app may not open it there";
+/// The name of a file that the app gives none.
+const string UNNAMED = "Untitled";
 
 UIPasteboard resolvePasteboard(string? boardName) {
 	UIPasteboard? board = boardName != null ? UIPasteboard_pasteboardWithName_create(makeNSString(boardName), true) : UIPasteboard_generalPasteboard();
@@ -13,19 +20,30 @@ UIPasteboard resolvePasteboard(string? boardName) {
 	return board;
 }
 
-/// The text that was copied last. For one that comes from another app, iOS asks the person first.
-string? platformClipboardReadText(string? boardName) {
-	NSString? text = UIPasteboard_string(resolvePasteboard(boardName));
-	return text != null ? textOf(text) : null;
+/// Gives `answer` the text of the clipboard, or null and why it couldn't be read. iOS may ask the person first whether the app may have
+/// what another app has copied, and the call waits for that, so it's made in a job.
+void platformReadClipboard(string? name, @ui Function<void(string?, string)> answer) {
+	Run.start<string?>(() => {
+		NSString? text = UIPasteboard_string(resolvePasteboard(name));
+		return text != null ? textOf(text) : null;
+	}, (text) => {
+		answer(text, "");
+	}).whenDone((run) => {
+		if (run.error != "") {
+			answer(null, run.error);
+		}
+	});
 }
 
-bool platformClipboardWriteText(string text, string? boardName) {
-	UIPasteboard_setString(resolvePasteboard(boardName), makeNSString(text));
-	return true;
-}
-
-void platformClipboardClear(string? boardName) {
-	UIPasteboard_setItems(resolvePasteboard(boardName), NSMutableArray_arrayWithCapacity(0));
+/// Puts `text` on the clipboard, or nothing for null, and gives `answer` the error, or "".
+void platformWriteClipboard(string? text, string? name, @ui Function<void(string)> answer) {
+	UIPasteboard board = resolvePasteboard(name);
+	if (text != null) {
+		UIPasteboard_setString(board, makeNSString(text));
+	} else {
+		UIPasteboard_setItems(board, NSMutableArray_arrayWithCapacity(0));
+	}
+	answer("");
 }
 
 /// One row of a menu: a command, another menu, or a line for an empty label.
@@ -155,20 +173,107 @@ UIMenuElement sectionOf(NSArray rows) {
 	return UIMenu_menuWithTitle_image_identifier_options_children(makeNSString(""), null, null, MENU_INLINE, rows);
 }
 
+/// Opens a file that a person has chosen outside of the app's own folder. iOS lets the app do that only between these two calls.
+class ScopedAccess implements IFileAccess {
+	private const NSURL url;
+	/// How many uses iOS has allowed that haven't ended. For a file of the app itself it allows none, since none is needed.
+	private const Atomic<i64> open = Atomic<i64>(0);
+
+	@send ScopedAccess(NSURL url) {
+		self.url = url;
+	}
+
+	@send public void begin() {
+		if (NSURL_startAccessingSecurityScopedResource(self.url)) {
+			self.open.add(1);
+		}
+	}
+
+	@noThrow @send public void end() {
+		if (self.open.get() > 0) {
+			self.open.sub(1);
+			try {
+				NSURL_stopAccessingSecurityScopedResource(self.url);
+			} catch (IError ignored) {}
+		}
+	}
+}
+
+/// The content of a file that a person has chosen.
+class ChosenContent implements IPickedContent {
+	private const PathContent content;
+
+	ChosenContent(string path, NSURL url) {
+		self.content = PathContent(path, access = ScopedAccess(url));
+	}
+
+	public Run read(i64 offset, i64? length, @send Function<void(const MemoryRange<u8>)> take, @ui Function<void()> done) {
+		return self.content.read(offset, length, take, done);
+	}
+
+	public Run write(@send Function<const MemoryRange<u8>?()> next, @ui Function<void()> done) {
+		return self.content.write(next, done);
+	}
+
+	/// The path alone doesn't open the file again. That takes a bookmark of iOS.
+	public string? keep() {
+		return null;
+	}
+}
+
+@send PathFacts lookAt(NSURL url) {
+	ScopedAccess access = ScopedAccess(url);
+	access.begin();
+	try {
+		return factsOf(textOf(NSURL_path(url)));
+	} finally {
+		access.end();
+	}
+}
+
+/// Gives `answer` the files at `urls` in their order, without those that can't be opened. Each has a job of its own, since a file in
+/// iCloud can take its time.
+void answerUrls(Vector<NSURL> urls, @ui Function<void(Vector<PickedFile>)> answer) {
+	Vector<PickedFile?> found = [];
+	State<i64> left = State<i64>(urls.length);
+	if (urls.isEmpty) {
+		answer([]);
+	}
+	for (i64 i = 0; i < urls.length; i += 1) {
+		NSURL url = urls[i];
+		i64 at = i;
+		found.push(null);
+		Run.start<PathFacts>(() => lookAt(url), (facts) => {
+			found[at] = PickedFile(Path.fileName(facts.path), ChosenContent(facts.path, url), facts.size, facts.path, facts.isFolder);
+		}).whenDone((_run) => {
+			left.value = left.peek() - 1;
+			if (left.peek() == 0) {
+				Vector<PickedFile> files = [];
+				for file in found {
+					if (file != null) {
+						files.push(file);
+					}
+				}
+				answer(files);
+			}
+		});
+	}
+}
+
 /// The kinds of file that the picker offers: those with one of these endings, or all.
-NSArray fileTypes(Vector<string> extensions, bool files, bool folders) {
-	NSArray types = NSMutableArray_arrayWithCapacity(u64(extensions.length + 1));
-	if (folders) {
+NSArray fileTypes(FilePickerOptions options) {
+	NSArray types = NSMutableArray_arrayWithCapacity(u64(options.allowedExtensions.length + 1));
+	if (options.canChooseDirectories) {
 		NSMutableArray_insertObject_atIndex(types, UTTypeFolder(), 0);
 	}
-	if (files) {
-		for extension in extensions {
+	if (options.canChooseFiles) {
+		for extension in options.allowedExtensions {
 			UTType? type = UTType_typeWithFilenameExtension(makeNSString(extension));
 			if (type != null) {
 				NSMutableArray_insertObject_atIndex(types, type, 0);
 			}
 		}
-		if (extensions.isEmpty) {
+		if (options.allowedExtensions.isEmpty) {
 			NSMutableArray_insertObject_atIndex(types, UTTypeItem(), 0);
 		}
 	}
@@ -179,9 +284,10 @@ NSArray fileTypes(Vector<string> extensions, bool files, bool folders) {
 class FileQuestion {
 	private UIKitFileAnswer? listener = null;
 	private const UIKitDone shown = UIKitDone(() => {});
-	private const @ui Function<void(Vector<string>)> answer;
+	private const @ui Function<void(Vector<NSURL>)> answer;
 
-	FileQuestion(@ui Function<void(Vector<string>)> answer) {
+	/// `answer` gets no URL if the person chooses nothing.
+	FileQuestion(@ui Function<void(Vector<NSURL>)> answer) {
 		self.answer = answer;
 	}
 
@@ -211,16 +317,14 @@ class FileQuestion {
 		UIKitFileAnswer? listener = self.listener;
 		self.listener = null;
 		try {
-			Vector<string> paths = [];
+			Vector<NSURL> chosen = [];
 			for (u64 i = 0; urls != null && i < NSArray_count(urls); i += 1) {
 				NSURL? url = NSArray_objectAtIndex(urls, i);
 				if (url != null) {
-					// The app may read it only after this, and until it ends.
-					NSURL_startAccessingSecurityScopedResource(url);
-					paths.push(textOf(NSURL_path(url)));
+					chosen.push(url);
 				}
 			}
-			self.answer(paths);
+			self.answer(chosen);
 		} catch (IError error) {
 			try {
 				Console.printError(error.message());
@@ -231,36 +335,92 @@ class FileQuestion {
 	}
 }
 
-UIViewController openPicker(bool canChooseFiles, bool canChooseDirectories, bool allowsMultiple, Vector<string> allowedExtensions) {
+UIViewController newPicker() {
 	UIViewController? made = UIDocumentPickerViewController_alloc();
 	if (made == null) {
 		throw PlatformError("UIDocumentPickerViewController.alloc", -1);
 	}
-	UIViewController picker = UIDocumentPickerViewController_initForOpeningContentTypes_asCopy(made, fileTypes(allowedExtensions, canChooseFiles, canChooseDirectories), false);
-	UIDocumentPickerViewController_setAllowsMultipleSelection(picker, allowsMultiple);
+	return made;
+}
+
+UIViewController openPicker(FilePickerOptions options) {
+	UIViewController picker = UIDocumentPickerViewController_initForOpeningContentTypes_asCopy(newPicker(), fileTypes(options), false);
+	UIDocumentPickerViewController_setAllowsMultipleSelection(picker, options.allowsMultipleSelection);
+	if (!options.initialDirectory.isEmpty) {
+		UIDocumentPickerViewController_setDirectoryURL(picker, NSURL_fileURLWithPath_isDirectory(makeNSString(options.initialDirectory), true));
+	}
 	return picker;
 }
 
-void platformAskOpen(string _title, bool canChooseFiles, bool canChooseDirectories, bool allowsMultiple, Vector<string> allowedExtensions, string _defaultFileName, string initialDir, @ui Function<void(Vector<string>)> answer) {
-	UIViewController picker = openPicker(canChooseFiles, canChooseDirectories, allowsMultiple, allowedExtensions);
-	if (!initialDir.isEmpty) {
-		UIDocumentPickerViewController_setDirectoryURL(picker, NSURL_fileURLWithPath(makeNSString(initialDir)));
+/// Asks which files to open, and returns. `answer` gets them later, or none if the person didn't choose any.
+void platformAskOpen(FilePickerOptions options, @ui Function<void(Vector<PickedFile>)> answer) {
+	FileQuestion((urls) => {
+		answerUrls(urls, answer);
+	}).ask(openPicker(options));
+}
+
+/// The name of a file to save, with an ending that the app allows.
+string nameToSave(FilePickerOptions options) {
+	string name = options.defaultFileName.isEmpty ? UNNAMED : options.defaultFileName;
+	return options.allowedExtensions.isEmpty || name.contains(".") ? name : f"{name}.{options.allowedExtensions[0]}";
+}
+
+/// Lets `write` write the file into a folder of the app, and then asks where it should go, since iOS asks only for a file that is there.
+/// `answer` gets the file at its place, or null and the error, or null and "" if the person has canceled.
+void platformAskSave(FilePickerOptions options, @ui Function<Run(PickedFile)> write, @ui Function<void(PickedFile?, string)> answer) {
+	string name = nameToSave(options);
+	Run.start<string>(() => Directory.makeTempDir(), (folder) => {
+		saveAtPath(Path.join(folder, name), write, (file, error) => {
+			if (file == null) {
+				removeFolder(folder);
+				answer(null, error);
+				return;
+			}
+			askForPlace(Path.join(folder, name), options, (urls) => {
+				removeFolder(folder);
+				answerUrls(urls, (files) => {
+					answer(files.isEmpty ? null : files[0], urls.isEmpty || !files.isEmpty ? "" : NOT_SAVED);
+				});
+			});
+		});
+	}).whenDone((run) => {
+		if (run.error != "") {
+			answer(null, run.error);
+		}
+	});
+}
+
+/// Asks where a copy of the file at `path` should go. `placed` gets its URL there, or none if the person has canceled.
+void askForPlace(string path, FilePickerOptions options, @ui Function<void(Vector<NSURL>)> placed) {
+	NSArray one = NSArray_arrayWithObject(NSURL_fileURLWithPath_isDirectory(makeNSString(path), false));
+	UIViewController picker = UIDocumentPickerViewController_initForExportingURLs_asCopy(newPicker(), one, true);
+	if (!options.initialDirectory.isEmpty) {
+		UIDocumentPickerViewController_setDirectoryURL(picker, NSURL_fileURLWithPath_isDirectory(makeNSString(options.initialDirectory), true));
 	}
-	FileQuestion(answer).ask(picker);
+	FileQuestion(placed).ask(picker);
 }
 
-/// iOS saves by asking where a finished file should go, so this can't answer before the file is there.
-void platformAskSave(string _title, Vector<string> _allowedExtensions, string _defaultFileName, string _initialDir, @ui Function<void(Vector<string>)> _answer) {
-	throw PlatformError("iOS asks where to put a file only when the file is there", -1);
+void removeFolder(string folder) {
+	Run.start<bool>(() => {
+		Directory.removeAll(folder);
+		return true;
+	}, (_isGone) => {});
 }
 
-(bool, Vector<string>) platformProbeOpen(string _title, bool canChooseFiles, bool canChooseDirectories, bool allowsMultiple, Vector<string> allowedExtensions, string _defaultFileName, string _initialDir) {
-	UIViewController picker = openPicker(canChooseFiles, canChooseDirectories, allowsMultiple, allowedExtensions);
-	return (UIDocumentPickerViewController_allowsMultipleSelection(picker) == allowsMultiple, Vector<string>());
+/// Gives `answer` no file, since `ChosenContent` has no text to keep.
+void platformReopen(string _kept, @ui Function<void(Vector<PickedFile>)> answer) {
+	answer([]);
 }
 
-(bool, string?) platformProbeSave(string _title, Vector<string> _allowedExtensions, string _defaultFileName, string _initialDir) {
-	return (false, null);
+(bool, Vector<string>) platformProbeOpen(FilePickerOptions options) {
+	UIViewController picker = openPicker(options);
+	return (UIDocumentPickerViewController_allowsMultipleSelection(picker) == options.allowsMultipleSelection, Vector<string>());
+}
+
+/// There is no picker for saving before there is a file, so this only knows the name.
+(bool, string?) platformProbeSave(FilePickerOptions options) {
+	string name = nameToSave(options);
+	return (true, name.isEmpty ? null : name);
 }
 
 /// iOS has no place for a tray, so this only keeps what it's told.
