@@ -256,7 +256,7 @@ FormatPart formatValue<T>(@context TextWriter writer, T value) {
 string formatString(FormatPart parts, @count(parts) Number count) {
 	var writer = TextWriter(count * 16 + 16);
 	parts;
-	return writer.finish();
+	return writer.finishHere();
 }
 
 /// An interpolated string in a function that is given a `TextBuffer`: it is written into the buffer's memory. So a text

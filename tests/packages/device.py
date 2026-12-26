@@ -10,19 +10,20 @@ output and the error output, `late` if it was ended after these seconds, or `mis
 import json
 import os
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path[:0] = [str(ROOT), str(ROOT / "tests"), str(ROOT / "engine" / "python")]
+sys.path[:0] = [str(ROOT), str(ROOT / "tests"), str(ROOT / "tests" / "packages"), str(ROOT / "engine" / "python")]
+
+from own import Own  # noqa: E402
 
 from tests.devices import HOME, Streams, device, started  # noqa: E402
 
 # What a target has on none of its devices, by the name of a TestNeed.
-LACKS = {"web": {"Sockets": "a page has no sockets", "Folders": "a page has no folders, and its files have no links, owners, modes or times",
+LACKS = {"web": {"Sockets": "a page has no sockets", "Folders": "a page has no folders, and its files have no links, owners, modes or times and can't be mapped",
                  "POSIX": "a page has no processes, no environment and no POSIX", "ChildProcesses": "a page has no processes, no environment and no POSIX"},
          "windows": {"POSIX": "Windows has no functions of POSIX"}}
 ERROR = re.compile(r"(?m)^(\S+\.btrc):\d+(?::\d+)?: error .*$")
@@ -31,21 +32,21 @@ ERROR = re.compile(r"(?m)^(\S+\.btrc):\d+(?::\d+)?: error .*$")
 def build(here, package: Path) -> tuple[Path, dict[str, str]]:
     """The package's program for a device, and the modules that aren't in it because the device's system lacks what they use."""
     left, now = {}, package
+    copies = Own(Path(os.environ.get("BTRC_DEVICES_STORE") or HOME) / "packages" / here.name)
     while True:
         try:
             return here.built(now), left
         except RuntimeError as error:
-            wrong = {at[1]: at[0] for at in reversed([*ERROR.finditer(str(error))]) if (now / at[1]).is_file() and at[1] != "Main.btrc"}
-            if not wrong:
+            wrong = {at[1]: at[0] for at in reversed([*ERROR.finditer(str(error))])}
+            # An error in a library is none that leaving out a module of the tests may hide, and its file isn't in the copy.
+            if not wrong or any(each == "Main.btrc" or ".." in Path(each).parts or not (now / each).is_file() for each in wrong):
                 raise
         left |= wrong
-        now = Path(os.environ.get("BTRC_DEVICES_STORE") or HOME) / "packages" / here.name / package.name
-        shutil.rmtree(now, ignore_errors=True)
-        shutil.copytree(package, now, ignore=shutil.ignore_patterns("build", "data"))
+        now = copies.copy(package, package.name, "build", "data")
         manifest = (now / "btrc.toml").read_text()
-        (now / "btrc.toml").write_text(re.sub(r'path = "([^"]+)"', lambda at: f'path = "{(package / at[1]).resolve()}"', manifest))
+        copies.write(now / "btrc.toml", re.sub(r'path = "([^"]+)"', lambda at: f'path = "{(package / at[1]).resolve()}"', manifest))
         for module in left:
-            (now / module).unlink()
+            Own(now).remove(module)
 
 
 def main(name: str, package: str, built: str, seconds: str, *arguments: str) -> dict:
@@ -59,7 +60,7 @@ def main(name: str, package: str, built: str, seconds: str, *arguments: str) -> 
         room = Path(os.path.realpath(folder), "room")
         room.mkdir()
         if data.is_dir():
-            shutil.copytree(data, room / "data")
+            Own(room).copy(data, "data")
         texts, late = [Path(folder, each) for each in ("output", "errors")], {}
         with texts[0].open("wb", buffering=0) as output, texts[1].open("wb", buffering=0) as errors:
             try:

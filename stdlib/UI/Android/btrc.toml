@@ -138,6 +138,8 @@ Handler = { types = ["Landroid/os/Handler;"], send = true }
 ContentResolver = { types = ["Landroid/content/ContentResolver;"], send = true }
 Uri = { types = ["Landroid/net/Uri;"], send = true }
 Cursor = { types = ["Landroid/database/Cursor;"], send = true }
+# `recycle` ends it on every Android. After that `close`, which it has since 12, would be an error.
+TypedArray = { types = ["Landroid/content/res/TypedArray;"], closes = false }
 ParcelFileDescriptor = { types = ["Landroid/os/ParcelFileDescriptor;"], send = true }
 StringArray = { types = ["[Ljava/lang/String;"], send = true }
 # What `Context.getSystemService` gives, by its name.

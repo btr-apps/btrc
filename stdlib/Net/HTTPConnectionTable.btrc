@@ -1,0 +1,166 @@
+//! HTTPConnectionTable: the connections of an `HTTPServer` or an `HTTPClient`, each at a place of a poller.
+
+import Library.Core.Concurrency.{Atomic, AtomicSlot, Mutex};
+import Library.Core.Time.{Clock, Duration};
+import Library.Net.HTTPConnection;
+import Library.System.Poller;
+
+/// Which places are free, and how many connections each address has.
+class HTTPPlaces {
+	private const Vector<i64> free;
+	private const Map<u64, i64> counts = Map<u64, i64>();
+	private const i64? mostOfOne;
+	private const i64 capacity;
+
+	HTTPPlaces(i64 capacity, i64? mostOfOne) {
+		self.capacity = capacity;
+		self.mostOfOne = mostOfOne;
+		// The lowest number comes first, and one that was just given back before others, so that memory that was never needed costs nothing.
+		Vector<i64> free = Vector<i64>(capacity);
+		for (i64 place = capacity; place > 0; place -= 1) {
+			free.push(place);
+		}
+		self.free = free;
+	}
+
+	bool hasFree { get => !self.free.isEmpty; }
+
+	bool isUnused { get => self.free.length == self.capacity; }
+
+	/// A place for a connection from the client with the number `key`, or null if it has enough of them.
+	i64? take(u64 key) {
+		i64 count = self.counts[key] || 0;
+		if (self.mostOfOne != null && count >= (self.mostOfOne || 0)) {
+			return null;
+		}
+		i64? place = self.free.pop();
+		if (place != null) {
+			self.counts[key] = count + 1;
+		}
+		return place;
+	}
+
+	void giveBack(i64 place, u64 key) {
+		i64 count = (self.counts[key] || 1) - 1;
+		if (count == 0) {
+			self.counts.remove(key);
+		} else {
+			self.counts[key] = count;
+		}
+		self.free.push(place);
+	}
+}
+
+/// The connections, which the threads of the pool share: any of them can go on with one, but never two with the same.
+///
+/// The places have numbers from 1 on. Place 0 is for whatever else the owner has.
+abstract class HTTPConnectionTable {
+	private const Mutex<HTTPPlaces> places;
+	/// For each place the connection, which whoever is called for it has alone, and one that has come and that it hasn't taken yet.
+	private const Vector<AtomicSlot<HTTPConnection>> connections;
+	private const Vector<AtomicSlot<HTTPArrival>> arrivals;
+	/// Wakes whoever waits for the last connection to end.
+	private const CondVar emptied = CondVar();
+	/// Whether nobody goes on with the connections any more.
+	private const Atomic<bool> isOver = Atomic<bool>(false);
+
+	HTTPConnectionTable(i64 capacity, i64? mostOfOne) {
+		self.places = Mutex<HTTPPlaces>(HTTPPlaces(capacity, mostOfOne));
+		Vector<AtomicSlot<HTTPConnection>> connections = Vector<AtomicSlot<HTTPConnection>>(capacity + 1);
+		Vector<AtomicSlot<HTTPArrival>> arrivals = Vector<AtomicSlot<HTTPArrival>>(capacity + 1);
+		for (i64 i = 0; i <= capacity; i += 1) {
+			connections.push(AtomicSlot<HTTPConnection>());
+			arrivals.push(AtomicSlot<HTTPArrival>());
+		}
+		self.connections = connections;
+		self.arrivals = arrivals;
+	}
+
+	/// Makes the connection for a place that is used for the first time.
+	@exclusive @send abstract HTTPConnection make(PollPlace place);
+
+	/// Hears that there is a free place again after there was none.
+	@send abstract void onRoom(PollPlace place);
+
+	/// A place for a connection from the client with the number `key`, or null if there is none for it.
+	@send i64? takePlace(u64 key) {
+		return self.places.lock().value.take(key);
+	}
+
+	@send bool hasRoom() {
+		return self.places.lock().value.hasFree;
+	}
+
+	/// Has the connection at `place` take over what has come.
+	@send void welcome(PollPlace place, @exclusive HTTPArrival arrival) {
+		self.arrivals[place.index].tryPut(arrival);
+		place.call();
+		// Either this sees that the end has come, or `stop` finds the arrival.
+		if (self.isOver.get(MemoryOrder.SequentiallyConsistent)) {
+			self.arrivals[place.index].tryTake()?.drop();
+		}
+	}
+
+	/// Does what there is to do for the connection at a place, and returns what it waits for then.
+	@send PollInterest goOnWithConnection(PollPlace place, Readiness ready) {
+		// Nobody else has the connection, since the poller never calls a place twice at once.
+		HTTPConnection connection = self.connections[place.index].tryTake() || self.make(place);
+		i64 now = Clock.monotonicNanos();
+		HTTPArrival? arrival = self.arrivals[place.index].tryTake();
+		bool isTaken = arrival != null || !connection.isFree;
+		u64 key = arrival == null ? connection.clientKey : arrival.clientKey();
+		if (arrival != null) {
+			try {
+				connection.open(arrival, now);
+			} catch (IError lost) {
+				connection.close();
+			}
+		}
+		PollInterest next = connection.goOn(ready, now);
+		bool isDone = connection.isFree && isTaken;
+		self.connections[place.index].tryPut(connection);
+		if (isDone) {
+			self.release(place, key);
+		}
+		return next;
+	}
+
+	/// Gives a place back once its connection is over.
+	@send void release(PollPlace place, u64 key) {
+		MutexGuard<HTTPPlaces> places = self.places.lock();
+		bool wasFull = !places.value.hasFree;
+		places.value.giveBack(place.index, key);
+		bool isUnused = places.value.isUnused;
+		places.unlock();
+		if (wasFull) {
+			self.onRoom(place);
+		}
+		if (isUnused) {
+			self.emptied.wakeAll();
+		}
+	}
+
+	/// Waits until no connection is left, for `nanos` at most.
+	@blocking(threadWait) @send private void awaitEnd(i64 nanos) {
+		MutexGuard<HTTPPlaces> places = self.places.lock();
+		i64 left = nanos;
+		while (!places.value.isUnused && left > 0) {
+			left = self.emptied.wait(places, left);
+		}
+	}
+
+	/// Ends all connections, once `mustStop` says so to them: they have `graceMillis` to finish what they do. The poller calls nobody after this.
+	@blocking(threadWait) @send void stop(Poller poller, i64 graceMillis) {
+		for (i64 i = 0; i < self.connections.length; i += 1) {
+			poller.place(i).call();
+		}
+		self.awaitEnd(Math.satMul(graceMillis, NANOS_PER_MILLI));
+		poller.close();
+		self.isOver.set(true, MemoryOrder.SequentiallyConsistent);
+		// Nobody else has the connections now.
+		for (i64 i = 0; i < self.connections.length; i += 1) {
+			self.connections[i].tryTake()?.close();
+			self.arrivals[i].tryTake()?.drop();
+		}
+	}
+}
