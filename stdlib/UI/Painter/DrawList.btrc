@@ -47,12 +47,12 @@ public class DrawList {
 	/// Whether any look so far has taken light away. A painter that has to draw those by themselves looks for them only then.
 	bool takesLight = false;
 
-	const MemoryRange<Instance> instances;
-	const MemoryRange<DrawnPart> parts;
-	const MemoryRange<DrawnGroup> groups;
-	const MemoryRange<LookRow> looks;
-	const MemoryRange<f32x4> shapes;
-	const MemoryRange<u32> order;
+	MemoryRange<Instance> instances;
+	MemoryRange<DrawnPart> parts;
+	MemoryRange<DrawnGroup> groups;
+	MemoryRange<LookRow> looks;
+	MemoryRange<f32x4> shapes;
+	MemoryRange<u32> order;
 
 	const ChangedRows changedInstances;
 	const ChangedRows changedParts;
@@ -80,7 +80,7 @@ public class DrawList {
 		self.setLook(0, LookRow());
 	}
 
-	@realtime public void setInstance(i64 row, Instance instance) {
+	public void setInstance(i64 row, Instance instance) {
 		self.instances[row] = instance;
 		self.changedInstances.add(row);
 	}
@@ -110,31 +110,31 @@ public class DrawList {
 		return true;
 	}
 
-	@realtime public void setPart(i64 row, DrawnPart part) {
+	public void setPart(i64 row, DrawnPart part) {
 		self.parts[row] = part;
 		self.changedParts.add(row);
 	}
 
-	@realtime public DrawnPart partAt(i64 row) {
+	public DrawnPart partAt(i64 row) {
 		return self.parts[row];
 	}
 
-	@realtime public void setGroup(i64 row, DrawnGroup group) {
+	public void setGroup(i64 row, DrawnGroup group) {
 		self.groups[row] = group;
 		self.changedGroups.add(row);
 	}
 
-	@realtime public DrawnGroup groupAt(i64 row) {
+	public DrawnGroup groupAt(i64 row) {
 		return self.groups[row];
 	}
 
-	@realtime public void setLook(i64 row, LookRow look) {
+	public void setLook(i64 row, LookRow look) {
 		self.looks[row] = look;
 		self.lookChanged(row);
 	}
 
 	/// Writes a look that is a plain list of numbers: `LOOK_VECTORS` vectors in the order of `LookRow`.
-	@realtime public void setLookVectors(i64 row, const MemoryRange<f32x4> vectors) {
+	public void setLookVectors(i64 row, const MemoryRange<f32x4> vectors) {
 		if (vectors.length != LOOK_VECTORS) {
 			throw InvalidArgumentError("a look has 75 vectors");
 		}
@@ -142,13 +142,13 @@ public class DrawList {
 		self.lookChanged(row);
 	}
 
-	@realtime private void lookChanged(i64 row) {
+	private void lookChanged(i64 row) {
 		self.changedLooks.add(row);
 		self.takesLight = self.takesLight || hasTake(self.looks[row]);
 	}
 
 	/// Whether the instance at `place` of the order takes light away from what's below it.
-	@realtime bool isTakingAt(i64 place) {
+	bool isTakingAt(i64 place) {
 		Instance instance = self.instances[i64(self.order[place])];
 		i64 look = i64(self.parts[i64(instance.part)].look);
 		if (instance.kind == DRAWS_BOX) {
@@ -161,7 +161,7 @@ public class DrawList {
 	}
 
 	/// Writes an outline: `SHAPE_DIRECTIONS` distances. Row 0 is for boxes and can't be written.
-	@realtime public void setShape(i64 row, const MemoryRange<f32x4> distances) {
+	public void setShape(i64 row, const MemoryRange<f32x4> distances) {
 		if (row < 1 || distances.length != SHAPE_VECTORS) {
 			throw InvalidArgumentError("an outline has 360 distances in 90 vectors, and row 0 is for boxes");
 		}
@@ -172,17 +172,17 @@ public class DrawList {
 	}
 
 	/// Says that the instance in `row` is drawn at `place`, where 0 is below all others.
-	@realtime public void setOrder(i64 place, u32 row) {
+	public void setOrder(i64 place, u32 row) {
 		self.order[place] = row;
 		self.changedOrder.add(place);
 	}
 }
 
-@realtime bool isTake(u32 paint) {
+bool isTake(u32 paint) {
 	return (paint >> 8 & 255) == BLEND_TAKE;
 }
 
 /// Whether something in a look is drawn by taking light away.
-@realtime bool hasTake(LookRow look) {
+bool hasTake(LookRow look) {
 	return isTake(look.groundPaint) || isTake(look.textPaint) || isTake(look.iconPaint) || isTake(look.edgePaints[0]) || isTake(look.edgePaints[1]) || isTake(look.edgePaints[2]) || isTake(look.edgePaints[3]);
 }

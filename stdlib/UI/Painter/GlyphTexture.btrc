@@ -50,7 +50,7 @@ public class GlyphTexture {
 	/// Changes when the places that it gave out before no longer count.
 	public i64 generation { get; private set; } = 0;
 	/// All layers, row by row.
-	const MemoryRange<u8> texels;
+	MemoryRange<u8> texels;
 	/// The rows of pixels that were written since a painter last copied them, with the layers below each other.
 	const ChangedRows changedRows;
 	private Map<GlyphKey, GlyphSpot> spots = {};
@@ -142,7 +142,7 @@ public class GlyphTexture {
 	}
 
 	/// How much of a pixel of the texture is covered, from 0 to 1. A place outside of the layer has nothing.
-	@realtime f32 texelAt(i64 column, i64 row, i64 layer) {
+	f32 texelAt(i64 column, i64 row, i64 layer) {
 		if (column < 0 || row < 0 || column >= GLYPH_SIDE || row >= GLYPH_SIDE) {
 			return 0.0;
 		}

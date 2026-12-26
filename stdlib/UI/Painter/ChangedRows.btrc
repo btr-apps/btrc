@@ -10,12 +10,12 @@ struct RowSpan {
 	const i64 from;
 	const i64 end;
 
-	@realtime i64 length { get => self.end - self.from; }
+	i64 length { get => self.end - self.from; }
 }
 
 /// A bit for each row. Rows far apart are found without a look at every one between them.
 class ChangedRows {
-	private const MemoryRange<u64> bits;
+	private MemoryRange<u64> bits;
 	private i64 from = I64_MAX;
 	private i64 end = 0;
 
@@ -23,16 +23,16 @@ class ChangedRows {
 		self.bits = MemoryRange.allocate<u64>((rows + 63) / 64);
 	}
 
-	@realtime bool isEmpty { get => self.from >= self.end; }
+	bool isEmpty { get => self.from >= self.end; }
 
-	@realtime void add(i64 row) {
+	void add(i64 row) {
 		self.bits[row / 64] |= u64(1) << u64(row % 64);
 		self.from = Math.min(self.from, row);
 		self.end = Math.max(self.end, row + 1);
 	}
 
 	/// The next changed rows, and the untouched ones between them if they are few. They are no longer in the set. Null if there are none.
-	@realtime RowSpan? take() {
+	RowSpan? take() {
 		if (self.isEmpty) {
 			return null;
 		}
@@ -55,17 +55,17 @@ class ChangedRows {
 	}
 
 	/// Puts rows back that `take` returned.
-	@realtime void giveBack(RowSpan rows) {
+	void giveBack(RowSpan rows) {
 		for (i64 row = rows.from; row < rows.end; row += 1) {
 			self.add(row);
 		}
 	}
 
-	@realtime private bool has(i64 row) {
+	private bool has(i64 row) {
 		return (self.bits[row / 64] >> u64(row % 64) & 1) != 0;
 	}
 
-	@realtime private i64? nextFrom(i64 row) {
+	private i64? nextFrom(i64 row) {
 		i64 at = row;
 		while (at < self.end) {
 			u64 left = self.bits[at / 64] >> u64(at % 64);

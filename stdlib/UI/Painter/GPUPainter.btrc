@@ -78,7 +78,7 @@ public class GPUPainter {
 		encoder.beginRenderPass(ColorAttachmentDesc(target.id, GPULoadOp.Clear, GPUStoreOp.Store, f64x4(f64(color.x), f64(color.y), f64(color.z), f64(color.w))));
 		if (self.list.orderCount > 0) {
 			encoder.setRenderPipeline(over.id);
-			PaintFrame frame = PaintFrame(f32x2(f32(target.width), f32(target.height)), self.list.pointer, self.list.pixelsPerPoint, f32(self.list.seconds % 3600.0));
+			PaintFrame frame = PaintFrame(f32x2(f32(target.width), f32(target.height)), self.list.pointer, self.list.pixelsPerPoint, f32(self.list.seconds - 3600.0 * Math.floor(self.list.seconds / 3600.0)));
 			self.shaders.bind(encoder, GPU.call(paintCorner, self.order.argument(), self.instances.argument(), self.parts.argument(), self.groups.argument(), self.looks.argument(), frame));
 			self.shaders.bind(encoder, GPU.call(paintPixel, self.shapes.argument(), self.letters.argument()));
 			self.drawOrder(encoder, over);

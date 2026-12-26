@@ -141,7 +141,7 @@ Fill fillOf(DrawList list, Instance instance) {
 	if (instance.kind == DRAWS_BOX) {
 		Fill fill = boxFill(place, group, pixelsPerPoint, pointer, look.corners, look.smooth, look.ground, look.groundLine, look.groundPaint, look.over, look.overLine, look.overPaint, look.softness);
 		fill = withEdge(fill, place, look.edges[0], look.edgeLines[0], look.edgeForms[0], look.edgePaints[0], pointer);
-		return swungAs(shapedAs(fill, look.shape), place, look.waveHeight, look.waveLength, look.waveSpeed, f32(list.seconds % 3600.0));
+		return swungAs(shapedAs(fill, look.shape), place, look.waveHeight, look.waveLength, look.waveSpeed, f32(list.seconds - 3600.0 * Math.floor(list.seconds / 3600.0)));
 	}
 	if (instance.kind == DRAWS_EDGE && first < 4) {
 		return shapedAs(edgeFill(place, group, pixelsPerPoint, pointer, look.corners, look.smooth, look.edges[first], look.edgeLines[first], look.edgeForms[first], look.edgePaints[first]), look.shape);
