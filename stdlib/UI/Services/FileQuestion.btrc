@@ -48,7 +48,11 @@ public class FileQuestion implements IKeptByProgram {
 		});
 		question.ask((services) => {
 			services.askSave(options, write, (file, error) => {
-				question.give(file == null ? [] : [file], error);
+				Vector<PickedFile> files = [];
+				if (file != null) {
+					files.push(file);
+				}
+				question.give(files, error);
 			});
 		});
 	}
