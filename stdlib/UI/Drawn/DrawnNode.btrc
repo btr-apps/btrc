@@ -47,6 +47,11 @@ struct DrawnNode {
 	/// How many of the instances are drawn: first those of the boxes, and then the letters.
 	public i64 boxCount = 0;
 	public i64 letterCount = 0;
+	/// How many of the instances, the last ones, are drawn after all that is in the node: those of the thumb of a view that scrolls.
+	public i64 overCount = 0;
+	/// How far it had scrolled when its thumb was last placed, and how long its content was.
+	public f64 scrolled = 0.0;
+	public f64 content = 0.0;
 	/// Where the layout has put it in the window, and how far from there it's seen while it moves.
 	public Rect place = Rect(0.0, 0.0, 0.0, 0.0);
 	public Point shift = Point(0.0, 0.0);
@@ -85,4 +90,6 @@ struct Seen {
 	const i64 look = 0;
 	/// The surface over the window that it's on, or -1.
 	const i64 surface = -1;
+	/// The slot of the nearest view around its children that has a thumb, or -1.
+	const i64 view = -1;
 }

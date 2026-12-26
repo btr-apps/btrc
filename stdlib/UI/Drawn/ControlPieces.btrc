@@ -3,6 +3,7 @@
 import Library.Core.Collections.Handle;
 import Library.Geometry.{Point, Rect};
 import Library.UI.{ControlCatalog, MaterialCatalog};
+import Library.UI.Drawn.DrawnThumbs;
 import Library.UI.Themes.{Appearance, Look, Part};
 import Library.UI.Tree.ViewTree;
 import Library.UI.View.View;
@@ -52,8 +53,13 @@ i64 pieceCountOf(ViewTree tree, Handle<View> node, Piece? given) {
 			// The line between it and the row above.
 			return tree.isFirstChild(node) ? 0 : 1;
 		default:
-			return given != null || tree.coversWindow(node) || tree.materialOf(node) != MaterialKind.None || isPlainBox(tree, node) ? 1 : 0;
+			return (hasBox(tree, node, given) ? 1 : 0) + (hasThumb(tree, node) ? 1 : 0);
 	}
+}
+
+/// Whether `node`, which is no control, has a box: as an item of a list, or because an app has given it a ground.
+bool hasBox(ViewTree tree, Handle<View> node, Piece? given) {
+	return given != null || tree.coversWindow(node) || tree.materialOf(node) != MaterialKind.None || isPlainBox(tree, node);
 }
 
 /// Whether an app has given `node` a ground or a border of its own.
@@ -94,6 +100,9 @@ Piece pieceAt(ViewTree tree, Handle<View> node, i64 at, Piece? given = null) {
 		case ControlKind.SegmentedControl:
 			return at == 0 ? Piece.SegmentTrack : Piece.Segment;
 		default:
+			if (hasThumb(tree, node) && at == (hasBox(tree, node, given) ? 1 : 0)) {
+				return Piece.ScrollThumb;
+			}
 			return tree.coversWindow(node) ? Piece.Shade : given != null ? Piece.Row : isPlainBox(tree, node) && tree.materialOf(node) == MaterialKind.None ? Piece.Window : pieceOfMaterial(tree.materialOf(node));
 	}
 }

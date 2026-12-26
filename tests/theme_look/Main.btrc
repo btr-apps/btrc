@@ -11,7 +11,7 @@
 //! - `hover`, `pressed` or `focus`: every control as it looks with the pointer over it, pressed, or reached with Tab, in `SoMa-focus-light.png`.
 //! - `typing`: every field as it looks while somebody types into it, with a caret or with a word that is selected.
 //! - `scripts`: texts in Chinese, Arabic and others, whose letters come from the system.
-//! - `layers`: two menus and a question that lie over the window, in one picture.
+//! - `layers`: two menus, a question and a list, in one picture.
 //! - `contrast`: for a person who wants more contrast, in `SoMa-contrast.png`.
 //! - `large`: with texts one and a half times as large, in `SoMa-large-light.png`.
 

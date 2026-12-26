@@ -35,9 +35,10 @@ const i64 GRADIENT_STEPS = 8;
 
 /// The answers of one theme, looked through for what can't be read.
 ///
-/// It asks for a contrast of 4.5 for texts and icons of every size, and for 7 when the person wants more contrast. The mark in a checkbox or a
-/// radio button, and the filled part of a switch, a slider and a progress bar, are shapes: they need 3, and 4.5 with more contrast. What is
-/// disabled needs it only with more contrast. That's what WCAG 2.2 says in 1.4.3, 1.4.6 and 1.4.11.
+/// It asks for a contrast of 4.5 for texts of every size and the icons beside them, and for 7 when the person wants more contrast. The mark in a
+/// checkbox or a radio button, the filled part of a switch, a slider and a progress bar, and the icon of a button without words are shapes:
+/// they need 3, and 4.5 with more contrast. Every button is asked for twice, with words and with only an icon, so the lower limit never counts
+/// for a text. What is disabled needs it only with more contrast. That's what WCAG 2.2 says in 1.4.3, 1.4.6 and 1.4.11.
 ///
 /// What's behind a piece is what the theme itself has in that place. Through a material a person can see anything, so nobody can promise
 /// a contrast there: it's measured on the theme's own window, and on the solid color that stands in for the material. On a picture a text needs
@@ -73,17 +74,21 @@ public class Legibility {
 			if (isShown(piece)) {
 				for role in rolesOf(piece) {
 					for meaning in meaningsOf(piece) {
-						self.askStates(shown, piece, role, meaning, mode);
+						self.askStates(shown, piece, role, meaning, mode, false);
+						if (piece == Piece.Button) {
+							self.askStates(shown, piece, role, meaning, mode, true);
+						}
 					}
 				}
 			}
 		}
 	}
 
-	private void askStates(Appearance shown, Piece piece, Role role, Meaning meaning, ThemeMode mode) {
+	private void askStates(Appearance shown, Piece piece, Role role, Meaning meaning, ThemeMode mode, bool hasOnlyIcon) {
 		Part part = self.theme.part(piece, 120.0, mode);
 		part.role = role;
 		part.meaning = meaning;
+		part.hasOnlyIcon = hasOnlyIcon;
 		part.value = 0.5;
 		for pointer in [0, HOVERED, PRESSED, HOVERED | PRESSED, OPEN, TARGET] {
 			part.isHovered = (pointer & HOVERED) != 0;
@@ -176,7 +181,7 @@ public class Legibility {
 		}
 		self.asked += 1;
 		Look look = shown.look(piece, part);
-		f64 least = leastContrast(piece, part.mode);
+		f64 least = leastContrast(piece, part);
 		bool isSolid = shown.person.lessTransparency || part.place == Place.Picture;
 		Unreadable? worst = null;
 		for behind in self.grounds[i64(part.place)] {
@@ -351,17 +356,18 @@ bool isShown(Piece piece) {
 	}
 }
 
-f64 leastContrast(Piece piece, ThemeMode mode) {
-	if (isFill(piece) || isMark(piece)) {
-		return mode == ThemeMode.HighContrast ? 4.5 : 3.0;
+f64 leastContrast(Piece piece, Part part) {
+	if (isFill(piece) || isMark(piece) || part.hasOnlyIcon) {
+		return part.isHighContrast ? 4.5 : 3.0;
 	}
-	return themeMinContrast(mode);
+	return themeMinContrast(part.mode);
 }
 
 /// The state of `part` in words.
 string stateIn(Part part) {
 	Vector<string> words = [f"{part.role}", f"{part.scale}"];
 	note(words, f"{part.meaning}", part.meaning != Meaning.None);
+	note(words, "with only an icon", part.hasOnlyIcon);
 	note(words, "disabled", !part.isEnabled);
 	note(words, "on", part.isOn);
 	note(words, "mixed", part.isMixed);

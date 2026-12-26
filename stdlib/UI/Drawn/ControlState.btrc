@@ -2,7 +2,7 @@
 
 import Library.Core.Collections.Handle;
 import Library.Image.Color;
-import Library.UI.{ControlCatalog, MaterialCatalog, ThemeCatalog};
+import Library.UI.{ControlCatalog, IconCatalog, MaterialCatalog, ThemeCatalog};
 import Library.UI.Drawn.ControlPieces;
 import Library.UI.Items.ShownItem;
 import Library.UI.Person;
@@ -54,6 +54,9 @@ struct Touch {
 	/// In a segmented control, the choice that the pointer is on and the one that is pressed, or -1.
 	const i64 hoveredChoice = -1;
 	const i64 pressedChoice = -1;
+	/// The view whose thumb the pointer is on, and whether the person holds it.
+	const Handle<View> thumb = Handle();
+	const bool isThumbPressed = false;
 	const bool isFinger = false;
 	const bool isActive = true;
 }
@@ -82,6 +85,7 @@ Part stateOf(ControlHost host, Handle<View> node, DrawnTheme theme, Person perso
 	part.value = shareOf(tree, node);
 	part.isBusy = isBusy(tree, node);
 	part.isMeter = tree.kindOf(node) == ControlKind.LevelIndicator;
+	part.hasOnlyIcon = tree.kindOf(node) == ControlKind.Button && tree.iconOf(node) != IconKind.None && tree.titleOf(node).isEmpty && tree.textOf(node).isEmpty;
 	ShownItem? item = shownItemOf(host, node);
 	if (item != null) {
 		part.place = part.place == Place.Window ? Place.List : part.place;

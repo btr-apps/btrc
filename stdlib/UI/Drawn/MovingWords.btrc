@@ -1,9 +1,11 @@
 //! MovingWords: which labels of a window have words that stand for work, and which let some letters cross over to others.
 
 import Library.Fonts.{FontFace, GlyphOutline};
+import Library.Geometry.Rect;
 import Library.Image.Color;
+import Library.UI.Drawn.{ControlState, DrawnNode, PartRows};
 import Library.UI.Painter.DrawList;
-import Library.UI.Themes.TextSetter;
+import Library.UI.Themes.{Appearance, DrawnTheme, Look, Move, Paint, Part, TextSetter};
 
 /// How many labels can let letters cross over at once.
 const i64 MOST_WORD_CHANGES = 16;
@@ -85,6 +87,28 @@ class WordChange {
 		if (self.isNew) {
 			self.leaving.glyphs.push(self.before.glyphs[at]);
 		}
+	}
+
+	/// Lets its letters come and go, which are on the two parts after `row`, the part of those that stay. `textSize` is that of the text.
+	void show(PartRows parts, i64 row, Part state, Color color, Rect words, f64 textSize, Size size) {
+		parts.places.put(row + 1, words);
+		parts.places.put(row + 2, Rect(0.0, 0.0, size.width, size.height));
+		Move? move = parts.appearance.theme.wordMove;
+		if (!self.isNew && parts.lookOf[row + 1] >= 0 || move == null) {
+			return;
+		}
+		self.isNew = false;
+		Asked? asked = parts.asked[row];
+		Look coming = asked != null ? parts.appearance.busyWords(color, asked.part) : Look.bare(Paint.flat(color));
+		Look going = Look.bare(Paint.flat(self.color));
+		Look first = coming.faded(0.0);
+		Look last = going.faded(0.0);
+		first.blur = parts.appearance.wordBlur * textSize;
+		last.blur = first.blur;
+		parts.putWords(row + 1, first, state);
+		parts.putWords(row + 2, going, state);
+		parts.looks.goBy(parts.lookOf[row + 1], coming, move, state);
+		parts.looks.goBy(parts.lookOf[row + 2], last, move, state);
 	}
 
 	bool isComing(i64 at) {
@@ -171,6 +195,35 @@ class MovingWords {
 		i64 at = self.busy.indexOf(slot);
 		if (at >= 0) {
 			self.busy.swapRemove(at);
+		}
+	}
+
+	/// Lets the label in `slot`, which is the part `row`, look as `asked` says: on what it lies, in which state, and in which color of its own, if it
+	/// has one. Then its look has nothing but that, and so has that of words that stand for work. Another one has the text of the part that it's on.
+	/// `color` is what the letters have in any case.
+	void show(PartRows parts, i64 slot, i64 row, Asked asked, Color color, Rect words) {
+		parts.places.put(row, words);
+		Part part = asked.part;
+		if (part.isBusy) {
+			part.width = words.width;
+			part.height = words.height;
+			part.beat = self.beat;
+			Asked? before = parts.asked[row];
+			bool wasBusy = parts.lookOf[row] >= 0 && before != null && before.part.isBusy;
+			parts.asked[row] = Asked(asked.piece, part, OwnLook(text = color));
+			self.work(slot);
+			if (!wasBusy) {
+				parts.putWords(row, parts.appearance.busyWords(color, part), part);
+			}
+			return;
+		}
+		self.rest(slot);
+		parts.asked[row] = null;
+		Color? named = asked.own.text;
+		if (named == null) {
+			parts.forgetLook(row);
+		} else {
+			parts.putWords(row, Look.bare(Paint.flat(named)), part);
 		}
 	}
 
