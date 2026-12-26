@@ -6,7 +6,7 @@
 import Library.Commands.{Command, Commands};
 import Library.Core.Collections.{Handle, HandleMap};
 import Library.Core.Time.Clock;
-import Library.Geometry.{Point, Rect, Size};
+import Library.Geometry.{Point, Rect};
 import Library.Image.Color;
 import Library.Interop.Qt.Qt;
 import Library.UI.Backends.{QtControls, QtInput, QtKeys, QtLook, QtMenus, QtPeers, QtPictures, QtText, QtWindow, UIBackend};

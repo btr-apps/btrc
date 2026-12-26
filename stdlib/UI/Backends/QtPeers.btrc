@@ -1,7 +1,7 @@
 //! QtPeers: what the Qt backend keeps for each node: its widget, and where that is.
 
 import Library.Core.Collections.Handle;
-import Library.Geometry.{Point, Rect, Size};
+import Library.Geometry.{Point, Rect};
 import Library.Interop.Qt.Qt;
 import Library.UI.ControlCatalog;
 import Library.UI.Qt.Classes;
