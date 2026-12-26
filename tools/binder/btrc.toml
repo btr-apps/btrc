@@ -1,0 +1,7 @@
+# Reads what C and Objective-C headers declare, and writes the module of a binding. The text of the headers comes from the C compiler.
+[package]
+name = "Binder"
+stdlib = ["Library.Core"]
+
+[dependencies]
+ToolRequests = { path = "../tool-requests" }

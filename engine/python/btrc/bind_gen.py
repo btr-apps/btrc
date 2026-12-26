@@ -22,7 +22,7 @@ from .conventions import BindingError, RawUnit
 from .scheduler import Again, Job
 from .store import digest, key
 
-READERS = "declaration-readers", "header-reader", "tool-requests"  # the tools that read declarations, and what they use
+READERS = "declaration-readers", "binder", "tool-requests"  # the tools that a binding needs, and what they use
 EXTRAS = ("resources", "errors", "error-text", "infallible", "handle-arrays", "callbacks", "delegates",
           "com-sinks", "fields", "tables", "thread")
 
@@ -257,6 +257,11 @@ def read_unit(job: dict, loaded, surf: conventions.Surface, seen: tuple[dict, di
 def run_bind_job(job: dict) -> bytes:
     """Cached `"bind"` job: reads foreign declarations, classifies, emits safe `.btrc`. It also names
     the headers that it read, each with its digest, and the places where it looked for one."""
+    if os.environ.get("BTRC_TOOL"):  # no tool can write what the binder itself reads and writes with
+        for own in [Path(real).with_suffix(".binding") for *_, real in job["files"] if real]:
+            if own.is_file():
+                return json.dumps({"diagnostics": [], "link_flags": [], "classes": {}, "source": own.read_text(),
+                                   "files": {}, "absent": []}).encode()
     loaded, read, absent, conv = jobs.language(job), {}, {}, None
     surf = conventions.load_surface(loaded)
     try:
@@ -283,7 +288,7 @@ def run_bind_job(job: dict) -> bytes:
         extra_blocks += structs
         facts.check()
         finalize_flags(classified, aug_conv)
-        bind_load.arrange(classified, job.get("load", ()), tables, job["symbols"])
+        bind_load.arrange(classified, unit, job.get("load", ()), tables, job["symbols"])
         classes = {}
         if conv.reader == "c":  # only bindings of C headers have C types, and `resources` that name another's class
             classes = {h.name: class_facts(clf, h, extras_cfg.get("resources", {}).get(h.name, {}))

@@ -47,7 +47,7 @@
           chmod -R u+w $out
           python3 -m compileall -q --invalidation-mode unchecked-hash $out/engine/python
           mkdir $out/built
-          for tool in header-reader declaration-readers packages declarations shader-writer formatter \
+          for tool in binder declaration-readers packages declarations shader-writer formatter \
               btrc-docs btrc-editor btrc-dev btrc-test; do
             program=$(PYTHONPATH=$out/engine/python python3 -B -S -c \
               'import sys; from btrc.tools import tool; print(tool(*sys.argv[1:]))' $TMPDIR/store $tool)
