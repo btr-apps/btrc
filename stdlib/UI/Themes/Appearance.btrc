@@ -1,41 +1,91 @@
 //! What stands between a theme and the controls: the theme as one person sees it.
 
+import Library.Image.Color;
+import Library.UI.Backends.UIBackend;
 import Library.UI.{IconCatalog, Person, ThemeCatalog};
-import Library.UI.Themes.{DrawnTheme, Glyph, Look, Move, Part, TextStyle};
+import Library.UI.Motion.Spring;
+import Library.UI.Themes.{ContrastLooks, DrawnTheme, Glyph, Look, Move, Paint, Part, TextStyle};
+
+/// How wide the two lines around what has the focus are with more contrast, in points.
+const f64 CONTRAST_RING = 2.0;
+const f64 CONTRAST_INNER_RING = 1.0;
+/// How much heavier a text is for a person who wants bold ones, from 100 to 900.
+const f64 BOLDER = 200.0;
+const f64 HEAVIEST = 900.0;
+/// How strong the layer behind a dialog is with more contrast.
+const f64 CONTRAST_SHADE = 0.8;
 
 /// The answers of a theme for one person. Whoever draws a control asks this and never the theme itself, so no control and no theme can forget
-/// what the person has chosen in the settings of their system. The questions are those of `DrawnTheme`. A window makes a new one when it gets
-/// another theme, or when `session.person` is another.
+/// what the person has chosen in the settings of their system. The questions are those of `DrawnTheme`.
+///
+/// - **More contrast.** The window's mode is `ThemeMode.HighContrast` then, and every piece has the colors of `ContrastLooks`. The theme's
+///   sizes, corners and outlines stay. Its shadows, tints, gradients and materials go.
+/// - **Larger text.** A piece that holds a text gets higher by what a line of it gets higher, so the room around the text stays. An icon grows
+///   like a text. `text` gives the theme's own size, which whoever measures and draws it multiplies with `person.textSize`.
+/// - **Bold text.** Each text is two steps heavier.
+/// - **Less motion.** What changes its size or its place is there at once. Colors and opacities keep their time and never go past their end.
+///   What comes or goes fades where it is.
+/// - **No transparency.** Each material is its solid color.
+///
+/// A window makes a new one when it gets another theme, when `session.person` is another, and after the system has changed its colors.
 public class Appearance {
 	public const DrawnTheme theme;
 	public const Person person;
+	/// The colors by `Ink` that the person has chosen for more contrast, or nothing for those of the theme.
+	private const Vector<Color> chosen = [];
 
-	public Appearance(DrawnTheme theme, Person person) {
+	/// `system` says which colors the person has chosen for more contrast, as in a contrast theme of Windows.
+	public Appearance(DrawnTheme theme, Person person, IUIBackend? system = null) {
 		self.theme = theme;
 		self.person = person;
+		if (person.moreContrast && system != null) {
+			for (u8 ink = 0; ink <= u8(Ink.Selection); ink += 1) {
+				self.chosen.push(system.colorOf(Ink(ink)));
+			}
+		}
 	}
 
 	public Room room(Piece piece, Part part) {
-		return self.theme.room(piece, part);
+		Room room = self.theme.room(piece, part);
+		if (self.person.textSize == 1.0 || room.height == 0.0 || !holdsText(piece)) {
+			return room;
+		}
+		f64 height = Math.max(0.0, room.height + self.text(Font.Body, TextUse.Control, part).line * (self.person.textSize - 1.0));
+		// What is as wide as it's high, such as a button with only an icon, stays so.
+		return Room(height, room.padding, room.gap, room.across, room.width == room.height ? height : room.width);
 	}
 
 	public Look look(Piece piece, Part part) {
-		return self.theme.look(piece, part);
+		Look look = self.shown(self.theme.look(piece, part), piece, part);
+		if (part.isHighContrast) {
+			look.opacity = 1.0;
+		}
+		return look;
 	}
 
 	/// The look that `piece` comes from when it arrives.
 	public Look arriving(Piece piece, Part part) {
-		return self.theme.arriving(piece, part);
+		return self.person.lessMotion ? self.look(piece, part).faded(0.0) : self.shown(self.theme.arriving(piece, part), piece, part);
 	}
 
 	/// The look that `piece` goes to when it leaves.
 	public Look leaving(Piece piece, Part part) {
-		return self.theme.leaving(piece, part);
+		return self.person.lessMotion ? self.look(piece, part).faded(0.0) : self.shown(self.theme.leaving(piece, part), piece, part);
 	}
 
 	/// How `change` gets there. `distance` is how far it goes, in points, or 0 for what has no distance.
 	public Move move(Change change, Piece piece, Part part, f64 distance) {
-		return self.theme.move(change, piece, part, distance);
+		if (!self.person.lessMotion) {
+			return self.theme.move(change, piece, part, distance);
+		}
+		switch (change) {
+			case Change.Color, Change.Text, Change.FadeIn, Change.FadeOut:
+				Move move = self.theme.move(change, piece, part, distance);
+				Spring? spring = move.spring;
+				return spring == null || spring.bounce == 0.0 ? move : Move.on(Spring(spring.seconds, 0.0), move.delay);
+			case Change.Form, Change.Depth, Change.Focus, Change.Place, Change.Room, Change.Arrive, Change.Leave:
+				return Move.none;
+		}
 	}
 
 	/// How colors mix on the way from one look to the next.
@@ -45,11 +95,93 @@ public class Appearance {
 
 	/// How a text for `role` is set.
 	public TextStyle text(Font role, TextUse use, Part part) {
-		return self.theme.text(role, use, part);
+		TextStyle style = self.theme.text(role, use, part);
+		if (!self.person.boldText) {
+			return style;
+		}
+		return TextStyle(style.face, style.size, style.line, Math.min(HEAVIEST, style.weight + BOLDER), style.tracking, style.wordSpace, style.cut, style.hasEqualDigits);
 	}
 
-	/// How `icon` is drawn.
+	/// How `icon` is drawn, as large as the person's texts are.
 	public Glyph glyph(IconKind icon, Part part) {
-		return self.theme.glyph(icon, part);
+		Glyph glyph = self.theme.glyph(icon, part);
+		f64 larger = self.person.textSize;
+		return larger == 1.0 ? glyph : Glyph(glyph.icon, glyph.size * larger, glyph.form, glyph.stroke * larger, glyph.cut);
+	}
+
+	/// `look` as the person wants to see it.
+	private Look shown(Look look, Piece piece, Part part) {
+		if (part.isHighContrast) {
+			return self.contrasted(look, piece, part);
+		}
+		if (!self.person.lessTransparency) {
+			return look;
+		}
+		Look next = look;
+		next.ground = solid(look.ground);
+		next.over = solid(look.over);
+		return next;
+	}
+
+	/// `look` with the colors that `piece` has for more contrast.
+	private Look contrasted(Look look, Piece piece, Part part) {
+		ContrastLook colors = contrastLookOf(piece, part);
+		Look next = look;
+		Ink? ground = colors.ground;
+		Ink? line = colors.line;
+		next.ground = ground == null ? null : self.paint(ground, part);
+		next.over = null;
+		next.depth = null;
+		next.blur = 0.0;
+		next.melts = 0.0;
+		next.text = self.paint(colors.text, part);
+		next.icon = null;
+		next.edge = line == null ? null : self.outline(look.edge || look.line, line, piece, part);
+		next.line = null;
+		next.ring = null;
+		next.innerRing = null;
+		Edge? divider = look.line;
+		if (piece == Piece.Shade) {
+			next.ground = self.paint(Ink.Canvas, part).faded(CONTRAST_SHADE);
+		}
+		if (divider != null && (piece == Piece.Row || piece == Piece.Header)) {
+			// The line between two rows stays.
+			next.line = Edge(self.paint(Ink.TextPrimary, part), Math.max(divider.width, 1.0), divider.side, divider.gap, divider.span, divider.inset);
+		}
+		// The line around a field says by itself that it has the focus.
+		if (part.isFocused && piece != Piece.Field && piece != Piece.SearchField) {
+			next.innerRing = Edge(self.paint(Ink.Canvas, part), CONTRAST_INNER_RING, EdgeSide.Outside);
+			next.ring = Edge(self.paint(Ink.TextPrimary, part), CONTRAST_RING, EdgeSide.Outside, CONTRAST_INNER_RING);
+		}
+		return next;
+	}
+
+	/// The line around `piece` in the color for `ink`, no thinner than the theme's `own`. A bar has it only on the side to the content.
+	private Edge outline(Edge? own, Ink ink, Piece piece, Part part) {
+		EdgeSpan span = piece == Piece.Bar ? EdgeSpan.Bottom : piece == Piece.Sidebar ? EdgeSpan.End : EdgeSpan.All;
+		if (span != EdgeSpan.All && own != null && own.span != EdgeSpan.All) {
+			span = own.span;
+		}
+		return Edge(self.paint(ink, part), Math.max(own?.width || 0.0, contrastLineOf(piece, part)), own?.side || EdgeSide.Inside, own?.gap || 0.0, span);
+	}
+
+	private Paint paint(Ink ink, Part part) {
+		return Paint.flat(self.chosen.isEmpty ? part.ink(ink) : self.chosen[i64(ink)]);
+	}
+}
+
+/// `paint` without anything that can be seen through a material.
+Paint? solid(Paint? paint) {
+	Material? material = paint?.material;
+	return material == null ? paint : Paint.flat(material.solid);
+}
+
+/// Whether `piece` is as high as a line of text and what's around it.
+bool holdsText(Piece piece) {
+	switch (piece) {
+		case Piece.Button, Piece.Field, Piece.SearchField, Piece.Picker, Piece.SegmentTrack, Piece.Segment, Piece.Tab, Piece.MenuItem, Piece.Row, Piece.Header, Piece.Bar, Piece.Tooltip, Piece.Message, Piece.Badge:
+			return true;
+		default:
+			return false;
 	}
 }

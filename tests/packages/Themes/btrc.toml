@@ -1,0 +1,4 @@
+# Tests of the themes that draw every control themselves.
+[package]
+name = "ThemesTests"
+stdlib = ["Library.Core", "Library.Image", "Library.Testing", "Library.UI", "Library.UI.Themes"]
