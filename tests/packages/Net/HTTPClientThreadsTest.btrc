@@ -1,7 +1,7 @@
 //! One client for all threads of a program.
 
 import Library.Core.Concurrency.Task;
-import Library.Net.HTTPClient;
+import Library.Net.{HTTPClient, HTTPFraming};
 import Library.Testing.Expect;
 
 /// How a request ends that no server has to answer.
