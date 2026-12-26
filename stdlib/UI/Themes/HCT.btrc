@@ -1,0 +1,168 @@
+//! HCT: a color by its hue, its chroma and its tone, as Material Design counts them.
+
+import Library.Image.Color;
+
+/// What a color looks like in the light of an office, after CIECAM16 (Li and others, 2017): sRGB on a gray ground of half the lightness.
+const f64 CAM_GROUND = 0.18418651851244416;
+/// The power of the lightness: 0.69 for the surround, times 1.48 plus the root of the ground.
+const f64 CAM_POWER = 1.3173270022537198;
+const f64 CAM_INDUCTION = 1.0169191804458755;
+const f64 CAM_LUMINANCE = 0.3884814537800353;
+/// How the eye answers to white, and how much of each cone's light it takes for white.
+const f64 CAM_WHITE = 29.980997194447333;
+const f64 CAM_RED = 1.02117770275752;
+const f64 CAM_GREEN = 0.9863077294280124;
+const f64 CAM_BLUE = 0.9339605082802299;
+/// Below this lightness of CIELAB, light goes in a straight line.
+const f64 LAB_KAPPA = 24389.0 / 27.0;
+
+/// A color by three numbers that a person can name: `hue` in degrees, `chroma` from 0 for gray to about 120, and `tone` from 0 for black to 100
+/// for white. The tone is the lightness of CIELAB, so two colors whose tones are 50 apart have a contrast of 4.5 at least, whatever their hues.
+/// That is what makes a whole set of colors from one possible.
+///
+/// ```btrc
+/// import Library.Image.Color;
+/// import Library.UI.Themes.HCT;
+///
+/// void main() {
+/// 	HCT purple = HCT.of(Color.hex(0x6750A4FF));
+/// 	Console.print(f"{Math.round(purple.hue)} {Math.round(purple.chroma)} {Math.round(purple.tone)}"); // => 299 48 40
+/// 	Console.print(HCT(purple.hue, 32.0, 90.0).color); // => #E9DDFF
+/// }
+/// ```
+public struct HCT {
+	public const f64 hue;
+	public const f64 chroma;
+	public const f64 tone;
+
+	/// The three numbers of `color`. Its alpha doesn't count.
+	public static HCT of(Color color) {
+		f64 r = lightOf(color.r);
+		f64 g = lightOf(color.g);
+		f64 b = lightOf(color.b);
+		f64 x = 0.41233895 * r + 0.35762064 * g + 0.18051042 * b;
+		f64 y = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+		f64 z = 0.01932141 * r + 0.11916382 * g + 0.95034478 * b;
+		f64 red = answered(CAM_RED * (0.401288 * x + 0.650173 * y - 0.051461 * z));
+		f64 green = answered(CAM_GREEN * (-0.250268 * x + 1.204414 * y + 0.045854 * z));
+		f64 blue = answered(CAM_BLUE * (-0.002079 * x + 0.048952 * y + 0.953127 * z));
+		f64 a = (11.0 * red - 12.0 * green + blue) / 11.0;
+		f64 c = (red + green - 2.0 * blue) / 9.0;
+		f64 u = (20.0 * red + 20.0 * green + 21.0 * blue) / 20.0;
+		f64 all = (40.0 * red + 20.0 * green + blue) / 20.0;
+		f64 angle = Math.atan2(c, a);
+		f64 lightness = Math.pow(Math.max(0.0, all * CAM_INDUCTION / CAM_WHITE), CAM_POWER);
+		f64 t = strengthOf(angle) * Math.hypot(a, c) / (u + 0.305);
+		f64 chroma = Math.pow(t, 0.9) * inductionOfGround() * Math.sqrt(lightness);
+		f64 degrees = angle * 180.0 / Math.pi();
+		return HCT(degrees < 0.0 ? degrees + 360.0 : degrees, chroma, toneOf(y));
+	}
+
+	/// The color with these numbers. Where a screen has no color with so much chroma, it's the one with the most, and the hue and the tone stay.
+	public Color color {
+		get {
+			f64 light = lightOfTone(self.tone);
+			if (self.chroma < 0.0001 || self.tone < 0.0001 || self.tone > 99.9999) {
+				u8 gray = storedOf(light);
+				return Color(gray, gray, gray);
+			}
+			f64 angle = self.hue * Math.pi() / 180.0;
+			Color? whole = found(angle, self.chroma, light);
+			if (whole != null) {
+				return whole;
+			}
+			u8 gray = storedOf(light);
+			Color best = Color(gray, gray, gray);
+			f64 low = 0.0;
+			f64 high = self.chroma;
+			for (i64 i = 0; i < 24; i += 1) {
+				f64 middle = (low + high) / 2.0;
+				Color? color = found(angle, middle, light);
+				if (color != null) {
+					best = color;
+					low = middle;
+				} else {
+					high = middle;
+				}
+			}
+			return best;
+		}
+	}
+}
+
+/// Linear light from 0 to 100 of a stored value.
+private f64 lightOf(u8 stored) {
+	f64 value = f64(stored) / 255.0;
+	return 100.0 * (value <= 0.040449936 ? value / 12.92 : Math.pow((value + 0.055) / 1.055, 2.4));
+}
+
+private u8 storedOf(f64 light) {
+	f64 value = light / 100.0;
+	f64 stored = value <= 0.0031308 ? value * 12.92 : 1.055 * Math.pow(value, 1.0 / 2.4) - 0.055;
+	return u8(i64(Math.clamp(stored * 255.0 + 0.5, 0.0, 255.0)));
+}
+
+/// The lightness of CIELAB for a luminance from 0 to 100, and back.
+private f64 toneOf(f64 luminance) {
+	f64 part = luminance / 100.0;
+	return part > 216.0 / 24389.0 ? 116.0 * Math.cbrt(part) - 16.0 : part * LAB_KAPPA;
+}
+
+private f64 lightOfTone(f64 tone) {
+	f64 root = (tone + 16.0) / 116.0;
+	return tone > 8.0 ? 100.0 * root * root * root : 100.0 * tone / LAB_KAPPA;
+}
+
+/// What a cone answers to its light, and the light for an answer.
+private f64 answered(f64 light) {
+	f64 root = Math.pow(CAM_LUMINANCE * Math.abs(light) / 100.0, 0.42);
+	return (light < 0.0 ? -400.0 : 400.0) * root / (root + 27.13);
+}
+
+private f64 lightFor(f64 answer) {
+	f64 size = Math.abs(answer);
+	f64 light = Math.pow(Math.max(0.0, 27.13 * size / (400.0 - size)), 1.0 / 0.42);
+	return answer < 0.0 ? -light : light;
+}
+
+/// How strong a hue looks, with the factor for this light.
+private f64 strengthOf(f64 angle) {
+	return 0.25 * (Math.cos(angle + 2.0) + 3.8) * 50000.0 / 13.0 * CAM_INDUCTION;
+}
+
+private f64 inductionOfGround() {
+	return Math.pow(1.64 - Math.pow(0.29, CAM_GROUND), 0.73);
+}
+
+/// The color with this hue, this chroma and this luminance, or null if a screen has none. It looks for the lightness of CIECAM16 that has the
+/// luminance, with Newton's method.
+private Color? found(f64 angle, f64 chroma, f64 luminance) {
+	f64 sine = Math.sin(angle);
+	f64 cosine = Math.cos(angle);
+	f64 strength = strengthOf(angle);
+	f64 ground = inductionOfGround();
+	f64 lightness = Math.sqrt(luminance) * 11.0;
+	for (i64 i = 0; i < 5; i += 1) {
+		f64 part = lightness / 100.0;
+		f64 t = Math.pow(chroma / (Math.sqrt(part) * ground), 1.0 / 0.9);
+		f64 all = CAM_WHITE * Math.pow(part, 1.0 / CAM_POWER) / CAM_INDUCTION;
+		f64 gamma = 23.0 * (all + 0.305) * t / (23.0 * strength + 11.0 * t * cosine + 108.0 * t * sine);
+		f64 a = gamma * cosine;
+		f64 b = gamma * sine;
+		f64 red = lightFor((460.0 * all + 451.0 * a + 288.0 * b) / 1403.0);
+		f64 green = lightFor((460.0 * all - 891.0 * a - 261.0 * b) / 1403.0);
+		f64 blue = lightFor((460.0 * all - 220.0 * a - 6300.0 * b) / 1403.0);
+		f64 r = 1373.2198709594231 * red - 1100.4251190754821 * green - 7.278681089101213 * blue;
+		f64 g = -271.815969077903 * red + 559.6580465940733 * green - 32.46047482791194 * blue;
+		f64 l = 1.9622899599665666 * red - 57.173814538844006 * green + 308.7233197812385 * blue;
+		f64 made = 0.2126 * r + 0.7152 * g + 0.0722 * l;
+		if (r < 0.0 || g < 0.0 || l < 0.0 || made <= 0.0) {
+			return null;
+		}
+		if (i == 4 || Math.abs(made - luminance) < 0.002) {
+			return Math.max(r, Math.max(g, l)) > 100.01 ? null : Color(storedOf(r), storedOf(g), storedOf(l));
+		}
+		lightness -= (made - luminance) * lightness / (2.0 * made);
+	}
+	return null;
+}
