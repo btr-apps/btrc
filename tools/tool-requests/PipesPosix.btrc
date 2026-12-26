@@ -26,5 +26,4 @@ i64 uninterrupted(Function<i64()> call) {
 			}
 		}
 	}
-	return 0;
 }

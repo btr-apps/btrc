@@ -66,37 +66,27 @@ def find_vulkan_include() -> Path | None:
 
 @contextlib.contextmanager
 def cross_target_sdkroot(target: str, tmp_dir: Path):
-    """Use the Windows or Android SDK for a cross build, and the host's headers as a fallback for syntax checks."""
-    if target in ("macos", "ios", "ipados", "web") or target == "linux" and sys.platform.startswith("linux"):
+    """The SDK of Windows or Android for a cross build, and this computer's own for Linux."""
+    if target == "linux":
         yield None
         return
     if target == "android":
         ndk, cc = find_ndk_sysroot()
-        if ndk and cc:
-            with mock.patch.dict(os.environ, {"SDKROOT": str(ndk.parents[1])}):
-                yield ndk
-            return
+        if ndk is None or cc is None:
+            no_gpu("vulkan", "the Android NDK is needed for target=android")
+        with mock.patch.dict(os.environ, {"SDKROOT": str(ndk.parents[1])}):
+            yield ndk
+        return
     mingw = find_mingw_include()
+    if mingw is None:
+        no_gpu("d3d12", "MinGW-w64 d3d12.h / dxgi1_4.h headers required for target=windows")
     sdk_root = (tmp_dir / f"sdk_{target}").resolve()
     inc = sdk_root / "usr" / "include"
     inc.mkdir(parents=True, exist_ok=True)
-    if target == "windows":
-        if mingw is None:
-            no_gpu("d3d12", "MinGW-w64 d3d12.h / dxgi1_4.h headers required for target=windows")
-        for item in mingw.iterdir():
-            dst = inc / item.name
-            if not dst.exists() and not dst.is_symlink():
-                dst.symlink_to(item)
-    else:
-        host_sdk = Path(os.environ.get("SDKROOT") or "/")
-        host_inc = next((p for p in (host_sdk / "usr" / "include", host_sdk / "include") if p.is_dir()), host_sdk)
-        if host_inc.is_dir():
-            for item in host_inc.iterdir():
-                if item.name in ("vulkan", "vk_video", "cuda.h"):
-                    continue
-                dst = inc / item.name
-                if not dst.exists() and not dst.is_symlink():
-                    dst.symlink_to(item)
+    for item in mingw.iterdir():
+        dst = inc / item.name
+        if not dst.exists() and not dst.is_symlink():
+            dst.symlink_to(item)
     old_sdk = os.environ.get("SDKROOT")
     os.environ["SDKROOT"] = str(sdk_root)
     try:
@@ -584,7 +574,7 @@ class GpuXplatTests(unittest.TestCase):
             pkg = make_gpu_app(tmp, "GpuAllTargets", src)
             for tgt in targets:
                 with self.subTest(target=tgt):
-                    with cross_target_sdkroot(tgt, tmp):
+                    with real_headers.for_target(tgt, self):
                         res = build.build(pkg, tmp / f"store_{tgt}", jobs=4, language=LANGUAGE, target=tgt, check_only=True)
                         self.assertEqual(res.diagnostics, [], f"{tgt}: {res.diagnostics}")
 

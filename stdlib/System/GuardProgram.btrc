@@ -7,6 +7,8 @@
 //! belongs to it and both are in the same session. One that has lost its parent belongs to it if it's still in the program's group and
 //! session and holds a pipe that such a child writes to. These are the ones that a run ends too when its time is up. One that makes a
 //! session of its own means to go on, as a daemon does, and is left alone.
+//!
+//! macOS shows a sandboxed app no list of the processes. There the guard ends only those that the program has told of.
 
 import Library.Core.Bytes.ByteReader;
 import Library.Core.Time.{Clock, Duration};
@@ -117,6 +119,22 @@ class GuardProgram {
 		}
 	}
 
+	/// The processes to look at: all, or if the system doesn't say which there are, those that the program has told of.
+	private Vector<i32> numbers() {
+		try {
+			return processNumbers();
+		} catch (PlatformError refused) {
+			Vector<i32> told = [];
+			for (i64 i = 0; i < self.children.length; i += 1) {
+				ProcessFacts? facts = self.children.valueAt(i).facts;
+				if (facts != null) {
+					told.push(facts.pid);
+				}
+			}
+			return told;
+		}
+	}
+
 	/// Looks at every process once, and sends each that belongs to the program its signal, parents before their children: a shell goes on
 	/// with its next command when the one before it ends. Returns whether any of them still runs.
 	private bool look(i64 ended, bool byForce) {
@@ -125,7 +143,7 @@ class GuardProgram {
 		Vector<ProcessFacts> others = [];
 		Vector<ProcessFacts> ours = [];
 		Map<i32, i32> sessions = {};
-		for pid in processNumbers() {
+		for pid in self.numbers() {
 			ProcessFacts? one = pid == own ? null : readProcessFacts(pid);
 			if (one == null) {
 				continue;

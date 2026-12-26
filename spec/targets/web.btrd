@@ -53,6 +53,7 @@
 @predefined("__wasm32__", processor = "wasm32")
 @predefined("__wasm32__", "__wasm_atomics__", "__wasm_bulk_memory__", processor = "wasm32_threads")
 @probe("#if !defined(__wasm__)\n#error not WebAssembly\n#endif\nint main(void) {\n\treturn 0;\n}\n", extension = "wasm",
+	compiler = "Zig has a compiler that does: BTRC_CC=\"zig cc -target wasm32-wasi-musl\"",
 	processor = "#define wasm32 0\n#define wasm32_threads 1\n#if {processor} != defined(__wasm_atomics__)\n#error not {processor}\n#endif\n")
 target web;
 
@@ -131,6 +132,13 @@ helper idleWorkers;
 	helpers = "#if defined(__wasm_atomics__)\n__attribute__((import_module(\"btrc\"), import_name(\"start\")))\nextern void btrc__web_start__(void (*main__)(void *), void *thread__, uint8_t *place__);\n\nstatic void btrc__thread_main__(void *raw__) {{\n\t{helper.mayWait} = true;\n\t{helper.threadWork}(raw__);\n\tatomic_fetch_add(&{helper.idleWorkers}, 1);\n}}\n#endif\n\nstatic inline bool btrc__thread_run__(btrc__thread__ *made__) {{\n#if defined(__wasm_atomics__)\n\tconst size_t stack__ = 1048576U;\n\tuint8_t *place__ = NULL;\n\tint32_t idle__ = atomic_load(&{helper.idleWorkers});\n\twhile (idle__ > 0 && !atomic_compare_exchange_weak(&{helper.idleWorkers}, &idle__, idle__ - 1)) {{\n\t}}\n\tif (idle__ <= 0) {{\n\t\tsize_t align__ = __builtin_wasm_tls_align() > 16U ? __builtin_wasm_tls_align() : 16U;\n\t\tplace__ = aligned_alloc(align__, (stack__ + __builtin_wasm_tls_size() + align__ - 1U) / align__ * align__);\n\t\tif (place__ == NULL) {{\n\t\t\treturn false;\n\t\t}}\n\t\tplace__ += stack__;\n\t}}\n\tbtrc__web_start__(btrc__thread_main__, made__, place__);\n#else\n\t{helper.threadWork}(made__);\n#endif\n\treturn true;\n}}")
 @include("stdatomic.h", "stdbool.h", "stddef.h", "stdint.h", "stdlib.h")
 helper threadRun;
+
+// Where there is one thread, none can reach what another one has. So what a callback of the browser leads to, which is the whole window,
+// isn't shared: its counts need no atomic operation, and a text that nobody has any more is written in place.
+@emit("btrc__into__",
+	helpers = "static inline void *btrc__into__(const void *owner__, void *value__) {{\n#if defined(__wasm_atomics__)\n\tif (owner__ != NULL && value__ != NULL && {helper.isShared}(owner__) && !{helper.isShared}(value__)) {{\n\t\t{helper.share}(value__, NULL);\n\t}}\n#else\n\t(void)owner__;\n#endif\n\treturn value__;\n}}")
+@include("stddef.h")
+helper into;
 
 @emit("btrc__cpu_count__()",
 	helpers = "#if defined(__wasm_atomics__)\n__attribute__((import_module(\"btrc\"), import_name(\"processors\")))\nextern int32_t btrc__web_processors__(void);\n#endif\n\nstatic inline int64_t btrc__cpu_count__(void) {{\n#if defined(__wasm_atomics__)\n\treturn btrc__web_processors__();\n#else\n\treturn 1;\n#endif\n}}")

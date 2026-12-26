@@ -32,6 +32,17 @@ T first<T>(@lazy Function<T()> read) { return read(); }
 string maybe(@lazy Function<string()>? hint = null) { return hint == null ? "none" : hint(); }
 """
 
+SHOWN = """
+interface IShown<T> { T get(); }
+class Shown<T> implements IShown<T> {
+    private const T only;
+    public Shown(T only) { self.only = only; }
+    public T get() { return self.only; }
+}
+class Box<T> { public const T value; public Box(T value) { self.value = value; } }
+void show<T>(@lazy Function<IShown<T>()> items, Function<string(Box<T>)> cell) { Console.print(cell(Box<T>(items().get()))); }
+"""
+
 
 class LazyParameters(Case):
     def workspace(self, corpus: str = "Gallery"):
@@ -168,6 +179,35 @@ class Panel {
         ):
             with self.subTest(argument=argument):
                 self.error(f"Label({argument}).draw();", argument, expected)
+
+    def test_a_result_gives_a_type_parameter_its_type_as_what_the_parameter_expects(self):
+        """A `Shown<i64>` is an `IShown<i64>`, so T is an i64 before the closure that takes a `Box<T>` is looked at."""
+        self.prints(
+            ["7", "8", "9", "x!", "early!", "9", "5", "10"],
+            'show(Shown<i64>(7), (each) => f"{each.value}");',
+            'show(() => Shown<i64>(7), (each) => f"{each.value + 1}");',
+            'show(() => { return Shown<i64>(8); }, (each) => f"{each.value + 1}");',
+            'show(Named("x"), (each) => each.value + "!");',
+            'show(() => { if (4 > number()) { return Shown<string>("late"); } return Named("early"); }, (each) => each.value + "!");',
+            'showLast((each) => f"{each.value + 2}", Shown<i64>(7));',
+            'i64 four = 4;',
+            'some(() => four, (each) => f"{each + 1}");',
+            'Console.print(Lines(Shown<i64>(5), (each) => f"{each.value * 2}").text);',
+            before=LABEL + SHOWN + """
+class Named extends Shown<string> { public Named(string name) { super(name); } }
+void showLast<T>(Function<string(Box<T>)> cell, @lazy Function<IShown<T>()> items) { show(items, cell); }
+void some<T>(Function<T?()> make, Function<string(T)> cell) {
+    T? made = make();
+    if (made != null) { Console.print(cell(made)); }
+}
+class Lines<T> {
+    public const string text;
+    public Lines(@lazy Function<IShown<T>()> items, Function<string(Box<T>)> cell) { self.text = cell(Box<T>(items().get())); }
+}
+""",
+        )
+        self.error('show(Box<i64>(7), (each) => f"{each.value}");', "Box<i64>(7)", "expected IShown<T>, found Box<i64>",
+                   LABEL + SHOWN)
 
     def test_what_an_argument_does_counts_against_the_type(self):
         self.error("i64 n = quiet(risky());", "risky", "forbids 'throws'", LABEL + """
