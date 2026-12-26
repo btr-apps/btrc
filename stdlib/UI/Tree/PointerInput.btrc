@@ -115,8 +115,10 @@ class PointerInput {
 	}
 
 	/// Tells the views that follow a pointer which isn't pressed where it is, or for null that it's gone. Only the nearest one from the pointer
-	/// outwards hears of it, and the one before that it has left.
-	bool hover(Pointer? pointer) {
+	/// outwards hears of it, and the one before that it has left. It has no pressure, also when the backend leaves that
+	/// at the default of a press.
+	bool hover(Pointer? moved) {
+		Pointer? pointer = moved?.lifted();
 		if (pointer != null) {
 			self.see(pointer);
 		}

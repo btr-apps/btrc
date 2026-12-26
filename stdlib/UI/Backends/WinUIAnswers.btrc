@@ -2,9 +2,9 @@
 
 import Library.Core.Collections.{Handle, HandleMap};
 import Library.Interop.WindowsRuntime.RuntimeObject;
-import Library.UI.Backends.{WinUIBackend, WinUIControls, WinUIPeers};
+import Library.UI.Backends.{WinUIBackend, WinUIControls, WinUIPeers, WinUISliders};
 import Library.UI.ControlCatalog;
-import Library.UI.Tree.{Session, ViewTree};
+import Library.UI.Tree.{Session, ValueText, ViewTree};
 import Library.UI.View.View;
 import Library.UI.WinUI.Classes;
 
@@ -69,6 +69,10 @@ class WinUIAnswers {
 		bar?.onSelectionChanged(peer.handlers, (SelectorBar? _sender, SelectorBarSelectionChangedEventArgs? _event) => {
 			@weak(self)?.takeSegment(node);
 		});
+		SpokenSlider? spoken = peer.spoken;
+		if (spoken != null) {
+			spoken.say(() => @weak(self)?.textOf(node) || "");
+		}
 		Slider? slider = peer.core as Slider?;
 		slider?.onValueChanged(peer.handlers, (RuntimeObject? sender, RangeBaseValueChangedEventArgs? _event) => {
 			@weak(self)?.takeSliderOf(node);
@@ -105,6 +109,20 @@ class WinUIAnswers {
 		WinUIPeer? peer = self.peers[node];
 		if (peer != null) {
 			self.takeChoice(node, self.controls.chosenSegment(peer));
+		}
+	}
+
+	/// The value of a slider for a screen reader.
+	private string textOf(Handle<View> node) {
+		UISession? session = self.backend.live;
+		if (session == null || !session.host.tree.isValid(node)) {
+			return "";
+		}
+		try {
+			return spokenValueOf(session.host, node);
+		} catch (IError error) {
+			session.report(error);
+			return "";
 		}
 	}
 

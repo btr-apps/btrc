@@ -27,6 +27,8 @@ class FocusScopes {
 	Handle<View> focused = Handle();
 	/// The dialog that opened last and is still open, or none.
 	Handle<View> dialog = Handle();
+	/// Whether the system shows a question over the window, so that nothing in the window takes input.
+	bool isSystemAsking = false;
 	/// Whether Tab goes to every control, or only to what a person types in. That is a setting of macOS.
 	bool reachesAll = true;
 	/// Whether the next layout scrolls the node with the focus into view, because it has just got the focus or somebody types in it.
