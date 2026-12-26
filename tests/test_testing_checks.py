@@ -22,6 +22,7 @@ import Library.Geometry.{Point, Rect};
 import Library.Testing.UI.UIDriver;
 import Library.UI.Input.Pointer;
 import Library.UI.Inspection;
+import Library.UI.Question;
 
 Handle<View> node(UISession session, Handle<View> parent, ControlKind kind, string tag, f64 width, f64 height) {
 	Handle<View> made = session.host.createNode(kind, tag);
@@ -356,6 +357,7 @@ class Picture implements IUIDriverTarget {
 	public Picture(bool blank) { self.blank = blank; }
 	public Vector<UIInspectNode> inspectTree() { return Vector<UIInspectNode>(); }
 	public UIInspectNode? inspectNode(Handle<View> handle) { return null; }
+	public Question? question { get => null; }
 	public Handle<View> pressedNode { get => Handle(); }
 	public bool dispatchEvent(UISyntheticEvent ev) { return false; }
 	private Commands none = Commands();
