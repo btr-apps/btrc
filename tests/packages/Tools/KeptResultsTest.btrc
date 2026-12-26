@@ -1,0 +1,57 @@
+//! The runner of tests writes and deletes only in its own folders of the store.
+
+import BtrcTest.KeptResults;
+import Library.System.{Directory, File, Path};
+import Library.Testing.{Expect, Test};
+
+/// A test that has passed.
+Vector<KnownTest> passed() {
+	return [KnownTest("Some.adds", 10000, 5, "", true)];
+}
+
+@test void resultsAreKeptByTheHashOfTheProgramAndByThePackage() {
+	Directory.createAll("store");
+	KeptResults kept = KeptResults("store");
+	kept.keep("0a1b", "SomeTests", passed());
+	Expect.equal(Expect.notNull(KeptResults("store").ofProgram("0a1b")).length, 1);
+	Expect.equal(kept.ofPackage("SomeTests")[0].name, "Some.adds");
+	Expect.equal(Directory.list("store/tests/programs").length, 1);
+}
+
+@test void aNameThatLeadsOutOfTheStoreIsRefused() {
+	Directory.createAll("store");
+	File.writeText("other", "of somebody");
+	KeptResults kept = KeptResults("store");
+	for name in ["../../../other", "..", "", "a/b", File.realPath("other")] {
+		Expect.throws<StateError>(() => {
+			kept.keep(name, "SomeTests", passed());
+		});
+		Expect.throws<StateError>(() => {
+			kept.keep("0a1b", name, passed());
+		});
+	}
+	Expect.equal(File.readText("other"), "of somebody");
+}
+
+@test void aFolderOfTheStoreThatIsALinkIsRefused() {
+	Test.needs(TestNeed.Folders);
+	Directory.createAll("store/tests");
+	Directory.createAll("others");
+	File.writeText("others/old", "of somebody");
+	File.symlink(File.realPath("others"), "store/tests/programs");
+	Expect.throws<StateError>(() => {
+		KeptResults("store").sweep(4000000000);
+	});
+	Expect.equal(File.readText("others/old"), "of somebody");
+}
+
+@test void onlyOldResultsAreDeleted() {
+	Directory.createAll("store");
+	KeptResults kept = KeptResults("store");
+	kept.keep("0a1b", "SomeTests", passed());
+	i64 now = File.info("store/tests/programs/0a1b").modifiedSec;
+	kept.sweep(now + 86400);
+	Expect.true(kept.ofProgram("0a1b") != null);
+	kept.sweep(now + 40 * 86400);
+	Expect.true(kept.ofProgram("0a1b") == null);
+}
