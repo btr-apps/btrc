@@ -1,4 +1,5 @@
-//! Moved from test_fixed_fields.Proven.
+//! A private field that only its class's constructors assign never changes once the object is made, so a proof about it holds across a call
+//! and a loop reads it once.
 
 import Library.Testing.Test;
 

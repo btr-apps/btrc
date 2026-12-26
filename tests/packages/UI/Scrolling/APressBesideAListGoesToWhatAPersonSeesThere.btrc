@@ -1,4 +1,4 @@
-//! Moved from test_ui_scrolling.Scrolling.
+//! What a scroll moves, what stays in place, and what it costs.
 
 import Library.Commands.Commands;
 import Library.Core.Collections.Handle;
@@ -25,6 +25,7 @@ void press(UISession session, f64 x, f64 y) {
 	session.dispatchEvent(UISyntheticEvent.PointerUp(Pointer(Point(x, y), 2000000)));
 }
 
+/// A list has rows above and below what it shows, so that a scroll shows no gap. None of them takes what is meant for a neighbor.
 @test void aPressBesideAListGoesToWhatAPersonSeesThere() {
 	Test.prints([
 		"at first: Count, row 0, below", "scrolled: Count, row 20, below", "a press above: counted 1, selected 0",

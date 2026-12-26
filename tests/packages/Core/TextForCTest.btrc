@@ -1,4 +1,4 @@
-//! Moved from test_core_text.TextForC.
+//! C ends text at its first NUL, so text with one inside would reach C cut short.
 
 import Library.Core.Text.UTF8;
 import Library.Testing.Test;

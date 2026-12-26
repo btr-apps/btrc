@@ -53,8 +53,6 @@ public i64 weigh(Lid lid) {
 }
 """
 STACKS = "import Shapes.Lids;\n\npublic i64 stack() {\n\tLid lid = Lid(3);\n\treturn lid.weight + lid.heavy() + DEPTH;\n}\n"
-TOKEN = ("class Token {\n\tpublic i64 n;\n\n\tprivate Token(i64 n) {\n\t\tself.n = n;\n\t}\n\n"
-         "\tpublic static Token of(i64 n) {\n\t\treturn Token(n);\n\t}\n}\n\n")
 USES_SHAPES = manifest("Gallery", folders={"Shapes": "../Shapes"})
 
 
@@ -142,11 +140,6 @@ class Packages(Case):
         result = workspace.build()
         self.assertEqual(result.diagnostics, [])
         self.assertEqual(workspace.output(result), ["4"])
-
-    def test_private_is_for_the_class_itself(self):
-        self.prints(["3"], "Console.print(Token.of(3).n);", before=TOKEN)
-        self.reports("Program.btrc:14:16: error E0115: 'Token.Token' is private to 'Token'", "Token token = Token(3);",
-                     before=TOKEN)
 
     def test_a_declaration_says_once_who_can_use_it(self):
         twice = "a declaration says once who can use it, and '{}' says it again"

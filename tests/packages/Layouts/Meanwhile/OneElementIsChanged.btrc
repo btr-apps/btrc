@@ -1,4 +1,5 @@
-//! Moved from test_layouts.Meanwhile.
+//! A large field goes to a function by its address, which keeps what it was given whatever changes the field during the call: one test for
+//! each way to change it.
 
 import Library.Core.MemoryRange;
 import Library.Testing.Test;

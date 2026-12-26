@@ -1,4 +1,5 @@
-//! Moved from test_call_checks.Calls.
+//! What follows a call in the C of a function: nothing where the function that it calls can't throw, a test of a variable that the C
+//! compiler keeps in a register where that one is inline, and otherwise a test of the error that the thread is throwing.
 
 import LanguageTests.Calls.ABodyThatStartsToThrowChangesItsCallers2.Part;
 import Library.Testing.Test;

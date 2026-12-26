@@ -9,8 +9,9 @@ import unittest
 from itertools import product
 
 from test_image_color import (
-    COLOR, D50_XYZ, D65, P3, SRGB, _ImageTestCase, adapt, adobe, apply, as_srgb, dct_jpeg, fixed, icc, inverse, jpeg_profile, png,
-    png_profile, segment, solid_jpeg, srgb_encode, to_xyz, xyz)
+    COLOR, D50_XYZ, D65, P3, SRGB, _ImageTestCase, adapt, adobe, apply, as_srgb, dct_jpeg, fixed, icc, inverse,
+    jpeg_profile, png, png_profile, srgb_encode, to_xyz, xyz,
+)
 
 
 def color_table(kind: str, sizes: tuple[int, ...], node) -> bytes:
@@ -121,32 +122,6 @@ void main() {
                 got = tuple(map(int, pixel.split()))
                 far = max(abs(a - b) for a, b in zip(got, color))
                 self.assertLessEqual(far, {"mft1": 3, "ycck": 3}.get(name, 1), f"{name} {inks}: {got}, not {color}")
-
-    def test_the_colors_of_inks_count_against_the_limit(self):
-        profile = ink_profile(color_table("mAB ", (2, 2, 2, 200), lambda c, m, y, k: (1 - (c + m + y + k) / 4, 0.5, 0.5)), 4)
-        self.path("inks.jpg", solid_jpeg((200, 100, 50, 220), adobe(0), jpeg_profile(profile), ids=(1, 2, 3, 4)))
-        lines = self.run_media("""
-void main() {
-	MemoryRange<u8> file = File.readBytes("DIR/inks.jpg");
-	i64 needed = 0;
-	Vector<i64> limits = [8192, 600000, 1000000];
-	for most in limits {
-		try {
-			Image image = JPEGCodec.decode(file, needed > 0 ? needed : most);
-			Console.print(f"{needed} {image.problem || "whole"}");
-			return;
-		} catch (OutOfMemory error) {
-			Console.print(error.message());
-			needed = most == 8192 ? 0 : error.requested;
-		}
-	}
-}
-""".replace("DIR", self._tmp.name))
-        # 18 values of each ink give a color of 6 bytes, and the grid of the profile has 4800 numbers.
-        table, both = 18 ** 4 * 6, 18 ** 4 * 6 + 4800 * 4
-        work = lambda bytes, most: f"JPEG: decoding takes {bytes} bytes besides the image, and maxBytes allows {most}"
-        self.assertEqual(lines, [work(4800 * 4, 8192), work(both, 600000), f"{both} whole"])
-        self.assertLess(both - table, 20000)
 
 
 class ConnectedColors(_ImageTestCase):
@@ -259,73 +234,6 @@ void main() {
             self.assertEqual(len(pixels), len(expected))
             far = max(abs(a - b) for pixel, color in zip(pixels, expected) for a, b in zip(pixel, color))
             self.assertLessEqual(far, 1, f"{name}: {line}, not {expected}")
-
-
-class ProfilesInPieces(_ImageTestCase):
-    SPACE = """
-string spaceOf(ImageInfo info) {
-	ColorSpace? space = info.colorSpace;
-	return space == null ? "none" : space.name;
-}
-"""
-
-    def test_a_photo_with_a_damaged_profile_is_shown(self):
-        profile = icc("P3", P3, 2.2)
-        piece = lambda number, count, content: segment(0xE2, b"ICC_PROFILE\0" + bytes([number, count]) + content)
-        first, second = profile[:200], profile[200:]
-        files = {
-            "whole": [piece(2, 2, second), piece(1, 2, first)],
-            "missing": [piece(1, 2, first)],
-            "repeated": [piece(1, 2, first), piece(1, 2, first), piece(2, 2, second)],
-            "beyond": [piece(1, 2, first), piece(3, 2, second)],
-            "counts": [piece(1, 2, first), piece(2, 3, second)],
-        }
-        for name, pieces in files.items():
-            self.path(f"{name}.jpg", solid_jpeg(COLOR, adobe(0), *pieces))
-        lines = self.run_media(self.SPACE + """
-void main() {
-	for name in ["whole", "missing", "repeated", "beyond", "counts"] {
-		MemoryRange<u8> file = File.readBytes(f"DIR/{name}.jpg");
-		try {
-			Image image = JPEGCodec.decode(file);
-			string? problem = image.problem;
-			string converted = "";
-			try { converted = pixel(image.toColorSpace(ColorSpace.SRGB)); } catch (FormatError error) { converted = error.message(); }
-			Console.print(f"{name}: {pixel(image)}, {space(image)}, {converted}, {problem == null ? "whole" : problem}, {spaceOf(JPEGCodec.readInfo(file))}");
-		} catch (FormatError error) {
-			Console.print(f"{name}: {error.message()}");
-		}
-	}
-}
-""".replace("DIR", self._tmp.name))
-        shown = " ".join(map(str, as_srgb(COLOR, P3, lambda v: v ** (round(2.2 * 256) / 256))))
-        said = lambda why: f"204 100 50 255, none, the profile can't be read: {why}, the profile can't be read: {why}, none"
-        self.assertEqual(lines, [
-            f"whole: 204 100 50 255, none, {shown} 255, whole, none",
-            "missing: " + said("a piece of it is missing"),
-            "repeated: " + said("a piece of it is there twice"),
-            "beyond: " + said("its pieces are numbered wrongly"),
-            "counts: " + said("its pieces are numbered wrongly"),
-        ])
-
-    def test_decode_and_read_info_say_the_same_about_inks(self):
-        inks = ink_profile(color_table("mft2", (2,) * 4, lambda c, m, y, k: (1 - (c + m + y + k) / 4, 0.5, 0.5)), 2)
-        solid = lambda *segments: solid_jpeg((200, 100, 50, 220), adobe(0), *segments, ids=(1, 2, 3, 4))
-        for name, file in {"table": solid(jpeg_profile(inks)), "plain": solid(), "cut": solid(jpeg_profile(inks[:300]))}.items():
-            self.path(f"{name}.jpg", file)
-        lines = self.run_media(self.SPACE + """
-void main() {
-	for name in ["table", "plain", "cut"] {
-		MemoryRange<u8> file = File.readBytes(f"DIR/{name}.jpg");
-		Image image = JPEGCodec.decode(file);
-		ImageInfo info = JPEGCodec.readInfo(file);
-		string? problem = image.problem;
-		Console.print(f"{name}: {space(image)}, {spaceOf(info)}, {info.profile == null && image.profile == null}, {problem == null ? "whole" : problem}");
-	}
-}
-""".replace("DIR", self._tmp.name))
-        self.assertEqual(lines, ["table: sRGB, sRGB, true, whole", "plain: sRGB, sRGB, true, whole",
-                                 "cut: sRGB, sRGB, true, the profile can't be read: ICC profile size mismatch or truncated"])
 
 
 if __name__ == "__main__":

@@ -1,4 +1,4 @@
-//! Moved from test_properties.Properties.
+//! Properties on classes and interfaces: computed, auto-properties, inheritance and optional reads.
 
 class A {
 	public private i64 x { get; set; } = 0; // 9: error E0122: a declaration says once who can use it, and 'private' says it again
