@@ -16,12 +16,12 @@ BINDING = """[[native.bindings]]
 module = "Bar.System"
 conventions = "apple"
 sdk-header = [
-	"AppKit/NSApplication.h", "AppKit/NSWindow.h", "AppKit/NSView.h", "AppKit/NSControl.h", "AppKit/NSTextField.h", "AppKit/NSMenu.h", "AppKit/NSMenuItem.h",
+	"stdlib.h", "AppKit/NSApplication.h", "AppKit/NSWindow.h", "AppKit/NSView.h", "AppKit/NSControl.h", "AppKit/NSTextField.h", "AppKit/NSMenu.h", "AppKit/NSMenuItem.h",
 	"AppKit/NSEvent.h", "Foundation/NSArray.h", "Foundation/NSString.h", "Foundation/NSData.h", "Foundation/NSAppleEventDescriptor.h",
 	"CoreGraphics/CGGeometry.h",
 ]
 symbols = [
-	"NSApplication.sharedApplication", "NSApplication.mainMenu", "NSApplication.windows", "NSApplication.postEvent:atStart:", "NSApplication.windowsMenu",
+	"exit", "NSApplication.sharedApplication", "NSApplication.mainMenu", "NSApplication.windows", "NSApplication.postEvent:atStart:", "NSApplication.windowsMenu",
 	"NSApplication.servicesMenu", "NSApplication.delegate", "NSApplicationDelegate.applicationShouldTerminate:", "NSAppleEventDescriptor.currentProcessDescriptor",
 	"NSAppleEventDescriptor.appleEventWithEventClass:eventID:targetDescriptor:returnID:transactionID:", "NSAppleEventDescriptor.descriptorWithEnumCode:",
 	"NSAppleEventDescriptor.setAttributeDescriptor:forKeyword:", "NSAppleEventDescriptor.sendEventWithOptions:timeout:error:",
@@ -137,6 +137,12 @@ void endSession() {
 	NSAppleEventDescriptor_sendEventWithOptions_timeout_error(event, 1, 1.0);
 }
 
+/// Ends the program, which should have ended by itself before.
+void giveUp() {
+	Console.print("still there");
+	exit(1);
+}
+
 /// Runs a step each half second. AppKit's own loop has handled what the step before has posted by then.
 MainQueue<i64> stepsOf(Vector<@ui Function<void()>> steps) {
 	MainQueue<i64> values = MainQueue<i64>((step) => { steps[step](); });
@@ -178,9 +184,8 @@ void run(string mode) {
 		@ui Function<Question(string)> about = (title) => Question(title, "", [Answer("Cancel", AnswerRole.Cancel), Answer("Save")], (_place) => {});
 		Question first = about("Save the first song?");
 		Question second = about("Save the second song?");
-		@ui Function<void()> fail = () => { Console.print("still there"); exit(1); };
 		@ui Function<void()> askToQuit = mode == "quit" ? () => { Console.print(f"answers {askDelegate()}"); } : endSession;
-		steps = stepsOf(mode == "menus" ? [() => { showBar(); }, () => { press("q", 12, 0x100000); }, fail] : [
+		steps = stepsOf(mode == "menus" ? [() => { showBar(); }, () => { press("q", 12, 0x100000); }, giveUp] : [
 			() => { window.ask(first); },
 			askToQuit,
 			() => { Console.print(f"asks {first.isOpen}"); first.answer(0); },
@@ -190,7 +195,7 @@ void run(string mode) {
 				Console.print(f"asks {second.isOpen}");
 				if (mode == "closed") { window.close(); } else { second.answer(1); }
 			},
-			fail,
+			giveUp,
 		]);
 		return [window];
 	}, () => { Console.print("ends"); });

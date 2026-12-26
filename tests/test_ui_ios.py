@@ -64,6 +64,12 @@ class TestPhone(unittest.TestCase):
     def test_it_ends_without_an_error(self):
         self.assertEqual(self.done.exit, 0, self.done.output)
 
+    def test_the_look(self):
+        """A window that takes a picture after each of its steps and looks at the pixels. Its pictures are in `done.files`."""
+        done = run_on(self.phone, APP.parent / "uikit_look")
+        self.assertIn("20 of 20 steps", done.output, done.output)
+        self.assertEqual(done.exit, 0, done.output)
+
     def test_a_screen_reader_finds_each_row_also_after_its_cell_shows_another(self):
         """It keeps the element that it stands on, whose row can go out of the window meanwhile. A slider says its number as the app writes it."""
         done = run(self.phone, "reader")

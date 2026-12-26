@@ -112,6 +112,8 @@ public class LookWindow {
 	private const Vector<string> onTheWay = [];
 	/// Is called after each picture with its name, for one that the backend takes in another way.
 	public @ui Function<void(UISession, string)>? also = null;
+	/// Runs after the last step, for a system whose windows an app can't close. Otherwise the window closes.
+	public @ui Function<void()>? over = null;
 	/// Turns the person's high contrast off, if the program can. Then the window is looked at once more after its other steps.
 	public @ui Function<void()>? leaveContrast = null;
 	/// Whether the system draws the window's own frame without it already, which can come a while after it has told the programs.
@@ -179,7 +181,7 @@ public class LookWindow {
 	public void open(IUIApplication system) {
 		self.bar.install();
 		OpenedWindow place = system.openWindow(self.window.title, self.window.width, self.window.height);
-		UISession session = UISession.withBackend(place.backend, place.size.width, place.size.height, place.refreshHz, place.capture, ThemeMode.Light, place.scale, isApple = false, commands = self.commands);
+		UISession session = UISession.withBackend(place.backend, place.size.width, place.size.height, place.refreshHz, place.capture, ThemeMode.Light, place.scale, isApple = system.isApple, commands = self.commands);
 		self.session = session;
 		self.window.mount(session.host);
 		session.dispatchEvent(UISyntheticEvent.SetTheme(ThemeMode.Light));
@@ -208,6 +210,10 @@ public class LookWindow {
 			}
 			self.longest = Math.max(self.longest, Clock.monotonicMillis() - start);
 			self.ended.add(1);
+			@ui Function<void()>? over = self.over;
+			if (step == self.steps - 1 && over != null) {
+				over();
+			}
 		});
 		MainSender<i64> sender = numbers.sender;
 		self.numbers = numbers;
