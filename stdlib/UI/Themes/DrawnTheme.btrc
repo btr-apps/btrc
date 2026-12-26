@@ -37,6 +37,8 @@ public class DrawnTheme extends Theme {
 	/// above them in addition to the usual gap of 8.
 	public bool answersAtEnd = false;
 	public f64 answersRoom = 8.0;
+	/// For how many seconds the thumb of a view is still seen after that has scrolled. With 0 it's always seen.
+	public f64 thumbStays = 1.0;
 	/// What a switch says where `Room.hasWords` is true.
 	public string wordOn = "On";
 	public string wordOff = "Off";

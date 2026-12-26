@@ -1,0 +1,124 @@
+//! DrawnThumbs: the thumb over a view that scrolls, which says how far. It's seen while the view scrolls and while the pointer is on it.
+
+import Library.Core.Collections.Handle;
+import Library.Geometry.{Point, Rect};
+import Library.UI.ControlCatalog;
+import Library.UI.Themes.{Appearance, Look, Part};
+import Library.UI.Tree.ViewTree;
+import Library.UI.View.View;
+import Library.UI.Virtual.ViewportMode;
+
+/// The least length of a thumb in a theme that names none, so that a pointer can still take it in a long list.
+const f64 LEAST_THUMB = 24.0;
+
+/// Whether `node` scrolls one way. A canvas that moves both ways has no thumb.
+bool hasThumb(ViewTree tree, Handle<View> node) {
+	return tree.kindOf(node) == ControlKind.Viewport && (tree.viewportModeOf(node) == ViewportMode.ScrollY || tree.viewportModeOf(node) == ViewportMode.ScrollX);
+}
+
+/// How far a view has scrolled, how long its content is and how long it is itself, along the way that it scrolls.
+struct ScrolledView {
+	const bool isSideways;
+	const f64 at;
+	const f64 content;
+	const f64 shown;
+
+	static ScrolledView of(ViewTree tree, Handle<View> node, Size size) {
+		bool isSideways = tree.viewportModeOf(node) == ViewportMode.ScrollX;
+		return ScrolledView(isSideways, isSideways ? tree.viewportScrollXOf(node) : tree.viewportScrollYOf(node), isSideways ? tree.viewportContentWidthOf(node) : tree.viewportContentHeightOf(node), isSideways ? size.width : size.height);
+	}
+
+	/// How far it can scroll.
+	f64 most { get => Math.max(0.0, self.content - self.shown); }
+
+	/// How long the thumb of `room` is, and how far it can move.
+	(f64, f64) thumbOf(Room room) {
+		f64 track = Math.max(0.0, self.shown - 2.0 * room.padding);
+		f64 least = room.height > 0.0 ? room.height : LEAST_THUMB;
+		f64 length = self.content <= 0.0 ? track : Math.min(track, Math.max(least, track * self.shown / self.content));
+		return (length, track - length);
+	}
+}
+
+/// Where the thumb of the view `node` is in it, or a place without a size while all of its content is seen.
+Rect thumbIn(ViewTree tree, Handle<View> node, Size size, Appearance appearance, Part part) {
+	ScrolledView view = ScrolledView.of(tree, node, size);
+	if (view.most < 0.5) {
+		return Rect(0.0, 0.0, 0.0, 0.0);
+	}
+	Room room = appearance.room(Piece.ScrollThumb, part);
+	var (length, way) = view.thumbOf(room);
+	f64 begins = room.padding + way * Math.clamp01(view.at / view.most);
+	if (view.isSideways) {
+		return Rect(begins, size.height - room.padding - room.width, length, room.width);
+	}
+	return Rect(part.isRightToLeft ? room.padding : size.width - room.padding - room.width, begins, room.width, length);
+}
+
+/// How far the view `node` scrolls while its thumb moves by one point.
+f64 scrolledByThumb(ViewTree tree, Handle<View> node, Size size, Appearance appearance, Part part) {
+	ScrolledView view = ScrolledView.of(tree, node, size);
+	var (_length, way) = view.thumbOf(appearance.room(Piece.ScrollThumb, part));
+	return way <= 0.0 ? 0.0 : view.most / way;
+}
+
+/// A view whose thumb is seen for `left` more seconds.
+struct SeenThumb {
+	const i64 slot;
+	f64 left;
+}
+
+/// The thumbs of a window that are seen because their view has just scrolled. Only a few are at once, so they're looked for one by one.
+class DrawnThumbs {
+	private const Vector<SeenThumb> seen = [];
+	/// The slots of those whose time has ended in the last `tick`.
+	const Vector<i64> ended = [];
+
+	bool isSeen(i64 slot) {
+		for each in self.seen {
+			if (each.slot == slot) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/// Lets the thumb of the view in `slot` be seen for `seconds` from now on.
+	void keep(i64 slot, f64 seconds) {
+		for (i64 i = 0; i < self.seen.length; i += 1) {
+			if (self.seen[i].slot == slot) {
+				self.seen[i] = SeenThumb(slot, seconds);
+				return;
+			}
+		}
+		self.seen.push(SeenThumb(slot, seconds));
+	}
+
+	void forget(i64 slot) {
+		for (i64 i = 0; i < self.seen.length; i += 1) {
+			if (self.seen[i].slot == slot) {
+				self.seen.removeAt(i);
+				return;
+			}
+		}
+	}
+
+	/// Whether one is seen that will go.
+	bool isWaiting { get => !self.seen.isEmpty; }
+
+	void tick(f64 seconds) {
+		self.ended.clear();
+		i64 i = 0;
+		while (i < self.seen.length) {
+			SeenThumb each = self.seen[i];
+			each.left -= seconds;
+			self.seen[i] = each;
+			if (each.left > 0.0) {
+				i += 1;
+			} else {
+				self.ended.push(each.slot);
+				self.seen.removeAt(i);
+			}
+		}
+	}
+}

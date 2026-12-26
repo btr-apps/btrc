@@ -5,12 +5,12 @@ import Library.Core.MemoryRange;
 import Library.Geometry.{Point, Rect};
 import Library.Image.Color;
 import Library.UI.{ControlCatalog, ThemeCatalog};
-import Library.UI.Drawn.{ControlPieces, ControlState, ControlTexts, DrawnMenu, DrawnNode, DrawnSurfaces, NodeLetters, RowPool};
+import Library.UI.Drawn.{ControlPieces, ControlState, ControlTexts, DrawnMenu, DrawnNode, DrawnSurfaces, DrawnThumbs, NodeLetters, RowPool};
 import Library.UI.Items.ShownItem;
 import Library.UI.Layout.LayoutFrame;
 import Library.UI.Painter.{DrawList, Glass, Instance, LookRow};
 import Library.UI.Symbols.SymbolSet;
-import Library.UI.Themes.{Appearance, Glyph, Look, Move, Paint, Part, TextSetter};
+import Library.UI.Themes.{Appearance, DrawnTheme, Glyph, Look, Move, Paint, Part, TextSetter};
 import Library.UI.Themes.Motion.{LookRows, PlaceRows};
 import Library.UI.Tree.{ControlHost, ViewTree};
 import Library.UI.View.View;
@@ -38,6 +38,9 @@ class DrawnControls {
 	private const RowPool instancePool = RowPool(MOST_INSTANCES);
 	private const TextSetter setter;
 	private const DrawnSurfaces surfaces = DrawnSurfaces(1);
+	private const DrawnThumbs thumbs = DrawnThumbs();
+	/// While the order is written, the views whose thumb is still to come, from the outermost on.
+	private const Vector<i64> openViews = [];
 	/// The menu that is open, or null.
 	private DrawnMenu? menu = null;
 
@@ -128,6 +131,7 @@ class DrawnControls {
 	void end(Handle<View> node) {
 		i64 slot = node.slot;
 		DrawnNode drawn = self.nodes[slot];
+		self.thumbs.forget(slot);
 		if (drawn.surface >= 0) {
 			// What it's on may go in this frame and then fades with all that it had.
 			DrawnSurface surface = self.surfaces.all[drawn.surface];
@@ -189,7 +193,10 @@ class DrawnControls {
 			return;
 		}
 		self.touch = touch;
-		for node in [before.hovered, before.pressed, before.opened, touch.hovered, touch.pressed, touch.opened] {
+		if (!before.thumb.isNone && before.thumb != touch.thumb) {
+			self.thumbs.keep(before.thumb.slot, self.appearance.theme.thumbStays);
+		}
+		for node in [before.hovered, before.pressed, before.opened, touch.hovered, touch.pressed, touch.opened, before.thumb, touch.thumb] {
 			if (!node.isNone && node.slot < self.nodes.length) {
 				self.list(node.slot);
 			}
@@ -201,6 +208,10 @@ class DrawnControls {
 
 	/// Brings all rows up to date for a frame that is seen `seconds` after the last one, and returns whether something still moves.
 	bool refresh(ControlHost host, f64 seconds) {
+		self.thumbs.tick(seconds);
+		for slot in self.thumbs.ended {
+			self.list(slot);
+		}
 		for (i64 i = 0; i < self.changed.length; i += 1) {
 			i64 slot = self.changed[i];
 			DrawnNode drawn = self.nodes[slot];
@@ -239,7 +250,7 @@ class DrawnControls {
 		}
 		self.isAllNew = false;
 		bool isLookNext = self.looks.endFrame();
-		return self.places.endFrame() || isLookNext;
+		return self.places.endFrame() || isLookNext || self.thumbs.isWaiting;
 	}
 
 	/// Tells the painter how the look `row` is seen now.
@@ -311,11 +322,15 @@ class DrawnControls {
 		DrawnNode drawn = self.nodes[slot];
 		bool isSegmented = tree.kindOf(node) == ControlKind.SegmentedControl;
 		for (i64 at = 0; at < pieces; at += 1) {
+			Piece piece = pieceAt(tree, node, at, given);
+			if (piece == Piece.ScrollThumb) {
+				self.showThumb(tree, node, drawn.firstPart + at, state);
+				continue;
+			}
 			Part part = isSegmented && at > 0 ? choiceOf(state, tree, node, at - 1, self.touch) : state;
 			Rect place = placeOfPiece(tree, node, at, size, self.appearance, part);
 			part.width = place.width;
 			part.height = place.height;
-			Piece piece = pieceAt(tree, node, at, given);
 			self.showPlace(drawn.firstPart + at, place, piece, part);
 			self.showPart(drawn.firstPart + at, Asked(piece, part, at == 0 ? own : OwnLook()));
 		}
@@ -383,6 +398,72 @@ class DrawnControls {
 		}
 		self.looks.put(own, look, asked.part);
 		self.write(own);
+	}
+
+	/// Lets the part `row`, the thumb of the view `node`, say how far that has scrolled. `state` is that of the view.
+	private void showThumb(ViewTree tree, Handle<View> node, i64 row, Part state) {
+		Rect around = self.nodes[node.slot].place;
+		Part part = state;
+		part.isHovered = self.touch.thumb == node;
+		part.isPressed = part.isHovered && self.touch.isThumbPressed;
+		Rect place = thumbIn(tree, node, Size(around.width, around.height), self.appearance, part);
+		part.width = place.width;
+		part.height = place.height;
+		Asked? before = self.asked[row];
+		if (before != null && before.part.isHovered != part.isHovered) {
+			self.places.go(row, place, self.appearance, Piece.ScrollThumb, part);
+		} else {
+			self.places.put(row, place);
+		}
+		// Whether it's seen is no question for the theme, but a new answer all the same.
+		part.isOn = part.isHovered || self.thumbs.isSeen(node.slot) || self.appearance.theme.thumbStays <= 0.0;
+		Asked asked = Asked(Piece.ScrollThumb, part, OwnLook());
+		if (before != null && before == asked) {
+			return;
+		}
+		self.asked[row] = asked;
+		Look look = self.appearance.look(Piece.ScrollThumb, part);
+		look.opacity = part.isOn ? look.opacity : 0.0;
+		self.countShadows(row, look);
+		if (self.lookOf[row] >= 0) {
+			self.looks.go(self.lookOf[row], look, self.appearance, Piece.ScrollThumb, part, part.isOn ? Change.Arrive : Change.Leave);
+			return;
+		}
+		self.lookOf[row] = self.takeLook();
+		self.looks.put(self.lookOf[row], look, part);
+		self.write(self.lookOf[row]);
+	}
+
+	/// Moves the thumb of the view `node` if that has scrolled or has another length now.
+	private void followScroll(ControlHost host, Handle<View> node) {
+		DrawnNode drawn = self.nodes[node.slot];
+		if (drawn.overCount == 0) {
+			return;
+		}
+		ScrolledView view = ScrolledView.of(host.tree, node, Size(drawn.place.width, drawn.place.height));
+		if (view.at == drawn.scrolled && view.content == drawn.content) {
+			return;
+		}
+		if (view.at != drawn.scrolled) {
+			self.thumbs.keep(node.slot, self.appearance.theme.thumbStays);
+		}
+		drawn.scrolled = view.at;
+		drawn.content = view.content;
+		self.nodes[node.slot] = drawn;
+		self.showThumb(host.tree, node, drawn.firstPart + drawn.pieceCount - 1, stateOf(host, node, self.appearance.theme, self.appearance.person, self.touch));
+	}
+
+	/// Where the thumb of the view `node` is in the window, or null while it isn't seen.
+	Rect? thumbOf(Handle<View> node) {
+		DrawnNode drawn = node.slot < self.nodes.length ? self.nodes[node.slot] : DrawnNode();
+		if (drawn.overCount == 0) {
+			return null;
+		}
+		i64 row = drawn.firstPart + drawn.pieceCount - 1;
+		Asked? asked = self.asked[row];
+		Rect place = self.places.seenAt(row);
+		Point corner = self.seen[node.slot].corner;
+		return asked == null || !asked.part.isOn || place.width <= 0.0 ? null : Rect(corner.x + place.x, corner.y + place.y, place.width, place.height);
 	}
 
 	/// A label with a color of its own, from the app or the theme, has a look with nothing but that. Another one has the text of the part that
@@ -568,7 +649,7 @@ class DrawnControls {
 		drawn = self.nodes[slot];
 		drawn.boxCount = count;
 		drawn.letterCount = 0;
-		self.nodes[slot] = drawn;
+		drawn.overCount = 0;
 		i64 next = drawn.firstInstance;
 		for (i64 at = 0; at < drawn.pieceCount; at += 1) {
 			i64 row = drawn.firstPart + at;
@@ -582,7 +663,12 @@ class DrawnControls {
 			next = self.writeInstance(next, row, DRAWS_EDGE, LINE_SECOND);
 			next = self.writeInstance(next, row, DRAWS_EDGE, LINE_INNER_RING);
 			next = self.writeInstance(next, row, DRAWS_EDGE, LINE_RING);
+			Asked? asked = self.asked[row];
+			if (asked != null && asked.piece == Piece.ScrollThumb) {
+				drawn.overCount = LINES_OF_PART + self.shadowsOf[row] + self.innerShadowsOf[row];
+			}
 		}
+		self.nodes[slot] = drawn;
 	}
 
 	private i64 writeInstance(i64 at, i64 part, u32 kind, u32 first) {
@@ -711,10 +797,18 @@ class DrawnControls {
 				continue;
 			}
 			Handle<View> parent = tree.parentOf(node);
-			self.seen[slot] = self.seenIn(tree, node, parent.isNone ? Seen() : self.seen[parent.slot]);
+			Seen around = parent.isNone ? Seen() : self.seen[parent.slot];
+			drawnRows = self.closeViews(isSurface(tree, node) ? -1 : around.view, drawnRows);
+			self.seen[slot] = self.seenIn(tree, node, around);
+			self.followScroll(host, node);
 			self.writeParts(slot);
-			drawnRows = self.writeOrder(self.nodes[slot], drawnRows);
+			DrawnNode drawn = self.nodes[slot];
+			drawnRows = self.writeOrder(drawn, drawnRows, 0, drawn.boxCount + drawn.letterCount - drawn.overCount);
+			if (drawn.overCount > 0) {
+				self.openViews.push(slot);
+			}
 		}
+		drawnRows = self.closeViews(-1, drawnRows);
 		// What fades lies over all the rest, as it did before.
 		DrawnSurface? leaving = self.surfaces.leavingAbove(0);
 		while (leaving != null) {
@@ -723,7 +817,8 @@ class DrawnControls {
 				if (each.ended == null) {
 					self.writeParts(each.slot);
 				}
-				drawnRows = self.writeOrder(each.ended || self.nodes[each.slot], drawnRows);
+				DrawnNode drawn = each.ended || self.nodes[each.slot];
+				drawnRows = self.writeOrder(drawn, drawnRows, 0, drawn.boxCount + drawn.letterCount);
 			}
 			leaving = self.surfaces.leavingAbove(leaving.order);
 		}
@@ -776,8 +871,8 @@ class DrawnControls {
 			}
 		}
 		Asked? asked = drawn.partCount > 0 ? self.asked[drawn.firstPart] : null;
-		i64 look = asked != null && asked.piece != Piece.Divider ? self.lookOf[drawn.firstPart] : around.look;
-		return Seen(corner, shift, around.opacity * tree.opacityOf(node), group, inside, around.look, look, number);
+		i64 look = asked != null && asked.piece != Piece.Divider && asked.piece != Piece.ScrollThumb ? self.lookOf[drawn.firstPart] : around.look;
+		return Seen(corner, shift, around.opacity * tree.opacityOf(node), group, inside, around.look, look, number, drawn.overCount > 0 ? slot : isSurface(tree, node) ? -1 : around.view);
 	}
 
 	/// Writes the parts of the node in `slot` where they are seen, and its letters if they have to be other ones there.
@@ -801,12 +896,23 @@ class DrawnControls {
 		}
 	}
 
-	/// Puts the instances of `drawn` into the order from the place `first` on, and returns the next place.
-	private i64 writeOrder(DrawnNode drawn, i64 first) {
-		for (i64 at = 0; at < drawn.boxCount + drawn.letterCount; at += 1) {
-			self.rows.setOrder(first + at, u32(drawn.firstInstance + at));
+	/// Puts the instances `begin` to `end` of `drawn` into the order from the place `first` on, and returns the next place.
+	private i64 writeOrder(DrawnNode drawn, i64 first, i64 begin, i64 end) {
+		for (i64 at = begin; at < end; at += 1) {
+			self.rows.setOrder(first + at - begin, u32(drawn.firstInstance + at));
 		}
-		return first + drawn.boxCount + drawn.letterCount;
+		return first + end - begin;
+	}
+
+	/// Draws the thumbs of all views that the node to come isn't in. `view` is the one that it's in, or -1.
+	private i64 closeViews(i64 view, i64 first) {
+		i64 next = first;
+		for (i64 last = self.openViews.length - 1; last >= 0 && self.openViews[last] != view; last -= 1) {
+			DrawnNode drawn = self.nodes[self.openViews[last]];
+			next = self.writeOrder(drawn, next, drawn.boxCount - drawn.overCount, drawn.boxCount);
+			self.openViews.removeAt(last);
+		}
+		return next;
 	}
 
 	/// The group of what the node in `slot` scrolls, whose corner is at `corner`, cut off at its edges and at those of the group `around`.
