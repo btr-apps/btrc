@@ -432,6 +432,21 @@ class DomBackend implements IUIBackend {
 		}
 	}
 
+	/// Whether the label `node` at `x` is the last thing in a row of a form, beside another one, such as the value of a slider. Its text ends
+	/// where the row ends then, like every control in a form.
+	private bool endsRow(ViewTree tree, Handle<View> node, f64 x) {
+		Handle<View> line = tree.parentOf(node);
+		if (!tree.isValid(line) || tree.isValid(tree.nextSiblingOf(node))) {
+			return false;
+		}
+		Handle<View> around = tree.parentOf(line);
+		if (tree.kindOf(line) != ControlKind.Row && (!tree.isValid(around) || tree.kindOf(around) != ControlKind.Row || tree.isValid(tree.nextSiblingOf(line)))) {
+			return false;
+		}
+		Rect? first = self.peers[tree.firstChildOf(line)].rect;
+		return first != null && first.right <= x;
+	}
+
 	/// The point of the window at which the places in the element of `parent` begin.
 	private Point originIn(DomPeer? parent) {
 		Rect? rect = parent.rect;
@@ -473,6 +488,9 @@ class DomBackend implements IUIBackend {
 		UISession? session = self.session;
 		if (peer.rect == null && session != null) {
 			self.showUse(session.host, handle, peer);
+			if (peer.kind == ControlKind.Label && self.endsRow(session.host.tree, handle, x)) {
+				Element_setAttribute(peer.element, "data-end", "");
+			}
 		}
 		if (peer.kind == ControlKind.Row && session != null) {
 			self.showLine(session.host.tree, handle, peer);

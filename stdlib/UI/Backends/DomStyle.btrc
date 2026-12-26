@@ -31,9 +31,9 @@ string cssInk(Ink ink) {
 string inkRules() {
 	return string.join([
 		":root{--ink0:Canvas;--ink1:light-dark(Canvas,color-mix(in srgb,CanvasText 9%,Canvas));--ink2:Canvas;--form:color-mix(in srgb,CanvasText 4%,Canvas);--ink3:CanvasText;--ink4:color-mix(in srgb,CanvasText 66%,Canvas);--ink7:color-mix(in srgb,CanvasText 16%,transparent);--ink11:color-mix(in srgb,var(--ink5) 25%,transparent);",
-		f"--ink5:{bothOf(Ink.Accent)};--ink6:{bothOf(Ink.AccentForeground)};--ink8:{bothOf(Ink.Danger)};--ink9:{bothOf(Ink.Warning)};--ink10:{bothOf(Ink.Success)}",
-		";--line:color-mix(in srgb,var(--ink3) 24%,transparent);--strong4:color-mix(in srgb,var(--ink4) 50%,var(--ink3))}",
+		f"--ink5:{bothOf(Ink.Accent)};--ink6:{bothOf(Ink.AccentForeground)};--ink8:{bothOf(Ink.Danger)};--ink9:{bothOf(Ink.Warning)};--ink10:{bothOf(Ink.Success)}\}",
 		"@supports (color:AccentColor){:root{--ink5:AccentColor;--ink6:AccentColorText}}",
+		":root{--line:color-mix(in srgb,var(--ink3) 26%,transparent);--strong4:color-mix(in srgb,var(--ink4) 50%,var(--ink3))}",
 		f":root[data-contrast]\{--ink4:CanvasText;--ink7:CanvasText;--line:CanvasText;--ink8:{sharpOf(Ink.Danger)};--ink9:{sharpOf(Ink.Warning)};--ink10:{sharpOf(Ink.Success)}\}",
 		":root{--mark:Highlight;--markText:HighlightText;--chosen:Canvas;--chosenText:CanvasText}",
 		"@media (forced-colors:active){:root{--ink5:Highlight;--ink6:HighlightText;--ink8:CanvasText;--ink9:CanvasText;--ink10:CanvasText;--ink11:color-mix(in srgb,Highlight 40%,Canvas)}}",
@@ -82,6 +82,28 @@ string sharpOf(Ink ink) {
 	return f"color-mix(in srgb,{bothOf(ink)} 60%,CanvasText)";
 }
 
+/// How a button, a picker and a field look in a browser that paints them as plain boxes. They stay its own controls, with its menu of a
+/// picker. Safari has the ones of the system, so they stay as they are, and so do all of them where a person has forced the colors.
+///
+/// A picker with `base-select` is as wide as what is chosen. So it's measured without, as wide as its widest option.
+string boxRules() {
+	string box = ":is(button.n:not(.disclosure),select.n,input.n:is([type=text],[type=search]))";
+	string pressed = ":is(button.n:not(.disclosure),select.n)";
+	return string.join([
+		"@supports not (font:-apple-system-body){@media (forced-colors:none){",
+		f"{box}\{border:1px solid var(--line);border-radius:6px;background-color:var(--ink2)\}{box}:enabled\{color:var(--ink3)\}",
+		f"{box}:focus-visible\{outline:2px solid var(--ink5);outline-offset:0\}",
+		f"{pressed}\{background-color:color-mix(in srgb,var(--ink3) 4%,var(--ink1))\}",
+		// The shade lies over the background, which can also be one of the app.
+		f"@media (hover:hover)\{{pressed}:enabled:hover\{box-shadow:inset 0 0 0 100vmax color-mix(in srgb,var(--ink3) 5%,transparent)\}\}",
+		f"{pressed}:enabled:active\{box-shadow:inset 0 0 0 100vmax color-mix(in srgb,var(--ink3) 12%,transparent)\}",
+		"input.n:is([type=text],[type=search]){padding:0 8px}select.n{padding:0 8px}",
+		"@supports (appearance:base-select){@media (pointer:fine){main select.n{appearance:base-select;min-width:0;min-height:0;align-items:center}",
+		"select.n::picker-icon{content:'';width:.4em;height:.4em;margin-inline:auto .15em;border:solid;border-width:0 1.5px 1.5px 0;rotate:45deg;translate:0 -.1em}}}",
+		"}}",
+	], "");
+}
+
 /// Where a view is and how large, and how far from there it's seen, are numbers in its style. So one that changes is written alone, and
 /// nothing has to make a text of it.
 string placeRules() {
@@ -110,10 +132,12 @@ string domSheet() {
 		".section{background:var(--ink1);border-radius:var(--corner);outline:1px solid var(--ink7);outline-offset:-1px}",
 		".row.below::before{content:'';position:absolute;inset:0 14px auto 14px;height:1px;background:var(--ink7)}",
 		".label{overflow:hidden;white-space:pre;text-overflow:ellipsis;align-content:center}",
+		".label[data-end]{text-align:end}",
 		".label.lines{display:-webkit-box;-webkit-box-orient:vertical;white-space:pre-wrap;overflow-wrap:anywhere}",
 		"button.n{overflow:hidden;white-space:nowrap;text-overflow:ellipsis;touch-action:manipulation}",
 		"button.n svg{width:1.2em;height:1.2em;vertical-align:-.25em}",
 		"button.n.both svg{margin-inline-end:.4em}",
+		boxRules(),
 		"button.n.danger:enabled{color:var(--ink8)}",
 		"button.disclosure{padding:0;border:0;background:none;color:var(--ink4);overflow:visible}",
 		".disclosure::before{content:'';display:block;width:.4em;height:.4em;margin:auto;border:solid;border-width:1.5px 1.5px 0 0;rotate:45deg;transition:rotate .15s}",
@@ -239,7 +263,7 @@ string styleOf(ViewTree tree, Handle<View> node, ControlKind kind, ThemeMode the
 		TextFont font = tree.fontOf(node);
 		style.append(fontStyle(font, look.sizeOf(font)));
 	}
-	// A button without a background of the app is the browser's, whose own color for its words goes with it.
+	// A button without a background of the app has the page's own, and the color for its words goes with that.
 	if (kind == ControlKind.Label || kind == ControlKind.TextField || kind == ControlKind.SearchField || kind == ControlKind.Image || kind == ControlKind.Button && tree.backgroundOf(node) != null) {
 		Color? ink = tree.foregroundOf(node);
 		Ink? role = tree.foregroundInkOf(node);
