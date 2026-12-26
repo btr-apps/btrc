@@ -601,11 +601,6 @@ helper clock;
 @include("stdatomic.h", "stdbool.h", "stddef.h", "stdint.h")
 helper wait;
 
-@emit("btrc__pause__",
-	helpers = "static inline void btrc__pause__(int64_t nanos__) {{\n\t_Atomic int32_t cell__ = 0;\n\t(void){helper.wait}(&cell__, 0, nanos__);\n}}")
-@include("stdatomic.h", "stdint.h")
-helper pause;
-
 @emit("btrc__wake__",
 	types = "#if defined(__APPLE__)\n#include <os/os_sync_wait_on_address.h>\n#else\n#include <sys/syscall.h>\n#include <unistd.h>\n#endif",
 	helpers = "static inline void btrc__wake__(_Atomic int32_t *cell__, bool all__) {{\n#if defined(__APPLE__)\n\tif (__builtin_available(macOS 14.4, iOS 17.4, *)) {{\n\t\t(void)(all__ ? os_sync_wake_by_address_all((void *)cell__, 4, OS_SYNC_WAKE_BY_ADDRESS_NONE) : os_sync_wake_by_address_any((void *)cell__, 4, OS_SYNC_WAKE_BY_ADDRESS_NONE));\n\t}} else {{\n\t\t{helper.olderApple}wake__((const void *)cell__, all__);\n\t}}\n#else\n\t(void)syscall(SYS_futex, (void *)cell__, 129, all__ ? INT32_MAX : 1, NULL, NULL, 0);\n#endif\n}}")
@@ -728,8 +723,6 @@ native Library.Core.Concurrency.Thread.Thread.wake;
 helper hasThreads;
 @emit("{helper.clock}({since1970})")
 native Library.Core.Time.Clock.Clock.read;
-@emit("({helper.settleFirst}(), {helper.pause}({nanos}))")
-native Library.Core.Time.Clock.Clock.pause;
 @emit("btrc__cpu_count__()",
 	helpers = "static inline int64_t btrc__cpu_count__(void) {{\n#if defined(_SC_NPROCESSORS_ONLN)\n\tlong n__ = sysconf(_SC_NPROCESSORS_ONLN);\n\treturn n__ > 0 ? (int64_t)n__ : 1;\n#else\n\treturn 1;\n#endif\n}}")
 @include("stdint.h", "unistd.h")
