@@ -8,18 +8,24 @@ From the repository root:
 
 from __future__ import annotations
 
+import contextlib
 import os
 import random
+import shutil
 import signal
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
+from collections import deque
 from pathlib import Path
 
 from btrc import build
 from manifests import manifest
+
+# A process with numbers of its own for what it starts, as the first one of a container has. It needs no rights.
+CONTAINER = ("unshare", "--user", "--map-root-user", "--pid", "--fork", "--mount-proc", "setsid")
 
 TOOL = r"""import Library.Core.Concurrency.{MainQueue, Task};
 import Library.Core.Memory.Runtime;
@@ -139,6 +145,10 @@ i32 main() {
 """
 
 
+def can_make_containers() -> bool:
+    return sys.platform == "linux" and shutil.which(CONTAINER[0]) is not None and subprocess.run([*CONTAINER, "true"], capture_output=True).returncode == 0
+
+
 class TestProgramEnd(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -165,7 +175,7 @@ class TestProgramEnd(unittest.TestCase):
         # The tool under a name of its own only sleeps, and the test finds those of its own program and no others.
         self.sleep = Path(folder.name) / f"rest-{os.getpid()}-{random.randrange(10**9)}"
         self.sleep.symlink_to(self.tool)
-        self.addCleanup(subprocess.run, ["pkill", "-9", "-f", str(self.sleep)])
+        self.addCleanup(self.end_sleeps)
 
     def start(self, what: str, *args, inside: tuple = ()) -> subprocess.Popen:
         # A shell turns Ctrl-C off for what it starts in the background, and `nohup` the end of the terminal. This test may be such a program.
@@ -195,6 +205,11 @@ class TestProgramEnd(unittest.TestCase):
         shown = subprocess.run(["ps", "-A", "-o", "pid=", "-o", "stat=", "-o", "args="], capture_output=True, text=True, check=True).stdout
         return [int(number) for number, state, args in (line.split(None, 2) for line in shown.splitlines() if len(line.split(None, 2)) == 3)
                 if str(self.sleep) in args and not args.startswith(str(self.tool)) and "Z" not in state]
+
+    def end_sleeps(self) -> None:
+        for number in self.running():
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(number, signal.SIGKILL)
 
     def guards(self, program: subprocess.Popen) -> list[int]:
         shown = subprocess.run(["ps", "-A", "-o", "pid=", "-o", "ppid=", "-o", "stat=", "-o", "args="], capture_output=True, text=True, check=True).stdout
@@ -264,15 +279,31 @@ class TestProgramEnd(unittest.TestCase):
             self.assertTrue(self.soon(lambda: there.exists() and len(self.running()) == 2))
             program.kill()
             program.wait()
-            others = []
+            open_ones, said = deque(), []
             end = time.monotonic() + 2
-            while time.monotonic() < end:
-                for script in ("sleep 0.3 && echo on", "(sleep 0.3 && echo on) &"):
-                    others.append(subprocess.Popen(["/bin/sh", "-c", script], stdout=subprocess.PIPE, text=True))
-            said = [(other.communicate()[0], other.returncode) for other in others]
+            while open_ones or time.monotonic() < end:
+                # Each has a pipe, and the system gives a process only so many of them at once.
+                if time.monotonic() < end and len(open_ones) < 64:
+                    for script in ("sleep 0.3 && echo on", "(sleep 0.3 && echo on) &"):
+                        open_ones.append(subprocess.Popen(["/bin/sh", "-c", script], stdout=subprocess.PIPE, text=True))
+                else:
+                    other = open_ones.popleft()
+                    said.append((other.communicate()[0], other.returncode))
             wrong = [f"{'orphan' if i % 2 else 'program'} {one}" for i, one in enumerate(said) if one != ("on\n", 0)]
-            self.assertEqual(wrong, [], f"of {len(others)} that others started")
+            self.assertEqual(wrong, [], f"of {len(said)} that others started")
             self.all_end()
+
+    @unittest.skipUnless(can_make_containers(), "only where this user can make a container")
+    def test_in_a_container_what_the_first_script_starts_itself_goes_on(self):
+        """The first process of a container adopts whatever has lost its parent. If that's a script, its own processes look like that too."""
+        script = f"""for round in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+            rm -f {self.path}; {self.tool} restless {self.path} {self.sleep} & program=$!; own=
+            until [ -e {self.path} ]; do sleep 0.01; done
+            for each in 1 2 3 4 5 6 7 8 9 10; do sleep 1 & own="$own $!"; [ $each != 7 ] || kill -9 $program; done
+            for each in $own; do wait $each || echo "round $round: $each ended with $?"; done
+        done; echo done"""
+        ran = subprocess.run([*CONTAINER, "sh", "-c", script], capture_output=True, text=True, timeout=600)
+        self.assertEqual(ran.stdout, "done\n", ran.stderr[-2000:])
 
     def test_a_child_that_is_just_starting(self):
         for _ in range(40):

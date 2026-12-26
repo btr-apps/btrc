@@ -1,0 +1,7 @@
+# A slider of Qt 6 whose value a screen reader gets as a text.
+[package]
+name = "QtSpoken"
+stdlib = ["Library.Core", "Library.UI"]
+
+[dependencies]
+UILook = { path = "../ui_look" }

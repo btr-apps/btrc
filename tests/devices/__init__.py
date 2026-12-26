@@ -37,6 +37,7 @@ import os
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -259,6 +260,25 @@ def alone(path: Path):
         with preparing():
             fcntl.flock(file, fcntl.LOCK_EX)
         yield
+
+
+def end_all_of(folder: str | Path) -> None:
+    """Ends each process of this user that has a path in `folder` as a word of its command line. The runner itself has made that folder. A program
+    on the simulator, or one that has left its group, isn't a child of anything that the runner knows."""
+    folder = Path(folder)
+    if not folder.is_absolute() or len(folder.parts) < 3 or folder.stat().st_uid != os.getuid() or Path.home().is_relative_to(folder):
+        raise ValueError(f"{folder} isn't a folder of tests")
+    inside = (f"{folder}/", f"{folder.resolve()}/")
+    end_each(lambda words: any(word.startswith(inside) for word in words))
+
+
+def end_each(fits: Callable[[list[str]], bool]) -> None:
+    """Ends each process of this user whose command line fits, but this one."""
+    told = subprocess.run(["ps", "-U", str(os.getuid()), "-ww", "-o", "pid=,args="], capture_output=True, text=True, check=True).stdout
+    for pid, *words in map(str.split, told.splitlines()):
+        if int(pid) != os.getpid() and fits(words):
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.kill(int(pid), signal.SIGKILL)
 
 
 def started(here: Device) -> bool:

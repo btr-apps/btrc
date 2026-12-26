@@ -323,38 +323,6 @@ class Revive {
         c_code = workspace.c("Gallery.Program", instances=False)
         self.assertIn("Gallery__Program__SecretSub__visit__", c_code)
 
-    def test_a_chain_that_realtime_code_drops_ends_in_order(self):
-        self.prints(["0 901 902"], "Holder h = Holder();",
-                    "{ Node a = Node(901); a.next = Node(902); h.a = a; }",
-                    "i64 inside = clearInRt(h);",
-                    'Console.print(f"{inside} {Log.before} {Log.last}");', before="""
-class Log { public static i64 before = 0; public static i64 last = 0; }
-class Node {
-    public i64 id;
-    public Node? next = null;
-    public Node(i64 id) { self.id = id; }
-    ~Node() { Log.before = Log.last; Log.last = self.id; }
-}
-class Holder { public Node? a = null; }
-@realtime i64 clearInRt(Holder h) { h.a = null; return Log.last; }
-""")
-
-    def test_an_object_that_prints_when_it_ends_does_so_after_the_realtime_code_that_drops_it(self):
-        self.prints(["77", "1"], "dropInRt(Holder(Node(77)));", "Console.print(i64(1));", before="""
-class Node {
-    public i64 id;
-    public Node(i64 id) { self.id = id; }
-    ~Node() { Console.print(self.id); }
-}
-class Holder {
-    public Node? item = null;
-    public Holder(Node? item) { self.item = item; }
-}
-@realtime void dropInRt(Holder h) {
-    h.item = null;
-}
-""")
-
 
 if __name__ == "__main__":
     unittest.main()

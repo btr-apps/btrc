@@ -1,4 +1,4 @@
-//! Moved from test_stdlib_scripting_structs.TestStdlibScripting.
+//! Tests for `Library.Scripting` and Round-2 value-struct layout, hashing, codec, and DSP invariants.
 
 import Library.Scripting.{Bytecode, Engine, Error, Opcode, Permissions, Value};
 import Library.Scripting.{Bytecode, Engine, Error, Permissions, Value};

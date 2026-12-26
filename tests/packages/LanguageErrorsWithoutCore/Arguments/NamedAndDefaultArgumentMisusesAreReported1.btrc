@@ -1,4 +1,4 @@
-//! Moved from test_arguments.Arguments.
+//! Named and default arguments on functions, methods, constructors, generics and optional calls.
 
 i64 bad(i64 a = 0, i64 b) { // 5: error E0103: parameter 'b' needs a default value because an earlier parameter has one
 	return a + b;

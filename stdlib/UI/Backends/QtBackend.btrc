@@ -8,7 +8,7 @@ import Library.Core.Collections.{Handle, HandleMap};
 import Library.Core.Time.Clock;
 import Library.Geometry.{Point, Rect};
 import Library.Image.Color;
-import Library.Interop.Qt.Qt;
+import Library.Interop.Qt.{Qt, QtSpeech};
 import Library.UI.Backends.{QtControls, QtInput, QtKeys, QtLook, QtMenus, QtPeers, QtPictures, QtText, QtWindow, UIBackend};
 import Library.UI.ControlCatalog;
 import Library.UI.FrameBuffer;
@@ -503,6 +503,7 @@ public class QtBackend implements IUIBackend, IFrameCapture {
 			slider.setRange(0, QT_SLIDER_PARTS);
 			slider.setSingleStep(QT_SLIDER_PARTS / 100);
 			slider.setPageStep(QT_SLIDER_PARTS / 10);
+			peer.spoken = QtSpokenValue.of(slider, () => wordsFor(@weak(self).live, node));
 			slider.onValueChanged((i32 part) => {
 				QSlider? moved = @weak(slider);
 				if (moved != null) {
