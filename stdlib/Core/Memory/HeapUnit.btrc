@@ -14,8 +14,7 @@ const i32 OWN_HEAP_LOCKS = 12;
 
 /// 16 bytes, the smallest block that there is and what every block is a multiple of. A free block is linked to the next one
 /// in its first unit.
-@align(16)
-struct HeapUnit {
+@align(16) struct HeapUnit {
 	Address<HeapUnit>? link = null;
 	u64 number = 0;
 }
@@ -62,8 +61,8 @@ const i64 CALL_SLEEP = 5;
 const i64 CALL_WAKE = 6;
 /// Has `endThread` called with the first address, the heap of the calling thread, when that thread ends.
 const i64 CALL_BEGIN_THREAD = 7;
-/// Says why there is no block, which C programs find in `errno`: the first number is one of the two below. The second one is how many
-/// bytes the block should have had.
+/// Says why there is no block, which C programs find in `errno`: the first number is one of the two below. The second one
+/// is how many bytes the block should have had.
 const i64 CALL_REFUSE = 8;
 const i64 NO_MEMORY = 0;
 const i64 BAD_ALIGNMENT = 1;
@@ -77,8 +76,7 @@ const i64 CALL_ABORT = 10;
 @noThrow @native Address<HeapUnit>? askSystem(i64 call, Address<HeapUnit>? first, Address<HeapUnit>? second, i64 bytes, i64 more);
 
 /// The one place that asks. The target defines the C names of the heap beside it.
-@noThrow Address<HeapUnit>? callSystem(i64 call, Address<HeapUnit>? first = null, Address<HeapUnit>? second = null, i64 bytes = 0,
-		i64 more = 0) {
+@noThrow Address<HeapUnit>? callSystem(i64 call, Address<HeapUnit>? first = null, Address<HeapUnit>? second = null, i64 bytes = 0, i64 more = 0) {
 	return askSystem(call, first, second, bytes, more);
 }
 
