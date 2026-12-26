@@ -36,7 +36,7 @@ class DomBackend implements IUIBackend {
 	/// Who gets what a person does in the page.
 	@weak UISession? session = null;
 	/// How an element gets the keys: the session scrolls to it, so the browser doesn't.
-	private const Object keepsPlace = Object_constructor();
+	private const Options keepsPlace = JSON_parse("{\"preventScroll\":true}");
 	/// The node that has the keys in the browser, or none.
 	private Handle<View> focusShown = Handle();
 	private Vector<Handle<View>> dialogs = [];
@@ -75,7 +75,6 @@ class DomBackend implements IUIBackend {
 		}, (_rate) => {
 			@weak(self)?.followWindow(true);
 		});
-		Object_setPreventScroll(self.keepsPlace, true);
 		self.failed = OnEvent((event) => {
 			try {
 				UISession? session = @weak(self).session;

@@ -201,7 +201,7 @@ class WebMenu implements IMenuPeer {
 			}
 		}
 		if (row != null) {
-			HTMLElement_focus(row, Object_constructor());
+			HTMLElement_focus(row, JSON_parse("{}"));
 		}
 	}
 

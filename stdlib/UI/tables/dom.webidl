@@ -212,11 +212,14 @@ interface Element {
   undefined setPointerCapture(long pointerId);
 };
 
-// The options of a call, which are an object without a class: here those of `focus`.
+// The options of a call, such as `focus`. They are an object without a class, and its text in JSON makes one.
 [Exposed=*]
-interface Object {
-  constructor();
-  attribute boolean preventScroll;
+interface Options {
+};
+
+[Exposed=*]
+namespace JSON {
+  Options parse(DOMString text);
 };
 
 [Exposed=Window]
@@ -225,7 +228,7 @@ interface HTMLElement {
   attribute long tabIndex;
   readonly attribute long offsetWidth;
   readonly attribute long offsetHeight;
-  undefined focus(Object options);
+  undefined focus(Options options);
   undefined blur();
   undefined click();
   undefined showPopover();
