@@ -1,6 +1,6 @@
 //! Thread: threads of the system, and the waits that everything else here sleeps in.
 
-import Library.Core.Concurrency.{Atomic, Pool};
+import Library.Core.Concurrency.{Atomic, LongSleep, Pool};
 import Library.Core.{Error, String};
 import Library.Core.Math;
 import Library.Core.Memory.{Memory, Storage};
@@ -136,13 +136,13 @@ class Ending {
 	/// Waits until the thread has ended, or until `nanos` have passed. Returns whether it has ended. An error names `caller`, the function
 	/// that the program has called.
 	@blocking(threadWait) @send bool wait(i64 nanos, string caller) {
-		i64 left = nanos;
+		LongSleep sleep = LongSleep(nanos);
 		while (Memory.atomicLoad(self.isOver, i32(MemoryOrder.Acquire)) == 0) {
-			if (left <= 0 || Memory.atomicLoad(self.thread, i32(MemoryOrder.Relaxed)) == Thread.current()) {
+			if (sleep.left <= 0 || Memory.atomicLoad(self.thread, i32(MemoryOrder.Relaxed)) == Thread.current()) {
 				return false;
 			}
-			left = Thread.wait(self.isOver, 0, left);
-			if (left < 0) {
+			sleep.goesOn(Thread.wait(self.isOver, 0, sleep.part()));
+			if (sleep.left < 0) {
 				throw Thread.cantWait(caller, ". A MainQueue brings what the task has made");
 			}
 		}

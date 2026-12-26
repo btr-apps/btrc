@@ -4,6 +4,8 @@ import Library.Core.Bytes.BitStream;
 import Library.Image.{JPEGBlockWriter, JPEGMarkers};
 
 const f32 JPEG_LEVEL_SHIFT = 128.0;
+/// How many samples of a row become a row of a block when two are averaged.
+const i64 JPEG_AVERAGED = 16;
 
 /// Takes rows of pixels one at a time. The samples are `f32` numbers around 0, in a plane for each component that has whole
 /// MCUs: beyond the image, its last row and column go on.
@@ -49,40 +51,59 @@ class JPEGBandWriter {
 		if (self.isGray) {
 			JPEGBandWriter.shiftGray(pixels.subrange(at, self.width), self.light.subrange(start, self.stride));
 		} else {
-			JPEGBandWriter.splitColors(pixels.subrange(at, self.width * 4), self.light.subrange(start, self.stride), self.blue.subrange(start, self.stride), self.red.subrange(start, self.stride));
+			JPEGBandWriter.splitColors(pixels.subrange(at, self.width * 4).viewAs<u32>(), self.light.subrange(start, self.stride), self.blue.subrange(start, self.stride), self.red.subrange(start, self.stride));
 		}
 		self.rows += 1;
 		return self.rows == self.mcuDim;
 	}
 
+	// A plane has whole blocks, so the last pixel is repeated up to its end.
+
 	private static void shiftGray(const MemoryRange<u8> pixels, MemoryRange<f32> light) {
-		i64 width = pixels.length;
-		if (width < 1 || width > light.length) {
-			throw IndexError(width - 1, light.length);
+		i64 last = pixels.length - 1;
+		if (last < 0 || last >= light.length) {
+			throw IndexError(last, light.length);
 		}
-		for (i64 x = 0; x < width; x += 1) {
-			light[x] = f32(pixels[x]) - JPEG_LEVEL_SHIFT;
+		for (i64 at = 0; at <= light.length - JPEG_BLOCK_DIM; at += JPEG_BLOCK_DIM) {
+			i32[JPEG_BLOCK_DIM] values = [0; JPEG_BLOCK_DIM];
+			for (i64 i = 0; i < JPEG_BLOCK_DIM; i += 1) {
+				values[i] = i32(pixels[Math.min(at + i, last)]);
+			}
+			f32[JPEG_BLOCK_DIM] made = [0.0; JPEG_BLOCK_DIM];
+			for (i64 i = 0; i < JPEG_BLOCK_DIM; i += 1) {
+				made[i] = f32(values[i]) - JPEG_LEVEL_SHIFT;
+			}
+			light.setArray(at, made);
 		}
-		light.sliceFrom(width).fill(light[width - 1]);
 	}
 
 	/// Turns RGB into the YCbCr of JFIF, which is that of BT.601 with the full range.
-	private static void splitColors(const MemoryRange<u8> pixels, MemoryRange<f32> light, MemoryRange<f32> blue, MemoryRange<f32> red) {
-		i64 width = pixels.length / 4;
-		if (width < 1 || width > JPEG_MAX_SIDE || width > light.length || width > blue.length || width > red.length) {
-			throw IndexError(width - 1, light.length);
+	private static void splitColors(const MemoryRange<u32> pixels, MemoryRange<f32> light, MemoryRange<f32> blue, MemoryRange<f32> red) {
+		i64 last = pixels.length - 1;
+		for (i64 at = 0; at <= light.length - JPEG_BLOCK_DIM; at += JPEG_BLOCK_DIM) {
+			u32[JPEG_BLOCK_DIM] colors = [0; JPEG_BLOCK_DIM];
+			if (at <= last + 1 - JPEG_BLOCK_DIM) {
+				colors = pixels.getArray<JPEG_BLOCK_DIM>(at);
+			} else {
+				for (i64 i = 0; i < JPEG_BLOCK_DIM; i += 1) {
+					colors[i] = pixels[Math.min(at + i, last)];
+				}
+			}
+			f32[JPEG_BLOCK_DIM] lights = [0.0; JPEG_BLOCK_DIM];
+			f32[JPEG_BLOCK_DIM] blues = [0.0; JPEG_BLOCK_DIM];
+			f32[JPEG_BLOCK_DIM] reds = [0.0; JPEG_BLOCK_DIM];
+			for (i64 i = 0; i < JPEG_BLOCK_DIM; i += 1) {
+				f32 r = f32(i32(colors[i] & 255));
+				f32 g = f32(i32((colors[i] >> 8) & 255));
+				f32 b = f32(i32((colors[i] >> 16) & 255));
+				lights[i] = r * 0.299 + g * 0.587 + b * 0.114 - JPEG_LEVEL_SHIFT;
+				blues[i] = b * 0.5 - r * 0.168736 - g * 0.331264;
+				reds[i] = r * 0.5 - g * 0.418688 - b * 0.081312;
+			}
+			light.setArray(at, lights);
+			blue.setArray(at, blues);
+			red.setArray(at, reds);
 		}
-		for (i64 x = 0; x < width; x += 1) {
-			f32 r = f32(pixels[x * 4]);
-			f32 g = f32(pixels[x * 4 + 1]);
-			f32 b = f32(pixels[x * 4 + 2]);
-			light[x] = r * 0.299 + g * 0.587 + b * 0.114 - JPEG_LEVEL_SHIFT;
-			blue[x] = b * 0.5 - r * 0.168736 - g * 0.331264;
-			red[x] = r * 0.5 - g * 0.418688 - b * 0.081312;
-		}
-		light.sliceFrom(width).fill(light[width - 1]);
-		blue.sliceFrom(width).fill(blue[width - 1]);
-		red.sliceFrom(width).fill(red[width - 1]);
 	}
 
 	/// Writes the collected rows as a row of MCUs, and begins the next one.
@@ -103,12 +124,18 @@ class JPEGBandWriter {
 			return;
 		}
 		JPEGBlockWriter lights = self.components[0];
+		if (self.isGray) {
+			for (i64 x = 0; x < self.stride; x += JPEG_BLOCK_DIM) {
+				lights.write(bits, self.light, x, self.stride);
+			}
+			return;
+		}
+		JPEGBlockWriter blues = self.components[1];
+		JPEGBlockWriter reds = self.components[2];
 		for (i64 x = 0; x < self.stride; x += JPEG_BLOCK_DIM) {
 			lights.write(bits, self.light, x, self.stride);
-			if (!self.isGray) {
-				self.components[1].write(bits, self.blue, x, self.stride);
-				self.components[2].write(bits, self.red, x, self.stride);
-			}
+			blues.write(bits, self.blue, x, self.stride);
+			reds.write(bits, self.red, x, self.stride);
 		}
 	}
 
@@ -125,23 +152,30 @@ class JPEGBandWriter {
 			JPEGBandWriter.average(self.red.subrange(from, self.stride * 2), self.smallRed.subrange(y * half, half));
 		}
 		i64 below = self.stride * JPEG_BLOCK_DIM;
+		JPEGBlockWriter lights = self.components[0];
+		JPEGBlockWriter blues = self.components[1];
+		JPEGBlockWriter reds = self.components[2];
 		for (i64 x = 0; x < self.stride; x += JPEG_BLOCK_DIM * 2) {
-			for at in [x, x + JPEG_BLOCK_DIM, below + x, below + x + JPEG_BLOCK_DIM] {
-				self.components[0].write(bits, self.light, at, self.stride);
-			}
-			self.components[1].write(bits, self.smallBlue, x / 2, half);
-			self.components[2].write(bits, self.smallRed, x / 2, half);
+			lights.write(bits, self.light, x, self.stride);
+			lights.write(bits, self.light, x + JPEG_BLOCK_DIM, self.stride);
+			lights.write(bits, self.light, below + x, self.stride);
+			lights.write(bits, self.light, below + x + JPEG_BLOCK_DIM, self.stride);
+			blues.write(bits, self.smallBlue, x / 2, half);
+			reds.write(bits, self.smallRed, x / 2, half);
 		}
 	}
 
 	/// Averages each 2 x 2 samples of the two rows in `rows`.
 	private static void average(const MemoryRange<f32> rows, MemoryRange<f32> out) {
 		i64 count = out.length;
-		if (count > JPEG_MAX_SIDE || rows.length < count * 4) {
-			throw IndexError(count * 4 - 1, rows.length);
-		}
-		for (i64 x = 0; x < count; x += 1) {
-			out[x] = (rows[x * 2] + rows[x * 2 + 1] + rows[count * 2 + x * 2] + rows[count * 2 + x * 2 + 1]) * 0.25;
+		for (i64 at = 0; at <= count - JPEG_BLOCK_DIM; at += JPEG_BLOCK_DIM) {
+			f32[JPEG_AVERAGED] upper = rows.getArray<JPEG_AVERAGED>(at * 2);
+			f32[JPEG_AVERAGED] lower = rows.getArray<JPEG_AVERAGED>((count + at) * 2);
+			f32[JPEG_BLOCK_DIM] made = [0.0; JPEG_BLOCK_DIM];
+			for (i64 i = 0; i < JPEG_BLOCK_DIM; i += 1) {
+				made[i] = (upper[i * 2] + upper[i * 2 + 1] + lower[i * 2] + lower[i * 2 + 1]) * 0.25;
+			}
+			out.setArray(at, made);
 		}
 	}
 }

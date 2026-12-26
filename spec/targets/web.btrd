@@ -1,8 +1,10 @@
 //! WebAssembly (Web/WASI) target overlay extending `c`: single-threaded ISO C11 helpers with
 //! zero `<pthread.h>`, `<unistd.h>`, or `<dlfcn.h>` dependencies and `.wasm` output suffix.
+//!
+//! A program uses the instructions for 16 bytes at a time, so a page needs Chrome 91, Firefox 89, Safari 16.4 or a later one.
 
 @extends(c)
-@flags("-std=c11", "-pedantic-errors", "-Werror=return-type", "-Werror=uninitialized",
+@flags("-std=c11", "-msimd128", "-pedantic-errors", "-Werror=return-type", "-Werror=uninitialized",
 	"-Werror=format", "-Werror=sign-compare", "-Werror=shift-count-overflow", "-Werror=shift-count-negative",
 	"-Werror=strict-prototypes", "-ffp-contract=off",
 	"-Wno-gnu-statement-expression-from-macro-expansion", replace)  // `lseek` is such a macro in WASI's headers
@@ -50,8 +52,8 @@
 	"__clang_wide_literal_encoding__=\"UTF-32\"", "__wasi__", "__wasm", "__wasm32", "__wasm__")
 // A build for `wasm32_threads` has threads. It needs a C compiler for WebAssembly with atomics, and a page that the browser isolates,
 // because no other one gets memory that several threads use.
-@predefined("__wasm32__", processor = "wasm32")
-@predefined("__wasm32__", "__wasm_atomics__", "__wasm_bulk_memory__", processor = "wasm32_threads")
+@predefined("__wasm32__", "__wasm_simd128__", processor = "wasm32")
+@predefined("__wasm32__", "__wasm_atomics__", "__wasm_bulk_memory__", "__wasm_simd128__", processor = "wasm32_threads")
 @probe("#if !defined(__wasm__)\n#error not WebAssembly\n#endif\nint main(void) {\n\treturn 0;\n}\n", extension = "wasm",
 	compiler = "Zig has a compiler that does: BTRC_CC=\"zig cc -target wasm32-wasi-musl\"",
 	processor = "#define wasm32 0\n#define wasm32_threads 1\n#if {processor} != defined(__wasm_atomics__)\n#error not {processor}\n#endif\n")

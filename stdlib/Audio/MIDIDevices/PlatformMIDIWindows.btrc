@@ -1,0 +1,8 @@
+//! PlatformMIDI on Windows.
+
+import Library.Audio.MIDIDevices.{MIDIBackend, WinMMBackend};
+
+/// The system's own MIDI.
+@send IMIDIBackend createPlatformMIDIBackend() {
+	return WinMMBackend();
+}

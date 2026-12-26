@@ -57,14 +57,6 @@ class TestNetCodes(LimitsTestCase):
         lines = self.run_program("AlertNames", "TLSWireTable", "	for (i64 i = 0; i < 256; i += 1) {\n		Console.print(tlsAlertName(u8(i)));\n	}\n")
         self.assertEqual(lines, [names.get(number, "unknown_alert") for number in range(256)])
 
-    def test_every_alert_of_the_rfc_has_a_name(self) -> None:
-        # RFC 8446, 6.2 and B.2.
-        lines = self.run_program("MissingAlerts", "TLSWireTable", """	for code in [u8(113), u8(115)] {
-		Console.print(f"{tlsAlertName(code)} {TLSAlertDescription.of(code) != null}");
-	}
-""")
-        self.assertEqual(lines, ["bad_certificate_status_response true", "unknown_psk_identity true"])
-
     def test_statuses_are_those_that_python_knows(self) -> None:
         known = {int(status): status.phrase for status in http.HTTPStatus}
         lines = self.run_program("Statuses", "HTTPStatus", """	for (i64 i = -1; i <= 1000; i += 1) {

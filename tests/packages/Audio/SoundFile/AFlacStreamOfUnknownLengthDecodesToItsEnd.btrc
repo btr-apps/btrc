@@ -1,4 +1,4 @@
-//! Moved from test_audio_graph.SoundFileTest.
+//! Edits of a playing `SignalGraph`, `AudioBusMixer` and `EffectChain`, sound files of other programs, and streams.
 
 import Library.Audio.DSP.AudioBusMixer;
 import Library.Audio.DSP.AudioParameters;
