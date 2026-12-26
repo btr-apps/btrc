@@ -42,6 +42,11 @@ public struct ViewLook {
 		self.dimming = dimming;
 	}
 
+	/// The same look with other corners.
+	ViewLook withCorners(f64 small, f64 medium, f64 large) {
+		return ViewLook(self.gap, self.padding, self.toolbarInsets, small, medium, large, self.surfaceCorner, self.sheetCorner, self.rowHeight, self.sheetsBelow, self.dimming);
+	}
+
 	/// How round `corner` is.
 	public f64 radiusOf(Corner corner) {
 		switch (corner) {

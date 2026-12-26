@@ -56,7 +56,14 @@
 //!   color of the system that follows the appearance by itself, by `foregroundInkOf` and `backgroundInkOf`. A color of the app's own has
 //!   no `Ink`, and stays as it is. The person switches between light and dark: `SetTheme`. They choose another accent color or more
 //!   contrast: `session.readColorsAgain()`.
-//! - Texts: `fontOf` gives what a text is for, and the backend takes the system's font for that. Only an app's own has a size.
+//! - Texts: `fontOf` gives what a text is for, and the backend takes the system's font for that. Only an app's own has a size. A `family`
+//!   takes the place of the system's in both, with the system's size and weight for what the text is for. When the system hasn't got it, the
+//!   text has the system's font.
+//! - Themes: an app can have a look of its own, for which `useTheme` gives the `Theme`. Its corners are in the tree like any others, its fonts
+//!   come with `fontOf`, and its colors with `foregroundOf` and `backgroundOf`, without an `Ink`. So a backend does three things. `colorOf`
+//!   asks the theme first. What the backend paints itself has the colors of `colorOf`: the ground of the window with `Ink.Canvas`, a text
+//!   without a color of its own with `Ink.TextPrimary`, and the parts of a form. And the controls of the system get `Ink.Accent`, where the
+//!   system has a call for that. The rest of a control stays the system's.
 //! - Buttons: `isDestructive` says that a press destroys something, and the backend shows it in the system's way, which is red on most.
 //!   A color that the app gives the button goes before that.
 //! - Menus show the keys of a command that `commands.keysOf` gives. The menu "Edit" has Undo and Redo first, as rows like all others
@@ -137,6 +144,7 @@ import Library.UI.ControlCatalog;
 import Library.UI.FrameBuffer;
 import Library.UI.Layout.{FormLook, TextMeasurer, ViewLook};
 import Library.UI.Services.UIServices;
+import Library.UI.Theme;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.Session;
 import Library.UI.Tree.ViewTree;
@@ -150,8 +158,13 @@ public interface IUIBackend {
 	/// Says how large texts and controls are here.
 	ITextMeasurer texts { get; }
 
-	/// The system's color for `ink` in the theme that `setThemeMode` has set last, without a change of the view.
+	/// The color for `ink` in the mode that `setThemeMode` has set last, without a change of the view: the one of the theme that `useTheme`
+	/// has set last, `theme?.colorOf(ink, mode)`, or else the system's.
 	Color colorOf(Ink ink);
+
+	/// Takes the look of the app's own, or the system's again for null. It comes before the first node, and whenever the app changes it.
+	/// "Themes" above says what it's for. The session tells of all colors, corners and fonts again after it.
+	void useTheme(Theme? theme);
 
 	/// How the system lays out a form. It can be another one after `setThemeMode` and `session.measureAgain()`, and is read again then.
 	FormLook formLook { get; }

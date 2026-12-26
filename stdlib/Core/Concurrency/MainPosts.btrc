@@ -59,7 +59,12 @@ class MainPosts {
 		self.numbers.waitForItem(nanos);
 	}
 
-	/// The number of the queue whose value came first, or null if none waits or another thread adds one right now.
+	/// The number of the queue whose value came first, or null if none waits.
+	@send i64? take() {
+		return self.numbers.tryPop();
+	}
+
+	/// The same, but also null if another thread adds one right now.
 	@send i64? takeAtOnce() {
 		return self.numbers.takeAtOnce();
 	}

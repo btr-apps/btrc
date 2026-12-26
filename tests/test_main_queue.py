@@ -106,7 +106,7 @@ void handValues(i64 rounds) {
 	Console.print(f"{tally.made.get() - tally.ended.get()} {taken > 0}");
 }
 
-/// Jobs that still send when `main` returns, to a queue that the program keeps.
+/// Jobs that still send when `main` returns, to a queue that the program keeps. They don't stop between two values unless many wait.
 class Working implements IKeptByProgram {
 	const Panel panel;
 	MainQueue<Ends> queue;
@@ -120,7 +120,9 @@ class Working implements IKeptByProgram {
 		self.panel = panel;
 		self.queue = queue;
 		self.jobs = JobQueue<i64>(JobGroup(), 8, (i64 _number, RunningJob job) => {
-			while (!job.isStale) { sender.send(tally.make()); }
+			while (!job.isStale) {
+				if (tally.made.get() - tally.ended.get() < 1000) { sender.send(tally.make()); } else { Clock.sleepMillis(1); }
+			}
 		});
 	}
 

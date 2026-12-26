@@ -127,7 +127,7 @@ class FocusScopes {
 	}
 
 	/// Whether Tab stops at `node`. A view that scrolls is a stop when its keys do something, as in a list with a selection, or when it
-	/// can be scrolled now and nothing in it is a stop, as for a long text.
+	/// can be scrolled now and nothing in it is a stop, as for a long text. A canvas is one when it does something with keys or a click.
 	private bool isStop(ControlHost host, Handle<View> node) {
 		if (!self.canFocus(host, node)) {
 			return false;
@@ -135,6 +135,9 @@ class FocusScopes {
 		ControlKind kind = host.tree.kindOf(node);
 		if (kind == ControlKind.Viewport) {
 			return host.handlers[node].key != null || canScroll(host, node) && self.firstIn(host, node).isNone;
+		}
+		if (kind == ControlKind.Canvas) {
+			return host.handlers[node].key != null || self.reachesAll && host.handlers[node].click != null;
 		}
 		return self.reachesAll || kind == ControlKind.TextField || kind == ControlKind.SearchField || kind == ControlKind.WebView;
 	}

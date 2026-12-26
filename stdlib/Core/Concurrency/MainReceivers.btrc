@@ -14,8 +14,8 @@ interface IMainReceiver {
 	/// Gives the oldest value to the queue's function.
 	TakenValue takeOne();
 
-	/// Waits until no other thread uses the queue.
-	void waitUntilFree();
+	/// Does the same, but waits for a thread that uses the queue right now.
+	void waitForOne();
 }
 
 /// A queue, as long as it hasn't ended.
@@ -95,8 +95,8 @@ class MainReceivers {
 		return self.living(number)?.takeOne() || TakenValue.Nothing;
 	}
 
-	/// Waits until no other thread uses that queue.
-	void waitUntilFree(i64 number) {
-		self.living(number)?.waitUntilFree();
+	/// Does the same, but waits for a thread that uses the queue right now.
+	void waitForOne(i64 number) {
+		self.living(number)?.waitForOne();
 	}
 }

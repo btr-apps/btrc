@@ -16,8 +16,10 @@ import os
 import re
 import shlex
 import shutil
+import socket
 import subprocess
 import sys
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -27,8 +29,9 @@ from . import HOME, Device, Streams, alone, through
 STORE = Path("/nix/store")
 SDK, JAVA = "libexec/android-sdk", "platforms/android-36"
 # Everyone on this computer shares two phones and their adb server. A run that has to be alone names a folder of its own with
-# BTRC_DEVICES_HOME, and other ports with BTRC_DEVICES_PORT, an even number up to 5680.
+# BTRC_DEVICES_HOME, and other ports with BTRC_DEVICES_PORT, an even number up to 5680. An emulator takes that one and the next.
 PORT = int(os.environ.get("BTRC_DEVICES_PORT") or 5600)
+SERVER = 5641 if PORT == 5600 else PORT + 101  # the port of the adb server, which is no emulator's for a phone of one's own
 PHONES = {"android": (36, PORT), "android-10": (29, PORT + 2)}  # the API level of each, and the port of its emulator
 API = 28  # the oldest version that programs are built for, which is the first with `aligned_alloc` and `posix_spawn`
 BUSY = 600  # seconds that a phone may take for an answer, while this computer gives its time to others
@@ -96,7 +99,7 @@ class Emulator(Device):
         # `adb` has a server of its own, and so no phone that is plugged into this computer.
         self.variables = {**os.environ, "ANDROID_HOME": str(self.sdk), "ANDROID_SDK_ROOT": str(self.sdk), "HOME": str(self.home),
                           "ANDROID_USER_HOME": str(self.home), "ANDROID_AVD_HOME": str(self.home / "avd"),
-                          "ANDROID_ADB_SERVER_PORT": str(PORT + 41)}
+                          "ANDROID_ADB_SERVER_PORT": str(SERVER)}
 
     def found(self) -> dict[str, Path | None]:
         """The folders of an SDK, as the emulator looks for them, each from its own package. A look through the whole store
@@ -166,6 +169,14 @@ class Emulator(Device):
             if time.monotonic() > end:
                 raise RuntimeError(f"{self.name} hasn't answered for 10 minutes: {self.home / f'{self.name}.log'} may say why")
 
+    def booting(self, process: Path) -> bool:
+        """Whether the emulator with the number in the file `process` is there, though Android may not answer yet."""
+        try:
+            words = Path(f"/proc/{process.read_text()}/cmdline").read_bytes().split(b"\0")
+        except OSError:
+            return False
+        return all(word.encode() in words for word in ("-avd", self.name, str(self.port)))
+
     def start(self) -> None:
         phone = self.home / "avd" / f"{self.name}.avd"
         phone.mkdir(parents=True, exist_ok=True)
@@ -179,20 +190,29 @@ class Emulator(Device):
             "hw.lcd.width": 1080, "hw.lcd.height": 2400, "hw.lcd.density": 420, "hw.keyboard": "yes", "hw.gpu.enabled": "yes",
             "disk.dataPartition.size": "4G", "tag.id": "google_apis", "target": f"android-{self.level}",
             "image.sysdir.1": f"system-images/android-{self.level}/google_apis/x86_64/"}.items()))
-        said = self.home / f"{self.name}.log"
-        if said.exists():  # why the last one ended
-            said.replace(said.with_suffix(".old.log"))
-        with said.open("w") as log:
-            emulator = subprocess.Popen(
-                [self.sdk / "emulator/emulator", "-avd", self.name, "-port", str(self.port), "-no-window", "-no-audio", "-no-boot-anim",
-                 "-no-snapshot", "-no-metrics", "-gpu", "swiftshader_indirect", "-camera-back", "none", "-camera-front", "none"],
-                env=self.variables, stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
-        end = time.monotonic() + 600
+        said, process = self.home / f"{self.name}.log", self.home / f"{self.name}.pid"
+        if not self.booting(process):  # who began it can have been ended meanwhile
+            for port in (self.port, self.port + 1):
+                with socket.socket() as other:
+                    if other.connect_ex(("127.0.0.1", port)) == 0:
+                        raise RuntimeError(f"there can't be a phone at {self.port}, since another program has port {port}: "
+                                           "BTRC_DEVICES_PORT names other ones")
+            if said.exists():  # why the last one ended
+                said.replace(self.home / f"{self.name}.{time.strftime('%m%d-%H%M%S', time.localtime(said.stat().st_mtime))}.log")
+                for old in sorted(self.home.glob(f"{self.name}.*-*.log"))[:-20]:
+                    old.unlink()
+            with said.open("w") as log:
+                emulator = subprocess.Popen(
+                    [self.sdk / "emulator/emulator", "-avd", self.name, "-port", str(self.port), "-no-window", "-no-audio", "-no-boot-anim",
+                     "-no-snapshot", "-no-metrics", "-gpu", "swiftshader_indirect", "-camera-back", "none", "-camera-front", "none"],
+                    env=self.variables, stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
+            process.write_text(str(emulator.pid))
+            threading.Thread(target=emulator.wait, daemon=True).start()  # so that it's gone from the list of processes when it ends
+        end = time.monotonic() + BUSY
         while not self.running():
-            if emulator.poll() is not None or time.monotonic() > end:
-                raise RuntimeError(f"Android's emulator didn't start: {self.home / f'{self.name}.log'} says why")
+            if not self.booting(process) or time.monotonic() > end:
+                raise RuntimeError(f"Android's emulator didn't start: {said} says why")
             time.sleep(1)
-        emulator.returncode = 0  # it goes on when this process ends, and Python needn't warn of that
         # Nothing moves on its own in a picture, and the screen stays on.
         for setting in ("window_animation_scale", "transition_animation_scale", "animator_duration_scale"):
             self.adb("shell", "settings", "put", "global", setting, 0)
@@ -250,8 +270,14 @@ class Emulator(Device):
 
     @staticmethod
     def folder() -> str:
-        """The name of a new folder on the phone."""
-        return f"/data/local/tmp/btrc-{uuid.uuid4().hex[:12]}"
+        """The name of a new folder on the phone, with this process's number."""
+        return f"/data/local/tmp/btrc-{os.getpid()}-{uuid.uuid4().hex[:12]}"
+
+    def tidy(self) -> None:
+        for each in self.adb("shell", "ls", "/data/local/tmp").split():
+            if (made := re.fullmatch(r"btrc-(\d+)-\w+", each)) and not Path(f"/proc/{made[1]}").exists():
+                self.adb("shell", f"pkill -KILL -f /data/local/tmp/{each}", check=False)  # which ends its own shell too
+                self.adb("shell", "rm", "-rf", f"/data/local/tmp/{each}")
 
     def app(self, apk: Path, arguments: list[str], timeout: float, there: str, streams: Streams) -> int:
         """Installs an app, runs it until its process ends, and takes it off again."""
@@ -269,14 +295,16 @@ class Emulator(Device):
             self.adb("uninstall", name, check=False)
 
     def shell(self, command: str, timeout: float, process: str, streams: Streams) -> int:
-        """Runs a command on the phone. When the time is over, it ends each process with `process` in its command line."""
+        """Runs a command on the phone. When the time is over, it ends each process with `process` in its command line, and says where the
+        threads of the program were."""
         with through([self.parts["platform-tools"] / "adb", "-s", f"emulator-{self.port}", "shell", command], streams, self.variables) as shell:
             try:
                 return shell.wait(timeout)
             except subprocess.TimeoutExpired:
+                threads = self.adb("shell", f"for p in $(pgrep -f '^{process}(/program|$)'); do su 0 debuggerd -b $p; done", check=False)
                 self.adb("shell", f"su 0 cat /data/data/{process}/output 2> /dev/null; su 0 pkill -KILL -f {process}", check=False)
                 shell.kill()
-                raise TimeoutError("It wrote:") from None
+                raise TimeoutError(f"Its threads were here:\n{threads}\nIt wrote:") from None
 
 
 DEVICE = Emulator

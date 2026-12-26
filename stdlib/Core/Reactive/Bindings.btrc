@@ -142,6 +142,10 @@ public class Bindings {
 	public Binding add(@ui Function<void()> work) {
 		self.marked.reserve(self.open + 1);
 		self.failed.reserve(self.open + 1);
+		if (!self.isRunning) {
+			// Or a state that was written right before, as in the handler that opens a view, would let `work` run twice.
+			self.markReaders();
+		}
 		Binding binding = Binding(self, work, self.made);
 		self.made += 1;
 		self.open += 1;

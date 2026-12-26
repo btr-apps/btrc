@@ -1,6 +1,7 @@
 //! AppKitWindow: a window of macOS that an `AppKitBackend` fills, and what the main display can do.
 
 import Library.Geometry.{Point, Rect};
+import Library.Image.Color;
 import Library.System.Env;
 import Library.UI.Backends.{AppKitControls, AppKitInput, AppKitLook, AppKitWake};
 import Library.UI.FrameBuffer;
@@ -296,6 +297,15 @@ public class AppKitWindow {
 			throw StateError("AppKitWindow is closed");
 		}
 		NSAppearanceCustomization_setAppearance(w, appearanceFor(theme));
+	}
+
+	/// Fills the window behind its content with `ground`, or with the system's color for null.
+	void paint(Color? ground) {
+		NSView? w = self.win;
+		NSColor? shown = ground != null ? nsColorOf(ground) : NSColor_windowBackgroundColor();
+		if (w != null && shown != null) {
+			NSWindow_setBackgroundColor(w, shown);
+		}
 	}
 
 	/// Shows the window (`makeKeyAndOrderFront:` interactively, or `orderBack:` under `BTRC_GUI_BACKGROUND=1`).

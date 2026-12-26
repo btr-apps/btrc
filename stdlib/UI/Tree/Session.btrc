@@ -15,6 +15,7 @@ import Library.UI.ControlCatalog;
 import Library.UI.Input.{Drag, GestureRecognizer, HeldKeys, Keymap};
 import Library.UI.Inspection;
 import Library.UI.FrameBuffer;
+import Library.UI.Theme;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.{ControlHost, Display, FocusScopes, LookParts, RunningApp, Values, ViewRenewal, ViewTree, ViewportScroll};
 import Library.UI.View.Dialog;
@@ -245,6 +246,25 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 		self.host.motions.moveAtOnce();
 		self.host.look.readAgain();
 		takeAgain(self.host);
+	}
+
+	/// Shows the window in a look of the app's own from now on, or in the system's for null. `UI.run` calls it before the first picture,
+	/// and again when a state that its `theme` has read changes. A theme in which a text can't be read is an error, and changes nothing.
+	public void useTheme(Theme? theme) {
+		self.ensureOpen();
+		theme?.check();
+		self.host.tree.theme = theme;
+		self.host.look.own = theme;
+		self.backend.useTheme(theme);
+		changeAll(self.host, PROP_BIT_FOREGROUND);
+		self.measureAgain();
+	}
+
+	/// Shows the window in what `theme` gives, now and after each change of a state that it has read.
+	void followTheme(@ui Function<Theme?()> theme) {
+		self.host.bindings.add(() => {
+			@weak(self)?.useTheme(theme());
+		});
 	}
 
 	/// Makes the views of all nodes again, for a backend that got another window from the system and has let go of the old views.
