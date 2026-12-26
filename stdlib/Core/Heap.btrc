@@ -152,7 +152,7 @@ const u64 MOST_BYTES = u64(1) << 60;
 		returnBlocks(owner, block);
 	} else if (isSame(heap, owner)) {
 		putOwn(heap, header, block);
-	} else {
+	} else if (!keepSpare(heap, block, numberAt(header, OWNER))) {
 		addToBatch(heap, owner, block, numberAt(header, OWNER));
 	}
 }
@@ -167,10 +167,6 @@ const u64 MOST_BYTES = u64(1) << 60;
 	if (!isGood) {
 		endForBlock();
 	}
-}
-
-@noThrow void endForBlock() {
-	endProgram("a block of memory was freed twice, or it never was one");
 }
 
 /// How many bytes a block has room for.
