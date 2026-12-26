@@ -405,15 +405,15 @@ class Control(TypeWriter):
                           and each.feature.kind in self.target.language.effect_kinds
                           and "enter" in self.target.emit(each, self.types).named and each.feature not in self.fn_hooks]
 
-    def hooks(self, effects: Iterable[Feature]) -> tuple[list[str], list[str]]:
+    def hooks(self, effects: Iterable[Feature], form: str = "enter") -> tuple[list[str], list[str]]:
         """The lines that code has first and last for effects that it promises, such as raising the realtime depth.
-        In a body that is a function of its own, `around` had both already, and only `apart` is left."""
+        In a body that is a function of its own, `around` had both already, and only the form `apart` is left."""
         first, last = {}, {}  # each line once, even if two effects have it
         for emit in filter(None, (self.target.emits.get(each.name, [None])[-1] for each in effects)):
-            if self.fn_first in emit.named:
+            if form in emit.named:
                 self.includes.update(emit.includes)
-                first[self.fill(emit.named[self.fn_first])] = None
-                if self.fn_first == "enter":
+                first[self.fill(emit.named[form])] = None
+                if form == "enter":
                     last[self.fill(emit.named["leave"])] = None
         return [*first], [*last]
 

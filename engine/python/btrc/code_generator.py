@@ -338,7 +338,7 @@ class Writer(Control):
         if parameter.has("body"):
             texts += closure_emit.box_params(self, [*self.fn_params, *self.by_value])
             # An @inline function is code of its caller, so it raises the realtime depth no more than that does.
-            enter, self.fn_leave = self.hooks(() if self.in_inline else self.fn_hooks)
+            enter, self.fn_leave = self.hooks(() if self.in_inline else self.fn_hooks, self.fn_first)
             texts += enter
             if self.preconditions and not self.pre_done:
                 texts += self.emit_contracts(self.preconditions)
