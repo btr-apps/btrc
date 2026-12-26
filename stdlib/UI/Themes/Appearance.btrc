@@ -154,10 +154,15 @@ public class Appearance {
 		if (part.isHighContrast) {
 			return self.contrasted(look, piece, part);
 		}
-		if (!self.person.lessTransparency) {
-			return look;
-		}
 		Look next = look;
+		if (!self.person.lessTransparency) {
+			if (look.ground.material.glass != null) {
+				// A glass has a line and a shadow of its own. Those of the look are for the surface that stands in for it.
+				next.edge = null;
+				next.depth = null;
+			}
+			return next;
+		}
 		next.ground = solid(look.ground);
 		Blend blend = look.over.blend || Blend.Over;
 		// What only changes the colors behind the glass has nothing to change on a solid ground.

@@ -8,7 +8,7 @@ import Library.UI.{ControlCatalog, ThemeCatalog};
 import Library.UI.Drawn.{ControlPieces, ControlState, ControlTexts, DrawnField, DrawnMenu, DrawnNode, DrawnSurfaces, NodeLetters, RowPool};
 import Library.UI.Items.ShownItem;
 import Library.UI.Layout.LayoutFrame;
-import Library.UI.Painter.{DrawList, Instance, LookRow};
+import Library.UI.Painter.{DrawList, Glass, Instance, LookRow};
 import Library.UI.Symbols.SymbolSet;
 import Library.UI.Themes.{Appearance, Glyph, Look, Move, Paint, Part, TextSetter};
 import Library.UI.Themes.Motion.{LookRows, PlaceRows};
@@ -68,6 +68,10 @@ class DrawnControls {
 	/// Where the last press was in the window, or null after a key. A popover opens from there.
 	Point? pressedAt = null;
 	private MemoryRange<f32x4> row = MemoryRange.allocate<f32x4>(LOOK_VECTORS);
+	/// How many kinds of glass the list has, and the numbers of the one that is written next, or of an outline.
+	private i64 glassCount = 0;
+	private MemoryRange<f32x4> glass = MemoryRange.allocate<f32x4>(GLASS_VECTORS);
+	private MemoryRange<f32x4> outline = MemoryRange.allocate<f32x4>(SHAPE_VECTORS);
 
 	DrawnControls(Appearance appearance, TextSetter setter) {
 		self.appearance = appearance;
@@ -271,6 +275,7 @@ class DrawnControls {
 			// The turn is a number of the part, and not of its look.
 			self.isMoved = self.isMoved || self.looks.turnAt(row) != 0.0;
 		}
+		self.writeForms();
 		self.places.tick(seconds);
 		self.moveSurfaces();
 		if (self.isMoved || self.places.count > 0) {
@@ -306,6 +311,25 @@ class DrawnControls {
 			own[0] = look;
 		}
 		self.rows.setLookVectors(row, self.row);
+		u32 shape = self.row.reinterpret<LookRow>()[0].shape;
+		if (shape > 0) {
+			self.looks.copyOutline(i64(shape) - 1, self.outline);
+			self.rows.setShape(i64(shape), self.outline);
+		}
+	}
+
+	/// Writes the outlines that have moved, and the kinds of glass that are new.
+	private void writeForms() {
+		for (i64 i = 0; i < self.looks.outlineCount; i += 1) {
+			i64 row = self.looks.movingOutlineAt(i);
+			self.looks.copyOutline(row, self.outline);
+			self.rows.setShape(row + 1, self.outline);
+		}
+		while (self.glassCount < self.looks.glassLength) {
+			self.looks.copyGlass(self.glassCount, self.glass);
+			self.glassCount += 1;
+			self.rows.setGlass(self.glassCount, self.glass);
+		}
 	}
 
 	/// Asks the theme for all parts of `node`, and writes their instances again.
