@@ -209,7 +209,7 @@ public class SanJose extends DrawnTheme {
 				return touched(plate(part, isActive ? ACTIVE_NEGATIVE_FILL : NEGATIVE_FILL, ON_COLOR, round), part);
 			case Role.Plain:
 				Look bare = Look.bare(ink(part, TEXT)).round(Corners.all(round));
-				Look look = isActive ? plate(part, part.isPressed ? ACTIVE_FILL : OUTLINED_FILL, ON_ACTIVE, round) : bare;
+				Look look = isActive ? plate(part, OUTLINED_FILL, ON_ACTIVE, round) : bare;
 				return touched(look.bordered(firm(part, isActive ? ACTIVE_LINE : LINE)), part);
 			default:
 				// Only one thing in a window has the blue. The main button of a card or a bar is nearly black.
@@ -448,7 +448,12 @@ public class SanJose extends DrawnTheme {
 
 	/// Outlines with round ends. Only a state is filled, such as a heart that somebody likes.
 	public override Glyph glyph(Piece piece, IconKind icon, Part part) {
-		f64 size = 16.0 + 2.0 * f64(i64(part.scale));
+		// Arrows and check marks have a small drawing of their own.
+		f64 step = 2.0 * f64(i64(part.scale));
+		if (piece == Piece.Picker || piece == Piece.Checkbox) {
+			return Glyph(icon, 11.0 + step, GlyphForm.Outline, 1.5, 20.0);
+		}
+		f64 size = 16.0 + step;
 		return Glyph(icon, size, GlyphForm.Outline, 1.5 * size / 20.0, 20.0);
 	}
 

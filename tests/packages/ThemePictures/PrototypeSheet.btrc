@@ -40,7 +40,7 @@ class PrototypeSheet {
 			JSONNode seen = cell[word];
 			Vector<PlacedPart> parts = [];
 			for piece in seen["pieces"].items {
-				parts.push(PlacedPart(named<Piece>(piece["piece"].text), placeOf(piece["at"]), partOf(piece, mode, palettes)));
+				parts.push(PlacedPart(named<Piece>(piece["piece"].text), onPixels(placeOf(piece["at"]), f64(scale)), partOf(piece, mode, palettes)));
 			}
 			Vector<Rect> content = [];
 			for list in ["texts", "symbols", "pictures"] {
@@ -59,6 +59,13 @@ class PrototypeSheet {
 /// `[x, y, width, height]`.
 Rect placeOf(JSONNode node) {
 	return Rect(node.items[0].number, node.items[1].number, node.items[2].number, node.items[3].number);
+}
+
+/// The place from pixel to pixel, as a browser draws a box.
+Rect onPixels(Rect place, f64 scale) {
+	f64 left = Math.round(place.x * scale) / scale;
+	f64 top = Math.round(place.y * scale) / scale;
+	return Rect(left, top, Math.round((place.x + place.width) * scale) / scale - left, Math.round((place.y + place.height) * scale) / scale - top);
 }
 
 /// `#RRGGBB`.
