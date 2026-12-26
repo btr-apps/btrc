@@ -1,63 +1,20 @@
-"""Regression tests for `Library.UI` ARC cycle freedom, `~ViewTree()` ending its bindings,
-the buttons that open the recycled rows of a tree, and Grid placement overflow caps.
-"""
+//! Regression tests for `Library.UI` ARC cycle freedom, `~ViewTree()` ending its bindings, the buttons that open the recycled rows of a
+//! tree, and Grid placement overflow caps.
 
-from __future__ import annotations
-
-import os
-import subprocess
-import sys
-import tempfile
-import unittest
-from pathlib import Path
-
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "engine" / "python"))
-
-from btrc.build import build  # noqa: E402
-from manifests import manifest  # noqa: E402
-
-UI_DEPS = ("Library.Core", "Library.Commands", "Library.Geometry", "Library.System", "Library.Image", "Library.UI")
-
-
-class TestStdlibUiCycles(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls) -> None:
-        cls._shared_td = tempfile.TemporaryDirectory(prefix="btrc-ui-cycles-store-")
-        cls._store = Path(cls._shared_td.name) / "store"
-
-    @classmethod
-    def tearDownClass(cls) -> None:
-        cls._shared_td.cleanup()
-
-    def _run_prog(self, code: str) -> list[str]:
-        with tempfile.TemporaryDirectory(prefix="btrc-ui-cycles-") as raw:
-            pkg = Path(raw) / "UiCycleApp"
-            pkg.mkdir()
-            (pkg / "btrc.toml").write_text(manifest("UiCycleApp", *UI_DEPS))
-            (pkg / "Main.btrc").write_text(code)
-            res = build(pkg, self._store, jobs=4)
-            if res.diagnostics:
-                raise AssertionError("\n".join(res.diagnostics))
-            env = {**os.environ, "BTRC_GUI_BACKGROUND": "1"}
-            proc = subprocess.run([res.executable], capture_output=True, text=True, timeout=30, env=env)
-            if proc.returncode != 0:
-                raise AssertionError(f"exit={proc.returncode}\nstdout:\n{proc.stdout}\nstderr:\n{proc.stderr}")
-            return proc.stdout.splitlines()
-
-    def test_widget_cycles_viewtree_dtor_treeview_scroll_and_grid_caps(self):
-        """Verifies all 6 widgets collect without unmount, ~ViewTree closes subs, scrolled rows of a tree open, and grid caps."""
-        lines = self._run_prog("""import Library.Commands.Commands;
+import Library.Commands.Commands;
 import Library.Commands.Parameter;
 import Library.Core.Collections.Handle;
 import Library.Core.Data.JSON;
 import Library.Core.Math.Curve;
-import Library.Core.Reactive.Bindings;
 import Library.Core.Memory.WeakRef;
+import Library.Core.Reactive.Bindings;
 import Library.Core.Reactive.{Filtered, Outline, Selection, State, StateList, StateRing};
+import Library.Geometry.{Point, Rect};
+import Library.Image.Image;
+import Library.Testing.Test;
 import Library.UI.Backends.DrawnUIBackend;
 import Library.UI.ControlCatalog;
-import Library.Geometry.{Point, Rect};
+import Library.UI.FrameBuffer;
 import Library.UI.Input.Drag;
 import Library.UI.Items.{Item, ItemLayout};
 import Library.UI.Layout.GridTrack;
@@ -66,6 +23,64 @@ import Library.UI.Tree.ControlHost;
 import Library.UI.Tree.ViewTree;
 import Library.UI.View.UI;
 import Library.UI.View.View;
+import Library.UI.Virtual.LODRefinery;
+
+/// Verifies Rect helpers, what a slot has while its tree grows and after its node goes, and equality.
+@test void rectHelpersSparseImagesAndUiValueEquality() {
+	Test.prints(["true:true:true"]);
+	Rect r = Rect(10.0, 20.0, 100.0, 50.0);
+	Rect ins = r.insetBy(Insets(5.0, 10.0, 15.0, 10.0));
+	Rect clamped = r.insetBy(Insets(80.0, 40.0, 80.0, 40.0));
+	Rect off = r.offsetBy(3.0, -4.0);
+	Rect uni = r.unionWith(Rect(50.0, 0.0, 100.0, 30.0));
+	Rect empUni = Rect(0.0, 0.0, 0.0, 0.0).unionWith(r);
+	bool rectOk = r.origin == Point(10.0, 20.0) && r.size == Size(100.0, 50.0)
+		&& ins == Rect(15.0, 30.0, 80.0, 30.0) && clamped == Rect(90.0, 60.0, 0.0, 0.0)
+		&& off == Rect(13.0, 16.0, 100.0, 50.0) && uni == Rect(10.0, 0.0, 140.0, 70.0)
+		&& empUni == r && r.unionWith(Rect(0.0, 0.0, 0.0, 0.0)) == r;
+
+	ViewTree vt = ViewTree(4);
+	Handle<View> n1 = vt.createNode(ControlKind.Canvas, "c1");
+	Handle<View> n2 = vt.createNode(ControlKind.Label, "l1");
+	vt.clearDirty();
+	vt.setImage(n2, null);
+	bool noDirtyOnNull = vt.dirtyMaskOf(n2) == 0 && vt.imageOf(n1) == null && vt.imageOf(n2) == null;
+	vt.setImage(n1, Image.allocate(2, 2));
+	bool dirtyOnSet = (vt.dirtyMaskOf(n1) & PROP_BIT_IMAGE) != 0;
+	Image? got = vt.imageOf(n1);
+	bool imgSetOk = got != null && got.width == 2 && got.height == 2 && vt.imageOf(n2) == null;
+	vt.clearDirty();
+	vt.setImage(n1, null);
+	bool dirtyOnClear = (vt.dirtyMaskOf(n1) & PROP_BIT_IMAGE) != 0 && vt.imageOf(n1) == null;
+	vt.setImage(n1, Image.allocate(1, 1));
+	vt.setOptions(n1, ["a", "b"]);
+	vt.setGridTrackColumns(n1, [GridTrack.fixed(10.0)]);
+	vt.setGridTrackRows(n1, [GridTrack.fixed(20.0)]);
+	// The node keeps them when the tree grows, and the next node in its slot has none of them.
+	for (i64 i = 0; i < 10; i += 1) { vt.createNode(ControlKind.Label, f"more {i}"); }
+	bool growOk = vt.imageOf(n1) != null && vt.optionsOf(n1).length == 2
+		&& vt.trackValueOf(n1, false, 0) == 10.0 && vt.trackValueOf(n1, true, 0) == 20.0;
+	vt.destroySubtree(n1);
+	Handle<View> recycled = vt.createNode(ControlKind.Canvas, "c2");
+	bool slotOk = growOk && vt.imageOf(recycled) == null && vt.optionsOf(recycled).isEmpty
+		&& vt.trackValueOf(recycled, false, 0) == null && vt.trackValueOf(recycled, true, 0) == null;
+
+	LODRefinery<f32x4> ref = createLocalLODRefinery<f32x4>(4, 4, 4, 4);
+	bool lodOk = false;
+	try {
+		ref.requestRefine(1, LODStage.Preview, 0, () => f32x4(1.0, 2.0, 3.0, 4.0));
+		ref.drainCompleted(4);
+		var (st, val) = ref.bestAvailable(1);
+		lodOk = st == LODStage.Preview && val != null && val.x == f32(1.0) && val.w == f32(4.0);
+	} finally {
+		ref.close();
+	}
+
+	bool eqOk = GridTrack.fixed(10.0) == GridTrack.fixed(10.0)
+		&& GridTrack.fixed(10.0) != GridTrack.fr(10.0);
+
+	Console.print(f"{rectOk}:{noDirtyOnNull && dirtyOnSet && imgSetOk && dirtyOnClear && slotOk}:{lodOk && eqOk}");
+}
 
 class BoxI64 {
 	public i64 count = 0;
@@ -181,7 +196,9 @@ bool bindInScopedViewTree(Bindings bindings, State<i64> state, BoxI64 hits) {
 	return tree.bindingCountOf(lbl) == 2 && bindings.runChanged() == 2 && hits.count == 2;
 }
 
-void main() {
+/// Verifies all 6 widgets collect without unmount, ~ViewTree closes subs, scrolled rows of a tree open, and grid caps.
+@test void widgetCyclesViewtreeDtorTreeviewScrollAndGridCaps() {
+	Test.prints(["true:true:true:true"]);
 	// (a) All 6 widgets and the ControlHost end where their scope does, without unmount().
 	Commands cmds = Commands();
 	cmds.action("app.ping", "Ping", () => {});
@@ -263,78 +280,3 @@ void main() {
 
 	Console.print(f"{arcFreedImmediately}:{viewTreeDtorOk}:{scrollToggleOk}:{gridCapOk}");
 }
-""")
-        self.assertEqual(lines, ["true:true:true:true"])
-
-    def test_rect_helpers_sparse_images_and_ui_value_equality(self):
-        """Verifies Rect helpers, what a slot has while its tree grows and after its node goes, and equality."""
-        lines = self._run_prog("""import Library.Image.Image;
-import Library.UI.ControlCatalog;
-import Library.Geometry.{Point, Rect};
-import Library.Core.Collections.Handle;
-import Library.UI.Layout.GridTrack;
-import Library.UI.FrameBuffer;
-import Library.UI.Tree.ViewTree;
-import Library.UI.View.View;
-import Library.UI.Virtual.LODRefinery;
-
-void main() {
-	Rect r = Rect(10.0, 20.0, 100.0, 50.0);
-	Rect ins = r.insetBy(Insets(5.0, 10.0, 15.0, 10.0));
-	Rect clamped = r.insetBy(Insets(80.0, 40.0, 80.0, 40.0));
-	Rect off = r.offsetBy(3.0, -4.0);
-	Rect uni = r.unionWith(Rect(50.0, 0.0, 100.0, 30.0));
-	Rect empUni = Rect(0.0, 0.0, 0.0, 0.0).unionWith(r);
-	bool rectOk = r.origin == Point(10.0, 20.0) && r.size == Size(100.0, 50.0)
-		&& ins == Rect(15.0, 30.0, 80.0, 30.0) && clamped == Rect(90.0, 60.0, 0.0, 0.0)
-		&& off == Rect(13.0, 16.0, 100.0, 50.0) && uni == Rect(10.0, 0.0, 140.0, 70.0)
-		&& empUni == r && r.unionWith(Rect(0.0, 0.0, 0.0, 0.0)) == r;
-
-	ViewTree vt = ViewTree(4);
-	Handle<View> n1 = vt.createNode(ControlKind.Canvas, "c1");
-	Handle<View> n2 = vt.createNode(ControlKind.Label, "l1");
-	vt.clearDirty();
-	vt.setImage(n2, null);
-	bool noDirtyOnNull = vt.dirtyMaskOf(n2) == 0 && vt.imageOf(n1) == null && vt.imageOf(n2) == null;
-	vt.setImage(n1, Image.allocate(2, 2));
-	bool dirtyOnSet = (vt.dirtyMaskOf(n1) & PROP_BIT_IMAGE) != 0;
-	Image? got = vt.imageOf(n1);
-	bool imgSetOk = got != null && got.width == 2 && got.height == 2 && vt.imageOf(n2) == null;
-	vt.clearDirty();
-	vt.setImage(n1, null);
-	bool dirtyOnClear = (vt.dirtyMaskOf(n1) & PROP_BIT_IMAGE) != 0 && vt.imageOf(n1) == null;
-	vt.setImage(n1, Image.allocate(1, 1));
-	vt.setOptions(n1, ["a", "b"]);
-	vt.setGridTrackColumns(n1, [GridTrack.fixed(10.0)]);
-	vt.setGridTrackRows(n1, [GridTrack.fixed(20.0)]);
-	// The node keeps them when the tree grows, and the next node in its slot has none of them.
-	for (i64 i = 0; i < 10; i += 1) { vt.createNode(ControlKind.Label, f"more {i}"); }
-	bool growOk = vt.imageOf(n1) != null && vt.optionsOf(n1).length == 2
-		&& vt.trackValueOf(n1, false, 0) == 10.0 && vt.trackValueOf(n1, true, 0) == 20.0;
-	vt.destroySubtree(n1);
-	Handle<View> recycled = vt.createNode(ControlKind.Canvas, "c2");
-	bool slotOk = growOk && vt.imageOf(recycled) == null && vt.optionsOf(recycled).isEmpty
-		&& vt.trackValueOf(recycled, false, 0) == null && vt.trackValueOf(recycled, true, 0) == null;
-
-	LODRefinery<f32x4> ref = createLocalLODRefinery<f32x4>(4, 4, 4, 4);
-	bool lodOk = false;
-	try {
-		ref.requestRefine(1, LODStage.Preview, 0, () => f32x4(1.0, 2.0, 3.0, 4.0));
-		ref.drainCompleted(4);
-		var (st, val) = ref.bestAvailable(1);
-		lodOk = st == LODStage.Preview && val != null && val.x == f32(1.0) && val.w == f32(4.0);
-	} finally {
-		ref.close();
-	}
-
-	bool eqOk = GridTrack.fixed(10.0) == GridTrack.fixed(10.0)
-		&& GridTrack.fixed(10.0) != GridTrack.fr(10.0);
-
-	Console.print(f"{rectOk}:{noDirtyOnNull && dirtyOnSet && imgSetOk && dirtyOnClear && slotOk}:{lodOk && eqOk}");
-}
-""")
-        self.assertEqual(lines, ["true:true:true"])
-
-
-if __name__ == "__main__":
-    unittest.main()

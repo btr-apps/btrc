@@ -1,4 +1,4 @@
-//! Moved from test_game_scene.Tree.
+//! The tree of a scene's entities, the values that a program keeps for them, and the boxes and cameras of `Library.Geometry`.
 
 import Library.Core.Collections.Handle;
 import Library.Game.ComponentStore;

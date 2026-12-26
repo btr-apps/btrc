@@ -1,8 +1,9 @@
-//! Moved from test_stdlib_net_xplat.TestStdlibNetCrossPlatform.
+//! Cross-platform Library.Net tests: Web Fetch API transport, value structs, IHashable, and TrustStore listSep.
 
 import Library.Net.{DNS, HTTP, HTTPClient, HTTPFraming, IPAddr, SocketAddr, TCP, Transport, UDP};
 import Library.Testing.Test;
 
+/// Live host verification of POSIX getaddrinfo DNS, SO_ERROR connect refusal, IPv6 inout UDP, and HTTPLimits body cap.
 @test void livePosixGetaddrinfoSoErrorIpv6UdpAndHttpLimits() {
 	Test.needs(TestNeed.Sockets);
 	Test.prints(["true:true:true:true"]);
