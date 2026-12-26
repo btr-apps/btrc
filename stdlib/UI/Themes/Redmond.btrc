@@ -480,7 +480,7 @@ public class Redmond extends DrawnTheme {
 
 	/// As high as a control is. A finger needs 40 points.
 	private f64 high(Part part) {
-		return part.isTouched || part.scale == Scale.Large ? 40.0 : part.scale == Scale.Small ? 24.0 : 32.0;
+		return part.scale == Scale.Huge ? 48.0 : part.isTouched || part.scale == Scale.Large ? 40.0 : part.scale == Scale.Small ? 24.0 : 32.0;
 	}
 
 	private Paint paint(Part part, Tone tone) {

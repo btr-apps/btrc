@@ -142,7 +142,7 @@ public class Legibility {
 				continue;
 			}
 			asked.place = place;
-			for scale in [Scale.Regular, Scale.Small, Scale.Large] {
+			for scale in [Scale.Regular, Scale.Small, Scale.Large, Scale.Huge] {
 				asked.scale = scale;
 				if (self.faults.length >= self.most) {
 					return true;

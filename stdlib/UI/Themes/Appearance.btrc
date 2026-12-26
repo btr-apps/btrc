@@ -12,6 +12,8 @@ const f64 CONTRAST_INNER_RING = 1.0;
 /// How much heavier a text is for a person who wants bold ones, from 100 to 900.
 const f64 BOLDER = 200.0;
 const f64 HEAVIEST = 900.0;
+/// How strong a sign that something is busy is at every second beat, for a person who wants less motion.
+const f64 BUSY_OPACITY = 0.5;
 /// How strong the layer behind a dialog is with more contrast.
 const f64 CONTRAST_SHADE = 0.8;
 
@@ -24,7 +26,7 @@ const f64 CONTRAST_SHADE = 0.8;
 ///   like a text. `text` gives the theme's own size, which whoever measures and draws it multiplies with `person.textSize`.
 /// - **Bold text.** Each text is two steps heavier.
 /// - **Less motion.** What changes its size or its place is there at once. Colors and opacities keep their time and never go past their end.
-///   What comes or goes fades where it is.
+///   What comes or goes fades where it is. Nothing swings or turns by itself: a sign that something is busy gets weaker and stronger instead.
 /// - **No transparency.** Each material is its solid color.
 ///
 /// A window makes a new one when it gets another theme, when `session.person` is another, and after the system has changed its colors.
@@ -52,7 +54,7 @@ public class Appearance {
 		}
 		f64 height = Math.max(0.0, room.height + self.text(piece, Font.Body, TextUse.Control, part).line * (self.person.textSize - 1.0));
 		// What is as wide as it's high, such as a button with only an icon, stays so.
-		return Room(height, room.padding, room.gap, room.across, room.width == room.height ? height : room.width);
+		return Room(height, room.padding, room.gap, room.across, room.width == room.height ? height : room.width, room.between);
 	}
 
 	public Look look(Piece piece, Part part) {
@@ -60,7 +62,18 @@ public class Appearance {
 		if (part.isHighContrast) {
 			look.opacity = 1.0;
 		}
-		return look;
+		return self.person.lessMotion ? self.calm(look, piece, part) : look;
+	}
+
+	/// `look` without what moves by itself and has no end.
+	private Look calm(Look look, Piece piece, Part part) {
+		Look next = look;
+		next.wave = null;
+		next.turn = 0.0;
+		if (part.isBusy && part.beat % 2 == 1 && self.theme.beat(piece, part) > 0.0) {
+			next.opacity = look.opacity * BUSY_OPACITY;
+		}
+		return next;
 	}
 
 	/// The look that `piece` comes from when it arrives.
