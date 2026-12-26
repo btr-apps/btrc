@@ -6,15 +6,13 @@ From the repository root:
 
 from __future__ import annotations
 
-import os
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
-from unittest import mock
 
+from shared_tools import thread_sanitizer
 from tests.test_audio_devices import THROUGH, Program
-from tests.test_audio_graph import _thread_sanitizer
 
 # Two devices, "in" and "out", whose audio threads call back in exactly the order and with exactly the times that the test
 # lays down. Blocks that are due at the same time run side by side. Nothing but a count of finished blocks goes between the
@@ -204,15 +202,11 @@ class ByHandBackend implements IAudioDeviceBackend {
 class BridgeTests(Program):
     def run_checked(self, body: str) -> list[str]:
         """`run_lines` with ThreadSanitizer, which ends the program with an error when it finds a race."""
-        with tempfile.TemporaryDirectory() as raw:
-            compiler = _thread_sanitizer(Path(raw))
-            if compiler is None:
-                self.skipTest("no compiler here links a program with ThreadSanitizer that runs")
-            with mock.patch.dict(os.environ, {"BTRC_CC": compiler}):
-                try:
-                    return self.run_lines(THROUGH + BY_HAND + body)
-                except subprocess.CalledProcessError as failed:
-                    raise AssertionError(f"exit {failed.returncode}\n{failed.stdout}\n{failed.stderr[:4000]}") from None
+        with tempfile.TemporaryDirectory() as raw, thread_sanitizer(self, Path(raw)):
+            try:
+                return self.run_lines(THROUGH + BY_HAND + body)
+            except subprocess.CalledProcessError as failed:
+                raise AssertionError(f"exit {failed.returncode}\n{failed.stdout}\n{failed.stderr[:4000]}") from None
 
     def test_the_input_goes_on_after_the_output_was_held_up(self):
         lines = self.run_checked("""

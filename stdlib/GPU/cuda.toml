@@ -1,4 +1,4 @@
-# `btrc-build bind` wrote this file from cuda.h (SHA-256 489db0956ef8d813825a54e7858b61b3c0ca83e6365efdebf29976c4d8049b52). Don't edit it.
+# `btrc-build bind` wrote this file from cuda.h (SHA-256 49fc3c2dc72bc8685235d3fe4c23fa87fe4bf7beff668b3b677eea980963bec9). Don't edit it.
 CUdeviceptr_v2 = "typedef unsigned long long CUdeviceptr_v2;"
 CUdeviceptr = "typedef CUdeviceptr_v2 CUdeviceptr;"
 CUdevice_v1 = "typedef int CUdevice_v1;"
@@ -26,6 +26,7 @@ cuMemFree_v2 = "CUresult cuMemFree_v2(CUdeviceptr dptr);"
 cuMemAllocHost_v2 = "CUresult cuMemAllocHost_v2(void **pp, size_t bytesize);"
 cuMemFreeHost = "CUresult cuMemFreeHost(void *p);"
 cuMemcpyAsync = "CUresult cuMemcpyAsync(CUdeviceptr dst, CUdeviceptr src, size_t ByteCount, CUstream hStream);"
+cuMemsetD8Async = "CUresult cuMemsetD8Async(CUdeviceptr dstDevice, unsigned char uc, size_t N, CUstream hStream);"
 cuModuleLoadData = "CUresult cuModuleLoadData(CUmodule *module, const void *image);"
 cuModuleUnload = "CUresult cuModuleUnload(CUmodule hmod);"
 cuModuleGetFunction = "CUresult cuModuleGetFunction(CUfunction *hfunc, CUmodule hmod, const char *name);"

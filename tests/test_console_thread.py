@@ -5,6 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from shared_tools import thread_sanitizer
 from test_bindings import make_package
 from test_build import build
 
@@ -53,6 +54,21 @@ class Printing(unittest.TestCase):
         done = self.run_program("void main() {\n" + MANY + "\tthrow StateError(\"nobody catches this\");\n}\n")
         *lines, why = done.stdout.splitlines()
         self.assertEqual((lines == printed, why, done.returncode), (True, "unhandled error: nobody catches this", 1))
+
+    def test_the_thread_sanitizer_finds_nothing(self):
+        with tempfile.TemporaryDirectory() as folder, thread_sanitizer(self, Path(folder)):
+            done = self.run_program("""void main() {
+	ConsoleOutput.useThread();
+	Vector<VoidTask> tasks = [];
+	for (i64 t = 0; t < 4; t += 1) {
+		tasks.push(spawn(() => { for (i64 i = 0; i < 2000; i += 1) { Console.print("a line"); } }));
+	}
+	for task in tasks { task.join(); }
+	throw StateError("the thread still writes");
+}
+""")
+        lines = done.stdout.splitlines()
+        self.assertEqual((lines[:8000] == ["a line"] * 8000, lines[8000:]), (True, ["unhandled error: the thread still writes"]))
 
     def test_a_line_costs_no_allocation(self):
         done = self.run_program("void main() {\n" + MANY + """	i64 before = Runtime.allocationCount();

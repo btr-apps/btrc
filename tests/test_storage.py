@@ -2,11 +2,10 @@
 memory or time than it needs. And what a destructor can do to other objects.
 """
 
-import os
 import subprocess
 import unittest
-from unittest import mock
 
+from shared_tools import thread_sanitizer
 from test_language import Case
 
 COUNTED = """
@@ -373,14 +372,7 @@ class Containers(Case):
                     "MemoryRange<i64> one = list.memoryRange();", "MemoryRange<i64> two = list.memoryRange();",
                     "Console.print(Runtime.allocationCount() - before);", "Console.print(one.length + two.length);")
         workspace = self.workspace("Gallery")
-        checked = workspace.root / "checked-cc"
-        checked.write_text('#!/bin/sh\nexec cc -fsanitize=thread "$@"\n')
-        checked.chmod(0o755)
-        trial = subprocess.run([str(checked), "-x", "c", "-", "-o", str(workspace.root / "trial")], text=True,
-                               input="int main(void) { return 0; }\n", capture_output=True)
-        if trial.returncode or subprocess.run([str(workspace.root / "trial")], capture_output=True).returncode:
-            self.skipTest("a program with ThreadSanitizer does not build or run here")
-        with mock.patch.dict(os.environ, BTRC_CC=str(checked)):
+        with thread_sanitizer(self, workspace.root):
             workspace.store = workspace.root / "store"
             workspace.main("i64 sum = 0;", "for (i64 i = 0; i < 200; i += 1) {", "\tVector<i64> list = [];",
                            "\tStringBuilder builder = StringBuilder();", '\tbuilder.append("hello");',
