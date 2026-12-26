@@ -191,12 +191,23 @@ def try_resolve_partial(checker, core: Core, wanted: str, resolved: str, value, 
     if any(t is None for t in p_types):
         return False
     expected_r = None if core.unbound(args[0]) else args[0]
-    if not resolve_lambda(checker, lam, expected_r, p_types, forbids):
+    if not resolve_lambda(checker, lam, expected_r, p_types, forbids, lambda type: taken(checker, core, args[0], type)):
         return False
     if lam is not value:
         checker.infer(value, lam.type)
     checker.bind(core, wanted, value.type, value.word)
     return True
+
+
+def taken(checker, core: Core, wanted: str, type: str) -> str:
+    """What a closure's result becomes where a type with type parameters in it is expected: a `Shown<i64>` is an
+    `IShown<i64>` for a parameter `Function<IShown<T>()>`, which gives T its type."""
+    result, trial = (inference.Core(core.feature, core.values, core.word) for _ in range(2))
+    result.type, trial.generics, trial.types, trial.packs = type, core.generics, dict(core.types), core.packs
+    if not trial.unbound(wanted) or checker.binds(trial, wanted, type, core.word) or not checker.converts(
+            trial, wanted, wanted, result):
+        return type
+    return trial.resolve(wanted)[1]
 
 
 def infer(checker, value: Core, expected_type: str) -> None:
@@ -252,9 +263,10 @@ def record_return(checker, core: Core) -> None:
 
 
 def resolve_lambda(checker, core: Core, expected_r: str | None, param_types: list[str],
-                   forbids: frozenset[str]) -> bool:
+                   forbids: frozenset[str], taken=lambda type: type) -> bool:
     """Checks a lambda body in an isolated frame and lowers expression lambdas to statements. There is a type for
-    each of its parameters. Where no result is expected and the body has no type yet, it does nothing."""
+    each of its parameters. Where no result is expected and the body has no type yet, it does nothing. `taken` says
+    what its result becomes then."""
     info = core.closure
     params = info["params"]
     saved = (checker.loops, checker.breaks, checker.result, checker.declared, checker.in_body, checker.narrowed,
@@ -286,14 +298,15 @@ def resolve_lambda(checker, core: Core, expected_r: str | None, param_types: lis
             else:
                 if expr.pending is not None and not resolve_eager(checker, expr):
                     return False
-                r_type = checker.language.void_type if checker.types[expr.type].void else expr.type
+                r_type = checker.language.void_type if checker.types[expr.type].void else taken(expr.type)
+                expr = returned(checker, expr, r_type)
             stmt_feat = checker.language.expr_stmt if checker.types[r_type].void else checker.language.return_stmt
             stmt = inference.Core(stmt_feat, [expr], expr.word)
             stmt.types = {stmt_feat.parameters[0].kind: expr.type}
             body_core = inference.Core(checker.language.block_feat, [[stmt]], expr.word)
         else:
             body_core = checker.checked(*info["body"])
-            r_type = unify_returns(checker) if expected_r is None else expected_r
+            r_type = unify_returns(checker, taken) if expected_r is None else expected_r
             if r_type is None:
                 return False
             if not checker.types[r_type].void and not flow_analysis.ends(body_core):
@@ -339,7 +352,7 @@ def returned(checker, expr: Core, type: str) -> Core:
     return inference.wrap_implicit(expr, conv)
 
 
-def unify_returns(checker) -> str | None:
+def unify_returns(checker, taken) -> str | None:
     """Infers and unifies the return type of a statement-block lambda without an expected result. None if nothing that
     it returns has a type yet."""
     val_rets = [(rc, v) for rc, v in checker.inferred_returns if v is not None]
@@ -364,6 +377,7 @@ def unify_returns(checker) -> str | None:
     for _, v in val_rets:
         if v.pending is not None and v.category and v.category not in checker.types[r_type].categories:
             r_type = checker.wider(r_type, v.category, v.word) or r_type
+    r_type = taken(r_type)
     for rc, v in val_rets:
         made = returned(checker, v, r_type)
         rc.values = [made if each is v else each for each in rc.values]

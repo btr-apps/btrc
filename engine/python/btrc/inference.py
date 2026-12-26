@@ -440,9 +440,10 @@ class Inference(TypeCode):
             if head == found:
                 raise CheckError(word, "E0103",
                                  f"expected {len(arguments)} elements, found {self.language.spell(type)}")
-            category = self.category(core, expected)
-            raise CheckError(word, "E0103", f"expected {a(category)}, found {self.language.spell(type)}") if (
-                category) else self.mismatch(word, expected, type)
+            category, has = self.category(core, expected), self.types.get(type)
+            if category and (has is None or category not in has.categories):
+                raise CheckError(word, "E0103", f"expected {a(category)}, found {self.language.spell(type)}")
+            raise self.mismatch(word, expected, type)
         child_top = top and head in self.language.flattens
         for each, given in zip(arguments, types):
             self.bind(core, each, given, word, child_top)
