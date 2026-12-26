@@ -1,0 +1,108 @@
+//! Moved from test_audio_graph.DeviceStreamTest.
+
+import Library.Audio.DSP.AudioBusMixer;
+import Library.Audio.DSP.AudioParameters;
+import Library.Audio.DSP.AudioProcessor;
+import Library.Audio.DSP.BiquadFilter;
+import Library.Audio.DSP.EffectChain;
+import Library.Audio.DSP.Effects;
+import Library.Audio.DSP.SignalGraph;
+import Library.Audio.Devices.AudioBlock;
+import Library.Audio.Devices.AudioDevice;
+import Library.Audio.Devices.AudioDeviceHost;
+import Library.Audio.Devices.AudioStream;
+import Library.Audio.Devices.DeviceBackend;
+import Library.Audio.Devices.VirtualAudioBackend;
+import Library.Core.Collections.Handle;
+import Library.Core.Concurrency.Atomic;
+import Library.Core.Math.ParameterRange;
+import Library.Core.Time.Clock;
+import Library.Testing.Test;
+
+/// What a test reads and sets while the audio thread plays silence.
+class Counts {
+	private const Atomic<i64> played = Atomic<i64>(0);
+	private const Atomic<i64> lateBlocks = Atomic<i64>(0);
+	private const Atomic<i64> work = Atomic<i64>(0);
+
+	public Counts() {}
+
+	@dsp @send public i64 frames { get => self.played.get(); }
+	@dsp @send public i64 late { get => self.lateBlocks.get(); }
+
+	/// The work that each of the next four late blocks does.
+	@dsp @send public i64 rounds { get => self.work.get(); set { self.work.set(value); } }
+
+	@dsp @send public void add(i64 frames) { self.played.add(frames); }
+	@dsp @send public void addLate() { self.lateBlocks.add(1); }
+}
+
+/// Leaves every block silent. Every 30th block takes `rounds` of work, until there were four.
+class Silence implements IAudioCallback {
+	private const Counts counts;
+	private i64 calls = 0;
+	private f64 made = 0.0;
+
+	public Silence(Counts counts) { self.counts = counts; }
+
+	@dsp public void process(AudioBlock block) {
+		self.counts.add(block.frames);
+		i64 rounds = self.counts.rounds;
+		if (rounds == 0) { return; }
+		self.calls += 1;
+		if (self.calls % 30 == 0 && self.calls <= 120) {
+			self.counts.addLate();
+			self.made = work(rounds);
+		}
+	}
+}
+
+@dsp f64 work(i64 rounds) {
+	f64 value = 0.5;
+	for (i64 i = 0; i < rounds; i += 1) {
+		value = value * 0.999 + 0.0001 * f64(i & 7);
+	}
+	return value;
+}
+
+/// How many rounds of `work` this machine does in a second.
+f64 workSpeed() {
+	f64 fastest = 0.0;
+	for (i64 i = 0; i < 5; i += 1) {
+		i64 start = Clock.monotonicNanos();
+		f64 made = work(4000000);
+		if (made > 0.0) {
+			fastest = Math.max(fastest, 4000000.0 * 1000000000.0 / f64(Clock.monotonicNanos() - start));
+		}
+	}
+	return fastest;
+}
+
+@test void aStreamReportsLatencyTimeAndTheLossOfItsDevice() {
+	Test.prints([
+		"480 0", "2 480 10000000", "true",
+		"the audio stream has no device, and AudioDeviceHost.update looks for one: its device is gone",
+		"false true false 0", "no audio here",
+	]);
+	VirtualAudioBackend backend = VirtualAudioBackend.simple(48000.0, 480);
+	AudioDeviceHost host = AudioDeviceHost.withBackend(backend);
+	AudioStream stream = host.open(AudioStreamConfig(output = AudioEndpoint("virtual")), Silence(Counts()));
+	try {
+		stream.start();
+		Console.print(f"{stream.outputLatency} {stream.time.nanoseconds}");
+		backend.run(0.01);
+		i64 first = stream.time.nanoseconds;
+		backend.run(0.01);
+		Console.print(f"{stream.blockCount} {stream.time.frame} {stream.time.nanoseconds - first}");
+		bool idle = host.update();
+		backend.unplug("virtual");
+		Console.print(stream.state == AudioStreamState.Failed);
+		try { stream.start(); } catch (StateError e) { Console.print(e.message()); }
+		bool changed = host.update();
+		Console.print(f"{idle} {changed} {host.update()} {host.devices().length}");
+	} finally {
+		stream.close();
+	}
+	AudioDeviceHost none = AudioDeviceHost.withBackend(UnsupportedAudioBackend(AudioBackendKind.WebAudio, "no audio here"));
+	try { none.open(AudioStreamConfig(output = AudioEndpoint()), Silence(Counts())).close(); } catch (AudioUnsupportedError e) { Console.print(e.message()); }
+}

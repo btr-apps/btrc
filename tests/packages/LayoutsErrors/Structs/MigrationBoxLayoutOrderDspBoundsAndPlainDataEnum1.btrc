@@ -1,0 +1,10 @@
+//! Moved from test_structs.Structs.
+
+import Library.Core.Collections.Array;
+
+enum Action { Key(i32 code), None }
+
+/// dataEnum (1-based tags) is NOT plain (zero-init would hit tag__ == 0 abort).
+void migrationBoxLayoutOrderDspBoundsAndPlainDataEnum1() {
+	Array<Action> z = Array.zeroed<Action>(1); // 33: error E0103: expected a plain, found Action
+}

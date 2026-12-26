@@ -1,0 +1,13 @@
+# The tests in Python that btrc tests have taken the place of, each with a digest of what it was then, and the literal ones that
+# stay, with the reason. move.py writes this file.
+
+[moved]
+"test_stdlib_gpu.TestStdlibGpu.test_command_encoder_state_machine_and_software_device" = { digest = "769ebb3e862dc359", tests = ["GPU commandEncoderStateMachineAndSoftwareDevice"] }
+"test_stdlib_gpu.TestStdlibGpu.test_formats_and_pipeline_state" = { digest = "d259511e9720b071", tests = ["GPU formatsAndPipelineState"] }
+"test_stdlib_gpu.TestStdlibGpu.test_tile_pyramid_and_frame_stream" = { digest = "3ee0e6b367c81092", tests = ["GPU tilePyramidAndFrameStream"] }
+"test_gpu_workgroup.Workgroups.test_a_call_has_the_size" = { digest = "57e1ba1bbda2926c", tests = ["GPU aCallHasTheSize"] }
+"test_gpu_mixed.Mixed.test_the_host_program_runs" = { digest = "ef07a50007373aa8", tests = ["GPU theHostProgramRuns"] }
+"test_stdlib_gpu.TestStdlibGpu.test_a_tile_request_needs_a_function_that_makes_it" = { digest = "4606e386bafc1992", tests = ["GPUErrors aTileRequestNeedsAFunctionThatMakesIt"] }
+
+[left]
+"test_gpu_call.GpuCalls.test_textures_and_samplers_are_named_too" = "texturesAndSamplersAreNamedToo: line 1 that it prints is \"GPUTests_qGpuCalls_qTexturesAndSamplersAreNamedToo_qKernels_qshade 3 false\", not \"Host_qKernels_qshade 3 false\""

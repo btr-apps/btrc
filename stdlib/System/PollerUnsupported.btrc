@@ -5,7 +5,7 @@ import Library.System.Poller;
 
 /// Stands for the system's side of a `Poller`, and can't be made.
 class PlatformPoller {
-	PlatformPoller(AtomicArray<i64> handles) {
+	PlatformPoller(AtomicArray<i64> handles, PlaceLocks locks) {
 		throw PlatformError("Poller", kind = ErrorKind.Unsupported, detail = "this system has no way to wait for many handles at once");
 	}
 
