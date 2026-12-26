@@ -35,7 +35,10 @@ class Web(Device):
             "test_crypto_memory.TestSecretsAreWiped",
             "test_crypto_answers.TestBrokenRandomSource",
             "test_crypto_pqc.TestPostQuantumCrypto.test_tls13_hybrid_x25519mlkem768_openssl_and_hrr"],
-        "a page has no processes and no environment": [
+        "a page has no signals, and other numbers for errors": ["test_system_codes"],
+        "a page has no processes, no environment and no POSIX": [
+            "test_stdlib_system_net.TestLibrarySystem.test_tables_error_path_and_env_clock",
+            "test_stdlib_platform_erg.TestPlatformErgonomicsAndBlake2s.test_app_dirs_cross_platform_live_and_traversal_rejection",
             "test_system_process", "test_stdlib_system_net.TestLibrarySystem.test_process_terminal_and_power",
             "test_stdlib_platform_erg.TestPlatformErgonomicsAndBlake2s.test_process_find_executable_and_executable_path"]}
 

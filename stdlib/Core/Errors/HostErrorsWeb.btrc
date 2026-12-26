@@ -9,16 +9,28 @@ import Library.Core.String;
 	switch (code) {
 		case 2:
 			return ErrorFacts(ErrorKind.PermissionDenied, "EACCES", "permission denied");
+		case 6:
+			return ErrorFacts(ErrorKind.WouldBlock, "EAGAIN", "resource temporarily unavailable");
 		case 8:
 			return ErrorFacts(ErrorKind.Other, "EBADF", "bad file descriptor");
+		case 10:
+			return ErrorFacts(ErrorKind.Other, "EBUSY", "device or resource busy");
 		case 20:
 			return ErrorFacts(ErrorKind.AlreadyExists, "EEXIST", "file already exists");
+		case 27:
+			return ErrorFacts(ErrorKind.Interrupted, "EINTR", "interrupted system call");
 		case 28:
 			return ErrorFacts(ErrorKind.InvalidPath, "EINVAL", "invalid argument");
 		case 29:
 			return ErrorFacts(ErrorKind.Other, "EIO", "input/output error");
 		case 31:
 			return ErrorFacts(ErrorKind.IsDirectory, "EISDIR", "is a directory");
+		case 32:
+			return ErrorFacts(ErrorKind.InvalidPath, "ELOOP", "too many levels of symbolic links");
+		case 33:
+			return ErrorFacts(ErrorKind.Other, "EMFILE", "too many open files");
+		case 37:
+			return ErrorFacts(ErrorKind.InvalidPath, "ENAMETOOLONG", "file name too long");
 		case 44:
 			return ErrorFacts(ErrorKind.NotFound, "ENOENT", "no such file or directory");
 		case 48:
@@ -35,6 +47,12 @@ import Library.Core.String;
 			return ErrorFacts(ErrorKind.Unsupported, "ENOTSUP", "operation not supported");
 		case 63:
 			return ErrorFacts(ErrorKind.PermissionDenied, "EPERM", "operation not permitted");
+		case 64:
+			return ErrorFacts(ErrorKind.BrokenPipe, "EPIPE", "broken pipe");
+		case 69:
+			return ErrorFacts(ErrorKind.PermissionDenied, "EROFS", "read-only file system");
+		case 73:
+			return ErrorFacts(ErrorKind.TimedOut, "ETIMEDOUT", "operation timed out");
 		case 76:
 			return ErrorFacts(ErrorKind.PermissionDenied, "ENOTCAPABLE", "not allowed by the host");
 		default:
