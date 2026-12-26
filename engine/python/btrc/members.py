@@ -193,9 +193,11 @@ class Members(Inference):
                 field = next((each for each in recv_type.fields if each.startswith(f"{recv_type.word}.{prop_name}.")
                               ), None) if self.table.own.get("constructor") and recv.values == [self.object] else None
                 if field is None:
-                    return self.finish_operator(setter, [recv, fn, given[1]], declaring, fn, [given[1]], word, commit)
+                    made = self.finish_operator(setter, [recv, fn, given[1]], declaring, fn, [given[1]], word, commit)
+                    made.named = left.named
+                    return made
                 # The object isn't one of the class until this has set the last field, so no table has the setter yet.
-                made = Core(self.language.member, [recv, Word(field, word.token, word.expansion)], word)
+                made = Core(self.language.member, [recv, Word(field, left.named.token, left.named.expansion)], word)
                 made = Core(first, [self.fitted(made, None), given[1]], word)
             if isinstance(made := self.fitted(made, None), CheckError):
                 raise made
