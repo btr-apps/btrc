@@ -52,13 +52,13 @@ public class Shot {
 		}
 	}
 
-	Color colorAt(i64 x, i64 y) {
+	public Color colorAt(i64 x, i64 y) {
 		i64 at = 4 * (y * self.width + x);
 		return Color(self.pixels[at], self.pixels[at + 1], self.pixels[at + 2]);
 	}
 
 	/// The color at a point of the window.
-	Color color(f64 x, f64 y) {
+	public Color color(f64 x, f64 y) {
 		return self.colorAt(Math.clamp(i64(x * self.scale), 0, self.width - 1), Math.clamp(i64(y * self.scale), 0, self.height - 1));
 	}
 
@@ -73,7 +73,7 @@ public class Shot {
 	}
 
 	/// The color that most pixels of `area` have.
-	Color ground(Rect area) {
+	public Color ground(Rect area) {
 		Map<u32, i64> counts = {};
 		u32 most = 0;
 		i64 count = 0;
@@ -90,7 +90,7 @@ public class Shot {
 	}
 
 	/// The most contrast that a pixel of `area` has with the ground there.
-	f64 contrast(Rect area) {
+	public f64 contrast(Rect area) {
 		Color ground = self.ground(area);
 		f64 most = 1.0;
 		self.each(area, (_x, _y, color) => {
@@ -100,7 +100,7 @@ public class Shot {
 	}
 
 	/// How wide what is drawn on the ground of `area` is, in points.
-	f64 inkWidth(Rect area) {
+	public f64 inkWidth(Rect area) {
 		Color ground = self.ground(area);
 		i64 first = self.width;
 		i64 last = -1;
@@ -115,7 +115,7 @@ public class Shot {
 
 	/// How wide the first text in `area` is, in points. It ends at a gap that is wider than one between two words, such as the one before
 	/// the arrow of a picker.
-	f64 firstTextWidth(Rect area) {
+	public f64 firstTextWidth(Rect area) {
 		Color ground = self.ground(area);
 		Set<i64> inked = Set<i64>();
 		self.each(area, (x, _y, color) => {
@@ -127,7 +127,7 @@ public class Shot {
 		i64 first = -1;
 		i64 last = -1;
 		for (i64 x = 0; x < self.width && (last < 0 || x - last <= gap); x += 1) {
-			if (inked.contains(x)) {
+			if (inked.has(x)) {
 				first = first < 0 ? x : first;
 				last = x;
 			}
@@ -136,7 +136,7 @@ public class Shot {
 	}
 
 	/// How many pixels of `area` have this color, or a lighter or darker one with the same hue, as a control mixes one from its accent.
-	i64 count(Rect area, Color wanted) {
+	public i64 count(Rect area, Color wanted) {
 		i64 found = 0;
 		self.each(area, (_x, _y, color) => {
 			found += hasHue(color, wanted) ? 1 : 0;
@@ -164,53 +164,53 @@ public class Shot {
 	}
 }
 
-Size sizeOf(UISession session) {
-	for node in session.inspectTree() {
+public Size sizeOf(UISession session) {
+	public for node in session.inspectTree() {
 		if (node.kind == ControlKind.Window) {
 			return node.frame.size;
 		}
 	}
-	throw StateError("the session has no window");
+	public throw StateError("the session has no window");
 }
 
-bool isNear(Color one, Color other, i64 most) {
-	return Math.abs(i64(one.r) - i64(other.r)) + Math.abs(i64(one.g) - i64(other.g)) + Math.abs(i64(one.b) - i64(other.b)) <= most;
+public bool isNear(Color one, Color other, i64 most) {
+	public return Math.abs(i64(one.r) - i64(other.r)) + Math.abs(i64(one.g) - i64(other.g)) + Math.abs(i64(one.b) - i64(other.b)) <= most;
 }
 
 /// How far the parts of a color are from the grey that is as bright.
 (f64, f64, f64) partsBesideGrey(Color color) {
-	f64 grey = f64(i64(color.r) + i64(color.g) + i64(color.b)) / 3.0;
-	return (f64(color.r) - grey, f64(color.g) - grey, f64(color.b) - grey);
+	public f64 grey = f64(i64(color.r) + i64(color.g) + i64(color.b)) / 3.0;
+	public return (f64(color.r) - grey, f64(color.g) - grey, f64(color.b) - grey);
 }
 
 /// Whether both have clearly the same hue. A grey has none.
-bool hasHue(Color one, Color other) {
-	var (red, green, blue) = partsBesideGrey(one);
-	var (otherRed, otherGreen, otherBlue) = partsBesideGrey(other);
-	f64 length = Math.sqrt(red * red + green * green + blue * blue);
-	f64 otherLength = Math.sqrt(otherRed * otherRed + otherGreen * otherGreen + otherBlue * otherBlue);
-	return length > 24.0 && red * otherRed + green * otherGreen + blue * otherBlue > 0.95 * length * otherLength;
+public bool hasHue(Color one, Color other) {
+	public var (red, green, blue) = partsBesideGrey(one);
+	public var (otherRed, otherGreen, otherBlue) = partsBesideGrey(other);
+	public f64 length = Math.sqrt(red * red + green * green + blue * blue);
+	public f64 otherLength = Math.sqrt(otherRed * otherRed + otherGreen * otherGreen + otherBlue * otherBlue);
+	public return length > 24.0 && red * otherRed + green * otherGreen + blue * otherBlue > 0.95 * length * otherLength;
 }
 
-string written(Color color) {
-	return f"{color.r} {color.g} {color.b}";
+public string written(Color color) {
+	public return f"{color.r} {color.g} {color.b}";
 }
 
 /// Finds what is wrong in one picture.
-class Checks {
-	const Vector<string> wrong = [];
+public class Checks {
+	public const Vector<string> wrong = [];
 	private const UISession session;
-	const Shot shot;
+	public const Shot shot;
 	/// How large the window's content is, in points.
-	const Size size;
+	public const Size size;
 
-	Checks(UISession session, Shot shot) {
+	public Checks(UISession session, Shot shot) {
 		self.session = session;
 		self.shot = shot;
 		self.size = sizeOf(session);
 	}
 
-	void expect(bool isRight, string otherwise) {
+	public void expect(bool isRight, string otherwise) {
 		if (!isRight) {
 			self.wrong.push(otherwise);
 		}
@@ -219,12 +219,12 @@ class Checks {
 	/// The window's own color.
 	Color ground { get => self.shot.color(2.0, self.size.height - 3.0); }
 
-	Rect rectOf(View view) {
+	public Rect rectOf(View view) {
 		return self.session.host.layout.frame.rectOf(self.session.tree, view.handle) || Rect();
 	}
 
 	/// The margin around the content is empty and has one color. It's dark or light, or for null either.
-	void margin(bool? isDark, Color? wanted = null) {
+	public void margin(bool? isDark, Color? wanted = null) {
 		f64 width = self.size.width;
 		f64 height = self.size.height;
 		Color ground = self.shot.color(2.0, height - 3.0);
@@ -242,7 +242,7 @@ class Checks {
 
 	/// Each label and each button's title can be read: its strongest pixel has at least this contrast with what is behind it. The texts in
 	/// fields, pickers and menus aren't looked at, and neither is one that the edge of a scroll view cuts off.
-	void texts(f64 least = TEXT_CONTRAST) {
+	public void texts(f64 least = TEXT_CONTRAST) {
 		Rect whole = Rect(0.0, 0.0, self.size.width, self.size.height);
 		// What can be seen of each node by the scroll views that it's in.
 		HandleMap<View, Rect> shown = HandleMap<View, Rect>();
@@ -264,7 +264,7 @@ class Checks {
 	}
 
 	/// A row that was chosen after the picture `before` has another ground than it had, and its texts can still be read there.
-	void chosen(Shot before, Rect row, f64 least = TEXT_CONTRAST) {
+	public void chosen(Shot before, Rect row, f64 least = TEXT_CONTRAST) {
 		Color ground = self.shot.ground(row);
 		self.expect(!isNear(ground, before.ground(row), 6), f"the chosen row has the ground {written(ground)}, as before");
 		f64 found = self.shot.contrast(row);
@@ -272,7 +272,7 @@ class Checks {
 	}
 
 	/// A picker shows the whole text of its option. A little less than the measured width is drawn, since letters have room at their sides.
-	void wholeOption(View picker, string option) {
+	public void wholeOption(View picker, string option) {
 		Rect inside = self.rectOf(picker).insetBy(Insets.uniform(5.0));
 		f64 wanted = self.session.backend.texts.measure(picker.handle, option, TextFont.of(Font.Body)).width;
 		f64 drawn = self.shot.firstTextWidth(inside);
@@ -280,7 +280,7 @@ class Checks {
 	}
 
 	/// The line around a field is seen at its left and its right, so nothing covers an end of it.
-	void ends(View field, string name) {
+	public void ends(View field, string name) {
 		Rect place = self.rectOf(field);
 		f64 middle = place.y + place.height / 2.0;
 		Color ground = self.shot.color(place.x - 3.0, middle);
@@ -290,7 +290,7 @@ class Checks {
 	}
 
 	/// What is behind the rows of the form is dark or light, and isn't the window's own ground.
-	void card(bool isDark) {
+	public void card(bool isDark) {
 		for node in self.session.inspectTree() {
 			if (node.kind == ControlKind.Section && node.visible) {
 				Color card = self.shot.ground(node.frame.insetBy(Insets.uniform(4.0)));
@@ -301,7 +301,7 @@ class Checks {
 	}
 
 	/// The part of the slider before its knob has the accent.
-	void accent(View slider, Color wanted) {
+	public void accent(View slider, Color wanted) {
 		Rect area = self.rectOf(slider);
 		i64 found = self.shot.count(area, wanted);
 		self.expect(found >= 60, f"{found} pixels of the slider have the accent {written(wanted)}");

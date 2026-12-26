@@ -36,7 +36,7 @@ public class WinUIBackend implements IUIBackend, IFrameCapture {
 	private const WinUIViews views;
 	private const WinUIAccent accent;
 	private const WinUIMenus menus;
-	private const HandleMap<View, WinUIPeer> peers = HandleMap<View, WinUIPeer>();
+	private const HandleMap<View, WinUIPeer> peers;
 	/// The pictures that have to be drawn again.
 	private const Vector<Handle<View>> stale = [];
 	private const Win32TextMeasurer labelTexts;
@@ -71,7 +71,9 @@ public class WinUIBackend implements IUIBackend, IFrameCapture {
 		WinUIWindow window = WinUIWindow(views, title, width, height);
 		Win32TextMeasurer texts = Win32TextMeasurer(program.fonts);
 		Win32Palette colors = Win32Palette(theme, program.choices);
+		HandleMap<View, WinUIPeer> peers = HandleMap<View, WinUIPeer>();
 		self.program = program;
+		self.peers = peers;
 		self.window = window;
 		self.views = views;
 		self.accent = accent;
@@ -81,8 +83,8 @@ public class WinUIBackend implements IUIBackend, IFrameCapture {
 		self.colors = colors;
 		WinUIControls controls = WinUIControls(views, program, texts, colors);
 		self.controls = controls;
-		self.answers = WinUIAnswers(self.peers, controls);
-		self.reading = WinUIReading(self.peers, views, controls);
+		self.answers = WinUIAnswers(peers, controls);
+		self.reading = WinUIReading(peers, views, controls);
 		self.pictures = WinUIPictures(program, texts, colors);
 		self.scale = window.scale;
 		self.frames = Win32Frames(bell, number, window.refreshRate || RATE_WITHOUT_DISPLAY);
@@ -501,7 +503,7 @@ public class WinUIBackend implements IUIBackend, IFrameCapture {
 		if (peer.isLayer) {
 			self.views.raise(peer.view);
 		}
-		peer.scroll.view.onViewChanged(peer.handlers, (RuntimeObject? _sender, ScrollViewerViewChangedEventArgs? _event) => {
+		peer.scroll.view?.onViewChanged(peer.handlers, (RuntimeObject? _sender, ScrollViewerViewChangedEventArgs? _event) => {
 			@weak(self)?.followScroll(handle);
 		});
 		if (isWinUIControl(kind)) {
