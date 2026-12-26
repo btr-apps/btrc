@@ -1,0 +1,818 @@
+//! AndroidBackend: the views of a window on Android, which are Android's own.
+//!
+//! Android draws and scrolls them, and knows the keyboard, TalkBack, the person's size of text and the theme of the device. The layout is
+//! that of `ControlHost`: each view gets its place from here, in whole pixels.
+
+import Library.Commands.{Command, Commands};
+import Library.Core.Collections.{Handle, HandleMap};
+import Library.Geometry.{Point, Rect};
+import Library.Image.Color;
+import Library.Interop.Android.RawAndroidApp;
+import Library.UI.Android.RawAndroid;
+import Library.UI.Backends.{AndroidControls, AndroidEvents, AndroidFrames, AndroidInput, AndroidKeyNames, AndroidLook, AndroidPeers, AndroidText, AndroidWindow, UIBackend};
+import Library.UI.ControlCatalog;
+import Library.UI.FrameBuffer;
+import Library.UI.Input.Keymap;
+import Library.UI.Inspection;
+import Library.UI.Layout.{FormLook, TextMeasurer};
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.{ControlHost, Session, ViewTree};
+import Library.UI.View.View;
+import Library.UI.Virtual.ViewportMode;
+
+/// Closer places in a content are the same one.
+const f64 SAME_PLACE = 0.01;
+const u64 TEXT_BITS = PROP_BIT_TEXT | PROP_BIT_TITLE | PROP_BIT_FONT;
+
+public class AndroidBackend implements IUIBackend {
+	private HandleMap<View, NodePeer> peers = HandleMap<View, NodePeer>();
+	private HandleMap<View, NodePlace> places = HandleMap<View, NodePlace>();
+	private AndroidWindow window;
+	private AndroidLook look;
+	private const AndroidTextMeasurer measurer;
+	private AndroidEvents? events = null;
+	private AndroidFrames? frames = null;
+	private const AndroidInput input = AndroidInput();
+	/// Who gets what a person does in the window.
+	@weak UISession? session = null;
+	private Handle<View> windowNode = Handle();
+	/// The field that has the keyboard, or none.
+	private Handle<View> focusShown = Handle();
+	/// The slider that a person moves, whether a finger is on it, and whether it has moved since the last frame.
+	private Handle<View> slider = Handle();
+	private bool isSliderHeld = false;
+	private bool hasSliderMoved = false;
+	/// Whether a view gets from here what it otherwise tells of a person.
+	private bool isShowing = false;
+	/// Whether all views have to be made again, in another theme.
+	private bool isRenewalWanted = false;
+	private i64 batches = 0;
+	public bool isClosed { get; private set; } = false;
+
+	AndroidBackend(Activity activity, string title) {
+		AndroidWindow window = AndroidWindow(activity, title);
+		self.window = window;
+		AndroidLook look = AndroidLook(window.context, AndroidLook.chosenIn(window.context));
+		self.look = look;
+		self.measurer = AndroidTextMeasurer(look);
+		self.measurer.sizeOfView = (handle) => @weak(self)?.sizeOf(handle) || Size(FINGER, FINGER);
+		self.events = AndroidEvents(self);
+		self.frames = AndroidFrames((seenAt) => {
+			@weak(self)?.showFrame(seenAt);
+		});
+		window.setLook(look);
+		self.listenToWindow();
+	}
+
+	private void listenToWindow() {
+		self.window.events = AndroidWindowEvents(() => {
+			@weak(self)?.followWindow();
+		}, () => {
+			@weak(self)?.settleScrolls();
+		});
+		AndroidEvents? events = self.events;
+		if (events != null) {
+			View_setOnTouchListener(self.window.root, events.touches);
+			View_addOnUnhandledKeyEventListener(self.window.root, events.keys);
+		}
+	}
+
+	public UIBackendKind backendKind { get => UIBackendKind.AndroidView; }
+	public ITextMeasurer texts { get => self.measurer; }
+	public ThemeMode themeMode { get => self.look.mode; }
+
+	public Color colorOf(Ink ink) {
+		return self.look.colorOf(ink);
+	}
+
+	public FormLook formLook { get => self.look.form; }
+
+	/// The size of the content, in points.
+	Size size {
+		get {
+			Size pixels = self.window.pixels;
+			return Size(pixels.width / self.look.density, pixels.height / self.look.density);
+		}
+	}
+
+	f64? rate { get => self.window.rate; }
+	f64 density { get => self.look.density; }
+
+	private void ensureOpen() {
+		if (self.isClosed) {
+			throw StateError("AndroidBackend is closed");
+		}
+	}
+
+	/// The session, unless its window is closed.
+	private UISession? live {
+		get {
+			UISession? session = self.session;
+			return self.isClosed || session == null || session.isClosed ? null : session;
+		}
+	}
+
+	// The window, its display and its frames.
+
+	public void attachSession(UISession? session) {
+		self.ensureOpen();
+		self.session = session;
+		self.followWindow();
+	}
+
+	public void showWindow() {
+		self.ensureOpen();
+		self.window.show();
+	}
+
+	/// An app on Android stays until the person or the system ends it.
+	public void closeWindow() {}
+
+	@noThrow public void askForFrame() {
+		self.frames?.ask();
+	}
+
+	/// Says whether the activity can be seen.
+	void setShown(bool isShown) {
+		self.frames?.show(isShown);
+	}
+
+	private void showFrame(i64 seenAt) {
+		UISession? session = self.live;
+		if (session == null) {
+			return;
+		}
+		try {
+			if (self.isRenewalWanted) {
+				self.isRenewalWanted = false;
+				session.renewViews();
+			}
+			self.restSlider(session);
+		} catch (IError error) {
+			session.report(error);
+		}
+		session.showFrame(seenAt);
+	}
+
+	/// Tells the session how large the window is and what covers it, and what its display can do.
+	private void followWindow() {
+		UISession? session = self.live;
+		Size size = self.size;
+		if (session == null || size.isEmpty) {
+			return;
+		}
+		f64? rate = self.rate;
+		if (rate != null) {
+			self.frames?.setRate(rate);
+		}
+		Insets covered = self.window.covered;
+		f64 density = self.look.density;
+		session.followWindow(size, rate, density, Insets(covered.left / density, covered.top / density, covered.right / density, covered.bottom / density));
+	}
+
+	/// Follows Android, which has another size of text or another density for the activity now.
+	void followConfiguration() {
+		if (!self.look.isStillThatOf(self.window.context)) {
+			self.takeLook(self.look.mode);
+			self.isRenewalWanted = true;
+			self.live?.measureAgain();
+		}
+		self.followWindow();
+	}
+
+	private void takeLook(ThemeMode theme) {
+		AndroidLook look = AndroidLook(self.window.context, theme);
+		self.look = look;
+		self.measurer.setLook(look);
+		self.window.setLook(look);
+	}
+
+	public void setThemeMode(ThemeMode theme) {
+		self.ensureOpen();
+		if (theme != self.look.mode) {
+			self.takeLook(theme);
+			// A view of Android keeps the theme that it was made with.
+			self.isRenewalWanted = true;
+			self.askForFrame();
+		}
+	}
+
+	/// Goes on in another activity. Android has ended the last one, such as after a switch between light and dark.
+	void moveTo(Activity activity, string title) {
+		UISession? session = self.live;
+		if (session == null) {
+			return;
+		}
+		self.leaveViews();
+		self.window.close();
+		AndroidWindow window = AndroidWindow(activity, title);
+		self.window = window;
+		bool isSame = self.look.isStillThatOf(window.context);
+		ThemeMode theme = AndroidLook.chosenIn(window.context);
+		bool isOther = theme != self.look.mode;
+		self.takeLook(theme);
+		self.listenToWindow();
+		if (isOther) {
+			session.dispatchEvent(UISyntheticEvent.SetTheme(theme));
+			session.readColorsAgain();
+		}
+		if (!isSame) {
+			session.measureAgain();
+		}
+		self.isRenewalWanted = false;
+		session.renewViews();
+		self.followWindow();
+		window.show();
+	}
+
+	/// The system says how large a window is.
+	public void resizeSurface(f64 _width, f64 _height) {
+		self.ensureOpen();
+	}
+
+	/// The views of Android have the density of its display.
+	public void setBackingScale(f64 _scale) {
+		self.ensureOpen();
+	}
+
+	// The views of the nodes.
+
+	/// The node that `view` shows, or none.
+	private Handle<View> nodeOf(AndroidView? view) {
+		i64 slot = view != null ? i64(View_getId(view)) - 1 : -1;
+		return slot >= 0 && slot < self.peers.slotCount ? self.peers.handleAt(slot) : Handle();
+	}
+
+	public void createNativeNode(Handle<View> handle, ControlKind kind) {
+		self.ensureOpen();
+		// A view that is still in the slot belongs to a node that ended.
+		Handle<View> before = self.peers.handleAt(handle.slot);
+		if (!before.isNone) {
+			self.destroyNativeNode(before);
+		}
+		AndroidView view = kind == ControlKind.Window ? self.window.root : makeControl(kind, self.look.context);
+		View_setId(view, i32(handle.slot + 1));
+		ScrollPeer? scroll = kind == ControlKind.Viewport ? ScrollPeer(self.look.context, view, self.look.density) : null;
+		AndroidEvents? events = self.events;
+		if (events != null) {
+			events.listen(view, kind);
+			if (scroll != null) {
+				View_setOnTouchListener(scroll.document, events.touches);
+			}
+		}
+		self.places[handle] = NodePlace(Handle(), null);
+		self.peers[handle] = NodePeer(kind, view, scroll != null ? scroll.document : view, scroll);
+		self.windowNode = kind == ControlKind.Window ? handle : self.windowNode;
+	}
+
+	public void destroyNativeNode(Handle<View> handle) {
+		self.ensureOpen();
+		NodePeer? peer = self.peers.remove(handle);
+		NodePlace? place = self.places.remove(handle);
+		self.measurer.forget(handle);
+		self.windowNode = self.windowNode == handle ? Handle() : self.windowNode;
+		self.focusShown = self.focusShown == handle ? Handle() : self.focusShown;
+		self.slider = self.slider == handle ? Handle() : self.slider;
+		if (place != null) {
+			self.leaveScroll(place.parent, handle);
+		}
+		if (peer != null) {
+			endPeer(peer);
+		}
+	}
+
+	/// Lets go of all views, whose activity is gone.
+	private void leaveViews() {
+		for peer in self.peers.slots {
+			if (peer != null) {
+				endPeer(peer);
+			}
+		}
+		self.peers.clear();
+		self.places.clear();
+		self.focusShown = Handle();
+		self.slider = Handle();
+	}
+
+	private void leaveScroll(Handle<View> parent, Handle<View> child) {
+		ScrollPeer? scroll = self.peers[parent].scroll;
+		if (scroll == null) {
+			return;
+		}
+		for (i64 i = 0; i < scroll.children.length; i += 1) {
+			if (scroll.children[i] == child) {
+				scroll.children.removeAt(i);
+				return;
+			}
+		}
+	}
+
+	public void attachChild(Handle<View> parent, Handle<View> child) {
+		self.ensureOpen();
+		NodePeer? above = self.peers[parent];
+		NodePeer? peer = self.peers[child];
+		if (above == null || peer == null) {
+			return;
+		}
+		self.places[child] = NodePlace(parent, self.rectOf(child));
+		above.scroll.children?.push(child);
+		ViewGroup_addView_2(above.inside, peer.view, FrameLayout_LayoutParams_new(0, 0, AT_TOP_LEFT));
+	}
+
+	public void detachChild(Handle<View> parent, Handle<View> child) {
+		self.ensureOpen();
+		NodePeer? above = self.peers[parent];
+		NodePeer? peer = self.peers[child];
+		self.places[child] = NodePlace(Handle(), self.rectOf(child));
+		self.leaveScroll(parent, child);
+		if (above != null && peer != null) {
+			ViewGroup_removeView(above.inside, peer.view);
+		}
+	}
+
+	/// The next node of this `kind` around `handle`, or none.
+	private Handle<View> around(Handle<View> handle, ControlKind kind) {
+		Handle<View> node = handle;
+		while (!node.isNone) {
+			NodePeer? peer = self.peers[node];
+			if (peer != null && peer.kind == kind) {
+				return node;
+			}
+			NodePlace? place = self.places[node];
+			node = place != null ? place.parent : Handle();
+		}
+		return node;
+	}
+
+	private ButtonPlace buttonPlaceOf(Handle<View> handle) {
+		if (!self.around(handle, ControlKind.Row).isNone) {
+			return ButtonPlace.InRow;
+		}
+		return self.around(handle, ControlKind.Toolbar).isNone ? ButtonPlace.Alone : ButtonPlace.InBar;
+	}
+
+	/// How large the view of the control `handle` likes to be.
+	private Size sizeOf(Handle<View> handle) {
+		NodePeer? peer = self.peers[handle];
+		return peer == null ? Size(FINGER, FINGER) : sizeOfView(peer.kind, peer.view, !self.around(handle, ControlKind.Row).isNone, self.look.density);
+	}
+
+	public void updateProps(ViewTree tree, Handle<View> handle, u64 dirtyMask) {
+		self.ensureOpen();
+		NodePeer? peer = self.peers[handle];
+		if (peer == null) {
+			return;
+		}
+		ButtonPlace place = peer.kind == ControlKind.Button ? self.buttonPlaceOf(handle) : ButtonPlace.Alone;
+		self.isShowing = true;
+		try {
+			showProps(tree, handle, peer.kind, peer.view, self.look, place, self.slider == handle, dirtyMask);
+		} finally {
+			self.isShowing = false;
+		}
+		if (peer.kind == ControlKind.Label && (dirtyMask & TEXT_BITS) != 0) {
+			self.measurer.forget(handle);
+		}
+		if ((dirtyMask & PROP_BIT_FOCUSED) != 0) {
+			self.showFocus(handle, peer, tree.isFocused(handle));
+		}
+		ScrollPeer? scroll = peer.scroll;
+		AndroidEvents? events = self.events;
+		if (scroll != null && events != null && (dirtyMask & PROP_BIT_LAYOUT) != 0) {
+			ViewportMode mode = tree.viewportModeOf(handle);
+			bool isBoth = mode == ViewportMode.PanZoom2D;
+			scroll.setDirections(self.look.context, isBoth || mode == ViewportMode.ScrollY, isBoth || mode == ViewportMode.ScrollX, events);
+			f64 zoom = tree.viewportZoomOf(handle);
+			Size content = Size(tree.viewportContentWidthOf(handle) * zoom, tree.viewportContentHeightOf(handle) * zoom);
+			self.showContent(handle, scroll, content, Point(tree.viewportScrollXOf(handle) * zoom, tree.viewportScrollYOf(handle) * zoom));
+		}
+	}
+
+	public void setMenu(Handle<View> _handle, @ui Function<Vector<Command>(Point?)>? _shown, Commands _commands) {
+		self.ensureOpen();
+	}
+
+	// Where they are.
+
+	/// Where `handle` is in the window, or null if it isn't arranged yet.
+	private Rect? rectOf(Handle<View> handle) {
+		NodePlace? place = self.places[handle];
+		return place == null ? null : place.rect;
+	}
+
+	/// The point of the window at which the coordinates of the views in `parent` begin.
+	private Point originIn(Handle<View> parent) {
+		Rect rect = self.rectOf(parent) || Rect();
+		ScrollPeer? scroll = self.peers[parent].scroll;
+		return scroll == null ? Point(rect.x, rect.y) : Point(rect.x - (scroll.across.shown - scroll.across.start), rect.y - (scroll.down.shown - scroll.down.start));
+	}
+
+	/// Puts the view of `handle` at `rect` of the window, in the view of `parent`. Android isn't told what it knows. A view that only
+	/// moves isn't laid out again.
+	private void placeView(Handle<View> handle, NodePeer peer, Handle<View> parent, Rect rect) {
+		Point origin = self.originIn(parent);
+		f64 density = self.look.density;
+		f64 left = Math.round((rect.x - origin.x) * density);
+		f64 top = Math.round((rect.y - origin.y) * density);
+		Rect frame = Rect(left, top, Math.round((rect.right - origin.x) * density) - left, Math.round((rect.bottom - origin.y) * density) - top);
+		Rect? before = self.places[handle].frame;
+		self.places[handle] = NodePlace(parent, rect, frame);
+		// Android gives the window's own view its place.
+		if (peer.kind == ControlKind.Window) {
+			return;
+		}
+		if (before == null || before.width != frame.width || before.height != frame.height) {
+			View_setLayoutParams(peer.view, FrameLayout_LayoutParams_new(i32(frame.width), i32(frame.height), AT_TOP_LEFT));
+		}
+		if (before == null || before.x != frame.x) {
+			View_setX(peer.view, f32(frame.x));
+		}
+		if (before == null || before.y != frame.y) {
+			View_setY(peer.view, f32(frame.y));
+		}
+	}
+
+	public void beginBatchArrange() {
+		self.ensureOpen();
+		self.batches += 1;
+	}
+
+	public void arrangeNode(Handle<View> handle, f64 x, f64 y, f64 width, f64 height) {
+		self.ensureOpen();
+		if (!Math.isFinite(x) || !Math.isFinite(y) || !Math.isFinite(width) || !Math.isFinite(height) || width < 0.0 || height < 0.0) {
+			throw InvalidArgumentError(f"a view can't be {width} by {height} points at {x}, {y}");
+		}
+		NodePeer? peer = self.peers[handle];
+		NodePlace? known = self.places[handle];
+		if (peer == null || known == null) {
+			return;
+		}
+		self.placeView(handle, peer, known.parent, Rect(x, y, width, height));
+		ScrollPeer? scroll = peer.scroll;
+		if (scroll != null) {
+			self.showContent(handle, scroll, Size(scroll.across.content, scroll.down.content), Point(scroll.across.shown, scroll.down.shown));
+		}
+	}
+
+	public void endBatchArrange() {
+		self.ensureOpen();
+		self.batches = Math.max(0, self.batches - 1);
+	}
+
+	// Scrolling.
+
+	/// Shows a content of the size `content` from `at` on in the scroll view `handle`, all in points. When Android has scrolled there
+	/// itself, it isn't told, so it goes on with the momentum of the finger.
+	private void showContent(Handle<View> handle, ScrollPeer scroll, Size content, Point at) {
+		Rect seen = self.rectOf(handle) || Rect();
+		bool isWider = scroll.across.resize(content.width, Math.max(1.0, seen.width));
+		bool isLonger = scroll.down.resize(content.height, Math.max(1.0, seen.height));
+		if (isWider || isLonger) {
+			scroll.sizeDocument();
+		} else if (Math.abs(at.x - scroll.across.shown) < SAME_PLACE && Math.abs(at.y - scroll.down.shown) < SAME_PLACE) {
+			return;
+		}
+		f64 beforeX = scroll.across.document;
+		f64 beforeY = scroll.down.document;
+		f64 toX = scroll.across.show(at.x);
+		f64 toY = scroll.down.show(at.y);
+		if (toX != beforeX || toY != beforeY) {
+			self.moveContent(handle, scroll);
+		}
+	}
+
+	/// Scrolls to where the axes say, and keeps what is in the scroll view at its place in the window.
+	private void moveContent(Handle<View> node, ScrollPeer scroll) {
+		self.isShowing = true;
+		try {
+			scroll.scroll();
+		} finally {
+			self.isShowing = false;
+		}
+		for child in scroll.children {
+			NodePeer? shown = self.peers[child];
+			Rect? rect = self.rectOf(child);
+			if (shown != null && rect != null) {
+				self.placeView(child, shown, node, rect);
+			}
+		}
+	}
+
+	/// Scrolls the documents to their places that were too short for it before Android had laid them out.
+	private void settleScrolls() {
+		for peer in self.peers.slots {
+			ScrollPeer? scroll = peer.scroll;
+			if (scroll != null && scroll.isWaiting) {
+				self.isShowing = true;
+				try {
+					scroll.scroll(true);
+				} finally {
+					self.isShowing = false;
+				}
+			}
+		}
+	}
+
+	/// Follows a scroll of Android at once, so that the rows that come into view are in the same picture as the new place.
+	@noThrow void takeScroll(AndroidView? view) {
+		UISession? session = self.live;
+		if (session == null || self.isShowing) {
+			return;
+		}
+		try {
+			Handle<View> node = self.nodeOf(view);
+			ScrollPeer? scroll = self.peers[node].scroll;
+			if (scroll == null || scroll.isWaiting || !session.host.tree.isValid(node)) {
+				return;
+			}
+			Point now = scroll.place;
+			f64 fromX = scroll.across.shown;
+			f64 fromY = scroll.down.shown;
+			f64 toX = scroll.across.follow(now.x);
+			f64 toY = scroll.down.follow(now.y);
+			if (scroll.across.document != now.x || scroll.down.document != now.y) {
+				self.moveContent(node, scroll);
+			}
+			if (toX == fromX && toY == fromY) {
+				return;
+			}
+			ViewTree tree = session.host.tree;
+			f64 zoom = tree.viewportZoomOf(node);
+			tree.setViewportCamera(node, toX / zoom, toY / zoom, zoom);
+			session.host.dispatchScroll(node, toX - fromX, toY - fromY);
+			if (self.batches == 0) {
+				session.sync();
+			}
+		} catch (IError error) {
+			session.report(error);
+		}
+	}
+
+	// What a person does.
+
+	/// Takes a touch that no control has taken. It returns true, so that Android sends the rest of it here as well.
+	@noThrow bool touch(AndroidView? view, MotionEvent? event) {
+		UISession? session = self.live;
+		if (session == null || view == null || event == null) {
+			return false;
+		}
+		try {
+			Handle<View> node = self.nodeOf(view);
+			self.input.touch(session, view, event, node == self.windowNode ? Point() : self.originIn(node), self.look.density);
+		} catch (IError error) {
+			session.report(error);
+		}
+		return true;
+	}
+
+	@noThrow bool pressKey(KeyEvent event) {
+		UISession? session = self.live;
+		if (session == null) {
+			return false;
+		}
+		try {
+			KeyChord? pressed = KeyEvent_getAction(event) == TOUCH_DOWN ? chordOf(event) : null;
+			if (pressed == null) {
+				return false;
+			}
+			self.stopSlider(session);
+			return session.pressKey(pressed);
+		} catch (IError error) {
+			session.report(error);
+			return false;
+		}
+	}
+
+	/// Tells the session what a person has done with the button, the switch or the slider `view`.
+	@noThrow void use(AndroidView? view) {
+		UISession? session = self.live;
+		if (session == null || view == null || self.isShowing) {
+			return;
+		}
+		try {
+			ControlHost host = session.host;
+			Handle<View> handle = self.nodeOf(view);
+			NodePeer? peer = self.peers[handle];
+			if (peer == null || !host.tree.isValid(handle)) {
+				return;
+			}
+			if (self.slider != handle) {
+				self.stopSlider(session);
+			}
+			switch (peer.kind) {
+				case ControlKind.Button:
+					host.dispatchClick(handle);
+				case ControlKind.Switch:
+					if (CompoundButton_isChecked(view) != host.tree.isChecked(handle)) {
+						host.dispatchToggle(handle);
+					}
+				case ControlKind.Slider:
+					self.slider = handle;
+					self.hasSliderMoved = true;
+					host.dispatchSlider(handle, valueIn(host.tree, handle, view), false);
+					self.askForFrame();
+				default:
+					return;
+			}
+		} catch (IError error) {
+			session.report(error);
+		}
+	}
+
+	/// Selects the option `index` of a picker or of a segmented control.
+	@noThrow void choose(AndroidView? view, i64 index) {
+		UISession? session = self.live;
+		if (session == null || self.isShowing) {
+			return;
+		}
+		try {
+			Handle<View> handle = self.nodeOf(view);
+			if (session.host.tree.isValid(handle) && index >= 0 && index != session.host.tree.selectedIndexOf(handle)) {
+				self.stopSlider(session);
+				session.host.dispatchSelect(handle, index);
+			}
+		} catch (IError error) {
+			session.report(error);
+		}
+	}
+
+	/// Notes that a finger has come to the slider `view` or has left it.
+	@noThrow void holdSlider(AndroidView? view, bool isHeld) {
+		UISession? session = self.live;
+		if (session == null) {
+			return;
+		}
+		try {
+			Handle<View> handle = self.nodeOf(view);
+			if (self.slider != handle) {
+				self.stopSlider(session);
+			}
+			self.isSliderHeld = isHeld;
+			self.askForFrame();
+		} catch (IError error) {
+			session.report(error);
+		}
+	}
+
+	/// Ends the drag of the slider in the first frame in which it hasn't moved and no finger is on it. TalkBack and the keys move it
+	/// without a finger.
+	private void restSlider(UISession session) {
+		if (self.slider.isNone) {
+			return;
+		}
+		if (self.hasSliderMoved) {
+			self.hasSliderMoved = false;
+			self.askForFrame();
+		} else if (!self.isSliderHeld) {
+			self.stopSlider(session);
+		}
+	}
+
+	/// Ends the drag of a slider where it is now, because it rests or a person goes on with something else.
+	private void stopSlider(UISession session) {
+		if (!self.slider.isNone) {
+			self.slider = Handle();
+			session.host.commitSlider();
+		}
+	}
+
+	// Typing.
+
+	/// Gives the host what a person has typed. Android doesn't say into which field, and an app that fills in passwords writes into
+	/// fields without the focus.
+	@noThrow void takeTyping() {
+		UISession? session = self.live;
+		if (session == null || self.isShowing) {
+			return;
+		}
+		try {
+			if (!self.focusShown.isNone && self.takeText(session.host, self.focusShown)) {
+				return;
+			}
+			for (i64 slot = 0; slot < self.peers.slotCount; slot += 1) {
+				Handle<View> node = self.peers.handleAt(slot);
+				NodePeer? peer = self.peers[node];
+				if (peer != null && isTextControl(peer.kind) && self.takeText(session.host, node)) {
+					return;
+				}
+			}
+		} catch (IError error) {
+			session.report(error);
+		}
+	}
+
+	/// Gives the host the text of the field `handle`. Returns whether it had another one. Android's keyboards compose every word, so what is
+	/// composed counts as typed.
+	private bool takeText(ControlHost host, Handle<View> handle) {
+		NodePeer? peer = self.peers[handle];
+		if (peer == null || !host.tree.isValid(handle)) {
+			return false;
+		}
+		string text = textOf(TextView_getText(peer.view));
+		return text != host.tree.textOf(handle) && host.dispatchSetText(handle, text);
+	}
+
+	/// Does what Return is for in the field `view`, and puts the keyboard away if the field still has it.
+	@noThrow void endTyping(AndroidView? view) {
+		UISession? session = self.live;
+		if (session == null) {
+			return;
+		}
+		try {
+			Handle<View> handle = self.nodeOf(view);
+			self.stopSlider(session);
+			session.pressKey(KeyChord(KeyName.of("return")));
+			if (!session.isClosed && session.host.focusedHandle == handle) {
+				session.host.setFocus(Handle());
+			}
+		} catch (IError error) {
+			session.report(error);
+		}
+	}
+
+	/// Follows the focus of Android, which has come to the field `view` or has left it.
+	@noThrow void followFocus(AndroidView? view, bool isHere) {
+		UISession? session = self.live;
+		if (session == null) {
+			return;
+		}
+		try {
+			ControlHost host = session.host;
+			Handle<View> handle = self.nodeOf(view);
+			if (!host.tree.isValid(handle)) {
+				return;
+			}
+			if (isHere) {
+				if (self.focusShown != handle) {
+					self.focusShown = handle;
+					host.setFocus(handle);
+				}
+				return;
+			}
+			self.takeText(host, handle);
+			if (host.editedNode == handle) {
+				host.endTextEditing();
+			}
+			if (self.focusShown == handle) {
+				self.focusShown = Handle();
+				host.setFocus(Handle());
+			}
+		} catch (IError error) {
+			session.report(error);
+		}
+	}
+
+	/// Brings the keyboard to a field that has got the focus, and puts it away when the field has lost it.
+	private void showFocus(Handle<View> handle, NodePeer peer, bool isFocused) {
+		if (!isTextControl(peer.kind) || isFocused == (self.focusShown == handle)) {
+			return;
+		}
+		self.focusShown = isFocused ? handle : Handle();
+		if (isFocused) {
+			View_requestFocus(peer.view);
+		} else {
+			View_requestFocus(self.window.root);
+		}
+		self.window.showKeyboard(isFocused ? peer.view : null);
+	}
+
+	/// What TalkBack says for the view of `handle`, or null when it has nothing to say.
+	public string? nativeAccessibilityLabelOf(Handle<View> handle) {
+		NodePeer? peer = self.peers[handle];
+		return peer != null ? textOf(View_getContentDescription(peer.view)) : null;
+	}
+
+	/// Ends the window, whose activity is gone for good.
+	@closes @noThrow public void close() {
+		if (self.isClosed) {
+			return;
+		}
+		self.isClosed = true;
+		self.session = null;
+		self.frames?.close();
+		self.frames = null;
+		try {
+			self.leaveViews();
+		} catch (IError ignored) {}
+		self.events?.close();
+		self.events = null;
+		self.window.close();
+	}
+
+	~AndroidBackend() {
+		self.close();
+	}
+}
+
+/// Takes the view of `peer` out of its parent. Its id is no node's any more, so what it still tells reaches nobody.
+void endPeer(NodePeer peer) {
+	peer.scroll?.end();
+	if (peer.kind == ControlKind.Window) {
+		return;
+	}
+	View_setId(peer.view, NO_ID);
+	AndroidView? above = View_getParent(peer.view);
+	if (above != null) {
+		ViewGroup_removeView(above, peer.view);
+	}
+}

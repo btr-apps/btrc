@@ -1,0 +1,169 @@
+//! AndroidPeers: what `AndroidBackend` keeps for each node.
+
+import Library.Core.Collections.Handle;
+import Library.Geometry.{Point, Rect};
+import Library.Interop.Android.RawAndroidApp;
+import Library.UI.Android.RawAndroid;
+import Library.UI.Backends.{AndroidEvents, AndroidWindow};
+import Library.UI.ControlCatalog;
+import Library.UI.View.View;
+import Library.UI.Virtual.ScrollAxis;
+
+/// How long the content of a scroll view is at most, in pixels. The graphics of Android place what is in it with 32-bit floats, which
+/// are exact to a pixel up to here.
+const f64 LONGEST_CONTENT = 16000000.0;
+/// `ViewGroup.LayoutParams.WRAP_CONTENT`.
+const i32 AS_LARGE_AS_CONTENT = -2;
+/// `View.OVER_SCROLL_IF_CONTENT_SCROLLS`.
+const i32 PULLS_IF_IT_SCROLLS = 1;
+
+/// The scroll views of a viewport. One view of Android scrolls in one direction, so a viewport has none, one, or one in the other.
+class ScrollPeer {
+	/// The nodes in it, which stay where they are in the content while it scrolls.
+	Vector<Handle<View>> children = [];
+	/// How the document, which has a limit, shows the content in both directions.
+	const ScrollAxis across;
+	const ScrollAxis down;
+	private const f64 density;
+	private const AndroidView frame;
+	/// The view that has the children.
+	const AndroidView document;
+	private AndroidView? sideways = null;
+	private AndroidView? downwards = null;
+	/// Whether Android has to lay the document out before it can be scrolled to its place.
+	bool isWaiting { get; private set; } = false;
+
+	ScrollPeer(Context context, AndroidView frame, f64 density) {
+		self.density = density;
+		self.frame = frame;
+		self.across = ScrollAxis(LONGEST_CONTENT / density);
+		self.down = ScrollAxis(LONGEST_CONTENT / density);
+		AndroidView document = FrameLayout_new(context);
+		self.document = document;
+		View_setId(document, View_getId(frame));
+		ViewGroup_addView_2(frame, document, FrameLayout_LayoutParams_new(AS_LARGE_AS_PARENT, AS_LARGE_AS_PARENT, AT_TOP_LEFT));
+	}
+
+	/// Lets a person scroll the content down, or across, or both.
+	void setDirections(Context context, bool isDown, bool isAcross, AndroidEvents events) {
+		if (isDown == (self.downwards != null) && isAcross == (self.sideways != null)) {
+			return;
+		}
+		AndroidView? downwards = self.downwards;
+		AndroidView? sideways = self.sideways;
+		if (downwards != null) {
+			View_setOnScrollChangeListener(downwards, null);
+			ViewGroup_removeAllViews(downwards);
+		}
+		if (sideways != null) {
+			View_setOnScrollChangeListener(sideways, null);
+			ViewGroup_removeAllViews(sideways);
+		}
+		ViewGroup_removeAllViews(self.frame);
+		self.downwards = isDown ? self.makeScroller(ScrollView_new(context), events) : null;
+		self.sideways = isAcross ? self.makeScroller(HorizontalScrollView_new(context), events) : null;
+		AndroidView outer = self.frame;
+		downwards = self.downwards;
+		sideways = self.sideways;
+		if (downwards != null) {
+			ScrollView_setFillViewport(downwards, true);
+			ViewGroup_addView_2(outer, downwards, FrameLayout_LayoutParams_new(AS_LARGE_AS_PARENT, AS_LARGE_AS_PARENT, AT_TOP_LEFT));
+			outer = downwards;
+		}
+		i32 height = isDown ? AS_LARGE_AS_CONTENT : AS_LARGE_AS_PARENT;
+		if (sideways != null) {
+			HorizontalScrollView_setFillViewport(sideways, true);
+			ViewGroup_addView_2(outer, sideways, FrameLayout_LayoutParams_new(AS_LARGE_AS_PARENT, height, AT_TOP_LEFT));
+			outer = sideways;
+		}
+		ViewGroup_addView_2(outer, self.document, FrameLayout_LayoutParams_new(isAcross ? AS_LARGE_AS_CONTENT : AS_LARGE_AS_PARENT, height, AT_TOP_LEFT));
+	}
+
+	private AndroidView makeScroller(AndroidView scroller, AndroidEvents events) {
+		View_setId(scroller, View_getId(self.frame));
+		View_setFocusable(scroller, false);
+		View_setOverScrollMode(scroller, PULLS_IF_IT_SCROLLS);
+		View_setOnScrollChangeListener(scroller, events.scrolls);
+		return scroller;
+	}
+
+	private i32 pixels(f64 points) {
+		return i32(Math.round(points * self.density));
+	}
+
+	/// Gives the document the size that the axes say.
+	void sizeDocument() {
+		View_setMinimumWidth(self.document, self.pixels(self.across.length));
+		View_setMinimumHeight(self.document, self.pixels(self.down.length));
+	}
+
+	/// Where Android shows the document, in points.
+	Point place {
+		get {
+			AndroidView? sideways = self.sideways;
+			AndroidView? downwards = self.downwards;
+			return Point(sideways != null ? f64(View_getScrollX(sideways)) / self.density : 0.0, downwards != null ? f64(View_getScrollY(downwards)) / self.density : 0.0);
+		}
+	}
+
+	/// Scrolls to where the axes say. A document that Android hasn't laid out yet is too short for that, so then it's done after that.
+	void scroll(bool isLaidOut = false) {
+		AndroidView? sideways = self.sideways;
+		AndroidView? downwards = self.downwards;
+		bool isThere = true;
+		if (sideways != null) {
+			i32 to = self.pixels(self.across.document);
+			View_scrollTo(sideways, to, 0);
+			isThere = View_getScrollX(sideways) == to;
+		}
+		if (downwards != null) {
+			i32 to = self.pixels(self.down.document);
+			View_scrollTo(downwards, 0, to);
+			isThere = isThere && View_getScrollY(downwards) == to;
+		}
+		self.isWaiting = !isThere && !isLaidOut;
+	}
+
+	/// Android tells nobody of a scroll in a view that is gone.
+	void end() {
+		AndroidView? sideways = self.sideways;
+		AndroidView? downwards = self.downwards;
+		if (sideways != null) {
+			View_setOnScrollChangeListener(sideways, null);
+		}
+		if (downwards != null) {
+			View_setOnScrollChangeListener(downwards, null);
+		}
+	}
+}
+
+/// What the backend keeps for a node as long as it exists.
+struct NodePeer {
+	const ControlKind kind;
+	const AndroidView view;
+	/// The view that its children are in.
+	const AndroidView inside;
+	const ScrollPeer? scroll;
+
+	@noThrow NodePeer(ControlKind kind, AndroidView view, AndroidView inside, ScrollPeer? scroll) {
+		self.kind = kind;
+		self.view = view;
+		self.inside = inside;
+		self.scroll = scroll;
+	}
+}
+
+/// Where a node is. Each arrange writes it, so it is apart from `NodePeer`, whose objects are counted with every copy.
+struct NodePlace {
+	const Handle<View> parent;
+	/// In the window, or null until it is arranged.
+	const Rect? rect;
+	/// Where its view is in the view around it, in whole pixels. A row that scrolls with its list keeps it.
+	const Rect? frame;
+
+	@noThrow NodePlace(Handle<View> parent, Rect? rect, Rect? frame = null) {
+		self.parent = parent;
+		self.rect = rect;
+		self.frame = frame;
+	}
+}

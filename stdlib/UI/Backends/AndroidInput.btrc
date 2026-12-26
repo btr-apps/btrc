@@ -1,0 +1,133 @@
+//! AndroidInput: what fingers, a stylus and a mouse do in a window of Android, as events for its `UISession`.
+//!
+//! Android's own controls and scroll views work by themselves, and the backend hears from them what has changed. The session gets
+//! what they don't take: Android offers a touch first to the innermost view, and then to the document of a scroll view and to the
+//! view of the window, which take it for the session.
+
+import Library.Core.Collections.Handle;
+import Library.Geometry.Point;
+import Library.UI.Android.RawAndroid;
+import Library.UI.Backends.{AndroidControls, AndroidKeyNames};
+import Library.UI.ControlCatalog;
+import Library.UI.Input.HeldKeys;
+import Library.UI.Inspection;
+import Library.UI.Tree.{ControlHost, Session};
+import Library.UI.View.View;
+
+/// `MotionEvent.ACTION_...`.
+const i32 TOUCH_DOWN = 0;
+const i32 TOUCH_UP = 1;
+const i32 TOUCH_MOVE = 2;
+const i32 TOUCH_CANCEL = 3;
+const i32 TOUCH_SECOND_DOWN = 5;
+const i32 TOUCH_SECOND_UP = 6;
+/// A finger that moves farther than this doesn't tap.
+const f64 TAP_ROOM = 8.0;
+const i64 NANOS_IN_A_MILLISECOND = 1000000;
+
+/// What a finger does that is on the window.
+enum FingerPhase : u8 {
+	/// None is there, or a scroll view has it.
+	Away = 0,
+	/// It may become a tap, or scroll.
+	Rests = 1,
+	/// The session has the press.
+	Presses = 2,
+	/// Two fingers zoom.
+	Pinches = 3,
+}
+
+/// The view from `target` outwards that takes a drag, as far as its window, or none. `UISession` looks in the same way.
+Handle<View> dragTakerAt(ControlHost host, Handle<View> target) {
+	Handle<View> node = target;
+	while (host.tree.isValid(node)) {
+		if (host.handlers[node].drag != null) {
+			return node;
+		}
+		ControlKind kind = host.tree.kindOf(node);
+		bool isLast = kind == ControlKind.Window || kind == ControlKind.Popover || kind == ControlKind.Dialog || isUsedControl(kind);
+		node = isLast ? Handle() : host.tree.parentOf(node);
+	}
+	return Handle();
+}
+
+class AndroidInput {
+	private FingerPhase phase = FingerPhase.Away;
+	private Point start = Point();
+	/// How far apart two fingers were last, in pixels.
+	private f64 span = 0.0;
+
+	AndroidInput() {}
+
+	/// Takes a touch on `view`, whose coordinates begin at `origin` in the window, in points.
+	void touch(UISession session, AndroidView view, MotionEvent event, Point origin, f64 density) {
+		i32 action = MotionEvent_getActionMasked(event);
+		Point at = Point(origin.x + f64(MotionEvent_getX(event, 0)) / density, origin.y + f64(MotionEvent_getY(event, 0)) / density);
+		HeldKeys held = heldIn(MotionEvent_getMetaState(event));
+		i64 time = MotionEvent_getEventTime(event) * NANOS_IN_A_MILLISECOND;
+		if (action == TOUCH_DOWN) {
+			self.start = at;
+			self.phase = FingerPhase.Rests;
+			if (!dragTakerAt(session.host, session.host.hitTest(at.x, at.y)).isNone && session.dispatchEvent(UISyntheticEvent.PointerDown(at.x, at.y, time, held))) {
+				self.phase = FingerPhase.Presses;
+				keepTouch(view);
+			}
+		} else if (action == TOUCH_SECOND_DOWN) {
+			if (self.phase == FingerPhase.Presses) {
+				session.dispatchEvent(UISyntheticEvent.PointerCancel(time));
+			}
+			if (MotionEvent_getPointerCount(event) == 2) {
+				self.phase = FingerPhase.Pinches;
+				self.span = spanOf(event);
+				keepTouch(view);
+			}
+		} else if (action == TOUCH_SECOND_UP) {
+			// The finger that is left does nothing more.
+			self.phase = FingerPhase.Away;
+		} else if (action == TOUCH_MOVE && self.phase == FingerPhase.Pinches) {
+			f64 span = MotionEvent_getPointerCount(event) == 2 ? spanOf(event) : 0.0;
+			if (span > 0.0 && self.span > 0.0) {
+				Point other = Point(origin.x + f64(MotionEvent_getX(event, 1)) / density, origin.y + f64(MotionEvent_getY(event, 1)) / density);
+				session.dispatchEvent(UISyntheticEvent.Pinch((at.x + other.x) * 0.5, (at.y + other.y) * 0.5, span / self.span));
+			}
+			self.span = span;
+		} else if (action == TOUCH_MOVE && self.phase == FingerPhase.Presses) {
+			session.dispatchEvent(UISyntheticEvent.PointerMove(at.x, at.y, time, held));
+		} else if (action == TOUCH_MOVE && at.distanceTo(self.start) > TAP_ROOM) {
+			self.phase = FingerPhase.Away;
+		} else if (action == TOUCH_UP || action == TOUCH_CANCEL) {
+			FingerPhase last = self.phase;
+			self.phase = FingerPhase.Away;
+			if (last == FingerPhase.Presses) {
+				session.dispatchEvent(action == TOUCH_UP ? UISyntheticEvent.PointerUp(at.x, at.y, time, held) : UISyntheticEvent.PointerCancel(time));
+			} else if (last == FingerPhase.Rests && action == TOUCH_UP) {
+				// A finger that only rests may begin to scroll, so a tap is told when it has ended.
+				session.dispatchEvent(UISyntheticEvent.PointerDown(at.x, at.y, time, held));
+				session.dispatchEvent(UISyntheticEvent.PointerUp(at.x, at.y, time, held));
+			}
+		}
+	}
+
+	/// Lets go of a finger that is still on a view that goes away.
+	void cancel(UISession session) {
+		if (self.phase == FingerPhase.Presses) {
+			session.dispatchEvent(UISyntheticEvent.PointerCancel(0));
+		}
+		self.phase = FingerPhase.Away;
+	}
+}
+
+/// Keeps the scroll views around `view` from taking the touch that is on it.
+void keepTouch(AndroidView view) {
+	AndroidView? around = View_getParent(view);
+	if (around != null) {
+		ViewParent_requestDisallowInterceptTouchEvent(around, true);
+	}
+}
+
+/// How far the first two fingers are apart, in pixels.
+f64 spanOf(MotionEvent event) {
+	f64 across = f64(MotionEvent_getX(event, 1) - MotionEvent_getX(event, 0));
+	f64 down = f64(MotionEvent_getY(event, 1) - MotionEvent_getY(event, 0));
+	return Math.sqrt(across * across + down * down);
+}

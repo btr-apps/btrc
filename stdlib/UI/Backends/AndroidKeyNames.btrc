@@ -1,0 +1,70 @@
+//! AndroidKeyNames: how Android tells of the keys of a keyboard, and how a `KeyChord` does.
+
+import Library.UI.Android.RawAndroid;
+import Library.UI.Input.{HeldKeys, Keymap};
+
+/// `KeyEvent.META_..._ON`.
+const i32 META_SHIFT = 0x1;
+const i32 META_ALT = 0x2;
+const i32 META_CTRL = 0x1000;
+const i32 META_META = 0x10000;
+/// `KeyEvent.KEYCODE_...`.
+const i32 KEY_BACK = 4;
+const i32 KEY_F1 = 131;
+const i32 KEY_F12 = 142;
+
+/// The modifier keys in the meta state `state`.
+HeldKeys heldIn(i32 state) {
+	return HeldKeys((state & META_SHIFT) != 0, (state & META_CTRL) != 0, (state & META_ALT) != 0, (state & META_META) != 0);
+}
+
+/// The name of the key `code`, or "" for one that types what it writes.
+string nameOfKey(i32 code) {
+	switch (code) {
+		case 4, 111:
+			return "escape";
+		case 19:
+			return "up";
+		case 20:
+			return "down";
+		case 21:
+			return "left";
+		case 22:
+			return "right";
+		case 23, 66:
+			return "return";
+		case 61:
+			return "tab";
+		case 62:
+			return "space";
+		case 67:
+			return "backspace";
+		case 92:
+			return "pageup";
+		case 93:
+			return "pagedown";
+		case 112:
+			return "delete";
+		case 122:
+			return "home";
+		case 123:
+			return "end";
+		case 160:
+			return "enter";
+		default:
+			return code >= KEY_F1 && code <= KEY_F12 ? f"f{code - KEY_F1 + 1}" : "";
+	}
+}
+
+/// The key that was pressed with its modifier keys, or null for one that writes nothing, such as Shift alone.
+KeyChord? chordOf(KeyEvent pressed) {
+	i32 state = KeyEvent_getMetaState(pressed);
+	string name = nameOfKey(KeyEvent_getKeyCode(pressed));
+	// What it writes without its modifier keys. The highest bit says that an accent waits for its letter.
+	i32 written = KeyEvent_getUnicodeChar(pressed, 0);
+	if (name.isEmpty && written <= 0) {
+		return null;
+	}
+	HeldKeys held = heldIn(state);
+	return KeyChord(name.isEmpty ? KeyName.ofCharacter(written) : KeyName.of(name), false, held.ctrl, held.alt, held.shift, held.meta);
+}

@@ -1,0 +1,113 @@
+//! AndroidApplication: an app of Android, with its activity.
+//!
+//! Android has the loop, so `run` returns at once. It makes the activity, ends it when it likes, and makes another one for the same
+//! program. What the app shows stays: only the views are made again.
+
+import Library.Core.Concurrency.MainQueue;
+import Library.Geometry.Rect;
+import Library.Interop.Android.{AndroidApp, RawAndroidApp};
+import Library.UI.Android.RawAndroid;
+import Library.UI.Backends.{AndroidBackend, AndroidFrames, AndroidWindow, UIBackend};
+import Library.UI.Services.{FallbackServices, UIServices};
+import Library.UI.Tree.Session;
+
+/// What a session starts with as the rate of a window that is on no display yet, until `followWindow` tells the real one.
+const f64 RATE_WITHOUT_DISPLAY = 1.0;
+
+class AndroidApplication implements IUIApplication {
+	private Function<void()>? open = null;
+	private Function<void()>? end = null;
+	private AndroidActivity? life = null;
+	private AndroidWake? wake = null;
+	private Activity? activity = null;
+	private AndroidBackend? backend = null;
+	private string title = "";
+
+	public IUIServices services { get; private set; } = FallbackServices();
+
+	AndroidApplication() {}
+
+	public bool isApple { get => false; }
+
+	public void run(Function<void()> open, Function<void()> end) {
+		self.open = open;
+		self.end = end;
+		self.wake = AndroidWake();
+		self.life = AndroidActivity((activity, _state) => {
+			if (activity != null) {
+				self.enter(activity);
+			}
+		}, (_activity) => {
+			quietly(() => {
+				self.backend?.setShown(true);
+			});
+		}, (_activity) => {
+			quietly(() => {
+				self.backend?.setShown(false);
+			});
+		}, (activity) => {
+			quietly(() => {
+				if (activity == null || Activity_isFinishing(activity)) {
+					self.leave();
+				}
+			});
+		}, (_activity, _configuration) => {
+			quietly(() => {
+				self.backend?.followConfiguration();
+			});
+		}, (_activity, _request, _result, _data) => {});
+	}
+
+	/// Takes an activity that Android has made: the first one, or another one after it has ended the last.
+	@noThrow private void enter(Activity activity) {
+		quietly(() => {
+			AndroidApp.enter(activity);
+		});
+		self.activity = activity;
+		try {
+			AndroidBackend? backend = self.backend;
+			Function<void()>? open = self.open;
+			self.open = null;
+			if (open != null) {
+				open();
+			} else if (backend != null) {
+				backend.moveTo(activity, self.title);
+			}
+		} catch (IError error) {
+			// Nobody is there to catch it, and without a window the app shows nothing.
+			sayError(error);
+			quietly(() => {
+				Activity_finish(activity);
+			});
+		}
+	}
+
+	/// Ends the app, whose activity a person has left for good.
+	private void leave() {
+		self.activity = null;
+		self.backend.session?.closeAtOnce();
+		Function<void()>? end = self.end;
+		self.end = null;
+		if (end != null) {
+			end();
+		}
+	}
+
+	public OpenedWindow openWindow(string title, f64 _width, f64 _height) {
+		Activity? activity = self.activity;
+		if (activity == null) {
+			throw StateError("an app of Android has no activity before `UI.run`");
+		}
+		if (self.backend != null) {
+			throw PlatformError("UI.run", kind = ErrorKind.Unsupported, detail = "an app has one window on Android so far");
+		}
+		AndroidBackend backend = AndroidBackend(activity, title);
+		self.backend = backend;
+		self.title = title;
+		return OpenedWindow(backend, backend.size, backend.rate || RATE_WITHOUT_DISPLAY, backend.density, backend.themeMode);
+	}
+}
+
+IUIApplication platformApplication() {
+	return AndroidApplication();
+}

@@ -12,8 +12,6 @@ const i32 UNIT_POINT = 1;
 const i32 UNIT_TEXT = 2;
 /// A size of text by which the person's choice is known. Since Android 14 large texts grow less than small ones.
 const f32 USUAL_TEXT = 14.0;
-/// `Typeface` counts weights in these: 400 is the usual one.
-const Vector<i32> WEIGHTS = [400, 500, 600, 700];
 /// How much of the text's color a hairline has, by Material.
 const u8 HAIRLINE_ALPHA = 0x1F;
 /// How much of the accent color is behind a selected row.
@@ -53,7 +51,7 @@ class AndroidFont {
 		self.style = style;
 		AndroidView sample = makeText(context);
 		self.sample = sample;
-		self.dress(sample);
+		dressText(sample, font, style);
 		Paint? paint = TextView_getPaint(sample);
 		if (paint == null) {
 			throw PlatformError("TextView.getPaint", -1);
@@ -64,12 +62,43 @@ class AndroidFont {
 
 	/// Gives `text` this font. A style has a color too, which the caller sets again.
 	void dress(AndroidView text) {
-		if (self.style != 0) {
-			TextView_setTextAppearance(text, self.style);
-			return;
-		}
-		TextView_setTextSize(text, UNIT_TEXT, f32(self.font.size));
-		TextView_setTypeface(text, Typeface_create(null, WEIGHTS[i64(self.font.weight)], false));
+		dressText(text, self.font, self.style);
+	}
+}
+
+/// How `Typeface` counts `weight`.
+i32 weightOf(FontWeight weight) {
+	switch (weight) {
+		case FontWeight.Regular:
+			return 400;
+		case FontWeight.Medium:
+			return 500;
+		case FontWeight.Semibold:
+			return 600;
+		case FontWeight.Bold:
+			return 700;
+	}
+}
+
+/// Gives `text` the `style` of the theme, or `font` where that is 0.
+void dressText(AndroidView text, TextFont font, i32 style) {
+	if (style != 0) {
+		TextView_setTextAppearance(text, style);
+		return;
+	}
+	TextView_setTextSize(text, UNIT_TEXT, f32(font.size));
+	TextView_setTypeface(text, Typeface_create(null, weightOf(font.weight), false));
+}
+
+/// What `read` finds for the attribute `name` in the theme of `context`.
+T attributeIn<T>(Context context, i32 name, Function<T(TypedArray)> read) {
+	TypedArray values = Context_obtainStyledAttributes(context, intsOf([name]));
+	try {
+		T found = read(values);
+		TypedArray_recycle(values);
+		return found;
+	} finally {
+		values.close();
 	}
 }
 
@@ -106,9 +135,7 @@ class AndroidLook {
 
 	/// The theme that the person has now.
 	static ThemeMode chosenIn(Context context) {
-		TypedArray values = Context_obtainStyledAttributes(ContextThemeWrapper_new(context, Theme_DeviceDefault_DayNight()), intsOf([isLightTheme()]));
-		bool isLight = TypedArray_getBoolean(values, 0, true);
-		TypedArray_recycle(values);
+		bool isLight = attributeIn<bool>(ContextThemeWrapper_new(context, Theme_DeviceDefault_DayNight()), isLightTheme(), (values) => TypedArray_getBoolean(values, 0, true));
 		return isLight ? ThemeMode.Light : ThemeMode.Dark;
 	}
 
@@ -119,25 +146,23 @@ class AndroidLook {
 
 	/// The color that the theme has for the attribute `name`.
 	private Color attribute(i32 name, Ink other) {
-		TypedArray values = Context_obtainStyledAttributes(self.context, intsOf([name]));
-		i32 found = TypedArray_getColor(values, 0, argbOf(themeColor(self.mode, other)));
-		TypedArray_recycle(values);
-		return colorOfARGB(found);
+		i32 missing = argbOf(themeColor(self.mode, other));
+		return colorOfARGB(attributeIn<i32>(self.context, name, (values) => TypedArray_getColor(values, 0, missing)));
 	}
 
 	/// The length that the theme has for the attribute `name`, in points.
 	private f64 length(i32 name, f64 other) {
-		TypedArray values = Context_obtainStyledAttributes(self.context, intsOf([name]));
-		f64 found = f64(TypedArray_getDimension(values, 0, f32(other * self.density))) / self.density;
-		TypedArray_recycle(values);
-		return found;
+		f32 missing = f32(other * self.density);
+		return f64(attributeIn<f32>(self.context, name, (values) => TypedArray_getDimension(values, 0, missing))) / self.density;
 	}
 
 	private i32 resource(i32 name) {
-		TypedArray values = Context_obtainStyledAttributes(self.context, intsOf([name]));
-		i32 found = TypedArray_getResourceId(values, 0, 0);
-		TypedArray_recycle(values);
-		return found;
+		return attributeIn<i32>(self.context, name, (values) => TypedArray_getResourceId(values, 0, 0));
+	}
+
+	/// A picture of the theme for the attribute `name`, such as what a button shows under a finger. Each view needs one of its own.
+	Drawable? drawable(i32 name) {
+		return attributeIn<Drawable?>(self.context, name, (values) => TypedArray_getDrawable(values, 0));
 	}
 
 	Color colorOf(Ink ink) {

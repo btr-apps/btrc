@@ -110,7 +110,7 @@ symbols = [
 Activity = { module = "Library.Interop.Android.RawAndroidApp" }
 Context = { module = "Library.Interop.Android.RawAndroidApp" }
 AndroidView = { types = [
-	"Landroid/view/View;", "Landroid/view/ViewGroup;", "Landroid/widget/FrameLayout;", "Landroid/widget/ScrollView;", "Landroid/widget/HorizontalScrollView;", "Landroid/widget/TextView;", "Landroid/widget/Button;", "Landroid/widget/EditText;",
+	"Landroid/view/View;", "Landroid/view/ViewParent;", "Landroid/view/ViewGroup;", "Landroid/widget/FrameLayout;", "Landroid/widget/ScrollView;", "Landroid/widget/HorizontalScrollView;", "Landroid/widget/TextView;", "Landroid/widget/Button;", "Landroid/widget/EditText;",
 	"Landroid/widget/Switch;", "Landroid/widget/CompoundButton;", "Landroid/widget/SeekBar;", "Landroid/widget/ProgressBar;", "Landroid/widget/Spinner;", "Landroid/widget/AbsSpinner;", "Landroid/widget/AdapterView;", "Landroid/widget/RadioGroup;", "Landroid/widget/RadioButton;", "Landroid/widget/LinearLayout;", "Landroid/widget/ImageView;",
 ] }
 LayoutParams = { types = ["Landroid/view/ViewGroup$LayoutParams;", "Landroid/widget/FrameLayout$LayoutParams;", "Landroid/widget/LinearLayout$LayoutParams;"] }

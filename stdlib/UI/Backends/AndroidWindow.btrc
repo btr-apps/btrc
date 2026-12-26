@@ -13,11 +13,15 @@ const i32 DARK_SYMBOLS = 0x2000 | 0x10;
 const i32 AS_LARGE_AS_PARENT = -1;
 /// `Gravity.TOP | Gravity.LEFT`, also where the language is written from right to left.
 const i32 AT_TOP_LEFT = 0x33;
+/// `View.NO_ID`.
+const i32 NO_ID = -1;
 
 /// What an activity tells of its window. All of it may run the app's code.
 struct AndroidWindowEvents {
 	/// The size of the content, its display or what covers it may be another one.
 	const Function<void()> resized;
+	/// Android has laid the views out.
+	const Function<void()> laidOut;
 }
 
 class AndroidWindow {
@@ -27,12 +31,13 @@ class AndroidWindow {
 	const AndroidView root;
 	private const AndroidLayouts layouts;
 	private const AndroidInsets insets;
+	AndroidWindowEvents? events = null;
 	/// In pixels, or 0 before the first layout.
 	private i64 width = 0;
 	private i64 height = 0;
 	private WindowInsets? covers = null;
 
-	AndroidWindow(Activity activity, string title, AndroidWindowEvents events) {
+	AndroidWindow(Activity activity, string title) {
 		self.activity = activity;
 		SystemWindow? window = Activity_getWindow(activity);
 		if (window == null) {
@@ -52,39 +57,47 @@ class AndroidWindow {
 		View_setFocusableInTouchMode(root, true);
 		View_setDefaultFocusHighlightEnabled(root, false);
 		AndroidLayouts layouts = AndroidLayouts((_view, left, top, right, bottom, _l, _t, _r, _b) => {
-			AndroidWindow? live = @weak(self);
-			if (live != null && live.resize(i64(right - left), i64(bottom - top))) {
-				quietly(events.resized);
-			}
+			@weak(self)?.takeLayout(i64(right - left), i64(bottom - top));
 		});
 		self.layouts = layouts;
 		AndroidInsets insets = AndroidInsets((_view, now) => {
-			AndroidWindow? live = @weak(self);
-			if (live != null) {
-				live.covers = now;
-				quietly(events.resized);
-			}
+			@weak(self)?.takeCovers(now);
 		});
 		self.insets = insets;
 		View_addOnLayoutChangeListener(root, layouts);
 		View_setOnApplyWindowInsetsListener(root, insets);
 	}
 
-	@noThrow private bool resize(i64 width, i64 height) {
+	@noThrow private void takeLayout(i64 width, i64 height) {
 		bool isNew = width != self.width || height != self.height;
 		self.width = width;
 		self.height = height;
-		return isNew;
+		AndroidWindowEvents? events = self.events;
+		if (events != null) {
+			quietly(events.laidOut);
+			if (isNew) {
+				quietly(events.resized);
+			}
+		}
 	}
 
-	void show(ThemeMode theme) {
-		self.setTheme(theme);
+	@noThrow private void takeCovers(WindowInsets? now) {
+		self.covers = now;
+		AndroidWindowEvents? events = self.events;
+		if (events != null) {
+			quietly(events.resized);
+		}
+	}
+
+	void show() {
 		Activity_setContentView(self.activity, self.root);
 		View_requestFocus(self.root);
 	}
 
-	void setTheme(ThemeMode theme) {
-		View_setSystemUiVisibility(self.root, theme == ThemeMode.Light ? BEHIND_BARS | DARK_SYMBOLS : BEHIND_BARS);
+	/// Shows the ground of the window and the symbols of the system in the colors of `look`.
+	void setLook(AndroidLook look) {
+		View_setBackgroundColor(self.root, argbOf(look.colorOf(Ink.Surface)));
+		View_setSystemUiVisibility(self.root, look.mode == ThemeMode.Light ? BEHIND_BARS | DARK_SYMBOLS : BEHIND_BARS);
 	}
 
 	Context context { get => contextOf(self.window); }
@@ -133,8 +146,23 @@ class AndroidWindow {
 		}
 	}
 
+	/// Brings the keyboard for `field`, which has the focus, or puts it away for null.
+	void showKeyboard(AndroidView? field) {
+		SystemService? keyboard = Context_getSystemService(self.context, "input_method");
+		IBinder? token = View_getWindowToken(self.root);
+		if (keyboard == null) {
+			return;
+		}
+		if (field != null) {
+			InputMethodManager_showSoftInput(keyboard, field, 0);
+		} else if (token != null) {
+			InputMethodManager_hideSoftInputFromWindow(keyboard, token, 0);
+		}
+	}
+
 	/// Lets go of the activity, which is gone or going.
 	@closes @noThrow void close() {
+		self.events = null;
 		try {
 			View_removeOnLayoutChangeListener(self.root, self.layouts);
 			View_setOnApplyWindowInsetsListener(self.root, null);

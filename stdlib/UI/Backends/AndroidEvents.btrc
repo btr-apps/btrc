@@ -1,0 +1,98 @@
+//! AndroidEvents: how the views of a window tell what a person does with them.
+//!
+//! Java has a class for each kind of listener. A window has one object of each, which all views share: a view says by its id which node
+//! it shows.
+
+import Library.UI.Android.RawAndroid;
+import Library.UI.Backends.{AndroidBackend, AndroidControls};
+import Library.UI.ControlCatalog;
+
+class AndroidEvents {
+	const AndroidClicks clicks;
+	const AndroidTouches touches;
+	const AndroidScrolls scrolls;
+	const AndroidFocus focus;
+	const AndroidTyping typing;
+	const AndroidReturn returns;
+	const AndroidToggles toggles;
+	const AndroidSlides slides;
+	const AndroidChoices choices;
+	const AndroidSegments segments;
+	const AndroidKeys keys;
+
+	AndroidEvents(AndroidBackend backend) {
+		self.clicks = AndroidClicks((view) => {
+			@weak(backend)?.use(view);
+		});
+		self.touches = AndroidTouches((view, event) => @weak(backend)?.touch(view, event) == true);
+		self.scrolls = AndroidScrolls((view, _x, _y, _oldX, _oldY) => {
+			@weak(backend)?.takeScroll(view);
+		});
+		self.focus = AndroidFocus((view, isHere) => {
+			@weak(backend)?.followFocus(view, isHere);
+		});
+		self.typing = AndroidTyping((_text, _start, _count, _after) => {}, (_text, _start, _before, _count) => {}, (_text) => {
+			@weak(backend)?.takeTyping();
+		});
+		self.returns = AndroidReturn((view, _action, _event) => {
+			@weak(backend)?.endTyping(view);
+			return true;
+		});
+		self.toggles = AndroidToggles((view, _isOn) => {
+			@weak(backend)?.use(view);
+		});
+		self.slides = AndroidSlides((view, _progress, isByPerson) => {
+			if (isByPerson) {
+				@weak(backend)?.use(view);
+			}
+		}, (view) => {
+			@weak(backend)?.holdSlider(view, true);
+		}, (view) => {
+			@weak(backend)?.holdSlider(view, false);
+		});
+		self.choices = AndroidChoices((picker, _row, index, _id) => {
+			@weak(backend)?.choose(picker, i64(index));
+		}, (_picker) => {});
+		self.segments = AndroidSegments((group, id) => {
+			@weak(backend)?.choose(group, i64(id - FIRST_SEGMENT));
+		});
+		self.keys = AndroidKeys((_view, event) => event != null && @weak(backend)?.pressKey(event) == true);
+	}
+
+	/// Has `view`, which shows a control of this `kind`, tell what a person does with it.
+	void listen(AndroidView view, ControlKind kind) {
+		switch (kind) {
+			case ControlKind.Button:
+				View_setOnClickListener(view, self.clicks);
+			case ControlKind.TextField, ControlKind.SearchField:
+				TextView_addTextChangedListener(view, self.typing);
+				TextView_setOnEditorActionListener(view, self.returns);
+				View_setOnFocusChangeListener(view, self.focus);
+			case ControlKind.Slider:
+				SeekBar_setOnSeekBarChangeListener(view, self.slides);
+			case ControlKind.Switch:
+				CompoundButton_setOnCheckedChangeListener(view, self.toggles);
+			case ControlKind.Picker:
+				AdapterView_setOnItemSelectedListener(view, self.choices);
+			case ControlKind.SegmentedControl:
+				RadioGroup_setOnCheckedChangeListener(view, self.segments);
+			default:
+				return;
+		}
+	}
+
+	/// Android's calls do nothing any more.
+	@closes @noThrow void close() {
+		self.clicks.close();
+		self.touches.close();
+		self.scrolls.close();
+		self.focus.close();
+		self.typing.close();
+		self.returns.close();
+		self.toggles.close();
+		self.slides.close();
+		self.choices.close();
+		self.segments.close();
+		self.keys.close();
+	}
+}
