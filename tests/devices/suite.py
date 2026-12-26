@@ -3,10 +3,11 @@
     nix develop -c env PYTHONPATH=.:tests:engine/python python3 -B -m tests.devices.suite android 8 tests.test_crypto_vectors ...
 
 The number says how many test classes run at once. Without names, all of tests/test_*.py run, so that a new file is
-never forgotten, but no class again that started nothing on the device, until its file changes. A build for this
-computer becomes one for the device, and the test gets a script in place of the program, with the same arguments, input,
-output and exit status. A test that builds for another system, or that looks into the files of the build, checks nothing
-about the device: it's "here" if it passes and has started no program on the device. One line says how each test ended.
+never forgotten, but none whose tests are all in tests/packages now, and no class again that started nothing on the
+device, until its file changes. A build for this computer becomes one for the device, and the test gets a script in
+place of the program, with the same arguments, input, output and exit status. A test that builds for another system, or
+that looks into the files of the build, checks nothing about the device: it's "here" if it passes and has started no
+program on the device. One line says how each test ended.
 `cannot.toml` names the tests that a device can't run, and why: one of them that passes is a failure.
 A test whose program reached a time limit, or that the device didn't get to run, is "unsettled" and has to run again.
 """
@@ -398,11 +399,16 @@ def judged(name: str, how: str, test: str, why: str) -> list[str]:
     return ["can't", test, reason] if reason and (how == "FAILED" or why == LEFT_OUT) else [how, test, why]
 
 
+def packages() -> dict[str, dict]:
+    """The packages of tests, each with the Python tests that have moved there."""
+    return tomllib.loads((ROOT / "tests/packages/moved.toml").read_text())["moved"]
+
+
 def moved() -> list[str]:
     """The tests whose copies in packages run in place of this suite's, with `btrc-build test --on=<device> tests/packages/<package>`:
     those of the packages that BTRC_DEVICES_PACKAGES names."""
-    packages = tomllib.loads((ROOT / "tests/packages/moved.toml").read_text())["moved"]
-    return [f"tests.{test}" for package in os.environ.get("BTRC_DEVICES_PACKAGES", "").split() for test in packages[package]]
+    every = packages()
+    return [f"tests.{test}" for package in os.environ.get("BTRC_DEVICES_PACKAGES", "").split() for test in every[package]]
 
 
 def leave_out(name: str, classes: list[str]) -> None:
@@ -528,16 +534,18 @@ def lacking() -> str:
     return "" if free >= SPARE else f"only {free / 1e9:.1f} GB of the memory are available"
 
 
-def classes(names: list[str]) -> list[str]:
+def classes(names: list[str]) -> dict[str, set[str]]:
+    """The classes of tests, each with its tests."""
     found = {}
     def collect(suite) -> None:
         for each in suite:
             if isinstance(each, unittest.TestSuite):
                 collect(each)
             else:
-                found[each.id() if isinstance(each, unittest.loader._FailedTest) else f"{type(each).__module__}.{type(each).__qualname__}"] = None
+                own = each.id() if isinstance(each, unittest.loader._FailedTest) else f"{type(each).__module__}.{type(each).__qualname__}"
+                found.setdefault(own, set()).add(each.id())
     collect(unittest.defaultTestLoader.loadTestsFromNames(names))
-    return list(found)
+    return found
 
 
 def digest(name: str) -> str:
@@ -584,11 +592,14 @@ def main(words: list[str]) -> int:
     kept_here = logs / "here.json"  # the classes that had nothing for this device, and what their file was
     had_nothing = json.loads(kept_here.read_text()) if kept_here.exists() else {}
     if names:
-        chosen = classes(names)
+        chosen = list(classes(names))
     else:
+        os.environ["BTRC_DEVICES_PACKAGES"] = " ".join(packages())
         every = classes([f"tests.{each.stem}" for each in sorted((ROOT / "tests").glob("test_*.py"))])
-        chosen = [each for each in every if had_nothing.get(each) != digest(each)]
-        print(f"# {len(chosen)} classes of {len(every)}. The others started nothing on {name} and are as they were", file=sys.stderr, flush=True)
+        left = {each for each, tests in every.items() if tests - set(moved())}
+        chosen = [each for each in every if each in left and had_nothing.get(each) != digest(each)]
+        print(f"# {len(chosen)} classes of {len(every)}. {len(every) - len(left)} have moved to tests/packages, and "
+              f"{len(left) - len(chosen)} started nothing on {name} and are as they were", file=sys.stderr, flush=True)
     os.environ.pop("BTRC_SHARED_STORE", None)
     os.environ["BTRC_TOOL_STORE"] = str(HOME / "tools")
     using = (HOME / "store.lock").open("w")  # every runner on this computer has the store while it holds this
