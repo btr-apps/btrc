@@ -3,7 +3,7 @@
 //! A declaration has a base type and then names, and each name's type is what C writes around it, from the name outwards: `*`, `[`
 //! or `(`. The words of the language come from the convention.
 
-import HeaderReader.{Convention, Names, Numbers, Rows, Source};
+import Binder.{Convention, Names, Numbers, Rows, Source};
 
 /// Starts the tag that a struct or an enum without one gets.
 const string ANONYMOUS = "__anon_";
