@@ -1,36 +1,28 @@
+import Library.Core.Concurrency.Task;
+import Library.Core.Time.Clock;
 import Library.Net.UnixSocket;
-import Library.System.{Env, Path, TargetOS};
+import Library.System.{Env, File, TargetOS};
 import Library.Testing.Expect;
 import NetChecks.Report;
 
-/// `Library.Net` has no Unix sockets on Windows, and says so.
-void refusesPath(string path) {
-	for listens in [false, true] {
-		try {
-			if (listens) {
-				UnixListener.bind(path).close();
-			} else {
-				UnixStream.connect(path).close();
-			}
-			Expect.fail("no error");
-		} catch (PlatformError e) {
-			Expect.equal(e.message(), f"UnixSocket '{path}': AF_UNIX sockets are not supported on this target");
-			Expect.isTrue(e.kind == ErrorKind.Unsupported);
-		}
-	}
-}
+/// More than any system keeps of a connection that nobody reads.
+const i64 UNIX_CHECK_BYTES = 4194304;
 
-void talksOver(string path) {
+/// Has `use` get both ends of a connection over the socket file `path`, which nobody may have made before.
+void withBoth(string path, Function<void(UnixStream, UnixStream)> use) {
 	UnixListener listener = UnixListener.bind(path);
 	try {
 		UnixStream client = UnixStream.connect(path);
 		try {
 			UnixStream? server = listener.accept(LIMIT_MS);
+			if (server == null) {
+				Expect.fail("no client came");
+				return;
+			}
 			try {
-				client.sendLine("hello");
-				Expect.equal(server?.recvLine() || "", "hello");
+				use(client, server);
 			} finally {
-				server?.close();
+				server.close();
 			}
 		} finally {
 			client.close();
@@ -40,21 +32,172 @@ void talksOver(string path) {
 	}
 }
 
+/// Lines in both directions, and the end.
+void talksOver(string path) {
+	withBoth(path, (client, server) => {
+		client.sendLine("hello");
+		Expect.equal(server.recvLine() || "", "hello");
+		server.sendLine("and back");
+		Expect.equal(client.recvLine() || "", "and back");
+		Expect.isFalse(server.pollReadable(1));
+		Expect.isTrue(kindOf(() => {
+			server.recvLine(timeoutMs = 20);
+		}) == ErrorKind.TimedOut);
+		client.disconnect();
+		Expect.isTrue(server.recvLine() == null);
+	});
+	Expect.isFalse(File.exists(path));
+}
+
+/// A frame that is longer than what the system keeps of a connection, so that the writer waits for the reader.
+MemoryRange<u8> longFrame() {
+	MemoryRange<u8> made = MemoryRange.allocate<u8>(UNIX_CHECK_BYTES);
+	for (i64 i = 0; i < made.length; i += 1) {
+		made[i] = u8(i * 7 & 0xff);
+	}
+	return made;
+}
+
+/// Both ends are this program, so each has the same user as the other.
+void knowsItsUser(string path) {
+	withBoth(path, (client, server) => {
+		server.requireSameUser();
+		client.requireSameUser();
+	});
+}
+
+/// The kind of error that `use` ends with, or null if it ends without one.
+ErrorKind? kindOf(Function<void()> use) {
+	try {
+		use();
+		return null;
+	} catch (PlatformError e) {
+		return e.kind;
+	}
+}
+
+/// A socket file that another program has left behind stays there and is in the way, as on every system.
+void leavesOldFiles(string path) {
+	File.writeText(path, "");
+	try {
+		Expect.isTrue(kindOf(() => UnixListener.bind(path).close()) == ErrorKind.AlreadyExists);
+		Expect.isTrue(File.exists(path));
+	} finally {
+		File.remove(path);
+	}
+	Expect.isTrue(kindOf(() => UnixStream.connect(path).close()) == ErrorKind.NotFound);
+}
+
+/// A listener that several threads wait at. It closes when none has it any more.
+class SharedListener {
+	private const UnixListener listener;
+
+	SharedListener(string path) {
+		self.listener = UnixListener.bind(path);
+	}
+
+	~SharedListener() {
+		self.listener.close();
+	}
+
+	/// Whether a wait for a client ends without one.
+	@send bool waitsInVain(i32? timeoutMs) {
+		UnixStream? client = self.listener.accept(timeoutMs);
+		if (client == null) {
+			return true;
+		}
+		client.close();
+		return false;
+	}
+
+	@noThrow @send void stop() {
+		self.listener.stop();
+	}
+}
+
+/// A client that one thread reads from while another ends it.
+class SharedClient {
+	private const UnixStream stream;
+
+	SharedClient(string path) {
+		self.stream = UnixStream.connect(path);
+	}
+
+	~SharedClient() {
+		self.stream.close();
+	}
+
+	@send void sendLongFrame() {
+		self.stream.sendFrame(longFrame());
+	}
+
+	@send bool readsTheEnd() {
+		return self.stream.recvLine(timeoutMs = null) == null;
+	}
+
+	@noThrow @send void disconnect() {
+		self.stream.disconnect();
+	}
+}
+
+void sendsMoreThanFits(string path) {
+	UnixListener listener = UnixListener.bind(path);
+	try {
+		SharedClient client = SharedClient(path);
+		VoidTask writing = spawn(() => {
+			client.sendLongFrame();
+		});
+		try {
+			UnixStream? server = listener.accept(LIMIT_MS);
+			try {
+				Expect.isTrue(server?.recvFrame() == longFrame());
+			} finally {
+				server?.close();
+			}
+		} finally {
+			writing.join();
+		}
+	} finally {
+		listener.close();
+	}
+}
+
+/// `disconnect` ends a read that has no time limit, and `stop` the wait of each thread.
+void wakesWhoWaits(string path) {
+	SharedListener listener = SharedListener(path);
+	Expect.isTrue(listener.waitsInVain(20));
+	SharedClient client = SharedClient(path);
+	Task<bool> reading = spawn(() => client.readsTheEnd());
+	Clock.sleepMillis(50);
+	client.disconnect();
+	Expect.isTrue(reading.join());
+	Expect.isFalse(listener.waitsInVain(null));
+	Task<bool> one = spawn(() => listener.waitsInVain(null));
+	Task<bool> other = spawn(() => listener.waitsInVain(null));
+	Clock.sleepMillis(50);
+	listener.stop();
+	Expect.isTrue(one.join() && other.join());
+}
+
+void checkOn(Report report, string path, string name, Function<void(string)> check) {
+	report.check(f"Unix sockets: {name}", () => {
+		try {
+			check(path);
+		} catch (PlatformError e) {
+			if (PlatformInfo.current().target != TargetOS.Android || e.kind != ErrorKind.PermissionDenied) {
+				throw e;
+			}
+			report.leaveOut("Unix sockets on Android, where a program of adb's shell may not make one, and an app may");
+		}
+	});
+}
+
 public void checkUnixSockets(Report report) {
 	// The path is short and begins in the program's own folder: a phone's folder for temporary files has a longer one than an address can have.
 	string path = "net.socket";
-	if (hostPathStyle() == PathStyle.Windows) {
-		report.check("Unix sockets: a clear error", () => refusesPath(path));
-	} else {
-		report.check("Unix sockets: a line", () => {
-			try {
-				talksOver(path);
-			} catch (PlatformError e) {
-				if (PlatformInfo.current().target != TargetOS.Android || e.kind != ErrorKind.PermissionDenied) {
-					throw e;
-				}
-				report.leaveOut("Unix sockets on Android, where a program of adb's shell may not make one, and an app may");
-			}
-		});
-	}
+	checkOn(report, path, "both directions and the end", talksOver);
+	checkOn(report, path, "a frame of 4 MB", sendsMoreThanFits);
+	checkOn(report, path, "each end knows the other's user", knowsItsUser);
+	checkOn(report, path, "a file that is there already", leavesOldFiles);
+	checkOn(report, path, "disconnect and stop wake who waits", wakesWhoWaits);
 }

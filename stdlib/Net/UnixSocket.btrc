@@ -1,15 +1,17 @@
 //! UnixSocket: connections between programs of one computer over a socket file, and the lines and frames that they send each other.
 //!
-//! Only POSIX systems have it: elsewhere connecting and binding throw a `PlatformError` of kind `Unsupported`. Windows has `AF_UNIX` stream
-//! sockets too (`afunix.h`), but the framing, deadlines and closing here wait on POSIX descriptors, so a program there uses TCP on the
-//! loopback interface instead.
+//! All systems have it but the web, where connecting and binding throw a `PlatformError` of kind `Unsupported`. Windows has it since version
+//! 1803 of Windows 10.
+//!
+//! Who may connect is decided by the rights of the socket file: on Windows that's the user of the program that listens, the administrators
+//! and the system, and elsewhere what the program's `umask` leaves. `requireSameUser` asks the system who really is at the other end.
 
 import Library.Core.Bytes.{ByteQueue, Bytes, ByteStream};
 import Library.Core.Text.UTF8;
 import Library.Net.SocketDeadline;
 import Library.Net.UnixSocketBackend;
 
-/// The longest path of a socket file, in bytes of UTF-8: `sun_path` has 104 bytes on macOS, and the last one is a NUL.
+/// The longest path of a socket file, in bytes of UTF-8: `sun_path` has 104 bytes on macOS and 108 elsewhere, and the last one is a NUL.
 public const i64 UNIX_SOCKET_MAX_PATH_BYTES = 103;
 
 const i64 UNIX_READ_CHUNK_BYTES = 4096;
@@ -49,6 +51,16 @@ public class UnixStream extends ByteStream {
 	public static UnixStream connect(string path) {
 		validateUnixSocketPath(path);
 		return UnixStream(PlatformUnixStream.connect(path));
+	}
+
+	/// Throws a `PlatformError` unless the program at the other end runs as the same user as this one. The answer comes from the system, so
+	/// the other program can't make it up. If the system can't say who that is, this throws too: on Windows also when the other end has gone.
+	///
+	/// A program that does what its peer says calls this before it reads anything. A client can call it as well, to be sure of the server.
+	@send public void requireSameUser() {
+		if (!self.backend.hasSameUser()) {
+			throw PlatformError("UnixStream.requireSameUser", kind = ErrorKind.PermissionDenied, detail = "the program at the other end belongs to another user");
+		}
 	}
 
 	/// Whether this stream has been closed.

@@ -1,7 +1,7 @@
 //! UnixSocketPosix: `AF_UNIX` streams and listeners on macOS, iOS, Linux and Android.
 
 import Library.Core.Concurrency.Atomic;
-import Library.Interop.Posix.FileDescriptor;
+import Library.Interop.Posix.{FileDescriptor, Raw};
 import Library.Net.NetSocketBackend;
 import Library.Net.RawNet;
 import Library.Net.RawUnixSock;
@@ -94,6 +94,11 @@ class PlatformUnixStream {
 			}
 		}
 		return 0;
+	}
+
+	/// Whether the program at the other end ran as this program's user when it connected or began to listen.
+	@send bool hasSameUser() {
+		return posixPeerUser(self.fd.raw()) == geteuid();
 	}
 
 	/// Ends both directions, which wakes a thread that waits in `read` or `write`. The descriptor stays until `close`.

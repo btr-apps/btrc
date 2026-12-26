@@ -157,6 +157,8 @@ class DriverDoor {
 				if (stream == null) {
 					isOpen = false;
 				} else {
+					// A client can do all in the app that its user can.
+					stream.requireSameUser();
 					DriverPeer peer = DriverPeer(stream);
 					open.push(peer.answers);
 					spawn(() => {

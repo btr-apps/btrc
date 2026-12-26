@@ -53,7 +53,16 @@ file = "UnixSocketPosix.btrc"
 
 [[platform.modules]]
 module = "Library.Net.UnixSocketBackend"
-os = ["windows", "web"]
+os = ["windows"]
+file = "UnixSocketWindows.btrc"
+
+[[platform.modules]]
+os = ["windows"]
+modules = ["UnixPeerWindows.btrc"]
+
+[[platform.modules]]
+module = "Library.Net.UnixSocketBackend"
+os = ["web"]
 file = "UnixSocketNone.btrc"
 
 [[platform.modules]]
@@ -276,14 +285,20 @@ os = ["macos", "ios", "ipados"]
 conventions = "posix"
 sdk-header = [
 	"sys/socket.h",
+	"unistd.h",
 	"errno.h",
 ]
 symbols = [
 	"setsockopt",
+	"getpeereid",
 	"SOL_SOCKET",
 	"SO_NOSIGPIPE",
 	"EINVAL",
 ]
+
+[native.bindings.overrides.getpeereid.parameters]
+arg1 = "out"
+arg2 = "out"
 
 [[native.bindings]]
 module = "Library.Net.RawLinuxSock"
@@ -295,6 +310,7 @@ sdk-header = [
 symbols = [
 	"send",
 	"MSG_NOSIGNAL",
+	"SO_PEERCRED",
 ]
 
 [native.bindings.overrides.send.parameters]
@@ -480,6 +496,7 @@ symbols = [
 	"freeaddrinfo",
 	"AF_INET",
 	"AF_INET6",
+	"AF_UNIX",
 	"SOCK_STREAM",
 	"SOCK_DGRAM",
 	"IPPROTO_TCP",
@@ -504,6 +521,7 @@ symbols = [
 	"WSAETIMEDOUT",
 	"WSAECONNRESET",
 	"WSAECONNABORTED",
+	"WSAESHUTDOWN",
 	"WSAEMSGSIZE",
 	"WSAHOST_NOT_FOUND",
 	"WSATRY_AGAIN",
@@ -622,6 +640,81 @@ status = "nonZero"
 [native.bindings.overrides.getaddrinfo.parameters]
 arg1 = "nullable_text"
 arg3 = "out"
+
+[[native.bindings]]
+module = "Library.Net.RawWinUnix"
+os = ["windows"]
+sdk-header = ["winsock2.h", "afunix.h", "windows.h"]
+symbols = [
+	"bind", "connect", "SOCKADDR_UN", "SIO_AF_UNIX_GETPEERPID",
+	"CreateFileW", "DeleteFileW", "READ_CONTROL", "WRITE_DAC", "FILE_SHARE_READ", "FILE_SHARE_WRITE", "FILE_SHARE_DELETE", "OPEN_EXISTING",
+	"FILE_FLAG_OPEN_REPARSE_POINT",
+	"GetKernelObjectSecurity", "OWNER_SECURITY_INFORMATION",
+	"GetCurrentProcessId", "OpenProcess", "PROCESS_QUERY_LIMITED_INFORMATION", "OpenProcessToken", "TOKEN_QUERY", "GetTokenInformation", "TokenUser", "TokenOwner",
+]
+
+[native.bindings.resources]
+Socket.module = "Library.Net.RawWinNet"
+# A file, a process or what a process may do.
+WinPeerHandle = { types = ["HANDLE"], release = "CloseHandle" }
+
+[native.bindings.fields]
+"SOCKADDR_UN.sun_path" = "memory"
+
+# The address is a path, which the system looks up.
+[native.bindings.overrides.bind]
+status = "wsa"
+blocking = "io"
+[native.bindings.overrides.bind.parameters]
+arg1 = "handle:SOCKADDR_UN"
+
+[native.bindings.overrides.connect]
+status = "wsa"
+[native.bindings.overrides.connect.parameters]
+arg1 = "handle:SOCKADDR_UN"
+
+[native.bindings.overrides.CreateFileW]
+status = "invalidWin"
+[native.bindings.overrides.CreateFileW.parameters]
+arg0 = "wide_text"
+arg3 = "null"
+arg6 = "nullable"
+
+[native.bindings.overrides.DeleteFileW.parameters]
+arg0 = "wide_text"
+
+[native.bindings.overrides.GetKernelObjectSecurity.parameters]
+arg2 = "buffer:arg3"
+arg4 = "out"
+
+[native.bindings.overrides.OpenProcess]
+status = "nullWin"
+
+[native.bindings.overrides.OpenProcessToken.parameters]
+arg2 = "out"
+
+[native.bindings.overrides.GetTokenInformation.parameters]
+arg2 = "buffer:arg3"
+arg4 = "out"
+
+# Rights that Windows makes from a text, for a socket file.
+[[native.bindings]]
+module = "Library.Net.RawWinRights"
+os = ["windows"]
+sdk-header = ["windows.h", "sddl.h"]
+symbols = [
+	"ConvertStringSecurityDescriptorToSecurityDescriptorW", "SDDL_REVISION_1",
+	"SetKernelObjectSecurity", "DACL_SECURITY_INFORMATION", "PROTECTED_DACL_SECURITY_INFORMATION",
+]
+
+[native.bindings.resources]
+WinPeerHandle.module = "Library.Net.RawWinUnix"
+WinSocketRights = { types = ["PSECURITY_DESCRIPTOR"], release = "LocalFree" }
+
+[native.bindings.overrides.ConvertStringSecurityDescriptorToSecurityDescriptorW.parameters]
+arg0 = "wide_text"
+arg2 = "out"
+arg3 = "nullable_raw_buffer"
 
 [[native.bindings]]
 module = "Library.Net.RawWinCrypt"

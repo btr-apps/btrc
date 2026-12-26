@@ -109,6 +109,11 @@ class WinSocket {
 		return WinSocket.own(WinSocket.openSocket(addr.ipv6 == null ? AF_INET() : AF_INET6(), type, protocol));
 	}
 
+	/// Opens a socket for a socket file.
+	static WinSocket openUnix() {
+		return WinSocket.own(WinSocket.openSocket(AF_UNIX(), SOCK_STREAM(), 0));
+	}
+
 	/// The next client that waits at this one.
 	@exclusive @send WinSocket accept() {
 		Socket client = accept(self.raw());
@@ -167,6 +172,16 @@ class WinSocket {
 			}
 		}
 		return 0;
+	}
+
+	/// What has gone wrong since the last call, as a number of Winsock, or 0. A connection that is still being made says here if it failed.
+	@send i32 takeError() {
+		MemoryRange<i32> code = MemoryRange.allocate<i32>(1);
+		var (_, got) = getsockopt(self.raw(), i32(SOL_SOCKET()), i32(SO_ERROR()), code.asBytes());
+		if (got < WIN_SO_ERROR_BYTES) {
+			throw PlatformError("getsockopt", kind = ErrorKind.Other, detail = "short SO_ERROR read");
+		}
+		return code[0];
 	}
 
 	/// The address and the port that it has here.
@@ -288,15 +303,6 @@ class PlatformRawSocket {
 		setsockopt(self.sock.raw(), i32(IPPROTO_TCP()), i32(TCP_NODELAY()), view.asBytes());
 	}
 
-	private i32 readSocketError() {
-		MemoryRange<i32> errBuf = MemoryRange.allocate<i32>(1);
-		var (_, got) = getsockopt(self.sock.raw(), i32(SOL_SOCKET()), i32(SO_ERROR()), errBuf.asBytes());
-		if (got < WIN_SO_ERROR_BYTES) {
-			throw PlatformError("getsockopt", kind = ErrorKind.Other, detail = "short SO_ERROR read");
-		}
-		return errBuf[0];
-	}
-
 	/// Waits for any of `events`, an error or a hang-up, returning what happened or 0 once the deadline has passed.
 	private i16 waitFor(i16 events, i64? deadlineNs) {
 		return self.sock.waitFor(self.waiting, events, deadlineNs);
@@ -342,7 +348,7 @@ class PlatformRawSocket {
 	/// The socket is asked for its error whatever `WSAPoll` says, since that doesn't report a failure before Windows 10 version 2004.
 	bool isConnected(SocketAddr addr) {
 		i16 rev = self.waitFor(i16(POLLOUT()), SocketDeadline.after(0));
-		i32 soErr = self.readSocketError();
+		i32 soErr = self.sock.takeError();
 		if (soErr != 0) {
 			throw PlatformError("connect", soErr, addr.toString());
 		}
