@@ -184,12 +184,12 @@ public class JPEGWriter {
 	/// Adds bytes of the scan to the file. A zero follows each 0xFF, which would otherwise begin a marker.
 	private void putScan(const MemoryRange<u8> data) {
 		i64 from = 0;
-		for (i64 i = 0; i < data.length; i += 1) {
-			if (data[i] == JPEG_MARKER_PREFIX) {
-				self.out.writeBytes(data.subrange(from, i + 1 - from));
-				self.out.writeU8(JPEG_STUFF_ZERO);
-				from = i + 1;
-			}
+		i64 found = data.indexOf(JPEG_MARKER_PREFIX);
+		while (found >= 0) {
+			self.out.writeBytes(data.subrange(from, found + 1 - from));
+			self.out.writeU8(JPEG_STUFF_ZERO);
+			from = found + 1;
+			found = data.indexOf(JPEG_MARKER_PREFIX, from);
 		}
 		self.out.writeBytes(data.sliceFrom(from));
 	}

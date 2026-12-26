@@ -97,8 +97,8 @@ def _alias_props(name: str, unit: RawUnit) -> tuple[bool, bool | None]:
 
 def _has_keyword(c_type: str, conv: Convention) -> bool:
     """Whether a type has a keyword of C, or a token that isn't an identifier."""
-    own = conv.syntax_set("c_type_kw") | (
-        conv.syntax_set("qualifiers") - conv.syntax_union("const_tok", "const_kw", "ptr_drop_qual"))
+    own = conv.syntax_union("c_type_kw") | (
+        conv.syntax_union("qualifiers") - conv.syntax_union("const_tok", "const_kw", "ptr_drop_qual"))
     return any(word in own or not word.isidentifier() for word in c_type.split())
 
 
@@ -197,13 +197,13 @@ def resolve_alias(ref: RawTypeRef, unit: RawUnit, conv: Convention, has_specific
         in_nl = (cur.inner_null if cur.inner_null is not None
                  else ((tgt.nullable if tgt.nullable is not None else tgt.inner_null)
                        if cur.pointers > 0 else tgt.inner_null))
-        cur = RawTypeRef(
-            raw, tgt.base, ptrs, is_c, cur.nullable if cur.nullable is not None else tgt.nullable,
-            arr_len, cur.fn_ptr or tgt.fn_ptr, cur.sal_dir, cur.sal_count, cur.ownership_attr,
-            cur.is_promise or tgt.is_promise, cur.seq_elem or tgt.seq_elem,
-            cur.in_nonnull_region or tgt.in_nonnull_region, cur.sal_bytes or tgt.sal_bytes,
-            in_nl, cur.c_tag or tgt.c_tag, top_c, cur.mid_const or tgt.mid_const or mid_c, (*cur.dims, *tgt.dims),
-        )
+        cur = replace(
+            cur, raw=raw, base=tgt.base, pointers=ptrs, is_const=is_c, array_len=arr_len, inner_null=in_nl,
+            nullable=cur.nullable if cur.nullable is not None else tgt.nullable, fn_ptr=cur.fn_ptr or tgt.fn_ptr,
+            is_promise=cur.is_promise or tgt.is_promise, seq_elem=cur.seq_elem or tgt.seq_elem,
+            in_nonnull_region=cur.in_nonnull_region or tgt.in_nonnull_region, top_const=top_c,
+            sal_bytes=cur.sal_bytes or tgt.sal_bytes, c_tag=cur.c_tag or tgt.c_tag, dims=(*cur.dims, *tgt.dims),
+            mid_const=cur.mid_const or tgt.mid_const or mid_c)
     return cur
 
 
@@ -272,8 +272,8 @@ def check_status_compat(chk: str, fn_kind: str, ret_role: str, raw_res: str, sur
 def pascal_handle(raw_base: str, strip: str) -> str:
     """Derives a clean PascalCase btrc handle name from a foreign C/ObjC/JVM type name."""
     s = raw_base.strip().rstrip("*").strip()
-    if s.startswith("L") and s.endswith(";"):
-        s = s[1:-1].rsplit("/", 1)[-1].replace("$", "_")
+    if s.endswith(";"):
+        s = s.lstrip("[")[1:-1].rsplit("/", 1)[-1].replace("$", "_") + "Array" * s.count("[")
     s = s.rsplit(None, 1)[-1] if " " in s else s
     if strip and s.endswith(strip) and len(s) > len(strip):
         s = s[:-len(strip)]

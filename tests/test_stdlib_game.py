@@ -134,7 +134,7 @@ void main() {
         lines = _run_game_prog("""import Library.Core.Error;
 import Library.Core.Math;
 import Library.Core.MemoryRange;
-import Library.Geometry.{Bounds, Quaternion, Transform, Vectors};
+import Library.Geometry.{Bounds, Quaternion, Transform};
 import Library.Game.SpatialHash2D;
 
 @realtime Quaternion rtComposeQuat(f32x3 axis, f32 angle) {
@@ -248,7 +248,7 @@ import Library.Core.Math;
 import Library.Geometry.{Camera2D, Camera3D, Frustum};
 import Library.Game.Collider;
 import Library.Geometry.Camera3D;
-import Library.Geometry.{Bounds, Quaternion, Transform, Vectors};
+import Library.Geometry.{Bounds, Quaternion, Transform};
 
 void main() {
 	// 1. Camera2D pan, zoom, rotation, world bounds clamping, screen<->world round-trip, throwing setter validation.
@@ -270,7 +270,7 @@ void main() {
 	ovCam.position = f32x2(3.0e38, 0.0);
 	bool panOvErr = false;
 	try { ovCam.pan(f32x2(3.0e38, 0.0)); } catch (InvalidArgumentError e) { panOvErr = true; }
-	bool c2Ok = clampOk && c2SetterErrs && panOvErr && isFiniteVec2(ovCam.position)
+	bool c2Ok = clampOk && c2SetterErrs && panOvErr && Math.isFiniteVec2(ovCam.position)
 		&& Math.abs(f64(backWorld.x - sampleWorld.x)) < 1e-3
 		&& Math.abs(f64(backWorld.y - sampleWorld.y)) < 1e-3;
 
@@ -399,7 +399,7 @@ import Library.Core.MemoryRange;
 import Library.Game.ComponentStore;
 import Library.Game.Collider;
 import Library.Geometry.Camera3D;
-import Library.Geometry.{Bounds, Quaternion, Transform, Vectors};
+import Library.Geometry.{Bounds, Quaternion, Transform};
 import Library.Core.Collections.Handle;
 import Library.Game.Scene;
 
@@ -515,7 +515,7 @@ void main() {
         lines = _run_game_prog("""import Library.Core.Math;
 import Library.Core.MemoryRange;
 import Library.Geometry.{Camera2D, Camera3D, Frustum};
-import Library.Geometry.{Bounds, Quaternion, Transform, Vectors};
+import Library.Geometry.{Bounds, Quaternion, Transform};
 import Library.Game.Tilemap;
 
 void main() {
@@ -663,7 +663,7 @@ import Library.Game.Collider;
 import Library.Geometry.Camera3D;
 import Library.Game.FixedTimestepClock;
 import Library.Game.InputMap;
-import Library.Geometry.{Bounds, Quaternion, Transform, Vectors};
+import Library.Geometry.{Bounds, Quaternion, Transform};
 import Library.Core.Collections.Handle;
 import Library.Game.Scene;
 import Library.Game.SceneRenderer;

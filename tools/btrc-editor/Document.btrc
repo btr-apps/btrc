@@ -88,22 +88,13 @@ class Document {
 
 	/// The line, from 0, of a place in the bytes, and how many characters or UTF-16 units it is behind the line's start.
 	private (i64, i64) find(i64 offset, bool inUnits) {
-		i64 low = 0;
-		i64 high = self.starts.length;
-		while (high - low > 1) {
-			i64 middle = (low + high) / 2;
-			if (self.starts[middle] <= offset) {
-				low = middle;
-			} else {
-				high = middle;
-			}
-		}
+		i64 line = Math.max(0, self.starts.lowerBound(offset + 1) - 1);
 		i64 count = 0;
-		for (i64 at = self.starts[low]; at < offset; at += 1) {
+		for (i64 at = self.starts[line]; at < offset; at += 1) {
 			u8 byte = self.text.byteAt(at);
 			count += (byte & 0xC0) == 0x80 ? 0 : inUnits && byte >= 0xF0 ? 2 : 1;
 		}
-		return (low, count);
+		return (line, count);
 	}
 
 	/// The line from 0 of a place in the bytes.

@@ -415,10 +415,9 @@ class PipeWireObjects {
 	}
 
 	void remove(u32 number) {
-		i64 before = self.nodes.length + self.ports.length;
-		self.nodes = self.nodes.filter((node) => node.number != number);
-		self.ports = self.ports.filter((port) => port.number != number && port.node != number);
-		if (self.nodes.length + self.ports.length != before) {
+		i64 gone = self.nodes.removeWhere((node) => node.number == number);
+		gone += self.ports.removeWhere((port) => port.number == number || port.node == number);
+		if (gone > 0) {
 			self.version += 1;
 		}
 	}
@@ -461,7 +460,7 @@ class PipeWireObjects {
 			return [];
 		}
 		Vector<PipeWirePort> found = self.ports.filter((port) => port.node == node.number && port.takesSound != isInput);
-		found.sortBy((a, b) => a.index - b.index);
+		found.sortByKey((port) => port.index);
 		return found.map<string>((port) => port.channel);
 	}
 }

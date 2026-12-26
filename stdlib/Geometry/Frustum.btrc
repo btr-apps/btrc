@@ -1,6 +1,6 @@
 //! Frustum: the part of the world that a camera in three dimensions can see.
 
-import Library.Geometry.{Bounds, Vectors};
+import Library.Geometry.Bounds;
 
 /// A plane whose normal is shorter than this has no direction.
 const f64 PLANE_EPSILON = 1.0e-7;
@@ -51,7 +51,7 @@ public struct Frustum implements IFormattable {
 
 	/// Whether `point` is inside or on a plane.
 	@inline @realtime public bool contains(f32x3 point) {
-		return isFiniteVec3(point) && self.reaches(point, 0.0);
+		return Math.isFiniteVec3(point) && self.reaches(point, 0.0);
 	}
 
 	/// Whether no plane has all of `sphere` on its other side.

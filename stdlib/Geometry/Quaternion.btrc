@@ -9,8 +9,6 @@
 //! }
 //! ```
 
-import Library.Geometry.Vectors;
-
 /// A quaternion or axis shorter than the root of this has no direction.
 const f64 QUATERNION_EPSILON = 1.0e-12;
 
@@ -45,7 +43,7 @@ public struct Quaternion implements IFormattable {
 	/// The rotation by `angleRadians` around `axis`, or the identity if the axis has no direction.
 	@realtime public static Quaternion fromAxisAngle(f32x3 axis, f32 angleRadians) {
 		f64 squares = f64(axis.x) * f64(axis.x) + f64(axis.y) * f64(axis.y) + f64(axis.z) * f64(axis.z);
-		if (!Math.isFinite(f64(angleRadians)) || !Math.isFinite(squares) || squares <= QUATERNION_EPSILON) {
+		if (!Math.isFinite(angleRadians) || !Math.isFinite(squares) || squares <= QUATERNION_EPSILON) {
 			return Quaternion.identity();
 		}
 		f64 half = f64(angleRadians) * 0.5;
@@ -55,7 +53,7 @@ public struct Quaternion implements IFormattable {
 
 	/// The rotation around x, then y, then z, each by an angle in radians, or the identity if one isn't finite.
 	@realtime public static Quaternion fromEuler(f32 pitchX, f32 yawY, f32 rollZ) {
-		if (!Math.isFinite(f64(pitchX)) || !Math.isFinite(f64(yawY)) || !Math.isFinite(f64(rollZ))) {
+		if (!Math.isFinite(pitchX) || !Math.isFinite(yawY) || !Math.isFinite(rollZ)) {
 			return Quaternion.identity();
 		}
 		f64 sx = Math.sin(f64(pitchX) * 0.5);
@@ -92,7 +90,7 @@ public struct Quaternion implements IFormattable {
 
 	/// Rotates `v`. One that isn't finite gives 0.
 	@inline @realtime public f32x3 rotate(f32x3 v) {
-		if (!isFiniteVec3(v)) {
+		if (!Math.isFiniteVec3(v)) {
 			return f32x3(0.0, 0.0, 0.0);
 		}
 		f32x3 axis = self.xyzw.xyz;
@@ -120,7 +118,7 @@ public struct Quaternion implements IFormattable {
 
 	/// The rotation that is `t` of the way from `a` to `b`, the short way around: 0 is `a`, 1 is `b`.
 	@realtime public static Quaternion slerp(Quaternion a, Quaternion b, f32 t) {
-		f64 alpha = Math.isFinite(f64(t)) ? Math.clamp(f64(t), 0.0, 1.0) : 0.0;
+		f64 alpha = Math.isFinite(t) ? Math.clamp(f64(t), 0.0, 1.0) : 0.0;
 		f32x4 qa = a.xyzw;
 		f32x4 qb = b.xyzw;
 		f64 cosTheta = f64(dot(qa, qb));

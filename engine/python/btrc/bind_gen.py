@@ -24,7 +24,7 @@ from .store import digest, key
 
 READERS = "declaration-readers", "header-reader", "tool-requests"  # the tools that read declarations, and what they use
 EXTRAS = ("resources", "errors", "error-text", "infallible", "handle-arrays", "callbacks", "delegates",
-          "com-sinks", "fields", "tables")
+          "com-sinks", "fields", "tables", "thread")
 
 
 def bind_dir(run, root: str) -> str:
@@ -45,11 +45,14 @@ def _names(part) -> set[str]:
 
 
 def entry_on(entry: dict, system: str) -> dict:
-    """The entry for one system. What `on.<system>` lists comes after the rest, and its texts replace the entry's."""
+    """The entry for one system. What `on.<system>` lists comes after the rest, and its texts replace the entry's. Each
+    closure that says no thread gets the entry's."""
     out = {k: v for k, v in entry.items() if k != "on"}
     for k, more in entry.get("on", {}).get(system, {}).items():
         out[k] = {**out.get(k, {}), **more} if isinstance(more, dict) else [*out.get(k, ()), *more] if isinstance(
             more, list) else more
+    for k in {"callbacks", "delegates", "com-sinks"} & out.keys() if "thread" in out else ():
+        out[k] = [each if each.get("realtime") else {"thread": out["thread"], **each} for each in out[k]]
     return out
 
 
@@ -238,7 +241,10 @@ def read_unit(job: dict, loaded, surf: conventions.Surface, seen: tuple[dict, di
     conv = replace(conv, store=job["store"])
     if conv.reader != "c":
         paths = [real for _, _, real in job["files"]]
-        return conv, read_foreign(conv, job["symbols"], paths) if paths else RawUnit()
+        overrides = [f"-{owner}.{method['selector']}" for each in job.get("extras", {}).get("delegates", ())
+                     for owner in (*each.get("protocols", ()), *filter(None, [each.get("super")]))
+                     for method in each.get("methods", ())]
+        return conv, read_foreign(conv, [*job["symbols"], *overrides], paths) if paths else RawUnit()
     conv, unit = read_c(job, conv, surf.ranges, surf.part("module", "rawBool"), seen, statements)
     unit.declared = [row for name, _, real in job["files"] if real for row in bind_headers.rows(real)]
     return conv, unit
@@ -260,7 +266,7 @@ def run_bind_job(job: dict) -> bytes:
             extras_cfg = {**extras_cfg, "structs": more}
             aug_conv = bind_cb.prepare_convention(conv, extras_cfg, surf, unit)
             clf = Classifier(job["module"], aug_conv, surf, unit, job.get("overrides", {}),
-                             extras_cfg.get("callbacks", ()), facts)
+                             extras_cfg.get("callbacks", ()), facts, extras_cfg.get("thread", ""))
             if more or conv.reader != "c":
                 break
             more, symbols = bind_structs.read(clf, list(symbols))

@@ -64,7 +64,7 @@ public class ComponentStore<T> {
 		}
 		i64 slot = id.slot;
 		if (slot >= self.rows.length) {
-			self.rows.resize(Math.max(slot + 1, self.rows.length * 2), -1);
+			self.rows.resize(slot + 1, -1);
 		}
 		i64 row = i64(self.rows[slot]);
 		if (row >= 0) {
@@ -76,9 +76,7 @@ public class ComponentStore<T> {
 		}
 		row = self.owners.length;
 		// With room for the value, only the owner can fail, and then the store is as it was.
-		if (row == self.values.capacity) {
-			self.values.reserve(Math.max(8, row * 2));
-		}
+		self.values.makeRoom();
 		self.owners.push(id);
 		self.values.push(value);
 		self.rows[slot] = i32(row);

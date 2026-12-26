@@ -15,6 +15,7 @@
 
 import Library.Core.Collections.Handle;
 import Library.Core.Error;
+import Library.Core.IIterable;
 import Library.Core.Math;
 import Library.Core.Memory.Memory;
 import Library.Core.Memory.Storage;
@@ -49,7 +50,11 @@ public class HandleMap<K, V> {
 
 	@inline @realtime public bool isEmpty { get => self.length == 0; }
 
-	/// `handleAt` and `valueAt` have what is in each slot below this, so a loop up to here meets every value.
+	/// What each slot has, for a loop over all values: `for volume in volumes.slots { … }`. Many slots can have none and give null, and the
+	/// order is that of the slots. The loop copies nothing and needs no memory, and it can remove values and add some.
+	@inline @realtime public HandleMapSlots<K, V> slots { get => HandleMapSlots<K, V>(self); }
+
+	/// `handleAt` and `valueAt` have what is in each slot below this.
 	@inline @realtime @range(min = 0) public i64 slotCount { get => self.highest + 1; }
 
 	/// The handle that has a value in `slot`, or the one that stands for none.
@@ -139,5 +144,20 @@ public class HandleMap<K, V> {
 		}
 		self.keys = self.keys.moved(rows);
 		self.keys.count = rows;
+	}
+}
+
+/// The slots of a `HandleMap`, each with its value or null.
+public struct HandleMapSlots<K, V> implements IIterable<V?> {
+	private const HandleMap<K, V> map;
+
+	@inline @noThrow HandleMapSlots(HandleMap<K, V> map) {
+		self.map = map;
+	}
+
+	@inline @realtime @range(min = 0) public i64 length { get => self.map.slotCount; }
+
+	@inline @realtime public V? get(i64 index) {
+		return self.map.valueAt(index);
 	}
 }

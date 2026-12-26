@@ -11,7 +11,7 @@
 //! }
 //! ```
 
-import Library.Geometry.{Quaternion, Vectors};
+import Library.Geometry.Quaternion;
 
 /// A matrix whose determinant is less than this can't be turned around.
 const f64 TRANSFORM_EPSILON = 1.0e-12;
@@ -54,7 +54,7 @@ public class Transform {
 	@inline @realtime public f32x3 position {
 		get => self.localPos;
 		set {
-			if (!isFiniteVec3(value) || value == self.localPos) {
+			if (!Math.isFiniteVec3(value) || value == self.localPos) {
 				return;
 			}
 			self.localPos = value;
@@ -66,7 +66,7 @@ public class Transform {
 	@inline @realtime public f32x3 scale {
 		get => self.localScl;
 		set {
-			if (!isFiniteVec3(value) || value == self.localScl) {
+			if (!Math.isFiniteVec3(value) || value == self.localScl) {
 				return;
 			}
 			self.localScl = value;
@@ -206,7 +206,7 @@ public class Transform {
 
 	/// Where a point of this transform is in the world. One that isn't finite gives 0.
 	@realtime public f32x3 transformPoint(f32x3 localPoint) {
-		if (!isFiniteVec3(localPoint)) {
+		if (!Math.isFiniteVec3(localPoint)) {
 			return f32x3(0.0, 0.0, 0.0);
 		}
 		self.refresh();
@@ -216,7 +216,7 @@ public class Transform {
 
 	/// What a direction here is in the world, which the position doesn't change. One that isn't finite gives 0.
 	@realtime public f32x3 transformDirection(f32x3 localDir) {
-		if (!isFiniteVec3(localDir)) {
+		if (!Math.isFiniteVec3(localDir)) {
 			return f32x3(0.0, 0.0, 0.0);
 		}
 		self.refresh();
@@ -226,7 +226,7 @@ public class Transform {
 
 	/// Where a point of the world is here. One that isn't finite, and a scale of 0, give 0.
 	@realtime public f32x3 inverseTransformPoint(f32x3 worldPoint) {
-		if (!isFiniteVec3(worldPoint)) {
+		if (!Math.isFiniteVec3(worldPoint)) {
 			return f32x3(0.0, 0.0, 0.0);
 		}
 		self.refresh();
@@ -237,7 +237,7 @@ public class Transform {
 		// Cramer's rule on 3x3 upper-left basis handles arbitrary non-uniform scale and parent shear.
 		f32x3 r0 = cross(c1, c2);
 		f32 det = dot(c0, r0);
-		if (!Math.isFinite(f64(det)) || Math.abs(f64(det)) <= TRANSFORM_EPSILON) {
+		if (!Math.isFinite(det) || Math.abs(f64(det)) <= TRANSFORM_EPSILON) {
 			return f32x3(0.0, 0.0, 0.0);
 		}
 		f32 invDet = f32(1.0 / f64(det));
