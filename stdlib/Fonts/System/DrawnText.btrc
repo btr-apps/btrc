@@ -15,3 +15,16 @@ public struct DrawnText {
 	/// Row by row from above, 4 bytes for each pixel: red, green, blue and alpha, where the colors are multiplied by alpha already.
 	public const MemoryRange<u8> pixels;
 }
+
+/// `pixels` with their colors multiplied by their alpha.
+MemoryRange<u8> multiplied(const MemoryRange<u8> pixels) {
+	MemoryRange<u8> made = MemoryRange.allocate<u8>(pixels.length);
+	for (i64 at = 0; at + 3 < pixels.length; at += 4) {
+		u32 alpha = u32(pixels[at + 3]);
+		for (i64 color = at; color < at + 3; color += 1) {
+			made[color] = u8((u32(pixels[color]) * alpha + 127) / 255);
+		}
+		made[at + 3] = u8(alpha);
+	}
+	return made;
+}
