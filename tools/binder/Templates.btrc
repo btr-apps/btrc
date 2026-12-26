@@ -1,8 +1,8 @@
 //! Templates: the texts of btrc that the language's files give the binder (`surface` in spec/language/bindings.btrd), and what fills them.
 //! No file of this program has a line of the module that it writes: another language can write another one.
 
+import Binder.Names;
 import Library.Core.Data.JSONNode;
-import Library.Core.Text.Regex;
 import ToolRequests.Requests;
 
 /// What a type of whole numbers has as its highest where the language says nothing, which is more than any length.
@@ -24,9 +24,6 @@ class Templates {
 	/// The highest number of each type of whole numbers.
 	private const Map<string, string> highest;
 	private const Set<string> floats;
-	private const Regex cType = Regex.compile("^[A-Za-z_][A-Za-z0-9_]*(( +| *\\*+ *)[A-Za-z_][A-Za-z0-9_]*)*( *\\*)*$");
-	private const Regex cFunction = Regex.compile("^[A-Za-z_][A-Za-z0-9_ *]*\\( *\\* *\\) *\\([A-Za-z0-9_ *,.]*\\)$");
-	private const Regex cName = Regex.compile("^[A-Za-z_][A-Za-z0-9_]*$");
 
 	Templates(JSONNode said) {
 		self.highest = textsOf(said["highest"]);
@@ -109,21 +106,42 @@ class Templates {
 
 	/// `type`, which has to be one of C.
 	string checkedType(string type) {
-		if (!self.cType.isMatch(type)) {
-			string plain = string.join(type.replace("\t", " ").split(" ").filter((string word) => !word.isEmpty), " ");
-			if (!self.cName.isMatch(plain) && !self.cFunction.isMatch(plain)) {
-				throw Refusal([f"unsafe C abi '{type}'"]);
-			}
+		if (!isTypeOfC(type)) {
+			throw Refusal([f"unsafe C abi '{type}'"]);
 		}
 		return type;
 	}
 
 	string checkedName(string name) {
-		if (!self.cName.isMatch(name)) {
+		if (!isWordOfC(name, "")) {
 			throw Refusal([f"unsafe C symbol '{name}'"]);
 		}
 		return name;
 	}
+}
+
+/// Whether a text begins as a name does and has nothing but letters, digits, `_` and what `more` has.
+bool isWordOfC(string text, string more) {
+	if (text.isEmpty || !isNameStart(text.byteAt(0))) {
+		return false;
+	}
+	for (i64 at = 1; at < text.length; at += 1) {
+		if (!isNamePart(text.byteAt(at)) && !more.contains(string.fromByte(text.byteAt(at)))) {
+			return false;
+		}
+	}
+	return true;
+}
+
+/// Whether a text is a type: words and stars, or a pointer to a function, such as `void (*)(int, char *)`.
+bool isTypeOfC(string text) {
+	i64 star = text.indexOf("(");
+	if (star < 0) {
+		return isWordOfC(text, " *\t");
+	}
+	i64 end = text.indexOf(")", star);
+	string parameters = end < 0 ? "" : text.slice(end + 1, text.length).trim();
+	return isWordOfC(text.slice(0, star), " *\t") && end > 0 && text.slice(star + 1, end).trim() == "*" && parameters.length >= 2 && parameters.startsWith("(") && parameters.endsWith(")") && isWordOfC("_" + parameters.slice(1, parameters.length - 1), " *,.\t");
 }
 
 Map<string, string> textsOf(JSONNode said) {

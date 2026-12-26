@@ -1,7 +1,6 @@
 //! Externs: the declarations through which a module calls what is foreign.
 
 import Binder.{Bound, Templates};
-import Library.Core.Text.Regex;
 
 /// A parameter as C has it: one of the wrapper's, or the length of one.
 struct ForeignParameter {
