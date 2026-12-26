@@ -103,7 +103,7 @@ class ListenedSignals {
 		}
 	}
 
-	@noThrow static void leave() {
+	@noThrow @send static void leave() {
 		ListenedSignals.taken.set(0);
 	}
 

@@ -1,0 +1,81 @@
+//! DeviceLoss: the error for a device that is gone, the same on each backend.
+
+/// Thrown when the GPU is gone, and with it all that the device had made. Its driver was reset or updated, somebody took the
+/// GPU out, or a shader ran for too long or reached memory that isn't there.
+///
+/// Nothing that the device made works any more: not its buffers, textures, samplers and pipelines, not its swapchains, and not
+/// a `ShaderCalls` with its pipelines. What was in them is gone, and work on its way may have no result. Every later call that
+/// needs the driver throws this error again, and only closing still works.
+///
+/// To go on, a program closes all of it and the device last, opens a new device, makes everything again, and fills it from what
+/// it has in its own memory or in files. So keep there what can't be worked out again:
+///
+///     try {
+///         self.device.queue.drawFrame(self.chain, self.draw);
+///     } catch (GPUDeviceLostError lost) {
+///         self.closeAll();
+///         self.openAll();
+///     }
+///
+/// `code` is the driver's number for it.
+///
+/// CUDA gives no new device to a program whose shader broke the first one, so opening one there fails too. Everything else in the
+/// program still works: it can save what it has in its own memory, go on with another backend or the software device, and use CUDA
+/// again once it has started anew.
+public class GPUDeviceLostError extends PlatformError {
+	GPUDeviceLostError(PlatformError failure) {
+		super(failure.operation, failure.code, failure.path, failure.kind, failure.text);
+	}
+
+	@send public override string message() {
+		return f"the GPU device was lost: {super.message()}";
+	}
+}
+
+/// What a backend knows of the errors of its driver.
+interface IGPULossReader {
+	/// The driver's error that says why the device is lost, if `failure` comes from that, and null if the device goes on.
+	PlatformError? lossBehind(PlatformError failure);
+}
+
+/// Whether a device is lost. It hears of that from the errors that its calls end with.
+class GPUDeviceLoss {
+	// Null for a device without a driver, which can't be lost.
+	IGPULossReader? reader = null;
+	GPUDeviceLostError? lost = null;
+
+	GPUDeviceLoss() {}
+
+	/// Throws if the device is lost.
+	@inline void requireDevice() {
+		GPUDeviceLostError? lost = self.lost;
+		if (lost != null) {
+			throw lost;
+		}
+	}
+
+	/// The error for the program after a call ended with `failure`.
+	PlatformError named(PlatformError failure) {
+		GPUDeviceLostError? before = self.lost;
+		if (before != null) {
+			return before;
+		}
+		PlatformError? reason = self.reader?.lossBehind(failure);
+		if (reason == null) {
+			return failure;
+		}
+		GPUDeviceLostError lost = GPUDeviceLostError(reason);
+		self.lost = lost;
+		return lost;
+	}
+
+	/// Works out `call`, which asks the driver for something. It allocates, so what each frame does has a `catch` of its own.
+	T asking<T>(@lazy Function<T()> call) {
+		self.requireDevice();
+		try {
+			return call();
+		} catch (PlatformError failure) {
+			throw self.named(failure);
+		}
+	}
+}

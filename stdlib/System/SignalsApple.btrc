@@ -3,6 +3,7 @@
 //! The kernel reports a signal through a queue even if the program ignores it. So a listener ignores its signals and reads the queue,
 //! and no code of this program ever runs in the middle of another thread's work.
 
+import Library.Core.Concurrency.Atomic;
 import Library.Core.Time.{Clock, Duration};
 import Library.Interop.Posix.FileDescriptor;
 import Library.Interop.Posix.Raw;
@@ -29,8 +30,7 @@ class PlatformSignalListener {
 	/// What the system did with each of them before.
 	private const Vector<sigaction> before = [];
 	@closes private const FileDescriptor queue;
-	private const kevent event = kevent();
-	private const KqueueTimespec time = KqueueTimespec();
+	private const Atomic<bool> isOpen = Atomic<bool>(true);
 
 	PlatformSignalListener(Vector<Signal> signals) {
 		self.queue = FileDescriptor(kqueue());
@@ -67,19 +67,21 @@ class PlatformSignalListener {
 	}
 
 	/// `deadline` is a time of `Clock.monotonicNanos`.
-	Signal? next(i64? deadline) {
+	@send Signal? next(i64? deadline) {
+		kevent event = kevent();
+		KqueueTimespec time = KqueueTimespec();
 		while (true) {
 			if (deadline != null) {
 				i64 left = Math.max(0, deadline - Clock.monotonicNanos());
-				self.time.tv_sec = left / NANOS_PER_SECOND;
-				self.time.tv_nsec = left % NANOS_PER_SECOND;
+				time.tv_sec = left / NANOS_PER_SECOND;
+				time.tv_nsec = left % NANOS_PER_SECOND;
 			}
 			try {
-				if (kqueueWait(self.queue.raw(), null, self.event, deadline == null ? null : self.time) == 0) {
+				if (kqueueWait(self.queue.raw(), null, event, deadline == null ? null : time) == 0) {
 					return null;
 				}
 				for each in self.signals {
-					if (u64(hostSignalNumber(each)) == self.event.ident) {
+					if (u64(hostSignalNumber(each)) == event.ident) {
 						return each;
 					}
 				}
@@ -90,12 +92,13 @@ class PlatformSignalListener {
 		return null;
 	}
 
-	@closes @noThrow void close() {
+	@closes @noThrow @send void close() {
+		// The second time there is nothing to give back.
+		i64 count = self.isOpen.trySet(true, false) ? self.before.length : 0;
 		try {
-			for (i64 i = 0; i < self.before.length; i += 1) {
+			for (i64 i = 0; i < count; i += 1) {
 				setAction(hostSignalNumber(self.signals[i]), self.before[i], null);
 			}
-			self.before.clear();
 		} catch (IError ignored) {} finally {
 			self.queue.close();
 		}

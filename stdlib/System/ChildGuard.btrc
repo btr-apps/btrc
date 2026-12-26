@@ -1,0 +1,167 @@
+//! The guard of this program, as the program has it: a second process that ends the program's children when the program has ended,
+//! however that happened. `GuardProgram` says what it does then.
+//!
+//! The first child starts it. It reads a pipe whose other end only this program has, so the system tells it of the program's end. The
+//! program writes there what it needs to know, and nothing that this program does is needed at the end.
+//!
+//! The guard is this program's own file, started once more. A copy of this process made by `fork`, which would need no file, isn't
+//! better: it would keep a copy of each page of memory that this program changes from then on, for as long as this program runs.
+
+import Library.Core.Concurrency.Mutex;
+import Library.Core.Bytes.ByteWriter;
+import Library.Interop.Posix.FileDescriptor;
+import Library.Interop.Posix.Raw;
+import Library.System.ChildPipeBackend;
+import Library.System.ChildStreams;
+import Library.System.ExecutablePathBackend;
+import Library.System.GuardNews;
+import Library.System.GuardProgram;
+import Library.System.Path;
+import Library.System.ProcessBackend;
+import Library.System.ProcessFacts;
+import Library.System.ProcessMux;
+import Library.System.ProcessSpawn;
+import Library.System.ProcessTable;
+
+/// The guard, and what it was told of the children that haven't ended. If somebody ends the guard, the next one is told all of it.
+class GuardLink {
+	private i32 guard = 0;
+	private PipePair? pipe = null;
+	private QuietPipeWriter? writer = null;
+	private Map<i32, GuardNews> begun = {};
+	private Map<i32, GuardNews> running = {};
+	private i32 count = 0;
+
+	GuardLink() {}
+
+	private void write(GuardNews news) {
+		ByteWriter record = ByteWriter(GUARD_NEWS_BYTES);
+		record.write(news);
+		self.writer?.write(record.take());
+	}
+
+	/// Starts a guard, and tells it of the children that there are.
+	private void start() {
+		if (self.guard != 0) {
+			// The one before was ended by somebody, and only this program can take its number back.
+			waitpid(self.guard, i32(WNOHANG()));
+			self.guard = 0;
+		}
+		self.pipe?.close();
+		self.writer = null;
+		PipePair pipe = privatePipe();
+		self.pipe = pipe;
+		string own = currentExecutablePath();
+		ChildStreams streams = ChildStreams(ChildStream.Descriptor(pipe.reader.raw()), ChildStream.Empty, ChildStream.Empty);
+		self.guard = startPosixChild(own, ["btrc-guard", Path.fileName(own)], posixChildEnv({GUARD_VARIABLE: "0"}, true), "/", streams, ChildKind.Guard);
+		pipe.closeReader();
+		self.writer = QuietPipeWriter(pipe.writer.raw());
+		ProcessFacts? program = readProcessFacts(getpid());
+		if (program != null) {
+			self.write(GuardNews(i32(GuardStep.Program), 0, i64(program.pid), i64(program.group), i64(program.session)));
+		}
+		for child, news in self.begun {
+			self.write(news);
+			GuardNews? runs = self.running[child];
+			if (runs != null) {
+				self.write(runs);
+			}
+		}
+	}
+
+	/// Tells the guard `news`. One that has ended is replaced, and the new one hears all, `news` too if it's kept here by then.
+	private void tell(GuardNews news) {
+		if (self.writer != null) {
+			try {
+				self.write(news);
+				return;
+			} catch (PlatformError ended) {}
+		}
+		self.start();
+	}
+
+	i32 begin(GuardStep step, i64 number, i64 first, i64 second) {
+		self.count += 1;
+		i32 child = self.count;
+		GuardNews news = GuardNews(i32(step), child, number, first, second);
+		self.begun[child] = news;
+		self.tell(news);
+		return child;
+	}
+
+	/// Tells of a process that isn't a child. Nobody says when such a one has ended, so those that have are taken out here.
+	void take(ProcessFacts other) {
+		for child in self.begun.keys() {
+			GuardNews? news = self.begun[child];
+			if (news != null && news.step == i32(GuardStep.Other)) {
+				ProcessFacts? now = readProcessFacts(i32(news.number));
+				if (now == null || now.hasEnded || now.started != news.first) {
+					self.ends(child);
+				}
+			}
+		}
+		self.begin(GuardStep.Other, i64(other.pid), other.started, 0);
+	}
+
+	void runs(i32 child, i32 pid) {
+		GuardNews news = GuardNews(i32(GuardStep.Runs), child, i64(pid));
+		self.running[child] = news;
+		self.tell(news);
+	}
+
+	void ends(i32 child) {
+		self.begun.remove(child);
+		self.running.remove(child);
+		self.tell(GuardNews(i32(GuardStep.Ends), child));
+	}
+}
+
+/// The guard of this program. Each call is about one child, which `begin` gives a number. 0 is a child without a guard.
+class ChildGuard {
+	private static Mutex<GuardLink> link = Mutex<GuardLink>(GuardLink());
+
+	/// Says that a child is about to start, before it does: if this program ends in between, the guard looks for it. `output` and
+	/// `errors` are this program's ends of the pipes that the child writes to, if there are any.
+	///
+	/// Returns 0 if there is no guard: in a library that another program has loaded, where the file isn't one that btrc has built, and if
+	/// the system can't start it, for example because the program's file is gone.
+	static i32 begin(i32? output, i32? errors) {
+		if (!GuardProgram.isThere()) {
+			return 0;
+		}
+		try {
+			i64 first = output == null ? 0 : pipeNumber(output);
+			i64 second = errors == null ? 0 : pipeNumber(errors);
+			return ChildGuard.link.lock().value.begin(GuardStep.Begins, processClock(), first, second);
+		} catch (PlatformError none) {
+			return 0;
+		}
+	}
+
+	/// `other` ends with this program from now on, as a child does. Returns false if there is no guard.
+	static bool take(ProcessFacts other) {
+		if (!GuardProgram.isThere()) {
+			return false;
+		}
+		ChildGuard.link.lock().value.take(other);
+		return true;
+	}
+
+	/// The child has started and has the process id `pid`.
+	@noThrow static void runs(i32 child, i32 pid) {
+		try {
+			if (child != 0) {
+				ChildGuard.link.lock().value.runs(child, pid);
+			}
+		} catch (IError ignored) {}
+	}
+
+	/// The child has ended, or it couldn't start.
+	@noThrow static void ends(i32 child) {
+		try {
+			if (child != 0) {
+				ChildGuard.link.lock().value.ends(child);
+			}
+		} catch (IError ignored) {}
+	}
+}

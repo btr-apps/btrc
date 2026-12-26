@@ -30,13 +30,13 @@ struct D3D12Place {
 struct D3D12Upload {
 	D3D12BufferEntry target;
 	i64 offset;
-	D3D12Place source;
+	const D3D12Place source;
 	i64 byteCount;
 }
 
 /// Mapped memory for what one submission uploads. It allocates only when no earlier one needed as much.
 class D3D12UploadArena {
-	Vector<D3D12BufferEntry> chunks;
+	const Vector<D3D12BufferEntry> chunks;
 	i64 chunk = 0;
 	i64 used = 0;
 
@@ -44,9 +44,14 @@ class D3D12UploadArena {
 		self.chunks = Vector<D3D12BufferEntry>();
 	}
 
-	/// Starts over. Chunks that one large write needed are let go.
+	/// Starts over. A larger chunk that wasn't needed this time is let go.
 	void reset() {
-		self.chunks.removeWhere((chunk) => chunk.allocated > D3D12_UPLOAD_CHUNK_BYTES);
+		i64 needed = self.used > 0 ? self.chunk + 1 : 0;
+		for (i64 at = self.chunks.length - 1; at >= needed; at -= 1) {
+			if (self.chunks[at].allocated > D3D12_UPLOAD_CHUNK_BYTES) {
+				self.chunks.removeAt(at);
+			}
+		}
 		self.chunk = 0;
 		self.used = 0;
 	}
@@ -77,12 +82,12 @@ class D3D12SubmitSlot {
 	// The memory for its commands, and for those that copy its uploads.
 	ID3D12CommandAllocator commands;
 	ID3D12CommandAllocator uploadCommands;
-	D3D12UploadArena arena;
+	const D3D12UploadArena arena;
 	// Push constants. They have chunks of their own, so that a frame like the last one has them at the same addresses.
-	D3D12UploadArena pushes;
+	const D3D12UploadArena pushes;
 	// Two timestamps: when the GPU began the command list and when it finished, and where they are read.
-	ID3D12QueryHeap times;
-	D3D12BufferEntry timeValues;
+	const ID3D12QueryHeap times;
+	const D3D12BufferEntry timeValues;
 	i64 submittedNs = 0;
 	// The submission in flight, or zero while the slot is free.
 	i64 serial = 0;
@@ -108,7 +113,7 @@ class D3D12SubmitSlot {
 /// A command list with the one-element array that submits it.
 class D3D12List {
 	ID3D12GraphicsCommandList commands;
-	ID3D12CommandListArray array;
+	const ID3D12CommandListArray array;
 	bool open = false;
 	// Whether it couldn't be closed. Such a list is lost, and so is the memory that it records into.
 	bool failed = false;
@@ -158,24 +163,26 @@ ID3D12GraphicsCommandList createD3D12List(ID3D12Device dev, ID3D12CommandAllocat
 /// fence, maps them to the caller's tickets, and frees slots and closed resources once the GPU has
 /// finished with them.
 class D3D12SubmitQueue {
-	D3D12OpenDevice gpu;
-	ID3D12Fence fence;
-	D3D12SyncRecorder sync;
-	Vector<D3D12SubmitSlot> slots;
+	const D3D12OpenDevice gpu;
+	const ID3D12Fence fence;
+	const D3D12SyncRecorder sync;
+	const Vector<D3D12SubmitSlot> slots;
 	// The slot of the next submission, once something has been recorded for it.
 	D3D12SubmitSlot? next = null;
-	D3D12List list;
+	const D3D12List list;
 	// Runs right before `list`: writes to GPU memory since the last submission.
-	D3D12List uploads;
-	Vector<D3D12Upload> staged;
+	const D3D12List uploads;
+	const Vector<D3D12Upload> staged;
 	i64 stagedBytes = 0;
+	// The copies that no command of the program asked for.
+	i64 addedCopies = 0;
 	// Zeros in GPU memory, for new buffers in a place that another resource had.
 	D3D12BufferEntry? zeros = null;
-	Vector<D3D12Retired> retired;
+	const Vector<D3D12Retired> retired;
 	// Whether one of them had an open range at the last look.
 	bool waitsForRange = false;
-	FinishTimes finishTimes;
-	DeviceClock clock;
+	const FinishTimes finishTimes;
+	const DeviceClock clock;
 	i64 lastSerial = 0;
 	// The last serial that the fence was told of.
 	i64 signaledSerial = 0;
@@ -320,6 +327,7 @@ class D3D12SubmitQueue {
 			ID3D12CommandQueue_ExecuteCommandLists(self.gpu.queue, 1, self.list.array);
 		}
 		self.lastSerial += 1;
+		self.addedCopies += self.staged.length;
 		self.staged.clear();
 		self.stagedBytes = 0;
 		self.next = null;
@@ -386,7 +394,7 @@ class D3D12SubmitQueue {
 	void poll() {
 		u64 reached = ID3D12Fence_GetCompletedValue(self.fence);
 		if (reached == D3D12_FENCE_REMOVED) {
-			throw PlatformError("the Direct3D 12 device was removed", ID3D12Device_GetDeviceRemovedReason(self.gpu.device));
+			throw PlatformError("ID3D12Fence_GetCompletedValue", ID3D12Device_GetDeviceRemovedReason(self.gpu.device));
 		}
 		self.signal();
 		i64 before = self.finishedSerial;

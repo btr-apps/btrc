@@ -28,6 +28,9 @@ const i32 OWN_LINES = 7;
 const i32 OWN_HELD = 8;
 /// An `i64` that nothing changes: 1 where the system runs threads beside this one, and 0 in a page without threads.
 const i32 OWN_THREADS = 9;
+/// The function that waits until the pool's threads have nothing of the program any more, a `PoolRest`, or 0 without a pool. When
+/// `main` has returned, the report of a debug build calls it, and then looks for objects that are never freed.
+const i32 OWN_REST = 13;
 
 /// The program has no such function, and each line is written at once.
 const i32 LINES_AT_ONCE = 1;
@@ -38,6 +41,10 @@ const i32 LINES_TAKEN = 2;
 /// Takes a line that the program prints, on the thread that prints it: where it begins, how many bytes it has, and whether it
 /// is for standard error. With -1 bytes there is no line, and it returns once those that came before are written.
 alias LineTaker = @noThrow @send Function<void(Address<u8>, i64, bool)>;
+
+/// Waits as long as a thread of the pool works or has a job to do, but not much longer than so many milliseconds. Returns whether all
+/// of them have finished.
+alias PoolRest = @noThrow @send Function<bool(i64)>;
 
 /// Memory by its address. The target supplies most of these.
 class Memory {
