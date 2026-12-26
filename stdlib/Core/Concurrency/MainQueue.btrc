@@ -16,7 +16,7 @@
 //!
 //! The main thread takes the values when it has time for them. A window does that at the start of each frame.
 
-import Library.Core.Concurrency.{Atomic, BlockingQueue, JobQueue, MainPosts, MainReceivers, Pool};
+import Library.Core.Concurrency.{Atomic, BlockingQueue, JobQueue, MainPosts, MainReceivers, Pool, Timer};
 import Library.Core.Error;
 import Library.Core.IError;
 import Library.Core.Memory.Runtime;
@@ -105,6 +105,9 @@ public class MainThread {
 			return 0;
 		}
 		Pool.ofProgram().begin();
+		if (!Runtime.hasThreads()) {
+			Timer.callDue();
+		}
 		IError? failed = null;
 		i64 taken = 0;
 		do {
