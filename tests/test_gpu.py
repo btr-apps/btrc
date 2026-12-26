@@ -700,7 +700,17 @@ class GpuTargets(unittest.TestCase):
             "@gpu(compute)\npublic void k(ReadBuffer<f32> s1, ReadBuffer<f32> s2, ReadWriteBuffer<f32> dst) {\n"
             "\tu32 i = GPU.globalId().x;\n\tvar cur = i > 0 ? s2 : s1;\n\tdst[i] = cur[i];\n}\n"
         )
-        for src in (buf_assign, buf_param_assign, buf_tern):
+        # An array or a struct of buffers is a choice between them as well.
+        buf_array = (
+            "@gpu(compute)\npublic void k(ReadBuffer<f32> s1, ReadBuffer<f32> s2, ReadWriteBuffer<f32> dst) {\n"
+            "\tu32 i = GPU.globalId().x;\n\tReadBuffer<f32>[2] both = [s1, s2];\n\tdst[i] = both[i & 1][i];\n}\n"
+        )
+        buf_struct = (
+            "struct Two { ReadBuffer<f32> one; ReadBuffer<f32> two; }\n"
+            "@gpu(compute)\npublic void k(ReadBuffer<f32> s1, ReadBuffer<f32> s2, ReadWriteBuffer<f32> dst) {\n"
+            "\tu32 i = GPU.globalId().x;\n\tTwo both = Two(s1, s2);\n\tdst[i] = both.one[i] + both.two[i];\n}\n"
+        )
+        for src in (buf_assign, buf_param_assign, buf_tern, buf_array, buf_struct):
             bp, bs = self.make_pkg({"Kernels.btrc": src})
             for tgt in ("wgsl", "spirv", "dxil"):
                 with self.subTest(buf_e0143=tgt):

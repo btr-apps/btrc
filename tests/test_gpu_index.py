@@ -77,6 +77,8 @@ public void ways(ReadWriteBuffer<Pair> pairs, WriteBuffer<f32x4x4> many, ReadWri
 """
 
 EXCHANGED = """
+struct Two { ReadBuffer<u32> one; ReadBuffer<u32> two; }
+
 u32 through(ReadBuffer<u32> from, ReadBuffer<u32> other, bool isOther, u32 at) {
 	if (isOther) {
 		from = other;
@@ -90,16 +92,28 @@ public void exchanged(ReadBuffer<u32> few, ReadBuffer<u32> many, ReadWriteBuffer
 	u32 me = GPU.globalId().x;
 	bool isOdd = (me & 1) == 1;
 	var chosen = isOdd ? many : few;
-	seen[me * 4] = chosen[me];
-	seen[me * 4 + 1] = through(many, few, isOdd, me);
+	seen[me * 8] = chosen[me];
+	seen[me * 8 + 1] = through(many, few, isOdd, me);
+	Two two = Two(few, many);
+	ReadBuffer<u32>[2] both = [few, many];
+	Two turned = isOdd ? Two(many, few) : Two(few, many);
+	if (isOdd) {
+		two.one = two.two;
+	} else {
+		both[0] = both[1];
+	}
+	seen[me * 8 + 4] = two.one[me];
+	seen[me * 8 + 5] = turned.two[me];
+	seen[me * 8 + 6] = isOdd ? both[me & 1][me] : few[me];
+	seen[me * 8 + 7] = both[0][me];
 	if (isOdd) {
 		var before = few;
 		few = many;
 		many = before;
 		toFew = toMany;
 	}
-	seen[me * 4 + 2] = few[me];
-	seen[me * 4 + 3] = many[me];
+	seen[me * 8 + 2] = few[me];
+	seen[me * 8 + 3] = many[me];
 	toFew[me] = 100 + me;
 }
 """
@@ -193,19 +207,19 @@ class Outside(GpuCase):
         self.assertEqual(made[3][:12], INSIDE[3][:12])
 
     def test_a_buffer_brings_its_length_along(self) -> None:
-        """A variable or a parameter that gets another buffer gets that one's length too. A read outside gives 0 on CUDA and
-        the last element on Metal."""
+        """A variable, a parameter, a field or an array's element that gets another buffer gets that one's length too. A read
+        outside gives 0 on CUDA and the last element on Metal."""
         few, many = [1, 2, 3, 4], [*range(1001, 1065)]
         for target in ("ptx", "metal"):
             path = self.built(self.package("Shaders", {"Kernels.btrc": EXCHANGED}), target).outputs[0]
             given = [struct.pack(f"<{len(each)}I", *each) for each in (few, many, few, many)]
-            made = gpu_devices.run(target, path, "Shaders_qKernels_qexchanged", [*(Longer.by(each, AROUND) for each in given), bytes(16 * THREADS)], THREADS)
+            made = gpu_devices.run(target, path, "Shaders_qKernels_qexchanged", [*(Longer.by(each, AROUND) for each in given), bytes(32 * THREADS)], THREADS)
             if made is None:
                 continue
             with self.subTest(target=target):
                 short = [*few, *[0 if target == "ptx" else few[-1]] * (THREADS - len(few))]
                 read = [(many[n], short[n]) if n % 2 else (short[n], many[n]) for n in range(THREADS)]
-                self.assertEqual([*struct.iter_unpack("<4I", made[4])], [(*two, *two) for two in read])
+                self.assertEqual([*struct.iter_unpack("<8I", made[4])], [two * 4 for two in read])
                 self.assertEqual(made[:2], [each + AROUND for each in given[:2]])
                 self.assertEqual(made[2], struct.pack("<4I", 100, 2, 102, 4) + AROUND)
                 self.assertEqual(made[3], struct.pack("<64I", *(100 + n if n % 2 else many[n] for n in range(THREADS))) + AROUND)

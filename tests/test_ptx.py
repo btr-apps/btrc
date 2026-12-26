@@ -159,7 +159,7 @@ class PtxText(GpuCase):
         text = self.ptx(HEAD + "b[i] = i > 3 ? a[i] * 2.0 : t; }")["text"]
         first = re.search(r"\.reg \.b32 (%_r\d+);", text)
         for old, new, says in ((first[0], "", "isn't declared"), ("mul.rn.f32", "mul.rn.f64", "bits"), ("0f40000000", "2", "as its bits"),
-                               ("%_start:", "", ""), (first[0], first[0] * 2, "declared twice"), ("ret;\n}", "ret;\n", "no end")):
+                               ("%_start:", "", ""), (first[0], first[0] * 2, "declared twice"), ("[%a]", "[%a+%a]", "one register"), ("ret;\n}", "ret;\n", "no end")):
             broken = text.replace(old, new, 1)
             self.assertNotEqual(broken, text, old)
             if says:
