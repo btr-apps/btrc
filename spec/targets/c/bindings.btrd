@@ -28,7 +28,9 @@ irreducible externVariableCopy;
 @emit("", types = "#include <{header}>")
 irreducible externHeader;
 
-@emit("", types = "#include \"{header}\"")
+// btrc's C is strict, and the header of a package needn't be: it can use what only the compiler knows, end without a
+// newline, declare `int count();`, or compare numbers with and without a sign.
+@emit("", types = "#pragma GCC diagnostic push\n#pragma GCC diagnostic ignored \"-Wpedantic\"\n#pragma GCC diagnostic ignored \"-Wstrict-prototypes\"\n#pragma GCC diagnostic ignored \"-Wsign-compare\"\n#include \"{header}\"\n#pragma GCC diagnostic pop")
 irreducible externLocalHeader;
 
 @emit("", types = "_Static_assert(sizeof({cType}) == sizeof({type}) && (({cType})-1 < 0) == (({type})-1 < 0) && ({cType})0.5 == 0, \"btrc read {cType} as {type}, and this C file has something else. It includes stdint.h and other headers of the C library first\");")
@@ -192,7 +194,7 @@ irreducible externFn;
 irreducible externFn;
 
 @emit("", types = "{text}")
-@include("stdbool.h", "stddef.h", "stdint.h")
+@include("stdbool.h", "stddef.h", "stdint.h", "time.h")
 irreducible externDeclaration;
 
 @emit("btrc__open_library__",

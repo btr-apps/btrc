@@ -23,6 +23,7 @@ sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc.build import build  # noqa: E402
 from manifests import manifest, tables  # noqa: E402
+from shared_tools import for_one_line  # noqa: E402
 
 getcontext().prec = 60
 
@@ -132,9 +133,10 @@ class Program:
             raise AssertionError("\n".join(result.diagnostics))
         self.executable = result.executable
 
-    def lines(self, *args: object) -> list[str]:
-        done = subprocess.run([self.executable, *map(str, args)], check=True, capture_output=True, text=True)
-        return done.stdout.splitlines()
+    def lines(self, *args: object, first: tuple[str, ...] = ()) -> list[str]:
+        """What it prints for these arguments, one or two for a line. `first` comes before them, however many runs they take."""
+        return [line for part in for_one_line([*map(str, args)], 2)
+                for line in subprocess.run([self.executable, *first, *part], check=True, capture_output=True, text=True).stdout.splitlines()]
 
 
 def bits(value: float) -> int:
@@ -287,7 +289,7 @@ class Functions(unittest.TestCase):
             significand = raw if stored == 0 else raw % width + width
             return significand * Fraction(2) ** (lowest + max(stored, 1) - 1)
 
-        roots = self.program.lines(name, *numbers)
+        roots = self.program.lines(*numbers, first=(name,))
         for raw, root in zip(numbers, map(int, roots), strict=True):
             below, above = ((value(root + step) + value(root)) / 2 for step in (-1, 1))
             self.assertTrue(0 < root < infinity and below ** 2 < value(raw) < above ** 2, f"{name} of bits {raw}: {root}")
@@ -402,7 +404,7 @@ class Elementary(unittest.TestCase):
         cls.source = random.Random(7)
 
     def call(self, name: str, pairs: list[tuple[float, float]]) -> list[float]:
-        lines = self.program.lines(name, *(bits(value) for pair in pairs for value in pair))
+        lines = self.program.lines(*(bits(value) for pair in pairs for value in pair), first=(name,))
         return [struct.unpack("<d", struct.pack("<Q", int(line)))[0] for line in lines]
 
     def assert_close(self, name: str, pairs: list[tuple[float, float]]) -> None:

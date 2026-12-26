@@ -115,6 +115,16 @@ class Device:
         """Where the threads are of the program whose command line has `process`, for a device that can tell."""
         return ""
 
+    def memory(self, number: int) -> bytes:
+        """What a program has in the memory that it can write. `number` is that of the process here that runs it there."""
+        raise NotImplementedError
+
+    @contextlib.contextmanager
+    def reached(self, there: str):
+        """Gives a function. After its call, this computer reaches the TCP ports on which the program in the folder `there` listens, by the
+        same numbers, until the end of `with`."""
+        yield lambda: None
+
     def senders(self) -> str:
         """Who sent SIGTERM to a program last, for a device that can tell."""
         return ""
