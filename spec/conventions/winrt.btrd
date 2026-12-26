@@ -41,6 +41,9 @@ syntax runtime_list;
 syntax runtime_unknown;
 @syntax("GetIids", "GetRuntimeClassName", "GetTrustLevel")
 syntax runtime_inspectable;
+// The numbers of IUnknown and IInspectable, which the object of a program around one of Windows is itself.
+@syntax("00000000-0000-0000-c000-000000000046", "af86e2e0-b12d-4c6a-9c5a-d7aa65101e90")
+syntax runtime_outer_ids;
 
 // The numbers of interfaces that every handler has beside its own: IAgileObject, for any thread may call one.
 @syntax("94ea2b94-e9cc-49e0-c0ff-ee64ca8f5b90")
@@ -53,3 +56,6 @@ syntax runtime_activatable;
 syntax runtime_composable;
 @syntax("StaticAttribute")
 syntax runtime_static;
+// The attribute of an interface of a class whose functions a program can replace, with an object around the one of the class.
+@syntax("OverridableAttribute")
+syntax runtime_overridable;

@@ -3,7 +3,7 @@
 //! The classes themselves are in packages that `btrc-build bind` makes of the files with their metadata (`.winmd`). Here is what
 //! they all need: an object with its handlers, the texts of the Windows Runtime, and the factories that make objects.
 
-import Library.Core.Bytes.Hex;
+import Library.Core.Bytes.{Bytes, Hex};
 import Library.Core.Text.UTF8;
 import Library.Interop.WindowsRuntime.{Raw, RawText};
 import Library.Interop.Windows.WideString;
@@ -112,10 +112,14 @@ public MemoryRange<u8> numberBytes(string number) {
 
 /// The number of an interface, such as `af86e2e0-b12d-4c6a-9c5a-d7aa65101e90`.
 public GUID guidOf(string number) {
-	MemoryRange<u8> digits = Hex.decode(number.replace("-", ""));
-	GUID made = GUID(u32(digits[0]) << 24 | u32(digits[1]) << 16 | u32(digits[2]) << 8 | u32(digits[3]), u16(digits[4]) << 8 | u16(digits[5]), u16(digits[6]) << 8 | u16(digits[7]));
+	return guidIn(numberBytes(number));
+}
+
+/// The number of an interface that C has in memory.
+public GUID guidIn(const MemoryRange<u8> bytes) {
+	GUID made = GUID(Bytes.readU32LE(bytes, 0), Bytes.readU16LE(bytes, 4), Bytes.readU16LE(bytes, 6));
 	for (i64 i = 0; i < 8; i += 1) {
-		made.Data4[i] = digits[8 + i];
+		made.Data4[i] = bytes[8 + i];
 	}
 	return made;
 }

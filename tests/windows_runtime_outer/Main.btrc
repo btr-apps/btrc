@@ -1,0 +1,57 @@
+//! Main: an object of the program around a control of Windows, which calls the program's functions in place of its own.
+
+import Library.Interop.WindowsRuntime.RuntimeObject;
+import OuterChecks.Classes.Classes;
+
+string said(RuntimeObject? object) {
+	return object == null ? "nothing" : PropertyValueInterface(object.object).getString();
+}
+
+ContentControl control(Vector<string> seen, Vector<RuntimeObject> also) {
+	return ContentControlStatics().makeWith(
+		(RuntimeObject? old, RuntimeObject? now) => {
+			seen.push(f"{said(old)} to {said(now)}");
+		},
+		(DataTemplate? old, DataTemplate? now) => {
+			seen.push("template");
+		},
+		(DataTemplateSelector? old, DataTemplateSelector? now) => {
+			seen.push("selector");
+		},
+		also);
+}
+
+/// The control in the panel has no owner in the program when this returns.
+void fill(StackPanel panel, Vector<string> seen) {
+	PropertyValueStatics values = PropertyValueStatics();
+	RuntimeObject? added = values.createString("of the object that was added");
+	ContentControl made = control(seen, added == null ? [] : [added]);
+	made.content = values.createString("one");
+	made.content = values.createString("two");
+	Console.print(f"{made.runtimeClass} {said(made.content)}");
+	Console.print(said(made));
+	panel.children?.append(made);
+}
+
+void main() {
+	withRuntime(true, () => {
+		WindowsXamlManager? manager = WindowsXamlManagerStatics().initializeForCurrentThread();
+		Vector<string> seen = [];
+		StackPanel panel = StackPanelStatics().make();
+		fill(panel, seen);
+		UIElementCollection? children = panel.children;
+		if (children != null) {
+			// The control is still one of Windows, but the program's functions ended with the program's object.
+			UIElement? left = children.getAt(0);
+			ContentControl? same = contentControlOf(left.object);
+			if (same != null) {
+				Console.print(f"{children.size} {said(same.content)}");
+				same.content = null;
+			}
+			children.clear();
+		}
+		Console.print(f"{seen}");
+		manager?.close();
+	});
+	Console.print("left");
+}

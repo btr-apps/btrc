@@ -250,6 +250,16 @@ public class RuntimeDefinition {
 		return found;
 	}
 
+	/// Whether a class has the interface with this name for functions that a program can replace, by the name of its attribute.
+	public bool isMarked(string name, string attribute) {
+		for row in self.file.interfacesOf(self.row) {
+			if (self.all.typeAt(self.file.target(INTERFACE, row, 1), self.file).name == name) {
+				return self.all.attribute(self.file, MetadataRow(INTERFACE, row), attribute) != null;
+			}
+		}
+		return false;
+	}
+
 	/// The interface as which others take the objects of a class.
 	public RuntimeType ownInterface() {
 		Vector<RuntimeType> all = self.interfaces();

@@ -222,9 +222,17 @@ view = "{name}"
 handle = "{name}"
 length = "{text}"
 
-# An object that C calls through a table, as COM has it. `iids` are the numbers of the interfaces that it answers to itself. With
-# one of only zeros among them it's asked for any other: the last of its `methods` isn't in the table then, and gets the address
-# of the number and the one for the result. So an object can have more interfaces than one, or be around another object.
+# An object that C calls through a table, as COM has it. `iids` are the numbers of the interfaces that it is itself, and btrc
+# answers a QueryInterface for them. For any other number the answer is E_NOINTERFACE.
+#
+# With a number of only zeros among `iids`, the LAST of the `methods` answers for all other numbers. No caller sees that method: it
+# comes after the functions of the interface. Its two parameters are the address of the 16 bytes of the number and the address for
+# the result, which has NULL in it, and it returns
+#   0    if it wrote an object with that interface, which it has called AddRef for,
+#   1    if it wrote an object that this one is around (aggregation), also after an AddRef. btrc asks that object for the number,
+#        keeps it until this object ends, and asks it first from then on. Only what it doesn't have comes to the method again,
+#   else if there is no such interface: any status below 0. The caller gets E_NOINTERFACE.
+# A sink that was closed gives the method's `closed-value`, so that has to be below 0.
 [[native.bindings.com-sinks]]
 "name!" = "{name}"
 iids = ["{uuid}"]

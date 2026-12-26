@@ -11,6 +11,8 @@ const string HOLDER = "IInspectable";
 /// What the C type of every interface begins with, by which Library.Interop.WindowsRuntime knows its objects.
 const string PREFIX = "IWinRT_";
 
+const string ADDRESS = "\{ name = \"count\", c-type = \"uintptr_t\", type = \"u64\" \}, ";
+
 /// One interface, with the functions that something uses.
 class InterfaceTable {
 	const RuntimeType type;
@@ -36,11 +38,25 @@ public class HandlerShape {
 	}
 }
 
+/// The object of a program around one of a class, with one interface whose functions are the program's.
+class OuterShape {
+	const string name;
+	const string id;
+	const Vector<HandlerShape> functions;
+
+	OuterShape(string name, string id, Vector<HandlerShape> functions) {
+		self.name = name;
+		self.id = id;
+		self.functions = functions;
+	}
+}
+
 public class RuntimeTables {
 	const RuntimeTypes types;
 	const Wanted wanted;
 	Map<string, InterfaceTable> tables = {};
 	Map<string, HandlerShape> handlers = {};
+	Map<string, OuterShape> outers = {};
 	/// The records and numbers of interfaces, each a declaration by its name.
 	Map<string, string> declared = {};
 	/// The functions with a name of their own: the C function and the number of the interface that it's asked for.
@@ -156,9 +172,32 @@ public class RuntimeTables {
 
 	/// The class for the handlers of a delegate, by what its function takes. The class answers to the delegate's number.
 	public HandlerShape handler(RuntimeType type) {
+		HandlerShape made = self.shapeOf(self.methods(type)[0]);
+		HandlerShape shape = self.handlers[made.name] || made;
+		self.handlers[made.name] = shape;
+		shape.ids.add(dashed(self.types.idOf(type, self.wanted)));
+		return shape;
+	}
+
+	/// Adds the class for the objects of a program around one of a class, and gives what each of its functions takes. All functions
+	/// of the interface are the program's.
+	public Vector<HandlerShape> outer(string name, RuntimeType type) {
+		Vector<HandlerShape> functions = [];
+		for each in self.methods(type) {
+			if (each.result.kind != TypeKind.Nothing || each.hasArray) {
+				throw FormatError(f"{type.name}.{each.name} gives something back or takes an array, which no function of a program can do here");
+			}
+			functions.push(self.shapeOf(each));
+		}
+		self.outers[name] = OuterShape(name, dashed(self.types.idOf(type, self.wanted)), functions);
+		return functions;
+	}
+
+	/// What a function that C calls takes.
+	HandlerShape shapeOf(RuntimeMethod method) {
 		Vector<string> takes = [];
 		string name = "";
-		for each in self.methods(type)[0].parameters {
+		for each in method.parameters {
 			RuntimeType given = each.type;
 			if (given.isObject) {
 				takes.push(HOLDER);
@@ -170,11 +209,7 @@ public class RuntimeTables {
 				name += kind.slice(0, 1).toUpperASCII() + kind.sliceFrom(1);
 			}
 		}
-		name = (name == "" ? "Plain" : name) + "Handler";
-		HandlerShape shape = self.handlers[name] || HandlerShape(name, takes);
-		self.handlers[name] = shape;
-		shape.ids.add(dashed(self.types.idOf(type, self.wanted)));
-		return shape;
+		return HandlerShape((name == "" ? "Plain" : name) + "Handler", takes);
 	}
 
 	/// The type of btrc for a number, and for a choice the one of its number.
@@ -193,6 +228,12 @@ public class RuntimeTables {
 		rows.push(row(any, self.tableIn(any, [f"HRESULT (*QueryInterface)({any} *self, const WinRT_GUID *id, {any} **result)"], 1)));
 		for name in self.handlers.keys() {
 			rows.push(row(f"WinRT_{name}", f"typedef struct WinRT_{name} WinRT_{name};"));
+		}
+		for name in self.outers.keys() {
+			rows.push(row(f"WinRT_{name}", self.tableIn(f"WinRT_{name}", [f"HRESULT (*QueryInterface)(WinRT_{name} *self, const WinRT_GUID *id, {any} **result)"], 1)));
+		}
+		if (!self.outers.isEmpty) {
+			rows.push(row("IID_Object", numberIn("IID_Object", Hex.decode(self.wanted.words("runtime_outer_ids").toVector()[1].replace("-", "")))));
 		}
 		for name, text in self.declared {
 			rows.push(row(name, text));
@@ -268,9 +309,15 @@ public class RuntimeTables {
 		for name in self.asked.keys() {
 			rows.push(f"\t\"{name}\",");
 		}
+		for name in self.outers.keys() {
+			rows.push(f"\t\"objectOf{name}\",");
+		}
 		rows.extend(["]", "", "[native.bindings.resources]", f"{HOLDER}.module = \"{holderModule}\"", f"HString.module = \"{holderModule}Text\"", f"TaskMemory.module = \"{holderModule}Memory\"", "", "[native.bindings.overrides]"]);
 		for name, id in self.asked {
 			rows.push(f"{name} = \{ of = \"{PREFIX}Object_QueryInterface\", parameters = \{ id = \"constant:{id}\", result = \"out_handle:{HOLDER}\" \} \}");
+		}
+		for name in self.outers.keys() {
+			rows.push(f"objectOf{name} = \{ of = \"WinRT_{name}_QueryInterface\", parameters = \{ id = \"constant:IID_Object\", result = \"out_handle:{HOLDER}\" \} \}");
 		}
 		for name, said in self.arrays {
 			rows.push(f"{name} = \{ parameters = \{ {said} \} \}");
@@ -279,27 +326,45 @@ public class RuntimeTables {
 			rows.extend(["", "[[native.bindings.handle-arrays]]", "name = \"HStringArray\"", "handle = \"HString\"", "c-type = \"HSTRING\""]);
 		}
 		for shape in self.handlers.values() {
-			rows.extend(self.sinkOf(shape));
+			Vector<string> ids = self.wanted.words("runtime_handler_ids").toVector();
+			ids.extend(shape.ids.toVector());
+			rows.extend(sinkOf(shape.name, ids));
+			rows.push(f"methods = [{methodOf("invoke", shape)}]");
+		}
+		for each in self.outers.values() {
+			Vector<string> ids = self.wanted.words("runtime_outer_ids").toVector();
+			ids.extend([each.id, "00000000-0000-0000-0000-000000000000"]);
+			rows.extend(sinkOf(each.name, ids));
+			rows.extend(["methods = [", "\t" + addressesIn("getIids", ADDRESS), "\t" + addressesIn("getName", ""), "\t" + addressesIn("getTrust", "")]);
+			for (i64 i = 0; i < each.functions.length; i += 1) {
+				rows.push(f"\t{methodOf(f"function{i}", each.functions[i])},");
+			}
+			rows.extend(["\t" + addressesIn("ask", "\{ name = \"id\", role = \"view\", view = \"ForeignReadView\", c-type = \"const void *\" \}, "), "]"]);
 		}
 		return string.join(rows, "\n") + "\n";
 	}
+}
 
-	Vector<string> sinkOf(HandlerShape shape) {
-		Vector<string> ids = [];
-		for each in self.wanted.words("runtime_handler_ids") {
-			ids.push(f"\"{each}\"");
-		}
-		for each in shape.ids {
-			ids.push(f"\"{each}\"");
-		}
-		Vector<string> takes = [];
-		for each in shape.takes {
-			Vector<string> words = each.split(" ");
-			i64 at = takes.length;
-			takes.push(each == HOLDER ? f"\{ name = \"value{at}\", role = \"handle\", handle = \"{HOLDER}\", c-type = \"void *\" \}" : f"\{ name = \"value{at}\", c-type = \"{words[0]}\", type = \"{words[1]}\" \}");
-		}
-		return ["", "[[native.bindings.com-sinks]]", f"name = \"{shape.name}\"", "thread = \"ui\"", f"handle-pattern = '^WinRT_{shape.name}\\s*\\*$'", f"handle-c-type = \"WinRT_{shape.name} *\"", f"iids = [{string.join(ids, ", ")}]", f"methods = [\{ name = \"invoke\", c-result = \"HRESULT\", result = \"i32\", closed-value = \"0\", params = [{string.join(takes, ", ")}] \}]"];
+/// The begin of the part of a manifest for a class of objects that C calls.
+Vector<string> sinkOf(string name, Vector<string> ids) {
+	return ["", "[[native.bindings.com-sinks]]", f"name = \"{name}\"", "thread = \"ui\"", f"handle-pattern = '^WinRT_{name}\\s*\\*$'", f"handle-c-type = \"WinRT_{name} *\"", f"iids = [{string.join(ids.map((string each) => f"\"{each}\""), ", ")}]"];
+}
+
+/// A method of such a class that calls a function of the program.
+string methodOf(string name, HandlerShape shape) {
+	Vector<string> takes = [];
+	for each in shape.takes {
+		Vector<string> words = each.split(" ");
+		i64 at = takes.length;
+		takes.push(each == HOLDER ? f"\{ name = \"value{at}\", role = \"handle\", handle = \"{HOLDER}\", c-type = \"void *\" \}" : f"\{ name = \"value{at}\", c-type = \"{words[0]}\", type = \"{words[1]}\" \}");
 	}
+	return f"\{ name = \"{name}\", c-result = \"HRESULT\", result = \"i32\", closed-value = \"0\", params = [{string.join(takes, ", ")}] \}";
+}
+
+/// A method of such a class that gets the address for its result, after what is in `first`. Once the class's object is closed it
+/// says that there is no such interface.
+string addressesIn(string name, string first) {
+	return f"\{ name = \"{name}\", c-result = \"HRESULT\", result = \"i32\", closed-value = \"-2147467262\", params = [{first}\{ name = \"result\", c-type = \"uintptr_t\", type = \"u64\" \}] \},";
 }
 
 /// A line of the file with the declarations.
