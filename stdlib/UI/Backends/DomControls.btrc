@@ -25,14 +25,14 @@ Element makeElement(string name) {
 	return Document_createElement(Window_document(), name);
 }
 
-private Element makeInput(string type, string name) {
+Element makeInput(string type, string name) {
 	Element made = makeElement("input");
 	HTMLInputElement_setType(made, type);
 	Element_setClassName(made, name);
 	return made;
 }
 
-private Element makeBox(string tag, string name, string role = "") {
+Element makeBox(string tag, string name, string role = "") {
 	Element made = makeElement(tag);
 	Element_setClassName(made, name);
 	if (!role.isEmpty) {
@@ -106,7 +106,7 @@ string iconMarkup(IconKind icon) {
 	return f"<svg viewBox='0 0 16 16' aria-hidden='true'><path d='{iconVectorPath(icon)}'/></svg>";
 }
 
-private void showTitle(ViewTree tree, Handle<View> node, Element button) {
+void showTitle(ViewTree tree, Handle<View> node, Element button) {
 	string title = tree.titleOf(node);
 	IconKind icon = tree.iconOf(node);
 	if (icon == IconKind.None) {
@@ -118,7 +118,7 @@ private void showTitle(ViewTree tree, Handle<View> node, Element button) {
 	Element_append(button, title);
 }
 
-private void showOptions(ViewTree tree, Handle<View> node, DomPeer peer) {
+void showOptions(ViewTree tree, Handle<View> node, DomPeer peer) {
 	Node_setTextContent(peer.element, "");
 	Vector<string> options = tree.optionsOf(node);
 	for (i64 i = 0; i < options.length; i += 1) {
@@ -141,7 +141,7 @@ private void showOptions(ViewTree tree, Handle<View> node, DomPeer peer) {
 	}
 }
 
-private void showSelected(ViewTree tree, Handle<View> node, DomPeer peer) {
+void showSelected(ViewTree tree, Handle<View> node, DomPeer peer) {
 	i64 selected = tree.selectedIndexOf(node);
 	if (peer.kind == ControlKind.Picker) {
 		HTMLSelectElement_setSelectedIndex(peer.element, i32(selected));
@@ -201,7 +201,7 @@ void syncDomControl(ViewTree tree, Handle<View> node, DomPeer peer, u64 changed)
 	}
 }
 
-private void showValue(ViewTree tree, Handle<View> node, ControlKind kind, Element element, u64 changed) {
+void showValue(ViewTree tree, Handle<View> node, ControlKind kind, Element element, u64 changed) {
 	bool isRange = (changed & (PROP_BIT_MIN_VALUE | PROP_BIT_MAX_VALUE)) != 0;
 	f64 low = tree.minValueOf(node);
 	f64 high = tree.maxValueOf(node);
