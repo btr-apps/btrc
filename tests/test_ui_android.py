@@ -142,6 +142,19 @@ class OnAndroid:
             "renamed: 'Albums' 0 and 1, the first row begins behind it, Albums is read first",
             "back at the top: 'Albums' 1 and 0, the first row begins below it, Albums is read first"], done.output)
 
+    def test_two_fingers_and_held_keys_do_more_than_one_finger(self):
+        done = run_on(self.name, self.apk, ["pointers"], timeout=120)
+        self.assertEqual(re.findall(r"^> (.*)", done.output, re.MULTILINE), [
+            "one finger: the curve is higher", "a second finger: the curve is as it was", "two fingers: 2.0 times as large, around 150.0, 150.0",
+            "with Shift: 3 selected", "with Control: 2 selected", "shortcut: ran"], done.output)
+
+    def test_a_stylus_does_what_a_finger_does(self):
+        person = Person(self.phone, NAME, [
+            ("Tones", "input stylus swipe {0} {1} {0} $(({1} - 100))"), ("Higher", False), ("(?i)press", "input stylus tap {0} {1}"), ("Pressed", False)])
+        person.start()
+        done = run_on(self.name, self.apk, ["stylus"], timeout=180)
+        self.assertEqual((person.missed, done.exit), ("", 0), done.output)
+
     def test_it_ends_without_an_error(self):
         self.assertEqual(self.done.exit, 0, self.done.output)
 

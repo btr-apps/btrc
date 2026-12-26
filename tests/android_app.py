@@ -41,7 +41,7 @@ def packed(phone, package: Path, folder: str) -> Path:
 
 class Person(threading.Thread):
     """Waits until the app `name` runs, and then does the steps: each is a pattern for the whole text of what to look for, and whether
-    to tap it, or a command of the phone to run when it's there. At the end the app is left with the key for back."""
+    to tap it, or a command of the phone to run when it's there, with {0} and {1} for the middle of it. At the end the app is left with the key for back."""
 
     def __init__(self, phone, name: str, steps: list[tuple[str, bool | str]]):
         super().__init__(daemon=True)
@@ -75,5 +75,5 @@ class Person(threading.Thread):
                 self.missed = pattern
                 break
             if taps:
-                self.shell(taps if isinstance(taps, str) else f"input tap {place[0]} {place[1]}")
+                self.shell((taps if isinstance(taps, str) else "input tap {0} {1}").format(*place))
         self.shell("am", "force-stop", self.name) if self.missed else self.shell("input", "keyevent", "BACK")

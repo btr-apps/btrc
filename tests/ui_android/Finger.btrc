@@ -11,6 +11,18 @@ const i32 BY_NAME = 2;
 const i32 DOWN = 0;
 const i32 UP = 1;
 const i32 MOVE = 2;
+/// `ACTION_POINTER_DOWN` and `_UP` of the second finger.
+const i32 SECOND_DOWN = 0x105;
+const i32 SECOND_UP = 0x106;
+/// `MotionEvent.AXIS_X` and `_Y`, and `InputDevice.SOURCE_TOUCHSCREEN`.
+const i32 ACROSS = 0;
+const i32 DOWNWARDS = 1;
+const i32 TOUCHSCREEN = 0x1002;
+/// In how many steps two fingers move.
+const i64 PINCH_STEPS = 4;
+/// `KeyEvent.META_SHIFT_ON | META_SHIFT_LEFT_ON` and the same for Control.
+const i32 HOLDS_SHIFT = 0x41;
+const i32 HOLDS_CTRL = 0x3000;
 const i64 FRAME_MILLIS = 16;
 /// For how many frames a finger rests before it leaves the glass.
 const i64 RESTS = 8;
@@ -94,17 +106,64 @@ struct Finger {
 		throw StateError(f"there's no '{name}'");
 	}
 
-	private void touch(i32 action, i64 since, f64 x, f64 y, i64? at = null) {
-		Activity_dispatchTouchEvent(self.activity, there(MotionEvent_obtain(since, at || SystemClock_uptimeMillis(), action, f32(x), f32(y), 0), "touch"));
+	private void touch(i32 action, i64 since, f64 x, f64 y, i64? at = null, i32 held = 0) {
+		Activity_dispatchTouchEvent(self.activity, there(MotionEvent_obtain(since, at || SystemClock_uptimeMillis(), action, f32(x), f32(y), held), "touch"));
 	}
 
-	private void tapView(SeenView view) {
+	/// Has two fingers do something that are `apart` from each other, side by side around `x` and `y`.
+	private void touchWithTwo(i32 action, i64 since, f64 x, f64 y, f64 apart) {
+		Vector<FingerPlace> places = [];
+		for side in [-0.5, 0.5] {
+			FingerPlace place = MotionEvent_PointerCoords_new();
+			MotionEvent_PointerCoords_setAxisValue(place, ACROSS, f32(x + side * apart));
+			MotionEvent_PointerCoords_setAxisValue(place, DOWNWARDS, f32(y));
+			places.push(place);
+		}
+		MotionEvent? touch = MotionEvent_obtain_1(since, SystemClock_uptimeMillis(), action, 2, I32Array.of([0, 1]), FingerPlaces.of(places), 0, 1.0, 1.0, 0, 0, TOUCHSCREEN, 0);
+		Activity_dispatchTouchEvent(self.activity, there(touch, "touch with two fingers"));
+	}
+
+	/// Puts two fingers on the view `name`, this part of its width apart, and moves them until they're `to` of it apart. The first finger is
+	/// there alone for a moment, and moves up by `alone` pixels.
+	void pinch(string name, f64 from, f64 to, f64 alone = 0.0) {
+		SeenView view = self.reach(name);
+		var (left, top) = self.placeOf(view);
+		f64 width = f64(View_getWidth(view));
+		f64 x = f64(left) + width / 2.0;
+		f64 y = f64(top) + f64(View_getHeight(view)) / 2.0;
+		i64 since = SystemClock_uptimeMillis();
+		self.touch(DOWN, since, x - from * width / 2.0, y);
+		if (alone > 0.0) {
+			self.touch(MOVE, since, x - from * width / 2.0, y - alone);
+		}
+		self.touchWithTwo(SECOND_DOWN, since, x, y - alone, from * width);
+		for (i64 i = 1; i <= PINCH_STEPS; i += 1) {
+			self.touchWithTwo(MOVE, since, x, y - alone, (from + (to - from) * f64(i) / f64(PINCH_STEPS)) * width);
+		}
+		self.touchWithTwo(SECOND_UP, since, x, y - alone, to * width);
+		self.touch(UP, since, x - to * width / 2.0, y - alone);
+	}
+
+	/// Puts a finger on the middle of the view `name` and moves it up by this many pixels.
+	void pull(string name, f64 way) {
+		SeenView view = self.reach(name);
 		var (left, top) = self.placeOf(view);
 		f64 x = f64(left) + f64(View_getWidth(view)) / 2.0;
 		f64 y = f64(top) + f64(View_getHeight(view)) / 2.0;
 		i64 since = SystemClock_uptimeMillis();
 		self.touch(DOWN, since, x, y);
-		self.touch(UP, since, x, y);
+		self.touch(MOVE, since, x, y - way / 2.0);
+		self.touch(MOVE, since, x, y - way);
+		self.touch(UP, since, x, y - way);
+	}
+
+	private void tapView(SeenView view, i32 held = 0) {
+		var (left, top) = self.placeOf(view);
+		f64 x = f64(left) + f64(View_getWidth(view)) / 2.0;
+		f64 y = f64(top) + f64(View_getHeight(view)) / 2.0;
+		i64 since = SystemClock_uptimeMillis();
+		self.touch(DOWN, since, x, y, held = held);
+		self.touch(UP, since, x, y, held = held);
 	}
 
 	/// Taps the control that TalkBack calls `name`.
@@ -112,9 +171,17 @@ struct Finger {
 		self.tapView(self.reach(name));
 	}
 
-	/// Taps what shows `words`.
-	void press(string words) {
-		self.tapView(self.reach(words, BY_TEXT));
+	/// Taps what shows `words`, while a keyboard has these keys held.
+	void press(string words, i32 held = 0) {
+		self.tapView(self.reach(words, BY_TEXT), held);
+	}
+
+	/// Presses a key while these are held, wherever the focus is.
+	void pressChord(i32 key, i32 held) {
+		i64 since = SystemClock_uptimeMillis();
+		for action in [DOWN, UP] {
+			Activity_dispatchKeyEvent(self.activity, KeyEvent_new_1(since, SystemClock_uptimeMillis(), action, key, 0, held));
+		}
 	}
 
 	/// Puts a finger on what shows `words`, and moves it down by this many pixels, one after the other, or up where they're negative. It

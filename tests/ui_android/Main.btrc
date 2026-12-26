@@ -2,18 +2,22 @@
 //! rows as the second one says, "count" scrolls such a list and counts what that asks for, "files" has buttons that save and open a
 //! file, "title" scrolls a list under the title, "touches" has a button that fades and a sheet, "keys" has two fields and gets keys
 //! that come at once, "questions" has commands that ask before they run, "driver" answers a question from the program, "back" has an
-//! open dialog, and "contract" breaks a contract in its window.
+//! open dialog, "pointers" has a curve, a picture and a list for two fingers and held keys, "stylus" has the curve and a button for a
+//! stylus, and "contract" breaks a contract in its window.
 
 import AndroidUI.{Finger, RawFinger};
 import Library.Commands.{Command, Commands, Field, Parameter};
 import Library.Core.Concurrency.{MainQueue, MainReceivers, Task};
 import Library.Core.Data.JSON;
+import Library.Core.Math.Curve;
 import Library.Core.Memory.Runtime;
 import Library.Core.Reactive.{Outline, Selection, State, StateList};
 import Library.Core.Time.Clock;
+import Library.Geometry.{PanZoom, Point};
 import Library.Interop.Android.{AndroidApp, RawAndroidApp};
 import Library.Testing.UI.QuestionCheck;
 import Library.UI.Items.ItemLayout;
+import Library.UI.Layout.LayoutAlign;
 import Library.UI.Motion.Spring;
 import Library.UI.Question;
 import Library.UI.Services.{FilePicker, PickedFile};
@@ -560,6 +564,85 @@ Window covered() {
 	]));
 }
 
+/// How large the picture is that two fingers make larger, and the part of the window that shows it.
+const f64 PICTURE = 300.0;
+
+/// How high the curve is in its middle, in percent.
+i64 middleOf(Curve curve) {
+	return i64(Math.round(curve.at(0.5) * 100.0));
+}
+
+Curve straight() {
+	return Curve.through([(0.0, 0.0), (0.5, 0.5), (1.0, 1.0)], CurveShape.Linear);
+}
+
+/// A curve in something that scrolls, a picture and a list. One finger moves the curve and not what is around it, a second one takes that
+/// back, two make the picture larger, and with Shift or Control held a tap selects more than one row.
+Window pointers(Commands commands) {
+	State<Curve> curve = State(straight());
+	State<PanZoom> camera = State(PanZoom());
+	StateList<string> rows = StateList<string>(["Row 1", "Row 2", "Row 3", "Row 4", "Row 5"]);
+	Selection selection = Selection();
+	Command mark = commands.action("pointer.mark", "Mark", () => {
+		Console.print("> shortcut: ran");
+	}, shortcut = "Primary+K");
+	MainThread.keep(Steps([
+		(activity) => {
+			Finger(activity).pull("Tones", 60.0);
+		},
+		(activity) => {
+			Console.print(f"> one finger: the curve is {middleOf(curve.peek()) > 50 ? "higher" : "as it was"}");
+			curve.value = straight();
+			Finger(activity).pinch("Tones", 0.0, 0.3, 60.0);
+		},
+		(activity) => {
+			Console.print(f"> a second finger: the curve is {middleOf(curve.peek()) == 50 ? "as it was" : "higher"}");
+			Finger(activity).pinch("Picture", 0.2, 0.4);
+		},
+		(activity) => {
+			PanZoom now = camera.peek();
+			Point middle = now.toContent(Point(PICTURE / 2.0, PICTURE / 2.0));
+			Console.print(f"> two fingers: {Math.round(now.zoom * 10.0) / 10.0} times as large, around {Math.round(middle.x / 10.0) * 10.0}, {Math.round(middle.y / 10.0) * 10.0}");
+			Finger(activity).press("Row 2");
+		},
+		(activity) => {
+			Finger(activity).press("Row 4", HOLDS_SHIFT);
+		},
+		(activity) => {
+			Console.print(f"> with Shift: {selection.length} selected");
+			Finger(activity).press("Row 3", HOLDS_CTRL);
+		},
+		(activity) => {
+			Console.print(f"> with Control: {selection.length} selected");
+			Finger(activity).pressChord(KEYCODE_K(), HOLDS_CTRL);
+		},
+		(_activity) => {},
+	]));
+	return UI.window("Pointers", 390.0, 800.0).body(UI.column([
+		UI.scroll(UI.column([UI.curveEditor(curve).labeled("Tones").height(140.0), UI.label("Below").height(300.0)])).height(160.0),
+		UI.zoomable(UI.canvas((canvas) => {
+			canvas.fill(canvas.bounds, Ink.Accent);
+		}).labeled("Picture"), Size(PICTURE, PICTURE), camera).size(PICTURE, PICTURE).align(LayoutAlign.Start),
+		UI.items<string>(rows, (row) => UI.label(row.value), ItemLayout.Rows(44.0), selection).grow(),
+		UI.button(mark),
+	], 8.0));
+}
+
+/// A curve and a button that somebody uses with a stylus, and what they have done with it.
+Window forStylus(Commands commands) {
+	State<Curve> curve = State(straight());
+	State<bool> isPressed = State(false);
+	Command press = commands.action("stylus.press", "Press", () => {
+		isPressed.value = true;
+	});
+	return UI.window("Stylus", 390.0, 800.0).body(UI.column([
+		UI.curveEditor(curve).labeled("Tones").height(300.0),
+		UI.label(middleOf(curve.value) > 50 ? "Higher" : "As it was"),
+		UI.button(press),
+		UI.label(isPressed.value ? "Pressed" : "Not pressed"),
+	], 8.0));
+}
+
 @requires(volume >= 0.0) f64 halfOf(f64 volume) {
 	return volume / 2.0;
 }
@@ -591,6 +674,12 @@ void main() {
 		}
 		if (part == "keys") {
 			return [keys(commands)];
+		}
+		if (part == "pointers") {
+			return [pointers(commands)];
+		}
+		if (part == "stylus") {
+			return [forStylus(commands)];
 		}
 		if (part == "title") {
 			return [titled()];
