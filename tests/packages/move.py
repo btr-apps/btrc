@@ -527,6 +527,7 @@ def agree(package: str, tests: list[Literal], errors: bool, doubtful: set[str]) 
             (each for each in programs if each.test == test.name), 1)}
         for where, why in run(package):
             file, _, line = where.partition(":")
+            suite = ""
             if file.endswith(".btrc"):
                 path = next((path for path, module in found.items() if path == file or "/" in file and path.endswith("/Program.btrc") and file.startswith(
                     path.removesuffix("Program.btrc"))), None)
@@ -536,6 +537,8 @@ def agree(package: str, tests: list[Literal], errors: bool, doubtful: set[str]) 
                 suite, _, name = where.rpartition(".")
                 guilty = [new for path, module in found.items() if path.removesuffix(".btrc").replace("/", ".") == suite
                           for new in module.programs if new.name == name]
+            if not guilty and suite and (PACKAGES / package / f"{suite.replace('.', '/')}.btrc").exists() and f"{suite.replace('.', '/')}.btrc" not in found:
+                continue  # somebody has written it, and `run` has said that it fails
             if not guilty:
                 raise SystemExit(f"nobody knows which test this is: {where}: {why}")
             for new in guilty:

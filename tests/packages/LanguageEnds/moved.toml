@@ -1,0 +1,10 @@
+# The tests in Python that btrc tests have taken the place of, each with a digest of what it was then, and the literal ones that
+# stay, with the reason. move.py writes this file.
+
+[moved]
+"test_effects.Effects.test_a_broken_condition_ends_the_program" = { digest = "sa79568704666b06", tests = ["LanguageEnds aConditionThatDoesNotHoldEndsTheProgramAndSaysWhere", "LanguageEnds aConstructorsPreconditionIsTestedBeforeItsParentsConstructorRuns"] }
+"test_effects.Effects.test_a_wrong_size_from_the_caller_ends_the_program" = { digest = "s165a700e9ce96b5", tests = ["LanguageEnds aWrongSizeFromTheCallerEndsTheProgram"] }
+"test_errors.Errors.test_unhandled_error_prints_to_stderr_and_exits_one" = { digest = "s1e6b86009e5a16e", tests = ["LanguageEnds anErrorThatNobodyCatchesIsPrintedAndTheProgramGivesOne", "LanguageEnds anErrorThatIsCaughtInAFinallyLeavesTheOuterOneAsItWas"] }
+"test_static_fields.FirstUse.test_threads_whose_fields_need_each_other_do_not_wait_for_ever" = { digest = "saeee2023530aaa6", tests = ["LanguageEnds threadsWhoseFieldsNeedEachOtherDoNotWaitForEver"] }
+
+[left]
