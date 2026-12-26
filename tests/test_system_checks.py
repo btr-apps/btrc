@@ -91,8 +91,8 @@ class TestSystemChecks(unittest.TestCase):
     def test_on_android(self):
         self.programs("android", "checks")
 
-    def test_on_phones(self):
-        for name in ("iphone", "android", "android-10"):
+    def test_on_devices(self):
+        for name in ("iphone", "android", "android-10", "windows"):
             with self.subTest(name):
                 if why := devices.device(name).missing():
                     real_headers.not_tested(f"{self.id()}: no {name} here: {why}")

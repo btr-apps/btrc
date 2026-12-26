@@ -71,7 +71,7 @@ SOUNDS_ONLY = """
     NSOpenPanel.setCanChooseFiles: MTLLibrary.newFunctionWithName: MTLLibrary.newFunctionWithName:constantValues:error:
     NSNotificationCenter.addObserverForName:object:queue:usingBlock:
     NSApplication.sendEvent: NSSearchField.setSendsSearchStringImmediately: NSGraphicsContext.flushGraphics CGContextFlush pw_stream_connect NSAutoreleasePool.drain
-    IDXGISwapChain3_GetFrameLatencyWaitableObject
+    IDXGISwapChain3_GetFrameLatencyWaitableObject HTMLDialogElement.open HTMLDialogElement.showModal HTMLInputElement.setAccept
     UIApplication.openSessions UIDocumentPickerViewController.initForOpeningContentTypes:asCopy: UIGestureRecognizer.setDelaysTouchesEnded:
     UISceneWillConnectNotification UISceneDidDisconnectNotification UIView.setAccessibilityElementsBlock: UIView.setAccessibilityViewIsModal:
     UIViewController.presentViewController:animated:completion: UIViewController.presentedViewController UIViewController.presentationController

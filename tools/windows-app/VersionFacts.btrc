@@ -1,0 +1,87 @@
+//! VersionFacts: the name and the version of an app as Windows shows them, in the properties of the file and in the Task Manager.
+
+import AppFacts.AppFacts;
+import Library.Core.Bytes.ByteWriter;
+import Library.Core.Text.UTF8;
+
+const u32 SIGNATURE = 0xFEEF04BD;
+const u32 FOR_WINDOWS = 0x40004;
+const u32 IS_APP = 1;
+/// English, with the texts in UTF-16.
+const string LANGUAGE = "040904b0";
+
+/// The parts of a version such as `1.2.3`, and the build behind them. Windows wants four numbers, each below 65,536.
+Vector<u16> numbersOf(AppFacts app) {
+	Vector<u16> numbers = [];
+	for part in app.version.split(".") {
+		if (numbers.length < 3) {
+			numbers.push(u16(Math.clamp(part.parseI64() || 0, 0, 65535)));
+		}
+	}
+	while (numbers.length < 3) {
+		numbers.push(0);
+	}
+	numbers.push(u16(Math.clamp(app.build, 0, 65535)));
+	return numbers;
+}
+
+/// One part of the version: how long it is with all in it, its name, its value and the parts in it. Each begins at a multiple of 4 bytes.
+MemoryRange<u8> partOf(string name, MemoryRange<u8> value, bool isText, Vector<MemoryRange<u8>> inside) {
+	ByteWriter out = ByteWriter();
+	out.writeU16LE(0);
+	out.writeU16LE(u16(isText ? value.length / 2 : value.length));
+	out.writeU16LE(isText ? 1 : 0);
+	writeText(out, name);
+	fill(out);
+	out.writeBytes(value);
+	for each in inside {
+		fill(out);
+		out.writeBytes(each);
+	}
+	MemoryRange<u8> made = out.take();
+	made[0] = u8(made.length & 0xFF);
+	made[1] = u8(made.length >> 8 & 0xFF);
+	return made;
+}
+
+void fill(ByteWriter out) {
+	while (out.length % 4 != 0) {
+		out.writeU8(0);
+	}
+}
+
+/// A text in UTF-16 with a zero at its end.
+void writeText(ByteWriter out, string text) {
+	for unit in UTF8.encodeUTF16Units(text) {
+		out.writeU16LE(unit);
+	}
+	out.writeU16LE(0);
+}
+
+MemoryRange<u8> textPart(string name, string text) {
+	ByteWriter value = ByteWriter();
+	writeText(value, text);
+	return partOf(name, value.take(), true, []);
+}
+
+/// The resource `VS_VERSIONINFO` for the program that is called `program`.
+MemoryRange<u8> versionOf(AppFacts app, string program) {
+	Vector<u16> numbers = numbersOf(app);
+	u32 high = u32(numbers[0]) << 16 | u32(numbers[1]);
+	u32 low = u32(numbers[2]) << 16 | u32(numbers[3]);
+	ByteWriter fixed = ByteWriter();
+	for number in [SIGNATURE, u32(0x10000), high, low, high, low, u32(0x3F), u32(0), FOR_WINDOWS, IS_APP, u32(0), u32(0), u32(0)] {
+		fixed.writeU32LE(number);
+	}
+	MemoryRange<u8> none = MemoryRange.allocate<u8>(0);
+	MemoryRange<u8> texts = partOf(LANGUAGE, none, true, [
+		textPart("FileDescription", app.name), textPart("ProductName", app.name), textPart("FileVersion", app.version),
+		textPart("ProductVersion", app.version), textPart("InternalName", app.identifier), textPart("OriginalFilename", program),
+	]);
+	ByteWriter language = ByteWriter();
+	language.writeU16LE(0x0409);
+	language.writeU16LE(1200);
+	return partOf("VS_VERSION_INFO", fixed.take(), false, [
+		partOf("StringFileInfo", none, true, [texts]), partOf("VarFileInfo", none, true, [partOf("Translation", language.take(), false, [])]),
+	]);
+}
