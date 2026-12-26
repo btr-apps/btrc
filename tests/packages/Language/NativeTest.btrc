@@ -1,0 +1,9 @@
+//! Moved from test_native.Native.
+
+import Library.Testing.Test;
+
+@test void onlyAPackageThatSaysNativeCanDeclareOne() {
+	Test.prints(["3"]);
+	i64 native = 3;
+	Console.print(native);
+}

@@ -1,0 +1,7 @@
+//! Moved from test_enums.Enums.
+
+enum Dup { A, A } // 15: error E0111: 'A' is already declared in 'Dup'
+
+/// Duplicate variant names and values.
+void enumErrors6() {
+}

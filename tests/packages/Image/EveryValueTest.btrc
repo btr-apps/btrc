@@ -1,0 +1,33 @@
+//! Every number that EXIF gives a meaning. The loops find a new one by themselves.
+
+import Library.Image.ExifTables;
+import Library.Testing.Expect;
+
+@test void everyTagOfExifComesBackAndHasItsName() {
+	i64 count = 0;
+	for (i64 code = 0; code < 65536; code += 1) {
+		ExifTag? found = ExifTag.of(code);
+		Expect.isTrue(exifTagFromCode(u16(code)) == found, f"tag {code}");
+		if (found != null) {
+			count += 1;
+			Expect.equal(i64(u16(found)), code, f"{found}");
+			Expect.equal(f"ExifTag.{exifTagNameFromCode(u16(code))}", f"{found}");
+		}
+	}
+	Expect.equal(count, 42);
+	Expect.isTrue(exifTagFromCode(0) == null);
+	Expect.equal(exifTagNameFromCode(0), "Unknown");
+}
+
+@test void everyTypeOfAFieldComesBack() {
+	i64 count = 0;
+	for (i64 code = 0; code < 256; code += 1) {
+		ExifFieldType? found = ExifFieldType.of(code);
+		if (found != null) {
+			count += 1;
+			Expect.equal(i64(u8(found)), code, f"{found}");
+		}
+	}
+	Expect.equal(count, 12);
+	Expect.isTrue(ExifFieldType.of(0) == null && ExifFieldType.of(13) == null);
+}

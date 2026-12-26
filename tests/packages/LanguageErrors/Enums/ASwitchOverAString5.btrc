@@ -1,0 +1,7 @@
+//! Moved from test_enums.Enums.
+
+void aSwitchOverAString5() {
+	switch ("png") { // 2: error E0135: 'switch' on string needs a default
+		case "png": break;
+	}
+}

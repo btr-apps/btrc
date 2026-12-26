@@ -1,0 +1,30 @@
+//! Moved from test_image_files.DamagedExif.
+
+import Library.Image.{Color, ColorSpace, Exif, ExifTables, Image, JPEGCodec, PixelFormat, PNGCodec, QOICodec};
+import Library.System.File;
+import Library.Testing.Test;
+
+string space(Image image) {
+	ColorSpace? space = image.colorSpace;
+	return space == null ? "none" : space.name;
+}
+
+string pixel(Image image, i64 x = 0) {
+	Color atR = image.colorAt(x, 0); u8 r = atR.r; u8 g = atR.g; u8 b = atR.b; u8 a = atR.a;
+	return f"{r} {g} {b} {a}";
+}
+
+@test void whatIsWholeIsReadAndTheRestIsNamed() {
+	Test.prints([
+		"value: 6 - M1 1", "count: 6 - - 1", "next: 6 Canon - 1", "loop: 6 Canon - 1", "low: 6 - - 1", "gps: 6 - - 1",
+		"short: 6 - - 1", "whole: 6 - - 0", "nothing: EXIF: the value of tag 271 is outside the data",
+	]);
+	for name in ["value", "count", "next", "loop", "low", "gps", "short", "whole", "nothing"] {
+		try {
+			ExifDocument exif = ExifReader.parse(File.readBytes(f"data/WhatIsWholeIsReadAndTheRestIsNamed/{name}.exif"));
+			Console.print(f"{name}: {exif.orientation} {exif.getString(ExifTag.Make) || "-"} {exif.getString(ExifTag.Model) || "-"} {exif.problems.length}");
+		} catch (FormatError error) {
+			Console.print(f"{name}: {error.message()}");
+		}
+	}
+}

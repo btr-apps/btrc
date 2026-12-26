@@ -1,0 +1,8 @@
+//! Moved from test_enums.Enums.
+
+enum X { Next(Y? y), EndX } // 6: error E0134: 'X' contains itself by value
+
+enum Y { Back((i64, X) p), EndY } // 6: error E0134: 'Y' contains itself by value
+
+void mutualValueCyclesAreRejected2() {
+}

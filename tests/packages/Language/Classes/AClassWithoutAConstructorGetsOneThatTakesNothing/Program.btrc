@@ -1,0 +1,10 @@
+//! Moved from test_language.Classes.
+
+import LanguageTests.Classes.AClassWithoutAConstructorGetsOneThatTakesNothing.Shapes;
+import Library.Testing.Test;
+
+@test void aClassWithoutAConstructorGetsOneThatTakesNothing() {
+	Test.prints(["3"]);
+	Box box = Box();
+	Console.print(box.v);
+}

@@ -1,0 +1,23 @@
+//! Moved from test_language.Classes.
+
+import Objects.Counters;
+
+class Gain {
+	public f64 decibels;
+	public i64? peak;
+
+	public Gain(f64 decibels) { // 9: error E0116: the constructor must set 'peak'
+		self.decibels = decibels;
+	}
+}
+
+void aFieldWithNoInitialValueIsSetByTheConstructor1() {
+	Gain gain = Gain(0.5);
+}
+
+class Counter {
+}
+
+void classesOfTwoModulesWithOneNameAreTwoTypes() {
+	Counter counter = reaching(1, 3); // 20: error E0103: expected LanguageErrorsWithoutCore.Classes.AFieldWithNoInitialValueIsSetByTheConstructor1.Counter, found Objects.Counters.Counter
+}

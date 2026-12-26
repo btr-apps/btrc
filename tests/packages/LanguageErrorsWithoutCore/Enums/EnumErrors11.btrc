@@ -1,0 +1,6 @@
+//! Moved from test_enums.Enums.
+
+enum DupParam { A(i64 x, i64 x) } // 30: error E0111: 'x' is already declared in this scope
+
+void enumErrors11() {
+}

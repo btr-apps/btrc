@@ -1,0 +1,7 @@
+//! Moved from test_vectors.Vectors.
+
+import Hello.Geometry;
+
+void f16AndBf16ArithmeticConversionsAndFormatting2() {
+	f16 x = 2049; // 10: error E0105: 2049 doesn't fit in f16
+}

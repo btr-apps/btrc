@@ -1,0 +1,63 @@
+//! Moved from test_image_color.RowsAtATime.
+
+import Library.Core.Bytes.ByteWriter;
+import Library.Image.JPEGWriter;
+import Library.Image.{Color, ColorSpace, Exif, ExifTables, Image, JPEGCodec, PixelFormat, PNGCodec, QOICodec};
+import Library.System.File;
+import Library.Testing.Test;
+
+string space(Image image) {
+	ColorSpace? space = image.colorSpace;
+	return space == null ? "none" : space.name;
+}
+
+string pixel(Image image, i64 x = 0) {
+	Color atR = image.colorAt(x, 0); u8 r = atR.r; u8 g = atR.g; u8 b = atR.b; u8 a = atR.a;
+	return f"{r} {g} {b} {a}";
+}
+
+string attempt(Function<void()> body) {
+	try { body(); } catch (InvalidArgumentError e) { return e.message(); }
+	return "nothing";
+}
+
+@test void aJpegWrittenInStripsIsTheJpegOfTheWholeImage() {
+	Test.prints([
+		"RGBA8 true, parts under half: true", "RGBA8 true, parts under half: true",
+		"Gray8 true, parts under half: true", "Gray8 true, parts under half: true",
+		"RGBA32F true, parts under half: true", "RGBA32F true, parts under half: true",
+		"JPEG: 4 x 4 pixels don't fit into the 4 x 3 that are left of the image",
+		"JPEG: these rows aren't gray or colored in the same way as the first ones",
+		"JPEG: only 1 of the image's 4 rows were written",
+	]);
+	Vector<PixelFormat> formats = [PixelFormat.RGBA8, PixelFormat.Gray8, PixelFormat.RGBA32F];
+	for format in formats {
+		Image image = Image.allocate(300, 211, format, ColorSpace.DisplayP3);
+		for (i64 y = 0; y < 211; y += 1) { for (i64 x = 0; x < 300; x += 1) {
+			image.setPixelAt(x, y, f32x4(f32((x * 7 + y) % 256) / 255.0, f32((y * 5) % 256) / 255.0, f32((x + y) % 256) / 255.0, 1.0));
+		} }
+		for half in [false, true] {
+			ByteWriter file = ByteWriter();
+			i64 largest = 0;
+			JPEGWriter writer = JPEGWriter(300, 211, 90, half);
+			i64 y = 0;
+			i64 count = 1;
+			while (y < 211) {
+				i64 rows = Math.min(count, 211 - y);
+				MemoryRange<u8> part = writer.write(image.crop(0, y, 300, rows));
+				largest = Math.max(largest, part.length);
+				file.writeBytes(part);
+				y += rows;
+				count += 13;
+			}
+			file.writeBytes(writer.finish());
+			MemoryRange<u8> whole = JPEGCodec.encode(image, 90, half);
+			Console.print(f"{format.name} {file.toMemoryRange() == whole}, parts under half: {largest < whole.length / 2}");
+		}
+	}
+	JPEGWriter writer = JPEGWriter(4, 4);
+	writer.write(Image.allocate(4, 1));
+	Console.print(attempt(() => { writer.write(Image.allocate(4, 4)); }));
+	Console.print(attempt(() => { writer.write(Image.allocate(4, 1, PixelFormat.RGBA8, ColorSpace.DisplayP3)); }));
+	Console.print(attempt(() => { writer.finish(); }));
+}

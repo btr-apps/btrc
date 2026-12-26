@@ -1,0 +1,151 @@
+//! Moved from test_read_only_ranges.ReadOnlyRanges.
+
+import Library.Core.Math;
+import Library.Testing.Test;
+
+class Held {
+    const MemoryRange<f32> kept;
+    public Held(MemoryRange<f32> r) { self.kept = r; }
+    public const MemoryRange<f32> all { get => self.kept; }
+    public const MemoryRange<f32> from(i64 at) { return self.kept.sliceFrom(at); }
+}
+
+struct Picture {
+    MemoryRange<u8> bytes;
+    public Picture(MemoryRange<u8> bytes) { self.bytes = bytes; }
+    @writes public void clear() { self.bytes.fill(0); }
+    public u8 at(i64 i) { return self.bytes[i]; }
+}
+
+struct Named { public const MemoryRange<f32> data; public const i64 at; }
+
+interface IShape { i64 sides(); }
+
+class Square implements IShape { public i64 sides() { return 4; } }
+
+class Triangle implements IShape { public i64 sides() { return 3; } }
+
+@realtime f32 peak(const MemoryRange<f32> block) {
+    f32 most = 0.0;
+    for (i64 i = 0; i < block.length; i += 1) { most = Math.max(most, block[i]); }
+    return most;
+}
+
+f32 maybe(const MemoryRange<f32>? r = null) { return r == null ? -1.0 : r[0]; }
+
+void takes(MemoryRange<f32> r) { }
+
+i64 count(Vector<IShape> shapes) { i64 n = 0; for s in shapes { n += s.sides(); } return n; }
+
+i64 total(Vector<const MemoryRange<f32>> parts) { i64 n = 0; for p in parts { n += p.length; } return n; }
+
+@test void aCopyOfAReadOnlyRangeCanBeWritten() {
+	Test.prints(["2", "9"]);
+	MemoryRange<f32> a = MemoryRange.allocate<f32>(4);
+	a.fill(2.0);
+	const MemoryRange<f32> b = a;
+	MemoryRange<f32> c = b.clone();
+	c[0] = 9.0;
+	Console.print(b[0]);
+	Console.print(c[0]);
+}
+
+class Kept {
+    public MemoryRange<f32>? own { get; private set; } = null;
+    public Optional<const MemoryRange<f32>> lent { get; private set; } = null;
+    public void keep(MemoryRange<f32>? r) { self.own = r; self.lent = r; }
+}
+
+class Handler { public Function<void(f32)>? heard = null; }
+
+bool hears(Handler? h) { return h.heard != null; }
+
+(i64, i64, i64) three() { return (1, 1, 0); }
+
+f32 first(Function<const MemoryRange<f32>?()> next) { return maybe(next()); }
+
+MemoryRange<f32>? nothing() { return null; }
+
+@test void aFunctionThatGivesOneAndAPropertyThatKeepsOne() {
+	Test.prints(["2", "2", "2", "-1", "1", "false", "true"]);
+	MemoryRange<f32> a = MemoryRange.allocate<f32>(4);
+	a.fill(2.0);
+	const MemoryRange<f32> b = a;
+	Kept k = Kept();
+	k.keep(a);
+	Console.print(maybe(k.own));
+	Console.print(maybe(k.lent));
+	Console.print(first(() => a));
+	Console.print(first(() => nothing()));
+	var (x, y, z) = three();
+	Console.print(x * y + z);
+	Handler h = Handler();
+	Console.print(hears(h));
+	h.heard = (f32 v) => { };
+	Console.print(hears(h));
+}
+
+@test void aListLiteralHasTheElementTypeThatIsExpected() {
+	Test.prints(["8", "7", "7", "8"]);
+	MemoryRange<f32> a = MemoryRange.allocate<f32>(4);
+	a.fill(2.0);
+	const MemoryRange<f32> b = a;
+	Console.print(count([Square(), Square()]));
+	IShape triangle = Triangle();
+	Vector<IShape> some = [triangle, Square()];
+	Console.print(count(some));
+	Vector<IShape> mixed = [Square(), Triangle()];
+	Console.print(count(mixed));
+	Console.print(total([a, b]));
+}
+
+@test void aListOrAMapInAConditionReadsWhatTheConditionChecked() {
+	Test.prints(["2"]);
+	bool? on = count([]) == 0;
+	Map<string, bool>? states = on != null ? {"on": !on} : null;
+	Vector<Square>? some = on != null ? [Square()] : null;
+	Console.print((states == null ? 0 : states.length) + (some == null ? 0 : some.length));
+}
+
+@test void aRangeGoesWhereAReadOnlyOneIsExpected() {
+	Test.prints(["2", "2", "-1", "2", "1", "7", "7", "8", "16", "0", "true"]);
+	MemoryRange<f32> a = MemoryRange.allocate<f32>(4);
+	a.fill(2.0);
+	const MemoryRange<f32> b = a;
+	Console.print(maybe(a));
+	Console.print(maybe(b));
+	Console.print(maybe());
+	Held h = Held(a);
+	Console.print(h.all[1]);
+	Console.print(h.from(3).length);
+	a[0] = 7.0;
+	Console.print(b[0]);
+	Function<f32(const MemoryRange<f32>)> f = peak;
+	Console.print(f(a));
+	Function<f32()> g = () => b[0] + 1.0;
+	Console.print(g());
+	Console.print(b.asBytes().length);
+	Picture q = Picture(MemoryRange.allocate<u8>(4));
+	q.clear();
+	const Picture r = q;
+	Console.print(r.at(0));
+	Console.print(a == b && b == a);
+}
+
+@test void optionalsAndListsOfReadOnlyRanges() {
+	Test.prints(["2", "2", "2", "8", "4"]);
+	MemoryRange<f32> a = MemoryRange.allocate<f32>(4);
+	a.fill(2.0);
+	const MemoryRange<f32> b = a;
+	const MemoryRange<f32>? c = a;
+	if (c != null) { Console.print(peak(c)); }
+	MemoryRange<f32>? d = a;
+	Console.print(maybe(d));
+	Optional<const MemoryRange<f32>> e = null;
+	e = b;
+	Console.print(maybe(e));
+	Vector<const MemoryRange<f32>> list = [a];
+	list.push(b);
+	Console.print(total(list));
+	Console.print(Named(a, 1).data.length);
+}

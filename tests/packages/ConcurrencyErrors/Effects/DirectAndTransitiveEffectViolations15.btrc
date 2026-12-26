@@ -1,0 +1,10 @@
+//! Moved from test_effects.Effects.
+
+@realtime
+void bad() {
+	Console.print("hi"); // 2: error E0136: 'bad' forbids 'allocates', reached 'allocates' via bad > ConsoleOutput.writeLine
+}
+
+void directAndTransitiveEffectViolations15() {
+	bad();
+}

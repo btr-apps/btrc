@@ -62,10 +62,11 @@ class Processor(Device):
     def run(self, program: Path, arguments: list[str], timeout: float, room: Path, streams: Streams, variables: dict[str, str]) -> int:
         mount = self.home / "programs"
         mount.mkdir(parents=True, exist_ok=True)
-        command = ["unshare", "--user", "--map-root-user", "--mount", "/bin/sh", "-c", BEGIN, "sh",
-                   mount, self.qemu, str(os.getuid()), str(os.getgid()), room, program, *arguments]
+        # Only the program gets the test's variables, since one of them can be a PATH that has none of these commands.
+        command = ["unshare", "--user", "--map-root-user", "--mount", "/bin/sh", "-c", BEGIN, "sh", mount, self.qemu, str(os.getuid()),
+                   str(os.getgid()), room, "env", *(f"{name}={value}" for name, value in variables.items()), program, *arguments]
         libraries = {"QEMU_LD_PREFIX": str(self.glibc.parents[1])} if self.glibc else {}
-        with through(command, streams, os.environ | libraries | variables) as process:
+        with through(command, streams, os.environ | libraries) as process:
             try:
                 status = process.wait(timeout)
             except subprocess.TimeoutExpired:
