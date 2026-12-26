@@ -102,7 +102,7 @@ void main(Vector<string> args) {
 """
 
 
-class WebPageTest(unittest.TestCase):
+class ChromeTest(unittest.TestCase):
     """Builds programs for the web and opens them in Chrome."""
 
     def setUp(self):
@@ -123,7 +123,7 @@ class WebPageTest(unittest.TestCase):
             self.assertEqual(made.diagnostics, [])
             return web.link(["-Wl,--export-table", *made.outputs], package, "program.wasm")
 
-    def open(self, program: Path, lines: int) -> web_chrome.Chrome:
+    def open(self, program: Path, lines: int = 0) -> web_chrome.Chrome:
         folder = program.parent / "page"
         web_chrome.write_page(program, folder)
         server = web_chrome.Server(folder)
@@ -134,6 +134,8 @@ class WebPageTest(unittest.TestCase):
         chrome.wait_lines(lines)
         return chrome
 
+
+class WebPageTest(ChromeTest):
     def test_random_bytes_come_from_the_browser_and_an_error_there_reaches_the_program(self):
         program = self.program("Random", """import Library.Crypto.{KeyPair, NISTCurve, SystemRandom};
 
