@@ -17,8 +17,11 @@
 ///         self.openAll();
 ///     }
 ///
-/// `code` is the driver's number for it. CUDA gives no new device to a program whose shader broke the first one: that
-/// program has to start again.
+/// `code` is the driver's number for it.
+///
+/// CUDA gives no new device to a program whose shader broke the first one, so opening one there fails too. Everything else in the
+/// program still works: it can save what it has in its own memory, go on with another backend or the software device, and use CUDA
+/// again once it has started anew.
 public class GPUDeviceLostError extends PlatformError {
 	GPUDeviceLostError(PlatformError failure) {
 		super(failure.operation, failure.code, failure.path, failure.kind, failure.text);
