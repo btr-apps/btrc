@@ -31,6 +31,8 @@ class Document {
 	string text { get; private set; }
 	/// The number of the text, which grows with each change.
 	i64 version = 0;
+	/// The number that the editor gave it, if it did.
+	JSONValue? numberInEditor = null;
 	private Vector<i64> starts = [];
 
 	Document(string uri, string path, string text) {
@@ -54,6 +56,8 @@ class Document {
 			end = self.text.indexOf("\n", end + 1);
 		}
 	}
+
+	i64 lineCount { get => self.starts.length; }
 
 	private i64 endOfLine(i64 line) {
 		return line + 1 < self.starts.length ? self.starts[line + 1] - 1 : self.text.length;

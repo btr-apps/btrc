@@ -144,6 +144,8 @@ class IdeWorkspace(Places):
         used = self.query(("module", real)) is not None  # a file for another system isn't
         if used and whole and not raw:  # what a GPU can't do in the file's shaders
             raw += self.query(("compiled errors", real))
+        found = self.query(("effect diagnostics",)) if used and whole else []
+        program = [each for each in found if each[0] == self.prog.display(real) and each not in raw]
         if used and parsed["diagnostics"]:
             reading = self.prog.reading(real)
             # What else is wrong on a broken line, or in a declaration that something was left out of comes from that.
@@ -155,7 +157,8 @@ class IdeWorkspace(Places):
                 for item in self.prog.format_diags(real, parsed, reports) if reports else ():
                     if item not in raw and item[1] not in broken:
                         raw.append(item)
-        return [{"path": f, "line": ln, "column": col, "code": code, "message": msg} for f, ln, col, code, msg in raw]
+        return [{"path": f, "line": ln, "column": col, "code": code, "message": msg, "whole": number >= len(raw)}
+                for number, (f, ln, col, code, msg) in enumerate([*raw, *program])]
 
     def symbols(self, path: str | Path) -> list[dict]:
         real = self.norm(path)

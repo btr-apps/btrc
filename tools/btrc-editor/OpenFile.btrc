@@ -6,27 +6,51 @@ import Library.Core.Data.{JSON, JSONNode};
 /// How long nobody has to type before an error on the line of the cursor shows, and before other files are checked.
 const i64 PAUSE_MS = 400;
 
-/// An error in a text, on a line from 0, as the editor wants it.
+/// An error in a text, at a line and a column as the engine has them.
 struct ShownError {
 	const i64 line;
-	const JSONValue content;
+	const i64 column;
+	const string code;
+	const string message;
+	/// Whether it's one that only a look at the whole program finds.
+	const bool isOfProgram;
 
-	ShownError(i64 line, JSONValue content) {
-		self.line = line;
-		self.content = content;
+	ShownError(JSONNode found) {
+		self.line = found["line"].integer;
+		self.column = found["column"].integer;
+		self.code = found["code"].textOr("");
+		self.message = found["message"].text;
+		self.isOfProgram = found["whole"].booleanOr(false);
 	}
 
-	/// The errors that the engine found in `document`.
-	static Vector<ShownError> of(JSONNode found, Document document) {
+	private ShownError(ShownError other, i64 line) {
+		self.line = line;
+		self.column = other.column;
+		self.code = other.code;
+		self.message = other.message;
+		self.isOfProgram = other.isOfProgram;
+	}
+
+	/// The same error after a change that put in `count` lines behind `line`.
+	ShownError after(i64 line, i64 count) {
+		return self.line > line ? ShownError(self, self.line + count) : self;
+	}
+
+	/// The errors that the engine found.
+	static Vector<ShownError> of(JSONNode found) {
 		Vector<ShownError> made = [];
 		for each in found.items {
-			i64 line = each["line"].integer;
-			made.push(ShownError(line - 1, JSONValue.Object({
-				"range": document.rangeOfWord(document.offsetOf(line, each["column"].integer)), "severity": JSONValue.Int(1),
-				"code": JSONValue.Text(each["code"].textOr("")), "source": JSONValue.Text("btrc"), "message": JSONValue.Text(each["message"].text),
-			})));
+			made.push(ShownError(each));
 		}
 		return made;
+	}
+
+	/// The error as the editor wants it.
+	JSONValue shape(Document document) {
+		return JSONValue.Object({
+			"range": document.rangeOfWord(document.offsetOf(self.line, self.column)), "severity": JSONValue.Int(1),
+			"code": JSONValue.Text(self.code), "source": JSONValue.Text("btrc"), "message": JSONValue.Text(self.message),
+		});
 	}
 }
 
@@ -39,9 +63,9 @@ class OpenFile {
 	/// The version of the text that the engine has, and the one that it was last asked to check.
 	i64 sent = -1;
 	i64 checked = -1;
-	/// When and on which line the last change was.
-	i64 changedAt = 0;
-	private i64 changedLine = -1;
+	/// When and on which line, from 1, the last change was.
+	i64 changedAt;
+	private i64 changedLine = 0;
 	private Vector<ShownError> errors = [];
 	private Vector<i64> shownLines = [];
 	/// Whether the line of the last change showed an error before it.
@@ -49,25 +73,34 @@ class OpenFile {
 	/// Whether an error waits for a pause in typing.
 	bool holdsBack = false;
 
-	OpenFile(Document document, string package, string target) {
+	OpenFile(Document document, string package, string target, i64 now) {
 		self.document = document;
 		self.package = package;
 		self.target = target;
+		self.changedAt = now;
 	}
 
 	/// Takes in the changes that the editor made, at a time in milliseconds.
 	void change(JSONNode changes, i64 now) {
 		for each in changes.items {
-			self.changedLine = self.document.change(each);
+			i64 before = self.document.lineCount;
+			i64 line = self.document.change(each) + 1;
+			i64 added = self.document.lineCount - before;
+			self.changedLine = line;
+			self.errors = self.errors.map((error) => error.after(line, added));
 		}
 		self.document.version += 1;
 		self.changedAt = now;
 		self.lineHadError = self.shownLines.contains(self.changedLine);
 	}
 
-	/// Takes in what the engine found.
-	void found(JSONNode errors) {
-		self.errors = ShownError.of(errors, self.document);
+	/// Takes in what the engine found. Unless it looked at the whole program, the errors that only this finds stay as they were.
+	void found(JSONNode errors, bool isAll) {
+		Vector<ShownError> found = ShownError.of(errors);
+		if (!isAll) {
+			found.extend(self.errors.filter((each) => each.isOfProgram));
+		}
+		self.errors = found;
 	}
 
 	/// The errors to show now. One that is new on the line being typed waits for a pause.
@@ -80,7 +113,7 @@ class OpenFile {
 			if (waits && each.line == self.changedLine) {
 				self.holdsBack = true;
 			} else {
-				made.push(each.content);
+				made.push(each.shape(self.document));
 				self.shownLines.push(each.line);
 			}
 		}
