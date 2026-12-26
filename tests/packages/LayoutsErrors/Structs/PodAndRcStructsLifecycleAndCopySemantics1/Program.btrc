@@ -1,0 +1,8 @@
+//! Moved from test_structs.Structs.
+
+import LayoutsErrors.Structs.PodAndRcStructsLifecycleAndCopySemantics1.Geom;
+
+/// Private field keeps synthesized memberwise constructor module-private (E0115).
+void podAndRcStructsLifecycleAndCopySemantics1() {
+	Secret s = Secret(1, 2); // 13: error E0115: 'Secret.Secret' is private to 'Secret'
+}
