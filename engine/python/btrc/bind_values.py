@@ -340,9 +340,8 @@ def classify_text_like(cls, pname: str, ref: RawTypeRef, p: RawParam, po: str,
         return None
     u16, rp = cls._mp("rawU16"), cls._mp("rawPtr")
     if kind == "text" and ref.pointers == 1 and cls._buf_elem(ref) == u16:
-        return BoundParam(pname, "utf16", cls._opt(cls._mp("textType"), po.startswith("nullable_") or bool(ref.nullable)),
-                          cls._addr(u16), ref.raw, po.startswith("nullable_") or bool(ref.nullable), elem_type=u16)
-    ok = (cls._has_rule(kind, ref, "inp")
+        kind = "utf16"  # A string for the program, and units for C
+    ok = (kind == "utf16" or cls._has_rule(kind, ref, "inp")
           or (kind == "text" and ref.pointers == 1 and not cls.has_handle(ref)
               and cls._buf_elem(ref) in cls.surf.bytes)
           or (kind == "wide_text" and ref.pointers == 1 and cls._buf_elem(ref) == u16)
@@ -351,6 +350,7 @@ def classify_text_like(cls, pname: str, ref: RawTypeRef, p: RawParam, po: str,
     is_null = po.startswith("nullable_") or bool(ref.nullable is True or (not po and p.optional))
     bt, raw_t, elem = (
         (cls._mp("textType"), rp, "") if kind == "text" else
+        (cls._mp("textType"), cls._addr(u16), u16) if kind == "utf16" else
         (cls._range(u16, ref), cls._addr(u16), u16)
         if kind == "wide_text" else (cls._mp("vecType").format(elem=cls._mp("textType")), cls._mp("ptrListType"), ""))
     return BoundParam(pname, kind, cls._opt(bt, is_null), raw_t, ref.raw, is_null, elem_type=elem,
