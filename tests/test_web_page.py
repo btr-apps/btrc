@@ -47,7 +47,15 @@ class Answers(http.server.BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         if self.path == "/late":
             time.sleep(2)
-        if self.path == "/moved":
+        if self.path == "/drips":
+            self.send_response(200)
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.end_headers()
+            self.close_connection = True
+            for _ in range(60):
+                self.wfile.write(b".")
+                time.sleep(0.1)
+        elif self.path == "/moved":
             self.answer(302, b"", Location="/asked")
         elif self.path == "/missing":
             self.answer(404, b"nothing")
@@ -55,7 +63,17 @@ class Answers(http.server.BaseHTTPRequestHandler):
             self.answer(200, bytes(range(256)) if self.path == "/bytes" else f"asked {self.headers.get('X-Asked')}".encode())
 
     def do_POST(self) -> None:
-        body = self.rfile.read(int(self.headers["Content-Length"]))
+        size = int(self.headers["Content-Length"])
+        if self.path == "/refused":
+            # An answer before the body is read, and then nobody reads it.
+            self.answer(413, b"too large", Connection="close")
+            self.close_connection = True
+            return
+        if self.path == "/interim":
+            self.send_response_only(103)
+            self.send_header("Link", "</a>; rel=preload")
+            self.end_headers()
+        body = self.rfile.read(size)
         self.answer(200, f"{len(body)} {sum(body)}".encode())
 
     def log_message(self, *_words) -> None:
@@ -91,6 +109,10 @@ void main(Vector<string> args) {
 	HTTPClientConfig late = HTTPClientConfig();
 	late.requestTimeoutMs = 300;
 	show("late", () => HTTPClient(late).get(f"{server}/late"));
+	show("drips", () => HTTPClient(late).get(f"{server}/drips"));
+	show("interim", () => client.send(HTTPMethod.Post, f"{server}/interim", body));
+	MemoryRange<u8> large = MemoryRange.allocate<u8>(50000000);
+	show("refused", () => client.send(HTTPMethod.Post, f"{server}/refused", large));
 	HTTPClientConfig stays = HTTPClientConfig();
 	stays.followRedirects = false;
 	show("stays", () => HTTPClient(stays).get(f"{server}/"));
@@ -168,16 +190,18 @@ void main() {
         (package / "btrc.toml").write_text(manifest("Requests", "Library.Core", "Library.Net"))
         (package / "Main.btrc").write_text(REQUESTS)
         server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Answers)
+        server.handle_error = lambda *_: None  # a page that has waited long enough closes its connection
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
         threading.Thread(target=server.serve_forever, daemon=True).start()
         address = f"http://127.0.0.1:{server.server_address[1]}"
         self.assertEqual(run_on("chrome", package, [address], timeout=240).output.splitlines(), [
             "get: 200 OK, 42, asked yes", "post: 200 OK, 42, 300000 2100000", "bytes: 200 OK, 42, 256 255", "missing: 404 Not Found, 42, nothing",
-            "moved: 200 OK, 42, asked None", "closed: ErrorKind.Other", "late: ErrorKind.TimedOut", "stays: ErrorKind.Unsupported",
+            "moved: 200 OK, 42, asked None", "closed: ErrorKind.Other", "late: ErrorKind.TimedOut", "drips: ErrorKind.TimedOut",
+            "interim: 200 OK, 42, 300000 2100000", "refused: 413 Content Too Large, 42, too large", "stays: ErrorKind.Unsupported",
             "small: HTTP body exceeds the limit of 100 bytes"])
         self.assertEqual(set(run_on("chrome-one-thread", package, [address], timeout=240).output.splitlines()),
-                         {f"{name}: ErrorKind.Unsupported" for name in ("get", "post", "bytes", "missing", "moved", "closed", "late", "stays", "small")})
+                         {f"{name}: ErrorKind.Unsupported" for name in ("get", "post", "bytes", "missing", "moved", "closed", "late", "drips", "interim", "refused", "stays", "small")})
 
     def test_a_program_ends_before_main_with_the_name_of_a_function_that_nobody_has(self):
         page = web_chrome.page_of(self.program("Page", 'void main() { Console.print("ran"); }\n').read_bytes())

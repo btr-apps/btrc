@@ -145,7 +145,7 @@ class CurveMultiple<N : Number> {
 		}
 	}
 
-	~CurveMultiple() {
+	@send ~CurveMultiple() {
 		self.wipe();
 	}
 
@@ -163,7 +163,7 @@ class CurveMultiple<N : Number> {
 
 	@realtime CurvePoint<N> point { get => self.sum; }
 
-	@realtime void wipe() {
+	@dsp void wipe() {
 		@wipe(self.sum);
 		@wipe(self.multiples);
 	}
