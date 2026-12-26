@@ -73,6 +73,8 @@ public class Win32Backend implements IUIBackend, IFrameCapture, IRead {
 	/// The control under the pointer, and the slider that is dragged.
 	private Handle<View> hovered = Handle();
 	private Handle<View> dragged = Handle();
+	/// The field in which an input method composes characters now. They count when they're finished.
+	private Handle<View> composed = Handle();
 	private i64 lastFrame = 0;
 	public bool isClosed { get; private set; } = false;
 	/// How many pictures were made since the window opened, for a test.
@@ -156,10 +158,7 @@ public class Win32Backend implements IUIBackend, IFrameCapture, IRead {
 				self.coverBarLine();
 				return painted;
 			case WM_GETOBJECT:
-				Win32Reader reader = self.reader || Win32Reader();
-				reader.shown = self;
-				self.reader = reader;
-				return reader.answer(first, second);
+				return self.answerReader(Handle(), first, second);
 			case WM_INITMENUPOPUP:
 				self.bar?.refresh(first);
 				return null;
@@ -180,6 +179,14 @@ public class Win32Backend implements IUIBackend, IFrameCapture, IRead {
 		}
 	}
 
+	/// Gives a screen reader the element of the window of `node`, or of the whole one.
+	private i64? answerReader(Handle<View> node, u64 first, i64 second) {
+		Win32Reader reader = self.reader || Win32Reader();
+		reader.shown = self;
+		self.reader = reader;
+		return reader.answer(node, first, second);
+	}
+
 	/// Handles a message of a control, a scroll view, a popover or a dialog.
 	private i64? handlePart(u64 window, u32 message, u64 first, i64 second, i64 place) {
 		UISession? session = self.live;
@@ -189,6 +196,9 @@ public class Win32Backend implements IUIBackend, IFrameCapture, IRead {
 			return null;
 		}
 		try {
+			if (message == WM_GETOBJECT) {
+				return self.answerReader(node, first, second);
+			}
 			Win32Area? area = peer.area;
 			if (area != null) {
 				return self.answerArea(session, area, message, first, second);
@@ -266,6 +276,14 @@ public class Win32Backend implements IUIBackend, IFrameCapture, IRead {
 				return self.passOn(node, control, message, first, second, isDrawn);
 			case WM_ENABLE, WM_SETTEXT, BM_SETSTATE, BM_SETCHECK, CB_SETCURSEL, WM_UPDATEUISTATE:
 				return self.passOn(node, control, message, first, second, isDrawn);
+			case WM_IME_STARTCOMPOSITION:
+				self.composed = node;
+				return null;
+			case WM_IME_ENDCOMPOSITION:
+				self.composed = Handle();
+				i64 answer = passToControl(control, message, first, second);
+				self.takeCommand(session, node, EN_CHANGE);
+				return answer;
 			case WM_PAINT:
 				if (!isDrawn) {
 					return null;
@@ -386,7 +404,7 @@ public class Win32Backend implements IUIBackend, IFrameCapture, IRead {
 			if (index >= 0) {
 				host.dispatchSelect(node, index);
 			}
-		} else if (isWin32Field(peer.kind) && what == EN_CHANGE) {
+		} else if (isWin32Field(peer.kind) && what == EN_CHANGE && node != self.composed) {
 			string text = windowText(control);
 			if (text != host.tree.textOf(node)) {
 				host.dispatchSetText(node, text);
@@ -1115,6 +1133,7 @@ public class Win32Backend implements IUIBackend, IFrameCapture, IRead {
 		if (peer.kind == ControlKind.Window && (dirtyMask & PROP_BIT_TITLE) != 0) {
 			self.window.setTitle(tree.titleOf(handle));
 		}
+		UISession? session = self.live;
 		Win32Area? own = peer.area;
 		if (own != null) {
 			own.markAll();
@@ -1143,6 +1162,10 @@ public class Win32Backend implements IUIBackend, IFrameCapture, IRead {
 		if ((dirtyMask & PROP_BIT_FOCUSED) != 0) {
 			self.showFocus(handle, control, tree.isFocused(handle));
 		}
+		Win32Reader? reader = self.reader;
+		if ((dirtyMask & PROP_BIT_ITEM) != 0 && reader != null && session != null) {
+			reader.tellItem(session.host, handle);
+		}
 	}
 
 	/// Gives the keys to the control of `handle` when it has got the focus, and to the window when it has lost it.
@@ -1156,7 +1179,7 @@ public class Win32Backend implements IUIBackend, IFrameCapture, IRead {
 		if (isFocused && self.isByKey && session != null) {
 			self.askForFrame();
 		}
-		if (isFocused) {
+		if (isFocused && control == null) {
 			self.reader?.tellFocus(handle);
 		}
 	}
@@ -1170,6 +1193,16 @@ public class Win32Backend implements IUIBackend, IFrameCapture, IRead {
 	public HWND? readWindowOf(Handle<View> node) {
 		Win32Peer? peer = self.peers[node];
 		return peer.control || peer.area.window;
+	}
+
+	public Handle<View> readNodeOf(u64 window) {
+		for node in self.windows {
+			Win32Peer? peer = self.peers[node];
+			if (peer.control?.rawAddress() == window || peer.area.window?.rawAddress() == window) {
+				return node;
+			}
+		}
+		return Handle();
 	}
 
 	public Rect readPlaceOf(Handle<View> node) {

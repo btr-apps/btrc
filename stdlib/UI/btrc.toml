@@ -492,6 +492,7 @@ modules = [
 	"Backends/Win32Menus.btrc",
 	"Backends/Win32Palette.btrc",
 	"Backends/Win32Peers.btrc",
+	"Backends/Win32Placed.btrc",
 	"Backends/Win32Program.btrc",
 	"Backends/Win32Read.btrc",
 	"Backends/Win32Reader.btrc",
@@ -987,7 +988,7 @@ os = ["windows"]
 sdk-header = ["windows.h", "uiautomation.h"]
 symbols = [
 	"giveReader", "hostOfWindow", "UiaClientsAreListening", "UiaRaiseAutomationEvent",
-	"pressingPart", "turningPart", "valuePart", "rangePart", "scrollingPart", "fragmentPart", "rootPart", "simpleToFragment", "simplePart", "choosingPart", "openingPart",
+	"pressingPart", "turningPart", "valuePart", "rangePart", "scrollingPart", "fragmentPart", "rootPart", "windowsPart", "simpleToFragment", "simplePart", "choosingPart", "openingPart",
 ]
 
 [native.bindings.resources]
@@ -1008,6 +1009,7 @@ rangePart = { of = "IRangeValueProvider_QueryInterface", status = "none", parame
 scrollingPart = { of = "IScrollProvider_QueryInterface", status = "none", parameters = { ppvObject = "as:u64" } }
 fragmentPart = { of = "IRawElementProviderFragment_QueryInterface", status = "none", parameters = { ppvObject = "as:u64" } }
 rootPart = { of = "IRawElementProviderFragmentRoot_QueryInterface", status = "none", parameters = { ppvObject = "as:u64" } }
+windowsPart = { of = "IRawElementProviderHwndOverride_QueryInterface", status = "none", parameters = { ppvObject = "as:u64" } }
 simpleToFragment = { of = "IRawElementProviderSimple_QueryInterface", status = "none", parameters = { ppvObject = "as:u64" } }
 simplePart = { of = "IRawElementProviderSimple_QueryInterface", status = "none", parameters = { ppvObject = "as:u64" } }
 choosingPart = { of = "ISelectionItemProvider_QueryInterface", status = "none", parameters = { ppvObject = "as:u64" } }
@@ -1051,6 +1053,16 @@ iids = ["620ce2a5-ab8f-40a9-86cb-de3c75599b58"]
 methods = [
 	{ name = "elementAt", c-result = "HRESULT", result = "i32", closed-value = "-2147220991", params = [{ name = "x", c-type = "double", type = "f64" }, { name = "y", c-type = "double", type = "f64" }, { name = "result", role = "view", view = "ForeignWriteView", c-type = "void *" }] },
 	{ name = "focused", c-result = "HRESULT", result = "i32", closed-value = "-2147220991", params = [{ name = "result", role = "view", view = "ForeignWriteView", c-type = "void *" }] },
+]
+
+[[native.bindings.com-sinks]]
+name = "WindowsSink"
+thread = "ui"
+handle-pattern = '^IRawElementProviderHwndOverride\s*\*$'
+handle-c-type = "IRawElementProviderHwndOverride *"
+iids = ["1d5df27c-8947-4425-b8d9-79787bb460b8"]
+methods = [
+	{ name = "placed", c-result = "HRESULT", result = "i32", closed-value = "-2147220991", params = [{ name = "window", c-type = "unsigned long long", type = "u64" }, { name = "result", role = "view", view = "ForeignWriteView", c-type = "void *" }] },
 ]
 
 [[native.bindings.com-sinks]]

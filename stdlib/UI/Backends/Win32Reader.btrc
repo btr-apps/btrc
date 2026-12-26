@@ -1,10 +1,11 @@
 //! Win32Reader: tells screen readers what a window shows, through UI Automation. Each view that says something is an element, in the
-//! order in which the app has described them. The element of a control names the control's window, so that Windows knows both as one.
+//! order in which the app has described them. A control and a scroll view have a window, and Windows asks that one for its element. It
+//! would put these windows beside each other and after all texts, so the window around them says where each of them is: `Win32Placed`.
 
 import Library.Core.Collections.{Handle, HandleMap};
 import Library.Geometry.Rect;
 import Library.Interop.Windows.WideString;
-import Library.UI.Backends.{Win32Constants, Win32Element, Win32Peers, Win32Read};
+import Library.UI.Backends.{Win32Constants, Win32Element, Win32Peers, Win32Placed, Win32Read};
 import Library.UI.ControlCatalog;
 import Library.UI.Inspection;
 import Library.UI.Items.ShownItem;
@@ -37,6 +38,7 @@ class ReaderNumbers {
 	const GUID simple = readerNumber(0xD6DD68D1, 0x86FD, 0x4332, 0x86669ABEDEA2D24C);
 	const GUID fragment = readerNumber(0xF7063DA8, 0x8359, 0x439C, 0x9297BBC5299A7D87);
 	const GUID root = readerNumber(0x620CE2A5, 0xAB8F, 0x40A9, 0x86CBDE3C75599B58);
+	const GUID windows = readerNumber(0x1D5DF27C, 0x8947, 0x4425, 0xB8D979787BB460B8);
 	const GUID unknown = readerNumber(0x00000000, 0x0000, 0x0000, 0xC000000000000046);
 
 	ReaderNumbers() {}
@@ -54,6 +56,26 @@ GUID readerNumber(u32 first, u16 second, u16 third, u64 last) {
 bool isCell(ControlHost host, Handle<View> node) {
 	NodeHandlers? own = host.handlers[node];
 	return own.shownItem != null;
+}
+
+/// The item of a list that a view belongs to. The cell shows one item after the other, so the element is the item's.
+struct ReadItem {
+	const Handle<View> cell;
+	const u64 key;
+}
+
+/// The item whose cell `node` is or is in, or null.
+ReadItem? itemAround(ControlHost host, Handle<View> node) {
+	Handle<View> cell = node;
+	while (!cell.isNone) {
+		NodeHandlers? own = host.handlers[cell];
+		@ui Function<ShownItem()>? shown = own.shownItem;
+		if (shown != null) {
+			return ReadItem(cell, shown().key);
+		}
+		cell = host.tree.parentOf(cell);
+	}
+	return null;
 }
 
 /// The number that UI Automation has for what `node` is.
@@ -102,7 +124,10 @@ i32 readerKindOf(ControlHost host, Handle<View> node) {
 /// The elements of one window, which are made when a reader asks for them.
 class Win32Reader {
 	private const HandleMap<View, Win32Element> elements = HandleMap<View, Win32Element>();
+	private const HandleMap<View, Win32Placed> placed = HandleMap<View, Win32Placed>();
 	private Win32Element? window = null;
+	/// The item that readers were told last to be the selected one.
+	private u64? told = null;
 	const ReaderNumbers numbers = ReaderNumbers();
 	/// One value for Windows: what it is, and then the value itself.
 	private MemoryRange<u64> value = MemoryRange.allocate<u64>(3);
@@ -110,24 +135,77 @@ class Win32Reader {
 
 	Win32Reader() {}
 
-	/// Answers WM_GETOBJECT, or returns null when something else than an element is asked for.
-	i64? answer(u64 first, i64 second) {
-		return (second & 0xFFFFFFFF) == UIA_ROOT_OBJECT ? self.elementOf(Handle()).answer(first, second) : null;
+	/// Answers WM_GETOBJECT for the window of `node`, or for the whole one, or returns null when Windows answers for itself.
+	i64? answer(Handle<View> node, u64 first, i64 second) {
+		IRead? shown = self.shown;
+		ControlHost? host = shown == null ? null : shown.readHost;
+		if ((second & 0xFFFFFFFF) != UIA_ROOT_OBJECT || host == null || !node.isNone && isReadByWindows(host.tree.kindOf(node))) {
+			return null;
+		}
+		return self.elementOf(node).answer(first, second);
 	}
 
 	/// The element of `node`, or of the whole window for none.
 	Win32Element elementOf(Handle<View> node) {
 		Win32Element? known = node.isNone ? self.window : self.elements[node];
+		IRead? shown = self.shown;
+		ControlHost? host = shown == null ? null : shown.readHost;
+		u64? key = node.isNone || host == null ? null : itemAround(host, node)?.key;
 		if (known != null) {
-			return known;
+			if (known.key == key) {
+				return known;
+			}
+			// The cell shows another item now. Who has the element of the one before is told that it's gone.
+			known.end();
 		}
-		Win32Element made = Win32Element(self, node);
+		Win32Element made = Win32Element(self, node, key);
 		if (node.isNone) {
 			self.window = made;
 		} else {
 			self.elements[node] = made;
 		}
 		return made;
+	}
+
+	/// Writes the element of `node` to `result` as one that has others around it.
+	void give(Handle<View> node, ForeignWriteView result) {
+		IRead? shown = self.shown;
+		if (node.isNone || shown == null || shown.readWindowOf(node) == null) {
+			self.elementOf(node).give(self, result);
+			return;
+		}
+		self.givePlaced(node, result);
+	}
+
+	/// Writes where the window of `node` is among the other elements.
+	void givePlaced(Handle<View> node, ForeignWriteView result) {
+		Win32Placed placed = self.placed[node] || Win32Placed(self, node);
+		self.placed[node] = placed;
+		placed.give(self, result);
+	}
+
+	/// Writes what is around or beside `node`, or nothing at an end.
+	void giveBeside(ControlHost host, Handle<View> node, i32 way, ForeignWriteView result) {
+		Handle<View> parent = self.parentOf(host, node);
+		if (way == UIA_PARENT) {
+			self.elementOf(parent).give(self, result);
+			return;
+		}
+		Vector<Handle<View>> beside = self.childrenOf(host, parent);
+		i64 at = beside.indexOf(node);
+		i64 next = at + (way == UIA_NEXT ? 1 : -1);
+		if (at >= 0 && next >= 0 && next < beside.length) {
+			self.give(beside[next], result);
+		}
+	}
+
+	/// The innermost view with a window of its own that `node` is in, or none for the whole window. `node` itself counts too.
+	Handle<View> rootOf(ControlHost host, Handle<View> node) {
+		Handle<View> root = node;
+		while (!root.isNone && self.shown?.readWindowOf(root) == null) {
+			root = host.tree.parentOf(root);
+		}
+		return root;
 	}
 
 	/// Whether `node` is an element. The others only hold views, which then belong to the next one around them.
@@ -183,7 +261,9 @@ class Win32Reader {
 		ViewTree tree = host.tree;
 		Handle<View> child = tree.firstChildOf(node);
 		while (!child.isNone) {
-			if (tree.isVisible(child)) {
+			ControlKind kind = tree.kindOf(child);
+			// Windows finds a popover and a dialog itself, since each is a window for itself.
+			if (tree.isVisible(child) && kind != ControlKind.Popover && kind != ControlKind.Dialog) {
 				if (self.isRead(host, child)) {
 					into.push(child);
 				} else {
@@ -215,10 +295,19 @@ class Win32Reader {
 		self.write(result, IS_TEXT, makeReaderText(utf8ToWideNullTerminated(text.replace("\0", ""))).rawAddress());
 	}
 
-	/// Tells the readers that `node` has the keys now. Windows does so itself for a control of its own.
+	/// Tells the readers that `node` has the keys now. Windows does so itself for a control that has a window.
 	void tellFocus(Handle<View> node) {
 		if (UiaClientsAreListening() != 0) {
 			self.elementOf(node).tell(UIA_FOCUS_CHANGED);
+		}
+	}
+
+	/// Tells the readers which item is selected now, once for each.
+	void tellItem(ControlHost host, Handle<View> cell) {
+		ShownItem? item = UiaClientsAreListening() == 0 ? null : shownItemOf(host, cell);
+		if (item != null && item.isSelected == true && self.told != item.key) {
+			self.told = item.key;
+			self.elementOf(cell).tell(UIA_ITEM_SELECTED);
 		}
 	}
 
@@ -229,13 +318,19 @@ class Win32Reader {
 			self.elements.remove(node);
 			known.end();
 		}
+		self.placed[node]?.end();
+		self.placed.remove(node);
 	}
 
 	@ui void end() {
 		for (i64 i = 0; i < self.elements.slotCount; i += 1) {
 			self.elements[self.elements.handleAt(i)]?.end();
 		}
+		for (i64 i = 0; i < self.placed.slotCount; i += 1) {
+			self.placed[self.placed.handleAt(i)]?.end();
+		}
 		self.elements.clear();
+		self.placed.clear();
 		self.window?.end();
 		self.window = null;
 	}

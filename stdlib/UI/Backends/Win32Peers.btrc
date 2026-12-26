@@ -62,6 +62,11 @@ class Win32Peer {
 	return peer.control != null && !isWin32Field(peer.kind);
 }
 
+/// Whether Windows tells screen readers what the control is: a field with its text, or a list of choices.
+@realtime bool isReadByWindows(ControlKind kind) {
+	return isWin32Field(kind) || kind == ControlKind.Picker || kind == ControlKind.SegmentedControl;
+}
+
 /// Whether the node is a window that this program draws.
 @realtime bool isDrawnArea(ControlKind kind) {
 	return kind == ControlKind.Viewport || kind == ControlKind.Popover || kind == ControlKind.Dialog;

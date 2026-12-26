@@ -1,0 +1,138 @@
+//! Win32Placed: where the window of a control or a scroll view is among the elements around it, for screen readers.
+
+import Library.Core.Collections.Handle;
+import Library.Geometry.Rect;
+import Library.UI.Backends.{Win32Constants, Win32Element, Win32Peers, Win32Read, Win32Reader};
+import Library.UI.RawReader;
+import Library.UI.Tree.{ControlHost, ViewTree};
+import Library.UI.View.View;
+
+/// Windows calls it on the thread of the window, for a window that has an element already.
+const u32 IS_FOR_WINDOW = 0x25;
+
+/// The place of the window of `node`. What the control is and does comes from the window itself. Only the name comes from here, for a
+/// control of which Windows tells the rest.
+class Win32Placed {
+	private const Handle<View> node;
+	@weak private Win32Reader? reader;
+	private SimpleSink? simple = null;
+	private FragmentSink? fragment = null;
+	private bool isGiven = false;
+
+	Win32Placed(Win32Reader reader, Handle<View> node) {
+		self.reader = reader;
+		self.node = node;
+	}
+
+	void give(Win32Reader reader, ForeignWriteView result) {
+		SimpleSink simple = self.simple || SimpleSink(
+			(result) => @weak(self)?.giveOptions(result) || IS_GONE,
+			(_id, result) => @weak(self)?.giveNone(result) || IS_GONE,
+			(id, result) => @weak(self)?.giveProperty(id, result) || IS_GONE,
+			(result) => @weak(self)?.giveHost(result) || IS_GONE,
+			(_id, result) => @weak(self)?.givePart(result) || HAS_NO_PART);
+		self.simple = simple;
+		simpleToFragment(simple, reader.numbers.fragment, result.rawAddress());
+	}
+
+	/// Asks the view, and turns an error into the number that Windows takes.
+	@noThrow private i32 with(@ui Function<void(Win32Reader, IRead, ControlHost)> ask) {
+		try {
+			Win32Reader? reader = self.reader;
+			IRead? shown = reader == null ? null : reader.shown;
+			ControlHost? host = shown == null ? null : shown.readHost;
+			if (reader == null || shown == null || host == null || !host.tree.isValid(self.node)) {
+				return IS_GONE;
+			}
+			ask(reader, shown, host);
+			return DONE;
+		} catch (IError error) {
+			return IS_GONE;
+		}
+	}
+
+	@noThrow private i32 giveOptions(ForeignWriteView result) {
+		return self.with((reader, shown, host) => {
+			writeWord(result, IS_FOR_WINDOW);
+		});
+	}
+
+	@noThrow private i32 giveNone(ForeignWriteView result) {
+		return self.with((reader, shown, host) => {
+			writeLong(result, 0);
+		});
+	}
+
+	@noThrow private i32 giveProperty(i32 id, ForeignWriteView result) {
+		return self.with((reader, shown, host) => {
+			reader.write(result, IS_NOTHING, 0);
+			ViewTree tree = host.tree;
+			string text = !isReadByWindows(tree.kindOf(self.node)) ? "" : (id == UIA_NAME ? readerNameOf(tree, self.node) : (id == UIA_AUTOMATION_ID ? tree.tagOf(self.node) : ""));
+			if (!text.isEmpty) {
+				reader.writeText(result, text);
+			}
+		});
+	}
+
+	@noThrow private i32 giveHost(ForeignWriteView result) {
+		return self.with((reader, shown, host) => {
+			writeLong(result, 0);
+			var window = shown.readWindowOf(self.node);
+			if (window != null) {
+				hostOfWindow(window, result.rawAddress());
+			}
+		});
+	}
+
+	@noThrow private i32 givePart(ForeignWriteView result) {
+		if (self.isGiven) {
+			return HAS_NO_PART;
+		}
+		i32 done = self.with((reader, shown, host) => {
+			FragmentSink fragment = self.fragment || FragmentSink(
+				(way, result) => @weak(self)?.giveNext(way, result) || IS_GONE,
+				(result) => @weak(self)?.giveNone(result) || IS_GONE,
+				(result) => @weak(self)?.givePlace(result) || IS_GONE,
+				(result) => @weak(self)?.giveNone(result) || IS_GONE,
+				() => @weak(self)?.takeKeys() || IS_GONE,
+				(result) => @weak(self)?.giveRoot(result) || IS_GONE);
+			self.fragment = fragment;
+			fragmentPart(fragment, reader.numbers.fragment, result.rawAddress());
+		});
+		self.isGiven = done == DONE;
+		return done == DONE ? IS_PART : HAS_NO_PART;
+	}
+
+	/// What is in the window comes from the window itself.
+	@noThrow private i32 giveNext(i32 way, ForeignWriteView result) {
+		return self.with((reader, shown, host) => {
+			writeLong(result, 0);
+			if (way != UIA_FIRST_CHILD && way != UIA_LAST_CHILD) {
+				reader.giveBeside(host, self.node, way, result);
+			}
+		});
+	}
+
+	@noThrow private i32 givePlace(ForeignWriteView result) {
+		return self.with((reader, shown, host) => {
+			writePlace(result, shown.readPlaceOf(self.node));
+		});
+	}
+
+	@noThrow private i32 takeKeys() {
+		return self.with((reader, shown, host) => {
+			host.setFocus(self.node);
+		});
+	}
+
+	@noThrow private i32 giveRoot(ForeignWriteView result) {
+		return self.with((reader, shown, host) => {
+			reader.elementOf(reader.rootOf(host, host.tree.parentOf(self.node))).writeRoot(reader, result);
+		});
+	}
+
+	@ui void end() {
+		self.simple?.close();
+		self.fragment?.close();
+	}
+}

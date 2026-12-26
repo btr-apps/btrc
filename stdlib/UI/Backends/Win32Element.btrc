@@ -12,13 +12,16 @@ import Library.UI.Tree.{ControlHost, NodeHandlers, ViewTree};
 import Library.UI.View.View;
 
 /// One view, or the whole window when `node` is none. Windows keeps its object for as long as a reader has it, so the object asks
-/// whether the view is still there each time.
+/// whether the view is still there each time, and in a list whether it still shows the same item.
 class Win32Element {
 	const Handle<View> node;
+	/// The item of a list that the view belonged to when the element was made, or null for a view that is in none.
+	const u64? key;
 	@weak Win32Reader? reader;
 	private SimpleSink? simple = null;
 	private FragmentSink? fragment = null;
 	private RootSink? root = null;
+	private WindowsSink? windows = null;
 	private InvokeSink? pressing = null;
 	private ToggleSink? turning = null;
 	private ValueSink? value = null;
@@ -29,9 +32,10 @@ class Win32Element {
 	private i64 partsGiven = 0;
 	private bool isEnded = false;
 
-	Win32Element(Win32Reader reader, Handle<View> node) {
+	Win32Element(Win32Reader reader, Handle<View> node, u64? key) {
 		self.reader = reader;
 		self.node = node;
+		self.key = key;
 	}
 
 	/// Makes the object that Windows gets, unless it's there.
@@ -50,8 +54,16 @@ class Win32Element {
 	i64? answer(u64 first, i64 second) {
 		self.begin();
 		SimpleSink? simple = self.simple;
-		IRead? shown = self.reader.shown;
-		return simple == null || shown == null ? null : giveReader(shown.readRoot, first, second, simple);
+		HWND? window = self.windowIn(self.reader.shown);
+		return simple == null || window == null ? null : giveReader(window, first, second, simple);
+	}
+
+	/// The window that is only this element's, or null when it's drawn into another one.
+	private HWND? windowIn(IRead? shown) {
+		if (shown == null) {
+			return null;
+		}
+		return self.node.isNone ? shown.readRoot : shown.readWindowOf(self.node);
 	}
 
 	/// Tells the readers that something has happened to the element.
@@ -102,13 +114,22 @@ class Win32Element {
 		rootPart(root, reader.numbers.root, result.rawAddress());
 	}
 
-	/// What the element is asked about, or null when the view or the window is gone.
+	private void writeWindows(Win32Reader reader, ForeignWriteView result) {
+		WindowsSink windows = self.windows || WindowsSink((window, result) => @weak(self)?.givePlaced(window, result) || IS_GONE);
+		self.windows = windows;
+		windowsPart(windows, reader.numbers.windows, result.rawAddress());
+	}
+
+	/// What the element is asked about, or null when the view, its item or the window is gone.
 	private ControlHost? host {
 		get {
 			Win32Reader? reader = self.reader;
 			IRead? shown = self.isEnded || reader == null ? null : reader.shown;
 			ControlHost? host = shown == null ? null : shown.readHost;
-			return host == null || (!self.node.isNone && !host.tree.isValid(self.node)) ? null : host;
+			if (host == null || self.node.isNone) {
+				return host;
+			}
+			return !host.tree.isValid(self.node) || itemAround(host, self.node)?.key != self.key ? null : host;
 		}
 	}
 
@@ -136,14 +157,16 @@ class Win32Element {
 	/// The other interfaces of the same element. btrc asks until it has the one that Windows wants.
 	@noThrow private i32 givePart(ForeignWriteView result) {
 		i64 part = self.partsGiven;
-		if (part > (self.node.isNone ? 1 : 0)) {
+		if (part > (self.windowIn(self.reader.shown) != null ? 2 : 0)) {
 			return HAS_NO_PART;
 		}
 		i32 done = self.with((reader, host) => {
 			if (part == 0) {
 				self.writeFragment(reader, result);
-			} else {
+			} else if (part == 1) {
 				self.writeRoot(reader, result);
+			} else {
+				self.writeWindows(reader, result);
 			}
 		});
 		self.partsGiven = part + 1;
@@ -154,17 +177,20 @@ class Win32Element {
 	@noThrow private i32 giveHost(ForeignWriteView result) {
 		return self.with((reader, host) => {
 			writeLong(result, 0);
-			IRead? shown = reader.shown;
-			if (shown == null) {
-				return;
-			}
-			if (self.node.isNone) {
-				hostOfWindow(shown.readRoot, result.rawAddress());
-				return;
-			}
-			var window = shown.readWindowOf(self.node);
+			HWND? window = self.windowIn(reader.shown);
 			if (window != null) {
 				hostOfWindow(window, result.rawAddress());
+			}
+		});
+	}
+
+	/// Where the window of a control or a scroll view in this one is among the elements. Windows asks for each window in it.
+	@noThrow private i32 givePlaced(u64 window, ForeignWriteView result) {
+		return self.with((reader, host) => {
+			writeLong(result, 0);
+			Handle<View> node = reader.shown?.readNodeOf(window) || Handle();
+			if (!node.isNone) {
+				reader.givePlaced(node, result);
 			}
 		});
 	}
@@ -218,24 +244,12 @@ class Win32Element {
 			if (way == UIA_FIRST_CHILD || way == UIA_LAST_CHILD) {
 				Vector<Handle<View>> children = reader.childrenOf(host, self.node);
 				if (!children.isEmpty) {
-					reader.elementOf(children[way == UIA_FIRST_CHILD ? 0 : children.length - 1]).give(reader, result);
+					reader.give(children[way == UIA_FIRST_CHILD ? 0 : children.length - 1], result);
 				}
-				return;
+			} else if (self.windowIn(reader.shown) == null) {
+				reader.giveBeside(host, self.node, way, result);
 			}
-			if (self.node.isNone) {
-				// What is around and beside a window is Windows' own.
-				return;
-			}
-			Handle<View> parent = reader.parentOf(host, self.node);
-			if (way == UIA_PARENT) {
-				reader.elementOf(parent).give(reader, result);
-				return;
-			}
-			Vector<Handle<View>> beside = reader.childrenOf(host, parent);
-			i64 next = beside.indexOf(self.node) + (way == UIA_NEXT ? 1 : -1);
-			if (next >= 0 && next < beside.length) {
-				reader.elementOf(beside[next]).give(reader, result);
-			}
+			// What is around and beside a window comes from Windows, or from the element that is placed for it.
 		});
 	}
 
@@ -246,16 +260,24 @@ class Win32Element {
 		});
 	}
 
-	/// The number by which a reader knows the element again, for as long as the view is there.
+	/// The number by which a reader knows the element again: that of the view, or in a list that of the item, whatever cell shows it.
 	@noThrow private i32 giveNumber(ForeignWriteView result) {
 		return self.with((reader, host) => {
 			writeLong(result, 0);
-			if (self.node.isNone) {
+			if (self.windowIn(reader.shown) != null) {
+				// It has the number of its window.
 				return;
 			}
-			u64 bits = self.node.bits;
-			Vector<u32> parts = [BELOW_WINDOW, u32(bits & 0xFFFFFFFF), u32(bits >> 32)];
-			ReaderList list = makeReaderList(3, 0, 3);
+			Vector<u32> parts = [BELOW_WINDOW];
+			ReadItem? item = itemAround(host, self.node);
+			if (item == null) {
+				pushHalves(parts, self.node.bits);
+			} else {
+				pushHalves(parts, host.tree.parentOf(item.cell).bits);
+				pushHalves(parts, item.key);
+				parts.push(u32(placeInside(host.tree, item.cell, self.node)));
+			}
+			ReaderList list = makeReaderList(3, 0, u32(parts.length));
 			MemoryRange<i32> place = MemoryRange.allocate<i32>(1);
 			MemoryRange<u32> part = MemoryRange.allocate<u32>(1);
 			for (i64 i = 0; i < parts.length; i += 1) {
@@ -269,13 +291,7 @@ class Win32Element {
 
 	@noThrow private i32 givePlace(ForeignWriteView result) {
 		return self.with((reader, host) => {
-			Rect place = reader.shown?.readPlaceOf(self.node) || Rect();
-			MemoryRange<f64> four = MemoryRange.allocate<f64>(4);
-			four[0] = place.x;
-			four[1] = place.y;
-			four[2] = place.width;
-			four[3] = place.height;
-			result.writeBytesAt(0, four.asBytes());
+			writePlace(result, reader.shown?.readPlaceOf(self.node) || Rect());
 		});
 	}
 
@@ -287,7 +303,7 @@ class Win32Element {
 
 	@noThrow private i32 giveRoot(ForeignWriteView result) {
 		return self.with((reader, host) => {
-			reader.elementOf(Handle()).writeRoot(reader, result);
+			reader.elementOf(reader.rootOf(host, self.node)).writeRoot(reader, result);
 		});
 	}
 
@@ -296,7 +312,7 @@ class Win32Element {
 		return self.with((reader, host) => {
 			writeLong(result, 0);
 			IRead? shown = reader.shown;
-			Handle<View> found = Handle();
+			Handle<View> found = self.node;
 			bool goesOn = shown != null;
 			while (goesOn && shown != null) {
 				goesOn = false;
@@ -308,15 +324,19 @@ class Win32Element {
 					}
 				}
 			}
-			reader.elementOf(found).give(reader, result);
+			if (found == self.node) {
+				self.give(reader, result);
+			} else {
+				reader.give(found, result);
+			}
 		});
 	}
 
 	@noThrow private i32 giveFocused(ForeignWriteView result) {
 		return self.with((reader, host) => {
 			writeLong(result, 0);
-			if (!host.focusedHandle.isNone) {
-				reader.elementOf(host.focusedHandle).give(reader, result);
+			if (!host.focusedHandle.isNone && host.focusedHandle != self.node) {
+				reader.give(host.focusedHandle, result);
 			}
 		});
 	}
@@ -530,6 +550,7 @@ class Win32Element {
 		self.simple?.close();
 		self.fragment?.close();
 		self.root?.close();
+		self.windows?.close();
 		self.pressing?.close();
 		self.turning?.close();
 		self.value?.close();
@@ -544,6 +565,39 @@ class Win32Element {
 i64? levelOf(ShownItem item) {
 	i64? level = item.level;
 	return level == null ? null : level + 1;
+}
+
+void pushHalves(Vector<u32> parts, u64 bits) {
+	parts.push(u32(bits & 0xFFFFFFFF));
+	parts.push(u32(bits >> 32));
+}
+
+/// How many views come before `node` in `cell`, counted from the cell on, so that the same part of an item has the same number in each cell.
+i64 placeInside(ViewTree tree, Handle<View> cell, Handle<View> node) {
+	i64 before = 0;
+	Handle<View> at = node;
+	while (at != cell && !at.isNone) {
+		Handle<View> parent = tree.parentOf(at);
+		Handle<View> child = tree.firstChildOf(parent);
+		while (child != at && !child.isNone) {
+			before += countInside(tree, child);
+			child = tree.nextSiblingOf(child);
+		}
+		before += 1;
+		at = parent;
+	}
+	return before;
+}
+
+/// How many views `node` is with all in it.
+i64 countInside(ViewTree tree, Handle<View> node) {
+	i64 count = 1;
+	Handle<View> child = tree.firstChildOf(node);
+	while (!child.isNone) {
+		count += countInside(tree, child);
+		child = tree.nextSiblingOf(child);
+	}
+	return count;
 }
 
 /// The first button in `node`, or none.
@@ -599,6 +653,15 @@ void writeLong(ForeignWriteView result, u64 value) {
 	MemoryRange<u64> one = MemoryRange.allocate<u64>(1);
 	one[0] = value;
 	result.writeBytesAt(0, one.asBytes());
+}
+
+void writePlace(ForeignWriteView result, Rect place) {
+	MemoryRange<f64> four = MemoryRange.allocate<f64>(4);
+	four[0] = place.x;
+	four[1] = place.y;
+	four[2] = place.width;
+	four[3] = place.height;
+	result.writeBytesAt(0, four.asBytes());
 }
 
 void writeNumber(ForeignWriteView result, f64 value) {

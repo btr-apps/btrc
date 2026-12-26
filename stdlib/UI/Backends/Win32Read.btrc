@@ -13,6 +13,8 @@ interface IRead {
 	HWND readRoot { get; }
 	/// The window of the control or the scroll view of `node`, or null when it's drawn into another one.
 	HWND? readWindowOf(Handle<View> node);
+	/// The view of the control or the scroll view that has the window with this number, or none.
+	Handle<View> readNodeOf(u64 window);
 	/// Where `node` is on the screen, in pixels.
 	Rect readPlaceOf(Handle<View> node);
 	/// Presses the button or the switch of `node` after the handler that runs now, since what it does can wait for an answer in a dialog.

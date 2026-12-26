@@ -82,9 +82,12 @@ class Win32ControlLook {
 		}
 	}
 
+	/// A button that destroys something is the usual one with its text in Windows' color for what is critical, as Windows has no other
+	/// button for that. A color of the app goes before.
 	private void button(Win32Painter painter, ViewTree tree, Handle<View> node, Rect area, ControlState state, f64 opacity) {
 		self.box(painter, tree, node, area, state, opacity);
-		Color ink = tree.foregroundOf(node) || self.colors.of(Ink.TextPrimary);
+		bool isPlain = tree.backgroundOf(node) == null;
+		Color ink = tree.foregroundOf(node) || self.colors.of(isPlain && tree.isDestructive(node) ? Ink.Danger : Ink.TextPrimary);
 		f64 shown = opacity * (state.isPressed ? 0.75 : 1.0);
 		string title = tree.titleOf(node);
 		IconKind icon = tree.iconOf(node);

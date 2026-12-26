@@ -3,6 +3,7 @@
 import Library.Core.Concurrency.MainQueue;
 import Library.Geometry.Rect;
 import Library.Interop.Windows.WideString;
+import Library.UI.Input.Keymap;
 import Library.UI.Backends.{UIBackend, Win32Backend, Win32Constants, Win32Frames, Win32Palette, Win32Program, Win32Taskbar, Win32Window};
 import Library.UI.{RawCommonControls, RawWin32};
 import Library.UI.Services.{UIServices, Win32Services};
@@ -41,6 +42,14 @@ class Win32Application implements IUIApplication {
 	private Function<void()>? another = null;
 
 	public bool hasManyWindows { get => true; }
+
+	/// A program without a package can't know what a package would say.
+	public bool? isPackedForManyWindows { get => null; }
+
+	/// What Windows does with these keys, whatever window has them. It keeps every key with the Windows key too.
+	public bool keepsKeys(string shortcut) {
+		return KeyChord.parse(shortcut).meta == true || isOneOfKeys(shortcut, ["Alt+F4", "Alt+Tab", "Alt+Shift+Tab", "Ctrl+Alt+Tab", "Alt+Escape", "Alt+Space", "Ctrl+Escape", "Ctrl+Shift+Escape", "Ctrl+Alt+Delete"], false);
+	}
 
 	public void run(Function<void()> open, Function<void()>? another, Function<void()> end) {
 		if (another != null && askRunningApp()) {
