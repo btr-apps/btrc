@@ -322,6 +322,10 @@ class UIWebTest(WindowTest):
             browser.key(key, number=number)
             self.says(browser, part)
         self.shows(browser, f"document.querySelector({slider!r}).ariaValueText.startsWith('79')", True)
+        # Of two keys before the next picture the second one finds what the first one has done.
+        self.assertAlmostEqual(browser.ask(f"""(() => {{ const slider = document.querySelector({slider!r});
+            for (const key of [{{ key: 'r', code: 'KeyR', ctrlKey: true }}, {{ key: 'ArrowLeft' }}]) slider.dispatchEvent(new KeyboardEvent('keydown', {{ ...key, bubbles: true, cancelable: true }}));
+            return slider.valueAsNumber; }})()"""), 0.79)
         browser.key("r", "KeyR", 82, modifiers=2)  # a browser that got it would load the page again
         self.says(browser, "80")
         self.shows(browser, f"document.querySelector({switch!r}).checked", False)

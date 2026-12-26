@@ -99,6 +99,7 @@ class DomInput {
 				} else {
 					session.host.dispatchToggle(node);
 				}
+				session.finishInput();
 			}
 		});
 		self.on(root, "input", (live, session, event) => {
@@ -113,6 +114,7 @@ class DomInput {
 		self.on(root, "compositionend", (live, session, event) => {
 			self.isComposing = false;
 			live.takeText(session.host, live.nodeOf(Event_target(event)));
+			session.finishInput();
 		});
 		self.on(root, "submit", (live, session, event) => {
 			// Return in a field of a form would load the page again.
@@ -317,14 +319,17 @@ class DomInput {
 		if (isDomField(kind)) {
 			if (!isEnd && (!self.isComposing || self.marksEachWord)) {
 				live.takeText(session.host, node);
+				session.finishInput();
 			}
 		} else if (kind == ControlKind.Slider) {
 			session.host.dispatchSlider(node, HTMLInputElement_valueAsNumber(target), isEnd);
 			if (isEnd) {
 				live.tellValue(node);
+				session.finishInput();
 			}
 		} else if (isEnd) {
 			live.takeChoice(session.host, node, kind, target);
+			session.finishInput();
 		}
 	}
 
@@ -375,6 +380,7 @@ class DomInput {
 		HTMLInputElement_setValue(slider, f"{value}");
 		session.host.dispatchSlider(node, value, true);
 		live.tellValue(node);
+		session.finishInput();
 		return true;
 	}
 
