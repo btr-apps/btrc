@@ -1,6 +1,5 @@
 //! The bar of a window changes when the content below it scrolls, and goes back when that is at its top again.
 
-import Library.Commands.{Command, Commands};
 import Library.Geometry.Point;
 import Library.Image.Color;
 import Library.Testing.Expect;
@@ -22,15 +21,13 @@ Color colorOfBar(UISession session, DrawnBackend backend) {
 }
 
 @test void theBarGetsDarkerWhileTheContentBelowItHasScrolled() {
-	Commands commands = Commands();
-	Command save = commands.action("save", "Save", () => {});
 	MountainView theme = MountainView();
 	Part bar = theme.part(Piece.Bar, 300.0);
 	DrawnBackend backend = DrawnBackend(theme, 300.0, 200.0, 1.0);
-	UISession session = UISession.withBackend(backend, 300.0, 200.0, 60.0, backend, ThemeMode.Light, commands = commands);
+	UISession session = UISession.withBackend(backend, 300.0, 200.0, 60.0, backend, ThemeMode.Light);
 	try {
 		backend.attachSession(session);
-		UI.window("Songs", 300.0, 200.0).toolbar([UI.button(save)]).body(UI.scroll(UI.column([UI.spacer().height(900.0)]))).mount(session.host);
+		UI.window("Songs", 300.0, 200.0).toolbar([UI.label("Songs")]).body(UI.scroll(UI.column([UI.spacer().height(900.0)]))).mount(session.host);
 		session.sync();
 		Expect.equal(colorOfBar(session, backend), theme.role(bar, ColorRole.Surface));
 		backend.scroll(Point(150.0, 150.0), 0.0, 40.0);
