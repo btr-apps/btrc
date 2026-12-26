@@ -92,12 +92,15 @@ public class Window {
 		});
 		Handle<View> made = root.mount(host, Handle());
 		self.mounted = root;
-		host.renew = () => {
-			ControlHost? live = @weak(host);
-			if (live != null) {
-				@weak(self)?.renew(live);
-			}
-		};
+		if (self.newest != null) {
+			// The host keeps the window for this, since an app can let go of it as soon as its nodes are there.
+			host.renew = () => {
+				ControlHost? live = @weak(host);
+				if (live != null) {
+					self.renew(live);
+				}
+			};
+		}
 		return made;
 	}
 
@@ -123,6 +126,7 @@ public class Window {
 
 	/// Takes the window's nodes away and ends their bindings.
 	public void unmount(ControlHost host) {
+		host.renew = null;
 		self.mounted?.unmount(host);
 		self.mounted = null;
 	}
