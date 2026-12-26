@@ -19,12 +19,18 @@ struct DriveState {
 	bool isMoving = false;
 }
 
+/// Where a joint is now: three rows, which give the new x, y and z of a place of the resting model.
+public struct JointRows {
+	public f32x4 x = f32x4(1.0, 0.0, 0.0, 0.0);
+	public f32x4 y = f32x4(0.0, 1.0, 0.0, 0.0);
+	public f32x4 z = f32x4(0.0, 0.0, 1.0, 0.0);
+}
+
 /// The motion of one model on the screen. It allocates nothing after the constructor.
 public class ModelMotion {
 	public const Model model;
 	private DriveState[MOST_DRIVES] states = [DriveState(); MOST_DRIVES];
-	/// Three rows for each joint, from the resting model to where it is now.
-	private f32x4[MOST_JOINTS * 3] rows = [f32x4(0.0); MOST_JOINTS * 3];
+	private JointRows[MOST_JOINTS] rows = [JointRows(); MOST_JOINTS];
 	private bool isDirty = true;
 	@realtime public bool isChosen { get; private set; } = false;
 	@realtime public bool isNear { get; private set; } = false;
@@ -120,13 +126,13 @@ public class ModelMotion {
 		return index >= 0 && index < MOST_DRIVES ? f32(self.states[index].value) : f32(0.0);
 	}
 
-	/// One of the rows of all joints, three for each.
-	public f32x4 rowAt(i64 index) {
+	/// Where joint `index` is.
+	public JointRows jointAt(i64 index) {
 		if (self.isDirty) {
 			self.place();
 			self.isDirty = false;
 		}
-		return index >= 0 && index < MOST_JOINTS * 3 ? self.rows[index] : f32x4(0.0);
+		return index >= 0 && index < MOST_JOINTS ? self.rows[index] : JointRows();
 	}
 
 	private void place() {
@@ -145,9 +151,7 @@ public class ModelMotion {
 			i64 parent = i64(joint.parent);
 			placed[i] = parent >= 0 && parent < MOST_JOINTS ? matmul(placed[parent], own) : own;
 			f32x4x4 rows = transpose(placed[i]);
-			for (i64 row = 0; row < 3; row += 1) {
-				self.rows[i * 3 + row] = rows[row];
-			}
+			self.rows[i] = JointRows(rows[0], rows[1], rows[2]);
 		}
 	}
 }

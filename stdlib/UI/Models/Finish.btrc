@@ -12,7 +12,7 @@ public struct Finish {
 	/// 0 is a mirror and 1 is chalk.
 	public const f32 roughness;
 	/// 1 for metal, whose reflections have its own color, and else 0.
-	public const f32 metal;
+	public const f32 metalness;
 	/// How much light it gives by itself.
 	public const f32 glow;
 	public const Grain grain;
@@ -23,11 +23,11 @@ public struct Finish {
 	public const f32 from;
 	public const f32 to;
 
-	private Finish(f32x3 color, f32x3 second, f32 roughness, f32 metal, f32 glow, Grain grain, f32x3 axis, i32 drive, f32 from, f32 to) {
+	private Finish(f32x3 color, f32x3 second, f32 roughness, f32 metalness, f32 glow, Grain grain, f32x3 axis, i32 drive, f32 from, f32 to) {
 		self.color = color;
 		self.second = second;
 		self.roughness = roughness;
-		self.metal = metal;
+		self.metalness = metalness;
 		self.glow = glow;
 		self.grain = grain;
 		self.axis = axis;
@@ -51,8 +51,8 @@ public struct Finish {
 	}
 
 	/// Rings around `axis`, which goes through the middle of the part.
-	public static Finish turned(f32x3 color, f32 roughness, f32 metal, f32x3 axis) {
-		return Finish(color, color, roughness, metal, 0.0, Grain.Turned, axis, -1, 0.0, 1.0);
+	public static Finish turned(f32x3 color, f32 roughness, f32 metalness, f32x3 axis) {
+		return Finish(color, color, roughness, metalness, 0.0, Grain.Turned, axis, -1, 0.0, 1.0);
 	}
 
 	/// A lamp that has the color `on` and gives `glow` when `drive` is at `to`.
