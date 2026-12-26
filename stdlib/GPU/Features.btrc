@@ -5,10 +5,12 @@
 
 /// What a device can do beyond what every device can.
 public struct GPUFeatures {
-	/// Render passes, textures and samplers. A device without them only computes.
+	/// Render passes, render pipelines and swapchains. A device without them only computes.
 	public bool graphics = true;
-	/// `GPUCommandEncoder.generateMipmaps`.
-	public bool mipmaps = true;
+	/// A sampler whose `magFilter` is another one than its `minFilter`.
+	public bool magFilter = true;
+	/// A sampler with a `compareOp`.
+	public bool comparisonSamplers = true;
 	/// `setStencilReference` with another value for the back than for the front.
 	public bool stencilReferencePerFace = true;
 	/// A texture with several samples and several layers that a shader samples.

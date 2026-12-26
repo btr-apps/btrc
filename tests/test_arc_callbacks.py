@@ -254,7 +254,8 @@ class CallbackReport(unittest.TestCase):
     """An object that has a callback whose function has the object never ends, unless something closes the callback. The
     callback itself has only a number that C gives back, so the report goes from it to the function."""
 
-    def leaves(self, wanted: list[str], printed: list[str], program: str, header: str = "") -> None:
+    def leaves(self, wanted: list[str], printed: list[str], program: str, header: str = "",
+               why: str = "these objects are never freed, because they keep each other", code: int = 1) -> None:
         with tempfile.TemporaryDirectory() as directory:
             files = {"ticks.h": HEADER + header, "Main.btrc": program, "btrc.toml": BINDINGS.replace(
                 '"tick_again"', '"tick_again", "tick_keep"') if header else BINDINGS}
@@ -265,7 +266,8 @@ class CallbackReport(unittest.TestCase):
             ran = subprocess.run([result.executable], capture_output=True, text=True, timeout=30,
                                  env={**os.environ, "BTRC_REPORT": "fail"})
             said = [line.strip() for line in ran.stderr.splitlines()]
-            self.assertEqual((ran.stdout.splitlines(), said[1:], ran.returncode), (printed, wanted, 1 if wanted else 0))
+            headline = [f"btrc: {why}:"] if wanted else []
+            self.assertEqual((ran.stdout.splitlines(), said, ran.returncode), (printed, headline + wanted, code if wanted else 0))
 
     PLAYER = """import Ticks.Raw;
 class Player {
@@ -334,6 +336,49 @@ void main() {
         keeps = "\tAll.held.kept = Kept(); tick_keep(); All.held.kept = null;\n\tAll.held.kept = Kept(); tick_keep();\n"
         self.leaves(["1 x Kept, made at Main.btrc:18", "1 x Kept, made at Main.btrc:19"], ["ends", "end"],
                     program.removesuffix("}\n") + keeps + "}\n", self.KEEP)
+
+    WORKING = """import Library.Core.Concurrency.{Atomic, MainQueue};
+import Library.Core.Reactive.Background;
+import Library.Core.Time.Clock;
+class Node {
+	Node? next = null;
+	i64 number = 4;
+	Node() {}
+	@send i64 twice() { return self.number * 2; }
+}
+/// Returns while a job works that still needs `millis`.
+void leaveWorking(i64 millis) {
+	Atomic<i64> begun = Atomic<i64>(0);
+	Background<i64> work = Background(0);
+	Node node = Node();
+	work.run(() => { begun.add(1); Clock.sleepMillis(millis); return node.twice(); });
+	while (begun.get() == 0) { MainThread.waitForValues(1000000); }
+}
+/// Lets a job do its work to the end.
+void finish(@send Function<i64()> job) {
+	Background<i64> work = Background(0);
+	work.run(job);
+	while (work.isRunning) { MainThread.waitForValues(1000000); }
+}
+@send i64 leaveARing() {
+	Node one = Node();
+	Node two = Node();
+	one.next = two;
+	two.next = one;
+	return 1;
+}
+"""
+    RING = ["1 x Node.next -> Node.next -> Node", "made at Main.btrc:25; '@weak' on Node.next ends this"]
+
+    def test_the_report_waits_for_a_job_that_goes_on_after_main(self):
+        self.leaves([], ["end"], self.WORKING + 'void main() { leaveWorking(300); Console.print("end"); }')
+
+    def test_what_a_job_that_has_ended_leaves_is_reported(self):
+        self.leaves(self.RING, ["end"], self.WORKING + 'void main() { finish(leaveARing); Console.print("end"); }')
+
+    def test_what_a_job_uses_that_goes_on_for_long_is_no_error(self):
+        self.leaves(["1 x the function at Main.btrc:15"], ["end"], self.WORKING + 'void main() { leaveWorking(600000); Console.print("end"); }',
+                    why="these objects are still in use by a job that runs, or by C", code=0)
 
 
 if __name__ == "__main__":

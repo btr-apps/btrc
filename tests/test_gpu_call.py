@@ -71,7 +71,7 @@ void show(GPUCall call) {
 	MemoryRange<u8> bytes = MemoryRange.allocate<u8>(1024);
 	for (u32 n = 0; n < count; n += 1) {
 		switch (GPUArguments.at(call, n)) {
-			case GPUArgument.Buffer(id, offset, read, written): Console.print(f"buffer {id} {offset} {read} {written}");
+			case GPUArgument.Buffer(id, offset, read, written, elementBytes): Console.print(f"buffer {id} {offset} {read} {written} {elementBytes}");
 			case GPUArgument.Texture(id): Console.print(f"texture {id}");
 			case GPUArgument.WriteTexture(id, format): Console.print(f"written {id}");
 			case GPUArgument.Sampler(id): Console.print(f"sampler {id}");
@@ -128,7 +128,7 @@ void main() {}
     def test_a_call_carries_what_the_shader_reads(self):
         lines = iter(self.printed(self.host(f"show({CALL});")))
         self.assertEqual(next(lines), "Host_qKernels_qbrighten 7 true")
-        self.assertEqual([next(lines), next(lines)], ["buffer 0 0 true false", "buffer 1 256 false true"])
+        self.assertEqual([next(lines), next(lines)], ["buffer 0 0 true false 16", "buffer 1 256 false true 16"])
         numbers = [float(n) for n in range(32 * 4)]
         given = [struct.pack("<128f", *numbers), bytes(32 * 16)]
         for each in (gpu_devices.Value, gpu_devices.StructValue, *[gpu_devices.Value] * 3):
@@ -153,7 +153,7 @@ void main() {}
         lines = self.printed(self.host("show(GPU.call(shade, picture, smooth, 1.0));\n\t"
                                        "show(GPU.call(clear, GPUArguments.buffer(stored, 256)));"))
         self.assertEqual(lines, ["Host_qKernels_qshade 3 false", "texture 5", "sampler 6", "value 4 true", "0", "0", "128",
-                                 "63", "Host_qKernels_qclear 1 true", "buffer 1 256 true true"])
+                                 "63", "Host_qKernels_qclear 1 true", "buffer 1 256 true true 16"])
 
     def test_a_wrong_argument_is_an_error_of_the_build(self):
         wrong = {

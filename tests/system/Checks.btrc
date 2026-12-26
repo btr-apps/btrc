@@ -1,5 +1,7 @@
 //! Counts what holds and what doesn't, and prints each check that fails.
 
+import Library.Core.Time.Clock;
+
 public class Checks {
 	i32 passed = 0;
 	i32 failed = 0;
@@ -41,4 +43,16 @@ public class Checks {
 			self.that(false, f"{what}: {e.message()}");
 		}
 	}
+}
+
+/// How long a check waits for another process on a busy machine.
+const i64 SOON_MILLIS = 60000;
+
+/// Waits until `isTrue` is, and returns whether it is.
+bool soon(Function<bool()> isTrue) {
+	i64 end = Clock.monotonicMillis() + SOON_MILLIS;
+	while (!isTrue() && Clock.monotonicMillis() < end) {
+		Clock.sleepMillis(2);
+	}
+	return isTrue();
 }
