@@ -114,10 +114,12 @@ class SceneTextures {
 
 	/// Keeps the picture as it is before a group is drawn that fades.
 	void keep(GPUCommandEncoder encoder) {
+		if (self.before == null) {
+			self.before = pictureOf(self.device, self.picture.width, self.picture.height, self.format, "before a group");
+		}
 		GPUTexture? kept = self.before;
 		if (kept == null) {
-			kept = pictureOf(self.device, self.picture.width, self.picture.height, self.format, "before a group");
-			self.before = kept;
+			return;
 		}
 		encoder.copyTextureToTexture(TextureRegion(self.picture.id, 0, 0, self.width, self.height), TextureRegion(kept.id, 0, 0, self.width, self.height));
 	}

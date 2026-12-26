@@ -107,8 +107,12 @@ public class Cupertino extends DrawnTheme {
 	private const Move shadeIn = Move.along(0.24, Curve.bezier(0.42, 0.0, 0.58, 1.0));
 	private const Move menuOut = Move.along(0.23, Curve.bezier(0.42, 0.0, 1.0, 1.0));
 
-	/// The system's own font where this look comes from, and elsewhere the free one that is closest to it.
-	private const Typeface sans = Typeface(inter(), onApple = ".AppleSystemUIFont", ascent = 0.9668, descent = 0.2109);
+	/// The system's own font where this look comes from, and elsewhere the free one that is closest to it, set to be as long by weight and size.
+	private const Typeface sans = Typeface(inter(), onApple = ".AppleSystemUIFont", ascent = 0.9668, descent = 0.2109, fits = [
+		Fit(400.0, 400.0, 0.0087, size = 10.0), Fit(400.0, 400.0, 0.0029, size = 11.0), Fit(400.0, 400.0, -0.003, size = 12.0), Fit(400.0, 400.0, -0.0088, size = 13.0), Fit(400.0, 400.0, -0.0163, size = 15.0),
+		Fit(400.0, 400.0, -0.0214, size = 17.0), Fit(400.0, 400.0, -0.0256, size = 20.0), Fit(400.0, 400.0, -0.0275, size = 22.0), Fit(400.0, 400.0, -0.0209, size = 26.0),
+		Fit(500.0, 500.0, -0.0017, size = 13.0), Fit(600.0, 600.0, 0.0022, size = 13.0), Fit(700.0, 700.0, 0.0094, size = 13.0),
+	]);
 	/// The kinds of glass that were asked for so far, by `GlassKind`, by light and dark, and by how tinted the person wants them.
 	private const Map<i64, Glass> kinds = {};
 	private const Typeface code = Typeface(robotoMono(), onApple = ".AppleSystemUIFontMonospaced");
@@ -116,6 +120,7 @@ public class Cupertino extends DrawnTheme {
 	public Cupertino() {
 		super();
 		self.symbols = LucideSymbols();
+		self.menuPlace = MenuPlace.OverChosen;
 		// The texts and signs of an app's own views have to reach WCAG's 4.5, so they are the published forms with more contrast where the
 		// usual ones don't.
 		self.color(Ink.Canvas, Color.hex(0xF6F6F6FF), Color.hex(0x282828FF));
@@ -177,7 +182,7 @@ public class Cupertino extends DrawnTheme {
 			case Piece.Header:
 				return Room(28.0, part.place == Place.Sidebar ? 11.0 : 10.0);
 			case Piece.Divider:
-				return part.place == Place.Popover ? Room(0.5, 11.0, across = 5.0) : Room(1.0, 0.0);
+				return part.place == Place.Popover ? Room(0.5, 11.0, gap = 5.0, across = 11.0) : Room(1.0, 0.0);
 			case Piece.Bar:
 				return Room(52.0, 8.0);
 			case Piece.Sidebar:
