@@ -109,6 +109,17 @@ class NodeBinding {
 	}
 }
 
+/// What the options of a picker have beside their words.
+class OptionLook {
+	const Vector<IconKind> icons;
+	const bool isTabs;
+
+	OptionLook(Vector<IconKind> icons, bool isTabs) {
+		self.icons = icons;
+		self.isTabs = isTabs;
+	}
+}
+
 /// The text of a label as the layout has it: how large it is, and how it was broken last. Another text or font takes it away.
 /// For a control, `whole` is how large the backend says that it likes to be.
 struct LaidText {
@@ -215,6 +226,8 @@ class NodeStorage {
 	/// The shapes of the canvases that an app draws.
 	Map<i64, Canvas> drawings = Map<i64, Canvas>();
 	Vector<Vector<string>?> optionLists;
+	/// The icons of the options, and whether they are tabs, for the few nodes that have one of them.
+	Map<i64, OptionLook> optionLooks = Map<i64, OptionLook>();
 	/// The bindings of each node, the newest first.
 	Vector<NodeBinding?> bindings;
 
@@ -498,6 +511,7 @@ class NodeStorage {
 		self.images.remove(s);
 		self.imageFits.remove(s);
 		self.drawings.remove(s);
+		self.optionLooks.remove(s);
 		self.optionLists[s] = null;
 	}
 
@@ -640,6 +654,7 @@ class NodeStorage {
 		self.images.remove(s);
 		self.imageFits.remove(s);
 		self.drawings.remove(s);
+		self.optionLooks.remove(s);
 		self.optionLists[s] = null;
 	}
 }
