@@ -9,6 +9,7 @@ import Library.UI.Backends.DomLook;
 import Library.UI.ControlCatalog;
 import Library.UI.Inspection;
 import Library.UI.MaterialCatalog;
+import Library.UI.Theme;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ViewTree;
 import Library.UI.View.View;
@@ -32,8 +33,42 @@ string inkRules() {
 		f"--ink5:{bothOf(Ink.Accent)};--ink6:{bothOf(Ink.AccentForeground)};--ink8:{bothOf(Ink.Danger)};--ink9:{bothOf(Ink.Warning)};--ink10:{bothOf(Ink.Success)}\}",
 		"@supports (color:AccentColor){:root{--ink5:AccentColor;--ink6:AccentColorText}}",
 		":root[data-contrast]{--ink4:CanvasText;--ink7:CanvasText}",
+		":root{--mark:Highlight;--markText:HighlightText;--chosen:Canvas;--chosenText:CanvasText}",
 		"@media (forced-colors:active){:root{--ink5:Highlight;--ink6:HighlightText;--ink8:CanvasText;--ink9:CanvasText;--ink10:CanvasText;--ink11:color-mix(in srgb,Highlight 40%,Canvas)}}",
 	], "");
+}
+
+/// The colors of an app that has some of its own, in place of the browser's. The browser takes the ones for light or dark by itself, like
+/// its own. A person who has forced the colors of all pages doesn't get them.
+string themeRules(Theme? theme) {
+	if (theme == null) {
+		return "";
+	}
+	StringBuilder usual = StringBuilder();
+	StringBuilder strong = StringBuilder();
+	for (i64 number = 0; number < INK_COUNT; number += 1) {
+		Ink ink = Ink(u8(number));
+		Color? light = theme.colorOf(ink, ThemeMode.Light);
+		Color? dark = theme.colorOf(ink, ThemeMode.Dark);
+		if (light != null && dark != null) {
+			usual.append(f"--ink{number}:light-dark({cssColor(light)},{cssColor(dark)});");
+		}
+		Color? sharp = theme.colorOf(ink, ThemeMode.HighContrast);
+		if (sharp != null) {
+			strong.append(f"--ink{number}:{cssColor(sharp)};");
+		}
+	}
+	bool isMarked = theme.colorOf(Ink.Accent, ThemeMode.Light) != null;
+	bool isSharpMarked = theme.colorOf(Ink.Accent, ThemeMode.HighContrast) != null;
+	return f"@media (forced-colors:none)\{{rulesOf(":root:not([data-contrast])", usual.toString(), isMarked)}{rulesOf(":root[data-contrast]", strong.toString(), isSharpMarked)}\}";
+}
+
+/// `inks` for the page that `selector` finds, and with an accent also what the browser marks with one: chosen text, the line where the
+/// person writes, the edge of the control with the keys, and the chosen part of a control.
+string rulesOf(string selector, string inks, bool isMarked) {
+	string marks = isMarked ? "--mark:var(--ink5);--markText:var(--ink6);--chosen:var(--ink5);--chosenText:var(--ink6);caret-color:var(--ink5)" : "";
+	string more = isMarked ? f"{selector} ::selection\{background:var(--ink5);color:var(--ink6)\}{selector} :focus-visible\{outline-color:var(--ink5)\}" : "";
+	return f"{selector}\{{inks}{marks}\}{more}";
 }
 
 string bothOf(Ink ink) {
@@ -54,7 +89,7 @@ string domSheet() {
 		"input.n,select.n,button.n{-webkit-user-select:auto;user-select:auto}",
 		"form.n{background:var(--ink2)}",
 		"fieldset.n{min-width:0;padding:0;border:0}",
-		".section{background:var(--ink1);border-radius:10px;outline:1px solid var(--ink7);outline-offset:-1px}",
+		".section{background:var(--ink1);border-radius:var(--corner);outline:1px solid var(--ink7);outline-offset:-1px}",
 		".row.below::before{content:'';position:absolute;inset:0 14px auto 14px;height:1px;background:var(--ink7)}",
 		".label{overflow:hidden;white-space:pre;text-overflow:ellipsis;align-content:center}",
 		".label.lines{display:-webkit-box;-webkit-box-orient:vertical;white-space:pre-wrap;overflow-wrap:anywhere}",
@@ -88,14 +123,16 @@ string domSheet() {
 		".segments label{position:relative;flex:1 1 0;min-width:0;display:flex;align-items:center;justify-content:center;border-radius:6px;overflow:hidden}",
 		".segments input{position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0}",
 		".segments span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:0 8px}",
-		".segments label:has(:checked){background:Canvas;color:CanvasText;box-shadow:0 1px 3px #0004}",
-		".segments label:has(:focus-visible){outline:2px solid Highlight}",
-		"@supports not (selector(::-webkit-switch-track)){input.switch{appearance:none;-webkit-appearance:none;width:40px;max-width:40px;height:22px;border-radius:11px;background:color-mix(in srgb,currentColor 25%,transparent);transition:background .15s}input.switch::before{content:'';position:absolute;left:2px;top:2px;width:18px;height:18px;border-radius:9px;background:#fff;box-shadow:0 1px 2px #0005;transition:translate .15s}input.switch:checked{background:AccentColor}input.switch:checked::before{translate:18px}input.switch:disabled{opacity:.5}}",
+		".segments label:has(:checked){background:var(--chosen);color:var(--chosenText);box-shadow:0 1px 3px #0004}",
+		".segments label:has(:focus-visible){outline:2px solid var(--mark)}",
+		// The app's own colors go when a person has forced others, and nobody would see what is selected.
+		"@media (forced-colors:active){:is([aria-selected=true],[aria-current=true]){forced-color-adjust:none;background:var(--ink11)!important}:is([aria-selected=true],[aria-current=true]) .label{color:var(--ink3)!important}}",
+		"@supports not (selector(::-webkit-switch-track)){input.switch{appearance:none;-webkit-appearance:none;width:40px;max-width:40px;height:22px;border-radius:11px;background:color-mix(in srgb,currentColor 25%,transparent);transition:background .15s}input.switch::before{content:'';position:absolute;left:2px;top:2px;width:18px;height:18px;border-radius:9px;background:#fff;box-shadow:0 1px 2px #0005;transition:translate .15s}input.switch:checked{background:var(--ink5)}input.switch:checked::before{translate:18px}input.switch:disabled{opacity:.5}}",
 		"@media (forced-colors:active){input.switch,.segments label{border:1px solid ButtonText}input.switch::before{background:ButtonText}input.switch:checked,.segments label:has(:checked){background:Highlight;forced-color-adjust:none;color:HighlightText}}",
 		"@media (prefers-reduced-motion:reduce){input.switch,input.switch::before,.n.sheet,.disclosure::before{transition:none}}",
-		".menu{position:fixed;inset:auto;margin:0;padding:4px;border:1px solid color-mix(in srgb,CanvasText 20%,transparent);border-radius:8px;background:Canvas;color:CanvasText;box-shadow:0 8px 28px #0005;max-height:90vh;overflow:auto}",
+		".menu{position:fixed;inset:auto;margin:0;padding:4px;border:1px solid color-mix(in srgb,CanvasText 20%,transparent);border-radius:8px;background:var(--ink1);color:var(--ink3);box-shadow:0 8px 28px #0005;max-height:90vh;overflow:auto}",
 		".menu button{display:flex;width:100%;gap:6px;border:0;border-radius:4px;padding:4px 10px;background:none;color:inherit;font:inherit;text-align:start}",
-		".menu button:is(:hover,:focus):enabled{background:Highlight;color:HighlightText;outline:none}",
+		".menu button:is(:hover,:focus):enabled{background:var(--mark);color:var(--markText);outline:none}",
 		".menu button:disabled{opacity:.45}",
 		".menu button::before{content:'';width:1em}",
 		".menu button.on::before{content:'✓'}",
@@ -130,12 +167,19 @@ string cssPaint(Color color, Ink? ink) {
 /// `font` with a height of `size` pixels, for a style.
 string fontStyle(TextFont font, f64 size) {
 	string weight = font.weight == FontWeight.Regular ? "" : f"font-weight:{weightNumber(font.weight)};";
-	return f"font-size:{size}px;line-height:{lineHeightOf(size)}px;{weight}";
+	string family = font.family == null ? "" : f"font-family:{familiesOf(font)};";
+	return f"font-size:{size}px;line-height:{lineHeightOf(size)}px;{weight}{family}";
 }
 
 /// `font` with a height of `size` pixels, for a canvas.
 string penFont(TextFont font, f64 size) {
-	return f"{weightNumber(font.weight)} {size}px {SYSTEM_FONT}";
+	return f"{weightNumber(font.weight)} {size}px {familiesOf(font)}";
+}
+
+/// The families of `font` in the order in which a browser looks for them. The system's is the last.
+string familiesOf(TextFont font) {
+	string? family = font.family;
+	return family == null ? SYSTEM_FONT : f"\"{family.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", " ")}\", {SYSTEM_FONT}";
 }
 
 @inline @realtime i64 weightNumber(FontWeight weight) {
@@ -175,7 +219,7 @@ string styleOf(ViewTree tree, Handle<View> node, ControlKind kind, ThemeMode the
 		style.append(fontStyle(font, look.sizeOf(font)));
 	}
 	// A button without a background of the app is the browser's, whose own color for its words goes with it.
-	if (kind == ControlKind.Label || kind == ControlKind.Image || kind == ControlKind.Button && tree.backgroundOf(node) != null) {
+	if (kind == ControlKind.Label || kind == ControlKind.TextField || kind == ControlKind.SearchField || kind == ControlKind.Image || kind == ControlKind.Button && tree.backgroundOf(node) != null) {
 		Color? ink = tree.foregroundOf(node);
 		Ink? role = tree.foregroundInkOf(node);
 		if (ink != null && role != Ink.TextPrimary) {
@@ -201,8 +245,7 @@ string styleOf(ViewTree tree, Handle<View> node, ControlKind kind, ThemeMode the
 	}
 	if (behind != null) {
 		Ink? role = tree.backgroundInkOf(node);
-		// The colors that a person has forced leave no background, and nobody would see what is selected.
-		style.append(f"background:{cssPaint(behind, role)};{role == Ink.Selection ? "forced-color-adjust:none;" : ""}");
+		style.append(f"background:{cssPaint(behind, role)};");
 	}
 	if (border != null && width > 0.0) {
 		// An outline takes no room, so what is in the view stays where the layout has put it.

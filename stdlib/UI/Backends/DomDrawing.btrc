@@ -202,7 +202,8 @@ class DomPainter {
 		if (area.isEmpty || text.isEmpty) {
 			return;
 		}
-		CanvasRenderingContext2D_setFont(pen, penFont(TextFont.of(font), self.look.sizeOf(TextFont.of(font))));
+		TextFont wanted = self.look.fontOf(font);
+		CanvasRenderingContext2D_setFont(pen, penFont(wanted, self.look.sizeOf(wanted)));
 		DomLetters letters = self.lettersOf(pen, font);
 		CanvasRenderingContext2D_save(pen);
 		CanvasRenderingContext2D_beginPath(pen);

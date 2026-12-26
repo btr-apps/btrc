@@ -8,6 +8,7 @@ import Library.Image.Color;
 import Library.UI.Backends.{DomControls, DomStyle};
 import Library.UI.Layout.{FormLook, LayoutAlign, ViewLook};
 import Library.UI.RawDom;
+import Library.UI.Theme;
 import Library.UI.ThemeCatalog;
 
 /// Whether the person points with a finger.
@@ -36,8 +37,12 @@ class DomLook {
 	/// One element for each `Ink`, which has it as its color.
 	private Vector<Element> samples = [];
 	private Vector<Color> colors = [];
+	/// The look of the app's own, if it has one, and the rules for its colors.
+	private Theme? theme = null;
+	private const Element rules = makeElement("style");
 
 	DomLook(Element hidden) {
+		Node_appendChild(Document_head(Window_document()), self.rules);
 		for (i64 ink = 0; ink < INK_COUNT; ink += 1) {
 			Element sample = makeElement("i");
 			HTMLElement_setStyle(sample, f"color:{cssInk(Ink(u8(ink)))}");
@@ -62,7 +67,20 @@ class DomLook {
 		return isOther;
 	}
 
-	/// The browser's color for `ink`.
+	/// Shows the page in the look of the app's own, or in the browser's again for null.
+	void useTheme(Theme? theme) {
+		self.theme = theme;
+		Node_setTextContent(self.rules, themeRules(theme));
+		self.colors = [];
+	}
+
+	/// The font of a text that is for `role`.
+	TextFont fontOf(Font role) {
+		TextFont usual = TextFont.of(role);
+		return self.theme?.fontOf(usual) || usual;
+	}
+
+	/// The color that the page has for `ink`: that of the app's theme, or the browser's.
 	Color colorOf(Ink ink) {
 		if (self.colors.isEmpty) {
 			for sample in self.samples {
@@ -88,8 +106,14 @@ class DomLook {
 		return false;
 	}
 
-	/// The style around everything, for a text that no node has, such as that of a menu.
-	string baseStyle { get => f"font-size:{self.sizeOf(TextFont.of(Font.Body))}px"; }
+	/// The style around everything, for a text that no node has, such as that of a menu, and for the cards of a form.
+	string baseStyle {
+		get {
+			TextFont body = self.fontOf(Font.Body);
+			ViewLook view = self.view;
+			return f"font-size:{self.sizeOf(body)}px;font-family:{familiesOf(body)};--corner:{(self.theme?.over(view) || view).mediumCorner}px";
+		}
+	}
 
 	/// How high `font` is in pixels of the page.
 	f64 sizeOf(TextFont font) {

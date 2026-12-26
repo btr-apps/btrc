@@ -14,6 +14,7 @@ import Library.UI.Inspection;
 import Library.UI.Layout.{FormLook, TextMeasurer, ViewLook};
 import Library.UI.RawDom;
 import Library.UI.Services.{Menu, WebMenu};
+import Library.UI.Theme;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.{ControlHost, Session, ViewportScroll, ViewTree};
 import Library.UI.View.View;
@@ -800,6 +801,13 @@ class DomBackend implements IUIBackend {
 		self.themeMode = theme;
 		self.window.setTheme(theme);
 		self.look.hasOtherColors();
+		self.drawAgain();
+	}
+
+	public void useTheme(Theme? theme) {
+		self.look.useTheme(theme);
+		self.measurer.forgetAll();
+		HTMLElement_setStyle(self.root, self.look.baseStyle);
 		self.drawAgain();
 	}
 

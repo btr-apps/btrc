@@ -191,7 +191,7 @@ class DomTextMeasurer implements ITextMeasurer {
 string sizeName(ViewTree tree, Handle<View> control) {
 	ControlKind kind = tree.kindOf(control);
 	TextFont font = tree.fontOf(control);
-	string start = f"{i64(kind)} {font.size} {weightNumber(font.weight)}";
+	string start = f"{i64(kind)} {font.size} {weightNumber(font.weight)}{font.family == null ? "" : f" {font.family}"}";
 	switch (kind) {
 		case ControlKind.Button:
 			return f"{start} {i64(tree.iconOf(control))} {tree.titleOf(control)}";

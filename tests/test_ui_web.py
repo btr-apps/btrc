@@ -132,6 +132,33 @@ void main() {
 }
 """
 
+THEMED = """import Library.Commands.{Command, Commands};
+import Library.Core.Reactive.State;
+import Library.Image.Color;
+import Library.UI.{Theme, ThemeCatalog};
+import Library.UI.View.{UI, View};
+
+Theme warm() {
+	return Theme().accent(light = Color.hex(0xB4430EFF), dark = Color.hex(0xFF9D5CFF)).color(Ink.Canvas, Color.hex(0xFFF8F0FF), Color.hex(0x201810FF))
+		.corner(Corner.Medium, 14.0).family("Warm \\"Sans\\"").font(Font.LargeTitle, TextFont(34.0, FontWeight.Bold, "Warm Serif"));
+}
+
+void main() {
+	State<bool> isWarm = State(true);
+	State<i64> chosen = State(0);
+	State<f64> loud = State(0.5);
+	State<string> name = State("name");
+	UI.run((commands) => {
+		Command other = commands.action("other", "Other Look", () => { isWarm.value = !isWarm.value; });
+		return [UI.window("Themed", 420, 420).body(UI.column([
+			UI.label("Title").font(Font.LargeTitle), UI.label("plain"), UI.label("a link").color(Ink.Accent), UI.button(other),
+			UI.segmented(["One", "Two"], chosen), UI.slider(loud, 0.0, 1.0), UI.textField(name, "Name"),
+			UI.canvas((canvas) => { canvas.fill(canvas.bounds, Ink.Accent); }).size(40.0, 40.0),
+		]))];
+	}, theme = isWarm.value ? warm() : null);
+}
+"""
+
 MOVES = """import Library.Commands.{Command, Commands};
 import Library.Core.Reactive.State;
 import Library.UI.Motion.Spring;
@@ -301,6 +328,35 @@ class UIWebTest(ChromeTest):
         self.shows(chrome, f"{opener}.ariaExpanded", "true")
         self.says(chrome, "Folder 11")
         self.assertEqual(chrome.ask("[...document.querySelectorAll('.scroll')].map((each) => each.tabIndex)"), [0, 0, -1])
+        self.assertEqual(chrome.errors, [])
+
+    def test_the_look_of_an_app_s_own(self):
+        """Its colors in light and in dark, its corners and its fonts, on what the page paints and on the browser's controls. A person
+        who has forced the colors of all pages has those."""
+        chrome = self.window("Themed", THEMED)
+        found = lambda words: f"getComputedStyle([...document.querySelectorAll('label')].find((each) => each.innerText == '{words}'))"
+        style = lambda path: f"getComputedStyle(document.querySelector('{path}'))"
+        look = ("[" + ", ".join([
+            "getComputedStyle(document.documentElement).backgroundColor", found("a link") + ".color", style("input[type=range]") + ".accentColor",
+            style("input[type=text]") + ".caretColor", style(".segments label") + ".backgroundColor",
+            "[...document.querySelector('canvas').getContext('2d').getImageData(20, 20, 1, 1).data].slice(0, 3).join()"]) + "]")
+        light, dark = "rgb(180, 67, 14)", "rgb(255, 157, 92)"
+        chrome.prefer(color_scheme="light")
+        self.shows(chrome, look, ["rgb(255, 248, 240)", light, light, light, light, "180,67,14"])
+        self.assertEqual(chrome.ask(f"[{found('Title')}.fontFamily, {found('Title')}.fontSize, {found('plain')}.fontFamily]"),
+                         ['"Warm Serif", system-ui, sans-serif', "34px", '"Warm \\"Sans\\"", system-ui, sans-serif'])
+        self.picture(chrome, "Themed.light")
+        chrome.prefer(color_scheme="dark")
+        self.shows(chrome, look, ["rgb(32, 24, 16)", dark, dark, dark, dark, "255,157,92"])
+        self.picture(chrome, "Themed.dark")
+        chrome.prefer(color_scheme="dark", forced_colors="active")
+        system = chrome.ask("(() => { const probe = document.body.appendChild(document.createElement('i')); probe.style.color = 'Highlight'; "
+                            "const color = getComputedStyle(probe).color; probe.remove(); return color; })()")
+        self.shows(chrome, style("input[type=range]") + ".accentColor", system)
+        chrome.prefer(color_scheme="light")
+        self.press(chrome, "Other Look")
+        self.shows(chrome, f"{found('Title')}.fontFamily.includes('Warm')", False)
+        self.assertNotIn(light, chrome.ask(look))
         self.assertEqual(chrome.errors, [])
 
     def test_a_view_that_moves_and_one_that_fades(self):
