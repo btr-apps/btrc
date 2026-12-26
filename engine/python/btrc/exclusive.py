@@ -3,7 +3,9 @@ object that belongs to a guard. groups.py finds which variables lead to such an 
 paths through the code, to find a use of one after the object is gone.
 """
 
-from . import releases, sharing
+from collections.abc import Iterable
+
+from . import layout, releases, sharing
 from .closes import ABSENT, CLOSED, STORED, ClosesFlow
 from .flow_analysis import declared, every, operands, variable
 from .inference import Core
@@ -12,15 +14,21 @@ from .symbol_table import CheckError, Local, Type, UserType, Word, named
 
 CODE = "E0148"
 MARK = "'@exclusive'"
+# How C can still change an object by a callback: while a thread uses it, once it's handed over, and beside a guard.
+USED = ("C can call a callback that changes {} while another thread uses it: pass it to a function that starts and "
+        "joins the thread, give the thread a copy, or let both lock a Mutex that has it")
+HANDED = ("C can call a callback that changes {} after this hands it over: hand over a copy, or let the callback lock "
+          "the Mutex that gets it")
+LOCKED = "C can call a callback that changes {} without this lock: let the callback lock the Mutex itself"
 
 
 def functions(type: Type) -> list[dict]:
     return [each for all in type.functions.values() for each in all] if isinstance(type, UserType) else []
 
 
-def hands_over(type: Type) -> bool:
-    """Whether a class says of its methods which objects they hand over."""
-    return any(each.get("exclusive") or each.get("exclusive_params") for each in functions(type))
+def hands_over(functions: Iterable[dict]) -> bool:
+    """Whether any function says of the objects that it takes and gives which ones it hands over."""
+    return any(each.get("exclusive") or each.get("exclusive_params") for each in functions)
 
 
 def passed(type: Type, function: dict) -> list[str]:
@@ -38,7 +46,7 @@ def has_shared(types, node: Core, shares) -> bool:
         return False
     seen = named([each for each, access, *_ in made.fields.values() if access != "private"] + [
         each for one in functions(made) if one["object"] and one["access"] != "private" and not one.get("constructor")
-        for each in passed(made, one)]) if hands_over(made) else None
+        for each in passed(made, one)]) if hands_over(functions(made)) else None
     return any(shares(each) and (seen is None or seen & named([each])) for each in releases.arguments(made))
 
 
@@ -46,9 +54,8 @@ def stores(types, name: str) -> bool:
     """Whether code that is given a value of a type can store an object in what the value leads to. A range of numbers
     has one object, which keeps its memory, and only a native package can name the type of that."""
     return any(releases.counted(types, each) for each in releases.arguments(types[name])) or any(
-        not isinstance(types[each], UserType) or not types[each].shape.get("native")
-        or not types[each].shape["abstract"] or types[each].shape["access"] == "public"
-        for each in releases.objects(types, name))
+        not isinstance(types[one], UserType) or not types[one].shape.get("native") or not types[one].shape["abstract"]
+        or types[one].shape["access"] == "public" for one in releases.objects(types, name))
 
 
 def joins(types, node: Core, given: list[str]) -> bool:
@@ -90,6 +97,16 @@ def let_go(writer, core: Core, first: int) -> list[str] | None:
     after[:0] = lines = [writer.fill(writer.handler_emit().named["emptied"], expr=writer.local(each), value=writer.type(
         each.type, "empty"), ret=writer.type(each.type, None)) for each in given if isinstance(each, Local)]
     return lines if core.feature.kind == VALUE else None
+
+
+def check_store(groups, node: Core, operands: list[tuple]) -> None:
+    """A local can alias a parameter. Putting it in an object would let another thread keep it after the call."""
+    for target, source in node.feature.assigns:
+        stores = source is not None and layout.root(groups.types, node.values[target]) is None
+        for value, has in operands if stores else ():
+            if value is node.values[source] and (kept := groups.group(has) & groups.borrowed):
+                raise CheckError(node.word, CODE, f"this keeps memory from {groups.named(kept)} that the caller can "
+                                                  f"still use: mark the parameter with {MARK} or copy it")
 
 
 class Handover(ClosesFlow):

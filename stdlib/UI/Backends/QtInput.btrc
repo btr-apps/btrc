@@ -1,0 +1,166 @@
+//! QtInput: what a person does in a window of Qt, as events for its `UISession`.
+//!
+//! An object of Qt sees each event of the window before Qt gives it to a widget. The controls of Qt work by themselves. The session gets the
+//! presses on other views, and the keys.
+
+import Library.Core.Collections.Handle;
+import Library.Core.Time.Clock;
+import Library.Geometry.Point;
+import Library.Interop.Qt.{Qt, QtObject};
+import Library.UI.Backends.{QtBackend, QtKeys, QtPeers};
+import Library.UI.Input.{HeldKeys, Keymap};
+import Library.UI.Inspection;
+import Library.UI.Qt.{Classes, Raw};
+import Library.UI.Tree.Session;
+import Library.UI.View.View;
+
+const i64 NANOS_IN_A_MILLISECOND = 1000000;
+/// How far a wheel turns with one notch, and how much larger that makes a content with Control.
+const f64 QT_WHEEL_NOTCH = 120.0;
+const f64 QT_ZOOM_NOTCH = 1.1;
+
+/// Sees the events of the objects of Qt that it's installed on.
+class QtFilter extends QObject {
+	@weak QtBackend? backend = null;
+
+	QtFilter(Qt qt) {
+		super(beginQObject(qt));
+	}
+
+	/// True takes the event away from Qt.
+	public override bool eventFilter(QObject? watched, QEvent? event) {
+		QtBackend? backend = self.backend;
+		return watched != null && event != null && backend != null && backend.takeEvent(watched, event);
+	}
+}
+
+/// When a person did it, in nanoseconds.
+i64 timeOf(QInputEvent event) {
+	return i64(event.timestamp()) * NANOS_IN_A_MILLISECOND;
+}
+
+class QtInput {
+	private const Qt qt;
+	/// Whether the session has the press that is going on.
+	private bool hasPress = false;
+
+	QtInput(Qt qt) {
+		self.qt = qt;
+	}
+
+	private QtMade at(QEvent event) {
+		return QtMade.found(self.qt, event.address);
+	}
+
+	/// Handles an event of the window itself. True if Qt shouldn't have it.
+	bool take(QtBackend backend, UISession session, QEvent event) {
+		QEventType kind = QEventType(i32(event.type()));
+		switch (kind) {
+			case QEventType.MouseButtonPress, QEventType.MouseButtonDblClick:
+				return self.press(backend, session, QMouseEvent(self.at(event)), kind == QEventType.MouseButtonDblClick);
+			case QEventType.MouseMove:
+				if (!self.hasPress) {
+					return false;
+				}
+				QMouseEvent moved = QMouseEvent(self.at(event));
+				Point at = self.placeOf(backend, moved);
+				session.dispatchEvent(UISyntheticEvent.PointerMove(at.x, at.y, timeOf(moved), heldKeysIn(moved.modifiers())));
+				return true;
+			case QEventType.MouseButtonRelease:
+				QMouseEvent released = QMouseEvent(self.at(event));
+				if (!self.hasPress || released.button() != QtMouseButton.LeftButton) {
+					return false;
+				}
+				self.hasPress = false;
+				Point there = self.placeOf(backend, released);
+				session.dispatchEvent(UISyntheticEvent.PointerUp(there.x, there.y, timeOf(released), heldKeysIn(released.modifiers())));
+				return true;
+			case QEventType.Wheel:
+				QWheelEvent turned = QWheelEvent(self.at(event));
+				return heldKeysIn(turned.modifiers()).ctrl && self.zoom(session, self.placeOf(backend, turned), Math.pow(QT_ZOOM_NOTCH, f64(turned.angleDelta().yp) / QT_WHEEL_NOTCH));
+			case QEventType.NativeGesture:
+				QNativeGestureEvent pinched = QNativeGestureEvent(self.at(event));
+				return pinched.gesture() == QtNativeGestureType.ZoomNativeGesture && self.zoom(session, self.placeOf(backend, pinched), 1.0 + pinched.amount());
+			case QEventType.KeyPress:
+				// A menu or a list that is open has the keys.
+				return QApplication.activePopupWidget(self.qt) == null && self.key(backend, session, QKeyEvent(self.at(event)));
+			case QEventType.WindowDeactivate, QEventType.FocusOut, QEventType.Hide:
+				self.cancel(session);
+				return false;
+			default:
+				return false;
+		}
+	}
+
+	private Point placeOf(QtBackend backend, QPointerEvent event) {
+		QEventPoint point = event.point(0);
+		QPointF at = point.position();
+		point.close();
+		return Point(at.xp, at.yp - backend.window.top);
+	}
+
+	private bool zoom(UISession session, Point at, f64 times) {
+		return times > 0.0 && session.dispatchEvent(UISyntheticEvent.Pinch(at.x, at.y, times));
+	}
+
+	private bool press(QtBackend backend, UISession session, QMouseEvent event, bool isSecond) {
+		Point at = self.placeOf(backend, event);
+		if (at.y < 0.0 || backend.isScrollBarAt(at)) {
+			return false;
+		}
+		HeldKeys held = heldKeysIn(event.modifiers());
+		session.host.held = held;
+		Handle<View> node = session.host.hitTest(at.x, at.y);
+		if (event.button() == QtMouseButton.RightButton) {
+			return backend.openMenuAt(node, at);
+		}
+		if (event.button() != QtMouseButton.LeftButton || self.hasPress) {
+			return self.hasPress;
+		}
+		if (backend.isControl(node)) {
+			if (isSecond) {
+				backend.takeDoubleClick(node);
+			}
+			return false;
+		}
+		self.hasPress = session.dispatchEvent(UISyntheticEvent.PointerDown(at.x, at.y, timeOf(event), held));
+		return self.hasPress;
+	}
+
+	/// The press goes nowhere, since the window has lost the pointer.
+	private void cancel(UISession session) {
+		if (self.hasPress) {
+			self.hasPress = false;
+			session.dispatchEvent(UISyntheticEvent.PointerCancel(Clock.monotonicNanos()));
+		}
+	}
+
+	/// Gives a key to the session, unless a person types it into a field or edits the field's text with it.
+	private bool key(QtBackend backend, UISession session, QKeyEvent event) {
+		i32 number = event.key();
+		KeyChord? pressed = qtChordOf(number, event.modifiers());
+		bool opensMenu = number == i32(QtKey.Key_Menu) || number == i32(QtKey.Key_F10) && heldKeysIn(event.modifiers()).shift;
+		if (opensMenu && backend.openMenuOf(session.host.focusedHandle)) {
+			return true;
+		}
+		if (pressed == null) {
+			return false;
+		}
+		string name = pressed.key;
+		if (!backend.isTyping) {
+			return session.pressKey(pressed);
+		}
+		bool isReturn = name == "return" || name == "enter";
+		bool isPlain = pressed.ctrl == pressed.alt && !pressed.meta;
+		bool isTyped = isPlain && !isReturn && name != "escape" && name != "tab";
+		bool isEdit = pressed.ctrl && !pressed.alt && !pressed.meta && (name == "x" || name == "c" || name == "v" || name == "a");
+		if (isTyped || isEdit) {
+			return false;
+		}
+		bool isTaken = session.pressKey(pressed);
+		if (isReturn) {
+			backend.selectField();
+		}
+		return isTaken || isReturn;
+	}
+}

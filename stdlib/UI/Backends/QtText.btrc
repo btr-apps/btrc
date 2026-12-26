@@ -1,0 +1,175 @@
+//! QtText: how large the texts and the controls of Qt are, and where a text breaks into lines. The labels break it in the same places,
+//! since the same function of Qt does it.
+
+import Library.Core.Collections.{Handle, HandleMap};
+import Library.Geometry.Rect;
+import Library.Interop.Qt.Qt;
+import Library.UI.Backends.QtLook;
+import Library.UI.ControlCatalog;
+import Library.UI.Layout.TextMeasurer;
+import Library.UI.Qt.{Classes, Raw};
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.ViewTree;
+import Library.UI.View.View;
+
+/// How wide a control is at least that a person drags or fills in. Qt leaves that to the app.
+const f64 QT_FIELD_WIDTH = 180.0;
+const f64 QT_BAR_WIDTH = 140.0;
+/// Higher than any text.
+const i64 MOST_HEIGHT = 1 << 24;
+/// What stands where a text goes on that has no more room.
+const string TEXT_END = "…";
+
+/// The text of a label, and how it was broken last.
+struct QtSetText {
+	const string text;
+	const QtTextFont font;
+	const f64 width = -1.0;
+	const i64 lines = 0;
+}
+
+class QtTextMeasurer implements ITextMeasurer {
+	private const QtFonts fonts;
+	private const HandleMap<View, QWidget> widgets = HandleMap<View, QWidget>();
+	private const HandleMap<View, QtSetText> texts = HandleMap<View, QtSetText>();
+
+	QtTextMeasurer(QtFonts fonts) {
+		self.fonts = fonts;
+	}
+
+	/// Measures `node` by its `widget`.
+	void add(Handle<View> node, QWidget widget) {
+		self.widgets[node] = widget;
+	}
+
+	@noThrow void forget(Handle<View> node) {
+		self.widgets.remove(node);
+		self.texts.remove(node);
+	}
+
+	/// The desktop has another font, so every text is another one.
+	void clear() {
+		self.texts.clear();
+	}
+
+	@ui public f64 textScale { get => self.fonts.textScale; }
+
+	@ui public Size sizeOfControl(ViewTree tree, Handle<View> control) {
+		QWidget? widget = self.widgets[control];
+		if (widget == null) {
+			return Size();
+		}
+		ControlKind kind = tree.kindOf(control);
+		QSize natural = widget.sizeHint();
+		Size size = Size(f64(natural.wd), f64(natural.ht));
+		switch (kind) {
+			case ControlKind.TextField, ControlKind.SearchField:
+				return Size(Math.max(QT_FIELD_WIDTH, size.width), size.height);
+			case ControlKind.Slider, ControlKind.ProgressIndicator, ControlKind.LevelIndicator:
+				return Size(Math.max(QT_BAR_WIDTH, size.width), size.height);
+			case ControlKind.SegmentedControl:
+				return self.sizeOfSegments(tree, control);
+			default:
+				return size;
+		}
+	}
+
+	/// Each segment is as wide as the widest one.
+	private Size sizeOfSegments(ViewTree tree, Handle<View> control) {
+		QtTextFont font = self.fonts.of(tree.fontOf(control));
+		f64 widest = 0.0;
+		i64 count = 0;
+		for option in tree.optionsOf(control) {
+			widest = Math.max(widest, self.widthOf(font, option));
+			count += 1;
+		}
+		return Size(f64(count) * (widest + 24.0), font.height + 14.0);
+	}
+
+	private f64 widthOf(QtTextFont font, string text) {
+		// The other metrics give the nearest whole point, which can be less than the text needs.
+		return Math.ceil(font.exact.horizontalAdvance(text, -1));
+	}
+
+	private QtSetText set(Handle<View> label, string text, TextFont font) {
+		QtSetText made = QtSetText(text, self.fonts.of(font));
+		self.texts[label] = made;
+		return made;
+	}
+
+	@ui public TextExtent measure(Handle<View> label, string text, TextFont font) {
+		QtSetText set = self.set(label, text, font);
+		if (!text.contains("\n")) {
+			return TextExtent(self.widthOf(set.font, text), 1, set.font.height, set.font.leading);
+		}
+		Vector<string> lines = text.split("\n");
+		f64 widest = 0.0;
+		for line in lines {
+			widest = Math.max(widest, self.widthOf(set.font, line));
+		}
+		return TextExtent(Math.ceil(widest), lines.length, set.font.height, set.font.leading);
+	}
+
+	/// Not said yet, so the views of a row are in its middle.
+	@ui public f64? baselineOf(ViewTree _tree, Handle<View> _control, f64 _height) {
+		return null;
+	}
+
+	@ui public i64 countLines(Handle<View> label, string text, TextFont font, f64 width) {
+		QtSetText known = self.texts[label] || self.set(label, text, font);
+		if (known.width == width) {
+			return known.lines;
+		}
+		i64 lines = self.linesIn(known.font, known.text, width);
+		self.texts[label] = QtSetText(known.text, known.font, width, lines);
+		return lines;
+	}
+
+	/// How many lines `text` has in a place that is `width` wide.
+	private i64 linesIn(QtTextFont font, string text, f64 width) {
+		QRect taken = font.metrics.boundingRect(qRectOf(0, 0, Math.max(1, i64(Math.floor(Math.min(width, f64(MOST_HEIGHT))))), MOST_HEIGHT), i32(QtTextFlag.TextWordWrap), text, 0);
+		f64 height = f64(taken.y2 - taken.y1 + 1);
+		return Math.max(1, i64(Math.round((height + font.leading) / (font.height + font.leading))));
+	}
+
+	/// What `label` shows of its text in a place of this size: all of it, or as much as there is room for, with an ellipsis at the end.
+	/// The second value says whether it has more than one line.
+	(string, bool) fitting(Handle<View> label, string text, TextFont asked, Size place, i64 most) {
+		if (place.width < 1.0) {
+			return (text, false);
+		}
+		i64 lines = self.countLines(label, text, asked, place.width);
+		QtTextFont font = self.fonts.of(asked);
+		i64 room = Math.max(1, i64(Math.floor((place.height + font.leading + 0.5) / (font.height + font.leading))));
+		i64 shown = most > 0 ? Math.min(most, room) : room;
+		if (lines <= shown) {
+			return (text, lines > 1);
+		}
+		if (shown == 1) {
+			return (font.metrics.elidedText(text.replace("\n", " "), QtTextElideMode.ElideRight, i32(place.width), 0), false);
+		}
+		// The longest beginning that fits, by halves.
+		i64 fits = 0;
+		i64 over = text.length;
+		while (over - fits > 1) {
+			i64 middle = (fits + over) / 2;
+			while (middle > fits && isInsideCharacter(text, middle)) {
+				middle -= 1;
+			}
+			if (middle == fits) {
+				break;
+			}
+			if (self.linesIn(font, f"{text.slice(0, middle)}{TEXT_END}", place.width) <= shown) {
+				fits = middle;
+			} else {
+				over = middle;
+			}
+		}
+		return (f"{text.slice(0, fits).trimEnd()}{TEXT_END}", true);
+	}
+}
+
+/// Whether a character of more than one byte goes on at `place`.
+bool isInsideCharacter(string text, i64 place) {
+	return place > 0 && place < text.length && (text.byteAt(place) & 0xC0) == 0x80;
+}

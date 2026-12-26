@@ -16,7 +16,7 @@ from unittest import mock
 import test_stdlib_gpu_xplat as gpu_apps
 from gpu_rule_scenes import RULES_SRC
 from manifests import here
-from test_stdlib_gpu_faults import library_with_headless_surfaces
+from test_stdlib_gpu_faults import copy_gpu, library_with_headless_surfaces
 
 OPEN_RESOURCES_SRC = """//! OpenResources: how many resources a device has open, for tests.
 
@@ -67,7 +67,7 @@ class OffscreenStage implements IStage {
 	GPUDevice dev;
 
 	OffscreenStage(GPUBackendKind kind) {
-		self.dev = createForBackend(kind);
+		self.dev = kind == GPUBackendKind.Software ? openSoftware() : createForBackend(kind);
 	}
 
 	public GPUDevice device() {
@@ -466,6 +466,83 @@ void drawUnasked(IStage stage) {
 	} finally { dev.close(); }
 }
 
+/// The width and height of the textures that `closeLarge` closes.
+const i32 LARGE = 1024;
+
+/// A use of a large texture. The second one has four samples per pixel.
+struct LargeUse {
+	string name;
+	Function<void(GPUCommandEncoder, GPUTexture, GPUTexture)> record;
+
+	LargeUse(string name, Function<void(GPUCommandEncoder, GPUTexture, GPUTexture)> record) {
+		self.name = name;
+		self.record = record;
+	}
+}
+
+GPUTexture largeTexture(GPUDevice dev) {
+	return dev.createTexture(LARGE, LARGE, GPUFormat.RGBA8Unorm, DRAWN | COPY_BOTH | TEXTURE_USAGE_SAMPLED, 3);
+}
+
+GPUTexture smoothTexture(GPUDevice dev) {
+	return dev.createTextureWithDesc(GPUTextureDesc(LARGE, LARGE, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET, sampleCount = 4));
+}
+
+void useLarge(GPUDevice dev, LargeUse use, GPUTexture large, GPUTexture smooth) {
+	GPUCommandEncoder enc = dev.createCommandEncoder();
+	use.record(enc, large, smooth);
+	dev.queue.submit(enc.finish());
+}
+
+/// What the program holds after the next frame.
+string heldAfterFrame(Rig rig) {
+	// Metal keeps the command buffer that has finished until the next one, so there are two.
+	for (i32 i = 0; i < 2; i += 1) {
+		GPUCommandEncoder enc = rig.dev.createCommandEncoder();
+		enc.copyBufferToBuffer(rig.words.id, 0, rig.pixels.id, 0, 64);
+		rig.dev.queue.submit(enc.finish());
+		rig.dev.queue.waitIdle();
+	}
+	return held(rig);
+}
+
+/// Closes large textures right after each kind of use, and prints whether the driver has them all back after the next frame. The same use
+/// with textures that stay open comes first, so that a backend's records hold no closed one when the counting begins, and no later use comes
+/// in between that could push the closed ones out.
+void closeLarge(Rig rig) {
+	GPUDevice dev = rig.dev;
+	TextureRegion small = TextureRegion(rig.mips.id, 0, 0, N, N);
+	Vector<LargeUse> uses = [
+		LargeUse("a pass", (enc, large, smooth) => { enc.beginRenderPass(ColorAttachmentDesc(large.id)); enc.endRenderPass(); }),
+		LargeUse("a draw", (enc, large, smooth) => { enc.beginRenderPass(ColorAttachmentDesc(large.id)); drawColumns(enc, rig); }),
+		LargeUse("a resolve", (enc, large, smooth) => { enc.beginRenderPassWithDesc(RenderPassDesc([ColorAttachmentDesc(smooth.id, resolveTargetId = large.id)])); enc.endRenderPass(); }),
+		LargeUse("a copy from a buffer", (enc, large, smooth) => enc.copyBufferToTexture(BufferRows(rig.words.id, 0, 256), TextureRegion(large.id, 0, 0, N, N))),
+		LargeUse("a copy to a buffer", (enc, large, smooth) => enc.copyTextureToBuffer(TextureRegion(large.id, 0, 0, N, N), BufferRows(rig.pixels.id, 0, 256))),
+		LargeUse("a copy from a texture", (enc, large, smooth) => enc.copyTextureToTexture(small, TextureRegion(large.id, 0, 0, N, N))),
+		LargeUse("a copy to a texture", (enc, large, smooth) => enc.copyTextureToTexture(TextureRegion(large.id, 0, 0, N, N), small)),
+		LargeUse("mipmaps", (enc, large, smooth) => enc.generateMipmaps(large.id))
+	];
+	driver(FAIL_ONE, 0);
+	GPUTexture open = largeTexture(dev); try {
+	GPUTexture openSmooth = smoothTexture(dev); try {
+		// In the first round the backend makes what it keeps for later.
+		for (i32 round = 0; round < 2; round += 1) {
+			for use in uses {
+				useLarge(dev, use, open, openSmooth);
+				string before = heldAfterFrame(rig);
+				GPUTexture large = largeTexture(dev); try {
+				GPUTexture smooth = smoothTexture(dev); try {
+					useLarge(dev, use, large, smooth);
+				} finally { smooth.close(); } } finally { large.close(); }
+				string after = heldAfterFrame(rig);
+				if (round > 0) {
+					Console.print(after == before ? f"closed after {use.name}: ok" : f"closed after {use.name}: {after}, not {before}");
+				}
+			}
+		}
+	} finally { openSmooth.close(); } } finally { open.close(); }
+}
+
 /// Prints how many native objects are left at the end.
 void countLeft() {
 	Console.print(f"left\\t{driver(LIVE, 0)}");
@@ -620,6 +697,13 @@ def runs_of(output: str, functions: list[str]) -> list[Run]:
     return found
 
 
+def closed_late(output: str) -> list[str]:
+    """What the program said about textures that the driver doesn't have back after the next frame."""
+    said = [line for line in output.splitlines() if line.startswith("closed after ")]
+    assert said
+    return [line for line in said if not line.endswith(": ok")]
+
+
 def not_told_of_the_loss(runs: list[Run]) -> list[Run]:
     """The runs whose device went away and whose errors aren't GPUDeviceLostError. A device that isn't open yet has none."""
     lost = [run for run in runs if run.kind == KINDS[7]]
@@ -631,7 +715,8 @@ def not_told_of_the_loss(runs: list[Run]) -> list[Run]:
 def kernels_source(rules_main: str) -> str:
     """The function `kernels`, which gives the same shaders as `rules_main` uses."""
     shaders, _, rest = rules_main.partition("void main()")
-    kernels = re.search(r"Kernels k = (Kernels\(.*?\n\t*\));", rest, re.DOTALL)[1]
+    found = re.search(r"Kernels k = (Kernels\(.*?\n\t*\));", rest, re.DOTALL)
+    kernels = found[1] if found else "softwareKernels()"
     return f"{shaders}\nKernels kernels() {{\n\treturn {kernels};\n}}\n"
 
 
@@ -639,12 +724,12 @@ def failing_source(rules_main: str, stage: str, kinds: str, stage_src: str = "")
     """The program that gets its shaders like `rules_main`, and its devices from the expression `stage`, whose class can
     be in `stage_src`."""
     imports = "import Library.Core.Time.Clock;\nimport Library.GPU.NativeDevice;\nimport Library.GPU.OpenResources;\nimport Library.GPU.Queue;\n"
-    main = f"\nvoid main() {{\n\tdrawUnasked({stage});\n\tfailEverything(() => {stage}, () => kernels(), [{kinds}]);\n\tcountLeft();\n}}\n"
+    main = f"\nvoid main() {{\n\tdrawUnasked({stage});\n\twithRig(() => {stage}, () => kernels(), (rig) => closeLarge(rig));\n\tfailEverything(() => {stage}, () => kernels(), [{kinds}]);\n\tcountLeft();\n}}\n"
     return imports + RULES_SRC + FAILING_SRC + stage_src + kernels_source(rules_main) + main
 
 
-def library_for_tests(tmp: Path):
+def library_for_tests(tmp: Path, headless: bool = True):
     """Makes the programs of this block use a copy of `Library.GPU` that also tells how many resources are open."""
-    gpu = library_with_headless_surfaces(tmp)
+    gpu = library_with_headless_surfaces(tmp) if headless else copy_gpu(tmp)
     (gpu / "OpenResources.btrc").write_text(OPEN_RESOURCES_SRC)
     return mock.patch.object(gpu_apps, "STDLIB_GPU", gpu)

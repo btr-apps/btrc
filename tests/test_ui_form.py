@@ -169,7 +169,7 @@ void main() {
 		session.dispatchEvent(UISyntheticEvent.Scroll(scroll, 0.0, 1000.0));
 		session.sync();
 		// The button in the third row of the list is below its edge.
-		Handle<View> row = session.tree.firstChildOf(session.tree.nextSiblingOf(session.tree.nextSiblingOf(session.tree.firstChildOf(list.handle))));
+		Handle<View> row = session.tree.nextSiblingOf(session.tree.nextSiblingOf(session.tree.firstChildOf(list.handle)));
 		Console.print(session.host.setFocus(row));
 		Console.print(f"row: {seen(session, scroll, list.handle)}");
 	} finally {
@@ -378,6 +378,7 @@ void main() {
 ENDS = """import Library.Commands.{Command, Commands, Field, Parameter};
 import Library.Testing.UI.ValueEnds;
 import Library.UI.Inspection;
+import Library.UI.Theme;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.{Session, TextParts};
 import Library.UI.View.{UI, View};
@@ -403,18 +404,28 @@ void main() {
 			session.sync();
 			Console.print(f"{width}: name {alignOf(session, name)}, city {alignOf(session, city)}, without a form {alignOf(session, loose)}");
 		}
-		f64 least = Math.inf();
-		f64 most = 0.0;
-		Vector<string> labels = [];
-		for end in valueEndsOf(session) {
-			labels.push(end.label);
-			if (end.label != "City") {
-				least = Math.min(least, end.room);
-				most = Math.max(most, end.room);
-			}
-		}
-		Console.print(f"{string.join(labels, ", ")}: {most - least < 2.0 ? "one edge" : f"from {least} to {most}"}");
+		Console.print(edgeOf(session));
+		// The first and the last row have a round corner of the card in their last columns then.
+		session.followTheme(() => Theme().corner(Corner.Medium, 16.0));
+		session.dispatchEvent(UISyntheticEvent.SetScale(2.0));
+		session.sync();
+		Console.print(f"round: {edgeOf(session)}");
 	} finally { session.close(); }
+}
+
+/// Whether the values of all rows end at one edge, apart from the one with a side of its own.
+string edgeOf(UISession session) {
+	f64 least = Math.inf();
+	f64 most = 0.0;
+	Vector<string> labels = [];
+	for end in valueEndsOf(session) {
+		labels.push(end.label);
+		if (end.label != "City") {
+			least = Math.min(least, end.room);
+			most = Math.max(most, end.room);
+		}
+	}
+	return f"{string.join(labels, ", ")}: {least > 4.0 && most - least < 2.0 ? "one edge" : f"from {least} to {most}"}";
 }
 """
 
@@ -519,7 +530,8 @@ class Form(test_stdlib_ui.UiProgram):
         picture, so it's what a person sees."""
         self.assertEqual(self._run_ui_prog(ENDS), [
             "480: name end, city start, without a form the system's", "130: name start, city start, without a form the system's",
-            "480: name end, city start, without a form the system's", "Output Device, Name, Start Muted, City: one edge"])
+            "480: name end, city start, without a form the system's", "Output Device, Name, Start Muted, City: one edge",
+            "round: Output Device, Name, Start Muted, City: one edge"])
 
     @live_macos
     def test_a_form_looks_as_in_the_settings_of_macos(self):
