@@ -18,8 +18,8 @@ from unittest import mock
 
 import real_headers
 from gpu_expected import needs_gpu, no_gpu
-from gpu_failing_driver import NO_BYTES_C, Changed, changed_files, failing_source, library_for_tests, rebuild, run_tool, runs_of
-from test_stdlib_gpu_faults import find_lavapipe, vulkan_headers
+from gpu_failing_driver import NO_BYTES_C, Changed, changed_files, failing_source, library_for_tests, not_told_of_the_loss, rebuild, run_tool, runs_of
+from test_stdlib_gpu_faults import find_lavapipe, vulkan_headers, vulkan_layer
 from test_stdlib_gpu_rules import D3D12_MAIN, VULKAN_MAIN, compile_hlsl, find_glslang
 from test_stdlib_gpu_vk_d3d12 import HLSL_CONVENTION, HLSL_TOML, find_wine, run_windows_program
 from test_stdlib_gpu_xplat import LANGUAGE, build, find_vulkan_loader, make_gpu_app
@@ -113,7 +113,9 @@ class VulkanFailureTests(unittest.TestCase):
                 raise AssertionError("\n".join(map(str, built.diagnostics)))
             own = Changed("FailingVulkan.Main", {"driver": "return gpu_test_driver(what, number);"})
             cc = [build.executable_on_path("cc") or "cc", "-D_GNU_SOURCE", "-isystem", str(include)]
-            program = rebuild(app, NO_BYTES_C, [vulkan_changes(), own], cc, ["-lm", "-lpthread"])
+            # lavapipe's memory can all be reached by the CPU. Without this, no buffer would lie apart, as large ones do on a card.
+            apart = Changed("Library.GPU.VulkanMemory", {"VkMemoryTypes__reachesAll": "return false;"})
+            program = rebuild(app, NO_BYTES_C, [vulkan_changes(), own, apart], cc, ["-lm", "-lpthread"])
             env = {**os.environ, "RULES_SPIRV": str(tmp), "VK_DRIVER_FILES": driver, "LD_LIBRARY_PATH": str(loader), **vulkan_layer(tmp)}
             cls.output, _ = run_tool([str(program)], timeout=600, env=env)
             log = tmp / "layer.txt"
@@ -128,6 +130,9 @@ class VulkanFailureTests(unittest.TestCase):
     def test_the_next_frames_are_right_and_nothing_leaks(self):
         self.assertEqual([run for run in self.runs if run.wrong], [])
 
+    def test_a_lost_device_is_one_error(self):
+        self.assertEqual(not_told_of_the_loss(self.runs), [])
+
     def test_a_frame_is_free_when_the_device_is_done(self):
         self.assertIn("unasked: ok\n", self.output)
 
@@ -136,16 +141,6 @@ class VulkanFailureTests(unittest.TestCase):
 
     def test_the_validation_layer_says_nothing(self):
         self.assertEqual(self.said, "")
-
-
-def vulkan_layer(tmp: Path) -> dict[str, str]:
-    """The settings for Khronos' validation layer, which writes to `layer.txt`, if this computer has it."""
-    layers = Path("/run/opengl-driver/share/vulkan/explicit_layer.d")
-    if not (layers / "VkLayer_khronos_validation.json").exists():
-        return {}
-    settings = tmp / "vk_layer_settings.txt"
-    settings.write_text(f"khronos_validation.debug_action = VK_DBG_LAYER_ACTION_LOG_MSG\nkhronos_validation.log_filename = {tmp / 'layer.txt'}\nkhronos_validation.report_flags = error\n")
-    return {"VK_LAYER_PATH": str(layers), "VK_INSTANCE_LAYERS": "VK_LAYER_KHRONOS_validation", "VK_LAYER_SETTINGS_PATH": str(settings)}
 
 
 # Direct3D 12, whose functions are the methods of its objects. Closing a command list fails after it has closed.
@@ -199,7 +194,6 @@ class D3d12FailureTests(unittest.TestCase):
             own = Changed("FailingD3d12.Main", {"driver": "return gpu_test_driver(what, number);"})
             source = failing_source(D3D12_MAIN, "OffscreenStage(GPUBackendKind.D3D12)",
                                     "driver(WANTS_LOSE, 0) == 0 ? FAIL_ONE : LOSE")
-            source = source.replace("\tenc.generateMipmaps(rig.mips.id);\n", "")
             with library_for_tests(tmp):
                 app = make_gpu_app(tmp, "FailingD3d12", "import FailingD3d12.RawHlsl;\n" + source)
             tables(app, HLSL_TOML.replace("LiveD3d12", "FailingD3d12"))
@@ -229,6 +223,9 @@ class D3d12FailureTests(unittest.TestCase):
 
     def test_the_next_frames_are_right_and_nothing_leaks(self):
         self.assertEqual([run for run in self.runs if run.wrong], [])
+
+    def test_a_lost_device_is_one_error(self):
+        self.assertEqual(not_told_of_the_loss(self.runs), [])
 
     def test_a_frame_is_free_when_the_device_is_done(self):
         self.assertEqual([output.splitlines()[0] for output in self.outputs], ["unasked: ok"] * 2)

@@ -175,6 +175,15 @@ Declaration externObjcRuntime();
 @extern @irreducible("@externComRuntime;")
 Declaration externComRuntime();
 
+/// The system's own object for a text of `count` bytes, which it copies: an `NSString`, that is a `CFString`. What is no UTF-8
+/// becomes U+FFFD there.
+@extern @irreducible("@externTextObject(bytes, count)")
+Address<u8> externTextObject(Address<u8> bytes, i64 count);
+
+/// Lets go of what `externTextObject` made.
+@extern @irreducible("@externTextObjectEnd(object);")
+Statement externTextObjectEnd(Address<u8> object);
+
 /// Registers an Objective-C selector (`sel_registerName`) as an opaque address.
 @extern @irreducible("@externObjcSel(name)")
 Address<u8> externObjcSel(String name);
@@ -851,6 +860,11 @@ surface handle;
 	callback_ctxOptRtPrep = "\tif ({name} != null) {{\n\t\t{name}_raw = {name}.slotRawRt();\n\t}}",
 	in_arrayPrep = "\tif ({name}.length != {count}) {{\n\t\tthrow PlatformError(\"{op}\", -1);\n\t}}",
 	inout_scalarDecl = "\t{elem} {name}_out = {name};",
+	object_textDecl = "\tAddress<u8> {name}_object = @externNull<u8>();",
+	object_textPrep = "\t{name}_object = @externTextObject(@externRangeStart({name}.viewBytes()), {name}.length);",
+	object_textOptPrep = "\tif ({name} != null) {{\n\t\t{name}_object = @externTextObject(@externRangeStart({name}.viewBytes()), {name}.length);\n\t}}",
+	object_textArg = "{name}_object",
+	object_textFree = "\t\t@externTextObjectEnd({name}_object);",
 	textJvmDecl = "\tAddress<u8> {name}_jref = @externNull<u8>();",
 	textJvmPrep = "\tif ({name}.length > 2147483647) {{\n\t\tthrow PlatformError(\"{op}\", -1);\n\t}}\n\t{name}_jref = @externJniStrNew(@externRangeStart({name}.viewBytes()), {name}.length);",
 	textOptJvmPrep = "\tif ({name} != null) {{\n\t\tif ({name}.length > 2147483647) {{\n\t\t\tthrow PlatformError(\"{op}\", -1);\n\t\t}}\n\t\t{name}_jref = @externJniStrNew(@externRangeStart({name}.viewBytes()), {name}.length);\n\t}}",
@@ -979,7 +993,10 @@ surface cbEnd;
 	valueZero = "{type}()",
 	structMap = "@externStruct(\"{c_type}\", {name}) {{\n{fields}\n}}",
 	structMapField = "\t@recField(\"{c_field}\", {owner}, {field})",
-	harrClass = "public class {name} {{\n\tprivate Address<u8> raw;\n\tprivate i64 count;\n\tprivate Vector<{handle}?> pins;\n\n\tpublic {name}(i64 count) {{\n\t\tif (count < 0) {{\n\t\t\tthrow PlatformError(\"{name}\", -1);\n\t\t}}\n\t\tVector<{handle}?> ps = Vector<{handle}?>();\n\t\tfor (i64 i = 0; i < count; i += 1) {{\n\t\t\tps.push(null);\n\t\t}}\n\t\tself.raw = @externRecordArrayAlloc(\"{c_type}\", count);\n\t\tself.count = count;\n\t\tself.pins = ps;\n\t}}\n\n\t~{name}() {{\n\t\tif (!@externIsNull(self.raw)) {{\n\t\t\t@externRecordFree(self.raw);\n\t\t}}\n\t}}\n\n\t@realtime @noThrow public i64 length {{ get => self.count; }}\n\n\tpublic {handle}? at(i64 index) {{\n\t\tif (index < 0 || index >= self.count) {{\n\t\t\tthrow PlatformError(\"{name}\", -1);\n\t\t}}\n{at_body}\t}}\n\n\tpublic void set(i64 index, {handle}? value) {{\n\t\tif (index < 0 || index >= self.count) {{\n\t\t\tthrow PlatformError(\"{name}\", -1);\n\t\t}}\n\t\t{raw_type} v = {zero};\n\t\tif (value != null) {{\n\t\t\tv = value.rawHandle();\n\t\t}}\n\t\tself.pins[index] = value;\n\t\t@externHandleArraySet(\"{c_type}\", self.raw, index, v);\n\t}}\n\n\t@realtime @noThrow public u64 rawAddress() {{\n\t\treturn @externPtrAddress(self.raw);\n\t}}\n\n\t@ui Address<u8> rawHandle() {{\n\t\treturn self.raw;\n\t}}\n\n\t@realtime @noThrow Address<u8> rawHandleRt() {{\n\t\treturn self.raw;\n\t}}\n}}",
+	harrClass = "public class {name} {{\n\tprivate Address<u8> raw;\n\tprivate i64 count;\n\tprivate Vector<{handle}?> pins;\n\n\tpublic {name}(i64 count) {{\n\t\tif (count < 0) {{\n\t\t\tthrow PlatformError(\"{name}\", -1);\n\t\t}}\n\t\tVector<{handle}?> ps = Vector<{handle}?>();\n\t\tfor (i64 i = 0; i < count; i += 1) {{\n\t\t\tps.push(null);\n\t\t}}\n\t\tself.raw = @externRecordArrayAlloc(\"{c_type}\", count);\n\t\tself.count = count;\n\t\tself.pins = ps;\n\t}}\n\n\t~{name}() {{\n\t\tif (!@externIsNull(self.raw)) {{\n\t\t\t@externRecordFree(self.raw);\n\t\t}}\n\t}}\n\n\t@realtime @noThrow public i64 length {{ get => self.count; }}\n\n\tpublic {handle}? at(i64 index) {{\n\t\tif (index < 0 || index >= self.count) {{\n\t\t\tthrow PlatformError(\"{name}\", -1);\n\t\t}}\n{harrNumberAt}{at_body}\t}}\n\n\tpublic void set(i64 index, {handle}? value) {{\n\t\tif (index < 0 || index >= self.count) {{\n\t\t\tthrow PlatformError(\"{name}\", -1);\n\t\t}}\n\t\t{raw_type} v = {zero};\n\t\tif (value != null) {{\n\t\t\tv = value.rawHandle();\n\t\t}}\n{harrNumberSet}\t\tself.pins[index] = value;\n\t\t@externHandleArraySet(\"{c_type}\", self.raw, index, v);\n\t}}\n{harrNumber}\n\t@realtime @noThrow public u64 rawAddress() {{\n\t\treturn @externPtrAddress(self.raw);\n\t}}\n\n\t@ui Address<u8> rawHandle() {{\n\t\treturn self.raw;\n\t}}\n\n\t@realtime @noThrow Address<u8> rawHandleRt() {{\n\t\treturn self.raw;\n\t}}\n}}",
 	harrAtRaw = "\t\t{raw_type} v = @externHandleArrayGet(\"{c_type}\", {raw_type}, self.raw, index);\n\t\tif ({null_cond}) {{\n\t\t\treturn null;\n\t\t}}\n{retain}\t\treturn {handle}(v);\n",
-	harrAtPin = "\t\treturn self.pins[index];\n")
+	harrAtPin = "\t\treturn self.pins[index];\n",
+	harrNumber = "\n\tprivate Vector<i64> numbers = Vector<i64>();\n\n\t/// For C functions that take a number in place of a `void *`, such as the value of an option. `at` gives null for it.\n\tpublic void setNumber(i64 index, u64 value) {{\n\t\tself.set(index, null);\n\t\tself.numbers.push(index);\n\t\t@externHandleArraySet(\"{c_type}\", self.raw, index, value);\n\t}}\n",
+	harrNumberAt = "\t\tif (self.numbers.contains(index)) {{\n\t\t\treturn null;\n\t\t}}\n",
+	harrNumberSet = "\t\ti64 number = self.numbers.indexOf(index);\n\t\tif (number >= 0) {{\n\t\t\tself.numbers.removeAt(number);\n\t\t}}\n")
 surface cb;

@@ -275,8 +275,11 @@ def read(cls, symbols: list[str]) -> tuple[list[dict], list[str]]:
             given = {each.name: given.get(each.name, given.get(f"arg{at}", "")) for at, each in enumerate(fn.params)}
             functions.append((fn, {**given, **cls.facts.of_params(fn, given, cls)}))
     for fn in filter(None, (function_named(each.get("sig-type", ""), cls.unit) for each in cls.callbacks)):
-        for each in fn.params:
-            found.lend(each.type)
+        for each in (fn.result, *(each.type for each in fn.params)):  # a structure comes by its address or by its value
+            if found._leaf(each).pointers:
+                found.lend(each)
+            else:
+                found.reach(each)
     for fn, said in functions:
         found.lent_by(fn, said)
     for fn, said in functions:

@@ -289,7 +289,8 @@ def run_bind_job(job: dict) -> bytes:
             extra_blocks += bind_checks.emit_checks(surf, aug_conv, classified, unit, more)
         made = {"diagnostics": [], "link_flags": classified.link_flags, "classes": classes,
                 "source": bind_emit.emit_module(surf, aug_conv, classified, unit, extra_blocks)}
-    except (BindingError, reader.LanguageError, OSError, ValueError, IndexError, KeyError) as err:
+    # An OSError isn't among them: the store would give it back after the disk is all right again.
+    except (BindingError, reader.LanguageError, ValueError, IndexError, KeyError) as err:
         name = f"{job['module']}: " if isinstance(err, BindingError) else ""
         note = sdk_note(job["target"], job["other"]) if conv and conv.foreign else ""
         made = {"diagnostics": stated([f"{name}{err}{note}"])}

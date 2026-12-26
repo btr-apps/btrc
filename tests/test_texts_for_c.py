@@ -1,7 +1,10 @@
 """How a text goes to C: where it is, if C only reads it."""
 
+import subprocess
+import sys
 import unittest
 
+from btrc import build
 from test_interop_safety import Interop
 
 TEXTS = (
@@ -77,6 +80,39 @@ void main() {
 }
 """
 
+APPLE = (
+    '[package]\nname = "App"\nstdlib = ["Library.Core"]\n\n[[native.bindings]]\nmodule = "App.RawTexts"\nos = ["macos"]\n'
+    'sdk-header = ["Foundation/Foundation.h"]\nsymbols = ["NSMutableString.stringWithCapacity:", "NSMutableString.setString:",\n'
+    '\t"NSString.length", "NSString.characterAtIndex:", "CFStringGetLength", "CFStringCompare"]\n'
+    '[native.bindings.resources]\nNSMutableString = { types = ["NSMutableString", "NSString"] }\n'
+    '[native.bindings.overrides]\n"NSMutableString.setString:" = { parameters = { aString = "text" } }\n'
+    'CFStringGetLength = { parameters = { theString = "text" } }\n'
+    'CFStringCompare = { parameters = { theString1 = "text", theString2 = "nullable_text" } }\n')
+PROGRAM_APPLE = """import App.RawTexts;
+import Library.Core.Memory.Runtime;
+
+void main() {
+	NSMutableString? made = NSMutableString_stringWithCapacity(64);
+	if (made == null) {
+		return;
+	}
+	string row = "Größe\\n Song \\u{1F3B5}".split("\\n")[1];
+	i64 sum = 0;
+	i64 before = Runtime.allocationCount();
+	for (i32 at = 0; at < 1000; at += 1) {
+		NSMutableString_setString(made, row);
+		sum += i64(NSString_length(made)) + CFStringGetLength("Größe");
+	}
+	i64 objects = Runtime.allocationCount() - before;
+	Console.print(f"{sum}, {objects} objects, {NSString_characterAtIndex(made, 6)} {NSString_characterAtIndex(made, 7)}");
+	string broken = "Größe".slice(0, 3);
+	NSMutableString_setString(made, broken);
+	Console.print(f"{broken.length} bytes, {NSString_length(made)} units, the last is {NSString_characterAtIndex(made, 2)}");
+	Console.print(f"{CFStringGetLength("a\\0b")} {CFStringGetLength("")} {CFStringGetLength("ab".repeat(5000))}");
+	Console.print(f"{CFStringCompare("b", "a", 0)} {CFStringCompare("a", "a", 0)}");
+}
+"""
+
 
 class TextsForC(Interop):
     def test_a_text_goes_to_c_where_it_is(self):
@@ -89,6 +125,19 @@ class TextsForC(Interop):
 
     def test_a_short_text_for_windows_becomes_utf_16_on_the_stack(self):
         self.prints(["21000, 0 objects", "10000 98 0 -1 55356 57269", "255 256", "a NUL is refused"], BOUND_WIDE, WIDE, PROGRAM_WIDE)
+
+    @unittest.skipUnless(sys.platform == "darwin", "needs macOS")
+    def test_a_text_for_objective_c_is_an_object_of_the_system_and_none_of_btrc(self):
+        """What is no UTF-8 shows as U+FFFD, and a NUL stays in the text."""
+        package = self.folder / "App"
+        package.mkdir()
+        (package / "btrc.toml").write_text(APPLE)
+        (package / "Program.btrc").write_text(PROGRAM_APPLE)
+        made = build.build(package, self.folder / "store")
+        self.assertEqual([], made.diagnostics)
+        ran = subprocess.run([made.executable], capture_output=True, text=True, timeout=60)
+        self.assertEqual((0, ["13000, 0 objects, 55356 57269", "3 bytes, 3 units, the last is 65533", "3 0 10000", "1 0"]),
+                         (ran.returncode, ran.stdout.splitlines()), ran.stderr)
 
 
 if __name__ == "__main__":

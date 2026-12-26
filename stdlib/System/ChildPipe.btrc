@@ -10,20 +10,28 @@ const i32 PIPE_IN_USE = 1;
 /// Is added to either of the two. A pipe that is closed while a call uses it goes away when that call is done.
 const i32 PIPE_CLOSED = 2;
 
-/// The input or the output of a child that `Process.spawn` started with `pipes = true`. The input can only be written and the output
-/// only be read: the other throws `ErrorKind.Unsupported`.
+/// Where a child with pipes writes its errors: to the same place as this program, to a pipe of their own, or to the pipe of its output, in
+/// the order in which it writes both.
+public enum ChildErrors { Shared, Piped, WithOutput }
+
+/// The input, the output or the errors of a child that `Process.spawn` started with `pipes = true`. The input can only be written and the
+/// other two only be read: anything else throws `ErrorKind.Unsupported`.
 ///
-/// One thread can read the output while another one writes the input. Each of the two takes one call at a time, and throws a
-/// `StateError` for a second one, or when it's closed.
+/// Threads can use the pipes of a child at the same time. Each pipe takes one call at a time, and throws a `StateError` for a second one,
+/// or when it's closed.
 public class ChildPipe implements IByteStream {
 	private const PlatformChildPipe pipe;
 	private const bool isInput;
 	private const Atomic<i32> state = Atomic<i32>(PIPE_FREE);
 
-	/// `pipe` is one whose other end the child has already: from here on only the calls below use it.
-	@noThrow ChildPipe(@closes PlatformChildPipe pipe, bool isInput) {
-		self.pipe = pipe;
+	ChildPipe(bool isInput) {
+		self.pipe = PlatformChildPipe(isInput);
 		self.isInput = isInput;
+	}
+
+	/// The pipe with both ends, for the start of the child. Once the child has the other end, only the calls below use it.
+	@noThrow PlatformChildPipe forStart() {
+		return self.pipe;
 	}
 
 	~ChildPipe() {
@@ -32,7 +40,7 @@ public class ChildPipe implements IByteStream {
 
 	@send private void begin(string operation, bool writes) {
 		if (writes != self.isInput) {
-			throw PlatformError(operation, kind = ErrorKind.Unsupported, detail = writes ? "the output of a child can only be read" : "the input of a child can only be written");
+			throw PlatformError(operation, kind = ErrorKind.Unsupported, detail = writes ? "what a child writes can only be read" : "the input of a child can only be written");
 		}
 		if (!self.state.trySet(PIPE_FREE, PIPE_IN_USE)) {
 			throw StateError(self.isClosed ? "this pipe of a child is closed" : "another thread is using this pipe of a child");
@@ -45,8 +53,8 @@ public class ChildPipe implements IByteStream {
 		}
 	}
 
-	/// Reads up to `buffer.length` bytes of the output, and waits until there is one. Returns how many, or 0 at the end: when the
-	/// child has closed its output or ended, and so has every process that it gave its output to.
+	/// Reads up to `buffer.length` bytes of what the child writes, and waits until there is one. Returns how many, or 0 at the end: when
+	/// the child has closed its end or ended, and so has every process that it gave this end to.
 	@send public i64 read(MemoryRange<u8> buffer) {
 		self.begin("ChildPipe.read", writes = false);
 		try {
