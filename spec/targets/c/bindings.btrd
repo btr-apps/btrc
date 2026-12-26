@@ -193,7 +193,7 @@ irreducible externFn;
 irreducible externFn;
 
 @emit("", types = "{text}")
-@include("stdbool.h", "stddef.h", "stdint.h")
+@include("stdbool.h", "stddef.h", "stdint.h", "time.h")
 irreducible externDeclaration;
 
 @emit("btrc__open_library__",
