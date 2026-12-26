@@ -24,8 +24,9 @@ from .build import packed, stamp_of
 from .store import Store, digest, saved, write
 
 OUTPUT, OBJECT = "{btrc output}", "{btrc object}"  # where a command takes its output file and its objects
-ONE = ["-c", "-o", "0.o"]  # how `cc` compiles the only file
-NAMED = b'#line 1 "0.c"\n'  # in front of each file: a debugger's data has its name, and no object depends on its place
+UNIT = "btrc__c_file__"  # what a C file is called while it is compiled, so that no object depends on its place
+NAMED = f'#line 1 "{UNIT}.c"\n'.encode()  # in front of each file: a debugger's data has its name
+ONE = ["-c", "-o", f"{UNIT}.o"]  # how `cc` compiles the only file
 SECONDS = 600  # how long a program may take: zig compiles the whole C library of a system when it first needs it
 ENDED = {-9: 9, -15: 15, 128 + 9: 9, 128 + 15: 15}  # what a program returns that somebody ended, or a script around it
 # A folder for what a tool writes. If a program that the tool left behind still writes there, the folder stays, and the
@@ -96,10 +97,10 @@ def probe(job: dict) -> bytes:
         stand_in, out_bin = first / "stand-in.o", first / f"out{sfx}"
         prog1, prog2 = first / f"program{sfx}", second / f"program{sfx}"
         stand_in.write_bytes(b"")  # the driver only checks that its inputs exist
-        Path(first, "0.c").write_bytes(NAMED + program.encode())
-        through_cc = fill([*cc, *flags, *ONE], first / "0.o")
-        compiled = Background(lambda: run([*through_cc, "0.c"], first / "0.o", said))
-        compiler = Background(lambda: driver([*through_cc, "0.c"], first))
+        Path(first, f"{UNIT}.c").write_bytes(NAMED + program.encode())
+        through_cc, made = fill([*cc, *flags, *ONE], first / UNIT), first / f"{UNIT}.o"
+        compiled = Background(lambda: run([*through_cc, f"{UNIT}.c"], made, said))
+        compiler = Background(lambda: driver([*through_cc, f"{UNIT}.c"], first))
         linker = Background(lambda: driver([*cc, str(stand_in), *link_flags, "-o", str(out_bin)], first))
         unwrapped = Background(lambda: unwrap(linker.result(), first))  # the program behind a wrapper is faster
         if (wrapped := compiled.result()) is None:
@@ -107,7 +108,7 @@ def probe(job: dict) -> bytes:
         linked = Background(lambda: run([*cc, str(wrapped), *link_flags, "-o", str(prog1)], prog1, said))
         # Tries run in another directory, so a command that depends on where it runs is caught. This one names no
         # output: then it takes several files, and each object is named after its source.
-        if (command := compiler.result()) and command[-1:] == ["0.c"] and "-o" in command:
+        if (command := compiler.result()) and command[-1:] == [f"{UNIT}.c"] and "-o" in command:
             del command[-1], command[(at := command.index("-o")):at + 2]
             command = [argument.replace(os.path.realpath(first), DIRECTORY) for argument in command]
             with suppress(OSError, Rejected):
@@ -116,7 +117,8 @@ def probe(job: dict) -> bytes:
                     tried = [*compile_c([job] * 2), early.compile(job)]
                 finally:
                     early.end()
-                found["compile"] = command if tried == [wrapped.read_bytes()] * 3 else None
+                made = named(wrapped.read_bytes(), program.encode())
+                found["compile"] = command if tried == [made] * 3 else None
         if linked.result() is None:
             return json.dumps({**found, "why": first_error(said)}).encode()
         found["ok"] = True
@@ -179,9 +181,9 @@ class Early:
 
     def compile(self, job: dict) -> bytes:
         with suppress(OSError, ValueError, subprocess.TimeoutExpired):  # it can have ended by itself
-            self.process.communicate(NAMED + c_of(job), timeout=SECONDS)
+            self.process.communicate(NAMED + (source := c_of(job)), timeout=SECONDS)
             if self.process.returncode == 0:
-                return self.object.read_bytes()
+                return named(self.object.read_bytes(), source)
         return compile_c([job])[0]  # which says what's wrong
 
     def end(self) -> None:
@@ -193,24 +195,30 @@ def c_of(job: dict) -> bytes:
     return Path(*job["digests"]).read_bytes() if job["text"] is None else job["text"].encode()
 
 
+def named(made: bytes, source: bytes) -> bytes:
+    """An object in which its C file has a name of its own, from what is in it. Apple's linker takes files of one name
+    for one file, and then a debugger finds only the first of them."""
+    return made.replace(UNIT.encode(), digest(source)[:len(UNIT)].encode())
+
+
 def compile_c(jobs: list[dict]) -> list[bytes]:
     """The object files of some C files, from one start of the compiler, which takes as long as the C of four modules.
     `cc` itself gets one file at a time."""
     with scratch() as directory:
-        files = [Path(directory, f"{number}.c") for number in range(len(jobs))]
-        for file, job in zip(files, jobs):
-            file.write_bytes(NAMED + c_of(job))
-        command = fill(jobs[0]["command"] or [*jobs[0]["cc"], *jobs[0]["flags"], *ONE], files[0])
+        files = {Path(directory, f"{UNIT}{number or ''}.c"): c_of(job) for number, job in enumerate(jobs)}
+        for file, source in files.items():
+            file.write_bytes(NAMED + source)
+        command = fill(jobs[0]["command"] or [*jobs[0]["cc"], *jobs[0]["flags"], *ONE], Path(directory, UNIT))
         process = start([*command, *(file.name for file in files)], cwd=directory)
         if process.returncode != 0:
             raise Rejected(f"the C compiler rejected {jobs[0]['module']}:\n{process.stderr}")
-        return [file.with_suffix(".o").read_bytes() for file in files]
+        return [named(file.with_suffix(".o").read_bytes(), source) for file, source in files.items()]
 
 
 def compile_shared(job: dict) -> str | None:
-    """Compiles a generated module source file into a library that the program `program` can load while it runs."""
+    """Compiles generated source files into a library that the program `program` can load while it runs."""
     flags = [each.replace("{program}", job["program"]) for each in job["flags"]]
-    process = start([*job["cc"], *flags, job["source"], "-o", job["output"]])
+    process = start([*job["cc"], *flags, *job["sources"], "-o", job["output"]])
     return None if process.returncode == 0 else process.stderr.strip()
 
 
@@ -225,7 +233,9 @@ def link(job: dict) -> bytes:
             command = fill(job["command"], output, job["digests"])
         else:
             command = [*job["cc"], *job["digests"], *job["flags"], "-o", str(output)]
-        process = start([word.replace("{file}", job["file"]) for word in command])
+        # Else Apple's linker notes when each object was written, and a debugger reads none that was written again.
+        process = start([word.replace("{file}", job["file"]) for word in command],
+                        env={**os.environ, "ZERO_AR_DATE": "1"})
         if process.returncode != 0:
             raise RuntimeError(f"the linker failed:\n{process.stderr}")
         return output.read_bytes()
