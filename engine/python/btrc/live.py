@@ -99,7 +99,7 @@ class Edits:
         own = {os.path.join(out, f"{names[path]}.{self.target.extension}") for path in entry}
         emitted = {path: written[3] for path, written in record["outputs"].items()
                    if path.endswith(f".{self.target.extension}") and path not in own}
-        restart = next((f"{name[2]} is new" if name not in self.interfaces else
+        restart = next((f"{name[2]} is new" if name not in self.interfaces | self.inner else
                         f"{name[2 if name[0] == 'declaration' else -1]} has changed" for name, said in now.items()
                         if said != self.interfaces.get(name, name[0] != "declaration" and said)), "")
         edited = {path for path, text in emitted.items() if text != self.emitted.get(path)}
