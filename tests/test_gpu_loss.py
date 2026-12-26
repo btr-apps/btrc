@@ -19,7 +19,7 @@ from pathlib import Path
 
 from real_headers import REAL_WINDOWS
 from test_stdlib_gpu_vk_d3d12 import build_d3d12_program, find_cuda_driver, run_windows_program
-from test_stdlib_gpu_xplat import LANGUAGE, build, make_gpu_app
+from test_stdlib_gpu_xplat import LANGUAGE, build, find_vulkan_loader, make_gpu_app
 
 KERNEL = """.version 7.0
 .target sm_60
@@ -59,6 +59,12 @@ u8 through(GPUDevice dev) {
 	} finally { b.close(); } } finally { a.close(); }
 }
 
+void again(GPUDevice dev) {
+	try {
+		Console.print(f"{through(dev)} through the new device");
+	} finally { dev.close(); }
+}
+
 /// What each call says once the device is gone. The first one has to notice it by itself.
 void eachCall(GPUDevice dev, GPUBuffer kept, GPUCommandBuffer commands) {
 	told("wait", () => dev.queue.waitIdle());
@@ -82,11 +88,9 @@ void main() {
 		lose(first);
 	} finally { first.close(); }
 	Console.print("closed");
-	told("a new device", () => {
-		GPUDevice second = OPEN; try {
-			Console.print(f"{through(second)} through the new device");
-		} finally { second.close(); }
-	});
+	told("a new device", () => again(OPEN));
+	told("the software device", () => again(GPUDevice.createSoftware()));
+	OTHER
 }
 """
 
@@ -127,29 +131,32 @@ void lose(GPUDevice dev) {
 }
 """
 
+WORKS = ("7 through the new device", "the software device: no error")
 CALLS = ("wait", "poll", "submit", "make a buffer", "write", "read")
 
 
-def program(lose: str, opened: str, backend: str = "") -> str:
+def program(lose: str, opened: str, backend: str = "", other: str = "") -> str:
     # The imports of a part go to the top.
     lines = lose.splitlines(keepends=True)
     imports = "".join(line for line in lines if line.startswith("import "))
     rest = "".join(line for line in lines if not line.startswith("import "))
-    return imports + HEAD.replace("BACKEND", backend).replace("LOSE", rest).replace("OPEN", opened)
+    return imports + HEAD.replace("BACKEND", backend).replace("LOSE", rest).replace("OPEN", opened).replace("OTHER", other)
 
 
 @unittest.skipUnless(sys.platform.startswith("linux"), "needs CUDA")
 class LostDevice(unittest.TestCase):
     def test_every_call_says_that_the_device_is_lost(self) -> None:
         driver = find_cuda_driver()
-        if driver is None:
-            self.skipTest("found no CUDA driver")
-        source = program(CUDA_LOSE.replace("KERNEL.", f"{json.dumps(KERNEL)}."), "GPUDevice.create(CUDABackend.open())", "CUDABackend, ")
+        if driver is None or find_vulkan_loader() is None:
+            self.skipTest("found no CUDA driver, or no Vulkan loader")
+        source = program(CUDA_LOSE.replace("KERNEL.", f"{json.dumps(KERNEL)}."), "GPUDevice.create(CUDABackend.open())", "Backend, CUDABackend, ",
+                         'told("Vulkan", () => again(createForBackend(GPUBackendKind.Vulkan)));')
         with tempfile.TemporaryDirectory() as folder:
             tmp = Path(folder)
             made = build.build(make_gpu_app(tmp, "Lost", source), tmp / "store", jobs=4, language=LANGUAGE)
             self.assertEqual(made.diagnostics, [])
-            ran = subprocess.run([str(made.executable)], capture_output=True, text=True, timeout=120, env={**os.environ, "LD_LIBRARY_PATH": str(driver)})
+            ran = subprocess.run([str(made.executable)], capture_output=True, text=True, timeout=120,
+                                 env={**os.environ, "LD_LIBRARY_PATH": f"{driver}:{find_vulkan_loader()}"})
         self.assertEqual((ran.returncode, ran.stderr), (0, ""), ran.stdout)
         first, *lines = ran.stdout.splitlines()
         if first.startswith("no device"):
@@ -157,7 +164,8 @@ class LostDevice(unittest.TestCase):
         print(first, file=sys.stderr)
         self.assertTrue(first.startswith("7 through "), first)
         self.assertIn(lines[0], ("its own submission: no error", "its own submission: lost, 700"))
-        self.assertEqual(lines[1:], [*(f"{call}: lost, 700" for call in CALLS), "closed", "a new device: cuCtxCreate: an error of the library (code 700)"])
+        self.assertEqual(lines[1:], [*(f"{call}: lost, 700" for call in CALLS), "closed", "a new device: cuCtxCreate: an error of the library (code 700)",
+                                     *WORKS, "7 through the new device", "Vulkan: no error"])
 
 
 @unittest.skipUnless(REAL_WINDOWS, "needs Windows: Wine's RemoveDevice does nothing")
@@ -173,7 +181,7 @@ class RemovedDevice(unittest.TestCase):
         self.assertTrue(first.startswith("7 through "), first)
         removed = 0x887A0005 - (1 << 32)
         calls = ("resize", *CALLS, "make a sampler", "read a texture", "acquire")
-        self.assertEqual(lines, [*(f"{call}: lost, {removed}" for call in calls), "closed", "7 through the new device", "a new device: no error"])
+        self.assertEqual(lines, [*(f"{call}: lost, {removed}" for call in calls), "closed", "7 through the new device", "a new device: no error", *WORKS])
 
 
 if __name__ == "__main__":

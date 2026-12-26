@@ -9,6 +9,7 @@ From the repository root:
 
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -155,7 +156,7 @@ class Sampling(GpuCase):
         if "found no GPU" in ran.stderr:
             self.skipTest(ran.stderr.strip())
         self.assertEqual((ran.returncode, ran.stderr), (0, ""), ran.stdout)
-        device, *lines = ran.stdout.splitlines()
+        device, *lines = (re.sub(r" \(command \d+, \w+\)$", "", line) for line in ran.stdout.splitlines())
         print(device, file=sys.stderr)
         return device.endswith("true"), lines
 
