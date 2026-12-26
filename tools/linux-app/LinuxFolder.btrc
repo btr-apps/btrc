@@ -1,0 +1,54 @@
+//! LinuxFolder: an app as a Linux system wants it, in folders like those of /usr and ~/.local.
+
+import AppFacts.{AppFacts, AppFiles, AppIcon, DesktopEntry};
+import Library.Core.Compression.Gzip;
+import Library.System.{Directory, File, Path};
+import LinuxApp.Tar;
+
+/// Makes the folder `out` from the program in the file `program` and the `libraries` that it loads from beside it, and `out`.tar.gz with the
+/// same in it. The files that the app brings are in `share` under the name of the program.
+public void writeLinuxApp(AppFacts app, string program, Vector<string> libraries, string out) {
+	AppIcon? icon = app.icon.isEmpty ? null : AppIcon(app.icon);
+	string name = Path.fileName(program);
+	if (File.exists(out)) {
+		if (!File.exists(Path.join(out, "bin"))) {
+			throw StateError(f"{out} is there already and isn't an app");
+		}
+		Directory.removeAll(out);
+	}
+	Directory.createAll(Path.join(out, "bin"));
+	File.copy(program, Path.join(out, f"bin/{name}"));
+	for library in libraries {
+		File.copy(library, Path.join(out, f"bin/{Path.fileName(library)}"));
+	}
+	string entries = Path.join(out, "share/applications");
+	Directory.createAll(entries);
+	File.writeText(Path.join(entries, f"{app.identifier}.desktop"), writeDesktopEntry(app, name));
+	if (icon != null) {
+		// The sizes of the theme that every desktop looks for the icon of an app in.
+		Vector<i64> sizes = [16, 24, 32, 48, 64, 128, 256, 512];
+		for size in sizes {
+			string folder = Path.join(out, f"share/icons/hicolor/{size}x{size}/apps");
+			Directory.createAll(folder);
+			File.writeBytes(Path.join(folder, f"{app.identifier}.png"), icon.inSize(size));
+		}
+	}
+	copyFiles(app.files, Path.join(out, f"share/{name}"));
+	File.writeBytes(f"{out}.tar.gz", Gzip.compress(packed(out)));
+}
+
+/// The folder `out` as a tar file, in which all names begin with that of the folder.
+MemoryRange<u8> packed(string out) {
+	Vector<string> names = [];
+	for entry in Directory.walk(out) {
+		if (entry.isFile) {
+			names.push(Path.relativeTo(entry.path, out).replace("\\", "/"));
+		}
+	}
+	names.sort();
+	Tar tar = Tar();
+	for name in names {
+		tar.add(f"{Path.fileName(out)}/{name}", File.readBytes(Path.join(out, name)), name.startsWith("bin/"));
+	}
+	return tar.finish();
+}

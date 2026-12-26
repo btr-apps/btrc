@@ -1,0 +1,40 @@
+//! What a program has in the memory that it can write, read from outside.
+
+import DeviceAgent.RawMemory;
+import Library.Core.Bytes.ByteWriter;
+
+/// How much is read at once.
+const i64 MEMORY_PART = 1048576;
+
+/// Reads all memory that the process `pid` can write. What is gone in the meantime is left out.
+MemoryRange<u8> memoryOf(i32 pid) {
+	ByteWriter all = ByteWriter();
+	Handle? process = OpenProcess(u32(PROCESS_VM_READ()) | u32(PROCESS_QUERY_INFORMATION()), 0, u32(pid));
+	if (process == null) {
+		throw StateError(f"there is no process {pid}");
+	}
+	try {
+		MemoryRange<u8> part = MemoryRange.allocate<u8>(MEMORY_PART);
+		u32 writable = u32(PAGE_READWRITE()) | u32(PAGE_WRITECOPY()) | u32(PAGE_EXECUTE_READWRITE());
+		MEMORY_BASIC_INFORMATION region = MEMORY_BASIC_INFORMATION();
+		u64 address = 0;
+		while (VirtualQueryEx(process, address, region, MEMORY_BASIC_INFORMATION.byteSize()) != 0) {
+			u64 end = address + u64(region.RegionSize);
+			// A page that nobody may touch, below a stack, has more bits than these.
+			if (region.State == u32(MEM_COMMIT()) && (region.Protect & writable) == region.Protect) {
+				while (address < end) {
+					i64 wanted = Math.min(MEMORY_PART, i64(end - address));
+					var (isRead, count) = ReadProcessMemory(process, address, part, wanted);
+					if (isRead != 0) {
+						all.writeBytes(part.subrange(0, i64(count)));
+					}
+					address += u64(wanted);
+				}
+			}
+			address = end;
+		}
+		return all.take();
+	} finally {
+		process.close();
+	}
+}

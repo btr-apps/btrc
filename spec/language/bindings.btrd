@@ -1,8 +1,7 @@
 //! Compiler-generated safe foreign SDK binding bridge (`@extern`) and declarative surface templates.
 //!
-//! Every `@extern` feature here is allowed only inside compiler-generated binding modules (`E0123`
-//! in hand-written code, even in a package with `native = true`). `surface` declarations supply the btrc source
-//! templates used by the binding generator so Python contains no btrc syntax or type names.
+//! Every `@extern` feature here is allowed only inside compiler-generated binding modules (`E0123` in hand-written code, even in a package
+//! with `native = true`). `surface` declarations give the generator its btrc source, so that Python has no btrc syntax and no type names.
 
 /// Platform failure error carrying the failing operation name and status code, supplied by the prelude.
 @prelude(Library.Core.Error.PlatformError)
@@ -324,6 +323,10 @@ Address<T> externArrayStart<T, N : Number>(Variable<FixedArray<T, N>> name) {
 /// Raw starting address of a `MemoryRange<T>` for foreign buffer calls.
 @extern @irreducible("@externRangeStart(range)")
 Address<T> externRangeStart<T>(@forbids(writes) MemoryRange<T> range);
+
+/// Where the bytes of `text` begin, for a call that reads them before it returns.
+@extern @irreducible("@externTextStart(text)")
+Address<u8> externTextStart(string text);
 
 /// Copies `count` bytes between two raw foreign byte addresses (overlap-safe).
 @extern @irreducible("@externCopyBytes(dst, src, count);")
@@ -749,8 +752,8 @@ surface handle;
 	wide_textOptPrep = "\tif ({name} != null) {{\n\t\tif ({name}.length == 0 || {name}[{name}.length - 1] != 0) {{\n\t\t\tthrow PlatformError(\"{op}\", -1);\n\t\t}}\n\t\t{name}_raw = @externRangeStart({name});\n\t}}",
 	wide_textOptArg = "{name}_raw",
 	str_arrayDecl = "\tVector<string> {name}_bufs = Vector<string>();\n\tAddress<Address<u8>> {name}_ptrs = @externNull<Address<u8>>();",
-	str_arrayPrep = "\t{name}_ptrs = @externPtrListAlloc({name}.length + 1);\n\tfor (i64 {name}_i = 0; {name}_i < {name}.length; {name}_i += 1) {{\n\t\tvar {name}_tmp = {name}[{name}_i].nullTerminated({own});\n\t\t{name}_bufs.push({name}_tmp);\n\t\t@externPtrListSet({name}_ptrs, {name}_i, @externRangeStart({name}_tmp.viewBytes()));\n\t}}\n\t@externPtrListSet({name}_ptrs, {name}.length, @externNull<u8>());",
-	str_arrayOptPrep = "\tif ({name} != null) {{\n\t\t{name}_ptrs = @externPtrListAlloc({name}.length + 1);\n\t\tfor (i64 {name}_i = 0; {name}_i < {name}.length; {name}_i += 1) {{\n\t\t\tvar {name}_tmp = {name}[{name}_i].nullTerminated({own});\n\t\t\t{name}_bufs.push({name}_tmp);\n\t\t\t@externPtrListSet({name}_ptrs, {name}_i, @externRangeStart({name}_tmp.viewBytes()));\n\t\t}}\n\t\t@externPtrListSet({name}_ptrs, {name}.length, @externNull<u8>());\n\t}}",
+	str_arrayPrep = "\t{name}_ptrs = @externPtrListAlloc({name}.length + 1);\n\tfor (i64 {name}_i = 0; {name}_i < {name}.length; {name}_i += 1) {{\n\t\tvar {name}_tmp = {name}[{name}_i].nullTerminated({own});\n\t\t{name}_bufs.push({name}_tmp);\n\t\t@externPtrListSet({name}_ptrs, {name}_i, @externTextStart({name}_tmp));\n\t}}\n\t@externPtrListSet({name}_ptrs, {name}.length, @externNull<u8>());",
+	str_arrayOptPrep = "\tif ({name} != null) {{\n\t\t{name}_ptrs = @externPtrListAlloc({name}.length + 1);\n\t\tfor (i64 {name}_i = 0; {name}_i < {name}.length; {name}_i += 1) {{\n\t\t\tvar {name}_tmp = {name}[{name}_i].nullTerminated({own});\n\t\t\t{name}_bufs.push({name}_tmp);\n\t\t\t@externPtrListSet({name}_ptrs, {name}_i, @externTextStart({name}_tmp));\n\t\t}}\n\t\t@externPtrListSet({name}_ptrs, {name}.length, @externNull<u8>());\n\t}}",
 	str_arrayArg = "{name}_ptrs",
 	str_arrayFree = "\t\t@externPtrListFree({name}_ptrs);",
 	left_outArg = "@externNull<u8>()",
@@ -864,13 +867,13 @@ surface handle;
 	in_arrayPrep = "\tif ({name}.length != {count}) {{\n\t\tthrow PlatformError(\"{op}\", -1);\n\t}}",
 	inout_scalarDecl = "\t{elem} {name}_out = {name};",
 	object_textDecl = "\tAddress<u8> {name}_object = @externNull<u8>();",
-	object_textPrep = "\t{name}_object = @externTextObject(@externRangeStart({name}.viewBytes()), {name}.length);",
-	object_textOptPrep = "\tif ({name} != null) {{\n\t\t{name}_object = @externTextObject(@externRangeStart({name}.viewBytes()), {name}.length);\n\t}}",
+	object_textPrep = "\t{name}_object = @externTextObject(@externTextStart({name}), {name}.length);",
+	object_textOptPrep = "\tif ({name} != null) {{\n\t\t{name}_object = @externTextObject(@externTextStart({name}), {name}.length);\n\t}}",
 	object_textArg = "{name}_object",
 	object_textFree = "\t\t@externTextObjectEnd({name}_object);",
 	textJvmDecl = "\tAddress<u8> {name}_jref = @externNull<u8>();",
-	textJvmPrep = "\tif ({name}.length > 2147483647) {{\n\t\tthrow PlatformError(\"{op}\", -1);\n\t}}\n\t{name}_jref = @externJniStrNew(@externRangeStart({name}.viewBytes()), {name}.length);",
-	textOptJvmPrep = "\tif ({name} != null) {{\n\t\tif ({name}.length > 2147483647) {{\n\t\t\tthrow PlatformError(\"{op}\", -1);\n\t\t}}\n\t\t{name}_jref = @externJniStrNew(@externRangeStart({name}.viewBytes()), {name}.length);\n\t}}",
+	textJvmPrep = "\tif ({name}.length > 2147483647) {{\n\t\tthrow PlatformError(\"{op}\", -1);\n\t}}\n\t{name}_jref = @externJniStrNew(@externTextStart({name}), {name}.length);",
+	textOptJvmPrep = "\tif ({name} != null) {{\n\t\tif ({name}.length > 2147483647) {{\n\t\t\tthrow PlatformError(\"{op}\", -1);\n\t\t}}\n\t\t{name}_jref = @externJniStrNew(@externTextStart({name}), {name}.length);\n\t}}",
 	jni_bytesPrep = "\tif ({name}.length > 2147483647) {{\n\t\tthrow PlatformError(\"{op}\", -1);\n\t}}\n\t{name}_jref = @externJniBytesNew(@externRangeStart({name}), {name}.length);",
 	jni_bytesOptPrep = "\tif ({name} != null) {{\n\t\tif ({name}.length > 2147483647) {{\n\t\t\tthrow PlatformError(\"{op}\", -1);\n\t\t}}\n\t\t{name}_jref = @externJniBytesNew(@externRangeStart({name}), {name}.length);\n\t}}",
 	textJvmArg = "{name}_jref",

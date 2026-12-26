@@ -7,10 +7,10 @@ const string ANDROID = "http://schemas.android.com/apk/res/android";
 const u32 NOTHING = 0xFFFFFFFF;
 
 /// What a value is.
-enum ValueKind : u8 { Reference = 0x01, Text = 0x03, Number = 0x10, Flags = 0x11, Truth = 0x12 }
+public enum ValueKind : u8 { Reference = 0x01, Text = 0x03, Number = 0x10, Flags = 0x11, Truth = 0x12 }
 
 /// An attribute. Those of the system have a number, by which it finds them, and stand in the order of these numbers.
-struct Attribute {
+public struct Attribute {
 	public const string name;
 	/// Its number in `android.R.attr`, or 0 for one without a namespace.
 	public const u32 id;
@@ -47,12 +47,12 @@ struct Attribute {
 	}
 }
 
-class Element {
+public class Element {
 	public const string name;
 	public const Vector<Attribute> attributes;
 	public const Vector<Element> children;
 
-	Element(string name, Vector<Attribute> attributes, Vector<Element> children = []) {
+	public Element(string name, Vector<Attribute> attributes, Vector<Element> children = []) {
 		self.name = name;
 		self.attributes = attributes;
 		self.children = children;
@@ -60,7 +60,7 @@ class Element {
 }
 
 /// Writes one document.
-class BinaryXML {
+public class BinaryXML {
 	Vector<string> texts = [];
 	Map<string, i64> places = {};
 	Vector<u32> ids = [];
