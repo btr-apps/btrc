@@ -98,7 +98,11 @@ public void printFacts(const MemoryRange<u8> code) {
 \t\t\tConsole.print(f"binding {each.slot} compares: {compares}");
 \t\t}
 \t}
-\tfor each in found.inputs {
+\tVector<ShaderVariable>? inputs = found.inputs;
+\tif (inputs == null) {
+\t\tthrow StateError("the inputs aren't known");
+\t}
+\tfor each in inputs {
 \t\tConsole.print(f"input {each.location} is flat: {each.isFlat}");
 \t}
 \tConsole.print(f"shares {found.workgroupBytes} bytes");
