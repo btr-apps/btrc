@@ -66,6 +66,14 @@ class OnAndroid:
             self.assertGreater(int(rows), 0, done.output)
             self.assertEqual((part, own), (part, "0"), done.output)
 
+    def test_a_label_is_as_high_as_its_text(self):
+        done = run_on(self.name, self.apk, ["texts"], timeout=120)
+        seen = [tuple(map(int, each)) for each in re.findall(r"> (\d+) lines: (\d+) of (\d+)", done.output)]
+        self.assertEqual([lines for lines, *_ in seen[:5]], [1, 2, 3, 10, 2], done.output)
+        self.assertEqual(len(seen), 12, done.output)
+        for lines, view, text in seen:
+            self.assertLessEqual(abs(view - text), 1, (lines, done.output))
+
     def test_it_ends_without_an_error(self):
         self.assertEqual(self.done.exit, 0, self.done.output)
 

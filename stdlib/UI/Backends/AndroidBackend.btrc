@@ -27,6 +27,9 @@ const u64 TEXT_BITS = PROP_BIT_TEXT | PROP_BIT_TITLE | PROP_BIT_FONT;
 
 public class AndroidBackend implements IUIBackend, IFrameCapture {
 	private HandleMap<View, NodePeer> peers = HandleMap<View, NodePeer>();
+	private const KnownSizes sizes = KnownSizes();
+	/// Room in which the letters of a label are made ready for Java.
+	private const Vector<u16> units = [];
 	private HandleMap<View, NodePlace> places = HandleMap<View, NodePlace>();
 	private const AndroidVoice voice = AndroidVoice();
 	private const AndroidSheets sheets = AndroidSheets();
@@ -79,6 +82,8 @@ public class AndroidBackend implements IUIBackend, IFrameCapture {
 			@weak(self)?.followWindow();
 		}, () => {
 			@weak(self)?.settleScrolls();
+		}, () => {
+			@weak(self)?.goBack();
 		});
 		AndroidEvents? events = self.events;
 		if (events != null) {
@@ -180,17 +185,17 @@ public class AndroidBackend implements IUIBackend, IFrameCapture {
 			session.report(error);
 		}
 		session.showFrame(seenAt);
-		quietly(() => {
-			self.sheets.follow((popover) => session.host.tree.isValid(popover) && session.host.isShown(popover));
+		try {
+			self.sheets.follow(session.host);
 			Handle<View> front = frontLayer(session.host, self.layers);
-			self.window.setBack(front.isNone ? null : () => {
-				@weak(self)?.goBack();
-			});
+			self.window.setBack(!front.isNone);
 			NodePeer? peer = self.peers[front];
 			// A popover of a wide window leaves the rest of it as it is.
 			bool isAlone = peer != null && (peer.kind == ControlKind.Dialog || self.sheets.has(front));
 			self.voice.setFront(isAlone ? front : Handle(), isAlone && peer != null ? peer.view : null);
-		});
+		} catch (IError error) {
+			session.report(error);
+		}
 	}
 
 	/// Leaves the dialog or the popover in front, as Escape does.
@@ -310,16 +315,18 @@ public class AndroidBackend implements IUIBackend, IFrameCapture {
 		}
 		AndroidView view = kind == ControlKind.Window ? self.window.root : makeControl(kind, self.look);
 		View_setId(view, i32(handle.slot + 1));
-		ScrollPeer? scroll = kind == ControlKind.Viewport ? ScrollPeer(self.look.context, view, self.look.density) : null;
+		self.places[handle] = NodePlace(Handle(), null);
+		self.peers[handle] = kind == ControlKind.Viewport ? NodePeer(kind, view, null, ScrollPeer(self.look.context, view, self.look.density, () => {
+			@weak(self)?.takeScroll(handle);
+		})) : NodePeer(kind, view, kind == ControlKind.Canvas || kind == ControlKind.Image ? AndroidPainter(view, self.look) : null, null);
 		AndroidEvents? events = self.events;
 		if (events != null) {
 			events.listen(view, kind);
+			ScrollPeer? scroll = self.peers[handle].scroll;
 			if (scroll != null) {
 				View_setOnTouchListener(scroll.document, events.touches);
 			}
 		}
-		self.places[handle] = NodePlace(Handle(), null);
-		self.peers[handle] = NodePeer(kind, view, scroll != null ? scroll.document : view, scroll, kind == ControlKind.Canvas || kind == ControlKind.Image ? AndroidPainter(view, self.look) : null);
 		if (kind == ControlKind.Dialog || kind == ControlKind.Popover) {
 			self.layers.push(handle);
 		}
@@ -453,6 +460,9 @@ public class AndroidBackend implements IUIBackend, IFrameCapture {
 		try {
 			// A sheet is seen until it's down.
 			u64 shown = self.sheets.has(handle) ? dirtyMask & ~PROP_BIT_VISIBLE : dirtyMask;
+			if (peer.letters != null && (shown & PROP_BIT_TEXT) != 0) {
+				peer.letters?.show(peer.view, tree.textOf(handle), self.units);
+			}
 			showProps(tree, handle, peer.kind, peer.view, self.look, place, self.sliders.has(handle), shown);
 		} finally {
 			self.isShowing = false;
@@ -482,10 +492,10 @@ public class AndroidBackend implements IUIBackend, IFrameCapture {
 			self.leaveItem(handle);
 			speakAsItem(peer.view, events.speech);
 		}
-		if (scroll != null && events != null && (dirtyMask & PROP_BIT_LAYOUT) != 0) {
+		if (scroll != null && (dirtyMask & PROP_BIT_LAYOUT) != 0) {
 			ViewportMode mode = tree.viewportModeOf(handle);
 			bool isBoth = mode == ViewportMode.PanZoom2D;
-			scroll.setDirections(self.look.context, isBoth || mode == ViewportMode.ScrollY, isBoth || mode == ViewportMode.ScrollX, events);
+			scroll.setDirections(self.look.context, isBoth || mode == ViewportMode.ScrollY, isBoth || mode == ViewportMode.ScrollX);
 			f64 zoom = tree.viewportZoomOf(handle);
 			Size content = Size(tree.viewportContentWidthOf(handle) * zoom, tree.viewportContentHeightOf(handle) * zoom);
 			self.showContent(handle, scroll, content, Point(tree.viewportScrollXOf(handle) * zoom, tree.viewportScrollYOf(handle) * zoom));
@@ -540,23 +550,23 @@ public class AndroidBackend implements IUIBackend, IFrameCapture {
 		// The arrow of a branch takes less room than a finger needs.
 		f64 room = peer.kind == ControlKind.Disclosure ? Math.max(0.0, FINGER - Math.min(node.width, node.height)) / 2.0 : 0.0;
 		Rect rect = Rect(node.x - room, node.y - room, node.width + 2.0 * room, node.height + 2.0 * room);
-		f64 left = Math.round((rect.x - origin.x) * density);
-		f64 top = Math.round((rect.y - origin.y) * density);
-		f64 bottom = Math.round((rect.bottom - origin.y) * density);
+		f64 left = pixelOf(rect.x - origin.x, density);
+		f64 top = pixelOf(rect.y - origin.y, density);
+		f64 bottom = pixelOf(rect.bottom - origin.y, density);
 		ScrollPeer? scroll = peer.scroll;
 		if (scroll != null) {
 			f64 behind = scroll.isDown ? self.roomBelow(rect) : 0.0;
 			scroll.setBehind(i32(behind));
 			bottom += behind;
 		}
-		Rect frame = Rect(left + shift.x * density, top + shift.y * density, Math.round((rect.right - origin.x) * density) - left, bottom - top);
+		Rect frame = Rect(left + shift.x * density, top + shift.y * density, pixelOf(rect.right - origin.x, density) - left, bottom - top);
 		self.places[handle] = NodePlace(parent, node, frame, shift);
 		// Android gives the window's own view its place.
 		if (peer.kind == ControlKind.Window) {
 			return;
 		}
 		if (before == null || before.width != frame.width || before.height != frame.height) {
-			View_setLayoutParams(peer.view, FrameLayout_LayoutParams_new(i32(frame.width), i32(frame.height), AT_TOP_LEFT));
+			self.sizes.give(peer.view, i32(frame.width), i32(frame.height));
 		}
 		if (before == null || before.x != frame.x) {
 			View_setX(peer.view, f32(frame.x));
@@ -664,13 +674,12 @@ public class AndroidBackend implements IUIBackend, IFrameCapture {
 	}
 
 	/// Follows a scroll of Android at once, so that the rows that come into view are in the same picture as the new place.
-	@noThrow void takeScroll(AndroidView? view) {
+	@noThrow private void takeScroll(Handle<View> node) {
 		UISession? session = self.live;
 		if (session == null || self.isShowing) {
 			return;
 		}
 		try {
-			Handle<View> node = self.nodeOf(view);
 			ScrollPeer? scroll = self.peers[node].scroll;
 			if (scroll == null || scroll.isWaiting || !session.host.tree.isValid(node)) {
 				return;
@@ -803,7 +812,7 @@ public class AndroidBackend implements IUIBackend, IFrameCapture {
 
 	/// Ends the drags of the sliders that rest. One whose value was changed meanwhile, such as by an undo, shows that now.
 	private void restSliders(ControlHost host) {
-		bool isMoving = self.sliders.showFrame(host, (handle) => {
+		bool isMoving = !self.sliders.isEmpty && self.sliders.showFrame(host, (handle) => {
 			NodePeer? peer = self.peers[handle];
 			if (peer != null) {
 				self.showWithout(() => {
@@ -982,15 +991,4 @@ public class AndroidBackend implements IUIBackend, IFrameCapture {
 	~AndroidBackend() {
 		self.close();
 	}
-}
-
-/// Takes the view of `peer` out of its parent. Its id is no node's any more, so what it still tells reaches nobody.
-void endPeer(NodePeer peer) {
-	peer.scroll?.end();
-	peer.painter?.close();
-	if (peer.kind == ControlKind.Window) {
-		return;
-	}
-	View_setId(peer.view, NO_ID);
-	takeOut(peer.view);
 }

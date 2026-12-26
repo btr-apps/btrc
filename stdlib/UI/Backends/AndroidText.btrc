@@ -12,6 +12,40 @@ import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ViewTree;
 import Library.UI.View.View;
 
+/// For how many more letters than it has now a label gets room.
+const i64 MORE_LETTERS = 32;
+/// From here on a letter is two for Java.
+const i32 PAIRS = 0x10000;
+
+/// The letters that the view of a label shows, in an array of Java that it keeps. Another text for a row that comes into view goes into the same
+/// array, so it makes no text in Java.
+class ShownLetters {
+	private U16Array letters = U16Array.make(MORE_LETTERS);
+	private i64 room = MORE_LETTERS;
+
+	/// Shows `text` in `view`. What was in `units` before is gone, and it has no use after that.
+	void show(AndroidView view, string text, Vector<u16> units) {
+		units.clear();
+		i64 at = 0;
+		while (at < text.length) {
+			var (scalar, length) = UTF8.decodeNextString(text, at);
+			at += Math.max(1, length);
+			if (scalar >= PAIRS) {
+				units.push(u16(0xD800 | ((scalar - PAIRS) >> 10)));
+				units.push(u16(0xDC00 | ((scalar - PAIRS) & 0x3FF)));
+			} else {
+				units.push(u16(scalar < 0 ? 0xFFFD : scalar));
+			}
+		}
+		if (units.length > self.room) {
+			self.room = units.length + MORE_LETTERS;
+			self.letters = U16Array.make(self.room);
+		}
+		self.letters.write(units.memoryRange());
+		TextView_setText_1(view, self.letters, 0, i32(units.length));
+	}
+}
+
 /// The text of one label, and how it was broken last. All lengths are in pixels.
 class MeasuredText {
 	private const string text;

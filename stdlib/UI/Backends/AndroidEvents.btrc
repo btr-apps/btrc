@@ -10,7 +10,6 @@ import Library.UI.ControlCatalog;
 class AndroidEvents {
 	const AndroidClicks clicks;
 	const AndroidTouches touches;
-	const AndroidScrolls scrolls;
 	const AndroidFocus focus;
 	const AndroidTyping typing;
 	const AndroidReturn returns;
@@ -26,9 +25,6 @@ class AndroidEvents {
 			@weak(backend)?.use(view);
 		});
 		self.touches = AndroidTouches((view, event) => @weak(backend)?.touch(view, event) == true);
-		self.scrolls = AndroidScrolls((view, _x, _y, _oldX, _oldY) => {
-			@weak(backend)?.takeScroll(view);
-		});
 		self.focus = AndroidFocus((view, isHere) => {
 			@weak(backend)?.followFocus(view, isHere);
 		});
@@ -98,7 +94,6 @@ class AndroidEvents {
 	@closes @noThrow void close() {
 		self.clicks.close();
 		self.touches.close();
-		self.scrolls.close();
 		self.focus.close();
 		self.typing.close();
 		self.returns.close();

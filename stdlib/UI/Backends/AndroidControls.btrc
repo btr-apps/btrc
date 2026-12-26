@@ -115,6 +115,7 @@ AndroidView makePlainControl(ControlKind kind, AndroidLook look) {
 			AndroidView opener = CheckBox_new(context);
 			CompoundButton_setButtonDrawable(opener, null);
 			View_setBackground(opener, look.opener());
+			View_setContentDescription(opener, nameOfOpener(context, false));
 			return opener;
 		case ControlKind.Picker:
 			return Spinner_new(context);
@@ -202,11 +203,10 @@ void showText(ViewTree tree, Handle<View> handle, ControlKind kind, AndroidView 
 			TextView_setTextColor(view, argbOf(look.colorOf(Ink.TextPrimary)));
 		}
 	}
-	if ((dirty & PROP_BIT_TEXT) != 0) {
+	// The view of a label gets its text from `ShownLetters`.
+	if ((dirty & PROP_BIT_TEXT) != 0 && !isLabel) {
 		string text = tree.textOf(handle);
-		if (isLabel) {
-			TextView_setText(view, text);
-		} else if (textOf(TextView_getText(view)) != text) {
+		if (textOf(TextView_getText(view)) != text) {
 			// What a person has typed is there already, and setting it again would move the cursor to the start.
 			TextView_setText(view, text);
 			EditText_setSelection(view, i32(UTF8.encodeUTF16Units(text).length));

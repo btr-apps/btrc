@@ -23,6 +23,8 @@ struct AndroidWindowEvents {
 	const Function<void()> resized;
 	/// Android has laid the views out.
 	const Function<void()> laidOut;
+	/// A person goes back while something is open that it closes.
+	const @ui Function<void()> wentBack;
 }
 
 class AndroidWindow {
@@ -182,9 +184,9 @@ class AndroidWindow {
 		}
 	}
 
-	/// Has `went` hear when a person goes back, in place of Android, or nobody for null. Older versions send a key for it.
-	void setBack(@ui Function<void()>? went) {
-		if ((went != null) == (self.back != null) || self.start != null || android_get_device_api_level() < HAS_BACK_GESTURE) {
+	/// Says whether the app hears when a person goes back, in place of Android. Older versions send a key for it.
+	void setBack(bool isHeard) {
+		if (isHeard == (self.back != null) || self.start != null || android_get_device_api_level() < HAS_BACK_GESTURE) {
 			return;
 		}
 		OnBackInvokedDispatcher? source = Activity_getOnBackInvokedDispatcher(self.activity);
@@ -196,23 +198,30 @@ class AndroidWindow {
 			OnBackInvokedDispatcher_unregisterOnBackInvokedCallback(source, before);
 			before.close();
 			self.back = null;
-		} else if (went != null) {
-			@ui Function<void()> tell = went;
+		} else {
 			AndroidBack made = AndroidBack(() => {
-				try {
-					tell();
-				} catch (IError ignored) {}
+				@weak(self)?.takeBack();
 			});
 			self.back = made;
 			OnBackInvokedDispatcher_registerOnBackInvokedCallback(source, 0, made);
 		}
 	}
 
+	@noThrow private void takeBack() {
+		AndroidWindowEvents? events = self.events;
+		if (events == null) {
+			return;
+		}
+		try {
+			events.wentBack();
+		} catch (IError ignored) {}
+	}
+
 	/// Lets go of the activity, which is gone or going.
 	@closes @noThrow void close() {
 		self.events = null;
 		try {
-			self.setBack(null);
+			self.setBack(false);
 			View_removeOnLayoutChangeListener(self.root, self.layouts);
 			View_setOnApplyWindowInsetsListener(self.root, null);
 		} catch (IError ignored) {}

@@ -45,7 +45,7 @@ struct Finger {
 	bool isSeen { get => View_hasWindowFocus(self.window) && View_isLaidOut(self.window); }
 
 	/// All views with `words` in what they show, or in the name that TalkBack says.
-	private Vector<SeenView> views(string words, i32 by) {
+	Vector<SeenView> views(string words, i32 by) {
 		ArrayList list = ArrayList_new();
 		View_findViewsWithText(self.window, list, words, by);
 		Vector<SeenView> found = [];
@@ -167,7 +167,8 @@ struct Finger {
 	/// Scrolls the list with the rows that begin with `start` to this part of its way.
 	void scroll(string start, f64 part) {
 		SeenView list = self.listOf(start);
-		f64 way = f64(View_getHeight(there(ViewGroup_getChildAt(list, 0), "content")) - View_getHeight(list));
+		i32 seen = View_getHeight(list) - View_getPaddingTop(list) - View_getPaddingBottom(list);
+		f64 way = f64(View_getHeight(there(ViewGroup_getChildAt(list, 0), "content")) - seen);
 		View_scrollTo(list, 0, i32(way * part));
 	}
 

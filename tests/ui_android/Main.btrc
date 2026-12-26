@@ -10,6 +10,7 @@ import Library.Core.Time.Clock;
 import Library.Interop.Android.{AndroidApp, RawAndroidApp};
 import Library.UI.Items.ItemLayout;
 import Library.UI.Services.{FilePicker, PickedFile};
+import Library.UI.ThemeCatalog;
 import Library.UI.View.{UI, View, Window};
 
 /// Long enough for some frames, in which Android lays its views out, a slider comes to rest and the list shows its rows.
@@ -208,24 +209,48 @@ Window counted(i64 count) {
 		warmUp,
 		(activity) => {
 			SeenView list = Finger(activity).listOf("Row ");
+			SeenView label = Finger(activity).views("Row ", 1)[0];
+			for (i64 round = 0; round < 3; round += 1) {
+				Asked s0 = Asked.now(filled);
+				for (i64 i = 0; i < 100; i += 1) {
+					View_getHeight(label);
+				}
+				Asked s1 = Asked.now(filled);
+				for (i64 i = 0; i < 100; i += 1) {
+					TextView_setText(label, "Row 1");
+				}
+				Asked s2 = Asked.now(filled);
+				for (i64 i = 0; i < 100; i += 1) {
+					View_scrollBy(list, 0, 1);
+				}
+				Asked s3 = Asked.now(filled);
+				Console.print(f"> height {s1.since(s0)}; text {s2.since(s1)}; one pixel {s3.since(s2)}");
+			}
 			Asked start = Asked.now(filled);
 			for (i64 i = 0; i < 400; i += 1) {
 				View_scrollBy(list, 0, 60);
 			}
 			Asked end = Asked.now(filled);
 			Console.print(f"> steps: {end.since(start)}");
+			before.push(end);
 		},
 		(activity) => {
 			SeenView list = Finger(activity).listOf("Row ");
 			Asked start = Asked.now(filled);
+			Console.print(f"> after the steps: {start.since(before[0])}");
 			for (i64 i = 1; i <= 50; i += 1) {
 				View_scrollTo(list, 0, i32(i * 40000));
 			}
 			Asked end = Asked.now(filled);
 			Console.print(f"> bar: {end.since(start)}");
+			before.clear();
+			before.push(end);
 		},
 		(activity) => {
-			before.push(Asked.now(filled));
+			Asked start = Asked.now(filled);
+			Console.print(f"> after the bar: {start.since(before[0])}");
+			before.clear();
+			before.push(start);
 			ScrollView_fling(Finger(activity).listOf("Row "), 20000);
 		},
 		(_activity) => {
@@ -239,6 +264,27 @@ Window counted(i64 count) {
 string filledWith(string text, Vector<i64> filled) {
 	filled[0] += 1;
 	return text;
+}
+
+/// Labels with one line and with more in two fonts, with letters of several scripts and with a line that is too long for the window. It says
+/// how high each view is and how high the text in it.
+Window texts() {
+	Vector<View> labels = [];
+	Vector<i64> counts = [1, 2, 3, 10];
+	for font in [Font.Body, Font.Title] {
+		for count in counts {
+			labels.push(UI.label("Line g" + "\nLine g".repeat(count - 1)).font(font));
+		}
+		labels.push(UI.label("Line \u{6F22}\u{5B57} \u{0E44}\u{0E17}\u{0E22} \u{1F600}\nLine \u{0C95}\u{0CCD}\u{0CB7}").font(font));
+		labels.push(UI.label("Line " + "with many words ".repeat(12)).font(font));
+	}
+	MainThread.keep(Steps([(activity) => {
+		for label in Finger(activity).views("Line", 1) {
+			SeenLayout layout = there(TextView_getLayout(label), "text that is laid out");
+			Console.print(f"> {Layout_getLineCount(layout)} lines: {View_getHeight(label)} of {Layout_getHeight(layout)}");
+		}
+	}]));
+	return UI.window("Texts", 390.0, 800.0).body(UI.scroll(UI.column(labels, 4.0)));
 }
 
 /// Two buttons, for a person who uses the system's list of files.
@@ -279,6 +325,9 @@ void main() {
 		if (part == "contract") {
 			MainThread.keep(Steps([(_activity) => { Console.print(f"> {halfOf(f64(words.length) - 9.0)}"); }]));
 			return [UI.window("Contract", 390.0, 800.0).body(UI.label("A contract breaks"))];
+		}
+		if (part == "texts") {
+			return [texts()];
 		}
 		if (part == "count") {
 			return [counted(words[2].parseI64() || 0)];

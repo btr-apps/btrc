@@ -281,13 +281,13 @@ class AndroidSheets {
 		return peer != null && peer.sheet.pull(event);
 	}
 
-	/// Opens and closes the sheets, as `isShown` says, once all views have their places.
-	void follow(@ui Function<bool(Handle<View>)> isShown) {
+	/// Opens and closes the sheets, as `host` says, once all views have their places.
+	void follow(ControlHost host) {
 		for (i64 slot = 0; slot < self.open.slotCount; slot += 1) {
 			Handle<View> popover = self.open.handleAt(slot);
 			SheetPeer? peer = self.open[popover];
 			if (peer != null) {
-				peer.sheet.setShown(isShown(popover));
+				peer.sheet.setShown(host.tree.isValid(popover) && host.isShown(popover));
 			}
 		}
 	}

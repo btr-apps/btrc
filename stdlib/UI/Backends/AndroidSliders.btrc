@@ -20,6 +20,9 @@ class MovingSlider {
 class AndroidSliders {
 	private const Vector<MovingSlider> moving = [];
 
+	/// Whether no slider moves.
+	bool isEmpty { get => self.moving.isEmpty; }
+
 	/// Whether a person moves the slider `node`, which then stays where they have it.
 	bool has(Handle<View> node) {
 		return self.find(node) != null;

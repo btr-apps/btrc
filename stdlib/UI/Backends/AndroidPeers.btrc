@@ -4,7 +4,7 @@ import Library.Core.Collections.{Handle, HandleMap};
 import Library.Geometry.{Point, Rect};
 import Library.Interop.Android.RawAndroidApp;
 import Library.UI.Android.RawAndroid;
-import Library.UI.Backends.{AndroidControls, AndroidEvents, AndroidLook, AndroidPainter};
+import Library.UI.Backends.{AndroidControls, AndroidLook, AndroidPainter, AndroidSheets, AndroidText, AndroidWindow};
 import Library.UI.ControlCatalog;
 import Library.UI.View.View;
 import Library.UI.Virtual.ScrollAxis;
@@ -15,6 +15,48 @@ const f64 LONGEST_CONTENT = 16000000.0;
 /// `View.OVER_SCROLL_IF_CONTENT_SCROLLS`.
 const i32 PULLS_IF_IT_SCROLLS = 1;
 
+/// How much of a pixel a place may be off after some sums and still count as the middle between two pixels.
+const f64 OFF = 0.001;
+/// For how many sizes the objects are kept by which Android hears of them.
+const i64 MOST_SIZES = 8;
+
+/// The whole pixel that is next to a place in points. The middle between two goes to the second one. Without `OFF` the edge of a row in the
+/// middle of a pixel would go to and fro while its list scrolls, and Android would lay it out again each time.
+f64 pixelOf(f64 points, f64 density) {
+	return Math.floor(points * density + 0.5 + OFF);
+}
+
+/// A size in pixels with the object that says it to Android.
+struct KnownSize {
+	const i32 width;
+	const i32 height;
+	const LayoutParams said;
+}
+
+/// The sizes that views got last. All views of one size share one object, so a row that comes into view needs none of its own.
+class KnownSizes {
+	private const Vector<KnownSize> known = [];
+	private i64 next = 0;
+
+	/// Lays `view` out with this size.
+	void give(AndroidView view, i32 width, i32 height) {
+		for size in self.known {
+			if (size.width == width && size.height == height) {
+				View_setLayoutParams(view, size.said);
+				return;
+			}
+		}
+		KnownSize size = KnownSize(width, height, FrameLayout_LayoutParams_new(width, height, AT_TOP_LEFT));
+		View_setLayoutParams(view, size.said);
+		if (self.known.length < MOST_SIZES) {
+			self.known.push(size);
+			return;
+		}
+		self.known[self.next] = size;
+		self.next = (self.next + 1) % MOST_SIZES;
+	}
+}
+
 /// The scroll views of a viewport. One view of Android scrolls in one direction, so a viewport has none, one, or one in the other.
 class ScrollPeer {
 	/// The nodes in it, which stay where they are in the content while it scrolls.
@@ -24,6 +66,8 @@ class ScrollPeer {
 	const ScrollAxis down;
 	private const f64 density;
 	private const AndroidView frame;
+	/// Runs when Android has scrolled.
+	private const AndroidScrolls scrolls;
 	/// The view that has the children.
 	const AndroidView document;
 	private AndroidView? sideways = null;
@@ -35,8 +79,9 @@ class ScrollPeer {
 	/// Whether Android has to lay the document out before it can be scrolled to its place.
 	bool isWaiting { get; private set; } = false;
 
-	ScrollPeer(Context context, AndroidView frame, f64 density) {
+	ScrollPeer(Context context, AndroidView frame, f64 density, @ui @noThrow Function<void()> scrolled) {
 		self.density = density;
+		self.scrolls = AndroidScrolls((_view, _x, _y, _oldX, _oldY) => scrolled());
 		self.frame = frame;
 		self.across = ScrollAxis(LONGEST_CONTENT / density);
 		self.down = ScrollAxis(LONGEST_CONTENT / density);
@@ -47,7 +92,7 @@ class ScrollPeer {
 	}
 
 	/// Lets a person scroll the content down, or across, or both.
-	void setDirections(Context context, bool isDown, bool isAcross, AndroidEvents events) {
+	void setDirections(Context context, bool isDown, bool isAcross) {
 		if (isDown == (self.downwards != null) && isAcross == (self.sideways != null)) {
 			return;
 		}
@@ -62,8 +107,8 @@ class ScrollPeer {
 			ViewGroup_removeAllViews(sideways);
 		}
 		ViewGroup_removeAllViews(self.frame);
-		self.downwards = isDown ? self.makeScroller(ScrollView_new(context), events) : null;
-		self.sideways = isAcross ? self.makeScroller(HorizontalScrollView_new(context), events) : null;
+		self.downwards = isDown ? self.makeScroller(ScrollView_new(context)) : null;
+		self.sideways = isAcross ? self.makeScroller(HorizontalScrollView_new(context)) : null;
 		AndroidView outer = self.frame;
 		downwards = self.downwards;
 		sideways = self.sideways;
@@ -83,11 +128,11 @@ class ScrollPeer {
 		ViewGroup_addView_2(outer, self.document, FrameLayout_LayoutParams_new(isAcross ? AS_LARGE_AS_CONTENT : AS_LARGE_AS_PARENT, height, AT_TOP_LEFT));
 	}
 
-	private AndroidView makeScroller(AndroidView scroller, AndroidEvents events) {
+	private AndroidView makeScroller(AndroidView scroller) {
 		View_setId(scroller, View_getId(self.frame));
 		View_setFocusable(scroller, false);
 		View_setOverScrollMode(scroller, PULLS_IF_IT_SCROLLS);
-		View_setOnScrollChangeListener(scroller, events.scrolls);
+		View_setOnScrollChangeListener(scroller, self.scrolls);
 		return scroller;
 	}
 
@@ -138,7 +183,7 @@ class ScrollPeer {
 	}
 
 	/// Android tells nobody of a scroll in a view that is gone.
-	void end() {
+	@closes void end() {
 		AndroidView? sideways = self.sideways;
 		AndroidView? downwards = self.downwards;
 		if (sideways != null) {
@@ -147,6 +192,7 @@ class ScrollPeer {
 		if (downwards != null) {
 			View_setOnScrollChangeListener(downwards, null);
 		}
+		self.scrolls.close();
 	}
 }
 
@@ -159,13 +205,16 @@ struct NodePeer {
 	const ScrollPeer? scroll;
 	/// What draws in it, for a canvas and a picture.
 	const AndroidPainter? painter;
+	/// What a label shows.
+	const ShownLetters? letters;
 
-	@noThrow NodePeer(ControlKind kind, AndroidView view, AndroidView inside, ScrollPeer? scroll, @closes AndroidPainter? painter) {
+	NodePeer(ControlKind kind, AndroidView view, @closes AndroidPainter? painter, @closes ScrollPeer? scroll) {
 		self.kind = kind;
 		self.view = view;
-		self.inside = inside;
+		self.inside = scroll != null ? scroll.document : view;
 		self.scroll = scroll;
 		self.painter = painter;
+		self.letters = kind == ControlKind.Label ? ShownLetters() : null;
 	}
 }
 
@@ -219,4 +268,15 @@ ButtonPlace buttonPlaceOf(HandleMap<View, NodePeer> peers, HandleMap<View, NodeP
 		return ButtonPlace.InRow;
 	}
 	return nodeAround(peers, places, handle, ControlKind.Toolbar).isNone ? ButtonPlace.Alone : ButtonPlace.InBar;
+}
+
+/// Takes the view of `peer` out of its parent. Its id is no node's any more, so what it still tells reaches nobody.
+void endPeer(NodePeer peer) {
+	peer.scroll?.end();
+	peer.painter?.close();
+	if (peer.kind == ControlKind.Window) {
+		return;
+	}
+	View_setId(peer.view, NO_ID);
+	takeOut(peer.view);
 }

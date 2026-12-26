@@ -58,7 +58,7 @@ symbols = [
 	"android/widget/FrameLayout.new(Landroid/content/Context;)V", "android/widget/FrameLayout$LayoutParams.new(III)V", "android/view/ViewParent.requestDisallowInterceptTouchEvent", "android/view/View.getParent",
 	"android/widget/ScrollView.new(Landroid/content/Context;)V", "android/widget/ScrollView.setFillViewport", "android/widget/HorizontalScrollView.new(Landroid/content/Context;)V", "android/widget/HorizontalScrollView.setFillViewport",
 	# Texts and controls.
-	"android/widget/TextView.new(Landroid/content/Context;)V", "android/widget/TextView.setText(Ljava/lang/CharSequence;)V", "android/widget/TextView.getText", "android/widget/TextView.setHint(Ljava/lang/CharSequence;)V",
+	"android/widget/TextView.new(Landroid/content/Context;)V", "android/widget/TextView.setText(Ljava/lang/CharSequence;)V", "android/widget/TextView.setText([CII)V", "android/widget/TextView.getText", "android/widget/TextView.setHint(Ljava/lang/CharSequence;)V",
 	"android/widget/TextView.setTextSize(IF)V", "android/widget/TextView.setTextColor(I)V", "android/widget/TextView.setTextAppearance(I)V", "android/widget/TextView.setTypeface(Landroid/graphics/Typeface;)V", "android/widget/TextView.setMaxLines", "android/widget/TextView.setSingleLine(Z)V",
 	"android/widget/TextView.setEllipsize", "android/widget/TextView.setGravity", "android/widget/TextView.setIncludeFontPadding", "android/widget/TextView.setFallbackLineSpacing", "android/widget/TextView.setBreakStrategy", "android/widget/TextView.setHyphenationFrequency",
 	"android/widget/TextView.getPaint", "android/widget/TextView.getLineHeight", "android/widget/TextView.getTypeface", "android/widget/TextView.getTextSize", "android/widget/TextView.getCurrentTextColor", "android/widget/TextView.setAllCaps", "android/widget/TextView.setInputType", "android/widget/TextView.setImeOptions", "android/widget/TextView.setOnEditorActionListener",
@@ -202,7 +202,18 @@ name = "AndroidLayouts"
 thread = "caller"
 protocols = ["android/view/View$OnLayoutChangeListener"]
 methods = [
-	{ name = "changed", selector = "onLayoutChange" },
+	# The view stays a number here too, since Android calls this for each layout.
+	{ name = "changed", selector = "onLayoutChange", encoding = "(Landroid/view/View;IIIIIIII)V", params = [
+		{ name = "view", c-type = "int64_t", type = "i64" },
+		{ name = "left", c-type = "int32_t", type = "i32" },
+		{ name = "top", c-type = "int32_t", type = "i32" },
+		{ name = "right", c-type = "int32_t", type = "i32" },
+		{ name = "bottom", c-type = "int32_t", type = "i32" },
+		{ name = "oldLeft", c-type = "int32_t", type = "i32" },
+		{ name = "oldTop", c-type = "int32_t", type = "i32" },
+		{ name = "oldRight", c-type = "int32_t", type = "i32" },
+		{ name = "oldBottom", c-type = "int32_t", type = "i32" },
+	] },
 ]
 
 [[native.bindings.delegates]]
@@ -226,7 +237,9 @@ name = "AndroidMessages"
 thread = "caller"
 protocols = ["android/os/Handler$Callback"]
 methods = [
-	{ name = "got", selector = "handleMessage" },
+	{ name = "got", selector = "handleMessage", encoding = "(Landroid/os/Message;)Z", result = "bool", c-result = "uint8_t", params = [
+		{ name = "message", c-type = "int64_t", type = "i64" },
+	] },
 ]
 
 [[native.bindings.delegates]]
@@ -285,7 +298,14 @@ name = "AndroidScrolls"
 thread = "ui"
 protocols = ["android/view/View$OnScrollChangeListener"]
 methods = [
-	{ name = "scrolled", selector = "onScrollChange" },
+	# The view stays a number: a handle for it would ask for memory at each step of a scroll.
+	{ name = "scrolled", selector = "onScrollChange", encoding = "(Landroid/view/View;IIII)V", params = [
+		{ name = "view", c-type = "int64_t", type = "i64" },
+		{ name = "x", c-type = "int32_t", type = "i32" },
+		{ name = "y", c-type = "int32_t", type = "i32" },
+		{ name = "oldX", c-type = "int32_t", type = "i32" },
+		{ name = "oldY", c-type = "int32_t", type = "i32" },
+	] },
 ]
 
 [[native.bindings.delegates]]
