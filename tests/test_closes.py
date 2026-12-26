@@ -176,7 +176,7 @@ class SubPipe extends Pipe {
                                    f"with '@closes' and close it there, {variable}")
         stage = "class Stage { %s GPUFence dev; Stage(%s GPUFence dev) { self.dev = dev; } %s }\n"
         self.reports_code("E0141", "Stage s = Stage(openFence(1));", before=FENCE + stage % ("private", "", ""),
-                          contains="'Stage' doesn't close the 'GPUFence' that it gets here: mark its parameter 'dev' and "
+                          contains="'Stage' doesn't close the 'GPUFence' that it gets here: mark its parameter 1 and "
                                    f"the field that keeps it with '@closes', {variable}")
         self.reports_code("E0141", "step(openFence(1));", before=FENCE + "void step(GPUFence? fence) {}\n",
                           contains="'step' doesn't close the 'GPUFence' that it gets here: mark its parameter 1 ")

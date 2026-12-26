@@ -336,7 +336,7 @@ class Run:
         answers = yield [*(("package", r) for r in self.roots), *(("bindings", r) for r in self.roots),
                          *(("libraries", r) for r in self.roots)]
         packages, bound, libraries = (answers[at:at + n] for at in range(0, 3 * n, n))
-        modules, names, owner, generated, companions = {}, {}, {}, {}, {}
+        modules, names, owner, generated, companions, others = {}, {}, {}, {}, {}, {}
         # For each package, the packages it depends on. One that isn't the package its folder has is an error.
         uses = [[self.roots.index(root) for _, root, _ in package["uses"]] for package in packages]
         wrong = [f"{where}: the package in {self.display(root)} is '{packages[self.roots.index(root)]['name']}', "
@@ -352,6 +352,8 @@ class Run:
             for path, name in package["modules"] if package["name"] is not None else ():
                 if name := bound[index]["names"].get(path, name):  # a file for another system has none
                     add(path, name, index)
+            written = dict(package["modules"])
+            others |= {written.get(each, each): [index, *on] for each, on in bound[index]["others"].items()}
         bind_diags = [each for info in (*bound, *libraries) for each in info["diagnostics"]]
         for index, binfo in enumerate(bound):
             for gpath, (gname, *_) in binfo["entries"].items():
@@ -370,7 +372,7 @@ class Run:
                      if path in modules and os.path.dirname(path) == self.roots[index]] * package["prelude"]
                     for index, package in enumerate(packages)]
         named = {name.rpartition(".")[0] for name in self.language.prelude.values()}  # what the language's forms use
-        return {"modules": modules, "names": names, "owner": owner, "uses": uses, "inside": inside,
+        return {"modules": modules, "names": names, "others": others, "owner": owner, "uses": uses, "inside": inside,
                 "language": [names[name] for name in sorted(named) if name in names],
                 "implicit": [[path for other in each for path in preludes[other]] for each in uses],
                 "generated": generated, "companions": companions, "packages": [p["name"] for p in packages],
@@ -391,16 +393,20 @@ class Run:
 
     def scope(self, path: str):
         """The modules that a module imports. It can import those of its own package and of the
-        packages that its package depends on, and has imported those of a prelude among them."""
+        packages that its package depends on, and has imported those of a prelude among them. `unknown` says what is
+        wrong with an import of any other."""
         imports, table = yield [("imports", path), ("table",)]
         own, missing = table["owner"][path], []
         visible = [*table["implicit"][own], *table.get("companions", {}).get(path, ())]
         for name, line, column in imports:
             other = table["names"].get(name)
+            at, *systems = table["others"].get(name, [None])
             if other is not None and table["owner"][other] in (own, *table["uses"][own]):
                 visible.append(other)
             else:
-                missing.append([line, column, name])
+                missing.append([line, column, f"'{name}' isn't available for {self.target.name}: it is for "
+                                f"{', '.join(dict.fromkeys(systems))}" if other is None and at in (
+                                    own, *table["uses"][own]) else f"there's no module '{name}'"])
         return {"visible": [other for other in dict.fromkeys(visible) if other != path], "unknown": missing,
                 "inside": table["inside"].get(path, [])}
 

@@ -145,13 +145,12 @@ def itself(language, value: Core) -> Core:
 
 def unclosed(language, node: Core, tag: str, getter: dict, at: int) -> str:
     """What to do with a resource that a call gives and nothing closes, if a function gets it as its parameter `at`."""
-    type, names = language.spell(node.type), getter.get("labels")  # a function has its names if a call here uses one
+    type = language.spell(node.type)
     if at >= len(getter.get("parameters", ())):
         return f"resource of type '{type}' must be closed, stored, or returned"
-    which = f"'{names[at]}'" if names else at + 1
     also, then = ("and the field that keeps it ", "") if getter.get("constructor") else ("", " and close it there")
     return (f"'{getter["name"].rpartition(".")[2]}' doesn't close the '{type}' that it gets here: mark its parameter "
-            f"{which} {also}with '{tag}'{then}, or have the '{type}' in a variable and close it")
+            f"{at + 1} {also}with '{tag}'{then}, or have the '{type}' in a variable and close it")
 
 
 def gets(node: Core) -> list[Core]:

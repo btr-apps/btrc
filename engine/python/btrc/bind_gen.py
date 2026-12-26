@@ -76,10 +76,13 @@ def entries_of(data: dict, host: str, surf: conventions.Surface) -> tuple[list[d
             if host in (each.get("os") or [host])], wrong
 
 
-def platform_files(root: str, data: dict, host: str, files: list[str]) -> tuple[dict[str, str], list[str]]:
-    """The module that each platform file is if it isn't named after it, "" for a file of other systems, and what is
-    wrong."""
-    names, wrong = {}, []
+def platform_files(root: str, data: dict, host: str, files: list[str]) -> tuple[dict[str, str], dict, list[str]]:
+    """The module that each platform file is if it isn't named after it, "" for a file of other systems, the systems of
+    each module or file that is for others, and what is wrong."""
+    names, wrong, others = {}, [], {}
+    for each in data.get("native", {}).get("bindings", ()):
+        if host not in each.get("os", [host]):
+            others.setdefault(each["module"], []).extend(each["os"])
     for each in data.get("platform", {}).get("modules", ()):
         # `modules` lists files that keep their own names; `module` and `file` name the module that a file is.
         if each.keys() not in ({"os", "modules"}, {"os", "module", "file"}) or not all(each.values()):
@@ -90,11 +93,12 @@ def platform_files(root: str, data: dict, host: str, files: list[str]) -> tuple[
             path = str(Path(root, file))
             if host not in each["os"]:
                 names.setdefault(path, "")
+                others.setdefault(each.get("module", path), []).extend(each["os"])
                 continue
             names[path] = each.get("module")
             if path not in files:
                 wrong.append(f"cannot locate platform module '{file}'")
-    return {path: name for path, name in names.items() if name is not None}, wrong
+    return {path: name for path, name in names.items() if name is not None}, others, wrong
 
 
 def resolve_inputs(root: str, entry: dict, loaded, target: str = "") -> tuple[
@@ -418,7 +422,7 @@ def bindings(run, root: str):
     host = active_os(surf, run.target.name)
     found, libraries, files = yield [("manifest", root), ("libraries", root), ("files", root)]
     active, wrong = entries_of(found["data"], host, surf)
-    names, more = platform_files(root, found["data"], host, files)
+    names, others, more = platform_files(root, found["data"], host, files)
     wrong += more + [f"invalid platform module name '{name}'" for name in names.values()
                      if name and run.unnamed(name.split(".")) is not None]
     entries, shares, folder = {}, {}, bind_dir(run, root)
@@ -433,7 +437,8 @@ def bindings(run, root: str):
         entry["shares"], more = yield from shared_classes(run, root, entries, entry)
         entries[path], shares[path] = [name, host, json.dumps(entry, sort_keys=True)], [*entry["shares"]]
         wrong += more
-    return {"entries": entries, "shares": shares, "names": names, "diagnostics": found["diagnostics"] + stated(wrong)}
+    return {"entries": entries, "shares": shares, "names": names, "others": others,
+            "diagnostics": found["diagnostics"] + stated(wrong)}
 
 
 def link_flags(run):
