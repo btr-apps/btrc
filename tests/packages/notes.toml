@@ -31,6 +31,13 @@
 "test_cycles.Report.test_a_thread_has_nothing_of_the_program_once_its_task_is_over" = "it puts pauses of 0.4 s into the emitted C, before a thread lets go of its closure and after it has said that it is over"
 "test_core_text.RegularExpressions.test_a_search_that_is_kept_allocates_nothing" = "a program that ends right after it has joined a thread can say that C still has the thread's Ending, on a busy computer"
 
+# Tests that nothing is lost without, with the reason and the names of the tests that check the same.
+[goes]
+
+# Tests that have moved and whose Python form stays for now, since a system's run needs it. The reason names the system.
+[kept]
+"test_stdlib_platform_erg.TestPlatformErgonomicsAndBlake2s.test_app_dirs_cross_platform_live_and_traversal_rejection" = "windows, chrome: the moved one fails there, as it looks at HOME"
+
 # Tests written by hand in place of one that reads the library's sources, which a moved one can't.
 [written]
 "test_codes.TestCodes.test_every_value_comes_back" = ["ML everyTypeOfNumbersComesBackFromBothFormats", "ML everyTypeOfMetadataComesBack", "Testing everyPhaseComesBackAndHasItsName"]

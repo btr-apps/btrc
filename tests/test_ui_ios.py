@@ -74,7 +74,29 @@ class TestPhone(unittest.TestCase):
             "back: Row 2, the same element true",
             "forty places: all rows true, the one left behind says nothing",
             "top again: Row 2",
-            "slider: 0.8 dB, then 0.3 dB",
+            "slider: -6 dB, then -45 dB",
+        ], done.output)
+
+    def test_a_question_is_the_systems_own_and_gets_one_answer(self):
+        """Escape leaves it by what an answer is for, and not by an English word. Return never destroys anything."""
+        done = run(self.phone, "question")
+        self.assertEqual(done.exit, 0, done.output)
+        german = "Alle Titel löschen? | Sie sind dann weg. | Löschen destroys | Abbrechen cancels"
+        self.assertEqual([line[2:] for line in done.output.splitlines() if line.startswith("> ")], [
+            "asked: Delete All Songs? | This can't be undone. | Delete All Songs destroys | Cancel cancels, answers [], cleared 0, types in nothing",
+            "a tap: no alert, answers [], cleared 1, types in Name",
+            f"in German: {german}, answers [], cleared 1, types in nothing",
+            f"Return: {german}, answers [], cleared 1, types in nothing",
+            "Escape: no alert, answers [0], cleared 1, types in Name",
+            "a driver before it shows: no alert, answers [0, 1], cleared 1, types in Name",
+            "a tap and a driver: no alert, answers [0, 1, 1], cleared 1, types in Name",
+            "nobody needs it: no alert, answers [0, 1, 1], cleared 1, types in Name",
+            "another: Restart? |  | Restart, Return | Cancel cancels, answers [0, 1, 1], cleared 1, types in nothing",
+            "what failed: Restart didn't work | the server is gone | OK, answers [0, 1, 1], cleared 1, types in nothing",
+            "read: no alert, answers [0, 1, 1], cleared 1, types in Name",
+            "a sheet over the field: types in nothing",
+            "the sheet has gone: types in Name",
+            "each answer: Don't Save 0, Cancel 1, Save 2",
         ], done.output)
 
     def test_texts_have_the_colors_of_the_system_also_when_a_person_asks_for_more_contrast(self):
@@ -119,6 +141,14 @@ class TestPad(unittest.TestCase):
             "Tab again: Reset Sound",
             "back: Start Muted",
             "back again: nothing, keyboard true",
+        ], done.output)
+
+    def test_a_window_that_the_program_closes_takes_its_question_along(self):
+        done = run("ipad", "closing")
+        self.assertEqual(done.exit, 0, done.output)
+        self.assertEqual([line[2:] for line in done.output.splitlines() if line.startswith("> ")], [
+            "asked: Save the changes? |  | Save, Return | Cancel cancels, windows 2",
+            "the question has gone: answers [], windows 1",
         ], done.output)
 
     def test_each_window_has_one_scene_with_its_title(self):

@@ -10,9 +10,44 @@ import Library.UI.RawAppKit;
 
 const u32 CG_ALPHA_PREMULTIPLIED_LAST = 1;
 
+/// Draws the window `sheet` where AppKit shows it over `window`, whose content is `height` points high, on the color `ground` and with a line
+/// around it. AppKit draws no glass and no shadow into a context, so the picture has none.
+void drawSheet(CGContext context, NSView sheet, NSView window, f64 height, CGColor? ground, CGColor? line) {
+	NSView? content = NSWindow_contentView(sheet);
+	if (content == null) {
+		return;
+	}
+	NSView_setWantsLayer(content, true);
+	NSView_layoutSubtreeIfNeeded(content);
+	NSView_displayIfNeeded(content);
+	CALayer? layer = NSView_layer(content);
+	if (layer == null) {
+		return;
+	}
+	// AppKit counts from the bottom of the display.
+	CGRect place = NSWindow_frame(sheet);
+	CGRect below = NSWindow_frame(window);
+	CGContextSaveGState(context);
+	CGContextTranslateCTM(context, place.origin.x - below.origin.x, below.origin.y + height - place.origin.y);
+	CGContextScaleCTM(context, 1.0, -1.0);
+	CGContextAddRect(context, CGRect(CGPoint(0.0, 0.0), place.size));
+	CGContextSetFillColorWithColor(context, ground);
+	CGContextFillPath(context);
+	if (CALayer_contentsAreFlipped(layer)) {
+		CGContextTranslateCTM(context, 0.0, place.size.height);
+		CGContextScaleCTM(context, 1.0, -1.0);
+	}
+	CALayer_renderInContext(layer, context);
+	CGContextAddRect(context, CGRect(CGPoint(0.0, 0.0), place.size));
+	CGContextSetStrokeColorWithColor(context, line);
+	CGContextSetLineWidth(context, 1.0);
+	CGContextStrokePath(context);
+	CGContextRestoreGState(context);
+}
+
 /// Draws the live AppKit view `rootView` into `into`, at logical `(logW, logH)` and `backingScale`. What the view leaves free
 /// has the color `behind`, so every pixel is opaque.
-void captureNativeView(NSView rootView, f64 logW, f64 logH, f64 backingScale, CGColor? behind, FrameBuffer into) {
+void captureNativeView(NSView rootView, f64 logW, f64 logH, f64 backingScale, CGColor? behind, FrameBuffer into, @ui Function<void(CGContext)>? above = null) {
 	if (!Math.isFinite(logW) || !Math.isFinite(logH) || logW < 1.0 || logH < 1.0) {
 		throw StateError("AppKitBackend.captureFrame requires a non-empty root view frame");
 	}
@@ -45,5 +80,8 @@ void captureNativeView(NSView rootView, f64 logW, f64 logH, f64 backingScale, CG
 	CGContextTranslateCTM(context, 0.0, f64(height));
 	CGContextScaleCTM(context, scale, -scale);
 	CALayer_renderInContext(rootLayer, context);
+	if (above != null) {
+		above(context);
+	}
 	CGContextFlush(context);
 }
