@@ -4,7 +4,7 @@ import Library.Core.Collections.Handle;
 import Library.Geometry.Rect;
 import Library.UI.{ControlCatalog, IconCatalog, ThemeCatalog};
 import Library.UI.Drawn.{ControlState, ControlTexts, DrawnTexts};
-import Library.UI.Themes.{Appearance, Glyph, Part, TextSetter, TextStyle};
+import Library.UI.Themes.{Appearance, Glyph, Look, Part, TextSetter, TextStyle};
 import Library.UI.Tree.{OptionParts, ViewTree};
 import Library.UI.View.View;
 
