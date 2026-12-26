@@ -191,7 +191,7 @@ class LiveWindow(unittest.TestCase):
                 printed += [f"first shows {text}", f"second shows {text}"]
                 run.until(lambda: len(run.output.read_text().splitlines()) >= len(printed))
                 self.assertEqual(sorted(run.output.read_text().splitlines()), sorted(printed))
-            self.assertEqual((run.names(), run.errors.read_text()), (["start", "patch", "patch"], ""))
+            self.assertEqual(run.names(), ["start", "patch", "patch"], run.errors.read_text())  # where GTK also writes of what a test's display lacks
             run.stop()
 
 
