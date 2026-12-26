@@ -5,6 +5,13 @@
 # tests/packages says there itself what it needs.
 
 [[cannot]]
+why = "the guest has no network, so that Windows waits longer for a name than btrc does"
+on = ["windows"]
+tests = [
+	"tests.test_net_sockets.TestSockets.test_an_unknown_name_gives_the_code_of_the_system",
+]
+
+[[cannot]]
 why = "iOS lets no app start another program"
 on = ["iphone"]
 tests = [
@@ -40,6 +47,10 @@ why = "iOS lets no app start another program"
 on = ["iphone", "iphone27", "ipad"]
 run = false
 tests = [
+	"tests.test_btrc_drive.TestBtrcDriveAndTestingUI.test_live_e2e_btrc_drive_binary_cli_roi_filmstrip_run_and_mcp",
+	"tests.test_testing_journeys.Journeys.test_expect_and_query_compare_what_the_app_shows",
+	"tests.test_testing_journeys.Journeys.test_input_that_nobody_took_fails",
+	"tests.test_testing_journeys.Journeys.test_wait_lasts_until_what_it_expects_or_its_limit",
 	"tests.test_program_end.TestProgramEnd.test_the_whole_chain_ends_when_the_first_program_is_killed",
 	"tests.test_program_end.TestProgramEnd.test_two_hundred_children_at_once",
 	"tests.test_program_end.TestProgramEnd.test_a_child_that_may_go_on",
@@ -101,6 +112,13 @@ tests = [
 
 [[cannot]]
 why = "looks at this computer: at the C of a build for it, or at its C compiler"
+on = ["iphone", "android-10", "windows", "linux-arm64", "linux-arm64-glibc", "chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
+tests = [
+	"tests.test_crypto_stack.TestTheAddressSanitizer.test_it_finds_nothing",
+]
+
+[[cannot]]
+why = "looks at this computer: at the C of a build for it, or at its C compiler"
 on = ["windows", "linux-arm64", "linux-arm64-glibc"]
 tests = [
 	"tests.test_core_bytes.Ranges.test_a_big_endian_processor_is_refused",
@@ -125,7 +143,6 @@ why = "looks at this computer: at the C of a build for it, or at its C compiler"
 on = ["iphone", "android", "android-10", "windows", "linux-arm64", "linux-arm64-glibc", "chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
 tests = [
 	"tests.test_counts.Counts.test_what_a_round_counts",
-	"tests.test_crypto_stack.TestTheAddressSanitizer.test_it_finds_nothing",
 	"tests.test_crypto_stack_arm.TestNothingIsLeftBehindOnARM.test_no_secret_stays_in_memory_that_was_given_back",
 	"tests.test_crypto_stack_arm.TestNothingIsLeftBehindOnARM.test_no_secret_stays_on_the_stack_or_in_a_register",
 ]
@@ -279,8 +296,8 @@ tests = [
 ]
 
 [[cannot]]
-why = "looks at this computer: at the machine code that its gcc makes of the C, which here is that for Windows"
-on = ["windows"]
+why = "looks at this computer: at the machine code that its gcc makes of the C, which here is that for another system"
+on = ["android", "android-10", "windows"]
 tests = [
 	"tests.test_crypto_machine_code.TestNoJumpOnSecrets",
 ]
@@ -499,7 +516,7 @@ tests = [
 ]
 
 [[cannot]]
-why = "a page has no processes, no environment and no POSIX"
+why = "a page has no processes, `Env` has no variables there, and there is no POSIX"
 on = ["chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
 tests = [
 	"setUpClass (tests.test_system_process.TestSystemProcess)",
@@ -579,17 +596,6 @@ why = "the test's own C includes sys/resource.h, which Windows doesn't have"
 on = ["windows"]
 tests = [
 	"tests.test_core_text.TextForC.test_a_list_of_texts_with_a_nul_in_one_is_refused_and_released",
-]
-
-[[cannot]]
-why = "iOS shows one app at a time, and this test runs btrc-drive beside the app that it drives"
-on = ["iphone"]
-tests = [
-	"tests.test_btrc_drive.TestBtrcDriveAndTestingUI.test_live_e2e_btrc_drive_binary_cli_roi_filmstrip_run_and_mcp",
-	"tests.test_testing_journeys.Journeys.test_expect_and_query_compare_what_the_app_shows",
-	"tests.test_testing_journeys.Journeys.test_input_that_nobody_took_fails",
-	"tests.test_testing_journeys.Journeys.test_wait_lasts_until_what_it_expects_or_its_limit",
-	"tests.test_testing_checks.Drive.test_the_exit_code_says_what_happened",
 ]
 
 [[cannot]]
@@ -753,13 +759,6 @@ tests = [
 ]
 
 [[cannot]]
-why = "open: btrc has no file dialog for Windows yet, and one of the samples opens one"
-on = ["windows"]
-tests = [
-	"tests.test_stdlib_ui.TestStdlibUi.test_docs_samples_and_cross_target_c11",
-]
-
-[[cannot]]
 why = "open: Windows has Unix sockets, and btrc doesn't use them there yet"
 on = ["windows"]
 tests = [
@@ -792,6 +791,15 @@ why = "an app has one window on an iPhone"
 on = ["iphone", "iphone27"]
 tests = [
 	"tests.test_main_values.MainValues.test_values_arrive_after_the_first_window_has_closed",
+	"tests.test_ui_run.Run.test_a_person_opens_one_more_window",
+]
+
+[[cannot]]
+why = "iOS keeps an app that has closed its last window, and the test waits for its end"
+on = ["iphone", "iphone27", "ipad"]
+run = false
+tests = [
+	"tests.test_ui_run.Run.test_an_app_shows_a_picture_for_each_refresh_and_rests",
 ]
 
 [[cannot]]

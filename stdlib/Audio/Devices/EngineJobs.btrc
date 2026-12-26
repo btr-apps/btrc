@@ -120,6 +120,8 @@ class EngineStream {
 	/// start is another one, so the app can always try.
 	i64 interrupted = 0;
 	i64 halted = 0;
+	/// Whether the app is put away and may not play on.
+	bool isAway = false;
 	/// Why the system ended it, or "".
 	string haltReason = "";
 	/// What the main thread knows.
@@ -138,12 +140,15 @@ class EngineStream {
 	bool shouldRun {
 		get {
 			i64 start = self.signals.start;
-			return start > 0 && start != self.interrupted && start != self.halted;
+			return start > 0 && start != self.interrupted && start != self.halted && !self.isAway;
 		}
 	}
 
 	/// Whether the stream goes on when a call or another app gives the sound back.
 	bool isInterrupted { get => self.signals.isStarted && self.signals.start == self.interrupted; }
+
+	/// Whether it goes on by itself some time.
+	bool isWaiting { get => self.isInterrupted || self.isAway && self.signals.isStarted && !self.isHalted; }
 
 	/// Whether the system ended what the app had started last.
 	bool isHalted { get => self.halted != 0 && Math.abs(self.signals.start) == self.halted; }
@@ -226,6 +231,8 @@ class EngineJobs {
 	/// When the timer rings, or 0.
 	private i64 lookTime = 0;
 	private bool isWatched = false;
+	/// Whether the app is put away and may not play on.
+	private bool isAway = false;
 	private i64? listedVersion = null;
 	/// What the user has decided, or `null` while nobody needed to know. An app that only plays never asks the system.
 	private MicrophoneAccess? access = null;
@@ -269,7 +276,9 @@ class EngineJobs {
 			case EngineRequest.Open(number, slot):
 				StreamOpening? opening = slot.tryTake();
 				if (opening != null && !opening.signals.isOver) {
-					self.streams.push(EngineStream(number, opening));
+					EngineStream made = EngineStream(number, opening);
+					made.isAway = self.isAway;
+					self.streams.push(made);
 				}
 			case EngineRequest.Move(number, slot):
 				self.move(number, slot.tryTake());
@@ -353,7 +362,7 @@ class EngineJobs {
 				break; // `update` finds out what changed.
 			case AudioSystemEvent.Interrupted:
 				for each in self.streams {
-					each.interrupted = each.shouldRun ? each.signals.start : each.interrupted;
+					each.interrupted = each.shouldRun || each.isAway && each.isWaiting ? each.signals.start : each.interrupted;
 				}
 			case AudioSystemEvent.Resumed(goesOn):
 				for each in self.streams {
@@ -369,7 +378,10 @@ class EngineJobs {
 						self.halt(each, each.isThrough ? HEADPHONES_GONE : "");
 					}
 				}
+			case AudioSystemEvent.PutAway:
+				self.setAway(true);
 			case AudioSystemEvent.Returned:
+				self.setAway(false);
 				// Not every interruption has an end that the system tells. A stream that can't start yet tries it again.
 				for each in self.streams {
 					each.interrupted = each.isListenedTo ? each.interrupted : 0;
@@ -379,9 +391,16 @@ class EngineJobs {
 		}
 	}
 
+	private void setAway(bool isAway) {
+		self.isAway = isAway;
+		for each in self.streams {
+			each.isAway = isAway;
+		}
+	}
+
 	/// Ends what the app has started, and has the main thread show it.
 	private void halt(EngineStream each, string reason) {
-		if (each.shouldRun || each.isInterrupted) {
+		if (each.shouldRun || each.isWaiting) {
 			each.halted = each.signals.start;
 			each.haltReason = reason;
 			self.link.tell(EngineReport.Halt(each.number, each.halted));
@@ -462,7 +481,7 @@ class EngineJobs {
 				self.noteAccess(stream.wasRefused ? MicrophoneAccess.Refused : MicrophoneAccess.Allowed);
 			}
 			AudioStreamStatus status = AudioStreamStatus.of(stream);
-			if (status.state == AudioStreamState.Stopped && each.isInterrupted) {
+			if (status.state == AudioStreamState.Stopped && each.isWaiting) {
 				status.state = AudioStreamState.Interrupted;
 			} else if (status.state == AudioStreamState.Stopped && each.isHalted) {
 				status.failure = each.haltReason;
