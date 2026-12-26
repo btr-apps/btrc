@@ -25,7 +25,7 @@ tests = [
 
 [[cannot]]
 why = "looks at this computer: at the C of a build for it, or at its C compiler"
-on = ["iphone", "android", "android-10"]
+on = ["iphone", "android", "android-10", "chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
 tests = [
 	"tests.test_core_bytes.Ranges.test_a_big_endian_processor_is_refused",
 	"tests.test_memory_range.Ranges.test_a_checked_read_or_write_leaves_its_throw_out_of_the_function_that_uses_it",
@@ -96,4 +96,30 @@ why = "the peer is on this computer, and adb's bridge accepts each connection it
 on = ["android", "android-10"]
 tests = [
 	"tests.test_net_limits.TestDefaultDeadlines.test_connect",
+]
+
+[[cannot]]
+why = "looks at this computer: at the C of a build for it, or at its C compiler"
+on = ["chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
+tests = [
+	"tests.test_errors.Errors.test_a_checked_division_leaves_its_throw_out_of_the_function_that_uses_it",
+	"tests.test_errors.Errors.test_error_diagnostics_and_c_abi",
+	"tests.test_strings.Strings.test_a_text_that_is_too_long_for_quotes_in_c",
+	"tests.test_strings.Strings.test_f_strings_format_text_numbers_bools_and_formattable_objects",
+	"tests.test_strings.Strings.test_string_literals_print_escape_and_measure_utf8_bytes",
+]
+
+[[cannot]]
+why = "looks at this computer: at the numbers that its C headers give errors and signals. A page has WASI's for errors, and no signals"
+on = ["chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
+tests = [
+	"tests.test_system_codes.TestSystemCodes.test_a_signal_has_the_number_that_the_headers_give_it",
+	"tests.test_system_codes.TestSystemCodes.test_an_errno_has_the_number_that_the_headers_give_it",
+]
+
+[[cannot]]
+why = "a page doesn't tell a program how much memory it has used"
+on = ["chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
+tests = [
+	"tests.test_core_text.TextForC.test_a_list_of_texts_with_a_nul_in_one_is_refused_and_released",
 ]
