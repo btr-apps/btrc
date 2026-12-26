@@ -1,7 +1,8 @@
 //! Beats: which views of a window get another look again and again while some work goes on, and when.
 
 /// The slots of these views, and for how long there have been some. All of them have the same beat, so they change in the same frame and the
-/// window needs no other one for them. The first beat begins when there was none before.
+/// window needs no other one for them. Beat 0 is the look that the first of them comes with. Beat 1 begins with the first time that passes, so
+/// that it moves from its first frame on, and each later one after the length of a beat.
 class Beats {
 	const Vector<i64> slots = [];
 	private f64 passed = 0.0;
@@ -28,8 +29,7 @@ class Beats {
 		}
 	}
 
-	/// Which beat it is, from 0 on.
-	i64 now { get => self.length <= 0.0 ? 0 : i64(Math.floor(self.passed / self.length)); }
+	i64 now { get => self.length <= 0.0 || self.passed <= 0.0 ? 0 : 1 + i64(Math.floor(self.passed / self.length)); }
 
 	/// Hears that `seconds` have passed and that a beat has `length`. Returns whether another one has begun.
 	bool pass(f64 seconds, f64 length) {
@@ -40,7 +40,14 @@ class Beats {
 	}
 
 	/// In how many seconds the next one begins, or null if there's none.
-	f64? next { get => self.slots.isEmpty || self.length <= 0.0 ? null : self.length * (Math.floor(self.passed / self.length) + 1.0) - self.passed; }
+	f64? next {
+		get {
+			if (self.slots.isEmpty || self.length <= 0.0) {
+				return null;
+			}
+			return self.passed <= 0.0 ? 0.0 : self.length * (Math.floor(self.passed / self.length) + 1.0) - self.passed;
+		}
+	}
 }
 
 /// The one of two times that comes sooner. Each of them can be missing.
