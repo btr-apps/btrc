@@ -14,12 +14,14 @@ const u64 MOST_BYTES = u64(1) << 60;
 @noThrow Address<HeapUnit>? allocate(u64 bytes) {
 	Address<HeapUnit>? heap = ownHeap();
 	if (heap != null && bytes <= MOST_SHARED) {
-		Address<HeapUnit>? header = linkAt(heap, sharedUnit(bytes));
+		Address<HeapUnit>? header = Memory.read(heap, sharedUnit(bytes)).link;
 		if (header != null) {
-			Address<HeapUnit>? block = linkAt(header, BLOCKS);
+			HeapUnit blocks = Memory.read(header, BLOCKS);
+			Address<HeapUnit>? block = blocks.link;
 			if (block != null) {
-				setLink(header, BLOCKS, linkAt(block, 0));
-				setNumber(header, BLOCKS, numberAt(header, BLOCKS) + 1);
+				blocks.link = Memory.read(block, 0).link;
+				blocks.number += 1;
+				Memory.put<Memory, HeapUnit>(null, header, BLOCKS, blocks);
 				return block;
 			}
 		}
@@ -108,11 +110,10 @@ const u64 MOST_BYTES = u64(1) << 60;
 		Address<HeapUnit> header = unitAt(block, i64(place >> SPAN_BITS) * HEADER_UNITS - i64(place >> 4));
 		Address<HeapUnit>? heap = ownHeap();
 		if (heap != null && isSame(heap, linkAt(header, OWNER))) {
-			Address<HeapUnit>? first = linkAt(header, BLOCKS);
-			if (isSame(block, first) || place & 15 != 0) {
+			if (place & 15 != 0 || isSame(block, Memory.read(header, BLOCKS).link)) {
 				endForBlock();
 			}
-			putBlock(heap, header, block, first);
+			putBlock(heap, header, block);
 			return;
 		}
 	}
@@ -146,7 +147,7 @@ const u64 MOST_BYTES = u64(1) << 60;
 	bool isGood = @addressInt(block) & 15 == 0 && numberAt(chunkOf(header), OWNER) == CHUNK_MARK && spanOf(header) != 0;
 	if (isGood && linkAt(header, OWNER) == null) {
 		u64 kind = numberAt(header, PREVIOUS);
-		isGood = kind == KIND_LARGE || kind == KIND_ROW && isSame(block, startOf(header));
+		isGood = (kind == KIND_LARGE || kind == KIND_ROW) && placeInChunk(block) & (SPAN_BYTES - 1) == 0;
 	}
 	if (!isGood) {
 		endForBlock();

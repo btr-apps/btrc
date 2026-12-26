@@ -135,13 +135,14 @@ const u64 NO_NOTICE = ~u64(0);
 }
 
 /// Puts a block back into its span, for the thread that has the heap.
-@inline @noThrow void putBlock(Address<HeapUnit> heap, Address<HeapUnit> header, Address<HeapUnit> block, Address<HeapUnit>? first) {
-	setLink(block, 0, first);
-	setLink(header, BLOCKS, block);
-	u64 used = numberAt(header, BLOCKS) - 1;
-	setNumber(header, BLOCKS, used);
-	if (used == numberAt(header, PREVIOUS)) {
-		settleSpan(heap, header, used);
+@inline @noThrow void putBlock(Address<HeapUnit> heap, Address<HeapUnit> header, Address<HeapUnit> block) {
+	HeapUnit blocks = Memory.read(header, BLOCKS);
+	setLink(block, 0, blocks.link);
+	blocks.link = block;
+	blocks.number -= 1;
+	Memory.put<Memory, HeapUnit>(null, header, BLOCKS, blocks);
+	if (blocks.number == Memory.read(header, PREVIOUS).number) {
+		settleSpan(heap, header, blocks.number);
 	}
 }
 
@@ -199,8 +200,7 @@ const u64 NO_NOTICE = ~u64(0);
 	}
 	for (i64 put = 0; block != null && put < most; put += 1) {
 		Address<HeapUnit>? next = linkAt(block, 0);
-		Address<HeapUnit> header = headerOf(block);
-		putBlock(heap, header, block, linkAt(header, BLOCKS));
+		putBlock(heap, headerOf(block), block);
 		block = next;
 	}
 	setLink(heap, PENDING, block);
@@ -225,8 +225,7 @@ const u64 NO_NOTICE = ~u64(0);
 		Address<HeapUnit>? block = first;
 		while (block != null) {
 			Address<HeapUnit>? next = linkAt(block, 0);
-			Address<HeapUnit> header = headerOf(block);
-			putBlock(owner, header, block, linkAt(header, BLOCKS));
+			putBlock(owner, headerOf(block), block);
 			block = next;
 		}
 		empty = linkAt(owner, EMPTY);

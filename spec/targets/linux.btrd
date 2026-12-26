@@ -117,5 +117,3 @@ helper heapNeeded;
 helper heapSystem;
 @emit("{helper.heapCases}")
 helper heapPlaces;
-@emit("{helper.heapWords}\n{helper.heapNames}")
-helper targetEntryState;

@@ -11,8 +11,6 @@ const i32 OWN_HEAP = 9;
 const i32 OWN_HEAP_STATE = 10;
 /// The locks of the heap, cells of `i32`, each with a cache line of its own.
 const i32 OWN_HEAP_LOCKS = 11;
-/// The function that calls the system for the heap, a `HeapCall`.
-const i32 OWN_HEAP_CALL = 12;
 
 /// 16 bytes, the smallest block that there is and what every block is a multiple of. A free block is linked to the next one
 /// in its first unit.
@@ -29,7 +27,7 @@ const i64 UNIT_BYTES = 16;
 }
 
 @inline @noThrow Address<HeapUnit>? linkAt(Address<HeapUnit> start, i64 place) {
-	return @valueAt(Memory.offset(start, place)).link;
+	return Memory.read(start, place).link;
 }
 
 @inline @noThrow void setLink(Address<HeapUnit> start, i64 place, Address<HeapUnit>? to) {
@@ -37,7 +35,7 @@ const i64 UNIT_BYTES = 16;
 }
 
 @inline @noThrow u64 numberAt(Address<HeapUnit> start, i64 place) {
-	return @valueAt(Memory.offset(start, place)).number;
+	return Memory.read(start, place).number;
 }
 
 @inline @noThrow void setNumber(Address<HeapUnit> start, i64 place, u64 number) {
@@ -47,10 +45,6 @@ const i64 UNIT_BYTES = 16;
 @inline @noThrow bool isSame(Address<HeapUnit> first, Address<HeapUnit>? second) {
 	return second != null && @addressInt(first) == @addressInt(second);
 }
-
-/// What the target does for the heap: `call`, up to two addresses in the heap, and two numbers. What it returns is null if the
-/// system refused.
-alias HeapCall = @noThrow Function<Address<HeapUnit>?(i64, Address<HeapUnit>?, Address<HeapUnit>?, i64, i64)>;
 
 /// Gives the first number of bytes of new memory, all zero.
 const i64 CALL_MAP = 0;
@@ -77,10 +71,14 @@ const i64 CALL_CLEAR = 9;
 /// Ends the program at once.
 const i64 CALL_ABORT = 10;
 
+/// What the target does for the heap: `call`, with up to two addresses in the heap and two numbers. It returns null if the system
+/// refused.
+@noThrow @native Address<HeapUnit>? askSystem(i64 call, Address<HeapUnit>? first, Address<HeapUnit>? second, i64 bytes, i64 more);
+
+/// The one place that asks. The target defines the C names of the heap beside it.
 @noThrow Address<HeapUnit>? callSystem(i64 call, Address<HeapUnit>? first = null, Address<HeapUnit>? second = null, i64 bytes = 0,
 		i64 more = 0) {
-	HeapCall system = Memory.read(Memory.own<HeapCall>(OWN_HEAP_CALL), 0);
-	return system(call, first, second, bytes, more);
+	return askSystem(call, first, second, bytes, more);
 }
 
 /// Fills `count` units with zeros.
