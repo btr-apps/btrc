@@ -8,9 +8,11 @@ import Library.UI.UIKit.RawUIKit;
 /// before each of its sleeps and after it.
 class UIKitWake {
 	private const UIKitLoopObserver watcher;
+	private const Atomic<bool> isWaiting;
 
-	UIKitWake(@ui Function<void()> woken) {
+	UIKitWake(Function<void()> woken) {
 		Atomic<bool> isWaiting = Atomic<bool>(false);
+		self.isWaiting = isWaiting;
 		UIKitLoopObserver watcher = UIKitLoopObserver((_observer, _activity) => {
 			if (isWaiting.trySet(true, false)) {
 				try {
@@ -31,6 +33,16 @@ class UIKitWake {
 			isWaiting.set(true);
 			wakeUIKit();
 		});
+	}
+
+	/// Calls `woken` once more, after what the loop does now.
+	void again() {
+		self.isWaiting.set(true);
+		wakeUIKit();
+	}
+
+	@closes @noThrow void close() {
+		self.watcher.close();
 	}
 }
 

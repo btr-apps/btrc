@@ -45,7 +45,8 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 	private i64 batches = 0;
 	public bool isClosed { get; private set; } = false;
 
-	UIKitBackend(@closes UIKitWindow window, ThemeMode theme) {
+	UIKitBackend(UIKitWindow window) {
+		ThemeMode theme = window.theme;
 		self.window = window;
 		self.themeMode = theme;
 		self.inks = InkColors(theme);
@@ -152,7 +153,8 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 			self.window.setTheme(theme);
 		}
 		for peer in self.peers.slots {
-			peer.canvas?.redraw();
+			CanvasPeer? canvas = peer.canvas;
+			canvas?.redraw();
 		}
 	}
 
@@ -179,7 +181,7 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 			throw InvalidArgumentError(f"a display has between 0 and {UI_MAX_BACKING_SCALE} pixels for a point, not {scale}");
 		}
 		var (_rate, own) = self.window.display;
-		self.scaleOverride = scale == own ? null : scale;
+		self.scaleOverride = own != null && own == scale ? null : scale;
 		for (i64 slot = 0; slot < self.peers.slotCount; slot += 1) {
 			Handle<View> node = self.peers.handleAt(slot);
 			NodePeer? peer = node.isNone ? null : self.peers[node];
@@ -709,8 +711,8 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 			}
 			self.peers.clear();
 			self.places.clear();
+			self.window.events = null;
 		} catch (IError ignored) {}
-		self.window.close();
 	}
 
 	~UIKitBackend() {

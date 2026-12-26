@@ -62,7 +62,7 @@ class UIKitInput {
 	UIKitInput(UIKitBackend backend, UIView root) {
 		self.backend = backend;
 		self.root = root;
-		self.touches = UIKitTouches((began, event) => {
+		UIKitTouches touches = UIKitTouches((began, event) => {
 			@weak(self)?.follow(began, event, GESTURE_BEGAN);
 		}, (moved, event) => {
 			@weak(self)?.follow(moved, event, GESTURE_CHANGED);
@@ -73,6 +73,7 @@ class UIKitInput {
 		}, () => {
 			@weak(self)?.reset();
 		});
+		self.touches = touches;
 		self.filter = UIKitTouchFilter((_gesture, touch) => @weak(self)?.takes(touch) == true, (_gesture, _other) => false);
 		self.pinchFilter = UIKitTouchFilter((_gesture, _touch) => true, (_gesture, _other) => true);
 		self.pinched = UIKitActionTarget((_sender) => {
@@ -80,7 +81,7 @@ class UIKitInput {
 		}, (_sender) => {});
 		// btrc doesn't know that a `UIKitTouches` is a gesture, so a set gives it back as one.
 		NSOrderedSet one = NSMutableOrderedSet_orderedSetWithCapacity(1);
-		NSMutableOrderedSet_addObject(one, self.touches);
+		NSMutableOrderedSet_addObject(one, touches);
 		UIGestureRecognizer? gesture = NSOrderedSet_lastObject(one);
 		UIGestureRecognizer? pinch = UIPinchGestureRecognizer_new();
 		if (gesture == null || pinch == null) {

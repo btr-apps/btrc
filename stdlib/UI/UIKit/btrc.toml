@@ -33,7 +33,7 @@ sdk-header = [
 	"UIKit/UIKit.h", "UIKit/UIGestureRecognizerSubclass.h",
 ]
 symbols = [
-	"exit", "objc_lookUpClass", "sel_registerName",
+	"exit", "objc_lookUpClass", "object_getClass", "class_getName", "sel_registerName",
 	"CFRunLoopGetMain", "CFRunLoopWakeUp", "CFRunLoopAddObserver", "CFRunLoopObserverCreateWithHandler", "kCFRunLoopCommonModes",
 	"kCFRunLoopBeforeWaiting", "kCFRunLoopAfterWaiting",
 	"CGColorSpaceCreateDeviceRGB", "CGColorSpaceCreateWithName", "kCGColorSpaceSRGB", "CGColorCreateSRGB",
@@ -199,6 +199,8 @@ CgDecodePtr = { types = ["CGFloat *"], ownership = "borrowed", nullable = true }
 
 # What an `id` is.
 [native.bindings.overrides]
+object_getClass = { parameters = { obj = "handle:UIView" } }
+class_getName = { result = "text" }
 CFRunLoopObserverCreateWithHandler = { parameters = { block = "callback_fn:UIKitLoopObserver" } }
 "UIApplication.requestSceneSessionActivation:userActivity:options:errorHandler:" = { parameters = { errorHandler = "callback_fn:UIKitSceneRefused" } }
 UIApplicationMain = { status = "none", parameters = { argv = "nullable_str_array" } }
@@ -241,12 +243,12 @@ CTLineGetTypographicBounds = { parameters = { ascent = "out", descent = "out", l
 "UISheetPresentationControllerDetent.customDetentWithIdentifier:resolver:" = { parameters = { resolver = "callback_fn:UIKitSheetHeight" } }
 "UIAction.actionWithTitle:image:identifier:handler:" = { parameters = { handler = "callback_fn:UIKitMenuChoice" } }
 "UIDocumentPickerViewController.setDelegate:" = { parameters = { delegate = "nullable_handle:UIKitFileAnswer" } }
-# UIKit calls all of these on the main thread. Each notification of the app and its scenes has a method of its own, and gives
-# the scene that it's about, or none.
+# UIKit calls all of the delegates on the main thread. This one opens and ends the app, whose functions may use a lock, so it isn't
+# for `ui`. Each notification of the app and its scenes has a method of its own.
 [[native.bindings.delegates]]
 name = "UIKitLife"
 objc-name = "BtrcUiKitLife"
-thread = "ui"
+thread = "caller"
 super = "NSObject"
 methods = [
 	{ name = "onConnected", selector = "onConnected:", c-result = "void", result = "void", encoding = "v@:@", params = [
@@ -376,11 +378,12 @@ methods = [
 	] },
 ]
 
-# The display calls it before each refresh, for as long as its link isn't paused.
+# The display calls it before each refresh, for as long as its link isn't paused. A frame takes the values of other threads, whose
+# functions may use a lock.
 [[native.bindings.delegates]]
 name = "UIKitRefreshTarget"
 objc-name = "BtrcUiKitRefreshTarget"
-thread = "ui"
+thread = "caller"
 super = "NSObject"
 methods = [
 	{ name = "onRefresh", selector = "onRefresh:", c-result = "void", result = "void", encoding = "v@:@", params = [
@@ -467,7 +470,7 @@ params = [{ name = "error", c-type = "id", role = "handle", handle = "NSError" }
 
 [[native.bindings.callbacks]]
 name = "UIKitLoopObserver"
-thread = "ui"
+thread = "caller"
 mode = "objcBlock"
 c-result = "void"
 result = "void"

@@ -12,7 +12,7 @@ class UIKitFrames {
 	private bool isClosed = false;
 
 	/// Calls `refreshed` for each refresh between `start` and `stop`, with the time at which the display shows the picture.
-	UIKitFrames(@ui Function<void(i64)> refreshed) {
+	UIKitFrames(Function<void(i64)> refreshed) {
 		UIKitRefreshTarget target = UIKitRefreshTarget((_link) => {
 			@weak(self)?.tell(refreshed);
 		});
@@ -27,7 +27,7 @@ class UIKitFrames {
 		}
 	}
 
-	@noThrow private void tell(@ui Function<void(i64)> refreshed) {
+	@noThrow private void tell(Function<void(i64)> refreshed) {
 		if (self.isClosed || !self.isRunning) {
 			return;
 		}

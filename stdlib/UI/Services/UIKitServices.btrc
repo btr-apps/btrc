@@ -1,0 +1,298 @@
+//! UIKitServices: the clipboard, menus and the file picker of iOS and iPadOS. There is no tray on these systems.
+
+import Library.UI.Backends.UIKitControls;
+import Library.UI.UIKit.RawUIKit;
+
+const string NO_WINDOW = "there is no window that could ask for a file";
+
+UIPasteboard resolvePasteboard(string? boardName) {
+	UIPasteboard? board = boardName != null ? UIPasteboard_pasteboardWithName_create(makeNSString(boardName), true) : UIPasteboard_generalPasteboard();
+	if (board == null) {
+		throw PlatformError("UIPasteboard", -1);
+	}
+	return board;
+}
+
+/// The text that was copied last. For one that comes from another app, iOS asks the person first.
+string? platformClipboardReadText(string? boardName) {
+	NSString? text = UIPasteboard_string(resolvePasteboard(boardName));
+	return text != null ? textOf(text) : null;
+}
+
+bool platformClipboardWriteText(string text, string? boardName) {
+	UIPasteboard_setString(resolvePasteboard(boardName), makeNSString(text));
+	return true;
+}
+
+void platformClipboardClear(string? boardName) {
+	UIPasteboard_setItems(resolvePasteboard(boardName), NSMutableArray_arrayWithCapacity(0));
+}
+
+/// One row of a menu: a command, another menu, or a line for an empty label.
+struct MenuEntry {
+	const string id;
+	const string label;
+	const PlatformMenuPeer? submenu;
+}
+
+/// The rows for a menu, which are made before the menu shows them.
+class PlatformMenuItems {
+	Vector<MenuEntry> entries = [];
+
+	PlatformMenuItems() {}
+
+	void addSeparator() {
+		self.entries.push(MenuEntry("", "", null));
+	}
+
+	/// Adds a menu, or a row that chooses `id`. UIKit's menus show no shortcuts.
+	void addItem(string id, string label, string _shortcut, PlatformMenuPeer? submenu) {
+		self.entries.push(MenuEntry(id, label, submenu));
+	}
+}
+
+/// A menu of UIKit. It's made anew each time that it opens, with what the commands say then.
+class PlatformMenuPeer {
+	const string title;
+	private @ui Function<void(string)>? invoke;
+	private @ui Function<(bool, bool)(string)>? stateOf;
+	/// What runs before the menu opens.
+	@ui Function<void()>? onUpdate = null;
+	private PlatformMenuItems shown = PlatformMenuItems();
+	private const UIKitMenuChoice chosen;
+	private bool isClosed = false;
+
+	PlatformMenuPeer(string title, @ui Function<void(string)> onInvoke, @ui Function<(bool, bool)(string)> stateOf) {
+		self.title = title;
+		self.invoke = onInvoke;
+		self.stateOf = stateOf;
+		self.chosen = UIKitMenuChoice((entry) => {
+			try {
+				if (entry != null) {
+					@weak(self)?.triggerNativeItem(textOf(UIAction_identifier(entry)));
+				}
+			} catch (IError ignored) {}
+		});
+	}
+
+	i64 nativeItemCount { get => self.shown.entries.length; }
+
+	PlatformMenuItems newItems() {
+		return PlatformMenuItems();
+	}
+
+	/// Shows `items` in place of the ones that are in the menu.
+	void show(PlatformMenuItems items) {
+		self.shown = items;
+	}
+
+	bool isSeparatorAt(i64 index) {
+		return index >= 0 && index < self.shown.entries.length && self.shown.entries[index].label.isEmpty;
+	}
+
+	bool triggerNativeItem(string id) {
+		@ui Function<void(string)>? invoke = self.invoke;
+		if (self.isClosed || invoke == null || id.isEmpty) {
+			return false;
+		}
+		for entry in self.shown.entries {
+			if (entry.id == id) {
+				invoke(id);
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/// The menu as it is now. What stands between two lines is a menu of its own that UIKit shows in place.
+	UIMenuElement nativeMenu() {
+		NSArray sections = NSMutableArray_arrayWithCapacity(4);
+		NSArray rows = NSMutableArray_arrayWithCapacity(u64(self.shown.entries.length));
+		for entry in self.shown.entries {
+			if (entry.label.isEmpty) {
+				NSMutableArray_addObject(sections, sectionOf(rows));
+				rows = NSMutableArray_arrayWithCapacity(u64(self.shown.entries.length));
+			} else {
+				NSMutableArray_addObject(rows, entry.submenu?.nativeMenu() || self.rowOf(entry));
+			}
+		}
+		NSMutableArray_addObject(sections, sectionOf(rows));
+		return UIMenu_menuWithTitle_children(makeNSString(self.title), sections);
+	}
+
+	private UIMenuElement rowOf(MenuEntry entry) {
+		UIMenuElement row = UIAction_actionWithTitle_image_identifier_handler(makeNSString(entry.label), null, makeNSString(entry.id), self.chosen);
+		@ui Function<(bool, bool)(string)>? stateOf = self.stateOf;
+		if (stateOf != null) {
+			var (canRun, isOn) = stateOf(entry.id);
+			UIAction_setAttributes(row, canRun ? 0 : MENU_DISABLED);
+			UIAction_setState(row, isOn ? MENU_ON : 0);
+		}
+		return row;
+	}
+
+	/// An iPhone has no menu bar, and the shortcuts of the commands work without one.
+	void installAsMainMenu() {}
+
+	@closes @noThrow void close() {
+		if (self.isClosed) {
+			return;
+		}
+		self.isClosed = true;
+		self.invoke = null;
+		self.stateOf = null;
+		self.onUpdate = null;
+		self.chosen.close();
+	}
+
+	~PlatformMenuPeer() {
+		self.close();
+	}
+}
+
+/// The rows between two lines of a menu.
+UIMenuElement sectionOf(NSArray rows) {
+	return UIMenu_menuWithTitle_image_identifier_options_children(makeNSString(""), null, null, MENU_INLINE, rows);
+}
+
+/// The kinds of file that the picker offers: those with one of these endings, or all.
+NSArray fileTypes(Vector<string> extensions, bool files, bool folders) {
+	NSArray types = NSMutableArray_arrayWithCapacity(u64(extensions.length + 1));
+	if (folders) {
+		NSMutableArray_insertObject_atIndex(types, UTTypeFolder(), 0);
+	}
+	if (files) {
+		for extension in extensions {
+			UTType? type = UTType_typeWithFilenameExtension(makeNSString(extension));
+			if (type != null) {
+				NSMutableArray_insertObject_atIndex(types, type, 0);
+			}
+		}
+		if (extensions.isEmpty) {
+			NSMutableArray_insertObject_atIndex(types, UTTypeItem(), 0);
+		}
+	}
+	return types;
+}
+
+/// A file picker that is open. It keeps itself until the person has answered.
+class FileQuestion {
+	private UIKitFileAnswer? listener = null;
+	private const UIKitDone shown = UIKitDone(() => {});
+	private const @ui Function<void(Vector<string>)> answer;
+
+	FileQuestion(@ui Function<void(Vector<string>)> answer) {
+		self.answer = answer;
+	}
+
+	/// Shows `picker` over the window that a person uses.
+	void ask(UIViewController picker) {
+		UIView? window = UIApplication_keyWindow(UIApplication_sharedApplication());
+		UIViewController? front = window != null ? UIWindow_rootViewController(window) : null;
+		UIViewController? above = front != null ? UIViewController_presentedViewController(front) : null;
+		while (above != null) {
+			front = above;
+			above = UIViewController_presentedViewController(above);
+		}
+		if (front == null) {
+			throw StateError(NO_WINDOW);
+		}
+		UIKitFileAnswer listener = UIKitFileAnswer((_picker, urls) => {
+			self.finish(urls);
+		}, (_picker) => {
+			self.finish(null);
+		});
+		self.listener = listener;
+		UIDocumentPickerViewController_setDelegate(picker, listener);
+		UIViewController_presentViewController_animated_completion(front, picker, true, self.shown);
+	}
+
+	@noThrow private void finish(NSArray? urls) {
+		UIKitFileAnswer? listener = self.listener;
+		self.listener = null;
+		try {
+			Vector<string> paths = [];
+			for (u64 i = 0; urls != null && i < NSArray_count(urls); i += 1) {
+				NSURL? url = NSArray_objectAtIndex(urls, i);
+				if (url != null) {
+					// The app may read it only after this, and until it ends.
+					NSURL_startAccessingSecurityScopedResource(url);
+					paths.push(textOf(NSURL_path(url)));
+				}
+			}
+			self.answer(paths);
+		} catch (IError error) {
+			try {
+				Console.printError(error.message());
+			} catch (IError ignored) {}
+		}
+		listener?.close();
+		self.shown.close();
+	}
+}
+
+UIViewController openPicker(bool canChooseFiles, bool canChooseDirectories, bool allowsMultiple, Vector<string> allowedExtensions) {
+	UIViewController? made = UIDocumentPickerViewController_alloc();
+	if (made == null) {
+		throw PlatformError("UIDocumentPickerViewController.alloc", -1);
+	}
+	UIViewController picker = UIDocumentPickerViewController_initForOpeningContentTypes_asCopy(made, fileTypes(allowedExtensions, canChooseFiles, canChooseDirectories), false);
+	UIDocumentPickerViewController_setAllowsMultipleSelection(picker, allowsMultiple);
+	return picker;
+}
+
+void platformAskOpen(string _title, bool canChooseFiles, bool canChooseDirectories, bool allowsMultiple, Vector<string> allowedExtensions, string _defaultFileName, string initialDir, @ui Function<void(Vector<string>)> answer) {
+	UIViewController picker = openPicker(canChooseFiles, canChooseDirectories, allowsMultiple, allowedExtensions);
+	if (!initialDir.isEmpty) {
+		UIDocumentPickerViewController_setDirectoryURL(picker, NSURL_fileURLWithPath(makeNSString(initialDir)));
+	}
+	FileQuestion(answer).ask(picker);
+}
+
+/// iOS saves by asking where a finished file should go, so this can't answer before the file is there.
+void platformAskSave(string _title, Vector<string> _allowedExtensions, string _defaultFileName, string _initialDir, @ui Function<void(Vector<string>)> _answer) {
+	throw PlatformError("iOS asks where to put a file only when the file is there", -1);
+}
+
+(bool, Vector<string>) platformProbeOpen(string _title, bool canChooseFiles, bool canChooseDirectories, bool allowsMultiple, Vector<string> allowedExtensions, string _defaultFileName, string _initialDir) {
+	UIViewController picker = openPicker(canChooseFiles, canChooseDirectories, allowsMultiple, allowedExtensions);
+	return (UIDocumentPickerViewController_allowsMultipleSelection(picker) == allowsMultiple, Vector<string>());
+}
+
+(bool, string?) platformProbeSave(string _title, Vector<string> _allowedExtensions, string _defaultFileName, string _initialDir) {
+	return (false, null);
+}
+
+/// iOS has no place for a tray, so this only keeps what it's told.
+class PlatformTrayPeer {
+	string nativeTitle;
+	string nativeTooltip;
+	private string icon;
+	bool hasNativeMenu = false;
+
+	PlatformTrayPeer(string title, string tooltip, string symbolIcon) {
+		self.nativeTitle = title;
+		self.nativeTooltip = tooltip;
+		self.icon = symbolIcon;
+	}
+
+	bool hasNativeIcon { get => !self.icon.isEmpty; }
+
+	void setTitle(string title) {
+		self.nativeTitle = title;
+	}
+
+	void setTooltip(string tooltip) {
+		self.nativeTooltip = tooltip;
+	}
+
+	void setSymbolIcon(string sfSymbol) {
+		self.icon = sfSymbol;
+	}
+
+	void setMenu(PlatformMenuPeer? menu) {
+		self.hasNativeMenu = menu != null;
+	}
+
+	@closes @noThrow void close() {}
+}

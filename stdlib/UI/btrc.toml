@@ -5,7 +5,7 @@
 # screens made with the functions of `UI`, composed widgets, deterministic `DrawnUIBackend`, and live macOS `AppKitBackend`.
 [package]
 name = "Library.UI"
-stdlib = ["Library.Core", "Library.Geometry", "Library.System", "Library.Commands", "Library.Image"]
+stdlib = ["Library.Core", "Library.Geometry", "Library.System", "Library.Commands", "Library.Image", "Library.UI.UIKit"]
 
 # The services of each system, platform module filtering, and macOS AppKit SDK bindings.
 
@@ -16,7 +16,12 @@ file = "Services/AppKitServices.btrc"
 
 [[platform.modules]]
 module = "Library.UI.Services.PlatformServices"
-os = ["ios", "ipados", "linux", "windows", "android", "web"]
+os = ["ios", "ipados"]
+file = "Services/UIKitServices.btrc"
+
+[[platform.modules]]
+module = "Library.UI.Services.PlatformServices"
+os = ["linux", "windows", "android", "web"]
 file = "Services/FallbackServices.btrc"
 
 [[platform.modules]]
@@ -26,8 +31,21 @@ file = "Backends/AppKitApplication.btrc"
 
 [[platform.modules]]
 module = "Library.UI.Backends.PlatformApplication"
-os = ["ios", "ipados", "linux", "windows", "android", "web"]
+os = ["ios", "ipados"]
+file = "Backends/UIKitApplication.btrc"
+
+[[platform.modules]]
+module = "Library.UI.Backends.PlatformApplication"
+os = ["linux", "windows", "android", "web"]
 file = "Backends/MissingApplication.btrc"
+
+[[platform.modules]]
+os = ["ios", "ipados"]
+modules = [
+	"Backends/UIKitBackend.btrc", "Backends/UIKitCapture.btrc", "Backends/UIKitControls.btrc", "Backends/UIKitDrawing.btrc",
+	"Backends/UIKitFrames.btrc", "Backends/UIKitInput.btrc", "Backends/UIKitKeys.btrc", "Backends/UIKitPeers.btrc",
+	"Backends/UIKitText.btrc", "Backends/UIKitWake.btrc", "Backends/UIKitWindow.btrc",
+]
 
 [[platform.modules]]
 os = ["macos"]

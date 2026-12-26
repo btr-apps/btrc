@@ -5,16 +5,26 @@
 
 import Library.Geometry.Rect;
 import Library.UI.Backends.{UIBackend, UIKitBackend, UIKitControls, UIKitWake, UIKitWindow};
+import Library.UI.Tree.Session;
 import Library.UI.UIKit.RawUIKit;
 
 /// What a session starts with as the rate of a window that is on no display yet, until `followWindow` tells the real one.
 const f64 RATE_WITHOUT_DISPLAY = 1.0;
 
 struct UIKitPlace {
+	const UIKitWindow window;
 	const UIKitBackend backend;
 
-	@noThrow UIKitPlace(@closes UIKitBackend backend) {
-		self.backend = backend;
+	/// Makes a window in `scene`, or one that waits for a scene, and what fills it.
+	UIKitPlace(UIWindowScene? scene, string title) {
+		UIKitWindow window = UIKitWindow(scene, title);
+		self.window = window;
+		try {
+			self.backend = UIKitBackend(window);
+		} catch (IError error) {
+			window.close();
+			throw error;
+		}
 	}
 }
 
@@ -22,18 +32,20 @@ class UIKitApplication implements IUIApplication {
 	private Vector<UIKitPlace> places = [];
 	/// The scenes that have no window yet.
 	private Vector<UIWindowScene> scenes = [];
-	private @ui Function<void()>? open = null;
+	private Function<void()>? open = null;
 	private UIKitSceneRefused? refused = null;
+	private UIKitWake? wake = null;
 
 	UIKitApplication() {}
 
 	public bool isApple { get => true; }
 
-	public void run(@ui Function<void()> open, @ui Function<void()> end) {
+	public void run(Function<void()> open, Function<void()> end) {
 		self.open = open;
 		UIKitWake wake = UIKitWake(() => {
 			self.takeValues();
 		});
+		self.wake = wake;
 		UIKitLife life = UIKitLife((note) => {
 			UIWindowScene? scene = note != null ? sceneOf(note) : null;
 			if (scene != null) {
@@ -54,7 +66,9 @@ class UIKitApplication implements IUIApplication {
 				self.followKeyboard(note);
 			});
 		}, (_note) => {
-			quietly(end);
+			try {
+				end();
+			} catch (IError ignored) {}
 		});
 		try {
 			listenFor(life, "onConnected:", UISceneWillConnectNotification());
@@ -73,13 +87,13 @@ class UIKitApplication implements IUIApplication {
 	@noThrow private void connect(UIWindowScene scene) {
 		try {
 			for place in self.places {
-				if (place.backend.window.isLeft) {
-					place.backend.window.moveTo(scene);
+				if (place.window.isLeft) {
+					place.window.moveTo(scene);
 					return;
 				}
 			}
 			self.scenes.push(scene);
-			@ui Function<void()>? open = self.open;
+			Function<void()>? open = self.open;
 			self.open = null;
 			if (open != null) {
 				open();
@@ -101,7 +115,9 @@ class UIKitApplication implements IUIApplication {
 		for place in self.places {
 			UISession? session = place.backend.session;
 			if (session != null && !session.isClosed) {
-				session.takeValues();
+				if (!session.takeValues()) {
+					self.wake?.again();
+				}
 				return;
 			}
 		}
@@ -112,7 +128,7 @@ class UIKitApplication implements IUIApplication {
 		NSNumber? frame = facts != null ? NSDictionary_objectForKey(facts, UIKeyboardFrameEndUserInfoKey()) : null;
 		if (frame != null) {
 			for place in self.places {
-				place.backend.window.setKeyboard(NSValue_CGRectValue(frame));
+				place.window.setKeyboard(NSValue_CGRectValue(frame));
 			}
 		}
 	}
@@ -123,16 +139,14 @@ class UIKitApplication implements IUIApplication {
 			scene = self.scenes[0];
 			self.scenes.removeAt(0);
 		}
-		UIKitWindow window = UIKitWindow(scene, title);
-		ThemeMode theme = window.theme;
-		UIKitPlace place = UIKitPlace(UIKitBackend(window, theme));
+		UIKitPlace place = UIKitPlace(scene, title);
 		self.places.push(place);
 		if (scene == null) {
 			self.askForScene();
 		}
-		Size size = window.contentSize;
-		var (rate, scale) = window.display;
-		return OpenedWindow(place.backend, size.isEmpty ? Size(width, height) : size, rate || RATE_WITHOUT_DISPLAY, scale || 1.0, theme);
+		Size size = place.window.contentSize;
+		var (rate, scale) = place.window.display;
+		return OpenedWindow(place.backend, size.isEmpty ? Size(width, height) : size, rate || RATE_WITHOUT_DISPLAY, scale || 1.0, place.backend.themeMode);
 	}
 
 	/// Asks an iPad for a scene more when a window has none. On an iPhone an app has one.
@@ -142,7 +156,7 @@ class UIKitApplication implements IUIApplication {
 			return;
 		}
 		for place in self.places {
-			if (place.backend.window.isLeft) {
+			if (place.window.isLeft) {
 				UIKitSceneRefused refused = self.refused || UIKitSceneRefused((_error) => {});
 				self.refused = refused;
 				UIApplication_requestSceneSessionActivation_userActivity_options_errorHandler(app, null, null, null, refused);
