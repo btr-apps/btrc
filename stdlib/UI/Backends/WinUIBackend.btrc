@@ -96,6 +96,7 @@ public class WinUIBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 		self.watchRoot(window.root);
 		self.answers.backend = self;
 		self.scrolling.backend = self;
+		self.question.backend = self;
 	}
 
 	private void ensureOpen() {
@@ -251,6 +252,10 @@ public class WinUIBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 
 	/// Follows a control that has got the keys or lost them.
 	void takeFocus(Handle<View> node, bool hasKeys) {
+		if (hasKeys && self.question.isShown) {
+			// WinUI gives the keys back when its dialog goes. The session says who gets them.
+			return;
+		}
 		self.answer((session) => {
 			if (!session.host.tree.isValid(node)) {
 				return;
@@ -795,6 +800,9 @@ public class WinUIBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 	}
 
 	private void giveKeys() {
+		if (self.question.isShown) {
+			return;
+		}
 		WinUIPeer? peer = self.peers[self.focusShown];
 		if (peer == null || !isWinUIControl(peer.kind)) {
 			self.window.root.focus(FocusState.Programmatic);
@@ -903,6 +911,12 @@ public class WinUIBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 
 	@noThrow public void closeQuestion() {
 		self.question.close();
+	}
+
+	/// Gives the keys to the control that the session has them for, once nothing is over it any more.
+	void regainKeys() {
+		self.isFocusLeft = true;
+		self.askForFrame();
 	}
 
 	@closes @noThrow public void close() {

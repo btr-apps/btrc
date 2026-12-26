@@ -364,6 +364,7 @@ public class QtBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 	public void captureFrame(FrameBuffer into) {
 		self.ensureOpen();
 		self.window.capture(into);
+		self.question.draw(into);
 	}
 
 	public UIBackendKind backendKind { get => UIBackendKind.Qt6; }

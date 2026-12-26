@@ -2,6 +2,7 @@
 
 import Library.Core.Concurrency.MainQueue;
 import Library.Interop.WindowsRuntime.RuntimeObject;
+import Library.UI.Backends.WinUIBackend;
 import Library.UI.Question;
 import Library.UI.Tree.Values;
 import Library.UI.WinUI.Classes;
@@ -40,6 +41,11 @@ class WinUIQuestion {
 	private @ui Function<void()>? next = null;
 	/// Answers in a turn of its own, when WinUI is done with the dialog.
 	private MainQueue<i64>? answers = null;
+	/// The window that is asked.
+	@weak WinUIBackend? backend = null;
+
+	/// Whether WinUI has a dialog open, or one that still goes away. It gives the keys to what had them before when that has gone.
+	bool isShown { get => self.open != null; }
 
 	/// Shows `question` over the window of `root` in its light or dark look. False if it has too many answers for WinUI.
 	bool show(Question question, XamlRoot root, ElementTheme theme) {
@@ -119,6 +125,10 @@ class WinUIQuestion {
 			asked?.answer(place);
 		} catch (IError error) {
 			tellOfError(error);
+		}
+		if (self.open == null) {
+			// The session may have given the focus to another control than the one that WinUI has given the keys back to.
+			self.backend?.regainKeys();
 		}
 	}
 

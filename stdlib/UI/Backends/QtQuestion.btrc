@@ -1,7 +1,8 @@
 //! QtQuestion: the question of a window as Qt's own `QMessageBox`.
 
 import Library.Interop.Qt.Qt;
-import Library.UI.Backends.QtControls;
+import Library.UI.Backends.{QtControls, QtLook, QtWindow};
+import Library.UI.FrameBuffer;
 import Library.UI.Qt.Classes;
 import Library.UI.Question;
 import Library.UI.Tree.Values;
@@ -63,6 +64,15 @@ class QtQuestion {
 			question.answer(place);
 		} catch (IError error) {
 			tellOfError(error);
+		}
+	}
+
+	/// Draws the box, if there is one, into the middle of a picture of its window. Where it really stands is up to the desktop.
+	void draw(FrameBuffer into) {
+		QMessageBox? box = self.box;
+		if (box != null) {
+			QImage image = box.grab(qRectOf(0, 0, -1, -1)).toImage();
+			copyImage(self.qt, image, into, (into.width - i64(image.width())) / 2, (into.height - i64(image.height())) / 2);
 		}
 	}
 
