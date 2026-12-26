@@ -23,7 +23,7 @@ COMPILER_ENVIRONMENT = ("BTRC_CC", "BTRC_AR", "NIX_CFLAGS", "NIX_LDFLAGS", "NIX_
 
 # How a file begins that btrc keeps for itself, in a store or in a build folder. What begins in another way counts as
 # not there, so this is another number whenever one of those files has something else in it.
-FORM = b"btrc 3.%d\n" % marshal.version
+FORM = b"btrc 4.%d\n" % marshal.version
 HEAD = len(FORM) + 48  # with the lengths of the two parts and the hash of the second
 UNLOCKED: set[str] = set()  # the packages of which this process said that nothing keeps other builds apart
 
