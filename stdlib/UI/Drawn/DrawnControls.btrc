@@ -261,6 +261,8 @@ class DrawnControls {
 		Piece? given = inMenu != null ? inMenu : shownItemOf(host, node) != null ? Piece.Row : null;
 		bool isLabel = tree.kindOf(node) == ControlKind.Label;
 		i64 pieces = pieceCountOf(tree, node, given);
+		i64 frame = pieces > 0 && hasFocusFrame(tree, node, self.appearance, given) ? pieces : -1;
+		pieces += frame < 0 ? 0 : 1;
 		if (pieces == 0 && !isLabel) {
 			self.fitParts(slot, 0, 0);
 			return;
@@ -287,11 +289,14 @@ class DrawnControls {
 		DrawnNode drawn = self.nodes[slot];
 		bool isSegmented = tree.kindOf(node) == ControlKind.SegmentedControl;
 		for (i64 at = 0; at < pieces; at += 1) {
-			Part part = isSegmented && at > 0 ? choiceOf(state, tree, node, at - 1) : state;
-			Rect place = placeOfPiece(tree, node, at, size, self.appearance, part);
+			Part part = isSegmented && at > 0 && at != frame ? choiceOf(state, tree, node, at - 1) : state;
+			if (at == frame) {
+				part.around = pieceAt(tree, node, 0, given);
+			}
+			Rect place = at == frame ? placeOfFocus(tree, node, size, self.appearance, part) : placeOfPiece(tree, node, at, size, self.appearance, part);
 			part.width = place.width;
 			part.height = place.height;
-			Piece piece = pieceAt(tree, node, at, given);
+			Piece piece = at == frame ? Piece.Focus : pieceAt(tree, node, at, given);
 			self.showPlace(drawn.firstPart + at, place, piece, part);
 			self.showPart(drawn.firstPart + at, Asked(piece, part, at == 0 ? own : OwnLook()));
 		}

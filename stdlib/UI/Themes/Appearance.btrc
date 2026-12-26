@@ -33,6 +33,9 @@ const f64 CONTRAST_SHADE = 0.8;
 public class Appearance {
 	public const DrawnTheme theme;
 	public const Person person;
+	/// Whether the theme has a frame for what has the focus, instead of a ring for each control. It's asked once, so that a control keeps the
+	/// number of its parts.
+	public const bool hasFocusFrame;
 	/// The colors by `Ink` that the person has chosen for more contrast, or nothing for those of the theme.
 	private const Vector<Color> chosen = [];
 
@@ -40,6 +43,12 @@ public class Appearance {
 	public Appearance(DrawnTheme theme, Person person, IUIBackend? system = null) {
 		self.theme = theme;
 		self.person = person;
+		Part part = theme.part(Piece.Focus, 100.0);
+		part.around = Piece.Button;
+		part.isFocused = true;
+		part.isFocusFromKeys = true;
+		Look frame = theme.look(Piece.Focus, part);
+		self.hasFocusFrame = frame.edge != null || frame.line != null || frame.ring != null || frame.innerRing != null || frame.ground != null;
 		if (person.moreContrast && system != null) {
 			for (u8 ink = 0; ink <= u8(Ink.Selection); ink += 1) {
 				self.chosen.push(system.colorOf(Ink(ink)));
@@ -180,7 +189,9 @@ public class Appearance {
 			next.line = Edge(next.text, Math.max(divider.width, 1.0), divider.side, divider.gap, divider.span, divider.inset);
 		}
 		// The line around a field says by itself that it has the focus.
-		if (part.isFocused && piece != Piece.Field && piece != Piece.SearchField) {
+		Piece control = piece == Piece.Focus ? part.around : piece;
+		bool isFrame = piece == Piece.Focus || !self.hasFocusFrame;
+		if (part.isFocused && isFrame && control != Piece.Field && control != Piece.SearchField) {
 			next.innerRing = Edge(self.paint(Ink.Canvas, part), CONTRAST_INNER_RING, EdgeSide.Outside);
 			next.ring = Edge(self.paint(Ink.TextPrimary, part), CONTRAST_RING, EdgeSide.Outside, CONTRAST_INNER_RING);
 		}

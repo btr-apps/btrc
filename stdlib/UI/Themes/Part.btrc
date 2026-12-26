@@ -7,10 +7,11 @@ import Library.UI.Themes.{DrawnTheme, Palette};
 /// What is asked about: a control, or a part that a control draws by itself. A track is the line or the box in which something moves, a fill
 /// what is done or chosen of it, and a thumb what moves. `Segment` is one choice of a segmented control, `Shade` lies between a dialog and the
 /// window, and `Header` is the heading of a section. A text on a `Row` that stands in a `Place.Card` is the label of a row in a form.
+/// `Focus` is the frame over a control that a person has reached with the keyboard, for a theme whose controls have no rings of their own.
 public enum Piece : u8 {
 	Window = 0, Button = 1, Field = 2, SearchField = 3, Picker = 4, Checkbox = 5, Radio = 6, SwitchTrack = 7, SwitchThumb = 8, SliderTrack = 9, SliderFill = 10,
 	SliderThumb = 11, ProgressTrack = 12, ProgressFill = 13, SegmentTrack = 14, Segment = 15, Tab = 16, ScrollThumb = 17, Menu = 18, MenuItem = 19, Row = 20,
-	Header = 21, Divider = 22, Bar = 23, Sidebar = 24, Card = 25, Popover = 26, Dialog = 27, Shade = 28, Tooltip = 29, Message = 30, Badge = 31
+	Header = 21, Divider = 22, Bar = 23, Sidebar = 24, Card = 25, Popover = 26, Dialog = 27, Shade = 28, Tooltip = 29, Message = 30, Badge = 31, Focus = 32
 }
 
 /// What a button is for. `Send` hands something over, as in a field for messages, which some makers give a color of its own.
@@ -47,6 +48,8 @@ public struct Part {
 	public bool isFocused = false;
 	/// Whether the person came here with the keyboard. Some makers have a ring only then.
 	public bool isFocusFromKeys = false;
+	/// Of a `Piece.Focus`: the control that it's around, by its first part.
+	public Piece around = Piece.Window;
 	/// A switch that is on, a row that is selected, a button that stays pressed.
 	public bool isOn = false;
 	/// A checkbox for several things of which only some are on.

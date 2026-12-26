@@ -69,7 +69,7 @@ public class DrawnTheme extends Theme {
 				return Room(0.0, 4.0, gap = 0.0, across = 4.0);
 			case Piece.Tooltip, Piece.Badge:
 				return Room(24.0, 8.0, gap = 4.0);
-			case Piece.Window, Piece.Shade:
+			case Piece.Window, Piece.Shade, Piece.Focus:
 				return Room(0.0, 0.0);
 		}
 	}
@@ -142,6 +142,8 @@ public class DrawnTheme extends Theme {
 				return self.message(part);
 			case Piece.Badge:
 				return self.badge(part);
+			case Piece.Focus:
+				return self.focusFrame(part);
 		}
 	}
 
@@ -217,6 +219,12 @@ public class DrawnTheme extends Theme {
 	/// The box that opens a menu to choose from.
 	public Look picker(Part part) {
 		return self.field(part);
+	}
+
+	/// The frame over a control that a person has reached with the keyboard. `part.around` says which control, and `room` how much larger the
+	/// frame is: `padding` at the sides and `across` above and below. Nothing by default, for a theme whose controls have rings.
+	public Look focusFrame(Part part) {
+		return Look.bare(self.words(part));
 	}
 
 	/// The box of a checkbox. The text's color is that of its mark.

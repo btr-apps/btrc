@@ -115,6 +115,7 @@ public class Redmond extends DrawnTheme {
 	public Redmond() {
 		super();
 		self.symbols = FluentSymbols();
+		self.menuPlace = MenuPlace.OverChosen;
 		self.color(Ink.Canvas, Color.hex(BASE.light), Color.hex(BASE.dark));
 		self.color(Ink.Surface, Color.hex(PAPER.light), Color.hex(PAPER.dark));
 		self.color(Ink.Elevated, Color.hex(OPENED.light), Color.hex(OPENED.dark));
@@ -169,9 +170,21 @@ public class Redmond extends DrawnTheme {
 				return Room(part.scale == Scale.Small && !part.isTouched ? 32.0 : 40.0, 16.0, gap = part.place == Place.Sidebar ? 16.0 : 12.0);
 			case Piece.Header:
 				return Room(32.0, 16.0);
+			case Piece.Focus:
+				switch (part.around) {
+					case Piece.SliderTrack:
+						return Room(0.0, 4.0, across = -3.0);
+					case Piece.SwitchTrack, Piece.Checkbox, Piece.Radio:
+						return Room(0.0, 4.0, across = 1.0);
+					case Piece.Row, Piece.MenuItem:
+						// Its lines end where the row does.
+						return Room(0.0, -3.0, across = -3.0);
+					default:
+						return Room(0.0, 0.0);
+				}
 			case Piece.Divider:
-				// From one edge of the card to the other, inside its line.
-				return Room(1.0, 1.0, across = 1.0);
+				// From one edge of the card or the menu to the other, inside its line.
+				return part.place == Place.Popover ? Room(1.0, 0.0, gap = 1.0) : Room(1.0, 1.0, across = 1.0);
 			case Piece.Bar:
 				return Room(48.0, 12.0, gap = 4.0);
 			case Piece.Sidebar:
@@ -206,7 +219,7 @@ public class Redmond extends DrawnTheme {
 
 	public override Look button(Part part) {
 		if (part.role == Role.Main || part.role == Role.Send || part.isOn) {
-			return self.ringed(self.accented(part), part, 0.0);
+			return self.accented(part);
 		}
 		Tone text = part.role == Role.Danger ? FAILED : part.isPressed ? SECONDARY : TEXT;
 		Look look = part.role == Role.Quiet ? self.flat(part, text, CONTROL) : self.standing(part, text);
@@ -215,46 +228,55 @@ public class Redmond extends DrawnTheme {
 			look.over = look.ground;
 			look.ground = self.paint(part, OPENED);
 		}
-		return self.ringed(look, part, part.role == Role.Quiet ? 0.0 : 1.0);
+		return look;
 	}
 
 	public override Look picker(Part part) {
-		return self.ringed(self.standing(part, part.isPressed ? SECONDARY : TEXT), part, 1.0).withQuiet(self.paint(part, part.isEnabled ? SECONDARY : DISABLED));
+		return self.hushed(part, self.standing(part, part.isPressed ? SECONDARY : TEXT));
 	}
 
 	/// It has no ring: the line below its text gets the accent and is twice as thick.
 	public override Look field(Part part) {
-		Paint quiet = self.paint(part, part.isEnabled ? SECONDARY : DISABLED);
 		if (!part.isEnabled) {
-			return self.inset(self.plate(part, STANDING_DISABLED, DISABLED, CONTROL), self.paint(part, LINE)).withQuiet(quiet);
+			return self.hushed(part, self.inset(self.plate(part, STANDING_DISABLED, DISABLED, CONTROL), self.paint(part, LINE)));
 		}
 		if (part.isFocused || part.isWrong) {
 			Paint below = part.isWrong ? self.paint(part, FAILED) : self.accentOf(part);
-			return self.plate(part, part.isFocused ? WRITING : STANDING, TEXT, CONTROL).bordered(Edge(self.paint(part, LINE), 1.0)).lined(Edge(below, part.isFocused ? 2.0 : 1.0, span = EdgeSpan.Bottom)).withQuiet(quiet);
+			return self.hushed(part, self.plate(part, part.isFocused ? WRITING : STANDING, TEXT, CONTROL).bordered(Edge(self.paint(part, LINE), 1.0)).lined(Edge(below, part.isFocused ? 2.0 : 1.0, span = EdgeSpan.Bottom)));
 		}
 		Paint edge = Paint.gradient(part.color(STRONG), part.color(LINE), 270.0, length = 1.0, start = 1.0);
-		return self.inset(self.plate(part, part.isHovered || part.isTarget ? STANDING_HOVER : STANDING, TEXT, CONTROL), edge).withQuiet(quiet);
+		return self.hushed(part, self.inset(self.plate(part, part.isHovered || part.isTarget ? STANDING_HOVER : STANDING, TEXT, CONTROL), edge));
+	}
+
+	/// Two lines, so that one of them can be seen on every ground. They go 3 points beyond the frame. A field has none.
+	public override Look focusFrame(Part part) {
+		Look look = Look.bare(self.paint(part, TEXT)).round(Corners.all(CONTROL));
+		if (!part.isFocused || part.around == Piece.Field || part.around == Piece.SearchField) {
+			return look;
+		}
+		return look.focused(Edge(self.paint(part, TEXT), 2.0, EdgeSide.Outside, 1.0), Edge(self.paint(part, INNER_RING), 1.0, EdgeSide.Outside));
 	}
 
 	public override Look checkbox(Part part) {
-		return self.ringed(self.marked(part, CONTROL), part, 0.0);
+		return self.marked(part, CONTROL);
 	}
 
 	public override Look radio(Part part) {
-		return self.ringed(self.marked(part, part.height / 2.0), part, 0.0);
+		return self.marked(part, part.height / 2.0);
 	}
 
 	public override Look switchTrack(Part part) {
-		return self.ringed(self.marked(part, part.height / 2.0), part, 0.0);
+		return self.marked(part, part.height / 2.0);
 	}
 
 	/// The knob gets larger under the pointer. Under a finger it gets longer, toward the middle of the track.
 	public override Look switchThumb(Part part) {
-		Look look = Look.on(self.paint(part, !part.isEnabled ? DISABLED : part.isOn ? ON_ACCENT : SECONDARY), self.paint(part, TEXT), part.height / 2.0);
+		f64 larger = part.isPressed || part.isHovered ? 2.0 : 0.0;
+		Look look = Look.on(self.paint(part, !part.isEnabled ? DISABLED : part.isOn ? ON_ACCENT : SECONDARY), self.paint(part, TEXT), (part.height + larger) / 2.0);
 		if (part.isOn && part.isEnabled) {
-			look = look.bordered(Edge(self.roundLight(part, part.height), 1.0));
+			look = look.bordered(Edge(self.roundLight(part, part.height + larger), 1.0));
 		}
-		return part.isPressed ? look.grown(5.0, 2.0).moved(x = part.isOn ? -1.5 : 1.5) : part.isHovered ? look.grown(2.0, 2.0) : look;
+		return part.isPressed ? look.grown(5.0, larger).moved(x = part.isOn ? -1.5 : 1.5) : look.grown(larger, larger);
 	}
 
 	public override Look sliderTrack(Part part) {
@@ -272,7 +294,7 @@ public class Redmond extends DrawnTheme {
 		f64 around = (DISC - 2.0 - dot) / 2.0;
 		Look look = self.sliderFill(part).round(Corners.all(dot / 2.0)).grown(dot - part.width, dot - part.height);
 		look = look.bordered(Edge(self.paint(part, THUMB), around, EdgeSide.Outside)).lined(Edge(self.light(part, LINE_LIT, LINE), 1.0, EdgeSide.Outside, around));
-		return self.ringed(look, part, around + 1.0);
+		return look;
 	}
 
 	/// A thin line with the thicker one of what is done on it.
@@ -295,14 +317,14 @@ public class Redmond extends DrawnTheme {
 		Look look = Look.bare(self.paint(part, !part.isEnabled ? DISABLED : isTouched ? SECONDARY : TEXT)).round(Corners.all(CONTROL));
 		f64 length = part.isOn ? BAR_LENGTH : 4.0;
 		Paint below = part.isEnabled ? self.accentOf(part) : self.paint(part, ACCENT_DISABLED);
-		return self.ringed(look.lined(Edge(part.isOn ? below : below.faded(0.0), BAR_WIDTH, span = EdgeSpan.Bottom, inset = Math.max(0.0, (part.width - length) / 2.0))), part, 0.0);
+		return look.lined(Edge(part.isOn ? below : below.faded(0.0), BAR_WIDTH, span = EdgeSpan.Bottom, inset = Math.max(0.0, (part.width - length) / 2.0)));
 	}
 
 	/// The chosen one is made of the same paper as the content below it.
 	public override Look tab(Part part) {
 		Corners corner = Corners(OPEN, OPEN, 0.0, 0.0);
 		Look look = part.isOn ? self.plate(part, PAPER, TEXT, OPEN) : self.flat(part, TEXT, OPEN);
-		return self.ringed(look.round(corner), part, 0.0);
+		return look.round(corner);
 	}
 
 	/// Thin while something scrolls, and wide for the pointer.
@@ -326,7 +348,7 @@ public class Redmond extends DrawnTheme {
 	/// Its ground is smaller than its room, so that two of them never touch.
 	public override Look menuItem(Part part) {
 		Tone text = part.role == Role.Danger ? FAILED : part.isPressed ? SECONDARY : TEXT;
-		return self.ringed(self.flat(part, text, CONTROL), part, 0.0).grown(-8.0, -4.0).withQuiet(self.paint(part, part.isEnabled ? SECONDARY : DISABLED));
+		return self.flat(part, text, CONTROL).grown(-8.0, -4.0).withQuiet(self.paint(part, part.isEnabled ? SECONDARY : DISABLED));
 	}
 
 	/// The chosen one is gray and has the bar at its beginning, which grows out of its middle.
@@ -342,7 +364,7 @@ public class Redmond extends DrawnTheme {
 		f64 length = !part.isOn ? 0.0 : part.isPressed ? BAR_LENGTH_PRESSED : BAR_LENGTH;
 		Paint beside = part.isEnabled ? self.accentOf(part) : self.paint(part, ACCENT_DISABLED);
 		look = look.lined(Edge(part.isOn ? beside : beside.faded(0.0), BAR_WIDTH, span = EdgeSpan.Start, inset = Math.max(0.0, (high - length) / 2.0)));
-		return self.ringed(look, part, 0.0).grown(-8.0, -4.0).withQuiet(self.paint(part, part.isEnabled ? SECONDARY : DISABLED));
+		return look.grown(-8.0, -4.0).withQuiet(self.paint(part, part.isEnabled ? SECONDARY : DISABLED));
 	}
 
 	public override Look header(Part part) {
@@ -409,10 +431,10 @@ public class Redmond extends DrawnTheme {
 			case Piece.Dialog:
 				return self.look(piece, part).faded(0.0, 1.05);
 			case Piece.Menu:
-				// It unrolls from half its height, out from under the button that opened it.
-				return self.look(piece, part).faded(0.0).grown(-2.0, -2.0 - part.height / 2.0).moved(y = -part.height / 4.0);
+				// It unrolls from half its height, away from the control that opened it, or in both directions from the chosen row.
+				return self.look(piece, part).faded(0.0).grown(-2.0, -2.0 - part.height / 2.0).moved(y = (part.originY - 0.5) * part.height / 2.0);
 			case Piece.Popover:
-				return self.look(piece, part).faded(0.0).moved(y = -8.0);
+				return self.look(piece, part).faded(0.0).moved(y = part.originY > 0.5 ? 8.0 : -8.0);
 			case Piece.Message:
 				return self.look(piece, part).faded(0.0).moved(y = 24.0);
 			default:
@@ -585,9 +607,11 @@ public class Redmond extends DrawnTheme {
 		return self.inset(look.light(Paint(light, light, blend = Blend.Luminosity)), self.paint(part, OPENED_LINE)).cutting();
 	}
 
-	/// `look` with two lines around it when it has the focus, so that one of them can be seen on every ground. `outside` is how far the control
-	/// goes beyond its surface.
-	private Look ringed(Look look, Part part, f64 outside) {
-		return part.isFocused ? look.focused(Edge(self.paint(part, TEXT), 2.0, EdgeSide.Outside, outside + 1.0), Edge(self.paint(part, INNER_RING), 1.0, EdgeSide.Outside, outside)) : look;
+	/// `look` with a placeholder and an icon that are quieter than its text: the magnifier of a search field, the arrow of a picker.
+	private Look hushed(Part part, Look look) {
+		Look next = look.withQuiet(self.paint(part, part.isEnabled ? SECONDARY : DISABLED));
+		next.icon = next.quiet;
+		return next;
 	}
+
 }
