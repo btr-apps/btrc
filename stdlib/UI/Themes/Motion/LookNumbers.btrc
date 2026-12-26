@@ -14,7 +14,7 @@ import Library.UI.Themes.{Look, Move, Paint, Part};
 const i64 AT_CORNERS = 0;
 /// How much wider and higher the surface is, how near it melts into another, and how smooth its corners are.
 const i64 AT_SIZE = 1;
-/// The size of what's on the surface.
+/// The size of what's on the surface, and the wave in which the surface swings: its height, its length and its speed.
 const i64 AT_CONTENT = 2;
 /// The forms of the edge and the second line: the width, how far the outer side is from the box, how much shorter the line is at its ends, and
 /// its `SPAN_` number.
@@ -90,7 +90,8 @@ struct LookNumbers {
 		Corners corner = look.corner;
 		row[AT_CORNERS] = self.isRightToLeft ? fourOf(corner.topEnd, corner.topStart, corner.bottomStart, corner.bottomEnd) : fourOf(corner.topStart, corner.topEnd, corner.bottomEnd, corner.bottomStart);
 		row[AT_SIZE] = fourOf(look.wider, look.higher, look.melts, corner.smooth);
-		row[AT_CONTENT] = fourOf(contentOf(look, part), 0.0, 0.0, 0.0);
+		Wave? wave = look.wave;
+		row[AT_CONTENT] = wave != null ? fourOf(contentOf(look, part), wave.height, wave.length, self.isRightToLeft ? -wave.speed : wave.speed) : fourOf(contentOf(look, part), 0.0, 40.0, 0.0);
 		self.paint(look.ground, row, AT_GROUND);
 		Material? glass = look.ground?.material;
 		row[AT_GLASS] = glass != null ? fourOf(glass.blur, glass.saturation, glass.bend, glass.light) : fourOf(0.0, 1.0, 0.0, 0.0);

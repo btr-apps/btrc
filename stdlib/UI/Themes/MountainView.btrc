@@ -285,12 +285,14 @@ public class MountainView extends DrawnTheme {
 		return self.on(part, ColorRole.SecondaryContainer, ColorRole.Primary, ROUND);
 	}
 
-	/// While nobody knows how long it takes it's a small shape that turns, and turns into the next one with every beat.
+	/// What is done is a wave that gets flat at both ends of the way. While nobody knows how long it takes it's a small shape that turns, and turns into the next one with every beat.
 	public override Look progressFill(Part part) {
 		Look look = self.on(part, ColorRole.Primary, ColorRole.OnPrimary, ROUND);
 		if (part.isBusy) {
 			look = look.shaped(self.waiting[part.beat % self.waiting.length]);
 			look.turn = f64(part.beat) * WAITING_TURN;
+		} else {
+			look.wave = Wave(40.0, part.value > 0.1 && part.value < 0.95 ? 3.0 : 0.0, 1.0);
 		}
 		return look;
 	}
