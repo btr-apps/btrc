@@ -3,6 +3,9 @@
 import Library.Core.Memory.Runtime;
 import Library.Interop.Web.RawRequest;
 
+/// What helps, too. A program with threads runs beside the page and can't show a window there.
+const string CANNOT_WAIT = "a page with one thread can't wait for an answer. A program without a window can, if it's built with `--processor wasm32_threads`";
+
 /// What a server answered.
 public class WebAnswer {
 	public const i32 status;
@@ -22,10 +25,10 @@ public class WebAnswer {
 /// Sends a request, and waits for the answer: for at most `timeoutMs`, or as long as the browser does if that is 0. Returns null if there is
 /// no answer that the page may read. A browser doesn't say why.
 ///
-/// A page without threads has only its own thread, which may not wait. There it throws `ErrorKind.Unsupported` for `operation` and `path`.
+/// A page with one thread has only its own, which may not wait. There it throws `ErrorKind.Unsupported` for `operation` and `path`.
 public WebAnswer? waitForAnswer(string operation, string path, string method, string address, Vector<(string, string)> headers, MemoryRange<u8>? body = null, u32 timeoutMs = 0) {
 	if (!Runtime.hasThreads()) {
-		throw PlatformError(operation, path = path, kind = ErrorKind.Unsupported, detail = "a page without threads can't wait for an answer");
+		throw PlatformError(operation, path = path, kind = ErrorKind.Unsupported, detail = CANNOT_WAIT);
 	}
 	XMLHttpRequest request = XMLHttpRequest_constructor();
 	XMLHttpRequest_open(request, method, address, false);

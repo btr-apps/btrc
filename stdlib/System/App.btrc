@@ -44,8 +44,8 @@ public class App {
 	/// such file, and says which ones it has.
 	///
 	/// A program that `btrc-build` built finds the files, and one that `btrc-build bundle` packed. Reading one waits for the disk, and
-	/// on the web for the network, so do it in a background job. A page without threads can't wait for the network, so there this throws
-	/// `ErrorKind.Unsupported`.
+	/// on the web for the network, so do it in a background job. A page with one thread can't wait for the network, so there this throws
+	/// `ErrorKind.Unsupported`. Each program with a window has one thread on the web.
 	public static AppFile file(string name) {
 		if (!hasAppFile(name)) {
 			throw PlatformError("App.file", path = name, kind = ErrorKind.NotFound, detail = f"the app brings no such file. {brought()}");

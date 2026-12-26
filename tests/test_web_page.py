@@ -284,7 +284,7 @@ void main() {
     def test_a_page_has_no_files_and_one_without_threads_cannot_wait_for_the_app_s(self):
         """A page of its own, as a person opens it. The one of a device gives its program a folder."""
         chrome = self.open(self.program("Alone", READER, "Library.System"), 7)
-        cannot = "a page without threads can't wait for an answer"
+        cannot = "a page with one thread can't wait for an answer. A program without a window can, if it's built with `--processor wasm32_threads`"
         self.assertEqual(chrome.lines[:7], [
             f"{what}: ErrorKind.Unsupported, App.file '{name}': {cannot}" for what, name in (
                 ("text", "help/first 100%?.txt"), ("whole", "song.bin"), ("streamed", "song.bin"), ("empty", "help/empty.txt"), ("path", "song.bin"),
