@@ -321,7 +321,6 @@ symbols = [
 	"read",
 	"write",
 	"close",
-	"unlink",
 ]
 
 [native.bindings.fields]

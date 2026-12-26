@@ -15,7 +15,7 @@ void posixConfigureSocketNoSigpipe(i32 fd, bool allowPeerReset = false) {}
 @send u32 posixPeerUser(i32 fd) {
 	// The numbers of the process, its user and its group.
 	MemoryRange<u32> peer = MemoryRange.allocate<u32>(3);
-	var (_, length) = getsockopt(fd, i32(SOL_SOCKET()), i32(SO_PEERCRED()), peer.asBytes());
+	u32 length = getsockopt(fd, i32(SOL_SOCKET()), i32(SO_PEERCRED()), peer.asBytes());
 	if (i64(length) != 4 * peer.length) {
 		throw PlatformError("getsockopt", kind = ErrorKind.Other, detail = f"SO_PEERCRED gave {length} bytes");
 	}

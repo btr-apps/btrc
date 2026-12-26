@@ -750,20 +750,6 @@ tests = [
 ]
 
 [[cannot]]
-why = "open: Windows has Unix sockets, and btrc doesn't use them there yet"
-on = ["windows"]
-tests = [
-	"tests.test_net_sockets.TestSockets.test_a_limit_of_zero_takes_what_is_there",
-	"tests.test_btrc_drive.TestBtrcDriveAndTestingUI.test_driver_answers_mcp_and_cross_target_web_c11",
-	"tests.test_btrc_drive.TestBtrcDriveAndTestingUI.test_driver_commands_can_report_stalls_without_owning_the_watchdog",
-	"tests.test_btrc_drive.TestBtrcDriveAndTestingUI.test_live_e2e_btrc_drive_binary_cli_roi_filmstrip_run_and_mcp",
-	"tests.test_testing_journeys.Journeys.test_expect_and_query_compare_what_the_app_shows",
-	"tests.test_testing_journeys.Journeys.test_input_that_nobody_took_fails",
-	"tests.test_testing_journeys.Journeys.test_wait_lasts_until_what_it_expects_or_its_limit",
-	"tests.test_testing_checks.Drive.test_the_exit_code_says_what_happened",
-]
-
-[[cannot]]
 why = "iOS and iPadOS let no app open HID devices"
 on = ["iphone", "iphone27", "ipad"]
 tests = [

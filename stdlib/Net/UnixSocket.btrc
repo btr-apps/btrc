@@ -35,6 +35,9 @@ public void validateUnixSocketPath(string path) {
 }
 
 /// A connection over a socket file, whose bytes can be read and written as they are, as lines of text or as frames with their length in front.
+///
+/// Who is at the other end is the system's to say, and `requireSameUser` asks it. It throws unless that's this program's user, and also if the
+/// system can't say, so that a program which goes on after it has been told.
 public class UnixStream extends ByteStream {
 	@closes private PlatformUnixStream backend;
 	private ByteQueue incoming = ByteQueue(UNIX_READ_CHUNK_BYTES);
