@@ -6,10 +6,11 @@ import test_stdlib_ui
 
 FILTERED = """
 import Library.Core.Collections.Handle;
-import Library.Core.Concurrency.MainQueue;
+import Library.Core.Concurrency.{Atomic, MainQueue};
 import Library.Core.Math.Random;
 import Library.Core.Memory.Runtime;
 import Library.Core.Reactive.{Bindings, Filtered, Selection, State, StateList, StateRing};
+import Library.Core.Time.Clock;
 
 void compare(string what, IItems<i64> all, Filtered<i64> shown, i64 least) {
 	i64 row = 0;
@@ -154,6 +155,31 @@ void main() {
 	}
 	fails.value = false;
 	Console.print(f"{failing.length == list.length}");
+
+	// An item changes while other threads look at the list. They go on with the ones that they were given.
+	StateList<string> names = StateList<string>();
+	for (i64 i = 0; i < 3000; i += 1) { names.add(f"old {i}"); }
+	Atomic<bool> goOn = Atomic<bool>(false);
+	Atomic<i64> looksAtNew = Atomic<i64>(0);
+	Filtered<string> held = names.filteredBy(() => {
+		return (each) => {
+			i64 until = Clock.monotonicNanos() + 2000000;
+			// The main thread has time for the first items only, and the others wait.
+			while (each == "old 0" && Clock.monotonicNanos() < until) {}
+			while (each.length > 7 && !goOn.get()) {}
+			looksAtNew.add(each.startsWith("new") ? 1 : 0);
+			return true;
+		};
+	});
+	Bindings view = Bindings();
+	view.add(() => { i64 _rows = held.soFar(0, 40).length; });
+	for (i64 i = 1500; i < 2500; i += 1) { names.changeItem(names.keyAt(i), (each) => f"new {i}"); }
+	goOn.set(true);
+	for (i64 wait = 0; wait < 2000 && held.isRunning; wait += 1) {
+		MainThread.waitForValues(10000000);
+		view.runChanged();
+	}
+	Console.print(f"{held.isRunning} {held.length} {held[2499]} {looksAtNew.get()}");
 }
 """
 
@@ -499,7 +525,7 @@ class ListParts(test_stdlib_ui.UiProgram):
     packages = ("Library.Core",)
 
     def test_a_filtered_list_is_what_a_new_one_would_be(self):
-        self.assertEqual(self._run_ui_prog(FILTERED), ["true", *["40 true false"] * 8, "allocated 0", "no", "no", "true"])
+        self.assertEqual(self._run_ui_prog(FILTERED), ["true", *["40 true false"] * 8, "allocated 0", "no", "no", "true", "false 3000 new 2499 1000"])
 
     def test_a_program_reads_all_rows_of_a_new_filter(self):
         self.assertEqual(self._run_ui_prog(WHOLE.replace("ROWS", "100000")), ["wrong []", "true true true false true"])

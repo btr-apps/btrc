@@ -12,11 +12,12 @@
 //! }
 //! ```
 
-import Library.Core.Collections.{Handle, HandleTable};
+import Library.Core.Collections.Handle;
 import Library.Core.Error;
 import Library.Core.IIterable;
 import Library.Core.Math;
-import Library.Core.Reactive.{Filtered, ItemSource, KeyOrder, Outline};
+import Library.Core.Memory.Storage;
+import Library.Core.Reactive.{Filtered, ItemSource, ItemTable, KeyOrder, Outline};
 import Library.Core.Reactive.Selection;
 import Library.Core.Reactive.State;
 import Library.Core.Vector;
@@ -54,13 +55,13 @@ public interface IUndoLog {
 /// Items that a change puts into a list or takes out of it.
 class ListPart<T> {
 	/// Has the items, in the list or not.
-	private HandleTable<T> table;
+	private ItemTable<T> table;
 	/// Where the items are when they're in the list, in rising order.
 	Vector<i64> places = [];
 	Vector<Handle<T>> keys = [];
 	bool isIn = false;
 
-	ListPart(HandleTable<T> table, i64 count) {
+	ListPart(ItemTable<T> table, i64 count) {
 		self.table = table;
 		self.places.reserve(count);
 		self.keys.reserve(count);
@@ -100,7 +101,6 @@ class ListValues<T> {
 /// An item stays where it is in memory, and only its key moves, in blocks. So reading an item, finding one by its key, putting
 /// one in and taking one out take about as long in a list of 1,000 items as in one of 100,000.
 public class StateList<T> extends ItemSource<T> implements IItems<T> {
-	private HandleTable<T> table = HandleTable<T>();
 	private KeyOrder<T> order = KeyOrder<T>();
 	/// The last change of the item in each slot of the table.
 	private Vector<i64> revisions = [];
@@ -159,12 +159,12 @@ public class StateList<T> extends ItemSource<T> implements IItems<T> {
 		return self.order.length;
 	}
 
-	override i64 slotCount() {
-		return self.table.slotCount;
-	}
-
 	override Handle<T> at(i64 place) {
 		return self.order.at(place);
+	}
+
+	override void copyKeys(i64 from, i64 end, Storage<Handle<T>> keys, i64 at) {
+		self.order.copyTo(from, end, keys, at);
 	}
 
 	override i64 revisionOf(Handle<T> key) {
@@ -173,14 +173,6 @@ public class StateList<T> extends ItemSource<T> implements IItems<T> {
 
 	override i64 lastRevision() {
 		return self.lastChange;
-	}
-
-	override T valueOf(Handle<T> key) {
-		T? item = self.table[key];
-		if (item == null) {
-			throw StateError("a list lost an item, which is an error in StateList");
-		}
-		return item;
 	}
 
 	public Handle<T> keyAt(i64 index) {
@@ -399,6 +391,7 @@ public class StateList<T> extends ItemSource<T> implements IItems<T> {
 
 	/// Gives the items the values of `step`, which keeps the ones they had. So it undoes and redoes.
 	private void swap(ListValues<T> step) {
+		self.table.prepare(step.keys);
 		self.lastChange += 1;
 		for (i64 i = 0; i < step.keys.length; i += 1) {
 			Handle<T> key = step.keys[i];
