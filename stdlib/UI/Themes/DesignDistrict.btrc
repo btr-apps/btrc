@@ -5,6 +5,7 @@ import Library.Core.Math.Curve;
 import Library.Fonts.Figtree.FigtreeFamily;
 import Library.Image.Color;
 import Library.UI.{IconCatalog, ThemeCatalog};
+import Library.UI.Symbols.DesignDistrictSymbols;
 import Library.UI.Themes.{DrawnTheme, Glyph, Look, Move, Paint, Palette, Part, TextStyle};
 
 /// Grays without a tint. Each has its own value in the dark, and nothing under the pointer is a color laid over another.
@@ -119,6 +120,7 @@ public class DesignDistrict extends DrawnTheme {
 
 	public DesignDistrict() {
 		super();
+		self.symbols = DesignDistrictSymbols();
 		self.hasTabs = true;
 		self.color(Ink.Canvas, Color.hex(SURFACE.light), Color.hex(SURFACE.dark));
 		self.color(Ink.Surface, Color.hex(GROUND.light), Color.hex(GROUND.dark));
