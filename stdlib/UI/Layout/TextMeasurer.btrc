@@ -17,7 +17,9 @@ const f64 COLUMN_EPS = 1e-6;
 /// The room of an icon beside the title of a button.
 const f64 ICON_ROOM = 22.0;
 
-/// How large the text of a label is.
+/// How large the text of a label is. Unless the app gives it another size, a label is just as large, up to the next whole pixel: its
+/// text begins at the left edge of its place and fills the height. A system whose label leaves some room around the text gives it a
+/// frame that is larger by that, so that texts, lines and controls stand exactly below each other.
 public struct TextExtent {
 	/// The widest line, when only the breaks count that the text has itself.
 	public const f64 width;
