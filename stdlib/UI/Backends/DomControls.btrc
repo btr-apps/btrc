@@ -5,8 +5,9 @@ import Library.UI.Backends.{DomPeers, DomStyle};
 import Library.UI.ControlCatalog;
 import Library.UI.IconCatalog;
 import Library.UI.Inspection;
+import Library.UI.Items.ShownItem;
 import Library.UI.RawDom;
-import Library.UI.Tree.ViewTree;
+import Library.UI.Tree.{ControlHost, ViewTree};
 import Library.UI.View.View;
 
 /// Where a meter changes its color, as a part of its length.
@@ -188,6 +189,67 @@ void showSelected(ViewTree tree, Handle<View> node, DomPeer peer) {
 	}
 }
 
+/// Tells a screen reader which item the cell `node` shows, of how many. The page has only the cells that are seen, so it can't count.
+///
+/// Rows that a person selects are the options of a list box, whose keys stay with the list: it names the cell that was selected last.
+/// An option is a single thing for a screen reader, so rows with controls in them are the parts of a plain list instead.
+void showItem(ControlHost host, Handle<View> node, DomPeer cell, DomPeer? list) {
+	ShownItem? shown = shownItemOf(host, node);
+	if (shown == null) {
+		return;
+	}
+	if (cell.itemRole.isEmpty) {
+		string own = shown.level != null ? "treeitem" : shown.isSelected != null && controlFrom(host.tree, host.tree.firstChildOf(node)).isNone ? "option" : "listitem";
+		if (list != null && list.itemRole.isEmpty) {
+			list.itemRole = own;
+			Element_setAttribute(list.element, "role", own == "treeitem" ? "tree" : own == "option" ? "listbox" : "list");
+			if (own != "listitem" && shown.isSelected != null) {
+				Element_setAttribute(list.element, "aria-multiselectable", "true");
+			}
+		}
+		// The first cell decides for all.
+		cell.itemRole = list == null ? own : list.itemRole;
+		Element_setAttribute(cell.element, "role", cell.itemRole);
+	}
+	ShownItem? before = cell.item;
+	cell.item = shown;
+	if (before == null || before.index != shown.index) {
+		Element_setAttribute(cell.element, "aria-posinset", f"{shown.index + 1}");
+	}
+	if (before == null || before.count != shown.count) {
+		Element_setAttribute(cell.element, "aria-setsize", f"{shown.count}");
+	}
+	i64? level = shown.level;
+	if (level != null && (before == null || before.level != level)) {
+		Element_setAttribute(cell.element, "aria-level", f"{level + 1}");
+	}
+	if (before == null || before.isOpen != shown.isOpen) {
+		setState(cell.element, "aria-expanded", shown.isOpen);
+	}
+	if (before == null || before.isSelected != shown.isSelected) {
+		bool isPlain = cell.itemRole == "listitem";
+		setState(cell.element, isPlain ? "aria-current" : "aria-selected", isPlain && shown.isSelected == false ? null : shown.isSelected);
+		if (list != null && !isPlain) {
+			if (shown.isSelected == true) {
+				list.lead = node;
+				Element_setAttribute(list.element, "aria-activedescendant", Element_id(cell.element));
+			} else if (list.lead == node) {
+				list.lead = Handle();
+				Element_removeAttribute(list.element, "aria-activedescendant");
+			}
+		}
+	}
+}
+
+/// Says in the attribute `name` whether something is so, or takes it away where there is nothing to say.
+void setState(Element element, string name, bool? isSo) {
+	if (isSo == null) {
+		Element_removeAttribute(element, name);
+	} else {
+		Element_setAttribute(element, name, f"{isSo}");
+	}
+}
+
 /// Shows in the element of `peer` what has changed in `node`, besides its style and its picture.
 void syncDomControl(ViewTree tree, Handle<View> node, DomPeer peer, u64 changed) {
 	ControlKind kind = peer.kind;
@@ -204,7 +266,7 @@ void syncDomControl(ViewTree tree, Handle<View> node, DomPeer peer, u64 changed)
 			Element_removeAttribute(element, "aria-label");
 		} else {
 			Element_setAttribute(element, "aria-label", spoken);
-			if (kind == ControlKind.Grid || kind == ControlKind.Viewport || kind == ControlKind.Label) {
+			if (peer.itemRole.isEmpty && (kind == ControlKind.Grid || kind == ControlKind.Viewport || kind == ControlKind.Label)) {
 				Element_setAttribute(element, "role", kind == ControlKind.Label ? "note" : "group");
 			}
 		}

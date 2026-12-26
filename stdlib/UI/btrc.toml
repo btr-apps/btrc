@@ -516,7 +516,7 @@ symbols = [
 	"HTMLProgressElement.setValue", "HTMLSelectElement.selectedIndex", "HTMLSelectElement.setSelectedIndex",
 	"ImageData.constructor", "KeyboardEvent.code", "KeyboardEvent.key", "MediaQueryList.matches", "MessageChannel.constructor",
 	"MessageChannel.port1", "MessageChannel.port2", "MessagePort.postMessage", "MessagePort.start", "Navigator.clipboard",
-	"Navigator.platform", "Node.appendChild", "Node.cloneNode", "Node.setTextContent", "PointerEvent.altKey",
+	"Navigator.platform", "Node.appendChild", "Node.cloneNode", "Node.setTextContent", "Object.constructor", "Object.setPreventScroll", "PointerEvent.altKey",
 	"PointerEvent.button", "PointerEvent.clientX", "PointerEvent.clientY", "PointerEvent.ctrlKey", "PointerEvent.isPrimary",
 	"PointerEvent.metaKey", "PointerEvent.pointerId", "PointerEvent.pointerType", "PointerEvent.shiftKey", "Result.toString",
 	"Result.valueOf", "TextMetrics.fontBoundingBoxAscent", "TextMetrics.fontBoundingBoxDescent", "TextMetrics.width",

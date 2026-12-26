@@ -35,6 +35,8 @@ class DomBackend implements IUIBackend {
 	private const DomPainter painter;
 	/// Who gets what a person does in the page.
 	@weak UISession? session = null;
+	/// How an element gets the keys: the session scrolls to it, so the browser doesn't.
+	private const Object keepsPlace = Object_constructor();
 	/// The node that has the keys in the browser, or none.
 	private Handle<View> focusShown = Handle();
 	private Vector<Handle<View>> dialogs = [];
@@ -73,6 +75,7 @@ class DomBackend implements IUIBackend {
 		}, (_rate) => {
 			@weak(self)?.followWindow(true);
 		});
+		Object_setPreventScroll(self.keepsPlace, true);
 		self.failed = OnEvent((event) => {
 			try {
 				UISession? session = @weak(self).session;
@@ -253,6 +256,10 @@ class DomBackend implements IUIBackend {
 			self.window.setTitle(tree.titleOf(handle));
 		}
 		syncDomControl(tree, handle, peer, dirtyMask);
+		UISession? session = (dirtyMask & PROP_BIT_ITEM) != 0 ? self.session : null;
+		if (session != null) {
+			showItem(session.host, handle, peer, self.peers[tree.parentOf(handle)]);
+		}
 		if (kind == ControlKind.Label && (dirtyMask & (PROP_BIT_FONT | PROP_BIT_MOST_LINES)) != 0) {
 			peer.lineHeight = lineHeightOf(self.look.sizeOf(tree.fontOf(handle)));
 			peer.mostLines = tree.mostLinesOf(handle);
@@ -418,7 +425,7 @@ class DomBackend implements IUIBackend {
 		}
 		DomPeer? focused = hasChanged ? self.peers[self.focusShown] : null;
 		if (focused != null) {
-			HTMLElement_focus(focused.element);
+			HTMLElement_focus(focused.element, self.keepsPlace);
 		}
 	}
 
@@ -501,7 +508,7 @@ class DomBackend implements IUIBackend {
 		}
 		self.focusShown = isFocused ? node : Handle();
 		if (isFocused) {
-			HTMLElement_focus(peer.element);
+			HTMLElement_focus(peer.element, self.keepsPlace);
 		} else {
 			HTMLElement_blur(peer.element);
 		}

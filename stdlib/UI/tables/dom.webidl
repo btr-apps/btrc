@@ -212,13 +212,20 @@ interface Element {
   undefined setPointerCapture(long pointerId);
 };
 
+// The options of a call, which are an object without a class: here those of `focus`.
+[Exposed=*]
+interface Object {
+  constructor();
+  attribute boolean preventScroll;
+};
+
 [Exposed=Window]
 interface HTMLElement {
   attribute DOMString style;
   attribute long tabIndex;
   readonly attribute long offsetWidth;
   readonly attribute long offsetHeight;
-  undefined focus();
+  undefined focus(Object options);
   undefined blur();
   undefined click();
   undefined showPopover();

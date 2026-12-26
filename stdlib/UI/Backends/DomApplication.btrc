@@ -1,7 +1,9 @@
 //! DomApplication: an app in a page of a browser. The browser has the loop, so `run` returns at once.
 
-import Library.UI.Backends.{DomBackend, DomJobs, DomLook, UIBackend};
+import Library.UI.Backends.{DomBackend, DomControls, DomJobs, DomLook, UIBackend};
+import Library.UI.RawDom;
 import Library.UI.Services.{UIServices, WebServices};
+import Library.UI.Tree.Values;
 
 /// What a session starts with as the rate of the display, until the browser has shown two refreshes and `followWindow` tells the
 /// real one. Nothing moves before that.
@@ -15,11 +17,25 @@ class DomApplication implements IUIApplication {
 
 	public IUIServices services { get; private set; } = WebServices();
 	public bool isApple { get => isAppleSystem(); }
+	public bool hasManyWindows { get => true; }
 
 	/// Nobody calls `end`: a browser ends a page without saying so.
-	public void run(Function<void()> open, Function<void()> _end) {
+	public void run(Function<void()> open, Function<void()>? _another, Function<void()> _end) {
 		self.jobs.start();
 		open();
+	}
+
+	/// Opens the page once more in a new tab, as a click on a link to it does.
+	@noThrow public void askForWindow() {
+		try {
+			Element link = makeElement("a");
+			HTMLAnchorElement_setHref(link, "");
+			Element_setAttribute(link, "target", "_blank");
+			Element_setAttribute(link, "rel", "noopener");
+			HTMLElement_click(link);
+		} catch (IError error) {
+			tellOfError(error);
+		}
 	}
 
 	public OpenedWindow openWindow(string title, f64 _width, f64 _height) {
