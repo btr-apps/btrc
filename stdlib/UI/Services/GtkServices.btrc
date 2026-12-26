@@ -4,18 +4,18 @@
 //! loads GTK because of this. An icon in the panel needs the desktop's own protocol, which isn't here yet.
 
 import Library.Core.Concurrency.{MainQueue, MainReceivers};
-import Library.Core.Time.Clock;
+import Library.Core.Reactive.Background;
 import Library.Geometry.Rect;
 import Library.UI.Backends.{GtkKeys, GtkLibrary, GtkProgram, GtkSignals};
 import Library.UI.RawGtk;
+import Library.UI.Services.{FilePicker, PickedFile};
 
-/// How long reading the clipboard waits for the program that has the text.
-const f64 CLIPBOARD_SECONDS = 1.0;
 /// The most bytes of a text or a path that is read.
 const i64 MOST_TEXT = 1 << 30;
 /// The clipboard that a middle click pastes.
 const string PRIMARY_BOARD = "primary";
 const string NO_FILE_DIALOG = "a file dialog needs a window of GTK";
+const string NO_CLIPBOARD = "the clipboard needs a window of GTK";
 
 /// What GTK calls once, with an answer. The program keeps it until then.
 class PendingAnswer implements IKeptByProgram {
@@ -46,51 +46,43 @@ class PendingAnswer implements IKeptByProgram {
 	}
 }
 
-/// The system's clipboard `boardName`, or null for a name that it doesn't have.
-GtkObject? systemClipboard(string? boardName) {
+/// The clipboard `name` of the system, or why there is none.
+(GtkObject?, string) systemClipboard(string? name) {
 	if (!Gtk.isOpen()) {
-		return null;
+		return (null, NO_CLIPBOARD);
 	}
-	if (boardName == null) {
-		return gdk_display_get_clipboard(Gtk.display());
+	if (name == null) {
+		return (gdk_display_get_clipboard(Gtk.display()), "");
 	}
-	return boardName == PRIMARY_BOARD ? gdk_display_get_primary_clipboard(Gtk.display()) : null;
+	if (name == PRIMARY_BOARD) {
+		return (gdk_display_get_primary_clipboard(Gtk.display()), "");
+	}
+	return (null, f"Linux has no clipboard with the name \"{name}\"");
 }
 
-string? platformClipboardReadText(string? boardName) {
-	GtkObject? board = systemClipboard(boardName);
+/// Gives `answer` the text of the clipboard, or null and why it couldn't be read. The program that has the text sends it, so the
+/// answer comes later.
+void platformReadClipboard(string? name, @ui Function<void(string?, string)> answer) {
+	var (board, problem) = systemClipboard(name);
 	if (board == null) {
-		return null;
+		answer(null, problem);
+		return;
 	}
-	string? text = null;
-	bool isDone = false;
 	gdk_clipboard_read_text_async(PendingAnswer.of((result) => {
-		isDone = true;
 		GtkText? read = gdk_clipboard_read_text_finish(board, result);
-		text = read == null ? null : read.readCStringAt(0, MOST_TEXT);
+		answer(read == null ? null : read.readCStringAt(0, MOST_TEXT), "");
 	}).callback, board);
-	// The text is in another program, or in this one, which has to answer for itself.
-	i64 end = Clock.monotonicNanos() + i64(CLIPBOARD_SECONDS * 1.0e9);
-	while (!isDone && Clock.monotonicNanos() < end) {
-		Gtk.handle(1, CLIPBOARD_SECONDS);
-	}
-	return text;
 }
 
-bool platformClipboardWriteText(string text, string? boardName) {
-	GtkObject? board = systemClipboard(boardName);
-	if (board != null) {
+/// Puts `text` on the clipboard, or nothing for null, and gives `answer` the error, or "".
+void platformWriteClipboard(string? text, string? name, @ui Function<void(string)> answer) {
+	var (board, problem) = systemClipboard(name);
+	if (board != null && text != null) {
 		gdk_clipboard_set_text(board, text);
-		return true;
-	}
-	return false;
-}
-
-void platformClipboardClear(string? boardName) {
-	GtkObject? board = systemClipboard(boardName);
-	if (board != null) {
+	} else if (board != null) {
 		gdk_clipboard_set_content(board, null);
 	}
+	answer(problem);
 }
 
 /// A row of a menu: a line, a menu in it, or an item that chooses `id`.
@@ -303,21 +295,21 @@ class PlatformMenuPeer {
 }
 
 /// A file dialog with these settings, which isn't shown yet. GTK shows the one of the desktop's portal where there is one.
-GtkObject makeFileDialog(string title, Vector<string> allowedExtensions, string defaultFileName, string initialDir) {
+GtkObject makeFileDialog(FilePickerOptions options, bool isForFiles) {
 	GtkObject dialog = need(gtk_file_dialog_new(), "gtk_file_dialog_new");
-	if (!title.isEmpty) {
-		gtk_file_dialog_set_title(dialog, title);
+	if (!options.title.isEmpty) {
+		gtk_file_dialog_set_title(dialog, options.title);
 	}
-	if (!defaultFileName.isEmpty) {
-		gtk_file_dialog_set_initial_name(dialog, defaultFileName);
+	if (!options.defaultFileName.isEmpty) {
+		gtk_file_dialog_set_initial_name(dialog, options.defaultFileName);
 	}
-	if (!initialDir.isEmpty) {
-		gtk_file_dialog_set_initial_folder(dialog, need(g_file_new_for_path(initialDir), "g_file_new_for_path"));
+	if (!options.initialDirectory.isEmpty) {
+		gtk_file_dialog_set_initial_folder(dialog, need(g_file_new_for_path(options.initialDirectory), "g_file_new_for_path"));
 	}
-	if (!allowedExtensions.isEmpty) {
+	if (isForFiles && !options.allowedExtensions.isEmpty) {
 		GtkObject filter = need(gtk_file_filter_new(), "gtk_file_filter_new");
 		Vector<string> names = [];
-		for extension in allowedExtensions {
+		for extension in options.allowedExtensions {
 			gtk_file_filter_add_suffix(filter, extension);
 			names.push(f"*.{extension}");
 		}
@@ -329,27 +321,22 @@ GtkObject makeFileDialog(string title, Vector<string> allowedExtensions, string 
 	return dialog;
 }
 
-/// The path of a file that a dialog gave, or nothing for one that this computer can't open by a path.
-void addPath(Vector<string> paths, GtkObject? file) {
-	GtkText? path = file == null ? null : g_file_get_path(file);
-	if (path != null) {
-		paths.push(path.readCStringAt(0, MOST_TEXT));
-	}
+/// The path of a file that a dialog gave, or null for none, or one that has no path on this computer.
+string? pathOf(GtkObject? file) {
+	return file == null ? null : g_file_get_path(file)?.readCStringAt(0, MOST_TEXT);
 }
 
+/// The paths of the files in a list of a dialog. One without a path is left out.
 Vector<string> pathsOf(GtkObject? files) {
 	Vector<string> paths = [];
 	if (files != null) {
 		for (u32 i = 0; i < g_list_model_get_n_items(files); i += 1) {
-			addPath(paths, g_list_model_get_object(files, i));
+			string? path = pathOf(g_list_model_get_object(files, i));
+			if (path != null) {
+				paths.push(path);
+			}
 		}
 	}
-	return paths;
-}
-
-Vector<string> pathOf(GtkObject? file) {
-	Vector<string> paths = [];
-	addPath(paths, file);
 	return paths;
 }
 
@@ -359,53 +346,68 @@ void needGtk() {
 	}
 }
 
+/// Asks which files to open, and returns. `answer` gets them later, or none if the person didn't choose any.
+///
 /// GTK asks for files or for folders, and not for both at once. Then files can be chosen.
-void platformAskOpen(string title, bool canChooseFiles, bool canChooseDirectories, bool allowsMultiple, Vector<string> allowedExtensions, string defaultFileName, string initialDir, @ui Function<void(Vector<string>)> answer) {
+void platformAskOpen(FilePickerOptions options, @ui Function<void(Vector<PickedFile>)> answer) {
 	needGtk();
-	GtkObject dialog = makeFileDialog(title, canChooseFiles ? allowedExtensions : [], defaultFileName, initialDir);
+	GtkObject dialog = makeFileDialog(options, options.canChooseFiles);
 	GtkObject? parent = activeWindow();
-	if (canChooseFiles && allowsMultiple) {
+	@ui Function<void(GtkObject?)> takeOne = (file) => {
+		string? path = pathOf(file);
+		answerPaths(path == null ? [] : [path], true, answer);
+	};
+	@ui Function<void(GtkObject?)> takeAll = (files) => {
+		answerPaths(pathsOf(files), true, answer);
+	};
+	if (options.canChooseFiles && options.allowsMultipleSelection) {
 		gtk_file_dialog_open_multiple(PendingAnswer.of((result) => {
-			answer(pathsOf(gtk_file_dialog_open_multiple_finish(dialog, result)));
+			takeAll(gtk_file_dialog_open_multiple_finish(dialog, result));
 		}).callback, dialog, parent);
-	} else if (canChooseFiles) {
+	} else if (options.canChooseFiles) {
 		gtk_file_dialog_open(PendingAnswer.of((result) => {
-			answer(pathOf(gtk_file_dialog_open_finish(dialog, result)));
+			takeOne(gtk_file_dialog_open_finish(dialog, result));
 		}).callback, dialog, parent);
-	} else if (allowsMultiple) {
+	} else if (options.allowsMultipleSelection) {
 		gtk_file_dialog_select_multiple_folders(PendingAnswer.of((result) => {
-			answer(pathsOf(gtk_file_dialog_select_multiple_folders_finish(dialog, result)));
+			takeAll(gtk_file_dialog_select_multiple_folders_finish(dialog, result));
 		}).callback, dialog, parent);
 	} else {
 		gtk_file_dialog_select_folder(PendingAnswer.of((result) => {
-			answer(pathOf(gtk_file_dialog_select_folder_finish(dialog, result)));
+			takeOne(gtk_file_dialog_select_folder_finish(dialog, result));
 		}).callback, dialog, parent);
 	}
 }
 
-void platformAskSave(string title, Vector<string> allowedExtensions, string defaultFileName, string initialDir, @ui Function<void(Vector<string>)> answer) {
+/// Asks where to save a file, and returns. `write` writes it once the place is known, and then `answer` gets the file.
+void platformAskSave(FilePickerOptions options, @ui Function<Run(PickedFile)> write, @ui Function<void(PickedFile?, string)> answer) {
 	needGtk();
-	GtkObject dialog = makeFileDialog(title, allowedExtensions, defaultFileName, initialDir);
+	GtkObject dialog = makeFileDialog(options, true);
 	gtk_file_dialog_save(PendingAnswer.of((result) => {
-		answer(pathOf(gtk_file_dialog_save_finish(dialog, result)));
+		saveAtPath(pathOf(gtk_file_dialog_save_finish(dialog, result)), write, answer);
 	}).callback, dialog, activeWindow());
 }
 
+/// Gives `answer` the file that `PickedFile.keep` gave this text for, or none if the app can't open it.
+void platformReopen(string kept, @ui Function<void(Vector<PickedFile>)> answer) {
+	answerPaths([kept], true, answer);
+}
+
 /// Makes a dialog without showing it. GTK has nothing to read its settings back with but its title.
-(bool, Vector<string>) platformProbeOpen(string title, bool canChooseFiles, bool _canChooseDirectories, bool _allowsMultiple, Vector<string> allowedExtensions, string defaultFileName, string initialDir) {
+(bool, Vector<string>) platformProbeOpen(FilePickerOptions options) {
 	if (!Gtk.isOpen()) {
 		return (false, Vector<string>());
 	}
-	GtkObject dialog = makeFileDialog(title, canChooseFiles ? allowedExtensions : [], defaultFileName, initialDir);
-	return (true, [gtk_file_dialog_get_title(dialog) || ""]);
+	return (true, [gtk_file_dialog_get_title(makeFileDialog(options, options.canChooseFiles)) || ""]);
 }
 
-(bool, string?) platformProbeSave(string title, Vector<string> allowedExtensions, string defaultFileName, string initialDir) {
+/// Makes a dialog without showing it. Returns whether it has the name of the file, and that name.
+(bool, string?) platformProbeSave(FilePickerOptions options) {
 	if (!Gtk.isOpen()) {
 		return (false, null);
 	}
-	string? name = gtk_file_dialog_get_initial_name(makeFileDialog(title, allowedExtensions, defaultFileName, initialDir));
-	return ((name || "") == defaultFileName, name);
+	string? name = gtk_file_dialog_get_initial_name(makeFileDialog(options, true));
+	return ((name || "") == options.defaultFileName, name);
 }
 
 /// An icon in the panel, which keeps its settings and shows nothing: GNOME has none, and other desktops speak D-Bus for it.
