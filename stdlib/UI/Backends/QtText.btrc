@@ -99,6 +99,9 @@ class QtTextMeasurer implements ITextMeasurer {
 
 	@ui public TextExtent measure(Handle<View> label, string text, TextFont font) {
 		QtSetText set = self.set(label, text, font);
+		if (!text.contains("\n")) {
+			return TextExtent(self.widthOf(set.font, text), 1, set.font.height, set.font.leading);
+		}
 		Vector<string> lines = text.split("\n");
 		f64 widest = 0.0;
 		for line in lines {

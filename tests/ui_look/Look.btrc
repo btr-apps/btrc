@@ -246,6 +246,7 @@ public class LookWindow {
 				Checks seen = self.shoot(session, "contrast");
 				seen.margin(null);
 				seen.texts(HIGH_CONTRAST);
+				seen.accent(self.slider, session.backend.colorOf(Ink.Accent));
 				seen.expect(!isNear(seen.ground, Color.hex(0x0E1F1CFF), 9) && !isNear(seen.ground, Color.hex(0xE9F5F3FF), 9), "the theme's ground is there in high contrast");
 				session.dispatchEvent(UISyntheticEvent.SetTheme(ThemeMode.Dark));
 				session.useTheme(null);

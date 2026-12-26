@@ -67,7 +67,9 @@ class WinUIAccent {
 	private const ResourceDictionary resources;
 	/// Whether the brushes were changed. Until then WinUI follows the person by itself.
 	private bool isChanged = false;
-	private bool isOfApp = false;
+	/// The app's theme, and the colors of a high contrast that only the app asks for.
+	private Theme? theme = null;
+	private (Color, Color)? contrast = null;
 	private PersonAccent person;
 
 	WinUIAccent(ResourceDictionary resources, PersonAccent person) {
@@ -75,37 +77,42 @@ class WinUIAccent {
 		self.person = person;
 	}
 
-	/// Shows the accent of `theme` from now on, or that of the person if it has none.
+	/// Takes the accent of `theme` from now on, or that of the person if it has none. `show` shows it.
 	void use(Theme? theme) {
-		Color? inLight = theme?.colorOf(Ink.Accent, ThemeMode.Light);
-		Color? inDark = theme?.colorOf(Ink.Accent, ThemeMode.Dark);
-		if (theme == null || inLight == null || inDark == null) {
-			self.isOfApp = false;
-			self.showPerson();
+		self.theme = theme;
+	}
+
+	/// Gives the controls their accent. WinUI has a high contrast only for a person who wants it for all apps. So where the app alone asks for
+	/// one, `contrast` is its accent and what is seen on that, and goes before the theme's.
+	void show((Color, Color)? contrast) {
+		self.contrast = contrast;
+		if (contrast != null) {
+			var (fill, onFill) = contrast;
+			self.isChanged = true;
+			self.fill(LIGHT_SET, AccentSteps.of(fill, onFill, false));
+			self.fill(DARK_SET, AccentSteps.of(fill, onFill, true));
 			return;
 		}
-		self.isOfApp = true;
-		self.isChanged = true;
-		self.show(LIGHT_SET, AccentSteps.of(inLight, theme.colorOf(Ink.AccentForeground, ThemeMode.Light) || Color.hex(0xFFFFFFFF), false));
-		self.show(DARK_SET, AccentSteps.of(inDark, theme.colorOf(Ink.AccentForeground, ThemeMode.Dark) || Color.hex(0x000000FF), true));
+		Theme? theme = self.theme;
+		Color? inLight = theme?.colorOf(Ink.Accent, ThemeMode.Light);
+		Color? inDark = theme?.colorOf(Ink.Accent, ThemeMode.Dark);
+		if (theme != null && inLight != null && inDark != null) {
+			self.isChanged = true;
+			self.fill(LIGHT_SET, AccentSteps.of(inLight, theme.colorOf(Ink.AccentForeground, ThemeMode.Light) || Color.hex(0xFFFFFFFF), false));
+			self.fill(DARK_SET, AccentSteps.of(inDark, theme.colorOf(Ink.AccentForeground, ThemeMode.Dark) || Color.hex(0x000000FF), true));
+		} else if (self.isChanged) {
+			self.fill(LIGHT_SET, self.person.inLight);
+			self.fill(DARK_SET, self.person.inDark);
+		}
 	}
 
 	/// The person has perhaps chosen another accent.
 	void followPerson() {
 		self.person = PersonAccent.read();
-		if (!self.isOfApp) {
-			self.showPerson();
-		}
+		self.show(self.contrast);
 	}
 
-	private void showPerson() {
-		if (self.isChanged) {
-			self.show(LIGHT_SET, self.person.inLight);
-			self.show(DARK_SET, self.person.inDark);
-		}
-	}
-
-	private void show(string name, AccentSteps steps) {
+	private void fill(string name, AccentSteps steps) {
 		RuntimeObject? found = self.resources.themeDictionaries?.lookup(self.values.createString(name));
 		if (found == null) {
 			throw StateError(f"WinUI has no colors with the name {name}");

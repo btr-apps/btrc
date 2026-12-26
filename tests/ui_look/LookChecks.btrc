@@ -7,7 +7,7 @@ import Library.UI.ControlCatalog;
 import Library.UI.FrameBuffer;
 import Library.UI.Inspection;
 import Library.UI.ThemeCatalog;
-import Library.UI.Tree.Session;
+import Library.UI.Tree.{ControlHost, Session};
 import Library.UI.View.View;
 
 /// The least contrast of a text with what is behind it, and the one in a high contrast.
@@ -279,14 +279,30 @@ public class Checks {
 		self.expect(drawn >= wanted - 4.0, f"the picker draws {drawn} points of '{option}', which is {wanted} points wide");
 	}
 
-	/// The line around a field is seen at its left and its right, so nothing covers an end of it.
+	/// The line around a field is seen at its left and its right in the same way, so nothing covers an end of it. A line that a scroll bar
+	/// has there doesn't count, since what is inside and outside of it has to be the same at both ends too.
 	public void ends(View field, string name) {
 		Rect place = self.rectOf(field);
 		f64 middle = place.y + place.height / 2.0;
-		Color ground = self.shot.color(place.x - 3.0, middle);
-		f64 left = self.shot.contrast(Rect(place.x - 3.0, middle - 2.0, 5.0, 4.0));
-		f64 right = self.shot.contrast(Rect(place.right - 2.0, middle - 2.0, 5.0, 4.0));
-		self.expect(left > 1.05 && right > 1.05, f"an end of {name} isn't seen on {written(ground)}: contrasts {left} and {right}");
+		f64 left = self.shot.contrast(Rect(place.x - 1.0, middle - 2.0, 4.0, 4.0));
+		f64 right = self.shot.contrast(Rect(place.right - 3.0, middle - 2.0, 4.0, 4.0));
+		self.expect(left > 1.05 && Math.abs(left - right) < 0.05, f"the line of {name} has a contrast of {left} at its left and {right} at its right");
+		Color before = self.shot.color(place.x - 4.0, middle);
+		Color after = self.shot.color(place.right + 4.0, middle);
+		Color first = self.shot.color(place.x + 4.0, middle);
+		Color last = self.shot.color(place.right - 4.0, middle);
+		self.expect(isNear(before, after, 6) && isNear(first, last, 6), f"{name} is {written(first)} on {written(before)} at its left and {written(last)} on {written(after)} at its right");
+	}
+
+	/// Prints which bars the layout has left room for in each scroll view, and where its content is seen.
+	public void bars() {
+		ControlHost host = self.session.host;
+		for node in self.session.inspectTree() {
+			if (node.kind == ControlKind.Viewport && node.visible) {
+				var (isDown, isAcross) = host.tree.barsOf(node.handle);
+				Console.print(f"a scroll view at {node.frame} with a bar beside it: {isDown}, below it: {isAcross}, room {host.layout.barRoom}, shows {host.layout.shownOf(host.tree, node.handle)}");
+			}
+		}
 	}
 
 	/// What is behind the rows of the form is dark or light, and isn't the window's own ground.

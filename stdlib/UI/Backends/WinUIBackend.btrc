@@ -432,6 +432,7 @@ public class WinUIBackend implements IUIBackend, IFrameCapture {
 
 	private void showTheme(ThemeMode theme) {
 		bool isOfPerson = theme == ThemeMode.HighContrast && self.program.choices.theme == ThemeMode.HighContrast;
+		self.accent.show(theme == ThemeMode.HighContrast && !isOfPerson ? (self.colors.of(Ink.Accent), self.colors.of(Ink.AccentForeground)) : null);
 		self.window.setTheme(isOfPerson ? null : self.colors.of(Ink.Canvas).luminance < 0.3);
 		Color? ground = self.colors.ownOf(Ink.Canvas);
 		self.window.paintTitle(ground == null ? null : gdiColor(ground), ground == null ? null : gdiColor(self.colors.of(Ink.TextPrimary)));

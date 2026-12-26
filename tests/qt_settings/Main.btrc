@@ -243,7 +243,9 @@ class Try {
 				tell(seen);
 			default:
 				Checks seen = self.shown.shoot(session, "narrow");
+				seen.bars();
 				seen.texts();
+				seen.margin(false);
 				seen.expect(Math.abs(seen.size.width - 360.0) < 1.0, f"the window is {seen.size.width} points wide");
 				for each in self.parts {
 					var (name, part) = each;
@@ -297,6 +299,7 @@ class Lists {
 		switch (step) {
 			case 0:
 				Checks seen = self.shown.shoot(session, "list");
+				seen.bars();
 				seen.texts();
 				seen.expect(isShown(session, "Song 1") && isShown(session, "Field 1"), "the list doesn't begin with its first row");
 				seen.ends(self.fields[0], "the first field");

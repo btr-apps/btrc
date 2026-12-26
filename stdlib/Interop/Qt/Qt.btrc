@@ -141,6 +141,8 @@ public class Qt {
 	private const Vector<QtLife> over = [];
 	/// Room for one word.
 	private const u64 spot;
+	/// The bytes of a text while Qt copies it. So a new text takes no new memory.
+	private MemoryRange<u8> given = MemoryRange.allocate<u8>(256);
 	/// What `QApplication.make` wants as the arguments of the program: only its name, for the rest of its life.
 	public const u64 argumentCount;
 	public const u64 arguments;
@@ -339,7 +341,11 @@ public class Qt {
 
 	/// A text as Qt has it, until `endText`.
 	public u64 newText(string text) {
-		QtString made = QString_fromUtf8(text.toBytes());
+		if (text.length > self.given.length) {
+			self.given = MemoryRange.allocate<u8>(text.length * 2);
+		}
+		text.copyIntoRange(self.given);
+		QtString made = QString_fromUtf8(self.given.sliceTo(text.length));
 		u64 place = newBytes(24);
 		self.memory.write(place, made.data);
 		self.memory.write(place + 8, made.text);
