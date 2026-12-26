@@ -119,7 +119,8 @@ class Run:
                 in_workers = pool.in_workers
         except (Again, Damaged) as changed:
             if isinstance(changed, Damaged):
-                os.unlink(self.state)
+                with suppress(OSError):
+                    os.unlink(self.state)
             if turn < 4:
                 return type(self)(self.package, str(self.store.root), self.jobs, self.inputs, self.keep_seconds,
                                   self.last).run(started, turn + 1)
@@ -247,7 +248,7 @@ class Run:
             "outputs": self.outputs, "saved": time.time_ns(), "steps": [(step.stage, step.name) for step in steps],
             "diagnostics": value["diagnostics"], "executable": value["executable"], "owed": value.get("owed", ()),
             "direct": (tools := graph.get(("toolchain",))) and tools[0]["compile"]}
-        data = packed(record, self.engine.stale(), graph.packed())
+        data = packed(record, (self.engine.stale(), graph.keep(self.state)))
         write(self.state, data)
         write(state_key(self.store.root, data), b"")
         if not self.inputs.target:
