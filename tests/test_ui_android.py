@@ -119,6 +119,13 @@ class OnAndroid:
         done = run_on(self.name, self.apk, ["driver"], timeout=120)
         self.assertEqual(re.findall(r"^> (.*)", done.output, re.MULTILINE), ["driver: 1 answers, the first is 1"], done.output)
 
+    def test_going_back_closes_the_dialog_and_not_the_app(self):
+        # A person holds the key for a moment, in which the app shows some frames.
+        person = Person(self.phone, NAME, [("Go back", f"input keyevent {self.held} BACK"), ("Still here", False)])
+        person.start()
+        done = run_on(self.name, self.apk, ["back"], timeout=180)
+        self.assertEqual((person.missed, done.exit), ("", 0), done.output)
+
     def test_keys_that_come_at_once_find_their_fields(self):
         done = run_on(self.name, self.apk, ["keys"], timeout=120)
         self.assertEqual(re.findall(r"^> (.*)", done.output, re.MULTILINE), [
@@ -151,11 +158,13 @@ class OnAndroid:
 
 class TestAndroid16(OnAndroid, unittest.TestCase):
     name = "android"
+    held = "--duration 300"
     gain = ("", ": -6 dB")  # what TalkBack hears of a slider behind its name, and beside it
 
 
 class TestAndroid10(OnAndroid, unittest.TestCase):
     name = "android-10"
+    held = ""  # it can't hold one
     gain = (", -6 dB", ", -6 dB")  # it has no words of its own for a value
 
 

@@ -1,7 +1,8 @@
 //! The app that tests/test_ui_android.py uses. The first argument says what it does: "controls" uses settings above a list with as many
-//! rows as the second one says, "count" scrolls such a list and counts what that asks for, "files" has buttons that save and open a file, "touches" has a
-//! button that fades and a sheet, "keys" has two fields and gets keys that come at once, "questions" has commands
-//! that ask before they run, "driver" answers a question from the program, and "contract" breaks a contract in its window.
+//! rows as the second one says, "count" scrolls such a list and counts what that asks for, "files" has buttons that save and open a
+//! file, "touches" has a button that fades and a sheet, "keys" has two fields and gets keys that come at once, "questions" has commands
+//! that ask before they run, "driver" answers a question from the program, "back" has an open dialog, and "contract" breaks a contract
+//! in its window.
 
 import AndroidUI.{Finger, RawFinger};
 import Library.Commands.{Command, Commands, Field, Parameter};
@@ -505,6 +506,15 @@ Window answered() {
 	return window.body(UI.label("Songs"));
 }
 
+/// A window with a dialog that is open from the start. A person goes back from that, and the window stays.
+Window covered() {
+	State<bool> isOpen = State(true);
+	return UI.window("Back", 390.0, 800.0).body(UI.column([
+		UI.label(isOpen.value ? "Something" : "Still here"),
+		UI.dialog(UI.label("Go back"), isOpen),
+	]));
+}
+
 @requires(volume >= 0.0) f64 halfOf(f64 volume) {
 	return volume / 2.0;
 }
@@ -527,6 +537,9 @@ void main() {
 		}
 		if (part == "questions") {
 			return [questions(commands)];
+		}
+		if (part == "back") {
+			return [covered()];
 		}
 		if (part == "driver") {
 			return [answered()];
