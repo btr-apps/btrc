@@ -110,7 +110,7 @@ public class TLSServer {
 	}
 
 	/// Whether a client is waiting, after waiting up to `timeoutMs` for one.
-	public bool pollAcceptable(i32 timeoutMs) {
+	public bool pollAcceptable(i32? timeoutMs) {
 		return self.listener.pollAcceptable(timeoutMs);
 	}
 

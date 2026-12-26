@@ -8,6 +8,7 @@ import Library.Net.HTTPClientCertificate;
 import Library.Net.HTTPRoutes;
 import Library.Net.HTTPStatus;
 import Library.Net.SocketAddr;
+import Library.Net.SocketDeadline;
 import Library.Net.TLSTerms;
 import Library.Net.WebSocket;
 
@@ -43,6 +44,18 @@ public struct HTTPServerLimits {
 	public i64 maxStreams = 100;
 	/// The most bytes that a message of a web socket has.
 	public i64 maxMessageBytes = WEB_SOCKET_MAX_MESSAGE_BYTES;
+
+	/// Throws if there's a number that can't be a limit.
+	void check() {
+		for timeoutMs in [self.headerTimeoutMs, self.idleTimeoutMs, self.answerTimeoutMs] {
+			SocketDeadline.checked(timeoutMs);
+		}
+		i64 fewest = Math.min(Math.min(self.maxConnections, self.maxConnectionsPerAddress || 1), Math.min(self.maxHeaders, self.maxStreams));
+		i64 least = Math.min(Math.min(self.maxHeaderBytes, self.maxBodyBytes), Math.min(self.maxMessageBytes, self.minBytesPerSecond || 0));
+		if (fewest < 1 || least < 0 || self.maxBodies < 0) {
+			throw InvalidArgumentError("a server needs room for one connection, stream and header at least, and no limit is less than nothing");
+		}
+	}
 }
 
 /// The names that a server answers to.

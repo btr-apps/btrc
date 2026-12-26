@@ -57,9 +57,9 @@ class TLSRecordEngine {
 	private MemoryRange<u8> unsent;
 	private bool recordIsOut = true;
 	private i64? handshakeDeadlineNs = null;
-	private i32 readTimeoutMs = -1;
-	private i32 writeTimeoutMs = -1;
-	private i32 closeTimeoutMs = DEFAULT_CLOSE_TIMEOUT_MS;
+	private i32? readTimeoutMs = null;
+	private i32? writeTimeoutMs = null;
+	private i32? closeTimeoutMs = DEFAULT_CLOSE_TIMEOUT_MS;
 	private bool allowsChangeCipherSpec = false;
 	private i64 changeCipherSpecCount = 0;
 	private i64 earlyDataLeft = 0;
@@ -184,7 +184,7 @@ class TLSRecordEngine {
 		return TLSKeySchedule.exportKeyingMaterial(self.negotiatedHashAlgo, self.exporterSecret, label, ctx, length);
 	}
 
-	/// Begins the handshake, which has `limits.handshakeMs` for everything up to `establish` (`< 0` for no limit) and ends at `deadlineNs`.
+	/// Begins the handshake, which has `limits.handshakeMs` for everything up to `establish` (null for no limit) and ends at `deadlineNs`.
 	void start(TLSTimeouts limits, i64? deadlineNs = null) {
 		self.readTimeoutMs = limits.readMs;
 		self.writeTimeoutMs = limits.writeMs;
@@ -192,15 +192,15 @@ class TLSRecordEngine {
 		self.handshakeDeadlineNs = SocketDeadline.earlier(deadlineNs, SocketDeadline.after(limits.handshakeMs));
 	}
 
-	@noThrow void setReadTimeout(i32 timeoutMs) {
+	@noThrow void setReadTimeout(i32? timeoutMs) {
 		self.readTimeoutMs = timeoutMs;
 	}
 
-	@noThrow void setWriteTimeout(i32 timeoutMs) {
+	@noThrow void setWriteTimeout(i32? timeoutMs) {
 		self.writeTimeoutMs = timeoutMs;
 	}
 
-	@noThrow void setCloseTimeout(i32 timeoutMs) {
+	@noThrow void setCloseTimeout(i32? timeoutMs) {
 		self.closeTimeoutMs = timeoutMs;
 	}
 
@@ -765,7 +765,7 @@ class TLSRecordEngine {
 	}
 
 	/// Whether a `read` would return at once, after waiting up to `timeoutMs` for that.
-	bool pollReadable(i32 timeoutMs) {
+	bool pollReadable(i32? timeoutMs) {
 		try {
 			self.awaitData(SocketDeadline.after(timeoutMs));
 			return true;

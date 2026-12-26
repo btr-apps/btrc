@@ -5,6 +5,7 @@ import Library.Core.Time.Duration;
 import Library.Net.HPACK;
 import Library.Net.HPACKTables;
 import Library.Net.HTTP;
+import Library.Net.HTTP1Session;
 import Library.Net.HTTP2ClientStream;
 import Library.Net.HTTP2Frames;
 import Library.Net.HTTP2Link;
@@ -29,8 +30,8 @@ const i64 H2_SILENT_NANOS = NANOS_PER_SECOND;
 class HTTP2ClientSession implements IHTTPSession, IHTTP2Streams {
 	private const HTTP2SharedConnection shared;
 	private const HTTPLimits limits;
-	private const i32 readTimeoutMs;
-	private const i32 writeTimeoutMs;
+	private const i32? readTimeoutMs;
+	private const i32? writeTimeoutMs;
 	private const HTTP2Link link;
 	private const HTTP2NoReceiver nobody = HTTP2NoReceiver();
 	private const Vector<HTTP2ClientStream> streams = Vector<HTTP2ClientStream>();
@@ -51,7 +52,7 @@ class HTTP2ClientSession implements IHTTPSession, IHTTP2Streams {
 	private i64 heardAt;
 	private i64 now;
 
-	HTTP2ClientSession(HTTP2SharedConnection shared, HTTPLimits limits, i32 readTimeoutMs, i32 writeTimeoutMs, i64 now) {
+	HTTP2ClientSession(HTTP2SharedConnection shared, HTTPLimits limits, i32? readTimeoutMs, i32? writeTimeoutMs, i64 now) {
 		self.shared = shared;
 		self.limits = limits;
 		self.readTimeoutMs = readTimeoutMs;
@@ -80,8 +81,7 @@ class HTTP2ClientSession implements IHTTPSession, IHTTP2Streams {
 
 	/// When a stream has waited too long for the server, or `I64_MAX`.
 	private i64 end(HTTP2ClientStream stream) {
-		i32 limitMs = stream.left.isEmpty ? self.readTimeoutMs : self.writeTimeoutMs;
-		return limitMs < 0 ? I64_MAX : stream.workedAt + i64(limitMs) * NANOS_PER_MILLI;
+		return after(stream.workedAt, stream.left.isEmpty ? self.readTimeoutMs : self.writeTimeoutMs) || I64_MAX;
 	}
 
 	public i64? deadline() {

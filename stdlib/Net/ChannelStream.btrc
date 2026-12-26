@@ -29,7 +29,7 @@ public class ChannelStream {
 	private SecureChannel channel;
 	private ByteQueue incoming = ByteQueue(CHANNEL_READ_BYTES);
 	private bool peerEnded = false;
-	private i32 closeTimeoutMs = DEFAULT_CLOSE_TIMEOUT_MS;
+	private i32? closeTimeoutMs = DEFAULT_CLOSE_TIMEOUT_MS;
 
 	private ChannelStream(@closes ITransport transport, @closes SecureChannel channel) {
 		self.transport = transport;
@@ -41,23 +41,23 @@ public class ChannelStream {
 	}
 
 	/// Proves `identity` over a connection this side opened. A peer that isn't in `trusted` is refused. The whole handshake has `timeoutMs`
-	/// (`< 0` for no limit).
-	public static ChannelStream client(@closes ITransport transport, Ed25519SigningKey identity, TrustedKeys trusted, i32 timeoutMs = DEFAULT_HANDSHAKE_TIMEOUT_MS) {
+	/// (null for no limit).
+	public static ChannelStream client(@closes ITransport transport, Ed25519SigningKey identity, TrustedKeys trusted, i32? timeoutMs = DEFAULT_HANDSHAKE_TIMEOUT_MS) {
 		return ChannelStream.open(transport, true, null, identity, trusted, timeoutMs);
 	}
 
 	/// The same over a connection this side accepted. A peer that isn't in `trusted` doesn't learn who `identity` is.
-	public static ChannelStream server(@closes ITransport transport, Ed25519SigningKey identity, TrustedKeys trusted, i32 timeoutMs = DEFAULT_HANDSHAKE_TIMEOUT_MS) {
+	public static ChannelStream server(@closes ITransport transport, Ed25519SigningKey identity, TrustedKeys trusted, i32? timeoutMs = DEFAULT_HANDSHAKE_TIMEOUT_MS) {
 		return ChannelStream.open(transport, false, null, identity, trusted, timeoutMs);
 	}
 
 	/// Meets a new peer over a connection this side opened, using up `attempt` even if this fails: see `ChannelPairing`.
-	public static ChannelStream pairAsClient(@closes ITransport transport, ChannelPairing attempt, i32 timeoutMs = DEFAULT_HANDSHAKE_TIMEOUT_MS) {
+	public static ChannelStream pairAsClient(@closes ITransport transport, ChannelPairing attempt, i32? timeoutMs = DEFAULT_HANDSHAKE_TIMEOUT_MS) {
 		return ChannelStream.open(transport, true, attempt, null, null, timeoutMs);
 	}
 
 	/// The same over a connection this side accepted. A server serves one connection for each time its user asks to pair.
-	public static ChannelStream pairAsServer(@closes ITransport transport, ChannelPairing attempt, i32 timeoutMs = DEFAULT_HANDSHAKE_TIMEOUT_MS) {
+	public static ChannelStream pairAsServer(@closes ITransport transport, ChannelPairing attempt, i32? timeoutMs = DEFAULT_HANDSHAKE_TIMEOUT_MS) {
 		return ChannelStream.open(transport, false, attempt, null, null, timeoutMs);
 	}
 
@@ -71,7 +71,7 @@ public class ChannelStream {
 		return starts ? ChannelHandshake.initiator(identity, trusted) : ChannelHandshake.responder(identity, trusted);
 	}
 
-	private static ChannelStream open(@closes ITransport transport, bool starts, ChannelPairing? attempt, Ed25519SigningKey? identity, TrustedKeys? trusted, i32 timeoutMs) {
+	private static ChannelStream open(@closes ITransport transport, bool starts, ChannelPairing? attempt, Ed25519SigningKey? identity, TrustedKeys? trusted, i32? timeoutMs) {
 		SecureChannel? channel = null;
 		try {
 			channel = ChannelStream.shakeHands(transport, starts, attempt, identity, trusted, SocketDeadline.after(timeoutMs));
@@ -111,9 +111,9 @@ public class ChannelStream {
 		return message;
 	}
 
-	/// How long `close` waits for room for the last frame, in milliseconds (`< 0` for no limit). It is two seconds at first.
-	@noThrow public void setCloseTimeout(i32 timeoutMs) {
-		self.closeTimeoutMs = timeoutMs;
+	/// How long `close` waits for room for the last frame, in milliseconds (null for no limit). It is two seconds at first.
+	public void setCloseTimeout(i32? timeoutMs) {
+		self.closeTimeoutMs = SocketDeadline.checked(timeoutMs);
 	}
 
 	/// Who the other side has proven to be. Until `isConfirmed`, that is a key and nothing says whose.

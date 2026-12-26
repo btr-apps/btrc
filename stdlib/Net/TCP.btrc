@@ -11,8 +11,8 @@ import Library.Net.Transport;
 /// A TCP connection, made with `connect` or `connectHost`, or taken from a `TCPListener`.
 public class TCPStream extends ByteStream implements ITransport {
 	@closes private PlatformRawSocket sock;
-	private i32 readTimeoutMs = -1;
-	private i32 writeTimeoutMs = -1;
+	private i32? readTimeoutMs = null;
+	private i32? writeTimeoutMs = null;
 	private i64? deadlineNs = null;
 
 	TCPStream(@closes PlatformRawSocket sock) {
@@ -23,17 +23,17 @@ public class TCPStream extends ByteStream implements ITransport {
 		self.sock.close();
 	}
 
-	/// Connects a new TCP stream to IPv4 or IPv6 `addr` within `connectTimeoutMs` (`< 0` for as long as the system tries).
-	public static TCPStream connect(SocketAddr addr, i32 connectTimeoutMs = DEFAULT_CONNECT_TIMEOUT_MS) {
+	/// Connects a new TCP stream to IPv4 or IPv6 `addr` within `connectTimeoutMs` (null for as long as the system tries).
+	public static TCPStream connect(SocketAddr addr, i32? connectTimeoutMs = DEFAULT_CONNECT_TIMEOUT_MS) {
 		return TCPStream(ConnectRace.connect([addr], addr.toString(), SocketDeadline.after(connectTimeoutMs)));
 	}
 
-	/// Resolves `host` and connects to `port` at whichever of its addresses answers first, all within one `connectTimeoutMs` (`< 0` for as long
+	/// Resolves `host` and connects to `port` at whichever of its addresses answers first, all within one `connectTimeoutMs` (null for as long
 	/// as the system tries).
 	///
 	/// The addresses are tried in the resolver's order, IPv6 and IPv4 in turns (RFC 8305). Each has 250 ms for itself, or until it fails, and
 	/// then the next one is tried as well.
-	public static TCPStream connectHost(string host, u16 port, i32 connectTimeoutMs = DEFAULT_CONNECT_TIMEOUT_MS) {
+	public static TCPStream connectHost(string host, u16 port, i32? connectTimeoutMs = DEFAULT_CONNECT_TIMEOUT_MS) {
 		return TCPStream.connectHostBefore(host, port, SocketDeadline.after(connectTimeoutMs));
 	}
 
@@ -42,14 +42,14 @@ public class TCPStream extends ByteStream implements ITransport {
 		return TCPStream(ConnectRace.connect(DNS.resolveBefore(host, port, deadlineNs), host, deadlineNs));
 	}
 
-	/// Limits how long one `read` waits for data, in milliseconds (`< 0` for no limit). `readExact` and `readAll` make many reads.
-	@noThrow public void setReadTimeout(i32 timeoutMs) {
-		self.readTimeoutMs = timeoutMs;
+	/// Limits how long one `read` waits for data, in milliseconds (null for no limit). `readExact` and `readAll` make many reads.
+	public void setReadTimeout(i32? timeoutMs) {
+		self.readTimeoutMs = SocketDeadline.checked(timeoutMs);
 	}
 
-	/// Limits how long one `write` or a whole `writeAll` takes, in milliseconds (`< 0` for no limit), however slowly the peer reads.
-	@noThrow public void setWriteTimeout(i32 timeoutMs) {
-		self.writeTimeoutMs = timeoutMs;
+	/// Limits how long one `write` or a whole `writeAll` takes, in milliseconds (null for no limit), however slowly the peer reads.
+	public void setWriteTimeout(i32? timeoutMs) {
+		self.writeTimeoutMs = SocketDeadline.checked(timeoutMs);
 	}
 
 	/// Ends every read and write from now on at `deadlineNs`, a time of `Clock.monotonicNanos()`, also where its own time-out is longer. Null
@@ -155,7 +155,7 @@ public class TCPStream extends ByteStream implements ITransport {
 	}
 
 	/// Polls for readability up to `timeoutMs` milliseconds.
-	public bool pollReadable(i32 timeoutMs) {
+	public bool pollReadable(i32? timeoutMs) {
 		return self.sock.pollReadable(timeoutMs);
 	}
 
@@ -213,7 +213,7 @@ public class TCPListener {
 	i64 handle { get => self.sock.handle; }
 
 	/// Polls for an incoming pending connection up to `timeoutMs` milliseconds.
-	public bool pollAcceptable(i32 timeoutMs) {
+	public bool pollAcceptable(i32? timeoutMs) {
 		return self.sock.pollReadable(timeoutMs);
 	}
 

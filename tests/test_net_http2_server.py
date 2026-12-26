@@ -23,8 +23,10 @@ NAMES = ("", ":authority", ":method", ":method", ":path", ":path", ":scheme", ":
          ":status", ":status", "accept-charset", "accept-encoding", "accept-language", "accept-ranges", "accept", "access-control-allow-origin",
          "age", "allow", "authorization", "cache-control", "content-disposition", "content-encoding", "content-language", "content-length",
          "content-location", "content-range", "content-type", "cookie", "date", "etag", "expect", "expires", "from", "host", "if-match",
-         "if-modified-since", "if-none-match", "if-range", "if-unmodified-since", "last-modified", "link", "location")
-STATUS = {8: "200", 9: "204", 10: "206", 11: "304", 12: "400", 13: "404", 14: "500"}
+         "if-modified-since", "if-none-match", "if-range", "if-unmodified-since", "last-modified", "link", "location", "max-forwards",
+         "proxy-authenticate", "proxy-authorization", "range", "referer", "refresh", "retry-after", "server", "set-cookie",
+         "strict-transport-security", "transfer-encoding", "user-agent", "vary", "via", "www-authenticate")
+KNOWN = {2: "GET", 3: "POST", 6: "http", 7: "https", 8: "200", 9: "204", 10: "206", 11: "304", 12: "400", 13: "404", 14: "500"}
 
 
 def frame(kind: int, flags: int = 0, stream: int = 0, data: bytes = b"") -> bytes:
@@ -72,7 +74,7 @@ def window(stream: int, count: int) -> bytes:
 
 
 def read_headers(data: bytes) -> dict[str, str]:
-    """Reads what the server writes, which uses no table of its own and no code for texts."""
+    """Reads what this library writes, which uses no table of its own and no code for texts."""
     out: dict[str, str] = {}
     at = 0
 
@@ -95,7 +97,8 @@ def read_headers(data: bytes) -> dict[str, str]:
 
     while at < len(data):
         if data[at] & 0x80:
-            out[":status"] = STATUS[take_number(7)]
+            index = take_number(7)
+            out[NAMES[index]] = KNOWN[index]
         elif data[at] & 0x20:
             assert take_number(5) == 0
         else:
@@ -116,7 +119,7 @@ class Stream:
 
 @dataclass
 class Peer:
-    """A client that sends any bytes, and sorts what comes back."""
+    """Sends any bytes, and sorts what comes from the other side."""
     wire: Wire
     gives: bool = True
     streams: dict[int, Stream] = field(default_factory=dict)

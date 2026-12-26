@@ -39,10 +39,6 @@ public class HTTPClient {
 	public HTTPClient(HTTPClientConfig? config = null) {
 		HTTPClientConfig own = config || HTTPClientConfig();
 		HTTPClientRules rules = HTTPClientRules.of(own);
-		i32? limitMs = rules.requestTimeoutMs;
-		if (limitMs != null && limitMs < 0) {
-			throw InvalidArgumentError("requestTimeoutMs must not be negative; null is no limit");
-		}
 		self.rules = rules;
 		self.transport = PlatformHTTPTransport(own, rules);
 	}
@@ -188,8 +184,7 @@ public class HTTPClient {
 
 	/// When a call that begins now has to be over.
 	@send private i64? newDeadline() {
-		i32? limitMs = self.rules.requestTimeoutMs;
-		return limitMs == null ? null : SocketDeadline.after(limitMs);
+		return SocketDeadline.after(self.rules.requestTimeoutMs);
 	}
 
 	/// Performs an HTTP/HTTPS `GET` request against `urlText`.

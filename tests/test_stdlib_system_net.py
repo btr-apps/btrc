@@ -707,7 +707,7 @@ import Library.System.Path;
 bool unixSendBlockingRoundTrip(UnixStream cli, UnixStream srv) {
 	Task<bool> t = spawn(() => {
 		cli.sendLine("worker-line");
-		MemoryRange<u8>? fr = cli.recvFrame(1024, -1);
+		MemoryRange<u8>? fr = cli.recvFrame(1024, null);
 		if (fr != null) {
 			return fr.length == 5 && fr[0] == 'r' && fr[4] == 'y';
 		}
@@ -716,7 +716,7 @@ bool unixSendBlockingRoundTrip(UnixStream cli, UnixStream srv) {
 	string? got = null;
 	bool workerOk = false;
 	try {
-		got = srv.recvLine(1024, -1);
+		got = srv.recvLine(1024, null);
 		srv.sendFrame("reply".toBytes());
 	} catch (IError error) {
 		srv.disconnect();
@@ -866,9 +866,9 @@ void main() {
 					MemoryRange<u8>? gotFrame = uClient.recvFrame(1024, 2000);
 					// Also verify -1 blocking delegation on read/recvLine/recvFrame and @send ops from worker thread.
 					uClient.sendLine("neg-timeout-line");
-					string? gotNegLine = uServer.recvLine(1024, -1);
+					string? gotNegLine = uServer.recvLine(1024, null);
 					uServer.sendFrame("neg-timeout-frame".toBytes());
-					MemoryRange<u8>? gotNegFrame = uClient.recvFrame(1024, -1);
+					MemoryRange<u8>? gotNegFrame = uClient.recvFrame(1024, null);
 					bool sendThreadOk = unixSendBlockingRoundTrip(uClient, uServer);
 					bool timedOut = false;
 					try {

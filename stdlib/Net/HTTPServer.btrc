@@ -279,6 +279,7 @@ public class HTTPServer {
 	/// With `tls` the server speaks TLS 1.3 and shows the certificate that this has. The names of the certificate are the server's then, if
 	/// `names` is null. Clients that can speak HTTP/2 do so, unless `tls` has other `alpnProtocols`.
 	public static HTTPServer start(SocketAddr address, HTTPRoutes routes, Vector<string>? names = null, HTTPServerLimits limits = HTTPServerLimits(), @send Function<void(HTTPRequest, IError)>? onError = null, TLSServerConfig? tls = null) {
+		limits.check();
 		Vector<string> known = names == null && tls != null ? X509Certificate.parseDER(tls.identity.chainDER[0]).sanDNSNames.clone() : (names || Vector<string>()).clone();
 		known.push("localhost");
 		HTTPServerTLS security = HTTPServerTLS(tls);

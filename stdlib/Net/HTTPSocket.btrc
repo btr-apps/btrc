@@ -67,7 +67,7 @@ class HTTPSocket {
 	void sayEnd() {
 		TLSStream? tls = self.tls;
 		if (tls != null) {
-			tls.setCloseTimeout(0);
+			tls.endsAtOnce();
 			tls.closeWrite();
 		} else {
 			self.tcp?.shutdown(ShutdownMode.Write);
@@ -79,7 +79,7 @@ class HTTPSocket {
 		TLSStream? tls = self.tls;
 		if (tls != null) {
 			if (!waits) {
-				tls.setCloseTimeout(0);
+				tls.endsAtOnce();
 			}
 			tls.close();
 		}

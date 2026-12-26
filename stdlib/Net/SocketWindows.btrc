@@ -448,7 +448,7 @@ class PlatformRawSocket {
 	}
 
 	/// Whether there is something to read, or the end, after waiting up to `timeoutMs` for that.
-	bool pollReadable(i32 timeoutMs) {
+	bool pollReadable(i32? timeoutMs) {
 		return self.waitFor(i16(POLLIN()), SocketDeadline.after(timeoutMs)) != 0;
 	}
 

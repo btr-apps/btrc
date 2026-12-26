@@ -17,6 +17,7 @@ import Library.Crypto.X509Chain;
 import Library.Crypto.X509Key;
 import Library.Crypto.X509Name;
 import Library.Net.IPAddr;
+import Library.Net.SocketDeadline;
 import Library.Net.TLSWireTable;
 
 /// Legacy TLS record version `0x0303` (TLS 1.2 compatibility header).
@@ -202,12 +203,19 @@ X509Host? certificateHost(string serverName) {
 	}
 }
 
-/// How long the parts of a connection may take, in milliseconds.
+/// How long the parts of a connection may take, in milliseconds, or null for no limit.
 struct TLSTimeouts {
-	const i32 handshakeMs;
-	const i32 readMs;
-	const i32 writeMs;
-	const i32 closeMs;
+	const i32? handshakeMs;
+	const i32? readMs;
+	const i32? writeMs;
+	const i32? closeMs;
+
+	TLSTimeouts(i32? handshakeMs, i32? readMs, i32? writeMs, i32? closeMs) {
+		self.handshakeMs = SocketDeadline.checked(handshakeMs);
+		self.readMs = SocketDeadline.checked(readMs);
+		self.writeMs = SocketDeadline.checked(writeMs);
+		self.closeMs = SocketDeadline.checked(closeMs);
+	}
 }
 
 /// Decides whether a peer is who it says, for `TLSConfig` and `HTTPClientConfig`: the certificates of a `TrustStore` do (`anchors`), the system
