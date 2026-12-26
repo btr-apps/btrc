@@ -128,8 +128,19 @@ class FocusScopes {
 		return host.isInteractable(node) && controlIsFocusable(host.tree.kindOf(node));
 	}
 
+	/// Whether `node` is the button that opens and closes a row of a tree, in a list where the arrow keys do that too, since it has a selection.
+	private static bool isOpenedWithKeys(ControlHost host, Handle<View> node) {
+		Handle<View> row = host.tree.parentOf(node);
+		if (row.isNone || host.handlers[row].branch == null) {
+			return false;
+		}
+		Handle<View> list = viewportAround(host, row);
+		return !list.isNone && host.handlers[list].isList == true && host.handlers[list].key != null;
+	}
+
 	/// Whether Tab stops at `node`. A view that scrolls is a stop when its keys do something, as in a list with a selection, or when it
 	/// can be scrolled now and nothing in it is a stop, as for a long text. A canvas is one when it does something with keys or a click.
+	/// A tree with a selection is one stop, however many of its rows can be opened.
 	private bool isStop(ControlHost host, Handle<View> node) {
 		if (!self.canFocus(host, node)) {
 			return false;
@@ -140,6 +151,9 @@ class FocusScopes {
 		}
 		if (kind == ControlKind.Canvas) {
 			return host.handlers[node].key != null || self.reachesAll && host.handlers[node].click != null;
+		}
+		if (kind == ControlKind.Disclosure && FocusScopes.isOpenedWithKeys(host, node)) {
+			return false;
 		}
 		return self.reachesAll || kind == ControlKind.TextField || kind == ControlKind.SearchField || kind == ControlKind.WebView;
 	}

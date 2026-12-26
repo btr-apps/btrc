@@ -31,10 +31,14 @@ QUIET = {tokenize.COMMENT, tokenize.NL, tokenize.NEWLINE, tokenize.INDENT, token
 
 
 def hand_written() -> list[Path]:
-    """Every file in the repo that a person or an agent wrote: nothing hidden, built or cached."""
+    """Every file in the repo that a person or an agent wrote: nothing hidden, built or cached, and no package that
+    `btrc-build bind` wrote from the declarations of a foreign library."""
     found = []
     for folder, folders, files in os.walk(ROOT):
         folders[:] = [name for name in folders if name not in ("build", "__pycache__") and not name.startswith(".")]
+        manifest = Path(folder, "btrc.toml")
+        if "btrc.toml" in files and manifest.read_text().startswith("# `btrc-build bind` wrote this file"):
+            continue
         found += [Path(folder) / name for name in files if not name.startswith(".")]
     return sorted(found)
 

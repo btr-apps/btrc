@@ -15,6 +15,11 @@ from pathlib import Path
 
 # What a program prints about the layer starts with this.
 TOLD = "Direct3D's debug layer: "
+# CHECKFEATURESUPPORT_SUPERSEDED: a newer call is only in the package that comes with some programs, which btrc's never have.
+NOT_FOR_US = (989,)
+# CLEARRENDERTARGETVIEW_MISMATCHINGCLEARVALUE and CLEARDEPTHSTENCILVIEW_MISMATCHINGCLEARVALUE: a clear to another value than the texture
+# was made with. That's right where a pass reads a new texture, which gets zeros first, and slower than it could be anywhere else.
+OTHER_CLEARS = (820, 821)
 
 LAYER_TOML = """
 [[native.bindings]]
@@ -129,12 +134,16 @@ void main() {
 """
 
 
-def without_layer(printed: str) -> str:
-    """What a program printed, without what the debug layer said. That goes to standard error, and an error among it fails
-    the test."""
+def without_layer(printed: str, other_clears: int = 0) -> str:
+    """What a program printed, without what the debug layer said. That goes to standard error, and an error or a warning among it fails
+    the test. `other_clears` is how many clears are to another value than their texture was made with: those that a test means to have."""
     lines = printed.splitlines(keepends=True)
     told = [line for line in lines if line.startswith(TOLD)]
     print(*told, sep="", end="", file=sys.stderr)
-    if wrong := [line for line in told if ", error " in line]:
+    found = {int(said[2]): (int(said[1]), line) for line in told if (said := re.match(r".*: (\d+) times (\d+), ", line))}
+    if wrong := [line for number, (_, line) in found.items() if number not in NOT_FOR_US + OTHER_CLEARS]:
         raise AssertionError("".join(wrong))
+    clears = sum(found[number][0] for number in OTHER_CLEARS if number in found)
+    if any(line.endswith(" messages\n") for line in told) and clears != other_clears:
+        raise AssertionError(f"{clears} clears to another value than the texture was made with, not {other_clears}\n" + "".join(told))
     return "".join(line for line in lines if not line.startswith(TOLD))

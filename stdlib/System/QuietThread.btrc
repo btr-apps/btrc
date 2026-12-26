@@ -1,0 +1,17 @@
+//! A thread that gets no signal, on Linux and Android.
+
+import Library.Core.Concurrency.Task;
+import Library.System.RawSignalMask;
+
+/// Does `work` on a thread that holds back every signal, so a listener still gets its own ones. Nobody waits for the thread.
+void startQuietThread(@send Function<void()> work) {
+	sigset_t all = sigset_t();
+	sigset_t before = sigset_t();
+	sigfillset(all);
+	pthread_sigmask(i32(SIG_BLOCK()), all, before);
+	try {
+		spawn(work).detach();
+	} finally {
+		pthread_sigmask(i32(SIG_SETMASK()), before, null);
+	}
+}
