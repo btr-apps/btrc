@@ -335,7 +335,8 @@ void main() {
         self.leaves([], ["ends", "end"], program)
         keeps = "\tAll.held.kept = Kept(); tick_keep(); All.held.kept = null;\n\tAll.held.kept = Kept(); tick_keep();\n"
         self.leaves(["1 x Kept, made at Main.btrc:18", "1 x Kept, made at Main.btrc:19"], ["ends", "end"],
-                    program.removesuffix("}\n") + keeps + "}\n", self.KEEP)
+                    program.removesuffix("}\n") + keeps + "}\n", self.KEEP,
+                    "these objects are never freed, because C still has them")
 
     WORKING = """import Library.Core.Concurrency.{Atomic, MainQueue};
 import Library.Core.Reactive.Background;

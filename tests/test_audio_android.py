@@ -1,0 +1,153 @@
+"""An app with sound on Android: another app takes the sound, the app is put away, headphones are pulled, and a person is asked for
+the microphone.
+
+It presses the buttons of Android's emulator, which only runs on Linux. From the repository root:
+    nix develop -c env PYTHONPATH=.:tests:engine/python python3 -B -m unittest tests.test_audio_android
+"""
+
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from tests.devices import HOME, ROOT, android, device, run_on, script
+
+APP, NAME = Path(__file__).parent / "audio_android", "btrc.audiotest"
+BUILD = """import json, sys
+from btrc.build import build
+made = build(sys.argv[1], sys.argv[2], 4, target=sys.argv[3], processor=sys.argv[4], profile=sys.argv[5])
+print(json.dumps([made.executable, list(map(str, made.diagnostics)) or [made.why]]))"""
+STORE = os.environ.get("BTRC_DEVICES_STORE") or HOME / "store"
+adb = android.Emulator.adb
+
+
+installed = threading.Event()
+
+
+def without_grant(self, *words, **more):
+    """The runner gives an app every permission when it installs it. An app that a killed run has left has another key."""
+    if words[0] == "install":
+        adb(self, "uninstall", NAME, check=False)
+    said = adb(self, *(each for each in words if each != "-g"), **more)
+    if words[0] == "install":
+        installed.set()
+    return said
+
+
+def built(package, target="", processor="", profile="", **variables) -> str:
+    done = subprocess.run([sys.executable, "-B", "-c", BUILD, package, STORE, target, processor, profile], capture_output=True, text=True,
+                          env={**os.environ, "PYTHONPATH": str(ROOT / "engine/python"), **variables})
+    program, wrong = json.loads(done.stdout) if done.returncode == 0 else (None, [done.stderr])
+    if program is None or any(wrong):
+        raise RuntimeError(f"{package.name} doesn't build:\n" + "\n".join(wrong))
+    return program
+
+
+def packed(phone, folder: str) -> Path:
+    """The APK of the app."""
+    command, headers = phone.compiler()[0], HOME / "android/headers"
+    program = built(APP, "android", phone.processor, "app", BTRC_CC=script(phone.home / "cc", command), SDKROOT=str(headers))
+    apk = Path(folder, "audio.apk")
+    subprocess.run([built(ROOT / "tools/android-package"), "apk", APP, program, "--out", apk], check=True)
+    return apk
+
+
+class Person(threading.Thread):
+    """Does what the app says: presses a button, looks for a text, pulls the headphones, puts the app away and brings it back."""
+
+    def __init__(self, phone):
+        super().__init__(daemon=True)
+        self.phone, self.isOver, self.seen = phone, False, []
+
+    def shell(self, *words) -> str:
+        """What the phone says to a command, or nothing if it's too busy to answer: then the next look asks again."""
+        try:
+            return adb(self.phone, "shell", *words, check=False, timeout=30)
+        except subprocess.TimeoutExpired:
+            return ""
+
+    def run(self):
+        installed.wait()  # Android 10 can hang when it's asked something while it gets the app
+        done, orders = 0, {
+            "HEADPHONES": "su 0 am broadcast -a android.media.AUDIO_BECOMING_NOISY", "AWAY": "input keyevent HOME",
+            "DARK": "su 0 cmd uimode night yes", "BACK": f"am start -n $(cmd package resolve-activity --brief {NAME} | tail -1)"}
+        while not self.isOver:
+            lines = self.shell(f"su 0 cat /data/data/{NAME}/output 2> /dev/null").splitlines()
+            for line in lines[done:]:
+                word, _, text = line.partition(" ")
+                if word in ("TAP", "SEE"):
+                    self.find(text, word == "TAP")
+                elif line in orders:
+                    self.shell(orders[line])
+            done = max(done, len(lines))
+            time.sleep(0.3)
+
+    def find(self, text: str, press: bool):
+        end = time.monotonic() + 60
+        while not self.isOver and time.monotonic() < end:
+            screen = self.shell("uiautomator dump /sdcard/btrc.xml > /dev/null 2>&1; cat /sdcard/btrc.xml; rm -f /sdcard/btrc.xml")
+            for node in re.findall(r"<node [^>]*>", screen):
+                shown, place = re.search(r' text="([^"]*)"', node), re.search(r'bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', node)
+                if shown and place and re.fullmatch(text, shown[1], re.IGNORECASE):
+                    left, top, right, bottom = map(int, place.groups())
+                    if press:
+                        self.shell("input", "tap", (left + right) // 2, (top + bottom) // 2)
+                    self.seen.append(shown[1])
+                    return
+            time.sleep(0.3)
+        self.seen.append(f"no '{text}'")
+
+
+class AndroidAppTests(unittest.TestCase):
+    maxDiff = None
+
+    def check(self, name: str):
+        phone = device(name)
+        if why := phone.missing():
+            self.skipTest(f"no {name} here: {why}")
+        with tempfile.TemporaryDirectory(prefix="btrc-audio-") as folder, mock.patch.object(android.Emulator, "adb", without_grant):
+            apk = packed(phone, folder)
+            installed.clear()
+            colors = adb(phone, "shell", "cmd uimode night", check=False).rpartition(" ")[2] if phone.running() else ""
+            person = Person(phone)
+            person.start()
+            try:
+                done = run_on(name, apk, timeout=600)
+            finally:
+                person.isOver = True
+                installed.set()
+                person.join()
+                adb(phone, "shell", "su 0 cmd uimode night", colors or "no", check=False)
+        print(done.output, person.seen, sep="\n")
+        # The emulator's own driver of OpenGL writes there too.
+        said = [each for each in done.output.splitlines() if not each.startswith("s_gl")]
+        outputs = [each for each in said if each.startswith("output ")]
+        self.assertEqual(outputs[0], "output Default")
+        self.assertIn("output Speaker", outputs)
+        self.assertIn("input Microphone", said)
+        self.assertRegex(done.output, r"(?m)^late: \d+ of [1-9]\d* for music, \d+ of [1-9]\d* for an instrument$")
+        paused, stopped, runs = (f"AudioStreamState.{state} ''" for state in ("Interrupted", "Stopped", "Running"))
+        self.assertEqual((done.exit, [each for each in said if not each.startswith(("output ", "input ", "late: "))]), (0, [
+            "0 devices before the app", "packed for many windows: false", "another app asks for the sound: 1", f"{paused}, {paused}",
+            "another app asks for the sound: 1", f"{stopped}, {runs}", "AWAY", f"away: {runs}, {runs}, plays on: true", "BACK",
+            f"back: {runs}, {runs}", "HEADPHONES", f"{stopped}, {runs}", "TAP Don.t allow|Deny",
+            "MicrophoneAccess.Refused 'this program may not record: the user can allow it in the settings of the system, under "
+            "privacy, microphone'", "SEE Records for a moment, to test btrc.", "TAP OK", "DARK", "dark, and the answer so far is ''", "TAP While using the app|Allow",
+            "MicrophoneAccess.Allowed ''", "MicrophoneAccess.Allowed ''", f"records: {runs}", "done"]))
+
+    def test_an_app_on_android_16(self):
+        self.check("android")
+
+    def test_an_app_on_android_10(self):
+        self.check("android-10")
+
+
+if __name__ == "__main__":
+    unittest.main()

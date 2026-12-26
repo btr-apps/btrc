@@ -47,11 +47,12 @@ symbols = [
 ]
 
 [native.bindings.resources]
-# "The handle can be used by any thread of the process" (Microsoft Learn, "Kernel objects"). An event closes when neither
-# the app's thread nor the stream's has it any more.
+# "Kernel object handles are process specific" (Microsoft Learn, "Kernel Objects"), so any thread of the process can use one. An
+# event closes when neither the app's thread nor the stream's has it any more.
 WinHandle = { types = ["HANDLE"], release = "CloseHandle", closes = false, send = true }
-# Keeps the multithreaded apartment there without a thread in it.
-COMMtaUsage = { types = ["CO_MTA_USAGE_COOKIE"], release = "CoDecrementMTAUsage", closes = true }
+# Keeps the multithreaded apartment there without a thread in it. "You can call CoIncrementMTAUsage from one thread and
+# CoDecrementMTAUsage from another" (Microsoft Learn, "CoDecrementMTAUsage function").
+COMMtaUsage = { types = ["CO_MTA_USAGE_COOKIE"], release = "CoDecrementMTAUsage", closes = false, send = true }
 # "All the threads in the process that have been initialized as free-threaded reside in a single apartment.
 # Therefore, there is no need to marshal between threads" (Microsoft Learn, "Multithreaded Apartments"). The worker of a
 # WASAPI stream joins that apartment, and makes, uses and releases these objects there.
@@ -80,6 +81,7 @@ freeText = { of = "CoTaskMemFree", parameters = { arg0 = "view:ForeignWriteView"
 freeFormat = { of = "CoTaskMemFree", parameters = { arg0 = "handle:WAVEFORMATEXTENSIBLEView" } }
 CoIncrementMTAUsage = { parameters = { arg0 = "out" } }
 # In a method, arg0 is the object.
+# `realtime` have those that every program has to call for each block, on the thread that Windows wakes for it.
 IMMDeviceEnumerator_EnumAudioEndpoints = { blocking = "io", parameters = { arg3 = "out_handle:IMMDeviceCollection" } }
 IMMDeviceEnumerator_GetDefaultAudioEndpoint = { blocking = "io", parameters = { arg3 = "out_handle:IMMDevice" } }
 IMMDeviceEnumerator_GetDevice = { blocking = "io", parameters = { arg1 = "wide_text", arg2 = "out_handle:IMMDevice" } }
@@ -93,7 +95,7 @@ audioClient3 = { of = "IAudioClient_QueryInterface", parameters = { arg2 = "out_
 IAudioClient_Initialize = { blocking = "io", parameters = { arg5 = "handle:WAVEFORMATEXTENSIBLE", arg6 = "null" } }
 IAudioClient_GetBufferSize = { parameters = { arg1 = "out" } }
 IAudioClient_GetStreamLatency = { parameters = { arg1 = "out" } }
-IAudioClient_GetCurrentPadding = { status = "none", parameters = { arg1 = "out" } }
+IAudioClient_GetCurrentPadding = { status = "none", realtime = true, parameters = { arg1 = "out" } }
 IAudioClient_GetMixFormat = { parameters = { arg1 = "out_handle:WAVEFORMATEXTENSIBLEView" } }
 IAudioClient_GetDevicePeriod = { parameters = { arg1 = "out", arg2 = "out" } }
 audioRenderClient = { of = "IAudioClient_GetService", parameters = { arg2 = "out_handle:IAudioRenderClient" } }
@@ -103,11 +105,11 @@ audioSessionControl = { of = "IAudioClient_GetService", parameters = { arg2 = "o
 IAudioClient2_SetClientProperties = { status = "none" }
 IAudioSessionControl_SetDisplayName = { parameters = { arg1 = "wide_text", arg2 = "null" } }
 IAudioClock_GetFrequency = { parameters = { arg1 = "out" } }
-IAudioClock_GetPosition = { status = "none", parameters = { arg1 = "out", arg2 = "out" } }
-IAudioRenderClient_GetBuffer = { status = "none", parameters = { arg2 = "out_view:ForeignWriteView" } }
-IAudioRenderClient_ReleaseBuffer = { status = "none" }
-IAudioCaptureClient_GetBuffer = { status = "none", parameters = { arg1 = "out_view:ForeignReadView", arg2 = "out", arg3 = "out", arg4 = "out", arg5 = "out" } }
-IAudioCaptureClient_ReleaseBuffer = { status = "none" }
+IAudioClock_GetPosition = { status = "none", realtime = true, parameters = { arg1 = "out", arg2 = "out" } }
+IAudioRenderClient_GetBuffer = { status = "none", realtime = true, parameters = { arg2 = "out_view:ForeignWriteView" } }
+IAudioRenderClient_ReleaseBuffer = { status = "none", realtime = true }
+IAudioCaptureClient_GetBuffer = { status = "none", realtime = true, parameters = { arg1 = "out_view:ForeignReadView", arg2 = "out", arg3 = "out", arg4 = "out", arg5 = "out" } }
+IAudioCaptureClient_ReleaseBuffer = { status = "none", realtime = true }
 
 
 [native.bindings.overrides.tryInitialize]

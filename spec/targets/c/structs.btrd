@@ -197,9 +197,9 @@ irreducible bigEndianLayout;
 irreducible constant;
 // One with references is defined once in the program, in the module's own file.
 @when(T, referenceCounted)
-@emit("const {type} {name} = {name}__init;", declarations = "#define {name}__init {value.init}\nextern const {type} {name};")
+@emit("{type} const {name} = {name}__init;", declarations = "#define {name}__init {value.init}\nextern {type} const {name};")
 irreducible constant;
-@when(T, struct)
+@when(T, struct, tuple, optional, f16, bf16)
 @emit("", declarations = "#define {name}__init {value.init}\n#define {name} ({value})")
 irreducible constant;
 
@@ -207,20 +207,20 @@ irreducible constant;
 @emit("", staticDecls = "#define {enclosing}__{name}__init {value.init}\n#define {enclosing}__{name} ({value})")
 irreducible staticConstant;
 @when(T, referenceCounted)
-@emit("", statics = "const {type} {enclosing}__{name} = {enclosing}__{name}__init;",
-	staticDecls = "#define {enclosing}__{name}__init {value.init}\nextern const {type} {enclosing}__{name};")
+@emit("", statics = "{type} const {enclosing}__{name} = {enclosing}__{name}__init;",
+	staticDecls = "#define {enclosing}__{name}__init {value.init}\nextern {type} const {enclosing}__{name};")
 irreducible staticConstant;
 
-@when(T, struct, vector, matrix)
+@when(T, struct, vector, matrix, tuple, optional, f16, bf16)
 @emit("", staticDecls = "#define {enclosing}__{name}__init {value.init}\n#define {enclosing}__{name} ({value})")
 irreducible staticConstant;
-@when(T, tuple, tagged)
+@when(T, tagged)
 @emit("", staticDecls = "#define {enclosing}__{name} ({value})")
 irreducible staticConstant;
 @emit("", staticDecls = "#define {enclosing}__{name} (({type}){value})")
 irreducible staticConstant;
 
-@when(T, struct, vector, matrix, array)
+@when(T, struct, vector, matrix, array, tuple, optional, f16, bf16)
 @emit("", statics = "{type} {enclosing}__{name} = {value.init};",
 	staticDecls = "extern {type} {enclosing}__{name};")
 irreducible staticField;
@@ -241,14 +241,14 @@ irreducible madeField;
 @include("stdatomic.h")
 irreducible madeField;
 
-@when(T, struct, vector, matrix, array, class) @emit("{name}", init = "{name}__init", written = "{name.written}")
+@when(T, struct, vector, matrix, array, tuple, optional, f16, bf16, class) @emit("{name}", init = "{name}__init", written = "{name.written}")
 irreducible read;
 
-@when(O, class) @when(T, struct, vector, matrix, array, class) @emit("{type.symbol}__{field}", init = "{type.symbol}__{field}__init")
+@when(O, class) @when(T, struct, vector, matrix, array, tuple, optional, f16, bf16, class) @emit("{type.symbol}__{field}", init = "{type.symbol}__{field}__init")
 irreducible readStatic;
 @when(O, class) @emit("{type.symbol}__{field}")
 irreducible readStatic;
-@when(O, struct) @when(T, struct, vector, matrix, array, class) @emit("{type}__{field}", init = "{type}__{field}__init")
+@when(O, struct) @when(T, struct, vector, matrix, array, tuple, optional, f16, bf16, class) @emit("{type}__{field}", init = "{type}__{field}__init")
 irreducible readStatic;
 @when(O, struct) @emit("{type}__{field}")
 irreducible readStatic;

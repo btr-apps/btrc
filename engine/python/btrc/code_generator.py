@@ -26,6 +26,7 @@ from .reader import Parameter
 from .releases import called as called_function, is_weak_expr, owns
 from .symbol_table import CheckError, Local, Types
 from .templates import Slot, Target
+from .type_text import float_bits
 from .unwind import Control
 
 
@@ -391,9 +392,7 @@ class Writer(Control):
             return ownership.handed(self, core, value, text, True) or text, 0, ""
         if parameter.takes in (TYPE, "TypeName"):
             type = core.types.get(parameter.of, value.text)
-            if parameter.has("declares"):
-                return self.symbol(self.types[type]), 0, ""
-            return self.type(type, slot.named), 0, ""
+            return self.symbol(self.types[type]) if parameter.has("declares") else self.type(type, slot.named), 0, ""
         if parameter.takes == "Variable" or parameter.has("self"):
             # Or a node that reads it, where ownership.first found it before the rest of the node.
             value = self.held.get(value, value).values[0] if isinstance(value, Core) else value
@@ -426,15 +425,15 @@ class Writer(Control):
                 self.uses.add(use)
             return self.target.symbol(value["module"], value["name"], types, value["n"]), 0, ""
         if parameter.takes == "Field":  # a field with a reserved name or dotted synthetic name uses the separator
-            if "." in value.text:
-                return self.target.separator.join(value.text.split(".")) + self.target.separator, 0, ""
-            return value.text + self.target.separator * self.target.reserves(value.text), 0, ""
+            names, between = value.text.split("."), self.target.separator
+            return between.join(names) + between * (len(names) > 1 or self.target.reserves(value.text)), 0, ""
         if parameter.takes == "String":
             text = unescape(value.text)
             text = slot.separator.join(map(str, text.encode())) if slot.separator else self.target.escape(text)
             return hashlib.sha256(text.encode()).hexdigest()[:24] if slot.named else text, 0, ""
         if not isinstance(value, Core):
-            return value.text, 0, ""
+            return float_bits(value.text, self.types[core.resolve(parameter.of)[1]].mantissa) if (
+                slot.named == "bits") else value.text, 0, ""
         saved_weak, self.in_weak = self.in_weak, False
         text, precedence, operator = self.emit(value)
         self.in_weak = saved_weak

@@ -281,6 +281,7 @@ irreducible atomicTrySet;
 @emit("discard_fragment()") irreducible discardPixel;
 @emit("((long)sizeof({T}))") irreducible sizeOf;
 @emit("((long)alignof({T}))") irreducible alignOf;
+@emit("((long){fieldOffset})") irreducible offsetOf;
 
 @emit("texture2d<{T}>") type Texture2D;
 @emit("texture2d_array<{T}>") type Texture2DArray;
