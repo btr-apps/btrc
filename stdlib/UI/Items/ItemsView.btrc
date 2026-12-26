@@ -679,7 +679,7 @@ class ItemsView<T> {
 			if (host.tree.backgroundOf(node) == null) {
 				host.bind(node, (live) => {
 					Color selected = live.look.colorOf(Ink.Selection);
-					live.tree.setBackground(node, item.isSelected ? selected : Color.transparent, item.isSelected ? Ink.Selection : null);
+					live.tree.setBackground(node, item.isSelected ? selected : Color.transparent, item.isSelected ? live.look.systemInk(Ink.Selection) : null);
 				});
 			}
 		});

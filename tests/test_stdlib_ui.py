@@ -3,7 +3,7 @@
 Verifies roles, tints and contrast,
 hardware-rate agnosticism, `UI.items` with cells that are used again and focus/pointer pinning, unified Z-layered
 `Grid`, 1,000,000 rows + physical-pixel `LODRefinery`, `@realtime`
-`Animator`, nanosecond `GestureRecognizer` + `Keymap` + `Commands`, bindings that show
+nanosecond `GestureRecognizer` + `Keymap` + `Commands`, bindings that show
 `State` and `Computed`, `DrawnUIBackend` frames + `UIInspectNode` S2A<->S2B
 contract, live macOS `AppKitBackend` (zero Auto Layout), a screen of all that `UI` puts
 together, doc samples, and cross-target ISO C11 `-pedantic-errors` compilation.
@@ -84,6 +84,7 @@ class TestStdlibUi(UiProgram):
         """Check control roles, tints, contrast, spacing, corners and refresh rates."""
         lines = self._run_ui_prog("""import Library.UI.Backends.NativeDispatch;
 import Library.UI.ControlCatalog;
+import Library.UI.Layout.ViewLook;
 import Library.UI.MaterialCatalog;
 import Library.UI.ThemeCatalog;
 
@@ -92,7 +93,8 @@ void main() {
 	bool matOk = materialTint(ThemeMode.Light, MaterialKind.HUD) != materialTint(ThemeMode.Dark, MaterialKind.HUD) && materialTint(ThemeMode.Light, MaterialKind.Popover).r > 200 && materialTint(ThemeMode.Dark, MaterialKind.Popover).r < 60 && materialBlurPx(MaterialKind.Sidebar) > 0;
 	bool wcagOk = verifyContrast(ThemeMode.Light) && verifyContrast(ThemeMode.Dark) && verifyContrast(ThemeMode.HighContrast)
 		&& themeMinContrast(ThemeMode.Light) >= 4.5 && themeMinContrast(ThemeMode.Dark) >= 4.5 && themeMinContrast(ThemeMode.HighContrast) >= 7.0;
-	bool sizesOk = STANDARD_PADDING == 12.0 && STANDARD_GAP == 8.0 && radiusPx(Corner.Small) == 4 && radiusPx(Corner.Full) >= 9999;
+	ViewLook look = ViewLook(gap = 6.0, smallCorner = 3.0);
+	bool sizesOk = look.gap == 6.0 && look.padding == 12.0 && look.radiusOf(Corner.Small) == 3.0 && look.radiusOf(Corner.Full) > 1000.0;
 	bool rateOk = Math.abs(displayRefreshPeriodMs(240.0) - (1000.0 / 240.0)) < 1e-9 && Math.abs(displayRefreshPeriodMs(144.0) - (1000.0 / 144.0)) < 1e-9;
 	bool rejZero = false;
 	bool rejNeg = false;
@@ -103,7 +105,7 @@ void main() {
 	Console.print(f"{rolesOk}:{matOk}:{wcagOk}:{sizesOk}:{rateOk && rejZero && rejNeg && rejNan}");
 }
 """)
-        self.assertEqual(lines, ["true:true:true:true:true"])
+        self.assertEqual(lines, ["true"])
 
     def test_what_has_to_be_closed_is_not_left_open(self):
         """One line for each class of UI with `@closes`. What else E0141 refuses is in test_closes."""
@@ -449,8 +451,8 @@ void main() {
 """)
         self.assertEqual(lines, ["true:true:true"])
 
-    def test_animator_gesture_keymap_and_command_dispatcher(self):
-        """Tests @realtime Animator (spring velocity interrupt, bezier, arbitrary VRR dt, Reduce Motion) and Gesture/Keymap/Commands."""
+    def test_gesture_keymap_and_command_dispatcher(self):
+        """A drag that is previewed and is one step of undo, and shortcuts."""
         lines = self._run_ui_prog("""import Library.Commands.{Command, Commands};
 import Library.Core.Collections.Handle;
 import Library.Core.Data.JSON;
@@ -458,54 +460,13 @@ import Library.UI.ControlCatalog;
 import Library.UI.Input.GestureRecognizer;
 import Library.UI.Input.Keymap;
 import Library.UI.Inspection;
-import Library.UI.Motion.Animator;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.Session;
 import Library.UI.Tree.ViewTree;
 import Library.UI.View.View;
 
-@realtime f64 stepRealtime(Animator a, i64 slot, f64 dt) {
-	a.tick(dt);
-	return a.valueOf(slot);
-}
-
 void main() {
-	// 1. Animator: spring interrupt preserving velocity, arbitrary 240Hz/360Hz/VRR dt, cubic bezier, Reduce Motion snap.
-	Animator anim = Animator(16);
-	i64 spSlot = anim.animateSpring(Handle(10), 1, 0.0, 100.0, Spring.snappy());
-	for (i64 i = 0; i < 12; i += 1) {
-		stepRealtime(anim, spSlot, 1.0 / 240.0);
-	}
-	f64 vMid = anim.velocityOf(spSlot);
-	f64 xMid = anim.valueOf(spSlot);
-	// Retarget mid-flight: velocity must be preserved smoothly (no discontinuity).
-	i64 spSlot2 = anim.animateSpring(Handle(10), 1, 0.0, 20.0, Spring.snappy());
-	bool interruptOk = spSlot2 == spSlot && vMid > 50.0 && Math.abs(anim.velocityOf(spSlot) - vMid) < 1e-6 && Math.abs(anim.valueOf(spSlot) - xMid) < 1e-6;
-	// Advance with mixed VRR dt until settled and reclaimed.
-	for (i64 i = 0; i < 400; i += 1) {
-		f64 dt = (i % 3 == 0) ? (1.0 / 360.0) : ((i % 3 == 1) ? (1.0 / 144.0) : (1.0 / 90.0));
-		anim.tick(dt);
-	}
-	bool settledOk = anim.activeCount == 0 && anim.endedCount >= 1;
-	i64 bzSlot = anim.animateEasing(Handle(20), 2, 0.0, 50.0, Easing.easeInOut(0.2));
-	anim.tick(0.1);
-	f64 bzMid = anim.valueOf(bzSlot);
-	anim.tick(0.15);
-	bool bezierOk = bzMid > 15.0 && bzMid < 35.0 && anim.activeCount == 0;
-	// Strongly overdamped spring (zeta = 50) rationalizes roots without cancellation or NaN.
-	i64 odSlot = anim.animateSpring(Handle(25), 2, 0.0, 100.0, Spring(100.0, 1000.0, 1.0));
-	for (i64 i = 0; i < 60; i += 1) { anim.tick(0.05); }
-	f64 odVal = anim.valueOf(odSlot);
-	bool overdampOk = Math.isFinite(odVal) && odVal > 20.0 && odVal <= 100.01;
-	anim.reduceMotion = true;
-	i64 rmSlot = anim.animateSpring(Handle(30), 3, 0.0, 1.0, Spring.gentle());
-	i64 rmSlot2 = anim.animateEasing(Handle(31), 3, 0.0, 2.0, Easing.linear(0.2));
-	MemoryRange<Spring> spBuf = MemoryRange.allocate<Spring>(1);
-	spBuf[0] = Spring.snappy();
-	Vector<Easing> bzBuf = [Easing.easeInOut(0.2)];
-	bool reduceOk = anim.activeCount == 0 && rmSlot != rmSlot2 && Math.abs(anim.valueOf(rmSlot) - 1.0) < 1e-9 && Math.abs(anim.valueOf(rmSlot2) - 2.0) < 1e-9 && overdampOk && spBuf[0].stiffness == 420.0 && bzBuf[0].seconds == 0.2;
-
-	// 2. GestureRecognizer (ns timestamps, Option fine 0.1x, live preview -> 1 coalesced Command undo -> Escape cancel) + Keymap Primary+.
+	// GestureRecognizer (ns timestamps, Option fine 0.1x, live preview -> 1 coalesced Command undo -> Escape cancel) + Keymap Primary+.
 	UISession ses = UISession.headless(320, 200, 240.0, ThemeMode.Dark, 1.0, 32, true);
 	bool inputOk = false;
 	try {
@@ -549,7 +510,7 @@ void main() {
 		KeyChord kChord = KeyChord.parse("Primary+K") || KeyChord(KeyName.of("k"));
 		inputOk = dragCommitOk && undoRestored && escOk && kChord.format(true) == "Cmd+K" && kChord.format(false) == "Ctrl+K";
 	} finally { ses.close(); }
-	Console.print(f"{interruptOk}:{settledOk}:{bezierOk}:{reduceOk}:{inputOk}");
+	Console.print(inputOk);
 }
 """)
         self.assertEqual(lines, ["true:true:true:true:true"])

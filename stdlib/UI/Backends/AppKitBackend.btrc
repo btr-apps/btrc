@@ -21,6 +21,7 @@ import Library.UI.Inspection;
 import Library.UI.Layout.{FormLook, TextMeasurer, ViewLook};
 import Library.UI.RawAppKit;
 import Library.UI.Services.{AppKitServices, Menu};
+import Library.UI.Theme;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ControlHost;
 import Library.UI.Tree.Session;
@@ -71,7 +72,7 @@ public class AppKitBackend implements IUIBackend, IFrameCapture {
 		ensureFlippedViewClass();
 		self.themeMode = theme;
 		self.systemMode = systemTheme();
-		self.colors = AppKitColors(appearanceForTheme(theme));
+		self.colors = AppKitColors(appearanceForTheme(theme), theme);
 		self.runLoopDefaultModeStr = makeAppKitString("kCFRunLoopDefaultMode");
 		self.labelTexts.backend = self;
 	}
@@ -105,6 +106,9 @@ public class AppKitBackend implements IUIBackend, IFrameCapture {
 			self.frames = AppKitFrames(shown, (seenAt) => {
 				@weak(self)?.showFrame(seenAt);
 			});
+			if (self.colors.isThemed) {
+				self.paintOwn();
+			}
 			self.followWindow(false);
 			if (self.isFrameWanted) {
 				self.frames?.start();
@@ -121,6 +125,27 @@ public class AppKitBackend implements IUIBackend, IFrameCapture {
 
 	public Color colorOf(Ink ink) {
 		return self.colors.colorOf(ink);
+	}
+
+	public void useTheme(Theme? theme) {
+		self.ensureOpen();
+		self.colors.use(theme);
+		self.showColors();
+		self.paintOwn();
+	}
+
+	/// Gives the window and the controls the colors of the app's theme, or the system's again.
+	private void paintOwn() {
+		AppKitWindow? window = self.hostWindow;
+		if (window != null && !window.isClosed) {
+			window.paint(self.colors.ownOf(Ink.Canvas));
+		}
+		Color? accent = self.colors.ownOf(Ink.Accent);
+		for peer in self.peers.slots {
+			if (peer != null) {
+				tintControl(peer.kind, peer.view, accent);
+			}
+		}
 	}
 
 	private const FormLook rows = desktopFormLook();
@@ -388,7 +413,14 @@ public class AppKitBackend implements IUIBackend, IFrameCapture {
 
 	/// Draws with the colors that `appearance` has now, or the one of macOS for null. AppKit's own views follow it by themselves.
 	private void readColors(NSAppearance? appearance) {
-		self.colors.follow(appearance);
+		self.colors.follow(appearance, self.themeMode);
+		self.showColors();
+		if (self.colors.isThemed) {
+			self.paintOwn();
+		}
+	}
+
+	private void showColors() {
 		for peer in self.peers.slots {
 			if (peer != null) {
 				peer.canvas?.redraw();
@@ -620,6 +652,9 @@ public class AppKitBackend implements IUIBackend, IFrameCapture {
 		}), isAppKitField(kind) ? self.typingIn(handle) : null);
 		try {
 			self.peers[handle] = NodePeer(kind, made, called, null);
+			if (self.colors.isThemed) {
+				tintControl(kind, made, self.colors.ownOf(Ink.Accent));
+			}
 		} catch (IError error) {
 			called.close();
 			throw error;
@@ -802,7 +837,7 @@ public class AppKitBackend implements IUIBackend, IFrameCapture {
 			// The ring took the place of a border.
 			shownBits |= tree.showsFocus(handle) ? 0 : PROP_BIT_BORDER_COLOR;
 		}
-		syncControlVisualProps(tree, handle, kind, v, shownBits);
+		syncControlVisualProps(tree, handle, kind, v, shownBits, self.colors);
 		if (kind == ControlKind.Label && (dirtyMask & LABEL_BITS) != 0) {
 			self.labelTexts.follow(tree, handle, dirtyMask);
 			self.placeAgain(handle);
