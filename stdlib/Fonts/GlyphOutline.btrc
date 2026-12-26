@@ -1,0 +1,101 @@
+//! GlyphOutline: the shape of a letter or a symbol, as curves around what is filled.
+
+import Library.Fonts.{GlyphPoints, LinePath};
+
+/// A place on an outline.
+public struct OutlinePoint {
+	public f32 x;
+	public f32 y;
+}
+
+/// Closed lines around what is filled, as quadratic curves. A place is inside if the lines go around it more often one way than the other,
+/// so two parts of a letter may lie over each other. The unit is the size of the text, y goes down, and 0 is on the baseline at the letter's
+/// origin.
+///
+/// The points of one line are its start and then, for each curve, its control point and its end. The last end is the start again. Whoever
+/// draws keeps one of these and has it filled again and again, and then it asks for no memory.
+public class GlyphOutline {
+	public const Vector<OutlinePoint> points = [];
+	/// Where each line ends in `points`: the index after its last one.
+	public const Vector<i64> ends = [];
+
+	public GlyphOutline() {}
+
+	public bool isEmpty { get => self.ends.isEmpty; }
+
+	public void clear() {
+		self.points.truncate(0);
+		self.ends.truncate(0);
+	}
+
+	/// Starts a line at `(x, y)`.
+	public void moveTo(f32 x, f32 y) {
+		self.close();
+		self.points.push(OutlinePoint(x, y));
+	}
+
+	/// Goes on to `(x, y)` in a curve toward `(controlX, controlY)`.
+	public void curveTo(f32 controlX, f32 controlY, f32 x, f32 y) {
+		self.points.push(OutlinePoint(controlX, controlY));
+		self.points.push(OutlinePoint(x, y));
+	}
+
+	/// Goes on to `(x, y)` straight.
+	public void lineTo(f32 x, f32 y) {
+		OutlinePoint last = self.points[self.points.length - 1];
+		self.curveTo((last.x + x) * 0.5, (last.y + y) * 0.5, x, y);
+	}
+
+	/// Ends the line where it began. `moveTo` does that for the one before, and whoever is done calls it for the last.
+	public void close() {
+		i64 start = self.ends.isEmpty ? 0 : self.ends[self.ends.length - 1];
+		i64 count = self.points.length;
+		if (count <= start) {
+			return;
+		}
+		OutlinePoint first = self.points[start];
+		OutlinePoint last = self.points[count - 1];
+		if (first.x != last.x || first.y != last.y) {
+			self.lineTo(first.x, first.y);
+		}
+		self.ends.push(self.points.length);
+	}
+}
+
+/// What has outlines by their number: a font at one setting, or a set of symbols. Several threads can ask at once, each with an outline of
+/// its own.
+public interface IGlyphShapes {
+	/// Which of all these it is. No two have the same while the program runs, and it never changes.
+	u32 number { get; }
+
+	/// Fills `space.outline` with the outline of `glyph`. It stays empty for a space, and for a number that there isn't.
+	void outlineOf(i64 glyph, GlyphSpace space);
+}
+
+/// What one thread needs to read outlines and to draw them. It grows with the largest letter and is used again, so nothing asks for memory
+/// after that.
+public class GlyphSpace {
+	public const GlyphOutline outline = GlyphOutline();
+	/// Whose outline that is, so that asking for the bounds and then for the picture reads it once.
+	private u32 owner = 0;
+	private i64 glyph = -1;
+	/// The lines of a symbol that is drawn with a pen.
+	public const LinePath line = LinePath();
+	const GlyphPoints points = GlyphPoints();
+	/// The part of each pixel that is covered, before it's added up along its row.
+	MemoryRange<f32> cover = MemoryRange.allocate<f32>(0);
+
+	public GlyphSpace() {}
+
+	/// Has the outline of `glyph` in `outline`.
+	void hold(IGlyphShapes shapes, i64 glyph) {
+		if (self.owner == shapes.number && self.glyph == glyph) {
+			return;
+		}
+		self.outline.clear();
+		self.glyph = -1;
+		shapes.outlineOf(glyph, self);
+		self.owner = shapes.number;
+		self.glyph = glyph;
+	}
+}

@@ -266,7 +266,7 @@ public class MovingRows {
 			f64 late = time - move.delay;
 			if (late > 0.0) {
 				// In the frame in which the delay ends, only what is left of it counts.
-				self.swing(row, group, late < seconds ? spring.step(late) : self.table.stepOf(run.move), f32(1.0 / spring.frequency));
+				self.swing(row, group, late < seconds ? spring.step(late) : self.table.stepOf(run.move), f32(spring.seconds / (2.0 * Math.pi())));
 			}
 			return;
 		}
@@ -282,10 +282,11 @@ public class MovingRows {
 
 	/// Moves `group` of `row` by one step of its spring. `pace` is one over the frequency of the spring, which makes a distance of a speed.
 	private void swing(i64 row, i64 group, SpringStep step, f32 pace) {
-		f32 kept = f32(step.kept);
-		f32 carried = f32(step.carried);
-		f32 pulled = f32(step.pulled);
-		f32 slowed = f32(step.slowed);
+		// What the step does to a distance of 1 and to a speed of 1. Everything else is a sum of both.
+		f32 kept = f32(step.away(1.0, 0.0));
+		f32 carried = f32(step.away(0.0, 1.0));
+		f32 pulled = f32(step.speed(1.0, 0.0));
+		f32 slowed = f32(step.speed(0.0, 1.0));
 		bool isThere = true;
 		for (i64 at = self.starts[group]; at < self.starts[group + 1]; at += 1) {
 			i64 i = row * self.width + at;
