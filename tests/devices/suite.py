@@ -2,10 +2,11 @@
 
     nix develop -c env PYTHONPATH=.:tests:engine/python python3 -B -m tests.devices.suite android 8 tests.test_crypto_vectors ...
 
-The number says how many test classes run at once. A build for this computer becomes one for the device, and the test gets
-a script in place of the program, with the same arguments, input, output and exit status. A test that builds for another
-system, or that looks into the files of the build, checks nothing about the device: it's "here" if it passes and has
-started no program on the device. One line says how each test ended.
+The number says how many test classes run at once. Without names, all of tests/test_*.py run, so that a new file is never
+forgotten. A build for this computer becomes one for the device, and the test gets a script in place of the program, with
+the same arguments, input, output and exit status. A test that builds for another system, or that looks into the files of
+the build, checks nothing about the device: it's "here" if it passes and has started no program on the device. One line
+says how each test ended.
 `cannot.toml` names the tests that a device can't run, and why: one of them that passes is a failure.
 A test whose program reached a time limit, or that the device didn't get to run, is "unsettled" and has to run again.
 """
@@ -547,7 +548,7 @@ def main(words: list[str]) -> int:
         threading.Thread(target=end_when_waiting, daemon=True).start()
         unittest.TestCase.maxDiff = None  # the log is all that stays of a failure
         unittest.main(module=None, argv=["tests", *words[2:]], testRunner=unittest.TextTestRunner(resultclass=Lines, stream=sys.stderr))
-    name, jobs, names = words[0], int(words[1]), words[2:]
+    name, jobs, names = words[0], int(words[1]), words[2:] or [f"tests.{each.stem}" for each in sorted((ROOT / "tests").glob("test_*.py"))]
     here = device(name)
     if why := here.missing():
         raise Missing(f"no {name} here: {why}")
