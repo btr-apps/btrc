@@ -1,4 +1,4 @@
-//! Moved from test_enums.Enums.
+//! Enums: plain integer-backed enums, spare-value Optionals, and tagged-union data enums.
 
 abstract enum Quality { Draft, Full } // 1: error E0122: 'abstract' can't go on 'Quality'
 

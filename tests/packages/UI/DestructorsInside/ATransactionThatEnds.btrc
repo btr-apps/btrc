@@ -1,4 +1,5 @@
-//! Moved from test_destructors_inside.DestructorsInside.
+//! Methods of the library that run a function or a destructor of the program's, which changes the same object. And two after which it
+//! changes: a refinery that makes a payload, and a layout that grows.
 
 import Library.Commands.Commands;
 import Library.Testing.Test;

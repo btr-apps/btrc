@@ -1,4 +1,5 @@
-//! Moved from test_crypto_memory.TestAllocations.
+//! What the documentation says allocates nothing is counted, for many lengths, and what it says is wiped is looked for in a program's
+//! memory.
 
 import Library.Core.Memory.Runtime;
 import Library.Crypto.{AEAD, AESGCM, BLAKE2b, BLAKE2s, ChaCha20, Digest, Errors, HMAC, Poly1305, SHA256, SHA512};
