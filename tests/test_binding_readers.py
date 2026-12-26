@@ -821,7 +821,7 @@ class BindingReaderTests(unittest.TestCase):
             with self.assertRaises(bind_classify.BindingError, msg=sym):
                 classifier("Mod.W22", "web", u_w22).classify_all([sym], [("w22.idl", False)])
         m_w22 = classifier("Mod.W22OK", "web", u_w22).classify_all(["Api22.get"], [("w22.idl", False)])
-        self.assertEqual(m_w22.functions[0].emitted_result, "HTMLElement?")
+        self.assertEqual(m_w22.functions[0].emitted_result, "Element?")
         union = "typedef union { void *p; } dispatch_object_t DISPATCH_TRANSPARENT_UNION; "
         alias = "typedef union { void *p; } _u DISPATCH_TRANSPARENT_UNION; typedef _u dispatch_object_t; "
         make = "dispatch_object_t make_obj(void);"

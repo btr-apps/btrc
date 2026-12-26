@@ -6,10 +6,16 @@ through `..` or a link. So each is resolved first, and refused if it isn't in th
 
 import os
 import shutil
+import tomllib
 from pathlib import Path
 
 MARK = ".copy-of-the-repository"  # is in each folder that `copied` has made
 BUILT = ("build", ".git", "__pycache__", "node_modules")
+
+
+def lists(packages: Path) -> dict[str, dict]:
+    """What the moved.toml of each package says, by the name of the package."""
+    return {file.parent.name: tomllib.loads(file.read_text()) for file in sorted(packages.glob("*/moved.toml"))}
 
 
 class Own:

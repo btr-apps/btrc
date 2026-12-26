@@ -162,7 +162,7 @@ class X509PathSearch {
 		if (!cert.otherMailAddresses.isEmpty && nc.hasUnknown(X509_GN_MAIL_TAG)) {
 			return false;
 		}
-		for addresses in [cert.sanMailAddresses, cert.otherMailAddresses] {
+		for addresses in [cert.sanMailAddresses, cert.otherMailAddresses.memoryRange()] {
 			for address in addresses {
 				if (!nc.allowsMailAddress(address)) {
 					return false;

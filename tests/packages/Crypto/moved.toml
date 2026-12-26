@@ -1,0 +1,27 @@
+# The tests in Python that btrc tests have taken the place of, each with a digest of what it was then, and the literal ones that
+# stay, with the reason. move.py writes this file.
+
+[moved]
+"test_crypto_memory.TestAllocations.test_calls_that_say_so_allocate_nothing_at_any_length" = { digest = "dfa8a7426be84e81", tests = ["Crypto callsThatSaySoAllocateNothingAtAnyLength"] }
+"test_crypto_vectors.TestPublishedVectors.test_hmac_rfc4231" = { digest = "f6ae4cb0f312db3a", tests = ["Crypto hmacRfc4231"] }
+"test_crypto_vectors.TestPublishedVectors.test_p256_ecdh_rfc5903_and_invalid_points" = { digest = "e0b81a972e32d8f9", tests = ["Crypto p256EcdhRfc5903AndInvalidPoints"] }
+"test_crypto_vectors.TestPublishedVectors.test_rsa_pss_wycheproof" = { digest = "2be0f1cd71806b9a", tests = ["Crypto rsaPssWycheproof"] }
+"test_crypto_vectors.TestPublishedVectors.test_rsa_signing_with_and_without_crt" = { digest = "b5467b973176891a", tests = ["Crypto rsaSigningWithAndWithoutCrt"] }
+"test_crypto_vectors.TestPublishedVectors.test_secretstream_frames_are_libsodiums" = { digest = "7ccdd1bec4a21208", tests = ["Crypto secretstreamFramesAreLibsodiums"] }
+"test_crypto_vectors.TestPublishedVectors.test_security_hardening_ed25519_rsa_pss_pbkdf2_and_keys" = { digest = "c7d5e20882f6ffc0", tests = ["Crypto securityHardeningEd25519RsaPssPbkdf2AndKeys"] }
+"test_crypto_vectors.TestPublishedVectors.test_x25519_wycheproof_low_order_and_non_canonical_keys" = { digest = "d743c7e6fc918086", tests = ["Crypto x25519WycheproofLowOrderAndNonCanonicalKeys"] }
+"test_crypto_vectors.TestSecureChannel.test_a_peer_outside_the_trusted_keys_is_refused" = { digest = "f16f57411b767358", tests = ["Crypto aPeerOutsideTheTrustedKeysIsRefused"] }
+"test_crypto_vectors.TestSecureChannel.test_a_stranger_gets_nothing_before_the_user_confirms" = { digest = "de215756c831d71c", tests = ["Crypto aStrangerGetsNothingBeforeTheUserConfirms"] }
+"test_crypto_vectors.TestSecureChannel.test_an_attempt_to_pair_ends_with_its_first_handshake" = { digest = "cadf074d793ab9cd", tests = ["Crypto anAttemptToPairEndsWithItsFirstHandshake"] }
+"test_crypto_vectors.TestSecureChannel.test_every_changed_byte_of_the_handshake_is_refused" = { digest = "aac5228775e72abd", tests = ["Crypto everyChangedByteOfTheHandshakeIsRefused"] }
+"test_crypto_vectors.TestSecureChannel.test_frames_open_once_in_order_until_the_last" = { digest = "a07102e1ce794b2f", tests = ["Crypto framesOpenOnceInOrderUntilTheLast"] }
+"test_crypto_vectors.TestSecureChannel.test_recorded_session_does_not_open_again" = { digest = "bbe51d12d0302150", tests = ["Crypto recordedSessionDoesNotOpenAgain"] }
+"test_crypto_vectors.TestSecureChannel.test_someone_in_the_middle_shows_other_names_and_codes" = { digest = "fe87f467ee915fc5", tests = ["Crypto someoneInTheMiddleShowsOtherNamesAndCodes"] }
+"test_crypto_vectors.TestSecureChannel.test_unusable_messages_end_the_handshake" = { digest = "6f80047c3adac219", tests = ["Crypto unusableMessagesEndTheHandshake"] }
+"test_stdlib_crypto_scripting.TestStdlibCrypto.test_aead_chacha20_poly1305_aesgcm_and_secretstream" = { digest = "607356fac0bbe47e", tests = ["Crypto aeadChacha20Poly1305AesgcmAndSecretstream"] }
+"test_stdlib_crypto_scripting.TestStdlibCrypto.test_authoritative_vectors_and_adversarial_rejections" = { digest = "155f73e479f4052b", tests = ["Crypto authoritativeVectorsAndAdversarialRejections"] }
+"test_stdlib_crypto_scripting.TestStdlibCrypto.test_digests_fips180_4_rfc7693_legacy_and_reset" = { digest = "9ce03f668d6653cb", tests = ["Crypto digestsFips1804Rfc7693LegacyAndReset"] }
+"test_stdlib_crypto_scripting.TestStdlibCrypto.test_hmac_hkdf_pbkdf2_hex_base64_and_constant_time" = { digest = "7adfb2ad59c1facc", tests = ["Crypto hmacHkdfPbkdf2HexBase64AndConstantTime"] }
+"test_stdlib_crypto_scripting.TestStdlibCrypto.test_x25519_ed25519_p256_rsa_random_keys_and_channel" = { digest = "cf5c2c52fe9ee1a5", tests = ["Crypto x25519Ed25519P256RsaRandomKeysAndChannel"] }
+
+[left]

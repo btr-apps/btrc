@@ -34,7 +34,7 @@ void main(Vector<string> args) {
 	File.writeText(Path.join(args[1], "Info.plist"), writeInfoPlist(app, "songs", "iPhoneOS", "17.0"));
 	File.writeText(Path.join(args[1], "app.desktop"), writeDesktopEntry(app, args[2]));
 	JavaClass activity = JavaClass("btrc/Songs\\nandroid/app/Activity\\nsystem");
-	File.writeBytes(Path.join(args[1], "AndroidManifest.xml"), writeManifest(app, activity, false, false));
+	File.writeBytes(Path.join(args[1], "AndroidManifest.xml"), writeManifest(app, activity, 29, false, false));
 }
 """
 PACKER = """
@@ -317,7 +317,7 @@ void main() {
 	try {
 		Console.print(f"Own.otf is {App.file("Own.otf").readBytes().length} bytes long");
 		Console.print(App.file("help/more/first.txt").readText());
-		App.file("help/none.txt");
+		App.file("help/none.txt").readBytes();
 	} catch (PlatformError error) {
 		Console.print(error.message());
 	}

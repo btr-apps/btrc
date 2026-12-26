@@ -11,7 +11,7 @@ from unittest import mock
 
 import manifests
 from native_sdks import _script
-from test_interop_safety import ROOT, Interop
+from test_interop_safety import BOX, ROOT, Interop
 
 from btrc import build
 
@@ -452,6 +452,44 @@ static inline void get_pair(struct Pair *p) { p->a = 7; p->b = 11; }
             "\tConsole.print(lk_total(kept));\n"
             '\tConsole.print(f"{lk_many(points(1.5, 2.5))}");\n}\n')
 
+    def test_c_gets_a_copy_of_a_struct_that_is_an_object(self):
+        """As the VARIANT of Windows: a kind, and a union with a text in it. What C writes stays in its own copy, and what the object
+        owns is still its own after a call, so it ends once."""
+        self.prints(
+            ["5", "40 2", "0", "half", "14", "close 7", "after"],
+            'symbols = ["difference", "kind_of", "text_of", "box_in", "box_open"]\n[native.bindings.fields]\n"Any.text" = "text"\n',
+            BOX + "typedef struct tagAny {\n\tuint16_t kind;\n\tuint16_t rest[3];\n"
+            "\tunion { int64_t number; double real; const char *text; Box *box; struct { void *a; void *b; } two; };\n} Any;\n"
+            "static inline double any_real(Any a) { return a.kind == 1 ? (double)a.number : a.real; }\n"
+            "static inline double difference(int32_t scale, Any before, const Any after) {\n"
+            "\tdouble made = scale * (any_real(after) - any_real(before));\n\tbefore.number = 99;\n\treturn made + (double)(before.number - 99);\n}\n"
+            "static inline uint16_t kind_of(struct tagAny value) { return value.kind; }\n"
+            "static inline const char *text_of(Any value) { return value.text; }\n"
+            "static inline int32_t box_in(Any value) { return value.box->value; }\n",
+            """void twice() {
+	Any held = Any();
+	held.box = box_open(7);
+	Console.print(box_in(held) + box_in(held));
+}
+
+void main() {
+	Any before = Any();
+	before.kind = 1;
+	before.number = 40;
+	Any after = Any();
+	after.kind = 2;
+	after.real = 42.5;
+	Console.print(difference(2, before, after));
+	Console.print(f"{before.number} {kind_of(after)}");
+	Console.print(kind_of(Any(0)));
+	Any text = Any();
+	text.text = "half";
+	Console.print(text_of(text) || "none");
+	twice();
+	Console.print("after");
+}
+""")
+
     def test_a_struct_owns_its_utf16_text(self):
         self.prints(
             ["1 72", "0", "true"], 'symbols = ["rich_rec_t"]\n[native.bindings.fields]\n"rich_rec_t.wtitle" = "text"\n',
@@ -493,6 +531,18 @@ static inline void get_pair(struct Pair *p) { p->a = 7; p->b = 11; }
         self.refuses(
             "'family' has no setter", LENT_MANIFEST, LENT,
             "void change(ld_infoView info) { info.family = 9; }\nvoid main() {}\n")
+
+    def test_a_struct_of_windows_in_capital_letters_is_no_interface(self):
+        """INPUT_RECORD, INPUT and ICONINFO begin as the interfaces of COM do, whose names have small letters too."""
+        made = self.package(
+            'symbols = ["WriteRecords", "FirstRecord", "FirstThing"]\n',
+            "#include <stdint.h>\ntypedef int BOOL;\ntypedef uint32_t DWORD;\n"
+            "typedef struct _INPUT_RECORD { uint16_t EventType; DWORD Code; } INPUT_RECORD;\ntypedef struct IThing IThing;\n"
+            "BOOL WriteRecords(const INPUT_RECORD *records, DWORD count);\nINPUT_RECORD *FirstRecord(void);\nIThing *FirstThing(void);\n",
+            "void main() {\n\tINPUT_RECORDView? first = FirstRecord();\n\tif (first != null) {\n\t\tWriteRecords(first, 1);\n\t}\n"
+            "\tIThing? thing = FirstThing();\n}\n",
+            "//! Box rules.\n\n@extends(windows) @reader(c)\nconvention box;\n", "windows", check_only=True)
+        self.assertEqual([], made.diagnostics)
 
     def test_a_handle_has_no_view(self):
         """The header gives a `NodeRef`, which the module has as a handle, so it doesn't look at the struct behind it."""
