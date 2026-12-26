@@ -320,7 +320,8 @@ def emit_module(surf: Surface, conv: Convention, mod: ClassifiedModule, unit: Ra
                     hdrs.append(surf.part("module", rule["role"]))
     blocks.extend(emit_extern(surf, conv, fn, unit) for fn in mod.functions)
     blocks.extend(bmem.emit_foreign_views(surf, mod.used_views))
-    blocks.extend(bmem.emit_handle_class(surf, h, mod.waits.get(h.release)) for h in classes if not h.module)
+    blocks.extend(bmem.emit_handle_class(surf, h, mod.waits.get(h.release), conv.reader != "java") for h in classes
+                  if not h.module)
     blocks.extend(extra_blocks)
     for ename, under, variants in mod.enums:
         vlines = ",\n".join(surf.part("choice_set", "variant").format(name=vn, value=vv) for vn, vv in variants)

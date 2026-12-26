@@ -272,8 +272,8 @@ def check_status_compat(chk: str, fn_kind: str, ret_role: str, raw_res: str, sur
 def pascal_handle(raw_base: str, strip: str) -> str:
     """Derives a clean PascalCase btrc handle name from a foreign C/ObjC/JVM type name."""
     s = raw_base.strip().rstrip("*").strip()
-    if s.startswith("L") and s.endswith(";"):
-        s = s[1:-1].rsplit("/", 1)[-1].replace("$", "_")
+    if s.endswith(";"):
+        s = s.lstrip("[")[1:-1].rsplit("/", 1)[-1].replace("$", "_") + "Array" * s.count("[")
     s = s.rsplit(None, 1)[-1] if " " in s else s
     if strip and s.endswith(strip) and len(s) > len(strip):
         s = s[:-len(strip)]

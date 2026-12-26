@@ -25,6 +25,11 @@ symbols = [
 	"android/content/pm/PackageManager.PERMISSION_GRANTED",
 ]
 
+# Java's objects belong to no thread. What needs the main thread is in their methods.
+[native.bindings.resources]
+Activity = { types = ["Landroid/app/Activity;"], send = true }
+Context = { types = ["Landroid/content/Context;", "Landroid/view/ContextThemeWrapper;"], send = true }
+
 # Android calls these on the main thread.
 [[native.bindings.delegates]]
 name = "AndroidActivityEvents"

@@ -35,6 +35,8 @@ class HandleSpec:
     is_ptr: bool = True
     module: str = ""  # the other binding that has the class
     lent: bool = False  # the view of a struct, which realtime code can have
+    holds: tuple[str, ...] = ()  # what the class of an array has besides: its interface, and its methods
+    element: str = ""  # the class of the elements, if they are objects
     lends: str = ""  # what takes away the owner that an object gets when a closure gives it to C
 
 
