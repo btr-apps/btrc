@@ -12,50 +12,69 @@ import Library.UI.Items.ItemLayout;
 import Library.UI.Services.{FilePicker, PickedFile};
 import Library.UI.View.{UI, View, Window};
 
-/// Long enough for some frames, in which Android lays its views out and the list shows its rows.
-const i64 BETWEEN_STEPS_NANOS = 500000000;
+/// Long enough for some frames, in which Android lays its views out, a slider comes to rest and the list shows its rows.
+const i64 BETWEEN_STEPS_NANOS = 700000000;
+/// How often a step waits that long for a window that has the focus.
+const i64 MOST_WAITS = 60;
 
-/// The number of a step, and the activity that a person sees then.
+/// The activity that a person sees when it's time for the next step.
 struct StepTime {
-	const i64 number;
 	const Activity? activity;
 }
 
-/// Does the steps one after the other on the main thread, and ends the app after the last or with the first error.
+/// Does the steps one after the other on the main thread, and ends the app after the last or with the first error. The time for a step
+/// begins when the one before is done, so a slow phone doesn't do two at once.
 class Steps implements IKeptByProgram {
-	private const MainQueue<StepTime> times;
+	private const Vector<@ui Function<void(Activity)>> steps;
+	private MainQueue<StepTime>? times = null;
+	private i64 next = 0;
+	private i64 waits = 0;
 
 	Steps(Vector<@ui Function<void(Activity)>> steps) {
-		i64 count = steps.length;
-		MainQueue<StepTime> times = MainQueue<StepTime>((time) => {
-			Activity? activity = time.activity;
-			try {
-				if (activity == null) {
+		self.steps = steps;
+		self.times = MainQueue<StepTime>((time) => {
+			@weak(self)?.take(time.activity);
+		});
+		self.wait();
+	}
+
+	private void wait() {
+		MainQueue<StepTime>? times = self.times;
+		if (times == null) {
+			return;
+		}
+		MainSender<StepTime> sender = times.sender;
+		VoidTask waiting = spawn(() => {
+			Clock.sleepNanos(BETWEEN_STEPS_NANOS);
+			sender.send(StepTime(AndroidApp.activity()));
+		});
+		waiting.detach();
+	}
+
+	private void take(Activity? activity) {
+		try {
+			if (activity == null || !Finger(activity).isSeen) {
+				self.waits += 1;
+				if (self.waits == MOST_WAITS) {
 					throw StateError("nobody sees the app");
 				}
-				steps[time.number](activity);
-				if (time.number == count - 1) {
-					Activity_finish(activity);
-				}
-			} catch (IError error) {
-				Console.print(f"> step {time.number + 1}: {error.message()}");
-				if (activity != null) {
-					Activity_finish(activity);
-				}
+				self.wait();
+				return;
 			}
-		});
-		MainSender<StepTime> sender = times.sender;
-		self.times = times;
-		VoidTask sending = spawn(() => {
-			while (AndroidApp.activity() == null) {
-				Clock.sleepNanos(BETWEEN_STEPS_NANOS);
+			self.waits = 0;
+			self.steps[self.next](activity);
+			self.next += 1;
+			if (self.next < self.steps.length) {
+				self.wait();
+			} else {
+				Activity_finish(activity);
 			}
-			for (i64 i = 0; i < count; i += 1) {
-				Clock.sleepNanos(BETWEEN_STEPS_NANOS);
-				sender.send(StepTime(i, AndroidApp.activity()));
+		} catch (IError error) {
+			Console.print(f"> step {self.next + 1}: {error.message()}");
+			if (activity != null) {
+				Activity_finish(activity);
 			}
-		});
-		sending.detach();
+		}
 	}
 }
 
@@ -98,21 +117,21 @@ Window controls(Commands commands, i64 count) {
 		(activity) => {
 			Finger finger = Finger(activity);
 			say(finger, "picker");
-			finger.tap("Name");
+			finger.press("Studio");
 		},
 		(activity) => {
 			Finger finger = Finger(activity);
-			Console.print(f"> keyboard: {finger.hasKeyboard("Name")}");
-			finger.type("Name", 6, " Two");
+			Console.print(f"> keyboard: {finger.hasKeyboard("Studio")} for '{finger.spokenHintOf("Studio")}'");
+			finger.type("Studio", 6, " Two");
 		},
 		(activity) => {
 			Finger finger = Finger(activity);
 			say(finger, "word");
-			finger.pressReturn("Name");
+			finger.pressReturn("Studio");
 		},
 		(activity) => {
 			Finger finger = Finger(activity);
-			say(finger, f"return, keyboard {finger.hasKeyboard("Name")}");
+			say(finger, f"return, keyboard {finger.hasKeyboard("Studio")}");
 			finger.press("Reset Sound");
 		},
 		(activity) => {

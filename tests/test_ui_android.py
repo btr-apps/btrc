@@ -45,7 +45,7 @@ class OnAndroid:
             "another activity": "1 80% false Studio Two, 5 steps, knob 80%",
             "undo of both": "1 30% true Studio, 3 steps, knob 30%",
         }, self.done.output)
-        self.assertEqual(self.said.get("keyboard"), "true", self.done.output)
+        self.assertEqual(self.said.get("keyboard"), "true for 'Name'", self.done.output)
 
     def test_a_long_list_has_only_the_rows_in_the_window(self):
         rows = r"Row (\d+) to Row (\d+), only those in the window, the last is (\d+) of (\d+)"

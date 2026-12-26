@@ -41,6 +41,9 @@ struct Finger {
 		self.window = there(Window_getDecorView(there(Activity_getWindow(activity), "window")), "view of the window");
 	}
 
+	/// Whether a person sees the window, and what they type goes there.
+	bool isSeen { get => View_hasWindowFocus(self.window) && View_isLaidOut(self.window); }
+
 	/// All views with `words` in what they show, or in the name that TalkBack says.
 	private Vector<SeenView> views(string words, i32 by) {
 		ArrayList list = ArrayList_new();
@@ -122,9 +125,9 @@ struct Finger {
 		AbsSpinner_setSelection(self.reach(picker), index);
 	}
 
-	/// Types a word behind the `length` letters of a field, as a keyboard's app does: until the word is finished, each letter replaces all of it.
-	void type(string field, i32 length, string word) {
-		InputConnection keyboard = there(View_onCreateInputConnection(self.reach(field), EditorInfo_new()), "connection for the keyboard");
+	/// Types a word behind the `length` letters of the field that shows `words`, as a keyboard's app does: until the word is finished, each letter replaces all of it.
+	void type(string words, i32 length, string word) {
+		InputConnection keyboard = there(View_onCreateInputConnection(self.reach(words, BY_TEXT), EditorInfo_new()), "connection for the keyboard");
 		InputConnection_setSelection(keyboard, length, length);
 		string typed = "";
 		for letter in word.split("") {
@@ -134,12 +137,17 @@ struct Finger {
 		InputConnection_finishComposingText(keyboard);
 	}
 
-	void pressReturn(string field) {
-		InputConnection_performEditorAction(there(View_onCreateInputConnection(self.reach(field), EditorInfo_new()), "connection for the keyboard"), DONE);
+	void pressReturn(string words) {
+		InputConnection_performEditorAction(there(View_onCreateInputConnection(self.reach(words, BY_TEXT), EditorInfo_new()), "connection for the keyboard"), DONE);
 	}
 
-	bool hasKeyboard(string field) {
-		return View_isFocused(self.reach(field));
+	bool hasKeyboard(string words) {
+		return View_isFocused(self.reach(words, BY_TEXT));
+	}
+
+	/// What TalkBack says is meant to be in the field that shows `words`.
+	string spokenHintOf(string words) {
+		return textOf(AccessibilityNodeInfo_getHintText(there(View_createAccessibilityNodeInfo(self.reach(words, BY_TEXT)), "description")));
 	}
 
 	/// The view around `view` that Android scrolls.
