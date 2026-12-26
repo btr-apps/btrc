@@ -171,10 +171,11 @@ class Emulator(Device):
 
     def booting(self, process: Path) -> bool:
         """Whether the emulator with the number in the file `process` is there, though Android may not answer yet."""
-        if not process.exists():
+        try:
+            words = Path(f"/proc/{process.read_text()}/cmdline").read_bytes().split(b"\0")
+        except OSError:
             return False
-        said = subprocess.run(["ps", "-ww", "-o", "args=", "-p", process.read_text()], capture_output=True, text=True).stdout
-        return f"-avd {self.name} -port {self.port} " in said
+        return all(word.encode() in words for word in ("-avd", self.name, str(self.port)))
 
     def start(self) -> None:
         phone = self.home / "avd" / f"{self.name}.avd"
