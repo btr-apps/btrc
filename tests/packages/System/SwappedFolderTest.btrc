@@ -1,17 +1,19 @@
 //! A folder that another program swaps for a link while it's deleted. Only POSIX has the call that swaps two names.
 
 import Library.Core.Concurrency.{Atomic, Task};
-import Library.System.{Directory, File};
+import Library.System.{Directory, SystemVersion};
 import Library.Testing.{Expect, Test};
-import SystemTests.RawExchange;
 import SystemTests.Room;
+import SystemTests.SwapNames;
 
-/// Linux says RENAME_EXCHANGE and Apple RENAME_SWAP: it's the same number.
-const u32 SWAPS = 2;
+/// Android 11, the first one that lets apps swap two names. An older one ends the app for it.
+const i64 SWAPPING_API_LEVEL = 30;
 
 @test(timeoutMs = 120000) void removeAllDoesNotFollowAFolderThatIsSwappedForALink() {
 	Test.needs(TestNeed.POSIX);
-	Test.needs(TestNeed.ChildProcesses);
+	if ((SystemVersion.androidLevel() || SWAPPING_API_LEVEL) < SWAPPING_API_LEVEL) {
+		Test.needs(TestNeed.Linux);
+	}
 	Room room = Room();
 	Vector<string> names = [];
 	for (i64 i = 0; i < 200; i += 1) {
@@ -27,10 +29,9 @@ const u32 SWAPS = 2;
 			room.write(f"d/sub/{name}");
 		}
 		Atomic<bool> isDone = Atomic<bool>(false);
-		// Neither name is ever missing for others. The call does nothing if one of them is.
 		VoidTask swapping = spawn(() => {
 			while (!isDone.get()) {
-				exchangeNames(i32(AT_FDCWD()), folder, i32(AT_FDCWD()), link, SWAPS);
+				swapNames(folder, link);
 			}
 		});
 		try {
@@ -42,6 +43,11 @@ const u32 SWAPS = 2;
 			swapping.join();
 		}
 		Expect.equalItems(room.names("outside"), names);
-		shell("for each in d link; do if [ -L $each ]; then rm $each; else rm -rf $each; fi; done");
+		for left in ["d", "link"] {
+			if (room.has(left)) {
+				Directory.removeAll(room.at(left));
+			}
+		}
+		Expect.equalItems(room.names("outside"), names);
 	}
 }

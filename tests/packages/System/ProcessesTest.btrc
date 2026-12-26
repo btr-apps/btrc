@@ -164,11 +164,12 @@ RunningTool checkLateRuns(string kind, string script, Vector<string> limit = [],
 	Expect.isFalse(isRunning(numberIn("number")));
 }
 
-/// Linux then reaps the child itself, so nobody can say how it ended. macOS still tells.
+/// The system then reaps the child itself, so nobody can say how it ended. macOS still tells a program that ignored them from its start.
 @test void aProgramThatIgnoresItsChildrenGetsNoWrongCode() {
 	Test.needs(TestNeed.POSIX);
 	Test.needs(TestNeed.ChildProcesses);
-	string told = runTool(["--ignores-children", "shell", "exit 3"]).stdout;
+	Expect.equal(runTool(["--ignores-children", "shell", "exit 3"]).stdout, "error Other 10\n");
+	string told = runTool(["shell", "exit 3"], through = ["/bin/sh", "-c", "trap '' CHLD; exec \"$@\"", "sh"]).stdout;
 	Expect.equal(told, PlatformInfo.current().target == TargetOS.MacOS ? "3 0 \n" : "error Other 10\n");
 }
 

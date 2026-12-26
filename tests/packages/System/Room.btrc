@@ -2,6 +2,7 @@
 
 import Library.System.{Directory, Env, File, Path, Process, TargetOS};
 import Library.Testing.{Expect, Test, TestRunner};
+import SystemTests.Seen;
 
 /// What a script of the shell prints. `args` are its `$1`, `$2` and so on.
 string shell(string script, Vector<string> args = []) {
@@ -44,7 +45,7 @@ bool isRoot() {
 
 /// A folder of a test's own. The program is in it while the test runs, so a relative path starts there.
 ///
-/// What a test looks at there comes from `cat` and `ls`, not from the library that the test is about.
+/// What a test looks at there comes from the system itself, not from the library that the test is about.
 class Room {
 	private const TestDir folder = TestDir.create("btrc_room_");
 	private const string before = Directory.current();
@@ -84,29 +85,29 @@ class Room {
 		File.symlink(target, self.at(name));
 	}
 
-	/// What `cat` reads from a file.
+	/// What is in a file.
 	string read(string name) {
-		return shell("cat \"$1\"", [self.at(name)]);
+		return contentOf(self.at(name));
 	}
 
 	/// The kind and the mode of an entry, such as `-rw-r--r--`. A link is one with an `l` in front, and nothing is an empty text.
 	string mode(string name) {
-		return shell("ls -ld \"$1\" 2>/dev/null || :", [self.at(name)]).split(" ")[0].trim().slice(0, 10);
+		Entry? entry = entryAt(self.at(name));
+		return entry == null ? "" : entry.mode;
 	}
 
 	bool isLink(string name) {
-		return shell("[ -L \"$1\" ] && echo yes || :", [self.at(name)]) == "yes\n";
+		return self.mode(name).startsWith("l");
 	}
 
 	/// Whether there is an entry of this name, a link that leads nowhere too.
 	bool has(string name) {
-		return shell("[ -e \"$1\" ] || [ -L \"$1\" ] && echo yes || :", [self.at(name)]) == "yes\n";
+		return entryAt(self.at(name)) != null;
 	}
 
 	/// The names in a folder of it, sorted.
 	Vector<string> names(string name = ".") {
-		string text = shell("LC_ALL=C ls -A \"$1\"", [self.at(name)]);
-		return text.isEmpty ? [] : text.trimEnd().split("\n");
+		return namesIn(self.at(name));
 	}
 }
 

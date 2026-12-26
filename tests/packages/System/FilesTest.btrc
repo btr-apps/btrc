@@ -1,9 +1,10 @@
-//! What the library writes, moves, deletes and reads, seen by other programs.
+//! What the library writes, moves, deletes and reads, seen by the system.
 
 import Library.Core.Concurrency.{Atomic, Task};
-import Library.System.{Directory, Env, File, Path, TargetOS};
+import Library.System.{Directory, Env, File, Path, ProcessMetrics, TargetOS};
 import Library.Testing.{Expect, Test};
 import SystemTests.Room;
+import SystemTests.Seen;
 
 // Paths
 
@@ -122,18 +123,17 @@ string partsOf(string path) {
 
 @test void copyOntoItselfKeepsTheFile() {
 	Test.needs(TestNeed.POSIX);
-	Test.needs(TestNeed.ChildProcesses);
 	Test.needs(TestNeed.HardLinks);
 	Room room = Room();
 	string path = room.write("a", "hello");
 	room.link("a", "link");
-	shell("ln \"$1\" \"$2\"", [path, room.at("hard")]);
+	nameToo(path, room.at("hard"));
 	for to in ["a", "link", "hard", "./a"] {
 		Expect.equal(File.copy(path, room.at(to)), 5, to);
 		Expect.equal(room.read("a"), "hello", to);
 	}
 	Expect.isTrue(room.isLink("link"));
-	Expect.equal(shell("[ a -ef hard ] && echo same"), "same\n");
+	Expect.equal(identityOf("a"), identityOf("hard"));
 }
 
 @test void copyKeepsTheMode() {
@@ -201,10 +201,9 @@ string partsOf(string path) {
 
 @test void copyToADeviceLeavesTheDevice() {
 	Test.needs(TestNeed.POSIX);
-	Test.needs(TestNeed.ChildProcesses);
 	Room room = Room();
 	Expect.equal(File.copy(room.write("a", "text"), "/dev/null"), 4);
-	Expect.equal(shell("[ -c /dev/null ] && echo device"), "device\n");
+	Expect.equal(Expect.notNull(entryAt("/dev/null")).mode.slice(0, 1), "c");
 }
 
 // atomicWrite
@@ -219,17 +218,22 @@ string partsOf(string path) {
 	}
 }
 
-/// The shell makes its files with `0o666` less the umask too.
+/// A new file gets `0o666` less the umask. One that is there, and one whose mode is given, don't care about it.
 @test void atomicWriteUsesTheUmaskForANewFileAndAGivenModeAsItIs() {
 	Test.needs(TestNeed.POSIX);
-	Test.needs(TestNeed.ChildProcesses);
 	Room room = Room();
 	string plain = room.write("plain", mode = 0o666);
 	string secret = room.write("secret", mode = 0o644);
-	File.atomicWriteText(room.at("new"), "text");
-	shell(": > other");
-	Expect.equal(room.mode("new"), room.mode("other"));
+	for mask, shown in {u32(0o022): "-rw-r--r--", u32(0o027): "-rw-r-----", u32(0): "-rw-rw-rw-"} {
+		setMask(mask);
+		File.atomicWriteText(room.at(f"new{mask}"), "text");
+		Expect.equal(room.mode(f"new{mask}"), shown);
+	}
+	setMask(0o077);
 	File.atomicWriteText(secret, "text", 0o600);
+	File.atomicWriteText(room.at("shared"), "text", 0o644);
+	File.atomicWriteText(plain, "text");
+	Expect.equal(room.mode("shared"), "-rw-r--r--");
 	Expect.equal(room.mode("secret"), "-rw-------");
 	Expect.equal(room.mode("plain"), "-rw-rw-rw-");
 }
@@ -289,20 +293,19 @@ string partsOf(string path) {
 
 @test void theTemporaryFolderIsReadAsTheSystemReadsIt() {
 	Test.needs(TestNeed.POSIX);
-	Test.needs(TestNeed.ChildProcesses);
-	Expect.equal(runTool(["tempDir"], environment = {"TMPDIR": "link/..//"}).stdout, "link/..\n");
+	Env.set("TMPDIR", "link/..//");
+	Expect.equal(Directory.tempDir(), "link/..");
 }
 
 // Reading
 
 @test void readFilesOfEverySize() {
 	Test.needs(TestNeed.POSIX);
-	Test.needs(TestNeed.ChildProcesses);
 	Room room = Room();
 	for length in [i64(0), 1, 16383, 16384, 16385, 100000] {
 		string sized = "0123456789abcdef-".repeat(length / 17 + 1).slice(0, length);
 		File.writeText(room.at("sized"), sized);
-		Expect.equal(shell("wc -c < sized").trim(), f"{length}");
+		Expect.equal(Expect.notNull(entryAt("sized")).size, length);
 		MemoryRange<u8> read = File.readBytes(room.at("sized"));
 		Expect.equal(read.length, length);
 		Expect.isTrue(string.fromBytes(read) == room.read("sized"), f"{length} bytes");
@@ -311,13 +314,12 @@ string partsOf(string path) {
 
 @test(timeoutMs = 60000) void readingTakesTheMemoryOfTheFileOnce() {
 	Test.needs(TestNeed.POSIX);
-	Test.needs(TestNeed.ChildProcesses);
 	Room room = Room();
 	i64 size = 67108864;
-	shell("head -c \"$1\" /dev/zero > large", [f"{size}"]);
-	Vector<string> told = runTool(["readPeak", room.at("large")]).stdout.trim().split(" ");
-	Expect.equal(told[0], f"{size}");
-	i64 peak = Expect.notNull(told[1].parseI64());
+	makeZeros(room.at("large"), size);
+	i64 before = ProcessMetrics.sample().rssBytes;
+	Expect.equal(File.readBytes(room.at("large")).length, size);
+	i64 peak = ProcessMetrics.sample().peakRSSBytes - before;
 	Expect.greaterThan(peak, size / 2);
 	Expect.lessThan(peak, size * 5 / 4);
 }
@@ -325,7 +327,6 @@ string partsOf(string path) {
 /// Linux says that these files have 0 bytes.
 @test void readWhatTellsNoSize() {
 	Test.needs(TestNeed.POSIX);
-	Test.needs(TestNeed.ChildProcesses);
 	Room room = Room();
 	Expect.equal(File.readBytes("/dev/null").length, 0);
 	Map<string, i64> files = {"/proc/version": 10, "/proc/kallsyms": 100000};
@@ -333,12 +334,13 @@ string partsOf(string path) {
 		if (PlatformInfo.current().target == TargetOS.Linux) {
 			string read = string.fromBytes(File.readBytes(path));
 			Expect.greaterThan(read.length, least);
-			Expect.isTrue(read == shell("cat \"$1\"", [path]), path);
+			Expect.isTrue(read == contentOf(path), path);
 		}
 	}
-	shell("mkfifo pipe");
-	Task<string> writer = spawn(() => shell("head -c 200000 /dev/zero > pipe"));
-	Expect.equal(File.readBytes(room.at("pipe")).length, 200000);
+	makePipe(room.at("pipe"));
+	string sent = "0123456789".repeat(20000);
+	VoidTask writer = spawn(() => writeInto(room.at("pipe"), sent));
+	Expect.isTrue(string.fromBytes(File.readBytes(room.at("pipe"))) == sent);
 	writer.join();
 }
 
@@ -399,7 +401,7 @@ string partsOf(string path) {
 @test(timeoutMs = 60000) void moreThanTwoGigabytesAtOnce() {
 	Test.needs(TestNeed.MacOS);
 	Room room = Room();
-	shell("truncate -s 2147483653 large 2>/dev/null || dd if=/dev/zero of=large bs=1 count=0 seek=2147483653 2>/dev/null");
+	makeZeros(room.at("large"), 2147483653);
 	MemoryRange<u8> large = File.readBytes(room.at("large"));
 	Expect.equal(large.length, 2147483653);
 	File.writeBytes("/dev/null", large);
@@ -445,7 +447,7 @@ Room roomWithTree() {
 		room.write(name);
 	}
 	room.link("a", "top/link");
-	shell("mkfifo top/pipe");
+	makePipe(room.at("top/pipe"));
 	return room;
 }
 
@@ -483,11 +485,12 @@ Room roomWithTree() {
 
 @test void theRealPath() {
 	Test.needs(TestNeed.POSIX);
-	Test.needs(TestNeed.ChildProcesses);
 	Room room = Room();
 	room.write("a/b/file");
 	room.link("a/b", "link");
-	string folder = shell("cd a/b && pwd -P").trim();
+	Directory.setCurrent("a/b");
+	string folder = currentPath();
+	Directory.setCurrent(room.root);
 	Expect.equal(File.realPath("link/../b/./file"), f"{folder}/file");
 	Expect.equal(File.realPath("link"), folder);
 	for missing in ["a/none", "", "none/.."] {
@@ -515,26 +518,24 @@ Room roomWithTree() {
 
 @test void aTimeBefore1970() {
 	Test.needs(TestNeed.POSIX);
-	Test.needs(TestNeed.ChildProcesses);
 	Room room = Room();
 	room.write("old");
-	shell("touch -m -d 1969-12-31T23:59:58.5Z old");
+	setTime(room.at("old"), -2, 500000000);
 	FileInfo info = File.info(room.at("old"));
 	Expect.equal(info.modifiedSec, -2);
 	Expect.equal(info.modifiedNsec, u32(500000000));
 }
 
-/// The number of the volume and that of the file, as the system's own program says them.
+/// The number of the volume and that of the file, as the system says them.
 string identityOf(string path) {
-	return shell("stat -c '%d %i' \"$1\" 2>/dev/null || stat -f '%d %i' \"$1\"", [path]).trim();
+	return Expect.notNull(entryAt(path)).identity;
 }
 
 @test void infoHasNanosecondsAndTheIdentity() {
 	Test.needs(TestNeed.POSIX);
-	Test.needs(TestNeed.ChildProcesses);
 	Room room = Room();
 	string path = room.write("a", "hello");
-	shell("touch -m -d 2023-11-14T22:13:20.123456789Z a");
+	setTime(path, 1700000000, 123456789);
 	FileInfo info = File.info(path);
 	Expect.equal(info.size, 5);
 	Expect.equal(info.modifiedSec, 1700000000);
@@ -545,12 +546,11 @@ string identityOf(string path) {
 
 @test void namesOfOneFileHaveOneIdentity() {
 	Test.needs(TestNeed.POSIX);
-	Test.needs(TestNeed.ChildProcesses);
 	Test.needs(TestNeed.HardLinks);
 	Room room = Room();
 	string path = room.write("a");
 	string other = room.write("b");
-	shell("ln a hard");
+	nameToo(path, room.at("hard"));
 	room.link("hard", "link");
 	File open = File.openRead(path);
 	try {
@@ -561,18 +561,12 @@ string identityOf(string path) {
 	}
 }
 
-/// The free bytes that `df` tells. Others write to the disk meanwhile.
-i64 freeBytesNow() {
-	string line = shell("df -kP . | tail -1");
-	return Expect.notNull(line.split(" ").filter((word) => !word.isEmpty)[3].parseI64()) * 1024;
-}
-
 @test void freeBytes() {
 	Test.needs(TestNeed.POSIX);
 	Room room = Room();
-	i64 before = freeBytesNow();
+	i64 before = freeBytesOf(room.root); // others write to the disk meanwhile
 	i64 told = Directory.freeBytes(room.root);
-	i64 after = freeBytesNow();
+	i64 after = freeBytesOf(room.root);
 	i64 slack = 1073741824;
 	Expect.greaterOrEqual(told, Math.min(before, after) - slack);
 	Expect.lessOrEqual(told, Math.max(before, after) + slack);

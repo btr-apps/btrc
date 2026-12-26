@@ -11,10 +11,14 @@ modules = [
 	{ module = "SystemTests.LinuxTool", os = ["linux", "android"], file = "LinuxTool.btrc" },
 	{ module = "SystemTests.LinuxTool", os = ["macos", "ios", "ipados", "windows", "web"], file = "LinuxToolElsewhere.btrc" },
 	{ module = "SystemTests.ClockTest", os = ["macos", "ios", "ipados", "linux", "android"], file = "ClockTest.btrc" },
+	{ module = "SystemTests.Seen", os = ["macos", "ios", "ipados", "linux", "android"], file = "Seen.btrc" },
+	{ module = "SystemTests.Seen", os = ["windows", "web"], file = "SeenElsewhere.btrc" },
 	{ module = "SystemTests.HandedOver", os = ["macos", "ios", "ipados", "linux", "android"], file = "HandedOver.btrc" },
 	{ module = "SystemTests.NamesForCTest", os = ["macos", "ios", "ipados", "linux", "android"], file = "NamesForCTest.btrc" },
 	{ module = "SystemTests.SleepTool", os = ["macos", "ios", "ipados", "android"], file = "SleepTool.btrc" },
 	{ module = "SystemTests.SleepTool", os = ["linux"], file = "SleepToolLinux.btrc" },
+	{ module = "SystemTests.SwapNames", os = ["linux", "android"], file = "SwapNamesLinux.btrc" },
+	{ module = "SystemTests.SwapNames", os = ["macos", "ios", "ipados"], file = "SwapNamesApple.btrc" },
 	{ module = "SystemTests.SwappedFolderTest", os = ["macos", "ios", "ipados", "linux", "android"], file = "SwappedFolderTest.btrc" },
 	{ module = "SystemTests.TerminalTest", os = ["macos", "ios", "ipados", "linux", "android"], file = "TerminalTest.btrc" },
 	{ module = "SystemTests.UsbFoldersTest", os = ["linux"], file = "UsbFoldersTest.btrc" },
@@ -124,11 +128,12 @@ addressOf = { of = "memmove", result = "view:ForeignReadView", parameters = { ar
 module = "SystemTests.RawExchange"
 os = ["linux", "android"]
 conventions = "posix"
-sdk-header = ["stdio.h", "fcntl.h"]
-symbols = ["exchangeNames", "AT_FDCWD"]
+sdk-header = ["unistd.h", "sys/syscall.h", "fcntl.h"]
+symbols = ["exchangeNames", "SYS_renameat2", "AT_FDCWD"]
 
+# Android has a function for it since version 11, and programs are built for version 10.
 [native.bindings.overrides]
-exchangeNames = { of = "renameat2", status = "none" }
+exchangeNames = { of = "syscall", status = "none", variadic = ["int", "const char *", "int", "const char *", "unsigned int"] }
 
 [[native.bindings]]
 module = "SystemTests.RawExchange"
@@ -139,3 +144,24 @@ symbols = ["exchangeNames", "AT_FDCWD"]
 
 [native.bindings.overrides]
 exchangeNames = { of = "renameatx_np", status = "none" }
+
+# What the tests of files ask the system themselves, because the library's own answer is what they check.
+[[native.bindings]]
+module = "SystemTests.RawFiles"
+os = ["macos", "ios", "ipados", "linux", "android"]
+conventions = "posix"
+sdk-header = ["dirent.h", "fcntl.h", "sys/stat.h", "sys/statvfs.h", "unistd.h"]
+symbols = [
+	"open", "read", "write", "close", "ftruncate", "O_RDONLY", "O_WRONLY", "O_CREAT", "opendir", "readdir", "lstat", "S_IFMT", "S_IFREG", "S_IFDIR", "S_IFLNK",
+	"S_IFIFO", "S_IFCHR", "access", "X_OK", "link", "symlink", "mkfifo", "umask", "utimensat", "AT_FDCWD", "getuid", "geteuid", "getcwd", "volumeAt",
+]
+
+[native.bindings.overrides]
+open.variadic = ["mode_t"]
+close.status = "none"
+opendir.status = "nullErrno"
+readdir.status = "endErrno"
+lstat.parameters = { arg1 = "out" }
+umask.status = "none"
+getcwd = { result = "text", status = "nullErrno" }
+volumeAt = { of = "statvfs", parameters = { arg1 = "out" } }

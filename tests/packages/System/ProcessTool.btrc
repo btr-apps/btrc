@@ -200,10 +200,6 @@ void doAs(string command, string a, string b) {
 			Console.print(f"{Process.findExecutable(a) || "none"} {Process.runStatus(a, ["-c", "exit 3"], cwd = b)}");
 		case "peak":
 			Console.print(ProcessMetrics.sample().peakRSSBytes / 1048576);
-		case "readPeak":
-			i64 before = ProcessMetrics.sample().rssBytes;
-			i64 length = File.readBytes(a).length;
-			Console.print(f"{length} {ProcessMetrics.sample().peakRSSBytes - before}");
 		case "memory":
 			i64 mapped = readMapped(a);
 			ProcessSnapshot now = ProcessMetrics.sample();
@@ -223,8 +219,6 @@ void doAs(string command, string a, string b) {
 			Console.print(Clock.monotonicNanos());
 		case "leader":
 			leaveOneThread();
-		case "tempDir":
-			Console.print(Directory.tempDir());
 		case "mixed":
 			if (a == "thread") {
 				ConsoleOutput.useThread();
