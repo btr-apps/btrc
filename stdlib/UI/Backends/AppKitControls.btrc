@@ -12,6 +12,7 @@ import Library.UI.Inspection;
 import Library.UI.MaterialCatalog;
 import Library.UI.RawAppKit;
 import Library.UI.ThemeCatalog;
+import Library.UI.Tree.TextParts;
 import Library.UI.Tree.ViewTree;
 import Library.UI.View.View;
 
@@ -411,6 +412,13 @@ void syncControlVisualProps(ViewTree tree, Handle<View> handle, ControlKind kind
 		if (font != null) {
 			NSControl_setFont(v, font);
 		}
+	}
+	TextAlign? align = (dirtyMask & PROP_BIT_TEXT_ALIGN) != 0 ? textAlignOf(tree, handle) : null;
+	if (align != null && (kind == ControlKind.Label || kind == ControlKind.TextField || kind == ControlKind.SearchField)) {
+		NSControl_setAlignment(v, appKitAlignment(v, align));
+	}
+	if ((dirtyMask & PROP_BIT_HEADING) != 0 && kind == ControlKind.Label) {
+		NSAccessibility_setAccessibilityRole(v, isHeading(tree, handle) ? makeAppKitString("AXHeading") : NSAccessibilityStaticTextRole());
 	}
 	if ((dirtyMask & PROP_BIT_DESTRUCTIVE) != 0 && kind == ControlKind.Button) {
 		NSButton_setHasDestructiveAction(v, tree.isDestructive(handle));

@@ -90,7 +90,7 @@ View sectionOf(string title, Vector<View> views) {
 	if (title.isEmpty) {
 		return section;
 	}
-	View heading = follows(UI.label(title), (live, node, look) => {
+	View heading = follows(UI.label(title).heading(), (live, node, look) => {
 		live.tree.setFont(node, TextFont.of(look.headingFont));
 		live.tree.setForeground(node, live.look.colorOf(look.headingInk), live.look.systemInk(look.headingInk));
 	});

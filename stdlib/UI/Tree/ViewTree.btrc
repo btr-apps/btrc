@@ -110,7 +110,7 @@ public class ViewTree {
 		return self.storage.slotHandles[slot];
 	}
 
-	private i64 requireSlot(Handle<View> handle) {
+	i64 requireSlot(Handle<View> handle) {
 		i64 slot = self.slotAt(handle);
 		if (slot < 0) {
 			throw InvalidArgumentError("stale or invalid ViewTree node handle");

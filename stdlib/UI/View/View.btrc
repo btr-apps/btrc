@@ -9,7 +9,7 @@ import Library.UI.ControlCatalog;
 import Library.UI.IconCatalog;
 import Library.UI.Motion.Spring;
 import Library.UI.ThemeCatalog;
-import Library.UI.Tree.{ControlHost, LookParts};
+import Library.UI.Tree.{ControlHost, LookParts, TextParts};
 import Library.UI.Layout.LayoutAlign;
 
 /// What a view does to its node when it is mounted: it sets a property, or binds one to a function.
@@ -234,6 +234,30 @@ public class View {
 	public View textSize(f64 points, FontWeight weight = FontWeight.Regular) {
 		return self.with((host, node) => {
 			host.tree.setFont(node, TextFont(points, weight));
+		});
+	}
+
+	/// Where the lines of a label or a field lie. Without this they begin at the start, and in a form a field's text ends where the row ends,
+	/// if the system does that.
+	public View textAlign(TextAlign align) {
+		return self.with((host, node) => {
+			setTextAlign(host.tree, node, align);
+		});
+	}
+
+	/// Makes all digits of the view's text equally wide, so that a number that changes keeps its place, as a time or a level does. It goes
+	/// with every font: `UI.label(volume.text).textAlign(TextAlign.End).equalDigits()`.
+	public View equalDigits() {
+		return self.with((host, node) => {
+			setEqualDigits(host.tree, node);
+		});
+	}
+
+	/// Says that a label is the heading of what follows it, so that a person with a screen reader can go from one heading to the next. It
+	/// looks the same. The titles of a form's sections are headings already.
+	public View heading() {
+		return self.with((host, node) => {
+			setHeading(host.tree, node);
 		});
 	}
 
