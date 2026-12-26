@@ -114,7 +114,7 @@ void main() {
             done = subprocess.run([built.executable], capture_output=True, text=True, timeout=60)
         self.assertEqual((done.returncode, done.stderr), (0, ""), done.stdout)
         self.assertEqual(done.stdout.splitlines(), [whole.hex(), "true 7 PropertiesChanged sa{sv}as 0.5", "5 true -2 3 hi",
-                                                    "yayvayay [00ff0a, 00ff0a, 07, ] 3 255 true",
+                                                    '(yayvayay) ["00ff0a", "00ff0a", "07", ""] 3 255 true',
                                                     "a message of D-Bus ends too early"])
 
 
