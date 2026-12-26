@@ -224,10 +224,10 @@ void main() {
 	Console.print(ApplicationDirectories.dataDir("btrvpn", TargetOS.Windows, winEnv));
 	Console.print(ApplicationDirectories.stateDir("btrvpn", TargetOS.Windows, winEnv));
 
-	// Live host call uses process HOME
+	// The live call uses the process's own environment
 	string liveCfg = ApplicationDirectories.configDir("btrvpn");
-	string liveHome = Env.getOr("HOME", "");
-	Console.print(!liveHome.isEmpty && liveCfg.startsWith(liveHome) && liveCfg.endsWith("/btrvpn"));
+	string liveHome = Env.getOr(PlatformInfo.current().target == TargetOS.Windows ? "APPDATA" : "HOME", "");
+	Console.print(!liveHome.isEmpty && liveCfg.startsWith(liveHome) && Path.fileName(liveCfg) == "btrvpn");
 
 	// Invalid / traversal appName rejection
 	Vector<string> badNames = ["", ".", "..", "a/b", "a\\\\b", "../escape", "foo..bar", "bad:name"];

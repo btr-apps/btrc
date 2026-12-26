@@ -459,7 +459,16 @@ def at(file: Path, new: Program, line: int) -> bool:
     return start >= 0 and text.count("\n", 0, start) < line <= text.count("\n", 0, start + len(new.function)) + 1
 
 
+def nameless() -> list[str]:
+    """The tests that notes.toml names and tests/ hasn't got. What the notes said of one that has another name now would be lost."""
+    texts = {file: path.read_text() if (path := ROOT / "tests" / f"{file}.py").exists() else ""
+             for file in {test.split(".")[0] for table in NOTES.values() for test in table}}
+    return sorted({test for table in NOTES.values() for test in table if f"def {test.split('.')[2]}(" not in texts[test.split(".")[0]]})
+
+
 def main(package: str, files: list[str]) -> None:
+    if lost := nameless():
+        raise SystemExit(f"notes.toml names tests that tests/ no longer has: {', '.join(lost)}")
     known = tomllib.loads(MOVED.read_text()) if MOVED.exists() else {}
     all_moved, all_left = known.get("moved", {}), known.get("left", {})
     losses.watch()
