@@ -120,7 +120,7 @@ class LiveWindow(unittest.TestCase):
         (package / "btrc.toml").write_text(manifest("Live", "Library.Core", "Library.UI"))
         for name, text in (("Model", MODEL), ("Screen", SCREEN), ("Main", MAIN)):
             (package / f"{name}.btrc").write_text(text)
-        stays = "focus name, name Wal, loud true, text at 120.0, songs at 400.0 from Song 20"
+        stays = "focus name, name Wal, loud true, text at 120, songs at 400 from Song 20"
         run, printed, done = LiveRun(self, package, ROOT / "spec"), [f"first, {stays}"], ["start"]
         run.until(lambda: run.events())
         # Another text, a view more before the others, one less, and then the end.
