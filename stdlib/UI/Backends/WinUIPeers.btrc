@@ -12,6 +12,9 @@ import Library.UI.WinUI.Classes;
 
 /// How long the content of a scroll view of WinUI is at most. XAML has places as numbers with 24 bits.
 const f64 LONGEST_CONTENT = 500000.0;
+/// The outer line of the mark around a view with the keys, as WinUI draws it around its controls.
+const f64 RING_WIDTH = 2.0;
+const f64 RING_RADIUS = 4.0;
 
 /// The scroll view of a node, and what it shows.
 class WinUIScroll {
@@ -40,6 +43,23 @@ struct WinUIRing {
 		self.outer = outer;
 		self.inner = inner;
 	}
+
+	/// Lays it around a view with this place in the window.
+	void fit(Rect place) {
+		resizeTo(self.outer, place);
+		resizeTo(self.inner, Rect(0.0, 0.0, Math.max(0.0, place.width - 2.0 * RING_WIDTH), Math.max(0.0, place.height - 2.0 * RING_WIDTH)));
+	}
+
+	/// Draws both lines in these colors, or not at all for 0.
+	void draw(WinUIViews views, u32 outer, u32 inner) {
+		views.dress(self.outer, 0, outer, RING_WIDTH, RING_RADIUS);
+		views.dress(self.inner, 0, inner, 1.0, RING_RADIUS - 1.0);
+	}
+}
+
+void resizeTo(FrameworkElement view, Rect frame) {
+	view.width = frame.width;
+	view.height = frame.height;
 }
 
 class WinUIPeer {

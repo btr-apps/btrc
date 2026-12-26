@@ -1,0 +1,113 @@
+//! WinUIReading: what a screen reader hears of the views that aren't controls, which are the lists and their items.
+
+import Library.Core.Collections.{Handle, HandleMap};
+import Library.UI.Backends.{WinUIBackend, WinUIPeers, WinUIViews};
+import Library.UI.ControlCatalog;
+import Library.UI.Items.ShownItem;
+import Library.UI.Tree.{Session, ViewTree};
+import Library.UI.View.View;
+import Library.UI.WinUI.Classes;
+
+/// `number` as WinUI takes it. Above two billion it says two billion.
+i32 spokenNumber(i64 number) {
+	return i32(Math.min(number, 0x7FFFFFFF));
+}
+
+class WinUIReading {
+	private const HandleMap<View, WinUIPeer> peers;
+	private const WinUIViews views;
+
+	WinUIReading(HandleMap<View, WinUIPeer> peers, WinUIViews views) {
+		self.peers = peers;
+		self.views = views;
+	}
+
+	/// Has a screen reader find `node` and what is in it, or not, since it goes.
+	void setRead(ViewTree tree, Handle<View> node, bool isRead) {
+		WinUIPeer? peer = self.peers[node];
+		if (peer != null) {
+			self.views.setRead(peer.core, isRead);
+			if (peer.view !== peer.core) {
+				self.views.setRead(peer.view, isRead);
+			}
+		}
+		Handle<View> child = tree.firstChildOf(node);
+		while (tree.isValid(child)) {
+			self.setRead(tree, child, isRead);
+			child = tree.nextSiblingOf(child);
+		}
+	}
+
+	/// Tells a screen reader which item of a list `node` shows now, or that it is a list.
+	void tell(WinUIBackend backend, Handle<View> node, WinUIPeer peer) {
+		UISession? session = backend.live;
+		peer.isAsked = true;
+		if (session != null && !peer.isList && isListOf(session.host, node)) {
+			peer.isList = true;
+			self.views.setList(peer.core, false);
+		}
+		ShownItem? item = session == null ? null : shownItemOf(session.host, node);
+		if (item == null && peer.item == null) {
+			return;
+		}
+		ItemContainer spoken = peer.asItem(self.views, backend.aroundOf(peer));
+		backend.placeAgain(node, peer);
+		i64? level = item.level;
+		self.views.setItem(spoken, spokenNumber((item.index || -1) + 1), spokenNumber(item.count || 0), level == null ? 0 : spokenNumber(level + 1));
+		spoken.isSelected = item.isSelected == true;
+		self.name(backend.tree, node, peer);
+		WinUIPeer? list = self.peers[peer.parent];
+		while (list != null && list.scroll == null) {
+			list = self.peers[list.parent];
+		}
+		if (list != null && item != null && (!list.isList || level != null && !list.isTree)) {
+			list.isList = true;
+			list.isTree = level != null;
+			self.views.setList(list.core, list.isTree);
+		}
+	}
+
+	/// Tells of all items that are shown. Before the window has a session, nobody can say which ones they are.
+	void tellAll(WinUIBackend backend, UISession session) {
+		ViewTree tree = session.host.tree;
+		for (i64 slot = 0; slot < self.peers.slotCount; slot += 1) {
+			Handle<View> node = self.peers.handleAt(slot);
+			WinUIPeer? peer = self.peers[node];
+			if (peer != null && tree.isValid(node)) {
+				self.tell(backend, node, peer);
+			}
+		}
+	}
+
+	/// Names the item that `node` is or is in by the texts in it, which is what a person reads there.
+	void name(ViewTree? tree, Handle<View> node, WinUIPeer peer) {
+		Handle<View> around = node;
+		WinUIPeer? each = peer;
+		while (each != null && each.item == null) {
+			around = each.parent;
+			each = self.peers[around];
+		}
+		ItemContainer? item = each.item;
+		if (tree != null && item != null && tree.isValid(around)) {
+			string label = tree.ariaLabelOf(around).trim();
+			self.views.setName(item, label.isEmpty ? string.join(textsIn(tree, around, []), ", ") : label);
+		}
+	}
+}
+
+/// The texts of the labels in `node`, in their order, after the ones in `found`.
+Vector<string> textsIn(ViewTree tree, Handle<View> node, Vector<string> found) {
+	if (tree.kindOf(node) == ControlKind.Label && tree.isVisible(node)) {
+		string text = tree.textOf(node);
+		text = text.isEmpty ? tree.titleOf(node) : text;
+		if (!text.isEmpty) {
+			found.push(text);
+		}
+	}
+	Handle<View> child = tree.firstChildOf(node);
+	while (tree.isValid(child)) {
+		textsIn(tree, child, found);
+		child = tree.nextSiblingOf(child);
+	}
+	return found;
+}

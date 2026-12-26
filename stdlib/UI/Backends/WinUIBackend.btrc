@@ -10,11 +10,10 @@ import Library.Core.Collections.{Handle, HandleMap};
 import Library.Geometry.{Point, Rect};
 import Library.Image.Color;
 import Library.Interop.WindowsRuntime.RuntimeObject;
-import Library.UI.Backends.{UIBackend, Win32Backend, Win32Controls, Win32Frames, Win32Look, Win32Menus, Win32Palette, Win32Program, Win32Text, WinUIAccent, WinUIBar, WinUIControls, WinUIInput, WinUILook, WinUIMeasures, WinUIMenus, WinUIPeers, WinUIPictures, WinUIViews, WinUIWindow};
+import Library.UI.Backends.{UIBackend, Win32Backend, Win32Controls, Win32Frames, Win32Look, Win32Menus, Win32Palette, Win32Program, Win32Text, WinUIAccent, WinUIAnswers, WinUIBar, WinUIControls, WinUIInput, WinUILook, WinUIMeasures, WinUIMenus, WinUIPeers, WinUIPictures, WinUIReading, WinUIViews, WinUIWindow};
 import Library.UI.ControlCatalog;
 import Library.UI.FrameBuffer;
 import Library.UI.Inspection;
-import Library.UI.Items.ShownItem;
 import Library.UI.Layout.{FormLook, LayoutAlign, TextMeasurer, ViewLook};
 import Library.UI.RawWin32;
 import Library.UI.Services.Menu;
@@ -27,16 +26,8 @@ import Library.UI.WinUI.Classes;
 
 const u64 BOX_BITS = PROP_BIT_BACKGROUND | PROP_BIT_BORDER_COLOR | PROP_BIT_BORDER_WIDTH | PROP_BIT_CORNER_RADIUS | PROP_BIT_MATERIAL | PROP_BIT_CHILDREN | PROP_BIT_TITLE;
 const u64 PICTURE_BITS = PROP_BIT_IMAGE | PROP_BIT_ICON | PROP_BIT_FOREGROUND | PROP_BIT_BACKGROUND;
-/// The outer line of the mark around a view with the keys, as WinUI draws it around its controls.
-const f64 RING_WIDTH = 2.0;
-const f64 RING_RADIUS = 4.0;
 /// Two places in a content that are closer than this are the same.
 const f64 SAME_SPOT = 0.01;
-
-/// `number` as WinUI takes it. Above two billion it says two billion.
-i32 spokenNumber(i64 number) {
-	return i32(Math.min(number, 0x7FFFFFFF));
-}
 
 /// The views of one window of WinUI.
 public class WinUIBackend implements IUIBackend, IFrameCapture {
@@ -46,20 +37,20 @@ public class WinUIBackend implements IUIBackend, IFrameCapture {
 	private const WinUIAccent accent;
 	private const WinUIMenus menus;
 	private const HandleMap<View, WinUIPeer> peers = HandleMap<View, WinUIPeer>();
-	/// The sliders that a pointer moves now.
-	private const Vector<Handle<View>> dragged = [];
 	/// The pictures that have to be drawn again.
 	private const Vector<Handle<View>> stale = [];
 	private const Win32TextMeasurer labelTexts;
 	private const WinUIMeasures sizes;
 	private const Win32Palette colors;
 	private const WinUIControls controls;
+	private const WinUIAnswers answers;
+	private const WinUIReading reading;
 	private const WinUIPictures pictures;
 	private const WinUIInput input = WinUIInput();
 	private const Win32Frames frames;
 	/// Who gets what a person does in the window.
 	@weak UISession? session = null;
-	private ViewTree? tree = null;
+	ViewTree? tree { get; private set; } = null;
 	/// The node that has the keys in WinUI, or none when the window itself has them.
 	private Handle<View> focusShown = Handle();
 	/// Whether WinUI couldn't give it the keys yet, since it isn't seen.
@@ -88,7 +79,10 @@ public class WinUIBackend implements IUIBackend, IFrameCapture {
 		self.labelTexts = texts;
 		self.sizes = WinUIMeasures(views, texts, program.fonts, window.root, window.scale);
 		self.colors = colors;
-		self.controls = WinUIControls(views, program, texts, colors);
+		WinUIControls controls = WinUIControls(views, program, texts, colors);
+		self.controls = controls;
+		self.answers = WinUIAnswers(self.peers, controls);
+		self.reading = WinUIReading(self.peers, views);
 		self.pictures = WinUIPictures(program, texts, colors);
 		self.scale = window.scale;
 		self.frames = Win32Frames(bell, number, window.refreshRate || RATE_WITHOUT_DISPLAY);
@@ -98,6 +92,7 @@ public class WinUIBackend implements IUIBackend, IFrameCapture {
 			@weak(self)?.takeActive(isActive);
 		};
 		self.watchRoot(window.root);
+		self.answers.backend = self;
 	}
 
 	private void ensureOpen() {
@@ -114,7 +109,7 @@ public class WinUIBackend implements IUIBackend, IFrameCapture {
 		self.live?.report(error);
 	}
 
-	private UISession? live {
+	UISession? live {
 		get {
 			UISession? session = self.session;
 			return self.isClosed || session == null || session.isClosed ? null : session;
@@ -124,7 +119,7 @@ public class WinUIBackend implements IUIBackend, IFrameCapture {
 	// What a person does.
 
 	/// Runs `work` for the session, and tells that of an error, which WinUI can't take.
-	private void answer(@ui Function<void(UISession)> work) {
+	void answer(@ui Function<void(UISession)> work) {
 		UISession? session = self.live;
 		if (session == null) {
 			return;
@@ -252,7 +247,7 @@ public class WinUIBackend implements IUIBackend, IFrameCapture {
 	}
 
 	/// Follows a control that has got the keys or lost them.
-	private void takeFocus(Handle<View> node, bool hasKeys) {
+	void takeFocus(Handle<View> node, bool hasKeys) {
 		self.answer((session) => {
 			if (!session.host.tree.isValid(node)) {
 				return;
@@ -267,70 +262,6 @@ public class WinUIBackend implements IUIBackend, IFrameCapture {
 		});
 	}
 
-	private void takeToggle(Handle<View> node, ToggleSwitch toggle) {
-		self.answer((session) => {
-			ViewTree tree = session.host.tree;
-			if (tree.isValid(node) && toggle.isOn != tree.isChecked(node)) {
-				session.host.dispatchToggle(node);
-				if (tree.isValid(node) && toggle.isOn != tree.isChecked(node)) {
-					toggle.isOn = tree.isChecked(node);
-				}
-			}
-		});
-	}
-
-	private void takeChoice(Handle<View> node, i64 index) {
-		self.answer((session) => {
-			if (session.host.tree.isValid(node) && index >= 0 && index != session.host.tree.selectedIndexOf(node)) {
-				session.host.dispatchSelect(node, index);
-			}
-		});
-	}
-
-	private void takeText(Handle<View> node, TextBox field) {
-		self.answer((session) => {
-			ViewTree tree = session.host.tree;
-			if (tree.isValid(node) && field.text != tree.textOf(node).replace("\0", "")) {
-				session.host.dispatchSetText(node, field.text);
-			}
-		});
-	}
-
-	/// Follows a slider that a person moves. A key moves it by one step, and a pointer until it lets go, as `endDrags` finds out.
-	private void takeSlider(Handle<View> node, WinUIPeer peer, Slider slider) {
-		self.answer((session) => {
-			ViewTree tree = session.host.tree;
-			if (!tree.isValid(node)) {
-				return;
-			}
-			f64 part = (tree.maxValueOf(node) - tree.minValueOf(node)) / SLIDER_PARTS;
-			if (Math.abs(slider.value - tree.valueOf(node)) <= part) {
-				return;
-			}
-			bool isHeld = self.controls.isSliderHeld(peer);
-			session.host.dispatchSlider(node, slider.value, !isHeld);
-			if (isHeld && !self.dragged.contains(node)) {
-				self.dragged.push(node);
-				self.askForFrame();
-			}
-		});
-	}
-
-	/// Ends the drags of the sliders that no pointer moves any more.
-	private void endDrags(UISession session) {
-		for (i64 i = self.dragged.length - 1; i >= 0; i -= 1) {
-			Handle<View> node = self.dragged[i];
-			WinUIPeer? peer = self.peers[node];
-			if (peer == null || !self.controls.isSliderHeld(peer)) {
-				self.dragged.removeAt(i);
-				session.host.commitSlider(node);
-			}
-		}
-		if (!self.dragged.isEmpty) {
-			self.askForFrame();
-		}
-	}
-
 	// The window and its display.
 
 	public void attachSession(UISession? session) {
@@ -339,7 +270,7 @@ public class WinUIBackend implements IUIBackend, IFrameCapture {
 		if (session != null) {
 			session.gestures.doubleClickNanos = i64(GetDoubleClickTime()) * 1000000;
 			session.host.focus.reachesAll = true;
-			self.tellItems(session);
+			self.reading.tellAll(self, session);
 		}
 		self.followWindow(false);
 		self.settle();
@@ -386,7 +317,7 @@ public class WinUIBackend implements IUIBackend, IFrameCapture {
 		self.isFrameWanted = false;
 		UISession? session = self.live;
 		if (session != null) {
-			self.endDrags(session);
+			self.answers.endDrags(session);
 			session.showFrame(self.frames.seenAt());
 			self.settle();
 		}
@@ -569,102 +500,11 @@ public class WinUIBackend implements IUIBackend, IFrameCapture {
 		if (peer.isLayer) {
 			self.views.raise(peer.view);
 		}
-		self.watch(handle, peer);
-	}
-
-	/// Has a control tell what a person does with it.
-	private void watch(Handle<View> node, WinUIPeer peer) {
-		WinUIScroll? scroll = peer.scroll;
-		if (scroll != null) {
-			scroll.view.onViewChanged(peer.handlers, (RuntimeObject? _sender, ScrollViewerViewChangedEventArgs? _event) => {
-				@weak(self)?.followScroll(node);
-			});
-		}
-		if (!isWinUIControl(peer.kind)) {
-			return;
-		}
-		peer.core.onGotFocus(peer.handlers, (RuntimeObject? _sender, RoutedEventArgs? _event) => {
-			@weak(self)?.takeFocus(node, true);
+		peer.scroll.view.onViewChanged(peer.handlers, (RuntimeObject? _sender, ScrollViewerViewChangedEventArgs? _event) => {
+			@weak(self)?.followScroll(handle);
 		});
-		peer.core.onLostFocus(peer.handlers, (RuntimeObject? _sender, RoutedEventArgs? _event) => {
-			@weak(self)?.takeFocus(node, false);
-		});
-		Button? button = peer.core as Button?;
-		bool isOpener = peer.kind == ControlKind.Disclosure;
-		button?.onClick(peer.handlers, (RuntimeObject? _sender, RoutedEventArgs? _event) => {
-			@weak(self)?.answer((session) => {
-				if (isOpener) {
-					session.host.dispatchToggle(node);
-				} else {
-					session.host.dispatchClick(node);
-				}
-			});
-		});
-		ToggleSwitch? toggle = peer.core as ToggleSwitch?;
-		toggle?.onToggled(peer.handlers, (RuntimeObject? sender, RoutedEventArgs? _event) => {
-			ToggleSwitch? changed = toggleSwitchOf(sender.object);
-			if (changed != null) {
-				@weak(self)?.takeToggle(node, changed);
-			}
-		});
-		ComboBox? picker = peer.core as ComboBox?;
-		picker?.onSelectionChanged(peer.handlers, (RuntimeObject? sender, SelectionChangedEventArgs? _event) => {
-			ComboBox? changed = comboBoxOf(sender.object);
-			if (changed != null) {
-				@weak(self)?.takeChoice(node, i64(changed.selectedIndex));
-			}
-		});
-		SelectorBar? bar = peer.core as SelectorBar?;
-		bar?.onSelectionChanged(peer.handlers, (SelectorBar? _sender, SelectorBarSelectionChangedEventArgs? _event) => {
-			@weak(self)?.takeSegment(node);
-		});
-		Slider? slider = peer.core as Slider?;
-		slider?.onValueChanged(peer.handlers, (RuntimeObject? sender, RangeBaseValueChangedEventArgs? _event) => {
-			@weak(self)?.takeSliderOf(node);
-		});
-		slider?.onDoubleTapped(peer.handlers, (RuntimeObject? _sender, DoubleTappedRoutedEventArgs? _event) => {
-			@weak(self)?.answer((session) => {
-				session.host.dispatchDoubleClick(node);
-			});
-		});
-		self.watchField(node, peer.core as TextBox?, peer.handlers);
-	}
-
-	private void watchField(Handle<View> node, TextBox? field, RuntimeHandlers handlers) {
-		field?.onTextChanged(handlers, (RuntimeObject? _sender, TextChangedEventArgs? _event) => {
-			@weak(self)?.takeTextOf(node, false, false);
-		});
-		field?.onTextCompositionStarted(handlers, (TextBox? _sender, TextCompositionStartedEventArgs? _event) => {
-			@weak(self)?.takeTextOf(node, true, false);
-		});
-		field?.onTextCompositionEnded(handlers, (TextBox? _sender, TextCompositionEndedEventArgs? _event) => {
-			@weak(self)?.takeTextOf(node, false, true);
-		});
-	}
-
-	/// The field in which an input method composes a character, which isn't typed yet.
-	private Handle<View> composing = Handle();
-
-	private void takeTextOf(Handle<View> node, bool isBegin, bool isEnd) {
-		self.composing = isBegin ? node : (isEnd ? Handle() : self.composing);
-		TextBox? field = self.peers[node].core as TextBox?;
-		if (field != null && self.composing != node) {
-			self.takeText(node, field);
-		}
-	}
-
-	private void takeSegment(Handle<View> node) {
-		WinUIPeer? peer = self.peers[node];
-		if (peer != null) {
-			self.takeChoice(node, self.controls.chosenSegment(peer));
-		}
-	}
-
-	private void takeSliderOf(Handle<View> node) {
-		WinUIPeer? peer = self.peers[node];
-		Slider? slider = peer.core as Slider?;
-		if (peer != null && slider != null) {
-			self.takeSlider(node, peer, slider);
+		if (isWinUIControl(kind)) {
+			self.answers.watch(handle, peer);
 		}
 	}
 
@@ -683,7 +523,7 @@ public class WinUIBackend implements IUIBackend, IFrameCapture {
 	}
 
 	/// The canvas that the element of `peer` is in.
-	private UIElementCollection? aroundOf(WinUIPeer peer) {
+	UIElementCollection? aroundOf(WinUIPeer peer) {
 		if (peer.parent.isNone || peer.kind == ControlKind.Window) {
 			return null;
 		}
@@ -842,9 +682,9 @@ public class WinUIBackend implements IUIBackend, IFrameCapture {
 			self.markPicture(handle, peer);
 		}
 		if (self.live != null && ((dirtyMask & PROP_BIT_ITEM) != 0 || !peer.isAsked)) {
-			self.tellItem(handle, peer);
+			self.reading.tell(self, handle, peer);
 		} else if (peer.kind == ControlKind.Label && (dirtyMask & (PROP_BIT_TEXT | PROP_BIT_TITLE)) != 0) {
-			self.nameItem(handle, peer);
+			self.reading.name(tree, handle, peer);
 		}
 		if ((dirtyMask & PROP_BIT_FOCUSED) != 0) {
 			self.showFocus(handle, tree.isFocused(handle));
@@ -855,7 +695,7 @@ public class WinUIBackend implements IUIBackend, IFrameCapture {
 		if ((dirtyMask & PROP_BIT_LAYOUT) != 0 && tree.isLeaving(handle) != peer.isLeaving) {
 			peer.isLeaving = tree.isLeaving(handle);
 			peer.view.isHitTestVisible = !peer.isLeaving;
-			self.setRead(tree, handle, !peer.isLeaving);
+			self.reading.setRead(tree, handle, !peer.isLeaving);
 		}
 		WinUIScroll? scroll = peer.scroll;
 		if (scroll != null && (dirtyMask & PROP_BIT_LAYOUT) != 0) {
@@ -864,22 +704,6 @@ public class WinUIBackend implements IUIBackend, IFrameCapture {
 			f64 zoom = tree.viewportZoomOf(handle);
 			Size content = Size(tree.viewportContentWidthOf(handle) * zoom, tree.viewportContentHeightOf(handle) * zoom);
 			self.showContent(peer, scroll, content, Point(tree.viewportScrollXOf(handle) * zoom, tree.viewportScrollYOf(handle) * zoom));
-		}
-	}
-
-	/// Has a screen reader find `node` and what is in it, or not, since it goes.
-	private void setRead(ViewTree tree, Handle<View> node, bool isRead) {
-		WinUIPeer? peer = self.peers[node];
-		if (peer != null) {
-			self.views.setRead(peer.core, isRead);
-			if (peer.view !== peer.core) {
-				self.views.setRead(peer.view, isRead);
-			}
-		}
-		Handle<View> child = tree.firstChildOf(node);
-		while (tree.isValid(child)) {
-			self.setRead(tree, child, isRead);
-			child = tree.nextSiblingOf(child);
 		}
 	}
 
@@ -897,75 +721,9 @@ public class WinUIBackend implements IUIBackend, IFrameCapture {
 			peer.ring = ring;
 			self.views.move(ring.inner, RING_WIDTH, RING_WIDTH);
 			self.placeAgain(node, peer);
-			self.fitRing(peer);
+			ring.fit(peer.rect);
 		}
-		self.views.dress(ring.outer, 0, isShown ? packedColor(self.colors.of(Ink.TextPrimary)) : 0, RING_WIDTH, RING_RADIUS);
-		self.views.dress(ring.inner, 0, isShown ? packedColor(self.colors.of(Ink.Canvas)) : 0, 1.0, RING_RADIUS - 1.0);
-	}
-
-	private void fitRing(WinUIPeer peer) {
-		WinUIRing? ring = peer.ring;
-		if (ring != null) {
-			self.resize(ring.outer, peer.rect);
-			self.resize(ring.inner, Rect(0.0, 0.0, Math.max(0.0, peer.rect.width - 2.0 * RING_WIDTH), Math.max(0.0, peer.rect.height - 2.0 * RING_WIDTH)));
-		}
-	}
-
-	/// Tells a screen reader which item of a list `node` shows now, or that it is a list.
-	private void tellItem(Handle<View> node, WinUIPeer peer) {
-		UISession? session = self.live;
-		peer.isAsked = true;
-		if (session != null && !peer.isList && isListOf(session.host, node)) {
-			peer.isList = true;
-			self.views.setList(peer.core, false);
-		}
-		ShownItem? item = session == null ? null : shownItemOf(session.host, node);
-		if (item == null && peer.item == null) {
-			return;
-		}
-		ItemContainer spoken = peer.asItem(self.views, self.aroundOf(peer));
-		self.placeAgain(node, peer);
-		i64? level = item.level;
-		self.views.setItem(spoken, spokenNumber((item.index || -1) + 1), spokenNumber(item.count || 0), level == null ? 0 : spokenNumber(level + 1));
-		spoken.isSelected = item.isSelected == true;
-		self.nameItem(node, peer);
-		WinUIPeer? list = self.peers[peer.parent];
-		while (list != null && list.scroll == null) {
-			list = self.peers[list.parent];
-		}
-		if (list != null && item != null && (!list.isList || level != null && !list.isTree)) {
-			list.isList = true;
-			list.isTree = level != null;
-			self.views.setList(list.core, list.isTree);
-		}
-	}
-
-	/// Tells of all items that are shown. Before the window has a session, nobody can say which ones they are.
-	private void tellItems(UISession session) {
-		ViewTree tree = session.host.tree;
-		for (i64 slot = 0; slot < self.peers.slotCount; slot += 1) {
-			Handle<View> node = self.peers.handleAt(slot);
-			WinUIPeer? peer = self.peers[node];
-			if (peer != null && tree.isValid(node)) {
-				self.tellItem(node, peer);
-			}
-		}
-	}
-
-	/// Names the item that `node` is or is in by the texts in it, which is what a person reads there.
-	private void nameItem(Handle<View> node, WinUIPeer peer) {
-		ViewTree? tree = self.tree;
-		Handle<View> around = node;
-		WinUIPeer? each = peer;
-		while (each != null && each.item == null) {
-			around = each.parent;
-			each = self.peers[around];
-		}
-		ItemContainer? item = each.item;
-		if (tree != null && item != null && tree.isValid(around)) {
-			string label = tree.ariaLabelOf(around).trim();
-			self.views.setName(item, label.isEmpty ? string.join(textsIn(tree, around, []), ", ") : label);
-		}
+		ring.draw(self.views, isShown ? packedColor(self.colors.of(Ink.TextPrimary)) : 0, isShown ? packedColor(self.colors.of(Ink.Canvas)) : 0);
 	}
 
 	/// Shows the box behind `node`, or none.
@@ -1103,7 +861,7 @@ public class WinUIBackend implements IUIBackend, IFrameCapture {
 	}
 
 	/// Puts the element of `node` where its node is. WinUI isn't told what it knows.
-	private void placeAgain(Handle<View> node, WinUIPeer peer) {
+	void placeAgain(Handle<View> node, WinUIPeer peer) {
 		Point origin = self.isInRoot(peer) ? Point(0.0, 0.0) : self.originIn(peer.parent);
 		Rect frame = self.controls.frameFor(peer.kind, Rect(peer.rect.x - origin.x, peer.rect.y - origin.y, peer.rect.width, peer.rect.height));
 		Rect before = peer.frame;
@@ -1117,19 +875,19 @@ public class WinUIBackend implements IUIBackend, IFrameCapture {
 		if (frame.width == before.width && frame.height == before.height) {
 			return;
 		}
-		self.resize(peer.view, frame);
+		resizeTo(peer.view, frame);
 		if (peer.view !== peer.core) {
-			self.resize(peer.core, frame);
+			resizeTo(peer.core, frame);
 		}
 		Border? box = peer.box;
 		if (box != null) {
-			self.resize(box, peer.rect);
+			resizeTo(box, peer.rect);
 		}
-		self.fitRing(peer);
+		peer.ring?.fit(peer.rect);
 		Canvas? shield = peer.shield;
 		if (shield != null) {
 			Size whole = self.window.contentSize;
-			self.resize(shield, Rect(0.0, 0.0, whole.width, whole.height));
+			resizeTo(shield, Rect(0.0, 0.0, whole.width, whole.height));
 		}
 		ViewTree? tree = self.tree;
 		if (tree != null && tree.isValid(node)) {
@@ -1142,11 +900,6 @@ public class WinUIBackend implements IUIBackend, IFrameCapture {
 		if (scroll != null) {
 			self.showContent(peer, scroll, Size(scroll.across.content, scroll.down.content), Point(scroll.across.shown, scroll.down.shown));
 		}
-	}
-
-	private void resize(FrameworkElement view, Rect frame) {
-		view.width = frame.width;
-		view.height = frame.height;
 	}
 
 	// Scrolling.
@@ -1238,21 +991,4 @@ public class WinUIBackend implements IUIBackend, IFrameCapture {
 	~WinUIBackend() {
 		self.close();
 	}
-}
-
-/// The texts of the labels in `node`, in their order, after the ones in `found`.
-Vector<string> textsIn(ViewTree tree, Handle<View> node, Vector<string> found) {
-	if (tree.kindOf(node) == ControlKind.Label && tree.isVisible(node)) {
-		string text = tree.textOf(node);
-		text = text.isEmpty ? tree.titleOf(node) : text;
-		if (!text.isEmpty) {
-			found.push(text);
-		}
-	}
-	Handle<View> child = tree.firstChildOf(node);
-	while (tree.isValid(child)) {
-		textsIn(tree, child, found);
-		child = tree.nextSiblingOf(child);
-	}
-	return found;
 }

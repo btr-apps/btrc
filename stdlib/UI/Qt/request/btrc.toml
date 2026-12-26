@@ -1,0 +1,78 @@
+# What the package `Library.UI.Qt` has of Qt 6, for apps that say `useQt()`. No build reads this file: `btrc-build bind` on this folder writes
+# the package beside it from the headers of Qt, and asks a C++ compiler for the sizes and places in it. An app needs neither: the program
+# opens the Qt of the machine, or shows its windows without it.
+[package]
+name = "Library.UI.Qt.Request"
+stdlib = []
+
+[[native.bindings]]
+module = "Library.UI.Qt"
+os = ["linux"]
+conventions = "qt"
+sdk-header = [
+	"QAccessibilityHints", "QAction", "QApplication", "QCheckBox", "QClipboard", "QComboBox", "QFileDialog", "QGraphicsOpacityEffect", "QLabel", "QLineEdit", "QMenu",
+	"QMenuBar", "QMouseEvent", "QPainter", "QPaintEvent", "QProgressBar", "QPushButton", "QScreen", "QScrollArea", "QScrollBar", "QSlider",
+	"QStyle", "QStyleHints", "QToolButton", "QWindow",
+]
+declarations = ["../btrc.toml"]
+symbols = [
+	"QApplication.QApplication", "QApplication.exec", "QApplication.activePopupWidget", "QApplication.activeWindow", "QCoreApplication.quit",
+	"QGuiApplication.clipboard", "QGuiApplication.font", "QGuiApplication.palette", "QGuiApplication.setQuitOnLastWindowClosed",
+	"QGuiApplication.styleHints", "QStyleHints.mouseDoubleClickInterval", "QStyleHints.colorScheme", "QStyleHints.setColorScheme",
+	"QStyleHints.accessibility", "QAccessibilityHints.contrastPreference", "QAccessibilityHints.motionPreference",
+	"QAccessibilityHints.contrastPreferenceChanged", "QAccessibilityHints.motionPreferenceChanged",
+	"QStyle.styleHint", "QStyle.pixelMetric",
+	"QObject.QObject", "QObject.installEventFilter", "override QObject.eventFilter",
+	"QWidget.QWidget", "override QWidget.paintEvent", "QWidget.setParent(QWidget *) as putInto", "QWidget.show", "QWidget.setVisible",
+	"QWidget.isVisibleTo", "QWidget.setEnabled", "QWidget.resize(QSize)", "QWidget.setGeometry(QRect)", "QWidget.frameGeometry",
+	"QWidget.sizeHint", "QWidget.heightForWidth", "QWidget.update()", "QWidget.raise", "QWidget.lower", "QWidget.activateWindow", "QWidget.setWindowTitle",
+	"QWidget.setAttribute", "QWidget.setFocusPolicy", "QWidget.setFocus(Qt::FocusReason)", "QWidget.hasFocus", "QWidget.winId",
+	"QWidget.windowHandle", "QWidget.screen", "QWidget.grab", "QWidget.mapToGlobal(QPoint)", "QWidget.childAt(QPoint)",
+	"QWidget.setAutoFillBackground", "QWidget.setFont", "QWidget.setPalette", "QWidget.setAccessibleName", "QWidget.setGraphicsEffect",
+	"QWidget.style", "QWidget.addAction(QString)",
+	"QWindow.geometry", "QWindow.devicePixelRatio", "QWindow.requestUpdate", "QScreen.refreshRate",
+	"QEvent", "QEvent::Type", "QEvent.t as type", "QEvent.setAccepted", "QInputEvent.m_timeStamp as timestamp",
+	"QInputEvent.m_modState as modifiers", "QPointerEvent.point", "QEventPoint.position", "QSinglePointEvent.m_button as button",
+	"QMouseEvent", "QWheelEvent.m_angleDelta as angleDelta", "QNativeGestureEvent.m_gestureType as gesture",
+	"QNativeGestureEvent.m_realValue as amount", "QKeyEvent.m_key as key",
+	"Qt::Key", "Qt::KeyboardModifier", "Qt::AlignmentFlag", "Qt::TextFlag",
+	"QLabel.QLabel(QWidget *, Qt::WindowFlags)", "QLabel.setText", "QLabel.setTextFormat", "QLabel.setAlignment", "QLabel.setWordWrap",
+	"QAbstractButton.setText", "QAbstractButton.setIcon", "QAbstractButton.setCheckable", "QAbstractButton.setChecked",
+	"QAbstractButton.isChecked", "QAbstractButton.setAutoExclusive", "QAbstractButton.clicked", "QAbstractButton.toggled",
+	"QPushButton.QPushButton(QWidget *)", "QCheckBox.QCheckBox(QWidget *)", "QToolButton.QToolButton", "QToolButton.setAutoRaise",
+	"QToolButton.setArrowType",
+	"QLineEdit.QLineEdit(QWidget *)", "QLineEdit.text", "QLineEdit.setText", "QLineEdit.setPlaceholderText", "QLineEdit.selectAll",
+	"QLineEdit.textChanged",
+	"QAbstractSlider.setRange", "QAbstractSlider.setValue", "QAbstractSlider.value", "QAbstractSlider.setSingleStep",
+	"QAbstractSlider.setPageStep", "QAbstractSlider.isSliderDown", "QAbstractSlider.valueChanged", "QAbstractSlider.sliderReleased",
+	"QSlider.QSlider(Qt::Orientation, QWidget *)", "QScrollBar",
+	"QComboBox.QComboBox", "QComboBox.clear", "QComboBox.insertItem(int, QIcon, QString, QVariant)", "QComboBox.setCurrentIndex",
+	"QComboBox.count", "QComboBox.activated", "QComboBox.setSizeAdjustPolicy",
+	"QProgressBar.QProgressBar", "QProgressBar.setTextVisible", "QProgressBar.setRange", "QProgressBar.setValue",
+	"QScrollArea.QScrollArea", "QScrollArea.setWidget", "QFrame.setFrameShape", "QAbstractScrollArea.viewport",
+	"QAbstractScrollArea.horizontalScrollBar", "QAbstractScrollArea.verticalScrollBar",
+	"QAbstractScrollArea.setHorizontalScrollBarPolicy", "QAbstractScrollArea.setVerticalScrollBarPolicy",
+	"QGraphicsOpacityEffect.QGraphicsOpacityEffect", "QGraphicsOpacityEffect.setOpacity", "QGraphicsEffect.setEnabled",
+	"QMenu.QMenu(QWidget *)", "QMenu.popup", "QMenu.addSeparator", "QMenu.addMenu(QString)", "QMenu.clear", "QMenu.aboutToShow",
+	"QMenuBar.QMenuBar", "QMenuBar.addMenu(QString)", "QAction.setEnabled", "QAction.setCheckable", "QAction.setChecked", "QAction.triggered",
+	"QClipboard.text(Mode)", "QClipboard.setText", "QClipboard.clear",
+	"QFileDialog.QFileDialog(QWidget *, QString, QString, QString)", "QFileDialog.setAcceptMode", "QFileDialog.setFileMode",
+	"QFileDialog.setNameFilter", "QFileDialog.setDefaultSuffix", "QFileDialog.selectFile", "QFileDialog.filesSelected",
+	"QDialog.open", "QDialog.rejected",
+	"QPainter.QPainter(QPaintDevice *)", "QPainter.save", "QPainter.restore", "QPainter.translate(QPointF)", "QPainter.rotate",
+	"QPainter.setRenderHint", "QPainter.setClipRect(QRectF, Qt::ClipOperation)", "QPainter.setFont", "QPainter.setPen(QPen)",
+	"QPainter.setPen(Qt::PenStyle) as setPenStyle", "QPainter.setBrush(QBrush)", "QPainter.setBrush(Qt::BrushStyle) as setBrushStyle",
+	"QPainter.fillRect(QRectF, QBrush)", "QPainter.drawRoundedRect(QRectF, qreal, qreal, Qt::SizeMode)",
+	"QPainter.drawImage(QRectF, QImage, QRectF, Qt::ImageConversionFlags)", "QPainter.drawText(QRectF, int, QString, QRectF *)",
+	"QPixmap.toImage", "QImage.QImage(int, int, Format)", "QImage.bits", "QImage.width", "QImage.height", "QImage.bytesPerLine",
+	"QImage.fill(uint)", "QImage.pixel(int, int)", "QImage.convertTo",
+	"QPalette.QPalette(QColor, QColor)", "QPalette.brush(ColorGroup, ColorRole)", "QPalette.setBrush(ColorGroup, ColorRole, QBrush)",
+	"QColor.QColor(QRgb)", "QColor.setRgba", "QBrush.QBrush(QColor, Qt::BrushStyle)",
+	"QPen.QPen(QBrush, qreal, Qt::PenStyle, Qt::PenCapStyle, Qt::PenJoinStyle)",
+	"QFont.setFamily", "QFont.setPointSizeF", "QFont.pointSizeF", "QFont.setPixelSize", "QFont.pixelSize", "QFont.setWeight",
+	"QFontMetrics.QFontMetrics(QFont)", "QFontMetrics.height", "QFontMetrics.leading", "QFontMetrics.fontDpi",
+	"QFontMetrics.horizontalAdvance(QString, int)", "QFontMetrics.boundingRect(QRect, int, QString, int, int *)",
+	"QFontMetrics.elidedText", "QFontMetricsF.QFontMetricsF(QFont)", "QFontMetricsF.horizontalAdvance(QString, int)",
+	"QIcon.QIcon()", "QIcon.isNull", "QIcon.fromTheme(QString)", "QIcon.paint(QPainter *, QRect, Qt::Alignment, Mode, State)",
+	"QVariant.QVariant(QString)", "QRect", "QRectF", "QSize", "QPoint", "QPointF",
+]
