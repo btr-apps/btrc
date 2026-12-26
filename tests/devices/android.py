@@ -309,6 +309,38 @@ class Emulator(Device):
         return self.adb("shell", f"for p in $(pgrep -f '^{process}(/program|$)'); do su 0 debuggerd -b $p; done; "
                                  f"ps -A -o PID,PPID,ETIME,STAT,WCHAN,ARGS | grep -F {process} | cut -c1-300", check=False)
 
+    def memory(self, number: int) -> bytes:
+        said = self.adb("shell", f"for p in $(pgrep -f '^/data/local/tmp/btrc-{number}-[^/]*/program'); do echo $p; su 0 cat /proc/$p/maps; done")
+        process, *lines = said.splitlines()
+        reads = []
+        for line in lines:  # Android's shell counts with 32 bits, so that the numbers of the pages are made here
+            place, mode = line.split()[:2]
+            start, end = (int(address, 16) >> 12 for address in place.split("-"))
+            if mode.startswith("rw"):
+                reads.append(f"dd if=/proc/{process}/mem bs=4096 skip={start} count={end - start} 2> /dev/null")
+        with subprocess.Popen([self.parts["platform-tools"] / "adb", "-s", f"emulator-{self.port}", "shell", "-T", "su 0 sh"], env=self.variables,
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE) as shell:
+            return shell.communicate("\n".join(reads).encode(), BUSY)[0]
+
+    @contextlib.contextmanager
+    def reached(self, there: str):
+        ports = set()
+
+        def look() -> None:
+            said = self.adb("shell", f"for p in $(pgrep -f '^{there}/program'); do su 0 ls -l /proc/$p/fd; done; su 0 cat /proc/net/tcp /proc/net/tcp6",
+                            check=False)
+            own = set(re.findall(r"socket:\[(\d+)\]", said))
+            for line in map(str.split, said.splitlines()):
+                if len(line) > 9 and line[3] == "0A" and line[9] in own and (port := int(line[1].rpartition(":")[2], 16)) not in ports:
+                    print(self.adb("forward", "--no-rebind", f"tcp:{port}", f"tcp:{port}", check=False), end="", file=sys.stderr)
+                    ports.add(port)
+
+        try:
+            yield look
+        finally:
+            for port in ports:
+                self.adb("forward", "--remove", f"tcp:{port}", check=False)
+
     def senders(self) -> str:
         """Who sent SIGTERM last, and which processes the system itself has ended."""
         noted = "cat /sys/kernel/tracing/trace /sys/kernel/debug/tracing/trace 2> /dev/null | grep sig=15 | tail -n 20; cut -d ' ' -f 1 /proc/uptime"
