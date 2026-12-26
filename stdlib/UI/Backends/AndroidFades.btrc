@@ -1,0 +1,73 @@
+//! AndroidFades: the views that a person sees go, and can't use any more.
+
+import Library.Core.Collections.{Handle, HandleMap};
+import Library.UI.Android.RawAndroid;
+import Library.UI.View.View;
+
+/// `View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS`.
+const i32 SILENT = 4;
+
+/// A view that says nothing for now, and what it was for TalkBack before.
+struct SilentView {
+	const AndroidView view;
+	const i32 before;
+}
+
+/// The nodes that only fade. TalkBack leaves them out, and a finger touches what is behind them.
+class AndroidFades {
+	private HandleMap<View, SilentView> views = HandleMap<View, SilentView>();
+	/// Whether they're out of the way of a touch now.
+	private bool isAside = false;
+
+	/// Follows the node `handle`, which `view` shows, and which `isVisible` says of itself.
+	void follow(Handle<View> handle, AndroidView view, bool isLeaving, bool isVisible) {
+		SilentView? before = self.views[handle];
+		if (isLeaving == (before != null)) {
+			return;
+		}
+		if (before != null) {
+			self.views.remove(handle);
+			View_setImportantForAccessibility(view, before.before);
+			View_setTransitionVisibility(view, isVisible ? VISIBLE() : INVISIBLE());
+		} else {
+			self.views[handle] = SilentView(view, View_getImportantForAccessibility(view));
+			View_setImportantForAccessibility(view, SILENT);
+		}
+	}
+
+	/// Lets the touch that Android tells next go to what is behind them. Returns whether there are any: they have to come back before the
+	/// next picture.
+	bool standAside() {
+		self.isAside = self.setSeen(false);
+		return self.isAside;
+	}
+
+	void comeBack() {
+		if (self.isAside) {
+			self.isAside = false;
+			self.setSeen(true);
+		}
+	}
+
+	/// Android has a call for this that changes nothing else and tells nobody. Returns whether there are any.
+	private bool setSeen(bool isSeen) {
+		bool isAny = false;
+		for (i64 slot = 0; slot < self.views.slotCount; slot += 1) {
+			SilentView? each = self.views[self.views.handleAt(slot)];
+			if (each != null) {
+				View_setTransitionVisibility(each.view, isSeen ? VISIBLE() : INVISIBLE());
+				isAny = true;
+			}
+		}
+		return isAny;
+	}
+
+	@noThrow void forget(Handle<View> handle) {
+		self.views.remove(handle);
+	}
+
+	void clear() {
+		self.views.clear();
+		self.isAside = false;
+	}
+}

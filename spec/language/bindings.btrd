@@ -1,8 +1,7 @@
 //! Compiler-generated safe foreign SDK binding bridge (`@extern`) and declarative surface templates.
 //!
-//! Every `@extern` feature here is allowed only inside compiler-generated binding modules (`E0123`
-//! in hand-written code, even in a package with `native = true`). `surface` declarations supply the btrc source
-//! templates used by the binding generator so Python contains no btrc syntax or type names.
+//! Every `@extern` feature here is allowed only inside compiler-generated binding modules (`E0123` in hand-written code, even in a package
+//! with `native = true`). `surface` declarations give the generator its btrc source, so that Python has no btrc syntax and no type names.
 
 /// Platform failure error carrying the failing operation name and status code, supplied by the prelude.
 @prelude(Library.Core.Error.PlatformError)
@@ -309,6 +308,10 @@ i64 externStrLen(Address<u8> ptr);
 /// Raw starting address of a `MemoryRange<T>` for foreign buffer calls.
 @extern @irreducible("@externRangeStart(range)")
 Address<T> externRangeStart<T>(@forbids(writes) MemoryRange<T> range);
+
+/// Where the bytes of `text` begin, for a call that reads them before it returns.
+@extern @irreducible("@externTextStart(text)")
+Address<u8> externTextStart(string text);
 
 /// Copies `count` bytes between two raw foreign byte addresses (overlap-safe).
 @extern @irreducible("@externCopyBytes(dst, src, count);")
@@ -834,8 +837,8 @@ surface handle;
 	in_arrayPrep = "\tif ({name}.length != {count}) {{\n\t\tthrow PlatformError(\"{op}\", -1);\n\t}}",
 	inout_scalarDecl = "\t{elem} {name}_out = {name};",
 	textJvmDecl = "\tAddress<u8> {name}_jref = @externNull<u8>();",
-	textJvmPrep = "\tvar {name}_tmp = {name}.toBytes();\n\tif ({name}_tmp.length > 2147483647) {{\n\t\tthrow PlatformError(\"{op}\", -1);\n\t}}\n\t{name}_jref = @externJniStrNew(@externRangeStart({name}_tmp), {name}_tmp.length);",
-	textOptJvmPrep = "\tif ({name} != null) {{\n\t\tvar {name}_tmp = {name}.toBytes();\n\t\tif ({name}_tmp.length > 2147483647) {{\n\t\t\tthrow PlatformError(\"{op}\", -1);\n\t\t}}\n\t\t{name}_jref = @externJniStrNew(@externRangeStart({name}_tmp), {name}_tmp.length);\n\t}}",
+	textJvmPrep = "\tif ({name}.length > 2147483647) {{\n\t\tthrow PlatformError(\"{op}\", -1);\n\t}}\n\t{name}_jref = @externJniStrNew(@externTextStart({name}), {name}.length);",
+	textOptJvmPrep = "\tif ({name} != null) {{\n\t\tif ({name}.length > 2147483647) {{\n\t\t\tthrow PlatformError(\"{op}\", -1);\n\t\t}}\n\t\t{name}_jref = @externJniStrNew(@externTextStart({name}), {name}.length);\n\t}}",
 	jni_bytesPrep = "\tif ({name}.length > 2147483647) {{\n\t\tthrow PlatformError(\"{op}\", -1);\n\t}}\n\t{name}_jref = @externJniBytesNew(@externRangeStart({name}), {name}.length);",
 	jni_bytesOptPrep = "\tif ({name} != null) {{\n\t\tif ({name}.length > 2147483647) {{\n\t\t\tthrow PlatformError(\"{op}\", -1);\n\t\t}}\n\t\t{name}_jref = @externJniBytesNew(@externRangeStart({name}), {name}.length);\n\t}}",
 	textJvmArg = "{name}_jref",
