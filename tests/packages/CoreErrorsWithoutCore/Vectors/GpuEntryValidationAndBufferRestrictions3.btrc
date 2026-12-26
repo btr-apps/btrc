@@ -1,13 +1,12 @@
 //! Moved from test_vectors.Vectors.
 
-@gpu(compute) void a() {}
+@gpu(compute) i32 b() { return 1; } // 15: error E0103: expected void, found i32
 
-@gpu(compute) void b() { a(); } // 26: error E0136: 'a' has effect 'gpuEntry', so it can't be called directly
-
-/// Shader-to-shader, CPU-to-shader, helper-to-shader, and function-value references to @gpu entries are forbidden.
-void gpuEntryValidationAndBufferRestrictions8() {
+void gpuEntryValidationAndBufferRestrictions3() {
 	
 }
+
+@gpu(compute) void a() {}
 
 void gpuEntryValidationAndBufferRestrictions9() {
 	a(); // 2: error E0136: 'a' has effect 'gpuEntry', so it can't be called directly

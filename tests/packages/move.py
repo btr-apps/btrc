@@ -152,7 +152,7 @@ def with_comments(made: Made) -> dict[str, str]:
         file, line, column, code, message = REPORT.fullmatch(error).groups()
         if file not in lines or not line:
             raise Unmovable("an error without a line in its modules")
-        if "'main'" in message:
+        if "'main'" in message or "forbidden here (gpu" in message:  # what only a shader may do, main forbids
             raise Unmovable("an error about main")
         text = lines[file][int(line) - 1]
         if (main := MAIN.search(text)) and int(column) > main.start(1):
@@ -428,7 +428,8 @@ def at(file: Path, new: Program, line: int) -> bool:
 
 def main(package: str, files: list[str]) -> None:
     known = tomllib.loads(MOVED.read_text()) if MOVED.exists() else {}
-    files = files or sorted({test.partition(".")[0] for test in known[package]})  # the ones that it has now
+    all_moved, all_left = known.get("moved", {}), known.get("left", {})
+    files = files or sorted({test.partition(".")[0] for test in (*all_moved[package], *all_left[package])})  # those that it has now
     tests = literal.every(files)
     whole = [each for each in tests if not each.why]
     moved, out = {}, {}
@@ -440,12 +441,16 @@ def main(package: str, files: list[str]) -> None:
         out |= left
         for new in programs:
             moved.setdefault(new.test, []).append(f"{name} {new.name}")
-    known.pop(package, None)
-    known[package] = {test: names for test, names in moved.items() if test not in out}
-    MOVED.write_text("# The tests in Python that btrc tests have taken the place of, by package. move.py writes this file.\n" + "".join(
-        f"\n[{name}]\n" + "".join(f"{json.dumps(test)} = {json.dumps(names, ensure_ascii=False)}\n" for test, names in part.items())
-        for name, part in sorted(known.items())))
-    print(f"{package}: {len(tests)} tests, {len(whole)} literal, {len(known[package])} moved")
+    all_moved[package] = {test: names for test, names in moved.items() if test not in out}
+    all_left[package] = {test: " ".join(why.split())[:300] for test, why in out.items()}
+    text = ["# The tests in Python that btrc tests have taken the place of, by package, and the literal ones that stay, with the reason.\n"
+            "# move.py writes this file.\n"]
+    for table, packages in (("moved", all_moved), ("left", all_left)):
+        for name, tests_of in sorted(packages.items()):
+            text.append(f"\n[{table}.{name}]\n")
+            text += [f"{json.dumps(test)} = {json.dumps(value, ensure_ascii=False)}\n" for test, value in tests_of.items()]
+    MOVED.write_text("".join(text))
+    print(f"{package}: {len(tests)} tests, {len(whole)} literal, {len(all_moved[package])} moved")
     for test, why in out.items():
         print(f"  not moved: {test}: {why}")
 
