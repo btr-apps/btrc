@@ -15,6 +15,8 @@ const i64 RESTART_MS = 10000;
 const i64 LONG_WAIT_MS = 3600000;
 /// How long the editor waits at the end for the engines to save what they know. It gives a server two seconds.
 const i64 LAST_KEEP_MS = 1500;
+/// How long a question takes until the editor shows how far it is. What is faster needs no word.
+const i64 SILENT_MS = 300;
 /// How the ids of this server's own requests start.
 const string OWN_ID = "btrc:";
 const string WATCH_ID = "btrc:watch-files";
@@ -222,6 +224,8 @@ class EditorServer {
 			self.filesChanged(parameters["changes"]);
 		} else if (method == "$/cancelRequest") {
 			self.cancel(parameters["id"].value);
+		} else if (method == "window/workDoneProgress/cancel") {
+			self.cancelShown(parameters["token"].text);
 		} else if (method == "$/setTrace") {
 			self.traces = parameters["value"].textOr("off") != "off";
 		} else if (method == "exit") {
@@ -313,9 +317,48 @@ class EditorServer {
 			}
 		}
 		for engine in self.engines.values() {
-			if (engine.drop(id)) {
+			Question? question = engine.drop(id);
+			if (question != null) {
 				self.send(JSONRPC.error(id, RPCError.Cancelled, "cancelled"));
+				self.finishShown(question, "stopped");
+				if (question.isLong) {
+					engine.stop();
+				}
 			}
+		}
+	}
+
+	/// Cancels the question that the editor shows under a name, when somebody stops it there.
+	private void cancelShown(string token) {
+		for engine in self.engines.values() {
+			for question in engine.unanswered.filter((each) => each.token == token) {
+				JSONValue? id = question.id;
+				if (id != null) {
+					self.cancel(id);
+				}
+			}
+		}
+	}
+
+	/// Shows how far a question is that takes longer than a moment, so that nobody waits without a word.
+	private void showProgress(Engine engine, i64 number, string text) {
+		Question? question = engine.asking(number);
+		if (question == null || question.id == null || Clock.monotonicMillis() < question.askedAt + SILENT_MS) {
+			return;
+		}
+		if (question.token.isEmpty) {
+			question.token = f"{OWN_ID}question-{engine.number}-{number}";
+			self.begin(question.token, question.kind == QuestionKind.Rename ? f"Renames to {JSON.asString(question.item) || ""}" : "Looks for uses", text, canStop = true);
+		} else {
+			self.report(question.token, text);
+		}
+	}
+
+	/// Notes that a question which the editor shows has ended.
+	private void finishShown(Question question, string text) {
+		if (!question.token.isEmpty) {
+			self.finish(question.token, text);
+			question.token = "";
 		}
 	}
 
@@ -367,11 +410,11 @@ class EditorServer {
 		}
 	}
 
-	/// Shows in the editor's status that something runs, until `finish`. `token` names it.
-	private void begin(string token, string title, string text) {
+	/// Shows in the editor's status that something runs, until `finish`. `token` names it. With `canStop`, a person can stop it there.
+	private void begin(string token, string title, string text, bool canStop = false) {
 		if (self.canShowProgress) {
 			self.send(JSONRPC.request(JSONValue.Text(token), "window/workDoneProgress/create", {"token": JSONValue.Text(token)}));
-			self.progress(token, {"kind": JSONValue.Text("begin"), "title": JSONValue.Text(title), "message": JSONValue.Text(text)});
+			self.progress(token, {"kind": JSONValue.Text("begin"), "title": JSONValue.Text(title), "message": JSONValue.Text(text), "cancellable": JSONValue.Bool(canStop)});
 		}
 	}
 
@@ -666,6 +709,10 @@ class EditorServer {
 			return;
 		}
 		JSONNode answer = JSON.read(text);
+		if (answer["progress"].exists) {
+			self.showProgress(engine, answer["id"].integer, answer["progress"].text);
+			return;
+		}
 		Question? question = engine.answered(answer["id"].integer);
 		if (question == null) {
 			return;
@@ -676,6 +723,7 @@ class EditorServer {
 			i64 took = Clock.monotonicMillis() - question.askedAt;
 			self.notify("$/logTrace", {"message": JSONValue.Text(f"{question.kind}{about}: {took} ms{isDropped ? ", dropped" : ""}")});
 		}
+		self.finishShown(question, isDropped ? "starts again" : "done");
 		if (isDropped) {
 			self.askAgain(engine, question);
 			return;

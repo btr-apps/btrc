@@ -1,0 +1,7 @@
+# The look window with Qt 6.
+[package]
+name = "QtLook"
+stdlib = ["Library.Core", "Library.Commands", "Library.Geometry", "Library.Image", "Library.System", "Library.UI"]
+
+[dependencies]
+UILook = { path = "../ui_look" }
