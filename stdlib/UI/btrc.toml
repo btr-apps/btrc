@@ -158,7 +158,7 @@ sdk-header = [
 	"CoreGraphics/CGDataProvider.h", "CoreGraphics/CGImage.h", "CoreGraphics/CGContext.h", "CoreGraphics/CGBitmapContext.h",
 	"Foundation/NSObjCRuntime.h", "Foundation/NSScriptClassDescription.h", "Foundation/NSString.h", "Foundation/NSURL.h",
 	"Foundation/NSArray.h", "Foundation/NSData.h", "Foundation/NSDate.h", "Foundation/NSDictionary.h", "Foundation/NSValue.h",
-	"Foundation/NSNull.h", "Foundation/NSNotification.h", "Foundation/NSAttributedString.h", "CoreText/CTLine.h", "CoreText/CTStringAttributes.h", "CoreText/CTTypesetter.h",
+	"Foundation/NSNull.h", "Foundation/NSNotification.h", "Foundation/NSAttributedString.h", "CoreText/CTLine.h", "CoreText/CTFontDescriptor.h", "CoreText/SFNTLayoutTypes.h", "CoreText/CTStringAttributes.h", "CoreText/CTTypesetter.h",
 	"Foundation/NSGeometry.h",
 	"AppKit/NSGraphics.h", "AppKit/NSAppearance.h", "AppKit/NSApplication.h",
 	"AppKit/NSWindow.h", "AppKit/NSResponder.h", "AppKit/NSViewController.h",
@@ -188,10 +188,11 @@ symbols = [
 	"CTTypesetterCreateWithAttributedString", "CTTypesetterSuggestLineBreak", "CTTypesetterCreateLine", "NSAttributedString.length",
 	"NSControl.setLineBreakMode:", "NSControl.cell", "NSCell.setTruncatesLastVisibleLine:", "NSTextField.setMaximumNumberOfLines:",
 	"NSView.intrinsicContentSize", "NSView.alignmentRectInsets", "NSView.frameForAlignmentRect:", "NSView.setClipsToBounds:", "NSApplication.userInterfaceLayoutDirection",
-	"kCTFontAttributeName", "kCTForegroundColorFromContextAttributeName",
+	"CTFontDescriptorCreateCopyWithFeature", "NSFont.fontDescriptor", "NSFont.fontWithDescriptor:size:",
+	"kNumberSpacingType", "kMonospacedNumbersSelector", "kCTFontAttributeName", "kCTForegroundColorFromContextAttributeName",
 	"NSAttributedString.alloc", "NSAttributedString.initWithString:attributes:", "NSMutableDictionary.dictionaryWithCapacity:",
 	"NSMutableDictionary.setObject:forKey:", "NSMutableDictionary.setValue:forKey:", "NSMutableDictionary.setObject:forKeyedSubscript:",
-	"NSNumber.numberWithBool:", "NSNull.null",
+	"NSNumber.numberWithBool:", "NSNumber.numberWithInt:", "NSNull.null",
 	"NSResponder.init", "NSString.stringWithCharacters:length:", "NSString.length",
 	"NSString.dataUsingEncoding:allowLossyConversion:",
 	"NSArray.array", "NSArray.count", "NSArray.objectAtIndex:",
@@ -220,7 +221,8 @@ symbols = [
 	"NSView.setHidden:",
 	"NSView.setAlphaValue:", "NSView.isFlipped", "NSView.setWantsLayer:", "NSView.layer",
 	"NSView.displayIfNeeded", "NSView.layoutSubtreeIfNeeded", "NSView.className", "NSView.setToolTip:", "NSView.toolTip", "NSView.setMenu:",
-	"NSAccessibility.setAccessibilityLabel:", "NSAccessibility.setAccessibilityValueDescription:", "NSAccessibility.accessibilityValueDescription", "NSAccessibility.accessibilityLabel",
+	"NSAccessibility.setAccessibilityLabel:", "NSAccessibility.setAccessibilityValueDescription:", "NSAccessibility.accessibilityValueDescription",
+	"NSAccessibility.setAccessibilityRole:", "NSAccessibility.accessibilityRole", "NSAccessibilityStaticTextRole", "NSAccessibility.accessibilityLabel",
 	"NSControl.setEnabled:", "NSControl.setStringValue:", "NSControl.stringValue",
 	"NSControl.setDoubleValue:", "NSControl.doubleValue", "NSControl.setFont:",
 	"NSControl.setTarget:", "NSControl.setAction:", "NSControl.performClick:", "NSControl.sendAction:to:",
@@ -251,7 +253,8 @@ symbols = [
 	"NSColor.systemOrangeColor", "NSColor.systemGreenColor", "NSColor.unemphasizedSelectedContentBackgroundColor",
 	"NSColor.quaternarySystemFillColor", "NSColor.tertiarySystemFillColor", "NSSystemColorsDidChangeNotification",
 	"NSAppearance.performAsCurrentDrawingAppearance:", "NSAppearanceCustomization.effectiveAppearance",
-	"NSControl.setControlSize:", "NSControlSizeMini", "NSControl.setAlignment:", "NSTextAlignmentRight",
+	"NSControl.setControlSize:", "NSControlSizeMini", "NSControl.setAlignment:", "NSTextAlignmentLeft", "NSTextAlignmentCenter", "NSTextAlignmentRight",
+	"NSView.userInterfaceLayoutDirection", "NSUserInterfaceLayoutDirectionRightToLeft",
 	"NSTextField.setBezeled:", "NSTextField.setDrawsBackground:", "NSView.setFocusRingType:", "NSFocusRingTypeNone",
 	"NSButton.setShowsBorderOnlyWhileMouseInside:", "NSColor.secondarySystemFillColor", "CALayer.setHidden:", "CALayer.setMask:",
 	"NSImageSymbolConfiguration.configurationWithPointSize:weight:", "NSImage.imageWithSymbolConfiguration:", "NSImage.size",
@@ -315,9 +318,10 @@ NSSavePanel = { types = ["NSSavePanel", "NSOpenPanel"] }
 NSAlert = { types = ["NSAlert"] }
 NSString = { types = ["NSString", "CFStringRef"] }
 NSFont = { types = ["NSFont"] }
+NSFontDescriptor = { types = ["NSFontDescriptor", "CTFontDescriptorRef"] }
 NSFontManager = { types = ["NSFontManager"] }
 NSCell = { types = ["NSCell"] }
-NSNumber = { types = ["NSNumber"] }
+NSNumber = { types = ["NSNumber", "CFNumberRef"] }
 NSValue = { types = ["NSValue"] }
 NSNull = { types = ["NSNull"] }
 NSAttributedString = { types = ["NSAttributedString", "CFAttributedStringRef"] }

@@ -1,0 +1,103 @@
+//! ItemGlides: where the items of a list were seen before some came, went or moved, so that each can go from there to its new place.
+
+import Library.Geometry.{Point, Rect};
+import Library.UI.Items.ItemLayout;
+
+/// The last change of a list that has a spring from `View.animate`. Only the items that have a cell are looked at, so a change costs the
+/// same for any number of items. One that had no cell was seen by nobody, and comes in from where it was next to the others.
+class ItemGlides {
+	/// The spring of the list, or 0 when the items are at their new places at once.
+	u8 spring { get; private set; } = 0;
+	/// How far the list was scrolled before, and what a person has scrolled since.
+	f64 from { get; private set; } = 0.0;
+	private ItemPlaces? before = null;
+	private bool isChanged = false;
+	/// The frame of the last change. The layout can find other heights in it, and those belong to the change.
+	private i64 changedIn = -1;
+	/// The first and the last item that had a cell, by their old numbers, and where in the view the first began and the last ended.
+	private i64 first = I64_MAX;
+	private i64 last = -1;
+	private f64 start = 0.0;
+	private f64 end = 0.0;
+	/// The first and the last of them that are still seen, by their new numbers.
+	private i64 firstLeft = I64_MAX;
+	private i64 lastLeft = -1;
+
+	ItemGlides() {}
+
+	/// Begins to look at a list that now has `count` items. Before, it was placed as in `before`, or it wasn't seen yet.
+	void begin(u8 spring, ItemPlaces? before, f64 from, i64 count, i64 frame) {
+		self.spring = before != null ? spring : 0;
+		self.before = before;
+		self.from = from;
+		self.isChanged = self.changedIn == frame || before != null && before.count != count;
+		self.first = I64_MAX;
+		self.last = -1;
+		self.firstLeft = I64_MAX;
+		self.lastLeft = -1;
+	}
+
+	/// Looks at a cell whose item was at `old`, at `start` in the content and `step` long. Now it's at `now`, or -1 when it's gone.
+	void see(i64 old, f64 start, f64 step, i64 now, bool isSeen) {
+		self.isChanged = self.isChanged || now != old;
+		if (old < self.first) {
+			self.first = old;
+			self.start = start - self.from;
+		}
+		if (old > self.last) {
+			self.last = old;
+			self.end = start + step - self.from;
+		}
+		if (isSeen) {
+			self.firstLeft = Math.min(self.firstLeft, now);
+			self.lastLeft = Math.max(self.lastLeft, now);
+		}
+	}
+
+	/// Decides after all cells whether the `count` items of now go to their places. They don't when nothing changed, and when nothing of
+	/// what was seen is left, as in another folder.
+	void decide(i64 count, i64 frame) {
+		bool wasEmpty = self.before.count == 0;
+		if (!self.isChanged || !wasEmpty && count > 0 && self.lastLeft < 0) {
+			self.spring = 0;
+		}
+		self.changedIn = self.spring != 0 ? frame : self.changedIn;
+	}
+
+	/// The old number of the item at `index`, which had no cell, or -1 when it's new. Two items that were seen had nothing between them that
+	/// wasn't.
+	private i64 oldNumber(i64 index) {
+		if (self.lastLeft < 0 || index > self.firstLeft && index < self.lastLeft) {
+			return -1;
+		}
+		i64 number = index > self.lastLeft ? self.last + index - self.lastLeft : self.first + index - self.firstLeft;
+		return number < (self.before.count || 0) ? Math.max(-1, number) : -1;
+	}
+
+	/// Whether nobody could have scrolled to the item at `index` before, as far as the cells tell.
+	bool isNew(i64 index) {
+		return self.oldNumber(index) < 0;
+	}
+
+	/// How far from its new place the item at `index` begins, which had no cell. A list that is placed as in `now` is scrolled to `from`.
+	Point awayOf(ItemPlaces now, i64 index, f64 from) {
+		ItemPlaces? before = self.before;
+		bool isBetween = index > self.firstLeft && index < self.lastLeft;
+		if (before == null || self.lastLeft < 0 || isBetween) {
+			return Point();
+		}
+		if (now.columns > 1 || before.columns > 1) {
+			i64 old = self.oldNumber(index);
+			if (old < 0) {
+				return Point();
+			}
+			Rect then = before.at(old);
+			Rect at = now.at(index);
+			return Point(then.x - at.x, then.y - self.from - (at.y - from));
+		}
+		// On one line each, all beyond an edge go as far as that edge does.
+		f64 below = self.end - (now.startOf(self.lastLeft) + now.stepOf(self.lastLeft) - from);
+		f64 above = self.start - (now.startOf(self.firstLeft) - from);
+		return now.along(index > self.lastLeft ? below : above, 0.0);
+	}
+}

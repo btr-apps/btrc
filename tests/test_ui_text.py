@@ -382,6 +382,60 @@ void main() {
 }
 """
 
+ALIGNED = """import Library.Core.Collections.Handle;
+import Library.Geometry.Rect;
+import Library.Image.Image;
+import Library.UI.FrameBuffer;
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.{Session, TextParts};
+import Library.UI.View.{UI, View};
+
+/// Where the first and the last line of the text in `area` lie.
+string room(Image image, Rect area) {
+	i64 above = i64(area.y);
+	i64 below = i64(area.bottom);
+	i64 middle = (above + below) / 2;
+	return f"{sides(image, area, above, middle)}, {sides(image, area, middle, below)}";
+}
+
+string sides(Image image, Rect area, i64 top, i64 bottom) {
+	i64 first = -1;
+	i64 last = -1;
+	for (i64 x = i64(area.x); x < i64(area.right); x += 1) {
+		for (i64 y = top; y < bottom; y += 1) {
+			if (image.pixelAt(x, y) != image.pixelAt(0, 0)) {
+				first = first < 0 ? x : first;
+				last = x;
+			}
+		}
+	}
+	i64 left = first - i64(area.x);
+	i64 right = i64(area.right) - 1 - last;
+	return Math.abs(left - right) <= 8 ? "middle" : left < right ? "start" : "end";
+}
+
+void main() {
+	UISession session = UISession.headless(300, 300, 60.0);
+	try {
+		string text = "The quick brown fox jumps lazily";
+		Vector<View> labels = [UI.label(text), UI.label(text).textAlign(TextAlign.Center), UI.label(text).textAlign(TextAlign.End)];
+		for label in labels { label.width(220.0).height(44.0); }
+		View level = UI.label("80%").font(Font.Caption).equalDigits().textAlign(TextAlign.End).width(100.0);
+		View title = UI.label("Songs").heading();
+		UI.window("Texts", 300, 300).body(UI.column([labels[0], labels[1], labels[2], level, title])).mount(session.host);
+		session.sync();
+		FrameBuffer picture = FrameBuffer();
+		session.captureFrame(picture);
+		for label in labels { Console.print(room(picture.surface, session.host.layout.frame.rectOf(session.tree, label.handle) || Rect())); }
+		Console.print(room(picture.surface, session.host.layout.frame.rectOf(session.tree, level.handle) || Rect()));
+		TextAlign? unsaid = textAlignOf(session.tree, labels[0].handle);
+		Console.print(f"said {unsaid != null}, {textAlignOf(session.tree, level.handle) == TextAlign.End}");
+		Console.print(f"digits {session.tree.fontOf(level.handle).hasEqualDigits}, others {session.tree.fontOf(title.handle).hasEqualDigits}");
+		Console.print(f"heading {isHeading(session.tree, title.handle)}, others {isHeading(session.tree, level.handle)}");
+	} finally { session.close(); }
+}
+"""
+
 # The values that a screen reader hears: from the tree, and from the controls of AppKit where `ASK` reads those.
 VALUES = """import Library.Commands.{Commands, Parameter};
 import Library.Core.Collections.Handle;
@@ -443,6 +497,11 @@ class Text(test_stdlib_ui.UiProgram):
             "another font 1+1, a limit 0+0, another color 0+0, ",
             "notes 500 wide: 0+18 18+18 36+18 54+18", "notes 200 wide: 0+18 18+53 71+18 89+53",
             "notes 120 wide: 0+18 18+71 89+18 107+71", "notes 500 wide: 0+18 18+18 36+18 54+18"])
+
+    def test_a_text_lies_where_the_app_says(self):
+        """The lines begin at the start, lie in the middle or end at the end of the label."""
+        self.assertEqual(self._run_ui_prog(ALIGNED), [
+            "start, start", "middle, middle", "end, end", "end, end", "said false, true", "digits true, others false", "heading true, others false"])
 
     def values(self, imports: str, opened: str, ask: str, attached: str = "", end: str = "") -> list[str]:
         words = {"IMPORTS": imports, "OPEN": opened, "ATTACHED": attached, "ASK": ask, "END": end}
