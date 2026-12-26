@@ -147,15 +147,24 @@ public class HTTPClient {
 	/// the first message can come, and returns what is done with the messages.
 	///
 	/// ```btrc
-	/// import Library.Net.{HTTPClient, WebSocket};
+	/// import Library.Core.Concurrency.BlockingQueue;
+	/// import Library.Net.{HTTPClient, HTTPRoutes, HTTPServer, SocketAddr, WebSocket};
 	///
 	/// void main() {
+	/// 	HTTPRoutes routes = HTTPRoutes();
+	/// 	routes.webSocket("/echo", (request, socket) => WebSocketListener((message) => {
+	/// 		socket.send(message.text);
+	/// 	}));
+	/// 	HTTPServer server = HTTPServer.start(SocketAddr.parse("127.0.0.1:0"), routes);
 	/// 	HTTPClient client = HTTPClient();
-	/// 	WebSocketSender socket = client.webSocket("wss://example.org/chat", (socket) => WebSocketListener((message) => {
-	/// 		Console.print(message.text);
+	/// 	BlockingQueue<string> heard = BlockingQueue<string>();
+	/// 	WebSocketSender socket = client.webSocket(f"ws://{server.address}/echo", (socket) => WebSocketListener((message) => {
+	/// 		heard.push(message.text);
 	/// 	}));
 	/// 	socket.send("Hello");
+	/// 	Console.print(heard.pop() || ""); // => Hello
 	/// 	client.stop();
+	/// 	server.stop();
 	/// }
 	/// ```
 	///

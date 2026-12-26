@@ -4,14 +4,8 @@ import Library.Crypto.SHA256;
 import Library.Crypto.X509Certificate;
 
 /// The certificate of a client, which the server has checked against `TLSServerConfig.clientTrustStore`. The client has proved that it has the
-/// key for it.
-///
-/// ```btrc
-/// routes.before((request) => {
-/// 	HTTPClientCertificate? shown = request.certificate;
-/// 	return shown != null && known.contains(shown.fingerprint) ? HTTPCheck.User(shown.commonName) : HTTPCheck.Answer(HTTPResponse(403));
-/// });
-/// ```
+/// key for it. A function in `HTTPRoutes.before` can look at `request.certificate`, and answer 403 to a client whose `fingerprint` it doesn't
+/// know.
 ///
 /// A name says as much as whoever signs certificates for `clientTrustStore`. The fingerprint stands for this one certificate, and a new one has
 /// another.

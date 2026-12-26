@@ -204,30 +204,35 @@ i64 serve(TCPListener listener) {
 	return served;
 }
 
+/// Has four threads wait in `accept` of one listener, and stops it once they have served nine clients.
+void stopsFour(TCPListener listener, SocketAddr address) {
+	Vector<Task<i64>> serving = [];
+	for (i64 i = 0; i < 4; i += 1) {
+		serving.push(spawn(() => serve(listener)));
+	}
+	for (i64 i = 0; i < 9; i += 1) {
+		TCPStream client = connectTo(address);
+		try {
+			Expect.equal(string.fromBytes(client.readAll()), "served");
+		} finally {
+			client.close();
+		}
+	}
+	Expect.isFalse(serving[0].waitFor(200000000), "it waits for a client");
+	listener.stop();
+	i64 served = 0;
+	for each in serving {
+		served += each.join();
+	}
+	Expect.equal(served, 9);
+	Expect.isTrue(listener.accept() == null, "nobody is accepted after that");
+}
+
 void stops() {
 	TCPListener listener = TCPListener.bind(SocketAddr.v4(IPv4Addr.any(), 0));
 	try {
 		SocketAddr address = ownAddress(false, listener.localAddr().port);
-		Vector<Task<i64>> serving = [];
-		for (i64 i = 0; i < 4; i += 1) {
-			serving.push(spawn(() => serve(listener)));
-		}
-		for (i64 i = 0; i < 9; i += 1) {
-			TCPStream client = connectTo(address);
-			try {
-				Expect.equal(string.fromBytes(client.readAll()), "served");
-			} finally {
-				client.close();
-			}
-		}
-		Expect.isFalse(serving[0].waitFor(200000000), "it waits for a client");
-		listener.stop();
-		i64 served = 0;
-		for each in serving {
-			served += each.join();
-		}
-		Expect.equal(served, 9);
-		Expect.isTrue(listener.accept() == null, "nobody is accepted after that");
+		stopsFour(listener, address);
 		listener.close();
 		Expect.equal(failureOf(() => connectTo(address).close()), "connection refused", "after the end");
 	} finally {

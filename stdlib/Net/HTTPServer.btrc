@@ -5,7 +5,7 @@
 //! ```btrc
 //! import Library.Core.Bytes.Hex;
 //! import Library.Crypto.SHA256;
-//! import Library.Net.{Broadcast, HTTP, HTTPRoutes, HTTPServer, HTTPUpload, SocketAddr, WebSocket};
+//! import Library.Net.{Broadcast, HTTP, HTTPClient, HTTPRoutes, HTTPServer, HTTPUpload, SocketAddr, WebSocket};
 //!
 //! void main() {
 //! 	Broadcast readers = Broadcast();
@@ -29,41 +29,53 @@
 //! 			room.send(message.text);
 //! 		});
 //! 	});
-//! 	HTTPServer server = HTTPServer.start(SocketAddr.parse("127.0.0.1:8080"), routes);
+//! 	HTTPServer server = HTTPServer.start(SocketAddr.parse("127.0.0.1:0"), routes);
 //! 	readers.send("The server runs.");
-//! 	server.wait();
+//! 	Console.print(HTTPClient().get(f"http://{server.address}/hello/Ada").bodyText()); // => Hello, Ada!
+//! 	server.stop();
 //! }
 //! ```
 //!
-//! With a certificate the server speaks TLS 1.3, and HTTP/2 with every client that can. It takes a new certificate while it runs:
+//! Port 0 is any that is free. A program that only serves names one, and calls `server.wait()` in place of the last two lines.
+//!
+//! A function answers before it returns, and a connection waits for it. One that takes long, or that waits for something else, answers `later`
+//! and from any thread. What has to happen `before` all functions of a group, such as a login, stands in one place, and the routes of the
+//! group begin with its path:
 //!
 //! ```btrc
-//! TLSServerConfig tls = TLSServerConfig.fromPEM(File.readText("chain.pem"), File.readText("key.pem"));
-//! HTTPServer server = HTTPServer.start(SocketAddr.parse("0.0.0.0:443"), routes, tls = tls);
-//! server.useTLS(TLSServerConfig.fromPEM(File.readText("chain.pem"), File.readText("key.pem")));
-//! ```
+//! import Library.Net.{HTTP, HTTPClient, HTTPRoutes, HTTPServer, HTTPService, SocketAddr};
 //!
-//! A function answers before it returns, and a connection waits for it. One that takes long, or that waits for something else, answers later and
-//! from any thread:
+//! /// The user who has logged in with this cookie. An app looks that up where it keeps its sessions.
+//! string? userOf(string? cookie) {
+//! 	return cookie == "session=1" ? "Ada" : null;
+//! }
 //!
-//! ```btrc
-//! routes.later(HTTPMethod.Get, "/report", (request, answer) => {
-//! 	spawn(() => {
-//! 		answer.send(HTTPResponse.withText(200, makeReport()));
+//! void main() {
+//! 	HTTPRoutes routes = HTTPRoutes();
+//! 	routes.later(HTTPMethod.Get, "/report", (request, answer) => {
+//! 		spawn(() => {
+//! 			answer.send(HTTPResponse.withText(200, "a long report"));
+//! 		});
 //! 	});
-//! });
+//! 	HTTPRoutes inner = routes.group("/inner");
+//! 	inner.before((request) => {
+//! 		string? user = userOf(request.headers["Cookie"]);
+//! 		return user == null ? HTTPCheck.Answer(HTTPResponse(401)) : HTTPCheck.User(user);
+//! 	});
+//! 	inner.get("/name", (request) => HTTPResponse.withText(200, request.user || ""));
+//! 	HTTPServer server = HTTPServer.start(SocketAddr.parse("127.0.0.1:0"), routes);
+//! 	HTTPClient client = HTTPClient();
+//! 	Console.print(client.get(f"http://{server.address}/report").bodyText()); // => a long report
+//! 	Console.print(client.get(f"http://{server.address}/inner/name").statusCode); // => 401
+//! 	HTTPHeaders headers = HTTPHeaders();
+//! 	headers.set("Cookie", "session=1");
+//! 	Console.print(client.get(f"http://{server.address}/inner/name", headers).bodyText()); // => Ada
+//! 	server.stop();
+//! }
 //! ```
 //!
-//! What has to happen before all functions of a group, such as a login, stands in one place. The routes of the group begin with its path:
-//!
-//! ```btrc
-//! HTTPRoutes inner = routes.group("/inner");
-//! inner.before((request) => {
-//! 	string? user = userOf(request.headers["Authorization"]);
-//! 	return user == null ? HTTPCheck.Answer(HTTPResponse(401)) : HTTPCheck.User(user);
-//! });
-//! inner.get("/name", (request) => HTTPResponse.withText(200, request.user || ""));
-//! ```
+//! With `tls = TLSServerConfig.fromPEM(chain, key)` the server speaks TLS 1.3, and HTTP/2 with every client that can. `useTLS` gives it a new
+//! certificate while it runs.
 //!
 //! An answer that never changes is fastest with `always`: it's made once, and no function runs for it.
 
