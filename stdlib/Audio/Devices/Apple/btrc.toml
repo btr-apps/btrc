@@ -76,20 +76,70 @@ fn = "inData.inputProc"
 fn-c-type = "AURenderCallbackStruct"
 ctx = "inData.inputProcRefCon"
 
-# Whether the user lets this program record. Reading it asks nobody.
+# Whether the user lets this program record. Reading it asks nobody; the request shows the system's question.
 [[native.bindings]]
 module = "Library.Audio.Devices.Apple.RawAppleMicrophone"
 os = ["macos", "ios", "ipados"]
-sdk-header = ["CoreFoundation/CFBase.h", "Foundation/NSObject.h", "AVFAudio/AVAudioApplication.h"]
+sdk-header = ["CoreFoundation/CFBase.h", "Foundation/NSObject.h", "Foundation/NSString.h", "Foundation/NSBundle.h", "AVFAudio/AVAudioApplication.h"]
 symbols = [
 	"AVAudioApplication.sharedInstance",
 	"AVAudioApplication.recordPermission",
 	"AVAudioApplicationRecordPermissionUndetermined",
 	"AVAudioApplicationRecordPermissionDenied",
+	"AVAudioApplication.requestRecordPermissionWithCompletionHandler:",
+	"NSString.stringWithUTF8String:",
+	"NSBundle.mainBundle",
+	"NSBundle.bundleIdentifier",
+	"NSBundle.objectForInfoDictionaryKey:",
 ]
 
 [native.bindings.resources]
-AppleRef = { types = ["NSError", "NSString", "NSArray", "id"], prefixes = ["AVAudio"], retain = "CFRetain", release = "CFRelease" }
+AppleRef = { types = ["NSError", "NSString", "NSArray", "NSBundle", "id"], prefixes = ["AVAudio"], retain = "CFRetain", release = "CFRelease" }
+
+[native.bindings.overrides]
+"AVAudioApplication.requestRecordPermissionWithCompletionHandler:" = { parameters = { response = "callback_fn:MicrophoneAnswer" } }
+
+# "Note that the block may be called in a different thread context" (AVAudioApplication.h).
+[[native.bindings.callbacks]]
+name = "MicrophoneAnswer"
+thread = "worker"
+mode = "objcBlock"
+c-result = "void"
+result = "void"
+params = [{ name = "granted", c-type = "BOOL", type = "bool" }]
+
+# What an app can have the system tell it. The block runs on the thread that has something to tell, since there is no queue.
+[[native.bindings]]
+module = "Library.Audio.Devices.Apple.RawAppleNotifications"
+os = ["macos", "ios", "ipados"]
+sdk-header = ["CoreFoundation/CFBase.h", "Foundation/NSObject.h", "Foundation/NSString.h", "Foundation/NSDictionary.h", "Foundation/NSValue.h", "Foundation/NSNotification.h"]
+symbols = [
+	"NSNotificationCenter.defaultCenter",
+	"NSNotificationCenter.addObserverForName:object:queue:usingBlock:",
+	"NSNotificationCenter.removeObserver:",
+	"NSNotification.name",
+	"NSNotification.userInfo",
+	"NSDictionary.objectForKey:",
+	"NSNumber.unsignedIntegerValue",
+	"NSString.stringWithUTF8String:",
+	"NSString.UTF8String",
+]
+
+# All of these are "generally considered to be thread-safe. You can use the same instance from multiple threads without first
+# acquiring a lock" (Threading Programming Guide, "Thread Safety Summary").
+[native.bindings.resources]
+AppleRef = { types = ["NSString", "NSDictionary", "NSNumber", "NSNotification", "NSNotificationCenter", "id"], retain = "CFRetain", release = "CFRelease", send = true }
+
+[native.bindings.overrides]
+"NSNotificationCenter.addObserverForName:object:queue:usingBlock:" = { parameters = { block = "callback_fn:NotificationBlock" } }
+
+[[native.bindings.callbacks]]
+name = "NotificationBlock"
+thread = "worker"
+mode = "objcBlock"
+c-result = "void"
+result = "void"
+params = [{ name = "notification", role = "handle", handle = "AppleRef", c-type = "id" }]
 
 [[native.bindings]]
 module = "Library.Audio.Devices.Apple.RawCoreAudioHAL"
@@ -124,6 +174,24 @@ params = [
 calls = [
 	{ name = "addOverloadListener", symbol = "AudioObjectAddPropertyListener", fn = "inListener", ctx = "inClientData" },
 	{ name = "removeOverloadListener", symbol = "AudioObjectRemovePropertyListener", fn = "inListener", ctx = "inClientData" },
+]
+
+# The HAL calls it on a thread of its own when a property of an object has changed.
+[[native.bindings.callbacks]]
+name = "HALPropertyCallback"
+c-result = "OSStatus"
+result = "i32"
+closed-value = "0"
+thread = "worker"
+params = [
+	{ name = "inObjectID", c-type = "AudioObjectID", type = "u32" },
+	{ name = "inNumberAddresses", c-type = "UInt32", type = "u32" },
+	{ name = "inAddresses", c-type = "const AudioObjectPropertyAddress *", role = "view", view = "ForeignReadView" },
+	{ name = "inClientData", c-type = "void *", role = "context" },
+]
+calls = [
+	{ name = "addPropertyListener", symbol = "AudioObjectAddPropertyListener", fn = "inListener", ctx = "inClientData" },
+	{ name = "removePropertyListener", symbol = "AudioObjectRemovePropertyListener", fn = "inListener", ctx = "inClientData" },
 ]
 
 [native.bindings.overrides.AudioObjectGetPropertyDataSize]
@@ -170,6 +238,13 @@ symbols = [
 	"AVAudioSession.maximumInputNumberOfChannels",
 	"AVAudioSession.maximumOutputNumberOfChannels",
 	"AVAudioSession.setActive:error:",
+	"AVAudioSession.setActive:withOptions:error:",
+	"AVAudioSessionSetActiveOptionNotifyOthersOnDeactivation",
+	"AVAudioSessionInterruptionTypeBegan",
+	"AVAudioSessionInterruptionOptionShouldResume",
+	"AVAudioSessionInterruptionReasonAppWasSuspended",
+	"AVAudioSessionInterruptionReasonRouteDisconnected",
+	"AVAudioSessionRouteChangeReasonOldDeviceUnavailable",
 	"AVAudioSession.category",
 	"AVAudioSession.categoryOptions",
 	"AVAudioSession.setCategory:mode:options:error:",
@@ -179,6 +254,7 @@ symbols = [
 	"AVAudioSession.setPreferredSampleRate:error:",
 	"AVAudioSessionCategoryOptionAllowBluetoothA2DP",
 	"AVAudioSessionCategoryOptionDefaultToSpeaker",
+	"AVAudioSessionCategoryOptionMixWithOthers",
 	"AVAudioSession.availableCategories",
 	"AVAudioSession.availableModes",
 	"AVAudioSessionChannelDescription.channelLabel",

@@ -1,0 +1,123 @@
+//! PTXSampling: finds in the PTX of a kernel that btrc compiled what kinds of textures it reads and with which samplers.
+//!
+//! CUDA tells only how many bytes a parameter has. In PTX a texture is a table of texture objects, one for each parameter, and a
+//! kernel first loads the object that it wants, `ld.param.u64 %a, [p1+8*3];` for texture 1 with sampler 3, and then reads
+//! through it, `tex.level.a2d.v4.f32.f32 {...}, [%a, ...`. A texture with its own number is one whose texels are read as they are.
+//!
+//! PTX that comes from elsewhere has no such lines, and nothing is said of it.
+
+import Library.Core.Bytes.ASCII;
+import Library.GPU.ResourceTable;
+import Library.GPU.Settings;
+import Library.GPU.ShaderModule;
+
+const string PTX_LOAD = "ld.param.u64 ";
+const string PTX_READ = "tex.level.";
+
+/// The register that has the object of `texture` for `sampler`, as the place of its name in the text.
+struct PTXObject {
+	i64 start;
+	i64 length;
+	i32 texture;
+	i32 sampler;
+}
+
+class PTXSampling {
+	private string text;
+	private i64 at = 0;
+	private Vector<PTXObject> objects = [];
+
+	PTXSampling(string text) {
+		self.text = text;
+	}
+
+	private bool isAt(i64 place, string letters) {
+		if (place + letters.length > self.text.length) {
+			return false;
+		}
+		for (i64 i = 0; i < letters.length; i += 1) {
+			if (self.text.byteAt(place + i) != letters.byteAt(i)) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	/// Goes on behind `letters` if they come next.
+	private bool takes(string letters) {
+		bool found = self.isAt(self.at, letters);
+		self.at += found ? letters.length : 0;
+		return found;
+	}
+
+	/// The number that comes next, or -1.
+	private i32 number() {
+		i64 start = self.at;
+		i32 made = 0;
+		while (self.at < self.text.length && ASCII.isDigit(self.text.byteAt(self.at)) && made < 1000) {
+			made = made * 10 + i32(self.text.byteAt(self.at) - '0');
+			self.at += 1;
+		}
+		return self.at == start ? -1 : made;
+	}
+
+	/// How many letters the register's name has that comes next, and goes on behind it.
+	private i64 register() {
+		i64 start = self.at;
+		while (self.at < self.text.length && (ASCII.isAlphaNum(self.text.byteAt(self.at)) || self.text.byteAt(self.at) == '_' || self.text.byteAt(self.at) == '%')) {
+			self.at += 1;
+		}
+		return self.at - start;
+	}
+
+	/// Adds to `needs`, one for each parameter, what the kernel does with the textures.
+	void addTo(Vector<GPUBindingNeed> needs) {
+		while (self.at < self.text.length) {
+			if (self.takes(PTX_LOAD)) {
+				self.noteObject();
+			} else if (self.takes(PTX_READ)) {
+				self.noteRead(needs);
+			} else {
+				self.at += 1;
+			}
+		}
+	}
+
+	private void noteObject() {
+		i64 start = self.at;
+		i64 length = self.register();
+		if (self.takes(", [p")) {
+			i32 texture = self.number();
+			if (self.takes("+8*")) {
+				self.objects.push(PTXObject(start, length, texture, self.number()));
+			}
+		}
+	}
+
+	private void noteRead(Vector<GPUBindingNeed> needs) {
+		GPUTextureDimension dimension = self.takes("2d.") ? GPUTextureDimension.D2 : (self.takes("a2d.") ? GPUTextureDimension.D2Array : GPUTextureDimension.D3);
+		self.takes("3d.");
+		self.takes("v4.");
+		ShaderNumberKind numbers = self.takes("f32.") ? ShaderNumberKind.Float : (self.takes("u32.") ? ShaderNumberKind.Uint : ShaderNumberKind.Int);
+		while (self.at < self.text.length && self.text.byteAt(self.at) != '[' && self.text.byteAt(self.at) != ';') {
+			self.at += 1;
+		}
+		self.at += 1;
+		i64 start = self.at;
+		i64 length = self.register();
+		for (i64 i = self.objects.length - 1; i >= 0; i -= 1) {
+			PTXObject object = self.objects[i];
+			if (object.length == length && self.text.slice(object.start, object.start + length) == self.text.slice(start, start + length)) {
+				if (object.texture >= 0 && i64(object.texture) < needs.length) {
+					GPUBindingNeed need = needs[i64(object.texture)];
+					need.texture = ShaderTextureShape(dimension, numbers);
+					if (object.sampler != object.texture && object.sampler >= 0) {
+						need.samplers |= u32(1) << u32(object.sampler);
+					}
+					needs[i64(object.texture)] = need;
+				}
+				return;
+			}
+		}
+	}
+}

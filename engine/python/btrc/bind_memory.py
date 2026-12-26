@@ -122,16 +122,17 @@ def emit_foreign_views(surf: Surface, used_views: set[str]) -> list[str]:
 
 
 def emit_handle_class(surf: Surface, h: HandleSpec, waits: str | None, gives: bool) -> str:
-    """Emits the safe class of a handle, with the methods that read and write its memory if it has any. `waits` is the
-    kind of work that the function which ends it waits for, and `gives` whether a call can take the reference over."""
-    is_ptr = h.raw_type == surf.part("module", "rawPtr")
+    """Emits the safe class of a handle, with the methods that read and write its memory if it has any. One that the
+    program neither counts nor ends is a value: a struct, which no call allocates. `waits` is the kind of work that the
+    function which ends it waits for, and `gives` whether a call can take the reference over."""
+    is_ptr, value = h.raw_type == surf.part("module", "rawPtr"), h.ownership == "borrowed" and not h.release
     body = surf.part("handle", "rcRelease" if is_ptr else "scalarRelease").format(
         release_fn=bshare.hlp_name(h.release)) if h.release else ""
     send = surf.part("handle", "sendMark") if h.send else ""
-    handle = surf.part("handle", "sharedHandle" if h.send else "localHandle")
-    extra = (surf.part("handle", "rawGetter").format(send=send, raw_type=h.raw_type, handle=handle, name=h.name)
-             + surf.part("handle", "rawRtGetter").format(send=send, raw_type=h.raw_type, handle=handle,
-                                                         zero=bshare.zero_literal(surf, h.raw_type))
+    given = {"send": send, "raw_type": h.raw_type, "name": h.name, "zero": bshare.zero_literal(surf, h.raw_type),
+             "handle": surf.part("handle", "sharedHandle" if h.send else "localHandle")}
+    extra = ("".join(surf.part("handle", each).format(**given) for each in (
+        ("valueGetter", "valueRtGetter") if value else ("rawGetter", "rawRtGetter")))
              + (surf.part("handle", "rawAddrMethod").format(send=send) if is_ptr else "")
              + "".join((*(surf.part("handle", k) for k in HANDLE_METHODS.get(h.memory, ())), *h.holds[1:])))
     if h.ownership == "unique" and gives:
@@ -142,5 +143,6 @@ def emit_handle_class(surf: Surface, h: HandleSpec, waits: str | None, gives: bo
             waits=bshare.waits(surf, waits) or surf.part("wrapper", "attrUi"),
             close_body=body or surf.part("handle", "noopRelease"))
     count, size = (surf.part("handle", k) if h.memory else "" for k in ("memoryCount", "memoryBytes"))
-    return surf.main("handle").format(name=h.name, raw_type=h.raw_type, dtor_body=body, extra=extra, count=count,
-                                      bytes=size, holds="".join(h.holds[:1]))
+    text = surf.part("handle", "value") if value else surf.main("handle")
+    return text.format(name=h.name, raw_type=h.raw_type, dtor_body=body, extra=extra, count=count, bytes=size,
+                       holds="".join(h.holds[:1]))

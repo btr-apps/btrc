@@ -599,7 +599,8 @@ class Track {
 """, corpus="Gallery")
         for why, first, second in (
                 ('E0135: duplicate value "png"', '"png"', '"png"'), ('E0135: duplicate value "A"', '"A"', '"\\u{41}"'),
-                ("E0135: branch value must be a text in quotes", '"png"', "NAME"),
+                ('E0135: duplicate value "jpeg"', '"jpeg"', "NAME"),
+                ("E0135: branch value must be a text in quotes", '"png"', 'f"{NAME}"'),
                 ("E0103: expected string, found i64", '"png"', "i64(3)")):
             with self.subTest(second=second):
                 self.reports(f"Program.btrc:6:8: error {why}", "switch (NAME) {", f"\tcase {first}: break;",

@@ -22,7 +22,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 # What gives something back, asks the kernel for a number that it has, or works in the process's own memory.
 DOES_NOT_WAIT = """
-    close closedir lseek dup dup2 pipe pipe2 fcntl mmap munmap fdopendir getcwd isatty getpid getppid getuid geteuid getgid getsid
+    close closedir lseek dup dup2 pipe pipe2 fcntl mmap munmap fdopendir getcwd isatty getpid getppid getuid geteuid getgid getsid setsid
     gethostname sysconf getenv setenv unsetenv environ clock_gettime clock_gettime_nsec_np mach_timebase_info kill eventfd
     epoll_create1 epoll_ctl kqueue prctl syscall uname android_get_device_api_level __system_property_get __android_log_write
     sigemptyset sigfillset sigaddset sigdelset sigismember sigpending pthread_sigmask sigaction sigignore sysctl memmove __errno _exit
@@ -41,8 +41,8 @@ DOES_NOT_WAIT = """
     GetCurrentProcess GetCurrentProcessId GetCurrentThreadId QueryPerformanceCounter QueryPerformanceFrequency
     CreateNamedPipeW CreateEventW SetEvent ResetEvent CancelIoEx SetHandleInformation DuplicateHandle CloseHandle GetStdHandle
     InitializeProcThreadAttributeList UpdateProcThreadAttribute DeleteProcThreadAttributeList CreateJobObjectW
-    SetInformationJobObject TerminateJobObject TerminateProcess GetExitCodeProcess CreateToolhelp32Snapshot Process32FirstW
-    Process32NextW OpenProcess GetProcessId GetProcessMemoryInfo GetProcessTimes GetConsoleCP GetConsoleMode SetConsoleMode
+    SetInformationJobObject AssignProcessToJobObject IsProcessInJob TerminateJobObject TerminateProcess GetExitCodeProcess
+    CreateToolhelp32Snapshot Process32FirstW Process32NextW OpenProcess GetProcessId GetProcessMemoryInfo GetProcessTimes GetConsoleCP GetConsoleMode SetConsoleMode
     CreateFileMappingW MapViewOfFile
     CertCloseStore CertCreateCertificateContext CertAddEncodedCertificateToStore CertFreeCertificateContext CertFreeCertificateChain
     CertVerifyCertificateChainPolicy
@@ -63,14 +63,25 @@ SYSTEM = ("Interop", "System", "Net", "Crypto")
 SOUNDS_LIKE_WAITING = re.compile(r"wait|sync|modal|sleep|join|block|open|connect|accept|recv|send(?!Action)|flush|idle|acquire|"
                                  r"present|drain|poll|drawable$|compile(?!Options)|library(?!\.)|PipelineState(?=With)|Pipelines$|readPipe|writePipe", re.I)
 SOUNDS_ONLY = """
-    vkCreateDescriptorPool snd_pcm_nonblock pw_proxy_sync cuMemcpyAsync cuMemsetD8Async vkGetPhysicalDeviceSurfacePresentModesKHR
+    vkCreateDescriptorPool snd_pcm_nonblock pw_proxy_sync cuMemcpyAsync cuMemcpy3DAsync cuMemsetD8Async vkGetPhysicalDeviceSurfacePresentModesKHR
     MTLCommandBuffer.presentDrawable: CAMetalLayer.setDisplaySyncEnabled: CAMetalLayer.setAllowsNextDrawableTimeout:
     NSSavePanel.beginSheetModalForWindow:completionHandler:
     NSOpenPanel.openPanel NSOpenPanel.URLs NSOpenPanel.allowsMultipleSelection NSOpenPanel.canChooseDirectories
     NSOpenPanel.canChooseFiles NSOpenPanel.setAllowsMultipleSelection: NSOpenPanel.setCanChooseDirectories:
     NSOpenPanel.setCanChooseFiles: MTLLibrary.newFunctionWithName: MTLLibrary.newFunctionWithName:constantValues:error:
+    NSNotificationCenter.addObserverForName:object:queue:usingBlock:
     NSApplication.sendEvent: NSSearchField.setSendsSearchStringImmediately: NSGraphicsContext.flushGraphics CGContextFlush pw_stream_connect NSAutoreleasePool.drain
     IDXGISwapChain3_GetFrameLatencyWaitableObject
+    UIApplication.openSessions UIDocumentPickerViewController.initForOpeningContentTypes:asCopy: UIGestureRecognizer.setDelaysTouchesEnded:
+    UISceneWillConnectNotification UISceneDidDisconnectNotification UIView.setAccessibilityElementsBlock: UIView.setAccessibilityViewIsModal:
+    UIViewController.presentViewController:animated:completion: UIViewController.presentedViewController UIViewController.presentationController
+    UIViewController.sheetPresentationController UIViewController.setModalPresentationStyle: UIPresentationController.setDelegate:
+    UISheetPresentationController.setDetents: UISheetPresentationController.invalidateDetents
+    UISheetPresentationController.setPrefersGrabberVisible: UISheetPresentationControllerDetent.customDetentWithIdentifier:resolver:
+    android/os/Handler.sendEmptyMessage android/os/Handler.sendEmptyMessageDelayed android/view/View.sendAccessibilityEvent
+    android/view/ViewGroup.setTouchscreenBlocksFocus android/graphics/Paint$Join.valueOf android/graphics/Paint.setStrokeJoin
+    android/content/res/TypedArray.getDrawable android/widget/Switch.setThumbDrawable android/widget/Switch.setTrackDrawable
+    android/widget/TextView.getTextCursorDrawable android/widget/ImageView.setImageDrawable
 """.split()
 
 KNOWN = {*DOES_NOT_WAIT.split(), *SOUNDS_ONLY, *NOT_HERE}
@@ -84,7 +95,7 @@ def functions(binding: dict):
     """Each function's name in the header and the overrides for its name in the manifest."""
     types = {"addrinfo", "sockaddr_in", "timespec", "posix_spawn_file_actions_t", "posix_spawnattr_t"}
     constant = re.compile(r"[A-Z][A-Z0-9_]*|k[A-Z]\w+|[A-Z]+_[A-Z0-9_]+|(_SC|SYS)_\w+"
-                          r"|(e|AudioCategory_|AVAudio\w+Option|AVAudio\w+Permission)[A-Z]\w+"
+                          r"|(e|AudioCategory_|AVAudio\w+(Option|Permission|Reason))[A-Z]\w+"
                           r"|(File|JobObject)\w+Info(rmation|Ex)?|GetFileExInfoStandard")
     for name in binding.get("symbols", ()):
         override = binding.get("overrides", {}).get(name, {})

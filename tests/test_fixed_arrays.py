@@ -699,8 +699,7 @@ T[N * 2 + 1] q<T, N : Number>(T[N] n) { return n; }
 void main() {}
 """, ["Main.btrc:4:1: E0136: 'LOOP' needs itself: POOL > LOOP",
       "Main.btrc:5:1: E0136: 'POOL' needs itself: LOOP > POOL",
-      f"Main.btrc:8:30: {LENGTH}, not 'count'",
-      f"Main.btrc:9:36: {LENGTH}, not 'count'",
+      f"Main.btrc:8:31: {LENGTH}, not 'count'",
       f"Main.btrc:10:15: {LENGTH}, not 'GAIN'",
       f"Main.btrc:11:15: {LENGTH}, not 'LOOP'",
       f"Main.btrc:12:15: {LENGTH}",

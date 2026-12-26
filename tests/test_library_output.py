@@ -309,10 +309,10 @@ exec {shutil.which("cc")} "$@"
         slow = self.root / "slow"
         slow.write_text("#!/bin/sh\nexec sleep 20\n")
         slow.chmod(0o755)
-        job = {"cc": str(slow), "flags": [], "program": "int main(void) { return 0; }\n"}
+        job = {"cc": [str(slow)], "flags": [], "program": "int main(void) { return 0; }\n"}
         with mock.patch.object(toolchain, "SECONDS", 0.5):
             for asks in (lambda: toolchain.start([str(slow)]), lambda: toolchain.probe(job),
-                         lambda: toolchain.ask(str(slow), Store(self.root / "store"), None)):
+                         lambda: toolchain.ask([str(slow)], Store(self.root / "store"), None)):
                 with self.assertRaisesRegex(toolchain.Stopped, f"^{slow} took longer than 0.5 seconds"):
                     asks()
 

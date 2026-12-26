@@ -822,22 +822,16 @@ bool differsFromPresent<T : IEquatable>(Optional<T> a, T b) {
 bool sameObject<A : object, B : object>(A a, B b);
 
 /// Reference identity when the left operand is optional (`prev === cur`).
-@reducible("a === b", precedence = 6)
-bool sameOptionalObject<A : object, B : object>(Optional<A> a, B b) {
-	a != null && a === b
-}
+@irreducible("a === b", precedence = 6)
+bool sameOptionalObject<A : object, B : object>(Optional<A> a, B b);
 
 /// Reference identity when the right operand is optional (`cur === prev`).
-@reducible("a === b", precedence = 6)
-bool sameObjectOptional<A : object, B : object>(A a, Optional<B> b) {
-	b != null && a === b
-}
+@irreducible("a === b", precedence = 6)
+bool sameObjectOptional<A : object, B : object>(A a, Optional<B> b);
 
 /// Reference identity when both operands are optional (`prev === next`, with both `null` equal).
-@reducible("a === b", precedence = 6)
-bool sameOptionalObjects<A : object, B : object>(Optional<A> a, Optional<B> b) {
-	a != null ? (b != null && a === b) : b == null
-}
+@irreducible("a === b", precedence = 6)
+bool sameOptionalObjects<A : object, B : object>(Optional<A> a, Optional<B> b);
 
 /// Reference non-identity on two objects: `a !== b` is `!(a === b)`.
 @reducible("a !== b", precedence = 6)
