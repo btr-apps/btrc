@@ -140,7 +140,7 @@ void main() {
 		Content empty = Content.ofFiles([]);
 		// The second song isn't selected, so it's selected when it's dragged.
 		Content? what = session.drops.begin(Point(place.centerX, place.y + 30.0));
-		Console.print(f"{what != null}, {chosen.length} selected, for others {what?.isForOthers}");
+		Console.print(f"{what != null}, {chosen.length} selected, for others {what.isForOthers}");
 		Vector<f64> heights = [2.0, 12.0, 28.0, 32.0, 72.0];
 		for y in heights {
 			DropEffect effect = session.drops.over(Point(place.centerX, place.y + y), nothing);
