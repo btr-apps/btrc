@@ -16,7 +16,9 @@
 //!   puts its view back.
 //! - A slider calls `dispatchSlider` with `false` for each movement, and once with `true` at the end, which is one step of undo. The
 //!   end is when no finger is on it and the knob has come to rest: a system can let it glide on after the finger has left, as an
-//!   iPhone does for almost half a second. Such a backend calls `host.commitSlider()` in the first frame in which both are so.
+//!   iPhone does for almost half a second. Such a backend calls `host.commitSlider(node)` in the first frame in which both are so. Several
+//!   sliders can be dragged at once, one with each finger. A command that runs meanwhile ends all these drags first, each as a step
+//!   of its own, and a `commitSlider` that comes after that does nothing.
 //! - Scrolling: the system scrolls its own view, with its own momentum. The backend then gives the tree the new place with
 //!   `setViewportCamera` and calls `host.dispatchScroll`, at once and not after the gesture, or the rows stay empty. It never
 //!   answers a place that came from the system. `ScrollAxis` lets a system scroll a content that is longer than it can.

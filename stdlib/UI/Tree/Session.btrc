@@ -117,6 +117,12 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 		self.commands.hasDialog = () => {
 			return @weak(self).host.hasDialog == true;
 		};
+		self.commands.previewsKept = () => {
+			UISession? session = @weak(self);
+			if (session != null) {
+				session.host.endSliderGesture();
+			}
+		};
 	}
 
 	/// How many pictures a second the display shows that the window is on.
@@ -493,8 +499,9 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 		// Where the drag began, so nothing is moved.
 		bool dragged = moved && self.drag(DragPhase.Cancel, self.dragStart);
 		self.draggedNode = Handle();
+		Handle<View> held = self.host.capturedHandle;
 		self.host.capturedHandle = Handle();
-		return self.host.cancelSliderGesture() || dragged || pressed;
+		return self.host.cancelSliderGesture(held) || dragged || pressed;
 	}
 
 	/// The node that is pressed now, or none.
@@ -515,16 +522,16 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 		GestureActionKind ended = self.gestures.pointerUp(x, y, timestampNanos);
 		host.capturedHandle = Handle();
 		if (pressed.isNone) {
-			host.endSliderGesture();
+			host.endSliderGesture(self.gestures.activeTarget);
 			return false;
 		}
 		if (host.tree.kindOf(pressed) == ControlKind.Slider) {
 			if (ended == GestureActionKind.DragCommit) {
 				bool committed = host.dispatchSlider(pressed, self.gestures.previewValue, true);
-				host.endSliderGesture();
+				host.endSliderGesture(pressed);
 				return committed;
 			}
-			host.endSliderGesture();
+			host.endSliderGesture(pressed);
 			return ended == GestureActionKind.DoubleClick && host.dispatchDoubleClick(pressed) || host.isInteractable(pressed);
 		}
 		if (ended == GestureActionKind.DragCommit && !self.draggedNode.isNone) {

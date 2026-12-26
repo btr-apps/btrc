@@ -29,6 +29,12 @@ public class ConfirmationError extends Error {
 	}
 }
 
+/// What a drag that goes on has changed so far, and the number that all of its runs have.
+struct OpenPreview {
+	const UndoEntry entry;
+	const i64 number;
+}
+
 /// A command, the function that does it or the one that begins it, and those that tell what a menu shows of it.
 struct RegisteredCommand {
 	const Command command;
@@ -131,7 +137,8 @@ struct IndexRef {
 /// or takes long is registered with `registerBackground`, and gives its work to a `Background`.
 ///
 /// While something is dragged, `preview` changes it again and again, `keepPreview` makes one step of it all, and
-/// `dropPreview` takes it back.
+/// `dropPreview` takes it back. Several can be open, such as one for each finger on a mixer. A command that runs before they end
+/// keeps each as a step of its own before the command's, so a text that is typed when a person presses a shortcut isn't lost.
 public class Commands implements IUndoLog {
 	private const State<Map<string, RegisteredCommand>> registered = State(Map<string, RegisteredCommand>());
 	private Vector<IndexRef>? indexes = null;
@@ -143,13 +150,15 @@ public class Commands implements IUndoLog {
 	public @ui Function<void(Command, string)>? showError = null;
 	/// Whether the window has a dialog open, so that its menu bar runs nothing. The UI sets it.
 	public @ui Function<bool()>? hasDialog = null;
+	/// Tells the window that a command, or undo, has kept the open previews, so that the drags behind them have ended. The UI sets it.
+	public @ui Function<void()>? previewsKept = null;
 	private const CommandHistory history;
 	/// Which commands ran, in their order.
 	public const CommandJournal journal;
-	/// What the open run has recorded: a command, a transaction or a preview. Null when none is open.
+	/// What the open run has recorded: a command, a transaction or a call of a preview. Null when none is open.
 	private UndoEntry? open = null;
-	/// The name of the open run, if it's a preview.
-	private string? previewed = null;
+	/// The previews that are open, in the order in which they began.
+	private Vector<OpenPreview> previews = [];
 	/// The commands of the open transaction, or null when the open run is none.
 	private Vector<LoggedCommand>? logged = null;
 	private bool running = false;
@@ -454,37 +463,22 @@ public class Commands implements IUndoLog {
 		});
 	}
 
-	/// Calls `change`, which uses the result of a command that worked in the background, as that command. A preview that is open
-	/// stays open.
+	/// Calls `change`, which uses the result of a command that worked in the background, as that command. The previews that are open
+	/// stay open.
 	private void use(StartedCommand started, @ui Function<void()> change) {
 		Command command = started.command;
 		if (self.running || self.undoing) {
 			throw StateError(f"the result of '{command.name}' came while another command was running");
 		}
-		UndoEntry? open = self.open;
-		string? previewed = self.previewed;
-		i64 number = self.runNumber;
-		bool destroys = self.destroys;
-		self.open = null;
-		self.previewed = null;
+		UndoEntry entry = self.enter(UndoEntry(command.name, command.label), self.newNumber(), command.destructive);
 		try {
-			UndoEntry entry = self.begin(command.name, command.label, command.destructive);
-			try {
-				change();
-			} catch (IError error) {
-				throw self.cancel(entry, error);
-			}
-			self.end();
-			self.keep(command, started.arguments, entry);
-			started.isKept = true;
-		} finally {
-			if (open != null) {
-				self.open = open;
-				self.previewed = previewed;
-				self.runNumber = number;
-				self.destroys = destroys;
-			}
+			change();
+		} catch (IError error) {
+			throw self.cancel(entry, error);
 		}
+		self.end();
+		self.keep(command, started.arguments, entry);
+		started.isKept = true;
 	}
 
 	/// The commands that work in the background now, in the order in which they began.
@@ -611,12 +605,12 @@ public class Commands implements IUndoLog {
 		}
 	}
 
-	/// Undoes the last step. False when there is none. An open preview is dropped first.
+	/// Undoes the last step. False when there is none. Open previews are kept first, so it's the last of them that is undone.
 	public bool undo() {
 		return self.step(JournalKind.Undo);
 	}
 
-	/// Makes the step again that was undone last. False when there is none. An open preview is dropped first.
+	/// Makes the step again that was undone last. False when there is none, as when a preview is open, which is kept first.
 	public bool redo() {
 		return self.step(JournalKind.Redo);
 	}
@@ -625,7 +619,7 @@ public class Commands implements IUndoLog {
 		if (self.running || self.undoing) {
 			throw StateError("nothing can be undone or redone while a command runs");
 		}
-		self.dropOpenPreview();
+		self.endOpenDrags();
 		bool undoes = kind == JournalKind.Undo;
 		UndoEntry? entry = undoes ? self.history.lastDone : self.history.lastUndone;
 		if (entry == null) {
@@ -647,34 +641,37 @@ public class Commands implements IUndoLog {
 	}
 
 	/// Runs `change` as a part of the preview called `name`, which is a command's name. The first call opens the preview, and it
-	/// stays open until it's kept or dropped. Running a command, undoing, redoing and a preview of another name drop it. When
-	/// `change` throws, the whole preview is taken back.
+	/// stays open until it's kept or dropped. Running a command, undoing and redoing keep it. When `change` throws, the whole preview
+	/// is taken back.
 	public void preview(string name, @ui Function<void()> change) {
 		if (self.running || self.undoing) {
 			throw StateError("a preview can't run while a command runs");
 		}
-		if (self.previewed != name) {
+		i64 place = self.placeOfPreview(name);
+		if (place < 0) {
 			Command? command = self.find(name);
 			if (command != null && command.destructive) {
 				throw StateError(f"'{name}' can't be undone, so it has no preview");
 			}
-			self.begin(name, command != null ? command.label : name, false);
-			self.previewed = name;
+			place = self.previews.length;
+			self.previews.push(OpenPreview(UndoEntry(name, command != null ? command.label : name), self.newNumber()));
 		}
-		UndoEntry entry = self.openRun();
-		self.running = true;
+		OpenPreview now = self.previews[place];
+		self.enter(now.entry, now.number, false);
 		try {
 			change();
 		} catch (IError error) {
-			throw self.cancel(entry, error);
+			self.previews.removeAt(place);
+			throw self.cancel(now.entry, error);
 		}
-		self.running = false;
+		self.end();
 	}
 
 	/// Ends the preview called `name` and keeps what it changed, as if the command had run once with `arguments`. Does nothing
 	/// when that preview isn't open.
 	public void keepPreview(string name, Map<string, JSONValue>? arguments = null) {
-		if (self.previewed != name) {
+		i64 place = self.placeOfPreview(name);
+		if (place < 0) {
 			return;
 		}
 		if (self.running || self.undoing) {
@@ -682,11 +679,15 @@ public class Commands implements IUndoLog {
 		}
 		Command? command = self.find(name);
 		CommandArguments values = command != null ? CommandArguments.check(command, arguments) : CommandArguments(arguments);
-		string given = JSON.stringify(JSONValue.Object(values.values), sortKeys = true);
-		UndoEntry entry = self.openRun();
+		self.finishPreview(place, JSON.stringify(JSONValue.Object(values.values), sortKeys = true));
+	}
+
+	/// Makes one step of all that the preview at `place` has changed. In the journal it's a call of its command with `given`.
+	private void finishPreview(i64 place, string given) {
+		UndoEntry entry = self.previews[place].entry;
 		self.history.reserve();
-		self.end();
-		self.journal.add(JournalKind.Run, name, given);
+		self.previews.removeAt(place);
+		self.journal.add(JournalKind.Run, entry.command, given);
 		self.revision += 1;
 		if (!entry.steps.isEmpty) {
 			self.history.add(entry);
@@ -695,26 +696,54 @@ public class Commands implements IUndoLog {
 
 	/// Ends the preview called `name` and takes back what it changed. Does nothing when that preview isn't open.
 	public void dropPreview(string name) {
-		if (self.previewed != name) {
+		i64 place = self.placeOfPreview(name);
+		if (place < 0) {
 			return;
 		}
 		if (self.running || self.undoing) {
 			throw StateError("a preview can't end while its function runs");
 		}
-		self.dropOpenPreview();
-	}
-
-	private void dropOpenPreview() {
-		UndoEntry? entry = self.open;
-		if (entry == null || self.previewed == null) {
-			return;
-		}
+		UndoEntry entry = self.previews[place].entry;
+		self.previews.removeAt(place);
 		self.undoing = true;
 		IError? failed = entry.takeBack(0);
 		self.undoing = false;
-		self.end();
 		if (failed != null) {
 			throw failed;
+		}
+	}
+
+	/// Whether the preview called `name` is open.
+	@inline public bool isPreviewing(string name) {
+		return self.placeOfPreview(name) >= 0;
+	}
+
+	private i64 placeOfPreview(string name) {
+		for (i64 i = 0; i < self.previews.length; i += 1) {
+			if (self.previews[i].entry.command == name) {
+				return i;
+			}
+		}
+		return -1;
+	}
+
+	/// Keeps the open previews, each with the value that its command has now, and tells the window that the drags have ended.
+	private void endOpenDrags() {
+		if (self.previews.isEmpty) {
+			return;
+		}
+		while (!self.previews.isEmpty) {
+			RegisteredCommand? each = self.registered.peek()[self.previews[0].entry.command];
+			@ui Function<JSONValue()>? value = each.value;
+			Map<string, JSONValue> arguments = {};
+			if (value != null) {
+				arguments["value"] = value();
+			}
+			self.finishPreview(0, JSON.stringify(JSONValue.Object(arguments), sortKeys = true));
+		}
+		@ui Function<void()>? kept = self.previewsKept;
+		if (kept != null) {
+			kept();
 		}
 	}
 
@@ -726,26 +755,34 @@ public class Commands implements IUndoLog {
 		return entry;
 	}
 
-	/// Opens a run. All the room that keeping it needs is made here, so that nothing can fail after the command has run.
+	/// Opens the run of a command or a transaction. All the room that keeping it needs is made here, so that nothing can fail after the
+	/// command has run.
 	private UndoEntry begin(string command, string label, bool destroys) {
 		if (self.undoing) {
 			throw StateError("a function that undoes or redoes a step can't run a command");
 		}
-		self.dropOpenPreview();
-		UndoEntry entry = UndoEntry(command, label);
+		self.endOpenDrags();
+		return self.enter(UndoEntry(command, label), self.newNumber(), destroys);
+	}
+
+	@inline private i64 newNumber() {
+		self.numbered += 1;
+		return self.numbered;
+	}
+
+	/// Lets `entry` record what the run with this number changes from now on.
+	private UndoEntry enter(UndoEntry entry, i64 number, bool destroys) {
 		self.history.reserve();
 		self.open = entry;
 		self.destroys = destroys;
 		self.depth = 0;
-		self.numbered += 1;
-		self.runNumber = self.numbered;
+		self.runNumber = number;
 		self.running = true;
 		return entry;
 	}
 
 	private void end() {
 		self.open = null;
-		self.previewed = null;
 		self.logged = null;
 		self.running = false;
 	}
