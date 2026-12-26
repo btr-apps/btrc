@@ -63,6 +63,31 @@ ScriptValue global(ScriptEngine engine, string name) {
 	return engine.getGlobal(name) || ScriptValue.ofNull();
 }
 
+@test void aListOfTheHostGoesWithTheScriptsThatHaveIt() {
+	Test.prints(["true", "[x, x, y]", "2 true"]);
+	ScriptEngine engine = engineOf(3000);
+	engine.eval("let last = null; fn frame(list, map) { let own = {list: list, map: map}; push(list, own); map.own = own; last = own; return len(list); }");
+	i64 most = 0;
+	for (i64 i = 0; i < 20000; i += 1) {
+		Vector<ScriptValue> list = [ScriptValue.ofInt(i)];
+		// Two values of one list, and the list of another one.
+		Map<string, ScriptValue> map = {"list": ScriptValue.ofList(list), "lists": ScriptValue.ofList([ScriptValue.ofList(list)])};
+		engine.call("frame", [ScriptValue.ofList(list), ScriptValue.ofMap(map)]);
+		most = Math.max(most, engine.memoryItemsUsed);
+	}
+	Console.print(most <= 3000);
+	// The last ones are still there, and still the same list.
+	Console.print(engine.eval("last.map.list[0] = 'x'; last.list[1].map.name = 'y'; str([last.list[0], last.map.lists[0][0], last.map.name])").toString());
+	// One that the host still has stays the host's.
+	Vector<ScriptValue> mine = [ScriptValue.ofInt(1)];
+	engine.call("frame", [ScriptValue.ofList(mine), ScriptValue.ofMap({})]);
+	engine.eval("last = null");
+	engine.eval("for (let i = 0; i < 3000; i += 1) { let r = [i]; r[0] = r; }");
+	mine[0] = ScriptValue.ofInt(2);
+	Console.print(f"{mine.length} {(mine[1].asMap()["list"] || ScriptValue.ofNull()).asList() === mine}");
+	mine.clear(); // it has a map that has it
+}
+
 @test void aScriptThatReturnsNearItsInstructionLimit() {
 	Test.prints(["42"]);
 	ScriptEngine engine = ScriptEngine(ScriptPermissions.strict(64, 8, 100));

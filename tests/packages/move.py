@@ -30,6 +30,7 @@ from btrc.lexer import END, NAME, LexError, Tokens, lex
 
 PACKAGES = ROOT / "tests" / "packages"
 MOVED = PACKAGES / "moved.toml"
+NEEDS = tomllib.loads(MOVED.read_text()).get("needs", {}) if MOVED.exists() else {}  # names of TestNeed, by Python test
 SYMBOLS = jobs.language({"language": str(LANGUAGE), "identity": "moves"}).symbols
 MOST_LINES = 700  # of a module: the repository allows 1,000
 WIDTH = 110
@@ -221,9 +222,10 @@ def program(test: Literal, made: Made, name: str) -> Program:
     if not made.errors:
         head, _, body = new.function.partition("{")
         list_ = wrapped([quoted(line.replace(made.room, new.data) if made.room else line) for line in made.printed])
-        new.function = f"@test {head.lstrip()}{{\n\tTest.prints([{list_}]);\n{body.lstrip(chr(10))}"
+        first = "".join(f"\tTest.needs(TestNeed.{need});\n" for need in NEEDS.get(test.name, ())) + f"\tTest.prints([{list_}]);\n"
+        new.function = f"@test {head.lstrip()}{{\n{first}{body.lstrip(chr(10))}"
         if not body.startswith("\n"):  # `void main() { ... }` on one line
-            new.function = f"@test {head.lstrip()}{{\n\tTest.prints([{list_}]);\n\t{body.strip().removesuffix('}').strip()}\n}}"
+            new.function = f"@test {head.lstrip()}{{\n{first}\t{body.strip().removesuffix('}').strip()}\n}}"
     return new
 
 
@@ -465,7 +467,8 @@ def main(package: str, files: list[str]) -> None:
     all_moved[package] = {test: names for test, names in moved.items() if test not in out}
     all_left[package] = {test: " ".join(why.split())[:300] for test, why in out.items()}
     text = ["# The tests in Python that btrc tests have taken the place of, by package, and the literal ones that stay, with the reason.\n"
-            "# move.py writes this file.\n"]
+            "# move.py writes this file, but for what a test needs that not every system has: a person writes that.\n",
+            "\n[needs]\n", *(f"{json.dumps(test)} = {json.dumps(needs)}\n" for test, needs in sorted(NEEDS.items()))]
     for table, packages in (("moved", all_moved), ("left", all_left)):
         for name, tests_of in sorted(packages.items()):
             text.append(f"\n[{table}.{name}]\n")

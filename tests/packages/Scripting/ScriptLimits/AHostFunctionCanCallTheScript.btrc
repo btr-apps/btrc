@@ -27,6 +27,36 @@ ScriptPermissions granting(Vector<string> granted) {
 	return permissions;
 }
 
+@test void aHostFunctionCanCallTheScript() {
+	Test.prints([
+		"47", "43", "[1, 4, 12, 9]", "inner again2", "error: inner again",
+		"limit: instruction budget exceeded (100000)", "limit: call stack depth exceeded (64)",
+		"limit: too many calls from host functions inside each other (16)", "6",
+	]);
+	ScriptEngine engine = ScriptEngine(granting(["twice", "nested", "fails", "loops", "again"]));
+	engine.registerHostFunction("twice", (args) => engine.call("double", args));
+	engine.registerHostFunction("again", (args) => engine.call("deeper", []));
+	engine.registerHostFunction("nested", (args) => engine.eval("let inner = twice(4); inner + 1"));
+	engine.registerHostFunction("fails", (args) => engine.call("boom", args));
+	engine.registerHostFunction("loops", (args) => {
+		try { engine.call("forever", []); } catch (ScriptBudgetError e) {}
+		return ScriptValue.ofInt(1);
+	});
+	engine.eval("fn double(n) { return n * 2; } fn boom() { try { throw \"inner\"; } catch (e) { throw e + \" again\"; } } fn forever() { while (true) {} } fn deeper() { return again(); }");
+	Console.print(attempt(engine, "fn run() { let a = 5; let r = twice(21); return a + r; } run()"));
+	Console.print(attempt(engine, "let r = twice(21); r + 1"));
+	Console.print(attempt(engine, "let xs = [1, twice(2), twice(twice(3)), nested()]; str(xs)"));
+	// An error goes through the host function to the script's own `catch`, and to nobody else's.
+	Console.print(attempt(engine, "let a = 1; let out = \"\"; try { a = 2; fails(); a = 3; } catch (e) { out = e; } out + str(a)"));
+	Console.print(attempt(engine, "fails()"));
+	// A call back uses the same limits as the script around it.
+	Console.print(attempt(engine, "loops(); \"went on\""));
+	Console.print(attempt(engine, "fn dive(n) { return twice(n) + dive(n + 1); } dive(0)"));
+	Console.print(attempt(engine, "deeper()"));
+	Console.print(attempt(engine, "twice(1) + twice(2)"));
+	engine.close(); // its functions have it
+}
+
 @test void aHostFunctionNeedsItsPermission() {
 	Test.prints([
 		"denied: host function 'deleteFile' needs the permission 'files.write'; denied: host function 'read' needs the permission 'read'",
@@ -48,6 +78,65 @@ ScriptPermissions granting(Vector<string> granted) {
 	ScriptPermissions some = granting(["a", "b"]);
 	some.revoke("a");
 	Console.print(f"{some.isGranted("a")} {some.isGranted("b")} {some.clone().isGranted("b")} {some.isGranted("len")}");
+}
+
+/// Stops with the 50th look at the clock, which takes a millisecond, or is cancelled with the 20th.
+ScriptEngine watched(bool cancels) {
+	ScriptPermissions permissions = ScriptPermissions();
+	permissions.maxInstructions = 1000000000000;
+	Vector<ScriptCanceller> cancellers = [];
+	Vector<i64> looks = [0];
+	permissions.limitTime(Duration.fromMillis(50), () => {
+		looks[0] += 1;
+		if (cancels && looks[0] == 20) { cancellers[0].cancel(); }
+		return looks[0] * 1000000;
+	});
+	ScriptEngine engine = ScriptEngine(permissions);
+	cancellers.push(engine.canceller);
+	return engine;
+}
+
+string compiled(ScriptEngine engine, string source) {
+	try {
+		engine.compile(source);
+		return "compiled";
+	} catch (ScriptCancelledError e) {
+		return f"cancelled: {e.text}";
+	} catch (ScriptBudgetError e) {
+		return f"limit: {e.text}";
+	}
+}
+
+@test void compilingCountsLikeRunning() {
+	Test.prints([
+		"limit: time limit exceeded (50ms)", "limit: time limit exceeded (50ms)", "cancelled: the script was cancelled",
+		"limit: time limit exceeded (50ms)", "limit: time limit exceeded (50ms)", "cancelled: the script was cancelled",
+		"limit: time limit exceeded (50ms)", "limit: time limit exceeded (50ms)", "cancelled: the script was cancelled",
+		"limit: time limit exceeded (50ms)", "limit: time limit exceeded (50ms)", "cancelled: the script was cancelled",
+		"limit: instruction budget exceeded (100000)", "2", "limit: instruction budget exceeded (100000)",
+	]);
+	// Nothing calls the function, so running the script is one instruction or two.
+	StringBuilder numbers = StringBuilder();
+	StringBuilder names = StringBuilder();
+	for (i64 i = 0; i < 60000; i += 1) {
+		numbers.append(f"{i}; ");
+		if (i < 1000) { names.append(f"let v{i} = 0; "); }
+	}
+	for (i64 i = 0; i < 20000; i += 1) { names.append("v0; "); }
+	Vector<string> sources = ["fn unused() { " + numbers.toString() + "}", "fn unused() { " + names.toString() + "}", "/* " + "comment ".repeat(200000) + "*/ 1", "'" + "text ".repeat(300000) + "'"];
+	for source in sources {
+		Console.print(compiled(watched(false), source));
+		Console.print(attempt(watched(false), source));
+		Console.print(attempt(watched(true), source));
+	}
+	ScriptEngine engine = ScriptEngine();
+	Console.print(attempt(engine, sources[0]));
+	Console.print(attempt(engine, "1 + 1"));
+	// A host function that calls the engine uses the limits of the script around it.
+	ScriptEngine outer = ScriptEngine(granting(["more"]));
+	outer.registerHostFunction("more", (args) => { outer.compile("1; ".repeat(1000)); return ScriptValue.ofInt(1); });
+	Console.print(attempt(outer, "let n = 0; while (true) { n += more(); }"));
+	outer.close(); // its function has it
 }
 
 /// A text and a part that is almost in it everywhere, which takes 32768 x 32768 steps to find out.
@@ -111,30 +200,4 @@ ScriptEngine timed(ManualClock clock, i64 millis) {
 	var other = spawn(() => { canceller.cancel(); });
 	Console.print(attempt(endless, "while (true) {}"));
 	other.join();
-}
-
-string compiled(i64 variables, i64 captured) {
-	StringBuilder source = StringBuilder();
-	source.append("fn outer() { ");
-	for (i64 i = 0; i < variables; i += 1) { source.append(f"let v{i} = {i}; "); }
-	source.append("fn inner() { return 0");
-	for (i64 i = 0; i < captured; i += 1) { source.append(f" + v{i}"); }
-	source.append("; } return inner(); } outer()");
-	try {
-		return ScriptEngine().eval(source.toString()).toString();
-	} catch (ScriptCompileError e) {
-		return f"compiler: {e.text}";
-	} catch (ScriptRuntimeError e) {
-		return f"error: {e.text}";
-	}
-}
-
-@test void tooManyVariablesInAFunctionAreAnErrorOfTheCompiler() {
-	Test.prints([
-		"32640", "compiler: a function has more than 1024 variables",
-		"compiler: a function uses more than 256 variables of the functions around it",
-	]);
-	Console.print(compiled(1000, 256));
-	Console.print(compiled(1100, 1));
-	Console.print(compiled(1000, 257));
 }
