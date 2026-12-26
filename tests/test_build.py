@@ -11,14 +11,17 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
-from btrc.build import Result, build, kept, state_path  # noqa: E402
-from btrc.store import Store, digest, key  # noqa: E402
+from btrc import scheduler  # noqa: E402
+from btrc.build import Result, build, kept, packed, state_path  # noqa: E402
+from btrc.store import Store, digest, key, write  # noqa: E402
 from benchmark import write_package  # noqa: E402
 from manifests import core_imports, declare, here, manifest  # noqa: E402
 from shared_tools import own_store  # noqa: E402
@@ -30,8 +33,7 @@ from pathlib import Path
 from btrc.store import INLINE, Store, key
 store = Store(Path(sys.argv[1]))
 for each in range(4000):
-    store.put(key(each), b"%d" % each + bytes(0 if each % 20 else INLINE))
-store.flush()
+    store.write_entry(key(each), b"%d" % each + bytes(0 if each % 20 else INLINE))
 """
 
 
@@ -458,7 +460,7 @@ class Cache(unittest.TestCase):
                                   env={**os.environ, "PYTHONPATH": str(ROOT / "engine" / "python")},
                                   stderr=subprocess.PIPE) as writer:
                 while writer.poll() is None:
-                    store.swept = 0
+                    write(store.root / "swept", packed(1))  # the last sweep was long ago
                     store.sweep(hours * 3600, set())
                 self.assertEqual((writer.returncode, writer.stderr.read()), (0, ""))
         self.assertEqual([each for each in range(4000) if store.find(key(each)) is None], [])
@@ -467,8 +469,7 @@ class Cache(unittest.TestCase):
         data = store.find(key(20))
         blob = store.root / "blobs" / digest(data)[:2] / digest(data)
         os.utime(blob, (0, 0))
-        store.put(key("another"), data)
-        store.flush()
+        store.write_entry(key("another"), data)
         self.assertGreater(blob.stat().st_mtime, 0)
 
 
@@ -489,22 +490,25 @@ class Parallel(unittest.TestCase):
         self.assertEqual(parallel.output(second), HELLO)
 
     def test_workers_write_the_same_c_as_the_main_thread(self):
-        serial, parallel = Workspace(self), Workspace(self)
-        for workspace in (serial, parallel):
+        serial, copies, threads = Workspace(self), Workspace(self), Workspace(self)
+        for workspace in (serial, copies, threads):
             shutil.rmtree(workspace.package)
             workspace.package = write_package(workspace.root, modules=16, functions=25)
-        # Measured costs that make starting workers look free, so this build starts them at once. The
-        # main thread runs jobs until a worker is free, and the package is large enough to still
-        # have jobs left by then.
-        store = Store(parallel.store)
-        store.costs = {"warmup": 0.0, "parse": 1.0, "check": 1.0}
-        store.save()
-        self.assertEqual(serial.build(jobs=1).diagnostics, [])
-        result = parallel.build(jobs=4)
-        self.assertEqual(result.diagnostics, [])
-        self.assertGreater(result.in_workers, 0)
-        for path in sorted((serial.package / "build" / here()).iterdir()):
-            self.assertEqual(path.read_bytes(), (parallel.package / "build" / here() / path.name).read_bytes())
+        self.assertEqual(serial.build(jobs=1).in_workers, 0)
+        results = [copies.build(jobs=4)]
+        # A process with threads of its own isn't copied: then the workers are new processes, as on Windows.
+        end = threading.Event()
+        threading.Thread(target=end.wait).start()
+        with mock.patch.object(scheduler, "Copies", side_effect=AssertionError("a process with threads was copied")):
+            try:
+                results.append(threads.build(jobs=4))
+            finally:
+                end.set()
+        for workspace, result in zip((copies, threads), results):
+            self.assertEqual(result.diagnostics, [])
+            self.assertGreater(result.in_workers, 0)
+            for path in sorted((serial.package / "build" / here()).iterdir()):
+                self.assertEqual(path.read_bytes(), (workspace.package / "build" / here() / path.name).read_bytes())
 
     def test_a_program_gives_the_same_c_wherever_its_nodes_are_in_memory(self):
         code = ("import sys; from btrc.build import build; used = [bytes(each % 400) for each in range(int(sys.argv[3]))]; "

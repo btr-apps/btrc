@@ -18,7 +18,7 @@ from .formatter import grammar_of
 from .lexer import Tokens, location
 from .lowering import located
 from .program import Program
-from .queries import Engine
+from .queries import ACTIONS, Engine
 from .recovery import (
     collect_facts, extract_doc, fmt_sig, incomplete, left_out, offset_of, parse_recovering, tok_span,
 )
@@ -162,7 +162,6 @@ class IdeWorkspace:
     def shutdown(self) -> bool:
         if "prog" in self.__dict__:
             self.prog.pool.stop()
-            self.prog.store.flush()
         return True
 
     def files(self) -> list[str]:
@@ -229,9 +228,8 @@ class IdeWorkspace:
         """Type-checks one declaration with caching and returns its relative-token IDE facts."""
         checked = real, decl["label"], decl["n"]
         self.query(("check", *checked))
-        entry = self.prog.engine.graph.get(("check", *checked))
-        ck = tuple(entry[3]) if entry and entry[3] else None
-        if ck is not None and ck in self.facts_cache:
+        ck = tuple(self.prog.engine.graph["check", *checked][ACTIONS])
+        if ck in self.facts_cache:
             return self.facts_cache[ck]
         job = self.prog.given.pop(checked, None)
         if job is None:
@@ -251,8 +249,7 @@ class IdeWorkspace:
                 if not tries or not left_out(self.prog.language, tree, located(error)[0]):
                     facts = {"hovers": [], "defs": [], "locals": []}
         facts["table"] = st
-        if ck is not None:
-            self.facts_cache[ck] = facts
+        self.facts_cache[ck] = facts
         return facts
 
     def labels(self, function: dict) -> Iterable[str]:
