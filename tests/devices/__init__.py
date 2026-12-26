@@ -95,6 +95,7 @@ class Device:
     """What each kind of device answers. Only `run` has no answer here."""
 
     target, processor = "", ""
+    cc = "cc"  # what the script with its compiler is called, in the device's folder
     shares_files = False  # whether these are the files of this computer
     says_no_to: Iterable[str] = ()  # the words of `[app.asks]` that the device can refuse for a person
     lacks: dict[str, str] = {}  # what the system refuses to every program of ours, by the name of a TestNeed, and why
@@ -116,7 +117,7 @@ class Device:
         """The program of a package, built for the device."""
         self.home.mkdir(parents=True, exist_ok=True)
         command, headers = self.compiler()
-        return made(package, self.name, self.target, self.processor, profile, BTRC_CC=script(self.home / "cc", command), SDKROOT=str(headers or ""),
+        return made(package, self.name, self.target, self.processor, profile, BTRC_CC=script(self.home / self.cc, command), SDKROOT=str(headers or ""),
                     ZIG_GLOBAL_CACHE_DIR=str(HOME / "zig"), ZIG_LOCAL_CACHE_DIR=str(HOME / "zig"))
 
     def running(self) -> bool:
