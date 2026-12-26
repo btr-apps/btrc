@@ -73,10 +73,10 @@ public struct GtkReader {
 		return isFound == 0 ? null : Rect(f64(bounds.origin.x), f64(bounds.origin.y), f64(bounds.size.width), f64(bounds.size.height));
 	}
 
-	/// Whether a screen reader says `name` for the widget of `handle`.
+	/// Whether a screen reader says `name` for the widget of `handle`. False if GTK has no way to a screen reader here.
 	public bool speaks(Handle<View> handle, string name) {
 		NodePeer? peer = self.peerOf(handle);
-		return peer != null && gtk_test_accessible_check_text(peer.widget, code(GTK_ACCESSIBLE_PROPERTY_LABEL()), name) == null;
+		return peer != null && gtk_accessible_get_at_context(peer.widget) != null && gtk_test_accessible_check_text(peer.widget, code(GTK_ACCESSIBLE_PROPERTY_LABEL()), name) == null;
 	}
 
 	/// Clicks the control `handle` through GTK, as Space does. False if it's no control.

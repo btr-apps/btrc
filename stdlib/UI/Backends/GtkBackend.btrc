@@ -868,7 +868,11 @@ public class GtkBackend implements IUIBackend, IFrameCapture {
 			peer.setInk(inkClass(textInk));
 			gtk_label_set_attributes(peer.widget, labelLooks(font, textInk == null ? textColor : null, self.labelTexts.textScale));
 		}
-		Look look = Look(cssColorOf(tree.backgroundOf(handle), tree.backgroundInkOf(handle), false, isStrong), isLabel ? "" : cssColorOf(textColor, textInk, true, isStrong), tree.borderColorOf(handle), tree.borderWidthOf(handle), tree.cornerRadiusOf(handle), isLabel || font.role != null ? null : TextFont(font.size * self.labelTexts.textScale, font.weight));
+		string background = cssColorOf(tree.backgroundOf(handle), tree.backgroundInkOf(handle), false, isStrong);
+		Color? border = tree.borderColorOf(handle);
+		// Only what the app draws has the app's corners. All else keeps the theme's.
+		f64 radius = background.isEmpty && border == null ? 0.0 : tree.cornerRadiusOf(handle);
+		Look look = Look(background, isLabel ? "" : cssColorOf(textColor, textInk, true, isStrong), border, tree.borderWidthOf(handle), radius, isLabel || font.role != null ? null : TextFont(font.size * self.labelTexts.textScale, font.weight));
 		peer.setLook(self.looks, self.looks.take(look));
 	}
 
