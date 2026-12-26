@@ -5,7 +5,7 @@ import Library.Geometry.Rect;
 import Library.UI.{ControlCatalog, IconCatalog, ThemeCatalog};
 import Library.UI.Drawn.{ControlState, ControlTexts};
 import Library.UI.Layout.TextMeasurer;
-import Library.UI.Themes.{Appearance, Glyph, Look, Part, TextSetter, TextStyle};
+import Library.UI.Themes.{Appearance, DrawnTheme, Glyph, Look, Part, TextSetter, TextStyle};
 import Library.UI.Tree.ViewTree;
 import Library.UI.View.View;
 
@@ -19,7 +19,7 @@ TextStyle styleOf(Appearance appearance, Piece piece, TextFont font, Part part, 
 	TextStyle style = appearance.text(piece, font.role || Font.Body, TextUse.Control, part);
 	f64 size = font.role == null ? font.size : style.size;
 	f64 weight = font.role == null ? TextStyle.weightOf(font.weight) : style.weight;
-	return TextStyle(style.face, size * scale, style.line / style.size * size * scale, weight, style.tracking, style.wordSpace, style.cut, font.hasEqualDigits);
+	return TextStyle(style.face, size * scale, style.line / style.size * size * scale, weight, style.tracking, style.wordSpace, style.cut, font.hasEqualDigits, style.raised / style.size * size * scale);
 }
 
 /// Measures texts and controls for the layout.
@@ -70,7 +70,13 @@ class DrawnTexts implements ITextMeasurer {
 				return Size(FIELD_WIDTH + self.appearance.glyph(Piece.SearchField, IconKind.Search, part).size + field.gap, field.height);
 			case ControlKind.Switch:
 				Room track = self.appearance.room(Piece.SwitchTrack, part);
-				return Size(track.width, Math.max(track.height, self.appearance.room(Piece.SwitchThumb, part).height));
+				f64 width = track.width;
+				if (track.hasWords) {
+					DrawnTheme theme = self.appearance.theme;
+					f64 words = Math.max(self.extentOf(theme.wordOn, Piece.SwitchTrack, font, part).width, self.extentOf(theme.wordOff, Piece.SwitchTrack, font, part).width);
+					width = Math.max(width, Math.ceil(2.0 * track.padding + self.appearance.room(Piece.SwitchThumb, part).width + words + 2.0 * track.gap));
+				}
+				return Size(width, Math.max(track.height, self.appearance.room(Piece.SwitchThumb, part).height));
 			case ControlKind.Slider:
 				return Size(SLIDER_WIDTH, Math.max(self.appearance.room(Piece.SliderTrack, part).height, self.appearance.room(Piece.SliderThumb, part).height));
 			case ControlKind.ProgressIndicator, ControlKind.LevelIndicator:

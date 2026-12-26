@@ -18,14 +18,19 @@ const Tone TEXT = Tone(0x141413FF, 0xFAF9F5FF);
 const Tone SECONDARY = Tone(0x3D3D3AFF, 0xC2C0B6FF);
 /// With more contrast there is no third gray for texts.
 const Tone TERTIARY = Tone(0x73726CFF, 0x9C9A92FF, 0xC2C0B6FF);
+/// The third gray on the plate under the pointer.
+const Tone TERTIARY_ON_HOVER = Tone(0x706F69FF, 0x9C9A92FF, 0xC2C0B6FF);
 const Tone ON_PRIMARY = Tone(0xFFFFFFFF, 0x30302EFF, 0x141413FF);
 const Tone CLAY = Tone(0xD97757FF, 0xD97757FF);
 const Tone CLAY_FILL = Tone(0xC6613FFF, 0xC6613FFF);
 const Tone CLAY_HOVER = Tone(0xC86641FF, 0xC86641FF);
 const Tone BLUE = Tone(0x2C84DBFF, 0x2C84DBFF);
 const Tone DANGER = Tone(0x8A2424FF, 0xFE8181FF);
-const Tone DANGER_FILL = Tone(0xB53333FF, 0xDD5353FF);
+/// The maker has #DD5353 in the dark, on which white words have a contrast of 3.8. This one is the lightest with 4.5.
+const Tone DANGER_FILL = Tone(0xB53333FF, 0xD83C3CFF);
 const Tone INFO = Tone(0x3266ADFF, 0x80AADDFF);
+/// The same blue on its own plate, one step stronger than the maker's, for a contrast of 4.5 instead of 4.4.
+const Tone ON_INFO_SOFT = Tone(0x3165ABFF, 0x81ABDDFF);
 const Tone INFO_SOFT = Tone(0xD3E5F8FF, 0x1C3F62FF);
 const Tone DONE = Tone(0x437426FF, 0x7AB948FF);
 const Tone DONE_SOFT = Tone(0xE7F1DAFF, 0x004708FF);
@@ -53,6 +58,8 @@ const f64 COMING = 0.95;
 /// The main button is nearly black and doesn't change under the pointer. A press makes the plate smaller and leaves the words as they are.
 /// Blue is for what is on and for the focus. Clay is for the one button that sends, and for the thumb of a slider.
 public class SoMa extends DrawnTheme {
+	private const Vector<Shadow> cardDepth = [Shadow(4.0, 24.0, Color(10, 10, 10, 10))];
+	private const Vector<Shadow> cardDarkDepth = [Shadow(4.0, 24.0, Color(10, 10, 10, 15))];
 	private const Vector<Shadow> menuDepth = [Shadow(2.0, 8.0, Color(0, 0, 0, 20))];
 	private const Vector<Shadow> dialogDepth = [Shadow(20.0, 40.0, Color(0, 0, 0, 38))];
 	/// The large field for a message. Its shadow gets twice as strong with the focus.
@@ -78,6 +85,8 @@ public class SoMa extends DrawnTheme {
 	public SoMa() {
 		super();
 		self.menuPlace = MenuPlace.BelowEnd;
+		self.answersAtEnd = true;
+		self.answersRoom = 16.0;
 		self.color(Ink.Canvas, Color.hex(GROUND.light), Color.hex(GROUND.dark));
 		self.color(Ink.Surface, Color.hex(GROUND.light), Color.hex(GROUND.dark));
 		self.color(Ink.Elevated, Color.hex(RAISED.light), Color.hex(RAISED.dark));
@@ -146,6 +155,10 @@ public class SoMa extends DrawnTheme {
 
 	public override Look button(Part part) {
 		bool isActive = part.isHovered || part.isPressed || part.isOpen || part.isOn || part.isTarget;
+		if (part.place == Place.Picture && (part.role == Role.Plain || part.role == Role.Quiet)) {
+			// Nobody knows what is below it there, so it has a ground at rest too.
+			return self.pressed(self.plate(part, isActive ? HOVER : RAISED, TEXT, 8.0).bordered(self.line(part, STRONG_LINE)), part);
+		}
 		Look look = Look();
 		switch (part.role) {
 			case Role.Main:
@@ -188,7 +201,7 @@ public class SoMa extends DrawnTheme {
 	}
 
 	public override Look switchTrack(Part part) {
-		return self.ringed(self.usable(self.plate(part, part.isOn ? BLUE : TRACK, TEXT, part.height / 2.0), part), part, BLUE, 1.0);
+		return self.ringed(self.usable(Look.on(self.ink(part, part.isOn ? BLUE : TRACK), part.isOn ? Paint.flat(Color.white) : self.ink(part, TEXT), part.height / 2.0), part), part, BLUE, 1.0);
 	}
 
 	public override Look switchThumb(Part part) {
@@ -242,10 +255,11 @@ public class SoMa extends DrawnTheme {
 		bool isActive = part.isHovered || part.isFocused || part.isOpen;
 		Tone text = part.role == Role.Danger ? DANGER : isActive ? TEXT : SECONDARY;
 		Look look = isActive ? self.plate(part, HOVER, text, 8.0) : Look.bare(self.ink(part, text)).round(Corners.all(8.0));
-		return self.usable(look.withQuiet(self.ink(part, TERTIARY)), part);
+		return self.usable(look.withQuiet(self.ink(part, isActive ? TERTIARY_ON_HOVER : TERTIARY)), part);
 	}
 
-	/// Selected and under the pointer are steps of the gray. The words get no other weight and no color.
+	/// Selected and under the pointer are steps of the gray. The words get no other weight and no color. In a list a hairline is between two rows
+	/// that have no plate.
 	public override Look row(Part part) {
 		f64 corner = part.place == Place.Sidebar ? 6.0 : 8.0;
 		Look look = Look.bare(self.ink(part, part.place == Place.Card ? TEXT : SECONDARY)).round(Corners.all(corner));
@@ -254,6 +268,8 @@ public class SoMa extends DrawnTheme {
 			look = self.plate(part, part.place == Place.Card || part.place == Place.Dialog ? HOVER : SELECTED, TEXT, corner);
 		} else if (part.isHovered || part.isPressed || part.isOpen || part.isTarget) {
 			look = self.plate(part, HOVER, SECONDARY, corner);
+		} else if (part.place == Place.List && !part.isLast && !part.isOnAfter) {
+			look.line = Edge(self.ink(part, LINE), HAIRLINE, span = EdgeSpan.Bottom, inset = 10.0);
 		}
 		return self.ringed(self.usable(look, part), part, BLUE, 1.0);
 	}
@@ -271,7 +287,7 @@ public class SoMa extends DrawnTheme {
 	}
 
 	public override Look card(Part part) {
-		return self.plate(part, RAISED, TEXT, 12.0).bordered(self.line(part, LINE));
+		return self.plate(part, RAISED, TEXT, 12.0).bordered(self.line(part, LINE)).shadowed(part.isDark ? self.cardDarkDepth : self.cardDepth);
 	}
 
 	/// Ivory and not white, which is for the field and the list in it.
@@ -292,7 +308,7 @@ public class SoMa extends DrawnTheme {
 			case Meaning.None:
 				return self.plate(part, SELECTED, SECONDARY, 6.0);
 			case Meaning.Info:
-				return self.plate(part, INFO_SOFT, INFO, 6.0);
+				return self.plate(part, INFO_SOFT, ON_INFO_SOFT, 6.0);
 			case Meaning.Done:
 				return self.plate(part, DONE_SOFT, DONE, 6.0);
 			case Meaning.Warning:

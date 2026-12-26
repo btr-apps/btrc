@@ -141,7 +141,7 @@ public class TextSetter {
 	@ui private TextSetting settingOf(TextStyle style) {
 		Typeface? type = style.face;
 		if (type == null) {
-			return TextSetting(null, LineSetting(style.size, style.tracking, style.wordSpace, style.hasEqualDigits), style.line * 0.75);
+			return TextSetting(null, LineSetting(style.size, style.tracking, style.wordSpace, style.hasEqualDigits), style.line * 0.75 - style.raised);
 		}
 		Fit fit = type.fitFor(style.weight, style.size);
 		f64 size = style.size * type.size;
@@ -151,13 +151,13 @@ public class TextSetter {
 		// The numbers of the style are parts of its own size, and those of a line are parts of the font's.
 		LineSetting line = LineSetting(size, (style.tracking + fit.tracking) / type.size, (style.wordSpace + fit.wordSpace) / type.size, style.hasEqualDigits, self.signsFor(style.weight));
 		if (face == null) {
-			return TextSetting(null, line, style.line * 0.75);
+			return TextSetting(null, line, style.line * 0.75 - style.raised);
 		}
 		f64? above = type.ascent;
 		f64? below = type.descent;
 		f64 ascent = above != null ? above * style.size : face.ascent * size;
 		f64 descent = below != null ? below * style.size : face.descent * size;
-		return TextSetting(face, line, (style.line - ascent - descent) * 0.5 + ascent);
+		return TextSetting(face, line, (style.line - ascent - descent) * 0.5 + ascent - style.raised);
 	}
 
 	/// The signs of keys that go with a text as heavy as `weight`.

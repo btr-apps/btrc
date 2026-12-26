@@ -6,10 +6,11 @@ import Library.Geometry.{Point, Rect};
 import Library.Image.Color;
 import Library.UI.{ControlCatalog, FrameBuffer, Inspection, Person, Theme, ThemeCatalog};
 import Library.UI.Backends.UIBackend;
-import Library.UI.Drawn.{ControlState, DrawnControls, DrawnMenu, DrawnPointer, DrawnTexts};
+import Library.UI.Drawn.{ControlState, DrawnControls, DrawnField, DrawnMenu, DrawnPointer, DrawnTexts, TextEdit};
 import Library.UI.Input.{HeldKeys, Keymap};
 import Library.UI.Layout.{FormLook, TextMeasurer, ViewLook};
 import Library.UI.Painter.SoftwarePainter;
+import Library.UI.Services.Clipboard;
 import Library.UI.Themes.{Appearance, DrawnTheme, Look, Paint, Part, TextSetter};
 import Library.UI.Tree.{ControlHost, Session, ViewTree};
 import Library.UI.View.View;
@@ -28,8 +29,9 @@ struct NodeCommands {
 /// UISession session = UISession.withBackend(backend, 960.0, 640.0, 120.0, backend, ThemeMode.Light, 2.0);
 /// ```
 ///
-/// Whoever has the window of the system calls `pointerDown`, `pointerMove`, `pointerUp`, `menuAsked`, `keyDown` and `point` for what the person
-/// does, and `advance` for each frame.
+/// Whoever has the window of the system calls `pointerDown`, `pointerMove`, `pointerUp`, `menuAsked`, `keyDown`, `typed` and `point` for what
+/// the person does, and `advance` for each frame. A key goes to `keyDown` first. If that isn't for anything, the system makes a text of it, as
+/// its keyboard and its input methods do, and that goes to `typed`. While nothing moves, the next frame is due after `nextBeat`.
 public class DrawnBackend implements IUIBackend, IFrameCapture {
 	private DrawnTheme theme;
 	private ThemeMode mode;
@@ -53,6 +55,8 @@ public class DrawnBackend implements IUIBackend, IFrameCapture {
 	/// Whether the press that opened the menu goes on, and whether the pointer has moved since. Letting go over a row chooses it then.
 	private bool isHeldOpen = false;
 	private bool hasMoved = false;
+	/// The field that a person types into, or null.
+	private DrawnField? field = null;
 	/// Called when the window needs a frame.
 	public @noThrow @ui Function<void()>? onFrameAsked = null;
 
@@ -126,7 +130,7 @@ public class DrawnBackend implements IUIBackend, IFrameCapture {
 			Room bar = self.appearance.room(Piece.Bar, part);
 			Room dialog = self.appearance.room(Piece.Dialog, part);
 			// The shade behind a dialog is a part of the theme, so the window needs no darkness of its own.
-			return ViewLook(padding = dialog.padding, toolbarInsets = Insets.symmetric(bar.padding, 8.0), rowHeight = row.height, rowMargin = row.padding, dimming = 0.0);
+			return ViewLook(padding = dialog.padding, toolbarInsets = Insets.symmetric(bar.padding, 8.0), rowHeight = row.height, rowMargin = row.padding, dimming = 0.0, answersAtEnd = self.theme.answersAtEnd, answersRoom = self.theme.answersRoom);
 		}
 	}
 
@@ -167,6 +171,11 @@ public class DrawnBackend implements IUIBackend, IFrameCapture {
 
 	public void destroyNativeNode(Handle<View> handle) {
 		self.menus.remove(handle.slot);
+		DrawnField? field = self.field;
+		if (field != null && field.node == handle) {
+			self.field = null;
+			self.controls.useField(null);
+		}
 		self.controls.end(handle);
 	}
 
@@ -321,6 +330,15 @@ public class DrawnBackend implements IUIBackend, IFrameCapture {
 			return;
 		}
 		session.dispatchEvent(UISyntheticEvent.PointerDown(at.x, at.y, nanos, held));
+		DrawnField? field = self.fieldIn(host);
+		if (field != null && host.hitTest(at.x, at.y) == field.node) {
+			self.controls.arrangeField(host);
+			Point? inside = self.insideField(host, field, at);
+			if (inside != null) {
+				field.press(self.setter, inside, nanos, held.shift);
+				self.controls.change(field.node);
+			}
+		}
 		Handle<View> pressed = session.pressedNode;
 		self.pressedChoice = self.choiceUnder(session, pressed, at);
 		if (!pressed.isNone && host.tree.kindOf(pressed) == ControlKind.Picker) {
@@ -351,6 +369,14 @@ public class DrawnBackend implements IUIBackend, IFrameCapture {
 			menu.goTo(session.host, row);
 			return;
 		}
+		DrawnField? field = self.fieldIn(session.host);
+		if (field != null && field.isSelecting) {
+			Point? inside = self.insideField(session.host, field, at);
+			if (inside != null && !self.isFinger && field.drag(self.setter, inside.x)) {
+				self.controls.change(field.node);
+			}
+			return;
+		}
 		session.dispatchEvent(UISyntheticEvent.PointerMove(at.x, at.y, nanos, held));
 	}
 
@@ -370,6 +396,10 @@ public class DrawnBackend implements IUIBackend, IFrameCapture {
 			}
 			self.isHeldOpen = false;
 			return;
+		}
+		DrawnField? field = self.fieldIn(session.host);
+		if (field != null) {
+			field.isSelecting = false;
 		}
 		Handle<View> pressed = session.pressedNode;
 		i64 choice = self.pressedChoice;
@@ -396,6 +426,10 @@ public class DrawnBackend implements IUIBackend, IFrameCapture {
 			session.finishInput();
 			return true;
 		}
+		DrawnField? field = self.fieldIn(host);
+		if (field != null && self.pressInField(session, field, pressed)) {
+			return true;
+		}
 		Handle<View> focused = host.focusedHandle;
 		bool isOpening = pressed.move == MoveKey.Down || pressed.move == MoveKey.Up || pressed.key == "space";
 		if (!focused.isNone && host.tree.kindOf(focused) == ControlKind.Picker && isOpening && pressed.held(session.isAppleShortcuts) == HeldKeys()) {
@@ -406,6 +440,95 @@ public class DrawnBackend implements IUIBackend, IFrameCapture {
 		}
 		return session.dispatchEvent(UISyntheticEvent.KeyPress(chord));
 	}
+
+	/// The field that has the keys, or null. When another one gets them, all of its text is selected.
+	private DrawnField? fieldIn(ControlHost host) {
+		Handle<View> focused = host.focusedHandle;
+		bool isField = !focused.isNone && controlHoldsText(host.tree.kindOf(focused));
+		DrawnField? field = self.field;
+		if (field != null && isField && field.node == focused) {
+			string text = host.tree.textOf(focused);
+			if (text != field.edit.text) {
+				field.edit.follow(text);
+				self.controls.change(focused);
+			}
+			return field;
+		}
+		if (field == null && !isField) {
+			return null;
+		}
+		field = isField ? DrawnField(focused, host.tree.textOf(focused)) : null;
+		self.field = field;
+		self.controls.useField(field);
+		return field;
+	}
+
+	/// Where `at` in the window is in `field`.
+	private Point? insideField(ControlHost host, DrawnField field, Point at) {
+		Rect? place = host.layout.frame.rectOf(host.tree, field.node);
+		return place == null ? null : Point(at.x - place.x, at.y - place.y);
+	}
+
+	/// Gives `field` the keys `pressed`, and returns whether they were for its text.
+	private bool pressInField(UISession session, DrawnField field, KeyChord pressed) {
+		EditResult result = field.edit.press(pressed, session.isAppleShortcuts);
+		switch (result) {
+			case EditResult.None:
+				return false;
+			case EditResult.Moved:
+				break;
+			case EditResult.Changed:
+				self.tellText(session, field);
+			case EditResult.Copy:
+				Clipboard.writeText(field.edit.selected);
+			case EditResult.Cut:
+				Clipboard.writeText(field.edit.selected);
+				field.edit.type("");
+				self.tellText(session, field);
+			case EditResult.Paste:
+				// The answer can come later, when the person may be in another field already.
+				Clipboard.readText((text) => {
+					if (text != null) {
+						@weak(self)?.paste(field, text);
+					}
+				});
+		}
+		field.rest();
+		self.controls.change(field.node);
+		self.askForFrame();
+		return true;
+	}
+
+	private void paste(DrawnField field, string text) {
+		if (self.field === field) {
+			self.typed(text);
+		}
+	}
+
+	/// Hears that the person has typed `text`, with the keyboard or an input method of the system, and returns whether a field took it.
+	public bool typed(string text) {
+		UISession? session = self.session;
+		DrawnField? field = session == null || self.menu != null ? null : self.fieldIn(session.host);
+		if (session == null || field == null || text.isEmpty) {
+			return false;
+		}
+		field.edit.type(text);
+		field.rest();
+		self.tellText(session, field);
+		self.controls.change(field.node);
+		self.askForFrame();
+		return true;
+	}
+
+	/// Gives the app the new text of `field`. It can answer with another one, as a field does that takes only digits.
+	private void tellText(UISession session, DrawnField field) {
+		session.host.dispatchSetText(field.node, field.edit.text);
+		session.finishInput();
+		self.fieldIn(session.host);
+	}
+
+	/// In how many seconds the window needs a frame although nothing moves, because the caret comes or goes. Null if it doesn't.
+	public f64? nextBeat { get => self.controls.nextBeat; }
 
 	private i64 choiceUnder(UISession session, Handle<View> node, Point at) {
 		return choiceAt(session.host, node, at, self.appearance, self.anywhere(Place.Window));
@@ -427,7 +550,9 @@ public class DrawnBackend implements IUIBackend, IFrameCapture {
 		if (menu != null) {
 			hovered = menu.activeNode;
 		}
-		self.controls.useTouch(Touch(hovered, host.pressedBy(session.pressedNode), menu == null ? Handle() : menu.owner, self.isFinger));
+		self.fieldIn(host);
+		i64 hoveredChoice = at == null ? -1 : self.choiceUnder(session, hovered, at);
+		self.controls.useTouch(Touch(hovered, host.pressedBy(session.pressedNode), menu == null ? Handle() : menu.owner, hoveredChoice, self.pressedChoice, self.isFinger));
 		return self.controls.refresh(host, seconds);
 	}
 

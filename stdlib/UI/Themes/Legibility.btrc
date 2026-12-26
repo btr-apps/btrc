@@ -27,7 +27,7 @@ const i64 PRESSED = 2;
 const i64 OPEN = 4;
 const i64 TARGET = 8;
 
-const u8 PIECES = 33;
+const u8 PIECES = 36;
 const u8 PLACES = 9;
 const i64 SCALES = 4;
 /// Along how many steps of a gradient the contrast is measured. The least one can be between its ends.
@@ -348,7 +348,7 @@ bool isMark(Piece piece) {
 /// Whether something in `piece` has to be seen. The tracks, the thumbs and the lines hold nothing.
 bool isShown(Piece piece) {
 	switch (piece) {
-		case Piece.SwitchThumb, Piece.SliderTrack, Piece.SliderThumb, Piece.ProgressTrack, Piece.SegmentTrack, Piece.ScrollThumb, Piece.Divider, Piece.Shade, Piece.Focus:
+		case Piece.SwitchThumb, Piece.SliderTrack, Piece.SliderThumb, Piece.TrackEnd, Piece.ProgressTrack, Piece.SegmentTrack, Piece.ScrollThumb, Piece.Divider, Piece.Shade, Piece.Focus, Piece.Caret:
 			return false;
 		default:
 			return true;
