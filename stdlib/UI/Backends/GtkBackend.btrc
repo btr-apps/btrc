@@ -9,7 +9,7 @@ import Library.Commands.{Command, Commands};
 import Library.Core.Collections.{Handle, HandleMap};
 import Library.Geometry.{Point, Rect};
 import Library.Image.Color;
-import Library.UI.Backends.{GtkCapture, GtkControls, GtkDrawing, GtkFrames, GtkInput, GtkLibrary, GtkLooks, GtkPeers, GtkPlacing, GtkProgram, GtkReader, GtkRows, GtkSheet, GtkSignals, GtkSliders, GtkText, GtkWindow, UIBackend};
+import Library.UI.Backends.{GtkCapture, GtkControls, GtkDrawing, GtkFrames, GtkInput, GtkLibrary, GtkLooks, GtkPeers, GtkPlacing, GtkProgram, GtkQuestion, GtkReader, GtkRows, GtkSheet, GtkSignals, GtkSliders, GtkText, GtkWindow, UIBackend};
 import Library.UI.ControlCatalog;
 import Library.UI.FrameBuffer;
 import Library.UI.IconCatalog;
@@ -17,6 +17,7 @@ import Library.UI.Inspection;
 import Library.UI.Layout.{FormLook, TextMeasurer, ViewLook};
 import Library.UI.MaterialCatalog;
 import Library.UI.Gtk.RawGtk;
+import Library.UI.Question;
 import Library.UI.Services.{GtkServices, Menu};
 import Library.UI.{Theme, ThemeCatalog};
 import Library.UI.Tree.{ControlHost, Session, ViewTree};
@@ -28,13 +29,14 @@ const i64 DEFAULT_PUMP_EVENT_LIMIT = 64;
 const i64 NANOS_IN_A_MILLISECOND = 1000000;
 
 /// Shows the nodes of a session as GTK's widgets, in the `GtkWindow` that is attached.
-public class GtkBackend implements IUIBackend, IFrameCapture {
+public class GtkBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 	private HandleMap<View, NodePeer> peers = HandleMap<View, NodePeer>();
 	private HandleMap<View, NodePlace> places = HandleMap<View, NodePlace>();
 	/// The node of each widget, by the widget's address.
 	private const Map<u64, Handle<View>> nodes = Map<u64, Handle<View>>();
 	GtkWindow? window { get; private set; } = null;
 	GtkInput? input { get; private set; } = null;
+	const GtkQuestion asked = GtkQuestion();
 	private GtkFrames? frames = null;
 	/// Whether the session waits for a frame.
 	private bool isFrameWanted = false;
@@ -161,7 +163,28 @@ public class GtkBackend implements IUIBackend, IFrameCapture {
 		}
 	}
 
+	/// Whether a question is open, so that all that a person does is for GTK.
+	bool isAsking { get => self.asked.isOpen; }
+
+	public bool showQuestion(Question question) {
+		self.ensureOpen();
+		return self.asked.show(question, self.window, (place) => {
+			GtkBackend? live = @weak(self);
+			UISession? session = live.session;
+			try {
+				question.answer(place);
+			} catch (IError error) {
+				session?.report(error);
+			}
+		});
+	}
+
+	@noThrow public void closeQuestion() {
+		self.asked.close();
+	}
+
 	@noThrow private void detachWindow() {
+		self.asked.close();
 		self.input?.close();
 		self.input = null;
 		self.frames?.close();
