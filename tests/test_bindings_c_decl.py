@@ -3,7 +3,6 @@
 import os
 import sys
 import tempfile
-import time
 import unittest
 from pathlib import Path
 
@@ -12,7 +11,7 @@ sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc import bind_classify, conventions, jobs as bjobs
 from foreign_files import found
-from header_text import HeaderReader, compiles
+from header_text import HeaderReader, compiles, spent
 from test_preprocessor import read_c_headers
 
 
@@ -570,10 +569,10 @@ class BindingCDeclAndPerfTests(unittest.TestCase):
         took = {}
         for _ in range(3):
             for each in ("\n".join(f"typedef int T_{i};" for i in range(4000)) + "\n", text):
-                t0 = time.process_time()
+                t0 = spent()
                 reader = HeaderReader(self.convs[target], type_ranges=self.tr)
                 reader.read_text(each, names=names if each is text else [])
-                took[each is text] = min(took.get(each is text, 1e9), time.process_time() - t0)
+                took[each is text] = min(took.get(each is text, 1e9), spent() - t0)
         return reader, took[True], took[False]
 
     def test_recursion_guards_linear_scaling_and_live_macos_sdks(self) -> None:

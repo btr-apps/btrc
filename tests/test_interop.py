@@ -350,7 +350,7 @@ class InteropPackagesTests(unittest.TestCase):
                 with self.subTest(run="WASI"):
                     ran = real_headers.run_wasi(program)
                     self.assertEqual(ran.returncode, 0, ran.stderr)
-                    self.assertEqual(ran.stdout.strip(), "Session:true")
+                    self.assertEqual(ran.stdout.strip(), "StorageArea.Session:true")
 
 
 if __name__ == "__main__":

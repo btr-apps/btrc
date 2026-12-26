@@ -11,6 +11,4 @@ modules = [
 	{ module = "Library.Core.Errors.HostErrors", os = ["macos", "ios", "ipados"], file = "Errors/HostErrorsApple.btrc" },
 	{ module = "Library.Core.Errors.HostErrors", os = ["windows"], file = "Errors/HostErrorsWindows.btrc" },
 	{ module = "Library.Core.Errors.HostErrors", os = ["web"], file = "Errors/HostErrorsWeb.btrc" },
-	{ module = "Library.Core.Concurrency.HostThreads", os = ["linux", "android", "macos", "ios", "ipados", "windows"], file = "Concurrency/HostThreads.btrc" },
-	{ module = "Library.Core.Concurrency.HostThreads", os = ["web"], file = "Concurrency/HostThreadsWeb.btrc" },
 ]

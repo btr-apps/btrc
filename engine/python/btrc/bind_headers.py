@@ -166,7 +166,7 @@ def read_files(conv: Convention, files: list[tuple[str, bool, str]], wanted: set
                statements: dict | None = None) -> tuple[Convention, RawUnit]:
     """Reads the headers of a binding as its C file includes them. If one isn't C, or doesn't have what is `wanted`, all
     are read as Objective-C too. `named` are macros that a value may be. `seen` gets the sources that were read, and
-    `statements` the tokens of each name's declaration."""
+    `statements` the tokens of each name's declaration, with `struct x` for a tag."""
     names, stands_here = [name for name in wanted | named if name.isidentifier()], any(path for *_, path in files)
     is_c = stands_here or not conv.syntax.get("objc_interface")  # what `btrc-build bind` wrote is C
 
