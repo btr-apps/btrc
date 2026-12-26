@@ -9,8 +9,8 @@ const i32 PERMISSION_REQUEST = 1;
 /// What Android says about an activity.
 enum ActivityChange : u8 { Shown = 0, Hidden = 1, Ended = 2 }
 
-/// Where a question is on its way.
-enum QuestionStage : u8 { Waiting = 0, Explaining = 1, Asked = 2 }
+/// Where a question is on its way. It's `Open` once Android's question has taken the front from the activity.
+enum QuestionStage : u8 { Waiting = 0, Explaining = 1, Asked = 2, Open = 3 }
 
 /// A question for a person, and everyone who waits for the answer.
 class AndroidQuestion {
@@ -111,6 +111,9 @@ class AndroidAppState {
 		if (known != null) {
 			known.isShown = isShown;
 		}
+		if (!isShown && self.questions.length > 0 && self.questions[0].stage == QuestionStage.Asked) {
+			self.questions[0].stage = QuestionStage.Open;
+		}
 	}
 
 	/// Lets go of an activity that ends. If it showed a reason, the next one shows it again.
@@ -170,8 +173,7 @@ class AndroidAppState {
 
 	/// Adds a question, or one more who waits for the answer to the one that is open.
 	void ask(string word, string reason, @send Function<void(bool)> answered) {
-		AndroidCalls? calls = self.calls;
-		if (calls == null || self.front() == null) {
+		if (self.calls == null || self.front() == null) {
 			throw StateError(f"Android shows no question for '{word}' while the app isn't in front");
 		}
 		for each in self.questions {
@@ -183,7 +185,15 @@ class AndroidAppState {
 		AndroidQuestion question = AndroidQuestion(word, reason);
 		question.answers.push(answered);
 		self.questions.push(question);
-		Handler_post(calls.handler, calls.next); // It never runs before this returns.
+		self.goOnSoon();
+	}
+
+	/// Has Android's main thread go on with the questions when it's done with what it does now, and never before this returns.
+	void goOnSoon() {
+		AndroidCalls? calls = self.calls;
+		if (calls != null) {
+			Handler_post(calls.handler, calls.next);
+		}
 	}
 
 	/// Shows the first question, if it waits and the app is in front. After a no it begins with the reason.
@@ -221,9 +231,12 @@ class AndroidAppState {
 		question.stage = QuestionStage.Asked;
 	}
 
-	/// The word that was asked last at `stage`, or "".
-	string wordAt(QuestionStage stage) {
-		return self.questions.length > 0 && self.questions[0].stage == stage ? self.questions[0].word : "";
+	/// Whether the reason for the first question is on the screen.
+	bool isExplaining { get => self.questions.length > 0 && self.questions[0].stage == QuestionStage.Explaining; }
+
+	/// The word of Android's question that a person has just ended, or "": the app is in front again.
+	string endedWord() {
+		return self.front() != null && self.questions.length > 0 && self.questions[0].stage == QuestionStage.Open ? self.questions[0].word : "";
 	}
 
 	/// Ends the first question, and returns everyone who waits for its answer.
