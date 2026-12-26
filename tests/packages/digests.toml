@@ -563,13 +563,14 @@
 "test_structs.Structs.test_a_part_of_an_element_with_references_can_be_written" = "44440e4bbfbbe5cc"
 
 [ML]
+"test_codes.TestCodes.test_every_value_comes_back" = "d6fcf7b1f0baff5b"
 "test_ml_formats.GgufFiles.test_an_unknown_type_refuses_only_its_own_tensor" = "e45336082b60488f"
 "test_ml_formats.GgufFiles.test_no_choice_of_names_makes_a_header_slow_to_read" = "c13c3eff15477fa3"
-"test_ml_formats.GgufFiles.test_quantized_rows_are_loaded_from_a_mapped_file" = "089a941e27326f65"
+"test_ml_formats.GgufFiles.test_quantized_rows_are_loaded_from_a_mapped_file" = "b4f25c78da29f9fd"
 "test_ml_formats.GgufFiles.test_shapes_and_values_of_a_file_built_by_hand" = "6dc01f98f0981279"
 "test_ml_formats.SafetensorsFiles.test_a_name_that_is_there_twice_is_refused" = "fe3f1c875f5f7262"
 "test_ml_formats.SafetensorsFiles.test_bytes_that_belong_to_no_tensor_are_refused" = "e014147bb0390877"
-"test_ml_formats.SafetensorsFiles.test_types_and_shapes_that_a_tensor_cannot_hold_refuse_only_themselves" = "ead24e713c1d7fa9"
+"test_ml_formats.SafetensorsFiles.test_types_and_shapes_that_a_tensor_cannot_hold_refuse_only_themselves" = "26731d2328bfbfc6"
 "test_ml_tensors.Tensors.test_products_of_matrices_are_the_sums_of_the_plain_loop" = "380213e29ffb1e24"
 "test_ml_tensors.Tensors.test_the_kernels_give_the_numbers_of_a_tensor" = "042d410d0c9bfc5b"
 "test_ml_tensors.Tensors.test_the_layout_of_the_largest_tensors_of_published_models" = "61d46742453c8564"
@@ -577,7 +578,6 @@
 "test_stdlib_ml.TestStdlibML.test_autograd_tied_weights_ilayer_mha_and_identity_optimizers" = "ad3c4a821b6de7ec"
 "test_stdlib_ml.TestStdlibML.test_safetensors_and_gguf_codecs_and_malformed_rejections" = "4cebe7ba3204ecf2"
 "test_stdlib_ml.TestStdlibML.test_tensor_ops_norms_rope_and_quantization" = "a7d4d788856fc749"
-"test_codes.TestCodes.test_every_value_comes_back" = "d6fcf7b1f0baff5b"
 
 [Memory]
 "test_soundness.Soundness.test_a_closure_can_be_a_call_that_returns_nothing" = "c931e263a1f01196"
