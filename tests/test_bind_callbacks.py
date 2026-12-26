@@ -637,7 +637,7 @@ class BindCallbackTests(unittest.TestCase):
             ]
             for idx, bt in enumerate(bad_tomls):
                 bp = _make_pkg(tmp, f"Bad{idx}", {"box.h": hdr, "btrc.toml": bt, "Main.btrc": "void main() {}\n"})
-                rb = build.build(bp, tmp / f"store_b{idx}", language=LANGUAGE)
+                rb = build.build(bp, tmp / "store", language=LANGUAGE)  # the one store has Core already
                 self.assertTrue(any("E0144" in d for d in rb.diagnostics), (idx, rb.diagnostics))
 
             # 3. A closed callback gives closed-value.
@@ -648,7 +648,7 @@ class BindCallbackTests(unittest.TestCase):
                     'params = [{ name = "c", c-type = "void *", role = "context" }]\n'
                 )
                 lp = _make_pkg(tmp, f"Lock_{tag}", {"box.h": hdr, "btrc.toml": t, "Main.btrc": "import LockSens.Raw;\nvoid main() {}\n"})
-                rl = build.build(lp, tmp / f"store_l_{tag}", language=LANGUAGE)
+                rl = build.build(lp, tmp / "store", language=LANGUAGE)
                 self.assertEqual(rl.diagnostics, [], rl.diagnostics)
                 return (lp / "build" / "bindings" / here() / "LockSens.Raw.btrc").read_text()
             self.assertNotEqual(_module_of("base", "0"), _module_of("closed", "-1"))
@@ -863,7 +863,7 @@ class BindCallbackTests(unittest.TestCase):
                 # Keep generated module name matching package name.
                 tables(pkg, toml_s.replace("SendApp.Raw", f"SendApp_{label}.Raw"))
                 (pkg / "Main.btrc").write_text(main_src.replace("SendApp.Raw", f"SendApp_{label}.Raw"))
-                res = build.build(pkg, tmp / f"store_{label}", jobs=2, language=LANGUAGE, check_only=True)
+                res = build.build(pkg, tmp / "store", jobs=2, language=LANGUAGE, check_only=True)
                 if expect_e0136:
                     self.assertTrue(any("E0136" in d for d in res.diagnostics), f"{label}: {res.diagnostics}")
                 else:
