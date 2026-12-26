@@ -1,0 +1,272 @@
+//! DebugServer: runs a program for an editor with the debug adapter protocol. LLDB does the work, and this server shows it in btrc.
+
+import BtrcEditor.{Debugger, DebugSession, Engine};
+import Library.Core.Concurrency.BlockingQueue;
+import Library.Core.Data.{JSON, JSONNode};
+import Library.Core.Time.Duration;
+import Library.Net.RPCReader;
+import Library.System.{Path, StdioStream};
+
+/// What the server can do, for the answer to `initialize`.
+const string DEBUG_CAPABILITIES = "{\"supportsConfigurationDoneRequest\":true,\"supportsEvaluateForHovers\":true,\"supportTerminateDebuggee\":true,\"supportsTerminateRequest\":true,\"supportsDelayedStackTraceLoading\":true,\"supportsHitConditionalBreakpoints\":true,\"exceptionBreakpointFilters\":[{\"filter\":\"thrown\",\"label\":\"Stop when an error is thrown\"}]}";
+
+/// How long the program may take to stop before the debugger is asked again.
+const i64 PAUSE_AGAIN_MS = 100;
+
+/// Whether the editor gets an event of the debugger as it is.
+bool isPassed(string event) {
+	return ["initialized", "output", "terminated", "exited", "thread", "process", "breakpoint"].contains(event);
+}
+
+class DebugServer {
+	private const StdioStream stream;
+	private const BlockingQueue<Arrival> arrivals;
+	private DebugSession? running = null;
+	private i64 sent = 0;
+	/// The editor's request to start the program, and its number at the debugger, which answers when the breakpoints are set.
+	private JSONNode? launch = null;
+	private i64 launched = 0;
+	/// Whether the editor knows that the program has ended.
+	private bool hasToldEnd = false;
+
+	DebugServer(StdioStream stream, BlockingQueue<Arrival> arrivals) {
+		self.stream = stream;
+		self.arrivals = arrivals;
+	}
+
+	/// Answers until the editor ends the session, and returns the program's exit code.
+	i32 run() {
+		bool goesOn = true;
+		while (goesOn) {
+			Arrival? arrival = self.next();
+			string? text = arrival == null ? null : arrival.text;
+			if (arrival == null || text == null) {
+				goesOn = arrival != null && arrival.from == FROM_DEBUGGER; // the editor still ends the session
+				if (goesOn) {
+					self.session().debugger.hasEnded = true;
+				}
+			} else if (arrival.from == FROM_DEBUGGER) {
+				try {
+					self.takeEvent(JSON.read(text));
+				} catch (IError ended) {} // while it was asked about the event
+			} else {
+				goesOn = self.takeRequest(JSON.read(text));
+			}
+			self.answerLaunch();
+			self.tellEnd();
+		}
+		DebugSession? last = self.running;
+		if (last != null) {
+			last.end();
+		}
+		return 0;
+	}
+
+	/// Waits for the next message, or returns null when no more can come. The debugger loses a pause that comes while the program
+	/// starts or goes on, so it's asked again until the program stops.
+	private Arrival? next() {
+		while (true) {
+			DebugSession? running = self.running;
+			if (running != null && !running.debugger.later.isEmpty) {
+				return running.debugger.later.removeAt(0);
+			}
+			if (running == null || !running.isPausing) {
+				return self.arrivals.pop();
+			}
+			Arrival? arrival = self.arrivals.popWithin(PAUSE_AGAIN_MS * NANOS_PER_MILLI);
+			if (arrival != null || self.arrivals.isClosed) {
+				return arrival;
+			}
+			try {
+				running.pause(0);
+			} catch (IError ended) {
+				running.isPausing = false;
+				self.tellEnd(); // no message about it comes any more
+			}
+		}
+		return null;
+	}
+
+	private void send(string type, Map<string, JSONValue> message) {
+		self.sent += 1;
+		message["seq"] = JSONValue.Int(self.sent);
+		message["type"] = JSONValue.Text(type);
+		self.stream.writeText(RPCReader.framed(JSON.stringify(JSONValue.Object(message)), hasHeader = true));
+	}
+
+	private void event(string name, JSONValue body) {
+		self.send("event", {"event": JSONValue.Text(name), "body": body});
+	}
+
+	private void answer(JSONNode request, JSONValue body) {
+		self.send("response", {"request_seq": request["seq"].value, "command": request["command"].value, "success": JSONValue.Bool(true), "body": body});
+	}
+
+	private void refuse(JSONNode request, string why) {
+		self.send("response", {
+			"request_seq": request["seq"].value, "command": request["command"].value, "success": JSONValue.Bool(false), "message": JSONValue.Text(why),
+		});
+	}
+
+	/// Answers a request of the editor. Returns whether there can be more of them.
+	private bool takeRequest(JSONNode request) {
+		string command = request["command"].text;
+		try {
+			JSONValue? body = self.handle(command, request, request["arguments"]);
+			if (body != null) {
+				self.answer(request, body);
+			}
+		} catch (IError error) {
+			self.refuse(request, error.message());
+		}
+		return command != "disconnect";
+	}
+
+	private DebugSession session() {
+		DebugSession? running = self.running;
+		if (running == null) {
+			throw StateError("no program runs");
+		}
+		return running;
+	}
+
+	/// The body of the answer to a request, or null if the answer comes later.
+	private JSONValue? handle(string command, JSONNode request, JSONNode given) {
+		JSONValue nothing = JSONValue.Object(Map<string, JSONValue>());
+		if (command == "initialize") {
+			return JSON.parse(DEBUG_CAPABILITIES);
+		}
+		if (command == "launch") {
+			self.start(request, given);
+			return null;
+		}
+		if (command == "disconnect" && self.running == null) {
+			return nothing;
+		}
+		DebugSession session = self.session();
+		if (command == "setExceptionBreakpoints") {
+			Vector<JSONValue> places = [];
+			for each in given["filters"].items { // there is only the one for `throw`
+				places.push(JSONValue.Object({"name": JSONValue.Text(RAISE)}));
+			}
+			session.debugger.ask("setFunctionBreakpoints", {"breakpoints": JSONValue.Array(places)});
+			return nothing;
+		}
+		if (command == "stackTrace") {
+			i64 most = given["levels"].integerOr(0);
+			return session.stack(given["threadId"].integer, given["startFrame"].integerOr(0), most == 0 ? I64_MAX : most);
+		}
+		if (command == "scopes") {
+			return session.scopes(given["frameId"].integer);
+		}
+		if (command == "variables") {
+			return session.inside(given["variablesReference"].integer, given["start"].integerOr(0), given["count"].integerOr(0));
+		}
+		if (command == "evaluate") {
+			return session.evaluate(given["expression"].text, given["frameId"].integerOr(0));
+		}
+		if (command == "continue" || command == "next" || command == "stepIn" || command == "stepOut") {
+			session.go(command, given["threadId"].integer);
+			return JSONValue.Object({"allThreadsContinued": JSONValue.Bool(true)});
+		}
+		if (command == "pause") {
+			session.pause(given["threadId"].integerOr(0));
+			return nothing;
+		}
+		if (command == "threads") {
+			return session.threads();
+		}
+		if (command == "setBreakpoints" || command == "configurationDone" || command == "terminate") {
+			JSONNode found = session.debugger.ask(command, given.exists ? JSON.asObject(given.value) || Map<string, JSONValue>() : Map<string, JSONValue>());
+			if (!found["success"].boolean) {
+				throw StateError(found["message"].textOr("the debugger can't do that"));
+			}
+			if (command == "setBreakpoints" && given["breakpoints"].items.length > 0) {
+				session.prepare(given["source"]["path"].text, given["breakpoints"].items[0]["line"].integer);
+			}
+			return found["body"].exists ? found["body"].value : nothing;
+		}
+		if (command == "disconnect") {
+			return nothing;
+		}
+		throw StateError(f"there is no request '{command}'");
+	}
+
+	/// Builds the package for the debugger and starts its program.
+	private void start(JSONNode request, JSONNode given) {
+		string package = Path.normalize(given["package"].text);
+		DebugSession session = DebugSession(self.arrivals, package);
+		self.running = session;
+		string program = session.build();
+		session.debugger.ask("initialize", {
+			"adapterID": JSONValue.Text("btrc"), "clientID": JSONValue.Text("btrc-editor"), "linesStartAt1": JSONValue.Bool(true),
+			"columnsStartAt1": JSONValue.Bool(true), "pathFormat": JSONValue.Text("path"),
+		});
+		Map<string, JSONValue> how = {
+			"program": JSONValue.Text(program), "cwd": JSONValue.Text(given["cwd"].textOr(package)),
+			"sourceMap": JSONValue.Array([JSONValue.Array([JSONValue.Text("."), JSONValue.Text(package)])]),
+		};
+		for name in ["args", "env", "stopOnEntry"] {
+			if (given[name].exists) {
+				how[name] = given[name].value;
+			}
+		}
+		self.launch = request;
+		self.launched = session.debugger.send("launch", how);
+	}
+
+	/// Tells the editor that the program has started, or why not.
+	private void answerLaunch() {
+		JSONNode? request = self.launch;
+		JSONNode? found = request == null ? null : self.session().debugger.arrived(self.launched);
+		if (request != null && found != null) {
+			self.launch = null;
+			if (found["success"].boolean) {
+				self.answer(request, JSONValue.Object(Map<string, JSONValue>()));
+			} else {
+				self.refuse(request, found["message"].textOr("the debugger can't start the program"));
+			}
+		}
+	}
+
+	/// Tells the editor that the session is over if the debugger has ended without saying so. The program doesn't outlive it.
+	private void tellEnd() {
+		DebugSession? running = self.running;
+		if (running == null || !running.debugger.hasEnded || self.hasToldEnd) {
+			return;
+		}
+		JSONNode? request = self.launch;
+		if (request != null) {
+			self.launch = null;
+			self.refuse(request, "the debugger has ended");
+		}
+		running.endProgram();
+		self.hasToldEnd = true;
+		self.event("terminated", JSONValue.Object(Map<string, JSONValue>()));
+	}
+
+	/// Passes on what the debugger tells.
+	private void takeEvent(JSONNode message) {
+		DebugSession session = self.session();
+		if (session.debugger.keep(message) || message["type"].text != "event") {
+			return;
+		}
+		string name = message["event"].text;
+		JSONNode body = message["body"];
+		if (name == "stopped") {
+			JSONValue? told = session.stopped(body);
+			if (told != null) {
+				self.event(name, told);
+			}
+		} else if (isPassed(name)) {
+			if (name == "process") {
+				session.watch(body["systemProcessId"].integer);
+			} else if (name == "exited" || name == "terminated") {
+				session.endProgram(); // it can still run if the debugger has only lost it
+			}
+			self.hasToldEnd = self.hasToldEnd || name == "terminated";
+			// The debugger tells its own statistics at the end.
+			self.event(name, body.exists && name != "terminated" ? body.value : JSONValue.Object(Map<string, JSONValue>()));
+		}
+	}
+}

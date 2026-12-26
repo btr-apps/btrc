@@ -1,32 +1,34 @@
 //! Main: the program `btrc-editor`. Without arguments it is the language server of btrc on standard input and output.
-//! `btrc-editor extension <folder>` writes the language's words into the VS Code extension there and packs it.
+//! `btrc-editor dap` runs a program under the debugger for an editor that speaks the debug adapter protocol.
+//! `btrc-editor extension <folder>` writes the files of the VS Code extension there that say what the language is, and packs it.
 
-import BtrcEditor.{EditorServer, Engine, Extension};
+import BtrcEditor.{DebugServer, EditorServer, Engine, Extension};
 import Library.Core.Concurrency.{BlockingQueue, Task};
 import Library.System.{StdioStream, Terminal};
 
 /// Serves the editor at the other end of `stream`, and returns the program's exit code.
-i32 serve(StdioStream stream) {
+i32 serve(StdioStream stream, bool debugs) {
 	BlockingQueue<Arrival> arrivals = BlockingQueue<Arrival>();
 	spawn(() => {
 		Arrival.follow((room) => stream.read(room), FROM_EDITOR, arrivals);
 	}).detach();
-	return EditorServer(stream, arrivals).run();
+	return debugs ? DebugServer(stream, arrivals).run() : EditorServer(stream, arrivals).run();
 }
 
 i32 main(Vector<string> args) {
 	if (args.length == 3 && args[1] == "extension") {
-		updateGrammar(args[2]);
+		writeExtension(args[2]);
 		Console.print(packExtension(args[2]));
 		return 0;
 	}
-	if (args.length > 1) {
-		Stdio.writeStderr("usage: btrc-editor [extension <folder>]\n");
+	bool debugs = args.length == 2 && args[1] == "dap";
+	if (args.length > 1 && !debugs) {
+		Stdio.writeStderr("usage: btrc-editor [dap | extension <folder>]\n");
 		return 2;
 	}
 	StdioStream stream = Stdio.stream();
 	try {
-		return serve(stream);
+		return serve(stream, debugs);
 	} finally {
 		stream.close();
 	}

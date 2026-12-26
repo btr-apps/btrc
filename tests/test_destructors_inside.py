@@ -219,8 +219,8 @@ void main() {
 
     def test_a_backend_that_fails_or_calls_back(self):
         """A backend that fails, moves the nodes or destroys one while the host tells it where they are."""
-        self.none_wrong("Commands Geometry UI", """Commands.Command Commands.Commands Core.Collections.Handle Geometry.Rect
-                        UI.Backends.UIBackend UI.ControlCatalog UI.Layout.FormLook UI.Layout.TextMeasurer UI.Layout.ViewLook UI.ThemeCatalog Image.Color UI.Tree.ControlHost UI.Tree.Session UI.Tree.ViewTree UI.View.View Geometry.Point""", """
+        self.none_wrong("Commands Geometry Image UI", """Commands.Command Commands.Commands Core.Collections.Handle Geometry.Rect
+                        UI.Backends.UIBackend UI.ControlCatalog UI.Layout.FormLook UI.Layout.TextMeasurer UI.Layout.ViewLook UI.Theme UI.ThemeCatalog Image.Color UI.Tree.ControlHost UI.Tree.Session UI.Tree.ViewTree UI.View.View Geometry.Point""", """
 /// Keeps what the host tells it, and calls `inside` in its call number `at`.
 class Recorder implements IUIBackend {
 	public Map<Handle<View>, Rect> places = Map<Handle<View>, Rect>();
@@ -377,7 +377,7 @@ void main() {
 """)
 
     def test_a_layout_that_grows(self):
-        self.none_wrong("Geometry UI", """Core.Collections.Handle Geometry.Rect UI.ControlCatalog UI.Layout.LayoutEngine
+        self.none_wrong("Geometry UI", """Core.Collections.Handle Geometry.Rect UI.ControlCatalog UI.Layout.LayoutEngine UI.Layout.LayoutFrame
                         UI.Tree.ViewTree UI.View.View""", """
 void addRows(ViewTree tree, Handle<View> root, Vector<Handle<View>> rows, i64 count) {
 	for (i64 index = 0; index < count; index += 1) {

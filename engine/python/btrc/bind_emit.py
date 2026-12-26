@@ -223,7 +223,7 @@ def emit_func(surf: Surface, fn: BoundFunc, handles: dict[str, HandleSpec], stru
 
 def _wrap_handle(surf: Surface, h: HandleSpec, expr: str, out: str, nullable: bool, needs_ret: bool,
                  force_local: bool, length: str) -> tuple[list[str], str]:
-    wp, length = lambda k: surf.part("wrapper", k), length if h.memory or h.lent else ""
+    wp, length = lambda k: surf.part("wrapper", k), length if h.memory or h.lent or h.closer else ""
     if nullable:
         return [bshare.wrap_opt_handle(surf, h.name, h.raw_type == surf.part("module", "rawPtr"),
                                      h.retain, expr, out, needs_ret, length)], out
@@ -242,7 +242,8 @@ def _wrap_primary(surf: Surface, fn: BoundFunc, handles: dict[str, HandleSpec],
     if fn.ret_role == "handle":
         h = handles[fn.ret_handle]
         needs_ret = fn.ret_ownership == "borrowed" and h.ownership == "rc" and bool(h.retain)
-        pl, pe = _wrap_handle(surf, h, "raw_res", "res_out", fn.ret_nullable, needs_ret, force_local, fn.length)
+        length = surf.part("handle", "lentArgument") if h.closer and fn.ret_ownership == "borrowed" else fn.length
+        pl, pe = _wrap_handle(surf, h, "raw_res", "res_out", fn.ret_nullable, needs_ret, force_local, length)
         return guard + pl, pe
     listed = "raw_res" if fn.c_result.count("*") == 2 else wp("listBehind").format(list="raw_res")
     given = {"type": fn.ret_handle, "length": fn.length, "op": fn.name, "list": listed,
@@ -306,7 +307,8 @@ def emit_module(surf: Surface, conv: Convention, mod: ClassifiedModule, unit: Ra
     given = {name: rule for rule in conv.rules_of("runtime_prelude") for name in bshare.listed(rule, "symbols")}
     classes = sorted((h for h in mod.handles.values() if not h.is_synthetic), key=lambda x: x.name)
     for h in classes:
-        for sym in (h.retain, "" if h.module else h.release, h.lends):  # the module with the class ends an object
+        ends = () if h.module else (h.closer, h.release)  # the module with the class ends an object
+        for sym in (h.retain, *ends, h.lends):
             rule = given.get(sym, {})
             lends = bool(sym) and sym == h.lends
             if (ln := _emit_helper(surf, conv, mod.reader, sym, unit, raw_void, raw_void, h.raw_type,
