@@ -108,7 +108,9 @@ struct PlaceLocks {
 		self.isTaken = AtomicArray<i32>(capacity, 0);
 	}
 
-	/// Takes a place. Whoever has it makes one or two calls of the system that never wait, so this tries again and again rather than sleep.
+	/// Takes a place. Whoever has it makes one or two calls of the system that never wait, so this tries again and doesn't sleep: `PollPlace.call`
+	/// can get here from any thread, also from one that may not wait. It doesn't give the processor away either, because `sched_yield` on macOS
+	/// puts a thread off for 10 ms. An owner that ends its watch during a call of the place finds the place free.
 	@send void lock(i64 place) {
 		while (!self.isTaken.trySet(place, 0, 1, MemoryOrder.SequentiallyConsistent)) {}
 	}
