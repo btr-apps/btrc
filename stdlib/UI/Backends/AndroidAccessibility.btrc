@@ -12,6 +12,10 @@ import Library.UI.View.View;
 
 /// `View.IMPORTANT_FOR_ACCESSIBILITY_YES`. Android would leave a view out that only has others in it.
 const i32 IMPORTANT = 1;
+/// `AccessibilityNodeInfo.ACTION_CLEAR_ACCESSIBILITY_FOCUS`.
+const i32 LEAVE = 0x80;
+/// The first version of Android in which a view says which thing it shows.
+const i32 HAS_UNIQUE_IDS = 33;
 /// `AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED`: what TalkBack knows of a view is old.
 const i32 CONTENT_CHANGED = 0x800;
 /// The first version of Android in which a view says whether it's open, and how it says that.
@@ -25,6 +29,13 @@ void speakAsItem(AndroidView view, AndroidSpeech speech) {
 	View_setImportantForAccessibility(view, IMPORTANT);
 	View_setScreenReaderFocusable(view, true);
 	View_sendAccessibilityEvent(view, CONTENT_CHANGED);
+}
+
+/// Takes TalkBack's focus away from `view`, if it's there.
+void leaveView(AndroidView view) {
+	if (View_isAccessibilityFocused(view)) {
+		View_performAccessibilityAction(view, LEAVE, null);
+	}
 }
 
 /// One of the items that the list `handle` shows, or null when it's no list or has none.
@@ -62,6 +73,10 @@ void describe(ControlHost host, Handle<View> handle, ControlKind kind, Accessibi
 	ShownItem? item = shownItemOf(host, handle);
 	if (item == null) {
 		return;
+	}
+	if (android_get_device_api_level() >= HAS_UNIQUE_IDS) {
+		// An item that comes back is the same one for TalkBack, in whatever view.
+		AccessibilityNodeInfo_setUniqueId(spoken, f"item {item.key}");
 	}
 	bool isSelected = item.isSelected == true;
 	AccessibilityNodeInfo_setSelected(spoken, isSelected);

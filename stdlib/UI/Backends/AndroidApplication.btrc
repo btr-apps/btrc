@@ -8,6 +8,7 @@ import Library.Geometry.Rect;
 import Library.Interop.Android.{AndroidApp, RawAndroidApp};
 import Library.UI.Android.RawAndroid;
 import Library.UI.Backends.{AndroidBackend, AndroidFrames, AndroidLook, AndroidWindow, UIBackend};
+import Library.UI.Input.Keymap;
 import Library.UI.Services.{AndroidServices, UIServices};
 import Library.UI.Tree.{Session, Values};
 
@@ -20,6 +21,10 @@ const string ACTIVITY_NUMBER = "btrc.activity";
 const i32 BESIDE_THE_OTHERS = 0x80000 | 0x8000000 | 0x10000000 | 0x1000;
 /// How many points the shorter side of a display has at least that shows windows beside each other, by Android's own rule for tablets.
 const f64 TABLET_SIDE = 600.0;
+/// `WindowManager.PROPERTY_SUPPORTS_MULTI_INSTANCE_SYSTEM_UI`: the app can have more windows. And the first version of Android that lets a
+/// program read such a property.
+const string MANY_WINDOWS = "android.window.PROPERTY_SUPPORTS_MULTI_INSTANCE_SYSTEM_UI";
+const i32 HAS_PROPERTIES = 31;
 
 /// A window of the app, and the activity that shows it.
 class AndroidPlace {
@@ -80,6 +85,29 @@ class AndroidApplication implements IUIApplication {
 			Activity? activity = self.system.activity;
 			return activity != null && shorterSideFor(activity) >= TABLET_SIDE;
 		}
+	}
+
+	/// What the manifest says to the taskbar. Before Android 12 a program can't read that, and nothing there needs it.
+	public bool? isPackedForManyWindows {
+		get {
+			Activity? activity = self.system.activity;
+			if (activity == null || android_get_device_api_level() < HAS_PROPERTIES) {
+				return null;
+			}
+			Context context = contextOf(always(Activity_getWindow(activity)));
+			try {
+				PackageManagerProperty? found = PackageManager_getProperty(always(Context_getPackageManager(context)), MANY_WINDOWS, always(Context_getPackageName(context)));
+				return found != null && PackageManager_Property_getBoolean(found);
+			} catch (PlatformError ignored) {
+				// The manifest doesn't have it.
+				return false;
+			}
+		}
+	}
+
+	/// Android has all keys with the Meta key for itself, and those that change the app.
+	public bool keepsKeys(string shortcut) {
+		return KeyChord.parse(shortcut)?.meta == true || isOneOfKeys(shortcut, ["Alt+Tab", "Shift+Alt+Tab"], false);
 	}
 
 	public void run(Function<void()> open, Function<void()>? another, Function<void()> end) {

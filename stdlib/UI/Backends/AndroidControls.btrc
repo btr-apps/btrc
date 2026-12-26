@@ -188,12 +188,6 @@ void showText(ViewTree tree, Handle<View> handle, ControlKind kind, AndroidView 
 			TextView_setTextColor(view, argbOf(look.colorOf(Ink.TextPrimary)));
 		}
 	}
-	if (kind == ControlKind.Button) {
-		if ((dirty & (PROP_BIT_TITLE | PROP_BIT_TEXT)) != 0) {
-			TextView_setText(view, shownTitle(tree, handle));
-		}
-		return;
-	}
 	if ((dirty & PROP_BIT_TEXT) != 0) {
 		string text = tree.textOf(handle);
 		if (isLabel) {
@@ -214,6 +208,33 @@ void showText(ViewTree tree, Handle<View> handle, ControlKind kind, AndroidView 
 	}
 }
 
+/// Shows the title of a button in its place. In a toolbar and in a row of a form it's only its text.
+void showButton(ViewTree tree, Handle<View> handle, AndroidView view, AndroidLook look, ButtonPlace place, u64 dirty) {
+	TextFont font = tree.fontOf(handle);
+	// The system's button has a font of its own, which counts until the app gives it another one.
+	if ((dirty & PROP_BIT_FONT) != 0 && font.role != Font.Body) {
+		look.fontOf(font).dress(view);
+	}
+	if ((dirty & (PROP_BIT_TITLE | PROP_BIT_TEXT)) != 0) {
+		TextView_setText(view, shownTitle(tree, handle));
+	}
+	bool isPlain = place != ButtonPlace.Alone;
+	if ((dirty & (PROP_BIT_CHILDREN | PROP_BIT_TITLE)) != 0) {
+		if (isPlain) {
+			View_setBackground(view, look.drawable(selectableItemBackground()));
+		}
+		if (place == ButtonPlace.InRow) {
+			TextView_setGravity(view, GRAVITY_START);
+		}
+	}
+	if ((dirty & (PROP_BIT_CHILDREN | PROP_BIT_TITLE | PROP_BIT_FOREGROUND | PROP_BIT_DESTRUCTIVE)) != 0) {
+		Color? ink = tree.foregroundOf(handle) || (tree.isDestructive(handle) ? look.colorOf(Ink.Danger) : isPlain ? look.colorOf(Ink.Accent) : null);
+		if (ink != null) {
+			TextView_setTextColor(view, argbOf(ink));
+		}
+	}
+}
+
 /// Shows the icon of a button before its title. One without a title is as large as a finger.
 void showIcon(ViewTree tree, Handle<View> handle, AndroidView view, AndroidLook look) {
 	IconKind icon = tree.iconOf(handle);
@@ -231,17 +252,6 @@ void showIcon(ViewTree tree, Handle<View> handle, AndroidView view, AndroidLook 
 		View_setPadding(view, room, room, room, room);
 		TextView_setMinWidth(view, least);
 		View_setMinimumWidth(view, least);
-	}
-}
-
-/// Gives a button the look of its place: in a toolbar and in a row of a form it's only its text.
-void placeButton(AndroidView view, AndroidLook look, ButtonPlace place) {
-	if (place != ButtonPlace.Alone) {
-		View_setBackground(view, look.drawable(selectableItemBackground()));
-		TextView_setTextColor(view, argbOf(look.colorOf(Ink.Accent)));
-	}
-	if (place == ButtonPlace.InRow) {
-		TextView_setGravity(view, GRAVITY_START);
 	}
 }
 
@@ -354,11 +364,8 @@ void showProps(ViewTree tree, Handle<View> handle, ControlKind kind, AndroidView
 			}
 			showText(tree, handle, kind, view, look, dirty);
 		case ControlKind.Button:
-			if ((dirty & PROP_BIT_CHILDREN) != 0 || (dirty & PROP_BIT_TITLE) != 0) {
-				placeButton(view, look, place);
-			}
-			showText(tree, handle, kind, view, look, dirty);
-			if ((dirty & (PROP_BIT_ICON | PROP_BIT_TITLE | PROP_BIT_FOREGROUND)) != 0) {
+			showButton(tree, handle, view, look, place, dirty);
+			if ((dirty & (PROP_BIT_ICON | PROP_BIT_TITLE | PROP_BIT_FOREGROUND | PROP_BIT_DESTRUCTIVE)) != 0) {
 				showIcon(tree, handle, view, look);
 			}
 		case ControlKind.Picker:

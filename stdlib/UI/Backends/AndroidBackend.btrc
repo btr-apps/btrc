@@ -14,6 +14,7 @@ import Library.UI.ControlCatalog;
 import Library.UI.FrameBuffer;
 import Library.UI.Input.Keymap;
 import Library.UI.Inspection;
+import Library.UI.Items.ShownItem;
 import Library.UI.Layout.{FormLook, TextMeasurer};
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.{ControlHost, Session, ViewTree};
@@ -27,6 +28,8 @@ const u64 TEXT_BITS = PROP_BIT_TEXT | PROP_BIT_TITLE | PROP_BIT_FONT;
 public class AndroidBackend implements IUIBackend, IFrameCapture {
 	private HandleMap<View, NodePeer> peers = HandleMap<View, NodePeer>();
 	private HandleMap<View, NodePlace> places = HandleMap<View, NodePlace>();
+	/// The item that each cell had when TalkBack asked last.
+	private HandleMap<View, u64> spoken = HandleMap<View, u64>();
 	private AndroidWindow window;
 	private AndroidLook look;
 	private const AndroidTextMeasurer measurer;
@@ -304,6 +307,7 @@ public class AndroidBackend implements IUIBackend, IFrameCapture {
 		self.ensureOpen();
 		NodePeer? peer = self.peers.remove(handle);
 		NodePlace? place = self.places.remove(handle);
+		self.spoken.remove(handle);
 		self.measurer.forget(handle);
 		self.windowNode = self.windowNode == handle ? Handle() : self.windowNode;
 		self.focusShown = self.focusShown == handle ? Handle() : self.focusShown;
@@ -327,6 +331,7 @@ public class AndroidBackend implements IUIBackend, IFrameCapture {
 		}
 		self.peers.clear();
 		self.places.clear();
+		self.spoken.clear();
 		self.focusShown = Handle();
 		self.sliders.clear();
 		self.menus?.clear();
@@ -430,6 +435,7 @@ public class AndroidBackend implements IUIBackend, IFrameCapture {
 		ScrollPeer? scroll = peer.scroll;
 		AndroidEvents? events = self.events;
 		if (events != null && (dirtyMask & PROP_BIT_ITEM) != 0) {
+			self.leaveItem(handle);
 			speakAsItem(peer.view, events.speech);
 		}
 		if (scroll != null && events != null && (dirtyMask & PROP_BIT_LAYOUT) != 0) {
@@ -856,6 +862,29 @@ public class AndroidBackend implements IUIBackend, IFrameCapture {
 		self.window.showKeyboard(isFocused ? peer.view : null);
 	}
 
+	/// Takes TalkBack's focus away from the cell `handle` if it shows another item than the one that TalkBack knows.
+	private void leaveItem(Handle<View> handle) {
+		UISession? session = self.live;
+		u64? before = self.spoken[handle];
+		if (session != null && before != null && shownItemOf(session.host, handle).key != before) {
+			self.spoken.remove(handle);
+			self.leaveNodes(session.host.tree, handle);
+		}
+	}
+
+	/// Takes TalkBack's focus away from the view of `handle` and from all that is in it.
+	private void leaveNodes(ViewTree tree, Handle<View> handle) {
+		NodePeer? peer = self.peers[handle];
+		if (peer != null) {
+			leaveView(peer.view);
+		}
+		Handle<View> child = tree.firstChildOf(handle);
+		while (tree.isValid(child)) {
+			self.leaveNodes(tree, child);
+			child = tree.nextSiblingOf(child);
+		}
+	}
+
 	/// Tells TalkBack what `view` doesn't say itself.
 	@noThrow void speak(AndroidView? view, AccessibilityNodeInfo? spoken) {
 		UISession? session = self.live;
@@ -867,6 +896,10 @@ public class AndroidBackend implements IUIBackend, IFrameCapture {
 			NodePeer? peer = self.peers[handle];
 			if (peer != null && session.host.tree.isValid(handle)) {
 				describe(session.host, handle, peer.kind, spoken);
+				u64? key = shownItemOf(session.host, handle).key;
+				if (key != null) {
+					self.spoken[handle] = key;
+				}
 			}
 		} catch (IError error) {
 			session.report(error);
