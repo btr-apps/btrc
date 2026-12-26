@@ -162,6 +162,14 @@
 "test_text_buffer.TextBuffers.test_only_a_package_with_native_code_asks_whether_an_object_is_unique" = ["CoreErrors onlyAPackageWithNativeCodeAsksWhetherAnObjectIsUnique"]
 "test_vectors.Vectors.test_vector_swizzle_arity_and_assignability_errors" = ["CoreErrorsWithoutCore vectorSwizzleArityAndAssignabilityErrors1", "CoreErrorsWithoutCore vectorSwizzleArityAndAssignabilityErrors2", "CoreErrorsWithoutCore vectorSwizzleArityAndAssignabilityErrors3", "CoreErrorsWithoutCore vectorSwizzleArityAndAssignabilityErrors4", "CoreErrorsWithoutCore vectorSwizzleArityAndAssignabilityErrors5", "CoreErrorsWithoutCore vectorSwizzleArityAndAssignabilityErrors6", "CoreErrorsWithoutCore vectorSwizzleArityAndAssignabilityErrors7"]
 
+[moved.GPU]
+"test_stdlib_gpu.TestStdlibGpu.test_command_encoder_state_machine_and_software_device" = ["GPU commandEncoderStateMachineAndSoftwareDevice"]
+"test_stdlib_gpu.TestStdlibGpu.test_formats_and_pipeline_state" = ["GPU formatsAndPipelineState"]
+"test_stdlib_gpu.TestStdlibGpu.test_tile_pyramid_and_frame_stream" = ["GPU tilePyramidAndFrameStream"]
+"test_gpu_workgroup.Workgroups.test_a_call_has_the_size" = ["GPU aCallHasTheSize"]
+"test_gpu_mixed.Mixed.test_the_host_program_runs" = ["GPU theHostProgramRuns"]
+"test_stdlib_gpu.TestStdlibGpu.test_a_tile_request_needs_a_function_that_makes_it" = ["GPUErrors aTileRequestNeedsAFunctionThatMakesIt"]
+
 [moved.Game]
 "test_stdlib_game.TestStdlibGame.test_a_view_shows_and_picks_what_lies_where_the_app_put_it" = ["Game aViewShowsAndPicksWhatLiesWhereTheAppPutIt"]
 "test_stdlib_game.TestStdlibGame.test_camera2d_and_camera3d_projection_and_frustum" = ["Game camera2dAndCamera3dProjectionAndFrustum"]
@@ -567,6 +575,30 @@
 "test_corpus_ported.TestCorpusPorted.test_stdlib_cross_package_all_five" = ["Net stdlibCrossPackageAllFive"]
 "test_corpus_ported.TestCorpusPorted.test_step16_round2_safety_regressions" = ["Net step16Round2SafetyRegressions"]
 
+[moved.Scripting]
+"test_scripting_memory.ScriptMemory.test_a_limit_stops_the_search_and_leaves_everything_as_it_was" = ["Scripting aLimitStopsTheSearchAndLeavesEverythingAsItWas"]
+"test_scripting_memory.ScriptMemory.test_a_search_leaves_the_variables_of_functions_that_are_in_use" = ["Scripting aSearchLeavesTheVariablesOfFunctionsThatAreInUse"]
+"test_scripting_memory.ScriptMemory.test_a_search_that_costs_more_than_a_call_may_use_goes_on_in_the_next_one" = ["Scripting aSearchThatCostsMoreThanACallMayUseGoesOnInTheNextOne"]
+"test_scripting_memory.ScriptMemory.test_a_text_for_another_engine_stays_while_the_next_one_comes" = ["Scripting aTextForAnotherEngineStaysWhileTheNextOneComes"]
+"test_scripting_memory.ScriptMemory.test_closing_an_engine_frees_what_the_host_has_let_go" = ["Scripting closingAnEngineFreesWhatTheHostHasLetGo"]
+"test_scripting_memory.ScriptMemory.test_what_the_host_still_has_stays_as_it_is" = ["Scripting whatTheHostStillHasStaysAsItIs"]
+"test_scripting_values.ScriptValues.test_a_branch_with_another_number_of_operands_is_refused" = ["Scripting aBranchWithAnotherNumberOfOperandsIsRefused"]
+"test_scripting_values.ScriptValues.test_a_script_that_returns_near_its_instruction_limit" = ["Scripting aScriptThatReturnsNearItsInstructionLimit"]
+"test_scripting_values.ScriptValues.test_the_budget_ends_at_the_same_instruction_every_time" = ["Scripting theBudgetEndsAtTheSameInstructionEveryTime"]
+"test_scripting_values.ScriptValues.test_values_of_two_engines_that_refer_to_each_other_are_freed" = ["Scripting valuesOfTwoEnginesThatReferToEachOtherAreFreed"]
+"test_scripting_limits.ScriptLimits.test_a_host_function_needs_its_permission" = ["Scripting aHostFunctionNeedsItsPermission"]
+"test_scripting_limits.ScriptLimits.test_time_and_cancelling_hold_inside_one_builtin_call" = ["Scripting timeAndCancellingHoldInsideOneBuiltinCall"]
+"test_scripting_limits.ScriptLimits.test_too_many_variables_in_a_function_are_an_error_of_the_compiler" = ["Scripting tooManyVariablesInAFunctionAreAnErrorOfTheCompiler"]
+"test_scripting_work.ScriptWork.test_the_time_limit_holds_while_a_builtin_looks_for_what_is_not_there" = ["Scripting theTimeLimitHoldsWhileABuiltinLooksForWhatIsNotThere"]
+"test_scripting_language.ScriptLanguage.test_a_chain_of_branches_is_not_nested" = ["Scripting aChainOfBranchesIsNotNested"]
+"test_scripting_language.ScriptLanguage.test_a_function_keeps_to_the_globals_of_the_engine_that_made_it" = ["Scripting aFunctionKeepsToTheGlobalsOfTheEngineThatMadeIt"]
+"test_scripting_language.ScriptLanguage.test_each_iteration_of_a_loop_has_its_own_variables" = ["Scripting eachIterationOfALoopHasItsOwnVariables"]
+"test_scripting_language.ScriptLanguage.test_functions_of_one_iteration_share_its_variables" = ["Scripting functionsOfOneIterationShareItsVariables"]
+"test_scripting_random.RandomScripts.test_every_instruction_limit_stops_right_after_it" = ["Scripting everyInstructionLimitStopsRightAfterIt"]
+"test_stdlib_scripting_structs.TestStdlibScripting.test_adversarial_sandbox_recursion_cycles_bytecode_and_numerics" = ["Scripting adversarialSandboxRecursionCyclesBytecodeAndNumerics"]
+"test_stdlib_scripting_structs.TestStdlibScripting.test_language_semantics_closures_collections_try_catch_and_host_callbacks" = ["Scripting languageSemanticsClosuresCollectionsTryCatchAndHostCallbacks"]
+"test_stdlib_scripting_structs.TestStdlibScripting.test_strict_sandbox_uncatchable_budgets_depth_memory_and_permissions" = ["Scripting strictSandboxUncatchableBudgetsDepthMemoryAndPermissions"]
+
 [moved.Testing]
 "test_testing_checks.Input.test_a_click_ends_where_it_began" = ["Testing aClickEndsWhereItBegan"]
 "test_testing_checks.Input.test_a_press_ends_with_its_node" = ["Testing aPressEndsWithItsNode"]
@@ -655,6 +687,9 @@
 "test_vectors.Vectors.test_main_cannot_read_a_compute_id_through_a_callback" = "an error about main"
 "test_vectors.Vectors.test_main_cannot_read_a_compute_invocation_id" = "an error about main"
 
+[left.GPU]
+"test_gpu_call.GpuCalls.test_textures_and_samplers_are_named_too" = "texturesAndSamplersAreNamedToo: line 1 that it prints is \"GPUTests_qGpuCalls_qTexturesAndSamplersAreNamedToo_qKernels_qshade 3 false\", not \"Host_qKernels_qshade 3 false\""
+
 [left.Game]
 
 [left.Image]
@@ -714,6 +749,16 @@
 [left.Net]
 "test_net_limits.TestWriteDeadline.test_tcp_write_to_a_slow_peer_has_one_deadline" = "tcpWriteToASlowPeerHasOneDeadline: connect '127.0.0.1:36701': connection refused (code 111)"
 "test_net_limits.TestWriteDeadline.test_tcp_write_to_a_peer_that_never_reads" = "tcpWriteToAPeerThatNeverReads: connect '127.0.0.1:40829': connection refused (code 111)"
+
+[left.Scripting]
+"test_scripting_values.ScriptValues.test_the_host_lets_go_of_a_list_at_any_time" = "a main that isn't a declaration of its own"
+"test_stdlib_scripting_structs.TestStdlibRound2Structs.test_script_value_splitmix_exact_int_float_and_bounded_cyclic_map_hash" = "scriptValueSplitmixExactIntFloatAndBoundedCyclicMapHash: it ended with exit code 1: btrc: these objects are never freed, because they keep each other: 1 x Map<string, ScriptValue> -> Map<string, ScriptValue> made at StdlibRound2StructsTest.btrc:51; taking one out of the other ends this"
+"test_scripting_limits.ScriptLimits.test_a_host_function_can_call_the_script" = "aHostFunctionCanCallTheScript: it ended with exit code 1: btrc: these objects are never freed, because they keep each other: 1 x ScriptEngine.machine -> ScriptMachine.heap -> ScriptHeap.natives -> ScriptNatives.functions -> Vector<NativeFunction> -> NativeFunction.callback -> the function at ScriptL"
+"test_scripting_memory.ScriptMemory.test_a_clock_may_change_a_list_or_call_the_engine_during_a_search" = "aClockMayChangeAListOrCallTheEngineDuringASearch: it ended with exit code 1: btrc: these objects are never freed, because they keep each other: 1 x the function at ScriptMemory/AClockMayChangeAListOrCallTheEngineDuringASearch.btrc:77 -> Vector<ScriptValue> -> HostReference.machine -> ScriptMachine.p"
+"test_scripting_limits.ScriptLimits.test_compiling_counts_like_running" = "compilingCountsLikeRunning: it ended with exit code 1: btrc: these objects are never freed, because they keep each other: 1 x ScriptEngine.machine -> ScriptMachine.heap -> ScriptHeap.natives -> ScriptNatives.functions -> Vector<NativeFunction> -> NativeFunction.callback -> the function at ScriptLimi"
+"test_scripting_values.ScriptValues.test_a_list_of_the_host_goes_with_the_scripts_that_have_it" = "aListOfTheHostGoesWithTheScriptsThatHaveIt: it ended with exit code 1: btrc: these objects are never freed, because they keep each other: 1 x ScriptHeap.shared -> FreeListTable<SharedContents>.all -> Vector<Optional<SharedContents>> -> ListContents.kept -> Vector<ScriptValue> -> HostReference.machin"
+"test_scripting_memory.ScriptMemory.test_values_that_only_refer_to_each_other_are_freed" = "valuesThatOnlyReferToEachOtherAreFreed: it didn't end in 10s"
+"test_scripting_memory.ScriptMemory.test_a_script_gives_the_same_while_a_search_is_under_way" = "aScriptGivesTheSameWhileASearchIsUnderWay: it didn't end in 10s"
 
 [left.Testing]
 "test_testing_checks.Audit.test_what_is_in_a_popover_does_not_overlap" = "no main without arguments"
