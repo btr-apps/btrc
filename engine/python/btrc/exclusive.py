@@ -78,17 +78,18 @@ def taken(checker, nodes: list[Core]) -> list[Core]:
             local not in held or over and sharing.shares(checker, local.type))]
 
 
-def let_go(writer, core: Core, first: int) -> bool:
+def let_go(writer, core: Core, first: int) -> list[str] | None:
     """Empties the variables that a call takes over, once all that it needs is there, or the one that is stored. The
-    result of another call needs no release then. Whether the node has to be written before its statement for that."""
+    result of another call needs no release then. The lines that do it, if the node has to be written before its
+    statement for that."""
     given, after = writer.gave[first:], writer.statements[-1][1]
     if not given or writer.target.language.converts(core.feature):
-        return False
+        return None
     del writer.gave[first:]
     after[:] = [each for each in after if each not in given]
-    after[:0] = [writer.fill(writer.handler_emit().named["emptied"], expr=writer.local(each), value=writer.type(
+    after[:0] = lines = [writer.fill(writer.handler_emit().named["emptied"], expr=writer.local(each), value=writer.type(
         each.type, "empty"), ret=writer.type(each.type, None)) for each in given if isinstance(each, Local)]
-    return core.feature.kind == VALUE
+    return lines if core.feature.kind == VALUE else None
 
 
 class Handover(ClosesFlow):
