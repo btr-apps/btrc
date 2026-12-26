@@ -526,8 +526,8 @@ helper layoutSize<T>;
 @emit("{T.layoutSize}")
 irreducible layoutSize;
 
-// A change to a part of an element, where the element is stored.
-@when(T, referenceCounted) @emit("(*{address})")
+// A change to a part of an element, where the element is stored. No view of other values reaches an element with references.
+@when(T, referenceCounted) @emit("(*{address})", written = "(*{address})")
 irreducible valueAt;
 @emit("(*({T.readAs} *)(void *){address}).value", written = "(*({T.writeAs} *)(void *){address}).value")
 irreducible valueAt;
