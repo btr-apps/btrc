@@ -190,6 +190,43 @@ class SystemFonts {
 	}
 }
 
+/// How many texts a menu or an open list keeps. That's more than fit on a display at once.
+const i64 TEXTS_IN_RING = 96;
+
+/// The texts of menus and open lists, which are drawn again for each row that the pointer crosses. The oldest one goes for a new one.
+class TextRing {
+	private const SystemFonts fonts;
+	private const Vector<SetText> known = Vector<SetText>(TEXTS_IN_RING);
+	private i64 oldest = 0;
+
+	TextRing(SystemFonts fonts) {
+		self.fonts = fonts;
+	}
+
+	SetText of(string text, SystemFont font) {
+		for each in self.known {
+			if (each.shows(text, font)) {
+				return each;
+			}
+		}
+		if (self.known.length < TEXTS_IN_RING) {
+			SetText made = SetText(self.fonts, text, font);
+			self.known.push(made);
+			return made;
+		}
+		SetText next = self.known[self.oldest];
+		self.oldest = (self.oldest + 1) % TEXTS_IN_RING;
+		next.set(text, font);
+		return next;
+	}
+}
+
+/// The choices of a picker or of segments as the tree has them. `ViewTree.optionsOf` copies them, which is too much for each picture.
+Vector<string>? choicesIn(ViewTree tree, Handle<View> node) {
+	i64? slot = tree.slotOf(node);
+	return slot == null ? null : tree.storage.optionLists[slot];
+}
+
 /// A text that is set. It keeps the last width, so asking again for the same one costs nothing. A view keeps one for as long as it lives,
 /// and gives it the next text, so that a row which shows another item allocates nothing here.
 class SetText {
@@ -305,7 +342,7 @@ class Win32TextMeasurer implements ITextMeasurer {
 			case ControlKind.Picker:
 				return Size(Math.max(LEAST_BUTTON, self.widestOption(tree, control, font) + 2.0 * ICON_GAP + CHEVRON + 14.0), high);
 			case ControlKind.SegmentedControl:
-				return Size(f64(Math.max(1, tree.optionsOf(control).length)) * (self.widestOption(tree, control, font) + 24.0), high);
+				return Size(f64(Math.max(1, choicesIn(tree, control).length || 0)) * (self.widestOption(tree, control, font) + 24.0), high);
 			case ControlKind.ProgressIndicator, ControlKind.LevelIndicator:
 				return Size(140.0, 4.0);
 			default:
@@ -315,8 +352,11 @@ class Win32TextMeasurer implements ITextMeasurer {
 
 	private f64 widestOption(ViewTree tree, Handle<View> control, SystemFont font) {
 		f64 widest = 0.0;
-		for option in tree.optionsOf(control) {
-			widest = Math.max(widest, SetText(self.fonts, option, font).naturalWidth);
+		Vector<string>? options = choicesIn(tree, control);
+		if (options != null) {
+			for option in options {
+				widest = Math.max(widest, SetText(self.fonts, option, font).naturalWidth);
+			}
 		}
 		return widest;
 	}

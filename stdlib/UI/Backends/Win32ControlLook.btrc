@@ -44,11 +44,13 @@ class Win32ControlLook {
 	private const SystemFonts fonts;
 	private const Win32Palette colors;
 	private const SetText arrow;
+	private const TextRing listed;
 
 	Win32ControlLook(Win32TextMeasurer texts, SystemFonts fonts, Win32Palette colors) {
 		self.colors = colors;
 		self.texts = texts;
 		self.fonts = fonts;
+		self.listed = TextRing(fonts);
 		self.arrow = SetText(fonts, characterOf(i32(DOWN_ARROW)), fonts.symbolsOf(CHEVRON));
 	}
 
@@ -156,9 +158,10 @@ class Win32ControlLook {
 	private void picker(Win32Painter painter, ViewTree tree, Handle<View> node, Rect area, ControlState state, f64 opacity) {
 		self.box(painter, tree, node, area, state, opacity);
 		Color ink = tree.foregroundOf(node) || self.colors.of(Ink.TextPrimary);
-		string chosen = tree.chosenOptionOf(node);
-		if (!chosen.isEmpty) {
-			SetText text = self.texts.setText(node, chosen, tree.fontOf(node));
+		Vector<string>? options = choicesIn(tree, node);
+		i64 chosen = tree.selectedIndexOf(node);
+		if (options != null && chosen >= 0 && chosen < options.length && !options[chosen].isEmpty) {
+			SetText text = self.texts.setText(node, options[chosen], tree.fontOf(node));
 			text.fit(Math.max(1.0, area.width - 3.0 * ICON_GAP - CHEVRON), text.font.lineHeight, 1);
 			painter.text(text, Point(area.x + ICON_GAP + 2.0, area.y + (area.height - text.font.lineHeight) * 0.5), ink, opacity);
 		}
@@ -170,7 +173,10 @@ class Win32ControlLook {
 		Color ground = self.colors.of(Ink.Elevated);
 		Color ink = self.colors.of(Ink.TextPrimary);
 		painter.clear(ground);
-		Vector<string> options = tree.optionsOf(node);
+		Vector<string>? options = choicesIn(tree, node);
+		if (options == null) {
+			return;
+		}
 		SystemFont font = self.fonts.of(tree.fontOf(node));
 		f64 y = area.y;
 		for (i64 i = Math.max(0, top); i < options.length && y < area.bottom; i += 1) {
@@ -178,7 +184,7 @@ class Win32ControlLook {
 				painter.fill(Rect(area.x + 4.0, y + 2.0, area.width - 8.0, row - 4.0), CONTROL_RADIUS, mixed(ink, 0.09, ground));
 				painter.fill(Rect(area.x + 4.0, y + (row - MARK_HEIGHT) * 0.5, MARK_WIDTH, MARK_HEIGHT), MARK_WIDTH * 0.5, self.colors.of(Ink.Accent));
 			}
-			SetText text = SetText(self.fonts, options[i], font);
+			SetText text = self.listed.of(options[i], font);
 			text.fit(Math.max(1.0, area.width - 2.0 * LIST_INSET), font.lineHeight, 1);
 			painter.text(text, Point(area.x + LIST_INSET, y + (row - font.lineHeight) * 0.5), ink);
 			y += row;
@@ -186,12 +192,12 @@ class Win32ControlLook {
 	}
 
 	private void segments(Win32Painter painter, ViewTree tree, Handle<View> node, Rect area, ControlState state, f64 opacity) {
-		Vector<string> options = tree.optionsOf(node);
+		Vector<string>? options = choicesIn(tree, node);
 		Color ink = self.colors.of(Ink.TextPrimary);
 		Color ground = self.colors.of(Ink.Elevated);
 		painter.fill(area, CONTROL_RADIUS, ground, opacity);
 		painter.outline(area, CONTROL_RADIUS, 1.0, self.colors.of(Ink.Border), opacity);
-		if (options.isEmpty) {
+		if (options == null || options.isEmpty) {
 			return;
 		}
 		f64 wide = area.width / f64(options.length);
