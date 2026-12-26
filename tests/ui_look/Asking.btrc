@@ -3,7 +3,7 @@
 //! and of WinUI use it, and `result` is `Asking.RIGHT` in the end.
 
 import Library.Commands.Commands;
-import Library.Core.Concurrency.{MainQueue, MainSender};
+import Library.Core.Concurrency.MainQueue;
 import Library.Core.Reactive.State;
 import Library.Core.Time.{Clock, Duration};
 import Library.Testing.UI.QuestionCheck;
@@ -102,7 +102,7 @@ public class Asking {
 	}
 
 	private bool isIn(View field) {
-		return self.opened.host?.focusedHandle == field.handle;
+		return self.opened.host.focusedHandle == field.handle;
 	}
 
 	private void go() {

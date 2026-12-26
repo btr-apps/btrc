@@ -81,8 +81,8 @@ class QtQuestion {
 		QMessageBox? box = self.box;
 		self.box = null;
 		try {
-			box?.hide();
-			box?.deleteLater();
+			box?.setVisible(false);
+			box?.end();
 		} catch (IError ignored) {}
 	}
 }

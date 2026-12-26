@@ -158,8 +158,8 @@ class WinUIAccent {
 		RuntimeObject? found = set.lookup(self.values.createString(FLAT_LINE));
 		SolidColorBrush? flat = found == null ? null : SolidColorBrush(found.object);
 		if (usual == null) {
-			usual = stops.map<u32>((stop) => numberOf(stop.color));
-			usual.push(flat == null ? 0 : numberOf(flat.color));
+			usual = stops.map<u32>((stop) => numberOfWinUI(stop.color));
+			usual.push(flat == null ? 0 : numberOfWinUI(flat.color));
 			self.usualLines[name] = usual;
 		}
 		for (i64 i = 0; i < stops.length; i += 1) {
