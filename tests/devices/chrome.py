@@ -21,6 +21,7 @@ GPUS = {"chrome": VULKAN, "chrome-one-thread": VULKAN,
 
 class Web(Device):
     target, processor, shares_files = "web", "wasm32_threads", True  # the page asks its server for files
+    lacks = {"Network": "a page has no sockets"}
 
     def __init__(self, name: str):
         super().__init__(name)
