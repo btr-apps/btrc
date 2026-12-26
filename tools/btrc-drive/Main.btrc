@@ -282,7 +282,6 @@ DriverClient connectManagedApp(ChildProcess child, string appBin, string sockPat
 		Clock.sleepMillis(sleepMs);
 		sleepMs = nextPollSleepMs(sleepMs);
 	}
-	throw StateError(f"timed out waiting {timeoutMs}ms for driver socket '{sockPath}'");
 }
 
 JSONValue runManagedApp(string appBin, Vector<string> appArgs, CUJScript? script, string? flagSock, i32 timeoutMs) {
