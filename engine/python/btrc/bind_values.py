@@ -350,7 +350,8 @@ def classify_text_like(cls, pname: str, ref: RawTypeRef, p: RawParam, po: str,
         (cls._mp("textType"), rp, "") if kind == "text" else
         (cls._range(u16, ref), cls._addr(u16), u16)
         if kind == "wide_text" else (cls._mp("vecType").format(elem=cls._mp("textType")), cls._mp("ptrListType"), ""))
-    return BoundParam(pname, kind, cls._opt(bt, is_null), raw_t, ref.raw, is_null, elem_type=elem)
+    return BoundParam(pname, kind, cls._opt(bt, is_null), raw_t, ref.raw, is_null, elem_type=elem,
+                      check="" if ref.is_const else "own text")  # C can write into it
 
 
 def add_receiver(cls, fn, sym_key: str, taken: set[str], params: list[BoundParam]) -> None:

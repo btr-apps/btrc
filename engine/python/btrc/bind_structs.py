@@ -382,10 +382,10 @@ class ClassWriter(Writer):
                 setter = write("wideSet", memory=memory)
             self.members.append(write("wide", memory=memory, set=setter))
         elif self.cls._has_rule("text", ref, "inp"):
-            self.kept.append(write("kept", type=self.module("rangeType").format(elem=self.module("rawByte"))))
+            self.kept.append(write("kept", type=self.module("textType")))
             self.members.append(write("text"))
         elif ref.pointers == 2 and count and self.cls._buf_elem(ref) in self.cls.surf.bytes:
-            kept = self.module("vecType").format(elem=self.module("rangeType").format(elem=self.module("rawByte")))
+            kept = self.module("vecType").format(elem=self.module("textType"))
             self.kept += [write("keptList"), write("kept", type=kept)]
             self.members.append(write("texts"))
             self.counts[count].append(write("least", type=kept))

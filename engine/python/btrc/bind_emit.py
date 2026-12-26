@@ -117,7 +117,7 @@ def emit_func(surf: Surface, fn: BoundFunc, handles: dict[str, HandleSpec], stru
         most = surf.ranges.get(p.len_type, (0, 1 << 63))[1]
         cast = p.len_type != raw_i64 and (p.role == "inout_buffer" or bool(p.len_type) and fn.kind == "objc_msg")
         given = {"name": p.name, "op": fn.name, "elem": p.elem_type, "count": p.count, "raw_type": p.raw_type,
-                 "max_val": most, "len_type": p.len_type,
+                 "max_val": most, "len_type": p.len_type, "own": wp("ownText") if p.check == "own text" else "",
                  "length": wp("rangeLenCast" if cast else "rangeLen").format(len_type=p.len_type, name=p.name),
                  "zero": surf.part("cb", "valueZero").format(type=p.elem_type) if p.check == "out_struct"
                  else bshare.zero_literal(surf, p.elem_type or p.raw_type)}
