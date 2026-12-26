@@ -36,7 +36,7 @@ SDK, JAVA = "libexec/android-sdk", "platforms/android-36"
 PORT = int(os.environ.get("BTRC_DEVICES_PORT") or 5600)
 SERVER = 5641 if PORT == 5600 else PORT + 101  # the port of the adb server, which is no emulator's for a phone of one's own
 PHONES = {"android": (36, PORT), "android-10": (29, PORT + 2)}  # the API level of each, and the port of its emulator
-API = 28  # the oldest version that programs are built for, which is the first with `aligned_alloc` and `posix_spawn`
+API = 29  # the oldest version that programs are built for, as spec/targets/android.btrd has it
 FOLDERS = "/data/data/btrc.run"  # where each plain program has a folder: short, since the name of a Unix socket has at most 107 bytes
 # What Android's names for the words of `[app.asks]` have in them.
 RIGHTS = {"microphone": "RECORD_AUDIO", "camera": "CAMERA", "photos": "READ_(MEDIA|EXTERNAL)_", "location": "ACCESS_(FINE|COARSE)_LOCATION",
