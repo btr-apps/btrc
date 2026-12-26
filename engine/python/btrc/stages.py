@@ -171,17 +171,11 @@ class Stages(Annotations, Constants, Run):
         functions, types, variables, aliases = {}, {}, {}, {}
         declared = (parsed or {}).get("declarations", [])
         _, interfaces = yield from self.interfaces(path, declared)
+        again = decls.repeated(self.language, declared)
         for each, interface in zip(declared, interfaces):
             owner = split(each["owner"] or "")[0]
-            if (name := interface["name"]) is None or interface["kind"] == "Annotation":
-                continue
-            arity, acc = decls.operator_arity(self.language, owner, interface), interface.get("accessor")
-            existing = types[owner]["functions"].get(name, []) if owner in types else []
-            distinct_op = each["n"] and arity is not None and owner in types and all(
-                len(old["parameters"]) != arity for old in existing)
-            distinct_acc = (each["n"] and acc and owner in types and (existing or interface.get("derived"))
-                            and all(old.get("accessor") and old.get("accessor") != acc for old in existing))
-            if each["n"] and not (distinct_op or distinct_acc):
+            if ((name := interface["name"]) is None or interface["kind"] == "Annotation"
+                    or (each["label"], each["n"]) in again):
                 continue
             if interface["kind"] == TYPE:
                 aliases[name] = {"access": each["access"], "alias": interface["result"]}
@@ -466,26 +460,17 @@ class Stages(Annotations, Constants, Run):
         here = [each[:2] for each in (yield from self.compiled_here(path, "declarations"))]
         checks = dict(zip(map(tuple, here), (yield [("check", path, *each) for each in here])))
         made = [checks.get((each["label"], each["n"])) for each in parsed["declarations"]]
-        errors, entries, seen = [], 0, {}  # each error with its declaration and its token there
+        errors, entries = [], 0  # each error with its declaration and its token there
+        again = decls.repeated(self.language, parsed["declarations"])
         for declaration, each in zip(parsed["declarations"], made):
             key_of = declaration["label"], declaration["n"]
             reports = each["diagnostics"] + (yield from captures.report(self, path, declaration, each)) if each else []
             errors += [(*key_of, *report) for report in reports]
-            name, again = declaration["declares"]["name"], None
-            arity = decls.operator_arity(self.language, declaration["owner"], declaration["declares"])
-            acc = declaration["declares"].get("accessor", "")
-            prev = seen.get(declaration["label"])
-            ok_pair = (acc and (prev or declaration["declares"].get("derived"))
-                       and all(p and p != acc for p in prev or ())
-                       ) or (arity is not None and prev is not None and arity not in prev)
-            if name is not None and (prev is not None or declaration["n"]) and not ok_pair:
-                again = f"'{declaration['label']}' is already declared in {module}"
+            name, place = declaration["declares"]["name"], (*key_of, declaration["declares"].get("token"))
+            if key_of in again:
+                errors.append((*place, "E0111", f"'{key_of[0]}' is already declared in {module}"))
             elif not declaration["owner"] and name in scope["inside"]:
-                again = f"'{name}' is already declared: {module}.{name} is a module"
-            if not again:
-                seen.setdefault(declaration["label"], []).append(arity if arity is not None else acc)
-            if again:
-                errors.append((*key_of, declaration["declares"]["token"], "E0111", again))
+                errors.append((*place, "E0111", f"'{name}' is already declared: {module}.{name} is a module"))
             entries += declaration["entry"]
             if declaration["entry"] and entries > 1:
                 errors.append((*key_of, 0, "E0113", f"a program has one {self.entry}, and this is one more"))

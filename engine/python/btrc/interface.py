@@ -79,9 +79,20 @@ def renumber(node: list, number: Callable[[int], int]) -> list:
     return node
 
 
-def operator_arity(language: Language, owner: str | None, declared: dict) -> int | None:
-    """The parameter count of a member operator declaration, or None for any other declaration."""
-    return len(declared["parameters"]) if owner and declared["name"] in language.operators else None
+def repeated(language: Language, declarations: list[dict]) -> set[tuple[str, int]]:
+    """The declarations of a file with a name that one before them has, each by its label and number. An operator can
+    be there once for each number of operands, and a property once with each accessor. A field of a type is none of
+    them, but it has a number, so only the accessors that are derived from it can be the first ones after it."""
+    seen, found = {}, set()
+    for each in declarations:
+        said, before = each["declares"], seen.setdefault(each["label"], [])
+        operator = each["owner"] and said["name"] in language.operators
+        form = len(said["parameters"]) if operator else said.get("accessor") or None
+        if not each["n"] or (before or said.get("derived")) and form not in before and None not in (form, *before):
+            before.append(form)
+        elif said["name"] is not None:
+            found.add((each["label"], each["n"]))
+    return found
 
 
 def interface(language: Language, node: list, found: dict, access: str = "", inlined: bool = False,
