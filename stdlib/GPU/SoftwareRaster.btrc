@@ -366,8 +366,8 @@ class SoftwareRenderPipelineData {
 		self.cullMode = desc.cullMode;
 		self.frontFace = desc.frontFace;
 		self.flatVaryings = (vertex.flatVaryingMask || 0) | (pixel.flatVaryingMask || 0);
-		self.vertexName = vertex.entryPoint;
-		self.pixelName = pixel.entryPoint;
+		self.vertexName = vertex.name;
+		self.pixelName = pixel.name;
 		self.vertexFn = vertexFn;
 		self.pixelFn = pixelFn;
 		self.vertSpecs = mergeSpecConstants(vertex.specConstants || [], desc.specializationConstants);
@@ -438,6 +438,7 @@ class SoftwareRasterizer {
 		self.colorLayers.fill(0);
 		self.activeColorCount = 0;
 		self.depthTex = null;
+		self.draw.clearTargets();
 		self.depthMip = 0;
 		self.depthLayer = 0;
 	}
