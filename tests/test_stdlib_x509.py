@@ -448,7 +448,7 @@ import Library.Core.Bytes.{Bytes, Hex};
 import Library.Crypto.{ASN1, ConstantTime, Digest, ECDH, Errors, RSA, X509Certificate, X509Chain, X509Key, X509Name};
 import Library.Net.{TLSKeySchedule, TrustStore};
 import Library.Core.Time.Clock;
-import Library.System.File;
+import Library.System.{File, TargetOS};
 
 bool parseFails(string hexStr) {
 	try {
@@ -612,7 +612,7 @@ void main() {
 	bool appleBadDerTyped = false;
 	bool appleNULHostRejected = false;
 	bool appleDateHonored = false;
-	if (appleVer != null) {
+	if (onMac && appleVer != null) {
 		try {
 			appleVer.verifyPeerChain(TrustAnchors.joined([rootEc.rawDER]), "localhost");
 		} catch (TLSCertificateError e) {
@@ -657,7 +657,7 @@ void main() {
 	}
 	bool macRootsOk = macPem.length == 123 && sys.length >= 123 && appleVer != null
 		&& appleRejectsSelfSigned && appleBadDerTyped && appleNULHostRejected && appleDateHonored;
-	bool linuxRootsOk = sys.length > 0 && appleVer == null;
+	bool linuxRootsOk = sys.length > 0 && (appleVer == null) == (PlatformInfo.current().target != TargetOS.Windows);
 	Console.print(r2NcOk && r2DistrustAndDnOk && (onMac ? macRootsOk : linuxRootsOk) && trailingSha1Ok && sha1LeafTsRejected);
 }
 """,

@@ -48,6 +48,9 @@ from pathlib import Path
 from typing import BinaryIO, NamedTuple
 
 ROOT = Path(__file__).resolve().parents[2]
+# HOME/store has what was built for the devices. Any program of this user may build into it at any time and needs no lock: `made` below
+# does, and so does `btrc.build.build` or `btrc.cli build --store`. Nobody deletes a file there but `Store.sweep` of btrc itself, which a
+# runner on the Mac calls when its tests have added too much. What a build has used in the last half hour stays.
 HOME = Path(os.environ.get("BTRC_DEVICES_HOME") or Path.home() / ".cache/btrc/devices")
 DEVICES = {  # the module of each device
     "iphone": "iphone", "iphone27": "iphone", "ipad": "iphone", "safari": "safari", "android": "android", "android-10": "android", "chrome": "chrome",
