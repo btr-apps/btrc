@@ -1,0 +1,78 @@
+//! What another thread can change between two reads, and functions that promise more than their numbers keep.
+
+import Library.Core.Concurrency.{Atomic, MPSCRing, SPSCRing, Task};
+
+class Holder {
+	public Vector<i32> list = [1, 2, 3, 4];
+	public Vector<i32> less = Vector<i32>(16);
+	public i32 shorten() { self.list = self.less; return 0; }
+}
+
+/// Each read of it gives a new number, so a test of one read says nothing of the next.
+/// Each read of an atomic number gives a new one, so a test of one read says nothing of the next.
+@noThrow i32 read(Holder h, Atomic<i64> at) {
+	if (at.get() >= 0 && at.get() < h.list.length) {
+		return h.list[at.get()]; // error E0136: 'read' forbids 'throws', reached 'throws' via read > Vector.operator [] > throwOutside
+	}
+	return -1;
+}
+
+/// It can be higher at each read, while the length of a list stays.
+/// The number of a ring that another thread fills can be higher at each read, while the length of a list stays.
+@noThrow void spscInALoop(SPSCReader<i64> q, Vector<i64> v) {
+	i64 n = 0;
+	if (q.availableRead <= v.length) {
+		while (n < q.availableRead) {
+			i64 one = v[n]; // error E0136: 'spscInALoop' forbids 'throws', reached 'throws' via spscInALoop > Vector.operator [] > throwOutside
+			n += 1;
+		}
+	}
+}
+
+@noThrow void spscAsAnIndex(SPSCReader<i64> q, Vector<i64> v) {
+	if (q.availableRead < v.length) {
+		i64 one = v[q.availableRead]; // error E0136: 'spscAsAnIndex' forbids 'throws', reached 'throws' via spscAsAnIndex > Vector.operator [] > throwOutside
+	}
+}
+
+@noThrow void spscWithoutOne(SPSCReader<i64> q, Vector<i64> v) {
+	if (q.availableRead == 1 && v.length == 1) {
+		i64 one = v[q.availableRead - 1]; // error E0136: 'spscWithoutOne' forbids 'throws', reached 'throws' via spscWithoutOne > Vector.operator [] > throwOutside
+	}
+}
+
+@noThrow void mpscInALoop(MPSCReader<i64> q, Vector<i64> v) {
+	i64 n = 0;
+	if (q.availableRead <= v.length) {
+		while (n < q.availableRead) {
+			i64 one = v[n]; // error E0136: 'mpscInALoop' forbids 'throws', reached 'throws' via mpscInALoop > Vector.operator [] > throwOutside
+			n += 1;
+		}
+	}
+}
+
+@noThrow void mpscAsAnIndex(MPSCReader<i64> q, Vector<i64> v) {
+	if (q.availableRead < v.length) {
+		i64 one = v[q.availableRead]; // error E0136: 'mpscAsAnIndex' forbids 'throws', reached 'throws' via mpscAsAnIndex > Vector.operator [] > throwOutside
+	}
+}
+
+@noThrow void mpscWithoutOne(MPSCReader<i64> q, Vector<i64> v) {
+	if (q.availableRead == 1 && v.length == 1) {
+		i64 one = v[q.availableRead - 1]; // error E0136: 'mpscWithoutOne' forbids 'throws', reached 'throws' via mpscWithoutOne > Vector.operator [] > throwOutside
+	}
+}
+
+void thread() {
+	Holder h = Holder();
+	Task<i32> task = spawn(h.shorten); // error E0106: no 'spawn' takes (Function<i32()>)
+}
+
+/// `a / b` calls a function that makes an error, which these can't. That is an error of the program.
+/// `a / b` calls a function that makes an error, which these can't.
+@noThrow i64 divide(i64 a, i64 b) { return a / b; } // error E0136: 'divide' forbids 'throws', reached 'throws' via divide > ArithmeticError.divideSigned > divisionByZero
+@alloc(none) i64 rest(i64 a, i64 b) { return a % b; } // error E0136: 'rest' forbids 'allocates', reached 'allocates' via rest > ArithmeticError.remainderSigned > remainderByZero
+@realtime i64 fine(i64 a, i64 b) { return b > 0 ? a / b : 0; }
+@noThrow i64 other(i64 a = i64(10) / i64(0)) { return a; } // error E0136: 'other' forbids 'throws', reached 'throws' via other > ArithmeticError.divideSigned > divisionByZero
+i64 zero(i64 a = 10 / 0) { return a; }
+i64 half(i64 a = 10 / 2) { return a; }

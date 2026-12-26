@@ -1,0 +1,52 @@
+# What plays and the media keys on Apple's systems (MediaPlayer.framework), which `Library.Audio.NowPlaying` uses.
+[package]
+name = "Library.Audio.NowPlaying.Apple"
+stdlib = ["Library.Core"]
+
+[[native.libraries]]
+os = ["macos", "ios", "ipados"]
+modules = ["Library.Audio.NowPlaying.Apple.RawMediaPlayer"]
+framework = "MediaPlayer"
+
+[[native.bindings]]
+module = "Library.Audio.NowPlaying.Apple.RawMediaPlayer"
+os = ["macos", "ios", "ipados"]
+sdk-header = [
+	"CoreFoundation/CFBase.h", "Foundation/NSObject.h", "Foundation/NSString.h", "Foundation/NSValue.h", "Foundation/NSDictionary.h",
+	"MediaPlayer/MPMediaItem.h", "MediaPlayer/MPNowPlayingInfoCenter.h", "MediaPlayer/MPRemoteCommand.h",
+	"MediaPlayer/MPRemoteCommandEvent.h", "MediaPlayer/MPRemoteCommandCenter.h",
+]
+symbols = [
+	"NSString.stringWithUTF8String:", "NSNumber.numberWithDouble:",
+	"NSMutableDictionary.dictionaryWithCapacity:", "NSMutableDictionary.setObject:forKeyedSubscript:",
+	"MPNowPlayingInfoCenter.defaultCenter", "MPNowPlayingInfoCenter.setNowPlayingInfo:", "MPNowPlayingInfoCenter.setPlaybackState:",
+	"MPNowPlayingPlaybackStatePlaying", "MPNowPlayingPlaybackStatePaused", "MPNowPlayingPlaybackStateStopped",
+	"MPNowPlayingInfoPropertyElapsedPlaybackTime", "MPNowPlayingInfoPropertyPlaybackRate", "MPNowPlayingInfoPropertyIsLiveStream",
+	"MPMediaItemPropertyTitle", "MPMediaItemPropertyArtist", "MPMediaItemPropertyAlbumTitle", "MPMediaItemPropertyPlaybackDuration",
+	"MPRemoteCommandCenter.sharedCommandCenter", "MPRemoteCommandCenter.playCommand", "MPRemoteCommandCenter.pauseCommand",
+	"MPRemoteCommandCenter.togglePlayPauseCommand", "MPRemoteCommandCenter.stopCommand", "MPRemoteCommandCenter.nextTrackCommand",
+	"MPRemoteCommandCenter.previousTrackCommand", "MPRemoteCommandCenter.changePlaybackPositionCommand",
+	"MPRemoteCommand.setEnabled:", "MPRemoteCommand.addTargetWithHandler:", "MPRemoteCommand.removeTarget:",
+	"MPRemoteCommandHandlerStatusSuccess", "MPRemoteCommandHandlerStatusCommandFailed", "MPChangePlaybackPositionCommandEvent.positionTime",
+]
+
+[native.bindings.resources]
+MediaRef = { types = [
+	"id", "MPNowPlayingInfoCenter", "MPRemoteCommandCenter", "MPRemoteCommand", "MPChangePlaybackPositionCommand",
+	"MPRemoteCommandEvent", "MPChangePlaybackPositionCommandEvent",
+], prefixes = ["NS", "UI"], retain = "CFRetain", release = "CFRelease", send = true }
+
+[native.bindings.overrides]
+"NSMutableDictionary.setObject:forKeyedSubscript:" = { parameters = { obj = "nullable_handle:MediaRef", key = "handle:MediaRef" } }
+"MPRemoteCommand.addTargetWithHandler:" = { parameters = { handler = "callback_fn:MediaKeyBlock" } }
+"MPRemoteCommand.removeTarget:" = { parameters = { target = "nullable_handle:MediaRef" } }
+
+# The header doesn't say on which thread it calls this.
+[[native.bindings.callbacks]]
+name = "MediaKeyBlock"
+thread = "worker"
+mode = "objcBlock"
+c-result = "MPRemoteCommandHandlerStatus"
+result = "i64"
+closed-value = "200"
+params = [{ name = "event", c-type = "MPRemoteCommandEvent *", role = "handle", handle = "MediaRef" }]

@@ -1,0 +1,9 @@
+# Tests of packages that use other packages. A folder in here with a btrc.toml of its own is another package.
+[package]
+name = "PackagesTests"
+stdlib = ["Library.Core", "Library.Testing"]
+
+[dependencies]
+Lids = { path = "Lids" }
+"Parts.Rooms" = { path = "Rooms" }
+Shapes = { path = "../../corpus/Shapes" }

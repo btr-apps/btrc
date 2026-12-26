@@ -1,0 +1,134 @@
+//! Code of the program's that runs at a place that doesn't name it, and changes there what a proof rests on.
+//!
+//! Each function reads the length of a list, lets such code run, and reads an index that was right for the old list. The code gives
+//! the object a shorter list, so the index has to be checked again where it's read.
+
+import Library.Core.Math;
+import Library.Testing.{Expect, Test};
+
+/// Gives itself a shorter list where its method runs or an item of it ends.
+class Holder {
+	public Vector<i32> list = [1, 2, 3, 4];
+	public Vector<i32> other = [0];
+	public Vector<i32> less = Vector<i32>(16);
+	public i64 made = 0;
+	public Holder() { self.less.push(9); }
+	public i32 shorten() { self.list = self.less; return 0; }
+}
+
+struct Two {
+	public i32 a;
+	public i32 b;
+}
+
+i32 add(i32 a, i32 b) {
+	return a + b;
+}
+
+i32 inASum(Holder h) {
+	if (h.list.length < 4) {
+		return -1;
+	}
+	return h.list[3] + h.shorten();
+}
+
+i32 asArguments(Holder h) {
+	if (h.list.length < 4) {
+		return -1;
+	}
+	return add(h.list[3], h.shorten());
+}
+
+i32 inAnAssignment(Holder h) {
+	if (h.list.length < 4) {
+		return -1;
+	}
+	i32 sum = 0;
+	sum += h.list[3] + h.shorten();
+	return sum;
+}
+
+i32 inATuple(Holder h) {
+	if (h.list.length < 4) {
+		return -1;
+	}
+	var (a, _) = (h.list[3], h.shorten());
+	return a;
+}
+
+i32 ofALibraryFunction(Holder h) {
+	if (h.list.length < 4) {
+		return -1;
+	}
+	return Math.max(h.list[3], h.shorten());
+}
+
+i32 inAChoice(Holder h) {
+	if (h.list.length < 4) {
+		return -1;
+	}
+	return h.list[3] + (h.made == 0 ? h.shorten() : 0);
+}
+
+i32 inAList(Holder h) {
+	if (h.list.length < 4) {
+		return -1;
+	}
+	return [h.list[3], h.shorten()][0];
+}
+
+i32 inAStruct(Holder h) {
+	if (h.list.length < 4) {
+		return -1;
+	}
+	return Two(h.list[3], h.shorten()).a;
+}
+
+i32 inAStore(Holder h) {
+	if (h.list.length < 4) {
+		return -1;
+	}
+	h.other[0] = h.list[3] + h.shorten();
+	return h.other[0];
+}
+
+i32 inALoop(Holder h) {
+	if (h.list.length < 4) {
+		return -1;
+	}
+	for (i64 i = 3; h.list[i] + h.shorten() == 4; i += 1) {
+		return 4;
+	}
+	return -1;
+}
+
+i32 readThreeTimes(Holder h) {
+	if (h.list.length < 4) {
+		return -1;
+	}
+	return h.list[3] + h.list[3] - h.list[3] + h.shorten();
+}
+
+i32 withTwoCalls(Holder h) {
+	if (h.list.length < 4) {
+		return -1;
+	}
+	return h.list[3] + (h.shorten() + h.shorten());
+}
+
+/// C can run what is written later first, so the index before it is checked where it runs.
+/// C can run what is written later first, so the index before it is checked where it runs.
+@test void aLaterOperandChangesWhatAnEarlierOneReads() {
+	Expect.equal(inASum(Holder()), i32(4), "inASum");
+	Expect.equal(asArguments(Holder()), i32(4), "asArguments");
+	Expect.equal(inAnAssignment(Holder()), i32(4), "inAnAssignment");
+	Expect.equal(inATuple(Holder()), i32(4), "inATuple");
+	Expect.equal(ofALibraryFunction(Holder()), i32(4), "ofALibraryFunction");
+	Expect.equal(inAChoice(Holder()), i32(4), "inAChoice");
+	Expect.equal(inAList(Holder()), i32(4), "inAList");
+	Expect.equal(inAStruct(Holder()), i32(4), "inAStruct");
+	Expect.equal(inAStore(Holder()), i32(4), "inAStore");
+	Expect.equal(inALoop(Holder()), i32(4), "inALoop");
+	Expect.equal(readThreeTimes(Holder()), i32(4), "readThreeTimes");
+	Expect.equal(withTwoCalls(Holder()), i32(4), "withTwoCalls");
+}

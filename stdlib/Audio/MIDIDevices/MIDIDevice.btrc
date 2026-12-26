@@ -1,0 +1,53 @@
+//! MIDIDevice: a keyboard, a controller, a synthesizer or another program that plays or listens.
+
+/// What a device is.
+public enum MIDIDeviceKind {
+	/// One that is plugged in, or that the system reaches without a cable.
+	Hardware,
+	/// Another program.
+	Program,
+	/// A port of the system that gives back what programs send to it. An input that hears every keyboard leaves it out.
+	Loop,
+}
+
+/// One direction of a device: what it plays, in the list of inputs, or what it listens to, in the list of outputs.
+public struct MIDIDevice {
+	/// The same whenever the device is plugged in, also after a restart, as far as the system can tell two of the same model apart. An
+	/// app keeps it in its settings.
+	public const string id;
+	/// What the user knows it as.
+	public const string name;
+	/// Who made it, or "".
+	public const string maker;
+	public const MIDIDeviceKind kind;
+	/// Whether it plays. Otherwise it listens.
+	public const bool isInput;
+
+	public MIDIDevice(string id, string name, bool isInput, MIDIDeviceKind kind = MIDIDeviceKind.Hardware, string maker = "") {
+		self.id = id;
+		self.name = name;
+		self.maker = maker;
+		self.kind = kind;
+		self.isInput = isInput;
+	}
+}
+
+/// What a `MIDIInput` or a `MIDIOutput` does.
+public enum MIDIState {
+	/// The device isn't there, or for an input that hears every keyboard, none is. It goes on by itself when one comes.
+	Waiting,
+	Connected,
+	/// The device is there but can't be used, as `failure` says, such as when another program has it for itself on Windows.
+	Failed,
+	/// The app has closed it.
+	Closed,
+}
+
+/// All that a window shows of an input or output.
+public struct MIDIStatus {
+	public MIDIState state = MIDIState.Waiting;
+	/// The names of the devices, with commas in between. It's what was known last of one that isn't there, and can be "".
+	public string deviceName = "";
+	/// Why it's `Failed`, in words, or "".
+	public string failure = "";
+}
