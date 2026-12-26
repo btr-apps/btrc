@@ -198,7 +198,7 @@ def objects(types: Types, name: str) -> list[str]:
     type = types[name]
     if type.heap:
         return [] if isinstance(type, TypeParameter) else [name]
-    return [one for each in inside(type) if counted(types, each) for one in objects(types, each)]
+    return [one for each in inside(types, type) if counted(types, each) for one in objects(types, each)]
 
 
 def written(checker, node: Core, *kinds: str) -> set[str]:
@@ -341,7 +341,7 @@ def methods(types: Types, node: Core) -> list[tuple[Type, dict]]:
         if own or types[name].heap or types[name].abstract and types[name].reference_counted:
             found += own or [(types[wanted], one) for each in types[wanted].functions.values() for one in each]
         else:
-            todo += [each for each in inside(types[name]) if each not in todo]
+            todo += [each for each in inside(types, types[name]) if each not in todo]
     return found
 
 
@@ -387,7 +387,7 @@ def owned(types: Types, owner: str | None) -> Iterator[tuple[str, bool]]:
             if counted(types, name):
                 yield name, hidden
             elif memory and name in types:
-                yield from ((one, False) for one in inside(types[name]) if counted(types, one))
+                yield from ((one, False) for one in inside(types, types[name]) if counted(types, one))
 
 
 def kept(types: Types, name: str) -> list[str]:
@@ -399,9 +399,10 @@ def kept(types: Types, name: str) -> list[str]:
     return todo
 
 
-def inside(type: Type) -> list[str]:
-    """The types of the values that a value of a type has in it."""
-    return value_parts(type) if isinstance(type, UserType) else arguments(type)
+def inside(types: Types, type: Type) -> list[str]:
+    """The types of the values that a value of a type has in it. One that nobody has declared, or in a file with a
+    syntax error, is left out: the declaration that names it, or that file, reports it."""
+    return [each for each in value_parts(type) if each in types] if isinstance(type, UserType) else arguments(type)
 
 
 def flat(types: Iterable) -> Iterator[str]:
@@ -456,7 +457,7 @@ def quiet(types: Types, name: str, exact: bool = False, seen: frozenset[str] = f
     if name in seen or type is None or not type.reference_counted:
         return type is not None
     if not type.heap:
-        return not type.abstract and all(quiet(types, each, False, seen | {name}) for each in inside(type))
+        return not type.abstract and all(quiet(types, each, False, seen | {name}) for each in inside(types, type))
     return bool(isinstance(type, UserType) and type.shape.get("native") and not type.shape["abstract"]
                 and (exact or all(each["access"] != "public" for each in type.shape["constructors"]))
                 and all(quiet(types, *each, seen | {name}) for each in owned(types, name)))

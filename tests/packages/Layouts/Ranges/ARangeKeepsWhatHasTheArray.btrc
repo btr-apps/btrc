@@ -1,0 +1,53 @@
+//! Fixed arrays, `T[N]`: values of one type, one after the other, whose number is part of the type.
+
+import Library.Core.MemoryRange;
+import Library.Core.Vector;
+import Library.Testing.Test;
+
+class Live { public static i64 count = 0; public i64 id; public Live(i64 id) { self.id = id; Live.count += 1; } ~Live() { Live.count -= 1; } }
+
+class Bag {
+	public Live[2] items;
+	public MemoryRange<Live>? own = null;
+	public Bag() { self.items = [Live(1), Live(2)]; }
+	public MemoryRange<Live> view() { return @memoryRange(self.items); }
+}
+
+i64 total(u8[4] block) {
+	MemoryRange<u8> view = @memoryRange(block);
+	view[0] = 100;
+	i64 sum = 0;
+	for each in view { sum += i64(each); }
+	return sum + i64(block[0]);
+}
+
+T last<T : bitwise, N : Number>(T[N] values) { T[N] copy = values; MemoryRange<T> view = @memoryRange(copy); return view[view.length - 1]; }
+
+void work() {
+	Live[2] pair = [Live(3), Live(4)];
+	MemoryRange<Live> view = @memoryRange(pair);
+	view[0] = Live(9);
+	Console.print(f"{pair[0].id} {pair[1].id} {Live.count}");
+	MemoryRange<Live> kept = Bag().view();
+	Console.print(f"{kept[0].id} {kept[1].id} {Live.count}");
+	Bag bag = Bag();
+	bag.own = @memoryRange(bag.items);
+	MemoryRange<Live> first = @memoryRange(bag.items);
+	bag.own = null; // Break the cycle so only first keeps the old bag after the assignment.
+	bag = Bag();
+	bag.items[1].id = 8;
+	Console.print(f"{first[1].id} {bag.items[0].id}");
+}
+
+@test void aRangeKeepsWhatHasTheArray() {
+	Test.prints(["209 1", "9", "9 4 2", "1 2 4", "2 1", "0", "33 33"]);
+	u8[4] block = [1, 2, 3, 4];
+	Console.print(f"{total(block)} {block[0]}");
+	i32[3] three = [7, 8, 9];
+	Console.print(f"{last(three)}");
+	work();
+	Console.print(f"{Live.count}");
+	MemoryRange<u8>[2] parts = [@memoryRange(block), @memoryRange(block)];
+	parts[1][2] = 33;
+	Console.print(f"{block[2]} {parts[0].subrange(1, 2)[1]}");
+}

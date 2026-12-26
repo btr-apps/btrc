@@ -1,0 +1,4 @@
+# Tests of how a program ends when nothing in it can go on. Its program starts itself again, once for each ending.
+[package]
+name = "LanguageEndsTests"
+stdlib = ["Library.Core", "Library.System", "Library.Testing"]

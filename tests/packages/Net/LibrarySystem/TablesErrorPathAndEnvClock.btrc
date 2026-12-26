@@ -1,4 +1,4 @@
-//! Moved from test_stdlib_system_net.TestLibrarySystem.
+//! End-to-end build and live execution tests for `Library.System` and `Library.Net`.
 
 import Library.Core.Errors.ErrorCodes;
 import Library.Core.Errors.HostErrors;
