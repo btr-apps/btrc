@@ -631,6 +631,15 @@ tests = [
 	"tests.test_stdlib_gpu_software.DeviceTests.test_vulkan_draws_the_scenes_as_the_rules_allow",
 	"tests.test_stdlib_gpu_software.DeviceTests.test_vulkan_without_24_bits_of_depth_draws_the_scenes_too",
 	"tests.test_gpu_shared.OnDevices.test_vulkan",
+	"tests.test_stdlib_gpu_vk_d3d12.GpuLinuxLiveTests.test_vulkan_gpu_agrees_with_the_software_device",
+	"tests.test_stdlib_gpu_vk_d3d12.GpuLinuxLiveTests.test_vulkan_tells_a_driver_for_the_cpu_from_a_gpu",
+	"tests.test_stdlib_gpu_rules.GpuRuleTests.test_vulkan_keeps_the_rules",
+	"tests.test_stdlib_gpu_rules.GpuRuleTests.test_vulkan_refuses_a_float_mode_that_the_device_lacks",
+	"tests.test_gpu_mipmaps.Mipmaps.test_vulkan",
+	"tests.test_gpu_textures.Textures.test_vulkan",
+	"tests.test_gpu_new_buffers.NewBuffers.test_vulkan",
+	"tests.test_stdlib_gpu_faults.GpuFaultTests.test_frames_are_presented_to_a_surface",
+	"setUpClass (tests.test_stdlib_gpu_failing_driver_xplat.VulkanFailureTests)",
 ]
 
 [[cannot]]
@@ -642,10 +651,24 @@ tests = [
 ]
 
 [[cannot]]
+why = "Windows has no `sh`, no modes of files and no numbers of users, which the test looks for. tests/system has what Windows does"
+on = ["windows"]
+tests = [
+	"tests.test_stdlib_platform_erg.TestPlatformErgonomicsAndBlake2s.test_process_find_executable_and_executable_path",
+	"tests.test_stdlib_platform_erg.TestPlatformErgonomicsAndBlake2s.test_system_file_ergonomics_uid_atomic_mode_and_open_read_write",
+	"tests.test_stdlib_system_net.TestLibrarySystem.test_process_terminal_and_power",
+]
+
+[[cannot]]
 why = "the guest has no NVIDIA card"
 on = ["windows"]
 tests = [
 	"tests.test_gpu_shared.OnDevices.test_cuda",
+	"tests.test_stdlib_gpu_vk_d3d12.GpuLinuxLiveTests.test_cuda_gpu_agrees_with_the_software_device",
+	"tests.test_gpu_mipmaps.Mipmaps.test_cuda",
+	"tests.test_gpu_textures.Textures.test_cuda",
+	"tests.test_gpu_textures.Textures.test_cuda_says_what_is_wrong",
+	"tests.test_gpu_new_buffers.NewBuffers.test_cuda",
 ]
 
 [[cannot]]
