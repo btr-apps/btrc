@@ -84,8 +84,9 @@ class HiddenTray implements ITrayPeer {
 	@noThrow public void close() {}
 }
 
-class FallbackServices implements IUIServices {
-	FallbackServices() {}
+/// The services of a system that has none, for a program without windows and for an `IUIApplication` of a test. Each says what is missing.
+public class FallbackServices implements IUIServices {
+	public FallbackServices() {}
 
 	public void readClipboard(string? _name, @ui Function<void(string?, string)> answer) {
 		answer(null, NO_CLIPBOARD);

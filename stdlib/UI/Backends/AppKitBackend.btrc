@@ -18,7 +18,7 @@ import Library.UI.Backends.{AppKitDrawing, AppKitForm, AppKitFrames, AppKitInput
 import Library.UI.ControlCatalog;
 import Library.UI.FrameBuffer;
 import Library.UI.Inspection;
-import Library.UI.Layout.{FormLook, TextMeasurer};
+import Library.UI.Layout.{FormLook, TextMeasurer, ViewLook};
 import Library.UI.RawAppKit;
 import Library.UI.Services.{AppKitServices, Menu};
 import Library.UI.ThemeCatalog;
@@ -117,12 +117,17 @@ public class AppKitBackend implements IUIBackend, IFrameCapture {
 		self.frames?.start();
 	}
 
+	public bool reducesMotion { get => NSWorkspace_accessibilityDisplayShouldReduceMotion(NSWorkspace_sharedWorkspace()); }
+
 	public Color colorOf(Ink ink) {
 		return self.colors.colorOf(ink);
 	}
 
 	private const FormLook rows = desktopFormLook();
 	public FormLook formLook { get => self.rows; }
+	/// No call of AppKit gives these.
+	private const ViewLook room = ViewLook(padding = 16.0, smallCorner = 6.0, mediumCorner = 10.0, largeCorner = 16.0);
+	public ViewLook viewLook { get => self.room; }
 
 	public void showWindow() {
 		self.hostWindow?.show();
@@ -313,7 +318,8 @@ public class AppKitBackend implements IUIBackend, IFrameCapture {
 	/// Puts the view of `handle` at `rect` of the window, in the view of `parent`. AppKit isn't told what it knows.
 	private void placeView(Handle<View> handle, NSView view, Handle<View> parent, Rect rect) {
 		Point origin = self.originIn(parent);
-		Rect frame = Rect(rect.x - origin.x, rect.y - origin.y, rect.width, rect.height);
+		Point shift = self.places[handle].shift || Point();
+		Rect frame = Rect(rect.x - origin.x + shift.x, rect.y - origin.y + shift.y, rect.width, rect.height);
 		if (self.isLabel(handle)) {
 			frame = self.labelTexts.frameFor(handle, frame);
 		} else if (self.isControl(handle)) {
@@ -324,7 +330,7 @@ public class AppKitBackend implements IUIBackend, IFrameCapture {
 		if (self.places[handle].frame != frame) {
 			self.applyFrame(view, frame.x, frame.y, frame.width, frame.height);
 		}
-		self.places[handle] = NodePlace(parent, rect, frame);
+		self.places[handle] = NodePlace(parent, rect, frame, shift);
 	}
 
 	private bool isLabel(Handle<View> handle) {
@@ -505,8 +511,8 @@ public class AppKitBackend implements IUIBackend, IFrameCapture {
 		NSView v = peer.view;
 		if (k == ControlKind.Button) {
 			host.dispatchClick(handle);
-		} else if (k == ControlKind.Switch) {
-			bool liveOn = NSSwitch_state(v) != 0;
+		} else if (k == ControlKind.Switch || k == ControlKind.Disclosure) {
+			bool liveOn = (k == ControlKind.Switch ? NSSwitch_state(v) : NSButton_state(v)) != 0;
 			if (host.tree.isChecked(handle) == liveOn) {
 				host.withQuiet(() => {
 					host.tree.setChecked(handle, !liveOn);
@@ -790,7 +796,13 @@ public class AppKitBackend implements IUIBackend, IFrameCapture {
 				hw.setTitle(tree.titleOf(handle));
 			}
 		}
-		syncControlVisualProps(tree, handle, kind, v, dirtyMask);
+		u64 shownBits = dirtyMask;
+		if ((dirtyMask & PROP_BIT_FOCUSED) != 0 && (kind == ControlKind.Viewport || kind == ControlKind.Canvas)) {
+			showFocusRing(v, tree.showsFocus(handle));
+			// The ring took the place of a border.
+			shownBits |= tree.showsFocus(handle) ? 0 : PROP_BIT_BORDER_COLOR;
+		}
+		syncControlVisualProps(tree, handle, kind, v, shownBits);
 		if (kind == ControlKind.Label && (dirtyMask & LABEL_BITS) != 0) {
 			self.labelTexts.follow(tree, handle, dirtyMask);
 			self.placeAgain(handle);
@@ -848,6 +860,20 @@ public class AppKitBackend implements IUIBackend, IFrameCapture {
 		ScrollPeer? scroll = peer.scroll;
 		if (scroll != null) {
 			self.showContent(handle, peer, scroll, Size(scroll.across.content, scroll.down.content), Point(scroll.across.shown, scroll.down.shown));
+		}
+	}
+
+	/// The view's frame is moved, and with it all that is in it. AppKit does no layout for that.
+	public void shiftNode(Handle<View> handle, f64 x, f64 y) {
+		self.ensureOpen();
+		NodePeer? peer = self.peers[handle];
+		NodePlace? known = self.places[handle];
+		Rect? rect = known.rect;
+		if (peer != null && known != null) {
+			self.places[handle] = NodePlace(known.parent, rect, known.frame, Point(x, y));
+			if (rect != null) {
+				self.placeView(handle, peer.view, known.parent, rect);
+			}
 		}
 	}
 

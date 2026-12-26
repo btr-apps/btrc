@@ -1,7 +1,7 @@
 //! ViewportScroll: moves the content of a view that scrolls, and brings a node into view.
 
 import Library.Core.Collections.Handle;
-import Library.Geometry.Rect;
+import Library.Geometry.{Point, Rect};
 import Library.UI.ControlCatalog;
 import Library.UI.Tree.{ControlHost, FocusScopes, ViewTree};
 import Library.UI.View.View;
@@ -17,24 +17,41 @@ f64 scrolledTo(f64 from, f64 delta, f64 content, f64 shown) {
 	return Math.isFinite(to) ? Math.min(to, last) : from;
 }
 
-/// Moves the content of the viewport `node` by so many points, as far as it goes, and returns how far that was in points. The camera
-/// counts in units of the content, and one of them is `zoom` points.
+/// Moves the content of the viewport `node` by so many points, as far as it goes, and returns how far that was in points.
 (f64, f64) moveCamera(ControlHost host, Handle<View> node, f64 deltaX, f64 deltaY) {
+	ViewTree tree = host.tree;
+	Point from = Point(tree.viewportScrollXOf(node), tree.viewportScrollYOf(node));
+	Point to = movedCamera(host, node, from, deltaX, deltaY);
+	f64 zoom = tree.viewportZoomOf(node);
+	if (to != from) {
+		tree.setViewportCamera(node, to.x, to.y, zoom);
+	}
+	return ((to.x - from.x) * zoom, (to.y - from.y) * zoom);
+}
+
+/// Where the camera of the viewport `node` is after so many points from `from` on, or at the end of the content. The camera counts in
+/// units of the content, and one of them is `zoom` points.
+Point movedCamera(ControlHost host, Handle<View> node, Point from, f64 deltaX, f64 deltaY) {
 	ViewTree tree = host.tree;
 	ViewportMode mode = tree.viewportModeOf(node);
 	bool both = mode == ViewportMode.PanZoom2D;
-	f64 fromX = tree.viewportScrollXOf(node);
-	f64 fromY = tree.viewportScrollYOf(node);
 	f64 zoom = tree.viewportZoomOf(node);
 	Rect? solved = host.layout.frame.rectOf(tree, node);
 	f64 width = solved != null && solved.width > 0.0 ? solved.width : host.viewportWidth;
 	f64 height = solved != null && solved.height > 0.0 ? solved.height : host.viewportHeight;
-	f64 toX = both || mode == ViewportMode.ScrollX ? scrolledTo(fromX, deltaX / zoom, tree.viewportContentWidthOf(node), width / zoom) : fromX;
-	f64 toY = both || mode == ViewportMode.ScrollY ? scrolledTo(fromY, deltaY / zoom, tree.viewportContentHeightOf(node), height / zoom) : fromY;
-	if (toX != fromX || toY != fromY) {
-		tree.setViewportCamera(node, toX, toY, zoom);
-	}
-	return ((toX - fromX) * zoom, (toY - fromY) * zoom);
+	return Point(
+		both || mode == ViewportMode.ScrollX ? scrolledTo(from.x, deltaX / zoom, tree.viewportContentWidthOf(node), width / zoom) : from.x,
+		both || mode == ViewportMode.ScrollY ? scrolledTo(from.y, deltaY / zoom, tree.viewportContentHeightOf(node), height / zoom) : from.y,
+	);
+}
+
+/// Whether the content of the viewport `node` is longer than its room, so that a scroll shows more of it.
+bool canScroll(ControlHost host, Handle<View> node) {
+	ViewportMode mode = host.tree.viewportModeOf(node);
+	Rect shown = host.layout.frame.rectOf(host.tree, node) || Rect();
+	f64 zoom = host.tree.viewportZoomOf(node);
+	bool isWider = mode != ViewportMode.Fixed && mode != ViewportMode.ScrollY && host.tree.viewportContentWidthOf(node) * zoom > shown.width + 0.5;
+	return isWider || mode != ViewportMode.Fixed && mode != ViewportMode.ScrollX && host.tree.viewportContentHeightOf(node) * zoom > shown.height + 0.5;
 }
 
 /// How far a content has to be scrolled at least, so that what is from `start` on `length` long is seen between `from` and `end`. If it
@@ -65,18 +82,36 @@ Handle<View> viewportAround(ControlHost host, Handle<View> node) {
 	return Handle();
 }
 
-/// Scrolls the views around `node` just as far as it needs to be seen, the innermost first. Returns whether one has moved.
+/// The whole pixel that is nearest to `place` in a content that is shown `zoom` times as large.
+f64 onPixel(ControlHost host, f64 place, f64 zoom) {
+	f64 pixels = host.pixels.peek() * zoom;
+	return Math.round(place * pixels) / pixels;
+}
+
+/// Scrolls the views around `node` just as far as it needs to be seen, the innermost first. They glide there, or are there at once
+/// for a person who wants less motion. Returns whether one is somewhere else now, so that the layout has to go on.
 bool scrollIntoView(ControlHost host, Handle<View> node) {
-	Rect wanted = host.layout.frame.rectOf(host.tree, node) || Rect();
+	ViewTree tree = host.tree;
+	Rect wanted = host.layout.frame.rectOf(tree, node) || Rect();
 	bool hasMoved = false;
 	Handle<View> viewport = viewportAround(host, node);
 	while (!viewport.isNone) {
-		Rect shown = host.layout.frame.rectOf(host.tree, viewport) || Rect();
-		var (movedX, movedY) = moveCamera(host, viewport, stepInto(wanted.x, wanted.width, shown.x, shown.right), stepInto(wanted.y, wanted.height, shown.y, shown.bottom));
-		if (movedX != 0.0 || movedY != 0.0) {
-			host.dispatchScroll(viewport, movedX, movedY);
-			wanted = wanted.offsetBy(-movedX, -movedY);
-			hasMoved = true;
+		Rect shown = host.layout.frame.rectOf(tree, viewport) || Rect();
+		f64 zoom = tree.viewportZoomOf(viewport);
+		Point from = Point(tree.viewportScrollXOf(viewport), tree.viewportScrollYOf(viewport));
+		// What counts is where a view will be that glides already.
+		Point end = host.motions.glidesTo(host, viewport) || from;
+		wanted = wanted.offsetBy((from.x - end.x) * zoom, (from.y - end.y) * zoom);
+		Point to = movedCamera(host, viewport, end, stepInto(wanted.x, wanted.width, shown.x, shown.right), stepInto(wanted.y, wanted.height, shown.y, shown.bottom));
+		if (to != end) {
+			// The places of a frame are rounded to pixels, and on the way there the camera is between two of them.
+			to = movedCamera(host, viewport, Point(onPixel(host, to.x, zoom), onPixel(host, to.y, zoom)), 0.0, 0.0);
+			wanted = wanted.offsetBy((end.x - to.x) * zoom, (end.y - to.y) * zoom);
+			if (!host.motions.glide(host, viewport, to)) {
+				tree.setViewportCamera(viewport, to.x, to.y, zoom);
+				host.dispatchScroll(viewport, (to.x - from.x) * zoom, (to.y - from.y) * zoom);
+				hasMoved = true;
+			}
 		}
 		viewport = viewportAround(host, viewport);
 	}

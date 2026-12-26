@@ -104,7 +104,7 @@ CGColor? cgColorOf(Color color) {
 
 /// Whether `kind` uses AppKit `NSControl` target-action callbacks (`BtrcUiActionTarget`).
 @inline @realtime bool isInteractiveAppKitControl(ControlKind kind) {
-	return kind == ControlKind.Button || kind == ControlKind.Switch || kind == ControlKind.Slider || kind == ControlKind.Picker || kind == ControlKind.SegmentedControl || kind == ControlKind.TextField || kind == ControlKind.SearchField;
+	return kind == ControlKind.Button || kind == ControlKind.Disclosure || kind == ControlKind.Switch || kind == ControlKind.Slider || kind == ControlKind.Picker || kind == ControlKind.SegmentedControl || kind == ControlKind.TextField || kind == ControlKind.SearchField;
 }
 
 /// Whether `kind` inherits `NSControl.enabled`.
@@ -220,6 +220,13 @@ NSView? createNativeControlView(ControlKind kind, NSView? windowRoot) {
 			return makeLabel();
 		case ControlKind.Button:
 			return NSButton_buttonWithTitle_target_action(makeAppKitString(""), null, null);
+		case ControlKind.Disclosure:
+			NSView? triangle = NSButton_buttonWithTitle_target_action(makeAppKitString(""), null, null);
+			if (triangle != null) {
+				NSButton_setButtonType(triangle, NSButtonTypeOnOff());
+				NSButton_setBezelStyle(triangle, NSBezelStyleDisclosure());
+			}
+			return triangle;
 		case ControlKind.TextField:
 			return NSTextField_textFieldWithString(makeAppKitString(""));
 		case ControlKind.SearchField:
@@ -267,6 +274,20 @@ NSView? createNativeControlView(ControlKind kind, NSView? windowRoot) {
 	}
 }
 
+/// Shows the ring of macOS inside the edges of a view that scrolls or draws, or takes it away. AppKit gives one only to its own controls.
+void showFocusRing(NSView view, bool isShown) {
+	NSView_setWantsLayer(view, true);
+	CALayer? layer = NSView_layer(view);
+	NSColor? color = NSColor_keyboardFocusIndicatorColor();
+	if (layer != null && color != null) {
+		CALayer_setBorderColor(layer, cgColorOf(colorNow(color)));
+		CALayer_setBorderWidth(layer, isShown ? FOCUS_RING_WIDTH : 0.0);
+	}
+}
+
+/// How wide the ring of macOS is, which no call says.
+const f64 FOCUS_RING_WIDTH = 3.0;
+
 /// Applies dirty visual, value, selection, icon, layer, and image properties onto native AppKit view `v`.
 void syncControlVisualProps(ViewTree tree, Handle<View> handle, ControlKind kind, NSView v, u64 dirtyMask) {
 	if ((dirtyMask & PROP_BIT_VISIBLE) != 0) {
@@ -295,6 +316,9 @@ void syncControlVisualProps(ViewTree tree, Handle<View> handle, ControlKind kind
 	}
 	if ((dirtyMask & PROP_BIT_CHECKED) != 0 && kind == ControlKind.Switch) {
 		NSSwitch_setState(v, tree.isChecked(handle) ? APPKIT_CONTROL_STATE_ON : APPKIT_CONTROL_STATE_OFF);
+	}
+	if ((dirtyMask & PROP_BIT_CHECKED) != 0 && kind == ControlKind.Disclosure) {
+		NSButton_setState(v, tree.isChecked(handle) ? APPKIT_CONTROL_STATE_ON : APPKIT_CONTROL_STATE_OFF);
 	}
 	if ((dirtyMask & PROP_BIT_TEXT) != 0 && (kind == ControlKind.Label || isAppKitField(kind))) {
 		string text = tree.textOf(handle);
