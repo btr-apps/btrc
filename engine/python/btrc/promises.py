@@ -59,14 +59,11 @@ def check_contracts(checker, body_raw: tuple | None) -> None:
 
 def check_override(language, word: Word, own: dict, base: dict, base_word: str) -> None:
     """Enforces Liskov subtyping on effects for overrides and interface implementations (`E0137`)."""
-    for required in base.get("forbids", ()):
-        if not covers(own.get("forbids", ()), (required,)):
-            raise CheckError(word, "E0137",
-                             f"'{word.text}' must keep effect restriction '{plain(required)}' from '{base_word}'")
-    for added in own.get("effects", ()):
-        if not covers(base.get("effects", ()), (added,)):
-            raise CheckError(word, "E0137",
-                             f"'{word.text}' adds effect '{plain(added)}', which '{base_word}' doesn't allow")
+    for part, asks, has, said in (("forbids", base, own, "must keep effect restriction '{}' from '{}'"),
+                                  ("effects", own, base, "adds effect '{}', which '{}' doesn't allow")):
+        for each in asks.get(part, ()):
+            if not covers(has.get(part, ()), (each,)):
+                raise CheckError(word, "E0137", f"'{word.text}' {said.format(plain(each), base_word)}")
     # One effect has to forbid all that one of the base does: what forbids the same as @realtime isn't realtime code.
     kept = [language.by_name[each].forbids for each in own.get("promises", ())]
     for promised in (language.by_name[each] for each in base.get("promises", ())):

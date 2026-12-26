@@ -28,9 +28,9 @@ from contextlib import suppress
 from pathlib import Path
 
 from . import reader, scheduler, toolchain
-from .build import (ENGINE, ROOT, Inputs, Result, Step, joined, kept, packed, stamp_of, state_key, state_path,
+from .build import (ENGINE, ROOT, Damaged, Inputs, Result, Step, joined, kept, packed, stamp_of, state_key, state_path,
                     stdlib_files, tagged)
-from .queries import Engine, Peek, Untracked, as_rules
+from .queries import FIRST, Engine, Peek, Untracked, as_rules
 from .scheduler import STAGES, Again, Job, Pool
 from .store import Store, digest, key, write
 
@@ -61,9 +61,10 @@ class Run:
         self.store, self.jobs, self.inputs = Store(Path(store)), min(jobs, scheduler.MOST), inputs
         self.target_name, self.profile, self.check_only = inputs.target, inputs.profile, inputs.check_only
         self.emit_lines, self.compiles, self.keep_seconds = False, True, keep_seconds
-        self.last, self.graph, self.tools, self.unsure = last, ({}, []), [{}, "", ""], False
+        self.last, self.graph, self.tools, self.unsure = last, ([], {}), [{}, "", ""], False
         self.written, self.roots, self.watched = set(), list(inputs.roots), {p: stamp_of(p) for p in stdlib_files()}
         self.reads, self.loaded, self.generated, self.asked = 0, {}, {}, None
+        self.early = self.spare = self.answering = None  # `spare` is the early compiler until a file has it
         self.others, self.outputs = {}, {}
 
     def run(self, started: float, turn: int = 0) -> Result:
@@ -72,25 +73,27 @@ class Run:
             if not self.check_only and self.inputs.cc and (self.last is None or self.last["compiles"]):
                 with suppress(OSError):
                     self.asked = toolchain.asked(self.inputs.cc)
+                    if self.last and self.last["direct"]:
+                        self.early = self.spare = toolchain.Early(self.last["direct"])
             self.identify()
             in_a_worker = self.setup()
             self.target_name = joined(self.target.name, self.inputs.processor)
             choice = str(self.language.surfaces["host"].all("surface")[0].named["compilerChoice"])
             self.watched[choice] = stamp_of(choice)  # `cc` can be a program that runs what this link leads to
-            chosen_flags = self.target.flags_for(self.profile)
-            if chosen_flags is None:
+            self.flags = self.target.flags_for(self.profile)
+            if self.flags is None:
                 raise BuildError("E0004", f"target '{self.target.name}' has no profile '{self.profile}'")
             if self.inputs.processor and self.inputs.processor not in self.target.processors:
                 raise BuildError("E0004", f"target '{self.target.name}' has no processor '{self.inputs.processor}'")
-            self.flags, self.link_flags = chosen_flags, self.target.flags_of("link", self.profile)
+            self.link_flags = self.target.flags_of("link", self.profile, self.inputs.processor)
             self.emit_lines = bool(self.target.line_template
                                    and {self.profile or "default", "*"} & self.target.line_profiles)
             self.state = state_path(self.package, self.target_name, self.profile)
             saved, self.graph = kept(self.state, True, self.store.root)
-            here = saved and [saved["roots"][-1], saved["store"]] == [self.package, str(self.store.root)]
-            self.last = saved if here else None
+            place = [self.package, str(self.store.root)]
+            self.last = saved if saved and [saved["roots"][-1], saved["store"]] == place else None
             self.record = self.last or {"inputs": {}, "saved": 0, "outputs": {  # those it doesn't write now go
-                self.package + path[len(saved["roots"][-1]):]: [None] * 5
+                self.package + path[len(saved["roots"][-1]):]: [*[None] * 4, ("no node",)]
                 for path in saved["outputs"]} if saved else {}}
             self.compiles = bool(self.probe)
             if self.compiles and (self.inputs.cc or not self.check_only):
@@ -100,12 +103,12 @@ class Run:
                 stamps = self.last["tools"][0] if same else {}
                 self.unsure = self.inputs.cc in stamps and all(stamp_of(path) == stamps[path] for path in stamps)
                 self.tools = self.last["tools"] if self.unsure else self.last and self.answer()
-            graph, stale = self.prepare()
+            stale, graph = self.prepare()
             pool = Pool(self.store, self.jobs, in_a_worker, self.runs)
             self.engine = Engine(self.rules(), graph, stale, pool, self.store)
             self.start()
             try:
-                value = self.engine.run(("build",))
+                value = self.engine.run(("build",), FIRST)
                 self.settle()
                 steps = [Step(*step) for step in sorted(set(self.engine.steps), key=in_order)]
                 if not self.check_only:
@@ -113,26 +116,28 @@ class Run:
             finally:
                 pool.stop()
                 in_workers = pool.in_workers
-            diagnostics, executable = value["diagnostics"], value["executable"]
-        except Again as changed:
+        except (Again, Damaged) as changed:
+            if isinstance(changed, Damaged):
+                os.unlink(self.state)
             if turn < 4:
                 return type(self)(self.package, str(self.store.root), self.jobs, self.inputs, self.keep_seconds,
                                   self.last).run(started, turn + 1)
-            diagnostics, value = [f"error E0900: {changed} changed each time the build read it"], {}
-            executable = None
+            value = {"diagnostics": [f"error E0900: {changed} changed each time the build read it"]}
         except RuntimeError as error:
             code = error.code if isinstance(error, self.failures) else "E0900"
-            diagnostics, executable, value = [f"error {code}: {error}"], None, {}
+            value = {"diagnostics": [f"error {code}: {error}"]}
             if not self.check_only and code == "E0900":  # a compiler can be faster than the check of the whole program
-                inputs = Inputs(self.package, self.inputs.language, self.target_name, self.profile, True,
+                inputs = Inputs(self.package, self.inputs.language, self.target.name, self.profile, True,
                                 self.inputs.processor)
                 check = type(self)(self.package, str(self.store.root), self.jobs, inputs, self.keep_seconds, None)
-                diagnostics = check.run(started).diagnostics or diagnostics
-        if self.asked:
-            self.asked.communicate()  # what stopped this build came before the question
-        return Result(steps, diagnostics, executable, self.reads, self.store.lookups,
-                      time.perf_counter() - started, in_workers, value.get("outputs", ()),
-                      value.get("why", ""))
+                value["diagnostics"] = check.run(started).diagnostics or value["diagnostics"]
+        finally:
+            if self.early:
+                self.early.end()
+            if self.asked:
+                self.asked.communicate()  # what stopped this build came before the question
+        return Result(steps, value["diagnostics"], value.get("executable"), self.reads, self.store.lookups,
+                      time.perf_counter() - started, in_workers, value.get("outputs", ()), value.get("why", ""))
 
     @staticmethod
     def no_compiler() -> str:
@@ -182,14 +187,14 @@ class Run:
             if want_canon:
                 self.canon[path] = self.stamps[path][4]
 
-    def prepare(self) -> tuple[dict, list]:
+    def prepare(self) -> tuple[list, dict]:
         """Hashes the packages' sources, and loads the last build's graph if the engine and
         language are the ones that made it."""
         self.listing = dict(self.inputs.packages)
         self.stamp([path for _, paths in self.inputs.packages for path in paths])
         self.stamp([*self.record.get("extra_inputs", ()), *self.record.get("absent_inputs", ())])
         self.outputs = dict(self.record["outputs"])  # path -> [size, mtime, inode, digest, the node that wrote it]
-        return self.graph if self.last is not None and self.last.get("identity") == self.identity else ({}, [])
+        return self.graph if self.last is not None and self.last.get("identity") == self.identity else ([], {})
 
     def start(self) -> None:
         """Gives the leaves their values in this build, and reruns whatever wrote an output file that
@@ -213,12 +218,13 @@ class Run:
         """Saves the graph and the record, and deletes the outputs of nodes that are gone or that ran
         without writing them, like the target file of a module that now has errors."""
         self.engine.prune({("build",)})
+        graph = self.engine.graph
         for path, entry in list(self.outputs.items()):
             if path not in self.written and (entry[4] not in self.engine.graph or entry[4] in self.engine.ran):
                 del self.outputs[path]
                 Path(path).unlink(missing_ok=True)
         live_extra, live_absent = (
-            sorted({p for n, e in self.engine.graph.items() if n[0] in ("bind entry", "libraries")
+            sorted({p for n, e in graph.items() if n[0] in ("bind entry", "libraries")
                     for p in e[0].get(field, ())}) for field in ("deps", "absent"))
         base_files = set(self.inputs.files(self.compiles)) | set(live_extra)
         live_stamps = {p: s for p, s in self.stamps.items() if p in base_files}
@@ -231,16 +237,16 @@ class Run:
             "list": self.inputs.files(self.compiles), "inputs": live_stamps, "tools": self.tools,
             "watched": self.watched, "folders": self.folders, "extra_inputs": live_extra, "absent_inputs": live_absent,
             "outputs": self.outputs, "saved": time.time_ns(), "steps": [(step.stage, step.name) for step in steps],
-            "diagnostics": value["diagnostics"], "executable": value["executable"]}
-        data = packed(record, (self.engine.graph, self.engine.stale()))
+            "diagnostics": value["diagnostics"], "executable": value["executable"],
+            "direct": (tools := graph.get(("toolchain",))) and tools[0]["compile"]}
+        data = packed(record, self.engine.stale(), graph.packed())
         write(self.state, data)
         write(state_key(self.store.root, data), b"")
         if not self.inputs.target:
             write(os.path.join(self.output, "default-target"), self.target.name.encode())
         name = ":".join(filter(None, (self.package, tagged(self.target_name, self.profile))))
-        write(self.store.root / "live" / key(name), packed({"package": name, "graph": self.state}))  # for the sweep
-        self.store.sweep(self.keep_seconds, {action for node in self.engine.graph.values() for action in node[3]}
-                         | {*self.roots})
+        write(self.store.root / "live" / key(name), packed({"package": name, "graph": self.state}))
+        self.store.sweep(self.keep_seconds, key(name))
 
     # Helpers for rules
 
@@ -296,8 +302,7 @@ class Run:
         return root.startswith(os.path.join(self.store.root, "packages", ""))
 
     def owned_root(self, path: str, kind: str) -> str | None:
-        parent = os.path.dirname(path)
-        return next((root for root in self.roots if parent == self.scoped_dir(kind, root)), None)
+        return next((root for root in self.roots if os.path.dirname(path) == self.scoped_dir(kind, root)), None)
 
     def file(self, path: str):
         if self.owned_root(path, "bindings") is None:
@@ -336,12 +341,9 @@ class Run:
             modules[path], names[name], owner[path] = name, path, index
 
         for index, package in enumerate(packages):
-            if package["name"] is None:
-                continue
-            for path, name in package["modules"]:
-                if not (name := bound[index]["names"].get(path, name)):
-                    continue  # a file for another system
-                add(path, name, index)
+            for path, name in package["modules"] if package["name"] is not None else ():
+                if name := bound[index]["names"].get(path, name):  # a file for another system has none
+                    add(path, name, index)
         bind_diags = [each for info in (*bound, *libraries) for each in info["diagnostics"]]
         for index, binfo in enumerate(bound):
             for gpath, (gname, *_) in binfo["entries"].items():
@@ -398,8 +400,7 @@ class Run:
         [scope] = yield [("scope", path)]
         if scope["unknown"]:
             return False
-        parsed = yield [("parsed ok", other) for other in [path, *scope["visible"]]]
-        return all(parsed)
+        return all((yield [("parsed ok", other) for other in [path, *scope["visible"]]]))
 
     # The C toolchain
 
@@ -416,7 +417,7 @@ class Run:
         """Before a job that runs `cc` itself, and at the end: until then the compiler is the last build's, if that is
         still as it was, so nothing waits for the answer."""
         if self.unsure or self.tools is None:
-            last, self.tools = self.tools, self.answer()
+            last, self.tools = self.tools, self.answering and self.answering.result() or self.answer()
             if last not in (None, self.tools):
                 raise Again(self.inputs.cc)
         self.unsure = False
@@ -453,12 +454,16 @@ class Run:
                "command": None if inc_dirs else (tools and tools["compile"])}
         if job["command"] is None:
             self.settle()
+        elif self.unsure and not self.answering:
+            self.answering = toolchain.Background(self.answer)  # while the first files compile
+        early, self.spare = self.spare if self.early and self.early.command == job["command"] else None, None
         reads = {path: self.outputs.get(path) or self.stamps.get(path) for path in (made["path"], *headers)}
-        output = yield Job("compile", made["label"], lambda given: toolchain.compile_c([given])[0], job,
+        output = yield Job("compile", made["label"],
+                           early.compile if early else lambda given: toolchain.compile_c([given])[0], job,
                            key("compile", self.code("toolchain.py"), self.target_name, compiler, made["digest"],
                                [each.replace(owner, ".") for each in cflags] if inc_dirs else cflags, inc_digs),
                            process=True, reads=reads,
-                           several=toolchain.compile_c if job["command"] else None)
+                           several=toolchain.compile_c if job["command"] and not early else None)
         name, folder = made["label"].split()[0], joined(self.target_name, self.profile)
         out = os.path.join(self.output, directory, folder, f"{name}.o")
         self.write(out, output)

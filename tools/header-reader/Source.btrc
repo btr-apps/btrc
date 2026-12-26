@@ -1,0 +1,354 @@
+//! Source: what the C compiler makes of the headers (`-E -dD -dI`), as tokens, and where each header starts and ends.
+
+import HeaderReader.Names;
+import Library.Core.Bytes.ASCII;
+
+/// The name of the lines that include the headers, and of those after them, one for each macro that is asked for.
+const string MANIFEST = "btrc.toml";
+const string VALUES = "btrc values";
+
+/// A header, by the name that includes it and by its path. The compiler's own lines have none.
+struct Place {
+	const string? header;
+	const string? path;
+
+	Place(string? header, string? path) {
+		self.header = header;
+		self.path = path;
+	}
+}
+
+/// Where a header starts, or where it ends and the one that includes it goes on.
+struct Mark {
+	/// The number of the first token after it.
+	const i64 at;
+	const bool isStart;
+	const Place place;
+
+	Mark(i64 at, bool isStart, Place place) {
+		self.at = at;
+		self.isStart = isStart;
+		self.place = place;
+	}
+}
+
+/// The tokens of a line that includes a header.
+struct Part {
+	const i64 first;
+	const i64 last;
+	const i64 line;
+
+	Part(i64 first, i64 last, i64 line) {
+		self.first = first;
+		self.last = last;
+		self.line = line;
+	}
+}
+
+/// What `#pragma pack` says from a token on: the address of a field is at most a multiple of `limit`, or 0 for no limit.
+struct Packing {
+	const i64 at;
+	const i64 limit;
+
+	Packing(i64 at, i64 limit) {
+		self.at = at;
+		self.limit = limit;
+	}
+}
+
+/// A limit that a later `pop` goes back to, with the name that it was given.
+struct Pushed {
+	const string name;
+	const i64 limit;
+
+	Pushed(string name, i64 limit) {
+		self.name = name;
+		self.limit = limit;
+	}
+}
+
+class Macro {
+	const string body;
+	const Place place;
+
+	Macro(string body, Place place) {
+		self.body = body;
+		self.place = place;
+	}
+}
+
+/// One header that another one includes, or the lines of the binding if `by` is null.
+class Inclusion {
+	const string? by;
+	const string path;
+
+	Inclusion(string? by, string path) {
+		self.by = by;
+		self.path = path;
+	}
+}
+
+class Source {
+	const Names names;
+	const Vector<i64> tokens = [];
+	const Vector<Mark> marks = [];
+	const Vector<Part> parts = [];
+	const Vector<Packing> packs = [Packing(0, 0)];
+	const Vector<Inclusion> included = [];
+	/// The macros after the last line, and what each of those that were asked for stands for there.
+	const Map<string, Macro> macros = Map<string, Macro>();
+	const Map<string, Vector<i64>> values = Map<string, Vector<i64>>();
+
+	private const MemoryRange<u8> text;
+	private const Vector<Place> outer = [];
+	private const Vector<Pushed> pushed = [];
+	/// The lines of the language that count as a token.
+	private const Set<string> regions;
+	private Place place;
+	/// What the next header is included as.
+	private string name;
+	private i64 counted = 0;
+	private i64 level = 0;
+	private i64 first = 0;
+	private Vector<i64>? value = null;
+	private bool isAfter = false;
+
+	/// `header` is the name of a text that isn't included from anywhere.
+	Source(Names names, const MemoryRange<u8> text, Set<string> regions, string header) {
+		self.names = names;
+		self.text = text;
+		self.regions = regions;
+		self.place = Place(header, null);
+		self.name = header;
+		i64 at = 0;
+		while (at < text.length) {
+			i64 start = at;
+			while (start < text.length && (text[start] == ' ' || text[start] == '\t')) {
+				start += 1;
+			}
+			i64 end = start;
+			while (end < text.length && text[end] != '\n') {
+				end += 1;
+			}
+			if (start < end && text[start] == '#') {
+				self.readDirective(start, end);
+			} else {
+				self.readTokens(start, end);
+			}
+			at = end + 1;
+		}
+	}
+
+	private void add(i64 token) {
+		Vector<i64>? value = self.value;
+		if (value != null) {
+			value.push(token);
+			return;
+		}
+		self.tokens.push(token);
+		if (closing(token) != END) {
+			self.level += 1;
+		} else if (isClosing(token)) {
+			self.level -= 1;
+		}
+	}
+
+	private void readTokens(i64 start, i64 end) {
+		i64 at = start;
+		while (at < end) {
+			u8 letter = self.text[at];
+			if (ASCII.isSpace(letter)) {
+				at += 1;
+				continue;
+			}
+			i64 after = self.endOfToken(at, end);
+			if (self.isAfter && letter == '"' && isTextAt(self.text, at + 1, Math.min(at + 2 + VALUES.length, end), VALUES + ":")) {
+				Vector<i64> value = [];
+				self.values[string.fromBytes(self.text.subrange(at + 2 + VALUES.length, after - at - 3 - VALUES.length))] = value;
+				self.value = value;
+			} else {
+				self.add(self.names.ofBytes(self.text, at, after));
+			}
+			at = after;
+		}
+	}
+
+	/// The end of a token by C11 6.4, where a number is any run that starts like one, as the `10_15` of `__MAC_##version`.
+	private i64 endOfToken(i64 start, i64 end) {
+		u8 letter = self.text[start];
+		u8 next = start + 1 < end ? self.text[start + 1] : 0;
+		if (isNameStart(letter) || letter == '@' && isNameStart(next)) {
+			i64 at = start + 1;
+			while (at < end && isNamePart(self.text[at])) {
+				at += 1;
+			}
+			return at;
+		}
+		if (ASCII.isDigit(letter) || letter == '.' && ASCII.isDigit(next)) {
+			i64 at = start + 1;
+			while (at < end) {
+				u8 each = ASCII.toLowerByte(self.text[at]);
+				if ((each == 'e' || each == 'p') && at + 1 < end && (self.text[at + 1] == '+' || self.text[at + 1] == '-')) {
+					at += 2;
+				} else if (isNamePart(each) || each == '.') {
+					at += 1;
+				} else {
+					break;
+				}
+			}
+			return at;
+		}
+		if (letter == '"' || letter == '\'') {
+			i64 at = start + 1;
+			while (at < end && self.text[at] != letter) {
+				at += self.text[at] == '\\' ? 2 : 1;
+			}
+			return Math.min(at + 1, end);
+		}
+		if (letter == '.' && next == '.' && start + 2 < end && self.text[start + 2] == '.') {
+			return start + 3;
+		}
+		bool isDouble = letter == next && (letter == '#' || letter == '<' || letter == '>' || letter == '=' || letter == '&' || letter == '|');
+		return start + (isDouble || next == '=' && (letter == '<' || letter == '>' || letter == '!') ? 2 : 1);
+	}
+
+	private void readDirective(i64 start, i64 end) {
+		i64 at = start + 1;
+		if (at + 1 < end && self.text[at] == ' ' && ASCII.isDigit(self.text[at + 1])) {
+			self.readMarker(at + 1, end);
+			return;
+		}
+		if (self.isAfter) {
+			return;
+		}
+		string line = string.fromSystemBytes(self.text.subrange(at, end - at)).trimEnd();
+		if (line.startsWith("define ")) {
+			self.define(line);
+		} else if (line.startsWith("undef ")) {
+			self.macros.remove(line.sliceFrom(6).trim());
+		} else if (line.startsWith("include") || line.startsWith("import")) {
+			string rest = line.sliceFrom(line.startsWith("include_next") ? 12 : line.startsWith("import") ? 6 : 7).trimStart();
+			i64 close = 1;
+			while (close < rest.length && rest.byteAt(close) != '>' && rest.byteAt(close) != '"') {
+				close += 1;
+			}
+			if (close > 1 && close < rest.length && (rest.startsWith("<") || rest.startsWith("\""))) {
+				self.name = rest.slice(1, close);
+			}
+		} else if (line.startsWith("pragma pack")) {
+			string rest = line.sliceFrom(11).trimStart();
+			i64 close = rest.indexOf(")");
+			if (rest.startsWith("(") && close > 0) {
+				self.pack(rest.slice(1, close));
+			}
+		} else if (self.regions.has("#" + line)) {
+			self.add(self.names.of("#" + line));
+		}
+	}
+
+	/// A line `# 12 "path" 1 3`, where 1 says that a header starts there, and 2 that one goes on.
+	private void readMarker(i64 start, i64 end) {
+		i64 at = start;
+		i64 number = 0;
+		while (at < end && ASCII.isDigit(self.text[at])) {
+			number = number * 10 + i64(self.text[at] - '0');
+			at += 1;
+		}
+		if (at + 1 >= end || self.text[at + 1] != '"') {
+			return;
+		}
+		i64 begin = at + 2;
+		at = begin;
+		while (at < end && self.text[at] != '"') {
+			at += self.text[at] == '\\' ? 2 : 1;
+		}
+		if (at >= end) {
+			return;
+		}
+		string path = string.fromSystemBytes(self.text.subrange(begin, at - begin));
+		if (path == VALUES && !self.isAfter) { // gcc writes the name again after a value that a header of the system gives
+			self.isAfter = true;
+			self.value = [];
+		}
+		u8 flag = at + 2 < end ? self.text[at + 2] : 0;
+		if (self.isAfter || flag != '1' && flag != '2') {
+			return;
+		}
+		// An unfinished declaration ends with its header.
+		if (self.tokens.length > self.counted && self.level <= 0) {
+			self.tokens.push(SEMICOLON);
+		}
+		self.counted = self.tokens.length;
+		if (flag == '1') {
+			bool isBuiltIn = path.startsWith("<");
+			self.outer.push(self.place);
+			if (!isBuiltIn) {
+				self.included.push(Inclusion(self.place.path, path));
+			}
+			self.place = isBuiltIn ? Place(null, null) : Place(self.name, path);
+			if (self.outer.length == 1) {
+				self.first = self.counted;
+			}
+		} else {
+			self.place = self.outer.pop() || self.place;
+			if (path == MANIFEST) {
+				self.parts.push(Part(self.first, self.counted, number - 1));
+			}
+		}
+		self.marks.push(Mark(self.counted, flag == '1', self.place));
+	}
+
+	private void define(string line) {
+		i64 end = 7;
+		while (end < line.length && isNamePart(line.byteAt(end))) {
+			end += 1;
+		}
+		string name = line.slice(7, end);
+		if (end < line.length && line.byteAt(end) == '(') {
+			i64 close = line.indexOf(")", end);
+			end = close < 0 ? line.length : close + 1;
+		}
+		i64 start = end < line.length && line.byteAt(end) == ' ' ? end + 1 : end;
+		self.macros[name] = Macro(line.sliceFrom(start), self.place);
+	}
+
+	/// `#pragma pack(said)`: `4`, `push`, `push, name, 4`, `pop`, or nothing for no limit.
+	private void pack(string said) {
+		i64 now = self.packs[self.packs.length - 1].limit;
+		Vector<string> parts = said.replace(" ", "").split(",");
+		string name = "";
+		for (i64 i = parts.length - 1; i > 0; i -= 1) {
+			name = isDecimalText(parts[i]) ? name : parts[i];
+		}
+		if (parts[0] == "push") {
+			self.pushed.push(Pushed(name, now));
+		} else if (parts[0] == "pop") {
+			for (i64 i = self.pushed.length - 1; i >= 0; i -= 1) {
+				if (name == "" || self.pushed[i].name == name) {
+					now = self.pushed[i].limit;
+					while (self.pushed.length > i) {
+						self.pushed.pop();
+					}
+					break;
+				}
+			}
+		}
+		string last = parts[parts.length - 1];
+		i64 limit = isDecimalText(last) ? last.parseI64() || 0 : parts[0] == "" ? 0 : now;
+		self.packs.push(Packing(self.tokens.length, limit));
+	}
+
+	/// The lines whose header has one of these tokens.
+	Vector<i64> linesWith(TokenSet wanted) {
+		Vector<i64> lines = [];
+		for part in self.parts {
+			for (i64 at = part.first; at < part.last; at += 1) {
+				if (wanted.has(self.tokens[at])) {
+					lines.push(part.line);
+					break;
+				}
+			}
+		}
+		return lines;
+	}
+}

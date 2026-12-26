@@ -9,7 +9,7 @@ file = "ConsoleWindow.btrc"
 
 [[platform.modules]]
 module = "SystemChecks.ConsoleWindow"
-os = ["macos", "linux", "android"]
+os = ["macos", "ios", "linux", "android"]
 file = "NoConsoleWindow.btrc"
 
 [[native.bindings]]
