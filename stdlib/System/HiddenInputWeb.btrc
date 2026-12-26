@@ -1,0 +1,13 @@
+//! A page has no terminal. Its password field is a part of the page.
+
+class TerminalMode {
+	TerminalMode() {}
+
+	void hide() {}
+
+	@send void show() {}
+}
+
+i64? readHiddenLine(string prompt, MemoryRange<u8> into) {
+	return null;
+}

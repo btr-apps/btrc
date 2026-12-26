@@ -1,4 +1,4 @@
-//! Moved from test_core_text.Ranges.
+//! Text in `Library.Core`: what `string` and the `Text` and `Data` modules do with text that is unusual or wrong.
 
 import Library.Core.Collections.Array;
 import Library.Testing.Test;

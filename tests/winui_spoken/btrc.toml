@@ -1,0 +1,7 @@
+# A slider of WinUI 3 whose value a screen reader gets as a text.
+[package]
+name = "WinUISpoken"
+stdlib = ["Library.Core", "Library.System", "Library.UI"]
+
+[dependencies]
+UILook = { path = "../ui_look" }

@@ -4,6 +4,7 @@ import Library.Core.Concurrency.Atomic;
 import Library.Core.Error;
 import Library.Core.Math;
 import Library.Core.Memory.Memory;
+import Library.Core.Concurrency.LongSleep;
 import Library.Core.Concurrency.Thread;
 
 const i32 FREE = 0;
@@ -230,7 +231,9 @@ public class CondVar {
 		Memory.atomicFetchAdd(self.waiting, 1, i32(MemoryOrder.Relaxed));
 		i32 seen = Memory.atomicLoad(self.wakes, i32(MemoryOrder.Relaxed));
 		mutex.release();
-		i64 left = mutex.acquire(Thread.wait(self.wakes, seen, nanos || I64_MAX));
+		LongSleep sleep = LongSleep(nanos || I64_MAX);
+		while (sleep.goesOn(Thread.wait(self.wakes, seen, sleep.part()))) {}
+		i64 left = mutex.acquire(sleep.left);
 		Memory.atomicFetchAdd(self.waiting, -1, i32(MemoryOrder.Relaxed));
 		if (left < 0) {
 			throw Thread.cantWait("CondVar.wait");

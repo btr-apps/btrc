@@ -1,4 +1,4 @@
-//! Moved from test_functions.FunctionTypesAndLambdas.
+//! First-class functions, arrow closures, captures, ARC, effects, and Vector functional methods.
 
 void aFunctionThatDoesNotFitSaysWhatIsWrong1() {
 	Function<i64(i64, i64)> f = (a, a) => a; // 34: error E0111: 'a' is already declared in this scope

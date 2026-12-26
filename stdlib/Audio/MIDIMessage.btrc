@@ -1,0 +1,339 @@
+//! MIDIMessage: what a keyboard, a wheel, a pedal or another program plays, in one form for MIDI 1.0 and 2.0.
+//! ```btrc
+//! import Library.Audio.MIDIMessage;
+//!
+//! void main() {
+//! 	MIDIMessage key = MIDIMessage.noteOn(69, 0.5);
+//! 	Console.print(f"{key.kind} {key.note} {key.pitch} Hz"); // => MIDIKind.NoteOn 69 440 Hz
+//! }
+//! ```
+
+import Library.Audio.{MIDI, MIDITables};
+
+/// What a message says.
+public enum MIDIKind : u8 {
+	/// A key goes down: `note` and `velocity`.
+	NoteOn,
+	/// A key comes up: `note`, and how fast in `velocity`.
+	NoteOff,
+	/// A key that is down is pressed more or less: `note` and `value`.
+	NotePressure,
+	/// One note is bent, and the others aren't: `note` and `bend`.
+	NotePitchBend,
+	/// A control of one note changes: `note`, `control` and `value`.
+	NoteControl,
+	/// What happens to a note that sounds already when its number is played again.
+	NoteManagement,
+	/// A wheel, a pedal or a knob moves: `control`, which `MIDIController` names, and `value`.
+	Control,
+	/// A setting that the MIDI specification gives a number ("registered"), such as how far a pitch bend goes: `bank`, `control` and `value`.
+	Setting,
+	/// A setting of the device's maker ("assignable").
+	OwnSetting,
+	/// A setting goes up or down by a step.
+	SettingStep,
+	/// Another sound is chosen: `program`, and `soundBank` if it was said.
+	Program,
+	/// All keys of a channel are pressed more or less: `value`.
+	Pressure,
+	/// All notes of a channel are bent: `bend`.
+	PitchBend,
+	/// A twenty-fourth of a quarter note has passed in the device that gives the beat.
+	Clock,
+	Start,
+	Continue,
+	Stop,
+	/// Where in the song to go on: `position`.
+	Position,
+	/// A part of a message of a maker's own, of up to six bytes. `MIDIBytesReader` puts the parts together.
+	SystemExclusive,
+	/// The device of the message is gone, or no longer listened to. `MIDIReader` ends its notes and never shows this.
+	Gone,
+	/// Anything else.
+	Other,
+}
+
+const u32 HALF_32 = 0x80000000;
+/// The first four bits of a packet: what kind it is and how long.
+const u32 SYSTEM_PACKET = 1;
+const u32 OLD_CHANNEL_PACKET = 2;
+const u32 DATA_PACKET = 3;
+const u32 CHANNEL_PACKET = 4;
+/// No packet of MIDI has this number, whose words are all zero but for the first four bits. The library uses it for `Gone`.
+const u32 OWN_PACKET = 6;
+
+/// A message and when it was played. It's a plain value, so it goes through a ring from one thread to another.
+///
+/// The words are a packet of MIDI 2.0 (UMP, M2-104-UM), whatever device it came from: a velocity has 16 bits, and a wheel 32. What came with
+/// the 7 bits of MIDI 1.0 is translated as that specification says, so that 0, the middle and the end stay what they are. An app needs
+/// none of that: `velocity` and `value` go from 0 to 1, and `bend` from -1 to 1.
+public struct MIDIMessage {
+	/// The packet. Words that it doesn't have are 0.
+	public const u32 first;
+	public const u32 second;
+	public const u32 third;
+	public const u32 fourth;
+	/// When it was played, in nanoseconds on the system's monotonic clock (`Clock.monotonicNanos`). For one that an app sends it's when it
+	/// should be heard, and 0 is at once.
+	public i64 time = 0;
+	/// Which device played it: `MIDIDevice.port`.
+	public i32 port = 0;
+	/// The frame of the block in which it's heard, which `MIDIReader.next` sets.
+	public i32 frame = 0;
+
+	/// The message of a packet of MIDI 2.0. A packet of a MIDI 1.0 channel message goes through `MIDITranslator`.
+	@dsp public MIDIMessage(u32 first, u32 second = 0, u32 third = 0, u32 fourth = 0) {
+		self.first = first;
+		self.second = second;
+		self.third = third;
+		self.fourth = fourth;
+	}
+
+	/// A key goes down. `velocity` is how hard, from 0 to 1.
+	@dsp public static MIDIMessage noteOn(i32 note, f64 velocity = 0.8, i32 channel = 0) {
+		return channelMessage(0x90, channel, note, 0, u32(Math.round(within(velocity) * 65535.0)) << 16);
+	}
+
+	/// A key comes up.
+	@dsp public static MIDIMessage noteOff(i32 note, f64 velocity = 0.0, i32 channel = 0) {
+		return channelMessage(0x80, channel, note, 0, u32(Math.round(within(velocity) * 65535.0)) << 16);
+	}
+
+	/// A key that is down is pressed harder or less.
+	@dsp public static MIDIMessage notePressure(i32 note, f64 pressure, i32 channel = 0) {
+		return channelMessage(0xA0, channel, note, 0, wordOf(pressure));
+	}
+
+	/// Bends one note, from -1 to 1.
+	@dsp public static MIDIMessage notePitchBend(i32 note, f64 bend, i32 channel = 0) {
+		return channelMessage(0x60, channel, note, 0, bentWord(bend));
+	}
+
+	/// Moves a wheel, a pedal or a knob, from 0 to 1.
+	@dsp public static MIDIMessage controlChange(MIDIController control, f64 value, i32 channel = 0) {
+		return MIDIMessage.numberedControl(i32(control), value, channel);
+	}
+
+	/// The same for a control by its number, from 0 to 127.
+	@dsp public static MIDIMessage numberedControl(i32 control, f64 value, i32 channel = 0) {
+		return channelMessage(0xB0, channel, control, 0, wordOf(value));
+	}
+
+	/// Chooses a sound, from 0 to 127, and with `bank` also the bank that it's in, from 0 to 16383.
+	@dsp public static MIDIMessage programChange(i32 program, i32? bank = null, i32 channel = 0) {
+		u32 low = bank == null ? 0 : u32(bank & 0x3FFF);
+		return channelMessage(0xC0, channel, 0, bank == null ? 0 : 1, u32(program & 0x7F) << 24 | (low >> 7) << 8 | low & 0x7F);
+	}
+
+	/// All keys of a channel are pressed harder or less.
+	@dsp public static MIDIMessage pressure(f64 pressure, i32 channel = 0) {
+		return channelMessage(0xD0, channel, 0, 0, wordOf(pressure));
+	}
+
+	/// Bends all notes of a channel, from -1 to 1.
+	@dsp public static MIDIMessage pitchBend(f64 bend, i32 channel = 0) {
+		return channelMessage(0xE0, channel, 0, 0, bentWord(bend));
+	}
+
+	/// The message of an event in a file, or `null` for an event that only a file has, such as a tempo.
+	@dsp public static MIDIMessage? ofEvent(MIDIEvent event) {
+		return event.status >= 0x80 && event.status < 0xF0 ? translated(u32(event.status), u32(event.data1), u32(event.data2)) : null;
+	}
+
+	/// The same message at another time.
+	@inline @dsp public MIDIMessage at(i64 time) {
+		MIDIMessage copy = self;
+		copy.time = time;
+		return copy;
+	}
+
+	/// What the library itself says when nothing more comes from `port`.
+	@inline @dsp public static MIDIMessage gone(i32 port) {
+		MIDIMessage message = MIDIMessage(OWN_PACKET << 28);
+		message.port = port;
+		return message;
+	}
+
+	@dsp public MIDIKind kind {
+		get {
+			u32 packet = self.first >> 28;
+			if (packet == CHANNEL_PACKET) {
+				return channelKind(self.first >> 20 & 0xF);
+			}
+			if (packet == SYSTEM_PACKET) {
+				return systemKind(self.first >> 16 & 0xFF);
+			}
+			return packet == DATA_PACKET ? MIDIKind.SystemExclusive : packet == OWN_PACKET ? MIDIKind.Gone : MIDIKind.Other;
+		}
+	}
+
+	/// The channel, from 0 to 15. Musicians and devices count from 1. It's 0 for a message to all of them, such as `Clock`.
+	@inline @dsp public i32 channel { get => self.first >> 28 == CHANNEL_PACKET ? i32(self.first >> 16 & 0xF) : 0; }
+
+	/// The group of sixteen channels, from 0 to 15, which only MIDI 2.0 has.
+	@inline @dsp public i32 group { get => i32(self.first >> 24 & 0xF); }
+
+	/// The key, from 0 to 127. 60 is the C in the middle, and 69 the A of 440 Hz.
+	@inline @dsp public i32 note { get => i32(self.first >> 8 & 0x7F); }
+
+	/// The note in Hz, tuned evenly around an A of 440 Hz.
+	@dsp public f64 pitch { get => midiNoteToHz(self.note); }
+
+	/// How fast the key moved, from 0 to 1.
+	@inline @dsp public f64 velocity { get => f64(self.second >> 16) / 65535.0; }
+
+	/// The number of the control or setting.
+	@inline @dsp public i32 control { get => (self.first >> 20 & 0xF) == 0xB ? i32(self.first >> 8 & 0x7F) : i32(self.first & 0x7F); }
+
+	/// The bank of a setting.
+	@inline @dsp public i32 bank { get => i32(self.first >> 8 & 0x7F); }
+
+	/// Where the wheel, pedal, knob or pressure is, from 0 to 1. The middle of a wheel with a middle is 0.5.
+	@dsp public f64 value { get => self.second <= HALF_32 ? f64(self.second) / (2.0 * f64(HALF_32)) : 0.5 + f64(self.second - HALF_32) / (2.0 * f64(HALF_32 - 1)); }
+
+	/// The value of a setting as two numbers from 0 to 127, which is how many settings are meant: how far a pitch bend goes is so many
+	/// semitones, and cents.
+	@inline @dsp public i32 coarse { get => i32(self.second >> 25); }
+	@inline @dsp public i32 fine { get => i32(self.second >> 18 & 0x7F); }
+
+	/// Whether a pedal or a switch is on, which is from the middle on.
+	@inline @dsp public bool isOn { get => self.second >= HALF_32; }
+
+	/// Whether a wheel, a pedal or a pressure is where it goes back to by itself.
+	@inline @dsp public bool isAtRest { get => self.second == ((self.first >> 20 & 0xF) == 0xE ? HALF_32 : 0); }
+
+	/// How far the note is bent, from -1 to 1. A device's setting says how many semitones that is, and mostly it's 2.
+	@dsp public f64 bend { get => self.value * 2.0 - 1.0; }
+
+	/// The number of the sound, from 0 to 127.
+	@inline @dsp public i32 program { get => i32(self.second >> 24 & 0x7F); }
+
+	/// The bank of the sound, from 0 to 16383, or `null` if it stays as it was.
+	@dsp public i32? soundBank { get => (self.first & 1) == 0 ? null : i32((self.second >> 8 & 0x7F) << 7 | self.second & 0x7F); }
+
+	/// How many sixteenth notes of the song are over.
+	@inline @dsp public i32 position { get => i32(self.first >> 8 & 0x7F | (self.first & 0x7F) << 7); }
+
+	/// How many words the packet has: 1 to 4.
+	@dsp @range(min = 1) public i64 wordCount { get => packetWords(self.first); }
+}
+
+/// How many words a packet has that begins with `first`.
+@dsp @range(min = 1) i64 packetWords(u32 first) {
+	switch (first >> 28) {
+		case 3, 4, 8, 9, 10:
+			return 2;
+		case 11, 12:
+			return 3;
+		case 5, 13, 14, 15:
+			return 4;
+		default:
+			return 1;
+	}
+}
+
+@inline @dsp f64 within(f64 value) {
+	return value >= 0.0 ? Math.min(value, 1.0) : 0.0;
+}
+
+/// The 32 bits of a value from 0 to 1, whose middle is `HALF_32`.
+@dsp u32 wordOf(f64 value) {
+	f64 share = within(value);
+	return share <= 0.5 ? u32(Math.round(share * 2.0 * f64(HALF_32))) : HALF_32 + u32(Math.round((share - 0.5) * 2.0 * f64(HALF_32 - 1)));
+}
+
+@inline @dsp u32 bentWord(f64 bend) {
+	return wordOf((bend + 1.0) * 0.5);
+}
+
+@inline @dsp MIDIMessage channelMessage(u32 status, i32 channel, i32 index, u32 low, u32 value) {
+	return MIDIMessage(CHANNEL_PACKET << 28 | (status | u32(channel & 0xF)) << 16 | u32(index & 0x7F) << 8 | low, value);
+}
+
+@dsp MIDIKind channelKind(u32 status) {
+	switch (status) {
+		case 0x0, 0x1:
+			return MIDIKind.NoteControl;
+		case 0x2:
+			return MIDIKind.Setting;
+		case 0x3:
+			return MIDIKind.OwnSetting;
+		case 0x4, 0x5:
+			return MIDIKind.SettingStep;
+		case 0x6:
+			return MIDIKind.NotePitchBend;
+		case 0x8:
+			return MIDIKind.NoteOff;
+		case 0x9:
+			return MIDIKind.NoteOn;
+		case 0xA:
+			return MIDIKind.NotePressure;
+		case 0xB:
+			return MIDIKind.Control;
+		case 0xC:
+			return MIDIKind.Program;
+		case 0xD:
+			return MIDIKind.Pressure;
+		case 0xE:
+			return MIDIKind.PitchBend;
+		case 0xF:
+			return MIDIKind.NoteManagement;
+		default:
+			return MIDIKind.Other;
+	}
+}
+
+@dsp MIDIKind systemKind(u32 status) {
+	switch (status) {
+		case 0xF2:
+			return MIDIKind.Position;
+		case 0xF8:
+			return MIDIKind.Clock;
+		case 0xFA:
+			return MIDIKind.Start;
+		case 0xFB:
+			return MIDIKind.Continue;
+		case 0xFC:
+			return MIDIKind.Stop;
+		default:
+			return MIDIKind.Other;
+	}
+}
+
+/// A value of `bits` bits with 32 bits, as the MIDI 2.0 specification scales it (M2-115-U, 3): 0, the middle and the end stay what they are.
+@dsp u32 widened(u32 value, i32 bits) {
+	u32 shifted = value << u32(32 - bits);
+	if (shifted <= HALF_32) {
+		return shifted;
+	}
+	// The bits below the first one fill what is free, again and again.
+	i32 low = bits - 1;
+	u32 rest = value & (u32(1) << u32(low)) - 1;
+	u32 filled = shifted;
+	@proven("low is above 0, since a value has at least 2 bits") for (i32 at = 32 - bits - low; at > -low; at -= low) {
+		filled |= at >= 0 ? rest << u32(at) : rest >> u32(-at);
+	}
+	return filled;
+}
+
+/// A channel message of MIDI 1.0 as one of MIDI 2.0. A setting that takes several messages is one for `MIDITranslator`.
+@dsp MIDIMessage translated(u32 status, u32 one, u32 two) {
+	u32 low = one & 0x7F;
+	u32 high = two & 0x7F;
+	i32 channel = i32(status & 0xF);
+	switch (status >> 4) {
+		case 0x8:
+			return channelMessage(0x80, channel, i32(low), 0, widened(high, 7) & 0xFFFF0000);
+		case 0x9:
+			// A key that goes down with no force at all is one that comes up, in MIDI 1.0.
+			return high == 0 ? channelMessage(0x80, channel, i32(low), 0, 0) : channelMessage(0x90, channel, i32(low), 0, widened(high, 7) & 0xFFFF0000);
+		case 0xC:
+			return channelMessage(0xC0, channel, 0, 0, low << 24);
+		case 0xD:
+			return channelMessage(0xD0, channel, 0, 0, widened(low, 7));
+		case 0xE:
+			return channelMessage(0xE0, channel, 0, 0, widened(high << 7 | low, 14));
+		default:
+			return channelMessage(status & 0xF0, channel, i32(low), 0, widened(high, 7));
+	}
+}

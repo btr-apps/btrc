@@ -1,4 +1,4 @@
-//! Moved from test_ml_formats.SafetensorsFiles.
+//! GGUF and Safetensors against files built here by hand, byte by byte, from the two formats' own rules.
 
 import Library.ML.Safetensors;
 import Library.ML.{Safetensors, Tensor};

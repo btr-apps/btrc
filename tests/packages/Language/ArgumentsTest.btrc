@@ -1,4 +1,4 @@
-//! Moved from test_arguments.Arguments.
+//! Named and default arguments on functions, methods, constructors, generics and optional calls.
 
 import Library.Testing.Test;
 

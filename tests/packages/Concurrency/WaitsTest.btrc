@@ -1,4 +1,4 @@
-//! Moved from test_mutex.Waits.
+//! Values that threads share through `Mutex`, `MutexGuard` and `CondVar`, and waits that have a limit.
 
 import Library.Core.Concurrency.Atomic;
 import Library.Core.Concurrency.Mutex;
