@@ -80,6 +80,7 @@ class Recording:
     errors: list[list[str]] = field(default_factory=list)
     outputs: list[tuple[str | bytes, str | bytes, str]] = field(default_factory=list)  # the two streams, and the folder that they name
     isReplay: bool = False  # whether the test gets these answers, and not new ones
+    isSteady: bool = True  # whether each program printed the same when it ran again right away
 
     def texts(self) -> list[tuple[str, ...]]:
         """The outputs with the same name for each folder, since a test has another one every time."""
@@ -356,6 +357,9 @@ def answered(made: Made, command, options: dict) -> subprocess.CompletedProcess:
         if done.returncode != 0:
             refuse(f"wants exit code {done.returncode}")
         RECORDING.outputs.append((done.stdout, done.stderr, made.room))
+        for _ in range(2):
+            again = unreplaced(REAL[0], command, **{**options, "check": False})
+            RECORDING.isSteady &= (again.stdout, again.stderr, again.returncode) == (done.stdout, done.stderr, 0)
     output, errors, room = RECORDING.outputs[len(NOW.outputs)]
     NOW.outputs.append((output, errors))
     made.printed, made.warned = ((each.decode() if isinstance(each, bytes) else each or "").replace(room or "\0", made.room).splitlines()
@@ -429,7 +433,7 @@ def with_real_answers(kind: type, name: str, store: str) -> Literal | None:
         found = read(kind(name))
         for each, real in clocks.items():
             setattr(time, each, real)
-        for _ in range(2 if first.outputs and not found.why else 0):
+        for _ in range(0 if first.isSteady or found.why else 2):  # one that writes a file can print something else only then
             RECORDING = again = Recording(store)
             read(kind(name))
             if again.texts() != first.texts():
