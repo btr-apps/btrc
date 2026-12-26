@@ -703,7 +703,9 @@ void o() { Ring<i32, i32> n = Ring<i32, 2>(1); }
 void p() { Vector<4> n = []; }
 T[N * 2 + 1] q<T, N : Number>(T[N] n) { return n; }
 void main() {}
-""", [f"Main.btrc:8:30: {LENGTH}, not 'count'",
+""", ["Main.btrc:4:1: E0136: 'LOOP' needs itself: POOL > LOOP",
+      "Main.btrc:5:1: E0136: 'POOL' needs itself: LOOP > POOL",
+      f"Main.btrc:8:30: {LENGTH}, not 'count'",
       f"Main.btrc:9:36: {LENGTH}, not 'count'",
       f"Main.btrc:10:15: {LENGTH}, not 'GAIN'",
       f"Main.btrc:11:15: {LENGTH}, not 'LOOP'",

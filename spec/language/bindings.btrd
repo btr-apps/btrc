@@ -626,7 +626,7 @@ surface host;
 	rcRelease = "if (!self.closed && !@externIsNull(self.raw)) {{\n\t\t\t{release_fn}(self.raw);\n\t\t\tself.closed = true;\n\t\t}}",
 	scalarRelease = "if (!self.closed) {{\n\t\t\t{release_fn}(self.raw);\n\t\t\tself.closed = true;\n\t\t}}",
 	noopRelease = "self.closed = true;",
-	closeMethod = "\n\t@closes @noThrow @ui public void close() {{\n\t\t{close_body}\n\t}}\n",
+	closeMethod = "\n\t@closes @noThrow {waits}public void close() {{\n\t\t{close_body}\n\t}}\n",
 	sendMark = "@send ",
 	sharedHandle = "self.raw",
 	localHandle = "@externLocalHandle(self.raw)",

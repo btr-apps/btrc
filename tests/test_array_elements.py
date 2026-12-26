@@ -13,7 +13,7 @@ from test_build import ROOT
 from test_changes import BINDINGS, HEADER, Changes
 from test_fixed_arrays import UNPROVEN, Programs
 
-from btrc import jobs
+from btrc import jobs, reader
 from btrc.build import build
 
 BODY = """struct Body {
@@ -500,7 +500,7 @@ void main() {
                 shutil.copytree(ROOT / "spec", spec)
                 changed = spec / "language" / f"{file}.btrd"
                 changed.write_text(changed.read_text().replace(old, new))
-                with self.assertRaisesRegex(jobs.reader.LanguageError, f"^language/{file}.btrd:[0-9]+: '{feature}': "
+                with self.assertRaisesRegex(reader.LanguageError, f"^language/{file}.btrd:[0-9]+: '{feature}': "
                                                                        f"'{name}' is no @reducible feature$"):
                     jobs.language({"language": str(spec), "identity": ""})
 

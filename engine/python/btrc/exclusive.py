@@ -61,7 +61,7 @@ def joins(types, node: Core, given: list[str]) -> bool:
 def handed(node: Core) -> list[Core]:
     """The arguments that a node hands over to the function that it calls."""
     places = releases.called(node).get("exclusive_params", ())
-    return [each for at, each in enumerate(releases.gets(node)) if at in places]
+    return [each for at, each in enumerate(releases.gets(node)) if at in places] if places else []
 
 
 def taken(checker, nodes: list[Core]) -> list[Core]:

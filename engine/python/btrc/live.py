@@ -54,11 +54,11 @@ def patch_flags(language: str, target: str) -> list[str] | None:
 class Edits:
     """What each debug build of a package changes for the program that runs."""
 
-    def __init__(self, package: str, language: str, target: str):
+    def __init__(self, package: str, store: str, language: str, target: str):
         self.target = jobs.target_of({"language": language, "identity": "live", "target": target})
         if (flags := patch_flags(language, target)) is None:
             raise BuildError("E0004", f"target '{self.target.name}' has no patch profile")
-        self.flags, self.state = flags, state_path(package, self.target.name, "debug")
+        self.flags, self.store, self.state = flags, store, state_path(package, self.target.name, "debug")
         self.seen: tuple = ()  # when the build was finished that this has last looked at, and its errors
         self.interfaces: dict[tuple, object] = {}  # what the running code was compiled with
         self.emitted: dict[str, str] = {}
@@ -66,11 +66,11 @@ class Edits:
     def next(self, diagnostics: list[str]) -> dict | None:
         """What is new since the last time, now that the package was built with these errors: whether the program has to
         start again, and else the target's files that changed. None if nothing was built since then."""
-        record = kept(self.state)[0] or {"saved": 0}
+        record = kept(self.state, trust=self.store)[0] or {"saved": 0}
         last, self.seen = self.seen, (record["saved"], diagnostics)
         if last == self.seen or diagnostics:
             return None if last == self.seen else {"diagnostics": diagnostics, "restart": False, "files": []}
-        graph = kept(self.state, True)[1][0]
+        graph = kept(self.state, True, self.store)[1][0]
         now, out = interfaces(graph), os.path.dirname(self.state) + os.sep + f"{self.target.name}-debug"
         own = {os.path.join(out, f"{graph['module', path][0]}.{self.target.extension}") for path in entries(graph)}
         emitted = {path: entry[3] for path, entry in record["outputs"].items()
