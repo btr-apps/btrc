@@ -3,4 +3,4 @@
 # answers (`DrawnTheme`). It draws nothing. Each theme is a package of its own in a folder here, so an app has only those that it names.
 [package]
 name = "Library.UI.Themes"
-stdlib = ["Library.Core", "Library.Image", "Library.UI"]
+stdlib = ["Library.Core", "Library.Geometry", "Library.Image", "Library.UI"]
