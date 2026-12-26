@@ -802,9 +802,11 @@ public class AndroidBackend implements IUIBackend, IFrameCapture {
 				case ControlKind.Slider:
 					self.sliders.move(host, handle, valueIn(host.tree, handle, view));
 					self.askForFrame();
+					return;
 				default:
 					return;
 			}
+			session.finishInput();
 		});
 	}
 
@@ -814,6 +816,7 @@ public class AndroidBackend implements IUIBackend, IFrameCapture {
 			Handle<View> handle = self.nodeOf(view);
 			if (!self.isShowing && session.host.tree.isValid(handle) && index >= 0 && index != session.host.tree.selectedIndexOf(handle)) {
 				session.host.dispatchSelect(handle, index);
+				session.finishInput();
 			}
 		});
 	}
@@ -861,6 +864,7 @@ public class AndroidBackend implements IUIBackend, IFrameCapture {
 		self.tell((session) => {
 			if (!self.isShowing) {
 				takeTyped(session.host, self.peers, self.focusShown);
+				session.finishInput();
 			}
 		});
 	}
@@ -872,11 +876,13 @@ public class AndroidBackend implements IUIBackend, IFrameCapture {
 			session.pressKey(KeyChord(KeyName.of("return")));
 			if (!session.isClosed && session.host.focusedHandle == handle) {
 				session.host.setFocus(Handle());
+				session.finishInput();
 			}
 		});
 	}
 
-	/// Follows the focus of Android, which has come to the field `view` or has left it.
+	/// Follows the focus of Android, which has come to the field `view` or has left it. When the session has moved it itself, there's
+	/// nothing to finish, and it's in the middle of that.
 	@noThrow void followFocus(AndroidView? view, bool isHere) {
 		self.tell((session) => {
 			ControlHost host = session.host;
@@ -891,6 +897,7 @@ public class AndroidBackend implements IUIBackend, IFrameCapture {
 				if (self.focusShown != handle) {
 					self.focusShown = handle;
 					host.setFocus(handle);
+					session.finishInput();
 				}
 				return;
 			}
@@ -901,6 +908,7 @@ public class AndroidBackend implements IUIBackend, IFrameCapture {
 			if (self.focusShown == handle) {
 				self.focusShown = Handle();
 				host.setFocus(Handle());
+				session.finishInput();
 			}
 		});
 	}

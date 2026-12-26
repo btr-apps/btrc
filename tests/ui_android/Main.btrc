@@ -1,6 +1,6 @@
 //! The app that tests/test_ui_android.py uses. The first argument says what it does: "controls" uses settings above a list with as many
 //! rows as the second one says, "count" scrolls such a list and counts what that asks for, "files" has buttons that save and open a file, "touches" has a
-//! button that fades and a sheet, and "contract" breaks a contract in its window.
+//! button that fades and a sheet, "keys" has two fields and gets keys that come at once, and "contract" breaks a contract in its window.
 
 import AndroidUI.{Finger, RawFinger};
 import Library.Commands.{Command, Commands, Field, Parameter};
@@ -285,6 +285,21 @@ Window texts() {
 	return UI.window("Texts", 390.0, 800.0).body(UI.scroll(UI.column(labels, 4.0)));
 }
 
+/// Two fields. A letter, Tab and another letter come before the next picture, and each field has its own then.
+Window keys() {
+	State<string> first = State("one");
+	State<string> second = State("two");
+	MainThread.keep(Steps([(activity) => {
+		Finger(activity).pressKeys("one", [KEYCODE_A(), KEYCODE_TAB(), KEYCODE_B()]);
+	}, (_activity) => {
+		Console.print(f"> keys: '{first.peek()}' and '{second.peek()}'");
+	}]));
+	return UI.window("Keys", 390.0, 800.0).body(UI.column([
+		UI.textField(first),
+		UI.textField(second)
+	], 8.0));
+}
+
 /// Does `work` on the main thread again and again, for some seconds, while Android goes on with its frames.
 class Ticks implements IKeptByProgram {
 	private const MainQueue<bool> times;
@@ -434,6 +449,9 @@ void main() {
 		}
 		if (part == "touches") {
 			return [touches(commands)];
+		}
+		if (part == "keys") {
+			return [keys()];
 		}
 		if (part == "texts") {
 			return [texts()];

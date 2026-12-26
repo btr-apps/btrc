@@ -93,6 +93,10 @@ class OnAndroid:
             "branch: opened, 1 open", "branch: closed, 0 open",
         ], done.output)
 
+    def test_keys_that_come_at_once_find_their_fields(self):
+        done = run_on(self.name, self.apk, ["keys"], timeout=120)
+        self.assertEqual(re.findall(r"> keys: (.*)", done.output), ["'onea' and 'twob'"], done.output)
+
     def test_it_ends_without_an_error(self):
         self.assertEqual(self.done.exit, 0, self.done.output)
 
