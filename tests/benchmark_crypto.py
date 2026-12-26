@@ -15,61 +15,78 @@ from pathlib import Path
 import benchmark_runtime
 from test_stdlib_tls import _find_openssl3
 
-benchmark_runtime.PROGRAM = """import Library.Core.Concurrency.Task;
+benchmark_runtime.PROGRAM = """import Library.Core.Concurrency.{Atomic, Task};
 import Library.Core.Memory.Runtime;
-import Library.Crypto.{AESGCM, ChaCha20, HMAC, KeyPair, MLKEM, NISTCurve, Poly1305, RSA, SystemRandom, X25519, X509Key};
+import Library.Core.Time.Clock;
+import Library.Crypto.{AESGCM, ChaCha20, Digest, HMAC, KeyPair, MLKEM, NISTCurve, Poly1305, RSA, SystemRandom, X25519, X509Key};
 import Library.Net.{IPAddr, SocketAddr, TCP, TLS, TLSConfig, TLSKeySchedule, TLSServer, TLSWireTable};
-import Library.System.{Environment, File};
+import Library.System.{Env, File};
 
 /// A file that the script has made for this run.
 string made(string name) {
-	return File.readText(f"{Environment.get("BTRC_BENCHMARK_KEYS") || "."}/{name}");
+	return File.readText(f"{Env.get("BTRC_BENCHMARK_KEYS") || "."}/{name}");
 }
 
 i64 records(TLSCipherSuite suite, bool opens, i64 length, i64 rounds) {
 	MemoryRange<u8> secret = MemoryRange.allocate<u8>(suite == TLSCipherSuite.Aes256GcmSha384 ? 48 : 32);
 	TLSRecordCipher writer = TLSRecordCipher(suite, secret);
-	TLSRecordCipher reader = TLSRecordCipher(suite, secret);
-	MemoryRange<u8> buffer = MemoryRange.allocate<u8>(length + 64);
-	i64 sum = 0;
-	for (i64 round = 0; round < rounds; round += 1) {
-		MemoryRange<u8> record = writer.seal(TLSContentType.ApplicationData, buffer, length);
-		sum += i64(record[5]);
-		if (opens) {
-			reader.open(record);
+	try {
+		TLSRecordCipher reader = TLSRecordCipher(suite, secret);
+		try {
+			MemoryRange<u8> buffer = MemoryRange.allocate<u8>(length + 64);
+			i64 sum = 0;
+			for (i64 round = 0; round < rounds; round += 1) {
+				MemoryRange<u8> record = writer.seal(TLSContentType.ApplicationData, buffer, length);
+				sum += i64(record[5]);
+				if (opens) {
+					reader.open(record);
+				}
+			}
+			return sum;
+		} finally {
+			reader.close();
 		}
+	} finally {
+		writer.close();
 	}
-	return sum;
 }
 
 i64 handshakes(i64 rounds) {
+	Atomic<i64> port = Atomic<i64>(0);
 	string certificate = made("cert.pem");
 	string key = made("key.pem");
-	TLSServer server = TLSServer.bind(SocketAddr.v4(IPv4Addr.localhost(), 0), TLSServerConfig.fromPEM(certificate, key));
-	try {
-		for (i64 round = 0; round < rounds; round += 1) {
-			Task<i64> serving = spawn(() => {
+	Task<i64> serving = spawn(() => {
+		TLSServer server = TLSServer.bind(SocketAddr.v4(IPv4Addr.localhost(), 0), TLSServerConfig.fromPEM(certificate, key));
+		try {
+			port.set(i64(server.localAddr().port));
+			i64 sum = 0;
+			for (i64 round = 0; round < rounds; round += 1) {
 				TLSStream stream = server.acceptAndHandshake();
 				try {
-					return stream.read(MemoryRange.allocate<u8>(1));
+					sum += stream.read(MemoryRange.allocate<u8>(1));
 				} finally {
 					stream.close();
 				}
-			});
-			TLSConfig config = TLSConfig("localhost");
-			config.verifyCertificates = false;
-			TLSStream stream = TLSStream.clientOverTransport(TCPStream.connect(server.localAddr()), config, "localhost");
-			try {
-				stream.writeText("!");
-			} finally {
-				stream.close();
 			}
-			serving.join();
+			return sum;
+		} finally {
+			server.close();
 		}
-	} finally {
-		server.close();
+	});
+	while (port.get() == 0) {
+		Clock.sleepMillis(1);
 	}
-	return rounds;
+	for (i64 round = 0; round < rounds; round += 1) {
+		TLSConfig config = TLSConfig("localhost");
+		config.verifyCertificates = false;
+		TLSStream stream = TLSStream.clientOverTransport(TCPStream.connect(SocketAddr.v4(IPv4Addr.localhost(), u16(port.get()))), config, "localhost");
+		try {
+			stream.writeText("!");
+		} finally {
+			stream.close();
+		}
+	}
+	return serving.join();
 }
 
 i64 run(string name, i64 items, i64 rounds) {

@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import unittest
 
+from rsa_oracle import pss_signature, rsa_key
 from test_stdlib_crypto_scripting import _SharedStoreTestCase
 
 CRYPTO = ["Library.Core", "Library.Crypto"]
@@ -64,16 +65,6 @@ PSS_WYCHEPROOF = [
      "d28a950f1fbc683ee7d9aad26b048c13426fe3975d5638afeb5b9c1a99d162d3a5810e8b074d7a2eae2be52b577151f76e1f734b0a956ef4f22be64dc20a81ad"
      "1316e4f79dff5fc41fc08a20bc612283a88415d41595bfea66d59de7ac12e230f72244ad9905aef0ead3fa41ed70bf4218863d5f041292f2d14ce0a7271c6d36"),
 ]
-
-# The 1024-bit key of RSA Laboratories' PKCS #1 v2.1 PSS vectors (pss-vect.txt, example 1): n, p, q, dP, dQ, qInv, with e = 65537.
-RSA_N = int(
-    "a56e4a0e701017589a5187dc7ea841d156f2ec0e36ad52a44dfeb1e61f7ad991d8c51056ffedb162b4c0f283a12a88a394dff526ab7291cbb307ceabfce0b1df"
-    "d5cd9508096d5b2b8b6df5d671ef6377c0921cb23c270a70e2598e6ff89d19f105acc2d3f0cb35f29280e1386b6f64c4ef22e1e1f20d0ce8cffb2249bd9a2137", 16)
-RSA_P = int("e7e8942720a877517273a356053ea2a1bc0c94aa72d55c6e86296b2dfc967948c0a72cbccca7eacb35706e09a1df55a1535bd9b3cc34160b3b6dcd3eda8e6443", 16)
-RSA_Q = int("b69dca1cf7d4d7ec81e75b90fcca874abcde123fd2700180aa90479b6e48de8d67ed24f9f19d85ba275874f542cd20dc723e6963364a1f9425452b269a6799fd", 16)
-RSA_DP = int("28fa13938655be1f8a159cbaca5a72ea190c30089e19cd274a556f36c4f6e19f554b34c077790427bbdd8dd3ede2448328f385d81b30e8e43b2fffa027861979", 16)
-RSA_DQ = int("1a8b38f398fa712049898d7fb79ee0a77668791299cdfa09efc0e507acb21ed74301ef5bfd48be455eaeb6e1678255827580a8e4e8e14151d1510a82a3f2e729", 16)
-RSA_QINV = int("27156aba4126d24a81f3a528cbfb27f56886f840a9f6e86e17a44b94fe9319584b8e22fdde1e5a2e3bd8aa5ba8d8584194eb2190acf832b847f13a3d24a79f4d", 16)
 
 # ed25519-speccheck (Chalkias, Garillot and Nikolaenko, "Taming the many EdDSAs"), cases 0 to 11: message, key, signature, and whether it
 # may verify. 0 and 1 have a small-order key, 2 a small-order R; 3 mixes orders but satisfies the equation; 4 and 5 satisfy it only
@@ -183,16 +174,6 @@ SECRETSTREAM_LIBSODIUM = [
 ]
 
 
-def pss_signature(message: bytes, salt: bytes, d: int) -> str:
-    """RSASSA-PSS with SHA-256 for the 1024-bit key, by RFC 8017's own steps in Python integers."""
-    em_len, h = 128, hashlib.sha256(bytes(8) + hashlib.sha256(message).digest() + salt).digest()
-    mask = b"".join(hashlib.sha256(h + i.to_bytes(4, "big")).digest() for i in range(4))
-    db = bytes(em_len - len(salt) - 32 - 2) + b"\x01" + salt
-    masked = bytearray(a ^ b for a, b in zip(db, mask))
-    masked[0] &= 0x7F
-    return pow(int.from_bytes(bytes(masked) + h + b"\xbc", "big"), d, RSA_N).to_bytes(em_len, "big").hex()
-
-
 class TestPublishedVectors(_SharedStoreTestCase):
     def test_hmac_rfc4231(self):
         calls = "\n".join(
@@ -243,21 +224,20 @@ void main() {{
         self.assertEqual(lines, ["true"] * len(PSS_WYCHEPROOF) + ["false"])
 
     def test_rsa_signing_with_and_without_crt(self):
-        d = pow(65537, -1, (RSA_P - 1) * (RSA_Q - 1))
-        salt = bytes(range(32))
-        want = pss_signature(b"btrc", salt, d)
+        key, salt = rsa_key(), bytes(range(32))
+        want = pss_signature(key, b"btrc", salt)
         lines = self._run(CRYPTO, f"""import Library.Core.Bytes.Hex;
 import Library.Crypto.{{BigInt, RSA}};
 
 void main() {{
-	BigInt n = BigInt.fromHex("{RSA_N:x}");
+	BigInt n = BigInt.fromHex("{key.n:x}");
 	BigInt e = BigInt.fromHex("010001");
-	BigInt d = BigInt.fromHex("{d:x}");
-	BigInt p = BigInt.fromHex("{RSA_P:x}");
-	BigInt q = BigInt.fromHex("{RSA_Q:x}");
-	BigInt dP = BigInt.fromHex("{RSA_DP:x}");
-	BigInt dQ = BigInt.fromHex("{RSA_DQ:x}");
-	BigInt qInv = BigInt.fromHex("{RSA_QINV:x}");
+	BigInt d = BigInt.fromHex("{key.d:x}");
+	BigInt p = BigInt.fromHex("{key.p:x}");
+	BigInt q = BigInt.fromHex("{key.q:x}");
+	BigInt dP = BigInt.fromHex("{key.dP:x}");
+	BigInt dQ = BigInt.fromHex("{key.dQ:x}");
+	BigInt qInv = BigInt.fromHex("{key.qInv:x}");
 	MemoryRange<u8> salt = Hex.decode("{salt.hex()}");
 	MemoryRange<u8> message = "btrc".toBytes();
 	RSAPrivateKey plain = RSAPrivateKey(n, e, d);
@@ -274,7 +254,7 @@ void main() {{
         self.assertEqual(lines, [want] * 4)
 
     def test_security_hardening_ed25519_rsa_pss_pbkdf2_and_keys(self):
-        d = pow(65537, -1, (RSA_P - 1) * (RSA_Q - 1))
+        key = rsa_key()
         lines = self._run(CRYPTO, f"""import Library.Core.Bytes.Hex;
 import Library.Crypto.{{BigInt, Digest, Ed25519, Errors, KeyPair, PBKDF2, RSA, X509Key}};
 
@@ -320,7 +300,7 @@ void main() {{
 	}} catch (InvalidKeyError e) {{
 		zeroP384Rejected = true;
 	}}
-	RSAPrivateKey rsa2048 = RSAPrivateKey(BigInt.fromHex("{PSS_N}"), BigInt.fromHex("010001"), BigInt.fromHex("{d:x}"));
+	RSAPrivateKey rsa2048 = RSAPrivateKey(BigInt.fromHex("{key.n:x}"), BigInt.fromHex("010001"), BigInt.fromHex("{key.d:x}"));
 	X509PrivateKey pssOnly = X509PrivateKey.fromRSA(rsa2048, true);
 	bool pssOnlyBlocksPkcs1 = false;
 	try {{

@@ -15,7 +15,8 @@ import unittest
 from pathlib import Path
 
 from btrc.build import build
-from test_crypto_vectors import ECDH_GR, P384_G, RSA_P, RSA_Q, X25519_NON_CANONICAL
+from rsa_oracle import rsa_key
+from test_crypto_vectors import ECDH_GR, P384_G, X25519_NON_CANONICAL
 from test_stdlib_crypto_scripting import _SharedStoreTestCase
 from manifests import here, manifest
 
@@ -247,14 +248,8 @@ class TestNoBranchOnSecrets(_SharedStoreTestCase):
             self.same_branches("pem", (pem(bytes(32)),), (pem(seed),))
 
     def test_rsa(self) -> None:
-        pick = random.Random(8)
-
-        def prime(bits: int) -> int:
-            while True:
-                n = pick.getrandbits(bits) | 3 << bits - 2 | 1
-                if n % 65537 != 1 and all(pow(base, n - 1, n) == 1 for base in (2, 3, 5)):
-                    return n
-        for p, q in ((RSA_P, RSA_Q), (prime(1024), prime(1024))):
+        for bits in (2048, 3072):
+            p, q = rsa_key(bits)[2:4]
             size = p.bit_length() // 4
             order = (p - 1) * (q - 1) // 2
             d = pow(65537, -1, order)
