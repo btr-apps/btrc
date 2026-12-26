@@ -66,12 +66,18 @@ irreducible arrayFill;
 irreducible staticConstant;
 @emit("", staticDecls = "#define {enclosing}_q{name} (({type})({value}))") irreducible staticConstant;
 
-// Metal doesn't check an index. So a buffer brings the number of its last element, and an index past it means that one, as it does on
-// Vulkan's robust devices. An access costs one `min` of two registers. The command encoder puts the bytes of each buffer from its
+// Metal doesn't check an index. So a buffer brings the number of its last element. A read past it gives that one, for one `min` of two
+// registers, and so does the place of a part of an element or of an atomic one. A whole element past it isn't written: that costs 1 %
+// more than such a `min` at most, and a changed last element would be hard to find. The command encoder puts the bytes of each buffer from its
 // offset on into buffer 22, and a draw or dispatch works out `last` once for all of its threads. Each buffer has room for an element:
 // Metal's reflection tells its size, and the command check compares.
-@emit("", types = "template <typename T> struct btrc_qread {{\n\tconst device T *start;\n\tuint last;\n\tconst device T &operator[](uint index) const {{ return start[min(index, last)]; }}\n}};\ntemplate <typename T> struct btrc_qbuffer {{\n\tdevice T *start;\n\tuint last;\n\tdevice T &operator[](uint index) const {{ return start[min(index, last)]; }}\n}};\ntemplate <typename T> static inline uint btrc_qlast(constant ulong *bytes, uint slot) {{\n\treturn uint(min(bytes[slot] / sizeof(T), 1ul << 32) - 1ul);\n}}")
+@emit("", types = "template <typename T> struct btrc_qread {{\n\tconst device T *start;\n\tuint last;\n\tconst device T &operator[](uint index) const {{ return start[min(index, last)]; }}\n}};\ntemplate <typename T> struct btrc_qplace {{\n\tdevice T *at;\n\tbool isInside;\n\tvoid operator=(T value) const {{\n\t\tif (isInside) {{\n\t\t\t*at = value;\n\t\t}}\n\t}}\n}};\ntemplate <typename T> struct btrc_qbuffer {{\n\tdevice T *start;\n\tuint last;\n\tdevice T &operator[](uint index) const {{ return start[min(index, last)]; }}\n\tbtrc_qplace<T> whole(uint index) const {{ return btrc_qplace<T>{{ start + index, index <= last }}; }}\n}};\ntemplate <typename T> static inline uint btrc_qlast(constant ulong *bytes, uint slot) {{\n\treturn uint(clamp(bytes[slot] / sizeof(T), 1ul, 1ul << 32) - 1ul);\n}}")
 helper span;
+// `init` is what stands on the left of an assignment: for an element a place that takes nothing when it is outside, and for all else
+// its own text.
+@emit("{buffer}[{index}]", init = "{buffer}.whole({index})") irreducible rwBufferGet;
+@emit("{buffer}.whole({index}) = {value}") irreducible writeBufferSet;
+@emit("{left.init} = {value}") irreducible assign;
 @emit("btrc_qread<{T}>", types = "{helper.span}") type ReadBuffer;
 @emit("btrc_qbuffer<{T}>", types = "{helper.span}") type ReadWriteBuffer;
 @emit("btrc_qbuffer<{T}>", types = "{helper.span}") type WriteBuffer;

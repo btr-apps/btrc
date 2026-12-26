@@ -51,6 +51,30 @@ THREADS = 64
 INSIDE = [struct.pack("<4I", 1, 2, 3, 4), struct.pack("<4I", 5, 6, 7, 8), struct.pack("<16f", *range(16)), struct.pack("<4I", 9, 10, 11, 12)]
 AROUND = b"\xEE" * 2048
 
+WAYS = """
+public struct Pair { public f32x4 place; public u32 number; public f32x4 color; }
+
+@gpu(compute)
+public void ways(ReadWriteBuffer<Pair> pairs, WriteBuffer<f32x4x4> many, ReadWriteBuffer<u32> plain, ReadWriteBuffer<GPUAtomic<u32>> counts) {
+	u32 at = GPU.globalId().x;
+	if (at != 0) {
+		return;
+	}
+	pairs[at].number += 1;
+	pairs[at].place.x = 2.0;
+	pairs[at].color += pairs[at + 1].place;
+	Pair whole = pairs[at];
+	whole.number = 3;
+	pairs[at + 1] = whole;
+	many[at + 1] = f32x4x4(f32x4(1.0, 0.0, 0.0, 0.0), f32x4(0.0, 1.0, 0.0, 0.0), f32x4(0.0, 0.0, 1.0, 0.0), f32x4(0.0, 0.0, 0.0, 1.0));
+	plain[at] <<= 1;
+	plain[counts[1].add(1)] += 2;
+	plain[at + 5]++;
+	plain[at + 1] = 4;
+	plain[at] += 1;
+}
+"""
+
 REFUSED_SRC = """import Library.Core.GPU.GPUArguments;
 import Library.GPU.CommandEncoder;
 import Library.GPU.Device;
@@ -90,6 +114,7 @@ void refuse(GPUDevice dev) {
 		told("a buffer of no bytes", () => dev.createBuffer(0, BUFFER_USAGE_STORAGE).close());
 		told("both elements", () => call(dev, shaders, from, 0, to));
 		told("half an element", () => call(dev, shaders, from, 256, to));
+		told("the end of a buffer", () => call(dev, shaders, to, 32, from));
 	} finally { to.close(); } } finally { from.close(); }
 }
 
@@ -108,7 +133,7 @@ void main() {
 	}
 }
 """
-REFUSED = ["a buffer of no bytes: ", "both elements: no error", "half an element: the shader declares 16 bytes for buffer 0, and it has 8"]
+REFUSED = ["a buffer of no bytes: ", "both elements: no error", "half an element: the shader declares 16 bytes for buffer 0, and it has 8", "the end of a buffer: "]
 
 
 class Outside(GpuCase):
@@ -133,7 +158,27 @@ class Outside(GpuCase):
         seen = struct.unpack(f"<{4 * THREADS}I", made[-1])
         self.assertLessEqual(set(seen[0::4]) | set(seen[1::4]) | set(seen[2::4]), {0, 1, 2, 3, 4})
         self.assertNotIn(0xEEEEEEEE, seen)
-        self.assertEqual(made[0], INSIDE[0])
+        # A whole element isn't written. A part of one and an atomic one are those of the last element.
+        self.assertEqual(made[:2], INSIDE[:2])
+        self.assertEqual(struct.unpack("<16f", made[2]), (*range(13), 7, 14, 15))
+        self.assertEqual(made[3][:12], INSIDE[3][:12])
+
+    def test_ways_to_write_an_element(self) -> None:
+        """Inside a buffer, an element, a part of one and a change of one, on both GPUs that btrc checks the index for."""
+        for target in ("ptx", "metal"):
+            path = self.built(self.package("Shaders", {"Kernels.btrc": WAYS}), target).outputs[0]
+            pairs, plain = struct.pack("<4f4I4f", 1, 2, 3, 4, 5, 0, 0, 0, 6, 7, 8, 9), struct.pack("<6I", 1, 2, 3, 4, 5, 6)
+            made = gpu_devices.run(target, path, "Shaders_qKernels_qways", [pairs * 2, bytes(128), plain, struct.pack("<2I", 0, 3)], 1)
+            if made is None:
+                continue
+            with self.subTest(target=target):
+                changed = (2, 2, 3, 4, 6, 0, 0, 0, 7, 9, 11, 13)
+                self.assertEqual(struct.unpack("<4f4I4f", made[0][:48]), changed)
+                last = struct.unpack("<4f4I4f", made[0][48:])
+                self.assertEqual((last[:5], last[8:]), ((*changed[:4], 3), changed[8:]))
+                self.assertEqual(struct.unpack("<32f", made[1]), (*[0] * 16, *(float(n % 5 == 0) for n in range(16))))
+                self.assertEqual(struct.unpack("<6I", made[2]), (3, 4, 3, 6, 5, 7))
+                self.assertEqual(struct.unpack("<2I", made[3]), (0, 4))
 
 
 class Refused(unittest.TestCase):

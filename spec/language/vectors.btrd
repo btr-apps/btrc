@@ -91,14 +91,24 @@ type Mat4<T : floating>;
 // GPU storage buffer parameter types (host-shareable plain numeric/vector/matrix elements only).
 
 /// Read-only GPU storage buffer of host-shareable elements `T`.
+///
+/// An index past the end, or a negative one, never reaches memory outside of the buffer. What it reads can differ from one
+/// device to the next: zeros, or an element of this buffer. The software device stops with an error, so mistakes show there.
+/// A shader that an app writes in Metal's own language or in CUDA's has their rules, which promise nothing of this.
 @is(gpuBuffer, readBuffer, gpuParam)
 type ReadBuffer<T : gpuElement>;
 
 /// Read-write GPU storage buffer of host-shareable elements `T`, or of atomic ones.
+///
+/// An index outside reads as in a `ReadBuffer`. What is written there changes nothing, or an element of this buffer, and never
+/// other memory. With Metal, CUDA and Direct3D 12 `buffer[i] = value` and `buffer[i] += value` change nothing; a part of an
+/// element, as in `buffer[i].x = value`, and an atomic one can be the last element's with Metal.
 @is(gpuBuffer, rwBuffer, gpuParam)
 type ReadWriteBuffer<T : gpuStored>;
 
 /// Write-only GPU storage buffer of host-shareable elements `T`.
+///
+/// A write outside is as in a `ReadWriteBuffer`.
 @is(gpuBuffer, writeBuffer, gpuParam)
 type WriteBuffer<T : gpuElement>;
 
