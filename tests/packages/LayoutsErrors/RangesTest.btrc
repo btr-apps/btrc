@@ -1,0 +1,23 @@
+//! Fixed arrays, `T[N]`: values of one type, one after the other, whose number is part of the type.
+
+import Library.Core.MemoryRange;
+
+const u8[4] SIGN = [1, 2, 3, 4];
+
+struct Digest { public u8[4] bytes; public MemoryRange<u8> view() { return @memoryRange(self.bytes); } } // 89: error E0108: 'self' is a constant, so it can't be assigned
+
+class Track { public Digest digest = Digest([5, 6, 7, 8]); }
+
+void use(MemoryRange<u8> bytes) {}
+
+void constant() { use(@memoryRange(SIGN)); } // 36: error E0108: 'SIGN' is a constant, so it can't be assigned
+
+void nested() { Track t = Track(); use(@memoryRange(t.digest.bytes)); } // 40: error E0121: a range is over an array in a variable, or in a field of one: put this in a variable first
+
+void row() { u8[2][4] rows = [[1, 2, 3, 4], [5, 6, 7, 8]]; use(@memoryRange(rows[1])); } // 64: error E0121: a range is over an array in a variable, or in a field of one: put this in a variable first
+
+void array() { u8[4] a = [1, 2, 3, 4]; use(a); } // 44: error E0103: expected MemoryRange<u8>, found u8[4]
+
+@realtime void quick() { u8[4] a = [1, 2, 3, 4]; use(@memoryRange(a)); } // 26: error E0136: '=' has effect 'allocates', forbidden here (allocates)
+
+void anArrayThatCanHaveNoRange() {}

@@ -1,4 +1,4 @@
-//! Moved from test_game_pixels.CameraPixels.
+//! What `Library.Game` draws, read back as pixels from the software GPU device.
 
 import Library.Core.Collections.Handle;
 import Library.Core.Math;

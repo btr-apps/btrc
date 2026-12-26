@@ -1,0 +1,68 @@
+//! A program whose main thread never looks for values: its work in the background never runs, and at its end it says so.
+//!
+//! Each program that a test looks at is this one, started with the test's own name and the variable WORK.
+
+import Library.Core.Concurrency.MainQueue;
+import Library.Core.Reactive.Background;
+import Library.System.{Env, Process};
+import Library.Testing.{Expect, Test};
+
+/// Work that nobody waits for: of five jobs, one was replaced and one taken back. Those that run say so.
+void leaveWork(bool waits) {
+	Background<i64> kept = Background(0);
+	Background<i64> canceled = Background(0);
+	canceled.run(() => {
+		Console.print("runs");
+		return 1;
+	});
+	canceled.cancel();
+	kept.run(() => {
+		Console.print("runs");
+		return 1;
+	});
+	kept.run(() => {
+		Console.print("runs");
+		return 2;
+	});
+	Run.start<i64>(() => {
+		Console.print("runs");
+		return 3;
+	}, (_made) => {});
+	Run last = kept.run(() => 4);
+	while (waits && !last.isDone) {
+		MainThread.waitForValues(1000000000);
+	}
+	Console.print(f"has {kept.peek()}");
+}
+
+/// What a program writes that does `leaveWork`: its lines but the last, which says how the test ended, and its errors without the
+/// report of the objects that jobs hold which never ran.
+(Vector<string>, string) written(string test, string waits) {
+	ProcessOutput end = Process.run(Process.executablePath(), [f"UnheardWorkTest.{test}"], env = {"WORK": waits, "BTRC_REPORT": ""}, timeoutMs = 60000);
+	Expect.equal(end.exitCode, i32(0), end.stderr);
+	return (end.stdout.trim().split("\n"), end.stderr.split("btrc: these objects are never freed")[0]);
+}
+
+/// The threads start when the main thread looks for values. Without that the work waits for ever.
+/// The threads start when the main thread looks for values. Without that the work waits for ever.
+@test(timeoutMs = 70000) void aProgramSaysThatItsWorkNeverRan() {
+	Test.needs(TestNeed.ChildProcesses);
+	if (Env.get("WORK") != null) {
+		leaveWork(false);
+		return;
+	}
+	var (lines, errors) = written("aProgramSaysThatItsWorkNeverRan", "is left");
+	Expect.equal(lines[0], "has 0");
+	Expect.equal(errors, "the program ended with jobs in the background that never ran: 2, because the main thread never called MainThread.waitForValues\n");
+}
+
+@test(timeoutMs = 70000) void aProgramThatWaitsForItsWorkSaysNothing() {
+	Test.needs(TestNeed.ChildProcesses);
+	if (Env.get("WORK") != null) {
+		leaveWork(true);
+		return;
+	}
+	var (lines, errors) = written("aProgramThatWaitsForItsWorkSaysNothing", "is waited for");
+	Expect.equal(lines[lines.length - 2], "has 4");
+	Expect.equal(errors, "");
+}

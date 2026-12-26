@@ -255,6 +255,13 @@ class Answer:
         refuse(f"reads {name} of a build")
 
 
+def is_there(test: str) -> bool:
+    """Whether tests/ has a Python test."""
+    file, kind, name = test.split(".")
+    path = ROOT / "tests" / f"{file}.py"
+    return path.exists() and re.search(rf"\bclass {kind}\b", text := path.read_text()) is not None and f"def {name}(" in text
+
+
 def place() -> int:
     """The line of the test that runs now."""
     method = NOW.name.rpartition(".")[2]

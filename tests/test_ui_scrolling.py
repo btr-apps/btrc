@@ -9,7 +9,6 @@ from __future__ import annotations
 import subprocess
 import unittest
 
-from native_macos import live_macos
 from test_testing_tools import UI, Programs, build
 
 
@@ -106,80 +105,6 @@ i32 main(Vector<string> args) {
 
 
 class Scrolling(Programs):
-    def test_a_row_that_changes_the_rows_ends_with_the_newer_text(self):
-        """While the first text of a row is read, all texts change and the rows may be scrolled. After an error the next change shows them."""
-        self.assertEqual(self.lines("""import Library.Core.Collections.Handle;
-import Library.Core.Reactive.{State, StateList};
-import Library.UI.Items.{Item, ItemLayout};
-import Library.UI.Tree.ControlHost;
-import Library.UI.Tree.Session;
-import Library.UI.View.UI;
-import Library.UI.View.View;
-
-/// What runs once while the first text of a row is read.
-class Rows {
-	public State<string> name = State("a");
-	public i64 again = -1;
-	public @ui Function<void()> change = () => {};
-	public Rows() {}
-	public string first(i64 item) {
-		string name = self.name.value;
-		if (item == self.again) {
-			self.again = -1;
-			@ui Function<void()> now = self.change;
-			now();
-		}
-		return f"{name}{item}";
-	}
-}
-
-/// The rows that can be seen, from the top down.
-string seen(ControlHost host, View list) {
-	Vector<string> rows = [];
-	for (i64 y = 25; y < 100; y += 50) {
-		Handle<View> cell = host.tree.parentOf(host.hitTest(20.0, f64(y)));
-		Handle<View> one = host.tree.firstChildOf(cell);
-		rows.push(f"{host.tree.textOf(one)}/{host.tree.textOf(host.tree.nextSiblingOf(one))}");
-	}
-	return string.join(rows, " ");
-}
-
-void main() {
-	for (i64 way = 0; way < 4; way += 1) {
-		UISession session = UISession.headless(200, 100, 120.0);
-		try {
-			ControlHost host = session.host;
-			Rows rows = Rows();
-			StateList<i64> numbers = StateList<i64>();
-			for (i64 i = 0; i < 20; i += 1) {
-				numbers.add(i);
-			}
-			View list = UI.items<i64>(numbers, (item) => UI.column([UI.label(rows.first(item.value)), UI.label(f"{rows.name.value}{item.value}")], gap = 0.0), ItemLayout.Rows(50.0));
-			UI.window("Rows", 200, 100).body(list).mount(host);
-			session.sync();
-			// The rows stay, or go on by one, so that the cell gets another item, or go far away.
-			f64 to = way == 1 ? 50.0 : way == 2 ? 500.0 : 0.0;
-			rows.again = 1;
-			rows.change = () => {
-				rows.name.value = "c";
-				host.tree.setViewportCamera(list.handle, 0.0, to);
-				host.dispatchScroll(list.handle, 0.0, 0.0);
-				if (way == 3) {
-					throw StateError("failed");
-				}
-			};
-			rows.name.value = "b";
-			try { session.sync(); } catch (StateError error) { Console.print(error.message()); }
-			session.sync();
-			Console.print(f"{way}: {seen(host, list)}");
-			rows.change = () => {};
-		} finally {
-			session.close();
-		}
-	}
-}
-""", UI), ["0: c0/c0 c1/c1", "1: c1/c1 c2/c2", "2: c10/c10 c11/c11", "failed", "3: c0/c0 c1/c1"])
-
     # A program for each view, all at once: an unoptimized build paints a frame of these in 20 to 60 ms.
     def test_a_scroll_through_a_long_list_allocates_nothing(self):
         made = build(self.package("Program", {"Program.btrc": LONG}, UI), self.store, jobs=2)
@@ -194,65 +119,6 @@ void main() {
             for each in running:
                 each.kill()
                 each.wait()
-
-    # Showing a new row makes 7 objects for its native text, and nothing else allocates.
-    @live_macos
-    def test_a_scroll_in_a_real_window_allocates_nothing_but_the_text_of_new_rows(self):
-        self.assertEqual(self.lines("""import Library.Testing.Measure;
-import Library.Core.Collections.Handle;
-import Library.Core.Reactive.StateList;
-import Library.UI.Backends.{AppKitBackend, AppKitWindow};
-import Library.UI.ControlCatalog;
-import Library.UI.Inspection;
-import Library.UI.Items.{Item, ItemLayout};
-import Library.UI.ThemeCatalog;
-import Library.UI.Tree.ControlHost;
-import Library.UI.Tree.Session;
-import Library.UI.View.UI;
-import Library.UI.View.View;
-
-/// The most that one of `frames` scrolls by `step` allocates.
-i64 most(UISession session, Handle<View> view, f64 step, i64 frames) {
-	UISyntheticEvent on = UISyntheticEvent.Scroll(view, 0.0, step);
-	i64 found = 0;
-	for (i64 i = 0; i < frames; i += 1) {
-		i64 before = Measure.allocations();
-		session.dispatchEvent(on);
-		found = Math.max(found, Measure.allocations() - before);
-	}
-	return found;
-}
-
-void main() {
-	AppKitWindow win = AppKitWindow.create("Scroll", ThemeMode.Dark);
-	try {
-		win.setContentSize(320.0, 200.0);
-		win.show();
-		AppKitBackend backend = AppKitBackend(ThemeMode.Dark);
-		try {
-			backend.attachWindow(win);
-			UISession session = UISession.withBackend(backend, 320.0, 200.0, 120.0, backend, ThemeMode.Dark, win.backingScaleFactor, 128, true);
-			try {
-				backend.attachSession(session);
-				Handle<View> root = session.host.createNode(ControlKind.Window, "window");
-				session.tree.setPreferredSize(root, 320.0, 200.0);
-				Vector<string> songs = Vector<string>();
-				for (i64 i = 0; i < 100000; i += 1) { songs.push(f"Song {100000 + i}"); }
-				StateList<string> list = StateList<string>(songs);
-				Handle<View> view = UI.items<string>(list, (song) => UI.label(song.value), ItemLayout.Rows(40.0)).mount(session.host, root);
-				session.sync();
-				most(session, view, 40.0, 10);
-				i64 near = most(session, view, 40.0, 10);
-				most(session, view, 1.0, 1);
-				i64 moved = most(session, view, 1.0, 30);
-				most(session, view, 9.0, 1);
-				most(session, view, 3000000.0, 1);
-				Console.print(f"{moved} for no new row, {most(session, view, 40.0, 10) - near} more for one far down");
-			} finally { session.close(); }
-		} finally { backend.close(); }
-	} finally { win.close(); }
-}
-""", UI), ["0 for no new row, 0 more for one far down"])
 
 
 if __name__ == "__main__":

@@ -185,8 +185,8 @@ void alwaysRefuses(bool ipv6) {
 		Expect.equal(failureOf(() => {
 			TCPStream made = TCPStream.connect(address, LIMIT_MS);
 			try {
-				// A system may give the caller this very port, and then it's connected to itself.
-				if (made.localAddr() == address) {
+				// A system may give the caller this very port, and then it's connected to itself. Or it gave the port to another program.
+				if (made.localAddr() == address || failureOf(() => TCPListener.bind(address).close()) == "already exists") {
 					throw PlatformError("connect", kind = ErrorKind.ConnectionRefused);
 				}
 			} finally {
