@@ -16,8 +16,6 @@ def is_id(s: str) -> bool:
 
 
 def valid_fnptr(s: str) -> bool:
-    if not isinstance(s, str):
-        return False
     norm = " ".join(s.split())
     return is_id(norm) or bool(C_FNPTR_ABS_RE.match(norm))
 
@@ -64,8 +62,6 @@ def resolve_params(raw_ps: list, conv: Convention, surf: Surface, needs_context:
                    f"invalid or colliding parameter name '{pname}'")
         seen_names.add(pname)
         role = p.get("role", "value")
-        check_bind(role not in ("value", "context", "view", "handle", "text", "texts"),
-                   f"unknown or disallowed parameter role '{role}' on '{pname}'")
         ct = norm_c_abi(p.get("c-type", ""), "type")
         param = {"name": pname, "role": role, "c_type": ct, "length": p.get("length", ""), "lent": ""}
         if role == "context":

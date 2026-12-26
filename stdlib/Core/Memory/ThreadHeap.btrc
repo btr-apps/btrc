@@ -400,15 +400,7 @@ const u64 MADE_SHIFT = 32;
 /// Takes spans in a row for a block that needs `count`, from those that the thread keeps or else from a chunk. It
 /// returns null if there is no memory.
 @noThrow Address<HeapUnit>? takeRow(i64 count) {
-	Address<HeapUnit>? heap = ownHeap();
-	if (heap == null) {
-		// It will keep what it frees, if somebody says when it ends.
-		heap = beginThread();
-		if (heap != null && callSystem(CALL_BEGIN_THREAD, heap) == null) {
-			endThread(heap);
-			heap = null;
-		}
-	}
+	Address<HeapUnit>? heap = takeHeap();
 	Address<HeapUnit>? header = heap == null || count > MOST_IN_ROW ? null : takeKept(heap, count);
 	return header == null ? takeSpans(count, 1) : header;
 }
@@ -828,6 +820,21 @@ const i64 ROOM_CELL = 2;
 	}
 	if (heap != null) {
 		setOwnHeap(heap);
+	}
+	return heap;
+}
+
+/// The heap of the calling thread, which it gets here if it has none. It returns null if there is no memory, or if the
+/// target can't say when the thread ends.
+@noThrow Address<HeapUnit>? takeHeap() {
+	Address<HeapUnit>? heap = ownHeap();
+	if (heap != null) {
+		return heap;
+	}
+	heap = beginThread();
+	if (heap != null && callSystem(CALL_BEGIN_THREAD, heap) == null) {
+		endThread(heap);
+		return null;
 	}
 	return heap;
 }
