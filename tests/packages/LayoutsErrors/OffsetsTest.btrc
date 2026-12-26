@@ -1,0 +1,15 @@
+//! Moved from test_layouts.Offsets.
+
+struct Cell { public u8 kind; }
+
+class Track { public i32 plays = 0; }
+
+void name() { i64 made = @offsetOf<Cell>(tag); } // 42: error E0101: 'Cell' has no member 'tag'
+
+void object() { i64 made = @offsetOf<Track>(plays); } // 38: error E0103: expected a struct, found Track
+
+void number() { i64 made = @offsetOf<i32>(plays); } // 38: error E0103: expected a struct, found i32
+
+void any<T>(T value) { i64 made = @offsetOf<T>(plays); } // 45: error E0103: expected a struct, found T
+
+void offsetOfAField() {}

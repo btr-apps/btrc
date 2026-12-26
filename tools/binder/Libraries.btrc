@@ -1,0 +1,151 @@
+//! Libraries: functions of a library that the program opens when it runs, and classes whose methods are functions that the library
+//! finds for one object.
+
+import Binder.{Bound, Results, Templates};
+import ToolRequests.Requests;
+
+class Library {
+	private const Templates texts;
+	private const Map<string, ForeignFunction> functions;
+
+	Library(Templates texts, Map<string, ForeignFunction> functions) {
+		self.texts = texts;
+		self.functions = functions;
+	}
+
+	private string fill(string name, Map<string, string> given) {
+		return self.texts.fill("library", name, given);
+	}
+
+	/// What the library calls a function. A macro of its header can give it another name.
+	string symbol(string name) {
+		ForeignFunction? known = self.functions[name];
+		return known == null || known.symbol.isEmpty ? name : known.symbol;
+	}
+
+	private string symbolOf(BoundFunction function) {
+		return self.symbol(function.key.isEmpty ? function.name : function.key);
+	}
+
+	/// What a wrapper does first. Without the function it throws, or gives zero in realtime code. It opens the library if nothing did,
+	/// but never where nobody can wait, nor with an object of the library, which is open then.
+	string check(BoundFunction function, Vector<BoundParameter> results, Set<string> structs) {
+		bool canOpen = !function.isRealtime && function.thread != "ui";
+		for each in function.parameters {
+			canOpen = canOpen && each.role != "handle" && each.role != "objc_self";
+		}
+		string kind = !function.table.isEmpty ? "absentAt" : canOpen ? "absentUnopened" : "absent";
+		string absent = self.fill(kind, {"name": function.safeName, "symbol": self.symbolOf(function)});
+		if (function.isRealtime) {
+			return self.fill("checkRealtime", {"absent": absent, "ret_zero": returnedZero(self.texts, function, results, structs)});
+		}
+		string why = !function.newer.isEmpty ? self.fill("tooOld", {"system": function.newer}) : self.texts.part("library", function.table.isEmpty ? "noLibrary" : "noFunction");
+		return self.fill("check", {"absent": absent, "op": function.name, "why": why});
+	}
+
+	/// An enum with functions, and what says for each of them whether it's there.
+	private Map<string, string> cases(string name, Map<string, string> tests) {
+		Vector<string> made = [];
+		for function, test in tests {
+			made.push(self.fill("answer", {"name": name, "function": function, "test": test}));
+		}
+		return {"name": name, "names": string.join(tests.keys(), ", "), "cases": string.join(made, "\n")};
+	}
+
+	/// The C functions that the declarations in `blocks` call by name.
+	private Set<string> called(Vector<string> blocks) {
+		string template = self.texts.part("module", "cBridge");
+		string before = template.slice(0, template.indexOf("{symbol}"));
+		Set<string> made = Set<string>();
+		for block in blocks {
+			i64 at = block.indexOf(before);
+			while (at >= 0) {
+				i64 start = at + before.length;
+				i64 end = start;
+				while (end < block.length && isLetter(block.byteAt(end))) {
+					end += 1;
+				}
+				if (end > start) {
+					made.add(self.symbol(block.slice(start, end)));
+				}
+				at = block.indexOf(before, end);
+			}
+		}
+		return made;
+	}
+
+	private string quoted(Vector<string> names) {
+		return string.join(names.map((string name) => self.fill("text", {"text": name})), ", ");
+	}
+
+	/// The declaration of the library, which comes before `blocks`, and the class that a program asks, which comes after them. A library
+	/// without a function that gives back what another one made isn't the one that this module is for.
+	(string, string) around(string module, Vector<string> files, Vector<BoundFunction> functions, Vector<string> blocks) {
+		Map<string, string> tests = Map<string, string>();
+		Vector<string> own = [];
+		for each in functions {
+			if (each.isNamed) {
+				string symbol = self.symbolOf(each);
+				if (!own.contains(symbol)) {
+					own.push(symbol);
+				}
+				tests[each.safeName] = self.fill("found", {"symbol": symbol});
+			}
+		}
+		if (own.isEmpty) {
+			throw Refusal(["it has no function that a library could have"]);
+		}
+		Vector<string> others = self.called(blocks).toVector().filter((string name) => !own.contains(name));
+		others.sort();
+		string needs = self.quoted(others);
+		string declaration = self.fill("declaration", {
+			"files": self.quoted(files), "functions": self.quoted(own), "needs": needs.isEmpty ? "" : f"; {needs}",
+		});
+		return (declaration, self.texts.whole("library", self.cases(module.sliceFrom(module.lastIndexOf(".") + 1), tests)));
+	}
+
+	/// The class of one table, with the wrappers in `made` as its methods. The library has to be open if `hasFiles`.
+	string table(BoundTable table, HandleClass? owner, bool hasFiles, Vector<string> made) {
+		if (owner == null) {
+			throw Refusal([f"table '{table.name}': no function of the module takes or gives a '{table.owner}'"]);
+		}
+		ForeignFunction? look = self.functions[table.lookup];
+		if (look == null || look.declared.length != 2) {
+			throw Refusal([f"table '{table.name}': '{table.lookup}' has to be a function that takes an object and the name of a function"]);
+		}
+		Map<string, string> tests = Map<string, string>();
+		Vector<string> fields = [];
+		Vector<string> finds = [];
+		for each in table.functions {
+			Map<string, string> one = {"name": each.safeName, "table": table.name, "symbol": self.symbolOf(each)};
+			tests[each.safeName] = self.fill("foundAt", one);
+			fields.push(self.fill("place", one));
+			finds.push(self.fill("find", one));
+		}
+		string check = "";
+		if (hasFiles) {
+			string absent = self.fill("absent", {"symbol": self.symbol(table.lookup)});
+			check = inside(self.fill("check", {"absent": absent, "op": table.lookup, "why": self.texts.part("library", "noLibrary")})) + "\n";
+		}
+		Map<string, string> given = self.cases(table.name, tests);
+		given["owner"] = owner.name;
+		given["raw_type"] = owner.rawType;
+		given["lookup"] = table.lookup;
+		given["owner_type"] = look.declared[0];
+		given["name_type"] = look.declared[1];
+		given["fields"] = string.join(fields, "\n");
+		given["finds"] = string.join(finds, "\n");
+		given["check"] = check;
+		given["methods"] = string.join(made.map(inside), "\n\n");
+		return self.fill("table", given);
+	}
+}
+
+bool isLetter(u8 letter) {
+	return letter >= 'a' && letter <= 'z' || letter >= 'A' && letter <= 'Z' || letter >= '0' && letter <= '9' || letter == '_';
+}
+
+/// Each line that has something, a step further in.
+string inside(string text) {
+	return string.join(text.split("\n").map((string line) => line.isEmpty ? line : "\t" + line), "\n");
+}
