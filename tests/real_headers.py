@@ -43,6 +43,20 @@ def not_tested(what: str) -> None:
     NOT_TESTED[what] = None
 
 
+def missing(test: str, tool: str) -> Exception:
+    """What a test raises that lacks a tool: a failure on a machine that is meant to have them all, which BTRC_EXPECT_GPUS says, and
+    otherwise a skip that the last lines of the output name."""
+    if os.environ.get("BTRC_EXPECT_GPUS"):
+        return AssertionError(f"{test} needs {tool}, which this machine should have")
+    not_tested(f"{test}: there is no {tool} here")
+    return unittest.SkipTest(f"needs {tool}")
+
+
+def c_compiler(name: str) -> str | None:
+    """`gcc`, or LLVM's `clang`, which the dev shell for Linux has in BTRC_CLANG because its `cc` is gcc."""
+    return (os.environ.get("BTRC_CLANG") if name == "clang" else None) or shutil.which(name)
+
+
 @functools.cache
 def zig() -> tuple[Path, Path] | None:
     """The `zig` program and the folder of its headers."""

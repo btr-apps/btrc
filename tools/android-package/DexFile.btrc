@@ -79,7 +79,9 @@ class DexClass {
 		for each in of.methods {
 			Vector<string> types = each.parameters;
 			string native = isObject(each.result) ? "V" : each.result;
-			made.direct.push(DexMethod(names.method(of.name, each.name, native, nativeParameters(of, types)), IS_PRIVATE | IS_NATIVE, null));
+			if (each.superCall != SuperCall.Only) {
+				made.direct.push(DexMethod(names.method(of.name, each.name, native, nativeParameters(of, types)), IS_PRIVATE | IS_NATIVE, null));
+			}
 			made.virtual.push(DexMethod(names.method(of.name, each.name, each.result, types), IS_PUBLIC, DexCode.method(names, of, each)));
 		}
 		return made;

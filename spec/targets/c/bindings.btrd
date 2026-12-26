@@ -131,6 +131,7 @@ irreducible externUnionParam;
 
 @emit("{type} {name}", name = "{name}", arg = "{value}", abi = "void *", objcArg = "{value}", objcAbi = "void *",
 	pre = "", post = "")
+@include("stddef.h")
 irreducible externConstantParam;
 
 @emit("{T} *{name}", name = "{name}", arg = "&btrc__out__{name}", abi = "{cType} *",
@@ -263,7 +264,7 @@ irreducible externObjcMsg;
 @include("objc/message.h", "objc/runtime.h", "stdint.h")
 irreducible externObjcMsg;
 
-@emit("", types = "extern id objc_retain(id);\nextern void objc_release(id);")
+@emit("", types = "extern id objc_retain(id);\nextern void objc_release(id);\nextern id objc_autorelease(id);")
 @include("objc/runtime.h")
 irreducible externObjcRuntime;
 
@@ -430,6 +431,39 @@ irreducible externJniBytesLen;
 	helpers = "static inline void btrc__jni_copy_bytes__(uint8_t *dst__, const uint8_t *jarr__, int64_t count__) {{\n#if defined(__ANDROID__)\n\tJNIEnv *env__ = {helper.jniEnv}();\n\tif (env__ == NULL || dst__ == NULL || jarr__ == NULL || count__ <= 0 || count__ > INT32_MAX || (*env__)->ExceptionCheck(env__)) {{\n\t\treturn;\n\t}}\n\t(*env__)->GetByteArrayRegion(env__, (jbyteArray)(uintptr_t)jarr__, 0, (jsize)count__, (jbyte *)dst__);\n\tif ((*env__)->ExceptionCheck(env__)) {{\n\t\t(*env__)->ExceptionClear(env__);\n\t}}\n#else\n\t(void)dst__; (void)jarr__; (void)count__;\n#endif\n}}")
 @include("stddef.h", "stdint.h")
 irreducible externJniCopyBytes;
+
+@emit("btrc__jni_array_new__(\"{owner}\", ({count}))",
+	helpers = "static inline uint8_t *btrc__jni_array_new__(const char *owner__, int64_t count__) {{\n#if defined(__ANDROID__)\n\tJNIEnv *env__ = {helper.jniEnv}();\n\tif (env__ == NULL || count__ < 0 || count__ > INT32_MAX || (*env__)->ExceptionCheck(env__)) {{\n\t\treturn NULL;\n\t}}\n\tjclass type__ = (*env__)->FindClass(env__, owner__);\n\tjobject made__ = type__ == NULL ? NULL : (*env__)->NewObjectArray(env__, (jsize)count__, type__, NULL);\n\tjobject kept__ = made__ == NULL ? NULL : (*env__)->NewGlobalRef(env__, made__);\n\t(*env__)->DeleteLocalRef(env__, made__);\n\t(*env__)->DeleteLocalRef(env__, type__);\n\treturn (uint8_t *)(uintptr_t)kept__;\n#else\n\t(void)owner__; (void)count__;\n\treturn NULL;\n#endif\n}}")
+@include("stddef.h", "stdint.h")
+irreducible externJniArrayNew;
+
+@emit("btrc__jni_array_get__(({jarr}), ({index}))",
+	helpers = "static inline uint8_t *btrc__jni_array_get__(const uint8_t *jarr__, int64_t index__) {{\n#if defined(__ANDROID__)\n\tJNIEnv *env__ = {helper.jniEnv}();\n\tif (env__ == NULL || jarr__ == NULL || (*env__)->ExceptionCheck(env__)) {{\n\t\treturn NULL;\n\t}}\n\tjsize at__ = index__ < 0 || index__ > INT32_MAX ? -1 : (jsize)index__;\n\tjobject found__ = (*env__)->GetObjectArrayElement(env__, (jobjectArray)(uintptr_t)jarr__, at__);\n\tif (found__ == NULL) {{\n\t\treturn NULL;\n\t}}\n\tjobject kept__ = (*env__)->NewGlobalRef(env__, found__);\n\t(*env__)->DeleteLocalRef(env__, found__);\n\treturn (uint8_t *)(uintptr_t)kept__;\n#else\n\t(void)jarr__; (void)index__;\n\treturn NULL;\n#endif\n}}")
+@include("stddef.h", "stdint.h")
+irreducible externJniArrayGet;
+
+@emit("btrc__jni_array_set__(({jarr}), ({index}), ({jref}));",
+	helpers = "static inline void btrc__jni_array_set__(const uint8_t *jarr__, int64_t index__, const uint8_t *jref__) {{\n#if defined(__ANDROID__)\n\tJNIEnv *env__ = {helper.jniEnv}();\n\tif (env__ != NULL && jarr__ != NULL && !(*env__)->ExceptionCheck(env__)) {{\n\t\tjsize at__ = index__ < 0 || index__ > INT32_MAX ? -1 : (jsize)index__;\n\t\t(*env__)->SetObjectArrayElement(env__, (jobjectArray)(uintptr_t)jarr__, at__, (jobject)(uintptr_t)jref__);\n\t}}\n#else\n\t(void)jarr__; (void)index__; (void)jref__;\n#endif\n}}")
+@include("stddef.h", "stdint.h")
+irreducible externJniArraySet;
+
+// All that JNI does with an array of numbers, by the letter that a descriptor has for them. Without memory to copy it makes one.
+@emit("btrc__jni_numbers__",
+	helpers = "static inline uint8_t *btrc__jni_numbers__(char kind__, const uint8_t *jarr__, int64_t index__, void *to__, const void *from__, int64_t count__) {{\n#if defined(__ANDROID__)\n\tJNIEnv *env__ = {helper.jniEnv}();\n\tbool makes__ = to__ == NULL && from__ == NULL && jarr__ == NULL;\n\tif (env__ == NULL || (jarr__ == NULL && !makes__) || count__ < 0 || count__ > INT32_MAX || (*env__)->ExceptionCheck(env__)) {{\n\t\treturn NULL;\n\t}}\n\tjarray array__ = (jarray)(uintptr_t)jarr__;\n\tjsize n__ = (jsize)count__, at__ = index__ < 0 || index__ > INT32_MAX ? -1 : (jsize)index__;\n\tswitch (kind__) {{\n\tcase 'Z':\n\t\tif (array__ == NULL) {{\n\t\t\tarray__ = (*env__)->NewBooleanArray(env__, n__);\n\t\t}} else if (to__ != NULL) {{\n\t\t\t(*env__)->GetBooleanArrayRegion(env__, (jbooleanArray)array__, at__, n__, (jboolean *)to__);\n\t\t}} else if (from__ != NULL) {{\n\t\t\t(*env__)->SetBooleanArrayRegion(env__, (jbooleanArray)array__, at__, n__, (const jboolean *)from__);\n\t\t}}\n\t\tbreak;\n\tcase 'B':\n\t\tif (array__ == NULL) {{\n\t\t\tarray__ = (*env__)->NewByteArray(env__, n__);\n\t\t}} else if (to__ != NULL) {{\n\t\t\t(*env__)->GetByteArrayRegion(env__, (jbyteArray)array__, at__, n__, (jbyte *)to__);\n\t\t}} else if (from__ != NULL) {{\n\t\t\t(*env__)->SetByteArrayRegion(env__, (jbyteArray)array__, at__, n__, (const jbyte *)from__);\n\t\t}}\n\t\tbreak;\n\tcase 'C':\n\t\tif (array__ == NULL) {{\n\t\t\tarray__ = (*env__)->NewCharArray(env__, n__);\n\t\t}} else if (to__ != NULL) {{\n\t\t\t(*env__)->GetCharArrayRegion(env__, (jcharArray)array__, at__, n__, (jchar *)to__);\n\t\t}} else if (from__ != NULL) {{\n\t\t\t(*env__)->SetCharArrayRegion(env__, (jcharArray)array__, at__, n__, (const jchar *)from__);\n\t\t}}\n\t\tbreak;\n\tcase 'S':\n\t\tif (array__ == NULL) {{\n\t\t\tarray__ = (*env__)->NewShortArray(env__, n__);\n\t\t}} else if (to__ != NULL) {{\n\t\t\t(*env__)->GetShortArrayRegion(env__, (jshortArray)array__, at__, n__, (jshort *)to__);\n\t\t}} else if (from__ != NULL) {{\n\t\t\t(*env__)->SetShortArrayRegion(env__, (jshortArray)array__, at__, n__, (const jshort *)from__);\n\t\t}}\n\t\tbreak;\n\tcase 'I':\n\t\tif (array__ == NULL) {{\n\t\t\tarray__ = (*env__)->NewIntArray(env__, n__);\n\t\t}} else if (to__ != NULL) {{\n\t\t\t(*env__)->GetIntArrayRegion(env__, (jintArray)array__, at__, n__, (jint *)to__);\n\t\t}} else if (from__ != NULL) {{\n\t\t\t(*env__)->SetIntArrayRegion(env__, (jintArray)array__, at__, n__, (const jint *)from__);\n\t\t}}\n\t\tbreak;\n\tcase 'J':\n\t\tif (array__ == NULL) {{\n\t\t\tarray__ = (*env__)->NewLongArray(env__, n__);\n\t\t}} else if (to__ != NULL) {{\n\t\t\t(*env__)->GetLongArrayRegion(env__, (jlongArray)array__, at__, n__, (jlong *)to__);\n\t\t}} else if (from__ != NULL) {{\n\t\t\t(*env__)->SetLongArrayRegion(env__, (jlongArray)array__, at__, n__, (const jlong *)from__);\n\t\t}}\n\t\tbreak;\n\tcase 'F':\n\t\tif (array__ == NULL) {{\n\t\t\tarray__ = (*env__)->NewFloatArray(env__, n__);\n\t\t}} else if (to__ != NULL) {{\n\t\t\t(*env__)->GetFloatArrayRegion(env__, (jfloatArray)array__, at__, n__, (jfloat *)to__);\n\t\t}} else if (from__ != NULL) {{\n\t\t\t(*env__)->SetFloatArrayRegion(env__, (jfloatArray)array__, at__, n__, (const jfloat *)from__);\n\t\t}}\n\t\tbreak;\n\tcase 'D':\n\t\tif (array__ == NULL) {{\n\t\t\tarray__ = (*env__)->NewDoubleArray(env__, n__);\n\t\t}} else if (to__ != NULL) {{\n\t\t\t(*env__)->GetDoubleArrayRegion(env__, (jdoubleArray)array__, at__, n__, (jdouble *)to__);\n\t\t}} else if (from__ != NULL) {{\n\t\t\t(*env__)->SetDoubleArrayRegion(env__, (jdoubleArray)array__, at__, n__, (const jdouble *)from__);\n\t\t}}\n\t\tbreak;\n\tdefault:\n\t\tbreak;\n\t}}\n\tif (!makes__ || array__ == NULL) {{\n\t\treturn NULL;\n\t}}\n\tjobject kept__ = (*env__)->NewGlobalRef(env__, array__);\n\t(*env__)->DeleteLocalRef(env__, array__);\n\treturn (uint8_t *)(uintptr_t)kept__;\n#else\n\t(void)kind__; (void)jarr__; (void)index__; (void)to__; (void)from__; (void)count__;\n\treturn NULL;\n#endif\n}}")
+@include("stdbool.h", "stddef.h", "stdint.h")
+helper jniNumbers;
+
+@emit("{helper.jniNumbers}(\"{kind}\"[0], NULL, 0, NULL, NULL, ({count}))")
+@include("stddef.h", "stdint.h")
+irreducible externJniNumbersNew;
+
+@emit("(void){helper.jniNumbers}(\"{kind}\"[0], ({jarr}), ({index}), ({dst}), NULL, ({count}));")
+@include("stddef.h", "stdint.h")
+irreducible externJniNumbersRead;
+
+@emit("(void){helper.jniNumbers}(\"{kind}\"[0], ({jarr}), ({index}), NULL, ({src}), ({count}));")
+@include("stddef.h", "stdint.h")
+irreducible externJniNumbersWrite;
 
 @emit("btrc__jni_rel_ref__(({jref}));",
 	helpers = "static inline void btrc__jni_rel_ref__(uint8_t *jref__) {{\n#if defined(__ANDROID__)\n\tJNIEnv *env__ = {helper.jniEnv}();\n\tif (env__ != NULL && jref__ != NULL) {{\n\t\t(*env__)->DeleteGlobalRef(env__, (jobject)(uintptr_t)jref__);\n\t}}\n#else\n\t(void)jref__;\n#endif\n}}")

@@ -43,13 +43,26 @@ prelude = false
 native = false
 
 # How a person and the system name the app that the package is: under its icon, by an identifier like com.example.counter, and its
-# version with the number that grows with each one. Android's app also asks for `permissions`, by the names that Android has for them.
+# version with the number that grows with each one. What Android can be asked for and `asks` has no word for is in
+# `android.permissions`, by Android's names.
 [app]
 name = "{text}"
 identifier = '(?a:[A-Za-z][\w-]*(?:\.[A-Za-z][\w-]*)+)'
 version = "{text}"
 build = 0
 android.permissions = ['(?a:[A-Za-z]\w*(?:\.[A-Za-z]\w*)*)']
+
+# What the app asks a person for, each with the reason that the system shows. tools/app-facts has Apple's names for these, and
+# Library.Interop.Android those of Android. With `bluetooth` and without `location`, an app promises Android that it doesn't find out by
+# Bluetooth where a person is, and then gets no beacons.
+[app.asks]
+microphone = "{text}"
+camera = "{text}"
+photos = "{text}"
+location = "{text}"
+notifications = "{text}"
+bluetooth = "{text}"
+local-network = "{text}"
 
 # The other packages that this one uses: with `path` one in a folder of this computer, and with `git` and `version` one
 # from a repository. A program has one version of each, so everybody has to want the same.
@@ -98,9 +111,11 @@ include-dirs = ["{path}"]
 "*" = "{text}"
 
 # A module that btrc writes from the declarations of a library. Without `conventions` it reads them by the rules of the
-# system's own headers.
+# system's own headers. `thread` is for each of its functions, callbacks and delegates that says nothing else: a function
+# that waits, or that realtime code calls, is never one of the UI's thread alone.
 [[native.bindings]]
 "module!" = "{module}"
+thread = "ui|caller|worker"
 os = ["{targets}"]
 conventions = "{text}"
 conventions-file = "{conventions-input}"
@@ -151,7 +166,7 @@ memory = "readOnly|readWrite"
 of = "{name}"
 status = "none|errno|nonZero|negative|winBool|nullErrno|jniException|wsa|nullWin|invalidWin|invalidErrno|endErrno"
 result = "retained|borrowed|owned|text|copy|str_array|view:{name}|handle:{name}|nullable_handle:{name}"
-thread = "|ui|worker"
+thread = "|ui|caller|worker"
 blocking = "|{blockingKinds}"
 length = "{text}"
 realtime = false
@@ -213,6 +228,8 @@ thread = "ui|caller|worker"
 handle-pattern = "{text}"
 handle-c-type = "{text}"
 
+# A method gives an object as `result = "handle:{name}"`, or as `nullable_handle:{name}` where it can give none. So does a
+# callback with mode = "objcBlock". The caller gets it as Objective-C has it: a method such as `copy` gives it an owner.
 [[native.bindings.delegates.methods]]
 name = "{name}"
 "selector!" = "{text}"

@@ -1,0 +1,52 @@
+//! AppFacts: how an app is called, and what it asks a person for.
+
+import Library.Core.Data.TOML;
+import Library.System.{File, Path};
+
+/// The table `[app]` of a package's btrc.toml. Without one, the name of the package has to do.
+public class AppFacts {
+	/// What stands under the icon.
+	public const string name;
+	/// `com.example.counter`, by which the system knows the app.
+	public const string identifier;
+	/// What a person sees as the version, and the number that grows with each one.
+	public const string version;
+	public const i64 build;
+	/// What the app asks a person for, by the words of `Asks`, and the reason for each.
+	public const Map<string, string> asks;
+	/// What it asks Android for besides, by Android's own names.
+	public const Vector<string> androidPermissions;
+
+	/// Reads what the package in the folder `package` says.
+	public AppFacts(string package) {
+		Map<string, TOMLValue> all = TOML.parse(File.readText(Path.join(package, "btrc.toml")));
+		Map<string, TOMLValue> app = tableIn(all, "app");
+		string named = textIn(tableIn(all, "package"), "name") || "App";
+		self.name = textIn(app, "name") || named;
+		self.identifier = textIn(app, "identifier") || f"btrc.{named.toLowerASCII()}";
+		self.version = textIn(app, "version") || "1.0";
+		TOMLValue? build = app["build"];
+		self.build = build != null ? TOML.asInt(build) || 1 : 1;
+		Map<string, string> asks = {};
+		for word, reason in tableIn(app, "asks") {
+			asks[word] = TOML.asString(reason) || "";
+		}
+		self.asks = asks;
+		Vector<string> permissions = [];
+		TOMLValue? asked = tableIn(app, "android")["permissions"];
+		for each in asked != null ? TOML.asArray(asked) || [] : [] {
+			permissions.push(TOML.asString(each) || "");
+		}
+		self.androidPermissions = permissions;
+	}
+}
+
+Map<string, TOMLValue> tableIn(Map<string, TOMLValue> all, string name) {
+	TOMLValue? found = all[name];
+	return found != null ? TOML.asTable(found) || {} : {};
+}
+
+string? textIn(Map<string, TOMLValue> all, string name) {
+	TOMLValue? found = all[name];
+	return found != null ? TOML.asString(found) : null;
+}

@@ -190,7 +190,7 @@ class Declarations:
         self.declarations.append({"label": label, "n": self.counts[label] - 1, "tree": tree, "declares": interface,
                                   "mentions": {kind: sorted(found) for kind, found in names.items()},
                                   "access": interface["access"], "entry": interface["entry"], "first": first,
-                                  "owner": owner, "tokens": table, **({"contracts": contracts} if contracts else {})})
+                                  "owner": owner, "tokens": table, "contracts": contracts})
         return self.declarations[-1]
 
     def report(self, token: int, code: str, message: str) -> None:

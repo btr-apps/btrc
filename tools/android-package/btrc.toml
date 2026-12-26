@@ -1,4 +1,7 @@
 # Makes an app for Android from a program that btrc has built: classes.dex, the manifest, the aligned archive and its signature.
 [package]
 name = "AndroidPackage"
-stdlib = ["Library.Core", "Library.Commands", "Library.Crypto", "Library.System"]
+stdlib = ["Library.Core", "Library.Commands", "Library.Crypto", "Library.Interop.Android", "Library.System"]
+
+[dependencies]
+AppFacts = { path = "../app-facts" }

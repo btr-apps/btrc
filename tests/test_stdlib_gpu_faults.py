@@ -17,6 +17,7 @@ from pathlib import Path
 from unittest import mock
 
 import test_stdlib_gpu_xplat as gpu_apps
+from gpu_expected import goes_without, no_gpu
 from test_stdlib_gpu_xplat import LANGUAGE, STDLIB_GPU, build, find_vulkan_include, find_vulkan_loader, make_gpu_app
 from manifests import tables
 
@@ -91,13 +92,22 @@ def find_lavapipe() -> str | None:
     return next(filter(os.path.isfile, drivers), None)
 
 
+def vulkan_drivers() -> list[str | None]:
+    """The drivers that a Vulkan test runs with: None is this computer's own, and lavapipe comes after it."""
+    lavapipe = find_lavapipe()
+    if lavapipe is None:
+        goes_without("lavapipe", "found no manifest of the driver")
+        return [None]
+    return [None, lavapipe]
+
+
 def vulkan_headers(tmp: Path) -> Path:
     """The headless extension is absent from the shipped declarations. Read the SDK for this test binding.
     When the NDK supplies Vulkan, leave the other system headers to the host compiler.
     """
     source = find_vulkan_include()
     if source is None:
-        raise unittest.SkipTest("headless surfaces need the Vulkan headers")
+        no_gpu("lavapipe", "headless surfaces need the Vulkan headers")
     headers = tmp / "vulkan-headers"
     headers.mkdir()
     for folder in ("vulkan", "vk_video"):
@@ -135,7 +145,7 @@ class GpuFaultTests(unittest.TestCase):
     def setUp(self) -> None:
         self.loader, self.driver = find_vulkan_loader(), find_lavapipe()
         if self.loader is None or self.driver is None:
-            self.skipTest("found no Vulkan loader or no lavapipe")
+            no_gpu("lavapipe", "found no Vulkan loader or no lavapipe")
 
     def run_vulkan(self, name: str, source: str) -> list[str]:
         with tempfile.TemporaryDirectory() as td:

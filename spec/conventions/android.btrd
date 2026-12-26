@@ -47,6 +47,8 @@ typeMap j_double;
 // JVM String and byte[] marshaling rules (`jstring` UTF-8 + `jbyteArray` region copies).
 @map(kind = "text", foreign = "Ljava/lang/String;", direction = "inp")
 rule j_string_in;
+@map(kind = "text", foreign = "Ljava/lang/CharSequence;", direction = "inp")
+rule j_chars_in;
 @map(kind = "text", foreign = "Ljava/lang/String;", direction = "out")
 rule j_string_out;
 @map(kind = "jni_bytes", foreign = "[B", direction = "inp")
@@ -57,6 +59,29 @@ rule j_bytes_out;
 // JVM reference handle pattern (`L...;`): each returned jobject is promoted to an owned GlobalRef.
 @map(pattern = "^L([A-Za-z0-9_/$]+);$", ownership = "unique", release = "jniRelease", rawType = "Address<u8>")
 handle jni_object;
+
+// An array of Java is a class too: `StringArray` for `String[]`, `AudioDeviceInfoArray`, and `I32Array` for `int[]`. It stays the
+// array in Java, so what Java writes into it is there to read. `holds` says what its elements are in btrc.
+@map(pattern = "^\\[Ljava/lang/String;$", ownership = "unique", release = "jniRelease", rawType = "Address<u8>", holds = "texts", elem = "string")
+handle jni_texts;
+@map(pattern = "^\\[L([A-Za-z0-9_/$]+);$", ownership = "unique", release = "jniRelease", rawType = "Address<u8>", holds = "objects")
+handle jni_objects;
+@map(pattern = "^\\[Z$", name = "BoolArray", ownership = "unique", release = "jniRelease", rawType = "Address<u8>", holds = "numbers", elem = "bool")
+handle jni_bool_array;
+@map(pattern = "^\\[B$", name = "ByteArray", ownership = "unique", release = "jniRelease", rawType = "Address<u8>", holds = "numbers", elem = "u8")
+handle jni_u8_array;
+@map(pattern = "^\\[C$", name = "U16Array", ownership = "unique", release = "jniRelease", rawType = "Address<u8>", holds = "numbers", elem = "u16")
+handle jni_u16_array;
+@map(pattern = "^\\[S$", name = "I16Array", ownership = "unique", release = "jniRelease", rawType = "Address<u8>", holds = "numbers", elem = "i16")
+handle jni_i16_array;
+@map(pattern = "^\\[I$", name = "I32Array", ownership = "unique", release = "jniRelease", rawType = "Address<u8>", holds = "numbers", elem = "i32")
+handle jni_i32_array;
+@map(pattern = "^\\[J$", name = "I64Array", ownership = "unique", release = "jniRelease", rawType = "Address<u8>", holds = "numbers", elem = "i64")
+handle jni_i64_array;
+@map(pattern = "^\\[F$", name = "F32Array", ownership = "unique", release = "jniRelease", rawType = "Address<u8>", holds = "numbers", elem = "f32")
+handle jni_f32_array;
+@map(pattern = "^\\[D$", name = "F64Array", ownership = "unique", release = "jniRelease", rawType = "Address<u8>", holds = "numbers", elem = "f64")
+handle jni_f64_array;
 
 // Java exception status propagation -> PlatformError.
 @map(kind = "status", types = "*", check = "jniException")

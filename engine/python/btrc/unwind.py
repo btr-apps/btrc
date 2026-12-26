@@ -405,14 +405,25 @@ class Control(TypeWriter):
                           and each.feature.kind in self.target.language.effect_kinds
                           and "enter" in self.target.emit(each, self.types).named and each.feature not in self.fn_hooks]
 
-    def hooks(self, effects: Iterable[Feature]) -> tuple[list[str], list[str]]:
-        """The lines that code has first and last for effects that it promises, such as raising the realtime depth."""
+    def hooks(self, effects: Iterable[Feature], form: str = "enter") -> tuple[list[str], list[str]]:
+        """The lines that code has first and last for effects that it promises, such as raising the realtime depth.
+        In a body that is a function of its own, `around` had both already, and only the form `apart` is left."""
         first, last = {}, {}  # each line once, even if two effects have it
         for emit in filter(None, (self.target.emits.get(each.name, [None])[-1] for each in effects)):
-            if "enter" in emit.named:
+            if form in emit.named:
                 self.includes.update(emit.includes)
-                first[self.fill(emit.named["enter"])] = last[self.fill(emit.named["leave"])] = None
+                first[self.fill(emit.named[form])] = None
+                if form == "enter":
+                    last[self.fill(emit.named["leave"])] = None
         return [*first], [*last]
+
+    def around(self, slot: Slot) -> str:
+        """The lines before or after a call of a function's body."""
+        if slot.name == "before":
+            (lines, self.fn_leave), self.fn_first = self.hooks(self.fn_hooks), "apart"
+        else:
+            lines, self.fn_leave = self.fn_leave[::-1], []
+        return slot.separator.join(lines)
 
     def visit_slot(self, core: Core) -> str:
         """Fills `{visit}` on a type declaration from `visitSlot`, or `noVisitSlot` if its objects hold no reference."""

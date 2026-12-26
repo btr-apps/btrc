@@ -1,0 +1,323 @@
+//! ObjectiveC: the classes and protocols of Objective-C, with their methods, their properties, and what they inherit.
+
+import HeaderReader.{Convention, Grammar, Names, Rows};
+import Library.Core.Bytes.ASCII;
+
+/// The type between two parentheses.
+class GivenType {
+	const Base base;
+	const Named named;
+
+	GivenType(Base base, Named named) {
+		self.base = base;
+		self.named = named;
+	}
+}
+
+class ClassReader {
+	private const Grammar grammar;
+	private const Convention convention;
+	private const Names names;
+	private const Set<string> protocols = Set<string>();
+	/// What each word says before a type.
+	private const Map<i64, Said> words = Map<i64, Said>();
+	private const TokenSet starts;
+	private const TokenSet protocolWords;
+	private const TokenSet ends;
+	private const TokenSet properties;
+	private const TokenSet ownTypes;
+	private const TokenSet dots;
+	private const TokenSet classProperties;
+	private const TokenSet readOnly;
+	private const TokenSet getters;
+	private const TokenSet setters;
+	private const string objectWord;
+	private const string voidWord;
+
+	ClassReader(Grammar grammar) {
+		Convention convention = grammar.convention;
+		self.grammar = grammar;
+		self.convention = convention;
+		self.names = convention.names;
+		self.starts = convention.tokens(["objc_interface", "objc_protocol", "objc_class_fwd"]);
+		self.protocolWords = convention.tokens(["objc_protocol"]);
+		self.ends = convention.tokens(["objc_end"]);
+		self.properties = convention.tokens(["objc_property"]);
+		self.ownTypes = convention.tokens(["objc_instancetype"]);
+		self.dots = convention.tokens(["varargs"]);
+		self.classProperties = convention.tokens(["objc_class_prop"]);
+		self.readOnly = convention.tokens(["objc_readonly"]);
+		self.getters = convention.tokens(["objc_getter"]);
+		self.setters = convention.tokens(["objc_setter"]);
+		self.objectWord = convention.first("objc_id");
+		self.voidWord = convention.first("void_tok");
+		for role in ["objc_direction", "objc_nullable", "objc_nonnull"] {
+			for word in convention.words(role) {
+				Said said = Said();
+				said.nullable = role == "objc_direction" ? null : role == "objc_nullable";
+				self.words[self.names.of(word)] = said;
+			}
+		}
+	}
+
+	/// Reads what is here: an interface or a protocol up to its end, or the names of some. Returns false for anything else.
+	bool read() {
+		Grammar grammar = self.grammar;
+		if (!self.starts.has(grammar.token)) {
+			return false;
+		}
+		bool isProtocol = self.protocolWords.has(grammar.token);
+		Vector<string> owners = [];
+		Vector<i64> inside = [];
+		grammar.at += 1;
+		while (self.names.isName(grammar.token)) {
+			owners.push(self.names[grammar.token]);
+			grammar.at += 1;
+			inside = grammar.angle();
+			if (grammar.token == COMMA) {
+				grammar.at += 1;
+			}
+		}
+		for owner in owners {
+			grammar.classes.add(owner);
+		}
+		if (owners.isEmpty || grammar.token == SEMICOLON) {
+			grammar.skip();
+			return true;
+		}
+		string owner = owners[0];
+		i64 end = grammar.at;
+		while (end < grammar.end && !self.ends.has(grammar.tokens[end])) {
+			end += 1;
+		}
+		if (!isProtocol) {
+			self.replaceTypes(inside, end);
+		}
+		self.readParents(owner, isProtocol, inside);
+		while (grammar.at < end) {
+			i64 start = grammar.at;
+			i64 token = grammar.token;
+			try {
+				if (token == MINUS || token == PLUS) {
+					self.readMethod(owner, token == PLUS);
+				} else if (self.properties.has(token)) {
+					self.readProperty(owner);
+				} else if (token == OPEN_BRACE) {
+					grammar.at = grammar.close();
+				} else if (grammar.takeRegion()) {
+					continue;
+				} else if (self.names.isName(token)) {
+					grammar.readInside();
+				} else {
+					grammar.at += 1;
+				}
+			} catch (Unreadable error) {
+				grammar.begin(start);
+				grammar.skip();
+			}
+		}
+		grammar.at = Math.min(end + 1, grammar.end);
+		return true;
+	}
+
+	/// Every object is an `id` for a parameter of a class, as in `NSArray<ObjectType>`.
+	private void replaceTypes(Vector<i64> inside, i64 end) {
+		Vector<i64> stands = [];
+		for (i64 i = 0; i < inside.length; i += 1) {
+			i64 after = i + 1 < inside.length ? inside[i + 1] : COMMA;
+			if (self.names.isName(inside[i]) && (after == COMMA || after == COLON) && !self.grammar.classes.has(self.names[inside[i]])) {
+				stands.push(inside[i]);
+			}
+		}
+		if (stands.isEmpty) {
+			return;
+		}
+		i64 object = self.names.of(self.objectWord);
+		for (i64 at = self.grammar.at; at < end; at += 1) {
+			if (stands.contains(self.grammar.tokens[at])) {
+				self.grammar.tokens[at] = object;
+			}
+		}
+	}
+
+	private void readParents(string owner, bool isProtocol, Vector<i64> inside) {
+		Grammar grammar = self.grammar;
+		Vector<string> parents = grammar.found.parents[owner] || [];
+		if (grammar.token == COLON) {
+			parents.push(self.names[grammar.tokens[grammar.at + 1]]);
+			grammar.at += 2;
+		}
+		if (grammar.token == OPEN) {
+			grammar.at = grammar.close();
+		}
+		Vector<i64> words = inside.clone();
+		Vector<i64> more = grammar.angle();
+		while (!more.isEmpty) {
+			words.extend(more);
+			more = grammar.angle();
+		}
+		Vector<string> all = [];
+		for word in words {
+			string name = self.names[word];
+			if (self.protocols.has(name) && !parents.contains(name)) {
+				all.push(name);
+			}
+		}
+		all.extend(parents);
+		grammar.found.parents[owner] = all;
+		if (isProtocol) {
+			self.protocols.add(owner);
+		}
+	}
+
+	/// Takes a method. A property goes by its `name` too, where nothing else has that. If a class and its objects each have a
+	/// method by the same name, both are kept.
+	private void keep(CFunction made, string name = "") {
+		Map<string, CFunction> functions = self.grammar.found.functions;
+		string key = f"{made.owner}.{made.name}";
+		CFunction? known = functions[key];
+		if (known != null && known.name == made.name && known.isStatic != made.isStatic) {
+			functions[(known.isStatic ? "+" : "-") + key] = known;
+			functions[(made.isStatic ? "+" : "-") + key] = made;
+		}
+		self.grammar.knowFunction(key, made);
+		if (name != "" && !functions.has(f"{made.owner}.{name}")) {
+			functions[f"{made.owner}.{name}"] = made;
+		}
+	}
+
+	private CFunction method(string owner, string selector, TypeName result, Vector<Parameter> parameters, Said said, bool isStatic) {
+		CFunction made = CFunction(selector, result, parameters, false);
+		made.isMessage = true;
+		made.owner = owner;
+		made.header = self.grammar.place.header;
+		made.path = self.grammar.place.path;
+		made.availability = said.availability;
+		made.consumesSelf = said.isEnding;
+		made.isStatic = isStatic;
+		return made;
+	}
+
+	/// The word two places after one of a set, as in `getter = isHidden`.
+	private string given(Vector<i64> words, TokenSet tokens) {
+		for (i64 i = 0; i + 2 < words.length; i += 1) {
+			if (tokens.has(words[i])) {
+				return self.names[words[i + 2]];
+			}
+		}
+		return "";
+	}
+
+	/// A property has a method that gives its value, and one that sets it.
+	private void readProperty(string owner) {
+		Grammar grammar = self.grammar;
+		Vector<i64> given = [];
+		Said said = Said();
+		grammar.at += 1;
+		if (grammar.token == OPEN) {
+			i64 start = grammar.at;
+			grammar.at = grammar.close();
+			given = grammar.tokens.slice(start + 1, grammar.at - 1);
+		}
+		for word in given {
+			Said? own = self.words[word];
+			if (own != null) {
+				said.add(own);
+			}
+		}
+		Base base = grammar.base(said);
+		bool isStatic = self.classProperties.hasOne(given);
+		bool isReadOnly = self.readOnly.hasOne(given);
+		string getter = self.given(given, self.getters);
+		string setter = self.given(given, self.setters);
+		bool goesOn = grammar.hasName;
+		while (goesOn) {
+			Named each = grammar.nextName(said);
+			TypeName type = grammar.typeOf(base, each);
+			Said own = Said();
+			own.availability = each.said.availability;
+			self.keep(self.method(owner, getter == "" ? each.name : getter, type, [], own, isStatic), each.name);
+			string name = setter == "" && each.name != "" ? "set" + string.fromByte(ASCII.toUpperByte(each.name.byteAt(0))) + each.name.sliceFrom(1) : setter;
+			CFunction? known = grammar.found.functions[f"{owner}.{name}:"];
+			if (!isReadOnly && (known == null || known.isStatic != isStatic)) {
+				self.keep(self.method(owner, name + ":", TypeName(self.voidWord, self.voidWord), [Parameter(each.name, type)], own, isStatic));
+			}
+			goesOn = grammar.takesComma();
+		}
+		grammar.take(SEMICOLON);
+	}
+
+	/// The type between parentheses, which is `id` without them. For `instancetype` it is a pointer to `owner`.
+	private GivenType readType(Said said, string owner = "") {
+		Grammar grammar = self.grammar;
+		if (grammar.token != OPEN) {
+			Base object = Base();
+			object.words = [self.objectWord];
+			return GivenType(object, Named.none(said));
+		}
+		grammar.at += 1;
+		Said? word = self.words[grammar.token];
+		while (word != null) {
+			said.add(word);
+			grammar.at += 1;
+			word = self.words[grammar.token];
+		}
+		Base base = grammar.base(said);
+		i64 start = grammar.at;
+		Named named = grammar.declarator(said);
+		named.name = "";
+		named.at = Span(start, grammar.at);
+		grammar.take(CLOSE);
+		grammar.says(said);
+		if (owner != "" && self.ownTypes.has(self.names.of(base.words[0]))) {
+			base = Base();
+			base.words = [owner];
+			named.shape = [Shape(STAR)];
+		}
+		return GivenType(base, named);
+	}
+
+	private void readMethod(string owner, bool isStatic) {
+		Grammar grammar = self.grammar;
+		Vector<Parameter> parameters = [];
+		string selector = "";
+		bool isVariadic = false;
+		Said said = Said();
+		grammar.at += 1;
+		i64 start = grammar.at;
+		GivenType result = self.readType(said, owner);
+		bool isOwn = self.ownTypes.hasOne(grammar.tokens.slice(start, grammar.at));
+		while (grammar.token != SEMICOLON && grammar.token != OPEN_BRACE) {
+			if (grammar.says(said)) {
+				continue;
+			}
+			i64 token = grammar.token;
+			bool isName = self.names.isName(token);
+			grammar.at += 1;
+			if (token == COLON || isName && grammar.token == COLON) {
+				selector += token == COLON ? ":" : self.names[token] + ":";
+				grammar.at += token == COLON ? 0 : 1;
+				GivenType type = self.readType(Said());
+				bool hasName = self.names.isName(grammar.token);
+				string name = hasName ? self.names[grammar.token] : f"arg{parameters.length}";
+				parameters.push(Parameter(name, grammar.typeOf(type.base, type.named)));
+				grammar.at += hasName ? 1 : 0;
+			} else if (self.dots.has(token)) {
+				isVariadic = true;
+			} else if (selector == "" && isName) {
+				selector = self.names[token];
+			} else if (token != COMMA) {
+				throw Unreadable();
+			}
+		}
+		if (grammar.token == SEMICOLON) {
+			grammar.at += 1;
+		}
+		if (selector != "") {
+			CFunction made = self.method(owner, selector, grammar.typeOf(result.base, result.named), parameters, said, isStatic);
+			made.isVariadic = isVariadic;
+			made.returnsOwn = isOwn;
+			self.keep(made);
+		}
+	}
+}

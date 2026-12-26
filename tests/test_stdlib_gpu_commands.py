@@ -15,7 +15,8 @@ from unittest import mock
 
 import benchmark_gpu
 import test_stdlib_gpu_xplat as gpu_apps
-from test_stdlib_gpu_faults import copy_gpu, find_lavapipe
+from gpu_expected import no_gpu
+from test_stdlib_gpu_faults import copy_gpu, vulkan_drivers
 from test_stdlib_gpu_rules import find_glslang
 
 
@@ -201,8 +202,8 @@ void main() {
     @unittest.skipUnless(sys.platform.startswith("linux"), "needs Linux with a Vulkan driver")
     def test_vulkan_writes_no_set_twice_and_asks_once_for_a_barrier(self):
         if gpu_apps.find_vulkan_loader() is None or find_glslang() is None:
-            self.skipTest("found no Vulkan loader or no glslang")
-        for driver in [None, *filter(None, [find_lavapipe()])]:
+            no_gpu("vulkan", "found no Vulkan loader or no glslang")
+        for driver in vulkan_drivers():
             with self.subTest(driver=driver), tempfile.TemporaryDirectory() as directory:
                 few, many = (benchmark_gpu.counts(benchmark_gpu.ROOT, Path(directory) / str(calls), options(calls, driver)) for calls in (50, 200))
                 self.assertEqual(few.pop(""), many.pop(""))

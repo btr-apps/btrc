@@ -6,7 +6,7 @@ convention `.btrd` files. Knows no foreign keywords, C types, or btrc syntax.
 """
 
 import re
-from dataclasses import dataclass, field, replace
+from dataclasses import KW_ONLY, dataclass, field, replace
 from functools import cached_property
 from pathlib import Path
 
@@ -21,6 +21,7 @@ class HandleSpec:
     ownership: str
     raw_type: str
     c_type: str
+    _: KW_ONLY  # what comes after it is given by name, here and below, so that a new field moves no other
     retain: str = ""
     release: str = ""
     closes: bool = False
@@ -35,6 +36,9 @@ class HandleSpec:
     is_ptr: bool = True
     module: str = ""  # the other binding that has the class
     lent: bool = False  # the view of a struct, which realtime code can have
+    holds: tuple[str, ...] = ()  # what the class of an array has besides: its interface, and its methods
+    element: str = ""  # the class of the elements, if they are objects
+    lends: str = ""  # what takes away the owner that an object gets when a closure gives it to C
 
 
 @dataclass
@@ -47,6 +51,7 @@ class BoundParam:
     nullable: bool = False
     ownership: str = ""
     handle: str = ""
+    _: KW_ONLY
     elem_type: str = ""
     count: int = 0
     check: str = ""
@@ -73,6 +78,7 @@ class BoundFunc:
     ret_handle: str
     status: dict[str, str]
     params: list[BoundParam] = field(default_factory=list)
+    _: KW_ONLY
     thread: str = ""
     blocking: str = ""
     header: str = ""
@@ -96,6 +102,7 @@ class BoundConst:
     btrc_type: str
     handle: str = ""
     nullable: bool = False
+    _: KW_ONLY
     value: str = ""
 
 
@@ -109,6 +116,7 @@ class ClassifiedModule:
     functions: list[BoundFunc] = field(default_factory=list)
     consts: list[BoundConst] = field(default_factory=list)
     enums: list[tuple[str, str, list[tuple[str, int]]]] = field(default_factory=list)
+    _: KW_ONLY
     load: list[str] = field(default_factory=list)  # the files that the library of the functions can have
     tables: list[tuple[dict, list[BoundFunc]]] = field(default_factory=list)  # each with its methods
     link_flags: list[str] = field(default_factory=list)
@@ -123,6 +131,7 @@ class RawTypeRef:
     raw: str
     base: str
     pointers: int = 0
+    _: KW_ONLY
     is_const: bool = False
     nullable: bool | None = None
     array_len: int | None = None
@@ -152,6 +161,7 @@ class RawParam:
 
     name: str
     type: RawTypeRef
+    _: KW_ONLY
     optional: bool = False
     bits: int | None = None  # the width of a bit field, which has no address
 
@@ -163,6 +173,7 @@ class RawFunc:
     name: str
     result: RawTypeRef
     params: list[RawParam] = field(default_factory=list)
+    _: KW_ONLY
     variadic: bool = False
     kind: str = "c_fn"
     owner: str = ""
@@ -203,7 +214,7 @@ class RawType:
     kind: str
     target: RawTypeRef | None = None
     fields: list[RawParam] = field(default_factory=list)
-    variants: list[tuple[str, int]] = field(default_factory=list)
+    variants: list[list] = field(default_factory=list)  # each name with its value
     underlying: str = ""
     closeable: bool = False
     eval_failed: bool = False
@@ -220,11 +231,11 @@ class RawUnit:
     types: dict[str, RawType] = field(default_factory=dict)
     tags: dict[str, RawType] = field(default_factory=dict)
     consts: dict[str, RawConst] = field(default_factory=dict)
+    sized: dict[str, RawConst] = field(default_factory=dict)  # macros whose value only the C compiler knows
     objc_headers: set[tuple[str, bool]] = field(default_factory=set)  # the ones that the C file doesn't include
     c_included_paths: set[Path] = field(default_factory=set)
     protocols: set[str] = field(default_factory=set)
     extends: dict[str, list[str]] = field(default_factory=dict)  # a class's protocols, and its superclass at the end
-    sized: dict[str, RawConst] = field(default_factory=dict)  # macros whose value only the C compiler knows
     macros: frozenset[str] = frozenset()
     objc_types: set[str] = field(default_factory=set)  # the types and tags that only Objective-C headers declare
     classes: set[str] = field(default_factory=set)  # and the names of its classes and protocols
@@ -282,10 +293,7 @@ class Convention:
     foreign: str = ""
     command: tuple[str, ...] = ("cc", "-std=c11", "-w")  # the C compiler, and what it always gets
     char_unsigned: bool = False  # whether a plain `char` has no sign
-    _sets: dict[str, frozenset[str]] = field(default_factory=dict, repr=False, compare=False)
-
-    def __post_init__(self) -> None:
-        self._sets = {k: frozenset(v) for k, v in self.syntax.items()}
+    store: str = ""  # the one that has the tools that read declarations
 
     def compiled_for(self, targets: dict, system: str, flags: list[str], foreign="", processor="") -> Convention:
         """The convention with the macros that a compiler for `system` has before the first line, and a command that
@@ -314,11 +322,8 @@ class Convention:
         entry = self.type_maps.get(base, {})
         return "" if entry.get("value") else entry.get("element") or entry.get("to", "")
 
-    def syntax_set(self, role: str) -> frozenset[str]:
-        return self._sets.get(role, frozenset())
-
     def syntax_union(self, *roles: str) -> frozenset[str]:
-        return frozenset().union(*(self._sets.get(r, ()) for r in roles))
+        return frozenset().union(*(self.syntax.get(role, ()) for role in roles))
 
     def first_token(self, role: str) -> str:
         return self.syntax[role][0] if self.syntax.get(role) else ""

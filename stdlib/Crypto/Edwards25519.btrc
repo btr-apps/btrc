@@ -21,7 +21,7 @@ struct EdPoint {
 		return EdPoint(e * f, g * h, f * g, e * h);
 	}
 
-	@realtime EdPoint doubled() {
+	@dataIndependentTiming @realtime EdPoint doubled() {
 		Field25519 a = self.x.squared();
 		Field25519 b = self.y.squared();
 		Field25519 zz = self.z.squared();
@@ -31,7 +31,7 @@ struct EdPoint {
 		return EdPoint.finished(e, zz + zz + g, g, h);
 	}
 
-	@realtime EdPoint operator +(EdPoint q) {
+	@dataIndependentTiming @realtime EdPoint operator +(EdPoint q) {
 		Field25519 a = (self.y - self.x) * (q.y - q.x);
 		Field25519 b = (self.y + self.x) * (q.y + q.x);
 		Field25519 c = self.t * ED25519_2D * q.t;
@@ -101,7 +101,7 @@ class EdMultiple {
 	private EdPoint sum = EdPoint();
 
 	/// `scalar * p` for a little-endian scalar of 256 bits, four of which choose a multiple of `p` for every fourth doubling.
-	EdMultiple(const MemoryRange<u8> scalar, EdPoint p) {
+	@dataIndependentTiming EdMultiple(const MemoryRange<u8> scalar, EdPoint p) {
 		if (scalar.length != 32) {
 			throw InvalidArgumentError("a scalar for Ed25519 has 32 bytes");
 		}
@@ -136,7 +136,7 @@ class EdMultiple {
 	@realtime EdPoint point { get => self.sum; }
 
 	/// The point's 32 bytes.
-	MemoryRange<u8> toBytes() {
+	@dataIndependentTiming MemoryRange<u8> toBytes() {
 		return self.sum.toBytes();
 	}
 

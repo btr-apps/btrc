@@ -202,6 +202,20 @@ class LeftOut(Interop):
             "import App.Timer;\nimport App.Sum;\n\nvoid main() {\n\tConsole.print(take_all());\n"
             "\tConsole.print(set_timer(1, 2, 5));\n\tConsole.print(sum(7));\n}\n"))
 
+    def test_a_list_of_arguments_ends_with_the_constant_itself(self):
+        """GCC refuses null in a variable there, and a target can pass a variable of another width."""
+        header = (
+            "#include <stdarg.h>\n#include <stddef.h>\n#pragma GCC diagnostic error \"-Wformat\"\n"
+            "__attribute__((sentinel)) static inline int count_all(const char *first, ...) {\n"
+            "    int count = 0;\n    va_list list;\n    va_start(list, first);\n"
+            "    for (const char *each = first; each; each = va_arg(list, const char *)) count++;\n"
+            "    va_end(list);\n    return count;\n}\n")
+        self.prints(["3"], (
+            'symbols = ["count_all"]\n[native.bindings.overrides.count_all]\n'
+            'variadic = ["const char *", "const char *", "void *"]\n'
+            'parameters = { first = "text", varg0 = "text", varg1 = "text", varg2 = "null" }\n'), header,
+            'void main() {\n\tConsole.print(count_all("a", "b", "c"));\n}\n')
+
     def test_a_parameter_that_is_never_null_is_refused(self):
         marked = self.HEADER + "int marked(int *_Nonnull a, int *b);\n"
         for symbol, name in (("marked", "a"), ("listed", "a"), ("each", "a")):
@@ -493,6 +507,64 @@ class MethodsOfObjectiveC(Interop):
             with self.subTest(message=message):
                 self.refuses(f"'block' of 'NSBlockOperation.blockOperationWithBlock:' {message}",
                              self.entry(symbols, rule + changed), "")
+
+    @live_macos
+    def test_an_object_of_the_programs_own_class_is_one_of_its_superclass(self):
+        """An operation whose `main` is a closure goes wherever Objective-C wants an operation."""
+        own = ('Work = { types = ["NSOperation"] }\n[[native.bindings.delegates]]\nname = "Job"\nthread = "ui"\n'
+               'objc-name = "BtrcTestJob"\nsuper = "%s"\nmethods = [{ name = "onRun", selector = "main" }]\n')
+        symbols = "NSOperation.start NSOperation.isFinished NSOperation.addDependency: NSOperation.dependencies NSArray.count"
+        program = (
+            "\ti64 ran = 0;\n\tJob job = Job(() => { ran += 1; });\n\ttry {\n\t\tWork last = Job(() => { ran += 10; });\n"
+            "\t\tNSOperation_addDependency(last, job);\n\t\tConsole.print(NSArray_count(NSOperation_dependencies(last)));\n"
+            "\t\tNSOperation_start(job);\n\t\tNSOperation_start(last);\n"
+            '\t\tConsole.print(f"{ran} {NSOperation_isFinished(job)} {last.rawAddress() != 0}");\n'
+            "\t} finally {\n\t\tjob.close();\n\t}\n")
+        for above in ("NSOperation", "NSBlockOperation"):  # the second is an operation too, and has no class of its own here
+            with self.subTest(above=above):
+                self.runs(["1", "11 true true"], self.entry(symbols, own % above).replace(', prefixes = ["NS"]', ""), program)
+
+    @live_macos
+    def test_a_method_and_a_block_give_an_object(self):
+        """Its caller gets an object that lives until the pool ends, and owns the one of a method such as `copy`. Then
+        the program is the only owner again. A closure that gives none, or a closed one, gives null."""
+        own = ('Thing = { types = ["NSObject"] }\nPool = { types = ["NSAutoreleasePool"], ownership = "borrowed" }\n'
+               '[native.bindings.overrides]\n"NSObject.autoContentAccessingProxy" = { result = "nullable_handle:Thing" }\n'
+               '"NSObject.copy" = { result = "nullable_handle:Thing" }\n'
+               '"NSExpression.expressionValueWithObject:context:" = { result = "nullable_handle:Thing" }\n'
+               '"NSExpression.expressionForBlock:arguments:" = { parameters = { block = "callback_fn:Work" } }\n'
+               '[[native.bindings.callbacks]]\nname = "Work"\nmode = "objcBlock"\nthread = "ui"\nc-result = "id"\nresult = "handle:Thing"\n'
+               'params = [{ name = "a", c-type = "id", role = "handle", handle = "Any" }, '
+               '{ name = "b", c-type = "id", role = "handle", handle = "Any" }, '
+               '{ name = "c", c-type = "id", role = "handle", handle = "Any" }]\n'
+               '[[native.bindings.delegates]]\nname = "Giver"\nobjc-name = "BtrcTestGiver"\nthread = "ui"\nmethods = [\n'
+               '\t{ name = "onCopy", selector = "copyWithZone:", result = "handle:Thing", params = '
+               '[{ name = "zone", c-type = "uintptr_t", type = "u64" }] },\n'
+               '\t{ name = "onProxy", selector = "autoContentAccessingProxy", result = "nullable_handle:Thing" },\n]\n')
+        self.runs(["1", "true true true false", "true", "1"], self.entry(
+            "NSObject.new NSObject.retainCount NSObject.autoContentAccessingProxy NSObject.copy NSAutoreleasePool.new NSAutoreleasePool.drain "
+            "NSExpression.expressionForBlock:arguments: NSExpression.expressionValueWithObject:context:", own), (
+            "\tThing? made = NSObject_new();\n\tif (made == null) {\n\t\treturn;\n\t}\n\tThing thing = made;\n"
+            "\tConsole.print(NSObject_retainCount(thing));\n"
+            "\tPool? pool = NSAutoreleasePool_new();\n"
+            "\tpart(thing);\n"
+            "\tif (pool != null) {\n\t\tNSAutoreleasePool_drain(pool);\n\t}\n"
+            "\tConsole.print(NSObject_retainCount(thing));\n}\n\n"
+            "void part(Thing thing) {\n\tbool some = true;\n"
+            "\tGiver giver = Giver((u64 zone) => thing, () => some ? thing : null);\n\ttry {\n"
+            "\t\tbool lent = same(NSObject_autoContentAccessingProxy(giver), thing);\n"
+            "\t\tbool copied = same(NSObject_copy(giver), thing);\n\t\tsome = false;\n"
+            '\t\tConsole.print(f"{lent} {copied} {worked(thing)} {NSObject_autoContentAccessingProxy(giver) != null}");\n'
+            "\t} finally {\n\t\tgiver.close();\n\t}\n\tConsole.print(NSObject_retainCount(thing) > 1);\n}\n\n"
+            "bool worked(Thing thing) {\n\tWork work = Work((Any? a, Any? b, Any? c) => thing);\n\ttry {\n"
+            "\t\treturn same(NSExpression_expressionValueWithObject_context("
+            "NSExpression_expressionForBlock_arguments(work, null), null, null), thing);\n"
+            "\t} finally {\n\t\twork.close();\n\t}\n}\n\n"
+            "bool same(Thing? one, Thing other) {\n"
+            "\treturn one != null && one.rawAddress() == other.rawAddress();\n"))
+        self.refuses("callback 'Work' can't give an object of 'Thing'", self.entry("NSObject.new", (
+            'Thing = { types = ["NSObject"] }\n[[native.bindings.callbacks]]\nname = "Work"\nthread = "ui"\nresult = "handle:Thing"\n'
+            'params = [{ name = "data", c-type = "void *", role = "context" }]\n')), "")
 
     @live_macos
     def test_a_header_says_who_owns_an_object(self):
@@ -840,6 +912,22 @@ class Threads(Interop):
             with self.subTest(table=table):
                 self.refuses(f"{table} 'Other' {message}",
                              f'symbols = []\n[[native.bindings.{table}s]]\nname = "Other"\n{more}', LATE)
+
+    def test_a_module_says_it_for_each_that_says_nothing_else(self):
+        entry = (
+            'thread = "%s"\nsymbols = ["fire", "area", "rest"]\n[native.bindings.overrides]\n'
+            'area = { thread = "" }\nrest = { blocking = "io" }\n' + TICK + self.CALL
+            + TICK.replace("Tick", "Fast") + "realtime = true\n" + TICK.replace("Tick", "Late") + 'thread = "worker"\n')
+        header = LATE + "static inline int area(int n) { return n * n; }\nstatic inline int rest(void) { return 0; }\n"
+        for thread, said, promised in (("ui", "@ui ", "@noThrow @ui "), ("caller", "", "@noThrow ")):
+            with self.subTest(thread=thread):
+                self.assertEqual([], self.package(entry % thread, header, "void main() {}\n", check_only=True).diagnostics)
+                made = next(self.folder.rglob("App.Raw.btrc")).read_text()
+                for text in (f"{said}public i32 fire(", f"Tick({promised}Function<",
+                             "Fast(@realtime @send Function<", "Late(@noThrow @send Function<"):
+                    self.assertIn(text, made)
+                for name in ("i32 area(", "i32 rest("):
+                    self.assertNotIn(f"@ui public {name}", made)
 
     def test_a_callback_during_a_call_can_change_what_the_caller_has(self):
         self.prints(["2"], self.FIRE + TICK + 'thread = "caller"\n' + self.CALL, LATE, (

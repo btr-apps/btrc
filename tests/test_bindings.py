@@ -10,8 +10,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
-from btrc import bind_classify, bind_eval, bind_gen, build, conventions, jobs  # noqa: E402
-from header_text import HeaderReader, eval_int, with_macros  # noqa: E402
+from btrc import bind_classify, bind_gen, build, conventions, jobs  # noqa: E402
+from header_text import HeaderReader, eval_int, macros, with_macros  # noqa: E402
 from tests.test_binding_readers import build_synthetic_classfile  # noqa: E402
 from foreign_files import found  # noqa: E402
 from manifests import here, manifest, tables  # noqa: E402
@@ -56,29 +56,26 @@ class BindingGeneratorTests(unittest.TestCase):
 
     def test_all_six_convention_families_and_edge_cases(self):
         # 1. `eval_int`: precedence, binary, char/FourCC, validated casts, unsigned wrap, qualified casts, `~0U`.
-        cw, cr, dq = bind_eval.cast_spec(self.convs["c"], self.type_ranges)
-        self.assertEqual(eval_int("(1 << 0) | (1 << 2)", {}), 5)
-        self.assertEqual(eval_int("(uint32_t)0x10 + 4", {}, cw, cr, dq), 20)
-        self.assertEqual(eval_int("(uint32_t)-1", {}, cw, cr, dq), 0xFFFFFFFF)
-        self.assertEqual(eval_int("(const uint8_t)300", {}, cw, cr, dq), 44)
-        self.assertEqual(eval_int("~0U", {}), 0xFFFFFFFF)
-        self.assertEqual(eval_int("~(0U)", {}), 0xFFFFFFFF)
-        self.assertEqual(eval_int("-1U", {}), 0xFFFFFFFF)
-        self.assertEqual(eval_int("~(0ULL)", {}), 0xFFFFFFFFFFFFFFFF)
-        self.assertEqual(eval_int("1UL << 0", {}), 1)
-        self.assertEqual(eval_int("1UL << 32", {}, cw, cr, dq), 1 << 32)
-        self.assertEqual(eval_int("0x100000000U | 1", {}), 0x100000001)
-        self.assertEqual(eval_int("-1 >> 1U", {}), -1)
-        cw_w, cr_w, dq_w = bind_eval.cast_spec(self.convs["windows"], self.type_ranges)
-        self.assertIsNone(eval_int("1UL << 32", {}, cw_w, cr_w, dq_w))
-        self.assertIsNone(eval_int("~0UL", {}))
-        self.assertEqual(eval_int("0b1010", {}), 10)
-        self.assertEqual(eval_int("'A'", {}), 65)
-        self.assertEqual(eval_int("'\\033'", {}), 27)
-        self.assertEqual(eval_int("'lpcm'", {}), 0x6C70636D)
-        self.assertIsNone(eval_int("1 << -1", {}))
-        self.assertIsNone(eval_int("(UNKNOWN_MACRO) + 1", {}, cw, cr, dq))
-        self.assertIsNone(eval_int("(UNKNOWN_MACRO) - 5", {}, cw, cr, dq))
+        self.assertEqual(eval_int(self.convs["c"], "(1 << 0) | (1 << 2)"), 5)
+        self.assertEqual(eval_int(self.convs["c"], "(uint32_t)0x10 + 4", self.type_ranges), 20)
+        self.assertEqual(eval_int(self.convs["c"], "(uint32_t)-1", self.type_ranges), 0xFFFFFFFF)
+        self.assertEqual(eval_int(self.convs["c"], "(const uint8_t)300", self.type_ranges), 44)
+        self.assertEqual(eval_int(self.convs["c"], "~0U"), 0xFFFFFFFF)
+        self.assertEqual(eval_int(self.convs["c"], "~(0U)"), 0xFFFFFFFF)
+        self.assertEqual(eval_int(self.convs["c"], "-1U"), 0xFFFFFFFF)
+        self.assertEqual(eval_int(self.convs["c"], "~(0ULL)"), 0xFFFFFFFFFFFFFFFF)
+        self.assertEqual(eval_int(self.convs["c"], "1UL << 0"), 1)
+        self.assertEqual(eval_int(self.convs["c"], "1UL << 32", self.type_ranges), 1 << 32)
+        self.assertEqual(eval_int(self.convs["c"], "0x100000000U | 1"), 0x100000001)
+        self.assertEqual(eval_int(self.convs["c"], "-1 >> 1U"), -1)
+        self.assertIsNone(eval_int(self.convs["windows"], "1UL << 32", self.type_ranges))
+        self.assertEqual(eval_int(self.convs["c"], "0b1010"), 10)
+        self.assertEqual(eval_int(self.convs["c"], "'A'"), 65)
+        self.assertEqual(eval_int(self.convs["c"], "'\\033'"), 27)
+        self.assertEqual(eval_int(self.convs["c"], "'lpcm'"), 0x6C70636D)
+        self.assertIsNone(eval_int(self.convs["c"], "1 << -1"))
+        self.assertIsNone(eval_int(self.convs["c"], "(UNKNOWN_MACRO) + 1", self.type_ranges))
+        self.assertIsNone(eval_int(self.convs["c"], "(UNKNOWN_MACRO) - 5", self.type_ranges))
 
         # 2. C base family: text, named buffer, out-scalar tuple, `restrict`, `[]`, multi-decl struct, bad enum/2D array.
         rc = HeaderReader(self.convs["c"], type_ranges=self.type_ranges)
@@ -958,7 +955,7 @@ class BindingGeneratorTests(unittest.TestCase):
         self.assertIn("MSG_NOSIGNAL", r.unit.consts)
         self.assertEqual(r.unit.consts["MSG_NOSIGNAL"].value, str(0x4000))
         self.assertEqual(r.unit.consts["_SC_CLK_TCK"].value, "2")
-        self.assertEqual(r.source.macros["MSG_NOSIGNAL"][1], "MSG_NOSIGNAL")
+        self.assertEqual(macros(r.source)["MSG_NOSIGNAL"][1], "MSG_NOSIGNAL")
         self.assertNotIn("PREV_MAC", r.unit.consts)
         _, src = self._classify_emit("posix", r.unit, ["MSG_NOSIGNAL", "_SC_CLK_TCK"], [("sys/socket.h", True)])
         self.assertIn("public i64 MSG_NOSIGNAL()", src)

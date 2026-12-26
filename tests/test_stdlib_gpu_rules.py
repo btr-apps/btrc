@@ -17,11 +17,12 @@ import unittest
 from pathlib import Path
 
 from gpu_debug_layer import without_layer
+from gpu_expected import is_expected, needs_gpu, no_gpu
 from gpu_rule_calls import CALLS_EXPECTED, CALLS_SRC, STARTS_EXPECTED, STRIDE_EXPECTED
 from gpu_rule_compute import COMPUTE_EXPECTED, COMPUTE_IMPORTS, COMPUTE_SRC
 from gpu_rule_scenes import HLSL, MSL, RULES_SRC, SOFTWARE_MAIN
 from gpu_rule_values import VALUES_EXPECTED, VALUES_SRC
-from test_stdlib_gpu_faults import find_lavapipe
+from test_stdlib_gpu_faults import find_lavapipe, vulkan_drivers
 from real_headers import REAL_WINDOWS
 from test_stdlib_gpu_vk_d3d12 import HLSL_KERNEL_SRC, build_d3d12_program, find_wine, find_zig_bin, run_windows_program
 from test_stdlib_gpu_xplat import LANGUAGE, build, cross_target_sdkroot, find_vulkan_loader, make_gpu_app, run_gpu_app
@@ -358,8 +359,8 @@ class GpuRuleTests(unittest.TestCase):
     def test_vulkan_keeps_the_rules(self):
         loader, glslang = find_vulkan_loader(), find_glslang()
         if loader is None or glslang is None:
-            self.skipTest("found no Vulkan loader or no glslang")
-        drivers = [None, *filter(None, [find_lavapipe()])]
+            no_gpu("vulkan", "found no Vulkan loader or no glslang")
+        drivers = vulkan_drivers()
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td)
             compile_hlsl(glslang, tmp)
@@ -371,8 +372,7 @@ class GpuRuleTests(unittest.TestCase):
                 with self.subTest(driver=driver or "this computer's"):
                     env = {**os.environ, "RULES_SPIRV": str(tmp), "LD_LIBRARY_PATH": str(loader), **({"VK_DRIVER_FILES": driver} if driver else {})}
                     proc = subprocess.run([str(res.executable)], capture_output=True, text=True, timeout=300, env=env)
-                    if "Vulkan found no GPU" in proc.stderr:
-                        self.skipTest(proc.stderr.strip())
+                    needs_gpu(proc)
                     device = self.check(proc.stdout.splitlines(), [*EXPECTED, STRIDE_EXPECTED, STARTS_EXPECTED, *DAMAGED_EXPECTED], proc.stderr)
                     self.assertEqual((proc.stderr, proc.returncode), ("", 0))
                     self.assertEqual("llvmpipe" in device, driver is not None, "another driver ran than the one asked for")
@@ -380,13 +380,12 @@ class GpuRuleTests(unittest.TestCase):
     @unittest.skipUnless(sys.platform == "win32" or sys.platform.startswith("linux"), "needs Windows, or Linux with Wine")
     def test_d3d12_keeps_the_rules(self):
         if find_zig_bin() is None or (find_wine() is None and sys.platform != "win32"):
-            self.skipTest("found no zig to link a Windows program with, or no Wine to run it")
+            no_gpu("d3d12", "found no zig to link a Windows program with, or no Wine to run it")
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td)
             source = "import Library.GPU.NativeDevice;\nimport RulesD3d12.DebugLayer;\nimport RulesD3d12.RawHlsl;\n" + PROGRAM + D3D12_CHECKS + D3D12_MAIN
             proc = run_windows_program(build_d3d12_program(tmp, "RulesD3d12", source), tmp)
-        if "Direct3D 12 found no GPU" in proc.stderr:
-            self.skipTest(proc.stderr.strip())
+        needs_gpu(proc)
         self.check(without_layer(proc.stdout), D3D12_EXPECTED if REAL_WINDOWS else WINE_EXPECTED, proc.stderr)
         self.assertEqual(proc.returncode, 0, proc.stderr)
 
@@ -394,7 +393,7 @@ class GpuRuleTests(unittest.TestCase):
     def test_vulkan_refuses_a_float_mode_that_the_device_lacks(self):
         loader, glslang = find_vulkan_loader(), find_glslang()
         if loader is None or glslang is None or find_lavapipe() is None:
-            self.skipTest("found no Vulkan loader, no glslang or no lavapipe")
+            no_gpu("lavapipe", "found no Vulkan loader, no glslang or no lavapipe")
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td)
             for name, numbers in FLOAT_MODES.items():
@@ -413,7 +412,7 @@ class GpuRuleTests(unittest.TestCase):
             "keeps NaN: true",
         ]
         self.assertEqual(lavapipe.stdout.splitlines(), lines, lavapipe.stderr)
-        if "Vulkan found no GPU" not in own.stderr:  # another device may have the second mode
+        if is_expected("vulkan") or "Vulkan found no GPU" not in own.stderr:  # another device may have the second mode
             self.assertEqual(own.stdout.splitlines()[::2], lines[::2], own.stderr)
 
 

@@ -593,6 +593,10 @@ symbols = [
 	"CertCreateCertificateContext",
 	"CertAddEncodedCertificateToStore",
 	"CertGetCertificateChain",
+	"CertVerifyCertificateChainPolicy",
+	"SSL_EXTRA_CERT_CHAIN_POLICY_PARA",
+	"AUTHTYPE_CLIENT",
+	"AUTHTYPE_SERVER",
 	"CERT_CHAIN_CACHE_ONLY_URL_RETRIEVAL",
 	"X509_ASN_ENCODING",
 	"CERT_STORE_ADD_ALWAYS",
@@ -618,7 +622,17 @@ symbols = [
 [native.bindings.fields]
 "CERT_CONTEXT.pbCertEncoded" = "bytes:cbCertEncoded"
 "CERT_CHAIN_PARA.cbSize" = "size"
+"CERT_CHAIN_POLICY_PARA.cbSize" = "size"
+"CERT_CHAIN_POLICY_PARA.pvExtraPolicyPara" = "handle:SSL_EXTRA_CERT_CHAIN_POLICY_PARA"
+"CERT_CHAIN_POLICY_STATUS.cbSize" = "size"
+"CERT_CHAIN_POLICY_STATUS.pvExtraPolicyStatus" = "null"
+"SSL_EXTRA_CERT_CHAIN_POLICY_PARA.cbStruct" = "size"
+"SSL_EXTRA_CERT_CHAIN_POLICY_PARA.cbSize" = "size"
+"SSL_EXTRA_CERT_CHAIN_POLICY_PARA.pwszServerName" = "text"
 "CTL_USAGE.rgpszUsageIdentifier" = "count:cUsageIdentifier"
+
+[native.bindings.resources]
+CertChainEngine = { types = ["HCERTCHAINENGINE"], ownership = "borrowed" }
 
 [native.bindings.overrides.CertOpenStore]
 status = "nullWin"
@@ -639,10 +653,15 @@ arg5 = "null"
 [native.bindings.overrides.CertGetCertificateChain]
 status = "winBool"
 [native.bindings.overrides.CertGetCertificateChain.parameters]
-arg0 = "null"
+arg0 = "nullable"
 arg2 = "handle:FILETIME"
 arg6 = "null"
 arg7 = "out"
+
+[native.bindings.overrides.CertVerifyCertificateChainPolicy]
+status = "winBool"
+[native.bindings.overrides.CertVerifyCertificateChainPolicy.parameters]
+arg0 = "constant:CERT_CHAIN_POLICY_SSL"
 
 [native.bindings.overrides.CertOpenSystemStoreW]
 status = "nullWin"
