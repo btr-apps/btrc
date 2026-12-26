@@ -1,0 +1,82 @@
+//! KeySigns: the signs of keys that a menu shows, such as ⌘ and ⇧, for the many fonts that lack them.
+
+import Library.Core.Text.UTF8;
+import Library.Fonts.{FontFace, GlyphOutline, LinePath};
+
+/// How many units of the drawings below are as long as the text's size.
+const f64 KEY_GRID = 100.0;
+
+/// The path of a sign's center lines, with the baseline at 0, and how far the next letter is from it.
+struct KeySign {
+	const string lines;
+	const f64 width;
+}
+
+/// The signs that `KeyChord.format` writes on Apple's systems, drawn with one pen. They are as high as a capital letter.
+public class KeySigns implements IGlyphShapes, ILetterSource {
+	public u32 number { get => self.id; }
+
+	private const u32 id = ShapeNumbers.next();
+	/// How wide the lines are, as part of the text's size.
+	public const f64 pen;
+
+	public KeySigns(f64 pen) {
+		self.pen = pen;
+	}
+
+	public OtherLetter? letterFor(string text, i64 start, i64 _end) {
+		var (code, _size) = UTF8.decodeNextString(text, start);
+		f64 width = keySignOf(i64(code)).width;
+		return width == 0.0 ? null : OtherLetter(self, i64(code), width / KEY_GRID);
+	}
+
+	public void outlineOf(i64 glyph, GlyphSpace space) {
+		KeySign sign = keySignOf(glyph);
+		if (sign.width > 0.0) {
+			space.line.read(sign.lines, 1.0 / KEY_GRID);
+			space.line.stroke(self.pen, LineEnds.Round, space.outline);
+		}
+	}
+}
+
+/// The sign for `code`, which is 0 wide if there is none.
+KeySign keySignOf(i64 code) {
+	switch (code) {
+		case 0x2318: // ⌘
+			return KeySign("M32-57V-13A12 12 0 1 1 20-25H64A12 12 0 1 1 52-13V-57A12 12 0 1 1 64-45H20A12 12 0 1 1 32-57Z", 84.0);
+		case 0x21E7: // ⇧
+			return KeySign("M40-68L72-35H54V-4H26V-35H8Z", 80.0);
+		case 0x2325: // ⌥
+			return KeySign("M8-60H28L52-8H72M48-60H72", 80.0);
+		case 0x2303: // ⌃
+			return KeySign("M10-38L34-62L58-38", 68.0);
+		case 0x21A9: // ↩
+			return KeySign("M26-46L8-28L26-10M8-28H54A14 14 0 0 0 54-56H42", 76.0);
+		case 0x238B: // ⎋
+			return KeySign("M44-62A28 28 0 1 1 16-34M44-34L12-66M12-46V-66H32", 80.0);
+		case 0x21E5: // ⇥
+			return KeySign("M8-34H60M42-52L60-34L42-16M70-56V-12", 78.0);
+		case 0x232B: // ⌫
+			return KeySign("M30-60H82V-8H30L8-34ZM46-44L66-24M66-44L46-24", 90.0);
+		case 0x2326: // ⌦
+			return KeySign("M60-60H8V-8H60L82-34ZM24-44L44-24M44-44L24-24", 90.0);
+		case 0x2190: // ←
+			return KeySign("M70-34H8M26-52L8-34L26-16", 78.0);
+		case 0x2192: // →
+			return KeySign("M8-34H70M52-52L70-34L52-16", 78.0);
+		case 0x2191: // ↑
+			return KeySign("M30-4V-66M12-48L30-66L48-48", 60.0);
+		case 0x2193: // ↓
+			return KeySign("M30-66V-4M12-22L30-4L48-22", 60.0);
+		case 0x2196: // ↖
+			return KeySign("M58-10L10-58M10-28V-58H40", 68.0);
+		case 0x2198: // ↘
+			return KeySign("M10-58L58-10M58-40V-10H28", 68.0);
+		case 0x21DE: // ⇞
+			return KeySign("M30-4V-66M12-48L30-66L48-48M18-32H42M18-19H42", 60.0);
+		case 0x21DF: // ⇟
+			return KeySign("M30-66V-4M12-22L30-4L48-22M18-51H42M18-38H42", 60.0);
+		default:
+			return KeySign("", 0.0);
+	}
+}

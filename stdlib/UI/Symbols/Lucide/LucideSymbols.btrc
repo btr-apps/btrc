@@ -1,0 +1,98 @@
+//! LucideSymbols: the icons of Lucide, by its contributors.
+
+import Library.UI.IconCatalog;
+import Library.UI.Symbols.SymbolSet;
+
+/// The drawings of Lucide: center lines on a grid of 24 for a pen of any width, with round ends. Those of a player, a folder and a file can be
+/// filled.
+public class LucideSymbols extends SymbolSet {
+	public LucideSymbols() {
+		super();
+	}
+
+	public override Symbol symbolOf(IconKind icon, bool isFilled, f64 size) {
+		return isFilled ? self.solid(icon) : self.outline(icon);
+	}
+
+	/// The lines of each.
+	private Symbol outline(IconKind icon) {
+		switch (icon) {
+			case IconKind.Play:
+				return Symbol("M5 5A2 2 0 0 1 8.008 3.272L20.005 10.27A2 2 0 0 1 20.008 13.728L8.008 20.728A2 2 0 0 1 5 19Z", "", 24.0);
+			case IconKind.Pause:
+				return Symbol("M15 3H18A1 1 0 0 1 19 4V20A1 1 0 0 1 18 21H15A1 1 0 0 1 14 20V4A1 1 0 0 1 15 3ZM6 3H9A1 1 0 0 1 10 4V20A1 1 0 0 1 9 21H6A1 1 0 0 1 5 20V4A1 1 0 0 1 6 3Z", "", 24.0);
+			case IconKind.Stop:
+				return Symbol("M5 3H19A2 2 0 0 1 21 5V19A2 2 0 0 1 19 21H5A2 2 0 0 1 3 19V5A2 2 0 0 1 5 3Z", "", 24.0);
+			case IconKind.Record:
+				return Symbol("M12 11A1 1 0 1 1 12 13 1 1 0 1 1 12 11ZM12 2A10 10 0 1 1 12 22 10 10 0 1 1 12 2Z", "", 24.0);
+			case IconKind.Undo:
+				return Symbol("M9 14L4 9 9 4M4 9H14.5A5.5 5.5 0 0 1 20 14.5 5.5 5.5 0 0 1 14.5 20H11", "", 24.0);
+			case IconKind.Redo:
+				return Symbol("M15 14L20 9 15 4M20 9H9.5A5.5 5.5 0 0 0 4 14.5 5.5 5.5 0 0 0 9.5 20H13", "", 24.0);
+			case IconKind.Search:
+				return Symbol("M21 21L16.66 16.66M11 3A8 8 0 1 1 11 19 8 8 0 1 1 11 3Z", "", 24.0);
+			case IconKind.Settings:
+				return Symbol("M9.671 4.136A2.34 2.34 0 0 1 14.33 4.136 2.34 2.34 0 0 0 17.649 6.051 2.34 2.34 0 0 1 19.979 10.084 2.34 2.34 0 0 0 19.979 13.915 2.34 2.34 0 0 1 17.649 17.948 2.34 2.34 0 0 0 14.33 19.863 2.34 2.34 0 0 1 9.671 19.863 2.34 2.34 0 0 0 6.351 17.948 2.34 2.34 0 0 1 4.021 13.915 2.34 2.34 0 0 0 4.021 10.084 2.34 2.34 0 0 1 6.35 6.051 2.34 2.34 0 0 0 9.669 4.136M12 9A3 3 0 1 1 12 15 3 3 0 1 1 12 9Z", "", 24.0);
+			case IconKind.Folder:
+				return Symbol("M20 20A2 2 0 0 0 22 18V8A2 2 0 0 0 20 6H12.1A2 2 0 0 1 10.41 5.1L9.6 3.9A2 2 0 0 0 7.93 3H4A2 2 0 0 0 2 5V18A2 2 0 0 0 4 20Z", "", 24.0);
+			case IconKind.File:
+				return Symbol("M6 22A2 2 0 0 1 4 20V4A2 2 0 0 1 6 2H14A2.4 2.4 0 0 1 15.704 2.706L19.292 6.294A2.4 2.4 0 0 1 20 8V20A2 2 0 0 1 18 22ZM14 2V7A1 1 0 0 0 15 8H20", "", 24.0);
+			case IconKind.Save:
+				return Symbol("M15.2 3A2 2 0 0 1 16.6 3.6L20.4 7.4A2 2 0 0 1 21 8.8V19A2 2 0 0 1 19 21H5A2 2 0 0 1 3 19V5A2 2 0 0 1 5 3ZM17 21V14A1 1 0 0 0 16 13H8A1 1 0 0 0 7 14V21M7 3V7A1 1 0 0 0 8 8H15", "", 24.0);
+			case IconKind.Export:
+				return Symbol("M12 2V15M16 6L12 2 8 6M4 12V20A2 2 0 0 0 6 22H18A2 2 0 0 0 20 20V12", "", 24.0);
+			case IconKind.Add:
+				return Symbol("M5 12H19M12 5V19", "", 24.0);
+			case IconKind.Remove:
+				return Symbol("M5 12H19", "", 24.0);
+			case IconKind.Trash:
+				return Symbol("M10 11V17M14 11V17M19 6V20A2 2 0 0 1 17 22H7A2 2 0 0 1 5 20V6M3 6H21M8 6V4A2 2 0 0 1 10 2H14A2 2 0 0 1 16 4V6", "", 24.0);
+			case IconKind.Close:
+				return Symbol("M18 6L6 18M6 6L18 18", "", 24.0);
+			case IconKind.Check:
+				return Symbol("M20 6L9 17 4 12", "", 24.0);
+			case IconKind.Warning:
+				return Symbol("M21.73 18L13.73 4A2 2 0 0 0 10.25 4L2.25 18A2 2 0 0 0 4 21H20A2 2 0 0 0 21.73 18M12 9V13M12 17H12.01", "", 24.0);
+			case IconKind.Error:
+				return Symbol("M15 9L9 15M2.586 16.726A2 2 0 0 1 2 15.312V8.688A2 2 0 0 1 2.586 7.274L7.274 2.586A2 2 0 0 1 8.688 2H15.312A2 2 0 0 1 16.726 2.586L21.414 7.274A2 2 0 0 1 22 8.688V15.312A2 2 0 0 1 21.414 16.726L16.726 21.414A2 2 0 0 1 15.312 22H8.688A2 2 0 0 1 7.274 21.414ZM9 9L15 15", "", 24.0);
+			case IconKind.Info:
+				return Symbol("M12 2A10 10 0 1 1 12 22 10 10 0 1 1 12 2ZM12 16V12M12 8H12.01", "", 24.0);
+			case IconKind.ChevronRight:
+				return Symbol("M9 18L15 12 9 6", "", 24.0);
+			case IconKind.ChevronDown:
+				return Symbol("M6 9L12 15 18 9", "", 24.0);
+			case IconKind.Sidebar:
+				return Symbol("M5 3H19A2 2 0 0 1 21 5V19A2 2 0 0 1 19 21H5A2 2 0 0 1 3 19V5A2 2 0 0 1 5 3ZM9 3V21", "", 24.0);
+			case IconKind.Inspector:
+				return Symbol("M5 3H19A2 2 0 0 1 21 5V19A2 2 0 0 1 19 21H5A2 2 0 0 1 3 19V5A2 2 0 0 1 5 3ZM15 3V21", "", 24.0);
+			case IconKind.Library:
+				return Symbol("M16 6L20 20M12 6V20M8 8V20M4 4V20", "", 24.0);
+			case IconKind.Album:
+				return Symbol("M12 2A10 10 0 1 1 12 22 10 10 0 1 1 12 2ZM6 12C6 10.3 6.7 8.8 7.8 7.8M12 10A2 2 0 1 1 12 14 2 2 0 1 1 12 10ZM18 12C18 13.7 17.3 15.2 16.2 16.2", "", 24.0);
+			case IconKind.Playlist:
+				return Symbol("M16 5H3M11 12H3M11 19H3M21 16V5M18 13A3 3 0 1 1 18 19 3 3 0 1 1 18 13Z", "", 24.0);
+			default:
+				return Symbol("");
+		}
+	}
+
+	/// Those that can be filled, with their lines around them.
+	private Symbol solid(IconKind icon) {
+		switch (icon) {
+			case IconKind.Play:
+				return Symbol("M5 5A2 2 0 0 1 8.008 3.272L20.005 10.27A2 2 0 0 1 20.008 13.728L8.008 20.728A2 2 0 0 1 5 19Z", "M5 5A2 2 0 0 1 8.008 3.272L20.005 10.27A2 2 0 0 1 20.008 13.728L8.008 20.728A2 2 0 0 1 5 19Z", 24.0);
+			case IconKind.Pause:
+				return Symbol("M15 3H18A1 1 0 0 1 19 4V20A1 1 0 0 1 18 21H15A1 1 0 0 1 14 20V4A1 1 0 0 1 15 3ZM6 3H9A1 1 0 0 1 10 4V20A1 1 0 0 1 9 21H6A1 1 0 0 1 5 20V4A1 1 0 0 1 6 3Z", "M15 3H18A1 1 0 0 1 19 4V20A1 1 0 0 1 18 21H15A1 1 0 0 1 14 20V4A1 1 0 0 1 15 3ZM6 3H9A1 1 0 0 1 10 4V20A1 1 0 0 1 9 21H6A1 1 0 0 1 5 20V4A1 1 0 0 1 6 3Z", 24.0);
+			case IconKind.Stop:
+				return Symbol("M5 3H19A2 2 0 0 1 21 5V19A2 2 0 0 1 19 21H5A2 2 0 0 1 3 19V5A2 2 0 0 1 5 3Z", "M5 3H19A2 2 0 0 1 21 5V19A2 2 0 0 1 19 21H5A2 2 0 0 1 3 19V5A2 2 0 0 1 5 3Z", 24.0);
+			case IconKind.Record:
+				return Symbol("M12 11A1 1 0 1 1 12 13 1 1 0 1 1 12 11ZM12 2A10 10 0 1 1 12 22 10 10 0 1 1 12 2Z", "M12 11A1 1 0 1 1 12 13 1 1 0 1 1 12 11ZM12 2A10 10 0 1 1 12 22 10 10 0 1 1 12 2Z", 24.0);
+			case IconKind.Folder:
+				return Symbol("M20 20A2 2 0 0 0 22 18V8A2 2 0 0 0 20 6H12.1A2 2 0 0 1 10.41 5.1L9.6 3.9A2 2 0 0 0 7.93 3H4A2 2 0 0 0 2 5V18A2 2 0 0 0 4 20Z", "M20 20A2 2 0 0 0 22 18V8A2 2 0 0 0 20 6H12.1A2 2 0 0 1 10.41 5.1L9.6 3.9A2 2 0 0 0 7.93 3H4A2 2 0 0 0 2 5V18A2 2 0 0 0 4 20Z", 24.0);
+			case IconKind.File:
+				return Symbol("M6 22A2 2 0 0 1 4 20V4A2 2 0 0 1 6 2H14A2.4 2.4 0 0 1 15.704 2.706L19.292 6.294A2.4 2.4 0 0 1 20 8V20A2 2 0 0 1 18 22ZM14 2V7A1 1 0 0 0 15 8H20", "M6 22A2 2 0 0 1 4 20V4A2 2 0 0 1 6 2H14A2.4 2.4 0 0 1 15.704 2.706L19.292 6.294A2.4 2.4 0 0 1 20 8V20A2 2 0 0 1 18 22ZM14 2V7A1 1 0 0 0 15 8H20", 24.0);
+			default:
+				return self.outline(icon);
+		}
+	}
+}

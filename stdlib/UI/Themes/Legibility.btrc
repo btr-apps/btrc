@@ -333,7 +333,7 @@ bool isMark(Piece piece) {
 /// Whether something in `piece` has to be seen. The tracks, the thumbs and the lines hold nothing.
 bool isShown(Piece piece) {
 	switch (piece) {
-		case Piece.SwitchThumb, Piece.SliderTrack, Piece.SliderThumb, Piece.ProgressTrack, Piece.SegmentTrack, Piece.ScrollThumb, Piece.Divider, Piece.Shade:
+		case Piece.SwitchThumb, Piece.SliderTrack, Piece.SliderThumb, Piece.TrackEnd, Piece.ProgressTrack, Piece.SegmentTrack, Piece.ScrollThumb, Piece.Divider, Piece.Shade:
 			return false;
 		default:
 			return true;

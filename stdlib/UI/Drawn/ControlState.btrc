@@ -51,6 +51,9 @@ struct Touch {
 	const Handle<View> pressed = Handle();
 	/// The control whose menu is open.
 	const Handle<View> opened = Handle();
+	/// In a segmented control, the choice that the pointer is on and the one that is pressed, or -1.
+	const i64 hoveredChoice = -1;
+	const i64 pressedChoice = -1;
 	const bool isFinger = false;
 	const bool isActive = true;
 }
@@ -94,7 +97,7 @@ bool controlHoldsText(ControlKind kind) {
 }
 
 /// The same for the choice `at` of a segmented control.
-Part choiceOf(Part control, ViewTree tree, Handle<View> node, i64 at) {
+Part choiceOf(Part control, ViewTree tree, Handle<View> node, i64 at, Touch touch) {
 	Part part = control;
 	i64 chosen = tree.selectedIndexOf(node);
 	part.isOn = at == chosen;
@@ -103,9 +106,10 @@ Part choiceOf(Part control, ViewTree tree, Handle<View> node, i64 at) {
 	part.isOnBefore = at - 1 == chosen;
 	part.isOnAfter = at + 1 == chosen;
 	part.isFocused = control.isFocused && part.isOn;
-	// Which of them is under the pointer isn't known here.
-	part.isHovered = false;
-	part.isPressed = false;
+	part.isHovered = control.isHovered && touch.hoveredChoice == at;
+	part.isPressed = control.isPressed && touch.pressedChoice == at;
+	part.isPressedBefore = control.isPressed && at > 0 && touch.pressedChoice == at - 1;
+	part.isPressedAfter = control.isPressed && touch.pressedChoice == at + 1;
 	return part;
 }
 
@@ -156,9 +160,10 @@ Place placeOf(ViewTree tree, Handle<View> node) {
 	return Place.Window;
 }
 
-/// What a button is for. One with the accent behind it is the main one, and the tools of a bar are quiet.
+/// What a button is for. One with the accent behind it is the main one, one with the color of danger takes something away, and the tools of a bar
+/// are quiet.
 Role roleOf(ViewTree tree, Handle<View> node, Place place) {
-	if (tree.isDestructive(node)) {
+	if (tree.isDestructive(node) || controlIsInteractive(tree.kindOf(node)) && tree.backgroundInkOf(node) == Ink.Danger) {
 		return Role.Danger;
 	}
 	if (tree.backgroundInkOf(node) == Ink.Accent) {

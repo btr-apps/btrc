@@ -287,7 +287,7 @@ class DrawnControls {
 		DrawnNode drawn = self.nodes[slot];
 		bool isSegmented = tree.kindOf(node) == ControlKind.SegmentedControl;
 		for (i64 at = 0; at < pieces; at += 1) {
-			Part part = isSegmented && at > 0 ? choiceOf(state, tree, node, at - 1) : state;
+			Part part = isSegmented && at > 0 ? choiceOf(state, tree, node, at - 1, self.touch) : state;
 			Rect place = placeOfPiece(tree, node, at, size, self.appearance, part);
 			part.width = place.width;
 			part.height = place.height;
@@ -765,7 +765,9 @@ class DrawnControls {
 			i64 row = drawn.firstPart + at;
 			Rect place = self.places.seenAt(row);
 			i64 own = self.lookOf[row];
-			self.rows.setPart(row, DrawnPart(f32x4(f32(seen.corner.x + place.x), f32(seen.corner.y + place.y), f32(place.width), f32(place.height)), u32(own >= 0 ? own : look), u32(seen.group), f32(seen.opacity), own >= 0 ? f32(self.looks.turnAt(own) * Math.pi() / 180.0) : f32(0.0)));
+			// Without this, what has no width would still color half of the pixel that it's in.
+			bool isThere = place.width > 0.0 && place.height > 0.0;
+			self.rows.setPart(row, DrawnPart(f32x4(f32(seen.corner.x + place.x), f32(seen.corner.y + place.y), f32(place.width), f32(place.height)), u32(own >= 0 ? own : look), u32(seen.group), f32(isThere ? seen.opacity : 0.0), own >= 0 ? f32(self.looks.turnAt(own) * Math.pi() / 180.0) : f32(0.0)));
 			look = at == 0 ? seen.look : look;
 		}
 		NodeLetters? letters = self.letters[slot];
