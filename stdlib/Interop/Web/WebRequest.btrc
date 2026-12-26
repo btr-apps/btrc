@@ -27,7 +27,7 @@ public class WebAnswer {
 /// no answer that the page may read. A browser doesn't say why.
 ///
 /// A page with one thread has only its own, which may not wait. There it throws `ErrorKind.Unsupported` for `operation` and `path`.
-public WebAnswer? waitForAnswer(string operation, string path, string method, string address, Vector<(string, string)> headers, MemoryRange<u8>? body = null, u32 timeoutMs = 0) {
+@blocking(io) public WebAnswer? waitForAnswer(string operation, string path, string method, string address, Vector<(string, string)> headers, MemoryRange<u8>? body = null, u32 timeoutMs = 0) {
 	if (!Runtime.hasThreads()) {
 		throw PlatformError(operation, path = path, kind = ErrorKind.Unsupported, detail = CANNOT_WAIT);
 	}
