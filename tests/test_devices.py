@@ -39,7 +39,8 @@ if __name__ == "__main__":
 class TestDevices(unittest.TestCase):
     def test_a_runner_that_is_killed_leaves_nothing_behind(self):
         for name, script in (("a class of tests", RUNNER), ("a worker that fills the store", STORE)):
-            with self.subTest(name), subprocess.Popen([sys.executable, "-c", script], stdout=subprocess.PIPE, text=True) as runner:
+            with self.subTest(name), subprocess.Popen(
+                    [sys.executable, "-c", script], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True) as runner:
                 number = runner.stdout.readline().strip()
                 self.assertTrue(number)
                 runner.kill()
