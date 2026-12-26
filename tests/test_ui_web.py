@@ -1,0 +1,534 @@
+"""Windows of Library.UI in Chrome without a window, used as a person does: with a mouse, a finger, a pen, keys and an input method."""
+
+from __future__ import annotations
+
+import sys
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT / "engine" / "python"), str(ROOT / "tests")]
+
+from tests import web_chrome  # noqa: E402
+from tests.test_web_page import ChromeTest  # noqa: E402
+
+SETTINGS = """import Library.Commands.{Command, Commands, Field, Parameter};
+import Library.UI.View.{UI, View, Window};
+
+View sliderWithValue(Parameter value) {
+	return UI.row([UI.slider(value).grow(), UI.label(value.text).width(48).id("volume")]).labeled(value.label);
+}
+
+void main() {
+	UI.run((commands) => {
+		Choice device = commands.choice("sound.device", "Output Device", ["Built-in Speakers", "Headphones", "HDMI"]);
+		Parameter volume = commands.number("sound.volume", "Volume", 0.8, unit = Unit.Percent);
+		Field<bool> muted = commands.flag("sound.muted", "Start Muted");
+		Command reset = commands.action("sound.reset", "Reset Sound", () => {
+			volume.reset();
+			muted.reset();
+		}, shortcut = "Primary+R");
+		return [UI.window("Sound", 420, 300).body(UI.form([
+			UI.section("Output", [UI.picker(device), sliderWithValue(volume)]), UI.toggle(muted), UI.button(reset),
+		]))];
+	});
+}
+"""
+
+ROWS = """import Library.Commands.{Command, Commands};
+import Library.Core.Reactive.{Selection, StateList};
+import Library.UI.Items.{Item, ItemLayout};
+import Library.UI.View.{UI, View};
+
+View row(Item<i64> item) {
+	return UI.row([UI.label(f"Row {item.value}").grow(), UI.label(f"{item.value * 7919 % 100003}").width(80)]);
+}
+
+Vector<i64> numbersTo(i64 count) {
+	Vector<i64> numbers = [];
+	for (i64 i = 0; i < count; i += 1) {
+		numbers.push(i);
+	}
+	return numbers;
+}
+
+void main() {
+	UI.run((commands) => {
+		StateList<i64> rows = StateList<i64>(numbersTo(100));
+		Selection chosen = Selection();
+		Command more = commands.action("more", "Ten Times More", () => { rows.setAll(numbersTo(rows.length * 10)); });
+		return [UI.window("Rows", 400, 600).body(UI.column([
+			UI.row([UI.label(f"{chosen.length} of {rows.length} are selected").grow(), UI.button(more)]),
+			UI.items(rows, row, ItemLayout.Rows(24), chosen),
+		]))];
+	});
+}
+"""
+
+KINDS = """import Library.Commands.{Command, Commands};
+import Library.Core.Data.JSON;
+import Library.Core.Reactive.State;
+import Library.UI.Services.{Clipboard, FilePicker, PickedFile};
+import Library.UI.View.{UI, View, Window};
+
+View all(Commands commands, Window window) {
+	State<string> name = State("");
+	State<bool> isOpen = State(false);
+	State<string> said = State("nothing");
+	Command hello = commands.action("hello", "Say Hello", () => { said.value = "hello"; }, shortcut = "Primary+H");
+	Command copy = commands.action("copy", "Copy Name", () => {
+		Clipboard.writeText(name.value).whenDone((run) => { said.value = f"copied {run.error}"; });
+	});
+	Command open = commands.action("open", "Open File", () => {
+		FilePicker.open(FilePickerOptions(allowedExtensions = ["txt"]), (files) => {
+			files[0].read((part) => { Console.print(f"{part.length} bytes"); }, () => { said.value = f"read {files[0].name}"; });
+		}).whenDone((run) => {
+			if (run.isCanceled) { said.value = "canceled"; }
+		});
+	});
+	Command ask = commands.action("ask", "Ask", () => { isOpen.value = true; });
+	Command yes = commands.action("yes", "Yes", () => { said.value = "yes"; isOpen.value = false; });
+	Command tab = commands.action("tab", "One More", () => { commands.execute("window.new"); });
+	Command never = commands.action("never", "Never", () => {}, isEnabled = () => false);
+	Command wipe = Command("wipe", "Wipe", shortcut = "Primary+N", destructive = true);
+	commands.register(wipe, (_args) => { said.value = "wiped"; return JSONValue.Null; });
+	return UI.column([
+		UI.label(f"active: {window.isActive}, said: {said.value}, name: {name.value}"),
+		UI.textField(name, "Name"),
+		UI.row([UI.button(hello), UI.button(open), UI.button(ask), UI.button(tab), UI.button(wipe)]),
+		UI.label("Here is a menu.").menu([hello, copy, never, wipe]).id("menu"),
+		UI.dialog(UI.column([UI.label("Really?"), UI.button(yes)]).pad(20.0), isOpen),
+	]).pad(12.0);
+}
+
+void main() {
+	UI.run((commands) => {
+		Window window = UI.window("Kinds", 500, 400);
+		return [window.body(all(commands, window))];
+	}, newWindow = (commands) => UI.window("Another", 500, 400));
+}
+"""
+
+SHEET = """import Library.Commands.{Command, Commands};
+import Library.Core.Reactive.{Outline, Selection, State, StateList};
+import Library.UI.Items.ItemLayout;
+import Library.UI.View.{UI, View};
+
+void main() {
+	State<bool> isOpen = State(false);
+	StateList<i64> numbers = StateList<i64>([1, 2, 11, 12]);
+	Outline<i64> tree = numbers.outline((number) => number, (number) => number > 10 ? 1 : 0, Selection());
+	UI.run((commands) => {
+		Command open = commands.action("open", "Open", () => { isOpen.value = true; });
+		Command inside = commands.action("inside", "Inside", () => {});
+		return [UI.window("Sheet", 400, 600).body(UI.column([
+			UI.row([UI.button(open), UI.popover(UI.column([UI.label("More of it"), UI.button(inside)]), isOpen)]),
+			UI.label(isOpen.value ? "a sheet is open" : "no sheet is open"),
+			UI.items<i64>(tree, (number) => UI.branch<i64>(tree, number, UI.label(f"Folder {number.value}")), selection = Selection()),
+			UI.scroll(UI.column([UI.label("A long text")]).height(400)).height(100),
+			UI.scroll(UI.column([UI.label("A short text")]).height(40)).height(100),
+		]))];
+	});
+}
+"""
+
+THEMED = """import Library.Commands.{Command, Commands, Parameter};
+import Library.Core.Reactive.State;
+import Library.Image.Color;
+import Library.UI.{Theme, ThemeCatalog};
+import Library.UI.View.{UI, View};
+
+Theme warm() {
+	return Theme().accent(light = Color.hex(0xB4430EFF), dark = Color.hex(0xFF9D5CFF)).color(Ink.Canvas, Color.hex(0xFFF8F0FF), Color.hex(0x201810FF))
+		.corner(Corner.Medium, 14.0).family("Warm \\"Sans\\"").font(Font.LargeTitle, TextFont(34.0, FontWeight.Bold, "Warm Serif"));
+}
+
+void main() {
+	State<bool> isWarm = State(true);
+	State<f64> loud = State(0.5);
+	State<string> name = State("name");
+	UI.run((commands) => {
+		Command other = commands.action("other", "Other Look", () => { isWarm.value = !isWarm.value; });
+		Choice kind = commands.choice("kind", "Kind", ["One", "Two"]);
+		return [UI.window("Themed", 420, 420).body(UI.column([
+			UI.label("Title").font(Font.LargeTitle), UI.label("plain"), UI.label("a link").color(Ink.Accent), UI.button(other),
+			UI.picker(kind, PickerStyle.Segments), UI.slider(loud, 0.0, 1.0), UI.textField(name, "Name"),
+			UI.canvas((canvas) => { canvas.fill(canvas.bounds, Ink.Accent); }).size(40.0, 40.0),
+		]))];
+	}, theme = isWarm.value ? warm() : null);
+}
+"""
+
+MOVES = """import Library.Commands.{Command, Commands};
+import Library.Core.Reactive.State;
+import Library.UI.Motion.Spring;
+import Library.UI.View.{UI, View};
+
+void main() {
+	State<bool> isOpen = State(true);
+	State<bool> isAsked = State(false);
+	UI.run((commands) => {
+		Command more = commands.action("more", "More", () => { isOpen.value = !isOpen.value; });
+		Command ask = commands.action("ask", "Ask", () => { isAsked.value = true; });
+		Command no = commands.action("no", "No", () => { isAsked.value = false; });
+		return [UI.window("Moves", 400, 600).body(UI.layers([
+			UI.column([
+				UI.row([UI.button(more), UI.button(ask)]),
+				UI.label("It fades").height(100).visible(isOpen.value).id("fading"),
+				UI.label("It moves").id("moving"),
+				UI.scroll(UI.column([UI.label("A list"), UI.dialog(UI.column([UI.label("Really?"), UI.button(no)]), isAsked).animate(Spring(1.0, 0.0))])).height(60),
+			]).animate(Spring(1.0, 0.0)),
+		]))];
+	});
+}
+"""
+
+
+class UIWebTest(ChromeTest):
+    def window(self, title: str, source: str, *libraries: str) -> web_chrome.Chrome:
+        chrome = self.open(self.program(title, source, "Library.Commands", "Library.UI", *libraries))
+        self.text = lambda: chrome.ask("document.querySelector('#n0').innerText.replace(/\\s+/g, ' ').trim()")
+        chrome.wait_for("document.querySelectorAll('#n0 button').length > 0", 120)
+        return chrome
+
+    def shows(self, chrome: web_chrome.Chrome, expression: str, wanted) -> None:
+        """Waits until JavaScript in the page gives `wanted`. The program shows what came of an event with its next picture."""
+        found = None
+        for _ in range(200):
+            if (found := chrome.ask(expression)) == wanted:
+                return
+            chrome.wait(0.05)
+        self.fail(f"{expression} is {found!r} and not {wanted!r}. {chrome.told()}")
+
+    def says(self, chrome: web_chrome.Chrome, words: str) -> None:
+        self.shows(chrome, f"document.querySelector('#n0').innerText.includes({words!r})", True)
+
+    def press(self, chrome: web_chrome.Chrome, words: str, kind: str = "mouse") -> None:
+        """Presses the button with these words."""
+        at = chrome.wait_for(f"(() => {{ const found = [...document.querySelectorAll('button')].find((one) => one.innerText.startsWith({words!r}) && "
+                             "one.checkVisibility({ visibilityProperty: true })); if (!found) return null; const place = found.getBoundingClientRect(); "
+                             "return [place.x + place.width / 2, place.y + place.height / 2]; })()")
+        if kind == "touch":
+            self.touch(chrome, at)
+        else:
+            chrome.pointer("mouseMoved", *at, pointerType=kind)
+            chrome.pointer("mousePressed", *at, pointerType=kind, button="left", clickCount=1)
+            chrome.pointer("mouseReleased", *at, pointerType=kind, button="left", clickCount=1)
+
+    def touch(self, chrome: web_chrome.Chrome, *places) -> None:
+        """Puts a finger on the first place, moves it over the others, and lifts it."""
+        for number, (x, y) in enumerate(places):
+            chrome.send("Input.dispatchTouchEvent", type="touchMove" if number else "touchStart", touchPoints=[{"x": x, "y": y}])
+        chrome.send("Input.dispatchTouchEvent", type="touchEnd", touchPoints=[])
+
+    def read_out(self, chrome: web_chrome.Chrome) -> set[tuple[str, str]]:
+        """The role and the name of what a screen reader finds."""
+        nodes = chrome.send("Accessibility.getFullAXTree")["nodes"]
+        return {(each["role"]["value"], each.get("name", {}).get("value", "")) for each in nodes if not each["ignored"]}
+
+    def options(self, chrome: web_chrome.Chrome) -> list[tuple[str, str]]:
+        """The name of each row that a screen reader finds, in its order, and what the browser calls the thing itself."""
+        nodes = {each["nodeId"]: each for each in chrome.send("Accessibility.getFullAXTree")["nodes"]}
+        found, left = [], [next(iter(nodes))]
+        while left:
+            each = nodes.get(left.pop())
+            if each is None:
+                continue
+            if each.get("role", {}).get("value") == "option":
+                found.append((each["name"]["value"], each["nodeId"]))
+            left.extend(reversed(each.get("childIds", [])))
+        return found
+
+    def test_the_window_of_settings(self):
+        chrome = self.window("Settings", SETTINGS)
+        found = self.read_out(chrome)
+        for each in (("combobox", "Output Device"), ("slider", "Volume"), ("switch", "Start Muted"), ("button", "Reset Sound")):
+            self.assertIn(each, found)
+        self.assertEqual(chrome.ask("document.title"), "Sound")
+        self.says(chrome, "80")
+        ends = chrome.ask("[document.querySelector('#n0 select'), document.querySelector('#n0 input.switch'), document.querySelector('#n0 button'), "
+                          "(() => { const range = document.createRange(); range.selectNodeContents([...document.querySelectorAll('#n0 .label')]"
+                          ".find((each) => each.textContent == '80%')); return range; })()].map((each) => Math.round(each.getBoundingClientRect().right))")
+        self.assertEqual(len(set(ends)), 1, ends)
+        switch, slider = "#n0 input.switch", "#n0 input[type=range]"
+        # Every control is as large as the browser makes it, and lies in the box of its section.
+        self.assertEqual(chrome.ask("(() => { const boxes = [...document.querySelectorAll('#n0 .section')].map((each) => each.getBoundingClientRect()); "
+                                    "return [...document.querySelectorAll('#n0 :is(input, select, button)')].filter((each) => { const { left, top, right, bottom } = "
+                                    "each.getBoundingClientRect(); return right - left < 20 || bottom - top < 12 || !boxes.some((box) => box.left < left && "
+                                    "right < box.right && box.top < top && bottom < box.bottom); }).map((each) => each.outerHTML); })()"), [])
+        chrome.click(*chrome.center(switch))
+        self.shows(chrome, f"document.querySelector({switch!r}).checked", True)
+        chrome.ask(f"document.querySelector({slider!r}).focus()")
+        chrome.key("ArrowLeft", number=37)
+        self.says(chrome, "79")
+        chrome.key("r", "KeyR", 82, modifiers=2)  # a browser that got it would load the page again
+        self.says(chrome, "80")
+        self.shows(chrome, f"document.querySelector({switch!r}).checked", False)
+        chrome.prefer(forced_colors="active")
+        self.assertEqual(chrome.ask("getComputedStyle(document.querySelector('#n0 button')).forcedColorAdjust"), "auto")
+        self.assertEqual(chrome.errors, [])
+
+    def test_a_list_has_elements_only_for_the_rows_that_show(self):
+        chrome = self.window("Rows", ROWS)
+        first = "[...document.querySelectorAll('[role=option]')].filter((each) => each.checkVisibility() && each.getBoundingClientRect().bottom > " \
+                "document.querySelector('.scroll').getBoundingClientRect().top + 1).sort((a, b) => a.ariaPosInSet - b.ariaPosInSet)[0]"
+        place = f"Number({first}?.ariaPosInSet)"
+        self.shows(chrome, place, 1)
+        few = chrome.ask("document.querySelectorAll('main *').length")
+        size = 100
+        for _ in range(3):
+            size *= 10
+            self.press(chrome, "Ten Times More")
+            self.shows(chrome, f"Number({first}.ariaSetSize)", size)
+        self.assertLess(chrome.ask("document.querySelectorAll('main *').length"), few * 1.2)
+        chrome.ask("document.querySelector('.scroll').scrollTop = 1e9")
+        self.shows(chrome, "[...document.querySelectorAll('[role=option]')].some((each) => each.checkVisibility() && each.innerText.startsWith('Row " + str(size - 1) + "'))", True)
+        # The rows that the list has above what it shows lie behind the button, and take none of its presses.
+        self.press(chrome, "Ten Times More")
+        size *= 10
+        self.says(chrome, f"0 of {size} are selected")
+        chrome.ask("document.querySelector('.scroll').scrollTop = 0")
+        self.shows(chrome, place, 1)
+        self.assertLess(chrome.ask("document.querySelectorAll('main *').length"), few * 1.3)
+        # A finger scrolls and chooses, and keys go on from there.
+        chrome.send("Emulation.setTouchEmulationEnabled", enabled=True, maxTouchPoints=1)
+        self.touch(chrome, *((200, 500 - step * 20) for step in range(16)))
+        chrome.wait_for("document.querySelector('.scroll').scrollTop > 200")
+        chrome.wait(1)
+        self.touch(chrome, (200, 300))
+        self.says(chrome, f"1 of {size} are selected")
+        chrome.key("End", number=35)
+        self.shows(chrome, "Number(document.querySelector('[aria-selected=true]')?.ariaPosInSet)", size)
+        self.shows(chrome, "document.querySelector('.scroll').ariaActiveDescendantElement?.ariaPosInSet", str(size))
+        chrome.key("Home", number=36)
+        self.shows(chrome, "document.querySelector('.scroll').ariaActiveDescendantElement?.ariaPosInSet", "1")
+        self.assertEqual(chrome.errors, [])
+
+    def test_a_sheet_on_a_phone_the_branches_of_a_tree_and_where_tab_stops(self):
+        chrome = self.window("Sheet", SHEET)
+        chrome.send("Emulation.setDeviceMetricsOverride", width=390, height=700, deviceScaleFactor=2, mobile=True)
+        chrome.send("Emulation.setTouchEmulationEnabled", enabled=True, maxTouchPoints=1)
+        chrome.wait(0.5)
+        sheet = "document.querySelector('.sheet:popover-open')"
+        place = f"(() => {{ const at = {sheet}?.getBoundingClientRect(); return at ? [at.left, at.right, at.bottom] : null; }})()"
+        self.press(chrome, "Open", "touch")
+        self.shows(chrome, place, [0, 390, 700])
+        self.shows(chrome, f"document.querySelector('#n0').innerText.includes('a sheet is open') && {sheet}.getAnimations().length", 0)
+        self.press(chrome, "Inside", "touch")
+        self.says(chrome, "a sheet is open")
+        # A finger that goes back leaves it there, one that goes down or presses beside it closes it.
+        top = chrome.ask(f"{sheet}.getBoundingClientRect().top")
+        self.touch(chrome, (200, top + 8), (200, top + 30), (200, top + 32))
+        chrome.wait(0.5)
+        self.shows(chrome, place, [0, 390, 700])
+        self.touch(chrome, *((200, top + 8 + step * 12) for step in range(12)))
+        self.says(chrome, "no sheet is open")
+        self.shows(chrome, place, None)
+        chrome.wait(0.5)  # Chrome takes a tap right after a fast swipe for the end of the swipe
+        self.press(chrome, "Open", "touch")
+        self.shows(chrome, place, [0, 390, 700])
+        # What is behind the sheet doesn't get the press that closes it.
+        at = chrome.ask("(() => { const at = document.querySelector('#n0 button').getBoundingClientRect(); return [at.x + at.width / 2, at.y + at.height / 2]; })()")
+        self.touch(chrome, at)
+        self.says(chrome, "no sheet is open")
+        chrome.wait(0.5)
+        self.says(chrome, "no sheet is open")
+        # The button of a branch has the name of the branch, and says whether that is open.
+        opener = "document.querySelector('.disclosure:not([style*=hidden])')"
+        self.assertIn(("treeitem", "Folder 1"), self.read_out(chrome))
+        self.assertIn(("button", "Folder 1"), self.read_out(chrome))
+        self.shows(chrome, f"{opener}.ariaExpanded", "false")
+        chrome.click(*chrome.ask(f"(() => {{ const at = {opener}.getBoundingClientRect(); return [at.x + at.width / 2, at.y + at.height / 2]; }})()"))
+        self.shows(chrome, f"{opener}.ariaExpanded", "true")
+        self.says(chrome, "Folder 11")
+        self.assertEqual(chrome.ask("[...document.querySelectorAll('.scroll')].map((each) => each.tabIndex)"), [0, 0, -1])
+        self.assertEqual(chrome.errors, [])
+
+    def test_the_look_of_an_app_s_own(self):
+        """Its colors in light and in dark, its corners and its fonts, on what the page paints and on the browser's controls. A person
+        who has forced the colors of all pages has those."""
+        chrome = self.window("Themed", THEMED, "Library.Image")
+        found = lambda words: f"getComputedStyle([...document.querySelectorAll('label')].find((each) => each.innerText == '{words}'))"
+        style = lambda path: f"getComputedStyle(document.querySelector('{path}'))"
+        look = ("[" + ", ".join([
+            "getComputedStyle(document.documentElement).backgroundColor", found("a link") + ".color", style("input[type=range]") + ".accentColor",
+            style("input[type=text]") + ".caretColor", style(".segments label") + ".backgroundColor",
+            "[...document.querySelector('canvas').getContext('2d').getImageData(20, 20, 1, 1).data].slice(0, 3).join()"]) + "]")
+        light, dark = "rgb(180, 67, 14)", "rgb(255, 157, 92)"
+        chrome.prefer(prefers_color_scheme="light")
+        self.shows(chrome, look, ["rgb(255, 248, 240)", light, light, light, light, "180,67,14"])
+        self.assertEqual(chrome.ask(f"[{found('Title')}.fontFamily, {found('Title')}.fontSize, {found('plain')}.fontFamily]"),
+                         ['"Warm Serif", system-ui, sans-serif', "34px", '"Warm \\"Sans\\"", system-ui, sans-serif'])
+        chrome.prefer(prefers_color_scheme="dark")
+        self.shows(chrome, look, ["rgb(32, 24, 16)", dark, dark, dark, dark, "255,157,92"])
+        chrome.prefer(prefers_color_scheme="dark", forced_colors="active")
+        system = chrome.ask("(() => { const probe = document.body.appendChild(document.createElement('i')); probe.style.color = 'Highlight'; "
+                            "const color = getComputedStyle(probe).color; probe.remove(); return color; })()")
+        self.shows(chrome, style("input[type=range]") + ".accentColor", system)
+        chrome.prefer(prefers_color_scheme="light")
+        self.press(chrome, "Other Look")
+        self.shows(chrome, f"{found('Title')}.fontFamily.includes('Warm')", False)
+        self.assertNotIn(light, chrome.ask(look))
+        self.assertEqual(chrome.errors, [])
+
+    def test_a_view_that_moves_and_one_that_fades(self):
+        chrome = self.window("Moves", MOVES)
+        found = lambda words: f"[...document.querySelectorAll('label')].find((each) => each.textContent == '{words}')"
+        # The words that go fade, and nobody can use them any more. Those below go up in many small steps, for which the browser lays out nothing.
+        watch = ("(() => { window.seen = []; const look = () => { const moving = " + found("It moves") + ", fading = " + found("It fades") + "; "
+                 "seen.push([moving.getBoundingClientRect().top, Number(getComputedStyle(fading).opacity), fading.inert, fading.checkVisibility({ visibilityProperty: true })]); "
+                 "requestAnimationFrame(look); }; look(); })()")
+        chrome.ask(watch)
+        self.press(chrome, "More")
+        self.shows(chrome, "seen.at(-1)[3]", False)
+        seen = chrome.ask("seen.splice(0)")
+        tops, shades = [each[0] for each in seen], [each[1] for each in seen if each[3]]
+        self.assertLess(tops[-1], tops[0] - 100)
+        self.assertGreater(len(set(tops)), 10)
+        self.assertEqual(tops, sorted(tops, reverse=True))
+        self.assertGreater(len(set(shades)), 10)
+        self.assertEqual(shades, sorted(shades, reverse=True))
+        self.assertGreater(sum(each[2] and each[3] for each in seen), 10)
+        self.assertFalse(seen[-1][2])
+        self.press(chrome, "More")
+        chrome.wait(2.5)
+        seen = chrome.ask("seen.splice(0)")
+        shades = [each[1] for each in seen if each[3]]
+        self.assertLess(shades[0], 0.5)
+        self.assertEqual((seen[-1][0], shades[-1]), (tops[0], 1))
+        # While a dialog fades, the page behind it can be used again.
+        self.press(chrome, "Ask")
+        self.shows(chrome, "document.querySelector('dialog').matches(':modal')", True)
+        # The layer behind it covers the whole page, although both belong to a list that is 60 points high.
+        self.shows(chrome, "(() => { const at = document.querySelector('.cover').getBoundingClientRect(); return [at.x, at.y, at.width - innerWidth, at.height - innerHeight]; })()", [0, 0, 0, 0])
+        self.shows(chrome, "document.querySelector('.cover').matches(':popover-open')", True)
+        chrome.wait(1.5)
+        self.press(chrome, "No")
+        self.shows(chrome, "document.querySelector('dialog').matches(':modal')", False)
+        self.assertTrue(chrome.ask("document.querySelector('dialog').open"))
+        self.shows(chrome, "document.querySelector('dialog').open", False)
+        # A person who wants less motion sees the end at once.
+        chrome.send("Emulation.setEmulatedMedia", features=[{"name": "prefers-reduced-motion", "value": "reduce"}])
+        chrome.wait(0.5)
+        chrome.ask("seen.splice(0)")
+        self.press(chrome, "More")
+        chrome.wait(1)
+        self.assertEqual({each[0] for each in chrome.ask("seen.splice(0)")}, {tops[0], tops[-1]})
+        self.assertEqual(chrome.errors, [])
+
+    def test_a_row_is_another_thing_for_a_screen_reader_when_it_shows_another_item(self):
+        chrome = self.window("Items", ROWS)
+        chrome.send("Accessibility.enable")
+        top = lambda row: chrome.ask(f"document.querySelector('.scroll').scrollTop = {row * 24}")
+        self.shows(chrome, "document.querySelector('[role=option]')?.ariaPosInSet", "1")
+        first = self.options(chrome)
+        self.assertEqual([name.split()[1] for name, _ in first], [str(at) for at in range(len(first))])
+        top(10)
+        self.shows(chrome, "[...document.querySelectorAll('[role=option]')].some((each) => each.innerText.startsWith('Row 30'))", True)
+        chrome.wait(0.3)
+        later = self.options(chrome)
+        numbers = [int(name.split()[1]) for name, _ in later]
+        self.assertEqual(numbers, sorted(numbers))
+        before = dict(first)
+        same = {name for name, thing in later if name in before}
+        self.assertGreater(len(same), 5)
+        self.assertEqual({name for name, thing in later if thing == before.get(name)}, same)
+        self.assertFalse({thing for name, thing in later if name not in same} & set(before.values()))
+        top(0)
+        self.shows(chrome, "[...document.querySelectorAll('[role=option]')].some((each) => each.innerText.startsWith('Row 0'))", True)
+        chrome.wait(0.3)
+        back = self.options(chrome)
+        self.assertEqual([name for name, _ in back], [name for name, _ in first])
+        self.assertFalse({thing for name, thing in back if name not in same} & {thing for _, thing in first + later})
+        self.assertEqual(chrome.errors, [])
+
+    def test_what_a_person_does_with_keys_a_mouse_a_finger_and_a_pen(self):
+        chrome = self.window("Kinds", KINDS)
+        # Chrome without a window has nobody who gives the page the keys.
+        chrome.send("Emulation.setFocusEmulationEnabled", enabled=True)
+        chrome.ask("window.dispatchEvent(new Event('focus')); 1")
+        self.says(chrome, "active: true")
+        chrome.ask("document.hasFocus = () => false; window.dispatchEvent(new Event('blur')); 1")
+        self.says(chrome, "active: false")
+        chrome.ask("delete document.hasFocus; window.dispatchEvent(new Event('focus')); 1")
+        self.says(chrome, "active: true")
+        chrome.click(*chrome.center("#n0 input"))
+        chrome.type("Zoé")
+        chrome.send("Input.imeSetComposition", text="にほ", selectionStart=2, selectionEnd=2)
+        chrome.wait(0.3)
+        self.assertIn("name: Zoé", self.text())
+        self.assertNotIn("にほ", self.text())
+        chrome.send("Input.insertText", text="日本")
+        self.says(chrome, "name: Zoé日本")
+        # The keyboards of Android mark each word until it's done, so there the app gets it at once.
+        chrome.send("Emulation.setUserAgentOverride", userAgent="Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 Chrome/140.0.0.0 Mobile Safari/537.36")
+        chrome.send("Page.reload")
+        chrome.wait(0.5)
+        chrome.wait_for("document.querySelectorAll('#n0 button').length > 0", 120)
+        chrome.click(*chrome.center("#n0 input"))
+        for word in ("Z", "Zo", "Zoé"):
+            chrome.send("Input.imeSetComposition", text=word, selectionStart=len(word), selectionEnd=len(word))
+            self.shows(chrome, "document.querySelector('#n0 label').innerText.endsWith(" + repr(f"name: {word}") + ")", True)
+        self.press(chrome, "Say Hello", "touch")
+        self.says(chrome, "said: hello")
+
+        self.press(chrome, "Wipe")
+        self.says(chrome, "said: wiped")
+        color = "getComputedStyle([...document.querySelectorAll('button')].find((each) => each.innerText.startsWith({!r}))).color"
+        self.assertNotEqual(chrome.ask(color.format("Wipe")), chrome.ask(color.format("Ask")))
+
+        self.press(chrome, "Ask", "pen")
+        self.shows(chrome, "document.querySelector('dialog').matches(':modal')", True)
+        self.press(chrome, "Yes")
+        self.says(chrome, "said: yes")
+        self.shows(chrome, "document.querySelector('dialog').open", False)
+        chrome.key("h", "KeyH", 72, modifiers=2)
+        self.says(chrome, "said: hello")
+
+        x, y = chrome.ask("(() => { const place = [...document.querySelectorAll('#n0 label')].find((each) => each.innerText.startsWith('Here')).getBoundingClientRect(); "
+                          "return [place.x + 20, place.y + place.height / 2]; })()")
+        chrome.click(x, y, button="right")
+        chrome.wait_for("document.querySelectorAll('.menu button').length === 4")
+        self.assertEqual(chrome.ask("[...document.querySelectorAll('.menu button')].map((each) => each.disabled)"), [False, False, True, False])
+        # The browser keeps Ctrl+N for itself, so nothing here says that it does something in the app.
+        self.assertEqual(chrome.ask("[...document.querySelectorAll('.menu button')].map((each) => each.querySelector('kbd')?.innerText ?? '')"), ["Ctrl+H", "", "", ""])
+        chrome.key("ArrowDown", number=40)
+        chrome.key("Enter", number=13, text="\r")
+        self.says(chrome, "said: copied")
+        self.shows(chrome, "document.querySelectorAll('.menu').length", 0)
+
+        file = self.folder / "Small.txt"
+        file.write_bytes(b"small")
+        chrome.send("Page.setInterceptFileChooserDialog", enabled=True)
+        self.press(chrome, "Open File")
+        chrome.wait(0.5)
+        chooser = next(each["params"] for each in chrome.events if each["method"] == "Page.fileChooserOpened")
+        chrome.send("DOM.setFileInputFiles", files=[str(file)], backendNodeId=chooser["backendNodeId"])
+        self.says(chrome, "said: read Small.txt")
+        self.assertEqual(chrome.lines, ["5 bytes"])
+        chrome.send("Page.setInterceptFileChooserDialog", enabled=True, cancel=True)
+        self.press(chrome, "Open File")
+        self.says(chrome, "said: canceled")
+        self.press(chrome, "One More")
+        for _ in range(100):
+            tabs = [each["url"] for each in chrome.send("Target.getTargets")["targetInfos"] if each["type"] == "page"]
+            if len(tabs) == 2 and tabs[0] == tabs[1]:
+                break
+            chrome.wait(0.05)
+        self.assertEqual(tabs, [chrome.ask("location.href")] * 2)
+        self.assertEqual(chrome.errors, [])
+
+        # A call of the browser that fails is told, and the program goes on. Behind the new tab this one would have no frames.
+        chrome.send("Page.bringToFront")
+        chrome.ask("HTMLDialogElement.prototype.showModal = () => { throw new Error('refused here'); }; 1")
+        self.press(chrome, "Ask")
+        chrome.wait(0.5)
+        self.assertIn("refused here", " ".join(chrome.errors))
+        chrome.key("Escape", number=27)  # a command behind a dialog has no keys
+        chrome.wait(0.5)
+        chrome.key("h", "KeyH", 72, modifiers=2)
+        self.says(chrome, "said: hello")
+
+
+if __name__ == "__main__":
+    unittest.main()

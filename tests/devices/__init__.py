@@ -22,6 +22,7 @@ from __future__ import annotations
 import contextlib
 import fcntl
 import importlib
+import itertools
 import json
 import os
 import re
@@ -59,6 +60,10 @@ class Missing(RuntimeError):
     """The device isn't on this computer. The message says what is missing."""
 
 
+class Unsettled(RuntimeError):
+    """The device didn't get to run the program, so nothing is known of it. The message says why."""
+
+
 class Streams(NamedTuple):
     """The input of a program, its output and its error output, as `subprocess` takes them."""
     input: int | BinaryIO
@@ -69,6 +74,11 @@ class Streams(NamedTuple):
         """For a device that brings the output of a program at its end."""
         to = self.errors if errors and self.errors != subprocess.STDOUT else self.output
         os.write(to if isinstance(to, int) else to.fileno(), data) if data else None
+
+    def are_one(self) -> bool:
+        """Whether the errors go where the output goes, so that the order of both counts."""
+        output, errors = (each if isinstance(each, int) else each.fileno() for each in (self.output, self.errors))
+        return errors == subprocess.STDOUT or os.path.sameopenfile(output, errors)
 
 
 class Device:
@@ -196,12 +206,30 @@ def script(path: Path, command: list[str]) -> str:
     return str(path)
 
 
+PREPARED = itertools.count()
+
+
+@contextlib.contextmanager
+def preparing():
+    """The device gets ready for a program meanwhile. In a test of `suite.py` that time isn't the program's."""
+    if not (started := os.environ.get("BTRC_DEVICES_STARTED")):
+        yield
+        return
+    busy = Path(f"{started}.busy-{os.getpid()}-{next(PREPARED)}")
+    busy.touch()
+    try:
+        yield
+    finally:
+        busy.unlink(missing_ok=True)
+
+
 @contextlib.contextmanager
 def alone(path: Path):
     """Inside of `with`, no other process and no other thread has this lock."""
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("w") as file:
-        fcntl.flock(file, fcntl.LOCK_EX)
+        with preparing():
+            fcntl.flock(file, fcntl.LOCK_EX)
         yield
 
 
@@ -218,17 +246,24 @@ def started(here: Device) -> bool:
 def through(command: list, streams: Streams, variables: dict[str, str]):
     """Starts a command that runs a program on the device, and passes its output on. That a signal ended the program isn't
     part of the output, though the command says so in the last line: the exit status tells it."""
-    merged, pieces = streams.errors == subprocess.STDOUT, []
+    merged = streams.errors == subprocess.STDOUT
     with subprocess.Popen(command, stdin=streams.input, stdout=subprocess.PIPE if merged else streams.output,
                           stderr=subprocess.STDOUT if merged else subprocess.PIPE, env=variables) as process:
-        pipe = process.stdout if merged else process.stderr
-        reader = threading.Thread(target=lambda: pieces.extend(iter(lambda: pipe.read1(1 << 16), b"")), daemon=True)
+
+        def pass_on() -> None:
+            held = b""
+            while piece := (process.stdout if merged else process.stderr).read1(1 << 16):
+                held += piece
+                last = SIGNAL.search(held)  # it's the program's own if more comes after it
+                streams.write(held[:last.start()] if last else held, errors=True)
+                held = last[0] if last else b""
+
+        reader = threading.Thread(target=pass_on, daemon=True)
         reader.start()
         try:
             yield process
         finally:
             reader.join(10)
-            streams.write(SIGNAL.sub(b"", b"".join(pieces)), errors=True)
 
 
 def wait(ended: Callable[[], bool], timeout: float, room: Path, picture: Callable[[Path], None]) -> None:

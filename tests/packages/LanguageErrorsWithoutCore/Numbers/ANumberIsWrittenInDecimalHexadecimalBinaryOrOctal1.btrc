@@ -1,0 +1,5 @@
+//! Moved from test_language.Numbers.
+
+void aNumberIsWrittenInDecimalHexadecimalBinaryOrOctal1() {
+	i64 a = 1__0; // 10: error E0001: '1__0' isn't a number
+}

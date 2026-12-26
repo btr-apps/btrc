@@ -361,7 +361,7 @@ class Checker(Flow):
             error.reached, error.called = index, error.called or any(  # what the name means, or `memberOf` says so
                 each.takes == "Function" or each.has("memberOf") and len(each.annotation("memberOf").values) > 1
                 for each in passed)
-            return error
+            return error.with_traceback(None)  # which has all that called this, and so the list that this goes to
         return core
 
     def commit(self, core: Core) -> Core:

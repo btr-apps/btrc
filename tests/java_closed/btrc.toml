@@ -1,0 +1,52 @@
+[package]
+name = "JavaClosed"
+stdlib = ["Library.Core"]
+
+[app]
+name = "Closed files"
+identifier = "btrc.javaclosed"
+
+[[native.bindings]]
+module = "JavaClosed.RawFiles"
+os = ["android"]
+sdk-jar = ["platforms/android-36/android.jar"]
+symbols = [
+	"android/app/Activity.finishAndRemoveTask", "android/content/Context.getFilesDir", "java/io/File.getPath",
+	"java/io/FileOutputStream.new(Ljava/lang/String;)V", "java/io/FileOutputStream.getFD", "java/io/FileOutputStream.getChannel", "java/nio/channels/FileChannel.size",
+	"java/io/FileOutputStream.write(I)V",
+	"java/io/RandomAccessFile.new(Ljava/lang/String;Ljava/lang/String;)V", "java/io/RandomAccessFile.getFD", "java/io/RandomAccessFile.close",
+	"java/io/FileDescriptor.valid", "java/util/Optional.of", "java/util/Optional.ifPresent",
+]
+
+[native.bindings.overrides]
+"java/io/FileOutputStream.getFD" = { result = "handle:FileDescriptor" }
+"java/io/FileOutputStream.getChannel" = { result = "handle:FileChannel" }
+"java/io/RandomAccessFile.getFD" = { result = "handle:FileDescriptor" }
+"java/util/Optional.of" = { result = "handle:JavaOptional" }
+"android/content/Context.getFilesDir" = { result = "handle:File" }
+"java/io/File.getPath" = { result = "text" }
+
+[native.bindings.resources]
+Activity = { types = ["Landroid/app/Activity;", "Landroid/content/Context;"] }
+FileOutputStream = { types = ["Ljava/io/FileOutputStream;", "Ljava/lang/Object;"] }
+JavaOptional = { types = ["Ljava/util/Optional;"] }
+RandomAccessFile = { types = ["Ljava/io/RandomAccessFile;"], closes = false }
+
+[[native.bindings.delegates]]
+name = "TestActivity"
+made-by = "system"
+thread = "caller"
+super = "android/app/Activity"
+methods = [{ name = "created", selector = "onCreate", super = "first" }]
+
+# `Optional.ifPresent` calls it before it returns.
+[[native.bindings.delegates]]
+name = "FileListener"
+thread = "caller"
+protocols = ["java/util/function/Consumer"]
+[[native.bindings.delegates.methods]]
+name = "given"
+selector = "accept"
+encoding = "(Ljava/lang/Object;)V"
+result = "void"
+params = [{ name = "file", role = "handle", handle = "FileOutputStream", c-type = "void *" }]

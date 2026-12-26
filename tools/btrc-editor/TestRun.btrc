@@ -1,0 +1,238 @@
+//! TestRun: one test or doc sample that runs because somebody has asked for it in the editor.
+
+import BtrcEditor.Engine;
+import EngineClient.EngineClient;
+import Library.Core.Bytes.ByteQueue;
+import Library.Core.Concurrency.{Atomic, BlockingQueue, Task};
+import Library.Core.Data.{JSON, JSONNode};
+import Library.Core.Text.UTF8;
+import Library.Core.Time.{Clock, Duration};
+import Library.System.{ChildPipe, Path, Process, Signal};
+
+/// How long a test may take. A sample is ended by what runs it.
+const i64 TEST_LIMIT_MS = 60000;
+/// How long a program may still run when its output has ended.
+const i64 TEST_GRACE_MS = 2000;
+/// How often it looks whether the test's time is up or nobody wants it any more.
+const i64 TEST_LOOK_MS = 50;
+/// How much of what a test writes is kept, from its end.
+const i64 SHOWN_BYTES = 65536;
+
+/// A place in a file that can be run: a test with its full name, or a sample in a doc comment, whose name says where it is.
+struct TestMark {
+	const string name;
+	const i64 line;
+	const bool isSample;
+}
+
+/// The marks of a text in the order of their lines. `tests` is what the engine says of the file's tests.
+Vector<TestMark> marksOf(string text, JSONNode tests) {
+	Vector<TestMark> found = [];
+	for each in tests.items {
+		found.push(TestMark(each["name"].text, each["line"].integer, isSample = false));
+	}
+	i64 line = 0;
+	bool isInside = false;
+	for each in text.split("\n") {
+		line += 1;
+		string comment = each.trim();
+		if (!comment.startsWith("///") && !comment.startsWith("//!")) {
+			isInside = false;
+			continue;
+		}
+		comment = comment.sliceFrom(3).trim();
+		if (comment.startsWith("```")) {
+			if (!isInside && (comment == "```btrc" || comment.startsWith("```btrc ") && !comment.contains("ignore"))) {
+				found.push(TestMark(sampleName(line + 1), line + 1, isSample = true));
+			}
+			isInside = !isInside;
+		}
+	}
+	found.sortByKey((each) => each.line);
+	return found;
+}
+
+/// The name of the sample whose code starts at a line.
+string sampleName(i64 line) {
+	return f"line {line}";
+}
+
+/// What came of a run. `line` is where the failure is, from 1, or 0 if nothing says so.
+struct TestEnd {
+	const bool passed;
+	const string output;
+	const i64 line;
+	const i64 millis;
+
+	/// Reads what `shape` wrote.
+	static TestEnd read(string text) {
+		JSONNode found = JSON.read(text);
+		return TestEnd(found["passed"].boolean, found["output"].text, found["line"].integer, found["millis"].integer);
+	}
+
+	JSONValue shape() {
+		return JSONValue.Object({
+			"passed": JSONValue.Bool(self.passed), "output": JSONValue.Text(self.output), "line": JSONValue.Int(self.line), "millis": JSONValue.Int(self.millis),
+		});
+	}
+}
+
+/// How a program has ended, and the last part of what it wrote. The errors of a sample go where those of this server go, which an
+/// editor keeps in a log.
+struct RunEnd {
+	const i32? code;
+	const string output;
+	const string errors;
+}
+
+/// Collects what `read` brings until there is no more, and returns the last part of it. `read` fills some memory and returns how many
+/// bytes that were.
+string lastOutput(@send Function<i64(MemoryRange<u8>)> read) {
+	ByteQueue kept = ByteQueue();
+	try {
+		i64 size = read(kept.room(4096));
+		while (size > 0) {
+			kept.keep(size);
+			if (kept.length > SHOWN_BYTES) {
+				kept.drop(kept.length - SHOWN_BYTES);
+			}
+			size = read(kept.room(4096));
+		}
+	} catch (IError ignored) {} // the program has ended
+	return UTF8.decodeLossy(kept.waiting());
+}
+
+/// What a test's program wrote without the lines about the tests that passed or didn't run.
+string ownLines(string output) {
+	return string.join(output.split("\n").filter((line) => !line.startsWith("[SKIP] ") && !line.startsWith("[PASS] ")), "\n").trimEnd();
+}
+
+/// Why a sample has failed, from the output of `docs-test --json`.
+string sampleMessage(string output) {
+	try {
+		string message = "";
+		for each in JSON.read(output).items {
+			message = each["message"].textOr("");
+		}
+		return message;
+	} catch (IError ignored) {
+		return output;
+	}
+}
+
+/// A run. A `@test` is run by the program of its package, which gets the test's full name as its argument, as in
+/// `btrc-build test Notes StoreTest.addsANote`. A sample in a doc comment is a program of its own.
+///
+/// A thread builds and runs. An arrival without a text says that a test is built and starts now, and the next one is its end as JSON,
+/// which `TestEnd.read` reads.
+class TestRun {
+	/// The editor's request, which the end of the run answers.
+	const JSONValue id;
+	const string path;
+	/// The name of its mark, and the line of the test or of the sample, from 1.
+	const string name;
+	const i64 line;
+	private const Atomic<bool> isUnwanted = Atomic<bool>(false);
+
+	/// `name` is the full name of a test, or an empty text for the sample at `line`. The end of the run arrives as from `number`.
+	TestRun(JSONValue id, i64 number, string package, string path, string name, i64 line, BlockingQueue<Arrival> arrivals) {
+		self.id = id;
+		self.path = path;
+		self.name = name.isEmpty ? sampleName(line) : name;
+		self.line = line;
+		Atomic<bool> isUnwanted = self.isUnwanted;
+		spawn(() => {
+			arrivals.push(Arrival(number, TestRun.run(number, package, path, name, line, isUnwanted, arrivals)));
+		}).detach();
+	}
+
+	/// Ends a test, whose end arrives as that of any other. A sample goes on to its own limit, and then what runs it clears up.
+	void stop() {
+		self.isUnwanted.set(true);
+	}
+
+	/// Builds and runs it, and returns how it ended, as JSON.
+	private static string run(i64 number, string package, string path, string name, i64 line, Atomic<bool> isUnwanted, BlockingQueue<Arrival> arrivals) {
+		i64 start = Clock.monotonicMillis();
+		TestEnd end = TestEnd(false, "", 0, 0);
+		try {
+			if (name.isEmpty) {
+				Vector<string> command = builderCommand(["docs-test", path, "--json", "--line", f"{line}", "--package", package]);
+				RunEnd ran = TestRun.follow(command[0], command.sliceFrom(1), package, null);
+				end = TestEnd(ran.code == 0, sampleMessage(ran.output), 0, Clock.monotonicMillis() - start);
+			} else {
+				string program = TestRun.build(package);
+				arrivals.push(Arrival(number, null));
+				RunEnd ran = TestRun.follow(program, [name], package, isUnwanted);
+				string said = ran.code == null ? f"it was stopped after {TEST_LIMIT_MS / 1000} seconds" : f"{ran.errors}\n{ownLines(ran.output)}".trim();
+				end = TestEnd(ran.code == 0, isUnwanted.get() ? "it was stopped" : said, failureIn(said, path), Clock.monotonicMillis() - start);
+			}
+		} catch (IError error) {
+			end = TestEnd(false, error.message(), 0, Clock.monotonicMillis() - start);
+		}
+		return JSON.stringify(end.shape());
+	}
+
+	/// Builds the program of a package, and returns its path. Throws the first error in its code.
+	private static string build(string package) {
+		EngineClient engine = EngineClient(package);
+		try {
+			JSONNode built = engine.ask("build", {"package": JSONValue.Text(package), "profile": JSONValue.Text("debug")});
+			for each in built["diagnostics"].items {
+				throw StateError(each.text);
+			}
+			if (built["executable"].isNull) {
+				throw StateError("the package has no program that runs its tests");
+			}
+			return built["executable"].text;
+		} finally {
+			engine.close();
+		}
+	}
+
+	/// Runs a program in the folder of the package to its end. A test, which is one with `isUnwanted`, ends when that is set or its time
+	/// is up, and has no exit code then. It fails if objects are left that keep each other.
+	private static RunEnd follow(string program, Vector<string> args, string package, Atomic<bool>? isUnwanted) {
+		bool isTest = isUnwanted != null;
+		ChildProcess child = Process.spawn(program, args, isTest ? {"BTRC_REPORT": "fail"} : null, package, pipes = true, errors = isTest ? ChildErrors.Piped : ChildErrors.Shared);
+		try {
+			child.input.close();
+			ChildPipe output = child.output;
+			BlockingQueue<string> said = BlockingQueue<string>();
+			spawn(() => { said.push(lastOutput((room) => output.read(room))); }).detach();
+			BlockingQueue<string> wrong = BlockingQueue<string>();
+			if (isTest) {
+				ChildPipe errors = child.errors;
+				spawn(() => { wrong.push(lastOutput((room) => errors.read(room))); }).detach();
+			}
+			i64 end = Clock.monotonicMillis() + TEST_LIMIT_MS;
+			bool isLate = false;
+			string? text = said.popWithin(TEST_LOOK_MS * NANOS_PER_MILLI);
+			while (text == null) {
+				if (isUnwanted != null && !isLate && (Clock.monotonicMillis() > end || isUnwanted.get())) {
+					isLate = true;
+					child.kill(Signal.SIGKILL);
+				}
+				text = said.popWithin(TEST_LOOK_MS * NANOS_PER_MILLI);
+			}
+			i32 code = child.waitFor(TEST_GRACE_MS) || child.stop();
+			string errors = isTest ? wrong.popWithin(TEST_GRACE_MS * NANOS_PER_MILLI) || "" : "";
+			return RunEnd(isLate ? null : code, text || "", errors);
+		} finally {
+			child.close();
+		}
+	}
+}
+
+/// The first line of a test's file that the output names, as in `Drums.TrackTest:12` or `TrackTest.btrc:12`, or 0.
+i64 failureIn(string output, string path) {
+	string module = f"{Path.stem(path)}:";
+	string name = output.contains(module) ? module : f"{Path.fileName(path)}:";
+	i64 at = output.indexOf(name);
+	i64 from = at + name.length;
+	i64 end = from;
+	while (at >= 0 && end < output.length && output.byteAt(end) >= '0' && output.byteAt(end) <= '9') {
+		end += 1;
+	}
+	return at < 0 ? 0 : output.slice(from, end).parseI64() || 0;
+}

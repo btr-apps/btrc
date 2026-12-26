@@ -22,6 +22,7 @@ UIPasteboard resolvePasteboard(string? boardName) {
 
 /// A menu of UIKit. It's made anew each time that it opens, with what the commands say then.
 class UIKitMenu implements IMenuPeer {
+	/// The title as UIKit shows it, with U+FFFD for what isn't UTF-8.
 	public string title { get; private set; }
 	private @ui Function<void(string)>? invoke;
 	private @ui Function<(bool, bool)(string)>? stateOf;
@@ -35,7 +36,7 @@ class UIKitMenu implements IMenuPeer {
 
 	/// `onInvoke` runs what a person chooses. `stateOf` says whether a row can be chosen now, and whether it has a mark.
 	UIKitMenu(string title, @ui Function<void(string)> onInvoke, @ui Function<(bool, bool)(string)> stateOf) {
-		self.title = title;
+		self.title = textOf(makeNSString(title));
 		self.invoke = onInvoke;
 		self.stateOf = stateOf;
 		self.chosen = UIKitMenuChoice((entry) => {
@@ -93,14 +94,14 @@ class UIKitMenu implements IMenuPeer {
 		return false;
 	}
 
-	/// What the row of `name` is called.
-	string labelOf(string name) {
+	/// The row of the command `name`, or null.
+	MenuEntry? entryOf(string name) {
 		for entry in self.entries {
 			if (entry.name == name) {
-				return entry.label;
+				return entry;
 			}
 		}
-		return "";
+		return null;
 	}
 
 	/// The rows that open a menu, and the others.
@@ -150,7 +151,7 @@ class UIKitMenu implements IMenuPeer {
 	private UIMenuElement rowOf(MenuEntry entry) {
 		UIMenuElement row = UIAction_actionWithTitle_image_identifier_handler(makeNSString(entry.label), null, makeNSString(entry.name), self.chosen);
 		var (canRun, isOn) = self.stateNow(entry.name);
-		UIAction_setAttributes(row, canRun ? 0 : MENU_DISABLED);
+		UIAction_setAttributes(row, attributesOf(entry, canRun));
 		UIAction_setState(row, isOn ? MENU_ON : 0);
 		return row;
 	}
@@ -183,6 +184,11 @@ class UIKitMenu implements IMenuPeer {
 	~UIKitMenu() {
 		self.close();
 	}
+}
+
+/// How UIKit shows the row of `entry`: gray when it can't run, and red when its command destroys something.
+u64 attributesOf(MenuEntry entry, bool canRun) {
+	return (canRun ? 0 : MENU_DISABLED) | (entry.isDestructive ? MENU_DESTRUCTIVE : 0);
 }
 
 /// The rows between two lines of a menu.

@@ -231,17 +231,73 @@ public class UTF8 {
 	/// replacing ill-formed UTF-8 byte subsequences per Unicode maximal-subpart U+FFFD rules. Throws
 	/// `NULError` if `text` has a NUL, which would end it early.
 	public static MemoryRange<u16> encodeUTF16UnitsNullTerminated(string text) {
-		text.requireNoNUL();
 		if (text.length == I64_MAX) {
 			throw OutOfMemory(text.length);
 		}
-		Vector<u16> units = Vector<u16>(text.length + 1);
-		UTF8.pushUTF16Units(units, text);
-		units.push(u16(0));
-		return units.memoryRange();
+		MemoryRange<u16> units = MemoryRange.allocate<u16>(text.length + 1);
+		return units.sliceTo(UTF8.writeUTF16(text, units, false) + 1);
 	}
 
-	private static void pushUTF16Units(Vector<u16> units, string text) {
+	/// Writes `text` in UTF-16 and a 0 behind it into `into`, which needs room for `text.length + 1` units, and returns how many there are
+	/// before the 0. It allocates nothing. A name in Windows may have half of a surrogate pair in it, which UTF-8 can't hold: it stands in a
+	/// string as the three bytes that UTF-8 would use for its number, and `keepsHalves` makes the half of them again. All else that is no
+	/// UTF-8 becomes U+FFFD, as in `decodeLossy`. Throws `NULError` if `text` has a NUL, which would end it early.
+	public static i64 writeUTF16(string text, MemoryRange<u16> into, bool keepsHalves = true) {
+		if (into.length <= text.length) {
+			throw IndexError(text.length, into.length);
+		}
+		i64 written = 0;
+		i64 at = 0;
+		while (at < text.length) {
+			u8 first = text.byteAt(at);
+			if (first == 0) {
+				throw NULError(at);
+			}
+			if (first < 0x80) {
+				into[written] = u16(first);
+				written += 1;
+				at += 1;
+				continue;
+			}
+			if (keepsHalves && UTF8.isHalf(text, at)) {
+				into[written] = u16(0xD000 | (u16(text.byteAt(at + 1) & 0x3F) << 6) | u16(text.byteAt(at + 2) & 0x3F));
+				written += 1;
+				at += 3;
+				continue;
+			}
+			var (decoded, step) = UTF8.decodeNextString(text, at);
+			i32 char = decoded < 0 ? 0xFFFD : decoded;
+			at += Math.max(1, step);
+			if (char < 0x10000) {
+				into[written] = u16(char);
+				written += 1;
+			} else {
+				into[written] = u16(0xD800 | ((char - 0x10000) >> 10));
+				into[written + 1] = u16(0xDC00 | ((char - 0x10000) & 0x3FF));
+				written += 2;
+			}
+		}
+		into[written] = 0;
+		return written;
+	}
+
+	/// Whether the three bytes of half a surrogate pair are at `at`.
+	private static bool isHalf(string text, i64 at) {
+		return at + 2 < text.length && text.byteAt(at) == 0xED && text.byteAt(at + 1) >= 0xA0 && text.byteAt(at + 1) <= 0xBF && (text.byteAt(at + 2) & 0xC0) == 0x80;
+	}
+
+	/// Adds the UTF-16 code units of `text` to `units`, as `encodeUTF16Units` gives them. Who converts many texts clears `units` before
+	/// each and asks for no memory again.
+	/// ```btrc
+	/// import Library.Core.Text.UTF8;
+	///
+	/// void main() {
+	/// 	Vector<u16> units = [];
+	/// 	UTF8.pushUTF16Units(units, "a😀");
+	/// 	Console.print(units.length); // => 3
+	/// }
+	/// ```
+	public static void pushUTF16Units(Vector<u16> units, string text) {
 		i64 i = 0;
 		while (i < text.length) {
 			var (cp, step) = UTF8.decodeNextString(text, i);

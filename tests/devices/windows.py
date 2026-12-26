@@ -1,9 +1,10 @@
 r"""Windows 11 in a virtual machine that somebody else started: this only uses it. `BTRC_WINDOWS_LIVE` names a script that the
 guest has, in the folder beside its key and the number of its port. Without the variable it's the guest in ~/.cache/btrc/work/win-live.
 
-A program of ours stays on the guest's desktop, `agent`, and starts the others: it gets a program with its folder through one TCP port and
-sends back what the program has changed there. All of the input goes there before the start, and the output comes at the end, as two parts.
-The program reaches this computer's TCP ports through ssh, as the guest has no other network.
+A program of ours stays on the guest's desktop, `agent`, and starts the others: it gets a program with its folder through one TCP port,
+passes on what the program reads and writes, and sends back what it has changed in the folder. When the runner is ended, so is the program.
+Another agent says what a program has in its memory and on which ports it listens. The program and this computer reach each other's TCP ports
+through ssh, as the guest has no other network.
 """
 
 from __future__ import annotations
@@ -21,18 +22,20 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
 import time
 import uuid
 from pathlib import Path
 
 from tests import real_headers
 
-from . import ROOT, Device, Streams
+from . import ROOT, Device, Streams, preparing
 
 LIVE = Path(os.environ.get("BTRC_WINDOWS_LIVE") or Path.home() / ".cache/btrc/work/win-live/bin/windows-live.sh")
 GUEST = LIVE.parents[1]
 BUSY = 300  # seconds that the guest may take for an answer
-BESIDE = 2  # as many programs run there at the same time, since others use the guest too
+BESIDE = 4  # as many programs run there at the same time. A test can need two, a server and its client. The next agent only answers questions
+OUTPUT, ERRORS, LAST = 0, 1, 2  # what a part of an agent's answer is
 
 
 def words(*more: str) -> list:
@@ -79,19 +82,22 @@ class Guest(Device):
         return f"C:/n/btrc-{os.getpid()}-{uuid.uuid4().hex[:12]}"
 
     def running(self) -> bool:
-        return all(map(self.answers, range(BESIDE)))
+        return all(map(self.answers, range(BESIDE + 1)))
+
+    def state(self, number: int) -> Path:
+        """Where an agent of this version is. Another version has its own, which ends when nobody has asked it for a while."""
+        return self.home / f"agent-{number}-{source()[:12]}.json"
 
     def answers(self, number: int) -> bool:
-        """Whether an agent of this version is there."""
-        state = self.home / f"agent-{number}.json"
-        if not state.exists() or (known := json.loads(state.read_text()))["source"] != source():
+        if not self.state(number).exists():
             return False
+        known = json.loads(self.state(number).read_text())
         with socket.socket() as way:
             return way.connect_ex(("127.0.0.1", known["port"])) == 0 and Path(f"/proc/{known['ssh']}").exists()
 
     def start(self) -> None:
         program = self.built(ROOT / "tests/devices/agent")
-        for number in range(BESIDE):
+        for number in range(BESIDE + 1):
             if self.answers(number):
                 continue
             at = self.folder().replace("/", "\\")
@@ -109,7 +115,7 @@ class Guest(Device):
             way = subprocess.Popen([*words("-oControlMaster=no", "-oControlPath=none", "-oExitOnForwardFailure=yes", "-oServerAliveInterval=30",
                                            "-L", f"127.0.0.1:{port}:127.0.0.1:{theirs}"), wait],
                                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
-            (self.home / f"agent-{number}.json").write_text(json.dumps({"source": source(), "port": port, "ssh": way.pid}))
+            self.state(number).write_text(json.dumps({"port": port, "ssh": way.pid}))
             end = time.monotonic() + BUSY
             while not self.answers(number):
                 if way.poll() is not None or time.monotonic() > end:
@@ -118,12 +124,13 @@ class Guest(Device):
 
     @contextlib.contextmanager
     def agent(self):
-        """The port of an agent that nobody else uses inside of `with`."""
+        """The port of an agent that can run a program, and that nobody else uses inside of `with`."""
         with contextlib.ExitStack() as opened:
             locks = [opened.enter_context(open(self.home / f"agent-{number}.lock", "w")) for number in range(BESIDE)]
-            while (number := next(filter(lambda each: taken(locks[each]), range(BESIDE)), None)) is None:
-                time.sleep(0.1)
-            yield json.loads((self.home / f"agent-{number}.json").read_text())["port"]
+            with preparing():
+                while (number := next(filter(lambda each: taken(locks[each]), range(BESIDE)), None)) is None:
+                    time.sleep(0.1)
+            yield json.loads(self.state(number).read_text())["port"]
 
     @contextlib.contextmanager
     def reaching(self, ports: set[tuple[str, int]]):
@@ -144,27 +151,28 @@ class Guest(Device):
             place: str = ".", there: str = "") -> int:
         """`place` is the folder in `room` where the program starts, and `there` the folder in the guest."""
         there = there or self.folder()
-        given = os.fdopen(os.dup(streams.input), "rb").read() if isinstance(streams.input, int) and streams.input >= 0 else b""
-        files, data = [{"name": "work", "size": -1}], []
-        for file in sorted(room.rglob("*")):
+        brought = Path(program).parent / "Files"  # links to what the app brings
+        found = [(f"work/{file.relative_to(room)}", file) for file in sorted(room.rglob("*"))]
+        found += [(f"Files/{file.relative_to(brought)}", file) for file in sorted(brought.rglob("*", recurse_symlinks=True))]
+        files, data = [{"name": name, "size": -1} for name in ("work", *["Files"] * brought.exists())], []
+        for name, file in found:
             if file.is_dir() or file.is_file():  # and not a link that leads nowhere
-                files.append({"name": f"work/{file.relative_to(room)}", "size": -1 if file.is_dir() else file.stat().st_size})
+                files.append({"name": name, "size": -1 if file.is_dir() else file.stat().st_size})
                 data += [] if file.is_dir() else [file.read_bytes()]
         files.append({"name": f"{program.stem}.exe", "size": len(own := program.read_bytes())})
         asked = json.dumps({"folder": there, "program": f"{there}/{program.stem}.exe", "arguments": arguments, "variables": variables, "place": place,
-                            "millis": int(timeout * 1000), "input": len(given), "files": files}).encode()
+                            "millis": int(timeout * 1000), "files": files}).encode()
         with self.agent() as port, socket.create_connection(("127.0.0.1", port), 60) as way, way.makefile("rb") as back:
             way.settimeout(timeout + BUSY)
-            way.sendall(b"".join([struct.pack("<q", len(asked)), asked, *data, own, given]))
-            size = back.read(8)
-            if len(size) < 8:
-                raise RuntimeError("the agent in the guest gave no answer")
-            said = json.loads(back.read(struct.unpack("<q", size)[0]))
+            way.sendall(b"".join([struct.pack("<q", len(asked)), asked, *data, own]))
+            threading.Thread(target=feed, args=[streams.input, way], daemon=True).start()
+            while (part := received(back))[0] != LAST:
+                streams.write(posix(part[1], there, program.stem), errors=part[0] == ERRORS)
+            said = json.loads(part[1])
             if "why" in said:
-                raise (TimeoutError if said["isLate"] else RuntimeError)(said["why"])
-            output, errors = back.read(said["output"]), back.read(said["errors"])
-            streams.write(posix(output, there, program.stem))
-            streams.write(posix(errors, there, program.stem), errors=True)
+                raise RuntimeError(said["why"])
+            if said["isLate"]:
+                raise TimeoutError(f"it was ended after {timeout:g} s")
             left = {each["name"] for each in said["files"]}
             for file in sorted(room.rglob("*"), reverse=True):
                 if str(file.relative_to(room)) not in left and (file.is_dir() or file.is_file()):
@@ -176,6 +184,56 @@ class Guest(Device):
                 elif not each["isSame"]:
                     file.write_bytes(back.read(each["size"]))
         return said["exit"] & 0xFF
+
+
+    def ask(self, what: str, of: str) -> bytes:
+        """`what` is about the program that runs in the folder whose name begins with `of`."""
+        port = json.loads(self.state(BESIDE).read_text())["port"]
+        asked = json.dumps({"what": what, "in": "C:/n", "of": of}).encode()
+        with socket.create_connection(("127.0.0.1", port), 60) as way, way.makefile("rb") as back:
+            way.settimeout(BUSY)
+            way.sendall(struct.pack("<q", len(asked)) + asked)
+            return received(back)[1]
+
+    def memory(self, number: int) -> bytes:
+        return self.ask("memory", f"btrc-{number}-")
+
+    @contextlib.contextmanager
+    def reached(self, there: str):
+        ways = set()
+
+        def look() -> None:
+            for at in map(str, json.loads(self.ask("ports", there.rpartition("/")[2]) or "[]")):
+                host, _, port = at.rpartition(":")
+                way = f"[::1]:{port}:[::1]:{port}" if "[" in host else f"127.0.0.1:{port}:127.0.0.1:{port}"
+                if way not in ways:
+                    ways.add(way)
+                    ssh("exit 0")  # the connection that it becomes a part of
+                    ssh("", "-O", "forward", "-L", way)
+
+        try:
+            yield look
+        finally:
+            for way in ways:
+                with contextlib.suppress(RuntimeError):
+                    ssh("", "-O", "cancel", "-L", way)
+
+
+def received(back) -> tuple[int, bytes]:
+    """The next part of an agent's answer."""
+    head = back.read(16)
+    if len(head) < 16:
+        raise RuntimeError("the agent in the guest gave no answer")
+    kind, length = struct.unpack("<qq", head)
+    return kind, back.read(length)
+
+
+def feed(source: int | io.IOBase, way: socket.socket) -> None:
+    """Sends a program its input as it comes, and at the end a part without bytes."""
+    with contextlib.suppress(OSError):  # the program has ended
+        while data := os.read(source if isinstance(source, int) else source.fileno(), 1 << 16) if source != subprocess.DEVNULL else b"":
+            way.sendall(struct.pack("<q", len(data)) + data)
+        way.sendall(struct.pack("<q", 0))
 
 
 def taken(lock) -> bool:
@@ -190,7 +248,7 @@ def taken(lock) -> bool:
 def source() -> str:
     """The version of the agent."""
     folder = ROOT / "tests/devices/agent"
-    return hashlib.sha256(b"".join((folder / name).read_bytes() for name in ("btrc.toml", "Main.btrc"))).hexdigest()
+    return hashlib.sha256(b"".join(file.read_bytes() for file in sorted(folder.glob("*.*")))).hexdigest()
 
 
 def posix(said: bytes, there: str, program: str) -> bytes:

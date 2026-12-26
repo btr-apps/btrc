@@ -1,0 +1,7 @@
+//! Moved from test_language.Errors.
+
+import Hello.Geometry;
+
+void syntax7() {
+	Console.print(1 $ 2); // 18: error E0001: nothing here starts with '$'
+}

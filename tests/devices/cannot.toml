@@ -1,7 +1,8 @@
 # The Python tests that a device can't run, and why. `suite.py` reports them as "can't" with the reason, and calls it a failure
 # when one of them passes: then its line has to go. A reason that begins with "looks at this computer:" says that the
 # system could do it, but that the test doesn't look there. With `run = false` the test isn't even started, because it
-# passes there or not by chance. A test that has moved to tests/packages says there itself what it needs.
+# passes there or not by chance. A name can also be that of a class, for all of its tests. A test that has moved to
+# tests/packages says there itself what it needs.
 
 [[cannot]]
 why = "iOS lets no app start another program"
@@ -36,7 +37,7 @@ tests = [
 
 [[cannot]]
 why = "looks at this computer: its signal reaches the command that starts the program, and not the program"
-on = ["iphone", "android", "android-10"]
+on = ["iphone", "android", "android-10", "linux-arm64"]
 tests = [
 	"tests.test_system_process.TestSystemProcess.test_a_signal_does_not_shorten_a_sleep",
 ]
@@ -46,14 +47,6 @@ why = "simctl passes on only variables that are UTF-8; the names of files with o
 on = ["iphone"]
 tests = [
 	"tests.test_text_bytes.SystemText.test_a_name_keeps_the_bytes_that_the_system_gave",
-]
-
-[[cannot]]
-why = "Android's rules let its shell user, who runs these programs, make no Unix socket with a path. An app in its own folder is not tried yet"
-on = ["android", "android-10"]
-tests = [
-	"tests.test_stdlib_system_net.TestLibraryNet.test_live_unix_loopback",
-	"tests.test_net_sockets.TestSockets.test_a_limit_of_zero_takes_what_is_there",
 ]
 
 [[cannot]]
@@ -72,7 +65,7 @@ tests = [
 
 [[cannot]]
 why = "looks at this computer: at the C of a build for it, or at its C compiler"
-on = ["windows"]
+on = ["windows", "linux-arm64"]
 tests = [
 	"tests.test_core_bytes.Ranges.test_a_big_endian_processor_is_refused",
 ]
@@ -82,15 +75,41 @@ why = "looks at this computer: at the C of a build for it, or at its C compiler"
 on = ["iphone", "android", "android-10", "chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
 tests = [
 	"tests.test_core_bytes.Ranges.test_a_big_endian_processor_is_refused",
-	"tests.test_memory_range.Ranges.test_a_checked_read_or_write_leaves_its_throw_out_of_the_function_that_uses_it",
+]
+
+[[cannot]]
+why = "looks at this computer: at the C of a build for it, or at its C compiler"
+on = ["iphone", "android", "android-10", "windows", "linux-arm64", "chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
+tests = [
 	"tests.test_memory_range.Ranges.test_a_proven_index_reads_the_memory_and_nothing_else",
 ]
 
 [[cannot]]
 why = "looks at this computer: at the C of a build for it, or at its C compiler"
-on = ["iphone", "android", "android-10", "chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
+on = ["iphone", "android", "android-10", "windows", "linux-arm64", "chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
+tests = [
+	"tests.test_counts.Counts.test_what_a_round_counts",
+]
+
+[[cannot]]
+why = "looks at this computer: at the bindings that it writes for it"
+on = ["iphone", "android", "android-10", "windows", "linux-arm64", "chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
+tests = [
+	"tests.test_bindings.BindingGeneratorTests.test_windows_android_and_web_generated_modules_compile_end_to_end",
+]
+
+[[cannot]]
+why = "looks at this computer: at the C of a build for it, or at its C compiler"
+on = ["android", "android-10", "windows", "chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
 tests = [
 	"setUpClass (tests.test_crypto_branches.TestNoBranchOnSecrets)",
+]
+
+[[cannot]]
+why = "looks at this computer: at the C of a build for it, or at its C compiler"
+on = ["iphone", "android", "android-10"]
+tests = [
+	"tests.test_stdlib_gpu_software.DeviceTests.test_vulkan_without_24_bits_of_depth_draws_the_scenes_too",
 ]
 
 [[cannot]]
@@ -102,17 +121,31 @@ tests = [
 
 [[cannot]]
 why = "looks at this computer: at the C of a build for it, or at its C compiler"
-on = ["iphone", "android", "android-10", "chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
+on = ["iphone", "android", "android-10", "windows", "linux-arm64", "chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
 tests = [
 	"tests.test_audio_threads.AudioThreadsTest.test_the_reader_gives_a_plan_back_with_its_only_reference",
 ]
 
 [[cannot]]
-why = "Android's shell user may make no hard links and no named pipes. tests/system/FileChecks.btrc looks at links and walks there"
+why = "Android lets no app start a program that the app itself has written"
+on = ["android", "android-10"]
+tests = [
+	"tests.test_system_process.TestSystemProcess.test_a_program_that_this_user_may_not_run_is_passed_over",
+	"tests.test_system_process.TestSystemProcess.test_a_script_that_does_not_name_its_program",
+]
+
+[[cannot]]
+why = "looks at this computer: at a process that it started there"
+on = ["android", "android-10", "windows"]
+tests = [
+	"tests.test_system_process.TestSystemProcess.test_a_process_of_another_program_can_be_ended",
+]
+
+[[cannot]]
+why = "Android lets no app make a hard link"
 on = ["android", "android-10"]
 tests = [
 	"tests.test_system_files.TestSystemFiles.test_names_of_one_file_have_one_identity",
-	"tests.test_system_files.TestSystemFiles.test_walk",
 ]
 
 [[cannot]]
@@ -137,23 +170,86 @@ tests = [
 ]
 
 [[cannot]]
-why = "looks at this computer: at its numbers for the errors of a name, and Android has others"
-on = ["android", "android-10"]
+why = "looks at this computer: at its numbers for the errors of a name, and each system has its own"
+on = ["android", "android-10", "windows"]
 tests = [
 	"tests.test_net_sockets.TestNames.test_a_name_without_addresses_is_not_found",
 ]
 
 [[cannot]]
-why = "looks at this computer: sends a datagram or a reset from there, which `adb` doesn't pass on. tests/net has both sides on the phone"
-on = ["android", "android-10"]
+why = "looks at this computer: sends a datagram or a reset from there, which neither `adb` nor `ssh` passes on. tests/net has both sides on the device"
+on = ["android", "android-10", "windows"]
 tests = [
 	"tests.test_net_sockets.TestSockets.test_a_client_that_gave_up_does_not_end_the_listener",
 	"tests.test_net_sockets.TestSockets.test_a_datagram_says_when_it_was_cut",
 ]
 
 [[cannot]]
+why = "looks at this computer: at a server of it whose queue is full, and `ssh` takes the connection in its place"
+on = ["windows"]
+tests = [
+	"tests.test_net_limits.TestDefaultDeadlines.test_connect",
+]
+
+[[cannot]]
+why = "Windows throws away what has arrived when the server then resets the connection"
+on = ["windows"]
+tests = [
+	"tests.test_net_uploads.TestUploads.test_an_answer_is_read_after_the_write_has_failed",
+]
+
+[[cannot]]
+why = "a new Windows has few roots, and gets another one when a certificate needs it"
+on = ["windows"]
+tests = [
+	"tests.test_net_trust.TestTrust.test_the_systems_own_roots_load",
+]
+
+[[cannot]]
+why = "looks at this computer: the editor's program starts the compiler and lldb"
+on = ["iphone", "android", "android-10", "windows", "chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
+tests = [
+	"tests.test_debugger.Debugger.test_a_program_that_was_linked_before",
+	"tests.test_debugger.Debugger.test_deep",
+	"tests.test_debugger.Debugger.test_nothing_outlives_a_session",
+	"tests.test_debugger.Debugger.test_steps",
+	"tests.test_debugger.Debugger.test_threads",
+	"tests.test_debugger.Debugger.test_throw",
+	"tests.test_debugger.Debugger.test_values",
+]
+
+[[cannot]]
+why = "looks at this computer: runs the packages of btrc tests here. On a device it's `btrc-build test --on=<device>`"
+on = ["iphone", "iphone27", "ipad", "android", "android-10", "windows", "linux-arm64", "linux-arm64-glibc", "chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
+run = false
+tests = [
+	"tests.test_btrc_tests.Packages.test_every_test_of_the_packages_passes",
+]
+
+[[cannot]]
+why = "reads settings that only macOS has"
+on = ["iphone", "iphone27", "ipad"]
+tests = [
+	"tests.test_net_trust.TestTrust.test_settings_of_macos_are_read",
+]
+
+[[cannot]]
+why = "looks at this computer: starts its ffmpeg"
+on = ["android", "android-10", "windows", "chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
+tests = [
+	"tests.test_audio_formats.FormatTests.test_ffmpeg_reads_the_same_samples_and_the_other_way_round",
+]
+
+[[cannot]]
+why = "looks at this computer: kills the command that starts the program, which then brings back no files"
+on = ["android", "android-10", "windows", "chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
+tests = [
+	"tests.test_audio_recording.LastWriteTests.test_a_file_is_whole_up_to_the_last_part_after_a_crash",
+]
+
+[[cannot]]
 why = "looks at this computer: at its link-local addresses"
-on = ["android", "android-10"]
+on = ["android", "android-10", "windows"]
 tests = [
 	"tests.test_net_sockets.TestSockets.test_an_address_keeps_its_interface",
 ]
@@ -205,7 +301,7 @@ tests = [
 
 [[cannot]]
 why = "looks at this computer: with `strace` at the command that starts the program"
-on = ["android", "android-10"]
+on = ["android", "android-10", "linux-arm64"]
 tests = [
 	"tests.test_system_process.TestSystemProcess.test_a_folder_that_cannot_be_read_to_its_end_is_an_error",
 	"tests.test_system_process.TestSystemProcess.test_a_long_sleep_is_one_call",
@@ -213,8 +309,20 @@ tests = [
 ]
 
 [[cannot]]
+why = "qemu-user tells a program about itself what it doesn't tell about the program's copies: the session, the program's file and the command line in /proc"
+on = ["linux-arm64"]
+tests = [
+	"tests.test_system_process.TestSystemProcess.test_a_child_that_ends_just_when_its_time_is_up",
+	"tests.test_system_process.TestSystemProcess.test_a_deadline_ends_a_process_that_has_lost_its_parent",
+	"tests.test_system_process.TestSystemProcess.test_a_deadline_ends_a_program_whose_first_thread_has_ended",
+	"tests.test_system_process.TestSystemProcess.test_a_deadline_ends_processes_that_keep_handing_over",
+	"tests.test_system_process.TestSystemProcess.test_a_deadline_ends_what_this_program_has_adopted",
+	"tests.test_system_process.TestSystemProcess.test_a_limit_after_the_child_has_ended",
+]
+
+[[cannot]]
 why = "looks at this computer: what it says of signals holds for the command that starts the program, and not for the program"
-on = ["android", "android-10"]
+on = ["android", "android-10", "linux-arm64"]
 tests = [
 	"tests.test_system_process.TestSystemProcess.test_a_program_that_ignores_its_children_gets_no_wrong_code",
 ]
@@ -401,4 +509,72 @@ why = "looks at this computer: at its clock"
 on = ["android", "android-10"]
 tests = [
 	"tests.test_system_process.TestSystemProcess.test_the_clock_stands_still_while_the_machine_sleeps",
+]
+
+[[cannot]]
+why = "a name there is text in UTF-16 and not bytes"
+on = ["windows"]
+tests = [
+	"tests.test_text_bytes.SystemText.test_a_name_keeps_the_bytes_that_the_system_gave",
+]
+
+[[cannot]]
+why = "the test's own C includes sys/resource.h, which Windows doesn't have"
+on = ["windows"]
+tests = [
+	"tests.test_core_text.TextForC.test_a_list_of_texts_with_a_nul_in_one_is_refused_and_released",
+]
+
+[[cannot]]
+why = "iOS shows one app at a time, and this test runs btrc-drive beside the app that it drives"
+on = ["iphone"]
+tests = [
+	"tests.test_btrc_drive.TestBtrcDriveAndTestingUI.test_live_e2e_btrc_drive_binary_cli_roi_filmstrip_run_and_mcp",
+]
+
+[[cannot]]
+why = "PipeWire and ALSA are of Linux alone"
+on = ["android", "android-10", "windows", "chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
+tests = [
+	"tests.test_audio_linux.AlsaTests",
+	"tests.test_audio_linux.PipeWireHeaderTests",
+	"tests.test_audio_linux.PipeWireTests",
+]
+
+[[cannot]]
+why = "AppKit is the UI of macOS alone"
+on = ["iphone"]
+tests = [
+	"tests.test_appkit_input.AppKitInput",
+	"tests.test_appkit_menus.AppKitMenus",
+	"tests.test_apple_text.AppleText.test_a_control_shows_any_text",
+]
+
+[[cannot]]
+why = "power assertions are of macOS alone"
+on = ["iphone"]
+tests = [
+	"tests.test_apple_text.AppleText.test_a_string_of_foundation_holds_any_text",
+]
+
+[[cannot]]
+why = "btrc has no Unix sockets on Windows"
+on = ["windows"]
+tests = [
+	"tests.test_net_sockets.TestSockets.test_a_limit_of_zero_takes_what_is_there",
+]
+
+[[cannot]]
+why = "simctl passes on a program's output and its errors separately, and loses their order"
+on = ["iphone"]
+tests = [
+	"tests.test_console_thread.Printing.test_lines_of_several_threads_stay_whole",
+]
+
+[[cannot]]
+why = "binds the headers of macOS"
+on = ["iphone"]
+tests = [
+	"tests.test_bindings_sdk.BindingSdkAndCacheTests.test_live_macos_sdk_cfstring_alone_iokit_and_real_foundation_nsstring_end_to_end",
+	"tests.test_bindings_sdk.BindingSdkAndCacheTests.test_live_macos_sdk_posix_unistd_and_stdio_restrict_end_to_end",
 ]

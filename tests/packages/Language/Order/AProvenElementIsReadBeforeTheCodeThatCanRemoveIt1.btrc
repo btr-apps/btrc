@@ -1,0 +1,111 @@
+//! Moved from test_order.Order.
+
+import Library.Testing.Test;
+
+                
+class Leaf { public i64 n; public Leaf(i64 n) { self.n = n; } public i64 plus(i64 k) { return self.n * 10 + k; } }
+
+class Key {
+    public i64 n;
+    public Key(i64 n) { self.n = n; }
+    public i64 plus(i64 k) { return self.n * 10 + k; }
+    public bool operator <(Key other) { return self.n < other.n; }
+    public Key operator +(Key other) { return Key(self.n * 10 + other.n); }
+}
+
+class Box {
+    public i64 n = 1;
+    public string name = "a";
+    public Leaf leaf = Leaf(1);
+    public Vector<i64> items = [10, 20, 30];
+    public i64 size { get => self.n; set { self.n = value; } }
+    public Key key { get => Key(self.n); }
+    public i64 bump() { self.n += 1; self.name = self.name + "b"; self.leaf = Leaf(self.n); return self.n; }
+    public i64 seven() { self.n = 2; self.items[1] = 40; return 7; }
+    public i64 fail() { self.bump(); throw Error("no"); }
+    public Spot spot = Spot();
+    public Pin pin = Pin();
+    @noThrow public i64 slide() { self.spot.x += 1; self.pin.spot.x += 1; return self.spot.x; }
+    public i64 shift() { return self.slide(); }
+    public i64 more(i64 k) { return self.n * 100 + k; }
+    public Leaf newLeaf() { self.bump(); return self.leaf; }
+    public Key newKey() { self.bump(); return self.key; }
+    public string longer() { self.bump(); return self.name; }
+    @noThrow public i64 calm() { self.n += 1; return self.n; }
+    @noThrow public Leaf quiet() { self.n += 10; return self.leaf; }
+}
+
+class Shared { public static i64 total = 1; public static i64 add() { Shared.total += 1; return Shared.total; } }
+
+struct Spot {
+    public i64 x = 1;
+    public i64 y = 0;
+    @mut public i64 move() { self.x += 1; return self.x; }
+    @mut public i64 sum(Box b) { self.y = 1; return self.x + b.shift(); }
+    @mut public i64 calm(Box b) { self.y = 1; return pair(self.x, b.slide()); }
+    @mut public i64 whole(Box b) { self.y = 1; return left(self, b.shift()); }
+    @mut public i64 own(Box b) { self.y = 1; return pair(self.get(), b.shift()); }
+    @mut public i64 after(Function<i64()> work) { self.y = 1; return pair(self.x, work()); }
+    @mut public i64 add(Box b) { self.x += b.shift(); return self.x; }
+    @mut public void put(Box b) { self.y = 1; b.items[self.x] = b.shift(); }
+    @mut public i64 sends(Box b) { return self.plus(b.slide()) + self.plus(self.move()); }
+    @noThrow public i64 plus(i64 k) { return self.x * 10 + k; }
+    public i64 get() { return self.x; }
+    public i64 copied(Box b) { return self.x + b.shift(); }
+}
+
+struct Many<T : number> {
+    public T x;
+    public T plus(T k) { return self.x * 10 + k; }
+    @mut public T set(T k) { self.x = k; return k; }
+}
+
+struct Pin {
+    public Spot spot = Spot();
+    public i64 y = 0;
+    @mut public i64 deep(Box b) { self.y = 1; return pair(self.spot.x, b.shift()); }
+}
+
+struct Two { public i64 a; public i64 b; }
+
+struct Both { public Leaf a; public Leaf b; }
+
+enum Shape { None, Leaves(Leaf a, Leaf b) }
+
+i64 pair(i64 a, i64 b) { return a * 10 + b; }
+
+i64 left(Spot a, i64 b) { return a.x * 10 + b; }
+
+i64 three(i64 a, i64 b = Shared.add(), i64 c = Shared.total) { return a * 100 + b * 10 + c; }
+
+i64 ends(Leaf a, i64 k, Leaf b) { return a.n * 100 + k * 10 + b.n; }
+
+i64 say(string text, i64 n) { Console.print(text); return n; }
+
+class Last {
+    public Vector<Leaf> v;
+    public Last(Vector<Leaf> v) { self.v = v; }
+    public ~Last() { try { cut(self.v); } catch (IError e) { } }
+}
+
+class Held { public Last? last; public Held(Vector<Leaf> v) { self.last = Last(v); } }
+
+i64 cut(Vector<Leaf> v) { v[2].n = 44; v[2] = Leaf(55); v.clear(); v.push(Leaf(7)); return 0; }
+
+i64 work(Held h) { h.last = null; return 0; }
+
+@noThrow i64 calm(Held h) { h.last = null; return 0; }
+
+i64 first(i64 a, i64 b) { return a; }
+
+Key key(i64 n) { return Key(n); }
+
+                i64 third(Vector<Leaf> v, Held h) { i64 i = 2; if (i < v.length) { return v[i].n + work(h); } return -1; }
+
+@test void aProvenElementIsReadBeforeTheCodeThatCanRemoveIt1() {
+	Test.prints(["33", "1"]);
+	Vector<Leaf> v = [Leaf(11), Leaf(22), Leaf(33)];
+	Held h = Held(v);
+	try { Console.print(third(v, h)); } catch (IndexError e) { Console.print("refused"); }
+	Console.print(v.length);
+}

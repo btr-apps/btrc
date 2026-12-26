@@ -1,0 +1,898 @@
+//! DomBackend: the views of an app as elements of a page.
+//!
+//! Each node has one element: the browser's own button, field, list or slider, or a box. Our layout says where it is, and the
+//! browser draws it, scrolls it and speaks of it to a screen reader. A change goes to the browser as one style for each element, and
+//! all changes of a frame go there together.
+
+import Library.Commands.{Command, Commands};
+import Library.Core.Collections.{Handle, HandleMap};
+import Library.Geometry.{Point, Rect};
+import Library.Image.Color;
+import Library.UI.Backends.{DomControls, DomDrawing, DomFrames, DomInput, DomItems, DomJobs, DomLook, DomPeers, DomStyle, DomText, DomWindow, UIBackend};
+import Library.UI.ControlCatalog;
+import Library.UI.Inspection;
+import Library.UI.Items.ShownItem;
+import Library.UI.Layout.{FormLook, TextMeasurer, ViewLook};
+import Library.UI.RawDom;
+import Library.UI.Services.{Menu, WebMenu};
+import Library.UI.Theme;
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.{ControlHost, Session, ViewportScroll, ViewTree};
+import Library.UI.View.View;
+
+/// Closer places in a content are the same one.
+const f64 SAME_PLACE = 0.01;
+/// A place that the browser has rounded to its pixels is less than this away from the one that it got.
+const f64 ROUNDED = 1.0;
+
+class DomBackend implements IUIBackend {
+	private HandleMap<View, DomPeer> peers = HandleMap<View, DomPeer>();
+	const DomWindow window;
+	private const DomLook look;
+	private const DomTextMeasurer measurer;
+	private const DomInput input = DomInput();
+	private const OnEvent failed;
+	private const DomFrames frames;
+	private const DomJobs jobs;
+	private const DomPainter painter;
+	/// Who gets what a person does in the page.
+	@weak UISession? session = null;
+	/// How an element gets the keys: the session scrolls to it, so the browser doesn't.
+	private const Options keepsPlace = JSON_parse("{\"preventScroll\":true}");
+	/// The node that has the keys in the browser, or none.
+	private Handle<View> focusShown = Handle();
+	/// The dialogs, the layers behind them and the popovers, which lie over the page when they're open.
+	private Vector<Handle<View>> layers = [];
+	private const DomItems items = DomItems();
+	/// The lists whose cells have other items than before.
+	private Vector<Handle<View>> otherLists = [];
+	/// An empty one, which `endFrame` fills with those that still move.
+	private Vector<Handle<View>> movingLists = [];
+	/// Whether elements are being moved in the page, which takes the keys away from them for a moment.
+	bool isMoving { get; private set; } = false;
+	/// Whether a sheet keeps presses from the page.
+	private bool isCovered = false;
+	ThemeMode themeMode { get; private set; }
+	private ThemeMode systemTheme;
+	/// Whether the session knows that the person wants less motion.
+	private bool wasStill;
+	/// Where the menu opens that is asked for now, or null for one that a key opens.
+	private Point? menuPoint = null;
+	private bool isClosed = false;
+
+	DomBackend(DomJobs jobs) {
+		self.jobs = jobs;
+		ThemeMode theme = themeOfPage();
+		self.window = DomWindow();
+		self.themeMode = theme;
+		self.systemTheme = theme;
+		Element ruler = makeBox("form", "ruler");
+		Node_appendChild(Document_body(Window_document()), ruler);
+		DomLook look = DomLook(ruler);
+		self.look = look;
+		self.wasStill = look.isStill;
+		self.measurer = DomTextMeasurer(look, ruler, (node) => {
+			DomBackend? live = @weak(self);
+			return live == null ? null : live.elementOf(node);
+		});
+		self.painter = DomPainter(look);
+		self.frames = DomFrames((seenAt) => {
+			UISession? session = @weak(self).session;
+			if (session != null) {
+				session.showFrame(seenAt);
+				try {
+					@weak(self)?.endFrame();
+				} catch (IError error) {
+					session.report(error);
+				}
+			}
+			jobs.goOn();
+		}, (_rate) => {
+			@weak(self)?.followWindow(true);
+		});
+		self.failed = OnEvent((event) => {
+			try {
+				UISession? session = @weak(self).session;
+				if (event != null && session != null) {
+					session.report(PlatformError(ErrorEvent_message(event), -1));
+					// The browser would tell of it once more.
+					Event_preventDefault(event);
+				}
+			} catch (IError ignored) {}
+		});
+		listen(self.failed, Window_window(), "error", false);
+		HTMLElement_setStyle(self.root, self.look.baseStyle);
+		self.window.setTheme(theme);
+		self.window.watch((isSizeOnly) => {
+			@weak(self)?.followWindow(isSizeOnly);
+		});
+		self.frames.start();
+	}
+
+	@inline @realtime public UIBackendKind backendKind { get => UIBackendKind.WebDom; }
+	public ITextMeasurer texts { get => self.measurer; }
+	public FormLook formLook { get => self.look.form; }
+	public ViewLook viewLook { get => self.look.view; }
+	public bool reducesMotion { get => self.look.isStill; }
+	public bool hasHighContrast { get => themeOfPage() == ThemeMode.HighContrast; }
+	Element root { get => self.window.root; }
+
+	public Color colorOf(Ink ink) {
+		return self.look.colorOf(ink);
+	}
+
+	public void attachSession(UISession? session) {
+		self.session = session;
+		self.jobs.attach(session, self.frames);
+		if (session != null) {
+			self.input.start(self, self.root);
+			for (i64 slot = 0; slot < self.peers.slotCount; slot += 1) {
+				DomPeer? peer = self.peers.valueAt(slot);
+				if (peer != null) {
+					// The first views were made before anyone could ask the session about them.
+					self.showUse(session.host, self.peers.handleAt(slot), peer, peer.rect.x || 0.0);
+					self.showPlace(session.host, self.peers.handleAt(slot), peer);
+				}
+			}
+			self.followWindow(true);
+		} else {
+			self.input.close();
+		}
+	}
+
+	@noThrow public void askForFrame() {
+		self.frames.ask();
+	}
+
+	public void showWindow() {
+		self.window.show();
+		self.endFrame();
+	}
+
+	/// A browser doesn't let a page close a window that a person has opened.
+	public void closeWindow() {}
+
+	/// Tells the session how large the page is, how often and how finely the display shows it, what covers its edges, how it looks, and
+	/// whether it gets the keys.
+	private void followWindow(bool isSizeOnly) {
+		UISession? session = self.session;
+		if (self.isClosed || session == null || session.isClosed) {
+			return;
+		}
+		self.window.watchScale();
+		session.followWindow(self.window.size, self.frames.rate > 0.0 ? self.frames.rate : null, self.window.scale, self.window.safeArea);
+		bool isActive = self.window.isActive;
+		if (isActive != session.isActive) {
+			session.setActive(isActive);
+		}
+		// The jobs that waited for a picture don't have to when nobody sees the page any more.
+		self.jobs.goOn();
+		bool isStill = self.look.isStill;
+		if (isStill != self.wasStill) {
+			self.wasStill = isStill;
+			session.readColorsAgain();
+		}
+		ThemeMode theme = themeOfPage();
+		if (theme != self.systemTheme) {
+			self.systemTheme = theme;
+			session.dispatchEvent(UISyntheticEvent.SetTheme(theme));
+		} else if (!isSizeOnly && self.look.hasOtherColors()) {
+			self.drawAgain();
+			session.readColorsAgain();
+		}
+		if (self.look.follow()) {
+			self.measurer.forgetAll();
+			HTMLElement_setStyle(self.root, self.look.baseStyle);
+			self.drawAgain();
+			session.measureAgain();
+		}
+	}
+
+	/// The node whose element `inner` is or is in, or none.
+	Handle<View> nodeOf(Element? inner) {
+		Element? element = inner == null ? null : Element_closest(inner, "[id]");
+		string id = element == null ? "" : Element_id(element);
+		i64? slot = id.startsWith("n") ? id.sliceFrom(1).parseI64() : null;
+		if (slot == null || slot < 0 || slot >= self.peers.slotCount) {
+			return Handle();
+		}
+		return self.peers.handleAt(slot);
+	}
+
+	/// Lets `endFrame` settle the cells of `list`.
+	private void noteItems(Handle<View> list) {
+		DomPeer? peer = self.peers[list];
+		DomScroll? scroll = peer.scroll;
+		if (scroll == null) {
+			return;
+		}
+		scroll.hasOtherItems = true;
+		if (!scroll.isUnsettled) {
+			scroll.isUnsettled = true;
+			self.otherLists.push(list);
+		}
+	}
+
+	/// Does what depends on all that a frame has changed: the cells of lists that rest again, and which dialogs are open.
+	private void endFrame() {
+		bool hasMoved = false;
+		self.isMoving = true;
+		try {
+			ViewTree? tree = self.session.host.tree;
+			Vector<Handle<View>> lists = self.otherLists;
+			self.otherLists = self.movingLists;
+			self.movingLists = lists;
+			for list in lists {
+				DomPeer? peer = self.peers[list];
+				DomScroll? scroll = peer.scroll;
+				if (tree == null || peer == null || scroll == null) {
+					continue;
+				}
+				bool goesOn = scroll.hasOtherItems && scroll.wasSettled;
+				scroll.hasOtherItems = false;
+				if (goesOn) {
+					self.otherLists.push(list);
+					self.frames.ask();
+					continue;
+				}
+				scroll.isUnsettled = false;
+				scroll.wasSettled = true;
+				hasMoved = self.items.settle(tree, peer, self.peers) || hasMoved;
+			}
+			lists.clear();
+			DomPeer? focused = hasMoved ? self.peers[self.focusShown] : null;
+			if (focused != null && self.nodeOf(Document_activeElement(Window_document())) != self.focusShown) {
+				HTMLElement_focus(focused.element, self.keepsPlace);
+			}
+		} finally {
+			self.isMoving = false;
+		}
+		self.showDialogs();
+	}
+
+	private Element? elementOf(Handle<View> node) {
+		DomPeer? peer = self.peers[node];
+		return peer == null ? null : peer.element;
+	}
+
+	ControlKind? kindOf(Handle<View> node) {
+		DomPeer? peer = self.peers[node];
+		return peer == null ? null : peer.kind;
+	}
+
+	/// Whether the browser has a control for `node`, which handles its presses itself.
+	bool isControl(Handle<View> node) {
+		DomPeer? peer = self.peers[node];
+		return peer != null && isDomControl(peer.kind);
+	}
+
+	public void createNativeNode(Handle<View> handle, ControlKind kind) {
+		// An element that is still in the slot belongs to a node that ended.
+		Handle<View> before = self.peers.handleAt(handle.slot);
+		if (!before.isNone) {
+			self.destroyNativeNode(before);
+		}
+		DomPeer peer = DomPeer(kind, kind == ControlKind.Window ? self.root : makeControl(kind), f"n{handle.slot}");
+		Element_setId(peer.element, peer.id);
+		self.peers[handle] = peer;
+		if (kind == ControlKind.Dialog || kind == ControlKind.Popover) {
+			self.layers.push(handle);
+		}
+	}
+
+	public void destroyNativeNode(Handle<View> handle) {
+		DomPeer? peer = self.peers.remove(handle);
+		self.measurer.forget(handle);
+		self.focusShown = self.focusShown == handle ? Handle() : self.focusShown;
+		if (peer != null) {
+			self.takeFromScroll(peer.parent, handle);
+			i64 layer = peer.kind == ControlKind.Dialog || peer.kind == ControlKind.Popover || peer.isCover ? self.layers.indexOf(handle) : -1;
+			if (layer >= 0) {
+				self.layers.removeAt(layer);
+			}
+			peer.menu.menu?.close();
+			if (peer.kind == ControlKind.Window) {
+				Node_setTextContent(peer.element, "");
+			} else {
+				Element_remove(peer.element);
+			}
+		}
+	}
+
+	private void takeFromScroll(Handle<View> parent, Handle<View> child) {
+		DomPeer? above = self.peers[parent];
+		DomScroll? scroll = above.scroll;
+		i64 at = scroll == null ? -1 : scroll.children.indexOf(child);
+		if (scroll != null && at >= 0) {
+			scroll.children.removeAt(at);
+			self.noteItems(parent);
+		}
+	}
+
+	public void attachChild(Handle<View> parent, Handle<View> child) {
+		DomPeer? above = self.peers[parent];
+		DomPeer? peer = self.peers[child];
+		if (above == null || peer == null) {
+			return;
+		}
+		peer.parent = parent;
+		DomScroll? scroll = above.scroll;
+		if (scroll != null) {
+			scroll.children.push(child);
+		}
+		Node_appendChild(scroll != null ? scroll.document : above.element, peer.element);
+	}
+
+	public void detachChild(Handle<View> parent, Handle<View> child) {
+		DomPeer? peer = self.peers[child];
+		if (peer != null) {
+			self.takeFromScroll(parent, child);
+			peer.parent = Handle();
+			Element_remove(peer.element);
+		}
+	}
+
+	public void updateProps(ViewTree tree, Handle<View> handle, u64 dirtyMask) {
+		DomPeer? peer = self.peers[handle];
+		if (peer == null) {
+			return;
+		}
+		ControlKind kind = peer.kind;
+		if (kind == ControlKind.Window && (dirtyMask & PROP_BIT_TITLE) != 0) {
+			self.window.setTitle(tree.titleOf(handle));
+		}
+		syncDomControl(tree, handle, peer, dirtyMask);
+		UISession? session = (dirtyMask & PROP_BIT_ITEM) != 0 ? self.session : null;
+		if (session != null) {
+			self.showPlace(session.host, handle, peer);
+		}
+		if (kind == ControlKind.Label && (dirtyMask & (PROP_BIT_FONT | PROP_BIT_MOST_LINES)) != 0) {
+			peer.lineHeight = lineHeightOf(self.look.sizeOf(tree.fontOf(handle)));
+			peer.mostLines = tree.mostLinesOf(handle);
+		}
+		if ((dirtyMask & PROP_BIT_MATERIAL) != 0 && kind == ControlKind.Popover) {
+			makeSheet(peer, tree.isSheet(handle));
+		}
+		bool isOther = kind == ControlKind.Viewport && peer.mode != tree.viewportModeOf(handle);
+		if (isOther) {
+			peer.mode = tree.viewportModeOf(handle);
+		}
+		if ((isOther || (dirtyMask & (STYLE_BITS | PROP_BIT_MOST_LINES)) != 0) && kind != ControlKind.Window) {
+			string look = styleOf(tree, handle, kind, self.themeMode, self.look);
+			if (look != peer.look || kind == ControlKind.Label && (dirtyMask & PROP_BIT_MOST_LINES) != 0) {
+				peer.look = look;
+				peer.writeStyle();
+			}
+		}
+		if ((dirtyMask & PROP_BIT_OPACITY) != 0) {
+			peer.fade(tree.opacityOf(handle));
+		}
+		if ((dirtyMask & SIZING_BITS) != 0 && controlHasOwnSize(kind)) {
+			self.measurer.follow(handle);
+		}
+		if (kind == ControlKind.Row) {
+			if ((dirtyMask & PROP_BIT_TITLE) != 0) {
+				joinRow(tree, handle, (node) => self.elementOf(node));
+			}
+			self.showLine(tree, handle, peer);
+		}
+		if ((dirtyMask & (PROP_BIT_IMAGE | PROP_BIT_ICON)) != 0 && (kind == ControlKind.Image || kind == ControlKind.Canvas)) {
+			self.painter.follow(tree, handle, peer);
+			self.painter.draw(peer, self.window.scale);
+		}
+		if ((dirtyMask & PROP_BIT_VISIBLE) != 0) {
+			if (peer.isHidden == tree.isVisible(handle) && kind != ControlKind.Window) {
+				if (peer.isHidden) {
+					Element_removeAttribute(peer.element, "data-hidden");
+				} else {
+					Element_setAttribute(peer.element, "data-hidden", "");
+				}
+			}
+			peer.isHidden = !tree.isVisible(handle);
+			if (peer.cell != null) {
+				self.noteItems(peer.parent);
+			}
+		}
+		if ((dirtyMask & PROP_BIT_LAYOUT) != 0 && peer.isLeaving != tree.isLeaving(handle)) {
+			peer.isLeaving = !peer.isLeaving;
+			// Nobody can press it then, and neither the keys nor a screen reader find it.
+			if (peer.isLeaving) {
+				Element_setAttribute(peer.element, "inert", "");
+			} else {
+				Element_removeAttribute(peer.element, "inert");
+			}
+		}
+		if ((dirtyMask & PROP_BIT_FOCUSED) != 0) {
+			self.showFocus(handle, peer, tree.isFocused(handle));
+		}
+		DomScroll? scroll = peer.scroll;
+		if (scroll != null && (dirtyMask & PROP_BIT_LAYOUT) != 0) {
+			f64 zoom = tree.viewportZoomOf(handle);
+			Size content = Size(tree.viewportContentWidthOf(handle) * zoom, tree.viewportContentHeightOf(handle) * zoom);
+			self.showContent(handle, peer, scroll, content, Point(tree.viewportScrollXOf(handle) * zoom, tree.viewportScrollYOf(handle) * zoom));
+		}
+	}
+
+	/// Tells a screen reader which item of a list `cell` shows, if it shows one.
+	private void showPlace(ControlHost host, Handle<View> cell, DomPeer peer) {
+		showItem(host, cell, peer, self.peers[host.tree.parentOf(cell)]);
+		if (peer.cell != null) {
+			self.noteItems(peer.parent);
+		}
+	}
+
+	/// Draws the line above a row of a form, unless it's the first one that is seen in its section.
+	private void showLine(ViewTree tree, Handle<View> row, DomPeer peer) {
+		bool isBelow = !tree.isFirstChild(row);
+		if (isBelow != peer.isBelow) {
+			peer.isBelow = isBelow;
+			Element_setClassName(peer.element, isBelow ? "n row below" : "n row");
+		}
+	}
+
+	/// Whether the label `node` at `x` is the last thing in a row of a form, beside another one, such as the value of a slider. Its text ends
+	/// where the row ends then, like every control in a form.
+	private bool endsRow(ViewTree tree, Handle<View> node, f64 x) {
+		Handle<View> line = tree.parentOf(node);
+		if (!tree.isValid(line) || tree.isValid(tree.nextSiblingOf(node))) {
+			return false;
+		}
+		Handle<View> around = tree.parentOf(line);
+		if (tree.kindOf(line) != ControlKind.Row && (!tree.isValid(around) || tree.kindOf(around) != ControlKind.Row || tree.isValid(tree.nextSiblingOf(line)))) {
+			return false;
+		}
+		Rect? whole = self.peers[line].rect;
+		return whole != null && x > whole.x;
+	}
+
+	/// The point of the window at which the places in the element of `parent` begin.
+	private Point originIn(DomPeer? parent) {
+		Rect? rect = parent.rect;
+		if (parent == null || rect == null) {
+			return Point();
+		}
+		DomScroll? scroll = parent.scroll;
+		return scroll == null ? Point(rect.x, rect.y) : Point(rect.x - (scroll.across.shown - scroll.across.start), rect.y - (scroll.down.shown - scroll.down.start));
+	}
+
+	private void place(DomPeer peer, Rect rect) {
+		// A dialog or a sheet lies over the whole page, wherever it's in the tree.
+		Point origin = peer.kind == ControlKind.Dialog || peer.isSheet || peer.isCover ? Point() : self.originIn(self.peers[peer.parent]);
+		Rect frame = Rect(rect.x - origin.x, rect.y - origin.y, rect.width, rect.height);
+		Size? own = peer.kind == ControlKind.Switch ? self.measurer.switchSize : null;
+		if (own != null) {
+			frame = Rect(frame.x, frame.y + (frame.height - own.height) * 0.5, own.width, own.height);
+		}
+		peer.rect = rect;
+		if (peer.frame != frame) {
+			if (peer.kind == ControlKind.Window) {
+				peer.frame = frame;
+			} else {
+				peer.place(frame);
+			}
+		}
+	}
+
+	public void beginBatchArrange() {}
+
+	public void arrangeNode(Handle<View> handle, f64 x, f64 y, f64 width, f64 height) {
+		if (!Math.isFinite(x) || !Math.isFinite(y) || !Math.isFinite(width) || !Math.isFinite(height) || width < 0.0 || height < 0.0) {
+			throw InvalidArgumentError("DomBackend.arrangeNode requires finite non-negative geometry");
+		}
+		DomPeer? peer = self.peers[handle];
+		if (peer == null) {
+			return;
+		}
+		UISession? session = self.session;
+		if (peer.rect == null && session != null) {
+			self.showUse(session.host, handle, peer, x);
+		}
+		if (peer.kind == ControlKind.Row && session != null) {
+			self.showLine(session.host.tree, handle, peer);
+		}
+		Size before = peer.rect.size || Size();
+		self.place(peer, Rect(x, y, width, height));
+		if (before != Size(width, height) && (peer.kind == ControlKind.Image || peer.kind == ControlKind.Canvas)) {
+			self.painter.draw(peer, self.window.scale);
+		}
+		DomScroll? scroll = peer.scroll;
+		if (scroll != null) {
+			self.showContent(handle, peer, scroll, Size(scroll.across.content, scroll.down.content), Point(scroll.across.shown, scroll.down.shown));
+		}
+	}
+
+	public void shiftNode(Handle<View> handle, f64 x, f64 y) {
+		DomPeer? peer = self.peers[handle];
+		if (peer != null && peer.kind != ControlKind.Window) {
+			peer.move(Point(x, y), peer.swiped);
+		}
+	}
+
+	public void endBatchArrange() {
+		self.measurer.endFrame();
+	}
+
+	/// Tells the browser how a person uses `node`. A view that a finger drags or zooms gets the moves of the finger, which would scroll the
+	/// page or zoom it otherwise. Tab stops at a drawing that does something. The button that opens a row has the name of what is beside it.
+	/// A label at `x` can be the value of a setting.
+	private void showUse(ControlHost host, Handle<View> node, DomPeer peer, f64 x) {
+		if (!peer.isCover && host.tree.coversWindow(node)) {
+			self.makeCover(node, peer);
+		}
+		if (host.handlers[node].drag != null) {
+			Element_setAttribute(peer.element, "data-touch", "none");
+		} else if (host.handlers[node].pinch != null) {
+			Element_setAttribute(peer.element, "data-touch", "pan");
+		}
+		if (peer.scroll != null) {
+			if (peer.itemRole.isEmpty && isListOf(host, node)) {
+				// Its first item says which kind of list it is.
+				peer.isList = true;
+				Element_setAttribute(peer.element, "role", "list");
+			}
+			self.showStop(host, node, peer);
+		} else if (peer.kind == ControlKind.Canvas && (host.handlers[node].key != null || host.handlers[node].click != null || host.handlers[node].drag != null)) {
+			HTMLElement_setTabIndex(peer.element, 0);
+		} else if (peer.kind == ControlKind.Disclosure) {
+			DomPeer? opened = self.peers[host.tree.nextSiblingOf(node)];
+			if (opened != null) {
+				Element_setAttribute(peer.element, "aria-labelledby", Element_id(opened.element));
+			}
+		} else if (peer.kind == ControlKind.Label && self.endsRow(host.tree, node, x)) {
+			Element_setAttribute(peer.element, "data-end", "");
+		}
+	}
+
+	/// Lets Tab stop at a view that scrolls when its keys do something, or when it can be scrolled and has no control in it.
+	private void showStop(ControlHost host, Handle<View> node, DomPeer peer) {
+		bool isStop = host.handlers[node].key != null || canScroll(host, node) && controlFrom(host.tree, host.tree.firstChildOf(node)).isNone;
+		if (isStop != peer.isStop) {
+			peer.isStop = isStop;
+			HTMLElement_setTabIndex(peer.element, isStop ? 0 : -1);
+		}
+	}
+
+	/// Whether `node` and all views around it are shown, and whether none of them goes now.
+	private (bool, bool) presenceOf(Handle<View> node) {
+		bool isUsed = true;
+		DomPeer? peer = self.peers[node];
+		while (peer != null) {
+			if (peer.isHidden) {
+				return (false, false);
+			}
+			isUsed = isUsed && !peer.isLeaving;
+			if (peer.kind == ControlKind.Window) {
+				return (true, isUsed);
+			}
+			peer = self.peers[peer.parent];
+		}
+		return (false, false);
+	}
+
+	/// Puts the layer `node` behind a dialog over the page, where the view that it's in doesn't cut it off. It opens before its dialog,
+	/// because what opens last is in front.
+	private void makeCover(Handle<View> node, DomPeer peer) {
+		peer.isCover = true;
+		Element_setClassName(peer.element, "n cover");
+		Element_setAttribute(peer.element, "popover", "manual");
+		i64 at = 0;
+		while (at < self.layers.length && self.peers[self.layers[at]].parent != node) {
+			at += 1;
+		}
+		self.layers.insert(at, node);
+	}
+
+	/// Opens the dialogs and the sheets that are seen now, and closes the others: an open one takes all presses of the page. The browser
+	/// gives the keys to something in a dialog that it opens, and to nothing behind an open one. So what the session has said comes after.
+	/// A dialog that fades is closed already, so the page can be used, and has `open` as a dialog that takes no presses from others.
+	void showDialogs() {
+		if (self.session == null) {
+			return;
+		}
+		bool hasChanged = false;
+		for node in self.layers {
+			DomPeer? peer = self.peers[node];
+			if (peer == null || peer.kind != ControlKind.Dialog && !peer.isSheet && !peer.isCover) {
+				continue;
+			}
+			var (isSeen, isUsed) = self.presenceOf(node);
+			bool isOpen = peer.kind == ControlKind.Dialog ? isUsed : isSeen;
+			if (peer.isFading && (isOpen || !isSeen)) {
+				peer.isFading = false;
+				Element_removeAttribute(peer.element, "open");
+			}
+			if (isOpen == peer.isOpen) {
+				continue;
+			}
+			peer.isOpen = isOpen;
+			hasChanged = true;
+			if (peer.kind != ControlKind.Dialog) {
+				if (isOpen) {
+					HTMLElement_showPopover(peer.element);
+				} else {
+					HTMLElement_hidePopover(peer.element);
+				}
+			} else if (isOpen) {
+				HTMLDialogElement_showModal(peer.element);
+			} else {
+				HTMLDialogElement_close(peer.element);
+				if (isSeen) {
+					peer.isFading = true;
+					Element_setAttribute(peer.element, "open", "");
+				}
+			}
+		}
+		if (self.openSheet.isNone == self.isCovered) {
+			self.isCovered = !self.isCovered;
+			Element_setClassName(self.root, self.isCovered ? "covered" : "");
+		}
+		DomPeer? focused = hasChanged ? self.peers[self.focusShown] : null;
+		if (focused != null) {
+			HTMLElement_focus(focused.element, self.keepsPlace);
+		}
+	}
+
+	/// The sheet that lies over the page, or none.
+	Handle<View> openSheet {
+		get {
+			for (i64 i = self.layers.length - 1; i >= 0; i -= 1) {
+				DomPeer? peer = self.peers[self.layers[i]];
+				if (peer != null && peer.isSheet && peer.isOpen && !peer.isLeaving) {
+					return self.layers[i];
+				}
+			}
+			return Handle();
+		}
+	}
+
+	/// The sheet on which a finger presses, if it can move it from there: a list in it scrolls, and a slider has its own moves.
+	Handle<View> sheetUnder(Element? pressed) {
+		Element? moved = pressed == null ? null : Element_closest(pressed, "input[type=range],.scroll,.sheet");
+		return moved != null && Element_matches(moved, ".sheet") ? self.nodeOf(moved) : Handle();
+	}
+
+	/// Shows the sheet `node` as far down as a finger has moved it, and returns how high it is.
+	f64 swipe(Handle<View> node, f64 moved) {
+		DomPeer? peer = self.peers[node];
+		if (peer == null) {
+			return 0.0;
+		}
+		peer.move(peer.shift, moved);
+		return peer.frame.height || 0.0;
+	}
+
+	/// The browser has closed the dialog `node` by itself, as it does when a person presses Escape twice. Returns whether it was open.
+	bool followClosed(Handle<View> node) {
+		DomPeer? peer = self.peers[node];
+		bool wasOpen = peer != null && peer.isOpen;
+		if (peer != null) {
+			peer.isOpen = false;
+		}
+		return wasOpen;
+	}
+
+	/// Shows a content of the size `content` from `at` on in a scroll view. When the browser has scrolled there itself, it isn't told,
+	/// so it goes on with the momentum of the fingers.
+	private void showContent(Handle<View> node, DomPeer peer, DomScroll scroll, Size content, Point at) {
+		Rect seen = peer.rect || Rect();
+		bool isWider = scroll.across.resize(content.width, Math.max(1.0, seen.width));
+		bool isLonger = scroll.down.resize(content.height, Math.max(1.0, seen.height));
+		if (isWider || isLonger) {
+			HTMLElement_setStyle(scroll.document, f"width:{scroll.across.length}px;height:{scroll.down.length}px");
+			UISession? session = self.session;
+			if (session != null) {
+				self.showStop(session.host, node, peer);
+			}
+		} else if (Math.abs(at.x - scroll.across.shown) < SAME_PLACE && Math.abs(at.y - scroll.down.shown) < SAME_PLACE) {
+			return;
+		}
+		f64 beforeX = scroll.across.document;
+		f64 beforeY = scroll.down.document;
+		f64 toX = scroll.across.show(at.x);
+		f64 toY = scroll.down.show(at.y);
+		if (toX != beforeX || toY != beforeY) {
+			self.moveDocument(peer, scroll);
+		}
+	}
+
+	/// Scrolls the document to where its axes say it is, and keeps what is in it at its place in the window.
+	private void moveDocument(DomPeer peer, DomScroll scroll) {
+		scroll.isOwn = true;
+		Element_setScrollLeft(peer.element, scroll.across.document);
+		Element_setScrollTop(peer.element, scroll.down.document);
+		for child in scroll.children {
+			DomPeer? shown = self.peers[child];
+			Rect? rect = shown.rect;
+			if (shown != null && rect != null) {
+				self.place(shown, rect);
+			}
+		}
+	}
+
+	/// Tells the session where the browser has scrolled `node`. That is in the same frame, since a browser says it right before.
+	void followScroll(ControlHost host, Handle<View> node) {
+		DomPeer? peer = self.peers[node];
+		DomScroll? scroll = peer.scroll;
+		if (peer == null || scroll == null || !host.tree.isValid(node)) {
+			return;
+		}
+		f64 nowX = Element_scrollLeft(peer.element);
+		f64 nowY = Element_scrollTop(peer.element);
+		bool wasOwn = scroll.isOwn;
+		scroll.isOwn = false;
+		if (wasOwn && Math.abs(nowX - scroll.across.document) < ROUNDED && Math.abs(nowY - scroll.down.document) < ROUNDED) {
+			return;
+		}
+		f64 fromX = scroll.across.shown;
+		f64 fromY = scroll.down.shown;
+		f64 toX = scroll.across.follow(nowX);
+		f64 toY = scroll.down.follow(nowY);
+		if (scroll.across.document != nowX || scroll.down.document != nowY) {
+			self.moveDocument(peer, scroll);
+		}
+		if (toX != fromX || toY != fromY) {
+			f64 zoom = host.tree.viewportZoomOf(node);
+			host.tree.setViewportCamera(node, toX / zoom, toY / zoom, zoom);
+			host.dispatchScroll(node, toX - fromX, toY - fromY);
+		}
+	}
+
+	/// Gives the keys to the element of `node` when it has got the focus, and takes them away when it has lost it.
+	private void showFocus(Handle<View> node, DomPeer peer, bool isFocused) {
+		if (isFocused == (self.focusShown == node)) {
+			return;
+		}
+		self.focusShown = isFocused ? node : Handle();
+		if (isFocused) {
+			HTMLElement_focus(peer.element, self.keepsPlace);
+		} else {
+			HTMLElement_blur(peer.element);
+		}
+	}
+
+	/// Gives the focus to the node to which the browser has given the keys, as after Tab or a click into a field.
+	void followFocus(ControlHost host, Handle<View> node) {
+		if (node.isNone || node == self.focusShown || !host.tree.isValid(node) || !controlIsFocusable(host.tree.kindOf(node))) {
+			return;
+		}
+		if (self.nodeOf(Document_activeElement(Window_document())) != node) {
+			return;
+		}
+		self.focusShown = node;
+		host.setFocus(node);
+	}
+
+	/// Gives the host the text of the field `node`, unless it has it.
+	void takeText(ControlHost host, Handle<View> node) {
+		DomPeer? peer = self.peers[node];
+		if (peer == null || !isDomField(peer.kind)) {
+			return;
+		}
+		peer.text = HTMLInputElement_value(peer.element);
+		if (host.tree.textOf(node) != peer.text) {
+			host.dispatchSetText(node, peer.text);
+		}
+	}
+
+	/// Gives the host what a person has chosen in a switch, a picker or a segmented control. What the app doesn't take is put back.
+	void takeChoice(ControlHost host, Handle<View> node, ControlKind kind, Element target) {
+		DomPeer? peer = self.peers[node];
+		if (peer == null) {
+			return;
+		}
+		if (kind == ControlKind.Switch) {
+			bool isOn = HTMLInputElement_checked(target);
+			if (host.tree.isChecked(node) == isOn) {
+				host.withQuiet(() => {
+					host.tree.setChecked(node, !isOn);
+				});
+			}
+			host.dispatchToggle(node);
+			if (host.tree.isValid(node)) {
+				syncDomControl(host.tree, node, peer, PROP_BIT_CHECKED);
+			}
+			return;
+		}
+		if (kind != ControlKind.Picker && kind != ControlKind.SegmentedControl) {
+			return;
+		}
+		i64 chosen = kind == ControlKind.Picker ? i64(HTMLSelectElement_selectedIndex(target)) : HTMLInputElement_value(target).parseI64() || -1;
+		if (chosen >= 0) {
+			host.dispatchSelect(node, chosen);
+		}
+		if (host.tree.isValid(node)) {
+			syncDomControl(host.tree, node, peer, PROP_BIT_SELECTED_INDEX);
+		}
+	}
+
+	public void setMenu(Handle<View> handle, @ui Function<Vector<Command>(Point?)>? shown, Commands commands) {
+		DomPeer? peer = self.peers[handle];
+		if (peer == null) {
+			return;
+		}
+		peer.menu.menu?.close();
+		peer.menu = null;
+		if (shown != null) {
+			@ui Function<Vector<Command>(Point?)> asked = shown;
+			peer.menu = KeptMenu(Menu("", [], commands, () => asked(@weak(self).menuPoint)));
+		}
+	}
+
+	/// Opens the menu of `node`, or of the nearest view around it that has one, and returns whether there is one. `at` is the point of
+	/// the window at which a person asked for it, or null if they did that with a key.
+	bool openMenu(Handle<View> node, Point? at) {
+		DomPeer? peer = self.peers[node];
+		while (peer != null) {
+			Menu? menu = peer.menu.menu;
+			if (menu != null) {
+				Rect asked = self.peers[node].rect || Rect();
+				Point place = at || Point(asked.x, asked.bottom);
+				self.menuPoint = at;
+				try {
+					(menu.peer as WebMenu?)?.showAt(Element_closest(peer.element, "dialog") || self.root, place.x, place.y);
+				} finally {
+					self.menuPoint = null;
+				}
+				return true;
+			}
+			peer = self.peers[peer.parent];
+		}
+		return false;
+	}
+
+	public void setThemeMode(ThemeMode theme) {
+		self.themeMode = theme;
+		self.window.setTheme(theme);
+		self.look.hasOtherColors();
+		self.drawAgain();
+	}
+
+	public void useTheme(Theme? theme) {
+		self.look.useTheme(theme);
+		self.measurer.forgetAll();
+		HTMLElement_setStyle(self.root, self.look.baseStyle);
+		self.drawAgain();
+	}
+
+	/// Draws the canvases in the colors and fonts that the browser has now.
+	private void drawAgain() {
+		self.painter.forgetLook();
+		for (i64 slot = 0; slot < self.peers.slotCount; slot += 1) {
+			DomPeer? peer = self.peers.valueAt(slot);
+			if (peer != null && peer.kind == ControlKind.Canvas) {
+				self.painter.draw(peer, self.window.scale);
+			}
+		}
+	}
+
+	/// The page has the size that the browser gives it.
+	public void resizeSurface(f64 _width, f64 _height) {}
+
+	public void setBackingScale(f64 scale) {
+		for (i64 slot = 0; slot < self.peers.slotCount; slot += 1) {
+			DomPeer? peer = self.peers.valueAt(slot);
+			if (peer != null && (peer.kind == ControlKind.Canvas || peer.kind == ControlKind.Image)) {
+				self.painter.draw(peer, scale);
+			}
+		}
+	}
+
+	@closes @noThrow public void close() {
+		if (self.isClosed) {
+			return;
+		}
+		self.isClosed = true;
+		self.input.close();
+		self.failed.close();
+		self.frames.close();
+		self.window.close();
+		for peer in self.peers.slots {
+			peer.menu.menu?.close();
+		}
+		self.peers.clear();
+	}
+
+	~DomBackend() {
+		self.close();
+	}
+}

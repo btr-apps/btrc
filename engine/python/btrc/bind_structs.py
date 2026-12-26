@@ -275,8 +275,11 @@ def read(cls, symbols: list[str]) -> tuple[list[dict], list[str]]:
             given = {each.name: given.get(each.name, given.get(f"arg{at}", "")) for at, each in enumerate(fn.params)}
             functions.append((fn, {**given, **cls.facts.of_params(fn, given, cls)}))
     for fn in filter(None, (function_named(each.get("sig-type", ""), cls.unit) for each in cls.callbacks)):
-        for each in fn.params:
-            found.lend(each.type)
+        for each in (fn.result, *(each.type for each in fn.params)):  # a structure comes by its address or by its value
+            if found._leaf(each).pointers:
+                found.lend(each)
+            else:
+                found.reach(each)
     for fn, said in functions:
         found.lent_by(fn, said)
     for fn, said in functions:
@@ -382,10 +385,10 @@ class ClassWriter(Writer):
                 setter = write("wideSet", memory=memory)
             self.members.append(write("wide", memory=memory, set=setter))
         elif self.cls._has_rule("text", ref, "inp"):
-            self.kept.append(write("kept", type=self.module("rangeType").format(elem=self.module("rawByte"))))
+            self.kept.append(write("kept", type=self.module("textType")))
             self.members.append(write("text"))
         elif ref.pointers == 2 and count and self.cls._buf_elem(ref) in self.cls.surf.bytes:
-            kept = self.module("vecType").format(elem=self.module("rangeType").format(elem=self.module("rawByte")))
+            kept = self.module("vecType").format(elem=self.module("textType"))
             self.kept += [write("keptList"), write("kept", type=kept)]
             self.members.append(write("texts"))
             self.counts[count].append(write("least", type=kept))

@@ -1,0 +1,30 @@
+//! How many jobs the runner of tests starts on a computer that others use too.
+
+import BtrcTest.Room;
+import Library.Testing.{Expect, Test};
+
+string memory(i64 kilobytes) {
+	return f"MemTotal:       65540224 kB\nMemFree:          912345 kB\nMemAvailable:   {kilobytes} kB\nBuffers:            1234 kB\n";
+}
+
+@test void aQuietComputerGetsAJobForEachProcessor() {
+	Expect.equal(Room.read(32, "0.31 0.20 0.11 1/1200 4242\n", memory(52428800)).jobs, 32);
+}
+
+@test void aBusyComputerGetsAsManyJobsAsItHasIdleProcessors() {
+	Expect.equal(Room.read(32, "10.40 8.01 7.50 12/2000 4242\n", memory(52428800)).jobs, 22);
+}
+
+@test void aComputerWithMoreWorkThanProcessorsStillGetsOneJobForFour() {
+	Expect.equal(Room.read(32, "188.01 246.62 259.00 164/3883 427820\n", memory(12107420)).jobs, 8);
+}
+
+@test void jobsHaveToFitIntoTheMemoryThatIsFree() {
+	Expect.equal(Room.read(32, "0.31 0.20 0.11 1/1200 4242\n", memory(12107420)).jobs, 15);
+	Expect.equal(Room.read(32, "0.31 0.20 0.11 1/1200 4242\n", memory(5242880)).jobs, 2);
+	Expect.equal(Room.read(32, "0.31 0.20 0.11 1/1200 4242\n", memory(2097152)).jobs, 1);
+}
+
+@test void aSystemThatSaysNothingOfItsMemoryCountsAsRoomyThere() {
+	Expect.equal(Room.read(8, "0.31 0.20 0.11 1/1200 4242\n", "MemTotal: 65540224 kB\n").jobs, 8);
+}

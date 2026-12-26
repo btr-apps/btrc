@@ -1,0 +1,88 @@
+//! HeapPages on the web: the memory that the heap gets from the page. A page takes none back, so what is given back here is
+//! used again. All of it is in whole chunks, and the free ones are in a list, in the order of their addresses.
+
+import Library.Core.Memory.HeapUnit;
+import Library.Core.Memory.Memory;
+
+/// A chunk has 256 KB. The whole of it counts for what a page may have, so it's smaller than elsewhere.
+const u64 CHUNK_BITS = 18;
+/// A span has 16 KB, and a chunk has 16 of them.
+const u64 SPAN_BITS = 14;
+const i64 SPAN_UNITS = 1024;
+const i64 SPANS = 16;
+/// A bit for each span that a chunk can give away. The first one describes the others.
+const u64 ALL_SPANS = 0xFFFE;
+/// How many units the heap of a thread has: 141, and one for each 256 bytes of the largest block that shares a span.
+const i64 HEAP_UNITS = 176;
+/// The memory of a large block is a multiple of a chunk.
+const u64 LARGE_BITS = CHUNK_BITS;
+
+/// Whether all memory from `reservePages` is zero.
+const bool PAGES_ARE_ZERO = false;
+
+/// The unit of the shared state that leads to the first free piece. Each piece begins with its number of bytes, and with a
+/// link to the next one.
+const i64 FREE_PIECES = 15;
+
+/// `bytes` of memory, whole chunks, at a multiple of a chunk. It returns null if the page gives no more.
+@noThrow Address<HeapUnit>? reservePages(i64 bytes) {
+	takeLock(CHUNKS_LOCK);
+	Address<HeapUnit> before = unitAt(Memory.own<HeapUnit>(OWN_HEAP_STATE), FREE_PIECES);
+	Address<HeapUnit>? piece = linkAt(before, 0);
+	while (piece != null && i64(numberAt(piece, 0)) < bytes) {
+		before = piece;
+		piece = linkAt(piece, 0);
+	}
+	if (piece == null) {
+		piece = callSystem(CALL_MAP, null, null, bytes);
+	} else {
+		Address<HeapUnit>? next = linkAt(piece, 0);
+		i64 left = i64(numberAt(piece, 0)) - bytes;
+		if (left > 0) {
+			Address<HeapUnit> rest = unitAt(piece, bytes / UNIT_BYTES);
+			setNumber(rest, 0, u64(left));
+			setLink(rest, 0, next);
+			next = rest;
+		}
+		setLink(before, 0, next);
+	}
+	leaveLock(CHUNKS_LOCK);
+	return piece;
+}
+
+/// Puts memory that nothing uses any more into the list, as one piece with those beside it.
+@noThrow void releasePages(Address<HeapUnit> start, i64 bytes) {
+	i64 length = bytes;
+	takeLock(CHUNKS_LOCK);
+	Address<HeapUnit> state = unitAt(Memory.own<HeapUnit>(OWN_HEAP_STATE), FREE_PIECES);
+	Address<HeapUnit> before = state;
+	Address<HeapUnit>? next = linkAt(state, 0);
+	while (next != null && @addressInt(next) < @addressInt(start)) {
+		before = next;
+		next = linkAt(next, 0);
+	}
+	if (next != null && @addressInt(start) + u64(length) == @addressInt(next)) {
+		length += i64(numberAt(next, 0));
+		next = linkAt(next, 0);
+	}
+	// The state has 0 there, and no piece is at its address.
+	if (@addressInt(before) + numberAt(before, 0) == @addressInt(start)) {
+		setNumber(before, 0, numberAt(before, 0) + u64(length));
+		setLink(before, 0, next);
+	} else {
+		setNumber(start, 0, u64(length));
+		setLink(start, 0, next);
+		setLink(before, 0, start);
+	}
+	leaveLock(CHUNKS_LOCK);
+}
+
+/// A page can't take memory back.
+@noThrow bool discardPages(Address<HeapUnit> start, i64 bytes) {
+	return false;
+}
+
+/// Memory of a page can't move, so the caller copies.
+@noThrow Address<HeapUnit>? resizePages(Address<HeapUnit> start, i64 bytes, i64 wanted) {
+	return null;
+}

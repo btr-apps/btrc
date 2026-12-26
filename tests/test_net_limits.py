@@ -456,12 +456,14 @@ void listen(ChannelStream channel) {
 void main() {
 	bool calls = Runtime.arg(1) == "client";
 	SocketAddr peer = SocketAddr.v4(IPv4Addr.localhost(), u16(Runtime.arg(2).parseI64() || 0));
+	// What the client's handshake may take, in milliseconds.
+	i32 limit = i32(Runtime.arg(3).parseI64() || 10000);
 	ChannelPairing attempt = ChannelPairing(identity(calls ? 1 : 2));
 	i64 start = Clock.monotonicNanos();
 	try {
 		TCPStream tcp = TCPStream.connect(peer, 5000);
 		tcp.setReadTimeout(10000);
-		ChannelStream channel = calls ? ChannelStream.pairAsClient(tcp, attempt, 500) : ChannelStream.pairAsServer(tcp, attempt, 5000);
+		ChannelStream channel = calls ? ChannelStream.pairAsClient(tcp, attempt, limit) : ChannelStream.pairAsServer(tcp, attempt, 10000);
 		try {
 			Console.print(channel.pairingCode);
 			Console.print(channel.peer == identity(calls ? 2 : 1).publicKey());
@@ -583,7 +585,7 @@ class TestChannelStream(LimitsTestCase):
     def test_the_handshake_has_one_deadline(self) -> None:
         for serve in (never_reads, drips):
             with self.subTest(serve.__name__), peer(serve) as port:
-                done = subprocess.run([self.executable, "client", str(port)], capture_output=True, text=True, timeout=KILL_AFTER, check=False)
+                done = subprocess.run([self.executable, "client", str(port), "500"], capture_output=True, text=True, timeout=KILL_AFTER, check=False)
                 self.assertEqual((done.returncode, done.stdout.splitlines()), (0, ["timed out in time"]), done.stderr)
 
 

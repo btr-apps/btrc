@@ -152,6 +152,10 @@ error-text = ["{text}"]
 # `release` if it counts them, and ownership = "borrowed" if something else ends it. Without `types` the class has the
 # name of the C type. What isn't said is as the system's own convention has it for these types. A class that another
 # binding has made is taken from there with `module` alone: one above in this file, or one of a package in `uses`.
+#
+# With `closes = true` the program has to call `close` on every path. An AutoCloseable of Java has a `close` that calls Java's. Its
+# destructor does that too if the program made the object, which the name of the method says (`open`, `new`, `obtain`, ...) or else
+# `result = "owned"` or "borrowed" of the override. `closes = false` leaves both to somebody else.
 [native.bindings.resources."*"]
 module = "{module}"
 types = ["{text}"]
@@ -184,6 +188,8 @@ length = "{text}"
 realtime = false
 variadic = ["{c-type}"]
 
+# `text` gives C the string's own bytes and a 0, or UTF-16 where C has units of 16 bits, or an object of the system for an
+# `NSString *` and a CFStringRef.
 [native.bindings.overrides."*".parameters]
 "*" = """
 text|nullable_text|wide_text|nullable_wide_text|str_array|nullable_str_array|raw_buffer|nullable_raw_buffer\
@@ -209,6 +215,8 @@ c-type = "{c-type}"
 handle-pattern = "{text}"
 handle-c-type = "{text}"
 
+# A parameter can be a number, or a structure of numbers that C gives by its value: { name = "size", c-type = "CGSize" }.
+# Then a method for Objective-C says its `encoding`. A result can be such a structure too, but not from COM.
 [[native.bindings.callbacks]]
 "name!" = "{name}"
 sig-type = "{text}"
@@ -260,6 +268,21 @@ view = "{name}"
 handle = "{name}"
 length = "{text}"
 
+# An object that C calls through a table, as COM has it. `iids` are the numbers of the interfaces that it is itself, and btrc
+# answers a QueryInterface for them. For any other number the answer is E_NOINTERFACE.
+#
+# With a number of only zeros among `iids`, the LAST of the `methods` answers for all other numbers. No caller sees that method: it
+# comes after the functions of the interface. Its two parameters are the address of the 16 bytes of the number and the address for
+# the result, which has NULL in it, and it returns
+#   0    if it wrote an object with that interface, which it has called AddRef for,
+#   1    if it wrote an object that this one is around (aggregation), also after an AddRef. btrc asks that object for the number,
+#        keeps it until this object ends, and asks it first from then on. Only what it doesn't have comes to the method again,
+#   2    if it wrote the object of another com-sink of this module, also after an AddRef. From then on both are one object: with one
+#        count of references, each finds the interfaces of the other, and IUnknown is the same from both. btrc looks for the number
+#        again, and asks once more if neither has it. So an object with several interfaces gives its parts one after another,
+#        whatever the number is, and then a status below 0. All of that is on one thread, before another one has the object,
+#   else if there is no such interface: any status below 0. The caller gets E_NOINTERFACE.
+# A sink that was closed gives the method's `closed-value`, so that has to be below 0.
 [[native.bindings.com-sinks]]
 "name!" = "{name}"
 iids = ["{uuid}"]

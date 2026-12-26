@@ -50,7 +50,7 @@ def _abi_order(fn: BoundFunc, unit: RawUnit) -> list[tuple[int, BoundParam | str
         (p.orig_idx, p, p.c_type, "", False) for p in fn.params if p.role != "objc_self"
     ]
     for p in fn.params:
-        if p.role in ("buffer", "text", "inout_buffer", "handle") and p.paired_idx >= 0:
+        if p.role in ("buffer", "text", "utf16", "inout_buffer", "handle") and p.paired_idx >= 0:
             lc = p.len_c_type or (orig.params[p.paired_idx].type.raw
                                   if orig and p.paired_idx < len(orig.params) else "")
             if lc:
@@ -118,6 +118,7 @@ def emit_func(surf: Surface, fn: BoundFunc, handles: dict[str, HandleSpec], stru
         cast = p.len_type != raw_i64 and (p.role == "inout_buffer" or bool(p.len_type) and fn.kind == "objc_msg")
         given = {"name": p.name, "op": fn.name, "elem": p.elem_type, "count": p.count, "raw_type": p.raw_type,
                  "max_val": most, "len_type": p.len_type,
+                 "own": wp("trueBool" if p.check == "own text" else "zeroBool"),
                  "length": wp("rangeLenCast" if cast else "rangeLen").format(len_type=p.len_type, name=p.name),
                  "zero": surf.part("cb", "valueZero").format(type=p.elem_type) if p.check == "out_struct"
                  else bshare.zero_literal(surf, p.elem_type or p.raw_type)}
@@ -223,7 +224,7 @@ def emit_func(surf: Surface, fn: BoundFunc, handles: dict[str, HandleSpec], stru
 
 def _wrap_handle(surf: Surface, h: HandleSpec, expr: str, out: str, nullable: bool, needs_ret: bool,
                  force_local: bool, length: str) -> tuple[list[str], str]:
-    wp, length = lambda k: surf.part("wrapper", k), length if h.memory or h.lent else ""
+    wp, length = lambda k: surf.part("wrapper", k), length if h.memory or h.lent or h.closer else ""
     if nullable:
         return [bshare.wrap_opt_handle(surf, h.name, h.raw_type == surf.part("module", "rawPtr"),
                                      h.retain, expr, out, needs_ret, length)], out
@@ -242,7 +243,8 @@ def _wrap_primary(surf: Surface, fn: BoundFunc, handles: dict[str, HandleSpec],
     if fn.ret_role == "handle":
         h = handles[fn.ret_handle]
         needs_ret = fn.ret_ownership == "borrowed" and h.ownership == "rc" and bool(h.retain)
-        pl, pe = _wrap_handle(surf, h, "raw_res", "res_out", fn.ret_nullable, needs_ret, force_local, fn.length)
+        length = surf.part("handle", "lentArgument") if h.closer and fn.ret_ownership == "borrowed" else fn.length
+        pl, pe = _wrap_handle(surf, h, "raw_res", "res_out", fn.ret_nullable, needs_ret, force_local, length)
         return guard + pl, pe
     listed = "raw_res" if fn.c_result.count("*") == 2 else wp("listBehind").format(list="raw_res")
     given = {"type": fn.ret_handle, "length": fn.length, "op": fn.name, "list": listed,
@@ -306,7 +308,8 @@ def emit_module(surf: Surface, conv: Convention, mod: ClassifiedModule, unit: Ra
     given = {name: rule for rule in conv.rules_of("runtime_prelude") for name in bshare.listed(rule, "symbols")}
     classes = sorted((h for h in mod.handles.values() if not h.is_synthetic), key=lambda x: x.name)
     for h in classes:
-        for sym in (h.retain, "" if h.module else h.release, h.lends):  # the module with the class ends an object
+        ends = () if h.module else (h.closer, h.release)  # the module with the class ends an object
+        for sym in (h.retain, *ends, h.lends):
             rule = given.get(sym, {})
             lends = bool(sym) and sym == h.lends
             if (ln := _emit_helper(surf, conv, mod.reader, sym, unit, raw_void, raw_void, h.raw_type,

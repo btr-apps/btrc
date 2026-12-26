@@ -45,8 +45,9 @@ def resolve_scalar_result(c_raw: str, b_raw: str, conv: Convention, surf: Surfac
     raw_void = surf.part("module", "rawVoid")
     c_res = norm_c_abi(c_raw or raw_void, what)
     check_bind("*" in c_res, f"pointer C type '{c_res}' not allowed for scalar {what}")
-    res_t = b_raw or (raw_void if c_res == raw_void else conv.type_maps.get(c_res, {}).get("to", ""))
-    check_scalar_type(surf, res_t, what, raw_void)
+    known = conv.type_maps.get(c_res, {})
+    res_t = b_raw or (raw_void if c_res == raw_void else known.get("to", ""))
+    check_scalar_type(surf, res_t, what, raw_void, *[known.get("to")] * ("value" in known))
     check_bind((c_res == raw_void) != (res_t == raw_void), f"type mismatch between '{c_res}' and '{res_t}' on {what}")
     return c_res, res_t
 
@@ -66,7 +67,7 @@ def resolve_params(raw_ps: list, conv: Convention, surf: Surface, needs_context:
         check_bind(role not in ("value", "context", "view", "handle", "text", "texts"),
                    f"unknown or disallowed parameter role '{role}' on '{pname}'")
         ct = norm_c_abi(p.get("c-type", ""), "type")
-        param = {"name": pname, "role": role, "c_type": ct, "length": p.get("length", "")}
+        param = {"name": pname, "role": role, "c_type": ct, "length": p.get("length", ""), "lent": ""}
         if role == "context":
             check_bind(not needs_context or "*" not in ct, f"invalid or duplicate context '{pname}'")
             needs_context = ""
@@ -88,7 +89,8 @@ def resolve_params(raw_ps: list, conv: Convention, surf: Surface, needs_context:
             retain = hm.retain if hm.ownership == "rc" else ""
             check_bind(bad_ptr or not (retain or conv.reader == "java"  # which gives the callback a reference
                                        or hm.ownership == "borrowed" and not hm.release), problem)
-            param.update(type=hn, raw_type=hm.raw_type, is_ptr=hm.is_ptr, retain=retain, memory=hm.memory)
+            param.update(type=hn, raw_type=hm.raw_type, is_ptr=hm.is_ptr, retain=retain, memory=hm.memory,
+                         lent=surf.part("handle", "lentArgument") if hm.closer else "")
         elif role in ("text", "texts"):
             stars = 1 + (role == "texts")
             made = conv.type_maps.get(c_base_type(ct, c_tok), {})
@@ -99,8 +101,9 @@ def resolve_params(raw_ps: list, conv: Convention, surf: Surface, needs_context:
             param.update(type=surf.part("cb", f"{role}Type"), raw_type=raw_ptr)
         else:
             check_bind("*" in ct or ct == raw_void, f"invalid C type '{ct}' for scalar parameter '{pname}'")
-            bt = p.get("type", "") or conv.type_maps.get(ct, {}).get("to", "")
-            param["type"] = check_scalar_type(surf, bt, f"parameter '{pname}'")
+            known = conv.type_maps.get(ct, {})  # a number, or a struct that btrc has as a value
+            param["type"] = check_scalar_type(surf, p.get("type", "") or known.get("to", ""), f"parameter '{pname}'",
+                                              *[known.get("to")] * ("value" in known))
         out.append(param)
     lend_lengths(surf, conv, out)
     check_bind(bool(needs_context), f"{needs_context} requires one parameter with role = 'context'")

@@ -417,6 +417,7 @@ void run() {{
 	Console.print(ids(list));
 	while (list.length > {len(kept)}) {{ list.pop(); }}
 	Console.print(ended.count);
+	list.clear(); // the item that stays has the list
 }}
 class Counter {{ public i64 count = 0; }}
 """)

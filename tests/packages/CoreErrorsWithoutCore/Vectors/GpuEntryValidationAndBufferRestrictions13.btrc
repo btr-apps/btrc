@@ -1,0 +1,8 @@
+//! Moved from test_vectors.Vectors.
+
+import Hello.Geometry;
+
+/// Non-vector arguments to dot() report a clean type error instead of crashing.
+void gpuEntryValidationAndBufferRestrictions13() {
+	f32 x = dot(1, 2); // 10: error E0106: no 'dot' takes (a number, a number)
+}

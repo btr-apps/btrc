@@ -1,0 +1,10 @@
+//! Moved from test_properties.Properties.
+
+class A {
+	public i64 x { get => 1; } // 13: error E0111: 'A.x' is already declared in LanguageErrorsWithoutCore.Properties.PropertyMisusesReportRealNames23
+	public i64 x = 0;
+}
+
+void propertyMisusesReportRealNames23() {
+	Console.print(true);
+}

@@ -7,3 +7,5 @@ stdlib = ["Library.Core", "Library.Commands", "Library.Crypto", "Library.System"
 EngineClient = { path = "../engine-client" }
 AppFacts = { path = "../app-facts" }
 AppleApp = { path = "../apple-app" }
+LinuxApp = { path = "../linux-app" }
+WindowsApp = { path = "../windows-app" }

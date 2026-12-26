@@ -1,0 +1,7 @@
+# Makes an app for Linux from a program that btrc has built: a folder that can be put into /usr or ~/.local, and the same as one file.
+[package]
+name = "LinuxApp"
+stdlib = ["Library.Core", "Library.System"]
+
+[dependencies]
+AppFacts = { path = "../app-facts" }

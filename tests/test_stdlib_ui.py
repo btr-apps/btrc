@@ -105,7 +105,7 @@ void main() {
 	Console.print(f"{rolesOk}:{matOk}:{wcagOk}:{sizesOk}:{rateOk && rejZero && rejNeg && rejNan}");
 }
 """)
-        self.assertEqual(lines, ["true"])
+        self.assertEqual(lines, ["true:true:true:true:true"])
 
     def test_what_has_to_be_closed_is_not_left_open(self):
         """One line for each class of UI with `@closes`. What else E0141 refuses is in test_closes."""
@@ -434,7 +434,7 @@ void main() {
 		try {
 			ref.setVisibleWindow(0, 16);
 			ref.requestRefinePhysical(7, LODStage.Full, 0, 160.0, 1.5, 2.0, (i64 px) => px * 2);
-			for (i64 t = 0; t < 4000; t += 1) {
+			while (true) { // the job comes at some time, and the test has a limit
 				ref.drainCompleted(16);
 				var (st, v) = ref.bestAvailable(7);
 				if (st == LODStage.Full && v == 960) {
@@ -509,11 +509,12 @@ void main() {
 		bool escOk = ses.dispatchEvent(UISyntheticEvent.KeyPress("Escape")) && Math.abs(g.previewValue - 50.0) < 1e-6;
 		KeyChord kChord = KeyChord.parse("Primary+K") || KeyChord(KeyName.of("k"));
 		inputOk = dragCommitOk && undoRestored && escOk && kChord.format(true) == "⌘K" && kChord.format(false) == "Ctrl+K";
+		cmds.unregister("param.setGain"); // its function has the commands
 	} finally { ses.close(); }
 	Console.print(inputOk);
 }
 """)
-        self.assertEqual(lines, ["true:true:true:true:true"])
+        self.assertEqual(lines, ["true"])
 
     def test_gpu_sdf_rgba_frame_scaling_and_inspection_contract(self):
         """Tests DrawnUIBackend's frames at 1x & 2x backingScale, Light vs Dark tints, undo pixel restore, and UIInspectNode.parentHandle."""
@@ -596,6 +597,7 @@ void main() {
 		UIInspectNode? hidSnap = ses.inspectNode(hiddenChild);
 		bool inspectOk = nodes.length == 4 && winSnap != null && winSnap.parentHandle.isNone && btnSnap != null && btnSnap.parentHandle == surf && btnSnap.fontSize > 0.0 && btnSnap.foreground != null && btnSnap.background != null && hidSnap != null && hidSnap.parentHandle == win && !hidSnap.visible && ses.viewRebuildCount == 0;
 		Console.print(f"{isoOk}:{undoOk}:{themeDiffOk}:{scaleOk}:{inspectOk}");
+		sesCmds.unregister("demo.toggle"); // its function has the commands
 	} finally { ses.close(); }
 }
 """)

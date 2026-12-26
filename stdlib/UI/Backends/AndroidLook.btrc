@@ -1,0 +1,525 @@
+//! AndroidLook: the theme of Android that a person has chosen: its colors, its text sizes, and how a list of settings looks in it.
+
+import Library.Geometry.Rect;
+import Library.Image.Color;
+import Library.Interop.Android.{RawAndroidApp, RawNDK};
+import Library.UI.Android.RawAndroid;
+import Library.UI.Backends.AndroidControls;
+import Library.UI.ControlCatalog;
+import Library.UI.Layout.{FormLook, LayoutAlign, ViewLook};
+import Library.UI.Theme;
+import Library.UI.ThemeCatalog;
+
+/// `TypedValue.COMPLEX_UNIT_DIP` and `COMPLEX_UNIT_SP`: a length in points, and a size of text that grows with the person's choice.
+const i32 UNIT_POINT = 1;
+const i32 UNIT_TEXT = 2;
+/// A size of text by which the person's choice is known. Since Android 14 large texts grow less than small ones.
+const f32 USUAL_TEXT = 14.0;
+/// The first version of Android that names the colors of its palette for apps, and the one whose settings stand on cards.
+const i32 NAMES_ITS_COLORS = 34;
+const i32 HAS_CARDS = 36;
+/// The first version of Android whose controls and dialogs are as round as Material 3 has them.
+const i32 HAS_ROUND_SHAPES = 31;
+/// How dark the window behind a dialog is, if the theme doesn't say it.
+const f32 USUAL_DIMMING = 0.6;
+/// How large the circle is that a press shows around the arrow of a branch.
+const f64 OPENER_CIRCLE = 40.0;
+/// How high a line of a list's text is, by Material. A row has the rest of what a finger needs around it.
+const f64 LINE_IN_ROW = 24.0;
+/// How many points the shorter side of a display has at least that shows windows beside each other, by Android's own rule for tablets.
+const f64 TABLET_SIDE = 600.0;
+/// `ViewGroup.LayoutParams.MATCH_PARENT`.
+const i32 AS_LARGE_AS_PARENT = -1;
+/// `Gravity.TOP | Gravity.LEFT`, also where the language is written from right to left.
+const i32 AT_TOP_LEFT = 0x33;
+/// `ViewGroup.LayoutParams.WRAP_CONTENT`.
+const i32 AS_LARGE_AS_CONTENT = -2;
+/// How large a switch is, by Material 3, in points.
+const f64 SWITCH_WIDTH = 52.0;
+const f64 SWITCH_HEIGHT = 32.0;
+/// The round corners of a group of cards, and those of a card in it.
+const f64 GROUP_CORNER = 20.0;
+const f64 CARD_CORNER = 4.0;
+/// How much of the text's color a hairline has, by Material.
+const u8 HAIRLINE_ALPHA = 0x1F;
+/// How much of the accent color is behind a selected row.
+const u8 SELECTION_ALPHA = 0x33;
+/// What an opaque color has at least against the accent to be read on it.
+const f64 ENOUGH_CONTRAST = 4.5;
+/// The same for every text while the person needs a high contrast, and by how much the smooth edges of thin letters lower one.
+const f64 HIGH_CONTRAST = 7.0;
+const f64 LOST_AT_EDGES = 0.3;
+/// How much of the accent is behind the title of a button.
+const u8 BUTTON_ALPHA = 0x29;
+/// How much darker or lighter a color gets at once that can't be read.
+const i32 SHARE_STEP = 8;
+/// How much of its color the title of a button has that can't be pressed, by Material.
+const u8 DISABLED_ALPHA = 0x61;
+
+/// What Android always has, such as a constant of an enum, though its class files don't say so.
+T always<T>(T? found) {
+	if (found == null) {
+		throw PlatformError("valueOf", -1);
+	}
+	return found;
+}
+
+/// A picture without a color, `width` by `height` pixels large.
+Bitmap emptyBitmap(i32 width, i32 height) {
+	return Bitmap_createBitmap_1(width, height, always(Bitmap_Config_valueOf("ARGB_8888")));
+}
+
+bool hasCards() {
+	return android_get_device_api_level() >= HAS_CARDS;
+}
+
+/// `argb` of Android, whose alpha is in front.
+Color colorOfARGB(i32 argb) {
+	return Color(u8((argb >> 16) & 0xFF), u8((argb >> 8) & 0xFF), u8(argb & 0xFF), u8((argb >> 24) & 0xFF));
+}
+
+i32 argbOf(Color color) {
+	// The highest bit of the alpha is the sign.
+	i32 alpha = i32(color.a);
+	return ((alpha >= 128 ? alpha - 256 : alpha) << 24) | (i32(color.r) << 16) | (i32(color.g) << 8) | i32(color.b);
+}
+
+I32Array intsOf(Vector<i32> values) {
+	I32Array made = I32Array.make(values.length);
+	made.write(values.memoryRange());
+	return made;
+}
+
+/// A font of the theme, as a text view has it that shows nothing.
+class AndroidFont {
+	const TextFont font;
+	/// The style of the theme for it, or 0 for a font of the app's own.
+	const i32 style;
+	private const AndroidView sample;
+	const Paint paint;
+	/// How high one line is in a text view, and the room between two of them, in pixels.
+	const f64 lineHeight;
+	const f64 leading;
+
+	AndroidFont(TextFont font, i32 style, Context context) {
+		self.font = font;
+		self.style = style;
+		AndroidView sample = makeText(context);
+		self.sample = sample;
+		// Android looks at these when the text changes after it was measured.
+		View_setLayoutParams(sample, FrameLayout_LayoutParams_new(AS_LARGE_AS_CONTENT, AS_LARGE_AS_CONTENT, AT_TOP_LEFT));
+		dressText(sample, font, style);
+		Paint? paint = TextView_getPaint(sample);
+		if (paint == null) {
+			throw PlatformError("TextView.getPaint", -1);
+		}
+		self.paint = paint;
+		f64 one = heightOfText(sample, "x");
+		self.lineHeight = one;
+		self.leading = heightOfText(sample, "x\nx") - 2.0 * one;
+	}
+
+	/// Gives `text` this font. A style has a color too, which the caller sets again.
+	void dress(AndroidView text) {
+		dressText(text, self.font, self.style);
+	}
+}
+
+/// How high the text view `sample` likes to be when it shows `text`, in pixels.
+f64 heightOfText(AndroidView sample, string text) {
+	TextView_setText(sample, text);
+	View_measure(sample, 0, 0);
+	return f64(View_getMeasuredHeight(sample));
+}
+
+/// How `Typeface` counts `weight`.
+i32 weightOf(FontWeight weight) {
+	switch (weight) {
+		case FontWeight.Regular:
+			return 400;
+		case FontWeight.Medium:
+			return 500;
+		case FontWeight.Semibold:
+			return 600;
+		case FontWeight.Bold:
+			return 700;
+	}
+}
+
+/// Gives `text` the `style` of the theme, or `font` where that is 0.
+void dressText(AndroidView text, TextFont font, i32 style) {
+	if (style != 0) {
+		TextView_setTextAppearance(text, style);
+	} else {
+		TextView_setTextSize(text, UNIT_TEXT, f32(font.size));
+		TextView_setTypeface(text, Typeface_create(null, weightOf(font.weight), false));
+	}
+	dressFamily(text, font);
+}
+
+/// Gives `text` the family that `font` has of the app's own, in the weight that it shows now. Android takes its own for one that it hasn't
+/// got.
+void dressFamily(AndroidView text, TextFont font) {
+	string? family = font.family;
+	if (family == null) {
+		return;
+	}
+	Typeface? now = TextView_getTypeface(text);
+	Typeface? own = Typeface_create_1(family, 0);
+	TextView_setTypeface(text, Typeface_create(own, now != null ? Typeface_getWeight(now) : weightOf(font.weight), false));
+}
+
+/// What `read` finds for the attribute `name` in the theme of `context`.
+T attributeIn<T>(Context context, i32 name, Function<T(TypedArray)> read) {
+	TypedArray values = Context_obtainStyledAttributes(context, intsOf([name]));
+	try {
+		return read(values);
+	} finally {
+		TypedArray_recycle(values);
+	}
+}
+
+/// What `read` finds for the attribute `name` in the style that the theme has for the attribute `style`.
+T styledIn<T>(Context context, i32 style, i32 name, Function<T(TypedArray)> read) {
+	TypedArray values = Context_obtainStyledAttributes_2(context, null, intsOf([name]), style, 0);
+	try {
+		return read(values);
+	} finally {
+		TypedArray_recycle(values);
+	}
+}
+
+/// A text view that breaks its lines where `StaticLayout` does, with nothing around them.
+AndroidView makeText(Context context) {
+	AndroidView text = TextView_new(context);
+	TextView_setIncludeFontPadding(text, false);
+	TextView_setFallbackLineSpacing(text, false);
+	TextView_setBreakStrategy(text, 0);
+	TextView_setHyphenationFrequency(text, 0);
+	return text;
+}
+
+/// The look of one activity in the light or the dark theme of the device. After a change there is another one.
+class AndroidLook {
+	const Context context;
+	const ThemeMode mode;
+	/// The look of the app's own, if it has one.
+	private const Theme? own;
+	/// How many pixels a point has.
+	const f64 density;
+	/// How much larger the person has the texts than usual.
+	const f64 textScale;
+	private Vector<Color?> colors = [];
+	private const Vector<AndroidFont> fonts = [];
+	private FormLook? knownForm = null;
+	private ViewLook? knownView = null;
+
+	/// `context` is that of the activity, or the one of the whole app before there is an activity.
+	AndroidLook(Context context, ThemeMode mode, Theme? own = null) {
+		self.own = own;
+		self.context = ContextThemeWrapper_new(context, mode == ThemeMode.Light ? Theme_DeviceDefault_Light_NoActionBar() : Theme_DeviceDefault_NoActionBar());
+		self.mode = mode;
+		f64 density = lengthIn(context, UNIT_POINT, 1.0);
+		self.density = density;
+		self.textScale = lengthIn(context, UNIT_TEXT, USUAL_TEXT) / (density * f64(USUAL_TEXT));
+	}
+
+	/// The theme that the person has now.
+	static ThemeMode chosenIn(Context context) {
+		bool isLight = attributeIn<bool>(ContextThemeWrapper_new(context, Theme_DeviceDefault_DayNight()), isLightTheme(), (values) => TypedArray_getBoolean(values, 0, true));
+		return isLight ? ThemeMode.Light : ThemeMode.Dark;
+	}
+
+	/// Whether nothing that a view keeps has changed, such as the density of the display or the size of the texts.
+	bool isStillThatOf(Context context) {
+		return self.density == lengthIn(context, UNIT_POINT, 1.0) && self.textScale == lengthIn(context, UNIT_TEXT, USUAL_TEXT) / (self.density * f64(USUAL_TEXT));
+	}
+
+	/// The color that the theme has for the attribute `name`.
+	private Color attribute(i32 name, Ink other) {
+		i32 missing = argbOf(themeColor(self.mode, other));
+		return colorOfARGB(attributeIn<i32>(self.context, name, (values) => TypedArray_getColor(values, 0, missing)));
+	}
+
+	/// The length that the theme has for the attribute `name`, in points.
+	private f64 length(i32 name, f64 other) {
+		f32 missing = f32(other * self.density);
+		return f64(attributeIn<f32>(self.context, name, (values) => TypedArray_getDimension(values, 0, missing))) / self.density;
+	}
+
+	private i32 resource(i32 name) {
+		return attributeIn<i32>(self.context, name, (values) => TypedArray_getResourceId(values, 0, 0));
+	}
+
+	/// A picture of the theme for the attribute `name`, such as what a button shows under a finger. Each view needs one of its own.
+	Drawable? drawable(i32 name) {
+		return attributeIn<Drawable?>(self.context, name, (values) => TypedArray_getDrawable(values, 0));
+	}
+
+	Color colorOf(Ink ink) {
+		i64 number = i64(ink);
+		if (number >= self.colors.length) {
+			self.colors.resize(number + 1, null);
+		}
+		Color? known = self.colors[number];
+		if (known != null) {
+			return known;
+		}
+		Color found = self.ownOf(ink) || self.colorFor(ink);
+		self.colors[number] = found;
+		return found;
+	}
+
+	/// The color that the app itself has for `ink`, or null.
+	Color? ownOf(Ink ink) {
+		return self.own?.colorOf(ink, self.mode);
+	}
+
+	private Color colorFor(Ink ink) {
+		switch (ink) {
+			case Ink.Surface:
+				// Android has one color for both, so an app that chooses one for its window has chosen this one too.
+				return self.colorOf(Ink.Canvas);
+			case Ink.Canvas:
+				return self.attribute(colorBackground(), ink);
+			case Ink.Elevated:
+				return self.attribute(colorBackgroundFloating(), ink);
+			case Ink.TextPrimary:
+				return self.attribute(textColorPrimary(), ink);
+			case Ink.TextSecondary:
+				return self.readable(self.attribute(textColorSecondary(), ink), self.colorOf(Ink.Canvas));
+			case Ink.Accent:
+				return self.readable(self.attribute(colorAccent(), ink), self.colorOf(Ink.Canvas));
+			case Ink.AccentForeground:
+				Color text = self.attribute(textColorPrimaryInverse(), ink).withAlpha(255);
+				Color accent = self.colorOf(Ink.Accent);
+				return text.contrast(accent) >= ENOUGH_CONTRAST ? text : Color.white.contrast(accent) > Color.black.contrast(accent) ? Color.white : Color.black;
+			case Ink.Border:
+				return self.colorOf(Ink.TextPrimary).withAlpha(HAIRLINE_ALPHA);
+			case Ink.Danger:
+				return self.readable(self.palette(system_error_light(), system_error_dark()) || self.attribute(colorError(), ink), self.colorOf(Ink.Canvas));
+			case Ink.Selection:
+				return self.colorOf(Ink.Accent).withAlpha(SELECTION_ALPHA);
+			case Ink.Warning, Ink.Success:
+				// Android has none for these.
+				return themeColor(self.mode, ink);
+		}
+	}
+
+	AndroidFont fontOf(TextFont font) {
+		Font? role = font.role;
+		for known in self.fonts {
+			if (known.font.role == role && known.font.family == font.family && (role != null || known.font.size == font.size && known.font.weight == font.weight)) {
+				return known;
+			}
+		}
+		AndroidFont made = AndroidFont(font, role != null ? self.styleOf(role) : 0, self.context);
+		self.fonts.push(made);
+		return made;
+	}
+
+	private i32 styleOf(Font role) {
+		switch (role) {
+			case Font.Caption:
+				return TextAppearance_Material_Caption();
+			case Font.Body:
+				return self.resource(textAppearanceListItem());
+			case Font.Subheadline:
+				return self.resource(textAppearanceListItemSecondary());
+			case Font.Headline:
+				return self.resource(textAppearanceMedium());
+			case Font.Title:
+				return TextAppearance_Material_Title();
+			case Font.LargeTitle:
+				return TextAppearance_Material_Headline();
+		}
+	}
+
+	/// The color of the system's palette that has this name in the light and this one in the dark theme, or null where Android has none.
+	private Color? palette(i32 light, i32 dark) {
+		return android_get_device_api_level() < NAMES_ITS_COLORS ? null : colorOfARGB(Context_getColor(self.context, self.mode == ThemeMode.Light ? light : dark));
+	}
+
+	/// What is behind a row of a form that stands on a card, or null where forms are flat.
+	Color? card { get => !hasCards() ? null : self.ownOf(Ink.Elevated) || self.palette(system_surface_bright_light(), system_surface_bright_dark()); }
+
+	/// What is behind the title of a button: the color of the window with a little of the accent. In a high contrast it's the window's own.
+	Color buttonGround {
+		get {
+			Color window = self.colorOf(Ink.Canvas);
+			return self.mode == ThemeMode.HighContrast ? window : self.colorOf(Ink.Accent).withAlpha(BUTTON_ALPHA).over(window);
+		}
+	}
+
+	/// `color`, or the nearest one that can be read on `ground`: a darker one on a light ground, and a lighter one on a dark ground.
+	Color readable(Color color, Color ground) {
+		f64 least = (self.mode == ThemeMode.HighContrast ? HIGH_CONTRAST : ENOUGH_CONTRAST) + LOST_AT_EDGES;
+		if (color.over(ground).contrast(ground) >= least) {
+			return color;
+		}
+		Color end = Color.black.contrast(ground) > Color.white.contrast(ground) ? Color.black : Color.white;
+		Color made = color.over(ground);
+		for (i32 share = SHARE_STEP; share < 256 && made.contrast(ground) < least; share += SHARE_STEP) {
+			made = end.withAlpha(u8(share)).over(color.over(ground));
+		}
+		return made;
+	}
+
+	private Drawable circle(Color color, f64 room) {
+		Drawable made = GradientDrawable_new();
+		i32 size = i32(Math.round(SWITCH_HEIGHT * self.density));
+		GradientDrawable_setColor(made, argbOf(color));
+		GradientDrawable_setCornerRadius(made, f32(size));
+		GradientDrawable_setSize(made, size, size);
+		// Half of a line that nobody sees leaves the room free.
+		GradientDrawable_setStroke(made, i32(Math.round(2.0 * room * self.density)), 0);
+		self.overlap(made);
+		return made;
+	}
+
+	/// Lets the thumb of a switch reach over the middle of it. Android makes a switch at least twice as wide as its thumb, without this
+	/// room of both.
+	private void overlap(Drawable part) {
+		i32 room = i32(Math.round((SWITCH_HEIGHT - SWITCH_WIDTH * 0.5) * self.density));
+		GradientDrawable_setPadding(part, room, 0, room, 0);
+	}
+
+	private Drawable pill(Color color, Color line) {
+		Drawable made = GradientDrawable_new();
+		GradientDrawable_setColor(made, argbOf(color));
+		GradientDrawable_setStroke(made, i32(Math.round(2.0 * self.density)), argbOf(line));
+		GradientDrawable_setCornerRadius(made, f32(SWITCH_HEIGHT * self.density));
+		GradientDrawable_setSize(made, i32(Math.round(SWITCH_WIDTH * self.density)), i32(Math.round(SWITCH_HEIGHT * self.density)));
+		self.overlap(made);
+		return made;
+	}
+
+	/// Gives a switch the shape that it has in the settings of Android since Material 3. The one of the theme is still the older one.
+	void dressSwitch(AndroidView view) {
+		Color? accent = self.ownOf(Ink.Accent);
+		Color? on = accent || self.palette(system_primary_light(), system_primary_dark());
+		Color? onIt = accent != null ? self.colorOf(Ink.AccentForeground) : self.palette(system_on_primary_light(), system_on_primary_dark());
+		Color? off = self.palette(system_surface_container_highest_light(), system_surface_container_highest_dark()) || (accent != null ? self.colorOf(Ink.Border) : null);
+		Color? line = self.palette(system_outline_light(), system_outline_dark()) || (accent != null ? self.colorOf(Ink.TextSecondary) : null);
+		if (on == null || onIt == null || off == null || line == null) {
+			return;
+		}
+		Drawable track = StateListDrawable_new();
+		StateListDrawable_addState(track, intsOf([state_checked()]), self.pill(on, on));
+		StateListDrawable_addState(track, intsOf([]), self.pill(off, line));
+		Drawable thumb = StateListDrawable_new();
+		StateListDrawable_addState(thumb, intsOf([state_checked()]), self.circle(onIt, 4.0));
+		StateListDrawable_addState(thumb, intsOf([]), self.circle(line, 8.0));
+		Switch_setTrackDrawable(view, track);
+		Switch_setThumbDrawable(view, thumb);
+		Switch_setSwitchMinWidth(view, i32(Math.round(SWITCH_WIDTH * self.density)));
+	}
+
+	/// Gives a control of this `kind` the accent of the app, where Android has a call for it. Without one it keeps the person's own.
+	void tint(AndroidView view, ControlKind kind) {
+		Color? accent = self.ownOf(Ink.Accent);
+		if (accent == null) {
+			return;
+		}
+		ColorStateList all = ColorStateList_valueOf(argbOf(accent));
+		switch (kind) {
+			case ControlKind.Slider:
+				ProgressBar_setProgressTintList(view, all);
+				AbsSeekBar_setThumbTintList(view, all);
+			case ControlKind.ProgressIndicator:
+				ProgressBar_setProgressTintList(view, all);
+			case ControlKind.TextField, ControlKind.SearchField:
+				TextView_setHighlightColor(view, argbOf(self.colorOf(Ink.Selection)));
+				for part in [TextView_getTextCursorDrawable(view), TextView_getTextSelectHandle(view), TextView_getTextSelectHandleLeft(view), TextView_getTextSelectHandleRight(view)] {
+					if (part != null) {
+						Drawable_setTint(part, argbOf(accent));
+					}
+				}
+			default:
+				return;
+		}
+	}
+
+	/// The line below a field has the accent while a person types there.
+	void tintLine(AndroidView field, bool hasKeyboard) {
+		Color? accent = self.ownOf(Ink.Accent);
+		if (accent != null) {
+			View_setBackgroundTintList(field, hasKeyboard ? ColorStateList_valueOf(argbOf(accent)) : null);
+		}
+	}
+
+	/// The arrow of a row that has others in it, down or up, as the theme draws it for its own lists. It's as large as an icon, in the
+	/// middle of the view, and a press shows a circle around it.
+	Drawable? opener() {
+		Drawable shown = StateListDrawable_new();
+		for isOpen in [true, false] {
+			Drawable? arrow = styledIn<Drawable?>(self.context, expandableListViewStyle(), groupIndicator(), (values) => TypedArray_getDrawable(values, 0));
+			if (arrow == null) {
+				return null;
+			}
+			Drawable_setState(arrow, intsOf(isOpen ? [state_expanded()] : []));
+			Drawable_jumpToCurrentState(arrow);
+			// The list hands its own state on, and the arrow doesn't know that one. So it gets the picture that the arrow shows now.
+			Drawable picture = Drawable_mutate(Drawable_getCurrent(arrow));
+			Drawable_setTint(picture, argbOf(self.colorOf(Ink.TextSecondary)));
+			StateListDrawable_addState(shown, intsOf(isOpen ? [state_checked()] : []), picture);
+		}
+		Drawable circle = GradientDrawable_new();
+		GradientDrawable_setColor(circle, argbOf(Color.white));
+		GradientDrawable_setCornerRadius(circle, f32(OPENER_CIRCLE * self.density));
+		Drawable opener = RippleDrawable_new(ColorStateList_valueOf(argbOf(self.attribute(colorControlHighlight(), Ink.Selection))), shown, circle);
+		for (i32 layer = 0; layer < 2; layer += 1) {
+			i32 side = i32(Math.round((layer == 0 ? ICON_SIDE : OPENER_CIRCLE) * self.density));
+			LayerDrawable_setLayerGravity(opener, layer, GRAVITY_CENTER);
+			LayerDrawable_setLayerSize(opener, layer, side, side);
+		}
+		return opener;
+	}
+
+	/// What lies over the window behind a dialog or a sheet.
+	Color shade { get => Color.black.withAlpha(u8(Math.round(self.view.dimming * 255.0))); }
+
+	/// The room and the corners of Material, and what the theme says of its dialogs.
+	ViewLook view {
+		get {
+			ViewLook? known = self.knownView;
+			if (known != null) {
+				return known;
+			}
+			bool isNew = android_get_device_api_level() >= HAS_ROUND_SHAPES;
+			f64 dimming = f64(attributeIn<f32>(ContextThemeWrapper_new(self.context, self.resource(alertDialogTheme())), backgroundDimAmount(), (values) => TypedArray_getFloat(values, 0, USUAL_DIMMING)));
+			f64 line = LINE_IN_ROW * self.textScale;
+			f64 row = Math.max(self.length(listPreferredItemHeightSmall(), FINGER), FINGER - LINE_IN_ROW + line);
+			ViewLook made = ViewLook(padding = 16.0, smallCorner = isNew ? 8.0 : 4.0, mediumCorner = isNew ? 12.0 : 8.0, largeCorner = self.length(dialogCornerRadius(), isNew ? 28.0 : 8.0), rowHeight = Math.ceil(row), sheetsBelow = TABLET_SIDE, dimming = dimming, openerWidth = FINGER);
+			self.knownView = made;
+			return made;
+		}
+	}
+
+	/// A list of settings, as the theme says its rows are.
+	FormLook form {
+		get {
+			FormLook? known = self.knownForm;
+			if (known != null) {
+				return known;
+			}
+			f64 side = self.length(listPreferredItemPaddingStart(), 16.0);
+			bool hasCards = self.card != null;
+			// A card has a margin at its sides, and a gap to the next one.
+			Insets margin = hasCards ? Insets(side, 16.0, side, 24.0) : Insets.symmetric(0.0, 16.0);
+			FormLook made = FormLook(margin, self.length(listPreferredItemHeight(), 64.0), Insets.symmetric(side, 8.0), sectionGap = 16.0, headingFont = Font.Subheadline, headingInk = Ink.Accent, headingInset = side, headingGap = 8.0, rowGap = hasCards ? 2.0 : 0.0);
+			self.knownForm = made;
+			return made;
+		}
+	}
+}
+
+/// How many pixels `length` in `unit` has.
+f64 lengthIn(Context context, i32 unit, f32 length) {
+	Resources? resources = Context_getResources(context);
+	DisplayMetrics? metrics = resources != null ? Resources_getDisplayMetrics(resources) : null;
+	if (metrics == null) {
+		throw PlatformError("Resources.getDisplayMetrics", -1);
+	}
+	return f64(TypedValue_applyDimension(unit, length, metrics));
+}
