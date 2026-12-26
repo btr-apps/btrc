@@ -8,7 +8,9 @@ import Library.Core.Text.UTF8;
 const u32 CLASS_FILE = 0xCAFEBABE;
 /// What a declaration is, in the bits of its access.
 const i64 IS_PUBLIC = 0x0001;
+const i64 IS_PROTECTED = 0x0004;
 const i64 IS_STATIC = 0x0008;
+const i64 IS_FINAL = 0x0010;
 const i64 IS_CONSTANT = 0x0019;
 /// How deep the values of an annotation can be in each other.
 const i64 DEEPEST = 32;
@@ -180,6 +182,9 @@ public class ClassFile {
 			string name = self.textAt(self.count());
 			string type = self.textAt(self.count());
 			Vector<Attribute> attributes = self.attributes();
+			if ((access & (IS_PUBLIC | IS_PROTECTED)) != 0 && (access & (IS_STATIC | IS_FINAL)) == 0 && !name.startsWith("<")) {
+				self.addMethod(found, mentioned, name, type, false, attributes, true);
+			}
 			if ((access & IS_PUBLIC) != 0 && name != "<clinit>") {
 				self.addMethod(found, mentioned, name, type, (access & IS_STATIC) != 0, attributes);
 			}
@@ -187,9 +192,9 @@ public class ClassFile {
 	}
 
 	/// Adds a declaration under those of its names that the binding wants. The first one with a name counts.
-	void add(Map<string, JSONValue> all, string member, string type, JSONValue made) {
+	void add(Map<string, JSONValue> all, string member, string type, JSONValue made, string before = "") {
 		for owner in [shortName(self.name), self.name] {
-			for name in [f"{owner}.{member}", f"{owner}.{member}{type}"] {
+			for name in [f"{before}{owner}.{member}", f"{before}{owner}.{member}{type}"] {
 				if (self.wanted.names.has(name) && !all.has(name)) {
 					all[name] = made;
 				}
@@ -237,7 +242,8 @@ public class ClassFile {
 		}
 	}
 
-	void addMethod(Found found, Set<string> mentioned, string name, string type, bool isStatic, Vector<Attribute> attributes) {
+	/// Adds a method. With `isReplaced` it's the one that a class of the program puts in its place, whose code gives no object back.
+	void addMethod(Found found, Set<string> mentioned, string name, string type, bool isStatic, Vector<Attribute> attributes, bool isReplaced = false) {
 		if (!isMemberName(name)) {
 			throw self.wrong(f"'{name}' can't be the name of a method");
 		}
@@ -247,6 +253,7 @@ public class ClassFile {
 		Vector<string> names = [];
 		for attribute in attributes {
 			ByteReader bytes = attribute.bytes;
+			bytes.seek(0);
 			if (attribute.name == "MethodParameters") {
 				for (i64 left = i64(bytes.readU8()); left > 0; left -= 1) {
 					i64 at = i64(bytes.readU16BE());
@@ -266,9 +273,10 @@ public class ClassFile {
 			}
 		}
 		bool makes = name == "<init>";
-		TypeName result = TypeName(makes ? f"L{self.name};" : types[types.length - 1]);
+		string gives = types[types.length - 1];
+		TypeName result = TypeName(makes ? f"L{self.name};" : isReplaced && (gives.startsWith("L") || gives.startsWith("[")) ? "V" : gives);
 		result.nullable = makes ? false : self.nullable(annotations);
-		result.ownership = result.raw.startsWith("L") ? "retained" : "";
+		result.ownership = result.raw.startsWith("L") || result.raw.startsWith("[") ? "retained" : "";
 		Vector<JSONValue> parameters = [];
 		for (i64 i = 0; i < types.length - 1; i += 1) {
 			TypeName each = TypeName(types[i]);
@@ -287,10 +295,15 @@ public class ClassFile {
 			"thread": JSONValue.Text(self.thread(annotations)),
 			"availability": JSONValue.Text(self.availability(annotations)),
 			"header": JSONValue.Text(self.origin),
-		}));
+		}), isReplaced ? "-" : "");
 		if (found.functions.length > before) {
 			for each in types {
 				string item = each.sliceFrom(each.lastIndexOf("[") + 1);
+				if (item != each && !found.types.has(each)) {
+					found.types[each] = declaration("RawType", {
+						"name": JSONValue.Text(each), "kind": JSONValue.Text("contract"), "closeable": JSONValue.Bool(false), "header": JSONValue.Text(self.origin),
+					});
+				}
 				if (item.startsWith("L")) {
 					mentioned.add(item.slice(1, item.length - 1));
 				}

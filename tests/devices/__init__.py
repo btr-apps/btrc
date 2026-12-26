@@ -75,8 +75,8 @@ class Device:
     """What each kind of device answers. Only `run` has no answer here."""
 
     target, processor = "", ""
-    has_files = True  # whether a program there can read and write files
     shares_files = False  # whether these are the files of this computer
+    lacks: dict[str, str] = {}  # what the system refuses to every program of ours, by the name of a TestNeed, and why
 
     def __init__(self, name: str):
         self.name, self.home = name, HOME / name
@@ -111,6 +111,9 @@ class Device:
     def start(self) -> None:
         """Starts it, and waits until it can run a program."""
 
+    def tidy(self) -> None:
+        """Ends what was left there when a test ended the command that had started it."""
+
     def stop(self) -> None:
         """Shuts it down, for everyone who uses it."""
 
@@ -135,14 +138,12 @@ def run_on(name: str, package: str | Path, arguments: Iterable = (), timeout: fl
     here = device(name)
     if why := here.missing():
         raise Missing(f"no {name} here: {why}")
-    if (files := [*map(Path, files)]) and not here.has_files:
-        raise ValueError(f"btrc has no files on {name}, so it can't have {files[0].name}")
     program = here.built(Path(package).resolve())
     started(here)
     with tempfile.TemporaryDirectory(prefix="btrc-device-", ignore_cleanup_errors=True) as folder:
         room = Path(os.path.realpath(folder), "room")
         room.mkdir()
-        for file in files:
+        for file in map(Path, files):
             (shutil.copytree if file.is_dir() else shutil.copy2)(file, room / file.name)
         given = contents(room)
         output = Path(folder, "output")
@@ -184,11 +185,13 @@ def alone(path: Path):
         yield
 
 
-def started(here: Device) -> None:
-    """Starts the device if it isn't running."""
+def started(here: Device) -> bool:
+    """Starts the device if it isn't running, and returns whether it had to."""
     with alone(here.home / "starting"):
-        if not here.running():
-            here.start()
+        if here.running():
+            return False
+        here.start()
+        return True
 
 
 @contextlib.contextmanager

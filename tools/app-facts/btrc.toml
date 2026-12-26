@@ -1,0 +1,4 @@
+# What a package's btrc.toml says about its app, for the tools that make an app for each system.
+[package]
+name = "AppFacts"
+stdlib = ["Library.Core", "Library.System"]

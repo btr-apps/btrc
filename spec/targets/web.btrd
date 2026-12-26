@@ -4,7 +4,8 @@
 @extends(c)
 @flags("-std=c11", "-pedantic-errors", "-Werror=return-type", "-Werror=uninitialized",
 	"-Werror=format", "-Werror=sign-compare", "-Werror=shift-count-overflow", "-Werror=shift-count-negative",
-	"-Werror=strict-prototypes", "-ffp-contract=off", replace)
+	"-Werror=strict-prototypes", "-ffp-contract=off",
+	"-Wno-gnu-statement-expression-from-macro-expansion", replace)  // `lseek` is such a macro in WASI's headers
 @flags("-Wl,--export-table", stage = link)
 // Memory that several threads use has to come from outside, with a largest size that the program knows when it's linked. This is the
 // largest that every linker takes: the page asks the browser for less.
