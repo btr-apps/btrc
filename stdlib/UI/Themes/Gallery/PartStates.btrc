@@ -1,0 +1,219 @@
+//! PartStates: every part of a theme in every state that it can have.
+
+import Library.Geometry.Rect;
+import Library.UI.ThemeCatalog;
+import Library.UI.Themes.{DrawnTheme, Look, Part};
+import Library.UI.Themes.Gallery.LookPictures;
+
+/// How much ground there is around each part, for its shadows and its focus ring.
+const f64 MARGIN = 24.0;
+
+/// The word for a value in the code, such as `Button` for `Piece.Button`.
+public string wordFor<T : discrete>(T value) {
+	string whole = f"{value}";
+	return whole.sliceFrom(whole.lastIndexOf(".") + 1);
+}
+
+/// All parts that a theme has looks for.
+public Vector<Piece> allPieces() {
+	Vector<Piece> all = [];
+	Piece? piece = Piece.Window;
+	while (piece != null) {
+		all.push(piece);
+		piece = Piece.of(i64(piece) + 1);
+	}
+	return all;
+}
+
+/// A state of a part, and what a picture of it consists of.
+public struct ShownState {
+	/// Such as `Main, hovered`.
+	public const string name;
+	public const Size size;
+	public const Vector<PlacedPart> parts;
+}
+
+/// A state that a part can be in, as a change of the usual one.
+struct StateKind {
+	const string name;
+	const bool isHovered = false;
+	const bool isPressed = false;
+	const bool isFocused = false;
+	const bool isOn = false;
+	const bool isEnabled = true;
+
+	Part of(Part part) {
+		Part next = part;
+		next.isHovered = self.isHovered;
+		next.isPressed = self.isPressed;
+		next.isFocused = self.isFocused;
+		next.isOn = self.isOn;
+		next.isEnabled = self.isEnabled;
+		return next;
+	}
+}
+
+Vector<StateKind> usualStates() {
+	return [
+		StateKind("rest"), StateKind("hovered", isHovered = true), StateKind("pressed", isHovered = true, isPressed = true), StateKind("focused", isFocused = true),
+		StateKind("disabled", isEnabled = false),
+	];
+}
+
+Vector<StateKind> chosenStates() {
+	return [
+		StateKind("on", isOn = true), StateKind("on, hovered", isHovered = true, isOn = true), StateKind("on, pressed", isHovered = true, isPressed = true, isOn = true),
+		StateKind("on, focused", isFocused = true, isOn = true), StateKind("on, disabled", isOn = true, isEnabled = false),
+	];
+}
+
+/// Whether a person acts on `piece`, so that it has more states than one.
+bool isActedOn(Piece piece) {
+	switch (piece) {
+		case Piece.Button, Piece.Field, Piece.SearchField, Piece.Picker, Piece.Checkbox, Piece.Radio, Piece.SwitchTrack, Piece.SwitchThumb, Piece.SliderTrack, Piece.SliderFill, Piece.SliderThumb, Piece.Segment, Piece.Tab, Piece.ScrollThumb, Piece.MenuItem, Piece.Row, Piece.Card:
+			return true;
+		default:
+			return false;
+	}
+}
+
+/// Whether `piece` can be on or selected.
+bool canBeOn(Piece piece) {
+	switch (piece) {
+		case Piece.Button, Piece.Checkbox, Piece.Radio, Piece.SwitchTrack, Piece.SwitchThumb, Piece.Segment, Piece.Tab, Piece.MenuItem, Piece.Row, Piece.Card:
+			return true;
+		default:
+			return false;
+	}
+}
+
+/// What `piece` lies on in a control, or null for the window.
+Piece? under(Piece piece) {
+	switch (piece) {
+		case Piece.SwitchThumb:
+			return Piece.SwitchTrack;
+		case Piece.SliderFill, Piece.SliderThumb:
+			return Piece.SliderTrack;
+		case Piece.ProgressFill:
+			return Piece.ProgressTrack;
+		case Piece.Segment:
+			return Piece.SegmentTrack;
+		case Piece.MenuItem:
+			return Piece.Menu;
+		default:
+			return null;
+	}
+}
+
+/// How large `piece` is shown where its theme leaves that to the layout.
+Size usualSize(Piece piece) {
+	switch (piece) {
+		case Piece.Button, Piece.Segment, Piece.Tab:
+			return Size(96.0, 32.0);
+		case Piece.Checkbox, Piece.Radio, Piece.SwitchThumb, Piece.SliderThumb:
+			return Size(16.0, 16.0);
+		case Piece.SwitchTrack:
+			return Size(36.0, 20.0);
+		case Piece.ScrollThumb:
+			return Size(8.0, 80.0);
+		case Piece.Window, Piece.Menu, Piece.Sidebar, Piece.Card, Piece.Popover, Piece.Dialog, Piece.Shade:
+			return Size(180.0, 110.0);
+		case Piece.Tooltip, Piece.Badge:
+			return Size(64.0, 24.0);
+		default:
+			return Size(180.0, 32.0);
+	}
+}
+
+/// Every state of `piece` in `mode`, each as a picture of its own. A button is shown once for each `Role`, and a row once for each place where
+/// lists stand.
+public Vector<ShownState> statesOf(DrawnTheme theme, Piece piece, ThemeMode mode) {
+	Vector<ShownState> all = [];
+	Part part = theme.part(piece, 0.0, mode);
+	part.value = 0.4;
+	switch (piece) {
+		case Piece.Button:
+			for role in [Role.Main, Role.Plain, Role.Quiet, Role.Danger, Role.Send] {
+				part.role = role;
+				addStates(all, theme, piece, part, f"{wordFor(role)}, ");
+			}
+		case Piece.Row:
+			for place in [Place.List, Place.Sidebar, Place.Card] {
+				part.place = place;
+				addStates(all, theme, piece, part, f"{wordFor(place)}, ");
+			}
+		default:
+			if (piece == Piece.MenuItem) {
+				part.place = Place.Popover;
+			}
+			addStates(all, theme, piece, part, "");
+	}
+	return all;
+}
+
+void addStates(Vector<ShownState> all, DrawnTheme theme, Piece piece, Part part, string before) {
+	Vector<StateKind> kinds = isActedOn(piece) ? usualStates() : [StateKind("rest")];
+	if (canBeOn(piece)) {
+		kinds.extend(chosenStates());
+	}
+	for kind in kinds {
+		all.push(shown(theme, piece, kind.of(part), f"{before}{kind.name}"));
+	}
+	if (piece == Piece.Checkbox) {
+		Part mixed = part;
+		mixed.isMixed = true;
+		all.push(shown(theme, piece, mixed, "mixed"));
+	}
+	if (piece == Piece.Field) {
+		Part wrong = part;
+		wrong.isWrong = true;
+		all.push(shown(theme, piece, wrong, "wrong"));
+	}
+}
+
+/// `piece` in the middle of a picture, on what it lies on in a control.
+ShownState shown(DrawnTheme theme, Piece piece, Part part, string name) {
+	Size size = sizeOf(theme, piece, part);
+	Piece? below = under(piece);
+	if (below == null) {
+		return ShownState(name, Size(size.width + 2.0 * MARGIN, size.height + 2.0 * MARGIN), [PlacedPart(piece, Rect(MARGIN, MARGIN, size.width, size.height), part)]);
+	}
+	Size ground = sizeOf(theme, below, part);
+	Room room = theme.room(below, part);
+	if (below == Piece.Menu || below == Piece.SegmentTrack) {
+		ground = Size(size.width + 2.0 * room.padding, size.height + 2.0 * (below == Piece.Menu ? room.across : room.padding));
+	}
+	f64 high = Math.max(size.height, ground.height);
+	f64 y = MARGIN + (high - size.height) / 2.0;
+	f64 x = MARGIN;
+	f64 width = size.width;
+	switch (piece) {
+		case Piece.SwitchThumb:
+			x += part.isOn ? ground.width - room.padding - size.width : room.padding;
+		case Piece.SliderFill, Piece.ProgressFill:
+			width = ground.width * part.value;
+		case Piece.SliderThumb:
+			x += (ground.width - size.width) * part.value;
+		default:
+			x += room.padding;
+	}
+	Part around = part;
+	if (below == Piece.Menu) {
+		around.isHovered = false;
+		around.isPressed = false;
+		around.isFocused = false;
+		around.isOn = false;
+		around.isEnabled = true;
+	}
+	return ShownState(name, Size(Math.max(size.width, ground.width) + 2.0 * MARGIN, high + 2.0 * MARGIN), [
+		PlacedPart(below, Rect(MARGIN, MARGIN + (high - ground.height) / 2.0, ground.width, ground.height), around), PlacedPart(piece, Rect(x, y, width, size.height), part),
+	]);
+}
+
+/// As large as the theme's room says, and as usual where that says nothing.
+Size sizeOf(DrawnTheme theme, Piece piece, Part part) {
+	Room room = theme.room(piece, part);
+	Size usual = usualSize(piece);
+	bool isSquare = piece == Piece.Button && part.role == Role.Send;
+	return Size(isSquare ? Math.max(room.width, room.height) : room.width > 0.0 && piece != Piece.Button ? room.width : usual.width, room.height > 0.0 ? room.height : usual.height);
+}

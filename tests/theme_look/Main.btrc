@@ -4,7 +4,7 @@
 //!     PYTHONPATH=engine/python python3 -B -m btrc.cli run tests/theme_look -- <folder> SoMa
 //!
 //! The pictures are `<folder>/SoMa-light.png` and `SoMa-dark.png`. A new theme gets a line in `themeNamed`. With `film` before the names it writes
-//! the pictures of a film instead, in which a person uses some of the controls, and with `layers` one picture of two menus and a question.
+//! the pictures of a film instead, in which a person uses some of the controls, and with `layers` one picture of two menus, a question and a list.
 
 import Library.Commands.{Command, Commands, Field, Parameter};
 import Library.Core.Collections.Handle;
@@ -16,7 +16,7 @@ import Library.System.File;
 import Library.UI.{ControlCatalog, FrameBuffer, ThemeCatalog};
 import Library.UI.Drawn.DrawnBackend;
 import Library.UI.Layout.LayoutFrame;
-import Library.UI.Themes.{Cupertino, DesignDistrict, Dogpatch, DrawnTheme, MountainView, Redmond, SoMa, TextSetter};
+import Library.UI.Themes.{Cupertino, DesignDistrict, Dogpatch, DrawnTheme, MountainView, Redmond, SanJose, SoMa, TextSetter};
 import Library.UI.Tree.Session;
 import Library.UI.View.{UI, View, Window};
 import ThemeLook.{Film, Layers};
@@ -71,6 +71,8 @@ DrawnTheme themeNamed(string name) {
 			return Redmond();
 		case "Dogpatch":
 			return Dogpatch();
+		case "SanJose":
+			return SanJose();
 		case "SoMa":
 			return SoMa();
 		case "MountainView":
@@ -122,5 +124,6 @@ void main() {
 		}
 		picture(words[1], theme, f"{theme}-light", ThemeMode.Light);
 		picture(words[1], theme, f"{theme}-dark", ThemeMode.Dark);
+		picture(words[1], theme, f"{theme}-contrast", ThemeMode.HighContrast);
 	}
 }
