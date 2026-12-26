@@ -20,6 +20,10 @@ public struct GPUAdapterInfo {
 	public const bool isSoftware;
 	/// Whether it shares its memory with the CPU.
 	public const bool unifiedMemory;
+	/// How many bits the place of a corner has below a pixel. The device moves each corner to such a place before it looks which pixels a
+	/// shape covers: 1/256 pixel from one to the next with 8 bits, as Direct3D 12 has it and Apple's GPUs were seen to. A Vulkan device says
+	/// it itself and may have as few as 4, and CUDA, which draws nothing, has 0.
+	public const i32 subPixelBits = 8;
 }
 
 /// How many commands of each kind a device has run.

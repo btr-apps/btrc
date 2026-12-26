@@ -118,7 +118,7 @@ public class CUDABackend implements IGPUBackend {
 		self.copier = copier;
 		self.compiler = compiler;
 		self.mipmaps = CUDAMipmaps(stream, timeline, launcher, copier, compiler);
-		self.adapterInfo = GPUAdapterInfo(name, "NVIDIA", GPUBackendKind.CUDA, isSoftware = false, unifiedMemory = false);
+		self.adapterInfo = GPUAdapterInfo(name, "NVIDIA", GPUBackendKind.CUDA, isSoftware = false, unifiedMemory = false, subPixelBits = 0);
 		self.limits = limits;
 		GPUResourceTable table = GPUResourceTable();
 		table.loss.reader = timeline;

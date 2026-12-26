@@ -1,0 +1,32 @@
+//! What a program tells its guard: one record for each step in the life of a child.
+
+/// The variable that makes a new process of this program its guard. The guard's own text in the target's file looks for it too.
+const string GUARD_VARIABLE = "BTRC_GUARD";
+
+/// What a record is about.
+enum GuardStep : i32 {
+	/// The first record: `number` is the program's process id, and it's in the group `first` and the session `second`.
+	Program = 0,
+	/// A child is about to start: `number` is the time, and `first` and `second` are the pipes that it writes to, or 0.
+	Begins = 1,
+	/// The child has the process id `number`.
+	Runs = 2,
+	/// The child has ended, or it couldn't start.
+	Ends = 3,
+	/// The process `number` that started at `first` isn't a child, but is treated like one from now on.
+	Other = 4,
+}
+
+/// A record. It's written with one call and is shorter than what a pipe takes in one piece, so those of several threads never mix.
+@layout(little) struct GuardNews {
+	/// A `GuardStep`.
+	i32 step;
+	/// Which child this is about, counted from 1.
+	i32 child;
+	i64 number = 0;
+	i64 first = 0;
+	i64 second = 0;
+}
+
+/// The bytes of one record.
+const i64 GUARD_NEWS_BYTES = 32;
