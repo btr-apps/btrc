@@ -1,7 +1,7 @@
 //! What a person types, selects and takes away in a field that btrc draws, with the keys of their system.
 
 import Library.Testing.{Expect, Test};
-import Library.UI.Drawn.TextEdit;
+import Library.UI.Drawn.{TextEdit, TextSpan};
 import Library.UI.Input.Keymap;
 
 /// Presses `keys` one after another, and returns what the last one did.
@@ -95,4 +95,57 @@ string shown(TextEdit edit) {
 	Expect.equal(shown(edit), "é|");
 	edit.follow("");
 	Expect.equal(shown(edit), "|");
+}
+
+@test void theAppHearsOfComposedLettersWhenTheyAreChosen() {
+	TextEdit edit = TextEdit("Late Night");
+	edit.pressAt(6, 2, false);
+	edit.compose("n", TextSpan(1, 1));
+	Expect.equal(shown(edit), "Late n|");
+	Expect.equal(edit.known, "Late Night");
+	edit.compose("にほん", TextSpan(3, 9));
+	Expect.equal(shown(edit), "Late に[ほん]");
+	Expect.isTrue(edit.isComposing);
+	edit.type("日本");
+	Expect.equal(shown(edit), "Late 日本|");
+	Expect.equal(edit.known, "Late 日本");
+	Expect.isFalse(edit.isComposing);
+}
+
+@test void whoGivesUpComposingHasTheRestOfTheText() {
+	TextEdit edit = TextEdit("ab");
+	edit.pressAt(1, 1, false);
+	edit.compose("k", TextSpan(1, 1));
+	edit.compose("", TextSpan(0, 0));
+	Expect.equal(shown(edit), "a|b");
+	Expect.isFalse(edit.isComposing);
+	edit.selectAll();
+	edit.compose("", TextSpan(0, 0));
+	Expect.equal(shown(edit), "[ab]");
+}
+
+@test void aTextOfTheAppEndsComposing() {
+	TextEdit edit = TextEdit("ab");
+	edit.compose("k", TextSpan(1, 1));
+	edit.follow("ab");
+	Expect.equal(edit.text, "abk");
+	edit.follow("xyz");
+	Expect.equal(edit.text, "xyz");
+	Expect.isFalse(edit.isComposing);
+}
+
+@test void aLetterGetsItsAccentAfterwards() {
+	TextEdit edit = TextEdit("cafe");
+	edit.type("é", TextSpan(3, 4));
+	Expect.equal(shown(edit), "café|");
+}
+
+@test void theSystemsCountInUnitsOfUTF16() {
+	string text = "a😀é本b";
+	TextSpan span = TextSpan.ofUnits(text, 1, 3);
+	Expect.equal(span.start, 1);
+	Expect.equal(span.end, 7);
+	Expect.equal(unitsBefore(text, 7), 4);
+	Expect.equal(unitsBefore(text, text.length), 6);
+	Expect.equal(TextSpan.ofUnits(text, 90, 3).start, text.length);
 }

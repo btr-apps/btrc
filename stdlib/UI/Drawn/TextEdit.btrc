@@ -1,6 +1,7 @@
 //! TextEdit: the text of a field while a person changes it, with the caret and what is selected. It draws nothing and measures nothing.
 
 import Library.Core.Text.{Unicode, UTF8};
+import Library.UI.Drawn.TextSpan;
 import Library.UI.Input.{HeldKeys, Keymap};
 import Library.UI.Layout.TextLines;
 
@@ -30,6 +31,8 @@ public class TextEdit {
 	private EditStep taken = EditStep.Letter;
 	private i64 takenFrom = 0;
 	private i64 takenTo = 0;
+	/// What the app had before an input method began to compose.
+	private string settled = "";
 
 	/// The caret is at the end.
 	public TextEdit(string text) {
@@ -46,13 +49,19 @@ public class TextEdit {
 	public i64 end { get => Math.max(self.caretAt, self.anchorAt); }
 	public bool hasSelection { get => self.caretAt != self.anchorAt; }
 	public string selected { get => self.written.slice(self.start, self.end); }
+	/// The letters that an input method still composes, such as the sounds of a word before the person has chosen its characters.
+	public TextSpan marked { get; private set; } = TextSpan(0, 0);
+	public bool isComposing { get => !self.marked.isEmpty; }
+	/// The text that the app has. It doesn't hear of letters that are still composed.
+	public string known { get => self.isComposing ? self.settled : self.written; }
 
-	/// Takes `text`, which the app has set. The caret stays where it was, as far as there's a letter.
+	/// Takes `text`, which the app has set. The caret stays where it was, as far as there's a letter. What was composed is gone.
 	public void follow(string text) {
-		if (text == self.written) {
+		if (text == self.known) {
 			return;
 		}
 		self.written = text;
+		self.marked = TextSpan(0, 0);
 		self.caretAt = letterStartAt(text, self.caretAt);
 		self.anchorAt = self.caretAt;
 	}
@@ -62,13 +71,40 @@ public class TextEdit {
 		self.caretAt = self.written.length;
 	}
 
-	/// Puts `typed` in the place of what is selected. A field has one line, so a line's end becomes a space.
-	public void type(string typed) {
-		string clean = oneLineOf(typed);
-		i64 start = self.start;
-		self.written = self.written.slice(0, start) + clean + self.written.sliceFrom(self.end);
-		self.caretAt = start + clean.length;
-		self.anchorAt = self.caretAt;
+	/// Puts `typed` in the place of `instead`, or else of what an input method has composed, or of what is selected. A field has one line, so a line's
+	/// end becomes a space.
+	public void type(string typed, TextSpan? instead = null) {
+		TextSpan placed = self.put(typed, instead);
+		self.caretAt = placed.end;
+		self.anchorAt = placed.end;
+		self.marked = TextSpan(0, 0);
+	}
+
+	/// Shows `letters`, which an input method still composes, in the same place. `chosen` is what it has selected in them, or where it has the
+	/// caret. Without letters the person has given up, and nothing is composed any more.
+	public void compose(string letters, TextSpan chosen, TextSpan? instead = null) {
+		if (letters.isEmpty && instead == null && !self.isComposing) {
+			return;
+		}
+		self.settled = self.known;
+		TextSpan placed = self.put(letters, instead);
+		TextSpan inside = chosen.within(placed.end - placed.start);
+		self.anchorAt = placed.start + inside.start;
+		self.caretAt = placed.start + inside.end;
+		self.marked = placed;
+	}
+
+	/// Takes what is composed as it is.
+	public void endComposing() {
+		self.marked = TextSpan(0, 0);
+	}
+
+	/// Writes `letters` where `type` says, and returns where they are now.
+	private TextSpan put(string letters, TextSpan? instead) {
+		string clean = oneLineOf(letters);
+		TextSpan place = (instead || (self.isComposing ? self.marked : TextSpan(self.start, self.end))).within(self.written.length);
+		self.written = self.written.slice(0, place.start) + clean + self.written.sliceFrom(place.end);
+		return TextSpan(place.start, place.start + clean.length);
 	}
 
 	/// Does what the keys `pressed` are for in a text on a system of Apple's or another one. They are for something else if that is `None`, as
