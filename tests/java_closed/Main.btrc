@@ -1,0 +1,103 @@
+//! What tests/test_java_closed.py runs as an app on Android: files that Java opens, and whether they are still open after the program
+//! has closed them, let go of them, or got them only for a call.
+
+import JavaClosed.RawFiles;
+import Library.Core.Text.ConsoleOutput;
+import Library.Interop.Android.{AndroidApp, RawAndroidApp};
+
+/// An open file that nobody closes.
+class Forgotten {
+	private const FileOutputStream file;
+	Forgotten(FileOutputStream file) {
+		self.file = file;
+	}
+	void write() {
+		FileOutputStream_write(self.file, 65);
+	}
+}
+
+/// Lets go of an open file without closing it, and says which one it was.
+FileDescriptor forget(string path) {
+	FileOutputStream file = FileOutputStream_new(path);
+	FileDescriptor place = FileOutputStream_getFD(file);
+	Forgotten(file).write();
+	return place;
+}
+
+/// Lets go of the channel of a file. A channel closes its file with it.
+void askForChannel(FileOutputStream file) {
+	FileChannel channel = FileOutputStream_getChannel(file);
+	Console.print(f"its channel has {FileChannel_size(channel)} bytes");
+}
+
+FileDescriptor letGoOf(string path) {
+	RandomAccessFile file = RandomAccessFile_new(path, "rw");
+	return RandomAccessFile_getFD(file);
+}
+
+void check(string folder) {
+	FileOutputStream file = FileOutputStream_new(f"{folder}/first");
+	FileDescriptor first = FileOutputStream_getFD(file);
+	bool wasOpen = FileDescriptor_valid(first);
+	file.close();
+	Console.print(f"before close: {wasOpen}, after: {FileDescriptor_valid(first)}");
+
+	Console.print(f"let go of: {FileDescriptor_valid(forget(f"{folder}/second"))}");
+	Console.print(f"with closes = false: {FileDescriptor_valid(letGoOf(f"{folder}/third"))}");
+
+	FileOutputStream shared = FileOutputStream_new(f"{folder}/fifth");
+	FileDescriptor fifth = FileOutputStream_getFD(shared);
+	askForChannel(shared);
+	Console.print(f"after letting go of its channel: {FileDescriptor_valid(fifth)}");
+	FileOutputStream_getChannel(shared).close();
+	Console.print(f"after closing its channel: {FileDescriptor_valid(fifth)}");
+
+	FileOutputStream lent = FileOutputStream_new(f"{folder}/fourth");
+	try {
+		FileDescriptor fourth = FileOutputStream_getFD(lent);
+		i32 calls = 0;
+		FileListener listener = FileListener((given) => {
+			calls += given != null ? 1 : 0;
+		});
+		try {
+			Optional_ifPresent(Optional_of(lent), listener);
+		} finally {
+			listener.close();
+		}
+		Console.print(f"after {calls} call of a listener: {FileDescriptor_valid(fourth)}");
+	} finally {
+		lent.close();
+	}
+}
+
+class ClosedFiles {
+	/// Its function has this object too, so both stay after `main` has returned. Only then does Android give the program its activity.
+	private TestActivity? life = null;
+
+	ClosedFiles() {}
+
+	void begin() {
+		self.life = TestActivity((activity, _state) => {
+			try {
+				if (activity == null || self.life == null) {
+					return;
+				}
+				AndroidApp.enter(activity);
+				Context? app = AndroidApp.context();
+				try {
+					if (app != null) {
+						check(File_getPath(Context_getFilesDir(app)));
+					}
+				} catch (IError error) {
+					Console.print(error.message());
+				}
+				ConsoleOutput.flush();
+				Activity_finishAndRemoveTask(activity);
+			} catch (IError ignored) {}
+		});
+	}
+}
+
+void main() {
+	ClosedFiles().begin();
+}

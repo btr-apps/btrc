@@ -84,6 +84,27 @@ void main() {
 	Console.print(f"{doors_open()} open, {doors_owned()} owners");
 }
 """
+GIVEN = """import Library.Core.Concurrency.AtomicSlot;
+
+void main() {
+	AtomicSlot<Door> slot = AtomicSlot<Door>();
+	Opened opened = Opened((door) => {
+		if (door != null) {
+			slot.tryPut(door);
+		}
+	});
+	try {
+		openDoor(opened, 3);
+	} finally {
+		opened.close();
+	}
+	Door? door = slot.tryTake();
+	if (door != null) {
+		door_shut(door);
+		Console.print(f"door {door_number(door)}, {doors_open()} open, {doors_owned()} owners");
+	}
+}
+"""
 
 
 class GivenToListeners(Interop):
@@ -93,6 +114,10 @@ class GivenToListeners(Interop):
     def test_a_listener_keeps_what_it_gets(self):
         """Its class closes it at the end, after C has let go of it."""
         self.prints(["door 1, 1 open, 1 owners", "door 1, 1 open, 1 owners", "0 open, 0 owners"], BOUND, DOORS, KEPT)
+
+    def test_a_listener_hands_what_it_gets_to_another_thread(self):
+        """With `closes = false` its class has no `close`, which two threads could call at once, and with `send` any thread can use it."""
+        self.prints(["door 3, 0 open, 1 owners"], BOUND.replace("closes = true", "send = true, closes = false"), DOORS, GIVEN)
 
 
 if __name__ == "__main__":

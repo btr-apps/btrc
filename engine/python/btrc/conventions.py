@@ -24,7 +24,8 @@ class HandleSpec:
     _: KW_ONLY  # what comes after it is given by name, here and below, so that a new field moves no other
     retain: str = ""
     release: str = ""
-    closes: bool = False
+    closes: bool = False  # the program has to close it on every path
+    closer: str = ""  # what closes the object itself, before `release` gives back the reference to it
     nullable: bool = False
     out_retain: bool = False
     explicit_c_type: bool = False
