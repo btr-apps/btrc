@@ -284,7 +284,7 @@ struct D3D12CompiledVariant {
 class D3D12RenderPipelineEntry {
 	// It keeps everything that another variant is made from.
 	const D3D12_GRAPHICS_PIPELINE_STATE_DESC record;
-	Vector<D3D12CompiledVariant> compiled = [];
+	const Vector<D3D12CompiledVariant> compiled = [];
 	// The next variant to give up for a new one. The first is the pipeline's own.
 	i64 oldest = 1;
 	const D3D12Layout layout;

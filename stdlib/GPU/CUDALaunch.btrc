@@ -17,11 +17,11 @@ struct CUDAArgument {
 }
 
 class CUDALauncher {
-	private CUstream stream;
-	private CUDATimeline timeline;
+	private const CUstream stream;
+	private const CUDATimeline timeline;
 	// The memory of each argument, and the pointers to it that a launch takes.
-	private Vector<CUDAHostSlot> memory;
-	private CUDAParamArray pointers;
+	private const Vector<CUDAHostSlot> memory;
+	private const CUDAParamArray pointers;
 	private CUDAArgument[CUDA_MAX_ARGUMENTS] slots = [CUDAArgument(); CUDA_MAX_ARGUMENTS];
 
 	CUDALauncher(CUstream stream, CUDATimeline timeline) {

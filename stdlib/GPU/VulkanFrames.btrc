@@ -32,7 +32,7 @@ struct VkPushPlace {
 class VkPushArena {
 	// The number of the slot that it belongs to.
 	i64 owner;
-	Vector<VkBufferEntry> chunks;
+	const Vector<VkBufferEntry> chunks;
 	i64 chunk = 0;
 	i64 used = 0;
 
@@ -81,14 +81,14 @@ class VkPushArena {
 
 /// Everything one command buffer needs from recording until the GPU has run it.
 class VkSubmitSlot {
-	VkCommandPool pool;
-	VkCommandBuffer commands;
-	VkCommandBufferArray commandArray;
-	VkFence fence;
-	VkFenceArray fenceArray;
-	VkPushArena pushes;
+	const VkCommandPool pool;
+	const VkCommandBuffer commands;
+	const VkCommandBufferArray commandArray;
+	const VkFence fence;
+	const VkFenceArray fenceArray;
+	const VkPushArena pushes;
 	// Two timestamps: when the device began the command buffer and when it finished. Null if its queue has none.
-	VkQueryPool? times;
+	const VkQueryPool? times;
 	i64 submittedNs = 0;
 	// The submission in flight, or zero while the slot is free.
 	i64 serial = 0;

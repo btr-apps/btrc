@@ -27,14 +27,14 @@ import Library.GPU.VulkanSync;
 /// A barrier can't be recorded inside dynamic rendering, so the barriers for everything that the draws of a render
 /// pass use come before it. `GPUPassUses` lists that.
 class VkEncoder {
-	VkOpenDevice gpu;
-	VkObjects objects;
-	VkSyncRecorder sync;
-	VkCopyEncoder copy;
+	const VkOpenDevice gpu;
+	const VkObjects objects;
+	const VkSyncRecorder sync;
+	const VkCopyEncoder copy;
 	// Vertex or compute stage, and pixel stage.
-	VkStageSet first;
-	VkStageSet pixel;
-	GPUPassUses uses;
+	const VkStageSet first;
+	const VkStageSet pixel;
+	const GPUPassUses uses;
 	// The number of the next render pass or dispatch in `uses`.
 	i64 pass = 0;
 	// The layout of the bound pipeline, and the one that the bound descriptor sets were bound with.
@@ -50,21 +50,21 @@ class VkEncoder {
 	i32 passHeight = 0;
 	i64 colorCount = 0;
 	GPUCounts counts;
-	VkRenderingInfo rendering;
-	VkRenderingAttachmentInfo colors;
-	VkRenderingAttachmentInfo depth;
-	VkRenderingAttachmentInfo stencil;
+	const VkRenderingInfo rendering;
+	const VkRenderingAttachmentInfo colors;
+	const VkRenderingAttachmentInfo depth;
+	const VkRenderingAttachmentInfo stencil;
 	MemoryRange<VkViewport> viewport;
 	MemoryRange<VkRect2D> scissor;
 	MemoryRange<f32> blend;
-	VkBufferArray vertexBuffer;
+	const VkBufferArray vertexBuffer;
 	MemoryRange<u64> vertexOffset;
-	VkDescriptorSetArray bindSet;
+	const VkDescriptorSetArray bindSet;
 	MemoryRange<u32> dynamicOffsets;
-	Vector<u64> key;
-	VkWriteDescriptorSet writes;
-	Vector<VkDescriptorBufferInfo> bufferInfos;
-	Vector<VkDescriptorImageInfo> imageInfos;
+	const Vector<u64> key;
+	const VkWriteDescriptorSet writes;
+	const Vector<VkDescriptorBufferInfo> bufferInfos;
+	const Vector<VkDescriptorImageInfo> imageInfos;
 
 	VkEncoder(VkOpenDevice gpu, VkObjects objects, VkSyncRecorder sync, GPUPassUses uses) {
 		self.uses = uses;
@@ -371,9 +371,12 @@ class VkEncoder {
 
 	/// Takes the layout of a pipeline that was bound.
 	private void setLayout(VkLayoutEntry layout) {
+		self.touched = true;
+		if (self.layout === layout) {
+			return;
+		}
 		self.layout = layout;
 		self.rebind = self.boundLayout !== layout;
-		self.touched = true;
 		self.firstReads = layout.first.reads;
 		self.pixelReads = layout.pixel.reads;
 	}
@@ -385,20 +388,21 @@ class VkEncoder {
 		}
 		self.touched = false;
 		if (self.rebind || self.first.binds.needBinding(self.firstReads) || self.pixel.binds.needBinding(self.pixelReads)) {
-			self.bindLayout(slot, bindPoint);
+			VkLayoutEntry? layout = self.layout;
+			if (layout != null) {
+				self.bindLayout(slot, bindPoint, layout);
+			}
 		}
 	}
 
 	/// Binds the descriptor sets of both stages, where they or their offsets changed.
-	private void bindLayout(VkSubmitSlot slot, i32 bindPoint) {
-		VkLayoutEntry? layout = self.layout;
-		if (layout == null) {
-			return;
-		}
+	private void bindLayout(VkSubmitSlot slot, i32 bindPoint, VkLayoutEntry layout) {
 		self.bindStage(slot, bindPoint, layout, 0, self.first, layout.first);
 		self.bindStage(slot, bindPoint, layout, 1, self.pixel, layout.pixel);
-		self.boundLayout = layout;
-		self.rebind = false;
+		if (self.rebind) {
+			self.boundLayout = layout;
+			self.rebind = false;
+		}
 	}
 
 	private void bindStage(VkSubmitSlot slot, i32 bindPoint, VkLayoutEntry layout, u32 setNumber, VkStageSet bound, VkStageLayout stage) {

@@ -38,12 +38,12 @@ struct GPUPassUse {
 
 /// The uses of every render pass and dispatch, in the order of the commands. It keeps its memory from frame to frame.
 class GPUPassUses {
-	Vector<GPUPassUse> list = [];
+	const Vector<GPUPassUse> list = [];
 	// Where the uses of each pass or dispatch begin in `list`.
-	Vector<i64> starts = [];
+	const Vector<i64> starts = [];
 	// By the slot of a resource: where in `list` it was put last. An old place shows itself by naming another handle.
-	Vector<i64> bufferPlaces = [];
-	Vector<i64> texturePlaces = [];
+	const Vector<i64> bufferPlaces = [];
+	const Vector<i64> texturePlaces = [];
 
 	GPUPassUses() {}
 

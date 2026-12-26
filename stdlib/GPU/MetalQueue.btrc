@@ -43,8 +43,8 @@ class MetalQueueTracker implements IGPULossReader {
 	// Null once the device is closed.
 	MTLObject? queue;
 	// The last ones that were committed, the oldest first. Those that have finished stay until the next commit.
-	Deque<MetalSubmission> submissions = Deque<MetalSubmission>(MTL_MAX_INFLIGHT_CMDBUFS);
-	FinishTimes finishTimes = FinishTimes();
+	const Deque<MetalSubmission> submissions = Deque<MetalSubmission>(MTL_MAX_INFLIGHT_CMDBUFS);
+	const FinishTimes finishTimes = FinishTimes();
 	// The number of the last one that was committed, and of the last that has finished.
 	i64 committed = 0;
 	i64 finished = 0;
@@ -208,7 +208,7 @@ enum MetalEncoderKind { Render, Compute, Blit }
 /// Collects commands in one Metal command buffer, with one encoder open at a time. Whoever begins one ends it with
 /// `commit`, `commitAndWait` or `abort`, since Metal stops the program when an open encoder goes away.
 class MetalCommandBatch {
-	MetalQueueTracker tracker;
+	const MetalQueueTracker tracker;
 	// The number that the tracker will give the command buffer being encoded.
 	i64 commitNumber = 0;
 	MTLObject? cmdBuf = null;

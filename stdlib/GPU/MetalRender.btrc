@@ -223,10 +223,10 @@ MetalRenderPipelineEntry buildMetalRenderPipeline(MTLObject dev, MetalShaderCach
 
 /// The MTLRenderPassDescriptor that every pass fills again, and its attachments. An encoder copies it when it starts.
 class MetalPassTargets {
-	MTLObject pass;
-	Vector<MTLObject> colors;
+	const MTLObject pass;
+	const Vector<MTLObject> colors;
 	MTLObject depth;
-	MTLObject stencil;
+	const MTLObject stencil;
 	i64 usedColors = 0;
 	bool usedDepth = false;
 

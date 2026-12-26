@@ -96,7 +96,7 @@ CUDA_TEXTURE_DESC_v1 cudaReading(GPUFormat format, SamplerDesc? sampler) {
 }
 
 class CUDASampler {
-	SamplerDesc desc;
+	const SamplerDesc desc;
 
 	CUDASampler(SamplerDesc desc) {
 		self.desc = desc;
@@ -120,10 +120,10 @@ class CUDATextureView implements ICUDAResource {
 }
 
 class CUDATexture implements ICUDAResource {
-	CUmipmappedArray texels;
-	Vector<CUarray> levels = [];
-	Vector<MipLevelLayout> mips;
-	Vector<CUDATextureView> views = [];
+	const CUmipmappedArray texels;
+	const Vector<CUarray> levels = [];
+	const Vector<MipLevelLayout> mips;
+	const Vector<CUDATextureView> views = [];
 	GPUFormat format;
 	i32 width;
 	i32 height;
@@ -210,7 +210,7 @@ class CUDATexture implements ICUDAResource {
 
 /// Copies rows of texels. One description serves for all copies, so none of them allocates.
 class CUDACopier {
-	private CUDA_MEMCPY3D_v2 copy = CUDA_MEMCPY3D_v2();
+	private const CUDA_MEMCPY3D_v2 copy = CUDA_MEMCPY3D_v2();
 
 	private void from(CUDATexture texture, TextureRegion at) {
 		self.copy.srcMemoryType = CUDA_MEMORY_ARRAY;

@@ -30,16 +30,16 @@ enum MetalFunctionKind { Vertex, Pixel, Kernel }
 /// Records one command buffer after the other into `batch`. It keeps its objects, so a frame allocates nothing. To
 /// make one, Metal needs an autorelease pool, as it does to let go of it.
 class MetalEncoder {
-	MTLObject device;
-	MetalFacts gpu;
-	MetalObjects objects;
-	MetalCommandBatch batch;
-	MetalPassTargets targets = MetalPassTargets();
+	const MTLObject device;
+	const MetalFacts gpu;
+	const MetalObjects objects;
+	const MetalCommandBatch batch;
+	const MetalPassTargets targets = MetalPassTargets();
 	// The encoder of the open render pass.
 	MTLObject? pass = null;
 	// What the commands have bound for the vertex function or the kernel, and for the pixel function.
-	GPUStageBinds first = GPUStageBinds();
-	GPUStageBinds pixel = GPUStageBinds();
+	const GPUStageBinds first = GPUStageBinds();
+	const GPUStageBinds pixel = GPUStageBinds();
 	// How many bytes each buffer slot of these functions has from its offset on, as the encoder got it, or 0.
 	MemoryRange<u64> firstBytes = MemoryRange.allocate<u64>(GPU_BIND_SLOTS);
 	MemoryRange<u64> pixelBytes = MemoryRange.allocate<u64>(GPU_BIND_SLOTS);

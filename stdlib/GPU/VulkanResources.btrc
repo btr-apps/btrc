@@ -24,16 +24,16 @@ const i64 VK_ZEROS_BYTES = 65536;
 
 /// A Vulkan buffer that the CPU can reach for as long as it exists.
 class VkBufferEntry {
-	VkBuffer buffer;
-	VkPlace place;
+	const VkBuffer buffer;
+	const VkPlace place;
 	// The memory that it lies in, with other resources.
-	ForeignWriteView mapped;
+	const ForeignWriteView mapped;
 	i64 byteLength;
 	// `byteLength` rounded up, which is what the Vulkan buffer has.
 	i64 alignedByteLength;
 	// Whether the CPU can read the memory at full speed.
 	bool cached;
-	VkSyncTrack sync;
+	const VkSyncTrack sync;
 	// What the ranges over the memory hold, while there are any.
 	@weak OpenRanges? ranges = null;
 
@@ -124,16 +124,16 @@ class VkTextureEntry {
 	i32 height;
 	i32 arrayLayers;
 	i32 mipLevels;
-	GPUTextureDimension dimension;
+	const GPUTextureDimension dimension;
 	GPUFormat format;
-	Vector<MipLevelLayout> mips;
+	const Vector<MipLevelLayout> mips;
 	// Whether the device can blit the format with linear filtering, which mipmap generation needs.
 	bool filteredBlit = false;
 	// Whether the image belongs to a swapchain, so it may be in the present layout.
 	bool presentable = false;
 	VkSyncTrack sync;
 	// One single-level, single-layer view per attachment subresource or 3D slice, made at its first use.
-	Vector<VkImageView?> attachmentViews;
+	const Vector<VkImageView?> attachmentViews;
 
 	VkTextureEntry(VkImage? image, VkPlace? place, VkImageView? sampledView, GPUTextureDesc desc, Vector<MipLevelLayout> mips) {
 		self.image = image;
@@ -309,19 +309,19 @@ VkTextureEntry createVkTexture(VkPhysicalDevice physical, VkMemory memory, GPUTe
 /// Descriptor set layout for the bindings of one shader stage: buffers at bindings `0..15`, textures
 /// at `16..31` and samplers at `32..47`.
 class VkStageLayout {
-	VkDescriptorSetLayout handle;
+	const VkDescriptorSetLayout handle;
 	// Descriptor type of each binding, or `-1` where the shader has none.
 	i32[GPU_BINDING_COUNT] types;
 	// The bytes that the shader declares for each buffer with a dynamic offset, or 0.
 	i64[GPU_BINDING_COUNT] sizes;
 	// The binding numbers in use, in order.
-	Vector<i64> bindings;
+	const Vector<i64> bindings;
 	// Those of them with a dynamic offset, in the same order.
-	Vector<i64> movable;
+	const Vector<i64> movable;
 	// Both as one bit for each binding.
 	u64 reads = 0;
 	u64 dynamic = 0;
-	VkSetTable sets;
+	const VkSetTable sets;
 
 	VkStageLayout(VkDescriptorSetLayout handle, i32[GPU_BINDING_COUNT] types, i64[GPU_BINDING_COUNT] sizes, Vector<i64> bindings) {
 		self.handle = handle;
@@ -348,9 +348,9 @@ class VkStageLayout {
 /// Pipeline layout of every pipeline whose stages have the same bindings. The vertex or compute stage
 /// uses descriptor set 0 and the pixel stage set 1, so each stage has bindings of its own.
 class VkLayoutEntry {
-	VkPipelineLayout handle;
-	VkStageLayout first;
-	VkStageLayout pixel;
+	const VkPipelineLayout handle;
+	const VkStageLayout first;
+	const VkStageLayout pixel;
 
 	VkLayoutEntry(VkPipelineLayout handle, VkStageLayout first, VkStageLayout pixel) {
 		self.handle = handle;
@@ -385,13 +385,13 @@ struct VkComputePipelineEntry {
 
 /// The Vulkan objects of the open resources, by their handles.
 class VkObjects {
-	HandleMap<GPUBuffer, VkBufferEntry> buffers;
-	HandleMap<GPUTexture, VkTextureEntry> textures;
-	HandleMap<GPUSampler, VkSampler> samplers;
-	HandleMap<GPURenderPipeline, VkRenderPipelineEntry> renderPipelines;
-	HandleMap<GPUComputePipeline, VkComputePipelineEntry> computePipelines;
+	const HandleMap<GPUBuffer, VkBufferEntry> buffers;
+	const HandleMap<GPUTexture, VkTextureEntry> textures;
+	const HandleMap<GPUSampler, VkSampler> samplers;
+	const HandleMap<GPURenderPipeline, VkRenderPipelineEntry> renderPipelines;
+	const HandleMap<GPUComputePipeline, VkComputePipelineEntry> computePipelines;
 	// The swapchain that a texture belongs to, if it's one's.
-	HandleMap<GPUTexture, VulkanSwapchainState> swapchains;
+	const HandleMap<GPUTexture, VulkanSwapchainState> swapchains;
 	bool closed = false;
 
 	VkObjects() {

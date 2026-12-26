@@ -73,7 +73,7 @@ struct VkSetTable {
 
 /// What the draws of a pass have bound for one shader stage, and the descriptor set that they use for it.
 class VkStageSet {
-	GPUStageBinds binds;
+	const GPUStageBinds binds;
 	// The layout of the set that is bound, and its number there.
 	VkStageLayout? layout = null;
 	i64 set = 0;

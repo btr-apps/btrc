@@ -125,9 +125,9 @@ class VkSyncTrack {
 /// as a single `vkCmdPipelineBarrier`; nothing may be collected between `vkCmdBeginRendering` and
 /// `vkCmdEndRendering`.
 class VkSyncRecorder {
-	Vector<VkSyncTrack> used;
-	VkImageMemoryBarrier images;
-	VkMemoryBarrier memory;
+	const Vector<VkSyncTrack> used;
+	const VkImageMemoryBarrier images;
+	const VkMemoryBarrier memory;
 	i64 imageCount = 0;
 	bool memoryPending = false;
 	bool bufferWritten = false;

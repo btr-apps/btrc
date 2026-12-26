@@ -48,13 +48,13 @@ struct TextureBlank {
 /// The notes for all textures of one device. It keeps its lists, so a frame allocates nothing.
 class GPUTextureContents {
 	// By the slot of the texture: a number for each part, and how many parts with color or depth aren't whole.
-	Vector<MemoryRange<i32>> parts = [];
-	Vector<i64> lacking = [];
+	const Vector<MemoryRange<i32>> parts = [];
+	const Vector<i64> lacking = [];
 	// The notes for the texture that is made next, if it has more parts than the one before it in its slot.
 	MemoryRange<i32>? spare = null;
 	// Of the commands that were checked last: what they changed, and what they need zeros for.
-	Vector<PartChange> changes = [];
-	Vector<TextureBlank> blanks = [];
+	const Vector<PartChange> changes = [];
+	const Vector<TextureBlank> blanks = [];
 
 	GPUTextureContents() {}
 

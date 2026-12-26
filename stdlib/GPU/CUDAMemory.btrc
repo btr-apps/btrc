@@ -36,8 +36,8 @@ class CUDABuffer implements ICUDAResource {
 
 /// Events in the stream, called marks and numbered from 1. The GPU reaches them in order.
 class CUDATimeline implements IGPULossReader {
-	CUstream stream;
-	Vector<CUevent> events;
+	const CUstream stream;
+	const Vector<CUevent> events;
 	i64[CUDA_MAX_MARKS] tickets = [0; CUDA_MAX_MARKS];
 	i64 placed = 0;
 	i64 reached = 0;
@@ -146,7 +146,7 @@ class CUDATimeline implements IGPULossReader {
 
 /// Memory of the CPU that the GPU copies from and to. Its address is the same for both.
 class CUDAChunk {
-	CUDAHostSlot memory;
+	const CUDAHostSlot memory;
 	ForeignWriteView view;
 	u64 address;
 	i64 length;
@@ -166,8 +166,8 @@ class CUDAChunk {
 /// Chunks that writes go through, so that they don't wait for the GPU. A chunk is used again once the GPU
 /// has read all of it.
 class CUDAStaging {
-	CUDATimeline timeline;
-	Vector<CUDAChunk> chunks;
+	const CUDATimeline timeline;
+	const Vector<CUDAChunk> chunks;
 	i64 current = 0;
 
 	CUDAStaging(CUDATimeline timeline) {

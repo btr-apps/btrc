@@ -144,9 +144,9 @@ struct MetalFacts {
 
 /// A buffer, in memory that the CPU and the GPU share.
 class MetalBufferEntry {
-	MTLObject buffer;
+	const MTLObject buffer;
 	// Where the CPU sees the buffer. It stays the same for as long as the buffer exists.
-	RawVoidPtr memory;
+	const RawVoidPtr memory;
 	i64 byteLength;
 	// Number of the last committed command buffer that uses this one.
 	i64 lastCommit = 0;
@@ -163,8 +163,8 @@ class MetalTextureEntry {
 	MTLObject? texture;
 	// The same texels in the linear form of an sRGB format, once a copy needed them.
 	MTLObject? linearView = null;
-	GPUTextureDesc desc;
-	Vector<MipLevelLayout> mips;
+	const GPUTextureDesc desc;
+	const Vector<MipLevelLayout> mips;
 
 	MetalTextureEntry(MTLObject? texture, GPUTextureDesc desc, Vector<MipLevelLayout> mips) {
 		self.texture = texture;
@@ -260,13 +260,13 @@ struct MetalComputePipelineEntry {
 
 /// The Metal objects of the open resources, by their handles.
 class MetalObjects {
-	HandleMap<GPUBuffer, MetalBufferEntry> buffers = HandleMap<GPUBuffer, MetalBufferEntry>();
-	HandleMap<GPUTexture, MetalTextureEntry> textures = HandleMap<GPUTexture, MetalTextureEntry>();
-	HandleMap<GPUSampler, MTLObject> samplers = HandleMap<GPUSampler, MTLObject>();
-	HandleMap<GPURenderPipeline, MetalRenderPipelineEntry> renderPipelines = HandleMap<GPURenderPipeline, MetalRenderPipelineEntry>();
-	HandleMap<GPUComputePipeline, MetalComputePipelineEntry> computePipelines = HandleMap<GPUComputePipeline, MetalComputePipelineEntry>();
+	const HandleMap<GPUBuffer, MetalBufferEntry> buffers = HandleMap<GPUBuffer, MetalBufferEntry>();
+	const HandleMap<GPUTexture, MetalTextureEntry> textures = HandleMap<GPUTexture, MetalTextureEntry>();
+	const HandleMap<GPUSampler, MTLObject> samplers = HandleMap<GPUSampler, MTLObject>();
+	const HandleMap<GPURenderPipeline, MetalRenderPipelineEntry> renderPipelines = HandleMap<GPURenderPipeline, MetalRenderPipelineEntry>();
+	const HandleMap<GPUComputePipeline, MetalComputePipelineEntry> computePipelines = HandleMap<GPUComputePipeline, MetalComputePipelineEntry>();
 	// The swapchain that a texture belongs to, if it's one's.
-	HandleMap<GPUTexture, MetalSwapchainState> swapchains = HandleMap<GPUTexture, MetalSwapchainState>();
+	const HandleMap<GPUTexture, MetalSwapchainState> swapchains = HandleMap<GPUTexture, MetalSwapchainState>();
 
 	MetalObjects() {}
 

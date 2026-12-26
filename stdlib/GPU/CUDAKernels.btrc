@@ -18,13 +18,13 @@ const i32 CUDA_KERNEL_MAX_THREADS = 0;
 const i32 CUDA_KERNEL_SHARED_BYTES = 1;
 
 class CUDAKernel implements ICUDAResource {
-	CUmodule code;
-	CUfunction entry;
+	const CUmodule code;
+	const CUfunction entry;
 	u32 groupX;
 	u32 groupY;
 	u32 groupZ;
 	/// What each parameter takes, in their order.
-	Vector<GPUBindingNeed> parameters;
+	const Vector<GPUBindingNeed> parameters;
 	public i64 used { get; set; } = 0;
 
 	CUDAKernel(CUmodule code, CUfunction entry, Vector<GPUBindingNeed> parameters, ShaderReflection shader) {
@@ -43,10 +43,10 @@ class CUDAKernel implements ICUDAResource {
 
 /// Compiles PTX with the driver, whose words about a mistake go into the error.
 class CUDACompiler {
-	private CUDAChunk log = CUDAChunk(CUDA_LOG_BYTES);
+	private const CUDAChunk log = CUDAChunk(CUDA_LOG_BYTES);
 	// Two options, and a value for each: where the log goes, and how many bytes it can have.
 	private MemoryRange<i32> options = MemoryRange.allocate<i32>(2);
-	private CUDAParamArray values = CUDAParamArray(2);
+	private const CUDAParamArray values = CUDAParamArray(2);
 
 	CUDACompiler() {
 		self.options[0] = CUDA_JIT_ERROR_LOG;

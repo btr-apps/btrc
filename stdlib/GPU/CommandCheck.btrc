@@ -41,20 +41,20 @@ const i64 MAX_ROW_PITCH = 0xFFFFFFFF;
 
 /// Checks command buffers against the open resources of one device. It keeps its lists, so a frame allocates nothing.
 class GPUCommandCheck {
-	GPUResourceTable table;
+	const GPUResourceTable table;
 	GPULimits limits;
-	GPUDrawCheck draws;
+	const GPUDrawCheck draws;
 	// The render pass: its size, 0 before the first attachment.
 	i32 passWidth = 0;
 	i32 passHeight = 0;
 	i32 passSamples = 1;
-	Vector<GPUFormat> passColors = [];
+	const Vector<GPUFormat> passColors = [];
 	GPUFormat? passDepth = null;
 	i64 passSampleBytes = 0;
 	// Whether the commands are the device's own, which can use a texture for what the program didn't ask for.
 	bool isOwn = false;
 	// What the pass draws into: by texture, mip level and layer.
-	Vector<i64> drawnInto = [];
+	const Vector<i64> drawnInto = [];
 
 	GPUCommandCheck(GPUResourceTable table, GPULimits limits) {
 		self.table = table;
