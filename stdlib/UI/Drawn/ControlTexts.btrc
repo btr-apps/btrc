@@ -62,7 +62,8 @@ Rect besideSign(Rect inside, ViewTree tree, Handle<View> node, Appearance appear
 	return Rect(glyph.isAtEnd ? inside.x : inside.x + taken, inside.y, inside.width - taken, inside.height);
 }
 
-/// The texts of `node`, which is `size` large and in the state `part`. `piece` is what a label stands on.
+/// The texts of `node`, which is `size` large and in the state `part`. `piece` is what a label stands on. Those of a segmented control are in
+/// `DrawnChoices`.
 Vector<ControlText> textsOf(ViewTree tree, Handle<View> node, Appearance appearance, Piece piece, Part part, Size size) {
 	TextFont font = tree.fontOf(node);
 	f64 scale = appearance.person.textSize;
@@ -101,13 +102,6 @@ Vector<ControlText> textsOf(ViewTree tree, Handle<View> node, Appearance appeara
 			Rect inside = fromStart(Rect(box.padding, 0.0, Math.max(0.0, size.width - box.padding - after), size.height), size.width, part);
 			Vector<string> options = tree.optionsOf(node);
 			return chosen < 0 || chosen >= options.length ? [] : [ControlText(options[chosen], inside, styleOf(appearance, Piece.Picker, font, part, scale))];
-		case ControlKind.SegmentedControl:
-			Vector<ControlText> choices = [];
-			Vector<string> options = tree.optionsOf(node);
-			for (i64 at = 0; at < options.length; at += 1) {
-				choices.push(ControlText(options[at], placeOfPiece(tree, node, at + 1, size, appearance, part), styleOf(appearance, Piece.Segment, font, part, scale), TextAlign.Center, at + 1));
-			}
-			return choices;
 		default:
 			return [];
 	}
