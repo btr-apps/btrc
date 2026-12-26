@@ -49,3 +49,11 @@ def tables(package: Path, text: str) -> None:
     file = package / "btrc.toml"
     said = file.read_text().partition("[package]\n") if file.exists() and "[package]\n" not in text else ("", "", "")
     file.write_text("".join([text, "" if text.endswith("\n") or not text else "\n", *said[1:]]))
+
+
+def nothing_newer(jar: Path) -> None:
+    """Writes the file that an Android SDK has beside its jar, which says since which version there is each class. For the jar of
+    a test it names none."""
+    versions = jar.parent / "data" / "api-versions.xml"
+    versions.parent.mkdir()
+    versions.write_text('<api version="3">\n</api>\n')

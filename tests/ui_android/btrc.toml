@@ -45,3 +45,7 @@ SeenView = { types = [
 	"Landroid/view/View;", "Landroid/view/ViewParent;", "Landroid/view/ViewGroup;", "Landroid/widget/TextView;", "Landroid/widget/AbsSpinner;",
 	"Landroid/widget/ProgressBar;", "Landroid/widget/ScrollView;", "Ljava/lang/Object;",
 ] }
+
+# Newer than the oldest Android: who calls it asks for the version first.
+[native.bindings.overrides]
+"android/view/accessibility/AccessibilityNodeInfo.getStateDescription" = { newer = true }

@@ -98,6 +98,11 @@ i32 main() {
 		first.child.wait();
 	} else if (what == "run") {
 		Process.run("sh", ["-c", args[3]]);
+	} else if (what == "beside") {
+		// The guard looks for as long as the first child doesn't listen. The second one ends at once, and its pipe with it.
+		Held deaf = start("sh", ["-c", f"trap '' TERM; exec {sleep} 600"]);
+		Process.run("sh", ["-c", args[3]]);
+		deaf.child.wait();
 	} else if (what == "late") {
 		try {
 			Process.run(sleep, ["600"], timeoutMs = 200);
@@ -248,6 +253,26 @@ class TestProgramEnd(unittest.TestCase):
         ended = time.monotonic()
         self.all_end()
         self.assertGreater(time.monotonic() - ended, 1.5, "nobody asked them first")
+
+    def test_what_others_start_meanwhile_goes_on(self):
+        """The number of a pipe is free once the pipe is closed, and macOS gives it to the next one. So while the guard ends the children, others
+        in the same group get pipes with these numbers: programs that this test waits for, and shells that have lost their parent."""
+        for _ in range(3):
+            there = Path(f"{self.path}.there")
+            there.unlink(missing_ok=True)
+            program = self.start("beside", f": > {there}; exec {self.sleep} 601")
+            self.assertTrue(self.soon(lambda: there.exists() and len(self.running()) == 2))
+            program.kill()
+            program.wait()
+            others = []
+            end = time.monotonic() + 2
+            while time.monotonic() < end:
+                for script in ("sleep 0.3 && echo on", "(sleep 0.3 && echo on) &"):
+                    others.append(subprocess.Popen(["/bin/sh", "-c", script], stdout=subprocess.PIPE, text=True))
+            said = [(other.communicate()[0], other.returncode) for other in others]
+            wrong = [f"{'orphan' if i % 2 else 'program'} {one}" for i, one in enumerate(said) if one != ("on\n", 0)]
+            self.assertEqual(wrong, [], f"of {len(others)} that others started")
+            self.all_end()
 
     def test_a_child_that_is_just_starting(self):
         for _ in range(40):

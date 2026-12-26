@@ -1,0 +1,41 @@
+//! The sound of the system that a program runs on. Written by hand: the builds for other systems in test_stdlib_audio_hw_xplat only
+//! compile the same calls.
+
+import Library.Audio.Devices.AudioBlock;
+import Library.Audio.Devices.AudioDevice;
+import Library.Audio.Devices.AudioDeviceHost;
+import Library.Audio.Devices.AudioStream;
+import Library.Testing.{Expect, Test};
+
+class Silence implements IAudioCallback {
+	public Silence() {}
+
+	@dsp public void process(AudioBlock block) {
+		for output in block.outputs {
+			output.tryFillRange(0.0, 0, block.frames);
+		}
+	}
+}
+
+/// A computer without sound has no device, and a system without a backend says why.
+@test void theDefaultOutputOfTheSystemOpensStartsAndCloses() {
+	try {
+		AudioDeviceHost host = AudioDeviceHost.system();
+		Vector<AudioDevice> devices = host.devices();
+		AudioDevice? output = host.defaultOutput();
+		if (output == null) {
+			return;
+		}
+		Expect.greaterThan(devices.length, 0);
+		AudioStream stream = host.open(AudioStreamConfig(output = AudioEndpoint(), bufferFrames = 256), Silence());
+		try {
+			stream.start();
+			host.update();
+			Expect.greaterThan(stream.sampleRate, 0.0);
+		} finally {
+			stream.close();
+		}
+	} catch (AudioUnsupportedError e) {
+		Expect.isFalse(e.message().isEmpty);
+	}
+}

@@ -189,6 +189,7 @@ thread = "|ui|caller|worker"
 blocking = "|{blockingKinds}"
 length = "{text}"
 realtime = false
+newer = false
 variadic = ["{c-type}"]
 
 # `text` gives C the string's own bytes and a 0, or UTF-16 where C has units of 16 bits, or an object of the system for an
@@ -303,6 +304,7 @@ length = "{text}"
 #        whatever the number is, and then a status below 0. All of that is on one thread, before another one has the object,
 #   else if there is no such interface: any status below 0. The caller gets E_NOINTERFACE.
 # A sink that was closed gives the method's `closed-value`, so that has to be below 0.
+# The parameters are as with a callback: one that Windows gives by its value, such as a PROPERTYKEY, has only its `c-type`.
 [[native.bindings.com-sinks]]
 "name!" = "{name}"
 iids = ["{uuid}"]

@@ -1,0 +1,39 @@
+//! Generated safe bindings for ToolRequests.Raw. Do not edit.
+//!
+//! The binder writes the module of each binding, and it reads its requests and writes its answers with this one. So nothing can write this
+//! one when the binder is built first, and it's here instead. tests/test_binder.py compares it with what the finished binder writes.
+
+@externDeclaration("ssize_t read(int fd, void *buffer, size_t count);");
+@externDeclaration("ssize_t write(int fd, const void *buffer, size_t count);");
+
+@externFn("read", "ssize_t") i64 raw_read(@abi("int") i32 fd, @abi("void *") Address<u8> buffer, @abi("size_t") i64 buffer_len);
+
+@externFn("write", "ssize_t") i64 raw_write(@abi("int") i32 fd, @abi("const void *") Address<u8> buffer, @abi("size_t") i64 buffer_len);
+
+@externFunctionCheck("read", "ssize_t", "int, void *, size_t");
+
+@externFunctionCheck("write", "ssize_t", "int, const void *, size_t");
+
+@externNumberCheck("int", i32);
+
+@externNumberCheck("size_t", u64);
+
+@externNumberCheck("ssize_t", i64);
+
+@blocking(io) public i64 read(i32 fd, MemoryRange<u8> buffer) {
+	i64 raw_res = raw_read(fd, @externRangeStart(buffer), buffer.length);
+	if (raw_res == -1) {
+		i32 err_code = @externErrno;
+		throw PlatformError("read", err_code);
+	}
+	return raw_res;
+}
+
+@blocking(io) public i64 write(i32 fd, const MemoryRange<u8> buffer) {
+	i64 raw_res = raw_write(fd, @externRangeStart(buffer), buffer.length);
+	if (raw_res == -1) {
+		i32 err_code = @externErrno;
+		throw PlatformError("write", err_code);
+	}
+	return raw_res;
+}
