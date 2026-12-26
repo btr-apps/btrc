@@ -520,7 +520,12 @@ class TestChannelStream(LimitsTestCase):
 
             def start(role: str) -> tuple[subprocess.Popen[str], socket.socket]:
                 process = subprocess.Popen([self.executable, role, str(listener.getsockname()[1])], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-                wire = listener.accept()[0]
+                try:
+                    wire = listener.accept()[0]
+                except TimeoutError:
+                    ended = process.poll()
+                    process.kill()
+                    self.fail(f"the {role} never came. Its exit status is {ended}, and it said {process.communicate()}")
                 wire.settimeout(KILL_AFTER)
                 return process, wire
             server, to_server = start("server")
