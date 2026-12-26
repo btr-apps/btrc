@@ -4,7 +4,7 @@ import Library.Core.Error;
 import Library.Core.IIterable;
 import Library.Core.Math;
 import Library.Core.MemoryRange;
-import Library.Core.Concurrency.Pool;
+import Library.Core.Concurrency.{OrderedLoop, Pool};
 import Library.Core.Vector;
 
 /// The items of a loop over a list, and what it does with each. The list can't grow or shrink meanwhile.
@@ -95,6 +95,29 @@ public class Parallel {
 			work.body = body;
 			work.first = first;
 			Pool.ofProgram().run(end - first, work);
+		}
+	}
+
+	/// Calls `make` for each number from 0 up to `count`, on all processors, and gives what it returns to `take`: on this thread, in order, and
+	/// as soon as it's there. So a program writes the first parts of a file while later ones are still being compressed.
+	///
+	/// ```btrc
+	/// import Library.Core.Concurrency.Parallel;
+	///
+	/// void main() {
+	/// 	StringBuilder text = StringBuilder();
+	/// 	Parallel.inOrder(4, (i64 number) => f"part {number}, ", (string part) => { text.append(part); });
+	/// 	Console.print(text.toString()); // => part 0, part 1, part 2, part 3,
+	/// }
+	/// ```
+	///
+	/// At most two values for each processor are made or wait at a time, so not all of them have to fit in memory. An error of `make` or
+	/// `take` ends the loop with it, when it's that number's turn and as soon as no `make` runs any more.
+	@blocking(spawn, threadWait) public static void inOrder<T>(i64 count, @send Function<T(i64)> make, Function<void(T)> take) {
+		if (count == 1) {
+			take(make(0));
+		} else if (count > 1) {
+			OrderedLoop<T>(make).run(count, take);
 		}
 	}
 
