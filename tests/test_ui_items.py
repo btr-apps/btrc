@@ -212,9 +212,12 @@ void main() {
 		session.sync();
 		Console.print(rowsOf(session, list));
 		Console.print(rowsOf(session, branches));
+		Handle<View> opener = openerOf(session.tree, session.tree.firstChildOf(branches.handle));
+		string before = openerNameOf(session.tree, opener, "Open", "Close");
 		tree.toggle(folders.keyAt(0));
 		session.sync();
 		Console.print(rowsOf(session, branches));
+		Console.print(f"{before}, {openerNameOf(session.tree, opener, "Open", "Close")}, none in a list {openerOf(session.tree, session.tree.firstChildOf(list.handle)).isNone}");
 		Console.print(shownItemOf(session.host, list.handle) == null);
 		// The first cell shows other items after a scroll, and each has the key of its item. The first item has its own again later.
 		Handle<View> cell = session.tree.firstChildOf(list.handle);
@@ -410,7 +413,8 @@ class Items(test_stdlib_ui.UiProgram):
     def test_a_screen_reader_hears_which_row_it_is_of_how_many(self):
         self.assertEqual(self._run_ui_prog(PLACES), [
             "1 of 100000, 2 of 100000, 3 of 100000, 4 of 100000", "1 of 99999, 2 of 99999 selected, 3 of 99999, 4 of 99999",
-            "1 of 2 level 0 closed, 2 of 2 level 0", "1 of 3 level 0 open, 3 of 3 level 0, 2 of 3 level 1", "true",
+            "1 of 2 level 0 closed, 2 of 2 level 0", "1 of 3 level 0 open, 3 of 3 level 0, 2 of 3 level 1",
+            "Open 0, Close 0, none in a list true", "true",
             "true true", "true true"])
 
     def test_a_menu_selects_the_item_under_it_first(self):
