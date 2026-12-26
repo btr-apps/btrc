@@ -36,7 +36,7 @@ import Library.Core.Bytes.Bytes;
 import Library.Core.Collections.Handle;
 import Library.Core.Math;
 import Library.Core.MemoryRange;
-import Library.GPU.{Backend, CommandEncoder, Device, Format, Kernels, NativeDevice, PipelineDesc, Queue, RenderPassDesc, Settings, ShaderCalls};
+import Library.GPU.{Backend, CommandEncoder, Device, Format, Kernels, NativeDevice, PipelineDesc, Queue, RenderPassDesc, Settings, ShaderCalls, ShaderModule, SoftwareBackend, SoftwareCompute};
 
 const u32 COPIED = TEXTURE_USAGE_COPY_SRC | TEXTURE_USAGE_COPY_DST;
 const u32 DRAWN = COPIED | TEXTURE_USAGE_RENDER_TARGET;
@@ -300,6 +300,17 @@ STORAGE
 		return encoder.finish();
 	}
 
+	void runOver(GPUComputePipeline pipeline, GPUTexture texture, GPUBuffer sums) {
+		self.submit((encoder) => {
+			encoder.beginComputePass();
+			encoder.setComputePipeline(pipeline.id);
+			encoder.bindBuffer(0, sums.id);
+			encoder.bindTexture(0, texture.id);
+			encoder.dispatch(1);
+			encoder.endComputePass();
+		});
+	}
+
 	/// The software device puts a pattern where a pass doesn't care, so that a program that relies on it looks wrong there.
 	void pattern() {
 		GPUTexture color = self.dev.createTexture(4, 2, GPUFormat.RGBA8Unorm, DRAWN); try {
@@ -317,6 +328,36 @@ STORAGE
 	}
 }
 
+/// Functions that a program registered, which don't say what they read and write.
+void registered() {
+	SoftwareBackend software = SoftwareBackend();
+	software.registerComputeShader("adds", (SoftwareComputeContext at) => {
+		f32x4 texel = at.loadTexel2D(0, at.globalIdX, at.globalIdY);
+		at.writeBufferF32(0, i64(at.globalIdY * 4 + at.globalIdX) * 4, texel.x + texel.y + texel.z + texel.w + 1.0);
+	});
+	software.registerComputeShader("paints", (SoftwareComputeContext at) => {
+		if (at.globalIdY == 1) {
+			at.storeTexel2D(0, at.globalIdX, at.globalIdY, f32x4(1.0));
+		}
+	});
+	GPUDevice dev = GPUDevice.create(software, GPULimits()); try {
+	GPUComputePipeline adds = dev.createComputePipeline(ShaderModule.fromSoftware("adds", GPUShaderStage.Compute, 4, 4)); try {
+	GPUComputePipeline paints = dev.createComputePipeline(ShaderModule.fromSoftware("paints", GPUShaderStage.Compute, 4, 4)); try {
+	GPUTexture picture = dev.createTexture(4, 4, GPUFormat.RGBA8Unorm, DRAWN | TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_STORAGE); try {
+	GPUBuffer sums = dev.createBuffer(64, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_SRC); try {
+		Scenes scenes = Scenes(dev);
+		scenes.runOver(adds, picture, sums);
+		MemoryRange<u8> read = sums.readBytes(0, 64);
+		Console.print(f"a registered function reads {Bytes.readF32LE(read, 0) - 1.0} {Bytes.readF32LE(read, 60) - 1.0} in a new texture");
+		GPUTexture painted = dev.createTexture(4, 4, GPUFormat.RGBA8Unorm, DRAWN | TEXTURE_USAGE_STORAGE); try {
+			scenes.runOver(paints, painted, sums);
+			Console.print(f"a registered function's row: {nonzero(painted.readMipBytes())}");
+		} finally { painted.close(); }
+		scenes.submit((encoder) => giveAway(encoder, picture.id));
+		scenes.wrong("given to a registered function", () => scenes.runOver(adds, picture, sums));
+	} finally { sums.close(); } } finally { picture.close(); } } finally { paints.close(); } } finally { adds.close(); } } finally { dev.close(); }
+}
+
 void main() {
 	GPUDevice dev = OPENED; try {
 		Console.print(f"on {dev.adapterInfo.name}");
@@ -332,6 +373,7 @@ void main() {
 		scenes.frames();
 		if (dev.adapterInfo.kind == GPUBackendKind.Software) {
 			scenes.pattern();
+			registered();
 		}
 	} finally { dev.close(); }
 }
@@ -369,6 +411,12 @@ EXPECTED = [
     "frames:" + " 0" * 8,
     "a frame without content: nothing was drawn into the frame to present: begin a render pass with it, or use GPUQueue.submitAndPresent, which fills it with zeros",
     f"a frame that was given away: the frame to present {GONE}",
+]
+
+# What functions that the program registered with the software device print.
+REGISTERED = [
+    "a registered function reads 0 0 in a new texture", "a registered function's row: 16",
+    f"given to a registered function: the bound texture {GONE} (command 4, dispatch)",
 ]
 
 
@@ -409,7 +457,7 @@ class Contents(GpuCase):
     def test_software(self):
         """The CPU's device has a pattern where a pass doesn't care, whose rows differ."""
         with tempfile.TemporaryDirectory() as folder:
-            self.check(self.run_here(self.built_here(Path(folder), "Software")), [*EXPECTED, "pattern: 205 75 0.3 205"])
+            self.check(self.run_here(self.built_here(Path(folder), "Software")), [*EXPECTED, "pattern: 205 75 0.3 205", *REGISTERED])
 
     @unittest.skipUnless(sys.platform == "darwin", "needs macOS")
     def test_metal(self):

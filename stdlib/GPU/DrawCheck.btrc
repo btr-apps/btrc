@@ -334,10 +334,22 @@ class GPUDrawCheck {
 					}
 			}
 		}
+		if (pipe.isRegistered && self.newTextures != 0) {
+			self.useBoundTextures();
+		}
 		self.newSamplers = 0;
 		self.newBuffers = 0;
 		self.movedBuffers = 0;
 		self.newTextures = 0;
+	}
+
+	/// Notes that a function can read and write every texture that is bound.
+	private void useBoundTextures() {
+		for id in self.textures {
+			if (!id.isNone) {
+				self.table.contents.readAll(id, self.table.textures[id.slot], "the bound texture");
+			}
+		}
 	}
 
 	/// What the sampler in `slot` does.

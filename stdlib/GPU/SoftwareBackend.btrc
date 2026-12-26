@@ -154,6 +154,9 @@ public class SoftwareBackend implements IGPUBackend {
 	}
 	@realtime public GPUCounts executed { get; private set; } = GPUCounts();
 
+	/// Runs `shader` for the vertex shader that `ShaderModule.fromSoftware` names `entryName`. It doesn't say which textures it
+	/// takes, so each one that is bound for it counts as read and written: a new one gets its zeros before, and one that a pass
+	/// gave away is an error.
 	public void registerVertexShader(string entryName, @send Function<void(SoftwareVertexInput, SoftwareVertexOutput)> shader) {
 		self.requireOpen("register vertex shader");
 		if (entryName.isEmpty) {
@@ -162,6 +165,7 @@ public class SoftwareBackend implements IGPUBackend {
 		self.vertexShaders[entryName] = shader;
 	}
 
+	/// `registerVertexShader` for a pixel shader. The textures that are bound for it count in the same way.
 	public void registerPixelShader(string entryName, @send Function<void(SoftwareFragmentInput)> shader) {
 		self.requireOpen("register pixel shader");
 		if (entryName.isEmpty) {
@@ -170,6 +174,7 @@ public class SoftwareBackend implements IGPUBackend {
 		self.pixelShaders[entryName] = shader;
 	}
 
+	/// `registerVertexShader` for a compute shader. The textures that are bound for it count in the same way.
 	public void registerComputeShader(string entryName, Function<void(SoftwareComputeContext)> shader) {
 		self.requireOpen("register compute shader");
 		if (entryName.isEmpty) {
@@ -282,6 +287,7 @@ public class SoftwareBackend implements IGPUBackend {
 		} else if (pfn == null) {
 			facts.missingShader = pixel.entryPoint;
 		}
+		facts.isRegistered = vertex.cpu == null || (pixel != null && pixel.cpu == null);
 		Handle<GPURenderPipeline> id = self.resources.addRenderPipeline(facts);
 		self.renderPipelines[id] = SoftwareRenderPipelineData(desc, vfn, pfn);
 		return id;
@@ -304,6 +310,7 @@ public class SoftwareBackend implements IGPUBackend {
 		if (kernel == null && cpu == null) {
 			facts.missingShader = shader.entryPoint;
 		}
+		facts.isRegistered = kernel != null;
 		Vector<ShaderSpecConstant> merged = mergeSpecConstants(shader.specConstants, specializationConstants);
 		Handle<GPUComputePipeline> id = self.resources.addComputePipeline(facts);
 		self.computePipelines[id] = SoftwareComputePipelineData(shader, kernel, cpu, merged);
