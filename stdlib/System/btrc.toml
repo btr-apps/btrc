@@ -81,6 +81,8 @@ modules = [
 	{ module = "Library.System.ProcessTable", os = ["macos"], file = "ProcessTableMac.btrc" },
 	{ module = "Library.System.ProcessTable", os = ["ios", "ipados"], file = "ProcessTableAppleMobile.btrc" },
 	{ module = "Library.System.ProcessTable", os = ["linux", "android"], file = "ProcessTableLinux.btrc" },
+	{ module = "Library.System.ProcessTable", os = ["windows"], file = "ProcessTableWindows.btrc" },
+	{ module = "Library.System.ProcessTable", os = ["web"], file = "ProcessTableWeb.btrc" },
 ]
 
 [[native.bindings]]
@@ -546,6 +548,7 @@ symbols = [
 	"CreateJobObjectW", "SetInformationJobObject", "TerminateJobObject",
 	"JobObjectExtendedLimitInformation", "JOB_OBJECT_LIMIT_BREAKAWAY_OK", "JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE",
 	"CreateToolhelp32Snapshot", "Process32FirstW", "Process32NextW", "TH32CS_SNAPPROCESS",
+	"OpenProcess", "PROCESS_QUERY_LIMITED_INFORMATION", "PROCESS_TERMINATE", "SYNCHRONIZE", "GetProcessTimes",
 	"GetExitCodeProcess", "TerminateProcess", "CloseHandle", "GetLastError",
 	"GetStdHandle", "STD_INPUT_HANDLE", "STD_ERROR_HANDLE", "GetCurrentProcess", "DuplicateHandle", "DUPLICATE_SAME_ACCESS",
 	"GENERIC_READ", "GENERIC_WRITE", "FILE_SHARE_READ", "FILE_SHARE_WRITE", "OPEN_EXISTING", "FILE_ATTRIBUTE_NORMAL",
@@ -580,6 +583,13 @@ status = "nullWin"
 [native.bindings.overrides.CreateEventW.parameters]
 arg0 = "nullable"
 arg3 = "nullable_wide_text"
+[native.bindings.overrides.OpenProcess]
+status = "nullWin"
+[native.bindings.overrides.GetProcessTimes.parameters]
+arg1 = "out"
+arg2 = "out"
+arg3 = "out"
+arg4 = "out"
 [native.bindings.overrides.CreateJobObjectW]
 status = "nullWin"
 [native.bindings.overrides.CreateJobObjectW.parameters]

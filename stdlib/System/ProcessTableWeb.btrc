@@ -1,0 +1,11 @@
+//! WebAssembly has no processes.
+
+import Library.System.ProcessFacts;
+
+ProcessFacts? readProcessFacts(i32 pid) {
+	return null;
+}
+
+bool endProcess(ProcessFacts seen) {
+	return true;
+}

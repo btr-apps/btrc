@@ -36,6 +36,7 @@ import Library.System.Directory;
 import Library.System.Env;
 import Library.System.File;
 import Library.System.MappedFile;
+import Library.System.OtherProcess;
 import Library.System.Path;
 import Library.System.Process;
 import Library.System.ProcessMetrics;
@@ -216,6 +217,19 @@ void run(string command, string a, string b) {
 		Console.print(f"{clocks} {infos} {Runtime.allocationCount() - start} {sum >= 0}");
 	} else if (command == "peak") {
 		Console.print(ProcessMetrics.sample().peakRSSBytes / 1048576);
+	} else if (command == "end") {
+		i32 pid = i32(a.parseI64() || 0);
+		OtherProcess? found = OtherProcess.find(pid);
+		if (found == null) {
+			Console.print("none");
+			return;
+		}
+		bool ran = found.isRunning;
+		bool mayEnd = found.end();
+		while (mayEnd && found.isRunning) {
+			Clock.sleepMillis(1);
+		}
+		Console.print(f"{ran} {mayEnd} {OtherProcess.find(pid) == null}");
 	} else if (command == "sample") {
 		ProcessMetrics.sample();
 		i64 start = Runtime.allocationCount();
@@ -669,6 +683,14 @@ class TestSystemProcess(unittest.TestCase):
         self.assertRegex(child.communicate(timeout=60)[0], "^error .* 24\n$")
 
     @unittest.skipUnless(sys.platform == "darwin", "Linux keeps them")
+    def test_a_process_of_another_program_can_be_ended(self):
+        with subprocess.Popen(["sleep", "60"]) as other:
+            self.addCleanup(other.kill)
+            self.assertEqual(self.run_tool("end", str(other.pid)), "true true true")  # though nobody has waited for it
+            self.assertEqual(other.wait(60), -signal.SIGKILL)
+            self.assertEqual(self.run_tool("end", str(other.pid)), "none")
+        self.assertEqual(self.run_tool("end", "0"), "none")
+
     def test_a_child_gets_every_byte_of_a_variable(self):
         done = subprocess.run([self.tool, "shell", "printf %s \"$ODD\" | od -An -tx1"], capture_output=True, text=True,
                               env={**os.environb, b"ODD": b"a\xff\xfe"}, timeout=60)

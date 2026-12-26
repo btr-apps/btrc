@@ -1,0 +1,46 @@
+//! OtherProcess: a process that this program didn't start itself.
+
+import Library.System.ProcessFacts;
+import Library.System.ProcessTable;
+
+/// A process that another program started, such as the one that a debugger runs. The system gives a number out again some time after its
+/// process has ended. This stays the process that it was, and then no longer runs.
+///
+/// ```btrc
+/// import Library.System.OtherProcess;
+/// import Library.System.Process;
+///
+/// void main() {
+/// 	OtherProcess? own = OtherProcess.find(Process.pid());
+/// 	Console.print(own != null && own.isRunning); // => true
+/// }
+/// ```
+///
+/// iOS, iPadOS and WebAssembly show a program no other process.
+public class OtherProcess {
+	private const ProcessFacts seen;
+
+	private OtherProcess(ProcessFacts seen) {
+		self.seen = seen;
+	}
+
+	/// The process with the number `pid`, or `null` if there is none or if the system doesn't show it to this program.
+	public static OtherProcess? find(i32 pid) {
+		ProcessFacts? found = readProcessFacts(pid);
+		return found == null || found.hasEnded ? null : OtherProcess(found);
+	}
+
+	private ProcessFacts? now() {
+		ProcessFacts? found = readProcessFacts(self.seen.pid);
+		return found == null || found.hasEnded || found != self.seen ? null : found;
+	}
+
+	/// Whether it hasn't ended yet.
+	public bool isRunning { get => self.now() != null; }
+
+	/// Ends it by force, without asking it first and without waiting until it's gone. Returns `false` if this program may not do that.
+	public bool end() {
+		ProcessFacts? found = self.now();
+		return found == null || endProcess(found);
+	}
+}

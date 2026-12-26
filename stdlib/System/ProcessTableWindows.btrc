@@ -1,0 +1,55 @@
+//! What Windows tells about a process that this program didn't start.
+
+import Library.Interop.Windows.Raw;
+import Library.System.ProcessFacts;
+import Library.System.RawWinProc;
+import Library.System.WinChildPipe;
+
+/// The exit code of a process that was ended by force.
+const u32 WIN_FORCED_EXIT_CODE = 1;
+
+/// Reads when a process started, or returns `null` if it has ended. Windows has no groups and sessions as POSIX has them.
+private ProcessFacts? factsOf(WinProcHandle process, i32 pid) {
+	if (WaitForSingleObject(process, 0) != u32(WAIT_TIMEOUT())) {
+		return null;
+	}
+	var (started, _, _, _) = GetProcessTimes(process);
+	return ProcessFacts(pid, 0, 0, 0, i64(started.dwHighDateTime) << 32 | i64(started.dwLowDateTime), false);
+}
+
+/// Opens `pid`, or returns `null` if it's gone or if this program may not do that.
+private WinOwnedHandle? openWinProcess(i32 pid, u32 access) {
+	try {
+		return ownedWinHandle(OpenProcess(access | u32(PROCESS_QUERY_LIMITED_INFORMATION()) | u32(SYNCHRONIZE()), 0, u32(pid)));
+	} catch (PlatformError refused) {
+		return null;
+	}
+}
+
+/// Reads what there is to know about `pid`, or returns `null` if it's gone or belongs to another user.
+ProcessFacts? readProcessFacts(i32 pid) {
+	WinOwnedHandle? process = openWinProcess(pid, 0);
+	try {
+		WinProcHandle? handle = process?.raw();
+		return handle == null ? null : factsOf(handle, pid);
+	} finally {
+		process?.close();
+	}
+}
+
+/// Ends the process `seen` if it's still the same. Returns `false` if this program may not do that.
+bool endProcess(ProcessFacts seen) {
+	WinOwnedHandle? process = openWinProcess(seen.pid, u32(PROCESS_TERMINATE()));
+	try {
+		WinProcHandle? handle = process?.raw();
+		if (handle == null) {
+			return readProcessFacts(seen.pid) != seen;
+		}
+		if (factsOf(handle, seen.pid) == seen) {
+			TerminateProcess(handle, WIN_FORCED_EXIT_CODE);
+		}
+		return true;
+	} finally {
+		process?.close();
+	}
+}
