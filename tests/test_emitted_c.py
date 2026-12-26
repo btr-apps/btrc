@@ -96,7 +96,8 @@ public i64 keys() {
 import Gallery.Generics;
 
 const f16[2] HALVES = [1, 2.5];
-public i64 stored() { return HALVES[1] > 2 ? i64(larger(i32(4), 1)) : 0; }
+const i64 THIRD = 9 / 3;
+public i64 stored() { return HALVES[1] > 2 ? i64(larger(i32(4), 1)) + THIRD : 0; }
 """,
     "Written": """
 struct Label implements IFormattable {
@@ -116,6 +117,7 @@ public struct Point {
 	public i64 x = 0;
 	@inline public Point(i64 x) { self.x = x; }
 }
+public i64 second(Vector<i64> all) { return all.length > 1 ? all[1] : 0; }
 """,
     "Lent": """
 class Runner {
@@ -143,11 +145,11 @@ class EmittedC(unittest.TestCase):
         cls.workspace = workspace = Workspace(SimpleNamespace(addCleanup=cls.addClassCleanup), "Gallery")
         for name, text in MODULES.items():
             workspace.write(f"{name}.btrc", f"//! For test_emitted_c.\n{text}")
-        calls = ("enums()", "throwing()", "closures()", "generics()", "objects()", "tuples()", "keys()", "stored()", "written()", "square(3)", "Gauge().at(4)", "Point(8).x", "lent()")
+        calls = ("enums()", "throwing()", "closures()", "generics()", "objects()", "tuples()", "keys()", "stored()", "written()", "square(3)", "Gauge().at(4)", "Point(8).x", "second([4, 5])", "lent()")
         workspace.main(*(f"Console.print({call});" for call in calls), before="".join(f"import Gallery.{name};\n" for name in MODULES) + "\n")
         result = workspace.build()
         assert not result.diagnostics, result.diagnostics
-        assert (said := workspace.output(result)) == ["1", "24", "42", "14", "1", "9", "6", "4", "3", "9", "6", "8", "50"], said
+        assert (said := workspace.output(result)) == ["1", "24", "42", "14", "1", "9", "6", "7", "3", "9", "6", "8", "5", "50"], said
 
     def c(self, name: str) -> str:
         return self.workspace.c(f"Gallery.{name}")
@@ -216,6 +218,10 @@ class EmittedC(unittest.TestCase):
     def test_a_stored_number_needs_no_conversion_when_the_program_runs(self):
         self.assertIn("0x4100", self.c("Stored"))  # 2.5 as an f16
 
+    def test_a_division_of_constants_is_a_number(self):
+        self.assertIn("#define Gallery__Stored__THIRD ((int64_t)3)\n", self.c("Stored"))
+        self.assertNotIn("divide", self.c("Stored"))
+
     def test_a_structure_in_a_text_is_never_an_object(self):
         self.assertIn("Label", self.body("Written", "direct"))
         self.assertNotIn("Label__box__new__", self.body("Written", "direct"))
@@ -237,6 +243,17 @@ class EmittedC(unittest.TestCase):
         self.assertIn("static inline int64_t Gallery__Inlined__square(int64_t x) {", c)
         self.assertIn("static inline int64_t Gallery__Inlined__Gauge__at__direct__(void *self__, int64_t index) {", c)
         self.assertIn("static inline Gallery__Inlined__Point Gallery__Inlined__Point__Point", c)
+
+    def test_a_proven_place_of_a_list_is_read_without_a_call(self):
+        c = self.c("Inlined")
+        self.assertIn("static inline int64_t Library__Core__Vector__Vector__length__1__i64__0__direct__(void *self__)", c)
+        self.assertIn("return self->storage->start[index];", c)
+        self.assertNotIn("btrc__failed__", self.body("Inlined", "second"))
+
+    def test_a_method_that_nobody_replaces_is_called_directly(self):
+        c = self.c("Lent")
+        for name, is_direct in (("alone", 1), ("open", 0)):
+            self.assertIn(f"#if {is_direct}\n#define Gallery__Lent__Runner__{name} Gallery__Lent__Runner__{name}__direct__\n", c)
 
     def test_a_lambda_stays_with_the_caller_unless_the_method_can_keep_it(self):
         """Another class replaces `open` and keeps what it gets. Nobody replaces `alone`."""
