@@ -12,7 +12,6 @@ From the repository root:
 
 import os
 import random
-import re
 import shutil
 import tempfile
 import threading
@@ -294,10 +293,7 @@ class EditsGiveWhatAFullBuildGives(unittest.TestCase):
         return {
             "diagnostics": sorted(result.diagnostics),
             "C": {str(file.relative_to(folder)): file.read_text() for file in sorted(folder.rglob("*.[ch]"))} if right else {},
-            # Another system gets only C if no compiler is there for it. The linker for Windows numbers a program by a hash
-            # of its file for debuggers, which has the name of the folder where it was linked in it.
-            "program": re.sub(rb"RSDS.{16}", b"", Path(result.executable).read_bytes(), flags=re.DOTALL) if result.executable
-            else b"",
+            "program": Path(result.executable).read_bytes() if result.executable else b"",  # another system gets only C
             "graph": {node: [entry[VALUE], sorted(map(repr, entry[DEPENDENCIES])), sorted(map(repr, entry[DEPENDENTS]))]
                       for node, entry in graph.items()}}
 
