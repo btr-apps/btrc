@@ -1,0 +1,38 @@
+//! InfoPlist: what an iPhone and an iPad want to know of an app before it runs, in the file Info.plist of its folder.
+
+import AppFacts.{AppFacts, Asks};
+
+/// The file of an app whose program is `program`, for `platform`, which is `iPhoneOS` or `iPhoneSimulator`, from the system `oldest` on.
+public string writeInfoPlist(AppFacts app, string program, string platform, string oldest) {
+	Vector<string> lines = [
+		"<?xml version=\"1.0\" encoding=\"UTF-8\"?>", "<plist version=\"1.0\">", "<dict>",
+		textEntry("CFBundleIdentifier", app.identifier), textEntry("CFBundleName", app.name), textEntry("CFBundleDisplayName", app.name),
+		textEntry("CFBundleExecutable", program), textEntry("CFBundlePackageType", "APPL"),
+		textEntry("CFBundleShortVersionString", app.version), textEntry("CFBundleVersion", f"{app.build}"),
+		entry("CFBundleSupportedPlatforms", f"<array>{textValue(platform)}</array>"), textEntry("MinimumOSVersion", oldest),
+		entry("LSRequiresIPhoneOS", "<true/>"), entry("UIDeviceFamily", "<array><integer>1</integer><integer>2</integer></array>"),
+		entry("UILaunchScreen", "<dict/>"),
+		// Always there, so that the running program can tell a no from a program that no tool has packed.
+		entry("UIApplicationSceneManifest", f"<dict>{entry("UIApplicationSupportsMultipleScenes", app.hasManyWindows ? "<true/>" : "<false/>")}</dict>"),
+	];
+	for word, reason in app.asks {
+		string? key = applePurposeKey(word);
+		if (key != null) {
+			lines.push(textEntry(key, reason));
+		}
+	}
+	lines.extend(["</dict>", "</plist>"]);
+	return string.join(lines, "\n") + "\n";
+}
+
+string entry(string key, string value) {
+	return f"<key>{key}</key>{value}";
+}
+
+string textEntry(string key, string text) {
+	return entry(key, textValue(text));
+}
+
+string textValue(string text) {
+	return f"<string>{text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")}</string>";
+}

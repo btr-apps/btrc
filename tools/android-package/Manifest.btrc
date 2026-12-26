@@ -65,6 +65,12 @@ public MemoryRange<u8> writeManifest(AppFacts app, JavaClass activity, bool uses
 		// The running program finds here what it can ask for, and the reason.
 		inApp.push(Element("meta-data", [nameOf(f"btrc.asks.{word}"), Attribute.ofText("value", 0x01010024, reason)]));
 	}
+	// The program finds it here on every Android, and in the property only since 12. The system itself reads the property, since 15, and
+	// then offers a new window.
+	inApp.push(Element("meta-data", [nameOf("btrc.many-windows"), Attribute.ofText("value", 0x01010024, f"{app.hasManyWindows}")]));
+	inApp.push(Element("property", [
+		nameOf("android.window.PROPERTY_SUPPORTS_MULTI_INSTANCE_SYSTEM_UI"), Attribute.ofTruth("value", 0x01010024, app.hasManyWindows),
+	]));
 	inApp.push(Element("activity", [
 		nameOf(activity.name.replace("/", ".")), Attribute.ofTruth("exported", 0x01010010, true),
 		Attribute.ofFlags("configChanges", 0x0101001F, CHANGES), Attribute.ofFlags("windowSoftInputMode", 0x0101022B, RESIZE), Attribute.ofTruth("resizeableActivity", 0x010104F6, true),
