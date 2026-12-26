@@ -53,6 +53,8 @@ public class LayoutEngine {
 	public const LayoutFrame frame;
 	private const ITextMeasurer texts;
 	private const Baselines baselines;
+	/// How much of the room at the top of the window its title takes. A sheet can go over it.
+	f64 titleRoom = 0.0;
 	/// What the places in `frame` were solved for. Nothing can have moved while all of it is the same.
 	private ViewTree? solvedTree = null;
 	private i64 solvedChanges = 0;
@@ -825,7 +827,7 @@ public class LayoutEngine {
 			i64 s = fr.topoSlots[i];
 			if (isSheet(st, s)) {
 				i64 root = fr.topoSlots[0];
-				fr.place(s, 0.0, 0.0, Math.max(0.0, width - st.padL[root] - st.padR[root]), Math.min(fr.measH[s], Math.max(0.0, height - st.padT[root] - st.padB[root])));
+				fr.place(s, 0.0, 0.0, Math.max(0.0, width - st.padL[root] - st.padR[root]), Math.min(fr.measH[s], Math.max(0.0, height - st.padT[root] + self.titleRoom - st.padB[root])));
 			} else if (isOverWindow(st, s)) {
 				fr.place(s, 0.0, 0.0, width, height);
 			}
