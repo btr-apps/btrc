@@ -221,15 +221,21 @@ struct Finger {
 		return UIResponder_isFirstResponder(self.reach(field));
 	}
 
-	/// Scrolls the list, the only view that scrolls, to this part of its way.
+	/// Scrolls the list to this part of its way. The form above it scrolls too, but it has less in it.
 	void scroll(f64 part) {
+		UIView? list = null;
+		f64 longest = 0.0;
 		for view in self.views {
-			if (class_getName(object_getClass(view)) == "UIScrollView") {
-				UIScrollView_setContentOffset(view, CGPoint(0.0, part * (UIScrollView_contentSize(view).height - UIView_bounds(view).size.height)));
-				return;
+			f64 way = class_getName(object_getClass(view)) == "UIScrollView" ? UIScrollView_contentSize(view).height - UIView_bounds(view).size.height : 0.0;
+			if (way > longest) {
+				list = view;
+				longest = way;
 			}
 		}
-		throw StateError("nothing scrolls");
+		if (list == null) {
+			throw StateError("nothing scrolls");
+		}
+		UIScrollView_setContentOffset(list, CGPoint(0.0, part * longest));
 	}
 
 	/// The elements that VoiceOver finds in the cells of the list, from the top to the bottom. It asks for them in the same way.
