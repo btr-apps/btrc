@@ -75,6 +75,11 @@ class Streams(NamedTuple):
         to = self.errors if errors and self.errors != subprocess.STDOUT else self.output
         os.write(to if isinstance(to, int) else to.fileno(), data) if data else None
 
+    def are_one(self) -> bool:
+        """Whether the errors go where the output goes, so that the order of both counts."""
+        output, errors = (each if isinstance(each, int) else each.fileno() for each in (self.output, self.errors))
+        return errors == subprocess.STDOUT or os.path.sameopenfile(output, errors)
+
 
 class Device:
     """What each kind of device answers. Only `run` has no answer here."""
