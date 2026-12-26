@@ -1,7 +1,7 @@
 //! UIKitPeers: what `UIKitBackend` keeps for each node.
 
 import Library.Core.Collections.Handle;
-import Library.Geometry.Rect;
+import Library.Geometry.{Point, Rect};
 import Library.UI.Backends.{UIKitControls, UIKitDrawing};
 import Library.UI.ControlCatalog;
 import Library.UI.Services.Menu;
@@ -137,10 +137,32 @@ struct NodePlace {
 	const Rect? rect;
 	/// The frame of its view in the view around it. A row that scrolls with its list keeps it.
 	const Rect? frame;
+	/// How far from `rect` it's seen while it moves.
+	const Point shift;
 
-	@noThrow NodePlace(Handle<View> parent, Rect? rect, Rect? frame = null) {
+	@noThrow NodePlace(Handle<View> parent, Rect? rect, Rect? frame = null, Point shift = Point()) {
 		self.parent = parent;
 		self.rect = rect;
 		self.frame = frame;
+		self.shift = shift;
+	}
+}
+
+/// Lets UIKit call `calls` for what a person does with a control of this `kind`.
+void listen(UIView view, ControlKind kind, ControlCalls calls) {
+	ObjcSel used = sel_registerName("onUiAction:");
+	switch (kind) {
+		case ControlKind.Button, ControlKind.Disclosure:
+			UIControl_addTarget_action_forControlEvents(view, calls.target, used, TOUCH_UP_INSIDE);
+		case ControlKind.TextField, ControlKind.SearchField:
+			UIControl_addTarget_action_forControlEvents(view, calls.target, used, EDITING_CHANGED);
+			UITextField_setDelegate(view, calls.typing);
+		case ControlKind.Slider:
+			UIControl_addTarget_action_forControlEvents(view, calls.target, used, VALUE_CHANGED);
+			UIControl_addTarget_action_forControlEvents(view, calls.target, sel_registerName("onUiTouch:"), TOUCH_DOWN | TOUCH_UP_INSIDE | TOUCH_UP_OUTSIDE | TOUCH_CANCEL);
+		case ControlKind.Switch, ControlKind.SegmentedControl:
+			UIControl_addTarget_action_forControlEvents(view, calls.target, used, VALUE_CHANGED);
+		default:
+			return;
 	}
 }

@@ -48,6 +48,7 @@ Handle<View> dragTakerAt(ControlHost host, Handle<View> target) {
 class UIKitInput {
 	@weak private UIKitBackend? backend;
 	private const UIView root;
+	private const @ui Function<Point()> corner;
 	private const UIKitTouches touches;
 	private const UIKitTouchFilter filter;
 	private const UIKitTouchFilter pinchFilter;
@@ -57,10 +58,12 @@ class UIKitInput {
 	private Point start = Point();
 	private bool isClosed = false;
 
-	/// Follows the touches on `root`, the view of a whole window.
-	UIKitInput(UIKitBackend backend, UIView root) {
+	/// Follows the touches on `root`, the view of a whole window or of a sheet. `corner` says where its upper left corner is in the window, as
+	/// the session knows it.
+	UIKitInput(UIKitBackend backend, UIView root, @ui Function<Point()> corner) {
 		self.backend = backend;
 		self.root = root;
+		self.corner = corner;
 		UIKitTouches touches = UIKitTouches((began, event) => {
 			@weak(self)?.follow(began, event, GESTURE_BEGAN);
 		}, (moved, event) => {
@@ -92,6 +95,11 @@ class UIKitInput {
 		UIView_addGestureRecognizer(root, pinch);
 	}
 
+	private Point inWindow(CGPoint place) {
+		Point corner = self.corner();
+		return Point(place.x + corner.x, place.y + corner.y);
+	}
+
 	/// Whether `touch` is for the session: on a view that isn't a control of UIKit, which handles its touches itself. UIKit asks at each
 	/// touch, before a control has it.
 	@noThrow private bool takes(UITouch? touch) {
@@ -102,7 +110,7 @@ class UIKitInput {
 				return false;
 			}
 			backend.takeTouch();
-			CGPoint at = UITouch_locationInView(touch, self.root);
+			Point at = self.inWindow(UITouch_locationInView(touch, self.root));
 			return !backend.isControl(session.host.hitTest(at.x, at.y));
 		} catch (IError ignored) {
 			return false;
@@ -125,8 +133,7 @@ class UIKitInput {
 	}
 
 	private void step(UISession session, NSSet touches, UITouch touch, UIEvent event, i64 change) {
-		CGPoint place = UITouch_locationInView(touch, self.root);
-		Point at = Point(place.x, place.y);
+		Point at = self.inWindow(UITouch_locationInView(touch, self.root));
 		HeldKeys held = heldIn(UIEvent_modifierFlags(event));
 		i64 time = i64(UITouch_timestamp(touch) * NANOS_IN_A_SECOND);
 		if (change == GESTURE_BEGAN) {
@@ -183,7 +190,7 @@ class UIKitInput {
 		u64 count = places != null ? NSArray_count(places) : 0;
 		for (u64 i = 0; i < Math.max(1, count); i += 1) {
 			UITouch place = (places != null && i < count ? NSArray_objectAtIndexedSubscript(places, i) : null) || touch;
-			CGPoint at = UITouch_locationInView(place, self.root);
+			Point at = self.inWindow(UITouch_locationInView(place, self.root));
 			session.dispatchEvent(UISyntheticEvent.PointerMove(at.x, at.y, i64(UITouch_timestamp(place) * NANOS_IN_A_SECOND), held));
 		}
 	}
@@ -209,7 +216,7 @@ class UIKitInput {
 			return;
 		}
 		try {
-			CGPoint at = UIGestureRecognizer_locationInView(self.pinch, self.root);
+			Point at = self.inWindow(UIGestureRecognizer_locationInView(self.pinch, self.root));
 			f64 factor = UIPinchGestureRecognizer_scale(self.pinch);
 			UIPinchGestureRecognizer_setScale(self.pinch, 1.0);
 			if (Math.isFinite(factor) && factor > 0.0) {

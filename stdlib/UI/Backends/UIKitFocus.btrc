@@ -1,10 +1,15 @@
-//! UIKitFocus: the ring around the control that the keyboard works on.
+//! UIKitFocus: what the keys of a keyboard do with the controls of a window, and the ring around the one that they work on.
 //!
 //! UIKit draws one only for the few views that its own order of Tab reaches: fields and tables. In a window of the library Tab reaches every
 //! control, so every control has to show it. The ring looks like UIKit's, and is there only while a person uses keys.
 
 import Library.Core.Collections.Handle;
 import Library.Geometry.Rect;
+import Library.UI.Backends.{UIKitColors, UIKitControls, UIKitKeys, UIKitPeers};
+import Library.UI.ControlCatalog;
+import Library.UI.Input.Keymap;
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.Session;
 import Library.UI.UIKit.RawUIKit;
 import Library.UI.View.View;
 
@@ -66,5 +71,80 @@ class UIKitFocusRing {
 			self.node = Handle();
 			UIView_removeFromSuperview(self.ring);
 		}
+	}
+}
+
+class UIKitKeyFocus {
+	@ui Function<NodePeer?(Handle<View>)>? peerOf = null;
+	private const InkColors inks;
+	private const UIKitFocusRing ring = UIKitFocusRing();
+	/// Whether the person uses keys, and hasn't touched the display since.
+	private bool usesKeys = false;
+
+	UIKitKeyFocus(InkColors inks) {
+		self.inks = inks;
+	}
+
+	/// Shows the ring from the first key on, and takes it away at the next touch.
+	void use(UISession? session, bool usesKeys) {
+		if (self.usesKeys != usesKeys) {
+			self.usesKeys = usesKeys;
+			self.show(session);
+		}
+	}
+
+	private NodePeer? focused(UISession? session) {
+		@ui Function<NodePeer?(Handle<View>)>? peerOf = self.peerOf;
+		return session != null && peerOf != null ? peerOf(session.host.focusedHandle) : null;
+	}
+
+	/// Puts the ring around what has the focus. A field shows its cursor instead, and a web page has marks of its own.
+	void show(UISession? session) {
+		NodePeer? peer = self.focused(session);
+		if (session == null || peer == null || isTextControl(peer.kind) || peer.kind == ControlKind.WebView) {
+			self.ring.hide();
+			return;
+		}
+		Handle<View> node = session.host.focusedHandle;
+		bool isControl = isUsedControl(peer.kind);
+		if (isControl ? self.usesKeys : session.host.tree.showsFocus(node)) {
+			self.ring.show(node, peer.view, peer.scroll != null, cgColorOf(self.inks.colorOf(Ink.Accent)));
+		} else {
+			self.ring.hide();
+		}
+	}
+
+	void follow(Handle<View> node, UIView view) {
+		self.ring.follow(node, view);
+	}
+
+	void forget(Handle<View> node) {
+		if (self.ring.node == node) {
+			self.ring.hide();
+		}
+	}
+
+	/// Does what the key `pressed` is for, and returns whether it was for something. With `isTyping` a field has the keyboard, and gets
+	/// what it types from UIKit.
+	bool press(UISession session, KeyChord pressed, bool isTyping) {
+		NodePeer? peer = self.focused(session);
+		bool isPicker = peer != null && peer.kind == ControlKind.Picker;
+		// While its menu is open, the keys are for that.
+		if (peer != null && isPicker && UIButton_isHeld(peer.view)) {
+			return false;
+		}
+		self.use(session, true);
+		if (isTyping && !pressed.meta && !pressed.ctrl && pressed.key != "escape" && pressed.key != "tab") {
+			return false;
+		}
+		if (session.pressKey(pressed) || stepByKey(session.host, session.host.focusedHandle, pressed)) {
+			return true;
+		}
+		bool isForMenu = isPicker && (pressed.key == "return" || pressed.key == "space");
+		// UIKit can open a menu for a program from iOS 17.4 on.
+		if (peer != null && isForMenu && class_respondsToSelector(object_getClass(peer.view), sel_registerName("performPrimaryAction"))) {
+			UIControl_performPrimaryAction(peer.view);
+		}
+		return isForMenu;
 	}
 }

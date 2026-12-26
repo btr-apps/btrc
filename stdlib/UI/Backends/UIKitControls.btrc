@@ -26,6 +26,8 @@ const i64 ROLE_NORMAL = 0;
 const i64 ROLE_DESTRUCTIVE = 3;
 const i64 INDICATOR_NONE = 1;
 const i64 INDICATOR_POPUP = 2;
+const i64 STATUS_EXPANDED = 1;
+const i64 STATUS_COLLAPSED = 2;
 const i64 FIELD_PLAIN = 0;
 const i64 FIELD_ROUNDED = 3;
 const i64 ALIGN_CENTER = 0;
@@ -93,7 +95,7 @@ CGImage? cgImageOf(Image image) {
 
 /// Whether UIKit has a class for a control of this `kind` that a person can use.
 @inline @realtime bool isUsedControl(ControlKind kind) {
-	return kind == ControlKind.Button || kind == ControlKind.Switch || kind == ControlKind.Slider || kind == ControlKind.Picker || kind == ControlKind.SegmentedControl || isTextControl(kind);
+	return kind == ControlKind.Button || kind == ControlKind.Disclosure || kind == ControlKind.Switch || kind == ControlKind.Slider || kind == ControlKind.Picker || kind == ControlKind.SegmentedControl || isTextControl(kind);
 }
 
 /// Whether a person types text into a control of this `kind`.
@@ -213,7 +215,7 @@ UIView? makeControl(ControlKind kind, SystemFont first) {
 				UILabel_setFont(label, first.font);
 			}
 			return label;
-		case ControlKind.Button:
+		case ControlKind.Button, ControlKind.Disclosure:
 			return UIButton_buttonWithType(BUTTON_CUSTOM);
 		case ControlKind.TextField:
 			return makeField(false, first);
@@ -312,6 +314,40 @@ void showButton(ViewTree tree, Handle<View> handle, ControlKind kind, UIView vie
 	UIControl_setContentHorizontalAlignment(view, !isInRow ? ALIGN_CENTER : isPicker ? ALIGN_TRAILING : ALIGN_LEADING);
 	if (isPicker) {
 		UIView_setAccessibilityValue(view, makeNSString(title));
+	}
+}
+
+/// Shows the arrow of a row that has other rows below it: down while they are open, and else the way that people read. VoiceOver says which
+/// from iOS 18 on, and what a tap does.
+void showOpener(ViewTree tree, Handle<View> handle, UIView view) {
+	bool isOpen = tree.isChecked(handle);
+	UIButtonConfiguration look = UIButtonConfiguration_plainButtonConfiguration();
+	UIButtonConfiguration_setImage(look, UIImage_systemImageNamed(makeNSString(isOpen ? "chevron.down" : "chevron.forward")));
+	UIButtonConfiguration_setContentInsets(look, NSDirectionalEdgeInsets(0.0, 0.0, 0.0, 0.0));
+	UIButton_setConfiguration(view, look);
+	if (class_respondsToSelector(object_getClass(view), sel_registerName("setAccessibilityExpandedStatus:"))) {
+		UIView_setAccessibilityExpandedStatus(view, isOpen ? STATUS_EXPANDED : STATUS_COLLAPSED);
+	}
+	if (tree.ariaLabelOf(handle).isEmpty && tree.titleOf(handle).isEmpty) {
+		UIView_setAccessibilityLabel(view, systemWord(isOpen ? "Close" : "Expand"));
+	}
+}
+
+/// A word that UIKit itself shows, in the language of the person.
+NSString systemWord(string word) {
+	NSBundle? words = NSBundle_bundleWithIdentifier(makeNSString("com.apple.UIKitCore"));
+	return words != null ? NSBundle_localizedStringForKey_value_table(words, makeNSString(word), null, null) : makeNSString(word);
+}
+
+/// Takes the view of a node that fades out away from fingers and VoiceOver, and gives it back when the node stays.
+void showLeaving(bool isLeaving, ControlKind kind, UIView view) {
+	if (UIView_accessibilityElementsHidden(view) == isLeaving) {
+		return;
+	}
+	UIView_setAccessibilityElementsHidden(view, isLeaving);
+	// These two take no touches at any time.
+	if (kind != ControlKind.Label && kind != ControlKind.Image) {
+		UIView_setUserInteractionEnabled(view, !isLeaving);
 	}
 }
 
@@ -417,6 +453,10 @@ void showProps(ViewTree tree, Handle<View> handle, ControlKind kind, UIView view
 			if ((dirty & (PROP_BIT_TITLE | PROP_BIT_ICON | PROP_BIT_FONT | PROP_BIT_FOREGROUND | PROP_BIT_BACKGROUND | PROP_BIT_DESTRUCTIVE)) != 0) {
 				showButton(tree, handle, kind, view, fonts, place);
 			}
+		case ControlKind.Disclosure:
+			if ((dirty & (PROP_BIT_CHECKED | PROP_BIT_ARIA_LABEL | PROP_BIT_TITLE)) != 0) {
+				showOpener(tree, handle, view);
+			}
 		case ControlKind.Picker:
 			if ((dirty & (PROP_BIT_TITLE | PROP_BIT_OPTIONS | PROP_BIT_SELECTED_INDEX | PROP_BIT_FONT | PROP_BIT_FOREGROUND | PROP_BIT_BACKGROUND)) != 0) {
 				showButton(tree, handle, kind, view, fonts, place);
@@ -463,7 +503,7 @@ void showProps(ViewTree tree, Handle<View> handle, ControlKind kind, UIView view
 			break;
 	}
 	// A button has the shape that UIKit gives it, and its color is in its configuration.
-	bool isButton = kind == ControlKind.Button || kind == ControlKind.Picker;
+	bool isButton = kind == ControlKind.Button || kind == ControlKind.Picker || kind == ControlKind.Disclosure;
 	if (!isButton && (dirty & (PROP_BIT_BACKGROUND | PROP_BIT_CORNER_RADIUS | PROP_BIT_BORDER_WIDTH | PROP_BIT_BORDER_COLOR)) != 0) {
 		showBox(tree, handle, view);
 	}

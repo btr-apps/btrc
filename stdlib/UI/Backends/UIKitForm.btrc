@@ -6,7 +6,7 @@
 import Library.Geometry.Rect;
 import Library.UI.Backends.{UIKitControls, UIKitFonts, UIKitWindow};
 import Library.UI.ControlCatalog;
-import Library.UI.Layout.{FormLook, LayoutAlign};
+import Library.UI.Layout.{FormLook, LayoutAlign, ViewLook};
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.NodeStorage;
 import Library.UI.UIKit.RawUIKit;
@@ -137,6 +137,13 @@ GroupNumbers numbersOf(UIView table) {
 	return found;
 }
 
+/// The room that iOS leaves beside a text.
+const f64 SYSTEM_MARGIN = 16.0;
+/// How round an alert is before Liquid Glass.
+const f64 ALERT_CORNER = 14.0;
+/// A window as wide as this has the width that iPadOS calls regular, and popovers in it.
+const f64 WIDE_WINDOW = 600.0;
+
 /// How a window of UIKit lays out forms.
 class UIKitFormLook {
 	private const UIKitWindow window;
@@ -187,6 +194,13 @@ class UIKitFormLook {
 				mostWidth = width.most, sectionGap = numbers.between, headingFont = numbers.headingFont, headingGap = numbers.headingGap, headingInset = numbers.headingInset,
 				stacks = stacks, buttonAlign = LayoutAlign.Stretch);
 		}
+	}
+
+	/// What a view gets that says nothing itself. A row is as high as one of a table of the system, so it grows with the text.
+	ViewLook viewLook(bool isDark) {
+		GroupNumbers numbers = self.numbers;
+		return ViewLook(padding = SYSTEM_MARGIN, smallCorner = 8.0, mediumCorner = 12.0, largeCorner = hasGlass() ? numbers.corner : ALERT_CORNER, rowHeight = Math.max(FINGER, numbers.rowHeight),
+			sheetsBelow = WIDE_WINDOW, dimming = isDark ? 0.48 : 0.2);
 	}
 
 	/// What the view of a part of a form has in it before its rows: the ground of the form, or the line above a row. A section has its

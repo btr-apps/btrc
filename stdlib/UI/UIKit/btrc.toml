@@ -49,7 +49,7 @@ symbols = [
 	"NSAttributedString.length", "NSAttributedString.alloc", "NSAttributedString.initWithString:attributes:",
 	"NSMutableDictionary.dictionaryWithCapacity:", "NSMutableDictionary.setObject:forKey:",
 	"NSMutableDictionary.setValue:forKey:", "NSMutableDictionary.setObject:forKeyedSubscript:", "NSDictionary.objectForKey:",
-	"NSNumber.numberWithBool:", "NSNumber.boolValue", "NSBundle.mainBundle", "NSBundle.objectForInfoDictionaryKey:", "NSNull.null", "NSValue.CGRectValue",
+	"NSNumber.numberWithBool:", "NSNumber.boolValue", "NSBundle.mainBundle", "NSBundle.objectForInfoDictionaryKey:", "NSBundle.bundleWithIdentifier:", "NSBundle.localizedStringForKey:value:table:", "NSNull.null", "NSValue.CGRectValue",
 	"NSString.stringWithCharacters:length:", "NSString.length", "NSString.characterAtIndex:",
 	"NSString.dataUsingEncoding:allowLossyConversion:",
 	"NSArray.count", "NSArray.objectAtIndex:", "NSMutableArray.arrayWithCapacity:", "NSMutableArray.addObject:",
@@ -87,8 +87,9 @@ symbols = [
 	"UIViewController.presentedViewController", "UIViewController.setModalPresentationStyle:",
 	"UIViewController.sheetPresentationController", "UIViewController.presentationController",
 	"UIViewController.setPreferredContentSize:", "UIViewController.becomeFirstResponder", "UIAccessibilityDarkerSystemColorsEnabled",
+	"UIAccessibilityIsReduceMotionEnabled", "UIAccessibilityReduceMotionStatusDidChangeNotification",
 	"UIPresentationController.setDelegate:",
-	"UISheetPresentationController.setDetents:", "UISheetPresentationController.setPrefersGrabberVisible:",
+	"UISheetPresentationController.setDetents:", "UISheetPresentationController.setPrefersGrabberVisible:", "UISheetPresentationController.invalidateDetents",
 	"UISheetPresentationControllerDetent.customDetentWithIdentifier:resolver:",
 	# Views.
 	"UIView.new", "UIView.setFrame:", "UIView.frame", "UIView.bounds", "UIView.addSubview:", "UIView.removeFromSuperview",
@@ -99,6 +100,7 @@ symbols = [
 	"UIView.drawViewHierarchyInRect:afterScreenUpdates:", "UIGraphicsPushContext", "UIGraphicsPopContext", "UIView.isDescendantOfView:", "UIView.setTintColor:", "UIView.traitCollection", "UIView.intrinsicContentSize",
 	"UIView.setAccessibilityLabel:", "UIView.accessibilityLabel", "UIView.setAccessibilityValue:", "UIView.setIsAccessibilityElement:", "UIView.isAccessibilityElement",
 	"UIView.setAccessibilityTraits:", "UIView.setAccessibilityViewIsModal:", "UIView.setAccessibilityCustomActions:",
+	"UIView.accessibilityElementsHidden", "UIView.setAccessibilityElementsHidden:", "UIView.setAccessibilityExpandedStatus:",
 	"UIAccessibilityTraitButton", "UIAccessibilityTraitImage", "UIAccessibilityTraitHeader", "UIAccessibilityTraitSelected",
 	"UIAccessibilityTraitStaticText", "UIView.setAccessibilityElementsBlock:", "UIView.accessibilityElementIsFocused",
 	"UIAccessibilityElement.setAccessibilityContainer:", "UIAccessibilityElement.setAccessibilityFrameInContainerSpace:",
@@ -376,6 +378,9 @@ methods = [
 		{ name = "note", c-type = "id", role = "handle", handle = "NSNotification" },
 	] },
 	{ name = "onKeyboard", selector = "onKeyboard:", c-result = "void", result = "void", encoding = "v@:@", params = [
+		{ name = "note", c-type = "id", role = "handle", handle = "NSNotification" },
+	] },
+	{ name = "onMotion", selector = "onMotion:", c-result = "void", result = "void", encoding = "v@:@", params = [
 		{ name = "note", c-type = "id", role = "handle", handle = "NSNotification" },
 	] },
 	{ name = "onEnding", selector = "onEnding:", c-result = "void", result = "void", encoding = "v@:@", params = [

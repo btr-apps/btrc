@@ -96,6 +96,12 @@ class UIKitApplication implements IUIApplication {
 				self.followKeyboard(note);
 			});
 		}, (_note) => {
+			for place in self.places {
+				quietly(() => {
+					place.backend.followMotion();
+				});
+			}
+		}, (_note) => {
 			self.endApp();
 		});
 		try {
@@ -103,6 +109,7 @@ class UIKitApplication implements IUIApplication {
 			listenFor(life, "onLost:", UISceneDidDisconnectNotification());
 			listenFor(life, "onTextSize:", UIContentSizeCategoryDidChangeNotification());
 			listenFor(life, "onKeyboard:", UIKeyboardWillChangeFrameNotification());
+			listenFor(life, "onMotion:", UIAccessibilityReduceMotionStatusDidChangeNotification());
 			listenFor(life, "onEnding:", UIApplicationWillTerminateNotification());
 			UIApplicationMain(0, null, null, null);
 		} finally {

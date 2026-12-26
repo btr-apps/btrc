@@ -7,16 +7,16 @@ import Library.Commands.{Command, Commands};
 import Library.Core.Collections.{Handle, HandleMap};
 import Library.Geometry.{Point, Rect};
 import Library.Image.Color;
-import Library.UI.Backends.{UIBackend, UIKitCapture, UIKitColors, UIKitControls, UIKitDrawing, UIKitFocus, UIKitFonts, UIKitForm, UIKitFrames, UIKitInput, UIKitItems, UIKitKeys, UIKitMenus, UIKitPeers, UIKitSliders, UIKitText, UIKitWindow};
+import Library.UI.Backends.{UIBackend, UIKitCapture, UIKitColors, UIKitControls, UIKitDrawing, UIKitFocus, UIKitFonts, UIKitForm, UIKitFrames, UIKitInput, UIKitItems, UIKitKeys, UIKitMenus, UIKitPeers, UIKitSheets, UIKitSliders, UIKitText, UIKitWindow};
 import Library.UI.ControlCatalog;
 import Library.UI.FrameBuffer;
 import Library.UI.Input.Keymap;
 import Library.UI.Inspection;
 import Library.UI.Items.ShownItem;
-import Library.UI.Layout.{FormLook, TextMeasurer};
+import Library.UI.Layout.{FormLook, TextMeasurer, ViewLook};
 import Library.UI.Services.{Menu, UIKitServices};
 import Library.UI.ThemeCatalog;
-import Library.UI.Tree.{ControlHost, RunningApp, Session, ViewTree};
+import Library.UI.Tree.{ControlHost, Session, ViewTree};
 import Library.UI.UIKit.RawUIKit;
 import Library.UI.View.View;
 import Library.UI.Virtual.ViewportMode;
@@ -48,9 +48,10 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 	private const UIKitFormLook forms;
 	/// What VoiceOver knows of the items in lists.
 	private const UIKitItems items = UIKitItems();
-	/// The ring around the control with the focus, while the person uses keys and doesn't touch the display.
-	private const UIKitFocusRing ring = UIKitFocusRing();
-	private bool usesKeys = false;
+	/// What the keys of a keyboard do with controls, and the ring around the one that has the focus.
+	private const UIKitKeyFocus keys;
+	/// The popovers that are sheets now.
+	private const UIKitSheets sheets;
 	/// Whether the session knows that the window has the keys.
 	private bool isActive = false;
 	/// How wide forms are in the window as it was last.
@@ -68,10 +69,15 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 		ThemeMode theme = window.theme;
 		self.window = window;
 		self.themeMode = theme;
-		self.inks = InkColors(window.root, theme);
+		InkColors inks = InkColors(window.root, theme);
+		self.inks = inks;
 		self.forms = UIKitFormLook(window, shown);
+		self.keys = UIKitKeyFocus(inks);
+		self.sheets = UIKitSheets(window.host);
 		self.formWidth = self.forms.width;
 		self.items.viewOf = (handle) => @weak(self)?.viewOf(handle);
+		self.keys.peerOf = (handle) => @weak(self)?.peerOf(handle);
+		self.sheets.backend = self;
 		self.measurer.sizeOfView = (tree, handle) => @weak(self)?.sizeOf(tree, handle) || Size(FINGER, FINGER);
 		window.events = UIKitWindowEvents(() => {
 			@weak(self)?.followWindow();
@@ -80,7 +86,7 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 			backend?.followTheme();
 			backend?.followKeys();
 		}, (key) => @weak(self)?.pressKey(key) == true);
-		self.input = UIKitInput(self, window.root);
+		self.input = UIKitInput(self, window.root, () => Point());
 		self.menus = UIKitMenus(window.root, (at) => @weak(self)?.menuAt(at));
 		self.frames = UIKitFrames((seenAt) => {
 			@weak(self)?.showFrame(seenAt);
@@ -95,6 +101,8 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 	}
 
 	public FormLook formLook { get => self.forms.look; }
+	public ViewLook viewLook { get => self.forms.viewLook(self.themeMode == ThemeMode.Dark); }
+	public bool reducesMotion { get => UIAccessibilityIsReduceMotionEnabled(); }
 
 	private void ensureOpen() {
 		if (self.isClosed) {
@@ -142,6 +150,7 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 		if (session != null) {
 			self.restSliders(session);
 			session.showFrame(seenAt);
+			self.sheets.present(session);
 		}
 		if (!self.isFrameWanted) {
 			self.frames?.stop();
@@ -205,6 +214,11 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 		}
 	}
 
+	/// Follows the person, who wants more or less motion now.
+	void followMotion() {
+		self.live?.readColorsAgain();
+	}
+
 	/// Shows all texts and controls in the size that the person has chosen for text now.
 	void followTextSize() {
 		self.measurer.forgetAll();
@@ -223,54 +237,13 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 
 	/// Follows a touch in the window, which comes before what the touch does.
 	void takeTouch() {
-		self.useKeys(false);
-	}
-
-	/// Shows the ring from the first key on, and takes it away at the next touch.
-	private void useKeys(bool usesKeys) {
-		if (self.usesKeys != usesKeys) {
-			self.usesKeys = usesKeys;
-			self.showRing();
-		}
-	}
-
-	/// Puts the ring around what has the focus. A field shows its cursor instead, and a web page has marks of its own.
-	private void showRing() {
-		UISession? session = self.live;
-		Handle<View> node = session != null && self.usesKeys ? session.host.focusedHandle : Handle();
-		NodePeer? peer = self.peers[node];
-		if (peer == null || isTextControl(peer.kind) || peer.kind == ControlKind.WebView) {
-			self.ring.hide();
-		} else {
-			self.ring.show(node, peer.view, peer.scroll != null, cgColorOf(self.colorOf(Ink.Accent)));
-		}
+		self.keys.use(self.live, false);
 	}
 
 	private bool pressKey(KeyChord pressed) {
 		UISession? session = self.live;
-		NodePeer? used = session != null ? self.peers[session.host.focusedHandle] : null;
 		// While a menu is open, the keys are for it.
-		bool hasMenu = self.menus.isOpen == true || used != null && used.kind == ControlKind.Picker && UIButton_isHeld(used.view);
-		if (session == null || hasMenu) {
-			return false;
-		}
-		self.useKeys(true);
-		// A field gets what it types from UIKit.
-		bool isTyped = !self.focusShown.isNone && !pressed.meta && !pressed.ctrl && pressed.key != "escape" && pressed.key != "tab";
-		if (isTyped) {
-			return false;
-		}
-		return session.pressKey(pressed) || stepByKey(session.host, session.host.focusedHandle, pressed) || self.openByKey(session.host.focusedHandle, pressed);
-	}
-
-	/// Opens the menu of the picker `node` for Return or Space. UIKit can do that from iOS 17.4 on.
-	private bool openByKey(Handle<View> node, KeyChord pressed) {
-		NodePeer? peer = self.peers[node];
-		bool isForMenu = peer != null && peer.kind == ControlKind.Picker && (pressed.key == "return" || pressed.key == "space");
-		if (peer != null && isForMenu && class_respondsToSelector(object_getClass(peer.view), sel_registerName("performPrimaryAction"))) {
-			UIControl_performPrimaryAction(peer.view);
-		}
-		return isForMenu;
+		return session != null && self.menus.isOpen != true && !self.sheets.hasMenu && self.keys.press(session, pressed, !self.focusShown.isNone);
 	}
 
 	public void setThemeMode(ThemeMode theme) {
@@ -281,7 +254,7 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 			self.window.setTheme(theme);
 		}
 		self.redrawCanvases();
-		self.showRing();
+		self.keys.show(self.live);
 	}
 
 	/// The system says how large a window is, so only the size of its node changes.
@@ -395,9 +368,8 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 		self.focusShown = self.focusShown == handle ? Handle() : self.focusShown;
 		self.sliders.forget(handle);
 		self.items.forget(handle);
-		if (self.ring.node == handle) {
-			self.ring.hide();
-		}
+		self.keys.forget(handle);
+		self.sheets.forget(handle);
 		if (place != null) {
 			self.leaveScroll(place.parent, handle);
 		}
@@ -428,7 +400,9 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 		}
 		self.places[child] = NodePlace(parent, self.rectOf(child));
 		above.scroll.children?.push(child);
-		UIView_addSubview(above.inside, view);
+		if (!self.sheets.holds(child)) {
+			UIView_addSubview(above.inside, view);
+		}
 	}
 
 	public void detachChild(Handle<View> parent, Handle<View> child) {
@@ -439,7 +413,13 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 		}
 		self.places[child] = NodePlace(Handle(), self.rectOf(child));
 		self.leaveScroll(parent, child);
-		UIView_removeFromSuperview(view);
+		if (!self.sheets.holds(child)) {
+			UIView_removeFromSuperview(view);
+		}
+	}
+
+	private NodePeer? peerOf(Handle<View> handle) {
+		return self.peers[handle];
 	}
 
 	/// The next node of this `kind` around `handle`, or none.
@@ -494,6 +474,12 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 			} finally {
 				CATransaction_commit();
 			}
+		}
+		if ((dirtyMask & PROP_BIT_LAYOUT) != 0) {
+			showLeaving(tree.isLeaving(handle), peer.kind, peer.view);
+		}
+		if (peer.kind == ControlKind.Popover && (dirtyMask & (PROP_BIT_VISIBLE | PROP_BIT_OPACITY | PROP_BIT_MATERIAL | PROP_BIT_CORNER_RADIUS | PROP_BIT_LAYOUT)) != 0) {
+			self.sheets.follow(tree, handle, peer.view);
 		}
 		if ((dirtyMask & PROP_BIT_FOCUSED) != 0) {
 			self.showFocus(handle, peer, tree.isFocused(handle));
@@ -557,7 +543,7 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 	}
 
 	/// The menu for a long press at `at`, with its rows as they are now: that of the innermost node there that has one.
-	private OpenMenu? menuAt(Point at) {
+	OpenMenu? menuAt(Point at) {
 		UISession? session = self.live;
 		Handle<View> node = session != null ? session.host.hitTest(at.x, at.y) : Handle();
 		while (!node.isNone) {
@@ -578,9 +564,14 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 	// Where they are.
 
 	/// Where `handle` is in the window, or null if it isn't arranged yet.
-	private Rect? rectOf(Handle<View> handle) {
+	Rect? rectOf(Handle<View> handle) {
 		NodePlace? place = self.places[handle];
 		return place == null ? null : place.rect;
+	}
+
+	@noThrow Point cornerOf(Handle<View> handle) {
+		NodePlace? place = self.places[handle];
+		return Point(place.rect.x || 0.0, place.rect.y || 0.0);
 	}
 
 	/// The point of the window at which the coordinates of the views in `parent` begin.
@@ -595,13 +586,15 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 		Point origin = self.originIn(parent);
 		Handle<View> row = isUsedControl(peer.kind) ? self.around(parent, ControlKind.Row) : Handle();
 		Rect whole = row.isNone ? rect : roomInRow(peer.kind, rect, self.rectOf(row) || rect, self.forms.numbers.side);
-		Rect room = Rect(whole.x - origin.x, whole.y - origin.y, whole.width, whole.height);
+		Point shift = self.places[handle].shift || Point();
+		Rect room = self.sheets.holds(handle) ? Rect(0.0, 0.0, rect.width, rect.height) : Rect(whole.x - origin.x + shift.x, whole.y - origin.y + shift.y, whole.width, whole.height);
 		Rect frame = peer.kind == ControlKind.Label ? self.measurer.placeOf(handle, room) : placeInRoom(peer.kind, peer.view, room);
+		self.sheets.resize(handle, rect.height);
 		// UIKit gives the window's own view its frame.
 		if (peer.kind != ControlKind.Window && self.places[handle].frame != frame) {
 			UIView_setFrame(peer.view, CGRect(CGPoint(frame.x, frame.y), CGSize(frame.width, frame.height)));
 			self.items.resize(handle);
-			self.ring.follow(handle, peer.view);
+			self.keys.follow(handle, peer.view);
 			// While the display turns, a button keeps its title where it was, unless it's told to place it again.
 			if (peer.kind == ControlKind.Button || peer.kind == ControlKind.Picker) {
 				UIView_setNeedsLayout(peer.view);
@@ -610,7 +603,7 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 		if (peer.kind == ControlKind.Button && !row.isNone) {
 			insetButton(peer.view, rect.x - whole.x);
 		}
-		self.places[handle] = NodePlace(parent, rect, frame);
+		self.places[handle] = NodePlace(parent, rect, frame, shift);
 		UIView? part = peer.part;
 		if (part != null) {
 			Rect place = peer.kind == ControlKind.Form ? groundOf(rect, self.window.contentSize, self.window.safeArea) : self.forms.lineOf(rect, self.rectOf(parent) || rect, self.scale);
@@ -625,6 +618,19 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 		Rect? rect = place.rect;
 		if (peer != null && place != null && rect != null) {
 			self.placeView(handle, peer, place.parent, rect);
+		}
+	}
+
+	/// Puts the view of `handle`, which was in a sheet, back into the view around it.
+	void takeBack(ViewTree tree, Handle<View> handle) {
+		NodePeer? peer = self.peers[handle];
+		NodePlace? place = self.places[handle];
+		UIView? around = self.peers[place.parent || Handle()].inside;
+		if (peer != null && place != null && around != null) {
+			UIView_addSubview(around, peer.view);
+			self.places[handle] = NodePlace(place.parent, place.rect);
+			showProps(tree, handle, peer.kind, peer.view, self.measurer.fonts, ButtonPlace.Alone, null, PROP_BIT_VISIBLE | PROP_BIT_MATERIAL | PROP_BIT_CORNER_RADIUS);
+			self.placeAgain(handle);
 		}
 	}
 
@@ -662,6 +668,16 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 		ScrollPeer? scroll = peer.scroll;
 		if (scroll != null) {
 			self.showContent(handle, peer, scroll, Size(scroll.across.content, scroll.down.content), Point(scroll.across.shown, scroll.down.shown));
+		}
+	}
+
+	/// The view keeps its size, so UIKit lays nothing out for that.
+	public void shiftNode(Handle<View> handle, f64 x, f64 y) {
+		self.ensureOpen();
+		NodePlace? known = self.places[handle];
+		if (known != null) {
+			self.places[handle] = NodePlace(known.parent, known.rect, known.frame, Point(x, y));
+			self.placeAgain(handle);
 		}
 	}
 
@@ -764,6 +780,8 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 			switch (peer.kind) {
 				case ControlKind.Button:
 					host.dispatchClick(handle);
+				case ControlKind.Disclosure:
+					host.dispatchToggle(handle);
 				case ControlKind.Switch:
 					bool isOn = UISwitch_isOn(view);
 					if (host.tree.isChecked(handle) == isOn) {
@@ -831,7 +849,7 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 		try {
 			bool isTab = NSString_length(typed) == 1 && i32(NSString_characterAtIndex(typed, 0)) == '\t';
 			if (isTab) {
-				self.useKeys(true);
+				self.keys.use(session, true);
 				session.pressKey(KeyChord(KeyName.of("tab")));
 			}
 			return isTab;
@@ -888,7 +906,7 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 
 	/// Brings the keyboard to a field that has got the focus, and puts it away when the field has lost it.
 	private void showFocus(Handle<View> handle, NodePeer peer, bool isFocused) {
-		self.showRing();
+		self.keys.show(self.live);
 		if (!isTextControl(peer.kind) || isFocused == (self.focusShown == handle)) {
 			return;
 		}
@@ -898,6 +916,30 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 		} else {
 			UIResponder_resignFirstResponder(peer.view);
 			self.window.takeKeys();
+		}
+	}
+
+	/// Gives the keyboard to what has the focus, after its view has come into a window or another one has gone.
+	@noThrow void giveKeys() {
+		try {
+			UIView? field = self.viewOf(self.focusShown);
+			if (field == null) {
+				self.window.takeKeys();
+			} else if (!UIResponder_isFirstResponder(field)) {
+				UIResponder_becomeFirstResponder(field);
+			}
+		} catch (IError ignored) {}
+	}
+
+	/// Tells the app that a person has pulled down the sheet of the popover `node`.
+	@noThrow void dismiss(Handle<View> node) {
+		UISession? session = self.live;
+		if (session != null && session.host.tree.isValid(node)) {
+			try {
+				session.host.dismiss(node);
+			} catch (IError error) {
+				session.report(error);
+			}
 		}
 	}
 
@@ -932,6 +974,7 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 		self.input = null;
 		self.menus?.close();
 		self.menus = null;
+		self.sheets.close();
 		for peer in self.peers.slots {
 			try {
 				peer?.end();
@@ -950,24 +993,5 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 
 	~UIKitBackend() {
 		self.close();
-	}
-}
-
-/// Lets UIKit call `calls` for what a person does with a control of this `kind`.
-void listen(UIView view, ControlKind kind, ControlCalls calls) {
-	ObjcSel used = sel_registerName("onUiAction:");
-	switch (kind) {
-		case ControlKind.Button:
-			UIControl_addTarget_action_forControlEvents(view, calls.target, used, TOUCH_UP_INSIDE);
-		case ControlKind.TextField, ControlKind.SearchField:
-			UIControl_addTarget_action_forControlEvents(view, calls.target, used, EDITING_CHANGED);
-			UITextField_setDelegate(view, calls.typing);
-		case ControlKind.Slider:
-			UIControl_addTarget_action_forControlEvents(view, calls.target, used, VALUE_CHANGED);
-			UIControl_addTarget_action_forControlEvents(view, calls.target, sel_registerName("onUiTouch:"), TOUCH_DOWN | TOUCH_UP_INSIDE | TOUCH_UP_OUTSIDE | TOUCH_CANCEL);
-		case ControlKind.Switch, ControlKind.SegmentedControl:
-			UIControl_addTarget_action_forControlEvents(view, calls.target, used, VALUE_CHANGED);
-		default:
-			return;
 	}
 }
