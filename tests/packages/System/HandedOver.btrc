@@ -57,7 +57,7 @@ void takeDescriptors(string path) {
 	MemoryRange<u8> byte = MemoryRange.allocate<u8>(1);
 	MemoryRange<u64> piece = MemoryRange.allocate<u64>(2);
 	MemoryRange<u8> control = controlOf(0, 0);
-	receiveMessage(SYS_recvmsg(), other, messageOf(byte, piece, control), 0);
+	receiveMessage(i32(SYS_recvmsg()), other, messageOf(byte, piece, control), 0);
 	write(other, byte);
 }
 
@@ -68,7 +68,7 @@ void giveOutputs(string path) {
 	connect(other, place, length);
 	MemoryRange<u8> byte = MemoryRange.allocate<u8>(1);
 	MemoryRange<u64> piece = MemoryRange.allocate<u64>(2);
-	sendMessage(SYS_sendmsg(), other, messageOf(byte, piece, controlOf(1, 2)), 0);
+	sendMessage(i32(SYS_sendmsg()), other, messageOf(byte, piece, controlOf(1, 2)), 0);
 	if (read(other, byte) != 1) {
 		throw StateError("nobody took the descriptors");
 	}
