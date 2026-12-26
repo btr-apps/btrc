@@ -19,39 +19,47 @@ CGColor cgColorOf(Color color) {
 	return CGColorCreateSRGB(f64(color.r) / RGBA_CHANNEL_MAX, f64(color.g) / RGBA_CHANNEL_MAX, f64(color.b) / RGBA_CHANNEL_MAX, f64(color.a) / RGBA_CHANNEL_MAX);
 }
 
-/// The color of iOS for `ink`. It follows the light and the dark appearance and the contrast by itself.
-UIColor colorForInk(Ink ink) {
-	switch (ink) {
-		case Ink.Canvas:
-			return UIColor_systemBackgroundColor();
-		case Ink.Surface:
-			return UIColor_secondarySystemBackgroundColor();
-		case Ink.Elevated:
-			return UIColor_tertiarySystemBackgroundColor();
-		case Ink.TextPrimary:
-			return UIColor_labelColor();
-		case Ink.TextSecondary:
-			return UIColor_secondaryLabelColor();
-		case Ink.Accent:
-			return UIColor_tintColor();
-		case Ink.AccentForeground:
-			return UIColor_whiteColor();
-		case Ink.Border:
-			return UIColor_separatorColor();
-		case Ink.Danger:
-			return UIColor_systemRedColor();
-		case Ink.Warning:
-			return UIColor_systemOrangeColor();
-		case Ink.Success:
-			return UIColor_systemGreenColor();
-		case Ink.Selection:
-			return UIColor_systemGray4Color();
+/// `color` of iOS as it is in a light or a dark window for a person who wants more contrast.
+UIColor withContrast(UIColor color, i64 style) {
+	UITraitCollection usual = UITraitCollection_traitCollectionWithUserInterfaceStyle(style);
+	ObjcClass? contrast = UITraitAccessibilityContrast_class();
+	return UIColor_resolvedColorWithTraitCollection(color, contrast == null ? usual : UITraitCollection_traitCollectionByReplacingNSIntegerValue_forTrait(usual, CONTRAST_HIGH, contrast));
+}
+
+/// A color of iOS so that a text in it can be read, which takes a contrast of 4.5. It follows the light and the dark appearance by itself. On
+/// white the usual colors have 2.2 to 3.6, and those for more contrast at least 4.5. In a dark window the usual ones are enough.
+class ReadableColor {
+	const UIColor shown;
+	/// UIKit asks it whenever a view gets this color or another appearance.
+	private const UIKitColorAsked asked;
+
+	/// Only a color that `isFaint` gets too close to a dark glass, and is the one for more contrast there too.
+	ReadableColor(UIColor color, bool isFaint = false) {
+		UIColor light = withContrast(color, STYLE_LIGHT);
+		UIColor bright = withContrast(color, STYLE_DARK);
+		UIColor dark = isFaint ? bright : UIColor_resolvedColorWithTraitCollection(color, UITraitCollection_traitCollectionWithUserInterfaceStyle(STYLE_DARK));
+		UIKitColorAsked asked = UIKitColorAsked((traits) => {
+			try {
+				if (traits == null || UITraitCollection_userInterfaceStyle(traits) != STYLE_DARK) {
+					return light;
+				}
+				return UITraitCollection_accessibilityContrast(traits) == CONTRAST_HIGH ? bright : dark;
+			} catch (IError ignored) {
+				return light;
+			}
+		});
+		self.asked = asked;
+		self.shown = UIColor_colorWithDynamicProvider(asked);
 	}
 }
 
-/// What a color in `ink` looks like now, or `own`, a color of the app's own.
-UIColor shownColor(Ink? ink, Color own) {
-	return ink != null ? colorForInk(ink) : uiColorOf(own);
+/// The colors of iOS for texts, one for each. They stay for as long as the app runs, since a window that closes still shows them.
+class ReadableColors {
+	const ReadableColor accent = ReadableColor(UIColor_systemBlueColor());
+	const ReadableColor secondary = ReadableColor(UIColor_secondaryLabelColor(), true);
+	const ReadableColor danger = ReadableColor(UIColor_systemRedColor());
+	const ReadableColor warning = ReadableColor(UIColor_systemOrangeColor());
+	const ReadableColor success = ReadableColor(UIColor_systemGreenColor());
 }
 
 u8 channelOf(f64 share) {
@@ -65,9 +73,11 @@ class InkColors {
 	private UITraitCollection traits;
 	private Theme? theme = null;
 	private Vector<CGColor?> made = [];
+	private const ReadableColors system;
 
 	/// The colors in a window that has `traits` and shows `mode`.
-	InkColors(ThemeMode mode, UITraitCollection traits) {
+	InkColors(ThemeMode mode, UITraitCollection traits, ReadableColors system) {
+		self.system = system;
 		self.mode = mode;
 		self.traits = traits;
 	}
@@ -87,6 +97,9 @@ class InkColors {
 
 	bool isThemed { get => self.theme != null; }
 
+	/// The accent of iOS.
+	UIColor accent { get => self.system.accent.shown; }
+
 	/// The color that the app's theme has for `ink`, or null.
 	Color? ownOf(Ink ink) {
 		return self.theme?.colorOf(ink, self.mode);
@@ -94,7 +107,52 @@ class InkColors {
 
 	/// What a view gets that shows `ink`: the theme's color as it is now, or the system's, which follows the window by itself.
 	UIColor shown(Ink ink) {
-		return self.shownOr(ink, colorForInk(ink));
+		return self.shownOr(ink, self.systemColorFor(ink));
+	}
+
+	/// What a color in `ink` looks like now, or `own`, a color of the app's own.
+	UIColor shownAs(Ink? ink, Color own) {
+		return ink != null ? self.systemColorFor(ink) : uiColorOf(own);
+	}
+
+	/// The same for what is filled with it and has a white title: in a dark window the accent and the colors that warn are the ones of a light
+	/// window, since white has a contrast of 4.5 on those and of 2 to 3.4 on the brighter ones.
+	UIColor filledWith(Ink? ink, Color own) {
+		UIColor color = self.shownAs(ink, own);
+		if (ink != Ink.Accent && ink != Ink.Danger && ink != Ink.Warning && ink != Ink.Success) {
+			return color;
+		}
+		return UIColor_resolvedColorWithTraitCollection(ink == Ink.Accent ? self.accent : color, UITraitCollection_traitCollectionWithUserInterfaceStyle(STYLE_LIGHT));
+	}
+
+	/// The color of iOS for `ink`. It follows the light and the dark appearance and the contrast by itself.
+	private UIColor systemColorFor(Ink ink) {
+		switch (ink) {
+			case Ink.Canvas:
+				return UIColor_systemBackgroundColor();
+			case Ink.Surface:
+				return UIColor_secondarySystemBackgroundColor();
+			case Ink.Elevated:
+				return UIColor_tertiarySystemBackgroundColor();
+			case Ink.TextPrimary:
+				return UIColor_labelColor();
+			case Ink.TextSecondary:
+				return self.system.secondary.shown;
+			case Ink.Accent:
+				return UIColor_tintColor();
+			case Ink.AccentForeground:
+				return UIColor_whiteColor();
+			case Ink.Border:
+				return UIColor_separatorColor();
+			case Ink.Danger:
+				return self.system.danger.shown;
+			case Ink.Warning:
+				return self.system.warning.shown;
+			case Ink.Success:
+				return self.system.success.shown;
+			case Ink.Selection:
+				return UIColor_systemGray4Color();
+		}
 	}
 
 	/// The theme's color for `ink`, or `system`.
@@ -115,7 +173,7 @@ class InkColors {
 			return own;
 		}
 		// The tint of a window is in its traits, and can still be the one that the app's theme had.
-		UIColor system = ink == Ink.Accent ? UIColor_systemBlueColor() : colorForInk(ink);
+		UIColor system = ink == Ink.Accent ? self.accent : self.systemColorFor(ink);
 		// The window gets the traits of another mode later than this.
 		UITraitCollection traits = self.mode == ThemeMode.HighContrast ? self.traits : UITraitCollection_traitCollectionWithUserInterfaceStyle(self.mode == ThemeMode.Light ? STYLE_LIGHT : STYLE_DARK);
 		var (_isKnown, red, green, blue, alpha) = UIColor_getRed_green_blue_alpha(UIColor_resolvedColorWithTraitCollection(system, traits));

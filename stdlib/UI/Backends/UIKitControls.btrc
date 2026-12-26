@@ -289,7 +289,7 @@ void showButton(ViewTree tree, Handle<View> handle, ControlKind kind, UIView vie
 	UIButton_setRole(view, tree.isDestructive(handle) ? ROLE_DESTRUCTIVE : ROLE_NORMAL);
 	UIButtonConfiguration look = fill != null ? UIButtonConfiguration_filledButtonConfiguration() : buttonLook(place);
 	if (fill != null) {
-		UIButtonConfiguration_setBaseBackgroundColor(look, shownColor(tree.backgroundInkOf(handle), fill));
+		UIButtonConfiguration_setBaseBackgroundColor(look, looks.inks.filledWith(tree.backgroundInkOf(handle), fill));
 	}
 	TextFont font = tree.fontOf(handle);
 	if (!title.isEmpty) {
@@ -306,7 +306,7 @@ void showButton(ViewTree tree, Handle<View> handle, ControlKind kind, UIView vie
 	}
 	Color? own = tree.foregroundOf(handle);
 	if (own != null) {
-		UIButtonConfiguration_setBaseForegroundColor(look, shownColor(tree.foregroundInkOf(handle), own));
+		UIButtonConfiguration_setBaseForegroundColor(look, looks.inks.shownAs(tree.foregroundInkOf(handle), own));
 	} else if (isInRow && isPicker) {
 		UIButtonConfiguration_setBaseForegroundColor(look, looks.inks.shown(Ink.TextSecondary));
 	} else if (fill == null && tree.isDestructive(handle)) {
@@ -420,7 +420,7 @@ void showText(ViewTree tree, Handle<View> handle, ControlKind kind, UIView view,
 	}
 	if ((dirty & PROP_BIT_FOREGROUND) != 0) {
 		Color? own = tree.foregroundOf(handle);
-		UIColor ink = own != null ? shownColor(tree.foregroundInkOf(handle), own) : look.inks.shown(Ink.TextPrimary);
+		UIColor ink = own != null ? look.inks.shownAs(tree.foregroundInkOf(handle), own) : look.inks.shown(Ink.TextPrimary);
 		if (isLabel) {
 			UILabel_setTextColor(view, ink);
 		} else {
@@ -517,17 +517,17 @@ void showProps(ViewTree tree, Handle<View> handle, ControlKind kind, UIView view
 	// A button has the shape that UIKit gives it, and its color is in its configuration.
 	bool isButton = kind == ControlKind.Button || kind == ControlKind.Picker || kind == ControlKind.Disclosure;
 	if (!isButton && (dirty & (PROP_BIT_BACKGROUND | PROP_BIT_CORNER_RADIUS | PROP_BIT_BORDER_WIDTH | PROP_BIT_BORDER_COLOR)) != 0) {
-		showBox(tree, handle, view);
+		showBox(tree, handle, view, look.inks);
 	}
 }
 
 /// Shows the color, the round corners and the border of a view.
-void showBox(ViewTree tree, Handle<View> handle, UIView view) {
+void showBox(ViewTree tree, Handle<View> handle, UIView view, InkColors inks) {
 	Color? fill = tree.backgroundOf(handle);
 	Color? border = tree.borderColorOf(handle);
 	f64 radius = tree.cornerRadiusOf(handle);
 	if (fill != null) {
-		UIView_setBackgroundColor(view, shownColor(tree.backgroundInkOf(handle), fill));
+		UIView_setBackgroundColor(view, inks.shownAs(tree.backgroundInkOf(handle), fill));
 	}
 	if (fill == null && border == null && radius <= 0.0) {
 		return;
