@@ -1,7 +1,7 @@
 """Firefox without a window, behind the calls of `Browser` in web_chrome.py. It listens to WebDriver BiDi on a web socket of this computer.
 
 What BiDi doesn't have, a script in the browser itself does: more contrast and less motion, an input method, a finger's screen, and what
-a screen reader finds. Firefox takes such scripts only because it was started with `--remote-allow-system-access`."""
+a screen reader finds. Firefox takes such scripts only because it was started with `MOZ_REMOTE_ALLOW_SYSTEM_ACCESS`, and only this test's own Firefox is, which has a profile of its own."""
 
 import base64
 import json
@@ -101,8 +101,8 @@ class Firefox(Browser):
         self.socket = None
         with open(Path(self.home) / "stderr", "wb") as errors:
             self.process = subprocess.Popen(
-                [program, "--headless", "--no-remote", "--profile", str(profile), "--remote-debugging-port", "0", "--remote-allow-system-access", "about:blank"],
-                env={**os.environ, "HOME": self.home, "MOZ_CRASHREPORTER_DISABLE": "1", "GNOME_ACCESSIBILITY": "1"}, start_new_session=True,
+                [program, "--headless", "--no-remote", "--profile", str(profile), "--remote-debugging-port", "0", "about:blank"],
+                env={**os.environ, "HOME": self.home, "MOZ_CRASHREPORTER_DISABLE": "1", "MOZ_REMOTE_ALLOW_SYSTEM_ACCESS": "1"}, start_new_session=True,
                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=errors)
         try:
             self._connect(profile / "WebDriverBiDiServer.json")
