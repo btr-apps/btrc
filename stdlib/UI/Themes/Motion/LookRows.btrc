@@ -2,7 +2,7 @@
 
 import Library.Core.MemoryRange;
 import Library.UI.Painter.LookRow;
-import Library.UI.Themes.{Appearance, Look, Move, Part, Shape};
+import Library.UI.Themes.{Appearance, Glass, Look, Move, Paint, Part, Shape};
 import Library.UI.Themes.Motion.{LookNumbers, MoveTable, MovingRows};
 
 /// How near to its end something rests: for a length a twentieth of a point, for a color a quarter of a step of 8 bits, and for what is a part of
@@ -34,6 +34,9 @@ public class LookRows {
 	private const MovingRows outlines;
 	private MemoryRange<i64> outlineOf = MemoryRange.allocate<i64>(0);
 	private const Vector<i64> freeOutlines = [];
+	/// The kinds of glass so far, and which one each row has, or -1. A row that goes from glass to none keeps it until nothing of it is seen.
+	private const Vector<Glass> kinds = [];
+	private MemoryRange<i64> glassOf = MemoryRange.allocate<i64>(0);
 	/// By how many degrees the look of each row says that it's turned.
 	private MemoryRange<f64> turns = MemoryRange.allocate<f64>(0);
 	/// Which rows swing as a wave that runs on although nothing of them changes, and how many those are.
@@ -87,6 +90,10 @@ public class LookRows {
 		larger.copyRange(0, self.outlineOf, 0, old);
 		larger.fillRange(-1, old, rows - old);
 		self.outlineOf = larger;
+		MemoryRange<i64> glassOf = MemoryRange.allocate<i64>(rows);
+		glassOf.copyRange(0, self.glassOf, 0, old);
+		glassOf.fillRange(-1, old, rows - old);
+		self.glassOf = glassOf;
 		MemoryRange<f64> turns = MemoryRange.allocate<f64>(rows);
 		turns.copyRange(0, self.turns, 0, old);
 		self.turns = turns;
@@ -106,6 +113,8 @@ public class LookRows {
 		self.turns[row] = look.turn;
 		self.spin(row, look.spin);
 		self.wave(row, look.wave);
+		self.glassOf[row] = -1;
+		self.glass(row, look.ground);
 		self.shape(row, look.shape, 0);
 	}
 
@@ -152,6 +161,7 @@ public class LookRows {
 		self.settleTurn(row, look);
 		self.spin(row, look.spin);
 		self.wave(row, look.wave);
+		self.glass(row, look.ground);
 		for (i64 group = 0; group < LOOK_GROUPS; group += 1) {
 			if (self.rows.isOther(row, group)) {
 				f64 distance = group == GROUP_FORM ? self.rows.distance(row, group) : 0.0;
@@ -161,6 +171,23 @@ public class LookRows {
 		}
 		if (look.shape != null || self.outlineOf[row] >= 0) {
 			self.shape(row, look.shape, self.table.numberOf(appearance.move(Change.Form, piece, part, 0.0)));
+		}
+	}
+
+	/// The same with `move` for all that changes.
+	public void goBy(i64 row, Look look, Move move, Part part) {
+		LookNumbers(self.mixing, part.isRightToLeft).write(look, part, self.rows.next);
+		self.settle(row);
+		self.settleTurn(row, look.turn);
+		self.wave(row, look.wave);
+		u8 number = self.table.numberOf(move);
+		for (i64 group = 0; group < LOOK_GROUPS; group += 1) {
+			if (self.rows.isOther(row, group)) {
+				self.rows.go(row, group, number);
+			}
+		}
+		if (look.shape != null || self.outlineOf[row] >= 0) {
+			self.shape(row, look.shape, number);
 		}
 	}
 
@@ -406,6 +433,7 @@ public class LookRows {
 		look.size = Math.max(self.rows.shownAt(row, AT_WHOLE).x, f32(0.0));
 		look.shift = self.rows.shownAt(row, AT_SHIFT).xy;
 		look.shape = u32(self.outlineOf[row] + 1);
+		look.glass = u32(self.glassOf[row] + 1);
 		return self.withShadows(look, numbers, row);
 	}
 
@@ -458,6 +486,31 @@ public class LookRows {
 			}
 		}
 		return next;
+	}
+
+	/// Lets `row` have the glass of `ground`. If it has none, the row keeps the one it had, whose parts go to 0.
+	private void glass(i64 row, Paint? ground) {
+		Glass? glass = ground.material.glass;
+		if (glass == null) {
+			return;
+		}
+		for (i64 at = 0; at < self.kinds.length; at += 1) {
+			if (self.kinds[at] === glass) {
+				self.glassOf[row] = at;
+				return;
+			}
+		}
+		self.kinds.push(glass);
+		self.glassOf[row] = self.kinds.length - 1;
+	}
+
+	/// The kinds of glass that a painter needs as rows of a table: `LookRow.glass` is the number of one plus one. A kind never changes, so each is
+	/// written once.
+	public i64 glassLength { get => self.kinds.length; }
+
+	/// Writes the numbers of the glass `kind` into `into`.
+	public void copyGlass(i64 kind, MemoryRange<f32x4> into) {
+		self.kinds[kind].write(into);
 	}
 
 	/// The outlines that a painter needs as rows of a table: `LookRow.shape` is the number of one plus one. Those that moved in this frame are

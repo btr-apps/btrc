@@ -1,0 +1,175 @@
+//! SystemLetters: the letters that no font of the app has, as pictures from the system.
+
+import Library.Core.Reactive.{Background, State};
+import Library.Fonts.{FontFace, GlyphOutline, LetterPicture};
+import Library.Fonts.System.{DrawnText, SystemText};
+
+/// How many bytes of pictures are kept. When there are more, all go, and those that a text still shows are drawn again.
+const i64 MOST_PICTURE_BYTES = 16777216;
+/// How many different letters there can be. A glyph's number has 16 bits.
+const i64 MOST_LETTERS = 65535;
+/// The size in pixels that the first letter is drawn in, before anybody has said how large a text is on the screen.
+const f64 FIRST_PIXELS = 28.0;
+
+/// A letter, or what else belongs together, such as a word of Arabic.
+struct SystemLetter {
+	const string text;
+	/// How far the next one is from it, as part of the text's size. It's a guess until the system has drawn it once.
+	f64 width;
+	/// Whether the system has said that it can't draw it.
+	bool isMissing = false;
+}
+
+/// A letter that has to be drawn.
+struct AskedLetter {
+	const i64 number;
+	const string text;
+	const f64 pixels;
+}
+
+/// A letter that has been drawn.
+struct MadeLetter {
+	const AskedLetter asked;
+	const DrawnText? drawn;
+}
+
+struct PictureKey {
+	const i64 number;
+	const i64 size;
+}
+
+/// All of them in one weight. A letter that nobody has asked for before takes room in its line at once and is seen when the system has drawn it:
+/// `send` lets it do so in the background, and `changed` goes up when that is done.
+public class SystemLetters implements IGlyphShapes, IGlyphPictures, ILetterSource {
+	public u32 number { get => self.id; }
+	/// Why the system couldn't draw a letter, or "".
+	public string error { get; private set; } = "";
+
+	private const u32 id = ShapeNumbers.next();
+	private const bool isBold;
+	private const State<i64> changed;
+	private const Map<string, i64> numbers = {};
+	private const Vector<SystemLetter> letters = [];
+	private const Map<PictureKey, LetterPicture> pictures = {};
+	private i64 bytes = 0;
+	private const Vector<AskedLetter> asked = [];
+	private const Set<PictureKey> isAsked = [];
+	private f64 lastPixels = FIRST_PIXELS;
+	private Run? drawing = null;
+
+	public SystemLetters(bool isBold, State<i64> changed) {
+		self.isBold = isBold;
+		self.changed = changed;
+	}
+
+	/// Whether something is still being drawn or waits for that.
+	public bool isWaiting { get => !self.isAsked.isEmpty; }
+
+	public OtherLetter? letterFor(string text, i64 start, i64 end) {
+		string letter = text.slice(start, end);
+		i64? known = self.numbers[letter];
+		i64 at = known != null ? known : self.add(letter);
+		return at < 0 || self.letters[at].isMissing ? null : OtherLetter(self, at, self.letters[at].width);
+	}
+
+	/// Gives `letter` a number, or -1 if there are too many.
+	private i64 add(string letter) {
+		i64 at = self.letters.length;
+		if (at >= MOST_LETTERS) {
+			return -1;
+		}
+		self.numbers[letter] = at;
+		// A letter of Chinese is as wide as it's high, and so, nearly, is an emoji.
+		self.letters.push(SystemLetter(letter, 1.0));
+		self.ask(at, self.lastPixels);
+		return at;
+	}
+
+	/// The outline of nothing: these letters have pictures.
+	public void outlineOf(i64 _glyph, GlyphSpace _space) {}
+
+	public LetterPicture? pictureOf(i64 glyph, f64 pixels) {
+		LetterPicture? found = self.pictures[PictureKey(glyph, sizeOf(pixels))];
+		if (found == null) {
+			self.lastPixels = pixels;
+			self.ask(glyph, pixels);
+		}
+		return found;
+	}
+
+	private void ask(i64 number, f64 pixels) {
+		PictureKey key = PictureKey(number, sizeOf(pixels));
+		if (!self.letters[number].isMissing && !self.isAsked.contains(key)) {
+			self.isAsked.add(key);
+			self.asked.push(AskedLetter(number, self.letters[number].text, pixels));
+		}
+	}
+
+	/// Lets the system draw what has been asked for since the last time. All of it goes in one piece of work, so a page of Chinese changes the
+	/// window once and not for each letter.
+	@ui public void send() {
+		if (self.asked.isEmpty || self.drawing != null) {
+			return;
+		}
+		const Vector<AskedLetter> asked = self.asked.copy();
+		self.asked.truncate(0);
+		bool isBold = self.isBold;
+		Run drawing = Run.start<Vector<MadeLetter>>(() => asked.map<MadeLetter>((each) => MadeLetter(each, drawSystemText(each.text, each.pixels, isBold))), (made) => {
+			self.take(made);
+		});
+		self.drawing = drawing;
+		drawing.whenDone((ended) => {
+			self.drawing = null;
+			if (ended.error != "") {
+				self.error = ended.error;
+				self.isAsked.clear();
+			}
+			self.changed.value += 1;
+		});
+	}
+
+	private void take(Vector<MadeLetter> made) {
+		for each in made {
+			AskedLetter asked = each.asked;
+			PictureKey key = PictureKey(asked.number, sizeOf(asked.pixels));
+			self.isAsked.remove(key);
+			DrawnText? drawn = each.drawn;
+			SystemLetter letter = self.letters[asked.number];
+			if (drawn == null) {
+				letter.isMissing = true;
+			} else {
+				letter.width = drawn.advance / asked.pixels;
+				LetterPicture picture = pictureFrom(drawn);
+				if (self.bytes + picture.pixels.length > MOST_PICTURE_BYTES) {
+					self.pictures.clear();
+					self.bytes = 0;
+				}
+				self.bytes += picture.pixels.length;
+				self.pictures[key] = picture;
+			}
+			self.letters[asked.number] = letter;
+		}
+	}
+}
+
+/// Sizes that are the same to a sixty-fourth of a pixel share their pictures.
+@inline i64 sizeOf(f64 pixels) {
+	return i64(Math.round(pixels * 64.0));
+}
+
+/// `drawn` as a painter needs it: a letter, which has only black in it, as one byte for each pixel that says how much of it is covered, so that
+/// it gets the color of its text. What has a color of its own, such as an emoji, stays as it is.
+LetterPicture pictureFrom(DrawnText drawn) {
+	i64 count = drawn.width * drawn.height;
+	const MemoryRange<u8> from = drawn.pixels;
+	for (i64 at = 0; at < count; at += 1) {
+		if (from[at * 4] != 0 || from[at * 4 + 1] != 0 || from[at * 4 + 2] != 0) {
+			return LetterPicture(drawn.width, drawn.height, drawn.left, drawn.top, from, true);
+		}
+	}
+	MemoryRange<u8> cover = MemoryRange.allocate<u8>(count);
+	for (i64 at = 0; at < count; at += 1) {
+		cover[at] = from[at * 4 + 3];
+	}
+	return LetterPicture(drawn.width, drawn.height, drawn.left, drawn.top, cover);
+}

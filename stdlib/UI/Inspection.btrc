@@ -62,9 +62,11 @@ public class UIInspectNode {
 	public const string choice;
 	/// The value as a person reads it, such as "-6 dB", or empty when `value` says it all.
 	public const string valueText;
+	/// Whether the options of a segmented control are the parts of a window.
+	public const bool isTabs;
 	private const Size? measured;
 
-	public UIInspectNode(Handle<View> handle, Handle<View> parentHandle, string tag, ControlKind kind, string role, string title, string text, f64 value, bool checked, bool enabled, bool visible, bool focused, Rect frame, i64 childCount, f64 fontSize = 13.0, Color? foreground = null, Color? background = null, i64 zIndex = 0, string ariaLabel = "", string placeholder = "", string choice = "", Size? textSize = null, string valueText = "") {
+	public UIInspectNode(Handle<View> handle, Handle<View> parentHandle, string tag, ControlKind kind, string role, string title, string text, f64 value, bool checked, bool enabled, bool visible, bool focused, Rect frame, i64 childCount, f64 fontSize = 13.0, Color? foreground = null, Color? background = null, i64 zIndex = 0, string ariaLabel = "", string placeholder = "", string choice = "", Size? textSize = null, string valueText = "", bool isTabs = false) {
 		self.handle = handle;
 		self.parentHandle = parentHandle;
 		self.tag = tag;
@@ -87,6 +89,7 @@ public class UIInspectNode {
 		self.placeholder = placeholder;
 		self.choice = choice;
 		self.valueText = valueText;
+		self.isTabs = isTabs;
 		self.measured = textSize;
 	}
 
@@ -149,6 +152,9 @@ public class UIInspectNode {
 		obj["placeholder"] = JSONValue.Text(self.placeholder);
 		obj["choice"] = JSONValue.Text(self.choice);
 		obj["valueText"] = JSONValue.Text(self.valueText);
+		if (self.isTabs) {
+			obj["isTabs"] = JSONValue.Bool(true);
+		}
 		return JSONValue.Object(obj);
 	}
 }

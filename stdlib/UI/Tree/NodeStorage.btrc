@@ -53,6 +53,8 @@ const u32 NODE_FLAG_HEADING = 4194304;
 /// How a phone shows the title of a window: twice the first bit is no bar.
 const u32 NODE_FLAG_SMALL_TITLE = 134217728;
 const u32 NODE_FLAG_TITLE_BAR = 3 * NODE_FLAG_SMALL_TITLE;
+/// A label whose words stand for work that is going on.
+const u32 NODE_FLAG_BUSY = 2147483648;
 const u32 NODE_FLAG_LOOK = NODE_FLAG_LOOK_GAP | NODE_FLAG_LOOK_PADDING | NODE_FLAG_LOOK_CORNER;
 
 const i64 MAX_NODE_STORAGE_CAP = 1048576;
@@ -104,6 +106,17 @@ class NodeBinding {
 			entry.next = null;
 			entry = next;
 		}
+	}
+}
+
+/// What the options of a picker have beside their words.
+class OptionLook {
+	const Vector<IconKind> icons;
+	const bool isTabs;
+
+	OptionLook(Vector<IconKind> icons, bool isTabs) {
+		self.icons = icons;
+		self.isTabs = isTabs;
 	}
 }
 
@@ -213,6 +226,8 @@ class NodeStorage {
 	/// The shapes of the canvases that an app draws.
 	Map<i64, Canvas> drawings = Map<i64, Canvas>();
 	Vector<Vector<string>?> optionLists;
+	/// The icons of the options, and whether they are tabs, for the few nodes that have one of them.
+	Map<i64, OptionLook> optionLooks = Map<i64, OptionLook>();
 	/// The bindings of each node, the newest first.
 	Vector<NodeBinding?> bindings;
 
@@ -496,6 +511,7 @@ class NodeStorage {
 		self.images.remove(s);
 		self.imageFits.remove(s);
 		self.drawings.remove(s);
+		self.optionLooks.remove(s);
 		self.optionLists[s] = null;
 	}
 
@@ -638,6 +654,7 @@ class NodeStorage {
 		self.images.remove(s);
 		self.imageFits.remove(s);
 		self.drawings.remove(s);
+		self.optionLooks.remove(s);
 		self.optionLists[s] = null;
 	}
 }

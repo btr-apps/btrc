@@ -2,6 +2,7 @@
 //! pixels that it can touch, and the second asks the fill for the color of a pixel. Both use what the software painter uses.
 
 import Library.UI.Painter.Fill;
+import Library.UI.Painter.Glass;
 import Library.UI.Painter.GlyphTexture;
 import Library.UI.Painter.Instance;
 import Library.UI.Painter.LookRow;
@@ -16,14 +17,14 @@ struct PaintFrame {
 	f32 pixelsPerPoint;
 	/// The time, for the waves.
 	f32 seconds;
-	/// Keeps the frame at whole vectors.
-	f32x2 unused = f32x2(0.0);
+	/// How many pixels the textures with what's behind have. The first `size` are the picture.
+	f32x2 room;
 }
 
 /// One corner of the pixels that an instance can touch, for a draw of 4 vertices as a strip. The instances are places in the order.
 ///
 /// It reads from a look only what the instance needs.
-@gpu(vertex) Fill paintCorner(ReadBuffer<u32> order, ReadBuffer<Instance> instances, ReadBuffer<DrawnPart> parts, ReadBuffer<DrawnGroup> groups, ReadBuffer<LookRow> looks, PaintFrame frame) {
+@gpu(vertex) Fill paintCorner(ReadBuffer<u32> order, ReadBuffer<Instance> instances, ReadBuffer<DrawnPart> parts, ReadBuffer<DrawnGroup> groups, ReadBuffer<LookRow> looks, ReadBuffer<GlassRow> glasses, PaintFrame frame) {
 	Instance instance = instances[order[GPU.instanceIndex()]];
 	DrawnPart part = parts[instance.part];
 	DrawnGroup group = groups[part.group];
@@ -34,10 +35,17 @@ struct PaintFrame {
 	u32 first = instance.first;
 	u32 shape = looks[row].shape;
 	Fill fill = emptyFill();
+	f32 more = 0.0;
 	if (instance.kind == DRAWS_BOX) {
-		fill = boxFill(place, group, pixelsPerPoint, pointer, looks[row].corners, looks[row].smooth, looks[row].ground, looks[row].groundLine, looks[row].groundPaint, looks[row].over, looks[row].overLine, looks[row].overPaint, looks[row].softness);
+		fill = boxFill(place, group, pixelsPerPoint, pointer, looks[row].corners, looks[row].smooth, looks[row].ground, looks[row].groundMiddle, looks[row].groundLine, looks[row].groundPaint, looks[row].over, looks[row].overLine, looks[row].overPaint, looks[row].softness);
 		fill = shapedAs(withEdge(fill, place, looks[row].edges[0], looks[row].edgeLines[0], looks[row].edgeForms[0], looks[row].edgePaints[0], pointer), shape);
 		fill = swungAs(fill, place, looks[row].waveHeight, looks[row].waveLength, looks[row].waveSpeed, frame.seconds);
+		if (looks[row].isMaterial != 0) {
+			fill = materialAs(fill, instance.part);
+			if (looks[row].glass != 0) {
+				more = (glassReach(glasses[looks[row].glass], 2.0 * min(place.half.x, place.half.y) / place.scale) + looks[row].melts) * place.scale;
+			}
+		}
 	} else if (instance.kind == DRAWS_EDGE && first < 4) {
 		fill = shapedAs(edgeFill(place, group, pixelsPerPoint, pointer, looks[row].corners, looks[row].smooth, looks[row].edges[first], looks[row].edgeLines[first], looks[row].edgeForms[first], looks[row].edgePaints[first]), shape);
 	} else if (instance.kind == DRAWS_SHADOW && first < 12 && first < looks[row].shadowCount) {
@@ -52,16 +60,18 @@ struct PaintFrame {
 		} else {
 			fill = glyphFill(place, part, group, pixelsPerPoint, pointer, looks[row].contentScale, instance.place, first, instance.second, looks[row].text, looks[row].textLine, looks[row].textPaint, looks[row].softness);
 		}
+	} else if (instance.kind == DRAWS_PICTURE) {
+		fill = shapedAs(pictureFill(place, part, group, pixelsPerPoint, looks[row].contentScale, instance.place, first, instance.second, looks[row].corners, looks[row].smooth), shape);
 	}
-	f32x2 at = cornerOf(fill, GPU.vertexIndex());
+	f32x2 at = cornerOf(fill, more, GPU.vertexIndex());
 	fill.position = f32x4(at.x / frame.size.x * 2.0 - 1.0, 1.0 - at.y / frame.size.y * 2.0, 0.0, 1.0);
 	return fill;
 }
 
-/// Where a corner of the pixels is that a fill can touch. What isn't seen has all four in one place, so no pixel of it is asked for.
-f32x2 cornerOf(Fill fill, u32 vertex) {
-	f32x2 reach = reachOf(fill);
-	if (reach.x <= 0.0 || fill.turn.w <= 0.0) {
+/// Where a corner of the pixels is that a fill can touch, and `more` pixels around it. What isn't seen has all four in one place, so no pixel of it is asked for.
+f32x2 cornerOf(Fill fill, f32 more, u32 vertex) {
+	f32x2 reach = reachOf(fill) + f32x2(more);
+	if ((fill.kinds.x & 255) == FILLS_NOTHING || fill.turn.w <= 0.0) {
 		return f32x2(-1.0);
 	}
 	f32x2 side = f32x2((vertex & 1) != 0 ? f32(1.0) : f32(-1.0), vertex >= 2 ? f32(1.0) : f32(-1.0));
@@ -75,51 +85,54 @@ f32x2 cornerOf(Fill fill, u32 vertex) {
 
 /// The color of a pixel in a fill, multiplied by its alpha, for a blend that puts it over what is there.
 ///
-/// Light that is added has an alpha of 0, so the same blend adds it. Light that is taken away has a pipeline of its own.
-@gpu(pixel) f32x4 paintPixel(Fill fill, ReadBuffer<f32x4> shapes, Texture2DArray<f32> letters) {
+/// Light that is added has an alpha of 0, so the same blend adds it. Light that is taken away has a pipeline of its own, and so has what
+/// needs the color below (`paintBehind`).
+@gpu(pixel) f32x4 paintPixel(Fill fill, ReadBuffer<f32x4> shapes, Texture2DArray<f32> letters, Texture2DArray<f32> pictures) {
 	f32x2 pixel = fill.position.xy;
+	f32x4 shaped = shapesAt(shapes, fill, pixel);
+	if ((fill.kinds.x & 255) == FILLS_PICTURE) {
+		return pictureColor(fill, pixel, shaped.y, texelBetween(pictures, fill, glyphPlace(fill, pixel)));
+	}
+	f32 inked = (fill.kinds.x & 255) == FILLS_GLYPH ? inkOfLetter(letters, fill, pixel) : f32(0.0);
+	f32x4 color = colorOf(fill, pixel, shaped.x, shaped.y, inked);
+	return blendOf(fill) == BLEND_ADD ? f32x4(color.x, color.y, color.z, 0.0) : color;
+}
+
+/// How far `pixel` is from the outline of a fill, if it has one from the table, and for a shadow how far from what casts it.
+f32x4 shapesAt(ReadBuffer<f32x4> shapes, Fill fill, f32x2 pixel) {
+	u32 shape = shapeOf(fill);
+	if (shape == 0) {
+		return f32x4(0.0);
+	}
 	u32 kind = fill.kinds.x & 255;
-	u32 shape = fill.kinds.x >> 8;
-	f32 shaped = 0.0;
-	f32 casterShaped = 0.0;
-	if (shape > 0) {
-		f32x2 at = turnedBack(pixel - fill.box.xy, fill.turn.xy);
-		f32x2 place = directionOf(at);
-		u32 first = shape * 360 + u32(place.x);
-		u32 second = u32(place.x) + 1 < 360 ? first + 1 : shape * 360;
-		shaped = shapeDistance(at, min(fill.box.z, fill.box.w), partOf(shapes[first / 4], first % 4), partOf(shapes[second / 4], second % 4), place.y);
-		if (kind == FILLS_SHADOW || kind == FILLS_INNER_SHADOW) {
-			at = turnedBack(pixel - fill.line.xy, fill.turn.xy);
-			place = directionOf(at);
-			first = shape * 360 + u32(place.x);
-			second = u32(place.x) + 1 < 360 ? first + 1 : shape * 360;
-			casterShaped = shapeDistance(at, min(fill.line.z, fill.line.w), partOf(shapes[first / 4], first % 4), partOf(shapes[second / 4], second % 4), place.y);
-		}
+	f32 own = shapeAt(shapes, shape, turnedBack(pixel - fill.box.xy, fill.turn.xy), fill.box.zw);
+	f32 caster = kind == FILLS_SHADOW || kind == FILLS_INNER_SHADOW || kind == FILLS_PICTURE ? shapeAt(shapes, shape, turnedBack(pixel - fill.line.xy, fill.turn.xy), fill.line.zw) : f32(0.0);
+	return f32x4(own, caster, 0.0, 0.0);
+}
+
+f32 shapeAt(ReadBuffer<f32x4> shapes, u32 shape, f32x2 at, f32x2 half) {
+	f32x2 place = directionOf(at);
+	u32 first = shape * 360 + u32(place.x);
+	u32 second = u32(place.x) + 1 < 360 ? first + 1 : shape * 360;
+	return shapeDistance(at, min(half.x, half.y), partOf(shapes[first / 4], first % 4), partOf(shapes[second / 4], second % 4), place.y);
+}
+
+/// How much of a letter covers a pixel. A blurred one is a sum over 81 places around it.
+f32 inkOfLetter(Texture2DArray<f32> letters, Fill fill, f32x2 pixel) {
+	f32x2 at = glyphPlace(fill, pixel);
+	f32 sigma = fill.turn.z * fill.corners.w;
+	if (sigma < 0.1) {
+		return inkAround(letters, fill, at);
 	}
-	f32 inked = 0.0;
-	if (kind == FILLS_GLYPH) {
-		f32x2 at = glyphPlace(fill, pixel);
-		f32 sigma = fill.turn.z * fill.corners.w;
-		if (sigma < 0.1) {
-			inked = inkAround(letters, fill, at);
-		} else {
-			f32 all = 0.0;
-			for (u32 n = 0; n < 81; n += 1) {
-				f32x2 away = f32x2(f32(n % 9) - 4.0, f32(n / 9) - 4.0) * BLUR_STEP;
-				f32 weight = exp(-0.5 * dot(away, away));
-				inked += weight * inkAround(letters, fill, at + away * sigma);
-				all += weight;
-			}
-			inked /= all;
-		}
+	f32 sum = 0.0;
+	f32 all = 0.0;
+	for (u32 n = 0; n < 81; n += 1) {
+		f32x2 away = f32x2(f32(n % 9) - 4.0, f32(n / 9) - 4.0) * BLUR_STEP;
+		f32 weight = exp(-0.5 * dot(away, away));
+		sum += weight * inkAround(letters, fill, at + away * sigma);
+		all += weight;
 	}
-	f32x4 color = colorOf(fill, pixel, shaped, casterShaped, inked);
-	u32 blend = blendOf(fill);
-	if (blend == BLEND_ADD) {
-		return f32x4(color.x, color.y, color.z, 0.0);
-	}
-	// Luminosity and hue need the color below, which this pass can't read, so they leave it as it is.
-	return blend == BLEND_LUMINOSITY || blend == BLEND_HUE ? f32x4(0.0) : color;
+	return sum / all;
 }
 
 /// The mix of the four pixels of the texture around `at`, counted from the letter's corner. Outside of the letter there's nothing.
@@ -130,6 +143,21 @@ f32 inkAround(Texture2DArray<f32> letters, Fill fill, f32x2 at) {
 	f32 above = mix(texelInside(letters, fill, low, size), texelInside(letters, fill, low + f32x2(1.0, 0.0), size), between.x);
 	f32 below = mix(texelInside(letters, fill, low + f32x2(0.0, 1.0), size), texelInside(letters, fill, low + f32x2(1.0, 1.0), size), between.x);
 	return mix(above, below, between.y);
+}
+
+/// The mix of the four pixels of a picture around `at`, counted from its corner. Beyond its edge it goes on as it is there.
+f32x4 texelBetween(Texture2DArray<f32> pictures, Fill fill, f32x2 at) {
+	f32x2 last = floor(fill.box.zw * 2.0 * fill.corners.w + f32x2(0.5)) - f32x2(1.0);
+	f32x2 low = floor(at - f32x2(0.5));
+	f32x2 between = at - f32x2(0.5) - low;
+	f32x4 above = mix(pictureTexel(pictures, fill, low, last), pictureTexel(pictures, fill, low + f32x2(1.0, 0.0), last), between.x);
+	f32x4 below = mix(pictureTexel(pictures, fill, low + f32x2(0.0, 1.0), last), pictureTexel(pictures, fill, low + f32x2(1.0, 1.0), last), between.x);
+	return mix(above, below, between.y);
+}
+
+f32x4 pictureTexel(Texture2DArray<f32> pictures, Fill fill, f32x2 at, f32x2 last) {
+	f32x2 inside = clamp(at, f32x2(0.0), max(last, f32x2(0.0)));
+	return load(pictures, u32x2(u32(fill.corners.x + inside.x), u32(fill.corners.y + inside.y)), u32(fill.corners.z), 0);
 }
 
 f32 texelInside(Texture2DArray<f32> letters, Fill fill, f32x2 at, f32x2 size) {

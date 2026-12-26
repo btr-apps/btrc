@@ -27,8 +27,9 @@ const i64 PRESSED = 2;
 const i64 OPEN = 4;
 const i64 TARGET = 8;
 
-const u8 PIECES = 32;
+const u8 PIECES = 36;
 const u8 PLACES = 9;
+const i64 SCALES = 4;
 /// Along how many steps of a gradient the contrast is measured. The least one can be between its ends.
 const i64 GRADIENT_STEPS = 8;
 
@@ -44,7 +45,7 @@ const i64 GRADIENT_STEPS = 8;
 /// a ground of its own, which is measured over white and over black.
 public class Legibility {
 	private const DrawnTheme theme;
-	/// Each one once, in the first place and size in which it is so.
+	/// For each piece and each limit every pair of colors once, in the first state in which it has them.
 	public const Vector<Unreadable> faults = [];
 	/// How many looks it has asked for.
 	public i64 asked { get; private set; } = 0;
@@ -124,22 +125,23 @@ public class Legibility {
 		}
 	}
 
-	/// Asks for one state in a window with the keys, in a part of it that hasn't got them, and in a window behind others.
+	/// Asks for one state in all sizes, and for the usual size also in a part of the window that hasn't got the keys and in a window behind
+	/// others. No color depends on two of these at once.
 	private void askWindows(Appearance shown, Piece piece, Part part) {
 		Part asked = part;
-		if (self.askPlaces(shown, piece, asked)) {
+		if (self.askPlaces(shown, piece, asked, SCALES)) {
 			return;
 		}
 		asked.hasKeys = false;
-		if (self.askPlaces(shown, piece, asked)) {
+		if (self.askPlaces(shown, piece, asked, 1)) {
 			return;
 		}
 		asked.isActive = false;
-		self.askPlaces(shown, piece, asked);
+		self.askPlaces(shown, piece, asked, 1);
 	}
 
-	/// Asks for one state in all places and sizes, and returns whether it has found a fault.
-	private bool askPlaces(Appearance shown, Piece piece, Part part) {
+	/// Asks for one state in all places and in so many `sizes`, and returns whether it has found a fault.
+	private bool askPlaces(Appearance shown, Piece piece, Part part, i64 sizes) {
 		Part asked = part;
 		for (u8 number = 0; number < PLACES; number += 1) {
 			Place place = Place(number);
@@ -147,19 +149,28 @@ public class Legibility {
 				continue;
 			}
 			asked.place = place;
-			for scale in [Scale.Regular, Scale.Small, Scale.Large, Scale.Huge] {
-				asked.scale = scale;
+			for (i64 size = 0; size < sizes; size += 1) {
+				asked.scale = size == 0 ? Scale.Regular : size == 1 ? Scale.Small : size == 2 ? Scale.Large : Scale.Huge;
 				if (self.faults.length >= self.most) {
 					return true;
 				}
 				Unreadable? fault = self.faultOf(shown, piece, asked);
 				if (fault != null) {
-					self.faults.push(fault);
+					self.keep(fault);
 					return true;
 				}
 			}
 		}
 		return false;
+	}
+
+	private void keep(Unreadable fault) {
+		for known in self.faults {
+			if (known.piece == fault.piece && known.least == fault.least && known.color == fault.color && known.ground == fault.ground) {
+				return;
+			}
+		}
+		self.faults.push(fault);
 	}
 
 	/// The worst contrast of `piece` in this state, if it's too little.
@@ -170,6 +181,10 @@ public class Legibility {
 		}
 		self.asked += 1;
 		Look look = shown.look(piece, part);
+		if (piece == Piece.SliderFill && look.ground == null && look.over == null && look.edge == null) {
+			// A theme can leave it out, since the thumb is where the value is.
+			return null;
+		}
 		f64 least = leastContrast(piece, part);
 		bool isSolid = shown.person.lessTransparency || part.place == Place.Picture;
 		Unreadable? worst = null;
@@ -338,7 +353,7 @@ bool isMark(Piece piece) {
 /// Whether something in `piece` has to be seen. The tracks, the thumbs and the lines hold nothing.
 bool isShown(Piece piece) {
 	switch (piece) {
-		case Piece.SwitchThumb, Piece.SliderTrack, Piece.SliderThumb, Piece.TrackEnd, Piece.ProgressTrack, Piece.SegmentTrack, Piece.ScrollThumb, Piece.Divider, Piece.Shade:
+		case Piece.SwitchThumb, Piece.SliderTrack, Piece.SliderThumb, Piece.TrackEnd, Piece.ProgressTrack, Piece.SegmentTrack, Piece.ScrollThumb, Piece.Divider, Piece.Shade, Piece.Focus, Piece.Caret:
 			return false;
 		default:
 			return true;

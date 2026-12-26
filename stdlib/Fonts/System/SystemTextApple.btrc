@@ -1,0 +1,65 @@
+//! SystemText on Apple's systems: Core Text finds a font for each letter by itself, and joins the letters of a word where its script does that.
+
+import Library.Core.Text.UTF8;
+import Library.Fonts.System.{DrawnText, RawCoreText};
+
+const u32 PREMULTIPLIED_LAST = 1;
+const u32 SYSTEM_FONT = 2;
+const u32 BOLD_TRAIT = 2;
+const i64 BYTES = 4;
+/// Room around the letters, for what Core Graphics softens at their edges.
+const i64 AROUND = 1;
+
+/// `text` in one line of the system's font, which is `pixels` high, or null if it can't be drawn. It can be called on every thread.
+public DrawnText? drawSystemText(string text, f64 pixels, bool isBold) {
+	CTFont? usual = CTFontCreateUIFontForLanguage(SYSTEM_FONT, pixels, null);
+	if (usual == null) {
+		throw PlatformError("CTFontCreateUIFontForLanguage", -1);
+	}
+	CTFont? bold = isBold ? CTFontCreateCopyWithSymbolicTraits(usual, 0.0, null, BOLD_TRAIT, BOLD_TRAIT) : null;
+	CTLine line = lineOf(text, bold || usual);
+	var (advance, _ascent, _descent, _leading) = CTLineGetTypographicBounds(line);
+	CGRect box = CTLineGetImageBounds(line, null);
+	if (!Math.isFinite(box.origin.x + box.origin.y + box.size.width + box.size.height)) {
+		return null;
+	}
+	if (box.size.width <= 0.0 || box.size.height <= 0.0) {
+		return DrawnText(advance = advance, pixels = MemoryRange.allocate<u8>(0));
+	}
+	i64 left = i64(Math.floor(box.origin.x)) - AROUND;
+	i64 below = i64(Math.floor(box.origin.y)) - AROUND;
+	i64 width = i64(Math.ceil(box.origin.x + box.size.width)) + AROUND - left;
+	i64 height = i64(Math.ceil(box.origin.y + box.size.height)) + AROUND - below;
+	if (width > MOST_TEXT_PIXELS || height > MOST_TEXT_PIXELS) {
+		return null;
+	}
+	MemoryRange<u8> bytes = MemoryRange.allocate<u8>(width * height * BYTES);
+	bytes.fill(0);
+	CGContext? context = CGBitmapContextCreate(bytes, width, height, 8, width * BYTES, CGColorSpaceCreateWithName(kCGColorSpaceSRGB()), PREMULTIPLIED_LAST);
+	if (context == null) {
+		throw PlatformError("CGBitmapContextCreate", -1);
+	}
+	// Smoothing makes letters bolder, which the app's own aren't.
+	CGContextSetShouldSmoothFonts(context, false);
+	// The y of a bitmap goes up from its lower edge.
+	CGContextSetTextPosition(context, f64(-left), f64(-below));
+	CTLineDraw(line, context);
+	CGContextFlush(context);
+	return DrawnText(width, height, left, -(below + height), advance, bytes);
+}
+
+/// `text` as Core Text sets it in `font`.
+CTLine lineOf(string text, CTFont font) {
+	CFString? characters = CFStringCreateWithBytes(null, UTF8.encodeUTF16LE(text), kCFStringEncodingUTF16LE(), false);
+	CFAttributedString? whole = CFAttributedStringCreateMutable(null, 0);
+	if (characters == null || whole == null) {
+		throw PlatformError("CFAttributedStringCreateMutable", -1);
+	}
+	CFAttributedStringReplaceString(whole, CFRange(0, 0), characters);
+	CFAttributedStringSetAttribute(whole, CFRange(0, CFStringGetLength(characters)), kCTFontAttributeName(), font);
+	CTLine? line = CTLineCreateWithAttributedString(whole);
+	if (line == null) {
+		throw PlatformError("CTLineCreateWithAttributedString", -1);
+	}
+	return line;
+}

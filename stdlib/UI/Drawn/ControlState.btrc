@@ -7,7 +7,7 @@ import Library.UI.Drawn.{ButtonGroup, ControlPieces};
 import Library.UI.Items.ShownItem;
 import Library.UI.Person;
 import Library.UI.Themes.{Appearance, DrawnTheme, Look, Paint, Part};
-import Library.UI.Tree.{ControlHost, Siblings, ViewTree};
+import Library.UI.Tree.{ControlHost, Siblings, TextParts, ViewTree};
 import Library.UI.View.View;
 
 /// What an app has asked for by itself for one view, which goes before the theme.
@@ -85,6 +85,7 @@ Part stateOf(ControlHost host, Handle<View> node, DrawnTheme theme, Person perso
 	part.isFocusFromKeys = tree.showsFocus(node);
 	part.isOn = tree.isChecked(node);
 	part.value = shareOf(tree, node);
+	part.isBusy = isBusy(tree, node);
 	part.isProgress = tree.kindOf(node) == ControlKind.ProgressIndicator;
 	part.isMeter = tree.kindOf(node) == ControlKind.LevelIndicator;
 	part.hasOnlyIcon = tree.kindOf(node) == ControlKind.Button && tree.iconOf(node) != IconKind.None && tree.titleOf(node).isEmpty && tree.textOf(node).isEmpty;
@@ -106,6 +107,18 @@ Part stateOf(ControlHost host, Handle<View> node, DrawnTheme theme, Person perso
 		part.count = part.index + 1 + countBeside(tree, node, true);
 	}
 	return part;
+}
+
+/// Whether `node` is in a cell of a list, which shows other items when a person scrolls.
+bool isInItem(ControlHost host, Handle<View> node) {
+	Handle<View> around = node;
+	while (!around.isNone) {
+		if (shownItemOf(host, around) != null) {
+			return true;
+		}
+		around = host.tree.parentOf(around);
+	}
+	return false;
 }
 
 /// How many siblings of `node` a person can see after it, or before it.

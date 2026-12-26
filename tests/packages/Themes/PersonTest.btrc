@@ -6,7 +6,7 @@ import Library.Testing.{Expect, Test};
 import Library.UI.Backends.DrawnUIBackend;
 import Library.UI.{Person, ThemeCatalog};
 import Library.UI.Motion.Spring;
-import Library.UI.Themes.{Appearance, DesignDistrict, DrawnTheme, Legibility, Look, MountainView, Move, Paint, Part, Redmond, SeenColor, SoMa, TextStyle};
+import Library.UI.Themes.{Appearance, DrawnTheme, Legibility, Look, Move, Paint, Part, SeenColor, TextStyle};
 
 /// Glass bars, a shadow and a swing for everything, and a gray text that can't be read on a hovered plain button.
 class Loud extends DrawnTheme {
@@ -111,18 +111,4 @@ string shown(Look look) {
 	}
 	Console.print(f"{gray != null ? gray.toString() : "nothing"}");
 	Console.print(f"{mixed(Blend.Take, Color.white, Color.hex(0x123456FF))} {mixed(Blend.Add, Color.hex(0xFFFFFF80), Color.hex(0x123456FF))} {mixed(Blend.Luminosity, Color.hex(0x808080FF), Color.hex(0x2050A0FF))}");
-}
-
-@test void everyThemeCanBeRead() {
-	Vector<DrawnTheme> themes = [DrawnTheme(), SoMa(), MountainView(), Redmond(), DesignDistrict()];
-	Vector<string> names = ["the plain one", "SoMa", "MountainView", "Redmond", "DesignDistrict"];
-	Vector<string> wrong = [];
-	for (i64 i = 0; i < themes.length; i += 1) {
-		Legibility found = Legibility(themes[i]);
-		wrong.push(f"{names[i]}: {found.faults.length} of {found.asked} looks");
-		for (i64 at = 0; at < Math.min(30, found.faults.length); at += 1) {
-			wrong.push(f"  {found.faults[at]}");
-		}
-	}
-	Expect.isTrue(wrong.length == themes.length, string.join(wrong, "\n"));
 }

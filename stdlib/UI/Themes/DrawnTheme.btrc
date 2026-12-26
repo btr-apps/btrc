@@ -1,5 +1,6 @@
 //! The class that every theme extends whose controls we draw.
 
+import Library.Core.Math.Curve;
 import Library.Image.Color;
 import Library.UI.{IconCatalog, Theme, ThemeCatalog};
 import Library.UI.Motion.Spring;
@@ -33,6 +34,18 @@ public class DrawnTheme extends Theme {
 	public SymbolSet symbols = OwnSymbols();
 	/// Where menus open. A button's menu is below it at the start with `OverChosen`.
 	public MenuPlace menuPlace = MenuPlace.BelowStart;
+	/// For how many seconds the caret of a field is seen, and then for how many it isn't. 0 for one that stands still.
+	public f64 caretBeat = 0.5;
+	/// How the caret goes and comes back when it does that. Most do it at once.
+	public Move caretMove = Move.none();
+	/// For how many seconds the words that stand for work keep a look, before `busyWords` is asked for the next one. 0 for one that stays.
+	public f64 busyBeat = 1.0;
+	/// How they go from one look to the next.
+	public Move busyMove = Move.along(1.0, Curve.bezier(0.4, 0.0, 0.6, 1.0));
+	/// How the letters of a label that change come, while those before them go the same way. Null is at once.
+	public Move? wordMove = null;
+	/// How blurred they are at the start, as part of their size.
+	public f64 wordBlur = 0.0;
 	/// Whether the buttons of a question stand at its end and are as wide as they need, instead of sharing its whole width, and how much room is
 	/// above them in addition to the usual gap of 8.
 	public bool answersAtEnd = false;
@@ -80,8 +93,11 @@ public class DrawnTheme extends Theme {
 				return Room(0.0, 4.0, gap = 0.0, across = 4.0);
 			case Piece.Tooltip, Piece.Badge:
 				return Room(24.0, 8.0, gap = 4.0);
-			case Piece.Window, Piece.Shade:
+			case Piece.Window, Piece.Shade, Piece.Focus, Piece.Selection:
 				return Room(0.0, 0.0);
+			case Piece.Caret:
+				// A height of 0 is that of the text, for this one and the selection.
+				return Room(0.0, 0.0, width = 1.0);
 		}
 	}
 
@@ -155,6 +171,12 @@ public class DrawnTheme extends Theme {
 				return self.message(part);
 			case Piece.Badge:
 				return self.badge(part);
+			case Piece.Focus:
+				return self.focusFrame(part);
+			case Piece.Selection:
+				return self.selection(part);
+			case Piece.Caret:
+				return self.caret(part);
 		}
 	}
 
@@ -192,6 +214,12 @@ public class DrawnTheme extends Theme {
 	/// `piece` is the one that it stands on, as for `text`.
 	public Color? textColor(Piece piece, Font role, Part part) {
 		return null;
+	}
+
+	/// How words look that stand for work that is going on, as `View.busy` says. They have `color` otherwise. `part.width` is how long they are,
+	/// and `part.beat` counts from when the work began. They get weaker and stronger by default.
+	public Look busyWords(Color color, Part part) {
+		return Look.bare(Paint.flat(color)).faded(part.beat % 2 == 0 ? 1.0 : 0.5);
 	}
 
 	/// How `icon` is drawn on `piece`. Its color is `icon` of the look that it lies on.
@@ -232,6 +260,22 @@ public class DrawnTheme extends Theme {
 	/// The box that opens a menu to choose from.
 	public Look picker(Part part) {
 		return self.field(part);
+	}
+
+	/// The frame over a control that a person has reached with the keyboard. `part.around` says which control, and `room` how much larger the
+	/// frame is: `padding` at the sides and `across` above and below. Nothing by default, for a theme whose controls have rings.
+	public Look focusFrame(Part part) {
+		return Look.bare(self.words(part));
+	}
+
+	/// What lies behind the letters of a field that are selected. The letters keep their color, so they have to be read on it.
+	public Look selection(Part part) {
+		return Look.on(Paint.flat(faded(part.ink(Ink.Accent), 0.25)), self.words(part), 0.0);
+	}
+
+	/// The line in a field where the next letter goes. That it comes and goes is `caretBeat`, and no part of its look.
+	public Look caret(Part part) {
+		return Look.on(self.words(part), self.words(part), 0.0);
 	}
 
 	/// The box of a checkbox. The text's color is that of its mark.

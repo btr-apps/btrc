@@ -72,7 +72,9 @@ class DrawnMenu {
 
 	/// Makes its nodes. It opens at `around`, the control or the point in the window that it belongs to, as `at` says, and is at least `least`
 	/// wide. `chosen` is the row that lies over a picker, or -1.
-	void open(ControlHost host, Appearance appearance, TextSetter setter, Part part, Rect around, f64 least, MenuPlace at, i64 chosen) {
+	void open(ControlHost host, Appearance appearance, TextSetter setter, Part anywhere, Rect around, f64 least, MenuPlace at, i64 chosen) {
+		Part part = anywhere;
+		part.around = self.around;
 		Room box = appearance.room(Piece.Menu, part);
 		Room each = appearance.room(Piece.MenuItem, part);
 		Room line = appearance.room(Piece.Divider, part);
@@ -101,8 +103,10 @@ class DrawnMenu {
 		f64 x = isAtRight ? around.x + around.width - width : around.x;
 		f64 y = isAbove ? above : below;
 		if (at == MenuPlace.OverChosen && chosen >= 0) {
-			// The text of the chosen row lies on the text of the picker.
-			f64 before = box.padding + each.padding + self.markOf(appearance, part) - appearance.room(Piece.Picker, part).padding;
+			// The text of the chosen row lies on the text of the picker. Without a mark before it, the menu is as wide as the picker, so their edges
+			// lie on each other instead.
+			f64 mark = self.markOf(appearance, part);
+			f64 before = mark == 0.0 ? 0.0 : box.padding + each.padding + mark - appearance.room(Piece.Picker, part).padding;
 			x = part.isRightToLeft ? around.x + around.width - width + before : around.x - before;
 			y = around.y + around.height / 2.0 - chosenAt;
 		}
@@ -235,15 +239,19 @@ class DrawnMenu {
 	/// The node of the row that the pointer or the keys are on, or none.
 	Handle<View> activeNode { get => self.active < 0 ? Handle() : self.nodes[self.active]; }
 
-	/// How much room the mark of a row takes, with the gap to its words. All rows leave it free if one has a mark.
+	/// How much room the mark of a row takes, with the gap to its words. All rows leave it free if one has a mark, unless the theme has none.
 	private f64 markOf(Appearance appearance, Part part) {
 		for row in self.rows {
 			if (row.isOn) {
-				return appearance.glyph(Piece.MenuItem, IconKind.Check, part).size + appearance.room(Piece.MenuItem, part).gap;
+				f64 size = appearance.glyph(Piece.MenuItem, IconKind.Check, part).size;
+				return size > 0.0 ? size + appearance.room(Piece.MenuItem, part).gap : 0.0;
 			}
 		}
 		return 0.0;
 	}
+
+	/// What a theme has to know about the menu: whether it shows the choices of a picker.
+	Piece around { get => self.owner.isNone ? Piece.Window : Piece.Picker; }
 
 	private f64 widthOf(DrawnMenuRow row, Appearance appearance, TextSetter setter, Part part) {
 		Room room = appearance.room(Piece.MenuItem, part);
@@ -279,6 +287,9 @@ class DrawnMenu {
 			return null;
 		}
 		Glyph glyph = appearance.glyph(Piece.MenuItem, IconKind.Check, part);
+		if (glyph.size <= 0.0) {
+			return null;
+		}
 		f64 padding = appearance.room(Piece.MenuItem, part).padding;
 		return ControlSign(glyph, fromStart(Rect(glyph.isAtEnd ? size.width - padding - glyph.size : padding, 0.0, glyph.size, size.height), size.width, part));
 	}
