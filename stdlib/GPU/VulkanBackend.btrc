@@ -93,12 +93,16 @@ public class VulkanBackend implements IGPUBackend {
 
 	public void writeBufferBytes(Handle<GPUBuffer> bufferId, i64 at, const MemoryRange<u8> src) {
 		self.requireOpen();
-		self.reachable(bufferId, at == 0 ? src.length : 0).write(at, src);
+		if (self.objects.buffer(bufferId).mapped == null) {
+			self.submits.stage(self.objects.buffer(bufferId), at, src);
+		} else {
+			self.reachable(bufferId, at == 0 ? src.length : 0).write(at, src);
+		}
 	}
 
 	public MemoryRange<u8>? mappedBytes(Handle<GPUBuffer> bufferId) {
 		self.requireOpen();
-		return self.reachable(bufferId, 0).bytes();
+		return self.objects.buffer(bufferId).mapped == null ? null : self.reachable(bufferId, 0).bytes();
 	}
 
 	/// A buffer for the CPU to use, of which it writes the first `written` bytes at once. The others have their zeros by
@@ -118,8 +122,9 @@ public class VulkanBackend implements IGPUBackend {
 		if (dst.isEmpty) {
 			return;
 		}
-		VkBufferEntry buf = self.reachable(bufferId, 0);
-		if (buf.cached || dst.length <= VK_DIRECT_READ_BYTES) {
+		VkBufferEntry buf = self.objects.buffer(bufferId);
+		if (buf.mapped != null && (buf.cached || dst.length <= VK_DIRECT_READ_BYTES)) {
+			self.reachable(bufferId, 0);
 			self.submits.waitForSerial(buf.sync.lastSerial);
 			buf.read(at, dst);
 			return;

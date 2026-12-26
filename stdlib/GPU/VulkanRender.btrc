@@ -201,7 +201,7 @@ class VkEncoder {
 	}
 
 	private void setPushConstants(VkSubmitSlot slot, i64 at, u32 stageMask, i32 payloadIndex, GPUCommandBuffer cmdBuf) {
-		VkPushPlace place = slot.pushes.place(self.gpu, cmdBuf.pushConstantsAt(payloadIndex));
+		VkUploadPlace place = slot.push(self.gpu, cmdBuf.pushConstantsAt(payloadIndex));
 		if (hasFirstStage(stageMask)) {
 			self.first.binds.bindPushed(at, place.memory, place.offset, place.byteLength);
 		}

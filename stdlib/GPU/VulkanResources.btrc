@@ -22,22 +22,26 @@ import Library.GPU.VulkanSync;
 // How many zeros the CPU writes at a time. A new buffer that is larger gets its zeros from the GPU.
 const i64 VK_ZEROS_BYTES = 65536;
 
-/// A Vulkan buffer that the CPU can reach for as long as it exists.
+/// A Vulkan buffer with its memory.
 class VkBufferEntry {
 	const VkBuffer buffer;
 	const VkPlace place;
-	// The memory that it lies in, with other resources.
-	const ForeignWriteView mapped;
+	// The memory that it lies in, with other resources. Null if the CPU can't reach it.
+	const ForeignWriteView? mapped;
 	i64 byteLength;
 	// `byteLength` rounded up, which is what the Vulkan buffer has.
 	i64 alignedByteLength;
 	// Whether the CPU can read the memory at full speed.
 	bool cached;
 	const VkSyncTrack sync;
+	// The bytes that staged writes go to in front of the submission `stagedSerial`.
+	i64 stagedSerial = 0;
+	i64 stagedStart = 0;
+	i64 stagedEnd = 0;
 	// What the ranges over the memory hold, while there are any.
 	@weak OpenRanges? ranges = null;
 
-	VkBufferEntry(VkBuffer buffer, VkPlace place, ForeignWriteView mapped, i64 byteLength, i64 alignedByteLength) {
+	VkBufferEntry(VkBuffer buffer, VkPlace place, ForeignWriteView? mapped, i64 byteLength, i64 alignedByteLength) {
 		self.buffer = buffer;
 		self.place = place;
 		self.mapped = mapped;
@@ -47,23 +51,46 @@ class VkBufferEntry {
 		self.sync = VkSyncTrack(1);
 	}
 
-	/// The buffer's memory, for as long as somebody has the range.
-	MemoryRange<u8> bytes() {
+	/// The buffer's memory, for as long as somebody has the range, or null if the CPU can't reach it.
+	MemoryRange<u8>? bytes() {
+		ForeignWriteView? memory = self.mapped;
+		if (memory == null) {
+			return null;
+		}
 		OpenRanges owner = self.ranges || OpenRanges();
 		self.ranges = owner;
-		return self.mapped.asRange(owner).subrange(self.place.offset, self.byteLength);
+		return memory.asRange(owner).subrange(self.place.offset, self.byteLength);
+	}
+
+	private ForeignWriteView reached() {
+		ForeignWriteView? memory = self.mapped;
+		if (memory == null) {
+			throw StateError("the CPU can't reach the memory of this Vulkan buffer");
+		}
+		return memory;
 	}
 
 	/// Copies `src` into the buffer from `at` on.
 	void write(i64 at, const MemoryRange<u8> src) {
 		requireByteRange(at, src.length, self.alignedByteLength);
-		self.mapped.writeBytesAt(self.place.offset + at, src);
+		self.reached().writeBytesAt(self.place.offset + at, src);
 	}
 
 	/// Fills `dst` with the bytes from `at` on.
 	void read(i64 at, MemoryRange<u8> dst) {
 		requireByteRange(at, dst.length, self.alignedByteLength);
-		self.mapped.copyBytesRangeAt(self.place.offset + at, dst, 0, dst.length);
+		self.reached().copyBytesRangeAt(self.place.offset + at, dst, 0, dst.length);
+	}
+
+	/// Notes a write from `start` to `end` in front of the submission `serial`, and returns whether it needs a barrier:
+	/// if it's the first one there, or meets an earlier one.
+	bool noteStaged(i64 serial, i64 start, i64 end) {
+		bool first = self.stagedSerial != serial;
+		bool meets = start < self.stagedEnd && end > self.stagedStart;
+		self.stagedSerial = serial;
+		self.stagedStart = first ? start : Math.min(self.stagedStart, start);
+		self.stagedEnd = first ? end : Math.max(self.stagedEnd, end);
+		return first || meets;
 	}
 
 	/// Writes zeros from `start` to the end. The memory may have what a closed resource left there.
@@ -93,8 +120,9 @@ class VkBufferEntry {
 // The usages of a buffer that only the CPU writes, for the GPU to copy from.
 const u32 VK_UPLOAD_USAGES = BUFFER_USAGE_COPY_SRC | BUFFER_USAGE_MAP_WRITE;
 
-/// Creates a buffer that the CPU can reach. One that the CPU reads back lies in cached memory. Any other one lies in the
-/// GPU's memory, where the device has such, unless the GPU only copies from it: a card has little that the CPU can reach.
+/// Creates a buffer. One that the CPU reads back lies in cached memory. Any other one lies in the GPU's memory, unless the
+/// GPU only copies from it. If the CPU can't reach all of that, large buffers without a usage for the CPU leave the part
+/// that it reaches to the others, and have no mapping.
 VkBufferEntry createVkBuffer(VkMemory memory, i64 byteLength, i64 alignedByteLength, u32 usage) {
 	VkBufferCreateInfo bci = VkBufferCreateInfo();
 	bci.size = u64(alignedByteLength);
@@ -113,13 +141,10 @@ VkBufferEntry createVkBuffer(VkMemory memory, i64 byteLength, i64 alignedByteLen
 		} else if ((usage & ~VK_UPLOAD_USAGES) == 0) {
 			preferred = host;
 		}
-		VkPlace at = memory.placeBuffer(buf, preferred, host);
+		bool apart = alignedByteLength > VK_ZEROS_BYTES && !memory.blocks.types.reachesAll && (usage & (BUFFER_USAGE_MAP_READ | BUFFER_USAGE_MAP_WRITE)) == 0;
+		VkPlace at = apart ? memory.placeBuffer(buf, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0) : memory.placeBuffer(buf, preferred, host);
 		placed = at;
-		ForeignWriteView? mapped = at.block.mapped;
-		if (mapped == null) {
-			throw StateError("Vulkan's memory for a buffer isn't mapped");
-		}
-		return VkBufferEntry(buf, at, mapped, byteLength, alignedByteLength);
+		return VkBufferEntry(buf, at, at.block.mapped, byteLength, alignedByteLength);
 	} catch (IError err) {
 		vkDestroyBuffer(memory.device, buf);
 		if (placed != null) {

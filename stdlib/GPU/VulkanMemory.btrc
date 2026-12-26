@@ -35,15 +35,27 @@ struct VkPlace {
 struct VkMemoryTypes {
 	const Vector<u32> flags;
 	const Vector<i64> heapBytes;
+	// Whether the CPU can reach all of the GPU's own memory. On many cards it reaches only a small part.
+	const bool reachesAll;
 
 	VkMemoryTypes(VkPhysicalDeviceMemoryProperties told) {
-		self.flags = Vector<u32>();
-		self.heapBytes = Vector<i64>();
+		Vector<u32> flags = Vector<u32>();
+		Vector<i64> heapBytes = Vector<i64>();
+		i64 own = 0;
+		i64 reached = 0;
 		for (i64 i = 0; i < i64(told.memoryTypeCount); i += 1) {
 			VkMemoryType type = told.memoryTypes[i];
-			self.flags.push(type.propertyFlags);
-			self.heapBytes.push(clampVkLimit64(told.memoryHeaps[i64(type.heapIndex)].size));
+			i64 bytes = clampVkLimit64(told.memoryHeaps[i64(type.heapIndex)].size);
+			flags.push(type.propertyFlags);
+			heapBytes.push(bytes);
+			if ((type.propertyFlags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) != 0) {
+				own = Math.max(own, bytes);
+				reached = (type.propertyFlags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) != 0 ? Math.max(reached, bytes) : reached;
+			}
 		}
+		self.flags = flags;
+		self.heapBytes = heapBytes;
+		self.reachesAll = reached == own;
 	}
 
 	/// Whether type `kind` has all the properties `wanted`, and none that needs a feature.
