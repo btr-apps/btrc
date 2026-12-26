@@ -19,16 +19,13 @@ const i64 MOST_SIZES = 2000;
 
 /// What is known about the text of a label.
 class DomLabelText {
-	const f64 width;
-	const i64 lines;
+	f64 width = 0.0;
+	i64 lines = 0;
 	/// The width for which its lines were counted last, and how many there were.
 	f64 countedWidth = -1.0;
 	i64 counted = 0;
 
-	DomLabelText(f64 width, i64 lines) {
-		self.width = width;
-		self.lines = lines;
-	}
+	DomLabelText() {}
 }
 
 /// A copy of a control that is only there to be measured, and the name of its size.
@@ -39,7 +36,14 @@ struct ControlCopy {
 
 class DomTextMeasurer implements ITextMeasurer {
 	private const CanvasRenderingContext2D pen;
+	/// The font that the pen has, and what `penStyle` was made of last.
 	private string penFont = "";
+	private string penStyle = "";
+	private TextFont? styled = null;
+	private f64 styledSize = 0.0;
+	/// The style that `broken` has.
+	private TextFont? brokenFont = null;
+	private Size brokenSize = Size();
 	private const Element ruler;
 	private const Element broken;
 	private HandleMap<View, DomLabelText> texts = HandleMap<View, DomLabelText>();
@@ -83,9 +87,18 @@ class DomTextMeasurer implements ITextMeasurer {
 		return TextMetrics_width(CanvasRenderingContext2D_measureText(self.pen, text));
 	}
 
+	private string styleOfPen(TextFont font, f64 size) {
+		if (self.styled != font || self.styledSize != size) {
+			self.styled = font;
+			self.styledSize = size;
+			self.penStyle = penFont(font, size);
+		}
+		return self.penStyle;
+	}
+
 	@ui public TextExtent measure(Handle<View> label, string text, TextFont font) {
 		f64 size = self.look.sizeOf(font);
-		string pen = penFont(font, size);
+		string pen = self.styleOfPen(font, size);
 		f64 widest = 0.0;
 		i64 lines = 0;
 		if (!text.contains("\n")) {
@@ -98,8 +111,11 @@ class DomTextMeasurer implements ITextMeasurer {
 			}
 		}
 		// The browser places letters by parts of a pixel, and a text that is a little too wide would lose its last word.
-		DomLabelText known = DomLabelText(Math.ceil(widest + 0.05), lines);
+		DomLabelText known = self.texts[label] || DomLabelText();
 		self.texts[label] = known;
+		known.width = Math.ceil(widest + 0.05);
+		known.lines = lines;
+		known.countedWidth = -1.0;
 		return TextExtent(known.width, lines, lineHeightOf(size));
 	}
 
@@ -118,7 +134,11 @@ class DomTextMeasurer implements ITextMeasurer {
 		if (width != found.countedWidth) {
 			f64 size = self.look.sizeOf(font);
 			f64 height = lineHeightOf(size);
-			HTMLElement_setStyle(self.broken, f"{fontStyle(font, size)}width:{width}px");
+			if (self.brokenFont != font || self.brokenSize != Size(width, size)) {
+				self.brokenFont = font;
+				self.brokenSize = Size(width, size);
+				HTMLElement_setStyle(self.broken, f"{fontStyle(font, size)}width:{width}px");
+			}
 			Node_setTextContent(self.broken, text);
 			found.countedWidth = width;
 			found.counted = Math.max(1, i64(Math.round(f64(HTMLElement_offsetHeight(self.broken)) / height)));

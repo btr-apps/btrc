@@ -499,7 +499,8 @@ conventions = "web"
 idl = ["tables/dom.webidl"]
 symbols = [
 	"Array.constructor", "Array.of", "Array.push", "Blob.arrayBuffer", "Blob.constructor", "Blob.name", "Blob.size",
-	"Blob.slice", "CSSStyleDeclaration.getPropertyValue", "CanvasRenderingContext2D.beginPath", "CanvasRenderingContext2D.clip",
+	"Blob.slice", "CSSStyleDeclaration.getPropertyValue", "CSSStyleDeclaration.setProperty", "CanvasRenderingContext2D.beginPath",
+	"CanvasRenderingContext2D.clip",
 	"CanvasRenderingContext2D.drawImage", "CanvasRenderingContext2D.fill", "CanvasRenderingContext2D.fillRect",
 	"CanvasRenderingContext2D.fillText", "CanvasRenderingContext2D.lineTo", "CanvasRenderingContext2D.measureText",
 	"CanvasRenderingContext2D.moveTo", "CanvasRenderingContext2D.putImageData", "CanvasRenderingContext2D.rect",
@@ -523,7 +524,7 @@ symbols = [
 	"HTMLInputElement.setMultiple", "HTMLInputElement.setName", "HTMLInputElement.setPlaceholder", "HTMLInputElement.setStep",
 	"HTMLInputElement.setType", "HTMLInputElement.setValue", "HTMLInputElement.value", "HTMLInputElement.valueAsNumber",
 	"HTMLLabelElement.setHtmlFor", "HTMLMeterElement.setHigh", "HTMLMeterElement.setMax", "HTMLMeterElement.setMin",
-	"HTMLMeterElement.setValue", "HTMLProgressElement.setMax", "HTMLProgressElement.setValue",
+	"HTMLMeterElement.setValue", "HTMLNumberedElement.setAttribute", "HTMLNumberedElement.style", "HTMLProgressElement.setMax", "HTMLProgressElement.setValue",
 	"HTMLSelectElement.selectedIndex", "HTMLSelectElement.setSelectedIndex", "ImageData.constructor", "JSON.parse",
 	"KeyboardEvent.code", "KeyboardEvent.key", "MediaQueryList.matches", "MessageChannel.constructor", "MessageChannel.port1",
 	"MessageChannel.port2", "MessagePort.postMessage", "MessagePort.start", "Navigator.clipboard", "Navigator.platform",

@@ -37,6 +37,10 @@ class DomPeer {
 	const ControlKind kind;
 	/// Another one when the cell of a list that it's in gets another item.
 	Element element;
+	/// The id of the element, which stays.
+	const string id;
+	/// The style of the element, once a number in it has changed alone, or null.
+	CSSStyleDeclaration? style = null;
 	const DomScroll? scroll;
 	Handle<View> parent = Handle();
 	/// Where it is in the window, or null until it is arranged.
@@ -45,6 +49,7 @@ class DomPeer {
 	Rect? frame = null;
 	/// What the app has set, as a style.
 	string look = "";
+	f64 opacity = 1.0;
 	/// The most lines of a label, or 0 without a limit, and how far they are apart.
 	i64 mostLines = 0;
 	f64 lineHeight = 0.0;
@@ -55,6 +60,8 @@ class DomPeer {
 	KeptMenu? menu = null;
 	/// How far from its place it's seen while it moves there.
 	Point shift = Point();
+	/// Whether its style says that it's seen away from its place.
+	private bool isAway = false;
 	/// Whether the app hides this view itself, and whether it goes now and is only seen until it has faded.
 	bool isHidden = false;
 	bool isLeaving = false;
@@ -70,31 +77,83 @@ class DomPeer {
 	string itemRole = "";
 	/// What a cell of a list shows.
 	DomCell? cell = null;
-	/// The item of a list that has the keys for a screen reader, or null.
+	/// The item of a list that has the keys for a screen reader, or null, and the cell that shows it.
 	u64? lead = null;
+	Handle<View> leadCell = Handle();
 	/// Whether a row of a form has another one above it.
 	bool isBelow = false;
 
-	DomPeer(ControlKind kind, Element element) {
+	DomPeer(ControlKind kind, Element element, string id) {
 		self.kind = kind;
 		self.element = element;
+		self.id = id;
 		self.scroll = kind == ControlKind.Viewport ? DomScroll(element) : null;
 	}
 
-	/// The style of its element, for a place in the element around it.
-	string styleAt(Rect frame) {
-		string place = f"left:{frame.x}px;top:{frame.y}px;width:{frame.width}px;height:{frame.height}px;{self.look}";
-		if (self.kind != ControlKind.Label) {
-			return self.moved(place);
+	/// Writes the whole style of its element, which has its place with it. One without a place yet gets its style with that.
+	void writeStyle() {
+		Rect? frame = self.frame;
+		if (frame == null) {
+			return;
 		}
 		i64 lines = self.linesIn(frame.height);
-		return self.moved(lines > 1 ? f"{place}-webkit-line-clamp:{lines};" : place);
+		if (self.kind == ControlKind.Label) {
+			Element_setClassName(self.element, lines > 1 ? "n label lines" : "n label");
+		}
+		Point away = self.away;
+		self.isAway = away != Point();
+		string clamp = self.kind == ControlKind.Label && lines > 1 ? f"-webkit-line-clamp:{lines};" : "";
+		string moved = self.isAway ? f"--dx:{away.x};--dy:{away.y};translate:calc(var(--dx)*1px) calc(var(--dy)*1px);transition:none;" : "";
+		HTMLElement_setStyle(self.element, f"--x:{frame.x};--y:{frame.y};--w:{frame.width};--h:{frame.height};opacity:{self.opacity};{self.look}{clamp}{moved}");
 	}
 
-	/// The style `place` with how far from there the view is seen. The browser moves it with all that is in it, without a layout.
-	private string moved(string place) {
-		f64 down = self.shift.y + self.swiped;
-		return self.shift.x == 0.0 && down == 0.0 ? place : f"{place}translate:{self.shift.x}px {down}px;transition:none;";
+	/// Gives its element the place `frame`. Only the numbers that are others than before go to the browser, unless a label breaks its lines
+	/// in another way.
+	void place(Rect frame) {
+		Rect? before = self.frame;
+		self.frame = frame;
+		if (before == null || self.linesIn(before.height) != self.linesIn(frame.height)) {
+			self.writeStyle();
+			return;
+		}
+		self.writeNumber("--x", before.x, frame.x);
+		self.writeNumber("--y", before.y, frame.y);
+		self.writeNumber("--w", before.width, frame.width);
+		self.writeNumber("--h", before.height, frame.height);
+	}
+
+	/// How far from its place the view is seen. The browser moves it with all that is in it, without a layout.
+	private Point away { get => Point(self.shift.x, self.shift.y + self.swiped); }
+
+	/// Lets the view be seen `shift` from its place, and `swiped` further down.
+	void move(Point shift, f64 swiped) {
+		Point before = self.away;
+		self.shift = shift;
+		self.swiped = swiped;
+		Point now = self.away;
+		if (self.isAway != (now != Point())) {
+			self.writeStyle();
+		} else if (self.isAway) {
+			self.writeNumber("--dx", before.x, now.x);
+			self.writeNumber("--dy", before.y, now.y);
+		}
+	}
+
+	void fade(f64 opacity) {
+		f64 before = self.opacity;
+		self.opacity = opacity;
+		if (self.frame != null) {
+			self.writeNumber("opacity", before, opacity);
+		}
+	}
+
+	private void writeNumber(string property, f64 before, f64 now) {
+		if (now == before) {
+			return;
+		}
+		CSSStyleDeclaration style = self.style || HTMLNumberedElement_style(self.element);
+		self.style = style;
+		CSSStyleDeclaration_setProperty(style, property, now);
 	}
 
 	/// How many lines a label shows that is `height` high.

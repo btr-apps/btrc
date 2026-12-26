@@ -188,28 +188,11 @@ class DomBackend implements IUIBackend {
 	Handle<View> nodeOf(Element? inner) {
 		Element? element = inner == null ? null : Element_closest(inner, "[id]");
 		string id = element == null ? "" : Element_id(element);
-		i64 dash = id.indexOf("-");
-		i64? slot = id.startsWith("n") ? id.slice(1, dash < 0 ? id.length : dash).parseI64() : null;
+		i64? slot = id.startsWith("n") ? id.sliceFrom(1).parseI64() : null;
 		if (slot == null || slot < 0 || slot >= self.peers.slotCount) {
 			return Handle();
 		}
-		Handle<View> node = self.peers.handleAt(slot);
-		return dash < 0 ? node : self.cellWith(node, id.sliceFrom(dash + 1).parseU64());
-	}
-
-	/// The cell of `list` that shows the item `key`, or none.
-	private Handle<View> cellWith(Handle<View> list, u64? key) {
-		DomPeer? peer = self.peers[list];
-		DomScroll? scroll = peer.scroll;
-		if (scroll != null && key != null) {
-			for child in scroll.children {
-				DomCell? cell = self.peers[child].cell;
-				if (cell != null && cell.hasId && cell.key == key) {
-					return child;
-				}
-			}
-		}
-		return Handle();
+		return self.peers.handleAt(slot);
 	}
 
 	/// Lets `endFrame` put the cells of `list` in order.
@@ -233,7 +216,7 @@ class DomBackend implements IUIBackend {
 				DomScroll? scroll = peer.scroll;
 				if (tree != null && peer != null && scroll != null) {
 					scroll.hasOtherItems = false;
-					hasMoved = self.items.settle(tree, list, peer, self.peers) || hasMoved;
+					hasMoved = self.items.settle(tree, peer, self.peers) || hasMoved;
 				}
 			}
 			self.otherLists.clear();
@@ -269,8 +252,8 @@ class DomBackend implements IUIBackend {
 		if (!before.isNone) {
 			self.destroyNativeNode(before);
 		}
-		DomPeer peer = DomPeer(kind, kind == ControlKind.Window ? self.root : makeControl(kind));
-		Element_setId(peer.element, f"n{handle.slot}");
+		DomPeer peer = DomPeer(kind, kind == ControlKind.Window ? self.root : makeControl(kind), f"n{handle.slot}");
+		Element_setId(peer.element, peer.id);
 		self.peers[handle] = peer;
 		if (kind == ControlKind.Dialog || kind == ControlKind.Popover) {
 			self.layers.push(handle);
@@ -354,8 +337,11 @@ class DomBackend implements IUIBackend {
 			string look = styleOf(tree, handle, kind, self.themeMode, self.look);
 			if (look != peer.look || kind == ControlKind.Label && (dirtyMask & PROP_BIT_MOST_LINES) != 0) {
 				peer.look = look;
-				self.writeStyle(peer);
+				peer.writeStyle();
 			}
+		}
+		if ((dirtyMask & PROP_BIT_OPACITY) != 0) {
+			peer.fade(tree.opacityOf(handle));
 		}
 		if ((dirtyMask & SIZING_BITS) != 0 && controlHasOwnSize(kind)) {
 			self.measurer.follow(handle);
@@ -413,18 +399,6 @@ class DomBackend implements IUIBackend {
 		}
 	}
 
-	/// Writes the look and the place of an element at once. One that has no place yet gets its look with it.
-	private void writeStyle(DomPeer peer) {
-		Rect? frame = peer.frame;
-		if (frame == null) {
-			return;
-		}
-		if (peer.kind == ControlKind.Label) {
-			Element_setClassName(peer.element, peer.linesIn(frame.height) > 1 ? "n label lines" : "n label");
-		}
-		HTMLElement_setStyle(peer.element, peer.styleAt(frame));
-	}
-
 	/// The point of the window at which the places in the element of `parent` begin.
 	private Point originIn(DomPeer? parent) {
 		Rect? rect = parent.rect;
@@ -445,9 +419,10 @@ class DomBackend implements IUIBackend {
 		}
 		peer.rect = rect;
 		if (peer.frame != frame) {
-			peer.frame = frame;
-			if (peer.kind != ControlKind.Window) {
-				self.writeStyle(peer);
+			if (peer.kind == ControlKind.Window) {
+				peer.frame = frame;
+			} else {
+				peer.place(frame);
 			}
 		}
 	}
@@ -482,9 +457,8 @@ class DomBackend implements IUIBackend {
 
 	public void shiftNode(Handle<View> handle, f64 x, f64 y) {
 		DomPeer? peer = self.peers[handle];
-		if (peer != null && peer.kind != ControlKind.Window && peer.shift != Point(x, y)) {
-			peer.shift = Point(x, y);
-			self.writeStyle(peer);
+		if (peer != null && peer.kind != ControlKind.Window) {
+			peer.move(Point(x, y), peer.swiped);
 		}
 	}
 
@@ -613,8 +587,7 @@ class DomBackend implements IUIBackend {
 		if (peer == null) {
 			return 0.0;
 		}
-		peer.swiped = moved;
-		self.writeStyle(peer);
+		peer.move(peer.shift, moved);
 		return peer.frame.height || 0.0;
 	}
 

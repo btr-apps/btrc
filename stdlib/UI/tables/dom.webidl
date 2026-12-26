@@ -93,6 +93,7 @@ interface MediaQueryList {
 [Exposed=Window]
 interface CSSStyleDeclaration {
   DOMString getPropertyValue(DOMString property);
+  undefined setProperty(DOMString property, double value);
 };
 
 [Exposed=*]
@@ -213,6 +214,14 @@ interface Element {
   undefined append(DOMString text);
   undefined remove();
   undefined setPointerCapture(long pointerId);
+};
+
+// The same elements for the numbers that change with each new row of a list. A browser makes the text of a number itself, so the
+// program makes none.
+[Exposed=Window]
+interface HTMLNumberedElement {
+  readonly attribute CSSStyleDeclaration style;
+  undefined setAttribute(DOMString name, double value);
 };
 
 // The options of a call, such as `focus`. They are an object without a class, and its text in JSON makes one.
