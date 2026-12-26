@@ -1,0 +1,16 @@
+//! Moved from test_vectors.Vectors.
+
+@gpu(compute) void bad() {
+	discardPixel(); // 2: error E0136: 'discardPixel' has effect 'gpuPixelOnly', forbidden here (gpuPixelOnly)
+}
+
+void dspAndGpuEffectAndStageChecks3() {
+	
+}
+
+@gpu(vertex) void b() {} // 14: error E0103: expected a gpuvertexoutput, found void
+
+/// A vertex shader returns a position or a struct with a field marked @position.
+void gpuEntryValidationAndBufferRestrictions4() {
+	
+}

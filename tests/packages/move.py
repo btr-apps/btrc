@@ -6,7 +6,7 @@ It writes `tests/packages/<Package>`, where each program is a `@test` function, 
 a comment beside each mistake has its error. `literal.py` finds what a test expects without a build. So a moved test that
 passes gives what the Python one wants. One that doesn't is written into a module of its own, in case another program was
 in its way, and if it still doesn't pass it is left out and listed. moved.toml says which Python tests have moved; nothing
-here deletes one.
+here deletes one. Modules that somebody has written by hand stay as they are.
 """
 
 from __future__ import annotations
@@ -32,9 +32,11 @@ PACKAGES = ROOT / "tests" / "packages"
 MOVED = PACKAGES / "moved.toml"
 SYMBOLS = jobs.language({"language": str(LANGUAGE), "identity": "moves"}).symbols
 MOST_LINES = 700  # of a module: the repository allows 1,000
+WIDTH = 110
 REPORT = re.compile(r"(?:([^:]+)(?::(\d+):(\d+))?: )?error (E\d{4}): (.*)", re.S)
 FAILED = re.compile(r"FAILED (\S+?): (.*)\. Again: btrc-build test (\S+)(?: (\S+))?$")
 MAIN = re.compile(r"\b(void|i32) main\(\)")
+OURS = "//! Moved from "  # how a module begins that this tool wrote
 
 
 class Unmovable(Exception):
@@ -127,6 +129,18 @@ def items(source: str) -> list[tuple[Item, int, int]]:
     return found
 
 
+def wrapped(texts: list[str]) -> str:
+    """The items of a list, on one line if they fit."""
+    if sum(map(len, texts)) + 2 * len(texts) < WIDTH:
+        return ", ".join(texts)
+    lines = [""]
+    for text in texts:
+        if lines[-1] and len(lines[-1]) + len(text) > WIDTH:
+            lines.append("")
+        lines[-1] += f"{' ' if lines[-1] else ''}{text},"
+    return "".join(f"\n\t\t{line}" for line in lines) + "\n\t"
+
+
 def words(source: str) -> set[str]:
     return set(re.findall(r"[A-Za-z_]\w*", source))
 
@@ -157,6 +171,8 @@ def program(test: Literal, made: Made, name: str) -> Program:
         files = {file: text for file, text in files.items() if file not in same}
         if same:
             made.corpus.append(made.name)
+    if any(text.count("\n") > MOST_LINES for text in files.values()):
+        raise Unmovable("a program that Python makes, too long for a module")
     mains = [file for file, text in files.items() if MAIN.search(text)]
     if len(mains) != 1:
         raise Unmovable("no main without arguments" if not mains else "more than one main")
@@ -171,6 +187,8 @@ def program(test: Literal, made: Made, name: str) -> Program:
         new.apart, new.function = True, MAIN.sub(lambda found: f"{found[1]} {name}()", source, count=1).strip("\n")
         return new
     new.words = words(source) - {"main"}
+    if name in new.words or name in SYMBOLS:
+        new.name = name = f"{name}Test"
     for item, _, _ in parts:
         if item.names == ("import",):
             new.imports += re.findall(r"import [^;]*;(?: //.*)?", item.text)
@@ -190,9 +208,7 @@ def program(test: Literal, made: Made, name: str) -> Program:
     new.function = f"{new.function[:found.start()]}{found[1]} {name}(){new.function[found.end():]}".strip("\n")
     if not made.errors:
         head, _, body = new.function.partition("{")
-        list_ = ", ".join(map(quoted, made.printed))
-        if len(list_) > 110:
-            list_ = "\n\t\t" + ",\n\t\t".join(map(quoted, made.printed)) + ",\n\t"
+        list_ = wrapped(list(map(quoted, made.printed)))
         new.function = f"@test {head.lstrip()}{{\n\tTest.prints([{list_}]);\n{body.lstrip(chr(10))}"
         if not body.startswith("\n"):  # `void main() { ... }` on one line
             new.function = f"@test {head.lstrip()}{{\n\tTest.prints([{list_}]);\n\t{body.strip().removesuffix('}').strip()}\n}}"
@@ -202,8 +218,8 @@ def program(test: Literal, made: Made, name: str) -> Program:
 class Module:
     """A module of the new package, with the programs that can stand in it together."""
 
-    def __init__(self, path: str, about: str):
-        self.path, self.about, self.programs = path, about, []
+    def __init__(self, about: str):
+        self.about, self.programs = about, []
         self.imports, self.items, self.words, self.parts = [], {}, set(), []
 
     @property
@@ -267,28 +283,32 @@ def split(tests: list[Literal], apart: set[str]) -> tuple[list[Program], dict[st
 
 
 def modules(programs: list[Program], package: str) -> dict[str, Module]:
-    """Puts the programs into modules: those of a class of tests together, as far as their names allow it."""
+    """Puts the programs into modules, by path: those of a class of tests together, as far as their names allow it."""
+    owners: dict[str, list[Module]] = {}
     found: dict[str, Module] = {}
     for new in programs:
-        owner = pascal(new.test.split(".")[-2]).removesuffix("Tests").removesuffix("Test")
-        about = f"Moved from {new.test.rpartition('.')[0]}."
+        owner = pascal(new.test.split(".")[-2]).removeprefix("Test").removesuffix("Tests").removesuffix("Test")
+        about = OURS.removeprefix("//! ") + new.test.rpartition(".")[0] + "."
         if new.others:  # a folder of its own, since other modules have its names too
-            folder = pascal(new.name)
+            folder = f"{owner}.{pascal(new.name)}"
             for file, text in list(new.others.items()):
                 new.others[file] = renamed(text, new.made.name, folder, new.others, package)
             new.imports = [renamed(each, new.made.name, folder, new.others, package) for each in new.imports]
             new.function = renamed(new.function, new.made.name, folder, new.others, package) if new.apart else new.function
-            found[f"{folder}/Program.btrc"] = module = Module(f"{folder}/Program.btrc", about)
+            found[f"{folder.replace('.', '/')}/Program.btrc"] = module = Module(about)
             module.add(new)
             continue
-        number = 1
-        while True:
-            path = f"{owner}Test{number if number > 1 else ''}.btrc"
-            module = found.setdefault(path, Module(path, about))
-            if module.takes(new):
-                module.add(new)
-                break
-            number += 1
+        mine = owners.setdefault(owner, [])
+        module = next((each for each in mine if each.takes(new)), None)
+        if not module:
+            mine.append(module := Module(about))
+        module.add(new)
+    for owner, mine in owners.items():
+        for module in mine:  # one module has the name of its class, and several have those of their first tests
+            path = f"{owner}Test" if len(mine) == 1 else f"{owner}/{pascal(module.programs[0].name)}"
+            while f"{path}.btrc" in found or (PACKAGES / folder_of(package) / f"{path}.btrc").exists():
+                path += "2"
+            found[f"{path}.btrc"] = module
     return found
 
 
@@ -300,16 +320,40 @@ def renamed(text: str, old: str, folder: str, files: dict[str, str], package: st
     return text
 
 
+def folder_of(name: str) -> str:
+    """The folder of a package. One with tests is named like what it tests, and its name in btrc.toml says `Tests` too."""
+    return name.removesuffix("Tests")
+
+
+def clear(folder: Path) -> None:
+    """Removes the modules that this tool wrote. If nobody has written one by hand, the folder goes too."""
+    for path in list(folder.rglob("*.btrc")):
+        if path.exists() and path.read_text().startswith(OURS):
+            if path.name == "Program.btrc":
+                shutil.rmtree(path.parent)
+            else:
+                path.unlink()
+    for path in sorted(folder.rglob("*"), reverse=True):
+        if path.is_dir() and not any(path.iterdir()):
+            path.rmdir()
+    if not [path for path in folder.rglob("*.btrc") if path.name != "Main.btrc" and "build" not in path.parts]:
+        shutil.rmtree(folder, ignore_errors=True)
+
+
 def write(package: str, programs: list[Program], errors: bool) -> dict[str, Module]:
     """Writes one package. Returns its modules by path."""
     folder = PACKAGES / package
-    shutil.rmtree(folder, ignore_errors=True)
-    folder.mkdir(parents=True)
+    clear(folder)
+    folder.mkdir(parents=True, exist_ok=True)
     name = f"{package}Tests" if not errors else package
     found = modules(programs, name)
     stdlib = {each for new in programs for each in new.made.stdlib} | ({"Library.Core", "Library.Testing"} if not errors else set())
     corpus = {each for new in programs for each in new.made.corpus
               if any(f"import {each}." in text for text in (*new.imports, new.function, *new.others.values()))}
+    if (folder / "btrc.toml").exists():
+        known = tomllib.loads((folder / "btrc.toml").read_text())
+        stdlib |= set(known["package"]["stdlib"])
+        corpus |= set(known.get("dependencies", ()))
     about = "Programs that the compiler refuses. A comment beside each mistake has its error" if errors else "Tests"
     lines = [f"# {about}. Most were moved from Python by move.py.", "[package]", f'name = "{name}"', f"stdlib = {json.dumps(sorted(stdlib))}"]
     if corpus:
@@ -347,7 +391,7 @@ def agree(package: str, tests: list[Literal], errors: bool) -> tuple[list[Progra
         programs, left = split([each for each in tests if each.name not in out], apart)
         out |= left
         if not programs:
-            shutil.rmtree(PACKAGES / package, ignore_errors=True)
+            clear(PACKAGES / package)
             return [], out
         found, again = write(package, programs, errors), 0
         numbers = {id(new): number for test in tests for number, new in enumerate(
@@ -355,8 +399,8 @@ def agree(package: str, tests: list[Literal], errors: bool) -> tuple[list[Progra
         for where, why in run(package):
             file, _, line = where.partition(":")
             if file.endswith(".btrc"):
-                path = next((path for path, module in found.items() if path == file or "/" in file and path.startswith(
-                    file.rpartition("/")[0] + "/")), None)
+                path = next((path for path, module in found.items() if path == file or "/" in file and path.endswith("/Program.btrc") and file.startswith(
+                    path.removesuffix("Program.btrc"))), None)
                 guilty = found[path].programs if path else []
                 guilty = [new for new in guilty if at(PACKAGES / package / file, new, int(line.split(":")[0] or 0))] or guilty
             else:

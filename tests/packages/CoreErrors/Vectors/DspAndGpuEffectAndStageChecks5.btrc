@@ -1,0 +1,7 @@
+//! Moved from test_vectors.Vectors.
+
+@gpu(compute) class C {} // 15: error E0001: expected a type, found 'class'
+
+void dspAndGpuEffectAndStageChecks5() {
+	
+}

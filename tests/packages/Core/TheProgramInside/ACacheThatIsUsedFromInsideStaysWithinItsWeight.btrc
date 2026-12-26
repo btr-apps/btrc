@@ -1,0 +1,117 @@
+//! Moved from test_core_maps.TheProgramInside.
+
+import Library.Core.Collections.WeightedCache;
+import Library.Core.Math.Random;
+import Library.Testing.Test;
+
+class Item {
+	public i64 id;
+	Function<void(i64)>? end;
+	public Item? other = null;
+	public static i64 failed = 0;
+	public Item(i64 id, Function<void(i64)>? end = null) {
+		self.id = id;
+		self.end = end;
+	}
+	public ~Item() {
+		try {
+			Function<void(i64)>? end = self.end;
+			if (end != null) {
+				end(self.id);
+			}
+		} catch (IError error) {
+			Item.failed += 1;
+		}
+	}
+}
+
+string ids(IIterable<Item> items) {
+	StringBuilder out = StringBuilder();
+	for item in items {
+		out.append(f"{item.id} ");
+	}
+	return out.toString();
+}
+
+i64 idOf(Item? item) {
+	return item == null ? 0 : item.id;
+}
+
+class Key implements IHashable {
+	public static i64 compared = 0;
+	public i64 id;
+	i64 hashes;
+	public Function<void()>? atEqual = null;
+	public Function<void()>? atHash = null;
+	/// Keys have `hashes` different hashes.
+	public Key(i64 id, i64 hashes = 1) {
+		self.id = id;
+		self.hashes = hashes;
+	}
+	public u64 hashCode() {
+		Function<void()>? call = self.atHash;
+		if (call != null) { call(); }
+		return u64(self.id % self.hashes);
+	}
+	public bool operator ==(Key other) {
+		Key.compared += 1;
+		Function<void()>? call = self.atEqual || other.atEqual;
+		if (call != null) { call(); }
+		return self.id == other.id;
+	}
+}
+
+void run() {
+	Random random = Random(7);
+	WeightedCache<Key, Item> cache = WeightedCache<Key, Item>(20);
+	i64 depth = 0;
+	i64 over = 0;
+	i64 calls = 0;
+	Function<void()>? change = null;
+	change = () => {
+		calls += 1;
+		if (cache.totalWeight > cache.maxWeight) { over += 1; }
+		if (depth < 3) {
+			depth += 1;
+			i64 action = random.nextRange(0, 20);
+			i64 id = random.nextRange(0, 40);
+			if (action < 12) { cache.put(Key(id, 5), Item(id, (ended) => { Function<void()>? call = change; if (call != null) { call(); } }), random.nextRange(0, 9)); }
+			else if (action < 17) { cache.remove(Key(id, 5)); }
+			else if (action < 19) { cache[Key(id, 5)]; }
+			else if (random.nextRange(0, 10) == 0) { cache.clear(); }
+			depth -= 1;
+		}
+	};
+	cache.onEvict = (key, value) => { Function<void()>? call = change; if (call != null) { call(); } };
+	bool isWhole = true;
+	for (i64 step = 0; step < 6000; step += 1) {
+		Key asks = Key(random.nextRange(0, 40), 5);
+		asks.atEqual = step % 3 == 0 ? change : null;
+		try {
+			cache.put(asks, Item(asks.id), random.nextRange(0, 22));
+		} catch (StateError error) {
+			// It was changed at a hundred comparisons in a row.
+		}
+		asks.atEqual = null;
+		if (cache.totalWeight > cache.maxWeight) { over += 1; }
+		i64 seen = 0;
+		for (i64 id = 0; id < 40; id += 1) {
+			Item? item = cache.peek(Key(id, 5));
+			if (item != null) { seen += 1; }
+		}
+		isWhole = isWhole && seen == cache.length;
+	}
+	change = null;
+	cache.onEvict = null;
+	// Everything but the last entry has to go, in whatever order it was used.
+	cache.put(Key(100), Item(100), 20);
+	isWhole = isWhole && cache.length == 1 && cache.totalWeight == 20;
+	Console.print(f"over {over}, whole {isWhole}, inside {calls > 10000}");
+}
+
+/// `onEvict`, `==` and the destructor of a value put, remove and clear while `put` makes room.
+@test void aCacheThatIsUsedFromInsideStaysWithinItsWeight() {
+	Test.prints(["over 0, whole true, inside true", "errors in destructors: 0"]);
+	run();
+	Console.print(f"errors in destructors: {Item.failed}");
+}

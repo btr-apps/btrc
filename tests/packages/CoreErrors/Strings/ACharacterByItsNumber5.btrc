@@ -1,0 +1,5 @@
+//! Moved from test_strings.Strings.
+
+void aCharacterByItsNumber5() {
+	Console.print("\u{0000041}"); // 17: error E0001: '\u' isn't an escape: a backslash is written '\\', and a character by its number '\u{41}'
+}
