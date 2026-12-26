@@ -15,6 +15,7 @@ modules = [
 	{ module = "SystemTests.NamesForCTest", os = ["macos", "ios", "ipados", "linux", "android"], file = "NamesForCTest.btrc" },
 	{ module = "SystemTests.SleepTool", os = ["macos", "ios", "ipados", "android"], file = "SleepTool.btrc" },
 	{ module = "SystemTests.SleepTool", os = ["linux"], file = "SleepToolLinux.btrc" },
+	{ module = "SystemTests.SwappedFolderTest", os = ["macos", "ios", "ipados", "linux", "android"], file = "SwappedFolderTest.btrc" },
 	{ module = "SystemTests.TerminalTest", os = ["macos", "ios", "ipados", "linux", "android"], file = "TerminalTest.btrc" },
 	{ module = "SystemTests.UsbFoldersTest", os = ["linux"], file = "UsbFoldersTest.btrc" },
 ]
