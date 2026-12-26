@@ -9,6 +9,7 @@ import io
 import json
 import os
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -17,6 +18,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from patience import connection_of
 from tests.devices import DEVICES, Missing, available, device, run_on, suite
 from tests.devices.android import PHONES, Emulator
 
@@ -30,6 +32,15 @@ from tests.devices import suite
 suite.end_with_runner()
 print(subprocess.Popen(["sleep", "90"]).pid, flush=True)
 time.sleep(90)
+"""
+# A test that waits for a program as long as that runs, and then for ever.
+WAITS = """import subprocess, threading, time
+from tests.devices import suite
+suite.WAITING, suite.LOOK = 2, 0.2
+threading.Thread(target=suite.end_when_waiting, daemon=True).start()
+subprocess.Popen(["sleep", "4"]).wait()
+print("its program has ended", flush=True)
+threading.Event().wait()
 """
 RUNNER = f"import sys, time; from tests.devices import suite; suite.child([sys.executable, '-c', {CHILD!r}]); time.sleep(90)"
 SCRATCH = """import subprocess, sys, time
@@ -99,6 +110,15 @@ class TestDevices(unittest.TestCase):
                 self.assertEqual(said.exists() and said.read_text(), wanted == suite.UNSETTLED and (
                     "no place" if there is True else "phone went away while it ran this program"))
 
+    def test_a_wait_for_nothing_ends(self):
+        with socket.create_server(("127.0.0.1", 0)) as listener:
+            failing = subprocess.Popen([sys.executable, "-c", "raise SystemExit('no port')"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            with self.assertRaisesRegex(AssertionError, "It ended with 1 and said '' and 'no port"):
+                connection_of(failing, listener, 60)
+        waits = subprocess.run([sys.executable, "-c", WAITS], capture_output=True, text=True, timeout=60)
+        self.assertEqual((waits.returncode, waits.stdout), (suite.WAITED, "its program has ended\n"))
+        self.assertIn("in <module>", waits.stderr)
+
     def test_a_runner_that_is_killed_leaves_nothing_behind(self):
         for name, script in (("a class of tests", RUNNER), ("a worker that fills the store", STORE)):
             with self.subTest(name), subprocess.Popen(
@@ -162,7 +182,7 @@ class TestDevices(unittest.TestCase):
             with self.subTest(name):
                 if why := device(name).missing():
                     self.skipTest(f"no {name} here: {why}")
-                if device(name).target in ("android", "web"):
+                if device(name).target == "android" or name == "chrome-one-thread":
                     self.skipTest("App.file doesn't open files there yet")
                 self.assertEqual(run_on(name, BROUGHT).output.splitlines(), ["one file", "a file in a folder"])
 
@@ -185,6 +205,13 @@ class TestDevices(unittest.TestCase):
             os.killpg(own.pid, signal.SIGKILL)
             self.assertEqual(own.wait(60), -signal.SIGKILL)
         os.kill(int(other), signal.SIGKILL)
+
+    def test_only_what_an_app_asks_for_can_be_refused(self):
+        for name, package, word, has in (("android", "ui_ios", "camera", "nothing, and the device can refuse microphone, camera, photos"),
+                                         ("iphone", "audio_session", "camera", "microphone, and the device can refuse microphone, photos, location$"),
+                                         ("linux-arm64", "audio_session", "microphone", "microphone, and the device can refuse nothing")):
+            with self.subTest(name), self.assertRaisesRegex(ValueError, rf"no to '{word}' on {name}: \[app.asks\] has {has}"):
+                run_on(name, Path(__file__).parent / package, refuses=[word])
 
     @unittest.skipUnless(sys.platform == "linux", "the emulator runs on Linux")
     def test_a_phone_that_starts_a_program_in_its_own_place_is_still_there(self):

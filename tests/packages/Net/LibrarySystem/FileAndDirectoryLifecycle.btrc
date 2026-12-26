@@ -8,10 +8,11 @@ import Library.Core.Errors.HostErrors;
 import Library.System.Directory;
 import Library.System.File;
 import Library.System.Path;
-import Library.System.{Env, ProcessMetrics};
+import Library.System.{Env, ProcessMetrics, TargetOS};
 import Library.Testing.Test;
 
 @test void fileAndDirectoryLifecycle() {
+	Test.needs(TestNeed.Folders);
 	Test.prints([
 		"true", "true", "true", "true", "true", "true", "true", "true", "true", "true", "true", "true", "true", "true",
 	]);
@@ -152,7 +153,8 @@ import Library.Testing.Test;
 	jobs.close();
 	Console.print(wasOpen && okRan.get() == 1 && group.failedCount == 1 && jobs.add(false).isNone);
 
-	// Resident memory is reported in bytes, a whole number of pages.
+	// Resident memory is reported in bytes, a whole number of pages. A page in a browser isn't told it, and says so.
+	bool isKnown = PlatformInfo.current().target != TargetOS.Web;
 	ProcessSnapshot s0 = ProcessMetrics.sample(10);
 	i64 burn = 0;
 	for (i64 i = 0; i < 50000; i += 1) { burn += i; }
@@ -160,8 +162,8 @@ import Library.Testing.Test;
 	ProcessDelta d = ProcessMetrics.diff(s0, s1);
 	i64 page = Env.pageSize();
 	ProcessSnapshot unknown = ProcessSnapshot(null, null, s0.wallNanos);
-	Console.print(burn > 0 && s0.hasUsage && s1.hasUsage && !unknown.hasUsage
-		&& page > 0 && s0.rssBytes > 0 && s0.rssBytes % page == 0
+	Console.print(burn > 0 && s0.hasUsage == isKnown && s1.hasUsage == isKnown && !unknown.hasUsage
+		&& page > 0 && (s0.rssBytes > 0) == isKnown && s0.rssBytes % page == 0
 		&& s0.peakRSSBytes >= s0.rssBytes && s1.peakRSSBytes >= s0.peakRSSBytes
 		&& s1.wallNanos >= s0.wallNanos && d.allocDelta == 15 && JSON.stringify(s1.toJSONValue()).contains("rss_bytes"));
 }

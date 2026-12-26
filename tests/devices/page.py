@@ -18,6 +18,7 @@ import stat
 import struct
 import tempfile
 import threading
+import urllib.parse
 from collections.abc import Callable
 from pathlib import Path
 
@@ -176,12 +177,21 @@ class Page:
             page = page.replace("<title>", f"<meta name='btrc-memory' content='{memory}'><title>", 1)
         parts = {"/": ("text/html; charset=utf-8", page.encode()), "/program.wasm": ("application/wasm", data)}
 
+        # What the app brings lies beside its program, and `btrc-build bundle` lists it.
+        brought = {f"/{Path(at, name).relative_to(program.parent).as_posix()}": Path(at, name)
+                   for at, _, names in os.walk(program.parent / "Files", followlinks=True) for name in names}
+        listed = program.parent / "bundle.json"
+        parts["/bundle.json"] = ("application/json", listed.read_bytes() if listed.exists() else json.dumps(
+            {"outputs": [{"name": name[1:], "bytes": file.stat().st_size} for name, file in brought.items()]}).encode())
+
         class Handler(http.server.BaseHTTPRequestHandler):
             protocol_version = "HTTP/1.1"  # one connection for all calls
 
             def do_GET(own) -> None:
-                kind, data = parts.get(own.path, ("text/plain", b""))
-                own.answer(200 if own.path in parts else 404, kind, data)
+                file = brought.get(urllib.parse.unquote(own.path))
+                kind, data = ("application/octet-stream", file.read_bytes()) if file else parts.get(own.path, ("text/plain", b""))
+                first, _, last = own.headers.get("Range", "").removeprefix("bytes=").partition("-")
+                own.answer(206 if first else 200 if file or own.path in parts else 404, kind, data[int(first):int(last) + 1] if first else data)
 
             def do_POST(own) -> None:
                 body = own.rfile.read(int(own.headers.get("Content-Length") or 0))
