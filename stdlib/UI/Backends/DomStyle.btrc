@@ -1,0 +1,133 @@
+//! DomStyle: how the page of an app looks, in the browser's own style language.
+//!
+//! The controls stay the browser's. The sheet gives them the system's font and takes away what a page of text needs and a window
+//! doesn't. Where they are and what the app has set is in the style of each element.
+
+import Library.Core.Collections.Handle;
+import Library.Image.Color;
+import Library.UI.ControlCatalog;
+import Library.UI.Inspection;
+import Library.UI.MaterialCatalog;
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.ViewTree;
+import Library.UI.View.View;
+import Library.UI.Virtual.ViewportMode;
+
+/// The font of the system that the browser runs on.
+const string SYSTEM_FONT = "system-ui, sans-serif";
+
+/// The style of the whole page. Colors that a person has forced replace those of the app by themselves.
+const string DOM_SHEET = "html,body{margin:0;height:100%;overflow:hidden;overscroll-behavior:none;font-family:system-ui,sans-serif;-webkit-text-size-adjust:100%;text-size-adjust:100%}" +
+	"main,main *{box-sizing:border-box}" +
+	"main{position:fixed;inset:0;overflow:clip;contain:strict;-webkit-user-select:none;user-select:none;-webkit-tap-highlight-color:transparent;cursor:default}" +
+	".n{position:absolute;margin:0;font-family:inherit}" +
+	"input.n,select.n,button.n{-webkit-user-select:auto;user-select:auto}" +
+	".label{overflow:hidden;padding:0 2px;white-space:pre;text-overflow:ellipsis}" +
+	".label.lines{display:-webkit-box;-webkit-box-orient:vertical;white-space:pre-wrap;overflow-wrap:anywhere}" +
+	"button.n{overflow:hidden;white-space:nowrap;text-overflow:ellipsis;touch-action:manipulation}" +
+	"button.n svg{width:1.2em;height:1.2em;vertical-align:-.25em}button.n.both svg{margin-inline-end:.4em}" +
+	"svg{fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round}" +
+	".scroll{overflow-anchor:none;scrollbar-width:thin}.document{position:relative;overflow:clip;contain:strict}" +
+	".scroll:focus:not(:focus-visible),canvas:focus:not(:focus-visible){outline:none}" +
+	"dialog.n{position:fixed;inset:auto;padding:0;border:0;max-width:none;max-height:none;overflow:clip;color:inherit;box-shadow:0 12px 40px #0006}dialog.n::backdrop{background:#0005}" +
+	".popover{box-shadow:0 8px 28px #0005}" +
+	".image{overflow:hidden}.image>*{position:absolute}.image>svg{inset:0;width:100%;height:100%}" +
+	".segments{display:flex;border:0;padding:2px;border-radius:8px;background:color-mix(in srgb,currentColor 12%,transparent)}" +
+	".segments label{position:relative;flex:1 1 0;min-width:0;display:flex;align-items:center;justify-content:center;border-radius:6px;overflow:hidden}" +
+	".segments input{position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0}" +
+	".segments span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:0 8px}" +
+	".segments label:has(:checked){background:Canvas;color:CanvasText;box-shadow:0 1px 3px #0004}.segments label:has(:focus-visible){outline:2px solid Highlight}" +
+	"@supports not (selector(::-webkit-switch-track)){input.switch{appearance:none;-webkit-appearance:none;width:40px;height:22px;border-radius:11px;background:color-mix(in srgb,currentColor 25%,transparent);transition:background .15s}" +
+	"input.switch::before{content:'';position:absolute;left:2px;top:2px;width:18px;height:18px;border-radius:9px;background:#fff;box-shadow:0 1px 2px #0005;transition:translate .15s}" +
+	"input.switch:checked{background:AccentColor}input.switch:checked::before{translate:18px}input.switch:disabled{opacity:.5}}" +
+	"@media (forced-colors:active){input.switch,.segments label{border:1px solid ButtonText}input.switch::before{background:ButtonText}input.switch:checked,.segments label:has(:checked){background:Highlight;forced-color-adjust:none;color:HighlightText}}" +
+	"@media (prefers-reduced-motion:reduce){input.switch,input.switch::before{transition:none}}" +
+	"@media (pointer:coarse){button.n,select.n,input.n:not([type=checkbox]){min-height:44px}}" +
+	".menu{position:fixed;inset:auto;margin:0;padding:4px;border:1px solid color-mix(in srgb,CanvasText 20%,transparent);border-radius:8px;background:Canvas;color:CanvasText;box-shadow:0 8px 28px #0005;max-height:90vh;overflow:auto}" +
+	".menu button{display:flex;width:100%;gap:24px;justify-content:space-between;border:0;border-radius:4px;padding:4px 10px;background:none;color:inherit;font:inherit;text-align:start}" +
+	".menu button:is(:hover,:focus):enabled{background:Highlight;color:HighlightText;outline:none}.menu button:disabled{opacity:.45}.menu hr{border:0;border-top:1px solid color-mix(in srgb,CanvasText 20%,transparent);margin:4px 6px}" +
+	".edges{position:fixed;visibility:hidden;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}" +
+	".ruler{position:fixed;left:0;top:0;visibility:hidden;contain:layout style;width:0;height:0;overflow:clip}.ruler>*{position:absolute}";
+
+/// What `styleOf` depends on.
+const u64 STYLE_BITS = PROP_BIT_VISIBLE | PROP_BIT_OPACITY | PROP_BIT_BACKGROUND | PROP_BIT_FOREGROUND | PROP_BIT_BORDER_COLOR | PROP_BIT_BORDER_WIDTH | PROP_BIT_CORNER_RADIUS | PROP_BIT_FONT_SIZE | PROP_BIT_MATERIAL | PROP_BIT_Z_INDEX | PROP_BIT_LAYOUT;
+
+/// `color` as a style writes it, such as `#1a1e26d8`.
+string cssColor(Color color) {
+	return f"#{color.rgba:08x}";
+}
+
+/// Whether `kind` shows text of its own.
+@inline @realtime bool hasText(ControlKind kind) {
+	return kind == ControlKind.Label || kind == ControlKind.Button || kind == ControlKind.TextField || kind == ControlKind.SearchField || kind == ControlKind.Picker || kind == ControlKind.SegmentedControl;
+}
+
+/// How far a content goes that the app has made wider or higher than its view.
+string overflowOf(ViewportMode mode) {
+	switch (mode) {
+		case ViewportMode.ScrollX:
+			return "overflow:auto hidden;";
+		case ViewportMode.ScrollY:
+			return "overflow:hidden auto;";
+		case ViewportMode.PanZoom2D:
+			return "overflow:auto;";
+		case ViewportMode.Fixed:
+			return "overflow:hidden;";
+	}
+}
+
+/// How the app wants the view of `node` to look, but not where it is. `textZoom` is how much larger than usual a person has the text.
+string styleOf(ViewTree tree, Handle<View> node, ControlKind kind, ThemeMode theme, f64 textZoom) {
+	StringBuilder style = StringBuilder();
+	if (!tree.isVisible(node)) {
+		style.append("visibility:hidden;");
+	}
+	f64 opacity = tree.opacityOf(node);
+	if (opacity != 1.0) {
+		style.append(f"opacity:{opacity};");
+	}
+	i64 level = tree.zIndexOf(node);
+	if (level != 0) {
+		style.append(f"z-index:{level};");
+	}
+	if (hasText(kind)) {
+		f64 size = tree.fontSizeOf(node) * textZoom;
+		style.append(f"font-size:{size}px;line-height:{lineHeightOf(size)}px;");
+	}
+	if (kind == ControlKind.Label || kind == ControlKind.Image) {
+		Color? ink = tree.foregroundOf(node);
+		if (ink != null) {
+			style.append(f"color:{cssColor(ink)};");
+		}
+	}
+	if (kind == ControlKind.Viewport) {
+		style.append(overflowOf(tree.viewportModeOf(node)));
+	}
+	MaterialKind material = tree.materialOf(node);
+	Color? behind = tree.backgroundOf(node);
+	Color? border = tree.borderColorOf(node);
+	f64 width = tree.borderWidthOf(node);
+	if (material != MaterialKind.None) {
+		style.append(f"-webkit-backdrop-filter:blur({materialBlurPx(material)}px) saturate(1.6);backdrop-filter:blur({materialBlurPx(material)}px) saturate(1.6);");
+		behind = behind || materialTint(theme, material);
+		width = border == null ? 1.0 : width;
+		border = border || materialBorder(theme, material);
+	}
+	if (behind != null) {
+		style.append(f"background:{cssColor(behind)};");
+	}
+	if (border != null && width > 0.0) {
+		// An outline takes no room, so what is in the view stays where the layout has put it.
+		style.append(f"outline:{width}px solid {cssColor(border)};outline-offset:{-width}px;");
+	}
+	f64 radius = tree.cornerRadiusOf(node);
+	if (radius > 0.0) {
+		style.append(f"border-radius:{radius}px;");
+	}
+	return style.toString();
+}
+
+/// How far the lines of a text of `size` pixels are apart, which is a whole number of pixels.
+@inline @realtime f64 lineHeightOf(f64 size) {
+	return Math.ceil(size * 1.3);
+}

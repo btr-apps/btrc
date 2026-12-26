@@ -1,0 +1,153 @@
+//! DomText: how large texts and controls are in the browser.
+//!
+//! The width of a text comes from a canvas, which doesn't make the browser lay out the page. Only a text that has to break into lines
+//! is laid out, in an element that nobody sees.
+
+import Library.Core.Collections.{Handle, HandleMap};
+import Library.UI.Backends.{DomControls, DomStyle};
+import Library.UI.ControlCatalog;
+import Library.UI.Inspection;
+import Library.UI.Layout.TextMeasurer;
+import Library.UI.RawDom;
+import Library.UI.View.View;
+
+/// The text size that a browser has unless a person chooses another one.
+const f64 USUAL_TEXT = 16.0;
+
+/// What is known about the text of a label.
+class DomLabelText {
+	const f64 width;
+	const i64 lines;
+	/// The width for which its lines were counted last, and how many there were.
+	f64 countedWidth = -1.0;
+	i64 counted = 0;
+
+	DomLabelText(f64 width, i64 lines) {
+		self.width = width;
+		self.lines = lines;
+	}
+}
+
+class DomTextMeasurer implements ITextMeasurer {
+	private const CanvasRenderingContext2D pen;
+	private f64 penSize = 0.0;
+	private const Element ruler;
+	private const Element broken;
+	private HandleMap<View, DomLabelText> texts = HandleMap<View, DomLabelText>();
+	/// How much larger than usual a person has the text of all pages.
+	f64 zoom { get; private set; } = 1.0;
+
+	DomTextMeasurer() {
+		CanvasRenderingContext2D? pen = HTMLCanvasElement_getContext(makeElement("canvas"), "2d");
+		if (pen == null) {
+			throw PlatformError("HTMLCanvasElement.getContext", -1);
+		}
+		self.pen = pen;
+		self.ruler = makeElement("div");
+		self.broken = makeElement("div");
+		Element_setClassName(self.ruler, "ruler");
+		Element_setClassName(self.broken, "label lines");
+		Node_appendChild(self.ruler, self.broken);
+		Node_appendChild(Document_body(Window_document()), self.ruler);
+		self.followZoom();
+	}
+
+	/// Reads how large a person has the text, and returns whether that is another size than before.
+	bool followZoom() {
+		string size = CSSStyleDeclaration_getPropertyValue(Window_getComputedStyle(Document_documentElement(Window_document())), "font-size");
+		f64 zoom = (pixelsIn(size) || USUAL_TEXT) / USUAL_TEXT;
+		if (!(zoom > 0.0) || zoom == self.zoom) {
+			return false;
+		}
+		self.zoom = zoom;
+		self.texts.clear();
+		return true;
+	}
+
+	/// How wide `text` is in one line.
+	private f64 widthOf(string text, f64 size) {
+		if (size != self.penSize) {
+			self.penSize = size;
+			CanvasRenderingContext2D_setFont(self.pen, f"{size}px {SYSTEM_FONT}");
+		}
+		return TextMetrics_width(CanvasRenderingContext2D_measureText(self.pen, text));
+	}
+
+	@ui public TextExtent measure(Handle<View> label, string text, f64 fontSize) {
+		f64 size = fontSize * self.zoom;
+		f64 widest = 0.0;
+		i64 lines = 0;
+		if (!text.contains("\n")) {
+			widest = text.isEmpty ? 0.0 : self.widthOf(text, size);
+			lines = 1;
+		} else {
+			for line in text.split("\n") {
+				widest = Math.max(widest, line.isEmpty ? 0.0 : self.widthOf(line, size));
+				lines += 1;
+			}
+		}
+		// The browser places letters by parts of a pixel, and a text that is a little too wide would lose its last word.
+		DomLabelText known = DomLabelText(Math.ceil(widest + 0.05), lines);
+		self.texts[label] = known;
+		return TextExtent(known.width, lines, lineHeightOf(size));
+	}
+
+	@ui public i64 countLines(Handle<View> label, string text, f64 fontSize, f64 width) {
+		DomLabelText? found = self.texts[label];
+		if (found == null) {
+			self.measure(label, text, fontSize);
+			found = self.texts[label];
+		}
+		if (found == null) {
+			return 1;
+		}
+		if (width >= found.width) {
+			return found.lines;
+		}
+		if (width != found.countedWidth) {
+			f64 size = fontSize * self.zoom;
+			f64 height = lineHeightOf(size);
+			HTMLElement_setStyle(self.broken, f"font-size:{size}px;line-height:{height}px;width:{width + 2.0 * textInsetOf(ControlKind.Label)}px");
+			Node_setTextContent(self.broken, text);
+			found.countedWidth = width;
+			found.counted = Math.max(1, i64(Math.round(f64(HTMLElement_offsetHeight(self.broken)) / height)));
+		}
+		return found.counted;
+	}
+
+	/// Asks the browser for the size of a control with one letter in it, and takes the letter off again.
+	@ui public ControlExtent sizeOfControl(ControlKind kind, f64 fontSize) {
+		ControlExtent usual = desktopControlExtent(kind);
+		if (!isDomControl(kind) && kind != ControlKind.ProgressIndicator && kind != ControlKind.LevelIndicator || kind == ControlKind.WebView) {
+			return usual;
+		}
+		f64 size = fontSize * self.zoom;
+		Element made = makeControl(kind);
+		if (kind == ControlKind.Button) {
+			Node_setTextContent(made, "x");
+		} else if (kind == ControlKind.Picker || kind == ControlKind.SegmentedControl) {
+			Element option = makeElement(kind == ControlKind.Picker ? "option" : "span");
+			Node_setTextContent(option, "x");
+			Node_appendChild(made, option);
+		}
+		HTMLElement_setStyle(made, f"font-size:{size}px;line-height:{lineHeightOf(size)}px");
+		Node_appendChild(self.ruler, made);
+		f64 width = f64(HTMLElement_offsetWidth(made));
+		f64 height = f64(HTMLElement_offsetHeight(made));
+		Element_remove(made);
+		if (kind == ControlKind.Button) {
+			return ControlExtent(usual.width, height, Math.ceil(width - self.widthOf("x", size)), height - lineHeightOf(size));
+		}
+		return ControlExtent(kind == ControlKind.Switch ? width : usual.width * self.zoom, height);
+	}
+
+	/// Forgets `label`, which is gone or has another text.
+	@noThrow void forget(Handle<View> label) {
+		self.texts.remove(label);
+	}
+}
+
+/// The number in a length such as `12.5px`, or null if there is none.
+f64? pixelsIn(string length) {
+	return length.endsWith("px") ? length.sliceTo(length.length - 2).parseF64() : null;
+}

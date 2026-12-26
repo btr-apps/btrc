@@ -1,0 +1,73 @@
+//! DomPeers: what `DomBackend` keeps for each node.
+
+import Library.Core.Collections.Handle;
+import Library.Geometry.Rect;
+import Library.UI.ControlCatalog;
+import Library.UI.RawDom;
+import Library.UI.Services.Menu;
+import Library.UI.View.View;
+import Library.UI.Virtual.ScrollAxis;
+
+/// How long the content of a scroll view is at most. A browser places what is in it with 32-bit numbers, which are exact to an
+/// eighth of a point up to here.
+const f64 LONGEST_DOCUMENT = 1000000.0;
+
+/// The content of a scroll view, and where the browser has scrolled it.
+class DomScroll {
+	const Element document;
+	/// The nodes in it, which stay where they are in the window while it scrolls.
+	Vector<Handle<View>> children = [];
+	const ScrollAxis across = ScrollAxis(LONGEST_DOCUMENT);
+	const ScrollAxis down = ScrollAxis(LONGEST_DOCUMENT);
+	/// Whether the next place that the browser tells is one that it got from here.
+	bool isOwn = false;
+
+	DomScroll(Element view) {
+		self.document = Document_createElement(Window_document(), "div");
+		Element_setClassName(self.document, "document");
+		Node_appendChild(view, self.document);
+	}
+}
+
+/// What the backend keeps for a node as long as it exists.
+class DomPeer {
+	const ControlKind kind;
+	const Element element;
+	const DomScroll? scroll;
+	Handle<View> parent = Handle();
+	/// Where it is in the window, or null until it is arranged.
+	Rect? rect = null;
+	/// Where its element is in the one around it. A row that scrolls with its list keeps it.
+	Rect? frame = null;
+	/// What the app has set, as a style.
+	string look = "";
+	/// The most lines of a label, or 0 without a limit, and how far they are apart.
+	i64 mostLines = 0;
+	f64 lineHeight = 0.0;
+	/// The text that a field has in the browser, or the picture that an image has.
+	string text = "";
+	Element? picture = null;
+	KeptMenu? menu = null;
+
+	DomPeer(ControlKind kind, Element element) {
+		self.kind = kind;
+		self.element = element;
+		self.scroll = kind == ControlKind.Viewport ? DomScroll(element) : null;
+	}
+
+	/// The style of its element, for a place in the element around it.
+	string styleAt(Rect frame) {
+		string place = f"left:{frame.x}px;top:{frame.y}px;width:{frame.width}px;height:{frame.height}px;{self.look}";
+		if (self.kind != ControlKind.Label) {
+			return place;
+		}
+		i64 lines = self.linesIn(frame.height);
+		return lines > 1 ? f"{place}-webkit-line-clamp:{lines};" : place;
+	}
+
+	/// How many lines a label shows that is `height` high.
+	i64 linesIn(f64 height) {
+		i64 room = self.lineHeight > 0.0 ? Math.max(1, i64(Math.floor(height / self.lineHeight + 0.01))) : 1;
+		return self.mostLines > 0 ? Math.min(self.mostLines, room) : room;
+	}
+}
