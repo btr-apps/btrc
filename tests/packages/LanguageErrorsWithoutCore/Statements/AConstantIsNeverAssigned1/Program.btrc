@@ -1,4 +1,4 @@
-//! Moved from test_language.Statements.
+//! Loops, the conditional and constants.
 
 import LanguageErrorsWithoutCore.Statements.AConstantIsNeverAssigned1.Limits;
 

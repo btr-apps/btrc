@@ -1,4 +1,4 @@
-//! Moved from test_ui_screens.Screens.
+//! Screens made with the functions of `UI`: where their parts are, what a person changes in them, and what is an error.
 
 import Library.Commands.{Command, Commands, Field, Parameter};
 import Library.Commands.{Command, Commands};
@@ -330,6 +330,7 @@ void tell(UISession session, string what, Parameter drums, Parameter voice, Flag
 	Console.print(f"{what}: {drums.value} {voice.value} {muted.value}, {session.commands.undoCount} steps");
 }
 
+/// Each has a preview of its own. A command keeps those that are open, each as a step before its own.
 @test void twoFingersDragTwoSliders() {
 	Test.prints([
 		"two fingers: 0.7 0.2 false, 0 steps", "one has left: 0.7 0.3 false, 1 steps",

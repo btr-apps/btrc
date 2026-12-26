@@ -109,31 +109,5 @@ class Drawing(_SharedStoreTestCase):
         self.assertEqual([line.split(": ")[1] for line in lines], ["0 0 0, true"] * 10, lines)
 
 
-class AnyFile(_SharedStoreTestCase):
-    def test_a_file_is_opened_by_what_it_begins_with(self):
-        lines = self._run(DEPS, """
-import Library.Image.{Color, Image, JPEGCodec, PNGCodec, QOICodec, TIFFCodec};
-
-void main() {
-	Image image = Image.allocate(16, 8);
-	image.fill(Color(200, 40, 90, 255));
-	Vector<MemoryRange<u8>> files = [PNGCodec.encode(image), JPEGCodec.encode(image), QOICodec.encode(image), TIFFCodec.encode(image)];
-	for file in files {
-		Image again = Image.decode(file);
-		Color color = again.colorAt(9, 5);
-		bool near = Math.abs(i64(color.r) - 200) <= 3 && Math.abs(i64(color.g) - 40) <= 3 && Math.abs(i64(color.b) - 90) <= 3;
-		string limit = "no limit";
-		try { Image.decode(file, 100); } catch (OutOfMemory e) { limit = "limited"; }
-		Console.print(f"{again.width} x {again.height}, {near}, {limit}");
-	}
-	for bytes in [MemoryRange.allocate<u8>(0), "G".toBytes(), "GIF89a....".toBytes()] {
-		try { Image.decode(bytes); Console.print("accepted"); } catch (FormatError e) { Console.print(e.message()); }
-	}
-}
-""")
-        self.assertEqual(lines, ["16 x 8, true, limited"] * 4
-                         + ["this is no picture that can be read: PNG, JPEG, QOI and TIFF files can"] * 3)
-
-
 if __name__ == "__main__":
     unittest.main()

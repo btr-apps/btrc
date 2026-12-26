@@ -1,4 +1,4 @@
-//! Moved from test_enums.Enums.
+//! Enums: plain integer-backed enums, spare-value Optionals, and tagged-union data enums.
 
 enum DupRev { A(i64 x), A } // 25: error E0111: 'A' is already declared in 'DupRev'
 

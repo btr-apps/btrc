@@ -82,39 +82,6 @@ class Soundness(Programs):
 
     # Members of a base class
 
-    def test_an_optional_object_has_the_members_of_its_base_classes(self):
-        members = {"n": "3", "isEmpty": "false", "count": "4", "size()": "3", "far": "2", "isFar": "true"}
-        for given, names in (("Derived? next = derived();", members), ("Derived? next = Holder().next;", members),
-                             ("Generic<i64, string>? next = generic();", members), ("ICounts? next = derived();", ["count"]),
-                             ("Spot? next = Holder().spot;", ["n", "count", "isEmpty"])):
-            with self.subTest(given):
-                self.prints([value for name in names for value in [members[name]] * 4], given, *(line for name in names for line in (
-                    f"if (next != null) {{ Console.print(next.{name}); }}",
-                    f"if (next != null && next.{name} == {members[name]}) {{ Console.print(next.{name}); }}",
-                    f"if (next == null || next.{name} != {members[name]}) {{ }} else {{ Console.print(next.{name}); }}",
-                    f"if (next{'?' * name.endswith(')')}.{name} == {members[name]}) {{ Console.print(\"{members[name]}\"); }}")),
-                    before="""
-        interface ICounts { i64 count { get; } }
-        abstract class Farther { public i64 far = 2; public bool isFar { get => self.far == 2; } }
-        abstract class Base extends Farther implements ICounts {
-            public i64 n = 3;
-            public bool isEmpty { get => self.n == 0; }
-            public i64 count { get => self.n + 1; }
-            public i64 size() { return self.n; }
-        }
-        class Derived extends Base { public i64 m = 0; }
-        abstract class GenericBase<K> extends Base { public K? key = null; }
-        class Generic<K, V> extends GenericBase<K> { public V? value = null; }
-        struct Spot implements ICounts {
-            public i64 n = 3;
-            public bool isEmpty { get => self.n == 0; }
-            public i64 count { get => self.n + 1; }
-        }
-        class Holder { public Derived? next = Derived(); public Spot? spot = Spot(); }
-        Derived? derived() { return Derived(); }
-        Generic<i64, string>? generic() { return Generic<i64, string>(); }
-        """)
-
     # Methods that a feature runs
 
     def test_a_hash_code_that_throws_stops_the_code_that_asked_for_it(self):
@@ -161,11 +128,6 @@ class Soundness(Programs):
         """))
 
     # A proven index
-
-    def test_a_release_ends_what_is_proven_about_a_length(self):
-        self.prints(["1", "caught"], "Vector<i64> v = [11, 22, 33];", "Killer? k = Killer(v);", "i64 i = 2;",
-                    "if (i < v.length) {", "k = null;", "Console.print(v.length);",
-                    'try { Console.print(v[i]); } catch (IError e) { Console.print("caught"); }', "}", before=KILLER)
 
     def test_every_kind_of_release_ends_what_is_proven(self):
         self.refuses_index("Killer? held = k;", "if (i < v.length) { held = null; return v[i]; }")
@@ -252,16 +214,6 @@ class Soundness(Programs):
             with self.subTest(use):
                 self.assertIn("throws", self.reports_code("E0136", "Console.print(f([P(1), P(2), P(3)]));", before=types + (
                     f"@noThrow i64 f(Vector<P> v) {{ i64 i = 2; if (i < v.length) {{ {use} }} return -1; }}\n")))
-
-    def test_a_release_that_runs_no_code_keeps_what_is_proven(self):
-        self.prints(["33"], "Vector<i64> v = [11, 22, 33];", "Console.print(third(v));", before="""
-        @noThrow i64 third(Vector<i64> v) {
-            string? label = "x";
-            i64 i = 2;
-            if (i < v.length) { label = null; return v[i]; }
-            return -1;
-        }
-        """)
 
     # What a release runs
 
@@ -350,66 +302,7 @@ class Soundness(Programs):
                                   "scene.clear();", before=code)
         self.assertIn("via Scene.clear > IShape > Box > Box.~", found)
 
-    def test_a_release_that_ends_nothing_breaks_no_restriction(self):
-        self.prints(["1", "drop"], "Loud mine = Loud();", "Top top = Top(mine);", "keep(top, mine);",
-                    'Console.print("1");', before=LOUD + """
-        class Top { public Loud held; @ui public Top(Loud held) { self.held = held; } }
-        class Plain { public i64 n = 0; }
-        class Slot { public Plain? plain = null; }
-        @realtime Loud same(Loud given) { Loud again = given; return again; }
-        @realtime void keep(Top top, Loud given) { Loud mine = top.held; Loud other = same(given); }
-        @realtime void quiet(Slot slot) { slot.plain = null; }
-        """)
-
     # An error on its way out while a release runs a destructor
-
-    def test_a_destructor_leaves_the_error_that_is_on_its_way_out_alone(self):
-        before = """
-        import Library.Core.Concurrency.Task;
-        void mayThrow(bool really) { if (really) { throw StateError("inner"); } }
-        @noThrow void quietly() { try { mayThrow(false); } catch (IError e) { Console.print("wrong catch"); } }
-        class Held {
-            public string how;
-            public Held(string how) { self.how = how; }
-            public ~Held() {
-                if (self.how == "call") { quietly(); return; }
-                try {
-                    mayThrow(false);
-                    if (self.how == "return") { return; }
-                    mayThrow(self.how == "throw");
-                } catch (IError e) {
-                    Console.print(self.how == "throw" ? "its own" : "wrong catch");
-                } finally { Console.print(self.how); }
-            }
-            public i64 size() { return 1; }
-        }
-        class Outer {
-            public Held held;
-            public Outer(Held held) { self.held = held; }
-            public ~Outer() { try { mayThrow(true); } catch (IError e) { Console.print("outer's own"); } }
-        }
-        void fail() { throw StateError("outer"); }
-        i64 failing(i64 n) { throw StateError("outer"); }
-        void local(string how) { Held held = Held(how); fail(); }
-        void owner() { Outer outer = Outer(Held("field")); fail(); }
-        void list() { Vector<Held> all = [Held("a"), Held("b")]; fail(); }
-        void closure() { Held held = Held("captured"); Function<i64()> size = () => held.size(); fail(); }
-        void temporary() { i64 n = failing(Held("temporary").size()); }
-        void task() { Task<Held> made = spawn(() => Held("result")); Held held = made.join(); fail(); }
-        void handler() { try { fail(); } catch (IError e) { Held held = Held("handler"); throw e; } }
-        i64 returns() { try { Held held = Held("body"); return failing(1); } finally { Held held = Held("after"); } }
-        void tried(Function<void()> work) {
-            try { work(); Console.print("returned"); } catch (IError e) { Console.print(e.message()); }
-        }
-        """
-        self.prints(["x", "outer", "return", "outer", "its own", "throw", "outer", "outer"],
-                    'tried(() => { local("x"); });', 'tried(() => { local("return"); });',
-                    'tried(() => { local("throw"); });', 'tried(() => { local("call"); });', before=before)
-        self.prints(["outer's own", "field", "outer", "a", "b", "outer", "captured", "outer",
-                     "temporary", "outer", "result", "outer", "handler", "outer",
-                     "body", "after", "outer"],
-                    "tried(owner);", "tried(list);", "tried(closure);", "tried(temporary);", "tried(task);",
-                    "tried(handler);", "tried(() => { returns(); });", before=before)
 
     def test_a_destructor_cannot_let_an_error_out(self):
         found = self.reports_code("E0136", "Loose();", before="""
@@ -424,254 +317,6 @@ class Soundness(Programs):
         self.assertNotIn("Count__destroy____body__", workspace.c("Gallery.Program"))
 
     # The depth of what is released
-
-    def test_releasing_a_long_chain_uses_no_stack(self):
-        self.prints(["list", "closures"], """
-        Node? head = null;
-        for (i64 i = 0; i < 1000000; i += 1) { Node n = Node(); n.next = head; head = n; }
-        head = null;
-        Console.print("list");
-        Link? last = null;
-        for (i64 i = 0; i < 300000; i += 1) {
-            Link made = Link();
-            Link? was = last;
-            made.next = () => was != null;
-            last = made;
-        }
-        last = null;
-        Console.print("closures");
-        """, before="""
-        class Node { public Node? next = null; }
-        class Link { public Function<bool()>? next = null; }
-        """)
-
-    def test_releasing_a_deep_tree_uses_no_stack(self):
-        self.prints(["done"], """
-        Tree? top = null;
-        for (i64 i = 0; i < 300000; i += 1) { Tree t = Tree(); if (top != null) { t.kids.push(top); } top = t; }
-        top = null;
-        Console.print("done");
-        """, before="class Tree { public Vector<Tree> kids = Vector<Tree>(); }")
-
-    def test_a_release_in_a_destructor_ends_its_object_before_the_next_line(self):
-        self.prints(["first", "closed", "second", "after", "third", "done"], """
-        Whole? whole = Whole();
-        whole = null;
-        Console.print("done");
-        """, before="""
-        class Part {
-            string name;
-            public Part(string name) { self.name = name; }
-            @noThrow public ~Part() { Console.print(self.name); }
-        }
-        class Whole {
-            Part? first = Part("first");
-            Part? second = Part("second");
-            Part? third = Part("third");
-            public Whole() {}
-            @noThrow void close() { self.first = null; Console.print("closed"); }
-            @noThrow public ~Whole() { self.close(); self.second = null; Console.print("after"); }
-        }
-        """)
-
-    def test_a_string_literal_allocates_nothing(self):
-        self.prints(["0", "0", "true", "short", "last"], """
-        Named named = Named();
-        string text = "first";
-        i64 before = Runtime.allocationCount();
-        i64 total = 0;
-        for (i64 i = 0; i < 3; i += 1) {
-            total += measure("some text") + measure(Kinds.of(i));
-            if (text == "first" || text == "") { text = "second"; }
-            named.name = "a name";
-            named.name = text;
-        }
-        Console.print(Runtime.allocationCount() - before);
-        before = Runtime.allocationCount();
-        { string made = f"{total}"; }
-        i64 plain = Runtime.allocationCount() - before;
-        before = Runtime.allocationCount();
-        { string made = f"in all {total} bytes"; }
-        Console.print(Runtime.allocationCount() - before - plain);
-        named.last = "last";
-        Console.print(named.last != null);
-        { string made = f"{total}"; named.last = made; }
-        Console.print(named.last || label(1));
-        named.last = "last";
-        Console.print(named.last || "none");
-        """, before="""
-        import Gallery.Kinds;
-        class Named { public string name = "none"; @weak public string? last = null; }
-        @realtime string label(i64 size) { return size > 9 ? "long" : "short"; }
-        i64 measure(string text) { return text.length; }
-        """, Kinds="""
-        public class Kinds { @inline public static string of(i64 n) { return n == 0 ? "none" : "some text"; } }
-        """)
-
-    def test_a_container_or_text_takes_one_allocation_until_it_has_values(self):
-        """The object of a container is one allocation, and the memory for its values another. A text is one."""
-        counts = {
-            "Vector<i64> list = Vector<i64>();": 1,
-            "Vector<string> list = [];": 1,
-            "Map<string, i64> map = {};": 1,
-            "Vector<i64> list = [1, 2, 3];": 2,
-            "Vector<i64> list = []; list.push(1); list.push(2);": 2,
-            "Vector<i64> list = []; list.clear(); list.reserve(0); list.reverse(); list.pop();": 1,
-            'Map<string, i64> map = {}; map["a"] = 1; map["b"] = 2; map["a"] = 3; map.remove("b");': 3,
-            'Map<string, i64> map = {"a": 1, "b": 2};': 3,
-            "Atomic<i64> count = Atomic<i64>(1); count.add(1);": 1,
-            "Bag bag = Bag();": 2,
-            'string made = text + "x";': 1,
-            "string made = text.slice(1, 3);": 1,
-            'string made = f"{number}";': 1,
-            'string made = f"n={number} is {number > 1} and {text}, {half} of it";': 1,
-            'string made = f"at {place}";': 2,
-            'StringBuilder out = StringBuilder(40); out.append(text); out.append("x"); string made = out.toString();': 2,
-        }
-        lines = ['string text = "some";', "i64 number = 12;", "Place place = Place();", *(
-            f"{{ i64 before = Runtime.allocationCount(); {{ {code} }} report(before); }}" for code in counts)]
-        self.prints([str(count) for count in counts.values()], *lines, before="""
-        class Bag { public Vector<i64> items = Vector<i64>(); }
-        class Place implements IFormattable { i64 no = 7; public string toString() { return f"no. {self.no}"; } }
-        void report(i64 before) { i64 made = Runtime.allocationCount() - before; Console.print(made); }
-        const f64 half = 0.5;
-        """)
-
-    def test_a_text_never_changes(self):
-        self.prints(["one", "one, two", "three", "one", "ne", "5000 0 5"], """
-        StringBuilder out = StringBuilder();
-        out.append("one");
-        string first = out.toString();
-        out.append(", two");
-        string second = out.toString();
-        out.clear();
-        out.append("three");
-        Console.print(first);
-        Console.print(second);
-        Console.print(out.toString());
-        Console.print(first);
-        string part = "";
-        { string whole = f"{first}"; part = whole.slice(0, 3).slice(1, 3); }
-        Console.print(part);
-        StringBuilder long = StringBuilder(10000);
-        for (i64 i = 0; i < 1000; i += 1) { long.append("12345"); }
-        string all = long.toString();
-        long.clear();
-        i64 empty = long.toString().length;
-        long.append("67890");
-        Console.print(f"{all.length} {empty} {long.length}");
-        """)
-
-    def test_an_open_range_of_a_list_keeps_it_from_growing(self):
-        # A range of a list without room has nothing to keep in place, so that list can grow.
-        self.prints(["open", "open", "1 0", "2"], """
-        Vector<i64> list = [1];
-        Vector<i64> room = Vector<i64>(4);
-        Vector<i64> empty = [];
-        {
-            MemoryRange<i64> range = list.memoryRange();
-            MemoryRange<i64> again = empty.memoryRange();
-            MemoryRange<i64> none = room.memoryRange();
-            try { list.push(1); } catch (RangeOpenError error) { Console.print("open"); }
-            try { room.push(1); } catch (RangeOpenError error) { Console.print("open"); }
-            empty.push(1);
-            Console.print(f"{range.length} {again.length + none.length}");
-        }
-        list.push(1);
-        Console.print(list.length);
-        """)
-
-    def test_what_is_empty_shares_a_constant_that_nothing_writes_to(self):
-        self.prints(["0", "0", "0 1", "0", "0", "0", "0 0", "none", "none", "0 0"], """
-        string none = "";
-        string made = none + none;
-        Console.print(made.length + none.toLowerASCII().length + none.toUpperASCII().length + none.repeat(3).length);
-        Console.print("ab".slice(1, 1).length + none.trim().length + none.replace("a", "b").length + f"{none}{made}".length);
-        StringBuilder builder = StringBuilder();
-        Console.print(f"{builder.toString().length} {none.split(",").length}");
-        builder.append(none);
-        Console.print(builder.toString().length);
-        Vector<i64> list = [];
-        list.clear();
-        list.reserve(0);
-        list.sort();
-        list.reverse();
-        list.resize(0, 1);
-        list.extend(list.clone());
-        Console.print(list.length + list.slice(0, 0).length);
-        Map<string, i64> map = {};
-        map.clear();
-        Console.print(map.keys().length + map.values().length);
-        Console.print(f"{map.remove("a") || 0} {Vector<i64>(0).length}");
-        Console.print(list.pop() == null ? "none" : "some");
-        try { list.removeAt(0); } catch (IndexError error) { Console.print("none"); }
-        Console.print(f"{ByteWriter().take().length} {MemoryRange.allocate<i64>(0).length}");
-        """, before="import Library.Core.Bytes.ByteWriter;")
-
-    def test_values_with_a_wide_alignment_are_aligned_in_each_container(self):
-        # reinterpret throws where the memory isn't aligned as the type asks.
-        self.prints(["20", "39 39 39 39", "8 true", "6"], """
-        f32x4 lanes = f32x4(1.0, 2.0, 3.0, 4.0);
-        Console.print(list(f32x4x4(2.0)) + list(lanes) + list(Wide(f32x4x4(3.0), 4)) + list(Line(lanes, 5)) + list(u8(1)));
-        Map<string, Wide> map = {};
-        Map<i64, Line> lines = {};
-        for (i64 i = 0; i < 40; i += 1) {
-            map[f"{i}"] = Wide(f32x4x4(f32(i)), i);
-            lines[i] = Line(f32x4(f32(i), 0.0, 0.0, 0.0), i);
-        }
-        Wide? wide = map["39"];
-        Line? line = lines[39];
-        if (wide != null && line != null) { Console.print(f"{wide.matrix[0].x} {wide.tag} {line.lanes.x} {line.tag}"); }
-        Task<Wide> task = spawn(() => Wide(f32x4x4(7.0), 8));
-        Task<f32x4x4> other = spawn(() => f32x4x4(9.0));
-        Wide made = task.join();
-        Console.print(f"{made.tag} {other.join() == f32x4x4(9.0)}");
-        Wide? held = Wide(f32x4x4(1.0), 6);
-        Function<i64()> closure = () => held != null ? held.tag : 0;
-        Console.print(closure());
-        """, before="""
-        import Library.Core.Concurrency.Task;
-        @align(32) struct Wide { public f32x4x4 matrix; public i64 tag; }
-        @align(64) struct Line { public f32x4 lanes; public i64 tag; }
-
-        i64 list<T : bitwise>(T value) {
-            i64 right = 0;
-            for (i64 size = 1; size <= 40; size += 13) {
-                Vector<T> values = Vector<T>(size);
-                for (i64 i = 0; i < size; i += 1) { values.push(value); }
-                right += values.memoryRange().asBytes().reinterpret<T>().length == size ? 1 : 0;
-            }
-            return right;
-        }
-        """)
-
-    def test_a_destructor_can_use_a_map_of_the_object_that_had_its_own(self):
-        # The cells end one after another, while the table that they refer to is there.
-        self.prints(["0", "1", "2", "3"], "use();", before="""
-        class Node { public i64 id; public Node(i64 id) { self.id = id; } }
-        class Table { public Map<i64, Node> nodes = {}; public Vector<Cell> cells = []; }
-        class Cell {
-            Table table;
-            i64 id;
-            public Cell(Table table, i64 id) { self.table = table; self.id = id; table.nodes[id] = Node(id); }
-            ~Cell() {
-                try {
-                    Node? node = self.table.nodes.remove(self.id);
-                    Node? other = self.table.nodes[self.id + 1];
-                    bool wrong = (node != null && node.id != self.id) || (other != null && other.id != self.id + 1);
-                    self.table.nodes[self.id] = Node(self.id);
-                    Console.print(wrong ? "wrong" : f"{self.id}");
-                } catch (IError error) {
-                    Console.print("error");
-                }
-            }
-        }
-        void use() {
-            Table table = Table();
-            for (i64 id = 0; id < 4; id += 1) { table.cells.push(Cell(table, id)); }
-            table.cells.clear();
-        }
-        """)
 
     def test_what_a_function_returns_moves_to_where_it_is_stored(self):
         workspace = self.prints(["1 ends, 2 is stored", "2 ends, 3 is stored", "3 ends, 4 is stored", "4"], """
@@ -712,67 +357,6 @@ class Soundness(Programs):
         self.assertNotIn("release", text[text.index("Gallery__Program__replace(Gallery__Program__Box * box) {"):]
                          .partition("\n}\n")[0])
 
-    def test_a_key_that_changes_the_map_while_it_is_compared(self):
-        self.prints(["true", "100 false", "7", "0"], """
-        Map<Key, i64> map = Map<Key, i64>();
-        map[Key(1)] = 1;
-        Console.print(map.has(Key(1, () => { for (i64 i = 2; i <= 100; i += 1) { map[Key(i)] = i; } })));
-        Console.print(f"{map.length} {map.has(Key(1, () => { map.clear(); }))}");
-        map[Key(1)] = 1;
-        map[Key(1, () => { map.clear(); })] = 7;
-        Console.print(map.valueAt(0));
-        map.remove(Key(1, () => { map.clear(); }));
-        Console.print(map.length);
-        """, before="""
-        class Key implements IHashable {
-            i64 id;
-            Function<void()>? changes;
-            public Key(i64 id, Function<void()>? changes = null) { self.id = id; self.changes = changes; }
-            public u64 hashCode() { return u64(self.id); }
-            public bool operator ==(Key other) {
-                Function<void()>? run = self.changes || other.changes;
-                self.changes = null;
-                other.changes = null;
-                if (run != null) { run(); }
-                return self.id == other.id;
-            }
-        }
-        """)
-
-    def test_objects_end_in_the_order_of_their_fields(self):
-        named = """
-        class Named {
-            string name;
-            public Named? first = null;
-            public Named? second = null;
-            public Vector<Named> rest = Vector<Named>();
-            public Named(string name) { self.name = name; }
-            @noThrow public ~Named() { Console.print(self.name); }
-        }
-        class Watcher {
-            @weak Named? seen = null;
-            public void see(Named named) { self.seen = named; }
-            public bool gone() { return self.seen == null; }
-        }
-        """
-        self.prints(["root", "a", "a1", "a2", "a3", "b", "c", "d", "true"], """
-        Watcher watcher = Watcher();
-        {
-            Named root = Named("root");
-            Named a = Named("a");
-            Named inner = Named("a1");
-            watcher.see(inner);
-            a.first = inner;
-            a.second = Named("a2");
-            a.rest.push(Named("a3"));
-            root.first = a;
-            root.second = Named("b");
-            root.rest.push(Named("c"));
-            root.rest.push(Named("d"));
-        }
-        Console.print(watcher.gone());
-        """, before=named)
-
     # A variable that a closure assigns
 
     AGENT = """
@@ -782,27 +366,6 @@ class Soundness(Programs):
         public void ping() { Console.print(self.id); }
     }
     """
-
-    def test_code_before_a_closure_knows_that_it_assigns_a_variable(self):
-        end = "Function<void()> f = () => { b = null; }; f(); Console.print(b == null);"
-        for lines, printed in (
-                ("var t = b; if (t != null) { t.ping(); } " + end, ["1", "true"]),
-                ("var t = b; if (t != null) { " + end + " t.ping(); }", ["true", "1"]),
-                ("for (i64 i = 0; i < 3; i += 1) { var t = b; if (t != null) { t.id += i; t.ping(); } "
-                 "Function<void()> f = () => { if (i == 1) { b = null; } }; f(); }", ["1", "2"]),
-                ("Agent? c = Agent(5); var t = b; if (t != null && c != null) { c.id = 6; Function<void()> f = () => { "
-                 "Function<void()> g = () => { b = null; c.id += 1; }; g(); }; f(); c.ping(); t.ping(); }", ["7", "1"]),
-                ("var t = b; Function<void()>? g = null; if (t != null) { g = t.ping; } " + end + " if (g != null) { g(); }",
-                 ["true", "1"]),
-                ("{ Agent? c = Agent(3); if (c != null) { c.ping(); } } Agent? c = Agent(4); var t = c; if (t != null) { t.ping(); } "
-                 "Function<void()> f = () => { c = null; Agent? d = Agent(5); if (d != null) { d.ping(); d = null; } }; f(); "
-                 "Console.print(c == null);", ["3", "4", "5", "true"]),
-                ("@weak Agent? w = b; var t = w; if (t != null) { t.ping(); } Function<void()> f = () => { w = null; }; f(); "
-                 "var u = w; Console.print(u == null);", ["1", "true"]),
-                ("i64? n = 3; var m = n; if (m != null) { Console.print(m + 1); } Function<void()> f = () => { n = null; }; f(); "
-                 "Console.print(n || 9);", ["4", "9"])):
-            with self.subTest(lines):
-                self.prints(printed, "Agent? b = Agent(1);", lines, before=self.AGENT)
 
     def test_a_test_of_a_variable_that_a_closure_assigns_tells_nothing(self):
         for lines in ("Function<void()> f = () => { b = null; }; if (b != null) { f(); b.ping(); }",
@@ -815,10 +378,6 @@ class Soundness(Programs):
     def test_a_closure_that_assigns_its_own_variable_says_nothing_of_another(self):
         self.reports_code("E0102", "Agent? b = Agent(1);", "if (b != null) { b.ping(); Function<void()> f = () => { "
                           "Agent? b = null; b = Agent(2); }; f(); b.ping(); } Missing m = null;", before=self.AGENT)
-
-    def test_a_closure_that_changes_a_field_leaves_what_is_known_about_its_variable(self):
-        self.prints(["6"], "Agent? b = Agent(1);", "if (b != null) { Function<void()> f = () => { b.id = 6; }; f(); b.ping(); }",
-                    before=self.AGENT)
 
     # Contracts
 
@@ -865,46 +424,6 @@ class Soundness(Programs):
         for asked, name in (("R.ready()", "ready"), ("R.count > 0", "count")):
             with self.subTest(asked):
                 self.assertIn(f"'R' has no member '{name}'", self.reports_code("E0101", before=generic % asked))
-
-    def test_a_closure_can_be_a_call_that_returns_nothing(self):
-        self.prints(["hello", "3", "42"], "Counter counter = Counter();", "run(() => hello());",
-                    "run(() => counter.add());", "each((n) => counter.add());", "each((n) => Console.print(n));",
-                    "Function<void()> add = () => counter.add();", "add();", "run(() => counter.value = 40);",
-                    "run(() => counter.value += 2);", "Console.print(counter.value);", before="""
-        class Counter { public i64 value = 0; public void add() { self.value += 1; } }
-        void hello() { Console.print("hello"); }
-        void run(Function<void()> work) { work(); }
-        void each(Function<void(i64)> work) { work(3); }
-        """)
-
-    def test_a_list_can_have_more_items_than_python_can_nest(self):
-        items = ", ".join(map(str, range(1200)))
-        self.prints(["1200", "1199"], f"Vector<i64> numbers = [{items}];", "Console.print(numbers.length);", "Console.print(numbers[1199]);")
-
-    @unittest.expectedFailure  # the whole text is one C literal, and gcc refuses one over 4,095 bytes
-    def test_a_long_text_is_written_in_pieces_that_c_guarantees(self):
-        workspace = self.prints(["5000"], f'string text = "{"abcdefghij" * 500}";', "Console.print(text.length);")
-        self.assertLessEqual(max(map(len, re.findall(r'"((?:[^"\\\\]|\\\\.)*)"', workspace.c("Gallery.Program")))), 4095)
-
-    def test_a_loop_keeps_a_null_check_of_what_it_only_reads(self):
-        self.prints(["2"], "Console.print(count([\"a\", \"b\"]));", before="""
-        i64 count(Vector<string>? keys) {
-            if (keys == null) { return 0; }
-            Map<string, i64> entries = Map<string, i64>(keys.length);
-            for (i64 i = 0; i < keys.length; i += 1) { entries[keys[i]] = i; }
-            return entries.length;
-        }
-        """)
-
-    def test_a_text_can_be_a_constant_of_a_module(self):
-        self.prints(["A", "1"], "Console.print(NAME);", "Console.print(NAME.length);", before='const string NAME = "\\u{41}";')
-
-    def test_a_constant_of_a_struct_is_read_where_its_type_has_no_name(self):
-        self.prints(["true", "2"], "Console.print(one());", "Console.print(BASE.next().n);", before="""
-        struct Numbers { public i32 n = 0; public Numbers next() { return Numbers(self.n + 1); } }
-        const Numbers BASE = Numbers(1);
-        bool one() { return BASE.n == 1; }
-        """)
 
     # Today it only says that no '==' takes them, or that an IEquatable is needed.
     @unittest.expectedFailure

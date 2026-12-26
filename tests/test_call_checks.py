@@ -90,17 +90,6 @@ i32 odd(i32 v) { return v == 0 ? 0 : even(v - 1); }
         self.assertEqual({name: found[name] for name in ("quarter", "first", "second", "even", "odd")}, {
             "quarter": "0", "first": "btrc__failed__()", "second": "btrc__failed__()", "even": "0", "odd": "0"})
 
-    def test_nothing_after_an_inline_call_that_threw_runs(self):
-        self.prints(["9", "caught", "9", "cleaned", "caught", "handled", "3", "caught", "0"], "Gain g = Gain();", "g.add(9);",
-                    "Console.print(g.seen);", 'try { g.add(10); } catch (IError e) { Console.print("caught"); }',
-                    "Console.print(g.seen);", 'try { cleaned(10); } catch (IError e) { Console.print("caught"); }',
-                    "Console.print(handled(10));", "MemoryRange<i32> r = range(4);",
-                    'try { r[1] = r[4]; } catch (IError e) { Console.print("caught"); }', "Console.print(r[1] - 1);",
-                    before=CLASSES + HELPERS + """
-@inline i32 cleaned(i32 v) { try { need(v); return 1; } finally { Console.print("cleaned"); } }
-@inline i32 handled(i32 v) { try { need(v); return 1; } catch (IError e) { Console.print("handled"); } return 3; }
-""", corpus="Gallery")
-
     def test_after_an_inline_function_nothing_reads_the_error_of_the_thread(self):
         # The C compiler has the inline function's code, so it leaves the test out where nothing sets the variable.
         workspace = self.prints(["6", "255", "15"], "Console.print(unproven(range(4), 4));",
@@ -118,16 +107,6 @@ i32 scaled(Gain g, i32 v) { return g.of(v); }
             body = re.search(rf"Gallery__Program__{name}\([^)]*\) \{{.*?\n\}}\n", workspace.c("Gallery.Program"), re.S)[0]
             self.assertNotIn("btrc__failed__", body)
             self.assertRegex(body, r"if \(failed__\d\)")
-
-    def test_a_body_that_starts_to_throw_changes_its_callers(self):
-        part = "public i32 part(i32 v) {{ {} return v * 2; }}\n"
-        lines = ('try { Console.print(part(-1)); } catch (IError e) { Console.print("caught"); }',)
-        workspace = self.program(lines, "import Gallery.Part;\n\n", "Gallery", {"Part": part.format("")})
-        for body, expected in (("", "-2"), ('if (v < 0) { throw FormatError("negative"); }', "caught"), ("", "-2")):
-            workspace.write("Part.btrc", part.format(body))
-            result = workspace.build()
-            self.assertEqual(result.diagnostics, [])
-            self.assertEqual(workspace.output(result), [expected])
 
 
 if __name__ == "__main__":

@@ -643,6 +643,7 @@ modules = [
 	"Backends/WinUIPeers.btrc",
 	"Backends/WinUIPictures.btrc",
 	"Backends/WinUIReading.btrc",
+	"Backends/WinUISliders.btrc",
 	"Backends/WinUIViews.btrc",
 	"Backends/WinUIWindow.btrc",
 ]

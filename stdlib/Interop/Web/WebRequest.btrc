@@ -31,26 +31,22 @@ public class WebAnswer {
 	if (!Runtime.canWait()) {
 		throw PlatformError(operation, path = path, kind = ErrorKind.Unsupported, detail = CANNOT_WAIT);
 	}
-	MemoryRange<u8> sent = body || MemoryRange.allocate<u8>(0);
-	XMLHttpRequest request = requestOf(method, address, headers, timeoutMs, !Runtime.hasThreads());
-	if (Runtime.hasThreads()) {
-		XMLHttpRequest_send(request, sent);
-	} else {
-		sendAndSuspend(request, sent);
-	}
-	return answerOf(request);
-}
-
-XMLHttpRequest requestOf(string method, string address, Vector<(string, string)> headers, u32 timeoutMs, bool comesLater) {
 	XMLHttpRequest request = XMLHttpRequest_constructor();
-	XMLHttpRequest_open(request, method, address, comesLater);
+	WaitingRequest waiting = XMLHttpRequest_valueOf(request);
+	WaitingRequest_open(waiting, method, address, !Runtime.hasThreads());
 	XMLHttpRequest_setResponseType(request, "arraybuffer");
 	XMLHttpRequest_setTimeout(request, timeoutMs);
 	for header in headers {
 		var (name, value) = header;
 		XMLHttpRequest_setRequestHeader(request, name, value);
 	}
-	return request;
+	MemoryRange<u8> sent = body || MemoryRange.allocate<u8>(0);
+	if (Runtime.hasThreads()) {
+		WaitingRequest_send(waiting, sent);
+	} else {
+		sendAndSuspend(request, sent);
+	}
+	return answerOf(request);
 }
 
 /// What came of a request that has ended, or null if there is no answer that the page may read.
@@ -91,7 +87,9 @@ public class WebQuestion implements IKeptByProgram {
 
 	/// Sends a request, and calls `heard` with the answer, or with null if there is none that the page may read. The page goes on meanwhile.
 	public WebQuestion(string method, string address, @ui Function<void(WebAnswer?)> heard) {
-		XMLHttpRequest request = requestOf(method, address, [], 0, true);
+		XMLHttpRequest request = XMLHttpRequest_constructor();
+		XMLHttpRequest_open(request, method, address);
+		XMLHttpRequest_setResponseType(request, "arraybuffer");
 		self.request = request;
 		self.over = OnLoaded(() => {
 			try {

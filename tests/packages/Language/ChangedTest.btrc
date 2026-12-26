@@ -1,4 +1,5 @@
-//! Moved from test_fixed_fields.Changed.
+//! A private field that only its class's constructors assign never changes once the object is made, so a proof about it holds across a call
+//! and a loop reads it once.
 
 import Library.Testing.Test;
 
@@ -182,6 +183,7 @@ i32 second(Cells given) {
     return sum;
 }
 
+/// A closure that the loop calls can put another object in the variable, as the loop itself can.
 @test void aVariableThatOtherCodeAssignsDuringTheLoop() {
 	Test.prints(["14", "14"]);
 	Console.print(captured(Cells(4)));

@@ -1,4 +1,4 @@
-//! Moved from test_enums.Enums.
+//! Enums: plain integer-backed enums, spare-value Optionals, and tagged-union data enums.
 
 import LanguageTests.Enums.ASwitchOverAStringWithConstants.Names;
 import Library.Testing.Test;
@@ -14,6 +14,7 @@ i64 kindOf(string name) {
 	}
 }
 
+/// A constant that is a text in quotes, of the module or of another one.
 @test void aSwitchOverAStringWithConstants() {
 	Test.prints(["1 1 2 2 3 0"]);
 	Console.print(f"{kindOf("image/png")} {kindOf(GIF)} {kindOf("text/plain")} {kindOf("text")} {kindOf("café")} {kindOf("PNG")}");

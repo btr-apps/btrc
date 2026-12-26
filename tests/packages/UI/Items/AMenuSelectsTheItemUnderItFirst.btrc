@@ -1,4 +1,4 @@
-//! Moved from test_ui_items.Items.
+//! `UI.items`: what its cells show when items, scrolls and errors come while it shows others.
 
 import Library.Commands.{Command, Commands};
 import Library.Core.Collections.Handle;
@@ -107,6 +107,7 @@ void use(Menus menus) {
 	host.clearAllHandlers();
 }
 
+/// An item that is selected already leaves the others selected too. A disabled view and one without an item have no menu.
 @test void aMenuSelectsTheItemUnderItFirst() {
 	Test.prints([
 		"asked with 'b'", "3 menus, 1 command, drawn true", "asked with 'ac'", "asked with 'b'", "disabled: 0",
@@ -405,6 +406,7 @@ void show(string name, f64 scale, ItemLayout layout, f64 gap) {
 	} finally { session.close(); }
 }
 
+/// A display whose pixels don't fit the points would give a cell another height with each row that it shows, and lay it out again.
 @test void allRowsAreEquallyHighOnEveryDisplay() {
 	Test.prints([
 		"rows, 1: [44] true", "grid, 1: [98] true", "rows, 1.25: [55] true", "grid, 1.25: [122] true",
