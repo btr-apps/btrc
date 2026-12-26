@@ -289,25 +289,28 @@ void main() {
 	JobGroup group = JobGroup(8, 2);
 	Mutex<string> answer = Mutex<string>("");
 	CondVar answered = CondVar();
-	Questions questions = Questions((question) => {
-		Console.print(f"main hears {question}");
+	JobQueue<string> stubborn = JobQueue<string>(group, 8, (string name, RunningJob running) => {
+		Ends owner = Ends(name);
+		Console.print(f"{name} begins");
+		workOn(300);
+		Console.print(f"{name} is done");
 		answer.lock().value = "yes";
 		answered.wakeAll();
 	});
+	Questions questions = Questions((question) => {
+		Console.print(f"main hears {question}");
+		stubborn.add("stubborn", JobPriority.Background);
+	});
 	MainThread.keep(questions);
 	const MainSender<string> toMain = questions.queue.sender;
-	JobQueue<string> pair = JobQueue<string>(group, 8, (string name, RunningJob running) => {
+	JobQueue<string> askers = JobQueue<string>(group, 8, (string name, RunningJob running) => {
 		Ends owner = Ends(name);
 		Console.print(f"{name} begins");
-		if (name == "stubborn") {
-			workOn(300);
-		} else {
-			toMain.send("a question");
-			MutexGuard<string> guard = answer.lock();
-			while (guard.value == "") { answered.wait(guard); }
-			guard.unlock();
-			work(500, false);
-		}
+		toMain.send("a question");
+		MutexGuard<string> guard = answer.lock();
+		while (guard.value == "") { answered.wait(guard); }
+		guard.unlock();
+		work(500, false);
 		Console.print(f"{name} is done");
 	});
 	JobQueue<string> jobs = JobQueue<string>(group, 8, (string name, RunningJob running) => {
@@ -324,10 +327,7 @@ void main() {
 			UI.button(commands.action("bad", "Bad", () => { jobs.add("bad", JobPriority.Background); })),
 			UI.button(commands.action("visible", "Visible", () => { jobs.add("visible", JobPriority.Visible); })),
 			UI.button(commands.action("short", "Short", () => { jobs.add("short", JobPriority.Critical); })),
-			UI.button(commands.action("pair", "Pair", () => {
-				pair.add("asker", JobPriority.Visible);
-				pair.add("stubborn", JobPriority.Background);
-			})),
+			UI.button(commands.action("ask", "Ask", () => { askers.add("asker", JobPriority.Visible); })),
 			UI.button(commands.action("unwanted", "Unwanted", () => { jobs.add("unwanted", JobPriority.Background, 0, 1); })),
 			UI.button(commands.action("stop", "Stop", () => { group.startGeneration(1); })),
 			UI.button(commands.action("count", "Count", () => { Console.print(f"done {group.doneCount}, failed {group.failedCount}, dropped {group.droppedCount}"); })),
@@ -409,10 +409,14 @@ class UIWebTest(WindowTest):
             self.assertIn(each, found)
         self.assertEqual(browser.ask("document.title"), "Sound")
         self.says(browser, "80")
-        ends = browser.ask("[document.querySelector('#n0 select'), document.querySelector('#n0 input.switch'), document.querySelector('#n0 button'), "
-                          "(() => { const range = document.createRange(); range.selectNodeContents([...document.querySelectorAll('#n0 .label')]"
-                          ".find((each) => each.textContent == '80%')); return range; })()].map((each) => Math.round(each.getBoundingClientRect().right))")
+        # The values end at one line, and a lone button begins where the labels do.
+        words = ("(() => { const range = document.createRange(); range.selectNodeContents([...document.querySelectorAll('#n0 .label')]"
+                 ".find((each) => each.textContent == '%s')); return range; })()")
+        ends = browser.ask(f"[document.querySelector('#n0 select'), document.querySelector('#n0 input.switch'), {words % '80%'}]"
+                          ".map((each) => Math.round(each.getBoundingClientRect().right))")
         self.assertEqual(len(set(ends)), 1, ends)
+        begins = browser.ask(f"[document.querySelector('#n0 button'), {words % 'Volume'}, {words % 'Start Muted'}].map((each) => Math.round(each.getBoundingClientRect().left))")
+        self.assertEqual(len(set(begins)), 1, begins)
         self.assertEqual(browser.ask("[...document.querySelectorAll('#n0 .section')].map((each) => getComputedStyle(each).outlineStyle)"),
                          ["solid", "solid", "none"])  # a button that is alone has no card
         switch, slider = "#n0 input.switch", "#n0 input[type=range]"
@@ -803,8 +807,8 @@ class UIWebTest(WindowTest):
         """It has kept its seat, so it still gives way itself. And the length of the other one doesn't keep later jobs from their turn."""
         browser = self.open(self.program("Work", LONG_WORK, "Library.Commands", "Library.UI"), script=PICTURES)
         browser.wait_for("document.querySelectorAll('#n0 button').length > 0", 120)
-        self.press(browser, "Pair")
-        self.assertEqual(self.lines_with(browser, 5), ["asker begins", "stubborn begins", "stubborn is done", "stubborn ends", "main hears a question"], browser.told())
+        self.press(browser, "Ask")
+        self.assertEqual(self.lines_with(browser, 5), ["asker begins", "main hears a question", "stubborn begins", "stubborn is done", "stubborn ends"], browser.told())
         browser.ask("pictures.length = 0")
         self.assertEqual(self.lines_with(browser, 2), ["asker is done", "asker ends"], browser.told())
         self.assertGreater(browser.ask("pictures.length"), 5)
