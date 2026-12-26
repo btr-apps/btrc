@@ -1,4 +1,5 @@
-//! Moved from test_scripting_limits.ScriptLimits.
+//! What a script may use: calls back from the host, compiling, memory in use, time, cancelling, whole numbers, and host functions by
+//! permission.
 
 import Library.Core.Time.{Duration, ManualClock, Stopwatch};
 import Library.Scripting.{Canceller, Engine, Error, Permissions, Value};

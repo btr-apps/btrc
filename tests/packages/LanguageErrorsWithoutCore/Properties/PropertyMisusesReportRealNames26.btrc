@@ -1,4 +1,4 @@
-//! Moved from test_properties.Properties.
+//! Properties on classes and interfaces: computed, auto-properties, inheritance and optional reads.
 
 class A {
 	@get public i64 x = 1; // 2: error E0122: '@get' is for an object property getter with no parameters

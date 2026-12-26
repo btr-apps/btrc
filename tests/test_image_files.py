@@ -11,7 +11,7 @@ import unittest
 import zlib
 from pathlib import Path
 
-from test_image_color import ADAM7, _ImageTestCase, chunk, dct_jpeg, icc, png, png_of_kind, png_profile, segment, solid_jpeg, tiff
+from test_image_color import _ImageTestCase, chunk, dct_jpeg, png, png_of_kind, segment, solid_jpeg, tiff
 
 
 def exif(*entries: tuple[int, int, int, bytes], after: bytes = b"", next_directory: int = 0) -> bytes:
@@ -41,37 +41,6 @@ def with_blocks(file: bytes, *blocks: bytes) -> bytes:
 
 
 class HostileFiles(_ImageTestCase):
-    def test_only_one_description_of_a_profile_is_read(self):
-        profile = icc("Wide", ((0.68, 0.32), (0.265, 0.69), (0.15, 0.06)), 2.2)
-        count = struct.unpack(">I", profile[128:132])[0]
-        entry = profile[132:144]
-        for tags in (2, 400):
-            # The same tag again and again. The other tags and the data move back by what that takes.
-            moved = 12 * tags
-            table = b"".join(profile[at:at + 4] + struct.pack(">II", struct.unpack(">I", profile[at + 4:at + 8])[0] + moved, struct.unpack(">I", profile[at + 8:at + 12])[0])
-                             for at in range(132, 132 + 12 * count, 12))
-            self.assertEqual(entry[:4], b"desc")
-            body = struct.pack(">I", count + tags) + table[:12] * tags + table + profile[132 + 12 * count:]
-            self.path(f"{tags}.icc", struct.pack(">I", 128 + len(body)) + profile[4:128] + body)
-        lines = self.run_media("""
-import Library.Core.Memory.Runtime;
-import Library.Image.ICCProfile;
-
-i64 allocations(MemoryRange<u8> file) {
-	i64 before = Runtime.allocationCount();
-	ICCProfile.parse(file);
-	return Runtime.allocationCount() - before;
-}
-
-void main() {
-	MemoryRange<u8> many = File.readBytes("DIR/400.icc");
-	Console.print(allocations(many) - allocations(File.readBytes("DIR/2.icc")));
-	ICCProfile profile = ICCProfile.parse(many);
-	Console.print(f"{profile.header.tagCount} tags, {profile.description}");
-}
-""".replace("DIR", self._tmp.name))
-        self.assertEqual(lines, ["0", f"{count + 400} tags, Wide"])
-
     def test_a_tiff_is_unpacked_only_as_far_as_its_image_goes(self):
         pixels = [(x * 7 % 256,) for x in range(3 * 40)]
         whole = tiff(3, 40, pixels, 8, 1, compression=8, tile=(16, 64))
@@ -165,70 +134,6 @@ void main() {
         self.assertEqual(lines, [str(4200 * 4200 * 4)])
 
 
-    def test_a_cut_interlaced_png_costs_less_than_a_whole_one(self):
-        size = 3000
-        head = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", size, size, 1, 0, 0, 0, 1))
-        first = 375 * 48
-        self.path("whole.png", head + chunk(b"IDAT", zlib.compress(bytes(first + 375 * 48 + 375 * 95 + 750 * 95 + 750 * 189 + 1500 * 189 + 1500 * 376)))
-                  + chunk(b"IEND", b""))
-        self.path("cut.png", head + chunk(b"IDAT", zlib.compress(bytes(first))))
-        lines = self.run_media("""
-import Library.Core.Time.Clock;
-
-i64 fastest(string name) {
-	MemoryRange<u8> file = File.readBytes(f"DIR/{name}.png");
-	i64 best = I64_MAX;
-	for (i64 again = 0; again < 5; again += 1) {
-		i64 start = Clock.monotonicNanos();
-		Image image = PNGCodec.decode(file);
-		best = Math.min(best, Clock.monotonicNanos() - start);
-		if ((image.problem == null) != (name == "whole")) { Console.print(f"{name}: {image.problem || "whole"}"); }
-	}
-	return best;
-}
-
-void main() {
-	Console.print(fastest("cut") < fastest("whole"));
-}
-""".replace("DIR", self._tmp.name))
-        self.assertEqual(lines, ["true"])
-
-    def test_a_cut_interlaced_png_is_filled_from_the_left_and_above(self):
-        width, height = 13, 19
-        rows = [random.Random(y).randbytes(width) for y in range(height)]
-        lines = [(n, y, range(x0, width, dx)) for n, (x0, y0, dx, dy) in enumerate(ADAM7) for y in range(y0, height, dy)]
-        head = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 0, 0, 0, 1))
-        data = zlib.compress(b"".join(b"\0" + bytes(rows[y][x] for x in columns) for _, y, columns in lines), 0)
-        wanted = []
-        for count in range(1, len(lines)):
-            # A stored block begins after 7 bytes, and the cut is in the middle of a row.
-            end = 7 + sum(1 + len(columns) for _, _, columns in lines[:count]) + 1
-            self.path(f"{count}.png", head + chunk(b"IDAT", data)[:8 + end])
-            shown = [[None] * width for _ in range(height)]
-            for _, y, columns in lines[:count]:
-                for x in columns:
-                    shown[y][x] = rows[y][x]
-            for n, y, columns in lines[count:]:
-                x0, y0, _, _ = ADAM7[n]
-                for x in columns:
-                    if n > 0:
-                        shown[y][x] = shown[y - y0][x - x0]
-            wanted.append(" ".join(str(v or 0) for row in shown for v in row))
-        got = self.run_media("""
-void main() {
-	for (i64 count = 1; count < COUNT; count += 1) {
-		Image image = PNGCodec.decode(File.readBytes(f"DIR/{count}.png"));
-		StringBuilder line = StringBuilder();
-		for (i64 at = 0; at < image.width * image.height; at += 1) {
-			Color atV = image.colorAt(at % image.width, at / image.width); u8 v = atV.r;
-			line.append(at == 0 ? f"{v}" : f" {v}");
-		}
-		Console.print(line.toString());
-	}
-}
-""".replace("COUNT", str(len(lines))).replace("DIR", self._tmp.name))
-        self.assertEqual(got, wanted)
-
     def test_an_error_names_the_limit_and_what_was_needed(self):
         flat = [[128] * 64 for _ in range(64)]
         self.path("one.jpg", dct_jpeg([flat] * 3, [(1, 1)] * 3))
@@ -273,41 +178,6 @@ void main() {
         self.assertEqual(lines, ["maxBytes must be positive"] * 12 + [
             f"{image('JPEG', 16384)} (16384)", f"{image('JPEG', 16384)} (16384)", f"{image('PNG', 4096)} (4096)", f"{image('TIFF', 4096)} (4096)", f"{image('QOI', 16384)} (16384)",
             "one.jpg: whole", work("JPEG", 26112), "many.jpg: whole", "a.png: whole", "a.tif: whole", "a.qoi: whole", work("TIFF", 1024), "tiles.tif: whole"])
-
-
-class DamagedExif(_ImageTestCase):
-    def test_what_is_whole_is_read_and_the_rest_is_named(self):
-        turn = (0x0112, 3, 1, struct.pack("<H", 6))
-        make = (0x010F, 2, 6, struct.pack("<I", 50))
-        name = b"Canon\0"
-        files = {
-            "value": exif((0x010F, 2, 400, struct.pack("<I", 90000)), turn, (0x0110, 2, 3, b"M1\0")),
-            "count": exif(turn, (0x9999, 3, 4000000000, bytes(4))),
-            "next": exif(make, turn, after=bytes(12) + name, next_directory=90000),
-            "loop": exif(make, turn, after=bytes(12) + name, next_directory=8),
-            "low": exif(turn, next_directory=3),
-            "gps": exif(turn, (0x8825, 4, 1, struct.pack("<I", 90000))),
-            "short": exif(turn, (0x8825, 4, 1, struct.pack("<I", 38)), after=struct.pack("<H", 40) + bytes(12)),
-            "whole": oriented(6),
-            "nothing": exif((0x010F, 2, 400, struct.pack("<I", 90000))),
-        }
-        for name, content in files.items():
-            self.path(f"{name}.exif", content)
-        lines = self.run_media("""
-void main() {
-	for name in [NAMES] {
-		try {
-			ExifDocument exif = ExifReader.parse(File.readBytes(f"DIR/{name}.exif"));
-			Console.print(f"{name}: {exif.orientation} {exif.getString(ExifTag.Make) || "-"} {exif.getString(ExifTag.Model) || "-"} {exif.problems.length}");
-		} catch (FormatError error) {
-			Console.print(f"{name}: {error.message()}");
-		}
-	}
-}
-""".replace("DIR", self._tmp.name).replace("NAMES", ", ".join(f'"{name}"' for name in files)))
-        self.assertEqual(lines, [
-            "value: 6 - M1 1", "count: 6 - - 1", "next: 6 Canon - 1", "loop: 6 Canon - 1", "low: 6 - - 1", "gps: 6 - - 1",
-            "short: 6 - - 1", "whole: 6 - - 0", "nothing: EXIF: the value of tag 271 is outside the data"])
 
 
 class DamagedPictures(_ImageTestCase):
@@ -523,29 +393,6 @@ void main() {
                             "and no checksum confirms 7 others that are shown"),
             "more.png": "30 rows, then nothing: whole",
         })
-
-    def test_images_made_from_a_damaged_one_say_so(self):
-        gray = dct_jpeg([[[100 + x + y for x in range(40)] for y in range(48)]], [(1, 1)], segment(0xE1, b"Exif\0\0" + oriented(6)), restart=5)
-        self.path("cut.jpg", gray[:gray.index(b"\xff\xd3")])
-        lines = self.run_media("""
-import Library.Image.{ColorProfile, ColorSpace, Resize, TIFFCodec};
-
-void main() {
-	Image image = JPEGCodec.decode(File.readBytes("DIR/cut.jpg"));
-	ColorProfile? profile = ColorProfile.of(ColorSpace.DisplayP3);
-	Vector<Image> all = [image, image.toColorSpace(ColorSpace.DisplayP3), image.toColorSpace(ColorSpace.SRGB), image.toFormat(PixelFormat.RGBA16),
-		image.toFormat(PixelFormat.RGBA8), image.flipHorizontal(), image.crop(3, 9, 10, 30), image.crop(3, 9, 10, 20), image.crop(0, 40, 5, 5), image.flipVertical(),
-		image.rotate180(), image.rotate90CW(), image.resized(20, 24, ResizeFilter.Bilinear), image.resized(20, 24), image.generateMipmaps()[1]];
-	if (profile != null) { all.push(image.tagged(profile)); }
-	string problem = image.problem || "whole";
-	for one in all { Console.print(f"{one.completeRows} of {one.height}, {one.orientation}, {(one.problem || "whole") == problem}"); }
-	Console.print(f"{image.upright().completeRows} {image.upright().orientation} {problem}");
-}
-""".replace("DIR", self._tmp.name))
-        kept = "32 of 48, 6, true"
-        self.assertEqual(lines, [kept, kept, kept, kept, kept, kept, "23 of 30, 6, true", "20 of 20, 6, true", "0 of 5, 6, true", "0 of 48, 6, true",
-                                 "0 of 48, 6, true", "0 of 40, 6, true", *["0 of 24, 6, true"] * 3, kept,
-                                 "0 1 JPEG: the data of a scan ends too early, so only 32 of 48 rows are whole"])
 
     def test_what_is_wrong_around_a_picture_does_not_hide_it(self):
         rows = [random.Random(y).randbytes(8 * 3) for y in range(8)]

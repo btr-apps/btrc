@@ -1,4 +1,4 @@
-//! Moved from test_loop_ends.LoopEnds.
+//! Loops in code with `@realtime` or `@dsp` end: by a number that each round moves to a limit, or by `@proven("why")`.
 
 import Library.Testing.Test;
 
