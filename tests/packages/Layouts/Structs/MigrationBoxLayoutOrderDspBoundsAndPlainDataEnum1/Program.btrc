@@ -1,0 +1,12 @@
+//! Moved from test_structs.Structs.
+
+import LayoutsTests.Structs.MigrationBoxLayoutOrderDspBoundsAndPlainDataEnum1.B;
+import Library.Testing.Test;
+
+i64 firstFn(C c) { return c.f(null); }
+
+/// Urgent Migration Bug #1: struct__box__ must live in `declarations` (after `btrc__object__`).
+@test void migrationBoxLayoutOrderDspBoundsAndPlainDataEnum1() {
+	Test.prints(["7"]);
+	Console.print(f"{firstFn(C())}");
+}

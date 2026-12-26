@@ -1,0 +1,20 @@
+//! Main: the look window with Qt 6.
+
+import Library.Core.Text.ConsoleOutput;
+import Library.UI.Backends.{Qt, QtApplication};
+import UILook.Look;
+
+i32 main() {
+	ConsoleOutput.useThread();
+	if (!useQt()) {
+		Console.print("this computer has no Qt 6");
+		return 77;
+	}
+	LookWindow made = LookWindow();
+	made.weakLines = [];
+	QtApplication system = QtApplication();
+	system.run(() => made.open(system), null, () => {
+		made.session?.closeAtOnce();
+	});
+	return made.finish() ? 0 : 1;
+}

@@ -155,6 +155,8 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 
 	/// How many pixels it has for each point.
 	public f64 backingScale { get => self.display.scale; }
+	/// The room at the edges of the window that the bars of the system, a notch or the keyboard cover now.
+	public Insets safeArea { get => self.host.safeArea; }
 
 	/// Creates a deterministic headless `DrawnUIBackend` session with explicit hardware/test `displayRefreshHz`.
 	public static UISession headless(i64 width, i64 height, f64 displayRefreshHz, ThemeMode theme = ThemeMode.Dark, f64 backingScale = 1.0, i64 initialCapacity = 128, bool isApple = false) {
@@ -653,6 +655,27 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 	/// Does what the key `pressed` is for, and returns whether it is for something. A character that is typed into a field isn't
 	/// given to this.
 	bool pressKey(KeyChord pressed) {
+		bool isTaken = self.useKey(pressed);
+		self.finishInput();
+		return isTaken;
+	}
+
+	/// Brings the controls and the focus up to date with what a person has just done, so that their next key or press finds them so, however
+	/// long the next picture takes. Otherwise a letter right after Tab would go into the field before. The keys, presses and clicks that
+	/// the session gets end with this. A backend calls it after those that a control of the system has handled, and not after each
+	/// movement of a pointer. What it does, the next frame needn't do any more. When nothing has changed it does nothing.
+	public void finishInput() {
+		if (self.isClosed || self.isInFrame || !self.host.needsSync) {
+			return;
+		}
+		try {
+			self.sync();
+		} catch (IError error) {
+			self.report(error);
+		}
+	}
+
+	private bool useKey(KeyChord pressed) {
 		self.useCommands();
 		switch (self.keymap.press(pressed, self.commands, self.isAppleShortcuts, self.host.hasDialog)) {
 			case KeyDispatchOutcome.FocusNext:
@@ -704,6 +727,26 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 
 	public bool dispatchEvent(UISyntheticEvent ev) {
 		self.ensureOpen();
+		bool isTaken = self.handle(ev);
+		switch (ev) {
+			case UISyntheticEvent.Click(_target, _held):
+				self.finishInput();
+			case UISyntheticEvent.DoubleClick(_target):
+				self.finishInput();
+			case UISyntheticEvent.PointerDown(_x, _y, _ts, _held):
+				self.finishInput();
+			case UISyntheticEvent.PointerUp(_x, _y, _ts, _held):
+				self.finishInput();
+			case UISyntheticEvent.ToggleSwitch(_target):
+				self.finishInput();
+			default:
+				// A key has ended with this already, and what comes many times in a frame waits for the frame.
+				return isTaken;
+		}
+		return isTaken;
+	}
+
+	private bool handle(UISyntheticEvent ev) {
 		switch (ev) {
 			case UISyntheticEvent.Click(target, held):
 				self.host.held = held;

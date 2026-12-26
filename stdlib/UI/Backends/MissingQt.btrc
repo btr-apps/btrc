@@ -1,0 +1,6 @@
+//! MissingQt: what `useQt` is on a system that isn't Linux.
+
+/// There is no Qt here, so this gives `false`, and the app has the windows of its system.
+public bool useQt() {
+	return false;
+}
