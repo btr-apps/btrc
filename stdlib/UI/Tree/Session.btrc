@@ -66,6 +66,8 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 	/// The app that has opened the window with `UI.run`.
 	@weak RunningApp? app = null;
 	private const State<bool> active = State(false);
+	/// With which code of the app the window was built.
+	private i64 patches = Runtime.patchCount();
 	/// The mode that the system, the app or a test has asked for last.
 	private ThemeMode askedTheme;
 
@@ -200,15 +202,18 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 
 	/// Asks the backend for a frame, unless it has been asked already. What changes while a frame is made is in that frame, or it
 	/// asks at its end.
-	@noThrow private void askForFrame() {
+	@noThrow void askForFrame() {
 		if (!self.isAsked && !self.isInFrame && !self.isClosing && !self.isClosed) {
 			self.isAsked = true;
 			self.backend.askForFrame();
 		}
 	}
 
+	/// Whether live reload has brought newer code since the window was built.
+	private bool isOutdated { get => self.patches != Runtime.patchCount(); }
+
 	/// Whether something has to be shown or moved now.
-	private bool needsFrame { get => self.host.motions.isMoving || self.host.needsSync || self.display.isTimed(self.host.bindings); }
+	private bool needsFrame { get => self.isOutdated || self.host.motions.isMoving || self.host.needsSync || self.display.isTimed(self.host.bindings); }
 
 	/// Makes the frame that the backend was asked for. A person sees it at `seenAt`, in nanoseconds on the clock of
 	/// `Clock.monotonicNanos`, and the animations are where they have to be then. The backend calls it with the display's signal, and
@@ -328,8 +333,21 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 	/// Moves the animations and shows what has changed. Returns how many nodes were arranged.
 	private i64 moveOn(f64 seconds) {
 		self.isAsked = false;
+		self.followPatches();
 		self.host.motions.tick(self.host, seconds);
 		return self.sync();
+	}
+
+	/// Lets the window build what it shows once more if live reload has brought newer code. In any other program this is nothing.
+	private void followPatches() {
+		i64 now = Runtime.patchCount();
+		@ui Function<void()>? renew = self.host.renew;
+		if (now != self.patches) {
+			self.patches = now;
+			if (renew != null) {
+				renew();
+			}
+		}
 	}
 
 	/// Does the jobs that wait until `deadline`, as `runNextJob` does. Returns whether jobs are left.

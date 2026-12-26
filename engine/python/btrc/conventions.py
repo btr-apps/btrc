@@ -90,6 +90,7 @@ class BoundFunc:
     length: str = ""  # how long the memory of the result is: a name from the manifest, then the text that gives it
     method: dict[str, str] = field(default_factory=dict)  # where an object has it, as `@externMethodFn` says it
     table: str = ""  # the class that has this function as a method and calls it through a pointer
+    newer: str = ""  # the system that it needs, if a program can run on an older one
     runs: list[str] = field(default_factory=list)  # the callbacks that C has kept and calls in this function
 
     @property
@@ -207,6 +208,7 @@ class RawConst:
     in_nonnull: bool = False
     header_path: Path | None = None
     is_variable: bool = False
+    availability: str = ""
 
 
 @dataclass
@@ -292,6 +294,7 @@ class Convention:
     rules: list[dict[str, str]] = field(default_factory=list)
     command: tuple[str, ...] = ("cc", "-std=c11", "-w")  # the C compiler, and what it always gets
     store: str = ""  # the one that has the tools that read declarations
+    system: dict[str, str] = field(default_factory=dict)  # the target's row of `system`, with its oldest version
 
     def compiled_for(self, targets: dict, system: str, flags: list[str], processor="") -> Convention:
         """The convention with the macros that a compiler for `system` has before the first line, and a command that

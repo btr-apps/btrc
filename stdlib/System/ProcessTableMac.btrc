@@ -58,7 +58,8 @@ Vector<i32> processNumbers() {
 	return found;
 }
 
-/// The number of the pipe that `reader` is an end of. macOS gives it to another pipe once this one is closed.
+/// The number of the pipe that `reader` is an end of. No other pipe has it as long as `reader` is open. Once both ends are closed, macOS
+/// gives it to the next pipe.
 i64 pipeNumber(i32 reader) {
 	pipe_fdinfo info = pipe_fdinfo();
 	proc_pidfdinfo(getpid(), reader, i32(PROC_PIDFDPIPEINFO()), info, i32(pipe_fdinfo.byteSize()));
@@ -71,7 +72,10 @@ i64 processClock() {
 }
 
 /// Whether `pid` holds the writing end of one of the pipes `numbers`, or `null` if it doesn't say, because it's ending or has ended.
-bool? holdsPipe(i32 pid, Vector<i64> numbers) {
+///
+/// With `isReaderGone` nobody may have the reading end any more. A pipe that has got the number since then has a reader, so it isn't
+/// taken for the one that was meant.
+bool? holdsPipe(i32 pid, Vector<i64> numbers, bool isReaderGone = false) {
 	proc_bsdinfo process = proc_bsdinfo();
 	if (proc_pidinfo(pid, i32(PROC_PIDTBSDINFO()), 0, process, i32(proc_bsdinfo.byteSize())) <= 0) {
 		return null;
@@ -79,7 +83,9 @@ bool? holdsPipe(i32 pid, Vector<i64> numbers) {
 	pipe_fdinfo info = pipe_fdinfo();
 	for (i32 fd = 0; fd < i32(process.pbi_nfiles); fd += 1) {
 		if (proc_pidfdinfo(pid, fd, i32(PROC_PIDFDPIPEINFO()), info, i32(pipe_fdinfo.byteSize())) > 0 && numbers.contains(i64(info.pipeinfo.pipe_handle))) {
-			return true;
+			if (!isReaderGone || info.pipeinfo.pipe_peerhandle == 0) {
+				return true;
+			}
 		}
 	}
 	// If it has ended meanwhile, it had no pipe any more when it was asked.

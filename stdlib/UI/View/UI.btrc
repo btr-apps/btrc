@@ -369,7 +369,8 @@ public class UI {
 		return picker.labeled(value.label);
 	}
 
-	/// A window that opens with a size of `width` by `height`: `UI.window("Photos", 1280, 800).body(photos)`.
+	/// A window that opens with a size of `width` by `height`: `UI.window("Photos", 1280, 800).body(page(photos))`. The function
+	/// `page` makes the views. With live reload the window calls it again after each edit of it.
 	public static Window window(string title, f64 width, f64 height) {
 		return Window(title, width, height);
 	}

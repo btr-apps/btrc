@@ -1,6 +1,7 @@
 //! App: what a program knows of the app that it is, starting with the files that it brought with it.
 //! ```btrc
 //! import Library.Core.Concurrency.MainQueue;
+//! import Library.Core.Reactive.Background;
 //! import Library.System.App;
 //!
 //! void main() {
