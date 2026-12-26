@@ -37,8 +37,9 @@ public class Thread {
 		return Memory.read(Memory.own<i64>(OWN_THREADS), 0) != 0;
 	}
 
-	/// Whether the caller can wait now, for whoever would do something else otherwise.
-	@inline @noThrow @realtime @send static bool canWait() {
+	/// Whether the caller can wait now, for whoever would do something else otherwise. Realtime code never can, so this isn't for it, and
+	/// a `@realtime` function that asked for others would always get false.
+	@inline @noThrow @send static bool canWait() {
 		return Memory.read(Memory.own<i64>(OWN_WAITS), 0) != 0;
 	}
 

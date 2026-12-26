@@ -11,7 +11,7 @@ class JobStack {
 	private AtomicCell<i32> isAwake = @cell(i32(0));
 
 	/// Whether the calling job can suspend itself now: see `OWN_WAITS`.
-	@noThrow @realtime static bool canSuspend() {
+	@noThrow static bool canSuspend() {
 		return !Thread.runBeside() && Thread.canWait();
 	}
 
