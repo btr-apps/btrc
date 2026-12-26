@@ -1,0 +1,23 @@
+//! LetterPicture: a letter that comes as a picture and not as an outline.
+
+/// A letter as something else has drawn it, for one size of the text. All numbers are in pixels.
+public struct LetterPicture {
+	public const i64 width;
+	public const i64 height;
+	/// How far the upper left corner is to the right of the letter's origin and below it.
+	public const i64 left;
+	public const i64 top;
+	/// Row by row from above: one byte for each pixel that says how much of it is covered, or with colors four, which are red, green, blue and
+	/// alpha, with the colors multiplied by the alpha.
+	public const MemoryRange<u8> pixels;
+	public const bool hasColors = false;
+
+	/// A space has no picture.
+	public bool isEmpty { get => self.width == 0 || self.height == 0; }
+}
+
+/// Shapes that also have pictures, for letters that have no outline here. Whoever draws asks for the picture first.
+public interface IGlyphPictures {
+	/// The picture of `glyph` for a text that is `pixels` high, or null while it's still being drawn.
+	LetterPicture? pictureOf(i64 glyph, f64 pixels);
+}

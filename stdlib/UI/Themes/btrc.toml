@@ -6,7 +6,7 @@
 name = "Library.UI.Themes"
 stdlib = [
 	"Library.Core", "Library.Fonts", "Library.Fonts.Figtree", "Library.Fonts.GoogleSansFlex", "Library.Fonts.HankenGrotesk", "Library.Fonts.Inter",
-	"Library.Fonts.RobotoMono", "Library.Fonts.Selawik", "Library.Fonts.SourceSerif", "Library.Geometry", "Library.Image", "Library.System",
+	"Library.Fonts.RobotoMono", "Library.Fonts.Selawik", "Library.Fonts.SourceSerif", "Library.Fonts.System", "Library.Geometry", "Library.Image", "Library.System",
 	"Library.UI", "Library.UI.Models", "Library.UI.Symbols", "Library.UI.Symbols.Fluent", "Library.UI.Symbols.Lucide", "Library.UI.Symbols.Material",
 	"Library.UI.Symbols.Spectrum",
 ]

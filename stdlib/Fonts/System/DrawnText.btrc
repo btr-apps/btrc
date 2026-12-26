@@ -1,0 +1,17 @@
+//! DrawnText: a text as the system draws it.
+
+/// How wide and high a picture may be, in pixels. A larger one doesn't fit into the texture of a painter.
+public const i64 MOST_TEXT_PIXELS = 1024;
+
+/// One line of text, drawn in black on nothing. All numbers are in pixels.
+public struct DrawnText {
+	public const i64 width = 0;
+	public const i64 height = 0;
+	/// How far the picture's upper left corner is to the right of the text's origin on the baseline, and below it.
+	public const i64 left = 0;
+	public const i64 top = 0;
+	/// How far the next letter is from the origin.
+	public const f64 advance = 0.0;
+	/// Row by row from above, 4 bytes for each pixel: red, green, blue and alpha, where the colors are multiplied by alpha already.
+	public const MemoryRange<u8> pixels;
+}

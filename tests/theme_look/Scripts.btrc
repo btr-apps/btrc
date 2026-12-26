@@ -1,0 +1,19 @@
+//! Scripts: a window with texts that no font of an app has all the letters for.
+
+import Library.Commands.{Command, Commands};
+import Library.Core.Reactive.State;
+import Library.UI.ThemeCatalog;
+import Library.UI.View.{UI, Window};
+
+/// Chinese, Japanese, Korean, Arabic, Hebrew, Hindi and Thai among Latin letters, and pictures with colors.
+Window scriptsOf(Commands commands, f64 width, f64 height) {
+	Command chinese = commands.action("chinese", "播放音乐", () => {});
+	Command arabic = commands.action("arabic", "تشغيل", () => {});
+	State<string> name = State("深夜 Late Night");
+	return UI.window("Scripts", width, height).body(UI.column([
+		UI.label("音乐 Library 音楽").font(Font.LargeTitle), UI.label("午夜之后第一个小时的歌曲，以及漫长回家路上的歌。Songs for the way home, 真夜中のあとの最初の一時間のための歌。").lines(3),
+		UI.label("자정 이후 첫 한 시간을 위한 노래"), UI.label("أغاني الساعة الأولى بعد منتصف الليل (12 أغنية)."), UI.label("The album مرحبا بالعالم has 10 songs."),
+		UI.label("שירים לשעה הראשונה אחרי חצות"), UI.label("आधी रात के बाद के पहले घंटे के गाने"), UI.label("เพลงสำหรับชั่วโมงแรกหลังเที่ยงคืน"),
+		UI.label("Pictures: ❤️ 🎧 👩🏽‍🎤 🇯🇵 1️⃣ and ★ ♫"), UI.row([UI.button(chinese).background(Ink.Accent), UI.button(arabic)], gap = 8.0), UI.textField(name, "Name"),
+	], gap = 14.0).pad(24.0));
+}
