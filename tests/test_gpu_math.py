@@ -5,6 +5,7 @@ compute kernel on the GPU, and compares the bits: Metal on a Mac, PTX and Vulkan
 NVIDIA's driver. WGSL runs through naga on Metal, and is held to the bound that the language states.
 """
 
+import os
 import struct
 import subprocess
 import tempfile
@@ -190,6 +191,13 @@ class GpuCase(unittest.TestCase):
         folder = tempfile.TemporaryDirectory(prefix="btrc-gpu-store-")
         cls.addClassCleanup(folder.cleanup)
         cls.store = folder.name  # one for all tests of the class, so that Library.Core is compiled once
+
+    def setUp(self) -> None:
+        self.addCleanup(self.leaves, dict(os.environ))
+
+    def leaves(self, environment: dict[str, str]) -> None:
+        """What a test sets for itself reaches the programs of every later test."""
+        self.assertEqual(dict(os.environ), environment)
 
     def package(self, name: str, files: dict[str, str]) -> Path:
         folder = tempfile.TemporaryDirectory(prefix="btrc-gpu-math-")

@@ -24,10 +24,15 @@ def is_expected(gpu: str) -> bool:
     return gpu in names
 
 
-def no_gpu(gpu: str, why: str) -> NoReturn:
-    """Ends a test that needs `gpu` and doesn't have it, or lacks a tool to build the test's program for it."""
+def goes_without(gpu: str, why: str) -> None:
+    """For a test that can do its other parts without `gpu`, or without a tool to build its program for it."""
     if is_expected(gpu):
         raise AssertionError(f"BTRC_EXPECT_GPUS names {gpu}, and this test didn't reach it: {why}")
+
+
+def no_gpu(gpu: str, why: str) -> NoReturn:
+    """Ends a test that can do nothing without `gpu`, or without a tool to build its program for it."""
+    goes_without(gpu, why)
     raise unittest.SkipTest(why)
 
 

@@ -17,7 +17,7 @@ from pathlib import Path
 from unittest import mock
 
 import test_stdlib_gpu_xplat as gpu_apps
-from gpu_expected import is_expected, no_gpu
+from gpu_expected import goes_without, no_gpu
 from test_stdlib_gpu_xplat import LANGUAGE, STDLIB_GPU, build, find_vulkan_include, find_vulkan_loader, make_gpu_app
 from manifests import tables
 
@@ -95,9 +95,10 @@ def find_lavapipe() -> str | None:
 def vulkan_drivers() -> list[str | None]:
     """The drivers that a Vulkan test runs with: None is this computer's own, and lavapipe comes after it."""
     lavapipe = find_lavapipe()
-    if lavapipe is None and is_expected("lavapipe"):
-        no_gpu("lavapipe", "found no manifest of the driver")
-    return [None] if lavapipe is None else [None, lavapipe]
+    if lavapipe is None:
+        goes_without("lavapipe", "found no manifest of the driver")
+        return [None]
+    return [None, lavapipe]
 
 
 def vulkan_headers(tmp: Path) -> Path:

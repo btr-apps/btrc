@@ -16,9 +16,10 @@ import subprocess
 import tempfile
 from pathlib import Path
 from typing import NamedTuple
+from unittest import mock
 
 import shared_tools  # noqa: F401
-from gpu_expected import is_expected
+from gpu_expected import goes_without
 
 # The GPU that runs the shaders of a target.
 KINDS = {"metal": "metal", "ptx": "cuda", "spirv": "vulkan"}
@@ -160,7 +161,8 @@ def cuda_function(api, text: bytes, kernel: str) -> tuple[C.c_void_p, str]:
 def ptx_errors(text: str, kernel: str) -> str:
     """What NVIDIA's driver says is wrong with PTX: nothing without a driver."""
     if (made := cuda_device()) is None:
-        return "found no NVIDIA driver with CUDA" if is_expected("cuda") else ""
+        goes_without("cuda", "found no NVIDIA driver with CUDA")
+        return ""
     try:
         return cuda_function(made[0], text.encode(), kernel)[1]
     finally:
@@ -225,7 +227,6 @@ def vulkan(path: str, kernel: str, buffers: list[bytes | Texture], count: int, f
     driver = glob.glob("/run/opengl-driver/share/vulkan/icd.d/nvidia_icd*.json")
     if api is None or not driver:
         return None
-    os.environ["VK_DRIVER_FILES"] = driver[0]
     kept = []
 
     def data(form: str, *values):
@@ -240,8 +241,10 @@ def vulkan(path: str, kernel: str, buffers: list[bytes | Texture], count: int, f
 
     app = data("iPPIPII", 0, 0, 0, 0, 0, 0, 1 << 22 | 2 << 12)
     instance = C.c_uint64()
-    if api.vkCreateInstance(C.c_void_p(data("iPIPIPIP", 1, 0, 0, app, 0, 0, 0, 0)), None, C.byref(instance)):
-        return None
+    # Only while the loader reads it: with NVIDIA's driver alone, Wine's Direct3D 12 can't start, whose programs get it too.
+    with mock.patch.dict(os.environ, {"VK_DRIVER_FILES": driver[0]}):
+        if api.vkCreateInstance(C.c_void_p(data("iPIPIPIP", 1, 0, 0, app, 0, 0, 0, 0)), None, C.byref(instance)):
+            return None
     instance = C.c_void_p(instance.value)
     number, first = C.c_uint32(1), C.c_uint64()
     api.vkEnumeratePhysicalDevices(instance, C.byref(number), C.byref(first))
