@@ -285,10 +285,20 @@ class Chrome:
             self.key(each, text=each)
 
     def center(self, selector: str) -> tuple[float, float]:
-        """The middle of an element."""
-        found = self.ask(f"(() => {{ const each = document.querySelector({json.dumps(selector)}); if (!each) return null; "
-                         "const place = each.getBoundingClientRect(); "
-                         "return [place.x + place.width / 2, place.y + place.height / 2]; })()")
-        if found is None:
-            raise ChromeError(f"the page has no {selector}. {self.told()}")
-        return tuple(found)
+        """The middle of the first element that `selector` finds, where a person can press it."""
+        return self.middle(f"document.querySelector({json.dumps(selector)})", selector)
+
+    def middle(self, element: str, name: str, seconds: float = 20.0) -> tuple[float, float]:
+        """The middle of what the JavaScript `element` gives, as soon as the page has it and nothing else lies over that point. Without this
+        a test could press a control that nobody sees, or another one, and not notice."""
+        until = time.monotonic() + seconds
+        while True:
+            found = self.ask(f"""(() => {{ const each = {element}; if (!each) return 'the page has none';
+                const place = each.getBoundingClientRect(), x = place.x + place.width / 2, y = place.y + place.height / 2;
+                const top = document.elementFromPoint(x, y); if (each.contains(top)) return [x, y];
+                return `at ${{x}}, ${{y}} lies ${{top ? top.cloneNode(false).outerHTML + ' ' + (top.innerText ?? '').slice(0, 60) : 'nothing of the page'}}`; }})()""")
+            if isinstance(found, list):
+                return tuple(found)
+            if time.monotonic() > until:
+                raise ChromeError(f"nobody can press {name}: {found}. {self.told()}")
+            self.wait(0.02)

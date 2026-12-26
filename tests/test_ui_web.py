@@ -260,9 +260,8 @@ class UIWebTest(ChromeTest):
 
     def press(self, chrome: web_chrome.Chrome, words: str, kind: str = "mouse") -> None:
         """Presses the button with these words."""
-        at = chrome.wait_for(f"(() => {{ const found = [...document.querySelectorAll('button')].find((one) => one.innerText.startsWith({words!r}) && "
-                             "one.checkVisibility({ visibilityProperty: true })); if (!found) return null; const place = found.getBoundingClientRect(); "
-                             "return [place.x + place.width / 2, place.y + place.height / 2]; })()")
+        at = chrome.middle(f"[...document.querySelectorAll('button')].find((one) => one.innerText.startsWith({words!r}) && "
+                           "one.checkVisibility({ visibilityProperty: true }))", f"the button {words!r}")
         if kind == "touch":
             self.touch(chrome, at)
         else:
@@ -389,7 +388,7 @@ class UIWebTest(ChromeTest):
         self.press(chrome, "Open", "touch")
         self.shows(chrome, place, [0, 390, 700])
         # What is behind the sheet doesn't get the press that closes it.
-        at = chrome.ask("(() => { const at = document.querySelector('#n0 button').getBoundingClientRect(); return [at.x + at.width / 2, at.y + at.height / 2]; })()")
+        at = chrome.center("#n0 button")
         self.touch(chrome, at)
         self.says(chrome, "no sheet is open")
         chrome.wait(0.5)
@@ -399,7 +398,7 @@ class UIWebTest(ChromeTest):
         self.assertIn(("treeitem", "Folder 1"), self.read_out(chrome))
         self.assertIn(("button", "Folder 1"), self.read_out(chrome))
         self.shows(chrome, f"{opener}.ariaExpanded", "false")
-        chrome.click(*chrome.ask(f"(() => {{ const at = {opener}.getBoundingClientRect(); return [at.x + at.width / 2, at.y + at.height / 2]; }})()"))
+        chrome.click(*chrome.middle(opener, "the arrow of the row"))
         self.shows(chrome, f"{opener}.ariaExpanded", "true")
         self.says(chrome, "Folder 11")
         self.assertEqual(chrome.ask("[...document.querySelectorAll('.scroll')].map((each) => each.tabIndex)"), [0, 0, -1])
