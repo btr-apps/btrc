@@ -43,7 +43,7 @@ public class CopyPaste {
 		switch (name) {
 			case PASTE:
 				ContentOffer offer = offerOfClipboard();
-				Copied? kept = Copied.kept;
+				Copied? kept = Copied.last();
 				return self.find(offer, kept != null && kept.offer === offer ? kept.source : Handle());
 			case CUT:
 				Content? content = self.given(false);
@@ -92,7 +92,7 @@ public class CopyPaste {
 			return false;
 		}
 		session.useCommands();
-		Copied? kept = Copied.kept;
+		Copied? kept = Copied.last();
 		Copied? own = kept != null && kept.content === content ? kept : null;
 		if (!self.find(ContentOffer.of(content), own != null ? own.source : Handle())) {
 			return false;

@@ -514,7 +514,7 @@ class DriverTools {
 	}
 
 	private static Run pick(Vector<string> paths) {
-		FileQuestion? question = FileQuestion.waiting;
+		FileQuestion? question = FileQuestion.waiting();
 		if (question == null) {
 			throw StateError("the app asks for no files now");
 		}
@@ -528,7 +528,7 @@ class DriverTools {
 		if (asked != null) {
 			waiting.push(questionJSON(asked));
 		}
-		FileQuestion? files = FileQuestion.waiting;
+		FileQuestion? files = FileQuestion.waiting();
 		if (files != null) {
 			waiting.push(fileQuestionJSON(files));
 		}

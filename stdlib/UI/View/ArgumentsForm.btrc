@@ -39,13 +39,13 @@ class ArgumentField {
 				Text text = values.text(name, parameter.label, first);
 				return ArgumentField(parameter, UI.textField(text), () => text.value.isEmpty && parameter.required ? null : JSONValue.Text(text.value));
 			case ParameterKind.Integer:
-				Text whole = values.text(name, parameter.label, numberText(fallback));
+				Text whole = values.text(name, parameter.label, ArgumentField.numberText(fallback));
 				return ArgumentField(parameter, UI.textField(whole, purpose = TextPurpose.Number), () => {
 					i64? number = whole.value.trim().parseI64();
 					return number != null ? JSONValue.Int(number) : null;
 				});
 			case ParameterKind.Number:
-				Text typed = values.text(name, parameter.label, numberText(fallback));
+				Text typed = values.text(name, parameter.label, ArgumentField.numberText(fallback));
 				return ArgumentField(parameter, UI.textField(typed, purpose = TextPurpose.Number), () => {
 					f64? number = typed.value.trim().parseF64();
 					return number != null ? JSONValue.Number(number) : null;

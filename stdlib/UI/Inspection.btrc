@@ -7,7 +7,7 @@ import Library.Geometry.{Point, Rect};
 import Library.Image.Color;
 import Library.UI.ControlCatalog;
 import Library.UI.FrameBuffer;
-import Library.UI.Input.{HeldKeys, Pointer};
+import Library.UI.Input.{Drag, HeldKeys, Pointer};
 import Library.UI.Layout.{TextLines, TextMeasurer};
 import Library.UI.Question;
 import Library.UI.ThemeCatalog;

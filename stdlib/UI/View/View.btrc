@@ -3,6 +3,7 @@
 
 import Library.Commands.{Command, Content};
 import Library.Core.Collections.Handle;
+import Library.Core.Reactive.State;
 import Library.Core.Text.TextBuffer;
 import Library.Geometry.Point;
 import Library.Image.Color;

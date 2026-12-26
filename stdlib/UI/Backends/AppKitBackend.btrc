@@ -671,12 +671,13 @@ public class AppKitBackend implements IUIBackend, IUIQuestions, IUITextEditing, 
 	}
 
 	private UIFieldEvents typingIn(Handle<View> handle) {
-		@ui Function<void(bool)> tell = (isEnd) => {
-			try {
-				@weak(self)?.handleTyping(handle, isEnd);
-			} catch (IError ignored) {}
-		};
-		return UIFieldEvents((u64 _changed) => tell(false), (u64 _ended) => tell(true));
+		return UIFieldEvents((u64 _changed) => @weak(self)?.tellTyping(handle, false), (u64 _ended) => @weak(self)?.tellTyping(handle, true));
+	}
+
+	@noThrow private void tellTyping(Handle<View> handle, bool isEnd) {
+		try {
+			self.handleTyping(handle, isEnd);
+		} catch (IError ignored) {}
 	}
 
 	public void destroyNativeNode(Handle<View> handle) {

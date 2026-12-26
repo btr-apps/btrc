@@ -20,7 +20,7 @@ Run askForPictures(bool isSeveral) {
 
 /// Answers with `paths`, waits for the job that looks at them, and says what came of it.
 void answer(Vector<string> paths) {
-	FileQuestion? question = FileQuestion.waiting;
+	FileQuestion? question = FileQuestion.waiting();
 	if (question == null) {
 		Console.print("nobody asks");
 		return;
@@ -50,7 +50,7 @@ void answer(Vector<string> paths) {
 	File.writeText(picture, "a picture");
 	File.writeText(text, "a text");
 	Run asked = askForPictures(false);
-	FileQuestion? question = FileQuestion.waiting;
+	FileQuestion? question = FileQuestion.waiting();
 	Console.print(question != null ? f"{question.options.title} {question.isSave}" : "nobody asks");
 	answer(["a.png"]);
 	answer([picture, picture]);

@@ -27,7 +27,9 @@ public class FileQuestion implements IKeptByProgram {
 	}
 
 	/// The question that waits now, or null.
-	public static FileQuestion? waiting { get => MainThread.kept((thing) => (thing as FileQuestion?) != null) as FileQuestion?; }
+	public static FileQuestion? waiting() {
+		return MainThread.kept((thing) => (thing as FileQuestion?) != null) as FileQuestion?;
+	}
 
 	/// Asks what to open. `answered` gets nothing when it's canceled.
 	static void askOpen(FilePickerOptions options, @ui Function<void(Vector<PickedFile>)> answered) {
@@ -58,7 +60,7 @@ public class FileQuestion implements IKeptByProgram {
 	}
 
 	private void ask(@ui Function<void(IUIServices)> show) {
-		waiting?.cancel();
+		FileQuestion.waiting()?.cancel();
 		MainThread.keep(self);
 		if (Env.getBool("BTRC_GUI_BACKGROUND", false)) {
 			return;

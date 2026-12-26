@@ -140,6 +140,7 @@ modules = [
 	"Backends/AppKitInput.btrc",
 	"Backends/AppKitReader.btrc",
 	"Services/AppKitServices.btrc",
+	"Services/AppKitPasteboard.btrc",
 ]
 
 [[native.bindings]]

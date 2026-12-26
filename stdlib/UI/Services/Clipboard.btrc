@@ -57,7 +57,7 @@ public class Clipboard {
 	/// Gives `take` what is on the clipboard in all its forms: files, a text, and items if this app has copied them. Null when there is nothing
 	/// that an app can use.
 	public static Run read(@ui Function<void(Content?)> take) {
-		Copied? own = Copied.now;
+		Copied? own = Copied.now();
 		if (own != null) {
 			Run known = Run();
 			known.end(known.use(() => {
@@ -108,28 +108,28 @@ class Copied implements IKeptByProgram {
 	}
 
 	/// The last that this app has put on the clipboard. Something else can be there since.
-	static Copied? kept { get => MainThread.kept((thing) => (thing as Copied?) != null) as Copied?; }
+	static Copied? last() {
+		return MainThread.kept((thing) => (thing as Copied?) != null) as Copied?;
+	}
 
 	/// What this app has put on the clipboard, if the system says that it's still there. Otherwise null.
-	static Copied? now {
-		get {
-			Copied? own = kept;
-			IContentClipboard? board = own != null ? servicesOfProgram() as IContentClipboard? : null;
-			if (own == null || board == null) {
-				return null;
-			}
-			if (board.clipboardChanges != own.changes) {
-				MainThread.letGo(own);
-				return null;
-			}
-			return own;
+	static Copied? now() {
+		Copied? own = Copied.last();
+		IContentClipboard? board = own != null ? servicesOfProgram() as IContentClipboard? : null;
+		if (own == null || board == null) {
+			return null;
 		}
+		if (board.clipboardChanges != own.changes) {
+			MainThread.letGo(own);
+			return null;
+		}
+		return own;
 	}
 
 	/// `text` as a content, or null for none. On a system whose clipboard has only texts for us, a text that this app has copied stands for all
 	/// that it came with.
 	static Content? ofText(string? text) {
-		Copied? own = kept;
+		Copied? own = Copied.last();
 		if (own != null && own.text == (text || "")) {
 			return own.content;
 		}
@@ -138,7 +138,7 @@ class Copied implements IKeptByProgram {
 
 	/// Puts it on the clipboard, in place of what is there.
 	Run write() {
-		Copied? before = kept;
+		Copied? before = Copied.last();
 		if (before != null) {
 			MainThread.letGo(before);
 		}
@@ -163,7 +163,7 @@ class Copied implements IKeptByProgram {
 /// What is on the clipboard, as far as that is known before it's read.
 ContentOffer offerOfClipboard() {
 	IContentClipboard? board = servicesOfProgram() as IContentClipboard?;
-	Copied? own = board != null ? Copied.now : Copied.kept;
+	Copied? own = board != null ? Copied.now() : Copied.last();
 	if (own != null) {
 		return own.offer;
 	}
