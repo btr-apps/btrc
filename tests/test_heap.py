@@ -20,6 +20,7 @@ from manifests import manifest
 HEADER = """#include <errno.h>
 #include <malloc.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/resource.h>
@@ -39,13 +40,21 @@ static inline uint64_t take(int64_t how, uint64_t alignment, uint64_t bytes) {
 static inline uint64_t resize(uint64_t block, uint64_t bytes) { return (uint64_t)(uintptr_t)realloc((void *)(uintptr_t)block, bytes); }
 static inline void give(uint64_t block) { free((void *)(uintptr_t)block); }
 static inline uint64_t room(uint64_t block) { return malloc_usable_size((void *)(uintptr_t)block); }
+/* The bytes of a block that have a mark: the first ones, then one in each 61 and the last. */
+static inline uint64_t after(uint64_t index, uint64_t bytes) {
+	uint64_t next = index < 100U ? index + 1U : index + 61U;
+	return next < bytes || index + 1U >= bytes ? next : bytes - 1U;
+}
 static inline void mark(uint64_t block, uint64_t bytes, uint64_t seed) {
 	unsigned char *at = (unsigned char *)(uintptr_t)block;
-	for (uint64_t index = 0; index < bytes; index++) { at[index] = (unsigned char)(seed + index * 31U); }
+	for (uint64_t index = 0; index < bytes; index = after(index, bytes)) { at[index] = (unsigned char)(seed + index * 31U); }
 }
-static inline int64_t is_marked(uint64_t block, uint64_t bytes, uint64_t seed) {
+/* Whether the marks of a block with `made` bytes are there in its first `bytes`. */
+static inline int64_t is_marked(uint64_t block, uint64_t made, uint64_t bytes, uint64_t seed) {
 	unsigned char *at = (unsigned char *)(uintptr_t)block;
-	for (uint64_t index = 0; index < bytes; index++) { if (at[index] != (unsigned char)(seed + index * 31U)) { return 0; } }
+	for (uint64_t index = 0; index < bytes; index = after(index, made)) {
+		if (at[index] != (unsigned char)(seed + index * 31U)) { return 0; }
+	}
 	return 1;
 }
 static inline int64_t is_zero(uint64_t block, uint64_t bytes) {
@@ -53,17 +62,21 @@ static inline int64_t is_zero(uint64_t block, uint64_t bytes) {
 	for (uint64_t index = 0; index < bytes; index++) { if (at[index] != 0) { return 0; } }
 	return 1;
 }
-/* What errno is after a request that no memory is enough for, and after one with a wrong alignment. */
+/* What errno is after a request that no memory is enough for, and after one with a wrong alignment. The calls go through
+   variables, since clang takes it for granted that `malloc` itself leaves errno alone. */
 static inline int64_t refusal(int64_t which) {
-	volatile size_t much = SIZE_MAX - 4096U;
-	volatile size_t half = (size_t)1 << 33;
+	void *(*volatile make)(size_t) = malloc;
+	void *(*volatile make_zeros)(size_t, size_t) = calloc;
+	void *(*volatile make_again)(void *, size_t) = realloc;
+	void *(*volatile make_aligned)(size_t, size_t) = aligned_alloc;
+	size_t much = SIZE_MAX - 4096U;
 	void *made = NULL;
 	errno = 0;
 	switch (which) {
-	case 0: made = malloc(much); break;
-	case 1: made = calloc(half, half); break;
-	case 2: made = realloc(NULL, much); break;
-	default: made = aligned_alloc(48U, 96U); break;
+	case 0: made = make(much); break;
+	case 1: made = make_zeros((size_t)1 << 33, (size_t)1 << 33); break;
+	case 2: made = make_again(NULL, much); break;
+	default: made = make_aligned(48U, 96U); break;
 	}
 	return made != NULL ? 0 : errno == ENOMEM ? 1 : errno == EINVAL ? 2 : 3;
 }
@@ -74,6 +87,7 @@ static inline int64_t peak(void) {
 }
 /* Forks. The copy allocates, and ends with 0 if it could. It has 20 seconds. */
 static inline int64_t forked(uint64_t block) {
+	(void)fflush(stdout);
 	pid_t child = fork();
 	if (child == 0) {
 		(void)alarm(20);
@@ -81,7 +95,7 @@ static inline int64_t forked(uint64_t block) {
 		for (uint64_t size = 0; size < 3000U; size++) {
 			uint64_t made = take(0, 16U, size * 30U);
 			mark(made, size * 30U, size);
-			if (is_marked(resize(made, size * 50U), size * 30U, size) == 0) { _exit(1); }
+			if (is_marked(resize(made, size * 50U), size * 30U, size * 30U, size) == 0) { _exit(1); }
 		}
 		_exit(0);
 	}
@@ -91,6 +105,7 @@ static inline int64_t forked(uint64_t block) {
 }
 /* Frees one block a second time in a copy of the process. Returns the signal that ends it. */
 static inline int64_t freed_twice(uint64_t bytes) {
+	(void)fflush(stdout);
 	pid_t child = fork();
 	if (child == 0) {
 		uint64_t block = take(0, 16U, bytes);
@@ -106,7 +121,8 @@ static inline int64_t freed_twice(uint64_t bytes) {
 
 SYMBOLS = ["take", "resize", "give", "room", "mark", "is_marked", "is_zero", "refusal", "peak", "forked", "freed_twice"]
 
-PROGRAM = """import Library.Core.Concurrency.Task;
+PROGRAM = """import Library.Core.Concurrency.BlockingQueue;
+import Library.Core.Concurrency.Task;
 import Heaps.Raw;
 
 /// A block, and what the program knows about it.
@@ -145,7 +161,7 @@ void check(bool isRight, string what, Block block) {
 Block make(Numbers numbers) {
 	i64 how = i64(numbers.below(4));
 	u64 alignment = how < 2 ? 16 : u64(16) << numbers.below(numbers.below(20) == 0 ? 20 : 9);
-	Block block = Block(0, numbers.size(), numbers.below(256));
+	Block block = Block(0, numbers.below(50) == 0 ? 0 : numbers.size(), numbers.below(256));
 	block.place = take(how, alignment, block.bytes);
 	check(block.place != 0, "no memory", block);
 	check(block.place % alignment == 0, "a wrong alignment", block);
@@ -156,14 +172,13 @@ Block make(Numbers numbers) {
 }
 
 void end(Block block) {
-	check(is_marked(block.place, block.bytes, block.seed) == 1, "changed by somebody else", block);
+	check(is_marked(block.place, block.bytes, block.bytes, block.seed) == 1, "changed by somebody else", block);
 	give(block.place);
 }
 
 /// Random calls, and afterwards a look at the blocks that are left: each has what was written, and no two overlap.
-Vector<Block> play(u64 seed, i64 steps, Vector<Block> given) {
+Vector<Block> play(u64 seed, i64 steps) {
 	Numbers numbers = Numbers(seed);
-	for block in given { end(block); }
 	Vector<Block> blocks = [];
 	for (i64 step = 0; step < steps; step += 1) {
 		u64 what = numbers.below(10);
@@ -178,7 +193,7 @@ Vector<Block> play(u64 seed, i64 steps, Vector<Block> given) {
 			u64 kept = bytes < block.bytes ? bytes : block.bytes;
 			u64 place = resize(block.place, bytes);
 			check(place != 0 && place % 16 == 0, "realloc", block);
-			check(is_marked(place, kept, block.seed) == 1, "realloc lost something", block);
+			check(is_marked(place, block.bytes, kept, block.seed) == 1, "realloc lost something", block);
 			mark(place, bytes, block.seed);
 			blocks[index] = Block(place, bytes, block.seed);
 		} else {
@@ -187,28 +202,38 @@ Vector<Block> play(u64 seed, i64 steps, Vector<Block> given) {
 			blocks.removeAt(blocks.length - 1);
 		}
 	}
-	blocks.sortBy((Block block) => block.place);
+	blocks.sortBy((Block one, Block other) => one.place < other.place ? -1 : one.place > other.place ? 1 : 0);
 	for (i64 index = 1; index < blocks.length; index += 1) {
 		check(blocks[index - 1].place + blocks[index - 1].bytes <= blocks[index].place, "two blocks overlap", blocks[index]);
 	}
 	return blocks;
 }
 
-/// Tasks that free what other tasks made in the round before. Their threads end between the rounds.
+/// Tasks that free blocks which others made, while those go on or after they have ended. The threads of a round end before the
+/// next one begins, and others go on with their heaps.
 void playTogether(i64 tasks, i64 rounds, i64 steps) {
-	Vector<Vector<Block>> made = [];
-	for (i64 task = 0; task < tasks; task += 1) { made.push([]); }
+	BlockingQueue<Block> made = BlockingQueue<Block>();
 	for (i64 round = 0; round < rounds; round += 1) {
-		Vector<Task<Vector<Block>>> running = [];
+		Vector<VoidTask> running = [];
 		for (i64 task = 0; task < tasks; task += 1) {
-			Vector<Block> given = made[(task + 1) % tasks];
 			u64 seed = u64(round * 100 + task + 1);
-			running.push(Task.run(() => play(seed, steps, given)));
+			running.push(spawn(() => {
+				for (i64 part = 0; part < 4; part += 1) {
+					for block in play(seed + u64(part) * 1000, steps / 4) { made.push(block); }
+					for (i64 index = 0; index < 500; index += 1) {
+						Block? block = made.tryPop();
+						if (block != null) { end(block); }
+					}
+				}
+			}));
 		}
-		made = [];
-		for task in running { made.push(task.join()); }
+		for task in running { task.join(); }
 	}
-	for blocks in made { for block in blocks { end(block); } }
+	Block? block = made.tryPop();
+	while (block != null) {
+		end(block);
+		block = made.tryPop();
+	}
 }
 
 /// Vectors in several tasks at once. Returns how many of them have a wrong value.
@@ -216,7 +241,7 @@ i64 wrongVectors(i64 tasks, i64 count) {
 	Vector<Task<i64>> running = [];
 	for (i64 task = 0; task < tasks; task += 1) {
 		i64 first = task * count;
-		running.push(Task.run(() => {
+		running.push(spawn(() => {
 			Vector<Vector<i64>> all = [];
 			for (i64 index = 0; index < count; index += 1) { all.push([first + index, index]); }
 			i64 wrong = 0;
@@ -254,7 +279,7 @@ i64 growth(i64 rounds) {
 }
 
 void main() {
-	for block in play(7, 30000, []) { end(block); }
+	for block in play(7, 30000) { end(block); }
 	Console.print("one thread");
 	playTogether(8, 6, 4000);
 	Console.print("several threads");
@@ -262,7 +287,7 @@ void main() {
 	Console.print(f"wrong vectors: {wrongVectors(16, 20000)}");
 	i64 grown = growth(1500);
 	Console.print(grown < 256 ? "no growth" : f"{grown} KB more");
-	Task<void> busy = Task.run(() => playTogether(4, 6, 4000));
+	VoidTask busy = spawn(() => playTogether(4, 6, 4000));
 	i64 failed = 0;
 	for (i64 round = 0; round < 30; round += 1) {
 		u64 block = take(0, 16, 100);

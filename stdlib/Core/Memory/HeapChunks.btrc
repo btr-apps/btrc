@@ -59,7 +59,8 @@ const i64 FREE_CHUNKS = 11;
 /// The largest block that shares a span with others.
 const u64 MOST_SHARED = 1 << (SPAN_BITS - 1);
 
-/// How many free spans the system has to keep in any case. Above it, a quarter of those in use are the most.
+/// How many free spans the system has to keep in any case. Above it, half as many as are in use are the most. Between blocks of many
+/// lengths about a third stays free, and giving that back each time costs a call and the pages again.
 const u64 KEEP_SPANS = 64;
 
 /// How many chunks with rows of one length are tried before a longer one is cut.
@@ -280,7 +281,7 @@ const i64 TRIES = 8;
 	setLink(header, OWNER, null);
 	setNumber(header, PREVIOUS, KIND_FREE);
 	takeLock(CHUNKS_LOCK);
-	if (numberAt(heapState(), SPANS_KEPT) + u64(count) > KEEP_SPANS + numberAt(heapState(), SPANS_IN_USE) / 4) {
+	if (numberAt(heapState(), SPANS_KEPT) + u64(count) > KEEP_SPANS + numberAt(heapState(), SPANS_IN_USE) / 2) {
 		leaveLock(CHUNKS_LOCK);
 		bool isZero = discardPages(startOf(header), i64(u64(count) << SPAN_BITS));
 		takeLock(CHUNKS_LOCK);

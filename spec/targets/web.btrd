@@ -110,7 +110,7 @@ helper liveImpl;
 helper heapNeeded;
 @emit("65536U")
 helper heapPage;
-@emit("static void *btrc__heap_system__(int64_t call__, void *first__, void *second__, int64_t bytes__, int64_t more__) {{\n\t(void)second__;\n\t(void)more__;\n\tif (call__ == 0) {{\n\t\tuintptr_t end__ = (uintptr_t)sbrk(0);\n\t\tuintptr_t skipped__ = (0U - end__) & 0x3ffffU;\n\t\tif (bytes__ > INT32_MAX - (int64_t)skipped__ || (uintptr_t)sbrk((intptr_t)(skipped__ + (uintptr_t)bytes__)) != end__) {{\n\t\t\treturn NULL;\n\t\t}}\n\t\treturn (void *)(end__ + skipped__);\n\t}}\n\treturn first__;\n}}")
+@emit("static void *btrc__heap_system__(int64_t call__, void *first__, void *second__, int64_t bytes__, int64_t more__) {{\n\t(void)second__;\n\t(void)more__;\n\tif (call__ == 0) {{\n\t\tuint8_t *end__ = sbrk(0);\n\t\tsize_t skipped__ = (0U - (uintptr_t)end__) & 0x3ffffU;\n\t\tif (bytes__ > INT32_MAX - (int64_t)skipped__ || sbrk((intptr_t)skipped__ + (intptr_t)bytes__) != end__) {{\n\t\t\treturn NULL;\n\t\t}}\n\t\treturn end__ + skipped__;\n\t}}\n\treturn first__;\n}}")
 @include("stddef.h", "stdint.h", "unistd.h")
 helper heapSystem;
 @emit("{helper.heapCases}")

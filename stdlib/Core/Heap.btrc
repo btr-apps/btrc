@@ -43,7 +43,7 @@ const u64 MOST_BYTES = u64(1) << 60;
 		block = allocateSpans(bytes, SPAN_BYTES);
 	}
 	if (block == null) {
-		callSystem(CALL_REFUSE, null, null, NO_MEMORY);
+		callSystem(CALL_REFUSE, null, null, NO_MEMORY, i64(bytes));
 	}
 	return block;
 }
@@ -78,7 +78,7 @@ const u64 MOST_BYTES = u64(1) << 60;
 /// A block at a multiple of `alignment`, which has to be a power of two.
 @noThrow Address<HeapUnit>? allocateAligned(u64 alignment, u64 bytes) {
 	if (alignment == 0 || alignment & (alignment - 1) != 0) {
-		callSystem(CALL_REFUSE, null, null, BAD_ALIGNMENT);
+		callSystem(CALL_REFUSE, null, null, BAD_ALIGNMENT, i64(bytes));
 		return null;
 	}
 	if (alignment <= 16) {
@@ -95,9 +95,10 @@ const u64 MOST_BYTES = u64(1) << 60;
 	if (size <= MOST_SHARED) {
 		return allocate(size);
 	}
-	Address<HeapUnit>? block = allocateSpans(bytes, alignment < SPAN_BYTES ? SPAN_BYTES : alignment);
+	// A block of 0 bytes needs a place that no other one has, so it gets a span like any other.
+	Address<HeapUnit>? block = allocateSpans(bytes == 0 ? 1 : bytes, alignment < SPAN_BYTES ? SPAN_BYTES : alignment);
 	if (block == null) {
-		callSystem(CALL_REFUSE, null, null, NO_MEMORY);
+		callSystem(CALL_REFUSE, null, null, NO_MEMORY, i64(bytes));
 	}
 	return block;
 }
