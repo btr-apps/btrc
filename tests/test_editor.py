@@ -461,6 +461,7 @@ class EditorServer(unittest.TestCase):
         def shown() -> list[dict]:
             return [each["params"] for each in editor.requests if each["method"] == "$/progress"]
 
+        editor.send("$/setTrace", {"value": "messages"})
         editor.send("textDocument/rename", rename, id="long")
         while not shown():
             self.assertNotEqual(editor.next()[1].get("id"), "long")
@@ -471,7 +472,6 @@ class EditorServer(unittest.TestCase):
         while (message := editor.next()[1]).get("id") != "long":
             pass
         self.assertEqual(message["error"]["message"], "cancelled")
-        editor.send("$/setTrace", {"value": "messages"})
         self.assertIn("i64 one()", editor.answer("textDocument/hover", self.at("Many", 2, 12))["contents"]["value"])
         self.assertEqual({each["value"]["message"] for each in shown() if each["value"]["kind"] == "end"}, {"stopped"})
         while not any(each["method"] == "$/logTrace" and "Stop" in each["params"]["message"] for each in editor.requests):
