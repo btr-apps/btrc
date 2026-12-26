@@ -63,6 +63,7 @@ class DebugSession {
 	private Vector<Opened> opened = [];
 	private Map<i64, Frame> frames = Map<i64, Frame>();
 	private Step? step = null;
+	private bool isPausing = false;
 
 	/// Starts the debugger and an engine for the package, until `end`.
 	DebugSession(BlockingQueue<Arrival> arrivals, string package) {
@@ -318,10 +319,44 @@ class DebugSession {
 		self.debugger.ask(command, {"threadId": JSONValue.Int(thread)});
 	}
 
-	/// The program has stopped. Returns why, or null if a step goes on because the program isn't at a line that the editor can show.
-	string? stopped(string reason, i64 thread) {
+	/// Has the program stop where it is.
+	void pause(i64 thread) {
+		self.isPausing = true;
+		self.debugger.ask("pause", {"threadId": JSONValue.Int(thread)});
+	}
+
+	/// The program has stopped. Returns what the editor is told, or null if a step goes on because the program isn't at a line that the
+	/// editor can show.
+	JSONValue? stopped(JSONNode event) {
 		self.forget();
+		// The debugger sends an event for each thread that has a reason to stop, and all of them come before its next answer.
+		self.debugger.ask("threads", Map<string, JSONValue>());
+		Vector<JSONNode> events = self.debugger.takeLater("stopped");
+		events.insert(0, event);
+		JSONNode chosen = event;
+		for each in events {
+			// Another thread's breakpoint ends a step. Else it's about the thread that the editor last asked for.
+			if (self.step != null && each["reason"].textOr("") != "step" || chosen["reason"].textOr("") == "step" && each["threadCausedFocus"].booleanOr(false)) {
+				chosen = each;
+			}
+		}
+		i64 thread = chosen["threadId"].integerOr(0);
 		Vector<Frame> top = self.framesOf(thread, 0, 1);
+		string? reason = self.reasonOf(chosen["reason"].textOr(""), thread, top);
+		if (reason == null) {
+			return null;
+		}
+		bool isError = !top.isEmpty && top[0].function == RAISE;
+		return JSONValue.Object({
+			"reason": JSONValue.Text(reason), "threadId": JSONValue.Int(thread), "allThreadsStopped": JSONValue.Bool(true),
+			"description": JSONValue.Text(isError ? "An error is thrown" : reason == "pause" ? "Paused" : chosen["description"].textOr(reason)),
+			"text": JSONValue.Text(isError ? self.errorText(thread) : ""),
+		});
+	}
+
+	private string? reasonOf(string reason, i64 thread, Vector<Frame> top) {
+		bool isPausing = self.isPausing;
+		self.isPausing = false;
 		Step? step = self.step;
 		if (reason == "step" && step != null && step.left > 0 && !top.isEmpty) {
 			string? next = self.nextOf(step, top[0]);
@@ -332,7 +367,10 @@ class DebugSession {
 			}
 		}
 		self.step = null;
-		return !top.isEmpty && top[0].function == RAISE ? "exception" : reason;
+		if (!top.isEmpty && top[0].function == RAISE) {
+			return "exception";
+		}
+		return isPausing && reason != "breakpoint" ? "pause" : reason; // the debugger calls its own signal an exception
 	}
 
 	/// How a step goes on from where it is now, or null if it is done. A step into a function passes the runtime and the stdlib: what
@@ -348,7 +386,7 @@ class DebugSession {
 	}
 
 	/// The text of the error that the program throws in quotes, or an empty text.
-	string errorText(i64 thread) {
+	private string errorText(i64 thread) {
 		Vector<Frame> top = self.framesOf(thread, 0, 1);
 		JSONNode found = self.debugger.ask("evaluate", {
 			"expression": JSONValue.Text("((Library__Core__Error__Error *)err__)->text"), "frameId": JSONValue.Int(top.isEmpty ? 0 : top[0].number),
@@ -363,6 +401,10 @@ class DebugSession {
 			self.debugger.ask("disconnect", {"terminateDebuggee": JSONValue.Bool(true)});
 		} catch (IError ignored) {}
 		self.debugger.end();
+		// It can still have an answer that nobody reads.
+		try {
+			self.engine.child.kill();
+		} catch (IError ignored) {}
 		self.engine.close();
 	}
 }

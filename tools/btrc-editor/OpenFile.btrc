@@ -25,10 +25,10 @@ struct ShownError {
 		self.isOfProgram = found["whole"].booleanOr(false);
 	}
 
-	/// The same error after a change that put in `count` lines behind `line`.
-	ShownError after(i64 line, i64 count) {
+	/// The same error after a change that put in `count` lines in front of it.
+	ShownError movedBy(i64 count) {
 		ShownError moved = self;
-		moved.atLine += self.atLine > line ? count : 0;
+		moved.atLine += count;
 		return moved;
 	}
 
@@ -76,15 +76,19 @@ class OpenFile {
 		self.changedAt = now;
 	}
 
-	/// Takes in the changes that the editor made, at a time in milliseconds.
+	/// Takes in the changes that the editor made, at a time in milliseconds. The file's own errors are found again before any is shown.
+	/// Those that only a look at the whole program finds come later, so they stay where they are in the text until then, except on lines
+	/// that changed: nobody knows whether they are still true there.
 	void change(JSONNode changes, i64 now) {
 		for each in changes.items {
 			i64 before = self.document.lineCount;
 			i64 line = self.document.change(each) + 1;
 			i64 added = self.document.lineCount - before;
+			i64 last = each["range"].exists ? each["range"]["end"]["line"].integer + 1 : I64_MAX;
 			self.changedLine = line;
-			self.errors = self.errors.map((error) => error.after(line, added));
+			self.errors = self.errors.filter((error) => error.isOfProgram && (error.line < line || error.line > last)).map((error) => error.line < line ? error : error.movedBy(added));
 		}
+		self.holdsBack = false;
 		self.document.version += 1;
 		self.changedAt = now;
 		self.lineHadError = self.shownLines.contains(self.changedLine);

@@ -78,6 +78,21 @@ class Debugger {
 		return true;
 	}
 
+	/// Takes the events with a name out of what is still to do, and returns what they tell.
+	Vector<JSONNode> takeLater(string event) {
+		Vector<JSONNode> found = [];
+		self.later.removeWhere((each) => {
+			string? text = each.from == FROM_DEBUGGER ? each.text : null;
+			JSONNode? message = text == null ? null : JSON.read(text);
+			if (message == null || message["event"].textOr("") != event) {
+				return false;
+			}
+			found.push(message["body"]);
+			return true;
+		});
+		return found;
+	}
+
 	/// The answer to a request, if it has come.
 	JSONNode? arrived(i64 number) {
 		return self.answers.remove(number);

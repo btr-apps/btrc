@@ -193,11 +193,13 @@ class Places:
             {"name": name, "type": type, "given": given, "line": location(reading.source, span[0])[0]}
             for token, name, type, given in facts["locals"] if (span := tok_span(declared, reading.tokens, token))]}
 
-    def shape(self, module: str, name: str) -> dict | None:
-        """The fields of a type, and the values of an enum."""
+    def cases(self, module: str, name: str) -> list[dict]:
+        """The values of an enum, each with its number and the names of what it carries."""
         path = self.query(("table",))["names"].get(module)
-        found = path and self.query(("signatures", path))["types"].get(name)
-        return {"values": found.get("variants") or {}, "fields": [each[0] for each in found["fields"]]} if found else None
+        found = path and self.query(("signatures", path))["types"].get(name) or {}
+        return [{"name": case, "number": number, "labels": [
+            label for made in found["functions"].get(case, ()) for label in made["labels"]]}
+            for case, number in (found.get("variants") or {}).items()]
 
     # What can stand at the cursor
 

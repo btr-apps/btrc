@@ -85,6 +85,17 @@ class ShownValue {
 	}
 }
 
+/// A value of an enum: its name, and the names of what it carries.
+class EnumCase {
+	const string name;
+	const Vector<string> labels;
+
+	EnumCase(string name, Vector<string> labels) {
+		self.name = name;
+		self.labels = labels;
+	}
+}
+
 /// A value with its name in the program.
 class NamedValue {
 	const string name;
@@ -102,8 +113,8 @@ class NamedValue {
 class DebugValues {
 	private const Debugger debugger;
 	private const EngineClient engine;
-	/// The names of an enum's values by its type in C.
-	private Map<string, Map<i64, string>> enums = Map<string, Map<i64, string>>();
+	/// The values of each enum by their numbers.
+	private Map<string, Map<i64, EnumCase>> enums = Map<string, Map<i64, EnumCase>>();
 	/// What is in the values that were looked at since the program stopped.
 	private Map<i64, Vector<RawValue>> known = Map<i64, Vector<RawValue>>();
 
@@ -179,21 +190,22 @@ class DebugValues {
 		return length > most ? f"{made.slice(0, made.length - 1)}…\"" : made;
 	}
 
-	/// The names of an enum's values, or null for another type.
-	private Map<i64, string>? namesOf(NamedType type) {
-		Map<i64, string>? known = self.enums[type.path];
+	/// The value of an enum with a number, or null if the type is no enum or has none with it.
+	private EnumCase? caseOf(NamedType type, i64 number) {
+		Map<i64, EnumCase>? known = self.enums[type.path];
 		if (known != null || type.module.isEmpty) {
-			return known;
+			return known == null ? null : known[number];
 		}
-		Map<i64, string> made = Map<i64, string>();
-		JSONNode shape = self.engine.ask("shape", {"module": JSONValue.Text(type.module), "name": JSONValue.Text(type.name)});
-		if (!shape.isNull) {
-			for each in shape["values"].fields {
-				made[each.value.integer] = each.key;
+		Map<i64, EnumCase> made = Map<i64, EnumCase>();
+		for each in self.engine.ask("cases", {"module": JSONValue.Text(type.module), "name": JSONValue.Text(type.name)}).items {
+			Vector<string> labels = [];
+			for label in each["labels"].items {
+				labels.push(label.text);
 			}
+			made[each["number"].integer] = EnumCase(each["name"].text, labels);
 		}
 		self.enums[type.path] = made;
-		return made;
+		return made[number];
 	}
 
 	/// A value as btrc writes it. `depth` is how many values it is in: an inner one is shown shorter.
@@ -223,8 +235,8 @@ class DebugValues {
 		if (number == null) {
 			return value.text;
 		}
-		string? name = (self.namesOf(type) || Map<i64, string>())[number];
-		return name == null ? f"{number}" : f"{type.name}.{name}";
+		EnumCase? found = self.caseOf(type, number);
+		return found == null ? f"{number}" : f"{type.name}.{found.name}";
 	}
 
 	/// A function value: where its code is.
@@ -247,7 +259,12 @@ class DebugValues {
 		Shape shape = type.path == "Library.Core.Vector.Vector" || type.path == "Library.Core.Collections.Array.Array" ? Shape.Sequence
 			: type.path == "Library.Core.Set.Set" ? Shape.Keys : type.path == "Library.Core.Map.Map" ? Shape.Pairs : Shape.Plain;
 		if (shape == Shape.Plain) {
-			return ShownValue(depth == 0 ? f"{type.name}({self.shortFields(value)})" : type.name, type.text, value);
+			EnumCase? found = self.carried(value);
+			string name = found == null ? type.name : f"{type.name}.{found.name}";
+			if (found != null && found.labels.isEmpty) {
+				return ShownValue(name, type.text);
+			}
+			return ShownValue(depth == 0 ? f"{name}({self.shortFields(value)})" : name, type.text, value);
 		}
 		i64 count = self.countOf(value, shape);
 		ShownValue made = ShownValue("", type.text, value, shape, count);
@@ -265,14 +282,44 @@ class DebugValues {
 		return ShownValue(shape == Shape.Sequence ? f"[{inner}]" : f"\{{inner}\}", type.text, value, shape, count);
 	}
 
+	/// Which value of an enum that carries others this is, or null if it's none.
+	private EnumCase? carried(RawValue value) {
+		for each in self.parts(value.inside, value.frame) {
+			if (each.name == "tag__") {
+				return self.caseOf(NamedType.of(value.type), each.number || 0);
+			}
+		}
+		return null;
+	}
+
+	/// The fields of an object, or what a value of an enum carries, by the names that they have in btrc.
+	private Map<string, RawValue> fieldsOf(RawValue value) {
+		Map<string, RawValue> made = Map<string, RawValue>();
+		EnumCase? found = self.carried(value);
+		if (found != null) {
+			string arm = f"v__{self.part(value, "tag__").text}";
+			Vector<RawValue> items = self.parts(self.part(self.part(value, "u__"), arm).inside, value.frame);
+			for label in found.labels {
+				made[label] = items[made.length];
+			}
+			return made;
+		}
+		for each in self.parts(value.inside, value.frame) {
+			if (!each.name.endsWith("__")) {
+				made[each.name] = each;
+			}
+		}
+		return made;
+	}
+
 	/// The first fields of an object that are numbers, texts or values of an enum, for its own line.
 	private string shortFields(RawValue value) {
 		Vector<string> made = [];
-		for each in self.parts(value.inside, value.frame) {
-			if (made.length < SHOWN_FIELDS && !each.name.endsWith("__")) {
+		for name, each in self.fieldsOf(value) {
+			if (made.length < SHOWN_FIELDS) {
 				ShownValue field = self.show(each, 1);
 				if (field.raw == null || field.shape == Shape.Text) {
-					made.push(f"{each.name} = {field.text}");
+					made.push(f"{name} = {field.text}");
 				}
 			}
 		}
@@ -355,9 +402,12 @@ class DebugValues {
 	/// What is in a value that isn't a collection.
 	Vector<NamedValue> fields(ShownValue shown) {
 		RawValue? value = shown.raw;
-		if (value == null || shown.shape == Shape.Text) {
-			return [];
+		Vector<NamedValue> made = [];
+		if (value != null && shown.shape != Shape.Text) {
+			for name, each in self.fieldsOf(value) {
+				made.push(NamedValue(name, self.show(each), f".{name}"));
+			}
 		}
-		return self.parts(value.inside, value.frame).filter((each) => !each.name.endsWith("__")).map((each) => NamedValue(each.name, self.show(each), f".{each.name}"));
+		return made;
 	}
 }

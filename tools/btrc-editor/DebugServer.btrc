@@ -133,7 +133,11 @@ class DebugServer {
 			session.go(command, given["threadId"].integer);
 			return JSONValue.Object({"allThreadsContinued": JSONValue.Bool(true)});
 		}
-		if (command == "setBreakpoints" || command == "configurationDone" || command == "threads" || command == "pause" || command == "terminate") {
+		if (command == "pause") {
+			session.pause(given["threadId"].integerOr(0));
+			return nothing;
+		}
+		if (command == "setBreakpoints" || command == "configurationDone" || command == "threads" || command == "terminate") {
 			JSONNode found = session.debugger.ask(command, given.exists ? JSON.asObject(given.value) || Map<string, JSONValue>() : Map<string, JSONValue>());
 			if (!found["success"].boolean) {
 				throw StateError(found["message"].textOr("the debugger can't do that"));
@@ -195,15 +199,9 @@ class DebugServer {
 		string name = message["event"].text;
 		JSONNode body = message["body"];
 		if (name == "stopped") {
-			i64 thread = body["threadId"].integerOr(0);
-			string? reason = session.stopped(body["reason"].textOr(""), thread);
-			if (reason != null) {
-				Map<string, JSONValue> made = {"reason": JSONValue.Text(reason), "threadId": JSONValue.Int(thread), "allThreadsStopped": JSONValue.Bool(true)};
-				if (reason == "exception") {
-					made["description"] = JSONValue.Text("An error is thrown");
-					made["text"] = JSONValue.Text(session.errorText(thread));
-				}
-				self.event(name, JSONValue.Object(made));
+			JSONValue? told = session.stopped(body);
+			if (told != null) {
+				self.event(name, told);
 			}
 		} else if (isPassed(name)) {
 			// The debugger tells its own statistics at the end.
