@@ -51,9 +51,7 @@ public struct Person {
 	/// A bit for each `PersonSetting` that wasn't asked for.
 	private const u32 missing;
 
-	/// Nobody has chosen anything, as in a test or a picture.
-	public static const Person Usual = Person(false, false, false, false, false, false, false, false, Direction.LeftToRight, "en-US", 1.0);
-
+	/// `Person()` has chosen nothing, as in a test or a picture.
 	public Person(bool? moreContrast = null, bool? lessMotion = null, bool? lessTransparency = null, bool? boldText = null, bool? shapesBesideColors = null, bool? marksOnSwitches = null, bool? invertedColors = null, bool? opensWithOneTap = null, Direction? direction = null, string? locale = null, f64? textSize = null) {
 		f64 size = textSize || 1.0;
 		if (!Math.isFinite(size) || size <= 0.0) {
