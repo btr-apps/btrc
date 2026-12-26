@@ -1,0 +1,95 @@
+//! Win32Capture: draws the windows of a Win32Backend into a `FrameBuffer`. Other windows over them aren't in it, and nothing has to be allowed.
+
+import Library.UI.Backends.{Win32Areas, Win32Constants};
+import Library.UI.FrameBuffer;
+import Library.UI.RawWin32;
+
+/// Memory that GDI draws in, `width` by `height` pixels with the first row at the top.
+class Win32Sheet {
+	const HDC context;
+	private const Win32Bitmap bitmap;
+	private const Win32Object? before;
+	private const ForeignWriteView pixels;
+	private const i64 width;
+	private const i64 height;
+
+	Win32Sheet(i64 width, i64 height) {
+		BITMAPINFO how = BITMAPINFO();
+		BITMAPINFOHEADER head = BITMAPINFOHEADER();
+		head.biSize = u32(BITMAPINFOHEADER.byteSize());
+		head.biWidth = i32(width);
+		head.biHeight = i32(-height);
+		head.biPlanes = 1;
+		head.biBitCount = 32;
+		how.bmiHeader = head;
+		HDC context = CreateCompatibleDC(null);
+		(Win32Bitmap bitmap, ForeignWriteView pixels) = CreateDIBSection(context, how, 0, 0);
+		self.context = context;
+		self.bitmap = bitmap;
+		self.pixels = pixels;
+		self.width = width;
+		self.height = height;
+		self.before = SelectObject(context, bitmap);
+	}
+
+	/// Copies its pixels to `into` with the corner `left`, `top`, and leaves out what is beyond the edges.
+	void copyTo(FrameBuffer into, i64 left, i64 top) {
+		GdiFlush();
+		MemoryRange<u8> bytes = into.surface.bytes;
+		i64 stride = into.surface.strideBytes;
+		i64 startX = Math.max(0, -left);
+		i64 endX = Math.min(self.width, into.width - left);
+		for (i64 y = Math.max(0, -top); y < Math.min(self.height, into.height - top) && startX < endX; y += 1) {
+			i64 at = (top + y) * stride + (left + startX) * 4;
+			self.pixels.asReadOnly().copyBytesRangeAt((y * self.width + startX) * 4, bytes, at, (endX - startX) * 4);
+			for (i64 x = startX; x < endX; x += 1) {
+				// GDI has blue first, and nothing in the fourth byte.
+				u8 blue = bytes[at];
+				bytes[at] = bytes[at + 2];
+				bytes[at + 2] = blue;
+				bytes[at + 3] = 255;
+				at += 4;
+			}
+		}
+	}
+
+	@noThrow void end() {
+		try {
+			Win32Object? before = self.before;
+			if (before != null) {
+				putBack(self.context, before);
+			}
+			DeleteObject(self.bitmap);
+			DeleteDC(self.context);
+		} catch (IError ignored) {}
+	}
+}
+
+/// Draws the first of `areas` with what is in it, and the ones that stand over it at their places.
+void captureAreas(Vector<Win32Area> areas, f64 scale, FrameBuffer into) {
+	RECT whole = GetClientRect(areas[0].window);
+	if (whole.right < 1 || whole.bottom < 1) {
+		throw StateError("a window that is as small as possible has nothing to capture");
+	}
+	into.resize(i64(whole.right), i64(whole.bottom), scale);
+	for (i64 i = 0; i < areas.length; i += 1) {
+		Win32Area area = areas[i];
+		if (i > 0 && !(area.isPopup && area.isShown)) {
+			continue;
+		}
+		RECT size = GetClientRect(area.window);
+		if (size.right < 1 || size.bottom < 1) {
+			continue;
+		}
+		PixelPlace place = PixelPlace.of(area.rect, areas[0].rect.origin, scale);
+		Win32Sheet sheet = Win32Sheet(i64(size.right), i64(size.bottom));
+		try {
+			if (PrintWindow(area.window, sheet.context, PW_CLIENTONLY | PW_RENDERFULLCONTENT) == 0) {
+				throw PlatformError("PrintWindow", -1);
+			}
+			sheet.copyTo(into, i64(place.left), i64(place.top));
+		} finally {
+			sheet.end();
+		}
+	}
+}

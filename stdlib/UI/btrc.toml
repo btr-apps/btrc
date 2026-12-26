@@ -403,6 +403,7 @@ os = ["windows"]
 modules = [
 	"Backends/Win32Areas.btrc",
 	"Backends/Win32Backend.btrc",
+	"Backends/Win32Capture.btrc",
 	"Backends/Win32Constants.btrc",
 	"Backends/Win32ControlLook.btrc",
 	"Backends/Win32Controls.btrc",

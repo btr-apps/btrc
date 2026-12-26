@@ -220,14 +220,18 @@ class Win32Controls {
 	private void paintWith(HWND window, i32 width, i32 height, f64 scale, @ui Function<void(Win32Painter, Rect)> draw) {
 		HDC context = BeginPaint(window, self.painting);
 		try {
-			Win32Painter painter = self.canvas.begin(context.rawAddress(), width, height, scale);
-			try {
-				draw(painter, Rect(0.0, 0.0, f64(width) / scale, f64(height) / scale));
-			} finally {
-				self.canvas.end();
-			}
+			self.drawIn(context.rawAddress(), width, height, scale, draw);
 		} finally {
 			EndPaint(window, self.painting);
+		}
+	}
+
+	private void drawIn(u64 context, i32 width, i32 height, f64 scale, @ui Function<void(Win32Painter, Rect)> draw) {
+		Win32Painter painter = self.canvas.begin(context, width, height, scale);
+		try {
+			draw(painter, Rect(0.0, 0.0, f64(width) / scale, f64(height) / scale));
+		} finally {
+			self.canvas.end();
 		}
 	}
 
@@ -246,14 +250,22 @@ class Win32Controls {
 		switch (message) {
 			case WM_ERASEBKGND:
 				return 1;
-			case WM_PAINT:
+			case WM_PAINT, WM_PRINTCLIENT:
 				RECT size = GetClientRect(control);
 				i64 top = passToControl(control, LB_GETTOPINDEX, 0, 0);
 				i64 chosen = passToControl(control, LB_GETCURSEL, 0, 0);
 				f64 row = f64(passToControl(control, LB_GETITEMHEIGHT, 0, 0)) / scale;
-				self.paintWith(control, size.right, size.bottom, scale, (painter, area) => {
-					self.look.list(painter, tree, node, area, top, chosen, row);
-				});
+				if (message == WM_PAINT) {
+					self.paintWith(control, size.right, size.bottom, scale, (painter, area) => {
+						self.look.list(painter, tree, node, area, top, chosen, row);
+					});
+				} else {
+					// Windows lets the list slide open with a picture of it, and doesn't ask for another one afterwards.
+					self.drawIn(first, size.right, size.bottom, scale, (painter, area) => {
+						self.look.list(painter, tree, node, area, top, chosen, row);
+					});
+					InvalidateRect(control, 0);
+				}
 				return 0;
 			case WM_MOUSEMOVE, WM_KEYDOWN, WM_VSCROLL, WM_MOUSEWHEEL, LB_SETCURSEL, LB_SETTOPINDEX:
 				// The list would draw the row that it changes at once, as Windows 95 did.

@@ -193,7 +193,7 @@ class Win32Application implements IUIApplication {
 		self.places.push(place);
 		Win32Window window = place.backend.window;
 		var (rate, scale) = window.display;
-		return OpenedWindow(place.backend, window.contentSize, rate || RATE_WITHOUT_DISPLAY, scale, theme);
+		return OpenedWindow(place.backend, window.contentSize, rate || RATE_WITHOUT_DISPLAY, scale, theme, place.backend);
 	}
 }
 

@@ -554,6 +554,13 @@ public class Win32Backend implements IUIBackend {
 		self.window.leave();
 	}
 
+	/// Draws the window as it is now into `into`.
+	public void captureFrame(FrameBuffer into) {
+		self.ensureOpen();
+		self.show();
+		captureAreas(self.areas, self.scale, into);
+	}
+
 	@inline @realtime public UIBackendKind backendKind { get => UIBackendKind.Win32; }
 	public ITextMeasurer texts { get => self.labelTexts; }
 
@@ -943,12 +950,16 @@ public class Win32Backend implements IUIBackend {
 		self.isMoved = true;
 		UISession? session = self.live;
 		Win32Peer? peer = self.peers[handle];
-		if (session != null && peer != null) {
-			Rect rect = Rect(x, y, width, height);
+		if (peer == null) {
+			return;
+		}
+		// The first places come before the session, and then all of the window has to be drawn anyway.
+		Rect rect = Rect(x, y, width, height);
+		if (session != null) {
 			ViewTree tree = session.host.tree;
 			self.areaOf(tree, peer.area == null ? handle : tree.parentOf(handle)).mark(peer.rect.unionWith(rect));
-			peer.rect = rect;
 		}
+		peer.rect = rect;
 	}
 
 	public void endBatchArrange() {}
@@ -967,8 +978,13 @@ public class Win32Backend implements IUIBackend {
 			HWND? control = peer.control;
 			if (peer != null && control != null) {
 				self.controls.dress(control, peer.kind);
+				if (peer.kind == ControlKind.Picker) {
+					// Windows has given it the height of its font again.
+					peer.place = PixelPlace(0, 0, -1, -1);
+				}
 			}
 		}
+		self.isMoved = true;
 		self.markAll();
 		self.askForFrame();
 	}
