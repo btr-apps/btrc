@@ -419,6 +419,9 @@ public class UI {
 
 	/// Places `panes` beside each other, or with `Axis.Vertical` from top to bottom, with dividers that can be dragged. The
 	/// last pane without a role fills what the others leave.
+	///
+	/// In a narrow window the others get smaller, down to their `min`. Then the inspectors close, and after them the sidebars, until there's room
+	/// again. A pane that is opened there takes the place of the filling one, as on a phone, until `open` is false again.
 	public static View split(Vector<Pane> panes, Axis axis = Axis.Horizontal) {
 		return splitView(panes, axis);
 	}
