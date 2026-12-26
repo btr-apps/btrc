@@ -1,5 +1,6 @@
-//! What a page asks a server for. The browser sends the request itself, and the thread waits for the answer.
+//! What a page asks a server for. The browser sends the request itself, and the thread waits for the answer or hears of it.
 
+import Library.Core.Concurrency.{MainQueue, MainReceivers};
 import Library.Core.Memory.Runtime;
 import Library.Interop.Web.RawRequest;
 
@@ -30,18 +31,70 @@ public WebAnswer? waitForAnswer(string operation, string path, string method, st
 	if (!Runtime.hasThreads()) {
 		throw PlatformError(operation, path = path, kind = ErrorKind.Unsupported, detail = CANNOT_WAIT);
 	}
+	XMLHttpRequest request = requestOf(method, address, headers, timeoutMs, false);
+	XMLHttpRequest_send(request, body || MemoryRange.allocate<u8>(0));
+	return answerOf(request);
+}
+
+XMLHttpRequest requestOf(string method, string address, Vector<(string, string)> headers, u32 timeoutMs, bool comesLater) {
 	XMLHttpRequest request = XMLHttpRequest_constructor();
-	XMLHttpRequest_open(request, method, address, false);
+	XMLHttpRequest_open(request, method, address, comesLater);
 	XMLHttpRequest_setResponseType(request, "arraybuffer");
 	XMLHttpRequest_setTimeout(request, timeoutMs);
 	for header in headers {
 		var (name, value) = header;
 		XMLHttpRequest_setRequestHeader(request, name, value);
 	}
-	XMLHttpRequest_send(request, body || MemoryRange.allocate<u8>(0));
+	return request;
+}
+
+/// What came of a request that has ended, or null if there is no answer that the page may read.
+WebAnswer? answerOf(XMLHttpRequest request) {
 	i32 status = i32(XMLHttpRequest_status(request));
 	if (status == 0) {
 		return null;
 	}
 	return WebAnswer(status, XMLHttpRequest_statusText(request), XMLHttpRequest_getAllResponseHeaders(request), XMLHttpRequest_response(request).toBytes());
+}
+
+/// A request whose answer comes later, which the program keeps until then.
+public class WebQuestion implements IKeptByProgram {
+	private const XMLHttpRequest request;
+	private const OnAnswer over;
+
+	/// Sends a request, and calls `heard` with the answer, or with null if there is none that the page may read. The page goes on meanwhile.
+	public WebQuestion(string method, string address, @ui Function<void(WebAnswer?)> heard) {
+		XMLHttpRequest request = requestOf(method, address, [], 0, true);
+		self.request = request;
+		self.over = OnAnswer(() => {
+			try {
+				heard(answerOf(request));
+			} catch (IError error) {
+				tellConsole(error);
+			}
+			try {
+				@weak(self)?.end();
+			} catch (IError ignored) {}
+		});
+		listenAnswer(self.over, request, "loadend", false);
+		XMLHttpRequest_send(request, MemoryRange.allocate<u8>(0));
+		MainThread.keep(self);
+	}
+
+	/// Ends the request. Nobody hears of it any more.
+	public void cancel() {
+		self.end();
+		XMLHttpRequest_abort(self.request);
+	}
+
+	private void end() {
+		self.over.close();
+		MainThread.letGo(self);
+	}
+}
+
+@noThrow void tellConsole(IError error) {
+	try {
+		Console.printError(error.message());
+	} catch (IError ignored) {}
 }

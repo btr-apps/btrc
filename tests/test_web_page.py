@@ -178,6 +178,46 @@ void main() {
 """
 
 
+LOADER = """import Library.Core.Concurrency.{MainQueue, MainReceivers};
+import Library.Core.Memory.Runtime;
+import Library.Core.Reactive.Background;
+import Library.System.App;
+
+Run load(string name) {
+	Run run = App.file(name).load((bytes) => {
+		i64 sum = 0;
+		for each in bytes {
+			sum = (sum * 31 + i64(each)) % 1000003;
+		}
+		Console.print(f"{name}: {bytes.length} bytes, {sum}");
+		if (name == "help/odd.txt") {
+			throw StateError("odd");
+		}
+	});
+	run.whenDone((ended) => { Console.print(f"{name} ends: {ended.error == "" ? "well" : ended.error}"); });
+	return run;
+}
+
+void main() {
+	Vector<Run> all = [load("song.bin"), load("help/empty.txt"), load("help/none.txt"), load("help/odd.txt")];
+	Run unwanted = App.file("song.bin").load((_bytes) => { Console.print("nobody wants this"); });
+	unwanted.cancel();
+	Console.print(f"unwanted: {unwanted.isCanceled}");
+	if (Runtime.hasThreads()) {
+		for run in all {
+			while (!run.isDone) { MainThread.waitForValues(1000000000); }
+		}
+		return;
+	}
+	try {
+		Console.print(App.file("song.bin").readText());
+	} catch (IError error) {
+		Console.print(error.message());
+	}
+}
+"""
+
+
 class PageTest(unittest.TestCase):
     """Builds programs for the web and opens them in a browser."""
 
@@ -281,14 +321,39 @@ void main() {
             "text: how to sing", f"whole: {total}", f"streamed: {len(song)} bytes, {total}", "empty: 0 bytes, 0", "path: none",
             "missing: ErrorKind.NotFound, App.file 'help/none.txt': the app brings no such file. It has help/empty.txt, help/first 100%?.txt, song.bin"])
 
+    def test_a_page_loads_the_files_that_its_app_brings_and_goes_on_meanwhile(self):
+        package, song = self.folder / "Loader", bytes(each * each % 251 for each in range(2500000))
+        (package / "help").mkdir(parents=True)
+        (package / "btrc.toml").write_text(manifest("Loader", "Library.Core", "Library.System") + '\n[app]\nfiles = ["song.bin", "help/"]\n')
+        (package / "Main.btrc").write_text(LOADER)
+        (package / "song.bin").write_bytes(song)
+        (package / "help/empty.txt").write_text("")
+        (package / "help/odd.txt").write_text("1")
+        total = functools.reduce(lambda sum, each: (sum * 31 + each) % 1000003, song, 0)
+        ends = ["unwanted: true", f"song.bin: {len(song)} bytes, {total}", "song.bin ends: well", "help/empty.txt: 0 bytes, 0", "help/empty.txt ends: well",
+                "help/none.txt ends: App.file 'help/none.txt': the app brings no such file. It has help/empty.txt, help/odd.txt, song.bin",
+                "help/odd.txt: 1 bytes, 49", "help/odd.txt ends: odd"]
+        for name in ("chrome-one-thread", "chrome"):
+            with self.subTest(page=name):
+                device(name).bundled(package, bundle := self.folder / f"bundle-{name}")
+                server = web_chrome.Server(bundle)
+                self.addCleanup(server.close)
+                browser = self.browser(seconds=240)
+                self.addCleanup(browser.close)
+                browser.open(server.url)
+                more = ["App.file 'song.bin': a page with one thread can't wait for the network. `AppFile.load` reads a file without that"] if name != "chrome" else []
+                browser.wait_lines(len(ends) + len(more))
+                browser.wait(0.5)
+                self.assertEqual((sorted(browser.lines), browser.errors), (sorted(ends + more), []), browser.told())
+
     def test_a_page_has_no_files_and_one_without_threads_cannot_wait_for_the_app_s(self):
         """A page of its own, as a person opens it. The one of a device gives its program a folder."""
         chrome = self.open(self.program("Alone", READER, "Library.System"), 7)
-        cannot = "a page with one thread can't wait for an answer. A program without a window can, if it's built with `--processor wasm32_threads`"
+        cannot = "a page with one thread can't wait for the network. `AppFile.load` reads a file without that"
+        text, whole, streamed, empty, missing = (f"{what}: ErrorKind.Unsupported, App.file '{name}': {cannot}" for what, name in (
+            ("text", "help/first 100%?.txt"), ("whole", "song.bin"), ("streamed", "song.bin"), ("empty", "help/empty.txt"), ("missing", "help/none.txt")))
         self.assertEqual(chrome.lines[:7], [
-            f"{what}: ErrorKind.Unsupported, App.file '{name}': {cannot}" for what, name in (
-                ("text", "help/first 100%?.txt"), ("whole", "song.bin"), ("streamed", "song.bin"), ("empty", "help/empty.txt"), ("path", "song.bin"),
-                ("missing", "help/none.txt"))] + ["folder: ErrorKind.Unsupported, File.openRead '/etc/none.txt': a page has no files"])
+            text, whole, streamed, empty, "path: none", missing, "folder: ErrorKind.Unsupported, File.openRead '/etc/none.txt': a page has no files"])
 
     def test_a_program_ends_before_main_with_the_name_of_a_function_that_nobody_has(self):
         page = web_chrome.page_of(self.program("Page", 'void main() { Console.print("ran"); }\n').read_bytes())
