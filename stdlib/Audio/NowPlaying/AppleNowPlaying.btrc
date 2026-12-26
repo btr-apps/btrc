@@ -17,10 +17,10 @@ class AppleMediaKeys {
 		self.add(MPRemoteCommandCenter_stopCommand(center), wishes, (event) => PlayingWish.Stop);
 		self.add(MPRemoteCommandCenter_nextTrackCommand(center), wishes, (event) => PlayingWish.Next);
 		self.add(MPRemoteCommandCenter_previousTrackCommand(center), wishes, (event) => PlayingWish.Previous);
-		self.add(MPRemoteCommandCenter_changePlaybackPositionCommand(center), wishes, (event) => PlayingWish.GoTo(MPChangePlaybackPositionCommandEvent_positionTime(event)));
+		self.add(MPRemoteCommandCenter_changePlaybackPositionCommand(center), wishes, (event) => wishOf(event));
 	}
 
-	private void add(MediaRef? command, MainSender<PlayingWish> wishes, @send Function<PlayingWish(MediaRef)> wish) {
+	private void add(MediaRef? command, MainSender<PlayingWish> wishes, @noThrow @send Function<PlayingWish?(MediaRef)> wish) {
 		if (command != null) {
 			self.keys.push(AppleMediaKey(command, wishes, wish));
 		}
@@ -40,18 +40,29 @@ void setEnabled(MediaRef? command, bool isEnabled) {
 	}
 }
 
+/// The place that a person has moved to, or `null` if the event doesn't say it.
+@noThrow @send PlayingWish? wishOf(MediaRef event) {
+	try {
+		return PlayingWish.GoTo(MPChangePlaybackPositionCommandEvent_positionTime(event));
+	} catch (IError noPlace) {
+		return null;
+	}
+}
+
 /// One key, which calls the app as long as this exists.
 class AppleMediaKey {
 	private const MediaRef command;
 	private const MediaKeyBlock block;
 	private MediaRef? target = null;
 
-	AppleMediaKey(MediaRef command, MainSender<PlayingWish> wishes, @send Function<PlayingWish(MediaRef)> wish) {
+	AppleMediaKey(MediaRef command, MainSender<PlayingWish> wishes, @noThrow @send Function<PlayingWish?(MediaRef)> wish) {
 		self.command = command;
 		self.block = MediaKeyBlock((event) => {
-			if (event != null) {
-				pass(wishes, wish(event));
+			PlayingWish? wanted = event == null ? null : wish(event);
+			if (wanted == null) {
+				return MPRemoteCommandHandlerStatusCommandFailed();
 			}
+			pass(wishes, wanted);
 			return MPRemoteCommandHandlerStatusSuccess();
 		});
 		self.target = MPRemoteCommand_addTargetWithHandler(command, self.block);
