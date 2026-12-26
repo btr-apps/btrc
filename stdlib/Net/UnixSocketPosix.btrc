@@ -24,6 +24,18 @@ const i64 SOCKADDR_UN_HEADER_BYTES = 2;
 	return awaitSocket(MemoryRange.allocate<pollfd>(1), fd, i16(events), deadlineNs) != 0;
 }
 
+/// Takes over the socket of a client. It waits as other sockets of this module do: on macOS it has what the listener's has, which never does.
+FileDescriptor ownClientSocket(i32 number) {
+	FileDescriptor fd = ownSocket(number, true);
+	try {
+		fcntl(number, i32(F_SETFL()), fcntl(number, i32(F_GETFL()), 0) & ~i32(O_NONBLOCK()));
+	} catch (IError e) {
+		fd.close();
+		throw e;
+	}
+	return fd;
+}
+
 /// An `AF_UNIX` stream. One thread can write while another waits for something to read.
 class PlatformUnixStream {
 	@closes private const FileDescriptor fd;
@@ -113,7 +125,8 @@ class PlatformUnixStream {
 	}
 }
 
-/// An `AF_UNIX` listener, which removes its socket file when it closes.
+/// An `AF_UNIX` listener, which removes its socket file when it closes. Its descriptor never blocks, since of several threads that wait for a
+/// client only one gets it.
 class PlatformUnixListener {
 	@closes private const FileDescriptor fd;
 	const string path;
@@ -131,7 +144,7 @@ class PlatformUnixListener {
 	static PlatformUnixListener bind(string path, i32 backlog) {
 		var (address, length) = encodeUnixPath(path);
 		try {
-			FileDescriptor fd = ownSocket(socket(i32(AF_UNIX()), i32(SOCK_STREAM()), 0));
+			FileDescriptor fd = ownNetSocket(socket(i32(AF_UNIX()), i32(SOCK_STREAM()), 0));
 			try {
 				bind(fd.raw(), address, length);
 			} catch (IError e) {
@@ -160,24 +173,28 @@ class PlatformUnixListener {
 
 	/// The next client, or `null` when none comes by `deadlineNs` or before `stop`.
 	@send PlatformUnixStream? accept(i64? deadlineNs) {
-		while (!self.stopped.get(MemoryOrder.Acquire) && (deadlineNs == null || self.isReadable(deadlineNs))) {
+		while (!self.stopped.get(MemoryOrder.Acquire) && self.isReadable(deadlineNs)) {
 			try {
-				PlatformUnixStream client = PlatformUnixStream(ownSocket(accept(self.fd.raw()), true));
+				PlatformUnixStream client = PlatformUnixStream(ownClientSocket(accept(self.fd.raw())));
 				if (!self.stopped.get(MemoryOrder.Acquire)) {
 					return client;
 				}
 				client.close();
 			} catch (PlatformError e) {
-				if (e.kind != ErrorKind.Interrupted && !self.stopped.get(MemoryOrder.Acquire)) {
+				// Another thread was quicker, or the client has gone.
+				if (e.kind != ErrorKind.WouldBlock && e.kind != ErrorKind.Interrupted && !self.stopped.get(MemoryOrder.Acquire)) {
 					throw e.at(self.path);
 				}
 			}
 		}
+		if (self.stopped.get(MemoryOrder.Acquire)) {
+			// This thread may have taken the client that wakes all who wait.
+			self.wake();
+		}
 		return null;
 	}
 
-	/// Makes `accept` return `null`, also the one that waits on another thread. Linux wakes it when the socket is shut down.
-	/// macOS doesn't, but a client that connects does.
+	/// Makes `accept` return `null`, also on all threads that wait there.
 	@noThrow @send void stop() {
 		if (!self.stopped.trySet(false, true, MemoryOrder.AcquireRelease)) {
 			return;
@@ -185,6 +202,12 @@ class PlatformUnixListener {
 		try {
 			shutdown(self.fd.raw(), i32(SHUT_RDWR()));
 		} catch (IError ignored) {}
+		self.wake();
+	}
+
+	/// Wakes a thread that waits for a client. Linux has done so when the socket was shut down, and takes no client then. macOS doesn't, but
+	/// there a client still comes through.
+	@noThrow @send private void wake() {
 		try {
 			PlatformUnixStream.connect(self.path).close();
 		} catch (IError ignored) {}
