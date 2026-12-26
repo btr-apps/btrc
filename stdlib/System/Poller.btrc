@@ -29,7 +29,7 @@ const i64 POLL_USE_SHIFT = 32;
 const i64 POLL_USE_MASK = 0x7FFFFFFF;
 
 /// What the owner of a place waits for once a call is over: more to read, room to write, both, or nothing. The end of the other side, a time
-/// and a call from the program come in any case.
+/// and a call from the program come in any case. What a place waited for before such a call and hasn't heard of yet, it still hears of once.
 public enum PollInterest : i32 { Nothing = 0, Read = 1, Room = 2, ReadAndRoom = 3 }
 
 /// An event of the system: the place that it is for, and which use of that place.

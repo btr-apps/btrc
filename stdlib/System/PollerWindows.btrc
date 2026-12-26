@@ -132,13 +132,13 @@ class PlatformPoller {
 		return PlatformPoller.unasked(had) | ((had & ASK_WANTS) << ASK_SHIFT) | ASK_IS_ASKED;
 	}
 
-	/// Asks for `wants` about the handle that a place has now. If the driver has another question of the place, the poller's thread asks when
-	/// the answer to that has come. One that covers `wants` stays as it is.
+	/// Asks for `wants` about the handle that a place has now, and for what it waits for already, which goes on until it's told. If the driver
+	/// has another question of the place, the poller's thread asks when the answer to that has come. One that covers all of it stays as it is.
 	@send private void ask(i64 place, u32 use, i64 wants) {
 		while (true) {
 			i64 had = self.asked.get(place, MemoryOrder.SequentiallyConsistent);
 			bool isSame = u32(had >> 32) == use;
-			i64 next = (i64(use) << 32) | (isSame ? had & (ASK_WAS_ENDED | ASK_WAS_BROKEN) : 0) | wants;
+			i64 next = (i64(use) << 32) | (isSame ? had & (ASK_WANTS | ASK_WAS_ENDED | ASK_WAS_BROKEN) : 0) | wants;
 			if ((had & ASK_IS_ASKED) == 0) {
 				if (self.asked.trySet(place, had, PlatformPoller.renewed(next), MemoryOrder.SequentiallyConsistent)) {
 					var (_, status) = self.start(place);
@@ -153,7 +153,7 @@ class PlatformPoller {
 				continue;
 			}
 			bool isOld = (had & ASK_IS_OLD) != 0;
-			bool covers = isSame && ((wants << ASK_SHIFT) & ~had) == 0;
+			bool covers = isSame && (((next & ASK_WANTS) << ASK_SHIFT) & ~had) == 0;
 			next |= had & (ASK_IS_ASKED | ASK_IS_OLD | ASK_HAS_READ | ASK_HAS_ROOM) | (covers ? 0 : ASK_IS_OLD);
 			if (self.asked.trySet(place, had, next, MemoryOrder.SequentiallyConsistent)) {
 				if (!covers && !isOld) {
@@ -289,7 +289,8 @@ class PlatformPoller {
 				heard |= (events & (AFD_RECEIVE | AFD_ACCEPT)) != 0 ? POLL_READ : 0;
 				heard |= (events & AFD_SEND) != 0 && (had & ASK_WANTS_ROOM) != 0 ? POLL_WRITE : 0;
 				bool isCalled = hasEnded || (heard & POLL_WRITE) != 0 || ((heard & POLL_READ) != 0 && (had & ASK_WANTS_READ) != 0);
-				next = isCalled ? PlatformPoller.unasked(had) & ~ASK_WANTS : next;
+				i64 told = hasEnded ? ASK_WANTS : ((heard & POLL_READ) != 0 ? ASK_WANTS_READ : 0) | ((heard & POLL_WRITE) != 0 ? ASK_WANTS_ROOM : 0);
+				next = isCalled ? PlatformPoller.unasked(had) & ~told : next;
 				next |= (hasEnded ? ASK_WAS_ENDED : 0) | (isBroken ? ASK_WAS_BROKEN : 0);
 			}
 			if (!self.asked.trySet(place, had, next, MemoryOrder.SequentiallyConsistent)) {

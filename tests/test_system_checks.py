@@ -49,6 +49,7 @@ class TestSystemChecks(unittest.TestCase):
         programs = {}
         for processor in real_headers.PROCESSORS:
             with real_headers.system(target, self, processor) as sdk:
+                sdk.libraries += ("-lws2_32",) if target == "windows" else ()
                 # Use the same compiler to read the headers and compile the program. This also selects
                 # musl on a glibc host and the right sysroot for each Android ABI.
                 cc = native_sdks._script(self.dir / f"cc-{processor}", sdk.compiler)

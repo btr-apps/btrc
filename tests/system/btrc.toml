@@ -13,14 +13,14 @@ os = ["macos", "ios", "ipados", "linux", "android"]
 file = "NoConsoleWindow.btrc"
 
 [[platform.modules]]
-module = "SystemChecks.HandleChecks"
+module = "SystemChecks.Ends"
 os = ["macos", "ios", "ipados", "linux", "android"]
-file = "HandleChecks.btrc"
+file = "EndsPosix.btrc"
 
 [[platform.modules]]
-module = "SystemChecks.HandleChecks"
+module = "SystemChecks.Ends"
 os = ["windows"]
-file = "HandleChecksWindows.btrc"
+file = "EndsWindows.btrc"
 
 [[platform.modules]]
 module = "SystemChecks.SocketPair"
@@ -69,3 +69,82 @@ symbols = ["GetConsoleWindow", "FreeConsole", "AllocConsole", "GenerateConsoleCt
 
 [native.bindings.overrides.GetConsoleWindow]
 status = "none"
+
+[[native.bindings]]
+module = "SystemChecks.RawSockets"
+os = ["windows"]
+sdk-header = ["winsock2.h", "ws2tcpip.h"]
+symbols = [
+	"WSAStartup",
+	"socket",
+	"bind",
+	"listen",
+	"accept",
+	"connect",
+	"send",
+	"recv",
+	"setsockopt",
+	"getsockname",
+	"closesocket",
+	"ioctlsocket",
+	"AF_INET",
+	"SOCK_STREAM",
+	"IPPROTO_TCP",
+	"TCP_NODELAY",
+]
+
+[native.bindings.resources]
+Socket = { types = ["SOCKET"], ownership = "borrowed", send = true }
+
+# The first bytes of the records of IPv4 and IPv6 are the same, and the address of IPv4 stands where the other has `sin6_flowinfo`.
+[native.bindings.fields]
+"SOCKADDR_IN6.sin6_flowinfo" = "memory"
+
+[native.bindings.overrides.WSAStartup]
+status = "nonZero"
+
+[native.bindings.overrides.bind]
+status = "wsa"
+[native.bindings.overrides.bind.parameters]
+arg1 = "handle:SOCKADDR_IN6"
+
+[native.bindings.overrides.listen]
+status = "wsa"
+
+[native.bindings.overrides.accept.parameters]
+arg1 = "null"
+arg2 = "null"
+
+[native.bindings.overrides.connect]
+status = "wsa"
+[native.bindings.overrides.connect.parameters]
+arg1 = "handle:SOCKADDR_IN6"
+
+[native.bindings.overrides.send]
+status = "wsa"
+[native.bindings.overrides.send.parameters]
+arg1 = "buffer:arg2"
+
+[native.bindings.overrides.recv]
+status = "wsa"
+[native.bindings.overrides.recv.parameters]
+arg1 = "buffer:arg2"
+
+[native.bindings.overrides.setsockopt]
+status = "wsa"
+[native.bindings.overrides.setsockopt.parameters]
+arg3 = "buffer:arg4"
+
+[native.bindings.overrides.getsockname]
+status = "wsa"
+[native.bindings.overrides.getsockname.parameters]
+arg1 = "handle:SOCKADDR_IN6"
+arg2 = "inout"
+
+[native.bindings.overrides.closesocket]
+status = "wsa"
+
+[native.bindings.overrides.ioctlsocket]
+status = "wsa"
+[native.bindings.overrides.ioctlsocket.parameters]
+arg2 = "inout"
