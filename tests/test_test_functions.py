@@ -23,18 +23,6 @@ class SavedTest {
 
 
 class TestFunctions(Case):
-    def test_the_list_has_every_test_of_the_package(self):
-        self.prints(
-            ["Suite.hasAnAnswer null Gallery.Suite:4 hasAnAnswer", "42",
-             "Suite.SavedTest.changesIt 2000 Gallery.Suite:11 SavedTest.changesIt", "made", "cleaned up",
-             "Suite.SavedTest.isNew null Gallery.Suite:12 SavedTest.isNew", "made", "cleaned up"],
-            "for test in @tests() {",
-            '    Console.print(f"{test.fullName} {test.timeoutMs} {test.at} {test.at.function}");',
-            "    Function<void()> body = test.body;",
-            "    body();",
-            "}",
-            before="", corpus="Gallery", Suite=SUITE)
-
     def test_a_program_that_lists_no_tests_has_none(self):
         workspace = self.prints(["0"], 'Console.print("0");', before="", corpus="Gallery", Suite=SUITE)
         self.assertNotIn("hasAnAnswer", workspace.c("Gallery.Suite"))

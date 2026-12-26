@@ -2,6 +2,7 @@
 
 # Tests that somebody has written by hand, and the Python tests that they stand for.
 [written]
+"test_stdlib_scripting_structs.TestStdlibRound2Structs.test_audio_dsp_slab_parity_and_packed_layouts" = ["Audio filtersAndVoicesInWholeCacheLines", "Audio aReverbByBlocksAndBySamples", "Audio aDelayByBlocksAndBySamples"]
 "test_audio_formats.FormatTests.test_a_wav_file_goes_on_past_4_gb" = ["Audio aWavFileGoesOnPast4GB"]
 "test_audio_devices.TwoDeviceTests.test_an_input_on_another_clock_follows_the_output" = ["Audio anInputOnAnotherClockFollowsTheOutput"]
 "test_audio_graph.PlayingGraphTests.test_a_block_size_of_the_caller_that_is_wrong_ends_the_program" = ["AudioEnds aWrongBlockSizeEndsTheProgram", "AudioEnds aNegativeLengthIsAnErrorToCatch"]
