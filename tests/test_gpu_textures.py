@@ -20,6 +20,7 @@ import unittest
 from pathlib import Path
 
 from gpu_expected import needs_gpu, no_gpu
+from gpu_failing_driver import NO_BYTES_C, Changed, rebuild
 from test_gpu_math import GpuCase
 from test_stdlib_gpu_faults import vulkan_drivers
 from test_stdlib_gpu_vk_d3d12 import build_d3d12_program, find_cuda_driver, find_wine, find_zig_bin, run_windows_program
@@ -380,6 +381,18 @@ void main() {
 }
 """
 
+# Vulkan reads the image view or the sampler of a write, as its type says: 0 is a sampler, and 2 and 3 are images. This also
+# refuses a write that has both.
+ONE_OBJECT = Changed("Library.GPU.RawVulkan", {"raw_vkUpdateDescriptorSets": """
+	for (int64_t i = 0; i < pDescriptorWrites_len; i += 1) {
+		const VkWriteDescriptorSet *one = (const VkWriteDescriptorSet *)pDescriptorWrites + i;
+		int type = (int)one->descriptorType;
+		if ((type == 0 || type == 2 || type == 3) && one->pImageInfo->sampler && one->pImageInfo->imageView) {
+			fprintf(stderr, "a descriptor has an image view and a sampler\\n");
+			exit(9);
+		}
+	}"""}, "#include <stdio.h>\n#include <stdlib.h>")
+
 WRONG = """.version 6.0
 .target sm_50
 .address_size 64
@@ -428,10 +441,15 @@ class Textures(GpuCase):
         if loader is None:
             no_gpu("vulkan", "found no Vulkan loader")
         with tempfile.TemporaryDirectory() as folder:
-            executable = self.built_here(Path(folder), "createForBackend(GPUBackendKind.Vulkan)")
+            tmp = Path(folder)
+            executable = self.built_here(tmp, "createForBackend(GPUBackendKind.Vulkan)")
             for driver in vulkan_drivers():
                 with self.subTest(driver=driver or "this computer's"):
                     self.check(self.run_here(executable, LD_LIBRARY_PATH=str(loader), **({"VK_DRIVER_FILES": driver} if driver else {})))
+            with self.subTest("a write of a descriptor names one object"):
+                cc = [program_builder.executable_on_path("cc") or "cc", "-D_GNU_SOURCE"]
+                looked_at = rebuild(tmp / "Textures", NO_BYTES_C, [ONE_OBJECT], cc, ["-lm", "-lpthread"])
+                self.check(self.run_here(str(looked_at), LD_LIBRARY_PATH=str(loader)))
 
     @unittest.skipUnless(sys.platform == "win32" or sys.platform.startswith("linux"), "needs Windows, or Linux with Wine")
     def test_direct3d_12(self):
