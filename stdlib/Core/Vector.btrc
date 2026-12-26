@@ -180,7 +180,7 @@ public class Vector<T> implements IIterable<T> {
 	}
 
 	/// Gives this list the values of `other`, and `other` those of this one. No value moves, so it takes the same time for lists of any
-	/// length.
+	/// length. A loop over either list has to be over, or this throws a `RangeOpenError`.
 	public void exchangeWith(Vector<T> other) {
 		if (self.isOpen || other.isOpen) {
 			throw RangeOpenError();
