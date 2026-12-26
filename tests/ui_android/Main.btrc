@@ -285,18 +285,33 @@ Window texts() {
 	return UI.window("Texts", 390.0, 800.0).body(UI.scroll(UI.column(labels, 4.0)));
 }
 
-/// Two fields. A letter, Tab and another letter come before the next picture, and each field has its own then.
-Window keys() {
+/// Two fields, a slider and a button. A letter, Tab and another letter come before the next picture, and each field has its own then. After
+/// that keys move the slider, press the button, and go from there to the slider with an arrow, as Android does it.
+Window keys(Commands commands) {
 	State<string> first = State("one");
 	State<string> second = State("two");
+	State<f64> share = State(50.0);
+	Command press = commands.action("keys.press", "Press", () => {
+		Console.print(f"> button: pressed at {share.peek()}");
+	});
 	MainThread.keep(Steps([(activity) => {
 		Finger(activity).pressKeys("one", [KEYCODE_A(), KEYCODE_TAB(), KEYCODE_B()]);
 	}, (_activity) => {
 		Console.print(f"> keys: '{first.peek()}' and '{second.peek()}'");
-	}]));
+	}, (activity) => {
+		Finger(activity).sendKeys("twob", [KEYCODE_TAB(), KEYCODE_DPAD_RIGHT(), KEYCODE_PAGE_UP(), KEYCODE_DPAD_RIGHT()]);
+	}, (activity) => {
+		Console.print(f"> slider: {share.peek()}");
+		Finger(activity).sendKeys("twob", [KEYCODE_PAGE_DOWN(), KEYCODE_DPAD_LEFT(), KEYCODE_TAB(), KEYCODE_ENTER()]);
+	}, (activity) => {
+		// Android goes up from the button, and Tab goes back to it.
+		Finger(activity).sendKeys("twob", [KEYCODE_DPAD_UP(), KEYCODE_DPAD_RIGHT(), KEYCODE_TAB(), KEYCODE_ENTER()]);
+	}, (_activity) => {}]));
 	return UI.window("Keys", 390.0, 800.0).body(UI.column([
 		UI.textField(first),
 		UI.textField(second),
+		UI.slider(share, 0.0, 100.0),
+		UI.button(press),
 	], 8.0));
 }
 
@@ -451,7 +466,7 @@ void main() {
 			return [touches(commands)];
 		}
 		if (part == "keys") {
-			return [keys()];
+			return [keys(commands)];
 		}
 		if (part == "texts") {
 			return [texts()];
