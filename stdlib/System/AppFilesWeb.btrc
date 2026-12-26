@@ -101,10 +101,14 @@ Run loadAppFile(string name, @send Function<MemoryRange<u8>()> read, @ui Functio
 	return Runtime.hasThreads() ? Run.start<MemoryRange<u8>>(read, use) : AppFileLoad(name, use).begin();
 }
 
+/// The files of the app in a page with one thread, once the list has come. Such a page couldn't wait for the lock of `BroughtFiles`.
+class ListedFiles {
+	static ListedFiles ofPage = ListedFiles();
+	Map<string, i64>? lengths = null;
+}
+
 /// A file on its way to a page with one thread. The first one brings the list of all files with it, and the page asks for both at once.
 class AppFileLoad {
-	/// The files of the app, once the list has come. Only the page's thread is here, and it couldn't wait for a lock.
-	private static Map<string, i64>? files = null;
 	private const string name;
 	private const @ui Function<void(MemoryRange<u8>)> use;
 	private const Run run;
@@ -121,7 +125,7 @@ class AppFileLoad {
 	}
 
 	Run begin() {
-		if (AppFileLoad.files == null) {
+		if (ListedFiles.ofPage.lengths == null) {
 			self.ask(LIST);
 		}
 		self.ask(BESIDE + self.name);
@@ -142,14 +146,14 @@ class AppFileLoad {
 		string error = "";
 		try {
 			if (place == LIST) {
-				AppFileLoad.files = BroughtFiles.listed(checked("App.file", self.name, addressOf(LIST), answer).body);
+				ListedFiles.ofPage.lengths = BroughtFiles.listed(checked("App.file", self.name, addressOf(LIST), answer).body);
 			} else {
 				self.file = answer;
 			}
 			if (self.missing > 0) {
 				return;
 			}
-			Map<string, i64> files = AppFileLoad.files || {};
+			Map<string, i64> files = ListedFiles.ofPage.lengths || {};
 			if (files[self.name] == null) {
 				Vector<string> names = files.keys();
 				names.sort();
