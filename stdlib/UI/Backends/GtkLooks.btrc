@@ -38,6 +38,9 @@ const f64 CARD_CORNER = 12.0;
 const f64 WINDOW_CORNER = 15.0;
 /// How high a row of its sidebars is at least, and the room above and below the text of a higher one.
 const f64 LEAST_ROW = 36.0;
+/// How far the color of a selected row stays from both sides of an `AdwSidebar`, and from there on what the row shows.
+const f64 SELECTION_MARGIN = 6.0;
+const f64 ROW_MARGIN = 14.0;
 const f64 ROW_ROOM = 8.0;
 /// Below this width `AdwDialog` is a sheet.
 const f64 NARROW_WINDOW = 450.0;
@@ -403,10 +406,14 @@ class GtkLooks {
 	/// How dark a dialog makes the window, from 0 to 1.
 	f64 dimming { get => Math.min(1.0, f64(GtkLooks.found("btrc-shade").alpha) * DIALOG_SHADE); }
 
-	/// How wide a scroll bar beside the content is. 0 where the bars lie over it, which is what a person gets who changes nothing.
+	/// Whether scroll bars are always there and take room beside the content. A person who changes nothing has bars that lie over it.
+	static bool barsTakeRoom() {
+		return !flagOf(need(gtk_settings_get_for_display(Gtk.display()), "gtk_settings_get_for_display"), "gtk-overlay-scrolling");
+	}
+
+	/// How wide a scroll bar beside the content is, or 0 where the bars lie over it.
 	static f64 barRoom() {
-		GtkObject settings = need(gtk_settings_get_for_display(Gtk.display()), "gtk_settings_get_for_display");
-		if (flagOf(settings, "gtk-overlay-scrolling")) {
+		if (!GtkLooks.barsTakeRoom()) {
 			return 0.0;
 		}
 		GtkObject view = need(gtk_scrolled_window_new(), "gtk_scrolled_window_new");
@@ -563,7 +570,7 @@ string themeRules(Theme theme, ThemeMode mode) {
 /// The room and the corners of libadwaita, and rows with room for a text of `lineHeight`. Its dialogs are sheets in a window as narrow
 /// as that of a phone, which is wider with larger texts.
 ViewLook roomLook(f64 lineHeight, f64 textScale, f64 dimming, f64 barRoom) {
-	return ViewLook(CONTROL_GAP, PAGE_ACROSS, Insets.uniform(CONTROL_GAP), BUTTON_CORNER, CARD_CORNER, WINDOW_CORNER, rowHeight = Math.max(LEAST_ROW, lineHeight + 2.0 * ROW_ROOM), sheetsBelow = Gtk.hasSheet() ? NARROW_WINDOW * textScale : 0.0, dimming = dimming, barRoom = barRoom);
+	return ViewLook(CONTROL_GAP, PAGE_ACROSS, Insets.uniform(CONTROL_GAP), BUTTON_CORNER, CARD_CORNER, WINDOW_CORNER, rowHeight = Math.max(LEAST_ROW, lineHeight + 2.0 * ROW_ROOM), sheetsBelow = Gtk.hasSheet() ? NARROW_WINDOW * textScale : 0.0, dimming = dimming, barRoom = barRoom, rowMargin = SELECTION_MARGIN + ROW_MARGIN, selectionMargin = SELECTION_MARGIN, questionFont = Font.Title);
 }
 
 /// As `AdwPreferencesPage` lays out its groups, also where there is no libadwaita.

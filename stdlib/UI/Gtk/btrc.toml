@@ -59,7 +59,7 @@ symbols = [
 	"gtk_window_get_focus", "gtk_window_set_focus", "gtk_window_set_focus_visible", "gtk_window_is_active", "gtk_window_get_toplevels", "gtk_header_bar_new", "gtk_header_bar_pack_end",
 	"gtk_native_get_surface", "gtk_native_get_renderer", "gtk_native_get_surface_transform", "gtk_box_new", "gtk_box_append", "gtk_box_remove",
 	"gtk_widget_set_layout_manager", "gtk_box_set_homogeneous", "gtk_scrolled_window_new", "gtk_scrolled_window_set_child",
-	"gtk_scrolled_window_set_policy", "gtk_scrolled_window_get_hadjustment", "gtk_scrolled_window_get_vadjustment", "gtk_scrolled_window_get_vscrollbar", "GTK_POLICY_AUTOMATIC",
+	"gtk_scrolled_window_set_policy", "gtk_scrolled_window_get_hadjustment", "gtk_scrolled_window_get_vadjustment", "gtk_scrolled_window_get_vscrollbar", "GTK_POLICY_AUTOMATIC", "GTK_POLICY_ALWAYS",
 	"GTK_POLICY_EXTERNAL", "gtk_adjustment_get_value", "gtk_adjustment_set_value", "gtk_adjustment_get_upper", "gtk_adjustment_set_upper",
 	"gtk_adjustment_set_step_increment", "gtk_adjustment_set_page_increment", "gtk_label_new", "gtk_label_set_text", "gtk_label_get_text",
 	"gtk_label_set_wrap", "gtk_label_set_wrap_mode", "gtk_label_set_lines", "gtk_label_set_ellipsize", "gtk_label_set_xalign",
