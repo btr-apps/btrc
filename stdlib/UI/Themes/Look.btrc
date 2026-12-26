@@ -15,14 +15,25 @@ public struct Room {
 	public const f64 across;
 	/// The least width, or 0.
 	public const f64 width;
+	/// From this part to the next one of its kind, such as from one row to the next. For the filled part of a slider or a progress bar it's the
+	/// distance to the part that isn't filled. With 0 the track goes through below it.
+	public const f64 between;
 
-	public Room(f64 height, f64 padding, f64 gap = 8.0, f64 across = 0.0, f64 width = 0.0) {
+	public Room(f64 height, f64 padding, f64 gap = 8.0, f64 across = 0.0, f64 width = 0.0, f64 between = 0.0) {
 		self.height = height;
 		self.padding = padding;
 		self.gap = gap;
 		self.across = across;
 		self.width = width;
+		self.between = between;
 	}
+}
+
+/// A line that swings: `height` points to each side of its middle, one wave each `length` points, which wanders by `speed` waves a second.
+public struct Wave {
+	public const f64 length;
+	public const f64 height;
+	public const f64 speed;
 }
 
 /// How a part looks at this moment: a surface, and what lies on it. A theme gives one for each `Part`, and what differs from the look before
@@ -58,10 +69,14 @@ public struct Look {
 	public Paint? icon = null;
 	/// What is less important than the text beside it: a placeholder, the keys of a command, a description. Null is the text's.
 	public Paint? quiet = null;
+	/// Lets the surface swing as a wave instead of lying straight. The part is as high as the line is thick.
+	public Wave? wave = null;
 	/// How much of the whole part can be seen, with all that is in it, from 0 to 1.
 	public f64 opacity = 1.0;
 	/// How large the whole part is drawn, around its middle, and how far from its place, in points and in parts of its own size.
 	public f64 size = 1.0;
+	/// How far the whole part is turned around its middle, in degrees, in the direction of a clock. It can go beyond 360.
+	public f64 turn = 0.0;
 	public f64 x = 0.0;
 	public f64 y = 0.0;
 	public f64 xOwn = 0.0;

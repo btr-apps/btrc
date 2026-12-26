@@ -73,6 +73,11 @@ public class Appearance {
 		return self.person.lessMotion ? self.look(piece, part).faded(0.0) : self.shown(self.theme.leaving(piece, part), piece, part);
 	}
 
+	/// How many seconds `piece` keeps a look while it's busy, or 0.
+	public f64 beat(Piece piece, Part part) {
+		return self.theme.beat(piece, part);
+	}
+
 	/// How `change` gets there. `distance` is how far it goes, in points, or 0 for what has no distance.
 	public Move move(Change change, Piece piece, Part part, f64 distance) {
 		if (!self.person.lessMotion) {

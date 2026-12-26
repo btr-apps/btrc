@@ -1,0 +1,182 @@
+//! Scheme: the 48 colors that Material Design makes from one.
+
+import Library.Image.Color;
+import Library.UI.ThemeCatalog;
+import Library.UI.Themes.{HCT, Palette};
+
+/// What each color of a scheme is for, by Material's names. `OnPrimary` is for texts on `Primary`, and so on. A `Fixed` one is nearly the same in the
+/// light and in the dark.
+public enum ColorRole : u8 {
+	Primary = 0, OnPrimary = 1, PrimaryContainer = 2, OnPrimaryContainer = 3, Secondary = 4, OnSecondary = 5,
+	SecondaryContainer = 6, OnSecondaryContainer = 7, Tertiary = 8, OnTertiary = 9, TertiaryContainer = 10, OnTertiaryContainer = 11,
+	Error = 12, OnError = 13, ErrorContainer = 14, OnErrorContainer = 15, Surface = 16, OnSurface = 17,
+	OnSurfaceVariant = 18, Outline = 19, OutlineVariant = 20, SurfaceDim = 21, SurfaceBright = 22, SurfaceContainerLowest = 23,
+	SurfaceContainerLow = 24, SurfaceContainer = 25, SurfaceContainerHigh = 26, SurfaceContainerHighest = 27, InverseSurface = 28, InverseOnSurface = 29,
+	InversePrimary = 30, Scrim = 31, PrimaryDim = 32, SecondaryDim = 33, TertiaryDim = 34, ErrorDim = 35,
+	PrimaryFixed = 36, PrimaryFixedDim = 37, OnPrimaryFixed = 38, OnPrimaryFixedVariant = 39, SecondaryFixed = 40, SecondaryFixedDim = 41,
+	OnSecondaryFixed = 42, OnSecondaryFixedVariant = 43, TertiaryFixed = 44, TertiaryFixedDim = 45, OnTertiaryFixed = 46, OnTertiaryFixedVariant = 47,
+}
+
+/// How many colors a scheme has.
+const i64 COLOR_ROLES = 48;
+
+/// The colors for the seed #6750A4: the output of the maker's library for the variant "tonal spot" by the rules of 2025, for each role in the
+/// light, in the dark, and in the dark with the most contrast.
+const u32[144] SCHEME_COLORS = [
+	0x655789FF, 0xCDC0ECFF, 0xEBE1FFFF,
+	0xFDF7FFFF, 0x443A5FFF, 0x302649FF,
+	0xD4C3FDFF, 0x574D72FF, 0xAA9DC8FF,
+	0x493C6CFF, 0xE9DEFFFF, 0x000000FF,
+	0x625C71FF, 0xCBC2DBFF, 0xEBE1FBFF,
+	0xFDF7FFFF, 0x433D51FF, 0x2E293CFF,
+	0xE8DEF8FF, 0x3E384CFF, 0xA8A0B8FF,
+	0x554F63FF, 0xC4BBD4FF, 0x000000FF,
+	0x7B5270FF, 0xFFCFEFFF, 0xFFDBF2FF,
+	0xFFF7F9FF, 0x69415FFF, 0x43203BFF,
+	0xF4BFE3FF, 0xF4BFE3FF, 0xF4BFE3FF,
+	0x5F3956FF, 0x5F3956FF, 0x2E0E29FF,
+	0xA8364BFF, 0xF97386FF, 0xFFDDDFFF,
+	0xFFF7F7FF, 0x490013FF, 0x5F001CFF,
+	0xF97386FF, 0x871C34FF, 0xFF798CFF,
+	0x6E0523FF, 0xFF97A3FF, 0x000000FF,
+	0xFDF7FEFF, 0x0F0D12FF, 0x0F0D12FF,
+	0x34313AFF, 0xEAE3EFFF, 0xFFFFFFFF,
+	0x615D68FF, 0xAEA9B4FF, 0xEAE3EFFF,
+	0x7D7983FF, 0x78737EFF, 0xBCB6C2FF,
+	0xB5B0BBFF, 0x4A4650FF, 0xA7A1ADFF,
+	0xDED8E4FF, 0x0F0D12FF, 0x0F0D12FF,
+	0xFDF7FEFF, 0x2E2B34FF, 0x2E2B34FF,
+	0xFFFFFFFF, 0x000000FF, 0x000000FF,
+	0xF8F1FAFF, 0x141218FF, 0x141218FF,
+	0xF2ECF5FF, 0x1B181FFF, 0x1B181FFF,
+	0xECE6F0FF, 0x211E26FF, 0x211E26FF,
+	0xE7E0ECFF, 0x27242DFF, 0x27242DFF,
+	0x0F0D12FF, 0xFDF7FEFF, 0xFDF7FEFF,
+	0xA09BA1FF, 0x575459FF, 0x000000FF,
+	0xD4C3FDFF, 0x645980FF, 0x3C3256FF,
+	0x000000FF, 0x000000FF, 0x000000FF,
+	0x594B7CFF, 0xBFB2DEFF, 0xDED0FEFF,
+	0x565065FF, 0xBEB5CDFF, 0xDDD3EDFF,
+	0x6E4664FF, 0xF4BFE3FF, 0xFAC5E9FF,
+	0x6B0221FF, 0xC44B5FFF, 0xFFC7CBFF,
+	0xD4C3FDFF, 0xDED0FEFF, 0xDED0FEFF,
+	0xC6B6EEFF, 0xD0C3EFFF, 0xD0C3EFFF,
+	0x352857FF, 0x3C3256FF, 0x000000FF,
+	0x524576FF, 0x594E74FF, 0x180E30FF,
+	0xE8DEF8FF, 0xE8DEF8FF, 0xE8DEF8FF,
+	0xDAD0EAFF, 0xDAD0EAFF, 0xDAD0EAFF,
+	0x423C50FF, 0x423C50FF, 0x000000FF,
+	0x5F586EFF, 0x5F586EFF, 0x221D2FFF,
+	0xF4BFE3FF, 0xF4BFE3FF, 0xF4BFE3FF,
+	0xE5B2D5FF, 0xE5B2D5FF, 0xE5B2D5FF,
+	0x4A2642FF, 0x4A2642FF, 0x000000FF,
+	0x694260FF, 0x694260FF, 0x180015FF,
+];
+
+/// The colors of a window, or of a part of it, that all come from one color, such as the one of a cover. Every text has the contrast that it needs
+/// on what it's for, whatever the seed is: the tones stay, and only the hues change.
+///
+/// Its colors for `Ink` are those that a theme needs that knows no scheme.
+///
+/// ```btrc
+/// import Library.Image.Color;
+/// import Library.UI.ThemeCatalog;
+/// import Library.UI.Themes.Scheme;
+///
+/// void main() {
+/// 	Scheme warm = Scheme(Color.hex(0xE0603CFF));
+/// 	Color ground = warm.of(ColorRole.PrimaryContainer, ThemeMode.Light);
+/// 	Console.print(ground.contrast(warm.of(ColorRole.OnPrimaryContainer, ThemeMode.Light)) >= 4.5); // => true
+/// }
+/// ```
+public class Scheme extends Palette {
+	/// Three for each role: light, dark, and dark with the most contrast.
+	private const Vector<Color> colors = Vector<Color>(3 * COLOR_ROLES);
+
+	/// The scheme for `seed`, or the one of the standard, whose seed is #6750A4.
+	public Scheme(Color? seed = null) {
+		super();
+		HCT? source = seed != null ? HCT.of(seed) : null;
+		for (i64 i = 0; i < 3 * COLOR_ROLES; i += 1) {
+			Color standard = Color.hex(SCHEME_COLORS[i]);
+			self.colors.push(source != null ? made(ColorRole(u8(i / 3)), i % 3, standard, source.hue) : standard);
+		}
+	}
+
+	/// The color of `role` in `mode`.
+	public Color of(ColorRole role, ThemeMode mode) {
+		return self.colors[3 * i64(role) + (mode == ThemeMode.Light ? 0 : mode == ThemeMode.Dark ? 1 : 2)];
+	}
+
+	public override Color? colorOf(Ink ink, ThemeMode mode) {
+		ColorRole? role = roleOf(ink);
+		return role != null ? self.of(role, mode) : null;
+	}
+
+	/// The role that comes closest to `ink`. A scheme has none for a warning or a success.
+	static ColorRole? roleOf(Ink ink) {
+		switch (ink) {
+			case Ink.Canvas:
+				return ColorRole.SurfaceContainer;
+			case Ink.Surface:
+				return ColorRole.Surface;
+			case Ink.Elevated:
+				return ColorRole.SurfaceContainerHigh;
+			case Ink.TextPrimary:
+				return ColorRole.OnSurface;
+			case Ink.TextSecondary:
+				return ColorRole.OnSurfaceVariant;
+			case Ink.Accent:
+				return ColorRole.Primary;
+			case Ink.AccentForeground:
+				return ColorRole.OnPrimary;
+			case Ink.Border:
+				return ColorRole.OutlineVariant;
+			case Ink.Danger:
+				return ColorRole.Error;
+			case Ink.Selection:
+				return ColorRole.SecondaryContainer;
+			case Ink.Warning, Ink.Success:
+				return null;
+		}
+	}
+}
+
+/// `standard`, which is the color of `role` in the standard scheme, for a seed with another `hue`. `column` is 0 in the light.
+Color made(ColorRole role, i64 column, Color standard, f64 hue) {
+	f64 tone = HCT.of(standard).tone;
+	switch (role) {
+		case ColorRole.Primary, ColorRole.OnPrimary, ColorRole.PrimaryContainer, ColorRole.OnPrimaryContainer, ColorRole.InversePrimary, ColorRole.PrimaryDim, ColorRole.PrimaryFixed, ColorRole.PrimaryFixedDim, ColorRole.OnPrimaryFixed, ColorRole.OnPrimaryFixedVariant:
+			return HCT(hue, column == 0 ? 32.0 : 26.0, tone).color;
+		case ColorRole.Secondary, ColorRole.OnSecondary, ColorRole.SecondaryContainer, ColorRole.OnSecondaryContainer, ColorRole.SecondaryDim, ColorRole.SecondaryFixed, ColorRole.SecondaryFixedDim, ColorRole.OnSecondaryFixed, ColorRole.OnSecondaryFixedVariant:
+			return HCT(hue, 16.0, tone).color;
+		case ColorRole.Tertiary, ColorRole.OnTertiary, ColorRole.TertiaryContainer, ColorRole.OnTertiaryContainer, ColorRole.TertiaryDim, ColorRole.TertiaryFixed, ColorRole.TertiaryFixedDim, ColorRole.OnTertiaryFixed, ColorRole.OnTertiaryFixedVariant:
+			return HCT(tertiaryHue(hue), 28.0, tone).color;
+		case ColorRole.Error, ColorRole.OnError, ColorRole.ErrorContainer, ColorRole.OnErrorContainer, ColorRole.ErrorDim:
+			return HCT(errorHue(hue), 60.0, tone).color;
+		case ColorRole.Surface, ColorRole.InverseSurface, ColorRole.InverseOnSurface:
+			return HCT(hue, 5.0, tone).color;
+		case ColorRole.SurfaceContainerLow:
+			return HCT(hue, 6.25, tone).color;
+		case ColorRole.SurfaceContainer:
+			return HCT(hue, 7.0, tone).color;
+		case ColorRole.SurfaceContainerHigh:
+			return HCT(hue, 7.5, tone).color;
+		default:
+			return HCT(hue, 8.5, tone).color;
+	}
+}
+
+/// The third hue goes with the seed's, on the side where it looks well.
+f64 tertiaryHue(f64 hue) {
+	f64 turned = hue + (hue < 20.0 ? -40.0 : hue < 71.0 ? 48.0 : hue < 161.0 ? -32.0 : hue < 333.0 ? 40.0 : -32.0);
+	return turned < 0.0 ? turned + 360.0 : turned >= 360.0 ? turned - 360.0 : turned;
+}
+
+/// The red of an error keeps some distance from the seed.
+f64 errorHue(f64 hue) {
+	if (hue < 43.0) {
+		return hue < 3.0 ? 12.0 : hue < 13.0 ? 22.0 : hue < 23.0 ? 32.0 : hue < 33.0 ? 12.0 : 22.0;
+	}
+	return hue < 153.0 ? 32.0 : hue < 273.0 ? 22.0 : 12.0;
+}

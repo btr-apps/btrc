@@ -142,7 +142,7 @@ public class Shape {
 }
 
 /// `corners` again and again around (0.5, 0.5), which is at (0, 0) then.
-private Vector<ShapePoint> repeated(Vector<ShapePoint> corners, i64 repeats, bool isMirrored) {
+Vector<ShapePoint> repeated(Vector<ShapePoint> corners, i64 repeats, bool isMirrored) {
 	Vector<ShapePoint> all = Vector<ShapePoint>(corners.length * repeats * (isMirrored ? 2 : 1));
 	i64 sectors = isMirrored ? 2 * repeats : repeats;
 	f64 sector = 2.0 * Math.pi() / f64(sectors);
@@ -166,7 +166,7 @@ private Vector<ShapePoint> repeated(Vector<ShapePoint> corners, i64 repeats, boo
 }
 
 /// One corner while the outline is made: the directions to the corners before and after it, and how much of its two sides it wants.
-private struct Corner {
+struct Corner {
 	const Point place;
 	const Point before;
 	const Point after;
@@ -197,19 +197,19 @@ private struct Corner {
 	}
 }
 
-private Point unitOf(Point vector) {
+Point unitOf(Point vector) {
 	f64 length = Math.hypot(vector.x, vector.y);
 	return length > 0.0 ? Point(vector.x / length, vector.y / length) : Point(0.0, 0.0);
 }
 
 /// The point at `place + direction * distance`.
-private Point along(Point place, Point direction, f64 distance) {
+Point along(Point place, Point direction, f64 distance) {
 	return Point(place.x + direction.x * distance, place.y + direction.y * distance);
 }
 
 /// The outline of a polygon with round corners as many short lines, and how far they are from the middle. The way into a corner is that of
 /// Figma's smooth corners, which Android's shapes have too: a curve that begins further out and meets the arc where both have one direction.
-private class ShapeOutline {
+class ShapeOutline {
 	private Vector<Point> points = [];
 
 	ShapeOutline(Vector<ShapePoint> polygon) {
