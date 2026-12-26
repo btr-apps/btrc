@@ -17,6 +17,7 @@ namespace Window {
   unsigned long requestAnimationFrame(FrameRequestCallback callback);
   MediaQueryList matchMedia(DOMString query);
   CSSStyleDeclaration getComputedStyle(Element element);
+  Selection? getSelection();
 };
 
 [Exposed=Window]
@@ -24,6 +25,12 @@ namespace Navigator {
   readonly attribute DOMString platform;
   readonly attribute DOMString userAgent;
   readonly attribute Clipboard? clipboard;
+};
+
+[Exposed=Window]
+interface Selection {
+  readonly attribute boolean isCollapsed;
+  undefined removeAllRanges();
 };
 
 [Exposed=Window]

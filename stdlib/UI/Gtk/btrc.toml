@@ -86,6 +86,7 @@ symbols = [
 	"GTK_ACCESSIBLE_ROLE_DIALOG", "GTK_ACCESSIBLE_ROLE_IMG", "gtk_widget_add_controller", "gtk_event_controller_focus_new", "gtk_widget_realize",
 	"gtk_widget_pick", "GTK_PICK_DEFAULT", "gtk_widget_get_css_name", "gtk_widget_remove_controller", "gtk_widget_insert_action_group",
 	"GTK_ORIENTATION_HORIZONTAL", "GTK_ORIENTATION_VERTICAL", "gtk_event_controller_legacy_new", "gtk_event_controller_set_propagation_phase",
+	"gtk_gesture_long_press_new", "gtk_gesture_single_set_touch_only", "gtk_gesture_set_state", "GTK_EVENT_SEQUENCE_CLAIMED",
 	"gtk_event_controller_get_current_event", "GTK_PHASE_CAPTURE", "gtk_popover_menu_new_from_model", "gtk_popover_set_pointing_to",
 	"gtk_popover_popup", "gtk_popover_popdown", "gtk_css_provider_new", "gtk_css_provider_load_from_string",
 	"gtk_style_context_remove_provider_for_display", "gtk_settings_get_for_display", "GTK_INTERFACE_CONTRAST_MORE",
@@ -112,7 +113,7 @@ types = [
 	"GObject", "GtkWidget", "GtkWindow", "GtkNative", "GtkRoot", "GtkBox", "GtkLayoutManager", "GtkScrolledWindow", "GtkAdjustment", "GtkLabel",
 	"GtkButton", "GtkToggleButton", "GtkEntry", "GtkSearchEntry", "GtkEditable", "GtkScale", "GtkRange", "GtkSwitch", "GtkExpander", "GtkStringList",
 	"GtkDropDown", "GtkProgressBar", "GtkLevelBar", "GtkImage", "GtkPicture", "GtkHeaderBar", "GtkPopover", "GtkPopoverMenu",
-	"GtkMenuButton", "GtkCssProvider", "GtkStyleProvider", "GtkEventController", "GtkAccessible", "GtkFileDialog", "GtkFileFilter",
+	"GtkMenuButton", "GtkCssProvider", "GtkStyleProvider", "GtkEventController", "GtkGesture", "GtkGestureSingle", "GtkAccessible", "GtkFileDialog", "GtkFileFilter",
 	"GtkSettings", "GtkSnapshot", "GtkATContext", "GdkDisplay", "GdkMonitor", "GdkSurface", "GdkFrameClock", "GdkClipboard", "GdkContentProvider",
 	"GdkPaintable", "GdkTexture", "GskRenderer", "PangoLayout", "GListModel", "GListStore", "GFile", "GMenu", "GMenuModel",
 	"GMenuItem", "GSimpleAction", "GSimpleActionGroup", "GAction", "GActionMap", "GActionGroup", "GAsyncResult", "GtkViewport", "GApplication", "GDBusConnection",
@@ -203,6 +204,7 @@ gtk_image_new.thread = "ui"
 gtk_picture_new.thread = "ui"
 gtk_event_controller_focus_new.thread = "ui"
 gtk_event_controller_legacy_new.thread = "ui"
+gtk_gesture_long_press_new.thread = "ui"
 gtk_file_filter_get_type.thread = "ui"
 g_timeout_add.thread = "ui"
 g_timeout_source_new = { thread = "ui", result = "owned" }

@@ -28,6 +28,10 @@ class GtkInput {
 	private f64 pinched = 1.0;
 	/// Whether the session has the press of a finger on the screen.
 	private bool isTouched = false;
+	/// Tells when a finger has rested as long as the person has set for that, and where one came to the content last.
+	private const GtkObject hold = need(gtk_gesture_long_press_new(), "gtk_gesture_long_press_new");
+	private GtkHandler? held = null;
+	private Point? touchedAt = null;
 
 	GtkInput(GtkBackend backend, GtkWindow window) {
 		self.backend = backend;
@@ -38,6 +42,26 @@ class GtkInput {
 			return @weak(self)?.handle() == true;
 		});
 		gtk_widget_add_controller(window.widget, self.controller);
+		gtk_gesture_single_set_touch_only(self.hold, 1);
+		gtk_event_controller_set_propagation_phase(self.hold, code(GTK_PHASE_CAPTURE()));
+		self.held = GtkHandler.tell(self.hold, "pressed", () => {
+			GtkInput? live = @weak(self);
+			Point? at = live.touchedAt;
+			if (live != null && at != null) {
+				live.openMenuUnder(at);
+			}
+		});
+		gtk_widget_add_controller(window.widget, self.hold);
+	}
+
+	/// Opens the menu at `at`, where a finger has rested, as the right button of a mouse does. The finger does nothing more then. False if there is none.
+	bool openMenuUnder(Point at) {
+		if (self.backend?.openMenuAt(at) != true) {
+			return false;
+		}
+		gtk_gesture_set_state(self.hold, code(GTK_EVENT_SEQUENCE_CLAIMED()));
+		self.loseTouch();
+		return true;
 	}
 
 	/// Handles the event that GTK has now. True if a key was for the session, so that GTK doesn't get it.
@@ -199,9 +223,12 @@ class GtkInput {
 	@closes @noThrow void close() {
 		self.handler?.close();
 		self.handler = null;
+		self.held?.close();
+		self.held = null;
 		if (!self.window.isClosed) {
 			try {
 				gtk_widget_remove_controller(self.window.widget, self.controller);
+				gtk_widget_remove_controller(self.window.widget, self.hold);
 			} catch (IError ignored) {}
 		}
 	}

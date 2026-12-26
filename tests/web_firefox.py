@@ -210,9 +210,9 @@ class Firefox(Browser):
             return
         self._point(by, {"type": "pointerMove", "x": x, "y": y}, {"type": "pointerDown", "button": BUTTONS[button]}, {"type": "pointerUp", "button": BUTTONS[button]})
 
-    def drag(self, x: float, y: float, to_x: float, to_y: float, steps: int = 8) -> None:
-        self._point("mouse", {"type": "pointerMove", "x": x, "y": y}, {"type": "pointerDown", "button": 0},
-                    *({"type": "pointerMove", "x": x + (to_x - x) * at / steps, "y": y + (to_y - y) * at / steps} for at in range(1, steps + 1)), {"type": "pointerUp", "button": 0})
+    def drag(self, x: float, y: float, to_x: float, to_y: float, steps: int = 8, button: str = "left") -> None:
+        self._point("mouse", {"type": "pointerMove", "x": x, "y": y}, {"type": "pointerDown", "button": BUTTONS[button]},
+                    *({"type": "pointerMove", "x": x + (to_x - x) * at / steps, "y": y + (to_y - y) * at / steps} for at in range(1, steps + 1)), {"type": "pointerUp", "button": BUTTONS[button]})
 
     def wheel(self, x: float, y: float, down: float, across: float = 0.0) -> None:
         self._perform({"type": "wheel", "id": "wheel", "actions": [{"type": "scroll", "x": int(x), "y": int(y), "deltaX": int(across), "deltaY": int(down)}]})

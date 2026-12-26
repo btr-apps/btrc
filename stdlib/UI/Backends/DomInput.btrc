@@ -69,10 +69,23 @@ class DomInput {
 			self.press(live, session, event);
 		});
 		self.on(root, "mousedown", (live, session, event) => {
+			Element? target = Event_target(event);
+			if (!self.isBeside && target != null && Element_closest(target, "[data-text]") != null) {
+				// The browser begins to select the text, and takes the keys from what had them.
+				session.host.setFocus(Handle());
+				session.finishInput();
+				return;
+			}
 			// The browser would give its focus to what is under the pointer. The session has already said who has it.
 			Point at = Point(PointerEvent_clientX(event), PointerEvent_clientY(event));
 			if (self.isBeside || !live.isControl(session.host.hitTest(at.x, at.y))) {
 				Event_preventDefault(event);
+				if (hasSelectedText()) {
+					Selection? selected = Window_getSelection();
+					if (selected != null) {
+						Selection_removeAllRanges(selected);
+					}
+				}
 			}
 		});
 		self.on(root, "pointermove", (live, session, event) => {
@@ -202,7 +215,8 @@ class DomInput {
 			return;
 		}
 		self.firstAt = at;
-		if (PointerEvent_button(event) != 0) {
+		// On a system of Apple's, a click with Control opens the menu as the right button does.
+		if (PointerEvent_button(event) != 0 || session.isAppleShortcuts && PointerEvent_ctrlKey(event)) {
 			return;
 		}
 		self.sheet = PointerEvent_pointerType(event) == "touch" ? live.sheetUnder(Event_target(event)) : Handle();
@@ -361,6 +375,10 @@ class DomInput {
 			if (isTyped || isEditing) {
 				return;
 			}
+		}
+		bool isCopy = name == "c" && held.isPrimary(session.isAppleShortcuts) && !held.alt && !held.shift;
+		if (isCopy && hasSelectedText()) {
+			return;
 		}
 		bool isAlone = isPlain && !held.alt && !held.shift;
 		if (session.pressKey(pressed) || name == "escape" && session.host.hasDialog || isAlone && self.slide(live, session, event, name)) {

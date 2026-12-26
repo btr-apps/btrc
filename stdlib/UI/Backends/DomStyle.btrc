@@ -148,6 +148,7 @@ string domSheet() {
 		".row.below::before{content:'';position:absolute;inset:0 14px auto 14px;height:1px;background:var(--ink7)}",
 		".label{overflow:hidden;white-space:pre;text-overflow:ellipsis;align-content:center}",
 		".label[data-end]{text-align:end}",
+		".label[data-text]{-webkit-user-select:text;user-select:text;cursor:auto}",
 		".label.lines{display:-webkit-box;-webkit-box-orient:vertical;white-space:pre-wrap;overflow-wrap:anywhere}",
 		// The layout has given a button its room, so the padding has to be less than that of the ruler. Safari's own is more, and cut the text.
 		"button.n{padding:0 6px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;touch-action:manipulation}",
