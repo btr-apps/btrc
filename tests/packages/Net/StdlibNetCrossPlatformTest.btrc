@@ -4,6 +4,7 @@ import Library.Net.{DNS, HTTP, HTTPClient, HTTPFraming, IPAddr, SocketAddr, TCP,
 import Library.Testing.Test;
 
 @test void livePosixGetaddrinfoSoErrorIpv6UdpAndHttpLimits() {
+	Test.needs(TestNeed.Sockets);
 	Test.prints(["true:true:true:true"]);
 	// 1. Native POSIX getaddrinfo DNS resolution (`RawNetDNS` / `HostResolverPosix`, no NSHost).
 	Vector<IPAddr> addrs = DNS.resolveAddrs("localhost");
@@ -59,12 +60,11 @@ import Library.Testing.Test;
 	// 4. Audit #35: HTTPClientConfig.limits() enforces maxBodyBytes cleanly on sendOverTransport.
 	HTTPClientConfig cfg = HTTPClientConfig();
 	cfg.maxBodyBytes = 8;
-	HTTPClient hc = HTTPClient(cfg);
 	MemoryTransport mt = MemoryTransport.create();
 	bool bodyCapOk = false;
 	try {
 		mt.injectIncoming("HTTP/1.1 200 OK\r\nContent-Length: 16\r\n\r\n0123456789abcdef".toBytes());
-		hc.sendOverTransport(mt, HTTPMethod.Get, "https://btr.dev/big");
+		HTTPClient.sendOverTransport(mt, HTTPMethod.Get, "https://btr.dev/big", config = cfg);
 	} catch (FormatError e) {
 		bodyCapOk = true;
 	} finally {

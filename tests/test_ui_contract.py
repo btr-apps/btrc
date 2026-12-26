@@ -688,7 +688,7 @@ void main() {
 """
 
 # Counts how often the layout asks for the size of a text, for a person who has the texts one and a half times as large.
-QUESTIONS = MARGINS[:MARGINS.index("string placeOf(")].replace("ITextMeasurer texts { get => DrawnTextMeasurer(); }", "ITextMeasurer texts { get; private set; } = Asked();").replace("class Told", """class Asked implements ITextMeasurer {
+QUESTIONS = MARGINS[:MARGINS.index("string placeOf(")].replace("import Library.UI.Items.ItemLayout;", "import Library.UI.Items.{Item, ItemLayout};").replace("ITextMeasurer texts { get => DrawnTextMeasurer(); }", "ITextMeasurer texts { get; private set; } = Asked();").replace("class Told", """class Asked implements ITextMeasurer {
 	public i64 questions = 0;
 	const DrawnTextMeasurer drawn = DrawnTextMeasurer();
 	public Asked() {}
@@ -701,14 +701,14 @@ QUESTIONS = MARGINS[:MARGINS.index("string placeOf(")].replace("ITextMeasurer te
 
 class Told""", 1) + """
 /// Shows 1000 songs and scrolls through 100 of them.
-void show(string name, ItemLayout layout, Selection? selection, @ui Function<View(string)> cell) {
+void show(string name, ItemLayout layout, Selection? selection, @ui Function<View(Item<string>)> cell) {
 	Told backend = Told();
 	backend.lookLike(ViewLook(rowMargin = 16.0));
 	UISession session = UISession.withBackend(backend, 200.0, 200.0, 60.0);
 	try {
 		StateList<string> songs = StateList<string>();
 		for (i64 i = 0; i < 1000; i += 1) { songs.add(f"Song {i}"); }
-		View list = UI.items<string>(songs, (song) => cell(song.value), layout, selection);
+		View list = UI.items<string>(songs, cell, layout, selection);
 		UI.window("Songs", 200.0, 200.0).body(list).mount(session.host);
 		session.sync();
 		ViewTree tree = session.tree;
@@ -729,11 +729,11 @@ void show(string name, ItemLayout layout, Selection? selection, @ui Function<Vie
 
 void main() {
 	ItemLayout rows = ItemLayout.Rows(40.0);
-	show("a list", rows, null, (song) => UI.label(song));
-	show("with a selection", rows, Selection(), (song) => UI.label(song));
-	show("with a color", rows, null, (song) => UI.label(song).background(Ink.Elevated));
-	show("with room around it", rows, null, (song) => UI.label(song).pad(4.0));
-	show("as high as its text", ItemLayout.FittedRows(40.0), null, (song) => UI.label(song));
+	show("a list", rows, null, (song) => UI.label(song.value));
+	show("with a selection", rows, Selection(), (song) => UI.label(song.value));
+	show("with a color", rows, null, (song) => UI.label(song.value).background(Ink.Elevated));
+	show("with room around it", rows, null, (song) => UI.label(song.value).pad(4.0));
+	show("as high as its text", ItemLayout.FittedRows(40.0), null, (song) => UI.label(song.value));
 }
 """
 
@@ -848,7 +848,7 @@ class Contract(test_stdlib_ui.UiProgram):
             "with a selection: 2 a row, the text from 16 to 184, 40 high, asked never and never while it scrolls",
             "with a color: 2 a row, the text from 16 to 184, 40 high, asked never and never while it scrolls",
             "with room around it: 2 a row, the text from 20 to 180, 32 high, asked never and never while it scrolls",
-            "as high as its text: 1 a row, the text from 16 to 184, 40 high, asked at first and again while it scrolls"])
+            "as high as its text: 1 a row, the text from 16 to 184, 18 high, asked at first and again while it scrolls"])
 
     def test_a_key_before_the_next_picture_finds_what_the_last_one_has_left(self):
         """All of it comes in one frame: letters after Tab, Space on the next button, arrows on a slider that a key and a click have

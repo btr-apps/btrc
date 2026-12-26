@@ -27,6 +27,7 @@ import Library.Core.Reactive.State;
 import Library.Core.Time.Clock;
 import Library.Geometry.Rect;
 import Library.UI.Backends.{GtkBackend, GtkWindow};
+import Library.UI.FrameBuffer;
 import Library.UI.Services.{Clipboard, Menu};
 import Library.UI.Theme;
 import Library.UI.ThemeCatalog;
@@ -58,18 +59,25 @@ string places(GtkBackend backend, UISession session) {
 	return f"{count > 4}, wrong:{wrong}";
 }
 
+/// What `session` shows now.
+FrameBuffer pictureOf(UISession session) {
+	FrameBuffer frame = FrameBuffer();
+	session.captureFrame(frame);
+	return frame;
+}
+
 /// Shows a form in `window`, and uses it as a person does.
 void use(GtkWindow window, GtkBackend backend) {
 	Commands commands = Commands();
 	State<i64> count = State(0);
-	Parameter volume = commands.number("sound.volume", "Volume", 0.5);
+	Parameter volume = commands.number("sound.volume", "Volume", 0.5, unit = Unit.Percent);
 	Field<bool> muted = commands.flag("sound.muted", "Start Muted", false);
 	Command add = commands.action("count.add", "Add One", () => { count.value += 1; }, "Primary+J", "Count");
 	Command never = commands.action("count.never", "Not Now", () => { count.value += 100; }, "", "Count", isEnabled = () => false);
 	window.setContentSize(420.0, 360.0);
 	backend.attachWindow(window);
 	var (_rate, scale) = window.display;
-	UISession session = UISession.withBackend(backend, 420.0, 360.0, 1.0, null, ThemeMode.Light, scale || 1.0, isApple = false, commands = commands);
+	UISession session = UISession.withBackend(backend, 420.0, 360.0, 1.0, backend, ThemeMode.Light, scale || 1.0, isApple = false, commands = commands);
 	try {
 		MenuBar bar = MenuBar(commands);
 		try {
@@ -85,8 +93,10 @@ void use(GtkWindow window, GtkBackend backend) {
 			backend.attachSession(session);
 			bar.update();
 			bar.install();
+			FrameBuffer unseen = pictureOf(session);
 			backend.showWindow();
 			wait(backend, 1.0);
+			Console.print(f"the picture before it's shown is the one after that: {unseen.surface.bytes == pictureOf(session).surface.bytes}");
 			Console.print(f"a rate of its own: {session.displayRefreshHz > 1.0}");
 			Console.print(f"places: {places(backend, session)}");
 			Console.print(f"spoken: {backend.shown.speaks(slider.handle, "Volume")}, a wrong name: {backend.shown.speaks(slider.handle, "Something")}");
@@ -106,7 +116,7 @@ void use(GtkWindow window, GtkBackend backend) {
 			Console.print(f"slider: {held} steps while it's held, {commands.undoCount - before} after, at {volume.value}");
 			commands.undo();
 			wait(backend, 0.3);
-			Console.print(f"undone: {volume.value}, shown {backend.shown.valueOf(slider.handle)}");
+			Console.print(f"undone: {volume.value}, shown {backend.shown.valueOf(slider.handle)}, spoken as 50%: {backend.shown.speaksValue(slider.handle, "50%")}");
 			Console.print(f"menu bar: {bar.triggerItem("count.add")}, a row that can't run: {bar.triggerItem("count.never")}, menu of the label: {backend.shown.openMenu(label.handle)}");
 			wait(backend, 0.3);
 			Console.print(f"count {count.value}");
@@ -122,6 +132,11 @@ void use(GtkWindow window, GtkBackend backend) {
 			session.useTheme(null);
 			wait(backend, 0.5);
 			Console.print(f"the system's again, places: {places(backend, session)}");
+			FrameBuffer former = pictureOf(session);
+			commands.press("count.add");
+			FrameBuffer atOnce = pictureOf(session);
+			wait(backend, 0.5);
+			Console.print(f"a picture has the change at once: {atOnce.surface.bytes != former.surface.bytes}, and all of it: {atOnce.surface.bytes == pictureOf(session).surface.bytes}");
 			backend.closeWindow();
 			wait(backend, 0.1);
 			Console.print(f"left {window.isLeft}");
@@ -344,11 +359,11 @@ class GtkTests(test_stdlib_ui.UiProgram):
 
     def test_the_widgets_show_the_app_and_a_person_changes_it(self):
         self.assertEqual(self.lines(WIDGETS), [
-            "a rate of its own: true", "places: true, wrong:", "spoken: true, a wrong name: false",
-            "muted true, count 1, shown 'Pressed 1 times'", "slider: 0 steps while it's held, 1 after, at 0.8", "undone: 0.5, shown 0.5",
+            "the picture before it's shown is the one after that: true", "a rate of its own: true", "places: true, wrong:", "spoken: true, a wrong name: false",
+            "muted true, count 1, shown 'Pressed 1 times'", "slider: 0 steps while it's held, 1 after, at 0.8", "undone: 0.5, shown 0.5, spoken as 50%: true",
             "menu bar: true, a row that can't run: false, menu of the label: true", "count 2", "clipboard: ½ of it",
             "larger texts: 1.5, places: true, wrong:", "a font of its own, places: true, wrong:",
-            "the system's again, places: true, wrong:", "left true"])
+            "the system's again, places: true, wrong:", "a picture has the change at once: true, and all of it: true", "left true"])
 
     def test_values_of_other_threads_arrive_whatever_is_open(self):
         self.assertEqual(self.lines(VALUES), [

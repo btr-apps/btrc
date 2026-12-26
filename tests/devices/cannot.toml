@@ -1,6 +1,6 @@
 # The Python tests that a device can't run, and why. `suite.py` reports them as "can't" with the reason, and calls it a failure
 # when one of them passes: then its line has to go. A reason that begins with "looks at this computer:" says that the
-# system could do it, but that the test doesn't look there. With `run = false` the test isn't even started, because it
+# system could do it, but that the test doesn't look there, and "open:" that btrc still lacks it there. With `run = false` the test isn't even started, because it
 # passes there or not by chance. A name can also be that of a class, for all of its tests. A test that has moved to
 # tests/packages says there itself what it needs.
 
@@ -36,6 +36,42 @@ tests = [
 ]
 
 [[cannot]]
+why = "iOS lets no app start another program"
+on = ["iphone", "iphone27", "ipad"]
+run = false
+tests = [
+	"tests.test_program_end.TestProgramEnd.test_the_whole_chain_ends_when_the_first_program_is_killed",
+	"tests.test_program_end.TestProgramEnd.test_two_hundred_children_at_once",
+	"tests.test_program_end.TestProgramEnd.test_a_child_that_may_go_on",
+	"tests.test_program_end.TestProgramEnd.test_a_program_that_is_done",
+	"tests.test_program_end.TestProgramEnd.test_a_run_with_what_has_lost_its_parent_and_what_does_not_listen",
+	"tests.test_program_end.TestProgramEnd.test_a_child_that_is_just_starting",
+	"tests.test_program_end.TestProgramEnd.test_a_guard_that_was_killed_is_replaced",
+	"tests.test_program_end.TestProgramEnd.test_a_sandboxed_app_may_not_list_the_processes",
+	"tests.test_program_end.TestProgramEnd.test_a_program_that_does_not_use_process_has_no_guard_in_it",
+	"tests.test_program_end.TestProgramEnd.test_a_program_that_is_asked_to_end_finishes_first",
+	"tests.test_program_end.TestProgramEnd.test_a_second_ctrl_c_ends_a_program_that_still_works",
+]
+
+[[cannot]]
+why = "looks at this computer: finds and ends the programs of the test by their numbers here"
+on = ["android", "android-10", "windows", "chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
+run = false
+tests = [
+	"tests.test_program_end.TestProgramEnd.test_the_whole_chain_ends_when_the_first_program_is_killed",
+	"tests.test_program_end.TestProgramEnd.test_two_hundred_children_at_once",
+	"tests.test_program_end.TestProgramEnd.test_a_child_that_may_go_on",
+	"tests.test_program_end.TestProgramEnd.test_a_program_that_is_done",
+	"tests.test_program_end.TestProgramEnd.test_a_run_with_what_has_lost_its_parent_and_what_does_not_listen",
+	"tests.test_program_end.TestProgramEnd.test_a_child_that_is_just_starting",
+	"tests.test_program_end.TestProgramEnd.test_a_guard_that_was_killed_is_replaced",
+	"tests.test_program_end.TestProgramEnd.test_a_sandboxed_app_may_not_list_the_processes",
+	"tests.test_program_end.TestProgramEnd.test_a_program_that_does_not_use_process_has_no_guard_in_it",
+	"tests.test_program_end.TestProgramEnd.test_a_program_that_is_asked_to_end_finishes_first",
+	"tests.test_program_end.TestProgramEnd.test_a_second_ctrl_c_ends_a_program_that_still_works",
+]
+
+[[cannot]]
 why = "looks at this computer: its signal reaches the command that starts the program, and not the program"
 on = ["iphone", "android", "android-10", "linux-arm64"]
 tests = [
@@ -57,8 +93,8 @@ tests = [
 ]
 
 [[cannot]]
-why = "reads the settings that only macOS has"
-on = ["iphone"]
+why = "reads settings that only macOS has"
+on = ["iphone", "iphone27", "ipad"]
 tests = [
 	"tests.test_net_trust.TestTrust.test_settings_of_macos_are_read",
 ]
@@ -89,6 +125,9 @@ why = "looks at this computer: at the C of a build for it, or at its C compiler"
 on = ["iphone", "android", "android-10", "windows", "linux-arm64", "chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
 tests = [
 	"tests.test_counts.Counts.test_what_a_round_counts",
+	"tests.test_crypto_stack.TestTheAddressSanitizer.test_it_finds_nothing",
+	"tests.test_crypto_stack_arm.TestNothingIsLeftBehindOnARM.test_no_secret_stays_in_memory_that_was_given_back",
+	"tests.test_crypto_stack_arm.TestNothingIsLeftBehindOnARM.test_no_secret_stays_on_the_stack_or_in_a_register",
 ]
 
 [[cannot]]
@@ -110,13 +149,6 @@ why = "looks at this computer: at the C of a build for it, or at its C compiler"
 on = ["iphone", "android", "android-10"]
 tests = [
 	"tests.test_stdlib_gpu_software.DeviceTests.test_vulkan_without_24_bits_of_depth_draws_the_scenes_too",
-]
-
-[[cannot]]
-why = "looks at this computer: gives its C compiler an option, and a build for a page uses zig"
-on = ["chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
-tests = [
-	"tests.test_crypto_stack.TestNothingIsLeftBehind.test_the_address_sanitizer_finds_nothing",
 ]
 
 [[cannot]]
@@ -185,10 +217,14 @@ tests = [
 ]
 
 [[cannot]]
-why = "looks at this computer: at a server of it whose queue is full, and `ssh` takes the connection in its place"
+why = "looks at this computer: at a server of it whose queue is full. `ssh` takes the connection in its place, or nobody listens there"
 on = ["windows"]
 tests = [
 	"tests.test_net_limits.TestDefaultDeadlines.test_connect",
+	"tests.test_net_sockets.TestNames.test_a_silent_address_costs_a_quarter_of_a_second",
+	"tests.test_net_sockets.TestNames.test_all_addresses_are_silent",
+	"tests.test_net_sockets.TestNames.test_an_address_that_answers_late_still_wins",
+	"tests.test_net_sockets.TestNames.test_the_families_take_turns",
 ]
 
 [[cannot]]
@@ -219,6 +255,13 @@ tests = [
 ]
 
 [[cannot]]
+why = "looks at this computer: the editor's program there starts the compiler, which isn't in the guest"
+on = ["windows"]
+tests = [
+	"tests.test_debugger.Debugger.test_errors_of_the_compiler",
+]
+
+[[cannot]]
 why = "looks at this computer: runs the packages of btrc tests here. On a device it's `btrc-build test --on=<device>`"
 on = ["iphone", "iphone27", "ipad", "android", "android-10", "windows", "linux-arm64", "linux-arm64-glibc", "chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
 run = false
@@ -227,10 +270,19 @@ tests = [
 ]
 
 [[cannot]]
-why = "reads settings that only macOS has"
+why = "looks at this computer: links a changed driver into a program for macOS"
 on = ["iphone", "iphone27", "ipad"]
 tests = [
-	"tests.test_net_trust.TestTrust.test_settings_of_macos_are_read",
+	"tests.test_stdlib_gpu_failing_driver.MetalFailureTests",
+	"tests.test_stdlib_gpu_failing_driver.MetalDescriptionTests",
+	"tests.test_stdlib_gpu_failing_driver.MetalFrameTests",
+]
+
+[[cannot]]
+why = "looks at this computer: at the machine code that its gcc makes of the C, which here is that for Windows"
+on = ["windows"]
+tests = [
+	"tests.test_crypto_machine_code.TestNoJumpOnSecrets",
 ]
 
 [[cannot]]
@@ -351,7 +403,6 @@ why = "a page doesn't tell a program how much memory it has used"
 on = ["chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
 tests = [
 	"tests.test_core_text.TextForC.test_a_list_of_texts_with_a_nul_in_one_is_refused_and_released",
-	"tests.test_stdlib_system_net.TestLibrarySystem.test_sync_jobs_and_process_metrics",
 ]
 
 [[cannot]]
@@ -452,7 +503,6 @@ why = "a page has no processes, no environment and no POSIX"
 on = ["chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
 tests = [
 	"setUpClass (tests.test_system_process.TestSystemProcess)",
-	"tests.test_stdlib_platform_erg.TestPlatformErgonomicsAndBlake2s.test_app_dirs_cross_platform_live_and_traversal_rejection",
 	"tests.test_stdlib_platform_erg.TestPlatformErgonomicsAndBlake2s.test_process_find_executable_and_executable_path",
 	"tests.test_stdlib_system_net.TestLibrarySystem.test_process_terminal_and_power",
 	"tests.test_stdlib_system_net.TestLibrarySystem.test_tables_error_path_and_env_clock",
@@ -477,6 +527,12 @@ why = "looks at this computer: at the memory and the registers of the process th
 on = ["chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
 tests = [
 	"tests.test_crypto_memory.TestNoCompilerRemovesAWipe.test_a_wiped_key_is_gone",
+]
+
+[[cannot]]
+why = "looks at this computer: at the memory and the registers of the process that it starts here with ptrace"
+on = ["windows", "chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
+tests = [
 	"tests.test_crypto_stack.TestNothingIsLeftBehind.test_no_secret_stays_in_memory_that_was_given_back",
 	"tests.test_crypto_stack.TestNothingIsLeftBehind.test_no_secret_stays_on_the_stack_or_in_a_register",
 ]
@@ -558,17 +614,79 @@ tests = [
 ]
 
 [[cannot]]
-why = "btrc has no Unix sockets on Windows"
+why = "Windows allows no < or > in the name of a file, and the app of this test has both"
 on = ["windows"]
 tests = [
-	"tests.test_net_sockets.TestSockets.test_a_limit_of_zero_takes_what_is_there",
+	"setUpClass (tests.test_app_facts.PackedAppTests)",
 ]
 
 [[cannot]]
-why = "simctl passes on a program's output and its errors separately, and loses their order"
+why = "this test opens the system's own GPU as Vulkan, and on Windows that's Direct3D 12"
+on = ["windows"]
+tests = [
+	"tests.test_stdlib_gpu_software.DeviceTests.test_vulkan_draws_the_scenes_as_the_rules_allow",
+	"tests.test_stdlib_gpu_software.DeviceTests.test_vulkan_without_24_bits_of_depth_draws_the_scenes_too",
+	"tests.test_gpu_shared.OnDevices.test_vulkan",
+]
+
+[[cannot]]
+why = "open: a shader for Direct3D 12 can't have a constant with `@specialize` yet, and the compiler says so"
+on = ["windows"]
+tests = [
+	"tests.test_gpu_specialize.Specialized.test_the_cpu_uses_them",
+	"tests.test_gpu_specialize.Specialized.test_the_gpu_uses_them",
+]
+
+[[cannot]]
+why = "the guest has no NVIDIA card"
+on = ["windows"]
+tests = [
+	"tests.test_gpu_shared.OnDevices.test_cuda",
+]
+
+[[cannot]]
+why = "tests what reads USB devices on Linux"
+on = ["windows", "chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
+tests = [
+	"tests.test_hardware_layouts.HardwareProviderTests.test_a_usb_device_with_a_broken_descriptor_does_not_hide_the_others",
+]
+
+[[cannot]]
+why = "looks at this computer: gives its C compiler an option, and a build for Windows uses zig"
+on = ["windows"]
+tests = [
+	"tests.test_crypto_stack.TestNothingIsLeftBehind.test_the_address_sanitizer_finds_nothing",
+]
+
+[[cannot]]
+why = "open: Windows has Unix sockets, and btrc doesn't use them there yet"
+on = ["windows"]
+tests = [
+	"tests.test_net_sockets.TestSockets.test_a_limit_of_zero_takes_what_is_there",
+	"tests.test_btrc_drive.TestBtrcDriveAndTestingUI.test_driver_answers_mcp_and_cross_target_web_c11",
+	"tests.test_btrc_drive.TestBtrcDriveAndTestingUI.test_driver_commands_can_report_stalls_without_owning_the_watchdog",
+	"tests.test_btrc_drive.TestBtrcDriveAndTestingUI.test_live_e2e_btrc_drive_binary_cli_roi_filmstrip_run_and_mcp",
+]
+
+[[cannot]]
+why = "iOS and iPadOS let no app open HID devices"
+on = ["iphone", "iphone27", "ipad"]
+tests = [
+	"tests.test_stdlib_audio_hw_xplat.CrossPlatformAudioHardwareTests.test_live_macos_coreaudio_iokit_and_virtual_dsp",
+]
+
+[[cannot]]
+why = "`simctl spawn` passes on a program's output and its errors separately, and loses their order"
 on = ["iphone"]
 tests = [
 	"tests.test_console_thread.Printing.test_lines_of_several_threads_stay_whole",
+]
+
+[[cannot]]
+why = "an app has one window on an iPhone"
+on = ["iphone", "iphone27"]
+tests = [
+	"tests.test_main_values.MainValues.test_values_arrive_after_the_first_window_has_closed",
 ]
 
 [[cannot]]
