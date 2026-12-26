@@ -72,6 +72,9 @@ modules = [
 	{ module = "Library.System.ProcessTable", os = ["macos"], file = "ProcessTableMac.btrc" },
 	{ module = "Library.System.ProcessTable", os = ["ios", "ipados"], file = "ProcessTableAppleMobile.btrc" },
 	{ module = "Library.System.ProcessTable", os = ["linux", "android"], file = "ProcessTableLinux.btrc" },
+	{ module = "Library.System.PollerBackend", os = ["linux", "android"], file = "PollerEpoll.btrc" },
+	{ module = "Library.System.PollerBackend", os = ["macos", "ios", "ipados"], file = "PollerKqueue.btrc" },
+	{ module = "Library.System.PollerBackend", os = ["windows", "web"], file = "PollerUnsupported.btrc" },
 ]
 
 [[native.bindings]]
@@ -178,6 +181,21 @@ KqueueTimespec.of = "timespec"
 
 [native.bindings.fields]
 "kevent.*list" = "count:n*s"
+
+# `kevent64` gives back a number of the program's own with each event, where `kevent` has a pointer.
+[[native.bindings]]
+module = "Library.System.RawApplePoller"
+os = ["macos", "ios", "ipados"]
+conventions = "posix"
+sdk-header = ["sys/types.h", "sys/event.h", "sys/time.h"]
+symbols = [
+	"kqueue", "kevent64", "PollerTimespec", "EVFILT_READ", "EVFILT_WRITE", "EVFILT_USER", "EV_ADD", "EV_DELETE", "EV_CLEAR", "EV_EOF", "EV_ERROR",
+	"NOTE_TRIGGER",
+]
+
+[native.bindings.overrides]
+kevent64 = { parameters = { changelist = "buffer:nchanges", eventlist = "buffer:nevents", timeout = "nullable_handle:PollerTimespec" } }
+PollerTimespec.of = "timespec"
 
 # Each system has its own extra calls for starting a child.
 [[native.bindings]]
@@ -336,6 +354,20 @@ symbols = ["epoll_ctl", "epoll_wait", "EPOLL_CTL_ADD", "EPOLL_CTL_DEL", "EPOLLIN
 
 [native.bindings.overrides.epoll_ctl.parameters]
 arg3 = "nullable"
+
+[[native.bindings]]
+module = "Library.System.RawLinuxPoller"
+os = ["linux", "android"]
+conventions = "posix"
+sdk-header = ["sys/epoll.h", "sys/eventfd.h"]
+symbols = [
+	"epoll_ctl", "epoll_wait", "epoll_event", "eventfd", "EPOLL_CTL_ADD", "EPOLL_CTL_DEL", "EPOLLIN", "EPOLLOUT", "EPOLLERR", "EPOLLHUP", "EPOLLRDHUP", "EPOLLET",
+	"EFD_CLOEXEC", "EFD_NONBLOCK",
+]
+
+[native.bindings.overrides]
+epoll_ctl = { parameters = { arg3 = "nullable" } }
+epoll_wait = { parameters = { arg1 = "buffer:arg2" } }
 
 [[native.bindings]]
 module = "Library.System.RawAppleDyld"

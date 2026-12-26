@@ -1,0 +1,26 @@
+//! Systems where nothing waits for many handles yet: a browser, which has none, and Windows, whose completion ports are to come.
+
+import Library.System.Poller;
+
+/// Stands for the system's side of a `Poller`, and can't be made.
+class PlatformPoller {
+	PlatformPoller() {
+		throw PlatformError("Poller", kind = ErrorKind.Unsupported, detail = "this system has no way to wait for many handles at once");
+	}
+
+	@send void add(i64 handle, u32 place, u32 use) {}
+
+	@send void remove(i64 handle) {}
+
+	@send void wake() {}
+
+	@send static i64 room(i64 count) {
+		return count;
+	}
+
+	@send (i64, bool) wait(i64 raw, MemoryRange<PollEvent> into, i64? nanos) {
+		return (0, false);
+	}
+
+	@closes @noThrow @send void close() {}
+}

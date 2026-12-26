@@ -1,0 +1,105 @@
+//! Linux and Android: waits for many handles with epoll.
+
+import Library.Core.Bytes.Bytes;
+import Library.Core.Concurrency.Atomic;
+import Library.Core.Time.Duration;
+import Library.Interop.Posix.FileDescriptor;
+import Library.Interop.Posix.RawLinux;
+import Library.System.Poller;
+import Library.System.RawLinuxPoller;
+
+/// What the poller's own handle has in place of a place and a use.
+const u64 EPOLL_WAKE = 0xFFFFFFFFFFFFFFFF;
+
+@send void watch(FileDescriptor epoll, i64 handle, u64 token, u32 events) {
+	epoll_event change = epoll_event();
+	change.events = events;
+	change.data.u64_p = token;
+	epoll_ctl(epoll.raw(), i32(EPOLL_CTL_ADD()), i32(handle), change);
+}
+
+/// The system's side of a `Poller`.
+class PlatformPoller {
+	@closes private const FileDescriptor epoll;
+	/// A counter that any thread can add to, which ends a wait.
+	@closes private const FileDescriptor bell;
+	private const Atomic<bool> isRung = Atomic<bool>(false);
+
+	PlatformPoller() {
+		FileDescriptor epoll = FileDescriptor(epoll_create1(i32(EPOLL_CLOEXEC())));
+		try {
+			FileDescriptor bell = FileDescriptor(eventfd(0, i32(EFD_CLOEXEC() | EFD_NONBLOCK())));
+			try {
+				watch(epoll, i64(bell.raw()), EPOLL_WAKE, u32(EPOLLIN()) | u32(EPOLLET()));
+			} catch (IError e) {
+				bell.close();
+				throw e;
+			}
+			self.bell = bell;
+		} catch (IError e) {
+			epoll.close();
+			throw e;
+		}
+		self.epoll = epoll;
+	}
+
+	~PlatformPoller() {
+		self.close();
+	}
+
+	/// Watches a handle for all that can happen to it. The kernel tells of each change once, so nothing has to be asked for again.
+	@send void add(i64 handle, u32 place, u32 use) {
+		watch(self.epoll, handle, (u64(use) << 32) | u64(place), u32(EPOLLIN()) | u32(EPOLLOUT()) | u32(EPOLLRDHUP()) | u32(EPOLLET()));
+	}
+
+	@send void remove(i64 handle) {
+		epoll_ctl(self.epoll.raw(), i32(EPOLL_CTL_DEL()), i32(handle), null);
+	}
+
+	/// Ends the wait that runs, or else the next one.
+	@send void wake() {
+		if (self.isRung.trySet(false, true)) {
+			MemoryRange<u8> one = MemoryRange.allocate<u8>(8);
+			Bytes.writeU64LE(one, 0, 1);
+			self.bell.writeBytes(one);
+		}
+	}
+
+	/// Room for what `wait` brings, which belongs to the thread that waits.
+	@send static epoll_event room(i64 count) {
+		return epoll_event(count);
+	}
+
+	/// Waits up to `nanos`, or without end if that's `null`. Returns how many events there are, and whether `wake` was called.
+	@send (i64, bool) wait(epoll_event raw, MemoryRange<PollEvent> into, i64? nanos) {
+		i32 millis = nanos == null ? -1 : i32(Math.min(Math.satAdd(nanos, NANOS_PER_MILLI - 1) / NANOS_PER_MILLI, i64(I32_MAX)));
+		i64 count = 0;
+		try {
+			count = i64(epoll_wait(self.epoll.raw(), raw, millis));
+		} catch (PlatformError e) {
+			passInterrupted(e);
+		}
+		i64 kept = 0;
+		bool woken = false;
+		for (i64 i = 0; i < count; i += 1) {
+			u64 token = raw[i].data.u64_p;
+			if (token == EPOLL_WAKE) {
+				self.isRung.set(false);
+				woken = true;
+				continue;
+			}
+			u32 what = raw[i].events;
+			i64 heard = (what & u32(EPOLLIN())) != 0 ? POLL_READ : 0;
+			heard |= (what & u32(EPOLLOUT())) != 0 ? POLL_WRITE : 0;
+			heard |= (what & (u32(EPOLLRDHUP()) | u32(EPOLLHUP()) | u32(EPOLLERR()))) != 0 ? POLL_END : 0;
+			into[kept] = PollEvent(u32(token & 0xFFFFFFFF), u32(token >> 32), heard);
+			kept += 1;
+		}
+		return (kept, woken);
+	}
+
+	@closes @noThrow @send void close() {
+		self.bell.close();
+		self.epoll.close();
+	}
+}

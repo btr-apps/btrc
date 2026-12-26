@@ -1,0 +1,284 @@
+//! Poller: waits for any number of sockets, pipes and times on one thread, and calls their owner on the threads of the pool.
+
+import Library.Core.Concurrency.{Atomic, JobQueue, Task};
+import Library.Core.Time.{Clock, Duration};
+import Library.System.PollerBackend;
+
+/// How many events one call of the system can bring.
+const i64 POLL_EVENTS = 256;
+/// The poller looks at the times of its places at most this often, so a time can be this late.
+const i64 POLL_STEP_NANOS = 20000000;
+
+/// What a place has heard since its last call, and whether it is being called or about to be.
+const i64 POLL_READ = 1;
+const i64 POLL_WRITE = 2;
+const i64 POLL_END = 4;
+const i64 POLL_LATE = 8;
+const i64 POLL_CALL = 16;
+const i64 POLL_BUSY = 32;
+
+/// An event of the system: the place that it is for, and which use of that place.
+struct PollEvent {
+	public u32 place;
+	public u32 use;
+	public i64 heard;
+}
+
+/// Why a place is called. All that has happened since its last call comes together.
+public struct Readiness {
+	private const i64 heard;
+
+	Readiness(i64 heard) {
+		self.heard = heard;
+	}
+
+	/// Whether there may be something to read, or an end.
+	@inline @realtime public bool canRead { get => (self.heard & (POLL_READ | POLL_END)) != 0; }
+	/// Whether there may be room to write.
+	@inline @realtime public bool canWrite { get => (self.heard & (POLL_WRITE | POLL_END)) != 0; }
+	/// Whether the other side has ended or the connection has failed. What came before that can still be read, so the owner reads on
+	/// until the system says that nothing is left, and doesn't stop at a read that was short.
+	@inline @realtime public bool hasEnded { get => (self.heard & POLL_END) != 0; }
+	/// Whether the time of `callAt` has come.
+	@inline @realtime public bool isLate { get => (self.heard & POLL_LATE) != 0; }
+	/// Whether something in the program asked for the call.
+	@inline @realtime public bool isCalled { get => (self.heard & POLL_CALL) != 0; }
+}
+
+/// What the poller has for one place.
+class PollPlace {
+	const Atomic<i64> heard = Atomic<i64>(0);
+	/// Which use of the place this is. An event of an earlier one is dropped.
+	const Atomic<u32> use = Atomic<u32>(0);
+	const Atomic<i64> time = Atomic<i64>(I64_MAX);
+
+	PollPlace() {}
+}
+
+/// A place that is to be called. The job has the poller's core, so that the queue's function needs nothing that has the queue.
+struct PollJob {
+	public const PollCore core;
+	public const i64 place;
+}
+
+/// What the poller's own thread and those of the pool share.
+class PollCore {
+	@closes private const PlatformPoller system;
+	private const Vector<PollPlace> places;
+	private const @send Function<void(i64, Readiness)> work;
+	private const JobPriority priority;
+	private const JobQueue<PollJob> jobs;
+	/// When the times are looked at next.
+	private const Atomic<i64> nextLook = Atomic<i64>(I64_MAX);
+	private const Atomic<bool> isOver = Atomic<bool>(false);
+
+	PollCore(i64 capacity, @send Function<void(i64, Readiness)> work, JobPriority priority, i64 jobLimit) {
+		Vector<PollPlace> places = Vector<PollPlace>(capacity);
+		for (i64 i = 0; i < capacity; i += 1) {
+			places.push(PollPlace());
+		}
+		self.places = places;
+		self.work = work;
+		self.priority = priority;
+		self.jobs = JobQueue<PollJob>(JobGroup(jobLimit), capacity, (PollJob job, RunningJob running) => {
+			job.core.call(job.place);
+		});
+		self.system = PlatformPoller();
+	}
+
+	~PollCore() {
+		self.system.close();
+	}
+
+	@send void watch(i64 place, i64 handle) {
+		self.system.add(handle, u32(place), self.places[place].use.get(MemoryOrder.Acquire));
+	}
+
+	@send void unwatch(i64 place, i64 handle) {
+		self.places[place].use.add(1);
+		self.system.remove(handle);
+	}
+
+	/// Notes what a place has heard, and has it called unless that is about to happen.
+	@send void tell(i64 place, i64 heard) {
+		const Atomic<i64> cell = self.places[place].heard;
+		i64 had = cell.get(MemoryOrder.Relaxed);
+		while (!cell.trySet(had, had | heard | POLL_BUSY)) {
+			had = cell.get(MemoryOrder.Relaxed);
+		}
+		if ((had & POLL_BUSY) == 0) {
+			self.addJob(place);
+		}
+	}
+
+	/// There is always room: a place has one job at most that waits.
+	@send private void addJob(i64 place) {
+		self.jobs.add(PollJob(self, place), self.priority);
+	}
+
+	/// Calls the owner of a place with what it has heard. What it hears meanwhile gives it another call after the others that wait.
+	@send void call(i64 place) {
+		const Atomic<i64> cell = self.places[place].heard;
+		i64 had = cell.get(MemoryOrder.Relaxed);
+		while (!cell.trySet(had, POLL_BUSY)) {
+			had = cell.get(MemoryOrder.Relaxed);
+		}
+		try {
+			self.work(place, Readiness(had & ~POLL_BUSY));
+		} finally {
+			if (!cell.trySet(POLL_BUSY, 0)) {
+				self.addJob(place);
+			}
+		}
+	}
+
+	/// Sets the time of a place, and wakes the poller's thread if that would look too late.
+	@send void setTime(i64 place, i64 time) {
+		self.places[place].time.set(time, MemoryOrder.SequentiallyConsistent);
+		if (time < self.nextLook.get(MemoryOrder.SequentiallyConsistent)) {
+			self.system.wake();
+		}
+	}
+
+	/// Tells the places whose time has come, and settles when to look again. A time that is set meanwhile wakes this thread, since no
+	/// look is settled then.
+	@send private void lookAtTimes(i64 now) {
+		self.nextLook.set(I64_MAX, MemoryOrder.SequentiallyConsistent);
+		i64 next = I64_MAX;
+		for (i64 i = 0; i < self.places.length; i += 1) {
+			const Atomic<i64> cell = self.places[i].time;
+			i64 time = cell.get(MemoryOrder.SequentiallyConsistent);
+			if (time <= now) {
+				if (cell.trySet(time, I64_MAX)) {
+					self.tell(i, POLL_LATE);
+				}
+			} else {
+				next = Math.min(next, time);
+			}
+		}
+		self.nextLook.set(next, MemoryOrder.SequentiallyConsistent);
+	}
+
+	/// What the poller's own thread does until `end`.
+	@send void listen() {
+		var raw = PlatformPoller.room(POLL_EVENTS);
+		MemoryRange<PollEvent> events = MemoryRange.allocate<PollEvent>(POLL_EVENTS);
+		i64 lastLook = 0;
+		bool wasWoken = false;
+		while (!self.isOver.get()) {
+			i64 now = Clock.monotonicNanos();
+			i64 next = Math.max(wasWoken ? now : self.nextLook.get(), lastLook + POLL_STEP_NANOS);
+			if (next <= now) {
+				self.lookAtTimes(now);
+				lastLook = now;
+				wasWoken = false;
+				next = Math.max(self.nextLook.get(), lastLook + POLL_STEP_NANOS);
+			}
+			bool hasTime = wasWoken || self.nextLook.get() != I64_MAX;
+			var (count, woken) = self.system.wait(raw, events, hasTime ? Math.max(next - now, 0) : null);
+			wasWoken = wasWoken || woken;
+			for (i64 i = 0; i < count; i += 1) {
+				PollEvent event = events[i];
+				i64 place = i64(event.place);
+				if (place < self.places.length && self.places[place].use.get(MemoryOrder.Acquire) == event.use) {
+					self.tell(place, event.heard);
+				}
+			}
+		}
+	}
+
+	@send void end() {
+		self.isOver.set(true);
+		self.system.wake();
+	}
+
+	/// Drops the calls that wait, and waits for those that run. The system's side ends with the last user of this.
+	@noThrow @send void finish() {
+		self.jobs.close();
+	}
+}
+
+/// Waits for many handles at once, so that no thread has to wait for a single one. A handle is the number that the system gives a socket,
+/// a pipe or another thing that can be read or written without waiting.
+///
+/// Its owner numbers what it has from 0 on, and gets one function called with such a place whenever there is something to do for it: on any
+/// thread of the pool, but never on two at once for the same place. What happens during a call gives another call afterwards, so nothing is
+/// missed and nothing about a place needs a lock.
+///
+/// A place hears of a change once and not again. So its owner reads until the system has no more, or gives less than was asked for, and
+/// writes until the system takes no more, before it waits for the next call.
+///
+/// ```btrc
+/// import Library.Core.Concurrency.BlockingQueue;
+/// import Library.System.Poller;
+///
+/// void main() {
+/// 	BlockingQueue<i64> called = BlockingQueue<i64>();
+/// 	Poller poller = Poller(2, (place, ready) => {
+/// 		called.push(ready.isCalled ? place : -1);
+/// 	});
+/// 	poller.call(1);
+/// 	Console.print(called.pop() || -1); // => 1
+/// 	poller.close();
+/// }
+/// ```
+public class Poller {
+	private const PollCore core;
+	private const VoidTask listening;
+	private const Atomic<bool> isClosed = Atomic<bool>(false);
+
+	/// Has places from 0 up to `capacity`, all made now. `work` does what is to do for one of them, and doesn't wait for anything. At most
+	/// `jobLimit` calls run at once.
+	///
+	/// Throws `ErrorKind.Unsupported` on Windows, whose side isn't written yet, and in a browser, which has neither threads nor sockets.
+	public Poller(i64 capacity, @send Function<void(i64, Readiness)> work, JobPriority priority = JobPriority.Visible, i64 jobLimit = I64_MAX) {
+		if (capacity < 1 || capacity > i64(I32_MAX)) {
+			throw InvalidArgumentError(f"a poller has room for 1 to {I32_MAX} places, not {capacity}");
+		}
+		PollCore core = PollCore(capacity, work, priority, jobLimit);
+		self.core = core;
+		self.listening = spawn(() => {
+			core.listen();
+		});
+	}
+
+	public ~Poller() {
+		self.close();
+	}
+
+	/// Calls `place` from now on when there is something to read from `handle`, room to write to it, or an end. The first call comes at once if
+	/// that is so already. A place has one handle at a time, which must not wait by itself.
+	@send public void watch(i64 place, i64 handle) {
+		self.core.watch(place, handle);
+	}
+
+	/// Ends that, before the handle is closed. A call about it that is already due can still come.
+	@send public void unwatch(i64 place, i64 handle) {
+		self.core.unwatch(place, handle);
+	}
+
+	/// Calls `place` soon, whatever its handle does. Any thread can ask for that, and never waits.
+	@send public void call(i64 place) {
+		self.core.tell(place, POLL_CALL);
+	}
+
+	/// Calls `place` at `time`, one of `Clock.monotonicNanos()`, or up to 20 ms later. A place has one such time: this replaces the one
+	/// before, and null takes it away.
+	@send public void callAt(i64 place, i64? time) {
+		self.core.setTime(place, time || I64_MAX);
+	}
+
+	/// Calls no place any more, and waits for the calls that run. The handles stay open: they belong to their owner.
+	///
+	/// It isn't `@closes`, because the threads that share the poller needn't close it.
+	@noThrow @blocking(threadWait) @send public void close() {
+		if (!self.isClosed.trySet(false, true)) {
+			return;
+		}
+		try {
+			self.core.end();
+			self.listening.join();
+		} catch (IError ignored) {}
+		self.core.finish();
+	}
+}
