@@ -19,7 +19,7 @@ sdk-header = [
 	"Foundation/NSArray.h", "Foundation/NSString.h", "Foundation/NSData.h", "CoreGraphics/CGGeometry.h",
 ]
 symbols = [
-	"NSApplication.sharedApplication", "NSApplication.windows", "NSApplication.postEvent:atStart:", "NSWindow.attachedSheet", "NSWindow.contentView",
+	"NSApplication.sharedApplication", "NSApplication.windows", "NSApplication.postEvent:atStart:", "NSWindow.attachedSheet", "NSWindow.becomeKeyWindow", "NSWindow.contentView",
 	"NSWindow.windowNumber", "NSView.subviews", "NSView.className", "NSControl.stringValue", "NSControl.performClick:", "NSButton.title", "NSButton.keyEquivalent",
 	"NSButton.hasDestructiveAction", "NSArray.count", "NSArray.objectAtIndex:", "NSString.dataUsingEncoding:allowLossyConversion:", "NSData.length", "NSData.getBytes:length:", "NSString.stringWithCharacters:length:",
 	"NSEvent.keyEventWithType:location:modifierFlags:timestamp:windowNumber:context:characters:charactersIgnoringModifiers:isARepeat:keyCode:",
@@ -129,13 +129,16 @@ class Ran {
 	i64 restarted = 0;
 }
 
-/// Lets AppKit work until a sheet has come or gone.
+/// Lets AppKit work until a sheet has come or gone. A program in the background has no window with the keys, and AppKit takes Return from
+/// a sheet without them. So the sheet hears here what it hears when a person uses the app.
 void settle(AppKitBackend backend) {
 	i64 end = Clock.monotonicNanos() + 900000000;
 	while (Clock.monotonicNanos() < end) {
 		backend.pumpEvents();
 		Clock.sleepNanos(4000000);
 	}
+	NSView? shown = sheet();
+	if (shown != null) { NSWindow_becomeKeyWindow(shown); }
 }
 
 /// Tells what the window shows some time after `what` has happened.

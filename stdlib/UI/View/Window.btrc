@@ -55,7 +55,7 @@ public class Window {
 	}
 
 	/// Asks a person something in this window, such as whether to keep the changes. The system shows the question in its own way, and this
-	/// returns at once.
+	/// returns at once. While another one is open, it waits until that has gone.
 	public void ask(Question question) {
 		UISession? session = self.session;
 		if (session == null) {
