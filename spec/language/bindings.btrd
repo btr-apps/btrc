@@ -838,6 +838,9 @@ surface cbEnd;
 	readViewName = "ForeignReadView",
 	writeViewName = "ForeignWriteView",
 	objcRoot = "NSObject",
+	objcFirst = "cbObjcSelf:self_obj,cbObjcCmd:cmd_sel",
+	comRoot = "",
+	comFirst = "cbComSelf:self_obj",
 	textType = "string?",
 	textsType = "Vector<string?>",
 	textCopy = "\tstring? {name}_text = null;\n\ttry {{\n\t\tif (!@externIsNull({name})) {{\n\t\t\ti64 {name}_length = @externStrLen({name});\n\t\t\tMemoryRange<u8> {name}_bytes = MemoryRange.allocate<u8>({name}_length);\n\t\t\t@externCopyBytes(@externRangeStart({name}_bytes), {name}, {name}_length);\n\t\t\t{name}_text = string.fromSystemBytes({name}_bytes);\n\t\t}}\n\t}} catch (IError {name}_error) {{\n\t\treturn {closed};\n\t}}\n",
@@ -910,6 +913,8 @@ surface runtime_preludeFields;
 surface handle_macroFields;
 @surface("words word", words = "[A-Za-z_]\\w*(,[A-Za-z_]\\w*)*", word = "[A-Za-z_]\\w*")
 surface spellingFields;
+@surface("family type selector encoding", family = "objc")
+surface delegateFields;
 @surface("flags", flags = "(-l\\w[\\w.+-]*|-framework,[A-Za-z_]\\w*)(,(-l\\w[\\w.+-]*|-framework,[A-Za-z_]\\w*))*")
 surface link_flagsFields;
 @surface("", check = "(errno|nonZero|negative|winBool|nullErrno|jniException|wsa|nullWin|invalidWin|invalidErrno|endErrno)?",
