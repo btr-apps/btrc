@@ -49,7 +49,7 @@ import WindowsApp.WindowsFolder;
 /// What an APK has beside its classes and libraries.
 MemoryRange<u8> partsForAndroid(AppFacts app) {
 	Archive archive = Archive();
-	archive.add("AndroidManifest.xml", writeManifest(app, JavaClass("btrc/Songs\\nandroid/app/Activity\\nsystem"), false, false));
+	archive.add("AndroidManifest.xml", writeManifest(app, JavaClass("btrc/Songs\\nandroid/app/Activity\\nsystem"), null, false, false));
 	addIcon(archive, app.icon);
 	MemoryRange<u8> directory = archive.directory();
 	ByteWriter whole = ByteWriter();
