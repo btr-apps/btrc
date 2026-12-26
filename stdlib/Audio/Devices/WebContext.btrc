@@ -1,0 +1,154 @@
+//! WebContext: a browser's `AudioContext`, which has a rate, an output and an audio thread, and the queues of the streams that use it.
+
+import Library.Audio.Devices.{WebAudioPage, WebSoundQueue};
+import Library.Audio.Devices.Web.RawWebAudio;
+import Library.Core.Data.JSON;
+
+/// The states of a context that matter here. The second is Safari's, while an iPhone has a call.
+const string CONTEXT_RUNS = "running";
+const string CONTEXT_IS_INTERRUPTED = "interrupted";
+
+/// Whoever plays through a context.
+abstract class WebContextUser {
+	WebContextUser() {}
+
+	/// The script on the audio thread is there, or it has failed.
+	abstract void onScript(bool isThere);
+}
+
+/// A context, which ends once nobody has it any more.
+class WebContext {
+	const AudioContext context;
+	private const WebPermit permit;
+	private WebAnswer? script = null;
+	/// Why the browser doesn't run the script, or "".
+	string failure { get; private set; } = "";
+	private WebAnswer? resuming = null;
+	private const OnPageEvent changed;
+	/// The queues that wait for the script.
+	private Vector<WebContextUser> waiting = [];
+	/// The queues that play or still have something to play. They stay for as long, also if nobody else has them.
+	private Vector<WebContextUser> playing = [];
+	/// Whether a queue would have played, had the browser let it.
+	private bool isWanted = false;
+
+	/// Makes a context. `rate` is 0 for the device's own, and `sink` is "" for the default device.
+	WebContext(f64 rate, string sink, bool isPatient, WebPermit permit) {
+		Map<string, JSONValue> options = {"latencyHint": JSONValue.Text(isPatient ? "playback" : "interactive")};
+		if (rate > 0.0) {
+			options["sampleRate"] = JSONValue.Number(rate);
+		}
+		if (sink != "") {
+			options["sinkId"] = JSONValue.Text(sink);
+		}
+		AudioContext context = AudioContext_constructor(optionsOf(options));
+		self.context = context;
+		self.permit = permit;
+		self.changed = OnPageEvent((_event) => {
+			try {
+				@weak(self)?.noteState();
+			} catch (IError ignored) {}
+		});
+		hearContext(self.changed, context, "statechange", false);
+	}
+
+	f64 rate { get => AudioContext_sampleRate(self.context); }
+
+	/// Frames from the queue to the speaker, as far as the browser says.
+	i64 latency {
+		get {
+			f64 seconds = AudioContext_baseLatency(self.context) + (hasContext("outputLatency") ? AudioContext_outputLatency(self.context) : 0.0);
+			return i64(Math.round(seconds * self.rate));
+		}
+	}
+
+	/// Tells `user` as soon as the script runs.
+	void whenReady(WebContextUser user) {
+		WebAnswer? script = self.script;
+		if (script != null && script.isOver) {
+			user.onScript(self.failure == "");
+			return;
+		}
+		self.waiting.push(user);
+		if (script == null) {
+			self.script = WebAnswer(AudioWorklet_addModule(AudioContext_audioWorklet(self.context), scriptAddress()), (_nothing, error) => {
+				@weak(self)?.noteScript(error);
+			});
+		}
+	}
+
+	private void noteScript(string error) {
+		self.failure = error == "" ? "" : f"the browser doesn't run the page's sound: {error}";
+		Vector<WebContextUser> waiting = self.waiting;
+		self.waiting = [];
+		for each in waiting {
+			each.onScript(self.failure == "");
+		}
+	}
+
+	/// Has the sound run for a queue. Returns false if the browser wouldn't let it: then the engine hears of that, and starts the stream
+	/// again when it may.
+	bool enter(WebContextUser queue) {
+		if (AudioContext_state(self.context) != CONTEXT_RUNS && WebPermit.isUntouched()) {
+			self.isWanted = true;
+			self.permit.wait();
+			return false;
+		}
+		self.playing.push(queue);
+		self.resume();
+		return true;
+	}
+
+	/// A queue has nothing left to play. When none has, the browser's audio thread rests.
+	void leave(WebContextUser queue) {
+		self.playing.removeWhere((each) => each === queue);
+		if (self.playing.isEmpty && !self.permit.isWaiting) {
+			self.resuming = WebAnswer(AudioContext_suspend(self.context), (_nothing, _error) => {});
+		}
+	}
+
+	void resume() {
+		if (self.isWanted || !self.playing.isEmpty) {
+			self.resuming = WebAnswer(AudioContext_resume(self.context), (_nothing, _error) => {});
+		}
+	}
+
+	private void noteState() {
+		string state = AudioContext_state(self.context);
+		if (state == CONTEXT_RUNS) {
+			self.isWanted = false;
+			self.permit.allow();
+		} else if (state == CONTEXT_IS_INTERRUPTED && !self.playing.isEmpty) {
+			self.permit.wait();
+		}
+	}
+
+	/// When what passes the context's clock at `seconds` is heard, on the system's clock, or 0 if the browser doesn't say.
+	i64 heardAt(f64 seconds) {
+		AudioTimestamp now = AudioContext_getOutputTimestamp(self.context);
+		f64 millis = AudioTimestamp_performanceTime(now);
+		return millis <= 0.0 ? 0 : i64((millis + (seconds - AudioTimestamp_contextTime(now)) * 1000.0) * 1000000.0);
+	}
+
+	~WebContext() {
+		self.changed.close();
+		try {
+			AudioContext_close(self.context);
+		} catch (IError gone) {}
+	}
+}
+
+PageOptions optionsOf(Map<string, JSONValue> options) {
+	return JSON_parse(JSON.stringify(JSONValue.Object(options)));
+}
+
+/// Whether this browser's contexts have a function or a field.
+bool hasContext(string name) {
+	return Reflect_has(PageClass_prototype(Reflect_get(Page_globalThis(), "AudioContext")), name);
+}
+
+/// Where the browser finds the script.
+string scriptAddress() {
+	PageOptions parts = JSON_parse(JSON.stringify(JSONValue.Array([JSONValue.Text(soundQueueScript())])));
+	return URL_createObjectURL(Blob_constructor(parts, optionsOf({"type": JSONValue.Text("text/javascript")})));
+}
