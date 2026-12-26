@@ -55,6 +55,7 @@ const Tone CARD_LINE = Tone(0x0000000F, 0x00000019);
 const Tone OPENED_LINE = Tone(0x0000000F, 0x00000033);
 const Tone DIALOG_LINE = Tone(0x75757566, 0x75757566);
 const Tone DIVIDER = Tone(0x0000000F, 0xFFFFFF15);
+const Tone SELECTED = Tone(0x0078D466, 0x0078D4FF);
 const Tone INNER_RING = Tone(0xFFFFFFB3, 0x000000B3);
 
 const Tone DONE = Tone(0x0F7B0FFF, 0x6CCB5FFF);
@@ -116,6 +117,7 @@ public class Redmond extends DrawnTheme {
 		super();
 		self.symbols = FluentSymbols();
 		self.menuPlace = MenuPlace.OverChosen;
+		self.caretBeat = 0.53;
 		self.color(Ink.Canvas, Color.hex(BASE.light), Color.hex(BASE.dark));
 		self.color(Ink.Surface, Color.hex(PAPER.light), Color.hex(PAPER.dark));
 		self.color(Ink.Elevated, Color.hex(OPENED.light), Color.hex(OPENED.dark));
@@ -160,9 +162,10 @@ public class Redmond extends DrawnTheme {
 			case Piece.ScrollThumb:
 				return Room(0.0, 3.0, width = 6.0);
 			case Piece.Menu:
-				return Room(0.0, 0.0, gap = 0.0, across = 2.0, width = 96.0);
+				// The list of a picker is as wide as the picker.
+				return part.around == Piece.Picker ? Room(0.0, 0.0, across = 5.0) : Room(0.0, 0.0, gap = 0.0, across = 2.0, width = 96.0);
 			case Piece.MenuItem:
-				return Room(part.isTouched ? 41.0 : 33.0, 15.0, gap = 12.0);
+				return part.around == Piece.Picker ? Room(part.isTouched ? 44.0 : 35.0, 17.0, gap = 12.0) : Room(part.isTouched ? 41.0 : 33.0, 15.0, gap = 12.0);
 			case Piece.Row:
 				if (part.place == Place.Card) {
 					return Room(part.scale == Scale.Small ? 40.0 : 52.0, 16.0, gap = 20.0);
@@ -258,6 +261,11 @@ public class Redmond extends DrawnTheme {
 		return look.focused(Edge(self.paint(part, TEXT), 2.0, EdgeSide.Outside, 1.0), Edge(self.paint(part, INNER_RING), 1.0, EdgeSide.Outside));
 	}
 
+	/// The accent of the system in both modes. In the light it's weaker, since the letters on it stay black.
+	public override Look selection(Part part) {
+		return self.plate(part, SELECTED, TEXT, 0.0);
+	}
+
 	public override Look checkbox(Part part) {
 		return self.marked(part, CONTROL);
 	}
@@ -351,6 +359,9 @@ public class Redmond extends DrawnTheme {
 	/// Its ground is smaller than its room, so that two of them never touch.
 	public override Look menuItem(Part part) {
 		Tone text = part.role == Role.Danger ? FAILED : part.isPressed ? SECONDARY : TEXT;
+		if (part.around == Piece.Picker) {
+			return self.chosen(part, self.flat(part, text, CONTROL)).grown(-10.0, -4.0);
+		}
 		return self.flat(part, text, CONTROL).grown(-8.0, -4.0).withQuiet(self.paint(part, part.isEnabled ? SECONDARY : DISABLED));
 	}
 
@@ -359,15 +370,19 @@ public class Redmond extends DrawnTheme {
 		if (part.place == Place.Card && !part.isOn && !part.isTarget) {
 			return Look.bare(self.paint(part, part.isEnabled ? TEXT : DISABLED)).withQuiet(self.paint(part, part.isEnabled ? SECONDARY : DISABLED));
 		}
-		Look look = self.flat(part, TEXT, CONTROL);
+		return self.chosen(part, self.flat(part, TEXT, CONTROL)).grown(-8.0, -4.0).withQuiet(self.paint(part, part.isEnabled ? SECONDARY : DISABLED));
+	}
+
+	/// `flat` as it is where `part` is the chosen one of several.
+	private Look chosen(Part part, Look flat) {
+		Look look = flat;
 		if (part.isOn) {
 			look.ground = self.paint(part, part.isHovered && !part.isPressed ? FLAT_PRESSED : FLAT_HOVER);
 		}
 		f64 high = part.height - 4.0;
 		f64 length = !part.isOn ? 0.0 : part.isPressed ? BAR_LENGTH_PRESSED : BAR_LENGTH;
 		Paint beside = part.isEnabled ? self.accentOf(part) : self.paint(part, ACCENT_DISABLED);
-		look = look.lined(Edge(part.isOn ? beside : beside.faded(0.0), BAR_WIDTH, span = EdgeSpan.Start, inset = Math.max(0.0, (high - length) / 2.0)));
-		return look.grown(-8.0, -4.0).withQuiet(self.paint(part, part.isEnabled ? SECONDARY : DISABLED));
+		return look.lined(Edge(part.isOn ? beside : beside.faded(0.0), BAR_WIDTH, span = EdgeSpan.Start, inset = Math.max(0.0, (high - length) / 2.0)));
 	}
 
 	public override Look header(Part part) {
@@ -484,8 +499,24 @@ public class Redmond extends DrawnTheme {
 		}
 	}
 
-	/// Two weights, and the size makes the order. A line in a control is as high as the letters need.
+	/// Two weights, and the size makes the order. In a control the text stands a little above the middle.
 	public override TextStyle text(Piece piece, Font role, TextUse use, Part part) {
+		TextStyle style = self.sized(piece, role, part);
+		f64 raised = 0.0;
+		switch (piece) {
+			case Piece.Button, Piece.Field, Piece.SearchField:
+				raised = 0.5;
+			case Piece.Picker:
+				raised = 1.0;
+			case Piece.MenuItem:
+				raised = part.around == Piece.Picker ? 1.0 : 0.5;
+			default:
+				return style;
+		}
+		return TextStyle(style.face, style.size, style.line, style.weight, raised = raised);
+	}
+
+	private TextStyle sized(Piece piece, Font role, Part part) {
 		if (role == Font.Caption || piece == Piece.Tooltip) {
 			return TextStyle(self.sans, 12.0, 16.0);
 		}
@@ -514,6 +545,10 @@ public class Redmond extends DrawnTheme {
 
 	/// Thin outlines, and filled for what is on.
 	public override Glyph glyph(Piece piece, IconKind icon, Part part) {
+		if (piece == Piece.MenuItem && icon == IconKind.Check && part.around == Piece.Picker) {
+			// The chosen one has the bar at its beginning.
+			return Glyph(icon, 0.0, GlyphForm.Outline, 1.0);
+		}
 		bool isFilled = icon == IconKind.Play || icon == IconKind.Pause || piece == Piece.Message;
 		f64 size = piece == Piece.Checkbox || piece == Piece.Picker ? 12.0 : piece == Piece.Row && part.place == Place.Card ? 20.0 : 16.0;
 		return Glyph(icon, size, isFilled ? GlyphForm.Filled : GlyphForm.Outline, 1.0, isAtEnd = piece == Piece.SearchField);

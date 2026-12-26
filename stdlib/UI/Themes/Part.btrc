@@ -50,7 +50,7 @@ public struct Part {
 	public bool isFocused = false;
 	/// Whether the person came here with the keyboard. Some makers have a ring only then.
 	public bool isFocusFromKeys = false;
-	/// Of a `Piece.Focus`: the control that it's around, by its first part.
+	/// Of a `Piece.Focus`: the control that it's around, by its first part. Of a menu and its items: `Piece.Picker` if they are the choices of one.
 	public Piece around = Piece.Window;
 	/// A switch that is on, a row that is selected, a button that stays pressed.
 	public bool isOn = false;

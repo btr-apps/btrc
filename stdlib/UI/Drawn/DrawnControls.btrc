@@ -359,6 +359,7 @@ class DrawnControls {
 			// The focus is where the pointer or the arrow keys are, and one sign for both is enough.
 			state.isFocused = false;
 			state.isFocusFromKeys = false;
+			state.around = menu.around;
 			state.index = menu.rowOf(node);
 			state.count = menu.rows.length;
 		}
