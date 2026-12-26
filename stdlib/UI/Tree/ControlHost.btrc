@@ -9,13 +9,12 @@ import Library.Core.Reactive.State;
 import Library.Geometry.{Point, Rect};
 import Library.UI.Backends.UIBackend;
 import Library.UI.ControlCatalog;
-import Library.UI.Input.{Drag, HeldKeys, Keymap};
+import Library.UI.Input.{Drag, HeldKeys, Keymap, Pinch, Pointer};
 import Library.UI.Inspection;
-import Library.UI.Items.ShownItem;
 import Library.UI.Layout.{LayoutEngine, LayoutFrame};
 import Library.UI.Motion.Motions;
 import Library.UI.ThemeCatalog;
-import Library.UI.Tree.{FocusScopes, HitTest, LookParts, NodeColors, NodeHandlers, NodeMenu, NodeStorage, SizeHandlers, SliderDrags, SystemLook, ValueText, ViewRebuilds, ViewRenewal, ViewTree};
+import Library.UI.Tree.{FocusScopes, HitTest, InspectedNode, LookParts, NodeHandlers, NodeMenu, NodeStorage, SizeHandlers, SliderDrags, SystemLook, ViewRebuilds, ViewRenewal, ViewTree};
 import Library.UI.View.View;
 
 /// Shared host coordinating `ViewTree`, `LayoutEngine`, and any `IUIBackend` without view rebuilds.
@@ -395,10 +394,17 @@ public class ControlHost {
 	public void onDragged(Handle<View> handle, @ui Function<void(Handle<View>, Drag)> handler) {
 		self.handlersFor(handle).drag = handler;
 	}
-	/// Calls `handler` when two fingers on `handle` or in it move apart or together, with the point of the window between them,
-	/// and how many times larger they make what is there.
-	public void onPinched(Handle<View> handle, @ui Function<void(Handle<View>, Point, f64)> handler) {
+	/// Calls `handler` for each movement of two fingers on `handle` or in it.
+	public void onPinched(Handle<View> handle, @ui Function<void(Pinch)> handler) {
 		self.handlersFor(handle).pinch = handler;
+	}
+	/// Calls `handler` with the pointer that is over `handle` and not pressed, unless a view in it wants that, and with null when it has left.
+	public void onHovered(Handle<View> handle, @ui Function<void(Pointer?)> handler) {
+		self.handlersFor(handle).hover = handler;
+	}
+	/// Calls `handler` in place of a scroll by `(x, y)`, for a wheel over `handle` or two fingers on a touchpad.
+	public void onWheel(Handle<View> handle, @ui Function<void(Pointer, f64, f64)> handler) {
+		self.handlersFor(handle).wheel = handler;
 	}
 	/// Calls `handler` when the layout has given `handle` another size, and for its first one. What the handler changes is
 	/// in the same frame.
@@ -958,31 +964,9 @@ public class ControlHost {
 		return isAny;
 	}
 
-	private i64 visibleChildCountOf(Handle<View> handle) {
-		i64? slotOpt = self.tree.slotOf(handle);
-		if (slotOpt == null) {
-			return 0;
-		}
-		NodeStorage st = self.tree.storage;
-		i64 count = 0;
-		i64 ch = st.firstChildren[slotOpt];
-		while (ch >= 0) {
-			if ((st.flags[ch] & NODE_FLAG_VISIBLE) != 0) {
-				count += 1;
-			}
-			ch = st.nextSiblings[ch];
-		}
-		return count;
-	}
-
 	/// Projects one node into an immutable `UIInspectNode` snapshot including `parentHandle`, `fontSize`, colors, and `zIndex`.
 	public UIInspectNode? inspectNode(Handle<View> handle) {
-		if (!self.tree.isValid(handle)) {
-			return null;
-		}
-		Rect rect = self.layout.frame.rectOf(self.tree, handle) || Rect(0.0, 0.0, 0.0, 0.0);
-		ControlKind kind = self.tree.kindOf(handle);
-		return UIInspectNode(handle, self.tree.parentOf(handle), self.tree.tagOf(handle), kind, isListOf(self, handle) ? "list" : controlRole(kind), self.tree.titleOf(handle), self.tree.textOf(handle), self.tree.valueOf(handle), self.tree.isChecked(handle), self.tree.isEnabled(handle), self.tree.isVisible(handle), self.tree.isFocused(handle), rect, self.visibleChildCountOf(handle), self.tree.fontOf(handle).size, foregroundShown(self.tree, self.backend, handle), backgroundBehind(self.tree, self.backend, self.look.modeNow, handle), self.tree.zIndexOf(handle), self.tree.ariaLabelOf(handle), self.tree.placeholderOf(handle), self.tree.chosenOptionOf(handle), self.layout.textSizeOf(self.tree, handle), valueTextOf(self, handle));
+		return self.tree.isValid(handle) ? inspected(self, handle) : null;
 	}
 
 	/// Projects every visible node in solved Z-sorted topological order for `Library.Testing.UI`.

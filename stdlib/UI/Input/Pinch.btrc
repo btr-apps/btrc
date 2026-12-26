@@ -1,0 +1,15 @@
+//! Pinch: two fingers on a view, on a touchpad or on the screen.
+
+import Library.Geometry.Point;
+
+/// What two fingers have done since the last call: they move apart or together, turn around each other, or move side by side.
+public struct Pinch {
+	/// The point of the window between the fingers.
+	public const Point at;
+	/// How many times larger what is there gets.
+	public const f64 factor = 1.0;
+	/// How far it turns to the right, in radians.
+	public const f64 turn = 0.0;
+	/// How far it moves with the fingers.
+	public const Point moved = Point();
+}

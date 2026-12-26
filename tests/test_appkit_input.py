@@ -17,9 +17,11 @@ module = "SystemInput.Events"
 conventions = "apple"
 sdk-header = [
 	"AppKit/NSApplication.h", "AppKit/NSWindow.h", "AppKit/NSEvent.h", "Foundation/NSArray.h", "Foundation/NSString.h",
-	"CoreGraphics/CGGeometry.h",
+	"CoreGraphics/CGGeometry.h", "CoreGraphics/CGEvent.h", "CoreGraphics/CGEventTypes.h", "CoreGraphics/CGDirectDisplay.h",
 ]
 symbols = [
+	"CGEventCreateMouseEvent", "CGEventCreateScrollWheelEvent2", "CGEventSetLocation", "CGEventSetIntegerValueField", "CGEventSetDoubleValueField",
+	"CGMainDisplayID", "CGDisplayBounds", "NSEvent.eventWithCGEvent:", "NSWindow.frame",
 	"NSApplication.sharedApplication", "NSApplication.windows", "NSApplication.postEvent:atStart:", "NSWindow.windowNumber",
 	"NSArray.count", "NSArray.objectAtIndex:", "NSString.stringWithCharacters:length:",
 	"NSEvent.mouseEventWithType:location:modifierFlags:timestamp:windowNumber:context:eventNumber:clickCount:pressure:",
@@ -32,6 +34,8 @@ NSEvent = { types = ["NSEvent"] }
 NSString = { types = ["NSString"] }
 NSWindow = { types = ["NSWindow"] }
 NSArray = { types = ["NSArray"] }
+CGEvent = { types = ["CGEventRef"], retain = "CFRetain", release = "CFRelease" }
+CGEventSource = { types = ["CGEventSourceRef"], retain = "CFRetain", release = "CFRelease" }
 
 [native.bindings.overrides]
 "NSArray.objectAtIndex:" = { result = "nullable_handle:NSWindow" }
@@ -41,11 +45,12 @@ HEAD = """import Library.Core.Collections.Handle;
 import Library.Core.Reactive.{State, StateList};
 import Library.Core.Text.UTF8;
 import Library.Core.Time.Clock;
-import Library.Geometry.{PanZoom, Rect};
+import Library.Core.Math;
+import Library.Geometry.{PanZoom, Point, Rect};
 import Library.UI.Backends.AppKitBackend;
 import Library.UI.Backends.AppKitWindow;
 import Library.UI.ControlCatalog;
-import Library.UI.Input.Drag;
+import Library.UI.Input.{Drag, Pointer};
 import Library.UI.Items.ItemLayout;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.{ControlHost, Session};
@@ -65,13 +70,17 @@ void post(NSEvent? event) {
 	NSApplication_postEvent_atStart(app, event, false);
 }
 
-/// The number of the program's window.
-i64 window() {
+/// The program's window.
+NSWindow ownWindow() {
 	NSApplication? app = NSApplication_sharedApplication();
 	NSArray? windows = app != null ? NSApplication_windows(app) : null;
 	NSWindow? first = windows != null && NSArray_count(windows) > 0 ? NSArray_objectAtIndex(windows, 0) : null;
-	return first != null ? NSWindow_windowNumber(first) : 0;
+	if (first == null) { throw StateError("no window"); }
+	return first;
 }
+
+/// The number of the program's window.
+i64 window() { return NSWindow_windowNumber(ownWindow()); }
 
 f64 now() { return f64(Clock.monotonicNanos()) / 1.0e9; }
 
@@ -105,6 +114,32 @@ void main() {
 	} finally { window.close(); }
 }
 
+/// Where a point from the top left of the content is on the main display, as CoreGraphics counts it.
+CGPoint onDisplay(f64 x, f64 y) {
+	CGRect frame = NSWindow_frame(ownWindow());
+	return CGPoint(frame.origin.x + x, CGDisplayBounds(CGMainDisplayID()).size.height - frame.origin.y - HEIGHT + y);
+}
+
+/// CoreGraphics' number for the field with the window that an event is for.
+const u32 WINDOW_FIELD = 51;
+
+/// Puts an event of CoreGraphics into the program's own queue. No other program gets it.
+void postOwn(CGEvent? event) {
+	if (event == null) { throw StateError("no event"); }
+	CGEventSetIntegerValueField(event, WINDOW_FIELD, window());
+	post(NSEvent_eventWithCGEvent(event));
+}
+
+/// An event of the mouse with the button of this number, and how many clicks it makes.
+CGEvent? pressed(u32 kind, f64 x, f64 y, u32 button, i64 clicks) {
+	CGEvent? event = CGEventCreateMouseEvent(null, kind, onDisplay(x, y), button);
+	if (event != null) {
+		CGEventSetIntegerValueField(event, 3, i64(button));
+		CGEventSetIntegerValueField(event, 1, clicks);
+	}
+	return event;
+}
+
 /// Lets AppKit handle what was posted, and shows what has changed.
 void go(AppKitBackend backend, UISession session) {
 	backend.pumpEvents(64);
@@ -136,6 +171,63 @@ void use(AppKitBackend backend, UISession session) {
 	key(0x1B, 53);
 	go(backend, session);
 	mouse(2, 60.0, 20.0);
+	go(backend, session);
+}
+"""
+
+# Each kind of event that AppKit makes of a mouse, a wheel and a pen.
+KINDS = """
+void tell(string what, UISession session) {
+	Pointer now = session.pointer;
+	Point tilt = Point(Math.round(now.tilt.x), Math.round(now.tilt.y));
+	string pen = f"pressure {Math.round(now.pressure * 100.0)}, tilt {tilt.x} {tilt.y}";
+	Console.print(f"{what}: {now.kind} {now.button} at {Math.round(now.at.x)} {Math.round(now.at.y)}, {now.clicks} clicks, {pen}");
+}
+
+void use(AppKitBackend backend, UISession session) {
+	Handle<View> root = session.host.createNode(ControlKind.Window, "window");
+	Handle<View> pad = session.host.createNode(ControlKind.Grid, "pad");
+	session.tree.setPreferredSize(pad, 300.0, 180.0);
+	session.host.appendChild(root, pad);
+	session.host.onDragged(pad, (_node, _drag) => {});
+	session.host.onHovered(pad, (pointer) => { Console.print(pointer != null ? "over" : "left"); });
+	session.host.onWheel(pad, (_pointer, x, y) => { Console.print(f"wheel {x} {y}"); });
+	session.sync();
+	postOwn(pressed(5, 30.0, 40.0, 0, 0));
+	go(backend, session);
+	tell("moved", session);
+	postOwn(pressed(1, 30.0, 40.0, 0, 1));
+	postOwn(pressed(2, 30.0, 40.0, 0, 1));
+	postOwn(pressed(1, 31.0, 40.0, 0, 2));
+	go(backend, session);
+	tell("second press", session);
+	postOwn(pressed(2, 31.0, 40.0, 0, 2));
+	go(backend, session);
+	Vector<u32> buttons = [2, 3, 4];
+	for button in buttons {
+		postOwn(pressed(25, 50.0, 60.0, button, 1));
+		go(backend, session);
+		tell(f"button {button}", session);
+		postOwn(pressed(26, 50.0, 60.0, button, 1));
+		go(backend, session);
+	}
+	// A wheel counts lines, and two fingers on a touchpad points.
+	for (u32 unit = 0; unit < 2; unit += 1) {
+		CGEvent? turn = CGEventCreateScrollWheelEvent2(null, unit == 0 ? 1 : 0, 2, -3, 2, 0);
+		CGEventSetLocation(turn, onDisplay(70.0, 80.0));
+		postOwn(turn);
+		go(backend, session);
+	}
+	CGEvent? pen = pressed(1, 90.0, 100.0, 0, 1);
+	CGEventSetIntegerValueField(pen, 7, 1);
+	CGEventSetDoubleValueField(pen, 19, 0.25);
+	CGEventSetDoubleValueField(pen, 2, 0.25);
+	CGEventSetDoubleValueField(pen, 20, 0.5);
+	CGEventSetDoubleValueField(pen, 21, 0.1);
+	postOwn(pen);
+	go(backend, session);
+	tell("pen", session);
+	postOwn(pressed(2, 90.0, 100.0, 0, 1));
 	go(backend, session);
 }
 """
@@ -300,6 +392,19 @@ class AppKitInput(unittest.TestCase):
         self.assertEqual(self.lines(POINTER), [
             "DragPhase.Move 20 10 shift false", "DragPhase.Move 30 10 shift true", "DragPhase.End 30 10 shift true", "click cmd true",
             "DragPhase.Move 40 0 shift false", "DragPhase.Cancel 0 0 shift false"])
+
+    @live_session
+    def test_what_appkit_says_of_a_mouse_a_wheel_and_a_pen(self):
+        """The session has the button, the clicks as macOS counts them, and a pen's pressure and tilt. A wheel moves by ten points for a line."""
+        mouse = "PointerKind.Mouse MouseButton."
+        self.assertEqual(self.lines(KINDS), [
+            "over", f"moved: {mouse}Primary at 30 40, 0 clicks, pressure 0, tilt 0 0",
+            f"second press: {mouse}Primary at 31 40, 2 clicks, pressure 100, tilt 0 0",
+            f"button 2: {mouse}Middle at 50 60, 1 clicks, pressure 100, tilt 0 0",
+            f"button 3: {mouse}Back at 50 60, 1 clicks, pressure 100, tilt 0 0",
+            f"button 4: {mouse}Forward at 50 60, 1 clicks, pressure 100, tilt 0 0",
+            "wheel -20 30", "wheel -2 3",
+            "pen: PointerKind.Pen MouseButton.Primary at 90 100, 1 clicks, pressure 25, tilt 45 -9"])
 
     @live_session
     def test_typing_tab_escape_and_return(self):

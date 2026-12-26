@@ -3,8 +3,9 @@
 import Library.Commands.{Command, Commands};
 import Library.Core.Collections.Handle;
 import Library.Core.Reactive.State;
-import Library.Geometry.Rect;
+import Library.Geometry.{Point, Rect};
 import Library.Testing.Test;
+import Library.UI.Input.Pointer;
 import Library.UI.Inspection;
 import Library.UI.Layout.LayoutAlign;
 import Library.UI.Tree.Session;
@@ -12,14 +13,26 @@ import Library.UI.View.{UI, View};
 
 /// Presses the middle of the view called `tag` and lets go there.
 void press(UISession session, string tag) {
-	Rect at = session.host.layout.frame.rectOf(session.tree, session.tree.findByTag(tag)) || Rect();
-	pressAt(session, at.x + at.width / 2.0, at.y + at.height / 2.0);
+	Point at = middleOf(session, tag);
+	drag(session, at, at);
 }
 
-void pressAt(UISession session, f64 x, f64 y) {
-	session.dispatchEvent(UISyntheticEvent.PointerDown(x, y, 1));
-	session.dispatchEvent(UISyntheticEvent.PointerUp(x, y, 1000));
+Point middleOf(UISession session, string tag) {
+	Rect at = session.host.layout.frame.rectOf(session.tree, session.tree.findByTag(tag)) || Rect();
+	return Point(at.x + at.width / 2.0, at.y + at.height / 2.0);
+}
+
+/// Presses at `from` and lets go at `to`.
+void drag(UISession session, Point from, Point to, MouseButton button = MouseButton.Primary) {
+	session.dispatchEvent(UISyntheticEvent.PointerDown(Pointer(from, 1, button = button)));
+	session.dispatchEvent(UISyntheticEvent.PointerMove(Pointer(to, 500, button = button)));
+	session.dispatchEvent(UISyntheticEvent.PointerUp(Pointer(to, 1000, button = button)));
 	session.sync();
+}
+
+/// A place beside everything.
+Point beside() {
+	return Point(20.0, 580.0);
 }
 
 /// A page with an opener, another button and a switch, and a popover with a field and a second one that opens from it.
@@ -76,7 +89,7 @@ class Page {
 		press(session, "name");
 		page.say("pressed in it");
 		session.dispatchEvent(UISyntheticEvent.TextInput(session.tree.findByTag("name"), "waltz"));
-		pressAt(session, 20.0, 580.0);
+		drag(session, beside(), beside());
 		page.say("typed and left");
 		session.commands.undo();
 		page.say("undone");
@@ -114,13 +127,13 @@ class Page {
 		press(session, "name");
 		page.say("in the first one");
 		press(session, "more");
-		pressAt(session, 20.0, 580.0);
+		drag(session, beside(), beside());
 		page.say("beside both");
 		page.isOpen.value = true;
 		session.sync();
 		page.isAsking.value = true;
 		session.sync();
-		pressAt(session, 20.0, 580.0);
+		drag(session, beside(), beside());
 		page.name.value = f"{page.name.value} {page.isAsking.value}";
 		page.say("beside a dialog");
 	} finally {

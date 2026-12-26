@@ -83,6 +83,7 @@ public class AppKitWindow {
 			if (w != null) {
 				NSAppearanceCustomization_setAppearance(w, appearanceFor(theme));
 				NSWindow_setTitle(w, makeAppKitString(title));
+				NSWindow_setAcceptsMouseMovedEvents(w, true);
 				NSWindow_orderOut(w, null);
 			}
 		} catch (IError err) {
@@ -249,6 +250,13 @@ public class AppKitWindow {
 		CGPoint at = NSEvent_locationInWindow(event);
 		CGPoint place = root != null ? NSView_convertPoint_fromView(root, at, null) : at;
 		return Point(place.x, place.y);
+	}
+
+	/// Whether the pointer was over the content of the window during `event`.
+	bool isOnContent(NSEvent event) {
+		Point at = self.pointOf(event);
+		Size size = self.contentSize;
+		return Rect(0.0, 0.0, size.width, size.height).contains(at);
 	}
 
 	/// The point of the window that is clicked now, or null when no click in the window is handled.

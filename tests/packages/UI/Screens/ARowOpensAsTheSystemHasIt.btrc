@@ -1,17 +1,17 @@
-//! How a row opens: with a double click, or with one click where the system or the person has it so.
+//! How a row opens: with a double click, with one tap of a finger, or with one click where the system or the person has it so.
 
 import Library.Commands.{Command, Commands};
 import Library.Core.Reactive.{Selection, State, StateList};
-import Library.Geometry.Rect;
+import Library.Geometry.{Point, Rect};
 import Library.Testing.Test;
-import Library.UI.Input.HeldKeys;
+import Library.UI.Input.{HeldKeys, Pointer};
 import Library.UI.Inspection;
 import Library.UI.Items.ItemLayout;
 import Library.UI.Tree.Session;
 import Library.UI.View.{UI, View};
 
 /// Clicks a photo in a list once, once with a key held, and twice, and says what was opened. A second view counts its double clicks itself.
-void clicksOn(string name, bool opensWithOneClick) {
+void clicksOn(string name, bool opensWithOneClick, PointerKind kind = PointerKind.Mouse) {
 	UISession session = UISession.headless(400, 300, 120.0);
 	try {
 		session.gestures.opensWithOneClick = opensWithOneClick;
@@ -35,9 +35,9 @@ void clicksOn(string name, bool opensWithOneClick) {
 		i64 time = 0;
 		f64 y = rows.y + 60.0;
 		@ui Function<void(f64, HeldKeys)> click = (at, held) => {
-			session.dispatchEvent(UISyntheticEvent.PointerDown(20.0, at, time, held));
+			session.dispatchEvent(UISyntheticEvent.PointerDown(Pointer(Point(20.0, at), time, held, kind)));
 			time += 50000000;
-			session.dispatchEvent(UISyntheticEvent.PointerUp(20.0, at, time, held));
+			session.dispatchEvent(UISyntheticEvent.PointerUp(Pointer(Point(20.0, at), time, held, kind)));
 			session.sync();
 		};
 		click(y, HeldKeys());

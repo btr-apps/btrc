@@ -59,7 +59,7 @@ class WinUIInput {
 			return;
 		}
 		var (x, y, micros) = placeOfPointer(point);
-		if (session.dispatchEvent(UISyntheticEvent.PointerDown(x, y, micros * NANOS_IN_A_MICROSECOND, heldKeys()))) {
+		if (session.dispatchEvent(UISyntheticEvent.PointerDown(mouseAt(Point(x, y), micros * NANOS_IN_A_MICROSECOND)))) {
 			self.held = event.pointer;
 			root.capturePointer(event.pointer);
 			event.handled = true;
@@ -70,7 +70,7 @@ class WinUIInput {
 		PointerPoint? point = self.held == null ? null : event.getCurrentPoint(root);
 		if (point != null) {
 			var (x, y, micros) = placeOfPointer(point);
-			session.dispatchEvent(UISyntheticEvent.PointerMove(x, y, micros * NANOS_IN_A_MICROSECOND, heldKeys()));
+			session.dispatchEvent(UISyntheticEvent.PointerMove(mouseAt(Point(x, y), micros * NANOS_IN_A_MICROSECOND)));
 		}
 	}
 
@@ -80,7 +80,7 @@ class WinUIInput {
 			self.held = null;
 			root.releasePointerCapture(event.pointer);
 			var (x, y, micros) = placeOfPointer(point);
-			session.dispatchEvent(UISyntheticEvent.PointerUp(x, y, micros * NANOS_IN_A_MICROSECOND, heldKeys()));
+			session.dispatchEvent(UISyntheticEvent.PointerUp(mouseAt(Point(x, y), micros * NANOS_IN_A_MICROSECOND)));
 		}
 	}
 
@@ -89,8 +89,8 @@ class WinUIInput {
 		PointerPoint? point = self.held == null ? null : event.getCurrentPoint(root);
 		if (point != null) {
 			self.held = null;
-			var (_x, _y, micros) = placeOfPointer(point);
-			session.dispatchEvent(UISyntheticEvent.PointerCancel(micros * NANOS_IN_A_MICROSECOND));
+			var (x, y, micros) = placeOfPointer(point);
+			session.dispatchEvent(UISyntheticEvent.PointerCancel(mouseAt(Point(x, y), micros * NANOS_IN_A_MICROSECOND)));
 		}
 	}
 

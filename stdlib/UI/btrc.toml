@@ -201,6 +201,8 @@ symbols = [
 	"NSEvent.otherEventWithType:location:modifierFlags:timestamp:windowNumber:context:subtype:data1:data2:",
 	"NSApplication.postEvent:atStart:", "NSApplication.currentEvent", "NSApplication.mainMenu", "NSApplication.isFullKeyboardAccessEnabled",
 	"NSEvent.type", "NSEvent.windowNumber", "NSEvent.locationInWindow", "-NSEvent.modifierFlags", "NSEvent.timestamp",
+	"NSEvent.clickCount", "NSEvent.buttonNumber", "NSEvent.pressure", "NSEvent.subtype", "NSEvent.tilt", "NSEvent.pointingDeviceType", "NSEvent.rotation",
+	"NSEvent.hasPreciseScrollingDeltas", "NSEvent.scrollingDeltaX", "NSEvent.scrollingDeltaY", "NSWindow.setAcceptsMouseMovedEvents:",
 	"NSEvent.charactersIgnoringModifiers", "NSEvent.magnification", "NSEvent.doubleClickInterval", "NSString.characterAtIndex:",
 	"NSText.delegate", "NSText.cut:", "NSText.copy:", "NSText.paste:", "NSText.selectAll:", "NSTextInputClient.hasMarkedText",
 	"NSStandardKeyBindingResponding.insertText:",

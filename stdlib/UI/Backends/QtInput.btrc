@@ -8,7 +8,7 @@ import Library.Core.Time.Clock;
 import Library.Geometry.Point;
 import Library.Interop.Qt.{Qt, QtObject};
 import Library.UI.Backends.{QtBackend, QtKeys, QtPeers};
-import Library.UI.Input.{HeldKeys, Keymap};
+import Library.UI.Input.{HeldKeys, Keymap, Pointer};
 import Library.UI.Inspection;
 import Library.UI.Qt.{Classes, Raw};
 import Library.UI.Tree.Session;
@@ -64,7 +64,7 @@ class QtInput {
 				}
 				QMouseEvent moved = QMouseEvent(self.at(event));
 				Point at = self.placeOf(backend, moved);
-				session.dispatchEvent(UISyntheticEvent.PointerMove(at.x, at.y, timeOf(moved), heldKeysIn(moved.modifiers())));
+				session.dispatchEvent(UISyntheticEvent.PointerMove(Pointer(at, timeOf(moved), heldKeysIn(moved.modifiers()))));
 				return true;
 			case QEventType.MouseButtonRelease:
 				QMouseEvent released = QMouseEvent(self.at(event));
@@ -73,7 +73,7 @@ class QtInput {
 				}
 				self.hasPress = false;
 				Point there = self.placeOf(backend, released);
-				session.dispatchEvent(UISyntheticEvent.PointerUp(there.x, there.y, timeOf(released), heldKeysIn(released.modifiers())));
+				session.dispatchEvent(UISyntheticEvent.PointerUp(Pointer(there, timeOf(released), heldKeysIn(released.modifiers()))));
 				return true;
 			case QEventType.Wheel:
 				QWheelEvent turned = QWheelEvent(self.at(event));
@@ -125,7 +125,7 @@ class QtInput {
 			return false;
 		}
 		session.gestures.opensWithOneClick = QGuiApplication.styleHints(self.qt)?.singleClickActivation() == true;
-		self.hasPress = session.dispatchEvent(UISyntheticEvent.PointerDown(at.x, at.y, timeOf(event), held));
+		self.hasPress = session.dispatchEvent(UISyntheticEvent.PointerDown(Pointer(at, timeOf(event), held)));
 		return self.hasPress;
 	}
 
@@ -133,7 +133,7 @@ class QtInput {
 	private void cancel(UISession session) {
 		if (self.hasPress) {
 			self.hasPress = false;
-			session.dispatchEvent(UISyntheticEvent.PointerCancel(Clock.monotonicNanos()));
+			session.dispatchEvent(UISyntheticEvent.PointerCancel(Pointer(time = Clock.monotonicNanos())));
 		}
 	}
 

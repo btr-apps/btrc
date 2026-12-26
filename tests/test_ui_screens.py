@@ -271,6 +271,8 @@ void main() {
 
 POINTER = HEAD + """
 import Library.Commands.{Command, Commands, Field, Parameter};
+import Library.Geometry.Point;
+import Library.UI.Input.Pointer;
 
 void main() {
 	UISession session = UISession.headless(1000, 400, 120.0);
@@ -286,19 +288,19 @@ void main() {
 		UI.window("Pointer", 1000, 400).body(UI.split([side, UI.pane(UI.column([field, button, slider], gap = 0, align = LayoutAlign.Start))])).mount(session.host);
 		session.sync();
 		// The divider is between 240 and 245.
-		session.dispatchEvent(UISyntheticEvent.PointerDown(242.0, 100.0, 1000000));
-		session.dispatchEvent(UISyntheticEvent.PointerMove(244.0, 100.0, 2000000));
+		session.dispatchEvent(UISyntheticEvent.PointerDown(Pointer(Point(242.0, 100.0), 1000000)));
+		session.dispatchEvent(UISyntheticEvent.PointerMove(Pointer(Point(244.0, 100.0), 2000000)));
 		Console.print(f"a small move: {side.size.value}");
-		session.dispatchEvent(UISyntheticEvent.PointerMove(302.0, 120.0, 3000000));
+		session.dispatchEvent(UISyntheticEvent.PointerMove(Pointer(Point(302.0, 120.0), 3000000)));
 		Console.print(f"dragged: {side.size.value}");
 		session.dispatchEvent(UISyntheticEvent.KeyPress("Escape"));
 		Console.print(f"Escape: {side.size.value}");
-		session.dispatchEvent(UISyntheticEvent.PointerMove(500.0, 120.0, 4000000));
-		session.dispatchEvent(UISyntheticEvent.PointerUp(500.0, 120.0, 5000000));
+		session.dispatchEvent(UISyntheticEvent.PointerMove(Pointer(Point(500.0, 120.0), 4000000)));
+		session.dispatchEvent(UISyntheticEvent.PointerUp(Pointer(Point(500.0, 120.0), 5000000)));
 		Console.print(f"after Escape: {side.size.value}");
-		session.dispatchEvent(UISyntheticEvent.PointerDown(242.0, 100.0, 6000000));
-		session.dispatchEvent(UISyntheticEvent.PointerMove(252.0, 100.0, 7000000));
-		session.dispatchEvent(UISyntheticEvent.PointerUp(262.0, 100.0, 8000000));
+		session.dispatchEvent(UISyntheticEvent.PointerDown(Pointer(Point(242.0, 100.0), 6000000)));
+		session.dispatchEvent(UISyntheticEvent.PointerMove(Pointer(Point(252.0, 100.0), 7000000)));
+		session.dispatchEvent(UISyntheticEvent.PointerUp(Pointer(Point(262.0, 100.0), 8000000)));
 		session.sync();
 		Console.print(f"released: {side.size.value}, {commands.undoCount} steps");
 
@@ -311,14 +313,14 @@ void main() {
 		Console.print(f"typed, Return: {title.value}, {commands.undoCount} steps");
 
 		// The slider goes from 265 to 465, and its value from 0.5 by 0.005 for each point.
-		session.dispatchEvent(UISyntheticEvent.PointerDown(300.0, 75.0, 1000000000));
+		session.dispatchEvent(UISyntheticEvent.PointerDown(Pointer(Point(300.0, 75.0), 1000000000)));
 		for (i64 step = 1; step <= 20; step += 1) {
-			session.dispatchEvent(UISyntheticEvent.PointerMove(300.0 + f64(step), 75.0, 1000000000 + step));
+			session.dispatchEvent(UISyntheticEvent.PointerMove(Pointer(Point(300.0 + f64(step), 75.0), 1000000000 + step)));
 		}
-		session.dispatchEvent(UISyntheticEvent.PointerUp(320.0, 75.0, 1000000100));
+		session.dispatchEvent(UISyntheticEvent.PointerUp(Pointer(Point(320.0, 75.0), 1000000100)));
 		Console.print(f"slider: {volume.text}, {commands.undoCount} steps");
-		session.dispatchEvent(UISyntheticEvent.PointerDown(300.0, 45.0, 2000000000));
-		session.dispatchEvent(UISyntheticEvent.PointerUp(300.0, 45.0, 2000000100));
+		session.dispatchEvent(UISyntheticEvent.PointerDown(Pointer(Point(300.0, 45.0), 2000000000)));
+		session.dispatchEvent(UISyntheticEvent.PointerUp(Pointer(Point(300.0, 45.0), 2000000100)));
 		Console.print(f"button: {title.value}, {commands.undoCount} steps");
 	} finally {
 		session.close();

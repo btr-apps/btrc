@@ -6,7 +6,7 @@
 import Library.Core.Collections.Handle;
 import Library.Geometry.Point;
 import Library.UI.Backends.{AppKitBackend, AppKitKeys, AppKitWindow};
-import Library.UI.Input.{HeldKeys, Keymap};
+import Library.UI.Input.{HeldKeys, Keymap, Pointer};
 import Library.UI.Inspection;
 import Library.UI.RawAppKit;
 import Library.UI.Tree.{ControlHost, Session};
@@ -15,9 +15,27 @@ import Library.UI.View.View;
 const u64 APPKIT_MOUSE_DOWN = 1;
 const u64 APPKIT_MOUSE_UP = 2;
 const u64 APPKIT_RIGHT_MOUSE_DOWN = 3;
+const u64 APPKIT_RIGHT_MOUSE_UP = 4;
+const u64 APPKIT_MOUSE_MOVED = 5;
 const u64 APPKIT_MOUSE_DRAGGED = 6;
+const u64 APPKIT_RIGHT_MOUSE_DRAGGED = 7;
+const u64 APPKIT_MOUSE_EXITED = 9;
 const u64 APPKIT_KEY_DOWN = 10;
+const u64 APPKIT_ROTATE = 18;
+const u64 APPKIT_SCROLL_WHEEL = 22;
+const u64 APPKIT_TABLET_PROXIMITY = 24;
+const u64 APPKIT_OTHER_MOUSE_DOWN = 25;
+const u64 APPKIT_OTHER_MOUSE_UP = 26;
+const u64 APPKIT_OTHER_MOUSE_DRAGGED = 27;
 const u64 APPKIT_MAGNIFY = 30;
+/// What `NSEvent.subtype` says of a mouse event that a pen has made.
+const i64 APPKIT_TABLET_POINT = 1;
+/// What `NSEvent.pointingDeviceType` calls the end of a pen that rubs out.
+const u64 APPKIT_ERASER = 3;
+/// How far AppKit's scroll views go for one line of a wheel without finer steps.
+const f64 WHEEL_LINE = 10.0;
+/// How far a pen leans when AppKit says 1.
+const f64 FULL_TILT = 90.0;
 const f64 NANOS_IN_A_SECOND = 1.0e9;
 
 /// Whether the event that AppKit handles now is one of a pointer that is still pressed, so that a slider goes on.
@@ -28,11 +46,34 @@ bool isPointerPressed() {
 	return kind == APPKIT_MOUSE_DOWN || kind == APPKIT_MOUSE_DRAGGED;
 }
 
+/// When `event` happened, on the clock of `Clock.monotonicNanos`.
+i64 nanosOf(NSEvent event) {
+	return i64(NSEvent_timestamp(event) * NANOS_IN_A_SECOND);
+}
+
+/// The button that a mouse event is about.
+MouseButton buttonOf(NSEvent event) {
+	switch (NSEvent_buttonNumber(event)) {
+		case 0:
+			return MouseButton.Primary;
+		case 1:
+			return MouseButton.Secondary;
+		case 3:
+			return MouseButton.Back;
+		case 4:
+			return MouseButton.Forward;
+		default:
+			return MouseButton.Middle;
+	}
+}
+
 class AppKitInput {
 	/// Whether the session has the press that is going on.
 	private bool hasPress = false;
 	/// Whether AppKit handles a Return that the session has handled already.
 	bool isAfterReturn { get; private set; } = false;
+	/// Whether the pen that was brought to the tablet last is the end that rubs out.
+	private bool isEraser = false;
 
 	/// Handles `event`, which AppKit gets too unless a key was for the session.
 	void handle(AppKitBackend backend, UISession? session, NSApplication app, NSEvent event) {
@@ -50,9 +91,13 @@ class AppKitInput {
 		bool wasPressed = self.hasPress;
 		if (kind == APPKIT_MOUSE_DOWN || kind == APPKIT_MOUSE_DRAGGED || kind == APPKIT_MOUSE_UP) {
 			self.pointer(backend, session, window, event, kind);
-		} else if (kind == APPKIT_MAGNIFY) {
+		} else if (kind == APPKIT_MAGNIFY || kind == APPKIT_ROTATE) {
 			Point at = window.pointOf(event);
-			session.dispatchEvent(UISyntheticEvent.Pinch(at.x, at.y, 1.0 + NSEvent_magnification(event)));
+			// AppKit turns to the left, in degrees.
+			f64 turn = kind == APPKIT_ROTATE ? -f64(NSEvent_rotation(event)) * Math.pi() / 180.0 : 0.0;
+			session.dispatchEvent(UISyntheticEvent.Pinch(at.x, at.y, kind == APPKIT_MAGNIFY ? 1.0 + NSEvent_magnification(event) : 1.0, turn));
+		} else if (self.isUsed(session, window, event, kind)) {
+			return;
 		}
 		NSApplication_sendEvent(app, event);
 		bool isTheirs = !wasPressed && !self.hasPress && (kind == APPKIT_MOUSE_DOWN || kind == APPKIT_MOUSE_UP || kind == APPKIT_RIGHT_MOUSE_DOWN);
@@ -65,23 +110,62 @@ class AppKitInput {
 		}
 	}
 
+	/// Gives the session what only a view of the app uses: the pointer that isn't pressed, the wheel, and the other buttons. Returns whether one
+	/// has used it, so AppKit doesn't get it any more.
+	private bool isUsed(UISession session, AppKitWindow window, NSEvent event, u64 kind) {
+		switch (kind) {
+			case APPKIT_MOUSE_MOVED:
+				session.dispatchEvent(UISyntheticEvent.Hover(window.isOnContent(event) ? self.pointerOf(window, event, false) : null));
+				return false;
+			case APPKIT_MOUSE_EXITED:
+				if (!window.isOnContent(event)) {
+					session.dispatchEvent(UISyntheticEvent.Hover(null));
+				}
+				return false;
+			case APPKIT_SCROLL_WHEEL:
+				f64 step = NSEvent_hasPreciseScrollingDeltas(event) ? 1.0 : WHEEL_LINE;
+				Pointer at = Pointer(window.pointOf(event), nanosOf(event), heldIn(event));
+				return session.dispatchEvent(UISyntheticEvent.Wheel(at, -NSEvent_scrollingDeltaX(event) * step, -NSEvent_scrollingDeltaY(event) * step));
+			case APPKIT_TABLET_PROXIMITY:
+				self.isEraser = NSEvent_pointingDeviceType(event) == APPKIT_ERASER;
+				return false;
+			case APPKIT_RIGHT_MOUSE_DOWN, APPKIT_OTHER_MOUSE_DOWN:
+				return session.dispatchEvent(UISyntheticEvent.PointerDown(self.pointerOf(window, event, true)));
+			case APPKIT_RIGHT_MOUSE_DRAGGED, APPKIT_OTHER_MOUSE_DRAGGED:
+				return session.dispatchEvent(UISyntheticEvent.PointerMove(self.pointerOf(window, event, false)));
+			case APPKIT_RIGHT_MOUSE_UP, APPKIT_OTHER_MOUSE_UP:
+				return session.dispatchEvent(UISyntheticEvent.PointerUp(self.pointerOf(window, event, true)));
+			default:
+				return false;
+		}
+	}
+
+	/// All that AppKit says of the pointer with a mouse event. It counts the clicks only when a button goes down or up.
+	private Pointer pointerOf(AppKitWindow window, NSEvent event, bool isClick) {
+		bool isPen = i64(NSEvent_subtype(event)) == APPKIT_TABLET_POINT;
+		CGPoint tilt = isPen ? NSEvent_tilt(event) : CGPoint(0.0, 0.0);
+		return Pointer(
+			window.pointOf(event), nanosOf(event), heldIn(event), isPen ? PointerKind.Pen : PointerKind.Mouse, buttonOf(event),
+			isClick ? i64(NSEvent_clickCount(event)) : 0, f64(NSEvent_pressure(event)), Point(tilt.x * FULL_TILT, -tilt.y * FULL_TILT), isPen && self.isEraser,
+		);
+	}
+
 	private void pointer(AppKitBackend backend, UISession session, AppKitWindow window, NSEvent event, u64 kind) {
-		Point at = window.pointOf(event);
-		HeldKeys held = heldIn(event);
-		session.host.held = held;
-		i64 time = i64(NSEvent_timestamp(event) * NANOS_IN_A_SECOND);
+		Pointer pointer = self.pointerOf(window, event, kind != APPKIT_MOUSE_DRAGGED);
+		Point at = pointer.at;
+		session.host.held = pointer.held;
 		if (kind == APPKIT_MOUSE_DOWN) {
 			Handle<View> pressed = session.host.hitTest(at.x, at.y);
 			bool isTheirs = !window.takesClicks || backend.isControl(pressed);
 			if (isTheirs && window.takesClicks) {
 				session.closeBeside(pressed);
 			}
-			self.hasPress = !isTheirs && session.dispatchEvent(UISyntheticEvent.PointerDown(at.x, at.y, time, held));
+			self.hasPress = !isTheirs && session.dispatchEvent(UISyntheticEvent.PointerDown(pointer));
 		} else if (self.hasPress && kind == APPKIT_MOUSE_DRAGGED) {
-			session.dispatchEvent(UISyntheticEvent.PointerMove(at.x, at.y, time, held));
+			session.dispatchEvent(UISyntheticEvent.PointerMove(pointer));
 		} else if (self.hasPress) {
 			self.hasPress = false;
-			session.dispatchEvent(UISyntheticEvent.PointerUp(at.x, at.y, time, held));
+			session.dispatchEvent(UISyntheticEvent.PointerUp(pointer));
 		}
 	}
 

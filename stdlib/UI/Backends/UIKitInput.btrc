@@ -7,7 +7,7 @@ import Library.Core.Collections.Handle;
 import Library.Geometry.Point;
 import Library.UI.Backends.{UIKitBackend, UIKitControls, UIKitFrames, UIKitKeys};
 import Library.UI.ControlCatalog;
-import Library.UI.Input.HeldKeys;
+import Library.UI.Input.{HeldKeys, Pointer};
 import Library.UI.Inspection;
 import Library.UI.Tree.{ControlHost, Session};
 import Library.UI.UIKit.RawUIKit;
@@ -159,7 +159,7 @@ class UIKitInput {
 			self.start = at;
 			self.phase = FingerPhase.Rests;
 			bool isDrag = !dragTakerAt(session.host, session.host.hitTest(at.x, at.y)).isNone;
-			if (isDrag && session.dispatchEvent(UISyntheticEvent.PointerDown(at.x, at.y, time, held))) {
+			if (isDrag && session.dispatchEvent(UISyntheticEvent.PointerDown(Pointer(at, time, held, PointerKind.Finger)))) {
 				self.phase = FingerPhase.Presses;
 				UIGestureRecognizer_setState(self.touches, GESTURE_BEGAN);
 			}
@@ -170,7 +170,7 @@ class UIKitInput {
 				self.move(session, touch, event, held);
 			} else {
 				self.phase = FingerPhase.Away;
-				session.dispatchEvent(change == GESTURE_ENDED ? UISyntheticEvent.PointerUp(at.x, at.y, time, held) : UISyntheticEvent.PointerCancel(time));
+				session.dispatchEvent(change == GESTURE_ENDED ? UISyntheticEvent.PointerUp(Pointer(at, time, held, PointerKind.Finger)) : UISyntheticEvent.PointerCancel(Pointer(time = time, kind = PointerKind.Finger)));
 			}
 			UIGestureRecognizer_setState(self.touches, change);
 		} else if (self.phase == FingerPhase.Rests) {
@@ -182,8 +182,8 @@ class UIKitInput {
 			bool isTap = change == GESTURE_ENDED && !isFar;
 			if (isTap) {
 				// A finger that only rests may begin to scroll, so a tap is told when it has ended.
-				session.dispatchEvent(UISyntheticEvent.PointerDown(at.x, at.y, time, held));
-				session.dispatchEvent(UISyntheticEvent.PointerUp(at.x, at.y, time, held));
+				session.dispatchEvent(UISyntheticEvent.PointerDown(Pointer(at, time, held, PointerKind.Finger)));
+				session.dispatchEvent(UISyntheticEvent.PointerUp(Pointer(at, time, held, PointerKind.Finger)));
 			}
 			UIGestureRecognizer_setState(self.touches, isTap ? GESTURE_ENDED : GESTURE_FAILED);
 		}
@@ -197,7 +197,7 @@ class UIKitInput {
 		for (u64 i = 0; i < Math.max(1, count); i += 1) {
 			UITouch place = (places != null && i < count ? NSArray_objectAtIndexedSubscript(places, i) : null) || touch;
 			Point at = self.inWindow(UITouch_locationInView(place, self.root));
-			session.dispatchEvent(UISyntheticEvent.PointerMove(at.x, at.y, i64(UITouch_timestamp(place) * NANOS_IN_A_SECOND), held));
+			session.dispatchEvent(UISyntheticEvent.PointerMove(Pointer(at, i64(UITouch_timestamp(place) * NANOS_IN_A_SECOND), held, PointerKind.Finger)));
 		}
 	}
 
@@ -208,7 +208,7 @@ class UIKitInput {
 		UISession? session = self.backend.session;
 		if (isLost && session != null && !session.isClosed) {
 			try {
-				session.dispatchEvent(UISyntheticEvent.PointerCancel(0));
+				session.dispatchEvent(UISyntheticEvent.PointerCancel(Pointer(kind = PointerKind.Finger)));
 			} catch (IError error) {
 				session.report(error);
 			}

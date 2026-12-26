@@ -6,7 +6,7 @@ import Library.Core.Collections.Handle;
 import Library.Geometry.Point;
 import Library.UI.Backends.{Win32Areas, Win32Constants, Win32Keys, Win32Palette, Win32Program, Win32Scroll};
 import Library.UI.ControlCatalog;
-import Library.UI.Input.{HeldKeys, Keymap};
+import Library.UI.Input.{HeldKeys, Keymap, Pointer};
 import Library.UI.Inspection;
 import Library.UI.Win32.RawWin32;
 import Library.UI.Tree.Session;
@@ -29,7 +29,6 @@ class Win32Input {
 
 	/// Handles a message of the pointer in `area` at the point `at` of the window. Returns whether the area has to be drawn again.
 	bool pointer(UISession session, Win32Area area, u32 message, Point at) {
-		HeldKeys held = heldKeys();
 		switch (message) {
 			case WM_LBUTTONDOWN:
 				if (self.scroll.press(session, area.rect, at)) {
@@ -43,7 +42,7 @@ class Win32Input {
 					return true;
 				}
 				if (self.hasPress) {
-					session.dispatchEvent(UISyntheticEvent.PointerMove(at.x, at.y, messageNanos(), held));
+					session.dispatchEvent(UISyntheticEvent.PointerMove(mouseAt(at, messageNanos())));
 					return false;
 				}
 				bool isView = !area.node.isNone && session.host.tree.isValid(area.node) && session.host.tree.kindOf(area.node) == ControlKind.Viewport;
@@ -60,14 +59,14 @@ class Win32Input {
 				if (self.hasPress) {
 					self.hasPress = false;
 					ReleaseCapture();
-					session.dispatchEvent(UISyntheticEvent.PointerUp(at.x, at.y, messageNanos(), held));
+					session.dispatchEvent(UISyntheticEvent.PointerUp(mouseAt(at, messageNanos())));
 				}
 				return false;
 			case WM_CAPTURECHANGED:
 				// Windows gives the pointer to another window.
 				if (self.hasPress) {
 					self.hasPress = false;
-					session.dispatchEvent(UISyntheticEvent.PointerCancel(messageNanos()));
+					session.dispatchEvent(UISyntheticEvent.PointerCancel(mouseAt(at, messageNanos())));
 				}
 				return self.scroll.release();
 			default:
@@ -78,7 +77,7 @@ class Win32Input {
 	/// Gives a press to the session, and the pointer to `window` until it is released.
 	void press(UISession session, HWND window, Point at) {
 		self.scroll.stop();
-		self.hasPress = session.dispatchEvent(UISyntheticEvent.PointerDown(at.x, at.y, messageNanos(), heldKeys()));
+		self.hasPress = session.dispatchEvent(UISyntheticEvent.PointerDown(mouseAt(at, messageNanos())));
 		if (self.hasPress) {
 			SetCapture(window);
 		}
@@ -134,4 +133,9 @@ class Win32Input {
 		// Windows would only beep for these.
 		return isTaken || isReturn || name == "escape" || name == "tab";
 	}
+}
+
+/// The mouse at `at` of the window, with the keys that are held now.
+Pointer mouseAt(Point at, i64 time) {
+	return Pointer(at, time, heldKeys());
 }

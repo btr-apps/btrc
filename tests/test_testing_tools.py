@@ -786,7 +786,8 @@ void main() {
 
     def test_a_list_follows_the_scroll_and_selects_the_clicked_row(self):
         self.assertEqual(self.lines(WINDOW + """import Library.Core.Reactive.{Selection, StateList};
-import Library.Geometry.Rect;
+import Library.Geometry.{Point, Rect};
+import Library.UI.Input.Pointer;
 import Library.UI.Inspection;
 import Library.UI.Items.{Item, ItemLayout};
 import Library.UI.View.UI;
@@ -818,8 +819,8 @@ void main() {
 		Console.print(f"{shown(session, "Song 0") != null} {song != null} {shown(session, "Song 4998") != null} {shown(session, "Song 4997") != null}");
 		if (song != null) {
 			Rect at = song.frame;
-			session.dispatchEvent(UISyntheticEvent.PointerDown(at.x + 4.0, at.y + 4.0, 1));
-			session.dispatchEvent(UISyntheticEvent.PointerUp(at.x + 4.0, at.y + 4.0, 2));
+			session.dispatchEvent(UISyntheticEvent.PointerDown(Pointer(Point(at.x + 4.0, at.y + 4.0), 1)));
+			session.dispatchEvent(UISyntheticEvent.PointerUp(Pointer(Point(at.x + 4.0, at.y + 4.0), 2)));
 			session.sync();
 			string? first = list.first(selection);
 			Console.print(f"picked {selection.length} {first || "none"}");
@@ -901,7 +902,8 @@ void main() {
 """, UI), [f"{name}: true false, true false true, true false" for name in ("list", "grid", "strip", "tree", "log")] + ["0"])
 
     def test_a_click_reaches_the_container_it_is_in(self):
-        self.assertEqual(self.lines(WINDOW + """import Library.Geometry.Rect;
+        self.assertEqual(self.lines(WINDOW + """import Library.Geometry.{Point, Rect};
+import Library.UI.Input.Pointer;
 import Library.UI.Inspection;
 
 Handle<View> inside(UISession session, Handle<View> parent, ControlKind kind, string tag) {
@@ -933,8 +935,8 @@ void main() {
 		UIInspectNode? seen = session.inspectNode(title);
 		if (seen != null) {
 			Rect at = seen.frame;
-			session.dispatchEvent(UISyntheticEvent.PointerDown(at.x + 2.0, at.y + 2.0, 1));
-			session.dispatchEvent(UISyntheticEvent.PointerUp(at.x + 2.0, at.y + 2.0, 2));
+			session.dispatchEvent(UISyntheticEvent.PointerDown(Pointer(Point(at.x + 2.0, at.y + 2.0), 1)));
+			session.dispatchEvent(UISyntheticEvent.PointerUp(Pointer(Point(at.x + 2.0, at.y + 2.0), 2)));
 		}
 		Console.print("a button keeps its click, and so does a label with a handler");
 		session.dispatchEvent(UISyntheticEvent.Click(play));

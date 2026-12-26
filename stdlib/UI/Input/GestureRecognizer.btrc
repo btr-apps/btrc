@@ -112,8 +112,9 @@ public class GestureRecognizer {
 		return GestureActionKind.DragPreview;
 	}
 
-	/// Ends the press at `timestampNanos`: a drag, or a click, which is a double click when it comes soon after another one.
-	@realtime public GestureActionKind pointerUp(f64 x, f64 y, i64 timestampNanos) {
+	/// Ends the press at `timestampNanos`: a drag, or a click, which is a double click when it comes soon after another one. The system's own count
+	/// of `clicks` decides that, unless it's 0.
+	@realtime public GestureActionKind pointerUp(f64 x, f64 y, i64 timestampNanos, i64 clicks = 0) {
 		if (self.phase == GesturePhase.Idle) {
 			return GestureActionKind.None;
 		}
@@ -125,7 +126,7 @@ public class GestureRecognizer {
 		if (ended == GesturePhase.Pressed) {
 			bool withinTime = self.lastClickNs >= 0 && timestampNanos >= self.lastClickNs && (timestampNanos - self.lastClickNs) <= self.doubleClickLimit;
 			bool withinDist = Math.isFinite(x) && Math.isFinite(y) && Math.hypot(x - self.lastClickX, y - self.lastClickY) <= (self.dragThresh * 2.0 + 2.0);
-			bool isDouble = withinTime && withinDist && self.lastClickTarget == self.activeTarget;
+			bool isDouble = (clicks == 0 ? withinTime && withinDist : clicks == 2) && self.lastClickTarget == self.activeTarget;
 			self.lastClickTarget = self.activeTarget;
 			self.lastClickNs = isDouble ? -1 : timestampNanos;
 			self.lastClickX = Math.isFinite(x) ? x : self.downX;
