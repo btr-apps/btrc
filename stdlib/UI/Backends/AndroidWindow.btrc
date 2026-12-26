@@ -1,0 +1,168 @@
+//! AndroidWindow: the activity that shows a window of an app, how large it is, and what covers its edges.
+
+import Library.Geometry.Rect;
+import Library.Interop.Android.RawAndroidApp;
+import Library.UI.Android.RawAndroid;
+import Library.UI.Backends.AndroidLook;
+import Library.UI.ThemeCatalog;
+
+/// `View.SYSTEM_UI_FLAG_...`: the content is behind the bars of the system, which show dark symbols on a light window.
+const i32 BEHIND_BARS = 0x100 | 0x200 | 0x400;
+const i32 DARK_SYMBOLS = 0x2000 | 0x10;
+/// `ViewGroup.LayoutParams.MATCH_PARENT`.
+const i32 AS_LARGE_AS_PARENT = -1;
+/// `Gravity.TOP | Gravity.LEFT`, also where the language is written from right to left.
+const i32 AT_TOP_LEFT = 0x33;
+
+/// What an activity tells of its window. All of it may run the app's code.
+struct AndroidWindowEvents {
+	/// The size of the content, its display or what covers it may be another one.
+	const Function<void()> resized;
+}
+
+class AndroidWindow {
+	const Activity activity;
+	private const SystemWindow window;
+	/// The view that has all others.
+	const AndroidView root;
+	private const AndroidLayouts layouts;
+	private const AndroidInsets insets;
+	/// In pixels, or 0 before the first layout.
+	private i64 width = 0;
+	private i64 height = 0;
+	private WindowInsets? covers = null;
+
+	AndroidWindow(Activity activity, string title, AndroidWindowEvents events) {
+		self.activity = activity;
+		SystemWindow? window = Activity_getWindow(activity);
+		if (window == null) {
+			throw PlatformError("Activity.getWindow", -1);
+		}
+		self.window = window;
+		Activity_requestWindowFeature(activity, FEATURE_NO_TITLE());
+		Activity_setTitle(activity, title);
+		Window_setStatusBarColor(window, 0);
+		Window_setNavigationBarColor(window, 0);
+		Window_setNavigationBarContrastEnforced(window, false);
+		AndroidView root = FrameLayout_new(contextOf(window));
+		self.root = root;
+		// The app's own state says what a view shows. What Android had kept of the old views would write over it.
+		View_setSaveFromParentEnabled(root, false);
+		// Without a view that takes the focus, Android gives it to the first field, and opens the keyboard.
+		View_setFocusableInTouchMode(root, true);
+		View_setDefaultFocusHighlightEnabled(root, false);
+		AndroidLayouts layouts = AndroidLayouts((_view, left, top, right, bottom, _l, _t, _r, _b) => {
+			AndroidWindow? live = @weak(self);
+			if (live != null && live.resize(i64(right - left), i64(bottom - top))) {
+				quietly(events.resized);
+			}
+		});
+		self.layouts = layouts;
+		AndroidInsets insets = AndroidInsets((_view, now) => {
+			AndroidWindow? live = @weak(self);
+			if (live != null) {
+				live.covers = now;
+				quietly(events.resized);
+			}
+		});
+		self.insets = insets;
+		View_addOnLayoutChangeListener(root, layouts);
+		View_setOnApplyWindowInsetsListener(root, insets);
+	}
+
+	@noThrow private bool resize(i64 width, i64 height) {
+		bool isNew = width != self.width || height != self.height;
+		self.width = width;
+		self.height = height;
+		return isNew;
+	}
+
+	void show(ThemeMode theme) {
+		self.setTheme(theme);
+		Activity_setContentView(self.activity, self.root);
+		View_requestFocus(self.root);
+	}
+
+	void setTheme(ThemeMode theme) {
+		View_setSystemUiVisibility(self.root, theme == ThemeMode.Light ? BEHIND_BARS | DARK_SYMBOLS : BEHIND_BARS);
+	}
+
+	Context context { get => contextOf(self.window); }
+
+	/// The display that the window is on.
+	private Display? display {
+		get {
+			Display? now = View_getDisplay(self.root);
+			WindowManager? manager = now == null ? Activity_getWindowManager(self.activity) : null;
+			return now != null ? now : manager != null ? WindowManager_getDefaultDisplay(manager) : null;
+		}
+	}
+
+	/// How many pictures a second the display shows, or null while the window is on none.
+	f64? rate {
+		get {
+			Display? display = self.display;
+			return display != null ? f64(Display_getRefreshRate(display)) : null;
+		}
+	}
+
+	/// The size of the content in pixels.
+	Size pixels {
+		get {
+			Display? display = self.width == 0 ? self.display : null;
+			return display != null ? Size(f64(Display_getWidth(display)), f64(Display_getHeight(display))) : Size(f64(self.width), f64(self.height));
+		}
+	}
+
+	/// How many pixels at each edge the bars of the system, a hole for a camera or the keyboard cover.
+	Insets covered {
+		get {
+			WindowInsets? now = self.covers;
+			if (now == null) {
+				return Insets();
+			}
+			f64 left = f64(WindowInsets_getSystemWindowInsetLeft(now));
+			f64 top = f64(WindowInsets_getSystemWindowInsetTop(now));
+			f64 right = f64(WindowInsets_getSystemWindowInsetRight(now));
+			f64 bottom = f64(WindowInsets_getSystemWindowInsetBottom(now));
+			DisplayCutout? hole = WindowInsets_getDisplayCutout(now);
+			if (hole == null) {
+				return Insets(left, top, right, bottom);
+			}
+			return Insets(Math.max(left, f64(DisplayCutout_getSafeInsetLeft(hole))), Math.max(top, f64(DisplayCutout_getSafeInsetTop(hole))), Math.max(right, f64(DisplayCutout_getSafeInsetRight(hole))), Math.max(bottom, f64(DisplayCutout_getSafeInsetBottom(hole))));
+		}
+	}
+
+	/// Lets go of the activity, which is gone or going.
+	@closes @noThrow void close() {
+		try {
+			View_removeOnLayoutChangeListener(self.root, self.layouts);
+			View_setOnApplyWindowInsetsListener(self.root, null);
+		} catch (IError ignored) {}
+		self.layouts.close();
+		self.insets.close();
+	}
+}
+
+Context contextOf(SystemWindow window) {
+	Context? found = Window_getContext(window);
+	if (found == null) {
+		throw PlatformError("Window.getContext", -1);
+	}
+	return found;
+}
+
+/// Runs `work`, whose errors nobody would catch, because Android has called. The standard error says them.
+@noThrow void quietly(Function<void()> work) {
+	try {
+		work();
+	} catch (IError error) {
+		sayError(error);
+	}
+}
+
+@noThrow void sayError(IError error) {
+	try {
+		Console.printError(error.message());
+	} catch (IError ignored) {}
+}

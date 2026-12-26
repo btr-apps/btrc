@@ -1,0 +1,111 @@
+//! AndroidFrames: the refreshes of the display, and the messages that wake Android's main thread.
+
+import Library.Core.Concurrency.{Atomic, MainQueue};
+import Library.UI.Android.RawAndroid;
+
+const f64 NANOS_IN_A_SECOND = 1.0e9;
+
+/// Tells the refreshes of the display through `Choreographer`. Nothing runs while nobody asks.
+class AndroidFrames {
+	private const Choreographer source;
+	private const AndroidRefreshes refreshes;
+	private bool isAsked = false;
+	/// Whether the window can be seen.
+	private bool isShown = false;
+	/// Whether Android has been asked and hasn't called yet.
+	private bool isPosted = false;
+	/// How long the display shows a picture.
+	private i64 period = 0;
+
+	/// Calls `refreshed` for the next refresh after each `ask`, with the time at which a person sees the picture.
+	AndroidFrames(Function<void(i64)> refreshed) {
+		Choreographer? source = Choreographer_getInstance();
+		if (source == null) {
+			throw PlatformError("Choreographer.getInstance", -1);
+		}
+		self.source = source;
+		self.refreshes = AndroidRefreshes((begin) => {
+			@weak(self)?.tell(begin, refreshed);
+		});
+	}
+
+	@noThrow private void tell(i64 begin, Function<void(i64)> refreshed) {
+		self.isPosted = false;
+		if (!self.isAsked || !self.isShown) {
+			return;
+		}
+		self.isAsked = false;
+		try {
+			refreshed(begin + self.period);
+		} catch (IError ignored) {}
+	}
+
+	void setRate(f64 hertz) {
+		self.period = i64(NANOS_IN_A_SECOND / hertz);
+	}
+
+	@noThrow void ask() {
+		self.isAsked = true;
+		self.post();
+	}
+
+	/// Says whether the window can be seen. A frame that was asked for meanwhile waits until it can.
+	@noThrow void show(bool isShown) {
+		self.isShown = isShown;
+		self.post();
+	}
+
+	@noThrow private void post() {
+		if (!self.isAsked || !self.isShown || self.isPosted) {
+			return;
+		}
+		try {
+			Choreographer_postFrameCallback(self.source, self.refreshes);
+			self.isPosted = true;
+		} catch (IError ignored) {}
+	}
+
+	@closes @noThrow void close() {
+		self.isShown = false;
+		if (self.isPosted) {
+			try {
+				Choreographer_removeFrameCallback(self.source, self.refreshes);
+			} catch (IError ignored) {}
+		}
+		self.refreshes.close();
+	}
+}
+
+/// Calls `woken` on the main thread each time that another thread has something for it.
+class AndroidWake {
+	private const AndroidMessages messages;
+	private const Handler loop;
+
+	AndroidWake(Function<void()> woken) {
+		Looper? looper = Looper_getMainLooper();
+		if (looper == null) {
+			throw PlatformError("Looper.getMainLooper", -1);
+		}
+		Atomic<bool> isWaiting = Atomic<bool>(false);
+		AndroidMessages messages = AndroidMessages((_message) => {
+			isWaiting.set(false);
+			try {
+				woken();
+			} catch (IError ignored) {}
+			return true;
+		});
+		self.messages = messages;
+		Handler loop = Handler_new(looper, messages);
+		self.loop = loop;
+		MainThread.wakeWith(() => {
+			if (isWaiting.trySet(false, true)) {
+				Handler_sendEmptyMessage(loop, 0);
+			}
+		});
+	}
+
+	/// Calls `woken` once more, after what the main thread does now.
+	void again() {
+		Handler_sendEmptyMessage(self.loop, 0);
+	}
+}

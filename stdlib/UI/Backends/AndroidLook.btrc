@@ -1,0 +1,237 @@
+//! AndroidLook: the theme of Android that a person has chosen: its colors, its text sizes, and how a list of settings looks in it.
+
+import Library.Geometry.Rect;
+import Library.Image.Color;
+import Library.Interop.Android.RawAndroidApp;
+import Library.UI.Android.RawAndroid;
+import Library.UI.Layout.{FormLook, LayoutAlign};
+import Library.UI.ThemeCatalog;
+
+/// `TypedValue.COMPLEX_UNIT_DIP` and `COMPLEX_UNIT_SP`: a length in points, and a size of text that grows with the person's choice.
+const i32 UNIT_POINT = 1;
+const i32 UNIT_TEXT = 2;
+/// A size of text by which the person's choice is known. Since Android 14 large texts grow less than small ones.
+const f32 USUAL_TEXT = 14.0;
+/// `Typeface` counts weights in these: 400 is the usual one.
+const Vector<i32> WEIGHTS = [400, 500, 600, 700];
+/// How much of the text's color a hairline has, by Material.
+const u8 HAIRLINE_ALPHA = 0x1F;
+/// How much of the accent color is behind a selected row.
+const u8 SELECTION_ALPHA = 0x33;
+/// What an opaque color has at least against the accent to be read on it.
+const f64 ENOUGH_CONTRAST = 4.5;
+
+/// `argb` of Android, whose alpha is in front.
+Color colorOfARGB(i32 argb) {
+	return Color(u8((argb >> 16) & 0xFF), u8((argb >> 8) & 0xFF), u8(argb & 0xFF), u8((argb >> 24) & 0xFF));
+}
+
+i32 argbOf(Color color) {
+	// The highest bit of the alpha is the sign.
+	i32 alpha = i32(color.a);
+	return ((alpha >= 128 ? alpha - 256 : alpha) << 24) | (i32(color.r) << 16) | (i32(color.g) << 8) | i32(color.b);
+}
+
+I32Array intsOf(Vector<i32> values) {
+	I32Array made = I32Array.make(values.length);
+	made.write(values.memoryRange());
+	return made;
+}
+
+/// A font of the theme, as a text view has it that shows nothing.
+class AndroidFont {
+	const TextFont font;
+	/// The style of the theme for it, or 0 for a font of the app's own.
+	const i32 style;
+	private const AndroidView sample;
+	const Paint paint;
+	/// In pixels.
+	const f64 lineHeight;
+
+	AndroidFont(TextFont font, i32 style, Context context) {
+		self.font = font;
+		self.style = style;
+		AndroidView sample = makeText(context);
+		self.sample = sample;
+		self.dress(sample);
+		Paint? paint = TextView_getPaint(sample);
+		if (paint == null) {
+			throw PlatformError("TextView.getPaint", -1);
+		}
+		self.paint = paint;
+		self.lineHeight = f64(TextView_getLineHeight(sample));
+	}
+
+	/// Gives `text` this font. A style has a color too, which the caller sets again.
+	void dress(AndroidView text) {
+		if (self.style != 0) {
+			TextView_setTextAppearance(text, self.style);
+			return;
+		}
+		TextView_setTextSize(text, UNIT_TEXT, f32(self.font.size));
+		TextView_setTypeface(text, Typeface_create(null, WEIGHTS[i64(self.font.weight)], false));
+	}
+}
+
+/// A text view that breaks its lines where `StaticLayout` does, with nothing around them.
+AndroidView makeText(Context context) {
+	AndroidView text = TextView_new(context);
+	TextView_setIncludeFontPadding(text, false);
+	TextView_setFallbackLineSpacing(text, false);
+	TextView_setBreakStrategy(text, 0);
+	TextView_setHyphenationFrequency(text, 0);
+	return text;
+}
+
+/// The look of one activity in the light or the dark theme of the device. After a change there is another one.
+class AndroidLook {
+	const Context context;
+	const ThemeMode mode;
+	/// How many pixels a point has.
+	const f64 density;
+	/// How much larger the person has the texts than usual.
+	const f64 textScale;
+	private Vector<Color?> colors = [];
+	private const Vector<AndroidFont> fonts = [];
+	private FormLook? knownForm = null;
+
+	/// `context` is that of the activity, or the one of the whole app before there is an activity.
+	AndroidLook(Context context, ThemeMode mode) {
+		self.context = ContextThemeWrapper_new(context, mode == ThemeMode.Light ? Theme_DeviceDefault_Light_NoActionBar() : Theme_DeviceDefault_NoActionBar());
+		self.mode = mode;
+		f64 density = lengthIn(context, UNIT_POINT, 1.0);
+		self.density = density;
+		self.textScale = lengthIn(context, UNIT_TEXT, USUAL_TEXT) / (density * f64(USUAL_TEXT));
+	}
+
+	/// The theme that the person has now.
+	static ThemeMode chosenIn(Context context) {
+		TypedArray values = Context_obtainStyledAttributes(ContextThemeWrapper_new(context, Theme_DeviceDefault_DayNight()), intsOf([isLightTheme()]));
+		bool isLight = TypedArray_getBoolean(values, 0, true);
+		TypedArray_recycle(values);
+		return isLight ? ThemeMode.Light : ThemeMode.Dark;
+	}
+
+	/// Whether nothing that a view keeps has changed, such as the density of the display or the size of the texts.
+	bool isStillThatOf(Context context) {
+		return self.density == lengthIn(context, UNIT_POINT, 1.0) && self.textScale == lengthIn(context, UNIT_TEXT, USUAL_TEXT) / (self.density * f64(USUAL_TEXT));
+	}
+
+	/// The color that the theme has for the attribute `name`.
+	private Color attribute(i32 name, Ink other) {
+		TypedArray values = Context_obtainStyledAttributes(self.context, intsOf([name]));
+		i32 found = TypedArray_getColor(values, 0, argbOf(themeColor(self.mode, other)));
+		TypedArray_recycle(values);
+		return colorOfARGB(found);
+	}
+
+	/// The length that the theme has for the attribute `name`, in points.
+	private f64 length(i32 name, f64 other) {
+		TypedArray values = Context_obtainStyledAttributes(self.context, intsOf([name]));
+		f64 found = f64(TypedArray_getDimension(values, 0, f32(other * self.density))) / self.density;
+		TypedArray_recycle(values);
+		return found;
+	}
+
+	private i32 resource(i32 name) {
+		TypedArray values = Context_obtainStyledAttributes(self.context, intsOf([name]));
+		i32 found = TypedArray_getResourceId(values, 0, 0);
+		TypedArray_recycle(values);
+		return found;
+	}
+
+	Color colorOf(Ink ink) {
+		i64 number = i64(ink);
+		if (number >= self.colors.length) {
+			self.colors.resize(number + 1, null);
+		}
+		Color? known = self.colors[number];
+		if (known != null) {
+			return known;
+		}
+		Color found = self.colorFor(ink);
+		self.colors[number] = found;
+		return found;
+	}
+
+	private Color colorFor(Ink ink) {
+		switch (ink) {
+			case Ink.Surface, Ink.Canvas:
+				return self.attribute(colorBackground(), ink);
+			case Ink.Elevated:
+				return self.attribute(colorBackgroundFloating(), ink);
+			case Ink.TextPrimary:
+				return self.attribute(textColorPrimary(), ink);
+			case Ink.TextSecondary:
+				return self.attribute(textColorSecondary(), ink);
+			case Ink.Accent:
+				return self.attribute(colorAccent(), ink);
+			case Ink.AccentForeground:
+				Color text = self.attribute(textColorPrimaryInverse(), ink).withAlpha(255);
+				Color accent = self.colorOf(Ink.Accent);
+				return text.contrast(accent) >= ENOUGH_CONTRAST ? text : Color.white.contrast(accent) > Color.black.contrast(accent) ? Color.white : Color.black;
+			case Ink.Border:
+				return self.colorOf(Ink.TextPrimary).withAlpha(HAIRLINE_ALPHA);
+			case Ink.Danger:
+				return self.attribute(colorError(), ink);
+			case Ink.Selection:
+				return self.colorOf(Ink.Accent).withAlpha(SELECTION_ALPHA);
+			case Ink.Warning, Ink.Success:
+				// Android has none for these.
+				return themeColor(self.mode, ink);
+		}
+	}
+
+	AndroidFont fontOf(TextFont font) {
+		Font? role = font.role;
+		for known in self.fonts {
+			if (known.font.role == role && (role != null || known.font.size == font.size && known.font.weight == font.weight)) {
+				return known;
+			}
+		}
+		AndroidFont made = AndroidFont(font, role != null ? self.styleOf(role) : 0, self.context);
+		self.fonts.push(made);
+		return made;
+	}
+
+	private i32 styleOf(Font role) {
+		switch (role) {
+			case Font.Caption:
+				return TextAppearance_Material_Caption();
+			case Font.Body:
+				return self.resource(textAppearanceListItem());
+			case Font.Subheadline:
+				return self.resource(textAppearanceListItemSecondary());
+			case Font.Headline:
+				return self.resource(textAppearanceMedium());
+			case Font.Title:
+				return TextAppearance_Material_Title();
+			case Font.LargeTitle:
+				return TextAppearance_Material_Headline();
+		}
+	}
+
+	/// A list of settings, as the theme says its rows are.
+	FormLook form {
+		get {
+			FormLook? known = self.knownForm;
+			if (known != null) {
+				return known;
+			}
+			f64 side = self.length(listPreferredItemPaddingStart(), 16.0);
+			FormLook made = FormLook(Insets.symmetric(0.0, 8.0), self.length(listPreferredItemHeightSmall(), 48.0), Insets.symmetric(side, 8.0), headingFont = Font.Subheadline, headingInk = Ink.Accent, headingInset = side, headingGap = 0.0);
+			self.knownForm = made;
+			return made;
+		}
+	}
+}
+
+/// How many pixels `length` in `unit` has.
+f64 lengthIn(Context context, i32 unit, f32 length) {
+	Resources? resources = Context_getResources(context);
+	DisplayMetrics? metrics = resources != null ? Resources_getDisplayMetrics(resources) : null;
+	if (metrics == null) {
+		throw PlatformError("Resources.getDisplayMetrics", -1);
+	}
+	return f64(TypedValue_applyDimension(unit, length, metrics));
+}

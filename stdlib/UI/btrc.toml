@@ -5,7 +5,7 @@
 # screens made with the functions of `UI`, composed widgets, deterministic `DrawnUIBackend`, and live macOS `AppKitBackend`.
 [package]
 name = "Library.UI"
-stdlib = ["Library.Core", "Library.Geometry", "Library.System", "Library.Commands", "Library.Image"]
+stdlib = ["Library.Core", "Library.Geometry", "Library.System", "Library.Commands", "Library.Image", "Library.Interop.Android", "Library.UI.Android"]
 
 # The application of each system, the modules that only one system has, and what macOS gives in AppKit.
 
@@ -17,8 +17,21 @@ file = "Backends/AppKitApplication.btrc"
 
 [[platform.modules]]
 module = "Library.UI.Backends.PlatformApplication"
-os = ["ios", "ipados", "linux", "windows", "android", "web"]
+os = ["android"]
+file = "Backends/AndroidApplication.btrc"
+
+[[platform.modules]]
+module = "Library.UI.Backends.PlatformApplication"
+os = ["ios", "ipados", "linux", "windows", "web"]
 file = "Backends/MissingApplication.btrc"
+
+[[platform.modules]]
+os = ["android"]
+modules = [
+	"Backends/AndroidBackend.btrc", "Backends/AndroidControls.btrc", "Backends/AndroidEvents.btrc", "Backends/AndroidFrames.btrc",
+	"Backends/AndroidInput.btrc", "Backends/AndroidKeyNames.btrc", "Backends/AndroidLook.btrc", "Backends/AndroidPeers.btrc",
+	"Backends/AndroidText.btrc", "Backends/AndroidWindow.btrc",
+]
 
 [[platform.modules]]
 os = ["macos"]
