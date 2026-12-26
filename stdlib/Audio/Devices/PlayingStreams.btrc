@@ -1,0 +1,115 @@
+//! PlayingStreams: the streams that play, so that they fade out when the program ends.
+
+import Library.Audio.Devices.BlockRunner;
+import Library.Audio.Devices.StreamProgress;
+import Library.Core.Concurrency.{Atomic, Mutex};
+import Library.Core.Time.Clock;
+import Library.System.ProgramEnd;
+
+/// The longest that the end of a program waits for sound on its way to the speaker, in nanoseconds. Wireless headphones
+/// take a fifth of a second; a device that says more than this is wrong.
+const i64 LONGEST_LAST_SOUND = 1000000000;
+
+/// A stream may take this many times as long for its fade as its device needs. One that takes longer has a device that no
+/// longer asks for sound, and nothing of it is to be heard.
+const i64 FADE_PATIENCE = 4;
+
+/// What the end of the program has to know of a stream.
+class PlayingStream {
+	private const StreamFade fade;
+	private const StreamProgress progress;
+	private const Atomic<bool> playing = Atomic<bool>(false);
+	/// How long the fade can take, in nanoseconds.
+	private const Atomic<i64> longestFade = Atomic<i64>(0);
+
+	PlayingStream(StreamFade fade, StreamProgress progress) {
+		self.fade = fade;
+		self.progress = progress;
+	}
+
+	@noThrow @realtime @send bool isPlaying { get => self.playing.get(); }
+
+	/// Whether nothing is to be heard any more, apart from what is on its way to the speaker.
+	@send bool isSilent { get => !self.isPlaying || self.fade.isSilent; }
+
+	/// How long the fade can take from now on, and then the way to the speaker.
+	@send i64 fadeNanoseconds { get => self.longestFade.get(); }
+	@send i64 wayNanoseconds { get => Math.min(self.progress.outputLatency.value, LONGEST_LAST_SOUND); }
+
+	@noThrow @send void begin(i64 longestFade) {
+		self.longestFade.set(longestFade);
+		self.playing.set(true);
+	}
+
+	@noThrow @send void end() {
+		self.playing.set(false);
+	}
+
+	@noThrow @send void fadeOut() {
+		self.fade.end();
+	}
+}
+
+/// Fades all streams out when the program ends.
+class LastFade implements IProgramEndWork {
+	LastFade() {}
+
+	@send public void run() {
+		PlayingStreams.fadeOut();
+	}
+}
+
+/// All streams of the program that play.
+class PlayingStreams {
+	private static Mutex<Vector<PlayingStream>> all = Mutex<Vector<PlayingStream>>([]);
+	private static Atomic<bool> isArmed = Atomic<bool>(false);
+	private static Atomic<bool> isOver = Atomic<bool>(false);
+
+	/// Notes a stream that begins to play. It throws when the program is ending: that stream would end with a click.
+	@send static void add(PlayingStream stream, i64 longestFade) {
+		if (PlayingStreams.isArmed.trySet(false, true)) {
+			ProgramEnd.call(LastFade());
+		}
+		MutexGuard<Vector<PlayingStream>> guard = PlayingStreams.all.lock();
+		if (PlayingStreams.isOver.get()) {
+			throw StateError("the program is ending");
+		}
+		guard.value.push(stream);
+		stream.begin(longestFade);
+	}
+
+	@noThrow @send static void remove(PlayingStream stream) {
+		stream.end();
+		try {
+			PlayingStreams.all.lock().value.removeWhere((each) => !each.isPlaying);
+		} catch (IError neverComes) {}
+	}
+
+	/// Fades all of them out, and waits until the speakers are silent. The audio threads go on meanwhile.
+	@send static void fadeOut() {
+		Vector<PlayingStream> streams = PlayingStreams.lastOnes();
+		i64 longest = 0;
+		for stream in streams {
+			stream.fadeOut();
+			longest = Math.max(longest, stream.fadeNanoseconds);
+		}
+		i64 end = Clock.monotonicNanos() + FADE_PATIENCE * longest;
+		for stream in streams {
+			while (!stream.isSilent && Clock.monotonicNanos() < end) {
+				Clock.sleepMillis(1);
+			}
+		}
+		i64 way = 0;
+		for stream in streams {
+			way = Math.max(way, stream.isPlaying ? stream.wayNanoseconds : 0);
+		}
+		Clock.sleepNanos(way);
+	}
+
+	/// Lets no other stream begin, and returns those that play.
+	@send private static Vector<PlayingStream> lastOnes() {
+		MutexGuard<Vector<PlayingStream>> guard = PlayingStreams.all.lock();
+		PlayingStreams.isOver.set(true);
+		return guard.value.clone();
+	}
+}

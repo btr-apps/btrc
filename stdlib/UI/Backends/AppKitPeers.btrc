@@ -6,7 +6,7 @@ import Library.UI.Backends.{AppKitControls, AppKitDrawing, AppKitForm, AppKitLoo
 import Library.UI.ControlCatalog;
 import Library.UI.RawAppKit;
 import Library.UI.Services.Menu;
-import Library.UI.Tree.{ControlHost, ValueText, ViewTree};
+import Library.UI.Tree.ViewTree;
 import Library.UI.View.View;
 import Library.UI.Virtual.{ScrollAxis, ViewportMode};
 
@@ -61,15 +61,6 @@ class ScrollPeer {
 		NSScrollView_setAutohidesScrollers(view, liesOver);
 		NSScrollView_setHasVerticalScroller(view, isDown);
 		NSScrollView_setHasHorizontalScroller(view, isAcross);
-	}
-}
-
-/// Tells VoiceOver the value of the slider `node` as the app writes it. While a pointer drags the slider, that waits for the end, so a drag
-/// makes no texts.
-void tellValue(ControlHost? host, Handle<View> node, NSView view) {
-	if (host != null && host.tree.isValid(node) && host.sliders.of(node) == null) {
-		string text = valueTextOf(host, node);
-		NSAccessibility_setAccessibilityValueDescription(view, text.isEmpty ? null : makeAppKitString(text));
 	}
 }
 

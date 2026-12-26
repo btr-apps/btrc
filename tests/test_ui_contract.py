@@ -249,6 +249,7 @@ void main() {
 """
 
 PROPERTIES = re.findall(r"PROP_BIT_\w+(?= = )", (test_stdlib_ui.UI_STDLIB / "ControlCatalog.btrc").read_text())
+ICONS = re.findall(r'case IconKind\.(\w+):\s+return IconNames\(.*"([^"]*)"\);', (test_stdlib_ui.UI_STDLIB / "IconCatalog.btrc").read_text())
 
 # A backend that keeps which properties it was told of.
 RENEWED = HEAD + """
@@ -277,6 +278,7 @@ class Told implements IUIBackend {
 	public FormLook formLook { get => desktopFormLook(); }
 	public ViewLook viewLook { get => ViewLook(); }
 	public bool reducesMotion { get => false; }
+	public bool hasHighContrast { get => false; }
 	public void useTheme(Theme? _theme) {}
 	public void resizeSurface(f64 _width, f64 _height) {}
 	public void setBackingScale(f64 _scale) {}
@@ -668,6 +670,15 @@ class Contract(test_stdlib_ui.UiProgram):
             "one more: |, a cell 185 by 20, scrolled to 0 20", "beside each other: _, a cell 50 by 185, scrolled to 1300 0",
             "a grid: |, a cell 37 by 37, scrolled to 0 22",
             "higher and lower: 2 changes, 0 heights with another bar than before, 0 cut off, | and none"])
+
+    def test_a_circle_in_an_icon_is_whole(self):
+        """One arc of a path is at most a half here, so a part that begins with an arc has as many as it takes to come back to its start."""
+        self.assertGreater(len(ICONS), 20)
+        circles = [(name, part) for name, path in ICONS for part in path.split("M") if re.match(r"[\d.]+ [\d.]+a", part)]
+        self.assertEqual([name for name, _part in circles], ["None", "Record", "Search", "Settings", "Info"])
+        for name, part in circles:
+            arcs = [[float(number) for number in re.findall(r"-?[\d.]+", arc)] for arc in part.split("a")[1:]]
+            self.assertEqual((sum(arc[5] for arc in arcs), sum(arc[6] for arc in arcs)), (0.0, 0.0), f"{name}: {part}")
 
 
 if __name__ == "__main__":

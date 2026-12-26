@@ -1,0 +1,51 @@
+//! AudioStreamStatus: what a window can show of a stream of an `AudioEngine`.
+
+import Library.Audio.Devices.AudioDevice;
+import Library.Audio.Devices.AudioStream;
+
+/// What a window can show of a stream.
+public struct AudioStreamStatus {
+	public AudioStreamState state = AudioStreamState.Opening;
+	/// Why the stream is `Failed`, or why the system stopped it, in words, or "".
+	public string failure = "";
+	/// The devices that it runs on, or "" without one.
+	public string outputId = "";
+	public string outputName = "";
+	public string inputId = "";
+	public string inputName = "";
+	/// The rate of the callback's samples.
+	public f64 sampleRate = 0.0;
+	/// Frames that the device takes at a time.
+	public i64 blockFrames = 0;
+	/// Seconds from the microphone to the speaker, or for a stream with one direction, between that one and the callback.
+	public f64 delay = 0.0;
+	/// How often sound came too late or was lost.
+	public i64 gaps = 0;
+	/// What is converted because a device can't give what was asked for, in words, or "".
+	public string conversions = "";
+
+	bool isSame(AudioStreamStatus other) {
+		return self.state == other.state && self.failure == other.failure && self.outputId == other.outputId && self.outputName == other.outputName && self.inputId == other.inputId && self.inputName == other.inputName && self.sampleRate == other.sampleRate && self.blockFrames == other.blockFrames && self.delay == other.delay && self.gaps == other.gaps && self.conversions == other.conversions;
+	}
+
+	static AudioStreamStatus of(AudioStream stream) {
+		AudioStreamStatus status = AudioStreamStatus(stream.state, stream.failure);
+		AudioDevice? output = stream.output;
+		AudioDevice? input = stream.input;
+		status.outputId = output == null ? "" : output.id;
+		status.outputName = output == null ? "" : output.name;
+		status.inputId = input == null ? "" : input.id;
+		status.inputName = input == null ? "" : input.name;
+		status.sampleRate = stream.sampleRate;
+		status.blockFrames = stream.givenBlock;
+		status.delay = stream.sampleRate == 0.0 ? 0.0 : f64(stream.inputLatency + stream.outputLatency) / stream.sampleRate;
+		status.gaps = stream.xrunCount;
+		status.conversions = string.join(stream.conversions, "; ");
+		return status;
+	}
+
+	/// The status of a stream without a device.
+	static AudioStreamStatus failed(string reason) {
+		return AudioStreamStatus(AudioStreamState.Failed, reason);
+	}
+}

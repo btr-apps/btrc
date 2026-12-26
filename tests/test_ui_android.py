@@ -1,0 +1,123 @@
+"""One app on Android 16 and 10 in Google's emulator: what its controls, its undo and its list do when a person uses them, what stays
+when Android makes its activity anew, and the files that a person saves and opens.
+
+The emulator only runs on Linux with KVM. From the repository root:
+    nix develop -c env PYTHONPATH=.:tests:engine/python python3 -B -m unittest tests.test_ui_android
+"""
+
+import re
+import tempfile
+import unittest
+from pathlib import Path
+
+from tests.android_app import Person, packed
+from tests.devices import device, run_on
+
+APP, NAME = Path(__file__).parent / "ui_android", "btrc.uitest"
+ROWS = 100_000
+FILE = "btrc-ui-test.txt"
+
+
+class OnAndroid:
+    name = ""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.phone = device(cls.name)
+        if why := cls.phone.missing():
+            raise unittest.SkipTest(why)
+        cls.folder = tempfile.TemporaryDirectory(prefix="btrc-ui-android-")
+        cls.addClassCleanup(cls.folder.cleanup)
+        cls.apk = packed(cls.phone, APP, cls.folder.name)
+        cls.done = run_on(cls.name, cls.apk, ["controls", ROWS], timeout=180)
+        said = [line[2:].partition(": ") for line in cls.done.output.splitlines() if line.startswith("> ")]
+        cls.said = {step: words for step, _, words in said}
+
+    def test_each_thing_that_a_person_does_is_one_step_to_undo(self):
+        self.assertEqual({step: words for step, words in self.said.items() if "steps" in words}, {
+            "switch": "0 80% true Studio, 1 steps, knob 80%",
+            "slider": "0 30% true Studio, 2 steps, knob 30%",
+            "picker": "1 30% true Studio, 3 steps, knob 30%",
+            # The word is four edits of the keyboard, and undo takes all of them back at once.
+            "word": "1 30% true Studio Two, 3 steps, knob 30%",
+            "return, keyboard false": "1 30% true Studio Two, 4 steps, knob 30%",
+            "button": "1 80% false Studio Two, 5 steps, knob 80%",
+            "another activity": "1 80% false Studio Two, 5 steps, knob 80%",
+            "undo of both": "1 30% true Studio, 3 steps, knob 30%",
+        }, self.done.output)
+        self.assertEqual(self.said.get("keyboard"), "true for 'Name'", self.done.output)
+
+    def test_a_long_list_has_only_the_rows_in_the_window(self):
+        rows = r"Row (\d+) to Row (\d+), only those in the window, the last is (\d+) of (\d+)"
+        seen = {step: re.fullmatch(rows, self.said.get(step, "")) for step in ("list", "middle", "end", "1 selected")}
+        self.assertTrue(all(seen.values()), self.done.output)
+        self.assertEqual(seen["list"][1], "1")
+        self.assertTrue(int(seen["middle"][1]) <= ROWS // 2 <= int(seen["middle"][2]), self.done.output)
+        # TalkBack hears the same, and in the activity that Android has made anew the list is where it was.
+        for step in seen.values():
+            self.assertEqual((step[2], step[4]), (step[3], str(ROWS)), self.done.output)
+        self.assertEqual((seen["end"][2], seen["1 selected"][2]), (str(ROWS), str(ROWS)), self.done.output)
+
+    def test_a_row_that_comes_into_view_asks_for_no_memory(self):
+        done = run_on(self.name, self.apk, ["count", ROWS], timeout=180)
+        counted = {part: (int(rows), int(own)) for part, rows, own in
+                   re.findall(r"> (\w+): (\d+) rows, (\d+) allocations, \d+ objects of Java", done.output)}
+        self.assertEqual(list(counted), ["steps", "bar", "rest", "throw"], done.output)
+        self.assertGreater(min(rows for part, (rows, _) in counted.items() if part != "rest"), 50, done.output)
+        self.assertEqual(counted["steps"][1], 0, done.output)
+        self.assertLess(counted["bar"][1], counted["bar"][0] // 100, done.output)
+        self.assertLess(counted["throw"][1] - counted["rest"][1], counted["throw"][0] // 10, done.output)
+
+    def test_a_label_is_as_high_as_its_text(self):
+        done = run_on(self.name, self.apk, ["texts"], timeout=120)
+        seen = [tuple(map(int, each)) for each in re.findall(r"> (\d+) lines: (\d+) of (\d+)", done.output)]
+        self.assertEqual([lines for lines, *_ in seen[:5]], [1, 2, 3, 10, 2], done.output)
+        self.assertEqual(len(seen), 12, done.output)
+        for lines, view, text in seen:
+            self.assertLessEqual(abs(view - text), 1, (lines, done.output))
+
+    def test_a_finger_finds_what_a_person_sees(self):
+        scale = "settings put global animator_duration_scale "
+        self.phone.adb("shell", scale + "1")
+        self.addCleanup(self.phone.adb, "shell", scale + "0", check=False)
+        done = run_on(self.name, self.apk, ["touches"], timeout=180)
+        self.assertEqual([line[2:] for line in done.output.splitlines() if line.startswith("> ")], [
+            "cover: fades", "behind: pressed",
+            "sheet: open, its list is at the top", "a pull up: open, its list has scrolled",
+            "a pull down: open, its list is at the top", "a pull down at the top: closed",
+            "branch: opened, 1 open", "branch: closed, 0 open",
+        ], done.output)
+
+    def test_it_ends_without_an_error(self):
+        self.assertEqual(self.done.exit, 0, self.done.output)
+
+    def test_a_broken_contract_is_a_crash(self):
+        done = run_on(self.name, self.apk, ["contract"], timeout=120)
+        self.assertEqual(done.exit, 134, done.output)
+        self.assertNotIn("> ", done.output)
+
+    def test_a_person_saves_a_file_and_opens_it(self):
+        clean = ("shell", f"rm -f /sdcard/Download/{FILE.partition('.')[0]}*")
+        self.phone.adb(*clean, check=False)
+        self.addCleanup(self.phone.adb, *clean, check=False)
+        person = Person(self.phone, NAME, [
+            ("Save File", True), ("(?i)save", True), (r"saved .*", False), ("Open File", True), (re.escape(FILE), True), (r"opened .*", False)])
+        person.start()
+        done = run_on(self.name, self.apk, ["files"], timeout=300)
+        self.assertEqual((person.missed, done.exit), ("", 0), done.output)
+        # Just after the writing, Android's own list still says that the file has no bytes. So the app hears how many were written.
+        self.assertIn(f"> saved {FILE}, 8 bytes\n", done.output)
+        self.assertIn("> read 'La la la'\n", done.output)
+        self.assertIn(f"> opened {FILE}, 8 bytes, kept true\n", done.output)
+
+
+class TestAndroid16(OnAndroid, unittest.TestCase):
+    name = "android"
+
+
+class TestAndroid10(OnAndroid, unittest.TestCase):
+    name = "android-10"
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -179,9 +179,7 @@ def lend(writer, core: Core, called: tuple[int, int]) -> None:
                 each.weak for each in captures) and number not in function.get("defaults", ()) and (
                 writer.target.language.closure_category in writer.types[given.type].categories):
             name = writer.value(core, core.feature.parameters[called[0]], function, Slot(""))[0]
-            writer.lent[source] = lent(writer, name, number) if not chosen else "%s && %s" % (writer.asked((), [(
-                function["module"], function.get("declared_in", function["name"]) + "#", function["n"])]), lent(
-                    writer, name, number))
+            writer.lent[source] = f"{writer.final(function)} && " * bool(chosen) + lent(writer, name, number)
 
 
 def emit_callable(writer, core: Core, emit) -> tuple[str, int, str]:
@@ -193,7 +191,6 @@ def emit_callable(writer, core: Core, emit) -> tuple[str, int, str]:
     param_texts, body_lines, extra = [], [], {}
 
     def filled(template: Template) -> str:
-        # What follows the body is on the line of the function value again.
         given = {"env": [env], "params": param_texts, "body": body_lines, **extra,
                  "line": [writer.on_line(core, "\n")[:-1]]}
         return template.fill(lambda slot: slot.joined([text for text in given[slot.name] if text])
@@ -201,7 +198,7 @@ def emit_callable(writer, core: Core, emit) -> tuple[str, int, str]:
 
     def written(definition: Template, value: Template) -> tuple[str, int, str]:
         code, text = filled(definition), filled(value)
-        writer.closures.append(writer.on_line(core, code))
+        writer.closures.append(code)
         return text, value.precedence, value.operator
 
     effects = [each for each in writer.target.language.features

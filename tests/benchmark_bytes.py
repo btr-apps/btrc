@@ -38,7 +38,7 @@ Image picture(i64 rows) {
 
 i64 run(string name, i64 items, i64 rounds) {
 	Image image = picture(items);
-	AESGCMKey key = AESGCMKey(MemoryRange.allocate<u8>(32));
+	AESGCM cipher = AESGCM(MemoryRange.allocate<u8>(32));
 	MemoryRange<u8> nonce = MemoryRange.allocate<u8>(12);
 	MemoryRange<u8> none = MemoryRange.allocate<u8>(0);
 	MemoryRange<u8> file = none;

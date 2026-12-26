@@ -87,7 +87,8 @@ class ClosesFlow:
                 self.refuse(word, f"'{loc.text}' is closed{tail}: only a function with '{self.tag}' can leave it so")
             if st in UNCLOSED and not stays:
                 verb = "may not be" if st == MAYBE or tail.startswith(" if") else "must be"
-                self.refuse(word, f"'{loc.text}' {verb} closed{tail}")
+                given = f": what keeps it says '{self.tag}' on that parameter" * bool(self.checker.table.own["types"])
+                self.refuse(word, f"'{loc.text}' {verb} closed{tail}{given}")
 
     def check_alive(self, env: dict[Local, int], loc: Local | None, word: Word) -> None:
         if (st := env.get(loc)) in (CLOSED, MAYBE):
@@ -221,16 +222,14 @@ class ClosesFlow:
     def loop_stmt(self, node: Core, env: dict[Local, int]) -> dict[Local, int] | None:
         feat = node.feature
         body = marked(node, "loop")
-        cond, step = (next((v for p, v in flow_analysis.operands(node) if p.takes == "value" and p.guard is each), None)
-                      for each in (None, True))
+        cond = flow_analysis.loop_test(node)
+        step = next((v for p, v in flow_analysis.operands(node) if p.takes == "value" and p.guard is True), None)
         cur, before, exits = None, dict(env), []
         frame = {"loop": True, "depth": len(self.loops), "outer": set(env), "brk": [], "cont": []}
 
         def test(state: dict[Local, int]) -> dict[Local, int]:
-            if cond is None:
-                return dict(state)
             self.expr(cond, state, False)
-            exits.append(self.apply_truth(state, cond, False))
+            exits.extend([self.apply_truth(state, cond, False)] * (not flow_analysis.always(cond, True)))
             return self.apply_truth(state, cond, True)
 
         self.loops.append(frame)

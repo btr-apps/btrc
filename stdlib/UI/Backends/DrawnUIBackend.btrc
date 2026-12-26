@@ -92,6 +92,7 @@ public class DrawnUIBackend implements IUIBackend, IFrameCapture {
 	public ViewLook viewLook { get => ViewLook(rowMargin = 12.0); }
 	/// A test and an image have nobody who has asked for less.
 	public bool reducesMotion { get => false; }
+	public bool hasHighContrast { get => false; }
 
 	@inline @noThrow public void bindScene(ViewTree tree, LayoutEngine layout) {
 		self.boundTree = tree;

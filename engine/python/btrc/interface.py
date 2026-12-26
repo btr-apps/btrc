@@ -14,7 +14,7 @@ from .lexer import number
 from .loader import ACCESS, TYPE, TYPE_NAME, VALUE, Language
 from .parser import LEAF, MANY, MEMBER, NODE
 from .reader import qualifiers, split
-from .type_names import children, collect_effects, constant, nodes, written
+from .type_names import children, collect_effects, constant, nodes, quoted, written
 
 
 def by_itself(language: Language, node: list) -> list | None:
@@ -128,7 +128,8 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
         found["exported"] = [next(c[2] for p, c in parameters if p.takes == "String")[1:-1], str(exported.values[0])]
     before, before_params, fields = len(found["errors"]), len(found["parameters"]), len(found["fields"])
     types = {parameter.of: written(language, child) for parameter, child in parameters if parameter.kind == TYPE}
-    value = next((constant(language, c) for p, c in parameters if p.takes == "value" and c[0] == NODE), None)
+    value = next((constant(language, c) or quoted(language, c)
+                  for p, c in parameters if p.takes == "value" and c[0] == NODE), None)
     if any(p.has("body") or p.has("declares") for p in feature.parameters):
         found.update(label=found["label"] or feature.label, entry=found["entry"] or bool(feature.annotation("entry")))
     found["object"] = found["object"] or any(p.has("self") for p in feature.parameters)
@@ -209,7 +210,7 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
                 [given] = [c for p, c in parameters if p.takes == "value"]
                 found.setdefault("constants", []).append(settled_default(language, given))
                 if given[0] == NODE and any(p.has("place") for p in language.grammar.patterns[given[1]][0].parameters):
-                    found.setdefault("placed", {})[str(found["defaults"][-1])] = given[1]
+                    found.setdefault("placed", {})[str(found["defaults"][-1])] = [given[1]]
             found.get("names", []).append(child[2])
         for inherits in ("extends", "underlying"):
             if parameter.has(inherits) and types[parameter.of]:
@@ -371,6 +372,8 @@ def mentioned(language: Language) -> list[list[tuple]]:
                     names |= {(position, each, -1) for each in LOOKED_UP.get(parameter.kind, ())}
                 elif parameter.has("memberOf") and parameter.kind in ("Field", "Function"):
                     names.add((position, "Member", -1))
+        if overloads[0] is language.reads:  # by itself a name is a variable, or a type parameter's length
+            names = {each for each in names if each[1] != TYPE}
         found.append(sorted(names))
     return found
 
