@@ -176,6 +176,10 @@ public class Legibility {
 		}
 		self.asked += 1;
 		Look look = shown.look(piece, part);
+		if (piece == Piece.SliderFill && look.ground == null && look.over == null && look.edge == null) {
+			// A theme can leave it out, since the thumb is where the value is.
+			return null;
+		}
 		f64 least = leastContrast(piece, part.mode);
 		bool isSolid = shown.person.lessTransparency || part.place == Place.Picture;
 		Unreadable? worst = null;

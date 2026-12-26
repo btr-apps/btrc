@@ -248,7 +248,8 @@ public class Redmond extends DrawnTheme {
 
 	/// Two lines, so that one of them can be seen on every ground. They go 3 points beyond the frame. A field has none.
 	public override Look focusFrame(Part part) {
-		Look look = Look.bare(self.paint(part, TEXT)).round(Corners.all(CONTROL));
+		// Around a slider, the frame lies inside its room, and its outer corner is that of a button.
+		Look look = Look.bare(self.paint(part, TEXT)).round(Corners.all(part.around == Piece.SliderTrack ? 1.0 : CONTROL));
 		if (!part.isFocused || part.around == Piece.Field || part.around == Piece.SearchField) {
 			return look;
 		}
@@ -264,7 +265,9 @@ public class Redmond extends DrawnTheme {
 	}
 
 	public override Look switchTrack(Part part) {
-		return self.marked(part, part.height / 2.0);
+		Look look = self.marked(part, part.height / 2.0);
+		// The line of a checkbox gets weaker under a finger, and that of a switch doesn't.
+		return part.isPressed && part.isEnabled && !part.isOn ? look.bordered(Edge(self.paint(part, STRONG), 1.0)) : look;
 	}
 
 	/// The knob gets larger under the pointer. Under a finger it gets longer, toward the middle of the track.
@@ -306,7 +309,7 @@ public class Redmond extends DrawnTheme {
 	}
 
 	public override Look segmentTrack(Part part) {
-		return Look.bare(self.paint(part, part.isEnabled ? TEXT : DISABLED));
+		return Look.bare(self.paint(part, part.isEnabled ? TEXT : DISABLED)).round(Corners.all(CONTROL));
 	}
 
 	/// Only words, with a short line of the accent below the chosen one.

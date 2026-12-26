@@ -8,6 +8,7 @@
 //!
 //! - `film`: the pictures of a film, in which a person uses some of the controls.
 //! - `hover`, `pressed` or `focus`: every control as it looks with the pointer over it, pressed, or reached with Tab, in `SoMa-focus-light.png`.
+//! - `open`: with the menu of the picker open, in `SoMa-open-light.png`.
 //! - `contrast`: for a person who wants more contrast, in `SoMa-contrast.png`.
 //! - `large`: with texts one and a half times as large, in `SoMa-large-light.png`.
 

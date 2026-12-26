@@ -11,7 +11,7 @@ import Library.UI.Tree.Session;
 import Library.UI.View.View;
 
 /// How much around a control belongs to its picture, in points: a focus frame and a shape that grows stand out of it.
-const f64 AROUND = 4.0;
+const f64 AROUND = 8.0;
 /// The most frames that a change of state gets to end, a tenth of a second each.
 const i64 MOST_FRAMES = 40;
 
@@ -19,12 +19,14 @@ const i64 MOST_FRAMES = 40;
 const string HOVER = "hover";
 const string PRESSED = "pressed";
 const string FOCUS = "focus";
+const string OPEN = "open";
 
 bool isState(string word) {
-	return word == HOVER || word == PRESSED || word == FOCUS;
+	return word == HOVER || word == PRESSED || word == FOCUS || word == OPEN;
 }
 
-/// The picture for `state`, or as nobody touches it if that is empty. Only one control can be in it at a time, so each is brought into it by itself, drawn, and copied into the picture of all.
+/// The picture for `state`, or as nobody touches it if that is empty. Only one control can be in it at a time, so each is brought into it by itself,
+/// drawn, and copied into the picture of all. For `open` it's the window with the menu of the picker.
 Image pictureOfState(UISession session, DrawnBackend backend, string state, f64 scale) {
 	FrameBuffer frame = FrameBuffer();
 	rest(session, backend);
@@ -33,6 +35,7 @@ Image pictureOfState(UISession session, DrawnBackend backend, string state, f64 
 	if (state.isEmpty) {
 		return all;
 	}
+	Image before = frame.copy();
 	if (state == FOCUS) {
 		Handle<View> first = Handle();
 		while (session.dispatchEvent(UISyntheticEvent.KeyPress("Tab"))) {
@@ -41,7 +44,7 @@ Image pictureOfState(UISession session, DrawnBackend backend, string state, f64 
 				break;
 			}
 			first = first.isNone ? focused : first;
-			take(session, backend, focused, frame, all, scale);
+			take(session, backend, focused, frame, before, all, scale);
 		}
 		return all;
 	}
@@ -50,13 +53,25 @@ Image pictureOfState(UISession session, DrawnBackend backend, string state, f64 
 		if (place == null) {
 			continue;
 		}
+		bool isPicker = session.tree.kindOf(node) == ControlKind.Picker;
+		if (state == OPEN ? !isPicker : isPicker && state == PRESSED) {
+			// A press opens the menu of a picker, so nobody sees it pressed.
+			continue;
+		}
 		Point middle = Point(place.x + place.width / 2.0, place.y + place.height / 2.0);
+		if (state == OPEN) {
+			backend.pointerDown(middle, 0);
+			backend.pointerUp(middle, 0);
+			rest(session, backend);
+			backend.captureFrame(frame);
+			return frame.copy();
+		}
 		if (state == PRESSED) {
 			backend.pointerDown(middle, 0);
 		} else {
 			backend.point(middle);
 		}
-		take(session, backend, node, frame, all, scale);
+		take(session, backend, node, frame, before, all, scale);
 		// Nothing gets clicked.
 		session.dispatchEvent(UISyntheticEvent.PointerCancel(0));
 		backend.point(null);
@@ -87,8 +102,9 @@ void rest(UISession session, DrawnBackend backend) {
 	}
 }
 
-/// Copies `node` into `all` as it is when it has come to rest in its state.
-void take(UISession session, DrawnBackend backend, Handle<View> node, FrameBuffer frame, Image all, f64 scale) {
+/// Copies `node` into `all` as it is when it has come to rest in its state. Only what differs from `before` is copied, so that the frames of two
+/// buttons beside each other are both in the picture.
+void take(UISession session, DrawnBackend backend, Handle<View> node, FrameBuffer frame, Image before, Image all, f64 scale) {
 	rest(session, backend);
 	backend.captureFrame(frame);
 	Rect? place = session.host.layout.frame.rectOf(session.tree, node);
@@ -100,7 +116,14 @@ void take(UISession session, DrawnBackend backend, Handle<View> node, FrameBuffe
 	i64 top = Math.max(0, i64((place.y - AROUND) * scale));
 	i64 bottom = Math.min(all.height, i64((place.y + place.height + AROUND) * scale));
 	for (i64 y = top; y < bottom; y += 1) {
-		i64 begins = (y * all.width + left) * 4;
-		all.bytes.copyRange(begins, frame.pixels(), begins, Math.max(0, right - left) * 4);
+		for (i64 x = left; x < right; x += 1) {
+			i64 at = (y * all.width + x) * 4;
+			for (i64 channel = at; channel < at + 4; channel += 1) {
+				u8 now = frame.pixels()[channel];
+				if (now != before.bytes[channel]) {
+					all.bytes[channel] = now;
+				}
+			}
+		}
 	}
 }
