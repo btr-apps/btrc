@@ -24,6 +24,7 @@ from pathlib import Path
 from unittest import mock
 
 import real_headers
+from shared_tools import address_sanitizer
 from test_net_limits import KILL_AFTER, LimitsTestCase
 from test_stdlib_tls import _find_openssl3
 
@@ -48,7 +49,7 @@ import Library.System.Terminal;
 void careless(MemoryRange<u8> key) {
 	key[0] |= 1;
 	BigInt number = BigInt.fromBigEndian(key);
-	number.modPow(BigInt.fromU64(65537), number + BigInt.fromU64(2)).wipe();
+	bool _odd = number.modPow(BigInt.fromU64(65537), number + BigInt.fromU64(2)).isOdd;
 	SHA512.hash(key).wipe();
 }
 
@@ -217,7 +218,7 @@ MemoryRange<u8> curve(NISTCurve curve, string what, MemoryRange<u8> key) {
 }
 
 void privateKey(string what, MemoryRange<u8> text) {
-	X509PrivateKey key = X509PrivateKey.parsePEMBytes(text);
+	X509PrivateKey key = X509PrivateKey.parsePEM(text);
 	if (what == "sign") {
 		key.sign(X509SignatureAlgorithm.RsaPssSha256, "message".toBytes()).wipe();
 	}
@@ -509,10 +510,13 @@ class Operations(LimitsTestCase):
 
 class TestTheAddressSanitizer(Operations):
     def test_it_finds_nothing(self) -> None:
-        secrets, program = self.secrets(), self.program("cc", "-O1 -fsanitize=address")
+        secrets = self.secrets()
+        with address_sanitizer(self, self.tmp):
+            program = self.build("Sanitized", PROGRAM, profile="release")
         for operation in OPERATIONS:
             secret = secrets.get(operation.split()[0], secrets[""])[0]
-            ran = subprocess.run([program, operation, str(len(secret)), "show"], input=secret.hex().encode(), capture_output=True, timeout=KILL_AFTER, env={"ASAN_OPTIONS": "detect_leaks=0"})
+            ran = subprocess.run([program, operation, str(len(secret)), "show"], input=secret.hex().encode(), capture_output=True, timeout=KILL_AFTER,
+                                 env={"ASAN_OPTIONS": "detect_leaks=0", "PATH": "/usr/bin"})
             self.assertEqual((ran.stderr.decode(), ran.returncode), ("", 0), operation)
 
 
