@@ -1,0 +1,20 @@
+//! Moved from test_vectors.Vectors.
+
+import Library.Testing.Test;
+
+@dsp public f32x4 gain(f32x4 s, f32 g) {
+	return s * g;
+}
+
+@gpu(compute) public void saxpy(ReadBuffer<f32> a, ReadWriteBuffer<f32> out, f32 k) {
+	u32 i = GPU.globalId().x;
+	out[i] = a[i] * k;
+	GPU.waitForWorkgroup();
+}
+
+@test void dspAndGpuEffectAndStageChecks() {
+	Test.prints(["4", "6"]);
+	f32x4 r = gain(f32x4(2.0, 3.0, 4.0, 5.0), 2.0);
+	Console.print(r.x);
+	Console.print(r.y);
+}
