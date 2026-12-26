@@ -78,6 +78,7 @@ class Declarations:
         self.declarations: list[dict] = []
         self.imports: list[list] = []
         self.counts: dict[str, int] = {}  # how many times each name is declared so far
+        self.fields: list[list] = []  # those of the last declaration, as its interface has them with their trees
 
     def read(self, found: list[tuple]) -> dict:
         """Adds what each tree of a file declares, and returns what the parse of the file gives.
@@ -93,8 +94,8 @@ class Declarations:
                 own = sorted(numbers(whole, set())) if members else None
                 type, has = self.add(None, renumber(whole, own.index) if members else whole, base, own), []
                 type.update({"end": end[0]} if end else {})
-                plain, declared = loaded.default_constructor, type["declares"]
-                stored = {name.split(".")[1]: name for name, *_ in declared["fields"] if "." in name}  # with no code
+                plain, declared, fields = loaded.default_constructor, type["declares"], self.fields
+                stored = {synthesized.called(name): name for name, *_ in fields if "." in name}  # with no code
                 for each, stub in members:  # where a member was, the type's tree names the declaration that it became
                     first = each[3]
                     last = {"end": base + max(numbers(each, set()), default=first) + 1} if end else {}
@@ -111,20 +112,21 @@ class Declarations:
                         self.report(first, "E0141", f"'{declared['name']}' has nothing that closes '{each}'")
                 if declared.get("kind") == "TypeName" and declared["constructed"] and not any(
                         each.get("constructor") for each in has):
-                    tree, acc = (synthesized.memberwise_constructor(loaded, whole, declared)  # it gets the default one
-                                 if declared["reference_counted"] is None
-                                 else ([*plain[:4], [n or [LEAF, 0, declared["name"]] for n in plain[4]]], "public"))
-                    added = self.add(type, tree, first, None, acc)
+                    tree, access = (synthesized.memberwise_constructor(loaded, declared, fields)  # it gets this one
+                                    if declared["reference_counted"] is None and loaded.from_fields is not None else
+                                    ([*plain[:4], [n or [LEAF, 0, declared["name"]] for n in plain[4]]], "public"))
+                    added = self.add(type, *lowering.expand_item(loaded, tree, None), first, None, access)
                     added["declares"]["memberwise"] = declared["reference_counted"] is None
                     if added["declares"]["memberwise"]:
                         said = declared.get("consts", {})  # the range that a value for a const field has to be in
-                        given = [*enumerate(synthesized.stored(loaded, whole, declared["name"]))]
                         added["declares"].update(
-                            param_ranges=[[at, *said[name]] for at, (_, _, name, *_) in given if said.get(name)],
-                            placed={str(at): [value[1], *(each[2] for each in value[4])] for at, (*_, value) in given
+                            param_ranges=[[at, *said[each[0]]] for at, each in enumerate(fields) if said.get(each[0])],
+                            placed={str(at): [value[1], *(each[2] for each in value[4])]
+                                    for at, (*_, value) in enumerate(fields)
                                     if at in added["declares"]["defaults"] and is_literal(loaded, value)})
                     added.update({"implicit": True, "end": added["first"]} if end else {})
-                for each, known in synthesized.derived_members(loaded, declared, whole, [each["name"] for each in has]):
+                names = [each["name"] for each in has]
+                for each, known in synthesized.derived_members(loaded, declared, fields, names):
                     added = self.add(type, *lowering.expand_item(loaded, each, None), first, None)
                     added["declares"].update(known, derived=True)
                     added.update({"implicit": True, "end": added["first"]} if end else {})
@@ -162,7 +164,7 @@ class Declarations:
         synthesized.finish_variants(loaded, interface, self.counts,
                                     lambda name, inside, token: self.again(name, inside, at(token)))
         vnames = set(interface.get("variants") or ())
-        for name, type, access, uninitialized, token, weak in interface["fields"]:
+        for name, type, access, uninitialized, token, weak, *_ in interface["fields"]:
             if name in vnames:
                 if all(f[0] != name for f in fields):
                     fields.append([name, type, access, uninitialized, weak])
@@ -187,7 +189,7 @@ class Declarations:
         if kept:
             interface["constraints"] = kept
         layout.finish_member(interface, outer, self.counts, self.again, first, table, loaded)
-        interface["fields"], interface["generics"] = fields, generics
+        self.fields, interface["fields"], interface["generics"] = interface["fields"], fields, generics
         contracts = {str(token): self.tokens.bracketed(at(token)) for token in interface.pop("contracts", ())}
         self.counts[label] = self.counts.get(label, 0) + 1
         self.declarations.append({"label": label, "n": self.counts[label] - 1, "tree": tree, "declares": interface,

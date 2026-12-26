@@ -168,26 +168,59 @@ def words(source: str) -> set[str]:
     return set(re.findall(r"[A-Za-z_]\w*", source))
 
 
+class Lines:
+    """The lines of a file. What stands on main's line in front of it or in its body gets a line of its own, so that a comment stays
+    with its mistake, and so that the column doesn't depend on the function's name."""
+
+    def __init__(self, text: str):
+        self.breaks: list[tuple[int, int, str]] = []  # a line begins at the second of these places, and with this text
+        if main := MAIN.search(text):
+            begin = text.rfind("\n", 0, main.start()) + 1
+            if (before := text[begin:main.start()].rstrip()).endswith((";", "}")):
+                self.breaks.append((begin + len(before), main.start(), ""))
+            body = text.find("{", main.end()) + 1
+            if body and (first := re.compile(r" *(?=[^\s}])").match(text, body)):
+                self.breaks.append((body, first.end(), "\t"))
+                last = text.find("\n", body) if "\n" in text[body:] else len(text)
+                inside = text[first.end():last].rstrip()
+                if inside.count("}") - inside.count("{") == 1 and inside[:-1].rstrip():
+                    self.breaks.append((first.end() + len(inside[:-1].rstrip()), first.end() + len(inside) - 1, ""))
+        self.main = main
+        self.starts = [0, *(found.end() for found in re.finditer("\n", text))]
+        for end, start, begin in reversed(self.breaks):
+            text = f"{text[:end]}\n{begin}{text[start:]}"
+        self.lines = text.split("\n")
+
+    def place(self, line: int, column: int) -> tuple[int, int]:
+        """Where the character is now that was at this line and column."""
+        at, start = self.starts[line - 1] + column - 1, self.starts[line - 1]
+        for _, first, begin in self.breaks:
+            if first <= at:
+                line += 1
+                start = first - len(begin) if first >= start else start
+        return line, at - start + 1
+
+    def in_head(self, line: int, column: int) -> bool:
+        """Whether that is in `void main()` itself."""
+        at = self.starts[line - 1] + column - 1
+        return self.main is not None and self.main.start(1) < at < self.main.end()
+
+
 def with_comments(made: Made) -> dict[str, str]:
     """The files of a wrong program, with each error beside its line."""
-    lines, joined = {file: text.split("\n") for file, text in made.files.items()}, {}
-    for file, text in made.files.items():  # `void f() { }void main() {`: each gets a line, so a comment stays with what it is about
-        if found := re.search(rf"(?m)^(.*[;}}]) *(?={MAIN.pattern})", text):
-            at = text.count("\n", 0, found.start())
-            joined[file], lines[file][at:at + 1] = at + 1, [found[1], lines[file][at][len(found[0]):]]
+    files = {file: Lines(text) for file, text in made.files.items()}
     for error in reversed(made.errors):
         file, line, column, code, message = REPORT.fullmatch(error).groups()
-        if file not in lines or not line:
+        if file not in files or not line:
             raise Unmovable("an error without a line in its modules")
-        if file in joined and (int(line), int(column)) > (joined[file], len(lines[file][joined[file] - 1])):
-            line = int(line) + 1
         if "forbidden here (gpu" in message:  # what only a shader may do, main forbids
             raise Unmovable("an error about main")
-        text = lines[file][int(line) - 1]
-        if (main := MAIN.search(text)) and int(column) > main.start(1):
-            raise Unmovable("an error in the line of main")
-        lines[file][int(line) - 1] = f"{text.rstrip()} // {column}: error {code}: {MENTION.sub(ENTRY, ' '.join(message.split()))}"
-    return {file: "\n".join(text) for file, text in lines.items()}
+        in_head = files[file].in_head(int(line), int(column))  # there, the column depends on the function's name
+        row, column = files[file].place(int(line), int(column))
+        lines = files[file].lines
+        place = "" if in_head else f"{column}: "
+        lines[row - 1] = f"{lines[row - 1].rstrip()} // {place}error {code}: {MENTION.sub(ENTRY, ' '.join(message.split()))}"
+    return {file: "\n".join(each.lines) for file, each in files.items()}
 
 
 def program(test: Literal, made: Made, name: str) -> Program:

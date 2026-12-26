@@ -1,6 +1,6 @@
 //! Suite: builds packages of tests and runs their tests, on all processors at once.
 
-import BtrcTest.{Builder, DeviceRun, KeptResults, Report, SuiteEvent, TestPackage, TestRun, WrongPrograms};
+import BtrcTest.{Builder, DeviceRun, KeptResults, OwnFiles, Report, Rewording, SuiteEvent, TestPackage, TestRun, WrongPrograms};
 import Library.Core.Concurrency.{BlockingQueue, JobQueue, Task};
 import Library.Core.Data.{JSON, JSONNode};
 import Library.Core.Time.Clock;
@@ -26,6 +26,12 @@ struct SuiteOptions {
 	const i64 jobs;
 	/// The devices on which all tests run in place of this computer, by the names of tests/devices.
 	const Vector<string> devices;
+	/// Whether each package's saved state of its build is deleted as soon as it is built.
+	const bool forgets = false;
+	/// Whether the packages are only checked for errors of the compiler. Nothing is built then, and no test runs.
+	const bool isCheck = false;
+	/// Whether a comment beside a mistake gets the compiler's words, where only these are others.
+	const bool rewords = false;
 
 	bool wants(string test) {
 		return self.names.isEmpty || self.names.filter((name) => test.contains(name)).length > 0;
@@ -89,12 +95,19 @@ class Suite {
 	private void build(i64 number) {
 		TestPackage package = self.packages[number].source;
 		self.building += 1;
-		self.builds.push(BuildRequest(number, package.folder, self.options.profile, package.data.clone()));
+		self.builds.push(BuildRequest(number, package.folder, self.options.profile, package.data.clone(), self.options.isCheck));
 	}
 
 	/// Compares the errors of a package of wrong programs with its comments.
 	private void compare(SuitePackage package, Vector<string> errors) {
-		for each in compared(package.source.named, errors) {
+		Vector<NamedError> named = package.source.named.clone();
+		if (self.options.rewords) {
+			for place in reword(package.source.folder, named.filter((each) => self.options.wants(each.place)), errors) {
+				Console.print(f"reworded {Path.join(package.source.folder, place)}");
+			}
+			named = TestPackage(package.source.folder).named.clone();
+		}
+		for each in compared(named, errors) {
 			string? wrong = each.wrong;
 			if (!self.options.wants(each.place)) {
 				continue;
@@ -192,12 +205,19 @@ class Suite {
 
 	private void takeBuild(BuiltPackage built) {
 		SuitePackage package = self.packages[built.package];
+		if (self.options.forgets) {
+			forgetBuild(package.source.folder);
+		}
 		if (package.source.kind == PackageKind.WrongPrograms) {
 			self.compare(package, built.errors);
 			return;
 		}
 		for error in built.errors.slice(0, Math.min(MOST_ERRORS, built.errors.length)) {
 			self.report.fail("", package.source.folder, "", error);
+		}
+		if (self.options.isCheck && built.errors.isEmpty) {
+			self.report.pass("", package.source.folder, "", built.nanos);
+			return;
 		}
 		if (built.program.isEmpty || !built.errors.isEmpty) {
 			if (built.errors.isEmpty) {
