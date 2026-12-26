@@ -3,7 +3,7 @@
 import Library.Core.Collections.Handle;
 import Library.Geometry.Rect;
 import Library.UI.{ControlCatalog, IconCatalog, ThemeCatalog};
-import Library.UI.Drawn.{ControlState, ControlTexts};
+import Library.UI.Drawn.{ControlState, ControlTexts, DrawnChoices};
 import Library.UI.Layout.TextMeasurer;
 import Library.UI.Themes.{Appearance, DrawnTheme, Glyph, Look, Part, TextSetter, TextStyle};
 import Library.UI.Tree.ViewTree;
@@ -85,10 +85,7 @@ class DrawnTexts implements ITextMeasurer {
 				Room box = self.appearance.room(Piece.Picker, part);
 				return Size(Math.ceil(self.widestOption(tree, control, Piece.Picker, font, part) + 2.0 * box.padding + box.gap + self.appearance.glyph(Piece.Picker, IconKind.ChevronDown, part).size), box.height);
 			case ControlKind.SegmentedControl:
-				Room track = self.appearance.room(Piece.SegmentTrack, part);
-				f64 choices = f64(Math.max(1, tree.optionsOf(control).length));
-				f64 choice = Math.ceil(self.widestOption(tree, control, Piece.Segment, font, part) + 2.0 * self.appearance.room(Piece.Segment, part).padding);
-				return Size(choices * choice + (choices - 1.0) * track.gap + 2.0 * track.padding, track.height);
+				return sizeOfChoices(tree, control, self.appearance, self.setter, part);
 			default:
 				return desktopControlSize(tree, control, (text, own) => self.extentOf(text, Piece.Window, own, part));
 		}

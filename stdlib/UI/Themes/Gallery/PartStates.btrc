@@ -198,6 +198,10 @@ ShownState shown(DrawnTheme theme, Piece piece, Part part, string name) {
 	if (below == null) {
 		Rect place = Rect(MARGIN, MARGIN, size.width, size.height);
 		Vector<PlacedPart> parts = [PlacedPart(piece, place, part)];
+		if (piece == Piece.Tab && part.isOn && theme.hasTabs) {
+			Room mark = theme.room(Piece.TabMark, part);
+			parts.insert(0, PlacedPart(Piece.TabMark, Rect(place.x + mark.padding, place.y + place.height - mark.across - mark.height, place.width - 2.0 * mark.padding, mark.height), part));
+		}
 		if (part.isFocused) {
 			parts.push(frameAround(theme, piece, place, part));
 		}

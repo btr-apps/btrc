@@ -83,6 +83,7 @@ public class MountainView extends DrawnTheme {
 	public MountainView(Color? seed = null) {
 		super();
 		self.symbols = MaterialSymbols();
+		self.hasTabs = true;
 		// 24 points above the answers of a question, with the 8 that are always there.
 		self.answersAtEnd = true;
 		self.answersRoom = 16.0;
@@ -143,6 +144,8 @@ public class MountainView extends DrawnTheme {
 				return self.buttonRoom(part);
 			case Piece.Tab:
 				return Room(48.0, 16.0);
+			case Piece.TabMark:
+				return super.room(piece, part);
 			case Piece.ScrollThumb:
 				return Room(24.0, 2.0, width = part.isHovered || part.isPressed ? 8.0 : 4.0);
 			case Piece.Menu:
