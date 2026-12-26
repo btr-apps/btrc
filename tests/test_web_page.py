@@ -333,18 +333,26 @@ void main() {
         ends = ["unwanted: true", f"song.bin: {len(song)} bytes, {total}", "song.bin ends: well", "help/empty.txt: 0 bytes, 0", "help/empty.txt ends: well",
                 "help/none.txt ends: App.file 'help/none.txt': the app brings no such file. It has help/empty.txt, help/odd.txt, song.bin",
                 "help/odd.txt: 1 bytes, 49", "help/odd.txt ends: odd"]
-        for name in ("chrome-one-thread", "chrome"):
-            with self.subTest(page=name):
-                device(name).bundled(package, bundle := self.folder / f"bundle-{name}")
-                server = web_chrome.Server(bundle)
-                self.addCleanup(server.close)
-                browser = self.browser(seconds=240)
-                self.addCleanup(browser.close)
-                browser.open(server.url)
-                more = ["App.file 'song.bin': a page with one thread can't wait for the network. `AppFile.load` reads a file without that"] if name != "chrome" else []
-                browser.wait_lines(len(ends) + len(more))
-                browser.wait(0.5)
-                self.assertEqual((sorted(browser.lines), browser.errors), (sorted(ends + more), []), browser.told())
+        with self.subTest(threads=1):
+            device("chrome-one-thread").bundled(package, bundle := self.folder / "bundle")
+            server = web_chrome.Server(bundle)
+            self.addCleanup(server.close)
+            browser = self.browser(seconds=240)
+            self.addCleanup(browser.close)
+            browser.open(server.url)
+            cannot = "App.file 'song.bin': a page with one thread can't wait for the network. `AppFile.load` reads a file without that"
+            browser.wait_lines(len(ends) + 1)
+            browser.wait(0.5)
+            self.assertEqual(sorted(browser.lines), sorted([*ends, cannot]), browser.told())
+            # The browser itself notes what a server doesn't have.
+            self.assertRegex(" ".join(browser.errors), r"^Failed to load resource: [^:]* 404 [^:]*http://127\.0\.0\.1:\d+/Files/help/none\.txt$")
+        with self.subTest(threads="many"):
+            chrome, room, output = device("chrome"), self.folder / "room", self.folder / "output"
+            room.mkdir()
+            program = chrome.bundled(package, self.folder / "bundle-threads")
+            with output.open("wb", buffering=0) as file:
+                chrome.run(program, [], 240, room, Streams(subprocess.DEVNULL, file, subprocess.STDOUT), {})
+            self.assertEqual(sorted(output.read_text().splitlines()), sorted(ends))
 
     def test_a_page_has_no_files_and_one_without_threads_cannot_wait_for_the_app_s(self):
         """A page of its own, as a person opens it. The one of a device gives its program a folder."""
