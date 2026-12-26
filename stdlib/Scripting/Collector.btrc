@@ -246,11 +246,7 @@ class ScriptCollector {
 			}
 		} catch (OutOfMemory error) {
 			// Another collection tries it again.
-			for (i64 i = 0; i < firsts.length; i += 1) {
-				if (tried[i].copied > 0 && tried[i].same == i) {
-					tried[i].replace(0, firsts[i]);
-				}
-			}
+			self.putBack(tried, firsts);
 			heap.marking = self.last;
 			return passed;
 		}
@@ -283,6 +279,64 @@ class ScriptCollector {
 		restored.clear();
 		heap.marking = self.last;
 		return passed;
+	}
+
+	/// Gives an engine that has ended copies of all lists and maps of the host that its values lead to, and lets go of the host's own.
+	/// Such a list can have a value of the engine in it. The two would keep each other then, because nothing says when the host lets go
+	/// of its list.
+	void separate() {
+		ScriptHeap heap = self.heap;
+		ScriptMachine? machine = heap.machine;
+		if (self.isFreeing || machine == null) {
+			return;
+		}
+		self.isFreeing = true;
+		try {
+			self.stop();
+			// Nothing counts as found by this number yet.
+			self.last = self.last == I32_MAX ? 1 : self.last + 1;
+			Vector<HostContents> hosts = [];
+			for (i64 i = 0; i < heap.shared.all.length; i += 1) {
+				HostContents? host = heap.shared.all[i] as HostContents?;
+				if (host != null) {
+					self.addTried(hosts, host);
+				}
+			}
+			HostReference mark = HostReference(machine, Slot.ofNull());
+			Vector<ScriptValue> firsts = [];
+			Vector<ScriptValue> copies = [];
+			try {
+				for (i64 i = 0; i < hosts.length; i += 1) {
+					self.copy(hosts, i, mark, firsts, copies);
+				}
+			} catch (OutOfMemory error) {
+				// It's tried again after the next collection.
+				self.putBack(hosts, firsts);
+				return;
+			}
+			self.putBack(hosts, firsts);
+			for (i64 i = 0; i < hosts.length; i += 1) {
+				if (hosts[i].same == i) {
+					self.takeIn(hosts[i]);
+				}
+			}
+			for (i64 i = 0; i < hosts.length; i += 1) {
+				if (hosts[i].same != i) {
+					self.standFor(hosts[i], hosts[hosts[i].same].slot);
+				}
+			}
+		} finally {
+			self.isFreeing = false;
+		}
+	}
+
+	/// Puts the first values of lists and maps back where `copy` has put its mark.
+	private void putBack(Vector<HostContents> tried, Vector<ScriptValue> firsts) {
+		for (i64 i = 0; i < firsts.length; i += 1) {
+			if (tried[i].copied > 0 && tried[i].same == i) {
+				tried[i].replace(0, firsts[i]);
+			}
+		}
 	}
 
 	/// Adds contents to those that `takeOver` tries, if the host made the list or map and nothing has found it.

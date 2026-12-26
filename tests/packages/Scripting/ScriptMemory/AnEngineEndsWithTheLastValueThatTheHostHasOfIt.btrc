@@ -1,0 +1,69 @@
+//! An engine that has ended while the host still has lists and maps with values of its scripts. The leak report at the end of the program
+//! names what is never freed.
+
+import Library.Scripting.{Engine, Value};
+import Library.Testing.{Expect, Test};
+
+ScriptValue numbered(i64 number) {
+	return ScriptValue.ofMap({"n": ScriptValue.ofInt(number)});
+}
+
+string shown(ScriptValue row, Vector<string> path) {
+	ScriptValue at = row;
+	for key in path {
+		at = at.asMap()[key] || ScriptValue.ofNull();
+	}
+	return at.toString();
+}
+
+@test void aMapThatLeadsToItselfIsFreedAfterTheEngine() {
+	ScriptValue row = numbered(1);
+	ScriptEngine engine = ScriptEngine();
+	engine.setGlobal("row", row);
+	engine.eval("row.next = row; row = null; 0");
+}
+
+@test void mapsAndListsThatLeadToEachOtherAreFreedAfterTheEngine() {
+	ScriptValue first = numbered(1);
+	Vector<ScriptValue> list = [numbered(2)];
+	ScriptValue? third = null;
+	if (true) {
+		ScriptEngine engine = ScriptEngine();
+		engine.setGlobal("first", first);
+		engine.setGlobal("list", ScriptValue.ofList(list));
+		third = engine.eval("let third = {n: 3, first: first, list: list}; first.list = list; first.third = third; push(list, first); push(list, third); third");
+		// Both see what the other changes for as long as there is the engine.
+		first.asMap()["n"] = ScriptValue.ofInt(10);
+		Expect.equal(engine.eval("third.first.n").toString(), "10");
+	}
+	ScriptValue left = third || ScriptValue.ofNull();
+	Expect.equal(list.length, 3);
+	Expect.equal(shown(first, ["n"]), "10");
+	Expect.equal(shown(first, ["third", "first", "third", "n"]), "3");
+	// The value of the script has what was in the map when the engine ended.
+	first.asMap()["n"] = ScriptValue.ofInt(11);
+	list.clear();
+	Expect.equal(shown(left, ["first", "n"]), "10");
+	Expect.equal((left.asMap()["list"] || ScriptValue.ofNull()).asList().length, 3);
+	first = ScriptValue.ofNull();
+	Expect.equal(shown(left, ["first", "third", "first", "n"]), "10");
+}
+
+@test void aListThatIsInAListOfTheHostTwiceIsStillOneInACopy() {
+	Vector<ScriptValue> inner = [];
+	Vector<ScriptValue> outer = [ScriptValue.ofList(inner), ScriptValue.ofList(inner)];
+	ScriptValue? kept = null;
+	if (true) {
+		ScriptEngine engine = ScriptEngine();
+		engine.setGlobal("outer", ScriptValue.ofList(outer));
+		kept = engine.eval("let kept = {outer: outer}; push(outer, kept); kept");
+	}
+	Vector<ScriptValue> copy = ((kept || ScriptValue.ofNull()).asMap()["outer"] || ScriptValue.ofNull()).asList();
+	Expect.equal(copy.length, 3);
+	copy[0].asList().push(ScriptValue.ofInt(7));
+	Expect.equal(copy[1].asList().length, 1);
+	// The host's own lists are as the host has left them.
+	Expect.equal(inner.length, 0);
+	inner.push(ScriptValue.ofInt(1));
+	Expect.equal(outer[1].asList().length, 1);
+}
