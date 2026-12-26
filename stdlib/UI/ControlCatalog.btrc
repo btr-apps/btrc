@@ -58,6 +58,8 @@ public const u64 PROP_BIT_Z_INDEX = u64(1) << 24;
 public const u64 PROP_BIT_IMAGE = u64(1) << 25;
 /// Selectable string option list for Picker or SegmentedControl.
 public const u64 PROP_BIT_OPTIONS = u64(1) << 26;
+/// Dirty bit: the limit of lines of a label changed.
+public const u64 PROP_BIT_MOST_LINES = u64(1) << 27;
 
 /// Irreducible retained UI tree controls (containers and leaves).
 public enum ControlKind : u8 { Window = 0, Viewport = 1, Grid = 2, Surface = 3, Toolbar = 4, Popover = 5, Dialog = 6, Label = 7, Button = 8, TextField = 9, SearchField = 10, Slider = 11, Switch = 12, Picker = 13, SegmentedControl = 14, ProgressIndicator = 15, LevelIndicator = 16, Image = 17, Canvas = 18, WebView = 19 }

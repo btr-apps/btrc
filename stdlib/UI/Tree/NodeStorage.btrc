@@ -1,12 +1,11 @@
 //! NodeStorage: dense SoA backing arrays and slot growth for `ViewTree`.
 
-import Library.UI.Layout.LayoutAlign;
 import Library.Core.Collections.Handle;
 import Library.Core.Reactive.Bindings;
 import Library.Image.{Color, Image};
 import Library.UI.ControlCatalog;
 import Library.UI.IconCatalog;
-import Library.UI.Layout.GridTrack;
+import Library.UI.Layout.{GridTrack, LayoutAlign, TextMeasurer};
 import Library.UI.MaterialCatalog;
 import Library.UI.View.Canvas;
 import Library.UI.View.ImageFit;
@@ -61,6 +60,17 @@ class NodeBinding {
 	}
 }
 
+/// The text of a label as the layout has it: how large it is, and how it was broken last. Another text or font takes it away.
+struct LaidText {
+	const bool isKnown = false;
+	const TextExtent whole = TextExtent(0.0, 1, 0.0);
+	/// The last width that was too small for the text, and its lines there.
+	const f64 width = 0.0;
+	const i64 broken = 0;
+	/// How many lines the label has now, before its limit.
+	const i64 lines = 1;
+}
+
 /// Dense preallocated SoA node storage owned by `ViewTree` (package-internal).
 class NodeStorage {
 	i64 cap;
@@ -88,6 +98,9 @@ class NodeStorage {
 	MemoryRange<f64> borderWidths;
 	MemoryRange<f64> cornerRadii;
 	MemoryRange<f64> fontSizes;
+	MemoryRange<LaidText> laidTexts;
+	/// The most lines that a label shows, or 0 without a limit.
+	MemoryRange<i64> mostLines;
 	MemoryRange<i64> selectedIndices;
 	MemoryRange<Color> bgColors;
 	MemoryRange<Color> fgColors;
@@ -164,6 +177,8 @@ class NodeStorage {
 		self.borderWidths = MemoryRange.allocate<f64>(capacity);
 		self.cornerRadii = MemoryRange.allocate<f64>(capacity);
 		self.fontSizes = MemoryRange.allocate<f64>(capacity);
+		self.laidTexts = MemoryRange.allocate<LaidText>(capacity);
+		self.mostLines = MemoryRange.allocate<i64>(capacity);
 		self.selectedIndices = MemoryRange.allocate<i64>(capacity);
 		self.bgColors = MemoryRange.allocate<Color>(capacity);
 		self.fgColors = MemoryRange.allocate<Color>(capacity);
@@ -276,6 +291,8 @@ class NodeStorage {
 		self.borderWidths = NodeStorage.moved(self.borderWidths, larger.borderWidths);
 		self.cornerRadii = NodeStorage.moved(self.cornerRadii, larger.cornerRadii);
 		self.fontSizes = NodeStorage.moved(self.fontSizes, larger.fontSizes);
+		self.laidTexts = NodeStorage.moved(self.laidTexts, larger.laidTexts);
+		self.mostLines = NodeStorage.moved(self.mostLines, larger.mostLines);
 		self.selectedIndices = NodeStorage.moved(self.selectedIndices, larger.selectedIndices);
 		self.bgColors = NodeStorage.moved(self.bgColors, larger.bgColors);
 		self.fgColors = NodeStorage.moved(self.fgColors, larger.fgColors);
@@ -337,9 +354,13 @@ class NodeStorage {
 		self.maxVals[s] = 1.0;
 		self.progresses[s] = 0.0;
 		self.opacities[s] = 1.0;
-		self.borderWidths[s] = 1.0;
-		self.cornerRadii[s] = DEFAULT_CORNER_RADIUS;
+		// What an app shows or draws itself gets no frame that it hasn't asked for.
+		bool isPlain = kind == ControlKind.Image || kind == ControlKind.Canvas;
+		self.borderWidths[s] = isPlain ? 0.0 : 1.0;
+		self.cornerRadii[s] = isPlain ? 0.0 : DEFAULT_CORNER_RADIUS;
 		self.fontSizes[s] = DEFAULT_FONT_SIZE;
+		self.laidTexts[s] = LaidText();
+		self.mostLines[s] = 0;
 		self.selectedIndices[s] = 0;
 		self.bgColors[s] = Color.transparent;
 		self.fgColors[s] = Color.transparent;
@@ -383,6 +404,11 @@ class NodeStorage {
 		self.imageFits.remove(s);
 		self.drawings.remove(s);
 		self.optionLists[s] = null;
+	}
+
+	/// What the label in slot `s` of `storage` shows: its text, or without one its title.
+	@inline @ui static string shownText(NodeStorage storage, i64 s) {
+		return storage.texts[s].isEmpty ? storage.titles[s] : storage.texts[s];
 	}
 
 	/// Takes the bindings of slot `s` out, and returns them with `rest` after them. It needs no memory.

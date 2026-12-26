@@ -50,6 +50,8 @@ public class ViewTree {
 	const NodeStorage storage;
 	public i64 nodeCount { get; private set; } = 0;
 	public i64 dirtyNodeCount { get; private set; } = 0;
+	/// Runs when a node has changed and none had before, so that the window asks for a frame.
+	@noThrow @ui Function<void()>? onFirstChange = null;
 	/// Counts what can move or resize a node, so that a layout is solved again only after such a change.
 	i64 layoutChanges = 0;
 	bool reconciling = false;
@@ -127,13 +129,26 @@ public class ViewTree {
 		}
 	}
 
-	@inline @ui private void markDirtySlot(i64 slot, u64 mask) {
+	@noThrow private void tellOfChange() {
+		@noThrow @ui Function<void()>? tell = self.onFirstChange;
+		if (tell != null) {
+			tell();
+		}
+	}
+
+	@inline @ui void markDirtySlot(i64 slot, u64 mask) {
 		self.storage.dirtyMasks[slot] = self.storage.dirtyMasks[slot] | mask;
 		self.layoutChanges += (mask & PROP_BIT_LAYOUT) != 0 ? 1 : 0;
+		if ((mask & (PROP_BIT_TEXT | PROP_BIT_TITLE | PROP_BIT_FONT_SIZE)) != 0) {
+			self.storage.laidTexts[slot] = LaidText();
+		}
 		if (self.storage.inDirty[slot] == 0) {
 			self.storage.inDirty[slot] = 1;
 			self.storage.dirtyQueue[self.dirtyNodeCount] = slot;
 			self.dirtyNodeCount += 1;
+			if (self.dirtyNodeCount == 1) {
+				self.tellOfChange();
+			}
 		}
 	}
 
@@ -451,6 +466,10 @@ public class ViewTree {
 	public f64 cornerRadiusOf(Handle<View> handle) {
 		return self.storage.cornerRadii[self.requireSlot(handle)];
 	}
+	/// The most lines that a label shows, or 0 without a limit.
+	public i64 mostLinesOf(Handle<View> handle) {
+		return self.storage.mostLines[self.requireSlot(handle)];
+	}
 	public f64 fontSizeOf(Handle<View> handle) {
 		return self.storage.fontSizes[self.requireSlot(handle)];
 	}
@@ -580,6 +599,7 @@ public class ViewTree {
 			throw InvalidArgumentError("minValue must be <= maxValue");
 		}
 		i64 s = self.requireSlot(handle);
+
 		self.storage.minVals[s] = minValue;
 		self.storage.maxVals[s] = maxValue;
 		self.storage.values[s] = Math.clamp(self.storage.values[s], minValue, maxValue);
@@ -676,6 +696,18 @@ public class ViewTree {
 		self.setNonNegProp(handle, self.storage.fontSizes, sizePt, "fontSize", PROP_BIT_FONT_SIZE | PROP_BIT_LAYOUT);
 	}
 
+	/// Lets a label show at most `most` lines, or any number of them with 0.
+	public void setMostLines(Handle<View> handle, i64 most) {
+		if (most < 0) {
+			throw InvalidArgumentError("a label can't have less than no lines");
+		}
+		i64 s = self.requireSlot(handle);
+		if (self.storage.mostLines[s] != most) {
+			self.storage.mostLines[s] = most;
+			self.markDirtySlot(s, PROP_BIT_MOST_LINES | PROP_BIT_LAYOUT);
+		}
+	}
+
 	public void setMaterial(Handle<View> handle, MaterialKind material) {
 		i64 s = self.requireSlot(handle);
 		if (self.storage.materials[s] != material) {
@@ -697,6 +729,11 @@ public class ViewTree {
 		i64 s = self.requireSlot(handle);
 		self.storage.imageFits[s] = fit;
 		self.markDirtySlot(s, PROP_BIT_IMAGE);
+	}
+
+	/// How the picture of an image fills the node. It's stretched when nobody has said how.
+	public ImageFit imageFitOf(Handle<View> handle) {
+		return self.storage.imageFits[self.requireSlot(handle)] || ImageFit.Stretch;
 	}
 
 	/// The shapes that a canvas shows, or `null` when it shows a picture.

@@ -442,7 +442,7 @@ void main() {
         """Mounts all 15+ real macOS AppKit controls, fires real BtrcUiActionTarget callbacks, pumps events, and captures live Retina RGBA8 frames."""
         lines = self._run_prog("""
 import Library.Image.{Color, Image};
-import Library.UI.Backends.AppKitBackend;
+import Library.UI.Backends.{AppKitBackend, AppKitWindow};
 import Library.Core.Collections.Handle;
 import Library.UI.BitmapFont;
 import Library.UI.ControlCatalog;
@@ -475,7 +475,7 @@ void main() {
 			be.attachWindow(win);
 			UISession ses = UISession.withBackend(be, 420.0, 320.0, 120.0, be, ThemeMode.Dark, win.backingScaleFactor, 128, true);
 			try {
-				be.attachHost(ses.host);
+				be.attachSession(ses);
 				Handle<View> root = ses.host.createNode(ControlKind.Window, "root");
 				Handle<View> vp = ses.host.createNode(ControlKind.Viewport, "vp");
 				Handle<View> grid = ses.host.createNode(ControlKind.Grid, "grid");
@@ -635,13 +635,13 @@ void main() {
 				bool actSld = be.triggerNativeAction(sld);
 				bool actPk = be.triggerNativeAction(pk);
 				bool actSeg = be.triggerNativeAction(seg);
-				bool actTf = be.triggerNativeAction(tf);
-				bool actSf = be.triggerNativeAction(sf);
+				bool actTf = be.nativeTextOf(tf) == "hello" && be.typeText(tf, "hello you");
+				bool actSf = be.nativeTextOf(sf) == "filter" && be.typeText(sf, "filters");
 				bool actionsOk = actBtn && actSw && actSld && actPk && actSeg && actTf && actSf
 					&& btnClicks == 1 && swCalls == 1 && swVal
 					&& Math.abs(sldVal - 42.0) < 0.01
 					&& pkSel == 1 && segSel == 1
-					&& tfVal == "hello" && sfVal == "filter";
+					&& tfVal == "hello you" && sfVal == "filters";
 
 				// Live IFrameCapture through UISession (backed by AppKitBackend.captureFrame).
 				Image cap = shot(ses);
@@ -836,7 +836,7 @@ void main() {
             mod = nb["module"]
             for sym in nb.get("symbols", []):
                 if "." in sym:
-                    cls, sel = sym.split(".", 1)
+                    cls, sel = sym.lstrip("+-").split(".", 1)
                     fn = f"{cls}_{sel.rstrip(':').replace(':', '_')}"
                     fn_is = f"{cls}_is{sel[0].upper()}{sel[1:]}" if ":" not in sel else ""
                     used = bool(re.search(rf"\b{re.escape(fn)}\b", all_src)) or (

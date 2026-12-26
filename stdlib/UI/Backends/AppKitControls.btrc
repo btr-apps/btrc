@@ -24,6 +24,7 @@ const u64 APPKIT_IMAGE_POS_LEADING = 7;
 const u32 CG_IMAGE_ALPHA_LAST = 3;
 const i32 CG_RENDERING_INTENT_DEFAULT = 0;
 const f64 RGBA_CHANNEL_MAX = 255.0;
+const u64 APPKIT_BREAK_AT_WORDS = 0;
 const i64 RGBA_BITS_PER_COMPONENT = 8;
 const i64 RGBA_BITS_PER_PIXEL = 32;
 const f64 LEVEL_WARNING_RATIO = 0.75;
@@ -123,13 +124,26 @@ CGColor? cgColorOf(Color color) {
 	return isInteractiveAppKitControl(kind) || kind == ControlKind.LevelIndicator;
 }
 
-/// What AppKit calls when a control is used or a menu item is chosen. Whoever keeps it closes it.
+/// What AppKit calls when a control is used, and when a person types into a field. Whoever keeps it closes it.
 struct ActionTarget {
 	const UIActionTarget target;
+	const UIFieldEvents? typing;
 
-	@noThrow ActionTarget(@closes UIActionTarget target) {
+	@noThrow ActionTarget(@closes UIActionTarget target, @closes UIFieldEvents? typing = null) {
 		self.target = target;
+		self.typing = typing;
 	}
+
+	/// Closes both, so that AppKit's calls do nothing any more.
+	@noThrow void close() {
+		self.target.close();
+		self.typing?.close();
+	}
+}
+
+/// Whether a person types text into a control of this `kind`.
+@inline @realtime bool isAppKitField(ControlKind kind) {
+	return kind == ControlKind.TextField || kind == ControlKind.SearchField;
 }
 
 /// The method of `UIActionTarget` that AppKit calls.
@@ -157,8 +171,8 @@ ObjcSel actionSelector() {
 	}
 }
 
-/// An `NSImage` with a copy of the pixels of `image`, which is `RGBA8` in sRGB.
-NSImage? nsImageOf(Image image) {
+/// A `CGImage` with a copy of the pixels of `image`, which is `RGBA8` in sRGB.
+CGImage? cgImageOf(Image image) {
 	NSData? data = NSData_dataWithBytes_length(image.bytes);
 	if (data == null) {
 		return null;
@@ -167,21 +181,27 @@ NSImage? nsImageOf(Image image) {
 	if (provider == null) {
 		return null;
 	}
-	CGColorSpace? cs = CGColorSpaceCreateDeviceRGB();
+	// Named, so that a display with more colors shows the same ones.
+	CGColorSpace? cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB());
 	if (cs == null) {
 		return null;
 	}
-	CGImage? cgImg = CGImageCreate(image.width, image.height, RGBA_BITS_PER_COMPONENT, RGBA_BITS_PER_PIXEL, image.strideBytes, cs, CG_IMAGE_ALPHA_LAST, provider, null, true, CG_RENDERING_INTENT_DEFAULT);
-	if (cgImg == null) {
-		return null;
+	return CGImageCreate(image.width, image.height, RGBA_BITS_PER_COMPONENT, RGBA_BITS_PER_PIXEL, image.strideBytes, cs, CG_IMAGE_ALPHA_LAST, provider, null, true, CG_RENDERING_INTENT_DEFAULT);
+}
+
+/// A label that breaks at words, and ends in an ellipsis where its frame or its limit of lines has no room for the rest. It clips
+/// its text: without that, AppKit draws it again each time when it moves, or a view around it.
+NSView? makeLabel() {
+	NSView? label = NSTextField_labelWithString(makeAppKitString(""));
+	if (label != null) {
+		NSView_setClipsToBounds(label, true);
+		NSControl_setLineBreakMode(label, APPKIT_BREAK_AT_WORDS);
+		NSCell? cell = NSControl_cell(label);
+		if (cell != null) {
+			NSCell_setTruncatesLastVisibleLine(cell, true);
+		}
 	}
-	f64 lw = f64(image.width) / image.backingScale;
-	f64 lh = f64(image.height) / image.backingScale;
-	if (!Math.isFinite(lw) || !Math.isFinite(lh)) {
-		return null;
-	}
-	NSImage? made = NSImage_alloc();
-	return made != null ? NSImage_initWithCGImage_size(made, cgImg, CGSize(lw, lh)) : null;
+	return label;
 }
 
 /// Creates the real native macOS AppKit peer view for `kind`.
@@ -209,7 +229,7 @@ NSView? createNativeControlView(ControlKind kind, NSView? windowRoot) {
 		case ControlKind.Dialog:
 			return makeFlippedView("BtrcUiFlippedVisualEffectView");
 		case ControlKind.Label:
-			return NSTextField_labelWithString(makeAppKitString(""));
+			return makeLabel();
 		case ControlKind.Button:
 			return NSButton_buttonWithTitle_target_action(makeAppKitString(""), null, null);
 		case ControlKind.TextField:
@@ -253,11 +273,7 @@ NSView? createNativeControlView(ControlKind kind, NSView? windowRoot) {
 			}
 			return iv;
 		case ControlKind.Canvas:
-			NSView? cv = NSImageView_new();
-			if (cv != null) {
-				NSImageView_setImageScaling(cv, APPKIT_IMAGE_SCALE_AXES);
-			}
-			return cv;
+			return makeFlippedView("BtrcUiFlippedView");
 		case ControlKind.WebView:
 			return makeFlippedView("BtrcUiFlippedView");
 	}
@@ -292,8 +308,12 @@ void syncControlVisualProps(ViewTree tree, Handle<View> handle, ControlKind kind
 	if ((dirtyMask & PROP_BIT_CHECKED) != 0 && kind == ControlKind.Switch) {
 		NSSwitch_setState(v, tree.isChecked(handle) ? APPKIT_CONTROL_STATE_ON : APPKIT_CONTROL_STATE_OFF);
 	}
-	if ((dirtyMask & PROP_BIT_TEXT) != 0 && (kind == ControlKind.Label || kind == ControlKind.TextField || kind == ControlKind.SearchField)) {
-		NSControl_setStringValue(v, makeAppKitString(tree.textOf(handle)));
+	if ((dirtyMask & PROP_BIT_TEXT) != 0 && (kind == ControlKind.Label || isAppKitField(kind))) {
+		string text = tree.textOf(handle);
+		// What a person has typed is there already, and setting it again would move the cursor to the end.
+		if (kind == ControlKind.Label || appKitText(NSControl_stringValue(v)) != text) {
+			NSControl_setStringValue(v, makeAppKitString(text));
+		}
 	}
 	if ((dirtyMask & PROP_BIT_PLACEHOLDER) != 0 && (kind == ControlKind.TextField || kind == ControlKind.SearchField)) {
 		NSTextField_setPlaceholderString(v, makeAppKitString(tree.placeholderOf(handle)));
@@ -369,6 +389,9 @@ void syncControlVisualProps(ViewTree tree, Handle<View> handle, ControlKind kind
 			NSControl_setFont(v, font);
 		}
 	}
+	if ((dirtyMask & PROP_BIT_MOST_LINES) != 0 && kind == ControlKind.Label) {
+		NSTextField_setMaximumNumberOfLines(v, tree.mostLinesOf(handle));
+	}
 	if ((dirtyMask & PROP_BIT_FOREGROUND) != 0 && (kind == ControlKind.Label || kind == ControlKind.TextField || kind == ControlKind.SearchField)) {
 		Color? fg = tree.foregroundOf(handle);
 		if (fg != null) {
@@ -410,22 +433,10 @@ void syncControlVisualProps(ViewTree tree, Handle<View> handle, ControlKind kind
 			NSButton_setImage(v, null);
 		}
 	}
-	if ((dirtyMask & PROP_BIT_IMAGE) != 0 && (kind == ControlKind.Image || kind == ControlKind.Canvas)) {
-		Image? image = tree.imageOf(handle);
-		if (image != null) {
-			NSImage? uploaded = nsImageOf(image);
-			if (uploaded != null) {
-				NSImageView_setImage(v, uploaded);
-			}
-		} else {
-			IconKind ic = tree.iconOf(handle);
-			if (kind == ControlKind.Image && ic != IconKind.None) {
-				NSImage? sym = NSImage_imageWithSystemSymbolName_accessibilityDescription(makeAppKitString(iconSfSymbol(ic)), null);
-				NSImageView_setImage(v, sym);
-			} else {
-				NSImageView_setImage(v, null);
-			}
-		}
+	if ((dirtyMask & PROP_BIT_IMAGE) != 0 && kind == ControlKind.Image) {
+		// A picture has a layer of its own, which `PictureLayer` shows over this.
+		IconKind ic = tree.imageOf(handle) == null ? tree.iconOf(handle) : IconKind.None;
+		NSImageView_setImage(v, ic == IconKind.None ? null : NSImage_imageWithSystemSymbolName_accessibilityDescription(makeAppKitString(iconSfSymbol(ic)), null));
 	}
 	if ((dirtyMask & PROP_BIT_MATERIAL) != 0 && (kind == ControlKind.Surface || kind == ControlKind.Toolbar || kind == ControlKind.Popover || kind == ControlKind.Dialog)) {
 		MaterialKind mat = tree.materialOf(handle);

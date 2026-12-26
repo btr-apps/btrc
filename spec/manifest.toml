@@ -42,6 +42,15 @@ stdlib = ["{package}"]
 prelude = false
 native = false
 
+# How a person and the system name the app that the package is: under its icon, by an identifier like com.example.counter, and its
+# version with the number that grows with each one. Android's app also asks for `permissions`, by the names that Android has for them.
+[app]
+name = "{text}"
+identifier = '(?a:[A-Za-z][\w-]*(?:\.[A-Za-z][\w-]*)+)'
+version = "{text}"
+build = 0
+android.permissions = ['(?a:[A-Za-z]\w*(?:\.[A-Za-z]\w*)*)']
+
 # The other packages that this one uses: with `path` one in a folder of this computer, and with `git` and `version` one
 # from a repository. A program has one version of each, so everybody has to want the same.
 [dependencies."*"]
@@ -196,7 +205,8 @@ length = "{text}"
 
 [[native.bindings.delegates]]
 "name!" = "{name}"
-"objc-name!" = "{name}"
+objc-name = "{name}"
+made-by = "system"
 super = "{text}"
 protocols = ["{text}"]
 thread = "ui|caller|worker"
@@ -210,6 +220,7 @@ c-result = "{text}"
 result = "{text}"
 closed-value = "{literal}"
 encoding = "{text}"
+super = "first|unless-true"
 
 [[native.bindings.delegates.methods.params]]
 name = "{name}"

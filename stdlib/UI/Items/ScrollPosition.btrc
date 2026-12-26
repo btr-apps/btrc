@@ -1,0 +1,21 @@
+//! ScrollPosition: lets an app scroll a list to one of its items.
+
+import Library.Core.Collections.Handle;
+import Library.Core.Reactive.State;
+
+/// Scrolls the items view that it was given to: `UI.items(songs, songCell, ItemLayout.Rows(24), position = position)`, and then
+/// `position.scrollTo(playing.key)`.
+public class ScrollPosition {
+	/// The key of the item that was asked for last, and how many were.
+	u64 key { get; private set; } = 0;
+	State<i64> asked = State(0);
+
+	public ScrollPosition() {}
+
+	/// Scrolls until the item with this key is seen. One that is near comes in at the edge, and one that is far away in the middle.
+	/// An item that the list doesn't have scrolls nothing.
+	public void scrollTo<T>(Handle<T> key) {
+		self.key = key.bits;
+		self.asked.value = self.asked.peek() + 1;
+	}
+}

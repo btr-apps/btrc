@@ -1,0 +1,234 @@
+//! AppKitText: how large the text of a label is on macOS, and where it breaks into lines.
+//!
+//! Core Text breaks a text where `NSTextField` does, and knows the letters of every language. A text is set once, when it changes.
+//! After that, its lines for another width take about 2 microseconds, where asking the field takes 40.
+
+import Library.Core.Bytes.Hash;
+import Library.Core.Collections.{Handle, HandleMap};
+import Library.UI.Backends.AppKitControls;
+import Library.UI.ControlCatalog;
+import Library.UI.Inspection;
+import Library.UI.Layout.TextMeasurer;
+import Library.UI.RawAppKit;
+import Library.UI.Tree.ViewTree;
+import Library.UI.View.View;
+
+/// Wider than any line.
+const f64 ENDLESS = 1e7;
+/// The changes after which a label has another text to break.
+const u64 TEXT_BITS = PROP_BIT_TEXT | PROP_BIT_TITLE | PROP_BIT_FONT_SIZE;
+/// Those after which it looks different besides.
+const u64 LOOK_BITS = PROP_BIT_MOST_LINES | PROP_BIT_BACKGROUND | PROP_BIT_BORDER_COLOR;
+const u64 LABEL_BITS = TEXT_BITS | LOOK_BITS;
+
+/// `text` in the system's font. With `followsInk` it's drawn in the color that a drawing has set.
+NSAttributedString textInSystemFont(string text, NSFont font, bool followsInk) {
+	NSMutableDictionary? looks = NSMutableDictionary_dictionaryWithCapacity(2);
+	NSAttributedString? made = NSAttributedString_alloc();
+	if (looks == null || made == null) {
+		throw PlatformError("NSAttributedString.alloc", -1);
+	}
+	NSMutableDictionary_setObject_forKey(looks, font, kCTFontAttributeName());
+	if (followsInk) {
+		NSMutableDictionary_setValue_forKey(looks, NSNumber_numberWithBool(true), kCTForegroundColorFromContextAttributeName());
+	}
+	NSAttributedString? whole = NSAttributedString_initWithString_attributes(made, makeAppKitString(text), looks);
+	if (whole == null) {
+		throw PlatformError("NSAttributedString.initWithString:attributes:", -1);
+	}
+	return whole;
+}
+
+/// The system's font in one size.
+class SystemFont {
+	const f64 size;
+	const NSFont font;
+	/// How high one line of it is in a label.
+	const f64 lineHeight;
+
+	SystemFont(f64 size) {
+		NSFont? font = NSFont_systemFontOfSize(size);
+		NSView? label = NSTextField_labelWithString(makeAppKitString("x"));
+		if (font == null || label == null) {
+			throw PlatformError("NSFont.systemFontOfSize:", -1);
+		}
+		NSControl_setFont(label, font);
+		self.size = size;
+		self.font = font;
+		self.lineHeight = NSView_intrinsicContentSize(label).height;
+	}
+}
+
+/// The text of one label, set by Core Text, and how it was broken last.
+class SetText {
+	const CTTypesetter breaks;
+	const f64 lineHeight;
+	/// How many UTF-16 units it has without the spaces that it ends with, which take no line of their own.
+	const i64 length;
+	/// Whether it ends with a line break, after which an empty line follows.
+	const bool endsWithBreak;
+	/// The width that it was broken for, its lines there, and a number that's the same where all breaks are.
+	private f64 width = -1.0;
+	private i64 lines = 0;
+	private u64 shape = 0;
+	/// The longest line of a shape.
+	private f64 longest = 0.0;
+	private u64 longestShape = 0;
+
+	SetText(string text, SystemFont font) {
+		NSAttributedString whole = textInSystemFont(text, font.font, false);
+		CTTypesetter? breaks = CTTypesetterCreateWithAttributedString(whole);
+		if (breaks == null) {
+			throw PlatformError("CTTypesetterCreateWithAttributedString", -1);
+		}
+		i64 spaces = 0;
+		while (spaces < text.length && (text.byteAt(text.length - 1 - spaces) == ' ' || text.byteAt(text.length - 1 - spaces) == '\t')) {
+			spaces += 1;
+		}
+		self.breaks = breaks;
+		self.lineHeight = font.lineHeight;
+		self.length = i64(NSAttributedString_length(whole)) - spaces;
+		self.endsWithBreak = spaces == 0 && text.endsWith("\n");
+	}
+
+	/// How many units the line that starts at `start` has in `width`. It has at least one.
+	@inline private i64 unitsFrom(i64 start, f64 width) {
+		return Math.max(1, i64(CTTypesetterSuggestLineBreak(self.breaks, start, width)));
+	}
+
+	i64 linesIn(f64 width) {
+		if (width == self.width) {
+			return self.lines;
+		}
+		i64 lines = self.endsWithBreak ? 1 : 0;
+		u64 shape = 1;
+		i64 at = 0;
+		while (at < self.length) {
+			at += self.unitsFrom(at, width);
+			lines += 1;
+			shape = Hash.combine(shape, u64(at));
+		}
+		self.width = width;
+		self.lines = Math.max(1, lines);
+		self.shape = shape;
+		return self.lines;
+	}
+
+	/// How wide its longest line is in `width`. In any width from that on up to `width` it breaks at the same places.
+	f64 longestIn(f64 width) {
+		self.linesIn(width);
+		if (self.shape == self.longestShape) {
+			return self.longest;
+		}
+		f64 longest = 0.0;
+		i64 at = 0;
+		while (at < self.length) {
+			i64 units = Math.min(self.unitsFrom(at, width), self.length - at);
+			CTLine? line = CTTypesetterCreateLine(self.breaks, CFRange(at, units));
+			if (line == null) {
+				throw PlatformError("CTTypesetterCreateLine", -1);
+			}
+			var (wide, _ascent, _descent, _leading) = CTLineGetTypographicBounds(line);
+			longest = Math.max(longest, wide - CTLineGetTrailingWhitespaceWidth(line));
+			at += units;
+		}
+		self.longest = Math.ceil(longest);
+		self.longestShape = self.shape;
+		return self.longest;
+	}
+}
+
+/// What a label shows besides its text.
+struct LabelLook {
+	/// The most lines, or 0 without a limit.
+	i64 most = 0;
+	/// Whether something fills all of its place: a color, a border, or where a right click opens its menu.
+	bool isFilled = false;
+	bool hasMenu = false;
+}
+
+/// Measures the texts of labels and buttons as AppKit shows them, and says how wide AppKit's labels are.
+class AppKitTextMeasurer implements ITextMeasurer {
+	private Vector<SystemFont> fonts = [];
+	private HandleMap<View, SetText> texts = HandleMap<View, SetText>();
+	private HandleMap<View, LabelLook> looks = HandleMap<View, LabelLook>();
+	/// Whether the app's language is written from right to left, so that a text is at the right of its label.
+	private const bool isMirrored;
+
+	AppKitTextMeasurer() {
+		NSApplication? app = NSApplication_sharedApplication();
+		self.isMirrored = app != null && NSApplication_userInterfaceLayoutDirection(app) != 0;
+	}
+
+	/// An app has a few sizes, so the font is found by looking at all of them.
+	private SystemFont fontOf(f64 size) {
+		for font in self.fonts {
+			if (font.size == size) {
+				return font;
+			}
+		}
+		SystemFont made = SystemFont(size);
+		self.fonts.push(made);
+		return made;
+	}
+
+	@ui public ControlExtent sizeOfControl(ControlKind kind, f64 _fontSize) {
+		return desktopControlExtent(kind);
+	}
+
+	@ui public TextExtent measure(Handle<View> label, string text, f64 fontSize) {
+		SetText set = SetText(text, self.fontOf(fontSize));
+		self.texts[label] = set;
+		return TextExtent(set.longestIn(ENDLESS), set.linesIn(ENDLESS), set.lineHeight);
+	}
+
+	@ui public i64 countLines(Handle<View> label, string text, f64 fontSize, f64 width) {
+		SetText? known = self.texts[label];
+		SetText set = known || SetText(text, self.fontOf(fontSize));
+		if (known == null) {
+			self.texts[label] = set;
+		}
+		return set.linesIn(width);
+	}
+
+	/// How wide AppKit's label is for a place of `width` by `height`: as wide as its longest line. AppKit draws a label again
+	/// for each new width, and this one stays the same until the text breaks at other places.
+	f64 widthFor(Handle<View> label, f64 width, f64 height) {
+		SetText? set = self.texts[label];
+		LabelLook look = self.looks[label] || LabelLook();
+		if (set == null || self.isMirrored || look.isFilled || look.hasMenu) {
+			return width;
+		}
+		f64 inset = 2.0 * textInsetOf(ControlKind.Label);
+		i64 lines = set.linesIn(width - inset);
+		i64 room = i64(Math.floor(height / set.lineHeight));
+		// What is seen of a text that's cut depends on the width.
+		bool isCut = lines > (look.most > 0 ? Math.min(look.most, room) : room);
+		return isCut ? width : Math.min(width, set.longestIn(width - inset) + inset);
+	}
+
+	/// Takes the look of `label` after a change of `dirtyMask`, and lets go of a text that is another one now.
+	void follow(ViewTree tree, Handle<View> label, u64 dirtyMask) {
+		if ((dirtyMask & LOOK_BITS) != 0) {
+			LabelLook look = self.looks[label] || LabelLook();
+			look.most = tree.mostLinesOf(label);
+			look.isFilled = tree.backgroundOf(label) != null || tree.borderColorOf(label) != null;
+			self.looks[label] = look;
+		}
+		if ((dirtyMask & TEXT_BITS) != 0) {
+			self.texts.remove(label);
+		}
+	}
+
+	void setHasMenu(Handle<View> label, bool hasMenu) {
+		LabelLook look = self.looks[label] || LabelLook();
+		look.hasMenu = hasMenu;
+		self.looks[label] = look;
+	}
+
+	/// Forgets `label`, which is gone.
+	@noThrow void forget(Handle<View> label) {
+		self.texts.remove(label);
+		self.looks.remove(label);
+	}
+}

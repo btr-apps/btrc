@@ -3,6 +3,7 @@
 
 import Library.Commands.{Command, Commands};
 import Library.Core.Bytes.ASCII;
+import Library.UI.Input.HeldKeys;
 
 const u8 MODIFIER_PRIMARY = 1;
 const u8 MODIFIER_CTRL = 2;
@@ -48,6 +49,18 @@ public struct KeyName {
 		return KeyName(high, low);
 	}
 
+	/// The name of the key that types the character `code`, which has at most three bytes in UTF-8.
+	static KeyName ofCharacter(i32 code) {
+		u64 bits = u64(Math.clamp(code, 0, 0xFFFF));
+		if (bits < 0x80) {
+			return KeyName(0, u64(ASCII.toLowerByte(u8(bits))));
+		}
+		if (bits < 0x800) {
+			return KeyName(0, (0xC0 | bits >> 6) << 8 | 0x80 | (bits & 0x3F));
+		}
+		return KeyName(0, (0xE0 | bits >> 12) << 16 | (0x80 | (bits >> 6 & 0x3F)) << 8 | 0x80 | (bits & 0x3F));
+	}
+
 	@inline @realtime bool isNone { get => (self.high | self.low) == 0; }
 
 	/// Whether the name is one character, such as `z` or `é`, and not a word such as `tab`.
@@ -79,6 +92,9 @@ public struct KeyName {
 	}
 }
 
+/// A key that moves in a list or in a text.
+public enum MoveKey : u8 { None = 0, Up = 1, Down = 2, Left = 3, Right = 4, PageUp = 5, PageDown = 6, Home = 7, End = 8 }
+
 /// A keyboard shortcut: a key and the modifiers held with it, kept as numbers. It is read from text once, when it is
 /// bound, and a press is compared with it without reading or making any text. `Primary+` is Command on Apple and Control
 /// elsewhere.
@@ -100,6 +116,38 @@ public struct KeyChord {
 
 	/// The key's name in lower case.
 	public string key { get => self.name.toString(); }
+
+	/// Where the key moves to, with or without modifiers. Each case is a key's name as `KeyName` keeps it.
+	@realtime public MoveKey move {
+		get {
+			switch (self.name.high == 0 ? self.name.low : 0) {
+				case 0x7570: // up
+					return MoveKey.Up;
+				case 0x646F776E: // down
+					return MoveKey.Down;
+				case 0x6C656674: // left
+					return MoveKey.Left;
+				case 0x7269676874: // right
+					return MoveKey.Right;
+				case 0x706167657570: // pageup
+					return MoveKey.PageUp;
+				case 0x70616765646F776E: // pagedown
+					return MoveKey.PageDown;
+				case 0x686F6D65: // home
+					return MoveKey.Home;
+				case 0x656E64: // end
+					return MoveKey.End;
+				default:
+					return MoveKey.None;
+			}
+		}
+	}
+
+	/// The modifiers that are held with the key, on a system of Apple's or another one.
+	public HeldKeys held(bool isApple) {
+		u8 held = self.heldOn(isApple);
+		return HeldKeys((held & MODIFIER_SHIFT) != 0, (held & MODIFIER_CTRL) != 0, (held & MODIFIER_ALT) != 0, (held & MODIFIER_META) != 0);
+	}
 
 	/// Whether the key types a character: it has a name of one character, or is the space bar, and no modifier but Shift is
 	/// held with it.
@@ -321,7 +369,8 @@ public class Keymap {
 	}
 
 	/// Does what `incoming` is for, and returns what that was. A command that can't run now leaves the key to who comes next.
-	public KeyDispatchOutcome press(KeyChord incoming, Commands commands, bool isApple) {
+	/// With `hasDialog` the window has a dialog open, and no key runs, undoes or redoes a command.
+	public KeyDispatchOutcome press(KeyChord incoming, Commands commands, bool isApple, bool hasDialog = false) {
 		if (incoming.matches(self.escChord, isApple)) {
 			return KeyDispatchOutcome.Cancel;
 		}
@@ -332,14 +381,14 @@ public class Keymap {
 			return KeyDispatchOutcome.FocusPrev;
 		}
 		// The app's own bindings come first.
-		if (Keymap.pressOneOf(self.bindings, incoming, commands, isApple) || Keymap.pressOneOf(self.shortcuts.bindings, incoming, commands, isApple)) {
+		if (!hasDialog && (Keymap.pressOneOf(self.bindings, incoming, commands, isApple) || Keymap.pressOneOf(self.shortcuts.bindings, incoming, commands, isApple))) {
 			return KeyDispatchOutcome.Command;
 		}
 		if (incoming.matches(self.redoChord, isApple)) {
-			return commands.redo() ? KeyDispatchOutcome.Redo : KeyDispatchOutcome.Unhandled;
+			return !hasDialog && commands.redo() ? KeyDispatchOutcome.Redo : KeyDispatchOutcome.Unhandled;
 		}
 		if (incoming.matches(self.undoChord, isApple)) {
-			return commands.undo() ? KeyDispatchOutcome.Undo : KeyDispatchOutcome.Unhandled;
+			return !hasDialog && commands.undo() ? KeyDispatchOutcome.Undo : KeyDispatchOutcome.Unhandled;
 		}
 		if (incoming.matches(self.spaceChord, isApple) || incoming.matches(self.returnChord, isApple) || incoming.matches(self.enterChord, isApple)) {
 			return KeyDispatchOutcome.Activate;

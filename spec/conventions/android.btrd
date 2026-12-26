@@ -24,24 +24,24 @@ syntax java_jar_ext;
 @syntax("Ljava/lang/String;")
 syntax java_string_desc;
 
-// JVM descriptor primitive and built-in reference mappings.
-@map(foreign = "V", to = "void")
+// JVM descriptor primitive and built-in reference mappings. `c` is the type that a native method has in C.
+@map(foreign = "V", to = "void", c = "void")
 typeMap j_void;
-@map(foreign = "Z", to = "bool")
+@map(foreign = "Z", to = "bool", c = "uint8_t")
 typeMap j_bool;
-@map(foreign = "B", to = "i8")
+@map(foreign = "B", to = "i8", c = "int8_t")
 typeMap j_byte;
-@map(foreign = "C", to = "u16")
+@map(foreign = "C", to = "u16", c = "uint16_t")
 typeMap j_char;
-@map(foreign = "S", to = "i16")
+@map(foreign = "S", to = "i16", c = "int16_t")
 typeMap j_short;
-@map(foreign = "I", to = "i32")
+@map(foreign = "I", to = "i32", c = "int32_t")
 typeMap j_int;
-@map(foreign = "J", to = "i64")
+@map(foreign = "J", to = "i64", c = "int64_t")
 typeMap j_long;
-@map(foreign = "F", to = "f32")
+@map(foreign = "F", to = "f32", c = "float")
 typeMap j_float;
-@map(foreign = "D", to = "f64")
+@map(foreign = "D", to = "f64", c = "double")
 typeMap j_double;
 
 // JVM String and byte[] marshaling rules (`jstring` UTF-8 + `jbyteArray` region copies).
@@ -61,3 +61,8 @@ handle jni_object;
 // Java exception status propagation -> PlatformError.
 @map(kind = "status", types = "*", check = "jniException")
 rule android_exception;
+
+// What a class of Java that btrc writes can have: the names of its superclass and its interfaces, the names of its methods, and
+// their descriptors. All of these classes are in the package `btrc`.
+@map(kind = "delegate", family = "java", type = "[A-Za-z_][\\w$]*(/[A-Za-z_][\\w$]*)*", selector = "[A-Za-z_]\\w*", encoding = "\\([\\w/$;\\[]*\\)[\\w/$;\\[]+", own = "btrc/{name}")
+rule java_delegate;

@@ -1,0 +1,114 @@
+//! TextMeasurer: how much room the text of a label needs, which only the backend knows that shows it.
+
+import Library.Core.Collections.Handle;
+import Library.UI.ControlCatalog;
+import Library.UI.Layout.TextLines;
+import Library.UI.View.View;
+
+/// How wide a column of the drawn font is, and how far its lines are apart, for a font size of 1.
+const f64 DRAWN_COLUMN = 0.62;
+const f64 DRAWN_LINE = 1.35;
+/// A width that ends in a rounding error still has its last column.
+const f64 COLUMN_EPS = 1e-6;
+
+/// How large the text of a label is.
+public struct TextExtent {
+	/// The widest line, when only the breaks count that the text has itself.
+	public const f64 width;
+	/// How many lines these are.
+	public const i64 lines;
+	public const f64 lineHeight;
+}
+
+/// How large a control of a system likes to be.
+public struct ControlExtent {
+	/// The least width and height. A control that shows no text of its own, such as a slider or a field, has exactly these.
+	public const f64 width;
+	public const f64 height;
+	/// How much room it adds to its text, left and right together, and above and below together.
+	public const f64 across;
+	public const f64 down;
+
+	public ControlExtent(f64 width, f64 height, f64 across = 0.0, f64 down = 0.0) {
+		self.width = width;
+		self.height = height;
+		self.across = across;
+		self.down = down;
+	}
+}
+
+/// How large the controls are on a Mac, and those that we draw.
+@ui public ControlExtent desktopControlExtent(ControlKind kind) {
+	switch (kind) {
+		case ControlKind.Button:
+			return ControlExtent(64.0, 28.0, 24.0, 10.0);
+		case ControlKind.TextField:
+			return ControlExtent(180.0, 28.0);
+		case ControlKind.SearchField:
+			return ControlExtent(180.0, 28.0);
+		case ControlKind.Slider:
+			return ControlExtent(140.0, 24.0);
+		case ControlKind.Switch:
+			return ControlExtent(44.0, 24.0);
+		case ControlKind.Picker:
+			return ControlExtent(140.0, 28.0);
+		case ControlKind.SegmentedControl:
+			return ControlExtent(140.0, 28.0);
+		case ControlKind.ProgressIndicator:
+			return ControlExtent(140.0, 14.0);
+		case ControlKind.LevelIndicator:
+			return ControlExtent(140.0, 14.0);
+		default:
+			return ControlExtent(80.0, 28.0);
+	}
+}
+
+/// Measures texts and controls as a backend shows them. The layout asks once when the text of a label or its font changes, and once
+/// for each width that is too small for it. `fontSize` is that of the app. A system on which a person has chosen larger text, as with
+/// Dynamic Type, shows and measures it larger, and calls `session.measureAgain()` after a change.
+public interface ITextMeasurer {
+	/// How large a control of this kind likes to be with text of that size. The layout keeps the last answer for each kind.
+	@ui ControlExtent sizeOfControl(ControlKind kind, f64 fontSize);
+
+	/// Takes the text of `label`, and measures it.
+	@ui TextExtent measure(Handle<View> label, string text, f64 fontSize);
+
+	/// How many lines the text of `label` has that was measured last, when none is wider than `width`, which is more than 0.
+	@ui i64 countLines(Handle<View> label, string text, f64 fontSize, f64 width);
+}
+
+/// How many columns of the drawn font fit into `width`.
+@inline @ui i64 drawnColumns(f64 width, f64 fontSize) {
+	return i64(Math.floor(Math.clamp(width / (fontSize * DRAWN_COLUMN) + COLUMN_EPS, 0.0, 1e9)));
+}
+
+/// How large `text` is in the font of the drawn backend, whose columns are all equally wide.
+@ui public TextExtent drawnTextExtent(string text, f64 fontSize) {
+	i64 widest = 0;
+	i64 lines = 0;
+	i64 at = 0;
+	while (at >= 0) {
+		TextLine line = textLineAt(text, at, I64_MAX);
+		widest = Math.max(widest, line.columns);
+		lines += 1;
+		at = line.next;
+	}
+	return TextExtent(f64(widest) * fontSize * DRAWN_COLUMN, lines, fontSize * DRAWN_LINE);
+}
+
+/// Measures texts as the drawn backend shows them.
+public class DrawnTextMeasurer implements ITextMeasurer {
+	public DrawnTextMeasurer() {}
+
+	@ui public ControlExtent sizeOfControl(ControlKind kind, f64 _fontSize) {
+		return desktopControlExtent(kind);
+	}
+
+	@ui public TextExtent measure(Handle<View> _label, string text, f64 fontSize) {
+		return drawnTextExtent(text, fontSize);
+	}
+
+	@ui public i64 countLines(Handle<View> _label, string text, f64 fontSize, f64 width) {
+		return countTextLines(text, drawnColumns(width, fontSize));
+	}
+}

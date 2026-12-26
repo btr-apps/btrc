@@ -1,4 +1,4 @@
-//! LayoutAudit: unified static layout, typography overflow (`TextMeasureCache`), and WCAG contrast auditor
+//! LayoutAudit: unified static layout, texts without enough room, and WCAG contrast auditor
 //! using `UIInspectNode.parentHandle` directly (immune to hidden-child stack drift and Z-layered overlays).
 
 import Library.Core.Collections.Handle;
@@ -9,7 +9,6 @@ import Library.Testing.QASuite;
 import Library.Testing.QATables;
 import Library.UI.ControlCatalog;
 import Library.UI.Inspection;
-import Library.UI.Layout.LayoutEngine;
 import Library.UI.FrameBuffer;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ControlHost;
@@ -296,7 +295,6 @@ public class LayoutAudit {
 			}
 		}
 
-		TextMeasureCache textCache = TextMeasureCache();
 		f64 minContrast = themeMinContrast(themeMode);
 		Vector<LayoutViolation> violations = Vector<LayoutViolation>();
 		i64 interactiveCount = 0;
@@ -331,22 +329,16 @@ public class LayoutAudit {
 				}
 			}
 
-			// 3. A label that ends in an ellipsis and still doesn't fit was cut. One that fits, such as "Open...", is as meant.
-			string shown = endsWithEllipsis(node.text) ? node.text : node.title;
-			f64 shownWidth = textCache.measure(shown, node.fontSize).width;
-			if (endsWithEllipsis(shown) && shownWidth > r.width + LAYOUT_CLIP_EPS) {
-				violations.push(LayoutAudit.wrong(node, "truncated_label", f"node \"{label}\" displays truncated label \"{shown}\""));
-			}
-
-			// 4. Typography text-overflow check using `TextMeasureCache`.
-			// The text of a field scrolls.
+			// 3. and 4. A text that has less room than it needs. That of a field scrolls. A label breaks its text, so only its height
+			// can be too small. One that ends in an ellipsis was shortened already, and one that fits, such as "Open...", is as meant.
 			bool keepsText = node.kind == ControlKind.Label || node.kind == ControlKind.Button || node.kind == ControlKind.Picker || node.kind == ControlKind.SegmentedControl;
-			if (!r.isEmpty && keepsText) {
-				string displayed = node.shownText;
-				if (!displayed.isEmpty) {
-					Size needed = textCache.measure(displayed, node.fontSize);
-					if (needed.width > r.width - 2.0 * textInsetOf(node.kind) + LAYOUT_CLIP_EPS || needed.height > r.height + LAYOUT_CLIP_EPS) {
-						violations.push(LayoutAudit.wrong(node, "text_overflow", f"node \"{label}\" text ({needed.width}x{needed.height}px at {node.fontSize}pt) overflows bounds ({r.width}x{r.height}px)"));
+			if (!r.isEmpty && keepsText && !node.shownText.isEmpty) {
+				Size needed = node.textSize;
+				bool isTooNarrow = node.kind != ControlKind.Label && needed.width > r.width - 2.0 * textInsetOf(node.kind) + LAYOUT_CLIP_EPS;
+				if (isTooNarrow || needed.height > r.height + LAYOUT_CLIP_EPS) {
+					violations.push(LayoutAudit.wrong(node, "text_overflow", f"node \"{label}\" text ({needed.width}x{needed.height}px at {node.fontSize}pt) overflows bounds ({r.width}x{r.height}px)"));
+					if (endsWithEllipsis(node.shownText)) {
+						violations.push(LayoutAudit.wrong(node, "truncated_label", f"node \"{label}\" displays truncated label \"{node.shownText}\""));
 					}
 				}
 			}

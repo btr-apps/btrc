@@ -123,7 +123,8 @@ def declared_handle(hname: str, conv: Convention, unit: RawUnit, surf: Surface,
     is_type = conv.reader != "c" or hname in unit.types
     for spec in conv.handles if is_type or hname in unit.tags else ():
         if not spec.get("name") and not spec.get("catchAll", "").startswith("t"):
-            if found := first(spec, [(each, "" if is_type else struct) for each in (f"{hname} *", hname)
+            if found := first(spec, [(each, "" if is_type else struct) for each in (
+                    unit.types if conv.reader == "java" else (f"{hname} *", hname))
                                      if br.pascal_handle(each, spec.get("strip", "")) == hname]):
                 return found
     return None

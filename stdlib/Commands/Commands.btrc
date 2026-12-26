@@ -141,6 +141,8 @@ public class Commands implements IUndoLog {
 	public @ui Function<void(Command, @ui Function<void()>)>? askFirst = null;
 	/// Tells a person why a command failed that `press` has run. The UI sets it. Without it, the error is thrown.
 	public @ui Function<void(Command, string)>? showError = null;
+	/// Whether the window has a dialog open, so that its menu bar runs nothing. The UI sets it.
+	public @ui Function<bool()>? hasDialog = null;
 	private const CommandHistory history;
 	/// Which commands ran, in their order.
 	public const CommandJournal journal;

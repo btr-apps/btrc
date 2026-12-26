@@ -41,10 +41,12 @@ class MainValues<T> {
 		return true;
 	}
 
-	/// The oldest value, or `null` if there is none or the queue has ended.
-	T? take() {
-		return self.isEnded.get() ? null : self.waiting.tryPop();
+	/// The oldest value, or `null` if there is none, the queue has ended, or another thread uses it right now.
+	T? takeAtOnce() {
+		return self.isEnded.get() ? null : self.waiting.takeAtOnce();
 	}
+
+	bool isEmpty { get => self.isEnded.get() || self.waiting.length == 0; }
 
 	@noThrow void end() {
 		self.isEnded.set(true, MemoryOrder.SequentiallyConsistent);
@@ -62,9 +64,9 @@ class MainReceiver<T> implements IMainReceiver {
 	}
 
 	public bool takeOne() {
-		T? value = self.values.take();
+		T? value = self.values.takeAtOnce();
 		if (value == null) {
-			return false;
+			return self.values.isEmpty;
 		}
 		self.take(value);
 		return true;
@@ -75,6 +77,9 @@ class MainReceiver<T> implements IMainReceiver {
 public class MainThread {
 	/// Whether a function of a queue runs now. No other one runs inside it.
 	private static bool isTaking = false;
+	/// The queue whose value has to be tried again, or 0.
+	private static i64 next = 0;
+	private static bool isBehind = false;
 
 	/// Gives the values that have come so far to the functions of their queues, in the order in which they came, and returns
 	/// how many there were. What comes meanwhile waits for the next call. An error stops only the function that it's in: the
@@ -86,28 +91,64 @@ public class MainThread {
 		if (MainThread.isTaking) {
 			return 0;
 		}
-		Pool pool = Pool.ofProgram();
-		pool.begin();
+		Pool.ofProgram().begin();
 		if (!Runtime.hasThreads()) {
 			Timer.callDue();
 		}
-		MainPosts posts = pool.posts;
-		i64 waiting = posts.look();
+		IError? failed = null;
+		i64 taken = 0;
+		// Another thread uses a queue for a moment only.
+		do {
+			try {
+				taken += MainThread.takeAtOnce();
+			} catch (IError error) {
+				failed = failed || error;
+			}
+		} while (MainThread.isBehind);
+		if (failed != null) {
+			throw failed;
+		}
+		return taken;
+	}
+
+	/// Starts the threads that work in the background, for a program in which only the system calls from then on, as on a phone. A
+	/// function that the system calls can't wait for that.
+	public static void startThreads() {
+		Pool.ofProgram().beginAll();
+	}
+
+	/// Whether the last `takeAtOnce` has left a value, because another thread used its queue at that moment. Then call it again soon.
+	public static bool hasLeft() {
+		return MainThread.isBehind;
+	}
+
+	/// Does what `takeAll` does, but never waits for another thread and starts none, so that a function which the system calls can
+	/// use it. `hasLeft` says whether it has to be called again.
+	public static i64 takeAtOnce() {
+		if (MainThread.isTaking) {
+			return 0;
+		}
+		MainPosts posts = Pool.ofProgram().posts;
+		i64 waiting = posts.look() + (MainThread.next != 0 ? 1 : 0);
 		i64 taken = 0;
 		IError? failed = null;
+		MainThread.isBehind = false;
 		while (taken < waiting) {
-			i64? number = posts.take();
-			if (number == null) {
-				break;
-			}
-			taken += 1;
+			i64 number = MainThread.next != 0 ? MainThread.next : posts.takeAtOnce() || 0;
+			bool isFree = number != 0;
 			MainThread.isTaking = true;
 			try {
-				Pool.receivers().takeOne(number);
+				isFree = isFree && Pool.receivers().takeOne(number);
 			} catch (IError error) {
 				failed = failed || error;
 			}
 			MainThread.isTaking = false;
+			MainThread.next = isFree ? 0 : number;
+			if (!isFree) {
+				MainThread.isBehind = true;
+				break;
+			}
+			taken += 1;
 		}
 		if (failed != null) {
 			throw failed;
@@ -129,6 +170,15 @@ public class MainThread {
 			runNextJob();
 		}
 		return MainThread.takeAll();
+	}
+
+	/// Keeps `thing` until `letGo`, also after `main` has returned on a system that goes on then, such as Android or the web.
+	public static void keep(IKeptByProgram thing) {
+		Pool.receivers().keep(thing);
+	}
+
+	public static void letGo(IKeptByProgram thing) {
+		Pool.receivers().letGo(thing);
 	}
 
 	/// Says how another thread wakes this one while it sleeps in the event loop of the system. `wake` is called once for all

@@ -502,7 +502,7 @@ void main() {
         self.assertEqual(self.lines("""import Library.Testing.Measure;
 import Library.Core.Collections.Handle;
 import Library.Core.Reactive.StateList;
-import Library.UI.Backends.AppKitBackend;
+import Library.UI.Backends.{AppKitBackend, AppKitWindow};
 import Library.UI.ControlCatalog;
 import Library.UI.Inspection;
 import Library.UI.Items.{Item, ItemLayout};
@@ -534,7 +534,7 @@ void main() {
 			backend.attachWindow(win);
 			UISession session = UISession.withBackend(backend, 320.0, 200.0, 120.0, backend, ThemeMode.Dark, win.backingScaleFactor, 128, true);
 			try {
-				backend.attachHost(session.host);
+				backend.attachSession(session);
 				Handle<View> root = session.host.createNode(ControlKind.Window, "window");
 				session.tree.setPreferredSize(root, 320.0, 200.0);
 				Vector<string> songs = Vector<string>();
