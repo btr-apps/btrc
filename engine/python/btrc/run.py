@@ -24,7 +24,7 @@ from pathlib import Path
 from . import installed, reader, scheduler, toolchain
 from .build import (ENGINE, ROOT, Damaged, Inputs, Result, Step, joined, kept, packed, stamp_of, state_key, state_path,
                     stdlib_files, tagged)
-from .queries import FIRST, Engine, Peek, Untracked, as_rules
+from .queries import FIRST, Engine, Graph, Peek, Untracked, as_rules
 from .scheduler import STAGES, Again, Job, Pool
 from .store import Store, digest, key, write
 
@@ -54,12 +54,12 @@ class Run:
         self.package, self.output = package, os.path.join(package, "build")
         self.store, self.jobs, self.inputs = Store(Path(store)), min(jobs, scheduler.MOST), inputs
         self.target_name, self.profile, self.check_only = inputs.target, inputs.profile, inputs.check_only
-        self.emit_lines, self.compiles, self.keep_seconds = False, True, keep_seconds
+        self.compiles, self.keep_seconds = True, keep_seconds
         self.last, self.graph, self.tools, self.unsure = last, ([], {}), [{}, "", ""], False
         self.written, self.roots, self.watched = set(), list(inputs.roots), {p: stamp_of(p) for p in stdlib_files()}
         self.reads, self.loaded, self.generated, self.asked = 0, {}, {}, None
         self.early = self.spare = self.answering = None  # `spare` is the early compiler until a file has it
-        self.others, self.outputs, self.begun = {}, {}, False  # `begun`: with the graph of the standard library
+        self.others, self.outputs, self.begun = {}, {}, []  # `begun`: what it takes over that is about a whole program
 
     def run(self, started: float, turn: int = 0) -> Result:
         steps, in_workers, value = [], 0, {}
@@ -80,8 +80,6 @@ class Run:
             if self.inputs.processor and self.inputs.processor not in self.target.processors:
                 raise BuildError("E0004", f"target '{self.target.name}' has no processor '{self.inputs.processor}'")
             self.link_flags = self.target.flags_of("link", self.profile, self.inputs.processor)
-            self.emit_lines = bool(self.target.line_template
-                                   and {self.profile or "default", "*"} & self.target.line_profiles)
             self.state = state_path(self.package, self.target_name, self.profile)
             saved, self.graph = kept(self.state, True, self.store.root)
             place = [self.package, str(self.store.root)]
@@ -146,6 +144,13 @@ class Run:
                 "sdkroot": lambda: leaf(os.environ.get("SDKROOT", "")), **dict.fromkeys(NATIVE, self.native_rule),
                 **as_rules(self.file, self.toolchain)}
 
+    def emits(self) -> tuple[bool, str]:
+        """What the profile changes in the C that a check writes: whether that says which line of the source it's from,
+        and which templates it has instead of the usual ones."""
+        target, lines = self.target, {self.profile or "default", "*"} & self.target.line_profiles
+        return (bool(target.line_template and lines),
+                f"profile_{self.profile}" if self.profile in target.profile_templates else "")
+
     # Before and after the queries
 
     def identify(self) -> None:
@@ -180,17 +185,19 @@ class Run:
             if want_canon:
                 self.canon[path] = self.stamps[path][4]
 
-    def prepare(self) -> tuple[list, dict]:
+    def prepare(self) -> tuple[list, Graph]:
         """Hashes the packages' sources, and loads the last build's graph if the engine and language are the ones that
         made it. Without one a build begins with the graph of the standard library, if there is that."""
-        self.listing, found = dict(self.inputs.packages), self.graph
-        if self.last is None or self.last.get("identity") != self.identity:
-            found = installed.begin(self)
-            self.begun = found is not None
+        self.listing = dict(self.inputs.packages)
+        if self.last is not None and self.last.get("identity") == self.identity:
+            stale, graph = self.graph[0], Graph(self.graph[1])
+        else:
+            stale, graph = [], installed.begin(self) or Graph({})
+            self.begun = [node for node in graph if not node[1:] and node != ("sdkroot",)]
         self.stamp([path for _, paths in self.inputs.packages for path in paths])
         self.stamp([*self.record.get("extra_inputs", ()), *self.record.get("absent_inputs", ())])
         self.outputs = dict(self.record["outputs"])  # path -> [size, mtime, inode, digest, the node that wrote it]
-        return found or ([], {})
+        return stale, graph
 
     def start(self) -> None:
         """Gives the leaves their values in this build, and reruns whatever wrote an output file that
@@ -203,11 +210,8 @@ class Run:
             engine.change(("file", path), self.digests.get(path))
         if self.tools:
             engine.change(("compiler",), self.tools[2])
-        elif self.begun:
-            engine.forced.add(("compiler",))
+        engine.forced.update(self.begun)
         engine.change(("sdkroot",), os.environ.get("SDKROOT", ""))
-        if self.begun:  # which modules there are depends on the packages that this one uses
-            engine.forced.add(("table",))
         if (tools := engine.graph.get(("toolchain",))) and tools[0]["said"] != self.tools[1]:
             engine.force(("toolchain",))
         for path, entry in self.outputs.items():

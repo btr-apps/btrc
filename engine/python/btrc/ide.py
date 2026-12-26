@@ -18,7 +18,7 @@ from .formatter import grammar_of
 from .lexer import Tokens, lex, location
 from .lowering import located
 from .program import Program
-from .queries import ACTIONS, FIRST, Engine
+from .queries import ACTIONS, SIGNATURES, Engine
 from .recovery import (
     collect_facts, extract_doc, fmt_sig, incomplete, left_out, offset_of, parse_recovering, tok_span,
 )
@@ -203,7 +203,7 @@ class IdeWorkspace:
 
     def query(self, node: tuple):
         self.in_edit = False
-        return self.prog.engine.run(node, FIRST[:-1])
+        return self.prog.engine.run(node, SIGNATURES)
 
     def diagnostics(self, path: str | Path) -> list[dict]:
         real = self.norm(path)

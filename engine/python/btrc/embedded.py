@@ -82,10 +82,11 @@ class Embedded:
             data, errors = b"", (yield from self.unsupported(path, [(label, n)], err))
         return [data.decode("latin-1"), errors or elsewhere]
 
-    def all_used(self, query: str, wanted: Iterable[Iterable], seen: set[tuple], *, instances=False, entries=None):
-        """What the requested code uses in turn. A module collects just its generic instances. Virtual
+    def all_used(self, query: str, wanted: Iterable[Iterable], seen: set[tuple], path="", *, instances=False,
+                 entries=None):
+        """What the requested code uses in turn. The module at `path` collects just its generic instances. Virtual
         entries wait until the program knows which calls can reach each slot."""
-        [table], found, parents = (yield [("table",)]), {}, {}
+        found, parents = {}, {}
         direct = {tuple(use): None for use in wanted if not instances or len(use) > 3}
         while True:
             batch = sorted(direct.keys() - seen)
@@ -99,6 +100,10 @@ class Embedded:
                     parents[key] = direct[key]
                     check_growth(key, parents)
             seen.update(batch)
+            if path:
+                table = yield from self.near(path, sorted({key[0] for key in batch}))
+            else:
+                [table] = yield [("table",)]
             made = yield [(*self.on, query, table["names"][name], *rest) for name, *rest in batch]
             found.update(zip(batch, made))
             direct = {tuple(use): key for key, each in zip(batch, made) if each for use in each.get("uses", ())

@@ -58,7 +58,7 @@ class Program(Embedded, EffectQueries, Stages):
         declarations = yield from self.compiled_here(path)
         made = yield [("check", path, label, n) for label, n, _ in declarations]
         wanted = (use for each in made if each for use in each.get("uses", ()))
-        used = yield from self.all_used("check", wanted, set(), instances=True)
+        used = yield from self.all_used("check", wanted, set(), path, instances=True)
         made.extend(used.values())
         return [sorted(used), [entry[:2] for each in made if each for entry in each.get("entries", [])]]
 
@@ -362,8 +362,11 @@ class OnTarget(Program):
     has a language, a target and a base of its own, and shares with the build what else those two read."""
 
     def __init__(self, build: Program, target: str):
-        self.on, self.base, self.emit_lines = ("on", target), {**build.base, "target": target}, False
+        self.on, self.base = ("on", target), {**build.base, "target": target}
         self.language, self.target = jobs.language(self.base), jobs.target_of(self.base)
         self.package, self.roots, self.profile = build.package, build.roots, build.profile
         self.store, self.engine, self.identity, self.trees = build.store, build.engine, build.identity, build.trees
         self.loaded, self.digests, self.outputs, self.reads = build.loaded, build.digests, build.outputs, 0
+
+    def emits(self) -> tuple[bool, str]:
+        return False, super().emits()[1]

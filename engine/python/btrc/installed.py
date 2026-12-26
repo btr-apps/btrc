@@ -3,32 +3,38 @@ package that has no graph yet starts from this one, so its first check does what
 library's. `make` writes it into a store for one target and profile. An installed btrc has such a store beside it, see
 flake.nix, and BTRC_SHARED_STORE can name another one."""
 
+import marshal
 import os
 import tempfile
 import time
+from hashlib import sha256
 from pathlib import Path
 
-from .build import ROOT, Inputs, kept, packed
+from .build import ROOT, Inputs, kept, opened, packed
 from .manifest import MANIFEST, stdlib_packages
+from .queries import DEPENDENCIES, VALUE, Graph
 from .store import Store, key, places, write
 
 
 def name(run) -> str:
-    """The name of a graph. It has the paths of the library's files in it, so another checkout has another graph."""
-    return key("library", run.identity, ROOT, run.target_name, run.profile)
+    """The name of a graph. It has the paths of the library's files in it, so another checkout has another graph. Most
+    profiles only give the C compiler other flags."""
+    return key("library", run.identity, ROOT, run.target_name, *run.emits())
 
 
-def begin(run) -> tuple[list, dict] | None:
-    """The library's graph for a package that has none, if a store has it. What the build then knows of files is about
-    those of the packages that it uses."""
+def begin(run) -> Graph | None:
+    """The library's graph for a package that has none, if a store has it: what is about the packages that this one
+    uses. What the build then knows of files is about those of the same packages."""
     for path in places(run.store.root, "graphs", name(run)):
-        record, saved = kept(path, True)
+        record, more = kept(path, True)
         if record is not None:
-            read = {each for root in run.roots for each in record["reads"].get(root, ())}
-            used = read.union(*(run.listing.get(root, ()) for root in run.roots))
+            used = [root for root in run.roots if root in record["parts"] and root != run.package]
+            read = {each for root in used for each in record["reads"].get(root, ())}
+            files = read.union(*(run.listing[root] for root in used))
             run.record = {**run.record, "extra_inputs": sorted(read), "saved": record["saved"], "inputs": {
-                each: stamp for each, stamp in record["inputs"].items() if each in used}}
-            return saved
+                each: stamp for each, stamp in record["inputs"].items() if each in files}}
+            nodes = {node: entry for root in ("", *used) for node, entry in opened(more[1][f"all {root}"]).items()}
+            return Graph({part: more[1][part] for root in used for part in record["parts"][root]}, nodes)
     return None
 
 
@@ -49,7 +55,6 @@ def make(work: str, store: str, target: str = "", profile: str = "") -> list[str
         Path(package, MANIFEST).write_text(f'[package]\nname = "All"\nstdlib = [{names}]\n')
         run = Library(package, work, os.cpu_count() or 1, Inputs(package, language, target, profile, True), 0, None)
         made = run.run(time.perf_counter())
-    run.engine.keep(("build",))
     graph, made_in, reads = run.engine.graph, Store(Path(store)), {}
     for query, root, *_ in graph.nodes("bind entry", "libraries"):
         entry = graph[query, root, *_][0]
@@ -59,8 +64,28 @@ def make(work: str, store: str, target: str = "", profile: str = "") -> list[str
             made_in.write_entry(parsed["key"], run.store.find(parsed["key"]))
     for each in Path(work, "lang").glob(f"{run.base['raw']}-*"):
         write(os.path.join(store, "lang", each.name), each.read_bytes())
-    known = {path: stamp for path, stamp in run.stamps.items() if path not in {*run.inputs.engine}}
+    table = graph["table",][VALUE]
+    owner = {**table["owner"], **{each: table["owner"][path] for each, path in table["names"].items()}}
+    parts, wanted = {root: {} for root in ("", *run.roots) if root != package}, set()
+
+    def home(node: tuple) -> str:
+        """The package that a node is about, or nothing if it's about the whole program."""
+        for each in node[1:]:
+            if found := owner.get(each) or (each if each in parts else "") or next((
+                    root for root in parts if root and str(each).startswith(root + os.sep)), ""):
+                return found
+        return ""
+
+    for node, entry in graph.items():
+        if (root := home(node)) in parts and (root or node[0] == "file"):
+            part = node[1] in table["owner"] and graph.part(node) or f"all {root}"
+            parts[root].setdefault(part, {})[node] = entry
+            wanted.update(each for each in entry[DEPENDENCIES] if not each[1:])
+    parts[""].setdefault("all ", {}).update((node, graph[node]) for node in wanted)
+    pieces = {name: (data := marshal.dumps(nodes), sha256(data).digest())
+              for each in parts.values() for name, nodes in each.items()}
     write(os.path.join(store, "graphs", name(run)), packed(
-        {"inputs": known, "reads": {root: sorted(each) for root, each in reads.items()}, "saved": time.time_ns()},
-        run.engine.stale(), graph.packed()))
+        {"inputs": {path: stamp for path, stamp in run.stamps.items() if path not in {*run.inputs.engine}},
+         "parts": {root: [each for each in names if each != f"all {root}"] for root, names in parts.items() if root},
+         "reads": {root: sorted(each) for root, each in reads.items()}, "saved": time.time_ns()}, None, pieces))
     return made.diagnostics
