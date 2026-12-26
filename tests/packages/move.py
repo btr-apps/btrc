@@ -41,7 +41,7 @@ from pathlib import Path
 import gone
 import literal
 import losses
-from literal import NOTES, ROOT, Literal, Made
+from literal import NOTES, ROOT, Literal, Made, is_there
 from left import show
 from own import Own, lists
 
@@ -499,7 +499,7 @@ def write(package: str, programs: list[Program], errors: bool) -> dict[str, Modu
 
 def run(package: str) -> list[tuple[str, str]]:
     """Runs a package with the new runner. Returns where something failed, and why."""
-    command = [sys.executable, "-B", "-S", "-m", "btrc.cli", "test", str(PACKAGES / package), "--all",
+    command = [sys.executable, "-B", "-S", "-m", "btrc.cli", "test", str(PACKAGES / package),
                *(["--store", os.environ["BTRC_MOVE_STORE"]] if "BTRC_MOVE_STORE" in os.environ else [])]
     done = subprocess.run(command, capture_output=True, text=True, cwd=ROOT)
     failed = [FAILED.fullmatch(line) for line in done.stdout.splitlines() if line.startswith("FAILED ")]
@@ -606,13 +606,6 @@ def main(package: str, files: list[str]) -> None:
     if failed := sorted({*known["moved"]} - {*moved} - {*done} - {*NOTES["stays"]}):
         raise SystemExit(f"{package}: {len(failed)} of its tests had moved and don't pass now. They are no longer in tests/packages, and git "
                          f"has their last form: {', '.join(failed)}")
-
-
-def is_there(test: str) -> bool:
-    """Whether tests/ has a Python test."""
-    file, kind, name = test.split(".")
-    path = ROOT / "tests" / f"{file}.py"
-    return path.exists() and re.search(rf"\bclass {kind}\b", text := path.read_text()) is not None and f"def {name}(" in text
 
 
 def delete(packages: list[str]) -> None:
