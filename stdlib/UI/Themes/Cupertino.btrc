@@ -159,7 +159,7 @@ public class Cupertino extends DrawnTheme {
 			case Piece.SwitchThumb:
 				return part.isTouched ? Room(24.0, 0.0, width = 37.0) : part.scale == Scale.Small ? Room(13.0, 0.0, width = 21.0) : Room(20.0, 0.0, width = 32.0);
 			case Piece.SliderTrack, Piece.SliderFill:
-				return Room(part.isTouched ? 6.0 : 4.0, 0.0);
+				return Room(!part.isTouched && part.scale == Scale.Small ? 4.0 : 6.0, 0.0);
 			case Piece.SliderThumb:
 				return part.isTouched ? Room(24.0, 0.0, width = 37.0) : part.scale == Scale.Small ? Room(14.0, 0.0, width = 18.0) : Room(16.0, 0.0, width = 20.0);
 			case Piece.ProgressTrack, Piece.ProgressFill:

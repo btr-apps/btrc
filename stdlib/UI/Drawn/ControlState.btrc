@@ -20,10 +20,12 @@ struct OwnLook {
 	const f64? corner = null;
 	/// Whether the view is no part of the theme, only a box that the app has colored.
 	const bool isPlain = false;
+	/// Whether nothing of its surface is drawn, as of a menu whose sections are surfaces.
+	const bool isUnpainted = false;
 
 	/// `look` with it.
 	Look over(Look look) {
-		Look next = self.isPlain ? Look.bare(look.text) : look;
+		Look next = self.isPlain ? Look.bare(look.text) : self.isUnpainted ? look.unpainted() : look;
 		Color? ground = self.ground;
 		if (ground != null) {
 			next.ground = Paint.flat(ground);
@@ -83,6 +85,7 @@ Part stateOf(ControlHost host, Handle<View> node, DrawnTheme theme, Person perso
 	part.isFocusFromKeys = tree.showsFocus(node);
 	part.isOn = tree.isChecked(node);
 	part.value = shareOf(tree, node);
+	part.isScrolled = tree.kindOf(node) == ControlKind.Toolbar && isContentScrolled(tree, node);
 	part.isBusy = isBusy(tree, node);
 	part.isProgress = tree.kindOf(node) == ControlKind.ProgressIndicator;
 	part.isMeter = tree.kindOf(node) == ControlKind.LevelIndicator;
@@ -105,6 +108,33 @@ Part stateOf(ControlHost host, Handle<View> node, DrawnTheme theme, Person perso
 		part.count = part.index + 1 + countBeside(tree, node, true);
 	}
 	return part;
+}
+
+/// Whether something of what comes after `bar` beside it has scrolled away from its top.
+bool isContentScrolled(ViewTree tree, Handle<View> bar) {
+	Handle<View> beside = tree.nextSiblingOf(bar);
+	while (!beside.isNone) {
+		if (hasScrolled(tree, beside)) {
+			return true;
+		}
+		beside = tree.nextSiblingOf(beside);
+	}
+	return false;
+}
+
+/// Whether `node`, or a view in it that no other one scrolls, has scrolled away from its top.
+bool hasScrolled(ViewTree tree, Handle<View> node) {
+	if (tree.kindOf(node) == ControlKind.Viewport) {
+		return tree.viewportScrollYOf(node) > 0.0;
+	}
+	Handle<View> inside = tree.firstChildOf(node);
+	while (!inside.isNone) {
+		if (hasScrolled(tree, inside)) {
+			return true;
+		}
+		inside = tree.nextSiblingOf(inside);
+	}
+	return false;
 }
 
 /// Whether `node` is in a cell of a list, which shows other items when a person scrolls.
@@ -226,6 +256,10 @@ Role roleOf(ViewTree tree, Handle<View> node, Place place) {
 bool isGliding(Piece piece, Part before, Part part) {
 	switch (piece) {
 		case Piece.SwitchThumb, Piece.SliderThumb, Piece.SliderFill, Piece.ProgressFill:
+			if (before.isBusy || part.isBusy) {
+				// A bar and what stands there while nobody knows the end are two things, and neither is on the way to the other.
+				return false;
+			}
 			return before.isOn != part.isOn || before.value != part.value;
 		case Piece.SegmentThumb, Piece.TabMark:
 			// Only another choice moves it. When the control gets another size or other choices, or when nothing was chosen, it's there at once.

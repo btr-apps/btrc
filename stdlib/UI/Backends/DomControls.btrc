@@ -6,7 +6,7 @@ import Library.UI.ControlCatalog;
 import Library.UI.IconCatalog;
 import Library.UI.Inspection;
 import Library.UI.RawDom;
-import Library.UI.Tree.ViewTree;
+import Library.UI.Tree.{TextParts, ViewTree};
 import Library.UI.View.View;
 
 /// Where a meter changes its color, as a part of its length.
@@ -240,7 +240,7 @@ void syncDomControl(ViewTree tree, Handle<View> node, DomPeer peer, u64 changed)
 	if ((changed & PROP_BIT_CHECKED) != 0 && kind == ControlKind.Disclosure) {
 		Element_setAttribute(element, "aria-expanded", tree.isChecked(node) ? "true" : "false");
 	}
-	if ((changed & (PROP_BIT_MIN_VALUE | PROP_BIT_MAX_VALUE | PROP_BIT_VALUE | PROP_BIT_PROGRESS)) != 0) {
+	if ((changed & (PROP_BIT_MIN_VALUE | PROP_BIT_MAX_VALUE | PROP_BIT_VALUE | PROP_BIT_PROGRESS | PROP_BIT_BUSY)) != 0) {
 		showValue(tree, node, kind, element, changed);
 	}
 	if (kind == ControlKind.Picker || kind == ControlKind.SegmentedControl) {
@@ -264,7 +264,12 @@ void showValue(ViewTree tree, Handle<View> node, ControlKind kind, Element eleme
 		}
 		HTMLInputElement_setValue(element, f"{tree.valueOf(node)}");
 	} else if (kind == ControlKind.ProgressIndicator) {
-		HTMLProgressElement_setValue(element, tree.progressOf(node));
+		if (isBusy(tree, node)) {
+			// The browser shows one without a value as work that goes on.
+			Element_removeAttribute(element, "value");
+		} else {
+			HTMLProgressElement_setValue(element, tree.progressOf(node));
+		}
 	} else if (kind == ControlKind.LevelIndicator) {
 		if (isRange) {
 			HTMLMeterElement_setMin(element, low);
