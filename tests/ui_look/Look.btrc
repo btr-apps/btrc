@@ -25,12 +25,17 @@ import UILook.LookChecks;
 
 /// How many steps the window has. The last pictures of a movement have numbers from `MOVING` on.
 public const i64 LOOK_STEPS = 14;
+/// The steps that begin once something is over: the dialog has left the tree, and the person's high contrast is off.
+const i64 GONE_STEP = 9;
+const i64 LEFT_STEP = 14;
 const i64 MOVING = 100;
 /// How far the three parts of a pixel at the edge of a letter may be apart together. After another theme WinUI smooths the same text in the
 /// same color a little differently, by up to 9 of 255 in each part at 100% and 12 at 125%. Without another theme in between it's the same.
 const i64 EDGE_DIFFERENCE = 3 * 16;
-/// The number of a look whether the window shows anything yet, how many of those there are at most, and how long it is until the next.
+/// The number of a look whether the window shows anything yet, or whether what a step waits for is over, how many of those there are at most,
+/// and how long it is until the next.
 const i64 FIRST = -1;
+const i64 OVER = -2;
 const i64 FIRST_LOOKS = 100;
 const i64 FIRST_MILLISECONDS = 100;
 /// How many pictures the movement is shown in, and how long it is until the next.
@@ -101,6 +106,12 @@ public class LookWindow {
 	private const Vector<string> onTheWay = [];
 	/// Is called after each picture with its name, for one that the backend takes in another way.
 	public @ui Function<void(UISession, string)>? also = null;
+	/// Turns the person's high contrast off, if the program can. Then the window is looked at once more after its other steps.
+	public @ui Function<void()>? leaveContrast = null;
+	/// How many steps there are, which step comes next, and whether what it waits for is over.
+	private i64 steps = LOOK_STEPS;
+	private i64 coming = 0;
+	private const Atomic<bool> isOver = Atomic<bool>(false);
 	public i64 done { get; private set; } = 0;
 
 	public LookWindow() {
@@ -166,6 +177,7 @@ public class LookWindow {
 		session.dispatchEvent(UISyntheticEvent.SetTheme(ThemeMode.Light));
 		session.sync();
 		place.backend.attachSession(session);
+		self.steps = self.leaveContrast != null && place.backend.hasHighContrast ? LOOK_STEPS + 1 : LOOK_STEPS;
 		self.opened = Clock.monotonicMillis();
 		place.backend.showWindow();
 		ViewLook look = place.backend.viewLook;
@@ -175,7 +187,11 @@ public class LookWindow {
 			try {
 				if (step == FIRST) {
 					self.lookForFirst(session);
+				} else if (step == OVER) {
+					self.isOver.set(self.coming == GONE_STEP ? self.dialogOf(session).isEmpty : !session.backend.hasHighContrast);
 				} else {
+					self.coming = step + 1;
+					self.isOver.set(false);
 					self.next(session, step);
 					self.done += 1;
 				}
@@ -189,6 +205,8 @@ public class LookWindow {
 		self.numbers = numbers;
 		Atomic<i64> ended = self.ended;
 		Atomic<bool> isDrawn = self.isDrawn;
+		Atomic<bool> isOver = self.isOver;
+		i64 steps = self.steps;
 		VoidTask sending = spawn(() => {
 			i64 sent = 0;
 			while (sent < FIRST_LOOKS && !isDrawn.get()) {
@@ -197,7 +215,13 @@ public class LookWindow {
 				sent += 1;
 				waitFor(ended, sent);
 			}
-			for (i64 i = 0; i < LOOK_STEPS; i += 1) {
+			for (i64 i = 0; i < steps; i += 1) {
+				for (i64 look = 0; (i == GONE_STEP || i == LEFT_STEP) && look < FIRST_LOOKS && !isOver.get(); look += 1) {
+					Clock.sleep(Duration.fromMillis(FIRST_MILLISECONDS));
+					sender.send(OVER);
+					sent += 1;
+					waitFor(ended, sent);
+				}
 				Clock.sleep(Duration.fromMillis(STEP_MILLISECONDS));
 				sender.send(i);
 				sent += 1;
@@ -288,8 +312,9 @@ public class LookWindow {
 				seen.expect(seen.shot.contrast(dialog) > TEXT_CONTRAST, "the dialog has no text that can be read");
 				self.isAsking.value = false;
 				self.tell(seen);
-			case 9:
+			case GONE_STEP:
 				Checks seen = self.shoot(session, "dialog-gone");
+				seen.expect(self.dialogOf(session).isEmpty, "the dialog is still in the tree");
 				self.isSame(seen, "none-again");
 				for (i64 i = 0; i < 12 && self.focused(session).isNone; i += 1) {
 					session.dispatchEvent(UISyntheticEvent.KeyPress("Tab"));
@@ -320,7 +345,18 @@ public class LookWindow {
 			case 13:
 				Checks seen = self.shoot(session, "undone");
 				self.isSame(seen, "moved");
+				@ui Function<void()>? leaveContrast = self.leaveContrast;
+				if (self.steps > LOOK_STEPS && leaveContrast != null) {
+					leaveContrast();
+				} else {
+					session.backend.closeWindow();
+				}
+				self.tell(seen);
+			case LEFT_STEP:
+				Checks seen = self.shoot(session, "contrast-left");
 				session.backend.closeWindow();
+				seen.expect(!session.backend.hasHighContrast, "the person's high contrast is still on");
+				self.looks(session, seen, session.themeMode == ThemeMode.Dark);
 				self.tell(seen);
 			default:
 				i64 after = Clock.monotonicMillis() - self.moved;
@@ -458,7 +494,7 @@ public class LookWindow {
 			image.bytes.copyRange(0, shot.pixels, 0, shot.pixels.length);
 			File.writeBytes(f"{shot.name}.png", PNGCodec.encode(image));
 		}
-		i64 all = LOOK_STEPS + MOVING_PICTURES;
+		i64 all = self.steps + MOVING_PICTURES;
 		Console.print(f"the longest step took {self.longest} ms");
 		Console.print(f"{self.done} of {all} steps, {self.pictures.length} pictures");
 		return self.done == all;

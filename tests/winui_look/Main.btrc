@@ -1,11 +1,26 @@
 //! Main: the look window with WinUI 3.
 
 import Library.Core.Text.ConsoleOutput;
-import Library.Image.{Image, PNGCodec};
-import Library.System.File;
+import Library.Image.{Color, Image, PNGCodec};
+import Library.System.{File, Process};
 import Library.UI.Backends.{WinUI, WinUIApplication, WinUIBackend};
 import Library.UI.FrameBuffer;
 import UILook.Look;
+
+/// How many pixels of the title bar in `image` differ from its ground, between its left edge and its buttons.
+i64 titlePixels(Image image, f64 scale) {
+	i64 left = i64(12.0 * scale);
+	Color ground = image.colorAt(left, i64(6.0 * scale));
+	i64 seen = 0;
+	for (i64 y = i64(6.0 * scale); y < i64(26.0 * scale); y += 1) {
+		for (i64 x = left; x < image.width - i64(160.0 * scale); x += 1) {
+			if (image.colorAt(x, y).contrast(ground) > 1.5) {
+				seen += 1;
+			}
+		}
+	}
+	return seen;
+}
 
 i32 main() {
 	ConsoleOutput.useThread();
@@ -24,16 +39,31 @@ i32 main() {
 			whole.push((name, frame));
 		}
 	};
+	if (File.exists("contrast-off.ps1")) {
+		made.leaveContrast = () => {
+			Process.spawn("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "contrast-off.ps1"], keepsRunning = true);
+		};
+	}
 	WinUIApplication system = WinUIApplication();
 	system.run(() => made.open(system), null, () => {
 		made.session?.closeAtOnce();
 	});
+	bool hasTitles = true;
 	for each in whole {
 		var (name, frame) = each;
 		Image image = Image.allocate(frame.width, frame.height);
 		MemoryRange<u8> pixels = frame.pixels();
 		image.bytes.copyRange(0, pixels, 0, pixels.length);
 		File.writeBytes(f"whole-{name}.png", PNGCodec.encode(image));
+		// The four letters of "Look" have more than this at any scale.
+		if (titlePixels(image, frame.backingScale) < 20) {
+			Console.print(f"{name}: the title bar shows no title");
+			hasTitles = false;
+		}
+		if (name == "contrast-left" && image.colorAt(i64(12.0 * frame.backingScale), i64(6.0 * frame.backingScale)).luminance < 0.7) {
+			Console.print(f"{name}: the title bar isn't light again");
+			hasTitles = false;
+		}
 	}
-	return made.finish() ? 0 : 1;
+	return made.finish() && hasTitles ? 0 : 1;
 }

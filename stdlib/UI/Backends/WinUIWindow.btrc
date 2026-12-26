@@ -46,11 +46,12 @@ class WinUIWindow {
 		self.content = content;
 		self.handle = handleOf(native);
 		AppWindow? frame = native.appWindow;
-		AppWindowTitleBar? bar = frame.titleBar;
-		if (bar != null) {
-			// A program has no sign of its own yet, and WinUI would show that of any program.
-			bar.iconShowOptions = IconShowOptions.HideIconAndSystemMenu;
-		}
+		// A program has no sign of its own yet, and Windows would show that of any program. This and the colors of the title bar go to Windows
+		// itself: once a program sets anything of WinUI's `AppWindowTitleBar`, a high contrast shows no title.
+		MemoryRange<u32> hidden = MemoryRange.allocate<u32>(2);
+		hidden[0] = WTNCA_NODRAWICON | WTNCA_NOSYSMENU;
+		hidden[1] = hidden[0];
+		SetWindowThemeAttribute(self.handle, WTA_NONCLIENT, hidden.asBytes(), 8);
 		native.onSizeChanged(self.handlers, (RuntimeObject? _sender, WindowSizeChangedEventArgs? _event) => {
 			@weak(self)?.tell(true);
 		});
@@ -220,10 +221,7 @@ class WinUIWindow {
 		if (whole != null) {
 			whole.requestedTheme = wanted;
 		}
-		AppWindowTitleBar? bar = self.native.appWindow.titleBar;
-		if (bar != null) {
-			bar.preferredTheme = isDark == null ? TitleBarTheme.UseDefaultAppMode : (isDark ? TitleBarTheme.Dark : TitleBarTheme.Light);
-		}
+		setWindowNumber(self.handle, DWMWA_USE_IMMERSIVE_DARK_MODE, isDark == true ? 1 : 0);
 	}
 
 	/// Gives the title bar the colors `ground` and `text`, as GDI has them, or Windows' own for null.
