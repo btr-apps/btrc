@@ -48,6 +48,8 @@ WRONG = {
         "E0103: expected a gpuvertexoutput, found Loose",
     "@gpu(pixel) f32x4 input(@vertexInput f32x4 point) { return point; }":
         "E0136: effect 'gpuVertexOnly' conflicts with restriction 'gpuVertexOnly' on 'input'",
+    "@gpu(pixel) f32x4 both(Vertex a, Other b) { return a.position; }":
+        "E0103: 'both' has more than one parameter that a call leaves out",
     "@gpu(vertex) f32x4 takes(Vertex at) { return at.position; }":
         "E0136: 'gpuVertexOutputParam' has effect 'gpuPixelOnly', forbidden here (gpuPixelOnly)",
 }
@@ -56,7 +58,6 @@ WRONG = {
 WRONG_CALLS = {
     "GPU.call(paint)": "E0103: 'paint' takes 1 argument, not 0",
     "GPU.call(paint, f32x4(1.0), 2)": "E0103: 'paint' takes 1 argument, not 2",
-    "GPU.call(both)": "E0103: 'both' has more than one parameter that a call leaves out",
 }
 
 
@@ -134,10 +135,7 @@ class Stages(GpuCase):
                 self.assertEqual([each.partition(" error ")[2] for each in found.diagnostics if "E0143" not in each], [error])
 
     def test_a_call_leaves_out_the_output_of_the_vertex_function(self):
-        shaders = f"""{STRUCTS}
-@gpu(pixel) f32x4 paint(Vertex at, f32x4 tint) {{ return tint; }}
-@gpu(pixel) f32x4 both(Vertex a, Other b) {{ return a.position; }}
-"""
+        shaders = f"{STRUCTS}\n@gpu(pixel) f32x4 paint(Vertex at, f32x4 tint) {{ return tint; }}\n"
         for call, error in {**WRONG_CALLS, "GPU.call(paint, f32x4(1.0))": None}.items():
             with self.subTest(call):
                 main = f"{shaders}\nvoid main() {{\n\tGPUCall made = {call};\n\tConsole.print(\"made\");\n}}\n"

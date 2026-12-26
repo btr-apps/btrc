@@ -275,9 +275,10 @@ class SoftwareShapes {
 	void reserve() {
 		if (self.count + SW_MAX_PARTS > self.all.length) {
 			i64 room = self.all.length * 2;
-			self.all = self.all.grown(room);
 			self.tops = self.tops.grown(room);
 			self.bottoms = self.bottoms.grown(room);
+			// Its length says how much room there is, so it grows last: there may be no memory for one of them.
+			self.all = self.all.grown(room);
 		}
 	}
 

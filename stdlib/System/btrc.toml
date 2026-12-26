@@ -615,8 +615,10 @@ arg1 = "out"
 status = "none"
 [native.bindings.overrides.GetConsoleCP]
 status = "none"
+# A program without a console has no standard streams.
 [native.bindings.overrides.GetStdHandle]
 status = "invalidWin"
+result = "nullable_handle:WinProcHandle"
 [native.bindings.overrides.DuplicateHandle.parameters]
 arg3 = "out"
 
@@ -707,6 +709,7 @@ arg4 = "out"
 status = "none"
 [native.bindings.overrides.GetStdHandle]
 status = "none"
+result = "nullable_handle:WinPseudoHandle"
 [native.bindings.overrides.GetConsoleMode.parameters]
 arg1 = "out"
 # Both count UTF-16 units, and take the buffer as `void *`.

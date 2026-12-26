@@ -100,8 +100,17 @@ class FrameStack {
 		return i64(frame.base) + i64(program.functions[i64(frame.function)].registers);
 	}
 
-	/// Makes room for the registers before `end`, and for those that instructions of the last function can name.
+	/// Makes room for one more frame, for the registers before `end`, and for those that instructions of its function can name. Nothing
+	/// else has changed if there is no memory for that.
 	void reserve(i64 end) {
+		i64 number = self.depth + 1;
+		if (number >= self.frames.length) {
+			// The loop that runs has these too, so it has to get them again also if there's only memory for one.
+			self.changes.haveMoved = true;
+			self.returns = self.returns.grown(number + 1);
+			// Its length says how much room there is, so it grows last.
+			self.frames = self.frames.grown(number + 1);
+		}
 		i64 needed = end + FRAMES_REACH;
 		if (needed > self.registers.length) {
 			if (needed > I32_MAX) {
@@ -112,14 +121,9 @@ class FrameStack {
 		}
 	}
 
-	/// Adds a frame. The caller knows that there may be one more.
+	/// Adds a frame, for which `reserve` has made room.
 	void push(Frame frame) {
 		self.depth += 1;
-		if (self.depth == self.frames.length) {
-			self.returns = self.returns.grown(self.depth + 1);
-			self.frames = self.frames.grown(self.depth + 1);
-			self.changes.haveMoved = true;
-		}
 		self.frames[self.depth] = frame;
 	}
 

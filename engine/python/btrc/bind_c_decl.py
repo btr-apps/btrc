@@ -89,6 +89,7 @@ class Grammar:
             **{word: ("mode", "") for word in role("attribute_mode")},
             **{word: ("kind", word) for word in role("attribute_type")},
             **{word: ("first", True) for word in role("transparent_union_attr")},
+            **{word: ("ends", True) for word in role("consumes_self")},
             **{word: ("pack", 1) for word in role("packed_attr")},
             **{word: ("never", "") for word in role("never_null")}}
         self.attributes = role("attribute_list")

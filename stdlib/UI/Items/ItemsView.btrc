@@ -32,6 +32,10 @@ class ItemSlot<T> {
 	/// Where the item was placed in the content the last time, and how far it was from there to the next line.
 	f64 start = 0.0;
 	f64 step = 0.0;
+	/// Where the heights of fitted rows have the item, or -1.
+	i64 row = -1;
+	/// Whether a person uses this cell out of view, while a filter hasn't looked at its item yet.
+	bool isHeld = false;
 
 	ItemSlot(Item<T> item, View view) {
 		self.item = item;
@@ -56,6 +60,16 @@ class ItemsView<T> {
 	private ItemPlaces? places = null;
 	private f64 endBefore = 0.0;
 	private bool followedEnd = false;
+	/// How far the items were scrolled, and the first one that was in view.
+	private f64 from = 0.0;
+	private Handle<T> top = Handle();
+	/// Where the scroll bar was, and how long the content is that it's for. While a filter runs nobody knows yet how many items there
+	/// will be, so the bar stays as it was and only follows the person.
+	private f64 bar = 0.0;
+	private f64 barLength = 0.0;
+	/// The place of the first item in view, and for how many there is room from there on.
+	private i64 first = 0;
+	private i64 room = 0;
 	/// The heights of fitted rows, and the usual one of them.
 	private VirtualIndex? heights = null;
 	private f64 usualHeight = 0.0;
@@ -94,7 +108,8 @@ class ItemsView<T> {
 	/// the selection have changed.
 	void show(ControlHost host) {
 		IItems<T> all = self.items();
-		IItems<T> items = all.soFar;
+		IItems<T> items = all.soFar(self.first, self.room);
+		IFilteredItems<T>? filter = items as IFilteredItems<T>?;
 		ItemLayout layout = self.layout();
 		bool followsEnd = self.followsEnd();
 		f64 wanted = self.scrolled.value;
@@ -105,49 +120,58 @@ class ItemsView<T> {
 			return;
 		}
 		self.followPosition();
-		Filtered<T>? filter = all as Filtered<T>?;
-		bool isRunning = filter != null && filter.isRunning;
-		var settled = self.settle(items, layout, size, wanted, followsEnd);
-		for (i64 round = 0; isRunning && round < MOST_ROUNDS; round += 1) {
+		var settled = self.settle(items, filter, layout, size, wanted, followsEnd);
+		for (i64 round = 0; filter != null && round < MOST_ROUNDS; round += 1) {
 			// The rows of another place than before are looked at now, so that none is seen that the filter takes away. The list can
-			// get shorter by that, and then the view is at another place again.
-			var (there, scroll) = settled;
-			var (top, bottom) = there.seen(scroll);
+			// get another length by that, and then the view is at another place again.
+			var (there, scroll, _bar) = settled;
+			i64 top = there.firstInView(scroll);
+			var (_first, bottom) = there.seen(scroll);
 			i64 length = items.length;
-			filter?.look(top, bottom - top);
-			if (items.length == length) {
+			bool wasRunning = filter.isRunning;
+			items = all.soFar(top, Math.max(there.room, bottom - top));
+			if (items.length == length && filter.isRunning == wasRunning) {
 				break;
 			}
-			settled = self.settle(items, layout, size, wanted, followsEnd);
+			settled = self.settle(items, filter, layout, size, wanted, followsEnd);
 		}
-		var (places, from) = settled;
+		var (places, scroll, moved) = settled;
+		bool isRunning = filter != null && filter.isRunning;
+		f64 from = isRunning ? scroll : Math.min(scroll, places.end);
 		if (!isRunning && items.placeOf(self.revealed) < 0) {
 			// One that isn't there doesn't scroll the view later, when it comes. A filter that still runs may let it through.
 			self.revealed = Handle();
 		}
+		var (bar, barLength) = isRunning && self.places != null ? self.barWhileRunning(places, from, moved) : (from, places.length);
 		host.tree.setViewportMode(self.node, places.isSideways ? ViewportMode.ScrollX : ViewportMode.ScrollY);
-		host.tree.setViewportContentSize(self.node, places.isSideways ? places.length : size.width, places.isSideways ? size.height : places.length);
-		host.tree.setViewportCamera(self.node, places.isSideways ? from : 0.0, places.isSideways ? 0.0 : from);
+		host.tree.setViewportContentSize(self.node, places.isSideways ? barLength : size.width, places.isSideways ? size.height : barLength);
+		host.tree.setViewportCamera(self.node, places.isSideways ? bar : 0.0, places.isSideways ? 0.0 : bar);
 		if (places.mostSeen > self.slots.length) {
 			self.reserve(places.mostSeen);
 		}
 		var (first, end) = places.seen(from);
-		self.sort(host, items, first, end);
+		self.sort(host, items, first, end, isRunning);
 		// The slots have the places of these items now, so a scroll and the next change start from here.
 		self.places = places;
 		self.endBefore = places.end;
 		self.followedEnd = followsEnd;
-		if (from != wanted) {
-			self.scrolled.value = from;
+		self.from = from;
+		self.bar = bar;
+		self.barLength = barLength;
+		self.first = places.firstInView(from);
+		self.room = Math.max(places.room, end - self.first);
+		if (bar != wanted) {
+			self.scrolled.value = bar;
 		}
 		for (i64 index = first; index < end; index += 1) {
 			if (!self.slotOf.has(index)) {
 				i64 slot = self.free.pop() || self.addSlot(host, items, index);
 				self.slots[slot].index = index;
+				self.slots[slot].row = index;
 				self.slotOf[index] = slot;
 			}
 		}
-		if (places.count == 0) {
+		if (places.count == 0 && !isRunning) {
 			self.removeSlots(host);
 			return;
 		}
@@ -161,10 +185,15 @@ class ItemsView<T> {
 		if (!host.tree.isValid(self.node)) {
 			return;
 		}
+		f64 highest = Math.inf();
 		for slot in self.slots {
-			host.tree.setVisible(slot.view.handle, slot.index >= 0);
+			host.tree.setVisible(slot.view.handle, slot.index >= 0 || slot.isHeld);
 			if (slot.index >= 0) {
 				self.place(host, slot, places, from);
+				if (slot.start + slot.step > from && slot.start < highest) {
+					highest = slot.start;
+					self.top = slot.item.currentKey;
+				}
 			}
 		}
 		// The slots that a scroll can need are made now, so a scroll makes none.
@@ -173,12 +202,32 @@ class ItemsView<T> {
 		}
 	}
 
-	/// Where the items are, and how far the view is scrolled then.
-	private (ItemPlaces, f64) settle(IItems<T> items, ItemLayout layout, Size size, f64 wanted, bool followsEnd) {
+	/// Where the items are, how far they're scrolled then, and where a bar is that goes only as far as they do. `wanted` is where a
+	/// person has scrolled the bar to.
+	private (ItemPlaces, f64, f64) settle(IItems<T> items, IFilteredItems<T>? filter, ItemLayout layout, Size size, f64 wanted, bool followsEnd) {
 		ItemPlaces places = ItemPlaces.of(layout, items.length, size, self.gap, self.heightsFor(layout, items));
-		f64 from = Math.clamp(self.keptPlace(items, places, wanted, followsEnd), 0.0, places.end);
+		f64 kept = self.keptPlace(items, filter, places, wanted, followsEnd);
+		// While a filter runs there can be fewer items than the view has room for. Those that are there stay where they are then, and
+		// the space below them is for the next ones, but nobody can scroll further into it.
+		bool isRunning = filter != null && filter.isRunning;
+		f64 from = Math.clamp(kept, 0.0, isRunning ? Math.max(places.end, kept - Math.max(0.0, wanted - self.bar)) : places.end);
+		f64 bar = Math.clamp(wanted + from - kept, Math.min(self.bar, wanted), Math.max(self.bar, wanted));
 		i64 revealed = items.placeOf(self.revealed);
-		return (places, revealed < 0 ? from : Math.clamp(places.revealing(revealed, from), 0.0, places.end));
+		if (revealed < 0) {
+			return (places, from, bar);
+		}
+		f64 there = Math.clamp(places.revealing(revealed, from), 0.0, places.end);
+		return (places, there, bar + there - from);
+	}
+
+	/// Where the scroll bar is while a filter runs, and how long the content is that it's for: as before, and it moves as far as a
+	/// person or the app has scrolled. When it's at one of its ends and there are more items, it gets longer by those.
+	private (f64, f64) barWhileRunning(ItemPlaces places, f64 from, f64 wanted) {
+		f64 end = Math.max(0.0, self.barLength - places.shown);
+		f64 bar = Math.clamp(wanted, 0.0, end);
+		f64 above = bar <= 0.0 ? from : 0.0;
+		f64 below = bar >= end ? Math.max(0.0, places.end - from) : 0.0;
+		return (bar + above, Math.max(self.barLength, places.shown) + above + below);
 	}
 
 	/// Follows the last request of the app to scroll to an item.
@@ -223,13 +272,21 @@ class ItemsView<T> {
 		}
 		i64 before = -1;
 		i64 shift = 0;
-		for (i64 old = first; old <= last; old += 1) {
-			i64 slot = self.slotOf[old] || -1;
-			i64 now = slot >= 0 ? items.placeOf(self.slots[slot].item.currentKey) : -1;
+		for (i64 index = first; index <= last; index += 1) {
+			i64 number = self.slotOf[index] || -1;
+			if (number < 0) {
+				continue;
+			}
+			ItemSlot<T> slot = self.slots[number];
+			// The items can move several times before the slots get their new places.
+			i64 old = slot.row;
+			i64 now = old >= 0 ? items.placeOf(slot.item.currentKey) : -1;
+			slot.row = -1;
 			if (now <= before) {
 				// It's gone, or it's before one that was above it.
 				continue;
 			}
+			slot.row = now;
 			i64 more = now - old - shift;
 			if (more > 0) {
 				heights.insert(old + shift, more);
@@ -276,30 +333,50 @@ class ItemsView<T> {
 	}
 
 	/// How far the view has to be scrolled, so that what a person looks at stays where it is on the screen when items come or
-	/// go above it or get another size. At the start it stays at the start.
-	private f64 keptPlace(IItems<T> items, ItemPlaces places, f64 wanted, bool followsEnd) {
-		if (self.places == null) {
-			return followsEnd ? places.end : wanted;
+	/// go above it or get another size. At the start it stays at the start. `bar` is where a person has scrolled the bar to.
+	private f64 keptPlace(IItems<T> items, IFilteredItems<T>? filter, ItemPlaces places, f64 bar, bool followsEnd) {
+		ItemPlaces? before = self.places;
+		if (before == null) {
+			return followsEnd ? places.end : bar;
 		}
-		if (followsEnd && (!self.followedEnd || wanted >= self.endBefore - 0.5)) {
+		// The first and the last item that a filter has found aren't the ends of the list while it runs. The bar knows those.
+		f64 wanted = bar - self.bar + self.from;
+		if (followsEnd && (!self.followedEnd || wanted >= self.endBefore - 0.5 && bar >= self.barLength - before.shown - 0.5)) {
 			return places.end;
 		}
-		if (wanted <= 0.0) {
+		if (wanted <= 0.0 && bar <= 0.0) {
 			return 0.0;
 		}
 		// The first item that was seen and is still there.
 		ItemSlot<T>? first = null;
 		i64 now = -1;
-		bool wasSeen = false;
+		Handle<T> top = self.top;
+		i64 highest = I64_MAX;
+		bool isEmpty = true;
 		for slot in self.slots {
+			isEmpty = isEmpty && slot.index < 0;
 			if (slot.index >= 0 && slot.start + slot.step > wanted) {
-				wasSeen = true;
+				if (slot.index < highest) {
+					highest = slot.index;
+					top = slot.item.currentKey;
+				}
 				i64 place = first == null || slot.index < first.index ? items.placeOf(slot.item.currentKey) : -1;
 				if (place >= 0) {
 					first = slot;
 					now = place;
 				}
 			}
+		}
+		bool wasSeen = highest < I64_MAX;
+		if (!wasSeen && !isEmpty) {
+			// A person has scrolled past all of them.
+			return wanted;
+		}
+		// When a filter takes the first one away, the next one that it lets through moves up to its place. Those above the view may not
+		// have been looked at yet, so they stay out of it.
+		i64 next = first == null || first.index != highest ? filter?.placeFrom(top) || -1 : -1;
+		if (next >= 0) {
+			return next < places.count ? places.startOf(next) : places.end;
 		}
 		if (first != null) {
 			f64 start = places.startOf(now);
@@ -311,20 +388,26 @@ class ItemsView<T> {
 	}
 
 	/// Finds the slot of each item from `first` to `end` that has one, and frees the slots of all others.
-	private void sort(ControlHost host, IItems<T> items, i64 first, i64 end) {
+	private void sort(ControlHost host, IItems<T> items, i64 first, i64 end, bool isRunning) {
 		Handle<View> focused = self.cellAround(host, host.focusedHandle);
 		Handle<View> pressed = self.cellAround(host, host.capturedHandle);
+		ItemPlaces? before = self.places;
+		f64 bottom = before == null ? 0.0 : self.from + before.shown;
 		self.slotOf.clear();
 		self.free.clear();
 		for (i64 i = 0; i < self.slots.length; i += 1) {
 			ItemSlot<T> slot = self.slots[i];
-			i64 index = slot.index >= 0 ? items.placeOf(slot.item.currentKey) : -1;
+			i64 index = slot.index >= 0 || slot.isHeld ? items.placeOf(slot.item.currentKey) : -1;
 			bool isInUse = !slot.view.handle.isNone && (slot.view.handle == focused || slot.view.handle == pressed);
 			bool stays = index >= 0 && !self.slotOf.has(index) && (index >= first && index < end || isInUse);
+			// All that were in view have been looked at. One that wasn't can still come, and its cell stays out of view until then.
+			bool wasInView = slot.index >= 0 && slot.start < bottom && slot.start + slot.step > self.from;
+			slot.isHeld = isRunning && isInUse && index < 0 && (slot.isHeld || slot.index >= 0 && !wasInView);
 			slot.index = stays ? index : -1;
+			slot.row = slot.index;
 			if (stays) {
 				self.slotOf[index] = i;
-			} else {
+			} else if (!slot.isHeld) {
 				self.free.push(i);
 			}
 		}
@@ -452,7 +535,7 @@ class ItemsView<T> {
 	bool press(ControlHost host, KeyChord pressed) {
 		Selection? selection = self.selection;
 		ItemPlaces? places = self.places;
-		IItems<T> items = self.items().soFar;
+		IItems<T> items = self.items().soFar(self.first, self.room);
 		if (selection == null || places == null || items.length == 0) {
 			return false;
 		}
@@ -479,20 +562,28 @@ class ItemsView<T> {
 		if (to < 0) {
 			return false;
 		}
-		// The rows on the screen are right while a filter runs, so a step between two of them doesn't wait. To go to any other row
-		// it has to end first.
+		// The rows in view are right while a filter runs, so a step between two of them doesn't wait. To go to any other row it has to
+		// end first.
 		bool isStep = pressed.move == MoveKey.Up || pressed.move == MoveKey.Down || pressed.move == MoveKey.Left || pressed.move == MoveKey.Right;
-		if (!isStep || !self.slotOf.has(now) || !self.slotOf.has(to)) {
+		if (!isStep || to == now || !self.isInView(items, now) || !self.isInView(items, to)) {
 			items = self.items();
 			if (items.length == 0) {
 				return true;
 			}
+			ItemLayout layout = self.layout();
+			places = ItemPlaces.of(layout, items.length, self.size.peek(), self.gap, self.heightsFor(layout, items));
 			to = self.target(places, pressed.move, self.leadIn(selection, items), items.length - 1);
 		}
 		Handle<T> reached = items.keyAt(to);
 		self.select(selection, reached, held.shift, false);
 		self.reveal(reached);
 		return true;
+	}
+
+	/// Whether a person sees the item at this place, or has it right below the view.
+	private bool isInView(IItems<T> items, i64 index) {
+		i64 slot = self.slotOf[index] || -1;
+		return slot >= 0 && index >= self.first && index < items.length && self.slots[slot].item.currentKey == items.keyAt(index);
 	}
 
 	private void selectAll(Selection selection, IItems<T> items) {

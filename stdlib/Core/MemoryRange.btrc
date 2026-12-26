@@ -341,7 +341,8 @@ public struct MemoryRange<T> implements IIterable<T>, IHashable {
 
 	/// This range if it has `length` elements or more. If not, a new one that has them, and at least twice as many as this one: it begins
 	/// with the same elements, and all others are zero. So memory that grows as it fills is moved few times:
-	/// `self.bytes = self.bytes.grown(self.used + count);`.
+	/// `self.bytes = self.bytes.grown(self.used + count);`. Of several ranges that grow together, the one whose length says how much
+	/// room there is grows last, because there may be no memory for one of them.
 	@when(T : plain) public MemoryRange<T> grown(i64 length) {
 		if (length <= self.length) {
 			return MemoryRange<T>(self.owned, self.rangeAddr, self.length);
