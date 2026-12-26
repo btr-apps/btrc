@@ -19,6 +19,7 @@ sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc.build import build  # noqa: E402
 from manifests import manifest  # noqa: E402
+from shared_tools import thread_sanitizer  # noqa: E402
 
 PROGRAM = """
 import Library.Core.Bytes.ByteStream;
@@ -94,17 +95,22 @@ class PNGWriter(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         cls.addClassCleanup(folder.cleanup)
         cls.folder = Path(folder.name)
-        package = cls.folder / "Written"
-        package.mkdir()
-        (package / "btrc.toml").write_text(manifest("Written", "Library.Core", "Library.Image", "Library.System"))
-        (package / "Main.btrc").write_text(PROGRAM)
-        result = build(package, cls.folder / "store", jobs=2)
-        if result.diagnostics:
-            raise AssertionError(result.diagnostics)
-        cls.executable = result.executable
+        cls.executable = cls.built("Written")
         cls.source = random.Random(2083)
 
-    def write(self, shapes: list[tuple[int, int, int]]) -> list[list[int]]:
+    @classmethod
+    def built(cls, name: str) -> str:
+        """The program, in a folder of its own."""
+        package = cls.folder / name
+        package.mkdir()
+        (package / "btrc.toml").write_text(manifest(name, "Library.Core", "Library.Image", "Library.System"))
+        (package / "Main.btrc").write_text(PROGRAM)
+        result = build(package, cls.folder / f"store-{name}", jobs=2)
+        if result.diagnostics:
+            raise AssertionError(result.diagnostics)
+        return result.executable
+
+    def write(self, shapes: list[tuple[int, int, int]], executable: str = "") -> list[list[int]]:
         """The sizes of the parts of each file, after Python has read the image back from it. A shape is a width, a height and how many
         bytes a pixel has."""
         given, images = [], []
@@ -117,7 +123,7 @@ class PNGWriter(unittest.TestCase):
             name = self.folder / str(number)
             name.write_bytes(images[-1])
             given += [name, str(width), str(height), str(step)]
-        done = subprocess.run([self.executable, *given], capture_output=True, text=True, timeout=600)
+        done = subprocess.run([executable or self.executable, *given], capture_output=True, text=True, timeout=600)
         self.assertEqual((done.stdout.splitlines(), done.stderr), (["true true true"] * len(shapes), ""))
         sizes = []
         for number, ((_, _, step), image) in enumerate(zip(shapes, images)):
@@ -137,6 +143,10 @@ class PNGWriter(unittest.TestCase):
 
     def test_every_format_and_rows_longer_than_the_window(self):
         self.write([(700, 800, 3), (640, 900, 4), (300, 900, 8), (12000, 60, 3), (20000, 14, 8), (30000, 4, 4), (1, 5, 1)])
+
+    def test_the_thread_sanitizer_finds_nothing_while_threads_make_the_parts(self):
+        with tempfile.TemporaryDirectory() as folder, thread_sanitizer(self, Path(folder)):
+            self.write([(1023, 6000, 1), (2000, 1600, 4), (300, 2000, 8)] * 3, self.built("Sanitized"))
 
 
 if __name__ == "__main__":

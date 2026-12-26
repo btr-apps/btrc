@@ -1,4 +1,4 @@
-"""Draws of the software device and calls of a script whose memory runs out: they throw OutOfMemory, and the next one works.
+"""Draws of the software device, calls of a script and PNG files whose memory runs out: they throw OutOfMemory, and the next one works.
 
 From the repository root:
     nix develop -c env PYTHONPATH=tests:engine/python python3 -B -m unittest tests.test_out_of_memory_calls
@@ -113,6 +113,55 @@ void main() {
 		}
 	}
 	Console.print(f"failed {failed > 10}, caught {caught > 0}, wrong {wrong}");
+}
+""")
+
+    def test_a_png_that_has_no_room(self):
+        """Each allocation of the calling thread fails in turn. Then a thread has no memory for its part, and the caller makes that one."""
+        self.prints(["failed true, wrong 0", "failed true, wrong 0", "0123456789 1"], "Image", """Core.Concurrency.Atomic
+Core.Concurrency.Parallel Core.Time.Clock Image.Image Image.PixelFormat Image.PNGCodec""", """
+/// Whether several calls failed, one after the other, until one had memory for all, and how many wrong files there were then.
+string failures(i64 height, bool onThreads) {
+	Image image = Image.allocate(300, height, PixelFormat.RGBA8);
+	for (i64 i = 0; i < image.bytes.length; i += 1) { image.bytes[i] = u8((i * i / 700) & 63); }
+	MemoryRange<u8> right = PNGCodec.encode(image);
+	i64 failed = 0;
+	i64 wrong = 0;
+	for (i64 at = 1; at <= failed + 1; at += 1) {
+		failAt(at);
+		try {
+			MemoryRange<u8> file = onThreads ? PNGCodec.encodeOnThreads(image) : PNGCodec.encode(image);
+			wrong += file == right ? 0 : 1;
+		} catch (OutOfMemory error) {
+			failed += 1;
+		} finally { failAt(0); }
+	}
+	wrong += PNGCodec.encode(image) == right ? 0 : 1;
+	return f"failed {failed > 10}, wrong {wrong}";
+}
+
+void main() {
+	Console.print(failures(20, false));
+	// Large enough for two parts.
+	Console.print(failures(900, true));
+	Atomic<i64> refused = Atomic<i64>(0);
+	StringBuilder text = StringBuilder();
+	while (text.toString() != "0123456789") {
+		text = StringBuilder();
+		try {
+			Parallel.inOrder(10, (i64 number) => {
+				if (number == 5 && refused.trySet(0, 1)) { failAt(1); }
+				MemoryRange<i64> made = MemoryRange.allocate<i64>(5);
+				made[0] = number;
+				return made;
+			}, (MemoryRange<i64> made) => {
+				// So that another thread tries number 5 first, where there is one.
+				for (i64 waited = 0; refused.get() == 0 && waited < 500; waited += 1) { Clock.sleepMillis(1); }
+				text.append(f"{made[0]}");
+			});
+		} catch (OutOfMemory error) { Console.print("this thread had number 5"); }
+	}
+	Console.print(f"{text.toString()} {refused.get()}");
 }
 """)
 
