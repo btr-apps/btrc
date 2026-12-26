@@ -244,20 +244,21 @@ Rect placeInRoom(ControlKind kind, UIView view, Rect room) {
 	return Rect(left, room.y + (room.height - own.height) * 0.5, width, own.height);
 }
 
-UIView? makeField(bool isSearch) {
+UIView? makeField(bool isSearch, SystemFont first) {
 	UIView? field = isSearch ? UISearchTextField_new() : UITextField_new();
 	if (field != null) {
 		if (!isSearch) {
 			UITextField_setBorderStyle(field, FIELD_ROUNDED);
 		}
 		UITextField_setClearButtonMode(field, CLEAR_WHILE_EDITING);
+		UITextField_setFont(field, first.font);
 		UITextInputTraits_setReturnKeyType(field, isSearch ? RETURN_KEY_SEARCH : RETURN_KEY_DONE);
 	}
 	return field;
 }
 
-/// The view of UIKit for a node of this `kind`, or null if UIKit makes none.
-UIView? makeControl(ControlKind kind) {
+/// The view of UIKit for a node of this `kind`, or null if UIKit makes none. A text has the size `first` until the node says another.
+UIView? makeControl(ControlKind kind, SystemFont first) {
 	switch (kind) {
 		case ControlKind.Window, ControlKind.Grid, ControlKind.Canvas, ControlKind.WebView:
 			return UIView_new();
@@ -277,14 +278,15 @@ UIView? makeControl(ControlKind kind) {
 				UILabel_setLineBreakMode(label, TRUNCATE_AT_END);
 				// Without this UIKit moves single words to the next line, and the text would have other lines than it was measured with.
 				UILabel_setLineBreakStrategy(label, BREAK_AS_CORE_TEXT);
+				UILabel_setFont(label, first.font);
 			}
 			return label;
 		case ControlKind.Button:
 			return UIButton_buttonWithType(BUTTON_CUSTOM);
 		case ControlKind.TextField:
-			return makeField(false);
+			return makeField(false, first);
 		case ControlKind.SearchField:
-			return makeField(true);
+			return makeField(true, first);
 		case ControlKind.Slider:
 			return UISlider_new();
 		case ControlKind.Switch:

@@ -234,7 +234,7 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 		if (!before.isNone) {
 			self.destroyNativeNode(before);
 		}
-		UIView? view = kind == ControlKind.Window ? self.window.root : makeControl(kind);
+		UIView? view = kind == ControlKind.Window ? self.window.root : makeControl(kind, self.measurer.fonts.of(typeScaleSize(Font.Body)));
 		if (view == null) {
 			throw PlatformError("UIKit made no view", -1);
 		}
