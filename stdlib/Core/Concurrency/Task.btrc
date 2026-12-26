@@ -38,7 +38,7 @@ class TaskThread {
 
 	/// Starts the thread with `body`, which calls `run`.
 	@blocking(spawn) @allocates @send void start(@send Function<void()> body) {
-		if (!Thread.start(body, self.ending, self.ending.isOver)) {
+		if (!self.ending.start(body)) {
 			throw StateError("failed to start thread");
 		}
 	}
@@ -64,6 +64,7 @@ class TaskThread {
 		if ((self.add(TASK_DROPPED) & TASK_ENDED) != 0) {
 			self.finish();
 		}
+		self.ending.leave();
 	}
 
 	/// Says that nobody needs to hear of the task any more.

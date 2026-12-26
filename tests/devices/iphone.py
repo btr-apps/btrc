@@ -22,7 +22,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from . import ROOT, Device, Streams, Unsettled, alone, made, preparing, through, wait
+from . import ROOT, Device, Streams, Unsettled, alone, app_of, made, preparing, through, wait
 
 PHONE, KIND = "btrc-devices-iphone", "com.apple.CoreSimulator.SimDeviceType"
 MODELS = {  # `iphone` has iOS 26 and `iphone27` has iOS 27, which draws some controls in another way
@@ -100,7 +100,7 @@ def packed(package: Path, program: Path, app: Path) -> Path:
 
 
 class Simulator(Device):
-    target, shares_files = "ios", True
+    target, shares_files, says_no_to = "ios", True, ("microphone", "photos", "location")
     lacks = {"ChildProcesses": "iOS lets no app start another program"}
 
     def __init__(self, name: str):
@@ -136,9 +136,9 @@ class Simulator(Device):
     def stop(self) -> None:
         raise RuntimeError(f"{self.known} stays on, because everyone uses it")
 
-    def built(self, package: Path) -> Path:
-        """A program with windows becomes an app, by what `[app]` in its btrc.toml says."""
-        if package.suffix == ".app" or not has_windows(program := super().built(package)):
+    def built(self, package: Path, profile: str = "") -> Path:
+        """A program with windows becomes an app, by what `[app]` in its btrc.toml says, and so does one that has this table."""
+        if package.suffix == ".app" or not has_windows(program := super().built(package, profile)) and not app_of(package):
             return package if package.suffix == ".app" else program
         app = self.home / "apps" / hashlib.sha256(f"{package} {program}".encode()).hexdigest()[:16] / f"{program.name}.app"
         with alone(self.home / "packing"):
@@ -190,6 +190,8 @@ class Simulator(Device):
                     held.callback(lambda file=file: streams.write(file.read_bytes(), errors=file is not output) if file.exists() else None)
                 self.answered("install", self.known, program)
                 held.callback(xcrun, "simctl", "uninstall", self.known, name, check=False)
+                for word in filter(self.asks.__contains__, self.says_no_to):  # simctl has the same names for these
+                    self.answered("privacy", self.known, "revoke" if word in self.refuses else "grant", word, name)
                 output.touch()
                 variables |= {"SIMCTL_CHILD_BTRC_OUTPUT": str(output), "SIMCTL_CHILD_BTRC_ERRORS": str(errors), "SIMCTL_CHILD_BTRC_GO": str(go)}
                 pid = int(self.answered("launch", "--terminate-running-process", self.known, name, *arguments, **variables).rpartition(" ")[2])

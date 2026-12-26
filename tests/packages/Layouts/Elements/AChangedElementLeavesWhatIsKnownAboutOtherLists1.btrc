@@ -1,0 +1,210 @@
+//! Moved from test_array_elements.Elements.
+
+import Library.Testing.Test;
+
+class Biquad {
+	public f32[4] z = [0.0, 0.0, 0.0, 0.0];
+	public f32[3] b = [0.5, 0.25, 0.25];
+	@realtime public void run(Vector<f32> from, Vector<f32> to) {
+		for (i64 i = 0; i < from.length && i < to.length; i += 1) {
+			f32 x = from[i];
+			f32 y = x * self.b[0] + self.z[0];
+			self.z[0] = x * self.b[1] + self.z[1];
+			self.z[1] = x * self.b[2];
+			self.z[i & 3] += 0.0;
+			to[i] = y;
+		}
+	}
+}
+
+@test void aChangedElementLeavesWhatIsKnownAboutOtherLists1() {
+	Test.prints(["0.5 0.25 0.25 0"]);
+	Vector<f32> from = [1.0, 0.0, 0.0, 0.0];
+	Vector<f32> to = [0.0, 0.0, 0.0, 0.0];
+	Biquad().run(from, to);
+	Console.print(f"{to[0]} {to[1]} {to[2]} {to[3]}");
+}
+
+struct Body {
+	public i64 n = 0;
+	public @mut i32 change(Vector<Body> bodies, Vector<i32> xs) {
+		if (self.n >= 0 && self.n < xs.length) { bodies[0].n = 100; return xs[self.n]; }
+		return 0;
+	}
+}
+
+@test void aChangedElementLeavesWhatIsKnownAboutOtherLists2() {
+	Test.prints(["index 100 out of range for length 2"]);
+	Vector<Body> bodies = [Body()];
+	try { Console.print(f"{bodies[0].change(bodies, [1, 2])}"); } catch (Error e) { Console.print(e.message()); }
+}
+
+class P { public i64 id; public Function<i64()>? run = null; public P(i64 id) { self.id = id; } }
+
+struct Slot {
+	public i64 n = 0;
+	public P p = P(0);
+	public Function<i64()>? run = null;
+	public @mut void make(Held held, i64 id) { P made = after(held, P(id)); self.p = made; self.n = id; }
+}
+
+class O { public Vector<Slot> list = [Slot(1), Slot(2)]; public O() {} }
+
+class Last {
+	Function<void()> act;
+	public Last(Function<void()> act) { self.act = act; }
+	~Last() { try { Function<void()> f = self.act; f(); } catch (IError e) { } }
+}
+
+class Held { public Last? last = null; }
+
+/// Gives `value` back, and ends the object that acts before that.
+T after<T>(Held held, T value) {
+	held.last = null;
+	return value;
+}
+
+@test void aDestructorCanRunWhileAnElementChanges1() {
+	Test.prints(["1 0", ""]);
+	Vector<string> said = [];
+	O o = O();
+	i64 k = 3;
+	Held held = Held();
+	held.last = Last(() => { said.push("acts"); o.list.clear(); said.push("done"); });
+	try { o.list[0].run = () => k; } catch (Error e) { Console.print(e.message()); }
+	Console.print(o.list.length > 0 ? f"{o.list[0].n} {o.list[0].p.id}" : "none");
+	Console.print(string.join(said, " "));
+}
+
+@test void aDestructorCanRunWhileAnElementChanges2() {
+	Test.prints(["1 0", ""]);
+	Vector<string> said = [];
+	O o = O();
+	i64 k = 3;
+	Held held = Held();
+	held.last = Last(() => { said.push("acts"); o.list = []; said.push("done"); });
+	try { o.list[0].run = () => k; } catch (Error e) { Console.print(e.message()); }
+	Console.print(o.list.length > 0 ? f"{o.list[0].n} {o.list[0].p.id}" : "none");
+	Console.print(string.join(said, " "));
+}
+
+@test void aDestructorCanRunWhileAnElementChanges3() {
+	Test.prints(["9 9", "acts"]);
+	Vector<string> said = [];
+	O o = O();
+	i64 k = 3;
+	Held held = Held();
+	held.last = Last(() => { said.push("acts"); o.list.clear(); said.push("done"); });
+	try { o.list[0].make(held, 9); } catch (Error e) { Console.print(e.message()); }
+	Console.print(o.list.length > 0 ? f"{o.list[0].n} {o.list[0].p.id}" : "none");
+	Console.print(string.join(said, " "));
+}
+
+@test void aDestructorCanRunWhileAnElementChanges4() {
+	Test.prints(["none", "acts done"]);
+	Vector<string> said = [];
+	O o = O();
+	i64 k = 3;
+	Held held = Held();
+	held.last = Last(() => { said.push("acts"); o.list = []; said.push("done"); });
+	try { o.list[0].make(held, 9); } catch (Error e) { Console.print(e.message()); }
+	Console.print(o.list.length > 0 ? f"{o.list[0].n} {o.list[0].p.id}" : "none");
+	Console.print(string.join(said, " "));
+}
+
+@test void aDestructorCanRunWhileAnElementChanges5() {
+	Test.prints(["index 0 out of range for length 0", "none", "acts done"]);
+	Vector<string> said = [];
+	O o = O();
+	i64 k = 3;
+	Held held = Held();
+	held.last = Last(() => { said.push("acts"); o.list.clear(); said.push("done"); });
+	try { o.list[0].p = after(held, P(5)); } catch (Error e) { Console.print(e.message()); }
+	Console.print(o.list.length > 0 ? f"{o.list[0].n} {o.list[0].p.id}" : "none");
+	Console.print(string.join(said, " "));
+}
+
+struct Voice {
+	public i64 n = 0;
+	public i32[4] taps = [1, 2, 3, 4];
+	@realtime @mut public void bump() { self.n += 100; self.taps[3] = 50; }
+	@mut public i32 same(Vector<Voice> all, i32[4] a) {
+		if (self.n >= 0 && self.n < 4) { all[0].bump(); return a[self.n]; }
+		return 0;
+	}
+	@mut public i32 loop(Vector<Voice> all) { i32 sum = 0; for each in self.taps { all[0].bump(); sum += each; } return sum; }
+}
+
+struct Cell { public i32 n = 1; @realtime @mut public void bump() { self.n += 100; } }
+
+class Bank {
+	public Voice voice = Voice(); public Cell[3] cells = [Cell(); 3]; public i64 at = 1;
+	public Bank() {}
+	public i32 own(i32[4] a) {
+		if (self.voice.n >= 0 && self.voice.n < 4) { self.voice.bump(); return a[self.voice.n]; }
+		return 0;
+	}
+	public i32 loop() { i32 sum = 0; for each in self.cells { self.cells[2].bump(); sum += each.n; } return sum; }
+	public i32 taps() { i32 sum = 0; for each in self.voice.taps { self.voice.bump(); sum += each; } return sum; }
+	@realtime public i32 kept(i32[4] a) {
+		if (self.at >= 0 && self.at < 4) { self.voice.bump(); self.cells[1].bump(); return a[self.at]; }
+		return 0;
+	}
+}
+
+void tell(string what, IndexError error) { Console.print(f"{what} {error.index}"); }
+
+@test void aMethodThatCallsNothingChangesItsOwnStructure() {
+	Test.prints(["same 101", "10", "own 100", "3 303", "10 6"]);
+	Vector<Voice> all = [Voice(1)];
+	try { Console.print(all[0].same(all, [1, 2, 3, 4])); } catch (IndexError error) { tell("same", error); }
+	all[0] = Voice(1);
+	Console.print(all[0].loop(all));
+	Bank bank = Bank();
+	try { Console.print(bank.own([1, 2, 3, 4])); } catch (IndexError error) { tell("own", error); }
+	Console.print(f"{bank.loop()} {bank.loop()}");
+	bank.voice = Voice(1);
+	Console.print(f"{bank.taps()} {bank.kept([5, 6, 7, 8])}");
+}
+
+void cut(Vector<i32> values) { values.pop(); }
+
+@test void aShorterVectorIsCheckedAgain() {
+	Test.prints(["index 1 out of range for length 1", "1"]);
+	Vector<i32> values = [1, 2];
+	i32 last = values[1];
+	cut(values);
+	try { values[1] = last; } catch (Error e) { Console.print(e.message()); }
+	Console.print(f"{values.length}");
+}
+
+class Ring {
+	static i64[4] kept = [0; 4];
+	static i64 count = 0;
+	i64[4] own = [0; 4];
+}
+
+@test void aWriteArrivesInTheArrayThatTheProgramNames1() {
+	Test.prints(["5", "8"]);
+	Ring.kept[Ring.count] = 5;
+	Console.print(Ring.kept[0]);
+	Ring.count = 2;
+	Ring ring = Ring();
+	ring.own[Ring.count] = 8;
+	Console.print(ring.own[2]);
+}
+
+@test void twoListsExchangeTheirValues() {
+	Test.prints(["df 2, abce 4", "df 2", "refused 4 d"]);
+	Vector<string> one = ["a", "b", "c"];
+	Vector<string> two = Vector<string>(100);
+	two.push("d");
+	one.exchangeWith(two);
+	two.push("e");
+	one.push("f");
+	Console.print(f"{one[0]}{one[1]} {one.length}, {two[0]}{two[1]}{two[2]}{two[3]} {two.length}");
+	one.exchangeWith(one);
+	Console.print(f"{one[0]}{one[1]} {one.length}");
+	MemoryRange<string> held = one.memoryRange();
+	try { two.exchangeWith(one); } catch (RangeOpenError error) { Console.print(f"refused {two.length} {held[0]}"); }
+}
