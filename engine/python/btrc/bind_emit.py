@@ -12,7 +12,8 @@ COPIES = ("text", "copy", "str_array")
 LENGTHS = ("copy", "str_array", "view", "scalar")  # results that can be null where they're empty, or a plain address
 SHAPES = {"objc_self": "handle", "out_scalar": "out", "out_handle": "out", "out_view": "out"}
 ABI_PARAMS = {"const_ptr": "abiPtrParam", "in_union": "abiUnionParam", "out_struct": "abiOutStructParam",
-              "in_structs": "abiArrayParam", "inout_structs": "abiInoutArrayParam", "c_constant": "abiConstantParam"}
+              "in_structs": "abiArrayParam", "inout_structs": "abiInoutArrayParam", "c_constant": "abiConstantParam",
+              "inside": "abiInsideParam"}
 
 
 def _indented(blocks: list[str]) -> str:

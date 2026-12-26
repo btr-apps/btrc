@@ -72,3 +72,37 @@ void tell(string name, Function<void(Vector<Slot>)> code) {
 	tell("reverse", (all) => { all.reverse(); });
 	tell("set", (all) => { all[0] = Slot(9); });
 }
+
+struct Body {
+	public f32 x;
+	public i32 hits = 0;
+	public f32[2] at = [0, 0];
+	@mut public void scale(f32 by) { self.x = self.x * by; }
+	@mut public i32 hit() { self.hits += 1; return self.hits; }
+	public f32 twice() { return self.x * 2; }
+}
+
+class World {
+	Vector<Body>? bodies = [Body(1), Body(2)];
+	public const Vector<Body> all = [Body(1), Body(2)];
+	public void first(i32? at, f32? by) {
+		if (at != null && by != null) {
+			self.all[at].x = by;
+			self.all[at].scale(by);
+			self.all[at].at[at] += by;
+		}
+		if (at == null) { return; }
+		self.all[at].hits += 1;
+		const Vector<Body>? bodies = self.bodies;
+		if (bodies != null) { bodies[at].hits = at + 6; Console.print(bodies[at].hits); }
+	}
+}
+
+@test void whatWasCheckedForNullIsStillChecked() {
+	Test.prints(["7", "7", "9 3 2 1"]);
+	var world = World();
+	world.first(1, 3);
+	world.first(null, 5);
+	world.first(1, null);
+	Console.print(f"{world.all[1].x} {world.all[1].at[1]} {world.all[1].hits} {world.all[0].x}");
+}

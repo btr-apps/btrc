@@ -304,6 +304,7 @@ length = "{text}"
 #        whatever the number is, and then a status below 0. All of that is on one thread, before another one has the object,
 #   else if there is no such interface: any status below 0. The caller gets E_NOINTERFACE.
 # A sink that was closed gives the method's `closed-value`, so that has to be below 0.
+# The parameters are as with a callback: one that Windows gives by its value, such as a PROPERTYKEY, has only its `c-type`.
 [[native.bindings.com-sinks]]
 "name!" = "{name}"
 iids = ["{uuid}"]
