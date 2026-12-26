@@ -1,4 +1,4 @@
-//! Moved from test_ui_scrolling.Scrolling.
+//! What a scroll moves, what stays in place, and what it costs.
 
 import Library.Core.Collections.Handle;
 import Library.Core.Reactive.{State, StateList};
@@ -37,6 +37,7 @@ string seen(ControlHost host, View list) {
 	return string.join(rows, " ");
 }
 
+/// While the first text of a row is read, all texts change and the rows may be scrolled. After an error the next change shows them.
 @test void aRowThatChangesTheRowsEndsWithTheNewerText() {
 	Test.prints(["0: c0/c0 c1/c1", "1: c1/c1 c2/c2", "2: c10/c10 c11/c11", "failed", "3: c0/c0 c1/c1"]);
 	for (i64 way = 0; way < 4; way += 1) {
@@ -63,11 +64,7 @@ string seen(ControlHost host, View list) {
 				}
 			};
 			rows.name.value = "b";
-			try {
-				session.sync();
-			} catch (StateError error) {
-				Console.print(error.message());
-			}
+			try { session.sync(); } catch (StateError error) { Console.print(error.message()); }
 			session.sync();
 			Console.print(f"{way}: {seen(host, list)}");
 			rows.change = () => {};

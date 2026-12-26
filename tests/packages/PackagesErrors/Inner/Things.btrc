@@ -1,0 +1,5 @@
+//! A module of Parts.Inner.
+
+public i64 three() {
+	return 3;
+}

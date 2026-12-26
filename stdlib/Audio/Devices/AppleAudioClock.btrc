@@ -1,10 +1,10 @@
-//! AppleAudioClock: turns the host times of CoreAudio into nanoseconds on the clock of `Clock.monotonicNanos`.
+//! AppleAudioClock: turns the host times of CoreAudio and CoreMIDI into nanoseconds on the clock of `Clock.monotonicNanos`, and back.
 
 import Library.Audio.Devices.Apple.RawAppleClock;
 
-/// Converts host times, for one thread. It asks the system for the length of a host tick once, when it is made. Host time
+/// Converts host times. It asks the system for the length of a host tick once, when it is made. Host time
 /// and the monotonic clock both stand still while the machine sleeps.
-class AppleAudioClock {
+public class AppleAudioClock {
 	private const i64 numerator;
 	private const i64 denominator;
 
@@ -15,8 +15,14 @@ class AppleAudioClock {
 	}
 
 	/// The monotonic time of a host time, in nanoseconds.
-	@dsp public i64 nanoseconds(u64 hostTime) {
+	@dsp @send public i64 nanoseconds(u64 hostTime) {
 		i64 divisor = self.denominator;
 		return divisor < 1 ? 0 : i64(hostTime) * self.numerator / divisor;
+	}
+
+	/// The host time of a monotonic time in nanoseconds.
+	@dsp @send public u64 hostTime(i64 nanoseconds) {
+		i64 divisor = self.numerator;
+		return divisor < 1 || nanoseconds < 0 ? 0 : u64(nanoseconds * self.denominator / divisor);
 	}
 }

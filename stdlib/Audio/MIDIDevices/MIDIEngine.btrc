@@ -1,0 +1,242 @@
+//! MIDIEngine: the keyboards, controllers and synthesizers of an app with a window.
+//!
+//! A keyboard that is plugged in plays at once, without a word from the user, and one that is pulled out leaves no note behind. The engine has
+//! the devices in jobs on the program's threads, so nothing that the app calls here waits for one.
+//! ```btrc
+//! import Library.Audio.MIDIMessage;
+//! import Library.Audio.MIDIDevices.{MIDIDevice, MIDIEngine, MIDIInput, VirtualMIDIBackend};
+//! import Library.Core.Concurrency.MainQueue;
+//!
+//! void main() {
+//! 	VirtualMIDIBackend devices = VirtualMIDIBackend(); // An app leaves this out and gets its system's.
+//! 	devices.plugIn(MIDIDevice("piano", "Stage Piano", true));
+//! 	MIDIEngine midi = MIDIEngine(() => devices);
+//! 	string played = "";
+//! 	MIDIInput keys = midi.openInput(heard = (message) => { played = f"{message.kind} {message.note}"; });
+//! 	while (keys.state != MIDIState.Connected) { MainThread.waitForValues(1000000000); } // A window needs no such loop.
+//! 	devices.play("piano", MIDIMessage.noteOn(60));
+//! 	while (played == "") { MainThread.waitForValues(1000000000); }
+//! 	Console.print(f"{keys.deviceName}: {played}"); // => Stage Piano: MIDIKind.NoteOn 60
+//! }
+//! ```
+
+import Library.Audio.MIDIMessage;
+import Library.Audio.MIDIDevices.{MIDIBackend, MIDIBus, MIDIDevice, MIDIInput, MIDIJobs, MIDIOutbox, PlatformMIDI};
+import Library.Core.Concurrency.{AtomicSlot, JobQueue, JobTable, MainQueue, MPSCRing};
+import Library.Core.Memory.WeakRef;
+import Library.Core.Reactive.StateList;
+import Library.Core.Time.Clock;
+
+/// Listens to devices and plays them. Make one when the window is made, and keep it, or keep only its inputs and outputs, which keep
+/// the engine. `MIDIReader` has a whole synthesizer as its example.
+public class MIDIEngine {
+	private const MIDILink link;
+	private const UnstartedJobQueue<MIDIRequest> requests;
+	private const UnstartedJobQueue<i64> sends;
+	private const MainQueue<MIDIReport> reports;
+	private const StateList<MIDIDevice> inputList = StateList<MIDIDevice>();
+	private const StateList<MIDIDevice> outputList = StateList<MIDIDevice>();
+	private Vector<WeakRef<MIDIInput>> openInputs = [];
+	private Vector<WeakRef<MIDIOutput>> openOutputs = [];
+	private i64 useCount = 0;
+	private bool isWatching = false;
+	@weak IUndoLog? log;
+
+	/// `connect` gives other devices than those of this system, such as a `VirtualMIDIBackend`. A job calls it. With `log`, which the app's
+	/// `Commands` are, another device that a command chooses is a step of undo.
+	public MIDIEngine(@send Function<IMIDIBackend()>? connect = null, IUndoLog? log = null) {
+		MainQueue<MIDIReport> reports = MainQueue<MIDIReport>((report) => {
+			@weak(self)?.show(report);
+		});
+		MainSender<MIDIReport> sender = reports.sender;
+		// The systems' threads ask for this job, which doesn't wait for one that opens a device.
+		UnstartedJobQueue<bool> played = UnstartedJobQueue<bool>(JobGroup(), REQUEST_ROOM, (bool isNew, RunningJob job) => {
+			sender.send(MIDIReport.Played);
+		});
+		MIDILink link = MIDILink(sender, MIDIBus(() => !played.add(true, JobPriority.Critical).isNone));
+		UnstartedJobQueue<MIDIRequest> requests = midiQueue(link, connect || createPlatformMIDIBackend);
+		self.link = link;
+		self.log = log;
+		self.reports = reports;
+		self.requests = requests;
+		self.sends = sendQueue();
+		requests.add(MIDIRequest.Begin(requests), JobPriority.Critical);
+	}
+
+	public ~MIDIEngine() {
+		self.end();
+	}
+
+	/// Listens to the device with the id `device`, or without one to every keyboard, whether it's there now or is plugged in later. Two
+	/// keyboards that hold the same key are like one.
+	///
+	/// `heard` is called on the main thread with each message, such as to show it, or to let a knob move what the user has chosen. What makes a
+	/// sound takes `MIDIInput.takeReader` instead, which has the exact time of each.
+	public MIDIInput openInput(string device = "", @ui Function<void(MIDIMessage)>? heard = null) {
+		i64 number = self.nextUse();
+		MIDIChoice choice = MIDIChoice(-2 - i32(number), device == "" ? EVERY_PORT : NO_PORT);
+		MIDIInput input = MIDIInput(self, number, choice, device, heard);
+		self.request(MIDIRequest.OpenInput(number, device, choice));
+		self.openInputs.removeWhere((each) => each.value == null);
+		self.openInputs.push(WeakRef<MIDIInput>(input));
+		if (heard != null) {
+			self.link.bus.ask();
+		}
+		return input;
+	}
+
+	/// Plays the device with the id `device`, now or as soon as it's there.
+	public MIDIOutput openOutput(string device) {
+		i64 number = self.nextUse();
+		// The jobs of all engines find an output by its number.
+		i64 line = newJobNumber();
+		UnstartedJobQueue<i64> sends = self.sends;
+		MIDIOutbox outbox = MIDIOutbox(line, () => !sends.add(line, JobPriority.Critical).isNone);
+		AtomicSlot<MPSCReader<MIDIMessage>> slot = AtomicSlot<MPSCReader<MIDIMessage>>();
+		slot.tryPut(outbox.takeReader());
+		self.request(MIDIRequest.OpenOutput(number, device, outbox, slot));
+		MIDIOutput output = MIDIOutput(self, number, outbox, device);
+		self.openOutputs.removeWhere((each) => each.value == null);
+		self.openOutputs.push(WeakRef<MIDIOutput>(output));
+		return output;
+	}
+
+	/// The devices that play. The list follows what is plugged in, from the first time that somebody reads it.
+	public IItems<MIDIDevice> inputs {
+		get {
+			self.watch();
+			return self.inputList;
+		}
+	}
+
+	/// The devices that listen.
+	public IItems<MIDIDevice> outputs {
+		get {
+			self.watch();
+			return self.outputList;
+		}
+	}
+
+	/// Ends all notes, closes all inputs and outputs, and lets go of the devices.
+	public void close() {
+		for reference in self.openInputs.clone() {
+			reference.value?.close();
+		}
+		for reference in self.openOutputs.clone() {
+			reference.value?.close();
+		}
+		self.end();
+	}
+
+	MIDIBus bus { get => self.link.bus; }
+
+	private i64 nextUse() {
+		if (self.link.isOver) {
+			throw StateError("the MIDI engine is closed");
+		}
+		self.useCount += 1;
+		return self.useCount;
+	}
+
+	/// Gives the jobs something to do. They do it in the order in which it comes.
+	void request(MIDIRequest request) {
+		if (self.requests.add(request, JobPriority.Critical).isNone) {
+			throw StateError("the MIDI devices have too much to do: they don't answer");
+		}
+	}
+
+	/// Passes on what the app itself plays, to the input that has this port.
+	void play(MIDIMessage message, i32 port) {
+		MIDIMessage played = message.time == 0 ? message.at(Clock.monotonicNanos()) : message;
+		played.port = port;
+		self.link.bus.push(played);
+	}
+
+	/// Notes a choice of the user's as a step of undo, if a command made it. The steps don't keep the input or output open.
+	void recordChoice(@ui Function<void()> undo, @ui Function<void()> redo) {
+		IUndoLog? log = self.log;
+		if (log != null && log.isRunning) {
+			log.record(undo, redo);
+		}
+	}
+
+	@noThrow void closeUse(i64 number) {
+		self.requests.add(MIDIRequest.Close(number), JobPriority.Critical);
+	}
+
+	@noThrow private void end() {
+		if (self.link.end()) {
+			// If there's no room for this one, the first of those that wait does it.
+			self.requests.add(MIDIRequest.End, JobPriority.Critical);
+		}
+	}
+
+	private void watch() {
+		if (!self.isWatching && !self.link.isOver) {
+			self.isWatching = true;
+			self.request(MIDIRequest.Watch);
+		}
+	}
+
+	private void show(MIDIReport report) {
+		switch (report) {
+			case MIDIReport.Status(number, status):
+				for reference in self.openInputs {
+					MIDIInput? input = reference.value;
+					if (input != null && input.number == number) {
+						input.show(status);
+						input.hear(); // What another keyboard held ends.
+					}
+				}
+				for reference in self.openOutputs {
+					MIDIOutput? output = reference.value;
+					if (output != null && output.number == number) {
+						output.show(status);
+					}
+				}
+			case MIDIReport.Devices(devices):
+				followMIDIDevices(self.inputList, devices.filter((device) => device.isInput));
+				followMIDIDevices(self.outputList, devices.filter((device) => !device.isInput));
+			case MIDIReport.Played:
+				self.passOn();
+		}
+	}
+
+	/// Passes on what has come to those who listen on the main thread, and asks to be told of the next message.
+	private void passOn() {
+		bool isHeard = false;
+		self.link.bus.ask();
+		for reference in self.openInputs.clone() {
+			MIDIInput? input = reference.value;
+			if (input != null && input.isHeard) {
+				isHeard = true;
+				input.hear();
+			}
+		}
+		if (!isHeard) {
+			self.link.bus.rest();
+		}
+	}
+}
+
+/// Changes `list` into `devices`. A device that was there keeps its key, so that it stays selected.
+void followMIDIDevices(StateList<MIDIDevice> list, Vector<MIDIDevice> devices) {
+	for (i64 i = list.length - 1; i >= 0; i -= 1) {
+		string id = list[i].id;
+		if (devices.filter((device) => device.id == id).isEmpty) {
+			list.removeItem(list.keyAt(i));
+		}
+	}
+	for (i64 i = 0; i < devices.length; i += 1) {
+		MIDIDevice device = devices[i];
+		i64 at = -1;
+		for (i64 j = 0; j < list.length; j += 1) {
+			at = list[j].id == device.id ? j : at;
+		}
+		if (at < 0) {
+			list.insert(Math.min(i, list.length), device);
+		} else if (list[at].name != device.name) {
+			list.changeItem(list.keyAt(at), (_old) => device);
+		}
+	}
+}

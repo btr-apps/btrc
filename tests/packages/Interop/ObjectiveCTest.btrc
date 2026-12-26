@@ -1,0 +1,56 @@
+//! Methods of Objective-C, each named by the class that gets the message, wherever the headers declare it.
+//! Written by hand.
+
+import InteropTests.Kit;
+import Library.Testing.{Expect, Test};
+
+@test void aClassGetsTheMethodsOfItsSuperclassAndProtocols() {
+	Any list = Expect.notNull(NSMutableArray_new());
+	NSMutableArray_addObject(list, list);
+	Expect.equal(NSMutableArray_count(list), 1);
+	Expect.isTrue(NSMutableArray_isEqual(list, list));
+}
+
+@test void aPropertyWithAGetterLeavesItsNameToAMethod() {
+	Expect.isTrue(NSMenuItem_isSeparatorItem(NSMenuItem_separatorItem()));
+}
+
+/// The class has a method `isMainThread`, and so has each object.
+@test void aMethodOfAClassAndOneOfItsObjectsCanHaveOneName() {
+	Expect.isTrue(NSThread_isMainThread());
+	Expect.isTrue(NSThread_isMainThread_1(NSThread_currentThread()));
+}
+
+@test void anOverrideNamesTheClassOfAnObjectThatTheHeaderGivesNone() {
+	Text five = Expect.notNull(NSString_stringWithUTF8String("fünf!"));
+	Text first = Expect.notNull(NSArray_objectAtIndex(NSArray_arrayWithObject(five), 0));
+	Expect.equal(NSString_length(first), 5);
+}
+
+@test void anObjectOfTheProgramIsTheTargetUntilItIsTakenAway() {
+	Any item = Expect.notNull(NSMenuItem_new());
+	Clicked clicked = Clicked((u64 sender) => {});
+	try {
+		NSMenuItem_setTarget(item, clicked);
+		Expect.isTrue(NSMenuItem_target(item) != null);
+		NSMenuItem_setTarget(item, null);
+		Expect.isTrue(NSMenuItem_target(item) == null);
+	} finally {
+		clicked.close();
+	}
+}
+
+@test void aMethodRunsAClosureAsItsBlock() {
+	i64 runs = 0;
+	Work work = Work(() => {
+		runs += 1;
+	});
+	try {
+		Any operation = NSBlockOperation_blockOperationWithBlock(work);
+		NSBlockOperation_start(operation);
+		Expect.equal(runs, 1);
+		Expect.isTrue(NSBlockOperation_isFinished(operation));
+	} finally {
+		work.close();
+	}
+}
