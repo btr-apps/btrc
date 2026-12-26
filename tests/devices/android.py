@@ -417,7 +417,10 @@ class Emulator(Device):
             own = set(re.findall(r"socket:\[(\d+)\]", said))
             for line in map(str.split, said.splitlines()):
                 if len(line) > 9 and line[3] == "0A" and line[9] in own and (port := int(line[1].rpartition(":")[2], 16)) not in ports:
-                    print(self.adb("forward", "--no-rebind", f"tcp:{port}", f"tcp:{port}", check=False), end="", file=sys.stderr)
+                    try:
+                        self.adb("forward", "--no-rebind", f"tcp:{port}", f"tcp:{port}")
+                    except RuntimeError as error:  # such as another program that has this port here
+                        print(error, file=sys.stderr)
                     ports.add(port)
 
         try:
