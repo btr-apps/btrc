@@ -3,7 +3,7 @@
 
 import Library.Core.Memory.Runtime;
 import Library.System.{Directory, Env, Path, Process, TargetOS};
-import SystemChecks.{Checks, Child, ClockChecks, FileChecks, FileLimitChecks, GuardChecks, OtherChecks, ProcessChecks, ReplaceChecks, SignalChecks, VersionChecks, WindowsChecks};
+import SystemChecks.{Checks, Child, ClockChecks, FileChecks, FileLimitChecks, GuardChecks, HandleChecks, OtherChecks, PollerChecks, ProcessChecks, ReplaceChecks, SignalChecks, VersionChecks, WindowsChecks};
 
 i32 main() {
 	Vector<string> args = Runtime.args();
@@ -35,6 +35,8 @@ i32 main() {
 		if (hostPathStyle() == PathStyle.Windows) {
 			checkWindows(check, own, room("windows"));
 		}
+		checkPoller(check);
+		checkHandles(check);
 	} finally {
 		Directory.removeAll(top);
 	}

@@ -60,6 +60,7 @@ public class Deflate {
 	/// so threads can make them at the same time. It takes parts of about a megabyte to lose nothing by it.
 	///
 	/// ```btrc
+	/// import Library.Core.Bytes.ByteWriter;
 	/// import Library.Core.Compression.Deflate;
 	///
 	/// void main() {
