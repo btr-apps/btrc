@@ -43,7 +43,7 @@ class TestWinUI(unittest.TestCase):
                 self.assertEqual((printed.strip().rpartition("\n")[2].partition(",")[0], done.returncode), (steps, 0), printed + done.stderr)
 
     def test_a_settings_window_is_used(self) -> None:
-        self._use("winui_settings", "33 of 33 steps")
+        self._use("winui_settings", "34 of 34 steps")
 
     def test_the_look(self) -> None:
         self._use("winui_look", "20 of 20 steps")

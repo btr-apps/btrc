@@ -61,6 +61,8 @@ const i64 LIST_STEPS = 4;
 /// How often the list is scrolled by two rows to count what a new row costs, and how often before that.
 const i64 COUNTED = 200;
 const i64 UNCOUNTED = 50;
+/// How many the window does that counts what a new row makes.
+const i64 ROW_STEPS = 1;
 /// How many the window with controls of several sizes does: one for its first pictures, and one for each option.
 const i64 SIZE_STEPS = 4;
 /// How many pictures of the window are taken from the first on that shows something, one in each turn of the loop, and how many are empty
@@ -73,6 +75,9 @@ const string[8] WORDS = ["Speakers", "Headphones", "Studio Monitors", "Day", "Wo
 const string[7] EXPECTED = ["volume 40%", "muted true", "name Attic", "device Headphones", "volume 80%, muted false, name Attic", "volume 55%", "volume 80%, muted false, name Attic, keys at Volume"];
 /// Where the window leaves its counts for the program that started it.
 const string COUNTS = "counts.txt";
+/// What the window writes when it has done its own steps, and how long the driver waits for that at most.
+const string READY = "ready.txt";
+const i64 MOST_WAIT = 60000;
 
 View sliderWithValue(Parameter value, Command reset) {
 	return UI.row([UI.slider(value).menu([reset]).grow(), UI.label(value.text).width(40.0)]).labeled(value.label);
@@ -149,6 +154,33 @@ bool handOver(AtomicSlot<Shot> saving, string name, i64 width, i64 height, @excl
 	return saving.tryPut(Shot(name, width, height, pixels));
 }
 
+/// Runs something once the window shows anything. WinUI loads a lot before it draws the first time, which takes seconds on a busy machine.
+class FirstDraw {
+	private MainQueue<i64>? turns = null;
+	private i64 looks = 0;
+
+	void wait(UISession session, @ui Function<void()> begin) {
+		self.turns = MainQueue<i64>((_turn) => {
+			@weak(self)?.look(session, begin);
+		});
+		self.look(session, begin);
+	}
+
+	void look(UISession session, @ui Function<void()> begin) {
+		self.looks += 1;
+		MainSender<i64>? sender = self.turns?.sender;
+		if (sender == null || self.looks > MOST_EMPTY || !anyShotOf(session, "").isEven) {
+			begin();
+			return;
+		}
+		MainSender<i64> next = sender;
+		spawn(() => {
+			Clock.sleep(Duration.fromMillis(16));
+			next.send(0);
+		}).detach();
+	}
+}
+
 /// Does the steps one after the other. Another thread sends them, so each has to wake the window.
 class Steps {
 	private const MainQueue<i64> numbers;
@@ -176,6 +208,7 @@ class Try {
 	const Vector<(string, View)> parts;
 	const AtomicSlot<Shot> saving;
 	UISession? session = null;
+	const FirstDraw first = FirstDraw();
 	Steps? steps = null;
 	string said = "";
 	i64 done = 0;
@@ -220,13 +253,18 @@ class Try {
 		place.backend.attachSession(session);
 		place.backend.showWindow();
 		Console.print(f"open, {place.size.width} by {place.size.height} points, scale {place.scale}, {place.refreshHz} Hz, {place.theme}");
-		self.steps = Steps(55, (step) => {
-			try {
-				self.next(step);
-				self.done += step < OWN_STEPS ? 1 : 0;
-			} catch (IError error) {
-				Console.print(f"step {step}: {error.message()}");
-			}
+		self.first.wait(session, () => {
+			self.steps = Steps(55, (step) => {
+				try {
+					self.next(step);
+					self.done += step < OWN_STEPS ? 1 : 0;
+				} catch (IError error) {
+					Console.print(f"step {step}: {error.message()}");
+				}
+				if (step == OWN_STEPS - 1) {
+					File.writeText(READY, "");
+				}
+			});
 		});
 	}
 
@@ -237,6 +275,9 @@ class Try {
 		}
 		FrameBuffer frame = FrameBuffer();
 		session.captureFrame(frame);
+		if (anyShotOf(session, name).isEven) {
+			throw StateError(f"the picture {name} is empty: all of its pixels have one color");
+		}
 		if (!handOver(self.saving, name, frame.width, frame.height, frame.pixels())) {
 			Console.print(f"{name}: the last picture isn't written yet");
 		}
@@ -318,9 +359,13 @@ class Lists {
 	const Selection chosen;
 	const View list;
 	UISession? session = null;
+	const FirstDraw first = FirstDraw();
 	Steps? steps = null;
+	/// Whether this window only counts, without a driver.
+	const bool isCounting;
 
-	Lists() {
+	Lists(bool isCounting) {
+		self.isCounting = isCounting;
 		Commands commands = Commands();
 		Selection chosen = Selection();
 		self.commands = commands;
@@ -346,18 +391,23 @@ class Lists {
 		session.sync();
 		place.backend.attachSession(session);
 		place.backend.showWindow();
-		self.steps = Steps(40, (step) => {
-			if (step == 38) {
-				self.count(session);
-			} else if (step == 39) {
-				session.backend.closeWindow();
-			}
-		});
+		if (self.isCounting) {
+			self.first.wait(session, () => self.count(session));
+		} else {
+			self.steps = Steps(40, (step) => {
+				if (step == 39) {
+					session.backend.closeWindow();
+				}
+			});
+		}
 	}
 
-	/// Prints what a new row costs: nothing is made for one, whatever the list has. The wheel, the fingers and the bar take the same way,
+	/// Looks what a new row costs: nothing is made for one, whatever the list has. The wheel, the fingers and the bar take the same way,
 	/// after WinUI has said where they have scrolled to.
 	private void count(UISession session) {
+		session.dispatchEvent(UISyntheticEvent.Scroll(self.list.handle, 0.0, 1000000.0));
+		session.sync();
+		string first = string.join(self.shownRows(session), ", ");
 		i64 before = 0;
 		i64 started = 0;
 		for (i64 i = 0; i < UNCOUNTED + COUNTED; i += 1) {
@@ -370,7 +420,21 @@ class Lists {
 		}
 		i64 made = Measure.allocations() - before;
 		f64 each = f64(Clock.monotonicNanos() - started) / 1000.0 / f64(COUNTED);
-		Console.print(f"by the program: {made} objects for {COUNTED * 2} new rows, {Math.round(each)} microseconds for two rows");
+		string last = string.join(self.shownRows(session), ", ");
+		Console.print(f"  first {first}, last {last}, {Math.round(each)} microseconds for two rows");
+		Console.print(f"driver: {COUNTED * 2} new rows{made == 0 && first != last ? "" : " failed:"} make {made} objects");
+		session.backend.closeWindow();
+	}
+
+	/// The titles of the first and the last row that there are now.
+	private Vector<string> shownRows(UISession session) {
+		Vector<string> all = [];
+		for node in session.inspectTree() {
+			if (node.visible && node.shownText.startsWith("Song ")) {
+				all.push(node.shownText);
+			}
+		}
+		return all.length < 2 ? all : [all[0], all[all.length - 1]];
 	}
 }
 
@@ -572,12 +636,13 @@ void sizesWindow() {
 	}
 }
 
-void listWindow() {
+/// Shows the list for the driver, or counts what its rows make.
+void listWindow(bool isCounting) {
 	ConsoleOutput.useThread();
 	if (!useWinUI()) {
 		return;
 	}
-	Lists made = Lists();
+	Lists made = Lists(isCounting);
 	WinUIApplication system = WinUIApplication();
 	system.run(() => made.open(system), null, () => {
 		made.session?.closeAtOnce();
@@ -630,7 +695,14 @@ i64 drivenIn(string printed) {
 i64? drive(string name, string driver) {
 	ChildProcess shown = Process.spawn(Process.executablePath(), [name]);
 	try {
-		Clock.sleep(Duration.fromMillis(name == "window" ? 9000 : 3000));
+		if (name == "window") {
+			i64 end = Clock.monotonicMillis() + MOST_WAIT;
+			while (!File.exists(READY) && Clock.monotonicMillis() < end) {
+				Clock.sleep(Duration.fromMillis(100));
+			}
+		} else {
+			Clock.sleep(Duration.fromMillis(3000));
+		}
 		ProcessOutput driven = Process.run("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", driver, "-id", f"{shown.pid}"], timeoutMs = 60000);
 		Console.print(f"{driven.stdout}{driven.stderr}{driver} ended with {driven.exitCode}");
 		i32? code = null;
@@ -651,7 +723,9 @@ i64? drive(string name, string driver) {
 i32 main(Vector<string> args) {
 	if (args.length > 1) {
 		if (args[1] == "list") {
-			listWindow();
+			listWindow(false);
+		} else if (args[1] == "rows") {
+			listWindow(true);
 		} else if (args[1] == "sizes") {
 			sizesWindow();
 		} else {
@@ -659,18 +733,23 @@ i32 main(Vector<string> args) {
 		}
 		return 0;
 	}
+	if (File.exists(READY)) {
+		File.remove(READY);
+	}
 	i64? inSettings = drive("window", "drive.ps1");
 	i64? inList = drive("list", "drive-list.ps1");
 	ProcessOutput sizes = Process.run(Process.executablePath(), ["sizes"], timeoutMs = 60000);
 	Console.print(f"{sizes.stdout}{sizes.stderr}sizes ended with {sizes.exitCode}");
-	i64 done = (inSettings || 0) + (inList || 0) + drivenIn(sizes.stdout);
+	ProcessOutput rows = Process.run(Process.executablePath(), ["rows"], timeoutMs = 60000);
+	Console.print(f"{rows.stdout}{rows.stderr}rows ended with {rows.exitCode}");
+	i64 done = (inSettings || 0) + (inList || 0) + drivenIn(sizes.stdout) + drivenIn(rows.stdout);
 	i64 pictures = 0;
 	if (File.exists(COUNTS)) {
 		Vector<string> counts = File.readText(COUNTS).split(" ");
 		done += counts[0].parseI64() || 0;
 		pictures = counts[1].parseI64() || 0;
 	}
-	i64 all = OWN_STEPS + DRIVEN_STEPS + EXPECTED.length + LIST_STEPS + SIZE_STEPS;
+	i64 all = OWN_STEPS + DRIVEN_STEPS + EXPECTED.length + LIST_STEPS + SIZE_STEPS + ROW_STEPS;
 	Console.print(f"{done} of {all} steps, {pictures} pictures");
-	return done == all && inSettings != null && inList != null && sizes.exitCode == 0 && pictures >= OWN_STEPS - 1 ? 0 : 1;
+	return done == all && inSettings != null && inList != null && sizes.exitCode == 0 && rows.exitCode == 0 && pictures >= OWN_STEPS - 1 ? 0 : 1;
 }
