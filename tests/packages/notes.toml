@@ -2,6 +2,11 @@
 
 # What a test needs that not every system has: names of Library.Testing.TestNeed.
 [needs]
+"test_ml_formats.GgufFiles.test_quantized_rows_are_loaded_from_a_mapped_file" = ["Folders"]
+"test_ml_formats.SafetensorsFiles.test_types_and_shapes_that_a_tensor_cannot_hold_refuse_only_themselves" = ["Folders"]
+"test_security_net.TestNetSecurityHardening.test_net_security_hardening_url_dns_rpc_http_and_channel" = ["Sockets"]
+"test_stdlib_net_xplat.TestStdlibNetCrossPlatform.test_live_posix_getaddrinfo_so_error_ipv6_udp_and_http_limits" = ["Sockets"]
+"test_stdlib_system_net.TestLibrarySystem.test_file_and_directory_lifecycle" = ["Folders"]
 "test_stdlib_testing.TestLibraryTesting.test_ui_driver_output_path_drive_traversal_and_ancestor_symlinks" = ["Folders"]
 "test_stdlib_system_net.TestLibraryNet.test_live_tcp_udp_loopback_and_dns" = ["Sockets"]
 "test_stdlib_system_net.TestLibraryNet.test_live_unix_loopback" = ["POSIX"]

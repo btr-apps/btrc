@@ -226,7 +226,8 @@ void main() {
 
 	// The live call uses the process's own environment
 	string liveCfg = ApplicationDirectories.configDir("btrvpn");
-	string liveHome = Env.getOr(PlatformInfo.current().target == TargetOS.Windows ? "APPDATA" : "HOME", "");
+	TargetOS here = PlatformInfo.current().target;
+	string liveHome = here == TargetOS.Web ? "/config" : Env.getOr(here == TargetOS.Windows ? "APPDATA" : "HOME", "");
 	Console.print(!liveHome.isEmpty && liveCfg.startsWith(liveHome) && Path.fileName(liveCfg) == "btrvpn");
 
 	// Invalid / traversal appName rejection
