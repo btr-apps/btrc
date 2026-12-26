@@ -19,8 +19,6 @@ const string WINDOW_NUMBER = "btrc.window";
 const string ACTIVITY_NUMBER = "btrc.activity";
 /// `Intent.FLAG_ACTIVITY_NEW_DOCUMENT`, `_MULTIPLE_TASK`, `_NEW_TASK` and `_LAUNCH_ADJACENT`: a window beside the others.
 const i32 BESIDE_THE_OTHERS = 0x80000 | 0x8000000 | 0x10000000 | 0x1000;
-/// How many points the shorter side of a display has at least that shows windows beside each other, by Android's own rule for tablets.
-const f64 TABLET_SIDE = 600.0;
 
 /// A window of the app, and the activity that shows it.
 class AndroidPlace {

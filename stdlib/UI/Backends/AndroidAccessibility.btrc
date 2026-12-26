@@ -12,6 +12,8 @@ import Library.UI.View.View;
 
 /// `View.IMPORTANT_FOR_ACCESSIBILITY_YES`. Android would leave a view out that only has others in it.
 const i32 IMPORTANT = 1;
+/// `View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS`.
+const i32 SILENT = 4;
 /// `AccessibilityNodeInfo.ACTION_CLEAR_ACCESSIBILITY_FOCUS`.
 const i32 LEAVE = 0x80;
 /// The first version of Android in which a view says which thing it shows.
@@ -64,6 +66,11 @@ void describe(ControlHost host, Handle<View> handle, ControlKind kind, Accessibi
 		AccessibilityNodeInfo_setHintText(spoken, name.isEmpty ? tree.placeholderOf(handle) : name);
 	} else if (kind == ControlKind.Canvas || kind == ControlKind.Image) {
 		AccessibilityNodeInfo_setClassName(spoken, "android.widget.ImageView");
+	} else if (kind == ControlKind.Disclosure) {
+		// Android's own class for it is a box to check, which TalkBack would say.
+		AccessibilityNodeInfo_setClassName(spoken, "android.widget.Button");
+		AccessibilityNodeInfo_setCheckable(spoken, false);
+		showOpen(spoken, tree.isChecked(handle));
 	} else if (kind == ControlKind.Viewport) {
 		ShownItem? one = itemIn(host, handle);
 		if (one != null) {
@@ -82,7 +89,53 @@ void describe(ControlHost host, Handle<View> handle, ControlKind kind, Accessibi
 	AccessibilityNodeInfo_setSelected(spoken, isSelected);
 	AccessibilityNodeInfo_setCollectionItemInfo(spoken, always(AccessibilityNodeInfo_CollectionItemInfo_obtain(countOf(item.index), 1, countOf(item.level || 0), 1, false, isSelected)));
 	bool? isOpen = item.isOpen;
-	if (isOpen != null && android_get_device_api_level() >= HAS_OPEN_VIEWS) {
+	if (isOpen != null) {
+		showOpen(spoken, isOpen);
+	}
+}
+
+/// Tells TalkBack whether what a view opens is open, on a version of Android that has a word for it.
+void showOpen(AccessibilityNodeInfo spoken, bool isOpen) {
+	if (android_get_device_api_level() >= HAS_OPEN_VIEWS) {
 		AccessibilityNodeInfo_setExpandedState(spoken, isOpen ? OPEN_VIEW : CLOSED_VIEW);
+	}
+}
+
+/// What Android's own button for that is called, in the language of the person, or nothing if this version has no such words.
+string nameOfOpener(Context context, bool isOpen) {
+	Resources? resources = Context_getResources(context);
+	i32 name = resources != null ? Resources_getIdentifier(resources, isOpen ? "expand_button_content_description_expanded" : "expand_button_content_description_collapsed", "string", "android") : 0;
+	return name != 0 ? Context_getString(context, name) || "" : "";
+}
+
+/// Keeps TalkBack in the dialog or the sheet that is in front: what is around it says nothing until that closes.
+class SpokenFront {
+	private AndroidView? front = null;
+	/// The views that say nothing, and what each was before.
+	private const Vector<(AndroidView, i32)> silent = [];
+
+	/// Android has another view in front now, or none.
+	void set(AndroidView? front) {
+		if (front == self.front) {
+			return;
+		}
+		for (view, before) in self.silent {
+			View_setImportantForAccessibility(view, before);
+		}
+		self.silent.clear();
+		self.front = front;
+		AndroidView? inner = front;
+		AndroidView? around = front != null ? View_getParent(front) : null;
+		while (inner != null && around != null && View_getId(around) != NO_ID) {
+			for (i32 i = 0; i < ViewGroup_getChildCount(around); i += 1) {
+				AndroidView? other = ViewGroup_getChildAt(around, i);
+				if (other != null && other != inner) {
+					self.silent.push((other, View_getImportantForAccessibility(other)));
+					View_setImportantForAccessibility(other, SILENT);
+				}
+			}
+			inner = around;
+			around = View_getParent(around);
+		}
 	}
 }

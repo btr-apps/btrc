@@ -17,6 +17,7 @@ import Library.UI.View.View;
 
 /// The ids of the buttons in a segmented control. The views of nodes have smaller ones.
 const i32 FIRST_SEGMENT = 0x800000;
+const i32 FOCUS_LINE_ID = 0x7FFFFF;
 /// `Gravity`: in the middle from top to bottom, and at the start of the line, at its end, or in its middle.
 const i32 GRAVITY_START = 0x800013;
 const i32 GRAVITY_END = 0x800015;
@@ -42,10 +43,10 @@ const f64 LEVEL_CRITICAL_RATIO = 0.9;
 const f64 SEGMENT_CORNER = 20.0;
 const f64 POPOVER_SHADOW = 8.0;
 const f64 DIALOG_SHADOW = 24.0;
-const f64 SHEET_CORNER = 16.0;
-/// How dark the window is below a dialog, by Material, and how far the shade reaches over the edges of the layer, in points.
-const u8 SHADE_ALPHA = 0x52;
+/// How far the shade behind a dialog reaches over the edges of its layer, in points, so it's behind the bars of the system too.
 const f64 SHADE_BEYOND = 200.0;
+/// How wide the line around a view is that has the focus of the keyboard, by Material, in points.
+const f64 FOCUS_LINE = 3.0;
 
 /// Where a button stands, which decides how Android draws it.
 enum ButtonPlace { Alone, InBar, InRow }
@@ -56,7 +57,7 @@ string textOf(CharSequence? from) {
 
 /// Whether Android has a class for a control of this `kind` that a person can use.
 @inline @realtime bool isUsedControl(ControlKind kind) {
-	return kind == ControlKind.Button || kind == ControlKind.Switch || kind == ControlKind.Slider || kind == ControlKind.Picker || kind == ControlKind.SegmentedControl || isTextControl(kind);
+	return kind == ControlKind.Button || kind == ControlKind.Disclosure || kind == ControlKind.Switch || kind == ControlKind.Slider || kind == ControlKind.Picker || kind == ControlKind.SegmentedControl || isTextControl(kind);
 }
 
 /// Whether a person types text into a control of this `kind`.
@@ -104,6 +105,11 @@ AndroidView makeControl(ControlKind kind, AndroidLook look) {
 			AndroidView toggle = Switch_new(context);
 			look.dressSwitch(toggle);
 			return toggle;
+		case ControlKind.Disclosure:
+			AndroidView opener = CheckBox_new(context);
+			CompoundButton_setButtonDrawable(opener, null);
+			View_setBackground(opener, look.opener());
+			return opener;
 		case ControlKind.Picker:
 			return Spinner_new(context);
 		case ControlKind.SegmentedControl:
@@ -146,6 +152,8 @@ Size sizeOfView(ControlKind kind, AndroidView view, bool isInRow, f64 density) {
 			return Size(LONG_CONTROL, isInRow ? height : Math.max(FINGER, height));
 		case ControlKind.Image:
 			return Size(ICON_SIDE, ICON_SIDE);
+		case ControlKind.Disclosure:
+			return Size(FINGER, FINGER);
 		case ControlKind.TextField, ControlKind.SearchField:
 			// Without a width it is as wide as what a person has typed.
 			return Size(LONG_FIELD, height);
@@ -376,7 +384,7 @@ void showProps(ViewTree tree, Handle<View> handle, ControlKind kind, AndroidView
 			if ((dirty & (PROP_BIT_OPTIONS | PROP_BIT_SELECTED_INDEX)) != 0) {
 				showSegments(tree, handle, view, look, dirty);
 			}
-		case ControlKind.Switch:
+		case ControlKind.Switch, ControlKind.Disclosure:
 			if ((dirty & PROP_BIT_CHECKED) != 0 && CompoundButton_isChecked(view) != tree.isChecked(handle)) {
 				CompoundButton_setChecked(view, tree.isChecked(handle));
 			}
@@ -400,11 +408,24 @@ void showProps(ViewTree tree, Handle<View> handle, ControlKind kind, AndroidView
 	}
 }
 
-/// Darkens what is below `layer`, in which a dialog stands. The layer doesn't reach behind the bars of the system, but the shade does.
-void dimBelow(AndroidView layer, f64 density) {
-	Drawable shade = GradientDrawable_new();
-	GradientDrawable_setColor(shade, argbOf(Color.black.withAlpha(SHADE_ALPHA)));
-	View_setBackground(layer, InsetDrawable_new(shade, i32(-SHADE_BEYOND * density)));
+/// Shows the line of the system's focus over all that is in `group`, or takes it away.
+void showFocusLine(AndroidView group, AndroidLook look, bool isShown) {
+	i32 last = ViewGroup_getChildCount(group) - 1;
+	AndroidView? line = last >= 0 ? ViewGroup_getChildAt(group, last) : null;
+	bool isThere = line != null && View_getId(line) == FOCUS_LINE_ID;
+	if (isShown == isThere) {
+		return;
+	}
+	if (line != null && isThere) {
+		ViewGroup_removeView(group, line);
+		return;
+	}
+	Drawable shape = GradientDrawable_new();
+	GradientDrawable_setStroke(shape, i32(Math.round(FOCUS_LINE * look.density)), argbOf(look.colorOf(Ink.Accent)));
+	AndroidView made = View_new(look.context);
+	View_setId(made, FOCUS_LINE_ID);
+	View_setBackground(made, shape);
+	ViewGroup_addView_2(group, made, FrameLayout_LayoutParams_new(AS_LARGE_AS_PARENT, AS_LARGE_AS_PARENT, AT_TOP_LEFT));
 }
 
 /// Shows the color, the round corners, the border and the shadow of a view.
@@ -416,9 +437,6 @@ void showBox(ViewTree tree, Handle<View> handle, ControlKind kind, AndroidView v
 	}
 	Color? border = tree.borderColorOf(handle);
 	f64 radius = tree.cornerRadiusOf(handle);
-	if (radius <= 0.0 && isOver && fill != null) {
-		radius = SHEET_CORNER;
-	}
 	// A control and the parts of a form have a ground of their own, and a node has round corners from the start.
 	bool isPlain = isUsedControl(kind) || kind == ControlKind.Row || kind == ControlKind.Section || radius == DEFAULT_CORNER_RADIUS;
 	if (fill == null && border == null && (radius <= 0.0 || isPlain)) {
@@ -430,9 +448,13 @@ void showBox(ViewTree tree, Handle<View> handle, ControlKind kind, AndroidView v
 	if (border != null) {
 		GradientDrawable_setStroke(box, i32(Math.max(1.0, Math.round(tree.borderWidthOf(handle) * look.density))), argbOf(border));
 	}
-	View_setBackground(view, box);
-	View_setClipToOutline(view, radius > 0.0);
+	// The layer of a dialog ends at the bars of the system, and the shade goes on behind them.
+	Handle<View> first = tree.firstChildOf(handle);
+	bool isShade = tree.isValid(first) && tree.kindOf(first) == ControlKind.Dialog;
+	View_setBackground(view, isShade ? InsetDrawable_new(box, i32(-SHADE_BEYOND * look.density)) : box);
+	View_setClipToOutline(view, radius > 0.0 && !isShade);
 	if (isOver) {
-		View_setElevation(view, f32((kind == ControlKind.Dialog ? DIALOG_SHADOW : POPOVER_SHADOW) * look.density));
+		// A sheet lies on a shade, and a dialog that comes later has to be above both.
+		View_setElevation(view, tree.isSheet(handle) ? 0.0 : f32((kind == ControlKind.Dialog ? DIALOG_SHADOW : POPOVER_SHADOW) * look.density));
 	}
 }

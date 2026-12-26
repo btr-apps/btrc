@@ -1,0 +1,277 @@
+//! AndroidSheets: the popovers of a narrow window, as sheets that come up from its lower edge.
+//!
+//! Only a library beyond the system has such a control. So the popover's view lies in the view of the window here, above a shade, and moves
+//! with the animations of the system, which are as fast as a person has set them. A finger pulls it down, and a press on the shade closes it.
+
+import Library.Core.Collections.{Handle, HandleMap};
+import Library.Geometry.Rect;
+import Library.Image.Color;
+import Library.UI.Android.RawAndroid;
+import Library.UI.Backends.{AndroidInput, AndroidLook};
+import Library.UI.ThemeCatalog;
+import Library.UI.View.View;
+
+/// `Gravity.TOP | Gravity.CENTER_HORIZONTAL`.
+const i32 AT_TOP_CENTER = 0x31;
+/// `View.IMPORTANT_FOR_ACCESSIBILITY_NO`.
+const i32 NOT_SPOKEN = 2;
+/// The bar at the upper edge of a sheet that a finger pulls, by Material: its size, how far down it is, and how strong its color is.
+const f64 PULL_BAR_WIDTH = 32.0;
+const f64 PULL_BAR_HEIGHT = 4.0;
+const f64 PULL_BAR_TOP = 6.0;
+const u8 PULL_BAR_ALPHA = 0x66;
+/// A sheet that a finger leaves closes when it's half down, or when it goes down with this many points a second.
+const f64 SWEEP_SPEED = 500.0;
+
+/// A popover that is a sheet now.
+class AndroidSheet {
+	private const AndroidView view;
+	private const AndroidView shade;
+	private const AndroidView bar;
+	private const f64 density;
+	private const @ui Function<void()> dismiss;
+	private AndroidClicks? clicks = null;
+	private AndroidSheetEnd? end = null;
+	/// Where the view is while it's open, in pixels of the window.
+	private Rect? place = null;
+	private bool isShown = false;
+	/// Whether it's still on its way up.
+	private bool isComing = false;
+	/// Where the finger came down on the display, and where it was last and when, in pixels and milliseconds.
+	private f64 start = 0.0;
+	private f64 last = 0.0;
+	private i64 lastTime = 0;
+	private f64 speed = 0.0;
+	private bool isPulled = false;
+	/// Whether a finger has thrown it down, and the app hasn't closed it yet.
+	private bool isThrown = false;
+
+	/// Takes `view` into `root`, the view of the window. `dismiss` runs when a person closes the sheet.
+	AndroidSheet(AndroidView view, AndroidView root, AndroidLook look, @ui Function<void()> dismiss) {
+		self.view = view;
+		self.density = look.density;
+		self.dismiss = dismiss;
+		AndroidView shade = View_new(look.context);
+		self.shade = shade;
+		View_setBackgroundColor(shade, argbOf(look.shade));
+		View_setImportantForAccessibility(shade, NOT_SPOKEN);
+		View_setVisibility(shade, INVISIBLE());
+		AndroidView bar = View_new(look.context);
+		self.bar = bar;
+		Drawable shape = GradientDrawable_new();
+		GradientDrawable_setColor(shape, argbOf(look.colorOf(Ink.TextSecondary).withAlpha(PULL_BAR_ALPHA)));
+		GradientDrawable_setCornerRadius(shape, f32(PULL_BAR_HEIGHT * look.density));
+		View_setBackground(bar, shape);
+		View_setImportantForAccessibility(bar, NOT_SPOKEN);
+		View_setY(bar, f32(PULL_BAR_TOP * look.density));
+		self.clicks = AndroidClicks((_shade) => {
+			@weak(self)?.leave();
+		});
+		self.end = AndroidSheetEnd(() => {
+			@weak(self)?.rest();
+		});
+		View_setOnClickListener(shade, self.clicks);
+		View_setVisibility(view, INVISIBLE());
+		takeOut(view);
+		ViewGroup_addView_2(root, shade, FrameLayout_LayoutParams_new(AS_LARGE_AS_PARENT, AS_LARGE_AS_PARENT, AT_TOP_LEFT));
+		ViewGroup_addView_2(root, view, FrameLayout_LayoutParams_new(0, 0, AT_TOP_LEFT));
+		ViewGroup_addView_2(view, bar, FrameLayout_LayoutParams_new(i32(PULL_BAR_WIDTH * look.density), i32(PULL_BAR_HEIGHT * look.density), AT_TOP_CENTER));
+	}
+
+	@noThrow private void leave() {
+		@ui Function<void()> dismiss = self.dismiss;
+		quietly(dismiss);
+	}
+
+	/// Puts the view at `place` of the window, in pixels. A sheet that is on its way goes there.
+	void setPlace(Rect place) {
+		Rect? before = self.place;
+		if (before == place) {
+			return;
+		}
+		self.place = place;
+		if (before == null || before.width != place.width || before.height != place.height) {
+			View_setLayoutParams(self.view, FrameLayout_LayoutParams_new(i32(place.width), i32(place.height), AT_TOP_LEFT));
+		}
+		View_setX(self.view, f32(place.x));
+		if (!self.isShown) {
+			View_setY(self.view, f32(place.bottom));
+		} else if (self.isComing) {
+			self.moveTo(place.y, 1.0);
+		} else if (!self.isPulled) {
+			View_setY(self.view, f32(place.y));
+		}
+	}
+
+	/// Moves the sheet to `y`, and gives the shade so much of its color. The speed and the curve are the system's.
+	private void moveTo(f64 y, f64 darkness) {
+		ViewPropertyAnimator moving = always(View_animate(self.view));
+		ViewPropertyAnimator_y(moving, f32(y));
+		ViewPropertyAnimator_withEndAction(moving, self.end);
+		ViewPropertyAnimator_alpha(always(View_animate(self.shade)), f32(darkness));
+	}
+
+	/// Opens the sheet or closes it.
+	void setShown(bool isShown) {
+		Rect? place = self.place;
+		if (place == null) {
+			return;
+		}
+		bool isThrown = self.isThrown;
+		self.isThrown = false;
+		if (isShown == self.isShown) {
+			if (isShown && isThrown) {
+				// The app keeps it open.
+				self.moveTo(place.y, 1.0);
+			}
+			return;
+		}
+		self.isShown = isShown;
+		self.isPulled = false;
+		if (isShown) {
+			View_setVisibility(self.view, VISIBLE());
+			View_setVisibility(self.shade, VISIBLE());
+			View_setAlpha(self.shade, 0.0);
+			View_setY(self.view, f32(place.bottom));
+			self.isComing = true;
+			self.moveTo(place.y, 1.0);
+		} else {
+			self.isComing = false;
+			self.moveTo(place.bottom, 0.0);
+		}
+	}
+
+	/// The sheet is where it was to go.
+	@noThrow private void rest() {
+		self.isComing = false;
+		if (!self.isShown) {
+			quietly(() => {
+				View_setVisibility(self.view, INVISIBLE());
+				View_setVisibility(self.shade, INVISIBLE());
+			});
+		}
+	}
+
+	/// Lets a finger pull the sheet down. Returns whether it does that now, so the touch is for nothing else.
+	bool pull(MotionEvent event) {
+		Rect? place = self.place;
+		if (place == null || !self.isShown) {
+			return false;
+		}
+		i32 action = MotionEvent_getActionMasked(event);
+		f64 at = f64(MotionEvent_getRawY(event));
+		i64 time = MotionEvent_getEventTime(event);
+		if (action == TOUCH_DOWN) {
+			self.start = at;
+			self.last = at;
+			self.lastTime = time;
+			self.speed = 0.0;
+			self.isPulled = false;
+			return false;
+		}
+		f64 room = TAP_ROOM * self.density;
+		if (action == TOUCH_MOVE) {
+			if (time > self.lastTime) {
+				self.speed = (self.speed + (at - self.last) / f64(time - self.lastTime)) / 2.0;
+			}
+			self.last = at;
+			self.lastTime = time;
+			self.isPulled = self.isPulled || at - self.start > room;
+			if (self.isPulled) {
+				f64 down = Math.max(0.0, at - self.start - room);
+				View_setY(self.view, f32(place.y + down));
+				View_setAlpha(self.shade, f32(Math.clamp(1.0 - down / place.height, 0.0, 1.0)));
+			}
+			return self.isPulled;
+		}
+		if (!self.isPulled) {
+			return false;
+		}
+		self.isPulled = false;
+		bool isLeft = action == TOUCH_UP && (self.speed * 1000.0 > SWEEP_SPEED * self.density || at - self.start > place.height / 2.0);
+		if (isLeft) {
+			self.isThrown = true;
+			self.leave();
+		} else {
+			self.moveTo(place.y, 1.0);
+		}
+		return true;
+	}
+
+	/// Takes the view out of the window's.
+	@closes @noThrow void close() {
+		self.isShown = false;
+		try {
+			ViewPropertyAnimator_cancel(always(View_animate(self.view)));
+			ViewPropertyAnimator_cancel(always(View_animate(self.shade)));
+			View_setOnClickListener(self.shade, null);
+			takeOut(self.bar);
+			takeOut(self.shade);
+			takeOut(self.view);
+		} catch (IError ignored) {}
+		self.clicks?.close();
+		self.end?.close();
+	}
+}
+
+/// Takes `view` out of the view that it's in.
+void takeOut(AndroidView view) {
+	AndroidView? above = View_getParent(view);
+	if (above != null) {
+		ViewGroup_removeView(above, view);
+	}
+}
+
+/// The sheets of a window.
+class AndroidSheets {
+	private HandleMap<View, AndroidSheet> open = HandleMap<View, AndroidSheet>();
+
+	@noThrow bool has(Handle<View> popover) {
+		return self.open[popover] != null;
+	}
+
+	void begin(Handle<View> popover, AndroidView view, AndroidView root, AndroidLook look, @ui Function<void()> dismiss) {
+		self.open[popover] = AndroidSheet(view, root, look, dismiss);
+	}
+
+	@noThrow void end(Handle<View> popover) {
+		AndroidSheet? sheet = self.open.remove(popover);
+		sheet?.close();
+	}
+
+	/// Puts `popover` at `rect` of a window that is `below` pixels high. Its ground goes on below the edge of the window, so nobody sees
+	/// its lower corners, and it's behind the bars of the system too. False if it's no sheet.
+	bool place(Handle<View> popover, Rect rect, f64 below, f64 corner, f64 density) {
+		AndroidSheet? sheet = self.open[popover];
+		if (sheet == null) {
+			return false;
+		}
+		f64 left = Math.round(rect.x * density);
+		f64 top = Math.round(rect.y * density);
+		sheet.setPlace(Rect(left, top, Math.round(rect.right * density) - left, Math.max(below, Math.round(rect.bottom * density)) - top + Math.ceil(corner * density)));
+		return true;
+	}
+
+	bool pull(Handle<View> popover, MotionEvent event) {
+		AndroidSheet? sheet = self.open[popover];
+		return sheet != null && sheet.pull(event);
+	}
+
+	/// Opens and closes the sheets, as `isShown` says, once all views have their places.
+	void follow(@ui Function<bool(Handle<View>)> isShown) {
+		for (i64 slot = 0; slot < self.open.slotCount; slot += 1) {
+			Handle<View> popover = self.open.handleAt(slot);
+			AndroidSheet? sheet = self.open[popover];
+			if (sheet != null) {
+				sheet.setShown(isShown(popover));
+			}
+		}
+	}
+
+	@noThrow void clear() {
+		for sheet in self.open.slots {
+			sheet?.close();
+		}
+		self.open.clear();
+	}
+}

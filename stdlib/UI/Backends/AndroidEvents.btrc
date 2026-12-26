@@ -82,6 +82,9 @@ class AndroidEvents {
 				SeekBar_setOnSeekBarChangeListener(view, self.slides);
 			case ControlKind.Switch:
 				CompoundButton_setOnCheckedChangeListener(view, self.toggles);
+			case ControlKind.Disclosure:
+				CompoundButton_setOnCheckedChangeListener(view, self.toggles);
+				View_setAccessibilityDelegate(view, self.speech);
 			case ControlKind.Picker:
 				AdapterView_setOnItemSelectedListener(view, self.choices);
 			case ControlKind.SegmentedControl:

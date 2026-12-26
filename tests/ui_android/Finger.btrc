@@ -181,10 +181,10 @@ struct Finger {
 		return found;
 	}
 
-	/// What TalkBack knows of the row with the label `view`: which one it is, and of how many.
+	/// What TalkBack knows of the row that is the label `view` or has it: which one it is, and of how many.
 	string spokenPlaceOf(SeenView view) {
 		i32 row = -1;
-		SeenView? around = View_getParent(view);
+		SeenView? around = view;
 		while (around != null) {
 			AccessibilityNodeInfo info = there(View_createAccessibilityNodeInfo(around), "description");
 			AccessibilityNodeInfoCollectionItemInfo? item = AccessibilityNodeInfo_getCollectionItemInfo(info);

@@ -4,7 +4,8 @@ import Library.Geometry.Rect;
 import Library.Image.Color;
 import Library.Interop.Android.{RawAndroidApp, RawNDK};
 import Library.UI.Android.RawAndroid;
-import Library.UI.Layout.{FormLook, LayoutAlign};
+import Library.UI.Backends.AndroidControls;
+import Library.UI.Layout.{FormLook, LayoutAlign, ViewLook};
 import Library.UI.ThemeCatalog;
 
 /// `TypedValue.COMPLEX_UNIT_DIP` and `COMPLEX_UNIT_SP`: a length in points, and a size of text that grows with the person's choice.
@@ -15,6 +16,14 @@ const f32 USUAL_TEXT = 14.0;
 /// The first version of Android that names the colors of its palette for apps, and the one whose settings stand on cards.
 const i32 NAMES_ITS_COLORS = 34;
 const i32 HAS_CARDS = 36;
+/// The first version of Android whose controls and dialogs are as round as Material 3 has them.
+const i32 HAS_ROUND_SHAPES = 31;
+/// How dark the window behind a dialog is, if the theme doesn't say it.
+const f32 USUAL_DIMMING = 0.6;
+/// How high a line of a list's text is, by Material. A row has the rest of what a finger needs around it.
+const f64 LINE_IN_ROW = 24.0;
+/// How many points the shorter side of a display has at least that shows windows beside each other, by Android's own rule for tablets.
+const f64 TABLET_SIDE = 600.0;
 /// `ViewGroup.LayoutParams.MATCH_PARENT`.
 const i32 AS_LARGE_AS_PARENT = -1;
 /// `Gravity.TOP | Gravity.LEFT`, also where the language is written from right to left.
@@ -146,6 +155,18 @@ T attributeIn<T>(Context context, i32 name, Function<T(TypedArray)> read) {
 	}
 }
 
+/// What `read` finds for the attribute `name` in the style that the theme has for the attribute `style`.
+T styledIn<T>(Context context, i32 style, i32 name, Function<T(TypedArray)> read) {
+	TypedArray values = Context_obtainStyledAttributes_3(context, null, intsOf([name]), style, 0);
+	try {
+		T found = read(values);
+		TypedArray_recycle(values);
+		return found;
+	} finally {
+		values.close();
+	}
+}
+
 /// A text view that breaks its lines where `StaticLayout` does, with nothing around them.
 AndroidView makeText(Context context) {
 	AndroidView text = TextView_new(context);
@@ -167,6 +188,7 @@ class AndroidLook {
 	private Vector<Color?> colors = [];
 	private const Vector<AndroidFont> fonts = [];
 	private FormLook? knownForm = null;
+	private ViewLook? knownView = null;
 
 	/// `context` is that of the activity, or the one of the whole app before there is an activity.
 	AndroidLook(Context context, ThemeMode mode) {
@@ -335,6 +357,46 @@ class AndroidLook {
 		Switch_setTrackDrawable(view, track);
 		Switch_setThumbDrawable(view, thumb);
 		Switch_setSwitchMinWidth(view, i32(Math.round(SWITCH_WIDTH * self.density)));
+	}
+
+	/// The arrow of a row that has others in it, down or up, as the theme draws it for its own lists. It's as large as an icon, in the
+	/// middle of the view, and a press shows a circle around it.
+	Drawable? opener() {
+		Drawable shown = StateListDrawable_new();
+		for isOpen in [true, false] {
+			Drawable? arrow = styledIn<Drawable?>(self.context, expandableListViewStyle(), groupIndicator(), (values) => TypedArray_getDrawable(values, 0));
+			if (arrow == null) {
+				return null;
+			}
+			Drawable_setState(arrow, intsOf(isOpen ? [state_expanded()] : []));
+			Drawable_jumpToCurrentState(arrow);
+			Drawable_setTint(arrow, argbOf(self.colorOf(Ink.TextSecondary)));
+			StateListDrawable_addState(shown, intsOf(isOpen ? [state_checked()] : []), arrow);
+		}
+		Drawable circle = GradientDrawable_new();
+		GradientDrawable_setColor(circle, argbOf(Color.white));
+		GradientDrawable_setCornerRadius(circle, f32(FINGER * self.density));
+		return RippleDrawable_new(ColorStateList_valueOf(argbOf(self.attribute(colorControlHighlight(), Ink.Selection))), InsetDrawable_new(shown, i32(Math.round((FINGER - ICON_SIDE) / 2.0 * self.density))), circle);
+	}
+
+	/// What lies over the window behind a dialog or a sheet.
+	Color shade { get => Color.black.withAlpha(u8(Math.round(self.view.dimming * 255.0))); }
+
+	/// The room and the corners of Material, and what the theme says of its dialogs.
+	ViewLook view {
+		get {
+			ViewLook? known = self.knownView;
+			if (known != null) {
+				return known;
+			}
+			bool isNew = android_get_device_api_level() >= HAS_ROUND_SHAPES;
+			f64 dimming = f64(attributeIn<f32>(ContextThemeWrapper_new(self.context, self.resource(alertDialogTheme())), backgroundDimAmount(), (values) => TypedArray_getFloat(values, 0, USUAL_DIMMING)));
+			f64 line = LINE_IN_ROW * self.textScale;
+			f64 row = Math.max(self.length(listPreferredItemHeightSmall(), FINGER), FINGER - LINE_IN_ROW + line);
+			ViewLook made = ViewLook(padding = 16.0, smallCorner = isNew ? 8.0 : 4.0, mediumCorner = isNew ? 12.0 : 8.0, largeCorner = self.length(dialogCornerRadius(), isNew ? 28.0 : 8.0), rowHeight = Math.ceil(row), sheetsBelow = TABLET_SIDE, dimming = dimming);
+			self.knownView = made;
+			return made;
+		}
 	}
 
 	/// A list of settings, as the theme says its rows are.
