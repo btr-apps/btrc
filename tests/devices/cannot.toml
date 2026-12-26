@@ -40,6 +40,20 @@ tests = [
 ]
 
 [[cannot]]
+why = "Android's rules let its shell user, who runs these programs, make no Unix socket with a path. An app in its own folder is not tried yet"
+on = ["android"]
+tests = [
+	"tests.test_stdlib_system_net.TestLibraryNet.test_live_unix_loopback",
+]
+
+[[cannot]]
+why = "iOS has no shell, which the test looks for with `findExecutable`"
+on = ["iphone"]
+tests = [
+	"tests.test_stdlib_platform_erg.TestPlatformErgonomicsAndBlake2s.test_process_find_executable_and_executable_path",
+]
+
+[[cannot]]
 why = "reads the settings that only macOS has"
 on = ["iphone"]
 tests = [
