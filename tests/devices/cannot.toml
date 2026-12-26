@@ -209,7 +209,13 @@ tests = [
 why = "looks at this computer: the editor's program starts the compiler and lldb"
 on = ["iphone", "android", "android-10", "windows", "chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
 tests = [
-	"tests.test_debugger.Debugger",
+	"tests.test_debugger.Debugger.test_a_program_that_was_linked_before",
+	"tests.test_debugger.Debugger.test_deep",
+	"tests.test_debugger.Debugger.test_nothing_outlives_a_session",
+	"tests.test_debugger.Debugger.test_steps",
+	"tests.test_debugger.Debugger.test_threads",
+	"tests.test_debugger.Debugger.test_throw",
+	"tests.test_debugger.Debugger.test_values",
 ]
 
 [[cannot]]

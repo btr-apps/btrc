@@ -89,8 +89,9 @@ def scratch():
     kept.mkdir(parents=True, exist_ok=True)
     for left in kept.iterdir():
         if subprocess.run(["ps", "-p", left.name], stdout=subprocess.DEVNULL).returncode:
-            for folder in left.read_text().splitlines():
-                shutil.rmtree(folder, ignore_errors=True)
+            with contextlib.suppress(FileNotFoundError):  # another runner has just done it
+                for folder in left.read_text().splitlines():
+                    shutil.rmtree(folder, ignore_errors=True)
             left.unlink(missing_ok=True)
     own, numbers = kept / str(os.getpid()), itertools.count()
     own.write_text("")
