@@ -40,9 +40,14 @@ MidiOutputPort = { types = ["Landroid/media/midi/MidiOutputPort;", "Landroid/med
 
 [native.bindings.overrides]
 "android/content/Context.getSystemService(Ljava/lang/String;)Ljava/lang/Object;" = { result = "nullable_handle:MidiManager" }
-"android/media/midi/MidiManager.openDevice" = { parameters = { arg1 = "handle:AndroidMIDIOpened", arg2 = "nullable_handle:Handler" } }
+"android/media/midi/MidiManager.openDevice" = { blocking = "io", parameters = { arg1 = "handle:AndroidMIDIOpened", arg2 = "nullable_handle:Handler" } }
 "android/media/midi/MidiManager.registerDeviceCallback(Landroid/media/midi/MidiManager$DeviceCallback;Landroid/os/Handler;)V" = { parameters = { arg0 = "handle:AndroidMIDIChanges", arg1 = "nullable_handle:Handler" } }
 "android/media/midi/MidiManager.unregisterDeviceCallback" = { parameters = { arg0 = "handle:AndroidMIDIChanges" } }
+# The process that has the device answers the first two, and the others write into a pipe to it.
+"android/media/midi/MidiDevice.openInputPort".blocking = "io"
+"android/media/midi/MidiDevice.openOutputPort".blocking = "io"
+"android/media/midi/MidiReceiver.send([BIIJ)V".blocking = "io"
+"android/media/midi/MidiReceiver.flush".blocking = "io"
 "android/media/midi/MidiSender.connect" = { parameters = { arg0 = "handle:AndroidMIDIReceiver" } }
 "android/media/midi/MidiSender.disconnect" = { parameters = { arg0 = "handle:AndroidMIDIReceiver" } }
 

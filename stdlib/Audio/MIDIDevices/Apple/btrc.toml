@@ -26,10 +26,13 @@ symbols = [
 AppleRef = { types = ["CFStringRef", "NSString", "id"], retain = "CFRetain", release = "CFRelease", send = true }
 
 [native.bindings.overrides]
-MIDIClientCreateWithBlock = { parameters = { outClient = "out", notifyBlock = "callback_fn:MIDIChangeBlock" } }
+# These ask the system's MIDI server, which is a program of its own and may only start now.
+MIDIClientCreateWithBlock = { blocking = "io", parameters = { outClient = "out", notifyBlock = "callback_fn:MIDIChangeBlock" } }
 MIDIInputPortCreateWithProtocol = { parameters = { outPort = "out", receiveBlock = "callback_fn:MIDIPlayedBlock" } }
 MIDIOutputPortCreate = { parameters = { outPort = "out" } }
-MIDIPortConnectSource = { parameters = { connRefCon = "null" } }
+MIDIPortConnectSource = { blocking = "io", parameters = { connRefCon = "null" } }
+MIDISendEventList.blocking = "io"
+MIDIFlushOutput.blocking = "io"
 MIDIEndpointGetEntity = { parameters = { outEntity = "out" } }
 MIDIObjectGetIntegerProperty = { parameters = { outValue = "out" } }
 # The caller releases the text.

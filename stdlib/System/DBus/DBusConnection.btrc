@@ -338,7 +338,7 @@ class DBusLink {
 	}
 
 	/// The values that these properties have now, as a map (`a{sv}`).
-	@send private DBusValue values(string path, string interfaceName, Vector<string> names) {
+	@send @exclusive private DBusValue values(string path, string interfaceName, Vector<string> names) {
 		Vector<DBusValue> entries = [];
 		for each in names {
 			entries.push(DBusValue.entry(DBusValue.text(each), self.property(path, interfaceName, each).read()));
