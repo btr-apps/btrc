@@ -612,6 +612,7 @@ public class UI {
 				markItem(live, row);
 			});
 			host.handlersFor(row).branch = () => (tree.depthAt(node.index), tree.hasChildren(node.key) ? tree.isOpen(node.key) : null);
+			host.handlersFor(row).open = () => { tree.toggle(node.key); };
 		});
 	}
 
