@@ -35,7 +35,7 @@ class Web(Device):
         program, headers = real_headers.zig()
         with alone(HOME / "web-headers.lock"):
             if not (HOME / "web-headers/include/stdio.h").exists():
-                real_headers._together(("wasm-wasi-musl", "generic-musl"), headers, HOME / "web-headers")
+                real_headers._together(real_headers.WASI_PARTS, headers, HOME / "web-headers")
         threads = ["-mcpu=generic+atomics+bulk_memory"] if self.processor == "wasm32_threads" else []
         return [str(program), "cc", "-target", "wasm32-wasi-musl", *threads], HOME / "web-headers"
 
