@@ -15,6 +15,12 @@ const f32 USUAL_TEXT = 14.0;
 /// The first version of Android that names the colors of its palette for apps, and the one whose settings stand on cards.
 const i32 NAMES_ITS_COLORS = 34;
 const i32 HAS_CARDS = 36;
+/// `ViewGroup.LayoutParams.MATCH_PARENT`.
+const i32 AS_LARGE_AS_PARENT = -1;
+/// `Gravity.TOP | Gravity.LEFT`, also where the language is written from right to left.
+const i32 AT_TOP_LEFT = 0x33;
+/// `ViewGroup.LayoutParams.WRAP_CONTENT`.
+const i32 AS_LARGE_AS_CONTENT = -2;
 /// How large a switch is, by Material 3, in points.
 const f64 SWITCH_WIDTH = 52.0;
 const f64 SWITCH_HEIGHT = 32.0;
@@ -78,6 +84,8 @@ class AndroidFont {
 		self.style = style;
 		AndroidView sample = makeText(context);
 		self.sample = sample;
+		// Android looks at these when the text changes after it was measured.
+		View_setLayoutParams(sample, FrameLayout_LayoutParams_new(AS_LARGE_AS_CONTENT, AS_LARGE_AS_CONTENT, AT_TOP_LEFT));
 		dressText(sample, font, style);
 		Paint? paint = TextView_getPaint(sample);
 		if (paint == null) {

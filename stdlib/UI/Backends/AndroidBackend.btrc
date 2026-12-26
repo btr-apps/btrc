@@ -479,6 +479,12 @@ public class AndroidBackend implements IUIBackend, IFrameCapture {
 		return scroll == null ? Point(rect.x, rect.y) : Point(rect.x - (scroll.across.shown - scroll.across.start), rect.y - (scroll.down.shown - scroll.down.start));
 	}
 
+	/// How many pixels are below a list at `rect` that goes down to what covers the lower edge of the window. Its rows are seen there too.
+	private f64 roomBelow(Rect rect) {
+		f64 covered = self.window.covered.bottom;
+		return Math.abs((self.size.height - rect.bottom) * self.look.density - covered) < 1.0 ? covered : 0.0;
+	}
+
 	/// Puts the view of `handle` at `rect` of the window, in the view of `parent`. Android isn't told what it knows. A view that only
 	/// moves isn't laid out again.
 	private void placeView(Handle<View> handle, NodePeer peer, Handle<View> parent, Rect rect) {
@@ -486,7 +492,14 @@ public class AndroidBackend implements IUIBackend, IFrameCapture {
 		f64 density = self.look.density;
 		f64 left = Math.round((rect.x - origin.x) * density);
 		f64 top = Math.round((rect.y - origin.y) * density);
-		Rect frame = Rect(left, top, Math.round((rect.right - origin.x) * density) - left, Math.round((rect.bottom - origin.y) * density) - top);
+		f64 bottom = Math.round((rect.bottom - origin.y) * density);
+		ScrollPeer? scroll = peer.scroll;
+		if (scroll != null) {
+			f64 behind = scroll.isDown ? self.roomBelow(rect) : 0.0;
+			scroll.setBehind(i32(behind));
+			bottom += behind;
+		}
+		Rect frame = Rect(left, top, Math.round((rect.right - origin.x) * density) - left, bottom - top);
 		Rect? before = self.places[handle].frame;
 		self.places[handle] = NodePlace(parent, rect, frame);
 		// Android gives the window's own view its place.

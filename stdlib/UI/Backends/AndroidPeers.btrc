@@ -4,7 +4,7 @@ import Library.Core.Collections.Handle;
 import Library.Geometry.{Point, Rect};
 import Library.Interop.Android.RawAndroidApp;
 import Library.UI.Android.RawAndroid;
-import Library.UI.Backends.{AndroidEvents, AndroidPainter, AndroidWindow};
+import Library.UI.Backends.{AndroidEvents, AndroidLook, AndroidPainter};
 import Library.UI.ControlCatalog;
 import Library.UI.View.View;
 import Library.UI.Virtual.ScrollAxis;
@@ -12,8 +12,6 @@ import Library.UI.Virtual.ScrollAxis;
 /// How long the content of a scroll view is at most, in pixels. The graphics of Android place what is in it with 32-bit floats, which
 /// are exact to a pixel up to here.
 const f64 LONGEST_CONTENT = 16000000.0;
-/// `ViewGroup.LayoutParams.WRAP_CONTENT`.
-const i32 AS_LARGE_AS_CONTENT = -2;
 /// `View.OVER_SCROLL_IF_CONTENT_SCROLLS`.
 const i32 PULLS_IF_IT_SCROLLS = 1;
 
@@ -30,6 +28,10 @@ class ScrollPeer {
 	const AndroidView document;
 	private AndroidView? sideways = null;
 	private AndroidView? downwards = null;
+	/// How far the view reaches behind what covers the lower edge of the window, in pixels. The content ends before that.
+	private i32 behind = 0;
+	/// Whether a person can scroll it up and down.
+	bool isDown { get => self.downwards != null; }
 	/// Whether Android has to lay the document out before it can be scrolled to its place.
 	bool isWaiting { get; private set; } = false;
 
@@ -66,6 +68,8 @@ class ScrollPeer {
 		downwards = self.downwards;
 		sideways = self.sideways;
 		if (downwards != null) {
+			ViewGroup_setClipToPadding(downwards, false);
+			View_setPadding(downwards, 0, 0, 0, self.behind);
 			ScrollView_setFillViewport(downwards, true);
 			ViewGroup_addView_2(outer, downwards, FrameLayout_LayoutParams_new(AS_LARGE_AS_PARENT, AS_LARGE_AS_PARENT, AT_TOP_LEFT));
 			outer = downwards;
@@ -85,6 +89,15 @@ class ScrollPeer {
 		View_setOverScrollMode(scroller, PULLS_IF_IT_SCROLLS);
 		View_setOnScrollChangeListener(scroller, events.scrolls);
 		return scroller;
+	}
+
+	/// Lets the view reach `pixels` farther down than its place in the layout.
+	void setBehind(i32 pixels) {
+		AndroidView? downwards = self.downwards;
+		if (pixels != self.behind && downwards != null) {
+			View_setPadding(downwards, 0, 0, 0, pixels);
+		}
+		self.behind = pixels;
 	}
 
 	private i32 pixels(f64 points) {
