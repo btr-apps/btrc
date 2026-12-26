@@ -1,5 +1,6 @@
 """Constants, global variables and output of C: a safe binding gives them as the C compiler does."""
 
+import contextlib
 import json
 import os
 import re
@@ -38,6 +39,69 @@ class AnotherCompiler(Interop):
             cc.chmod(0o755)
             with self.subTest(width=width), mock.patch.dict(os.environ, BTRC_CC=str(cc)):
                 self.assertEqual([], self.package('symbols = ["one"]\n', header, "void main() {\n\tConsole.print(one());\n}\n").diagnostics)
+
+
+SIZES = """
+#include <stddef.h>
+typedef __UINTPTR_TYPE__ uintptr_t;
+struct sizes { size_t length; long count; ptrdiff_t gap; uintptr_t at; int last; };
+struct block { const char *name; size_t size; long count; const char *more; int last; };
+#define NO_SIZE ((size_t)-1)
+#define NO_COUNT ((unsigned long)-1)
+static inline struct sizes sizes_make(void) { return (struct sizes){ 1, -2, -3, 4, 5 }; }
+static inline int sizes_right(struct sizes s) { return s.length == 1 && s.count == -2 && s.gap == -3 && s.at == 4 && s.last == 5; }
+static inline const struct block *block_take(void) {
+	static const struct block made = { "one", 6, -7, "two", 8 };
+	return &made;
+}
+static inline int bits(void) { return (int)(sizeof(size_t) * 1000 + sizeof(long)) * 8; }
+"""
+
+
+class HeadersThatArentStrict(Interop):
+    """btrc asks the compiler for more than C does, for its own C only."""
+
+    def test_a_header_with_what_only_compilers_know_and_without_a_last_newline(self):
+        self.prints(["3 1 1"], 'symbols = ["next", "less", "one"]\n', (
+            "static inline int one();\nstatic inline int one() { return 1; }\n"
+            "static inline int next(int n) { return ({ int more = n + 1; more; }); }\n"
+            "static inline int less(int a, unsigned b) { return a < b; }\n  "),
+            'void main() {\n\tConsole.print(f"{next(2)} {less(1, 2)} {one()}");\n}\n')
+
+
+class WidthsOfATarget(Interop):
+    """An address and a `long` have 32 bits for some targets, and 64 for others."""
+
+    # The bits of `size_t` and of `long`. The C compiler of the target says them too, as 1000 times the one and the other.
+    BITS = {"linux": (64, 64), "macos": (64, 64), "windows": (64, 32), "android": (64, 64), "web": (32, 32)}
+
+    def test_a_struct_with_a_pointer_a_size_and_a_long_is_as_in_c_for_every_target(self):
+        symbols = "sizes_make", "sizes_right", "block_take", "bits", "NO_SIZE", "NO_COUNT"
+        program = (
+            'string text(string? given) {\n\treturn given || "none";\n}\n\n'
+            "void main() {\n\tsizes made = sizes_make();\n"
+            '\tConsole.print(f"{made.length} {made.count} {made.gap} {made.at} {made.last} {sizes_right(made)}");\n'
+            "\tblockView? block = block_take();\n\tif (block != null) {\n"
+            '\t\tConsole.print(f"{text(block.name)} {block.size} {block.count} {text(block.more)} {block.last}");\n\t}\n'
+            '\tConsole.print(f"{NO_SIZE()} {NO_COUNT()} {bits()}");\n}\n')
+        host = {"darwin": "macos"}.get(sys.platform, sys.platform)
+        for target, convention in ((host, "c"), ("windows", "c"), ("windows", "windows"), ("android", "posix"), ("web", "c"), ("web", "posix")):
+            with self.subTest(target=target, convention=convention), (
+                    contextlib.nullcontext() if target == host else
+                    real_headers.system(target, self, "aarch64" if target == "android" else "x86_64")) as system:
+                made = self.package(f"symbols = {json.dumps(symbols)}\n", SIZES, program,
+                                    BOX_RULES.replace("@extends(c)", f"@extends({convention})"), target)
+                self.assertEqual([], made.diagnostics)
+                size, long = self.BITS[target]
+                if system:
+                    system.compiler.append(f"-I{self.folder / 'App'}")
+                built = system.link(made.outputs, self.folder, f"sizes-{target}-{convention}") if system else made.executable
+                ran = (real_headers.run_wasi(built) if target == "web" else
+                       real_headers.run_windows(self, built, self.folder, 60) if target == "windows" and convention == "c" else
+                       subprocess.run([built], capture_output=True, text=True, timeout=60) if target == host else None)
+                if ran is not None:
+                    self.assertEqual((ran.returncode, ran.stdout.splitlines()), (
+                        0, ["1 -2 -3 4 5 1", "one 6 -7 two 8", f"{2 ** size - 1} {2 ** long - 1} {size * 1000 + long}"]), ran.stderr)
 
 
 class Constants(Interop):

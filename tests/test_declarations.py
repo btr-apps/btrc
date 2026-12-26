@@ -15,6 +15,7 @@ import unittest
 from pathlib import Path
 
 from btrc import cli
+from btrc.build import build
 from manifests import manifest, tables
 
 HEADER = """#ifndef BAND_H
@@ -96,6 +97,42 @@ kind = "own name"
 
 [native.bindings.overrides]
 kit_play = { status = "none" }
+"""
+PAGE = """#include <stddef.h>
+#include <stdint.h>
+#include <sys/types.h>
+#include <time.h>
+struct page { off_t start; ssize_t length; int64_t number; uid_t owner; mode_t mode; wchar_t sign; struct timespec changed; };
+extern off_t page_seek(off_t offset, size_t size);
+extern void page_read(struct page *page);
+"""
+PAGE_SOURCE = PAGE + """
+off_t page_seek(off_t offset, size_t size) { return offset + (off_t)size; }
+void page_read(struct page *page) {
+	*page = (struct page){ 1, -2, 3, 4, 5, 6, { 7, 8 } };
+}
+"""
+PAGE_MANIFEST = """[[native.bindings]]
+module = "Band.Page"
+conventions = "posix"
+header = ["band.h"]
+declarations = ["band.toml"]
+symbols = ["page_seek", "page_read"]
+
+[native.bindings.overrides]
+page_read = { parameters = { arg0 = "out" } }
+"""
+PAGE_LIBRARY = """
+[[native.libraries]]
+modules = ["Band.Page"]
+sources = ["page.c"]
+"""
+PAGE_PROGRAM = """import Band.Page;
+
+void main() {
+	page read = page_read();
+	Console.print(f"{read.start} {read.length} {read.number} {read.owner} {read.mode} {read.changed.tv_sec} {read.changed.tv_nsec} {page_seek(9, 1)}");
+}
 """
 
 
@@ -198,6 +235,33 @@ class Declarations(unittest.TestCase):
             "struct kit_case": "struct kit_case { int32_t width; };",
             "kit_play": "extern int32_t kit_play(const KitDrumInfo *drum, const KitStandInfo *stand);",
         })
+
+    def test_a_type_that_btrc_knows_has_a_declaration_unless_every_c_file_has_it(self):
+        """A binding's C file includes stddef.h and stdint.h, and neither has POSIX's types. The reader has only the file,
+        and no convention of its own for `wchar_t`."""
+        (self.package / "band.h").write_text(PAGE)
+        rows = self.rows(PAGE_MANIFEST)
+        self.assertLessEqual({"off_t", "ssize_t", "uid_t", "mode_t", "wchar_t", "struct page", "page_seek"}, {*rows})
+        self.assertFalse({"size_t", "int64_t"} & {*rows})
+        source, file = self.package / "file.c", "".join(f"{row}\n" for row in rows.values())
+        same = "".join(f"_Static_assert(sizeof({name}) == {size} && (({name})-1 < 0) == {sign}, \"{name}\");\n" for name, size, sign in (
+            ("off_t", "sizeof(((struct page *)0)->start)", 1), ("ssize_t", "sizeof(size_t)", 1), ("uid_t", 4, 0)))
+        # The last header is there because another one of the C file can bring the same types.
+        source.write_text(f"#include <stddef.h>\n#include <stdint.h>\n{file}{same}#include <sys/types.h>\n")
+        subprocess.run([shutil.which("cc"), "-std=c11", "-pedantic-errors", "-Werror", "-c", "-o", str(self.root / "file.o"),
+                        str(source)], check=True)
+
+    def test_a_program_needs_no_header(self):
+        """Its C file includes headers that define `struct timespec` too."""
+        (self.package / "band.h").write_text(PAGE)
+        (self.package / "page.c").write_text(PAGE_SOURCE)
+        (self.package / "Main.btrc").write_text(PAGE_PROGRAM)
+        self.assertIn("struct timespec", self.rows(PAGE_MANIFEST + PAGE_LIBRARY))
+        (self.package / "band.h").unlink()
+        made = build(self.package, self.root / "store")
+        self.assertEqual([], made.diagnostics)
+        ran = subprocess.run([made.executable], capture_output=True, text=True, timeout=60)
+        self.assertEqual((ran.returncode, ran.stdout), (0, "1 -2 3 4 5 7 8 10\n"), ran.stderr)
 
     def test_what_no_library_has_is_an_error_and_writes_nothing(self):
         for name in ("band_twice", "band_away"):

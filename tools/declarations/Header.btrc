@@ -84,8 +84,9 @@ class Header {
 	/// The words `struct`, `union` and `enum`, and the last one alone.
 	private const Set<string> tags;
 	private const Set<string> enums;
-	/// The types that the conventions have a type of btrc for.
-	private const Set<string> mapped;
+	/// The types of stddef.h and stdint.h that the reader knows without a declaration. The C file includes both headers, and every
+	/// system has its own.
+	private const Regex included = Regex.compile("^(u?int(8|16|32|64|ptr)|size|ptrdiff)_t$");
 	private const Set<string> types;
 	/// Macros whose value only the C compiler knows.
 	private const Set<string> sized;
@@ -99,7 +100,6 @@ class Header {
 	Header(JSONNode binding) {
 		self.tags = names(binding["tags"]);
 		self.enums = names(binding["enums"]);
-		self.mapped = names(binding["mapped"]);
 		self.types = names(binding["types"]);
 		self.sized = names(binding["sized"]);
 		self.functions = binding["functions"];
@@ -289,7 +289,7 @@ class Header {
 	/// enums count.
 	private void use(string name, Vector<Statement> todo) {
 		Statement? statement = self.stated[name];
-		if (statement != null && !self.mapped.has(name) && (name.contains(" ") || self.types.has(name) || statement.begins(self.enums))) {
+		if (statement != null && !self.included.isMatch(name) && (name.contains(" ") || self.types.has(name) || statement.begins(self.enums))) {
 			todo.push(statement);
 		}
 	}
