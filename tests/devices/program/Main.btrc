@@ -1,5 +1,5 @@
-//! What tests/test_devices.py runs on each device: it reads a file that it was given, leaves another one, and says what
-//! it got.
+//! What tests/test_devices.py runs on each device. It says what arguments it got. For an argument that names a file, it
+//! also reads that file and leaves another one.
 
 import Library.Core.Memory.Runtime;
 import Library.System.File;
@@ -7,10 +7,12 @@ import Library.System.File;
 i32 main() {
 	for argument in Runtime.args().sliceFrom(1) {
 		Console.print(f"argument {argument}");
+		if (argument.endsWith(".txt")) {
+			string given = File.readText(argument);
+			Console.print(f"given {given}");
+			File.writeText("left.txt", given + " and left");
+		}
 	}
-	string given = File.readText("given.txt");
-	Console.print(f"given {given}");
 	Console.printError("an error line");
-	File.writeText("left.txt", given + " and left");
 	return 7;
 }
