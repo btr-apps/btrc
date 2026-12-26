@@ -4,10 +4,18 @@ import Library.Core.Bytes.ASCII;
 import Library.Core.Concurrency.Atomic;
 import Library.Core.Time.Duration;
 import Library.Net.HTTP;
+import Library.Net.HTTPClientCertificate;
 import Library.Net.HTTPRoutes;
 import Library.Net.HTTPStatus;
+import Library.Net.SocketAddr;
 import Library.Net.TLSTerms;
 import Library.Net.WebSocket;
+
+/// Who sends the requests of a connection.
+struct HTTPPeer {
+	const SocketAddr? address;
+	const HTTPClientCertificate? certificate;
+}
 
 /// What clients of an `HTTPServer` may take of it. All limits are there from the start, and null is for none.
 public struct HTTPServerLimits {

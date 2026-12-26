@@ -14,7 +14,6 @@ import Library.Net.HTTPFiles;
 import Library.Net.HTTPServerExchange;
 import Library.Net.HTTPService;
 import Library.Net.HTTPWire;
-import Library.Net.SocketAddr;
 import Library.System.Poller;
 
 /// The most bytes of data that go into one frame, so that the streams take turns.
@@ -34,7 +33,7 @@ class HTTP2NoReceiver implements IHeaderReceiver {
 class HTTP2ServerSession implements IHTTPSession, IHTTP2Streams {
 	private const HTTPService service;
 	private const PollPlace place;
-	private const SocketAddr? client;
+	private const HTTPPeer client;
 	private const HTTP2Link link;
 	private const HTTPDate date = HTTPDate();
 	private const HTTP2NoReceiver nobody = HTTP2NoReceiver();
@@ -59,7 +58,7 @@ class HTTP2ServerSession implements IHTTPSession, IHTTP2Streams {
 	private i64? headersSince = null;
 	private i64 now;
 
-	HTTP2ServerSession(HTTPService service, PollPlace place, SocketAddr? client, i64 now) {
+	HTTP2ServerSession(HTTPService service, PollPlace place, HTTPPeer client, i64 now) {
 		self.service = service;
 		self.place = place;
 		self.client = client;

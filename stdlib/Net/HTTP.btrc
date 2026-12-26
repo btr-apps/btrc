@@ -6,6 +6,7 @@ import Library.Net.HTTPFiles;
 import Library.Net.HTTPRoutes;
 import Library.Net.HTTPReader;
 import Library.Net.HTTPStatus;
+import Library.Net.HTTPClientCertificate;
 import Library.Net.SocketAddr;
 import Library.Net.URL;
 
@@ -463,6 +464,8 @@ public class HTTPRequest {
 	public string? user { get; private set; } = null;
 	/// The address that the request came from, or null for one that didn't come over the network.
 	public SocketAddr? client = null;
+	/// The checked certificate of the client, or null if it hasn't shown one, which `TLSServerConfig.requireClientCert` doesn't allow.
+	public HTTPClientCertificate? certificate { get; private set; } = null;
 	private string targetText;
 	private MemoryRange<u8>? targetBytes = null;
 	/// Where the part of a target with a name is, for a request that has a route.
@@ -503,8 +506,10 @@ public class HTTPRequest {
 		self.targetBytes = target;
 	}
 
-	/// Makes this the object of the next request.
-	void startOver(HTTPMethod method, string version) {
+	/// Makes this the object of the next request, which `client` sends with `certificate`.
+	void startOver(HTTPMethod method, string version, SocketAddr? client, HTTPClientCertificate? certificate) {
+		self.client = client;
+		self.certificate = certificate;
 		self.method = method;
 		self.version = version;
 		self.headers.clear();

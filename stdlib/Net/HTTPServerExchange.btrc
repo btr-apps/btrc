@@ -9,7 +9,6 @@ import Library.Net.HTTPRoutes;
 import Library.Net.HTTPService;
 import Library.Net.HTTPStatus;
 import Library.Net.HTTPUpload;
-import Library.Net.SocketAddr;
 import Library.Net.WebSocket;
 import Library.System.Poller;
 
@@ -62,10 +61,9 @@ class HTTPServerExchange {
 	}
 
 	/// Makes this the exchange for a request with no headers yet.
-	void startOver(HTTPMethod method, string version, const MemoryRange<u8> target, SocketAddr? client) {
-		self.request.startOver(method, version);
+	void startOver(HTTPMethod method, string version, const MemoryRange<u8> target, HTTPPeer client) {
+		self.request.startOver(method, version, client.address, client.certificate);
 		self.setTarget(target);
-		self.request.client = client;
 		self.step = HTTPExchangeStep.Body;
 		self.received = 0;
 	}

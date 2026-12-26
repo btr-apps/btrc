@@ -1,0 +1,43 @@
+//! HTTPClientCertificate: what a server knows about a client by its certificate.
+
+import Library.Crypto.SHA256;
+import Library.Crypto.X509Certificate;
+
+/// The certificate of a client, which the server has checked against `TLSServerConfig.clientTrustStore`. The client has proved that it has the
+/// key for it.
+///
+/// ```btrc
+/// routes.before((request) => {
+/// 	HTTPClientCertificate? shown = request.certificate;
+/// 	return shown != null && known.contains(shown.fingerprint) ? HTTPCheck.User(shown.commonName) : HTTPCheck.Answer(HTTPResponse(403));
+/// });
+/// ```
+///
+/// A name says as much as whoever signs certificates for `clientTrustStore`. The fingerprint stands for this one certificate, and a new one has
+/// another.
+public class HTTPClientCertificate {
+	private const string name;
+	private const Vector<string> hosts;
+	private const string hash;
+
+	private HTTPClientCertificate(string name, Vector<string> hosts, string hash) {
+		self.name = name;
+		self.hosts = hosts;
+		self.hash = hash;
+	}
+
+	static HTTPClientCertificate of(X509Certificate certificate) {
+		return HTTPClientCertificate(certificate.subjectCommonName, certificate.sanDNSNames.clone(), SHA256.hashHex(certificate.rawDER));
+	}
+
+	/// The common name of the subject, or an empty text.
+	@send public string commonName { get => self.name; }
+
+	/// The DNS names that the certificate is for.
+	@exclusive @send public Vector<string> dnsNames() {
+		return self.hosts.clone();
+	}
+
+	/// SHA-256 of the certificate, in small hexadecimal digits.
+	@send public string fingerprint { get => self.hash; }
+}

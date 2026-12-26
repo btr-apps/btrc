@@ -12,7 +12,6 @@ import Library.Net.HTTPServerExchange;
 import Library.Net.HTTPService;
 import Library.Net.HTTPStatus;
 import Library.Net.HTTPWire;
-import Library.Net.SocketAddr;
 import Library.System.Poller;
 
 /// Whether HTTP/2 has something of its own in place of the header `name`, which is about one connection of HTTP/1.1 (RFC 9113, 8.2.2).
@@ -91,7 +90,7 @@ class HTTP2Request implements IHeaderReceiver {
 	}
 
 	/// Makes this the object of the next request.
-	void startOver(i64 stream, SocketAddr? client, i64 sendWindow, i64 now) {
+	void startOver(i64 stream, HTTPPeer client, i64 sendWindow, i64 now) {
 		self.stream = stream;
 		self.problem = null;
 		self.isTooLong = false;

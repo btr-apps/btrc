@@ -14,7 +14,6 @@ import Library.Net.HTTPServerExchange;
 import Library.Net.HTTPService;
 import Library.Net.HTTPStatus;
 import Library.Net.HTTPWire;
-import Library.Net.SocketAddr;
 import Library.Net.WebSocket;
 import Library.System.Poller;
 
@@ -34,7 +33,7 @@ enum HTTP1Step : i32 { Head = 0, Body = 1, Waiting = 2, Sending = 3, Events = 4,
 class HTTP1Session implements IHTTPSession {
 	private const HTTPService service;
 	private const PollPlace place;
-	private const SocketAddr? client;
+	private const HTTPPeer client;
 	private const HTTPServerExchange exchange;
 	private const HTTPBodyDecoder decoder = HTTPBodyDecoder();
 	private const HTTPDate date = HTTPDate();
@@ -56,7 +55,7 @@ class HTTP1Session implements IHTTPSession {
 	private HTTPOutboxReader? events = null;
 	private IHTTPSession? successor = null;
 
-	HTTP1Session(HTTPService service, PollPlace place, SocketAddr? client, i64 now) {
+	HTTP1Session(HTTPService service, PollPlace place, HTTPPeer client, i64 now) {
 		self.service = service;
 		self.place = place;
 		self.client = client;

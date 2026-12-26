@@ -5,6 +5,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import shutil
 import socket
 import ssl
 import subprocess
@@ -16,15 +18,19 @@ from test_net_http_server import Wire, request
 from test_net_limits import KILL_AFTER, LimitsTestCase
 from test_stdlib_tls import _find_openssl3, _generate_tls_pki
 
-PROGRAM = """import Library.Net.{HTTP, HTTPRoutes, HTTPServer, SocketAddr, TLSConfig, TrustStore};
+PROGRAM = """import Library.Net.{HTTP, HTTPClientCertificate, HTTPRoutes, HTTPServer, SocketAddr, TLSConfig, TrustStore};
 import Library.System.{File, Terminal};
 
 void main(Vector<string> args) {
 	HTTPRoutes routes = HTTPRoutes();
 	routes.always("/health", HTTPResponse.withText(200, "fine"));
+	routes.get("/who", (request) => {
+		HTTPClientCertificate? shown = request.certificate;
+		return HTTPResponse.withText(200, shown == null ? "nobody" : f"{shown.commonName} {string.join(shown.dnsNames(), ",")} {shown.fingerprint}");
+	});
 	TLSServerConfig config = TLSServerConfig.fromPEM(File.readText(args[1]), File.readText(args[2]));
 	config.clientTrustStore = TrustStore.fromPEMFile(args[3]);
-	config.requireClientCert = true;
+	config.requireClientCert = args.length < 5;
 	HTTPServer server = HTTPServer.start(SocketAddr.parse("127.0.0.1:0"), routes, tls = config);
 	Console.print(f"{server.address}");
 	Stdio.readStdin(1);
@@ -43,8 +49,8 @@ class TestClientCertificates(LimitsTestCase):
             cls.skipTest(cls(), "needs OpenSSL 3 to make certificates")
         cls.pki = _generate_tls_pki(openssl, cls.tmp / "pki")
 
-    def start(self, program: Path) -> None:
-        files = [self.pki[name] for name in ("leaf_ec_chain", "leaf_ec_key", "root_ec")]
+    def start(self, program: Path, *options: str) -> None:
+        files = [*(self.pki[name] for name in ("leaf_ec_chain", "leaf_ec_key", "root_ec")), *options]
         self.server = subprocess.Popen([program, *map(str, files)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                        stderr=subprocess.PIPE, text=True)
         self.addCleanup(self.end)
@@ -55,11 +61,15 @@ class TestClientCertificates(LimitsTestCase):
         self.server.kill()
         self.server.communicate(timeout=KILL_AFTER)
 
-    def ask(self, name: str = "cli_ec") -> bytes:
+    def context(self, name: str) -> ssl.SSLContext:
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
         context.load_verify_locations(Path(self.pki["root_ec"]))
         if name:
             context.load_cert_chain(self.pki[name], self.pki[f"{name}_key"])
+        return context
+
+    def ask(self, name: str = "cli_ec") -> bytes:
+        context = self.context(name)
         with socket.create_connection(("127.0.0.1", self.port), timeout=KILL_AFTER) as sock, \
                 context.wrap_socket(sock, server_hostname="localhost") as secured:
             wire = Wire(secured)
@@ -78,6 +88,30 @@ class TestClientCertificates(LimitsTestCase):
     def test_a_thousand_connections(self) -> None:
         self.start(self.build("AskingServer", PROGRAM, profile="release"))
         self.many(1000)
+
+    def test_a_request_says_whose_certificate_it_came_with(self) -> None:
+        self.start(self.build("SayingServer", PROGRAM, profile="release"), "optional")
+        blocks = Path(self.pki["cli_ec"]).read_text()
+        der = ssl.PEM_cert_to_DER_cert(blocks[:blocks.index("-----END CERTIFICATE-----") + 26])
+        for shown in ("cli_ec", "", "cli_ec"):  # the same places, one client after the other
+            context = self.context(shown)
+            with self.subTest(shown), socket.create_connection(("127.0.0.1", self.port), timeout=KILL_AFTER) as sock, \
+                    context.wrap_socket(sock, server_hostname="localhost") as secured:
+                wire = Wire(secured)
+                for _ in range(2):
+                    wire.sock.sendall(request("/who"))
+                    said = wire.answer().body.decode()
+                    if shown:
+                        self.assertEqual((said.split(" ")[0], said.split(" ")[-1]), ("btrc-client", hashlib.sha256(der).hexdigest()))
+                    else:
+                        self.assertEqual(said, "nobody")
+        with self.assertRaises((ssl.SSLError, ConnectionError)):  # one that another root has signed is refused, not left out
+            self.ask("leaf_rsa")
+        curl = shutil.which("curl")
+        if curl is not None and "HTTP2" in subprocess.run([curl, "--version"], capture_output=True, text=True).stdout:
+            said = subprocess.run([curl, "-sS", "--http2", "--cacert", self.pki["root_ec"], "--cert", self.pki["cli_ec"], "--key", self.pki["cli_ec_key"],
+                                   "-w", " %{http_version}", f"https://localhost:{self.port}/who"], capture_output=True, text=True, timeout=KILL_AFTER)
+            self.assertEqual(said.stdout.split(" ")[-2:], [hashlib.sha256(der).hexdigest(), "2"], said.stderr)
 
     def test_the_thread_sanitizer_finds_nothing(self) -> None:
         with thread_sanitizer(self, self.tmp):
