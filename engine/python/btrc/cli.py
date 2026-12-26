@@ -161,10 +161,10 @@ def cmd_dependencies(cmd: str, pkg: str, words: list[str], vals: dict) -> int:
 
 def failures() -> tuple:
     """What a command reports in one line. Python only asks when something was raised."""
-    from subprocess import TimeoutExpired
     from .reader import LanguageError
     from .run import BuildError
-    return BuildError, LanguageError, OSError, TimeoutExpired
+    from .toolchain import Stopped
+    return BuildError, LanguageError, OSError, Stopped
 
 
 def main(arguments: list[str] | None = None) -> int:

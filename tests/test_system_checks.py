@@ -29,7 +29,7 @@ ONLY_WINE = ("FAILED a program with a long path: CreateProcessW", "FAILED proces
              "FAILED a replaced file keeps its attributes: AS, A",
              "FAILED run in a folder that a child can't start in: no error", "FAILED spawn in a folder that a child can't start in: no error")
 # Wine starts every process with the help of others, so nothing tells how much time the program itself used. This only ends a run that hangs.
-WINE_SECONDS = 1800
+WINE_SECONDS = 900
 
 
 class TestSystemChecks(unittest.TestCase):

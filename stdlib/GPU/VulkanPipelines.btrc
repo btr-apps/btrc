@@ -37,6 +37,8 @@ struct VkStageSource {
 		self.entryPoint = shader.entryPoint;
 		SPIRVInterface declared = reflectSPIRV(bytes, shader.entryPoint);
 		requireFloatModes(declared.floatModes, limits.floatModes, shader.entryPoint);
+		requireOneWay(declared.floatModes, SPV_MODE_DENORM_PRESERVE, SPV_MODE_DENORM_FLUSH_TO_ZERO, limits.denormsApart, shader.entryPoint);
+		requireOneWay(declared.floatModes, SPV_MODE_ROUNDING_RTE, SPV_MODE_ROUNDING_RTZ, limits.roundingApart, shader.entryPoint);
 		self.declared = declared;
 	}
 
@@ -54,7 +56,7 @@ struct VkStageSource {
 	/// Adds the stage's bindings to `found`, by the slot of their kind.
 	void addNeeds(Vector<GPUBindingNeed> found, BindingStage stage) {
 		for b in self.declared.bindings {
-			found.push(GPUBindingNeed(stage, i32(i64(b.slot) - bindingNumber(b.kind, 0)), b.kind, b.readOnly, b.byteSize, texture = b.texture));
+			found.push(GPUBindingNeed(stage, i32(i64(b.slot) - bindingNumber(b.kind, 0)), b.kind, b.readOnly, b.byteSize, texture = b.texture, samplers = b.samplers, compares = b.compares));
 		}
 	}
 }
@@ -361,8 +363,9 @@ VkRenderPipelineEntry buildVkRenderPipeline(VkOpenDevice gpu, VkLayoutCache layo
 		VkPipelineRenderingCreateInfo pr = VkPipelineRenderingCreateInfo();
 		pr.pColorAttachmentFormats = colorFormats;
 		if (depth != null) {
-			pr.depthAttachmentFormat = vulkanFormat(depth.format);
-			pr.stencilAttachmentFormat = hasStencil(depth.format) ? vulkanFormat(depth.format) : 0;
+			i32 format = gpu.formatOf(depth.format);
+			pr.depthAttachmentFormat = format;
+			pr.stencilAttachmentFormat = hasStencil(depth.format) ? format : 0;
 		}
 
 		MemoryRange<i32> dynamic = MemoryRange.allocate<i32>(5);
@@ -409,6 +412,7 @@ VkComputePipelineEntry buildVkComputePipeline(VkOpenDevice gpu, VkLayoutCache la
 	Vector<GPUBindingNeed> found = Vector<GPUBindingNeed>();
 	source.addNeeds(found, BindingStage.First);
 	facts.compiled(found);
+	facts.workgroupBytes = source.declared.workgroupBytes;
 	requireStages(facts, limits, features);
 	VkLayoutEntry layout = layouts.layoutFor(gpu, source, null);
 	VkShaderModule cShader = source.compile(dev, 0);

@@ -168,6 +168,8 @@ class Pool {
 	private Storage<PoolLoop> loops;
 	private Storage<AtomicCell<i64>> shared = LineCells.room(4);
 	private AtomicCell<i32> bell = @cell(i32(0));
+	/// How many of the pool's own threads don't sleep on `bell`. Only those can have something of the program.
+	private AtomicCell<i32> awake = @cell(i32(0));
 	/// The queues of jobs that are open, each at a place, and how many jobs wait there. `users` counts who uses the queue:
 	/// its owner until it is closed, and each thread that looks for a job there or does one.
 	private Storage<IJobSource> sources = Storage.withRoom<IJobSource>(QUEUE_PLACES);
@@ -225,6 +227,7 @@ class Pool {
 				i32 next = NO_POOL;
 				try {
 					Memory.put<Memory, Pool>(null, place, 0, Pool(Thread.runBeside() ? Thread.cpuCount() : 0));
+					Memory.put<Memory, PoolRest>(null, Memory.own<PoolRest>(OWN_REST), 0, (millis) => Pool.ready().rest(millis));
 					next = READY_POOL;
 				} finally {
 					Memory.atomicStore(Memory.read(state, 0), next, i32(MemoryOrder.Release));
@@ -393,14 +396,15 @@ class Pool {
 			return false;
 		}
 		Memory.atomicStore(Memory.read(Memory.own<AtomicCell<i64>>(OWN_TASKS), UNSTARTED), i64(0), i32(MemoryOrder.Relaxed));
+		Memory.atomicFetchAdd(self.awake, 1, i32(MemoryOrder.SequentiallyConsistent));
+		bool isStarted = false;
 		try {
-			if (!startThread(self, number)) {
-				return false;
-			}
-		} catch (IError withoutMemory) {
-			return false;
+			isStarted = startThread(self, number);
+		} catch (IError withoutMemory) {}
+		if (!isStarted) {
+			Memory.atomicFetchAdd(self.awake, -1, i32(MemoryOrder.SequentiallyConsistent));
 		}
-		return true;
+		return isStarted;
 	}
 
 	/// What a thread of the pool does as long as the program runs.
@@ -417,11 +421,34 @@ class Pool {
 			i32 heard = Memory.atomicLoad(self.bell, i32(MemoryOrder.SequentiallyConsistent));
 			shared.set(LOOKING, 0, MemoryOrder.SequentiallyConsistent);
 			if (!self.hasWork(seat)) {
+				Memory.atomicFetchAdd(self.awake, -1, i32(MemoryOrder.SequentiallyConsistent));
 				Thread.wait(self.bell, heard, I64_MAX);
+				Memory.atomicFetchAdd(self.awake, 1, i32(MemoryOrder.SequentiallyConsistent));
 			}
 			shared.add(ASLEEP, -1, MemoryOrder.SequentiallyConsistent);
 			isLooking = true;
 		}
+	}
+
+	/// Whether no thread of the pool has anything of the program, nor will have if no other thread gives it more. The order matters: who
+	/// takes the last job is awake or was called before.
+	@noThrow @realtime @send private bool isAtRest() {
+		LineCells shared = LineCells(self.shared.start);
+		if (shared.get(STARTED, MemoryOrder.SequentiallyConsistent) == 0) {
+			return true;
+		}
+		if (self.hasJobs() || shared.get(LOOKING, MemoryOrder.SequentiallyConsistent) != 0) {
+			return false;
+		}
+		return Memory.atomicLoad(self.awake, i32(MemoryOrder.SequentiallyConsistent)) == 0;
+	}
+
+	/// What a `PoolRest` does. It looks again each millisecond, as no thread wakes another one for this.
+	@noThrow @blocking(threadWait) @send private bool rest(i64 millis) {
+		for (i64 i = 0; i < millis && !self.isAtRest(); i += 1) {
+			Thread.wait(self.awake, Memory.atomicLoad(self.awake, i32(MemoryOrder.Relaxed)), 1000000);
+		}
+		return self.isAtRest();
 	}
 
 	/// Does one piece or one job, if there is any. A thread that was looking for it lets the next one look first.
@@ -497,6 +524,18 @@ class Pool {
 	/// Counts jobs that the queue at `place` has, so that a thread without work sees where there is any without going there.
 	@inline @noThrow @realtime @send void countWaiting(i64 place, i64 more) {
 		LineCells(self.waiting.start).add(place, more, MemoryOrder.SequentiallyConsistent);
+	}
+
+	/// Whether a job waits in any queue.
+	@noThrow @realtime @send bool hasJobs() {
+		LineCells waiting = LineCells(self.waiting.start);
+		i64 end = LineCells(self.shared.start).get(PLACES_END, MemoryOrder.SequentiallyConsistent);
+		for (i64 place = 0; place < end; place += 1) {
+			if (waiting.get(place, MemoryOrder.SequentiallyConsistent) > 0) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	/// Gives a queue a place. Whoever opens it sees to it that `begin` is called.

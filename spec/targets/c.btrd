@@ -837,8 +837,15 @@ irreducible equal;
 irreducible equalBool;
 @emit("{a} == {b}")
 irreducible equalEnum;
+// `null` is a null pointer, so an optional object is compared as it is.
 @emit("((const void *)({a}) == (const void *)({b}))")
 irreducible sameObject;
+@emit("((const void *)({a}) == (const void *)({b}))")
+irreducible sameOptionalObject;
+@emit("((const void *)({a}) == (const void *)({b}))")
+irreducible sameObjectOptional;
+@emit("((const void *)({a}) == (const void *)({b}))")
+irreducible sameOptionalObjects;
 @emit("{type}__{field}")
 irreducible readStatic;
 @emit("{a} != {b}")

@@ -23,6 +23,7 @@ sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc.build import build  # noqa: E402
 from manifests import manifest  # noqa: E402
+from shared_tools import for_one_line, without_sanitizer  # noqa: E402
 
 
 class Text(unittest.TestCase):
@@ -104,6 +105,7 @@ void main() {
         self.assertEqual((lines, (self.package / "a").exists(), (self.package / "c").exists()), (["refused"], True, False))
 
     def test_a_list_of_texts_with_a_nul_in_one_is_refused_and_released(self):
+        without_sanitizer("it keeps freed memory for a while, and this looks at how much the program has")
         lines = self.run_program("NulList", """
 import NulList.Raw;
 
@@ -665,7 +667,8 @@ i32 main(Vector<string> args) {
 	return 0;
 }
 """)
-        return [bytes.fromhex(line[1:]) if line.startswith("=") else line for line in self.run_again([stream.hex() for stream in streams])]
+        return [bytes.fromhex(line[1:]) if line.startswith("=") else line
+                for part in for_one_line([stream.hex() for stream in streams]) for line in self.run_again(part)]
 
     def words(self, words: list[tuple[int, int, int]]) -> bytes:
         """What comes out of streams that only name words of the dictionary, each with its size in the output, its own length and its number."""
