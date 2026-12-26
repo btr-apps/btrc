@@ -42,6 +42,7 @@ void run(i64 kind, i64 place) {
 	check(name, !hasRun || kind != 4 || shown.source.peek().get(LOG_ROOM - 1).text == "log 30" ? "" : "the entry of the destructor isn't there");
 	shown.set(70);
 	check(f"{name}, then", shown.incomplete());
+	for (i64 at = 0; at < shown.source.peek().length; at += 1) { shown.source.peek().get(at).end = null; } // one that stays has what is shown
 }
 void main() {
 	for (i64 kind = 0; kind < VIEW_KINDS; kind += 1) {

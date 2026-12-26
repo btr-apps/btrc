@@ -507,6 +507,7 @@ void test() {
 		all.append((((row.asMap()["next"] || ScriptValue.ofNull()).asMap()["n"]) || ScriptValue.ofNull()).toString());
 	}
 	Console.print(f"{looks[0] > 20} {all.toString()}");
+	rows.clear(); // the clock has them, and they have the engine
 }
 """)
         self.assertEqual(lines, ["3000", "false", "true 0112"])
