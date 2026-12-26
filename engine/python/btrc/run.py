@@ -28,7 +28,7 @@ from contextlib import suppress
 from pathlib import Path
 
 from . import reader, scheduler, toolchain
-from .build import (ENGINE, ROOT, Inputs, Result, Step, joined, kept, packed, stamp_of, state_key, state_path,
+from .build import (ENGINE, ROOT, Damaged, Inputs, Result, Step, joined, kept, packed, stamp_of, state_key, state_path,
                     stdlib_files, tagged)
 from .queries import FIRST, Engine, Peek, Untracked, as_rules
 from .scheduler import STAGES, Again, Job, Pool
@@ -61,7 +61,7 @@ class Run:
         self.store, self.jobs, self.inputs = Store(Path(store)), min(jobs, scheduler.MOST), inputs
         self.target_name, self.profile, self.check_only = inputs.target, inputs.profile, inputs.check_only
         self.emit_lines, self.compiles, self.keep_seconds = False, True, keep_seconds
-        self.last, self.graph, self.tools, self.unsure = last, ({}, []), [{}, "", ""], False
+        self.last, self.graph, self.tools, self.unsure = last, ([], {}), [{}, "", ""], False
         self.written, self.roots, self.watched = set(), list(inputs.roots), {p: stamp_of(p) for p in stdlib_files()}
         self.reads, self.loaded, self.generated, self.asked = 0, {}, {}, None
         self.early = self.spare = self.answering = None  # `spare` is the early compiler until a file has it
@@ -103,7 +103,7 @@ class Run:
                 stamps = self.last["tools"][0] if same else {}
                 self.unsure = self.inputs.cc in stamps and all(stamp_of(path) == stamps[path] for path in stamps)
                 self.tools = self.last["tools"] if self.unsure else self.last and self.answer()
-            graph, stale = self.prepare()
+            stale, graph = self.prepare()
             pool = Pool(self.store, self.jobs, in_a_worker, self.runs)
             self.engine = Engine(self.rules(), graph, stale, pool, self.store)
             self.start()
@@ -117,7 +117,9 @@ class Run:
                 pool.stop()
                 in_workers = pool.in_workers
             diagnostics, executable = value["diagnostics"], value["executable"]
-        except Again as changed:
+        except (Again, Damaged) as changed:
+            if isinstance(changed, Damaged):
+                os.unlink(self.state)
             if turn < 4:
                 return type(self)(self.package, str(self.store.root), self.jobs, self.inputs, self.keep_seconds,
                                   self.last).run(started, turn + 1)
@@ -188,14 +190,14 @@ class Run:
             if want_canon:
                 self.canon[path] = self.stamps[path][4]
 
-    def prepare(self) -> tuple[dict, list]:
+    def prepare(self) -> tuple[list, dict]:
         """Hashes the packages' sources, and loads the last build's graph if the engine and
         language are the ones that made it."""
         self.listing = dict(self.inputs.packages)
         self.stamp([path for _, paths in self.inputs.packages for path in paths])
         self.stamp([*self.record.get("extra_inputs", ()), *self.record.get("absent_inputs", ())])
         self.outputs = dict(self.record["outputs"])  # path -> [size, mtime, inode, digest, the node that wrote it]
-        return self.graph if self.last is not None and self.last.get("identity") == self.identity else ({}, [])
+        return self.graph if self.last is not None and self.last.get("identity") == self.identity else ([], {})
 
     def start(self) -> None:
         """Gives the leaves their values in this build, and reruns whatever wrote an output file that
@@ -240,7 +242,7 @@ class Run:
             "outputs": self.outputs, "saved": time.time_ns(), "steps": [(step.stage, step.name) for step in steps],
             "diagnostics": value["diagnostics"], "executable": value["executable"],
             "direct": (tools := graph.get(("toolchain",))) and tools[0]["compile"]}
-        data = packed(record, (graph.packed(), self.engine.stale()))
+        data = packed(record, self.engine.stale(), graph.packed())
         write(self.state, data)
         write(state_key(self.store.root, data), b"")
         if not self.inputs.target:

@@ -262,7 +262,7 @@ class Incremental(unittest.TestCase):
         self.assertEqual((third.diagnostics, self.workspace.output(third)), ([], ["8"]))
         self.assertFalse(any("Hello.Program" in step.name for step in third.steps), third.steps)
         # Valid cross-module builds record zero `has private` edges in the graph.
-        graph, *_ = kept(state_path(str(self.workspace.package), here(), ""), True)[1]
+        _, graph = kept(state_path(str(self.workspace.package), here(), ""), True)[1]
         self.assertEqual(queries.Graph(graph).nodes("has private"), [])
         # Failing private lookups still trigger lazy `has private` checks and update cleanly when fixed.
         self.workspace.main("Console.print(Counter().helper());", before="import Hello.Counter;\n\n")
@@ -275,7 +275,7 @@ class Incremental(unittest.TestCase):
             "\tpublic i64 value() {\n\t\treturn i64(self.secret) + self.helper();\n\t}\n}\n")
         fifth = self.workspace.build()
         self.assertEqual((fifth.diagnostics, self.workspace.output(fifth)), ([], ["6"]))
-        graph, *_ = kept(state_path(str(self.workspace.package), here(), ""), True)[1]
+        _, graph = kept(state_path(str(self.workspace.package), here(), ""), True)[1]
         self.assertEqual(queries.Graph(graph).nodes("has private"), [])
         # Missing member error (E0101) upgrades to E0115 if a matching private member is added later.
         self.workspace.main("Console.print(Counter().later());", before="import Hello.Counter;\n\n")
@@ -488,6 +488,22 @@ class Cache(unittest.TestCase):
         shutil.copytree(workspace.package, checkout, ignore=shutil.ignore_patterns("build"))
         result = build(checkout, workspace.store, language=workspace.language)
         self.assertEqual((result.ran(), result.diagnostics), ([], []))
+
+    def test_a_damaged_piece_of_the_state_is_used_by_nobody(self):
+        workspace = Workspace(self)
+        self.assertEqual(workspace.build().diagnostics, [])
+        path = Path(state_path(str(workspace.package), here(), ""))
+        for old, new in (("x * x;", "x * x + 1;"), ("x * x + 1;", "x * x + 2;")):
+            _, (_, pieces) = kept(path, True)
+            sizes, state = [len(data) for data, _ in pieces.values()], bytearray(path.read_bytes())
+            for end in range(len(sizes)):  # one byte of each piece
+                state[len(state) - 1 - sum(sizes[:end])] ^= 1
+            path.write_bytes(state)
+            Store(workspace.store).sweep(3600)
+            workspace.edit("Geometry.btrc", old, new)
+            result = workspace.build()
+            self.assertEqual((result.diagnostics, "parse Hello.Geometry" in result.ran()), ([], True))
+            self.assertEqual(workspace.output(result)[0], {"x * x + 1;": "395", "x * x + 2;": "405"}[new])
 
     def test_a_sweep_passes_over_the_state_of_another_version(self):
         workspace = Workspace(self)

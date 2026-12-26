@@ -9,7 +9,6 @@ From the repository root:
     nix develop -c env PYTHONPATH=.:tests:engine/python python3 -B -m unittest tests.test_edits
 """
 
-import marshal
 import os
 import random
 import shutil
@@ -203,9 +202,9 @@ class EditsGiveWhatAFullBuildGives(unittest.TestCase):
         folder, right = package / "build" / here(), not result.diagnostics
         graph = {}
         if right:
-            _, (parts, _) = builds.kept(builds.state_path(str(package), here()), whole=True)
+            _, (_, parts) = builds.kept(builds.state_path(str(package), here()), whole=True)
             for part in parts.values():
-                graph |= marshal.loads(part)
+                graph |= builds.opened(part)
         return {
             "diagnostics": sorted(result.diagnostics),
             "C": {str(file.relative_to(folder)): file.read_text() for file in sorted(folder.rglob("*.[ch]"))} if right else {},

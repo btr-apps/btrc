@@ -24,7 +24,9 @@ themselves run in the pool.
 import marshal
 from collections import deque
 from collections.abc import Callable, Generator
+from hashlib import sha256
 
+from .build import opened
 from .scheduler import Job, Pool
 from .store import Store
 
@@ -51,7 +53,7 @@ class Graph(dict):
     in one, which each build reads. A part stays as it was saved until something asks for a node in it, so an edit
     unpacks and packs the parts that it reaches, and copies the others."""
 
-    def __init__(self, saved: dict[str, bytes]):
+    def __init__(self, saved: dict[str, tuple]):
         super().__init__()
         self.saved = saved
 
@@ -61,7 +63,7 @@ class Graph(dict):
 
     def load(self, part: str) -> None:
         if part in self.saved:
-            self.update(marshal.loads(self.saved.pop(part)))
+            self.update(opened(self.saved.pop(part)))
 
     def __missing__(self, node: tuple) -> list:
         if (entry := self.get(node)) is None:
@@ -82,11 +84,11 @@ class Graph(dict):
             self.load(part)
         return [node for node in self if node[0] in names]
 
-    def packed(self) -> dict[str, bytes]:
+    def packed(self) -> dict[str, tuple]:
         parts = {}
         for node, entry in self.items():
             parts.setdefault(self.part(node), {})[node] = entry
-        return self.saved | {part: marshal.dumps(nodes) for part, nodes in parts.items()}
+        return self.saved | {part: (data := marshal.dumps(nodes), sha256(data).digest()) for part, nodes in parts.items()}
 
 
 class Untracked(list):
@@ -119,7 +121,7 @@ class Wait:
 
 
 class Engine:
-    def __init__(self, rules: dict[str, Callable], graph: dict[tuple, bytes], stale: list, pool: Pool, store: Store):
+    def __init__(self, rules: dict[str, Callable], graph: dict[str, tuple], stale: list, pool: Pool, store: Store):
         self.rules = rules
         self.graph = Graph(graph)
         self.pool = pool
