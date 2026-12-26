@@ -2,3 +2,6 @@
 [package]
 name = "TestingTests"
 stdlib = ["Library.Commands", "Library.Core", "Library.Geometry", "Library.Image", "Library.System", "Library.Testing", "Library.Testing.UI", "Library.UI"]
+
+[platform]
+modules = [{ module = "TestingTests.MacOS.VoiceOverTest", os = ["macos"], file = "MacOS/VoiceOverTest.btrc" }]

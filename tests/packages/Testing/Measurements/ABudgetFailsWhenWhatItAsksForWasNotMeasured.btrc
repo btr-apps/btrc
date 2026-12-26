@@ -1,4 +1,4 @@
-//! Moved from test_testing_tools.Measurements.
+//! What nobody measured is never 0, and a check that asks for it fails.
 
 import Library.Core.Concurrency.Task;
 import Library.Core.Data.JSON;
@@ -53,6 +53,7 @@ void manyThreads() {
 	}
 }
 
+/// What a heartbeat ends goes into a ring. When that is full, the stall is dropped and counted.
 @test void aHeartbeatNeverWaits() {
 	Test.prints([
 		"300 44 256 0 255 100000000", "301 300 212", "true false 1 30000000", "1 90000000 7 90000000", "0", "1", "1",

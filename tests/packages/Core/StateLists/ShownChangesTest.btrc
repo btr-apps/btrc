@@ -1,0 +1,53 @@
+//! What the functions that show a state do when one of them fails, or is no longer there.
+
+import Library.Core.Memory.WeakRef;
+import Library.Core.Reactive.{Bindings, State};
+import Library.Testing.Expect;
+
+class Shown {
+	public i64 number = 0;
+}
+
+@test void anErrorInOneFunctionDoesNotKeepTheOthersFromTheChange() {
+	State<i64> state = State(1);
+	Computed<i64> triple = Computed(() => state.value * 3);
+	Bindings bindings = Bindings();
+	Shown first = Shown();
+	Shown second = Shown();
+	bindings.add(() => {
+		if (state.value == 7) {
+			throw StateError("boom");
+		}
+	});
+	bindings.add(() => {
+		first.number = triple.value;
+	});
+	bindings.add(() => {
+		i64 now = triple.value;
+		Shown? live = @weak(second);
+		if (live != null) {
+			live.number = now;
+		}
+	});
+	state.value = 7;
+	Expect.throws(() => {
+		bindings.runChanged();
+	}, "boom");
+	Expect.equalItems([triple.value, first.number, second.number], [21, 21, 21]);
+}
+
+@test void bindingsThatAreGoneShowNothingMore() {
+	State<i64> state = State(0);
+	Shown shown = Shown();
+	if (true) {
+		Bindings owner = Bindings();
+		owner.add(() => {
+			shown.number += state.value;
+		});
+		state.value = 5;
+		owner.runChanged();
+	}
+	Expect.equal(shown.number, 5);
+	state.value = 100;
+	Expect.equal(shown.number, 5);
+}
