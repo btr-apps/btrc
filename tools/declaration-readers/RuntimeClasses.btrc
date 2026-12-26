@@ -36,6 +36,7 @@ class FoundMember {
 
 /// The functions of a class that a program wants to replace, all of one interface.
 class ReplacedMembers {
+	/// The class of the objects, which can have the functions from one above it.
 	const RuntimeType type;
 	const RuntimeType owner;
 	Set<string> names = Set<string>();
@@ -55,6 +56,8 @@ public class RuntimeClasses {
 	/// The functions that make a list for a function of the Windows Runtime, by the name of the class of the list.
 	Map<string, string> lists = {};
 	Map<string, ReplacedMembers> replaced = {};
+	/// The interfaces that objects of the program have, whose functions are all the program's.
+	Map<string, RuntimeType> ownObjects = {};
 
 	public RuntimeClasses(RuntimeTypes types, Wanted wanted, RuntimeTables tables) {
 		self.types = types;
@@ -63,7 +66,17 @@ public class RuntimeClasses {
 	}
 
 	/// Adds what a name means: a type with what makes one, or `Type.Member`. A type with arguments has them as `Some.IVector<Object>`.
+	/// `implement Some.IThing` is what makes an object of the program that has the interface.
 	public void add(string name) {
+		if (name.startsWith("implement ")) {
+			RuntimeType type = self.typeNamed(name.sliceFrom(10).trim());
+			if (type.kind != TypeKind.Interface) {
+				throw FormatError(f"{name}: only an interface can have the functions of a program");
+			}
+			self.nameFor(type);
+			self.ownObjects[type.word] = type;
+			return;
+		}
 		if (!name.endsWith(">") && self.types.has(name)) {
 			RuntimeType type = self.typeNamed(name);
 			self.nameFor(type);
@@ -186,7 +199,7 @@ public class RuntimeClasses {
 				return;
 			}
 		}
-		string call = self.composerOf(type);
+		var (call, _) = self.composerOf(type, true);
 		if (call != "") {
 			self.writeMaker(type, [
 				f"var (inside, object) = {call}, null); // no object is around this one, so what's inside isn't needed",
@@ -195,56 +208,125 @@ public class RuntimeClasses {
 		}
 	}
 
-	/// The call that makes an object with another around it, up to the other one. It's "" for a class that can't have one.
-	string composerOf(RuntimeType type) {
+	/// The call that makes an object with another around it, up to the other one, and the parameters that it needs. It's "" for a class that
+	/// can't have one, or not without parameters if `isPlain`.
+	(string, Vector<string>) composerOf(RuntimeType type, bool isPlain) {
 		for each in self.wanted.words("runtime_composable") {
 			for factory in self.types.find(type.name).named(each) {
 				RuntimeType owner = self.types.find(factory).type;
 				for method in self.tables.methods(owner) {
-					if (method.parameters.length == 2) { // the outer object, and the inner one
-						return f"{self.tables.call(owner, method.name)}(self.{partOf(self.staticsFor(type), owner)}()";
+					i64 more = method.parameters.length - 2; // the last two are the outer object, and the inner one
+					if (more < 0 || isPlain && more > 0) {
+						continue;
 					}
+					Vector<string> takes = [];
+					Vector<string> gives = [f"self.{partOf(self.staticsFor(type), owner)}()"];
+					for one in method.parameters.slice(0, more) {
+						string name = beginSmall(one.name);
+						takes.push(f"{self.inBtrc(one.type)} {name}");
+						gives.push(self.taken(one.type, name));
+					}
+					return (f"{self.tables.call(owner, method.name)}({string.join(gives, ", ")}", takes);
 				}
 			}
 		}
-		return "";
+		return ("", []);
 	}
 
-	/// Writes the function that makes an object with one of the program around it, whose functions the program gives.
+	/// Writes the function that makes an object with one of the program around it. The program gives some functions of one interface, and the
+	/// object inside has the others.
 	void addOuter(ReplacedMembers wanted) {
 		RuntimeType type = wanted.type;
-		string call = self.composerOf(type);
+		var (call, takes) = self.composerOf(type, false);
 		if (call == "") {
 			throw FormatError(f"no object can be around one of {type.name}");
 		}
-		RuntimeClassText into = self.staticsFor(type);
 		string name = self.nameFor(type);
 		string outer = f"Outer{name}";
-		Vector<HandlerShape> shapes = self.tables.outer(outer, wanted.owner);
+		Vector<string> functions = [];
+		for each in self.tables.outer(outer, wanted.owner, wanted.names, true) {
+			functions.push(self.functionOf(each, wanted, takes));
+		}
+		self.staticsFor(type).members.push(f"\t/// Makes an object that calls these functions of the program in place of the ones that the class has. They work as long as\n\t/// this object is there. It also has the interfaces of the objects in `also`. A function that gives no object leaves the answer to the class.\n\tpublic {name} makeWith({string.join(takes, ", ")}, Vector<RuntimeObject> also) \{\n\t\tRuntimeOuter around = RuntimeOuter(also);\n\t\tKept{outer} kept = Kept{outer}({outer}(\n\t\t\t(u64 count, u64 ids) => -2147467263,\n\t\t\t(u64 result) => around.name(result),\n\t\t\t(u64 result) => -2147467263,\n{string.join(functions, "")}\t\t\t(ForeignReadView id, u64 result) => \{\n\t\t\t\tid.copyBytesAt(0, around.asked);\n\t\t\t\treturn around.ask(result);\n\t\t\t\}));\n\t\tvar (inside, object) = {call}, objectOf{outer}(kept.handler));\n\t\taround.begin(inside);\n\t\t{name} made = {name}({self.tables.ask(self.types.find(type.name).ownInterface())}(madeObject(object, \"{type.name}\")));\n\t\tmade.keep(kept);\n\t\treturn made;\n\t\}\n");
+	}
+
+	/// The function that makes an object of the program with an interface. The program gives all functions of it.
+	string ownObject(RuntimeType type) {
+		string name = self.nameFor(type);
+		string own = f"Own{name}";
+		ReplacedMembers wanted = ReplacedMembers(type, type);
+		for each in self.tables.methods(type) {
+			wanted.names.add(each.name);
+		}
 		Vector<string> takes = [];
 		Vector<string> functions = [];
-		for method in self.tables.methods(wanted.owner) {
-			if (!wanted.names.has(method.name)) {
-				throw FormatError(f"{type.name}.{method.name} has to be among the symbols too, because a program replaces all functions of {wanted.owner.name} or none");
-			}
-			string own = beginSmall(method.name);
-			var (raw, kinds, gives) = self.passed(method, shapes[takes.length]);
-			takes.push(f"@ui Function<void({kinds})> {own}");
-			functions.push(f"\t\t\t({raw}) => \{\n\t\t\t\ttry \{\n\t\t\t\t\t{own}({gives});\n\t\t\t\t\treturn 0;\n\t\t\t\t\} catch (IError error) \{\n\t\t\t\t\treturn statusOf(error);\n\t\t\t\t\}\n\t\t\t\},\n");
+		for each in self.tables.outer(own, type, wanted.names, false) {
+			functions.push(self.functionOf(each, wanted, takes));
 		}
-		into.members.push(f"\t/// Makes an object that calls these functions of the program in place of the ones that the class has. They work as long as\n\t/// this object is there. It also has the interfaces of the objects in `also`.\n\tpublic {name} makeWith({string.join(takes, ", ")}, Vector<RuntimeObject> also) \{\n\t\tRuntimeOuter around = RuntimeOuter(also);\n\t\tKept{outer} kept = Kept{outer}({outer}(\n\t\t\t(u64 count, u64 ids) => -2147467263,\n\t\t\t(u64 result) => around.name(result),\n\t\t\t(u64 result) => -2147467263,\n{string.join(functions, "")}\t\t\t(ForeignReadView id, u64 result) => \{\n\t\t\t\tid.copyBytesAt(0, around.asked);\n\t\t\t\treturn around.ask(result);\n\t\t\t\}));\n\t\tvar (inside, object) = {call}, objectOf{outer}(kept.handler));\n\t\taround.begin(inside);\n\t\t{name} made = {name}({self.tables.ask(self.types.find(type.name).ownInterface())}(madeObject(object, \"{type.name}\")));\n\t\tmade.keep(kept);\n\t\treturn made;\n\t\}\n");
+		return f"/// Makes an object of the program that is a `{type.name}`. Its functions work as long as this object is there.\npublic {name} make{name}({string.join(takes, ", ")}) \{\n\tKept{own} kept = Kept{own}({own}(\n\t\t\t(u64 count, u64 ids) => -2147467263,\n\t\t\t(u64 result) => -2147467263,\n\t\t\t(u64 result) => -2147467263,\n{string.join(functions, "")}\t\t\t(ForeignReadView id, u64 result) => -2147467262));\n\t{name} made = {name}(madeObject(objectOf{own}(kept.handler), \"{type.name}\"));\n\tmade.keep(kept);\n\treturn made;\n\}\n";
+	}
+
+	/// One function of an object of the program, as the class that C calls gets it. If the program has it, `takes` gets the parameter for it.
+	string functionOf(OuterFunction function, ReplacedMembers wanted, Vector<string> takes) {
+		RuntimeMethod method = function.method;
+		RuntimeType result = method.result;
+		var (raw, kinds, gives) = self.passed(method, function.takes);
+		string place = f"value{method.parameters.length}";
+		if (result.kind != TypeKind.Nothing) {
+			raw += f"{raw == "" ? "" : ", "}{function.takes[method.parameters.length].split(" ")[1]} {place}";
+		}
+		Vector<string> same = [f"{self.tables.ask(wanted.owner)}(inside)"];
+		for (i64 i = 0; i < function.takes.length; i += 1) {
+			same.push(f"value{i}");
+		}
+		string passes = f"around.passOn((IInspectable inside) => {function.inside}({string.join(same, ", ")}))";
+		if (!wanted.names.has(method.name)) {
+			return f"\t\t\t({raw}) => {passes},\n";
+		}
+		string own = beginSmall(method.name.replace("get_", ""));
+		string call = f"{own}({gives})";
+		takes.push(f"@ui Function<{result.kind == TypeKind.Nothing ? "void" : self.inBtrc(result)}({kinds})> {own}");
+		string body = "";
+		if (result.kind == TypeKind.Nothing) {
+			body = f"\t\t\t\t\t{call};\n\t\t\t\t\treturn 0;\n";
+		} else if (result.isObject) {
+			RuntimeType asked = result.kind == TypeKind.Class ? self.types.find(result.name).ownInterface() : result;
+			string id = result.kind == TypeKind.Object ? "af86e2e0-b12d-4c6a-9c5a-d7aa65101e90" : dashed(self.types.idOf(asked, self.wanted));
+			string gave = f"giveObject(answer, \"{id}\", {place})";
+			body = f"\t\t\t\t\t{self.inBtrc(result)} answer = {call};\n\t\t\t\t\treturn {function.inside == "" ? gave : f"answer == null ? {passes} : {gave}"};\n";
+		} else if (result.kind == TypeKind.Text) {
+			body = f"\t\t\t\t\treturn giveText({call}, {place});\n";
+		} else {
+			body = f"\t\t\t\t\t{self.written(result, place, call)};\n\t\t\t\t\treturn 0;\n";
+		}
+		return f"\t\t\t({raw}) => \{\n\t\t\t\ttry \{\n{body}\t\t\t\t\} catch (IError error) \{\n\t\t\t\t\treturn statusOf(error);\n\t\t\t\t\}\n\t\t\t\},\n";
+	}
+
+	/// The call that writes a number where C wants it.
+	string written(RuntimeType type, string place, string value) {
+		string kind = type.kind == TypeKind.Choice ? self.numberOf(type) : self.inBtrc(type);
+		if (kind == "bool") {
+			return f"{place}.writeByteAt(0, {value} ? 1 : 0)";
+		}
+		for row in self.wanted.words("runtime_reads") {
+			Vector<string> words = row.split(" ");
+			if (words[0] == kind) {
+				return f"{place}.{words[2].replace("read", "write")}(0, {kind}({value}))";
+			}
+		}
+		throw FormatError(f"no function of a program can give a {type.name} here");
 	}
 
 	/// How a function of C passes what it gets to one of the program: its parameters, those of the other, and what that gets.
-	(string, string, string) passed(RuntimeMethod method, HandlerShape shape) {
+	(string, string, string) passed(RuntimeMethod method, Vector<string> takes) {
 		Vector<string> raw = [];
 		Vector<string> kinds = [];
 		Vector<string> gives = [];
 		for each in method.parameters {
 			string name = f"value{raw.length}";
-			raw.push(each.type.isObject ? f"IInspectable? {name}" : f"{shape.takes[raw.length].split(" ")[1]} {name}");
+			raw.push(each.type.isObject ? f"IInspectable? {name}" : f"{takes[raw.length].split(" ")[1]} {name}");
 			kinds.push(f"{self.inBtrc(each.type)} {beginSmall(each.name)}");
-			gives.push(self.given(each.type, name));
+			gives.push(each.type.kind == TypeKind.Text ? f"lentText({name})" : self.given(each.type, name));
 		}
 		return (string.join(raw, ", "), string.join(kinds, ", "), string.join(gives, ", "));
 	}
@@ -257,24 +339,25 @@ public class RuntimeClasses {
 		}
 	}
 
-	/// Adds a member of a type, or of the class above it that has the member.
-	void addMember(RuntimeType type, string member) {
+	/// Adds a member of a type, or of the class above it that has the member. `below` is the class that a program named for it.
+	void addMember(RuntimeType type, string member, RuntimeType? below = null) {
+		RuntimeType named = below || type;
 		FoundMember? found = self.memberOf(type, member);
 		if (found == null) {
 			string? above = type.kind == TypeKind.Class ? self.types.find(type.name).parent() : null;
 			if (above == null) {
 				throw FormatError(f"{type.name} and what it extends have no member {member}");
 			}
-			self.addMember(self.types.find(above).type, member);
+			self.addMember(self.types.find(above).type, member, named);
 			return;
 		}
 		for each in self.wanted.words("runtime_overridable") {
 			if (type.kind == TypeKind.Class && self.types.find(type.name).isMarked(found.owner.name, each)) {
-				ReplacedMembers wanted = self.replaced[type.word] || ReplacedMembers(type, found.owner);
+				ReplacedMembers wanted = self.replaced[named.word] || ReplacedMembers(named, found.owner);
 				if (wanted.owner.name != found.owner.name) {
-					throw FormatError(f"{type.name}.{member} is of another interface than what the program replaces already, and one object has only one of them here");
+					throw FormatError(f"{named.name}.{member} is of another interface than what the program replaces already, and one object has only one of them here");
 				}
-				self.replaced[type.word] = wanted;
+				self.replaced[named.word] = wanted;
 				wanted.names.add(member);
 				return;
 			}
@@ -391,7 +474,7 @@ public class RuntimeClasses {
 		RuntimeMethod adds = found.methods[0];
 		RuntimeType delegate = adds.parameters[0].type;
 		HandlerShape shape = self.tables.handler(delegate);
-		var (raw, kinds, gives) = self.passed(self.tables.methods(delegate)[0], shape);
+		var (raw, kinds, gives) = self.passed(self.tables.methods(delegate)[0], shape.takes);
 		into.members.push(f"\t/// Calls `handler` at each `{member}` as long as `handlers` is there, or until `off{member}` gets the number that this gives.\n\tpublic i64 on{member}(RuntimeHandlers handlers, @ui Function<void({kinds})> handler) \{\n\t\tKept{shape.name} kept = Kept{shape.name}({shape.name}(({raw}) => \{\n\t\t\ttry \{\n\t\t\t\thandler({gives});\n\t\t\t\treturn 0;\n\t\t\t\} catch (IError error) \{\n\t\t\t\treturn statusOf(error);\n\t\t\t\}\n\t\t\}));\n\t\ti64 token = {self.tables.call(found.owner, adds.name)}({own}, kept.handler);\n\t\thandlers.keep(self.object, \"{member}\", token, kept);\n\t\treturn token;\n\t\}\n");
 		into.members.push(f"\t/// Takes a handler of `{member}` away.\n\tpublic void off{member}(RuntimeHandlers handlers, i64 token) \{\n\t\t{self.tables.call(found.owner, found.methods[1].name)}({own}, token);\n\t\thandlers.drop(self.object, \"{member}\", token);\n\t\}\n");
 	}
@@ -510,6 +593,7 @@ public class RuntimeClasses {
 		for each in self.replaced.values() {
 			self.addOuter(each);
 		}
+		Vector<string> ownMakers = self.ownObjects.values().map((RuntimeType each) => self.ownObject(each));
 		Vector<string> parts = [f"//! The classes of the Windows Runtime that this package uses. `btrc-build bind` wrote this file from {source}: don't edit it.\n\nimport {support}.\{Raw, RawText, RuntimeList, RuntimeObject, RuntimeOuter, RuntimeTexts\};\nimport {rawModule};\n"];
 		for each in self.classes.values() {
 			string fields = "";
@@ -534,6 +618,7 @@ public class RuntimeClasses {
 		if (self.tables.takesTexts) {
 			parts.push("HStringArray textsIn(Vector<string> texts) \{\n\tHStringArray made = HStringArray(texts.length);\n\tfor (i64 i = 0; i < texts.length; i += 1) \{\n\t\tmade.set(i, textFor(texts[i]));\n\t\}\n\treturn made;\n\}\n");
 		}
+		parts.extend(ownMakers);
 		parts.extend(self.lists.values());
 		parts.extend(self.choices.values());
 		return string.join(parts, "\n");

@@ -1,4 +1,4 @@
-//! Moved from test_image_files.HostileFiles.
+//! Files that are damaged, made to cost too much, or stored sideways, and what the readers say about them.
 
 import Library.Core.Memory.Runtime;
 import Library.Core.Time.Clock;

@@ -2,7 +2,7 @@
 
 import Library.Core.Collections.Handle;
 import Library.Geometry.{Point, Rect};
-import Library.Interop.Qt.Qt;
+import Library.Interop.Qt.{Qt, QtSpeech};
 import Library.UI.ControlCatalog;
 import Library.UI.Qt.Classes;
 import Library.UI.Services.Menu;
@@ -130,6 +130,8 @@ class QtPeer {
 	bool isLeaving = false;
 	/// What makes it less than opaque, once it has been that.
 	QGraphicsOpacityEffect? effect = null;
+	/// What a screen reader says for its value.
+	QtSpokenValue? spoken = null;
 	/// Where the layout has put it, in points of the window.
 	Rect rect = Rect();
 	/// How far from there it's seen while it moves.

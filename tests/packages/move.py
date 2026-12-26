@@ -442,8 +442,10 @@ def write(package: str, programs: list[Program], errors: bool) -> dict[str, Modu
     found = modules(programs, name)
     stdlib = {each for new in programs for each in new.made.stdlib} | ({"Library.Core", "Library.Testing"} if not errors else set()) | {
         *known.get("package", {}).get("stdlib", ())}
-    needed = {each: {"path": f"../../corpus/{each}"} for new in programs for each in new.made.corpus
-              if any(f"import {each}." in text for text in (*new.imports, new.function, *new.others.values()))} | known.get("dependencies", {})
+    needed = {each.partition(" = ")[0]: {"path": f"../../../{each.partition(' = ')[2]}" if " = " in each else f"../../corpus/{each}"}
+              for new in programs for each in new.made.corpus
+              if any(f"import {each.partition(' = ')[0]}." in text for text in (*new.imports, new.function, *new.others.values()))
+              } | known.get("dependencies", {})
     about = "Programs that the compiler refuses. A comment beside each mistake has its error" if errors else "Tests"
     lines = [f"# {about}. Most were moved from Python by move.py.", "[package]", f'name = "{name}"', f"stdlib = {json.dumps(sorted(stdlib))}",
              *(f"{key} = {json.dumps(value)}" for key, value in known.get("package", {}).items() if key not in ("name", "stdlib"))]  # by hand
