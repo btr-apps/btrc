@@ -66,6 +66,7 @@ tests = [
 why = "looks at this computer: at the C of a build for it, or at its C compiler"
 on = ["windows"]
 tests = [
+	"tests.test_audio_threads.AudioThreadsTest.test_the_reader_gives_a_plan_back_with_its_only_reference",
 	"tests.test_core_bytes.Ranges.test_a_big_endian_processor_is_refused",
 ]
 
