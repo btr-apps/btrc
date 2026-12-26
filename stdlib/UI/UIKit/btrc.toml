@@ -310,6 +310,7 @@ methods = [
 # What an `id` is.
 [native.bindings.overrides]
 object_getClass = { parameters = { obj = "handle:UIView" } }
+"UIView.setAccessibilityExpandedStatus:" = { newer = true }  # who calls it asks the view for it first
 class_getName = { result = "text" }
 CFRunLoopObserverCreateWithHandler = { parameters = { block = "callback_fn:UIKitLoopObserver" } }
 "UIApplication.requestSceneSessionDestruction:options:errorHandler:" = { parameters = { errorHandler = "callback_fn:UIKitSceneRefused" } }
