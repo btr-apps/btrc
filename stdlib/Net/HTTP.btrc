@@ -618,22 +618,11 @@ public class HTTPResponse {
 public class HTTPCodec {
 	/// The number that `text` writes in decimal digits and nothing else. A `FormatError` names `fieldName`.
 	static i64 parseDecimalLength(string text, string fieldName) {
-		if (text.isEmpty) {
-			throw FormatError(f"empty {fieldName}");
+		u64? number = text.parseU64();
+		if (number == null || number > u64(I64_MAX)) {
+			throw FormatError(f"{fieldName} '{text}' isn't a number, or too large");
 		}
-		i64 acc = 0;
-		for (i64 i = 0; i < text.length; i += 1) {
-			u8 ch = text.byteAt(i);
-			if (!ASCII.isDigit(ch)) {
-				throw FormatError(f"invalid {fieldName} '{text}'");
-			}
-			i64 d = i64(ch - '0');
-			if (acc > (I64_MAX - d) / 10) {
-				throw FormatError(f"{fieldName} overflow '{text}'");
-			}
-			acc = acc * 10 + d;
-		}
-		return acc;
+		return i64(number);
 	}
 
 	/// The number that `text` writes in hexadecimal digits and nothing else, up to `maxChunk`, or `HTTP_MAX_CHUNK_SIZE` if that isn't positive.

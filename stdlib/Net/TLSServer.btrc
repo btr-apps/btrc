@@ -39,7 +39,7 @@ public class TLSPendingConnection {
 			tcp.close();
 			throw e;
 		}
-		return TLSStream.serverOverTransport(tcp, self.peerAddress, self.terms);
+		return TLSStream.serverWithTerms(tcp, self.peerAddress, self.terms);
 	}
 
 	/// Drops the connection if its handshake hasn't run. Safe to call more than once.
@@ -112,11 +112,6 @@ public class TLSServer {
 	/// Whether a client is waiting, after waiting up to `timeoutMs` for one.
 	public bool pollAcceptable(i32? timeoutMs) {
 		return self.listener.pollAcceptable(timeoutMs);
-	}
-
-	/// Runs an RFC 8446 TLS 1.3 server handshake over any `ITransport` (`TCPStream`, `MemoryTransport`, etc.).
-	public static TLSStream handshakeOverTransport(@closes ITransport transport, TLSServerConfig config) {
-		return TLSStream.serverOverTransport(transport, null, TLSServerTerms(config));
 	}
 
 	/// Closes the listening socket. Safe to call more than once.

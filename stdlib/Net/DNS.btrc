@@ -271,18 +271,4 @@ public class DNS {
 			return [SocketAddr.v4(IPv4Addr.localhost(), port), SocketAddr.v6(IPv6Addr.localhost(), port)];
 		}
 	}
-
-	/// Resolves `host` to canonical IP address strings (IPv4 and IPv6).
-	public static Vector<string> resolve(string host, i32? timeoutMs = DEFAULT_CONNECT_TIMEOUT_MS) {
-		Vector<string> out = Vector<string>();
-		for addr in DNS.resolveAddrs(host, timeoutMs) {
-			switch (addr) {
-				case IPAddr.V4(v4):
-					out.push(v4.toString());
-				case IPAddr.V6(v6):
-					out.push(v6.toString());
-			}
-		}
-		return out;
-	}
 }

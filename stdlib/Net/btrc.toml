@@ -28,12 +28,12 @@ file = "HTTPTransportWeb.btrc"
 [[platform.modules]]
 module = "Library.Net.UnixSocketHooks"
 os = ["macos", "ios", "ipados"]
-file = "UnixOSApple.btrc"
+file = "UnixSocketHooksApple.btrc"
 
 [[platform.modules]]
 module = "Library.Net.UnixSocketHooks"
 os = ["linux", "android"]
-file = "UnixOSLinux.btrc"
+file = "UnixSocketHooksLinux.btrc"
 
 [[platform.modules]]
 module = "Library.Net.UnixSocketBackend"
@@ -115,7 +115,7 @@ modules = ["ChainVerifierWindows.btrc"]
 
 [[platform.modules]]
 os = ["macos", "ios", "ipados"]
-modules = ["NetOSAppleCommon.btrc"]
+modules = ["ChainVerifierApple.btrc"]
 
 [[native.bindings]]
 module = "Library.Net.RawNet"

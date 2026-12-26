@@ -54,9 +54,7 @@ SocketAddr decodePosixSockAddr(sockaddr_in6 raw, u32 length) {
 				return 0;
 			}
 		} catch (PlatformError e) {
-			if (e.kind != ErrorKind.Interrupted) {
-				throw e;
-			}
+			passInterrupted(e);
 		}
 	}
 	return 0;
@@ -316,9 +314,7 @@ class PlatformRawSocket {
 				if (e.kind == ErrorKind.WouldBlock) {
 					return null;
 				}
-				if (e.kind != ErrorKind.Interrupted) {
-					throw e;
-				}
+				passInterrupted(e);
 			}
 		}
 		return null;
@@ -334,9 +330,7 @@ class PlatformRawSocket {
 				if (e.kind == ErrorKind.WouldBlock) {
 					return 0;
 				}
-				if (e.kind != ErrorKind.Interrupted) {
-					throw e;
-				}
+				passInterrupted(e);
 			}
 		}
 		return 0;
@@ -443,9 +437,7 @@ class PlatformConnectPoll {
 		try {
 			poll(self.all.sliceTo(self.count), SocketDeadline.pollMs(deadlineNs));
 		} catch (PlatformError e) {
-			if (e.kind != ErrorKind.Interrupted) {
-				throw e;
-			}
+			passInterrupted(e);
 		}
 	}
 }

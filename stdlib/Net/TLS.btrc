@@ -211,8 +211,13 @@ public class TLSStream extends ByteStream implements ITransport {
 		return stream;
 	}
 
+	/// Runs an RFC 8446 TLS 1.3 server handshake over any `ITransport` (`TCPStream`, `MemoryTransport`, etc.).
+	public static TLSStream serverOverTransport(@closes ITransport transport, TLSServerConfig config) {
+		return TLSStream.serverWithTerms(transport, null, TLSServerTerms(config));
+	}
+
 	/// Runs the server's side of the handshake over `transport`, which leads to `peer` if that is known.
-	static TLSStream serverOverTransport(@closes ITransport transport, SocketAddr? peer, TLSServerTerms terms) {
+	static TLSStream serverWithTerms(@closes ITransport transport, SocketAddr? peer, TLSServerTerms terms) {
 		TLSStream stream = TLSStream.startServer(transport, peer, terms);
 		try {
 			stream.shakeHands(true);

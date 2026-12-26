@@ -688,7 +688,7 @@ void serve(string name, TLSServerConfig cfg) {
 	try {
 		peer.writeAll(firstHello);
 		try {
-			TLSStream s = TLSServer.handshakeOverTransport(peer.makePeer(), cfg);
+			TLSStream s = TLSStream.serverOverTransport(peer.makePeer(), cfg);
 			s.close();
 		} catch (TLSError ignored) {}
 		MemoryRange<u8> wire = MemoryRange.allocate<u8>(4096);

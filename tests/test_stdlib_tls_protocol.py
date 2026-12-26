@@ -732,7 +732,7 @@ void run(string name, string twist, TLSServerConfig config) {
 		ScriptedClient peer = ScriptedClient(mine, twist);
 		string outcome = "";
 		try {
-			TLSStream stream = TLSServer.handshakeOverTransport(Turns(mine, peer), config);
+			TLSStream stream = TLSStream.serverOverTransport(Turns(mine, peer), config);
 			try {
 				outcome = outcomeOf(stream);
 				outcome += stream.usedHelloRetryRequest ? f", retried for {peer.asked}" : "";

@@ -752,8 +752,7 @@ void main() {
 	SocketAddr sa4 = SocketAddr.parse("127.0.0.1:8080");
 	SocketAddr sa6 = SocketAddr.parse("[::1]:9000");
 	Console.print(sa4.toString() == "127.0.0.1:8080" && sa6.toString() == "[::1]:9000" && SocketAddr.tryParse("bad") == null);
-	Vector<string> locIps = DNS.resolve("localhost");
-	Console.print(locIps.contains("127.0.0.1"));
+	Console.print(DNS.resolveIPv4("localhost").contains(IPv4Addr.localhost()));
 	Vector<string> hostHits = DNS.parseHostsContent("# comment\\n10.0.0.5\\tapi.local mybox\\n", "API.LOCAL");
 	Console.print(hostHits.length == 1 && hostHits[0] == "10.0.0.5");
 

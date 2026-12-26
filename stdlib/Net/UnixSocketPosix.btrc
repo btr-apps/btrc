@@ -93,9 +93,7 @@ class PlatformUnixStream {
 			try {
 				return self.fd.readBytes(buffer);
 			} catch (PlatformError e) {
-				if (e.kind != ErrorKind.Interrupted) {
-					throw e;
-				}
+				passInterrupted(e);
 			}
 		}
 		return 0;
@@ -107,9 +105,7 @@ class PlatformUnixStream {
 			try {
 				return posixWriteSocketNoSigpipe(self.fd.raw(), data);
 			} catch (PlatformError e) {
-				if (e.kind != ErrorKind.Interrupted) {
-					throw e;
-				}
+				passInterrupted(e);
 			}
 		}
 		return 0;

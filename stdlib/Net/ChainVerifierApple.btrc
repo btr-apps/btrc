@@ -1,4 +1,4 @@
-//! NetOSAppleCommon: asks macOS, iOS and iPadOS whether they trust a certificate chain, and what `SystemTrustMac` shares with that.
+//! ChainVerifierApple: asks macOS, iOS and iPadOS whether they trust a certificate chain, and what `SystemTrustMac` shares with that.
 
 import Library.Core.Bytes.Bytes;
 import Library.Core.Text.UTF8;

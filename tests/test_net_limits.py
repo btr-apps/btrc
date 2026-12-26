@@ -300,7 +300,7 @@ void main() {
 				serving.handshakeTimeoutMs = limit;
 			}
 			start = Clock.monotonicNanos();
-			TLSServer.handshakeOverTransport(TCPStream.connect(peer), serving).close();
+			TLSStream.serverOverTransport(TCPStream.connect(peer), serving).close();
 			report("shook hands", start, 0);
 		} else if (step == "channel") {
 			ChannelStream channel = limit > 0 ? ChannelStream.client(TCPStream.connect(peer), own, keys, limit) : ChannelStream.client(TCPStream.connect(peer), own, keys);

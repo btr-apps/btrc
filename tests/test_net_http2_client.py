@@ -394,6 +394,7 @@ class TestHTTP2Client(LimitsTestCase):
 
         with self.serving(serve) as port:
             url = f"https://localhost:{port}"
+            self.assertEqual(self.tell("get", f"{url}/"), "HTTP/2 200 fine")
             start = time.monotonic()
             self.assertEqual(self.tell("get", f"{url}/quiet"), f"HTTPClient '{url}/quiet': timed out")
             self.assertGreater(time.monotonic() - start, 1.4)
@@ -427,5 +428,5 @@ class TestHTTP2Client(LimitsTestCase):
         self.assertEqual(self.tell("post", f"{url}/echo", 3000000), f"HTTP/2 200 3000000 {digest}")
         self.assertEqual(self.tell("together", *[f"{url}/health"] * 50), " | ".join(["HTTP/2 200 fine"] * 50))
         self.assertEqual(self.tell("leave"), "left")
-        self.assertIn("HTTPClient", self.tell("get", f"{url}/health"))
+        self.assertIn("connection refused", self.tell("get", f"{url}/health"))
         self.assertEqual(self.tell("get", f"https://localhost:{self.tell('serve')}/health"), "HTTP/2 200 fine")
