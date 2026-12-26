@@ -354,10 +354,12 @@ public class Keymap {
 		self.shortcuts = shortcuts;
 	}
 
-	/// Presses the command of the first of `bindings` that is for `incoming` and can run now. False if there is none.
-	private static bool pressOneOf(Vector<KeyBinding> bindings, KeyChord incoming, Commands commands, bool isApple) {
+	/// Presses the command of the first of `bindings` that is for `incoming` and can run now. False if there is none. With `hasDialog`,
+	/// only those of the app count.
+	private static bool pressOneOf(Vector<KeyBinding> bindings, KeyChord incoming, Commands commands, bool isApple, bool hasDialog) {
 		for binding in bindings {
-			if (binding.chord.matches(incoming, isApple) && commands.find(binding.commandName) != null && commands.press(binding.commandName)) {
+			Command? command = binding.chord.matches(incoming, isApple) ? commands.find(binding.commandName) : null;
+			if (command != null && (command.ofApp || !hasDialog) && commands.press(command.name)) {
 				return true;
 			}
 		}
@@ -389,7 +391,7 @@ public class Keymap {
 	}
 
 	/// Does what `incoming` is for, and returns what that was. A command that can't run now leaves the key to who comes next.
-	/// With `hasDialog` the window has a dialog open, and no key runs, undoes or redoes a command.
+	/// With `hasDialog` the window has a dialog open, and no key runs a command of the window, undoes or redoes one.
 	public KeyDispatchOutcome press(KeyChord incoming, Commands commands, bool isApple, bool hasDialog = false) {
 		if (incoming.matches(self.escChord, isApple)) {
 			return KeyDispatchOutcome.Cancel;
@@ -401,7 +403,7 @@ public class Keymap {
 			return KeyDispatchOutcome.FocusPrev;
 		}
 		// The app's own bindings come first.
-		if (!hasDialog && (Keymap.pressOneOf(self.bindings, incoming, commands, isApple) || Keymap.pressOneOf(self.shortcuts.bindings, incoming, commands, isApple))) {
+		if (Keymap.pressOneOf(self.bindings, incoming, commands, isApple, hasDialog) || Keymap.pressOneOf(self.shortcuts.bindings, incoming, commands, isApple, hasDialog)) {
 			return KeyDispatchOutcome.Command;
 		}
 		if (incoming.matches(self.redoChord, isApple)) {
