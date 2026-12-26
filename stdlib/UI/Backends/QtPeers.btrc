@@ -1,13 +1,14 @@
 //! QtPeers: what the Qt backend keeps for each node: its widget, and where that is.
 
 import Library.Core.Collections.Handle;
-import Library.Geometry.{Point, Rect};
+import Library.Geometry.{Point, Rect, Size};
 import Library.Interop.Qt.Qt;
 import Library.UI.ControlCatalog;
 import Library.UI.Qt.Classes;
 import Library.UI.Services.Menu;
+import Library.UI.Tree.ViewTree;
 import Library.UI.View.View;
-import Library.UI.Virtual.ScrollAxis;
+import Library.UI.Virtual.{ScrollAxis, ViewportMode};
 
 /// How long the content of a scroll view of Qt is at most. A widget can have 16,777,215 points.
 const f64 LONGEST_DOCUMENT = 8000000.0;
@@ -64,6 +65,9 @@ class QtScroll {
 	const ScrollAxis down = ScrollAxis(LONGEST_DOCUMENT);
 	/// Whether the program scrolls it now, so that nobody has to be told.
 	bool isMoving = false;
+	/// How much room the bar beside the content takes, and the one below it.
+	private f64 roomBeside = 0.0;
+	private f64 roomBelow = 0.0;
 
 	QtScroll(QScrollArea area, QtBox document, QScrollBar barAcross, QScrollBar barDown) {
 		self.area = area;
@@ -71,6 +75,29 @@ class QtScroll {
 		self.barAcross = barAcross;
 		self.barDown = barDown;
 	}
+
+	/// Shows just the bars for which the layout has left `room`. Where they take none, Qt shows them for what can be scrolled.
+	void showBars(ViewTree tree, Handle<View> node, f64 room) {
+		var (isDown, isAcross) = tree.barsOf(node);
+		self.roomBeside = isDown ? room : 0.0;
+		self.roomBelow = isAcross ? room : 0.0;
+		ViewportMode mode = tree.viewportModeOf(node);
+		bool isBoth = mode == ViewportMode.PanZoom2D;
+		self.area.setHorizontalScrollBarPolicy(policyOf(room, isAcross, isBoth || mode == ViewportMode.ScrollX));
+		self.area.setVerticalScrollBarPolicy(policyOf(room, isDown, isBoth || mode == ViewportMode.ScrollY));
+	}
+
+	/// How much of the content is seen in a view of the size `whole`.
+	Size shownIn(Size whole) {
+		return Size(Math.max(1.0, whole.width - self.roomBeside), Math.max(1.0, whole.height - self.roomBelow));
+	}
+}
+
+QtScrollBarPolicy policyOf(f64 room, bool hasRoom, bool canScroll) {
+	if (room > 0.0) {
+		return hasRoom ? QtScrollBarPolicy.ScrollBarAlwaysOn : QtScrollBarPolicy.ScrollBarAlwaysOff;
+	}
+	return canScroll ? QtScrollBarPolicy.ScrollBarAsNeeded : QtScrollBarPolicy.ScrollBarAlwaysOff;
 }
 
 class QtPeer {

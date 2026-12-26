@@ -273,6 +273,15 @@ bool animationsAreOff(Qt qt, QWidget widget) {
 	return style != null && style.styleHint(QStyleStyleHint.SH_Widget_Animation_Duration, null, widget) == 0;
 }
 
+/// How much room a scroll bar takes beside what it scrolls, or 0 if the desktop's style lays it over that.
+f64 barRoomOf(QWidget widget) {
+	QStyle? style = widget.style();
+	if (style == null || style.pixelMetric(QStylePixelMetric.PM_ScrollView_ScrollBarOverlap, null, widget) > 0) {
+		return 0.0;
+	}
+	return f64(style.pixelMetric(QStylePixelMetric.PM_ScrollBarExtent, null, widget));
+}
+
 /// The theme that the desktop has now.
 ThemeMode desktopTheme(Qt qt) {
 	QStyleHints? hints = QGuiApplication.styleHints(qt);
@@ -437,6 +446,6 @@ FormLook breezeFormLook() {
 	return FormLook(Insets.symmetric(18.0, 18.0), 36.0, Insets.symmetric(12.0, 6.0), mostWidth = 600.0, sectionGap = 18.0, headingGap = 8.0);
 }
 
-ViewLook breezeViewLook() {
-	return ViewLook(gap = 6.0, padding = 12.0, toolbarInsets = Insets.uniform(6.0), smallCorner = 3.0, mediumCorner = BREEZE_CORNER, largeCorner = 8.0, sheetCorner = Corner.Medium, rowHeight = 32.0, dimming = 0.3, openerWidth = 24.0);
+ViewLook breezeViewLook(f64 barRoom) {
+	return ViewLook(gap = 6.0, padding = 12.0, toolbarInsets = Insets.uniform(6.0), smallCorner = 3.0, mediumCorner = BREEZE_CORNER, largeCorner = 8.0, sheetCorner = Corner.Medium, rowHeight = 32.0, dimming = 0.3, openerWidth = 24.0, barRoom = barRoom);
 }

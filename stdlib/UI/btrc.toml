@@ -1530,7 +1530,7 @@ symbols = [
 	"QGuiApplication.styleHints", "QStyleHints.mouseDoubleClickInterval", "QStyleHints.colorScheme", "QStyleHints.setColorScheme",
 	"QStyleHints.accessibility", "QAccessibilityHints.contrastPreference", "QAccessibilityHints.motionPreference",
 	"QAccessibilityHints.contrastPreferenceChanged", "QAccessibilityHints.motionPreferenceChanged",
-	"QStyle.styleHint",
+	"QStyle.styleHint", "QStyle.pixelMetric",
 	"QObject.QObject", "QObject.installEventFilter", "override QObject.eventFilter",
 	"QWidget.QWidget", "override QWidget.paintEvent", "QWidget.setParent(QWidget *) as putInto", "QWidget.show", "QWidget.setVisible",
 	"QWidget.isVisibleTo", "QWidget.setEnabled", "QWidget.resize(QSize)", "QWidget.setGeometry(QRect)", "QWidget.frameGeometry",

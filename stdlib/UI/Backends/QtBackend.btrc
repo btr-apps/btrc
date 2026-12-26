@@ -6,7 +6,7 @@
 import Library.Commands.{Command, Commands};
 import Library.Core.Collections.{Handle, HandleMap};
 import Library.Core.Time.Clock;
-import Library.Geometry.{Point, Rect};
+import Library.Geometry.{Point, Rect, Size};
 import Library.Image.Color;
 import Library.Interop.Qt.Qt;
 import Library.UI.Backends.{QtControls, QtInput, QtKeys, QtLook, QtMenus, QtPeers, QtPictures, QtText, QtWindow, UIBackend};
@@ -20,7 +20,6 @@ import Library.UI.Theme;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.{Session, ViewTree};
 import Library.UI.View.View;
-import Library.UI.Virtual.ViewportMode;
 
 const u64 QT_BOX_BITS = PROP_BIT_BACKGROUND | PROP_BIT_BORDER_COLOR | PROP_BIT_BORDER_WIDTH | PROP_BIT_CORNER_RADIUS | PROP_BIT_MATERIAL;
 const u64 QT_PICTURE_BITS = PROP_BIT_IMAGE | PROP_BIT_ICON | PROP_BIT_FOREGROUND | PROP_BIT_ENABLED;
@@ -52,6 +51,8 @@ public class QtBackend implements IUIBackend, IFrameCapture {
 	private QtBox? ring = null;
 	private Handle<View> marked = Handle();
 	private f64 scale;
+	/// How much room a scroll bar takes beside the content.
+	private f64 barRoom;
 	private bool isResizing = false;
 	public bool isClosed { get; private set; } = false;
 
@@ -71,6 +72,7 @@ public class QtBackend implements IUIBackend, IFrameCapture {
 		self.input = QtInput(qt);
 		self.filter = QtFilter(qt);
 		self.scale = window.scale;
+		self.barRoom = barRoomOf(window.whole);
 		self.filter.backend = self;
 		self.controls.onSegment = (peer, index) => {
 			@weak(self)?.takeChoice(peer.node, index);
@@ -151,7 +153,7 @@ public class QtBackend implements IUIBackend, IFrameCapture {
 				self.followWindow(false);
 			case QEventType.WindowActivate, QEventType.WindowDeactivate:
 				self.answer((session) => session.setActive(kind == QEventType.WindowActivate));
-			case QEventType.ApplicationPaletteChange, QEventType.ThemeChange, QEventType.ApplicationFontChange:
+			case QEventType.ApplicationPaletteChange, QEventType.ThemeChange, QEventType.StyleChange, QEventType.ApplicationFontChange:
 				self.takeLook(kind == QEventType.ApplicationFontChange);
 			default:
 				return false;
@@ -159,7 +161,7 @@ public class QtBackend implements IUIBackend, IFrameCapture {
 		return false;
 	}
 
-	/// The person has chosen other colors, more contrast, less motion, or another font for the desktop.
+	/// The person has chosen other colors, more contrast, less motion, or another style or font for the desktop.
 	void takeLook(bool isFont) {
 		UISession? session = self.live;
 		if (session == null) {
@@ -172,13 +174,14 @@ public class QtBackend implements IUIBackend, IFrameCapture {
 			});
 		}
 		self.colors.change(theme);
-		if (isFont) {
+		f64 barRoom = barRoomOf(self.window.whole);
+		if (isFont || barRoom != self.barRoom) {
+			self.barRoom = barRoom;
 			self.fonts.forget();
 			self.labelTexts.clear();
 			session.measureAgain();
-		} else {
-			session.readColorsAgain();
 		}
+		session.readColorsAgain();
 		self.dressAll();
 	}
 
@@ -358,7 +361,7 @@ public class QtBackend implements IUIBackend, IFrameCapture {
 	public UIBackendKind backendKind { get => UIBackendKind.Qt6; }
 	public ITextMeasurer texts { get => self.labelTexts; }
 	public FormLook formLook { get => breezeFormLook(); }
-	public ViewLook viewLook { get => breezeViewLook(); }
+	public ViewLook viewLook { get => breezeViewLook(self.barRoom); }
 
 	/// Plasma's switch for animations is the time that they take, which is 0 without them.
 	public bool reducesMotion { get => animationsAreOff(self.qt, self.window.whole); }
@@ -877,9 +880,7 @@ public class QtBackend implements IUIBackend, IFrameCapture {
 		if (scroll == null) {
 			return;
 		}
-		ViewportMode mode = tree.viewportModeOf(node);
-		scroll.area.setHorizontalScrollBarPolicy(mode == ViewportMode.ScrollX || mode == ViewportMode.PanZoom2D ? QtScrollBarPolicy.ScrollBarAsNeeded : QtScrollBarPolicy.ScrollBarAlwaysOff);
-		scroll.area.setVerticalScrollBarPolicy(mode == ViewportMode.ScrollY || mode == ViewportMode.PanZoom2D ? QtScrollBarPolicy.ScrollBarAsNeeded : QtScrollBarPolicy.ScrollBarAlwaysOff);
+		scroll.showBars(tree, node, self.barRoom);
 		f64 zoom = tree.viewportZoomOf(node);
 		Size content = Size(tree.viewportContentWidthOf(node) * zoom, tree.viewportContentHeightOf(node) * zoom);
 		self.showContent(peer, scroll, content, Point(tree.viewportScrollXOf(node) * zoom, tree.viewportScrollYOf(node) * zoom));
@@ -887,8 +888,9 @@ public class QtBackend implements IUIBackend, IFrameCapture {
 
 	/// Shows a content of the size `content` from `at` on in a scroll view.
 	private void showContent(QtPeer peer, QtScroll scroll, Size content, Point at) {
-		bool isWider = scroll.across.resize(content.width, Math.max(1.0, peer.rect.width));
-		bool isLonger = scroll.down.resize(content.height, Math.max(1.0, peer.rect.height));
+		Size shown = scroll.shownIn(Size(peer.rect.width, peer.rect.height));
+		bool isWider = scroll.across.resize(content.width, shown.width);
+		bool isLonger = scroll.down.resize(content.height, shown.height);
 		bool wasMoving = scroll.isMoving;
 		scroll.isMoving = true;
 		try {
