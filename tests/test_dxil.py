@@ -218,7 +218,7 @@ class Containers(unittest.TestCase):
 
     def test_each_entry_point_has_a_container_of_its_own(self):
         names = {*shaders.KERNELS, *shaders.PICTURES, "empty", "ids", "late", "placed", "nine", "markedVert", "buffers", "bytes", "plainVert", "pulledVert",
-                 "plainFrag", "holedFrag", "pictures", "sizes", "halvedFrag", "smoothFrag"}
+                 "plainFrag", "holedFrag", "pictures", "sizes", "stored", "halvedFrag", "smoothFrag"}
         self.assertEqual(set(self.found), names)
 
     def test_an_empty_shader_says_nothing_but_its_name_and_its_threads(self):
@@ -228,6 +228,10 @@ class Containers(unittest.TestCase):
 
     def test_a_parameter_is_in_the_register_of_its_slot(self):
         self.assertEqual(self.found["mix"]["resources"], [(2, 0, 3, 3), (2, 0, 4, 4), (4, 0, 0, 0), (4, 0, 1, 1), (7, 0, 2, 2)])
+
+    def test_a_texture_that_a_shader_writes_has_a_type(self):
+        self.assertEqual(self.found["stored"]["resources"], [(6, 0, 2, 2), (6, 0, 0, 0), (7, 0, 1, 1)],
+                         "the parameters are in the order in which the shader uses them")
 
     def test_a_shader_that_reads_an_index_has_the_first_vertex_and_instance_in_a_space_of_its_own(self):
         self.assertEqual(self.found["pulledVert"]["resources"], [(2, 1, 0, 0), (4, 0, 0, 0), (4, 0, 1, 1)])
@@ -271,10 +275,12 @@ class Containers(unittest.TestCase):
 
     def test_a_container_whose_parts_disagree_is_refused(self):
         """One bit in each part, with the digest that then belongs to it."""
-        data = Path(next(path for path in self.paths if path.endswith("pulledVert.dxil"))).read_bytes()
-        verify_dxil(data)
-        for part, (tag, at) in enumerate({"SFI0": 1, "ISG1": 24, "OSG1": 24, "PSV0": 28, "DXIL": 0}.items()):
+        parts = [("pulledVert", "SFI0", 1), ("pulledVert", "ISG1", 24), ("pulledVert", "OSG1", 24), ("pulledVert", "PSV0", 28), ("pulledVert", "DXIL", 0),
+                 ("pictures", "PRIV", 4)]
+        for part, (shader, tag, at) in enumerate(parts):
             with self.subTest(tag):
+                data = Path(next(path for path in self.paths if path.endswith(f"{shader}.dxil"))).read_bytes()
+                verify_dxil(data)
                 changed = bytearray(data)
                 changed[word(data, 32 + 4 * part) + 8 + at] ^= 1 if tag != "SFI0" else 0x80
                 changed[4:20] = digest(bytes(changed[20:]))

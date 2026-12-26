@@ -1,0 +1,66 @@
+//! What a program has started ends when the program does, unless it may go on.
+
+import Library.System.{File, OtherProcess, Path, Process, Signal};
+import SystemChecks.Checks;
+
+/// Names a process that ends before this program does.
+void takeOneThatEnds(string own) {
+	ChildProcess child = Process.spawn(own, ["sleep", "600000"], keepsRunning = true);
+	try {
+		OtherProcess.find(child.pid)?.endWithThisProgram();
+		child.kill(Signal.SIGKILL);
+		child.wait();
+	} finally {
+		child.close();
+	}
+}
+
+/// Starts two children, writes their numbers to the file `path`, and waits for the first. The second one keeps running, and the third is
+/// one like it that was told to end with this program.
+i32 parentOfThree(string own, string path) {
+	takeOneThatEnds(own);
+	ChildProcess ends = Process.spawn(own, ["sleep", "600000"]);
+	try {
+		ChildProcess goesOn = Process.spawn(own, ["sleep", "600000"], keepsRunning = true);
+		try {
+			ChildProcess taken = Process.spawn(own, ["sleep", "600000"], keepsRunning = true);
+			try {
+				bool isTaken = OtherProcess.find(taken.pid)?.endWithThisProgram() == true;
+				File.writeText(path + ".new", f"{ends.pid} {goesOn.pid} {taken.pid} {isTaken}");
+				File.rename(path + ".new", path);
+				return ends.wait();
+			} finally {
+				taken.close();
+			}
+		} finally {
+			goesOn.close();
+		}
+	} finally {
+		ends.close();
+	}
+}
+
+void checkGuard(Checks check, string own, string folder) {
+	string path = Path.join(folder, "numbers");
+	ChildProcess parent = Process.spawn(own, ["parentOfThree", path]);
+	try {
+		if (!soon(() => File.exists(path))) {
+			check.that(false, "a program starts three others");
+			parent.kill(Signal.SIGKILL);
+			return;
+		}
+		Vector<string> numbers = File.readText(path).split(" ");
+		OtherProcess? ends = OtherProcess.find(i32(numbers[0].parseI64() || 0));
+		OtherProcess? goesOn = OtherProcess.find(i32(numbers[1].parseI64() || 0));
+		OtherProcess? taken = OtherProcess.find(i32(numbers[2].parseI64() || 0));
+		check.that(ends != null && goesOn != null && taken != null && numbers[3] == "true", f"all of them run: {File.readText(path)}");
+		parent.kill(Signal.SIGKILL);
+		parent.wait();
+		check.that(soon(() => ends == null || !ends.isRunning), "a child ends when its program was killed");
+		check.that(soon(() => taken == null || !taken.isRunning), "a process that isn't a child ends when the program does, if it was told to");
+		check.that(goesOn != null && goesOn.isRunning, "a child that keeps running goes on");
+		goesOn?.kill(Signal.SIGKILL);
+	} finally {
+		parent.close();
+	}
+}

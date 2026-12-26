@@ -13,31 +13,36 @@ import Library.GPU.Settings;
 import Library.GPU.RawVulkan;
 import Library.GPU.RenderPassDesc;
 import Library.GPU.ResourceTable;
+import Library.GPU.VulkanDevice;
 import Library.GPU.VulkanHelpers;
 import Library.GPU.VulkanMemory;
 import Library.GPU.VulkanSets;
 import Library.GPU.VulkanSwapchain;
 import Library.GPU.VulkanSync;
 
-// How many zeros a new buffer gets at a time.
+// How many zeros the CPU writes at a time. A new buffer that is larger gets its zeros from the GPU.
 const i64 VK_ZEROS_BYTES = 65536;
 
-/// A Vulkan buffer that the CPU can reach for as long as it exists.
+/// A Vulkan buffer with its memory.
 class VkBufferEntry {
-	VkBuffer buffer;
-	VkPlace place;
-	// The memory that it lies in, with other resources.
-	ForeignWriteView mapped;
+	const VkBuffer buffer;
+	const VkPlace place;
+	// The memory that it lies in, with other resources. Null if the CPU can't reach it.
+	const ForeignWriteView? mapped;
 	i64 byteLength;
 	// `byteLength` rounded up, which is what the Vulkan buffer has.
 	i64 alignedByteLength;
 	// Whether the CPU can read the memory at full speed.
 	bool cached;
-	VkSyncTrack sync;
+	const VkSyncTrack sync;
+	// The bytes that staged writes go to in front of the submission `stagedSerial`.
+	i64 stagedSerial = 0;
+	i64 stagedStart = 0;
+	i64 stagedEnd = 0;
 	// What the ranges over the memory hold, while there are any.
 	@weak OpenRanges? ranges = null;
 
-	VkBufferEntry(VkBuffer buffer, VkPlace place, ForeignWriteView mapped, i64 byteLength, i64 alignedByteLength) {
+	VkBufferEntry(VkBuffer buffer, VkPlace place, ForeignWriteView? mapped, i64 byteLength, i64 alignedByteLength) {
 		self.buffer = buffer;
 		self.place = place;
 		self.mapped = mapped;
@@ -47,30 +52,68 @@ class VkBufferEntry {
 		self.sync = VkSyncTrack(1);
 	}
 
-	/// The buffer's memory, for as long as somebody has the range.
-	MemoryRange<u8> bytes() {
+	/// The buffer's memory, for as long as somebody has the range, or null if the CPU can't reach it.
+	MemoryRange<u8>? bytes() {
+		ForeignWriteView? memory = self.mapped;
+		if (memory == null) {
+			return null;
+		}
 		OpenRanges owner = self.ranges || OpenRanges();
 		self.ranges = owner;
-		return self.mapped.asRange(owner).subrange(self.place.offset, self.byteLength);
+		return memory.asRange(owner).subrange(self.place.offset, self.byteLength);
+	}
+
+	private ForeignWriteView reached() {
+		ForeignWriteView? memory = self.mapped;
+		if (memory == null) {
+			throw StateError("the CPU can't reach the memory of this Vulkan buffer");
+		}
+		return memory;
 	}
 
 	/// Copies `src` into the buffer from `at` on.
 	void write(i64 at, const MemoryRange<u8> src) {
 		requireByteRange(at, src.length, self.alignedByteLength);
-		self.mapped.writeBytesAt(self.place.offset + at, src);
+		self.reached().writeBytesAt(self.place.offset + at, src);
 	}
 
 	/// Fills `dst` with the bytes from `at` on.
 	void read(i64 at, MemoryRange<u8> dst) {
 		requireByteRange(at, dst.length, self.alignedByteLength);
-		self.mapped.copyBytesRangeAt(self.place.offset + at, dst, 0, dst.length);
+		self.reached().copyBytesRangeAt(self.place.offset + at, dst, 0, dst.length);
 	}
 
-	/// Writes zeros to all of it. The memory may have what a closed resource left there.
-	void clear() {
-		MemoryRange<u8> zeros = MemoryRange.allocate<u8>(Math.min(self.alignedByteLength, VK_ZEROS_BYTES));
-		for (i64 at = 0; at < self.alignedByteLength; at += zeros.length) {
+	/// Notes a write from `start` to `end` in front of the submission `serial`, and returns whether it needs a barrier:
+	/// if it's the first one there, or meets an earlier one.
+	bool noteStaged(i64 serial, i64 start, i64 end) {
+		bool first = self.stagedSerial != serial;
+		bool meets = start < self.stagedEnd && end > self.stagedStart;
+		self.stagedSerial = serial;
+		self.stagedStart = first ? start : Math.min(self.stagedStart, start);
+		self.stagedEnd = first ? end : Math.max(self.stagedEnd, end);
+		return first || meets;
+	}
+
+	/// Writes zeros from `start` to the end. The memory may have what a closed resource left there.
+	void clearFrom(i64 start) {
+		self.sync.unfilled = null;
+		i64 length = self.alignedByteLength - start;
+		if (length <= 0) {
+			return;
+		}
+		MemoryRange<u8> zeros = MemoryRange.allocate<u8>(Math.min(length, VK_ZEROS_BYTES));
+		for (i64 at = start; at < self.alignedByteLength; at += zeros.length) {
 			self.write(at, zeros.sliceTo(Math.min(zeros.length, self.alignedByteLength - at)));
+		}
+	}
+
+	/// Sees to the zeros of a new buffer. The GPU fills a large one before its first use, which costs nothing if the app
+	/// writes all of it first.
+	void start() {
+		if (self.alignedByteLength > VK_ZEROS_BYTES) {
+			self.sync.unfilled = self.buffer;
+		} else {
+			self.clearFrom(0);
 		}
 	}
 }
@@ -78,8 +121,9 @@ class VkBufferEntry {
 // The usages of a buffer that only the CPU writes, for the GPU to copy from.
 const u32 VK_UPLOAD_USAGES = BUFFER_USAGE_COPY_SRC | BUFFER_USAGE_MAP_WRITE;
 
-/// Creates a buffer that the CPU can reach. One that the CPU reads back lies in cached memory. Any other one lies in the
-/// GPU's memory, where the device has such, unless the GPU only copies from it: a card has little that the CPU can reach.
+/// Creates a buffer. One that the CPU reads back lies in cached memory. Any other one lies in the GPU's memory, unless the
+/// GPU only copies from it. If the CPU can't reach all of that, large buffers without a usage for the CPU leave the part
+/// that it reaches to the others, and have no mapping.
 VkBufferEntry createVkBuffer(VkMemory memory, i64 byteLength, i64 alignedByteLength, u32 usage) {
 	VkBufferCreateInfo bci = VkBufferCreateInfo();
 	bci.size = u64(alignedByteLength);
@@ -98,13 +142,10 @@ VkBufferEntry createVkBuffer(VkMemory memory, i64 byteLength, i64 alignedByteLen
 		} else if ((usage & ~VK_UPLOAD_USAGES) == 0) {
 			preferred = host;
 		}
-		VkPlace at = memory.placeBuffer(buf, preferred, host);
+		bool apart = alignedByteLength > VK_ZEROS_BYTES && !memory.blocks.types.reachesAll() && (usage & (BUFFER_USAGE_MAP_READ | BUFFER_USAGE_MAP_WRITE)) == 0;
+		VkPlace at = apart ? memory.placeBuffer(buf, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0) : memory.placeBuffer(buf, preferred, host);
 		placed = at;
-		ForeignWriteView? mapped = at.block.mapped;
-		if (mapped == null) {
-			throw StateError("Vulkan's memory for a buffer isn't mapped");
-		}
-		return VkBufferEntry(buf, at, mapped, byteLength, alignedByteLength);
+		return VkBufferEntry(buf, at, apart ? null : at.block.mapped, byteLength, alignedByteLength);
 	} catch (IError err) {
 		vkDestroyBuffer(memory.device, buf);
 		if (placed != null) {
@@ -124,18 +165,20 @@ class VkTextureEntry {
 	i32 height;
 	i32 arrayLayers;
 	i32 mipLevels;
-	GPUTextureDimension dimension;
+	const GPUTextureDimension dimension;
 	GPUFormat format;
-	Vector<MipLevelLayout> mips;
+	// The format of the image on this device, which isn't always that of `format`.
+	const i32 nativeFormat;
+	const Vector<MipLevelLayout> mips;
 	// Whether the device can blit the format with linear filtering, which mipmap generation needs.
 	bool filteredBlit = false;
 	// Whether the image belongs to a swapchain, so it may be in the present layout.
 	bool presentable = false;
 	VkSyncTrack sync;
 	// One single-level, single-layer view per attachment subresource or 3D slice, made at its first use.
-	Vector<VkImageView?> attachmentViews;
+	const Vector<VkImageView?> attachmentViews;
 
-	VkTextureEntry(VkImage? image, VkPlace? place, VkImageView? sampledView, GPUTextureDesc desc, Vector<MipLevelLayout> mips) {
+	VkTextureEntry(VkImage? image, VkPlace? place, VkImageView? sampledView, GPUTextureDesc desc, i32 nativeFormat, Vector<MipLevelLayout> mips) {
 		self.image = image;
 		self.place = place;
 		self.sampledView = sampledView;
@@ -145,6 +188,7 @@ class VkTextureEntry {
 		self.mipLevels = desc.mipLevels;
 		self.dimension = desc.dimension;
 		self.format = desc.format;
+		self.nativeFormat = nativeFormat;
 		self.mips = mips;
 		i64 layers = desc.dimension == GPUTextureDimension.D3 ? 1 : i64(desc.depthOrArrayLayers);
 		self.sync = VkSyncTrack(i64(desc.mipLevels) * layers);
@@ -209,17 +253,17 @@ class VkTextureEntry {
 		if (known != null) {
 			return known;
 		}
-		VkImageView made = createVkImageView(dev, self.live(), GPUTextureDimension.D2, self.format, toVkAspectMask(self.format), mipLevel, 1, slice, 1);
+		VkImageView made = createVkImageView(dev, self.live(), GPUTextureDimension.D2, self.nativeFormat, toVkAspectMask(self.format), mipLevel, 1, slice, 1);
 		self.attachmentViews[at] = made;
 		return made;
 	}
 }
 
-VkImageView createVkImageView(VkDevice dev, VkImage image, GPUTextureDimension dimension, GPUFormat format, u32 aspects, i32 baseMip, i32 mipCount, i32 baseLayer, i32 layerCount) {
+VkImageView createVkImageView(VkDevice dev, VkImage image, GPUTextureDimension dimension, i32 format, u32 aspects, i32 baseMip, i32 mipCount, i32 baseLayer, i32 layerCount) {
 	VkImageViewCreateInfo iv = VkImageViewCreateInfo();
 	iv.image = image;
 	iv.viewType = vulkanTextureDimension(dimension);
-	iv.format = vulkanFormat(format);
+	iv.format = format;
 	iv.subresourceRange = VkImageSubresourceRange(aspectMask = aspects, baseMipLevel = u32(baseMip), levelCount = u32(mipCount), baseArrayLayer = u32(baseLayer), layerCount = u32(layerCount));
 	VkImageView? view = vkCreateImageView(dev, iv);
 	if (view == null) {
@@ -228,9 +272,10 @@ VkImageView createVkImageView(VkDevice dev, VkImage image, GPUTextureDimension d
 	return view;
 }
 
-/// What `physical` can do with images of `format`.
-GPUFormatSupport vkFormatSupport(VkPhysicalDevice physical, GPUFormat format) {
-	i32 vkFormat = vulkanFormat(format);
+/// What the device can do with images of `format`.
+GPUFormatSupport vkFormatSupport(VkOpenDevice gpu, GPUFormat format) {
+	VkPhysicalDevice physical = gpu.physical;
+	i32 vkFormat = gpu.formatOf(format);
 	u32 features = vkGetPhysicalDeviceFormatProperties(physical, vkFormat).optimalTilingFeatures;
 	bool deep = isDepth(format);
 	u32 usages = (features & VK_FORMAT_FEATURE_TRANSFER_SRC_BIT) != 0 ? TEXTURE_USAGE_COPY_SRC : 0;
@@ -254,15 +299,17 @@ GPUFormatSupport vkFormatSupport(VkPhysicalDevice physical, GPUFormat format) {
 
 /// Creates a device-local image for `desc` after asking the device whether it supports the format,
 /// usage, size and sample count.
-VkTextureEntry createVkTexture(VkPhysicalDevice physical, VkMemory memory, GPUTextureDesc desc, Vector<MipLevelLayout> mips) {
-	VkDevice dev = memory.device;
+VkTextureEntry createVkTexture(VkOpenDevice gpu, GPUTextureDesc desc, Vector<MipLevelLayout> mips) {
+	VkDevice dev = gpu.device;
+	VkPhysicalDevice physical = gpu.physical;
+	VkMemory memory = gpu.memory;
 	bool is3d = desc.dimension == GPUTextureDimension.D3;
 	u32 flags = desc.dimension == GPUTextureDimension.Cube ? VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT : 0;
 	if (is3d && (desc.usage & TEXTURE_USAGE_RENDER_TARGET) != 0) {
 		flags |= VK_IMAGE_CREATE_2D_ARRAY_COMPATIBLE_BIT;
 	}
 	u32 usage = toVkImageUsage(desc.usage, desc.format, desc.sampleCount);
-	i32 format = vulkanFormat(desc.format);
+	i32 format = gpu.formatOf(desc.format);
 	var (rc, can) = vkGetPhysicalDeviceImageFormatProperties(physical, format, toVkImageType(desc.dimension), VK_IMAGE_TILING_OPTIMAL, usage, flags);
 	u32 depth = u32(is3d ? desc.depthOrArrayLayers : 1);
 	u32 layers = u32(is3d ? 1 : desc.depthOrArrayLayers);
@@ -291,9 +338,9 @@ VkTextureEntry createVkTexture(VkPhysicalDevice physical, VkMemory memory, GPUTe
 		placed = at;
 		VkImageView? sampled = null;
 		if ((usage & (VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT)) != 0) {
-			sampled = createVkImageView(dev, img, desc.dimension, desc.format, toVkSingleAspect(desc.format), 0, desc.mipLevels, 0, i32(layers));
+			sampled = createVkImageView(dev, img, desc.dimension, format, toVkSingleAspect(desc.format), 0, desc.mipLevels, 0, i32(layers));
 		}
-		VkTextureEntry entry = VkTextureEntry(img, at, sampled, desc, mips);
+		VkTextureEntry entry = VkTextureEntry(img, at, sampled, desc, format, mips);
 		u32 blit = VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
 		entry.filteredBlit = (vkGetPhysicalDeviceFormatProperties(physical, format).optimalTilingFeatures & blit) == blit;
 		return entry;
@@ -309,34 +356,41 @@ VkTextureEntry createVkTexture(VkPhysicalDevice physical, VkMemory memory, GPUTe
 /// Descriptor set layout for the bindings of one shader stage: buffers at bindings `0..15`, textures
 /// at `16..31` and samplers at `32..47`.
 class VkStageLayout {
-	VkDescriptorSetLayout handle;
+	const VkDescriptorSetLayout handle;
 	// Descriptor type of each binding, or `-1` where the shader has none.
 	i32[GPU_BINDING_COUNT] types;
 	// The bytes that the shader declares for each buffer with a dynamic offset, or 0.
 	i64[GPU_BINDING_COUNT] sizes;
 	// The binding numbers in use, in order.
-	Vector<i64> bindings;
-	// Those of them with a dynamic offset, in the same order.
-	Vector<i64> movable;
+	const Vector<i64> bindings;
+	// Those of them with a dynamic offset, in the same order, and the offsets that the next draw binds.
+	const Vector<i64> movable;
+	MemoryRange<u32> offsets;
 	// Both as one bit for each binding.
-	u64 reads = 0;
-	u64 dynamic = 0;
-	VkSetTable sets;
+	const u64 reads;
+	const u64 dynamic;
+	const VkSetTable sets;
 
 	VkStageLayout(VkDescriptorSetLayout handle, i32[GPU_BINDING_COUNT] types, i64[GPU_BINDING_COUNT] sizes, Vector<i64> bindings) {
+		Vector<i64> movable = Vector<i64>();
+		u64 reads = 0;
+		u64 dynamic = 0;
+		for b in bindings {
+			reads |= u64(1) << u64(b);
+			if (sizes[b] > 0) {
+				dynamic |= u64(1) << u64(b);
+				movable.push(b);
+			}
+		}
 		self.handle = handle;
 		self.types = types;
 		self.sizes = sizes;
 		self.bindings = bindings;
-		self.movable = Vector<i64>();
+		self.movable = movable;
+		self.offsets = MemoryRange.allocate<u32>(movable.length);
+		self.reads = reads;
+		self.dynamic = dynamic;
 		self.sets = VkSetTable(bindings.length);
-		for b in bindings {
-			self.reads |= u64(1) << u64(b);
-			if (sizes[b] > 0) {
-				self.dynamic |= u64(1) << u64(b);
-				self.movable.push(b);
-			}
-		}
 	}
 
 	/// Whether the offset of buffer `binding` goes with the call that binds a set, and isn't written into the set.
@@ -348,9 +402,9 @@ class VkStageLayout {
 /// Pipeline layout of every pipeline whose stages have the same bindings. The vertex or compute stage
 /// uses descriptor set 0 and the pixel stage set 1, so each stage has bindings of its own.
 class VkLayoutEntry {
-	VkPipelineLayout handle;
-	VkStageLayout first;
-	VkStageLayout pixel;
+	const VkPipelineLayout handle;
+	const VkStageLayout first;
+	const VkStageLayout pixel;
 
 	VkLayoutEntry(VkPipelineLayout handle, VkStageLayout first, VkStageLayout pixel) {
 		self.handle = handle;
@@ -385,13 +439,13 @@ struct VkComputePipelineEntry {
 
 /// The Vulkan objects of the open resources, by their handles.
 class VkObjects {
-	HandleMap<GPUBuffer, VkBufferEntry> buffers;
-	HandleMap<GPUTexture, VkTextureEntry> textures;
-	HandleMap<GPUSampler, VkSampler> samplers;
-	HandleMap<GPURenderPipeline, VkRenderPipelineEntry> renderPipelines;
-	HandleMap<GPUComputePipeline, VkComputePipelineEntry> computePipelines;
+	const HandleMap<GPUBuffer, VkBufferEntry> buffers;
+	const HandleMap<GPUTexture, VkTextureEntry> textures;
+	const HandleMap<GPUSampler, VkSampler> samplers;
+	const HandleMap<GPURenderPipeline, VkRenderPipelineEntry> renderPipelines;
+	const HandleMap<GPUComputePipeline, VkComputePipelineEntry> computePipelines;
 	// The swapchain that a texture belongs to, if it's one's.
-	HandleMap<GPUTexture, VulkanSwapchainState> swapchains;
+	const HandleMap<GPUTexture, VulkanSwapchainState> swapchains;
 	bool closed = false;
 
 	VkObjects() {

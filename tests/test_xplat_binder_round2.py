@@ -261,6 +261,54 @@ class XplatBinderRound2Tests(unittest.TestCase):
             r_badw, _ = _run_pkg(pkg, store)
             self.assertTrue(_has_diag(r_badw, "E0900"), r_badw.diagnostics)
 
+    def test_a_place_for_a_pointer_takes_a_number(self):
+        """Options of C libraries have numbers and pointers in one list of `void *`. A place gives up what it had."""
+        header = (
+            "#include <stdint.h>\n#include <stdlib.h>\n"
+            "static int32_t g_freed = 0;\n"
+            "static inline void *box_make(int32_t tag) { int32_t *box = malloc(sizeof(int32_t)); *box = tag; return box; }\n"
+            "static inline void box_free(void *box) { g_freed += 1; free(box); }\n"
+            "static inline int32_t boxes_freed(void) { return g_freed; }\n"
+            "static inline int64_t number_in(void **values, int32_t at) { return (int64_t)(intptr_t)values[at]; }\n"
+            "static inline int32_t tag_in(void **values, int32_t at) { return *(int32_t *)values[at]; }\n"
+        )
+        main = """import NumApp.Raw;
+
+void main() {
+	Values values = Values(2);
+	Box? first = box_make(7);
+	values.set(0, first);
+	first = null;
+	i32 held = boxes_freed();
+	values.setNumber(0, 4096);
+	Console.print(f"{held} {boxes_freed()} {number_in(values, 0)} {values.at(0) == null}");
+	values.setNumber(1, 5);
+	values.setNumber(1, 6);
+	i64 number = number_in(values, 1);
+	Box? second = box_make(9);
+	values.set(1, second);
+	second = null;
+	Console.print(f"{number} {tag_in(values, 1)} {values.at(1) != null} {boxes_freed()} {values.at(0) == null}");
+	values.set(1, null);
+	i32 outside = 0;
+	for index in [-1, values.length] {
+		try { values.setNumber(index, 1); } catch (PlatformError e) { outside += 1; }
+	}
+	Console.print(f"{boxes_freed()} {number_in(values, 1)} {outside}");
+}
+"""
+        for ownership in ('ownership = "unique", release = "box_free"', 'ownership = "borrowed"'):
+            toml = ('[[native.bindings]]\nmodule = "NumApp.Raw"\nheader = ["num.h"]\n'
+                    'symbols = ["box_make", "box_free", "boxes_freed", "number_in", "tag_in"]\n'
+                    'handle-arrays = [{ name = "Values", handle = "Box", c-type = "void *" }]\n\n'
+                    f'[native.bindings.resources]\nBox = {{ types = ["void *"], {ownership} }}\n')
+            with self.subTest(ownership), tempfile.TemporaryDirectory(prefix="btrc-numbers-") as folder:
+                package = _make_pkg(Path(folder), "NumApp", {"num.h": header, "btrc.toml": toml, "Main.btrc": main})
+                result, printed = _run_pkg(package, Path(folder) / "store")
+                self.assertEqual(result.diagnostics, [])
+                freed = 1 if "unique" in ownership else 0
+                self.assertEqual(printed.splitlines(), [f"0 {freed} 4096 true", f"6 9 true {freed} true", f"{2 * freed} 0 2"])
+
     def test_d3d12_record_callback_materialization_and_com_runtime(self):
         """A2 + A3 + B5: D3D12 record/cb handle materialization, real comRuntime prelude, non-handle rejection."""
         hdr = (

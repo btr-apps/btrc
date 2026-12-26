@@ -48,7 +48,7 @@ GPUTexture textureFromImage(GPUDevice device, Image image, ColorSpace colorSpace
 	i32 height = i32(ready.height);
 	GPUTexture made = device.createTexture(width, height, texelFormat(ready.format), IMAGE_TEXTURE_USAGE, calculateTextureMipLevels(width, height), label = label);
 	try {
-		uploadLevels(device, made, device.features.mipmaps ? [ready] : ready.generateMipmaps());
+		uploadLevels(device, made, [ready]);
 	} catch (IError err) {
 		made.close();
 		throw err;

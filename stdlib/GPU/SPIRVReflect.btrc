@@ -3,9 +3,11 @@
 
 import Library.Core.Bytes.Bits;
 import Library.Core.Bytes.Bytes;
+import Library.GPU.BindingSets;
 import Library.GPU.Format;
 import Library.GPU.Settings;
 import Library.GPU.ShaderModule;
+import Library.GPU.SPIRVSampling;
 
 const u32 SPIRV_MAGIC = 0x07230203;
 // Version 1.3, the first with storage buffers of their own class.
@@ -15,6 +17,7 @@ const u32 SPIRV_VERSION_1_3 = 0x00010300;
 const u32 SPV_OP_EXT_INST = 12;
 const u32 SPV_OP_ENTRY_POINT = 15;
 const u32 SPV_OP_EXECUTION_MODE = 16;
+const u32 SPV_OP_TYPE_BOOL = 20;
 const u32 SPV_OP_TYPE_INT = 21;
 const u32 SPV_OP_TYPE_FLOAT = 22;
 const u32 SPV_OP_TYPE_VECTOR = 23;
@@ -23,6 +26,7 @@ const u32 SPV_OP_TYPE_IMAGE = 25;
 const u32 SPV_OP_TYPE_SAMPLER = 26;
 const u32 SPV_OP_TYPE_SAMPLED_IMAGE = 27;
 const u32 SPV_OP_TYPE_ARRAY = 28;
+const u32 SPV_OP_TYPE_RUNTIME_ARRAY = 29;
 const u32 SPV_OP_TYPE_STRUCT = 30;
 const u32 SPV_OP_TYPE_POINTER = 32;
 const u32 SPV_OP_CONSTANT = 43;
@@ -58,12 +62,16 @@ const u32 SPV_MODE_DENORM_FLUSH_TO_ZERO = 4460;
 const u32 SPV_MODE_SIGNED_ZERO_INF_NAN_PRESERVE = 4461;
 const u32 SPV_MODE_ROUNDING_RTE = 4462;
 const u32 SPV_MODE_ROUNDING_RTZ = 4463;
+// How Vulkan says that a device has one of these modes for floats of 16 and 64 bits together, or for all widths.
+const i32 FLOAT_32_APART = 0;
+const i32 FLOAT_WIDTHS_TOGETHER = 2;
 
 // Decorations.
 const u32 SPV_BUFFER_BLOCK = 3;
 const u32 SPV_ROW_MAJOR = 4;
 const u32 SPV_ARRAY_STRIDE = 6;
 const u32 SPV_MATRIX_STRIDE = 7;
+const u32 SPV_FLAT = 14;
 const u32 SPV_NON_WRITABLE = 24;
 const u32 SPV_LOCATION = 30;
 const u32 SPV_BINDING = 33;
@@ -75,6 +83,7 @@ const u32 SPV_UNIFORM_CONSTANT = 0;
 const u32 SPV_INPUT = 1;
 const u32 SPV_UNIFORM = 2;
 const u32 SPV_OUTPUT = 3;
+const u32 SPV_WORKGROUP = 4;
 const u32 SPV_PUSH_CONSTANT = 9;
 const u32 SPV_STORAGE_BUFFER = 12;
 
@@ -157,6 +166,8 @@ class SPIRVInterface {
 	i64 decorations = 0;
 	// The ways of computing with floats that the entry point asks for, one bit for each `floatModeBit`.
 	u32 floatModes = 0;
+	// How many bytes the threads of a workgroup share. An array whose length is a specialization constant isn't counted.
+	i64 workgroupBytes = 0;
 
 	SPIRVInterface() {}
 
@@ -247,12 +258,18 @@ struct SPIRVId {
 	u32 stride = 0;
 	bool readOnly = false;
 	bool bufferBlock = false;
+	/// Whether an input isn't interpolated.
+	bool flat = false;
 	/// Whether the entry point reaches this function or variable.
 	bool reached = false;
 	/// Byte offset of an image type.
 	i64 image = 0;
-	/// Bytes of a type up to the end of its last value, or 0 for one without a fixed size. For a constant its value.
+	/// Bytes of a type up to the end of its last value, with one element of an array whose length is that of the buffer. For a constant
+	/// its value.
 	i64 bytes = 0;
+	/// Bytes of a type in memory that has no layout of its own, and what its place there is a multiple of: std430 in Vulkan's document.
+	i64 plainBytes = 0;
+	i64 alignment = 1;
 }
 
 /// What the pass over a module learns about its result ids.
@@ -296,6 +313,8 @@ class SPIRVIds {
 			self.facts[id].readOnly = true;
 		} else if (what == SPV_BUFFER_BLOCK) {
 			self.facts[id].bufferBlock = true;
+		} else if (what == SPV_FLAT) {
+			self.facts[id].flat = true;
 		} else if (words.length >= 4) {
 			switch (what) {
 				case SPV_ARRAY_STRIDE:
@@ -328,11 +347,40 @@ class SPIRVIds {
 		}
 	}
 
+	/// Works out what a type needs in memory without a layout of its own, from the types that it is made of.
+	private void measurePlain(SPIRVInstruction words, i64 id) {
+		i64 bytes = 0;
+		i64 alignment = 1;
+		if (words.op == SPV_OP_TYPE_STRUCT) {
+			for (i64 word = 2; word < words.length; word += 1) {
+				SPIRVId member = self.facts[self.id(words[word])];
+				alignment = Math.max(alignment, member.alignment);
+				bytes = Math.alignUp(bytes, member.alignment) + member.plainBytes;
+			}
+			bytes = Math.alignUp(bytes, alignment);
+		} else if (words.op == SPV_OP_TYPE_INT || words.op == SPV_OP_TYPE_FLOAT) {
+			bytes = i64(words[2]) / 8;
+			alignment = Math.max(bytes, 1);
+		} else if (words.length >= 4) {
+			SPIRVId element = self.facts[self.id(words[2])];
+			i64 count = words.op == SPV_OP_TYPE_ARRAY ? self.facts[self.id(words[3])].bytes : i64(words[3]);
+			bool isVector = words.op == SPV_OP_TYPE_VECTOR;
+			alignment = isVector ? element.alignment * (count == 2 ? 2 : 4) : element.alignment;
+			i64 step = isVector ? element.plainBytes : Math.alignUp(element.plainBytes, element.alignment);
+			bytes = step == 0 || count < 0 || count > I64_MAX / step ? 0 : count * step;
+		}
+		self.facts[id].plainBytes = bytes;
+		self.facts[id].alignment = alignment;
+	}
+
 	/// Works out the size of the type or constant that an instruction declares. The ones that it is made of come before it in
 	/// the module.
 	void measure(SPIRVInstruction words) {
 		if (words.length < 3) {
 			return;
+		}
+		if (words.op != SPV_OP_CONSTANT) {
+			self.measurePlain(words, self.id(words[1]));
 		}
 		u32 op = words.op;
 		i64 id = self.id(words[1]);
@@ -344,6 +392,8 @@ class SPIRVIds {
 			self.facts[id].bytes = i64(first) / 8;
 			// Whether an integer has a sign.
 			self.facts[id].detail = op == SPV_OP_TYPE_INT && words.length >= 4 ? words[3] : 0;
+		} else if (op == SPV_OP_TYPE_RUNTIME_ARRAY) {
+			self.facts[id].bytes = self.facts[self.id(first)].bytes;
 		} else if (op == SPV_OP_TYPE_STRUCT) {
 			for (i64 i = 0; i < words.length - 2; i += 1) {
 				i64 type = self.id(words[2 + i]);
@@ -402,7 +452,7 @@ class SPIRVIds {
 			i64 type = self.id(self.facts[self.id(self.facts[v].target)].target);
 			ShaderNumberKind? kind = self.numbers(type);
 			if (self.facts[v].location >= 0 && kind != null) {
-				found.push(ShaderVariable(self.facts[v].location, kind));
+				found.push(ShaderVariable(self.facts[v].location, kind, self.facts[v].flat));
 			} else if (self.facts[v].location >= 0 || self.hasNumberedMember(type)) {
 				return null;
 			}
@@ -537,6 +587,11 @@ string readSPIRVString(const MemoryRange<u8> words) {
 	return u32(width == 16 ? 1 : (width == 32 ? 2 : 4)) << ((mode - SPV_MODE_DENORM_PRESERVE) * 3);
 }
 
+string floatModeName(u32 mode) {
+	Vector<string> modes = ["DenormPreserve", "DenormFlushToZero", "SignedZeroInfNanPreserve", "RoundingModeRTE", "RoundingModeRTZ"];
+	return modes[i64(mode - SPV_MODE_DENORM_PRESERVE)];
+}
+
 /// Throws if the entry point asks for a way of computing that isn't in `has`. The error has Vulkan's name for it.
 ///
 /// A driver doesn't refuse such a shader, and computes in its own way: NVIDIA's `abs` and `floor` take a NaN for a
@@ -546,9 +601,25 @@ void requireFloatModes(u32 wanted, u32 has, string entryPoint) {
 	if (missing == 0) {
 		return;
 	}
-	Vector<string> modes = ["DenormPreserve", "DenormFlushToZero", "SignedZeroInfNanPreserve", "RoundingModeRTE", "RoundingModeRTZ"];
 	i64 bit = i64(Bits.ctz32(missing));
-	throw InvalidArgumentError(f"the shader '{entryPoint}' needs shader{modes[bit / 3]}Float{16 << i32(bit % 3)}, which this Vulkan device lacks");
+	throw InvalidArgumentError(f"the shader '{entryPoint}' needs shader{floatModeName(SPV_MODE_DENORM_PRESERVE + u32(bit / 3))}Float{16 << i32(bit % 3)}, which this Vulkan device lacks");
+}
+
+/// Throws if the entry point asks for two ways of computing where the device has one for several widths. `apart` says which widths
+/// the device keeps apart: all, only 32 bits from the others, or none. Vulkan leaves undefined what else happens.
+void requireOneWay(u32 wanted, u32 one, u32 other, i32 apart, string entryPoint) {
+	u32 first = (wanted >> ((one - SPV_MODE_DENORM_PRESERVE) * 3)) & 7;
+	u32 second = (wanted >> ((other - SPV_MODE_DENORM_PRESERVE) * 3)) & 7;
+	// The bits of 16, 32 and 64 are 1, 2 and 4.
+	bool collides = (first & second) != 0;
+	if (apart == FLOAT_WIDTHS_TOGETHER) {
+		collides = first != 0 && second != 0;
+	} else if (apart == FLOAT_32_APART) {
+		collides = collides || ((first & 5) != 0 && (second & 5) != 0);
+	}
+	if (collides) {
+		throw InvalidArgumentError(f"the shader '{entryPoint}' asks for {floatModeName(one)} and {floatModeName(other)}, and this Vulkan device can't have both for these widths of floats");
+	}
 }
 
 /// The buffers, textures and samplers of descriptor set 0 that entry point `entryPoint` of `code` uses,
@@ -569,6 +640,7 @@ SPIRVInterface reflectSPIRV(const MemoryRange<u8> code, string entryPoint) {
 	}
 	SPIRVIds ids = SPIRVIds(bound);
 	SPIRVInterface out = SPIRVInterface();
+	SPIRVSampling sampling = SPIRVSampling();
 	Vector<i64> variables = [];
 	// The inputs and outputs that the entry point lists.
 	Vector<i64> interfaces = [];
@@ -583,8 +655,10 @@ SPIRVInterface reflectSPIRV(const MemoryRange<u8> code, string entryPoint) {
 		}
 		if (op == SPV_OP_FUNCTION && words.length >= 5) {
 			function = ids.id(words[2]);
+			sampling.parameters = 0;
 		} else if (function != 0) {
 			ids.noteUses(words, function);
+			sampling.note(ids, words, function);
 		} else {
 			switch (op) {
 				case SPV_OP_ENTRY_POINT:
@@ -611,8 +685,13 @@ SPIRVInterface reflectSPIRV(const MemoryRange<u8> code, string entryPoint) {
 					} else {
 						ids.decorateMember(words);
 					}
-				case SPV_OP_TYPE_INT, SPV_OP_TYPE_FLOAT, SPV_OP_TYPE_VECTOR, SPV_OP_TYPE_MATRIX, SPV_OP_TYPE_ARRAY, SPV_OP_TYPE_STRUCT, SPV_OP_CONSTANT:
+				case SPV_OP_TYPE_INT, SPV_OP_TYPE_FLOAT, SPV_OP_TYPE_VECTOR, SPV_OP_TYPE_MATRIX, SPV_OP_TYPE_ARRAY, SPV_OP_TYPE_RUNTIME_ARRAY, SPV_OP_TYPE_STRUCT, SPV_OP_CONSTANT:
 					ids.measure(words);
+				case SPV_OP_TYPE_BOOL:
+					if (words.length >= 2) {
+						ids.facts[ids.id(words[1])].plainBytes = 4;
+						ids.facts[ids.id(words[1])].alignment = 4;
+					}
 				case SPV_OP_TYPE_POINTER:
 					if (words.length >= 4) {
 						i64 id = ids.id(words[1]);
@@ -657,6 +736,7 @@ SPIRVInterface reflectSPIRV(const MemoryRange<u8> code, string entryPoint) {
 	ids.reachFrom(entry);
 	out.inputs = ids.numbered(interfaces, SPV_INPUT);
 	out.outputs = ids.numbered(interfaces, SPV_OUTPUT);
+	Vector<SPIRVPair> pairs = sampling.resolved(ids);
 	i64? pushed = null;
 	for v in variables {
 		SPIRVId variable = ids.facts[v];
@@ -667,6 +747,8 @@ SPIRVInterface reflectSPIRV(const MemoryRange<u8> code, string entryPoint) {
 		i64 pointee = ids.id(ids.facts[ids.id(variable.target)].target);
 		if (storage == SPV_PUSH_CONSTANT) {
 			pushed = pointee;
+		} else if (storage == SPV_WORKGROUP) {
+			out.workgroupBytes = Math.alignUp(out.workgroupBytes, ids.facts[pointee].alignment) + ids.facts[pointee].plainBytes;
 		}
 		if (variable.binding < 0) {
 			continue;
@@ -682,11 +764,11 @@ SPIRVInterface reflectSPIRV(const MemoryRange<u8> code, string entryPoint) {
 		} else if (isBlock && storage == SPV_UNIFORM) {
 			out.bindings.push(ShaderBindingInfo(variable.binding, ShaderBindingKind.UniformBuffer, readOnly = true, byteSize = held.bytes));
 		} else if (storage == SPV_UNIFORM_CONSTANT && held.op == SPV_OP_TYPE_SAMPLER) {
-			out.bindings.push(ShaderBindingInfo(variable.binding, ShaderBindingKind.Sampler, readOnly = true));
+			out.bindings.push(ShaderBindingInfo(variable.binding, ShaderBindingKind.Sampler, readOnly = true, compares = comparesWith(pairs, v, entryPoint)));
 		} else if (storage == SPV_UNIFORM_CONSTANT && held.op == SPV_OP_TYPE_IMAGE) {
 			// `Sampled` is 1 for a sampled image and 2 for a storage image.
 			bool sampled = held.detail == 1;
-			out.bindings.push(ShaderBindingInfo(variable.binding, sampled ? ShaderBindingKind.SampledTexture : ShaderBindingKind.StorageTexture, readOnly = sampled || readOnly, texture = ids.shape(code, pointee, entryPoint)));
+			out.bindings.push(ShaderBindingInfo(variable.binding, sampled ? ShaderBindingKind.SampledTexture : ShaderBindingKind.StorageTexture, readOnly = sampled || readOnly, texture = ids.shape(code, pointee, entryPoint), samplers = samplersOf(ids, pairs, v)));
 		} else {
 			throw InvalidArgumentError(f"SPIR-V entry point '{entryPoint}' uses an unsupported resource at binding {variable.binding}: combined image samplers and descriptor arrays are not bound");
 		}
@@ -697,4 +779,31 @@ SPIRVInterface reflectSPIRV(const MemoryRange<u8> code, string entryPoint) {
 		out.bindings.push(ShaderBindingInfo(slot, ShaderBindingKind.StorageBuffer, readOnly = true, byteSize = ids.facts[pushed].bytes));
 	}
 	return out;
+}
+
+/// One bit for each sampler slot whose sampler `pairs` has with the variable `texture`.
+u32 samplersOf(SPIRVIds ids, Vector<SPIRVPair> pairs, i64 texture) {
+	u32 slots = 0;
+	for pair in pairs {
+		i64 slot = i64(ids.facts[pair.sampler].binding) - GPU_BIND_SAMPLERS;
+		if (pair.texture == texture && slot >= 0 && slot < GPU_BIND_SLOTS) {
+			slots |= u32(1) << u32(slot);
+		}
+	}
+	return slots;
+}
+
+/// Whether the entry point compares with the variable `sampler`, or null if it doesn't use it.
+bool? comparesWith(Vector<SPIRVPair> pairs, i64 sampler, string entryPoint) {
+	bool? compares = null;
+	for pair in pairs {
+		if (pair.sampler != sampler) {
+			continue;
+		}
+		if (compares != null && compares != pair.compares) {
+			throw InvalidArgumentError(f"SPIR-V entry point '{entryPoint}' uses one sampler for comparing and for plain texels, and no sampler does both");
+		}
+		compares = pair.compares;
+	}
+	return compares;
 }

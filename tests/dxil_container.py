@@ -161,7 +161,8 @@ def needed(types: list[tuple[int, list[int]]], records: list[tuple[int, int, lis
 def module(records: list[tuple[int, int, list[int]]], threads: tuple[int, int, int]) -> dict:
     """What the validator wants of a module: scalars only, one function of type `void ()`, which calls every function
     that is declared, and the named metadata. Gives the entry point's name, what it calls, the constants that it adds and
-    multiplies with, among which are a buffer's offsets and strides, and the offset and lanes (a mask) of each store."""
+    multiplies with, among which are a buffer's offsets and strides, the offset and lanes (a mask) of each store, and for each
+    texture's register its shape, 24 bits up, the type of its numbers, 16 bits up, and a bit for each sampler that it's read with."""
     def of(block: int, *codes: int) -> list[list[int]]:
         return [operands for where, code, operands in records if where == block and code in codes]
 
@@ -195,6 +196,7 @@ def module(records: list[tuple[int, int, list[int]]], threads: tuple[int, int, i
     constants = [operands[0] >> 1 if code == 4 else None for where, code, operands in records if where == 11 and code != 1]
     known = dict(enumerate(constants, len(values)))
     here, called, added, multiplied, offsets, stored = len(values) + len(constants), set(), set(), set(), {}, set()
+    handles, read = {}, {}  # the register of each handle, and what is read with the samplers in which registers
     exact = set()  # the numbers of the calls that compute with fractions
     for n, (code, operands) in enumerate([(code, operands) for where, code, operands in records if where == 12 and code != 1]):
         if code == 34:
@@ -205,6 +207,11 @@ def module(records: list[tuple[int, int, list[int]]], threads: tuple[int, int, i
             if "ufferStore" in names[callee]:
                 _, _, where_to, _, *_, mask = [here - each for each in operands[4:13]]
                 stored.add((offsets.get(where_to, 0), known[mask]))
+            if names[callee] == "dx.op.createHandle":
+                handles[here] = known[here - operands[7]]
+            if names[callee].startswith("dx.op.sample"):
+                picture, sampler = (handles[here - each] for each in operands[5:7])
+                read[picture] = read.get(picture, 0) | 1 << sampler
             here += types[types[operands[2]][1][1]][0] != 2
         else:
             if code == 2 and operands[2] in (0, 2):
@@ -234,10 +241,11 @@ def module(records: list[tuple[int, int, list[int]]], threads: tuple[int, int, i
     assert has.pop(0, 0) == flags, f"the module's flags are {has}, and it needs {flags:#x}"
     assert has == ({4: [*threads]} if stage == "cs" else {}), "the threads of a group"
     resources = [*((2, *row[3:5]) for row in constant_buffers), *((1, *row[3:5]) for row in samplers),
-                 *((4 if row[6] == 11 else 3, *row[3:5]) for row in views), *((7, *row[3:5]) for row in writes)]
+                 *((4 if row[6] == 11 else 3, *row[3:5]) for row in views), *((7 if row[6] == 11 else 6, *row[3:5]) for row in writes)]
     return {"entry": names[entry], "calls": called, "strings": strings, "added": added, "multiplied": multiplied, "stored": stored,
             "state": state[0] if state else [], "model": (stage, *model), "features": features, "rows": rows or [None] * 3,
-            "resources": [(*each, each[2]) for each in resources]}
+            "resources": [(*each, each[2]) for each in resources],
+            "textures": {row[4]: row[6] << 24 | row[8][1] << 16 | read.get(row[4], 0) for row in views if row[6] != 11}}
 
 
 def md5_of_blocks(data: bytes) -> bytes:
@@ -269,15 +277,15 @@ def digest(data: bytes) -> bytes:
 
 
 def verify_dxil(data: bytes, threads: tuple[int, int, int] = (64, 1, 1)) -> dict:
-    """Checks a container: its digest, its five parts in the order and at the offsets that the validator computes, and
+    """Checks a container: its digest, its parts in the order and at the offsets that the validator computes, and
     that the signatures, the pipeline's part, the header and the bitcode say the same about the shader, whose groups
     have `threads` if it computes."""
     assert data[:4] == b"DXBC", "missing DXBC magic"
     assert data[4:20] == digest(data[20:]), "DXBC MD5 checksum mismatch"
     version, total, count = words(data[20:32])
-    assert version == 1 and total == len(data) and count == len(PARTS)
+    assert version == 1 and total == len(data)
     parts, end = {}, 32 + 4 * count
-    for i, tag in enumerate(PARTS):
+    for i, tag in enumerate(PARTS if count == len(PARTS) else [*PARTS, "PRIV"]):
         at = word(data, 32 + 4 * i)
         assert at == end and data[at:at + 4] == tag.encode(), f"{tag} is part {i} and follows the one before"
         end = at + 8 + word(data, at + 4)
@@ -301,6 +309,9 @@ def verify_dxil(data: bytes, threads: tuple[int, int, int] = (64, 1, 1)) -> dict
     assert (model, 6, minor) == made.pop("model") and model == stage, "one stage and one model"
     assert made.pop("features") == features, "the features that the module needs"
     assert made.pop("resources") == resources, "the module's resources, in the order of the pipeline's part"
+    textures = made.pop("textures")
+    facts = b"btrc" + struct.pack("<16I", *(textures.get(slot, 0) for slot in range(16))) if textures else None
+    assert parts.get("PRIV") == facts, "what the shader reads its textures for"
     for listed, elements, table in zip(made.pop("rows"), (inputs, outputs), ("ISG1", "OSG1")):
         said = [(row[1], KINDS[row[2]], row[8], row[7], row[4]) for row in listed or []]
         assert said == [(each.name, each.kind, each.register, each.lanes.bit_count(), [each.index]) for each in elements], f"{table} and the module"
