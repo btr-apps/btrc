@@ -78,6 +78,12 @@ HWND? controlOf(HWND parent, string kind) {
 	return view != null ? controlOf(view, kind) : found;
 }
 
+/// The button or the switch with `title`.
+HWND buttonOf(HWND parent, string title) {
+	HWND view = given(FindWindowExW(parent, null, utf8ToWideNullTerminated("btrc"), null));
+	return given(FindWindowExW(view, null, utf8ToWideNullTerminated("Button"), utf8ToWideNullTerminated(title)));
+}
+
 HWND given(HWND? control) {
 	if (control == null) {
 		throw StateError("a control isn't there");
@@ -117,10 +123,14 @@ void press(HWND top, u64 key, bool isExtended = false) {
 	PostMessageW(target, RELEASE_KEY, key, about | 0xC0000000);
 }
 
+bool isIn(HWND top, u32 loop) {
+	return (stateOf(top).flags & loop) != 0;
+}
+
 /// Waits until Windows says that the thread of `top` is in its own loop, or isn't any more.
-bool waitFor(HWND top, u32 loop, bool isIn) {
+bool waitFor(HWND top, u32 loop, bool isThere) {
 	for (i64 i = 0; i < 500; i += 1) {
-		if ((stateOf(top).flags & loop) != 0 == isIn) {
+		if (isIn(top, loop) == isThere) {
 			return true;
 		}
 		Clock.sleepMillis(20);
@@ -153,16 +163,16 @@ void drive(MainSender<string> questions, Atomic<i64> answered) {
 	Asker app = Asker(questions, answered);
 	HWND top = windowOf("Sound");
 	app.ask("at first");
-	HWND button = given(controlOf(top, "Button"));
-	HWND slider = given(controlOf(top, "msctls_trackbar32"));
-	click(slider, 0.25);
-	app.ask("the slider clicked at a quarter");
+	click(given(controlOf(top, "msctls_trackbar32")));
+	app.ask("the slider clicked in the middle");
 	press(top, RIGHT, true);
 	app.ask("a step to the right");
-	click(button);
-	app.ask("the switch or the button clicked");
+	click(buttonOf(top, "Start Muted"));
+	app.ask("the switch clicked");
 	press(top, SPACE);
 	app.ask("Space");
+	click(buttonOf(top, "Reset Sound"));
+	app.ask("the button clicked");
 	for (i64 i = 0; i < 6; i += 1) {
 		press(top, TAB);
 		app.ask("");
@@ -170,14 +180,14 @@ void drive(MainSender<string> questions, Atomic<i64> answered) {
 	}
 	PostMessageW(top, SYSTEM_COMMAND, OPEN_MENU, 0x20);
 	bool isOpen = waitFor(top, IN_MENU, true);
-	app.ask("an answer during a menu");
-	Console.print(f"menu open before and after it: {isOpen && (stateOf(top).flags & IN_MENU) != 0}");
+	app.ask("while a menu is open");
+	Console.print(f"open before and after: {isOpen && isIn(top, IN_MENU)}");
 	PostMessageW(top, END_MENU, 0, 0);
 	waitFor(top, IN_MENU, false);
 	PostMessageW(top, SYSTEM_COMMAND, SIZE_WITH_KEYS, 0);
 	bool isSizing = waitFor(top, IN_MOVE_OR_SIZE, true);
-	app.ask("an answer while an edge moves");
-	Console.print(f"in the loop for the size before and after it: {isSizing && (stateOf(top).flags & IN_MOVE_OR_SIZE) != 0}");
+	app.ask("while an edge moves");
+	Console.print(f"moving before and after: {isSizing && isIn(top, IN_MOVE_OR_SIZE)}");
 	PostMessageW(top, PRESS_KEY, RETURN, 1);
 	waitFor(top, IN_MOVE_OR_SIZE, false);
 	PostMessageW(top, CLOSE, 0, 0);

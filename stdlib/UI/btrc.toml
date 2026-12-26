@@ -484,6 +484,7 @@ modules = [
 	"Backends/Win32ControlLook.btrc",
 	"Backends/Win32Controls.btrc",
 	"Backends/Win32Drawing.btrc",
+	"Backends/Win32Element.btrc",
 	"Backends/Win32Frames.btrc",
 	"Backends/Win32Input.btrc",
 	"Backends/Win32Keys.btrc",
@@ -492,7 +493,10 @@ modules = [
 	"Backends/Win32Palette.btrc",
 	"Backends/Win32Peers.btrc",
 	"Backends/Win32Program.btrc",
+	"Backends/Win32Read.btrc",
+	"Backends/Win32Reader.btrc",
 	"Backends/Win32Scroll.btrc",
+	"Backends/Win32Taskbar.btrc",
 	"Backends/Win32Text.btrc",
 	"Backends/Win32Window.btrc",
 	"Services/Win32FileDialog.btrc",
@@ -551,10 +555,10 @@ symbols = [
 	"SetCapture", "ReleaseCapture", "GetCapture", "GetDoubleClickTime", "GetCursorPos", "arrowCursor", "SetCursor", "SetScrollInfo", "GetScrollInfo",
 	"ShowScrollBar", "GetPointerType", "GetPointerInfo", "TrackMouseEvent", "GetComboBoxInfo", "CreateMenu", "CreatePopupMenu", "InsertMenuItemW",
 	"DeleteMenu", "GetMenuItemCount", "DestroyMenu", "SetMenu", "DrawMenuBar", "SetMenuInfo", "TrackPopupMenuEx", "ExcludeClipRect",
-	"GetCurrentProcess", "SetForegroundWindow", "GetActiveWindow", "RegisterWindowMessageW", "GetSystemMetricsForDpi", "CreateIconIndirect",
-	"DestroyIcon", "programIcon", "RECT", "POINT", "MSG", "PAINTSTRUCT", "WNDCLASSEXW", "ACTCTXW", "BITMAPINFO", "MARGINS", "MONITORINFO",
-	"MONITORINFOEXW", "DEVMODEW", "SCROLLINFO", "DWM_TIMING_INFO", "POINTER_INFO", "TRACKMOUSEEVENT", "COMBOBOXINFO", "MENUITEMINFOW", "MENUINFO",
-	"ICONINFO",
+	"GetCurrentProcess", "SetForegroundWindow", "AllowSetForegroundWindow", "GetActiveWindow", "RegisterWindowMessageW", "GetCommandLineW",
+	"FindWindowExW", "GetWindowThreadProcessId", "GetSystemMetricsForDpi", "CreateIconIndirect", "DestroyIcon", "programIcon", "RECT", "POINT", "MSG",
+	"PAINTSTRUCT", "WNDCLASSEXW", "ACTCTXW", "BITMAPINFO", "MARGINS", "MONITORINFO", "MONITORINFOEXW", "DEVMODEW", "SCROLLINFO", "DWM_TIMING_INFO",
+	"POINTER_INFO", "TRACKMOUSEEVENT", "COMBOBOXINFO", "MENUITEMINFOW", "MENUINFO", "ICONINFO",
 ]
 
 [native.bindings.resources]
@@ -680,6 +684,10 @@ GetCurrentProcess = { status = "nullWin" }
 SetForegroundWindow = { status = "none" }
 GetActiveWindow = { status = "none", result = "nullable_handle:HWND" }
 RegisterWindowMessageW = { status = "none", parameters = { arg0 = "wide_text" } }
+AllowSetForegroundWindow = { status = "none" }
+GetCommandLineW = { status = "nullWin", result = "view:ForeignWriteView" }
+FindWindowExW = { status = "none", result = "nullable_handle:HWND", parameters = { arg0 = "nullable", arg1 = "nullable", arg2 = "wide_text", arg3 = "nullable_wide_text" } }
+GetWindowThreadProcessId = { status = "none", parameters = { arg1 = "raw_buffer" } }
 GetSystemMetricsForDpi = { status = "none" }
 CreateIconIndirect = { status = "nullWin", parameters = { arg0 = "handle:ICONINFO" } }
 DestroyIcon = { status = "none" }
@@ -771,12 +779,15 @@ GlobalFree = { status = "none", result = "nullable_handle:Win32Memory" }
 [[native.bindings]]
 module = "Library.UI.RawShell"
 os = ["windows"]
-sdk-header = ["windows.h", "combaseapi.h", "shellapi.h", "shobjidl.h", "oleacc.h"]
+sdk-header = ["windows.h", "combaseapi.h", "shellapi.h", "shobjidl.h", "propsys.h", "oleacc.h"]
 symbols = [
 	"CoInitializeEx", "makeNames", "IAccPropServices_SetHwndPropStr", "makeFileDialog", "freeShellText", "SHCreateItemFromParsingName", "Shell_NotifyIconW", "NOTIFYICONDATAW", "COMDLG_FILTERSPEC",
 	"IFileDialog_SetOptions", "IFileDialog_SetTitle", "IFileDialog_SetFileName", "IFileDialog_SetFileTypes", "IFileDialog_SetDefaultExtension",
 	"IFileDialog_SetFolder", "IFileDialog_Show", "IFileDialog_GetResult", "IFileOpenDialog_GetResults",
 	"IShellItemArray_GetCount", "IShellItemArray_GetItemAt", "IShellItem_GetDisplayName",
+	"CoUninitialize", "makeEntry", "makeTaskList", "makeTaskMenu", "PROPERTYKEY",
+	"IShellLinkW_SetPath", "IShellLinkW_SetArguments", "IShellLinkW_SetIconLocation", "IShellLinkW_QueryInterface", "IPropertyStore_SetValue", "IPropertyStore_Commit",
+	"IObjectCollection_AddObject", "ICustomDestinationList_BeginList", "ICustomDestinationList_AddUserTasks", "ICustomDestinationList_CommitList",
 ]
 
 [native.bindings.resources]
@@ -784,6 +795,11 @@ HWND.module = "Library.UI.RawWin32"
 Win32Icon.module = "Library.UI.RawWin32"
 # A dialog to open files is a dialog for files. The header for C doesn't say so.
 FileDialog = { types = ["IFileDialog *", "IFileOpenDialog *"], ownership = "counted", retain = "btrc__com_addref_call__", release = "btrc__com_release_call__" }
+# An entry is an object like all others, and a list that one adds to is a list. The headers for C don't say so.
+ShellLink = { types = ["IShellLinkW *", "IUnknown *"], ownership = "counted", retain = "btrc__com_addref_call__", release = "btrc__com_release_call__" }
+# A value of any kind, which only its address says.
+PropertyValue = { types = ["PROPVARIANT *"], ownership = "borrowed" }
+TaskList = { types = ["IObjectCollection *", "IObjectArray *"], ownership = "counted", retain = "btrc__com_addref_call__", release = "btrc__com_release_call__" }
 
 [native.bindings.fields]
 cbSize = "size"
@@ -810,6 +826,15 @@ IFileOpenDialog_GetResults = { parameters = { arg1 = "out_handle:IShellItemArray
 IShellItemArray_GetCount = { parameters = { arg1 = "out" } }
 IShellItemArray_GetItemAt = { parameters = { arg2 = "out_handle:IShellItem" } }
 IShellItem_GetDisplayName = { parameters = { arg2 = "out_view:ForeignWriteView" } }
+makeEntry = { of = "CoCreateInstance", parameters = { arg1 = "null", arg4 = "out_handle:ShellLink" } }
+makeTaskList = { of = "CoCreateInstance", parameters = { arg1 = "null", arg4 = "out_handle:TaskList" } }
+makeTaskMenu = { of = "CoCreateInstance", parameters = { arg1 = "null", arg4 = "out_handle:ICustomDestinationList" } }
+IShellLinkW_SetPath = { parameters = { arg1 = "wide_text" } }
+IShellLinkW_SetArguments = { parameters = { arg1 = "wide_text" } }
+IShellLinkW_SetIconLocation = { parameters = { arg1 = "wide_text" } }
+IShellLinkW_QueryInterface = { parameters = { arg2 = "out_handle:IPropertyStore" } }
+IPropertyStore_SetValue = { parameters = { arg2 = "as:u64" } }
+ICustomDestinationList_BeginList = { parameters = { arg1 = "out", arg3 = "out_handle:TaskList" } }
 
 [[native.bindings]]
 module = "Library.UI.RawCompositor"
@@ -926,3 +951,195 @@ ID2D1RenderTarget_DrawRoundedRectangle = { parameters = { arg4 = "null" } }
 ID2D1RenderTarget_DrawEllipse = { parameters = { arg4 = "null" } }
 ID2D1RenderTarget_DrawLine = { parameters = { arg5 = "null" } }
 ID2D1RenderTarget_EndDraw = { status = "none", parameters = { arg1 = "null", arg2 = "null" } }
+
+[[native.libraries]]
+os = ["windows"]
+modules = ["Library.UI.RawReader"]
+system = "uiautomationcore"
+
+[[native.libraries]]
+os = ["windows"]
+modules = ["Library.UI.RawReaderValues"]
+system = "oleaut32"
+
+# The texts and lists that a reader gets.
+[[native.bindings]]
+module = "Library.UI.RawReaderValues"
+os = ["windows"]
+sdk-header = ["windows.h", "oleauto.h"]
+symbols = ["makeReaderText", "makeReaderList", "SafeArrayPutElement"]
+
+[native.bindings.resources]
+# Windows ends both, since it gets them as the answer to a question.
+ReaderText = { types = ["BSTR"], ownership = "borrowed" }
+ReaderList = { types = ["SAFEARRAY *"], ownership = "borrowed" }
+
+[native.bindings.overrides]
+makeReaderText = { of = "SysAllocString", status = "nullWin", parameters = { arg0 = "wide_text" } }
+makeReaderList = { of = "SafeArrayCreateVector", status = "nullWin" }
+SafeArrayPutElement = { parameters = { arg1 = "raw_buffer", arg2 = "raw_buffer" } }
+
+# What a window tells screen readers. Each `…Part` writes an object of the program to an address that Windows gave.
+[[native.bindings]]
+module = "Library.UI.RawReader"
+os = ["windows"]
+sdk-header = ["windows.h", "uiautomation.h"]
+symbols = [
+	"giveReader", "hostOfWindow", "UiaClientsAreListening", "UiaRaiseAutomationEvent",
+	"pressingPart", "turningPart", "valuePart", "rangePart", "scrollingPart", "fragmentPart", "rootPart", "simpleToFragment", "simplePart", "choosingPart", "openingPart",
+]
+
+[native.bindings.resources]
+HWND.module = "Library.UI.RawWin32"
+# Where C wants an object written, which only its address says.
+ObjectResult = { types = ["void **"], ownership = "borrowed" }
+HostResult = { types = ["IRawElementProviderSimple **"], ownership = "borrowed" }
+
+[native.bindings.overrides]
+giveReader = { of = "UiaReturnRawElementProvider", status = "none" }
+hostOfWindow = { of = "UiaHostProviderFromHwnd", parameters = { elprov = "as:u64" } }
+UiaClientsAreListening = { status = "none" }
+UiaRaiseAutomationEvent = { status = "none" }
+pressingPart = { of = "IInvokeProvider_QueryInterface", status = "none", parameters = { ppvObject = "as:u64" } }
+turningPart = { of = "IToggleProvider_QueryInterface", status = "none", parameters = { ppvObject = "as:u64" } }
+valuePart = { of = "IValueProvider_QueryInterface", status = "none", parameters = { ppvObject = "as:u64" } }
+rangePart = { of = "IRangeValueProvider_QueryInterface", status = "none", parameters = { ppvObject = "as:u64" } }
+scrollingPart = { of = "IScrollProvider_QueryInterface", status = "none", parameters = { ppvObject = "as:u64" } }
+fragmentPart = { of = "IRawElementProviderFragment_QueryInterface", status = "none", parameters = { ppvObject = "as:u64" } }
+rootPart = { of = "IRawElementProviderFragmentRoot_QueryInterface", status = "none", parameters = { ppvObject = "as:u64" } }
+simpleToFragment = { of = "IRawElementProviderSimple_QueryInterface", status = "none", parameters = { ppvObject = "as:u64" } }
+simplePart = { of = "IRawElementProviderSimple_QueryInterface", status = "none", parameters = { ppvObject = "as:u64" } }
+choosingPart = { of = "ISelectionItemProvider_QueryInterface", status = "none", parameters = { ppvObject = "as:u64" } }
+openingPart = { of = "IExpandCollapseProvider_QueryInterface", status = "none", parameters = { ppvObject = "as:u64" } }
+
+[[native.bindings.com-sinks]]
+name = "SimpleSink"
+thread = "ui"
+handle-pattern = '^IRawElementProviderSimple\s*\*$'
+handle-c-type = "IRawElementProviderSimple *"
+iids = ["d6dd68d1-86fd-4332-8666-9abedea2d24c", "00000000-0000-0000-0000-000000000000"]
+methods = [
+	{ name = "options", c-result = "HRESULT", result = "i32", closed-value = "-2147220991", params = [{ name = "result", role = "view", view = "ForeignWriteView", c-type = "void *" }] },
+	{ name = "pattern", c-result = "HRESULT", result = "i32", closed-value = "-2147220991", params = [{ name = "id", c-type = "int", type = "i32" }, { name = "result", role = "view", view = "ForeignWriteView", c-type = "void *" }] },
+	{ name = "property", c-result = "HRESULT", result = "i32", closed-value = "-2147220991", params = [{ name = "id", c-type = "int", type = "i32" }, { name = "result", role = "view", view = "ForeignWriteView", c-type = "void *" }] },
+	{ name = "host", c-result = "HRESULT", result = "i32", closed-value = "-2147220991", params = [{ name = "result", role = "view", view = "ForeignWriteView", c-type = "void *" }] },
+	{ name = "nextPart", c-result = "HRESULT", result = "i32", closed-value = "-2147467262", params = [{ name = "_id", role = "view", view = "ForeignReadView", c-type = "const void *" }, { name = "result", role = "view", view = "ForeignWriteView", c-type = "void *" }] },
+]
+
+[[native.bindings.com-sinks]]
+name = "FragmentSink"
+thread = "ui"
+handle-pattern = '^IRawElementProviderFragment\s*\*$'
+handle-c-type = "IRawElementProviderFragment *"
+iids = ["f7063da8-8359-439c-9297-bbc5299a7d87"]
+methods = [
+	{ name = "navigate", c-result = "HRESULT", result = "i32", closed-value = "-2147220991", params = [{ name = "way", c-type = "int", type = "i32" }, { name = "result", role = "view", view = "ForeignWriteView", c-type = "void *" }] },
+	{ name = "runtimeId", c-result = "HRESULT", result = "i32", closed-value = "-2147220991", params = [{ name = "result", role = "view", view = "ForeignWriteView", c-type = "void *" }] },
+	{ name = "bounds", c-result = "HRESULT", result = "i32", closed-value = "-2147220991", params = [{ name = "result", role = "view", view = "ForeignWriteView", c-type = "void *" }] },
+	{ name = "embedded", c-result = "HRESULT", result = "i32", closed-value = "-2147220991", params = [{ name = "result", role = "view", view = "ForeignWriteView", c-type = "void *" }] },
+	{ name = "focus", c-result = "HRESULT", result = "i32", closed-value = "-2147220991", params = [] },
+	{ name = "root", c-result = "HRESULT", result = "i32", closed-value = "-2147220991", params = [{ name = "result", role = "view", view = "ForeignWriteView", c-type = "void *" }] },
+]
+
+[[native.bindings.com-sinks]]
+name = "RootSink"
+thread = "ui"
+handle-pattern = '^IRawElementProviderFragmentRoot\s*\*$'
+handle-c-type = "IRawElementProviderFragmentRoot *"
+iids = ["620ce2a5-ab8f-40a9-86cb-de3c75599b58"]
+methods = [
+	{ name = "elementAt", c-result = "HRESULT", result = "i32", closed-value = "-2147220991", params = [{ name = "x", c-type = "double", type = "f64" }, { name = "y", c-type = "double", type = "f64" }, { name = "result", role = "view", view = "ForeignWriteView", c-type = "void *" }] },
+	{ name = "focused", c-result = "HRESULT", result = "i32", closed-value = "-2147220991", params = [{ name = "result", role = "view", view = "ForeignWriteView", c-type = "void *" }] },
+]
+
+[[native.bindings.com-sinks]]
+name = "InvokeSink"
+thread = "ui"
+handle-pattern = '^IInvokeProvider\s*\*$'
+handle-c-type = "IInvokeProvider *"
+iids = ["54fcb24b-e18e-47a2-b4d3-eccbe77599a2"]
+methods = [
+	{ name = "press", c-result = "HRESULT", result = "i32", closed-value = "-2147220991", params = [] },
+]
+
+[[native.bindings.com-sinks]]
+name = "ToggleSink"
+thread = "ui"
+handle-pattern = '^IToggleProvider\s*\*$'
+handle-c-type = "IToggleProvider *"
+iids = ["56d00bd0-c4f4-433c-a836-1a52a57e0892"]
+methods = [
+	{ name = "turn", c-result = "HRESULT", result = "i32", closed-value = "-2147220991", params = [] },
+	{ name = "state", c-result = "HRESULT", result = "i32", closed-value = "-2147220991", params = [{ name = "result", role = "view", view = "ForeignWriteView", c-type = "void *" }] },
+]
+
+[[native.bindings.com-sinks]]
+name = "ValueSink"
+thread = "ui"
+handle-pattern = '^IValueProvider\s*\*$'
+handle-c-type = "IValueProvider *"
+iids = ["c7935180-6fb3-4201-b174-7df73adbf64a"]
+methods = [
+	{ name = "set", c-result = "HRESULT", result = "i32", closed-value = "-2147220991", params = [{ name = "text", role = "view", view = "ForeignReadView", c-type = "const void *" }] },
+	{ name = "value", c-result = "HRESULT", result = "i32", closed-value = "-2147220991", params = [{ name = "result", role = "view", view = "ForeignWriteView", c-type = "void *" }] },
+	{ name = "isFixed", c-result = "HRESULT", result = "i32", closed-value = "-2147220991", params = [{ name = "result", role = "view", view = "ForeignWriteView", c-type = "void *" }] },
+]
+
+[[native.bindings.com-sinks]]
+name = "RangeSink"
+thread = "ui"
+handle-pattern = '^IRangeValueProvider\s*\*$'
+handle-c-type = "IRangeValueProvider *"
+iids = ["36dc7aef-33e6-4691-afe1-2be7274b3d33"]
+methods = [
+	{ name = "set", c-result = "HRESULT", result = "i32", closed-value = "-2147220991", params = [{ name = "to", c-type = "double", type = "f64" }] },
+	{ name = "value", c-result = "HRESULT", result = "i32", closed-value = "-2147220991", params = [{ name = "result", role = "view", view = "ForeignWriteView", c-type = "void *" }] },
+	{ name = "isFixed", c-result = "HRESULT", result = "i32", closed-value = "-2147220991", params = [{ name = "result", role = "view", view = "ForeignWriteView", c-type = "void *" }] },
+	{ name = "most", c-result = "HRESULT", result = "i32", closed-value = "-2147220991", params = [{ name = "result", role = "view", view = "ForeignWriteView", c-type = "void *" }] },
+	{ name = "least", c-result = "HRESULT", result = "i32", closed-value = "-2147220991", params = [{ name = "result", role = "view", view = "ForeignWriteView", c-type = "void *" }] },
+	{ name = "large", c-result = "HRESULT", result = "i32", closed-value = "-2147220991", params = [{ name = "result", role = "view", view = "ForeignWriteView", c-type = "void *" }] },
+	{ name = "small", c-result = "HRESULT", result = "i32", closed-value = "-2147220991", params = [{ name = "result", role = "view", view = "ForeignWriteView", c-type = "void *" }] },
+]
+
+[[native.bindings.com-sinks]]
+name = "ChoiceSink"
+thread = "ui"
+handle-pattern = '^ISelectionItemProvider\s*\*$'
+handle-c-type = "ISelectionItemProvider *"
+iids = ["2acad808-b2d4-452d-a407-91ff1ad167b2"]
+methods = [
+	{ name = "select", c-result = "HRESULT", result = "i32", closed-value = "-2147220991", params = [] },
+	{ name = "add", c-result = "HRESULT", result = "i32", closed-value = "-2147220991", params = [] },
+	{ name = "remove", c-result = "HRESULT", result = "i32", closed-value = "-2147220991", params = [] },
+	{ name = "isSelected", c-result = "HRESULT", result = "i32", closed-value = "-2147220991", params = [{ name = "result", role = "view", view = "ForeignWriteView", c-type = "void *" }] },
+	{ name = "list", c-result = "HRESULT", result = "i32", closed-value = "-2147220991", params = [{ name = "result", role = "view", view = "ForeignWriteView", c-type = "void *" }] },
+]
+
+[[native.bindings.com-sinks]]
+name = "OpenSink"
+thread = "ui"
+handle-pattern = '^IExpandCollapseProvider\s*\*$'
+handle-c-type = "IExpandCollapseProvider *"
+iids = ["d847d3a5-cab0-4a98-8c32-ecb45c59ad24"]
+methods = [
+	{ name = "open", c-result = "HRESULT", result = "i32", closed-value = "-2147220991", params = [] },
+	{ name = "shut", c-result = "HRESULT", result = "i32", closed-value = "-2147220991", params = [] },
+	{ name = "state", c-result = "HRESULT", result = "i32", closed-value = "-2147220991", params = [{ name = "result", role = "view", view = "ForeignWriteView", c-type = "void *" }] },
+]
+
+[[native.bindings.com-sinks]]
+name = "ScrollSink"
+thread = "ui"
+handle-pattern = '^IScrollProvider\s*\*$'
+handle-c-type = "IScrollProvider *"
+iids = ["b38b8077-1fc3-42a5-8cae-d40c2215055a"]
+methods = [
+	{ name = "scroll", c-result = "HRESULT", result = "i32", closed-value = "-2147220991", params = [{ name = "across", c-type = "int", type = "i32" }, { name = "down", c-type = "int", type = "i32" }] },
+	{ name = "scrollTo", c-result = "HRESULT", result = "i32", closed-value = "-2147220991", params = [{ name = "across", c-type = "double", type = "f64" }, { name = "down", c-type = "double", type = "f64" }] },
+	{ name = "across", c-result = "HRESULT", result = "i32", closed-value = "-2147220991", params = [{ name = "result", role = "view", view = "ForeignWriteView", c-type = "void *" }] },
+	{ name = "down", c-result = "HRESULT", result = "i32", closed-value = "-2147220991", params = [{ name = "result", role = "view", view = "ForeignWriteView", c-type = "void *" }] },
+	{ name = "acrossShown", c-result = "HRESULT", result = "i32", closed-value = "-2147220991", params = [{ name = "result", role = "view", view = "ForeignWriteView", c-type = "void *" }] },
+	{ name = "downShown", c-result = "HRESULT", result = "i32", closed-value = "-2147220991", params = [{ name = "result", role = "view", view = "ForeignWriteView", c-type = "void *" }] },
+	{ name = "canAcross", c-result = "HRESULT", result = "i32", closed-value = "-2147220991", params = [{ name = "result", role = "view", view = "ForeignWriteView", c-type = "void *" }] },
+	{ name = "canDown", c-result = "HRESULT", result = "i32", closed-value = "-2147220991", params = [{ name = "result", role = "view", view = "ForeignWriteView", c-type = "void *" }] },
+]

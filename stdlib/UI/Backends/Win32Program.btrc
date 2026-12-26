@@ -55,6 +55,12 @@ class MessageRoom {
 		return start;
 	}
 
+	/// Writes numbers there, and returns their address.
+	i64 holdWords(MemoryRange<u64> words) {
+		self.room.writeBytesAt(0, words.asBytes());
+		return i64(self.room.rawAddress());
+	}
+
 	private i64 holdAt(i64 place, string text) {
 		const MemoryRange<u8> bytes = utf8ToWideNullTerminated(text).asBytes();
 		if (place + bytes.length > self.length) {
@@ -200,9 +206,9 @@ class Win32Program {
 		return made;
 	}
 
-	/// Makes a window that is never seen and has no owner.
-	HWND openHidden() {
-		return CreateWindowExW(WS_EX_TOOLWINDOW, utf8ToWideNullTerminated(WINDOW_CLASS), utf8ToWideNullTerminated(""), WS_POPUP, 0, 0, 0, 0, null);
+	/// Makes a window that is never seen and has no owner. Another process finds it by `name`.
+	HWND openHidden(string name) {
+		return CreateWindowExW(WS_EX_TOOLWINDOW, utf8ToWideNullTerminated(WINDOW_CLASS), utf8ToWideNullTerminated(name), WS_POPUP, 0, 0, 0, 0, null);
 	}
 
 	/// Makes a control of Windows in `around`, which knows it by `number`.

@@ -1,0 +1,297 @@
+//! Win32Reader: tells screen readers what a window shows, through UI Automation. Each view that says something is an element, in the
+//! order in which the app has described them. The element of a control names the control's window, so that Windows knows both as one.
+
+import Library.Core.Collections.{Handle, HandleMap};
+import Library.Geometry.Rect;
+import Library.Interop.Windows.WideString;
+import Library.UI.Backends.{Win32Constants, Win32Element, Win32Peers, Win32Read};
+import Library.UI.ControlCatalog;
+import Library.UI.Inspection;
+import Library.UI.Items.ShownItem;
+import Library.UI.{RawReader, RawReaderValues};
+import Library.UI.Tree.{ControlHost, NodeHandlers, ViewTree};
+import Library.UI.View.View;
+
+const i32 DONE = 0;
+/// The view is gone, and with it what a reader has asked for.
+const i32 IS_GONE = -2147220991;
+const i32 HAS_NO_PART = -2147467262;
+/// `UIA_E_INVALIDOPERATION`
+const i32 IS_NOT_POSSIBLE = -2146233079;
+/// The object of another part was written, which belongs to the same element from then on.
+const i32 IS_PART = 2;
+/// Windows calls the elements on the thread of the window, and they are the window's own.
+const u32 ON_OWN_THREAD = 0x21;
+/// The number that every runtime number of a part of a window begins with.
+const u32 BELOW_WINDOW = 3;
+const u64 IS_NOTHING = 0;
+const u64 IS_NUMBER = 3;
+const u64 IS_TEXT = 8;
+const u64 IS_BOOL = 11;
+const u64 TRUE_IN_COM = 0xFFFF;
+/// How long a text that a reader sets can be, in UTF-16.
+const i64 MOST_UNITS = 1 << 20;
+
+/// The numbers of the interfaces of UI Automation.
+class ReaderNumbers {
+	const GUID simple = readerNumber(0xD6DD68D1, 0x86FD, 0x4332, 0x86669ABEDEA2D24C);
+	const GUID fragment = readerNumber(0xF7063DA8, 0x8359, 0x439C, 0x9297BBC5299A7D87);
+	const GUID root = readerNumber(0x620CE2A5, 0xAB8F, 0x40A9, 0x86CBDE3C75599B58);
+	const GUID unknown = readerNumber(0x00000000, 0x0000, 0x0000, 0xC000000000000046);
+
+	ReaderNumbers() {}
+}
+
+GUID readerNumber(u32 first, u16 second, u16 third, u64 last) {
+	GUID id = GUID(first, second, third);
+	for (i64 i = 0; i < 8; i += 1) {
+		id.Data4[i] = u8((last >> (56 - 8 * u64(i))) & 0xFF);
+	}
+	return id;
+}
+
+/// Whether `node` is the cell of an item.
+bool isCell(ControlHost host, Handle<View> node) {
+	NodeHandlers? own = host.handlers[node];
+	return own.shownItem != null;
+}
+
+/// The number that UI Automation has for what `node` is.
+i32 readerKindOf(ControlHost host, Handle<View> node) {
+	ShownItem? item = shownItemOf(host, node);
+	if (item != null) {
+		return item.level == null ? UIA_LIST_ITEM : UIA_TREE_ITEM;
+	}
+	ControlKind kind = host.tree.kindOf(node);
+	Handle<View> cell = kind == ControlKind.Viewport ? host.tree.firstChildOf(node) : Handle();
+	ShownItem? first = cell.isNone ? null : shownItemOf(host, cell);
+	if (first != null) {
+		return first.level == null ? UIA_LIST : UIA_TREE;
+	}
+	switch (kind) {
+		case ControlKind.Button, ControlKind.Switch:
+			// A switch is a button that has two states, as in the settings of Windows.
+			return 50000;
+		case ControlKind.Picker:
+			return 50003;
+		case ControlKind.TextField, ControlKind.SearchField:
+			return 50004;
+		case ControlKind.Image, ControlKind.Canvas:
+			return 50006;
+		case ControlKind.ProgressIndicator, ControlKind.LevelIndicator:
+			return 50012;
+		case ControlKind.Slider:
+			return 50015;
+		case ControlKind.SegmentedControl:
+			return 50018;
+		case ControlKind.Label, ControlKind.Row:
+			return 50020;
+		case ControlKind.Toolbar:
+			return 50021;
+		case ControlKind.WebView:
+			return 50030;
+		case ControlKind.Window, ControlKind.Popover, ControlKind.Dialog:
+			return 50032;
+		case ControlKind.Viewport:
+			return 50033;
+		default:
+			return 50026;
+	}
+}
+
+/// The elements of one window, which are made when a reader asks for them.
+class Win32Reader {
+	private const HandleMap<View, Win32Element> elements = HandleMap<View, Win32Element>();
+	private Win32Element? window = null;
+	const ReaderNumbers numbers = ReaderNumbers();
+	/// One value for Windows: what it is, and then the value itself.
+	private MemoryRange<u64> value = MemoryRange.allocate<u64>(3);
+	@weak IRead? shown = null;
+
+	Win32Reader() {}
+
+	/// Answers WM_GETOBJECT, or returns null when something else than an element is asked for.
+	i64? answer(u64 first, i64 second) {
+		return (second & 0xFFFFFFFF) == UIA_ROOT_OBJECT ? self.elementOf(Handle()).answer(first, second) : null;
+	}
+
+	/// The element of `node`, or of the whole window for none.
+	Win32Element elementOf(Handle<View> node) {
+		Win32Element? known = node.isNone ? self.window : self.elements[node];
+		if (known != null) {
+			return known;
+		}
+		Win32Element made = Win32Element(self, node);
+		if (node.isNone) {
+			self.window = made;
+		} else {
+			self.elements[node] = made;
+		}
+		return made;
+	}
+
+	/// Whether `node` is an element. The others only hold views, which then belong to the next one around them.
+	bool isRead(ControlHost host, Handle<View> node) {
+		if (isCell(host, node)) {
+			return true;
+		}
+		ViewTree tree = host.tree;
+		ControlKind kind = tree.kindOf(node);
+		switch (kind) {
+			case ControlKind.Label:
+				return !tree.textOf(node).isEmpty;
+			case ControlKind.Row:
+				// The control in it has the name of the row.
+				return !tree.titleOf(node).isEmpty && !self.isNamedInside(tree, node, tree.titleOf(node));
+			case ControlKind.Grid, ControlKind.Surface, ControlKind.Image, ControlKind.Canvas, ControlKind.Section, ControlKind.Form:
+				return !readerNameOf(tree, node).isEmpty;
+			default:
+				return true;
+		}
+	}
+
+	private bool isNamedInside(ViewTree tree, Handle<View> node, string name) {
+		Handle<View> child = tree.firstChildOf(node);
+		while (!child.isNone) {
+			if (readerNameOf(tree, child) == name || self.isNamedInside(tree, child, name)) {
+				return true;
+			}
+			child = tree.nextSiblingOf(child);
+		}
+		return false;
+	}
+
+	/// The elements in `node`, or in the whole window, in the order in which one reads them.
+	Vector<Handle<View>> childrenOf(ControlHost host, Handle<View> node) {
+		Vector<Handle<View>> children = [];
+		if (node.isNone) {
+			self.collect(host, host.root, children);
+		} else {
+			self.collect(host, node, children);
+		}
+		if (!node.isNone && host.tree.kindOf(node) == ControlKind.Viewport) {
+			// A list uses the views of its rows again, so only their places say which one comes first.
+			IRead? shown = self.shown;
+			if (shown != null) {
+				children.sortBy((one, other) => comparePlaces(shown.readPlaceOf(one), shown.readPlaceOf(other)));
+			}
+		}
+		return children;
+	}
+
+	private void collect(ControlHost host, Handle<View> node, Vector<Handle<View>> into) {
+		ViewTree tree = host.tree;
+		Handle<View> child = tree.firstChildOf(node);
+		while (!child.isNone) {
+			if (tree.isVisible(child)) {
+				if (self.isRead(host, child)) {
+					into.push(child);
+				} else {
+					self.collect(host, child, into);
+				}
+			}
+			child = tree.nextSiblingOf(child);
+		}
+	}
+
+	/// The element that `node` is in, or none for the window.
+	Handle<View> parentOf(ControlHost host, Handle<View> node) {
+		Handle<View> parent = host.tree.parentOf(node);
+		while (!parent.isNone && !self.isRead(host, parent)) {
+			parent = host.tree.parentOf(parent);
+		}
+		return parent;
+	}
+
+	/// Writes a value as Windows wants it: 24 bytes, with its kind first.
+	void write(ForeignWriteView result, u64 kind, u64 value) {
+		self.value[0] = kind;
+		self.value[1] = value;
+		self.value[2] = 0;
+		result.writeBytesAt(0, self.value.asBytes());
+	}
+
+	void writeText(ForeignWriteView result, string text) {
+		self.write(result, IS_TEXT, makeReaderText(utf8ToWideNullTerminated(text.replace("\0", ""))).rawAddress());
+	}
+
+	/// Tells the readers that `node` has the keys now. Windows does so itself for a control of its own.
+	void tellFocus(Handle<View> node) {
+		if (UiaClientsAreListening() != 0) {
+			self.elementOf(node).tell(UIA_FOCUS_CHANGED);
+		}
+	}
+
+	/// Forgets the element of `node`, which is gone. A reader that still has it is told so.
+	@ui void forget(Handle<View> node) {
+		Win32Element? known = self.elements[node];
+		if (known != null) {
+			self.elements.remove(node);
+			known.end();
+		}
+	}
+
+	@ui void end() {
+		for (i64 i = 0; i < self.elements.slotCount; i += 1) {
+			self.elements[self.elements.handleAt(i)]?.end();
+		}
+		self.elements.clear();
+		self.window?.end();
+		self.window = null;
+	}
+}
+
+/// What a reader calls the cell of an item: the texts in it, one after the other, unless the app has given it a name.
+string cellNameOf(ViewTree tree, Handle<View> node) {
+	string own = readerNameOf(tree, node);
+	if (!own.isEmpty) {
+		return own;
+	}
+	Vector<string> texts = [];
+	collectTexts(tree, node, texts);
+	return string.join(texts, ", ");
+}
+
+void collectTexts(ViewTree tree, Handle<View> node, Vector<string> into) {
+	Handle<View> child = tree.firstChildOf(node);
+	while (!child.isNone) {
+		if (tree.isVisible(child)) {
+			string text = tree.kindOf(child) == ControlKind.Label ? readerNameOf(tree, child) : "";
+			if (text.isEmpty) {
+				collectTexts(tree, child, into);
+			} else {
+				into.push(text);
+			}
+		}
+		child = tree.nextSiblingOf(child);
+	}
+}
+
+/// What a reader calls `node`.
+string readerNameOf(ViewTree tree, Handle<View> node) {
+	ControlKind kind = tree.kindOf(node);
+	if (kind == ControlKind.Label) {
+		return tree.ariaLabelOf(node).trim().isEmpty ? tree.textOf(node) : tree.ariaLabelOf(node);
+	}
+	string spoken = spokenNameOf(kind, tree.ariaLabelOf(node), tree.titleOf(node));
+	if (!spoken.isEmpty || kind == ControlKind.Picker || kind == ControlKind.SegmentedControl) {
+		// The title of these two is what is chosen.
+		return spoken;
+	}
+	string title = tree.titleOf(node);
+	return title.isEmpty && isWin32Field(kind) ? tree.placeholderOf(node) : title;
+}
+
+/// What a reader says that `node` is set to, or empty.
+string readerValueOf(ViewTree tree, Handle<View> node) {
+	ControlKind kind = tree.kindOf(node);
+	if (kind == ControlKind.Picker || kind == ControlKind.SegmentedControl) {
+		return tree.chosenOptionOf(node);
+	}
+	return isWin32Field(kind) || kind == ControlKind.Slider ? tree.textOf(node) : "";
+}
+
+i64 comparePlaces(Rect one, Rect other) {
+	f64 apart = one.y == other.y ? one.x - other.x : one.y - other.y;
+	return apart < 0.0 ? -1 : (apart > 0.0 ? 1 : 0);
+}

@@ -21,7 +21,6 @@ const f64 LEAST_SCROLL = 0.5;
 /// How far an arrow key scrolls, how much of a page stays when a key scrolls by one, and the room around what a key has brought into view.
 const f64 ARROW_SCROLL = 40.0;
 const f64 PAGE_REST = 40.0;
-const f64 VIEW_MARGIN = 12.0;
 /// How wide the room for a bar is, the bar itself, and the bar under the pointer. How short its thumb can be.
 const f64 BAR_ROOM = 12.0;
 const f64 BAR_WIDTH = 3.0;
@@ -134,19 +133,6 @@ class Win32Scroll {
 		return true;
 	}
 
-	/// Scrolls until `node`, which a key has given the focus, is seen with its row.
-	void bringIn(UISession session, Handle<View> node) {
-		ControlHost host = session.host;
-		Handle<View> view = self.scrollerOf(host, node);
-		Handle<View> parent = host.tree.parentOf(node);
-		Handle<View> whole = !parent.isNone && host.tree.kindOf(parent) == ControlKind.Row ? parent : node;
-		Rect? shown = view.isNone || view == node ? null : host.layout.frame.rectOf(host.tree, view);
-		Rect? rect = host.layout.frame.rectOf(host.tree, whole);
-		if (shown != null && rect != null) {
-			self.begin(view, barOf(host.tree, view, shown, true) == null ? 0.0 : missing(rect.x, rect.right, shown.x, shown.right), missing(rect.y, rect.bottom, shown.y, shown.bottom));
-		}
-	}
-
 	private void begin(Handle<View> view, f64 x, f64 y) {
 		self.target = view;
 		self.restX = x;
@@ -253,12 +239,4 @@ Handle<View> firstScroller(ViewTree tree, Handle<View> node) {
 		child = tree.nextSiblingOf(child);
 	}
 	return Handle();
-}
-
-/// How far to scroll until what goes from `start` to `end` is between `from` and `to`. If it doesn't fit, its start is.
-f64 missing(f64 start, f64 end, f64 from, f64 to) {
-	if (start - VIEW_MARGIN < from || end - start + 2.0 * VIEW_MARGIN > to - from) {
-		return start - VIEW_MARGIN - from;
-	}
-	return Math.max(0.0, end + VIEW_MARGIN - to);
 }

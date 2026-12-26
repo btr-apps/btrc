@@ -3,7 +3,7 @@
 import Library.Core.Concurrency.MainQueue;
 import Library.Geometry.Rect;
 import Library.Interop.Windows.WideString;
-import Library.UI.Backends.{UIBackend, Win32Backend, Win32Constants, Win32Frames, Win32Palette, Win32Program, Win32Window};
+import Library.UI.Backends.{UIBackend, Win32Backend, Win32Constants, Win32Frames, Win32Palette, Win32Program, Win32Taskbar, Win32Window};
 import Library.UI.{RawCommonControls, RawWin32};
 import Library.UI.Services.{UIServices, Win32Services};
 import Library.UI.ThemeCatalog;
@@ -37,8 +37,16 @@ class Win32Application implements IUIApplication {
 	private const Win32Services given = Win32Services();
 	/// The message that says that the taskbar was started anew.
 	private u32 newTaskbar = 0;
+	/// Opens one more window, in an app that has such a one.
+	private Function<void()>? another = null;
 
-	public void run(Function<void()> open, Function<void()> end) {
+	public bool hasManyWindows { get => true; }
+
+	public void run(Function<void()> open, Function<void()>? another, Function<void()> end) {
+		if (another != null && askRunningApp()) {
+			return;
+		}
+		self.another = another;
 		Win32Calls calls = Win32Calls((window, message, first, second, _id, _own) => {
 			return @weak(self)?.takeCall(window, message, first, second) || 0;
 		});
@@ -53,7 +61,7 @@ class Win32Application implements IUIApplication {
 
 	private void runWith(Win32Program program, Win32Calls calls, Function<void()> open, Function<void()> end) {
 		try {
-			HWND bell = program.openHidden();
+			HWND bell = program.openHidden(nameOfApp());
 			followCalls(calls, bell, 0, 0);
 			self.bell = bell;
 			MainThread.wakeWith(() => {
@@ -63,6 +71,9 @@ class Win32Application implements IUIApplication {
 			self.given.onBar = () => self.showBar();
 			self.given.begin(program, bell);
 			open();
+			if (self.another != null) {
+				offerWindowInTaskbar();
+			}
 			while (!self.places.isEmpty) {
 				self.handleNext(program);
 				self.closeLeft();
@@ -76,13 +87,25 @@ class Win32Application implements IUIApplication {
 			self.places.clear();
 			HWND? bell = self.bell;
 			self.bell = null;
+			self.another = null;
 			if (bell != null) {
 				DestroyWindow(bell);
 			}
 		}
 	}
 
-	/// Handles what other threads have posted: that a refresh of a display has come, or that they have values for this one.
+	/// The message comes after the handler that asks. It also comes while a menu or a dialog is open.
+	@noThrow public void askForWindow() {
+		HWND? bell = self.bell;
+		try {
+			if (bell != null) {
+				PostMessageW(bell, WM_APP_WINDOW, 0, 0);
+			}
+		} catch (IError ignored) {}
+	}
+
+	/// Handles what other threads have posted: that a refresh of a display has come, that they have values for this one, or that the
+	/// app needs one more window.
 	@noThrow private i64 takeCall(u64 window, u32 message, u64 first, i64 second) {
 		try {
 			switch (message) {
@@ -93,6 +116,12 @@ class Win32Application implements IUIApplication {
 					HWND? bell = self.bell;
 					if (!takeValues() && bell != null) {
 						PostMessageW(bell, WM_APP_WAKE, 0, 0);
+					}
+					return 0;
+				case WM_APP_WINDOW:
+					Function<void()>? another = self.another;
+					if (another != null) {
+						another();
 					}
 					return 0;
 				case WM_APP_ASK:

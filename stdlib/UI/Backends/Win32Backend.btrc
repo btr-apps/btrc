@@ -8,7 +8,7 @@ import Library.Core.Collections.{Handle, HandleMap};
 import Library.Geometry.{Point, Rect};
 import Library.Image.Color;
 import Library.Interop.Windows.WideString;
-import Library.UI.Backends.{UIBackend, Win32Areas, Win32Capture, Win32Constants, Win32ControlLook, Win32Controls, Win32Drawing, Win32Frames, Win32Input, Win32Keys, Win32Look, Win32Menus, Win32Palette, Win32Peers, Win32Program, Win32Text, Win32Window};
+import Library.UI.Backends.{UIBackend, Win32Areas, Win32Capture, Win32Constants, Win32ControlLook, Win32Controls, Win32Drawing, Win32Frames, Win32Input, Win32Keys, Win32Look, Win32Menus, Win32Palette, Win32Peers, Win32Program, Win32Read, Win32Reader, Win32Text, Win32Window};
 import Library.UI.ControlCatalog;
 import Library.UI.FrameBuffer;
 import Library.UI.Input.HeldKeys;
@@ -24,7 +24,7 @@ import Library.UI.View.View;
 const f64 RATE_WITHOUT_DISPLAY = 1.0;
 
 /// The views of one window of Windows.
-public class Win32Backend implements IUIBackend, IFrameCapture {
+public class Win32Backend implements IUIBackend, IFrameCapture, IRead {
 	/// The window that it fills, which it closes at the end.
 	const Win32Window window;
 	private const Win32Program program;
@@ -52,6 +52,8 @@ public class Win32Backend implements IUIBackend, IFrameCapture {
 	private Handle<View> ringed = Handle();
 	private Rect ring = Rect();
 	private Win32Area? ringArea = null;
+	/// What screen readers get, once one has asked.
+	private Win32Reader? reader = null;
 	/// The controls that have got another size.
 	private const Vector<Handle<View>> resized = [];
 	/// The controls that have to be drawn again.
@@ -153,6 +155,11 @@ public class Win32Backend implements IUIBackend, IFrameCapture {
 				i64 painted = passToWindow(window, message, first, second);
 				self.coverBarLine();
 				return painted;
+			case WM_GETOBJECT:
+				Win32Reader reader = self.reader || Win32Reader();
+				reader.shown = self;
+				self.reader = reader;
+				return reader.answer(first, second);
 			case WM_INITMENUPOPUP:
 				self.bar?.refresh(first);
 				return null;
@@ -949,6 +956,7 @@ public class Win32Backend implements IUIBackend, IFrameCapture {
 			self.ringed = Handle();
 			self.ring = Rect();
 		}
+		self.reader?.forget(handle);
 		if (peer == null) {
 			return;
 		}
@@ -1114,9 +1122,42 @@ public class Win32Backend implements IUIBackend, IFrameCapture {
 		SetFocus(isFocused && control != null ? control : self.window.handle());
 		UISession? session = self.live;
 		if (isFocused && self.isByKey && session != null) {
-			self.input.scroll.bringIn(session, handle);
 			self.askForFrame();
 		}
+		if (isFocused) {
+			self.reader?.tellFocus(handle);
+		}
+	}
+
+	// What a screen reader asks.
+
+	public ControlHost? readHost { get => self.live.host; }
+
+	public HWND readRoot { get => self.window.handle(); }
+
+	public HWND? readWindowOf(Handle<View> node) {
+		Win32Peer? peer = self.peers[node];
+		return peer.control || peer.area.window;
+	}
+
+	public Rect readPlaceOf(Handle<View> node) {
+		Rect rect = node.isNone ? self.areas[0].rect : (self.peers[node].rect || Rect());
+		MemoryRange<POINT> corner = MemoryRange.allocate<POINT>(1);
+		ClientToScreen(self.window.handle(), corner);
+		return Rect(f64(corner[0].x) + rect.x * self.scale, f64(corner[0].y) + rect.y * self.scale, rect.width * self.scale, rect.height * self.scale);
+	}
+
+	public void readPress(Handle<View> node) {
+		HWND? control = self.peers[node].control;
+		if (control != null) {
+			PostMessageW(control, BM_CLICK, 0, 0);
+		}
+	}
+
+	public bool readIsSeen(Handle<View> node) {
+		UISession? session = self.live;
+		Win32Peer? peer = self.peers[node];
+		return session != null && peer != null && peer.rect.intersects(self.areaOf(session.host.tree, session.host.tree.parentOf(node)).rect);
 	}
 
 	public void beginBatchArrange() {}
@@ -1212,6 +1253,7 @@ public class Win32Backend implements IUIBackend, IFrameCapture {
 		self.isClosed = true;
 		self.frames.close();
 		try {
+			self.reader?.end();
 			for peer in self.peers.slots {
 				peer.menu.menu?.close();
 			}

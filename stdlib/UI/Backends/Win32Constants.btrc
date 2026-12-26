@@ -66,6 +66,8 @@ const u32 WM_APP_WAKE = 0x8002;
 const u32 WM_APP_ASK = 0x8003;
 /// Something has happened to an icon beside the clock: its number, and the message that a window would have got.
 const u32 WM_APP_TRAY = 0x8004;
+/// Asks for one more window of the app.
+const u32 WM_APP_WINDOW = 0x8005;
 
 // winuser.h: styles of windows.
 const u32 WS_OVERLAPPEDWINDOW = 0x00CF0000;
@@ -232,3 +234,31 @@ const f64 PIXELS_AN_INCH = 96.0;
 const u32 OBJID_CLIENT = 0xFFFFFFFC;
 /// The thread has windows, and calls to its objects come as messages.
 const u32 COINIT_APARTMENTTHREADED = 0x2;
+/// What UI Automation asks a window for with WM_GETOBJECT: -25 in 32 bits.
+const i64 UIA_ROOT_OBJECT = 0xFFFFFFE7;
+const i32 UIA_PARENT = 0;
+const i32 UIA_NEXT = 1;
+const i32 UIA_FIRST_CHILD = 3;
+const i32 UIA_LAST_CHILD = 4;
+const i32 UIA_INVOKE = 10000;
+const i32 UIA_VALUE = 10002;
+const i32 UIA_RANGE = 10003;
+const i32 UIA_SCROLL = 10004;
+const i32 UIA_TOGGLE = 10015;
+const i32 UIA_FOCUS_CHANGED = 20005;
+const i32 UIA_CONTROL_TYPE = 30003;
+const i32 UIA_NAME = 30005;
+const i32 UIA_HAS_FOCUS = 30008;
+const i32 UIA_CAN_FOCUS = 30009;
+const i32 UIA_IS_ENABLED = 30010;
+const i32 UIA_AUTOMATION_ID = 30011;
+const i32 UIA_IS_OFFSCREEN = 30022;
+const i32 UIA_EXPAND = 10005;
+const i32 UIA_SELECTION_ITEM = 10010;
+const i32 UIA_PLACE_IN_SET = 30152;
+const i32 UIA_SIZE_OF_SET = 30153;
+const i32 UIA_LEVEL = 30154;
+const i32 UIA_LIST_ITEM = 50007;
+const i32 UIA_LIST = 50008;
+const i32 UIA_TREE = 50023;
+const i32 UIA_TREE_ITEM = 50024;
