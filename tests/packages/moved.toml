@@ -192,6 +192,29 @@
 "test_text_buffer.TextBuffers.test_only_a_package_with_native_code_asks_whether_an_object_is_unique" = ["CoreErrors onlyAPackageWithNativeCodeAsksWhetherAnObjectIsUnique"]
 "test_vectors.Vectors.test_vector_swizzle_arity_and_assignability_errors" = ["CoreErrorsWithoutCore vectorSwizzleArityAndAssignabilityErrors1", "CoreErrorsWithoutCore vectorSwizzleArityAndAssignabilityErrors2", "CoreErrorsWithoutCore vectorSwizzleArityAndAssignabilityErrors3", "CoreErrorsWithoutCore vectorSwizzleArityAndAssignabilityErrors4", "CoreErrorsWithoutCore vectorSwizzleArityAndAssignabilityErrors5", "CoreErrorsWithoutCore vectorSwizzleArityAndAssignabilityErrors6", "CoreErrorsWithoutCore vectorSwizzleArityAndAssignabilityErrors7"]
 
+[moved.Crypto]
+"test_crypto_vectors.TestPublishedVectors.test_hmac_rfc4231" = ["Crypto hmacRfc4231"]
+"test_crypto_vectors.TestPublishedVectors.test_p256_ecdh_rfc5903_and_invalid_points" = ["Crypto p256EcdhRfc5903AndInvalidPoints"]
+"test_crypto_vectors.TestPublishedVectors.test_rsa_pss_wycheproof" = ["Crypto rsaPssWycheproof"]
+"test_crypto_vectors.TestPublishedVectors.test_rsa_signing_with_and_without_crt" = ["Crypto rsaSigningWithAndWithoutCrt"]
+"test_crypto_vectors.TestPublishedVectors.test_secretstream_frames_are_libsodiums" = ["Crypto secretstreamFramesAreLibsodiums"]
+"test_crypto_vectors.TestPublishedVectors.test_security_hardening_ed25519_rsa_pss_pbkdf2_and_keys" = ["Crypto securityHardeningEd25519RsaPssPbkdf2AndKeys"]
+"test_crypto_vectors.TestPublishedVectors.test_x25519_wycheproof_low_order_and_non_canonical_keys" = ["Crypto x25519WycheproofLowOrderAndNonCanonicalKeys"]
+"test_crypto_vectors.TestSecureChannel.test_a_peer_outside_the_trusted_keys_is_refused" = ["Crypto aPeerOutsideTheTrustedKeysIsRefused"]
+"test_crypto_vectors.TestSecureChannel.test_a_stranger_gets_nothing_before_the_user_confirms" = ["Crypto aStrangerGetsNothingBeforeTheUserConfirms"]
+"test_crypto_vectors.TestSecureChannel.test_an_attempt_to_pair_ends_with_its_first_handshake" = ["Crypto anAttemptToPairEndsWithItsFirstHandshake"]
+"test_crypto_vectors.TestSecureChannel.test_every_changed_byte_of_the_handshake_is_refused" = ["Crypto everyChangedByteOfTheHandshakeIsRefused"]
+"test_crypto_vectors.TestSecureChannel.test_frames_open_once_in_order_until_the_last" = ["Crypto framesOpenOnceInOrderUntilTheLast"]
+"test_crypto_vectors.TestSecureChannel.test_recorded_session_does_not_open_again" = ["Crypto recordedSessionDoesNotOpenAgain"]
+"test_crypto_vectors.TestSecureChannel.test_someone_in_the_middle_shows_other_names_and_codes" = ["Crypto someoneInTheMiddleShowsOtherNamesAndCodes"]
+"test_crypto_vectors.TestSecureChannel.test_unusable_messages_end_the_handshake" = ["Crypto unusableMessagesEndTheHandshake"]
+"test_stdlib_crypto_scripting.TestStdlibCrypto.test_aead_chacha20_poly1305_aesgcm_and_secretstream" = ["Crypto aeadChacha20Poly1305AesgcmAndSecretstream"]
+"test_stdlib_crypto_scripting.TestStdlibCrypto.test_authoritative_vectors_and_adversarial_rejections" = ["Crypto authoritativeVectorsAndAdversarialRejections"]
+"test_stdlib_crypto_scripting.TestStdlibCrypto.test_digests_fips180_4_rfc7693_legacy_and_reset" = ["Crypto digestsFips1804Rfc7693LegacyAndReset"]
+"test_stdlib_crypto_scripting.TestStdlibCrypto.test_hmac_hkdf_pbkdf2_hex_base64_and_constant_time" = ["Crypto hmacHkdfPbkdf2HexBase64AndConstantTime"]
+"test_stdlib_crypto_scripting.TestStdlibCrypto.test_x25519_ed25519_p256_rsa_random_keys_and_channel" = ["Crypto x25519Ed25519P256RsaRandomKeysAndChannel"]
+"test_crypto_memory.TestAllocations.test_calls_that_say_so_allocate_nothing_at_any_length" = ["Crypto callsThatSaySoAllocateNothingAtAnyLength"]
+
 [moved.GPU]
 "test_stdlib_gpu.TestStdlibGpu.test_command_encoder_state_machine_and_software_device" = ["GPU commandEncoderStateMachineAndSoftwareDevice"]
 "test_stdlib_gpu.TestStdlibGpu.test_formats_and_pipeline_state" = ["GPU formatsAndPipelineState"]
@@ -718,6 +741,8 @@
 "test_vectors.Vectors.test_dsp_and_gpu_effect_and_stage_checks" = "an error about main"
 "test_vectors.Vectors.test_main_cannot_read_a_compute_id_through_a_callback" = "an error about main"
 "test_vectors.Vectors.test_main_cannot_read_a_compute_invocation_id" = "an error about main"
+
+[left.Crypto]
 
 [left.GPU]
 "test_gpu_call.GpuCalls.test_textures_and_samplers_are_named_too" = "texturesAndSamplersAreNamedToo: line 1 that it prints is \"GPUTests_qGpuCalls_qTexturesAndSamplersAreNamedToo_qKernels_qshade 3 false\", not \"Host_qKernels_qshade 3 false\""

@@ -265,7 +265,7 @@ def take_data(made: Made) -> None:
 def started(command, *_, **options):
     """Stands in for `subprocess.run`."""
     words = [str(each) for each in ([command] if isinstance(command, (str, Path)) else command)]
-    if words[:2] == ["sh", "-c"] and "ulimit" in words[2]:
+    if words[:2] == ["sh", "-c"] and re.match(r"ulimit (-S )?-t ", words[2]):  # the runner has a time limit of its own
         words = words[3:]
     if words[0] not in PROGRAMS:
         refuse(f"runs {os.path.basename(words[0])}")
@@ -274,6 +274,8 @@ def started(command, *_, **options):
             if os.environ.get(name) != value and (name, value) != ("BTRC_REPORT", "fail")}
     if words[1:] or more or options.get("input"):
         refuse("gives its program arguments, variables or input")
+    if others := options.keys() - {"capture_output", "text", "timeout", "env", "cwd", "check", "encoding", "errors", "stdout", "stderr", "input"}:
+        refuse(f"starts its program with {', '.join(sorted(others))}")
     if options.get("stderr") == subprocess.STDOUT:
         refuse("joins the two streams")
     take_data(made)
