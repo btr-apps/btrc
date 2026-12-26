@@ -1,0 +1,337 @@
+//! MIDIManagerBackend: the MIDI devices of Android, with a cable or Bluetooth, and other apps.
+//!
+//! Android's service passes bytes of MIDI 1.0 on, each time with the time at which they came, and sends them at the time that they have. A
+//! device of MIDI 2.0 speaks 1.0 here too. One with Bluetooth is in the list as soon as any app has connected it.
+
+import Library.Audio.{MIDIMessage, MIDITranslator};
+import Library.Audio.MIDIDevices.{MIDIBackend, MIDIDevice};
+import Library.Audio.MIDIDevices.Android.RawMIDIManager;
+import Library.Core.Concurrency.{Atomic, AtomicSlot, Mutex};
+import Library.Core.Time.Clock;
+import Library.Interop.Android.{AndroidApp, RawAndroidApp};
+
+/// How long Android may take to open a device, which can mean that it starts another app.
+const i64 OPEN_WAIT = 10000000000;
+
+/// How long after its last message an output stays open. Android drops what a port hasn't passed on when it closes, and the 128 notes that
+/// can end then need this long on a cable of MIDI 1.0.
+const i64 LAST_WAIT = 130000000;
+
+/// Android's service, or null without an app or on a device that has no MIDI.
+@send MidiManager? midiManager() {
+	Context? context = AndroidApp.context();
+	return context == null ? null : Context_getSystemService(context, MIDI_SERVICE());
+}
+
+MidiManager neededManager() {
+	MidiManager? manager = midiManager();
+	if (manager == null) {
+		throw MIDIUnsupportedError("this device has no MIDI, or the program has no app");
+	}
+	return manager;
+}
+
+/// One direction of a device, with its place in Android.
+struct AndroidPort {
+	MIDIDevice device;
+	MidiDeviceInfo info;
+	i32 number;
+}
+
+/// A property of a device, or "".
+string propertyOf(MidiDeviceInfo info, string name) {
+	Bundle? properties = MidiDeviceInfo_getProperties(info);
+	return properties == null ? "" : BaseBundle_getString(properties, name) || "";
+}
+
+/// What a person calls a device. The property `name` of one with a cable has a number that is another each time.
+string nameOf(MidiDeviceInfo info) {
+	string product = propertyOf(info, PROPERTY_PRODUCT());
+	string name = product == "" ? propertyOf(info, PROPERTY_NAME()) : product;
+	return name == "" ? "MIDI" : name;
+}
+
+/// The name of a port: the device's, and for one of several also the port's own or its number.
+string portNameOf(string device, MidiDeviceInfoPortInfo port, bool isOnly) {
+	string own = MidiDeviceInfo_PortInfo_getName(port) || "";
+	return isOnly ? device : own == "" ? f"{device} {MidiDeviceInfo_PortInfo_getPortNumber(port) + 1}" : f"{device} {own}";
+}
+
+/// Everything that plays or listens. Android numbers the devices anew each time, so an id is made of what they say of themselves, and two that
+/// say the same are counted.
+Vector<AndroidPort> androidPorts() {
+	Vector<AndroidPort> all = [];
+	MidiManager? manager = midiManager();
+	MidiDeviceInfoArray? infos = manager == null ? null : MidiManager_getDevices(manager);
+	if (infos == null) {
+		return all;
+	}
+	Map<string, i64> known = {};
+	for info in infos {
+		string name = nameOf(info);
+		string maker = propertyOf(info, PROPERTY_MANUFACTURER());
+		i32 type = MidiDeviceInfo_getType(info);
+		string own = f"{type} {maker} {name} {propertyOf(info, PROPERTY_SERIAL_NUMBER())}";
+		i64 before = known[own] || 0;
+		known[own] = before + 1;
+		MidiDeviceInfoPortInfoArray? ports = MidiDeviceInfo_getPorts(info);
+		if (ports != null) {
+			addPorts(all, info, ports, f"{own} {before}", name, maker, type == TYPE_VIRTUAL() ? MIDIDeviceKind.Program : MIDIDeviceKind.Hardware);
+		}
+	}
+	return all;
+}
+
+/// Adds the ports of one device. What it plays comes out of an output port, and is an input of the app.
+void addPorts(Vector<AndroidPort> all, MidiDeviceInfo info, MidiDeviceInfoPortInfoArray ports, string own, string name, string maker, MIDIDeviceKind kind) {
+	i64 outputs = 0;
+	for each in ports {
+		outputs += MidiDeviceInfo_PortInfo_getType(each) == TYPE_OUTPUT() ? 1 : 0;
+	}
+	for each in ports {
+		bool isInput = MidiDeviceInfo_PortInfo_getType(each) == TYPE_OUTPUT();
+		i32 number = MidiDeviceInfo_PortInfo_getPortNumber(each);
+		string portName = portNameOf(name, each, (isInput ? outputs : ports.length - outputs) == 1);
+		all.push(AndroidPort(MIDIDevice(f"{own} {number}", portName, isInput, kind, maker), info, number));
+	}
+}
+
+/// The port of a device that the app has chosen.
+AndroidPort portOf(MIDIDevice device) {
+	for each in androidPorts() {
+		if (each.device.id == device.id && each.device.isInput == device.isInput) {
+			return each;
+		}
+	}
+	throw StateError(f"'{device.name}' isn't plugged in any more");
+}
+
+/// A device of Android's that is open for as long as something has it.
+class OpenAndroidDevice {
+	const MidiDevice java;
+
+	OpenAndroidDevice(MidiDevice java) {
+		self.java = java;
+	}
+
+	~OpenAndroidDevice() {
+		try {
+			MidiDevice_close(self.java);
+		} catch (IError isGone) {}
+	}
+}
+
+/// Opens a device, and waits until Android has done so. A device that comes too late is closed by Java, which nobody keeps it from.
+OpenAndroidDevice openAndroidDevice(AndroidPort port) {
+	MidiManager manager = neededManager();
+	AtomicSlot<MidiDevice> opened = AtomicSlot<MidiDevice>();
+	Mutex<bool> isAnswered = Mutex<bool>(false);
+	CondVar came = CondVar();
+	AndroidMIDIOpened listener = AndroidMIDIOpened((device) => {
+		try {
+			if (device != null) {
+				opened.tryPut(device);
+			}
+			isAnswered.lock().value = true;
+			came.wakeAll();
+		} catch (IError neverComes) {}
+	});
+	try {
+		MidiManager_openDevice(manager, port.info, listener, null);
+		i64 end = Clock.monotonicNanos() + OPEN_WAIT;
+		MutexGuard<bool> guard = isAnswered.lock();
+		while (!guard.value) {
+			i64 left = end - Clock.monotonicNanos();
+			if (left <= 0) {
+				throw StateError(f"Android hasn't opened '{port.device.name}' in time");
+			}
+			came.wait(guard, left);
+		}
+		MidiDevice? device = opened.tryTake();
+		if (device == null) {
+			throw StateError(f"Android can't open '{port.device.name}'");
+		}
+		return OpenAndroidDevice(device);
+	} finally {
+		listener.close();
+	}
+}
+
+/// Turns the bytes of a port into messages. Android can cut one anywhere. A port has one thread, so nothing ever waits for
+/// the lock.
+class PlayedBytes {
+	private const Mutex<MIDITranslator> translator = Mutex<MIDITranslator>(MIDITranslator());
+	private const MIDISource source;
+
+	PlayedBytes(MIDISource source) {
+		self.source = source;
+	}
+
+	/// `time` is 0 if the sender gave none.
+	@noThrow @send void take(ByteArray bytes, i64 offset, i64 count, i64 time) {
+		try {
+			MemoryRange<u8> own = MemoryRange.allocate<u8>(count);
+			bytes.read(own, offset);
+			i64 played = time == 0 ? Clock.monotonicNanos() : time;
+			for (i64 i = 0; i < count; i += 1) {
+				MIDIMessage? message = self.translator.lock().value.read(own[i]);
+				if (message != null) {
+					self.source.play(message, played);
+				}
+			}
+		} catch (IError outOfMemory) {
+			self.source.lose();
+		}
+	}
+}
+
+/// A device that plays.
+class MIDIManagerInput extends MIDIConnection {
+	private const OpenAndroidDevice device;
+	private const MidiOutputPort port;
+	private const AndroidMIDIReceiver receiver;
+
+	MIDIManagerInput(AndroidPort place, MIDISource source) {
+		super();
+		OpenAndroidDevice device = openAndroidDevice(place);
+		MidiOutputPort? port = MidiDevice_openOutputPort(device.java, place.number);
+		if (port == null) {
+			throw StateError(f"Android can't open '{place.device.name}'");
+		}
+		self.device = device;
+		self.port = port;
+		PlayedBytes played = PlayedBytes(source);
+		self.receiver = AndroidMIDIReceiver((bytes, offset, count, time) => {
+			if (bytes != null) {
+				played.take(bytes, i64(offset), i64(count), time);
+			}
+		});
+		MidiSender_connect(port, self.receiver);
+	}
+
+	@closes @noThrow @send public override void close() {
+		try {
+			MidiSender_disconnect(self.port, self.receiver);
+			MidiOutputPort_close(self.port);
+		} catch (IError isGone) {}
+		self.receiver.close(); // It waits for a call that still runs.
+	}
+}
+
+/// A device that listens. It has one sender at a time.
+class MIDIManagerOutput extends MIDIConnection {
+	private const OpenAndroidDevice device;
+	private const MidiInputPort port;
+	private MemoryRange<u8> bytes = MemoryRange.allocate<u8>(MAX_MIDI_BYTES);
+	private i64 lastTime = 0;
+
+	MIDIManagerOutput(AndroidPort place) {
+		super();
+		OpenAndroidDevice device = openAndroidDevice(place);
+		MidiInputPort? port = MidiDevice_openInputPort(device.java, place.number);
+		if (port == null) {
+			throw StateError(f"another app plays '{place.device.name}'");
+		}
+		self.device = device;
+		self.port = port;
+	}
+
+	@send public override void send(MIDIMessage message) {
+		i64 count = writeMIDIBytes(message, self.bytes);
+		if (count > 0) {
+			MidiReceiver_send(self.port, self.bytes, 0, i32(count), message.time);
+			self.lastTime = Math.max(message.time, Clock.monotonicNanos());
+		}
+	}
+
+	@send public override void cancel() {
+		MidiReceiver_flush(self.port);
+	}
+
+	@closes @noThrow @send public override void close() {
+		i64 left = self.lastTime + LAST_WAIT - Clock.monotonicNanos();
+		try {
+			if (left > 0) {
+				Clock.sleepMillis(Math.min(left, LAST_WAIT) / 1000000 + 1);
+			}
+			MidiInputPort_close(self.port);
+		} catch (IError isGone) {}
+	}
+}
+
+/// What Android tells a backend.
+class AndroidMIDIListener {
+	private const MidiManager manager;
+	private const AndroidMIDIChanges changes;
+
+	AndroidMIDIListener(MidiManager manager, IMIDIChanges told) {
+		self.manager = manager;
+		self.changes = AndroidMIDIChanges((_device) => {
+			told.tell();
+		}, (_device) => {
+			told.tell();
+		});
+		MidiManager_registerDeviceCallback(manager, self.changes, null);
+	}
+
+	@send ~AndroidMIDIListener() {
+		try {
+			MidiManager_unregisterDeviceCallback(self.manager, self.changes);
+		} catch (IError isGone) {}
+		self.changes.close();
+	}
+}
+
+/// Android's MIDI service. The app can come after it, since Android makes the activity when `main` has ended.
+class MIDIManagerBackend implements IMIDIBackend {
+	/// Who wants to hear of changes, and what hears them once there is an app.
+	private IMIDIChanges? changes = null;
+	private AndroidMIDIListener? listener = null;
+	private const Atomic<bool> isUsed = Atomic<bool>(true);
+
+	MIDIManagerBackend() {}
+
+	@send ~MIDIManagerBackend() {
+		self.isUsed.set(false);
+	}
+
+	@exclusive public Vector<MIDIDevice> devices() {
+		self.hear();
+		return androidPorts().map((each) => each.device);
+	}
+
+	public void listen(IMIDIChanges changes) {
+		Atomic<bool> isUsed = self.isUsed;
+		self.changes = changes;
+		self.hear();
+		// The end of the listener waits for a call of Android's that still runs, and Android's main thread may not wait. So this function
+		// doesn't have it: whoever hears of a change asks for the devices, and `devices` listens then.
+		AndroidApp.whenShown(() => {
+			if (isUsed.get()) {
+				changes.tell();
+			}
+			return isUsed.get();
+		});
+	}
+
+	/// Begins to listen once there is an app.
+	private void hear() {
+		IMIDIChanges? changes = self.changes;
+		MidiManager? manager = midiManager();
+		if (self.listener == null && changes != null && manager != null) {
+			self.listener = AndroidMIDIListener(manager, changes);
+		}
+	}
+
+	public i64? lookPause { get => null; }
+
+	public bool keepsTime { get => true; }
+
+	@exclusive public MIDIConnection openInput(MIDIDevice device, MIDISource source) {
+		return MIDIManagerInput(portOf(device), source);
+	}
+
+	@exclusive public MIDIConnection openOutput(MIDIDevice device) {
+		return MIDIManagerOutput(portOf(device));
+	}
+}

@@ -1,0 +1,165 @@
+//! AudioTap: the last sound of an audio thread, for those who look at it: a scope, a tuner, a spectrum.
+
+import Library.Core.Concurrency.{Atomic, BroadcastRing};
+
+/// How many samples an item of the ring has: two in each of its four numbers.
+const i64 ITEM_SAMPLES = 8;
+
+/// Passes on what an audio thread plays or hears to any number of readers. The audio thread never waits, locks or allocates, and it doesn't
+/// know who reads.
+///
+/// The callback has the writer and says what is to be seen, such as its input, or what an amplifier makes of it. Each reader keeps the
+/// newest frames in a row, for a view that draws them or a job that looks for the pitch:
+///
+/// ```btrc
+/// import Library.Audio.Realtime.AudioTap;
+///
+/// void main() {
+/// 	AudioTap tap = AudioTap(1, 48000);
+/// 	AudioTapWriter played = tap.takeWriter();
+/// 	AudioTapReader scope = tap.newReader(256);
+/// 	Vector<MemoryRange<f32>> block = [MemoryRange.allocate<f32>(512)];
+/// 	block[0].fill(0.5);
+/// 	played.write(block, 512);
+/// 	Console.print(scope.read()); // => 512
+/// 	Console.print(scope.samples(0)[255]); // => 0.5
+/// }
+/// ```
+public class AudioTap {
+	private const BroadcastRing ring;
+	private const i64 channels;
+	private const i64 frames;
+	private const Atomic<bool> isTaken = Atomic<bool>(false);
+
+	/// A tap that keeps at least `frames` frames for its readers. Half a second is enough for one that reads whenever a frame is drawn.
+	public AudioTap(i64 channels, i64 frames) {
+		if (channels <= 0 || frames <= 0) {
+			throw InvalidArgumentError("AudioTap: channels and frames must be positive");
+		}
+		self.channels = channels;
+		self.frames = frames;
+		// A reader that was away for too long goes on with the newer half.
+		self.ring = BroadcastRing(2 * ((channels * frames + ITEM_SAMPLES - 1) / ITEM_SAMPLES + 1));
+	}
+
+	/// The end for the audio thread. Only the first call returns it, and a later one throws an error.
+	@exclusive @send public AudioTapWriter takeWriter() {
+		if (!self.isTaken.trySet(false, true)) {
+			throw StateError("the tap's writer was taken already");
+		}
+		return AudioTapWriter(self.ring, self.channels);
+	}
+
+	/// An end that sees the newest `frames` frames of what comes from now on. It belongs to one thread at a time.
+	@exclusive @send public AudioTapReader newReader(i64 frames) {
+		if (frames <= 0 || frames > self.frames) {
+			throw InvalidArgumentError("AudioTap: a reader can see at most as many frames as the tap keeps");
+		}
+		return AudioTapReader(self.ring.newReader(), self.channels, frames);
+	}
+}
+
+/// The end of an `AudioTap` that puts sound in.
+public class AudioTapWriter {
+	private const BroadcastRing ring;
+	private const i64 channels;
+	/// The last eight samples, of which `count` aren't in the ring yet. The next block goes on behind them.
+	private Vec4<i64> item = i64x4(0, 0, 0, 0);
+	private i64 pair = 0;
+	private i64 count = 0;
+
+	AudioTapWriter(BroadcastRing ring, i64 channels) {
+		self.ring = ring;
+		self.channels = channels;
+	}
+
+	/// Puts in the first `frames` samples of each channel, such as `block.outputs`. A channel that `channels` doesn't have is silent.
+	@dsp public void write(Vector<MemoryRange<f32>> channels, i64 frames) {
+		for (i64 i = 0; i < frames; i += 1) {
+			for (i64 c = 0; c < self.channels; c += 1) {
+				f32 sample = 0.0;
+				if (c < channels.length) {
+					MemoryRange<f32> source = channels[c];
+					sample = i < source.length ? source[i] : 0.0;
+				}
+				self.put(sample);
+			}
+		}
+	}
+
+	@inline @dsp private void put(f32 sample) {
+		i64 bits = i64(Math.f32ToBits(sample));
+		self.count += 1;
+		if (self.count % 2 == 1) {
+			self.pair = bits;
+			return;
+		}
+		self.item = i64x4(self.item.y, self.item.z, self.item.w, bits << 32 | self.pair);
+		if (self.count == ITEM_SAMPLES) {
+			self.ring.tryPush(self.item);
+			self.count = 0;
+		}
+	}
+}
+
+/// An end of an `AudioTap` that sees the newest frames.
+public class AudioTapReader {
+	private const BroadcastReader items;
+	private const i64 channels;
+	/// How many frames it sees.
+	public const i64 frames;
+	/// For each channel two halves with one more sample than it sees. Each sample is in both, so that the newest are always in a row.
+	private const Vector<MemoryRange<f32>> kept;
+	/// Where the next frame goes. All others are whole.
+	private i64 next = 0;
+
+	AudioTapReader(@exclusive BroadcastReader items, i64 channels, i64 frames) {
+		Vector<MemoryRange<f32>> kept = [];
+		for (i64 c = 0; c < channels; c += 1) {
+			MemoryRange<f32> samples = MemoryRange.allocate<f32>(2 * (frames + 1));
+			samples.fill(0.0);
+			kept.push(samples);
+		}
+		self.items = items;
+		self.channels = channels;
+		self.frames = frames;
+		self.kept = kept;
+	}
+
+	/// Takes in what has come since the last call, and returns how many frames that were. A reader that was away for longer than the tap keeps
+	/// its frames goes on with the newest ones.
+	public i64 read() {
+		i64 before = self.items.position;
+		Vec4<i64>? item = self.items.tryPop();
+		while (item != null) {
+			i64 first = (self.items.position - 1) * ITEM_SAMPLES;
+			self.keepPair(first, item.x);
+			self.keepPair(first + 2, item.y);
+			self.keepPair(first + 4, item.z);
+			self.keepPair(first + 6, item.w);
+			item = self.items.tryPop();
+		}
+		return self.items.position * ITEM_SAMPLES / self.channels - before * ITEM_SAMPLES / self.channels;
+	}
+
+	/// The newest `frames` samples of a channel, from the oldest to the newest. The next `read` changes them. They are silent before the first
+	/// sound.
+	public const MemoryRange<f32> samples(i64 channel) {
+		return self.kept[channel].subrange(self.next + 1, self.frames);
+	}
+
+	/// Keeps two samples, the first one in the lower half, of which `number` is the first one's place in all that the writer has put in.
+	private void keepPair(i64 number, i64 pair) {
+		self.keep(number % self.channels, Math.f32FromBits(u32(pair & 0xFFFFFFFF)));
+		self.keep((number + 1) % self.channels, Math.f32FromBits(u32(pair >> 32 & 0xFFFFFFFF)));
+	}
+
+	private void keep(i64 channel, f32 sample) {
+		MemoryRange<f32> samples = self.kept[channel];
+		samples[self.next] = sample;
+		samples[self.next + self.frames + 1] = sample;
+		if (channel == self.channels - 1) {
+			self.next = (self.next + 1) % (self.frames + 1);
+		}
+	}
+}
