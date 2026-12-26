@@ -10,6 +10,8 @@ import Library.UI.Themes.{DrawnTheme, Glyph, Look, Move, Paint, Palette, Part, T
 const Tone BASE = Tone(0xF3F3F3FF, 0x202020FF);
 const Tone PAPER = Tone(0xF9F9F9FF, 0x282828FF);
 const Tone OPENED = Tone(0xF9F9F9FF, 0x2C2C2CFF);
+/// What opens is a frosted pane, which keeps the hues behind it and gives them this light.
+const Tone PANE_LIGHT = Tone(0xFCFCFCD9, 0x2C2C2CF5);
 const Tone DIALOG = Tone(0xFFFFFFFF, 0x2B2B2BFF);
 
 /// Every gray is black or white with some of its strength, so that the ground shines through.
@@ -90,16 +92,15 @@ public class Redmond extends DrawnTheme {
 	private const Vector<Shadow> dialogDepth = [Shadow(2.0, 14.22, Color(0, 0, 0, 38), spread = -1.0), Shadow(32.0, 42.67, Color(0, 0, 0, 48), spread = -1.0)];
 	private const Vector<Shadow> dialogDepthInDark = [Shadow(2.0, 14.22, Color(0, 0, 0, 94), spread = -1.0), Shadow(32.0, 42.67, Color(0, 0, 0, 94), spread = -1.0)];
 
-	/// What opens is a frosted pane. It keeps the hues behind it and gives them its own light.
 	private const Material pane = Material(30.0, Color(252, 252, 252, 0), Color.hex(OPENED.light), noise = 0.02);
 	private const Material paneInDark = Material(30.0, Color(44, 44, 44, 38), Color.hex(OPENED.dark), noise = 0.02);
 
-	private const Move color = Move.along(0.083, Curve.bezier(0.0, 0.0, 1.0, 1.0));
+	private const Move fade = Move.along(0.083, Curve.bezier(0.0, 0.0, 1.0, 1.0));
 	private const Move quick = Move.along(0.083, Curve.bezier(0.0, 0.0, 0.0, 1.0));
 	private const Move fast = Move.along(0.167, Curve.bezier(0.0, 0.0, 0.0, 1.0));
 	private const Move normal = Move.along(0.25, Curve.bezier(0.0, 0.0, 0.0, 1.0));
 	private const Move slow = Move.along(0.333, Curve.bezier(0.0, 0.0, 0.0, 1.0));
-	private const Move bar = Move.along(0.167, Curve.bezier(0.167, 0.167, 0.0, 1.0));
+	private const Move growing = Move.along(0.167, Curve.bezier(0.167, 0.167, 0.0, 1.0));
 	private const Move knob = Move.along(0.367, Curve.bezier(0.1, 0.9, 0.2, 1.0));
 	private const Move travel = Move.along(0.25, Curve.bezier(0.55, 0.55, 0.0, 1.0));
 
@@ -415,7 +416,7 @@ public class Redmond extends DrawnTheme {
 	public override Move move(Change change, Piece piece, Part part, f64 distance) {
 		switch (change) {
 			case Change.Color:
-				return piece == Piece.Field || piece == Piece.SearchField ? Move.none() : self.color;
+				return piece == Piece.Field || piece == Piece.SearchField ? Move.none() : self.fade;
 			case Change.Text, Change.Depth, Change.Focus:
 				return Move.none();
 			case Change.Form:
@@ -425,7 +426,7 @@ public class Redmond extends DrawnTheme {
 					case Piece.SliderThumb:
 						return part.isHovered || part.isPressed ? self.normal : self.fast;
 					case Piece.Row:
-						return self.bar;
+						return self.growing;
 					case Piece.Segment, Piece.ScrollThumb:
 						return self.fast;
 					default:
@@ -441,7 +442,7 @@ public class Redmond extends DrawnTheme {
 			case Change.Leave:
 				return self.fast;
 			case Change.FadeIn, Change.FadeOut:
-				return self.color;
+				return self.fade;
 		}
 	}
 
@@ -564,7 +565,7 @@ public class Redmond extends DrawnTheme {
 	/// The pane of what opens over the window. Its line lies on its shadow.
 	private Look opened(Part part, f64 corner) {
 		Look look = Look.on(Paint.through(part.isDark ? self.paneInDark : self.pane), self.paint(part, TEXT), corner).withQuiet(self.paint(part, SECONDARY));
-		Color light = part.color(part.isDark ? Tone(0x2C2C2CF5, 0x2C2C2CF5) : Tone(0xFCFCFCD9, 0xFCFCFCD9));
+		Color light = part.color(PANE_LIGHT);
 		return self.inset(look.light(Paint(light, light, blend = Blend.Luminosity)), self.paint(part, OPENED_LINE)).cutting();
 	}
 
