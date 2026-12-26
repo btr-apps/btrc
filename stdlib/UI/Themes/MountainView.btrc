@@ -1,6 +1,8 @@
 //! MountainView: colors from one seed, shapes that change with use, and springs that swing.
 
 import Library.Core.Math.Curve;
+import Library.Fonts.GoogleSansFlex.GoogleSansFlexFamily;
+import Library.Fonts.RobotoMono.RobotoMonoFamily;
 import Library.Image.Color;
 import Library.UI.{IconCatalog, ThemeCatalog};
 import Library.UI.Motion.Spring;
@@ -73,8 +75,8 @@ public class MountainView extends DrawnTheme {
 	];
 	private const Move waitingForm = Move.on(Spring(0.44429, 0.4));
 
-	private const Typeface flex = Typeface("Google Sans Flex");
-	private const Typeface mono = Typeface("Roboto Mono");
+	private const Typeface flex = Typeface(googleSansFlex());
+	private const Typeface mono = Typeface(robotoMono());
 
 	/// The theme with the colors for `seed`, or with those of the standard.
 	public MountainView(Color? seed = null) {
