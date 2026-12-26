@@ -41,7 +41,7 @@ bool? belongsToAnotherRun(i32 pid) {
 	return true;
 }
 
-/// The number of every process, the newest first.
+/// The number of every process, the newest first. Throws `ErrorKind.PermissionDenied` in a sandboxed app, which may not know them.
 Vector<i32> processNumbers() {
 	Vector<i32> found = [];
 	MemoryRange<i32> numbers = MemoryRange.allocate<i32>(i64(proc_listallpids(null, 0)) + SPARE_PROCESSES);
@@ -50,6 +50,10 @@ Vector<i32> processNumbers() {
 		if (numbers[i] > 0) {
 			found.push(numbers[i]);
 		}
+	}
+	if (found.isEmpty) {
+		// The call returns 0 then, which is no error to `libproc`.
+		throw PlatformError("proc_listallpids", i32(EPERM()));
 	}
 	return found;
 }
