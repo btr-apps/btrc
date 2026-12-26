@@ -1,0 +1,16 @@
+//! A comparison of two pictures needs a limit that it can miss.
+
+import Library.Image.Image;
+import Library.Testing.Expect;
+import Library.Testing.UI.ImageDiff;
+
+@test void aDifferenceOfNothingIsNoLimit() {
+	Image image = Image.allocate(8, 8);
+	bool isRefused = false;
+	try {
+		ImageDiff.assertVisualChange(image, image, 0.0);
+	} catch (InvalidArgumentError error) {
+		isRefused = true;
+	}
+	Expect.isTrue(isRefused);
+}

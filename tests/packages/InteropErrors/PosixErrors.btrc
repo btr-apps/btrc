@@ -1,0 +1,9 @@
+//! What Library.Interop.Posix doesn't let a program do.
+//! Written by hand.
+
+import Library.Interop.Posix.Raw;
+
+/// The class ends the stream, once. A program that could call `closedir` too would end it twice.
+void theFunctionThatEndsAStreamIsPrivate(DirectoryStream stream) {
+	closedir(stream); // 2: error E0101: unknown name 'closedir'
+}
