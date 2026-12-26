@@ -32,6 +32,8 @@ class NodeHandlers {
 	@ui Function<ShownItem()>? shownItem = null;
 	/// How deep the row of a tree is, and whether it's open, or null when nothing is below it.
 	@ui Function<(i64, bool?)()>? branch = null;
+	/// The node's value as a person reads it, such as "-6 dB".
+	@ui Function<string()>? valueText = null;
 	/// The commands of its menu.
 	@ui Function<Vector<Command>()>? menu = null;
 

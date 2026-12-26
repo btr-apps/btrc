@@ -161,6 +161,14 @@ public class View {
 		return self;
 	}
 
+	/// What a screen reader says for the view's value, such as "-6 dB". A slider of a command's number has the number's own text already, and
+	/// needs this no more than a label does. It's asked for when somebody wants to hear it.
+	public View valueText(@ui Function<string()> text) {
+		return self.withAll((host, node) => {
+			host.handlersFor(node).valueText = text;
+		});
+	}
+
 	/// Shows the view only while `shown` is true. A hidden view takes no room.
 	public View visible(@lazy @ui Function<bool()> shown) {
 		self.shownWhen = shown;

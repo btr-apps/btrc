@@ -114,6 +114,10 @@
 //! whether it's open. The list has only the cells that are seen, so a backend that counts its views says the wrong number. The function
 //! works that out when the system asks, and nobody keeps it. Where the system has to be told, `PROP_BIT_ITEM` says when.
 //!
+//! A slider in the tree goes from 0 to 1, whatever it stands for. `valueTextOf(host, node)` gives its value as a person reads it, such as
+//! "-6 dB", and an empty text means that the system's own percent is right. It's worked out when the system asks. Where the system has to be
+//! told instead, `PROP_BIT_VALUE` says when, and a drag can wait for its end.
+//!
 //! The button that opens and closes a row of a tree is a `Disclosure`: the triangle or the arrow of the system. `isChecked` says whether
 //! the row is open, and a screen reader gets that as the state expanded or collapsed. Where the system has no name for such a button, it's
 //! the system's word for Open or Close, in the language of the person.
