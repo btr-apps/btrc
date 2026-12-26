@@ -7,11 +7,12 @@ import Library.UI.Themes.{Paint, Part, Shape};
 /// it: what a look adds to a surface is drawn over the neighbors.
 public struct Room {
 	public const f64 height;
-	/// Before the first and after the last thing inside.
+	/// Before the first and after the last thing inside. The line between two rows begins that far from the start of the row.
 	public const f64 padding;
 	/// Between the things inside, such as an icon and its words.
 	public const f64 gap;
-	/// Above the first and below the last thing inside, for what has no fixed height, such as a card.
+	/// Above the first and below the last thing inside, for what has no fixed height, such as a card. The line between two
+	/// rows ends that far before the end of the row.
 	public const f64 across;
 	/// The least width, or 0.
 	public const f64 width;
@@ -66,6 +67,8 @@ public struct Look {
 	public f64 higher = 0.0;
 	/// Whether the content gets larger and smaller with the surface, or stays as it is.
 	public bool movesContent = true;
+	/// Whether the content is cut off at the surface, as in a menu that unrolls.
+	public bool cutsContent = false;
 	/// The text, and the icons unless `icon` says something else.
 	public Paint text = Paint.flat(Color.black);
 	public Paint? icon = null;
@@ -170,6 +173,13 @@ public struct Look {
 		Look next = self;
 		next.wider = wider;
 		next.higher = higher;
+		return next;
+	}
+
+	/// The same look whose content is seen only inside the surface.
+	public Look cutting() {
+		Look next = self;
+		next.cutsContent = true;
 		return next;
 	}
 

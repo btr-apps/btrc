@@ -1,0 +1,112 @@
+//! ContrastLooks: which colors each piece has for a person who wants more contrast. It's one table for all themes, since the person has chosen
+//! these colors and not the theme. Its states are those that WinUI 3 has for the contrast themes of Windows.
+
+import Library.UI.ThemeCatalog;
+import Library.UI.Themes.Part;
+
+/// The colors of one piece in one state, by what they're for. Null is no ground, or no line. In a contrast theme `Canvas` is the window and
+/// `Surface` a button, `TextPrimary` is on both, `Accent` is what is chosen with `AccentForeground` on it, and what is disabled has
+/// `TextSecondary`.
+struct ContrastLook {
+	const Ink? ground;
+	const Ink text;
+	const Ink? line;
+}
+
+/// Which state counts when a piece is in several.
+enum ContrastState : u8 { Rest = 0, Hovered = 1, Pressed = 2, Disabled = 3 }
+
+ContrastState contrastStateOf(Part part) {
+	if (!part.isEnabled) {
+		return ContrastState.Disabled;
+	}
+	return part.isPressed ? ContrastState.Pressed : part.isHovered || part.isOpen || part.isTarget ? ContrastState.Hovered : ContrastState.Rest;
+}
+
+ContrastLook contrastLookOf(Piece piece, Part part) {
+	ContrastState state = contrastStateOf(part);
+	bool isRest = state == ContrastState.Rest;
+	bool isDisabled = state == ContrastState.Disabled;
+	switch (piece) {
+		case Piece.Button:
+			return contrastButton(part, state);
+		case Piece.Field, Piece.SearchField, Piece.Picker:
+			Ink usual = part.isWrong ? Ink.Danger : Ink.TextPrimary;
+			return isDisabled ? ContrastLook(Ink.Surface, Ink.TextSecondary, Ink.TextSecondary) : ContrastLook(Ink.Surface, Ink.TextPrimary, part.isFocused || !isRest ? Ink.Accent : usual);
+		case Piece.Checkbox, Piece.Radio, Piece.SwitchTrack:
+			return contrastMark(part, state);
+		case Piece.SwitchThumb:
+			// The thumb has the color that a mark has on its track.
+			return ContrastLook(contrastMark(part, state).text, contrastMark(part, state).ground || Ink.Surface, null);
+		case Piece.SliderTrack:
+			return ContrastLook(isDisabled ? Ink.TextSecondary : Ink.TextPrimary, Ink.TextPrimary, null);
+		case Piece.SliderFill, Piece.ProgressFill:
+			return ContrastLook(isDisabled ? Ink.TextSecondary : Ink.Accent, Ink.TextPrimary, null);
+		case Piece.SliderThumb, Piece.ScrollThumb:
+			return ContrastLook(isDisabled ? Ink.TextSecondary : isRest ? Ink.TextPrimary : Ink.Accent, Ink.TextPrimary, null);
+		case Piece.ProgressTrack, Piece.SegmentTrack:
+			return ContrastLook(Ink.Canvas, Ink.TextPrimary, isDisabled ? Ink.TextSecondary : Ink.TextPrimary);
+		case Piece.Segment, Piece.Tab, Piece.MenuItem, Piece.Row:
+			if (isDisabled) {
+				return ContrastLook(null, Ink.TextSecondary, null);
+			}
+			return part.isOn || !isRest ? ContrastLook(Ink.Accent, Ink.AccentForeground, null) : ContrastLook(null, part.role == Role.Danger ? Ink.Danger : Ink.TextPrimary, null);
+		case Piece.Header:
+			return ContrastLook(null, Ink.TextPrimary, null);
+		case Piece.Divider:
+			return ContrastLook(Ink.TextPrimary, Ink.TextPrimary, null);
+		case Piece.Window, Piece.Shade:
+			return ContrastLook(Ink.Canvas, Ink.TextPrimary, null);
+		case Piece.Menu, Piece.Bar, Piece.Sidebar, Piece.Card, Piece.Popover, Piece.Dialog, Piece.Tooltip, Piece.Message:
+			return ContrastLook(Ink.Canvas, Ink.TextPrimary, Ink.TextPrimary);
+		case Piece.Badge:
+			return ContrastLook(Ink.Accent, Ink.AccentForeground, null);
+	}
+}
+
+ContrastLook contrastButton(Part part, ContrastState state) {
+	if (state == ContrastState.Disabled) {
+		return ContrastLook(Ink.Surface, Ink.TextSecondary, Ink.TextSecondary);
+	}
+	if (part.role == Role.Main || part.role == Role.Send || part.isOn) {
+		// What is filled at rest turns its colors round, so each state is seen without a color between two others.
+		switch (state) {
+			case ContrastState.Rest, ContrastState.Disabled:
+				return ContrastLook(Ink.Accent, Ink.AccentForeground, Ink.Accent);
+			case ContrastState.Hovered:
+				return ContrastLook(Ink.TextPrimary, Ink.Surface, Ink.Accent);
+			case ContrastState.Pressed:
+				return ContrastLook(Ink.Surface, Ink.Accent, Ink.Accent);
+		}
+	}
+	if (state != ContrastState.Rest) {
+		return ContrastLook(Ink.AccentForeground, Ink.Accent, Ink.Accent);
+	}
+	Ink text = part.role == Role.Danger ? Ink.Danger : Ink.TextPrimary;
+	// A quiet button has no line until somebody touches it.
+	return part.role == Role.Quiet ? ContrastLook(null, text, null) : ContrastLook(Ink.Surface, text, text);
+}
+
+/// The box of a checkbox, a radio button or a switch, with the mark that's in it as its text.
+ContrastLook contrastMark(Part part, ContrastState state) {
+	bool isRest = state == ContrastState.Rest;
+	if (state == ContrastState.Disabled) {
+		return ContrastLook(Ink.Canvas, Ink.TextSecondary, Ink.TextSecondary);
+	}
+	if (part.isOn || part.isMixed) {
+		return isRest ? ContrastLook(Ink.Accent, Ink.AccentForeground, Ink.Accent) : ContrastLook(Ink.Surface, Ink.TextPrimary, Ink.TextPrimary);
+	}
+	return isRest ? ContrastLook(Ink.Surface, Ink.TextPrimary, Ink.TextPrimary) : ContrastLook(Ink.AccentForeground, Ink.Accent, Ink.Accent);
+}
+
+/// How wide the line around `piece` is at least: what lies over the window has a stronger one, since it has no shadow any more.
+f64 contrastLineOf(Piece piece, Part part) {
+	switch (piece) {
+		case Piece.Menu, Piece.Popover, Piece.Dialog, Piece.Message:
+			return 2.0;
+		case Piece.Field, Piece.SearchField:
+			return part.isFocused ? 2.0 : 1.0;
+		default:
+			return 1.0;
+	}
+}
