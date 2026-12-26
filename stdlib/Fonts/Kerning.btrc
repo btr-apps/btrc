@@ -12,10 +12,10 @@ const i64 MOST_VALUES = 4194304;
 /// Pairs of outlines, or of classes of outlines, and how far apart they are.
 class KerningPart {
 	/// For each outline its row, as the first of two letters, or `NOWHERE`.
-	const MemoryRange<u16> rows;
+	MemoryRange<u16> rows;
 	/// For each outline its column, as the second of two. Only pairs of classes have columns.
-	const MemoryRange<u16>? columns = null;
-	const i64 width = 0;
+	MemoryRange<u16>? columns = null;
+	i64 width = 0;
 	/// Where each row starts in `seconds`, and those outlines in order. Only pairs of outlines have these.
 	const Vector<i64> starts = [];
 	const Vector<u16> seconds = [];
@@ -27,7 +27,7 @@ class KerningPart {
 		i64 first = part.u16At(4);
 		i64 second = part.u16At(6);
 		i64 size = (bitsIn(first, 0xFF) + bitsIn(second, 0xFF)) * 2;
-		MemoryRange<u16> rows = placesIn(part.from(part.u16At(2)), count);
+		self.rows = placesIn(part.from(part.u16At(2)), count);
 		if (part.u16At(0) == 1) {
 			i64 sets = part.u16At(8);
 			part.require(10, sets, 2);
@@ -46,7 +46,6 @@ class KerningPart {
 				}
 			}
 			self.starts.push(self.seconds.length);
-			self.rows = rows;
 			return;
 		}
 		if (part.u16At(0) != 2) {
@@ -60,15 +59,14 @@ class KerningPart {
 		part.require(16, height * width, Math.max(1, size));
 		MemoryRange<u16> classes = classesIn(part.from(part.u16At(8)), count);
 		for (i64 glyph = 0; glyph < count; glyph += 1) {
-			if (rows[glyph] != NOWHERE) {
-				rows[glyph] = i64(classes[glyph]) < height ? classes[glyph] : NOWHERE;
+			if (self.rows[glyph] != NOWHERE) {
+				self.rows[glyph] = i64(classes[glyph]) < height ? classes[glyph] : NOWHERE;
 			}
 		}
 		self.values.reserve(height * width);
 		for (i64 i = 0; i < height * width; i += 1) {
 			self.values.push(valueAt(part, 16 + i * size, first, changes) * unit);
 		}
-		self.rows = rows;
 		self.columns = classesIn(part.from(part.u16At(10)), count);
 		self.width = width;
 	}

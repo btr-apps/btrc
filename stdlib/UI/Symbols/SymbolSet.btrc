@@ -1,0 +1,111 @@
+//! SymbolSet: the drawings that a theme has for the icons of `IconCatalog`.
+
+import Library.Fonts.{FontFace, GlyphOutline, LinePath};
+import Library.UI.IconCatalog;
+
+/// One drawing. It can have lines that a pen follows, and shapes that are filled.
+public struct Symbol {
+	/// The path of an SVG for the pen, or "".
+	public const string lines;
+	/// The path of an SVG that is filled, or "".
+	public const string shape = "";
+	/// The side of the square that both are in.
+	public const f64 side = 20.0;
+}
+
+/// How a set's icons are drawn in one place.
+public struct SymbolForm {
+	/// The side of the square, in points.
+	public const f64 size;
+	/// The size that the drawing is made for, for a set that has several.
+	public const f64 cut;
+	/// How wide a pen's lines are, in points.
+	public const f64 stroke;
+	public const bool isFilled = false;
+	/// Whether the app is read from right to left. What points somewhere points the other way then.
+	public const bool isRightToLeft = false;
+}
+
+/// A theme's drawings, one for each icon. A theme has one of these as a field, since it keeps the forms that it has been asked for.
+public abstract class SymbolSet {
+	/// How a pen's lines end and meet.
+	public const LineEnds ends;
+	private const Vector<SymbolShapes> made = [];
+
+	public SymbolSet(LineEnds ends = LineEnds.Round) {
+		self.ends = ends;
+	}
+
+	/// The drawing for `icon`. `size` is the side in points that it should be made for. A set without a filled drawing gives the other one.
+	public abstract Symbol symbolOf(IconKind icon, bool isFilled, f64 size);
+
+	/// The shapes in one form, for the painter. The number of an icon among them is `i64(icon)`, its origin is the top left corner of its square,
+	/// and the size to draw it in is `form.size`.
+	public IGlyphShapes shapesFor(SymbolForm form) {
+		f64 pen = form.stroke / form.size;
+		for each in self.made {
+			if (each.isFor(form, pen)) {
+				return each;
+			}
+		}
+		SymbolShapes shapes = SymbolShapes(self, form, pen);
+		self.made.push(shapes);
+		return shapes;
+	}
+}
+
+/// The icons of a set in one form.
+class SymbolShapes implements IGlyphShapes {
+	public u32 number { get => self.id; }
+
+	private const u32 id = ShapeNumbers.next();
+	private const SymbolSet set;
+	private const f64 cut;
+	/// How wide a pen's lines are, as part of the side.
+	private const f64 pen;
+	private const bool isFilled;
+	private const bool isRightToLeft;
+
+	SymbolShapes(SymbolSet set, SymbolForm form, f64 pen) {
+		self.set = set;
+		self.cut = form.cut;
+		self.pen = pen;
+		self.isFilled = form.isFilled;
+		self.isRightToLeft = form.isRightToLeft;
+	}
+
+	bool isFor(SymbolForm form, f64 pen) {
+		return self.cut == form.cut && Math.abs(self.pen - pen) < 1e-6 && self.isFilled == form.isFilled && self.isRightToLeft == form.isRightToLeft;
+	}
+
+	public void outlineOf(i64 glyph, GlyphSpace space) {
+		if (glyph <= 0 || glyph > i64(LAST_ICON)) {
+			return;
+		}
+		IconKind icon = IconKind(u8(glyph));
+		Symbol symbol = self.set.symbolOf(icon, self.isFilled, self.cut);
+		f64 scale = 1.0 / symbol.side;
+		if (symbol.lines != "") {
+			space.line.read(symbol.lines, scale);
+			space.line.stroke(self.pen, self.set.ends, space.outline);
+		}
+		if (symbol.shape != "") {
+			space.line.read(symbol.shape, scale);
+			space.line.fill(space.outline);
+		}
+		if (self.isRightToLeft && pointsSomewhere(icon)) {
+			space.outline.mirror();
+		}
+	}
+}
+
+/// Whether `icon` shows a way or a side, and so is turned around for a person who reads from right to left. The signs of a player aren't: they
+/// show the way of a tape.
+@noThrow public bool pointsSomewhere(IconKind icon) {
+	switch (icon) {
+		case IconKind.Undo, IconKind.Redo, IconKind.ChevronRight, IconKind.Sidebar, IconKind.Inspector, IconKind.Playlist:
+			return true;
+		default:
+			return false;
+	}
+}

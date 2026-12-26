@@ -63,7 +63,8 @@ class FontAxes {
 		for (i64 i = 0; i < self.axes.length; i += 1) {
 			FontAxis axis = self.axes[i];
 			f64 set = axis.usual;
-			for (tag, value) in settings {
+			for setting in settings {
+				var (tag, value) = setting;
 				if (tag == axis.tag) {
 					set = Math.clamp(value, axis.least, axis.most);
 				}

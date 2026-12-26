@@ -7,6 +7,7 @@ public enum LineEnds : u8 { Round = 0, Straight = 1 }
 
 /// A quarter of a circle is drawn with three curves.
 const f64 ARC_PIECE = 0.5235987755982988;
+const f64 FULL_TURN = 6.283185307179586;
 /// Two pieces that turn less than this, as a cosine, meet without a corner.
 const f64 SMOOTH_TURN = 0.97;
 /// A sharp corner that would go farther than this many half widths is cut off.
@@ -24,7 +25,7 @@ struct PathText {
 		self.text = text;
 	}
 
-	private void skipSpace() {
+	@mut private void skipSpace() {
 		while (self.at < self.text.length) {
 			u8 next = self.text.byteAt(self.at);
 			if (next != ' ' && next != ',' && next != '\n' && next != '\t' && next != '\r') {
@@ -34,13 +35,13 @@ struct PathText {
 		}
 	}
 
-	bool isAtEnd() {
+	@mut bool isAtEnd() {
 		self.skipSpace();
 		return self.at >= self.text.length;
 	}
 
 	/// The letter that comes next, or `before` if a number does, which repeats the last command.
-	u8 command(u8 before) {
+	@mut u8 command(u8 before) {
 		self.skipSpace();
 		u8 next = self.text.byteAt(self.at);
 		if (next >= 'A' && next <= 'Z' || next >= 'a' && next <= 'z') {
@@ -51,7 +52,7 @@ struct PathText {
 	}
 
 	/// One of the two signs of an arc, which is a single 0 or 1.
-	bool sign() {
+	@mut bool sign() {
 		self.skipSpace();
 		if (self.at >= self.text.length || self.text.byteAt(self.at) != '0' && self.text.byteAt(self.at) != '1') {
 			throw FormatError(f"a path has no 0 or 1 at {self.at}: {self.text}");
@@ -60,7 +61,7 @@ struct PathText {
 		return self.text.byteAt(self.at - 1) == '1';
 	}
 
-	f64 number() {
+	@mut f64 number() {
 		self.skipSpace();
 		i64 start = self.at;
 		bool isBelow = false;
@@ -175,7 +176,7 @@ public class LinePath {
 				case 'A':
 					f64 radiusX = text.number();
 					f64 radiusY = text.number();
-					f64 turn = text.number() * Math.PI / 180.0;
+					f64 turn = text.number() * FULL_TURN / 360.0;
 					bool isLarge = text.sign();
 					bool isClockwise = text.sign();
 					f64 toX = fromX + text.number();
@@ -274,9 +275,9 @@ public class LinePath {
 		f64 angle = Math.atan2(y - middleY, x - middleX);
 		f64 way = Math.atan2(-y - middleY, -x - middleX) - angle;
 		if (isClockwise && way <= 0.0) {
-			way += Math.PI * 2.0;
+			way += FULL_TURN;
 		} else if (!isClockwise && way >= 0.0) {
-			way -= Math.PI * 2.0;
+			way -= FULL_TURN;
 		}
 		f64 centerX = (fromX + toX) * 0.5 + middleX * rx * cos - middleY * ry * sin;
 		f64 centerY = (fromY + toY) * 0.5 + middleX * rx * sin + middleY * ry * cos;
@@ -371,7 +372,7 @@ struct PenLine {
 			// A dot.
 			if (self.ends == LineEnds.Round) {
 				self.outline.moveTo(first.x + f32(self.half), first.y);
-				self.arc(f64(first.x), f64(first.y), self.half, 0.0, Math.PI * 2.0);
+				self.arc(f64(first.x), f64(first.y), self.half, 0.0, FULL_TURN);
 			}
 			return;
 		}
@@ -418,7 +419,7 @@ struct PenLine {
 		if (isRing) {
 			self.join(f64(end.x), f64(end.y), beforeX, beforeY, firstX, firstY);
 		} else if (self.ends == LineEnds.Round) {
-			self.arc(f64(end.x), f64(end.y), beforeX, beforeY, Math.PI);
+			self.arc(f64(end.x), f64(end.y), beforeX, beforeY, FULL_TURN * 0.5);
 		} else {
 			self.outline.lineTo(f32(f64(end.x) - beforeX), f32(f64(end.y) - beforeY));
 		}
@@ -434,7 +435,7 @@ struct PenLine {
 				// The inner side goes through the corner itself, so that no part of the way runs backward around it.
 				self.outline.lineTo(f32(x), f32(y));
 			} else if (self.ends == LineEnds.Round) {
-				self.arc(x, y, fromX, fromY, across <= 0.0 ? Math.PI : Math.atan2(across, along));
+				self.arc(x, y, fromX, fromY, across <= 0.0 ? FULL_TURN * 0.5 : Math.atan2(across, along));
 				return;
 			} else if (2.0 / (1.0 + along) < FARTHEST_CORNER * FARTHEST_CORNER) {
 				self.outline.lineTo(f32(x + (fromX + toX) / (1.0 + along)), f32(y + (fromY + toY) / (1.0 + along)));
