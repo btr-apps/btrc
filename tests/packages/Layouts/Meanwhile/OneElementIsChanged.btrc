@@ -1,0 +1,35 @@
+//! Moved from test_layouts.Meanwhile.
+
+import Library.Core.MemoryRange;
+import Library.Testing.Test;
+
+struct Camera {
+	public i32[16] at = [1; 16];
+	public i32 after(Scene scene) { scene.change(); return self.at[1]; }
+	@mut public void turn() { self.at[1] = 9; }
+}
+
+class Scene {
+	public i32[16] marks = [1; 16];
+	public Camera camera = Camera();
+	void deeper() { self.marks[1] = 9; self.camera.turn(); }
+	void run(Function<void()> way) { way(); }
+	public void change() { self.marks[1] = 9; self.camera.at[1] = 9; }
+	i32 array(i32[16] marks) { self.change(); return marks[1]; }
+	i32 whole(Camera camera) { self.change(); return camera.at[1]; }
+	public i32 one() { return self.array(self.marks); }
+	public i32 two() { return self.whole(self.camera); }
+	public i32 three() { return self.camera.after(self); }
+	public i32 four() { Camera was = self.camera; self.change(); return was.at[1]; }
+	public i32 five() { i32 sum = 0; for each in self.marks { self.change(); sum += each; } return sum; }
+	public i32 now() { return self.marks[1] + self.camera.at[1] * 10; }
+}
+
+@test void oneElementIsChanged() {
+	Test.prints(["1 1 1 1 16", "99"]);
+	Scene scene = Scene();
+	Console.print(f"{Scene().one()} {Scene().two()} {Scene().three()} {Scene().four()} {Scene().five()}");
+	scene.change();
+	Console.print(f"{scene.now()}");
+	
+}

@@ -37,7 +37,9 @@ struct TestRun {
 	TestOutcome run() {
 		i64 start = Clock.monotonicNanos();
 		try {
-			ProcessOutput ended = Process.run(self.program, ["--records", f"--without={self.missing}", self.name], {"BTRC_REPORT": "fail"}, self.folder, timeoutMs = i32(self.limitMilliseconds), maxOutputBytes = MOST_OUTPUT);
+			// glibc and macOS write other bytes over what is freed, so a use of it shows.
+			Map<string, string> environment = {"BTRC_REPORT": "fail", "MALLOC_PERTURB_": "165", "MallocScribble": "1"};
+			ProcessOutput ended = Process.run(self.program, ["--records", f"--without={self.missing}", self.name], environment, self.folder, timeoutMs = i32(self.limitMilliseconds), maxOutputBytes = MOST_OUTPUT);
 			return TestOutcome.read(self.package, self.name, ProcessText(ended.stdout, ended.stderr, ended.exitCode, ended.signal), Clock.monotonicNanos() - start);
 		} catch (PlatformError error) {
 			TestResult result = error.kind == ErrorKind.TimedOut ? TestResult.Late(f"it didn't end in {Duration.fromMillis(self.limitMilliseconds)}") : TestResult.Failed(error.message());

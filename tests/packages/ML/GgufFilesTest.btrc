@@ -82,6 +82,7 @@ i64 nanos(MemoryRange<u8> file) {
 }
 
 @test void quantizedRowsAreLoadedFromAMappedFile() {
+	Test.needs(TestNeed.Folders);
 	Test.prints(["2x32: 3.5 3.5 12 -16"]);
 	MappedFile map = MappedFile.openRead("data/QuantizedRowsAreLoadedFromAMappedFile/quantized.gguf");
 	try {
