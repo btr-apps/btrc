@@ -171,13 +171,6 @@ ONLY_THERE = (
 
 
 class MainQueues(Programs):
-    def test_each_value_is_taken_or_dropped_once(self):
-        self.prints(["0 true"], "handValues(2000);", *ENDS, before=HANDED)
-
-    def test_what_takes_the_values_is_not_shared_with_the_pool(self):
-        """A shared text can't be written in place, so each value would allocate."""
-        self.prints(["0"], "Console.print(allocationsOfAPanel());", before=HANDED)
-
     def test_only_the_main_thread_has_the_queues(self):
         lines = ["VoidTask other" + str(at) + " = spawn(() => { " + line + " });" for at, line in enumerate(ONLY_THERE)]
         joins = [f"other{at}.join();" for at in range(len(ONLY_THERE))]

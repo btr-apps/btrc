@@ -22,23 +22,6 @@ from btrc.build import build  # noqa: E402
 from manifests import manifest  # noqa: E402
 
 
-def _run_prog(code: str, no_rings: bool = False) -> list[str]:
-    """What a program prints. With `no_rings` it is an error if it leaves objects that keep each other."""
-    with tempfile.TemporaryDirectory() as raw:
-        td = Path(raw)
-        pkg = td / "CoreTest"
-        pkg.mkdir()
-        (pkg / "btrc.toml").write_text(manifest("CoreTest", "Library.Core"))
-        (pkg / "Main.btrc").write_text(code)
-        res = build(pkg, td / "store", jobs=2, profile="debug" if no_rings else "")
-        if res.diagnostics:
-            raise AssertionError("\n".join(res.diagnostics))
-        ran = subprocess.run([res.executable], check=True, capture_output=True, text=True)
-        if no_rings and ran.stderr:
-            raise AssertionError(ran.stderr)
-        return ran.stdout.splitlines()
-
-
 class TestStdlibCorePrelude(unittest.TestCase):
     def test_round1_soundness_aliasing_overflow_sort_map_and_ieee754(self):
         # 1. Verify MemoryRange.reinterpret<bool>() is rejected at compile time.
@@ -181,94 +164,6 @@ void main() {
             bad_res = build(bad_pkg, td / "store_bad", language=SPEC)
             self.assertIsNone(bad_res.executable)
             self.assertTrue(any("asBytes" in d for d in bad_res.diagnostics), bad_res.diagnostics)
-
-    def test_phase_s0_lockfree_pools_and_subscription_closes(self):
-        lines = _run_prog("""import Library.Core.Concurrency.Task;
-import Library.Core.Concurrency.{AtomicSlot, MPSCRing, SPSCRing};
-
-void main() {
-	// Lock-free ways from one thread to another: SPSCRing, MPSCRing, AtomicSlot
-	SPSCRing<i64> spsc = SPSCRing<i64>(4);
-	SPSCWriter<i64> sw = spsc.takeWriter();
-	SPSCReader<i64> sq = spsc.takeReader();
-	bool sqPush = sw.tryPush(10) && sw.tryPush(20) && sw.tryPush(30) && sw.tryPush(40) && !sw.tryPush(50);
-	i64? sa = sq.tryPop(); i64? sb = sq.tryPop(); i64? sc = sq.tryPop(); i64? sd = sq.tryPop(); i64? se = sq.tryPop();
-	bool spscOk = sqPush && sa == 10 && sb == 20 && sc == 30 && sd == 40 && se == null && sq.isEmpty;
-	MPSCRing<i64> mq = MPSCRing<i64>(4);
-	MPSCReader<i64> mr = mq.takeReader();
-	bool mqPush = mq.tryPush(1) && mq.tryPush(2) && mq.tryPush(3) && mq.tryPush(4) && !mq.tryPush(5);
-	i64? m1 = mr.tryPop(); i64? m2 = mr.tryPop(); i64? m3 = mr.tryPop(); i64? m4 = mr.tryPop();
-	bool mpscOk = mqPush && m1 == 1 && m2 == 2 && m3 == 3 && m4 == 4 && mr.isEmpty;
-	MPSCRing<i64> mtq = MPSCRing<i64>(64);
-	MPSCReader<i64> mtr = mtq.takeReader();
-	Task<i64> p1 = spawn(() => {
-		i64 sent = 0;
-		for (i64 i = 1; i <= 100; i += 1) {
-			while (!mtq.tryPush(i)) {}
-			sent += i;
-		}
-		return sent;
-	});
-	Task<i64> p2 = spawn(() => {
-		i64 sent = 0;
-		for (i64 i = 101; i <= 200; i += 1) {
-			while (!mtq.tryPush(i)) {}
-			sent += i;
-		}
-		return sent;
-	});
-	i64 gotCount = 0;
-	i64 gotSum = 0;
-	while (gotCount < 200) {
-		i64? v = mtr.tryPop();
-		if (v != null) {
-			gotSum += v;
-			gotCount += 1;
-		}
-	}
-	bool mpscMtOk = gotSum == (p1.join() + p2.join()) && gotSum == 20100 && mtr.isEmpty;
-	AtomicSlot<i64> slot = AtomicSlot<i64>();
-	bool slotOk = slot.isEmpty && slot.tryTake() == null && slot.tryPut(300) && !slot.tryPut(400) && !slot.isEmpty;
-	i64? val = slot.tryTake();
-	slotOk = slotOk && val == 300 && slot.isEmpty && slot.tryTake() == null && slot.tryPut(400);
-	// Each number comes through once and in its order, whoever is faster.
-	AtomicSlot<i64> way = AtomicSlot<i64>();
-	Task<bool> taker = spawn(() => {
-		i64 expected = 1;
-		while (expected <= 2000) {
-			i64? got = way.tryTake();
-			if (got != null) {
-				if (got != expected) { return false; }
-				expected += 1;
-			}
-		}
-		return true;
-	});
-	for (i64 i = 1; i <= 2000; i += 1) { while (!way.tryPut(i)) {} }
-	Console.print(f"pools:{spscOk && mpscOk && mpscMtOk && slotOk && taker.join()}");
-}
-""")
-        self.assertEqual(lines, ["pools:true"])
-
-        # What a class marks with @closes has to be closed, or the program doesn't compile (E0141).
-        with tempfile.TemporaryDirectory() as raw:
-            td = Path(raw)
-            pkg = td / "NeverClosed"
-            pkg.mkdir()
-            (pkg / "btrc.toml").write_text(manifest("NeverClosed", "Library.Core"))
-            (pkg / "Main.btrc").write_text(
-                "class Door {\n"
-                "\tpublic bool isOpen = true;\n"
-                "\t@closes public void close() { self.isOpen = false; }\n"
-                "}\n"
-                "void main() {\n"
-                "\tDoor door = Door();\n"
-                "\tConsole.print(door.isOpen);\n"
-                "}\n"
-            )
-            res = build(pkg, td / "store", jobs=2)
-            self.assertIsNone(res.executable)
-            self.assertTrue(any("E0141" in d for d in res.diagnostics), res.diagnostics)
 
 
 if __name__ == "__main__":

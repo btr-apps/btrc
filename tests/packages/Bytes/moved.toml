@@ -10,5 +10,6 @@
 "test_core_bytes.Ranges.test_words_at_any_address" = { digest = "s3f8cb80db8a1405", tests = ["Bytes wordsWithTheLowestByteFirst", "Bytes wordsWithTheHighestByteFirst", "Bytes theLargestOffsetIsRefused", "Bytes fourWordsAtOnce"] }
 "test_core_bytes.Ranges.test_words_of_three_bytes" = { digest = "s4aa06f805285a95", tests = ["Bytes wordsOfThreeBytes"] }
 "test_core_containers.WithNothingInIt.test_every_change_of_an_empty_container" = { digest = "sa1ac7eb511b62dd", tests = ["Bytes everyChangeOfAnEmptyContainer"] }
+"test_core_bytes.Ranges.test_fixed_arrays_at_any_address" = { digest = "sb3a80df363fa122", tests = ["Bytes fixedArraysAtAnyAddress", "Bytes fixedArraysFarOutsideOfTheRange"] }
 
 [left]
