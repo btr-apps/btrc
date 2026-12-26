@@ -219,7 +219,8 @@ class IdeTests(unittest.TestCase):
                 question = chosen.choice([
                     lambda: server.set_buffer(path, text or ""), lambda: server.set_buffer(path, None),
                     lambda: server.diagnostics(path, whole=False), lambda: server.diagnostics(path),
-                    lambda: server.hover("Program.btrc", 6, 5), lambda: server.rest(path, save=True), None])
+                    lambda: server.hover("Program.btrc", 6, 5), lambda: server.hover("Made.btrc", 4, 3),
+                    lambda: server.rest(path, save=True), None])
                 if question is None:
                     (ws.package / path).unlink(missing_ok=True)
                     if text:
@@ -238,6 +239,59 @@ class IdeTests(unittest.TestCase):
                 fresh.set_buffer(path, text)
             for name in (*texts, "Program"):
                 self.assertEqual(server.diagnostics(f"{name}.btrc"), fresh.diagnostics(f"{name}.btrc"), (seed, asked))
+
+    def test_a_new_name_hides_nothing(self):
+        """The program has no error with these names. But a use of the name, old or new, would mean something else."""
+        ws = Workspace(self)
+        text = ("public i64 level() {\n\treturn 3;\n}\n\n"
+                "public class Bell {\n\tpublic static i64 made = 0;\n}\n\n"
+                "public class Big extends Bell {\n\tpublic static i64 own = 7;\n\n"
+                "\tpublic i64 sum() {\n\t\treturn Big.made + Big.own;\n\t}\n\n"
+                "\tpublic i64 call(Function<i64()> given) {\n\t\tFunction<i64()> mine = () => 5;\n"
+                "\t\tif (given() > 0) {\n\t\t\ti64 near = 1;\n\t\t\treturn near + level();\n\t\t}\n\t\treturn mine();\n\t}\n}\n")
+        ws.write("Bells.btrc", text)
+        ws.write("Shop.btrc", "import Hello.Bells;\n\npublic i64 shop() {\n\treturn Big.made + Big().sum();\n}\n")
+        server = ide.IdeWorkspace(ws.package, ws.store, ws.language)
+        self.addCleanup(server.shutdown)
+
+        def renamed(before: str, name: str) -> str:
+            offset = text.index(before) + len(before)
+            word = before.rpartition(" ")[2]
+            return server.rename("Bells.btrc", text[:offset].count("\n") + 1, offset - len(word) - text.rfind("\n", 0, offset),
+                                 name).get("why", "")
+
+        for name in ("Bells.btrc", "Shop.btrc"):
+            self.assertEqual(server.diagnostics(name), [])
+        for before, name, why in (
+                # The static field of a base class, from the class that hides it and from the one that it's in.
+                ("i64 own", "made", "Bells.btrc:13: 'made' would mean Hello.Bells.Big.made and not Hello.Bells.Bell.made"),
+                ("i64 made", "own", "Bells.btrc:13: 'own' would mean Hello.Bells.Big.own and not Hello.Bells.Bell.own"),
+                # A variable, and a parameter.
+                ("> mine", "level", "Bells.btrc:20: 'level' would mean the 'level' of line 17 and not Hello.Bells.level"),
+                ("> given", "level", "Bells.btrc:20: 'level' would mean the 'level' of line 16 and not Hello.Bells.level"),
+                ("i64 level", "mine", "Bells.btrc:20: 'mine' would mean the 'mine' of line 17 and not Hello.Bells.mine"),
+                ("i64 level", "given", "Bells.btrc:20: 'given' would mean the 'given' of line 16 and not Hello.Bells.given"),
+                # These hide nothing.
+                ("i64 made", "level", ""), ("i64 call", "ask", ""), ("i64 near", "mine", ""), ("> mine", "own", "")):
+            found = renamed(before, name)
+            self.assertTrue(found.startswith(why) if why else not found, (before, name, found))
+
+    def test_two_files_go_back_to_the_disk(self):
+        """A question about the one may see the other's new text first, and has to leave it for that file's own errors."""
+        ws = Workspace(self)
+        made = "import Hello.Used;\n\npublic class Bell {\n\tpublic static i64 one = 1;\n\tpublic static i64 two = 2;\n}\n\npublic i64 ring() {\n\treturn Bell.one;\n}\n"
+        used = "import Hello.Made;\n\npublic i64 use() {\n\treturn Bell.one;\n}\n"
+        ws.write("Made.btrc", made)
+        ws.write("Used.btrc", used)
+        server = ide.IdeWorkspace(ws.package, ws.store, ws.language)
+        self.addCleanup(server.shutdown)
+        for word in (None, "two", None):
+            server.set_buffer("Used.btrc", word and used.replace(".one", f".{word}"))
+            server.set_buffer("Made.btrc", word and made.replace(".one", f".{word}"))
+            self.assertEqual(server.hover("Made.btrc", 9, 15)["symbol"], word or "one")
+            self.assertEqual(server.diagnostics("Used.btrc"), [])
+        server.set_buffer("Made.btrc", made.replace("two", "three"))
+        self.assertEqual(server.diagnostics("Used.btrc"), [])
 
     def test_uses_and_another_name(self):
         """A name is found where the program means the same by it, and gets another one only if the program stays as it is."""
@@ -308,7 +362,7 @@ class IdeTests(unittest.TestCase):
                 (at("Animal", "public i64 sound", "sound"), "weight", "Animal.btrc:7: 'Dog' needs code for 'weight' of 'Loud'"),
                 (at("Radio", "i64 sound", "sound"), "bark", "Radio.btrc:2: 'Radio.bark' is already declared"),
                 (at("Animal", "class Dog", "Dog"), "Radio", "Yard.btrc:9: expected Hello.Radio.Radio"),
-                (at("Yard", "i64 yard", "yard"), "hum", "Yard.btrc would mean something else by 'hum'"),
+                (at("Yard", "i64 yard", "yard"), "hum", "Yard.btrc:16: 'hum' would mean Hello.Yard.hum and not Hello.Radio.hum"),
                 (at("Animal", "Dog(i64 weight)", "weight"), "kilos", "Yard.btrc:16: 'Dog.Dog' has no parameter 'weight'"),
                 (at("Yard", "Dog dog", "dog"), "class", "can't be a name"), (at("Yard", "Dog dog", "dog"), "a b", "can't be a name"),
                 (at("Yard", "makes a", "makes"), "x", "no name")):
