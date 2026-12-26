@@ -1,10 +1,11 @@
 //! FilteredRows: which items of a list a function picks, worked out a part at a time.
 
 import Library.Core.Collections.Handle;
+import Library.Core.Concurrency.JobQueue;
 import Library.Core.Error;
 import Library.Core.Math;
 import Library.Core.Memory.{Memory, Storage};
-import Library.Core.Reactive.{FilterWave, ItemSource, ItemTable, KeyOrder};
+import Library.Core.Reactive.{Background, FilterWave, ItemSource, ItemTable, KeyOrder};
 import Library.Core.Reactive.State;
 import Library.Core.Reactive.StateList;
 import Library.Core.Time.Clock;
@@ -63,6 +64,10 @@ class FilteredRows<T> {
 	/// Where a view is: the key of the first row that it shows, or none at the start of the list, and for how many rows it has room.
 	private Handle<T> top = Handle();
 	private i64 room = 0;
+	/// That row, if the view got it, and its number then. When something else reads rows before the view asks again, there can be more or
+	/// fewer above it.
+	private Handle<T> counted = Handle();
+	private i64 countedNumber = 0;
 	/// The rows that a view gets: from number `begin` up to `end`. These are all, unless it would show some of the filter before.
 	private i64 begin = 0;
 	private i64 end = 0;
@@ -77,16 +82,20 @@ class FilteredRows<T> {
 	private Vector<Handle<T>> found = [];
 	private Vector<Handle<T>> merged = [];
 	/// What other threads look at, how many of its parts are taken in on each side, and whether it has more of them.
-	private FilterThreads<T>? threads = null;
+	private @ui Function<IFilterThreads<T>(@ui Function<void()>)>? newThreads;
+	private IFilterThreads<T>? threads = null;
 	private FilterWave<T>? wave = null;
 	private i64 takenBelow = 0;
 	private i64 takenAbove = 0;
 	private bool hasNews = false;
-	/// Whether the next frame will hear that it can go on.
-	private bool isCalled = false;
+	/// Tells the next frame that it can go on.
+	private Background<bool>? next = null;
 	private i64 waveSize = FIRST_WAVE;
 
-	FilteredRows(ItemSource<T> items, @ui Function<FilterTest<T>()> filter) {
+	/// `newThreads` makes the threads that look at items beside the main one. They call the function that it's given when they have found
+	/// something. Without it there are none.
+	FilteredRows(ItemSource<T> items, @ui Function<FilterTest<T>()> filter, @ui Function<IFilterThreads<T>(@ui Function<void()>)>? newThreads) {
+		self.newThreads = newThreads;
 		self.items = items;
 		self.changes = items.recorded();
 		self.filter = filter;
@@ -95,13 +104,23 @@ class FilteredRows<T> {
 	/// Has the rows ready for a view that has room for `count` of them and shows them from the one at `first` on.
 	void show(i64 first, i64 count) {
 		// A new filter changes the rows, so the place is noted before.
-		i64 row = Math.min(self.begin + first, self.rows.length - 1);
+		i64 now = self.rowOf(self.counted);
+		i64 row = Math.min((now < 0 ? self.begin : now - self.countedNumber) + first, self.rows.length - 1);
 		self.top = row <= 0 ? Handle<T>() : self.rows.at(row);
 		self.room = count;
 		self.beginFrame();
 		self.isElsewhere = self.isPassing && self.wantsMore();
 		self.update(false);
 		self.choose();
+		i64 shown = self.rowOf(self.top);
+		self.counted = shown < 0 ? Handle<T>() : self.top;
+		self.countedNumber = shown - self.begin;
+	}
+
+	/// The row that has this key, or -1.
+	private i64 rowOf(Handle<T> key) {
+		i64 row = key.isNone ? -1 : self.rows.placeOf(key.slot);
+		return row >= 0 && self.rows.at(row) == key ? row : -1;
 	}
 
 	/// The first item that the view shows.
@@ -174,6 +193,13 @@ class FilteredRows<T> {
 		self.update(isWhole);
 		i64 row = self.items.find(key) >= 0 ? self.rows.placeOf(key.slot) : -1;
 		return isWhole ? row : (row >= self.begin && row < self.end ? row - self.begin : -1);
+	}
+
+	/// Where the row of this item is, or the next one after it if it has none, among those that a view gets.
+	i64 placeFrom(Handle<T> key) {
+		self.update(false);
+		i64 place = self.items.find(key);
+		return place < 0 ? -1 : Math.clamp(self.rowsBefore(place) - self.begin, 0, self.end - self.begin);
 	}
 
 	bool isRunning() {
@@ -277,8 +303,7 @@ class FilteredRows<T> {
 		self.found.clear();
 		for (i64 place = 0; place < self.items.count() && self.rows.length > 0; place += 1) {
 			Handle<T> key = self.items.at(place);
-			i64 row = self.rows.placeOf(key.slot);
-			if (row >= 0 && self.rows.at(row) == key) {
+			if (self.rowOf(key) >= 0) {
 				self.found.push(key);
 			}
 		}
@@ -388,13 +413,13 @@ class FilteredRows<T> {
 		self.isPassing = false;
 		self.stopThreads();
 		self.threads = null;
+		self.next = null;
 	}
 
 	private void stopThreads() {
 		self.threads?.stop();
 		self.wave = null;
 		self.hasNews = false;
-		self.isCalled = false;
 	}
 
 	/// Looks at the items from one place up to another on this thread, at most `MOST_LOOK`.
@@ -430,14 +455,6 @@ class FilteredRows<T> {
 		}
 	}
 
-	private FilterThreads<T> ownThreads() {
-		FilterThreads<T> threads = self.threads || FilterThreads<T>(() => {
-			@weak(self)?.hear();
-		});
-		self.threads = threads;
-		return threads;
-	}
-
 	/// Goes on in the next frame, which reads this again.
 	private void goOn() {
 		self.isDue = true;
@@ -445,16 +462,19 @@ class FilteredRows<T> {
 		self.version.value = self.version.peek() + 1;
 	}
 
+	/// Has the next frame read this again. The main thread can't tell itself, because that could wait for a thread that tells it something.
 	private void callAgain() {
-		if (!self.isCalled) {
-			self.isCalled = true;
-			self.ownThreads().callAgain();
+		Background<bool> next = self.next || Background<bool>(false, JobPriority.Visible);
+		self.next = next;
+		if (!next.isBusy) {
+			next.run(() => true, (_isNext) => {
+				@weak(self)?.hear();
+			});
 		}
 	}
 
 	/// A thread has found something, or it's the next frame.
 	private void hear() {
-		self.isCalled = false;
 		if (self.wave == null) {
 			self.goOn();
 		} else {
@@ -465,13 +485,18 @@ class FilteredRows<T> {
 
 	/// Gives other threads the items around those that were looked at, unless they have some.
 	private void send(@ui @send Function<bool(T)> isShown, i64 from, i64 end) {
-		if (self.wave != null) {
+		@ui Function<IFilterThreads<T>(@ui Function<void()>)>? newThreads = self.newThreads;
+		if (self.wave != null || newThreads == null) {
 			return;
 		}
+		IFilterThreads<T> threads = self.threads || newThreads(() => {
+			@weak(self)?.hear();
+		});
+		self.threads = threads;
 		i64 below = Math.min(self.items.count() - end, Math.max(self.waveSize / 2, self.waveSize - from));
 		i64 above = Math.min(from, self.waveSize - below);
 		i64 began = Clock.monotonicNanos();
-		self.wave = self.ownThreads().start(self.items, isShown, from, end, above, below, self.seen);
+		self.wave = threads.start(self.items, isShown, from, end, above, below, self.seen);
 		self.takenBelow = 0;
 		self.takenAbove = 0;
 		if (above + below >= self.waveSize) {
