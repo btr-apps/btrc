@@ -156,10 +156,10 @@ Outline stripe(Outline sheet, f32 low, f32 high) {
 /// A knob with nine lamps around it. It turns up, and the lamps go on one after the other.
 public Model volumeKnob() {
 	Model model = Model(ModelCamera(1.92, 0.24, -0.46, -0.02));
-	i32 value = model.addDrive(Drive.follow(Spring(0.45, 0.35), Spring(0.4, 0.0), rest = 0.18, chosen = 0.62, near = 0.14));
-	Pose block = tilted(f32x3(0.0, 0.01, 0.0));
+	i32 value = model.addDrive(Drive.follow(Spring(0.45, 0.35), Spring(0.4, 0.0), rest = 0.18, chosen = 0.60, near = 0.14));
+	Pose block = tilted(f32x3(0.0));
 	f32x3 out = block.turn.rotate(FORWARD);
-	i32 knob = model.addJoint(Joint.hinge(value, tilted(f32x3(0.0, -0.03, 0.17)).place, out, f32(-1.5 * Math.pi())));
+	i32 knob = model.addJoint(Joint.hinge(value, tilted(f32x3(0.0, -0.04, 0.17)).place, out, f32(-1.5 * Math.pi())));
 	model.addBox(block, f32x3(0.97, 0.97, 0.17), 0.17, Finish.wood(f32x3(0.24, 0.095, 0.04), f32x3(0.52, 0.25, 0.105), 0.30));
 	model.addExtruded(knobPose(f32x3(0.0)), Outline.circle(0.60), 0.03, 0.015, Finish.plain(f32x3(0.05)));
 	model.addExtruded(knobPose(f32x3(0.0, 0.0, 0.165)), Outline.ridged(0.50, 0.012, 40, 240), 0.165, 0.01, Finish.metal(f32x3(0.88, 0.86, 0.84), 0.24), knob, 0.05);
@@ -178,14 +178,14 @@ public Model volumeKnob() {
 	return model;
 }
 
-/// The block of the knob leans back a little on its lower edge.
+/// The block of the knob leans to the front a little.
 Pose tilted(f32x3 at) {
-	return Pose(at).turned(f32x3(0.0, -1.0, -0.17), ACROSS, -0.16);
+	return Pose(at).turned(f32x3(0.0, -1.0, 0.0), ACROSS, 0.16);
 }
 
 /// A place on the block's front, from the middle of the knob.
 Pose knobPose(f32x3 at) {
-	return tilted(at + f32x3(0.0, -0.03, 0.17));
+	return tilted(at + f32x3(0.0, -0.04, 0.17));
 }
 
 /// A heart that gets larger with a swing.

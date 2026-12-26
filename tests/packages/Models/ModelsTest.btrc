@@ -54,14 +54,14 @@ f64 apart(ModelMotion a, ModelMotion b) {
 
 @test void aModelIsDrawnOnlyWhileItMovesAndWithoutAllocations() {
 	GPUDevice device = GPUDevice.createSoftware(); try {
-	GPUTexture pictures = device.createTextureWithDesc(GPUTextureDesc(SIDE, SIDE, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_COPY_SRC, GPUTextureDimension.D2Array, depthOrArrayLayers = 2)); try {
-		ModelTiles tiles = ModelTiles(device, pictures, [1]);
+	GPUTexture pictures = pictureLayers(device, 2); try {
+		ModelTiles tiles = ModelTiles(device, SIDE, [1]);
 		Handle<ModelTile>? opened = tiles.open(cassette(), 36.0, 1.0, ModelLight.Day);
 		Expect.isTrue(opened != null);
 		Expect.isTrue(tiles.open(heart(), 36.0, 1.0, ModelLight.Day) == null);
 		if (opened == null) { return; }
 		GPUCommandEncoder first = device.createCommandEncoder();
-		tiles.draw(first);
+		tiles.draw(first, pictures);
 		device.queue.submit(first.finish());
 		MemoryRange<u8> rest = pictures.readMipBytes(0, 1);
 		ModelTile tile = tiles.tile(opened);
@@ -77,11 +77,37 @@ f64 apart(ModelMotion a, ModelMotion b) {
 			encoder.reset();
 			i64 before = Measure.allocations();
 			Expect.isTrue(tiles.advance(1.0 / 120.0));
-			tiles.draw(encoder);
+			tiles.draw(encoder, pictures);
 			if (frame > 0) { made += Measure.allocations() - before; }
 		}
 		Expect.equal(made, 0);
 		device.queue.submit(encoder.finish());
 		Expect.isFalse(pictures.readMipBytes(0, 1) == rest);
 	} finally { pictures.close(); } } finally { device.close(); }
+}
+
+@test void aPictureGoesIntoTheTextureOfTheFrame() {
+	GPUDevice device = GPUDevice.createSoftware(); try {
+	GPUTexture few = pictureLayers(device, 1); try {
+	GPUTexture more = pictureLayers(device, 2); try {
+		ModelTiles tiles = ModelTiles(device, SIDE, [1]);
+		Handle<ModelTile>? opened = tiles.open(cassette(), 36.0, 1.0, ModelLight.Day);
+		Expect.isTrue(opened != null);
+		if (opened == null) { return; }
+		ModelTile tile = tiles.tile(opened);
+		GPUCommandEncoder encoder = device.createCommandEncoder();
+		tiles.draw(encoder, few);
+		Expect.equal(tile.drawings, 0);
+		Expect.isTrue(tiles.advance(0.0));
+		tiles.draw(encoder, more);
+		Expect.equal(tile.drawings, 1);
+		Expect.isFalse(tiles.advance(0.0));
+		device.queue.submit(encoder.finish());
+		i64 middle = i64(tile.height / 2) * more.mipRowPitch(0) + i64(tile.width / 2) * 4;
+		Expect.equal(more.readMipBytes(0, 1)[middle + 3], 255);
+	} finally { more.close(); } } finally { few.close(); } } finally { device.close(); }
+}
+
+GPUTexture pictureLayers(GPUDevice device, i32 layers) {
+	return device.createTextureWithDesc(GPUTextureDesc(SIDE, SIDE, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_COPY_SRC, GPUTextureDimension.D2Array, depthOrArrayLayers = layers));
 }
