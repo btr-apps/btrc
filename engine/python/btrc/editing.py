@@ -124,7 +124,8 @@ class OverlayProgram(Program):
         self.identify()
         self.setup()
         self.target_name, self.compiles = self.target.name, False
-        self.flags, self.link_flags = self.target.flags_for("") or [], self.target.flags_of("link", "")
+        flags, self.form = self.target.chosen("")
+        self.flags, self.link_flags = flags or [], self.target.flags_of("link", "")
         if self.state != state_path(self.package, self.target_name, STATE):
             self.load_state(self.target_name)
         stale, graph = self.prepare()
