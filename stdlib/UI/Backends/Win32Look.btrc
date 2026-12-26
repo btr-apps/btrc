@@ -203,7 +203,7 @@ class Win32Look {
 	/// Draws a symbol of Windows' own font in the middle of `area`.
 	private void drawIcon(Win32Painter painter, Handle<View> node, IconKind icon, Rect area, Color color, f64 opacity) {
 		SystemFont font = self.fonts.symbolsOf(Math.max(8.0, Math.min(area.width, area.height)));
-		string sign = self.fonts.symbolOf(icon);
+		string sign = self.fonts.iconSign(icon);
 		SetText? known = self.icons[node];
 		SetText set = known || SetText(self.fonts, sign, font);
 		set.set(sign, font);
@@ -232,6 +232,11 @@ const f64 LEVEL_DANGER = 0.9;
 /// Whether the row `node` of a form has only a button: no text, and an empty view before it.
 bool isLoneButton(ViewTree tree, Handle<View> node) {
 	return !node.isNone && tree.kindOf(node) == ControlKind.Row && tree.titleOf(node).isEmpty && tree.childCountOf(node) == 2 && tree.kindOf(tree.firstChildOf(node)) == ControlKind.Grid;
+}
+
+/// The text with the character of `icon`, for a control that keeps its own texts.
+string symbolOf(IconKind icon) {
+	return characterOf(codeOfIcon(icon));
 }
 
 /// The color of a surface. Windows blurs what is behind some of its own ones, and has these colors where it doesn't.

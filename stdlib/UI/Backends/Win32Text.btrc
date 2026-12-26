@@ -116,6 +116,23 @@ i32 weightOf(FontWeight weight) {
 	}
 }
 
+string characterOf(i32 code) {
+	StringBuilder made = StringBuilder();
+	made.appendChar(code);
+	return made.toString();
+}
+
+/// The number of the character for `icon` in the font of Windows for symbols.
+i32 codeOfIcon(IconKind icon) {
+	string digits = iconFluentGlyph(icon);
+	i32 code = 0;
+	for (i64 i = 0; i < digits.length; i += 1) {
+		i32 digit = i32(ASCII.toLowerByte(digits.byteAt(i)));
+		code = code * 16 + (digit >= 'a' ? digit - 'a' + 10 : digit - '0');
+	}
+	return code;
+}
+
 /// The fonts of the program. Its texts have a few kinds, so a font is found by looking at all of them.
 class SystemFonts {
 	const IDWriteFactory factory;
@@ -155,28 +172,20 @@ class SystemFonts {
 		return TextLayout.of(self.factory, self.units.sliceTo(length), font.format);
 	}
 
-	/// The character with the number `code`.
-	string characterOf(i32 code) {
+	/// The text with the character `code`, which is made once.
+	string signOf(i32 code) {
 		string? known = self.characters[code];
 		if (known != null) {
 			return known;
 		}
-		StringBuilder made = StringBuilder();
-		made.appendChar(code);
-		string character = made.toString();
+		string character = characterOf(code);
 		self.characters[code] = character;
 		return character;
 	}
 
-	/// The character of `icon` in the font of Windows for symbols.
-	string symbolOf(IconKind icon) {
-		string digits = iconFluentGlyph(icon);
-		i32 code = 0;
-		for (i64 i = 0; i < digits.length; i += 1) {
-			i32 digit = i32(ASCII.toLowerByte(digits.byteAt(i)));
-			code = code * 16 + (digit >= 'a' ? digit - 'a' + 10 : digit - '0');
-		}
-		return self.characterOf(code);
+	/// The text with the character of `icon`, which is made once.
+	string iconSign(IconKind icon) {
+		return self.signOf(codeOfIcon(icon));
 	}
 
 	/// The person wants the texts `scale` times as large as usual. What was set before keeps its font.
