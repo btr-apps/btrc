@@ -4,7 +4,7 @@ import Library.Core.Collections.Handle;
 import Library.UI.ControlCatalog;
 import Library.UI.MaterialCatalog;
 import Library.UI.ThemeCatalog;
-import Library.UI.Tree.ControlHost;
+import Library.UI.Tree.{ControlHost, Display, Session};
 import Library.UI.Layout.LayoutAlign;
 import Library.UI.View.View;
 
@@ -18,6 +18,8 @@ public class Window {
 	View? content = null;
 	Vector<View> tools = [];
 	View? mounted = null;
+	/// The session that shows it, if `UI.run` has opened it.
+	@weak UISession? session = null;
 
 	Window(string title, f64 width, f64 height) {
 		if (!(width >= 1.0 && height >= 1.0)) {
@@ -26,6 +28,23 @@ public class Window {
 		self.title = title;
 		self.width = width;
 		self.height = height;
+	}
+
+	/// The display that the window is on, for what `UI.run` shows in it.
+	public Display display {
+		get {
+			UISession? now = self.session;
+			if (now == null) {
+				throw StateError(f"the window '{self.title}' isn't open");
+			}
+			return now.display;
+		}
+	}
+
+	/// Closes the window that `UI.run` has opened, as a click on its button does. The app ends with its last window. A phone and a
+	/// browser don't let an app do that, and there nothing happens.
+	public void close() {
+		self.session.backend?.closeWindow();
 	}
 
 	/// What the window shows.

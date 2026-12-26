@@ -242,6 +242,7 @@ class Recorder implements IUIBackend {
 	public void attachSession(UISession? _session) {}
 	@noThrow public void askForFrame() {}
 	public void showWindow() {}
+	public void closeWindow() {}
 	public void createNativeNode(Handle<View> handle, ControlKind kind) {
 		self.count();
 		self.nodes.add(handle);
