@@ -1,6 +1,6 @@
 //! Suite: builds packages of tests and runs their tests, on all processors at once.
 
-import BtrcTest.{Builder, KeptResults, Report, SuiteEvent, TestPackage, TestRun, WrongPrograms};
+import BtrcTest.{Builder, DeviceRun, KeptResults, Report, SuiteEvent, TestPackage, TestRun, WrongPrograms};
 import Library.Core.Concurrency.{BlockingQueue, JobQueue, Task};
 import Library.Core.Data.{JSON, JSONNode};
 import Library.Core.Time.Clock;
@@ -64,6 +64,8 @@ class Suite {
 	private const JobQueue<TestRun> runs;
 	/// The tests that run one after another at the end.
 	private Vector<TestRun> alone = [];
+	/// The tests that run on a device, by its name and then by package.
+	private Map<string, Vector<DeviceRun>> onDevices = {};
 	private i64 building = 0;
 	private i64 running = 0;
 
@@ -137,6 +139,51 @@ class Suite {
 		self.running += 1;
 	}
 
+	/// Leaves a test for the device that has what it needs. Returns false if there is none.
+	private bool send(i64 number, KnownTest test, string need) {
+		SuitePackage package = self.packages[number];
+		string? device = deviceFor(need);
+		string? bridge = bridgeFor(package.source.folder);
+		if (device == null || bridge == null || self.options.missing.contains(need)) {
+			return false;
+		}
+		package.left += 1;
+		TestRun run = TestRun(number, test.name, package.program, package.source.folder, test.limit == 0 ? TEST_MILLISECONDS : test.limit, string.join(self.options.missing, ","));
+		Vector<DeviceRun> runs = self.onDevices[device] || [];
+		i64 at = runs.map((each) => each.package).indexOf(number);
+		if (at < 0) {
+			runs.push(DeviceRun(number, package.source.folder, need, device, bridge, [run]));
+		} else {
+			runs[at].tests.push(run);
+		}
+		self.onDevices[device] = runs;
+		return true;
+	}
+
+	/// Runs what was left for devices: all of them at once, and on each one package after another.
+	private void runOnDevices() {
+		Vector<VoidTask> tasks = [];
+		BlockingQueue<SuiteEvent> events = self.events;
+		for name, runs in self.onDevices {
+			BlockingQueue<DeviceRun> queue = BlockingQueue<DeviceRun>();
+			for run in runs {
+				self.running += run.tests.length;
+				queue.push(DeviceRun(run.package, run.folder, run.need, run.device, run.bridge, run.tests.clone()));
+			}
+			queue.close();
+			tasks.push(spawn(() => {
+				runAllOnDevice(queue, events);
+			}));
+		}
+		self.onDevices = {};
+		while (self.running > 0) {
+			self.takeNext();
+		}
+		for task in tasks {
+			task.join();
+		}
+	}
+
 	private void takeBuild(BuiltPackage built) {
 		SuitePackage package = self.packages[built.package];
 		if (package.source.kind == PackageKind.WrongPrograms) {
@@ -185,7 +232,7 @@ class Suite {
 			case TestResult.Needs(need):
 				if (need == ALONE) {
 					self.start(outcome.package, test);
-				} else {
+				} else if (!self.send(outcome.package, test, need)) {
 					self.report.missNowhere(f"needs {need}", f"{package.source.folder} {outcome.name}");
 				}
 		}
@@ -241,6 +288,7 @@ class Suite {
 		for builder in builders {
 			builder.join();
 		}
+		self.runOnDevices();
 		while (!self.alone.isEmpty) {
 			self.takeOutcome(self.alone.removeAt(0).run());
 		}

@@ -36,12 +36,21 @@ struct TestRun {
 		i64 start = Clock.monotonicNanos();
 		try {
 			ProcessOutput ended = Process.run(self.program, ["--records", f"--without={self.missing}", self.name], {"BTRC_REPORT": "fail"}, self.folder, timeoutMs = i32(self.limitMilliseconds), maxOutputBytes = MOST_OUTPUT);
-			return TestOutcome.read(self.package, self.name, ended, Clock.monotonicNanos() - start);
+			return TestOutcome.read(self.package, self.name, ProcessText(ended.stdout, ended.stderr, ended.exitCode, ended.signal), Clock.monotonicNanos() - start);
 		} catch (PlatformError error) {
 			string why = error.kind == ErrorKind.TimedOut ? f"it didn't end in {Duration.fromMillis(self.limitMilliseconds)}" : error.message();
 			return TestOutcome(self.package, self.name, TestResult.Failed(why), Clock.monotonicNanos() - start, "");
 		}
 	}
+}
+
+/// What a test's program printed, and how it ended.
+struct ProcessText {
+	const string output;
+	const string errors;
+	const i32 exitCode;
+	/// The signal that ended it, or 0.
+	const i32 signal;
 }
 
 /// What came of a test.
@@ -56,14 +65,14 @@ struct TestOutcome {
 	const string needs = "";
 
 	/// Reads what the test's program printed.
-	static TestOutcome read(i64 package, string name, ProcessOutput ended, i64 nanos) {
+	static TestOutcome read(i64 package, string name, ProcessText ended, i64 nanos) {
 		StringBuilder own = StringBuilder();
 		Vector<string>? expected = null;
 		Vector<string> needs = [];
 		string end = "";
 		string why = "";
 		i64 took = nanos;
-		Vector<string> parts = ended.stdout.split(MARK);
+		Vector<string> parts = ended.output.split(MARK);
 		own.append(parts[0]);
 		for part in parts.sliceFrom(1) {
 			i64 line = part.indexOf("\n");
@@ -91,13 +100,13 @@ struct TestOutcome {
 			}
 		}
 		string printed = own.toString();
-		string errors = ended.stderr;
+		string errors = ended.errors;
 		TestResult result = TestResult.Passed;
 		if (end == "elsewhere") {
 			result = TestResult.Needs(why);
 		} else if (end == "failed") {
 			result = TestResult.Failed(why);
-		} else if (!ended.isSuccess || end.isEmpty) {
+		} else if (ended.exitCode != 0 || ended.signal != 0 || end.isEmpty) {
 			string how = ended.signal != 0 ? f"signal {ended.signal} ended it" : f"it ended with exit code {ended.exitCode}";
 			result = TestResult.Failed(errors.trim().isEmpty ? how : f"{how}: {errors.trim()}");
 		} else if (expected != null) {

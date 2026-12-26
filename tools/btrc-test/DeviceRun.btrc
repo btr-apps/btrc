@@ -1,0 +1,128 @@
+//! DeviceRun: tests that need another system, on the phones and browsers of the repository's tests/devices.
+
+import BtrcTest.{SuiteEvent, TestRun};
+import Library.Core.Concurrency.BlockingQueue;
+import Library.Core.Data.{JSON, JSONNode};
+import Library.Core.Memory.Runtime;
+import Library.Core.Time.{Clock, Duration};
+import Library.System.{Env, File, Path, Process};
+
+/// The program of the repository that runs a package on a device, from the repository's folder.
+const string BRIDGE = "tests/packages/device.py";
+const string DEVICES = "tests/devices/__init__.py";
+/// How long a build for a device, its start and its tests may take together.
+const i32 DEVICE_MILLISECONDS = 1800000;
+/// The most time that one start of a program gets on a device.
+const i64 MOST_MILLISECONDS = 600000;
+
+/// The device that has what `need` names, or null if none does.
+@noThrow string? deviceFor(string need) {
+	switch (need) {
+		case "IPhone":
+			return "iphone";
+		case "Android":
+			return "android";
+		case "Browser":
+			return "chrome";
+		default:
+			return null;
+	}
+}
+
+/// The bridge of the repository that has this package, or null if its repository has none.
+string? bridgeFor(string package) {
+	string folder = File.realPath(package);
+	while (Path.parent(folder) != folder) {
+		if (File.exists(Path.join(folder, BRIDGE)) && File.exists(Path.join(folder, DEVICES))) {
+			return Path.join(folder, BRIDGE);
+		}
+		folder = Path.parent(folder);
+	}
+	return null;
+}
+
+/// Tests of one package that run on one device. One program runs them all, since the start of a program takes a phone much longer than
+/// this computer.
+struct DeviceRun {
+	const i64 package;
+	const string folder;
+	const string need;
+	const string device;
+	const string bridge;
+	const Vector<TestRun> tests;
+
+	private TestOutcome failed(string test, string why, string output) {
+		return TestOutcome(self.package, test, TestResult.Failed(f"on {self.device}: {why}"), 0, output, self.need);
+	}
+
+	/// What came of each test. A test that ends the program is the last one of that start, and the others run in the next.
+	Vector<TestOutcome> run() {
+		Vector<TestOutcome> outcomes = [];
+		Vector<TestRun> left = self.tests.clone();
+		while (!left.isEmpty) {
+			i64 limit = Math.min(MOST_MILLISECONDS, left.reduce<i64>(0, (sum, test) => sum + test.limitMilliseconds));
+			JSONNode answer = JSON.read("{}");
+			try {
+				Vector<string> words = ["-B", self.bridge, self.device, self.folder, f"{limit / 1000}", "--records", f"--without={left[0].missing}"];
+				words.extend(left.map((test) => test.name));
+				ProcessOutput ended = Process.run(JSON.read(Env.getOr("BTRC_ENGINE", "[\"python3\"]")).items[0].text, words, timeoutMs = DEVICE_MILLISECONDS, maxOutputBytes = MOST_OUTPUT);
+				if (!ended.isSuccess) {
+					throw StateError(linesOf(ended.stderr.trim()).last() || "the bridge to the device failed");
+				}
+				answer = JSON.read(ended.stdout);
+			} catch (IError error) {
+				outcomes.extend(left.map((test) => self.failed(test.name, error.message(), "")));
+				return outcomes;
+			}
+			if (answer["missing"].exists) {
+				outcomes.extend(left.map((test) => TestOutcome(self.package, test.name, TestResult.Needs(f"{self.need}: {answer["missing"].text}"), 0, "", self.need)));
+				return outcomes;
+			}
+			string output = answer["output"].text;
+			Vector<TestOutcome> ended = self.read(output, i32(answer["exit"].integerOr(0)), answer["late"].exists ? f"it didn't end in {Duration.fromMillis(limit)}" : null);
+			if (ended.isEmpty) {
+				outcomes.extend(left.map((test) => self.failed(test.name, "the program ran no test", output)));
+				return outcomes;
+			}
+			outcomes.extend(ended);
+			left = left.filter((test) => ended.filter((outcome) => outcome.name == test.name).isEmpty);
+		}
+		return outcomes;
+	}
+
+	/// The tests that a program ran, from what it printed.
+	private Vector<TestOutcome> read(string output, i32 exitCode, string? late) {
+		Vector<TestOutcome> outcomes = [];
+		Vector<string> parts = output.split(MARK);
+		i64 at = 1;
+		while (at < parts.length) {
+			string name = JSON.read(linesOf(parts[at])[0])["test"].textOr("");
+			i64 first = at;
+			at += 1;
+			while (at < parts.length && !parts[at].startsWith("{\"test\":")) {
+				at += 1;
+			}
+			bool isLast = at == parts.length;
+			string text = f"{MARK}{string.join(parts.slice(first, at), MARK)}";
+			TestOutcome outcome = TestOutcome.read(self.package, name, ProcessText(text, "", isLast ? exitCode : 0, 0), 0);
+			switch (outcome.result) {
+				case TestResult.Failed(why):
+					outcomes.push(self.failed(name, isLast && late != null ? late : why, outcome.output));
+				default:
+					outcomes.push(outcome);
+			}
+		}
+		return outcomes;
+	}
+}
+
+/// One device's work: it runs what comes into `runs`, until that is closed, and puts each result into `events`.
+void runAllOnDevice(BlockingQueue<DeviceRun> runs, BlockingQueue<SuiteEvent> events) {
+	DeviceRun? next = runs.pop();
+	while (next != null) {
+		for outcome in next.run() {
+			events.push(SuiteEvent.Ended(outcome));
+		}
+		next = runs.pop();
+	}
+}

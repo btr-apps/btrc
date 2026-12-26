@@ -82,7 +82,7 @@ i32 test(CommandArguments args) {
 	i64 jobs = engineOption("--jobs", "").parseI64() || Runtime.cpuCount();
 	KeptResults kept = KeptResults(store);
 	Report report = Report(showsOutput = !words.isEmpty);
-	Suite(packages, SuiteOptions(words, args.texts("without"), args.text("profile"), args.flag("all", false), jobs), kept, report).run();
+	Suite(packages, SuiteOptions(words, string.join(args.texts("without"), ",").split(",").filter((need) => !need.isEmpty), args.text("profile"), args.flag("all", false), jobs), kept, report).run();
 	kept.sweep(Clock.unixSeconds());
 	report.end(Clock.monotonicNanos() - start);
 	return report.exitCode;
@@ -94,7 +94,7 @@ i32 main(Vector<string> args) {
 	JSONValue none = JSONValue.Array([]);
 	line.register(Command("test", description = "Runs the tests of packages, each in a process of its own. A package whose program lists no tests runs, and then the samples in its doc comments", parameters = [
 		CommandParameter("tests", ParameterKind.List, description = "Folders of packages, or folders with packages in them, and then parts of the names of tests", fallback = none, positional = true),
-		CommandParameter("without", ParameterKind.List, description = "Something that tests need and this computer lacks, such as GPU or Window. Those tests are listed and don't run", fallback = none),
+		CommandParameter("without", ParameterKind.List, description = "Something that tests need and this computer lacks, such as GPU,Window. Those tests are listed and don't run", fallback = none),
 		CommandParameter("all", ParameterKind.Flag, false, "Runs tests that passed before with the same program too"),
 		CommandParameter("dep", ParameterKind.List, description = "A package that the samples use: Name=folder", fallback = none),
 		CommandParameter("profile", description = "The target's profile", fallback = JSONValue.Text("debug")),
