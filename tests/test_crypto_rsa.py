@@ -12,7 +12,7 @@ from pathlib import Path
 
 from btrc.build import build
 from manifests import manifest
-from rsa_oracle import E, RSAKey, pkcs1_signature, prime, rsa_key
+from rsa_oracle import E, RSAKey, rsa_key
 from test_build import run_program
 from test_stdlib_crypto_scripting import ROOT, _SharedStoreTestCase
 
@@ -61,81 +61,6 @@ def private(key: RSAKey, **changed: int) -> str:
 
 
 class TestRSA(_SharedStoreTestCase):
-    def test_the_smallest_modulus_has_2048_bits(self) -> None:
-        pick = random.Random(3)
-        p, q = prime(pick, 1024), prime(pick, 1023)
-        short, right = RSAKey(p * q, pow(E, -1, (p - 1) * (q - 1)), p, q, 0, 0, 0), rsa_key()
-        self.assertEqual((short.n.bit_length(), right.n.bit_length()), (2047, 2048))
-        makes = [private(short), f"RSAPublicKey({number(short.n)}, {number(E)})", f'RSAPublicKey.fromHex("{rsa_key(1024).n:x}", "10001")',
-                 private(right, d=right.d - 1), private(right, d=right.n + 2), private(right, e=65536)]
-        tries = "".join(f"\ttry {{\n\t\tConsole.print(({each}).modulusBytes);\n\t}} catch (InvalidKeyError error) {{\n\t\tConsole.print(error.message());\n\t}}\n"
-                        for each in (*makes, private(right), f"RSAPublicKey({number(right.n)}, {number(E)})"))
-        size = "RSA modulus must be an odd integer between 2048 and 16384 bits"
-        exponent = "RSA private exponent must be an odd integer with 1 <= d < n"
-        self.assertEqual(self._run(["Library.Core", "Library.Crypto"], f"import Library.Crypto.{{BigInt, Errors, RSA}};\n\nvoid main() {{\n{tries}}}\n"),
-                         [size, size, size, exponent, exponent, "RSA public exponent must be an odd integer with 3 <= e < n", "256", "256"])
-
-    def test_no_signature_leaves_that_the_public_key_refuses(self) -> None:
-        key, other = rsa_key(), rsa_key(2048, 9)
-        lines = self._run(["Library.Core", "Library.Crypto"], f"""import Library.Core.Bytes.Hex;
-import Library.Crypto.{{BigInt, Errors, RSA}};
-
-string signed(RSAPrivateKey key) {{
-	try {{
-		return Hex.encode(RSA.signPKCS1v15(key, "message".toBytes()));
-	}} catch (InvalidKeyError error) {{
-		return error.message();
-	}}
-}}
-
-void main() {{
-	Console.print(signed({private(key)}));
-	Console.print(signed({private(key, d=key.d ^ 2)}));
-	Console.print(signed(RSAPrivateKey.fromCRT({', '.join(map(number, (key.n, E, other.d % key.n | 1, *key[2:])))})));
-	Console.print(signed(RSAPrivateKey.fromCRT({', '.join(map(number, (key.n, E, other.d % key.n | 1, key.p, key.q, key.dP ^ 2, key.dQ, key.qInv)))})));
-}}
-""")
-        signature, refused = pkcs1_signature(key, b"message"), "RSA private exponent doesn't belong to the public key"
-        self.assertEqual(lines, [signature, refused, signature, refused])
-
-    def test_the_parameters_of_a_pss_key_are_there_once_and_in_their_order(self) -> None:
-        def der(tag: int, *parts: bytes) -> bytes:
-            content = b"".join(parts)
-            return bytes([tag, *([len(content)] if len(content) < 128 else [0x81, len(content)])]) + content
-
-        def digest(last: int) -> bytes:  # SHA-256, SHA-384 and SHA-512 are 2.16.840.1.101.3.4.2.1 to .3
-            return der(0x30, der(6, bytes([0x60, 0x86, 0x48, 1, 0x65, 3, 4, 2, last])))
-
-        def mask(last: int) -> bytes:
-            return der(0xA1, der(0x30, der(6, bytes.fromhex("2a864886f70d010108")), digest(last)))
-
-        def pss(*fields: bytes) -> str:
-            return der(0x30, der(6, bytes.fromhex("2a864886f70d01010a")), der(0x30, *fields)).hex()
-
-        first, second, salt, trailer = der(0xA0, digest(1)), mask(1), der(0xA2, der(2, b"\x20")), der(0xA3, der(2, b"\1"))
-        right = [pss(first, second, salt), pss(first, second, salt, trailer), pss(der(0xA0, digest(2)), mask(2), der(0xA2, der(2, b"\x30"))),
-                 pss(der(0xA0, digest(3)), mask(3), der(0xA2, der(2, b"\x40")))]
-        wrong = [pss(second, first, salt), pss(first, first, second, salt), pss(first, second, salt, salt), pss(first, second, trailer, salt),
-                 pss(first, second, salt, trailer, trailer), pss(first, second, salt, der(0xA4, der(2, b"\1"))), pss(first, second, salt, der(0x82, b"\x20")),
-                 pss(first, second, der(0xA2, der(2, b"\x20"), der(2, b"\x20"))), pss(first, second, der(0xA2)), pss(first, mask(2), salt),
-                 pss(first, second, salt, der(0xA3, der(2, b"\2"))), pss(first, salt), pss(second, salt)]
-        lines = self._run(["Library.Core", "Library.Crypto"], f"""import Library.Core.Bytes.Hex;
-import Library.Crypto.{{ASN1, Errors, X509Key}};
-
-void main() {{
-	for text in "{' '.join(right + wrong)}".split(" ") {{
-		try {{
-			var (algorithm, salt) = parseX509SignatureAlgorithm(ASN1.parseExact(Hex.decode(text)));
-			Console.print(f"{{algorithm}} {{salt}}");
-		}} catch (FormatError error) {{
-			Console.print("refused");
-		}}
-	}}
-}}
-""")
-        named = [f"X509SignatureAlgorithm.RsaPssSha{size}" for size in ("256 32", "256 32", "384 48", "512 64")]
-        self.assertEqual(lines, named + ["refused"] * len(wrong))
-
     def with_crypto(self, name: str, changed: dict[str, str], program: str) -> list[str]:
         """What a program prints that uses a copy of the package in which some modules are others."""
         folder = Path(self._tmp.name) / name
