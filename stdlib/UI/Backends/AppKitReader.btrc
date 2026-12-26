@@ -43,6 +43,14 @@ public struct AppKitReader {
 		return spoken != null ? appKitText(spoken) : null;
 	}
 
+	/// What VoiceOver says for the value of `handle`'s native view in place of its number, or null when it says the number.
+	public string? valueTextOf(Handle<View> handle) {
+		self.backend.ensureOpen();
+		NSView? v = self.backend.viewOf(handle);
+		NSString? spoken = v != null ? NSAccessibility_accessibilityValueDescription(v) : null;
+		return spoken != null ? appKitText(spoken) : null;
+	}
+
 	/// Reads the native `NSSwitch.state` (`true` when `1`, `false` when `0`) for a `Switch` peer, or `null`.
 	public bool? switchStateOf(Handle<View> handle) {
 		self.backend.ensureOpen();

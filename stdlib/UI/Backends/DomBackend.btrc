@@ -114,6 +114,7 @@ class DomBackend implements IUIBackend {
 	public FormLook formLook { get => self.look.form; }
 	public ViewLook viewLook { get => self.look.view; }
 	public bool reducesMotion { get => self.look.isStill; }
+	public bool hasHighContrast { get => themeOfPage() == ThemeMode.HighContrast; }
 	Element root { get => self.window.root; }
 
 	public Color colorOf(Ink ink) {

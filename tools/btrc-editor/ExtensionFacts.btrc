@@ -1,0 +1,109 @@
+//! ExtensionFacts: what the extension for VS Code says about itself, and how the editor handles brackets, comments and new lines.
+
+import BtrcEditor.EditorGrammar;
+import Library.Core.Data.JSON;
+
+const string VERSION = "0.2.0";
+/// The extension's own program. It isn't made here.
+const string CLIENT = "extension.js";
+
+JSONValue setting(string type, JSONValue fallback, string description) {
+	return JSONValue.Object({"type": JSONValue.Text(type), "default": fallback, "description": JSONValue.Text(description)});
+}
+
+JSONValue commandOf(string name, string title) {
+	return JSONValue.Object({"command": JSONValue.Text(name), "title": JSONValue.Text(title), "category": JSONValue.Text("btrc")});
+}
+
+/// What a debugging session is started with: see `DebugServer`.
+JSONValue debugger() {
+	JSONValue settings = JSONValue.Object({
+		"package": setting("string", JSONValue.Text("${workspaceFolder}"), "The folder of the package to run"),
+		"args": JSONValue.Object({"type": JSONValue.Text("array"), "items": JSONValue.Object({"type": JSONValue.Text("string")}), "default": JSONValue.Array([]), "description": JSONValue.Text("The program's arguments")}),
+		"cwd": setting("string", JSONValue.Text("${workspaceFolder}"), "The folder that the program starts in"),
+		"stopOnEntry": setting("boolean", JSONValue.Bool(false), "Stops before the first line of the program"),
+	});
+	return JSONValue.Object({
+		"type": JSONValue.Text("btrc"), "label": JSONValue.Text("btrc"), "languages": listOf(["btrc"]),
+		"configurationAttributes": JSONValue.Object({"launch": JSONValue.Object({"required": listOf(["package"]), "properties": settings})}),
+		"initialConfigurations": JSONValue.Array([JSONValue.Object({
+			"type": JSONValue.Text("btrc"), "request": JSONValue.Text("launch"), "name": JSONValue.Text("Debug this package"), "package": JSONValue.Text("${workspaceFolder}"),
+		})]),
+	});
+}
+
+/// `package.json`.
+JSONValue aboutExtension() {
+	JSONValue icon = JSONValue.Text("./icon.png");
+	return JSONValue.Object({
+		"name": JSONValue.Text("btrc"),
+		"displayName": JSONValue.Text("btrc"),
+		"description": JSONValue.Text("Errors, completion, tests, live reload and a debugger for btrc"),
+		"version": JSONValue.Text(VERSION),
+		"publisher": JSONValue.Text("btrc-dev"),
+		"license": JSONValue.Text("MIT"),
+		"icon": JSONValue.Text("icon.png"),
+		"engines": JSONValue.Object({"vscode": JSONValue.Text("^1.85.0")}),
+		"categories": listOf(["Programming Languages", "Debuggers", "Testing", "Formatters"]),
+		"main": JSONValue.Text(f"./{CLIENT}"),
+		"activationEvents": listOf(["onLanguage:btrc", "onDebugResolve:btrc"]),
+		"capabilities": JSONValue.Object({
+			// The server builds the package and runs its tests.
+			"untrustedWorkspaces": JSONValue.Object({"supported": JSONValue.Bool(false), "description": JSONValue.Text("The server runs programs of the folder.")}),
+			"virtualWorkspaces": JSONValue.Bool(false),
+		}),
+		"contributes": JSONValue.Object({
+			"languages": JSONValue.Array([JSONValue.Object({
+				"id": JSONValue.Text("btrc"), "aliases": listOf(["btrc"]), "extensions": listOf([".btrc", ".btrd"]),
+				"icon": JSONValue.Object({"light": icon, "dark": icon}), "configuration": JSONValue.Text("./language.json"),
+			})]),
+			"grammars": JSONValue.Array([JSONValue.Object({
+				"language": JSONValue.Text("btrc"), "scopeName": JSONValue.Text("source.btrc"), "path": JSONValue.Text("./grammar.json"),
+			})]),
+			"commands": JSONValue.Array([commandOf("btrc.live", "Run and Reload on Save"), commandOf("btrc.stopLive", "Stop the Running Program")]),
+			"breakpoints": JSONValue.Array([JSONValue.Object({"language": JSONValue.Text("btrc")})]),
+			"debuggers": JSONValue.Array([debugger()]),
+			"configurationDefaults": JSONValue.Object({"[btrc]": JSONValue.Object({
+				"editor.semanticHighlighting.enabled": JSONValue.Bool(true), "editor.defaultFormatter": JSONValue.Text("btrc-dev.btrc"),
+				"editor.formatOnSave": JSONValue.Bool(true), "editor.insertSpaces": JSONValue.Bool(false), "editor.tabSize": JSONValue.Int(4),
+			})}),
+			"configuration": JSONValue.Object({"title": JSONValue.Text("btrc"), "properties": JSONValue.Object({
+				"btrc.path": setting("string", JSONValue.Text("btrc-build"), "The path of btrc-build, which has the server and the debugger"),
+				"btrc.trace.server": JSONValue.Object({
+					"type": JSONValue.Text("string"), "enum": listOf(["off", "messages", "verbose"]), "default": JSONValue.Text("off"),
+					"description": JSONValue.Text("Shows the messages of the server and how long each answer took"),
+				}),
+			})}),
+		}),
+	});
+}
+
+/// `language.json`.
+JSONValue editingRules() {
+	Vector<JSONValue> brackets = [listOf(["{", "}"]), listOf(["[", "]"]), listOf(["(", ")"])];
+	Vector<JSONValue> closing = [];
+	for each in brackets {
+		closing.push(each);
+	}
+	for quote in ["\"", "'"] {
+		closing.push(JSONValue.Object({"open": JSONValue.Text(quote), "close": JSONValue.Text(quote), "notIn": listOf(["string", "comment"])}));
+	}
+	Vector<JSONValue> enter = [];
+	// A comment that documents something goes on in the next line.
+	for start in ["///", "//!"] {
+		enter.push(JSONValue.Object({
+			"beforeText": JSONValue.Text(f"^\\s*{start}.*$"), "action": JSONValue.Object({"indent": JSONValue.Text("none"), "appendText": JSONValue.Text(f"{start} ")}),
+		}));
+	}
+	return JSONValue.Object({
+		"comments": JSONValue.Object({"lineComment": JSONValue.Text("//")}),
+		"brackets": JSONValue.Array(brackets),
+		"autoClosingPairs": JSONValue.Array(closing),
+		"surroundingPairs": JSONValue.Array([listOf(["{", "}"]), listOf(["[", "]"]), listOf(["(", ")"]), listOf(["\"", "\""]), listOf(["'", "'"])]),
+		"indentationRules": JSONValue.Object({
+			"increaseIndentPattern": JSONValue.Text("^(?!\\s*//).*[{(\\[][^})\\]\"']*$"), "decreaseIndentPattern": JSONValue.Text("^\\s*[})\\]]"),
+		}),
+		"onEnterRules": JSONValue.Array(enter),
+		"wordPattern": JSONValue.Text("[A-Za-z_]\\w*"),
+	});
+}
