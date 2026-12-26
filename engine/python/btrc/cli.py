@@ -59,12 +59,17 @@ def divided(arguments: list[str]) -> tuple[list[str], list[str]]:
 
 
 def start(command: list[str], own: bool, variables: dict[str, str] | None = None) -> int:
-    """Runs a program. It takes the place of a process of its `own`, and gets its signals."""
+    """Runs a program. It takes the place of a process of its `own`, and gets its signals. Windows has no such thing."""
     sys.stdout.flush()  # what the build says comes before the program's own output
     if own and os.name != "nt":
         os.execve(command[0], command, variables or os.environ)
     import subprocess
-    return subprocess.run(command, env=variables).returncode
+    with subprocess.Popen(command, env=variables) as program:
+        while True:
+            try:
+                return program.wait()
+            except KeyboardInterrupt:  # the program got it too, and ends by itself
+                continue
 
 
 def run_tool(words: list[str], options: list[str], own: bool) -> int:
@@ -77,8 +82,7 @@ def run_tool(words: list[str], options: list[str], own: bool) -> int:
         return 2
     command = [tools.tool(vals["--store"], TOOLS[words[0]]), *(words[1:] if words[0] == "lsp" else words)]
     engine = [sys.executable, "-B", "-S", "-m", "btrc.cli", *options]
-    variables = {**os.environ, "PYTHONPATH": os.path.dirname(ENGINE), "BTRC_ENGINE": json.dumps(engine)}
-    return start(command, own, variables)
+    return start(command, own, {**os.environ, "PYTHONPATH": os.path.dirname(ENGINE), "BTRC_ENGINE": json.dumps(engine)})
 
 
 def parse_args(arguments: list[str]) -> tuple[dict, list[str], str | None]:

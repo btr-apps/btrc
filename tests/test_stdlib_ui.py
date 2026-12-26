@@ -668,6 +668,11 @@ View card(string name, string title, @lazy @ui Function<string()> state, Ink ton
 	return UI.surface(UI.column([heading, UI.form(metrics).id(f"{name}.metrics")]), MaterialKind.Sidebar).id(name);
 }
 
+f64 heightOf(UISession session, Handle<View> node) {
+	Rect? frame = session.host.layout.frame.rectOf(session.tree, node);
+	return frame != null ? frame.height : 0.0;
+}
+
 f64 widthOf(UISession session, View view) {
 	Rect? frame = session.host.layout.frame.rectOf(session.tree, view.handle);
 	return frame != null ? frame.width : 0.0;
@@ -772,7 +777,7 @@ void main() {
 
 		Handle<View> good = session.tree.findByTag("engine.state");
 		Handle<View> slow = session.tree.findByTag("network.state");
-		bool cardsOk = good != slow && session.tree.foregroundOf(good) != session.tree.foregroundOf(slow) && session.tree.childCountOf(session.tree.findByTag("engine.metrics")) == 2;
+		bool cardsOk = good != slow && session.tree.foregroundOf(good) != session.tree.foregroundOf(slow) && heightOf(session, session.tree.findByTag("engine.metrics")) > heightOf(session, session.tree.findByTag("network.metrics"));
 		bool settingsOk = sliderOk && runs == 1 && session.tree.textOf(session.tree.findByTag("status")) == "Running" && session.tree.nodeCount >= 40;
 		Console.print(f"{columnsOk}:{overlaysOk}:{curveOk}:{cardsOk}:{settingsOk}");
 	} finally {
@@ -876,6 +881,8 @@ void main() {
             ("Library.UI", UI_STDLIB),
         ]
         results = tool_commands.run_samples([UI_STDLIB], deps=deps)
+        # A sample that opens a window or a dialog of the system is only shown.
+        results = [item for item in results if item["mode"] != "ignore"]
         self.assertGreaterEqual(len(results), 2)
         for item in results:
             self.assertEqual(item["mode"], "run", f"expected runnable doc sample: {item}")

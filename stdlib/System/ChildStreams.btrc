@@ -1,0 +1,25 @@
+//! Where the standard streams of a child lead. `Process.run` and `Process.spawn` differ only in that.
+
+import Library.Interop.Posix.Raw;
+import Library.System.RawFolder;
+import Library.System.SpawnTarget;
+
+/// Where a standard stream of a child leads: to the same place as this program's own, to nothing, or to a descriptor of this program.
+enum ChildStream { Shared, Empty, Descriptor(i32 fd) }
+
+/// The three standard streams of a child.
+struct ChildStreams {
+	const ChildStream input;
+	const ChildStream output;
+	const ChildStream errors;
+}
+
+/// Whether this program may run the file `path`, or enter it if it's a folder.
+bool mayRunOrEnter(string path) {
+	try {
+		faccessat(i32(AT_FDCWD()), path, i32(X_OK()), accessFlag());
+		return true;
+	} catch (PlatformError refused) {
+		return false;
+	}
+}

@@ -3,6 +3,7 @@
 import Library.Core.Concurrency.MainQueue;
 import Library.Geometry.Rect;
 import Library.UI.Backends.{AppKitBackend, AppKitControls, AppKitLook, AppKitWake, AppKitWindow, UIBackend};
+import Library.UI.Input.Keymap;
 import Library.UI.RawAppKit;
 import Library.UI.Services.{AppKitServices, UIServices};
 import Library.UI.ThemeCatalog;
@@ -32,6 +33,13 @@ class AppKitApplication implements IUIApplication {
 
 	public bool isApple { get => true; }
 	public bool hasManyWindows { get => true; }
+	public bool? isPackedForManyWindows { get => null; }
+
+	/// What macOS and the menu of every app have: quit, hide, change the app or the window, log out, lock, Spotlight and pictures of the
+	/// screen.
+	public bool keepsKeys(string shortcut) {
+		return isOneOfKeys(shortcut, ["Cmd+Q", "Alt+Cmd+Q", "Shift+Cmd+Q", "Ctrl+Cmd+Q", "Cmd+H", "Alt+Cmd+H", "Cmd+Tab", "Shift+Cmd+Tab", "Cmd+`", "Cmd+Space", "Alt+Cmd+Escape", "Shift+Cmd+3", "Shift+Cmd+4", "Shift+Cmd+5"], true);
+	}
 
 	public void run(Function<void()> open, Function<void()>? another, Function<void()> end) {
 		self.another = another;

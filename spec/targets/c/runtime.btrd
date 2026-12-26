@@ -450,18 +450,19 @@ irreducible catchClause;
 @include("stddef.h")
 irreducible tryStatement;
 
-// A constructor that stops with an error gives up its own reference. The object was never finished, so its destructor
-// doesn't run, but something the constructor gave it to can still have it.
-@emit("btrc__drop_partial__",
-	helpers = "static inline void btrc__drop_partial__(void *partial__) {{\n\t{helper.object} *object__ = partial__;\n\tif (object__ != NULL) {{\n\t\tatomic_fetch_or_explicit(&object__->references__, {helper.ended}, memory_order_relaxed);\n\t\t{helper.release}(object__);\n\t}}\n}}")
-@include("stdatomic.h", "stddef.h")
-helper dropPartial;
-
 // Whether an object has one reference, is this thread's own and has no weak reference: its count is then 1 and the rest 0.
 @emit("btrc__is_unique__",
 	helpers = "static inline bool btrc__is_unique__(const void *asked__) {{\n\tconst {helper.object} *object = asked__;\n\treturn atomic_load_explicit(&object->references__, memory_order_relaxed) == INT64_C(1) << 32;\n}}")
 @include("stdatomic.h", "stdbool.h", "stdint.h")
 helper isUnique;
+
+// A constructor that stops with an error gives up its own reference. The object was never finished, so its destructor
+// doesn't run, but something the constructor gave it to can still have it. That keeps an object of the parent class, and the
+// fields of its own class end here.
+@emit("btrc__drop_partial__",
+	helpers = "static inline void btrc__drop_partial__(void *partial__, const {helper.slot} *class__) {{\n\t{helper.object} *object__ = partial__;\n\tif (object__ != NULL) {{\n\t\tif (object__->class__ == NULL || {helper.isUnique}(object__)) {{\n\t\t\tobject__->class__ = class__;\n\t\t}} else if (object__->class__ != class__) {{\n\t\t\t((void (*)(void *))class__[1].function)(object__);\n\t\t}}\n\t\tatomic_fetch_or_explicit(&object__->references__, {helper.ended}, memory_order_relaxed);\n\t\t{helper.release}(object__);\n\t}}\n}}")
+@include("stdatomic.h", "stddef.h")
+helper dropPartial;
 
 // Ownership irreducible templates.
 @emit("{helper.isUnique}({target})")
@@ -745,7 +746,7 @@ helper liveImpl;
 @emit("")
 helper targetEntryState;
 
-@emit("static _Thread_local void *btrc__error__ = NULL;\nstatic _Thread_local void (*btrc__report__)(void *) = NULL;\nstatic _Thread_local int btrc__rt_depth__ = 0;\nstatic _Thread_local void *btrc__cb_top__ = NULL;\nstruct btrc__gpu_place__;\n_Thread_local struct btrc__gpu_place__ *btrc__gpu_here__ = NULL;\n_Atomic uint64_t btrc__cb_free__ = 0U;\n_Atomic uint64_t btrc__cb_made__ = 0U;\n_Atomic(void *) btrc__cb_parts__[26] = {{ NULL }};\nint btrc__argc__ = 0;\nchar **btrc__argv__ = NULL;\nvoid **btrc__error_slot__(void) {{\n\treturn &btrc__error__;\n}}\nvoid (**btrc__report_slot__(void))(void *) {{\n\treturn &btrc__report__;\n}}\nvoid btrc__raise__(void *err__, void (*report__)(void *)) {{\n\t{helper.release}(btrc__error__);\n\tbtrc__error__ = err__;\n\tbtrc__report__ = report__;\n}}\nint *btrc__rt_depth_slot__(void) {{\n\treturn &btrc__rt_depth__;\n}}\nvoid **btrc__cb_top_slot__(void) {{\n\treturn &btrc__cb_top__;\n}}\n_Alignas(8) unsigned char btrc__pool__[16] = {{ 0 }};\n_Atomic int64_t btrc__tasks__[17] = {{ 0 }};\n_Thread_local int64_t btrc__seat__ = 0;\n_Thread_local int64_t btrc__held__ = 0;\nbtrc__lines_place__ {helper.lines} = {{ NULL, 0 }};\nvoid btrc__give_line__(const uint8_t *start__, int64_t length__, bool to_error__) {{\n\tstruct taker__ {{\n\t\t{helper.object} object__;\n\t\tvoid (*invoke__)(void *, uint8_t *, int64_t, bool);\n\t}} *taker__ = {helper.lines}.taker__;\n\ttaker__->invoke__(taker__, (uint8_t *)(uintptr_t)start__, length__, to_error__);\n}}\n_Thread_local int64_t btrc__error_text__[129] = {{ 0 }};\n{helper.memoryState}{helper.report}{helper.sharedWaits}{helper.targetEntryState}")
+@emit("static _Thread_local void *btrc__error__ = NULL;\nstatic _Thread_local void (*btrc__report__)(void *) = NULL;\nstatic _Thread_local int btrc__rt_depth__ = 0;\n_Thread_local uintptr_t btrc__steady__ = 0U;\nstatic _Thread_local void *btrc__cb_top__ = NULL;\nstruct btrc__gpu_place__;\n_Thread_local struct btrc__gpu_place__ *btrc__gpu_here__ = NULL;\n_Atomic uint64_t btrc__cb_free__ = 0U;\n_Atomic uint64_t btrc__cb_made__ = 0U;\n_Atomic(void *) btrc__cb_parts__[26] = {{ NULL }};\nint btrc__argc__ = 0;\nchar **btrc__argv__ = NULL;\nvoid **btrc__error_slot__(void) {{\n\treturn &btrc__error__;\n}}\nvoid (**btrc__report_slot__(void))(void *) {{\n\treturn &btrc__report__;\n}}\nvoid btrc__raise__(void *err__, void (*report__)(void *)) {{\n\t{helper.release}(btrc__error__);\n\tbtrc__error__ = err__;\n\tbtrc__report__ = report__;\n}}\nint *btrc__rt_depth_slot__(void) {{\n\treturn &btrc__rt_depth__;\n}}\nvoid **btrc__cb_top_slot__(void) {{\n\treturn &btrc__cb_top__;\n}}\n_Alignas(8) unsigned char btrc__pool__[16] = {{ 0 }};\n_Atomic int64_t btrc__tasks__[17] = {{ 0 }};\n_Thread_local int64_t btrc__seat__ = 0;\n_Thread_local int64_t btrc__held__ = 0;\nbtrc__lines_place__ {helper.lines} = {{ NULL, 0 }};\nvoid btrc__give_line__(const uint8_t *start__, int64_t length__, bool to_error__) {{\n\tstruct taker__ {{\n\t\t{helper.object} object__;\n\t\tvoid (*invoke__)(void *, uint8_t *, int64_t, bool);\n\t}} *taker__ = {helper.lines}.taker__;\n\ttaker__->invoke__(taker__, (uint8_t *)(uintptr_t)start__, length__, to_error__);\n}}\n_Thread_local int64_t btrc__error_text__[129] = {{ 0 }};\n{helper.memoryState}{helper.report}{helper.sharedWaits}{helper.targetEntryState}")
 @include("stdatomic.h", "stdbool.h", "stddef.h", "stdint.h")
 helper entryState;
 

@@ -66,12 +66,15 @@ modules = [
 	{ module = "Library.System.SpawnTarget", os = ["linux"], file = "SpawnLinux.btrc" },
 	{ module = "Library.System.SpawnTarget", os = ["android"], file = "SpawnAndroid.btrc" },
 	{ module = "Library.System.SpawnFolder", os = ["macos", "linux"], file = "SpawnFolder.btrc" },
-	{ module = "Library.System.SpawnFolder", os = ["ios", "ipados", "android"], file = "SpawnFolderMobile.btrc" },
+	{ module = "Library.System.SpawnFolder", os = ["ios", "ipados"], file = "SpawnFolderMobile.btrc" },
 	{ module = "Library.System.SpawnSignals", os = ["macos", "ios", "ipados"], file = "SpawnSignalsApple.btrc" },
-	{ module = "Library.System.SpawnSignals", os = ["linux", "android"], file = "SpawnSignalsLinux.btrc" },
+	{ module = "Library.System.SpawnSignals", os = ["linux"], file = "SpawnSignalsLinux.btrc" },
+	{ module = "Library.System.ChildSignals", os = ["linux", "android"], file = "ChildSignals.btrc" },
 	{ module = "Library.System.OpenDescriptors", os = ["linux", "android"], file = "OpenDescriptors.btrc" },
 	{ module = "Library.System.ProcFile", os = ["linux", "android"], file = "ProcFile.btrc" },
-	{ module = "Library.System.ProcessSpawn", os = ["macos", "ios", "ipados", "linux", "android"], file = "ProcessSpawn.btrc" },
+	{ module = "Library.System.ProcessSpawn", os = ["macos", "ios", "ipados", "linux"], file = "ProcessSpawn.btrc" },
+	{ module = "Library.System.ProcessSpawn", os = ["android"], file = "ProcessSpawnAndroid.btrc" },
+	{ module = "Library.System.ChildStreams", os = ["macos", "ios", "ipados", "linux", "android"], file = "ChildStreams.btrc" },
 	{ module = "Library.System.ProcessTree", os = ["macos", "ios", "ipados", "linux", "android"], file = "ProcessTree.btrc" },
 	{ module = "Library.System.PidFd", os = ["linux"], file = "PidFdLinux.btrc" },
 	{ module = "Library.System.PidFd", os = ["android"], file = "PidFdAndroid.btrc" },
@@ -270,29 +273,33 @@ posix_spawn_file_actions_addchdir_np.status = "nonZero"
 posix_spawn_file_actions_destroy.status = "none"
 posix_spawnattr_destroy.status = "none"
 
+# What a child calls between `fork` and `execve` takes no lock and no memory, and gives its error as `errno` only: `realtime` says so.
 [[native.bindings]]
 module = "Library.System.RawSpawn"
 os = ["android"]
 conventions = "posix"
-sdk-header = ["spawn.h", "signal.h"]
+sdk-header = ["unistd.h", "fcntl.h", "signal.h", "string.h", "errno.h", "sys/syscall.h"]
 symbols = [
-	"posix_spawn", "posix_spawn_file_actions_t", "posix_spawnattr_t", "posix_spawn_file_actions_init", "posix_spawn_file_actions_destroy", "posix_spawn_file_actions_adddup2",
-	"posix_spawn_file_actions_addopen", "posix_spawn_file_actions_addclose", "posix_spawnattr_init", "posix_spawnattr_destroy", "posix_spawnattr_setflags",
-	"posix_spawnattr_setsigmask", "POSIX_SPAWN_SETSIGMASK", "pthread_sigmask", "sigdelset", "SIG_BLOCK",
+	"fork", "startOf", "sigfillset", "sigdelset", "pthread_sigmask", "holdSignals", "SIG_BLOCK", "SIG_SETMASK",
+	"setMask", "setAction", "copyInChild", "openInChild", "closeInChild", "enterFolder", "runProgram", "SYS_openat", "AT_FDCWD", "SYS_chdir", "SYS_execve", "SYS_write", "errorPlace", "sendByte", "sendError", "endChild",
 ]
 
 [native.bindings.overrides]
-posix_spawn = { status = "nonZero", parameters = { arg0 = "out", arg2 = "nullable", arg3 = "nullable" } }
-posix_spawn_file_actions_init.status = "nonZero"
-posix_spawn_file_actions_adddup2.status = "nonZero"
-posix_spawn_file_actions_addopen.status = "nonZero"
-posix_spawn_file_actions_addclose.status = "nonZero"
-posix_spawnattr_init.status = "nonZero"
-posix_spawnattr_setflags.status = "nonZero"
-posix_spawnattr_setsigmask.status = "nonZero"
+startOf = { of = "memmove", result = "view:ForeignReadView", parameters = { arg0 = "raw_buffer" } }
+sigfillset = { parameters = { arg0 = "handle:sigset_t" } }
 pthread_sigmask = { status = "nonZero", parameters = { arg1 = "null", arg2 = "handle:sigset_t" } }
-posix_spawn_file_actions_destroy.status = "none"
-posix_spawnattr_destroy.status = "none"
+holdSignals = { of = "pthread_sigmask", status = "nonZero", parameters = { arg1 = "handle:sigset_t", arg2 = "handle:sigset_t" } }
+setMask = { of = "pthread_sigmask", status = "none", realtime = true, parameters = { arg1 = "handle:sigset_t", arg2 = "null" } }
+setAction = { of = "sigaction", status = "none", realtime = true, parameters = { arg1 = "handle:sigaction", arg2 = "null" } }
+copyInChild = { of = "dup2", status = "none", realtime = true }
+openInChild = { of = "syscall", status = "none", realtime = true, variadic = ["int", "const char *", "int"], parameters = { arg2 = "raw_buffer" } }
+closeInChild = { of = "close", status = "none", blocking = "", realtime = true }
+enterFolder = { of = "syscall", status = "none", realtime = true, variadic = ["const char *"], parameters = { arg1 = "raw_buffer" } }
+runProgram = { of = "syscall", status = "none", realtime = true, variadic = ["const char *", "const unsigned long *", "const unsigned long *"], parameters = { arg1 = "raw_buffer", arg2 = "raw_buffer", arg3 = "raw_buffer" } }
+errorPlace = { of = "__errno", status = "none", result = "view:ForeignReadView", realtime = true }
+sendByte = { of = "syscall", status = "none", realtime = true, variadic = ["int", "const void *", "long"], parameters = { arg2 = "raw_buffer" } }
+sendError = { of = "syscall", status = "none", realtime = true, variadic = ["int", "const void *", "long"], parameters = { arg2 = "view:ForeignReadView" } }
+endChild = { of = "_exit", realtime = true }
 
 [[native.bindings]]
 module = "Library.System.RawPidFd"

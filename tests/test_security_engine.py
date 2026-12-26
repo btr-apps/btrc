@@ -6,6 +6,8 @@ From the repository root:
 
 from __future__ import annotations
 
+import hashlib
+import marshal
 import os
 import tempfile
 import unittest
@@ -29,7 +31,7 @@ class TestEngineSecurityHardening(unittest.TestCase):
             # Plant untrusted default-target and state files (as if checked into a hostile repo).
             (st_dir / "default-target").write_bytes(build.FORM + b"\x00" * 16)
             for name in ("state.macos", "state.linux", "state.windows"):
-                (st_dir / name).write_bytes(build.FORM + (1).to_bytes(8, "little") + (0).to_bytes(8, "little") + b"X")
+                (st_dir / name).write_bytes(build.packed("planted", "too"))
             with mock.patch.object(build.marshal, "loads", side_effect=AssertionError("marshal.loads called on untrusted state")):
                 res = build.build(pkg, root / "store", jobs=2, only_look=True)
             self.assertIsNone(res)
@@ -39,6 +41,44 @@ class TestEngineSecurityHardening(unittest.TestCase):
             os.replace(st_dir / "state.linux", edits.state)
             with mock.patch.object(build.marshal, "loads", side_effect=AssertionError("marshal.loads called on untrusted state")):
                 edits.next(["an error"])
+
+    def test_each_part_of_a_state_is_checked_before_it_is_read(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            root, file = Path(folder), Path(folder, "state")
+            pieces = [{name: (data := marshal.dumps([name, n]), hashlib.sha256(data).digest()) for name in "ab"} for n in (1, 2)]
+            one, other = (build.packed({"build": n}, ["stale", n], each) for n, each in enumerate(pieces, 1))
+            for n, state in enumerate((one, other), 1):
+                store.write(build.state_key(root, state), b"")
+                file.write_bytes(state)
+                front, (rest, found) = build.kept(file, True, root)
+                self.assertEqual((front, rest), ({"build": n}, ["stale", n]))
+                self.assertEqual([build.opened(each) for each in found.values()], [["a", n], ["b", n]])
+            front, end = build.HEAD + int.from_bytes(one[len(build.FORM):len(build.FORM) + 8]), len(one) - sum(
+                len(data) for data, _ in pieces[0].values())
+            wrong = {f"byte {at}": one[:at] + bytes([one[at] ^ 1]) + one[at + 1:] for at in range(end)}
+            wrong |= {"the rest of another": one[:front] + other[front:], "the front of another": other[:front] + one[front:],
+                      "a part missing": one[:-1], "something behind it": one + b"X"}
+            with mock.patch.object(build.marshal, "loads", side_effect=AssertionError("marshal.loads called on a wrong state")):
+                for what, state in wrong.items():
+                    with self.subTest(what):
+                        file.write_bytes(state)
+                        self.assertEqual(build.kept(file, True, root), (None, None))
+                        if state[:front] != one[:front] and state[:front] != other[:front] or len(state) != len(one):
+                            self.assertEqual(build.kept(file, False, root), (None, None))
+            # The index, which the front's hash covers, has the hash of each piece.
+            for what, state in {**{f"byte {at}": one[:at] + bytes([one[at] ^ 1]) + one[at + 1:] for at in range(end, len(one))},
+                                "the pieces of another": one[:end] + other[end:]}.items():
+                file.write_bytes(state)
+                _, (_, found) = build.kept(file, True, root)
+                wrong_ones = [name for name, piece in found.items() if bytes(piece[0]) != pieces[0][name][0]]
+                self.assertTrue(wrong_ones, what)
+                with mock.patch.object(build.marshal, "loads", side_effect=AssertionError("marshal.loads called on a wrong piece")):
+                    for name in wrong_ones:
+                        with self.subTest(what), self.assertRaises(build.Damaged):
+                            build.opened(found[name])
+            # A build with nothing to do reads only the front, which is still the one that the store knows.
+            file.write_bytes(wrong["the rest of another"])
+            self.assertEqual(build.kept(file, False, root), ({"build": 1}, None))
 
     def test_fetched_manifest_forbids_conventions_file(self) -> None:
         loaded = jobs.language({"language": str(build.LANGUAGE), "identity": "sec-test"})

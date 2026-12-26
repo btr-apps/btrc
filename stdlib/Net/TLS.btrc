@@ -132,6 +132,9 @@ public class TLSStream extends ByteStream implements ITransport {
 
 	/// Sends `close_notify`, wipes all session keys and record buffers, and closes the underlying transport. A peer that has stopped
 	/// reading holds this up for the close time-out at most, and then doesn't get the `close_notify`.
+	///
+	/// A peer that is still sending can lose what was written last, as `TCPStream.close` says. So a server that answers before it has read
+	/// everything calls `closeWrite` first, and reads for a short time or until `read` returns 0 or throws.
 	@closes @noThrow public void close() {
 		self.engine.close();
 	}

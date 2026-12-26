@@ -120,9 +120,7 @@ def emit_checks(surf: Surface, conv: Convention, mod: ClassifiedModule, unit: Ra
         if limits:
             blocks.append(part("numberCheck").format(c_type=name, type=kind))
     for const in mod.consts:
-        raw = unit.consts.get(const.symbol)
-        if const.symbol in again:
-            continue
+        raw = None if const.symbol in again else unit.consts.get(const.symbol)
         if raw is not None and raw.is_variable:
             ref = RawTypeRef(raw.type_hint, raw.type_hint, c_tag=raw.c_tag)
             blocks.append(part("variableCheck").format(

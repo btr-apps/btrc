@@ -196,7 +196,7 @@ void main() {
 		bool badDot = false;
 		try { td.path("."); } catch (InvalidArgumentError e) { badDot = e.message().contains("non-root"); }
 		bool badSubDot = false;
-		try { td.path("sub/.."); } catch (InvalidArgumentError e) { badSubDot = e.message().contains("non-root"); }
+		try { td.path("sub/.."); } catch (InvalidArgumentError e) { badSubDot = e.message().contains("safe relative"); }
 		File.symlink("/tmp", Path.join(dirRoot, "esc_link"));
 		bool badLink = false;
 		try { td.path("esc_link"); } catch (InvalidArgumentError e) { badLink = e.message().contains("symlink"); }

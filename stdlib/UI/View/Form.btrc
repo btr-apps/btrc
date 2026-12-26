@@ -24,7 +24,7 @@ bool isLong(View view) {
 
 /// Lets `show` set what the look of a form says, now and whenever it's another one.
 View follows(View view, @ui Function<void(ControlHost, Handle<View>, FormLook)> show) {
-	return view.with((host, node) => {
+	return view.withAll((host, node) => {
 		host.bind(node, (live) => {
 			show(live, node, live.look.form);
 		});

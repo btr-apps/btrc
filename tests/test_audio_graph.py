@@ -23,6 +23,7 @@ sys.path.insert(0, str(ROOT / "engine" / "python"))
 from btrc.build import build  # noqa: E402
 from tests import native_sdks  # noqa: E402
 from manifests import manifest  # noqa: E402
+from shared_tools import thread_sanitizer  # noqa: E402
 
 IMPORTS = """import Library.Audio.DSP.BiquadFilter;
 import Library.Audio.DSP.AudioBusMixer;
@@ -120,25 +121,6 @@ def _run(code: str, environment: dict[str, str] | None = None, memory: int = 0) 
         if proc.returncode:
             raise AssertionError(f"exit {proc.returncode}\n{proc.stdout}\n{proc.stderr[:4000]}")
         return proc.stdout.splitlines()
-
-
-def _thread_sanitizer(folder: Path) -> str | None:
-    """A compiler that builds with ThreadSanitizer, or `None` when no compiler here makes a program that runs with it."""
-    source = folder / "probe.c"
-    source.write_text("int main(void) { return 0; }\n")
-    # Apple's own compiler looks for its SDK in these variables, which the development shell points elsewhere.
-    for number, compiler in enumerate(("clang", "cc", "env -u DEVELOPER_DIR -u SDKROOT /usr/bin/clang")):
-        wrapper = folder / f"tsan-{number}"
-        # With ThreadSanitizer, gcc no longer sees that the end of `JSONTape.toValue` can't be reached.
-        wrapper.write_text(f'#!/bin/sh\nexec {compiler} -fsanitize=thread -g "$@" -Wno-error=return-type\n')
-        wrapper.chmod(0o755)
-        try:
-            subprocess.run([wrapper, source, "-o", folder / "probe"], check=True, capture_output=True)
-            subprocess.run([folder / "probe"], check=True, capture_output=True)
-        except (OSError, subprocess.CalledProcessError):
-            continue
-        return str(wrapper)
-    return None
 
 
 def _noise(seed: int):
@@ -465,10 +447,7 @@ void main() {
 
     def test_edits_and_parameters_do_not_race_with_the_audio_thread(self):
         with tempfile.TemporaryDirectory() as raw:
-            compiler = _thread_sanitizer(Path(raw))
-            if compiler is None:
-                self.skipTest("no compiler here links a program with ThreadSanitizer that runs")
-            with mock.patch.dict(os.environ, {"BTRC_CC": compiler}):
+            with thread_sanitizer(self, Path(raw)):
                 lines = _run("""
 import Library.Core.Concurrency.{Atomic, Task};
 void main() {
@@ -846,7 +825,9 @@ void main() {
 		i64 without = stream.xrunCount;
 		counts.rounds = i64(speed * 2.0 * f64(stream.bufferFrames + stream.outputLatency) / stream.sampleRate);
 		stream.start();
-		Clock.sleepMillis(1500);
+		// A busy machine plays fewer blocks in the same time, so this waits for the fourth late one and some after it.
+		for (i64 i = 0; i < 200 && counts.late < 4; i += 1) { Clock.sleepMillis(100); }
+		Clock.sleepMillis(300);
 		stream.stop();
 		Console.print(f"{without} {stream.xrunCount - without} {counts.late}");
 	} finally {

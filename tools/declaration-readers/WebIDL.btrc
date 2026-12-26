@@ -6,11 +6,16 @@ import Library.Core.Bytes.ASCII;
 import Library.Core.Data.JSON;
 import Library.Core.Text.UTF8;
 
+/// What a function of C that the browser calls gets last, and what goes with it wherever it is given.
+const string CONTEXT = "void *";
+
 public class WebIDL {
 	const Wanted wanted;
 	const Found found;
 	const string origin;
 	const Vector<string> tokens;
+	/// The types of the functions that the file has declared so far.
+	const Set<string> callbacks = Set<string>();
 
 	public WebIDL(Wanted wanted, Found found, string origin, const MemoryRange<u8> data) {
 		self.wanted = wanted;
@@ -90,6 +95,7 @@ public class WebIDL {
 		string name = self.tokens[at];
 		at += 1;
 		if (isCallback) {
+			self.callbacks.add(name);
 			self.addType(name, "callable_sig");
 		} else if (at < self.tokens.length && self.tokens[at] == ":") {
 			at += 2; // the interface that this one inherits from
@@ -139,8 +145,12 @@ public class WebIDL {
 		for member in partsOf(body, ";", "({", ")}") {
 			i64 at = afterAttributes(member, 0);
 			bool isStatic = isNamespace;
+			bool isAttribute = false;
+			bool isReadOnly = false;
 			while (at < member.length && (self.isA("idl_static", member[at]) || self.isA("idl_member_mod", member[at]))) {
 				isStatic = isStatic || self.isA("idl_static", member[at]);
+				isAttribute = isAttribute || self.isA("idl_attribute", member[at]);
+				isReadOnly = isReadOnly || self.isA("idl_readonly", member[at]);
 				at += 1;
 			}
 			i64 open = indexIn(member, "(", at);
@@ -149,7 +159,9 @@ public class WebIDL {
 				i64 close = groupEnd(member, open);
 				if (close > open) {
 					Vector<JSONValue> parameters = self.parametersOf(member.slice(open + 1, close - 1));
-					self.addFunction(owner, member[open - 1], self.typeOf(member.slice(at, open - 1)), parameters, thread, isStatic);
+					bool makes = open == at + 1 && self.isA("idl_constructor", member[at]);
+					TypeName result = makes ? TypeName(owner) : self.typeOf(member.slice(at, open - 1));
+					self.addFunction(owner, member[open - 1], result, parameters, thread, isStatic || makes, makes ? "new" : isStatic ? "static" : "");
 				}
 			} else if (open < 0 && equals > at) {
 				string name = member[equals - 1];
@@ -161,19 +173,31 @@ public class WebIDL {
 				});
 			} else if (open < 0 && equals < 0 && member.length - at >= 2) {
 				i64 last = member.length - 1;
-				self.addFunction(owner, member[last], self.typeOf(member.slice(at, last)), [], thread, isStatic);
+				string name = member[last];
+				TypeName type = self.typeOf(member.slice(at, last));
+				self.addFunction(owner, name, type, [], thread, isStatic, isStatic ? "static" : "get");
+				if (isAttribute && !isReadOnly && !isStatic) {
+					// An attribute that can be written has a second function, whose name begins with "set".
+					for nothing in self.wanted.words("idl_nothing") {
+						self.addFunction(owner, name, TypeName(nothing), [parameterOf("value", type)], thread, false, "set");
+					}
+				}
 			}
 		}
 	}
 
-	void addFunction(string owner, string name, TypeName result, Vector<JSONValue> parameters, string thread, bool isStatic) {
-		self.found.functions[f"{owner}.{name}"] = declaration("RawFunc", {
-			"name": JSONValue.Text(name),
+	/// Adds a function. `how` says how the browser does it, as `externWasm` explains, and only the function that writes an
+	/// attribute has a name of its own.
+	void addFunction(string owner, string name, TypeName result, Vector<JSONValue> parameters, string thread, bool isStatic, string how) {
+		string symbol = how == "set" ? f"set{string.fromByte(ASCII.toUpperByte(name.byteAt(0)))}{name.sliceFrom(1)}" : name;
+		self.found.functions[f"{owner}.{symbol}"] = declaration("RawFunc", {
+			"name": JSONValue.Text(symbol),
 			"result": result.value(),
 			"params": JSONValue.Array(parameters),
 			"kind": JSONValue.Text("idl_fn"),
 			"owner": JSONValue.Text(owner),
 			"is_static": JSONValue.Bool(isStatic),
+			"jni_sig": JSONValue.Text(how),
 			"thread": JSONValue.Text(thread),
 			"header": JSONValue.Text(self.origin),
 		});
@@ -190,7 +214,12 @@ public class WebIDL {
 			i64 equals = indexIn(part, "=", at);
 			i64 end = equals < 0 ? part.length : equals;
 			if (end - at >= 2) {
-				all.push(parameterOf(part[end - 1], self.typeOf(part.slice(at, end - 1)), at > begin));
+				string name = part[end - 1];
+				TypeName type = self.typeOf(part.slice(at, end - 1));
+				all.push(parameterOf(name, type, at > begin));
+				if (self.callbacks.has(type.raw)) {
+					all.push(parameterOf(f"{name}Context", TypeName(CONTEXT)));
+				}
 			}
 		}
 		return all;

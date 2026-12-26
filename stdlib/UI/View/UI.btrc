@@ -91,6 +91,14 @@ public class UI {
 	///
 	/// On an iPhone an app has one window, so the command isn't there, as in an app without `newWindow`. A new window is no step of
 	/// undo, and neither is closing it.
+	///
+	/// Some systems have to know of `newWindow` before the app runs, so its btrc.toml says it too: `many-windows = true` under `[app]`.
+	/// The tool that packs the app tells the system. An app whose package says something else than its `newWindow` doesn't start.
+	///
+	/// On Windows and Linux, the system's "New Window" starts the program a second time with the argument `--new-window`. That process
+	/// runs `main` up to here, asks the running app for the window, and ends without a call of `open`. So nothing that only one running
+	/// app may do stands before `UI.run`, such as taking a lock, opening a port or writing a file, and an app that reads its own
+	/// arguments lets `--new-window` pass. If no app is running, it opens as usual.
 	public static void run(Function<Vector<Window>(Commands)> open, Function<void()>? atEnd = null, Function<Window(Commands)>? newWindow = null) {
 		startApp(applicationOfProgram(), open, atEnd, newWindow);
 	}
@@ -122,7 +130,7 @@ public class UI {
 	public static View layers(Vector<View> children) {
 		for (i64 i = 0; i < children.length; i += 1) {
 			i64 level = i;
-			children[i].with((host, node) => {
+			children[i].withAll((host, node) => {
 				host.tree.setGridPlacement(node, 0, 0);
 				host.tree.setZIndex(node, level);
 			});
@@ -183,7 +191,7 @@ public class UI {
 	}
 
 	private static View place(View view, i64 column, i64 line, i64 span) {
-		return view.with((host, node) => {
+		return view.withAll((host, node) => {
 			host.tree.setGridPlacement(node, column, line, span, 1);
 		});
 	}
@@ -208,10 +216,12 @@ public class UI {
 		});
 	}
 
-	/// A button that presses `command` and has its label. It can be used while the command can run.
+	/// A button that presses `command` and has its label. It can be used while the command can run. The button of a destructive command
+	/// looks as the system shows such a button, which is red on most.
 	public static View button(Command command) {
 		return View(ControlKind.Button).with((host, node) => {
 			host.tree.setTitle(node, command.label);
+			host.tree.setDestructive(node, command.destructive);
 			host.bind(node, (live) => {
 				Commands? commands = live.commands;
 				live.tree.setEnabled(node, commands == null || commands.isEnabled(command.name));
@@ -429,7 +439,7 @@ public class UI {
 			});
 		});
 		View list = UI.items<Command>(found.value, (command) => {
-			return UI.row([UI.label(command.value.label), UI.label(command.value.description).font(Font.Caption).color(Ink.TextSecondary).grow(), UI.label(command.value.shortcut).font(Font.Caption).color(Ink.TextSecondary)]).with((host, node) => {
+			return UI.row([UI.label(command.value.label), UI.label(command.value.description).font(Font.Caption).color(Ink.TextSecondary).grow(), UI.label(commands.keysOf(command.value)).font(Font.Caption).color(Ink.TextSecondary)]).with((host, node) => {
 				host.tree.setPadding(node, STANDARD_GAP, 0.0, STANDARD_GAP, 0.0);
 				host.onClick(node, (_node) => {
 					isOpen.value = false;

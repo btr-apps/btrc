@@ -7,6 +7,9 @@ import Library.UI.View.View;
 
 /// Which item a cell of `UI.items` shows, and where that is among all of them. It's worked out when somebody asks.
 public struct ShownItem {
+	/// Another number for each item, which stays with it while others come and go, as the list has it. A cell shows one item after the
+	/// other, so a screen reader knows by this number whether it's still the same one.
+	public const u64 key;
 	/// Its place, from 0.
 	public const i64 index;
 	/// How many items there are, whether they have a cell or not. While a filter runs, it's how many it has found so far.
@@ -33,7 +36,7 @@ public ShownItem? shownItemOf(ControlHost host, Handle<View> node) {
 		return shown;
 	}
 	var (level, isOpen) = branch();
-	return ShownItem(shown.index, shown.count, shown.isSelected, level, isOpen);
+	return ShownItem(shown.key, shown.index, shown.count, shown.isSelected, level, isOpen);
 }
 
 /// Where the row of a tree in `node` is in that tree, or null when there is none. It's mostly `node` itself.

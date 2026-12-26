@@ -26,6 +26,7 @@ const u32 NODE_FLAG_HAS_ALIGN_SELF = 512;
 /// A row whose label may stand above its control, and one where it does because the row is too narrow, as the layout has found.
 const u32 NODE_FLAG_STACKS = 1024;
 const u32 NODE_FLAG_STACKED = 2048;
+const u32 NODE_FLAG_DESTRUCTIVE = 4096;
 
 const i64 MAX_NODE_STORAGE_CAP = 1048576;
 const f64 DEFAULT_MAX_EXTENT = 1000000.0;
@@ -431,6 +432,28 @@ class NodeStorage {
 	/// What the label in slot `s` of `storage` shows: its text, or without one its title.
 	@inline @ui static string shownText(NodeStorage storage, i64 s) {
 		return storage.texts[s].isEmpty ? storage.titles[s] : storage.texts[s];
+	}
+
+	/// Lets `binding` end with the node in slot `s`.
+	void addBinding(i64 s, Binding binding) {
+		NodeBinding entry = NodeBinding(binding);
+		NodeBinding? next = self.bindings[s];
+		while (next != null && next.binding.isClosed) {
+			next = next.next;
+		}
+		entry.next = next;
+		self.bindings[s] = entry;
+	}
+
+	/// How many open bindings the node in slot `s` has.
+	i64 bindingCount(i64 s) {
+		i64 count = 0;
+		NodeBinding? entry = self.bindings[s];
+		while (entry != null) {
+			count += entry.binding.isClosed ? 0 : 1;
+			entry = entry.next;
+		}
+		return count;
 	}
 
 	/// Takes the bindings of slot `s` out, and returns them with `rest` after them. It needs no memory.

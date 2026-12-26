@@ -152,6 +152,31 @@ void checkBytesAndKinds(Checks check, string own, string top) {
 	check.that(Process.runStatus(own, ["flood", "100000"]) == 0, "the status of a child that writes 100 MB");
 }
 
+/// Children that start in another folder than this program.
+void checkOtherFolders(Checks check, string own, string top, string inner) {
+	ChildProcess elsewhere = Process.spawn(own, ["mark", "marked", "0"], cwd = inner);
+	try {
+		check.that(elsewhere.wait() == 0 && File.exists(Path.join(inner, "marked")), "spawn starts in the folder that it's given");
+	} finally {
+		elsewhere.close();
+	}
+	check.kind(ErrorKind.NotFound, "spawn in a folder that isn't there", () => {
+		Process.spawn(own, ["folder"], cwd = Path.join(top, "none")).close();
+	});
+	string ours = Directory.current();
+	ProcessOutput folder = Process.run(own, ["folder"], cwd = inner);
+	string named = folder.stdout.trim();
+	check.that(folder.isSuccess && Path.fileName(named) == "a folder" && File.realPath(named) == File.realPath(inner), f"folder: {named}");
+	check.that(Directory.current() == ours, "a child in another folder leaves this program in its own");
+	check.kind(ErrorKind.NotFound, "missing folder", () => {
+		Process.run(own, ["folder"], cwd = Path.join(top, "none"));
+	});
+	check.kind(ErrorKind.NotDirectory, "a file as folder", () => {
+		Process.run(own, ["folder"], cwd = own);
+	});
+	checkRefusedFolder(check, own, top);
+}
+
 /// A folder that is there and that no child can start in is named in the error, not the program.
 void checkRefusedFolder(Checks check, string own, string top) {
 	string folder = Path.join(top, "no way in");
@@ -395,27 +420,7 @@ public void checkProcesses(Checks check, string own, string top) {
 
 	string inner = Path.join(top, "a folder");
 	Directory.createAll(inner);
-	ChildProcess elsewhere = Process.spawn(own, ["mark", "marked", "0"], cwd = inner);
-	try {
-		check.that(elsewhere.wait() == 0 && File.exists(Path.join(inner, "marked")), "spawn starts in the folder that it's given");
-	} finally {
-		elsewhere.close();
-	}
-	check.kind(ErrorKind.NotFound, "spawn in a folder that isn't there", () => {
-		Process.spawn(own, ["folder"], cwd = Path.join(top, "none")).close();
-	});
-	string ours = Directory.current();
-	ProcessOutput folder = Process.run(own, ["folder"], cwd = inner);
-	string named = folder.stdout.trim();
-	check.that(folder.isSuccess && Path.fileName(named) == "a folder" && File.realPath(named) == File.realPath(inner), f"folder: {named}");
-	check.that(Directory.current() == ours, "a child in another folder leaves this program in its own");
-	check.kind(ErrorKind.NotFound, "missing folder", () => {
-		Process.run(own, ["folder"], cwd = Path.join(top, "none"));
-	});
-	check.kind(ErrorKind.NotDirectory, "a file as folder", () => {
-		Process.run(own, ["folder"], cwd = own);
-	});
-	checkRefusedFolder(check, own, top);
+	checkOtherFolders(check, own, top, inner);
 	check.kind(ErrorKind.NotFound, "missing program", () => {
 		Process.run("btrc no such program");
 	});

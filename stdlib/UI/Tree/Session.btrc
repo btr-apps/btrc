@@ -4,7 +4,7 @@
 import Library.Core.Memory.Runtime;
 import Library.Commands.{Command, Commands};
 import Library.Core.Collections.Handle;
-import Library.Core.Concurrency.{JobQueue, MainQueue, MainReceivers};
+import Library.Core.Concurrency.{JobQueue, MainQueue, WriteWatchers};
 import Library.Core.Reactive.Bindings;
 import Library.Core.Text.ConsoleOutput;
 import Library.Core.Time.Clock;
@@ -51,8 +51,10 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 	f64 viewportH;
 	/// The display that the window is on.
 	public const Display display;
-	public ThemeMode themeMode { get; private set; }
+	/// The theme that the window shows. A binding that reads it follows it.
+	public ThemeMode themeMode { get => self.host.themeMode; }
 	public const bool isAppleShortcuts;
+	/// Whether the window is closed. It isn't a state, since a closed window shows nothing any more.
 	public bool isClosed { get; private set; } = false;
 	/// How long `close` waits at most for the commands that work in the background, such as one that saves a file.
 	public i64 closingNanos = CLOSING_NANOS;
@@ -90,7 +92,6 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 		self.viewportW = width;
 		self.viewportH = height;
 		self.display = Display(displayRefreshHz, host.pixels);
-		self.themeMode = theme;
 		self.isAppleShortcuts = isApple;
 		host.commands = self.commands;
 		host.isApple = isApple;
@@ -461,7 +462,7 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 		return self.host.cancelSliderGesture(held) || dragged || pressed;
 	}
 
-	/// The node that is pressed now, or none.
+	/// The node that is pressed now, or none. It isn't a state.
 	public Handle<View> pressedNode {
 		get {
 			Handle<View> pressed = self.gestures.isActive ? self.gestures.activeTarget : Handle();
@@ -654,7 +655,6 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 				return self.host.focusedHandle == target && self.host.setFocus(Handle());
 			case UISyntheticEvent.SetTheme(themeMode):
 				self.backend.setThemeMode(themeMode);
-				self.themeMode = themeMode;
 				self.host.themeMode = themeMode;
 				return true;
 			case UISyntheticEvent.SetScale(backingScale):
