@@ -10,6 +10,25 @@ void anAudioThreadCannotEditAGraph() {
 	audio.join();
 }
 
+void theErrorForAGraphInPlaceOfItsPlayerNamesTheMethodThatGivesOne1() {
+	StereoOutput output = StereoOutput(SignalGraph(48000.0)); // 37: error E0103: expected IStereoSource, found SignalGraph: its 'takePlayer()' gives one
+}
+
+void theErrorForAGraphInPlaceOfItsPlayerNamesTheMethodThatGivesOne2() {
+	StereoOutput output = StereoOutput(AudioBusMixer(48000.0, 64)); // 37: error E0103: expected IStereoSource, found AudioBusMixer: its 'takePlayer()' gives one
+}
+
+void read(SPSCReader<i64> values) {}
+
+/// The same for each type that hands over what's expected, and for no other method.
+void theErrorForAGraphInPlaceOfItsPlayerNamesTheMethodThatGivesOne3() {
+	read(SPSCRing<i64>(8)); // 7: error E0103: expected SPSCReader<i64>, found SPSCRing<i64>: its 'takeReader()' gives one
+}
+
+void theErrorForAGraphInPlaceOfItsPlayerNamesTheMethodThatGivesOne4() {
+	read(5); // 7: error E0103: expected SPSCReader<i64>, found a number
+}
+
 void twoThreadsCannotHaveOnePlayer1() {
 	SignalGraphPlayer player = SignalGraph(48000.0).takePlayer();
 	VoidTask one = spawn(() => {
