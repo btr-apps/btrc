@@ -15,8 +15,7 @@ import Library.UI.FrameBuffer;
 import Library.UI.Inspection;
 import Library.UI.Layout.{FormLook, LayoutAlign, TextMeasurer, ViewLook};
 import Library.UI.Services.Menu;
-import Library.UI.Theme;
-import Library.UI.ThemeCatalog;
+import Library.UI.{Person, Theme, ThemeCatalog};
 import Library.UI.Tree.{ControlHost, Session, ViewTree};
 import Library.UI.View.View;
 import Library.UI.Win32.RawWin32;
@@ -43,7 +42,6 @@ public class Win32Backend implements IUIBackend, IFrameCapture {
 	/// Who gets what a person does in the window.
 	@weak UISession? session = null;
 	public ThemeMode themeMode { get => self.colors.theme; }
-	public bool hasHighContrast { get => self.program.choices.theme == ThemeMode.HighContrast; }
 	private bool isResizing = false;
 	private i64 lastFrame = 0;
 	public bool isClosed { get; private set; } = false;
@@ -372,8 +370,7 @@ public class Win32Backend implements IUIBackend, IFrameCapture {
 		}
 	}
 
-	/// Whether the person has switched the animations of Windows off.
-	public bool reducesMotion { get => self.program.choices.reducesMotion; }
+	public Person person { get => self.program.choices.person; }
 
 	/// As in the settings of Windows 11, where each row is a card.
 	public FormLook formLook { get => FormLook(Insets.symmetric(24.0, 16.0), 48.0, Insets.symmetric(CARD_INSET, 6.0), mostWidth = 1000.0, headingGap = 6.0, headingInset = 1.0, rowGap = 4.0, buttonAlign = LayoutAlign.Start); }

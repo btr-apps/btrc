@@ -1,0 +1,55 @@
+//! What stands between a theme and the controls: the theme as one person sees it.
+
+import Library.UI.{IconCatalog, Person, ThemeCatalog};
+import Library.UI.Themes.{DrawnTheme, Glyph, Look, Move, Part, TextStyle};
+
+/// The answers of a theme for one person. Whoever draws a control asks this and never the theme itself, so no control and no theme can forget
+/// what the person has chosen in the settings of their system. The questions are those of `DrawnTheme`. A window makes a new one when it gets
+/// another theme, or when `session.person` is another.
+public class Appearance {
+	public const DrawnTheme theme;
+	public const Person person;
+
+	public Appearance(DrawnTheme theme, Person person) {
+		self.theme = theme;
+		self.person = person;
+	}
+
+	public Room room(Piece piece, Part part) {
+		return self.theme.room(piece, part);
+	}
+
+	public Look look(Piece piece, Part part) {
+		return self.theme.look(piece, part);
+	}
+
+	/// The look that `piece` comes from when it arrives.
+	public Look arriving(Piece piece, Part part) {
+		return self.theme.arriving(piece, part);
+	}
+
+	/// The look that `piece` goes to when it leaves.
+	public Look leaving(Piece piece, Part part) {
+		return self.theme.leaving(piece, part);
+	}
+
+	/// How `change` gets there. `distance` is how far it goes, in points, or 0 for what has no distance.
+	public Move move(Change change, Piece piece, Part part, f64 distance) {
+		return self.theme.move(change, piece, part, distance);
+	}
+
+	/// How colors mix on the way from one look to the next.
+	public ColorMixing mixing() {
+		return self.theme.mixing();
+	}
+
+	/// How a text for `role` is set.
+	public TextStyle text(Font role, TextUse use, Part part) {
+		return self.theme.text(role, use, part);
+	}
+
+	/// How `icon` is drawn.
+	public Glyph glyph(IconKind icon, Part part) {
+		return self.theme.glyph(icon, part);
+	}
+}

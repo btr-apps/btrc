@@ -1,0 +1,12 @@
+//! An outline that isn't a box with round corners.
+
+/// An outline by its distances from the middle, in directions that are equally far from each other. The first goes to the end of the line, and
+/// the next ones go down from there. 1 is half of the shorter side of the part, so one shape fits every size, and two shapes with the same
+/// number of directions can go over into each other. A theme makes each once.
+public class Shape {
+	public const Vector<f64> distances;
+
+	public Shape(Vector<f64> distances) {
+		self.distances = distances;
+	}
+}

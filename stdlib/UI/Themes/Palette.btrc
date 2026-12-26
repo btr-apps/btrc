@@ -1,0 +1,58 @@
+//! The colors of a theme, by what each is for.
+
+import Library.Image.Color;
+import Library.UI.ThemeCatalog;
+
+/// One color as each mode has it. A theme has its own colors as constants of this type, beside those of `Ink` that every theme has.
+///
+/// ```btrc
+/// import Library.UI.ThemeCatalog;
+/// import Library.UI.Themes.Palette;
+///
+/// void main() {
+/// 	Tone hover = Tone(0xF5F4EDFF, 0x1F1E1DFF);
+/// 	Console.print(hover.inMode(ThemeMode.Dark)); // => #1F1E1D
+/// }
+/// ```
+public struct Tone {
+	/// As `0xRRGGBBAA`.
+	public const u32 light;
+	public const u32 dark;
+	/// For a person who wants more contrast. Null is the dark color without transparency, since that window is black.
+	public const u32? highContrast = null;
+
+	public Color inMode(ThemeMode mode) {
+		switch (mode) {
+			case ThemeMode.Light:
+				return Color.hex(self.light);
+			case ThemeMode.Dark:
+				return Color.hex(self.dark);
+			case ThemeMode.HighContrast:
+				return Color.hex(self.highContrast || (self.dark | 0xFF));
+		}
+	}
+}
+
+/// The colors of a part of a window that has others than its theme, such as a player that takes the colors of a cover. What it doesn't say
+/// comes from the palette around it, and then from the theme. A palette that computes its colors extends this class and replaces `colorOf`.
+public class Palette {
+	/// By `Ink`.
+	private Vector<Tone?> own = [];
+	private const Palette? around;
+
+	public Palette(Palette? around = null) {
+		self.around = around;
+		self.own.resize(i64(Ink.Selection) + 1, null);
+	}
+
+	public Palette color(Ink ink, Tone tone) {
+		self.own[i64(ink)] = tone;
+		return self;
+	}
+
+	/// The color for `ink` in `mode`, or null for the theme's.
+	public Color? colorOf(Ink ink, ThemeMode mode) {
+		Tone? tone = self.own[i64(ink)];
+		return tone != null ? tone.inMode(mode) : self.around?.colorOf(ink, mode);
+	}
+}

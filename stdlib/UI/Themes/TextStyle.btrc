@@ -1,0 +1,87 @@
+//! How a theme sets its texts.
+
+import Library.UI.ThemeCatalog;
+
+/// What a text belongs to, since some makers have a family for each. `Control` is what a person acts on, with the names and numbers around
+/// it. `Reading` is what is read in lines, such as an article, or an answer that speaks to the person. `Code` has letters of equal width.
+public enum TextUse : u8 { Control = 0, Reading = 1, Code = 2 }
+
+/// A family of fonts for all systems: the one that ships with the theme, and the one to use instead where a system has it. A theme makes each
+/// once.
+///
+/// A font that stands in for another has other proportions. `size`, `ascent` and `descent` correct that, so that a text of 14 points has the
+/// height, the length and the place that it has in the original.
+public class Typeface {
+	/// The family in the theme's package. Its licence allows an app to have it.
+	public const string shipped;
+	/// The family by system, or null to use the shipped one there.
+	public const string? onApple;
+	public const string? onWindows;
+	public const string? onAndroid;
+	public const string? onLinux;
+	/// How much larger the shipped one is set than the text's size says.
+	public const f64 size;
+	/// The height of a line above and below the baseline, as part of the text's size. Null is what the font itself says.
+	public const f64? ascent;
+	public const f64? descent;
+
+	public Typeface(string shipped, string? onApple = null, string? onWindows = null, string? onAndroid = null, string? onLinux = null, f64 size = 1.0, f64? ascent = null, f64? descent = null) {
+		self.shipped = shipped;
+		self.onApple = onApple;
+		self.onWindows = onWindows;
+		self.onAndroid = onAndroid;
+		self.onLinux = onLinux;
+		self.size = size;
+		self.ascent = ascent;
+		self.descent = descent;
+	}
+}
+
+/// How one text is set. A theme gives one for each `Font`, `TextUse` and `Part`, so a weight can be lighter in the dark.
+public struct TextStyle {
+	/// Null for the system's own family.
+	public const Typeface? face;
+	/// In points, before the person's setting for larger text.
+	public const f64 size;
+	/// From one line to the next, in points, for a text of `size`.
+	public const f64 line;
+	/// From 100 to 900. A font with an axis for the weight has every number, and another one takes the closest that it has.
+	public const f64 weight;
+	/// Between any two letters, and between words in addition to that, as part of the size.
+	public const f64 tracking;
+	public const f64 wordSpace;
+	/// The size that the letters are drawn for, for a font with an axis for that. Null is the text's own size.
+	public const f64? cut;
+	public const bool hasEqualDigits;
+
+	public TextStyle(Typeface? face, f64 size, f64 line, f64 weight = 400.0, f64 tracking = 0.0, f64 wordSpace = 0.0, f64? cut = null, bool hasEqualDigits = false) {
+		self.face = face;
+		self.size = size;
+		self.line = line;
+		self.weight = weight;
+		self.tracking = tracking;
+		self.wordSpace = wordSpace;
+		self.cut = cut;
+		self.hasEqualDigits = hasEqualDigits;
+	}
+
+	/// What a window that we draw has for `role`: the system's family with our sizes.
+	public static TextStyle of(Font role) {
+		f64 size = typeScaleSize(role);
+		return TextStyle(null, size, Math.round(size * 1.4), TextStyle.weightOf(typeScaleWeight(role)));
+	}
+
+	/// `weight` as a number.
+	public static f64 weightOf(FontWeight weight) {
+		switch (weight) {
+			case FontWeight.Regular:
+				return 400.0;
+			case FontWeight.Medium:
+				return 500.0;
+			case FontWeight.Semibold:
+				return 600.0;
+			case FontWeight.Bold:
+				return 700.0;
+		}
+	}
+}

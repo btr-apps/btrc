@@ -1,7 +1,7 @@
 //! UIKitFonts: the system's fonts in the size that the person has chosen for text.
 
 import Library.UI.Backends.UIKitControls;
-import Library.UI.ThemeCatalog;
+import Library.UI.{Person, ThemeCatalog};
 import Library.UI.UIKit.RawUIKit;
 
 /// How iOS calls the text style for `role`.
@@ -33,6 +33,11 @@ f64 weightFor(FontWeight weight) {
 		case FontWeight.Bold:
 			return UIFontWeightBold();
 	}
+}
+
+/// To which side the app's language is read.
+Direction systemDirection() {
+	return UIApplication_userInterfaceLayoutDirection(UIApplication_sharedApplication()) != 0 ? Direction.RightToLeft : Direction.LeftToRight;
 }
 
 /// How much larger than usual the person has the usual text.

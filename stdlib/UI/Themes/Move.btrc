@@ -1,0 +1,57 @@
+//! How something gets from one look to the next.
+
+import Library.Core.Math.Curve;
+import Library.UI.Motion.Spring;
+
+/// What moves. One change of a state can begin several of them, each in its own way: a form that swings, and a color that never does.
+/// `Form` is the size of the surface, its corners, its lines and its outline, `Color` what it's painted with, `Text` the color of its text and
+/// icons, `Depth` its shadows, `Focus` its rings, `Place` where something is, and `Room` what it takes in the layout.
+///
+/// `Arrive` and `Leave` are for a whole part that comes and goes: its size and its place. `FadeIn` and `FadeOut` are for its opacity and its
+/// blur then, since a size can swing and an opacity can't.
+public enum Change : u8 { Form = 0, Color = 1, Text = 2, Depth = 3, Focus = 4, Place = 5, Room = 6, Arrive = 7, Leave = 8, FadeIn = 9, FadeOut = 10 }
+
+/// How two colors mix on the way from one to the other: by the stored values, as every browser does it, by how they look, or by their light.
+public enum ColorMixing : u8 { Stored = 0, Oklab = 1, Linear = 2 }
+
+/// The way: on a spring, or on a curve in a fixed time. A theme makes each once, as a field, and gives the same one every time.
+///
+/// A curve goes from 0 to 1 in `x`. `y` is how far it is then, and may be above 1. `Curve.bezier` is what CSS and most makers have,
+/// `Curve.through` goes through measured points, and with `CurveShape.Step` something moves in steps.
+///
+/// ```btrc
+/// import Library.Core.Math.Curve;
+/// import Library.UI.Themes.Move;
+///
+/// void main() {
+/// 	Move open = Move.along(0.25, Curve.bezier(0.0, 0.0, 0.58, 1.0));
+/// 	Console.print(open.seconds); // => 0.25
+/// }
+/// ```
+public struct Move {
+	/// Null for one that goes along `curve`.
+	public const Spring? spring;
+	public const Curve? curve;
+	/// About how long it takes, without the delay.
+	public const f64 seconds;
+	/// How long it waits first.
+	public const f64 delay;
+
+	/// It's there at once.
+	public static const Move none = Move(null, null, 0.0, 0.0);
+
+	private Move(Spring? spring, Curve? curve, f64 seconds, f64 delay) {
+		self.spring = spring;
+		self.curve = curve;
+		self.seconds = seconds;
+		self.delay = delay;
+	}
+
+	public static Move on(Spring spring, f64 delay = 0.0) {
+		return Move(spring, null, spring.seconds, delay);
+	}
+
+	public static Move along(f64 seconds, Curve curve, f64 delay = 0.0) {
+		return Move(null, curve, seconds, delay);
+	}
+}

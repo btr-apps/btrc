@@ -91,7 +91,7 @@ public class ControlHost {
 		self.pixels = State(backingScale);
 		self.look = SystemLook(backend, theme);
 		self.layout.barRoom = self.look.viewNow.barRoom;
-		self.motions.isReduced = backend.reducesMotion;
+		self.motions.isReduced = self.look.person.lessMotion;
 	}
 
 	public Handle<View> root {

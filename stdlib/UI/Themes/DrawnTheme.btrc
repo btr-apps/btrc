@@ -1,0 +1,347 @@
+//! The class that every theme extends whose controls we draw.
+
+import Library.Image.Color;
+import Library.UI.{IconCatalog, Theme, ThemeCatalog};
+import Library.UI.Motion.Spring;
+import Library.UI.Themes.{Glyph, Look, Move, Paint, Part, TextStyle};
+
+/// A theme that draws every control itself, the same on every system. A `Theme` keeps the system's own controls and gives them colors and
+/// fonts. This one also says how much room a part takes, how it looks at this moment, what it comes from and goes to, how a change moves, how a
+/// text is set, and how an icon is drawn. It never says what a control does.
+///
+/// Each answer here is plain and quiet. A theme replaces those that are different, and an app's own theme those that differ from the one it
+/// extends:
+///
+/// ```btrc ignore
+/// public class Brand extends SoMa {
+/// 	public override Look switchThumb(Part part) {
+/// 		return super.switchThumb(part).round(Corners.all(3.0));
+/// 	}
+/// }
+/// ```
+///
+/// An answer depends on nothing but the `Part`, and makes no object: a theme has its shadows, curves, shapes and families as fields. It's asked
+/// for when something in the part changes, and not for each frame. The controls don't ask the theme itself, but what stands between the two and
+/// applies the person's settings: more contrast, larger text, less motion and no transparency.
+public class DrawnTheme extends Theme {
+	public DrawnTheme() {
+		super();
+	}
+
+	/// The room of `piece`.
+	public Room room(Piece piece, Part part) {
+		switch (piece) {
+			case Piece.Button, Piece.Field, Piece.SearchField, Piece.Picker, Piece.Segment, Piece.SegmentTrack, Piece.Tab, Piece.Row, Piece.MenuItem, Piece.Header:
+				return Room(part.isTouched ? 44.0 : part.scale == Scale.Small ? 24.0 : part.scale == Scale.Large ? 40.0 : 32.0, 12.0);
+			case Piece.Checkbox, Piece.Radio, Piece.SwitchThumb, Piece.SliderThumb:
+				return Room(16.0, 0.0, width = 16.0);
+			case Piece.SwitchTrack:
+				return Room(20.0, 2.0, width = 36.0);
+			case Piece.SliderTrack, Piece.SliderFill, Piece.ProgressTrack, Piece.ProgressFill:
+				return Room(4.0, 0.0);
+			case Piece.ScrollThumb:
+				return Room(0.0, 2.0, width = 8.0);
+			case Piece.Divider:
+				return Room(1.0, 0.0);
+			case Piece.Bar, Piece.Message:
+				return Room(44.0, 16.0);
+			case Piece.Sidebar:
+				return Room(0.0, 8.0, across = 8.0, width = 220.0);
+			case Piece.Card, Piece.Popover, Piece.Dialog:
+				return Room(0.0, 24.0, across = 24.0);
+			case Piece.Menu:
+				return Room(0.0, 4.0, gap = 0.0, across = 4.0);
+			case Piece.Tooltip, Piece.Badge:
+				return Room(24.0, 8.0, gap = 4.0);
+			case Piece.Window, Piece.Shade:
+				return Room(0.0, 0.0);
+		}
+	}
+
+	/// The look of `piece`, from the function for it. A theme replaces the functions below, and not this one, so that whoever goes through all
+	/// looks finds every one here.
+	public Look look(Piece piece, Part part) {
+		switch (piece) {
+			case Piece.Window:
+				return self.window(part);
+			case Piece.Button:
+				return self.button(part);
+			case Piece.Field:
+				return self.field(part);
+			case Piece.SearchField:
+				return self.searchField(part);
+			case Piece.Picker:
+				return self.picker(part);
+			case Piece.Checkbox:
+				return self.checkbox(part);
+			case Piece.Radio:
+				return self.radio(part);
+			case Piece.SwitchTrack:
+				return self.switchTrack(part);
+			case Piece.SwitchThumb:
+				return self.switchThumb(part);
+			case Piece.SliderTrack:
+				return self.sliderTrack(part);
+			case Piece.SliderFill:
+				return self.sliderFill(part);
+			case Piece.SliderThumb:
+				return self.sliderThumb(part);
+			case Piece.ProgressTrack:
+				return self.progressTrack(part);
+			case Piece.ProgressFill:
+				return self.progressFill(part);
+			case Piece.SegmentTrack:
+				return self.segmentTrack(part);
+			case Piece.Segment:
+				return self.segment(part);
+			case Piece.Tab:
+				return self.tab(part);
+			case Piece.ScrollThumb:
+				return self.scrollThumb(part);
+			case Piece.Menu:
+				return self.menu(part);
+			case Piece.MenuItem:
+				return self.menuItem(part);
+			case Piece.Row:
+				return self.row(part);
+			case Piece.Header:
+				return self.header(part);
+			case Piece.Divider:
+				return self.divider(part);
+			case Piece.Bar:
+				return self.bar(part);
+			case Piece.Sidebar:
+				return self.sidebar(part);
+			case Piece.Card:
+				return self.card(part);
+			case Piece.Popover:
+				return self.popover(part);
+			case Piece.Dialog:
+				return self.dialog(part);
+			case Piece.Shade:
+				return self.shade(part);
+			case Piece.Tooltip:
+				return self.tooltip(part);
+			case Piece.Message:
+				return self.message(part);
+			case Piece.Badge:
+				return self.badge(part);
+		}
+	}
+
+	/// The look that `piece` comes from when it arrives.
+	public Look arriving(Piece piece, Part part) {
+		return self.look(piece, part).faded(0.0);
+	}
+
+	/// The look that `piece` goes to when it leaves.
+	public Look leaving(Piece piece, Part part) {
+		return self.arriving(piece, part);
+	}
+
+	/// How `change` gets there. `distance` is how far it goes, in points, or 0 for what has no distance.
+	public Move move(Change change, Piece piece, Part part, f64 distance) {
+		return Move.on(Spring.Quick);
+	}
+
+	/// How the colors of this theme mix on the way from one look to the next.
+	public ColorMixing mixing() {
+		return ColorMixing.Stored;
+	}
+
+	/// How a text for `role` is set.
+	public TextStyle text(Font role, TextUse use, Part part) {
+		return TextStyle.of(role);
+	}
+
+	/// How `icon` is drawn.
+	public Glyph glyph(IconKind icon, Part part) {
+		return Glyph(icon, 16.0);
+	}
+
+	/// The ground of a window.
+	public Look window(Part part) {
+		return self.surface(part, Ink.Surface, 0.0);
+	}
+
+	public Look button(Part part) {
+		switch (part.role) {
+			case Role.Main, Role.Send:
+				return self.touched(Look.on(Paint.flat(part.ink(Ink.Accent)), Paint.flat(part.ink(Ink.AccentForeground)), 6.0), part);
+			case Role.Danger:
+				return self.touched(Look.on(Paint.flat(part.ink(Ink.Danger)), Paint.flat(mostReadableOn(part.ink(Ink.Danger))), 6.0), part);
+			case Role.Plain:
+				return self.touched(self.surface(part, Ink.Elevated, 6.0).bordered(self.hairline(part)), part);
+			case Role.Quiet:
+				return self.touched(Look.bare(self.words(part)).round(Corners.all(6.0)), part);
+		}
+	}
+
+	/// The box of a text field.
+	public Look field(Part part) {
+		Edge edge = part.isWrong ? Edge(Paint.flat(part.ink(Ink.Danger)), 1.0) : self.hairline(part);
+		return self.touched(self.surface(part, Ink.Elevated, 6.0).bordered(edge), part);
+	}
+
+	public Look searchField(Part part) {
+		return self.field(part);
+	}
+
+	/// The box that opens a menu to choose from.
+	public Look picker(Part part) {
+		return self.field(part);
+	}
+
+	/// The box of a checkbox. The text's color is that of its mark.
+	public Look checkbox(Part part) {
+		bool isFilled = part.isOn || part.isMixed;
+		Look look = isFilled ? Look.on(Paint.flat(part.ink(Ink.Accent)), Paint.flat(part.ink(Ink.AccentForeground)), 4.0) : self.surface(part, Ink.Elevated, 4.0).bordered(self.hairline(part));
+		return self.touched(look, part);
+	}
+
+	public Look radio(Part part) {
+		return self.checkbox(part).round(Corners.all(part.height / 2.0));
+	}
+
+	public Look switchTrack(Part part) {
+		return self.touched(Look.on(Paint.flat(part.ink(part.isOn ? Ink.Accent : Ink.Border)), self.words(part), part.height / 2.0), part);
+	}
+
+	public Look switchThumb(Part part) {
+		return Look.on(Paint.flat(Color.white), self.words(part), part.height / 2.0);
+	}
+
+	public Look sliderTrack(Part part) {
+		return Look.on(Paint.flat(part.ink(Ink.Border)), self.words(part), part.height / 2.0);
+	}
+
+	public Look sliderFill(Part part) {
+		return Look.on(Paint.flat(part.ink(Ink.Accent)), self.words(part), part.height / 2.0);
+	}
+
+	public Look sliderThumb(Part part) {
+		return self.touched(self.sliderFill(part), part);
+	}
+
+	public Look progressTrack(Part part) {
+		return self.sliderTrack(part);
+	}
+
+	public Look progressFill(Part part) {
+		return self.sliderFill(part);
+	}
+
+	/// The box around all choices of a segmented control.
+	public Look segmentTrack(Part part) {
+		return self.surface(part, Ink.Canvas, 6.0);
+	}
+
+	public Look segment(Part part) {
+		return self.touched(part.isOn ? self.surface(part, Ink.Elevated, 6.0).bordered(self.hairline(part)) : Look.bare(self.words(part)).round(Corners.all(6.0)), part);
+	}
+
+	public Look tab(Part part) {
+		return self.segment(part);
+	}
+
+	public Look scrollThumb(Part part) {
+		return Look.on(Paint.flat(faded(part.ink(Ink.TextSecondary), part.isPressed || part.isHovered ? 0.8 : 0.5)), self.words(part), part.width / 2.0);
+	}
+
+	/// The panel of a menu.
+	public Look menu(Part part) {
+		return self.popover(part);
+	}
+
+	public Look menuItem(Part part) {
+		return self.touched(Look.bare(part.role == Role.Danger ? Paint.flat(part.ink(Ink.Danger)) : self.words(part)).round(Corners.all(4.0)), part);
+	}
+
+	/// A row of a list, a sidebar or a form.
+	public Look row(Part part) {
+		return self.touched(part.isOn ? Look.on(Paint.flat(part.ink(Ink.Selection)), self.words(part), 6.0) : Look.bare(self.words(part)).round(Corners.all(6.0)), part);
+	}
+
+	public Look header(Part part) {
+		return Look.bare(Paint.flat(part.ink(Ink.TextSecondary)));
+	}
+
+	public Look divider(Part part) {
+		return Look.on(Paint.flat(part.ink(Ink.Border)), self.words(part), 0.0);
+	}
+
+	public Look bar(Part part) {
+		return self.surface(part, Ink.Surface, 0.0);
+	}
+
+	public Look sidebar(Part part) {
+		return self.surface(part, Ink.Surface, 0.0).bordered(Edge(Paint.flat(part.ink(Ink.Border)), 0.5, span = EdgeSpan.End));
+	}
+
+	public Look card(Part part) {
+		return self.surface(part, Ink.Elevated, 8.0).bordered(self.hairline(part));
+	}
+
+	public Look popover(Part part) {
+		return self.card(part);
+	}
+
+	public Look dialog(Part part) {
+		return self.surface(part, Ink.Elevated, 12.0).bordered(self.hairline(part));
+	}
+
+	public Look shade(Part part) {
+		return Look.on(Paint.flat(faded(Color.black, 0.5)), self.words(part), 0.0);
+	}
+
+	public Look tooltip(Part part) {
+		return Look.on(Paint.flat(part.ink(Ink.TextPrimary)), Paint.flat(part.ink(Ink.Surface)), 4.0);
+	}
+
+	/// A message that goes away by itself.
+	public Look message(Part part) {
+		return self.popover(part);
+	}
+
+	public Look badge(Part part) {
+		return Look.on(Paint.flat(part.ink(Ink.Selection)), self.words(part), 6.0);
+	}
+
+	/// A part of `piece` in a window of this theme, as large as its room, for a test or a gallery. `width` counts where the room has none.
+	public Part part(Piece piece, f64 width = 0.0, ThemeMode mode = ThemeMode.Light) {
+		Part part = Part();
+		part.mode = mode;
+		part.theme = self;
+		Room room = self.room(piece, part);
+		part.width = Math.max(width, room.width);
+		part.height = room.height;
+		return part;
+	}
+
+	/// The color of usual text.
+	private Paint words(Part part) {
+		return Paint.flat(part.ink(Ink.TextPrimary));
+	}
+
+	private Look surface(Part part, Ink ground, f64 corner) {
+		return Look.on(Paint.flat(part.ink(ground)), self.words(part), corner);
+	}
+
+	private Edge hairline(Part part) {
+		return Edge(Paint.flat(part.ink(Ink.Border)), 0.5);
+	}
+
+	/// `look` with what the pointer, the keys and a disabled control add.
+	private Look touched(Look look, Part part) {
+		if (!part.isEnabled) {
+			return part.isHighContrast ? look : look.faded(0.5);
+		}
+		Look next = part.isPressed ? look.tint(part.ink(Ink.TextPrimary), 0.12) : part.isHovered || part.isOpen || part.isTarget ? look.tint(part.ink(Ink.TextPrimary), 0.06) : look;
+		return part.isFocused ? next.focused(Edge(Paint.flat(part.ink(Ink.Accent)), 2.0, EdgeSide.Outside, 2.0)) : next;
+	}
+}
+
+/// Black or white, whichever can be read better on `ground`.
+Color mostReadableOn(Color ground) {
+	return Color.black.contrast(ground) > Color.white.contrast(ground) ? Color.black : Color.white;
+}

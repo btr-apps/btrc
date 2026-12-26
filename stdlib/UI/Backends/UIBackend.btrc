@@ -68,7 +68,7 @@
 //!   color of the system that follows the appearance by itself, by `foregroundInkOf` and `backgroundInkOf`. A color of the app's own has
 //!   no `Ink`, and stays as it is. The person switches between light and dark: `SetTheme`. They choose another accent color or more
 //!   contrast: `session.readColorsAgain()`. High contrast for all apps wins over each mode that an app, a test or the system asks for:
-//!   the backend says in `hasHighContrast` whether it's on, and the session does the rest. The system's colors stay as the system gives
+//!   the backend says in `person` whether it's on, and the session does the rest. The system's colors stay as the system gives
 //!   them. A contrast of 4.5 to 1 counts for the colors that UI or a theme chooses.
 //! - Texts: `fontOf` gives what a text is for, and the backend takes the system's font for that. Only an app's own has a size. A `family`
 //!   takes the place of the system's in both, with the system's size and weight for what the text is for. When the system hasn't got it, the
@@ -126,8 +126,12 @@
 //! - Coming and going: a view that goes stays visible until it has faded, and `isVisible` is false after that. It takes no room, no
 //!   press and no focus as soon as it goes, and `ViewTree.isLeaving` says so to a screen reader, for which it's gone.
 //! - Scrolling to something that isn't in view: the tree gets the place of each frame, as after a scroll of the app.
-//! `reducesMotion` is what the person has chosen in the system. Then nothing moves, and all of it is at its end at once. When they
-//! change that, the backend calls `session.readColorsAgain()`.
+//! With `person.lessMotion` nothing moves, and all of it is at its end at once.
+//!
+//! **The person's settings.** `person` has all that a person has chosen in their system for every app, as it is now. When the system says that
+//! one of them has changed, or that something has and not what, the backend calls `session.followPerson()`. That's one call for all of them, and
+//! nothing happens when all are as before. What the backend itself keeps of the old ones, such as a measured text, it forgets first. A backend
+//! that doesn't ask its system for one of them yet leaves it out, and `person.notAsked` lists it.
 //!
 //! **Screen readers.** `ariaLabelOf` and the control's own title and value name a node. What the app names with `labeled` has that in
 //! `ariaLabelOf`, and `isListOf(host, node)` says that a node is a list, for "Songs, list". A label for which `isHeading(tree, node)` is true is a heading, by which
@@ -180,6 +184,7 @@ import Library.Image.Color;
 import Library.UI.ControlCatalog;
 import Library.UI.FrameBuffer;
 import Library.UI.Layout.{FormLook, TextMeasurer, ViewLook};
+import Library.UI.Person;
 import Library.UI.Services.UIServices;
 import Library.UI.Theme;
 import Library.UI.ThemeCatalog;
@@ -209,13 +214,9 @@ public interface IUIBackend {
 	/// The room, the corners and the sizes that the system gives a view that says nothing. It's read again whenever `formLook` is.
 	ViewLook viewLook { get; }
 
-	/// Whether the person has asked the system for less motion. It's read again after `session.readColorsAgain()`.
-	bool reducesMotion { get; }
-
-	/// Whether the person has high contrast on for all apps: a contrast theme of Windows, forced colors in a browser, or more contrast on
-	/// the other systems. Then the session shows `ThemeMode.HighContrast`, whichever mode anyone asks for. It's read again after `SetTheme`
-	/// and after `session.readColorsAgain()`.
-	bool hasHighContrast { get; }
+	/// What the person has chosen for all apps, as the system says it now. The session reads it at the start, after `SetTheme`, and in
+	/// `session.followPerson()`, `readColorsAgain()` and `measureAgain()`.
+	Person person { get; }
 
 	/// Sends to `session` from now on what a person does in the window, or to nobody for null. Its first frame is laid out already.
 	void attachSession(UISession? session);

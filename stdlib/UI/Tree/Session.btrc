@@ -15,8 +15,7 @@ import Library.UI.ControlCatalog;
 import Library.UI.Input.{Drag, GestureRecognizer, HeldKeys, Keymap};
 import Library.UI.Inspection;
 import Library.UI.FrameBuffer;
-import Library.UI.Theme;
-import Library.UI.ThemeCatalog;
+import Library.UI.{Person, Theme, ThemeCatalog};
 import Library.UI.Tree.{ControlHost, Display, FocusScopes, LookParts, RunningApp, Values, ViewRenewal, ViewTree, ViewportScroll};
 import Library.UI.View.Dialog;
 import Library.UI.View.View;
@@ -52,6 +51,8 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 	public const Display display;
 	/// The theme that the window shows. A binding that reads it follows it.
 	public ThemeMode themeMode { get => self.host.themeMode; }
+	/// What the person has chosen for all apps in the settings of the system.
+	public Person person { get => self.host.look.person; }
 	public const bool isAppleShortcuts;
 	/// Whether the window is closed. It isn't a state, since a closed window shows nothing any more.
 	public bool isClosed { get; private set; } = false;
@@ -112,7 +113,7 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 	}
 
 	/// The mode that was asked for last, or high contrast as long as the person has that on for all apps.
-	private ThemeMode dueTheme { get => self.backend.hasHighContrast ? ThemeMode.HighContrast : self.askedTheme; }
+	private ThemeMode dueTheme { get => self.person.moreContrast ? ThemeMode.HighContrast : self.askedTheme; }
 
 	private void showTheme(ThemeMode mode) {
 		self.backend.setThemeMode(mode);
@@ -255,6 +256,7 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 	/// as after a person has chosen larger text. The colors, and the look of a view and of a form, are read again as well.
 	public void measureAgain() {
 		self.ensureOpen();
+		self.followPerson();
 		self.host.motions.moveAtOnce();
 		self.host.layout.forgetTextScale();
 		self.host.measurement += 1;
@@ -263,11 +265,26 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 		takeAgain(self.host);
 	}
 
-	/// Shows the system's colors as they are now, for a backend whose person has chosen another accent color, more contrast, or less
-	/// motion. A switch between light and dark is `SetTheme`.
+	/// Follows the settings that the person has changed in the system, and does nothing when all are as before. A backend calls it when one of
+	/// those in `IUIBackend.person` may be another.
+	public void followPerson() {
+		self.ensureOpen();
+		Person before = self.person;
+		self.host.look.askPerson();
+		if (self.person.readsOtherwise(before)) {
+			self.measureAgain();
+		}
+		if (self.person != before) {
+			self.readColorsAgain();
+		}
+	}
+
+	/// Shows the system's colors as they are now, for a backend whose person has chosen another accent color or more contrast. A switch between
+	/// light and dark is `SetTheme`.
 	public void readColorsAgain() {
 		self.ensureOpen();
-		self.host.motions.isReduced = self.backend.reducesMotion;
+		self.followPerson();
+		self.host.motions.isReduced = self.person.lessMotion;
 		if (self.host.motions.isReduced) {
 			self.host.motions.finish(self.host);
 		}
@@ -792,6 +809,7 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 				return self.host.focusedHandle == target && self.host.setFocus(Handle());
 			case UISyntheticEvent.SetTheme(themeMode):
 				self.askedTheme = themeMode;
+				self.followPerson();
 				self.showTheme(self.dueTheme);
 				return true;
 			case UISyntheticEvent.SetScale(backingScale):

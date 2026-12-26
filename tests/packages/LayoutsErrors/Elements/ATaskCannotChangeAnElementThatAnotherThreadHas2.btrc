@@ -1,0 +1,9 @@
+//! Moved from test_array_elements.Elements.
+
+struct Slot { public i64 id; @mut public void add() { self.id += 1; } }
+
+class Box { public Slot[1] slots = [Slot(1)]; }
+
+void aTaskCannotChangeAnElementThatAnotherThreadHas2() {
+	Vector<Slot> all = [Slot(1)]; Box box = Box(); spawn(() => { all[0].id = 2; }).join(); Console.print(all[0].id + box.slots[0].id); // 73: error E0136: a write to an object isn't allowed here: another thread can use 'all' too, so leave that to an Atomic, or to @send code
+}

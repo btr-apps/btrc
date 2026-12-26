@@ -1,0 +1,96 @@
+//! The question that a control asks its theme.
+
+import Library.Image.Color;
+import Library.UI.{Theme, ThemeCatalog};
+import Library.UI.Themes.Palette;
+
+/// What is asked about: a control, or a part that a control draws by itself. A track is the line or the box in which something moves, a fill
+/// what is done or chosen of it, and a thumb what moves. `Segment` is one choice of a segmented control, `Shade` lies between a dialog and the
+/// window, and `Header` is the heading of a section.
+public enum Piece : u8 {
+	Window = 0, Button = 1, Field = 2, SearchField = 3, Picker = 4, Checkbox = 5, Radio = 6, SwitchTrack = 7, SwitchThumb = 8, SliderTrack = 9, SliderFill = 10,
+	SliderThumb = 11, ProgressTrack = 12, ProgressFill = 13, SegmentTrack = 14, Segment = 15, Tab = 16, ScrollThumb = 17, Menu = 18, MenuItem = 19, Row = 20,
+	Header = 21, Divider = 22, Bar = 23, Sidebar = 24, Card = 25, Popover = 26, Dialog = 27, Shade = 28, Tooltip = 29, Message = 30, Badge = 31
+}
+
+/// What a button is for. `Send` hands something over, as in a field for messages, which some makers give a color of its own.
+public enum Role : u8 { Main = 0, Plain = 1, Quiet = 2, Danger = 3, Send = 4 }
+
+/// Where a part stands. `Picture` is on top of a picture or a film.
+public enum Place : u8 { Window = 0, List = 1, Bar = 2, Sidebar = 3, Card = 4, Popover = 5, Dialog = 6, Field = 7, Picture = 8 }
+
+/// A control has up to three sizes. A finger gets larger ones than a mouse, which `Part.isTouched` says.
+public enum Scale : u8 { Small = 0, Regular = 1, Large = 2 }
+
+/// All that a look, a size and a movement may depend on. A theme reads it and never changes it.
+public struct Part {
+	public Role role = Role.Main;
+	public Scale scale = Scale.Regular;
+	public Place place = Place.Window;
+	/// In points, as the layout has placed it, without what its look adds.
+	public f64 width = 0.0;
+	public f64 height = 0.0;
+	/// The window's, for what looks different in a narrow one, such as a dialog that becomes a sheet.
+	public f64 windowWidth = 0.0;
+	public f64 windowHeight = 0.0;
+	/// A disabled control needs no contrast of 4.5, as WCAG says, unless the person wants more contrast.
+	public bool isEnabled = true;
+	public bool isHovered = false;
+	/// Held down, and also while it's dragged.
+	public bool isPressed = false;
+	/// Whether the focus has to be seen here: a click gives a button the keys and shows no ring.
+	public bool isFocused = false;
+	/// A switch that is on, a row that is selected, a button that stays pressed.
+	public bool isOn = false;
+	/// A checkbox for several things of which only some are on.
+	public bool isMixed = false;
+	/// Its menu or its popover is open.
+	public bool isOpen = false;
+	/// Something is dragged over it, and it would take that.
+	public bool isTarget = false;
+	/// It works on something, and nobody knows how long that takes.
+	public bool isBusy = false;
+	/// What it holds can't be used as it is.
+	public bool isWrong = false;
+	/// From 0 to 1: how far a slider or a progress bar is.
+	public f64 value = 0.0;
+	/// Whether this part of the window has the keys. A selected row can turn gray where it hasn't.
+	public bool hasKeys = true;
+	/// Whether its window is the one in front.
+	public bool isActive = true;
+	/// Its place in a group, and how many are in there, so that only the outer ones have round corners.
+	public i64 index = 0;
+	public i64 count = 1;
+	/// Whether the ones beside it are on or pressed: a run of selected rows can share one outline, and neighbors can give way.
+	public bool isOnBefore = false;
+	public bool isOnAfter = false;
+	public bool isPressedBefore = false;
+	public bool isPressedAfter = false;
+	/// What the person and the system say.
+	public ThemeMode mode = ThemeMode.Light;
+	public bool isTouched = false;
+	public bool isRightToLeft = false;
+	public f64 pixelsPerPoint = 2.0;
+	/// The person's own setting for glass: 0 is clear and 1 is tinted.
+	public f64 tinted = 0.0;
+	/// The colors of this part of the window, if it has its own.
+	public Palette? palette = null;
+	public Theme? theme = null;
+
+	public bool isDark { get => self.mode == ThemeMode.Dark; }
+	public bool isHighContrast { get => self.mode == ThemeMode.HighContrast; }
+
+	/// Whether it's the first or the last of its group.
+	public bool isFirst { get => self.index == 0; }
+	public bool isLast { get => self.index == self.count - 1; }
+
+	/// The color for `use` here.
+	public Color ink(Ink use) {
+		return self.palette?.colorOf(use, self.mode) || self.theme?.colorOf(use, self.mode) || themeColor(self.mode, use);
+	}
+
+	/// `tone` as the mode here has it.
+	public Color color(Tone tone) {
+		return tone.inMode(self.mode);
+	}
+}
