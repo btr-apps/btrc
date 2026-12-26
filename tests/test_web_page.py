@@ -14,7 +14,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "engine" / "python"), str(ROOT / "tests")]
 
 from tests import real_headers, web_chrome  # noqa: E402
-from tests.devices import device, run_on  # noqa: E402
+from tests.devices import Streams, device, run_on  # noqa: E402
+from tests.devices.page import Page  # noqa: E402
 from manifests import manifest  # noqa: E402
 
 
@@ -123,6 +124,58 @@ void main(Vector<string> args) {
 }
 """
 
+# Eight threads that each keep 100 blocks of 300,000 bytes, and look at them at the end.
+KEEPS = """import Library.Core.Concurrency.Task;
+import Library.Core.Time.Clock;
+
+i64 wrongBlocks(i64 task) {
+	Vector<MemoryRange<u8>> blocks = [];
+	for (i64 index = 0; index < 100; index += 1) {
+		MemoryRange<u8> block = MemoryRange.allocate<u8>(300000);
+		block.fill(u8(task * 20 + index % 20 + 1));
+		blocks.push(block);
+		Clock.sleepMillis(1);
+	}
+	i64 wrong = 0;
+	for (i64 index = 0; index < 100; index += 1) {
+		u8 wanted = u8(task * 20 + index % 20 + 1);
+		bool isRight = true;
+		for value in blocks[index] { isRight = isRight && value == wanted; }
+		if (!isRight) { wrong += 1; }
+	}
+	return wrong;
+}
+
+void main() {
+	Vector<Task<i64>> running = [];
+	for (i64 task = 0; task < 8; task += 1) {
+		i64 own = task;
+		running.push(spawn(() => wrongBlocks(own)));
+	}
+	i64 wrong = 0;
+	for each in running { wrong += each.join(); }
+	Console.print(f"{wrong} wrong");
+}
+"""
+
+# A script of the page that takes memory for itself, one page at a time, for as long as the program runs, and writes in it.
+TAKES = """const Made = WebAssembly.Memory, own = [];
+let made;
+WebAssembly.Memory = function (asked) {
+	made = new Made(asked);
+	setInterval(() => {
+		if (own.length < 1000) {
+			const at = made.grow(1) * 65536;
+			new Uint8Array(made.buffer, at, 65536).fill(170);
+			own.push(at);
+		}
+	}, 1);
+	return made;
+};
+const taken = () => [own.length, own.filter((at) => new Uint8Array(made.buffer, at, 65536).some((byte) => byte !== 170)).length,
+	own.filter((at, index) => index > 0 && at > own[index - 1] + 65536).length];
+"""
+
 
 class ChromeTest(unittest.TestCase):
     """Builds programs for the web and opens them in Chrome."""
@@ -203,6 +256,24 @@ void main() {
             "small: HTTP body exceeds the limit of 100 bytes"])
         self.assertEqual(set(run_on("chrome-one-thread", package, [address], timeout=240).output.splitlines()),
                          {f"{name}: ErrorKind.Unsupported" for name in ("get", "post", "bytes", "missing", "moved", "closed", "late", "drips", "interim", "refused", "stays", "small")})
+
+    def test_memory_that_a_script_of_the_page_takes_is_in_no_block(self):
+        package = self.folder / "Keeps"
+        package.mkdir()
+        (package / "btrc.toml").write_text(manifest("Keeps", "Library.Core"))
+        (package / "Main.btrc").write_text(KEEPS)
+        program = device("chrome").built(package)
+        with (Page(program, [], self.folder, memory=1 << 30) as page, web_chrome.Chrome(seconds=300) as chrome,
+              tempfile.TemporaryFile() as output):
+            chrome.send("Page.addScriptToEvaluateOnNewDocument", source=TAKES)
+            chrome.open(page.url)
+            status = page.result(240, Streams(0, output, output), chrome.told)
+            output.seek(0)
+            self.assertEqual((status, output.read()), (0, b"0 wrong\n"), chrome.told())
+            taken, changed, apart = chrome.ask("taken()")
+            self.assertGreater(taken, 10)
+            self.assertEqual(changed, 0)
+            self.assertGreater(apart, 5)  # the program got memory between two of the script's
 
     def test_a_program_ends_before_main_with_the_name_of_a_function_that_nobody_has(self):
         page = web_chrome.page_of(self.program("Page", 'void main() { Console.print("ran"); }\n').read_bytes())
