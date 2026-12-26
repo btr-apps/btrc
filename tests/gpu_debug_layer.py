@@ -4,6 +4,7 @@ Windows has it where the optional Graphics Tools are installed. Elsewhere a prog
 
 from __future__ import annotations
 
+import re
 import sys
 from pathlib import Path
 
@@ -95,12 +96,31 @@ def add_debug_layer(app: Path, name: str) -> None:
         manifest.write(LAYER_TOML.replace("@APP@", name))
 
 
-def without_layer(printed: str) -> list[str]:
-    """The lines that a program printed, without what the debug layer said. That goes to standard error, and an error
-    among it fails the test."""
-    lines = printed.splitlines()
+def with_layer(source: str, name: str) -> str:
+    """The program `source`, which runs with the debug layer on and says at its end what that found. One that takes its own
+    device away stays as it is: the layer calls that an error."""
+    if "removeDevice();" in source:
+        return source
+    body, mains = re.subn(r"^void main\(\) \{", "void checkedMain() {", source, flags=re.MULTILINE)
+    assert mains == 1, f"{name} has {mains} functions `void main()`"
+    return f"import {name}.DebugLayer;\n{body}" + """
+void main() {
+	DebugLayer layer = DebugLayer.start();
+	try {
+		checkedMain();
+	} finally {
+		layer.finish();
+	}
+}
+"""
+
+
+def without_layer(printed: str) -> str:
+    """What a program printed, without what the debug layer said. That goes to standard error, and an error among it fails
+    the test."""
+    lines = printed.splitlines(keepends=True)
     told = [line for line in lines if line.startswith(TOLD)]
-    print(*told, sep="\n", file=sys.stderr)
+    print(*told, sep="", end="", file=sys.stderr)
     if wrong := [line for line in told if ", error " in line]:
-        raise AssertionError("\n".join(wrong))
-    return [line for line in lines if not line.startswith(TOLD)]
+        raise AssertionError("".join(wrong))
+    return "".join(line for line in lines if not line.startswith(TOLD))

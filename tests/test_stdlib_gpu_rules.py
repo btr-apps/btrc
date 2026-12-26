@@ -16,7 +16,6 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from gpu_debug_layer import without_layer
 from gpu_expected import is_expected, needs_gpu, no_gpu
 from gpu_rule_calls import CALLS_EXPECTED, CALLS_SRC, STARTS_EXPECTED, STRIDE_EXPECTED
 from gpu_rule_compute import COMPUTE_EXPECTED, COMPUTE_IMPORTS, COMPUTE_SRC
@@ -135,7 +134,6 @@ ShaderModule dxil(string name, GPUShaderStage stage, Vector<ShaderBindingInfo> b
 }}
 
 void main() {{
-	DebugLayer layer = DebugLayer.start();
 	GPUDevice dev = createForBackend(GPUBackendKind.D3D12); try {{
 	GPUDevice other = createForBackend(GPUBackendKind.D3D12, smallLimits()); try {{
 		Kernels k = Kernels(
@@ -154,7 +152,6 @@ void main() {{
 		leftConstants(Canvas(dev), k);
 		damagedCode(dev, compileHlsl("copyWords", "cs_5_0", {json.dumps(HLSL["copyWords"][1])}), (MemoryRange<u8> code) => ShaderModule.fromDXIL("copyWords", GPUShaderStage.Compute, code));
 	}} finally {{ other.close(); }} }} finally {{ dev.close(); }}
-	layer.finish();
 }}
 """
 
@@ -383,10 +380,10 @@ class GpuRuleTests(unittest.TestCase):
             no_gpu("d3d12", "found no zig to link a Windows program with, or no Wine to run it")
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td)
-            source = "import Library.GPU.NativeDevice;\nimport RulesD3d12.DebugLayer;\nimport RulesD3d12.RawHlsl;\n" + PROGRAM + D3D12_CHECKS + D3D12_MAIN
+            source = "import Library.GPU.NativeDevice;\nimport RulesD3d12.RawHlsl;\n" + PROGRAM + D3D12_CHECKS + D3D12_MAIN
             proc = run_windows_program(build_d3d12_program(tmp, "RulesD3d12", source), tmp)
         needs_gpu(proc)
-        self.check(without_layer(proc.stdout), D3D12_EXPECTED if REAL_WINDOWS else WINE_EXPECTED, proc.stderr)
+        self.check(proc.stdout.splitlines(), D3D12_EXPECTED if REAL_WINDOWS else WINE_EXPECTED, proc.stderr)
         self.assertEqual(proc.returncode, 0, proc.stderr)
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "needs Linux with a Vulkan driver")
