@@ -212,14 +212,19 @@ def delete(root: Path, package: str, ours: str, going: dict[str, list[str]]) -> 
 
 
 def settled(folder: Path, ours: str, names: list[str]) -> bool:
-    """Whether what stands for a test is in modules that nobody writes again, so that its Python form isn't needed."""
+    """Whether what stands for a test is in modules that nobody writes again, so that its Python form isn't needed. A module of wrong
+    programs can stand for one with its own name."""
     texts = [[text for path in (folder / name.split(" ")[0]).rglob("*.btrc") if "build" not in path.parts
-              and re.search(rf"\b{name.split(' ')[1]}\b", text := path.read_text())] for name in names]
+              and (re.search(rf"\b{name.split(' ')[1]}\b", text := path.read_text()) or path.stem.lower() == name.split(" ")[1].lower())]
+             for name in names]
     return all(found and not any(text.startswith(ours) for text in found) for found in texts)
 
 
 def forget(folder: Path, tests: set[str]) -> None:
-    """Takes the lines of these tests out of all notes."""
+    """Takes the lines of these tests out of all notes. The notes of a package go if they say nothing more."""
     for path in [folder / "notes.toml", *folder.glob("*/notes.toml")]:
-        lines = path.read_text().splitlines(keepends=True)
-        Own(folder).write(path, "".join(line for line in lines if not (line.startswith('"') and line.split('"')[1] in tests)))
+        lines = [line for line in path.read_text().splitlines(keepends=True) if not (line.startswith('"') and line.split('"')[1] in tests)]
+        if path.parent == folder or any(line.strip() and not line.startswith("[") for line in lines):
+            Own(folder).write(path, "".join(lines))
+        else:
+            Own(folder).remove(path)

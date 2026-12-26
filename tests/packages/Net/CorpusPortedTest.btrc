@@ -1,4 +1,5 @@
-//! Moved from test_corpus_ported.TestCorpusPorted.
+//! Programs from the tests of the first btrc: small ones that use much of the language at once, and ones that use several packages of the
+//! standard library together.
 
 import Library.Core.Bytes.{ASCII, Bits};
 import Library.Core.Collections.Deque;
