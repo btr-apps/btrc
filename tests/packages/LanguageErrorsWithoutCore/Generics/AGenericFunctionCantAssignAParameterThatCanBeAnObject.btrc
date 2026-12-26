@@ -1,0 +1,12 @@
+//! Moved from test_language.Generics.
+
+import Objects.Counters;
+
+T other<T : object>(T a, T b) {
+	a = b; // 2: error E0108: 'a' borrows its object from the caller, so it can't be assigned; copy it into a variable first
+	return a;
+}
+
+void aGenericFunctionCantAssignAParameterThatCanBeAnObject() {
+	Counter c = other(Counter(1), Counter(5));
+}

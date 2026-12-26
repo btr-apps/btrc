@@ -1,0 +1,10 @@
+//! Moved from test_app_effects.AppEffects.
+
+import Library.Testing.Test;
+
+@test void theWordsAreStillNames() {
+	Test.prints(["3"]);
+	i64 annotation = 1;
+	i64 forbids = 2;
+	Console.print(annotation + forbids);
+}

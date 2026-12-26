@@ -57,7 +57,7 @@ class Box {
 	public Around? around = null;
 	public (i64, Part)? both = null;
 	public Kind kind = Kind.None;
-	public Function<void()>? run = null;
+	public Function<void(Kind)>? run = null; // no other closure has this type, since each of them would count here
 	public Vector<Part>? list = null;
 	public Vector<Part?>? slots = null;
 	public Map<string, Part>? map = null;
@@ -83,7 +83,7 @@ class Box {
 		self.fixed[0].part = null;
 	}
 }
-Function<void()> touches(Part part) { return () => part.touch(); }
+Function<void(Kind)> touches(Part part) { return (_kind) => part.touch(); }
 void fill(Box box) {
 	Ended ended = box.ended;
 	box.field = Part(ended, 0);

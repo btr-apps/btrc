@@ -1,0 +1,16 @@
+//! Moved from test_gpu_workgroup.Workgroups.
+
+import GPUTests.Workgroups.ACallHasTheSize.Kernels;
+import Library.Core.Collections.Handle;
+import Library.Core.GPU.GPUArguments;
+import Library.Testing.Test;
+
+public class Stored { public Stored() {} }
+
+@test void aCallHasTheSize() {
+	Test.prints(["8 4 2, 64 1 1"]);
+	ReadWriteBuffer<u32> output = GPUArguments.buffer(Handle<Stored>());
+	u32x3 small = GPUArguments.workgroup(GPU.call(tiles, output));
+	u32x3 usual = GPUArguments.workgroup(GPU.call(row, output));
+	Console.print(f"{small.x} {small.y} {small.z}, {usual.x} {usual.y} {usual.z}");
+}

@@ -1,0 +1,7 @@
+//! Moved from test_enums.Enums.
+
+enum DupRev { A(i64 x), A } // 25: error E0111: 'A' is already declared in 'DupRev'
+
+/// Duplicate variant when payload precedes unit reports on the second (duplicate) variant.
+void switchErrors15() {
+}

@@ -1,0 +1,31 @@
+//! Moved from test_audio_graph.SoundFileTest.
+
+import Library.Audio.DSP.AudioBusMixer;
+import Library.Audio.DSP.AudioParameters;
+import Library.Audio.DSP.AudioProcessor;
+import Library.Audio.DSP.BiquadFilter;
+import Library.Audio.DSP.EffectChain;
+import Library.Audio.DSP.Effects;
+import Library.Audio.DSP.SignalGraph;
+import Library.Audio.WAVCodec;
+import Library.Core.Bytes.Hex;
+import Library.Core.Collections.Handle;
+import Library.Core.Concurrency.Atomic;
+import Library.Core.Math.ParameterRange;
+import Library.Testing.Test;
+
+void show(string hex) {
+	try {
+		WAVAudio audio = WAVCodec.decode(Hex.decode(hex));
+		Console.print(f"{audio.channels} {audio.frameCount} {audio.channelData[1][1]}");
+	} catch (FormatError e) {
+		Console.print(e.message());
+	}
+}
+
+@test void aWavFileWrittenIntoAPipeDecodesToItsEnd() {
+	Test.prints(["2 2 0.5", "2 2 0.5", "WAV data chunk length is not aligned to frame stride"]);
+	show("524946464400000057415645666d742028000000feff020080bb000000ee02000400100016001000000000000100000000001000800000aa00389b7164617461080000000000010002000040");
+	show("52494646ffffffff57415645666d742028000000feff020080bb000000ee02000400100016001000000000000100000000001000800000aa00389b7164617461ffffffff0000010002000040");
+	show("52494646ffffffff57415645666d742028000000feff020080bb000000ee02000400100016001000000000000100000000001000800000aa00389b7164617461ffffffff00000100020000");
+}

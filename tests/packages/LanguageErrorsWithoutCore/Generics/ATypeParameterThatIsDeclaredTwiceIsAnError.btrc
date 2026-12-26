@@ -1,0 +1,10 @@
+//! Moved from test_language.Generics.
+
+T pick<T, T>(T a, T b) { // 11: error E0111: 'T' is already declared in 'pick'
+	return a;
+}
+
+void aTypeParameterThatIsDeclaredTwiceIsAnError() {
+	i64 n = 5;
+	Console.print(pick(n, n));
+}
