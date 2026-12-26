@@ -72,28 +72,6 @@ class UiProgram(unittest.TestCase):
 
 
 class TestStdlibUi(UiProgram):
-<<<<<<< HEAD
-    def test_catalogs_theme_wcag_and_hardware_agnosticism(self):
-        """Check control roles, tints, contrast, spacing and corners."""
-        lines = self._run_ui_prog("""import Library.UI.ControlCatalog;
-import Library.UI.Layout.ViewLook;
-import Library.UI.MaterialCatalog;
-import Library.UI.ThemeCatalog;
-
-void main() {
-	bool rolesOk = controlIsContainer(ControlKind.Grid) && controlIsContainer(ControlKind.Viewport) && !controlIsContainer(ControlKind.Button) && controlIsInteractive(ControlKind.Switch) && controlIsFocusable(ControlKind.TextField) && controlRole(ControlKind.Dialog) == "alertdialog";
-	bool matOk = materialTint(ThemeMode.Light, MaterialKind.HUD) != materialTint(ThemeMode.Dark, MaterialKind.HUD) && materialTint(ThemeMode.Light, MaterialKind.Popover).r > 200 && materialTint(ThemeMode.Dark, MaterialKind.Popover).r < 60 && materialBlurPx(MaterialKind.Sidebar) > 0;
-	bool wcagOk = verifyContrast(ThemeMode.Light) && verifyContrast(ThemeMode.Dark) && verifyContrast(ThemeMode.HighContrast)
-		&& themeMinContrast(ThemeMode.Light) >= 4.5 && themeMinContrast(ThemeMode.Dark) >= 4.5 && themeMinContrast(ThemeMode.HighContrast) >= 7.0;
-	ViewLook look = ViewLook(gap = 6.0, smallCorner = 3.0);
-	bool sizesOk = look.gap == 6.0 && look.padding == 12.0 && look.radiusOf(Corner.Small) == 3.0 && look.radiusOf(Corner.Full) > 1000.0;
-	Console.print(f"{rolesOk}:{matOk}:{wcagOk}:{sizesOk}");
-}
-""")
-        self.assertEqual(lines, ["true:true:true:true"])
-
-=======
->>>>>>> main
     def test_what_has_to_be_closed_is_not_left_open(self):
         """One line for each class of UI with `@closes`. What else E0141 refuses is in test_closes."""
         left_open = [
