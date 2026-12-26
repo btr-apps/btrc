@@ -292,7 +292,7 @@ class EditsGiveWhatAFullBuildGives(unittest.TestCase):
         return {
             "diagnostics": sorted(result.diagnostics),
             "C": {str(file.relative_to(folder)): file.read_text() for file in sorted(folder.rglob("*.[ch]"))} if right else {},
-            "program": Path(result.executable).read_bytes() if right else b"",
+            "program": Path(result.executable).read_bytes() if result.executable else b"",  # another system gets only C
             "graph": {node: [entry[VALUE], sorted(map(repr, entry[DEPENDENCIES])), sorted(map(repr, entry[DEPENDENTS]))]
                       for node, entry in graph.items()}}
 
