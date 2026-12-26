@@ -160,7 +160,7 @@ class EdMultiple {
 	@realtime private static EdBasePoint pickBase(i64 side, u64 choice) {
 		EdBasePoint picked = EdBasePoint(Field25519(), Field25519(), Field25519());
 		for (i64 i = 0; i < LIMB_CHOICES; i += 1) {
-			u64 mask = 0 - ConstantTime.isZeroU64(choice ^ u64(i));
+			u64 mask = ConstantTime.maskIfEqual(choice, u64(i));
 			i64 at = (side * LIMB_CHOICES + i) & 31;
 			picked.difference = Field25519(ED25519_POINTS[at][0]).addedIf(mask, picked.difference);
 			picked.sum = Field25519(ED25519_POINTS[at][1]).addedIf(mask, picked.sum);
@@ -173,7 +173,7 @@ class EdMultiple {
 	@realtime private EdPoint pick(u64 choice) {
 		EdPoint picked = EdPoint(Field25519(), Field25519(), Field25519(), Field25519());
 		for (i64 i = 0; i < LIMB_CHOICES; i += 1) {
-			u64 mask = 0 - ConstantTime.isZeroU64(choice ^ u64(i));
+			u64 mask = ConstantTime.maskIfEqual(choice, u64(i));
 			picked.x = self.multiples[i].x.addedIf(mask, picked.x);
 			picked.y = self.multiples[i].y.addedIf(mask, picked.y);
 			picked.z = self.multiples[i].z.addedIf(mask, picked.z);

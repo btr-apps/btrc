@@ -23,7 +23,8 @@ from manifests import here, manifest
 # One operation on a secret, named by the first argument; the secrets are the arguments after it.
 SECRET_OPERATIONS = """import Library.Core.Memory.Runtime;
 import Library.Core.Bytes.Hex;
-import Library.Crypto.{AESGCM, BigInt, ChaCha20, Digest, Ed25519, Errors, HKDF, HMAC, KeyPair, MLKEM, NISTCurve, RSA, SecretStream, SHA3, X25519, X509Key};
+import Library.Crypto.{AESGCM, BigInt, ChaCha20, ConstantTime, Digest, Ed25519, Errors, HKDF, HMAC, KeyPair, MLKEM, NISTCurve, Poly1305, RSA};
+import Library.Crypto.{SecretStream, SHA3, X25519, X509Key};
 
 /// Around the blocks of the ciphers and hashes, and more than one batch of blocks.
 Vector<i64> lengths() {
@@ -63,6 +64,32 @@ MemoryRange<u8> refuse(bool aes, MemoryRange<u8> key, MemoryRange<u8> text, i64 
 	} catch (AuthenticationError e) {
 		return "refused".toBytes();
 	}
+}
+
+/// The same with a frame of a stream, whose tag has the last 16 bytes.
+MemoryRange<u8> refuseFrame(MemoryRange<u8> key, MemoryRange<u8> text, i64 changed) {
+	MemoryRange<u8> frame = push(key, text);
+	frame[frame.length - 16 + changed] ^= 1;
+	SecretStreamPull stream = SecretStreamPull.init(key, MemoryRange.allocate<u8>(24));
+	try {
+		var (opened, _) = stream.pull(frame, text.subrange(0, 0));
+		return opened;
+	} catch (AuthenticationError e) {
+		return "refused".toBytes();
+	} finally {
+		stream.close();
+	}
+}
+
+/// Compares two secrets of 32 bytes and the tags of a text, after changing one byte of what it compares with.
+void compare(MemoryRange<u8> key, MemoryRange<u8> text, i64 changed) {
+	MemoryRange<u8> other = key.clone();
+	other[changed] ^= 1;
+	MemoryRange<u8> mac = HMAC.compute(HashAlgorithm.SHA256, key, text);
+	mac[changed] ^= 1;
+	MemoryRange<u8> tag = Poly1305.compute(key, text);
+	tag[changed & 15] ^= 1;
+	Console.print(f"{ConstantTime.equals(key, other)} {HMAC.verify(HashAlgorithm.SHA256, key, text, mac)} {Poly1305.verify(key, text, tag)}");
 }
 
 MemoryRange<u8> run(string operation) {
@@ -106,7 +133,14 @@ MemoryRange<u8> run(string operation) {
 		return message;
 	}
 	if (operation == "aes-refused" || operation == "chacha-refused") {
-		return refuse(operation == "aes-refused", secret(2), secret(3), Runtime.arg(4).parseI64() || 0);
+		return refuse(operation == "aes-refused", secret(2), secret(3), i64(secret(4)[0]));
+	}
+	if (operation == "stream-refused") {
+		return refuseFrame(secret(2), secret(3), i64(secret(4)[0]));
+	}
+	if (operation == "compare") {
+		compare(secret(2), secret(3), i64(secret(4)[0]));
+		return message;
 	}
 	if (operation == "macs") {
 		for algorithm in [HashAlgorithm.SHA256, HashAlgorithm.SHA384, HashAlgorithm.SHA512] {
@@ -240,7 +274,7 @@ class TestNoBranchOnSecrets(_SharedStoreTestCase):
             self.same_branches(operation, one, two)
             self.same_branches(operation, one, ("00" * key_bytes, "00" * 3000))
             if operation in ("aes", "chacha"):
-                for changed in ("01", "08", "15"):
+                for changed in ("01", "08", "0f"):
                     self.same_branches(f"{operation}-refused", (*one, "00"), (*two, changed), same_result=True)
 
     def test_a_private_key_in_pem(self) -> None:
