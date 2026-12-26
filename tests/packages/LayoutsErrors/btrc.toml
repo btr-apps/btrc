@@ -1,0 +1,4 @@
+# Programs that the compiler refuses. A comment beside each mistake has its error. Most were moved from Python by move.py.
+[package]
+name = "LayoutsErrors"
+stdlib = ["Library.Core"]

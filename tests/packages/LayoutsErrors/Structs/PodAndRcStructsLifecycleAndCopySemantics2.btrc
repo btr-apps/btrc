@@ -1,0 +1,8 @@
+//! Moved from test_structs.Structs.
+
+struct S { i64 a; i64 b; S(i64 x) { self.a = x; } } // 26: error E0116: the constructor must set 'b'
+
+/// Explicit constructor must initialize every field without a default (E0116).
+void podAndRcStructsLifecycleAndCopySemantics2() {
+	S s = S(1);
+}
