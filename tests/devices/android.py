@@ -50,15 +50,22 @@ mkdir -p {0}/room/{1} && cd {0}/room/{1} || exit 125
 while [ -e {0}/command ] && sleep 0.05; do look; done > /dev/null 2>&1 < /dev/null &
 sh {0}/command
 status=$?
-rm {0}/command
+rm -f {0}/command
 exit $status"""
 # Lets the phone's firewall lead a connection to 127.0.0.1 to this computer, which the emulator has at 10.0.2.2. The phone hands out port
-# numbers of its own that this computer doesn't, so that no program there gets one that leads here.
+# numbers of its own that this computer doesn't, so that no program there gets one that leads here. And it doesn't ask the emulator for
+# the hardware address of 10.0.2.2, which is always the same: a busy emulator answers late, and then there is "no route to host".
 REACHING = """echo 1 > /proc/sys/net/ipv4/conf/all/route_localnet
+ip -4 -o addr | grep -F ' 10.0.2.' | while read number card rest; do ip neigh replace 10.0.2.2 lladdr 52:55:0a:00:02:02 nud permanent dev $card; done
 echo 10000 32000 > /proc/sys/net/ipv4/ip_local_port_range
 back="POSTROUTING -s 127.0.0.1 -d 10.0.2.2 -j MASQUERADE"
 iptables -w 60 -t nat -C $back 2> /dev/null || iptables -w 60 -t nat -A $back
 """
+# Lets the kernel note who sends SIGTERM to whom.
+NOTING = """cd /sys/kernel/tracing 2> /dev/null && [ -e events ] || cd /sys/kernel/debug/tracing || exit 0
+echo 'sig == 15' > events/signal/signal_generate/filter
+echo 1 > events/signal/signal_generate/enable
+echo 1 > tracing_on"""
 # Starts the app {0} with the activity {1} and the extras {2}, and waits until its process has ended. The property makes the
 # system start the process with a script, which goes to the folder and takes a file for the output. The files get the owner
 # and the label of the app's own folder. What the app ended with stands in the log of Zygote, which starts all apps: there
@@ -217,6 +224,7 @@ class Emulator(Device):
         for setting in ("window_animation_scale", "transition_animation_scale", "animator_duration_scale"):
             self.adb("shell", "settings", "put", "global", setting, 0)
         self.adb("shell", "svc power stayon true; wm dismiss-keyguard")
+        self.adb("shell", f"su 0 sh -c {shlex.quote(NOTING)}")
 
     def stop(self) -> None:
         process = self.home / f"{self.name}.pid"  # `adb emu kill` needs a password from the home folder, which another emulator may have changed
@@ -296,6 +304,16 @@ class Emulator(Device):
         finally:
             self.adb("uninstall", name, check=False)
 
+    def threads(self, process: str) -> str:
+        """Where the threads of a program are, and which processes there are for it."""
+        return self.adb("shell", f"for p in $(pgrep -f '^{process}(/program|$)'); do su 0 debuggerd -b $p; done; "
+                                 f"ps -A -o PID,PPID,ETIME,STAT,WCHAN,ARGS | grep -F {process} | cut -c1-300", check=False)
+
+    def senders(self) -> str:
+        """Who sent SIGTERM last, and which processes the system itself has ended."""
+        noted = "cat /sys/kernel/tracing/trace /sys/kernel/debug/tracing/trace 2> /dev/null | grep sig=15 | tail -n 20; cut -d ' ' -f 1 /proc/uptime"
+        return self.adb("shell", f"su 0 sh -c {shlex.quote(noted)}; logcat -d -v time | grep -iE 'lmkd|lowmemorykiller|killing' | tail -n 20", check=False)
+
     def shell(self, command: str, timeout: float, process: str, streams: Streams) -> int:
         """Runs a command on the phone. When the time is over, it ends each process with `process` in its command line, and says where the
         threads of the program were."""
@@ -303,7 +321,7 @@ class Emulator(Device):
             try:
                 return shell.wait(timeout)
             except subprocess.TimeoutExpired:
-                threads = self.adb("shell", f"for p in $(pgrep -f '^{process}(/program|$)'); do su 0 debuggerd -b $p; done", check=False)
+                threads = self.threads(process)
                 self.adb("shell", f"su 0 cat /data/data/{process}/output 2> /dev/null; su 0 pkill -KILL -f {process}", check=False)
                 shell.kill()
                 raise TimeoutError(f"Its threads were here:\n{threads}\nIt wrote:") from None

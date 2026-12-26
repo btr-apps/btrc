@@ -22,7 +22,7 @@ import benchmark_runtime
 benchmark_runtime.PROGRAM = """import Library.Core.Collections.Handle;
 import Library.Core.Concurrency.MainQueue;
 import Library.Core.Memory.Runtime;
-import Library.Core.Reactive.{Bindings, Filtered, Outline, Selection, State, StateList};
+import Library.Core.Reactive.{Bindings, Filtered, Outline, Selection, State, StateList, VIEW_PLACE};
 import Library.Core.Time.Clock;
 
 struct Node {
@@ -87,6 +87,7 @@ i32 main(Vector<string> args) {
 	}
 	Bindings bindings = Bindings();
 	Watch watch = Watch();
+	PLACE
 	bindings.add(() => { show(SHOWN, watch); });
 	for (i64 i = 0; i < 1000 && isRunning(rows); i += 1) { MainThread.waitForValues(1000000); bindings.runChanged(); }
 	i64 middle = count / 2;
@@ -147,8 +148,10 @@ def program_for(tree: Path) -> str:
     is_new = "filteredBy" in tree.joinpath("stdlib/Core/Reactive/StateList.btrc").read_text()
     threads = "list.filteredBy(() => { i64 now = least.value; return (node) => node.rating >= now; })"
     running = "return (rows as Filtered<Node>?).isRunning == true;"
-    text = benchmark_runtime.PROGRAM.replace("FILTERED_BY", threads if is_new else "list.filtered((node) => node.rating >= least.value)")
-    return text.replace("RUNNING", running if is_new else "return false;").replace("SHOWN", "rows.soFar(0, 40)" if is_new else "rows")
+    has_place = tree.joinpath("stdlib/Core/Reactive/ViewPlace.btrc").exists()
+    text = benchmark_runtime.PROGRAM.replace("PLACE", "ViewPlace place = ViewPlace(0, 40);" if has_place else "").replace(", VIEW_PLACE", ", ViewPlace" if has_place else "")
+    text = text.replace("FILTERED_BY", threads if is_new else "list.filtered((node) => node.rating >= least.value)")
+    return text.replace("RUNNING", running if is_new else "return false;").replace("SHOWN", "rows.soFar(place)" if has_place else "rows.soFar(0, 40)" if is_new else "rows")
 
 
 def main() -> None:

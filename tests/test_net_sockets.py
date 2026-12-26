@@ -257,7 +257,7 @@ class Peer {
 
 	Peer(string address, u16 port, string kind) {
 		self.kind = kind;
-		self.listener = TCPListener.bind(SocketAddr.parse(address.contains(":") ? f"[{address}]:{port}" : f"{address}:{port}"), kind == "open" ? 16 : 0);
+		self.listener = TCPListener.bind(SocketAddr.parse(address.contains(":") ? f"[{address}]:{port}" : f"{address}:{port}"), kind == "open" ? 16 : 1);
 	}
 
 	~Peer() {

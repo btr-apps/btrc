@@ -228,9 +228,9 @@ class TestUploads(LimitsTestCase):
     def test_an_answer_that_never_ends(self) -> None:
         for tls in (False, True):
             with self.subTest(tls=tls):
-                said, took, _ = self.post(goes_on_for_ever, tls, 10, limit=300)
+                said, took, _ = self.post(goes_on_for_ever, tls, 10, limit=3000)  # which holds for the handshake too
                 self.assertEqual(said, "timed out")
-                self.assertLess(took, 1200)
+                self.assertIn(took, range(3000, 6000))
 
 
 if __name__ == "__main__":

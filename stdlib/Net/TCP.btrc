@@ -191,7 +191,12 @@ public class TCPListener {
 	}
 
 	/// Binds and listens on IPv4 or IPv6 `addr` (pass port `0` for an ephemeral OS port). On POSIX a restarted server can rebind at once (`SO_REUSEADDR`); Windows gives that option another meaning, so it is not set there.
+	/// The system keeps about `backlog` connections waiting until they are accepted. It must be 1 or more: with 0, Android takes nobody, and
+	/// other systems still take one.
 	public static TCPListener bind(SocketAddr addr, i32 backlog = 128) {
+		if (backlog <= 0) {
+			throw InvalidArgumentError("TCPListener backlog must be positive");
+		}
 		return TCPListener(PlatformTCPListener.bind(addr, backlog));
 	}
 

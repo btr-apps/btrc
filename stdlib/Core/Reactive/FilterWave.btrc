@@ -113,24 +113,12 @@ class FilterWave<T> {
 	/// What each of the threads does: part after part until there is none left. Returns true if it stopped so that more urgent jobs get
 	/// their turn.
 	@send bool work(RunningJob job, MainSender<bool> news) {
-		i64 parts = self.partsBelow + self.partsAbove;
 		i64 until = Clock.monotonicNanos() + TURN_NANOS;
 		while (!job.isStale) {
-			i64 number = self.given.add(1, MemoryOrder.Relaxed);
-			if (number >= parts) {
+			if (!self.lookAt(self.given.add(1, MemoryOrder.Relaxed))) {
 				return false;
 			}
-			// Both sides in turn, and then the rest of the longer one.
-			i64 both = Math.min(self.partsBelow, self.partsAbove);
-			bool isBelow = number < both * 2 ? number % 2 == 0 : self.partsBelow > self.partsAbove;
-			i64 part = number < both * 2 ? number / 2 : number - both;
-			i64 count = HAS_FAILED;
-			try {
-				count = self.look(self.startOf(isBelow, part), self.endOf(isBelow, part)) + 1;
-			} catch (IError forTheReader) {}
-			i64 cell = isBelow ? part : self.partsBelow + part;
-			Memory.atomicStore(Memory.read(self.counts.start, cell), count, i32(MemoryOrder.SequentiallyConsistent));
-			if (self.isTold.trySet(false, true, MemoryOrder.SequentiallyConsistent)) {
+			if (self.hasToTell()) {
 				news.send(true);
 			}
 			if (Clock.monotonicNanos() >= until) {
@@ -138,6 +126,28 @@ class FilterWave<T> {
 			}
 		}
 		return false;
+	}
+
+	/// Looks at part `number`, from 0: both sides in turn, and then the rest of the longer one. Returns false if there are fewer.
+	@send bool lookAt(i64 number) {
+		if (number >= self.partsBelow + self.partsAbove) {
+			return false;
+		}
+		i64 both = Math.min(self.partsBelow, self.partsAbove);
+		bool isBelow = number < both * 2 ? number % 2 == 0 : self.partsBelow > self.partsAbove;
+		i64 part = number < both * 2 ? number / 2 : number - both;
+		i64 count = HAS_FAILED;
+		try {
+			count = self.look(self.startOf(isBelow, part), self.endOf(isBelow, part)) + 1;
+		} catch (IError forTheReader) {}
+		i64 cell = isBelow ? part : self.partsBelow + part;
+		Memory.atomicStore(Memory.read(self.counts.start, cell), count, i32(MemoryOrder.SequentiallyConsistent));
+		return true;
+	}
+
+	/// Whether the main thread has yet to hear that there is something for it. Who gets true tells it.
+	@send bool hasToTell() {
+		return self.isTold.trySet(false, true, MemoryOrder.SequentiallyConsistent);
 	}
 
 	/// Looks at the items of some keys, and returns how many it has picked.
