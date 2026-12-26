@@ -43,6 +43,7 @@ public class Win32Backend implements IUIBackend, IFrameCapture {
 	/// Who gets what a person does in the window.
 	@weak UISession? session = null;
 	public ThemeMode themeMode { get => self.colors.theme; }
+	public bool hasHighContrast { get => self.program.choices.theme == ThemeMode.HighContrast; }
 	private bool isResizing = false;
 	private i64 lastFrame = 0;
 	public bool isClosed { get; private set; } = false;
