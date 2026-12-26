@@ -11,13 +11,12 @@ const f64 MARGIN = 24.0;
 /// All parts that a theme has looks for.
 public Vector<Piece> allPieces() {
 	Vector<Piece> all = [];
-	for (i64 i = 0; ; i += 1) {
-		Piece? piece = Piece.of(i);
-		if (piece == null) {
-			return all;
-		}
+	Piece? piece = Piece.Window;
+	while (piece != null) {
 		all.push(piece);
+		piece = Piece.of(i64(piece) + 1);
 	}
+	return all;
 }
 
 /// A state of a part, and what a picture of it consists of.
