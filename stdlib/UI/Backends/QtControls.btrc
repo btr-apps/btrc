@@ -11,7 +11,7 @@ import Library.UI.Inspection;
 import Library.UI.Items.ShownItem;
 import Library.UI.Qt.{Classes, Raw};
 import Library.UI.ThemeCatalog;
-import Library.UI.Tree.{Session, ValueText, ViewTree};
+import Library.UI.Tree.{Session, TextParts, ValueText, ViewTree};
 import Library.UI.View.View;
 
 /// A slider and a bar of Qt count in whole numbers, so each has this many steps. A key moves a slider by a hundredth.
@@ -26,6 +26,18 @@ const f64 BUTTON_SYMBOL = 16.0;
 /// A text for a control in which `&` marks the letter that Alt presses.
 string withoutMarks(string text) {
 	return text.contains("&") ? text.replace("&", "&&") : text;
+}
+
+/// Where the lines of a text lie. In a language that is read from the right, Qt itself has the left for the right.
+i32 alignmentOfQt(ViewTree tree, Handle<View> node) {
+	switch (textAlignOf(tree, node) || TextAlign.Start) {
+		case TextAlign.Center:
+			return i32(QtAlignmentFlag.AlignHCenter);
+		case TextAlign.End:
+			return i32(QtAlignmentFlag.AlignRight);
+		default:
+			return i32(QtAlignmentFlag.AlignLeft);
+	}
 }
 
 class QtControls {
@@ -80,6 +92,10 @@ class QtControls {
 			case ControlKind.Label:
 				if ((changed & (PROP_BIT_TEXT | PROP_BIT_TITLE | PROP_BIT_FONT | PROP_BIT_MOST_LINES)) != 0) {
 					self.fitLabel(tree, node, peer);
+				}
+				if ((changed & PROP_BIT_TEXT_ALIGN) != 0) {
+					QLabel? label = peer.core as QLabel?;
+					label?.setAlignment(alignmentOfQt(tree, node) | i32(QtAlignmentFlag.AlignTop));
 				}
 			case ControlKind.Button:
 				if ((changed & (PROP_BIT_TITLE | PROP_BIT_ICON)) != 0) {
@@ -180,6 +196,9 @@ class QtControls {
 		}
 		if ((changed & PROP_BIT_PLACEHOLDER) != 0) {
 			field.setPlaceholderText(tree.placeholderOf(node));
+		}
+		if ((changed & PROP_BIT_TEXT_ALIGN) != 0) {
+			field.setAlignment(alignmentOfQt(tree, node) | i32(QtAlignmentFlag.AlignVCenter));
 		}
 	}
 

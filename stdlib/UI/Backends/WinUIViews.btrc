@@ -52,6 +52,7 @@ class WinUIViews {
 	private ControlTemplate? bare = null;
 	private const PropertyValueStatics values = PropertyValueStatics();
 	private const AutomationPropertiesStatics names = AutomationPropertiesStatics();
+	private const TypographyStatics digits = TypographyStatics();
 	private const VisualTreeHelperStatics parts = VisualTreeHelperStatics();
 	private const Map<u32, SolidColorBrush> brushes = {};
 	private const Map<string, FontFamily> families = {};
@@ -333,6 +334,16 @@ class WinUIViews {
 		text.fontSize = size;
 		text.fontWeight = FontWeight(u16(weight));
 		text.lineHeight = lineHeight;
+	}
+
+	/// Has all digits of `text` equally wide, or as the font has them by itself.
+	void setEqualDigits(TextBlock text, bool isEqual) {
+		self.digits.setNumeralAlignment(text, isEqual ? FontNumeralAlignment.Tabular : FontNumeralAlignment.Normal);
+	}
+
+	/// Whether a screen reader takes `view` for the heading of what follows it.
+	void setHeading(UIElement view, bool isHeading) {
+		self.names.setHeadingLevel(view, isHeading ? AutomationHeadingLevel.Level1 : AutomationHeadingLevel.None);
 	}
 
 	void setControlFont(Control control, string family, f64 size, i32 weight) {

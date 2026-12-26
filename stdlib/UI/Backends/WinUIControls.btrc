@@ -9,7 +9,7 @@ import Library.UI.IconCatalog;
 import Library.UI.Inspection;
 import Library.UI.Items.ShownItem;
 import Library.UI.ThemeCatalog;
-import Library.UI.Tree.ViewTree;
+import Library.UI.Tree.{TextParts, ViewTree};
 import Library.UI.View.View;
 import Library.UI.WinUI.Classes;
 
@@ -24,6 +24,18 @@ const f64 SLIDER_MARK = 8.0;
 const f64 SLIDER_PARTS = 10000.0;
 const f64 SLIDER_KEY_PARTS = 100.0;
 const u64 RANGE_BITS = PROP_BIT_VALUE | PROP_BIT_MIN_VALUE | PROP_BIT_MAX_VALUE;
+
+/// Where the lines of a text lie. WinUI has the start for a text of which nobody says it.
+TextAlignment alignmentOf(ViewTree tree, Handle<View> node) {
+	switch (textAlignOf(tree, node) || TextAlign.Start) {
+		case TextAlign.Center:
+			return TextAlignment.Center;
+		case TextAlign.End:
+			return TextAlignment.Right;
+		default:
+			return TextAlignment.Left;
+	}
+}
 
 class WinUIControls {
 	private const WinUIViews views;
@@ -65,6 +77,15 @@ class WinUIControls {
 			case ControlKind.Label:
 				if ((changed & (PROP_BIT_TEXT | PROP_BIT_TITLE | PROP_BIT_FONT | PROP_BIT_MOST_LINES)) != 0) {
 					self.fitLabel(tree, node, peer);
+				}
+				if ((changed & PROP_BIT_TEXT_ALIGN) != 0) {
+					TextBlock? label = peer.core as TextBlock?;
+					if (label != null) {
+						label.textAlignment = alignmentOf(tree, node);
+					}
+				}
+				if ((changed & PROP_BIT_HEADING) != 0) {
+					self.views.setHeading(peer.core, isHeading(tree, node));
 				}
 			case ControlKind.Button:
 				if ((changed & (PROP_BIT_TITLE | PROP_BIT_ICON | PROP_BIT_FONT)) != 0) {
@@ -170,6 +191,11 @@ class WinUIControls {
 		if (shown.font !== set.font) {
 			shown.font = set.font;
 			self.views.setFont(label, set.font.family, set.font.size, set.font.weight, set.font.lineHeight);
+			bool hasEqualDigits = tree.fontOf(node).hasEqualDigits;
+			if (shown.hasEqualDigits != hasEqualDigits) {
+				shown.hasEqualDigits = hasEqualDigits;
+				self.views.setEqualDigits(label, hasEqualDigits);
+			}
 		}
 		if (shown.text != text) {
 			shown.text = text;
@@ -255,6 +281,9 @@ class WinUIControls {
 		}
 		if ((changed & PROP_BIT_PLACEHOLDER) != 0) {
 			field.placeholderText = tree.placeholderOf(node);
+		}
+		if ((changed & PROP_BIT_TEXT_ALIGN) != 0) {
+			field.textAlignment = alignmentOf(tree, node);
 		}
 	}
 

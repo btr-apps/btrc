@@ -66,6 +66,7 @@ class ShownLabel {
 	TextWrapping wrapping = TextWrapping.NoWrap;
 	TextTrimming trimming = TextTrimming.None;
 	i32 mostLines = 0;
+	bool hasEqualDigits = false;
 }
 
 void resizeTo(FrameworkElement view, Rect frame) {
