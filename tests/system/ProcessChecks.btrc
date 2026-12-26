@@ -152,20 +152,6 @@ void checkBytesAndKinds(Checks check, string own, string top) {
 	check.that(Process.runStatus(own, ["flood", "100000"]) == 0, "the status of a child that writes 100 MB");
 }
 
-/// Whether this system can start a child in another folder. iOS can't, and Android can only from version 14.
-bool canStartIn(string own, string folder) {
-	try {
-		Process.runStatus(own, ["code", "0"], cwd = folder);
-		return true;
-	} catch (PlatformError e) {
-		if (e.kind != ErrorKind.Unsupported) {
-			throw e;
-		}
-		Console.print(f"NOT TESTED: a child in another folder: {e.message()}");
-		return false;
-	}
-}
-
 /// Children that start in another folder than this program.
 void checkOtherFolders(Checks check, string own, string top, string inner) {
 	ChildProcess elsewhere = Process.spawn(own, ["mark", "marked", "0"], cwd = inner);
@@ -468,10 +454,7 @@ public void checkProcesses(Checks check, string own, string top) {
 
 	string inner = Path.join(top, "a folder");
 	Directory.createAll(inner);
-	bool startsElsewhere = canStartIn(own, inner);
-	if (startsElsewhere) {
-		checkOtherFolders(check, own, top, inner);
-	}
+	checkOtherFolders(check, own, top, inner);
 	check.kind(ErrorKind.NotFound, "missing program", () => {
 		Process.run("btrc no such program");
 	});
@@ -482,7 +465,7 @@ public void checkProcesses(Checks check, string own, string top) {
 
 	string planted = Path.join(inner, windows ? "btrcplanted.exe" : "btrcplanted");
 	File.copy(own, planted);
-	string found = startsElsewhere ? Process.run(own, ["find", "btrcplanted"], cwd = inner).stdout.replace("\r\n", "\n").trim() : "none\nNotFound";
+	string found = Process.run(own, ["find", "btrcplanted"], cwd = inner).stdout.replace("\r\n", "\n").trim();
 	check.that(found == "none\nNotFound", f"a program in the current folder: {found}");
 	string searched = f"{inner}{windows ? ";" : ":"}{Env.getOr("PATH", "")}";
 	found = Process.run(own, ["find", "btrcplanted"], {"PATH": searched}).stdout.replace("\r\n", "\n").trim();
@@ -535,9 +518,7 @@ public void checkProcesses(Checks check, string own, string top) {
 
 	checkBytesAndKinds(check, own, inner);
 	checkLeftBehind(check, own, inner);
-	if (startsElsewhere) {
-		checkRelativePrograms(check, own, Path.join(top, "relative"));
-	}
+	checkRelativePrograms(check, own, Path.join(top, "relative"));
 	ChildProcess slow = Process.spawn(own, ["sleep", "60000"]);
 	try {
 		check.that(slow.tryWait() == null, "still runs");

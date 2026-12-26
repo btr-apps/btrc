@@ -8,7 +8,9 @@ import Library.Core.Bytes.{ByteQueue, Hex};
 import Library.Interop.Windows.WideString;
 import Library.Interop.Windows.Raw;
 import Library.System.ProcessRun;
+import Library.System.RawWinHandle;
 import Library.System.RawWinProc;
+import Library.System.WinOwnedHandle;
 
 const i64 WIN_PIPE_BYTES = 65536;
 /// Reading fewer bytes than this at once isn't worth a call.
@@ -19,42 +21,6 @@ string winRandomHexToken() {
 	MemoryRange<u8> raw = MemoryRange.allocate<u8>(16);
 	BCryptGenRandom(null, raw, u32(BCRYPT_USE_SYSTEM_PREFERRED_RNG()));
 	return Hex.encode(raw);
-}
-
-/// Closes a handle once, however often it's asked to.
-class WinOwnedHandle {
-	private WinProcHandle? rawHandle;
-
-	WinOwnedHandle(WinProcHandle handle) {
-		self.rawHandle = handle;
-	}
-
-	~WinOwnedHandle() {
-		self.close();
-	}
-
-	/// The handle, or `null` once it's closed.
-	@noThrow @send WinProcHandle? raw() {
-		return self.rawHandle;
-	}
-
-	@closes @noThrow @send void close() {
-		WinProcHandle? h = self.rawHandle;
-		self.rawHandle = null;
-		if (h != null) {
-			try {
-				CloseHandle(h);
-			} catch (IError ignored) {}
-		}
-	}
-}
-
-/// Takes over a handle from a call that worked, and so must have given one.
-WinOwnedHandle ownedWinHandle(WinProcHandle? handle) {
-	if (handle == null) {
-		throw StateError("Windows gave no handle");
-	}
-	return WinOwnedHandle(handle);
 }
 
 /// Throws the error of a read or write again, unless it says that Windows has started it.
@@ -81,7 +47,7 @@ class WinChildPipe {
 		u32 openMode = u32((isInput ? PIPE_ACCESS_OUTBOUND() : PIPE_ACCESS_INBOUND()) | FILE_FLAG_OVERLAPPED() | FILE_FLAG_FIRST_PIPE_INSTANCE());
 		u32 pipeMode = u32(PIPE_TYPE_BYTE() | PIPE_WAIT() | PIPE_REJECT_REMOTE_CLIENTS());
 		OVERLAPPED request = OVERLAPPED();
-		WinProcHandle event = CreateEventW(null, 1, 0, null);
+		WinHandle event = CreateEventW(null, 1, 0, null);
 		request.hEvent = event;
 		self.request = request;
 		WinOwnedHandle finished = WinOwnedHandle(event);
@@ -106,8 +72,8 @@ class WinChildPipe {
 	}
 
 	/// The end for the child.
-	@noThrow WinProcHandle? childEnd() {
-		return self.other.raw();
+	@noThrow WinHandle? childEnd() {
+		return self.other.rawIfOpen();
 	}
 
 	/// To be called once the child has its own copy of `childEnd`, so that the pipe breaks when the child closes that.
@@ -116,14 +82,14 @@ class WinChildPipe {
 	}
 
 	/// What Windows signals when a read or write is finished.
-	@noThrow WinProcHandle? event() {
-		return self.finished.raw();
+	@noThrow WinHandle? event() {
+		return self.finished.rawIfOpen();
 	}
 
 	/// Starts to read into `memory`, and returns whether it did: a closed pipe doesn't. Windows then uses the memory until that is done,
 	/// so whoever calls this has to call `finish` or `cancel` before `close`.
 	@send bool startReading(MemoryRange<u8> memory) {
-		WinProcHandle? pipe = self.pipe.raw();
+		WinHandle? pipe = self.pipe.rawIfOpen();
 		if (pipe == null) {
 			return false;
 		}
@@ -137,7 +103,7 @@ class WinChildPipe {
 
 	/// The same, but writes `memory`.
 	@send bool startWriting(const MemoryRange<u8> memory) {
-		WinProcHandle? pipe = self.pipe.raw();
+		WinHandle? pipe = self.pipe.rawIfOpen();
 		if (pipe == null) {
 			return false;
 		}
@@ -154,7 +120,7 @@ class WinChildPipe {
 
 	/// Waits for the read or write that was started. Returns how many bytes it moved.
 	@send i64 finish() {
-		WinProcHandle? pipe = self.pipe.raw();
+		WinHandle? pipe = self.pipe.rawIfOpen();
 		return pipe == null ? 0 : i64(GetOverlappedResult(pipe, self.request, 1));
 	}
 
@@ -170,7 +136,7 @@ class WinChildPipe {
 
 	/// Takes back the read or write that was started, and waits until Windows has let go of its memory.
 	@noThrow void cancel() {
-		WinProcHandle? pipe = self.pipe.raw();
+		WinHandle? pipe = self.pipe.rawIfOpen();
 		if (pipe != null) {
 			// Both calls also fail if it was finished in the meantime, and then there is nothing left to wait for.
 			try {
@@ -204,7 +170,7 @@ class WinTransfer {
 	}
 
 	/// What Windows signals when the read or write is finished, or `null` if none is under way.
-	@noThrow WinProcHandle? event() {
+	@noThrow WinHandle? event() {
 		return self.memory == null ? null : self.pipe.event();
 	}
 
@@ -256,7 +222,7 @@ class WinOutputReader {
 		self.transfer.close();
 	}
 
-	@noThrow WinProcHandle? childEnd() {
+	@noThrow WinHandle? childEnd() {
 		return self.transfer.pipe.childEnd();
 	}
 
@@ -265,7 +231,7 @@ class WinOutputReader {
 	}
 
 	/// What Windows signals when `step` has something to do, or `null`.
-	@noThrow WinProcHandle? event() {
+	@noThrow WinHandle? event() {
 		return self.transfer.event();
 	}
 
@@ -311,7 +277,7 @@ class WinInputWriter {
 		self.transfer.close();
 	}
 
-	@noThrow WinProcHandle? childEnd() {
+	@noThrow WinHandle? childEnd() {
 		return self.transfer.pipe.childEnd();
 	}
 
@@ -320,7 +286,7 @@ class WinInputWriter {
 	}
 
 	/// What Windows signals when `step` has something to do, or `null`.
-	@noThrow WinProcHandle? event() {
+	@noThrow WinHandle? event() {
 		return self.transfer.event();
 	}
 

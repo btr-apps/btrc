@@ -1,0 +1,72 @@
+//! A process that is known only by its number.
+
+import Library.Core.Time.Clock;
+import Library.System.{Env, OtherProcess, Process, Signal, TargetOS};
+import SystemChecks.Checks;
+
+/// Whether `child` ends within some seconds.
+bool endsSoon(ChildProcess child) {
+	return child.waitFor(20000) != null;
+}
+
+void checkFound(Checks check, string own, Signal sig) {
+	ChildProcess child = Process.spawn(own, ["sleep", "60000"]);
+	try {
+		OtherProcess? found = OtherProcess.find(child.pid);
+		OtherProcess? same = OtherProcess.find(child.pid);
+		if (found == null || same == null) {
+			check.that(false, "a process of this user is found");
+			return;
+		}
+		check.that(found.pid == child.pid && found.isRunning && same.isRunning, "a process that is found runs");
+		found.kill(sig);
+		check.that(endsSoon(child), f"{sig} ends another process");
+		check.that(!found.isRunning && !same.isRunning, "a process that has ended doesn't run");
+		check.that(OtherProcess.find(child.pid) == null, "a process that has ended isn't found");
+		check.works("a signal to a process that has ended", () => {
+			found.kill(sig);
+		});
+	} finally {
+		child.kill(Signal.SIGKILL);
+		child.close();
+	}
+}
+
+/// The same process runs another program after `exec`. macOS gives it another version for that.
+void checkOtherProgram(Checks check) {
+	ChildProcess shell = Process.spawn("sh", ["-c", "read line; exec sleep 60"], pipes = true);
+	try {
+		OtherProcess? found = OtherProcess.find(shell.pid);
+		shell.input.writeText("go\n");
+		Clock.sleepMillis(300);
+		check.that(found != null && found.isRunning, "a process that runs another program is still the same");
+		found?.kill(Signal.SIGKILL);
+		check.that(endsSoon(shell), "a process that runs another program gets the signal");
+	} finally {
+		shell.kill(Signal.SIGKILL);
+		shell.close();
+	}
+}
+
+void checkOthers(Checks check, string own) {
+	checkFound(check, own, Signal.SIGTERM);
+	checkFound(check, own, Signal.SIGKILL);
+	check.that(OtherProcess.find(0) == null && OtherProcess.find(-1) == null, "no process has the number 0 or less");
+	OtherProcess? self = OtherProcess.find(Process.pid());
+	check.that(self != null && self.isRunning, "this process is found");
+	if (PlatformInfo.current().target == TargetOS.Windows) {
+		check.that(OtherProcess.find(Process.pid() + 1) == null, "the number after that of a process has none");
+		check.kind(ErrorKind.Unsupported, "a signal that Windows doesn't have", () => {
+			self?.kill(Signal.SIGWINCH);
+		});
+		return;
+	}
+	checkOtherProgram(check);
+	// macOS and Android don't show process 1. A change of the window's size does nothing to a process that doesn't ask for it.
+	OtherProcess? first = OtherProcess.find(1);
+	if (first != null && Process.uid() != 0) {
+		check.kind(ErrorKind.PermissionDenied, "a signal to a process of another user", () => {
+			first.kill(Signal.SIGWINCH);
+		});
+	}
+}
