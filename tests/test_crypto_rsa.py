@@ -113,10 +113,14 @@ void main() {{
         return run_program(made.executable, 60, check=True).stdout.splitlines()
 
     def test_nothing_is_signed_without_random_numbers(self) -> None:
-        key, source = rsa_key(), (ROOT / "stdlib/Crypto/SystemRandom.btrc").read_text()
-        [asked] = [line for line in source.splitlines() if "fillPlatformRandom(out)" in line]
-        broken = source.replace(asked, '\t\tthrow RandomSourceError("no random numbers");').replace("import Library.Crypto.RandomBackend;", "import Library.Crypto.Errors;")
-        lines = self.with_crypto("NoRandom", {"SystemRandom.btrc": broken}, f"""import Library.Crypto.{{BigInt, Digest, Errors, RSA, X509Key}};
+        key = rsa_key()
+        broken = '''import Library.Crypto.Errors;
+
+void fillPlatformRandom(MemoryRange<u8> out) {
+	throw RandomSourceError("no random numbers");
+}
+'''
+        lines = self.with_crypto("NoRandom", {"RandomApple.btrc": broken, "RandomLinux.btrc": broken}, f"""import Library.Crypto.{{BigInt, Digest, Errors, RSA, X509Key}};
 
 string tried(Function<MemoryRange<u8>()> sign) {{
 	try {{
