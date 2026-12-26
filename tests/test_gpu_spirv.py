@@ -272,7 +272,7 @@ class SpirvFacts(unittest.TestCase):
         (gpu / "SpirvFacts.btrc").write_text(FACTS_SRC)
         with mock.patch.object(gpu_apps, "STDLIB_GPU", gpu):
             found = self.lines(self.program("Facts", FACTS_MAIN))
-        self.assertEqual(sorted(found[:8]) + found[8:], FACTS, "the bindings and inputs are in the module's own order")
+        self.assertEqual(sorted(found[:8]) + found[8:], FACTS, "each glslang numbers the bindings and inputs in its own order")
 
     def test_the_errors_name_what_does_not_fit(self) -> None:
         loader = find_vulkan_loader()
