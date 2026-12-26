@@ -88,6 +88,9 @@ const string OID_X25519 = "1.3.101.110";
 /// Subject attribute `emailAddress` (PKCS #9) (`1.2.840.113549.1.9.1`).
 const string OID_EMAIL_ADDRESS = "1.2.840.113549.1.9.1";
 
+/// Kind of `otherName` that is a mail address with letters that aren't ASCII, `SmtpUTF8Mailbox` (RFC 9598) (`1.3.6.1.5.5.7.8.9`).
+const string OID_SMTP_UTF8_MAILBOX = "1.3.6.1.5.5.7.8.9";
+
 /// Extension `id-ce-certificatePolicies` (`2.5.29.32`).
 const string OID_EXT_CERTIFICATE_POLICIES = "2.5.29.32";
 

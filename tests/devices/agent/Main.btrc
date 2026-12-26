@@ -277,9 +277,13 @@ void answerRun(TCPStream stream, JSONNode asked) {
 /// The process that runs in the folder `parent` below the one whose name begins with `prefix`, or null if there's none.
 i32? processIn(string parent, string prefix) {
 	for each in Directory.list(parent) {
-		string pid = Path.join(Path.join(parent, each.name), "pid");
-		if (each.name.startsWith(prefix) && File.exists(pid)) {
-			return i32(File.readText(pid).parseI64() || 0);
+		if (!each.name.startsWith(prefix)) {
+			continue;
+		}
+		try {
+			return i32(File.readText(Path.join(Path.join(parent, each.name), "pid")).parseI64() || 0);
+		} catch (PlatformError error) {
+			// It hasn't started, or has just ended and its folder goes away.
 		}
 	}
 	return null;

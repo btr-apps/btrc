@@ -314,8 +314,8 @@ class Program(Embedded, EffectQueries, Stages):
         """What keeps modules from being checked at all: an error of the parser, and an import of what isn't there."""
         bad = [path for path, ok in zip(paths, read) if not ok]
         out = [d for each in (yield [("diagnostics", path) for path in bad]) for d in each] if bad else []
-        return out + [[self.display(path), line, column, "E0112", f"there's no module '{name}'"]
-                      for path, ok, scope in zip(paths, read, scopes) if ok for line, column, name in scope["unknown"]]
+        return out + [[self.display(path), line, column, "E0112", text] for path, ok, scope in zip(paths, read, scopes)
+                      if ok for line, column, text in scope["unknown"]]
 
     def program(self):
         packages = yield [("package", root) for root in self.roots]

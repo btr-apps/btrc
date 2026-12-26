@@ -919,7 +919,7 @@ class LanguageFiles(Case):
                      '\n@irreducible("bad")\ni64 bad(@place(line) i64 line);\n')
         # A @prelude type can also declare its categories.
         self.assertEqual(self.language("\n@prelude(A.B) @is(value)\ntype Thing;\n").build().diagnostics, [])
-        self.refused(f"language/btrc.btrd:{ADDED + 1}: @prelude takes 1 values, and this has 0",
+        self.refused(f"language/btrc.btrd:{ADDED}: @prelude takes 1 values, and this has 0",
                      "\n@prelude\ntype Thing;\n")
         for expected, added in (
                 ("@prelude on a type names its full type, as Module.Type", "\n@prelude(Plain)\ntype Thing;\n"),

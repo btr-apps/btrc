@@ -26,7 +26,7 @@ from .build import (ENGINE, ROOT, Damaged, Inputs, Result, Step, joined, kept, p
                     stdlib_files)
 from .queries import FIRST, Engine, Graph, Peek, Untracked, as_rules
 from .scheduler import STAGES, Again, Job, Pool
-from .store import Store, bring, digest, key, write
+from .store import Store, bring, digest, key, read_settled, settled, write
 
 NATIVE = (  # in bind_gen.py and libraries.py
     "bindings", "bind entry", "link flags", "manifest", "libraries", "linked", "c source", "exports", "header",
@@ -180,18 +180,18 @@ class Run:
     def stamp(self, paths: list[str], canonicalize: set[str] = frozenset()) -> None:
         """Hashes the files whose stat changed since the last build, and reuses the hashes of the rest."""
         for path in paths:
+            old = self.record["inputs"].get(path)
             if (path in self.digests and (path not in canonicalize or path in self.canon)
-                    or (stamp := stamp_of(path)) is None):
+                    or (stamp := settled(path, old)) is None):
                 continue
             want_canon = path in canonicalize
-            old = self.record["inputs"].get(path)
             if (old is not None and old[:3] == stamp and stamp[1] < self.record["saved"]
                     and (not want_canon or len(old) >= 5)):
                 self.stamps[path] = old
             else:
-                raw_d = self.load(path)
-                self.stamps[path] = stamp + ([raw_d, digest(reader.canonical(self.loaded[path]))] if want_canon
-                                             else [raw_d])
+                self.stamps[path] = read_settled(path, stamp, old, self.load)
+                if want_canon:
+                    self.stamps[path].append(digest(reader.canonical(self.loaded[path])))
             self.digests[path] = self.stamps[path][3]
             if want_canon:
                 self.canon[path] = self.stamps[path][4]
@@ -238,9 +238,8 @@ class Run:
             if path not in self.written and (entry[4] not in self.engine.graph or entry[4] in self.engine.ran):
                 del self.outputs[path]
                 Path(path).unlink(missing_ok=True)
-        live_extra, live_absent = (
-            sorted({p for n, e in graph.items() if n[0] in ("bind entry", "libraries")
-                    for p in e[0].get(field, ())}) for field in ("deps", "absent"))
+        live_extra, live_absent = (sorted({p for n, e in graph.items() if n[0] in (
+            "bind entry", "libraries") for p in e[0].get(field, ())}) for field in ("deps", "absent"))
         base_files = set(self.inputs.files(self.compiles)) | set(live_extra)
         live_stamps = {p: s for p, s in self.stamps.items() if p in base_files}
         env = (self.inputs.environment if self.compiles else
@@ -396,12 +395,11 @@ class Run:
             self.answering = toolchain.Background(self.answer)  # while the first files compile
         early, self.spare = self.spare if self.early and self.early.command == job["command"] else None, None
         reads = {path: self.outputs.get(path) or self.stamps.get(path) for path in (made["path"], *headers)}
-        output = yield Job("compile", made["label"],
-                           early.compile if early else lambda given: toolchain.compile_c([given])[0], job,
-                           key("compile", self.code("toolchain.py"), self.target_name, compiler, made["digest"],
-                               [each.replace(owner, ".") for each in cflags] if inc_dirs else cflags, inc_digs),
-                           process=True, reads=reads,
-                           several=toolchain.compile_c if job["command"] and not early else None)
+        output = yield Job(
+            "compile", made["label"], early.compile if early else lambda given: toolchain.compile_c([given])[0], job,
+            key("compile", self.code("toolchain.py"), self.target_name, compiler, made["label"], made["digest"],
+                [each.replace(owner, ".") for each in cflags] if inc_dirs else cflags, inc_digs), process=True,
+            reads=reads, several=toolchain.compile_c if job["command"] and not early else None)
         name, folder = made["label"].split()[0], joined(self.target_name, self.profile)
         out = os.path.join(self.output, directory, folder, f"{name}.o")
         self.write(out, output)

@@ -114,7 +114,7 @@ void main() {
                 out = real_headers.run_wasi(program, timeout=120)  # Chrome alone can need 15 s to open on a busy machine
                 self.assertEqual(out.returncode, 0, out.stderr)
                 self.assertEqual(out.stdout.strip(), "true:true:true HTTPClient.send 'https://btr.dev/api/v1?x=1': "
-                                 "a page without threads can't wait for an answer")
+                                 "a page with one thread can't wait for an answer. A program without a window can, if it's built with `--processor wasm32_threads`")
 
     def test_pod_structs_ihashable_and_truststore_platform_list_sep(self):
         openssl_bin = None

@@ -28,7 +28,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc import build  # noqa: E402
-from manifests import manifest, tables  # noqa: E402
+from manifests import manifest, nothing_newer, tables  # noqa: E402
 
 LANGUAGE, CORE = ROOT / "spec", ROOT / "stdlib" / "Core"
 
@@ -588,6 +588,7 @@ class XplatBinderRound1Tests(unittest.TestCase):
                 jar_p.parent.mkdir(parents=True)
                 with zipfile.ZipFile(jar_p, "w") as zf:
                     zf.writestr("android/content/Intent.class", _build_intent_class())
+                nothing_newer(jar_p)
                 os.environ["SDKROOT"] = str(sdk)
                 pkg = _make_pkg(tmp, "JniApp", {
                     "btrc.toml": (

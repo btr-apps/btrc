@@ -122,8 +122,9 @@ annotation extern;
 annotation surface;
 
 /// On a `convention` declaration: selects the foreign declaration reader (`c` for C/ObjC/SAL
-/// headers, `java` for JVM class/jar archives, `idl` for Web IDL). Inherited via `@extends`.
-@on(convention) @takes(1) @words(c, java, idl)
+/// headers, `java` for JVM class/jar archives, `idl` for Web IDL, `winmd` for metadata of the Windows
+/// Runtime, `cxx` for headers of C++). Inherited via `@extends`.
+@on(convention) @takes(1) @words(c, java, idl, winmd, cxx)
 annotation reader;
 
 /// On a `syntax` declaration inside a convention file: lexical keywords, attributes, or tokens
@@ -168,13 +169,14 @@ annotation reducesTo;
 @on(type, feature) @takes(1, any)
 annotation is;
 
-/// The lowest and highest value of a number type. A number written in a program must be in this
-/// range.
+/// The lowest and highest value of a number type, which has one range. A number written in a
+/// program must be in it.
 @on(type) @takes(2)
 annotation range;
 
 /// A floating-point type's precision in bits: it holds every whole number up to 2 to that power
-/// exactly, and fractions. A number type without it holds whole numbers only.
+/// exactly, and fractions. A type has it once, and a number type without it holds whole numbers
+/// only.
 @on(type) @takes(1)
 annotation precision;
 

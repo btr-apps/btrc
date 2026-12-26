@@ -1,5 +1,5 @@
-//! Heap: the functions behind malloc, free and the others of C, for programs whose C library has none that is good enough:
-//! those with musl, and web pages with threads. The target has the C names, which call what is here.
+//! Heap: the functions behind malloc, free and the others of C, for programs whose C library has none that is good
+//! enough: those with musl, and web pages with threads. The target has the C names, which call what is here.
 
 import Library.Core.Memory.HeapChunks;
 import Library.Core.Memory.HeapPages;
@@ -33,8 +33,8 @@ const u64 MOST_BYTES = u64(1) << 60;
 	return block;
 }
 
-/// The same with no word to the program if there is no memory. A block of whole spans is at a multiple of `alignment`. If the system
-/// has no more memory, what the heap keeps for later can be enough.
+/// The same with no word to the program if there is no memory. A block of whole spans is at a multiple of `alignment`.
+/// If the system has no more memory, what the heap keeps for later can be enough.
 @noThrow Address<HeapUnit>? allocateSlowly(u64 bytes, u64 alignment) {
 	Address<HeapUnit>? block = tryToAllocate(bytes, alignment);
 	if (block == null && bytes <= MOST_BYTES) {
@@ -55,7 +55,8 @@ const u64 MOST_BYTES = u64(1) << 60;
 	if (bytes + alignment > CHUNK_BYTES) {
 		return takeLarge(bytes, alignment);
 	}
-	Address<HeapUnit>? header = takeSpans(spansFor(bytes), i64(alignment >> SPAN_BITS));
+	i64 count = spansFor(bytes);
+	Address<HeapUnit>? header = alignment == SPAN_BYTES ? takeRow(count) : takeSpans(count, i64(alignment >> SPAN_BITS));
 	return header == null ? null : startOf(header);
 }
 
@@ -98,7 +99,8 @@ const u64 MOST_BYTES = u64(1) << 60;
 		return allocate(size);
 	}
 	// No shared span has such a place, so even a small block gets a whole one.
-	Address<HeapUnit>? block = allocateSlowly(bytes <= MOST_SHARED ? MOST_SHARED + 1 : bytes, alignment < SPAN_BYTES ? SPAN_BYTES : alignment);
+	u64 whole = bytes <= MOST_SHARED ? MOST_SHARED + 1 : bytes;
+	Address<HeapUnit>? block = allocateSlowly(whole, alignment < SPAN_BYTES ? SPAN_BYTES : alignment);
 	if (block == null) {
 		callSystem(CALL_REFUSE, null, null, NO_MEMORY, i64(bytes));
 	}
@@ -129,15 +131,23 @@ const u64 MOST_BYTES = u64(1) << 60;
 @noThrow void releaseSlowly(Address<HeapUnit> block, Address<HeapUnit> header) {
 	checkBlock(block, header);
 	Address<HeapUnit>? owner = linkAt(header, OWNER);
-	Address<HeapUnit>? heap = ownHeap();
 	if (owner == null) {
+		Address<HeapUnit>? heap = ownHeap();
 		if (numberAt(header, PREVIOUS) == KIND_LARGE) {
 			giveLarge(block, header);
 		} else {
-			giveSpans(header, i64(numberAt(header, OWNER) >> SPAN_BITS));
+			i64 count = i64(numberAt(header, OWNER) >> SPAN_BITS);
+			if (heap == null || count > MOST_IN_ROW) {
+				giveSpans(header, count);
+			} else {
+				keepRow(heap, header, count);
+			}
 		}
-	} else if (heap == null) {
-		// The thread has allocated nothing, or it ends. It needs no heap for this.
+		return;
+	}
+	// A thread that only frees what others allocated has a heap too, for its batches: else it would need a lock for each block.
+	Address<HeapUnit>? heap = takeHeap();
+	if (heap == null) {
 		setLink(block, 0, null);
 		returnBlocks(owner, block);
 	} else if (isSame(heap, owner)) {
@@ -168,8 +178,8 @@ const u64 MOST_BYTES = u64(1) << 60;
 	return @addressInt(block) == 0 ? 0 : numberAt(headerOf(block), OWNER);
 }
 
-/// Makes a block longer or shorter. If it has to move, what it has is copied, and the old one ends. It returns null, and leaves
-/// the block as it is, if there is no memory.
+/// Makes a block longer or shorter. If it has to move, what it has is copied, and the old one ends. It returns null,
+/// and leaves the block as it is, if there is no memory.
 @noThrow Address<HeapUnit>? resize(Address<HeapUnit> block, u64 bytes) {
 	if (@addressInt(block) == 0) {
 		return allocate(bytes);
@@ -196,8 +206,8 @@ const u64 MOST_BYTES = u64(1) << 60;
 	return made;
 }
 
-/// Makes a block of whole spans longer or shorter without a copy. It returns null if it can't, or if the block gets so short that
-/// it should share a span, or the other way round.
+/// Makes a block of whole spans longer or shorter without a copy. It returns null if it can't, or if the block gets so
+/// short that it should share a span, or the other way round.
 @noThrow Address<HeapUnit>? resizeWhole(Address<HeapUnit> block, Address<HeapUnit> header, u64 bytes) {
 	bool isLarge = bytes + SPAN_BYTES > CHUNK_BYTES;
 	if (bytes <= MOST_SHARED || bytes > MOST_BYTES || isLarge != (numberAt(header, PREVIOUS) == KIND_LARGE)) {
@@ -209,7 +219,8 @@ const u64 MOST_BYTES = u64(1) << 60;
 	return resizeSpans(header, i64(numberAt(header, OWNER) >> SPAN_BITS), spansFor(bytes)) ? block : null;
 }
 
-/// Takes all locks before the process makes a copy of itself with `fork`, so that no other thread has one at that moment.
+/// Takes all locks before the process makes a copy of itself with `fork`, so that no other thread has one at that
+/// moment.
 @noThrow void beforeFork() {
 	for (i64 lock = LOCKS - 1; lock >= 0; lock -= 1) {
 		takeLock(lock);

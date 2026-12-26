@@ -52,6 +52,15 @@ def noting(kind: type, method: str, what) -> None:
     setattr(kind, method, noted)
 
 
+def recorded(value) -> bool:
+    """Whether a value has the compiler's own errors in it, or a part of them. A moved test compares all of these."""
+    if not literal.NOW.recorded or isinstance(value, (literal.Errors, literal.Lines, literal.Output)):  # a stand-in refuses to be looked at
+        return False
+    if isinstance(value, (list, tuple, set, frozenset)):
+        return any(map(recorded, value))
+    return isinstance(value, str) and any(each in value or len(value) > 4 and value in each for each in literal.NOW.recorded)
+
+
 def checking(name: str) -> None:
     """Replaces a check of `unittest` with one that notes which values it compares with nothing of a program."""
     real = getattr(unittest.TestCase, name)
@@ -63,8 +72,9 @@ def checking(name: str) -> None:
         finally:
             check.inside -= 1
             values = max((len(each) for each in arguments[:2] if isinstance(each, tuple)), default=1)
-            isProgram = bool(arguments) and type(arguments[0]) is str and arguments[0] in literal.PROGRAMS
-            if not check.inside and not isProgram and len(set(EVENTS[before:])) < values:
+            isProgram = bool(arguments) and type(arguments[0]) is str and arguments[0] in literal.PROGRAMS or (
+                name == "assertIsNone" and arguments[0] is None and bool(literal.NOW.recorded))  # what the compiler refuses has no program
+            if not check.inside and not isProgram and not recorded(arguments[:3]) and len(set(EVENTS[before:])) < values:
                 caller = next(each for each in inspect.stack(0)[1:] if "unittest" not in each.filename and each.filename != __file__)
                 OTHER.append(f"{Path(caller.filename).name}:{caller.lineno} {name}({', '.join(repr(each)[:60] for each in arguments[:2])})")
     check.inside = 0

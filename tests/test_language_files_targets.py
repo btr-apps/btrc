@@ -230,8 +230,17 @@ class TargetInheritanceAndEntryTests(unittest.TestCase):
             files["Program.btrc"] = files["Program.btrc"].replace("Demo.Power;", "Demo.PowerHere;")
             self.assertEqual(output(td, both)[0], ["Program.btrc:1:8: error E0112: there's no module 'Demo.PowerHere'"])
             files["Program.btrc"] = files["Program.btrc"].replace("Demo.PowerHere;", "Demo.Power;")
-            self.assertEqual(output(td, entry.format("windows", "There") + entry.format("web", "Here"))[0],
-                             ["Program.btrc:1:8: error E0112: there's no module 'Demo.Power'"])
+            missing = "Program.btrc:1:8: error E0112: 'Demo.{}' isn't available for " + f"{host}: it is for {{}}"
+            others = entry.format("windows", "There") + entry.format("web", "Here")
+            self.assertEqual(output(td, others)[0], [missing.format("Power", "windows, web")])
+            # The same for a file that keeps its name, and for the module of a binding.
+            kept = '[[platform.modules]]\nos = ["windows", "web"]\nmodules = ["PowerThere.btrc"]\n\n'
+            bound = '[[native.bindings]]\nmodule = "Demo.RawPower"\nos = ["windows"]\nheader = ["power.h"]\n\n'
+            written = files["Program.btrc"]
+            for name, toml, systems in (("PowerThere", kept, "windows, web"), ("RawPower", bound, "windows")):
+                files["Program.btrc"] = written.replace("Demo.Power;", f"Demo.{name};")
+                self.assertEqual(output(td, toml)[0], [missing.format(name, systems)])
+            files["Program.btrc"] = written
             twice = output(td, entry.format(host, "Here") + entry.format(host, "There"))[0]
             self.assertEqual(twice, ["error E0004: two modules are named 'Demo.Power': PowerHere.btrc and PowerThere.btrc"])
             for wrong, message in (

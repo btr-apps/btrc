@@ -1,0 +1,204 @@
+//! Moved from test_stdlib_system_net.TestLibraryNet.
+
+import Library.Net.HTTP;
+import Library.Net.HTTPStatus;
+import Library.Net.MIMEType;
+import Library.Net.URL;
+import Library.Testing.Test;
+
+bool reqFails(MemoryRange<u8> raw) {
+	try { HTTPCodec.decodeRequest(raw); return false; } catch (FormatError e) { return true; }
+}
+
+bool chunkFails(MemoryRange<u8> raw) {
+	try { HTTPCodec.decodeChunked(raw); return false; } catch (FormatError e) { return true; }
+}
+
+@test void httpRound1SmugglingAndCtlHardening() {
+	Test.prints(["true", "true", "true", "true", "true"]);
+	// 1. VT (0x0B) / FF (0x0C) in Content-Length must be rejected (OWS is SP/HTAB only).
+	MemoryRange<u8> vtReq = "POST / HTTP/1.1\r\nContent-Length: X5Y\r\n\r\nhello".toBytes();
+	vtReq[33] = 0x0B;
+	vtReq[35] = 0x0C;
+	Console.print(reqFails(vtReq));
+
+	// 2. CTL bytes (0x01, 0x7F) in header values must be rejected per RFC 9110 §5.5.
+	MemoryRange<u8> ctlReq = "GET / HTTP/1.1\r\nX-Foo: aXbYc\r\n\r\n".toBytes();
+	ctlReq[24] = 0x01;
+	ctlReq[26] = 0x7F;
+	Console.print(reqFails(ctlReq));
+
+	// 3. Malformed chunked trailer without valid header syntax must be rejected.
+	Console.print(chunkFails("0\r\nnot-a-header\r\n\r\n".toBytes()));
+
+	// 4. Valid chunked trailer passes.
+	MemoryRange<u8> okChunk = HTTPCodec.decodeChunked("5\r\nhello\r\n0\r\nX-Check: ok\r\n\r\n".toBytes());
+	Console.print(string.fromBytes(okChunk) == "hello");
+
+	// 5. Invalid HTTP version token rejected.
+	Console.print(reqFails("GET / HTTP/abc\r\n\r\n".toBytes()));
+}
+
+@test void urlMimeHttpStatusAndCodec() {
+	Test.prints([
+		"true", "true", "true", "true", "true", "true", "true", "true", "true", "true", "true", "true", "true", "true",
+		"true", "true", "true", "true", "true", "true", "true", "true", "true", "true", "true", "true", "true", "true",
+	]);
+	// URL RFC 3986 parsing, tryParse, IPv6, percent-encoding, query, relative resolution
+	URL u = URL.parse("HTTPS://alice:pw@Example.COM:8443/v1/items?a=1&msg=hello%20world#top");
+	Console.print(u.scheme == "https" && u.userInfo == "alice:pw" && u.host == "example.com" && u.port == u16(8443) && u.effectivePort == u16(8443));
+	Console.print(u.path == "/v1/items" && u.query == "a=1&msg=hello%20world" && u.fragment == "top");
+	Console.print(f"{u}" == "https://alice:pw@example.com:8443/v1/items?a=1&msg=hello%20world#top");
+	URL? okTry = URL.tryParse("https://btrc.dev/ok");
+	Console.print(okTry != null && okTry.host == "btrc.dev" && URL.tryParse("not a url") == null && URL.tryParse("") == null);
+
+	URL v6 = URL.parse("http://[2001:db8::1]:8080/status");
+	Console.print(v6.host == "2001:db8::1" && v6.port == u16(8080) && v6.toString() == "http://[2001:db8::1]:8080/status");
+	URL defPort = URL.parse("https://btrc.dev/docs");
+	URL unkPort = URL.parse("custom://btrc.dev/docs");
+	Console.print(defPort.port == null && defPort.query == null && defPort.fragment == null && defPort.effectivePort == u16(443) && unkPort.effectivePort == null);
+
+	URL base = URL.parse("https://example.com/a/b/c/page.html?x=1");
+	Console.print(base.resolve("../d/./e?y=2#f").toString() == "https://example.com/a/b/d/e?y=2#f");
+	Console.print(base.resolve("/root/path").toString() == "https://example.com/root/path");
+	Console.print(base.resolve("//cdn.example.com/app.js").toString() == "https://cdn.example.com/app.js");
+
+	string enc = URL.percentEncode("hello world/a+b", true);
+	Console.print(enc == "hello%20world%2Fa%2Bb" && URL.percentDecode(enc) == "hello world/a+b");
+	Vector<(string, string)> qp = URL.parseQuery("k1=v+1&k2=a%26b");
+	var (qk0, qv0) = qp[0];
+	var (qk1, qv1) = qp[1];
+	Console.print(qp.length == 2 && qk0 == "k1" && qv0 == "v 1" && qk1 == "k2" && qv1 == "a&b");
+	Console.print(URL.encodeQuery(qp) == "k1=v%201&k2=a%26b");
+	bool badPct = false;
+	try {
+		URL.percentDecode("bad%2G");
+	} catch (FormatError e) {
+		badPct = true;
+	}
+	Console.print(badPct);
+
+	// MIMEType (no Library.System.Path dependency) & typed HTTPStatusCategory
+	Console.print(MIMEType.fromExtension(".PNG") == "image/png" && !MIMEType.isText("image/png") && !MIMEType.isCompressible("image/png"));
+	Console.print(MIMEType.fromPath("/srv/index.html") == "text/html; charset=utf-8" && MIMEType.isText("text/html; charset=utf-8") && MIMEType.isCompressible("text/html; charset=utf-8"));
+	Console.print(MIMEType.fromPath("data.json") == "application/json" && MIMEType.fromPath("C:\\dir\\pic.PNG") == "image/png" && MIMEType.fromPath("/a.b/noext") == "application/octet-stream" && MIMEType.fromPath("/home/.bashrc") == "application/octet-stream");
+	Console.print(HTTPStatus.reasonPhrase(200) == "OK" && HTTPStatus.reasonPhrase(404) == "Not Found" && HTTPStatus.reasonPhrase(418) == "I'm a Teapot" && HTTPStatus.reasonPhrase(503) == "Service Unavailable");
+	Console.print(HTTPStatus.category(101) == HTTPStatusCategory.Informational && HTTPStatus.category(200) == HTTPStatusCategory.Success && HTTPStatus.category(308) == HTTPStatusCategory.Redirect && HTTPStatus.category(404) == HTTPStatusCategory.ClientError && HTTPStatus.category(502) == HTTPStatusCategory.ServerError && HTTPStatus.category(999) == HTTPStatusCategory.Unknown);
+	Console.print(HTTPStatus.isInformational(101) && HTTPStatus.isSuccess(204) && HTTPStatus.isRedirect(308) && HTTPStatus.isClientError(429) && HTTPStatus.isServerError(502));
+
+	// HTTP/1.1 request/response Content-Length + chunked round-trips + HTTPHeaders.isEmpty
+	HTTPHeaders reqH = HTTPHeaders();
+	bool emptyInit = reqH.isEmpty;
+	reqH["Host"] = "example.com";
+	reqH.set("Content-Type", "application/json");
+	reqH.add("X-Tag", "one");
+	reqH.add("x-tag", "two");
+	bool nonEmptyAfter = !reqH.isEmpty;
+	HTTPRequest req = HTTPRequest.withText(HTTPMethod.Post, "/api/v1/echo", "{\"ok\":true}", reqH);
+	MemoryRange<u8> rawReq = HTTPCodec.encodeRequest(req, false);
+	HTTPRequest decReq = HTTPCodec.decodeRequest(rawReq);
+	Console.print(emptyInit && nonEmptyAfter && decReq.method == HTTPMethod.Post && decReq.target == "/api/v1/echo" && decReq.bodyText() == "{\"ok\":true}");
+	Console.print(decReq.headers["host"] == "example.com" && decReq.headers.getAll("X-Tag").length == 2);
+
+	// Chunked response encode/decode + small chunk size + chunk extension/trailer decode
+	HTTPHeaders respH = HTTPHeaders();
+	respH.set("Content-Type", "text/plain");
+	HTTPResponse resp = HTTPResponse.withText(201, "chunked-payload-body-1234567890", respH);
+	MemoryRange<u8> rawChunked = HTTPCodec.encodeResponse(resp, true);
+	HTTPResponse decResp = HTTPCodec.decodeResponse(rawChunked);
+	Console.print(decResp.statusCode == 201 && decResp.reasonPhrase == "Created" && decResp.bodyText() == "chunked-payload-body-1234567890");
+	MemoryRange<u8> smallChunks = HTTPCodec.encodeChunked("abcdefghijklm".toBytes(), 4);
+	MemoryRange<u8> smallDec = HTTPCodec.decodeChunked(smallChunks);
+	Console.print(string.fromBytes(smallDec) == "abcdefghijklm");
+	MemoryRange<u8> extChunked = "5;ext=1\r\nHello\r\n6\r\n World\r\n0\r\nX-Trailer: yes\r\n\r\n".toBytes();
+	MemoryRange<u8> extDec = HTTPCodec.decodeChunked(extChunked);
+	Console.print(string.fromBytes(extDec) == "Hello World");
+
+	// Security & negative tests: URL, IPv6, HTTP CRLF injection, chunked hex overflow, request smuggling
+	bool urlBad = true;
+	Vector<string> badURLs = ["http://example.com:+80/", "http://a:80:90/", "http://[bad]/", "http://[1.2.3.4::1]/"];
+	for (i64 i = 0; i < badURLs.length; i += 1) {
+		bool threw = false;
+		try {
+			URL.parse(badURLs[i]);
+		} catch (FormatError e) {
+			threw = true;
+		}
+		if (!threw) {
+			urlBad = false;
+		}
+	}
+	bool badResolve = false;
+	try {
+		base.resolve("bad\r\npath");
+	} catch (FormatError e) {
+		badResolve = true;
+	}
+	Console.print(urlBad && badResolve);
+
+	// HTTP CRLF injection rejections
+	bool crlfBlocked = true;
+	HTTPHeaders testH = HTTPHeaders();
+	bool t1 = false;
+	try { testH.set("X-Test", "ok\r\nEvil: 1"); } catch (FormatError e) { t1 = true; }
+	bool t2 = false;
+	try { testH.add("Bad Name", "val"); } catch (FormatError e) { t2 = true; }
+	bool t3 = false;
+	try { HTTPCodec.encodeRequest(HTTPRequest.withText(HTTPMethod.Get, "/ok\r\nEvil: 1", "")); } catch (FormatError e) { t3 = true; }
+	bool t4 = false;
+	try { HTTPCodec.encodeResponse(HTTPResponse(200, "OK\r\nInject: 1")); } catch (FormatError e) { t4 = true; }
+	crlfBlocked = t1 && t2 && t3 && t4;
+	Console.print(crlfBlocked);
+
+	// Chunked hex overflow & missing terminator rejections
+	bool chunkSafe = true;
+	Vector<string> badChunks = [
+		"FFFFFFFFFFFFFFEC\r\nab\r\n0\r\n\r\n",
+		"10000000000000000\r\n\r\n",
+		"7FFFFFFFFFFFFFFF\r\n\r\n",
+		"5 \r\nHello\r\n0\r\n\r\n",
+		"f\r\n0\r\n\r\n",
+		"0\r\n",
+		"0\r\nX-Trailer: 1\r\n"
+	];
+	for (i64 i = 0; i < badChunks.length; i += 1) {
+		bool threw = false;
+		try {
+			HTTPCodec.decodeChunked(badChunks[i].toBytes());
+		} catch (FormatError e) {
+			threw = true;
+		}
+		if (!threw) {
+			chunkSafe = false;
+		}
+	}
+	Console.print(chunkSafe);
+
+	// HTTP smuggling rejections
+	bool smugBlocked = true;
+	Vector<string> badReqs = [
+		"POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\nContent-Length: 5\r\n\r\n0\r\n\r\n",
+		"POST / HTTP/1.1\r\nContent-Length: 5\r\nContent-Length: 5\r\n\r\nhello",
+		"POST / HTTP/1.1\r\nContent-Length: +5\r\n\r\nhello",
+		"POST / HTTP/1.1\r\nContent-Length : 5\r\n\r\nhello",
+		"POST / HTTP/1.1\r\nTransfer-Encoding: xchunked\r\n\r\n0\r\n\r\n",
+		"POST / HTTP/1.1\r\nTransfer-Encoding: chunked, gzip\r\n\r\n0\r\n\r\n",
+		"POST / HTTP/1.1\r\nTransfer-Encoding: chunked, chunked\r\n\r\n0\r\n\r\n",
+		"POST / HTTP/1.1\r\nTransfer-Encoding: , chunked\r\n\r\n0\r\n\r\n",
+		"POST / HTTP/1.1\r\nTransfer-Encoding: chunked,\r\n\r\n0\r\n\r\n",
+		"POST / HTTP/1.1\r\nTransfer-Encoding: \r\n\r\n0\r\n\r\n",
+		"POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n"
+	];
+	for (i64 i = 0; i < badReqs.length; i += 1) {
+		bool threw = false;
+		try {
+			HTTPCodec.decodeRequest(badReqs[i].toBytes());
+		} catch (FormatError e) {
+			threw = true;
+		}
+		if (!threw) {
+			smugBlocked = false;
+		}
+	}
+	Console.print(smugBlocked);
+}

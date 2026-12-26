@@ -26,7 +26,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc import build  # noqa: E402
-from manifests import manifest, tables  # noqa: E402
+from manifests import manifest, nothing_newer, tables  # noqa: E402
 from tests import real_headers  # noqa: E402
 
 LANGUAGE, CORE = ROOT / "spec", ROOT / "stdlib" / "Core"
@@ -398,6 +398,7 @@ void main() {
                 sdk = tmp / "sdk"
                 jar_p = sdk / "android.jar"
                 jar_p.parent.mkdir(parents=True)
+                nothing_newer(jar_p)
                 with zipfile.ZipFile(jar_p, "w") as zf:
                     zf.writestr("META-INF/MANIFEST.MF", b"Manifest-Version: 1.0\n")
                     zf.writestr("META-INF/versions/9/module-info.class", b"NOT_A_VALID_CLASS_MUST_SKIP")

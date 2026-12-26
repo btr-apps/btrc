@@ -1,0 +1,998 @@
+//! QtBackend: the views of one window as widgets of Qt 6.
+//!
+//! The controls and the texts are Qt's own. A box, a picture, a symbol and the canvases of an app are widgets that the painter of Qt draws
+//! only when they change. A widget stands in the one of its parent, at a whole number of points, as Qt counts them.
+
+import Library.Commands.{Command, Commands};
+import Library.Core.Collections.{Handle, HandleMap};
+import Library.Core.Time.Clock;
+import Library.Geometry.{Point, Rect};
+import Library.Image.Color;
+import Library.Interop.Qt.Qt;
+import Library.UI.Backends.{QtControls, QtInput, QtKeys, QtLook, QtMenus, QtPeers, QtPictures, QtText, QtWindow, UIBackend};
+import Library.UI.ControlCatalog;
+import Library.UI.FrameBuffer;
+import Library.UI.Inspection;
+import Library.UI.Items.ShownItem;
+import Library.UI.Layout.{FormLook, TextMeasurer, ViewLook};
+import Library.UI.Qt.{Classes, Raw};
+import Library.UI.Services.Menu;
+import Library.UI.Theme;
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.{Session, ViewTree};
+import Library.UI.View.View;
+
+const u64 QT_BOX_BITS = PROP_BIT_BACKGROUND | PROP_BIT_BORDER_COLOR | PROP_BIT_BORDER_WIDTH | PROP_BIT_CORNER_RADIUS | PROP_BIT_MATERIAL;
+const u64 QT_PICTURE_BITS = PROP_BIT_IMAGE | PROP_BIT_ICON | PROP_BIT_FOREGROUND | PROP_BIT_ENABLED;
+/// How much is left of what is disabled, for a view that isn't a control.
+const f64 QT_DISABLED_OPACITY = 0.5;
+/// How wide the mark around a view with the keys is.
+const f64 RING_WIDTH = 2.0;
+const f64 NANOS_IN_A_SECOND = 1000000000.0;
+
+/// The views of one window of Qt.
+public class QtBackend implements IUIBackend, IFrameCapture {
+	const QtWindow window;
+	private const Qt qt;
+	private const QtColors colors;
+	private const QtFonts fonts;
+	private const QtTextMeasurer labelTexts;
+	private const QtControls controls;
+	private const QtPictures pictures;
+	private const QtInput input;
+	private const QtFilter filter;
+	private const HandleMap<View, QtPeer> peers = HandleMap<View, QtPeer>();
+	/// The nodes of the controls, by the addresses of their widgets.
+	private const Map<u64, Handle<View>> nodes = {};
+	@weak UISession? session = null;
+	private ViewTree? tree = null;
+	/// The view that has the keys.
+	private Handle<View> focusShown = Handle();
+	/// The mark around a view that the program draws, while `ViewTree.showsFocus` says so.
+	private QtBox? ring = null;
+	private Handle<View> marked = Handle();
+	private f64 scale;
+	/// How much room a scroll bar takes beside the content.
+	private f64 barRoom;
+	private bool isResizing = false;
+	/// What the desktop shows its windows in. A test can ask for another mode here.
+	private ThemeMode desktop;
+	public bool isClosed { get; private set; } = false;
+
+	/// Opens a window whose content is `width` by `height` points large.
+	QtBackend(Qt qt, string title, f64 width, f64 height, ThemeMode theme) {
+		QtColors colors = QtColors(qt, theme);
+		QtFonts fonts = QtFonts(qt);
+		QtTextMeasurer texts = QtTextMeasurer(fonts);
+		QtWindow window = QtWindow(qt, title, width, height);
+		self.window = window;
+		self.qt = qt;
+		self.colors = colors;
+		self.fonts = fonts;
+		self.labelTexts = texts;
+		self.controls = QtControls(qt, colors, fonts, texts);
+		self.pictures = QtPictures(qt, colors, fonts);
+		self.input = QtInput(qt);
+		self.filter = QtFilter(qt);
+		self.scale = window.scale;
+		self.barRoom = barRoomOf(window.whole);
+		self.desktop = theme;
+		self.filter.backend = self;
+		self.controls.onSegment = (peer, index) => {
+			@weak(self)?.takeChoice(peer.node, index);
+		};
+		window.whole.installEventFilter(self.filter);
+		window.handle.installEventFilter(self.filter);
+		qt.whenReady(window.handle, () => {
+			@weak(self)?.showFrame();
+		});
+		self.dressWindow();
+	}
+
+	private void ensureOpen() {
+		if (self.isClosed) {
+			throw StateError("QtBackend is closed");
+		}
+	}
+
+	private UISession? live {
+		get {
+			UISession? session = self.session;
+			return self.isClosed || session == null || session.isClosed ? null : session;
+		}
+	}
+
+	// What a person does.
+
+	/// Runs `work` for the session, and tells that of an error, which Qt can't take. While the widgets get what the tree says, Qt tells only
+	/// what comes from that, such as that a hidden one has lost the keys, and the tree knows it already.
+	private void answer(@ui Function<void(UISession)> work) {
+		UISession? session = self.live;
+		if (session == null || self.controls.isQuiet || session.tree.reconciling) {
+			return;
+		}
+		try {
+			work(session);
+			session.sync();
+		} catch (IError error) {
+			session.report(error);
+		}
+	}
+
+	/// Takes an event before Qt gives it to a widget. True if Qt shouldn't have it.
+	bool takeEvent(QObject watched, QEvent event) {
+		if (self.isClosed) {
+			return false;
+		}
+		QEventType kind = QEventType(i32(event.type()));
+		if (watched.address == self.window.whole.address) {
+			return self.takeOfWindow(kind, event);
+		}
+		Handle<View>? node = self.nodes[watched.address];
+		if (node != null) {
+			if (kind == QEventType.FocusIn || kind == QEventType.FocusOut) {
+				self.takeFocus(node, kind == QEventType.FocusIn);
+			}
+			return false;
+		}
+		bool isTaken = false;
+		self.answer((session) => {
+			isTaken = self.input.take(self, session, event);
+		});
+		return isTaken;
+	}
+
+	private bool takeOfWindow(QEventType kind, QEvent event) {
+		switch (kind) {
+			case QEventType.Close:
+				event.setAccepted(false);
+				self.window.leave();
+				return true;
+			case QEventType.Resize:
+				self.window.fit();
+				if (!self.isResizing) {
+					self.followWindow(true);
+				}
+			case QEventType.Move, QEventType.Show, QEventType.DevicePixelRatioChange, QEventType.ScreenChangeInternal:
+				self.followWindow(false);
+			case QEventType.WindowActivate, QEventType.WindowDeactivate:
+				self.answer((session) => session.setActive(kind == QEventType.WindowActivate));
+			case QEventType.ApplicationPaletteChange, QEventType.ThemeChange, QEventType.StyleChange, QEventType.ApplicationFontChange:
+				self.takeLook(kind == QEventType.ApplicationFontChange);
+			default:
+				return false;
+		}
+		return false;
+	}
+
+	/// The person has chosen other colors, more contrast, less motion, or another style or font for the desktop.
+	void takeLook(bool isFont) {
+		UISession? session = self.live;
+		if (session == null) {
+			return;
+		}
+		ThemeMode theme = desktopTheme(self.qt);
+		if (theme != self.desktop) {
+			self.desktop = theme;
+			self.answer((live) => {
+				live.dispatchEvent(UISyntheticEvent.SetTheme(theme));
+			});
+		}
+		self.colors.change(self.colors.mode);
+		f64 barRoom = barRoomOf(self.window.whole);
+		if (isFont || barRoom != self.barRoom) {
+			self.barRoom = barRoom;
+			self.fonts.forget();
+			self.labelTexts.clear();
+			session.measureAgain();
+		}
+		session.readColorsAgain();
+		self.dressAll();
+	}
+
+	private void takeFocus(Handle<View> node, bool hasKeys) {
+		self.answer((session) => {
+			if (hasKeys && session.host.focusedHandle != node) {
+				self.focusShown = node;
+				session.host.setFocus(node);
+			} else if (!hasKeys && session.host.editedNode == node) {
+				session.host.endTextEditing();
+			}
+		});
+	}
+
+	private void takeToggle(Handle<View> node, QCheckBox box) {
+		self.answer((session) => {
+			ViewTree tree = session.host.tree;
+			if (tree.isValid(node) && box.isChecked() != tree.isChecked(node)) {
+				session.host.dispatchToggle(node);
+				if (tree.isValid(node) && box.isChecked() != tree.isChecked(node)) {
+					box.setChecked(tree.isChecked(node));
+				}
+			}
+		});
+	}
+
+	private void takeChoice(Handle<View> node, i64 index) {
+		self.answer((session) => {
+			if (session.host.tree.isValid(node) && index >= 0 && index != session.host.tree.selectedIndexOf(node)) {
+				session.host.dispatchSelect(node, index);
+			}
+		});
+	}
+
+	private void takeText(Handle<View> node, string text) {
+		self.answer((session) => {
+			ViewTree tree = session.host.tree;
+			if (tree.isValid(node) && text != tree.textOf(node).replace("\0", "")) {
+				session.host.dispatchSetText(node, text);
+			}
+		});
+	}
+
+	/// Follows a slider that a person moves. A key moves it by one step, and a pointer until it lets go.
+	private void takeSlider(Handle<View> node, QSlider slider, i32 part) {
+		self.answer((session) => {
+			ViewTree tree = session.host.tree;
+			if (tree.isValid(node) && part != partOf(tree, node)) {
+				session.host.dispatchSlider(node, valueAtPart(tree, node, part), !slider.isSliderDown());
+			}
+		});
+	}
+
+	/// Whether a control of Qt takes the presses on `node`.
+	bool isControl(Handle<View> node) {
+		QtPeer? peer = self.peers[node];
+		return peer != null && isQtControl(peer.kind);
+	}
+
+	/// Whether a scroll bar of Qt is at a point of the window.
+	bool isScrollBarAt(Point at) {
+		QWidget? found = self.window.root.childAt(QPoint(i32(Math.floor(at.x)), i32(Math.floor(at.y))));
+		return found != null && found.className == "QScrollBar";
+	}
+
+	/// Whether a person types into a field now.
+	bool isTyping {
+		get {
+			QtPeer? peer = self.peers[self.focusShown];
+			return peer != null && isQtField(peer.kind);
+		}
+	}
+
+	/// Selects all of the text in the field that has the keys, as after Return.
+	void selectField() {
+		(self.peers[self.focusShown].core as QLineEdit?)?.selectAll();
+	}
+
+	void takeDoubleClick(Handle<View> node) {
+		if (self.peers[node].kind == ControlKind.Slider) {
+			self.answer((session) => {
+				session.host.dispatchDoubleClick(node);
+			});
+		}
+	}
+
+	/// Opens the menu of what is at a point, as a click with the right button does. False if there is none.
+	bool openMenuAt(Handle<View> clicked, Point at) {
+		return self.openMenu(clicked, at, at);
+	}
+
+	/// Opens the menu of `node` below it, as a key does.
+	bool openMenuOf(Handle<View> node) {
+		Rect rect = self.peers[node].rect || Rect();
+		return self.openMenu(node, null, Point(rect.x, rect.bottom));
+	}
+
+	/// Where a menu was asked for that opens now, or null for one that a key opens.
+	private Point? clicked = null;
+
+	private bool openMenu(Handle<View> from, Point? clicked, Point at) {
+		ViewTree? tree = self.tree;
+		Handle<View> node = from;
+		while (tree != null && !node.isNone && self.peers[node].menu == null) {
+			node = tree.parentOf(node);
+		}
+		QtMenuPeer? menu = self.peers[node].menu.menu.peer as QtMenuPeer?;
+		if (menu == null) {
+			return false;
+		}
+		self.clicked = clicked;
+		try {
+			QPoint place = self.window.root.mapToGlobal(QPoint(i32(Math.round(at.x)), i32(Math.round(at.y))));
+			return menu.open(self.qt, self.window.whole, Point(f64(place.xp), f64(place.yp)));
+		} finally {
+			self.clicked = null;
+		}
+	}
+
+	// The window and its display.
+
+	public void attachSession(UISession? session) {
+		self.ensureOpen();
+		self.session = session;
+		if (session != null) {
+			session.gestures.doubleClickNanos = i64(QGuiApplication.styleHints(self.qt)?.mouseDoubleClickInterval() || 400) * NANOS_IN_A_MILLISECOND;
+			session.host.focus.reachesAll = true;
+		}
+		self.followWindow(false);
+	}
+
+	/// Tells the session of the window's display, and of its size if the desktop has changed that.
+	private void followWindow(bool isResized) {
+		UISession? session = self.live;
+		if (session == null || self.window.isClosed) {
+			return;
+		}
+		f64 scale = self.window.scale;
+		f64? rate = isResized && scale == session.backingScale ? null : self.window.refreshRate;
+		session.followWindow(isResized ? self.window.contentSize : Size(session.viewportW, session.viewportH), rate, scale);
+	}
+
+	@noThrow public void askForFrame() {
+		try {
+			if (!self.isClosed) {
+				self.window.handle.requestUpdate();
+			}
+		} catch (IError error) {
+			self.qt.fail(error);
+		}
+	}
+
+	/// Makes the frame that was asked for, when the display is ready for it.
+	private void showFrame() {
+		UISession? session = self.live;
+		if (session != null) {
+			session.showFrame(Clock.monotonicNanos() + i64(NANOS_IN_A_SECOND / Math.max(1.0, session.displayRefreshHz)));
+		}
+	}
+
+	public void showWindow() {
+		self.ensureOpen();
+		self.window.show();
+		self.giveKeys();
+	}
+
+	public void closeWindow() {
+		self.window.leave();
+	}
+
+	/// Draws the window as it is now into `into`.
+	public void captureFrame(FrameBuffer into) {
+		self.ensureOpen();
+		self.window.capture(into);
+	}
+
+	public UIBackendKind backendKind { get => UIBackendKind.Qt6; }
+	public ITextMeasurer texts { get => self.labelTexts; }
+	public FormLook formLook { get => breezeFormLook(); }
+	public ViewLook viewLook { get => breezeViewLook(self.barRoom); }
+
+	/// Plasma's switch for animations is the time that they take, which is 0 without them.
+	public bool reducesMotion { get => animationsAreOff(self.qt, self.window.whole); }
+	public bool hasHighContrast { get => desktopTheme(self.qt) == ThemeMode.HighContrast; }
+
+	public Color colorOf(Ink ink) {
+		return self.colors.of(ink);
+	}
+
+	public void useTheme(Theme? theme) {
+		self.ensureOpen();
+		self.colors.use(theme);
+		self.dressWindow();
+		self.dressAll();
+	}
+
+	public void setThemeMode(ThemeMode mode) {
+		self.ensureOpen();
+		if (askForColors(self.qt, mode)) {
+			self.desktop = desktopTheme(self.qt);
+		}
+		self.colors.change(mode);
+		self.dressWindow();
+		self.dressAll();
+	}
+
+	private void dressWindow() {
+		Color ground = self.colors.of(Ink.Canvas);
+		self.window.root.setPalette(self.colors.paletteWith([(QPaletteColorRole.Window, ground as Color?)]));
+	}
+
+	/// Gives all views the colors of now.
+	private void dressAll() {
+		ViewTree? tree = self.tree;
+		if (tree == null) {
+			return;
+		}
+		for (i64 slot = 0; slot < self.peers.slotCount; slot += 1) {
+			Handle<View> node = self.peers.handleAt(slot);
+			QtPeer? peer = node.isNone ? null : self.peers[node];
+			if (peer != null && tree.isValid(node)) {
+				self.controls.update(tree, node, peer, PROP_BIT_FOREGROUND | PROP_BIT_VALUE);
+				self.dress(tree, node, peer);
+			}
+		}
+	}
+
+	public void resizeSurface(f64 width, f64 height) {
+		self.ensureOpen();
+		if (self.window.contentSize == Size(width, height)) {
+			return;
+		}
+		self.isResizing = true;
+		try {
+			self.window.setContentSize(width, height);
+		} finally {
+			self.isResizing = false;
+		}
+	}
+
+	public void setBackingScale(f64 scale) {
+		self.ensureOpen();
+		if (!Math.isFinite(scale) || scale <= 0.0 || scale > UI_MAX_BACKING_SCALE) {
+			throw InvalidArgumentError(f"QtBackend backingScale must be in (0, {UI_MAX_BACKING_SCALE}]");
+		}
+		// Qt follows the display by itself, and its painter counts in points.
+		self.scale = scale;
+	}
+
+	// The nodes.
+
+	public void createNativeNode(Handle<View> handle, ControlKind kind) {
+		self.ensureOpen();
+		Handle<View> before = self.peers.handleAt(handle.slot);
+		if (!before.isNone) {
+			self.destroyNativeNode(before);
+		}
+		if (kind == ControlKind.Window) {
+			QtBox root = self.window.root;
+			self.peers[handle] = QtPeer(handle, kind, root, root, root);
+			return;
+		}
+		QtPeer peer = peerFor(self.qt, handle, kind);
+		self.peers[handle] = peer;
+		self.labelTexts.add(handle, peer.core);
+		self.watch(handle, peer);
+	}
+
+	/// Has a control tell what a person does with it, and a scroll view how far it's scrolled.
+	private void watch(Handle<View> node, QtPeer peer) {
+		QtScroll? scroll = peer.scroll;
+		if (scroll != null) {
+			scroll.barAcross.onValueChanged((i32 _value) => {
+				@weak(self)?.followScroll(node);
+			});
+			scroll.barDown.onValueChanged((i32 _value) => {
+				@weak(self)?.followScroll(node);
+			});
+		}
+		if (!isQtControl(peer.kind)) {
+			return;
+		}
+		self.nodes[peer.core.address] = node;
+		peer.core.installEventFilter(self.filter);
+		QPushButton? button = peer.core as QPushButton?;
+		button?.onClicked((bool _isOn) => {
+			@weak(self)?.answer((session) => {
+				session.host.dispatchClick(node);
+			});
+		});
+		QToolButton? arrow = peer.core as QToolButton?;
+		arrow?.onClicked((bool _isOn) => {
+			@weak(self)?.answer((session) => {
+				session.host.dispatchToggle(node);
+			});
+		});
+		QCheckBox? box = peer.core as QCheckBox?;
+		if (box != null) {
+			box.onToggled((bool _isOn) => {
+				QCheckBox? changed = @weak(box);
+				if (changed != null) {
+					@weak(self)?.takeToggle(node, changed);
+				}
+			});
+		}
+		(peer.core as QComboBox?)?.onActivated((i32 index) => {
+			@weak(self)?.takeChoice(node, i64(index));
+		});
+		(peer.core as QLineEdit?)?.onTextChanged((string text) => {
+			@weak(self)?.takeText(node, text);
+		});
+		QSlider? slider = peer.core as QSlider?;
+		if (slider != null) {
+			slider.setRange(0, QT_SLIDER_PARTS);
+			slider.setSingleStep(QT_SLIDER_PARTS / 100);
+			slider.setPageStep(QT_SLIDER_PARTS / 10);
+			slider.onValueChanged((i32 part) => {
+				QSlider? moved = @weak(slider);
+				if (moved != null) {
+					@weak(self)?.takeSlider(node, moved, part);
+				}
+			});
+			slider.onSliderReleased(() => {
+				@weak(self)?.answer((session) => {
+					session.host.commitSlider(node);
+				});
+			});
+		}
+	}
+
+	public void destroyNativeNode(Handle<View> handle) {
+		self.ensureOpen();
+		QtPeer? peer = self.peers[handle];
+		if (peer == null) {
+			return;
+		}
+		self.takeOut(handle, peer);
+		if (isQtControl(peer.kind)) {
+			self.nodes.remove(peer.core.address);
+		}
+		self.peers.remove(handle);
+		self.labelTexts.forget(handle);
+		self.focusShown = self.focusShown == handle ? Handle() : self.focusShown;
+		self.mark(self.marked == handle ? Handle() : self.marked);
+		peer.menu.menu?.close();
+	}
+
+	/// The widget that the one of `peer` is in. The popovers and the dialogs are all in the window itself.
+	private QWidget? aroundOf(QtPeer peer) {
+		if (peer.parent.isNone || peer.kind == ControlKind.Window) {
+			return null;
+		}
+		return self.isInRoot(peer) ? self.window.root : self.peers[peer.parent].inside;
+	}
+
+	/// Whether it's in the window itself. A dialog is in its dark layer, and comes and goes with that.
+	private bool isInRoot(QtPeer peer) {
+		return peer.isLayer && (peer.coversWindow || self.peers[peer.parent].coversWindow != true);
+	}
+
+	/// Puts the dark layer of a dialog over the whole window, and the dialog into it.
+	private void cover(QtPeer peer) {
+		peer.coversWindow = true;
+		if (!peer.parent.isNone) {
+			peer.view.putInto(self.window.root);
+			peer.view.setVisible(peer.isShown);
+		}
+		for child in peer.children {
+			QtPeer? inner = self.peers[child];
+			if (inner != null && inner.isLayer) {
+				inner.view.putInto(peer.inside);
+				inner.view.setVisible(inner.isShown);
+			}
+		}
+	}
+
+	public void attachChild(Handle<View> parent, Handle<View> child) {
+		self.ensureOpen();
+		QtPeer? above = self.peers[parent];
+		QtPeer? peer = self.peers[child];
+		if (above == null || peer == null) {
+			return;
+		}
+		peer.parent = parent;
+		above.children.push(child);
+		peer.view.putInto(self.aroundOf(peer));
+		// Qt hides a widget that gets another parent.
+		peer.view.setVisible(peer.isShown);
+		self.setOrder(above);
+	}
+
+	public void detachChild(Handle<View> _parent, Handle<View> child) {
+		self.ensureOpen();
+		QtPeer? peer = self.peers[child];
+		if (peer != null) {
+			self.takeOut(child, peer);
+		}
+	}
+
+	private void takeOut(Handle<View> node, QtPeer peer) {
+		Vector<Handle<View>>? beside = self.peers[peer.parent].children;
+		if (beside != null) {
+			for (i64 i = beside.length - 1; i >= 0; i -= 1) {
+				if (beside[i] == node) {
+					beside.removeAt(i);
+				}
+			}
+		}
+		if (!peer.parent.isNone) {
+			peer.parent = Handle();
+			peer.view.putInto(null);
+		}
+	}
+
+	/// Puts the views in `above` over each other in their order. Those that came first are below, unless the app says otherwise.
+	private void setOrder(QtPeer above) {
+		bool isPlain = true;
+		for child in above.children {
+			isPlain = isPlain && (self.peers[child].order || 0) == 0 && self.peers[child].isLayer != true;
+		}
+		if (isPlain) {
+			return;
+		}
+		Vector<QtPeer> inOrder = [];
+		for child in above.children {
+			QtPeer? peer = self.peers[child];
+			if (peer != null) {
+				i64 place = inOrder.length;
+				while (place > 0 && (inOrder[place - 1].order > peer.order || inOrder[place - 1].isLayer && !peer.isLayer)) {
+					place -= 1;
+				}
+				inOrder.insert(place, peer);
+			}
+		}
+		for peer in inOrder {
+			peer.view.raise();
+		}
+	}
+
+	public void setMenu(Handle<View> handle, @ui Function<Vector<Command>(Point?)>? shown, Commands commands) {
+		self.ensureOpen();
+		QtPeer? peer = self.peers[handle];
+		if (peer == null) {
+			return;
+		}
+		KeptMenu? before = peer.menu;
+		peer.menu = null;
+		before.menu?.close();
+		if (shown != null) {
+			@ui Function<Vector<Command>(Point?)> asked = shown;
+			peer.menu = KeptMenu(Menu("", [], commands, () => asked(self.clicked)));
+		}
+	}
+
+	public void updateProps(ViewTree tree, Handle<View> handle, u64 changed) {
+		self.ensureOpen();
+		self.tree = tree;
+		QtPeer? peer = self.peers[handle];
+		if (peer == null) {
+			return;
+		}
+		// A new widget has the colors that Qt gives it, and its card or its own look isn't something that has changed.
+		u64 dirtyMask = changed | (peer.isNew ? QT_BOX_BITS | PROP_BIT_FOREGROUND : 0);
+		peer.isNew = false;
+		if (peer.kind == ControlKind.Window) {
+			if ((dirtyMask & PROP_BIT_TITLE) != 0) {
+				self.window.setTitle(tree.titleOf(handle));
+			}
+			return;
+		}
+		if (tree.coversWindow(handle) && !peer.coversWindow) {
+			self.cover(peer);
+		}
+		if ((dirtyMask & PROP_BIT_VISIBLE) != 0) {
+			peer.isShown = tree.isVisible(handle);
+			peer.view.setVisible(peer.isShown);
+			if (peer.isShown && self.isInRoot(peer)) {
+				peer.view.raise();
+			}
+		}
+		if ((dirtyMask & (PROP_BIT_OPACITY | PROP_BIT_ENABLED)) != 0) {
+			bool isOn = tree.isEnabled(handle);
+			bool isControl = isQtControl(peer.kind);
+			if (isControl) {
+				peer.core.setEnabled(isOn);
+			}
+			self.fade(peer, tree.opacityOf(handle) * (isOn || isControl ? 1.0 : QT_DISABLED_OPACITY));
+		}
+		if ((dirtyMask & PROP_BIT_Z_INDEX) != 0) {
+			peer.order = tree.zIndexOf(handle);
+			QtPeer? above = self.peers[peer.parent];
+			if (above != null) {
+				self.setOrder(above);
+			}
+		}
+		self.controls.update(tree, handle, peer, dirtyMask);
+		Handle<View> opener = peer.kind == ControlKind.Label && (dirtyMask & (PROP_BIT_TEXT | PROP_BIT_TITLE)) != 0 ? openerOf(tree, handle) : Handle();
+		QtPeer? arrow = self.peers[opener];
+		if (arrow != null) {
+			self.controls.nameOpener(tree, opener, arrow);
+		}
+		if ((dirtyMask & (QT_BOX_BITS | (peer.isPicture ? QT_PICTURE_BITS : 0))) != 0) {
+			self.dress(tree, handle, peer);
+		}
+		if ((dirtyMask & PROP_BIT_FOCUSED) != 0) {
+			self.showFocus(tree, handle);
+		}
+		if ((dirtyMask & PROP_BIT_LAYOUT) != 0) {
+			self.leave(peer, tree.isLeaving(handle));
+			self.syncScroll(tree, handle, peer);
+		}
+	}
+
+	/// A view that goes is seen until it has faded, and gets nothing from a person any more.
+	private void leave(QtPeer peer, bool isLeaving) {
+		if (isLeaving != peer.isLeaving) {
+			peer.isLeaving = isLeaving;
+			peer.view.setAttribute(QtWidgetAttribute.WA_TransparentForMouseEvents, isLeaving);
+		}
+	}
+
+	private void fade(QtPeer peer, f64 opacity) {
+		QGraphicsOpacityEffect? effect = peer.effect;
+		if (effect == null) {
+			if (opacity >= 1.0) {
+				return;
+			}
+			effect = makeQGraphicsOpacityEffect(self.qt);
+			peer.view.setGraphicsEffect(effect);
+			peer.effect = effect;
+		}
+		effect.setOpacity(opacity);
+		effect.setEnabled(opacity < 1.0);
+	}
+
+	/// Has the box behind a view, and the picture in it, drawn again with the colors of now.
+	private void dress(ViewTree tree, Handle<View> node, QtPeer peer) {
+		if (!peer.isDrawn) {
+			return;
+		}
+		QtBoxLook look = qtBoxOf(tree, node, peer.kind, self.colors);
+		bool isPicture = peer.isPicture;
+		if (!look.isSeen && !isPicture) {
+			peer.draw(null);
+			return;
+		}
+		peer.draw((painter) => {
+			QtBackend? own = @weak(self);
+			Size size = Size(peer.frame.width, peer.frame.height);
+			if (own == null || !tree.isValid(node)) {
+				return;
+			}
+			if (look.isSeen) {
+				own.pictures.box(painter, Rect(0.0, 0.0, size.width, size.height), look);
+			}
+			if (isPicture) {
+				own.pictures.draw(painter, tree, node, size, own.scale);
+			}
+		});
+	}
+
+	// The keys.
+
+	private void showFocus(ViewTree tree, Handle<View> node) {
+		bool isFocused = tree.isFocused(node);
+		if (isFocused != (self.focusShown == node)) {
+			self.focusShown = isFocused ? node : Handle();
+			self.giveKeys();
+		}
+		if (tree.showsFocus(node) && !self.isControl(node)) {
+			self.mark(node);
+		} else if (self.marked == node) {
+			self.mark(Handle());
+		}
+	}
+
+	/// Gives the keys to the control that has the focus, or to the window.
+	private void giveKeys() {
+		QtPeer? peer = self.peers[self.focusShown];
+		QWidget to = peer != null && isQtControl(peer.kind) ? peer.core : self.window.root;
+		if (!to.hasFocus()) {
+			to.setFocus(QtFocusReason.OtherFocusReason);
+		}
+	}
+
+	/// Shows the mark of the keys around `node`, or none.
+	private void mark(Handle<View> node) {
+		self.marked = node;
+		QtPeer? peer = self.peers[node];
+		QtBox? ring = self.ring;
+		if (peer == null) {
+			ring?.setVisible(false);
+			return;
+		}
+		if (ring == null) {
+			ring = QtBox(self.qt);
+			ring.setAttribute(QtWidgetAttribute.WA_TransparentForMouseEvents, true);
+			ring.putInto(self.window.root);
+			ring.paints = (painter) => {
+				QtBackend? own = @weak(self);
+				if (own != null) {
+					Size size = own.markedSize;
+					own.pictures.box(painter, Rect(0.0, 0.0, size.width, size.height), QtBoxLook(null, own.colors.of(Ink.Accent), RING_WIDTH, BREEZE_CORNER));
+				}
+			};
+			self.ring = ring;
+		}
+		ring.setGeometry(qRectOf(i64(Math.floor(peer.rect.x)), i64(Math.floor(peer.rect.y)), i64(Math.ceil(peer.rect.width)), i64(Math.ceil(peer.rect.height))));
+		ring.setVisible(true);
+		ring.raise();
+	}
+
+	private Size markedSize {
+		get {
+			Rect rect = self.peers[self.marked].rect || Rect();
+			return Size(Math.ceil(rect.width), Math.ceil(rect.height));
+		}
+	}
+
+	// Their places.
+
+	public void beginBatchArrange() {
+		self.ensureOpen();
+	}
+
+	public void arrangeNode(Handle<View> handle, f64 x, f64 y, f64 width, f64 height) {
+		self.ensureOpen();
+		if (!Math.isFinite(x) || !Math.isFinite(y) || !Math.isFinite(width) || !Math.isFinite(height) || width < 0.0 || height < 0.0) {
+			throw InvalidArgumentError("QtBackend.arrangeNode requires finite non-negative geometry");
+		}
+		QtPeer? peer = self.peers[handle];
+		if (peer == null) {
+			return;
+		}
+		peer.rect = Rect(x, y, width, height);
+		if (peer.kind != ControlKind.Window) {
+			self.placeAgain(handle, peer);
+		}
+		if (self.marked == handle) {
+			self.mark(handle);
+		}
+	}
+
+	public void shiftNode(Handle<View> handle, f64 x, f64 y) {
+		self.ensureOpen();
+		QtPeer? peer = self.peers[handle];
+		if (peer != null && peer.kind != ControlKind.Window) {
+			peer.shift = Point(x, y);
+			self.placeAgain(handle, peer);
+		}
+	}
+
+	public void endBatchArrange() {}
+
+	/// The point of the window at which the places of the views in `parent` begin.
+	private Point originIn(Handle<View> parent) {
+		QtPeer? peer = self.peers[parent];
+		if (peer == null || peer.kind == ControlKind.Window) {
+			return Point(0.0, 0.0);
+		}
+		QtScroll? scroll = peer.scroll;
+		// Qt has the widget at a whole point, so what is in it is counted from there.
+		Point at = Point(Math.round(peer.rect.x), Math.round(peer.rect.y));
+		return scroll == null ? at : Point(at.x - (scroll.across.shown - scroll.across.start), at.y - (scroll.down.shown - scroll.down.start));
+	}
+
+	/// Puts the widget of `node` where its node is. Both edges are at whole points, so neighbours still touch.
+	private void placeAgain(Handle<View> node, QtPeer peer) {
+		Point origin = self.isInRoot(peer) ? Point(0.0, 0.0) : self.originIn(peer.parent);
+		f64 left = Math.round(peer.rect.x - origin.x);
+		f64 top = Math.round(peer.rect.y - origin.y);
+		f64 width = Math.max(0.0, Math.round(peer.rect.right - origin.x) - left);
+		f64 height = Math.max(0.0, Math.round(peer.rect.bottom - origin.y) - top);
+		Rect frame = Rect(left + Math.round(peer.shift.x), top + Math.round(peer.shift.y), width, height);
+		Rect before = peer.frame;
+		if (frame == before) {
+			return;
+		}
+		peer.frame = frame;
+		peer.view.setGeometry(qRectOf(i64(frame.x), i64(frame.y), i64(width), i64(height)));
+		if (width == before.width && height == before.height) {
+			return;
+		}
+		QtScroll? scroll = peer.scroll;
+		if (scroll != null) {
+			scroll.area.setGeometry(qRectOf(0, 0, i64(width), i64(height)));
+			self.showContent(peer, scroll, Size(scroll.across.content, scroll.down.content), Point(scroll.across.shown, scroll.down.shown));
+		}
+		ViewTree? tree = self.tree;
+		if (tree != null && tree.isValid(node)) {
+			self.controls.fit(tree, node, peer);
+		}
+	}
+
+	// Scrolling.
+
+	private void syncScroll(ViewTree tree, Handle<View> node, QtPeer peer) {
+		QtScroll? scroll = peer.scroll;
+		if (scroll == null) {
+			return;
+		}
+		scroll.showBars(tree, node, self.barRoom);
+		f64 zoom = tree.viewportZoomOf(node);
+		Size content = Size(tree.viewportContentWidthOf(node) * zoom, tree.viewportContentHeightOf(node) * zoom);
+		self.showContent(peer, scroll, content, Point(tree.viewportScrollXOf(node) * zoom, tree.viewportScrollYOf(node) * zoom));
+	}
+
+	/// Shows a content of the size `content` from `at` on in a scroll view.
+	private void showContent(QtPeer peer, QtScroll scroll, Size content, Point at) {
+		Size shown = scroll.shownIn(Size(peer.rect.width, peer.rect.height));
+		bool isWider = scroll.across.resize(content.width, shown.width);
+		bool isLonger = scroll.down.resize(content.height, shown.height);
+		bool wasMoving = scroll.isMoving;
+		scroll.isMoving = true;
+		try {
+			if (isWider || isLonger) {
+				scroll.document.resize(QSize(i32(Math.ceil(scroll.across.length)), i32(Math.ceil(scroll.down.length))));
+			} else if (Math.round(at.x) == Math.round(scroll.across.shown) && Math.round(at.y) == Math.round(scroll.down.shown)) {
+				return;
+			}
+			f64 startX = scroll.across.start;
+			f64 startY = scroll.down.start;
+			scroll.barAcross.setValue(i32(Math.round(scroll.across.show(at.x))));
+			scroll.barDown.setValue(i32(Math.round(scroll.down.show(at.y))));
+			if (startX != scroll.across.start || startY != scroll.down.start) {
+				self.placeChildren(peer);
+			}
+		} finally {
+			scroll.isMoving = wasMoving;
+		}
+	}
+
+	/// Puts what is in a scroll view at its place again, after the document has begun to show another part of a long content.
+	private void placeChildren(QtPeer peer) {
+		for child in peer.children {
+			QtPeer? inner = self.peers[child];
+			if (inner != null) {
+				self.placeAgain(child, inner);
+			}
+		}
+	}
+
+	/// Tells the session where a person has scrolled a scroll view, and shows at once what is seen there.
+	/// Scrolls `node` by `by` points as the wheel, a fling and its bar do, for a test.
+	public void turnBar(Handle<View> node, f64 by) {
+		self.peers[node].scroll?.turn(by);
+	}
+
+	private void followScroll(Handle<View> node) {
+		QtPeer? peer = self.peers[node];
+		QtScroll? scroll = peer.scroll;
+		if (peer == null || scroll == null || scroll.isMoving) {
+			return;
+		}
+		self.answer((session) => {
+			ViewTree tree = session.host.tree;
+			if (!tree.isValid(node)) {
+				return;
+			}
+			f64 fromX = scroll.across.shown;
+			f64 fromY = scroll.down.shown;
+			f64 startX = scroll.across.start;
+			f64 startY = scroll.down.start;
+			f64 toX = scroll.across.follow(f64(scroll.barAcross.value()));
+			f64 toY = scroll.down.follow(f64(scroll.barDown.value()));
+			if (startX != scroll.across.start || startY != scroll.down.start) {
+				scroll.isMoving = true;
+				try {
+					scroll.barAcross.setValue(i32(Math.round(scroll.across.document)));
+					scroll.barDown.setValue(i32(Math.round(scroll.down.document)));
+					self.placeChildren(peer);
+				} finally {
+					scroll.isMoving = false;
+				}
+			}
+			if (toX != fromX || toY != fromY) {
+				f64 zoom = tree.viewportZoomOf(node);
+				tree.setViewportCamera(node, toX / zoom, toY / zoom, zoom);
+				session.host.dispatchScroll(node, toX - fromX, toY - fromY);
+			}
+		});
+	}
+
+	@closes @noThrow public void close() {
+		if (self.isClosed) {
+			return;
+		}
+		self.isClosed = true;
+		self.filter.backend = null;
+		try {
+			self.qt.whenReady(self.window.handle, null);
+			for peer in self.peers.slots {
+				peer.menu.menu?.close();
+			}
+			self.peers.clear();
+			self.nodes.clear();
+		} catch (IError error) {
+			self.qt.fail(error);
+		}
+		self.session = null;
+		self.tree = null;
+		self.ring = null;
+		self.window.close();
+	}
+
+	~QtBackend() {
+		self.close();
+	}
+}

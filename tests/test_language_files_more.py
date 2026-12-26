@@ -870,6 +870,8 @@ class LanguageFilesMore(Case):
         for label, path, old, new, expected in (
             ("layout non-pow2", "language/btrc.btrd", "@layout(4, 4)", "@layout(4, 3)", "power-of-two"),
             ("layout zero", "language/btrc.btrd", "@layout(4, 4)", "@layout(0, 4)", "positive size"),
+            ("two numbers", "language/vectors.btrd", "@components(2)", "@components(2, 3)", "one positive whole number"),
+            ("two ranges", "language/btrc.btrd", "@layout(4, 4)", "@range(0, 1) @layout(4, 4)", "a type has one @range"),
             ("derives non-gen", "language/btrc.btrd", "@layout(4, 4)\ntype i32;",
              "@layout(4, 4)\n@derives(plain)\ntype i32;", "generic type"),
             ("derives neg min", "language/structs.btrd", "minFields = 1", "minFields = -1", "minFields"),

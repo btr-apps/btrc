@@ -16,7 +16,7 @@ from . import (bind_cb, bind_checks, bind_emit, bind_headers, bind_load, bind_st
 from .bind_classify import Classifier
 from .bind_com import c_name
 from .bind_emit import emit_module  # noqa: F401
-from .bind_shared import check_bind, dedup_link_flags, finalize_flags
+from .bind_shared import dedup_link_flags, finalize_flags
 from .bind_resources import name_errors
 from .conventions import BindingError, RawUnit
 from .scheduler import Again, Job
@@ -76,10 +76,13 @@ def entries_of(data: dict, host: str, surf: conventions.Surface) -> tuple[list[d
             if host in (each.get("os") or [host])], wrong
 
 
-def platform_files(root: str, data: dict, host: str, files: list[str]) -> tuple[dict[str, str], list[str]]:
-    """The module that each platform file is if it isn't named after it, "" for a file of other systems, and what is
-    wrong."""
-    names, wrong = {}, []
+def platform_files(root: str, data: dict, host: str, files: list[str]) -> tuple[dict[str, str], dict, list[str]]:
+    """The module that each platform file is if it isn't named after it, "" for a file of other systems, what an error
+    says of the systems of each module or file that is for others alone, and what is wrong."""
+    names, wrong, others = {}, [], {}
+    for each in data.get("native", {}).get("bindings", ()):
+        if host not in each.get("os", [host]):
+            others.setdefault(each["module"], []).extend(each["os"])
     for each in data.get("platform", {}).get("modules", ()):
         # `modules` lists files that keep their own names; `module` and `file` name the module that a file is.
         if each.keys() not in ({"os", "modules"}, {"os", "module", "file"}) or not all(each.values()):
@@ -90,11 +93,13 @@ def platform_files(root: str, data: dict, host: str, files: list[str]) -> tuple[
             path = str(Path(root, file))
             if host not in each["os"]:
                 names.setdefault(path, "")
+                others.setdefault(each.get("module", path), []).extend(each["os"])
                 continue
             names[path] = each.get("module")
             if path not in files:
                 wrong.append(f"cannot locate platform module '{file}'")
-    return {path: name for path, name in names.items() if name is not None}, wrong
+    return {path: name for path, name in names.items() if name is not None}, {
+        name: f"{host}: it is for {', '.join(dict.fromkeys(each))}" for name, each in others.items()}, wrong
 
 
 def resolve_inputs(root: str, entry: dict, loaded, target: str = "") -> tuple[
@@ -120,9 +125,10 @@ def resolve_inputs(root: str, entry: dict, loaded, target: str = "") -> tuple[
     except reader.LanguageError as err:
         wrong.append(str(err))
     takes = {"c": ("sdk-header", "header"), "java": ("jar", "sdk-jar"), "idl": ("idl",)}
+    takes |= {"cxx": takes["c"], "winmd": takes["idl"]}
     wrong += [f"'{key}' is not valid for '{conv.reader}' conventions" for keys in takes.values() for key in keys
               if conv and entry.get(key) and key not in takes[conv.reader]]
-    if not wrong and conv.reader == "c":  # the C compiler finds the headers
+    if not wrong and takes[conv.reader] == takes["c"]:  # the compiler finds the headers
         files += [(name, key == "sdk-header", "") for key in takes["c"] for name in entry.get(key, ())]
         files += [(name, False, path) for name in entry.get("declarations", ())
                   for path in locate(name, f"there's no {name}, and `btrc-build bind` writes it")]
@@ -138,11 +144,8 @@ def resolve_inputs(root: str, entry: dict, loaded, target: str = "") -> tuple[
                 wrong.append(f"sdk-jar '{name}' escapes SDKROOT")
             else:
                 files += [(name, True, path) for path in locate(name, f"cannot locate sdk-jar '{name}'", sdk)]
-                for path in (str(real.parent / each) for each in conv.syntax.get("java_versions", ())):
-                    if os.path.isfile(path):
-                        files.append((name, True, path))
-                    else:
-                        absent.append(path)
+                files += [(name, True, path) for each in conv.syntax.get("java_versions", ()) for path in locate(
+                    each, f"there's no {each} beside '{name}', and it says what an older system hasn't", real.parent)]
     return files, convs, absent, [f"{entry['module']}: {why}" for why in wrong], other if other != target else ""
 
 
@@ -222,18 +225,18 @@ def note_files(source: bind_headers.Source, own: list[Path], names: list[str], s
                 seen[1][place] = None
 
 
-def ask_reader(conv: conventions.Convention, names: list[str], paths: list[str], module="") -> list[bind_headers.Rows]:
-    """What tools/declaration-readers finds in files that aren't C headers: the functions and constants with these
-    names, and the types that they need, or the files of a package with this name, each with its text."""
-    wanted = {"reader": conv.reader, "syntax": conv.syntax, "types": [*conv.type_maps], "names": names,
-              "threads": conv.rules_of("thread"), "module": module}
-    return [*map(bind_headers.Rows, bind_headers.ask(conv, "declaration-readers", json.dumps(wanted).encode(), *(
-        part for path in paths for part in (os.fsencode(path), Path(path).read_bytes()))))]
+def request_of(conv: conventions.Convention, names: list[str], module="") -> dict:
+    """What a tool has to know to read files that aren't C headers: the functions and constants with these names are
+    wanted, and the types that they need, or the files of a package with this name."""
+    return {"reader": conv.reader, "syntax": conv.syntax, "types": [*conv.type_maps], "names": names,
+            "threads": conv.rules_of("thread"), "module": module}
 
 
 def read_foreign(conv: conventions.Convention, names: list[str], paths: list[str]) -> RawUnit:
     """The declarations in such files. No package that a tool is built from has a binding of one."""
-    return RawUnit(*ask_reader(conv, names, paths))
+    wanted = json.dumps(request_of(conv, names)).encode()
+    return RawUnit(*map(bind_headers.Rows, bind_headers.ask(conv, "declaration-readers", wanted, *(
+        part for path in paths for part in (os.fsencode(path), Path(path).read_bytes())))))
 
 
 def read_unit(job: dict, loaded, surf: conventions.Surface, seen: tuple[dict, dict] = ({}, {}),
@@ -241,8 +244,8 @@ def read_unit(job: dict, loaded, surf: conventions.Surface, seen: tuple[dict, di
     """Reads the foreign declarations of a job as a build does. `seen` gets the digest of each header, and the places
     without one. `statements` gets the tokens of each name's declaration."""
     all_convs = conventions.load_conventions(loaded, [(rel, Path(real)) for rel, real in job.get("conv_files", ())])
-    check_bind((conv := all_convs.get(job["conventions"])) is None, f"unknown convention '{job['conventions']}'")
-    conv = bind_load.for_system(replace(conv, store=job["store"]), job["target"], [*job["flags"], *(
+    conv = replace(all_convs[job["conventions"]], store=job["store"])
+    conv = bind_load.for_system(conv, job["target"], [*job["flags"], *(
         text for row in loaded.targets[job["target"]].target.all("predefined") for text in row.texts())])
     if conv.reader != "c":
         paths = [real for _, _, real in job["files"]]
@@ -424,12 +427,14 @@ def bindings(run, root: str):
     host = active_os(surf, run.target.name)
     found, libraries, files = yield [("manifest", root), ("libraries", root), ("files", root)]
     active, wrong = entries_of(found["data"], host, surf)
-    names, more = platform_files(root, found["data"], host, files)
+    names, others, more = platform_files(root, found["data"], host, files)
     wrong += more + [f"invalid platform module name '{name}'" for name in names.values()
                      if name and run.unnamed(name.split(".")) is not None]
     entries, shares, folder = {}, {}, bind_dir(run, root)
     for entry in active if not wrong else ():
         name = entry["module"]
+        if entry.get("declarations", ("",))[0].endswith("btrc.toml"):  # `btrc-build bind` makes this package
+            continue
         path = os.path.join(folder, f"{name}.{run.language.name}")
         if path in entries or run.unnamed(name.split(".")) is not None:
             wrong.append(f"{'duplicate binding module' if path in entries else 'invalid binding module name'} '{name}'")
@@ -439,7 +444,8 @@ def bindings(run, root: str):
         entry["shares"], more = yield from shared_classes(run, root, entries, entry)
         entries[path], shares[path] = [name, host, json.dumps(entry, sort_keys=True)], [*entry["shares"]]
         wrong += more
-    return {"entries": entries, "shares": shares, "names": names, "diagnostics": found["diagnostics"] + stated(wrong)}
+    return {"entries": entries, "shares": shares, "names": names, "others": others,
+            "diagnostics": found["diagnostics"] + stated(wrong)}
 
 
 def link_flags(run):

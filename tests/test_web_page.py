@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import functools
 import http.server
+import json
+import subprocess
 import sys
 import tempfile
 import threading
@@ -14,7 +17,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "engine" / "python"), str(ROOT / "tests")]
 
 from tests import real_headers, web_chrome  # noqa: E402
-from tests.devices import device, run_on  # noqa: E402
+from tests.devices import Streams, device, run_on  # noqa: E402
+from tests.devices.page import Page  # noqa: E402
 from manifests import manifest  # noqa: E402
 
 
@@ -123,9 +127,114 @@ void main(Vector<string> args) {
 }
 """
 
+# Eight threads that each keep 100 blocks of 300,000 bytes, and look at them at the end.
+KEEPS = """import Library.Core.Concurrency.Task;
+import Library.Core.Time.Clock;
 
-class ChromeTest(unittest.TestCase):
-    """Builds programs for the web and opens them in Chrome."""
+i64 wrongBlocks(i64 task) {
+	Vector<MemoryRange<u8>> blocks = [];
+	for (i64 index = 0; index < 100; index += 1) {
+		MemoryRange<u8> block = MemoryRange.allocate<u8>(300000);
+		block.fill(u8(task * 20 + index % 20 + 1));
+		blocks.push(block);
+		Clock.sleepMillis(1);
+	}
+	i64 wrong = 0;
+	for (i64 index = 0; index < 100; index += 1) {
+		u8 wanted = u8(task * 20 + index % 20 + 1);
+		bool isRight = true;
+		for value in blocks[index] { isRight = isRight && value == wanted; }
+		if (!isRight) { wrong += 1; }
+	}
+	return wrong;
+}
+
+void main() {
+	Vector<Task<i64>> running = [];
+	for (i64 task = 0; task < 8; task += 1) {
+		i64 own = task;
+		running.push(spawn(() => wrongBlocks(own)));
+	}
+	i64 wrong = 0;
+	for each in running { wrong += each.join(); }
+	Console.print(f"{wrong} wrong");
+}
+"""
+
+# A script of the page that takes memory for itself, one page at a time, for as long as the program runs, and writes in it.
+TAKES = """const Made = WebAssembly.Memory, own = [];
+let made;
+WebAssembly.Memory = function (asked) {
+	made = new Made(asked);
+	setInterval(() => {
+		if (own.length < 1000) {
+			const at = made.grow(1) * 65536;
+			new Uint8Array(made.buffer, at, 65536).fill(170);
+			own.push(at);
+		}
+	}, 1);
+	return made;
+};
+const taken = () => [own.length, own.filter((at) => new Uint8Array(made.buffer, at, 65536).some((byte) => byte !== 170)).length,
+	own.filter((at, index) => index > 0 && at > own[index - 1] + 65536).length];
+"""
+
+
+READER = """import Library.Core.Bytes.ByteStream;
+import Library.System.{App, File};
+
+void show(string name, Function<string()> does) {
+	try {
+		Console.print(f"{name}: {does()}");
+	} catch (PlatformError error) {
+		Console.print(f"{name}: {error.kind}, {error.message()}");
+	}
+}
+
+i64 sumOf(MemoryRange<u8> bytes) {
+	i64 sum = 0;
+	for each in bytes {
+		sum = (sum * 31 + i64(each)) % 1000003;
+	}
+	return sum;
+}
+
+string streamed(string name) {
+	MemoryRange<u8> buffer = MemoryRange.allocate<u8>(700001);
+	i64 all = 0;
+	i64 sum = 0;
+	IByteStream stream = App.file(name).openRead();
+	try {
+		i64 count = stream.read(buffer);
+		while (count > 0) {
+			all += count;
+			for (i64 i = 0; i < count; i += 1) {
+				sum = (sum * 31 + i64(buffer[i])) % 1000003;
+			}
+			count = stream.read(buffer);
+		}
+	} finally {
+		stream.close();
+	}
+	return f"{all} bytes, {sum}";
+}
+
+void main() {
+	show("text", () => App.file("help/first 100%?.txt").readText());
+	show("whole", () => f"{sumOf(App.file("song.bin").readBytes())}");
+	show("streamed", () => streamed("song.bin"));
+	show("empty", () => streamed("help/empty.txt"));
+	show("path", () => App.file("song.bin").path || "none");
+	show("missing", () => App.file("help/none.txt").readText());
+	show("folder", () => File.readText("/etc/none.txt"));
+}
+"""
+
+
+class PageTest(unittest.TestCase):
+    """Builds programs for the web and opens them in a browser."""
+
+    browser = web_chrome.Chrome
 
     def setUp(self):
         if why := device("chrome-one-thread").missing():
@@ -142,19 +251,19 @@ class ChromeTest(unittest.TestCase):
         (package / "Main.btrc").write_text(source)
         return device("chrome-one-thread").built(package)
 
-    def open(self, program: Path, lines: int = 0) -> web_chrome.Chrome:
+    def open(self, program: Path, lines: int = 0) -> web_chrome.Browser:
         folder = program.parent / "page"
         web_chrome.write_page(program, folder)
         server = web_chrome.Server(folder)
         self.addCleanup(server.close)
-        chrome = web_chrome.Chrome(seconds=240)
-        self.addCleanup(chrome.close)
-        chrome.open(server.url)
-        chrome.wait_lines(lines)
-        return chrome
+        browser = self.browser(seconds=240)
+        self.addCleanup(browser.close)
+        browser.open(server.url)
+        browser.wait_lines(lines)
+        return browser
 
 
-class WebPageTest(ChromeTest):
+class WebPageTest(PageTest):
     def test_random_bytes_come_from_the_browser_and_an_error_there_reaches_the_program(self):
         program = self.program("Random", """import Library.Crypto.{KeyPair, NISTCurve, SystemRandom};
 
@@ -203,6 +312,54 @@ void main() {
             "small: HTTP body exceeds the limit of 100 bytes"])
         self.assertEqual(set(run_on("chrome-one-thread", package, [address], timeout=240).output.splitlines()),
                          {f"{name}: ErrorKind.Unsupported" for name in ("get", "post", "bytes", "missing", "moved", "closed", "late", "drips", "interim", "refused", "stays", "small")})
+
+    def test_memory_that_a_script_of_the_page_takes_is_in_no_block(self):
+        package = self.folder / "Keeps"
+        package.mkdir()
+        (package / "btrc.toml").write_text(manifest("Keeps", "Library.Core"))
+        (package / "Main.btrc").write_text(KEEPS)
+        program = device("chrome").built(package)
+        with (Page(program, [], self.folder, memory=1 << 30) as page, web_chrome.Chrome(seconds=300) as chrome,
+              tempfile.TemporaryFile() as output):
+            chrome.send("Page.addScriptToEvaluateOnNewDocument", source=TAKES)
+            chrome.open(page.url)
+            status = page.result(240, Streams(0, output, output), chrome.told)
+            output.seek(0)
+            self.assertEqual((status, output.read()), (0, b"0 wrong\n"), chrome.told())
+            taken, changed, apart = chrome.ask("taken()")
+            self.assertGreater(taken, 10)
+            self.assertEqual(changed, 0)
+            self.assertGreater(apart, 5)  # the program got memory between two of the script's
+
+    def test_a_program_reads_the_files_that_its_app_brings(self):
+        """The bundle is what a person puts on a server, so the program runs from there."""
+        package, song = self.folder / "Reader", bytes(each * each % 251 for each in range(2500000))
+        (package / "help").mkdir(parents=True)
+        (package / "btrc.toml").write_text(manifest("Reader", "Library.Core", "Library.System") + '\n[app]\nfiles = ["song.bin", "help/"]\n')
+        (package / "Main.btrc").write_text(READER)
+        (package / "song.bin").write_bytes(song)
+        (package / "help/first 100%?.txt").write_text("how to sing")
+        (package / "help/empty.txt").write_text("")
+        total = functools.reduce(lambda sum, each: (sum * 31 + each) % 1000003, song, 0)
+        chrome, room, output = device("chrome"), self.folder / "room", self.folder / "output"
+        room.mkdir()
+        program = chrome.bundled(package, bundle := self.folder / "bundle")
+        self.assertEqual({each["name"]: each["bytes"] for each in json.loads((bundle / "bundle.json").read_text())["outputs"] if each["name"].startswith("Files/")},
+                         {"Files/song.bin": len(song), "Files/help/first 100%?.txt": 11, "Files/help/empty.txt": 0})
+        with output.open("wb", buffering=0) as file:
+            chrome.run(program, [], 240, room, Streams(subprocess.DEVNULL, file, subprocess.STDOUT), {})
+        self.assertEqual(output.read_text().splitlines()[:6], [
+            "text: how to sing", f"whole: {total}", f"streamed: {len(song)} bytes, {total}", "empty: 0 bytes, 0", "path: none",
+            "missing: ErrorKind.NotFound, App.file 'help/none.txt': the app brings no such file. It has help/empty.txt, help/first 100%?.txt, song.bin"])
+
+    def test_a_page_has_no_files_and_one_without_threads_cannot_wait_for_the_app_s(self):
+        """A page of its own, as a person opens it. The one of a device gives its program a folder."""
+        chrome = self.open(self.program("Alone", READER, "Library.System"), 7)
+        cannot = "a page with one thread can't wait for an answer. A program without a window can, if it's built with `--processor wasm32_threads`"
+        self.assertEqual(chrome.lines[:7], [
+            f"{what}: ErrorKind.Unsupported, App.file '{name}': {cannot}" for what, name in (
+                ("text", "help/first 100%?.txt"), ("whole", "song.bin"), ("streamed", "song.bin"), ("empty", "help/empty.txt"), ("path", "song.bin"),
+                ("missing", "help/none.txt"))] + ["folder: ErrorKind.Unsupported, File.openRead '/etc/none.txt': a page has no files"])
 
     def test_a_program_ends_before_main_with_the_name_of_a_function_that_nobody_has(self):
         page = web_chrome.page_of(self.program("Page", 'void main() { Console.print("ran"); }\n').read_bytes())
