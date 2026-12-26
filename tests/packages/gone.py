@@ -212,9 +212,11 @@ def delete(root: Path, package: str, ours: str, going: dict[str, list[str]]) -> 
 
 
 def settled(folder: Path, ours: str, names: list[str]) -> bool:
-    """Whether what stands for a test is in modules that nobody writes again, so that its Python form isn't needed."""
+    """Whether what stands for a test is in modules that nobody writes again, so that its Python form isn't needed. A module of wrong
+    programs can stand for one with its own name."""
     texts = [[text for path in (folder / name.split(" ")[0]).rglob("*.btrc") if "build" not in path.parts
-              and re.search(rf"\b{name.split(' ')[1]}\b", text := path.read_text())] for name in names]
+              and (re.search(rf"\b{name.split(' ')[1]}\b", text := path.read_text()) or path.stem.lower() == name.split(" ")[1].lower())]
+             for name in names]
     return all(found and not any(text.startswith(ours) for text in found) for found in texts)
 
 
