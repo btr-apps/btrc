@@ -41,11 +41,35 @@ FREE = 82e9  # bytes of the disk that stay free
 PATIENCE = 300  # seconds that a program may take at least: a test's own limit is for this computer when it does nothing else
 
 
+def parent(number: int) -> int:
+    return int(Path(f"/proc/{number}/stat").read_text().rpartition(")")[2].split()[1])
+
+
+def spare_others(name: str) -> None:
+    """Lets a test send signals only to itself and to what it started. A process number that it has from its program is one of the device,
+    and here a process that has nothing to do with the test."""
+    for function in ("kill", "killpg"):
+        original = getattr(os, function)
+
+        def send(number: int, what: int, original=original) -> None:
+            above = number
+            while above not in (0, 1, os.getpid()):
+                try:
+                    above = parent(above)
+                except FileNotFoundError:  # it has ended, or the number stands for a group or for every process
+                    break
+            if above != os.getpid():
+                raise RuntimeError(f"this test didn't start process {number}: is it a number from {name}?")
+            original(number, what)
+
+        setattr(os, function, send)
+
+
 def listening() -> set[tuple[str, int]]:
     """The ports, of "tcp" or "udp", on which the test that started this process listens, or a program that it started."""
     test = os.getppid()
     while test > 1 and b"tests.devices.suite" not in Path(f"/proc/{test}/cmdline").read_bytes().split(b"\0"):
-        test = int(Path(f"/proc/{test}/stat").read_text().rpartition(")")[2].split()[1])
+        test = parent(test)
     own, family = set(), [test]
     for each in family:
         with contextlib.suppress(OSError):  # one that has just ended
@@ -300,6 +324,8 @@ def main(words: list[str]) -> int:
     if words[0] == "tests":
         replace_build(words[1])
         be_patient(words[2:])
+        if Path("/proc").exists():  # a program on the simulator is a process of the Mac itself
+            spare_others(words[1])
         started(device(words[1]))
         unittest.main(module=None, argv=["tests", *words[2:]], testRunner=unittest.TextTestRunner(resultclass=Lines, stream=sys.stderr))
     name, jobs, names = words[0], int(words[1]), words[2:]

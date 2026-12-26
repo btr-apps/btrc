@@ -16,6 +16,7 @@ import os
 import re
 import shlex
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -219,7 +220,9 @@ class Emulator(Device):
         self.adb("shell", "svc power stayon true; wm dismiss-keyguard")
 
     def stop(self) -> None:
-        self.adb("emu", "kill")
+        process = self.home / f"{self.name}.pid"  # `adb emu kill` needs a password from the home folder, which another emulator may have changed
+        if self.booting(process):
+            os.kill(int(process.read_text()), signal.SIGTERM)
 
     def built(self, package: Path) -> Path:
         return package if package.suffix == ".apk" else super().built(package)

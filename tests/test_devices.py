@@ -4,11 +4,15 @@ output and a file.
     nix develop -c env PYTHONPATH=.:tests:engine/python python3 -B -m unittest tests.test_devices
 """
 
+import os
+import signal
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
-from tests.devices import DEVICES, Missing, available, device, run_on
+from tests.devices import DEVICES, Missing, available, device, run_on, suite
 
 HERE = Path(__file__).parent / "devices"
 PROGRAM, RANDOM = HERE / "program", HERE / "random"
@@ -49,6 +53,19 @@ class TestDevices(unittest.TestCase):
             if not available(name):
                 with self.assertRaisesRegex(Missing, f"no {name} here: ."):
                     run_on(name, PROGRAM)
+
+    @unittest.skipUnless(Path("/proc").exists(), "the only device of a Mac is the simulator, whose programs are processes of the Mac")
+    def test_a_process_number_of_a_device_ends_nothing_here(self):
+        with mock.patch.multiple(os, kill=os.kill, killpg=os.killpg), subprocess.Popen(["sleep", "60"], start_new_session=True) as own:
+            other = subprocess.run(["sh", "-c", "sleep 60 > /dev/null 2>&1 & echo $!"], capture_output=True, text=True, check=True).stdout  # has lost its parent
+            suite.spare_others("toaster")
+            for number in (int(other), os.getppid(), 1, 0, -1, -own.pid):
+                with self.subTest(number), self.assertRaisesRegex(RuntimeError, f"didn't start process {number}: is it a number from toaster"):
+                    os.kill(number, signal.SIGKILL if number == int(other) else 0)
+            self.assertTrue(Path("/proc", other.strip()).exists())
+            os.killpg(own.pid, signal.SIGKILL)
+            self.assertEqual(own.wait(60), -signal.SIGKILL)
+        os.kill(int(other), signal.SIGKILL)
 
     def test_a_device_that_nobody_knows(self):
         with self.assertRaisesRegex(ValueError, "there's no device 'toaster'"):
