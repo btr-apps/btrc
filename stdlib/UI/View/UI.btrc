@@ -92,8 +92,16 @@ public class UI {
 	/// On an iPhone an app has one window, so the command isn't there, as in an app without `newWindow`. A new window is no step of
 	/// undo, and neither is closing it.
 	///
-	/// Some systems have to know of `newWindow` before the app runs, so its btrc.toml says it too: `many-windows = true` under `[app]`.
-	/// The tool that packs the app tells the system. An app whose package says something else than its `newWindow` doesn't start.
+	/// Some systems have to know before the app runs that it can have more than one window. So its btrc.toml says that too, for an app
+	/// with a `newWindow` and for one that opens several windows at its start:
+	///
+	/// ```toml
+	/// [app]
+	/// many-windows = true
+	/// ```
+	///
+	/// The tool that packs the app tells the system. An app whose package says something else than what it does fails at its start, on
+	/// iPad, Android and Linux with GTK. macOS and Windows need no such word.
 	///
 	/// On Windows and Linux, the system's "New Window" starts the program a second time with the argument `--new-window`. That process
 	/// runs `main` up to here, asks the running app for the window, and ends without a call of `open`. So nothing that only one running
