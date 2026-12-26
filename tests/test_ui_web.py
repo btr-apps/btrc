@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "engine" / "python"), str(ROOT / "tests")]
 
 from tests import web_chrome  # noqa: E402
-from tests.test_web_page import ChromeTest  # noqa: E402
+from tests.test_web_page import PageTest  # noqa: E402
 
 SETTINGS = """import Library.Commands.{Command, Commands, Field, Parameter};
 import Library.UI.View.{UI, View, Window};
@@ -239,175 +239,156 @@ void main() {
 """
 
 
-class UIWebTest(ChromeTest):
-    def window(self, title: str, source: str, *libraries: str) -> web_chrome.Chrome:
-        chrome = self.open(self.program(title, source, "Library.Commands", "Library.UI", *libraries))
-        self.text = lambda: chrome.ask("document.querySelector('#n0').innerText.replace(/\\s+/g, ' ').trim()")
-        chrome.wait_for("document.querySelectorAll('#n0 button').length > 0", 120)
-        return chrome
+class UIWebTest(PageTest):
+    def window(self, title: str, source: str, *libraries: str) -> web_chrome.Browser:
+        browser = self.open(self.program(title, source, "Library.Commands", "Library.UI", *libraries))
+        self.text = lambda: browser.ask("document.querySelector('#n0').innerText.replace(/\\s+/g, ' ').trim()")
+        browser.wait_for("document.querySelectorAll('#n0 button').length > 0", 120)
+        return browser
 
-    def shows(self, chrome: web_chrome.Chrome, expression: str, wanted) -> None:
+    def shows(self, browser: web_chrome.Browser, expression: str, wanted) -> None:
         """Waits until JavaScript in the page gives `wanted`. The program shows what came of an event with its next picture."""
         found = None
         for _ in range(200):
-            if (found := chrome.ask(expression)) == wanted:
+            if (found := browser.ask(expression)) == wanted:
                 return
-            chrome.wait(0.05)
-        self.fail(f"{expression} is {found!r} and not {wanted!r}. {chrome.told()}")
+            browser.wait(0.05)
+        self.fail(f"{expression} is {found!r} and not {wanted!r}. {browser.told()}")
 
-    def says(self, chrome: web_chrome.Chrome, words: str) -> None:
-        self.shows(chrome, f"document.querySelector('#n0').innerText.includes({words!r})", True)
+    def says(self, browser: web_chrome.Browser, words: str) -> None:
+        self.shows(browser, f"document.querySelector('#n0').innerText.includes({words!r})", True)
 
-    def press(self, chrome: web_chrome.Chrome, words: str, kind: str = "mouse") -> None:
+    def press(self, browser: web_chrome.Browser, words: str, kind: str = "mouse") -> None:
         """Presses the button with these words."""
-        at = chrome.middle(f"[...document.querySelectorAll('button')].find((one) => one.innerText.startsWith({words!r}) && "
+        at = browser.middle(f"[...document.querySelectorAll('button')].find((one) => one.innerText.startsWith({words!r}) && "
                            "one.checkVisibility({ visibilityProperty: true }))", f"the button {words!r}")
         if kind == "touch":
-            self.touch(chrome, at)
+            browser.touch(at)
         else:
-            chrome.pointer("mouseMoved", *at, pointerType=kind)
-            chrome.pointer("mousePressed", *at, pointerType=kind, button="left", clickCount=1)
-            chrome.pointer("mouseReleased", *at, pointerType=kind, button="left", clickCount=1)
+            browser.click(*at, by=kind)
 
-    def touch(self, chrome: web_chrome.Chrome, *places) -> None:
-        """Puts a finger on the first place, moves it over the others, and lifts it."""
-        for number, (x, y) in enumerate(places):
-            chrome.send("Input.dispatchTouchEvent", type="touchMove" if number else "touchStart", touchPoints=[{"x": x, "y": y}])
-        chrome.send("Input.dispatchTouchEvent", type="touchEnd", touchPoints=[])
-
-    def read_out(self, chrome: web_chrome.Chrome) -> set[tuple[str, str]]:
+    def read_out(self, browser: web_chrome.Browser) -> set[tuple[str, str]]:
         """The role and the name of what a screen reader finds."""
-        nodes = chrome.send("Accessibility.getFullAXTree")["nodes"]
-        return {(each["role"]["value"], each.get("name", {}).get("value", "")) for each in nodes if not each["ignored"]}
+        return {(role, name) for role, name, _ in browser.readings()}
 
-    def options(self, chrome: web_chrome.Chrome) -> list[tuple[str, str]]:
+    def options(self, browser: web_chrome.Browser) -> list[tuple[str, object]]:
         """The name of each row that a screen reader finds, in its order, and what the browser calls the thing itself."""
-        nodes = {each["nodeId"]: each for each in chrome.send("Accessibility.getFullAXTree")["nodes"]}
-        found, left = [], [next(iter(nodes))]
-        while left:
-            each = nodes.get(left.pop())
-            if each is None:
-                continue
-            if each.get("role", {}).get("value") == "option":
-                found.append((each["name"]["value"], each["nodeId"]))
-            left.extend(reversed(each.get("childIds", [])))
-        return found
+        return [(name, thing) for role, name, thing in browser.readings() if role == "option"]
 
     def test_the_window_of_settings(self):
-        chrome = self.window("Settings", SETTINGS)
-        found = self.read_out(chrome)
+        browser = self.window("Settings", SETTINGS)
+        found = self.read_out(browser)
         for each in (("combobox", "Output Device"), ("slider", "Volume"), ("switch", "Start Muted"), ("button", "Reset Sound")):
             self.assertIn(each, found)
-        self.assertEqual(chrome.ask("document.title"), "Sound")
-        self.says(chrome, "80")
-        ends = chrome.ask("[document.querySelector('#n0 select'), document.querySelector('#n0 input.switch'), document.querySelector('#n0 button'), "
+        self.assertEqual(browser.ask("document.title"), "Sound")
+        self.says(browser, "80")
+        ends = browser.ask("[document.querySelector('#n0 select'), document.querySelector('#n0 input.switch'), document.querySelector('#n0 button'), "
                           "(() => { const range = document.createRange(); range.selectNodeContents([...document.querySelectorAll('#n0 .label')]"
                           ".find((each) => each.textContent == '80%')); return range; })()].map((each) => Math.round(each.getBoundingClientRect().right))")
         self.assertEqual(len(set(ends)), 1, ends)
-        self.assertEqual(chrome.ask("[...document.querySelectorAll('#n0 .section')].map((each) => getComputedStyle(each).outlineStyle)"),
+        self.assertEqual(browser.ask("[...document.querySelectorAll('#n0 .section')].map((each) => getComputedStyle(each).outlineStyle)"),
                          ["solid", "solid", "none"])  # a button that is alone has no card
         switch, slider = "#n0 input.switch", "#n0 input[type=range]"
         # Every control is as large as the browser makes it, and lies in the box of its section.
-        self.assertEqual(chrome.ask("(() => { const boxes = [...document.querySelectorAll('#n0 .section')].map((each) => each.getBoundingClientRect()); "
+        self.assertEqual(browser.ask("(() => { const boxes = [...document.querySelectorAll('#n0 .section')].map((each) => each.getBoundingClientRect()); "
                                     "return [...document.querySelectorAll('#n0 :is(input, select, button)')].filter((each) => { const { left, top, right, bottom } = "
                                     "each.getBoundingClientRect(); return right - left < 20 || bottom - top < 12 || !boxes.some((box) => box.left < left && "
                                     "right < box.right && box.top < top && bottom < box.bottom); }).map((each) => each.outerHTML); })()"), [])
-        chrome.click(*chrome.center(switch))
-        self.shows(chrome, f"document.querySelector({switch!r}).checked", True)
-        chrome.ask(f"document.querySelector({slider!r}).focus()")
-        chrome.key("ArrowLeft", number=37)
-        self.says(chrome, "79")
-        self.shows(chrome, f"document.querySelector({slider!r}).ariaValueText.startsWith('79')", True)
-        chrome.key("r", "KeyR", 82, modifiers=2)  # a browser that got it would load the page again
-        self.says(chrome, "80")
-        self.shows(chrome, f"document.querySelector({switch!r}).checked", False)
-        chrome.prefer(forced_colors="active")
-        self.assertEqual(chrome.ask("getComputedStyle(document.querySelector('#n0 button')).forcedColorAdjust"), "auto")
-        self.assertEqual(chrome.errors, [])
+        browser.click(*browser.center(switch))
+        self.shows(browser, f"document.querySelector({switch!r}).checked", True)
+        browser.ask(f"document.querySelector({slider!r}).focus()")
+        browser.key("ArrowLeft", number=37)
+        self.says(browser, "79")
+        self.shows(browser, f"document.querySelector({slider!r}).ariaValueText.startsWith('79')", True)
+        browser.key("r", "KeyR", 82, modifiers=2)  # a browser that got it would load the page again
+        self.says(browser, "80")
+        self.shows(browser, f"document.querySelector({switch!r}).checked", False)
+        browser.prefer(forced_colors="active")
+        self.assertEqual(browser.ask("getComputedStyle(document.querySelector('#n0 button')).forcedColorAdjust"), "auto")
+        self.assertEqual(browser.errors, [])
 
     def test_a_list_has_elements_only_for_the_rows_that_show(self):
-        chrome = self.window("Rows", ROWS)
+        browser = self.window("Rows", ROWS)
         first = "[...document.querySelectorAll('[role=option]')].filter((each) => each.checkVisibility() && each.getBoundingClientRect().bottom > " \
                 "document.querySelector('.scroll').getBoundingClientRect().top + 1).sort((a, b) => a.ariaPosInSet - b.ariaPosInSet)[0]"
         place = f"Number({first}?.ariaPosInSet)"
-        self.shows(chrome, place, 1)
-        few = chrome.ask("document.querySelectorAll('main *').length")
+        self.shows(browser, place, 1)
+        few = browser.ask("document.querySelectorAll('main *').length")
         size = 100
         for _ in range(3):
             size *= 10
-            self.press(chrome, "Ten Times More")
-            self.shows(chrome, f"Number({first}.ariaSetSize)", size)
-        self.assertLess(chrome.ask("document.querySelectorAll('main *').length"), few * 1.2)
+            self.press(browser, "Ten Times More")
+            self.shows(browser, f"Number({first}.ariaSetSize)", size)
+        self.assertLess(browser.ask("document.querySelectorAll('main *').length"), few * 1.2)
         # The rows end where the scroll bar begins, and nothing of the list lies below it.
-        self.assertEqual(chrome.ask("(() => { const list = document.querySelector('.scroll'), box = list.getBoundingClientRect(); return [list.offsetWidth > list.clientWidth, "
+        self.assertEqual(browser.ask("(() => { const list = document.querySelector('.scroll'), box = list.getBoundingClientRect(); return [list.offsetWidth > list.clientWidth, "
                                     "document.querySelector('[role=option]').getBoundingClientRect().right - box.left - list.clientWidth, list.scrollWidth - list.clientWidth]; })()"), [True, 0, 0])
-        chrome.ask("document.querySelector('.scroll').scrollTop = 1e9")
-        self.shows(chrome, "[...document.querySelectorAll('[role=option]')].some((each) => each.checkVisibility() && each.innerText.startsWith('Row " + str(size - 1) + "'))", True)
+        browser.ask("document.querySelector('.scroll').scrollTop = 1e9")
+        self.shows(browser, "[...document.querySelectorAll('[role=option]')].some((each) => each.checkVisibility() && each.innerText.startsWith('Row " + str(size - 1) + "'))", True)
         # The rows that the list has above what it shows lie behind the button, and take none of its presses.
-        self.press(chrome, "Ten Times More")
+        self.press(browser, "Ten Times More")
         size *= 10
-        self.says(chrome, f"0 of {size} are selected")
-        chrome.ask("document.querySelector('.scroll').scrollTop = 0")
-        self.shows(chrome, place, 1)
-        self.assertLess(chrome.ask("document.querySelectorAll('main *').length"), few * 1.3)
+        self.says(browser, f"0 of {size} are selected")
+        browser.ask("document.querySelector('.scroll').scrollTop = 0")
+        self.shows(browser, place, 1)
+        self.assertLess(browser.ask("document.querySelectorAll('main *').length"), few * 1.3)
         # A finger scrolls and chooses, and keys go on from there.
-        chrome.send("Emulation.setTouchEmulationEnabled", enabled=True, maxTouchPoints=1)
-        self.touch(chrome, *((200, 500 - step * 20) for step in range(16)))
-        chrome.wait_for("document.querySelector('.scroll').scrollTop > 200")
-        chrome.wait(1)
-        self.touch(chrome, (200, 300))
-        self.says(chrome, f"1 of {size} are selected")
-        chrome.key("End", number=35)
-        self.shows(chrome, "Number(document.querySelector('[aria-selected=true]')?.ariaPosInSet)", size)
-        self.shows(chrome, "document.querySelector('.scroll').ariaActiveDescendantElement?.ariaPosInSet", str(size))
-        chrome.key("Home", number=36)
-        self.shows(chrome, "document.querySelector('.scroll').ariaActiveDescendantElement?.ariaPosInSet", "1")
-        self.assertEqual(chrome.errors, [])
+        browser.take_fingers()
+        browser.touch(*((200, 500 - step * 20) for step in range(16)))
+        browser.wait_for("document.querySelector('.scroll').scrollTop > 200")
+        browser.wait(1)
+        browser.touch((200, 300))
+        self.says(browser, f"1 of {size} are selected")
+        browser.key("End", number=35)
+        self.shows(browser, "Number(document.querySelector('[aria-selected=true]')?.ariaPosInSet)", size)
+        self.shows(browser, "document.querySelector('.scroll').ariaActiveDescendantElement?.ariaPosInSet", str(size))
+        browser.key("Home", number=36)
+        self.shows(browser, "document.querySelector('.scroll').ariaActiveDescendantElement?.ariaPosInSet", "1")
+        self.assertEqual(browser.errors, [])
 
     def test_a_sheet_on_a_phone_the_branches_of_a_tree_and_where_tab_stops(self):
-        chrome = self.window("Sheet", SHEET)
-        chrome.send("Emulation.setDeviceMetricsOverride", width=390, height=700, deviceScaleFactor=2, mobile=True)
-        chrome.send("Emulation.setTouchEmulationEnabled", enabled=True, maxTouchPoints=1)
-        chrome.wait(0.5)
+        browser = self.window("Sheet", SHEET)
+        browser.be_phone(390, 700, 2)
+        browser.wait(0.5)
         sheet = "document.querySelector('.sheet:popover-open')"
         place = f"(() => {{ const at = {sheet}?.getBoundingClientRect(); return at ? [at.left, at.right, at.bottom] : null; }})()"
-        self.press(chrome, "Open", "touch")
-        self.shows(chrome, place, [0, 390, 700])
-        self.shows(chrome, f"document.querySelector('#n0').innerText.includes('a sheet is open') && {sheet}.getAnimations().length", 0)
-        self.press(chrome, "Inside", "touch")
-        self.says(chrome, "a sheet is open")
+        self.press(browser, "Open", "touch")
+        self.shows(browser, place, [0, 390, 700])
+        self.shows(browser, f"document.querySelector('#n0').innerText.includes('a sheet is open') && {sheet}.getAnimations().length", 0)
+        self.press(browser, "Inside", "touch")
+        self.says(browser, "a sheet is open")
         # A finger that goes back leaves it there, one that goes down or presses beside it closes it.
-        top = chrome.ask(f"{sheet}.getBoundingClientRect().top")
-        self.touch(chrome, (200, top + 8), (200, top + 30), (200, top + 32))
-        chrome.wait(0.5)
-        self.shows(chrome, place, [0, 390, 700])
-        self.touch(chrome, *((200, top + 8 + step * 12) for step in range(12)))
-        self.says(chrome, "no sheet is open")
-        self.shows(chrome, place, None)
-        chrome.wait(0.5)  # Chrome takes a tap right after a fast swipe for the end of the swipe
-        self.press(chrome, "Open", "touch")
-        self.shows(chrome, place, [0, 390, 700])
+        top = browser.ask(f"{sheet}.getBoundingClientRect().top")
+        browser.touch((200, top + 8), (200, top + 30), (200, top + 32))
+        browser.wait(0.5)
+        self.shows(browser, place, [0, 390, 700])
+        browser.touch(*((200, top + 8 + step * 12) for step in range(12)))
+        self.says(browser, "no sheet is open")
+        self.shows(browser, place, None)
+        browser.wait(0.5)  # Chrome takes a tap right after a fast swipe for the end of the swipe
+        self.press(browser, "Open", "touch")
+        self.shows(browser, place, [0, 390, 700])
         # What is behind the sheet doesn't get the press that closes it, so this touches the button though the sheet's ground lies over it.
-        at = chrome.ask("(() => { const at = document.querySelector('#n0 button').getBoundingClientRect(); return [at.x + at.width / 2, at.y + at.height / 2]; })()")
-        self.touch(chrome, at)
-        self.says(chrome, "no sheet is open")
-        chrome.wait(0.5)
-        self.says(chrome, "no sheet is open")
+        at = browser.ask("(() => { const at = document.querySelector('#n0 button').getBoundingClientRect(); return [at.x + at.width / 2, at.y + at.height / 2]; })()")
+        browser.touch(at)
+        self.says(browser, "no sheet is open")
+        browser.wait(0.5)
+        self.says(browser, "no sheet is open")
         # The button of a branch has the name of the branch, and says whether that is open.
         opener = "document.querySelector('.disclosure:not([style*=hidden])')"
-        self.assertIn(("treeitem", "Folder 1"), self.read_out(chrome))
-        self.assertIn(("button", "Folder 1"), self.read_out(chrome))
-        self.shows(chrome, f"{opener}.ariaExpanded", "false")
-        chrome.click(*chrome.middle(opener, "the arrow of the row"))
-        self.shows(chrome, f"{opener}.ariaExpanded", "true")
-        self.says(chrome, "Folder 11")
-        self.assertEqual(chrome.ask("[...document.querySelectorAll('.scroll')].map((each) => each.tabIndex)"), [0, 0, -1])
-        self.assertEqual(chrome.errors, [])
+        self.assertIn(("treeitem", "Folder 1"), self.read_out(browser))
+        self.assertIn(("button", "Folder 1"), self.read_out(browser))
+        self.shows(browser, f"{opener}.ariaExpanded", "false")
+        browser.click(*browser.middle(opener, "the arrow of the row"))
+        self.shows(browser, f"{opener}.ariaExpanded", "true")
+        self.says(browser, "Folder 11")
+        self.assertEqual(browser.ask("[...document.querySelectorAll('.scroll')].map((each) => each.tabIndex)"), [0, 0, -1])
+        self.assertEqual(browser.errors, [])
 
     def test_the_look_of_an_app_s_own(self):
         """Its colors in light and in dark, its corners and its fonts, on what the page paints and on the browser's controls. A person
         who has forced the colors of all pages has those."""
-        chrome = self.window("Themed", THEMED, "Library.Image")
+        browser = self.window("Themed", THEMED, "Library.Image")
         found = lambda words: f"getComputedStyle([...document.querySelectorAll('label')].find((each) => each.innerText == '{words}'))"
         style = lambda path: f"getComputedStyle(document.querySelector('{path}'))"
         look = ("[" + ", ".join([
@@ -415,63 +396,63 @@ class UIWebTest(ChromeTest):
             style("input[type=text]") + ".caretColor", style(".segments label") + ".backgroundColor",
             "[...document.querySelector('canvas').getContext('2d').getImageData(20, 20, 1, 1).data].slice(0, 3).join()"]) + "]")
         light, dark = "rgb(180, 67, 14)", "rgb(255, 157, 92)"
-        chrome.prefer(prefers_color_scheme="light")
-        self.shows(chrome, look, ["rgb(255, 248, 240)", light, light, light, light, "180,67,14"])
-        self.assertEqual(chrome.ask(f"[{found('Title')}.fontFamily, {found('Title')}.fontSize, {found('plain')}.fontFamily]"),
+        browser.prefer(prefers_color_scheme="light")
+        self.shows(browser, look, ["rgb(255, 248, 240)", light, light, light, light, "180,67,14"])
+        self.assertEqual(browser.ask(f"[{found('Title')}.fontFamily, {found('Title')}.fontSize, {found('plain')}.fontFamily]"),
                          ['"Warm Serif", system-ui, sans-serif', "34px", '"Warm \\"Sans\\"", system-ui, sans-serif'])
-        chrome.prefer(prefers_color_scheme="dark")
-        self.shows(chrome, look, ["rgb(32, 24, 16)", dark, dark, dark, dark, "255,157,92"])
-        chrome.prefer(prefers_color_scheme="dark", forced_colors="active")
-        system = chrome.ask("(() => { const probe = document.body.appendChild(document.createElement('i')); probe.style.color = 'Highlight'; "
+        browser.prefer(prefers_color_scheme="dark")
+        self.shows(browser, look, ["rgb(32, 24, 16)", dark, dark, dark, dark, "255,157,92"])
+        browser.prefer(prefers_color_scheme="dark", forced_colors="active")
+        system = browser.ask("(() => { const probe = document.body.appendChild(document.createElement('i')); probe.style.color = 'Highlight'; "
                             "const color = getComputedStyle(probe).color; probe.remove(); return color; })()")
-        self.shows(chrome, style("input[type=range]") + ".accentColor", system)
-        chrome.prefer(prefers_color_scheme="light")
-        self.press(chrome, "Other Look")
-        self.shows(chrome, f"{found('Title')}.fontFamily.includes('Warm')", False)
-        self.assertNotIn(light, chrome.ask(look))
-        self.assertEqual(chrome.errors, [])
+        self.shows(browser, style("input[type=range]") + ".accentColor", system)
+        browser.prefer(prefers_color_scheme="light")
+        self.press(browser, "Other Look")
+        self.shows(browser, f"{found('Title')}.fontFamily.includes('Warm')", False)
+        self.assertNotIn(light, browser.ask(look))
+        self.assertEqual(browser.errors, [])
 
     def test_every_text_can_be_read(self):
         """In light, in dark, with more contrast and in the colors that a person has forced, with the page's own look and with two of an app."""
-        chrome = self.window("Read", READ, "Library.Image")
-        chrome.resize(1000, 700, 2.0)
-        self.press(chrome, "Choose")
-        self.assertEqual(chrome.ask("[...document.querySelectorAll('#n0 .segments span')].filter((each) => each.scrollWidth > each.clientWidth).map((each) => each.innerText)"), [])
+        browser = self.window("Read", READ, "Library.Image")
+        browser.resize(1000, 700, 2.0)
+        self.press(browser, "Choose")
+        self.assertEqual(browser.ask("[...document.querySelectorAll('#n0 .segments span')].filter((each) => each.scrollWidth > each.clientWidth).map((each) => each.innerText)"), [])
         hard = []
         for look in range(3):
-            self.says(chrome, f"Look {look}")
+            self.says(browser, f"Look {look}")
             for least, features in ((4.5, {"prefers_color_scheme": "light"}), (4.5, {"prefers_color_scheme": "dark"}),
                                     (7.0, {"prefers_color_scheme": "light", "prefers_contrast": "more"}), (7.0, {"prefers_color_scheme": "dark", "prefers_contrast": "more"}),
                                     (7.0, {"prefers_color_scheme": "light", "forced_colors": "active"}), (7.0, {"prefers_color_scheme": "dark", "forced_colors": "active"})):
-                chrome.prefer(**features)
+                browser.prefer(**features)
                 for asks in (False, True):
                     if asks:
-                        self.press(chrome, "Ask")
-                        self.shows(chrome, "document.querySelector('dialog').open", True)
-                    chrome.wait(0.3)
-                    found = chrome.contrasts()
+                        self.press(browser, "Ask")
+                        self.shows(browser, "document.querySelector('dialog').open", True)
+                    browser.wait(0.3)
+                    found = browser.contrasts()
                     self.assertTrue({"Really?", "Yes"} <= set(found) if asks else {"A title", "Row 2", "beside 2", "Heading", "Second Kind", "Remove"} <= set(found), found)
                     if look == 0 or "prefers_contrast" in features:
                         found.pop("A link", None)  # the accent color is the person's own, unless the app has one
                     hard += [f"look {look}, {' '.join(features.values())}: '{text}' {contrast:.1f}" for text, contrast in found.items()
                              if contrast < least and (not asks or text in ("Really?", "Yes"))]
-                self.press(chrome, "Yes")
-                self.shows(chrome, "document.querySelector('dialog').open", False)
-            self.press(chrome, "Next Look")
+                self.press(browser, "Yes")
+                self.shows(browser, "document.querySelector('dialog').open", False)
+            self.press(browser, "Next Look")
         self.assertEqual(hard, [], "\n".join(hard))
-        self.assertEqual(chrome.errors, [])
+        self.assertEqual(browser.errors, [])
 
     def test_a_view_that_moves_and_one_that_fades(self):
-        chrome = self.window("Moves", MOVES)
+        browser = self.window("Moves", MOVES)
         found = lambda words: f"[...document.querySelectorAll('label')].find((each) => each.textContent == '{words}')"
         # The words that go fade, and nobody can use them any more. Those below go up in many small steps, for which the browser lays out nothing.
         watch = ("(() => { window.seen = []; const look = () => { const moving = " + found("It moves") + ", fading = " + found("It fades") + "; "
                  "seen.push([moving.getBoundingClientRect().top, Number(getComputedStyle(fading).opacity), fading.inert, fading.checkVisibility({ visibilityProperty: true })]); "
                  "requestAnimationFrame(look); }; look(); })()")
-        chrome.ask(watch)
-        self.press(chrome, "More")
-        self.shows(chrome, "seen.at(-1)[3]", False)
-        seen = chrome.ask("seen.splice(0)")
+        browser.ask(watch)
+        self.press(browser, "More")
+        self.shows(browser, "seen.at(-1)[3]", False)
+        seen = browser.ask("seen.splice(0)")
         tops, shades = [each[0] for each in seen], [each[1] for each in seen if each[3]]
         self.assertLess(tops[-1], tops[0] - 100)
         self.assertGreater(len(set(tops)), 10)
@@ -480,38 +461,38 @@ class UIWebTest(ChromeTest):
         self.assertEqual(shades, sorted(shades, reverse=True))
         self.assertGreater(sum(each[2] and each[3] for each in seen), 10)
         self.assertFalse(seen[-1][2])
-        self.press(chrome, "More")
-        chrome.wait(2.5)
-        seen = chrome.ask("seen.splice(0)")
+        self.press(browser, "More")
+        browser.wait(2.5)
+        seen = browser.ask("seen.splice(0)")
         shades = [each[1] for each in seen if each[3]]
         self.assertLess(shades[0], 0.5)
         self.assertEqual((seen[-1][0], shades[-1]), (tops[0], 1))
         # While a dialog fades, the page behind it can be used again.
-        self.press(chrome, "Ask")
-        self.shows(chrome, "document.querySelector('dialog').matches(':modal')", True)
+        self.press(browser, "Ask")
+        self.shows(browser, "document.querySelector('dialog').matches(':modal')", True)
         # The layer behind it covers the whole page, although both belong to a list that is 60 points high.
-        self.shows(chrome, "(() => { const at = document.querySelector('.cover').getBoundingClientRect(); return [at.x, at.y, at.width - innerWidth, at.height - innerHeight]; })()", [0, 0, 0, 0])
-        self.shows(chrome, "document.querySelector('.cover').matches(':popover-open')", True)
-        chrome.wait(1.5)
-        self.press(chrome, "No")
-        self.shows(chrome, "document.querySelector('dialog').matches(':modal')", False)
-        self.assertTrue(chrome.ask("document.querySelector('dialog').open"))
-        self.shows(chrome, "document.querySelector('dialog').open", False)
+        self.shows(browser, "(() => { const at = document.querySelector('.cover').getBoundingClientRect(); return [at.x, at.y, at.width - innerWidth, at.height - innerHeight]; })()", [0, 0, 0, 0])
+        self.shows(browser, "document.querySelector('.cover').matches(':popover-open')", True)
+        browser.wait(1.5)
+        self.press(browser, "No")
+        self.shows(browser, "document.querySelector('dialog').matches(':modal')", False)
+        self.assertTrue(browser.ask("document.querySelector('dialog').open"))
+        self.shows(browser, "document.querySelector('dialog').open", False)
         # A person who wants less motion sees the end at once.
-        chrome.send("Emulation.setEmulatedMedia", features=[{"name": "prefers-reduced-motion", "value": "reduce"}])
-        chrome.wait(0.5)
-        chrome.ask("seen.splice(0)")
-        self.press(chrome, "More")
-        chrome.wait(1)
-        self.assertEqual({each[0] for each in chrome.ask("seen.splice(0)")}, {tops[0], tops[-1]})
-        self.assertEqual(chrome.errors, [])
+        browser.prefer(prefers_reduced_motion="reduce")
+        browser.wait(0.5)
+        browser.ask("seen.splice(0)")
+        self.press(browser, "More")
+        browser.wait(1)
+        self.assertEqual({each[0] for each in browser.ask("seen.splice(0)")}, {tops[0], tops[-1]})
+        self.assertEqual(browser.errors, [])
 
     def test_a_list_that_scrolls_makes_nothing_but_the_answers_of_the_browser(self):
-        chrome = self.window("Counted", COUNTED, "Library.Testing")
+        browser = self.window("Counted", COUNTED, "Library.Testing")
         for _ in range(3):
-            self.press(chrome, "Ten Times More")
-        self.says(chrome, "of 100000 are")
-        chrome.ask("""window.measured = 0;
+            self.press(browser, "Ten Times More")
+        self.says(browser, "of 100000 are")
+        browser.ask("""window.measured = 0;
             const measure = CanvasRenderingContext2D.prototype.measureText;
             CanvasRenderingContext2D.prototype.measureText = function (text) { measured += 1; return measure.call(this, text); };
             window.scrollAlong = (step) => new Promise((done) => {
@@ -527,31 +508,30 @@ class UIWebTest(ChromeTest):
             })""")
         # The wheel, a fling and the bar. The first frames after a rest make new elements, so that a screen reader finds new rows.
         for step, rows in ((24, 100), (240, 1000), (5000, 2000)):
-            before = len(chrome.lines)
-            asked = chrome.ask(f"scrollAlong({step})")
+            before = len(browser.lines)
+            asked = browser.ask(f"scrollAlong({step})")
             for _ in range(200):
-                if len(chrome.lines) >= before + 4:
+                if len(browser.lines) >= before + 4:
                     break
-                chrome.wait(0.05)
-            made = [int(line) for line in chrome.lines[before:]]
-            self.assertEqual(len(made), 4, chrome.told())
+                browser.wait(0.05)
+            made = [int(line) for line in browser.lines[before:]]
+            self.assertEqual(len(made), 4, browser.told())
             # The last two stretches have the same but for a hundred frames.
             answers = (asked[3] - asked[2]) - (asked[2] - asked[1])
             self.assertGreaterEqual(answers, 2 * rows - 80, step)
             self.assertEqual((made[3] - made[2]) - (made[2] - made[1]), answers, step)
-        self.assertEqual(chrome.errors, [])
+        self.assertEqual(browser.errors, [])
 
     def test_a_row_is_another_thing_for_a_screen_reader_when_it_shows_another_item(self):
-        chrome = self.window("Items", ROWS)
-        chrome.send("Accessibility.enable")
-        top = lambda row: chrome.ask(f"document.querySelector('.scroll').scrollTop = {row * 24}")
-        self.shows(chrome, "document.querySelector('[role=option]')?.ariaPosInSet", "1")
-        first = self.options(chrome)
+        browser = self.window("Items", ROWS)
+        top = lambda row: browser.ask(f"document.querySelector('.scroll').scrollTop = {row * 24}")
+        self.shows(browser, "document.querySelector('[role=option]')?.ariaPosInSet", "1")
+        first = self.options(browser)
         self.assertEqual([name.split()[1] for name, _ in first], [str(at) for at in range(len(first))])
         top(10)
-        self.shows(chrome, "[...document.querySelectorAll('[role=option]')].some((each) => each.innerText.startsWith('Row 30'))", True)
-        chrome.wait(0.3)
-        later = self.options(chrome)
+        self.shows(browser, "[...document.querySelectorAll('[role=option]')].some((each) => each.innerText.startsWith('Row 30'))", True)
+        browser.wait(0.3)
+        later = self.options(browser)
         numbers = [int(name.split()[1]) for name, _ in later]
         self.assertEqual(numbers, sorted(numbers))
         before = dict(first)
@@ -560,100 +540,93 @@ class UIWebTest(ChromeTest):
         self.assertEqual({name for name, thing in later if thing == before.get(name)}, same)
         self.assertFalse({thing for name, thing in later if name not in same} & set(before.values()))
         top(0)
-        self.shows(chrome, "[...document.querySelectorAll('[role=option]')].some((each) => each.innerText.startsWith('Row 0'))", True)
-        chrome.wait(0.3)
-        back = self.options(chrome)
+        self.shows(browser, "[...document.querySelectorAll('[role=option]')].some((each) => each.innerText.startsWith('Row 0'))", True)
+        browser.wait(0.3)
+        back = self.options(browser)
         self.assertEqual([name for name, _ in back], [name for name, _ in first])
         self.assertFalse({thing for name, thing in back if name not in same} & {thing for _, thing in first + later})
-        self.assertEqual(chrome.errors, [])
+        self.assertEqual(browser.errors, [])
 
     def test_what_a_person_does_with_keys_a_mouse_a_finger_and_a_pen(self):
-        chrome = self.window("Kinds", KINDS)
-        # Chrome without a window has nobody who gives the page the keys.
-        chrome.send("Emulation.setFocusEmulationEnabled", enabled=True)
-        chrome.ask("window.dispatchEvent(new Event('focus')); 1")
-        self.says(chrome, "active: true")
-        chrome.ask("document.hasFocus = () => false; window.dispatchEvent(new Event('blur')); 1")
-        self.says(chrome, "active: false")
-        chrome.ask("delete document.hasFocus; window.dispatchEvent(new Event('focus')); 1")
-        self.says(chrome, "active: true")
-        chrome.click(*chrome.center("#n0 input"))
-        chrome.type("Zoé")
-        chrome.send("Input.imeSetComposition", text="にほ", selectionStart=2, selectionEnd=2)
-        chrome.wait(0.3)
+        browser = self.window("Kinds", KINDS)
+        browser.take_keys()
+        browser.ask("window.dispatchEvent(new Event('focus')); 1")
+        self.says(browser, "active: true")
+        browser.ask("document.hasFocus = () => false; window.dispatchEvent(new Event('blur')); 1")
+        self.says(browser, "active: false")
+        browser.ask("delete document.hasFocus; window.dispatchEvent(new Event('focus')); 1")
+        self.says(browser, "active: true")
+        browser.click(*browser.center("#n0 input"))
+        browser.type("Zoé")
+        browser.compose("にほ")
+        browser.wait(0.3)
         self.assertIn("name: Zoé", self.text())
         self.assertNotIn("にほ", self.text())
-        chrome.send("Input.insertText", text="日本")
-        self.says(chrome, "name: Zoé日本")
+        browser.commit("日本")
+        self.says(browser, "name: Zoé日本")
         # The keyboards of Android mark each word until it's done, so there the app gets it at once.
-        chrome.send("Emulation.setUserAgentOverride", userAgent="Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 Chrome/140.0.0.0 Mobile Safari/537.36")
-        chrome.send("Page.reload")
-        chrome.wait(0.5)
-        chrome.wait_for("document.querySelectorAll('#n0 button').length > 0", 120)
-        chrome.click(*chrome.center("#n0 input"))
+        browser.reload_as("Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 Chrome/140.0.0.0 Mobile Safari/537.36")
+        browser.wait(0.5)
+        browser.wait_for("document.querySelectorAll('#n0 button').length > 0", 120)
+        browser.click(*browser.center("#n0 input"))
         for word in ("Z", "Zo", "Zoé"):
-            chrome.send("Input.imeSetComposition", text=word, selectionStart=len(word), selectionEnd=len(word))
-            self.shows(chrome, "document.querySelector('#n0 label').innerText.endsWith(" + repr(f"name: {word}") + ")", True)
-        self.press(chrome, "Say Hello", "touch")
-        self.says(chrome, "said: hello")
+            browser.compose(word)
+            self.shows(browser, "document.querySelector('#n0 label').innerText.endsWith(" + repr(f"name: {word}") + ")", True)
+        self.press(browser, "Say Hello", "touch")
+        self.says(browser, "said: hello")
 
-        self.press(chrome, "Wipe")
-        self.says(chrome, "said: wiped")
+        self.press(browser, "Wipe")
+        self.says(browser, "said: wiped")
         color = "getComputedStyle([...document.querySelectorAll('button')].find((each) => each.innerText.startsWith({!r}))).color"
-        self.assertNotEqual(chrome.ask(color.format("Wipe")), chrome.ask(color.format("Ask")))
+        self.assertNotEqual(browser.ask(color.format("Wipe")), browser.ask(color.format("Ask")))
 
-        self.press(chrome, "Ask", "pen")
-        self.shows(chrome, "document.querySelector('dialog').matches(':modal')", True)
-        self.press(chrome, "Yes")
-        self.says(chrome, "said: yes")
-        self.shows(chrome, "document.querySelector('dialog').open", False)
-        chrome.key("h", "KeyH", 72, modifiers=2)
-        self.says(chrome, "said: hello")
+        self.press(browser, "Ask", "pen")
+        self.shows(browser, "document.querySelector('dialog').matches(':modal')", True)
+        self.press(browser, "Yes")
+        self.says(browser, "said: yes")
+        self.shows(browser, "document.querySelector('dialog').open", False)
+        browser.key("h", "KeyH", 72, modifiers=2)
+        self.says(browser, "said: hello")
 
-        x, y = chrome.ask("(() => { const place = [...document.querySelectorAll('#n0 label')].find((each) => each.innerText.startsWith('Here')).getBoundingClientRect(); "
+        x, y = browser.ask("(() => { const place = [...document.querySelectorAll('#n0 label')].find((each) => each.innerText.startsWith('Here')).getBoundingClientRect(); "
                           "return [place.x + 20, place.y + place.height / 2]; })()")
-        chrome.click(x, y, button="right")
-        chrome.wait_for("document.querySelectorAll('.menu button').length === 4")
-        self.assertEqual(chrome.ask("[...document.querySelectorAll('.menu button')].map((each) => each.disabled)"), [False, False, True, False])
+        browser.click(x, y, button="right")
+        browser.wait_for("document.querySelectorAll('.menu button').length === 4")
+        self.assertEqual(browser.ask("[...document.querySelectorAll('.menu button')].map((each) => each.disabled)"), [False, False, True, False])
         # The browser keeps Ctrl+N for itself, so nothing here says that it does something in the app.
-        self.assertEqual(chrome.ask("[...document.querySelectorAll('.menu button')].map((each) => each.querySelector('kbd')?.innerText ?? '')"), ["Ctrl+H", "", "", ""])
-        self.assertNotEqual(*chrome.ask("[...document.querySelectorAll('.menu button')].slice(2).map((each) => { each.disabled = false; return getComputedStyle(each).color; })"))
-        chrome.key("ArrowDown", number=40)
-        chrome.key("Enter", number=13, text="\r")
-        self.says(chrome, "said: copied")
-        self.shows(chrome, "document.querySelectorAll('.menu').length", 0)
+        self.assertEqual(browser.ask("[...document.querySelectorAll('.menu button')].map((each) => each.querySelector('kbd')?.innerText ?? '')"), ["Ctrl+H", "", "", ""])
+        self.assertNotEqual(*browser.ask("[...document.querySelectorAll('.menu button')].slice(2).map((each) => { each.disabled = false; return getComputedStyle(each).color; })"))
+        browser.key("ArrowDown", number=40)
+        browser.key("Enter", number=13, text="\r")
+        self.says(browser, "said: copied")
+        self.shows(browser, "document.querySelectorAll('.menu').length", 0)
 
         file = self.folder / "Small.txt"
         file.write_bytes(b"small")
-        chrome.send("Page.setInterceptFileChooserDialog", enabled=True)
-        self.press(chrome, "Open File")
-        chrome.wait(0.5)
-        chooser = next(each["params"] for each in chrome.events if each["method"] == "Page.fileChooserOpened")
-        chrome.send("DOM.setFileInputFiles", files=[str(file)], backendNodeId=chooser["backendNodeId"])
-        self.says(chrome, "said: read Small.txt")
-        self.assertEqual(chrome.lines, ["5 bytes"])
-        chrome.send("Page.setInterceptFileChooserDialog", enabled=True, cancel=True)
-        self.press(chrome, "Open File")
-        self.says(chrome, "said: canceled")
-        self.press(chrome, "One More")
+        browser.with_chooser(lambda: self.press(browser, "Open File"), file)
+        self.says(browser, "said: read Small.txt")
+        self.assertEqual(browser.lines, ["5 bytes"])
+        browser.with_chooser(lambda: self.press(browser, "Open File"), None)
+        self.says(browser, "said: canceled")
+        self.press(browser, "One More")
         for _ in range(100):
-            tabs = [each["url"] for each in chrome.send("Target.getTargets")["targetInfos"] if each["type"] == "page"]
+            tabs = browser.pages()
             if len(tabs) == 2 and tabs[0] == tabs[1]:
                 break
-            chrome.wait(0.05)
-        self.assertEqual(tabs, [chrome.ask("location.href")] * 2)
-        self.assertEqual(chrome.errors, [])
+            browser.wait(0.05)
+        self.assertEqual(tabs, [browser.ask("location.href")] * 2)
+        self.assertEqual(browser.errors, [])
 
         # A call of the browser that fails is told, and the program goes on. Behind the new tab this one would have no frames.
-        chrome.send("Page.bringToFront")
-        chrome.ask("HTMLDialogElement.prototype.showModal = () => { throw new Error('refused here'); }; 1")
-        self.press(chrome, "Ask")
-        chrome.wait(0.5)
-        self.assertIn("refused here", " ".join(chrome.errors))
-        chrome.key("Escape", number=27)  # a command behind a dialog has no keys
-        chrome.wait(0.5)
-        chrome.key("h", "KeyH", 72, modifiers=2)
-        self.says(chrome, "said: hello")
+        browser.show()
+        browser.ask("HTMLDialogElement.prototype.showModal = () => { throw new Error('refused here'); }; 1")
+        self.press(browser, "Ask")
+        browser.wait(0.5)
+        self.assertIn("refused here", " ".join(browser.errors))
+        browser.key("Escape", number=27)  # a command behind a dialog has no keys
+        browser.wait(0.5)
+        browser.key("h", "KeyH", 72, modifiers=2)
+        self.says(browser, "said: hello")
 
 
 if __name__ == "__main__":

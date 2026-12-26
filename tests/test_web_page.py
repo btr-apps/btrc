@@ -178,8 +178,10 @@ void main() {
 """
 
 
-class ChromeTest(unittest.TestCase):
-    """Builds programs for the web and opens them in Chrome."""
+class PageTest(unittest.TestCase):
+    """Builds programs for the web and opens them in a browser."""
+
+    browser = web_chrome.Chrome
 
     def setUp(self):
         if why := device("chrome-one-thread").missing():
@@ -196,19 +198,19 @@ class ChromeTest(unittest.TestCase):
         (package / "Main.btrc").write_text(source)
         return device("chrome-one-thread").built(package)
 
-    def open(self, program: Path, lines: int = 0) -> web_chrome.Chrome:
+    def open(self, program: Path, lines: int = 0) -> web_chrome.Browser:
         folder = program.parent / "page"
         web_chrome.write_page(program, folder)
         server = web_chrome.Server(folder)
         self.addCleanup(server.close)
-        chrome = web_chrome.Chrome(seconds=240)
-        self.addCleanup(chrome.close)
-        chrome.open(server.url)
-        chrome.wait_lines(lines)
-        return chrome
+        browser = self.browser(seconds=240)
+        self.addCleanup(browser.close)
+        browser.open(server.url)
+        browser.wait_lines(lines)
+        return browser
 
 
-class WebPageTest(ChromeTest):
+class WebPageTest(PageTest):
     def test_random_bytes_come_from_the_browser_and_an_error_there_reaches_the_program(self):
         program = self.program("Random", """import Library.Crypto.{KeyPair, NISTCurve, SystemRandom};
 
