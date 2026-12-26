@@ -106,7 +106,7 @@ AppFacts = {{ path = "{ROOT / 'tools/app-facts'}" }}
     def test_an_app_with_many_windows_says_so_to_each_system(self):
         app = self.files("full", FULL)
         plist = plistlib.loads((app / "Info.plist").read_bytes())
-        self.assertEqual(plist["UIApplicationSceneManifest"], {"UIApplicationSupportsMultipleScenes": True})
+        self.assertIs(plist["UIApplicationSceneManifest"]["UIApplicationSupportsMultipleScenes"], True)
         self.assertEqual((plist["CFBundleName"], plist["CFBundleIdentifier"], plist["CFBundleShortVersionString"], plist["CFBundleVersion"]),
                          ("Songs & <Sounds>", "org.example.Songs", "2.5", "7"))
         self.assertEqual({key: text for key, text in plist.items() if key.endswith("UsageDescription")},
@@ -122,13 +122,20 @@ AppFacts = {{ path = "{ROOT / 'tools/app-facts'}" }}
     def test_an_app_that_says_nothing_has_one_window(self):
         app = self.files("plain", PLAIN)
         plist = plistlib.loads((app / "Info.plist").read_bytes())
-        self.assertEqual(plist["UIApplicationSceneManifest"], {"UIApplicationSupportsMultipleScenes": False})
+        self.assertIs(plist["UIApplicationSceneManifest"]["UIApplicationSupportsMultipleScenes"], False)
         entry = self.entry(app / "app.desktop")
         self.assertEqual((entry.sections(), entry["Desktop Entry"]["SingleMainWindow"]), (["Desktop Entry"], "true"))
         self.assertNotIn("Actions", entry["Desktop Entry"])
         manifest = elements((app / "AndroidManifest.xml").read_bytes())
         self.assertIn(("meta-data", {"name": "btrc.many-windows", "value": "false"}), manifest)
         self.assertIn(("property", {"name": "android.window.PROPERTY_SUPPORTS_MULTI_INSTANCE_SYSTEM_UI", "value": False}), manifest)
+
+    def test_an_ipad_turns_in_every_direction_and_a_scene_is_named(self):
+        plist = plistlib.loads((self.files("turned", PLAIN) / "Info.plist").read_bytes())
+        phone, pad = plist["UISupportedInterfaceOrientations"], plist["UISupportedInterfaceOrientations~ipad"]
+        self.assertEqual({*pad} - {*phone}, {"UIInterfaceOrientationPortraitUpsideDown"})
+        self.assertEqual((len(phone), len(pad)), (3, 4))
+        self.assertTrue(plist["UIApplicationSceneManifest"]["UISceneConfigurations"]["UIWindowSceneSessionRoleApplication"])
 
     def test_a_program_with_a_strange_path_is_quoted(self):
         entry = self.entry(self.files("strange", FULL, '/opt/my "100%" $app/songs') / "app.desktop")

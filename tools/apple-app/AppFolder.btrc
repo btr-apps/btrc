@@ -1,0 +1,27 @@
+//! AppFolder: the folder that Apple's systems call an app.
+
+import AppFacts.{AppFacts, InfoPlist};
+import AppleApp.MachProgram;
+import Library.System.{Directory, File, Path};
+
+/// Makes the app `out` from the program in the file `program`, which the package in the folder `package` was built to. An older one at
+/// `out` goes, but a folder there that is no app stays. Nothing here signs it: the simulator and this Mac take the signature that the linker gave the program.
+public void writeApp(string package, string program, string out) {
+	if (!out.endsWith(".app")) {
+		throw InvalidArgumentError(f"the name of an app ends in .app, and {out} doesn't");
+	}
+	MachProgram about = readProgram(program);
+	bool isOnMac = about.platform == "MacOSX";
+	string executable = Path.fileName(program);
+	string inside = isOnMac ? Path.join(out, "Contents") : out;
+	string folder = isOnMac ? Path.join(inside, "MacOS") : out;
+	if (Path.exists(out)) {
+		if (!Path.exists(Path.join(inside, "Info.plist"))) {
+			throw StateError(f"{out} is there already and isn't an app");
+		}
+		Directory.removeAll(out);
+	}
+	Directory.createAll(folder);
+	File.copy(program, Path.join(folder, executable));
+	File.writeText(Path.join(inside, "Info.plist"), writeInfoPlist(AppFacts(package), executable, about.platform, about.oldest));
+}

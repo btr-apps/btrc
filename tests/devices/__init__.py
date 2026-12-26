@@ -94,17 +94,8 @@ class Device:
         """The program of a package, built for the device."""
         self.home.mkdir(parents=True, exist_ok=True)
         command, headers = self.compiler()
-        variables = {**os.environ, "PYTHONPATH": str(ROOT / "engine/python"), "BTRC_CC": script(self.home / "cc", command),
-                     "ZIG_GLOBAL_CACHE_DIR": str(HOME / "zig"), "ZIG_LOCAL_CACHE_DIR": str(HOME / "zig")}
-        variables.pop("SDKROOT", None)
-        if headers:
-            variables["SDKROOT"] = str(headers)
-        done = subprocess.run([sys.executable, "-B", "-c", BUILD, package, os.environ.get("BTRC_DEVICES_STORE") or HOME / "store",
-                               self.target, self.processor], env=variables, capture_output=True, text=True)
-        executable, wrong = json.loads(done.stdout) if done.returncode == 0 else (None, [done.stderr])
-        if executable is None or any(wrong):
-            raise RuntimeError(f"{package.name} doesn't build for {self.name}:\n" + "\n".join(wrong))
-        return Path(executable)
+        return made(package, self.name, self.target, self.processor, BTRC_CC=script(self.home / "cc", command), SDKROOT=str(headers or ""),
+                    ZIG_GLOBAL_CACHE_DIR=str(HOME / "zig"), ZIG_LOCAL_CACHE_DIR=str(HOME / "zig"))
 
     def running(self) -> bool:
         return True
@@ -154,6 +145,17 @@ def run_on(name: str, package: str | Path, arguments: Iterable = (), timeout: fl
             except TimeoutError as error:
                 raise TimeoutError(f"it ran longer than {timeout:g} s. {error}\n{text(output)}") from None
         return Run(status, text(output), {at: data for at, data in contents(room).items() if given.get(at) != data})
+
+
+def made(package: str | Path, name: str = "this computer", target: str = "", processor: str = "", **variables: str) -> Path:
+    """The program of a package, built for this computer or for a device."""
+    given = {**os.environ, "PYTHONPATH": str(ROOT / "engine/python"), **variables}
+    done = subprocess.run([sys.executable, "-B", "-c", BUILD, package, os.environ.get("BTRC_DEVICES_STORE") or HOME / "store", target, processor],
+                          env={name: value for name, value in given.items() if value or name != "SDKROOT"}, capture_output=True, text=True)
+    executable, wrong = json.loads(done.stdout) if done.returncode == 0 else (None, [done.stderr])
+    if executable is None or any(wrong):
+        raise RuntimeError(f"{Path(package).name} doesn't build for {name}:\n" + "\n".join(wrong))
+    return Path(executable)
 
 
 def text(file: Path) -> str:

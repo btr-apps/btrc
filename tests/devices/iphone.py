@@ -2,13 +2,14 @@
 shares these two.
 
 Its programs are processes of this Mac, so their folder is an ordinary one. A program that uses UIKit is installed and
-launched as an app, one at a time, because only one is on the screen. An `.app` that `tools/apple-app` has made runs as it is.
+launched as an app, one at a time, because only one is on the screen. `tools/apple-app` makes the app, and one that it has made runs as it is.
 """
 
 from __future__ import annotations
 
 import contextlib
 import functools
+import hashlib
 import json
 import os
 import plistlib
@@ -18,10 +19,9 @@ import shutil
 import signal
 import subprocess
 import sys
-import uuid
 from pathlib import Path
 
-from . import HOME, Device, Streams, alone, through, wait
+from . import ROOT, Device, Streams, alone, made, through, wait
 
 PHONE, KIND = "btrc-devices-iphone", "com.apple.CoreSimulator.SimDeviceType"
 MODELS = {"iphone": (PHONE, f"{KIND}.iPhone-17e"), "ipad": ("btrc-step3-ipad", f"{KIND}.iPad-Pro-11-inch-M5-12GB")}
@@ -75,6 +75,16 @@ def clang() -> list[str]:
             f"arm64-apple-ios{OLDEST}-simulator"]
 
 
+def has_windows(program: Path) -> bool:
+    return b"/UIKit.framework/UIKit" in program.read_bytes()
+
+
+def packed(package: Path, program: Path, app: Path) -> Path:
+    """The app `app` of a program, by what the package says about it."""
+    subprocess.run([made(ROOT / "tools/apple-app"), "app", package, program, "--out", app], check=True, timeout=60)
+    return app
+
+
 class Simulator(Device):
     target, shares_files = "ios", True
     lacks = {"ChildProcesses": "iOS lets no app start another program"}
@@ -113,12 +123,22 @@ class Simulator(Device):
         raise RuntimeError(f"{self.known} stays on, because everyone uses it")
 
     def built(self, package: Path) -> Path:
-        return package if package.suffix == ".app" else super().built(package)
+        """A program with windows becomes an app, by what `[app]` in its btrc.toml says."""
+        if package.suffix == ".app" or not has_windows(program := super().built(package)):
+            return package if package.suffix == ".app" else program
+        app = self.home / "apps" / hashlib.sha256(f"{package} {program}".encode()).hexdigest()[:16] / f"{program.name}.app"
+        with alone(self.home / "packing"):
+            app.parent.mkdir(parents=True, exist_ok=True)
+            return packed(package, program, app)
 
     def run(self, program: Path, arguments: list[str], timeout: float, room: Path, streams: Streams, variables: dict[str, str]) -> int:
         variables = {f"SIMCTL_CHILD_{name}": value for name, value in variables.items()} | {
             "SIMCTL_CHILD_BTRC_ROOM": str(room), "SIMCTL_CHILD_DYLD_INSERT_LIBRARIES": str(self.entering())}
-        if program.suffix == ".app" or b"/UIKit.framework/UIKit" in program.read_bytes():
+        if program.suffix != ".app" and has_windows(program):  # a test has built it, so nobody has said how the app is called
+            (nameless := room.parent / "package").mkdir()
+            (nameless / "btrc.toml").write_text(f'[package]\nname = "{program.name}"\n')
+            program = packed(nameless, program, room.parent / f"{program.name}.app")
+        if program.suffix == ".app":
             with alone(self.home / "screen"):
                 return self.run_app(program, arguments, timeout, room, streams, variables)
         with through(["/usr/bin/xcrun", "simctl", "spawn", self.known, program, *arguments], streams, environment(**variables)) as process:
@@ -131,13 +151,9 @@ class Simulator(Device):
         return process.returncode
 
     def run_app(self, program: Path, arguments: list[str], timeout: float, room: Path, streams: Streams, variables: dict) -> int:
-        app, output, go = room.parent / f"{program.stem}.app", room.parent / "output", room.parent / "go"
-        if program.suffix != ".app":
-            self.pack(program, app)
-        else:
-            app = program
-        name = plistlib.loads((app / "Info.plist").read_bytes())["CFBundleIdentifier"]
-        xcrun("simctl", "install", self.known, app)
+        output, go = room.parent / "output", room.parent / "go"
+        name = plistlib.loads((program / "Info.plist").read_bytes())["CFBundleIdentifier"]
+        xcrun("simctl", "install", self.known, program)
         try:
             output.touch()
             pid = int(xcrun("simctl", "launch", "--terminate-running-process", self.known, name, *arguments, **variables,
@@ -157,18 +173,6 @@ class Simulator(Device):
         finally:
             streams.write(output.read_bytes())
             xcrun("simctl", "uninstall", self.known, name, check=False)
-
-    def pack(self, program: Path, app: Path) -> None:
-        """An app of a program that has no more than its name. iOS 27 starts none without a scene in Info.plist."""
-        app.mkdir()
-        shutil.copy2(program, app / program.name)
-        (app / "Info.plist").write_bytes(plistlib.dumps({
-            "CFBundleIdentifier": f"dev.btrc.test.{uuid.uuid4().hex[:12]}", "CFBundleName": program.name, "CFBundleExecutable": program.name,
-            "CFBundlePackageType": "APPL", "CFBundleVersion": "1", "CFBundleShortVersionString": "1.0",
-            "CFBundleSupportedPlatforms": ["iPhoneSimulator"], "MinimumOSVersion": OLDEST, "LSRequiresIPhoneOS": True,
-            "UIDeviceFamily": [1, 2], "UILaunchScreen": {},
-            "UIApplicationSceneManifest": {"UIApplicationSupportsMultipleScenes": False, "UISceneConfigurations": {
-                "UIWindowSceneSessionRoleApplication": [{"UISceneConfigurationName": "Window"}]}}}))
 
     def picture(self, file: Path) -> None:
         xcrun("simctl", "io", self.known, "screenshot", "--type=png", file)

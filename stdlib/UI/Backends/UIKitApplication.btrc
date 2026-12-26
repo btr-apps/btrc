@@ -48,12 +48,12 @@ class UIKitApplication implements IUIApplication {
 
 	public bool hasManyWindows { get => UIApplication_supportsMultipleScenes(UIApplication_sharedApplication()); }
 
-	/// What Info.plist says. An iPhone has it too, though an app has one window there.
+	/// What Info.plist says, also on an iPhone, where an app has only one window.
 	public bool? isPackedForManyWindows {
 		get {
 			NSMutableDictionary? scenes = NSBundle_objectForInfoDictionaryKey(NSBundle_mainBundle(), makeNSString("UIApplicationSceneManifest"));
 			NSNumber? word = scenes != null ? NSDictionary_objectForKey(scenes, makeNSString("UIApplicationSupportsMultipleScenes")) : null;
-			return word != null && NSNumber_boolValue(word);
+			return word != null ? NSNumber_boolValue(word) : null;
 		}
 	}
 
@@ -77,7 +77,7 @@ class UIKitApplication implements IUIApplication {
 	private void runLoop() {
 		UIKitLife life = UIKitLife((note) => {
 			UIWindowScene? scene = note != null ? sceneOf(note) : null;
-			if (scene != null) {
+			if (scene != null && isForWindow(scene)) {
 				self.connect(scene);
 			}
 		}, (note) => {
@@ -256,6 +256,15 @@ class UIKitApplication implements IUIApplication {
 			}
 		}
 		return isLast;
+	}
+}
+
+/// Whether `scene` is for a window of the app. UIKit also connects scenes of its own in the app, such as one for the keyboard.
+@noThrow bool isForWindow(UIWindowScene scene) {
+	try {
+		return textOf(UISceneSession_role(UIScene_session(scene))) == textOf(UIWindowSceneSessionRoleApplication());
+	} catch (IError ignored) {
+		return false;
 	}
 }
 

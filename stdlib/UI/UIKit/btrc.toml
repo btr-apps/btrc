@@ -153,7 +153,7 @@ symbols = [
 	"UIFontWeightRegular", "UIFontWeightMedium", "UIFontWeightSemibold", "UIFontWeightBold",
 	"UIControl.setContentHorizontalAlignment:", "UIView.setAccessibilityContainerType:",
 	"UIScene.session", "UIApplication.requestSceneSessionDestruction:options:errorHandler:",
-	"UISceneSession.persistentIdentifier", "UIApplication.openSessions", "NSSet.containsObject:",
+	"UISceneSession.persistentIdentifier", "UISceneSession.role", "UIWindowSceneSessionRoleApplication", "UIApplication.openSessions", "NSSet.containsObject:",
 	"UIView.edgeInsetsForLayoutRegion:", "UIViewLayoutRegion.safeAreaLayoutRegionWithCornerAdaptation:",
 	"UIVisualEffectView.new", "UIVisualEffectView.setEffect:", "UIVisualEffectView.contentView",
 	"UIBlurEffect.effectWithStyle:", "UIGlassEffect.effectWithStyle:", "UIGlassEffect.setInteractive:",
