@@ -10,7 +10,7 @@
 //!   front. If the session has taken it, `PointerMove` until the one `PointerUp`, also outside of the window. If not, neither.
 //!   When the system takes the press away, such as for a scroll or a call, `PointerCancel` ends it. Two fingers send `Pinch` with the
 //!   factor since the last one. Each has the modifier keys, and the time in nanoseconds.
-//! - A button calls `host.dispatchClick`, a switch `dispatchToggle`, a picker `dispatchSelect`, a field `dispatchSetText` for each
+//! - A button calls `host.dispatchClick`, a switch and a disclosure `dispatchToggle`, a picker `dispatchSelect`, a field `dispatchSetText` for each
 //!   change, and `host.endTextEditing` when the person leaves it. The state follows what the field shows. Characters that an input
 //!   method still composes, as in Chinese or Japanese or after a dead key, count when they're finished. A system that marks whole words
 //!   as unfinished while a person types them, as the keyboards of Android do, gives these at once. In both cases undo takes one edit
@@ -27,7 +27,9 @@
 //! - Keys: first the input method and the field that is edited, then the shortcuts of the system's menu, then `session.pressKey`,
 //!   and at last the system. What `pressKey` takes, the system doesn't get.
 //! - Focus: `updateProps` with `PROP_BIT_FOCUSED` moves the system's focus. When the system moves it, such as by a click into a
-//!   field, the backend calls `host.setFocus`, and not for a move that it has made itself.
+//!   field, the backend calls `host.setFocus`, and not for a move that it has made itself. The controls of the system show by themselves
+//!   that they have it. Around a `Viewport` or a `Canvas` the backend shows the system's mark while `tree.showsFocus(node)` is true, which
+//!   it is after Tab and not after a press. The same bit says when that has changed.
 //! - The active window: `session.setActive(true)` when the system gives the window the keys, and `false` when it takes them away.
 //!   With several windows, a command of the menu bar asks and tells in the one that was active last. A press on a control or a view
 //!   says that by itself.
@@ -60,7 +62,15 @@
 //! - Menus show the keys of a command that `commands.keysOf` gives. The menu "Edit" has Undo and Redo first, as rows like all others
 //!   with the names `undo` and `redo`. A system that puts two of its own there takes those away.
 //! - Sizes: `texts` says how large texts and controls are. After a change, such as larger text for the whole system, the backend calls
-//!   `session.measureAgain()`. It reads `formLook` again as well.
+//!   `session.measureAgain()`. It reads `viewLook` and `formLook` again as well.
+//! - Room and corners: `viewLook` has the numbers of the system for views that an app gives none, and the tree has them like any others.
+//!   `rowHeight` is the least height of a row that a person presses: 44 points on iOS and 48 on Android, and more for large texts.
+//! - Dialogs: `ViewLook.dimming` says how dark the window behind one gets. The library draws that, and all of the window but the dialog
+//!   takes no input, except for the commands of the menu bar with `Command.ofApp`.
+//! - Popovers: in a window narrower than `ViewLook.sheetsBelow`, `isSheet(node)` is true for a popover, and `PROP_BIT_MATERIAL` says when
+//!   that has changed. The layout puts it at the lower edge of the window, as wide as the window and as high as its content, outside of
+//!   its parent. The backend presents it as the system's own sheet, with the size of the node. The system's sheet moves it, dims what is
+//!   behind it, and goes on below the safe area. When a person swipes it away, the backend calls `host.dismiss(node)`.
 //! - Forms: the kinds `Form`, `Section` and `Row` are the parts of a form. `formLook` says where they are, and the backend draws what
 //!   the system has around them: a rounded group behind a section, a card behind each row, or a line between two rows. A `Form` fills
 //!   its place and has one `Viewport` in it, in which its sections scroll when they are higher. So the backend paints the ground on
@@ -71,6 +81,10 @@
 //! `shownItemOf(host, node)` gives its place, the count of all items, and whether it's selected. In a tree it also gives the level and
 //! whether it's open. The list has only the cells that are seen, so a backend that counts its views says the wrong number. The function
 //! works that out when the system asks, and nobody keeps it. Where the system has to be told, `PROP_BIT_ITEM` says when.
+//!
+//! The button that opens and closes a row of a tree is a `Disclosure`: the triangle or the arrow of the system. `isChecked` says whether
+//! the row is open, and a screen reader gets that as the state expanded or collapsed. Where the system has no name for such a button, it's
+//! the system's word for Open or Close, in the language of the person.
 //!
 //! A cell that a scroll takes out of view shows another item then. The element of a screen reader is the item and not the cell, so its
 //! identity is `ShownItem.key`, as in the runtime id of UI Automation. When a cell gets another key, the focus of the screen reader doesn't
@@ -107,7 +121,7 @@ import Library.Geometry.{Point, Rect};
 import Library.Image.Color;
 import Library.UI.ControlCatalog;
 import Library.UI.FrameBuffer;
-import Library.UI.Layout.{FormLook, TextMeasurer};
+import Library.UI.Layout.{FormLook, TextMeasurer, ViewLook};
 import Library.UI.Services.UIServices;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.Session;
@@ -127,6 +141,9 @@ public interface IUIBackend {
 
 	/// How the system lays out a form. It can be another one after `setThemeMode` and `session.measureAgain()`, and is read again then.
 	FormLook formLook { get; }
+
+	/// The room, the corners and the sizes that the system gives a view that says nothing. It's read again whenever `formLook` is.
+	ViewLook viewLook { get; }
 
 	/// Sends to `session` from now on what a person does in the window, or to nobody for null. Its first frame is laid out already.
 	void attachSession(UISession? session);

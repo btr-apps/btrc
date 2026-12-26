@@ -7,7 +7,7 @@ import Library.Core.Text.TextBuffer;
 import Library.Image.Color;
 import Library.UI.ControlCatalog;
 import Library.UI.ThemeCatalog;
-import Library.UI.Tree.ControlHost;
+import Library.UI.Tree.{ControlHost, LookParts};
 import Library.UI.Layout.LayoutAlign;
 
 /// What a view does to its node when it is mounted: it sets a property, or binds one to a function.
@@ -37,6 +37,7 @@ public class View {
 	f64 fixedHeight = 0.0;
 	/// The room that `pad` leaves around a text or a control, which has nothing in it that could stand inside of its edges. The view
 	/// is then a box of its own with the control in it.
+	private bool hasRoom = false;
 	private f64? room = null;
 
 	/// A view of `kind` with `children` in it. Apps call the functions of `UI`.
@@ -134,11 +135,12 @@ public class View {
 	/// or a control gets the room around it, and the view is larger by that. What `background` gives a text is behind that room too.
 	public View pad(f64? points = null) {
 		if (!controlIsContainer(self.kind)) {
-			self.room = points || STANDARD_PADDING;
+			self.hasRoom = true;
+			self.room = points;
 			return self;
 		}
 		return self.with((host, node) => {
-			host.tree.setPaddingUniform(node, points || STANDARD_PADDING);
+			leaveRoom(host, node, points);
 		});
 	}
 
@@ -273,10 +275,11 @@ public class View {
 		}));
 	}
 
-	/// How round the view's corners are.
+	/// How round the view's corners are. The system says how many points that is. A surface, a popover and a dialog have the system's
+	/// usual corners without it.
 	public View corner(Corner corner) {
 		return self.withBehind((host, node) => {
-			host.tree.setCornerRadius(node, radiusPx(corner));
+			takeCorner(host, node, corner);
 		});
 	}
 
@@ -293,17 +296,17 @@ public class View {
 		if (!self.handle.isNone) {
 			throw StateError("the view is mounted already");
 		}
-		f64? room = self.room;
-		Handle<View> made = room == null ? self.mountControl(host, parent, 0.0) : host.createChild(parent, ControlKind.Grid, "", (box) => {
+		Handle<View> made = !self.hasRoom ? self.mountControl(host, parent) : host.createChild(parent, ControlKind.Grid, "", (box) => {
+			host.tree.setPreferredSize(box, self.fixedWidth, self.fixedHeight);
 			host.tree.setHorizontal(box, true);
 			host.tree.setAlign(box, LayoutAlign.Stretch);
-			host.tree.setPaddingUniform(box, room);
+			leaveRoom(host, box, self.room);
 			for step in self.steps {
 				if (step.isAboutAll) {
 					step.run(host, box);
 				}
 			}
-			host.tree.setFlexGrow(self.mountControl(host, box, room), 1.0);
+			host.tree.setFlexGrow(self.mountControl(host, box), 1.0);
 		});
 		self.handle = made;
 		// The bindings are the node's now, so what they captured goes with the node and not with this object.
@@ -311,14 +314,14 @@ public class View {
 		return made;
 	}
 
-	/// Makes the node of what the view shows, with `room` around it already.
-	private Handle<View> mountControl(ControlHost host, Handle<View> parent, f64 room) {
+	/// Makes the node of what the view shows. The room around it is there already, and has the size that the view has to have.
+	private Handle<View> mountControl(ControlHost host, Handle<View> parent) {
 		return host.createChild(parent, self.kind, self.tag, (node) => {
-			if (self.fixedWidth > 0.0 || self.fixedHeight > 0.0) {
-				host.tree.setPreferredSize(node, Math.max(0.0, self.fixedWidth - 2.0 * room), Math.max(0.0, self.fixedHeight - 2.0 * room));
+			if (!self.hasRoom && (self.fixedWidth > 0.0 || self.fixedHeight > 0.0)) {
+				host.tree.setPreferredSize(node, self.fixedWidth, self.fixedHeight);
 			}
 			for step in self.steps {
-				if (self.room == null || !step.isAboutAll) {
+				if (!self.hasRoom || !step.isAboutAll) {
 					step.run(host, node);
 				}
 			}

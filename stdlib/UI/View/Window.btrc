@@ -3,8 +3,7 @@
 import Library.Core.Collections.Handle;
 import Library.UI.ControlCatalog;
 import Library.UI.MaterialCatalog;
-import Library.UI.ThemeCatalog;
-import Library.UI.Tree.{ControlHost, Display, Session};
+import Library.UI.Tree.{ControlHost, Display, LookParts, Session};
 import Library.UI.Layout.LayoutAlign;
 import Library.UI.View.View;
 
@@ -74,8 +73,8 @@ public class Window {
 				live.tree.setHorizontal(node, true);
 				live.tree.setAlign(node, LayoutAlign.Center);
 				live.tree.setMaterial(node, MaterialKind.Toolbar);
-				live.tree.setGap(node, STANDARD_GAP);
-				live.tree.setPaddingUniform(node, STANDARD_GAP);
+				leaveGap(live, node, null);
+				leaveRoom(live, node, null);
 			}));
 		}
 		View? content = self.content;

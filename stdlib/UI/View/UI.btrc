@@ -17,7 +17,7 @@ import Library.UI.MaterialCatalog;
 import Library.UI.ThemeCatalog;
 import Library.UI.Layout.LayoutAlign;
 import Library.UI.Services.UIServices;
-import Library.UI.Tree.{ControlHost, RunningApp};
+import Library.UI.Tree.{ControlHost, LookParts, RunningApp};
 import Library.UI.View.Axis;
 import Library.UI.View.Canvas;
 import Library.UI.View.CurveEditor;
@@ -42,10 +42,9 @@ public enum PickerStyle : u8 {
 /// How wide and high the button is that opens a node of a tree, and how far each level is moved in.
 const f64 OPENER_SIZE = 24.0;
 
-/// The size of the command palette, and how high each command in it is.
+/// The size of the command palette. Where it's a sheet, it's as wide as the window.
 const f64 PALETTE_WIDTH = 460.0;
 const f64 PALETTE_HEIGHT = 320.0;
-const f64 PALETTE_ROW = 30.0;
 
 /// Builds views. What may change is written as it is read, such as `UI.label(photo.value.name)`. It is read again when a
 /// state in it has changed.
@@ -111,15 +110,10 @@ public class UI {
 		startApp(applicationOfProgram(), open, atEnd, newWindow);
 	}
 
-	private static f64 spacing(f64? gap) {
-		return gap || STANDARD_GAP;
-	}
-
 	private static View stack(Vector<View> children, bool horizontal, f64? gap, LayoutAlign align) {
-		f64 room = UI.spacing(gap);
 		return View(ControlKind.Grid, children).with((host, node) => {
 			host.tree.setHorizontal(node, horizontal);
-			host.tree.setGap(node, room);
+			leaveGap(host, node, gap);
 			host.tree.setAlign(node, align);
 		});
 	}
@@ -156,6 +150,7 @@ public class UI {
 		return View(ControlKind.Surface, [content.grow()]).with((host, node) => {
 			host.tree.setAlign(node, LayoutAlign.Stretch);
 			host.tree.setMaterial(node, material);
+			takeCorner(host, node, null);
 		});
 	}
 
@@ -174,9 +169,8 @@ public class UI {
 	/// `UI.columns([GridBreakpoint(0, 1), GridBreakpoint(640, 2)], cards)` has one column, and two from 640 points on. `gap` is
 	/// the room between the lines.
 	public static View columns(Vector<GridBreakpoint> widths, Vector<View> children, f64? gap = null) {
-		f64 room = UI.spacing(gap);
 		return View(ControlKind.Grid, children).with((host, node) => {
-			host.tree.setGap(node, room);
+			leaveGap(host, node, gap);
 			host.tree.setGridBreakpoints(node, widths);
 		});
 	}
@@ -205,15 +199,15 @@ public class UI {
 	}
 
 	private static View tracks(Vector<GridTrack> columns, Vector<View> children, i64 lines, f64? gap) {
-		f64 room = UI.spacing(gap);
 		// A line without a track of its own would take a share of the height, and not the height of its content.
 		Vector<GridTrack> rows = Vector<GridTrack>(lines);
 		for (i64 i = 0; i < lines; i += 1) {
 			rows.push(GridTrack.auto());
 		}
 		return View(ControlKind.Grid, children).with((host, node) => {
-			host.tree.setGridTrackColumns(node, columns, room);
-			host.tree.setGridTrackRows(node, rows, room);
+			host.tree.setGridTrackColumns(node, columns);
+			host.tree.setGridTrackRows(node, rows);
+			leaveGap(host, node, gap);
 		});
 	}
 
@@ -383,7 +377,7 @@ public class UI {
 	///
 	/// What is seen stays in its place when items above it come or go. With `followsEnd` a view that is at its end stays at
 	/// the end when there are more items, as for a log. The app scrolls to an item with `position`.
-	public static View items<T>(@lazy @ui Function<IItems<T>()> items, @ui Function<View(Item<T>)> cell, @lazy @ui Function<ItemLayout()> layout, Selection? selection = null, f64 gap = 0.0, @lazy @ui Function<bool()> followsEnd = () => false, ScrollPosition? position = null) {
+	public static View items<T>(@lazy @ui Function<IItems<T>()> items, @ui Function<View(Item<T>)> cell, @lazy @ui Function<ItemLayout()> layout = () => ItemLayout.SystemRows, Selection? selection = null, f64 gap = 0.0, @lazy @ui Function<bool()> followsEnd = () => false, ScrollPosition? position = null) {
 		ItemsView<T> shown = ItemsView<T>(items, cell, layout, selection, gap, followsEnd, position);
 		return View(ControlKind.Viewport).grow().with((host, node) => {
 			shown.node = node;
@@ -408,7 +402,8 @@ public class UI {
 		});
 	}
 
-	/// Shows `content` on a surface of its own while `isOpen` is true, such as what a click on an icon opens. Escape closes it.
+	/// Shows `content` on a surface of its own while `isOpen` is true, such as what a click on an icon opens. Escape closes it. In a narrow
+	/// window, as on a phone, it's a sheet at the lower edge of the window, as high as its content.
 	/// When it closes and has the focus, the focus goes back to where it was before.
 	public static View popover(View content, State<bool> isOpen) {
 		return dismissed(raised(ControlKind.Popover, MaterialKind.Popover, content), () => {
@@ -448,30 +443,33 @@ public class UI {
 		});
 		View list = UI.items<Command>(found.value, (command) => {
 			return UI.row([UI.label(command.value.label), UI.label(command.value.description).font(Font.Caption).color(Ink.TextSecondary).grow(), UI.label(commands.keysOf(command.value)).font(Font.Caption).color(Ink.TextSecondary)]).with((host, node) => {
-				host.tree.setPadding(node, STANDARD_GAP, 0.0, STANDARD_GAP, 0.0);
+				host.bind(node, (live) => {
+					live.tree.setPadding(node, live.look.view.gap, 0.0, live.look.view.gap, 0.0);
+				});
 				host.onClick(node, (_node) => {
 					isOpen.value = false;
 					commands.press(command.value.name);
 				});
 			}).enabled(commands.isEnabled(command.value.name));
-		}, ItemLayout.Rows(PALETTE_ROW)).grow();
+		}, ItemLayout.SystemRows).grow();
 		return UI.popover(UI.column([field, list]), isOpen).size(PALETTE_WIDTH, PALETTE_HEIGHT);
 	}
 
 	/// A row of a tree in `UI.items`: `content`, moved in by how deep the node is, after a button that opens and closes it.
 	/// `UI.items(tree, (folder) => UI.branch(tree, folder, UI.label(folder.value.name)), ItemLayout.Rows(24))`.
 	public static View branch<T>(Outline<T> tree, Item<T> node, View content) {
-		View opener = View(ControlKind.Button).with((host, button) => {
+		View opener = View(ControlKind.Disclosure).with((host, button) => {
 			host.bind(button, (live) => {
-				live.tree.setTitle(button, tree.isOpen(node.key) ? "v" : ">");
+				live.tree.setChecked(button, tree.isOpen(node.key));
 			});
-			host.onClick(button, (_button) => {
+			host.onToggled(button, (_button, _isOpen) => {
 				tree.toggle(node.key);
 			});
 		}).visible(tree.hasChildren(node.key)).size(OPENER_SIZE, OPENER_SIZE);
 		return UI.row([opener, content.grow()]).with((host, row) => {
 			host.bind(row, (live) => {
-				live.tree.setPadding(row, STANDARD_GAP + f64(tree.depthAt(node.index)) * OPENER_SIZE, 0.0, STANDARD_GAP, 0.0);
+				f64 edge = live.look.view.gap;
+				live.tree.setPadding(row, edge + f64(tree.depthAt(node.index)) * OPENER_SIZE, 0.0, edge, 0.0);
 			});
 			host.bind(row, (live) => {
 				bool _open = tree.isOpen(node.key) && tree.hasChildren(node.key);
