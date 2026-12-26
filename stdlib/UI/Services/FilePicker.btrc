@@ -2,7 +2,7 @@
 
 import Library.Core.Reactive.Background;
 import Library.System.Path;
-import Library.UI.Services.{PickedFile, PlatformServices};
+import Library.UI.Services.{PickedFile, UIServices};
 
 const string CANCELED = "canceled";
 
@@ -102,19 +102,6 @@ public struct FilePickerOptions {
 	}
 }
 
-/// The settings that a panel has which was made without showing it.
-public struct FilePickerResult {
-	public Vector<string> paths;
-	public bool accepted;
-
-	public FilePickerResult(bool accepted, Vector<string> paths) {
-		self.accepted = accepted;
-		self.paths = paths;
-	}
-
-	public string? firstPath { get => self.paths.isEmpty ? null : self.paths[0]; }
-}
-
 /// Gives `chosen` the files, and ends `run`: with `none` if there are none, or with an error if `chosen` fails.
 void endChoice(Run run, Vector<PickedFile> files, string none, @ui Function<void(Vector<PickedFile>)> chosen) {
 	if (files.isEmpty) {
@@ -142,7 +129,7 @@ public class FilePicker {
 	/// Asks for files or folders to open, and calls `chosen` with them.
 	public static Run open(FilePickerOptions options, @ui Function<void(Vector<PickedFile>)> chosen) {
 		Run run = Run();
-		platformAskOpen(checkedForOpen(options), (files) => {
+		servicesOfProgram().askOpen(checkedForOpen(options), (files) => {
 			endChoice(run, files, CANCELED, chosen);
 		});
 		return run;
@@ -167,7 +154,7 @@ public class FilePicker {
 	/// ```
 	public static Run save(FilePickerOptions options, @ui Function<Run(PickedFile)> write, @ui Function<void(PickedFile)> saved) {
 		Run run = Run();
-		platformAskSave(options, write, (file, error) => {
+		servicesOfProgram().askSave(options, write, (file, error) => {
 			if (file == null) {
 				run.end(error != "" ? error : CANCELED, isCanceled = error == "");
 			} else {
@@ -183,27 +170,11 @@ public class FilePicker {
 	/// whether the app may have it. If it's gone, the `Run` ends with an error.
 	public static Run reopen(string kept, @ui Function<void(PickedFile)> found) {
 		Run run = Run();
-		platformReopen(kept, (files) => {
+		servicesOfProgram().reopen(kept, (files) => {
 			endChoice(run, files, "the file isn't there any more, or the app may not open it", (foundFiles) => {
 				found(foundFiles[0]);
 			});
 		});
 		return run;
-	}
-
-	/// Makes a panel for opening files without showing it, and reads its settings.
-	public static FilePickerResult probeOpenPanel(FilePickerOptions options) {
-		var (ok, info) = platformProbeOpen(checkedForOpen(options));
-		return FilePickerResult(ok, info);
-	}
-
-	/// Makes a panel for saving a file without showing it, and reads its settings.
-	public static FilePickerResult probeSavePanel(FilePickerOptions options) {
-		var (ok, name) = platformProbeSave(options);
-		Vector<string> out = Vector<string>();
-		if (name != null) {
-			out.push(name);
-		}
-		return FilePickerResult(ok, out);
 	}
 }

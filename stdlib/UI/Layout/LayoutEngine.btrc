@@ -19,16 +19,12 @@ import Library.UI.View.View;
 
 const f64 LAYOUT_EPS = 0.001;
 
-/// How large the controls of one kind are for one size of text, or for none with a size of 0.
-struct KnownExtent {
-	const f64 fontSize = 0.0;
-	const ControlExtent extent = ControlExtent(0.0, 0.0);
-}
-
 const i64 MAX_SOLVER_TRACKS = 128;
 /// The room beside and above the text of a label.
 const f64 LABEL_ROOM_ACROSS = 8.0;
 const f64 LABEL_ROOM_DOWN = 4.0;
+/// How large a picture or what an app draws is, if the app doesn't say it.
+const Size UNKNOWN_SIZE = Size(80.0, 28.0);
 
 /// Where every node is, by its slot in the tree: now, and when the backend was last told. Also the order in which the nodes
 /// are painted, and those that moved.
@@ -263,10 +259,10 @@ public class LayoutEngine {
 	private f64 solvedHeight = 0.0;
 	private f64 solvedScale = 0.0;
 
-	/// Makes a layout for `initialCapacity` nodes, whose texts are as large as `texts` says.
-	/// What the backend has said last of each kind of control.
-	private Vector<KnownExtent> extents = [];
+	/// How much larger the person has the texts than usual, or 0 before the backend was asked.
+	private f64 textScale = 0.0;
 
+	/// Makes a layout for `initialCapacity` nodes, whose texts are as large as `texts` says.
 	public LayoutEngine(i64 initialCapacity = 128, ITextMeasurer texts = DrawnTextMeasurer()) {
 		self.frame = LayoutFrame(initialCapacity);
 		self.texts = texts;
@@ -309,7 +305,7 @@ public class LayoutEngine {
 		if (known.isKnown) {
 			return known;
 		}
-		TextExtent whole = self.texts.measure(st.slotHandles[s], NodeStorage.shownText(st, s), st.fontSizes[s]);
+		TextExtent whole = self.texts.measure(st.slotHandles[s], NodeStorage.shownText(st, s), st.fonts[s]);
 		LaidText laid = LaidText(true, whole, 0.0, 0, whole.lines);
 		st.laidTexts[s] = laid;
 		return laid;
@@ -355,7 +351,7 @@ public class LayoutEngine {
 			if (width > 0.0 && width < laid.whole.width) {
 				if (width != broken) {
 					broken = width;
-					brokenLines = self.texts.countLines(st.slotHandles[s], NodeStorage.shownText(st, s), st.fontSizes[s], width);
+					brokenLines = self.texts.countLines(st.slotHandles[s], NodeStorage.shownText(st, s), st.fonts[s], width);
 				}
 				lines = brokenLines;
 			}
@@ -367,29 +363,29 @@ public class LayoutEngine {
 		return isOther;
 	}
 
-	/// How large a control of the backend likes to be. The answers are kept, so that a frame asks nobody.
-	@ui private ControlExtent extentOf(ControlKind kind, f64 fontSize) {
-		i64 place = i64(kind);
-		while (self.extents.length <= place) {
-			self.extents.push(KnownExtent());
-		}
-		KnownExtent known = self.extents[place];
-		if (known.fontSize != fontSize) {
-			known = KnownExtent(fontSize, self.texts.sizeOfControl(kind, fontSize));
-			self.extents[place] = known;
-		}
-		return known.extent;
+	/// Asks the backend again how large the person has the texts.
+	void forgetTextScale() {
+		self.textScale = 0.0;
 	}
 
-	/// Asks the backend for the sizes of its controls again.
-	void forgetExtents() {
-		self.extents.clear();
+	/// How large the backend says that the control in slot `s` likes to be. The answer is kept, so that a frame asks nobody.
+	@ui private TextExtent sizeOfControl(ViewTree tree, NodeStorage st, i64 s) {
+		if (!st.laidTexts[s].isKnown) {
+			Size own = self.texts.sizeOfControl(tree, st.slotHandles[s]);
+			st.laidTexts[s] = LaidText(true, TextExtent(own.width, 1, own.height), 0.0, 0, 1);
+		}
+		return st.laidTexts[s].whole;
 	}
 
-	@ui private void measureLeaf(NodeStorage st, i64 s) {
+	@ui private void measureLeaf(ViewTree tree, NodeStorage st, i64 s) {
 		ControlKind k = st.kinds[s];
-		f64 mw = st.prefW[s];
-		f64 mh = st.prefH[s];
+		if (self.textScale == 0.0) {
+			self.textScale = self.texts.textScale;
+		}
+		// The size that an app gives to a text is meant for the usual text.
+		f64 larger = controlHasText(k) ? self.textScale : 1.0;
+		f64 mw = st.prefW[s] * larger;
+		f64 mh = st.prefH[s] * larger;
 		// Only a text can be narrower than it likes.
 		f64 least = Math.inf();
 		if (mw <= 0.0 || mh <= 0.0) {
@@ -399,21 +395,13 @@ public class LayoutEngine {
 					least = mw > 0.0 ? mw : 0.0;
 					mw = mw > 0.0 ? mw : Math.max(24.0, laid.whole.width + LABEL_ROOM_ACROSS);
 					mh = mh > 0.0 ? mh : self.labelHeight(st, s, laid, laid.lines);
-				case ControlKind.Button:
-					LaidText laid = st.laidTexts[s];
-					if (!laid.isKnown) {
-						string label = st.titles[s];
-						TextExtent whole = self.texts.measure(st.slotHandles[s], label.isEmpty ? st.texts[s] : label, st.fontSizes[s]);
-						laid = LaidText(true, whole, 0.0, 0, whole.lines);
-						st.laidTexts[s] = laid;
-					}
-					ControlExtent own = self.extentOf(k, st.fontSizes[s]);
-					mw = mw > 0.0 ? mw : Math.max(own.width, laid.whole.width + own.across);
-					mh = mh > 0.0 ? mh : Math.max(own.height, f64(laid.whole.lines) * laid.whole.lineHeight + own.down);
+				case ControlKind.Image, ControlKind.Canvas, ControlKind.WebView:
+					mw = mw > 0.0 ? mw : UNKNOWN_SIZE.width;
+					mh = mh > 0.0 ? mh : UNKNOWN_SIZE.height;
 				default:
-					ControlExtent own = self.extentOf(k, st.fontSizes[s]);
+					TextExtent own = self.sizeOfControl(tree, st, s);
 					mw = mw > 0.0 ? mw : own.width;
-					mh = mh > 0.0 ? mh : own.height;
+					mh = mh > 0.0 ? mh : own.lineHeight;
 			}
 		}
 		self.frame.setMeasured(s, self.limitedWidth(st, s, mw), self.limitedHeight(st, s, mh), self.limitedWidth(st, s, least));
@@ -698,7 +686,8 @@ public class LayoutEngine {
 					f64 cellW = Math.max(0.0, (fr.colOff[c1] + fr.colSz[c1]) - fr.colOff[c0]);
 					f64 cellH = Math.max(0.0, (fr.rowOff[r1] + fr.rowSz[r1]) - fr.rowOff[r0]);
 					LayoutAlign childAlign = self.alignOf(st, ch, align);
-					bool fills = childAlign == LayoutAlign.Stretch;
+					// One that grows takes all of its cell up to its limit, and lies in the rest as it's aligned.
+					bool fills = childAlign == LayoutAlign.Stretch || st.flexGrows[ch] > 0.0;
 					f64 w = self.limitedWidth(st, ch, fills ? cellW : Math.min(wantedW, cellW));
 					f64 h = self.limitedHeight(st, ch, fills ? cellH : Math.min(wantedH, cellH));
 					fr.place(ch, left + fr.colOff[c0] + alignedOffset(childAlign, cellW - w), top + fr.rowOff[r0] + alignedOffset(childAlign, cellH - h), w, h);
@@ -824,7 +813,7 @@ public class LayoutEngine {
 			if (controlIsContainer(st.kinds[s])) {
 				self.measureContainer(tree, st, s);
 			} else {
-				self.measureLeaf(st, s);
+				self.measureLeaf(tree, st, s);
 			}
 		}
 		fr.place(fr.topoSlots[0], 0.0, 0.0, width, height);

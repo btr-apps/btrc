@@ -12,8 +12,11 @@
 //!   factor since the last one. Each has the modifier keys, and the time in nanoseconds.
 //! - A button calls `host.dispatchClick`, a switch `dispatchToggle`, a picker `dispatchSelect`, a field `dispatchSetText` for each
 //!   change, but not for the characters that an input method still composes, and `host.endTextEditing` when the person leaves it. A
-//!   slider calls `dispatchSlider` with `false` while it is dragged and once with `true`. A system that has changed a control
-//!   already, such as a switch, sets the same in the tree with `host.withQuiet` before it asks, or puts its view back.
+//!   system that has changed a control already, such as a switch, sets the same in the tree with `host.withQuiet` before it asks, or
+//!   puts its view back.
+//! - A slider calls `dispatchSlider` with `false` for each movement, and once with `true` at the end, which is one step of undo. The
+//!   end is when no finger is on it and the knob has come to rest: a system can let it glide on after the finger has left, as an
+//!   iPhone does for almost half a second. Such a backend calls `host.commitSlider()` in the first frame in which both are so.
 //! - Scrolling: the system scrolls its own view, with its own momentum. The backend then gives the tree the new place with
 //!   `setViewportCamera` and calls `host.dispatchScroll`, at once and not after the gesture, or the rows stay empty. It never
 //!   answers a place that came from the system. `ScrollAxis` lets a system scroll a content that is longer than it can.
@@ -21,8 +24,7 @@
 //!   and at last the system. What `pressKey` takes, the system doesn't get.
 //! - Focus: `updateProps` with `PROP_BIT_FOCUSED` moves the system's focus. When the system moves it, such as by a click into a
 //!   field, the backend calls `host.setFocus`, and not for a move that it has made itself.
-//! - The person switches the system between light and dark: `SetTheme`. The time of a double click goes to
-//!   `session.gestures.doubleClickNanos` in `attachSession`.
+//! - The time of a double click goes to `session.gestures.doubleClickNanos` in `attachSession`.
 //!
 //! **Frames.** The display drives them. The session finds out by itself that something has changed, and then calls `askForFrame`.
 //! With the display's next refresh the backend calls `session.showFrame(time)`, once however often it was asked. While nobody asks,
@@ -32,10 +34,20 @@
 //!
 //! **Display.** `session.followWindow(size, hertz, scale, safeArea)` says all four at once whenever one may be another: the window is
 //! resized, is on another display, the settings are others, or a keyboard covers a part. Null for the rate and the scale of a window
-//! that is on no display. The backend doesn't answer the size that `resizeSurface` has set itself.
+//! that is on no display. The backend doesn't answer the size that `resizeSurface` has set itself. A window can be larger or smaller
+//! than the app has asked for, since a system has limits of its own: the size that `followWindow` gives is the one that counts.
 //!
-//! **Sizes.** `texts` says how large texts and controls are here. After a change, such as larger text for the whole system, the
-//! backend calls `session.measureAgain()`.
+//! **Look.** How things look belongs to the system. The app says what something is for, and the backend knows how it looks here, as the
+//! person has chosen it.
+//! - Colors: `colorOf` gives the system's color for an `Ink`. The tree keeps that color and what it's for, so a backend can also take a
+//!   color of the system that follows the appearance by itself, by `foregroundInkOf` and `backgroundInkOf`. A color of the app's own has
+//!   no `Ink`, and stays as it is. The person switches between light and dark: `SetTheme`. They choose another accent color or more
+//!   contrast: `session.readColorsAgain()`.
+//! - Texts: `fontOf` gives what a text is for, and the backend takes the system's font for that. Only an app's own has a size.
+//! - Sizes: `texts` says how large texts and controls are. After a change, such as larger text for the whole system, the backend calls
+//!   `session.measureAgain()`. It reads `formLook` again as well.
+//! - Forms: the kinds `Form`, `Section` and `Row` are the parts of a form. `formLook` says where they are, and the backend draws what
+//!   the system has around them: a rounded group behind a section, a card behind each row, or a line between two rows.
 //!
 //! **Other threads.** `IUIApplication.run` gives `MainThread.wakeWith` a function that wakes the system's loop from any thread, before
 //! the system calls anything, since that takes a lock. Woken up, the loop calls `session.takeValues` of one of its windows, also
@@ -63,8 +75,11 @@
 import Library.Commands.{Command, Commands};
 import Library.Core.Collections.Handle;
 import Library.Geometry.{Point, Rect};
+import Library.Image.Color;
 import Library.UI.ControlCatalog;
-import Library.UI.Layout.TextMeasurer;
+import Library.UI.FrameBuffer;
+import Library.UI.Layout.{FormLook, TextMeasurer};
+import Library.UI.Services.UIServices;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.Session;
 import Library.UI.Tree.ViewTree;
@@ -75,8 +90,14 @@ public interface IUIBackend {
 	/// Identifies this backend family.
 	UIBackendKind backendKind { get; }
 
-	/// Says how large the text of a label is in this backend's font.
+	/// Says how large texts and controls are here.
 	ITextMeasurer texts { get; }
+
+	/// The system's color for `ink` in the theme that `setThemeMode` has set last, without a change of the view.
+	Color colorOf(Ink ink);
+
+	/// How the system lays out a form. It can be another one after `setThemeMode` and `session.measureAgain()`, and is read again then.
+	FormLook formLook { get; }
 
 	/// Sends to `session` from now on what a person does in the window, or to nobody for null. Its first frame is laid out already.
 	void attachSession(UISession? session);
@@ -145,19 +166,26 @@ public struct OpenedWindow {
 	public const f64 refreshHz;
 	public const f64 scale;
 	public const ThemeMode theme;
+	/// Takes pictures of the window, for a test and the driver of the app. Null where that can't be done.
+	public const IFrameCapture? capture;
 
-	public OpenedWindow(IUIBackend backend, Size size, f64 refreshHz, f64 scale, ThemeMode theme) {
+	public OpenedWindow(IUIBackend backend, Size size, f64 refreshHz, f64 scale, ThemeMode theme, IFrameCapture? capture = null) {
 		self.backend = backend;
 		self.size = size;
 		self.refreshHz = refreshHz;
 		self.scale = scale;
 		self.theme = theme;
+		self.capture = capture;
 	}
 }
 
-/// What `UI.run` needs of a system besides the views. Each system has one, which `platformApplication()` returns in the module
-/// `Library.UI.Backends.PlatformApplication`.
+/// What an app needs of a system besides the views. `platformApplication()` in the module `Library.UI.Backends.PlatformApplication`
+/// picks the one for the program, once, at the first use. Where a program can run on two toolkits, it looks at what is there: at
+/// the desktop on Linux, for GTK or Qt, and at what is installed on Windows. It never throws: what is missing is an error of `run`.
 public interface IUIApplication {
+	/// The clipboard, files, menus and the like. They can be used before `run`, and without it.
+	IUIServices services { get; }
+
 	/// Whether shortcuts are written and pressed as on a Mac.
 	bool isApple { get; }
 

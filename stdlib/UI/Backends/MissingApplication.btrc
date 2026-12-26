@@ -1,8 +1,29 @@
-//! MissingApplication: what `UI.run` gets on a system whose windows btrc doesn't have yet.
+//! MissingApplication: what an app gets on a system whose windows btrc doesn't have yet.
 
 import Library.Core.Error;
 import Library.UI.Backends.UIBackend;
+import Library.UI.Services.{FallbackServices, UIServices};
+
+class MissingApplication implements IUIApplication {
+	public IUIServices services { get; private set; } = FallbackServices();
+
+	MissingApplication() {}
+
+	public bool isApple { get => false; }
+
+	public void run(Function<void()> _open, Function<void()> _end) {
+		throw MissingApplication.missing();
+	}
+
+	public OpenedWindow openWindow(string _title, f64 _width, f64 _height) {
+		throw MissingApplication.missing();
+	}
+
+	private static PlatformError missing() {
+		return PlatformError("UI.run", kind = ErrorKind.Unsupported, detail = "there are no windows for this system yet");
+	}
+}
 
 IUIApplication platformApplication() {
-	throw PlatformError("UI.run", kind = ErrorKind.Unsupported, detail = "there are no windows for this system yet");
+	return MissingApplication();
 }

@@ -11,15 +11,16 @@ import Library.Commands.{Command, Commands};
 import Library.Core.Collections.{Handle, HandleMap};
 import Library.Core.Concurrency.MainQueue;
 import Library.Geometry.{Point, Rect};
+import Library.Image.Color;
 import Library.UI.Backends.AppKitCapture;
 import Library.UI.Backends.AppKitControls;
 import Library.UI.Backends.{AppKitDrawing, AppKitFrames, AppKitInput, AppKitPeers, AppKitReader, AppKitText, AppKitWake, AppKitWindow, UIBackend};
 import Library.UI.ControlCatalog;
 import Library.UI.FrameBuffer;
 import Library.UI.Inspection;
-import Library.UI.Layout.TextMeasurer;
+import Library.UI.Layout.{FormLook, TextMeasurer};
 import Library.UI.RawAppKit;
-import Library.UI.Services.Menu;
+import Library.UI.Services.{AppKitServices, Menu};
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ControlHost;
 import Library.UI.Tree.Session;
@@ -107,6 +108,12 @@ public class AppKitBackend implements IUIBackend, IFrameCapture {
 		self.isFrameWanted = true;
 		self.frames?.start();
 	}
+
+	public Color colorOf(Ink ink) {
+		return themeColor(self.themeMode, ink);
+	}
+
+	public FormLook formLook { get => desktopFormLook(); }
 
 	public void showWindow() {
 		self.hostWindow?.show();
@@ -648,7 +655,8 @@ public class AppKitBackend implements IUIBackend, IFrameCapture {
 			made.menu?.close();
 			throw error;
 		}
-		NSView_setMenu(peer.view, made.menu.peer.nativeMenu);
+		AppKitMenu? native = made != null ? made.menu.peer as AppKitMenu? : null;
+		NSView_setMenu(peer.view, native != null ? native.nativeMenu : null);
 		peer.menu.menu?.close();
 		if (peer.kind == ControlKind.Label) {
 			self.labelTexts.setHasMenu(handle, shown != null);
