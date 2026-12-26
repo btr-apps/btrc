@@ -7,6 +7,29 @@ why = "iOS lets no app start another program"
 on = ["iphone"]
 tests = [
 	"tests.test_stdlib_system_net.TestLibrarySystem.test_process_terminal_and_power",
+	"tests.test_system_process.TestSystemProcess.test_a_child_can_open_its_input_by_name",
+	"tests.test_system_process.TestSystemProcess.test_a_child_does_not_wait_for_a_neighbour",
+	"tests.test_system_process.TestSystemProcess.test_a_child_gets_every_byte_of_a_variable",
+	"tests.test_system_process.TestSystemProcess.test_a_child_reads_from_the_terminal",
+	"tests.test_system_process.TestSystemProcess.test_a_child_reads_nothing_unless_it_is_given_something",
+	"tests.test_system_process.TestSystemProcess.test_a_child_that_ends_just_when_its_time_is_up",
+	"tests.test_system_process.TestSystemProcess.test_a_child_that_has_ended_keeps_its_number_until_the_deadline",
+	"tests.test_system_process.TestSystemProcess.test_a_deadline_ends_a_process_that_has_lost_its_parent",
+	"tests.test_system_process.TestSystemProcess.test_a_deadline_ends_only_its_own_run",
+	"tests.test_system_process.TestSystemProcess.test_a_deadline_ends_processes_that_keep_handing_over",
+	"tests.test_system_process.TestSystemProcess.test_a_deadline_ends_what_the_child_started",
+	"tests.test_system_process.TestSystemProcess.test_a_limit_after_the_child_has_ended",
+	"tests.test_system_process.TestSystemProcess.test_a_program_that_this_user_may_not_run_is_passed_over",
+	"tests.test_system_process.TestSystemProcess.test_control_c_ends_the_child_too",
+	"tests.test_system_process.TestSystemProcess.test_more_output_than_the_limit_is_an_error",
+	"tests.test_system_process.TestSystemProcess.test_programs_are_found_without_the_variable_path",
+]
+
+[[cannot]]
+why = "looks at this computer: its signal reaches the command that starts the program, and not the program"
+on = ["iphone"]
+tests = [
+	"tests.test_system_process.TestSystemProcess.test_a_signal_does_not_shorten_a_sleep",
 ]
 
 [[cannot]]
@@ -14,6 +37,21 @@ why = "simctl passes on only variables that are UTF-8; the names of files with o
 on = ["iphone"]
 tests = [
 	"tests.test_text_bytes.SystemText.test_a_name_keeps_the_bytes_that_the_system_gave",
+]
+
+[[cannot]]
+why = "Android's rules let its shell user, who runs these programs, make no Unix socket with a path. An app in its own folder is not tried yet"
+on = ["android", "android-10"]
+tests = [
+	"tests.test_stdlib_system_net.TestLibraryNet.test_live_unix_loopback",
+	"tests.test_net_sockets.TestSockets.test_a_limit_of_zero_takes_what_is_there",
+]
+
+[[cannot]]
+why = "iOS has no shell, which the test looks for with `findExecutable`"
+on = ["iphone"]
+tests = [
+	"tests.test_stdlib_platform_erg.TestPlatformErgonomicsAndBlake2s.test_process_find_executable_and_executable_path",
 ]
 
 [[cannot]]
@@ -34,14 +72,14 @@ tests = [
 
 [[cannot]]
 why = "looks at this computer: at the C of a build for it, or at its C compiler"
-on = ["iphone"]
+on = ["iphone", "android", "android-10"]
 tests = [
 	"setUpClass (tests.test_crypto_branches.TestNoBranchOnSecrets)",
 ]
 
 [[cannot]]
 why = "looks at this computer: at the C of a build for it, or at its C compiler"
-on = ["android", "android-10"]
+on = ["iphone", "android", "android-10"]
 tests = [
 	"tests.test_audio_threads.AudioThreadsTest.test_the_reader_gives_a_plan_back_with_its_only_reference",
 ]
@@ -50,6 +88,7 @@ tests = [
 why = "looks at this computer: at the program's memory in its /proc"
 on = ["android", "android-10"]
 tests = [
+	"tests.test_crypto_memory.TestNoCompilerRemovesAWipe.test_a_wiped_key_is_gone",
 	"tests.test_crypto_memory.TestSecretsAreWiped.test_a_private_key_leaves_nothing",
 	"tests.test_crypto_memory.TestSecretsAreWiped.test_a_tls_connection_leaves_nothing",
 ]
@@ -71,7 +110,6 @@ tests = [
 	"tests.test_system_files.TestSystemFiles.test_free_bytes",
 	"tests.test_system_files.TestSystemFiles.test_info_has_nanoseconds_and_the_identity",
 	"tests.test_system_files.TestSystemFiles.test_remove_all_does_not_follow_a_folder_that_is_swapped_for_a_link",
-	"tests.test_system_files.TestSystemFiles.test_remove_all_of_a_deep_tree",
 	"tests.test_system_files.TestSystemFiles.test_remove_all_says_what_it_may_not_remove",
 	"tests.test_system_files.TestSystemFiles.test_walk_says_which_folder_it_may_not_enter",
 ]
@@ -92,8 +130,18 @@ tests = [
 ]
 
 [[cannot]]
-why = "the peer is on this computer, and adb's bridge accepts each connection itself, so that none waits"
+why = "looks at this computer: connects from there to a port of the phone. tests/net has both sides on the phone"
 on = ["android", "android-10"]
 tests = [
-	"tests.test_net_limits.TestDefaultDeadlines.test_connect",
+	"tests.test_net_sockets.TestSockets.test_a_client_that_gave_up_does_not_end_the_listener",
+	"tests.test_net_sockets.TestSockets.test_a_datagram_says_when_it_was_cut",
+	"tests.test_stdlib_tls_interop.TestStdlibTls13Interop.test_an_openssl_client_with_p384_and_a_certificate_of_its_own",
+	"tests.test_crypto_pqc.TestPostQuantumCrypto.test_tls13_hybrid_x25519mlkem768_openssl_client",
+]
+
+[[cannot]]
+why = "looks at this computer: at its link-local addresses"
+on = ["android", "android-10"]
+tests = [
+	"tests.test_net_sockets.TestSockets.test_an_address_keeps_its_interface",
 ]
