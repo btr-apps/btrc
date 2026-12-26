@@ -139,7 +139,6 @@ public class Stdio {
 				return UTF8.decodeLossy(bytes.subrange(0, bytes.length - cutLength));
 			}
 		}
-		return "";
 	}
 }
 
