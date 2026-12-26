@@ -8,9 +8,15 @@ class PlatformPoller {
 		throw PlatformError("Poller", kind = ErrorKind.Unsupported, detail = "this system has no way to wait for many handles at once");
 	}
 
-	@send void add(i64 handle, u32 place, u32 use) {}
+	@send i64 add(i64 handle, u32 place, u32 use) {
+		return 0;
+	}
 
-	@send void remove(i64 handle) {}
+	@send i64 awaitRoom(i64 handle, u32 place, u32 use) {
+		return 0;
+	}
+
+	@noThrow @send void remove(i64 handle) {}
 
 	@send void wake() {}
 

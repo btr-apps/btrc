@@ -67,6 +67,7 @@ class PollCore {
 	private const Vector<PollPlace> places;
 	private const @send Function<void(i64, Readiness)> work;
 	private const JobPriority priority;
+	private const JobGroup group;
 	private const JobQueue<PollJob> jobs;
 	/// When the times are looked at next.
 	private const Atomic<i64> nextLook = Atomic<i64>(I64_MAX);
@@ -80,7 +81,9 @@ class PollCore {
 		self.places = places;
 		self.work = work;
 		self.priority = priority;
-		self.jobs = JobQueue<PollJob>(JobGroup(jobLimit), capacity, (PollJob job, RunningJob running) => {
+		JobGroup group = JobGroup(jobLimit);
+		self.group = group;
+		self.jobs = JobQueue<PollJob>(group, capacity, (PollJob job, RunningJob running) => {
 			job.core.call(job.place);
 		});
 		self.system = PlatformPoller();
@@ -90,13 +93,27 @@ class PollCore {
 		self.system.close();
 	}
 
+	@noThrow @realtime @send @range(min = 0) i64 failedCount { get => self.group.failedCount; }
+
 	@send void watch(i64 place, i64 handle) {
-		self.system.add(handle, u32(place), self.places[place].use.get(MemoryOrder.Acquire));
+		i64 heard = self.system.add(handle, u32(place), self.places[place].use.get(MemoryOrder.Acquire));
+		if (heard != 0) {
+			self.tell(place, heard);
+		}
 	}
 
-	@send void unwatch(i64 place, i64 handle) {
-		self.places[place].use.add(1);
-		self.system.remove(handle);
+	@send void awaitRoom(i64 place, i64 handle) {
+		i64 heard = self.system.awaitRoom(handle, u32(place), self.places[place].use.get(MemoryOrder.Acquire));
+		if (heard != 0) {
+			self.tell(place, heard);
+		}
+	}
+
+	@noThrow @send void unwatch(i64 place, i64 handle) {
+		if (place >= 0 && place < self.places.length) {
+			self.places[place].use.add(1);
+			self.system.remove(handle);
+		}
 	}
 
 	/// Notes what a place has heard, and has it called unless that is about to happen.
@@ -165,7 +182,7 @@ class PollCore {
 		MemoryRange<PollEvent> events = MemoryRange.allocate<PollEvent>(POLL_EVENTS);
 		i64 lastLook = 0;
 		bool wasWoken = false;
-		while (!self.isOver.get()) {
+		while (!self.isOver.get(MemoryOrder.SequentiallyConsistent)) {
 			i64 now = Clock.monotonicNanos();
 			i64 next = Math.max(wasWoken ? now : self.nextLook.get(), lastLook + POLL_STEP_NANOS);
 			if (next <= now) {
@@ -187,8 +204,11 @@ class PollCore {
 		}
 	}
 
+	/// Ends `listen`. This writes `isOver` and then looks whether the bell rings already, in `wake`; the listener writes that the bell is
+	/// quiet, in `wait`, and then looks at `isOver`. All four are sequentially consistent, so at least one of the two sees what the other
+	/// wrote: otherwise this could leave out a ring that the listener has just used up, which would then sleep for ever.
 	@send void end() {
-		self.isOver.set(true);
+		self.isOver.set(true, MemoryOrder.SequentiallyConsistent);
 		self.system.wake();
 	}
 
@@ -205,8 +225,10 @@ class PollCore {
 /// thread of the pool, but never on two at once for the same place. What happens during a call gives another call afterwards, so nothing is
 /// missed and nothing about a place needs a lock.
 ///
-/// A place hears of a change once and not again. So its owner reads until the system has no more, or gives less than was asked for, and
-/// writes until the system takes no more, before it waits for the next call.
+/// A place hears of a change once and not again. So its owner reads until the system has no more, or gives less than was asked for, before
+/// it waits for the next call. It writes until all is written, or until the system takes no more, and then it calls `awaitRoom`.
+///
+/// As long as no handle changes, no time is set and nobody asks for a call, the poller's thread sleeps, and nothing wakes it up.
 ///
 /// ```btrc
 /// import Library.Core.Concurrency.BlockingQueue;
@@ -230,6 +252,9 @@ public class Poller {
 	/// Has places from 0 up to `capacity`, all made now. `work` does what is to do for one of them, and doesn't wait for anything. At most
 	/// `jobLimit` calls run at once.
 	///
+	/// `work` catches its own errors. There's nobody else who could do something about one that it throws, so that is only counted, in
+	/// `failedCount`.
+	///
 	/// Throws `ErrorKind.Unsupported` on Windows, whose side isn't written yet, and in a browser, which has neither threads nor sockets.
 	public Poller(i64 capacity, @send Function<void(i64, Readiness)> work, JobPriority priority = JobPriority.Visible, i64 jobLimit = I64_MAX) {
 		if (capacity < 1 || capacity > i64(I32_MAX)) {
@@ -246,14 +271,23 @@ public class Poller {
 		self.close();
 	}
 
-	/// Calls `place` from now on when there is something to read from `handle`, room to write to it, or an end. The first call comes at once if
-	/// that is so already. A place has one handle at a time, which must not wait by itself.
+	/// How many calls have ended with an error that `work` threw. In a program without faults it's 0.
+	@noThrow @realtime @send @range(min = 0) public i64 failedCount { get => self.core.failedCount; }
+
+	/// Calls `place` from now on when there is something to read from `handle` or an end. The first call comes at once if that is so already.
+	/// A place has one handle at a time, which must not wait by itself.
 	@send public void watch(i64 place, i64 handle) {
 		self.core.watch(place, handle);
 	}
 
-	/// Ends that, before the handle is closed. A call about it that is already due can still come.
-	@send public void unwatch(i64 place, i64 handle) {
+	/// Calls `place` once when `handle`, which `watch` was given, has room again, or an end. Its owner asks for that each time that the system
+	/// has refused to take more. Nothing is told of room before the first time.
+	@send public void awaitRoom(i64 place, i64 handle) {
+		self.core.awaitRoom(place, handle);
+	}
+
+	/// Ends that, right before the handle is closed. A call about it that is already due can still come. A handle that isn't watched is fine.
+	@noThrow @send public void unwatch(i64 place, i64 handle) {
 		self.core.unwatch(place, handle);
 	}
 
@@ -264,6 +298,8 @@ public class Poller {
 
 	/// Calls `place` at `time`, one of `Clock.monotonicNanos()`, or up to 20 ms later. A place has one such time: this replaces the one
 	/// before, and null takes it away.
+	///
+	/// That is meant for time limits, as of a connection. It's too late for sound and pictures, which have clocks of their own.
 	@send public void callAt(i64 place, i64? time) {
 		self.core.setTime(place, time || I64_MAX);
 	}

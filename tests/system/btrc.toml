@@ -1,6 +1,6 @@
 [package]
 name = "SystemChecks"
-stdlib = ["Library.Core", "Library.System"]
+stdlib = ["Library.Core", "Library.System", "Library.Interop.Posix"]
 
 [[platform.modules]]
 module = "SystemChecks.ConsoleWindow"
@@ -9,8 +9,56 @@ file = "ConsoleWindow.btrc"
 
 [[platform.modules]]
 module = "SystemChecks.ConsoleWindow"
-os = ["macos", "linux", "android"]
+os = ["macos", "ios", "ipados", "linux", "android"]
 file = "NoConsoleWindow.btrc"
+
+[[platform.modules]]
+module = "SystemChecks.HandleChecks"
+os = ["macos", "ios", "ipados", "linux", "android"]
+file = "HandleChecks.btrc"
+
+[[platform.modules]]
+module = "SystemChecks.HandleChecks"
+os = ["windows"]
+file = "NoHandleChecks.btrc"
+
+[[platform.modules]]
+module = "SystemChecks.SocketPair"
+os = ["macos", "ios", "ipados"]
+file = "SocketPairApple.btrc"
+
+[[platform.modules]]
+module = "SystemChecks.SocketPair"
+os = ["linux", "android"]
+file = "SocketPairLinux.btrc"
+
+[[native.bindings]]
+module = "SystemChecks.RawHandles"
+os = ["macos", "ios", "ipados", "linux", "android"]
+conventions = "posix"
+sdk-header = ["fcntl.h"]
+symbols = ["fcntl", "F_GETFL", "F_SETFL", "O_NONBLOCK"]
+
+[native.bindings.overrides.fcntl]
+variadic = ["int"]
+
+[[native.bindings]]
+module = "SystemChecks.RawSocketPair"
+os = ["linux", "android"]
+conventions = "posix"
+sdk-header = ["sys/types.h", "sys/socket.h"]
+symbols = ["socketpair", "AF_UNIX", "SOCK_STREAM"]
+
+# The header of Apple's systems doesn't say that there are two numbers.
+[[native.bindings]]
+module = "SystemChecks.RawSocketPair"
+os = ["macos", "ios", "ipados"]
+conventions = "posix"
+sdk-header = ["sys/types.h", "sys/socket.h"]
+symbols = ["socketpair", "AF_UNIX", "SOCK_STREAM"]
+
+[native.bindings.overrides.socketpair.parameters]
+arg3 = "raw_buffer"
 
 [[native.bindings]]
 module = "SystemChecks.RawConsole"

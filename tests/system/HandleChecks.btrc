@@ -1,0 +1,238 @@
+//! What a poller hears of pipes and sockets.
+
+import Library.Core.Concurrency.Atomic;
+import Library.Core.Time.Clock;
+import Library.Interop.Posix.FileDescriptor;
+import Library.System.Poller;
+import SystemChecks.Checks;
+import SystemChecks.RawHandles;
+import SystemChecks.SocketPair;
+
+const i64 WAIT_MILLIS = 10000;
+const i64 QUIET_MILLIS = 200;
+
+/// Counts the calls of one place of a poller.
+class Heard {
+	const Atomic<i64> calls = Atomic<i64>(0);
+	const Atomic<i64> reads = Atomic<i64>(0);
+	const Atomic<i64> writes = Atomic<i64>(0);
+	const Atomic<i64> ends = Atomic<i64>(0);
+
+	Heard() {}
+
+	@send void note(Readiness ready) {
+		self.reads.add(ready.canRead ? 1 : 0);
+		self.writes.add(ready.canWrite ? 1 : 0);
+		self.ends.add(ready.hasEnded ? 1 : 0);
+		self.calls.add(1);
+	}
+}
+
+/// Whether `count` grows over `had` in time.
+bool grows(Atomic<i64> count, i64 had) {
+	i64 start = Clock.monotonicMillis();
+	while (count.get() <= had) {
+		if (Clock.monotonicMillis() - start > WAIT_MILLIS) {
+			return false;
+		}
+		Clock.sleepMillis(1);
+	}
+	return true;
+}
+
+/// Whether nothing more is heard for a while.
+bool staysQuiet(Heard heard) {
+	Clock.sleepMillis(QUIET_MILLIS);
+	i64 had = heard.calls.get();
+	Clock.sleepMillis(QUIET_MILLIS);
+	return heard.calls.get() == had;
+}
+
+void neverWait(FileDescriptor file) {
+	fcntl(file.raw(), i32(F_SETFL()), fcntl(file.raw(), i32(F_GETFL()), 0) | i32(O_NONBLOCK()));
+}
+
+/// Does `work` with both ends of a pipe or a pair of sockets, and closes them.
+void withEnds(Function<PipePair()> make, Function<void(PipePair)> work) {
+	PipePair ends = make();
+	try {
+		work(ends);
+	} finally {
+		ends.close();
+	}
+}
+
+/// Reads until nothing is there, and returns how much there was. An end counts as nothing.
+i64 readAll(FileDescriptor file) {
+	MemoryRange<u8> room = MemoryRange.allocate<u8>(65536);
+	i64 total = 0;
+	try {
+		i64 count = file.readBytes(room);
+		while (count > 0) {
+			total += count;
+			count = file.readBytes(room);
+		}
+	} catch (PlatformError e) {
+		if (e.kind != ErrorKind.WouldBlock) {
+			throw e;
+		}
+	}
+	return total;
+}
+
+/// Writes until no more is taken, and returns how much was.
+i64 fill(FileDescriptor file) {
+	MemoryRange<u8> data = MemoryRange.allocate<u8>(65536);
+	i64 total = 0;
+	try {
+		while (true) {
+			total += file.writeBytes(data);
+		}
+	} catch (PlatformError e) {
+		if (e.kind != ErrorKind.WouldBlock) {
+			throw e;
+		}
+	}
+	return total;
+}
+
+/// `ends` are both ends of a pipe or a pair of sockets: what is written to its `writer` comes out of its `reader`.
+void checkBothEnds(Checks check, string what, PipePair ends) {
+	Heard reading = Heard();
+	Heard writing = Heard();
+	Poller poller = Poller(2, (place, ready) => {
+		(place == 0 ? reading : writing).note(ready);
+	});
+	try {
+		neverWait(ends.reader);
+		neverWait(ends.writer);
+		poller.watch(0, i64(ends.reader.raw()));
+		poller.watch(1, i64(ends.writer.raw()));
+		check.that(staysQuiet(reading) && staysQuiet(writing), f"{what}: nothing is told twice");
+		i64 had = reading.reads.get();
+		ends.writer.writeAll("abc".toBytes());
+		check.that(grows(reading.reads, had), f"{what}: something to read");
+		had = reading.reads.get();
+		ends.writer.writeAll("def".toBytes());
+		check.that(grows(reading.reads, had), f"{what}: more to read, though the first wasn't read");
+		check.that(readAll(ends.reader) == 6, f"{what}: all of it is there");
+		had = writing.calls.get();
+		for (i64 i = 0; i < 100; i += 1) {
+			ends.writer.writeAll("abc".toBytes());
+			readAll(ends.reader);
+		}
+		check.that(staysQuiet(writing) && writing.calls.get() == had, f"{what}: small writes bring no calls: {writing.calls.get() - had}");
+		i64 filled = fill(ends.writer);
+		poller.awaitRoom(1, i64(ends.writer.raw()));
+		check.that(staysQuiet(writing), f"{what}: no room while it's full");
+		had = writing.writes.get();
+		check.that(readAll(ends.reader) == filled && grows(writing.writes, had), f"{what}: room again after {filled} bytes were read");
+		filled = fill(ends.writer);
+		staysQuiet(writing);
+		had = writing.writes.get();
+		poller.awaitRoom(1, i64(ends.writer.raw()));
+		check.that(readAll(ends.reader) == filled && grows(writing.writes, had), f"{what}: and a second time");
+		check.that(reading.ends.get() == 0 && writing.ends.get() == 0, f"{what}: no end before it's over");
+		ends.writer.writeAll("ghi".toBytes());
+		poller.unwatch(1, i64(ends.writer.raw()));
+		ends.closeWriter();
+		check.that(grows(reading.ends, 0), f"{what}: the end");
+		check.that(readAll(ends.reader) == 3, f"{what}: what came before the end can be read");
+		poller.unwatch(0, i64(ends.reader.raw()));
+		check.that(staysQuiet(reading), f"{what}: nothing after the watch is over");
+	} finally {
+		poller.close();
+	}
+}
+
+/// The writer hears that nobody reads any more: during the watch, or, if `isBefore`, because that was so when it began.
+void checkLostReader(Checks check, string what, PipePair ends, bool isBefore) {
+	Heard writing = Heard();
+	Poller poller = Poller(1, (place, ready) => {
+		writing.note(ready);
+	});
+	try {
+		neverWait(ends.writer);
+		if (!isBefore) {
+			poller.watch(0, i64(ends.writer.raw()));
+			check.that(staysQuiet(writing) && writing.ends.get() == 0, f"{what}: no end for the writer yet");
+		}
+		ends.reader.close();
+		if (isBefore) {
+			poller.watch(0, i64(ends.writer.raw()));
+		}
+		check.that(grows(writing.ends, 0), f"{what}: the reader is gone, before the watch: {isBefore}");
+	} finally {
+		poller.close();
+	}
+}
+
+/// A place that gets another handle hears nothing more of the first one.
+void checkNextHandle(Checks check, PipePair first, PipePair second) {
+	Heard heard = Heard();
+	Poller poller = Poller(1, (place, ready) => {
+		heard.note(ready);
+	});
+	try {
+		poller.watch(0, i64(first.reader.raw()));
+		poller.unwatch(0, i64(first.reader.raw()));
+		poller.watch(0, i64(second.reader.raw()));
+		staysQuiet(heard);
+		i64 had = heard.reads.get();
+		first.writer.writeAll("abc".toBytes());
+		check.that(staysQuiet(heard) && heard.reads.get() == had, "a place hears nothing of the handle that it had before");
+		second.writer.writeAll("abc".toBytes());
+		check.that(grows(heard.reads, had), "and hears of the one that it has");
+	} finally {
+		poller.close();
+	}
+}
+
+/// Asking for room when the reader is gone brings the end too.
+void checkRoomWithoutReader(Checks check, string what, PipePair ends) {
+	Heard writing = Heard();
+	Poller poller = Poller(1, (place, ready) => {
+		writing.note(ready);
+	});
+	try {
+		neverWait(ends.writer);
+		poller.watch(0, i64(ends.writer.raw()));
+		ends.reader.close();
+		staysQuiet(writing);
+		i64 had = writing.ends.get();
+		check.that(had > 0, f"{what}: the reader is gone");
+		poller.awaitRoom(0, i64(ends.writer.raw()));
+		check.that(writing.ends.get() >= had, f"{what}: asking for room without a reader throws nothing");
+	} finally {
+		poller.close();
+	}
+}
+
+/// A handle that can't be watched, and one that isn't.
+void checkWrongHandles(Checks check) {
+	Poller poller = Poller(1, (place, ready) => {});
+	try {
+		withEnds(() => PipePair.create(), (pipe) => {
+			i64 number = i64(pipe.reader.raw());
+			poller.unwatch(0, number);
+		});
+		check.kind(ErrorKind.Other, "watching a handle that isn't open", () => poller.watch(0, 1000000));
+	} finally {
+		poller.close();
+	}
+}
+
+public void checkHandles(Checks check) {
+	Function<PipePair()> pipe = () => PipePair.create();
+	Function<PipePair()> sockets = () => socketPair();
+	withEnds(pipe, (ends) => checkBothEnds(check, "a pipe", ends));
+	withEnds(sockets, (ends) => checkBothEnds(check, "a socket", ends));
+	for isBefore in [false, true] {
+		withEnds(pipe, (ends) => checkLostReader(check, "a pipe", ends, isBefore));
+		withEnds(sockets, (ends) => checkLostReader(check, "a socket", ends, isBefore));
+	}
+	withEnds(pipe, (ends) => checkRoomWithoutReader(check, "a pipe", ends));
+	withEnds(sockets, (ends) => checkRoomWithoutReader(check, "a socket", ends));
+	withEnds(pipe, (first) => withEnds(pipe, (second) => checkNextHandle(check, first, second)));
+	checkWrongHandles(check);
+}

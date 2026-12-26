@@ -189,12 +189,14 @@ os = ["macos", "ios", "ipados"]
 conventions = "posix"
 sdk-header = ["sys/types.h", "sys/event.h", "sys/time.h"]
 symbols = [
-	"kqueue", "kevent64", "PollerTimespec", "EVFILT_READ", "EVFILT_WRITE", "EVFILT_USER", "EV_ADD", "EV_DELETE", "EV_CLEAR", "EV_EOF", "EV_ERROR",
-	"NOTE_TRIGGER",
+	"kqueue", "kevent64", "changeQueue", "PollerTimespec", "EVFILT_READ", "EVFILT_WRITE", "EVFILT_USER", "EV_ADD", "EV_DELETE", "EV_CLEAR", "EV_ONESHOT", "EV_EOF",
+	"EV_ERROR", "NOTE_TRIGGER",
 ]
 
 [native.bindings.overrides]
 kevent64 = { parameters = { changelist = "buffer:nchanges", eventlist = "buffer:nevents", timeout = "nullable_handle:PollerTimespec" } }
+# The same call without room for events: a change that fails is an error of the call.
+changeQueue = { of = "kevent64", parameters = { changelist = "buffer:nchanges", eventlist = "null", timeout = "null" } }
 PollerTimespec.of = "timespec"
 
 # Each system has its own extra calls for starting a child.
@@ -361,7 +363,7 @@ os = ["linux", "android"]
 conventions = "posix"
 sdk-header = ["sys/epoll.h", "sys/eventfd.h"]
 symbols = [
-	"epoll_ctl", "epoll_wait", "epoll_event", "eventfd", "EPOLL_CTL_ADD", "EPOLL_CTL_DEL", "EPOLLIN", "EPOLLOUT", "EPOLLERR", "EPOLLHUP", "EPOLLRDHUP", "EPOLLET",
+	"epoll_ctl", "epoll_wait", "epoll_event", "eventfd", "EPOLL_CTL_ADD", "EPOLL_CTL_MOD", "EPOLL_CTL_DEL", "EPOLLIN", "EPOLLOUT", "EPOLLERR", "EPOLLHUP", "EPOLLRDHUP", "EPOLLET",
 	"EFD_CLOEXEC", "EFD_NONBLOCK",
 ]
 

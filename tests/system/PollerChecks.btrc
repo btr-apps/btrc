@@ -1,4 +1,4 @@
-//! The poller without handles: its calls and its times. What it hears of sockets is checked with those of `Library.Net`.
+//! The poller without handles: its calls and its times. What it hears of pipes and sockets is in `HandleChecks.btrc`.
 
 import Library.Core.Concurrency.{Atomic, BlockingQueue};
 import Library.Core.Memory.Runtime;
@@ -65,6 +65,40 @@ void checkTimes(Checks check) {
 	}
 }
 
+/// An error in a call ends that call only, and is counted.
+void checkErrors(Checks check) {
+	Atomic<i64> calls = Atomic<i64>(0);
+	Poller poller = Poller(1, (place, ready) => {
+		if (calls.add(1) == 0) {
+			throw StateError("the first call fails");
+		}
+	});
+	try {
+		poller.call(0);
+		for (i64 i = 0; i < 1000 && poller.failedCount == 0; i += 1) {
+			Clock.sleepMillis(1);
+		}
+		check.that(poller.failedCount == 1, f"an error in a call is counted: {poller.failedCount}");
+		poller.call(0);
+		for (i64 i = 0; i < 1000 && calls.get() < 2; i += 1) {
+			Clock.sleepMillis(1);
+		}
+		check.that(calls.get() == 2 && poller.failedCount == 1, "and the place is called again");
+	} finally {
+		poller.close();
+	}
+}
+
+/// Closing never waits for a listener that sleeps, however close to the last ring it comes.
+void checkClosing(Checks check) {
+	for (i64 i = 0; i < 2000; i += 1) {
+		Poller poller = Poller(1, (place, ready) => {});
+		poller.callAt(0, Clock.monotonicNanos());
+		poller.close();
+	}
+	check.that(true, "2000 pollers close right after a ring");
+}
+
 public void checkPoller(Checks check) {
 	check.refuses("a poller without places", () => {
 		Poller poller = Poller(0, (place, ready) => {});
@@ -72,4 +106,6 @@ public void checkPoller(Checks check) {
 	});
 	checkOneAtATime(check);
 	checkTimes(check);
+	checkErrors(check);
+	checkClosing(check);
 }

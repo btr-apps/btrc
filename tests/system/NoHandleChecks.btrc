@@ -1,0 +1,11 @@
+//! On Windows nothing waits for many handles yet.
+
+import Library.System.Poller;
+import SystemChecks.Checks;
+
+public void checkHandles(Checks check) {
+	check.kind(ErrorKind.Unsupported, "a poller on Windows", () => {
+		Poller poller = Poller(1, (place, ready) => {});
+		poller.close();
+	});
+}
