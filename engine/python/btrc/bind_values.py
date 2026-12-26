@@ -339,6 +339,9 @@ def classify_text_like(cls, pname: str, ref: RawTypeRef, p: RawParam, po: str,
     if not kind:
         return None
     u16, rp = cls._mp("rawU16"), cls._mp("rawPtr")
+    if kind == "text" and ref.pointers == 1 and cls._buf_elem(ref) == u16:
+        return BoundParam(pname, "utf16", cls._opt(cls._mp("textType"), po.startswith("nullable_") or bool(ref.nullable)),
+                          cls._addr(u16), ref.raw, po.startswith("nullable_") or bool(ref.nullable), elem_type=u16)
     ok = (cls._has_rule(kind, ref, "inp")
           or (kind == "text" and ref.pointers == 1 and not cls.has_handle(ref)
               and cls._buf_elem(ref) in cls.surf.bytes)

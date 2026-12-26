@@ -7,49 +7,14 @@
 import Library.Core.Bytes.ByteWriter;
 import Library.Core.Text.UTF8;
 
-const u8 SURROGATE_FIRST_BYTE = 0xED;
 /// What `readWideText` tries first, enough for nearly every path.
 const i64 WIDE_TEXT_ROOM = 512;
 
-/// Whether the three bytes of half a surrogate pair are at `offset`.
-@inline bool isSurrogateHalf(string text, i64 offset) {
-	return offset + 2 < text.length && text.byteAt(offset) == SURROGATE_FIRST_BYTE && text.byteAt(offset + 1) >= 0xA0 && text.byteAt(offset + 1) <= 0xBF && (text.byteAt(offset + 2) & 0xC0) == 0x80;
-}
-
-/// `text` as UTF-16 with a NUL at the end. Bytes that are no UTF-8 become U+FFFD. Throws `NULError` for text with a NUL in it.
+/// `text` as UTF-16 with a NUL at the end. Bytes that are no UTF-8 become U+FFFD. Throws `NULError` for text with a NUL in it. A
+/// function whose parameter is a `text` in its binding takes the string itself and needs no memory for a short one.
 public MemoryRange<u16> utf8ToWideNullTerminated(string text) {
-	bool hasHalf = false;
-	for (i64 i = 0; i < text.length && !hasHalf; i += 1) {
-		hasHalf = isSurrogateHalf(text, i);
-	}
-	if (!hasHalf) {
-		return UTF8.encodeUTF16UnitsNullTerminated(text);
-	}
-	for (i64 at = 0; at < text.length; at += 1) {
-		if (text.byteAt(at) == 0) {
-			throw NULError(at);
-		}
-	}
-	Vector<u16> units = Vector<u16>(text.length + 1);
-	i64 i = 0;
-	while (i < text.length) {
-		if (isSurrogateHalf(text, i)) {
-			units.push(u16(0xD000 | (u16(text.byteAt(i + 1) & 0x3F) << 6) | u16(text.byteAt(i + 2) & 0x3F)));
-			i += 3;
-			continue;
-		}
-		var (decoded, step) = UTF8.decodeNextString(text, i);
-		i32 char = decoded < 0 ? 0xFFFD : decoded;
-		i += Math.max(1, step);
-		if (char < 0x10000) {
-			units.push(u16(char));
-		} else {
-			units.push(u16(0xD800 | ((char - 0x10000) >> 10)));
-			units.push(u16(0xDC00 | ((char - 0x10000) & 0x3FF)));
-		}
-	}
-	units.push(0);
-	return units.memoryRange();
+	MemoryRange<u16> units = MemoryRange.allocate<u16>(text.length + 1);
+	return units.sliceTo(UTF8.writeUTF16(text, units) + 1);
 }
 
 /// The text that a Windows call writes into a buffer. `write` makes the call and returns its result: the length of the text, or a

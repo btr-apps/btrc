@@ -117,6 +117,27 @@ public class string implements IFormattable, IHashable, IStoragePin {
 		return copy;
 	}
 
+	/// The same bytes as C gets them for one call: where they are, or in `room` if they fit its `count` bytes and are a slice's or
+	/// go to a function that can write into them, and a copy otherwise. In `room` the range is valid as long as that is. Without
+	/// `isOwn` it's only to read, since the memory can be the string's.
+	@ui public MemoryRange<u8> nullTerminatedIn(Address<u8> room, i64 count, bool isOwn = false) {
+		if (self.bytes >= count || !isOwn && self.bytes > 0 && Memory.read(self.start, self.bytes) == 0) {
+			string text = self.nullTerminated(isOwn);
+			return MemoryRange<u8>(text, text.start, text.bytes + 1);
+		}
+		self.requireNoNUL();
+		self.copyInto(room, 0);
+		Memory.initialize(room, self.bytes, 0);
+		return MemoryRange<u8>(null, room, self.bytes + 1);
+	}
+
+	/// This text in UTF-16 with a 0 behind it, as Windows takes text for one call: in `room`, if it surely fits its `count` units, and
+	/// in new memory otherwise. In `room` the range is valid as long as that is. See `UTF8.writeUTF16`.
+	@ui public MemoryRange<u16> utf16In(Address<u16> room, i64 count) {
+		MemoryRange<u16> units = self.bytes < count ? MemoryRange<u16>(null, room, count) : MemoryRange.allocate<u16>(self.bytes + 1);
+		return units.sliceTo(UTF8.writeUTF16(self, units) + 1);
+	}
+
 	/// This string's UTF-8 bytes where they are, to read. Making the range copies nothing, and it keeps the string alive.
 	@realtime @noThrow public const MemoryRange<u8> viewBytes() {
 		return MemoryRange<u8>(self, self.start, self.bytes);

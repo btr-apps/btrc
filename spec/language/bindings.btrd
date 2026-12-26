@@ -311,6 +311,12 @@ bool externSamePtr<T>(Address<T> a, Address<T> b);
 @extern @irreducible("@externStrLen(ptr)")
 i64 externStrLen(Address<u8> ptr);
 
+/// The address of a fixed array in a variable, for as long as the call runs that has the variable.
+@extern @reducible("@externArrayStart(name)")
+Address<T> externArrayStart<T, N : Number>(Variable<FixedArray<T, N>> name) {
+	@arrayStart(name)
+}
+
 /// Raw starting address of a `MemoryRange<T>` for foreign buffer calls.
 @extern @irreducible("@externRangeStart(range)")
 Address<T> externRangeStart<T>(@forbids(writes) MemoryRange<T> range);
@@ -700,15 +706,22 @@ surface handle;
 	choiceElemCheck = "\t@externEnumElemCheck(\"{c_elem}\", {elem});",
 	nullResGuard = "\tif (@externIsNull(raw_res)) {{\n\t\tthrow PlatformError(\"{op}\", -1);\n\t}}",
 	bufferMostPrep = "\tif ({name}.length > {max_val}) {{\n\t\tthrow PlatformError(\"{op}\", -1);\n\t}}",
-	textKeptDecl = "\tstring? {name}_buf = null;\n\tAddress<u8> {name}_raw = @externNull<u8>();",
-	textKeptPrep = "\tvar {name}_tmp = {name}.nullTerminated({own});\n\t{name}_buf = {name}_tmp;\n\t{name}_raw = @externRangeStart({name}_tmp.viewBytes());",
-	textOptPrep = "\tif ({name} != null) {{\n\t\tvar {name}_tmp = {name}.nullTerminated({own});\n\t\t{name}_buf = {name}_tmp;\n\t\t{name}_raw = @externRangeStart({name}_tmp.viewBytes());\n\t}}",
-	textPrep = "\tstring {name}_buf = {name}.nullTerminated({own});",
-	textMostPrep = "\tstring {name}_buf = {name}.nullTerminated({own});\n\tif ({name}_buf.length >= {max_val}) {{\n\t\tthrow PlatformError(\"{op}\", -1);\n\t}}",
-	ownText = "isOwn = true",
-	textArg = "@externRangeStart({name}_buf.viewBytes())",
-	textPaired = "{len_type}({name}_buf.length)",
+	textKeptDecl = "\tu8[256] {name}_room = [0; 256];\n\tMemoryRange<u8>? {name}_buf = null;\n\tAddress<u8> {name}_raw = @externNull<u8>();",
+	textKeptPrep = "\tvar {name}_tmp = {name}.nullTerminatedIn(@externArrayStart({name}_room), 256, {own});\n\t{name}_buf = {name}_tmp;\n\t{name}_raw = @externRangeStart({name}_tmp);",
+	textOptPrep = "\tif ({name} != null) {{\n\t\tvar {name}_tmp = {name}.nullTerminatedIn(@externArrayStart({name}_room), 256, {own});\n\t\t{name}_buf = {name}_tmp;\n\t\t{name}_raw = @externRangeStart({name}_tmp);\n\t}}",
+	textPrep = "\tu8[256] {name}_room = [0; 256];\n\tMemoryRange<u8> {name}_buf = {name}.nullTerminatedIn(@externArrayStart({name}_room), 256, {own});",
+	textMostPrep = "\tu8[256] {name}_room = [0; 256];\n\tMemoryRange<u8> {name}_buf = {name}.nullTerminatedIn(@externArrayStart({name}_room), 256, {own});\n\tif ({name}.length >= {max_val}) {{\n\t\tthrow PlatformError(\"{op}\", -1);\n\t}}",
+	textArg = "@externRangeStart({name}_buf)",
+	textPaired = "{len_type}({name}_buf.length - 1)",
 	textKeptArg = "{name}_raw",
+	utf16KeptDecl = "\tu16[256] {name}_room = [0; 256];\n\tMemoryRange<u16>? {name}_buf = null;\n\tAddress<u16> {name}_raw = @externNull<u16>();",
+	utf16KeptPrep = "\tvar {name}_tmp = {name}.utf16In(@externArrayStart({name}_room), 256);\n\t{name}_buf = {name}_tmp;\n\t{name}_raw = @externRangeStart({name}_tmp);",
+	utf16OptPrep = "\tif ({name} != null) {{\n\t\tvar {name}_tmp = {name}.utf16In(@externArrayStart({name}_room), 256);\n\t\t{name}_buf = {name}_tmp;\n\t\t{name}_raw = @externRangeStart({name}_tmp);\n\t}}",
+	utf16Prep = "\tu16[256] {name}_room = [0; 256];\n\tMemoryRange<u16> {name}_buf = {name}.utf16In(@externArrayStart({name}_room), 256);",
+	utf16MostPrep = "\tu16[256] {name}_room = [0; 256];\n\tMemoryRange<u16> {name}_buf = {name}.utf16In(@externArrayStart({name}_room), 256);\n\tif ({name}_buf.length > {max_val}) {{\n\t\tthrow PlatformError(\"{op}\", -1);\n\t}}",
+	utf16Arg = "@externRangeStart({name}_buf)",
+	utf16Paired = "{len_type}({name}_buf.length - 1)",
+	utf16KeptArg = "{name}_raw",
 	wide_textPrep = "\tif ({name}.length == 0 || {name}[{name}.length - 1] != 0) {{\n\t\tthrow PlatformError(\"{op}\", -1);\n\t}}",
 	wide_textOptDecl = "\tAddress<u16> {name}_raw = @externNull<u16>();",
 	wide_textOptPrep = "\tif ({name} != null) {{\n\t\tif ({name}.length == 0 || {name}[{name}.length - 1] != 0) {{\n\t\t\tthrow PlatformError(\"{op}\", -1);\n\t\t}}\n\t\t{name}_raw = @externRangeStart({name});\n\t}}",
