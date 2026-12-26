@@ -155,7 +155,7 @@ public class MetalBackend implements IGPUBackend {
 		}
 	}
 
-	private Handle<GPUComputePipeline> addCompute(MetalEncoder open, MTLObject function, GPUPipelineFacts facts, i32 x, i32 y, i32 z) {
+	private Handle<GPUComputePipeline> addCompute(MetalEncoder open, ShaderModule shader, MTLObject function, GPUPipelineFacts facts, i32 x, i32 y, i32 z) {
 		var (pso, reflection, err) = MTLDevice_newComputePipelineStateWithFunction_options_reflection_error(open.device, function, MTL_PIPELINE_OPTION_BINDING_INFO);
 		if (pso == null) {
 			string reason = describeError(err);
@@ -170,6 +170,7 @@ public class MetalBackend implements IGPUBackend {
 		}
 		Vector<GPUBindingNeed> found = Vector<GPUBindingNeed>();
 		u64 bytes = addMetalNeeds(found, MTLComputePipelineReflection_bindings(reflection), BindingStage.First);
+		self.shaderCache.addSampling(found, shader, BindingStage.First);
 		facts.compiled(found);
 		facts.workgroupBytes = i64(MTLComputePipelineState_staticThreadgroupMemoryLength(pso));
 		MetalComputePipelineEntry entry = MetalComputePipelineEntry(pso, facts, bytes, x, y, z);
@@ -374,7 +375,7 @@ public class MetalBackend implements IGPUBackend {
 			MTLObject function = self.shaderCache.resolveFunction(open.device, self.libraries, shader, constants);
 			GPUPipelineFacts facts = GPUPipelineFacts();
 			facts.addNeeds(shader.reflection, BindingStage.First);
-			return self.addCompute(open, function, facts, x, y, z);
+			return self.addCompute(open, shader, function, facts, x, y, z);
 		} finally {
 			drainPool(pool);
 		}

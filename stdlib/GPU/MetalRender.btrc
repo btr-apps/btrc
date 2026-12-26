@@ -213,6 +213,10 @@ MetalRenderPipelineEntry buildMetalRenderPipeline(MTLObject dev, MetalShaderCach
 	Vector<GPUBindingNeed> found = Vector<GPUBindingNeed>();
 	u64 firstBytes = addMetalNeeds(found, MTLRenderPipelineReflection_vertexBindings(reflection), BindingStage.First, true);
 	u64 pixelBytes = addMetalNeeds(found, MTLRenderPipelineReflection_fragmentBindings(reflection), BindingStage.Pixel);
+	shaderCache.addSampling(found, vertex, BindingStage.First);
+	if (pixel != null) {
+		shaderCache.addSampling(found, pixel, BindingStage.Pixel);
+	}
 	facts.compiled(found);
 	return MetalRenderPipelineEntry(pso, dss, desc, facts, firstBytes, pixelBytes);
 }
