@@ -27,6 +27,9 @@ import Library.UI.View.View;
 const i64 DESTROYED_VIEWS_REMEMBERED = 1024;
 
 /// Shared host coordinating `ViewTree`, `LayoutEngine`, and any `IUIBackend` without view rebuilds.
+///
+/// Of its values, only `look`, `themeMode` and `backingScale` are states that a binding follows. The others, such as `focusedHandle` and
+/// `viewportWidth`, say what is true at the moment in which somebody asks. `onSizeChanged` tells of a view's size.
 public class ControlHost {
 	public const ViewTree tree;
 	public const LayoutEngine layout;
@@ -769,6 +772,7 @@ public class ControlHost {
 		if (!Math.isFinite(deltaX) || !Math.isFinite(deltaY) || !self.isInteractable(target)) {
 			return false;
 		}
+		self.focus.followScroll(self, target);
 		NodeHandlers? handlers = self.handlers[target];
 		@ui Function<void(ControlHost, Handle<View>)>? place = handlers.placeOnScroll;
 		if (place != null) {

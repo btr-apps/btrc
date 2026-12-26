@@ -604,6 +604,11 @@ MIXER = HEAD + """
 import Library.Commands.{Command, Commands, Field, Parameter};
 import Library.Core.Data.JSON;
 
+void tell(UISession session, string what, Parameter drums, Parameter voice, Flag muted) {
+	session.sync();
+	Console.print(f"{what}: {drums.value} {voice.value} {muted.value}, {session.commands.undoCount} steps");
+}
+
 void main() {
 	UISession session = UISession.headless(400, 300, 120.0);
 	try {
@@ -616,30 +621,26 @@ void main() {
 		View right = UI.slider(voice);
 		UI.window("Mixer", 400, 300).body(UI.column([left, right])).mount(host);
 		session.sync();
-		Function<void(string)> state = (what) => {
-			session.sync();
-			Console.print(f"{what}: {drums.value} {voice.value} {muted.value}, {commands.undoCount} steps");
-		};
 		host.dispatchSlider(left.handle, 0.6, false);
 		host.dispatchSlider(right.handle, 0.2, false);
 		host.dispatchSlider(left.handle, 0.7, false);
-		state("two fingers");
+		tell(session, "two fingers", drums, voice, muted);
 		host.commitSlider(left.handle);
 		host.dispatchSlider(right.handle, 0.3, false);
-		state("one has left");
+		tell(session, "one has left", drums, voice, muted);
 		host.dispatchSlider(left.handle, 0.8, false);
 		commands.execute("mute");
-		state("a command");
+		tell(session, "a command", drums, voice, muted);
 		host.commitSlider(right.handle);
 		host.dispatchSlider(left.handle, 0.8, true);
-		state("the fingers leave after it");
-		while (commands.undo()) { state("undone"); }
+		tell(session, "the fingers leave after it", drums, voice, muted);
+		while (commands.undo()) { tell(session, "undone", drums, voice, muted); }
 		host.dispatchSlider(left.handle, 0.9, false);
 		host.dispatchSlider(right.handle, 0.9, false);
 		host.cancelSliderGesture(left.handle);
-		state("one taken back");
+		tell(session, "one taken back", drums, voice, muted);
 		host.cancelSliderGesture();
-		state("both");
+		tell(session, "both", drums, voice, muted);
 	} finally {
 		session.close();
 	}
