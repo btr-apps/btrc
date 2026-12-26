@@ -1,4 +1,5 @@
-//! Background: a value that work on another thread gives, followed like a `State`.
+//! Background: the newest result of work on another thread, such as what a search has found. Newer work replaces older work, which then
+//! may never be done, so work that has to be done, such as saving a file, is started with `Run.start`.
 //! ```btrc
 //! import Library.Core.Concurrency.MainQueue;
 //! import Library.Core.Reactive.Background;
@@ -34,27 +35,83 @@ const i64 BACKGROUND_ROOM = 2;
 const string REPLACED = "newer work has replaced this";
 const string ENDED = "nobody needs the result any more";
 
-/// One piece of work in the background, for those who wait for its end, such as a command.
+/// How far a `Run` has come.
+struct RunEnd {
+	bool isDone = false;
+	string error = "";
+	bool isCanceled = false;
+}
+
+/// One piece of work in the background, for whoever shows it, cancels it or waits for its end. A view that reads something of it changes
+/// with it. Nothing replaces the work of `Run.start`: it's done unless it's canceled or the program ends.
 public class Run {
-	public bool isDone { get; private set; } = false;
-	/// Why the work failed, or "" if it didn't, or if it still runs. Work that newer work has replaced has failed.
-	public string error { get; private set; } = "";
-	/// Whether it failed only because newer work has replaced it, or because somebody has stopped it. Nobody has to hear of that.
-	public bool isCanceled { get; private set; } = false;
+	private State<RunEnd> ending = State(RunEnd());
+	private State<f64> share = State(0.0);
 	private Vector<@ui Function<void(Run)>> waiting = [];
 	/// What the use of the result is a part of, such as a command.
 	private @ui Function<void(@ui Function<void()>)>? around = null;
+	private @ui Function<void()>? stop;
+	private Run? work = null;
 
-	/// Work that has just begun. Who makes one also ends it: `run.end(run.use(...))`, or only `end` if there is no result.
-	public Run() {}
+	/// Work that has just begun. Who makes one also ends it: `run.end(run.use(...))`, or only `end` if there is no result. `stop` is called
+	/// when somebody cancels it.
+	public Run(@ui Function<void()>? stop = null) {
+		self.stop = stop;
+	}
+
+	/// Whether the work has ended, however it did.
+	public bool isDone { get => self.ending.value.isDone; }
+
+	/// Why the work failed, or "" if it didn't, or if it still runs. Work that was canceled or replaced has failed.
+	public string error { get => self.ending.value.error; }
+
+	/// Whether it failed only because newer work has replaced it, or because somebody has canceled it. Nobody has to hear of that.
+	public bool isCanceled { get => self.ending.value.isCanceled; }
+
+	/// How much of the work is done, from 0 to 1, as the work of `startWithProgress` says.
+	public f64 progress {
+		get {
+			Run? work = self.work;
+			return work == null ? self.share.value : work.progress;
+		}
+	}
 
 	/// Does `work` on another thread, and then calls `done` on the main thread with what it returned. No newer work replaces
 	/// this, as it would in a `Background`.
 	///
 	/// An object that `work` changes, or reads while others could change it, is handed over through a `BlockingQueue`.
 	public static Run start<T>(@send Function<T()> work, @ui Function<void(T)> done) {
+		return Run.startWithProgress<T>((_progress) => work(), done);
+	}
+
+	/// The same for work that says how much of it is done. `progress` is for the window's progress bar, and `cancel` for its Cancel button:
+	/// the work ends at its next `report` then. An object that the app goes on changing is copied for the work, which takes the copy out of
+	/// a slot:
+	///
+	/// ```btrc
+	/// import Library.Core.Concurrency.{AtomicSlot, MainQueue};
+	/// import Library.Core.Reactive.Background;
+	///
+	/// void main() {
+	/// 	Vector<i64> numbers = [1, 2, 3, 4];
+	/// 	AtomicSlot<Vector<i64>> copy = AtomicSlot<Vector<i64>>(numbers.clone());
+	/// 	Run adding = Run.startWithProgress<i64>((progress) => {
+	/// 		i64 sum = 0;
+	/// 		Vector<i64> own = copy.take();
+	/// 		for (i64 i = 0; i < own.length; i += 1) {
+	/// 			sum += own[i];
+	/// 			progress.report(f64(i + 1) / f64(own.length));
+	/// 		}
+	/// 		return sum;
+	/// 	}, (sum) => { Console.print(sum); }); // => 10
+	/// 	numbers.push(5);
+	/// 	while (!adding.isDone) { MainThread.waitForValues(1000000000); }
+	/// 	Console.print(adding.progress); // => 1
+	/// }
+	/// ```
+	public static Run startWithProgress<T>(@send Function<T(Progress)> work, @ui Function<void(T)> done) {
 		Background<Kept<T>?> once = Background<Kept<T>?>(null);
-		Run run = once.run(() => Kept<T>(work()), (made) => {
+		Run run = once.runWithProgress((progress) => Kept<T>(work(progress)), (made) => {
 			if (made != null) {
 				done(made.value);
 			}
@@ -66,14 +123,43 @@ public class Run {
 		return run;
 	}
 
+	/// Ends the work if it isn't done. Work on another thread goes on until its next `report`, and its result goes nowhere.
+	public void cancel() {
+		Run? work = self.work;
+		if (work != null) {
+			work.cancel();
+		} else if (!self.ending.peek().isDone) {
+			@ui Function<void()>? stop = self.stop;
+			if (stop != null) {
+				stop();
+			}
+			self.end("canceled", isCanceled = true);
+		}
+	}
+
+	/// Shows the progress of `work` as its own, and cancels `work` when it's canceled. It doesn't end with it: whoever calls this does that,
+	/// as a command does once the result is used.
+	public void follow(Run work) {
+		self.work = work;
+	}
+
+	void reach(f64 share) {
+		self.share.value = share;
+	}
+
 	/// Lets `around` do what uses the result: it's given that as a function, and calls it. A command records its steps of undo
 	/// in this way.
 	public void wrap(@ui Function<void(@ui Function<void()>)> around) {
 		self.around = around;
 	}
 
-	/// Calls `change`, which does something with the result, and returns why that failed, or "".
+	/// Calls `change`, which does something with the result, and returns why that failed, or "". If the run has been canceled, it doesn't
+	/// call it.
 	public string use(@ui Function<void()> change) {
+		RunEnd ending = self.ending.peek();
+		if (ending.isDone) {
+			return ending.error;
+		}
 		try {
 			@ui Function<void(@ui Function<void()>)>? around = self.around;
 			if (around != null) {
@@ -90,7 +176,7 @@ public class Run {
 
 	/// Calls `then` when the work has ended, or at once if it has.
 	public void whenDone(@ui Function<void(Run)> then) {
-		if (self.isDone) {
+		if (self.ending.peek().isDone) {
 			then(self);
 		} else {
 			self.waiting.push(then);
@@ -99,13 +185,12 @@ public class Run {
 
 	/// Says that the work has ended, with an error unless `error` is "". Only the first call counts.
 	public void end(string error = "", bool isCanceled = false) {
-		if (self.isDone) {
+		if (self.ending.peek().isDone) {
 			return;
 		}
-		self.isDone = true;
-		self.isCanceled = isCanceled;
-		self.error = error;
+		self.ending.value = RunEnd(true, error, isCanceled);
 		self.around = null;
+		self.stop = null;
 		Vector<@ui Function<void(Run)>> waiting = self.waiting;
 		self.waiting = [];
 		IError? failed = null;
@@ -161,9 +246,7 @@ struct BackgroundResult<T> {
 /// until the new one is there, and also after an error. When this ends, its work goes nowhere either.
 public class Background<T> {
 	private State<T> result;
-	private State<bool> running = State(false);
-	private State<string> problem = State("");
-	private State<f64> share = State(0.0);
+	private State<Run?> newest = State<Run?>(null);
 	private BackgroundShare news = BackgroundShare();
 	private Progress? working = null;
 	private JobPriority priority;
@@ -172,6 +255,7 @@ public class Background<T> {
 	private JobSlots<BackgroundWork<T>> jobs;
 	private MainQueue<BackgroundResult<T>> results;
 	private Handle<BackgroundWork<T>> job = Handle();
+	/// The newest one, until its result is there or it's canceled.
 	private Run? current = null;
 	private @ui Function<void(T)>? done = null;
 
@@ -207,16 +291,31 @@ public class Background<T> {
 	public T value { get => self.result.value; }
 
 	/// Whether the newest work isn't done yet.
-	public bool isRunning { get => self.running.value; }
+	public bool isRunning {
+		get {
+			Run? run = self.newest.value;
+			return run != null && !run.isDone;
+		}
+	}
 
 	/// The same, without following it.
 	bool isBusy { get => self.current != null; }
 
-	/// Why the newest work failed, or "".
-	public string error { get => self.problem.value; }
+	/// Why the newest work failed, or "". Work that was canceled hasn't.
+	public string error {
+		get {
+			Run? run = self.newest.value;
+			return run == null || run.isCanceled ? "" : run.error;
+		}
+	}
 
 	/// How much of the newest work is done, from 0 to 1, as the work of `runWithProgress` says.
-	public f64 progress { get => self.share.value; }
+	public f64 progress {
+		get {
+			Run? run = self.newest.value;
+			return run == null ? 0.0 : run.progress;
+		}
+	}
 
 	/// The value, without following it.
 	public T peek() {
@@ -234,41 +333,18 @@ public class Background<T> {
 		return self.runWithProgress((_progress) => work(), done);
 	}
 
-	/// The same for work that says how much of it is done, for `progress`. It ends at its next `report` when it's canceled, or when newer
-	/// work replaces it. An object that the app goes on changing is copied for the work, which takes the copy out of a slot:
-	///
-	/// ```btrc
-	/// import Library.Core.Concurrency.{AtomicSlot, MainQueue};
-	/// import Library.Core.Reactive.Background;
-	///
-	/// void main() {
-	/// 	Background<i64> sum = Background(0);
-	/// 	Vector<i64> numbers = [1, 2, 3, 4];
-	/// 	AtomicSlot<Vector<i64>> copy = AtomicSlot<Vector<i64>>(numbers.clone());
-	/// 	Run adding = sum.runWithProgress((progress) => {
-	/// 		i64 made = 0;
-	/// 		Vector<i64> own = copy.take();
-	/// 		for (i64 i = 0; i < own.length; i += 1) {
-	/// 			made += own[i];
-	/// 			progress.report(f64(i + 1) / f64(own.length));
-	/// 		}
-	/// 		return made;
-	/// 	});
-	/// 	numbers.push(5);
-	/// 	while (!adding.isDone) { MainThread.waitForValues(1000000000); }
-	/// 	Console.print(f"{sum.value} {sum.progress}"); // => 10 1
-	/// }
-	/// ```
+	/// The same for work that says how much of it is done, for `progress`: see `Run.startWithProgress`. It ends at its next `report` when it's
+	/// canceled, or when newer work replaces it.
 	public Run runWithProgress(@send Function<T(Progress)> work, @ui Function<void(T)>? done = null) {
 		Run? before = self.current;
-		Run run = Run();
+		Run run = Run(() => {
+			@weak(self)?.takeBack();
+		});
 		self.takeBack();
-		i64 generation = self.group.startGeneration(0);
+		i64 generation = self.group.generation(0);
 		self.current = run;
+		self.newest.value = run;
 		self.done = done;
-		self.running.value = true;
-		self.problem.value = "";
-		self.share.value = 0.0;
 		BackgroundShare news = BackgroundShare();
 		MainSender<BackgroundResult<T>> sender = self.results.sender;
 		Progress progress = Progress((share) => {
@@ -288,25 +364,21 @@ public class Background<T> {
 		return run;
 	}
 
+	/// Lets the work end that isn't done, and takes no result of it any more.
 	private void takeBack() {
 		self.working?.cancel();
 		self.working = null;
 		if (self.jobs.cancel(self.job)) {
 			Pool.ready().countUnstarted(-1);
 		}
+		self.group.startGeneration(0);
+		self.current = null;
+		self.done = null;
 	}
 
 	/// Ends the work that isn't done, as a newer one would. The value stays.
 	public void cancel() {
-		Run? run = self.current;
-		if (run != null) {
-			self.takeBack();
-			self.group.startGeneration(0);
-			self.current = null;
-			self.done = null;
-			self.running.value = false;
-			run.end("canceled", isCanceled = true);
-		}
+		self.current?.cancel();
 	}
 
 	/// Takes the result of a job. The run ends also if `done` fails, and with its error then.
@@ -316,14 +388,13 @@ public class Background<T> {
 			return;
 		}
 		if (result.made == null && result.error == "") {
-			self.share.value = self.news.take();
+			run.reach(self.news.take());
 			return;
 		}
 		@ui Function<void(T)>? done = self.done;
 		self.current = null;
 		self.working = null;
 		self.done = null;
-		self.running.value = false;
 		string error = result.error;
 		Kept<T>? made = result.made;
 		if (made != null) {
@@ -334,7 +405,6 @@ public class Background<T> {
 				});
 			}
 		}
-		self.problem.value = error;
 		run.end(error);
 	}
 
