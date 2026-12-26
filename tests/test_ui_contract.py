@@ -101,7 +101,7 @@ import Library.UI.Backends.{DrawnUIBackend, UIBackend};
 import Library.UI.ControlCatalog;
 import Library.UI.Input.Keymap;
 import Library.UI.Inspection;
-import Library.UI.Layout.{FormLook, TextMeasurer};
+import Library.UI.Layout.{FormLook, TextMeasurer, ViewLook};
 import Library.UI.Services.{FallbackServices, UIServices};
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.{ControlHost, Session, ViewTree};
@@ -175,6 +175,7 @@ class Told implements IUIBackend {
 	public void setThemeMode(ThemeMode _mode) {}
 	public Color colorOf(Ink ink) { return themeColor(ThemeMode.Dark, ink); }
 	public FormLook formLook { get => desktopFormLook(); }
+	public ViewLook viewLook { get => ViewLook(); }
 	public void resizeSurface(f64 _width, f64 _height) {}
 	public void setBackingScale(f64 _scale) {}
 }
@@ -211,6 +212,55 @@ void main() {
 }
 """
 
+# A backend with a look of its own, in a window that gets wider.
+LOOK = RENEWED[:RENEWED.index("void main()")].replace("public ViewLook viewLook { get => ViewLook(); }", """public ViewLook viewLook { get; private set; } = phone(16.0);
+	public void lookWider() { self.viewLook = phone(20.0); }""").replace("class Told", """ViewLook phone(f64 padding) {
+	return ViewLook(gap = 6.0, padding = padding, toolbarInsets = Insets.symmetric(16.0, 4.0), mediumCorner = 20.0, largeCorner = 30.0, rowHeight = 44.0, sheetsBelow = 600.0);
+}
+
+class Told""", 1) + """
+string placeOf(UISession session, View view) {
+	Rect? place = session.host.layout.frame.rectOf(session.tree, view.handle);
+	return place == null ? "none" : f"{place.x} {place.y} {place.width} {place.height}";
+}
+
+void main() {
+	Told backend = Told();
+	UISession session = UISession.withBackend(backend, 400.0, 600.0, 60.0);
+	try {
+		State<bool> isOpen = State(true);
+		View tool = UI.label("tool").height(20.0);
+		View padded = UI.column([UI.label("one").height(10.0), UI.label("two").height(10.0)]).pad();
+		View own = UI.column([UI.label("one").height(10.0), UI.label("two").height(10.0)], gap = 1.0).pad(2.0);
+		View surface = UI.surface(UI.label("on glass"));
+		View round = UI.surface(UI.label("on glass")).corner(Corner.Large);
+		View sheet = UI.popover(UI.label("a sheet"), isOpen).size(200.0, 300.0);
+		View rows = UI.items<string>(StateList<string>(["a", "b", "c"]), (song) => UI.label(song.value));
+		UI.window("Look", 400.0, 600.0).toolbar([tool]).body(UI.layers([UI.column([padded, own, surface, round, rows]), sheet])).mount(session.host);
+		session.sync();
+		ViewTree tree = session.tree;
+		Handle<View> bar = tree.parentOf(tool.handle);
+		Function<string()> all = () => f"tool {placeOf(session, tool)}, padded {placeOf(session, padded)}, own {placeOf(session, own)}, sheet {placeOf(session, sheet)} {tree.isSheet(sheet.handle)}";
+		Console.print(all());
+		Console.print(f"{tree.cornerRadiusOf(surface.handle)} {tree.cornerRadiusOf(round.handle)} {tree.cornerRadiusOf(sheet.handle)}, row {session.host.layout.frame.rectOf(tree, tree.firstChildOf(rows.handle)).height || 0.0}");
+		// The safe area is outside of the sheet.
+		session.followWindow(Size(400.0, 600.0), null, null, Insets(0.0, 40.0, 0.0, 30.0));
+		session.sync();
+		Console.print(f"sheet {placeOf(session, sheet)}");
+		backend.told.clear();
+		session.followWindow(Size(800.0, 600.0), null, null);
+		session.sync();
+		Console.print(f"sheet {placeOf(session, sheet)} {tree.isSheet(sheet.handle)}, told {(backend.told[sheet.handle] || 0) & PROP_BIT_MATERIAL != 0}");
+		backend.lookWider();
+		session.readColorsAgain();
+		session.sync();
+		Console.print(all());
+		session.host.dismiss(sheet.handle);
+		Console.print(f"open {isOpen.value}");
+	} finally { session.close(); }
+}
+"""
+
 
 class Contract(test_stdlib_ui.UiProgram):
     def test_a_label_follows_every_value_that_it_can_read(self):
@@ -243,6 +293,15 @@ class Contract(test_stdlib_ui.UiProgram):
         self.assertEqual(self._run_ui_prog(RENEWED.replace("[PROPS]", f"[{props}]").replace(
             "import Library.Geometry", "import Library.Core.Data.JSON;\nimport Library.Geometry", 1)), [
             "destructive true, told true", "10 10 20 20", "true false"])
+
+    def test_what_a_view_has_from_the_look_of_the_system(self):
+        """Room, corners and the height of a row come from the system where the app gives none, and follow it. A popover is a sheet in a
+        narrow window."""
+        self.assertEqual(self._run_ui_prog(LOOK.replace(
+            "import Library.Geometry.{Point, Rect}", "import Library.Core.Reactive.{State, StateList};\nimport Library.Geometry.{Point, Rect}", 1)), [
+            "tool 16 4 32 20, padded 0 28 400 58, own 0 92 400 25, sheet 0 300 400 300 true", "20 30 30, row 44",
+            "sheet 0 270 400 300", "sheet 0 28 200 300 false, told true",
+            "tool 16 4 32 20, padded 0 28 800 66, own 0 100 800 25, sheet 0 28 200 300 false", "open false"])
 
 
 if __name__ == "__main__":

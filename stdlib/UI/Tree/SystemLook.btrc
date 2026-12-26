@@ -1,9 +1,9 @@
-//! SystemLook: how the system looks now, for the bindings of the views: its colors, and how it lays out a form.
+//! SystemLook: how the system looks now, for the bindings of the views: its colors, its room and corners, and how it lays out a form.
 
 import Library.Core.Reactive.State;
 import Library.Image.Color;
 import Library.UI.Backends.UIBackend;
-import Library.UI.Layout.FormLook;
+import Library.UI.Layout.{FormLook, ViewLook};
 import Library.UI.ThemeCatalog;
 
 /// What the backend says of the look of its system. A binding that reads something here runs again when the person switches between
@@ -13,9 +13,12 @@ public class SystemLook {
 	private const State<ThemeMode> theme;
 	/// How often the look has changed without another theme.
 	private const State<i64> changes = State(0);
+	/// What the system gives a view that says nothing, for one that isn't a binding.
+	ViewLook viewNow { get; private set; }
 
 	SystemLook(IUIBackend backend, ThemeMode theme) {
 		self.backend = backend;
+		self.viewNow = backend.viewLook;
 		self.theme = State(theme);
 	}
 
@@ -42,6 +45,14 @@ public class SystemLook {
 		}
 	}
 
+	/// The room, the corners and the sizes that the system gives a view.
+	public ViewLook view {
+		get {
+			self.follow();
+			return self.viewNow;
+		}
+	}
+
 	private void follow() {
 		ThemeMode _mode = self.theme.value;
 		i64 _changes = self.changes.value;
@@ -49,6 +60,7 @@ public class SystemLook {
 
 	/// Lets everything that has read the look read it again.
 	void readAgain() {
+		self.viewNow = self.backend.viewLook;
 		self.changes.value = self.changes.peek() + 1;
 	}
 }

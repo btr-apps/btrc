@@ -41,11 +41,7 @@ public struct TextFont {
 	}
 }
 
-/// The room between views, and around the content of a panel or a dialog, where the app gives no number.
-public const f64 STANDARD_GAP = 8.0;
-public const f64 STANDARD_PADDING = 12.0;
-
-/// Corner-radius design tokens.
+/// How round the corners of a view are. The system says how many points each is, in its `ViewLook`. `Full` makes the ends round.
 public enum Corner : u8 { Small = 0, Medium = 1, Large = 2, Full = 3 }
 
 /// The name of `mode` that `parseThemeMode` reads, such as `high_contrast`.
@@ -177,20 +173,6 @@ struct ThemedColor {
 			return 20.0;
 		case Font.LargeTitle:
 			return 28.0;
-	}
-}
-
-/// Pixel value for corner-radius `token`.
-@inline @realtime public f64 radiusPx(Corner token) {
-	switch (token) {
-		case Corner.Small:
-			return 4.0;
-		case Corner.Medium:
-			return 8.0;
-		case Corner.Large:
-			return 12.0;
-		case Corner.Full:
-			return 9999.0;
 	}
 }
 

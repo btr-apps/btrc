@@ -2,10 +2,11 @@
 
 import Library.Commands.Command;
 import Library.Core.Collections.Handle;
+import Library.Image.Color;
 import Library.UI.ControlCatalog;
 import Library.UI.MaterialCatalog;
 import Library.UI.ThemeCatalog;
-import Library.UI.Tree.ControlHost;
+import Library.UI.Tree.{ControlHost, LookParts};
 import Library.UI.Layout.LayoutAlign;
 import Library.UI.View.UI;
 import Library.UI.View.View;
@@ -18,16 +19,21 @@ const i64 QUESTION_LEVEL = 1000;
 
 /// `content` on a surface of its own, which the system draws as `material`.
 View raised(ControlKind kind, MaterialKind material, View content) {
-	return View(kind, [content.pad().grow()]).corner(Corner.Large).with((host, node) => {
+	return View(kind, [content.pad().grow()]).with((host, node) => {
+		takeCorner(host, node, null);
 		host.tree.setAlign(node, LayoutAlign.Stretch);
 		host.tree.setMaterial(node, material);
 	});
 }
 
-/// A dialog with `content`, in the middle of a layer that keeps all input from what is below. `leave` takes it away when a
+/// A dialog with `content`, in the middle of a layer that dims what is below, as much as the system does, and keeps all input from it. `leave` takes it away when a
 /// person presses Escape.
 View dialogView(View content, @ui Function<void()> leave) {
-	return UI.layers([dismissed(raised(ControlKind.Dialog, MaterialKind.Sheet, content), leave).align(LayoutAlign.Center)]);
+	return UI.layers([dismissed(raised(ControlKind.Dialog, MaterialKind.Sheet, content), leave).align(LayoutAlign.Center)]).with((host, node) => {
+		host.bind(node, (live) => {
+			live.tree.setBackground(node, Color(0, 0, 0, u8(Math.round(live.look.view.dimming * 255.0))));
+		});
+	});
 }
 
 /// Calls `leave` when a person leaves `layer` with Escape.

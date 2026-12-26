@@ -27,6 +27,13 @@ const u32 NODE_FLAG_HAS_ALIGN_SELF = 512;
 const u32 NODE_FLAG_STACKS = 1024;
 const u32 NODE_FLAG_STACKED = 2048;
 const u32 NODE_FLAG_DESTRUCTIVE = 4096;
+/// What a node has from the look of the system, as `LookParts` gives it: its gap, its padding, and its corners. Three bits say which
+/// corner: 0 is a radius that the app has set, 1 to 4 are those of `Corner`, and 7 is the one for this kind of node.
+const u32 NODE_FLAG_LOOK_GAP = 8192;
+const u32 NODE_FLAG_LOOK_PADDING = 16384;
+const u32 NODE_FLAG_SMALL_CORNER = 32768;
+const u32 NODE_FLAG_LOOK_CORNER = 7 * NODE_FLAG_SMALL_CORNER;
+const u32 NODE_FLAG_LOOK = NODE_FLAG_LOOK_GAP | NODE_FLAG_LOOK_PADDING | NODE_FLAG_LOOK_CORNER;
 
 const i64 MAX_NODE_STORAGE_CAP = 1048576;
 const f64 DEFAULT_MAX_EXTENT = 1000000.0;
@@ -81,6 +88,10 @@ struct LaidText {
 /// Dense preallocated SoA node storage owned by `ViewTree` (package-internal).
 class NodeStorage {
 	i64 cap;
+	/// Whether popovers are sheets now, since the window is narrow and the system shows them so there.
+	bool hasSheets = false;
+	/// Where a control stands that is below its label.
+	LayoutAlign stackedAlign = LayoutAlign.Start;
 	/// The live node in each slot. A node that is being destroyed is none here, while its slot isn't free yet.
 	MemoryRange<Handle<View>> slotHandles;
 	Vector<ControlKind> kinds;
@@ -432,6 +443,59 @@ class NodeStorage {
 	/// What the label in slot `s` of `storage` shows: its text, or without one its title.
 	@inline @ui static string shownText(NodeStorage storage, i64 s) {
 		return storage.texts[s].isEmpty ? storage.titles[s] : storage.texts[s];
+	}
+
+	/// Takes away what the node in slot `s` has from the look of the system, as far as `flags` names it, since it gets its own now.
+	void dropFlags(i64 s, u32 flags) {
+		self.flags[s] = self.flags[s] & ~flags;
+	}
+
+	/// Whether the node in slot `s` is `other`, or in it.
+	bool isIn(i64 s, i64 other) {
+		i64 at = s;
+		while (at >= 0 && at != other) {
+			at = self.parentSlots[at];
+		}
+		return at >= 0;
+	}
+
+	/// Puts the node in slot `s`, which has no parent, behind the other children of `parent`.
+	void link(i64 s, i64 parent) {
+		i64 last = self.lastChildren[parent];
+		self.parentSlots[s] = parent;
+		if (last >= 0) {
+			self.nextSiblings[last] = s;
+			self.prevSiblings[s] = last;
+		} else {
+			self.firstChildren[parent] = s;
+		}
+		self.lastChildren[parent] = s;
+		self.childCounts[parent] += 1;
+	}
+
+	/// Takes the node in slot `s` away from its parent, and returns the parent's slot, or -1 if it has none.
+	i64 unlink(i64 s) {
+		i64 parent = self.parentSlots[s];
+		if (parent < 0) {
+			return -1;
+		}
+		i64 before = self.prevSiblings[s];
+		i64 after = self.nextSiblings[s];
+		if (before >= 0) {
+			self.nextSiblings[before] = after;
+		} else {
+			self.firstChildren[parent] = after;
+		}
+		if (after >= 0) {
+			self.prevSiblings[after] = before;
+		} else {
+			self.lastChildren[parent] = before;
+		}
+		self.parentSlots[s] = -1;
+		self.prevSiblings[s] = -1;
+		self.nextSiblings[s] = -1;
+		self.childCounts[parent] -= 1;
+		return parent;
 	}
 
 	/// Lets `binding` end with the node in slot `s`.

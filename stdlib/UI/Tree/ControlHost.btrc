@@ -14,13 +14,7 @@ import Library.UI.Input.{Drag, HeldKeys, Keymap};
 import Library.UI.Inspection;
 import Library.UI.Layout.{LayoutEngine, LayoutFrame};
 import Library.UI.ThemeCatalog;
-import Library.UI.Tree.FocusScopes;
-import Library.UI.Tree.NodeColors;
-import Library.UI.Tree.NodeHandlers;
-import Library.UI.Tree.NodeMenu;
-import Library.UI.Tree.NodeStorage;
-import Library.UI.Tree.{SizeHandlers, SliderDrags, SystemLook};
-import Library.UI.Tree.{ViewRenewal, ViewTree};
+import Library.UI.Tree.{FocusScopes, LookParts, NodeColors, NodeHandlers, NodeMenu, NodeStorage, SizeHandlers, SliderDrags, SystemLook, ViewRenewal, ViewTree};
 import Library.UI.View.View;
 
 /// How many destroyed views `ControlHost` remembers to notice one being built again.
@@ -455,6 +449,14 @@ public class ControlHost {
 		self.handlersFor(handle).dismiss = leave;
 	}
 
+	/// Leaves the popover or the dialog `handle`, as Escape does. The backend calls it when a person has swiped the system's sheet away.
+	public void dismiss(Handle<View> handle) {
+		@ui Function<void()>? leave = self.handlers[handle].dismiss;
+		if (leave != null) {
+			leave();
+		}
+	}
+
 	/// Calls `select` before a menu opens on `handle` or in it. `select` selects the item that `handle` shows, so that the
 	/// commands of the menu act on it, and returns whether that has changed the selection.
 	public void onMenuOpened(Handle<View> handle, @ui Function<bool()> select) {
@@ -510,6 +512,9 @@ public class ControlHost {
 			self.bindings.settle(MOST_LAYOUT_PASSES);
 		} catch (IError error) {
 			failed = error;
+		}
+		if (viewportW != self.viewportWidth) {
+			showSheets(self, viewportW);
 		}
 		var (arranged, layoutError) = self.arrangeFrame(viewportW, viewportH);
 		failed = failed || layoutError;
@@ -741,7 +746,7 @@ public class ControlHost {
 		}
 		self.focus.press(self, target);
 		ControlKind kind = self.tree.kindOf(target);
-		if (kind == ControlKind.Switch) {
+		if (kind == ControlKind.Switch || kind == ControlKind.Disclosure) {
 			return self.dispatchToggle(target);
 		}
 		return self.callClickHandler(target, false) || ControlHost.actsAlone(kind);

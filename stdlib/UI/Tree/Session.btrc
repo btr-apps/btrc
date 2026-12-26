@@ -17,7 +17,7 @@ import Library.UI.Inspection;
 import Library.UI.Motion.Animator;
 import Library.UI.FrameBuffer;
 import Library.UI.ThemeCatalog;
-import Library.UI.Tree.{ControlHost, Display, FocusScopes, RunningApp, Values, ViewRenewal, ViewTree, ViewportScroll};
+import Library.UI.Tree.{ControlHost, Display, FocusScopes, LookParts, RunningApp, Values, ViewRenewal, ViewTree, ViewportScroll};
 import Library.UI.View.Dialog;
 import Library.UI.View.View;
 import Library.UI.Virtual.ViewportMode;
@@ -229,12 +229,13 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 	}
 
 	/// Measures all texts and controls again and shows them in their new sizes, for a backend whose system has other ones now, such
-	/// as after a person has chosen larger text. The colors and the look of a form are read again as well.
+	/// as after a person has chosen larger text. The colors, and the look of a view and of a form, are read again as well.
 	public void measureAgain() {
 		self.ensureOpen();
 		self.host.layout.forgetTextScale();
 		changeAll(self.host, PROP_BIT_FONT | PROP_BIT_LAYOUT);
 		self.host.look.readAgain();
+		takeAgain(self.host);
 	}
 
 	/// Shows the system's colors as they are now, for a backend whose person has chosen another accent color or more contrast. A switch
@@ -242,6 +243,7 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 	public void readColorsAgain() {
 		self.ensureOpen();
 		self.host.look.readAgain();
+		takeAgain(self.host);
 	}
 
 	/// Makes the views of all nodes again, for a backend that got another window from the system and has let go of the old views.
@@ -536,7 +538,7 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 		if (kind == ControlKind.TextField || kind == ControlKind.SearchField) {
 			return self.host.endTextEditing();
 		}
-		bool clicks = kind == ControlKind.Button || kind == ControlKind.Switch || kind == ControlKind.Canvas;
+		bool clicks = kind == ControlKind.Button || kind == ControlKind.Switch || kind == ControlKind.Disclosure || kind == ControlKind.Canvas;
 		return clicks && self.host.dispatchClick(focused);
 	}
 
