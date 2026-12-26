@@ -17,31 +17,43 @@ const i64 MORE_LETTERS = 32;
 /// From here on a letter is two for Java.
 const i32 PAIRS = 0x10000;
 
-/// The letters that the view of a label shows, in an array of Java that it keeps. Another text for a row that comes into view goes into the same
-/// array, so it makes no text in Java.
-class ShownLetters {
-	private U16Array letters = U16Array.make(MORE_LETTERS);
-	private i64 room = MORE_LETTERS;
+/// The letters of a text as Java counts them, in memory that the next text uses again.
+class JavaLetters {
+	private MemoryRange<u16> units = MemoryRange.allocate<u16>(MORE_LETTERS);
 
-	/// Shows `text` in `view`. What was in `units` before is gone, and it has no use after that.
-	void show(AndroidView view, string text, Vector<u16> units) {
-		units.clear();
+	MemoryRange<u16> of(string text) {
+		if (text.length > self.units.length) {
+			// No text has more letters than bytes.
+			self.units = MemoryRange.allocate<u16>(text.length + MORE_LETTERS);
+		}
+		i64 count = 0;
 		i64 at = 0;
 		while (at < text.length) {
 			var (scalar, length) = UTF8.decodeNextString(text, at);
 			at += Math.max(1, length);
 			if (scalar >= PAIRS) {
-				units.push(u16(0xD800 | ((scalar - PAIRS) >> 10)));
-				units.push(u16(0xDC00 | ((scalar - PAIRS) & 0x3FF)));
-			} else {
-				units.push(u16(scalar < 0 ? 0xFFFD : scalar));
+				self.units[count] = u16(0xD800 | ((scalar - PAIRS) >> 10));
+				count += 1;
 			}
+			self.units[count] = u16(scalar >= PAIRS ? 0xDC00 | ((scalar - PAIRS) & 0x3FF) : scalar < 0 ? 0xFFFD : scalar);
+			count += 1;
 		}
+		return self.units.subrange(0, count);
+	}
+}
+
+/// What the view of a label shows, in an array of Java that it keeps. Another text for a row that comes into view goes into the same array, so
+/// it makes no text in Java.
+class ShownLetters {
+	private U16Array letters = U16Array.make(MORE_LETTERS);
+	private i64 room = MORE_LETTERS;
+
+	void show(AndroidView view, const MemoryRange<u16> units) {
 		if (units.length > self.room) {
 			self.room = units.length + MORE_LETTERS;
 			self.letters = U16Array.make(self.room);
 		}
-		self.letters.write(units.memoryRange());
+		self.letters.write(units);
 		TextView_setText_1(view, self.letters, 0, i32(units.length));
 	}
 }

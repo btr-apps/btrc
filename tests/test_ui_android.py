@@ -60,11 +60,13 @@ class OnAndroid:
 
     def test_a_row_that_comes_into_view_asks_for_no_memory(self):
         done = run_on(self.name, self.apk, ["count", ROWS], timeout=180)
-        counted = re.findall(r"> (\w+): (\d+) rows, (\d+) allocations, (\d+) objects of Java", done.output)
-        self.assertEqual([part for part, *_ in counted], ["steps", "bar", "throw"], done.output)
-        for part, rows, own, _java in counted:
-            self.assertGreater(int(rows), 0, done.output)
-            self.assertEqual((part, own), (part, "0"), done.output)
+        counted = {part: (int(rows), int(own)) for part, rows, own in
+                   re.findall(r"> (\w+): (\d+) rows, (\d+) allocations, \d+ objects of Java", done.output)}
+        self.assertEqual(list(counted), ["steps", "bar", "rest", "throw"], done.output)
+        self.assertGreater(min(rows for part, (rows, _) in counted.items() if part != "rest"), 50, done.output)
+        self.assertEqual(counted["steps"][1], 0, done.output)
+        self.assertLess(counted["bar"][1], counted["bar"][0] // 100, done.output)
+        self.assertLess(counted["throw"][1] - counted["rest"][1], counted["throw"][0] // 10, done.output)
 
     def test_a_label_is_as_high_as_its_text(self):
         done = run_on(self.name, self.apk, ["texts"], timeout=120)

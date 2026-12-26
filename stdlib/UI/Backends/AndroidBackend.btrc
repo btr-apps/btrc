@@ -28,8 +28,7 @@ const u64 TEXT_BITS = PROP_BIT_TEXT | PROP_BIT_TITLE | PROP_BIT_FONT;
 public class AndroidBackend implements IUIBackend, IFrameCapture {
 	private HandleMap<View, NodePeer> peers = HandleMap<View, NodePeer>();
 	private const KnownSizes sizes = KnownSizes();
-	/// Room in which the letters of a label are made ready for Java.
-	private const Vector<u16> units = [];
+	private const JavaLetters units = JavaLetters();
 	private HandleMap<View, NodePlace> places = HandleMap<View, NodePlace>();
 	private const AndroidVoice voice = AndroidVoice();
 	private const AndroidSheets sheets = AndroidSheets();
@@ -461,7 +460,7 @@ public class AndroidBackend implements IUIBackend, IFrameCapture {
 			// A sheet is seen until it's down.
 			u64 shown = self.sheets.has(handle) ? dirtyMask & ~PROP_BIT_VISIBLE : dirtyMask;
 			if (peer.letters != null && (shown & PROP_BIT_TEXT) != 0) {
-				peer.letters?.show(peer.view, tree.textOf(handle), self.units);
+				peer.letters?.show(peer.view, self.units.of(tree.textOf(handle)));
 			}
 			showProps(tree, handle, peer.kind, peer.view, self.look, place, self.sliders.has(handle), shown);
 		} finally {

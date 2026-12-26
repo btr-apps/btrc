@@ -194,68 +194,49 @@ Window counted(i64 count) {
 	StateList<string> rows = StateList<string>(names);
 	Vector<i64> filled = [0];
 	Vector<Asked> before = [];
-	@ui Function<void(Activity)> warmUp = (activity) => {
-		SeenView list = Finger(activity).listOf("Row ");
+	Vector<SeenView> found = [];
+	@ui Function<void(Activity)> warmUp = (_activity) => {
 		for (i64 i = 0; i < 100; i += 1) {
-			View_scrollBy(list, 0, 60);
+			View_scrollBy(found[0], 0, 60);
 		}
 		for (i64 i = 1; i <= 10; i += 1) {
-			View_scrollTo(list, 0, i32(i * 50000));
+			View_scrollTo(found[0], 0, i32(i * 50000));
 		}
 	};
 	MainThread.keep(Steps([
-		(_activity) => { Debug_startAllocCounting(); },
-		warmUp,
-		warmUp,
 		(activity) => {
-			SeenView list = Finger(activity).listOf("Row ");
-			SeenView label = Finger(activity).views("Row ", 1)[0];
-			for (i64 round = 0; round < 3; round += 1) {
-				Asked s0 = Asked.now(filled);
-				for (i64 i = 0; i < 100; i += 1) {
-					View_getHeight(label);
-				}
-				Asked s1 = Asked.now(filled);
-				for (i64 i = 0; i < 100; i += 1) {
-					TextView_setText(label, "Row 1");
-				}
-				Asked s2 = Asked.now(filled);
-				for (i64 i = 0; i < 100; i += 1) {
-					View_scrollBy(list, 0, 1);
-				}
-				Asked s3 = Asked.now(filled);
-				Console.print(f"> height {s1.since(s0)}; text {s2.since(s1)}; one pixel {s3.since(s2)}");
-			}
+			Debug_startAllocCounting();
+			found.push(Finger(activity).listOf("Row "));
+		},
+		warmUp,
+		warmUp,
+		(_activity) => {
 			Asked start = Asked.now(filled);
 			for (i64 i = 0; i < 400; i += 1) {
-				View_scrollBy(list, 0, 60);
+				View_scrollBy(found[0], 0, 60);
 			}
 			Asked end = Asked.now(filled);
 			Console.print(f"> steps: {end.since(start)}");
-			before.push(end);
 		},
-		(activity) => {
-			SeenView list = Finger(activity).listOf("Row ");
+		(_activity) => {
 			Asked start = Asked.now(filled);
-			Console.print(f"> after the steps: {start.since(before[0])}");
 			for (i64 i = 1; i <= 50; i += 1) {
-				View_scrollTo(list, 0, i32(i * 40000));
+				View_scrollTo(found[0], 0, i32(i * 40000));
 			}
 			Asked end = Asked.now(filled);
 			Console.print(f"> bar: {end.since(start)}");
-			before.clear();
-			before.push(end);
+			before.push(Asked.now(filled));
 		},
-		(activity) => {
-			Asked start = Asked.now(filled);
-			Console.print(f"> after the bar: {start.since(before[0])}");
-			before.clear();
-			before.push(start);
-			ScrollView_fling(Finger(activity).listOf("Row "), 20000);
+		// These steps ask for some memory themselves while they wait, so the throw is compared with a rest.
+		(_activity) => {
+			Asked end = Asked.now(filled);
+			Console.print(f"> rest: {end.since(before[0])}");
+			before.push(Asked.now(filled));
+			ScrollView_fling(found[0], 20000);
 		},
 		(_activity) => {
 			Asked end = Asked.now(filled);
-			Console.print(f"> throw: {end.since(before[0])}");
+			Console.print(f"> throw: {end.since(before[1])}");
 		},
 	]));
 	return UI.window("Count", 390.0, 800.0).body(UI.items<string>(rows, (row) => UI.label(filledWith(row.value, filled)), ItemLayout.Rows(44.0), Selection()));
