@@ -119,7 +119,7 @@ public class DrawnBackend implements IUIBackend, IFrameCapture {
 		get {
 			Room row = self.appearance.room(Piece.Row, self.anywhere(Place.Card));
 			Room card = self.appearance.room(Piece.Card, self.anywhere(Place.Window));
-			return FormLook(Insets.uniform(card.padding), row.height, Insets.symmetric(row.padding, 6.0), sectionGap = card.padding, headingFont = Font.Headline);
+			return FormLook(Insets.uniform(card.padding), row.height, Insets.symmetric(row.padding, 6.0), sectionGap = card.padding, headingFont = Font.Headline, rowGap = row.between);
 		}
 	}
 

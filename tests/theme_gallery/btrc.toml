@@ -1,0 +1,7 @@
+# The gallery of all themes, for whoever changes one: each part in each state, in the light, in the dark and with more contrast.
+[package]
+name = "ThemeGalleryApp"
+stdlib = ["Library.Core", "Library.Image", "Library.System", "Library.UI", "Library.UI.Themes", "Library.UI.Themes.Gallery"]
+
+[app]
+name = "Theme Gallery"
