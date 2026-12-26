@@ -14,7 +14,9 @@ class Loop {
 
 	Loop() {
 		Atomic<i64> rings = self.rings;
-		MainThread.wakeWith(() => { rings.add(1); });
+		MainThread.wakeWith(() => {
+			rings.add(1);
+		});
 	}
 
 	/// Goes on until nobody wakes it, and returns how often it was woken.
@@ -22,7 +24,9 @@ class Loop {
 		i64 before = self.heard;
 		while (self.heard < self.rings.get()) {
 			self.heard += 1;
-			if (!takeValues()) { self.rings.add(1); }
+			if (!takeValues()) {
+				self.rings.add(1);
+			}
 		}
 		return self.heard - before;
 	}
@@ -31,7 +35,9 @@ class Loop {
 @test void aValueIsTakenWheneverItComes() {
 	Test.prints(["none: false", "sent before: woken 1 times, 1 seen", "dialog opens", "dialog closes after 1, 1 seen", "after it 2 seen", "3 seen, left false", "2 of a budget of 64, then 0"]);
 	Vector<i64> seen = [];
-	MainQueue<i64> early = MainQueue<i64>((value) => { seen.push(value); });
+	MainQueue<i64> early = MainQueue<i64>((value) => {
+		seen.push(value);
+	});
 	Console.print(f"none: {early.takeOne()}");
 	early.sender.send(1);
 	Loop loop = Loop();
@@ -49,16 +55,26 @@ class Loop {
 	dialogs.sender.send("dialog");
 	i64 woken = loop.run();
 	steps.push(f"after it {seen.length} seen");
-	for step in steps { Console.print(step); }
+	for step in steps {
+		Console.print(step);
+	}
 	early.sender.send(3);
 	loop.run();
 	Console.print(f"{seen.length} seen, left {MainThread.hasLeft()}");
 
 	LODRefinery<i64> refinery = LODRefinery<i64>(4, 4, 4, 4, JobGroup(2, 2), 0);
 	try {
-		for (i64 i = 0; i < 2; i += 1) { i64 item = i; refinery.requestRefine(item, LODStage.Full, item, () => item * 10); }
+		for (i64 i = 0; i < 2; i += 1) {
+			i64 item = i;
+			refinery.requestRefine(item, LODStage.Full, item, () => item * 10);
+		}
 		i64 applied = 0;
-		while (applied < 2) { applied += refinery.drainCompleted(64); Clock.sleepMillis(1); }
+		while (applied < 2) {
+			applied += refinery.drainCompleted(64);
+			Clock.sleepMillis(1);
+		}
 		Console.print(f"{applied} of a budget of 64, then {refinery.drainCompleted(64)}");
-	} finally { refinery.close(); }
+	} finally {
+		refinery.close();
+	}
 }

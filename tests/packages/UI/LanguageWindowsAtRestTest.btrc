@@ -23,7 +23,9 @@ class Shown {
 	bool refresh(i64 at) {
 		bool isAsked = self.backend.askedFrameCount > self.answered;
 		self.answered = self.backend.askedFrameCount;
-		if (isAsked) { self.session.showFrame(at); }
+		if (isAsked) {
+			self.session.showFrame(at);
+		}
 		return isAsked;
 	}
 }

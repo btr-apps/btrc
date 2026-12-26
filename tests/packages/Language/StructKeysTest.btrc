@@ -3,32 +3,52 @@
 import Library.Core.Collections.Array;
 import Library.Testing.Test;
 
-struct Pt { public f64 x = 0.0; public f64 y = 0.0; }
+struct Pt {
+	public f64 x = 0.0;
+	public f64 y = 0.0;
+}
+
 struct CustomEq {
 	public i64 x = 0;
-	public bool operator ==(CustomEq o) { return (self.x / 10) == (o.x / 10); }
+	public bool operator ==(CustomEq o) {
+		return (self.x / 10) == (o.x / 10);
+	}
 }
+
 struct RichKey {
 	public string tag;
 	public f32x3 pos;
 	public f32x3x3 rot;
 }
+
 struct FastKey implements IHashable {
 	public i64 id;
-	public u64 hashCode() { return u64(self.id * 17 + 3); }
+	public u64 hashCode() {
+		return u64(self.id * 17 + 3);
+	}
 }
+
 struct Label implements IFormattable {
 	public i64 n;
-	public string toString() { return f"{self.n}"; }
+	public string toString() {
+		return f"{self.n}";
+	}
 }
+
 struct Other implements IFormattable {
 	public i64 n;
-	public string toString() { return f"{self.n}"; }
+	public string toString() {
+		return f"{self.n}";
+	}
 }
+
 struct RcLabel implements IFormattable {
 	public string s;
-	public string toString() { return self.s; }
+	public string toString() {
+		return self.s;
+	}
 }
+
 @test void aStructIsComparedFoundAsAKeyAndTakenOutOfAnInterface() {
 	Test.prints(["true,true,true,true,true,true|hit|77,88|fast|0|9,true,true,hi"]);
 	f64 nan = 0.0 / 0.0;
@@ -44,7 +64,8 @@ struct RcLabel implements IFormattable {
 	Map<RichKey, i64> rm = Map<RichKey, i64>();
 	RichKey rk1 = RichKey("a", f32x3(1.0, 2.0, 3.0), f32x3x3(1.0));
 	RichKey rk2 = RichKey("b", f32x3(1.0, 2.0, 3.0), f32x3x3(1.0));
-	rm[rk1] = 77; rm[rk2] = 88;
+	rm[rk1] = 77;
+	rm[rk2] = 88;
 	Map<FastKey, string> fm = Map<FastKey, string>();
 	fm[FastKey(5)] = "fast";
 	Array<Pt> arr = Array.zeroed<Pt>(3);

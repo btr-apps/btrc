@@ -2,21 +2,31 @@
 
 import Library.Testing.Test;
 
-@align(64)
-public struct Line implements IFormattable {
+@align(64) public struct Line implements IFormattable {
 	public i64 a = 1;
 	public i64 b = 2;
-	public i64 sum(i64 k) { return self.a + self.b + k; }
-	public string toString() { return f"{self.a},{self.b}"; }
+	public i64 sum(i64 k) {
+		return self.a + self.b + k;
+	}
+	public string toString() {
+		return f"{self.a},{self.b}";
+	}
 }
-class Wrap { public Line line = Line(10, 20); }
+
+class Wrap {
+	public Line line = Line(10, 20);
+}
+
 @test void anAlignedStructIsInEveryKindOfObject() {
 	Test.prints(["30|8|13|9|3,4"]);
 	Wrap w = Wrap();
 	Line byVal = Line(3, 4);
 	Line byMut = Line(5, 6);
 	var f1 = () => byVal.sum(1);
-	var f2 = () => { byMut.a += 2; return byMut.a + byMut.b; };
+	var f2 = () => {
+		byMut.a += 2;
+		return byMut.a + byMut.b;
+	};
 	var bm = byVal.sum;
 	Vector<IFormattable> boxed = Vector<IFormattable>();
 	boxed.push(byVal);

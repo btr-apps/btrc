@@ -4,19 +4,28 @@ import Library.Testing.{Expect, Test};
 
 i64 root(i64 n) {
 	i64 at = 0;
-	while (true) { at += 1; if (at * at > n) { return at; } }
+	while (true) {
+		at += 1;
+		if (at * at > n) {
+			return at;
+		}
+	}
 }
 
 class Door {
 	public i64 passed = 0;
-	@closes public void close() { Console.print(self.passed); }
+	@closes public void close() {
+		Console.print(self.passed);
+	}
 }
 
 string waited() {
 	Door door = Door();
 	while (true && !false) {
 		door.passed += 1;
-		if (door.passed < 3) { continue; }
+		if (door.passed < 3) {
+			continue;
+		}
 		door.close();
 		return "closed";
 	}
@@ -24,24 +33,61 @@ string waited() {
 
 class Steps {
 	i64 at = 1;
-	public i64 next { get { do { self.at += 1; if (self.at % 6 == 0) { return self.at; } } while (true); } }
+	public i64 next {
+		get {
+			do {
+				self.at += 1;
+				if (self.at % 6 == 0) {
+					return self.at;
+				}
+			} while (true);
+		}
+	}
 }
 
 @test void aLoopThatOnlyAReturnEnds() {
 	Test.prints(["4", "3", "closed", "10", "6"]);
 	Console.print(root(10));
 	Console.print(waited());
-	Function<i64(i64)> up = (n) => { while (true) { n += 1; if (n % 5 == 0) { return n; } } };
+	Function<i64(i64)> up = (n) => {
+		while (true) {
+			n += 1;
+			if (n % 5 == 0) {
+				return n;
+			}
+		}
+	};
 	Console.print(up(5));
 	Console.print(Steps().next);
 }
 
 i64 withALoopInside(i64 n) {
-	while (true) { while (n < 9) { n += 1; break; } if (n > 5) { return n; } n += 1; }
+	while (true) {
+		while (n < 9) {
+			n += 1;
+			break;
+		}
+		if (n > 5) {
+			return n;
+		}
+		n += 1;
+	}
 }
 
 i64 withASwitchInside(i64 n) {
-	while (true) { switch (n) { case 1: n = 2; break; default: n += 1; } if (n > 5) { return n; } n += 1; }
+	while (true) {
+		switch (n) {
+			case 1:
+				n = 2;
+				break;
+			default:
+				n += 1;
+		}
+		if (n > 5) {
+			return n;
+		}
+		n += 1;
+	}
 }
 
 @test void aBreakOfWhatIsInsideDoesNotEndTheLoop() {

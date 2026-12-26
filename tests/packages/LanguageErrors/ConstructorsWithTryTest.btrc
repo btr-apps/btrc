@@ -21,8 +21,7 @@ class CaughtAndNotSet {
 		self.list = [];
 		try { // 3: error E0116: the constructor must set 'text' on each way through this 'try' that goes on
 			self.text = read(path);
-		} catch (Failure error) {
-		}
+		} catch (Failure error) {}
 	}
 }
 
@@ -33,8 +32,7 @@ class ReadBehindTheTry {
 	public ReadBehindTheTry(string path) {
 		try {
 			self.text = read(path);
-		} catch (Failure error) {
-		}
+		} catch (Failure error) {}
 		self.list = [self.text]; // error E0116: 'self' can't be used until the constructor sets 'text' on each way through this 'try' that goes on
 	}
 }
@@ -61,8 +59,7 @@ class SetInOneBranch {
 		self.list = [];
 		if (path == "") { // 3: error E0116: the constructor must set 'text' on each way through this 'if' that goes on
 			self.text = path;
-		} else {
-		}
+		} else {}
 	}
 }
 

@@ -7,11 +7,9 @@ public annotation @network;
 annotation @inner;
 
 /// For the audio thread: nothing here may wait or reach the network.
-@effect(forbids = [@blocking, @network, @inner])
-public annotation @audioSafe;
+@effect(forbids = [@blocking, @network, @inner]) public annotation @audioSafe;
 
-@network
-public void sendPacket() {}
+@network public void sendPacket() {}
 
 public interface IVoice {
 	@audioSafe void render();

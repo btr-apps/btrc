@@ -12,9 +12,7 @@ public class Row {
 		return 40 + index;
 	}
 
-	@proven(index < length => getUnchecked)
-	@inline
-	public i64 operator [](i64 index) {
+	@proven(index < length => getUnchecked) @inline public i64 operator [](i64 index) {
 		if (index < 0 || index >= self.length) {
 			throw IndexError(index, self.length);
 		}

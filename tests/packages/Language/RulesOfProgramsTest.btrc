@@ -5,7 +5,9 @@ import Library.Testing.{Expect, Test};
 @effect(forbids = [@blocking(io)]) annotation @noFiles;
 annotation @network;
 
-@blocking(threadWait) i64 rest() { return 3; }
+@blocking(threadWait) i64 rest() {
+	return 3;
+}
 
 i64 run(@noFiles Function<i64()> callback) {
 	return callback();
@@ -26,7 +28,9 @@ i64 given(@ui Function<i64()> any) {
 class Quiet implements IVoice {
 	public Quiet() {}
 
-	@ui public i64 render() { return 5; }
+	@ui public i64 render() {
+		return 5;
+	}
 }
 
 /// So waiting for a thread is allowed, and a function that may do less can be given and can stand for one with the rule.
@@ -37,7 +41,9 @@ class Quiet implements IVoice {
 	Expect.equal(voice.render(), 5);
 }
 
-@network i64 network() { return 7; }
+@network i64 network() {
+	return 7;
+}
 
 @test void anAnnotationAndAFunctionCanHaveOneName() {
 	Expect.equal(network(), 7);

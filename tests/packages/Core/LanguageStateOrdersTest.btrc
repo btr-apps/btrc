@@ -21,7 +21,9 @@ class Model {
 	Handle<i64> first = Handle();
 
 	Model() {
-		for (i64 i = 0; i < STATES; i += 1) { self.numbers.push(State(0)); }
+		for (i64 i = 0; i < STATES; i += 1) {
+			self.numbers.push(State(0));
+		}
 		for (i64 i = 0; i < 3; i += 1) {
 			State<i64> first = self.numbers[i];
 			State<i64> second = self.numbers[i + 3];
@@ -30,7 +32,9 @@ class Model {
 		}
 	}
 
-	i64 number(i64 at, bool follows) { return follows ? self.numbers[at].value : self.numbers[at].peek(); }
+	i64 number(i64 at, bool follows) {
+		return follows ? self.numbers[at].value : self.numbers[at].peek();
+	}
 
 	/// What a view of this `kind` shows for the states `a`, `b` and `c`.
 	string text(i64 kind, i64 a, i64 b, i64 c, bool follows) {
@@ -80,14 +84,22 @@ class Shown {
 		self.c = random.nextRange(0, STATES);
 		self.isInner = isInner;
 		i64 more = random.nextRange(0, 6);
-		if (more == 0 && !isInner) { self.fails = random.nextRange(0, STATES); }
-		if (more == 1 && !isInner) { self.opens = random.nextRange(0, STATES); }
-		if (more == 2) { self.writes = STATES - 1 - random.nextRange(0, 2); }
+		if (more == 0 && !isInner) {
+			self.fails = random.nextRange(0, STATES);
+		}
+		if (more == 1 && !isInner) {
+			self.opens = random.nextRange(0, STATES);
+		}
+		if (more == 2) {
+			self.writes = STATES - 1 - random.nextRange(0, 2);
+		}
 	}
 
 	void begin(Random random) {
 		Shown? inside = self.opens >= 0 ? Shown(self.model, self.bindings, random, true) : null;
-		self.binding = self.bindings.add(() => { self.show(inside, random); });
+		self.binding = self.bindings.add(() => {
+			self.show(inside, random);
+		});
 	}
 
 	private void show(Shown? inside, Random random) {
@@ -95,7 +107,9 @@ class Shown {
 		if (self.writes >= 0) {
 			State<i64> made = self.model.numbers[self.writes];
 			i64 wanted = self.model.number(self.a, true);
-			if (made.peek() != wanted) { made.value = wanted; }
+			if (made.peek() != wanted) {
+				made.value = wanted;
+			}
 		}
 		if (inside != null) {
 			bool isOpen = self.model.number(self.opens, true) % 3 != 0;
@@ -108,7 +122,9 @@ class Shown {
 			}
 		}
 		self.hasFailed = self.fails >= 0 && self.model.number(self.fails, true) % 4 == 3;
-		if (self.hasFailed) { throw StateError("not now"); }
+		if (self.hasFailed) {
+			throw StateError("not now");
+		}
 	}
 
 	void end() {
@@ -117,13 +133,19 @@ class Shown {
 	}
 
 	/// Whether it shows what the states have now.
-	bool isRight { get {
-		bool fails = self.fails >= 0 && self.model.number(self.fails, false) % 4 == 3;
-		if (self.text != self.model.text(self.kind, self.a, self.b, self.c, false) || fails != self.hasFailed) { return false; }
-		if (self.opens >= 0 && (self.model.number(self.opens, false) % 3 != 0) != (self.inner != null)) { return false; }
-		Shown? inner = self.inner;
-		return inner == null || inner.isRight;
-	} }
+	bool isRight {
+		get {
+			bool fails = self.fails >= 0 && self.model.number(self.fails, false) % 4 == 3;
+			if (self.text != self.model.text(self.kind, self.a, self.b, self.c, false) || fails != self.hasFailed) {
+				return false;
+			}
+			if (self.opens >= 0 && (self.model.number(self.opens, false) % 3 != 0) != (self.inner != null)) {
+				return false;
+			}
+			Shown? inner = self.inner;
+			return inner == null || inner.isRight;
+		}
+	}
 }
 
 /// A window: it hears of writes, and looks for what has changed when somebody lets it.
@@ -135,7 +157,9 @@ class Pane implements IWriteWatcher {
 
 	Pane() {}
 
-	@noThrow public void onStateWritten() { self.isTold = true; }
+	@noThrow public void onStateWritten() {
+		self.isTold = true;
+	}
 
 	void watch() {
 		self.isWatching = true;
@@ -143,14 +167,22 @@ class Pane implements IWriteWatcher {
 		self.bindings.watchWrites(self);
 	}
 
-	bool isRight { get {
-		for view in self.views { if (!view.isRight) { return false; } }
-		return true;
-	} }
+	bool isRight {
+		get {
+			for view in self.views {
+				if (!view.isRight) {
+					return false;
+				}
+			}
+			return true;
+		}
+	}
 
 	void look() {
 		self.isTold = false;
-		try { self.bindings.settle(8); } catch (IError ignored) {}
+		try {
+			self.bindings.settle(8);
+		} catch (IError ignored) {}
 		self.isTold = self.isTold || self.bindings.hasChanged;
 	}
 }
@@ -160,7 +192,9 @@ string run(i64 seed, i64 steps) {
 	Random random = Random(u64(seed));
 	Model model = Model();
 	Vector<Pane> panes = [];
-	for (i64 i = 0; i < WINDOWS; i += 1) { panes.push(Pane()); }
+	for (i64 i = 0; i < WINDOWS; i += 1) {
+		panes.push(Pane());
+	}
 	for (i64 step = 0; step < steps; step += 1) {
 		Pane pane = panes[random.nextRange(0, WINDOWS)];
 		i64 what = random.nextRange(0, 20);
@@ -168,11 +202,15 @@ string run(i64 seed, i64 steps) {
 		if (what < 8) {
 			State<i64> written = model.numbers[random.nextRange(0, STATES)];
 			did = "writes";
-			for (i64 i = 0; i <= random.nextRange(0, 3); i += 1) { written.value = random.nextRange(0, 50); }
+			for (i64 i = 0; i <= random.nextRange(0, 3); i += 1) {
+				written.value = random.nextRange(0, 50);
+			}
 		} else if (what < 13) {
 			did = "looks";
 			pane.look();
-			if (!pane.isTold && !pane.isRight) { return f"seed {seed}, step {step}: a window that has looked shows something else"; }
+			if (!pane.isTold && !pane.isRight) {
+				return f"seed {seed}, step {step}: a window that has looked shows something else";
+			}
 		} else if (what == 13) {
 			did = "a view more";
 			if (pane.views.length < MOST_VIEWS) {
@@ -195,7 +233,9 @@ string run(i64 seed, i64 steps) {
 		} else if (what == 16) {
 			did = "a write in the object";
 			State<i64>? taken = model.taken.peek();
-			if (taken != null) { taken.value = random.nextRange(0, 50); }
+			if (taken != null) {
+				taken.value = random.nextRange(0, 50);
+			}
 		} else if (what == 17) {
 			did = "a sum is read";
 			i64 _sum = model.sums[random.nextRange(0, 3)].peek();
@@ -204,10 +244,14 @@ string run(i64 seed, i64 steps) {
 			if (random.nextRange(0, 3) == 0 && model.listed > 0) {
 				model.list.removeItem(model.first);
 				model.listed -= 1;
-				if (model.listed > 0) { model.first = model.list.keyAt(0); }
+				if (model.listed > 0) {
+					model.first = model.list.keyAt(0);
+				}
 			} else {
 				Handle<i64> key = model.list.add(step);
-				if (model.listed == 0) { model.first = key; }
+				if (model.listed == 0) {
+					model.first = key;
+				}
 				model.listed += 1;
 			}
 		} else if (!pane.isWatching) {
@@ -216,21 +260,35 @@ string run(i64 seed, i64 steps) {
 		} else if (random.nextRange(0, 6) == 0) {
 			did = "another window";
 			for (i64 i = 0; i < WINDOWS; i += 1) {
-				if (panes[i] === pane) { panes[i] = Pane(); }
+				if (panes[i] === pane) {
+					panes[i] = Pane();
+				}
 			}
-			for view in pane.views { view.inner?.end(); view.end(); }
+			for view in pane.views {
+				view.inner?.end();
+				view.end();
+			}
 		} else {
 			// More writes than are kept in order.
 			did = "many writes";
-			for (i64 i = 0; i < 1100; i += 1) { State<i64> other = State(0); other.value = i; }
+			for (i64 i = 0; i < 1100; i += 1) {
+				State<i64> other = State(0);
+				other.value = i;
+			}
 		}
 		for each in panes {
-			if (each.isWatching && !each.isTold && !each.isRight) { return f"seed {seed}, step {step}, {did}: a window shows something else, and nobody has told it"; }
+			if (each.isWatching && !each.isTold && !each.isRight) {
+				return f"seed {seed}, step {step}, {did}: a window shows something else, and nobody has told it";
+			}
 		}
 	}
 	for each in panes {
-		for (i64 i = 0; i < 20 && (each.isTold || i == 0); i += 1) { each.look(); }
-		if (!each.isRight) { return f"seed {seed}: a window shows something else at the end"; }
+		for (i64 i = 0; i < 20 && (each.isTold || i == 0); i += 1) {
+			each.look();
+		}
+		if (!each.isRight) {
+			return f"seed {seed}: a window shows something else at the end";
+		}
 	}
 	return "";
 }

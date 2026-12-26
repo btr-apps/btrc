@@ -1,9 +1,19 @@
 //! A function needs a `return` behind a loop that something else can end too.
 
 i64 left(i64 n) { // 5: error E0109: 'left' returns i64, but it can reach its end without returning
-	while (true) { if (n > 3) { break; } if (n > 5) { return n; } n += 1; }
+	while (true) {
+		if (n > 3) {
+			break;
+		}
+		if (n > 5) {
+			return n;
+		}
+		n += 1;
+	}
 }
 
 i64 conditional(bool on) { // 5: error E0109: 'conditional' returns i64, but it can reach its end without returning
-	while (on || false) { return 1; }
+	while (on || false) {
+		return 1;
+	}
 }

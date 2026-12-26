@@ -20,13 +20,13 @@ void ends(string ending, string error, string output = "") {
 @test void aConditionThatDoesNotHoldEndsTheProgramAndSaysWhere() {
 	Test.needs(TestNeed.ChildProcesses);
 	ends("a precondition", "precondition failed in positive: x > 0 (LanguageEndsTests.Endings, line 7)");
-	ends("a postcondition", "postcondition failed in large: result > 10 (LanguageEndsTests.Endings, line 10)");
+	ends("a postcondition", "postcondition failed in large: result > 10 (LanguageEndsTests.Endings, line 11)");
 }
 
 /// Else `super(10 / n)` would divide by zero first.
 @test void aConstructorsPreconditionIsTestedBeforeItsParentsConstructorRuns() {
 	Test.needs(TestNeed.ChildProcesses);
-	ends("a constructor's precondition", "precondition failed in Sub.Sub: n > 0 (LanguageEndsTests.Endings, line 15)");
+	ends("a constructor's precondition", "precondition failed in Sub.Sub: n > 0 (LanguageEndsTests.Endings, line 23)");
 }
 
 @test void aWrongSizeFromTheCallerEndsTheProgram() {
@@ -49,7 +49,7 @@ void ends(string ending, string error, string output = "") {
 	ends("an error with another one in its finally", "unhandled error: custom-boom", "inner-handled");
 }
 
-/// One thread can say it, or both.
+/// Only the method that replaces another one shows that the fields need each other, so it's found when the program runs. One thread can say it, or both.
 @test void threadsWhoseFieldsNeedEachOtherDoNotWaitForEver() {
 	Test.needs(TestNeed.ChildProcesses);
 	ProcessOutput end = ended("fields that need each other");

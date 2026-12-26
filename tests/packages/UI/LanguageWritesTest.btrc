@@ -7,7 +7,9 @@ import Library.Testing.Test;
 class Told implements IWriteWatcher {
 	public i64 times = 0;
 	public Told() {}
-	@noThrow public void onStateWritten() { self.times += 1; }
+	@noThrow public void onStateWritten() {
+		self.times += 1;
+	}
 }
 
 /// Shows one state of its own, and rests.
@@ -18,7 +20,9 @@ class Rests {
 	public i64 shown = 0;
 
 	public Rests() {
-		self.bindings.add(() => { self.shown = self.own.value; });
+		self.bindings.add(() => {
+			self.shown = self.own.value;
+		});
 		self.bindings.watchWrites(self.told);
 		self.bindings.settle(2);
 	}
@@ -26,14 +30,18 @@ class Rests {
 
 i64 toldOf(Vector<Rests> all) {
 	i64 sum = 0;
-	for each in all { sum += each.told.times; }
+	for each in all {
+		sum += each.told.times;
+	}
 	return sum;
 }
 
 @test void aWriteTellsOnlyTheWindowsThatShowItsState() {
 	Test.prints(["50 frames: 50 for the one that shows it, 0 for 200 others", "a function that writes what it reads: told 1 times, and then it shows 5", "a state that was written before anybody showed it: told 1 times", "after its last function is closed: told 0 times", "a write after an error: told 1 times", "after it has run again: told 0 times"]);
 	Vector<Rests> others = [];
-	for (i64 i = 0; i < 200; i += 1) { others.push(Rests()); }
+	for (i64 i = 0; i < 200; i += 1) {
+		others.push(Rests());
+	}
 	Rests shown = Rests();
 	for (i64 frame = 0; frame < 50; frame += 1) {
 		shown.own.value = frame;
@@ -46,7 +54,9 @@ i64 toldOf(Vector<Rests> all) {
 	i64 before = shown.told.times;
 	Binding limit = shown.bindings.add(() => {
 		shown.shown = page.value;
-		if (page.value > 5) { page.value = 5; }
+		if (page.value > 5) {
+			page.value = 5;
+		}
 	});
 	i64 told = shown.told.times - before;
 	shown.bindings.settle(3);
@@ -55,7 +65,9 @@ i64 toldOf(Vector<Rests> all) {
 	State<i64> late = State(0);
 	late.value = 3;
 	before = shown.told.times;
-	Binding reader = shown.bindings.add(() => { shown.shown = late.value; });
+	Binding reader = shown.bindings.add(() => {
+		shown.shown = late.value;
+	});
 	shown.bindings.settle(3);
 	before = shown.told.times;
 	late.value = 4;
@@ -76,7 +88,9 @@ i64 toldOf(Vector<Rests> all) {
 	});
 	shown.bindings.settle(3);
 	count.value = 1;
-	try { shown.bindings.runChanged(); } catch (StateError e) {}
+	try {
+		shown.bindings.runChanged();
+	} catch (StateError e) {}
 	before = shown.told.times;
 	other.value = 2;
 	Console.print(f"a write after an error: told {shown.told.times - before} times");
