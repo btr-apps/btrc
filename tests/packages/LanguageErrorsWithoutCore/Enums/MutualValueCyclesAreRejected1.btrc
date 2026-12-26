@@ -1,4 +1,4 @@
-//! Moved from test_enums.Enums.
+//! Enums: plain integer-backed enums, spare-value Optionals, and tagged-union data enums.
 
 enum A { ToB(B b), EndA } // 6: error E0134: 'A' contains itself by value
 

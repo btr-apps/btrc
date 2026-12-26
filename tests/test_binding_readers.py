@@ -573,8 +573,11 @@ class BindingReaderTests(unittest.TestCase):
         for bad_class in ({"owner": "com/example/Foo\n"}, {"field": "FOO\n"}):
             with self.assertRaisesRegex(conventions.BindingError, "can't be the name of a", msg=bad_class):
                 self.power_manager(build_synthetic_classfile(**bad_class))
-        with self.assertRaises(conventions.BindingError):
-            bind_emit._check_lit('a", "b") @externFn("x","y")', "owner")
+        u_own = found(self.convs["web"], {"own.idl": "[Exposed=Window] interface Own { undefined go(); };"})
+        m_own = classifier("Mod.Own", "web", u_own).classify_all(["Own.go"], [("own.idl", False)])
+        m_own.functions[0].owner = 'a", "b") @externFn("x","y")'
+        with self.assertRaisesRegex(conventions.BindingError, "unsafe character in emitted owner"):
+            bind_emit.emit_module(surf, self.convs["web"], m_own, u_own)
         # 12. Round-19: <cstr>/<int_lit> sentinels, _has_bad_alias non-scalars, failed_decl_name, union/struct tag spoofing, pascal_handle.
         mr9c = HeaderReader(self.convs["c"], type_ranges=tr_all)
         mr9c.read_text("typedef int cstr;\nstatic const cstr MY_NUM = 42;\ntypedef int int_lit;\nextern const int_lit N;\n")

@@ -51,11 +51,6 @@ class AnnotationLists(Case):
         separate = self.prints(["2", "1.5", "1"], *MAIN, before=SEPARATE, corpus="Gallery")
         self.assertEqual(lists.c("Gallery.Program"), separate.c("Gallery.Program"))
 
-    def test_a_list_has_the_checks_of_its_annotations(self):
-        self.reports("Program.btrc:2:20: error E0136: 'Vector.Vector' has effect 'allocates', "
-                     "forbidden here (allocates)", "fill();",
-                     before="@(realtime, noThrow) void fill() {\n\tVector<i64> all = Vector<i64>();\n}\n\n", corpus="Gallery")
-
     def test_a_wrong_list_is_reported_where_it_goes_wrong(self):
         for text, column, message in (
                 ("@()", 3, "expected a name, found ')'"),

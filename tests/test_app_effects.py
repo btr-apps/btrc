@@ -145,10 +145,6 @@ class AppEffects(Case):
         workspace = self.rules("network();", before="annotation @network;\n\n@network void network() {}\n\n")
         self.assertEqual(workspace.build().diagnostics, [])
 
-    def test_the_words_are_still_names(self):
-        self.prints(["3"], "i64 annotation = 1;", "i64 forbids = 2;", "Console.print(annotation + forbids);",
-                    before="", corpus="Gallery")
-
     def test_a_changed_rule_checks_again_what_uses_it(self):
         workspace = self.workspace("Gallery")
         workspace.add("Shapes", SHAPES, Rules=RULES)

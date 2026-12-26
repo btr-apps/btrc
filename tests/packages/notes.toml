@@ -2,8 +2,6 @@
 
 # What a test needs that not every system has: names of Library.Testing.TestNeed.
 [needs]
-"test_ml_formats.GgufFiles.test_quantized_rows_are_loaded_from_a_mapped_file" = ["Folders"]
-"test_ml_formats.SafetensorsFiles.test_types_and_shapes_that_a_tensor_cannot_hold_refuse_only_themselves" = ["Folders"]
 "test_security_net.TestNetSecurityHardening.test_net_security_hardening_url_dns_rpc_http_and_channel" = ["Sockets"]
 "test_stdlib_net_xplat.TestStdlibNetCrossPlatform.test_live_posix_getaddrinfo_so_error_ipv6_udp_and_http_limits" = ["Sockets"]
 "test_stdlib_system_net.TestLibrarySystem.test_file_and_directory_lifecycle" = ["Folders"]
@@ -17,7 +15,6 @@
 # The milliseconds that a test may take, where the Python form compares its time, or where 10 s are too short on a busy computer.
 [limits]
 "test_audio_devices.TwoDeviceTests.test_an_input_on_another_clock_follows_the_output" = 60000
-"test_stdlib_core_extra.TestStdlibCoreExtra.test_text_utf8_unicode_plurals_glob_and_regex_redos" = 5000
 
 # Tests that import what some system lacks. Each gets a module of its own, so that the tests of its class run there.
 [apart]
@@ -31,10 +28,15 @@
 "test_cycles.Report.test_a_thread_has_nothing_of_the_program_once_its_task_is_over" = "it puts pauses of 0.4 s into the emitted C, before a thread lets go of its closure and after it has said that it is over"
 "test_core_text.RegularExpressions.test_a_search_that_is_kept_allocates_nothing" = "a program that ends right after it has joined a thread can say that C still has the thread's Ending, on a busy computer"
 
+# Tests that nothing is lost without, with the reason and the names of the tests that check the same.
+[goes]
+
+# Tests that have moved and whose Python form stays for now, since a system's run needs it. The reason names the system.
+[kept]
+"test_stdlib_platform_erg.TestPlatformErgonomicsAndBlake2s.test_app_dirs_cross_platform_live_and_traversal_rejection" = "windows, chrome: the moved one fails there, as it looks at HOME"
+
 # Tests written by hand in place of one that reads the library's sources, which a moved one can't.
 [written]
-"test_codes.TestCodes.test_every_value_comes_back" = ["ML everyTypeOfNumbersComesBackFromBothFormats", "ML everyTypeOfMetadataComesBack", "Testing everyPhaseComesBackAndHasItsName"]
-"test_image_codes.TestMediaCodes.test_every_number_of_exif_comes_back" = ["Image everyTagOfExifComesBackAndHasItsName", "Image everyTypeOfAFieldComesBack"]
 
 # Tests that only compile a program for another system. The tests that `runs` names run the same code there, and take their place once they
 # have passed on the devices of `on`. One that looks at a message, at the C, at a flag of the linker or at a symbol isn't here.
@@ -55,13 +57,6 @@
 
 # A test that checks more than its programs isn't moved, unless this says why the moved one checks as much of btrc.
 [seen]
-"test_bounds_proofs.Checked.test_a_mutating_method_and_the_object_that_its_struct_is_in" = "looks whether its own helper gave it something"
 "test_gpu_mixed.Mixed.test_the_host_program_runs" = "its class compares the environment before and after each test, which its other tests still do"
 "test_gpu_workgroup.Workgroups.test_a_call_has_the_size" = "its class compares the environment before and after each test, which its other tests still do"
-"test_image_files.HostileFiles.test_only_one_description_of_a_profile_is_read" = "looks at the file that it makes, which the moved one has"
-"test_image_profiles.InkColors.test_the_colors_of_inks_count_against_the_limit" = "compares two numbers of its own that its program has too"
-"test_language.Classes.test_an_argument_outlives_the_field_it_was_read_from" = "changes a program of tests/corpus, and the moved one has the changed text"
-"test_language.Generics.test_a_call_that_fits_no_type_is_an_error" = "changes a program of tests/corpus, and the moved one has the changed text"
-"test_language.Generics.test_an_error_in_a_generic_function_is_reported_once_where_it_is_written" = "changes a program of tests/corpus, and the moved one has the changed text"
-"test_stdlib_core_extra.TestStdlibCoreExtra.test_text_utf8_unicode_plurals_glob_and_regex_redos" = "compares its time with 5 s, which is the moved test's limit"
 "test_stdlib_net_xplat.TestStdlibNetCrossPlatform.test_live_posix_getaddrinfo_so_error_ipv6_udp_and_http_limits" = "its class looks whether a build changed files of the library, which its other tests still do"

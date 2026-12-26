@@ -64,33 +64,6 @@ i64 heard(Animal animal) {
 }
 
 """
-# The child's constructor uses a value that the parent's constructor sets.
-ORDER = """class Base {
-\tpublic i64 seen = 0;
-\tpublic i64 first = 1;
-
-\tpublic Base() {
-\t\tself.seen = self.first;
-\t}
-
-\tpublic i64 value() {
-\t\treturn self.first;
-\t}
-}
-
-class Derived extends Base {
-\tpublic i64 second = 0;
-
-\tpublic Derived() {
-\t\tself.second = self.seen + 4;
-\t}
-
-\tpublic override i64 value() {
-\t\treturn self.second;
-\t}
-}
-
-"""
 SHAPES = """interface IShape {
 \tf64 area();
 }
@@ -242,7 +215,6 @@ abstract class Clip {
 \tpublic T same<T>(T value) { return value; }
 }
 """  # a class after this is on line 10
-SECONDS = "public A() { super(1); } public override f64 seconds() { return 1.0; }"
 SOLIDS = """//! Solids.
 
 /// What has a volume.
@@ -343,131 +315,6 @@ class Inheritance(Case):
         self.assertIn(table.format("width"), c)
         self.assertIn(direct.format("grow"), c)
 
-    def test_an_object_of_a_child_class_goes_where_the_parent_is_expected(self):
-        animals = ("class Cat extends Animal {\n\tpublic Cat() {\n\t\tsuper(3);\n\t}\n}\n\n"
-                   "Animal pick(bool first, Dog dog, Cat cat) {\n\tif (first) {\n\t\treturn dog;\n\t}\n\treturn cat;\n}\n\n")
-        self.prints(["1001", "10", "3", "2002", "1004", "1003", "9", "12", "4", "12", "2002", "1004", "1003", "2002",
-                     "1004"], "Animal animal = Animal(1);", "animal = Dog();", "Console.print(animal.speak(1) + animal.legs);",
-                    "Console.print(pick(false, Dog(), Cat()).legs);", "Animal? maybe = null;", "maybe = Cat();",
-                    "Console.print(maybe?.speak(3) || 0);", "Dog? dog = Dog();", "Animal? other = dog;",
-                    "Console.print(other?.speak(2) || 0);", "if (dog != null) {", "\tAnimal sure = dog;",
-                    "\tConsole.print(sure.legs);", "}", "bool flag = true;",
-                    "Console.print((flag ? dog : animal).speak(2));", before=ANIMALS + animals)
-        for expected, lines in (
-                ("67:12: error E0103: expected Dog, found Animal", ["Animal animal = Dog();", "Dog dog = animal;"]),
-                ("66:12: error E0103: expected Dog, found Cat", ["Dog dog = Cat();"]),
-                ("66:23: error E0106: no '?' takes (bool, Dog, Cat)", ["Animal animal = true ? Dog() : Cat();"])):
-            with self.subTest(lines):
-                self.reports(f"Program.btrc:{expected}", *lines, before=ANIMALS + animals)
-
-    def test_a_constructor_runs_the_parents_first(self):
-        self.prints(["1", "5"], "Derived derived = Derived();", "Console.print(derived.seen);",
-                    "Console.print(derived.value());", before=ORDER)
-        # A constructor without `super(...)` calls the parent's with no arguments, and so does the constructor
-        # that a class with none gets.
-        self.prints(["7", "7", "3"], "Console.print(Middle().n);", "Console.print(Last().n);", "Console.print(Lone().n);",
-                    before="class First {\n\tpublic i64 n = 0;\n\n\tpublic First() {\n\t\tself.n = 7;\n\t}\n}\n\n"
-                           "class Middle extends First {\n\tpublic Middle() {\n\t}\n}\n\nclass Last extends Middle {\n}\n\n"
-                           "class Lone {\n\tpublic i64 n = 3;\n\n\tpublic Lone() {\n\t\tsuper();\n\t}\n}\n\n")
-        for expected, text in (
-                ("10:31: error E0103: 'Clip.Clip' takes 1 argument, not 0",
-                 "class A extends Clip { public A() { } public override f64 seconds() { return 1.0; } }"),
-                ("10:7: error E0103: 'Clip.Clip' takes 1 argument, not 0",
-                 "class A extends Clip { public override f64 seconds() { return 1.0; } }"),
-                ("10:43: error E0105: 1.5 doesn't fit in i64",
-                 "class A extends Clip { public A() { super(1.5); } public override f64 seconds() { return 1.0; } }"),
-                ("10:30: error E0103: 'A' extends no type, so nothing takes these", "class A { public A() { super(1); } }"),
-                ("10:61: error E0116: 'self' can't be used before the constructor of the type that its type extends has run",
-                 "class A extends Clip { public i64 n = 1; public A() { super(self.n); } public override f64 seconds() "
-                 "{ return 1.0; } }"),
-                ("10:53: error E0001: expected '.', found '('",
-                 "class A extends Clip { public A() { i64 n = 1; super(n); } public override f64 seconds() { return 1.0; } }")):
-            with self.subTest(text):
-                self.reports(f"Program.btrc:{expected}", "Console.print(true);", before=CLIP + text + "\n")
-
-    def test_an_object_is_one_of_its_class_when_its_fields_are_set(self):
-        # What the parent's constructor gave the object to calls its method: before a field is set, between two that a
-        # way through the constructor sets, in a class that extends that one, and after an error, which ends the fields.
-        self.prints(["1", "7", "1", "7", "104", "104", "1", "part ends", "1"], "Room room = Room();",
-                    "Kid(room, true);", "Last(room);", "try {", "\tFails(room);", "} catch (StateError error) {}", "room.ask();",
-                    before="""class Room {
-	public Base? last = null;
-	public void ask() { Base? last = self.last; if (last != null) { Console.print(last.count()); } }
-}
-class Base { public Base(Room room) { room.last = self; } public i64 count() { return 1; } }
-class Kid extends Base {
-	public Vector<i64> one;
-	public Vector<i64> two = [1];
-	public Kid(Room room, bool way) {
-		super(room);
-		room.ask();
-		if (way) { self.one = [3]; self.two.push(4); } else { self.one = [4, 5]; }
-		room.ask();
-	}
-	public override i64 count() { return self.one.length + self.two.length + 4; }
-}
-class Last extends Kid {
-	public string name;
-	public Last(Room room) {
-		super(room, false);
-		try { self.name = Text.read(); } catch (StateError error) { self.name = "none"; Console.print(self.count()); }
-		room.ask();
-	}
-	public override i64 count() { return self.name.length + 100; }
-}
-class Text { public static string read() { throw StateError("no text"); } }
-class Part { ~Part() { Console.print("part ends"); } }
-class Fails extends Base {
-	public Part part = Part();
-	public string name;
-	public Fails(Room room) { super(room); room.ask(); self.name = Text.read(); }
-	public override i64 count() { return self.name.length; }
-}
-""", corpus="Gallery")
-
-    def test_a_constructor_uses_no_method_that_a_class_replaces(self):
-        base = ("class Base {\n\tpublic i64 n = 0;\n\n\tpublic Base() {\n\t\tself.start();\n\t}\n\n"
-                "\tpublic void start() {\n\t\tself.n += 1;\n\t}\n\n\tpublic void later() {\n\t\tself.n += 2;\n\t}\n}\n\n")
-        kid = "class Kid extends Base {{\n\tpublic string name = \"a\";\n\n\tpublic override void {}() {{\n\t\tself.n = self.name.length;\n\t}}\n}}\n\n"
-        self.prints(["1", "1"], "Kid kid = Kid();", "Console.print(kid.n);", "kid.later();", "Console.print(kid.n);",
-                    before=base + kid.format("later"), corpus="Gallery")
-        # In the class that extends it, the fields aren't set yet when the constructor of the base class runs.
-        self.reports("Program.btrc:20:2: error E0116: 'Kid.start' can run before 'Kid' has set its fields, because "
-                     "'Base.Base', which makes the object, uses 'Base.start' on it: call it when the object is made, or "
-                     "let 'Base.Base' use a private member function", "Console.print(Kid().n);",
-                     before=base + kid.format("start"), corpus="Gallery")
-        # So it is if a private method calls it for the constructor. What a closure calls that the object keeps is right.
-        self.reports("Program.btrc:24:2: error E0116: 'Kid.start' can run before 'Kid' has set its fields, because "
-                     "'Base.Base', which makes the object, uses 'Base.start' on it: call it when the object is made, or "
-                     "let 'Base.Base' use a private member function", "Console.print(Kid().n);", before=base.replace(
-                         "self.start();\n\t}\n", "self.begin();\n\t}\n\n\tprivate void begin() {\n\t\tself.start();\n\t}\n",
-                         1) + kid.format("start"), corpus="Gallery")
-        for mark in ("", "@ui "):
-            self.prints(["1"], "Kid kid = Kid();", "Console.print(kid.n);", "kid.kept.clear(); // its function has the kid", before=base.replace(
-                "self.start();", "self.n = 1;\n\t\tself.kept.push(() => { self.start(); });").replace(
-                "i64 n = 0;", f"i64 n = 0;\n\tVector<{mark}Function<void()>> kept = [];") + kid.format("start"),
-                corpus="Gallery")
-
-    def test_an_abstract_class_has_no_objects_of_its_own(self):
-        self.prints(["5", "2", "4"], "Clip clip = B();", "Console.print(clip.seconds());", "Console.print(clip.plays);",
-                    "Console.print(clip.twice());",
-                    before=CLIP + "abstract class A extends Clip {\n\tpublic A() {\n\t\tsuper(2);\n\t}\n}\n\n"
-                                  "class B extends A {\n\tpublic override f64 seconds() {\n\t\treturn 5.0;\n\t}\n}\n\n")
-        for expected, text, line in (
-                ("12:14: error E0125: 'Clip' has no objects of its own: only a type that extends it has", "",
-                 "Clip clip = Clip(1);"),
-                ("12:17: error E0106: no 'IShape' takes ()", "", "IShape shape = IShape();"),
-                ("10:7: error E0130: 'A' needs code for 'seconds' of 'Clip'",
-                 "class A extends Clip { public A() { super(1); } }", ""),
-                ("10:31: error E0126: 'seconds' needs code, since 'A' has objects of its own",
-                 "class A { public abstract f64 seconds(); }", ""),
-                ("10:94: error E0101: 'seconds' has no code in 'Clip'",
-                 "class A extends Clip { public A() { super(1); } public override f64 seconds() { return super.seconds(); } }",
-                 ""),
-                ("10:1: error E0122: 'abstract' is for the declaration of a type", "abstract i64 f() { return 1; }", "")):
-            with self.subTest(text or line):
-                self.reports(f"Program.btrc:{expected}", line or "Console.print(true);", before=CLIP + text + "\n")
-
     def test_a_class_implements_interfaces(self):
         # A call through an interface runs the method of the object's class. An interface can extend another,
         # and a class implements what its parent implements.
@@ -524,22 +371,6 @@ class Fails extends Base {
             "public class Book extends Ledger {}\nclass Shelf { public Ledger one = Ledger(); }\n"
             "public i64 read() { return Shelf().one.total; }\nLedger open() { return Shelf().one; }\n"))
 
-    def test_generic_classes_and_interfaces_inherit(self):
-        # A generic class can extend an instance of another and implement an instance of a generic interface.
-        # A type parameter takes its type from a type that the argument inherits from.
-        self.prints(["5", "1", "40", "42", "42", "3", "1", "2.5", "42", "9"], "Counted<i64> counted = Counted(5);",
-                    "Console.print(read(counted));", "Console.print(counted.loads);", "Whole whole = Whole();",
-                    "Console.print(read(whole));", "Console.print(first(whole));", "Box<i64> box = whole;",
-                    "Console.print(box.get());", "box.save(1);", "Console.print(whole.get());",
-                    "Console.print(whole.loads);", "IStore<f64> other = Box<f64>(2.5);", "Console.print(other.load());",
-                    "Box<i64>? maybe = Whole();", "Console.print(maybe?.get() || 0);", "IStore<i64>? none = null;",
-                    "Console.print(none?.load() || 9);", before=STORES)
-        for expected, line in (("58:19: error E0103: expected Box<f64>, found Whole", "Box<f64> wrong = Whole();"),
-                               ("58:22: error E0103: expected IStore<f64>, found Counted<i64>",
-                                "IStore<f64> wrong = Counted<i64>(1);")):
-            with self.subTest(line):
-                self.reports(f"Program.btrc:{expected}", line, before=STORES)
-
     def test_a_method_of_a_generic_class_is_generated_for_the_types_a_call_reaches_it_with(self):
         # Nothing calls `load` on a box of whole numbers, but the call through the interface reaches the one
         # that a `Whole` has. No call reaches `save` there, so the tables have what a method without code has.
@@ -550,62 +381,6 @@ class Fails extends Base {
         self.assertNotIn("Hello__Program__Box__save__1__i64__0__direct__(void *self__", instances)
         for c in (instances, workspace.c("Hello.Program")):
             self.assertIn("#define Hello__Program__Box__save__1__i64__0__direct__ btrc__abstract__\n", c)
-
-    def test_a_wrong_override_is_reported(self):
-        match = "the same parameters, the same result and the same access"
-        nothing = "no type that 'A' extends has a function"
-        for expected, text in (
-                ("10:60: error E0127: 'seconds' is already a member of 'Clip': a function that replaces it says 'override'",
-                 "class A extends Clip { public A() { super(1); } public f64 seconds() { return 1.0; } }"),
-                (f"10:31: error E0128: 'seconds' replaces nothing: {nothing} 'seconds' that can be replaced",
-                 "class A { public override f64 seconds() { return 1.0; } }"),
-                (f"10:115: error E0128: 'other' replaces nothing: {nothing} 'other' that can be replaced",
-                 f"class A extends Clip {{ {SECONDS} public override i64 other() {{ return 1; }} }}"),
-                (f"10:69: error E0128: 'seconds' must match 'seconds' of 'Clip': {match}",
-                 "class A extends Clip { public A() { super(1); } public override i64 seconds() { return 1; } }"),
-                (f"10:69: error E0128: 'seconds' must match 'seconds' of 'Clip': {match}",
-                 "class A extends Clip { public A() { super(1); } public override f64 seconds(i64 more) { return 1.0; } }"),
-                (f"10:62: error E0128: 'seconds' must match 'seconds' of 'Clip': {match}",
-                 "class A extends Clip { public A() { super(1); } override f64 seconds() { return 1.0; } }"),
-                # A private method and a method with type parameters of its own can't be replaced.
-                (f"10:116: error E0128: 'hidden' replaces nothing: {nothing} 'hidden' that can be replaced",
-                 f"class A extends Clip {{ {SECONDS} private override i64 hidden() {{ return 2; }} }}"),
-                (f"10:115: error E0128: 'same' replaces nothing: {nothing} 'same' that can be replaced",
-                 f"class A extends Clip {{ {SECONDS} public override i64 same(i64 value) {{ return 2; }} }}"),
-                # A member can't have the name of a member that the class inherits.
-                ("10:106: error E0127: 'same' is already a member of 'Clip'",
-                 f"class A extends Clip {{ {SECONDS} public i64 same(i64 value) {{ return 2; }} }}"),
-                ("10:35: error E0127: 'plays' is already a member of 'Clip'",
-                 f"class A extends Clip {{ public i64 plays = 1; {SECONDS} }}"),
-                ("10:35: error E0127: 'twice' is already a member of 'Clip'",
-                 f"class A extends Clip {{ public i64 twice = 1; {SECONDS} }}"),
-                ("10:106: error E0127: 'plays' is already a member of 'Clip'",
-                 f"class A extends Clip {{ {SECONDS} public i64 plays() {{ return 1; }} }}"),
-                ("10:124: error E0115: 'hidden' is private to 'Clip'",
-                 f"class A extends Clip {{ {SECONDS} public i64 f() {{ return self.hidden(); }} }}"),
-                ("10:94: error E0101: 'Clip' has no member 'nothing'",
-                 "class A extends Clip { public A() { super(1); } public override f64 seconds() { return super.nothing(); } }"),
-                ("10:47: error E0101: 'A' extends no type that 'seconds' could be in",
-                 "class A { public f64 seconds() { return super.seconds(); } }")):
-            with self.subTest(text):
-                self.reports(f"Program.btrc:{expected}", "Console.print(true);", before=CLIP + text + "\n")
-        self.reports("Program.btrc:2:16: error E0101: 'super.' is for a function that is called on an object",
-                     "Console.print(super.seconds());", before="")
-
-    def test_a_wrong_parent_is_reported(self):
-        for expected, text in (
-                ("10:7: error E0129: 'A' can't inherit from itself", "class A extends A { }"),
-                ("10:11: error E0129: 'IA' can't inherit from itself", "interface IA extends IA { }"),
-                ("10:17: error E0103: expected a class, found IShape", "class A extends IShape { }"),
-                ("10:29: error E0103: expected an interface, found Clip", "abstract class A implements Clip { }"),
-                ("10:22: error E0103: expected an interface, found Clip", "interface IA extends Clip { }"),
-                ("10:17: error E0102: unknown type 'Nothing'", "class A extends Nothing { }")):
-            with self.subTest(text):
-                self.reports(f"Program.btrc:{expected}", "Console.print(true);", before=CLIP + text + "\n")
-        workspace = self.workspace("Hello")
-        workspace.main("Console.print(true);", before=CLIP + "class A extends B { }\nclass B extends A { }\n")
-        self.assertEqual(workspace.build().diagnostics, ["Program.btrc:10:7: error E0129: 'A' can't inherit from itself",
-                                                         "Program.btrc:11:7: error E0129: 'B' can't inherit from itself"])
 
     def test_a_class_inherits_from_another_package(self):
         imports = "import Shapes.Boxes;\nimport Neighbor.Solids;\n\n"
