@@ -105,7 +105,7 @@ void main(Vector<string> args) {
 						MemoryRange<u8> body = request.body.clone();
 						return HTTPResponse(200, "", null, body);
 					});
-					server = HTTPServer.start(SocketAddr.parse("127.0.0.1:0"), routes, limits = HTTPServerLimits(maxBodyBytes = 4000000), tls = TLSServerConfig.fromPEM(File.readText(args[1]), File.readText(args[2])));
+					server = HTTPServer.start(SocketAddr.parse("127.0.0.1:0"), routes, limits = HTTPServerLimits(maxBodyBytes = 4000000), tls = TLSServerConfig.fromPEMFiles(args[1], args[2]));
 					Console.print(server.address.port);
 				case "leave":
 					server?.stop(1000);
@@ -322,7 +322,7 @@ class TestHTTP2Client(LimitsTestCase):
             url = f"https://localhost:{port}"
             lost = f"HTTPClient '{url}"
             self.assertEqual(self.tell("post", f"{url}/refused", 10), "HTTP/2 200 /refused")
-            self.assertEqual(self.tell("get", f"{url}/busy"), f"{lost}/busy': the server has ended 5 connections without an answer")
+            self.assertEqual(self.tell("get", f"https://user:password@localhost:{port}/busy"), f"{lost}/busy': the server has ended 5 connections without an answer")
             self.assertEqual(self.tell("post", f"{url}/going", 10), "HTTP/2 200 /going")
             self.assertEqual(self.tell("get", f"{url}/lost"), "HTTP/2 200 /lost")
             seen.clear()
