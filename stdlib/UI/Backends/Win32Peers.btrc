@@ -1,8 +1,8 @@
 //! Win32Peers: what Windows has for one node: a control, a window that this program draws, or only a place in one.
 
-import Library.Geometry.Rect;
+import Library.Geometry.{Point, Rect};
 import Library.UI.Services.Menu;
-import Library.UI.Backends.{Win32Areas, Win32Constants};
+import Library.UI.Backends.{Win32Areas, Win32Constants, Win32FieldPrint};
 import Library.UI.ControlCatalog;
 import Library.UI.RawWin32;
 
@@ -17,7 +17,12 @@ class Win32Peer {
 	Win32Area? around = null;
 	/// What a click with the right button opens.
 	KeptMenu? menu = null;
-	/// Where the layout has put it last, in points of the window.
+	/// What Windows has drawn of a text field.
+	FieldPrint? fieldPrint = null;
+	/// How large it is now, and how far from its place it's seen while it moves there.
+	Size size = Size(0.0, 0.0);
+	Point shift = Point();
+	/// Where it's seen, in points of the window.
 	Rect rect = Rect();
 	/// What Windows was told last of the control's place.
 	PixelPlace place = PixelPlace(0, 0, -1, -1);
@@ -32,10 +37,24 @@ class Win32Peer {
 	}
 }
 
+/// Where a node is seen: its place in points of the window, how far that and all in it is from where the layout has put it, and the number
+/// of the area that it's in.
+struct SeenNode {
+	const Rect rect;
+	const Point shift;
+	const i32 area;
+
+	SeenNode(Rect rect = Rect(), Point shift = Point(), i32 area = 0) {
+		self.rect = rect;
+		self.shift = shift;
+		self.area = area;
+	}
+}
+
 /// The class of Windows' control for `kind` and its style, or "" for a kind that this program draws.
 (string, u32) controlClassOf(ControlKind kind) {
 	switch (kind) {
-		case ControlKind.Button:
+		case ControlKind.Button, ControlKind.Disclosure:
 			return ("BUTTON", WS_TABSTOP);
 		case ControlKind.Switch:
 			return ("BUTTON", WS_TABSTOP | BS_AUTOCHECKBOX);
@@ -54,6 +73,11 @@ class Win32Peer {
 
 @realtime bool isWin32Field(ControlKind kind) {
 	return kind == ControlKind.TextField || kind == ControlKind.SearchField;
+}
+
+/// Whether Windows tells screen readers what the control is: a field with its text, or a list of choices.
+@realtime bool isReadByWindows(ControlKind kind) {
+	return isWin32Field(kind) || kind == ControlKind.Picker || kind == ControlKind.SegmentedControl;
 }
 
 /// Whether the node is a window that this program draws.

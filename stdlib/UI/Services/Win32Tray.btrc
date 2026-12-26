@@ -148,7 +148,7 @@ Win32Icon? trayIconOf(Win32Program program, string name, f64 scale) {
 		Win32ControlCanvas canvas = Win32ControlCanvas(program.drawing);
 		Win32Painter painter = canvas.begin(sheet.context.rawAddress(), side, side, 1.0);
 		painter.clear(Color(0, 0, 0, 255));
-		painter.text(SetText(program.fonts.factory, symbolOf(kind), program.fonts.symbolsOf(f64(side))), Point(0.0, 0.0), Color(255, 255, 255, 255));
+		painter.text(SetText(program.fonts, symbolOf(kind), program.fonts.symbolsOf(f64(side))), Point(0.0, 0.0), Color(255, 255, 255, 255));
 		canvas.end();
 		sheet.coverWith(program.choices.isTaskbarLight ? Color(0, 0, 0, 255) : Color(255, 255, 255, 255));
 		ICONINFO parts = ICONINFO();

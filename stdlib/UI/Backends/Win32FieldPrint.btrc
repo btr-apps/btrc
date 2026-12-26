@@ -1,0 +1,78 @@
+//! Win32FieldPrint: what Windows draws of a text field, as a part of the picture of the window.
+//!
+//! Windows keeps the text, the selection and the place of the cursor, and draws them. It does so into memory here, so that the field moves,
+//! fades and is covered like all else in the window.
+
+import Library.Geometry.Rect;
+import Library.UI.Backends.{Win32Areas, Win32Capture, Win32Constants, Win32Drawing};
+import Library.UI.RawWin32;
+
+/// The last print of one field.
+class FieldPrint {
+	private Win32Sheet? sheet = null;
+	private Win32Pixels? pixels = null;
+	/// How large the field is in it, and how much room there is.
+	private i32 width = 0;
+	private i32 height = 0;
+	private i32 roomWidth = 0;
+	private i32 roomHeight = 0;
+	private bool isOld = true;
+
+	FieldPrint() {}
+
+	/// Lets Windows draw the field again for the next picture.
+	@realtime void renew() {
+		self.isOld = true;
+	}
+
+	/// Draws the field `control`, which has the pixels of `place`, at `area`.
+	void draw(Win32Painter painter, HWND control, Rect area, PixelPlace place, f64 opacity) {
+		Win32Sheet? sheet = self.sheet;
+		if (sheet == null || place.width > self.roomWidth || place.height > self.roomHeight) {
+			// A field that grows with the edge of the window doesn't need new memory for each pixel.
+			self.roomWidth = Math.max(self.roomWidth, place.width + place.width / 2);
+			self.roomHeight = Math.max(self.roomHeight, place.height);
+			sheet?.end();
+			sheet = Win32Sheet(i64(self.roomWidth), i64(self.roomHeight));
+			self.sheet = sheet;
+			self.pixels = null;
+		}
+		if (place.width != self.width || place.height != self.height) {
+			self.width = place.width;
+			self.height = place.height;
+			self.isOld = true;
+		}
+		Win32Pixels? pixels = self.pixels;
+		if (pixels == null || pixels.drawing != painter.number) {
+			pixels = Win32Pixels(painter, self.roomWidth, self.roomHeight);
+			self.pixels = pixels;
+			self.isOld = true;
+		}
+		if (self.isOld) {
+			self.isOld = false;
+			i64 context = i64(sheet.context.rawAddress());
+			SendMessageW(control, WM_ERASEBKGND, u64(context), 0);
+			SendMessageW(control, WM_PRINTCLIENT, u64(context), PRF_CLIENT);
+			sheet.giveTo(pixels);
+		}
+		painter.pixels(pixels, self.width, self.height, area, opacity);
+	}
+
+	~FieldPrint() {
+		self.sheet?.end();
+	}
+}
+
+/// Whether Windows can draw a text field another way after `message`.
+@realtime bool changesField(u32 message, u64 first) {
+	switch (message) {
+		case WM_KEYDOWN, WM_CHAR, WM_SETTEXT, WM_SETFONT, WM_ENABLE, WM_SETFOCUS, WM_KILLFOCUS, WM_TIMER, WM_CUT, WM_PASTE, WM_CLEAR, WM_UNDO:
+			return true;
+		case WM_LBUTTONDOWN, WM_LBUTTONUP, WM_LBUTTONDBLCLK, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION, EM_SETSEL, EM_REPLACESEL, EM_UNDO, EM_SETCUEBANNER, EM_SETMARGINS:
+			return true;
+		case WM_MOUSEMOVE:
+			return (first & MK_LBUTTON) != 0;
+		default:
+			return false;
+	}
+}

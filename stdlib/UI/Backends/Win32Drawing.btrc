@@ -17,6 +17,8 @@ const u32 D2D1_ALPHA_MODE_PREMULTIPLIED = 1;
 const u32 D2D1_ALPHA_MODE_IGNORE = 3;
 const u32 DXGI_FORMAT_B8G8R8A8_UNORM = 87;
 const u32 D2D1_ANTIALIAS_MODE_ALIASED = 1;
+const u32 D2D1_TEXT_ANTIALIAS_MODE_DEFAULT = 0;
+const u32 D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE = 2;
 const u32 D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR = 0;
 const u32 D2D1_BITMAP_INTERPOLATION_MODE_LINEAR = 1;
 const u32 D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT = 4;
@@ -80,6 +82,23 @@ class DrawnPicture {
 	}
 }
 
+/// Room for pixels that GDI has drawn, in one drawing.
+class Win32Pixels {
+	const ID2D1Bitmap room;
+	/// The drawing that it was made for.
+	const i64 drawing;
+
+	Win32Pixels(Win32Painter painter, i32 width, i32 height) {
+		self.drawing = painter.number;
+		self.room = painter.roomFor(width, height);
+	}
+
+	/// Copies all of its pixels from the address `from`, where a row has `stride` bytes.
+	void take(u64 from, u32 stride) {
+		ID2D1Bitmap_CopyFromMemory(self.room, from, stride);
+	}
+}
+
 /// How many texts and pictures of a canvas are looked at from the place where the next one is expected.
 const i64 MOST_SKIPPED = 8;
 
@@ -87,6 +106,8 @@ const i64 MOST_SKIPPED = 8;
 class CanvasContent {
 	private Vector<SetText> lastTexts = [];
 	private Vector<SetText> texts = [];
+	/// Those of earlier drawings that show nothing now, for the next ones that are new.
+	private const Vector<SetText> spareTexts = [];
 	private Vector<DrawnPicture> lastPictures = [];
 	private Vector<DrawnPicture> pictures = [];
 	private i64 nextText = 0;
@@ -97,20 +118,32 @@ class CanvasContent {
 		self.fonts = fonts;
 	}
 
-	SetText textOf(string text, Font font) {
-		TextFont wanted = TextFont.of(font);
+	SetText textOf(string text, TextFont wanted) {
 		SystemFont shown = self.fonts.of(wanted);
 		for (i64 i = self.nextText; i < Math.min(self.lastTexts.length, self.nextText + MOST_SKIPPED); i += 1) {
 			SetText known = self.lastTexts[i];
-			if (known.font === shown && known.text == text) {
+			if (known.shows(text, shown)) {
+				self.skipTo(i);
 				self.nextText = i + 1;
 				self.texts.push(known);
 				return known;
 			}
 		}
-		SetText made = SetText(self.fonts.factory, text, shown);
+		SetText? spare = self.spareTexts.isEmpty ? null : self.spareTexts.removeAt(self.spareTexts.length - 1);
+		spare?.set(text, shown);
+		SetText made = spare || SetText(self.fonts, text, shown);
 		self.texts.push(made);
 		return made;
+	}
+
+	/// Keeps the texts from the next one to `end`, which aren't shown any more, for new ones. There are never more than twice as many as
+	/// the drawing has.
+	private void skipTo(i64 end) {
+		for (i64 i = self.nextText; i < end; i += 1) {
+			if (self.spareTexts.length <= self.lastTexts.length) {
+				self.spareTexts.push(self.lastTexts[i]);
+			}
+		}
 	}
 
 	DrawnPicture pictureOf(Image picture) {
@@ -129,6 +162,7 @@ class CanvasContent {
 
 	/// Ends a drawing, and lets go of what it didn't use.
 	void finish() {
+		self.skipTo(self.lastTexts.length);
 		Vector<SetText> texts = self.lastTexts;
 		self.lastTexts = self.texts;
 		self.texts = texts;
@@ -153,6 +187,10 @@ class Win32Painter {
 	const i64 number;
 	/// How many pixels a point has.
 	f64 pixelsPerPoint { get; private set; } = 1.0;
+	/// Whether what is written now are signs and not letters.
+	private bool isForSigns = false;
+	/// The part of the pixels that is drawn.
+	private MemoryRange<D2D_RECT_F> part = MemoryRange.allocate<D2D_RECT_F>(1);
 
 	Win32Painter(D2DTarget target) {
 		self.target = target;
@@ -251,7 +289,12 @@ class Win32Painter {
 
 	/// Draws `text` from its top left corner `at` on.
 	void text(SetText text, Point at, Color color, f64 opacity = 1.0) {
-		ID2D1RenderTarget_DrawTextLayout(self.target, D2D_POINT_2F(f32(at.x), f32(at.y)), text.layout, self.of(color, opacity), D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
+		if (text.font.isForSigns != self.isForSigns) {
+			// The thin lines of a sign would get colored edges on a display for which the person has chosen those.
+			self.isForSigns = text.font.isForSigns;
+			ID2D1RenderTarget_SetTextAntialiasMode(self.target, self.isForSigns ? D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE : D2D1_TEXT_ANTIALIAS_MODE_DEFAULT);
+		}
+		ID2D1RenderTarget_DrawTextLayout(self.target, D2D_POINT_2F(f32(at.x), f32(at.y)), text.layout.address, self.of(color, opacity), D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
 	}
 
 	/// The pixels of `picture` for this target.
@@ -263,9 +306,24 @@ class Win32Painter {
 		return ID2D1RenderTarget_CreateBitmap(self.target, D2D_SIZE_U(u32(picture.width), u32(picture.height)), premultiplied(picture), u32(picture.width * 4), how);
 	}
 
+	/// Room for `width` by `height` pixels as GDI has them, which leaves the fourth byte empty.
+	ID2D1Bitmap roomFor(i32 width, i32 height) {
+		D2D1_BITMAP_PROPERTIES how = D2D1_BITMAP_PROPERTIES();
+		how.pixelFormat = D2D1_PIXEL_FORMAT(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE);
+		how.dpiX = f32(PIXELS_AN_INCH);
+		how.dpiY = f32(PIXELS_AN_INCH);
+		return ID2D1RenderTarget_CreateBitmap(self.target, D2D_SIZE_U(u32(width), u32(height)), null, 0, how);
+	}
+
+	/// Draws the first `width` by `height` of `pixels` in `area`, which has just as many.
+	void pixels(Win32Pixels pixels, i32 width, i32 height, Rect area, f64 opacity) {
+		self.part[0] = D2D_RECT_F(0.0, 0.0, f32(width), f32(height));
+		ID2D1RenderTarget_DrawBitmap(self.target, pixels.room, edgesOf(area), f32(opacity), D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR, self.part);
+	}
+
 	void picture(DrawnPicture picture, Rect area, bool hasSquares = false, f64 opacity = 1.0) {
 		if (!area.isEmpty) {
-			ID2D1RenderTarget_DrawBitmap(self.target, picture.on(self), edgesOf(area), f32(opacity), hasSquares ? D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR : D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+			ID2D1RenderTarget_DrawBitmap(self.target, picture.on(self), edgesOf(area), f32(opacity), hasSquares ? D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR : D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, null);
 		}
 	}
 
@@ -287,7 +345,7 @@ class Win32Painter {
 					case ShapeKind.Line:
 						self.line(place.origin, Point(area.x + shape.to.x, area.y + shape.to.y), shape.width, ink, opacity);
 					case ShapeKind.Text:
-						self.canvasText(content.textOf(canvas.texts[shape.content], shape.font), place, ink, opacity);
+						self.canvasText(content.textOf(canvas.texts[shape.content], colors.fontOf(shape.font)), place, ink, opacity);
 					case ShapeKind.Picture:
 						self.picture(content.pictureOf(canvas.pictures[shape.content]), place, false, opacity);
 					case ShapeKind.Wave:

@@ -55,6 +55,12 @@ class MessageRoom {
 		return start;
 	}
 
+	/// Writes numbers there, and returns their address.
+	i64 holdWords(MemoryRange<u64> words) {
+		self.room.writeBytesAt(0, words.asBytes());
+		return i64(self.room.rawAddress());
+	}
+
 	private i64 holdAt(i64 place, string text) {
 		const MemoryRange<u8> bytes = utf8ToWideNullTerminated(text).asBytes();
 		if (place + bytes.length > self.length) {
@@ -200,14 +206,14 @@ class Win32Program {
 		return made;
 	}
 
-	/// Makes a window that is never seen and has no owner.
-	HWND openHidden() {
-		return CreateWindowExW(WS_EX_TOOLWINDOW, utf8ToWideNullTerminated(WINDOW_CLASS), utf8ToWideNullTerminated(""), WS_POPUP, 0, 0, 0, 0, null);
+	/// Makes a window that is never seen and has no owner. Another process finds it by `name`.
+	HWND openHidden(string name) {
+		return CreateWindowExW(WS_EX_TOOLWINDOW, utf8ToWideNullTerminated(WINDOW_CLASS), utf8ToWideNullTerminated(name), WS_POPUP, 0, 0, 0, 0, null);
 	}
 
 	/// Makes a control of Windows in `around`, which knows it by `number`.
-	HWND openControl(string kind, u32 style, HWND around, i64 owner, i64 place, i64 number) {
-		HWND made = createControl(0, utf8ToWideNullTerminated(kind), utf8ToWideNullTerminated(""), style, 0, 0, 0, 0, around, u64(number));
+	HWND openControl(string kind, u32 style, u32 extended, HWND around, i64 owner, i64 place, i64 number) {
+		HWND made = createControl(extended, utf8ToWideNullTerminated(kind), utf8ToWideNullTerminated(""), style, 0, 0, 0, 0, around, u64(number));
 		self.watch(made, owner, place, true);
 		return made;
 	}
@@ -245,6 +251,17 @@ i64 passToControl(HWND control, u32 message, u64 first, i64 second) {
 /// Does with a message what every window does.
 i64 passToWindow(u64 window, u32 message, u64 first, i64 second) {
 	return DefWindowProcW(window, message, first, second);
+}
+
+/// The window that has `window` in it or for which it's open, and that no other one has, all by their numbers.
+u64 ownerOf(u64 window) {
+	u64 found = window;
+	u64 next = window;
+	while (next != 0) {
+		found = next;
+		next = u64(dataOf(next, GWLP_HWNDPARENT));
+	}
+	return found;
 }
 
 /// The text of a window: its title, or what a field or a button shows.

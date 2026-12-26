@@ -246,7 +246,7 @@ class Win32Menus {
 	private SystemFont font { get => self.fonts.of(TextFont.of(Font.Body)); }
 
 	private SetText set(string text) {
-		return SetText(self.fonts.factory, text, self.font);
+		return SetText(self.fonts, text, self.font);
 	}
 
 	private Size sizeOf(Win32MenuRow row) {
@@ -296,7 +296,7 @@ class Win32Menus {
 
 	private void sign(Win32Painter painter, i32 character, f64 left, Rect area, Color ink, f64 opacity) {
 		SystemFont font = self.fonts.symbolsOf(MENU_SIGN);
-		painter.text(SetText(self.fonts.factory, characterOf(character), font), Point(left, (area.height - font.lineHeight) * 0.5), ink, opacity);
+		painter.text(SetText(self.fonts, characterOf(character), font), Point(left, (area.height - font.lineHeight) * 0.5), ink, opacity);
 	}
 }
 
@@ -327,8 +327,8 @@ class Win32OpenMenu {
 	const Win32Palette colors;
 	const f64 scale;
 	const Vector<Win32MenuRow> rows = [];
-	/// The menus of the bar, by the numbers that Windows gives them.
-	private const Map<u64, (Win32Menu, Win32MenuPeer)> popups = {};
+	/// The menus of the bar, in the order of its rows, which are the first ones. Null for a row that only runs a command.
+	private const Vector<Win32Menu?> popups = [];
 	private i64 barRows = 0;
 	private const Vector<Win32Brush> grounds = [];
 
@@ -341,7 +341,9 @@ class Win32OpenMenu {
 
 	/// Puts the rows of `menu` into `into`. The menus of a bar get theirs when they open.
 	void fill(Win32Menu into, Win32MenuPeer menu, bool isBar) {
-		menu.prepare();
+		if (!isBar) {
+			menu.prepare();
+		}
 		Vector<MenuEntry> entries = menu.entries;
 		bool hasMarks = false;
 		for entry in entries {
@@ -361,14 +363,15 @@ class Win32OpenMenu {
 			// Nobody sees this text, but a screen reader says it.
 			about.dwTypeData = utf8ToWideNullTerminated(entry.label.replace("\0", "").replace("&", "&&"));
 			Win32MenuPeer? inner = entry.submenu as Win32MenuPeer?;
-			if (inner != null) {
-				Win32Menu made = CreatePopupMenu();
+			Win32Menu? made = inner == null ? null : CreatePopupMenu();
+			if (inner != null && made != null) {
 				about.hSubMenu = made;
-				if (isBar) {
-					self.popups[made.rawAddress()] = (made, inner);
-				} else {
+				if (!isBar) {
 					self.fill(made, inner, false);
 				}
+			}
+			if (isBar) {
+				self.popups.push(made);
 			}
 			InsertMenuItemW(into, u32(GetMenuItemCount(into)), 1, about);
 		}
@@ -383,21 +386,43 @@ class Win32OpenMenu {
 		}
 	}
 
+	/// Lets the bar have the rows that `menu` has now. False if it shows other ones, so that it has to be made anew. Windows can be about to
+	/// open one of its menus, which then stays the same one and gets its rows in `refresh`.
+	bool take(Win32MenuPeer menu) {
+		Vector<MenuEntry> entries = menu.entries;
+		if (entries.length != self.barRows) {
+			return false;
+		}
+		for (i64 i = 0; i < entries.length; i += 1) {
+			if (entries[i].label != self.rows[i].entry.label || (entries[i].submenu == null) != (self.popups[i] == null)) {
+				return false;
+			}
+		}
+		for (i64 i = 0; i < entries.length; i += 1) {
+			Win32MenuRow before = self.rows[i];
+			self.rows[i] = Win32MenuRow(menu, entries[i], before.canRun, before.isOn, true, before.hasMarks);
+		}
+		return true;
+	}
+
 	/// Gives a menu of the bar its rows, right before it opens. `popup` is its number.
 	void refresh(u64 popup) {
-		(Win32Menu, Win32MenuPeer)? known = self.popups[popup];
-		if (known == null) {
+		for (i64 i = 0; i < self.barRows; i += 1) {
+			Win32Menu? native = self.popups[i];
+			Win32MenuPeer? menu = self.rows[i].entry.submenu as Win32MenuPeer?;
+			if (native == null || menu == null || native.rawAddress() != popup) {
+				continue;
+			}
+			while (GetMenuItemCount(native) > 0) {
+				DeleteMenu(native, 0, MF_BYPOSITION);
+			}
+			// Only one of them is open at a time.
+			while (self.rows.length > self.barRows) {
+				self.rows.removeAt(self.rows.length - 1);
+			}
+			self.fill(native, menu, false);
 			return;
 		}
-		var (native, menu) = known;
-		while (GetMenuItemCount(native) > 0) {
-			DeleteMenu(native, 0, MF_BYPOSITION);
-		}
-		// Only one of them is open at a time.
-		while (self.rows.length > self.barRows) {
-			self.rows.removeAt(self.rows.length - 1);
-		}
-		self.fill(native, menu, false);
 	}
 
 	/// Runs the command of the row that Windows gave the number `number`, or nothing for 0.

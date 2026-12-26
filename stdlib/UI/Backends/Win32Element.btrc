@@ -1,0 +1,669 @@
+//! Win32Element: one view as UI Automation sees it, with what a reader can do with it.
+
+import Library.Core.Collections.Handle;
+import Library.Core.Text.UTF8;
+import Library.Geometry.Rect;
+import Library.Interop.Windows.WideString;
+import Library.UI.Backends.{Win32Constants, Win32Peers, Win32Read, Win32Reader};
+import Library.UI.ControlCatalog;
+import Library.UI.Items.ShownItem;
+import Library.UI.{RawReader, RawReaderValues};
+import Library.UI.Tree.{ControlHost, NodeHandlers, ViewTree};
+import Library.UI.View.View;
+
+/// One view, or the whole window when `node` is none. Windows keeps its object for as long as a reader has it, so the object asks
+/// whether the view is still there each time, and in a list whether it still shows the same item.
+class Win32Element {
+	const Handle<View> node;
+	/// The item of a list that the view belonged to when the element was made, or null for a view that is in none.
+	const u64? key;
+	@weak Win32Reader? reader;
+	private SimpleSink? simple = null;
+	private FragmentSink? fragment = null;
+	private RootSink? root = null;
+	private WindowsSink? windows = null;
+	private InvokeSink? pressing = null;
+	private ToggleSink? turning = null;
+	private ValueSink? value = null;
+	private RangeSink? range = null;
+	private ScrollSink? scrolling = null;
+	private ChoiceSink? choosing = null;
+	private OpenSink? opening = null;
+	private i64 partsGiven = 0;
+	private bool isEnded = false;
+
+	Win32Element(Win32Reader reader, Handle<View> node, u64? key) {
+		self.reader = reader;
+		self.node = node;
+		self.key = key;
+	}
+
+	/// Makes the object that Windows gets, unless it's there.
+	private void begin() {
+		if (self.simple == null) {
+			self.simple = SimpleSink(
+				(result) => @weak(self)?.giveOptions(result) || IS_GONE,
+				(id, result) => @weak(self)?.givePattern(id, result) || IS_GONE,
+				(id, result) => @weak(self)?.giveProperty(id, result) || IS_GONE,
+				(result) => @weak(self)?.giveHost(result) || IS_GONE,
+				(id, result) => @weak(self)?.givePart(result) || HAS_NO_PART);
+		}
+	}
+
+	/// Answers WM_GETOBJECT with the element of the window.
+	i64? answer(u64 first, i64 second) {
+		self.begin();
+		SimpleSink? simple = self.simple;
+		var window = ownWindowOf(self.reader.shown, self.node);
+		return simple == null || window == null ? null : giveReader(window, first, second, simple);
+	}
+
+	/// Tells the readers that something has happened to the element.
+	void tell(i32 what) {
+		self.begin();
+		SimpleSink? simple = self.simple;
+		if (simple != null) {
+			UiaRaiseAutomationEvent(simple, what);
+		}
+	}
+
+	/// Writes the element to `result`, as one that has others around it.
+	void give(Win32Reader reader, ForeignWriteView result) {
+		self.begin();
+		SimpleSink? simple = self.simple;
+		if (simple != null) {
+			// The object is asked and not its part, so that both become one if they aren't yet.
+			simpleToFragment(simple, reader.numbers.fragment, result.rawAddress());
+		}
+	}
+
+	/// Writes the element of a list to `result`, for one of its rows.
+	void giveAsList(Win32Reader reader, ForeignWriteView result) {
+		self.begin();
+		SimpleSink? simple = self.simple;
+		if (simple != null) {
+			simplePart(simple, reader.numbers.simple, result.rawAddress());
+		}
+	}
+
+	private void writeFragment(Win32Reader reader, ForeignWriteView result) {
+		FragmentSink fragment = self.fragment || FragmentSink(
+			(way, result) => @weak(self)?.giveNext(way, result) || IS_GONE,
+			(result) => @weak(self)?.giveNumber(result) || IS_GONE,
+			(result) => @weak(self)?.givePlace(result) || IS_GONE,
+			(result) => @weak(self)?.giveNone(result) || IS_GONE,
+			() => @weak(self)?.takeKeys() || IS_GONE,
+			(result) => @weak(self)?.giveRoot(result) || IS_GONE);
+		self.fragment = fragment;
+		fragmentPart(fragment, reader.numbers.fragment, result.rawAddress());
+	}
+
+	void writeRoot(Win32Reader reader, ForeignWriteView result) {
+		RootSink root = self.root || RootSink(
+			(x, y, result) => @weak(self)?.giveAt(x, y, result) || IS_GONE,
+			(result) => @weak(self)?.giveFocused(result) || IS_GONE);
+		self.root = root;
+		rootPart(root, reader.numbers.root, result.rawAddress());
+	}
+
+	private void writeWindows(Win32Reader reader, ForeignWriteView result) {
+		WindowsSink windows = self.windows || WindowsSink((window, result) => @weak(self)?.givePlaced(window, result) || IS_GONE);
+		self.windows = windows;
+		windowsPart(windows, reader.numbers.windows, result.rawAddress());
+	}
+
+	/// What the element is asked about, or null when the view, its item or the window is gone.
+	private ControlHost? host {
+		get {
+			Win32Reader? reader = self.reader;
+			IRead? shown = self.isEnded || reader == null ? null : reader.shown;
+			ControlHost? host = shown == null ? null : shown.readHost;
+			if (host == null || self.node.isNone) {
+				return host;
+			}
+			return !host.tree.isValid(self.node) || itemAround(host, self.node).key != self.key ? null : host;
+		}
+	}
+
+	/// Asks the view, and turns an error into the number that Windows takes.
+	@noThrow private i32 with(@ui Function<void(Win32Reader, ControlHost)> ask) {
+		try {
+			Win32Reader? reader = self.reader;
+			ControlHost? host = self.host;
+			if (reader == null || host == null) {
+				return IS_GONE;
+			}
+			ask(reader, host);
+			return DONE;
+		} catch (IError error) {
+			return IS_GONE;
+		}
+	}
+
+	@noThrow private i32 giveOptions(ForeignWriteView result) {
+		return self.with((reader, host) => {
+			writeWord(result, ON_OWN_THREAD);
+		});
+	}
+
+	/// The other interfaces of the same element. btrc asks until it has the one that Windows wants.
+	@noThrow private i32 givePart(ForeignWriteView result) {
+		i64 part = self.partsGiven;
+		bool isGiven = false;
+		self.with((reader, host) => {
+			if (part == 0) {
+				self.writeFragment(reader, result);
+				isGiven = true;
+			} else if (part <= 2 && ownWindowOf(reader.shown, self.node) != null) {
+				if (part == 1) {
+					self.writeRoot(reader, result);
+				} else {
+					self.writeWindows(reader, result);
+				}
+				isGiven = true;
+			}
+		});
+		if (!isGiven) {
+			return HAS_NO_PART;
+		}
+		self.partsGiven = part + 1;
+		return IS_PART;
+	}
+
+	/// The window of a control says what Windows knows of it, such as its process.
+	@noThrow private i32 giveHost(ForeignWriteView result) {
+		return self.with((reader, host) => {
+			writeLong(result, 0);
+			var window = ownWindowOf(reader.shown, self.node);
+			if (window != null) {
+				hostOfWindow(window, result.rawAddress());
+			}
+		});
+	}
+
+	/// Where the window of a control or a scroll view in this one is among the elements. Windows asks for each window in it.
+	@noThrow private i32 givePlaced(u64 window, ForeignWriteView result) {
+		return self.with((reader, host) => {
+			writeLong(result, 0);
+			Handle<View> node = reader.shown?.readNodeOf(window) || Handle();
+			if (!node.isNone) {
+				reader.givePlaced(node, result);
+			}
+		});
+	}
+
+	@noThrow private i32 giveProperty(i32 id, ForeignWriteView result) {
+		return self.with((reader, host) => {
+			reader.write(result, IS_NOTHING, 0);
+			ViewTree tree = host.tree;
+			if (self.node.isNone) {
+				// The window's own title and kind come from Windows.
+				return;
+			}
+			ControlKind kind = tree.kindOf(self.node);
+			switch (id) {
+				case UIA_CONTROL_TYPE:
+					reader.write(result, IS_NUMBER, u64(readerKindOf(host, self.node)));
+				case UIA_NAME:
+					string name = isCell(host, self.node) ? cellNameOf(tree, self.node) : reader.nameOf(tree, self.node);
+					if (!name.isEmpty) {
+						reader.writeText(result, name);
+					}
+				case UIA_AUTOMATION_ID:
+					reader.writeText(result, tree.tagOf(self.node));
+				case UIA_IS_ENABLED:
+					reader.write(result, IS_BOOL, tree.isEnabled(self.node) ? TRUE_IN_COM : 0);
+				case UIA_HAS_FOCUS:
+					reader.write(result, IS_BOOL, host.focusedHandle == self.node ? TRUE_IN_COM : 0);
+				case UIA_IS_OFFSCREEN:
+					reader.write(result, IS_BOOL, reader.shown?.readIsSeen(self.node) == true ? 0 : TRUE_IN_COM);
+				case UIA_CAN_FOCUS:
+					reader.write(result, IS_BOOL, controlIsFocusable(kind) && tree.isEnabled(self.node) ? TRUE_IN_COM : 0);
+				case UIA_PLACE_IN_SET, UIA_SIZE_OF_SET, UIA_LEVEL:
+					// Only the cells that are seen exist, so Windows can't count them itself.
+					ShownItem? item = shownItemOf(host, self.node);
+					if (item != null) {
+						i64? number = id == UIA_PLACE_IN_SET ? item.index + 1 : (id == UIA_SIZE_OF_SET ? item.count : levelOf(item));
+						if (number != null) {
+							reader.write(result, IS_NUMBER, u64(number));
+						}
+					}
+				default:
+					// Windows takes what it knows itself.
+					return;
+			}
+		});
+	}
+
+	@noThrow private i32 giveNext(i32 way, ForeignWriteView result) {
+		return self.with((reader, host) => {
+			writeLong(result, 0);
+			if (way == UIA_FIRST_CHILD || way == UIA_LAST_CHILD) {
+				Vector<Handle<View>> children = reader.childrenOf(host, self.node);
+				if (!children.isEmpty) {
+					reader.give(children[way == UIA_FIRST_CHILD ? 0 : children.length - 1], result);
+				}
+			} else if (ownWindowOf(reader.shown, self.node) == null) {
+				reader.giveBeside(host, self.node, way, result);
+			}
+			// What is around and beside a window comes from Windows, or from the element that is placed for it.
+		});
+	}
+
+	/// There is no window of another program in it.
+	@noThrow private i32 giveNone(ForeignWriteView result) {
+		return self.with((reader, host) => {
+			writeLong(result, 0);
+		});
+	}
+
+	/// The number by which a reader knows the element again: that of the view, or in a list that of the item, whatever cell shows it.
+	@noThrow private i32 giveNumber(ForeignWriteView result) {
+		return self.with((reader, host) => {
+			writeLong(result, 0);
+			if (ownWindowOf(reader.shown, self.node) != null) {
+				// It has the number of its window.
+				return;
+			}
+			Vector<u32> parts = [BELOW_WINDOW];
+			ReadItem? item = itemAround(host, self.node);
+			if (item == null) {
+				pushHalves(parts, self.node.bits);
+			} else {
+				pushHalves(parts, host.tree.parentOf(item.cell).bits);
+				pushHalves(parts, item.key);
+				parts.push(u32(placeInside(host.tree, item.cell, self.node)));
+			}
+			ReaderList list = makeReaderList(3, 0, u32(parts.length));
+			MemoryRange<i32> place = MemoryRange.allocate<i32>(1);
+			MemoryRange<u32> part = MemoryRange.allocate<u32>(1);
+			for (i64 i = 0; i < parts.length; i += 1) {
+				place[0] = i32(i);
+				part[0] = parts[i];
+				SafeArrayPutElement(list, place, part.asBytes());
+			}
+			writeLong(result, list.rawAddress());
+		});
+	}
+
+	@noThrow private i32 givePlace(ForeignWriteView result) {
+		return self.with((reader, host) => {
+			writePlace(result, reader.shown?.readPlaceOf(self.node) || Rect());
+		});
+	}
+
+	@noThrow private i32 takeKeys() {
+		return self.with((reader, host) => {
+			host.setFocus(self.node);
+		});
+	}
+
+	@noThrow private i32 giveRoot(ForeignWriteView result) {
+		return self.with((reader, host) => {
+			reader.elementOf(reader.rootOf(host, self.node)).writeRoot(reader, result);
+		});
+	}
+
+	/// The innermost element at a place of the screen.
+	@noThrow private i32 giveAt(f64 x, f64 y, ForeignWriteView result) {
+		return self.with((reader, host) => {
+			writeLong(result, 0);
+			IRead? shown = reader.shown;
+			Handle<View> found = self.node;
+			bool goesOn = shown != null;
+			while (goesOn && shown != null) {
+				goesOn = false;
+				for child in reader.childrenOf(host, found) {
+					Rect place = shown.readPlaceOf(child);
+					if (x >= place.x && y >= place.y && x < place.x + place.width && y < place.y + place.height) {
+						found = child;
+						goesOn = true;
+					}
+				}
+			}
+			if (found == self.node) {
+				self.give(reader, result);
+			} else {
+				reader.give(found, result);
+			}
+		});
+	}
+
+	@noThrow private i32 giveFocused(ForeignWriteView result) {
+		return self.with((reader, host) => {
+			writeLong(result, 0);
+			if (!host.focusedHandle.isNone && host.focusedHandle != self.node) {
+				reader.give(host.focusedHandle, result);
+			}
+		});
+	}
+
+	// What a reader can do with it.
+
+	@noThrow private i32 givePattern(i32 id, ForeignWriteView result) {
+		return self.with((reader, host) => {
+			writeLong(result, 0);
+			if (self.node.isNone) {
+				return;
+			}
+			ControlKind kind = host.tree.kindOf(self.node);
+			u64 into = result.rawAddress();
+			GUID any = reader.numbers.unknown;
+			if (id == UIA_INVOKE && kind == ControlKind.Button) {
+				InvokeSink pressing = self.pressing || InvokeSink(() => @weak(self)?.press() || IS_GONE);
+				self.pressing = pressing;
+				pressingPart(pressing, any, into);
+			} else if (id == UIA_TOGGLE && kind == ControlKind.Switch) {
+				ToggleSink turning = self.turning || ToggleSink(
+					() => @weak(self)?.press() || IS_GONE,
+					(state) => @weak(self)?.giveState(state) || IS_GONE);
+				self.turning = turning;
+				turningPart(turning, any, into);
+			} else if (id == UIA_VALUE && (isWin32Field(kind) || !readerValueOf(host.tree, self.node).isEmpty)) {
+				ValueSink value = self.value || ValueSink(
+					(text) => @weak(self)?.takeText(text) || IS_GONE,
+					(text) => @weak(self)?.giveText(text) || IS_GONE,
+					(isFixed) => @weak(self)?.giveFixed(isFixed) || IS_GONE);
+				self.value = value;
+				valuePart(value, any, into);
+			} else if (id == UIA_RANGE && (kind == ControlKind.Slider || kind == ControlKind.ProgressIndicator || kind == ControlKind.LevelIndicator)) {
+				RangeSink range = self.range || RangeSink(
+					(to) => @weak(self)?.takeNumber(to) || IS_GONE,
+					(now) => @weak(self)?.giveRange(0, now) || IS_GONE,
+					(isFixed) => @weak(self)?.giveFixed(isFixed) || IS_GONE,
+					(most) => @weak(self)?.giveRange(1, most) || IS_GONE,
+					(least) => @weak(self)?.giveRange(2, least) || IS_GONE,
+					(large) => @weak(self)?.giveRange(3, large) || IS_GONE,
+					(small) => @weak(self)?.giveRange(4, small) || IS_GONE);
+				self.range = range;
+				rangePart(range, any, into);
+			} else if (id == UIA_SCROLL && kind == ControlKind.Viewport) {
+				ScrollSink scrolling = self.scrolling || ScrollSink(
+					(across, down) => @weak(self)?.scroll(across, down) || IS_GONE,
+					(across, down) => @weak(self)?.scrollTo(across, down) || IS_GONE,
+					(part) => @weak(self)?.giveScroll(true, false, part) || IS_GONE,
+					(part) => @weak(self)?.giveScroll(false, false, part) || IS_GONE,
+					(part) => @weak(self)?.giveScroll(true, true, part) || IS_GONE,
+					(part) => @weak(self)?.giveScroll(false, true, part) || IS_GONE,
+					(can) => @weak(self)?.giveScrolls(true, can) || IS_GONE,
+					(can) => @weak(self)?.giveScrolls(false, can) || IS_GONE);
+				self.scrolling = scrolling;
+				scrollingPart(scrolling, any, into);
+			} else if (id == UIA_SELECTION_ITEM && shownItemOf(host, self.node).isSelected != null) {
+				ChoiceSink choosing = self.choosing || ChoiceSink(
+					() => @weak(self)?.choose() || IS_GONE,
+					() => @weak(self)?.choose() || IS_GONE,
+					() => IS_NOT_POSSIBLE,
+					(isChosen) => @weak(self)?.giveChosen(isChosen) || IS_GONE,
+					(result) => @weak(self)?.giveList(result) || IS_GONE);
+				self.choosing = choosing;
+				choosingPart(choosing, any, into);
+			} else if (id == UIA_EXPAND && (kind == ControlKind.Disclosure || shownItemOf(host, self.node).isOpen != null)) {
+				OpenSink opening = self.opening || OpenSink(
+					() => @weak(self)?.open(true) || IS_GONE,
+					() => @weak(self)?.open(false) || IS_GONE,
+					(state) => @weak(self)?.giveOpen(state) || IS_GONE);
+				self.opening = opening;
+				openingPart(opening, any, into);
+			}
+		});
+	}
+
+	@noThrow private i32 choose() {
+		return self.with((reader, host) => {
+			NodeHandlers? own = host.handlers[self.node];
+			@ui Function<bool()>? select = own.selectItem;
+			if (select != null) {
+				select();
+			}
+		});
+	}
+
+	@noThrow private i32 giveChosen(ForeignWriteView result) {
+		return self.with((reader, host) => {
+			writeWord(result, shownItemOf(host, self.node).isSelected == true ? 1 : 0);
+		});
+	}
+
+	@noThrow private i32 giveList(ForeignWriteView result) {
+		return self.with((reader, host) => {
+			reader.elementOf(reader.parentOf(host, self.node)).giveAsList(reader, result);
+		});
+	}
+
+	/// Opens or closes the row of a tree with its own button.
+	@noThrow private i32 open(bool isOpen) {
+		return self.with((reader, host) => {
+			Handle<View> opener = host.tree.kindOf(self.node) == ControlKind.Disclosure ? self.node : openerIn(host.tree, self.node);
+			if (!opener.isNone && host.tree.isChecked(opener) != isOpen) {
+				host.dispatchToggle(opener);
+			}
+		});
+	}
+
+	@noThrow private i32 giveOpen(ForeignWriteView result) {
+		return self.with((reader, host) => {
+			bool isOpen = host.tree.kindOf(self.node) == ControlKind.Disclosure ? host.tree.isChecked(self.node) : shownItemOf(host, self.node).isOpen == true;
+			writeWord(result, isOpen ? 1 : 0);
+		});
+	}
+
+	@noThrow private i32 press() {
+		return self.with((reader, host) => {
+			if (host.tree.isEnabled(self.node)) {
+				reader.shown?.readPress(self.node);
+			}
+		});
+	}
+
+	@noThrow private i32 giveState(ForeignWriteView result) {
+		return self.with((reader, host) => {
+			writeWord(result, host.tree.isChecked(self.node) ? 1 : 0);
+		});
+	}
+
+	@noThrow private i32 giveText(ForeignWriteView result) {
+		return self.with((reader, host) => {
+			writeLong(result, makeReaderText(utf8ToWideNullTerminated(readerValueOf(host.tree, self.node).replace("\0", ""))).rawAddress());
+		});
+	}
+
+	@noThrow private i32 takeText(ForeignReadView text) {
+		return self.with((reader, host) => {
+			string wanted = UTF8.decodeUTF16UnitsNullTerminated(text.readWideStringAt(0, MOST_UNITS));
+			ControlKind kind = host.tree.kindOf(self.node);
+			if (isWin32Field(kind)) {
+				host.dispatchSetText(self.node, wanted);
+			} else if (kind == ControlKind.Picker || kind == ControlKind.SegmentedControl) {
+				host.dispatchSelect(self.node, host.tree.optionsOf(self.node).indexOf(wanted));
+			}
+		});
+	}
+
+	@noThrow private i32 giveFixed(ForeignWriteView result) {
+		return self.with((reader, host) => {
+			ControlKind kind = host.tree.kindOf(self.node);
+			bool shows = kind == ControlKind.ProgressIndicator || kind == ControlKind.LevelIndicator;
+			writeWord(result, shows || !host.tree.isEnabled(self.node) ? 1 : 0);
+		});
+	}
+
+	@noThrow private i32 takeNumber(f64 to) {
+		return self.with((reader, host) => {
+			if (host.tree.kindOf(self.node) == ControlKind.Slider) {
+				host.dispatchSlider(self.node, Math.clamp(to, host.tree.minValueOf(self.node), host.tree.maxValueOf(self.node)), true);
+			}
+		});
+	}
+
+	/// The value of a slider or a bar, its largest and least one, and how far a page and an arrow key move it.
+	@noThrow private i32 giveRange(i64 which, ForeignWriteView result) {
+		return self.with((reader, host) => {
+			ViewTree tree = host.tree;
+			bool isSlider = tree.kindOf(self.node) == ControlKind.Slider;
+			f64 least = isSlider ? tree.minValueOf(self.node) : 0.0;
+			f64 most = isSlider ? tree.maxValueOf(self.node) : 1.0;
+			f64 now = isSlider ? tree.valueOf(self.node) : tree.progressOf(self.node);
+			Vector<f64> all = [now, most, least, (most - least) * 0.1, (most - least) * 0.01];
+			writeNumber(result, all[which]);
+		});
+	}
+
+	/// How far down or across `node` is, or how much of it shows, as Windows counts: in parts of a hundred.
+	@noThrow private i32 giveScroll(bool isAcross, bool isShown, ForeignWriteView result) {
+		return self.with((reader, host) => {
+			var (from, whole, room) = scrollOf(host, self.node, isAcross);
+			f64 part = isShown ? (whole <= room ? 100.0 : 100.0 * room / whole) : (whole <= room ? NO_SCROLL : 100.0 * from / (whole - room));
+			writeNumber(result, part);
+		});
+	}
+
+	@noThrow private i32 giveScrolls(bool isAcross, ForeignWriteView result) {
+		return self.with((reader, host) => {
+			var (from, whole, room) = scrollOf(host, self.node, isAcross);
+			writeWord(result, whole > room ? 1 : 0);
+		});
+	}
+
+	@noThrow private i32 scroll(i32 across, i32 down) {
+		return self.with((reader, host) => {
+			Rect frame = shownFrame(host, self.node);
+			host.dispatchScroll(self.node, stepOf(across, frame.width), stepOf(down, frame.height));
+		});
+	}
+
+	@noThrow private i32 scrollTo(f64 across, f64 down) {
+		return self.with((reader, host) => {
+			var (left, whole, width) = scrollOf(host, self.node, true);
+			var (top, high, height) = scrollOf(host, self.node, false);
+			f64 right = across < 0.0 ? 0.0 : across * 0.01 * Math.max(0.0, whole - width) - left;
+			f64 below = down < 0.0 ? 0.0 : down * 0.01 * Math.max(0.0, high - height) - top;
+			host.dispatchScroll(self.node, right, below);
+		});
+	}
+
+	/// Lets go of what Windows has. A reader that asks later is told that the element is gone.
+	@ui void end() {
+		self.isEnded = true;
+		self.simple?.close();
+		self.fragment?.close();
+		self.root?.close();
+		self.windows?.close();
+		self.pressing?.close();
+		self.turning?.close();
+		self.value?.close();
+		self.range?.close();
+		self.scrolling?.close();
+		self.choosing?.close();
+		self.opening?.close();
+	}
+}
+
+/// How deep an item is, where 1 is the top as for Windows, or null in a list.
+i64? levelOf(ShownItem item) {
+	i64? level = item.level;
+	return level == null ? null : level + 1;
+}
+
+void pushHalves(Vector<u32> parts, u64 bits) {
+	parts.push(u32(bits & 0xFFFFFFFF));
+	parts.push(u32(bits >> 32));
+}
+
+/// How many views come before `node` in `cell`, counted from the cell on, so that the same part of an item has the same number in each cell.
+i64 placeInside(ViewTree tree, Handle<View> cell, Handle<View> node) {
+	i64 before = 0;
+	Handle<View> at = node;
+	while (at != cell && !at.isNone) {
+		Handle<View> parent = tree.parentOf(at);
+		Handle<View> child = tree.firstChildOf(parent);
+		while (child != at && !child.isNone) {
+			before += countInside(tree, child);
+			child = tree.nextSiblingOf(child);
+		}
+		before += 1;
+		at = parent;
+	}
+	return before;
+}
+
+/// How many views `node` is with all in it.
+i64 countInside(ViewTree tree, Handle<View> node) {
+	i64 count = 1;
+	Handle<View> child = tree.firstChildOf(node);
+	while (!child.isNone) {
+		count += countInside(tree, child);
+		child = tree.nextSiblingOf(child);
+	}
+	return count;
+}
+
+/// The first button in `node`, or none.
+Handle<View> openerIn(ViewTree tree, Handle<View> node) {
+	Handle<View> child = tree.firstChildOf(node);
+	while (!child.isNone) {
+		Handle<View> found = tree.kindOf(child) == ControlKind.Disclosure ? child : openerIn(tree, child);
+		if (!found.isNone) {
+			return found;
+		}
+		child = tree.nextSiblingOf(child);
+	}
+	return Handle();
+}
+
+/// What UI Automation says when nothing can be scrolled.
+const f64 NO_SCROLL = -1.0;
+
+/// Where the layout has put `node`, or nothing.
+Rect shownFrame(ControlHost host, Handle<View> node) {
+	return host.layout.frame.rectOf(host.tree, node) || Rect();
+}
+
+/// How far a scroll view is, how long its content is, and how much of it shows.
+(f64, f64, f64) scrollOf(ControlHost host, Handle<View> node, bool isAcross) {
+	Rect frame = shownFrame(host, node);
+	return isAcross ? (host.tree.viewportScrollXOf(node), host.tree.viewportContentWidthOf(node), frame.width) : (host.tree.viewportScrollYOf(node), host.tree.viewportContentHeightOf(node), frame.height);
+}
+
+/// What a reader wants with its number: a page or a line back, nothing, a page or a line on.
+f64 stepOf(i32 amount, f64 room) {
+	switch (amount) {
+		case 0:
+			return -room * 0.9;
+		case 1:
+			return -room * 0.1;
+		case 3:
+			return room * 0.9;
+		case 4:
+			return room * 0.1;
+		default:
+			return 0.0;
+	}
+}
+
+void writeWord(ForeignWriteView result, u32 value) {
+	MemoryRange<u32> one = MemoryRange.allocate<u32>(1);
+	one[0] = value;
+	result.writeBytesAt(0, one.asBytes());
+}
+
+void writeLong(ForeignWriteView result, u64 value) {
+	MemoryRange<u64> one = MemoryRange.allocate<u64>(1);
+	one[0] = value;
+	result.writeBytesAt(0, one.asBytes());
+}
+
+void writePlace(ForeignWriteView result, Rect place) {
+	MemoryRange<f64> four = MemoryRange.allocate<f64>(4);
+	four[0] = place.x;
+	four[1] = place.y;
+	four[2] = place.width;
+	four[3] = place.height;
+	result.writeBytesAt(0, four.asBytes());
+}
+
+void writeNumber(ForeignWriteView result, f64 value) {
+	MemoryRange<f64> one = MemoryRange.allocate<f64>(1);
+	one[0] = value;
+	result.writeBytesAt(0, one.asBytes());
+}

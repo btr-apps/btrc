@@ -104,9 +104,15 @@ public class Win32Window {
 				return 1;
 			case WM_CLOSE:
 				// The program's loop closes it, since that waits for the commands that still work.
-				@ui Function<bool()>? mayClose = self.onClose;
-				self.isLeft = mayClose == null || mayClose();
+				self.isLeft = self.mayClose();
+				if (self.isLeft) {
+					// The loop only comes to it after an open dialog of another window, and nobody should see it until then.
+					ShowWindow(self.handle(), SW_HIDE);
+				}
 				return 0;
+			case WM_QUERYENDSESSION:
+				// The window stays, since another app can still say no to the end of the session.
+				return self.mayClose() ? 1 : 0;
 			case WM_NCDESTROY:
 				// Windows takes a window away when the one that owns it goes.
 				self.window = null;
@@ -116,6 +122,11 @@ public class Win32Window {
 			default:
 				return null;
 		}
+	}
+
+	private bool mayClose() {
+		@ui Function<bool()>? asked = self.onClose;
+		return asked == null || asked();
 	}
 
 	/// The window as Windows knows it.
@@ -170,6 +181,13 @@ public class Win32Window {
 		HWND window = self.handle();
 		setWindowNumber(window, DWMWA_USE_IMMERSIVE_DARK_MODE, theme == ThemeMode.Light ? 0 : 1);
 		setWindowNumber(window, DWMWA_SYSTEMBACKDROP_TYPE, theme == ThemeMode.HighContrast ? DWMSBT_NONE : DWMSBT_MAINWINDOW);
+	}
+
+	/// Gives the title bar the colors `ground` and `text`, as GDI has them, or Windows' own for `DWMWA_COLOR_DEFAULT`.
+	void paintTitle(u32 ground, u32 text) {
+		HWND window = self.handle();
+		setWindowNumber(window, DWMWA_CAPTION_COLOR, ground);
+		setWindowNumber(window, DWMWA_TEXT_COLOR, text);
 	}
 
 	/// Fills the row of pixels right above the content, which belongs to the frame, with a color as GDI has it.

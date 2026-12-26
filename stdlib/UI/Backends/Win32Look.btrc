@@ -13,9 +13,9 @@ import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ViewTree;
 import Library.UI.View.{Canvas, ImageFit, View};
 
-/// How much of its colors a view keeps that is switched off.
 /// How far the ring around the view with the keys reaches beyond it.
 const f64 RING_REACH = 3.0;
+/// How much of its colors a view keeps that is switched off.
 const f64 DISABLED_OPACITY = 0.4;
 
 /// Draws nodes, and keeps their pictures and the content of their canvases for the next drawing.
@@ -39,10 +39,10 @@ class Win32Look {
 		self.icons.remove(node);
 	}
 
-	/// Draws the view of `node`, and what is around the control of one.
-	void drawNode(Win32Painter painter, ViewTree tree, Handle<View> node, Rect area) {
+	/// Draws the view of `node`, and what is around the control of one. `share` is its opacity with that of all that it's in.
+	void drawNode(Win32Painter painter, ViewTree tree, Handle<View> node, Rect area, f64 share) {
 		ControlKind kind = tree.kindOf(node);
-		f64 opacity = tree.opacityOf(node) * (tree.isEnabled(node) ? 1.0 : DISABLED_OPACITY);
+		f64 opacity = share * (tree.isEnabled(node) ? 1.0 : DISABLED_OPACITY);
 		if (kind == ControlKind.Window || kind == ControlKind.Popover || kind == ControlKind.Dialog) {
 			// Its window has this color already.
 			return;
@@ -78,7 +78,7 @@ class Win32Look {
 			return own;
 		}
 		if (material != MaterialKind.None) {
-			return materialTint(self.colors.theme, material);
+			return self.colors.of(inkOfMaterial(material));
 		}
 		switch (kind) {
 			case ControlKind.Window:
@@ -116,7 +116,7 @@ class Win32Look {
 		f64 width = tree.borderWidthOf(node);
 		MaterialKind material = tree.materialOf(node);
 		if (material != MaterialKind.None) {
-			border = border || materialBorder(self.colors.theme, material);
+			border = border || self.colors.of(Ink.Border);
 			width = Math.max(1.0, width);
 		}
 		if (kind == ControlKind.Row && !isLoneButton(tree, node)) {
@@ -206,7 +206,8 @@ class Win32Look {
 		SystemFont font = self.fonts.symbolsOf(Math.max(8.0, Math.min(area.width, area.height)));
 		string sign = symbolOf(icon);
 		SetText? known = self.icons[node];
-		SetText set = known != null && known.font === font && known.text == sign ? known : SetText(self.fonts.factory, sign, font);
+		SetText set = known || SetText(self.fonts, sign, font);
+		set.set(sign, font);
 		self.icons[node] = set;
 		painter.text(set, Point(area.x + (area.width - set.naturalWidth) * 0.5, area.y + (area.height - font.lineHeight) * 0.5), color, opacity);
 	}
@@ -249,4 +250,9 @@ string symbolOf(IconKind icon) {
 		code = code * 16 + (digit >= 'a' ? digit - 'a' + 10 : digit - '0');
 	}
 	return characterOf(code);
+}
+
+/// The color of a surface. Windows blurs what is behind some of its own ones, and has these colors where it doesn't.
+Ink inkOfMaterial(MaterialKind material) {
+	return material == MaterialKind.Sidebar || material == MaterialKind.Toolbar ? Ink.Canvas : Ink.Elevated;
 }
