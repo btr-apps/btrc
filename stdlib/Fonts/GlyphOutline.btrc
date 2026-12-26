@@ -46,6 +46,14 @@ public class GlyphOutline {
 		self.curveTo((last.x + x) * 0.5, (last.y + y) * 0.5, x, y);
 	}
 
+	/// Turns everything around in a square with the side 1, so that its left is its right.
+	public void mirror() {
+		for (i64 i = 0; i < self.points.length; i += 1) {
+			OutlinePoint point = self.points[i];
+			self.points[i] = OutlinePoint(1.0 - point.x, point.y);
+		}
+	}
+
 	/// Ends the line where it began. `moveTo` does that for the one before, and whoever is done calls it for the last.
 	public void close() {
 		i64 start = self.ends.isEmpty ? 0 : self.ends[self.ends.length - 1];

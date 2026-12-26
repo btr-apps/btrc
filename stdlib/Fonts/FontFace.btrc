@@ -144,7 +144,7 @@ public struct FontPen {
 	}
 
 	/// Goes past the letter `code`, and returns where its origin is.
-	public f64 add(i64 code) {
+	@mut public f64 add(i64 code) {
 		bool isSpace = code == SPACE || code == NO_BREAK_SPACE || code == TAB;
 		self.isSeen = !isSpace && !isOnlySign(code);
 		if (!self.isSeen && !isSpace) {
@@ -166,7 +166,7 @@ public struct FontPen {
 	}
 
 	/// Goes past the bytes of `text` from `start` to before `end`.
-	public void addText(string text, i64 start, i64 end) {
+	@mut public void addText(string text, i64 start, i64 end) {
 		i64 at = start;
 		while (at < end) {
 			var (code, size) = UTF8.decodeNextString(text, at);
