@@ -196,7 +196,7 @@ gdk_clipboard_set_content = "extern gboolean gdk_clipboard_set_content(GdkClipbo
 gdk_clipboard_set_text = "extern void gdk_clipboard_set_text(GdkClipboard *clipboard, const char *text);"
 "struct _GdkContentProvider" = "struct _GdkContentProvider { GObject parent_instance; };"
 GdkEvent = "typedef struct _GdkEvent GdkEvent;"
-GdkEventType = "typedef enum { GDK_DELETE = 0, GDK_MOTION_NOTIFY = 1, GDK_BUTTON_PRESS = 2, GDK_BUTTON_RELEASE = 3, GDK_KEY_PRESS = 4, GDK_TOUCH_BEGIN = 17, GDK_TOUCH_UPDATE = 18, GDK_TOUCH_END = 19, GDK_TOUCH_CANCEL = 20, GDK_TOUCHPAD_PINCH = 22 } GdkEventType;"
+GdkEventType = "typedef enum { GDK_DELETE = 0, GDK_MOTION_NOTIFY = 1, GDK_BUTTON_PRESS = 2, GDK_BUTTON_RELEASE = 3, GDK_KEY_PRESS = 4, GDK_SCROLL = 15, GDK_TOUCH_BEGIN = 17, GDK_TOUCH_UPDATE = 18, GDK_TOUCH_END = 19, GDK_TOUCH_CANCEL = 20, GDK_TOUCHPAD_PINCH = 22 } GdkEventType;"
 GdkTouchpadGesturePhase = "typedef enum { GDK_TOUCHPAD_GESTURE_PHASE_BEGIN = 0 } GdkTouchpadGesturePhase;"
 gdk_event_ref = "extern GdkEvent *gdk_event_ref(GdkEvent *event);"
 gdk_event_unref = "extern void gdk_event_unref(GdkEvent *event);"

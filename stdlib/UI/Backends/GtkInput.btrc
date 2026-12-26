@@ -52,12 +52,13 @@ class GtkInput {
 		if (kind == code(GDK_KEY_PRESS())) {
 			return self.key(backend, session, event);
 		}
+		// GTK sends a motion after each picture in which something under the pointer has moved, and scrolls by itself.
+		if (kind == code(GDK_MOTION_NOTIFY()) && !self.hasPress || kind == code(GDK_SCROLL())) {
+			return false;
+		}
 		// A menu over the window has a surface of its own.
 		GtkObject? surface = gdk_event_get_surface(event);
 		if (surface == null || surface.rawAddress() != self.window.surfaceNumber) {
-			return false;
-		}
-		if (kind == code(GDK_MOTION_NOTIFY()) && !self.hasPress) {
 			return false;
 		}
 		var (hasPlace, x, y) = gdk_event_get_position(event);

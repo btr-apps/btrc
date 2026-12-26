@@ -532,7 +532,7 @@ symbols = [
 	"gdk_texture_downloader_set_format", "gdk_texture_downloader_download_into", "gdk_event_get_event_type", "gdk_event_get_surface",
 	"gdk_event_get_position", "gdk_event_get_modifier_state", "gdk_event_get_time", "gdk_event_triggers_context_menu", "gdk_button_event_get_button",
 	"gdk_key_event_get_keyval", "gdk_keyval_to_unicode", "gdk_keyval_to_lower", "gdk_touchpad_event_get_pinch_scale",
-	"gdk_touchpad_event_get_gesture_phase", "GDK_MOTION_NOTIFY", "GDK_BUTTON_PRESS", "GDK_BUTTON_RELEASE", "GDK_KEY_PRESS", "GDK_TOUCH_BEGIN",
+	"gdk_touchpad_event_get_gesture_phase", "GDK_MOTION_NOTIFY", "GDK_SCROLL", "GDK_BUTTON_PRESS", "GDK_BUTTON_RELEASE", "GDK_KEY_PRESS", "GDK_TOUCH_BEGIN",
 	"GDK_TOUCH_UPDATE", "GDK_TOUCH_END", "GDK_TOUCH_CANCEL", "GDK_TOUCHPAD_PINCH", "GDK_TOUCHPAD_GESTURE_PHASE_BEGIN", "GDK_SHIFT_MASK",
 	"GDK_CONTROL_MASK", "GDK_ALT_MASK", "GDK_SUPER_MASK", "GDK_META_MASK", "gdk_paintable_snapshot", "gtk_snapshot_new", "gtk_snapshot_save",
 	"gtk_snapshot_restore", "gtk_snapshot_scale", "gtk_snapshot_translate", "gtk_snapshot_push_clip", "gtk_snapshot_push_rounded_clip",
