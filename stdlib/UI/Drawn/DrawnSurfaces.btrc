@@ -1,0 +1,168 @@
+//! DrawnSurfaces: what lies over the content of a window, such as a menu or a dialog. Each comes and goes as one picture with all that's on it.
+
+import Library.Core.MemoryRange;
+import Library.Geometry.{Point, Rect};
+import Library.UI.Drawn.DrawnNode;
+import Library.UI.Painter.{DrawList, Instance, LookRow};
+
+/// How many of them a window can show at once, those that fade among them.
+const i64 MOST_SURFACES = 16;
+
+/// A node as its surface has last shown it. One that has ended meanwhile leaves its rows here until the surface has faded.
+struct SurfaceNode {
+	const i64 slot;
+	const DrawnNode? ended = null;
+}
+
+/// The group of a view on a surface that scrolls, and what is seen of it while the surface rests.
+struct ScrolledGroup {
+	const i64 group;
+	const f32x4 clip;
+}
+
+/// `clip` as it's seen in `group`.
+f32x4 clipIn(DrawnGroup group, f32x4 clip) {
+	f32x2 corner = group.offset + clip.xy * group.scale;
+	f32x2 size = clip.zw * group.scale;
+	return f32x4(corner.x, corner.y, size.x, size.y);
+}
+
+/// What both show.
+f32x4 clipOfBoth(f32x4 one, f32x4 other) {
+	f32 left = Math.max(one.x, other.x);
+	f32 top = Math.max(one.y, other.y);
+	f32 right = Math.min(one.x + one.z, other.x + other.z);
+	f32 bottom = Math.min(one.y + one.w, other.y + other.w);
+	return f32x4(left, top, Math.max(f32(0.0), right - left), Math.max(f32(0.0), bottom - top));
+}
+
+/// One surface: a dialog, the shade behind it, a popover or a menu. How much of it is seen, its size and how far it is from its place are
+/// numbers of its look, and here they count for all that's on it.
+class DrawnSurface {
+	/// The group of the surface itself, and the one of what is on it.
+	const i64 group;
+	const i64 content;
+	/// The slot of its node, or -1 while nothing uses this.
+	i64 slot = -1;
+	/// The later it has opened, the higher.
+	i64 order = 0;
+	/// The rows of its part and of its look.
+	i64 part = -1;
+	i64 look = -1;
+	/// Where it is in the window, and the point of it that it opens from, as shares of its size.
+	Rect place = Rect(0.0, 0.0, 0.0, 0.0);
+	Point origin = Point(0.5, 0.5);
+	/// Whether its node is gone, whose slot another one can have.
+	bool isEnded = false;
+	/// Whether it's only seen until it has faded.
+	bool isLeaving = false;
+	/// Whether what is on it is cut off at its edges.
+	bool cutsContent = false;
+	/// What was on it in the last frame, from below to above, itself first.
+	const Vector<SurfaceNode> nodes = [];
+	const Vector<ScrolledGroup> scrolled = [];
+
+	DrawnSurface(i64 group, i64 content) {
+		self.group = group;
+		self.content = content;
+	}
+
+	/// Lets its groups be as they are when it rests. Where in a pixel a letter begins is read from that.
+	void rest(DrawList rows) {
+		rows.setGroup(self.group, DrawnGroup());
+		rows.setGroup(self.content, DrawnGroup());
+		for each in self.scrolled {
+			DrawnGroup group = DrawnGroup();
+			group.clip = each.clip;
+			rows.setGroup(each.group, group);
+		}
+	}
+
+	/// Lets its groups be as `look` says for this frame.
+	void write(DrawList rows, LookRow look) {
+		f32x2 origin = f32x2(f32(self.place.x + self.place.width * self.origin.x), f32(self.place.y + self.place.height * self.origin.y));
+		DrawnGroup group = DrawnGroup();
+		group.offset = look.shift + origin * (f32(1.0) - look.size);
+		group.scale = look.size;
+		group.opacity = look.opacity;
+		group.isOnePicture = look.opacity < 1.0 ? 1 : 0;
+		rows.setGroup(self.group, group);
+		if (self.cutsContent) {
+			f32 width = Math.max(f32(0.0), f32(self.place.width) + look.larger.x);
+			f32 height = Math.max(f32(0.0), f32(self.place.height) + look.larger.y);
+			f32 left = f32(self.place.x + self.place.width / 2.0) - width / f32(2.0);
+			f32 top = f32(self.place.y + self.place.height / 2.0) - height / f32(2.0);
+			group.clip = clipIn(group, f32x4(left, top, width, height));
+			group.clipCorners = look.corners * look.size;
+		}
+		rows.setGroup(self.content, group);
+		for each in self.scrolled {
+			DrawnGroup inner = group;
+			inner.clip = clipOfBoth(group.clip, clipIn(group, each.clip));
+			inner.clipCorners = f32x4(0.0);
+			rows.setGroup(each.group, inner);
+		}
+	}
+}
+
+/// All surfaces of a window, in a pool of fixed size.
+class DrawnSurfaces {
+	/// Those that nothing uses among them.
+	const Vector<DrawnSurface> all = [];
+	private i64 opened = 0;
+
+	/// `firstGroup` is the first of two groups for each.
+	DrawnSurfaces(i64 firstGroup) {
+		for (i64 i = 0; i < MOST_SURFACES; i += 1) {
+			self.all.push(DrawnSurface(firstGroup + 2 * i, firstGroup + 2 * i + 1));
+		}
+	}
+
+	/// The number of the surface that the node in `slot` is, or -1.
+	i64 numberOf(i64 slot) {
+		for (i64 i = 0; i < self.all.length; i += 1) {
+			if (self.all[i].slot == slot && !self.all[i].isEnded) {
+				return i;
+			}
+		}
+		return -1;
+	}
+
+	/// Gives the node in `slot` a surface, and returns the number of it.
+	i64 open(i64 slot) {
+		for (i64 i = 0; i < self.all.length; i += 1) {
+			DrawnSurface free = self.all[i];
+			if (free.slot < 0) {
+				self.opened += 1;
+				free.slot = slot;
+				free.order = self.opened;
+				free.isEnded = false;
+				free.isLeaving = false;
+				free.cutsContent = false;
+				return i;
+			}
+		}
+		throw StateError(f"a window that we draw can't show more than {MOST_SURFACES} menus, popovers and dialogs at once");
+	}
+
+	/// The surface whose look is in `row`, or null.
+	DrawnSurface? withLook(i64 row) {
+		for each in self.all {
+			if (each.slot >= 0 && each.look == row) {
+				return each;
+			}
+		}
+		return null;
+	}
+
+	/// The lowest of those that fade and that are above `order`, or null.
+	DrawnSurface? leavingAbove(i64 order) {
+		DrawnSurface? next = null;
+		for each in self.all {
+			if (each.slot >= 0 && each.isLeaving && each.order > order && (next == null || each.order < next.order)) {
+				next = each;
+			}
+		}
+		return next;
+	}
+}
