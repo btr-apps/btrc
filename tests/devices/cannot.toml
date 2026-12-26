@@ -129,13 +129,6 @@ tests = [
 ]
 
 [[cannot]]
-why = "the peer is on this computer, and adb's bridge accepts each connection itself, so that none waits"
-on = ["android", "android-10"]
-tests = [
-	"tests.test_net_limits.TestDefaultDeadlines.test_connect",
-]
-
-[[cannot]]
 why = "looks at this computer: connects from there to a port of the phone. tests/net has both sides on the phone"
 on = ["android", "android-10"]
 tests = [

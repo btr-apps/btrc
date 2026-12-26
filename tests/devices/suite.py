@@ -165,7 +165,10 @@ def program(name: str, environment: str, executable: str, arguments: list[str]) 
                 with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as pack:
                     subprocess.run(["tar", "-x", "-p", "-C", room], stdin=pack.stdout, check=True)
         for file in room.rglob("*"):
-            if file.is_symlink() and (leads := os.readlink(file)).startswith(f"{temporary}/"):
+            leads = os.readlink(file) if file.is_symlink() else ""
+            if leads.startswith("/nix/store/"):  # what this computer built with, and too long for the `tar` of Android 10
+                file.unlink()
+            elif leads.startswith(f"{temporary}/"):
                 file.unlink()
                 file.symlink_to(os.path.relpath(leads, temporary + "/" + str(file.parent.relative_to(room))))
         given, runs = entries(room), Path(executable)
