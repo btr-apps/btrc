@@ -224,7 +224,7 @@ class InteropPackagesTests(unittest.TestCase):
         cc = native_sdks._script(folder / f"cc-{target}", sdk.compiler)
         processor = "" if target == "android" else "x86_64"
         with mock.patch.dict(os.environ, SDKROOT=str(sdk.root), BTRC_CC=cc):
-            result = build.build(package, folder / f"store_{target}", jobs=2, language=SPEC, target=target, processor=processor)
+            result = build.build(package, folder / "store", jobs=2, language=SPEC, target=target, processor=processor)
         self.assertEqual(result.diagnostics, [], result.diagnostics)
         output = package / "build" / (target if not processor else f"{target}-{processor}")
         units = sorted(output.rglob("*.c"))

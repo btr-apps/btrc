@@ -1,0 +1,120 @@
+//! RSA: the sizes it takes, that no wrong signature leaves, and the parameters that a PSS key names.
+
+import Library.Core.Bytes.Hex;
+import Library.Crypto.{ASN1, BigInt, RSA, X509Key};
+import Library.Testing.Expect;
+import CryptoTests.{PlainCiphers, PlainHashes, PlainNumbers, WideKeysTest, X509Certificates};
+
+const string SIZE = "RSA modulus must be an odd integer between 2048 and 16384 bits";
+const string PRIVATE_EXPONENT = "RSA private exponent must be an odd integer with 1 <= d < n";
+
+@test void theSmallestModulusHas2048Bits() {
+	Vector<BigInt> key = numbersOf(RSA_KEY);
+	BigInt n = key[1];
+	BigInt e = key[2];
+	BigInt d = key[3];
+	BigInt one = BigInt.one();
+	BigInt two = BigInt.fromU64(2);
+	Expect.equal(n.bitLength, 2048);
+	BigInt short = BigInt.fromHex("7f" + "ff".repeat(255));
+	Expect.throws(() => {
+		RSAPrivateKey(short, e, d);
+	}, SIZE);
+	Expect.throws(() => {
+		RSAPublicKey(short, e);
+	}, SIZE);
+	Expect.throws(() => {
+		RSAPublicKey.fromHex("ff".repeat(128), "010001");
+	}, SIZE);
+	Expect.throws(() => {
+		RSAPrivateKey(n, e, d - one);
+	}, PRIVATE_EXPONENT);
+	Expect.throws(() => {
+		RSAPrivateKey(n, e, n + two);
+	}, PRIVATE_EXPONENT);
+	Expect.throws(() => {
+		RSAPrivateKey(n, BigInt.fromU64(65536), d);
+	}, "RSA public exponent must be an odd integer with 3 <= e < n");
+	Expect.equal(RSAPrivateKey(n, e, d).modulusBytes, 256);
+	Expect.equal(RSAPublicKey(n, e).modulusBytes, 256);
+}
+
+/// RFC 8017, 9.2: what the signature of a message has to be raised from, with SHA-256.
+string pkcs1Block(const MemoryRange<u8> message, i64 bytes) {
+	string info = "3031300d060960864801650304020105000420" + Hex.encode(plainSHA2(32, message));
+	return "0001" + "ff".repeat(bytes - info.length / 2 - 3) + "00" + info;
+}
+
+@test void noSignatureLeavesThatThePublicKeyRefuses() {
+	Vector<BigInt> key = numbersOf(RSA_KEY);
+	BigInt two = BigInt.fromU64(2);
+	MemoryRange<u8> message = "message".toBytes();
+	MemoryRange<u8> signature = RSA.signPKCS1v15(RSAPrivateKey(key[1], key[2], key[3]), message);
+	PlainModulus n = PlainModulus(Hex.encode(key[1].toBigEndian(256)));
+	Expect.equal(n.text(n.power(n.number(Hex.encode(signature)), n.number("010001"))), pkcs1Block(message, 256));
+	string refusal = "RSA private exponent doesn't belong to the public key";
+	Expect.throws(() => {
+		RSA.signPKCS1v15(RSAPrivateKey(key[1], key[2], key[3] - two), message);
+	}, refusal);
+	// With the primes, the exponents for them sign, and the exponent itself only where they give a wrong signature.
+	RSAPrivateKey other = RSAPrivateKey.fromCRT(key[1], key[2], key[3] - two, key[4], key[5], key[6], key[7], key[8]);
+	Expect.isTrue(RSA.signPKCS1v15(other, message) == signature);
+	RSAPrivateKey halfRight = RSAPrivateKey.fromCRT(key[1], key[2], key[3], key[4], key[5], key[6] - two, key[7], key[8]);
+	Expect.isTrue(RSA.signPKCS1v15(halfRight, message) == signature, "the exponent itself signs if the one for a prime is wrong");
+	RSAPrivateKey wrong = RSAPrivateKey.fromCRT(key[1], key[2], key[3] - two, key[4], key[5], key[6] - two, key[7], key[8]);
+	Expect.throws(() => {
+		RSA.signPKCS1v15(wrong, message);
+	}, refusal);
+}
+
+/// A value of ASN.1 with its tag and length. X.690, 8.1.
+MemoryRange<u8> der(u8 tag, Vector<const MemoryRange<u8>> parts) {
+	MemoryRange<u8> content = behindEachOther(parts);
+	MemoryRange<u8> length = one(u8(content.length));
+	if (content.length < 128) {
+		return behindEachOther([one(tag), length, content]);
+	}
+	return behindEachOther([one(tag), one(0x81), length, content]);
+}
+
+MemoryRange<u8> one(u8 value) {
+	MemoryRange<u8> made = MemoryRange.allocate<u8>(1);
+	made[0] = value;
+	return made;
+}
+
+/// SHA-256, SHA-384 and SHA-512 are 2.16.840.1.101.3.4.2.1 to .3.
+MemoryRange<u8> hashNamed(u8 last) {
+	return der(0x30, [der(6, [Hex.decode("6086480165030402"), one(last)])]);
+}
+
+/// RFC 8017, A.2.3: MGF1 with a hash.
+MemoryRange<u8> maskWith(u8 last) {
+	return der(0xA1, [der(0x30, [der(6, [Hex.decode("2a864886f70d010108")]), hashNamed(last)])]);
+}
+
+MemoryRange<u8> tagged(u8 tag, u8 number) {
+	return der(tag, [der(2, [one(number)])]);
+}
+
+MemoryRange<u8> pss(Vector<const MemoryRange<u8>> fields) {
+	return der(0x30, [der(6, [Hex.decode("2a864886f70d01010a")]), der(0x30, fields)]);
+}
+
+@test void theParametersOfAPssKeyAreThereOnceAndInTheirOrder() {
+	MemoryRange<u8> first = der(0xA0, [hashNamed(1)]);
+	MemoryRange<u8> second = maskWith(1);
+	MemoryRange<u8> salt = tagged(0xA2, 0x20);
+	MemoryRange<u8> trailer = tagged(0xA3, 1);
+	for each in [(X509SignatureAlgorithm.RsaPssSha256, i64(32), pss([first, second, salt])), (X509SignatureAlgorithm.RsaPssSha256, 32, pss([first, second, salt, trailer])), (X509SignatureAlgorithm.RsaPssSha384, 48, pss([der(0xA0, [hashNamed(2)]), maskWith(2), tagged(0xA2, 0x30)])), (X509SignatureAlgorithm.RsaPssSha512, 64, pss([der(0xA0, [hashNamed(3)]), maskWith(3), tagged(0xA2, 0x40)]))] {
+		var (wanted, wantedSalt, text) = each;
+		var (algorithm, saltLength) = parseX509SignatureAlgorithm(ASN1.parseExact(text));
+		Expect.equal(f"{algorithm} {saltLength}", f"{wanted} {wantedSalt}");
+	}
+	for each in [("the mask before the hash", pss([second, first, salt])), ("the hash twice", pss([first, first, second, salt])), ("the salt twice", pss([first, second, salt, salt])), ("the trailer before the salt", pss([first, second, trailer, salt])), ("the trailer twice", pss([first, second, salt, trailer, trailer])), ("a fifth field", pss([first, second, salt, tagged(0xA4, 1)])), ("another kind of field", pss([first, second, salt, der(0x82, [one(0x20)])])), ("two numbers in the salt", pss([first, second, der(0xA2, [der(2, [one(0x20)]), der(2, [one(0x20)])])])), ("an empty salt", pss([first, second, der(0xA2, [])])), ("a mask with another hash", pss([first, maskWith(2), salt])), ("another trailer", pss([first, second, salt, tagged(0xA3, 2)])), ("no mask", pss([first, salt])), ("no hash", pss([second, salt]))] {
+		var (what, text) = each;
+		Expect.throws(() => {
+			parseX509SignatureAlgorithm(ASN1.parseExact(text));
+		}, "", what);
+	}
+}

@@ -108,11 +108,11 @@ class HTTP2SharedConnection {
 		if (!self.isOpen()) {
 			self.returnOrders();
 		}
-		self.place.call();
+		self.place.callHere();
 		HTTP2Outcome? outcome = order.await(deadlineNs);
 		if (outcome == null) {
 			self.hasGivenUp.set(true);
-			self.place.call();
+			self.place.callHere();
 			throw SocketDeadline.timeOut("HTTPClient", url);
 		}
 		return outcome.take(url);

@@ -1,0 +1,112 @@
+//! Turns: for each of many things, one thread at a time works on it, and the others leave word for that one.
+
+import Library.Core.Concurrency.Atomic;
+import Library.Core.Concurrency.Thread;
+import Library.Core.Error;
+import Library.Core.Math;
+import Library.Core.Memory.Memory;
+import Library.Core.Memory.Storage;
+
+/// A thread has the turn, and others sleep until it's over. What was left for that thread is in the bits above these two.
+const i32 TURN_TAKEN = 1;
+const i32 TURN_AWAITED = 2;
+const i32 TURN_SHIFT = 2;
+/// The first number that has no room beside the two.
+const i32 TURN_FLAGS_END = 1 << 29;
+
+/// The turns at a fixed number of things, such as the connections of a server. A thread that wants something done leaves word of it. If
+/// nobody has the turn, it gets it and does that itself. If another thread has it, that one finds the word before it ends its turn. So the
+/// work on a thing never happens on two threads at once, and nobody waits for it, however long another thread loses its processor.
+///
+/// What there can be to do is a number of flags, each a power of two up to 2²⁸. A flag that is left twice before anybody has read it is
+/// there once.
+///
+/// ```btrc
+/// import Library.Core.Concurrency.Turns;
+///
+/// const i32 GREET = 1;
+/// const i32 PART = 2;
+///
+/// void main() {
+/// 	Turns turns = Turns(1);
+/// 	if (turns.leave(0, GREET)) {
+/// 		// Another thread could do this now: it has no turn, and nothing more to do.
+/// 		Console.print(turns.leave(0, PART)); // => false
+/// 		for (i32 left = turns.next(0); left != 0; left = turns.next(0)) {
+/// 			Console.print(left); // => 3
+/// 		}
+/// 	}
+/// }
+/// ```
+public class Turns {
+	private const Storage<AtomicCell<i32>> states;
+	@range(min = 0) public const i64 length;
+
+	/// The turns at `length` things. Nobody has one of them.
+	@requires(length >= 0) public Turns(i64 length) {
+		self.states = Storage.zeroed<AtomicCell<i32>>(length);
+		self.length = length;
+	}
+
+	@inline @noThrow @send private i32 stateOf(i64 index) {
+		return Memory.atomicLoad(Memory.read(self.states.start, index), i32(MemoryOrder.Relaxed));
+	}
+
+	@inline @noThrow @send private bool change(i64 index, i32 from, i32 to) {
+		return Memory.atomicCompareExchange(Memory.read(self.states.start, index), from, to, i32(MemoryOrder.AcquireRelease));
+	}
+
+	@send private void check(i64 index) {
+		if (index < 0 || index >= self.length) {
+			throw IndexError(index, self.length);
+		}
+	}
+
+	/// Leaves the flags `what` for the thread that has the turn at `index`. Returns true if this thread has it now. It then calls `next` until
+	/// that returns 0.
+	@requires(what >= 0 && what < TURN_FLAGS_END) @send public bool leave(i64 index, i32 what) {
+		self.check(index);
+		i32 left = what << TURN_SHIFT;
+		i32 had = self.stateOf(index);
+		while (!self.change(index, had, had | left | TURN_TAKEN)) {
+			had = self.stateOf(index);
+		}
+		return (had & TURN_TAKEN) == 0;
+	}
+
+	/// The flags that have been left since the last call, for the thread that has the turn. If there are none, its turn is over and this
+	/// returns 0.
+	@send public i32 next(i64 index) {
+		self.check(index);
+		while (true) {
+			i32 had = self.stateOf(index);
+			i32 left = had >> TURN_SHIFT;
+			if (self.change(index, had, left == 0 ? 0 : had & (TURN_TAKEN | TURN_AWAITED))) {
+				if (left == 0 && (had & TURN_AWAITED) != 0) {
+					Thread.wake(Memory.read(self.states.start, index), true);
+				}
+				return left;
+			}
+		}
+	}
+
+	/// Waits until nobody has the turn at `index`, and gives it to this thread. That's for work that has to be done when this thread goes on,
+	/// such as the last use of something that it's about to close. It calls `next` afterwards until that returns 0.
+	///
+	/// A thread that has the turn already waits for itself, and so for ever.
+	@blocking(threadWait) @send public void take(i64 index) {
+		self.check(index);
+		while (true) {
+			i32 had = self.stateOf(index);
+			if ((had & TURN_TAKEN) == 0) {
+				if (self.change(index, had, had | TURN_TAKEN)) {
+					return;
+				}
+			} else if ((had & TURN_AWAITED) != 0 || self.change(index, had, had | TURN_AWAITED)) {
+				if (Thread.wait(Memory.read(self.states.start, index), had | TURN_AWAITED, I64_MAX) < 0) {
+					throw Thread.cantWait("Turns.take");
+				}
+			}
+		}
+	}
+}
