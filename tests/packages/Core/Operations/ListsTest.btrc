@@ -1,0 +1,132 @@
+//! What a list does that programs would write themselves: each gives what a plain loop does.
+
+import Library.Core.Math.Random;
+import Library.Testing.Test;
+
+class Item {
+	public i64 id;
+	Function<void(i64)>? end;
+	public Item? other = null;
+	public static i64 failed = 0;
+	public Item(i64 id, Function<void(i64)>? end = null) {
+		self.id = id;
+		self.end = end;
+	}
+	public ~Item() {
+		try {
+			Function<void(i64)>? end = self.end;
+			if (end != null) {
+				end(self.id);
+			}
+		} catch (IError error) {
+			Item.failed += 1;
+		}
+	}
+}
+
+string ids(IIterable<Item> items) {
+	StringBuilder out = StringBuilder();
+	for item in items {
+		out.append(f"{item.id} ");
+	}
+	return out.toString();
+}
+
+i64 idOf(Item? item) {
+	return item == null ? 0 : item.id;
+}
+
+void check(string what, bool isRight) {
+	if (!isRight) {
+		throw StateError(what);
+	}
+}
+
+bool same<T : IEquatable>(Vector<T> a, Vector<T> b) {
+	return a.memoryRange() == b.memoryRange();
+}
+
+bool isSortedBy(Vector<string> values) {
+	for (i64 i = 1; i < values.length; i += 1) {
+		if (values[i].length < values[i - 1].length) {
+			return false;
+		}
+	}
+	return true;
+}
+
+@test(timeoutMs = 60000) void listsDoWhatLoopsDo() {
+	Test.prints(["[2, 4, 5, 6]", "[2, 4, 5, 6]", "4: 1 3 5 ", "2: 1 3 5 ", "removed", "3: 1 ", "5: 1 ", "truncated", "1: ", "errors in destructors: 0"]);
+	Random random = Random(11);
+	for (i64 count = 0; count < 200; count += 1) {
+		Vector<i64> numbers = [];
+		Vector<string> texts = [];
+		for (i64 i = 0; i < count; i += 1) {
+			numbers.push(random.nextRange(0, count));
+			texts.push("a".repeat(random.nextRange(0, 9)) + f"{i + 1000}");
+		}
+		i64 wanted = random.nextRange(0, count + 1);
+		i64 first = -1;
+		Vector<i64> left = [];
+		for (i64 i = 0; i < count; i += 1) {
+			if (first < 0 && numbers[i] == wanted) {
+				first = i;
+			}
+			if (numbers[i] % 3 != 1) {
+				left.push(numbers[i]);
+			}
+		}
+		check("indexOf", numbers.indexOf(wanted) == first && numbers.memoryRange().indexOf(wanted) == first);
+		check("removeWhere", numbers.removeWhere((each) => each % 3 == 1) == count - left.length && same(numbers, left));
+		numbers.sort();
+		i64 below = 0;
+		for each in numbers {
+			below += each < wanted ? 1 : 0;
+		}
+		check("lowerBound", numbers.lowerBound(wanted) == below && numbers.lowerBoundBy((each) => each < wanted) == below);
+		check("lowerBoundBy", Math.lowerBoundBy(3, 3 + numbers.length, (at) => numbers[at - 3] < wanted) == below + 3);
+		i64 capacity = numbers.capacity;
+		numbers.truncate(numbers.length + 1);
+		check("truncate to more", numbers.length == left.length);
+		numbers.truncate(numbers.length / 2);
+		check("truncate", numbers.length == left.length / 2 && numbers.capacity == capacity);
+		numbers.makeRoom(100);
+		check("makeRoom", numbers.capacity >= numbers.length + 100 && numbers.length == left.length / 2);
+		Vector<string> sorted = texts.clone();
+		sorted.sortByKey((text) => text.length);
+		Vector<string> stable = texts.clone();
+		stable.sortBy((a, b) => a.length - b.length);
+		check("sortByKey", isSortedBy(sorted) && same(sorted, stable));
+	}
+	Vector<i64> halves = [1, 2, 3, 4, 5, 6];
+	try {
+		halves.removeWhere((each) => {
+			if (each == 4) {
+				throw StateError("four");
+			}
+			return each % 2 == 1;
+		});
+	} catch (StateError error) {
+		Console.print(f"{halves}");
+	}
+	try {
+		halves.removeWhere((each) => {
+			halves.push(each);
+			return true;
+		});
+	} catch (IError error) {
+		Console.print(f"{halves}");
+	}
+	Vector<Item> items = [];
+	for (i64 id = 1; id <= 5; id += 1) {
+		items.push(Item(id, (id) => {
+			Console.print(f"{id}: {ids(items)}");
+		}));
+	}
+	items.removeWhere((item) => item.id % 2 == 0);
+	Console.print("removed");
+	items.truncate(1);
+	Console.print("truncated");
+	items.clear();
+	Console.print(f"errors in destructors: {Item.failed}");
+}

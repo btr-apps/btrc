@@ -1,0 +1,158 @@
+//! Words at any address of a range, as the bytes that are there.
+
+import Library.Core.Bytes.Bytes;
+import Library.Testing.Expect;
+
+/// The four ways to read and write a word of one type in one order.
+struct Words<T> {
+	const string name;
+	const i64 size;
+	const bool isBigEndian;
+	const Function<T(MemoryRange<u8>, i64)> read;
+	const Function<T?(MemoryRange<u8>, i64)> tryRead;
+	const Function<void(MemoryRange<u8>, i64, T)> write;
+	const Function<bool(MemoryRange<u8>, i64, T)> tryWrite;
+
+	/// How far the byte with this index is from the lowest bits of the word.
+	u64 shift(i64 index) {
+		return u64((self.isBigEndian ? self.size - 1 - index : index) * 8);
+	}
+}
+
+u8 byteAt(i64 index) {
+	return u8((index * 151 + 131) & 0xFF);
+}
+
+void fill(MemoryRange<u8> bytes) {
+	for (i64 index = 0; index < bytes.length; index += 1) {
+		bytes[index] = byteAt(index);
+	}
+}
+
+/// All bytes but `size` from `offset` on are as `fill` left them.
+void expectFilled(MemoryRange<u8> bytes, i64 offset, i64 size, string about) {
+	for (i64 index = 0; index < bytes.length; index += 1) {
+		if (index < offset || index >= offset + size) {
+			Expect.equal(bytes[index], byteAt(index), about);
+		}
+	}
+}
+
+bool refuses(Function<void()> call) {
+	try {
+		call();
+		return false;
+	} catch (FormatError error) {
+		return true;
+	}
+}
+
+/// Reads and writes a word at every offset of a range that itself starts at an odd address, and beyond both ends of it.
+void check<T : integer>(Words<T> words) {
+	MemoryRange<u8> bytes = MemoryRange.allocate<u8>(40).subrange(3, 29);
+	for (i64 offset = -9; offset <= bytes.length + 9; offset += 1) {
+		string about = f"{words.name} at {offset}";
+		bool isInside = offset >= 0 && offset + words.size <= bytes.length;
+		fill(bytes);
+		T? tried = words.tryRead(bytes, offset);
+		Expect.equal(tried != null, isInside, about);
+		Expect.equal(refuses(() => {
+			words.read(bytes, offset);
+		}), !isInside, about);
+		Expect.equal(refuses(() => {
+			words.write(bytes, offset, T(0));
+		}), !isInside, about);
+		fill(bytes);
+		if (!isInside) {
+			Expect.isFalse(words.tryWrite(bytes, offset, T(1)), about);
+			expectFilled(bytes, bytes.length, 0, about);
+			continue;
+		}
+		u64 expected = 0;
+		for (i64 index = 0; index < words.size; index += 1) {
+			expected |= u64(bytes[offset + index]) << words.shift(index);
+		}
+		Expect.isTrue(tried == T(expected) && words.read(bytes, offset) == T(expected), about);
+		T other = T(expected * 0x9E3779B97F4A7C15 + 77);
+		words.write(bytes, offset, other);
+		for (i64 index = 0; index < words.size; index += 1) {
+			Expect.equal(bytes[offset + index], u8(u64(other) >> words.shift(index) & 0xFF), about);
+		}
+		expectFilled(bytes, offset, words.size, about);
+		fill(bytes);
+		Expect.isTrue(words.tryWrite(bytes, offset, other) && words.read(bytes, offset) == other, about);
+		expectFilled(bytes, offset, words.size, about);
+	}
+}
+
+@test void wordsWithTheLowestByteFirst() {
+	check(Words<u16>("U16LE", 2, false, (at, offset) => Bytes.readU16LE(at, offset), (at, offset) => Bytes.tryReadU16LE(at, offset), (at, offset, value) => Bytes.writeU16LE(at, offset, value), (at, offset, value) => Bytes.tryWriteU16LE(at, offset, value)));
+	check(Words<i16>("I16LE", 2, false, (at, offset) => Bytes.readI16LE(at, offset), (at, offset) => Bytes.tryReadI16LE(at, offset), (at, offset, value) => Bytes.writeI16LE(at, offset, value), (at, offset, value) => Bytes.tryWriteI16LE(at, offset, value)));
+	check(Words<u32>("U32LE", 4, false, (at, offset) => Bytes.readU32LE(at, offset), (at, offset) => Bytes.tryReadU32LE(at, offset), (at, offset, value) => Bytes.writeU32LE(at, offset, value), (at, offset, value) => Bytes.tryWriteU32LE(at, offset, value)));
+	check(Words<i32>("I32LE", 4, false, (at, offset) => Bytes.readI32LE(at, offset), (at, offset) => Bytes.tryReadI32LE(at, offset), (at, offset, value) => Bytes.writeI32LE(at, offset, value), (at, offset, value) => Bytes.tryWriteI32LE(at, offset, value)));
+	check(Words<u64>("U64LE", 8, false, (at, offset) => Bytes.readU64LE(at, offset), (at, offset) => Bytes.tryReadU64LE(at, offset), (at, offset, value) => Bytes.writeU64LE(at, offset, value), (at, offset, value) => Bytes.tryWriteU64LE(at, offset, value)));
+	check(Words<i64>("I64LE", 8, false, (at, offset) => Bytes.readI64LE(at, offset), (at, offset) => Bytes.tryReadI64LE(at, offset), (at, offset, value) => Bytes.writeI64LE(at, offset, value), (at, offset, value) => Bytes.tryWriteI64LE(at, offset, value)));
+}
+
+@test void wordsWithTheHighestByteFirst() {
+	check(Words<u16>("U16BE", 2, true, (at, offset) => Bytes.readU16BE(at, offset), (at, offset) => Bytes.tryReadU16BE(at, offset), (at, offset, value) => Bytes.writeU16BE(at, offset, value), (at, offset, value) => Bytes.tryWriteU16BE(at, offset, value)));
+	check(Words<i16>("I16BE", 2, true, (at, offset) => Bytes.readI16BE(at, offset), (at, offset) => Bytes.tryReadI16BE(at, offset), (at, offset, value) => Bytes.writeI16BE(at, offset, value), (at, offset, value) => Bytes.tryWriteI16BE(at, offset, value)));
+	check(Words<u32>("U32BE", 4, true, (at, offset) => Bytes.readU32BE(at, offset), (at, offset) => Bytes.tryReadU32BE(at, offset), (at, offset, value) => Bytes.writeU32BE(at, offset, value), (at, offset, value) => Bytes.tryWriteU32BE(at, offset, value)));
+	check(Words<i32>("I32BE", 4, true, (at, offset) => Bytes.readI32BE(at, offset), (at, offset) => Bytes.tryReadI32BE(at, offset), (at, offset, value) => Bytes.writeI32BE(at, offset, value), (at, offset, value) => Bytes.tryWriteI32BE(at, offset, value)));
+	check(Words<u64>("U64BE", 8, true, (at, offset) => Bytes.readU64BE(at, offset), (at, offset) => Bytes.tryReadU64BE(at, offset), (at, offset, value) => Bytes.writeU64BE(at, offset, value), (at, offset, value) => Bytes.tryWriteU64BE(at, offset, value)));
+	check(Words<i64>("I64BE", 8, true, (at, offset) => Bytes.readI64BE(at, offset), (at, offset) => Bytes.tryReadI64BE(at, offset), (at, offset, value) => Bytes.writeI64BE(at, offset, value), (at, offset, value) => Bytes.tryWriteI64BE(at, offset, value)));
+}
+
+/// An offset so large that the end of the word would be before its start.
+@test void theLargestOffsetIsRefused() {
+	MemoryRange<u8> bytes = MemoryRange.allocate<u8>(40).subrange(3, 29);
+	Expect.isTrue(refuses(() => {
+		Bytes.readU64LE(bytes, I64_MAX);
+	}));
+	Expect.isTrue(Bytes.tryReadU64BE(bytes, I64_MAX - 3) == null);
+}
+
+@test void wordsOfThreeBytes() {
+	MemoryRange<u8> bytes = MemoryRange.allocate<u8>(16).subrange(1, 13);
+	for (i64 offset = -2; offset <= 14; offset += 1) {
+		fill(bytes);
+		string about = f"at {offset}";
+		if (offset < 0 || offset > 10) {
+			Expect.isTrue(refuses(() => {
+				Bytes.readU24LE(bytes, offset);
+			}) && refuses(() => {
+				Bytes.readU24BE(bytes, offset);
+			}) && Bytes.tryReadU24BE(bytes, offset) == null, about);
+			Expect.isTrue(refuses(() => {
+				Bytes.writeU24LE(bytes, offset, 1);
+			}) && refuses(() => {
+				Bytes.writeU24BE(bytes, offset, 1);
+			}), about);
+			expectFilled(bytes, 0, 0, about);
+			continue;
+		}
+		u32 a = u32(bytes[offset]);
+		u32 b = u32(bytes[offset + 1]);
+		u32 c = u32(bytes[offset + 2]);
+		u32 low = a | b << 8 | c << 16;
+		u32 high = a << 16 | b << 8 | c;
+		Expect.equal(Bytes.readU24LE(bytes, offset), low, about);
+		Expect.equal(Bytes.readU24BE(bytes, offset), high, about);
+		Expect.isTrue(Bytes.tryReadU24BE(bytes, offset) == high, about);
+		Bytes.writeU24LE(bytes, offset, high | 0xFF000000);
+		Expect.isTrue(Bytes.readU24LE(bytes, offset) == high && Bytes.readU24BE(bytes, offset) == low, about);
+		Bytes.writeU24BE(bytes, offset, high);
+		Expect.equal(Bytes.readU24BE(bytes, offset), high, about);
+		expectFilled(bytes, offset, 3, about);
+	}
+}
+
+@test void fourWordsAtOnce() {
+	MemoryRange<u8> data = MemoryRange.allocate<u8>(5000);
+	Bytes.writeU32x4LE(data, 3, u32x4(1, 2, 3, 0x04050607));
+	Expect.equalItems([data[3], data[15], data[18]], [1, 7, 4]);
+	Expect.isTrue(Bytes.readU32x4LE(data, 3).w == 0x04050607);
+	Expect.equal(Expect.throws(() => {
+		Bytes.readU32x4LE(data, 4985);
+	}), "a number reaches past the end of the bytes");
+}

@@ -1,4 +1,5 @@
-//! Moved from test_net_codes.TestNetCodes.
+//! The numbers of TLS and the statuses of HTTP: each comes back as the value it was written for, no other number does, and the names are
+//! those that the RFCs and Python's `http` module give.
 
 import Library.Net.TLSWireTable;
 import Library.Testing.Test;
