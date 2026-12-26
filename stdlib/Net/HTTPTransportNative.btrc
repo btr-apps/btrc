@@ -1,6 +1,6 @@
 //! HTTPTransportNative: the connections of an `HTTPClient`, over TCP (`http`) or over TLS 1.3 (`https`).
 
-import Library.Core.Concurrency.{Atomic, Mutex};
+import Library.Core.Concurrency.{Atomic, Mutex, Slot};
 import Library.Core.Time.Clock;
 import Library.Net.HTTP;
 import Library.Net.HTTP1ClientConnection;
@@ -22,9 +22,6 @@ import Library.Net.TLSTerms;
 import Library.Net.TrustStore;
 import Library.Net.WebSocket;
 
-/// How often a request goes out again that the server hasn't dealt with.
-const i64 HTTP_MOST_ATTEMPTS = 5;
-
 /// What a client shakes hands with, if it also speaks HTTP/2 over the connection and if not.
 struct HTTPClientTerms {
 	const TLSClientTerms forBoth;
@@ -36,6 +33,27 @@ struct HTTPClientTerms {
 		TLSClientTerms forBoth = TLSClientTerms(own);
 		own.alpnProtocols = ["http/1.1"];
 		return HTTPClientTerms(forBoth, TLSClientTerms(own));
+	}
+}
+
+/// A new connection: one for HTTP/1.1, which whoever takes it has alone, or one that others can share.
+class HTTPFreshConnection {
+	private const Slot<HTTP1ClientConnection> alone = Slot<HTTP1ClientConnection>();
+	const HTTP2SharedConnection? shared;
+
+	HTTPFreshConnection(@exclusive HTTP1ClientConnection? alone, HTTP2SharedConnection? shared) {
+		self.shared = shared;
+		if (alone != null) {
+			self.alone.put(alone);
+		}
+	}
+
+	@exclusive HTTP1ClientConnection take() {
+		HTTP1ClientConnection? alone = self.alone.take();
+		if (alone == null) {
+			throw StateError("a connection is taken once");
+		}
+		return alone;
 	}
 }
 
@@ -106,7 +124,7 @@ class PlatformHTTPTransport {
 			}
 			next = tried.takeRequest(call);
 		}
-		throw PlatformError("HTTPClient", path = call.url.toString(), kind = ErrorKind.BrokenPipe, detail = f"the server has ended {HTTP_MOST_ATTEMPTS} connections without an answer");
+		throw noAnswer(call.url.toString());
 	}
 
 	/// Has `request` answered over a connection that no other one uses now. If a new one turns out to speak HTTP/2, others can share it from
@@ -118,17 +136,44 @@ class PlatformHTTPTransport {
 			connecting.settle(null);
 			return self.exchange(call, request, kept, true);
 		}
-		HTTPReservation? reserved = poller == null ? null : poller.reserve();
-		HTTPSocket fresh = self.connect(call.url.scheme == "https", call.url.host, call.port, call.showsIdentity, reserved != null, call.deadlineNs);
-		if (reserved == null || fresh.protocol() != "h2") {
-			connecting.settle(null);
-			return self.exchange(call, request, HTTP1ClientConnection(fresh), false);
+		HTTPFreshConnection fresh = self.connectFresh(call, poller);
+		connecting.settle(fresh.shared);
+		HTTP2SharedConnection? shared = fresh.shared;
+		return shared == null ? self.exchange(call, request, fresh.take(), false) : shared.run(call, request, self.rules.readTimeoutMs);
+	}
+
+	/// Begins to send `request`, whose body goes into the result. That can't be read twice in general, so it never goes over a kept connection
+	/// of HTTP/1.1, which the server may be about to close.
+	@exclusive @send IHTTPBodySink begin(HTTPCall call, @exclusive HTTPRequest request) {
+		string origin = call.origin();
+		HTTPClientPoller? poller = call.url.scheme == "https" ? self.livePoller(self.shared, false) : null;
+		HTTP2SharedConnection? known = poller == null ? null : self.origins.find(origin, null);
+		if (known != null) {
+			return known.begin(call, request, self.rules.readTimeoutMs);
 		}
-		HTTP2SharedConnection connection = HTTP2SharedConnection(reserved.place);
-		HTTP2ClientSession session = HTTP2ClientSession(connection, self.rules.limits, self.rules.readTimeoutMs, self.rules.writeTimeoutMs, Clock.monotonicNanos());
-		reserved.use(HTTPArrival.made(fresh, session, MemoryRange.allocate<u8>(0)));
-		connecting.settle(connection);
-		return connection.run(call, request, self.rules.readTimeoutMs);
+		HTTPConnecting connecting = HTTPConnecting(self.origins, origin);
+		HTTPFreshConnection fresh = self.connectFresh(call, poller);
+		connecting.settle(fresh.shared);
+		HTTP2SharedConnection? shared = fresh.shared;
+		if (shared != null) {
+			return shared.begin(call, request, self.rules.readTimeoutMs);
+		}
+		HTTP1BodySink sink = HTTP1BodySink(fresh.take(), request, self.kept, call);
+		sink.begin(self.rules.limits);
+		return sink;
+	}
+
+	/// Makes a new connection. If the server speaks HTTP/2, the poller has it from then on.
+	@exclusive @send private HTTPFreshConnection connectFresh(HTTPCall call, HTTPClientPoller? poller) {
+		HTTPReservation? reserved = poller == null ? null : poller.reserve();
+		HTTPSocket socket = self.connect(call.url.scheme == "https", call.url.host, call.port, call.showsIdentity, reserved != null, call.deadlineNs);
+		if (reserved == null || socket.protocol() != "h2") {
+			return HTTPFreshConnection(HTTP1ClientConnection(socket), null);
+		}
+		HTTP2SharedConnection shared = HTTP2SharedConnection(reserved.place);
+		HTTP2ClientSession session = HTTP2ClientSession(shared, self.rules.limits, self.rules.readTimeoutMs, self.rules.writeTimeoutMs, Clock.monotonicNanos());
+		reserved.use(HTTPArrival.made(socket, session, MemoryRange.allocate<u8>(0)));
+		return HTTPFreshConnection(null, shared);
 	}
 
 	/// Has `request` answered over `connection`, which waits for the next one after the answer if it can. There is no answer if a connection
@@ -147,7 +192,7 @@ class PlatformHTTPTransport {
 			return HTTPAttempt(null, null, null, request, null);
 		}
 		if (!call.coversBody) {
-			connection.answer().dropDeadline();
+			connection.answer().endAt(null);
 		}
 		i64? length = connection.answer().length;
 		bool mayKeep = !request.headers.lists("Connection", "close");

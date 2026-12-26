@@ -52,31 +52,57 @@ class HTTPExchange {
 			first.copyFrom(head);
 			first.copyRange(head.length, body, 0, sent);
 			self.transport.writeAllBefore(first, writeNs);
-			bool isOut = sent == body.length;
-			while (!isOut) {
-				var (count, all) = self.transport.writeUntilReadable(body.sliceFrom(sent), writeNs);
-				sent += count;
-				isOut = all;
-				if (!isOut) {
-					bool ended = !self.reader.fill();
-					bool refused = self.isRefusal();
-					if (stopsEarly && (ended || refused)) {
-						return;
-					}
-					// Nothing more may be read before the request is out: there is nothing, or it isn't for this exchange.
-					if (ended || (self.handsOver && self.reader.hasHead())) {
-						self.transport.writeAllBefore(body.sliceFrom(sent), writeNs);
-						isOut = true;
-					}
-				}
-			}
-			self.sentAll = true;
+			self.sentAll = self.write(body.sliceFrom(sent), writeNs, stopsEarly);
 		} catch (IError e) {
 			// The server may have refused the request and closed the connection. That says more than a broken pipe. After a time-out the
 			// connection may still be there, with half a request in it.
 			if ((HTTPExchange.isTimeOut(e) && !stopsEarly) || !self.wasRefused()) {
 				throw e;
 			}
+		}
+	}
+
+	/// Sends `bytes` and takes in what the server says meanwhile. Returns whether all of them went out, which with `stopsEarly` they don't if
+	/// the server refuses the request.
+	private bool write(const MemoryRange<u8> bytes, i64? writeNs, bool stopsEarly) {
+		i64 sent = 0;
+		while (sent < bytes.length) {
+			var (count, all) = self.transport.writeUntilReadable(bytes.sliceFrom(sent), writeNs);
+			sent += count;
+			if (all) {
+				return true;
+			}
+			bool ended = !self.reader.fill();
+			bool refused = self.isRefusal();
+			if (stopsEarly && (ended || refused)) {
+				return false;
+			}
+			// Nothing more may be read before the request is out: there is nothing, or it isn't for this exchange.
+			if (ended || (self.handsOver && self.reader.hasHead())) {
+				self.transport.writeAllBefore(bytes.sliceFrom(sent), writeNs);
+				return true;
+			}
+		}
+		return true;
+	}
+
+	/// Begins a request whose body follows bit by bit. `head` is what comes before it.
+	void begin(const MemoryRange<u8> head) {
+		self.transport.writeAllBefore(head, self.transport.writeDeadline());
+	}
+
+	/// Sends the next bytes of the body, which are the last ones if this `isEnd`. Returns false if the server has refused the request, and
+	/// wants no more of it.
+	bool sendMore(const MemoryRange<u8> bytes, bool isEnd) {
+		try {
+			bool isOut = self.write(bytes, self.transport.writeDeadline(), true);
+			self.sentAll = isOut && isEnd;
+			return isOut;
+		} catch (IError e) {
+			if (!self.wasRefused()) {
+				throw e;
+			}
+			return false;
 		}
 	}
 
@@ -179,9 +205,9 @@ class HTTPExchange {
 	/// Whether the connection can carry another request, once `isOver`.
 	bool persists { get => self.mayPersist && self.reader.buffered == 0; }
 
-	/// Takes away the time by which everything has to be over.
-	void dropDeadline() {
-		self.reader.dropDeadline();
+	/// Sets the time by which everything has to be over.
+	void endAt(i64? deadlineNs) {
+		self.reader.endAt(deadlineNs);
 	}
 
 	/// Reads the answer, passing over interim ones.

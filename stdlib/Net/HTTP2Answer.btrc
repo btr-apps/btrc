@@ -16,6 +16,12 @@ class HTTP2AnswerState {
 	const Slot<ByteQueue> bytes = Slot<ByteQueue>();
 	/// The request, once the connection doesn't need it any more.
 	const Slot<HTTPRequest> request = Slot<HTTPRequest>();
+	/// The next bytes of the request's body, if that is read while it's sent, and whether they are the last. The queue goes from hand to hand
+	/// like the one of the answer.
+	const Slot<ByteQueue> outgoing = Slot<ByteQueue>();
+	bool isLast = false;
+	/// Whether the server has refused the request, so that it wants no more of its body.
+	bool isRefused = false;
 	/// Whether nothing more comes: this is all, or there was a problem, or the server hasn't dealt with the request.
 	bool isOver = false;
 	/// What went wrong, or null. `kind` is null if the server has broken a rule.
@@ -24,12 +30,19 @@ class HTTP2AnswerState {
 
 	HTTP2AnswerState() {
 		self.bytes.put(HTTP2AnswerState.newQueue());
+		self.outgoing.put(HTTP2AnswerState.newQueue());
 	}
 
-	/// Whether bytes wait.
+	/// Whether bytes of the answer wait.
 	bool hasBytes() {
 		ByteQueue? bytes = self.bytes.peek();
 		return bytes != null && !bytes.isEmpty;
+	}
+
+	/// The same for the request's body.
+	bool hasOutgoing() {
+		ByteQueue? outgoing = self.outgoing.peek();
+		return outgoing != null && !outgoing.isEmpty;
 	}
 
 	@exclusive static ByteQueue newQueue() {
@@ -49,7 +62,10 @@ class HTTP2Answer {
 
 	/// Puts in the answer without its body. Whoever waits hears of it with the next `putBytes` or `end`.
 	@send void putHead(@exclusive HTTPResponse head) {
-		self.state.lock().value.head.put(head);
+		bool isRefusal = head.statusCode >= HTTP_STATUS_MULTIPLE;
+		MutexGuard<HTTP2AnswerState> state = self.state.lock();
+		state.value.isRefused = isRefusal;
+		state.value.head.put(head);
 	}
 
 	/// Puts in the bytes that have come since the last time, and lets whoever waits know. The result is an empty queue for the next ones.
@@ -75,6 +91,42 @@ class HTTP2Answer {
 		state.value.isOver = true;
 		state.unlock();
 		self.changed.wakeAll();
+	}
+
+	/// Hands on the next bytes of the request's body, once the connection has taken those before. The result is an empty queue for the ones
+	/// after them, or null if the server wants no more.
+	@exclusive @blocking(threadWait) @send ByteQueue? giveOutgoing(@exclusive ByteQueue full, string url) {
+		MutexGuard<HTTP2AnswerState> state = self.state.lock();
+		while (state.value.hasOutgoing() && !state.value.isRefused && !state.value.isOver) {
+			self.waitUntil(state, url, null);
+		}
+		if (state.value.isRefused || state.value.isOver) {
+			return null;
+		}
+		ByteQueue? empty = state.value.outgoing.take();
+		state.value.outgoing.put(full);
+		return empty;
+	}
+
+	/// Notes that no more bytes of the request's body come.
+	@send void endOutgoing() {
+		self.state.lock().value.isLast = true;
+	}
+
+	/// The bytes of the request's body that wait, for an `empty` queue.
+	@exclusive @send ByteQueue takeOutgoing(@exclusive ByteQueue empty) {
+		MutexGuard<HTTP2AnswerState> state = self.state.lock();
+		ByteQueue? full = state.value.outgoing.take();
+		state.value.outgoing.put(empty);
+		state.unlock();
+		self.changed.wakeAll();
+		return full || HTTP2AnswerState.newQueue();
+	}
+
+	/// Whether none of these bytes wait and no more come.
+	@send bool isOutgoingOver() {
+		MutexGuard<HTTP2AnswerState> state = self.state.lock();
+		return state.value.isLast && !state.value.hasOutgoing();
 	}
 
 	/// Gives the request back.

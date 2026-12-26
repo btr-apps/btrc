@@ -1,5 +1,7 @@
 //! HTTPTransportWeb: HTTP in a page, whose browser sends the request itself.
 
+import Library.Core.Bytes.ByteQueue;
+import Library.Core.Concurrency.Slot;
 import Library.Core.Memory.Runtime;
 import Library.Net.HTTP;
 import Library.Net.HTTPBodyDecoder;
@@ -9,6 +11,9 @@ import Library.Net.RawHTTPWeb;
 import Library.Net.SocketDeadline;
 import Library.Net.URL;
 import Library.Net.WebSocket;
+
+/// How much of a body is read at once.
+const i64 HTTP_GATHERED_BYTES = 65536;
 
 /// The requests of a browser, for a program with threads, which can wait for the answers.
 ///
@@ -64,11 +69,51 @@ class PlatformHTTPTransport {
 		return HTTPAttempt(head, answer.length, HTTPReceivedBody(answer), null, null);
 	}
 
+	/// The browser takes a body only in full too.
+	@exclusive @send IHTTPBodySink begin(HTTPCall call, @exclusive HTTPRequest request) {
+		return HTTPGatheringSink(self, call, request);
+	}
+
 	@exclusive @send WebSocketSender openWebSocket(HTTPCall call, @exclusive HTTPRequest request, @exclusive @send Function<WebSocketListener(WebSocketSender)> listen) {
 		throw PlatformError("HTTPClient.webSocket", path = call.url.toString(), kind = ErrorKind.Unsupported, detail = "a web page can't wait until the web socket is open");
 	}
 
 	@send void stop(i64 graceMillis) {}
+}
+
+/// Keeps the body of a request in memory until all of it is there.
+class HTTPGatheringSink implements IHTTPBodySink {
+	private const PlatformHTTPTransport transport;
+	private const HTTPCall call;
+	private const Slot<HTTPRequest> request = Slot<HTTPRequest>();
+	private const ByteQueue body = ByteQueue();
+
+	HTTPGatheringSink(PlatformHTTPTransport transport, HTTPCall call, @exclusive HTTPRequest request) {
+		self.transport = transport;
+		self.call = call;
+		self.request.put(request);
+	}
+
+	public MemoryRange<u8> room() {
+		return self.body.room(HTTP_GATHERED_BYTES).sliceTo(HTTP_GATHERED_BYTES);
+	}
+
+	public bool send(i64 count) {
+		self.body.keep(count);
+		return true;
+	}
+
+	@exclusive public HTTPAttempt finish() {
+		HTTPRequest? request = self.request.take();
+		if (request == null) {
+			throw StateError("a request is sent once");
+		}
+		request.body = self.body.takeAll();
+		request.isStreamed = false;
+		return self.transport.run(self.call, request);
+	}
+
+	@noThrow public void letGo() {}
 }
 
 /// The body of an answer that is there in full.

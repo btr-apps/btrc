@@ -15,18 +15,24 @@ import Library.System.Poller;
 /// How many servers a client remembers what they speak.
 const i64 HTTP_KNOWN_ORIGINS = 256;
 
+/// How much of a body that is read while it's sent goes to the session at once. The body has three times as much memory: one part is read,
+/// one waits and one goes out.
+const i64 HTTP2_PIECE_BYTES = 262144;
+
 /// A request on its way out, and its headers in the form of HPACK.
 class HTTP2Sending {
 	const HTTPMethod method;
 	const MemoryRange<u8> headers;
-	/// How long its body is.
+	/// How long its body is, if that doesn't come bit by bit.
 	const i64 length;
+	const bool isStreamed;
 	private const Slot<HTTPRequest> request = Slot<HTTPRequest>();
 
 	HTTP2Sending(@exclusive HTTPRequest request) {
 		self.method = request.method;
 		self.headers = http2HeadersOf(request);
-		self.length = request.body.length;
+		self.length = request.isStreamed ? 0 : request.body.length;
+		self.isStreamed = request.isStreamed;
 		self.request.put(request);
 	}
 
@@ -81,20 +87,38 @@ class HTTP2SharedConnection {
 		return !self.closed.get(MemoryOrder.SequentiallyConsistent);
 	}
 
-	/// Sends `request`, and waits for the head of the answer. A server that sends nothing of its body for
-	/// `readTimeoutMs` has given up.
-	@exclusive @blocking(threadWait) @send HTTPAttempt run(HTTPCall call, @exclusive HTTPRequest request, i32? readTimeoutMs) {
-		string url = call.url.toString();
-		HTTPMethod method = request.method;
-		HTTP2Order order = HTTP2Order(HTTP2Sending(request));
-		HTTP2Answer answer = order.answer;
+	/// Hands a request to the session.
+	@send private void push(@exclusive HTTP2Order order) {
 		self.orders.push(order);
 		// Either this sees that the connection has closed, or `close` finds the request.
 		if (!self.isOpen()) {
 			self.returnOrders();
 		}
 		self.place.call();
-		i64? deadlineNs = call.deadlineNs;
+	}
+
+	/// Sends `request`, and waits for the head of the answer. A server that sends nothing of its body for `readTimeoutMs` has given up.
+	@exclusive @blocking(threadWait) @send HTTPAttempt run(HTTPCall call, @exclusive HTTPRequest request, i32? readTimeoutMs) {
+		HTTPMethod method = request.method;
+		HTTP2Order order = HTTP2Order(HTTP2Sending(request));
+		HTTP2Answer answer = order.answer;
+		self.push(order);
+		return self.awaitAnswer(call, answer, method, call.deadlineNs, readTimeoutMs);
+	}
+
+	/// Begins to send `request`, whose body goes into the result.
+	@exclusive @send IHTTPBodySink begin(HTTPCall call, @exclusive HTTPRequest request, i32? readTimeoutMs) {
+		HTTPMethod method = request.method;
+		i64? length = request.bodyLength;
+		HTTP2Order order = HTTP2Order(HTTP2Sending(request));
+		HTTP2Answer answer = order.answer;
+		self.push(order);
+		return HTTP2BodySink(self, answer, call, method, length, readTimeoutMs);
+	}
+
+	/// Waits for the head of an answer.
+	@exclusive @blocking(threadWait) @send HTTPAttempt awaitAnswer(HTTPCall call, @exclusive HTTP2Answer answer, HTTPMethod method, i64? deadlineNs, i32? readTimeoutMs) {
+		string url = call.url.toString();
 		HTTPResponse? head = null;
 		i64? length = 0;
 		try {
@@ -124,8 +148,8 @@ class HTTP2SharedConnection {
 		return self.hasGivenUp.trySet(true, false);
 	}
 
-	/// Has the session look at how much of the answers was read.
-	@send void noteRead() {
+	/// Has the session look at how much of the answers was read, and at the bodies that are to go out.
+	@send void look() {
 		self.place.call();
 	}
 
@@ -204,7 +228,7 @@ class HTTP2AnswerBody implements IHTTPAnswerBody {
 		self.untold += count;
 		if (self.untold >= H2_CLIENT_WINDOW / 2) {
 			self.untold = 0;
-			self.connection.noteRead();
+			self.connection.look();
 		}
 		return bytes.take(count);
 	}
@@ -216,6 +240,85 @@ class HTTP2AnswerBody implements IHTTPAnswerBody {
 		self.isOver = true;
 		self.answer.giveUp();
 		self.connection.noteGivenUp();
+	}
+}
+
+/// Hands the body of a request to the session of a connection, which sends as much of it as the server allows.
+class HTTP2BodySink implements IHTTPBodySink {
+	private const HTTP2SharedConnection connection;
+	private const HTTP2Answer answer;
+	private const HTTPCall call;
+	private const HTTPMethod method;
+	private const i32? readTimeoutMs;
+	private const Slot<ByteQueue> filling = Slot<ByteQueue>();
+	/// How many bytes the body still has, or null if nobody knows.
+	private i64? left;
+	private bool isWanted = true;
+	private bool isOver = false;
+
+	HTTP2BodySink(HTTP2SharedConnection connection, HTTP2Answer answer, HTTPCall call, HTTPMethod method, i64? length, i32? readTimeoutMs) {
+		self.connection = connection;
+		self.answer = answer;
+		self.call = call;
+		self.method = method;
+		self.left = length;
+		self.readTimeoutMs = readTimeoutMs;
+		self.filling.put(HTTP2AnswerState.newQueue());
+	}
+
+	~HTTP2BodySink() {
+		self.letGo();
+	}
+
+	public MemoryRange<u8> room() {
+		ByteQueue? filling = self.filling.peek();
+		if (filling == null) {
+			throw StateError("the server wants no more of this body");
+		}
+		return filling.room(HTTP2_PIECE_BYTES).sliceTo(HTTP2_PIECE_BYTES);
+	}
+
+	public bool send(i64 count) {
+		i64? left = self.left;
+		if (left != null) {
+			if (count > left) {
+				throw StateError("the body of a request is longer than it said");
+			}
+			self.left = left - count;
+		}
+		ByteQueue? full = self.filling.take();
+		if (full == null) {
+			return false;
+		}
+		full.keep(count);
+		ByteQueue? empty = self.answer.giveOutgoing(full, self.call.url.toString());
+		if (empty == null) {
+			self.isWanted = false;
+			return false;
+		}
+		self.filling.put(empty);
+		self.connection.look();
+		return true;
+	}
+
+	@exclusive public HTTPAttempt finish() {
+		if (self.isWanted) {
+			if ((self.left || 0) > 0) {
+				throw StateError("the body of a request is shorter than it said");
+			}
+			self.answer.endOutgoing();
+			self.connection.look();
+		}
+		self.isOver = true;
+		return self.connection.awaitAnswer(self.call, self.answer, self.method, SocketDeadline.after(self.call.answerTimeoutMs), self.readTimeoutMs);
+	}
+
+	@noThrow public void letGo() {
+		if (!self.isOver) {
+			self.isOver = true;
+			self.answer.giveUp();
+			self.connection.noteGivenUp();
+		}
 	}
 }
 

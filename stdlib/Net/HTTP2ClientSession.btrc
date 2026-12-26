@@ -79,10 +79,10 @@ class HTTP2ClientSession implements IHTTPSession, IHTTP2Streams {
 
 	/// When a stream has waited too long for the server, or `I64_MAX`. Whoever reads the body of an answer looks after its time.
 	private i64 end(HTTP2ClientStream stream) {
-		if (stream.left == 0 && stream.hasAnswer) {
+		if (stream.sentAll ? stream.hasAnswer : stream.waitsForMore) {
 			return I64_MAX;
 		}
-		return after(stream.workedAt, stream.left == 0 ? self.readTimeoutMs : self.writeTimeoutMs) || I64_MAX;
+		return after(stream.workedAt, stream.sentAll ? self.readTimeoutMs : self.writeTimeoutMs) || I64_MAX;
 	}
 
 	public i64? deadline() {
@@ -157,7 +157,7 @@ class HTTP2ClientSession implements IHTTPSession, IHTTP2Streams {
 
 	private void sendHeaders(HTTP2ClientStream stream, ByteQueue output) {
 		self.first.push(stream.sending.headers);
-		HTTP2Frames.addHeaders(output, stream.stream, self.first.waiting(), stream.left == 0, self.link.mostInFrame);
+		HTTP2Frames.addHeaders(output, stream.stream, self.first.waiting(), stream.sentAll, self.link.mostInFrame);
 		self.first.drop(self.first.length);
 	}
 
@@ -177,12 +177,13 @@ class HTTP2ClientSession implements IHTTPSession, IHTTP2Streams {
 		if (back > 0) {
 			HTTP2Frames.addWindowUpdate(wire.output, stream.stream, back);
 		}
+		stream.takeMore(self.now);
 		i64 window = Math.min(self.link.sendWindow, stream.sendWindow);
-		i64 count = Math.min(stream.left, Math.min(window, Math.min(H2_SEND_BYTES, wire.outputRoom())));
-		if (count <= 0) {
+		i64 count = Math.max(0, Math.min(stream.left, Math.min(window, Math.min(H2_SEND_BYTES, wire.outputRoom()))));
+		if (stream.sentAll || (count == 0 && !stream.endsWith(0))) {
 			return back > 0;
 		}
-		HTTP2Frames.addData(wire.output, stream.stream, stream.nextBytes(count), count == stream.left);
+		HTTP2Frames.addData(wire.output, stream.stream, stream.nextBytes(count), stream.endsWith(count));
 		self.link.noteData(count);
 		stream.noteSent(count, self.now);
 		return true;
@@ -247,7 +248,7 @@ class HTTP2ClientSession implements IHTTPSession, IHTTP2Streams {
 	private void finishIfDone(i64 place) {
 		if (self.streams[place].isDone) {
 			HTTP2ClientStream stream = self.remove(place);
-			if (stream.left > 0) {
+			if (!stream.sentAll) {
 				self.early.push(stream.stream);
 			}
 			stream.finish();

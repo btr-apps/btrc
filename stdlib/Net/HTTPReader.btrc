@@ -44,9 +44,9 @@ class HTTPReader implements IHTTPBodySource {
 
 	@inline @realtime i64 buffered { get => self.buffer.length; }
 
-	/// Takes away the time by which everything has to be over.
-	void dropDeadline() {
-		self.deadlineNs = null;
+	/// Sets the time by which everything has to be over.
+	void endAt(i64? deadlineNs) {
+		self.deadlineNs = deadlineNs;
 	}
 
 	private i64 receive(ITransport from, MemoryRange<u8> into, i64? untilNs = null) {

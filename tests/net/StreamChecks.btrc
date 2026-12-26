@@ -1,7 +1,8 @@
-//! Reads the bodies of answers while they come: slowly, in part, into a file, and beside other requests.
+//! Reads the bodies of answers while they come: slowly, in part, into a file, and beside other requests. Reads those of requests while they are sent.
 
+import Library.Core.Concurrency.Atomic;
 import Library.Crypto.X509Certificate;
-import Library.Net.{HTTP, HTTPClient, HTTPFraming, HTTPResponseStream, HTTPServer, TLSConfig};
+import Library.Net.{HTTP, HTTPBody, HTTPClient, HTTPFraming, HTTPResponseStream, HTTPServer, TLSConfig};
 import Library.System.{Directory, File, Path};
 import Library.Testing.Expect;
 import NetChecks.LoadChecks;
@@ -75,25 +76,83 @@ void downloads(HTTPClient client, string url, i64 length) {
 	}
 }
 
-void streams(HTTPServer server, HTTPClient client, string url, i64 length) {
+/// The bytes of a large body, without saying how many they are.
+class Unmeasured implements IHTTPBody {
+	private const i64 size;
+	private const bool isShort;
+	private i64 at = 0;
+
+	/// With `isShort` it says that there's one byte more.
+	Unmeasured(i64 size, bool isShort = false) {
+		self.size = size;
+		self.isShort = isShort;
+	}
+
+	public i64? length { get => self.isShort ? self.size + 1 : null; }
+
+	public i64 read(MemoryRange<u8> into) {
+		// Pieces of different lengths, so that chunks and frames of all kinds come out.
+		i64 count = Math.min(self.size - self.at, Math.min(into.length, 1 + self.at % PIECE_BYTES));
+		fillBody(into.sliceTo(count), self.at);
+		self.at += count;
+		return count;
+	}
+
+	public bool startAgain() {
+		return false;
+	}
+}
+
+/// Sends a file and a body of unknown length, breaks one off, and tries some that the server refuses or sends elsewhere.
+void uploads(HTTPClient client, string url, string path, i64 length) {
+	Atomic<i64> last = Atomic<i64>(0);
+	HTTPResponse? answer = client.upload(f"{url}/look", path, (done, all) => {
+		last.set(done);
+		return all == length;
+	}, method = HTTPMethod.Post);
+	Expect.equal(answer?.bodyText(), f"{length} true");
+	Expect.equal(last.get(), length);
+	Expect.isTrue(client.upload(f"{url}/look", path, (done, all) => done < length / 2, method = HTTPMethod.Post) == null);
+
+	HTTPResponseStream looked = client.open(HTTPMethod.Post, f"{url}/look", from = Unmeasured(length));
+	try {
+		Expect.equal(string.fromBytes(looked.readAll(100)), f"{length} true");
+	} finally {
+		looked.close();
+	}
+	Expect.throws(() => {
+		client.open(HTTPMethod.Post, f"{url}/look", from = Unmeasured(length, true)).close();
+	}, "the body of a request is shorter than it said");
+
+	HTTPResponse? refused = client.upload(f"{url}/none", path);
+	Expect.isTrue(refused != null && refused.statusCode == 404);
+	Expect.equal(client.upload(f"{url}/moved", path, method = HTTPMethod.Post)?.bodyText(), f"{length} true");
+	Expect.throws(() => {
+		client.open(HTTPMethod.Post, f"{url}/moved", from = Unmeasured(length)).close();
+	}, "its body can't be read twice");
+	Expect.equal(client.get(f"{url}/files/small").bodyText(), "small");
+}
+
+void streams(HTTPServer server, HTTPClient client, string url, string path, i64 length) {
 	readsSlowly(client, url, length);
 	leaves(client, url);
 	downloads(client, url, length);
+	uploads(client, url, path, length);
 	client.stop();
 	server.stop(LIMIT_MS);
 }
 
 public void checkStreams(Report report, i64 megabytes) {
 	i64 length = megabytes * MEGABYTE;
-	report.check(f"client: {megabytes} MB read as they come over HTTP/1.1", () => withLarge(length, (routes) => {
+	report.check(f"client: {megabytes} MB read as they come over HTTP/1.1", () => withLarge(length, (routes, path) => {
 		HTTPServer server = HTTPServer.start(ownAddress(false), routes);
-		streams(server, HTTPClient(), f"http://{server.address}", length);
+		streams(server, HTTPClient(), f"http://{server.address}", path, length);
 	}));
-	report.check(f"client: {megabytes} MB read as they come over HTTP/2 and TLS", () => withLarge(length, (routes) => {
+	report.check(f"client: {megabytes} MB read as they come over HTTP/2 and TLS", () => withLarge(length, (routes, path) => {
 		string certificate = File.readText(CERTIFICATE);
 		HTTPServer server = HTTPServer.start(ownAddress(false), routes, tls = TLSServerConfig.fromPEM(certificate, File.readText(KEY)));
 		HTTPClientConfig config = HTTPClientConfig();
 		config.pinnedRootsDER = [X509Certificate.parsePEMBundle(certificate)[0].rawDER];
-		streams(server, HTTPClient(config), f"https://localhost:{server.address.port}", length);
+		streams(server, HTTPClient(config), f"https://localhost:{server.address.port}", path, length);
 	}));
 }

@@ -35,8 +35,9 @@ import Library.Net.HTTPFraming;
 			HPACKEncoder.add(block, name, value);
 		}
 	}
-	if (HTTPCodec.needsLength(request.method) || !request.body.isEmpty) {
-		HPACKEncoder.addNumber(block, HPACK_CONTENT_LENGTH, request.body.length);
+	i64? length = request.bodyLength;
+	if (length != null && (length > 0 || HTTPCodec.needsLength(request.method))) {
+		HPACKEncoder.addNumber(block, HPACK_CONTENT_LENGTH, length);
 	}
 	return block.waiting().clone();
 }
@@ -50,8 +51,13 @@ class HTTP2ClientStream implements IHeaderReceiver {
 	private const HTTPLimits limits;
 	private HTTP2Window window = HTTP2Window(H2_CLIENT_WINDOW);
 	i64 sendWindow { get; private set; }
-	/// How many bytes of the request's body went out.
+	/// How many bytes of the request's body went out, if that was there in full.
 	private i64 sent = 0;
+	/// What has come of a body that is read while it's sent, and whether that is the end of it.
+	private const Slot<ByteQueue> outgoing = Slot<ByteQueue>();
+	private bool isLast;
+	/// Whether the server has heard that this is all of the request.
+	bool sentAll { get; private set; } = false;
 	/// When the request began, and when something of it went out or something of the answer came last.
 	const i64 begunAt;
 	i64 workedAt { get; private set; }
@@ -82,7 +88,10 @@ class HTTP2ClientStream implements IHeaderReceiver {
 		self.limits = limits;
 		self.begunAt = now;
 		self.workedAt = now;
+		self.isLast = !sending.isStreamed;
+		self.sentAll = !sending.isStreamed && sending.length == 0;
 		self.coming.put(HTTP2AnswerState.newQueue());
+		self.outgoing.put(HTTP2AnswerState.newQueue());
 	}
 
 	/// Lets this side send `count` more bytes, or fewer if that is less than zero. Returns false if that is more than there can be.
@@ -91,17 +100,50 @@ class HTTP2ClientStream implements IHeaderReceiver {
 		return self.sendWindow <= H2_LARGEST_WINDOW;
 	}
 
-	/// How many bytes of the request's body are still to be sent.
-	i64 left { get => self.sending.length - self.sent; }
+	/// Takes more of a body that is read while it's sent, if nothing is left of what came before.
+	void takeMore(i64 now) {
+		if (self.isLast || self.left > 0) {
+			return;
+		}
+		ByteQueue? empty = self.outgoing.take();
+		if (empty != null) {
+			self.outgoing.put(self.order.answer.takeOutgoing(empty));
+			self.isLast = self.order.answer.isOutgoingOver();
+			if (self.left > 0 || self.isLast) {
+				self.workedAt = now;
+			}
+		}
+	}
+
+	/// Whether this side waits for the program to read more of the request's body.
+	bool waitsForMore { get => !self.isLast && self.left == 0; }
+
+	/// How many bytes of the request's body can be sent now.
+	i64 left { get => self.sending.isStreamed ? self.waitingBytes() : self.sending.length - self.sent; }
+
+	private i64 waitingBytes() {
+		ByteQueue? outgoing = self.outgoing.peek();
+		return outgoing == null ? 0 : outgoing.length;
+	}
+
+	/// Whether nothing follows the next `count` bytes.
+	bool endsWith(i64 count) {
+		return self.isLast && count == self.left;
+	}
 
 	/// The next `count` of them.
 	const MemoryRange<u8> nextBytes(i64 count) {
-		return self.sending.part(self.sent, count);
+		return self.sending.isStreamed ? self.outgoing.peek()?.waiting(count) || MemoryRange.allocate<u8>(0) : self.sending.part(self.sent, count);
 	}
 
 	/// Notes that they went out.
 	void noteSent(i64 count, i64 now) {
-		self.sent += count;
+		self.sentAll = self.endsWith(count);
+		if (self.sending.isStreamed) {
+			self.outgoing.peek()?.drop(count);
+		} else {
+			self.sent += count;
+		}
 		self.sendWindow -= count;
 		self.workedAt = now;
 	}

@@ -1,12 +1,21 @@
 //! HTTP1ClientConnection: a client's connection for HTTP/1.1, which carries one request after the other.
 
+import Library.Core.Bytes.Hex;
 import Library.Core.Concurrency.Slot;
 import Library.Net.HTTP;
 import Library.Net.HTTPBodyDecoder;
+import Library.Net.HTTPCall;
 import Library.Net.HTTPExchange;
 import Library.Net.HTTPFraming;
 import Library.Net.HTTPKeptConnections;
 import Library.Net.HTTPSocket;
+import Library.Net.SocketDeadline;
+
+/// How much of a body that is read while it's sent goes out at once.
+const i64 HTTP_PIECE_BYTES = 65536;
+/// The size of a chunk, in eight digits, and the end of its line.
+const i64 HTTP_CHUNK_HEAD_BYTES = 10;
+const string HTTP_LINE_END = "\r\n";
 
 /// Whoever has it has it alone.
 class HTTP1ClientConnection {
@@ -28,6 +37,12 @@ class HTTP1ClientConnection {
 		self.exchange = HTTPExchange(self.socket.stream, request.method, limits, false, deadlineNs);
 		self.exchange.send(HTTPCodec.encodeRequestHead(request), request.body, true);
 		return self.exchange.receiveHead();
+	}
+
+	/// Sends what comes before the body of `request`, which follows bit by bit.
+	void beginStreamed(HTTPRequest request, HTTPLimits limits) {
+		self.exchange = HTTPExchange(self.socket.stream, request.method, limits);
+		self.exchange.begin(HTTPCodec.encodeRequestHead(request));
 	}
 
 	/// Whether anything of an answer has come.
@@ -91,5 +106,94 @@ class HTTP1AnswerBody implements IHTTPAnswerBody {
 		try {
 			self.finish();
 		} catch (IError ignored) {}
+	}
+}
+
+/// Sends the body of a request over HTTP/1.1. If nobody knows its length, it goes out in chunks (RFC 9112, 7.1).
+class HTTP1BodySink implements IHTTPBodySink {
+	private const Slot<HTTP1ClientConnection> connection = Slot<HTTP1ClientConnection>();
+	private const Slot<HTTPRequest> request = Slot<HTTPRequest>();
+	private const HTTPKeptConnections kept;
+	private const HTTPCall call;
+	/// Memory for a piece of the body, with the size of a chunk in front of it and the end of one behind.
+	private MemoryRange<u8> memory = MemoryRange.allocate<u8>(HTTP_CHUNK_HEAD_BYTES + HTTP_PIECE_BYTES + 2);
+	/// How many bytes the body still has, or null if nobody knows.
+	private i64? left;
+	private bool isWanted = true;
+
+	HTTP1BodySink(@exclusive HTTP1ClientConnection connection, @exclusive HTTPRequest request, HTTPKeptConnections kept, HTTPCall call) {
+		self.kept = kept;
+		self.call = call;
+		self.left = request.bodyLength;
+		self.connection.put(connection);
+		self.request.put(request);
+	}
+
+	~HTTP1BodySink() {
+		self.letGo();
+	}
+
+	/// Sends the head of the request.
+	void begin(HTTPLimits limits) {
+		HTTPRequest? request = self.request.peek();
+		if (request != null) {
+			self.connection.peek()?.beginStreamed(request, limits);
+		}
+	}
+
+	private HTTPExchange answer() {
+		HTTPExchange? answer = self.connection.peek()?.answer();
+		if (answer == null) {
+			throw StateError("the connection is closed");
+		}
+		return answer;
+	}
+
+	public MemoryRange<u8> room() {
+		return self.memory.subrange(HTTP_CHUNK_HEAD_BYTES, HTTP_PIECE_BYTES);
+	}
+
+	public bool send(i64 count) {
+		i64? left = self.left;
+		i64 end = HTTP_CHUNK_HEAD_BYTES + count;
+		if (left == null) {
+			for (i64 i = 0; i < HTTP_CHUNK_HEAD_BYTES - 2; i += 1) {
+				self.memory[i] = Hex.encodeNibbleLower(u8((count >> (28 - 4 * i)) & 15));
+			}
+			self.memory.copyRange(HTTP_CHUNK_HEAD_BYTES - 2, HTTP_LINE_END.toBytes(), 0, 2);
+			self.memory.copyRange(end, HTTP_LINE_END.toBytes(), 0, 2);
+			self.isWanted = self.answer().sendMore(self.memory.sliceTo(end + 2), false);
+			return self.isWanted;
+		}
+		if (count > left) {
+			throw StateError("the body of a request is longer than it said");
+		}
+		self.left = left - count;
+		self.isWanted = self.answer().sendMore(self.memory.subrange(HTTP_CHUNK_HEAD_BYTES, count), false);
+		return self.isWanted;
+	}
+
+	@exclusive public HTTPAttempt finish() {
+		if (self.isWanted) {
+			if ((self.left || 0) > 0) {
+				throw StateError("the body of a request is shorter than it said");
+			}
+			self.answer().sendMore((self.left == null ? "0\r\n\r\n" : "").toBytes(), true);
+		}
+		self.answer().endAt(SocketDeadline.after(self.call.answerTimeoutMs));
+		HTTPResponse head = self.answer().receiveHead();
+		self.answer().endAt(null);
+		i64? length = self.answer().length;
+		HTTPRequest? request = self.request.take();
+		HTTP1ClientConnection? connection = self.connection.take();
+		if (connection == null || request == null) {
+			throw StateError("the connection is closed");
+		}
+		bool mayKeep = !request.headers.lists("Connection", "close");
+		return HTTPAttempt(head, length, HTTP1AnswerBody(connection, self.kept, self.call.origin(), mayKeep), request, null);
+	}
+
+	@noThrow public void letGo() {
+		self.connection.take()?.close(false);
 	}
 }
