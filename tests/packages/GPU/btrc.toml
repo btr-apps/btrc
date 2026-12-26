@@ -1,0 +1,4 @@
+# Tests. Most were moved from Python by move.py.
+[package]
+name = "GPUTests"
+stdlib = ["Library.Core", "Library.GPU", "Library.Geometry", "Library.System", "Library.Testing"]

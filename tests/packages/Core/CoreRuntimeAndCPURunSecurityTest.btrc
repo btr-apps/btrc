@@ -1,0 +1,96 @@
+//! Moved from test_security_core.TestCoreRuntimeAndCPURunSecurity.
+
+import Library.Core.Collections.Handle;
+import Library.Core.Concurrency.{Atomic, Parallel};
+import Library.Core.GPU.{CPUShader, GPUArguments};
+import Library.Testing.Test;
+
+@gpu(compute) public void writeOne(ReadWriteBuffer<u32> out) {
+	if (GPU.globalId().x == 0) {
+		out[0] = 42;
+	}
+}
+
+class NoTextures implements ICPUTextures {
+	public NoTextures() {}
+	@send public u32x4 texel(i32 slot, CPUTexel kind, u32x3 at, u32 level) { return u32x4(0); }
+	@send public f32x4 filtered(i32 slot, i32 sampler, f32x3 at, i32 layer, f32 level) { return f32x4(0.0); }
+	@send public f32x4 sampled(i32 slot, i32 sampler, f32x3 at, i32 layer) { return f32x4(0.0); }
+	@send public void store(i32 slot, u32x2 at, f32x4 color) {}
+	@send public u32x3 size(i32 slot, u32 level) { return u32x3(0); }
+}
+
+void bindTemporary(CPURun run) {
+	MemoryRange<u8> temp = MemoryRange.allocate<u8>(16);
+	run.setMemory(0, temp);
+}
+
+@test void cpurunStageUafOverflowAndParallelRangeOverflow() {
+	Test.prints(["range_ok", "empty_ok", "retain_ok", "stage_ok", "disp_ok", "pix_ok"]);
+	// 1. Parallel.forRange overflow check.
+	bool rangeOverflow = false;
+	try {
+		Parallel.forRange(I64_MIN, I64_MAX, (i64 i) => {});
+	} catch (InvalidArgumentError ignored) {
+		rangeOverflow = true;
+	}
+	Console.print(rangeOverflow ? "range_ok" : "range_bad");
+
+	// 2. Empty string switch + empty subrange (no NULL UB).
+	string empty = "";
+	i64 sw = 0;
+	switch (empty) {
+		case "a": sw = 1;
+		case "": sw = 2;
+		default: sw = 3;
+	}
+	MemoryRange<u8> z = MemoryRange.allocate<u8>(0).subrange(0, 0);
+	Console.print(sw == 2 && z.length == 0 ? "empty_ok" : "empty_bad");
+
+	// 3. CPURun stage confusion, UAF retention, dispatch overflow, and setPixel bounds.
+	CPUShader? maybe = GPUArguments.onCPU(GPU.call(writeOne, GPUArguments.buffer<ReadWriteBuffer<u32>, u8>(Handle<u8>(1))));
+	if (maybe == null) {
+		Console.print("no_cpu_shader");
+		return;
+	}
+	CPUShader compute = maybe;
+	CPURun run = CPURun(NoTextures());
+	// Retain slot memory after bindTemporary returns (would UAF without keptMemory).
+	bindTemporary(run);
+	run.dispatch(compute, 1, 1, 1);
+	Console.print("retain_ok");
+
+	// Compute shader rejected by pixel() and vertices().
+	bool stageBad = false;
+	try {
+		run.pixel(compute);
+	} catch (InvalidArgumentError ignored) {
+		stageBad = true;
+	}
+	bool vertBad = false;
+	try {
+		CPUVertices v = CPUVertices(MemoryRange.allocate<f32x4>(1), MemoryRange.allocate<f32x4>(16), MemoryRange.allocate<u32x4>(16));
+		run.vertices(compute, v, 0, 1, 0);
+	} catch (InvalidArgumentError ignored) {
+		vertBad = true;
+	}
+	Console.print(stageBad && vertBad ? "stage_ok" : "stage_bad");
+
+	// Dispatch group count overflow rejected.
+	bool dispOverflow = false;
+	try {
+		run.dispatch(compute, I32_MAX, I32_MAX, 4);
+	} catch (InvalidArgumentError ignored) {
+		dispOverflow = true;
+	}
+	Console.print(dispOverflow ? "disp_ok" : "disp_bad");
+
+	// Undersized CPUPixel rejected.
+	bool pixSmall = false;
+	try {
+		run.setPixel(CPUPixel(MemoryRange.allocate<f32x4>(1), MemoryRange.allocate<f32x4>(1), MemoryRange.allocate<u32x4>(1), MemoryRange.allocate<f32x4>(1), MemoryRange.allocate<f32x4>(1), MemoryRange.allocate<f32x4>(1), MemoryRange.allocate<u32x4>(1)));
+	} catch (InvalidArgumentError ignored) {
+		pixSmall = true;
+	}
+	Console.print(pixSmall ? "pix_ok" : "pix_bad");
+}

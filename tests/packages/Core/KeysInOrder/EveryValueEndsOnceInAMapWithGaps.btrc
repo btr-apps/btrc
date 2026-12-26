@@ -1,0 +1,78 @@
+//! Moved from test_core_maps.KeysInOrder.
+
+import Library.Testing.Test;
+
+class Item {
+	public i64 id;
+	Function<void(i64)>? end;
+	public Item? other = null;
+	public static i64 failed = 0;
+	public Item(i64 id, Function<void(i64)>? end = null) {
+		self.id = id;
+		self.end = end;
+	}
+	public ~Item() {
+		try {
+			Function<void(i64)>? end = self.end;
+			if (end != null) {
+				end(self.id);
+			}
+		} catch (IError error) {
+			Item.failed += 1;
+		}
+	}
+}
+
+string ids(IIterable<Item> items) {
+	StringBuilder out = StringBuilder();
+	for item in items {
+		out.append(f"{item.id} ");
+	}
+	return out.toString();
+}
+
+i64 idOf(Item? item) {
+	return item == null ? 0 : item.id;
+}
+
+struct Pair {
+	public Item first;
+	public Item? second = null;
+	public Pair(Item first) { self.first = first; }
+}
+
+enum Choice { Neither, One(Item item), Both(string text, Item item) }
+
+class Count { public static i64 ended = 0; }
+
+void use<V>(string name, Function<V(Item)> valueOf) {
+	Count.ended = 0;
+	Function<void(i64)> end = (id) => { Count.ended += 1; };
+	Map<i64, V> map = Map<i64, V>();
+	for (i64 id = 1; id <= 100; id += 1) { map[id] = valueOf(Item(id, end)); }
+	for (i64 id = 3; id <= 100; id += 3) { map.remove(id); }
+	i64 first = Count.ended;
+	// The first number closes the gaps, and the next removals make new ones.
+	map.keyAt(0);
+	map[200] = valueOf(Item(200, end));
+	for (i64 id = 1; id <= 100; id += 3) { map.remove(id); }
+	i64 second = Count.ended - 1;
+	map = Map<i64, V>();
+	Console.print(f"{name} {first} {second} {Count.ended}");
+}
+
+void run() {
+	use<Pair>("structs", (item) => Pair(item));
+	use<Choice>("enums", (item) => item.id % 2 == 0 ? Choice.One(item) : Choice.Both("both", item));
+	use<Function<i64()>>("functions", (item) => () => item.id);
+	use<Item?>("objects or null", (item) => item);
+}
+
+@test void everyValueEndsOnceInAMapWithGaps() {
+	Test.prints([
+		"structs 33 66 101", "enums 33 66 101", "functions 33 66 101", "objects or null 33 66 101",
+		"errors in destructors: 0",
+	]);
+	run();
+	Console.print(f"errors in destructors: {Item.failed}");
+}

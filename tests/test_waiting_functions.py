@@ -56,6 +56,9 @@ NOT_HERE = {
     "getrandom": "waits only while the system starts",
     "NSApplication.nextEventMatchingMask:untilDate:inMode:dequeue:": "the event loop itself, which gives it a date that is over",
     "NSPasteboard.stringForType:": "asks the program that has the text, which has given it already unless it only promised it",
+    "MsgWaitForMultipleObjectsEx": "the event loop itself, which sleeps there until there's something to do",
+    "SendMessageW": "for a window of its own thread it's a call",
+    "OpenClipboard": "fails at once while another program has the clipboard",
 }
 
 # The packages of system functions, where each one has to be in a list, and the words that a waiting function of a framework has.
@@ -72,6 +75,7 @@ SOUNDS_ONLY = """
     NSNotificationCenter.addObserverForName:object:queue:usingBlock:
     NSApplication.sendEvent: NSSearchField.setSendsSearchStringImmediately: NSGraphicsContext.flushGraphics CGContextFlush pw_stream_connect NSAutoreleasePool.drain
     IDXGISwapChain3_GetFrameLatencyWaitableObject HTMLDialogElement.open HTMLDialogElement.showModal HTMLInputElement.setAccept
+    GdiFlush IFileOpenDialog_GetResults ShutdownBlockReasonCreate ShutdownBlockReasonDestroy
     UIApplication.openSessions UIDocumentPickerViewController.initForOpeningContentTypes:asCopy: UIGestureRecognizer.setDelaysTouchesEnded:
     UISceneWillConnectNotification UISceneDidDisconnectNotification UIView.setAccessibilityElementsBlock: UIView.setAccessibilityValueBlock:
     UIView.setAccessibilityViewIsModal:
@@ -79,6 +83,8 @@ SOUNDS_ONLY = """
     UIViewController.sheetPresentationController UIViewController.setModalPresentationStyle: UIPresentationController.setDelegate:
     UISheetPresentationController.setDetents: UISheetPresentationController.invalidateDetents
     UISheetPresentationController.setPrefersGrabberVisible: UISheetPresentationControllerDetent.customDetentWithIdentifier:resolver:
+    adw_bottom_sheet_get_open adw_bottom_sheet_set_open g_application_get_dbus_connection g_signal_connect_closure g_signal_handler_disconnect
+    gtk_file_dialog_open_finish gtk_file_dialog_open_multiple_finish gtk_window_present
     android/os/Handler.sendEmptyMessage android/os/Handler.sendEmptyMessageDelayed android/view/View.sendAccessibilityEvent
     android/view/ViewGroup.setTouchscreenBlocksFocus android/graphics/Paint$Join.valueOf android/graphics/Paint.setStrokeJoin
     android/content/res/TypedArray.getDrawable android/widget/Switch.setThumbDrawable android/widget/Switch.setTrackDrawable

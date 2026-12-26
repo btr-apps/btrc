@@ -1,0 +1,372 @@
+//! Win32Application: an app of Windows, with its windows and its event loop.
+
+import Library.Commands.{Command, Commands};
+import Library.Core.Concurrency.MainQueue;
+import Library.Core.Time.Clock;
+import Library.Geometry.Rect;
+import Library.Interop.Windows.WideString;
+import Library.System.EndRequest;
+import Library.UI.Input.Keymap;
+import Library.UI.Backends.{UIBackend, Win32Backend, Win32Constants, Win32Frames, Win32Palette, Win32Program, Win32Taskbar, Win32Window};
+import Library.UI.Win32.{RawCommonControls, RawWin32};
+import Library.UI.Services.{UIServices, Win32Services};
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.{Session, Values};
+
+/// How long the end of the app can take when the session ends, and how much earlier than Windows' own limit it's over, in milliseconds.
+const i64 LONGEST_END_MILLIS = 4000;
+const i64 SPARE_MILLIS = 1000;
+
+struct Win32Place {
+	const u64 number;
+	const Win32Backend backend;
+
+	@noThrow Win32Place(u64 number, @closes Win32Backend backend) {
+		self.number = number;
+		self.backend = backend;
+	}
+}
+
+class Win32Application implements IUIApplication {
+	private const Vector<Win32Place> places = [];
+	/// What the windows need of Windows, once the app runs.
+	private Win32Program? program = null;
+	/// A window that is never seen, while the app runs. Other threads post to it, which reaches this one also while Windows has a loop of
+	/// its own.
+	private HWND? bell = null;
+	private u64 made = 0;
+	/// The message that is handled now.
+	private const MSG next = MSG();
+
+	/// Whether a function of the app runs that got a value from another thread.
+	private bool isTaking = false;
+	/// Until when the app has to be done, since the session ends, or null.
+	private i64? endsBy = null;
+
+	Win32Application() {}
+
+	public bool isApple { get => false; }
+	public IUIServices services { get => self.given; }
+	private const Win32Services given = Win32Services();
+	/// The message that says that the taskbar was started anew.
+	private u32 newTaskbar = 0;
+	/// Opens one more window, in an app that has such a one.
+	private Function<void()>? another = null;
+
+	public bool hasManyWindows { get => true; }
+
+	/// A program without a package can't know what a package would say.
+	public bool? isPackedForManyWindows { get => null; }
+
+	/// What Windows does with these keys, whatever window has them. It keeps every key with the Windows key too.
+	public bool keepsKeys(string shortcut) {
+		return KeyChord.parse(shortcut).meta == true || isOneOfKeys(shortcut, ["Alt+F4", "Alt+Tab", "Alt+Shift+Tab", "Ctrl+Alt+Tab", "Alt+Escape", "Alt+Space", "Ctrl+Escape", "Ctrl+Shift+Escape", "Ctrl+Alt+Delete"], false);
+	}
+
+	public void run(Function<void()> open, Function<void()>? another, Function<void()> end) {
+		if (another != null && askRunningApp()) {
+			return;
+		}
+		self.another = another;
+		Win32Calls calls = Win32Calls((window, message, first, second, _id, _own) => {
+			return @weak(self)?.takeCall(window, message, first, second) || 0;
+		});
+		try {
+			Win32Program program = Win32Program();
+			self.program = program;
+			self.runWith(program, calls, open, end);
+		} finally {
+			calls.close();
+		}
+	}
+
+	private void runWith(Win32Program program, Win32Calls calls, Function<void()> open, Function<void()> end) {
+		try {
+			HWND bell = program.openHidden(nameOfApp());
+			followCalls(calls, bell, 0, 0);
+			self.bell = bell;
+			MainThread.wakeWith(() => {
+				PostMessageW(bell, WM_APP_WAKE, 0, 0);
+			});
+			self.newTaskbar = RegisterWindowMessageW(utf8ToWideNullTerminated("TaskbarCreated"));
+			self.given.onBar = () => self.showBar();
+			self.given.begin(program, bell);
+			open();
+			if (self.another != null) {
+				offerWindowInTaskbar();
+			}
+			while (!self.places.isEmpty) {
+				self.handleNext(program);
+				self.closeLeft();
+			}
+		} finally {
+			self.given.end();
+			end();
+			for place in self.places {
+				place.backend.close();
+			}
+			self.places.clear();
+			HWND? bell = self.bell;
+			self.bell = null;
+			self.another = null;
+			if (bell != null) {
+				DestroyWindow(bell);
+			}
+		}
+	}
+
+	/// The message comes after the handler that asks. It also comes while a menu or a dialog is open.
+	@noThrow public void askForWindow() {
+		HWND? bell = self.bell;
+		try {
+			if (bell != null) {
+				PostMessageW(bell, WM_APP_WINDOW, 0, 0);
+			}
+		} catch (IError ignored) {}
+	}
+
+	/// Handles what other threads have posted: that a refresh of a display has come, that they have values for this one, or that the
+	/// app needs one more window.
+	@noThrow private i64 takeCall(u64 window, u32 message, u64 first, i64 second) {
+		try {
+			switch (message) {
+				case WM_APP_FRAME:
+					self.showFrame(first);
+					self.finishWork();
+					return 0;
+				case WM_APP_WAKE:
+					self.takeNow();
+					self.finishWork();
+					return 0;
+				case WM_QUERYENDSESSION:
+					// Each window says for itself whether it may close.
+					self.sayWhatRuns();
+					return 1;
+				case WM_ENDSESSION:
+					if (first == 0) {
+						// Another app has said no.
+						self.takeReasonsAway();
+						return 0;
+					}
+					EndRequest.send();
+					self.endsBy = Clock.monotonicNanos() + Math.clamp(hangingMillis() - SPARE_MILLIS, 0, LONGEST_END_MILLIS) * 1000000;
+					self.finishWork();
+					return 0;
+				case WM_APP_WINDOW:
+					Function<void()>? another = self.another;
+					if (another != null) {
+						another();
+					}
+					return 0;
+				case WM_APP_ASK:
+					self.given.takeWork();
+					return 0;
+				case WM_APP_TRAY:
+					self.given.takeTray(u32(first), u32(second & 0xFFFFFFFF));
+					return 0;
+				case WM_MEASUREITEM, WM_DRAWITEM:
+					Win32Program? program = self.program;
+					i64? answer = program == null ? null : program.menus.answer(message, second);
+					return answer || passToWindow(window, message, first, second);
+				case WM_SETTINGCHANGE, WM_SYSCOLORCHANGE, WM_DWMCOLORIZATIONCOLORCHANGED:
+					self.takeChoices();
+					return passToWindow(window, message, first, second);
+				default:
+					if (message == self.newTaskbar) {
+						self.given.renewTrays(true);
+					}
+					return passToWindow(window, message, first, second);
+			}
+		} catch (IError error) {
+			self.program?.keep(error);
+			return 0;
+		}
+	}
+
+	/// Gives the app what other threads have for it. Windows' loop is woken once more if something may be left.
+	private void takeNow() {
+		bool isInside = self.isTaking;
+		self.isTaking = true;
+		try {
+			HWND? bell = self.bell;
+			if (!takeValues() && bell != null) {
+				PostMessageW(bell, WM_APP_WAKE, 0, 0);
+			}
+		} finally {
+			self.isTaking = isInside;
+		}
+	}
+
+	/// The commands of the app, or null while it has no window.
+	private Commands? commands {
+		get {
+			for place in self.places {
+				UISession? session = place.backend.session;
+				if (session != null) {
+					return session.commands;
+				}
+			}
+			return null;
+		}
+	}
+
+	/// Does what is left when the session of the person ends: what the app wants to do at its end, and the commands that still work, such
+	/// as one that saves a file. Windows can end the program as soon as it has the answer to its message, so this happens before that.
+	/// Only a function of the app that is in the middle of something can't be waited for. Then this is called again right after it.
+	private void finishWork() {
+		i64? endsBy = self.endsBy;
+		Commands? commands = self.commands;
+		if (endsBy == null || self.isTaking || commands != null && commands.isRunning) {
+			return;
+		}
+		self.endsBy = null;
+		try {
+			self.takeNow();
+			self.sayWhatRuns();
+			commands?.waitForRuns(Math.max(0, endsBy - Clock.monotonicNanos()));
+		} finally {
+			self.takeReasonsAway();
+		}
+	}
+
+	/// Lets Windows show a person who shuts down what the app still does, with the names of its commands.
+	private void sayWhatRuns() {
+		Commands? commands = self.commands;
+		if (commands == null || commands.working.isEmpty) {
+			return;
+		}
+		string names = string.join(commands.working.map<string>((each) => each.label.isEmpty ? each.name : each.label), ", ");
+		for place in self.places {
+			if (!place.backend.window.isClosed) {
+				ShutdownBlockReasonCreate(place.backend.window.handle(), utf8ToWideNullTerminated(names));
+			}
+		}
+	}
+
+	private void takeReasonsAway() {
+		for place in self.places {
+			if (!place.backend.window.isClosed) {
+				ShutdownBlockReasonDestroy(place.backend.window.handle());
+			}
+		}
+	}
+
+	private void showFrame(u64 number) {
+		for place in self.places {
+			if (place.number == number) {
+				// The session gives the app the values of other threads before a picture.
+				bool isInside = self.isTaking;
+				self.isTaking = true;
+				try {
+					place.backend.showFrame();
+				} finally {
+					self.isTaking = isInside;
+				}
+				return;
+			}
+		}
+	}
+
+	/// Windows says that some setting has changed. So this looks at those that an app follows.
+	private void takeChoices() {
+		Win32Program? program = self.program;
+		if (program == null) {
+			return;
+		}
+		Win32Choices before = program.choices;
+		if (program.readChoices()) {
+			for place in self.places {
+				place.backend.takeChoices(before);
+			}
+			self.given.renewTrays(false);
+		}
+	}
+
+	private void showBar() {
+		for place in self.places {
+			place.backend.showBar(self.given.bar);
+		}
+	}
+
+	/// Sleeps until messages come, and handles all that are there.
+	private void handleNext(Win32Program program) {
+		MsgWaitForMultipleObjectsEx(0, WITHOUT_END, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+		MSG next = self.next;
+		while (PeekMessageW(next, 0, 0, PM_REMOVE) != 0) {
+			Win32Place? place = self.placeOf(next);
+			if (place == null || !self.takeInput(place.backend, next)) {
+				TranslateMessage(next);
+				DispatchMessageW(next);
+			}
+			program.rethrow();
+			if (place != null && !isWheel(next.message)) {
+				place.backend.takeChanges();
+			}
+			self.finishWork();
+		}
+	}
+
+	/// The window that a key, a button of the pointer or a turn of the wheel is for, or null for any other message.
+	private Win32Place? placeOf(MSG next) {
+		u32 message = next.message;
+		if ((message < WM_KEYDOWN || message > WM_SYSDEADCHAR) && (message < WM_LBUTTONDOWN || message > WM_MOUSEHWHEEL)) {
+			return null;
+		}
+		u64 window = next.hwnd?.rawAddress() || 0;
+		for place in self.places {
+			if (place.backend.has(window)) {
+				return place;
+			}
+		}
+		return null;
+	}
+
+	/// Gives a key, a press or a turn of the wheel to its window before Windows does. True if Windows shouldn't get it.
+	private bool takeInput(Win32Backend backend, MSG next) {
+		u64 window = next.hwnd?.rawAddress() || 0;
+		switch (next.message) {
+			case WM_KEYDOWN, WM_SYSKEYDOWN:
+				return backend.takeKey(window, next.wParam, next.lParam);
+			case WM_LBUTTONDOWN, WM_LBUTTONDBLCLK:
+				return backend.takePress(window, next.lParam);
+			default:
+				return isWheel(next.message) && backend.takeWheel(window, lowHalf(next.lParam), highHalf(next.lParam), highHalf(i64(next.wParam)), next.message == WM_MOUSEHWHEEL);
+		}
+	}
+
+	/// Ends the windows that a person has closed.
+	private void closeLeft() {
+		for (i64 i = self.places.length - 1; i >= 0; i -= 1) {
+			Win32Place place = self.places[i];
+			if (place.backend.window.isLeft) {
+				self.places.removeAt(i);
+				place.backend.session?.closeAtOnce();
+				place.backend.close();
+			}
+		}
+	}
+
+	public OpenedWindow openWindow(string title, f64 width, f64 height) {
+		Win32Program? program = self.program;
+		HWND? bell = self.bell;
+		if (program == null || bell == null) {
+			throw StateError("a window opens while the app runs");
+		}
+		ThemeMode theme = program.choices.theme;
+		self.made += 1;
+		Win32Place place = Win32Place(self.made, Win32Backend(program, title, width, height, theme, bell, self.made));
+		self.places.push(place);
+		place.backend.showBar(self.given.bar);
+		Win32Window window = place.backend.window;
+		var (rate, scale) = window.display;
+		return OpenedWindow(place.backend, window.contentSize, rate || RATE_WITHOUT_DISPLAY, scale, theme, place.backend);
+	}
+}
+
+bool isWheel(u32 message) {
+	return message == WM_MOUSEWHEEL || message == WM_MOUSEHWHEEL;
+}
+
+IUIApplication platformApplication() {
+	return Win32Application();
+}

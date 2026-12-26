@@ -1,0 +1,4 @@
+# Tests. Most were moved from Python by move.py.
+[package]
+name = "SystemTests"
+stdlib = ["Library.Core", "Library.Crypto", "Library.Hardware", "Library.Interop.Windows", "Library.System", "Library.Testing"]

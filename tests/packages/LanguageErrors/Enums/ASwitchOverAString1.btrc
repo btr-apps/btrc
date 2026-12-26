@@ -1,0 +1,11 @@
+//! Moved from test_enums.Enums.
+
+const string NAME = "jpeg";
+
+void aSwitchOverAString1() {
+	switch (NAME) {
+		case "png": break;
+		case "png": break; // 8: error E0135: duplicate value "png"
+		default: break;
+	}
+}

@@ -1,0 +1,23 @@
+//! Moved from test_vectors.Vectors.
+
+@gpu(compute) i32 b() { return 1; } // 15: error E0103: expected void, found i32
+
+void gpuEntryValidationAndBufferRestrictions3() {
+	
+}
+
+@gpu(compute) void a() {}
+
+void gpuEntryValidationAndBufferRestrictions9() {
+	a(); // 2: error E0136: 'a' has effect 'gpuEntry', so it can't be called directly
+}
+
+void h() { a(); } // 12: error E0136: 'a' has effect 'gpuEntry', so it can't be called directly
+
+void gpuEntryValidationAndBufferRestrictions10() {
+	
+}
+
+void gpuEntryValidationAndBufferRestrictions11() {
+	Function<void()> f = a; // 23: error E0136: 'a' has effect 'gpuEntry', so it can't be called directly
+}

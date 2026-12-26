@@ -1,0 +1,8 @@
+//! Moved from test_names.Names.
+
+import Hello.Geometry;
+
+void aNameHasTheLettersOfAscii2() {
+	i64 über = 3; // 6: error E0001: nothing here starts with 'ü'
+	Console.print(über);
+}

@@ -1,0 +1,12 @@
+//! Moved from test_generic_classes.TypeArguments.
+
+/// An error after a `<` is the one that the comparison gets.
+import Hello.Geometry;
+
+void aComparisonIsNotReadAsTypeArguments2() {
+	i64 i = 0;
+	i64 n = 3;
+	while (i < n { // 15: error E0001: expected ')', found '{'
+		i += 1;
+	}
+}

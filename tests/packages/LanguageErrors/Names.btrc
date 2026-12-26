@@ -1,0 +1,5 @@
+//! Names that nothing declares.
+
+void unknown() {
+	Console.print(nothing); // 16: error E0101: unknown name 'nothing'
+}
