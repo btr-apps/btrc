@@ -28,11 +28,23 @@
     in {
       packages = each (pkgs: rec {
         # The engine with its bytecode compiled ahead, checked by hash rather than by the store's
-        # fixed timestamps, so starting it never compiles Python.
-        engine = pkgs.runCommand "btrc-next-engine" { nativeBuildInputs = [ pkgs.python314 ]; } ''
+        # fixed timestamps, so starting it never compiles Python. The tools in btrc are built here, from nothing
+        # and by this engine, so that nobody's first build waits for them.
+        engine = pkgs.runCommand "btrc-next-engine" {
+          nativeBuildInputs = [ pkgs.python314 pkgs.stdenv.cc ];
+          buildInputs = lib.optionals pkgs.stdenv.isDarwin [ pkgs.apple-sdk ];
+          SDKROOT = sdkRoot pkgs;
+        } ''
           cp -r ${source} $out
           chmod -R u+w $out
           python3 -m compileall -q --invalidation-mode unchecked-hash $out/engine/python
+          mkdir $out/built
+          for tool in header-reader declaration-readers packages declarations shader-writer formatter \
+              btrc-docs btrc-editor btrc-dev; do
+            program=$(PYTHONPATH=$out/engine/python python3 -B -S -c \
+              'import sys; from btrc.tools import tool; print(tool(*sys.argv[1:]))' $TMPDIR/store $tool)
+            cp $program $out/built/$tool
+          done
         '';
         # `btrcpy build <package>` and `btrcpy run <package>`, with the C compiler on its path. The
         # wrapper is a small compiled program rather than a shell script, which would cost more to
@@ -69,7 +81,12 @@
       devShells = each (pkgs: {
         default = pkgs.mkShell ({
           packages = [ pkgs.python314 ] ++ lib.optional pkgs.stdenv.hostPlatform.isLinux pkgs.lldb;  # Xcode has it on a Mac
-        } // lib.optionalAttrs pkgs.stdenv.isLinux { SDKROOT = sdkRoot pkgs; });
+        } // lib.optionalAttrs pkgs.stdenv.isLinux {
+          SDKROOT = sdkRoot pkgs;
+          # For the tests that need clang beside gcc. As a package it would take the name `cc`.
+          BTRC_CLANG = "${pkgs.llvmPackages.clang}/bin/clang";
+          BTRC_LLVM_PROFDATA = "${pkgs.llvmPackages.llvm}/bin/llvm-profdata";
+        });
       });
     };
 }

@@ -19,6 +19,7 @@ sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc.build import build  # noqa: E402
 from manifests import manifest  # noqa: E402
+from rsa_oracle import pkcs1_signature, rsa_key  # noqa: E402
 from test_build import run_program  # noqa: E402
 
 
@@ -59,20 +60,6 @@ class _SharedStoreTestCase(unittest.TestCase):
 
 
 class TestStdlibCrypto(_SharedStoreTestCase):
-    _RSA_N = (
-        "afe2f4ca1a33bd5223d49ec172fad61ad630b417979a4c3bd741b5f87f4cf668"
-        "6fecb45477f56e85e6da069e330bf5ceed87d25a39ab80ea49b196da20d8c88a"
-        "b1dd2e2534581814b91491b96f7e30348a4fb680714c1446fc7445541b0d8f9a"
-        "fb6fb92d54c23e40882f5aa0453797056b5ff468d7513ff635208e71f57e66a3"
-    )
-    _RSA_E = "10001"
-    _RSA_D = (
-        "287119f202765518b6ee63967d769996501ba0bd2ff9a57fb8edfe066656eeed"
-        "7296cd9c027d276d9878173f76e35020c5530e95fa5ea9e4b50f256d8051f842"
-        "32271b1bbfd4052022add8e7c1f11459bf146f32aaee166ed4361b5da6da7403"
-        "c3d7a31c99ef20f0bb51dec7516e50dedd8514936b4363cf7a3a31e1153ad5b1"
-    )
-
     def test_security_audit_zero_aes_or_ghash_lookup_tables(self):
         """Enforces that no AES S-box, AES T-table, or GHASH lookup array exists in `stdlib/Crypto/`."""
         crypto_root = ROOT / "stdlib" / "Crypto"
@@ -378,13 +365,8 @@ void main() {
         self.assertEqual(lines, expected)
 
     def test_x25519_ed25519_p256_rsa_random_keys_and_channel(self):
-        rsa_n, rsa_e, rsa_d = self._RSA_N, self._RSA_E, self._RSA_D
-        rsa_sig_exp = (
-            "3f615af631baebdec04acbe38e4d16eb8a85791c4d7a22512d6acaa5b30c394d"
-            "4c8e8c55a5498f1ae3815c89c921872e70a107bd7a093559854ab58692e7bf55"
-            "56b8e05ae8abae00b848f819fd0382df6b6064f706705e575229f35cfff3447a"
-            "6ed68eccf14ed8d1dfc0893fbdd6ad15714c48bcb2a840a9d367c8d210e5c296"
-        )
+        key = rsa_key()
+        rsa_sig_exp = pkcs1_signature(key, b"hello rsa")
         lines = self._run(["Library.Core", "Library.Crypto"], f"""
 import Library.Core.Bytes.Hex;
 import Library.Crypto.{{BigInt, Channel, ConstantTime, ECDH, Ed25519, Ed25519Keys, Errors, KeyPair, NISTCurve, RSA, SecretStream, SystemRandom, X25519}};
@@ -497,7 +479,7 @@ void main() {{
 	Console.print(NISTCurve.p256().verify(pa.publicKey, "modified".toBytes(), ecSigA));
 
 	// 4. RSA PKCS#1 v1.5 & RSASSA-PSS (SHA-256 / MGF1-SHA256)
-	RSAPrivateKey rsaPriv = RSAPrivateKey.fromHex("{rsa_n}", "{rsa_e}", "{rsa_d}");
+	RSAPrivateKey rsaPriv = RSAPrivateKey.fromHex("{key.n:x}", "10001", "{key.d:x}");
 	RSAPublicKey rsaPub = rsaPriv.publicKey();
 	MemoryRange<u8> pkcsSig = RSA.signPKCS1v15(rsaPriv, "hello rsa".toBytes());
 	Console.print(Hex.encode(pkcsSig));
@@ -581,7 +563,7 @@ void main() {{
             self.assertTrue(bool(diags) and (not err or any(err in d for d in diags)), diags)
 
     def test_authoritative_vectors_and_adversarial_rejections(self):
-        rsa_n, rsa_e, rsa_d = self._RSA_N, self._RSA_E, self._RSA_D
+        key = rsa_key()
         lines = self._run(["Library.Core", "Library.Crypto"], f"""
 import Library.Core.Bytes.Hex;
 import Library.Crypto.{{BigInt, ChaCha20, ConstantTime, Ed25519, Errors, NISTCurve, RSA, SHA256, SecretStream}};
@@ -626,48 +608,48 @@ void main() {{
 	Console.print(r0Fail && s0Fail && rGeNFail && sGeNFail && offFail);
 
 	// 3. RSA PKCS#1 v1.5 Bleichenbacher & PSS negative tests (forged via BigInt directly)
-	RSAPrivateKey priv = RSAPrivateKey.fromHex("{rsa_n}", "{rsa_e}", "{rsa_d}");
+	RSAPrivateKey priv = RSAPrivateKey.fromHex("{key.n:x}", "10001", "{key.d:x}");
 	RSAPublicKey pub = priv.publicKey();
-	BigInt dBig = BigInt.fromHex("{rsa_d}");
+	BigInt dBig = BigInt.fromHex("{key.d:x}");
 	MemoryRange<u8> msg = "hello rsa".toBytes();
 	MemoryRange<u8> dig = SHA256.hash(msg);
 	MemoryRange<u8> pfx = Hex.decode("3031300d060960864801650304020105000420");
 	// 3a. Bad DigestInfo byte
-	MemoryRange<u8> em1 = MemoryRange.allocate<u8>(128);
+	MemoryRange<u8> em1 = MemoryRange.allocate<u8>(256);
 	em1[1] = 0x01;
-	for (i64 i = 2; i < 76; i += 1) {{ em1[i] = 0xff; }}
-	for (i64 i = 0; i < 19; i += 1) {{ em1[77 + i] = pfx[i]; }}
-	for (i64 i = 0; i < 32; i += 1) {{ em1[96 + i] = dig[i]; }}
-	em1[77] = em1[77] ^ 1;
-	bool bBadDi = !RSA.verifyPKCS1v15(pub, msg, BigInt.fromBigEndian(em1).modPow(dBig, pub.n).toBigEndian(128));
+	for (i64 i = 2; i < 204; i += 1) {{ em1[i] = 0xff; }}
+	for (i64 i = 0; i < 19; i += 1) {{ em1[205 + i] = pfx[i]; }}
+	for (i64 i = 0; i < 32; i += 1) {{ em1[224 + i] = dig[i]; }}
+	em1[205] = em1[205] ^ 1;
+	bool bBadDi = !RSA.verifyPKCS1v15(pub, msg, BigInt.fromBigEndian(em1).modPow(dBig, pub.n).toBigEndian(256));
 	// 3b. Fewer than 8 0xFF padding bytes
-	MemoryRange<u8> em2 = MemoryRange.allocate<u8>(128);
+	MemoryRange<u8> em2 = MemoryRange.allocate<u8>(256);
 	em2[1] = 0x01;
 	for (i64 i = 2; i < 9; i += 1) {{ em2[i] = 0xff; }}
-	for (i64 i = 0; i < 19; i += 1) {{ em2[77 + i] = pfx[i]; }}
-	for (i64 i = 0; i < 32; i += 1) {{ em2[96 + i] = dig[i]; }}
-	bool bShortPs = !RSA.verifyPKCS1v15(pub, msg, BigInt.fromBigEndian(em2).modPow(dBig, pub.n).toBigEndian(128));
+	for (i64 i = 0; i < 19; i += 1) {{ em2[205 + i] = pfx[i]; }}
+	for (i64 i = 0; i < 32; i += 1) {{ em2[224 + i] = dig[i]; }}
+	bool bShortPs = !RSA.verifyPKCS1v15(pub, msg, BigInt.fromBigEndian(em2).modPow(dBig, pub.n).toBigEndian(256));
 	// 3c. Trailing extra byte after DigestInfo
-	MemoryRange<u8> em3 = MemoryRange.allocate<u8>(128);
+	MemoryRange<u8> em3 = MemoryRange.allocate<u8>(256);
 	em3[1] = 0x01;
-	for (i64 i = 2; i < 75; i += 1) {{ em3[i] = 0xff; }}
-	for (i64 i = 0; i < 19; i += 1) {{ em3[76 + i] = pfx[i]; }}
-	for (i64 i = 0; i < 32; i += 1) {{ em3[95 + i] = dig[i]; }}
-	em3[127] = 0x42;
-	bool bTrail = !RSA.verifyPKCS1v15(pub, msg, BigInt.fromBigEndian(em3).modPow(dBig, pub.n).toBigEndian(128));
+	for (i64 i = 2; i < 203; i += 1) {{ em3[i] = 0xff; }}
+	for (i64 i = 0; i < 19; i += 1) {{ em3[204 + i] = pfx[i]; }}
+	for (i64 i = 0; i < 32; i += 1) {{ em3[223 + i] = dig[i]; }}
+	em3[255] = 0x42;
+	bool bTrail = !RSA.verifyPKCS1v15(pub, msg, BigInt.fromBigEndian(em3).modPow(dBig, pub.n).toBigEndian(256));
 	// 3d. Signature integer s >= n
-	bool bSGeN = !RSA.verifyPKCS1v15(pub, msg, pub.n.toBigEndian(128));
+	bool bSGeN = !RSA.verifyPKCS1v15(pub, msg, pub.n.toBigEndian(256));
 	// 3e. PSS negative tests: bad 0xBC trailer, non-zero top masked bit, wrong saltLen
 	MemoryRange<u8> pssGood = RSA.signPSS(priv, msg);
-	MemoryRange<u8> pssEm = BigInt.fromBigEndian(pssGood).modPow(pub.e, pub.n).toBigEndian(128);
-	MemoryRange<u8> pssBadBc = MemoryRange.allocate<u8>(128);
+	MemoryRange<u8> pssEm = BigInt.fromBigEndian(pssGood).modPow(pub.e, pub.n).toBigEndian(256);
+	MemoryRange<u8> pssBadBc = MemoryRange.allocate<u8>(256);
 	pssBadBc.copyFrom(pssEm);
-	pssBadBc[127] = 0xbd;
-	bool pBadBc = !RSA.verifyPSS(pub, msg, BigInt.fromBigEndian(pssBadBc).modPow(dBig, pub.n).toBigEndian(128));
-	MemoryRange<u8> pssTopBit = MemoryRange.allocate<u8>(128);
+	pssBadBc[255] = 0xbd;
+	bool pBadBc = !RSA.verifyPSS(pub, msg, BigInt.fromBigEndian(pssBadBc).modPow(dBig, pub.n).toBigEndian(256));
+	MemoryRange<u8> pssTopBit = MemoryRange.allocate<u8>(256);
 	pssTopBit.copyFrom(pssEm);
 	pssTopBit[0] = 0x80;
-	bool pTopBit = !RSA.verifyPSS(pub, msg, BigInt.fromBigEndian(pssTopBit).modPow(dBig, pub.n).toBigEndian(128));
+	bool pTopBit = !RSA.verifyPSS(pub, msg, BigInt.fromBigEndian(pssTopBit).modPow(dBig, pub.n).toBigEndian(256));
 	bool pWrongSalt = !RSA.verifyPSS(pub, msg, pssGood, 16);
 	Console.print(bBadDi && bShortPs && bTrail && bSGeN && pBadBc && pTopBit && pWrongSalt);
 

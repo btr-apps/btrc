@@ -57,8 +57,9 @@ def ask(cc: str, store: Store, process: subprocess.Popen | None) -> tuple[list, 
     lines = (process or asked(cc)).communicate(timeout=120)[1].splitlines()
     names, paths = [line for line in lines if " version " in line], []
     for word in dict.fromkeys([cc, *(word for line in lines if line.startswith(" ") for word in shlex.split(line))]):
+        option, _, place = word.partition("=")
         if not os.path.isabs(word):
-            names.append(word)
+            names.append(option if os.path.isabs(place) and not os.path.exists(place) else word)
         elif os.path.exists(word):  # what isn't there is what it would write: zig has a new name for that each time
             paths.append(word)
             names.append([content(path) for path in sorted(each.path for each in os.scandir(word) if each.is_file())]
