@@ -1,4 +1,4 @@
-//! Moved from test_operators.Operators.
+//! Operators on classes, derived comparisons, indexing, and Map/Vector/string operators.
 
 interface IEq {
 	bool operator ==(IEq other);

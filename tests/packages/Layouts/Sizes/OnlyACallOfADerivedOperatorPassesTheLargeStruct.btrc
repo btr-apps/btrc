@@ -1,0 +1,15 @@
+//! A large array is part of an object or a constant, never on a thread's stack.
+
+import Library.Testing.Test;
+
+struct Page {
+	public i32[4096] words = [7; 4096];
+	public i32 number = 1;
+}
+
+class Book { public Page page = Page(); }
+
+@test void onlyACallOfADerivedOperatorPassesTheLargeStruct() {
+	Test.prints(["7"]);
+	Console.print(Book().page.words[0]);
+}

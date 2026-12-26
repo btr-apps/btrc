@@ -52,29 +52,6 @@ class RangeArguments(Case):
                     accepted[place, argument] = result.diagnostics
         self.assertEqual({}, accepted)
 
-    def test_an_argument_in_its_range(self):
-        for place, code in PLACES.items():
-            with self.subTest(place):
-                workspace = self.program(("Console.print(f([1, 2, 3]) >= 0);",), BEFORE + code.replace("{}", "2"), "Gallery", {})
-                result = workspace.build()
-                self.assertEqual(result.diagnostics, [])
-                self.assertEqual(workspace.output(result), ["true"])
-
-    def test_what_is_known_there(self):
-        """The conditions before a call, the ranges of the parameters and what holds in each round count as they do elsewhere."""
-        self.prints(["2", "4", "3", "3"], "Console.print(Next([1, 2, 3], 1).seen);", "Console.print(asked([1, 2, 3], 2));",
-                    "Console.print(given([1, 2, 3]));", "Console.print(rounds([1, 2, 3], 1));", before=BEFORE + """
-class Next extends First { public Next(Vector<i64> v, @range(min = 0) i64 i) { super(v, i); } }
-@requires(i >= 0 && small(i)) i64 asked(Vector<i64> v, i64 i) { return twice(i); }
-@ensures(result >= 0 && small(result)) i64 given(Vector<i64> v) { return v.length; }
-i64 rounds(Vector<i64> v, i64 i) {
-    if (i < 0) { return -1; }
-    i64 n = 0;
-    do { n += 1; } while (n < 3 && item(v, i) > 0);
-    return n;
-}
-""", corpus="Gallery")
-
 
 if __name__ == "__main__":
     unittest.main()

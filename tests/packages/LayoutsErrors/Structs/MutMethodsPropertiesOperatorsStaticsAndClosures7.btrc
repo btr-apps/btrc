@@ -1,0 +1,10 @@
+//! Value `struct`s, `@align(N)`, `@derives`, `MemoryRange`/lock-free rings, interface devirtualization, Salsa invalidation, and by-value
+//! C/ObjC struct FFI.
+
+struct R { string s; @mut void set(string n) { self.s = n; } }
+
+void f(R r) { r.set("x"); } // 17: error E0108: 'r' borrows its object from the caller, so it can't be mutated; copy it into a variable first
+
+void mutMethodsPropertiesOperatorsStaticsAndClosures7() {
+	f(R("a"));
+}

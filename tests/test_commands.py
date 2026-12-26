@@ -15,6 +15,7 @@ from manifests import manifest  # noqa: E402
 START = """import Library.Commands.{Command, CommandArguments, CommandJournal, CommandLine, Commands, Field, MCPServer, Parameter};
 import Library.Core.Data.JSON;
 import Library.Core.Reactive.{Background, State};
+import Library.Core.Text.SecretText;
 import Library.Core.Time.Clock;
 
 /// What the commands of these tests change.
@@ -511,6 +512,103 @@ string call(MCPServer server, string name, string arguments = "{}", string meta 
         self.assertEqual(other["error"]["code"], -32602)
         self.assertEqual(again["result"]["structuredContent"]["confirmation"], "wipe:0:2")
         self.assertEqual(done["result"]["content"][0]["text"], '"all"')
+
+    LOGIN = """/// Commands that take a password. `given` hears how long it was.
+Commands logins(Vector<i64> given) {
+	Commands commands = Commands();
+	Vector<CommandParameter> parameters = [CommandParameter("name"), CommandParameter("password", ParameterKind.Secret, letter = "p")];
+	commands.register(Command("login", parameters = parameters, needsConfirmation = true), (args) => {
+		SecretText password = args.secret("password");
+		given.push(password.bytes.length);
+		args.commands.record(() => { given.pop(); }, () => { given.push(-1); });
+		return JSONValue.Object({"args": JSONValue.Object(args.values), "has": JSONValue.Bool(args.has("password")), "shown": JSONValue.Text(f"{password}")});
+	});
+	return commands;
+}
+
+SecretText secretOf(string text) {
+	return SecretText(text.toBytes());
+}
+
+"""
+
+    def test_a_secret_stays_out_of_the_journal_and_of_errors(self):
+        lines = self.lines(self.LOGIN + """void main() {
+	Vector<i64> given = [];
+	Commands commands = logins(given);
+	Map<string, JSONValue> name = {"name": JSONValue.Text("ali")};
+	Console.print(JSON.stringify(commands.execute("login", name, true, {"password": secretOf("qz7hunter")}), sortKeys = true));
+	Console.print(JSON.stringify(commands.execute("login", {"name": JSONValue.Text("bo"), "password": JSONValue.Text("qz7hunter!")}, true), sortKeys = true));
+	commands.transaction("Both", () => { commands.execute("login", name, true, {"password": secretOf("qz7")}); });
+	commands.undo();
+	Console.print(f"{given}");
+	Console.print(JSON.stringify(commands.journal.toJSONValue(), sortKeys = true));
+	Console.print(failure(() => { commands.execute("login", name, true); }));
+	Console.print(failure(() => { commands.execute("login", {"name": JSONValue.Text("a"), "password": JSONValue.Int(7711)}, true); }));
+	Console.print(failure(() => { commands.execute("login", {}, true, {"name": secretOf("qz7hunter")}); }));
+	Console.print(failure(() => { CommandParameter _known = CommandParameter("password", ParameterKind.Secret, fallback = JSONValue.Text("qz7hunter")); }));
+	Command? login = commands.find("login");
+	Console.print(JSON.stringify(login?.schema() || JSONValue.Null, sortKeys = true));
+}
+""")
+        self.assertEqual(lines[:3], ['{"args": {"name": "ali"}, "has": true, "shown": "(secret)"}', '{"args": {"name": "bo"}, "has": true, "shown": "(secret)"}', "[9, 10]"])
+        self.assertNotIn("qz7", "\n".join(lines))
+        self.assertEqual(3, lines[3].count('\\"name\\"'), lines[3])
+        self.assertEqual(lines[4:8], ["'login' needs 'password'", "'password' must be of type string", "'login' has no secret 'name'",
+                                      "'password' is secret, so it has no fallback and no place on a command line"])
+        self.assertIn('"password": {"type": "string", "writeOnly": true}', lines[8])
+
+    def test_a_confirmation_is_for_the_same_secret(self):
+        import json
+        lines = self.lines(self.CALL + self.LOGIN + """void main() {
+	Vector<i64> given = [];
+	MCPServer server = MCPServer([logins(given)], "Logins");
+	Console.print(call(server, "login", "{\\"name\\":\\"ali\\",\\"password\\":\\"qz7hunter\\"}"));
+	Console.print(call(server, "login", "{\\"name\\":\\"ali\\",\\"password\\":\\"qz7other\\",\\"confirmation\\":\\"login:0:1\\"}"));
+	Console.print(call(server, "login", "{\\"name\\":\\"ali\\",\\"password\\":\\"qz7hunter\\"}"));
+	Console.print(call(server, "login", "{\\"name\\":\\"ali\\",\\"password\\":\\"qz7hunter\\",\\"confirmation\\":\\"login:0:2\\"}"));
+	Console.print(f"{given}");
+}
+""")
+        self.assertNotIn("qz7", "\n".join(lines))
+        asked, other, _, done = [json.loads(line) for line in lines[:4]]
+        self.assertEqual(asked["result"]["structuredContent"]["confirmation"], "login:0:1")
+        self.assertEqual(other["error"]["code"], -32602)
+        self.assertEqual(done["result"]["structuredContent"]["args"], {"name": "ali"})
+        self.assertEqual("[9]", lines[4])
+
+    def test_a_command_line_asks_for_a_secret(self):
+        lines = self.lines(self.LOGIN + """void main() {
+	Vector<i64> given = [];
+	Vector<CommandParameter> options = [CommandParameter("token", ParameterKind.Secret, required = false, description = "The token of the server")];
+	Vector<string> prompts = [];
+	CommandLine line = CommandLine("mail", logins(given), options = options, readSecret = (prompt) => {
+		prompts.push(prompt);
+		return prompts.length == 4 ? null : secretOf("qz7hunter");
+	});
+	Vector<Vector<string>> all = [
+		["login", "--name", "ali", "--yes"], ["login", "--name=ali", "-p", "--yes", "--token"], ["login", "--name=ali", "--yes"], ["login", "--name=ali"],
+		["login", "--yes", "-p"], ["login", "--name=ali", "--yes", "--password=qz7hunter"], ["login", "--name=ali", "--yes", "--password", "qz7hunter"],
+		["--token", "qz7hunter", "login"]
+	];
+	for words in all {
+		Console.print(f"{line.run(words)} {line.options.has("token")}");
+	}
+	Console.print(string.join(prompts, "|"));
+	Console.print(line.help(line.commands.find("login")));
+	CommandLine silent = CommandLine("mail", logins(given));
+	Console.print(silent.run(["login", "--name=ali", "--yes"]));
+}
+""")
+        self.assertNotIn("qz7", "\n".join(lines + self.errors))
+        said = '{"args": {"name": "ali"}, "has": true, "shown": "(secret)"}'
+        self.assertEqual(lines[:10], [said, "0 false", said, "0 true", "2 false", *["2 false"] * 5])
+        self.assertEqual(lines[10], "password: |The token of the server: |password: |password: ")
+        self.assertIn("  -p, --password        (asked for)", lines)
+        nobody = "mail: '--password' was asked for, and nobody gave it"
+        self.assertEqual(self.errors, [nobody, "mail: 'login' needs --yes", "mail: 'login' needs 'name'",
+                                       "mail: '--password' takes no value, since other programs can read it here: the program asks for it",
+                                       "mail: (a word that can be secret) is one word too many", "mail: there is no command (a word that can be secret)", nobody])
 
     LINE = """CommandLine drive() {
 	Commands commands = Commands();

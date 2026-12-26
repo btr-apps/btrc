@@ -420,7 +420,7 @@ import Library.Net.UnixSocket;
 import Library.Testing.Expect;
 import Library.Testing.TestRunner;
 import Library.Testing.UI.UIDriver;
-import Library.UI.{ControlCatalog, FrameBuffer, Inspection, ThemeCatalog};
+import Library.UI.{ControlCatalog, FrameBuffer, Inspection, Question, ThemeCatalog};
 import Library.UI.View.View;
 
 class RPC2DriverTarget implements IUIDriverTarget {
@@ -449,6 +449,7 @@ class RPC2DriverTarget implements IUIDriverTarget {
 		];
 	}
 	public UIInspectNode? inspectNode(Handle<View> handle) { return null; }
+	public Question? question { get => null; }
 	public bool dispatchEvent(UISyntheticEvent evt) {
 		switch (evt) {
 			case UISyntheticEvent.TextInput(t, _): self.lastTargetHandle = t; return true;
