@@ -110,7 +110,8 @@ class GtkInput {
 		if (at.y < 0.0) {
 			return false;
 		}
-		GtkObject? there = gtk_widget_pick(self.window.root.widget, at.x, at.y, code(GTK_PICK_DEFAULT()));
+		Point origin = self.window.contentOrigin;
+		GtkObject? there = gtk_widget_pick(self.window.widget, origin.x + at.x, origin.y + at.y, code(GTK_PICK_DEFAULT()));
 		while (there != null && there.rawAddress() != self.window.root.widget.rawAddress()) {
 			string? name = gtk_widget_get_css_name(there);
 			if (name == "scrollbar" || name == "dimming") {

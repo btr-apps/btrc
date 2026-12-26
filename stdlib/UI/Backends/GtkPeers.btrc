@@ -146,6 +146,9 @@ class NodePeer {
 	SidebarPeer? sidebar = null;
 	/// The sheet that a popover of a narrow window is in.
 	GtkSheet? sheet = null;
+	/// Whether it lies over the window, and is in the window's box instead of the one of a parent that scrolls and would cut it off.
+	bool isLifted { get; private set; } = false;
+	private HeaderShade? headerShade = null;
 	/// Whether the app shows it.
 	bool isShown { get; private set; } = true;
 	private bool isLeaving = false;
@@ -183,9 +186,57 @@ class NodePeer {
 		self.segments = segments;
 	}
 
+	/// Finds out whether it has to leave a parent that would cut it off. True if that is new.
+	bool lift(ViewTree tree, Handle<View> node) {
+		if (self.isLifted || self.kind != ControlKind.Popover && self.kind != ControlKind.Dialog && !tree.coversWindow(node)) {
+			return false;
+		}
+		Handle<View> around = tree.parentOf(node);
+		while (!around.isNone && tree.kindOf(around) != ControlKind.Viewport && !tree.coversWindow(around)) {
+			around = tree.parentOf(around);
+		}
+		self.isLifted = !around.isNone && tree.kindOf(around) == ControlKind.Viewport;
+		return self.isLifted;
+	}
+
+	/// Makes the header bar as dark as a layer that covers the window makes the content.
+	void syncShade(ViewTree tree, Handle<View> node, u64 dirtyMask, WindowCover? cover) {
+		if ((dirtyMask & (PROP_BIT_LAYOUT | PROP_BIT_OPACITY | PROP_BIT_BACKGROUND)) == 0 || cover == null || !tree.coversWindow(node)) {
+			return;
+		}
+		HeaderShade shade = self.headerShade || HeaderShade(cover, self.widget);
+		self.headerShade = shade;
+		Color? color = tree.backgroundOf(node);
+		shade.show(color == null ? 0.0 : f64(color.a) / 255.0 * tree.opacityOf(node));
+	}
+
+	/// Shows the options of a segmented control and the chosen one. `use` runs when a person chooses another.
+	void syncSegments(ViewTree tree, Handle<View> node, u64 dirtyMask, @ui Function<void()> use) {
+		SegmentPeer? segments = self.segments;
+		if (segments == null || (dirtyMask & (PROP_BIT_OPTIONS | PROP_BIT_SELECTED_INDEX)) == 0) {
+			return;
+		}
+		if ((dirtyMask & PROP_BIT_OPTIONS) != 0) {
+			segments.setOptions(tree.optionsOf(node));
+			if (segments.signal == null) {
+				self.hearNothing();
+				for button in segments.buttons {
+					self.hear(button, "toggled", use);
+				}
+			}
+		}
+		segments.chosen = tree.selectedIndexOf(node);
+	}
+
 	/// Tells a screen reader which item of a list it shows, or that it shows none any more, when that has changed.
 	void syncItem(ControlHost? host, Handle<View> node, u64 dirtyMask) {
-		if ((dirtyMask & PROP_BIT_ITEM) == 0 || host == null) {
+		if (host == null) {
+			return;
+		}
+		if (self.scroll != null && isListOf(host, node) && gtk_widget_get_realized(self.widget) == 0) {
+			setChoice(self.widget, "accessible-role", GTK_ACCESSIBLE_ROLE_LIST());
+		}
+		if ((dirtyMask & PROP_BIT_ITEM) == 0) {
 			return;
 		}
 		ShownItem? item = shownItemOf(host, node);
@@ -410,6 +461,8 @@ class NodePeer {
 		self.ownLook?.end();
 		self.sheet?.end();
 		self.sheet = null;
+		self.headerShade?.end();
+		self.headerShade = null;
 	}
 }
 

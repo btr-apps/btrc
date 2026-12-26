@@ -145,7 +145,14 @@ GtkObject makeControl(ControlKind kind) {
 			return atOwnHeight(made);
 		case ControlKind.Disclosure:
 			// Without a label and without content, only the arrow is left, and GTK tells a screen reader whether it's open.
-			return atOwnHeight(need(gtk_expander_new(), "gtk_expander_new"));
+			GtkObject opener = need(gtk_expander_new(), "gtk_expander_new");
+			GtkObject? inside = gtk_widget_get_first_child(opener);
+			GtkObject? title = inside == null ? null : gtk_widget_get_first_child(inside);
+			if (title != null) {
+				// What takes the press is as high as the row, with the arrow in its middle.
+				gtk_widget_set_vexpand(title, 1);
+			}
+			return opener;
 		case ControlKind.Picker:
 			return need(gtk_drop_down_new(), "gtk_drop_down_new");
 		case ControlKind.ProgressIndicator:

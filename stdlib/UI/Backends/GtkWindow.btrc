@@ -2,7 +2,7 @@
 
 import Library.Geometry.{Point, Rect};
 import Library.System.Env;
-import Library.UI.Backends.{GtkLibrary, GtkPlacing, GtkProgram, GtkSignals};
+import Library.UI.Backends.{GtkLibrary, GtkPlacing, GtkProgram, GtkSheet, GtkSignals};
 import Library.UI.FrameBuffer;
 import Library.UI.RawGtk;
 import Library.UI.Tree.Values;
@@ -18,6 +18,8 @@ public class GtkWindow {
 	const GtkObject widget;
 	/// Everything that the layout places is in here, below the header bar.
 	const PlacedBox root;
+	/// What lies over it with the header bar, or null where libadwaita is missing.
+	const WindowCover? cover;
 	const GtkObject surface;
 	/// Opens the app's own menu. It's hidden as long as the app has none.
 	private const GtkObject menuButton;
@@ -55,11 +57,15 @@ public class GtkWindow {
 			adw_header_bar_pack_end(header, button);
 			adw_toolbar_view_add_top_bar(bars, header);
 			adw_toolbar_view_set_content(bars, root.widget);
-			adw_window_set_content(widget, bars);
+			GtkObject over = need(gtk_overlay_new(), "gtk_overlay_new");
+			gtk_overlay_set_child(over, bars);
+			adw_window_set_content(widget, over);
+			self.cover = WindowCover(over, header);
 		} else {
 			gtk_header_bar_pack_end(header, button);
 			gtk_window_set_titlebar(widget, header);
 			gtk_window_set_child(widget, root.widget);
+			self.cover = null;
 		}
 		gtk_window_set_title(widget, title);
 		gtk_widget_add_css_class(widget, "btrc-ground");

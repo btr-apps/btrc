@@ -183,6 +183,7 @@ string controlSheet() {
 		// Inside the edges, since a view above it in the tree may cut off what is outside.
 		".btrc-focus { outline: 2px solid alpha(@accent_color, 0.5); outline-offset: -2px; }",
 		".btrc-shade { color: @shade_color; }",
+		".btrc-over-header { background-color: black; }",
 		".btrc-popover { background-color: @popover_bg_color; color: @popover_fg_color; border-radius: 15px; box-shadow: 0 1px 5px 1px alpha(black, 0.09), 0 2px 14px 3px alpha(black, 0.05), 0 0 0 1px alpha(black, 0.05); }",
 		".btrc-sheet { background-color: @dialog_bg_color; color: @dialog_fg_color; border-radius: 15px; box-shadow: 0 3px 9px 1px alpha(black, 0.5), 0 0 0 1px alpha(black, 0.15); }",
 		".btrc-osd { background-color: alpha(@popover_bg_color, 0.92); color: @popover_fg_color; border-radius: 12px; }",

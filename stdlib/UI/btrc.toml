@@ -513,7 +513,8 @@ symbols = [
 	"adw_overlay_split_view_set_show_sidebar", "adw_overlay_split_view_set_sidebar_width_unit", "ADW_LENGTH_UNIT_PX", "adw_style_manager_get_default",
 	"adw_style_manager_set_color_scheme", "adw_style_manager_get_dark", "adw_style_manager_get_high_contrast", "ADW_COLOR_SCHEME_FORCE_LIGHT",
 	"ADW_COLOR_SCHEME_FORCE_DARK", "adw_toggle_group_new", "adw_toggle_group_add", "adw_toggle_group_remove_all", "adw_toggle_group_set_active",
-	"adw_toggle_group_get_active", "adw_toggle_new", "adw_toggle_set_label", "adw_bottom_sheet_new", "adw_bottom_sheet_set_sheet",
+	"adw_toggle_group_get_active", "adw_toggle_new", "adw_toggle_set_label", "adw_bottom_sheet_new", "gtk_overlay_new", "gtk_overlay_set_child", "gtk_overlay_add_overlay", "gtk_overlay_remove_overlay",
+	"gtk_widget_set_size_request", "adw_bottom_sheet_set_sheet",
 	"adw_bottom_sheet_set_open", "adw_bottom_sheet_get_open", "gtk_widget_set_can_target", "gtk_widget_allocate", "gsk_transform_translate",
 	"gtk_widget_get_style_context", "gtk_style_context_add_provider", "gtk_style_context_remove_provider", "g_value_get_enum", "g_value_get_boolean",
 	"GTK_REDUCED_MOTION_REDUCE", "gtk_init_check", "gtk_get_major_version", "gtk_get_minor_version",
@@ -561,7 +562,7 @@ symbols = [
 	"gtk_level_bar_add_offset_value", "gtk_level_bar_remove_offset_value", "gtk_image_new", "gtk_image_set_from_icon_name", "gtk_image_set_pixel_size",
 	"gtk_picture_new", "gtk_picture_set_paintable", "gtk_picture_set_content_fit", "gtk_picture_set_can_shrink", "GTK_CONTENT_FIT_FILL",
 	"gtk_widget_paintable_new", "gtk_widget_set_visible", "gtk_widget_get_visible", "gtk_widget_should_layout", "gtk_widget_get_mapped",
-	"gtk_widget_set_sensitive", "gtk_widget_set_opacity", "gtk_widget_set_hexpand", "gtk_widget_set_valign", "gtk_widget_set_halign", "GTK_ALIGN_END",
+	"gtk_widget_set_sensitive", "gtk_widget_set_opacity", "gtk_widget_set_hexpand", "gtk_widget_set_vexpand", "gtk_widget_set_valign", "gtk_widget_set_halign", "GTK_ALIGN_END",
 	"gtk_widget_get_first_child", "GTK_ALIGN_START", "GTK_ALIGN_CENTER", "gtk_widget_set_overflow", "GTK_OVERFLOW_HIDDEN", "gtk_widget_grab_focus",
 	"gtk_widget_activate", "gtk_widget_add_css_class", "gtk_widget_has_css_class", "gtk_widget_remove_css_class", "gtk_widget_set_parent",
 	"gtk_widget_unparent", "gtk_widget_get_parent", "gtk_widget_get_width", "gtk_widget_get_height", "gtk_widget_measure", "gtk_widget_size_allocate",
@@ -579,7 +580,7 @@ symbols = [
 	"gtk_style_context_add_provider_for_display", "gtk_accessible_say_text", "gtk_accessible_say_place", "gtk_accessible_say_state",
 	"gtk_accessible_say_number", "gtk_accessible_reset_relation", "gtk_accessible_reset_state", "gtk_accessible_reset_property",
 	"GTK_ACCESSIBLE_RELATION_POS_IN_SET", "GTK_ACCESSIBLE_RELATION_SET_SIZE", "GTK_ACCESSIBLE_STATE_SELECTED", "GTK_ACCESSIBLE_STATE_EXPANDED", "GTK_ACCESSIBLE_STATE_HIDDEN",
-	"GTK_ACCESSIBLE_PROPERTY_LEVEL", "GTK_ACCESSIBLE_ROLE_LIST_ITEM", "gtk_test_accessible_check_number", "gtk_widget_get_realized",
+	"GTK_ACCESSIBLE_PROPERTY_LEVEL", "GTK_ACCESSIBLE_ROLE_LIST_ITEM", "GTK_ACCESSIBLE_ROLE_LIST", "gtk_test_accessible_check_number", "gtk_widget_get_realized",
 	"gtk_viewport_set_scroll_to_focus", "g_set_prgname", "g_application_id_is_valid", "g_application_new", "g_application_register",
 	"g_application_get_is_registered", "g_application_get_is_remote", "g_application_activate", "g_application_get_dbus_connection",
 	"g_dbus_connection_flush_sync",
@@ -602,7 +603,7 @@ types = [
 	"GdkPaintable", "GdkTexture", "GskRenderer", "PangoLayout", "GListModel", "GListStore", "GFile", "GMenu", "GMenuModel",
 	"GMenuItem", "GSimpleAction", "GSimpleActionGroup", "GAction", "GActionMap", "GActionGroup", "GAsyncResult", "GtkViewport", "GApplication", "GDBusConnection",
 	"AdwWindow", "AdwToolbarView", "AdwHeaderBar", "AdwWindowTitle", "AdwOverlaySplitView", "AdwStyleManager", "AdwToggleGroup",
-	"AdwToggle", "AdwBottomSheet", "GtkStyleContext",
+	"AdwToggle", "AdwBottomSheet", "GtkOverlay", "GtkStyleContext",
 ]
 ownership = "counted"
 retain = "g_object_ref_sink"
@@ -642,6 +643,7 @@ adw_style_manager_get_default.thread = "ui"
 adw_toggle_group_new.thread = "ui"
 adw_toggle_new.thread = "ui"
 adw_bottom_sheet_new.thread = "ui"
+gtk_overlay_new.thread = "ui"
 gsk_transform_translate = { thread = "ui", parameters = { next = "null" } }
 gtk_widget_allocate = { parameters = { transform = "consumed" } }
 gtk_window_get_toplevels.thread = "ui"
