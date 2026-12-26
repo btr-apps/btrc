@@ -2,6 +2,8 @@
 
 # Tests that somebody has written by hand, and the Python tests that they stand for.
 [written]
+"test_gpu_specialize.Specialized.test_the_cpu_uses_them" = ["GPU theProgramItselfSeesTheirFirstValues", "GPU theCPUUsesTheConstantsOfAPipeline"]
+"test_gpu_specialize.Specialized.test_the_gpu_uses_them" = ["GPU theGPUUsesTheConstantsOfAPipeline"]
 "test_gpu_index.Refused.test_a_buffer_without_room_for_an_element" = ["GPU theSoftwareDeviceRefusesABufferWithoutRoomForAnElement", "GPU aGPURefusesABufferWithoutRoomForAnElement"]
 "test_stdlib_gpu_allocator.ManyResources.test_vulkan" = ["GPU seventyThousandBuffersAndTexturesWorkAtOnce"]
 "test_stdlib_gpu_allocator.ManyResources.test_direct3d_12" = ["GPU seventyThousandBuffersAndTexturesWorkAtOnce"]

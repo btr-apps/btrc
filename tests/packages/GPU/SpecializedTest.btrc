@@ -1,0 +1,73 @@
+//! Constants that a pipeline can set, on the software device and on this system's GPU.
+
+import GPUTests.Devices;
+import Library.Core.Bytes.Bytes;
+import Library.GPU.{CommandEncoder, Device, Queue, Settings, ShaderCalls, ShaderModule};
+import Library.Testing.{Expect, Test};
+
+@specialize(0) public const u32 TAPS = 3;
+@specialize(1) const f32 GAIN = 0.5;
+@specialize(2) const i32 SHIFT = -4;
+@specialize(3) const bool DOUBLED = false;
+@specialize(200) const bool SIGNED = true;
+
+f32 weight(u32 tap) {
+	return f32(tap) * (GAIN * 2.0);
+}
+
+@gpu(compute, workgroup = [4, 1, 1]) void sums(WriteBuffer<f32> output) {
+	f32 sum = f32(SHIFT);
+	for (u32 tap = 0; tap < TAPS; tap += 1) {
+		sum += weight(tap);
+	}
+	if (DOUBLED) {
+		sum *= 2.0;
+	}
+	output[GPU.globalId().x] = SIGNED ? sum : abs(sum);
+}
+
+/// What `sums` writes with these constants.
+f32 sumWith(GPUDevice device, Vector<ShaderSpecConstant> constants) {
+	ShaderCalls shaders = ShaderCalls(device, constants);
+	try {
+		GPUBuffer output = device.createBuffer(16, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_SRC);
+		try {
+			GPUCommandEncoder encoder = device.createCommandEncoder();
+			encoder.beginComputePass();
+			shaders.dispatch(encoder, GPU.call(sums, output.argument()), 4);
+			encoder.endComputePass();
+			device.queue.submit(encoder.finish());
+			device.queue.waitIdle();
+			return Bytes.readF32LE(output.readBytes(0, 16), 12);
+		} finally {
+			output.close();
+		}
+	} finally {
+		shaders.clear();
+	}
+}
+
+void usesThem(GPUDevice device) {
+	string name = device.adapterInfo.name;
+	Expect.equal(sumWith(device, []), f32(-1.0), f"-4 + 0 + 1 + 2 on {name}");
+	Vector<ShaderSpecConstant> all = [
+		ShaderSpecConstant.fromU32(0, 5), ShaderSpecConstant.fromF32(1, 1.0), ShaderSpecConstant.fromI32(2, -50), ShaderSpecConstant.fromBool(3, true),
+		ShaderSpecConstant.fromBool(200, false),
+	];
+	Expect.equal(sumWith(device, all), f32(60.0), f"-50 + 0 + 2 + 4 + 6 + 8, doubled, without its sign, on {name}");
+	Expect.equal(sumWith(device, [ShaderSpecConstant.fromU32(0, 0)]), f32(-4.0), f"no taps on {name}");
+	Expect.equal(sumWith(device, []), f32(-1.0), f"the constants of one call are not those of the next on {name}");
+}
+
+@test void theProgramItselfSeesTheirFirstValues() {
+	Expect.equal(TAPS, u32(3));
+}
+
+@test void theCPUUsesTheConstantsOfAPipeline() {
+	onSoftware(usesThem);
+}
+
+@test void theGPUUsesTheConstantsOfAPipeline() {
+	Test.needs(TestNeed.GPU);
+	onOwnGPU(usesThem);
+}
