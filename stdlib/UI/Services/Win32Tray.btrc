@@ -45,7 +45,8 @@ class Win32Tray implements ITrayPeer {
 
 	public string title { get => self.isClosed ? "" : self.shownTitle; }
 	public string tooltip { get => self.isClosed ? "" : self.shownTooltip; }
-	public bool hasIcon { get => !self.isClosed && !self.symbol.isEmpty; }
+	/// Whether Windows has a picture for it. One is made for each, with or without a symbol, when Windows is told of it.
+	public bool hasIcon { get => !self.isClosed && (!self.isDrawn || self.icon != null); }
 	public bool hasMenu { get => !self.isClosed && self.menu != null; }
 
 	private void change() {
