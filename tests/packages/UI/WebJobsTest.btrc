@@ -1,0 +1,164 @@
+//! Long jobs in a page. It has one thread, on which a job stops for each picture, in a browser that can suspend it.
+
+import Library.Commands.Commands;
+import Library.Core.Concurrency.{Atomic, JobQueue, MainQueue, MainReceivers, Mutex, Parallel, Thread};
+import Library.Core.Time.Clock;
+import Library.Testing.{Expect, Test};
+import Library.UI.View.UI;
+import UITests.WebPage;
+
+/// Says when a job has let go of all that it had.
+class JobEnd {
+	private const string line;
+	private const Atomic<i64> ended;
+
+	JobEnd(string name, Atomic<i64> ended) {
+		self.line = f"{name} ends";
+		self.ended = ended;
+	}
+
+	~JobEnd() {
+		Console.print(self.line);
+		self.ended.add(1);
+	}
+}
+
+/// Works for about so many milliseconds, a fifth of one at a time, and gives way after each.
+@send void workInParts(i64 millis, bool isLoop) {
+	@send Function<void(i64)> part = (_number) => {
+		i64 end = Clock.monotonicNanos() + 200000;
+		while (Clock.monotonicNanos() < end) {}
+	};
+	if (isLoop) {
+		Parallel.forRange(0, millis * 5, part);
+		return;
+	}
+	for (i64 i = 0; i < millis * 5; i += 1) {
+		part(i);
+		Thread.giveWay();
+	}
+}
+
+/// Works for so many milliseconds and never gives way.
+@send void workAtOnce(i64 millis) {
+	i64 end = Clock.monotonicNanos() + millis * 1000000;
+	while (Clock.monotonicNanos() < end) {}
+}
+
+/// Jobs that say when they begin and end. One is short, "loop" is a loop in parallel, and "bad" fails.
+JobQueue<string> namedJobs(JobGroup group, Atomic<i64> begun, Atomic<i64> ended) {
+	return JobQueue<string>(group, 8, (string name, RunningJob _running) => {
+		JobEnd _owner = JobEnd(name, ended);
+		Console.print(f"{name} begins");
+		begun.add(1);
+		workInParts(name == "short" ? 1 : 1500, name == "loop");
+		if (name == "bad") { throw StateError("broken"); }
+		Console.print(f"{name} is done");
+	});
+}
+
+@test void aPageShowsPicturesAndHearsOfClicksWhileALongJobRuns() {
+	Test.needs(TestNeed.Page);
+	Test.prints(["long begins", "long is done", "long ends", "loop begins", "loop is done", "loop ends"]);
+	JobGroup group = JobGroup(8, 2);
+	Atomic<i64> begun = Atomic<i64>(0);
+	Atomic<i64> ended = Atomic<i64>(0);
+	JobQueue<string> jobs = namedJobs(group, begun, ended);
+	i64 clicks = 0;
+	UI.run((commands) => [UI.window("Work", 420, 300).body(UI.button(commands.action("click", "Click", () => { clicks += 1; })))]);
+	WebPage.waitUntil("the button", () => WebPage.count("#n0 button") == 1);
+	i64 done = 0;
+	for name in ["long", "loop"] {
+		WebPictures pictures = WebPictures();
+		jobs.add(name, JobPriority.Background);
+		WebPage.waitUntil("some pictures", () => pictures.count > 15);
+		WebPage.press("Click");
+		Expect.equal(ended.load(), done);
+		Expect.equal(clicks, done + 1);
+		done += 1;
+		WebPage.waitUntil("the end of the job", () => ended.load() == done);
+		pictures.stop();
+	}
+}
+
+@test void urgentJobsBeginWhileLongOnesWaitAndAJobEndsInTheMiddle() {
+	Test.needs(TestNeed.Page);
+	Test.prints(["long begins", "visible begins", "short begins", "short is done", "short ends", "visible is done", "visible ends", "long is done", "long ends",
+		"unwanted begins", "unwanted ends", "bad begins", "bad ends", "done 4, failed 1, dropped 1"]);
+	JobGroup group = JobGroup(8, 2);
+	Atomic<i64> begun = Atomic<i64>(0);
+	Atomic<i64> ended = Atomic<i64>(0);
+	JobQueue<string> jobs = namedJobs(group, begun, ended);
+	UI.run((_commands) => [UI.window("Work", 420, 300).body(UI.label("Work"))]);
+	jobs.add("long", JobPriority.Background);
+	WebPage.waitUntil("the long job", () => begun.load() == 1);
+	jobs.add("visible", JobPriority.Visible);
+	WebPage.waitUntil("the visible one", () => begun.load() == 2);
+	jobs.add("short", JobPriority.Critical);
+	WebPage.waitUntil("the end of all three", () => ended.load() == 3);
+	jobs.add("unwanted", JobPriority.Background, 0, 1);
+	WebPage.waitUntil("the unwanted one", () => begun.load() == 4);
+	group.startGeneration(1);
+	WebPage.waitUntil("its end", () => ended.load() == 4);
+	jobs.add("bad", JobPriority.Background);
+	WebPage.waitUntil("the end of the bad one", () => ended.load() == 5);
+	Console.print(f"done {group.doneCount}, failed {group.failedCount}, dropped {group.droppedCount}");
+}
+
+/// Hears what the jobs ask.
+class Questions implements IKeptByProgram {
+	const MainQueue<string> queue;
+
+	Questions(Function<void(string)> take) {
+		self.queue = MainQueue<string>(take);
+	}
+}
+
+/// A job that waits has kept its seat, so it still gives way itself. And the length of the other one doesn't keep later jobs from their
+/// turn.
+@test void aJobThatWaitsForTheMainThreadGoesOnAfterOneThatNeverGivesWay() {
+	Test.needs(TestNeed.Page);
+	Test.prints(["asker begins", "main hears a question", "stubborn begins", "stubborn is done", "stubborn ends", "asker is done", "asker ends",
+		"short begins", "short is done", "short ends"]);
+	JobGroup group = JobGroup(8, 2);
+	Atomic<i64> begun = Atomic<i64>(0);
+	Atomic<i64> ended = Atomic<i64>(0);
+	Mutex<string> answer = Mutex<string>("");
+	CondVar answered = CondVar();
+	JobQueue<string> stubborn = JobQueue<string>(group, 8, (string name, RunningJob _running) => {
+		JobEnd _owner = JobEnd(name, ended);
+		Console.print(f"{name} begins");
+		workAtOnce(300);
+		Console.print(f"{name} is done");
+		answer.lock().value = "yes";
+		answered.wakeAll();
+	});
+	Questions questions = Questions((question) => {
+		Console.print(f"main hears {question}");
+		stubborn.add("stubborn", JobPriority.Background);
+	});
+	MainThread.keep(questions);
+	const MainSender<string> toMain = questions.queue.sender;
+	JobQueue<string> askers = JobQueue<string>(group, 8, (string name, RunningJob _running) => {
+		JobEnd _owner = JobEnd(name, ended);
+		Console.print(f"{name} begins");
+		toMain.send("a question");
+		MutexGuard<string> guard = answer.lock();
+		while (guard.value == "") {
+			answered.wait(guard);
+		}
+		guard.unlock();
+		workInParts(500, false);
+		Console.print(f"{name} is done");
+	});
+	JobQueue<string> jobs = namedJobs(group, begun, ended);
+	UI.run((_commands) => [UI.window("Work", 420, 300).body(UI.label("Work"))]);
+	askers.add("asker", JobPriority.Visible);
+	WebPage.waitUntil("the end of the stubborn job", () => ended.load() == 1);
+	WebPictures pictures = WebPictures();
+	WebPage.waitUntil("the end of the asker", () => ended.load() == 2);
+	Expect.isTrue(pictures.count > 5, f"{pictures.count} pictures");
+	pictures.stop();
+	jobs.add("short", JobPriority.Critical);
+	WebPage.waitUntil("the end of the short one", () => ended.load() == 3);
+}

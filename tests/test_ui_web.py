@@ -169,31 +169,6 @@ void main() {
 }
 """
 
-MOVES = """import Library.Commands.{Command, Commands};
-import Library.Core.Reactive.State;
-import Library.UI.Motion.Spring;
-import Library.UI.View.{UI, View};
-
-void main() {
-	State<bool> isOpen = State(true);
-	State<bool> isAsked = State(false);
-	UI.run((commands) => {
-		Command more = commands.action("more", "More", () => { isOpen.value = !isOpen.value; });
-		Command ask = commands.action("ask", "Ask", () => { isAsked.value = true; });
-		Command no = commands.action("no", "No", () => { isAsked.value = false; });
-		return [UI.window("Moves", 400, 600).body(UI.layers([
-			UI.column([
-				UI.row([UI.button(more), UI.button(ask)]),
-				UI.label("It fades").height(100).visible(isOpen.value).id("fading"),
-				UI.label("It moves").id("moving"),
-				UI.scroll(UI.column([UI.label("A list"), UI.dialog(UI.column([UI.label("Really?"), UI.button(no)]), isAsked).animate(Spring(1.0, 0.0))])).height(60),
-			]).animate(Spring(1.0, 0.0)),
-		]))];
-	});
-}
-"""
-
-
 READ = """import Library.Commands.{Command, Commands, Field, Parameter};
 import Library.Core.Data.JSON;
 import Library.Core.Reactive.{Outline, Selection, State, StateList};
@@ -245,94 +220,31 @@ void main() {
 
 
 # Jobs that take long, while the page shows pictures and hears of clicks.
-LONG_WORK = """import Library.Commands.Commands;
-import Library.Core.Concurrency.{JobQueue, MainQueue, MainReceivers, Mutex, Parallel, Thread};
+# For what only a browser from outside can change. tests/packages/UI/WebJobsTest.btrc and WebMotionTest.btrc have the rest of jobs and movement.
+WORK = """import Library.Commands.Commands;
+import Library.Core.Concurrency.{JobQueue, Thread};
+import Library.Core.Reactive.State;
 import Library.Core.Time.Clock;
-import Library.UI.View.{UI, Window};
-
-/// Says when a job has let go of all that it had.
-class Ends {
-	private const string line;
-	Ends(string name) { self.line = f"{name} ends"; }
-	~Ends() { Console.print(self.line); }
-}
-
-/// Works for about so many milliseconds, a fifth of one at a time.
-@send void work(i64 millis, bool isLoop) {
-	@send Function<void(i64)> piece = (_number) => {
-		i64 end = Clock.monotonicNanos() + 200000;
-		while (Clock.monotonicNanos() < end) {}
-	};
-	if (isLoop) {
-		Parallel.forRange(0, millis * 5, piece);
-		return;
-	}
-	for (i64 i = 0; i < millis * 5; i += 1) {
-		piece(i);
-		Thread.giveWay();
-	}
-}
-
-/// Hears what the jobs ask, also after `main` has returned, which it does in a page once the window is open.
-class Questions implements IKeptByProgram {
-	const MainQueue<string> queue;
-	Questions(Function<void(string)> take) { self.queue = MainQueue<string>(take); }
-}
-
-/// Works for so many milliseconds and never gives way.
-@send void workOn(i64 millis) {
-	i64 end = Clock.monotonicNanos() + millis * 1000000;
-	while (Clock.monotonicNanos() < end) {}
-}
+import Library.UI.Motion.Spring;
+import Library.UI.View.UI;
 
 void main() {
-	JobGroup group = JobGroup(8, 2);
-	Mutex<string> answer = Mutex<string>("");
-	CondVar answered = CondVar();
-	JobQueue<string> stubborn = JobQueue<string>(group, 8, (string name, RunningJob running) => {
-		Ends owner = Ends(name);
-		Console.print(f"{name} begins");
-		workOn(300);
-		Console.print(f"{name} is done");
-		answer.lock().value = "yes";
-		answered.wakeAll();
+	JobQueue<i64> jobs = JobQueue<i64>(JobGroup(8, 2), 8, (i64 parts, RunningJob _running) => {
+		Console.print("the job begins");
+		for (i64 i = 0; i < parts; i += 1) {
+			i64 end = Clock.monotonicNanos() + 200000;
+			while (Clock.monotonicNanos() < end) {}
+			Thread.giveWay();
+		}
+		Console.print("the job is done");
 	});
-	Questions questions = Questions((question) => {
-		Console.print(f"main hears {question}");
-		stubborn.add("stubborn", JobPriority.Background);
-	});
-	MainThread.keep(questions);
-	const MainSender<string> toMain = questions.queue.sender;
-	JobQueue<string> askers = JobQueue<string>(group, 8, (string name, RunningJob running) => {
-		Ends owner = Ends(name);
-		Console.print(f"{name} begins");
-		toMain.send("a question");
-		MutexGuard<string> guard = answer.lock();
-		while (guard.value == "") { answered.wait(guard); }
-		guard.unlock();
-		work(500, false);
-		Console.print(f"{name} is done");
-	});
-	JobQueue<string> jobs = JobQueue<string>(group, 8, (string name, RunningJob running) => {
-		Ends owner = Ends(name);
-		Console.print(f"{name} begins");
-		work(name == "short" ? 1 : 1500, name == "loop");
-		if (name == "bad") { throw StateError("broken"); }
-		Console.print(f"{name} is done");
-	});
-	UI.run((commands) => {
-		return [UI.window("Work", 420, 300).body(UI.column([
-			UI.button(commands.action("long", "Long", () => { jobs.add("long", JobPriority.Background); })),
-			UI.button(commands.action("loop", "Loop", () => { jobs.add("loop", JobPriority.Background); })),
-			UI.button(commands.action("bad", "Bad", () => { jobs.add("bad", JobPriority.Background); })),
-			UI.button(commands.action("visible", "Visible", () => { jobs.add("visible", JobPriority.Visible); })),
-			UI.button(commands.action("short", "Short", () => { jobs.add("short", JobPriority.Critical); })),
-			UI.button(commands.action("ask", "Ask", () => { askers.add("asker", JobPriority.Visible); })),
-			UI.button(commands.action("unwanted", "Unwanted", () => { jobs.add("unwanted", JobPriority.Background, 0, 1); })),
-			UI.button(commands.action("stop", "Stop", () => { group.startGeneration(1); })),
-			UI.button(commands.action("count", "Count", () => { Console.print(f"done {group.doneCount}, failed {group.failedCount}, dropped {group.droppedCount}"); })),
-		]))];
-	});
+	State<bool> isOpen = State(true);
+	UI.run((commands) => [UI.window("Work", 420, 300).body(UI.column([
+		UI.button(commands.action("work", "Work", () => { jobs.add(5000, JobPriority.Background); })),
+		UI.button(commands.action("more", "More", () => { isOpen.value = !isOpen.value; })),
+		UI.label("It goes").height(100).visible(isOpen.value),
+		UI.label("It moves"),
+	]).animate(Spring(1.0, 0.0)))]);
 }
 """
 
@@ -363,8 +275,8 @@ PAIRS = """(() => { const probe = document.body.appendChild(document.createEleme
 class WindowTest(PageTest):
     """Opens windows of Library.UI, and looks for their words and presses them."""
 
-    def window(self, title: str, source: str, *libraries: str) -> web_chrome.Browser:
-        browser = self.open(self.program(title, source, "Library.Commands", "Library.UI", *libraries))
+    def window(self, title: str, source: str, *libraries: str, script: str = "") -> web_chrome.Browser:
+        browser = self.open(self.program(title, source, "Library.Commands", "Library.UI", *libraries), script=script)
         self.text = lambda: browser.ask("document.querySelector('#n0').innerText.replace(/\\s+/g, ' ').trim()")
         browser.wait_for("document.querySelectorAll('#n0 button').length > 0", 120)
         return browser
@@ -400,8 +312,6 @@ class WindowTest(PageTest):
 
 
 class UIWebTest(WindowTest):
-    bar_takes_room = True  # the scroll bar of a list, in the browser as this test starts it
-
     def test_the_window_of_settings(self):
         browser = self.window("Settings", SETTINGS)
         found = self.read_out(browser)
@@ -439,32 +349,26 @@ class UIWebTest(WindowTest):
         self.assertEqual(browser.ask("getComputedStyle(document.querySelector('#n0 button')).forcedColorAdjust"), "auto")
         self.assertEqual(browser.errors, [])
 
-    def test_a_list_has_elements_only_for_the_rows_that_show(self):
+    def test_a_finger_and_keys_choose_rows_of_a_long_list(self):
+        """tests/packages/UI/WebListTest.btrc has which elements the list makes."""
         browser = self.window("Rows", ROWS)
         first = "[...document.querySelectorAll('[role=option]')].filter((each) => each.checkVisibility() && each.getBoundingClientRect().bottom > " \
                 "document.querySelector('.scroll').getBoundingClientRect().top + 1).sort((a, b) => a.ariaPosInSet - b.ariaPosInSet)[0]"
         place = f"Number({first}?.ariaPosInSet)"
         self.shows(browser, place, 1)
-        few = browser.ask("document.querySelectorAll('main *').length")
         size = 100
         for _ in range(3):
             size *= 10
             self.press(browser, "Ten Times More")
-            self.shows(browser, f"Number({first}.ariaSetSize)", size)
-        self.assertLess(browser.ask("document.querySelectorAll('main *').length"), few * 1.2)
-        # The rows end 8 points before the scroll bar, what they show 8 points before that, and nothing of the list lies below the bar.
-        self.assertEqual(browser.ask("(() => { const list = document.querySelector('.scroll'), box = list.getBoundingClientRect(); return [list.offsetWidth > list.clientWidth, "
-                                    "document.querySelector('[role=option]').getBoundingClientRect().right - box.left - list.clientWidth, "
-                                    "document.querySelector('[role=option] label').getBoundingClientRect().left - box.left, list.scrollWidth - list.clientWidth]; })()"), [self.bar_takes_room, -8, 16, 0])
-        browser.ask("document.querySelector('.scroll').scrollTop = 1e9")
-        self.shows(browser, "[...document.querySelectorAll('[role=option]')].some((each) => each.checkVisibility() && each.innerText.startsWith('Row " + str(size - 1) + "'))", True)
+            self.says(browser, f"0 of {size} are selected")
         # The rows that the list has above what it shows lie behind the button, and take none of its presses.
+        browser.ask("document.querySelector('.scroll').scrollTop = 1e6")
+        browser.wait_for(f"{place} > 1000")
         self.press(browser, "Ten Times More")
         size *= 10
         self.says(browser, f"0 of {size} are selected")
         browser.ask("document.querySelector('.scroll').scrollTop = 0")
         self.shows(browser, place, 1)
-        self.assertLess(browser.ask("document.querySelectorAll('main *').length"), few * 1.3)
         # A finger scrolls and chooses, and keys go on from there.
         browser.take_fingers()
         browser.touch(*((200, 500 - step * 20) for step in range(16)))
@@ -581,51 +485,6 @@ class UIWebTest(WindowTest):
                 self.shows(browser, "document.querySelector('dialog').open", False)
             self.press(browser, "Next Look")
         self.assertEqual(hard, [], "\n".join(hard))
-        self.assertEqual(browser.errors, [])
-
-    def test_a_view_that_moves_and_one_that_fades(self):
-        browser = self.window("Moves", MOVES)
-        found = lambda words: f"[...document.querySelectorAll('label')].find((each) => each.textContent == '{words}')"
-        # The words that go fade, and nobody can use them any more. Those below go up in many small steps, for which the browser lays out nothing.
-        watch = ("(() => { window.seen = []; const look = () => { const moving = " + found("It moves") + ", fading = " + found("It fades") + "; "
-                 "seen.push([moving.getBoundingClientRect().top, Number(getComputedStyle(fading).opacity), fading.inert, fading.checkVisibility({ visibilityProperty: true })]); "
-                 "requestAnimationFrame(look); }; look(); })()")
-        browser.ask(watch)
-        self.press(browser, "More")
-        self.shows(browser, "seen.at(-1)[3]", False)
-        seen = browser.ask("seen.splice(0)")
-        tops, shades = [each[0] for each in seen], [each[1] for each in seen if each[3]]
-        self.assertLess(tops[-1], tops[0] - 100)
-        self.assertGreater(len(set(tops)), 10)
-        self.assertEqual(tops, sorted(tops, reverse=True))
-        self.assertGreater(len(set(shades)), 10)
-        self.assertEqual(shades, sorted(shades, reverse=True))
-        self.assertGreater(sum(each[2] and each[3] for each in seen), 10)
-        self.assertFalse(seen[-1][2])
-        self.press(browser, "More")
-        browser.wait(2.5)
-        seen = browser.ask("seen.splice(0)")
-        shades = [each[1] for each in seen if each[3]]
-        self.assertLess(shades[0], 0.5)
-        self.assertEqual((seen[-1][0], shades[-1]), (tops[0], 1))
-        # While a dialog fades, the page behind it can be used again.
-        self.press(browser, "Ask")
-        self.shows(browser, "document.querySelector('dialog').matches(':modal')", True)
-        # The layer behind it covers the whole page, although both belong to a list that is 60 points high.
-        self.shows(browser, "(() => { const at = document.querySelector('.cover').getBoundingClientRect(); return [at.x, at.y, at.width - innerWidth, at.height - innerHeight]; })()", [0, 0, 0, 0])
-        self.shows(browser, "document.querySelector('.cover').matches(':popover-open')", True)
-        browser.wait(1.5)
-        self.press(browser, "No")
-        self.shows(browser, "document.querySelector('dialog').matches(':modal')", False)
-        self.assertTrue(browser.ask("document.querySelector('dialog').open"))
-        self.shows(browser, "document.querySelector('dialog').open", False)
-        # A person who wants less motion sees the end at once.
-        browser.prefer(prefers_reduced_motion="reduce")
-        browser.wait(0.5)
-        browser.ask("seen.splice(0)")
-        self.press(browser, "More")
-        browser.wait(1)
-        self.assertEqual({each[0] for each in browser.ask("seen.splice(0)")}, {tops[0], tops[-1]})
         self.assertEqual(browser.errors, [])
 
     def test_a_list_that_scrolls_makes_nothing_but_the_answers_of_the_browser(self):
@@ -786,52 +645,25 @@ class UIWebTest(WindowTest):
         browser.lines.clear()
         return lines
 
-    def test_a_page_shows_pictures_and_hears_of_clicks_while_a_long_job_runs(self):
-        """It has one thread, on which the job stops for each picture. A browser that can't suspend it runs it to its end first."""
-        program = self.program("Work", LONG_WORK, "Library.Commands", "Library.UI")
-        for can_suspend in (True, False):
-            with self.subTest(can_suspend=can_suspend):
-                browser = self.open(program, script=PICTURES + ("" if can_suspend else CANNOT_SUSPEND))
-                browser.wait_for("document.querySelectorAll('#n0 button').length > 0", 120)
-                for name in ("Long", "Loop"):
-                    browser.ask("pictures.length = 0")
-                    self.press(browser, name)
-                    self.assertEqual(self.lines_with(browser, 3), [f"{name.lower()} {what}" for what in ("begins", "is done", "ends")], browser.told())
-                    seen = browser.ask("pictures.length")
-                    print(f"{name}, {can_suspend}: {seen} pictures, the longest wait {browser.ask('Math.max(...pictures)'):.0f} ms", file=sys.stderr)
-                    if can_suspend:
-                        self.assertGreater(seen, 15)
-        self.assertEqual(browser.errors, [])
-
-    def test_a_job_that_waits_for_the_main_thread_goes_on_after_one_that_never_gives_way(self):
-        """It has kept its seat, so it still gives way itself. And the length of the other one doesn't keep later jobs from their turn."""
-        browser = self.open(self.program("Work", LONG_WORK, "Library.Commands", "Library.UI"), script=PICTURES)
-        browser.wait_for("document.querySelectorAll('#n0 button').length > 0", 120)
-        self.press(browser, "Ask")
-        self.assertEqual(self.lines_with(browser, 5), ["asker begins", "main hears a question", "stubborn begins", "stubborn is done", "stubborn ends"], browser.told())
+    def test_a_browser_that_cannot_suspend_a_job_runs_it_to_its_end_first(self):
+        browser = self.window("Work", WORK, script=PICTURES + CANNOT_SUSPEND)
         browser.ask("pictures.length = 0")
-        self.assertEqual(self.lines_with(browser, 2), ["asker is done", "asker ends"], browser.told())
-        self.assertGreater(browser.ask("pictures.length"), 5)
-        self.press(browser, "Short")
-        self.assertEqual(self.lines_with(browser, 3), ["short begins", "short is done", "short ends"], browser.told())
+        self.press(browser, "Work")
+        self.assertEqual(self.lines_with(browser, 2), ["the job begins", "the job is done"], browser.told())
+        browser.wait_for("Math.max(...pictures) > 900")
+        self.press(browser, "Work")
+        self.assertEqual(self.lines_with(browser, 2), ["the job begins", "the job is done"], browser.told())
         self.assertEqual(browser.errors, [])
-
-    def test_urgent_jobs_begin_while_long_ones_wait_and_a_job_ends_in_the_middle(self):
-        browser = self.window("Work", LONG_WORK)
-        self.press(browser, "Long")
-        self.assertEqual(self.lines_with(browser, 1), ["long begins"])
-        self.press(browser, "Visible")
-        self.assertEqual(self.lines_with(browser, 1), ["visible begins"])
-        self.press(browser, "Short")
-        self.assertEqual(self.lines_with(browser, 7), ["short begins", "short is done", "short ends", "visible is done", "visible ends", "long is done", "long ends"])
-        self.press(browser, "Unwanted")
-        self.assertEqual(self.lines_with(browser, 1), ["unwanted begins"])
-        self.press(browser, "Stop")
-        self.assertEqual(self.lines_with(browser, 1), ["unwanted ends"])
-        self.press(browser, "Bad")
-        self.assertEqual(self.lines_with(browser, 2), ["bad begins", "bad ends"])
-        self.press(browser, "Count")
-        self.assertEqual(self.lines_with(browser, 1), ["done 4, failed 1, dropped 1"])
+    def test_a_person_who_wants_less_motion_sees_the_end_at_once(self):
+        browser = self.window("Work", WORK)
+        browser.prefer(prefers_reduced_motion="reduce")
+        browser.wait(0.5)
+        browser.ask("(() => { const moving = [...document.querySelectorAll('label')].find((each) => each.textContent == 'It moves'); window.tops = new Set(); "
+                    "const look = () => { tops.add(moving.getBoundingClientRect().top); requestAnimationFrame(look); }; look(); })()")
+        self.press(browser, "More")
+        browser.wait(1)
+        first, last = browser.ask("[...tops]")
+        self.assertLess(last, first - 100)
         self.assertEqual(browser.errors, [])
 
 
