@@ -24,6 +24,9 @@ const f64 KNOB = 6.0;
 /// The radius of a slider's thumb, and how high its track is.
 const f64 THUMB = 10.0;
 const f64 TRACK = 4.0;
+/// How much of the color of less important text the track has, which makes it that of Windows 11, and the least contrast with what is behind it.
+const f64 TRACK_PART = 0.7;
+const f64 TRACK_CONTRAST = 3.0;
 /// The mark beside the chosen row of an open list, and how far its texts are moved in.
 const f64 MARK_WIDTH = 3.0;
 const f64 MARK_HEIGHT = 16.0;
@@ -138,7 +141,9 @@ class Win32ControlLook {
 		f64 middle = area.y + area.height * 0.5;
 		f64 x = area.x + THUMB + (area.width - 2.0 * THUMB) * part;
 		Color accent = self.colors.of(Ink.Accent);
-		painter.fill(Rect(area.x, middle - TRACK * 0.5, area.width, TRACK), TRACK * 0.5, mixed(self.colors.of(Ink.TextSecondary), 0.5, ground), opacity);
+		Color quiet = self.colors.of(Ink.TextSecondary);
+		Color track = mixed(quiet, TRACK_PART, ground);
+		painter.fill(Rect(area.x, middle - TRACK * 0.5, area.width, TRACK), TRACK * 0.5, track.contrast(ground) < TRACK_CONTRAST ? quiet : track, opacity);
 		painter.fill(Rect(area.x, middle - TRACK * 0.5, x - area.x, TRACK), TRACK * 0.5, accent, opacity);
 		painter.circle(Point(x, middle), THUMB, self.colors.of(Ink.Border), share);
 		painter.circle(Point(x, middle), THUMB - 1.0, self.colors.of(Ink.Elevated), share);
