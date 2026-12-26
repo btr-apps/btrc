@@ -296,7 +296,7 @@ class Types(dict):
 
 
 class SymbolTable:
-    def __init__(self, language: Language, job: dict):
+    def __init__(self, language: Language, job: dict, types: Types | None = None):
         self.functions: dict[str, list[dict]] = job["functions"]  # each function name used here: its overloads
         self.own: dict | None = job["own"]  # the function this declaration declares, if it declares one
         self.module: str = job["module"]
@@ -312,7 +312,7 @@ class SymbolTable:
             name: Local(name, found["type"], True, True, found["module"], found.get("const_value"),
                         settable=found["settable"])
             for name, found in job["variables"].items()}
-        self.types = Types(language, job["types"])
+        self.types = types or Types(language, job["types"])
         read_only.top_level(self.types, self.variables, self.functions)
         self.scopes: list[dict[tuple[str, int], Local]] = [{}]
         self.has_rc, self.tokens = False, "tokens" in job  # whether to say where each call is: Program.calls_of

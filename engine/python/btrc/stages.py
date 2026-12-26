@@ -53,7 +53,7 @@ class Stages(Annotations, Constants, Run):
 
     def setup(self) -> str:
         """Loads the language here, and returns the Python a worker runs first to load it there."""
-        self.trees, self.language, self.target = {}, jobs.language(self.base), jobs.target_of(self.base)
+        self.trees, self.near, self.language, self.target = {}, {}, jobs.language(self.base), jobs.target_of(self.base)
         self.base["target"], self.suffix, own = self.target.name, f".{self.language.name}", self.inputs.processor
         self.probe = (self.target.processor_probe.format(processor=own) if own else "") + self.target.probe
         self.foreign = self.target.foreign or own != ""  # then `cc` may not make its programs
@@ -70,7 +70,7 @@ class Stages(Annotations, Constants, Run):
 
     def rules(self) -> dict:
         return {**super().rules(), "package": self.package_rule, "harmless": partial(harmless, self), **as_rules(
-            self.parse, self.declarations, self.declaration, self.signatures, self.replaces, self.replaced,
+            self.parse, self.declarations, self.declaration, self.twice, self.signatures, self.replaces, self.replaced,
             self.annotations, self.annotation, self.rule_names, self.exported_types, self.module_variables,
             self.function_signature, self.type_raw, self.has_generics, self.names, self.types, self.variables,
             self.shape, self.private_members, self.has_private, self.check, self.forward, self.diagnostics)}
@@ -165,6 +165,13 @@ class Stages(Annotations, Constants, Run):
                 return {**{name: each[name] for name in ("hash", "mentions", "owner", "contracts")},
                         "annotations": known, "declares": declares}
         return None
+
+    def twice(self, path: str):
+        """The types that a file declares more than once. It isn't known which one their members and users mean, so that
+        is their only error."""
+        [parsed] = yield [("parse", path)]
+        return sorted({label for label, _ in repeated(self.language, (parsed or {}).get("declarations", [])) if any(
+            each["declares"].get("kind") == "TypeName" for each in parsed["declarations"] if each["label"] == label)})
 
     # Names
 
@@ -342,8 +349,9 @@ class Stages(Annotations, Constants, Run):
             [generic] = yield [(*self.on, "check", path, label, n)]
             if not generic or generic["diagnostics"]:
                 return None
-        declaration, module, healthy = yield [("declaration", path, label, n), ("module", path), ("healthy", path)]
-        if declaration is None or module is None or not healthy:
+        declaration, module, healthy, twice = yield [
+            ("declaration", path, label, n), ("module", path), ("healthy", path), ("twice", path)]
+        if declaration is None or module is None or not healthy or split(declaration["owner"] or label)[0] in twice:
             return None
         mentions, interface = declaration["mentions"], declaration["declares"]
         named_arg = (True,) if mentions.get("Arguments") else ()
@@ -369,6 +377,7 @@ class Stages(Annotations, Constants, Run):
                        and not interface.get("constructor") else {f[0] for f in interface["fields"] if "." not in f[0]}
                        if interface.get("kind") == "TypeName" else set())
         shapes, seen = {}, set()
+        near = lambda each: self.near.get(each["_d"]) or self.near.setdefault(each["_d"], members(each))
         used = [*type_names.values(), *types, *(each["type"] for each in variables.values())]
         [tests] = (yield [("tests", table["owner"][path])]) if "Tests" in mentions else [[]]
         for other, name in dict.fromkeys((other, type or name) for other, type, name, *_ in tests):  # needs no import
@@ -383,12 +392,12 @@ class Stages(Annotations, Constants, Run):
                 other := table["owner"][table["names"][each.rpartition(".")[0]]]) in preludes and (
                 shape["access"] == "public" or other == owner_index)}
             seen = {*shapes}
-            wanted = wanted.union(*map(members, shapes.values())) - seen
+            wanted = wanted.union(*map(near, shapes.values())) - seen
         while wanted:
             seen |= wanted
             found = yield from self.shapes_of(table, sorted(wanted), own_type, named_arg)
             shapes |= found
-            wanted = set().union(*map(members, found.values())) - seen
+            wanted = set().union(*map(near, found.values())) - seen
         ancestors, cur = [own_type], shapes.get(own_type)
         while cur and (ext := cur.get("extends")) and (parent := split(ext)[0]) in shapes and parent not in ancestors:
             ancestors.append(parent)
@@ -447,7 +456,8 @@ class Stages(Annotations, Constants, Run):
 
     # Results
 
-    def diagnostics(self, path: str):
+    def diagnostics(self, path: str, alone: bool = False):
+        """The errors of a file, or what it has `alone`, without those in its declarations."""
         parsed, module = yield [("parse", path), ("module", path)]
         if parsed is None:
             return (yield from self.bound(path)).get("diagnostics", [])
@@ -458,7 +468,7 @@ class Stages(Annotations, Constants, Run):
         [scope] = yield [("scope", path)]
         for line, column, name in scope["unknown"]:
             found.append([file, line, column, "E0112", f"there's no module '{name}'"])
-        here = [each[:2] for each in (yield from self.compiled_here(path, "declarations"))]
+        here = [] if alone else [each[:2] for each in (yield from self.compiled_here(path, "declarations"))]
         checks = dict(zip(map(tuple, here), (yield [("check", path, *each) for each in here])))
         made = [checks.get((each["label"], each["n"])) for each in parsed["declarations"]]
         errors, entries = [], 0  # each error with its declaration and its token there
@@ -469,7 +479,8 @@ class Stages(Annotations, Constants, Run):
             errors += [(*key_of, *report) for report in reports]
             name, place = declaration["declares"]["name"], (*key_of, declaration["declares"].get("token"))
             if key_of in again:
-                errors.append((*place, "E0111", f"'{key_of[0]}' is already declared in {module}"))
+                if split(declaration["owner"] or "")[0] not in {label for label, _ in again}:
+                    errors.append((*place, "E0111", f"'{key_of[0]}' is already declared in {module}"))
             elif not declaration["owner"] and name in scope["inside"]:
                 errors.append((*place, "E0111", f"'{name}' is already declared: {module}.{name} is a module"))
             entries += declaration["entry"]
