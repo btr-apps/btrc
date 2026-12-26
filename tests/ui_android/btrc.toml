@@ -27,6 +27,8 @@ symbols = [
 	"android/view/inputmethod/InputConnection.setComposingText(Ljava/lang/CharSequence;I)Z", "android/view/inputmethod/InputConnection.finishComposingText",
 	"android/view/inputmethod/InputConnection.performEditorAction", "android/view/inputmethod/InputConnection.sendKeyEvent",
 	"android/view/KeyEvent.new(II)V", "android/view/KeyEvent.KEYCODE_A", "android/view/KeyEvent.KEYCODE_B", "android/view/KeyEvent.KEYCODE_TAB",
+	"android/view/KeyEvent.KEYCODE_ENTER", "android/view/KeyEvent.KEYCODE_DPAD_UP", "android/view/KeyEvent.KEYCODE_DPAD_LEFT", "android/view/KeyEvent.KEYCODE_DPAD_RIGHT",
+	"android/view/KeyEvent.KEYCODE_PAGE_UP", "android/view/KeyEvent.KEYCODE_PAGE_DOWN",
 	"android/view/View.performAccessibilityAction", "android/view/accessibility/AccessibilityNodeInfo.getActions",
 	"android/view/accessibility/AccessibilityNodeInfo.getHintText", "android/view/accessibility/AccessibilityNodeInfo.getText", "android/view/accessibility/AccessibilityNodeInfo.getStateDescription", "android/view/accessibility/AccessibilityNodeInfo.getContentDescription", "android/view/View.addChildrenForAccessibility", "android/view/accessibility/AccessibilityNodeInfo.getCollectionInfo", "android/view/accessibility/AccessibilityNodeInfo.getCollectionItemInfo",
 	"android/view/accessibility/AccessibilityNodeInfo$CollectionInfo.getRowCount", "android/view/accessibility/AccessibilityNodeInfo$CollectionItemInfo.getRowIndex",
