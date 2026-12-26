@@ -10,7 +10,7 @@ import math
 
 from tests import web_chrome
 from tests.test_audio_apps import APP, GUITAR, SYNTH
-from tests.test_web_page import ChromeTest
+from tests.test_web_page import PageTest
 
 # Hears what goes to a speaker: `heard` has the blocks of the first channel, without those before the ear was there, and `contexts` what
 # plays them. `microphones` has what the page records with, each of which takes a while to open.
@@ -69,7 +69,7 @@ void main() {
 LIBRARIES = "Library.Audio", "Library.Audio.Devices", "Library.Commands", "Library.System", "Library.UI"
 
 
-class WebAudioTests(ChromeTest):
+class WebAudioTests(PageTest):
     def hear(self, title: str, source: str, *flags: str) -> web_chrome.Chrome:
         """Opens an app in a page and listens to it."""
         program = self.program(title, IMPORTS + source, *LIBRARIES)
