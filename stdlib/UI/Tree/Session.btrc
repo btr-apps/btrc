@@ -134,7 +134,7 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 	/// was used last.
 	void takeCommands() {
 		self.commands.askFirst = (command, run) => {
-			@weak(self)?.ask(command, run);
+			@weak(self)?.askBefore(command, run);
 		};
 		self.commands.showError = (command, error) => {
 			@weak(self)?.tell(command, error);
@@ -183,9 +183,9 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 	}
 
 	/// Asks whether `command` should run.
-	private void ask(Command command, @ui Function<void()> run) {
+	private void askBefore(Command command, @ui Function<void()> run) {
 		Answer yes = Answer(command.label, command.destructive ? AnswerRole.Destroys : AnswerRole.Usual);
-		self.show(Question(f"{command.label}?", command.description, [Answer("Cancel", AnswerRole.Cancel), yes], (place) => {
+		self.ask(Question(f"{command.label}?", command.description, [Answer("Cancel", AnswerRole.Cancel), yes], (place) => {
 			if (place == 1) {
 				run();
 			}
@@ -194,7 +194,8 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 
 	/// Shows `question` in place of one that is still there: as the system's own, or in a dialog of the library where the system has none
 	/// or the app has a theme.
-	private void show(Question question) {
+	public void ask(Question question) {
+		self.ensureOpen();
 		self.question?.withdraw();
 		self.question = question;
 		question.ended = () => {
@@ -235,7 +236,7 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 			Console.printError(f"'{command.label}' failed while its window closed: {error}");
 			return;
 		}
-		self.show(Question(f"{command.label} didn't work", error, [Answer("OK")], (_place) => {}));
+		self.ask(Question(f"{command.label} didn't work", error, [Answer("OK")], (_place) => {}));
 	}
 
 	/// Hears that a state was written which the window shows.

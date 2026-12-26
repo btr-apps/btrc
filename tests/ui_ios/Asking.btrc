@@ -1,0 +1,207 @@
+//! Asking: the questions of a window, which UIKit shows as its own alert, and what a person does with them.
+
+import Library.Commands.{Command, Commands};
+import Library.Core.Data.JSON;
+import Library.Testing.UI.QuestionCheck;
+import Library.UI.Question;
+import Library.UI.View.Window;
+import PhoneApp.{Finger, RawFinger};
+
+/// `UIKeyInputEscape` as UIKit writes it.
+const string ESCAPE = "UIKeyInputEscape";
+
+/// What the window shows over all that is in it, or null.
+UIView? topOf(UIView window) {
+	UIView? at = UIWindow_rootViewController(window);
+	UIView? above = at != null ? UIViewController_presentedViewController(at) : null;
+	UIView? found = null;
+	while (above != null) {
+		found = above;
+		above = UIViewController_presentedViewController(above);
+	}
+	return found;
+}
+
+/// What the alert says, with a mark for the answer that destroys or cancels and for the one that Return gives, or "no alert".
+string alertText() {
+	UIView? alert = topOf(Finger().window);
+	if (alert == null || class_getName(object_getClass(alert)) != "UIAlertController") {
+		return "no alert";
+	}
+	Vector<string> parts = [textFromUIKit(UIAlertController_title(alert)), textFromUIKit(UIAlertController_message(alert))];
+	NSArray actions = UIAlertController_actions(alert);
+	UIMenuElement? preferred = UIAlertController_preferredAction(alert);
+	for (u64 i = 0; i < NSArray_count(actions); i += 1) {
+		UIMenuElement? action = NSArray_objectAtIndexedSubscript(actions, i);
+		if (action != null) {
+			string title = textFromUIKit(UIAlertAction_title(action));
+			bool isPreferred = preferred != null && textFromUIKit(UIAlertAction_title(preferred)) == title;
+			parts.push(f"{title}{["", " cancels", " destroys"][UIAlertAction_style(action)]}{isPreferred ? ", Return" : ""}");
+		}
+	}
+	return string.join(parts, " | ");
+}
+
+/// Presses the button `label` of the alert as VoiceOver does.
+void pressAnswer(string label) {
+	UIView? alert = topOf(Finger().window);
+	UIView? view = alert != null ? UIViewController_viewIfLoaded(alert) : null;
+	Vector<UIView> all = [];
+	if (view != null) {
+		collect(view, all);
+	}
+	for each in all {
+		if (textFromUIKit(UIView_accessibilityLabel(each)) == label && UIView_accessibilityActivate(each)) {
+			return;
+		}
+	}
+	throw StateError(f"the alert has no '{label}'");
+}
+
+/// Presses a key of a keyboard while the alert is open.
+void pressKey(string key) {
+	Finger finger = Finger();
+	finger.pressKey(key, 0, topOf(finger.window));
+}
+
+/// How often something has been answered or done.
+class Counts {
+	Vector<i64> answers = [];
+	i64 cleared = 0;
+}
+
+/// Asks in the window that `window` gives, with answers in German, because no key may go by the English words.
+Question askIn(Window window, Counts counts) {
+	Question question = Question("Alle Titel löschen?", "Sie sind dann weg.", [Answer("Abbrechen", AnswerRole.Cancel), Answer("Löschen", AnswerRole.Destroys)], (place) => {
+		counts.answers.push(place);
+	});
+	window.ask(question);
+	return question;
+}
+
+/// The steps of a person and of a driver with the questions of the first of the windows, with room after each for what UIKit moves.
+Vector<@ui Function<void()>> questionSteps(Commands commands, @ui Function<Window()> window) {
+	Counts counts = Counts();
+	commands.register(Command("songs.clear", "Delete All Songs", "This can't be undone.", destructive = true, needsConfirmation = true), (_args) => {
+		counts.cleared += 1;
+		return JSONValue.Null;
+	});
+	commands.register(Command("songs.restart", "Restart", needsConfirmation = true), (_args) => {
+		throw StateError("the server is gone");
+		return JSONValue.Null;
+	});
+	@ui Function<void(string)> say = (done) => {
+		Console.print(f"> {done}: {alertText()}, answers {counts.answers}, cleared {counts.cleared}, types in {Finger().typing}");
+	};
+	QuestionCheck check = QuestionCheck((question) => {
+		window().ask(question);
+	}, pressAnswer);
+	Question? kept = null;
+	Vector<@ui Function<void()>> steps = [
+		() => {
+			Finger().focus("Name");
+		},
+		() => {
+			commands.press("songs.clear");
+		},
+		() => {
+			say("asked");
+			pressAnswer("Delete All Songs");
+		},
+		() => {
+			say("a tap");
+			askIn(window(), counts);
+		},
+		() => {
+			say("in German");
+			pressKey("\r");
+		},
+		() => {
+			say("Return");
+			pressKey(ESCAPE);
+		},
+		() => {
+			say("Escape");
+			askIn(window(), counts).answer(1);
+		},
+		() => {
+			say("a driver before it shows");
+			kept = askIn(window(), counts);
+		},
+		() => {
+			pressAnswer("Abbrechen");
+			kept?.answer(1);
+		},
+		() => {
+			say("a tap and a driver");
+			kept = askIn(window(), counts);
+		},
+		() => {
+			kept?.withdraw();
+		},
+		() => {
+			say("nobody needs it");
+			commands.press("songs.restart");
+		},
+		() => {
+			say("another");
+			pressKey("\r");
+		},
+		() => {
+			say("what failed");
+			pressKey(ESCAPE);
+		},
+		() => {
+			say("read");
+		},
+	];
+	for (i64 i = 0; i < 6; i += 1) {
+		steps.push(() => {
+			check.step();
+		});
+	}
+	steps.push(() => {
+		Console.print(f"> each answer: {check.said}");
+	});
+	return withRoom(steps);
+}
+
+/// The steps with room after each for what UIKit moves.
+Vector<@ui Function<void()>> withRoom(Vector<@ui Function<void()>> steps) {
+	Vector<@ui Function<void()>> all = [];
+	for step in steps {
+		all.extend([step, () => {}, () => {}]);
+	}
+	return all;
+}
+
+/// The steps of a program that closes the window which has just asked something, and asks in the one that stays.
+Vector<@ui Function<void()>> closingSteps(Commands commands, @ui Function<Vector<Window>()> windows) {
+	Counts counts = Counts();
+	Question? kept = null;
+	@ui Function<void(string)> say = (done) => {
+		Console.print(f"> {done}: {alertText()}, open {kept.isOpen == true}, answers {counts.answers}, scenes {titlesOfScenes()}");
+	};
+	return withRoom([
+		() => {},
+		() => {
+			kept = askIn(windows()[0], counts);
+		},
+		() => {
+			say("asked");
+			windows()[0].close();
+		},
+		() => {
+			say("closed");
+			kept?.answer(1);
+			askIn(windows()[1], counts);
+		},
+		() => {
+			say("asked in the other");
+			pressAnswer("Löschen");
+		},
+		() => {
+			say("answered");
+		},
+	]);
+}
