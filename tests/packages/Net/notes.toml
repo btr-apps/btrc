@@ -1,4 +1,0 @@
-# What a person says about the tests of this package that were written by hand, by the names of their Python forms.
-
-[written]
-"test_json_rpc.JSONRPC.test_messages_in_a_stream" = ["Net aLongMessageWithAHeader", "Net bothFormsInOneStream", "Net messagesThatAreRefused", "Net streamsThatEndInAMessage", "Net aNotificationHasNoNumber"]
