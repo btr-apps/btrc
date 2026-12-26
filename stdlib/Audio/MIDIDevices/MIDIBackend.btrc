@@ -48,13 +48,19 @@ public abstract class MIDIConnection {
 	@closes @noThrow @send public abstract void close();
 }
 
+/// Who wants to know when a device came, went or changed.
+public interface IMIDIChanges {
+	/// Any thread can call it, and it never waits.
+	@realtime @send void tell();
+}
+
 /// The MIDI library of one system, or another way to reach a device.
 public interface IMIDIBackend {
 	/// Every device there is now, for both directions.
 	@exclusive Vector<MIDIDevice> devices();
 
-	/// Has `changed` called, on any thread, whenever a device came, went or changed. It throws if the system can't say so.
-	void listen(@realtime @send Function<void()> changed);
+	/// Tells `changes` whenever a device came, went or changed. It throws if the system can't say so.
+	void listen(IMIDIChanges changes);
 
 	/// How long to wait before the next look, in nanoseconds, or null if the system says when something changes.
 	i64? lookPause { get; }

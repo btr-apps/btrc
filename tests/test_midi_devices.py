@@ -411,7 +411,7 @@ class Printer extends MIDIConnection {
 class Printers implements IMIDIBackend {
 	public Printers() {}
 	@send @exclusive public Vector<MIDIDevice> devices() { return [synth("printer")]; }
-	@send public void listen(@realtime @send Function<void()> changed) {}
+	@send public void listen(IMIDIChanges changes) {}
 	@realtime @send public i64? lookPause { get => null; }
 	@realtime @send public bool keepsTime { get => true; }
 	@exclusive @send public MIDIConnection openInput(MIDIDevice device, MIDISource source) { throw StateError("no inputs"); }

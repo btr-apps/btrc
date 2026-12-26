@@ -264,12 +264,12 @@ class AndroidMIDIListener {
 	private const MidiManager manager;
 	private const AndroidMIDIChanges changes;
 
-	AndroidMIDIListener(MidiManager manager, @realtime @send Function<void()> changed) {
+	AndroidMIDIListener(MidiManager manager, IMIDIChanges told) {
 		self.manager = manager;
 		self.changes = AndroidMIDIChanges((_device) => {
-			changed();
+			told.tell();
 		}, (_device) => {
-			changed();
+			told.tell();
 		});
 		MidiManager_registerDeviceCallback(manager, self.changes, null);
 	}
@@ -283,12 +283,12 @@ class AndroidMIDIListener {
 }
 
 /// Begins to listen once there is an app.
-@send void listenForDevices(Mutex<Vector<AndroidMIDIListener>> listeners, @realtime @send Function<void()> changed) {
+@send void listenForDevices(Mutex<Vector<AndroidMIDIListener>> listeners, IMIDIChanges changes) {
 	MidiManager? manager = midiManager();
 	if (manager != null) {
 		MutexGuard<Vector<AndroidMIDIListener>> guard = listeners.lock();
 		if (guard.value.isEmpty) {
-			guard.value.push(AndroidMIDIListener(manager, changed));
+			guard.value.push(AndroidMIDIListener(manager, changes));
 		}
 	}
 }
@@ -308,14 +308,14 @@ class MIDIManagerBackend implements IMIDIBackend {
 		return androidPorts().map((each) => each.device);
 	}
 
-	public void listen(@realtime @send Function<void()> changed) {
+	public void listen(IMIDIChanges changes) {
 		Mutex<Vector<AndroidMIDIListener>> listeners = self.listeners;
 		Atomic<bool> isUsed = self.isUsed;
-		listenForDevices(listeners, changed);
+		listenForDevices(listeners, changes);
 		AndroidApp.whenShown(() => {
 			if (isUsed.get()) {
-				listenForDevices(listeners, changed);
-				changed();
+				listenForDevices(listeners, changes);
+				changes.tell();
 			}
 			return isUsed.get();
 		});

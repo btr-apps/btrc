@@ -29,11 +29,11 @@ AppleRef appleText(string text) {
 /// Who wants to know of changes.
 class MIDIWatcher {
 	const i64 number;
-	const @realtime @send Function<void()> changed;
+	const IMIDIChanges changes;
 
-	MIDIWatcher(i64 number, @realtime @send Function<void()> changed) {
+	MIDIWatcher(i64 number, IMIDIChanges changes) {
 		self.number = number;
-		self.changed = changed;
+		self.changes = changes;
 	}
 }
 
@@ -43,9 +43,9 @@ class MIDIWatchers {
 
 	private MIDIWatchers() {}
 
-	@send static void add(i64 number, @realtime @send Function<void()> changed) {
+	@send static void add(i64 number, IMIDIChanges changes) {
 		MutexGuard<Vector<MIDIWatcher>> guard = MIDIWatchers.all.lock();
-		guard.value.push(MIDIWatcher(number, changed));
+		guard.value.push(MIDIWatcher(number, changes));
 	}
 
 	@noThrow @send static void remove(i64 number) {
@@ -60,7 +60,7 @@ class MIDIWatchers {
 		try {
 			MutexGuard<Vector<MIDIWatcher>> guard = MIDIWatchers.all.lock();
 			for each in guard.value {
-				each.changed();
+				each.changes.tell();
 			}
 		} catch (IError neverComes) {}
 	}
@@ -312,10 +312,10 @@ class CoreMIDIBackend implements IMIDIBackend {
 		return all;
 	}
 
-	public void listen(@realtime @send Function<void()> changed) {
+	public void listen(IMIDIChanges changes) {
 		MIDIClient.get();
 		self.number = newJobNumber();
-		MIDIWatchers.add(self.number, changed);
+		MIDIWatchers.add(self.number, changes);
 	}
 
 	public i64? lookPause { get => null; }

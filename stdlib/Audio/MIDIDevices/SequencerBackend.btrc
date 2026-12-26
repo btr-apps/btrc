@@ -196,8 +196,8 @@ class Sequencer {
 		sequencerRemoval(self.file.raw(), u32(SNDRV_SEQ_IOCTL_REMOVE_EVENTS()), wish);
 	}
 
-	/// Reads what comes until `end`, on a thread of its own, and calls `changed` when something came or went.
-	@send void read(@realtime @send Function<void()> changed) {
+	/// Reads what comes until `end`, on a thread of its own, and tells `changes` when something came or went.
+	@send void read(IMIDIChanges changes) {
 		i64 size = self.ownPackets ? PACKET_EVENT_BYTES : EVENT_BYTES;
 		MemoryRange<u8> buffer = MemoryRange.allocate<u8>(READ_ROOM);
 		bool isRunning = true;
@@ -224,7 +224,7 @@ class Sequencer {
 					isRunning = event.kind != EVENT_END || event.sender != self.ownClient;
 					// Its own ports are no news.
 					if (event.kind >= EVENT_FIRST_NEWS && event.kind <= EVENT_LAST_NEWS && i32(event.first & 0xFF) != self.ownClient) {
-						changed();
+						changes.tell();
 					}
 				} else {
 					self.pass(event, event.stamp - lead);
@@ -478,10 +478,10 @@ class SequencerBackend implements IMIDIBackend {
 		return sequencerDevices(self.sequencer).map((each) => each.device);
 	}
 
-	public void listen(@realtime @send Function<void()> changed) {
+	public void listen(IMIDIChanges changes) {
 		Sequencer sequencer = self.sequencer;
 		self.thread = spawn(() => {
-			sequencer.read(changed);
+			sequencer.read(changes);
 		});
 	}
 

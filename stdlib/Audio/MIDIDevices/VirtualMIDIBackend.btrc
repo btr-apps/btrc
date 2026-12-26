@@ -34,7 +34,7 @@ class VirtualMIDIDevice {
 
 class VirtualMIDIDevices {
 	Vector<VirtualMIDIDevice> known = [];
-	Vector<@realtime @send Function<void()>> watchers = [];
+	Vector<IMIDIChanges> watchers = [];
 
 	VirtualMIDIDevices() {}
 
@@ -55,8 +55,8 @@ class VirtualMIDIDevices {
 	}
 
 	void tell() {
-		for changed in self.watchers {
-			changed();
+		for each in self.watchers {
+			each.tell();
 		}
 	}
 }
@@ -169,8 +169,8 @@ public class VirtualMIDIBackend implements IMIDIBackend {
 		return devices;
 	}
 
-	@send public void listen(@realtime @send Function<void()> changed) {
-		self.all.lock().value.watchers.push(changed);
+	@send public void listen(IMIDIChanges changes) {
+		self.all.lock().value.watchers.push(changes);
 	}
 
 	@realtime @send public i64? lookPause { get => null; }

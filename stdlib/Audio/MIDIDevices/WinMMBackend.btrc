@@ -90,12 +90,12 @@ class WinMMSource {
 	/// Between the bytes of MIDI 1.0 and messages. Only that function uses it.
 	const MIDITranslator cable = MIDITranslator();
 	/// Asks for a job that takes the system exclusive messages, because Windows doesn't let its function give the buffers back.
-	const @realtime @send Function<void()> collect;
+	const UnstartedJobQueue<i64> collecting;
 
-	WinMMSource(u64 number, MIDISource source, @realtime @send Function<void()> collect) {
+	WinMMSource(u64 number, MIDISource source, UnstartedJobQueue<i64> collecting) {
 		self.number = number;
 		self.source = source;
-		self.collect = collect;
+		self.collecting = collecting;
 	}
 }
 
@@ -132,7 +132,7 @@ class WinMMSources {
 						each.source.play(message, now);
 					}
 				} else if (kind == u32(MIM_LONGDATA())) {
-					each.collect();
+					each.collecting.add(0);
 				}
 			}
 		} catch (IError neverComes) {}
@@ -182,9 +182,7 @@ class WinMMInput extends MIDIConnection {
 		UnstartedJobQueue<i64> jobs = UnstartedJobQueue<i64>(JobGroup(1), EXCLUSIVE_BUFFERS, (i64 none, RunningJob job) => {
 			buffers.lock().value.collect(source);
 		});
-		WinMMSources.add(WinMMSource(number, source, () => {
-			jobs.add(0);
-		}));
+		WinMMSources.add(WinMMSource(number, source, jobs));
 		buffers.lock().value.begin();
 		midiInStart(device);
 	}
@@ -370,7 +368,7 @@ class WinMMBackend implements IMIDIBackend {
 		return all;
 	}
 
-	public void listen(@realtime @send Function<void()> changed) {}
+	public void listen(IMIDIChanges changes) {}
 
 	public i64? lookPause { get => LOOK_PAUSE; }
 

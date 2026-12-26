@@ -30,6 +30,19 @@ enum MIDIRequest {
 	End,
 }
 
+/// Asks for a look at the list when the system says that it has changed.
+class LookForDevices implements IMIDIChanges {
+	private const UnstartedJobQueue<MIDIRequest> requests;
+
+	LookForDevices(UnstartedJobQueue<MIDIRequest> requests) {
+		self.requests = requests;
+	}
+
+	@realtime @send public void tell() {
+		self.requests.add(MIDIRequest.Look, JobPriority.Critical);
+	}
+}
+
 /// What the main thread gets to know.
 enum MIDIReport {
 	Status(i64 number, MIDIStatus status),
@@ -254,10 +267,7 @@ class MIDIJobs {
 		self.failure = "";
 		try {
 			IMIDIBackend backend = self.connect();
-			UnstartedJobQueue<MIDIRequest> requests = self.requests;
-			backend.listen(() => {
-				requests.add(MIDIRequest.Look, JobPriority.Critical);
-			});
+			backend.listen(LookForDevices(self.requests));
 			self.backend = backend;
 			self.known = backend.devices();
 			self.tellDevices();
