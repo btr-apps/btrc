@@ -5,6 +5,7 @@
 
 import json
 import os
+import shutil
 import sys
 import tomllib
 import unittest
@@ -17,6 +18,7 @@ sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 import real_headers  # noqa: E402
 import shared_tools  # noqa: E402, F401
+from test_interop_safety import ONE, Interop  # noqa: E402
 
 from btrc import bind_gen, bind_headers, conventions, loader, tools  # noqa: E402
 
@@ -77,6 +79,17 @@ class FinishedModules(unittest.TestCase):
             convention = self.windows.compiled_for(self.language.targets, "windows", [])
             convention = replace(convention, command=(*convention.command, *bind_headers.sdk_flags(convention, ["cc"])))
             self.assertEqual(self.shapes(self.read([("io.h", True, "")], set(names), convention), names), self.shapes(written, names))
+
+
+class FinishedBindings(Interop):
+    def test_a_build_with_the_binding_in_the_store_starts_no_tool(self):
+        program = "void main() {\n\tConsole.print(one() + %d);\n}\n"
+        self.prints(["2"], 'symbols = ["one"]\n', ONE, program % 1)
+        shutil.rmtree(self.folder / "App")  # so that nothing is left but the store
+        with mock.patch.object(tools, "ask", side_effect=AssertionError("asks a tool")), mock.patch.object(
+                tools, "tool", side_effect=AssertionError("builds a tool")), mock.patch.object(
+                bind_headers, "Source", side_effect=AssertionError("reads a header")):
+            self.prints(["3"], 'symbols = ["one"]\n', ONE, program % 2)
 
 
 if __name__ == "__main__":
