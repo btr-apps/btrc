@@ -20,6 +20,9 @@ public enum ColorRole : u8 {
 /// How many colors a scheme has.
 const i64 COLOR_ROLES = 48;
 
+/// How much of the text's color a thin line has on a strong ground, of 255: 28 %.
+const u8 VIBRANT_LINE = 71;
+
 /// The colors for the seed #6750A4: the output of the maker's library for the variant "tonal spot" by the rules of 2025, for each role in the
 /// light, in the dark, and in the dark with the most contrast.
 const u32[144] SCHEME_COLORS = [
@@ -109,11 +112,15 @@ public class Scheme extends Palette {
 	}
 
 	/// The same scheme for a part of the window whose ground is a strong color, such as a player on `PrimaryContainer`: what is on it has the
-	/// color for that, and what is quiet there is as light as the window.
+	/// color for that, what is quiet there is as light as the brightest surface, and a thin line is a weak one of the text's color.
 	public Scheme vibrant() {
 		Scheme next = Scheme();
 		for (i64 i = 0; i < 3 * COLOR_ROLES; i += 1) {
 			next.colors[i] = self.colors[3 * i64(Scheme.vibrantRole(ColorRole(u8(i / 3)))) + i % 3];
+		}
+		for (i64 mode = 0; mode < 3; mode += 1) {
+			Color ground = self.colors[3 * i64(ColorRole.PrimaryContainer) + mode];
+			next.colors[3 * i64(ColorRole.OutlineVariant) + mode] = self.colors[3 * i64(ColorRole.OnPrimaryContainer) + mode].withAlpha(VIBRANT_LINE).over(ground);
 		}
 		return next;
 	}
@@ -124,10 +131,8 @@ public class Scheme extends Palette {
 				return ColorRole.PrimaryContainer;
 			case ColorRole.OnSurface, ColorRole.OnSurfaceVariant:
 				return ColorRole.OnPrimaryContainer;
-			case ColorRole.OutlineVariant:
-				return ColorRole.InversePrimary;
 			case ColorRole.SecondaryContainer:
-				return ColorRole.Surface;
+				return ColorRole.SurfaceBright;
 			case ColorRole.OnSecondaryContainer:
 				return ColorRole.OnSurface;
 			default:

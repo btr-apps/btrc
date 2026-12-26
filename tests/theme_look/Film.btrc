@@ -56,6 +56,7 @@ Window filmed(Commands commands) {
 		UI.row([UI.button(save).background(Ink.Accent), UI.button(copy), UI.button(remove), UI.spacer(), UI.toggle(isOn).labeled("Crossfade")], gap = 12.0),
 		UI.picker(view, PickerStyle.Segments).labeled("View"),
 		UI.row([UI.slider(volume).labeled("Volume").grow(), UI.picker(order).labeled("Order")], gap = 24.0),
+		UI.progress(volume.value),
 	], gap = 24.0).pad(32.0));
 }
 

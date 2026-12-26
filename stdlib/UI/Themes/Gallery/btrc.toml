@@ -1,0 +1,4 @@
+# Shows every part of a theme in every state, without any control: as pictures for a test, and in a window for whoever makes a theme.
+[package]
+name = "Library.UI.Themes.Gallery"
+stdlib = ["Library.Commands", "Library.Core", "Library.Geometry", "Library.Image", "Library.UI", "Library.UI.Painter", "Library.UI.Themes", "Library.UI.Themes.Motion"]
