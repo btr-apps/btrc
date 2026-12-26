@@ -89,7 +89,7 @@ public class Dogpatch extends DrawnTheme {
 	private const Move dialogIn = Move.along(0.6, Curve.bezier(0.19, 1.0, 0.22, 1.0));
 	private const Move dialogOut = Move.along(0.3, Curve.bezier(0.8, 0.0, 0.4, 1.0));
 	private const Move shadeOut = Move.along(0.4, Curve.bezier(0.8, 0.0, 0.4, 1.0));
-	private const Move message = Move.along(0.3, Curve.bezier(0.25, 0.1, 0.25, 1.0));
+	private const Move notice = Move.along(0.3, Curve.bezier(0.25, 0.1, 0.25, 1.0));
 	private const Move thumb = Move.along(0.25, Curve.bezier(0.65, 0.0, 0.35, 1.0));
 	private const Move track = Move.along(0.175, Curve.bezier(0.65, 0.0, 0.35, 1.0), delay = 0.05);
 	/// A click on a slider's track moves the thumb, and a longer way takes longer.
@@ -280,7 +280,7 @@ public class Dogpatch extends DrawnTheme {
 	/// Nearly opaque, over what is behind it with a blur of 8.
 	public override Look menu(Part part) {
 		Look look = Look.on(Paint.through(Material(8.0, part.color(MENU), part.color(MENU_SOLID))), self.ink(part, TEXT), 16.0);
-		return look.bordered(self.hairline(part)).shadowed(self.menuDepth);
+		return look.bordered(self.thinLine(part)).shadowed(self.menuDepth);
 	}
 
 	public override Look menuItem(Part part) {
@@ -324,7 +324,7 @@ public class Dogpatch extends DrawnTheme {
 	}
 
 	public override Look popover(Part part) {
-		return self.plate(part, HIGHER, TEXT, 16.0).bordered(self.hairline(part)).shadowed(self.menuDepth);
+		return self.plate(part, HIGHER, TEXT, 16.0).bordered(self.thinLine(part)).shadowed(self.menuDepth);
 	}
 
 	/// In a narrow window it's a sheet at the lower edge. In the dark it has no line, only a lighter ground.
@@ -389,9 +389,9 @@ public class Dogpatch extends DrawnTheme {
 	public override Move move(Change change, Piece piece, Part part, f64 distance) {
 		switch (change) {
 			case Change.Arrive, Change.FadeIn:
-				return piece == Piece.Dialog || piece == Piece.Shade ? self.dialogIn : piece == Piece.Message ? self.message : piece == Piece.Tooltip ? self.basic : self.menuIn;
+				return piece == Piece.Dialog || piece == Piece.Shade ? self.dialogIn : piece == Piece.Message ? self.notice : piece == Piece.Tooltip ? self.basic : self.menuIn;
 			case Change.Leave, Change.FadeOut:
-				return piece == Piece.Dialog ? self.dialogOut : piece == Piece.Shade ? self.shadeOut : piece == Piece.Message ? self.message : piece == Piece.Tooltip ? self.basic : self.menuOut;
+				return piece == Piece.Dialog ? self.dialogOut : piece == Piece.Shade ? self.shadeOut : piece == Piece.Message ? self.notice : piece == Piece.Tooltip ? self.basic : self.menuOut;
 			case Change.Room:
 				return self.length;
 			case Change.Place:
@@ -469,7 +469,7 @@ public class Dogpatch extends DrawnTheme {
 	}
 
 	/// Half a point around what floats: outside in the light, and inside in the dark.
-	private Edge hairline(Part part) {
+	private Edge thinLine(Part part) {
 		return Edge(self.ink(part, LINE), 0.5, part.isDark ? EdgeSide.Inside : EdgeSide.Outside);
 	}
 
