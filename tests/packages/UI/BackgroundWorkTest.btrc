@@ -1,4 +1,4 @@
-//! Moved from test_background.BackgroundWork.
+//! Background and MainQueue: work on other threads whose results come back to the main thread, in a program and in a window.
 
 import Library.Core.Concurrency.MainQueue;
 import Library.Core.Concurrency.{Atomic, AtomicSlot, MainQueue, Progress};
@@ -11,7 +11,6 @@ import Library.Core.Reactive.Background;
 import Library.Core.Reactive.{Background, Bindings};
 import Library.Core.Reactive.{Background, State};
 import Library.Core.Time.Clock;
-import Library.System.File;
 import Library.Testing.Test;
 import Library.UI.Tree.Session;
 import Library.UI.View.{UI, Window};
@@ -95,12 +94,16 @@ class Model {
 	public Model() {}
 }
 
+string missing() {
+	throw StateError("there is no such note");
+}
+
 @test void resultsComeBackInOrderAndNewerWorkReplacesOlder() {
 	Test.prints([
 		"0", "a", "b", "4", "7", "late", "1", "false", "0", "shows '' false ''", "shows '' true ''",
 		"done text of x.txt", "ended ''", "shows 'text of x.txt' false ''",
-		"shows 'text of x.txt' false 'open '/no/such/file': no such file or directory (code 2)'",
-		"true 'newer work has replaced this'", "shows 'fast' false ''", "true 'nobody needs the result any more'",
+		"shows 'text of x.txt' false 'there is no such note'", "true 'newer work has replaced this'",
+		"shows 'fast' false ''", "true 'nobody needs the result any more'",
 	]);
 	i64 total = 0;
 	MainQueue<i64> sizes = MainQueue<i64>((size) => { total += size; });
@@ -127,7 +130,7 @@ class Model {
 	first.whenDone((run) => { Console.print(f"ended '{run.error}'"); });
 	while (!first.isDone) { MainThread.waitForValues(1000000000); }
 	bindings.runChanged();
-	Run second = model.note.run(() => File.readText("/no/such/file"));
+	Run second = model.note.run(() => missing());
 	while (!second.isDone) { MainThread.waitForValues(1000000000); }
 	bindings.runChanged();
 	Run slow = model.note.run(() => { Clock.sleepMillis(50); return "slow"; });
