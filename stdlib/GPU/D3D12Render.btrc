@@ -140,7 +140,7 @@ class D3D12Encoder {
 		self.discarded = one;
 	}
 
-	/// Lets go of every resource in a record, which a swapchain needs before it can resize.
+	/// Lets go of every resource in a record, so that closed ones end, and a swapchain can resize.
 	void forget() {
 		self.copy.forget();
 		self.sync.forget();
@@ -418,6 +418,7 @@ class D3D12Encoder {
 		for r in self.resolves {
 			ID3D12GraphicsCommandList_ResolveSubresource(cl, r.target.live(), u32(r.targetSubresource), r.source.live(), u32(r.sourceSubresource), dxgiFormat(r.source.format));
 		}
+		self.resolves.clear();
 	}
 
 	private void setViewport(ID3D12GraphicsCommandList cl, f32 x, f32 y, f32 width, f32 height, f32 minDepth, f32 maxDepth) {

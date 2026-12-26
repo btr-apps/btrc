@@ -12,8 +12,8 @@ public enum ItemLayout {
 	SystemRows,
 	/// Each on a line of its own, so many points high.
 	Rows(f64 height),
-	/// Each on a line of its own, as high as its cell needs, as for a log with errors of several lines. A label is as high as
-	/// the lines of its text, but it doesn't wrap them. An item that wasn't seen yet counts as `expected` points high, so the
+	/// Each on a line of its own, as high as its cell needs, as for a log with errors of several lines. A label breaks its text
+	/// at words to the width of the row, and is as high as its lines. An item that wasn't seen yet counts as `expected` points high, so the
 	/// scroll bar gets more exact while a person scrolls. What is seen stays in its place then.
 	FittedRows(f64 expected),
 	/// Square ones in as many columns as fit, each at least so many points wide. They get wider until the line is full.

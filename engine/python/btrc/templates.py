@@ -20,7 +20,7 @@ from functools import cached_property
 from . import layout, meta
 from .inference import Core
 from .loader import ACCESS, COMPILED, HELPER, TYPE, VALUE, Language, TargetFile, Type, split
-from .meta import LazyMap, byte_escapes, conditions, includes, optional_only, parse_flags, validate_line_template
+from .meta import LazyMap, byte_escapes, conditions, includes, optional_only, parse_flags
 from .reader import Declaration, Feature, LanguageError, Parameter, qualifiers
 from .slots import Slot, Template
 from .symbol_table import CheckError, Word
@@ -73,19 +73,7 @@ class Emit:
                            if (category is None or category in type.categories) and self.takes(generic, type)
                            and not any(list(each.when) == [generic] and each.takes(generic, type) for each in earlier)]
                  for generic, category in feature.generics.items()}
-        extra_own = (() if not isinstance(feature, Feature) else (
-            ("cleanup",) * bool(feature.scoped or feature.annotation("constructor"))
-            + ("preconditions", "initStart") * bool(feature.annotation("constructor"))
-            + ("unwind",) * bool(language.handler is not None and feature.kind != VALUE)
-            + ("visit",) * ("TypeName" in feature.declares) + ("n", "inside") * self.mutating
-            + ("n", "ret", "expr") * bool(feature.handles or feature.effects)
-            + ("env",) * (feature.callable in ("statements", "reference", "bound")) + ("owner",) * bool(feature.assigns)
-            + ("cell",) * (feature.generated == "cell") + ("failed",) * bool(feature.contract)
-            + ("enclosing",) * ("Variable" in feature.declares) + ("kept",) * bool(feature.annotation("workgroup"))
-            + ("enclosing", "result", "place") * (feature.kind == VALUE)
-            + tuple(layout.LAYOUT_SLOTS) * bool("TypeName" in feature.declares or "Field" in feature.declares
-                                                or any(p.has("memberOf") and p.takes == "Field"
-                                                       for p in feature.parameters))))
+        extra_own = (*feature.slots, *("n", "inside") * self.mutating)
         main_own = (*(own if own == OF_HELPER else own[:1]), *extra_own)
         self.template = target.template(emit.text(), feature, types, emit.where, main_own)
         self.named = {name: target.template(text, feature, types, emit.where, own or (*BUILT_IN, *extra_own))
@@ -141,15 +129,11 @@ class Target:
         self.entries = str(entries.values[0]) if entries is not None else ""
         probe = optional_only(declaration, "probe")
         self.probe, self.probe_ext = ("", "") if probe is None else (probe.text(), probe.named.get("extension") or "")
-        if not isinstance(self.probe_ext, str):
-            raise LanguageError(f"{probe.where}: @probe `extension` must be a string")
         self.processor_probe, self.compiler = ("", "") if probe is None else (
             str(probe.named.get(name, "")) for name in ("processor", "compiler"))
         self.compiler = self.compiler.replace("{system}", meta.system().lower())
         self.processors = [row.named["processor"] for row in declaration.all("predefined") if "processor" in row.named]
         fmt = optional_only(declaration, "format")
-        if fmt is not None and not fmt.words():
-            raise LanguageError(f"{fmt.where}: @format takes 'words' or 'bitstream'")
         self.format = next(iter(fmt.words())) if fmt is not None else ""
         if self.format and self.probe:
             raise LanguageError(f"{declaration.where}: {name} can't combine @format with @probe")
@@ -161,8 +145,6 @@ class Target:
         self.binary: dict[str, tuple] = {}  # operator -> (precedence, family, right-associative, associative)
         for each in declaration.all("binary"):
             words = each.words()
-            if each.number("precedence") is None:
-                raise LanguageError(f"{each.where}: @binary has a precedence")
             for symbol in each.texts():
                 self.binary[symbol] = (each.number("precedence"), each.named.get("family"), "right" in words,
                                        "associative" in words)
@@ -175,7 +157,7 @@ class Target:
         self.identifiers: set[str] = set(identifiers) if identifiers is not None else set()
         layout = declaration.only("file")
         self.file, self.extension = Template(layout.text(), self), layout.named.get("extension", "")
-        self.line_template = validate_line_template(layout, name) if not lazy else str(layout.named.get("line", ""))
+        self.line_template = str(layout.named.get("line", ""))
         hdr = optional_only(declaration, "header")
         self.header = Template(hdr.text(), self) if hdr is not None else None
         if self.header is None:
@@ -317,16 +299,8 @@ class Target:
                     for key, tpl in made[-1].named.items():
                         if key not in skip:
                             each.named.setdefault(key, tpl)
-        if isinstance(owner, Feature) and not made[-1].when:
-            req = (("makeLocal", "declareBox", "makeParam", "makeOwned", "deref", "release", "envRead", "envField",
-                    "envParam", "envInit", "envDrop", "plainField", "plainParam", "plainInit", "plainDrop")
-                   if owner.generated == "cell" else ("staticDef", "heapDef", "heapPlainDef", "heapExpr")
-                   if owner.callable == "statements"
-                   else ("thunk",) if owner.callable in ("reference", "bound")
-                   else ("load", "store", "release") if owner.weak and "Variable" in owner.declares else ())
-            for key in req:
-                if key not in made[-1].named:
-                    raise LanguageError(f"{written[-1].where}: '{owner.name}' requires named template `{key}`")
+        if missing := not made[-1].when and [key for key in owner.templates if key not in made[-1].named]:
+            raise LanguageError(f"{written[-1].where}: '{owner.name}' requires named template `{missing[0]}`")
         return made
 
     def template(self, text: str, feature: Feature, types: dict[str, list], where: str, more: tuple = ()) -> Template:

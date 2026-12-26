@@ -5,7 +5,12 @@
 # screens made with the functions of `UI`, composed widgets, deterministic `DrawnUIBackend`, and live macOS `AppKitBackend`.
 [package]
 name = "Library.UI"
-stdlib = ["Library.Core", "Library.Geometry", "Library.System", "Library.Commands", "Library.Image", "Library.Interop.Android", "Library.Interop.Posix", "Library.Interop.Windows", "Library.UI.Android", "Library.UI.Gtk", "Library.UI.UIKit", "Library.UI.Win32"]
+stdlib = [
+	"Library.Commands", "Library.Core", "Library.Geometry", "Library.Image", "Library.Interop.Android",
+	"Library.Interop.Posix", "Library.Interop.Qt", "Library.Interop.Windows", "Library.Interop.WindowsRuntime",
+	"Library.System", "Library.UI.Android", "Library.UI.Gtk", "Library.UI.Qt", "Library.UI.UIKit", "Library.UI.Win32",
+	"Library.UI.WinUI",
+]
 
 # The application of each system, the modules that only one system has, and what macOS gives in AppKit.
 
@@ -21,11 +26,6 @@ file = "Backends/Win32Application.btrc"
 
 [[platform.modules]]
 module = "Library.UI.Backends.PlatformApplication"
-os = ["ios", "ipados"]
-file = "Backends/UIKitApplication.btrc"
-
-[[platform.modules]]
-module = "Library.UI.Backends.PlatformApplication"
 os = ["android"]
 file = "Backends/AndroidApplication.btrc"
 
@@ -37,6 +37,49 @@ modules = [
 	"Backends/AndroidLook.btrc", "Backends/AndroidMenus.btrc", "Backends/AndroidPainter.btrc", "Backends/AndroidPeers.btrc", "Backends/AndroidSheets.btrc",
 	"Backends/AndroidSliders.btrc", "Backends/AndroidText.btrc", "Backends/AndroidWindow.btrc",
 	"Services/AndroidFiles.btrc", "Services/AndroidMenuPeer.btrc", "Services/AndroidServices.btrc",
+]
+
+[[platform.modules]]
+module = "Library.UI.Backends.PlatformApplication"
+os = ["ios", "ipados"]
+file = "Backends/UIKitApplication.btrc"
+
+[[platform.modules]]
+module = "Library.UI.Backends.WinUI"
+os = ["windows"]
+file = "Backends/WinUI.btrc"
+
+[[platform.modules]]
+module = "Library.UI.Backends.WinUI"
+os = ["macos", "ios", "ipados", "linux", "android", "web"]
+file = "Backends/MissingWinUI.btrc"
+
+[[platform.modules]]
+module = "Library.UI.Backends.Qt"
+os = ["linux"]
+file = "Backends/Qt.btrc"
+
+[[platform.modules]]
+module = "Library.UI.Backends.Qt"
+os = ["macos", "ios", "ipados", "windows", "android", "web"]
+file = "Backends/MissingQt.btrc"
+
+[[platform.modules]]
+os = ["linux"]
+modules = [
+	"Backends/QtApplication.btrc",
+	"Backends/QtBackend.btrc",
+	"Backends/QtControls.btrc",
+	"Backends/QtInput.btrc",
+	"Backends/QtKeys.btrc",
+	"Backends/QtLook.btrc",
+	"Backends/QtMenus.btrc",
+	"Backends/QtPeers.btrc",
+	"Backends/QtPictures.btrc",
+	"Backends/QtText.btrc",
+	"Backends/QtWindow.btrc",
+	"Backends/QtWords.btrc",
+	"Services/QtServices.btrc",
 ]
 
 [[platform.modules]]
@@ -581,6 +624,44 @@ modules = [
 	"Services/Win32Tray.btrc",
 ]
 
+# WinUI 3, which an app of Windows has only if it says `useWinUI()`. Its classes are in the package `Library.UI.WinUI`.
+[[platform.modules]]
+os = ["windows"]
+modules = [
+	"Backends/WinUIAccent.btrc",
+	"Backends/WinUIAnswers.btrc",
+	"Backends/WinUIApplication.btrc",
+	"Backends/WinUIBackend.btrc",
+	"Backends/WinUIBar.btrc",
+	"Backends/WinUIControls.btrc",
+	"Backends/WinUIInput.btrc",
+	"Backends/WinUILook.btrc",
+	"Backends/WinUIMeasures.btrc",
+	"Backends/WinUIMenus.btrc",
+	"Backends/WinUIPeers.btrc",
+	"Backends/WinUIPictures.btrc",
+	"Backends/WinUIReading.btrc",
+	"Backends/WinUIViews.btrc",
+	"Backends/WinUIWindow.btrc",
+]
+
+[[native.bindings]]
+module = "Library.UI.RawWinUI"
+os = ["windows"]
+sdk-header = ["windows.h"]
+declarations = ["winui.toml"]
+symbols = ["asWindowNative", "IWinRT_WindowNative_get_WindowHandle", "asBufferByteAccess", "IWinRT_BufferByteAccess_Buffer"]
+
+[native.bindings.resources]
+IInspectable.module = "Library.Interop.WindowsRuntime.Raw"
+HWND.module = "Library.UI.Win32.RawWin32"
+
+[native.bindings.overrides]
+asWindowNative = { of = "IWinRT_Part_QueryInterface", parameters = { id = "constant:IID_WindowNative", result = "out_handle:IInspectable" } }
+asBufferByteAccess = { of = "IWinRT_Part_QueryInterface", parameters = { id = "constant:IID_BufferByteAccess", result = "out_handle:IInspectable" } }
+IWinRT_WindowNative_get_WindowHandle = { parameters = { result = "out" } }
+IWinRT_BufferByteAccess_Buffer = { parameters = { result = "out_view:ForeignWriteView" } }
+
 # What a page has. The browser is called through one list of calls, which spec/targets/web.btrd describes.
 [[native.bindings]]
 module = "Library.UI.RawDom"
@@ -622,7 +703,7 @@ symbols = [
 	"Node.setTextContent", "PointerEvent.altKey", "PointerEvent.button", "PointerEvent.clientX", "PointerEvent.clientY",
 	"PointerEvent.ctrlKey", "PointerEvent.isPrimary", "PointerEvent.metaKey", "PointerEvent.pointerId",
 	"PointerEvent.pointerType", "PointerEvent.shiftKey", "Result.toString", "Result.valueOf",
-	"TextMetrics.fontBoundingBoxAscent", "TextMetrics.fontBoundingBoxDescent", "TextMetrics.width", "ToggleEvent.newState",
+	"TextMetrics.fontBoundingBoxAscent", "TextMetrics.fontBoundingBoxDescent", "TextMetrics.width",
 	"URL.createObjectURL", "URL.revokeObjectURL", "VisualViewport.height", "VisualViewport.offsetTop", "VisualViewport.scale",
 	"WheelEvent.deltaY", "Window.devicePixelRatio", "Window.document", "Window.getComputedStyle", "Window.innerHeight",
 	"Window.innerWidth", "Window.matchMedia", "Window.visualViewport", "Window.window",

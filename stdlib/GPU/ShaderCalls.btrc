@@ -162,7 +162,7 @@ public class ShaderCalls {
 			targets.push(ColorTargetState(open.textureFacts(color.textureId, "the render pass's color texture").format, isBlended));
 		}
 		DepthStencilState? depthTest = depthFormat == null ? null : DepthStencilState(depthFormat, depthWrite = true);
-		RenderPipelineDesc drawing = RenderPipelineDesc(self.module(vertex), self.module(pixel), targets, depthTest, sampleCount = sampleCount, specializationConstants = self.constants, label = GPUArguments.name(pixel));
+		RenderPipelineDesc drawing = RenderPipelineDesc(self.module(vertex), self.module(pixel), targets, depthTest, sampleCount = sampleCount, specializationConstants = self.constants, label = GPUArguments.writtenName(pixel));
 		ReadyDraw made = ReadyDraw(self.device.createRenderPipeline(drawing));
 		self.readyDraws[key] = made;
 		return made;
@@ -205,7 +205,7 @@ public class ShaderCalls {
 
 /// The function that `call` names, compiled for GPUs of one kind, or for the CPU if that's the software device's.
 ShaderModule compiledShader(GPUCall call, GPUBackendKind kind) {
-	string name = GPUArguments.name(call);
+	string name = GPUArguments.writtenName(call);
 	string target = shaderTarget(kind);
 	MemoryRange<u8> shader = GPUArguments.shader(call, target);
 	CPUShader? onCPU = GPUArguments.onCPU(call);
@@ -214,7 +214,7 @@ ShaderModule compiledShader(GPUCall call, GPUBackendKind kind) {
 	}
 	GPUShaderStage stage = GPUArguments.isCompute(call) ? GPUShaderStage.Compute : (GPUArguments.isVertex(call) ? GPUShaderStage.Vertex : GPUShaderStage.Pixel);
 	u32x3 group = GPUArguments.workgroup(call);
-	ShaderReflection reflection = ShaderReflection(name, stage, i32(group.x), i32(group.y), i32(group.z), bindings = slots(call), flatVaryingMask = GPUArguments.flatFields(call));
+	ShaderReflection reflection = ShaderReflection(GPUArguments.name(call), stage, i32(group.x), i32(group.y), i32(group.z), bindings = slots(call), flatVaryingMask = GPUArguments.flatFields(call), writtenName = name);
 	switch (kind) {
 		case GPUBackendKind.Metal:
 			return ShaderModule(ShaderFormat.MSL, reflection, string.fromBytes(shader), label = name);

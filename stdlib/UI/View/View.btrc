@@ -45,6 +45,8 @@ public class View {
 	/// is then a box of its own with the control in it.
 	private bool hasRoom = false;
 	private f64? room = null;
+	/// Whether all of the view answers a person or has a color, and not only the text or the control in it.
+	private bool isSurface = false;
 
 	/// A view of `kind` with `children` in it. Apps call the functions of `UI`.
 	View(ControlKind kind, Vector<View> children = []) {
@@ -70,7 +72,13 @@ public class View {
 
 	/// Adds a step about what is behind the view. A control has a color and corners of its own, and the room around it has none.
 	private View withBehind(@ui Function<void(ControlHost, Handle<View>)> step) {
-		return controlHasText(self.kind) && self.kind != ControlKind.Label ? self.with(step) : self.withAll(step);
+		return controlHasText(self.kind) && self.kind != ControlKind.Label ? self.with(step) : self.onSurface(step);
+	}
+
+	/// Adds a step after which all of the view answers a person or has a color.
+	View onSurface(@ui Function<void(ControlHost, Handle<View>)> step) {
+		self.isSurface = true;
+		return self.withAll(step);
 	}
 
 	/// Shows what `read` returns with `show`, now and whenever a state that `read` has read changes.
@@ -178,13 +186,17 @@ public class View {
 		});
 	}
 
-	/// Makes the view a row of a list, whose node reaches from side to side also when it's a text, so that all of it can be pressed.
+	/// Makes the view a row of a list. A text that a person can press or that has a color behind it stands in a box then, which reaches from
+	/// side to side. Any other text or control is the row itself.
 	void beRow() {
-		if (!controlIsContainer(self.kind) && !self.hasRoom) {
+		if (self.isSurface && self.isControl) {
 			self.hasRoom = true;
 			self.room = 0.0;
 		}
 	}
+
+	/// Whether the view's node is a text or a control, with no box around it.
+	bool isControl { get => !controlIsContainer(self.kind) && !self.hasRoom; }
 
 	/// Leaves `points` of room between the view's edges and its content, or without a number what the system leaves. A text, a picture
 	/// or a control gets the room around it, and the view is larger by that. What `background` gives a text is behind that room too.
@@ -266,7 +278,7 @@ public class View {
 	/// }
 	/// ```
 	public View menu(@lazy @ui Function<Vector<Command>()> shown) {
-		return self.withAll((host, node) => {
+		return self.onSurface((host, node) => {
 			host.setMenu(node, shown);
 		});
 	}
@@ -276,7 +288,7 @@ public class View {
 	/// On a cell of `UI.items` with a selection, Return runs it too, for the item that was selected last. The first click has
 	/// selected the item already, so the command acts on the selection.
 	public View opens(Command command) {
-		return self.withAll((host, node) => {
+		return self.onSurface((host, node) => {
 			host.onDoubleClick(node, (_node) => {
 				@weak(host).commands?.press(command.name);
 			});

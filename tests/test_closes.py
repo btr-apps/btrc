@@ -170,7 +170,22 @@ class SubPipe extends Pipe {
         # Discarded temporary returning @closes type
         self.reports_code("E0141", "openFence(1);", before=FENCE)
         # Passed fresh temporary to non-@closes parameter
-        self.reports_code("E0141", "safeStep(openFence(1));", before=FENCE)
+        variable = "or have the 'GPUFence' in a variable and close it"
+        self.reports_code("E0141", "safeStep(openFence(1));", before=FENCE,
+                          contains="'safeStep' doesn't close the 'GPUFence' that it gets here: mark its parameter 1 "
+                                   f"with '@closes' and close it there, {variable}")
+        stage = "class Stage { %s GPUFence dev; Stage(%s GPUFence dev) { self.dev = dev; } %s }\n"
+        self.reports_code("E0141", "Stage s = Stage(openFence(1));", before=FENCE + stage % ("private", "", ""),
+                          contains="'Stage' doesn't close the 'GPUFence' that it gets here: mark its parameter 1 and "
+                                   f"the field that keeps it with '@closes', {variable}")
+        self.reports_code("E0141", "step(openFence(1));", before=FENCE + "void step(GPUFence? fence) {}\n",
+                          contains="'step' doesn't close the 'GPUFence' that it gets here: mark its parameter 1 ")
+        # The marks alone aren't enough: the class needs code that closes the field, and what has the object calls it.
+        marked = FENCE + stage % ("@closes private", "@closes", "")
+        self.reports_code("E0141", "Stage s = Stage(openFence(1));", before=marked,
+                          contains="'Stage' has nothing that closes 'dev'")
+        closing = stage % ("@closes private", "@closes", "@closes @noThrow void close() { self.dev.close(); }")
+        self.prints([], "Stage s = Stage(openFence(1));", "s.close();", before=FENCE + closing)
         # Callee with @closes parameter forgets to close it
         self.reports_code(
             "E0141", "var f = openFence(1);", "badAdopt(f);",

@@ -30,7 +30,9 @@
 //!   The backend shows exactly these, since the layout has left the room for them. When a person chooses bars that lie over the content,
 //!   or connects a mouse on a Mac, the number is another one, and the backend calls `session.measureAgain()`.
 //! - Keys: first the input method and the field that is edited, then the shortcuts of the system's menu, then `session.pressKey`,
-//!   and at last the system. What `pressKey` takes, the system doesn't get.
+//!   and at last the system. What `pressKey` takes, the system doesn't get. A key can come before the next picture, and has to find the
+//!   focus and the values as the last one has left them. The session sees to that for each key and press that it gets. After one that a
+//!   control of the system has handled, the backend calls `session.finishInput()`.
 //! - Focus: `updateProps` with `PROP_BIT_FOCUSED` moves the system's focus. When the system moves it, such as by a click into a
 //!   field, the backend calls `host.setFocus`, and not for a move that it has made itself. The controls of the system show by themselves
 //!   that they have it. Around a `Viewport` or a `Canvas` the backend shows the system's mark while `tree.showsFocus(node)` is true, which
@@ -75,7 +77,8 @@
 //! - The title of a window: a phone shows it in the bar of the system, as `titleBarOf(tree, root)` says, and that bar is a part of the safe
 //!   area. A desktop has it in the frame of the window. `titleOf(root)` gives the text, and `PROP_BIT_TITLE` says that one of them has changed.
 //! - Lines of a text: `textAlignOf(tree, node)` says where they lie in a label or a field, by start and end, which change sides in a language that is
-//!   read from the right. Null leaves it to the system.
+//!   read from the right. Null leaves it to the system. `PROP_BIT_TEXT_ALIGN` comes with each new field, since one in a form has it from its row, and
+//!   whenever it changes.
 //! - Themes: an app can have a look of its own, for which `useTheme` gives the `Theme`. Its corners are in the tree like any others, its fonts
 //!   come with `fontOf`, and its colors with `foregroundOf` and `backgroundOf`, without an `Ink`. So a backend does three things. `colorOf`
 //!   asks the theme first. What the backend paints itself has the colors of `colorOf`: the ground of the window with `Ink.Canvas`, a text
