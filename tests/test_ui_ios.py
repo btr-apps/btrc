@@ -88,7 +88,8 @@ class TestPhone(unittest.TestCase):
         self.assertGreaterEqual(least["with more contrast"], 4.5, done.output)
 
     def test_a_list_goes_on_under_the_title_and_begins_below_it(self):
-        """The large title shrinks into the bar of the system while the list scrolls, and the last row comes out above the home indicator."""
+        """The large title shrinks into the bar of the system while the list scrolls, and the last row comes out above the home indicator.
+        The first row is at the title's end also after the window has turned and turned back, and a dialog lies over the title."""
         done = run(self.phone, "bar")
         self.assertEqual(done.exit, 0, done.output)
         self.assertEqual([line[2:] for line in done.output.splitlines() if line.startswith("> ")], [
@@ -96,6 +97,10 @@ class TestPhone(unittest.TestCase):
             "middle: the title has shrunk true, rows go up to the edge true",
             "end: the last row is above the home indicator true",
             "top again: the title is whole true, Row 1 begins where it ends true",
+            "turned: on its side true, Row 1 begins where the title ends true",
+            "turned back: on its side false, the title is whole true, Row 1 begins where it ends true",
+            "dialog: over the title true, VoiceOver stays in it true",
+            "dialog gone: over the title false",
         ], done.output)
 
     def test_a_form_has_round_groups_with_room_around_and_in_them(self):

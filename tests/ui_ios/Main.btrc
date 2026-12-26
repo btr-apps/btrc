@@ -1,7 +1,7 @@
 //! The app that tests/test_ui_ios.py uses: settings above a list with as many rows as its first argument says. With "windows" as its
 //! second one it opens a second window, with "keys" it goes from control to control with Tab, with "reader" it asks for the rows as
-//! VoiceOver does, with "bar" it scrolls a list under the bar with the title, with "form" it measures the settings in a picture of the
-//! display, and with "contrast" it looks at the colors of texts.
+//! VoiceOver does, with "bar" it scrolls a list under the bar with the title, turns the window and opens a dialog, with "form" it measures
+//! the settings in a picture of the display, and with "contrast" it looks at the colors of texts.
 
 import Library.Commands.{Command, Commands, Field, Parameter};
 import Library.Core.Memory.Runtime;
@@ -94,6 +94,8 @@ void main() {
 	bool hasColors = words.contains("contrast");
 	/// The element that VoiceOver stands on.
 	UIView? stood = null;
+	Turner turner = Turner();
+	State<bool> asks = State(false);
 	State<i64> added = State(0);
 	Steps? steps = null;
 	UI.run((commands) => {
@@ -205,6 +207,35 @@ void main() {
 			() => {
 				Finger finger = Finger();
 				Console.print(f"> top again: the title is whole {isAt(finger.titleShrunk, 0.0)}, Row 1 begins where it ends {isAt(finger.middleOf("Row 1") - ROW_HEIGHT / 2.0, finger.titleEnd)}");
+				turner.turn(ON_ITS_SIDE);
+			},
+			() => {},
+			() => {},
+			() => {},
+			() => {
+				Finger finger = Finger();
+				Console.print(f"> turned: on its side {finger.isOnItsSide}, Row 1 begins where the title ends {isAt(finger.middleOf("Row 1") - ROW_HEIGHT / 2.0, finger.titleEnd)}");
+				turner.turn(UPRIGHT);
+			},
+			() => {},
+			() => {},
+			() => {},
+			() => {
+				Finger finger = Finger();
+				Console.print(f"> turned back: on its side {finger.isOnItsSide}, the title is whole {isAt(finger.titleShrunk, 0.0)}, Row 1 begins where it ends {isAt(finger.middleOf("Row 1") - ROW_HEIGHT / 2.0, finger.titleEnd)}");
+				asks.value = true;
+			},
+			() => {},
+			() => {},
+			() => {
+				Finger finger = Finger();
+				Console.print(f"> dialog: over the title {finger.isTitleCovered}, VoiceOver stays in it {finger.keepsReaderAt("Remove all songs?")}");
+				asks.value = false;
+			},
+			() => {},
+			() => {},
+			() => {
+				Console.print(f"> dialog gone: over the title {Finger().isTitleCovered}");
 			},
 		]) : hasKeys ? Steps([
 			() => {
@@ -286,7 +317,8 @@ void main() {
 			UI.items<string>(rows, (row) => UI.label(row.value), ItemLayout.Rows(ROW_HEIGHT), Selection()).grow(),
 		]));
 		if (hasBar) {
-			return [UI.window("Songs", 390.0, 800.0).body(UI.items<string>(rows, (row) => UI.label(row.value), ItemLayout.Rows(ROW_HEIGHT), Selection()))];
+			View songs = UI.items<string>(rows, (row) => UI.label(row.value), ItemLayout.Rows(ROW_HEIGHT), Selection());
+			return [UI.window("Songs", 390.0, 800.0).body(UI.layers([songs, UI.dialog(UI.label("Remove all songs?"), asks)]))];
 		}
 		if (hasColors) {
 			return [UI.window("Colors", 390.0, 800.0).body(textsInColors())];

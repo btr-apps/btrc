@@ -62,6 +62,28 @@ bool isSame(UIView a, UIView b) {
 /// What UIKit calls the bar with the title of a window.
 const string TITLE_BAR = "UINavigationBar";
 
+/// `UIInterfaceOrientationMaskPortrait` and `UIInterfaceOrientationMaskLandscapeRight`.
+const u64 UPRIGHT = 1 << 1;
+const u64 ON_ITS_SIDE = 1 << 3;
+
+/// Turns the window as if the person had turned the iPhone. The iPhone itself stays as it is.
+class Turner {
+	private const TurnRefused refused = TurnRefused((error) => {
+		try {
+			Console.print(f"> the window doesn't turn: {textFromUIKit(NSError_localizedDescription(error))}");
+		} catch (IError ignored) {}
+	});
+
+	void turn(u64 direction) {
+		UIWindowScene? scene = UIWindow_windowScene(Finger().window);
+		UIWindowSceneGeometryPreferences? wanted = UIWindowSceneGeometryPreferencesIOS_alloc();
+		if (scene == null || wanted == null) {
+			throw StateError("the window is in no scene");
+		}
+		UIWindowScene_requestGeometryUpdateWithPreferences_errorHandler(scene, UIWindowSceneGeometryPreferencesIOS_initWithInterfaceOrientations(wanted, direction), self.refused);
+	}
+}
+
 /// A text on the screen, and how far down it is.
 struct SeenText {
 	const f64 top;
@@ -287,6 +309,29 @@ struct Finger {
 		}
 	}
 
+	/// Whether a touch in the middle of the bar with the title gets to something that lies over the bar.
+	bool isTitleCovered {
+		get {
+			UIView? bar = self.titleBar;
+			if (bar == null) {
+				return false;
+			}
+			UIView? hit = UIView_hitTest_withEvent(self.window, CGPoint(self.width / 2.0, self.topOf(bar) + UIView_bounds(bar).size.height / 2.0), null);
+			return hit != null && !UIView_isDescendantOfView(hit, bar);
+		}
+	}
+
+	/// Whether VoiceOver reads the label `words` and not the bar with the title. It passes over all that lies beside a view that is modal.
+	bool keepsReaderAt(string words) {
+		UIView? bar = self.titleBar;
+		UIView? at = self.labelOf(words);
+		while (at != null && !UIView_accessibilityViewIsModal(at)) {
+			at = UIView_superview(at);
+		}
+		UIView? around = at == null ? null : UIView_superview(at);
+		return bar != null && at != null && around != null && UIView_isDescendantOfView(bar, around) && !UIView_isDescendantOfView(bar, at);
+	}
+
 	/// Where the room begins that the home indicator takes at the bottom of the window.
 	f64 homeStart { get => UIView_bounds(self.window).size.height - UIView_safeAreaInsets(self.window).bottom; }
 
@@ -322,6 +367,9 @@ struct Finger {
 
 	/// How wide the window is.
 	f64 width { get => UIView_bounds(self.window).size.width; }
+
+	/// Whether the window is wider than it's high.
+	bool isOnItsSide { get => self.width > UIView_bounds(self.window).size.height; }
 
 	/// The texts of all labels that begin with `start`, from the top to the bottom. The ones outside of the window aren't there.
 	Vector<string> textsWith(string start) {
