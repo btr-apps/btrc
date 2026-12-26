@@ -81,6 +81,7 @@ class DebugServer {
 				running.pause(0);
 			} catch (IError ended) {
 				running.isPausing = false;
+				self.tellEnd(); // no message about it comes any more
 			}
 		}
 		return null;

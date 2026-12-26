@@ -3,6 +3,8 @@
 //! The debugger ends the program together with itself, but not if it's killed or crashes, or if this server goes while the program is
 //! just stopping or going on. Then the program would run on, and nobody would know of it. So a second run of this executable waits until
 //! its input ends, which the system sees to however this server ends, and then ends the program.
+//!
+//! What the program itself has started goes on, as it does when LLDB ends the program: only the program belongs to the debugger.
 
 import Library.System.{OtherProcess, Process, SignalListener, StdioStream};
 
