@@ -400,9 +400,9 @@ class PollCore {
 /// Waits for many handles at once, so that no thread has to wait for a single one. A handle is the number that the system gives a socket,
 /// a pipe or another thing that can be read or written without waiting.
 ///
-/// A poller has places with numbers from 0 on, each for one handle at a time. Its owner gets one function called with a place whenever there is
-/// something to do for it: on any thread of the pool unless it wants that otherwise, but never on two at once for the same place. What happens during a call gives another
-/// call afterwards, so nothing is missed and nothing about a place needs a lock.
+/// A poller has places with numbers from 0 on, each for one handle at a time. Its owner gets one function called with a place whenever there
+/// is something to do for it: on any thread of the pool unless it wants that otherwise, but never on two at once for the same place. What
+/// happens during a call gives another call afterwards, so nothing is missed and nothing about a place needs a lock.
 ///
 /// The function returns what the place waits for next. A place hears of that once. So its owner reads until the system has no more, or gives
 /// less than was asked for, and then waits for `PollInterest.Read`. It writes until all is written, or until the system takes no more, and

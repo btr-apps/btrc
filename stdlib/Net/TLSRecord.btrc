@@ -214,7 +214,7 @@ class TLSRecordEngine {
 		return SocketDeadline.earlier(self.handshakeDeadlineNs, SocketDeadline.earlier(self.transport.readDeadline(), SocketDeadline.after(self.readTimeoutMs)));
 	}
 
-	/// Waits until `count` unused bytes are there, one record at most. Whatever has come before a time-out stays, so that the next read goes on from it.
+	/// Waits until `count` unused bytes are there, one record at most. What has come before a time-out stays, and the next read goes on from it.
 	///
 	/// Only here does a read look at the clock, and only after it has taken what was there: a record that has come is never late. The limits on
 	/// records without data keep that short.

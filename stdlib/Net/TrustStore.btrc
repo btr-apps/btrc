@@ -256,8 +256,8 @@ public class TrustStore {
 }
 
 /// The certificates of a `TrustStore`, which nothing changes any more: any number of threads can check chains against them at the same time.
-/// A check parses the peer's certificates and the one or two of these that it needs, however many there are. What it takes and gives belongs to one
-/// side alone. So the compiler lets every thread put it into objects of its own.
+/// A check parses the peer's certificates and the one or two of these that it needs, however many there are. What it takes and gives belongs
+/// to one side alone. So the compiler lets every thread put it into objects of its own.
 public class TrustAnchors implements ICertificateVerifier {
 	private const X509Anchors roots;
 	/// How many certificates the store found but couldn't load, for its errors.
