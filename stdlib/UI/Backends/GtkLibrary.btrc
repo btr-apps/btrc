@@ -36,6 +36,12 @@ i32 numberOf(GtkObject object, string property) {
 	return g_value_get_int(propertyOf(object, property));
 }
 
+void setNumber(GtkObject object, string property, i32 number) {
+	GtkValue value = propertyOf(object, property);
+	g_value_set_int(value, number);
+	g_object_set_property(object, property, value);
+}
+
 /// Gives `property` one of the values of its enum.
 void setChoice(GtkObject object, string property, i64 choice) {
 	GtkValue value = propertyOf(object, property);

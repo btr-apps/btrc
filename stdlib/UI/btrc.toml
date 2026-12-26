@@ -470,7 +470,7 @@ symbols = [
 	"gtk_init_check", "gtk_get_major_version", "gtk_get_minor_version", "gtk_get_micro_version",
 	"g_main_context_iteration", "g_main_context_wakeup", "g_timeout_source_new", "g_source_set_ready_time", "g_source_attach", "g_main_context_find_source_by_id", "g_source_remove", "g_set_prgname",
 	"g_closure_new_simple", "g_signal_connect_closure", "g_signal_handler_disconnect", "g_value_set_boolean",
-	"g_object_get_property", "g_object_set_property", "g_value_get_int", "g_value_make", "g_value_set_enum", "g_value_put_flag",
+	"g_object_get_property", "g_object_set_property", "g_value_get_int", "g_value_make", "g_value_set_enum", "g_value_set_int", "g_value_put_flag",
 	"g_bytes_new", "g_list_model_get_n_items", "g_list_model_get_object", "g_list_store_new", "g_list_store_append",
 	"g_file_new_for_path", "g_file_get_path",
 	"g_menu_new", "g_menu_append_section", "g_menu_append_submenu", "g_menu_append_item", "g_menu_item_new",

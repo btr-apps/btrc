@@ -2,7 +2,7 @@
 
 import Library.Core.Collections.Handle;
 import Library.Geometry.Rect;
-import Library.UI.Backends.{GtkBackend, GtkControls, GtkLibrary, GtkPeers, GtkWindow};
+import Library.UI.Backends.{GtkBackend, GtkControls, GtkLibrary, GtkPeers, GtkText, GtkWindow};
 import Library.UI.ControlCatalog;
 import Library.UI.RawGtk;
 import Library.UI.View.View;
@@ -99,6 +99,12 @@ public struct GtkReader {
 		}
 		gtk_range_set_value(peer.widget, value);
 		return true;
+	}
+
+	/// Shows all texts `scale` times as large as usual, as after a change in the settings of the desktop.
+	public void setTextScale(f64 scale) {
+		self.backend.ensureOpen();
+		setNumber(need(gtk_settings_get_for_display(Gtk.display()), "gtk_settings_get_for_display"), "gtk-xft-dpi", i32(Math.round(USUAL_DPI * Math.clamp(scale, 0.5, 3.0))));
 	}
 
 	/// Opens the menu of `handle` below it, as Shift and F10 do. False if it has none, or none with a row.

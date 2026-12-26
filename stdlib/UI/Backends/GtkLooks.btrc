@@ -164,12 +164,11 @@ string controlSheet() {
 	], "\n");
 }
 
-/// What high contrast adds where GTK has no setting for it: edges around all that a person can use.
-string contrastSheet() {
-	return string.join([
-		"button.btrc, entry.btrc, dropdown.btrc > button, toggle-group.btrc, scale.btrc > trough, switch.btrc { box-shadow: inset 0 0 0 1px currentColor; }",
-		".card, .btrc-sidebar, .btrc-toolbar, .btrc-popover, .btrc-sheet, .btrc-osd { box-shadow: 0 0 0 1px currentColor; }",
-	], "\n");
+/// What high contrast adds: edges around the backend's own boxes, and around all that a person can use where GTK `isOld` and does
+/// nothing for it itself.
+string contrastSheet(bool isOld) {
+	string boxes = ".btrc-sidebar, .btrc-toolbar, .btrc-popover, .btrc-sheet, .btrc-osd { box-shadow: 0 0 0 1px currentColor; }";
+	return isOld ? f"{boxes}\n.card \{ box-shadow: 0 0 0 1px currentColor; \}\nbutton.btrc, entry.btrc, dropdown.btrc > button, toggle-group.btrc, scale.btrc > trough, switch.btrc \{ box-shadow: inset 0 0 0 1px currentColor; \}" : boxes;
 }
 
 /// The class of a container with `material`, or "" for none.
@@ -363,7 +362,7 @@ class GtkLooks {
 			gtk_css_provider_load_from_string(self.inks, inkSheet(isStrong));
 		}
 		GtkObject? before = self.contrast;
-		self.contrast = isStrong ? before || GtkLooks.add(contrastSheet()) : null;
+		self.contrast = isStrong ? before || GtkLooks.add(contrastSheet(!Gtk.isAtLeast(GTK_CONTRAST_MINOR))) : null;
 		if (before != null && !isStrong) {
 			gtk_style_context_remove_provider_for_display(Gtk.display(), before);
 		}
