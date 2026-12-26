@@ -84,11 +84,14 @@ class Guest(Device):
     def running(self) -> bool:
         return all(map(self.answers, range(BESIDE + 1)))
 
+    def state(self, number: int) -> Path:
+        """Where an agent of this version is. Another version has its own, which ends when nobody has asked it for a while."""
+        return self.home / f"agent-{number}-{source()[:12]}.json"
+
     def answers(self, number: int) -> bool:
-        """Whether an agent of this version is there."""
-        state = self.home / f"agent-{number}.json"
-        if not state.exists() or (known := json.loads(state.read_text()))["source"] != source():
+        if not self.state(number).exists():
             return False
+        known = json.loads(self.state(number).read_text())
         with socket.socket() as way:
             return way.connect_ex(("127.0.0.1", known["port"])) == 0 and Path(f"/proc/{known['ssh']}").exists()
 
@@ -112,7 +115,7 @@ class Guest(Device):
             way = subprocess.Popen([*words("-oControlMaster=no", "-oControlPath=none", "-oExitOnForwardFailure=yes", "-oServerAliveInterval=30",
                                            "-L", f"127.0.0.1:{port}:127.0.0.1:{theirs}"), wait],
                                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
-            (self.home / f"agent-{number}.json").write_text(json.dumps({"source": source(), "port": port, "ssh": way.pid}))
+            self.state(number).write_text(json.dumps({"port": port, "ssh": way.pid}))
             end = time.monotonic() + BUSY
             while not self.answers(number):
                 if way.poll() is not None or time.monotonic() > end:
@@ -126,7 +129,7 @@ class Guest(Device):
             locks = [opened.enter_context(open(self.home / f"agent-{number}.lock", "w")) for number in range(BESIDE)]
             while (number := next(filter(lambda each: taken(locks[each]), range(BESIDE)), None)) is None:
                 time.sleep(0.1)
-            yield json.loads((self.home / f"agent-{number}.json").read_text())["port"]
+            yield json.loads(self.state(number).read_text())["port"]
 
     @contextlib.contextmanager
     def reaching(self, ports: set[tuple[str, int]]):
@@ -181,7 +184,7 @@ class Guest(Device):
 
     def ask(self, what: str, of: str) -> bytes:
         """`what` is about the program that runs in the folder whose name begins with `of`."""
-        port = json.loads((self.home / f"agent-{BESIDE}.json").read_text())["port"]
+        port = json.loads(self.state(BESIDE).read_text())["port"]
         asked = json.dumps({"what": what, "in": "C:/n", "of": of}).encode()
         with socket.create_connection(("127.0.0.1", port), 60) as way, way.makefile("rb") as back:
             way.settimeout(BUSY)

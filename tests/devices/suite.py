@@ -310,9 +310,8 @@ def replace_build(name: str) -> None:
     build.build = built
     import manifests  # before the tests take `here` from it, which names the folder of a build
     manifests.here = lambda: build.joined(here.target, here.processor)
-    if not here.shares_files:
-        import shared_tools
-        shared_tools.memory_of = lambda process: here.memory(process.pid)
+    import shared_tools
+    shared_tools.memory_of = lambda process: here.memory(process.pid)  # the process here only starts the program there
 
 
 def be_patient(names: list[str]) -> None:
