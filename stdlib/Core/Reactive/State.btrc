@@ -13,6 +13,7 @@
 //!
 //! States belong to the main thread. Work on another thread hands its result over, and the main thread writes it.
 
+import Library.Core.Concurrency.Pool;
 import Library.Core.Error;
 import Library.Core.Math;
 import Library.Core.Vector;
@@ -38,6 +39,8 @@ class Writes {
 	static i64 count = 0;
 	/// The last write that somebody knew of when they looked. While no one has looked, a state is noted only once.
 	static i64 looked = 0;
+	/// Whether somebody hears of the first write after that.
+	static bool isWatched = false;
 	private static i64[RECENT_WRITES] recent = [0; RECENT_WRITES];
 	private static i64[WRITE_PLACES] last = [0; WRITE_PLACES];
 
@@ -52,6 +55,9 @@ class Writes {
 		Writes.recent[number & (RECENT_WRITES - 1)] = state;
 		Writes.last[state & (WRITE_PLACES - 1)] = number;
 		Writes.count = number;
+		if (Writes.isWatched && number == Writes.looked + 1) {
+			Pool.receivers().tellOfWrite();
+		}
 		return number;
 	}
 

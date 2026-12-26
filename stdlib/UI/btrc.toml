@@ -20,8 +20,19 @@ os = ["ios", "ipados", "linux", "windows", "android", "web"]
 file = "Services/FallbackServices.btrc"
 
 [[platform.modules]]
+module = "Library.UI.Backends.PlatformApplication"
+os = ["macos"]
+file = "Backends/AppKitApplication.btrc"
+
+[[platform.modules]]
+module = "Library.UI.Backends.PlatformApplication"
+os = ["ios", "ipados", "linux", "windows", "android", "web"]
+file = "Backends/MissingApplication.btrc"
+
+[[platform.modules]]
 os = ["macos"]
 modules = [
+	"Backends/AppKitFrames.btrc",
 	"Backends/AppKitControls.btrc",
 	"Backends/AppKitPeers.btrc",
 	"Backends/AppKitCapture.btrc",
@@ -66,6 +77,7 @@ sdk-header = [
 	"AppKit/NSPasteboard.h", "AppKit/NSMenu.h", "AppKit/NSMenuItem.h", "AppKit/NSSavePanel.h", "AppKit/NSOpenPanel.h",
 	"AppKit/NSStatusBar.h", "AppKit/NSStatusBarButton.h", "AppKit/NSStatusItem.h",
 	"AppKit/NSEvent.h", "AppKit/NSText.h", "AppKit/NSTextInputClient.h",
+	"Foundation/NSRunLoop.h", "QuartzCore/CADisplayLink.h",
 ]
 symbols = [
 	"objc_lookUpClass", "class_createInstance", "sel_registerName", "CGColorSpaceCreateDeviceRGB", "CGColorCreateSRGB",
@@ -163,6 +175,10 @@ symbols = [
 	"NSSavePanel.beginSheetModalForWindow:completionHandler:", "NSSavePanel.URL",
 	"NSStatusBar.systemStatusBar", "NSStatusBar.statusItemWithLength:", "NSStatusBar.removeStatusItem:",
 	"NSStatusItem.button", "NSStatusItem.setMenu:", "NSStatusItem.menu",
+	"NSWindow.displayLinkWithTarget:selector:", "CADisplayLink.addToRunLoop:forMode:", "CADisplayLink.setPaused:",
+	"CADisplayLink.targetTimestamp", "CADisplayLink.invalidate", "NSRunLoop.mainRunLoop", "NSRunLoopCommonModes",
+	"NSDefaultRunLoopMode", "NSDate.distantFuture", "NSApplication.effectiveAppearance",
+	"NSNotificationCenter.removeObserver:name:object:", "NSViewBoundsDidChangeNotification", "NSView.setPostsBoundsChangedNotifications:",
 ]
 
 [native.bindings.resources]
@@ -204,6 +220,8 @@ class_createInstance = { result = "nullable_handle:NSView" }
 "NSWindow.setDelegate:" = { parameters = { delegate = "nullable_handle:UIWindowEvents" } }
 "NSNotificationCenter.addObserver:selector:name:object:" = { parameters = { observer = "handle:UIWindowEvents", anObject = "nullable_handle:NSView" } }
 "NSNotificationCenter.removeObserver:" = { parameters = { observer = "handle:UIWindowEvents" } }
+"NSNotificationCenter.removeObserver:name:object:" = { parameters = { observer = "handle:UIWindowEvents", anObject = "nullable_handle:NSView" } }
+"NSWindow.displayLinkWithTarget:selector:" = { parameters = { target = "handle:UIRefreshTarget" } }
 CTLineGetTypographicBounds = { parameters = { ascent = "out", descent = "out", leading = "out" } }
 "CALayer.setDelegate:" = { parameters = { delegate = "nullable_handle:UICanvasPainter" } }
 "CALayer.setContents:" = { parameters = { contents = "nullable_handle:CGImage" } }
@@ -309,8 +327,22 @@ methods = [
 	] },
 ]
 
-# AppKit calls all four on the main thread: the window has another size, is on another display, that has another scale, and the
-# settings of the displays are others. While a person pulls at the edge of a window, only these are called.
+# AppKit calls it on the main thread for each refresh of the window's display, while the program waits for the next event. A frame
+# takes the values of other threads, whose functions may use a lock.
+[[native.bindings.delegates]]
+name = "UIRefreshTarget"
+objc-name = "BtrcUiRefreshTarget"
+thread = "caller"
+super = "NSObject"
+methods = [
+	{ name = "onRefresh", selector = "onRefresh:", c-result = "void", result = "void", encoding = "v@:@", params = [
+		{ name = "link", c-type = "uintptr_t", type = "u64" },
+	] },
+]
+
+# AppKit calls all of them on the main thread: the window has another size, is on another display, that has another scale, the
+# settings of the displays are others, a view has scrolled, and the window closes. While a person pulls at the edge of a window or
+# at a scroll bar, only these are called.
 [[native.bindings.delegates]]
 name = "UIWindowEvents"
 objc-name = "BtrcUiWindowEvents"
@@ -328,6 +360,12 @@ methods = [
 		{ name = "notification", c-type = "uintptr_t", type = "u64" },
 	] },
 	{ name = "onDisplaysSet", selector = "onDisplaysSet:", c-result = "void", result = "void", encoding = "v@:@", params = [
+		{ name = "notification", c-type = "uintptr_t", type = "u64" },
+	] },
+	{ name = "onScrolled", selector = "onScrolled:", c-result = "void", result = "void", encoding = "v@:@", params = [
+		{ name = "notification", c-type = "uintptr_t", type = "u64" },
+	] },
+	{ name = "onClosing", selector = "windowWillClose:", c-result = "void", result = "void", encoding = "v@:@", params = [
 		{ name = "notification", c-type = "uintptr_t", type = "u64" },
 	] },
 ]
