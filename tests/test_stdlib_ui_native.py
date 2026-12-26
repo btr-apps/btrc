@@ -856,7 +856,7 @@ void main() {
         cross_code = """
 import Library.Commands.{Command, Commands};
 import Library.Core.Collections.Handle;
-import Library.Core.Reactive.{State, StateList};
+import Library.Core.Reactive.{Background, State, StateList};
 import Library.Image.Image;
 import Library.UI.BitmapFont;
 import Library.Core.Math.Curve;
