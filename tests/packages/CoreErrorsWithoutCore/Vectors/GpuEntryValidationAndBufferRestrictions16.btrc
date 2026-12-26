@@ -1,4 +1,4 @@
-//! Moved from test_vectors.Vectors.
+//! Half-precision floats (`f16`, `bf16`), SIMD lane vectors, matrices, swizzles, `@dsp`, and `@gpu` effect/stage checks on CPU.
 
 const f32x4 P = GPU.pixelPosition(); // 17: error E0118: the value of a module's constant is made of numbers, texts, operators and other constants
 

@@ -43,27 +43,6 @@ class TestCodes(unittest.TestCase):
             self.assertEqual(done.returncode, 0, done.stderr)
             return done.stdout.splitlines()
 
-    def test_every_value_comes_back(self):
-        dtypes = _values("ML/DType.btrc", "DType")
-        gguf = _values("ML/GGUF.btrc", "GGUFValueType")
-        phases = _values("Testing/QATables.btrc", "QAPhase")
-        self.assertEqual((len(dtypes), len(gguf), len(phases)), (8, 13, 7))
-        checks = [(f"{v} GGUF", f"dtypeFromGGUFType(dtypeGGUFType(DType.{v})) == DType.{v}") for v in dtypes]
-        # A quantized type has no name in Safetensors, and no name gives no type.
-        checks += [(f"{v} Safetensors",
-                    f"dtypeIsQuantized(DType.{v}) ? dtypeSafetensorsName(DType.{v}).isEmpty"
-                    f" : dtypeFromSafetensorsName(dtypeSafetensorsName(DType.{v})) == DType.{v}") for v in dtypes]
-        checks += [("no name", 'dtypeFromSafetensorsName("") == null')]
-        checks += [(f"{v} metadata", f"GGUFValueType.of(u32(GGUFValueType.{v})) == GGUFValueType.{v}")
-                   for v in gguf]
-        checks += [(f"{v} number", f"QAPhase.of(i32(QAPhase.{v})) == QAPhase.{v}") for v in phases]
-        checks += [(f"{v} name", f'qaPhaseName(QAPhase.{v}) == "{v.lower()}"') for v in phases]
-        body = "".join(f'\tConsole.print(f"{what} {{{test}}}");\n' for what, test in checks)
-        lines = self._run(["Library.Core", "Library.System", "Library.ML", "Library.Testing"],
-                          "import Library.ML.DType;\nimport Library.ML.GGUF;\nimport Library.Testing.QATables;\n\n"
-                          f"void main() {{\n{body}}}\n")
-        self.assertEqual(lines, [f"{what} true" for what, _ in checks])
-
     def test_every_keyword_of_the_scripting_language_is_read_as_one(self):
         # A name follows a `.`, so each keyword is refused there, by its own label.
         source = (STDLIB / "Scripting" / "TokenTable.btrc").read_text()

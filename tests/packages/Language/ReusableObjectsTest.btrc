@@ -1,4 +1,4 @@
-//! Moved from test_reusable.ReusableObjects.
+//! Tests for `Reusable`: an object is free again when nobody else has it, however it was given away.
 
 import Library.Core.Memory.Reusable;
 import Library.Core.Memory.WeakRef;

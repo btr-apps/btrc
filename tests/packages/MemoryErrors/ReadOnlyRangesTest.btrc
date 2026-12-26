@@ -1,4 +1,4 @@
-//! Moved from test_read_only_ranges.ReadOnlyRanges.
+//! `const MemoryRange<T>`: a range that its holder reads and doesn't write, and `@writes` on the methods that write.
 
 import Library.Core.Math;
 

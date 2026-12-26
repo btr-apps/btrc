@@ -1,4 +1,4 @@
-//! Moved from test_ui_widgets.Widgets.
+//! What the widgets of the UI library leave in the tree when they can't be made.
 
 import Library.Commands.{Command, Commands};
 import Library.Core.Collections.Handle;
@@ -84,6 +84,7 @@ void tryAll(string name, Function<Function<void()>(ControlHost, Handle<View>)> p
 	}
 }
 
+/// Each widget is made with a backend that fails at its first call, then with one that fails at its second, and so on.
 @test void anErrorWhileAWidgetIsMadeLeavesNoNodes() {
 	Test.prints([
 		"bar: true 0", "CommandPalette: true 0", "curve: true 0", "form: true 0", "dialog: true 0", "popover: true 0",

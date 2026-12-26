@@ -1,4 +1,4 @@
-//! Moved from test_enums.Enums.
+//! Enums: plain integer-backed enums, spare-value Optionals, and tagged-union data enums.
 
 enum Bad : u8 { Neg = -1 } // 24: error E0105: -1 doesn't fit in u8
 
