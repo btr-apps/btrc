@@ -22,8 +22,9 @@ PROGRAM = """import Library.Core.Memory.Runtime;
 import Library.Core.Collections.Array;
 import Library.Core.Collections.Deque;
 import Library.Core.Collections.FlatIntMap;
+import Library.Core.Collections.Handle;
 import Library.Core.Bytes.Bytes;
-import Library.Core.Concurrency.SPSCRing;
+import Library.Core.Concurrency.{Atomic, BlockingQueue, JobQueue, SPSCRing};
 import Library.Core.Memory.SlotPool;
 
 class Node {
@@ -32,8 +33,44 @@ class Node {
 	public Node(i64 id) { self.id = id; }
 }
 
+/// Gives `items` jobs and takes them back, `rounds` times. One job sleeps meanwhile, and no other can run beside it.
+i64 turnJobs(i64 items, i64 rounds) {
+	BlockingQueue<i64> gate = BlockingQueue<i64>();
+	JobGroup group = JobGroup(1);
+	JobQueue<i64> jobs = JobQueue<i64>(group, items + 1, (i64 number, RunningJob _job) => { gate.pop(); });
+	jobs.add(-1);
+	while (group.waitingCount > 0) {}
+	Vector<Handle<i64>> given = [];
+	given.resize(items, Handle<i64>());
+	i64 sum = 0;
+	for (i64 round = 0; round < rounds; round += 1) {
+		for (i64 i = 0; i < items; i += 1) { given[i] = jobs.add(i); }
+		for (i64 i = 0; i < items; i += 1) { sum += jobs.cancel(given[i]) ? 1 : 0; }
+	}
+	gate.close();
+	return sum;
+}
+
+/// Gives `items` jobs and does them, with the help of the pool's threads, `rounds` times.
+i64 runJobs(i64 items, i64 rounds) {
+	Atomic<i64> sum = Atomic<i64>(0);
+	JobGroup group = JobGroup();
+	JobQueue<i64> jobs = JobQueue<i64>(group, items, (i64 number, RunningJob _job) => { sum.add(number); });
+	for (i64 round = 1; round <= rounds; round += 1) {
+		for (i64 i = 0; i < items; i += 1) { jobs.add(i); }
+		while (group.doneCount < round * items) { runNextJob(); }
+	}
+	return sum.get();
+}
+
 /// Runs one case over `items` items `rounds` times. The result depends on all of its work.
 i64 run(string name, i64 items, i64 rounds) {
+	if (name == "job turn") {
+		return turnJobs(items, rounds);
+	}
+	if (name == "job run") {
+		return runJobs(items, rounds);
+	}
 	i64 sum = 0;
 	Vector<Node> nodes = Vector<Node>(items);
 	Vector<string> words = Vector<string>(items);
@@ -180,7 +217,7 @@ void main() {
 """
 CASES = ("new object", "new chain", "new vector", "Vector push", "Vector set number", "Vector set object",
          "Vector set string", "Array set number", "Map set", "Map get", "new map", "f-string", "text + text", "find text",
-         "FlatIntMap set", "Deque turn", "ring turn", "pool turn", "sort", "xor 64 bytes", "add 16 u32 BE", "add 21 u24 LE", "copy 64 bytes",
+         "FlatIntMap set", "Deque turn", "ring turn", "pool turn", "job turn", "job run", "sort", "xor 64 bytes", "add 16 u32 BE", "add 21 u24 LE", "copy 64 bytes",
          "slice a range", "multiply 128 bits", "round to whole")
 PACKAGES = ("Library.Core",)  # what the program uses, each in the folder of its name
 BUILD = """import json, sys

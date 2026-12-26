@@ -96,6 +96,28 @@ irreducible flatField;
 @include("stdatomic.h", "stdbool.h", "stddef.h", "stdint.h", "string.h")
 irreducible structDeclaration;
 
+// Memory that a view of numbers or bytes reaches too can have had values of any type, at any address. So a program reads a part of an
+// element, and a method a part of its own struct, through a type that may alias every other one. An element that is read or stored whole
+// is copied as bytes, which may alias too. All else has the plain type.
+//
+// How a part is written depends on the compiler. By the C standard a write gives allocated memory its type, so no compiler may swap two
+// writes for their types. gcc keeps to that, so its writes have the plain type, and it can keep other values in registers over a write.
+// clang swaps them in some loops, so there the writes may alias as well, and so they do with a compiler that nobody has tried.
+// tests/test_core_bytes.py has the orders of writes that show the difference.
+//
+// gcc ignores the attribute on a new name for a struct. So the struct is in another one, which has it.
+@emit("btrc__part_types__",
+	types = "#if defined(__GNUC__) && !defined(__clang__)\n#define btrc__written__\n#else\n#define btrc__written__ __attribute__((may_alias))\n#endif\n#define btrc__part_types__(type__) \\\n\ttypedef struct __attribute__((may_alias)) {{ type__ value; }} btrc__any_##type__##__ __attribute__((aligned(1))); \\\n\ttypedef struct btrc__written__ {{ type__ value; }} btrc__new_##type__##__ __attribute__((aligned(1)));")
+helper partTypes;
+@when(T, struct) @emit("btrc__any_{T}__")
+helper readAs<T>;
+@emit("btrc__any_{T}__", helpers = "{helper.partTypes}({T})")
+helper readAs<T>;
+@when(T, struct) @emit("btrc__new_{T}__")
+helper writeAs<T>;
+@emit("btrc__new_{T}__", helpers = "{helper.partTypes}({T})")
+helper writeAs<T>;
+
 // Value struct declarations (RC and POD). The anonymous `struct` member comes FIRST inside the
 // anonymous `union` so ISO C11 §6.7.9p19/p21 zero-initializes every field on `{ 0 }`, and
 // `struct {name}__box__` lives in `declarations` so `struct btrc__object__` is always complete.
@@ -107,7 +129,7 @@ irreducible structDeclaration;
 	declarations = "struct {name}__box__ {{\n\t{helper.object} object__;\n\t{name} value__;\n}};\nextern const {helper.slot} {name}__class__[];\nvoid {name}__start__({name} *made);\n{name} {name}__retain__({name} value);\nvoid {name}__release__({name} value);\nvoid {name}__visit__({name} value, {helper.visitFn} cb__, void *ctx__);\n{name} {name}__into__(const void *owner__, {name} value);\n{name} {name}__store__({name} *target, {name} value);\n{name}__box__ *{name}__box__new__({name} value);\nuint64_t {name}__hash__({name} value, const void *h_id__);\n{members.staticDecls:\n}",
 	type = "{name}", start = "{name}__start__", id = "{name}__class__",
 	box = "{name}__box__new__", boxType = "{name}__box__", hash = "{name}__hash__",
-	store = "{name}__store__", drop = "{name}__release__", keep = "{name}__retain__",
+	store = "{name}__store__", drop = "{name}__release__", keep = "{name}__retain__", reached = "(*{value})", written = "(*{value})",
 	visit = "{name}__visit__", into = "{name}__into__", empty = "({name}){{ 0 }}",
 	constInit = "({name}){{ {{ {{ {args:, |0} }} }} }}", braceInit = "{{ {{ {{ {args:, |0} }} }} }}",
 	retain = "{name}__retain__({value})", release = "{name}__release__({value});",
@@ -121,7 +143,8 @@ irreducible structDeclaration;
 
 @emit("{members.statics:\n}\n\nvoid {name}__start__({name} *made) {{\n\t(void)made;\n\t{members.start:\n}\n}}\n\nstatic void {name}__box__drop__(void *dropped) {{\n\t(void)dropped;\n}}\n\nstatic const {helper.inherited} {name}__inherits__[] = {{\n\t{members.inherited:\n}\n\t{{ NULL, 0 }}\n}};\n\nconst {helper.slot} {name}__class__[] = {{\n\t{{ .function = (void (*)(void)){helper.noop} }},\n\t{{ .function = (void (*)(void)){name}__box__drop__ }},\n\t{{ .data = {name}__inherits__ }},\n\t{{ .function = NULL }},\n\t{members.slot:\n}\n}};\n\n{name}__box__ *{name}__box__new__({name} value) {{\n\t{name}__box__ *b__ = {helper.named}({helper.alloc}(sizeof({name}__box__), _Alignof({name}__box__), {name}__class__), \"{name}\");\n\tb__->value__ = value;\n\treturn b__;\n}}\n\nuint64_t {name}__hash__({name} value, const void *h_id__) {{\n\tif (h_id__ != NULL && {helper.error} == NULL && {helper.isClass}({name}__class__, h_id__)) {{\n\t\t{name}__box__ box__ = {{ {{ 0 }}, value }};\n\t\tatomic_init(&box__.object__.references__, -1);\n\t\tbox__.object__.class__ = {name}__class__;\n\t\treturn ((uint64_t (*)(void *)){name}__class__[4 + {helper.first}({name}__class__, h_id__)].function)(&box__);\n\t}}\n\tconst {name} *object = &value;\n\t(void)object;\n\t(void)h_id__;\n\tuint64_t h__ = UINT64_C(0);\n\t{members.hash:\n}\n\treturn h__;\n}}",
 	types = "typedef struct {name} {name};\ntypedef struct {name}__box__ {name}__box__;",
-	layouts = "struct {name} {{\n\tunion {{\n\t\tstruct {{\n\t\t\t{members:\n|uint8_t empty__;}\n\t\t}};\n\t\t_Alignas({align}) uint8_t btrc__align__;\n\t}};\n}};",
+	layouts = "struct {name} {{\n\tunion {{\n\t\tstruct {{\n\t\t\t{members:\n|uint8_t empty__;}\n\t\t}};\n\t\t_Alignas({align}) uint8_t btrc__align__;\n\t}};\n}};\n{helper.partTypes}({name})",
+	reached = "(*(btrc__any_{name}__ *)(void *){value}).value", written = "(*(btrc__new_{name}__ *)(void *){value}).value",
 	declarations = "struct {name}__box__ {{\n\t{helper.object} object__;\n\t{name} value__;\n}};\nextern const {helper.slot} {name}__class__[];\nvoid {name}__start__({name} *made);\n{name}__box__ *{name}__box__new__({name} value);\nuint64_t {name}__hash__({name} value, const void *h_id__);\n{members.staticDecls:\n}",
 	type = "{name}", start = "{name}__start__", id = "{name}__class__",
 	box = "{name}__box__new__", boxType = "{name}__box__", hash = "{name}__hash__",
@@ -135,6 +158,7 @@ irreducible structDeclaration;
 
 @when(O, referenceCounted)
 @emit("static void {name}__set__({O} *{self}, void *inside__{parameters+:, }) {{\n\t{preconditions:\n}\n\t{initStart}\n\tif ({helper.failed}()) {{\n\t\t{unwind:\n}\n\t}}\n\t{body:\n}\n\t{cleanup:\n}\n}}\n\n{O} {name}({parameters:, |void}) {{\n\t{O} made = {{ 0 }};\n\t{name}__set__(&made, NULL{parameters.name+:, });\n\tif ({helper.failed}()) {{\n\t\t{O.drop}(made);\n\t\treturn ({O}){{ 0 }};\n\t}}\n\treturn made;\n}}{parameters.defaults+:\n\n}",
+	apart = "static __attribute__((noinline)) void {name}__apart__({O} *{self}, void *inside__{parameters+:, });\n\nstatic void {name}__set__({O} *{self}, void *inside__{parameters+:, }) {{\n\t{before:\n}\n\t{name}__apart__({self}, inside__{parameters.name+:, });\n\t{after:\n}\n}}\n\nstatic __attribute__((noinline)) void {name}__apart__({O} *{self}, void *inside__{parameters+:, }) {{\n\t{preconditions:\n}\n\t{initStart}\n\tif ({helper.failed}()) {{\n\t\t{unwind:\n}\n\t}}\n\t{body:\n}\n\t{cleanup:\n}\n}}\n\n{O} {name}({parameters:, |void}) {{\n\t{O} made = {{ 0 }};\n\t{name}__set__(&made, NULL{parameters.name+:, });\n\tif ({helper.failed}()) {{\n\t\t{O.drop}(made);\n\t\treturn ({O}){{ 0 }};\n\t}}\n\treturn made;\n}}{parameters.defaults+:\n\n}",
 	initStart = "{O.start}({self});",
 	declarations = "{O} {name}({parameters:, |void});{parameters.defaultDeclarations+:\n}",
 	defaults = "{parameters.defaults:\n\n}",
@@ -143,6 +167,7 @@ irreducible structDeclaration;
 irreducible structConstructor;
 
 @emit("static void {name}__set__({O} *{self}{parameters+:, }) {{\n\t{preconditions:\n}\n\t{initStart}\n\tif ({helper.failed}()) {{\n\t\t{unwind:\n}\n\t}}\n\t{body:\n}\n\t{cleanup:\n}\n}}\n\n{O} {name}({parameters:, |void}) {{\n\t{O} made = {{ 0 }};\n\t{name}__set__(&made{parameters.name+:, });\n\tif ({helper.failed}()) {{\n\t\treturn ({O}){{ 0 }};\n\t}}\n\treturn made;\n}}{parameters.defaults+:\n\n}",
+	apart = "static __attribute__((noinline)) void {name}__apart__({O} *{self}{parameters+:, });\n\nstatic void {name}__set__({O} *{self}{parameters+:, }) {{\n\t{before:\n}\n\t{name}__apart__({self}{parameters.name+:, });\n\t{after:\n}\n}}\n\nstatic __attribute__((noinline)) void {name}__apart__({O} *{self}{parameters+:, }) {{\n\t{preconditions:\n}\n\t{initStart}\n\tif ({helper.failed}()) {{\n\t\t{unwind:\n}\n\t}}\n\t{body:\n}\n\t{cleanup:\n}\n}}\n\n{O} {name}({parameters:, |void}) {{\n\t{O} made = {{ 0 }};\n\t{name}__set__(&made{parameters.name+:, });\n\tif ({helper.failed}()) {{\n\t\treturn ({O}){{ 0 }};\n\t}}\n\treturn made;\n}}{parameters.defaults+:\n\n}",
 	initStart = "{O.start}({self});",
 	declarations = "{O} {name}({parameters:, |void});{parameters.defaultDeclarations+:\n}",
 	defaults = "{parameters.defaults:\n\n}",
@@ -154,7 +179,7 @@ irreducible structConstructor;
 
 // A method that changes a struct with references gets the object that the struct is in, or null for one in a variable:
 // what it stores in the struct is shared if that object is.
-@emit("{member}", deref = "(*{name})", insideParameter = "void *inside__", inside = "inside__", nobody = "NULL")
+@emit("{member}", deref = "{name.reached}", written = "{name.written}", insideParameter = "void *inside__", inside = "inside__", nobody = "NULL")
 @include("stddef.h")
 irreducible mutatingMember;
 
@@ -216,7 +241,7 @@ irreducible madeField;
 @include("stdatomic.h")
 irreducible madeField;
 
-@when(T, struct, vector, matrix, array, class) @emit("{name}", init = "{name}__init")
+@when(T, struct, vector, matrix, array, class) @emit("{name}", init = "{name}__init", written = "{name.written}")
 irreducible read;
 
 @when(O, class) @when(T, struct, vector, matrix, array, class) @emit("{type.symbol}__{field}", init = "{type.symbol}__{field}__init")
@@ -238,6 +263,7 @@ helper taken<T>;
 
 @mutating @when(O, struct) @when(R, void)
 @emit("void {name}({O} *{self}{inside+:, }{parameters+:, }) {{\n\t(void){self};\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
+	apart = "static __attribute__((noinline)) void {name}__apart__({O} *{self}{inside+:, }{parameters+:, });\n\nvoid {name}({O} *{self}{inside+:, }{parameters+:, }) {{\n\t{before:\n}\n\t{name}__apart__({self}{inside.name+:, }{parameters.name+:, });\n\t{after:\n}\n}}\n\nstatic __attribute__((noinline)) void {name}__apart__({O} *{self}{inside+:, }{parameters+:, }) {{\n\t(void){self};\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
 	declarations = "void {name}({O} *{self}{inside+:, }{parameters+:, });\n#define {name}__fails__ {check}{parameters.defaultDeclarations+:\n}",
 	helpers = "", direct = "", defaults = "{parameters.defaults:\n\n}",
 	inlineDeclarations = "static inline void {name}({O} *{self}{inside+:, }{parameters+:, });{parameters.defaultDeclarations+:\n}",
@@ -250,6 +276,7 @@ irreducible method;
 
 @mutating @when(O, struct)
 @emit("{result} {name}({O} *{self}{inside+:, }{parameters+:, }) {{\n\t(void){self};\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
+	apart = "static __attribute__((noinline)) {result} {name}__apart__({O} *{self}{inside+:, }{parameters+:, });\n\n{result} {name}({O} *{self}{inside+:, }{parameters+:, }) {{\n\t{before:\n}\n\t{result} result__ = {name}__apart__({self}{inside.name+:, }{parameters.name+:, });\n\t{after:\n}\n\treturn result__;\n}}\n\nstatic __attribute__((noinline)) {result} {name}__apart__({O} *{self}{inside+:, }{parameters+:, }) {{\n\t(void){self};\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
 	declarations = "{result} {name}({O} *{self}{inside+:, }{parameters+:, });\n#define {name}__fails__ {check}{parameters.defaultDeclarations+:\n}",
 	helpers = "", direct = "", defaults = "{parameters.defaults:\n\n}",
 	inlineDeclarations = "static inline {result} {name}({O} *{self}{inside+:, }{parameters+:, });{parameters.defaultDeclarations+:\n}",
@@ -262,6 +289,7 @@ irreducible method;
 
 @when(O, struct) @when(R, void)
 @emit("void {name}({O.taken}{self}{parameters+:, }) {{\n\t(void){self};\n\t{body:\n}\n}}\n\nvoid {name}__direct__(void *self__{parameters+:, }) {{\n\t{name}({O.given}(({O.boxType} *)self__)->value__{parameters.name+:, });\n}}{parameters.defaults+:\n\n}",
+	apart = "static __attribute__((noinline)) void {name}__apart__({O.taken}{self}{parameters+:, });\n\nvoid {name}({O.taken}{self}{parameters+:, }) {{\n\t{before:\n}\n\t{name}__apart__({self}{parameters.name+:, });\n\t{after:\n}\n}}\n\nstatic __attribute__((noinline)) void {name}__apart__({O.taken}{self}{parameters+:, }) {{\n\t(void){self};\n\t{body:\n}\n}}\n\nvoid {name}__direct__(void *self__{parameters+:, }) {{\n\t{name}({O.given}(({O.boxType} *)self__)->value__{parameters.name+:, });\n}}{parameters.defaults+:\n\n}",
 	declarations = "void {name}({O.taken}{self}{parameters+:, });\nvoid {name}__direct__(void *self__{parameters+:, });\n#define {name}__fails__ {check}{parameters.defaultDeclarations+:\n}",
 	helpers = "", direct = "", defaults = "{parameters.defaults:\n\n}",
 	inlineDeclarations = "static inline void {name}({O.taken}{self}{parameters+:, });\nstatic inline void {name}__direct__(void *self__{parameters+:, });\n#define {name}__entry__ {name}{parameters.defaultDeclarations+:\n}",
@@ -274,6 +302,7 @@ irreducible method;
 
 @when(O, struct)
 @emit("{result} {name}({O.taken}{self}{parameters+:, }) {{\n\t(void){self};\n\t{body:\n}\n}}\n\n{result} {name}__direct__(void *self__{parameters+:, }) {{\n\treturn {name}({O.given}(({O.boxType} *)self__)->value__{parameters.name+:, });\n}}{parameters.defaults+:\n\n}",
+	apart = "static __attribute__((noinline)) {result} {name}__apart__({O.taken}{self}{parameters+:, });\n\n{result} {name}({O.taken}{self}{parameters+:, }) {{\n\t{before:\n}\n\t{result} result__ = {name}__apart__({self}{parameters.name+:, });\n\t{after:\n}\n\treturn result__;\n}}\n\nstatic __attribute__((noinline)) {result} {name}__apart__({O.taken}{self}{parameters+:, }) {{\n\t(void){self};\n\t{body:\n}\n}}\n\n{result} {name}__direct__(void *self__{parameters+:, }) {{\n\treturn {name}({O.given}(({O.boxType} *)self__)->value__{parameters.name+:, });\n}}{parameters.defaults+:\n\n}",
 	declarations = "{result} {name}({O.taken}{self}{parameters+:, });\n{result} {name}__direct__(void *self__{parameters+:, });\n#define {name}__fails__ {check}{parameters.defaultDeclarations+:\n}",
 	helpers = "", direct = "", defaults = "{parameters.defaults:\n\n}",
 	inlineDeclarations = "static inline {result} {name}({O.taken}{self}{parameters+:, });\nstatic inline {result} {name}__direct__(void *self__{parameters+:, });\n#define {name}__entry__ {name}{parameters.defaultDeclarations+:\n}",
@@ -286,6 +315,7 @@ irreducible method;
 
 @mutating @when(O, struct) @when(R, void)
 @emit("{result} {name}({O} *{self}{inside+:, }{parameters+:, }) {{\n\t(void){self};\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
+	apart = "static __attribute__((noinline)) {result} {name}__apart__({O} *{self}{inside+:, }{parameters+:, });\n\n{result} {name}({O} *{self}{inside+:, }{parameters+:, }) {{\n\t{before:\n}\n\t{name}__apart__({self}{inside.name+:, }{parameters.name+:, });\n\t{after:\n}\n}}\n\nstatic __attribute__((noinline)) {result} {name}__apart__({O} *{self}{inside+:, }{parameters+:, }) {{\n\t(void){self};\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
 	declarations = "{result} {name}({O} *{self}{inside+:, }{parameters+:, });\n#define {name}__fails__ {check}{parameters.defaultDeclarations+:\n}",
 	helpers = "", direct = "", defaults = "{parameters.defaults:\n\n}",
 	inlineDeclarations = "static inline {result} {name}({O} *{self}{inside+:, }{parameters+:, });{parameters.defaultDeclarations+:\n}",
@@ -296,6 +326,7 @@ irreducible genericMethod;
 
 @mutating @when(O, struct)
 @emit("{result} {name}({O} *{self}{inside+:, }{parameters+:, }) {{\n\t(void){self};\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
+	apart = "static __attribute__((noinline)) {result} {name}__apart__({O} *{self}{inside+:, }{parameters+:, });\n\n{result} {name}({O} *{self}{inside+:, }{parameters+:, }) {{\n\t{before:\n}\n\t{result} result__ = {name}__apart__({self}{inside.name+:, }{parameters.name+:, });\n\t{after:\n}\n\treturn result__;\n}}\n\nstatic __attribute__((noinline)) {result} {name}__apart__({O} *{self}{inside+:, }{parameters+:, }) {{\n\t(void){self};\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
 	declarations = "{result} {name}({O} *{self}{inside+:, }{parameters+:, });\n#define {name}__fails__ {check}{parameters.defaultDeclarations+:\n}",
 	helpers = "", direct = "", defaults = "{parameters.defaults:\n\n}",
 	inlineDeclarations = "static inline {result} {name}({O} *{self}{inside+:, }{parameters+:, });{parameters.defaultDeclarations+:\n}",
@@ -306,6 +337,7 @@ irreducible genericMethod;
 
 @when(O, struct) @when(R, void)
 @emit("{result} {name}({O.taken}{self}{parameters+:, }) {{\n\t(void){self};\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
+	apart = "static __attribute__((noinline)) {result} {name}__apart__({O.taken}{self}{parameters+:, });\n\n{result} {name}({O.taken}{self}{parameters+:, }) {{\n\t{before:\n}\n\t{name}__apart__({self}{parameters.name+:, });\n\t{after:\n}\n}}\n\nstatic __attribute__((noinline)) {result} {name}__apart__({O.taken}{self}{parameters+:, }) {{\n\t(void){self};\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
 	declarations = "{result} {name}({O.taken}{self}{parameters+:, });\n#define {name}__fails__ {check}{parameters.defaultDeclarations+:\n}",
 	helpers = "", direct = "", defaults = "{parameters.defaults:\n\n}",
 	inlineDeclarations = "static inline {result} {name}({O.taken}{self}{parameters+:, });{parameters.defaultDeclarations+:\n}",
@@ -316,6 +348,7 @@ irreducible genericMethod;
 
 @when(O, struct)
 @emit("{result} {name}({O.taken}{self}{parameters+:, }) {{\n\t(void){self};\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
+	apart = "static __attribute__((noinline)) {result} {name}__apart__({O.taken}{self}{parameters+:, });\n\n{result} {name}({O.taken}{self}{parameters+:, }) {{\n\t{before:\n}\n\t{result} result__ = {name}__apart__({self}{parameters.name+:, });\n\t{after:\n}\n\treturn result__;\n}}\n\nstatic __attribute__((noinline)) {result} {name}__apart__({O.taken}{self}{parameters+:, }) {{\n\t(void){self};\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
 	declarations = "{result} {name}({O.taken}{self}{parameters+:, });\n#define {name}__fails__ {check}{parameters.defaultDeclarations+:\n}",
 	helpers = "", direct = "", defaults = "{parameters.defaults:\n\n}",
 	inlineDeclarations = "static inline {result} {name}({O.taken}{self}{parameters+:, });{parameters.defaultDeclarations+:\n}",
@@ -326,7 +359,7 @@ irreducible genericMethod;
 
 // Member access, mutating calls, setters, and non-RC bound method values on structs.
 
-@when(O, struct) @emit("{object}.{field}")
+@when(O, struct) @emit("{object}.{field}", written = "{object.written}.{field}")
 irreducible member;
 
 @when(O, struct) @emit("{method}({object}{arguments+:, })", entry = "{method}__entry__({object}{arguments+:, })")
@@ -493,8 +526,10 @@ helper layoutSize<T>;
 @emit("{T.layoutSize}")
 irreducible layoutSize;
 
-// A change to a part of an element, where the element is stored.
-@emit("(*{address})")
+// A change to a part of an element, where the element is stored. No view of other values reaches an element with references.
+@when(T, referenceCounted) @emit("(*{address})", written = "(*{address})")
+irreducible valueAt;
+@emit("(*({T.readAs} *)(void *){address}).value", written = "(*({T.writeAs} *)(void *){address}).value")
 irreducible valueAt;
 @emit("", after = "{running} -= 1;",
 	hoisted = "{ret} call__{n};\n{running} += 1;\n{{\n\t{call.before:\n}\n\tcall__{n} = {call};\n\t{call.after:\n}\n}}",
@@ -506,5 +541,5 @@ irreducible callCounted;
 @when(T, referenceCounted)
 @emit("{T.store}(&{left}, {value})", place = "", shared = "{T.store}(&{left}, {T.into}({owner}, {value}))")
 irreducible assign;
-@emit("{left} = {value}", place = "{left}")
+@emit("{left.written} = {value}", place = "{left.written}")
 irreducible assign;

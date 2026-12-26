@@ -73,7 +73,7 @@ class Writer(Control):
         self.pending_locals, self.defer_locals, self.env_map, self.boxed_active = [], False, {}, set()
         self.renamed: set[Local] = set()  # variables that are another name for a place
         self.following: dict[Core, tuple[list, int]] = {}  # the block of a statement, and where the next one is in it
-        self.fn_params, self.saved_emitted, self.fn_hooks, self.fn_leave = [], {}, [], []
+        self.fn_params, self.saved_emitted, self.fn_hooks, self.fn_leave, self.fn_first = [], {}, [], [], "enter"
         self.by_value: list[Local] = []  # a closure's parameters, which are values even if they are large
         self.failing, self.copies, self.held, self.moved = False, {}, {}, None
 
@@ -183,8 +183,8 @@ class Writer(Control):
                         lambda s: s.separator.join(lines[s.name]) if s.name in lines else once(s))
                 text = template.fill(lambda slot: self.slot(core, slot)[0])
                 return text if text or name != "init" else self.emit(core)[0]  # the node's own text is data
-        if name == "init":
-            return layout.emit_init(self, core)
+        if name in ("init", "written"):  # a place without a form of its own is written as it is read
+            return layout.emit_init(self, core) if name == "init" else self.emit(core)[0]
         if core.values is None or not main.passthrough or main.slots[0].name in feature.generics:
             return ""
         inner = core.values[feature.by_name[main.slots[0].name]]
@@ -311,8 +311,8 @@ class Writer(Control):
                 self.pre_done = True
                 boxed = closure_emit.box_params(self, self.fn_params) if self.scopes else []
                 return slot.separator.join([*boxed, *self.emit_contracts(self.preconditions)]), 0, ""
-            if slot.name == "result":
-                return self.type(core.type, slot.named), 0, ""
+            if slot.name in ("result", "before", "after"):
+                return self.type(core.type, slot.named) if slot.name == "result" else self.around(slot), 0, ""
             if slot.name == "kept":
                 return slot.separator.join(workgroups.keep(self, core)), 0, ""
             return self.cleanup_slot(core, slot), 0, ""
@@ -338,7 +338,7 @@ class Writer(Control):
         if parameter.has("body"):
             texts += closure_emit.box_params(self, [*self.fn_params, *self.by_value])
             # An @inline function is code of its caller, so it raises the realtime depth no more than that does.
-            enter, self.fn_leave = self.hooks(() if self.in_inline else self.fn_hooks)
+            enter, self.fn_leave = self.hooks(() if self.in_inline else self.fn_hooks, self.fn_first)
             texts += enter
             if self.preconditions and not self.pre_done:
                 texts += self.emit_contracts(self.preconditions)
@@ -406,7 +406,7 @@ class Writer(Control):
                 (self.pending_locals if self.defer_locals else self.scopes[-1]).append(value)
             declared = parameter.has("declares") or parameter.has("self") and "Function" in core.feature.declares
             raw = declared and (value.by_ref or value in self.fn_params)
-            text = self.raw_local(value) if raw else self.local(value)
+            text = self.raw_local(value) if raw else closure_emit.emit_local(self, value, slot.named)
             if not declared and (given := ownership.handed(self, core, value, text)):
                 return given, 1, ""
             if (not parameter.has("declares") and value.boxed and not value.weak

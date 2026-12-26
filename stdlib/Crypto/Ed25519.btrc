@@ -85,7 +85,7 @@ public class Ed25519 {
 		return Ed25519.signChecked(secretKey64, message, true);
 	}
 
-	private static MemoryRange<u8> signChecked(const MemoryRange<u8> seedOrSecretKey, const MemoryRange<u8> message, bool trustPublicHalf) {
+	@dataIndependentTiming private static MemoryRange<u8> signChecked(const MemoryRange<u8> seedOrSecretKey, const MemoryRange<u8> message, bool trustPublicHalf) {
 		const MemoryRange<u8> seed = seedOrSecretKey.subrange(0, 32);
 		MemoryRange<u8> h = MemoryRange.allocate<u8>(0);
 		MemoryRange<u8> aBytes = MemoryRange.allocate<u8>(0);

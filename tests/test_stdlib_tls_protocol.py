@@ -460,6 +460,15 @@ class ScriptedClient extends Peer implements IScript {
 		}
 	}
 
+	/// A key share for `group`, as hexadecimal digits.
+	private static string shareOf(TLSNamedGroup group, MemoryRange<u8> key) {
+		ByteWriter out = ByteWriter(4 + key.length);
+		out.writeU16BE(u16(group));
+		out.writeU16BE(u16(key.length));
+		out.writeBytes(key);
+		return Hex.encode(out.toMemoryRange());
+	}
+
 	private void hello() {
 		bool again = self.retried;
 		Vector<TLSNamedGroup> groups = [TLSNamedGroup.X25519, TLSNamedGroup.Secp384r1];
@@ -497,6 +506,16 @@ class ScriptedClient extends Peer implements IScript {
 		} else if (t == "share of zero") {
 			parts.drop(51);
 			parts.add(51, "0024" + "001d0020" + "00".repeat(32));
+		} else if (t == "two shares" || (t == "keeps its share" && again)) {
+			TLSNamedGroup second = self.group == TLSNamedGroup.X25519 ? TLSNamedGroup.Secp384r1 : TLSNamedGroup.X25519;
+			ECDHEKeyExchange other = ECDHEKeyExchange.generate(second);
+			try {
+				string shares = ScriptedClient.shareOf(self.group, self.kex.publicKey()) + ScriptedClient.shareOf(second, other.publicKey());
+				parts.drop(51);
+				parts.add(51, "0089" + shares);
+			} finally {
+				other.close();
+			}
 		} else if (t == "changed cookie" && again) {
 			parts.drop(44);
 			parts.add(44, "00020102");
@@ -749,6 +768,8 @@ void main() {
 	TLSServerConfig always = fresh();
 	always.alwaysRetries = true;
 	run("retry without a change", "none", always);
+	run("retry with two shares", "two shares", always);
+	run("another share than asked for", "keeps its share", other);
 	TLSServerConfig prefers = fresh();
 	prefers.supportedGroups = [TLSNamedGroup.Secp384r1, TLSNamedGroup.X25519];
 	run("prefers a group without a share", "none", prefers);
@@ -838,6 +859,8 @@ AS_SERVER_CONFIGURED = {
     "changed cookie": "illegal_parameter; the client sees illegal_parameter",
     "retry for the share": "hello, retried for a share; the client sees close_notify",
     "retry without a change": "hello, retried for only a cookie; the client sees close_notify",
+    "retry with two shares": "hello, retried for only a cookie; the client sees close_notify",
+    "another share than asked for": "illegal_parameter; the client sees illegal_parameter",
     "prefers a group without a share": "hello; the client sees close_notify",
     "no client certificate": "certificate_required; the client sees certificate_required",
 }
