@@ -1,0 +1,81 @@
+//! ViewportScroll: moves the content of a view that scrolls, and brings a node into view.
+
+import Library.Core.Collections.Handle;
+import Library.Geometry.Rect;
+import Library.UI.ControlCatalog;
+import Library.UI.Tree.{ControlHost, FocusScopes, ViewTree};
+import Library.UI.View.View;
+import Library.UI.Virtual.ViewportMode;
+
+/// How far a node that is brought into view stays from the edge, if there is room for that.
+const f64 REVEAL_GAP = 12.0;
+
+/// Where scrolling by `delta` takes a camera at `from` that shows `shown` of `content`, which is 0 when it isn't known.
+f64 scrolledTo(f64 from, f64 delta, f64 content, f64 shown) {
+	f64 to = Math.max(0.0, from + delta);
+	f64 last = content > 0.0 ? Math.max(0.0, content - shown) : to;
+	return Math.isFinite(to) ? Math.min(to, last) : from;
+}
+
+/// Moves the content of the viewport `node` by so many points, as far as it goes, and returns how far that was in points. The camera
+/// counts in units of the content, and one of them is `zoom` points.
+(f64, f64) moveCamera(ControlHost host, Handle<View> node, f64 deltaX, f64 deltaY) {
+	ViewTree tree = host.tree;
+	ViewportMode mode = tree.viewportModeOf(node);
+	bool both = mode == ViewportMode.PanZoom2D;
+	f64 fromX = tree.viewportScrollXOf(node);
+	f64 fromY = tree.viewportScrollYOf(node);
+	f64 zoom = tree.viewportZoomOf(node);
+	Rect? solved = host.layout.frame.rectOf(tree, node);
+	f64 width = solved != null && solved.width > 0.0 ? solved.width : host.viewportWidth;
+	f64 height = solved != null && solved.height > 0.0 ? solved.height : host.viewportHeight;
+	f64 toX = both || mode == ViewportMode.ScrollX ? scrolledTo(fromX, deltaX / zoom, tree.viewportContentWidthOf(node), width / zoom) : fromX;
+	f64 toY = both || mode == ViewportMode.ScrollY ? scrolledTo(fromY, deltaY / zoom, tree.viewportContentHeightOf(node), height / zoom) : fromY;
+	if (toX != fromX || toY != fromY) {
+		tree.setViewportCamera(node, toX, toY, zoom);
+	}
+	return ((toX - fromX) * zoom, (toY - fromY) * zoom);
+}
+
+/// How far a content has to be scrolled at least, so that what is from `start` on `length` long is seen between `from` and `end`. If it
+/// is longer than that, as much of it is seen as there is room for.
+f64 stepInto(f64 start, f64 length, f64 from, f64 end) {
+	f64 gap = Math.max(0.0, Math.min(REVEAL_GAP, (end - from - length) / 2.0));
+	f64 above = start - gap - from;
+	f64 below = start + length + gap - end;
+	if (above < 0.0 && below > 0.0) {
+		return 0.0;
+	}
+	return above < 0.0 ? Math.max(above, below) : below > 0.0 ? Math.min(above, below) : 0.0;
+}
+
+/// The innermost view around `node` that scrolls, or none before its window, dialog or popover.
+Handle<View> viewportAround(ControlHost host, Handle<View> node) {
+	ViewTree tree = host.tree;
+	Handle<View> at = node;
+	while (tree.isValid(at) && tree.kindOf(at) != ControlKind.Window && !isLayer(tree.kindOf(at))) {
+		at = tree.parentOf(at);
+		if (tree.isValid(at) && tree.kindOf(at) == ControlKind.Viewport && tree.viewportModeOf(at) != ViewportMode.Fixed) {
+			return at;
+		}
+	}
+	return Handle();
+}
+
+/// Scrolls the views around `node` just as far as it needs to be seen, the innermost first. Returns whether one has moved.
+bool scrollIntoView(ControlHost host, Handle<View> node) {
+	Rect wanted = host.layout.frame.rectOf(host.tree, node) || Rect();
+	bool hasMoved = false;
+	Handle<View> viewport = viewportAround(host, node);
+	while (!viewport.isNone) {
+		Rect shown = host.layout.frame.rectOf(host.tree, viewport) || Rect();
+		var (movedX, movedY) = moveCamera(host, viewport, stepInto(wanted.x, wanted.width, shown.x, shown.right), stepInto(wanted.y, wanted.height, shown.y, shown.bottom));
+		if (movedX != 0.0 || movedY != 0.0) {
+			host.dispatchScroll(viewport, movedX, movedY);
+			wanted = wanted.offsetBy(-movedX, -movedY);
+			hasMoved = true;
+		}
+		viewport = viewportAround(host, viewport);
+	}
+	return hasMoved;
+}

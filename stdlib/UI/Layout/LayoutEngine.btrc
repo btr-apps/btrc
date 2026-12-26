@@ -184,13 +184,13 @@ public class LayoutEngine {
 		}
 		LaidText laid = tree.storage.laidTexts[slot];
 		i64 most = tree.storage.mostLines[slot];
-		return Size(laid.whole.width, f64(most > 0 ? Math.min(most, laid.lines) : laid.lines) * laid.whole.lineHeight);
+		return Size(laid.whole.width, laid.whole.heightOf(most > 0 ? Math.min(most, laid.lines) : laid.lines));
 	}
 
 	/// How high the label in slot `s` is with `lines` lines of its text.
 	@inline @ui private f64 labelHeight(NodeStorage st, i64 s, LaidText laid, i64 lines) {
 		i64 most = st.mostLines[s];
-		return self.wholePixels(f64(most > 0 ? Math.min(most, lines) : lines) * laid.whole.lineHeight);
+		return self.wholePixels(laid.whole.heightOf(most > 0 ? Math.min(most, lines) : lines));
 	}
 
 	/// `length` in whole pixels, never less than it is. A label is as large as its text, so without this a text could lose its last

@@ -39,7 +39,7 @@ class Writes {
 	static i64 count = 0;
 	/// The last write that somebody knew of when they looked. While no one has looked, a state is noted only once.
 	static i64 looked = 0;
-	/// Whether somebody hears of the first write after that.
+	/// Whether some `Bindings` that rest want to hear of a write.
 	static bool isWatched = false;
 	private static i64[RECENT_WRITES] recent = [0; RECENT_WRITES];
 	private static i64[WRITE_PLACES] last = [0; WRITE_PLACES];
@@ -55,8 +55,8 @@ class Writes {
 		Writes.recent[number & (RECENT_WRITES - 1)] = state;
 		Writes.last[state & (WRITE_PLACES - 1)] = number;
 		Writes.count = number;
-		if (Writes.isWatched && number == Writes.looked + 1) {
-			Pool.readyReceivers().tellOfWrite();
+		if (Writes.isWatched) {
+			Writes.isWatched = Pool.readyReceivers().tellOfWrite(state);
 		}
 		return number;
 	}

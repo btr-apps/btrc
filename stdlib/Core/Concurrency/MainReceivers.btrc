@@ -22,9 +22,15 @@ struct ReceiverPlace {
 	@weak IMainReceiver? receiver;
 }
 
-/// Hears that states are written which nobody has shown yet.
+/// Hears that a state was written which some `Bindings` show.
 public interface IWriteWatcher {
 	@noThrow void onStateWritten();
+}
+
+/// The `Bindings` that hear of each write, until one is theirs.
+interface IWriteListener {
+	/// Returns whether it wants to hear of the next write too.
+	@noThrow bool hearOfWrite(i64 state);
 }
 
 /// Hears of each job that is given on a system without threads, where nobody does it until `runNextJob` is called.
@@ -36,8 +42,8 @@ public interface IJobWatcher {
 /// Something that the program itself keeps, such as the app that `UI.run` has started, so that it stays after `main` has returned.
 public interface IKeptByProgram {}
 
-struct WatcherPlace {
-	@weak IWriteWatcher? watcher;
+struct ListenerPlace {
+	@weak IWriteListener? listener;
 }
 
 /// The queues by their numbers. They belong to the main thread: the compiler refuses these functions to every other thread.
@@ -52,18 +58,18 @@ class MainReceivers {
 	/// With how many places `add` looks for those of queues that have ended.
 	private i64 most = 64;
 
-	private Vector<WatcherPlace> watchers = [];
+	private Vector<ListenerPlace> listeners = [];
 	private Vector<IKeptByProgram> kept = [];
 
 	MainReceivers() {}
 
-	void addWatcher(IWriteWatcher watcher) {
-		for (i64 i = self.watchers.length - 1; i >= 0; i -= 1) {
-			if (self.watchers[i].watcher == null) {
-				self.watchers.removeAt(i);
+	void addListener(IWriteListener listener) {
+		for (i64 i = self.listeners.length - 1; i >= 0; i -= 1) {
+			if (self.listeners[i].listener == null) {
+				self.listeners.removeAt(i);
 			}
 		}
-		self.watchers.push(WatcherPlace(watcher));
+		self.listeners.push(ListenerPlace(listener));
 	}
 
 	void keep(IKeptByProgram thing) {
@@ -87,10 +93,16 @@ class MainReceivers {
 		return null;
 	}
 
-	@noThrow void tellOfWrite() {
-		for (i64 i = 0; i < self.watchers.length; i += 1) {
-			self.watchers[i].watcher?.onStateWritten();
+	/// Tells of a write of `state`, and returns whether somebody wants to hear of the next one.
+	@noThrow bool tellOfWrite(i64 state) {
+		bool isWanted = false;
+		for (i64 i = 0; i < self.listeners.length; i += 1) {
+			IWriteListener? listener = self.listeners[i].listener;
+			if (listener != null && listener.hearOfWrite(state)) {
+				isWanted = true;
+			}
 		}
+		return isWanted;
 	}
 
 	private IMainReceiver? living(i64 number) {
