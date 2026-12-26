@@ -62,6 +62,8 @@ class ItemsView<T> {
 	@ui Function<bool()> followsEnd;
 	Handle<View> node = Handle();
 	State<Size> size = State(Size());
+	/// What the bars of the system cover beside that.
+	State<Insets> covered = State(Insets());
 	State<f64> scrolled = State(0.0);
 	private ScrollPosition? position;
 	/// How the items were placed the last time, how far they could be scrolled, and whether it followed the end then.
@@ -311,13 +313,14 @@ class ItemsView<T> {
 	/// is there stays while a filter runs, since nobody knows yet how many items it lets through.
 	private ItemPlaces placesFor(ItemLayout layout, IItems<T> items, Size size, bool isRunning) {
 		VirtualIndex? heights = self.heightsFor(layout, items);
-		ItemPlaces whole = ItemPlaces.of(layout, items.length, size, self.gap, heights, self.rowHeight, self.scale);
+		Insets covered = self.covered.value;
+		ItemPlaces whole = ItemPlaces.of(layout, items.length, size, covered, self.gap, heights, self.rowHeight, self.scale);
 		if (self.barRoom <= 0.0 || size.isEmpty) {
 			self.hasBar = false;
 			return whole;
 		}
 		Size rest = whole.isSideways ? Size(size.width, Math.max(1.0, size.height - self.barRoom)) : Size(Math.max(1.0, size.width - self.barRoom), size.height);
-		ItemPlaces beside = ItemPlaces.of(layout, items.length, rest, self.gap, heights, self.rowHeight, self.scale);
+		ItemPlaces beside = ItemPlaces.of(layout, items.length, rest, covered, self.gap, heights, self.rowHeight, self.scale);
 		self.hasBar = whole.end > 0.0 || beside.end > 0.0 || isRunning && self.hasBar;
 		return self.hasBar ? beside : whole;
 	}
@@ -620,7 +623,7 @@ class ItemsView<T> {
 				if (now >= 0) {
 					// It goes just out of the view, on the side where it is now.
 					Rect at = places.at(now);
-					to = Math.clamp(places.startOf(now) - from, -slot.step, places.shown);
+					to = Math.clamp(places.startOf(now) - from, -slot.step - places.before, places.shown + places.after);
 					slot.across = places.isSideways ? at.y : at.x + self.outside;
 				}
 				host.motions.fade(host, cell, false, self.glides.spring);

@@ -190,6 +190,9 @@ class NodeStorage {
 	MemoryRange<f64> scrollX;
 	MemoryRange<f64> scrollY;
 	MemoryRange<f64> zoomVals;
+	/// How much of a view that scrolls lies under a bar of the system at its start and at its end, which the layout finds.
+	MemoryRange<f64> roomBefore;
+	MemoryRange<f64> roomAfter;
 	MemoryRange<f64> contentW;
 	MemoryRange<f64> contentH;
 	MemoryRange<f64> posX;
@@ -272,6 +275,8 @@ class NodeStorage {
 		self.scrollX = MemoryRange.allocate<f64>(capacity);
 		self.scrollY = MemoryRange.allocate<f64>(capacity);
 		self.zoomVals = MemoryRange.allocate<f64>(capacity);
+		self.roomBefore = MemoryRange.allocate<f64>(capacity);
+		self.roomAfter = MemoryRange.allocate<f64>(capacity);
 		self.contentW = MemoryRange.allocate<f64>(capacity);
 		self.contentH = MemoryRange.allocate<f64>(capacity);
 		self.posX = MemoryRange.allocate<f64>(capacity);
@@ -394,6 +399,8 @@ class NodeStorage {
 		self.scrollX = NodeStorage.moved(self.scrollX, larger.scrollX);
 		self.scrollY = NodeStorage.moved(self.scrollY, larger.scrollY);
 		self.zoomVals = NodeStorage.moved(self.zoomVals, larger.zoomVals);
+		self.roomBefore = NodeStorage.moved(self.roomBefore, larger.roomBefore);
+		self.roomAfter = NodeStorage.moved(self.roomAfter, larger.roomAfter);
 		self.contentW = NodeStorage.moved(self.contentW, larger.contentW);
 		self.contentH = NodeStorage.moved(self.contentH, larger.contentH);
 		self.posX = NodeStorage.moved(self.posX, larger.posX);
@@ -465,6 +472,8 @@ class NodeStorage {
 		self.scrollX[s] = 0.0;
 		self.scrollY[s] = 0.0;
 		self.zoomVals[s] = 1.0;
+		self.roomBefore[s] = 0.0;
+		self.roomAfter[s] = 0.0;
 		self.contentW[s] = 0.0;
 		self.contentH[s] = 0.0;
 		self.posX[s] = 0.0;

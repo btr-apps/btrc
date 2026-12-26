@@ -13,9 +13,8 @@ import Library.Core.Collections.Handle;
 import Library.Geometry.{Point, Rect};
 import Library.UI.ControlCatalog;
 import Library.UI.Inspection;
-import Library.UI.Layout.{GridTrack, LayoutAlign, LayoutFrame, TextMeasurer};
-import Library.UI.Tree.NodeStorage;
-import Library.UI.Tree.ViewTree;
+import Library.UI.Layout.{EdgeRoom, GridTrack, LayoutAlign, LayoutFrame, TextMeasurer};
+import Library.UI.Tree.{NodeStorage, TextParts, ViewTree};
 import Library.UI.View.View;
 import Library.UI.Virtual.ViewportMode;
 
@@ -282,14 +281,18 @@ public class LayoutEngine {
 		return (isHigher ? NODE_FLAG_BAR_DOWN : 0) | (isWider ? NODE_FLAG_BAR_ACROSS : 0);
 	}
 
-	/// Where the scroll view `node` shows its content in the window: its place without the bars beside it. Null before a layout.
+	/// Where the scroll view `node` shows its content in the window: its place without the bars beside it and what the bars of the system
+	/// cover. Null before a layout.
 	public Rect? shownOf(ViewTree tree, Handle<View> node) {
 		Rect? place = self.frame.rectOf(tree, node);
 		if (place == null) {
 			return null;
 		}
 		var (isDown, isAcross) = tree.barsOf(node);
-		return Rect(place.x, place.y, Math.max(0.0, place.width - (isDown ? self.roomOfBar : 0.0)), Math.max(0.0, place.height - (isAcross ? self.roomOfBar : 0.0)));
+		Insets covered = coveredOf(tree, node);
+		f64 width = place.width - covered.horizontal - (isDown ? self.roomOfBar : 0.0);
+		f64 height = place.height - covered.vertical - (isAcross ? self.roomOfBar : 0.0);
+		return Rect(place.x + covered.left, place.y + covered.top, Math.max(0.0, width), Math.max(0.0, height));
 	}
 
 	/// How wide the text of a label is before it's broken, and how high it is now. Null for other views, and before a layout.
@@ -920,6 +923,8 @@ public class LayoutEngine {
 		}
 
 		// Pass 5: top-down absolute position accumulation with `backingScale` edge snapping.
+		Insets covered = Insets(st.padL[rootSlot], st.padT[rootSlot], st.padR[rootSlot], st.padB[rootSlot]);
+		Size window = Size(viewportWidth, viewportHeight);
 		for (i64 i = 0; i < topoLen; i += 1) {
 			i64 s = fr.topoSlots[i];
 			i64 p = st.parentSlots[s];
@@ -932,8 +937,11 @@ public class LayoutEngine {
 				fr.relX[s] = x - fr.currX[p];
 				fr.relY[s] = y - fr.currY[p];
 			} else if (i > 0 && p >= 0) {
-				x += fr.currX[p];
-				y += fr.currY[p];
+				Point shift = childShift(st, p);
+				fr.relX[s] += shift.x;
+				fr.relY[s] += shift.y;
+				x += fr.currX[p] + shift.x;
+				y += fr.currY[p] + shift.y;
 			}
 			f64 left = snapToBackingScale(x, backingScale);
 			f64 top = snapToBackingScale(y, backingScale);
@@ -943,6 +951,7 @@ public class LayoutEngine {
 			fr.currY[s] = top;
 			fr.currW[s] = Math.max(0.0, right - left);
 			fr.currH[s] = Math.max(0.0, bottom - top);
+			reachEdges(fr, st, s, i == 0, covered, window);
 		}
 
 		// Pass 6: double-buffer handle, parent, and dirty-rect diff into single batchArrange list.
@@ -952,6 +961,13 @@ public class LayoutEngine {
 			Handle<View> h = st.slotHandles[s];
 			i64 pSlot = st.parentSlots[s];
 			bool moved = differs(fr.currX[s], fr.prevX[s]) || differs(fr.currY[s], fr.prevY[s]) || differs(fr.currW[s], fr.prevW[s]) || differs(fr.currH[s], fr.prevH[s]) || differs(fr.relX[s], fr.prevRelX[s]) || differs(fr.relY[s], fr.prevRelY[s]);
+			if (st.roomBefore[s] != fr.prevBefore[s] || st.roomAfter[s] != fr.prevAfter[s]) {
+				// The backend hears of its content again, which has another room at its ends.
+				moved = true;
+				fr.prevBefore[s] = st.roomBefore[s];
+				fr.prevAfter[s] = st.roomAfter[s];
+				tree.markDirtySlot(s, PROP_BIT_LAYOUT);
+			}
 			if (moved || fr.prevHandles[s] != h || fr.prevParentSlots[s] != pSlot) {
 				fr.dirtySlots[dirty] = s;
 				dirty += 1;

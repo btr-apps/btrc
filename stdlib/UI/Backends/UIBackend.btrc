@@ -48,7 +48,12 @@
 //!
 //! **Display.** `session.followWindow(size, hertz, scale, safeArea)` says all four at once whenever one may be another: the window is
 //! resized, is on another display, the settings are others, or a keyboard covers a part. Null for the rate and the scale of a window
-//! that is on no display. The backend doesn't answer the size that `resizeSurface` has set itself. A window can be larger or smaller
+//! that is on no display. `safeArea` is the room that the bars of the system and the keyboard cover while nothing is scrolled, so it stays
+//! the same while the large title of a phone shrinks. A window without a title bar still has the room of the status bar in it. A view that scrolls and touches that room goes on under it up to the edge of the window,
+//! and `coveredOf(tree, node)` says how much of it is covered at each end. `contentSizeOf` has both, so a backend that scrolls that far shows
+//! all of it: at place 0 the content begins below the bar. One whose system leaves the room by itself takes `coveredOf` off its
+//! size and its places. When the room changes, `updateProps` comes with `PROP_BIT_LAYOUT`.
+//! The backend doesn't answer the size that `resizeSurface` has set itself. A window can be larger or smaller
 //! than the app has asked for, since a system has limits of its own: the size that `followWindow` gives is the one that counts.
 //!
 //! **What an app asks a person for**, such as the microphone, stands with its reason under `[app.asks]` in btrc.toml, and the library that

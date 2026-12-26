@@ -12,7 +12,7 @@ import Library.Image.Image;
 import Library.UI.ControlCatalog;
 import Library.UI.Input.{Drag, Keymap};
 import Library.UI.Items.{Item, ItemLayout, ItemsView, ScrollPosition, ShownItem};
-import Library.UI.Layout.{GridTrack, LayoutAlign, ViewLook};
+import Library.UI.Layout.{EdgeRoom, GridTrack, LayoutAlign, ViewLook};
 import Library.UI.MaterialCatalog;
 import Library.UI.Theme;
 import Library.UI.ThemeCatalog;
@@ -430,7 +430,11 @@ public class UI {
 				ControlHost? live = @weak(host);
 				return live != null && shown.measure(live);
 			});
-			host.onResized(node, (_node, size) => {
+			host.onResized(node, (resized, size) => {
+				ControlHost? live = @weak(host);
+				if (live != null) {
+					shown.covered.value = coveredOf(live.tree, resized);
+				}
 				shown.size.value = size;
 			});
 			host.placeOnScroll(node, (live, moved) => {
