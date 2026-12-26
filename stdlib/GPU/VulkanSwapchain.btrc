@@ -67,7 +67,7 @@ class VkSwapchainImages {
 			}
 			self.images.push(image);
 			self.tracks.push(VkSyncTrack(1));
-			self.views.push(createVkImageView(dev, image, GPUTextureDimension.D2, format, VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1));
+			self.views.push(createVkImageView(dev, image, GPUTextureDimension.D2, vulkanFormat(format), VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1));
 			self.rendered.push(createVkSemaphore(dev));
 			self.acquired.push(createVkSemaphore(dev));
 		}
@@ -284,7 +284,7 @@ class VulkanSwapchainState {
 		Vector<VkTextureEntry> made = Vector<VkTextureEntry>();
 		try {
 			for frame in self.ring.frames {
-				made.push(createVkTexture(self.gpu.physical, self.gpu.memory, texture, mips));
+				made.push(createVkTexture(self.gpu, texture, mips));
 			}
 		} catch (IError err) {
 			for entry in made {
@@ -371,7 +371,7 @@ class VulkanSwapchainState {
 		GPUTextureDesc texture = GPUTextureDesc(width, height, self.ring.format, TEXTURE_USAGE_RENDER_TARGET);
 		var (mips, _) = buildMipChain(width, height, 1, 1, self.ring.format, self.gpu.limits.copyRowPitchAlignment, GPUTextureDimension.D2);
 		for frame in self.ring.frames {
-			VkTextureEntry entry = VkTextureEntry(null, null, null, texture, mips);
+			VkTextureEntry entry = VkTextureEntry(null, null, null, texture, vulkanFormat(texture.format), mips);
 			entry.presentable = true;
 			self.objects.textures[frame.textureId] = entry;
 		}

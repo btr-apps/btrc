@@ -5,6 +5,7 @@ import Library.GPU.BindingSets;
 import Library.GPU.Backend;
 import Library.GPU.Device;
 import Library.GPU.DeviceLoss;
+import Library.GPU.Format;
 import Library.GPU.RenderPassDesc;
 import Library.GPU.Settings;
 import Library.GPU.RawVulkan;
@@ -103,6 +104,8 @@ class VkOpenDevice {
 	GPULimits promised;
 	GPUAdapterInfo info;
 	bool canPresent;
+	// The `VkFormat` for `D24PlusStencil8`. Vulkan promises only one of the two formats with depth and stencil.
+	i32 depth24Format;
 
 	VkOpenDevice(VkInstance instance, VkPhysicalDevice physical, VkDevice device, VkQueue queue, u32 queueFamily, i64 timestampBits, VkMemory memory, VkDeviceLimits limits, GPULimits promised, GPUAdapterInfo info, bool canPresent) {
 		self.instance = instance;
@@ -116,6 +119,14 @@ class VkOpenDevice {
 		self.promised = promised;
 		self.info = info;
 		self.canPresent = canPresent;
+		i32 exact = vulkanFormat(GPUFormat.D24PlusStencil8);
+		bool hasExact = (vkGetPhysicalDeviceFormatProperties(physical, exact).optimalTilingFeatures & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT) != 0;
+		self.depth24Format = hasExact ? exact : vulkanFormat(GPUFormat.D32FloatStencil8);
+	}
+
+	/// The `VkFormat` that this device has for `format`.
+	@inline i32 formatOf(GPUFormat format) {
+		return format == GPUFormat.D24PlusStencil8 ? self.depth24Format : vulkanFormat(format);
 	}
 }
 

@@ -65,7 +65,7 @@ public class VulkanBackend implements IGPUBackend {
 	@realtime public GPUResourceTable resources { get; private set; }
 	public GPUFormatSupport formatSupport(GPUFormat format) {
 		self.requireOpen();
-		return vkFormatSupport(self.gpu.physical, format);
+		return vkFormatSupport(self.gpu, format);
 	}
 	@inline public GPUAdapterInfo adapterInfo { get => self.gpu.info; }
 	@realtime public bool isClosed { get; private set; } = false;
@@ -170,7 +170,7 @@ public class VulkanBackend implements IGPUBackend {
 		self.requireOpen();
 		var (mips, sampleBytes) = buildMipChain(desc.width, desc.height, desc.depthOrArrayLayers, desc.mipLevels, desc.format, rowPitchAlignment, desc.dimension);
 		i64 totalBytes = checkedTextureBytes(sampleBytes, desc.sampleCount, maxMemoryBytes);
-		VkTextureEntry entry = createVkTexture(self.gpu.physical, self.gpu.memory, desc, mips);
+		VkTextureEntry entry = createVkTexture(self.gpu, desc, mips);
 		Handle<GPUTexture> id = self.resources.addTexture(desc);
 		self.objects.textures[id] = entry;
 		return (id, totalBytes);
@@ -222,9 +222,11 @@ public class VulkanBackend implements IGPUBackend {
 			return copied;
 		}
 		MemoryRange<u8> out = MemoryRange.allocate<u8>(mip.byteSize);
+		bool isFloat = tex.nativeFormat != vulkanFormat(tex.format);
 		for (i64 y = 0; y < i64(height); y += 1) {
 			for (i64 x = 0; x < i64(width); x += 1) {
-				writeDepthStencil(out, y * mip.rowPitch + x * i64(bytesPerPixel(tex.format)), tex.format, Bytes.readU32LE(copied, y * pitch + x * 4), copied[firstBytes + y * i64(width) + x]);
+				u32 depth = Bytes.readU32LE(copied, y * pitch + x * 4);
+				writeDepthStencil(out, y * mip.rowPitch + x * i64(bytesPerPixel(tex.format)), tex.format, isFloat ? depth24(depth) : depth, copied[firstBytes + y * i64(width) + x]);
 			}
 		}
 		return out;

@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from gpu_expected import needs_gpu, no_gpu
+from gpu_failing_driver import NO_BYTES_C, Changed, rebuild
 from gpu_software_scenes import (
     BLEND_FACTORS, BLEND_OPS, BLENDS, CELL, COMPARED, COORDINATES, CUBE, CUBE_TEXELS, DEPTHS, DIRECTIONS, EXACT, HALVES, HUGE, LARGEST, LEVEL_TEXELS, LINES,
     MIP_TEXELS, MIPS, MODES, PERSPECTIVE, POINTS, RAW, SIZE, SLOPE, SPECIAL, STEPS, STORED, TEXTURE, TRIANGLES, VALUES, VOLUME, VOLUME_PLACES, VOLUME_TEXELS,
@@ -32,6 +33,12 @@ from gpu_software_shaders import HLSL
 from test_stdlib_gpu_faults import vulkan_drivers
 from test_stdlib_gpu_rules import find_glslang
 from test_stdlib_gpu_xplat import LANGUAGE, build, cross_target_sdkroot, find_vulkan_loader, make_gpu_app, run_gpu_app
+
+# A driver without D24_UNORM_S8_UINT, which is 129. Vulkan promises only this format or D32_SFLOAT_S8_UINT.
+NO_DEPTH_24 = Changed("Library.GPU.RawVulkan", {
+    "raw_vkGetPhysicalDeviceFormatProperties": "if (format == 129) { memset(pFormatProperties, 0, sizeof(VkFormatProperties)); return; }",
+    "raw_vkGetPhysicalDeviceImageFormatProperties": 'if (format == 129) { fprintf(stderr, "this device has no D24_UNORM_S8_UINT\\n"); exit(9); }',
+}, "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>")  # fmt: skip
 
 # Where a pixel's samples are, in 1/256 pixel from its upper left corner: the standard patterns of both APIs.
 SAMPLES = {
@@ -908,7 +915,8 @@ class DeviceTests(unittest.TestCase):
 
     def check_depths(self) -> None:
         """Depths of 32 bits are equal. For 24 bits, Vulkan lets a unit of the bias be up to 2 steps, and a depth be
-        rounded up or down. Metal has no such format, so btrc takes one of 32 bits there, whose unit is half a step."""
+        rounded up or down. Metal has no such format, and not every Vulkan device has it, so btrc takes one of 32 bits
+        there, whose unit is half a step."""
         for form in ("D32Float", "D24PlusStencil8"):
             pictures = batched(self.lines[f"depth {form}"], 4)
             for case in (case for case in DEPTHS if case[0] == form):
@@ -954,10 +962,12 @@ class DeviceTests(unittest.TestCase):
             with cross_target_sdkroot("linux", tmp):
                 res = build.build(app, tmp / "store", jobs=4, language=LANGUAGE)
             self.assertEqual(res.diagnostics, [])
-            for driver in vulkan_drivers():
-                with self.subTest(driver=driver or "this computer's"):
+            cc = [build.executable_on_path("cc") or "cc", "-D_GNU_SOURCE"]
+            without = rebuild(app, NO_BYTES_C, [NO_DEPTH_24], cc, ["-lm", "-lpthread"])
+            for driver, (name, executable) in product(vulkan_drivers(), {"as it is": res.executable, "without 24 bits of depth": without}.items()):
+                with self.subTest(name, driver=driver or "this computer's"):
                     env = {**os.environ, "SCENES_SPIRV": str(tmp), "LD_LIBRARY_PATH": str(loader), **({"VK_DRIVER_FILES": driver} if driver else {})}
-                    proc = subprocess.run([str(res.executable)], capture_output=True, text=True, timeout=600, env=env)
+                    proc = subprocess.run([str(executable)], capture_output=True, text=True, timeout=600, env=env)
                     needs_gpu(proc)
                     self.assertEqual((proc.stderr, proc.returncode), ("", 0))
                     self.check_device(proc.stdout.splitlines(), LAVAPIPE if driver else STRICT)

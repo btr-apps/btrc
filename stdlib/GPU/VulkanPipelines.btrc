@@ -363,8 +363,9 @@ VkRenderPipelineEntry buildVkRenderPipeline(VkOpenDevice gpu, VkLayoutCache layo
 		VkPipelineRenderingCreateInfo pr = VkPipelineRenderingCreateInfo();
 		pr.pColorAttachmentFormats = colorFormats;
 		if (depth != null) {
-			pr.depthAttachmentFormat = vulkanFormat(depth.format);
-			pr.stencilAttachmentFormat = hasStencil(depth.format) ? vulkanFormat(depth.format) : 0;
+			i32 format = gpu.formatOf(depth.format);
+			pr.depthAttachmentFormat = format;
+			pr.stencilAttachmentFormat = hasStencil(depth.format) ? format : 0;
 		}
 
 		MemoryRange<i32> dynamic = MemoryRange.allocate<i32>(5);
