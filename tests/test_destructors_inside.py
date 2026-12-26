@@ -274,6 +274,7 @@ class Recorder implements IUIBackend {
 	public FormLook formLook { get => desktopFormLook(); }
 	public ViewLook viewLook { get => ViewLook(); }
 	public bool reducesMotion { get => false; }
+	public bool hasHighContrast { get => false; }
 	public void useTheme(Theme? _theme) {}
 	public void resizeSurface(f64 width, f64 height) {}
 	public void setBackingScale(f64 scale) {}
