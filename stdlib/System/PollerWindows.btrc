@@ -11,6 +11,7 @@ import Library.System.Poller;
 import Library.System.RawWinFs;
 import Library.System.RawWinHandle;
 import Library.System.RawWinPoll;
+import Library.System.RawWinPort;
 import Library.System.WinOwnedHandle;
 
 /// The driver, and the number of its call that polls.
@@ -193,7 +194,7 @@ class PlatformPoller {
 	/// look and of the write in `wait` matters.
 	@send void wake() {
 		if (self.isRung.trySet(false, true, MemoryOrder.SequentiallyConsistent)) {
-			PostQueuedCompletionStatus(self.port.raw(), 0, 0, 0);
+			PostQueuedCompletionStatus(self.port.raw(), 0, 0);
 		}
 	}
 
@@ -204,12 +205,14 @@ class PlatformPoller {
 
 	/// Takes the answers that are there, or the first that come before the time is over.
 	@send private i64 take(MemoryRange<PORT_ENTRY> raw, u32 millis) {
-		try {
-			return i64(GetQueuedCompletionStatusEx(self.port.raw(), raw, millis, 0));
-		} catch (PlatformError e) {
-			if (e.code != WIN_WAIT_TIMEOUT) {
-				throw e;
-			}
+		var (isDone, count) = GetQueuedCompletionStatusEx(self.port.raw(), raw, millis, 0);
+		if (isDone != 0) {
+			return i64(count);
+		}
+		// Nothing else may call the system between the two.
+		i32 code = i32(GetLastError());
+		if (code != WIN_WAIT_TIMEOUT) {
+			throw PlatformError("GetQueuedCompletionStatusEx", code);
 		}
 		return 0;
 	}

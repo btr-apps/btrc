@@ -178,6 +178,15 @@ class TestHTTPSServer(LimitsTestCase):
             self.wire = lambda *protocols, wire=self.wire: wire(*protocols, root="root_rsa")  # type: ignore[method-assign]
             self.change()
 
+    def test_one_after_the_other(self) -> None:
+        """The server ends each connection for its mistake while the client closes it, and the next one takes its place."""
+        for _ in range(300):
+            with self.wire("h2") as wire:
+                peer = Peer(wire)
+                peer.send(PREFACE, settings(), get(1, "/health"))
+                self.assertEqual(peer.answer(1).body, b"fine")
+                peer.send(frame(4, 0, 1))
+
     def test_clients_that_speak_no_tls(self) -> None:
         start = time.monotonic()
         with contextlib.ExitStack() as stack:

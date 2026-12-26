@@ -642,7 +642,7 @@ arg0 = "nullable"
 module = "Library.System.RawWinPoll"
 os = ["windows"]
 declarations = ["afd.toml"]
-symbols = ["NtDeviceIoControlFile", "CreateIoCompletionPort", "GetQueuedCompletionStatusEx", "PostQueuedCompletionStatus", "CancelIoEx"]
+symbols = ["NtDeviceIoControlFile", "GetQueuedCompletionStatusEx", "CancelIoEx"]
 
 [native.bindings.resources]
 WinHandle.module = "Library.System.RawWinHandle"
@@ -650,17 +650,28 @@ WinHandle.module = "Library.System.RawWinHandle"
 [native.bindings.overrides.NtDeviceIoControlFile]
 status = "none"
 parameters = { event = "null", routine = "null", request = "raw_buffer", output = "raw_buffer" }
-[native.bindings.overrides.CreateIoCompletionPort]
-status = "nullWin"
-parameters = { file = "nullable", port = "nullable" }
 [native.bindings.overrides.GetQueuedCompletionStatusEx]
-status = "winBool"
+status = "none"
 parameters = { entries = "buffer:count", taken = "out" }
-[native.bindings.overrides.PostQueuedCompletionStatus]
-status = "winBool"
 [native.bindings.overrides.CancelIoEx]
 status = "none"
 parameters = { request = "nullable_raw_buffer" }
+
+[[native.bindings]]
+module = "Library.System.RawWinPort"
+os = ["windows"]
+sdk-header = ["windows.h"]
+symbols = ["CreateIoCompletionPort", "PostQueuedCompletionStatus"]
+
+[native.bindings.resources]
+WinHandle.module = "Library.System.RawWinHandle"
+
+[native.bindings.overrides.CreateIoCompletionPort]
+status = "nullWin"
+parameters = { arg0 = "nullable", arg1 = "nullable" }
+[native.bindings.overrides.PostQueuedCompletionStatus]
+status = "winBool"
+parameters = { arg3 = "null" }
 
 [[native.bindings]]
 module = "Library.System.RawWinProc"

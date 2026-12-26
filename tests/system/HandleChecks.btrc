@@ -207,6 +207,41 @@ void checkNextHandle(Checks check, PipePair first, PipePair second) {
 	}
 }
 
+/// The first handle ends during a call that then begins to watch the second. The place hears nothing of that end afterwards.
+void checkLateEnd(Checks check, PipePair first, PipePair second) {
+	i64 next = i64(second.reader.raw());
+	Heard heard = Heard();
+	Atomic<bool> isInside = Atomic<bool>(false);
+	Atomic<bool> goesOn = Atomic<bool>(false);
+	Poller poller = Poller(1, (place, ready) => {
+		if (isInside.trySet(false, true)) {
+			while (!goesOn.get()) {
+				Clock.sleepMillis(1);
+			}
+			place.unwatch();
+			place.watch(next);
+			return PollInterest.Read;
+		}
+		return heard.note(ready);
+	});
+	try {
+		poller.place(0).watch(i64(first.reader.raw()));
+		poller.place(0).call();
+		while (!isInside.get()) {
+			Clock.sleepMillis(1);
+		}
+		first.closeWriter();
+		Clock.sleepMillis(QUIET_MILLIS);
+		goesOn.set(true);
+		second.writer.writeAll("abc".toBytes());
+		check.that(grows(heard.reads, 0) && staysQuiet(heard), "the second handle has something to read");
+		check.that(heard.ends.get() == 0, "and the end of the first one doesn't count for it");
+	} finally {
+		goesOn.set(true);
+		poller.close();
+	}
+}
+
 /// Asking for room when the reader is gone brings the end too.
 void checkRoomWithoutReader(Checks check, string what, PipePair ends) {
 	Heard writing = Heard();
@@ -258,5 +293,6 @@ public void checkHandles(Checks check) {
 	withEnds(pipe, (ends) => checkRoomWithoutReader(check, "a pipe", ends));
 	withEnds(sockets, (ends) => checkRoomWithoutReader(check, "a socket", ends));
 	withEnds(pipe, (first) => withEnds(pipe, (second) => checkNextHandle(check, first, second)));
+	withEnds(pipe, (first) => withEnds(pipe, (second) => checkLateEnd(check, first, second)));
 	checkWrongHandles(check);
 }
