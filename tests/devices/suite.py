@@ -202,7 +202,9 @@ def report(here, words: list[str], what: Callable[[], str]) -> None:
 def program(name: str, executable: str, arguments: list[str]) -> int:
     """What a test starts in place of its program."""
     here = device(name)
-    variables = {key: value for key, value in GIVEN.items() if os.environ.get(key) != value and key not in ("PWD", "OLDPWD", "SHLVL", "_")}
+    # What the test has set. The device has nothing of this computer's environment, so what is for programs goes there in any case.
+    variables = {key: value for key, value in GIVEN.items() if (os.environ.get(key) != value or key.startswith("BTRC_GUI_"))
+                 and key not in ("PWD", "OLDPWD", "SHLVL", "_")}
     own = Path.cwd()
     with open(os.environ["BTRC_DEVICES_STARTED"], "a") as started:
         started.write(".")

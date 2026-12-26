@@ -453,3 +453,18 @@ on = ["windows"]
 tests = [
 	"tests.test_net_sockets.TestSockets.test_a_limit_of_zero_takes_what_is_there",
 ]
+
+[[cannot]]
+why = "simctl passes on a program's output and its errors separately, and loses their order"
+on = ["iphone"]
+tests = [
+	"tests.test_console_thread.Printing.test_lines_of_several_threads_stay_whole",
+]
+
+[[cannot]]
+why = "binds the headers of macOS"
+on = ["iphone"]
+tests = [
+	"tests.test_bindings_sdk.BindingSdkAndCacheTests.test_live_macos_sdk_cfstring_alone_iokit_and_real_foundation_nsstring_end_to_end",
+	"tests.test_bindings_sdk.BindingSdkAndCacheTests.test_live_macos_sdk_posix_unistd_and_stdio_restrict_end_to_end",
+]
