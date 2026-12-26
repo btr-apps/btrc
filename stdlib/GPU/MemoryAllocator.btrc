@@ -485,13 +485,13 @@ public class GPUMemoryAllocator {
 	/// Where `size` bytes start in the free piece `at`, or null if they don't fit.
 	private i64? startIn(i32 at, i64 size, i64 alignment, PieceState state) {
 		MemoryPiece piece = self.pieces[i64(at)];
-		i64 start = alignedUp(piece.offset, alignment);
+		i64 start = Math.alignUp(piece.offset, alignment);
 		i64 page = self.granularity;
 		if (page > 1 && piece.before != 0) {
 			// Whatever comes before the neighbour on its last page is like the neighbour, so one look is enough.
 			MemoryPiece before = self.pieces[i64(piece.before)];
-			if (before.state != state && alignedUp(before.offset + before.size, page) > start) {
-				start = alignedUp(start, page);
+			if (before.state != state && Math.alignUp(before.offset + before.size, page) > start) {
+				start = Math.alignUp(start, page);
 			}
 		}
 		i64 end = piece.offset + piece.size;
@@ -737,10 +737,5 @@ public class GPUMemoryAllocator {
 	if (size <= CLASS_MASK) {
 		return size;
 	}
-	return alignedUp(size, i64(1) << (63 - Bits.clz64(u64(size)) - CLASS_BITS));
-}
-
-/// `value` rounded up to a multiple of `alignment`, a power of two.
-@inline @realtime i64 alignedUp(i64 value, i64 alignment) {
-	return (value + alignment - 1) & ~(alignment - 1);
+	return Math.alignUp(size, i64(1) << (63 - Bits.clz64(u64(size)) - CLASS_BITS));
 }

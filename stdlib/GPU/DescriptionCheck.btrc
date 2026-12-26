@@ -108,7 +108,7 @@ void requireSamplerDesc(SamplerDesc desc) {
 	if (desc.maxAnisotropy < 1 || desc.maxAnisotropy > MAX_SAMPLER_ANISOTROPY) {
 		throw InvalidArgumentError(f"a sampler's maxAnisotropy is 1 to {MAX_SAMPLER_ANISOTROPY}, and not {desc.maxAnisotropy}");
 	}
-	if (!Math.isFinite(f64(desc.lodMinClamp)) || !Math.isFinite(f64(desc.lodMaxClamp)) || desc.lodMinClamp < 0.0 || desc.lodMaxClamp < desc.lodMinClamp) {
+	if (!Math.isFinite(desc.lodMinClamp) || !Math.isFinite(desc.lodMaxClamp) || desc.lodMinClamp < 0.0 || desc.lodMaxClamp < desc.lodMinClamp) {
 		throw InvalidArgumentError("a sampler goes from the mip level lodMinClamp, at least 0, to lodMaxClamp, at least as much");
 	}
 	if (desc.maxAnisotropy > 1 && (desc.minFilter != GPUFilterMode.Linear || desc.magFilter != GPUFilterMode.Linear || desc.mipFilter != GPUFilterMode.Linear)) {
@@ -166,7 +166,7 @@ void requireDepthStencilAttachment(DepthStencilAttachmentDesc depth) {
 }
 
 void requireFiniteColor(string what, f32x4 color) {
-	if (!Math.isFinite(f64(color.x)) || !Math.isFinite(f64(color.y)) || !Math.isFinite(f64(color.z)) || !Math.isFinite(f64(color.w))) {
+	if (!Math.isFinite(color.x) || !Math.isFinite(color.y) || !Math.isFinite(color.z) || !Math.isFinite(color.w)) {
 		throw InvalidArgumentError(f"{what} got {color.x}, {color.y}, {color.z}, {color.w}, and it needs finite numbers");
 	}
 }

@@ -46,11 +46,11 @@ class Translator {
 			i64 constants = translator.out.constants.length;
 			i64 sites = translator.out.sites.length;
 			if (!translator.translateFunction(fn, false)) {
-				translator.out.code.resize(code, Code(CodeOp.Data));
-				translator.out.origins.resize(code, Origin(ScriptOpcode.Nop, 0, 0, 0));
-				translator.out.lines.resize(lines, 0);
-				translator.out.constants.resize(constants, ScriptValue.ofNull());
-				translator.out.sites.resize(sites, KeySite(0));
+				translator.out.code.truncate(code);
+				translator.out.origins.truncate(code);
+				translator.out.lines.truncate(lines);
+				translator.out.constants.truncate(constants);
+				translator.out.sites.truncate(sites);
 				translator.translateFunction(fn, true);
 			}
 		}
@@ -873,7 +873,7 @@ class Translator {
 		if (short == CODE_MANY) {
 			self.emit(CodeOp.Data, 0, 0, 0, count);
 		}
-		self.stack.resize(first, Operand(OperandKind.Null));
+		self.stack.truncate(first);
 		self.push(Operand(OperandKind.Register, self.home(first)));
 		return at + 1;
 	}
@@ -895,7 +895,7 @@ class Translator {
 		}
 		self.emit(CodeOp.MakeRecord, count & 255, count >> 8, 0, self.home(first));
 		self.emit(CodeOp.Data, 0, 0, 0, site);
-		self.stack.resize(first, Operand(OperandKind.Null));
+		self.stack.truncate(first);
 		self.push(Operand(OperandKind.Register, self.home(first)));
 		return at + 1;
 	}
@@ -931,7 +931,7 @@ class Translator {
 		} else {
 			self.emit(CodeOp.SetIndex, a, self.use(key, depth - 2, 2), c);
 		}
-		self.stack.resize(depth - 3, Operand(OperandKind.Null));
+		self.stack.truncate(depth - 3);
 		if (self.next(at + 1) == ScriptOpcode.Pop) {
 			self.consume(at + 1);
 			return at + 2;

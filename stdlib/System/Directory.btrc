@@ -116,7 +116,7 @@ public class Directory {
 	/// What `list` returns. Without `followLink` it throws `NotDirectory` for a link to a folder.
 	static Vector<DirEntry> listSorted(string path, bool followLink) {
 		Vector<DirEntry> entries = platformListDirectory(path, followLink);
-		entries.sortBy((a, b) => a.name < b.name ? -1 : (b.name < a.name ? 1 : 0));
+		entries.sortByKey((entry) => entry.name);
 		return entries;
 	}
 

@@ -93,7 +93,7 @@ public class Tensor implements IFormattable {
 
 	/// Creates a tensor of `shape` initialized with deterministic Gaussian noise `N(0, std^2)`.
 	public static Tensor randn(Vector<i64> shape, u64 seed, f32 std = 1.0) {
-		if (!Math.isFinite(f64(std)) || std < 0.0) {
+		if (!Math.isFinite(std) || std < 0.0) {
 			throw InvalidArgumentError("randn std must be finite and non-negative");
 		}
 		var (n, _) = Tensor.checkedLayout(shape);
@@ -483,7 +483,7 @@ public class Tensor implements IFormattable {
 
 	/// Layer normalization along the last dimension with optional affine `gamma` and `beta`.
 	public Tensor layerNorm(Tensor? gamma = null, Tensor? beta = null, f32 eps = 1e-5) {
-		if (!Math.isFinite(f64(eps)) || eps <= 0.0) {
+		if (!Math.isFinite(eps) || eps <= 0.0) {
 			throw InvalidArgumentError("layerNorm eps must be finite and positive");
 		}
 		i64 cols = self.rowLength;
@@ -520,7 +520,7 @@ public class Tensor implements IFormattable {
 
 	/// Root-mean-square normalization along the last dimension with optional `weight`.
 	public Tensor rmsNorm(Tensor? weight = null, f32 eps = 1e-5) {
-		if (!Math.isFinite(f64(eps)) || eps <= 0.0) {
+		if (!Math.isFinite(eps) || eps <= 0.0) {
 			throw InvalidArgumentError("rmsNorm eps must be finite and positive");
 		}
 		i64 cols = self.rowLength;
@@ -547,7 +547,7 @@ public class Tensor implements IFormattable {
 
 	/// Rotary Positional Embedding (RoPE) on rank-2 `[seqLen, headDim]` (even `headDim`).
 	public Tensor rope(i64 posOffset = 0, f32 theta = 10000.0) {
-		if (!Math.isFinite(f64(theta)) || theta <= 0.0) {
+		if (!Math.isFinite(theta) || theta <= 0.0) {
 			throw InvalidArgumentError("rope theta must be finite and positive");
 		}
 		if (self.dimensions.length != 2) {

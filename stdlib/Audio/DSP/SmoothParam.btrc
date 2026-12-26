@@ -35,7 +35,7 @@ public enum SmoothingMode : u8 { Exponential = 0, Linear = 1 }
 	/// Creates a smoother initialized at `initialValue` with smoothing time `smoothMs` at dynamic `sampleRate`.
 	public SmoothParam(f32 initialValue, f32 smoothMs, f64 sampleRate, SmoothingMode mode = SmoothingMode.Exponential) {
 		requireValidSampleRate(sampleRate, "SmoothParam");
-		f64 init = Math.isFinite(f64(initialValue)) ? f64(initialValue) : 0.0;
+		f64 init = Math.isFinite(initialValue) ? f64(initialValue) : 0.0;
 		self.current = init;
 		self.target = init;
 		self.timeMs = SmoothParam.usableTime(smoothMs);
@@ -51,7 +51,7 @@ public enum SmoothingMode : u8 { Exponential = 0, Linear = 1 }
 	@dsp public f32 targetValue {
 		get => f32(self.target);
 		set {
-			if (Math.isFinite(f64(value))) {
+			if (Math.isFinite(value)) {
 				self.target = f64(value);
 				self.begin();
 			}
@@ -74,7 +74,7 @@ public enum SmoothingMode : u8 { Exponential = 0, Linear = 1 }
 
 	/// The milliseconds to smooth over, or 0 for what is no length of time.
 	@dsp private static f32 usableTime(f32 smoothMs) {
-		return Math.isFinite(f64(smoothMs)) ? Math.clamp(smoothMs, f32(0.0), f32(60000.0)) : 0.0;
+		return Math.isFinite(smoothMs) ? Math.clamp(smoothMs, f32(0.0), f32(60000.0)) : 0.0;
 	}
 
 	/// Starts on the way from the current value to the target, or goes there at once.
@@ -96,7 +96,7 @@ public enum SmoothingMode : u8 { Exponential = 0, Linear = 1 }
 
 	/// Immediately snaps both current and target values to `value` (ignores non-finite inputs).
 	@mut @inline @dsp public void reset(f32 value) {
-		if (!Math.isFinite(f64(value))) {
+		if (!Math.isFinite(value)) {
 			return;
 		}
 		f64 v = f64(value);
@@ -143,7 +143,7 @@ public enum SmoothingMode : u8 { Exponential = 0, Linear = 1 }
 	}
 
 	@mut @dsp private void recomputeCoeff() {
-		if (self.timeMs <= 0.0 || !Math.isFinite(f64(self.timeMs)) || !Math.isFinite(self.sampleRate)) {
+		if (self.timeMs <= 0.0 || !Math.isFinite(self.timeMs) || !Math.isFinite(self.sampleRate)) {
 			self.expCoeff = 1.0;
 			self.rampLength = 1;
 			return;

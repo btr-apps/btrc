@@ -103,6 +103,30 @@ class Memory {
 		return !Memory.move(start, start, 0);
 	}
 
+	/// Where the first of the values from `from` to `end` is that equals `value`, or -1. It compares sixteen before it looks at what came
+	/// out, which the C compiler turns into a few instructions for a plain number. `==` can be code of the program, so the caller makes
+	/// sure that the memory stays.
+	static i64 firstOf<T : IEquatable>(Address<T> start, i64 from, i64 end, T value) {
+		i64 at = from;
+		while (end - at >= 16) {
+			u32 there = 0;
+			for (i64 i = 0; i < 16; i += 1) {
+				there |= Memory.read(start, at + i) == value ? 1 : 0;
+			}
+			if (there != 0) {
+				break;
+			}
+			at += 16;
+		}
+		while (at < end) {
+			if (Memory.read(start, at) == value) {
+				return at;
+			}
+			at += 1;
+		}
+		return -1;
+	}
+
 	/// Prints `length` bytes and a newline, to standard error if `toError` says so. The function at `OWN_LINES` gets them if the
 	/// program has one. That function asks for `now`, which writes them and hands them to the system before it returns.
 	/// With `now` and -1 bytes there is no line, and the system gets those that came before.
