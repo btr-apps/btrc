@@ -214,11 +214,11 @@ class Win32Element {
 				case UIA_IS_ENABLED:
 					reader.write(result, IS_BOOL, tree.isEnabled(self.node) ? TRUE_IN_COM : 0);
 				case UIA_HAS_FOCUS:
-					reader.write(result, IS_BOOL, host.focusedHandle == self.node ? TRUE_IN_COM : 0);
+					reader.write(result, IS_BOOL, reader.keysIn(host, host.focusedHandle) == self.node ? TRUE_IN_COM : 0);
 				case UIA_IS_OFFSCREEN:
 					reader.write(result, IS_BOOL, reader.shown?.readIsSeen(self.node) == true ? 0 : TRUE_IN_COM);
 				case UIA_CAN_FOCUS:
-					reader.write(result, IS_BOOL, controlIsFocusable(kind) && tree.isEnabled(self.node) ? TRUE_IN_COM : 0);
+					reader.write(result, IS_BOOL, tree.isEnabled(self.node) && (controlIsFocusable(kind) || shownItemOf(host, self.node).isSelected != null) ? TRUE_IN_COM : 0);
 				case UIA_IS_CONTROL, UIA_IS_CONTENT:
 					if (reader.isSaidBeside(host, self.node)) {
 						reader.write(result, IS_BOOL, 0);
@@ -298,7 +298,11 @@ class Win32Element {
 
 	@noThrow private i32 takeKeys() {
 		return self.with((reader, host) => {
-			host.setFocus(self.node);
+			bool isRow = shownItemOf(host, self.node).isSelected != null;
+			if (isRow) {
+				self.choose();
+			}
+			host.setFocus(isRow ? host.tree.parentOf(self.node) : self.node);
 		});
 	}
 
@@ -327,8 +331,9 @@ class Win32Element {
 	@noThrow private i32 giveFocused(ForeignWriteView result) {
 		return self.with((reader, host) => {
 			writeLong(result, 0);
-			if (!host.focusedHandle.isNone && host.focusedHandle != self.node) {
-				reader.give(host.focusedHandle, result);
+			Handle<View> focused = reader.keysIn(host, host.focusedHandle);
+			if (!focused.isNone && focused != self.node) {
+				reader.give(focused, result);
 			}
 		});
 	}
@@ -354,7 +359,7 @@ class Win32Element {
 					(state) => @weak(self)?.giveState(state) || IS_GONE);
 				self.turning = turning;
 				turningPart(turning, any, into);
-			} else if (id == UIA_VALUE && (isWin32Field(kind) || !readerValueOf(host.tree, self.node).isEmpty)) {
+			} else if (id == UIA_VALUE && (isWin32Field(kind) || !readerValueOf(host, self.node).isEmpty)) {
 				ValueSink value = self.value || ValueSink(
 					(text) => @weak(self)?.takeText(text) || IS_GONE,
 					(text) => @weak(self)?.giveText(text) || IS_GONE,
@@ -459,7 +464,7 @@ class Win32Element {
 
 	@noThrow private i32 giveText(ForeignWriteView result) {
 		return self.with((reader, host) => {
-			writeLong(result, makeReaderText(utf8ToWideNullTerminated(readerValueOf(host.tree, self.node).replace("\0", ""))).rawAddress());
+			writeLong(result, makeReaderText(utf8ToWideNullTerminated(readerValueOf(host, self.node).replace("\0", ""))).rawAddress());
 		});
 	}
 

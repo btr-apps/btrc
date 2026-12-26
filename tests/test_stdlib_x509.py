@@ -448,7 +448,7 @@ import Library.Core.Bytes.{Bytes, Hex};
 import Library.Crypto.{ASN1, ConstantTime, Digest, ECDH, Errors, RSA, X509Certificate, X509Chain, X509Key, X509Name};
 import Library.Net.{TLSKeySchedule, TrustStore};
 import Library.Core.Time.Clock;
-import Library.System.{File, TargetOS};
+import Library.System.{Env, File, TargetOS};
 
 bool parseFails(string hexStr) {
 	try {

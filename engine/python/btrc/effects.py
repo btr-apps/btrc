@@ -437,7 +437,7 @@ def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) 
     asked = outer[0].asked if outer else {}
     if suppose:
         return {"inner": inners, "asked": asked}
-    fields = sharing.Fields(checker, declaration, release, callee, (outer[0].at_risk if outer else {}).__contains__)
+    fields = sharing.Fields(checker, declaration, release, callee, outer[0].given if outer else {}.__contains__)
     when += [[[list(each) for each in all], *row] for what, *row in supposed(checker, declaration, asked, inners)
              for all in reduce(lambda done, one: [(*has, way) for has in done for way in conditions(one)], what, [()])]
     when += [[[[callee(call, releases.called(call)), at]], origin(word), "E0141", text]
