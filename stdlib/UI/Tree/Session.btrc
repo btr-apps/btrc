@@ -12,12 +12,13 @@ import Library.Geometry.{Point, Rect};
 import Library.UI.Backends.DrawnUIBackend;
 import Library.UI.Backends.UIBackend;
 import Library.UI.ControlCatalog;
-import Library.UI.Input.{Drag, GestureRecognizer, HeldKeys, Keymap};
+import Library.UI.Input.{Drag, Drop, GestureRecognizer, HeldKeys, Keymap};
 import Library.UI.Inspection;
 import Library.UI.FrameBuffer;
+import Library.UI.Services.PickedFile;
 import Library.UI.Theme;
 import Library.UI.ThemeCatalog;
-import Library.UI.Tree.{ControlHost, Display, FocusScopes, LookParts, RunningApp, Values, ViewRenewal, ViewTree, ViewportScroll};
+import Library.UI.Tree.{ControlHost, Display, Drops, FocusScopes, LookParts, RunningApp, Values, ViewRenewal, ViewTree, ViewportScroll};
 import Library.UI.View.Dialog;
 import Library.UI.View.View;
 import Library.UI.Virtual.ViewportMode;
@@ -70,6 +71,7 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 	/// The app that has opened the window with `UI.run`.
 	@weak RunningApp? app = null;
 	private const State<bool> active = State(false);
+	const Drops drops;
 	/// The mode that the system, the app or a test has asked for last.
 	private ThemeMode askedTheme;
 
@@ -88,6 +90,7 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 		self.askedTheme = theme;
 		self.frameCapture = capture;
 		self.host = host;
+		self.drops = Drops(host);
 		self.commands = commands;
 		self.keymap = Keymap();
 		self.gestures = GestureRecognizer();
@@ -212,7 +215,7 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 	}
 
 	/// Whether something has to be shown or moved now.
-	private bool needsFrame { get => self.host.motions.isMoving || self.host.needsSync || self.display.isTimed(self.host.bindings); }
+	private bool needsFrame { get => self.host.motions.isMoving || self.drops.isScrolling || self.host.needsSync || self.display.isTimed(self.host.bindings); }
 
 	/// Makes the frame that the backend was asked for. A person sees it at `seenAt`, in nanoseconds on the clock of
 	/// `Clock.monotonicNanos`, and the animations are where they have to be then. The backend calls it with the display's signal, and
@@ -329,9 +332,59 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 		return arranged;
 	}
 
+	/// What the view at `at` gives when a person begins to drag there, or null when nothing can be dragged out of it. A backend asks when the
+	/// system says that a drag begins, or when the pointer has gone far enough from where it was pressed, and starts the system's own drag with
+	/// the answer: with a file that the system asks for when it's dropped, a text, or nothing for others.
+	public Dragged? beginDrag(Point at) {
+		self.ensureOpen();
+		self.useCommands();
+		return self.drops.begin(at);
+	}
+
+	/// Says that the drag that began here has ended, wherever it was dropped or if it wasn't.
+	public void endDrag() {
+		self.drops.own.what = null;
+	}
+
+	/// Follows a drag over the window, from the system or out of a view of this app, and returns what the system's pointer has to say there. A
+	/// backend calls it with the same `offer` for each movement. A view that takes it shows that with the next frame, and one that scrolls does
+	/// it when the pointer is near its edge.
+	public DropEffect dragOver(Point at, DragOffer offer, HeldKeys held = HeldKeys()) {
+		self.ensureOpen();
+		DropEffect effect = self.drops.over(at, offer, held);
+		if (self.needsFrame) {
+			self.askForFrame();
+		}
+		return effect;
+	}
+
+	/// Says that the drag has left the window, or that the person has ended it with Escape.
+	public void dragLeft() {
+		self.drops.leave();
+		if (self.needsFrame) {
+			self.askForFrame();
+		}
+	}
+
+	/// Gives what was dropped at `at` to the view there, and returns whether one has taken it. What the view changes is one step for undo.
+	public bool drop(Point at, DragOffer offer, Vector<PickedFile> files = [], string text = "", HeldKeys held = HeldKeys()) {
+		self.ensureOpen();
+		self.useCommands();
+		self.drops.over(at, offer, held);
+		bool isTaken = self.drops.drop(files, text, self.commands);
+		self.finishInput();
+		return isTaken;
+	}
+
 	/// Moves the animations and shows what has changed. Returns how many nodes were arranged.
 	private i64 moveOn(f64 seconds) {
 		self.isAsked = false;
+		if (self.drops.isScrolling) {
+			Point speed = self.drops.speed;
+			if (self.scrollFrom(self.drops.scrolled, speed.x * seconds, speed.y * seconds)) {
+				self.drops.again();
+			}
+		}
 		self.host.motions.tick(self.host, seconds);
 		return self.sync();
 	}
@@ -702,8 +755,26 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 		return isTaken;
 	}
 
+	/// Drags what a driver names over `target` and drops it there, as a person does.
+	private bool dropOn(Handle<View> target, Point at, Vector<string> paths, string text, Handle<View> source, HeldKeys held) {
+		Rect? place = self.host.isInteractable(target) ? self.host.layout.frame.rectOf(self.host.tree, target) : null;
+		Rect? from = self.host.isInteractable(source) ? self.host.layout.frame.rectOf(self.host.tree, source) : null;
+		if (place == null || !source.isNone && (from == null || self.beginDrag(from.center) == null)) {
+			return false;
+		}
+		Vector<PickedFile> files = paths.map((path) => fileOf(factsOf(path)));
+		DragOffer offer = DragOffer(files.length, files.map((file) => endingOf(file.name)), !text.isEmpty);
+		Point spot = Point(place.x + at.x, place.y + at.y);
+		bool isTaken = self.dragOver(spot, offer, held) != DropEffect.None && self.drop(spot, offer, files, text, held);
+		self.dragLeft();
+		self.endDrag();
+		return isTaken;
+	}
+
 	private bool handle(UISyntheticEvent ev) {
 		switch (ev) {
+			case UISyntheticEvent.DropOn(target, at, paths, text, source, held):
+				return self.dropOn(target, at, paths, text, source, held);
 			case UISyntheticEvent.Click(target, held):
 				self.host.held = held;
 				return self.host.dispatchClick(target);

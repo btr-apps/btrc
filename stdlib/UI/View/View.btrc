@@ -7,9 +7,10 @@ import Library.Core.Text.TextBuffer;
 import Library.Image.Color;
 import Library.UI.ControlCatalog;
 import Library.UI.IconCatalog;
+import Library.UI.Input.Drop;
 import Library.UI.Motion.Spring;
 import Library.UI.ThemeCatalog;
-import Library.UI.Tree.{ControlHost, LookParts, TextParts};
+import Library.UI.Tree.{ControlHost, LookParts, NodeStorage, TextParts};
 import Library.UI.Layout.LayoutAlign;
 
 /// The width or height of a view that has to have none. Every display rounds it to 0.
@@ -280,6 +281,68 @@ public class View {
 	public View menu(@lazy @ui Function<Vector<Command>()> shown) {
 		return self.onSurface((host, node) => {
 			host.setMenu(node, shown);
+		});
+	}
+
+	/// Takes files that a person drags here from another app or out of this one. `endings` such as `["png", "jpg"]` lets only those through, and
+	/// without it all files come.
+	///
+	/// While they are dragged over the view it shows that it takes them, and in a list a line shows between which items they go. `take` gets them
+	/// when they're dropped, and reads them in the background as those of `FilePicker`. What it changes at once is one step for undo, with the
+	/// name `label`. A view in another one goes first.
+	///
+	/// ```btrc ignore
+	/// Photos().takesFiles((drop) => library.add(drop.files, drop.index), ["png", "jpg"], "Add Photos");
+	/// ```
+	public View takesFiles(@ui Function<void(Drop)> take, Vector<string> endings = [], string label = "Drop") {
+		return self.takes(DropTaker(label, (offer, _own) => offer.fileCount > 0 && offer.hasOneOf(endings), (drop, _own, _isCopy) => {
+			Drop fitting = endings.isEmpty ? drop : Drop(drop.files.filter((file) => endings.contains(endingOf(file.name))), drop.text, drop.at, drop.index);
+			if (!fitting.files.isEmpty) {
+				take(fitting);
+			}
+		}));
+	}
+
+	/// Takes a text that a person drags here from another app or out of this one, as `takesFiles` does for files.
+	public View takesText(@ui Function<void(Drop)> take, string label = "Drop") {
+		return self.takes(DropTaker(label, (offer, _own) => offer.hasText, (drop, _own, _isCopy) => {
+			take(drop);
+		}));
+	}
+
+	/// Takes items with keys of `T` that a person drags here out of a view of this app, in the same window or in another one. That view says
+	/// with `gives` what it has. The items move, or they are copied while the person holds Option on Apple systems and Ctrl elsewhere.
+	///
+	/// ```btrc ignore
+	/// Row(song).gives(() => Dragged.item<Song>(song.key));
+	/// UI.items<Song>(playlist, cell).takesItems<Song>((drop) => playlist.move(drop.items, drop.index));
+	/// ```
+	public View takesItems<T>(@ui Function<void(ItemDrop<T>)> take, string label = "Move") {
+		return self.takes(DropTaker(label, (_offer, own) => (own as DraggedItems<T>?) != null, (drop, own, isCopy) => {
+			DraggedItems<T>? items = own as DraggedItems<T>?;
+			if (items != null) {
+				take(ItemDrop<T>(items.items, isCopy, drop.at, drop.index));
+			}
+		}));
+	}
+
+	private View takes(DropTaker taker) {
+		return self.onSurface((host, node) => {
+			host.handlersFor(node).takers.push(taker);
+		});
+	}
+
+	/// Lets a person drag something out of the view: a file for other apps, a text, or items for a view that takes them with `takesItems`. `what`
+	/// is asked when a drag begins, and a file is only made where it's dropped. On a cell of `UI.items`, the item is selected first, so `what`
+	/// can give all that are selected.
+	///
+	/// ```btrc ignore
+	/// Photo(photo).gives(() => Dragged.file(photo.name + ".png", (file) => file.write(photo.png())));
+	/// ```
+	public View gives(@ui Function<Dragged()> what) {
+		return self.onSurface((host, node) => {
+			host.handlersFor(node).given = what;
+			setBits(host.tree, node, NODE_FLAG_GIVES, NODE_FLAG_GIVES, PROP_BIT_GIVES);
 		});
 	}
 

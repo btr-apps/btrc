@@ -421,6 +421,10 @@ public class UI {
 		return View(ControlKind.Viewport).fill().with((host, node) => {
 			shown.node = node;
 			host.handlersFor(node).isList = true;
+			host.handlersFor(node).gapAt = (at) => {
+				ControlHost? live = @weak(host);
+				return live != null ? shown.gapAt(live, at) : -1;
+			};
 			if (selection != null) {
 				host.onKey(node, (pressed) => {
 					ControlHost? live = @weak(host);

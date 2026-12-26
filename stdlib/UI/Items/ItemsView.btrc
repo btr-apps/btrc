@@ -6,7 +6,7 @@ import Library.Geometry.{Point, Rect};
 import Library.Image.Color;
 import Library.UI.ControlCatalog;
 import Library.UI.Input.{HeldKeys, Keymap};
-import Library.UI.Items.{Item, ItemGlides, ItemLayout, ScrollPosition, ShownItem};
+import Library.UI.Items.{Item, ItemGap, ItemGlides, ItemLayout, ScrollPosition, ShownItem};
 import Library.UI.Layout.ViewLook;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.{ControlHost, LookParts, ViewportScroll};
@@ -66,6 +66,7 @@ class ItemsView<T> {
 	State<Insets> covered = State(Insets());
 	State<f64> scrolled = State(0.0);
 	private ScrollPosition? position;
+	private const ItemGap dropLine = ItemGap();
 	/// How the items were placed the last time, how far they could be scrolled, and whether it followed the end then.
 	private ItemPlaces? places = null;
 	private f64 endBefore = 0.0;
@@ -122,6 +123,22 @@ class ItemsView<T> {
 		self.followsEnd = followsEnd;
 		self.position = position;
 		self.askedMargin = margin;
+	}
+
+	/// Shows where something goes that is dragged to `at` in the window, and returns before which item that is. Null takes the line away.
+	i64 gapAt(ControlHost host, Point? at) {
+		ItemPlaces? places = self.places;
+		Rect? view = host.layout.frame.rectOf(host.tree, self.node);
+		if (at == null || places == null || view == null) {
+			self.dropLine.hide(host);
+			return -1;
+		}
+		Insets covered = coveredOf(host.tree, self.node);
+		f64 x = at.x - view.x - covered.left;
+		f64 y = at.y - view.y - covered.top;
+		i64 index = places.gapAt((places.isSideways ? x : y) + self.from, places.isSideways ? y : x);
+		self.dropLine.show(host, self.node, places, index, self.from, self.outside + self.inside);
+		return index;
 	}
 
 	/// Shows the items from `place` on, where a person has scrolled to.

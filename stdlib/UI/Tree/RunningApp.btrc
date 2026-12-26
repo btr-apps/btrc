@@ -37,6 +37,8 @@ class RunningApp implements IKeptByProgram {
 	@weak private UISession? used = null;
 	private MenuBar? bar = null;
 	private bool hasEnded = false;
+	/// What a person drags out of one of the windows, for all of them.
+	private const OwnDrag drag = OwnDrag();
 	/// Whether "New Window" is there.
 	private bool offersWindow = false;
 
@@ -137,6 +139,7 @@ class RunningApp implements IKeptByProgram {
 		UISession session = made.session;
 		self.windows.push(made);
 		session.app = self;
+		session.drops.own = self.drag;
 		window.session = session;
 		session.followTheme(self.theme);
 		window.mount(session.host);

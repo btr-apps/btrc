@@ -158,6 +158,14 @@ class DriverTools {
 			CommandParameter("x1", ParameterKind.Number), CommandParameter("y1", ParameterKind.Number),
 			CommandParameter("steps", ParameterKind.Integer, description = f"How many moves it makes, 1 to {DRIVER_MAX_DRAG_STEPS}", fallback = JSONValue.Int(DRIVER_DEFAULT_DRAG_STEPS)), held,
 		]), (args) => tools.drag(args));
+		made.register(Command("drop", description = "Drops files, a text or what another node gives on a node, as a person does with the pointer", parameters = [
+			handle, tag,
+			CommandParameter("files", ParameterKind.List, false, "The paths of the files", JSONValue.Array([])),
+			CommandParameter("text", description = "The text", fallback = JSONValue.Text("")),
+			CommandParameter("from", ParameterKind.Integer, false, "The handle of the node that gives something"),
+			CommandParameter("x", ParameterKind.Number, false, "From the left of the node, or its middle"),
+			CommandParameter("y", ParameterKind.Number, false, "From the top of the node, or its middle"), held,
+		]), (args) => tools.drop(args));
 		made.register(Command("textInput", description = "Types a text into the field that is named, or that has the focus", parameters = [CommandParameter("text"), handle, tag]), (args) => {
 			Handle<View> node = tools.inputNode(args, ControlKind.TextField, ControlKind.SearchField);
 			return tools.sendTo(node, UISyntheticEvent.TextInput(node, args.text("text")));
@@ -289,6 +297,27 @@ class DriverTools {
 			throw InvalidArgumentError(f"'held' has other keys than Shift, Ctrl, Alt and Cmd: '{text}'");
 		}
 		return HeldKeys(keys.shift, keys.ctrl || keys.primary, keys.alt, keys.meta || keys.primary);
+	}
+
+	/// Drops something in the middle of a node, or at a place in it.
+	private JSONValue drop(CommandArguments args) {
+		Handle<View> node = self.namedNode(args);
+		Vector<string> paths = args.texts("files");
+		string text = args.text("text");
+		if (node.isNone) {
+			throw InvalidArgumentError("name the node with 'tag' or 'handle'");
+		}
+		if (paths.isEmpty && text.isEmpty && !args.has("from")) {
+			throw InvalidArgumentError("there's nothing to drop: give 'files', 'text' or 'from'");
+		}
+		Handle<View> source = args.has("from") ? Handle<View>(u64(Math.max(0, args.integer("from")))) : Handle();
+		for each in self.target.inspectTree() {
+			if (each.handle == node) {
+				Point at = Point(args.has("x") ? args.number("x") : 0.5 * each.width, args.has("y") ? args.number("y") : 0.5 * each.height);
+				return self.sendTo(node, UISyntheticEvent.DropOn(node, at, paths, text, source, DriverTools.keysIn(args)));
+			}
+		}
+		throw InvalidArgumentError("the app doesn't show that node");
 	}
 
 	private JSONValue pinch(CommandArguments args) {

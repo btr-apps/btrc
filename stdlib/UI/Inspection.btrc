@@ -171,6 +171,8 @@ public enum UISyntheticEvent {
 	PointerCancel(i64 timestampNanos),
 	/// Two fingers that move apart or together around `(x, y)`: what is there gets `factor` times as large as it is now.
 	Pinch(f64 x, f64 y, f64 factor),
+	/// Drops something on `target`, `at` from its top left: the files at `paths`, `text`, or what `source` gives.
+	DropOn(Handle<View> target, Point at, Vector<string> paths, string text = "", Handle<View> source = Handle(), HeldKeys held = HeldKeys()),
 	/// Keyboard chord press (e.g. `"Mod+Z"`, `"Escape"`).
 	KeyPress(string chord),
 	/// Scrolls by `(deltaX, deltaY)` the nearest container that can still move that way, from `target` outwards.

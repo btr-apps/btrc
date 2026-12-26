@@ -190,6 +190,11 @@ struct PathFacts {
 	return PathFacts(path, info.isFile ? info.size : null, info.isDirectory, true);
 }
 
+/// The file that `facts` are about.
+PickedFile fileOf(PathFacts facts) {
+	return PickedFile(Path.fileName(facts.path), PathContent(facts.path), facts.size, facts.path, facts.isFolder);
+}
+
 /// Gives `answer` the files at `paths`, for a system whose dialogs give paths. A job looks at them first, since a disk can take its time.
 /// With `isThere`, only those that exist.
 void answerPaths(Vector<string> paths, bool isThere, @ui Function<void(Vector<PickedFile>)> answer) {
@@ -207,7 +212,7 @@ void answerPaths(Vector<string> paths, bool isThere, @ui Function<void(Vector<Pi
 		Vector<PickedFile> files = [];
 		for facts in found {
 			if (facts.isThere || !isThere) {
-				files.push(PickedFile(Path.fileName(facts.path), PathContent(facts.path), facts.size, facts.path, facts.isFolder));
+				files.push(fileOf(facts));
 			}
 		}
 		answer(files);

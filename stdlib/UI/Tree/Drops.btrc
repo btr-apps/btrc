@@ -1,0 +1,201 @@
+//! Drops: what a person drags over a window, which view takes it there, and what comes out of a view.
+
+import Library.Commands.Commands;
+import Library.Core.Collections.Handle;
+import Library.Geometry.{Point, Rect};
+import Library.UI.ControlCatalog;
+import Library.UI.Input.{Drop, HeldKeys};
+import Library.UI.Services.PickedFile;
+import Library.UI.Tree.{ControlHost, NodeHandlers, NodeStorage, TextParts, ViewTree};
+import Library.UI.View.View;
+import Library.UI.Virtual.ViewportMode;
+
+/// How near the pointer is to the edge of a view that scrolls when the view begins to scroll, and how fast it scrolls at the edge itself, in
+/// points for each second.
+const f64 DRAG_EDGE = 32.0;
+const f64 DRAG_SPEED = 900.0;
+
+/// Whether a drag is over the view and the view takes what is dragged. The system's look for that is up to the backend, which hears of it with
+/// `PROP_BIT_DROP_TARGET`. A list that takes something between two items shows a line there instead.
+public bool isDropTarget(ViewTree tree, Handle<View> node) {
+	return (tree.storage.flags[tree.requireSlot(node)] & NODE_FLAG_DROP_TARGET) != 0;
+}
+
+/// Whether a person can drag something out of the view. A system that has to know that before a drag begins hears of it with `PROP_BIT_GIVES`.
+public bool canBeDragged(ViewTree tree, Handle<View> node) {
+	return (tree.storage.flags[tree.requireSlot(node)] & NODE_FLAG_GIVES) != 0;
+}
+
+/// What is dragged out of a view of the app, for all its windows, which have the same one.
+class OwnDrag {
+	Dragged? what = null;
+
+	OwnDrag() {}
+}
+
+/// The drag that is over a window.
+class Drops {
+	private const ControlHost host;
+	OwnDrag own = OwnDrag();
+	/// The view that takes it here, and what in it does.
+	private Handle<View> target = Handle();
+	private DropTaker? taker = null;
+	/// Before which item of the target it goes, or -1 when that isn't a list.
+	private i64 index = -1;
+	private DragOffer? offer = null;
+	private Point at = Point();
+	private HeldKeys held = HeldKeys();
+	/// The nearest view around the pointer that scrolls, and how fast it does because of the drag.
+	Handle<View> scrolled { get; private set; } = Handle();
+	Point speed { get; private set; } = Point();
+
+	Drops(ControlHost host) {
+		self.host = host;
+	}
+
+	bool isScrolling { get => self.speed != Point(); }
+
+	/// What the view at `at` gives when a person begins to drag there, or null. An item that isn't selected is selected first, as for a menu.
+	Dragged? begin(Point at) {
+		Handle<View> node = self.host.hitTest(at.x, at.y);
+		while (self.host.tree.isValid(node)) {
+			@ui Function<Dragged()>? give = self.host.isInteractable(node) ? self.host.handlers[node].given : null;
+			if (give != null) {
+				@ui Function<bool()>? select = self.host.handlers[node].selectItem;
+				if (select != null) {
+					select();
+				}
+				self.own.what = give();
+				return self.own.what;
+			}
+			node = self.around(node);
+		}
+		return null;
+	}
+
+	/// Follows the pointer to `at`, and says what would happen to `offer` there.
+	DropEffect over(Point at, DragOffer offer, HeldKeys held) {
+		ControlHost host = self.host;
+		self.at = at;
+		self.offer = offer;
+		self.held = held;
+		Handle<View> node = host.hitTest(at.x, at.y);
+		self.scrollAt(node, at);
+		DropTaker? found = null;
+		while (host.tree.isValid(node)) {
+			found = host.isInteractable(node) ? host.handlers[node].takerOf(offer, self.own.what) : null;
+			if (found != null) {
+				break;
+			}
+			node = self.around(node);
+		}
+		self.point(found != null ? node : Handle(), found);
+		if (found == null) {
+			return DropEffect.None;
+		}
+		return self.isCopy ? DropEffect.Copy : DropEffect.Move;
+	}
+
+	/// Looks once more what is at the pointer, since the view below it has scrolled.
+	void again() {
+		DragOffer? offer = self.offer;
+		if (offer != null) {
+			self.over(self.at, offer, self.held);
+		}
+	}
+
+	/// Forgets the drag, which has left the window or has ended.
+	void leave() {
+		self.point(Handle(), null);
+		self.offer = null;
+		self.scrolled = Handle();
+		self.speed = Point();
+	}
+
+	/// Gives what was dropped to the view below the pointer, as one step for undo, and returns whether one took it.
+	bool drop(Vector<PickedFile> files, string text, Commands? commands) {
+		DropTaker? taker = self.taker;
+		if (taker == null) {
+			self.leave();
+			return false;
+		}
+		Rect place = self.host.layout.frame.rectOf(self.host.tree, self.target) || Rect();
+		Drop dropped = Drop(files, text, Point(self.at.x - place.x, self.at.y - place.y), Math.max(0, self.index));
+		Dragged? own = self.own.what;
+		bool isCopy = self.isCopy;
+		self.leave();
+		self.own.what = null;
+		if (commands == null) {
+			taker.take(dropped, own, isCopy);
+		} else {
+			commands.transaction(taker.label, () => {
+				taker.take(dropped, own, isCopy);
+			});
+		}
+		return true;
+	}
+
+	/// Items of the app move, unless the person holds the key for a copy. What comes from elsewhere stays there.
+	private bool isCopy { get => self.own.what == null || self.own.what?.isForOthers == true || (self.host.isApple ? self.held.alt : self.held.ctrl); }
+
+	/// The view around `node`, or none at the edge of a window, a popover or a dialog.
+	private Handle<View> around(Handle<View> node) {
+		return isLayer(self.host.tree.kindOf(node)) ? Handle() : self.host.tree.parentOf(node);
+	}
+
+	/// Shows `node` as the view that takes the drag, and no longer the one before it.
+	private void point(Handle<View> node, DropTaker? taker) {
+		ViewTree tree = self.host.tree;
+		if (node != self.target) {
+			if (tree.isValid(self.target)) {
+				self.gap(self.target, null);
+				setBits(tree, self.target, NODE_FLAG_DROP_TARGET, 0, PROP_BIT_DROP_TARGET);
+			}
+			self.target = node;
+			self.index = -1;
+		}
+		self.taker = taker;
+		if (taker != null) {
+			self.index = self.gap(node, self.at);
+			setBits(tree, node, NODE_FLAG_DROP_TARGET, self.index < 0 ? NODE_FLAG_DROP_TARGET : 0, PROP_BIT_DROP_TARGET);
+		}
+	}
+
+	/// Before which item of the list `node` something at `at` goes, or -1 if it's no list. Null takes the line there away.
+	private i64 gap(Handle<View> node, Point? at) {
+		@ui Function<i64(Point?)>? show = self.host.handlers[node].gapAt;
+		return show != null ? show(at) : -1;
+	}
+
+	/// Finds the view around `node` that scrolls when the pointer is near its edge, and how fast.
+	private void scrollAt(Handle<View> node, Point at) {
+		ViewTree tree = self.host.tree;
+		self.speed = Point();
+		Handle<View> view = node;
+		while (tree.isValid(view)) {
+			ViewportMode mode = tree.kindOf(view) == ControlKind.Viewport ? tree.viewportModeOf(view) : ViewportMode.Fixed;
+			Rect? shown = mode != ViewportMode.Fixed ? self.host.layout.shownOf(tree, view) : null;
+			if (shown != null) {
+				f64 across = mode == ViewportMode.ScrollY ? 0.0 : speedAt(at.x - shown.x, shown.width);
+				f64 down = mode == ViewportMode.ScrollX ? 0.0 : speedAt(at.y - shown.y, shown.height);
+				if (across != 0.0 || down != 0.0) {
+					self.scrolled = view;
+					self.speed = Point(across, down);
+					return;
+				}
+			}
+			view = self.around(view);
+		}
+	}
+}
+
+/// How fast a view scrolls that is `length` long and has the pointer at `at`: not at all in its middle, and faster the nearer the edge is.
+@noThrow f64 speedAt(f64 at, f64 length) {
+	f64 edge = Math.min(DRAG_EDGE, length / 4.0);
+	if (edge <= 0.0) {
+		return 0.0;
+	}
+	f64 before = Math.clamp((edge - at) / edge, 0.0, 1.0);
+	f64 after = Math.clamp((at - length + edge) / edge, 0.0, 1.0);
+	return (after - before) * DRAG_SPEED;
+}

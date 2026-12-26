@@ -68,6 +68,10 @@ public const u64 PROP_BIT_DESTRUCTIVE = u64(1) << 29;
 public const u64 PROP_BIT_TEXT_ALIGN = u64(1) << 30;
 /// Whether a label is the heading of what follows it, which `isHeading` says.
 public const u64 PROP_BIT_HEADING = u64(1) << 31;
+/// Whether a drag is over the view that the view takes: `isDropTarget`.
+public const u64 PROP_BIT_DROP_TARGET = u64(1) << 32;
+/// Whether a person can drag something out of the view: `canBeDragged`.
+public const u64 PROP_BIT_GIVES = u64(1) << 33;
 /// Every property of a node, also one that this list gets later: all that a backend shows of a view that it makes once more.
 public const u64 ALL_PROPS = ~u64(0);
 
