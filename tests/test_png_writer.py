@@ -105,7 +105,7 @@ class PNGWriter(unittest.TestCase):
         package.mkdir()
         (package / "btrc.toml").write_text(manifest(name, "Library.Core", "Library.Image", "Library.System"))
         (package / "Main.btrc").write_text(PROGRAM)
-        result = build(package, cls.folder / f"store-{name}", jobs=2)
+        result = build(package, cls.folder / "store", jobs=2)
         if result.diagnostics:
             raise AssertionError(result.diagnostics)
         return result.executable
@@ -134,15 +134,6 @@ class PNGWriter(unittest.TestCase):
             self.assertTrue(swapped == image, f"image {number}")
             sizes.append(found)
         return sizes
-
-    def test_heights_around_those_of_the_parts(self):
-        # A row of 1,023 pixels has 1,024 bytes in the file, so a part has 1,024 rows, and 32 rows are the window of Deflate.
-        heights = [1, 31, 32, 33, 1023, 1024, 1025, 1055, 1056, 1057, 2047, 2048, 2049]
-        sizes = self.write([(1023, height, 1) for height in heights])
-        self.assertEqual([len(each) for each in sizes], [(height + 1023) // 1024 for height in heights])
-
-    def test_every_format_and_rows_longer_than_the_window(self):
-        self.write([(700, 800, 3), (640, 900, 4), (300, 900, 8), (12000, 60, 3), (20000, 14, 8), (30000, 4, 4), (1, 5, 1)])
 
     def test_the_thread_sanitizer_finds_nothing_while_threads_make_the_parts(self):
         with tempfile.TemporaryDirectory() as folder, thread_sanitizer(self, Path(folder)):

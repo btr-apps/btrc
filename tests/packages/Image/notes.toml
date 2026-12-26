@@ -1,0 +1,6 @@
+# Tests of this package that somebody has written by hand, and the Python tests that they stand for.
+[written]
+
+# Python tests that stay, and why.
+[stays]
+"test_png_writer.PNGWriter.test_the_thread_sanitizer_finds_nothing_while_threads_make_the_parts" = "runs the writer with ThreadSanitizer"
