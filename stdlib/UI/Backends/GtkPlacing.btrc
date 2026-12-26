@@ -8,6 +8,22 @@ import Library.UI.Backends.{GtkLibrary, GtkSignals};
 import Library.UI.Gtk.RawGtk;
 import Library.UI.Tree.Values;
 
+/// How far from the half an edge can be and still count as one.
+const f64 HALF_SLACK = 0.001;
+
+/// `frame` on whole points, where GTK places everything. Edges are rounded and not lengths, so what touches still does. Half a point goes
+/// down, as in GTK's own boxes: so a label has the same line as the text in a control beside it, which GTK has put in the middle.
+Rect onPoints(Rect frame) {
+	f64 left = pointAt(frame.x);
+	f64 top = pointAt(frame.y);
+	return Rect(left, top, Math.max(0.0, pointAt(frame.right) - left), Math.max(0.0, pointAt(frame.bottom) - top));
+}
+
+f64 pointAt(f64 edge) {
+	// A sum can have made the half a little larger.
+	return Math.ceil(edge - 0.5 - HALF_SLACK);
+}
+
 /// A widget in a box, and where it is there, in points.
 class PlacedChild {
 	const GtkObject widget;
@@ -139,7 +155,7 @@ class PlacedBox {
 		}
 	}
 
-	/// Places the children on whole points. Edges are rounded and not lengths, so what touches still does.
+	/// Places the children on whole points.
 	void place(i32 width, i32 height) {
 		@ui Function<void(Size)>? sized = self.sized;
 		if (sized != null) {
@@ -150,7 +166,7 @@ class PlacedBox {
 			if (gtk_widget_should_layout(child.widget) == 0) {
 				continue;
 			}
-			Rect frame = child.frame.snapped(1.0);
+			Rect frame = onPoints(child.frame);
 			i32 wide = i32(frame.width);
 			i32 high = i32(frame.height);
 			// A widget never gets less than it needs. One that needs more than its place stays in the middle of it.

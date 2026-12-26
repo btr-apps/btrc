@@ -530,6 +530,7 @@ GtkPolicyType = "typedef enum { GTK_POLICY_ALWAYS = 0, GTK_POLICY_AUTOMATIC = 1,
 gtk_scrolled_window_new = "extern GtkWidget *gtk_scrolled_window_new(void);"
 gtk_scrolled_window_get_hadjustment = "extern GtkAdjustment *gtk_scrolled_window_get_hadjustment(GtkScrolledWindow *scrolled_window);"
 gtk_scrolled_window_get_vadjustment = "extern GtkAdjustment *gtk_scrolled_window_get_vadjustment(GtkScrolledWindow *scrolled_window);"
+gtk_scrolled_window_get_vscrollbar = "extern GtkWidget *gtk_scrolled_window_get_vscrollbar(GtkScrolledWindow *scrolled_window);"
 gtk_scrolled_window_set_policy = "extern void gtk_scrolled_window_set_policy(GtkScrolledWindow *scrolled_window, GtkPolicyType hscrollbar_policy, GtkPolicyType vscrollbar_policy);"
 gtk_scrolled_window_set_child = "extern void gtk_scrolled_window_set_child(GtkScrolledWindow *scrolled_window, GtkWidget *child);"
 GtkSearchEntry = "typedef struct _GtkSearchEntry GtkSearchEntry;"

@@ -93,8 +93,7 @@ public class GtkBackend implements IUIBackend, IFrameCapture {
 	}
 
 	public bool hasHighContrast { get => GtkLooks.systemTheme() == ThemeMode.HighContrast; }
-	public ViewLook viewLook { get => roomLook(self.labelTexts.lineHeight, self.labelTexts.textScale, self.looks.dimming); }
-
+	public ViewLook viewLook { get => roomLook(self.labelTexts.lineHeight, self.labelTexts.textScale, self.looks.dimming, GtkLooks.barRoom()); }
 	public FormLook formLook { get => pageLook(); }
 
 	public bool reducesMotion { get => GtkLooks.reducesMotion(); }
@@ -129,7 +128,7 @@ public class GtkBackend implements IUIBackend, IFrameCapture {
 			backend.followWindow(false);
 		});
 		GtkObject settings = need(gtk_settings_get_for_display(Gtk.display()), "gtk_settings_get_for_display");
-		self.hear(settings, ["gtk-font-name", "gtk-xft-dpi", "gtk-theme-name"], (backend) => {
+		self.hear(settings, ["gtk-font-name", "gtk-xft-dpi", "gtk-theme-name", "gtk-overlay-scrolling"], (backend) => {
 			backend.measureAgain();
 		});
 		self.hear(settings, GtkLooks.motionSettings(), (backend) => {
@@ -374,7 +373,7 @@ public class GtkBackend implements IUIBackend, IFrameCapture {
 			place.box?.move(child, frame);
 		}
 		// As large as GTK makes it, which has whole points.
-		Size shown = frame.snapped(1.0).size;
+		Size shown = onPoints(frame).size;
 		peer.drawing?.place(shown, self.backingScale);
 		peer.fillImage(shown);
 		sheet?.resize(shown);
@@ -794,7 +793,8 @@ public class GtkBackend implements IUIBackend, IFrameCapture {
 	/// Shows a content of the size `content` from `at` on in the scroll view `handle`, all in points. Where GTK has scrolled there
 	/// itself, it isn't told, so it goes on with the momentum of the fingers.
 	private void showContent(Handle<View> handle, ScrollPeer scroll, Size content, Point at) {
-		Rect seen = self.rectOf(handle) || Rect();
+		ControlHost? host = self.eventHost;
+		Rect seen = (host == null ? self.rectOf(handle) : host.layout.shownOf(host.tree, handle)) || Rect();
 		bool isWider = scroll.across.resize(content.width, Math.max(1.0, seen.width));
 		bool isLonger = scroll.down.resize(content.height, Math.max(1.0, seen.height));
 		if (isWider || isLonger) {
@@ -899,7 +899,7 @@ public class GtkBackend implements IUIBackend, IFrameCapture {
 		if (scroll == null) {
 			return;
 		}
-		showBars(peer.widget, tree.viewportModeOf(handle));
+		showBars(peer.widget, tree, handle);
 		f64 zoom = tree.viewportZoomOf(handle);
 		Size content = Size(tree.viewportContentWidthOf(handle) * zoom, tree.viewportContentHeightOf(handle) * zoom);
 		self.showContent(handle, scroll, content, Point(tree.viewportScrollXOf(handle) * zoom, tree.viewportScrollYOf(handle) * zoom));
@@ -945,6 +945,7 @@ public class GtkBackend implements IUIBackend, IFrameCapture {
 		self.placeAgain(handle);
 		ScrollPeer? scroll = peer.scroll;
 		if (scroll != null) {
+			showBars(peer.widget, self.eventHost.tree, handle);
 			self.showContent(handle, scroll, Size(scroll.across.content, scroll.down.content), Point(scroll.across.shown, scroll.down.shown));
 		}
 	}
