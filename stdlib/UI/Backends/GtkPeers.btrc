@@ -239,12 +239,14 @@ class NodePeer {
 	private void giveRole(i64 role) {
 		self.hasRole = true;
 		GtkObject? around = gtk_widget_get_realized(self.widget) == 0 ? null : gtk_widget_get_parent(self.widget);
+		GtkObject? before = around == null ? null : gtk_widget_get_prev_sibling(self.widget);
 		if (around != null) {
 			gtk_widget_unparent(self.widget);
 		}
 		setChoice(self.widget, "accessible-role", role);
 		if (around != null) {
-			gtk_widget_set_parent(self.widget, around);
+			// Back to its own place, since a later one is drawn over it.
+			gtk_widget_insert_after(self.widget, around, before);
 		}
 	}
 

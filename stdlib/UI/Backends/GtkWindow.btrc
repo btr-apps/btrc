@@ -246,10 +246,9 @@ public class GtkWindow {
 		if (self.isClosed) {
 			return;
 		}
-		if (target == null) {
-			gtk_window_set_focus(self.widget, null);
-		} else {
-			gtk_widget_grab_focus(target);
+		// A label takes no focus by itself unless a person can select its text, but a row of a list can be one.
+		if (target == null || gtk_widget_grab_focus(target) == 0) {
+			gtk_window_set_focus(self.widget, target);
 		}
 	}
 
