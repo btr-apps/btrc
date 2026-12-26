@@ -7,7 +7,7 @@ const string ANDROID = "http://schemas.android.com/apk/res/android";
 const u32 NOTHING = 0xFFFFFFFF;
 
 /// What a value is.
-enum ValueKind : u8 { Reference = 0x01, Text = 0x03, Number = 0x10, Flags = 0x11, Truth = 0x12 }
+enum ValueKind : u8 { Reference = 0x01, Text = 0x03, Part = 0x06, Number = 0x10, Flags = 0x11, Truth = 0x12, Color = 0x1C }
 
 /// An attribute. Those of the system have a number, by which it finds them, and stand in the order of these numbers.
 struct Attribute {
@@ -42,6 +42,16 @@ struct Attribute {
 		return Attribute(name, id, ValueKind.Reference, resource);
 	}
 
+	/// A part of a whole, as Android writes it.
+	public static Attribute ofPart(string name, u32 id, u32 part) {
+		return Attribute(name, id, ValueKind.Part, part);
+	}
+
+	/// A color with its alpha in the highest byte.
+	public static Attribute ofColor(string name, u32 id, u32 argb) {
+		return Attribute(name, id, ValueKind.Color, argb);
+	}
+
 	public static Attribute ofTruth(string name, u32 id, bool isTrue) {
 		return Attribute(name, id, ValueKind.Truth, isTrue ? NOTHING : 0);
 	}
@@ -57,6 +67,41 @@ class Element {
 		self.attributes = attributes;
 		self.children = children;
 	}
+}
+
+/// A table of texts, each with its length before it, and first the places where they begin.
+MemoryRange<u8> textPool(Vector<string> texts) {
+	ByteWriter data = ByteWriter();
+	Vector<i64> starts = [];
+	for each in texts {
+		starts.push(data.length);
+		MemoryRange<u16> units = UTF8.encodeUTF16Units(each);
+		if (units.length > 0x7FFF) {
+			throw FormatError("a text of the manifest has more than 32767 characters");
+		}
+		data.writeU16LE(u16(units.length));
+		for (i64 i = 0; i < units.length; i += 1) {
+			data.writeU16LE(units[i]);
+		}
+		data.writeU16LE(0);
+	}
+	if (data.length % 4 != 0) {
+		data.writeU16LE(0);
+	}
+	ByteWriter out = ByteWriter();
+	out.writeU16LE(0x0001);
+	out.writeU16LE(28);
+	out.writeU32LE(u32(28 + 4 * starts.length + data.length));
+	out.writeU32LE(u32(starts.length));
+	out.writeU32LE(0);
+	out.writeU32LE(0);
+	out.writeU32LE(u32(28 + 4 * starts.length));
+	out.writeU32LE(0);
+	for each in starts {
+		out.writeU32LE(u32(each));
+	}
+	out.writeBytes(data.toMemoryRange());
+	return out.toMemoryRange();
 }
 
 /// Writes one document.
@@ -142,41 +187,13 @@ class BinaryXML {
 	}
 
 	MemoryRange<u8> finish() {
-		ByteWriter data = ByteWriter();
-		Vector<i64> starts = [];
-		for each in self.texts {
-			starts.push(data.length);
-			MemoryRange<u16> units = UTF8.encodeUTF16Units(each);
-			if (units.length > 0x7FFF) {
-				throw FormatError("a text of the manifest has more than 32767 characters");
-			}
-			data.writeU16LE(u16(units.length));
-			for (i64 i = 0; i < units.length; i += 1) {
-				data.writeU16LE(units[i]);
-			}
-			data.writeU16LE(0);
-		}
-		if (data.length % 4 != 0) {
-			data.writeU16LE(0);
-		}
-		i64 textBytes = 28 + 4 * starts.length + data.length;
+		MemoryRange<u8> texts = textPool(self.texts);
 		i64 idBytes = 8 + 4 * self.ids.length;
 		ByteWriter out = ByteWriter();
 		out.writeU16LE(0x0003);
 		out.writeU16LE(8);
-		out.writeU32LE(u32(8 + textBytes + idBytes + self.body.length));
-		out.writeU16LE(0x0001);
-		out.writeU16LE(28);
-		out.writeU32LE(u32(textBytes));
-		out.writeU32LE(u32(starts.length));
-		out.writeU32LE(0);
-		out.writeU32LE(0);
-		out.writeU32LE(u32(28 + 4 * starts.length));
-		out.writeU32LE(0);
-		for each in starts {
-			out.writeU32LE(u32(each));
-		}
-		out.writeBytes(data.toMemoryRange());
+		out.writeU32LE(u32(8 + texts.length + idBytes + self.body.length));
+		out.writeBytes(texts);
 		out.writeU16LE(0x0180);
 		out.writeU16LE(8);
 		out.writeU32LE(u32(idBytes));
