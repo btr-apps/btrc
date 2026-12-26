@@ -1,0 +1,38 @@
+//! Spoken: a window with a slider at -6 of -60 to 0, with the name "Gain" and the text "-6 dB" for its value, and a button that sets it to -3.
+//! The slider's menu has the same command. The tests of Qt and of WinUI ask the system's own interface for screen readers what it says of them.
+
+import Library.Commands.{Command, Commands};
+import Library.Core.Reactive.State;
+import Library.UI.Backends.UIBackend;
+import Library.UI.Tree.Session;
+import Library.UI.View.{UI, Window};
+
+public class Spoken {
+	private UISession? opened = null;
+
+	@noThrow public Spoken() {}
+
+	/// Opens the window.
+	public void open(IUIApplication system) {
+		State<f64> gain = State(-6.0);
+		Commands commands = Commands();
+		Command louder = commands.action("louder", "Louder", () => {
+			gain.value = -3.0;
+		});
+		Window window = UI.window("Spoken", 320.0, 160.0).body(UI.column([
+			UI.slider(gain, min = -60.0, max = 0.0).valueText(() => f"{i64(Math.round(gain.peek()))} dB").labeled("Gain").menu([louder]).width(200.0),
+			UI.button(louder),
+		]));
+		OpenedWindow place = system.openWindow(window.title, window.width, window.height);
+		UISession session = UISession.withBackend(place.backend, place.size.width, place.size.height, place.refreshHz, place.capture, place.theme, place.scale, isApple = false, commands = commands);
+		self.opened = session;
+		window.mount(session.host);
+		session.sync();
+		place.backend.attachSession(session);
+		place.backend.showWindow();
+	}
+
+	public void close() {
+		self.opened?.closeAtOnce();
+	}
+}

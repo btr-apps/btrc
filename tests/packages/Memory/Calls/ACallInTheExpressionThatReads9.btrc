@@ -1,4 +1,4 @@
-//! Moved from test_changes.Calls.
+//! Code of the program's that runs at a place that doesn't name it, and changes there what a proof rests on.
 
 import Library.Testing.Test;
 
@@ -42,6 +42,7 @@ class Part {
     @noThrow public static void addAll(Vector<Part> v) { for (i64 i = 0; i < v.length; i += 1) { v[i].next?.add(); } }
 }
 
+/// It runs after its object is read, and before its own arguments are.
 @test void aCallOnWhatMayBeMissing1() {
 	Test.prints(["1 1"]);
 	Vector<Part> parts = [Part(), Part()];

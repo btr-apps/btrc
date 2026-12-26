@@ -4,11 +4,15 @@ From the repository root:
     nix develop -c env PYTHONPATH=tests:engine/python python3 -B -m unittest test_live_reload
 """
 
+import os
 import unittest
 from pathlib import Path
+from unittest import mock
 
+import native_sdks
 from test_build import Workspace
 from tool_commands import LiveRun
+from btrc.live import Edits
 
 # A window that is open until an edit closes it. Its width can't change once it is made, and a proof can rest on that.
 WINDOW = """
@@ -96,6 +100,25 @@ class LiveReload(unittest.TestCase):
         [_, patch] = run.events()
         self.assertCountEqual(patch["changed"], ["Pair.number", "Pair.grown", "Base.size", "Base.hidden", "Base.height", "Base.fixed",
                                                  "Child.replaced", "Box.number", "step", "isChild", "version"])
+
+    def test_a_patch_for_linux(self):
+        """Only GCC refuses some C that isn't in the standard, so a patch is compiled with it on every system, but not run."""
+        compiler, ws = native_sdks.gcc(self), Workspace(self, "Gallery")
+        ws.write("Shape.btrc", "public class Shape { public i64 size() { return 1; } }\n")
+        first = KINDS.replace("NUMBER", "1") + "public i64 made() { return Base().size(); }\n"
+        ws.write("LiveMod.btrc", first)
+        ws.main("Console.print(made() + Shape().size());", before="import Gallery.{LiveMod, Shape};\n\n")
+        self.assertEqual(ws.build(target="linux", profile="patch").diagnostics, [])
+        edits = Edits(str(ws.package), str(ws.store), str(ws.language), "linux")
+        edits.next([])
+        ws.write("Square.btrc", SQUARE)
+        ws.write("LiveMod.btrc", "import Gallery.Square;\n" + first.replace("return 1;", "return 2;").replace("Base().size()", "Square(2).size()"))
+        self.assertEqual(ws.build(target="linux", profile="patch").diagnostics, [])
+        found = edits.next([])
+        self.assertEqual(found["restart"], "")
+        self.assertIn("Gallery.Square.c", [Path(file).name for file in found["files"]])
+        with mock.patch.dict(os.environ, {"BTRC_CC": compiler}):
+            self.assertIsNone(edits.patch(found["files"], str(ws.root / "patch.so"), ""))
 
     def test_a_patch_has_what_an_earlier_one_brought(self):
         """A function that the program doesn't have, which another module uses, also after an edit of only that module."""

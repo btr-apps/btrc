@@ -1,4 +1,4 @@
-//! Moved from test_concurrency.Concurrency.
+//! End-to-end compile, run, and negative safety tests for concurrency and atomics.
 
 import Library.Core.Concurrency.Atomic;
 import Library.Testing.Test;

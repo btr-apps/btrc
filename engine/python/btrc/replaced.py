@@ -40,7 +40,7 @@ def path(types: Types, place: Core | None, through: bool = True) -> set[str]:
     last = place
     while isinstance(place, Core) and place.values:
         value, name = releases.field(place)
-        if name and (place is not last or not place.type or releases.inside(types[place.type])
+        if name and (place is not last or not place.type or releases.inside(types, types[place.type])
                      or not changes.number(types, place.type)):
             names.add(f"{split(releases.field_of(types, place)[2])[0]}.{name}")
         elif not name and layout.projected(types, place) is not None or place.feature.otherwise:

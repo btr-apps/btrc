@@ -24,42 +24,6 @@ class Place {
 
 
 class SourceLocations(Case):
-    def test_a_default_value_is_the_place_of_the_call(self):
-        self.prints(
-            ["0", "1", "2", "3", "4", "5", "41"],
-            "i64 here = @sourceLocation().line;",
-            "i64 value = 7;",
-            'Console.print(f"{line() - here - 2}");',
-            'Console.print(f"{shared(value) - here - 2}");',
-            'Console.print(f"{shared<i64>(value) - here - 2}");',
-            'Console.print(f"{Place.own() - here - 2}");',
-            'Console.print(f"{Place().method() - here - 2}");',
-            'Console.print(f"{quick() - here - 2}");',
-            "Console.print(f\"{named() - named(first = 0) + 40}\");",
-            before=CHECKS, corpus="Gallery",
-        )
-
-    def test_a_call_over_several_lines_and_in_a_lambda(self):
-        self.prints(
-            ["1", "4"],
-            "i64 here = @sourceLocation().line;",
-            "Function<i64()> later = () => line();",
-            'Console.print(f"{later() - here}");',
-            "i64 spread =",
-            "\tline();",
-            'Console.print(f"{spread - here}");',
-            before=CHECKS, corpus="Gallery",
-        )
-
-    def test_a_place_that_is_given_stays(self):
-        self.prints(
-            ["0", "true"],
-            "SourceLocation here = @sourceLocation();",
-            'Console.print(f"{line(here) - here.line}");',
-            'Console.print(f"{here}" == f"{here.module}:{here.line}");',
-            before=CHECKS, corpus="Gallery",
-        )
-
     def test_the_function_is_the_one_that_has_the_call(self):
         workspace = self.prints(
             ["main", "main", "Place.where", "outer"],

@@ -1,4 +1,4 @@
-//! Moved from test_properties.Properties.
+//! Properties on classes and interfaces: computed, auto-properties, inheritance and optional reads.
 
 abstract class A {
 	@inline public abstract i64 x { get; set; } // 2: error E0122: '@inline' is for a function or property with a body

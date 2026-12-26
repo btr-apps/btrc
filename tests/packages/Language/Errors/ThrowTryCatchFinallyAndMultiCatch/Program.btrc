@@ -1,4 +1,4 @@
-//! Moved from test_errors.Errors.
+//! throw, try/catch/finally, checked / and %, Storage/Vector/string errors, and `as Type?`.
 
 import LanguageTests.Errors.ThrowTryCatchFinallyAndMultiCatch.Helper;
 import Library.Testing.Test;
