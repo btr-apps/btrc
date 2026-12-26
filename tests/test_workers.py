@@ -151,15 +151,17 @@ class Workers(unittest.TestCase):
     def test_several_files_give_the_objects_that_each_gives_alone(self) -> None:
         if (cc := resolve_cc()) is None:
             self.skipTest("there's no C compiler")
-        flags = ["-std=c11", "-O1"]
-        found = json.loads(toolchain.probe({"cc": cc, "flags": flags, "link_flags": [], "program": PROBE}))
-        self.assertTrue(found["ok"], found["why"])
-        jobs = [{"module": name, "text": f"int {name}(int n) {{ return n + {n}; }}\n", "cc": cc, "flags": flags,
-                 "command": found["compile"]} for n, name in enumerate(("one", "two", "three"))]
-        alone = [toolchain.compile_c([job])[0] for job in jobs]
-        self.assertEqual(alone, [toolchain.compile_c([{**job, "command": None}])[0] for job in jobs])
-        if found["compile"]:
-            self.assertEqual(toolchain.compile_c(jobs), alone)
+        said = subprocess.run([cc, "--version"], capture_output=True, text=True).stdout
+        for flags in (["-O1"], ["-g", "-fdebug-prefix-map={directory}=."]):  # a debug build names files and folders
+            with self.subTest(flags=flags):
+                found = json.loads(toolchain.probe({"cc": cc, "flags": flags, "link_flags": [], "program": PROBE}))
+                self.assertTrue(found["ok"], found["why"])
+                jobs = [{"module": name, "text": f"int {name}(int n) {{ return n + {n}; }}\n", "cc": cc,
+                         "flags": flags, "command": found["compile"]} for n, name in enumerate(("one", "two", "three"))]
+                alone = [toolchain.compile_c([job])[0] for job in jobs]
+                self.assertEqual(alone, [toolchain.compile_c([{**job, "command": None}])[0] for job in jobs])
+                if "clang version" in said:  # gcc starts a compiler and an assembler, so its driver gets each file
+                    self.assertEqual(toolchain.compile_c(jobs), alone)
 
 
 if __name__ == "__main__":

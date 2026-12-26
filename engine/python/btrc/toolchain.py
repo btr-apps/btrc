@@ -24,6 +24,7 @@ from .store import Store, digest, saved, write
 
 OUTPUT, OBJECT = "{btrc output}", "{btrc object}"  # where a command takes its output file and its objects
 ONE = ["-c", "-o", "0.o"]  # how `cc` compiles the only file
+NAMED = b'#line 1 "0.c"\n'  # in front of each file: a debugger's data has its name, and no object depends on its place
 DIRECTORY = "{directory}"  # in a target's @flags too: the folder that the command runs in, which holds its output
 
 
@@ -83,8 +84,8 @@ def probe(job: dict) -> bytes:
         stand_in, out_bin = first / "stand-in.o", first / f"out{sfx}"
         prog1, prog2 = first / f"program{sfx}", second / f"program{sfx}"
         stand_in.write_bytes(b"")  # the driver only checks that its inputs exist
-        Path(first, "0.c").write_text(program)
-        through_cc = [cc, *flags, *ONE]
+        Path(first, "0.c").write_bytes(NAMED + program.encode())
+        through_cc = fill([cc, *flags, *ONE], first / "0.o")
         compiled = Background(lambda: run([*through_cc, "0.c"], first / "0.o", said))
         compiler = Background(lambda: driver([*through_cc, "0.c"], first))
         linker = Background(lambda: driver([cc, str(stand_in), *link_flags, "-o", str(out_bin)], first))
@@ -137,7 +138,8 @@ def compile_c(jobs: list[dict]) -> list[bytes]:
     with tempfile.TemporaryDirectory(prefix="btrc-") as directory:
         files = [Path(directory, f"{number}.c") for number in range(len(jobs))]
         for file, job in zip(files, jobs):
-            file.write_text(job["text"] if job["text"] is not None else Path(*job["digests"]).read_text())
+            text = Path(*job["digests"]).read_bytes() if job["text"] is None else job["text"].encode()
+            file.write_bytes(NAMED + text)
         command = fill(jobs[0]["command"] or [jobs[0]["cc"], *jobs[0]["flags"], *ONE], files[0])
         process = start([*command, *(file.name for file in files)], cwd=directory)
         if process.returncode != 0:
