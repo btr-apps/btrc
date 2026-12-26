@@ -446,6 +446,12 @@ public class SanJose extends DrawnTheme {
 		}
 	}
 
+	/// A heading is one step darker than the text below it.
+	public override Color? textColor(Piece piece, Font role, Part part) {
+		bool isHeading = role == Font.LargeTitle || role == Font.Title || role == Font.Headline;
+		return isHeading && part.isEnabled ? part.color(STRONG) : null;
+	}
+
 	/// Outlines with round ends. Only a state is filled, such as a heart that somebody likes.
 	public override Glyph glyph(Piece piece, IconKind icon, Part part) {
 		// Arrows and check marks have a small drawing of their own.
