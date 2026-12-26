@@ -74,10 +74,10 @@ public class GlyphOutline {
 /// its own.
 public interface IGlyphShapes {
 	/// Which of all these it is. No two have the same while the program runs, and it never changes.
-	u32 number { get; }
+	@send u32 number { get; }
 
 	/// Fills `space.outline` with the outline of `glyph`. It stays empty for a space, and for a number that there isn't.
-	void outlineOf(i64 glyph, GlyphSpace space);
+	@send void outlineOf(i64 glyph, GlyphSpace space);
 }
 
 /// What one thread needs to read outlines and to draw them. It grows with the largest letter and is used again, so nothing asks for memory

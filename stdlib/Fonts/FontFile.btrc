@@ -72,7 +72,7 @@ public class FontFile {
 	/// How many outlines it has.
 	public const i64 glyphCount;
 	/// What can be set in it, or nothing.
-	public Vector<FontAxis> axes { get => self.settings.axes.clone(); }
+	@send public Vector<FontAxis> axes { get => self.settings.axes.clone(); }
 
 	const FontTables tables;
 	const f32 unit;
@@ -118,7 +118,7 @@ public class FontFile {
 
 	/// The font at one `weight`, drawn for texts of the size `cut`. What the file has no axis for stays as it is, and a number beyond its axis is
 	/// the last one on it. Making a face reads all widths and pairs, so whoever draws keeps it.
-	public FontFace face(f64 weight = 400.0, f64? cut = null) {
+	@send public FontFace face(f64 weight = 400.0, f64? cut = null) {
 		Vector<(string, f64)> settings = [("wght", weight)];
 		if (cut != null) {
 			settings.push(("opsz", cut));
