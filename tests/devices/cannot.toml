@@ -145,3 +145,10 @@ on = ["android", "android-10"]
 tests = [
 	"tests.test_net_sockets.TestSockets.test_an_address_keeps_its_interface",
 ]
+
+[[cannot]]
+why = "its Vulkan is older than 1.3"
+on = ["android-10"]
+tests = [
+	"tests.test_stdlib_cpu_stages.CpuStages.test_the_gpu_draws_the_same",
+]
