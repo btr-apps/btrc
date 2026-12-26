@@ -30,8 +30,9 @@ class Frame {
 		self.column = found["column"].integerOr(1);
 	}
 
-	/// Whether it is a function of a btrc program or of the stdlib, and not one of the runtime or of the system.
-	bool isBtrc { get => self.path.endsWith(".btrc") && !self.function.startsWith("btrc__"); }
+	/// Whether it is a function of a btrc program or of the stdlib, and not one of the runtime or of the system. One that makes a function
+	/// value has a line of the program too, for the report of what is never freed.
+	bool isBtrc { get => self.path.endsWith(".btrc") && !self.function.startsWith("btrc__") && !self.function.endsWith("__new__"); }
 
 	string name { get => self.function == "main__" ? "main" : functionName(self.function, self.path, self.line); }
 }

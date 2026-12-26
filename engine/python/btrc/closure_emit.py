@@ -193,7 +193,8 @@ def emit_callable(writer, core: Core, emit) -> tuple[str, int, str]:
     param_texts, body_lines, extra = [], [], {}
 
     def filled(template: Template) -> str:
-        given = {"env": [env], "params": param_texts, "body": body_lines, **extra}
+        given = {"env": [env], "params": param_texts, "body": body_lines, **extra,
+                 "line": [writer.on_line(core, "\n")[:-1]]}
         return template.fill(lambda slot: slot.joined([text for text in given[slot.name] if text])
                              if slot.name in given else writer.slot(core, slot)[0])
 
