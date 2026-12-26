@@ -1,0 +1,33 @@
+//! Moved from test_array_elements.Elements.
+
+import Library.Testing.Test;
+
+class Note { public i64 id; public Note(i64 id) { self.id = id; } }
+
+struct Slot {
+	public i64 n = 0;
+	public Note note = Note(0);
+	public @mut void change(O o, i64 id) { o.list = []; self.note = Note(id); self.n = id; }
+	public @mut void swap(O o, i64 id) { o.box = Box(); self.note = Note(id); self.n = id; }
+}
+
+class Box { public Slot[2] slots = [Slot(5), Slot(6)]; public i64[4] array = [0, 0, 0, 0]; public Vector<i64> values = [1, 2]; public Box() {} }
+
+class O { public Vector<Slot> list = [Slot(1), Slot(2)]; public Box box = Box(); public O() {} }
+
+i64 make(O o) { o.box = Box(); return 7; }
+
+i64 lists(O o) { o.box.values = [5, 6]; return 9; }
+
+@test void theObjectOfAChangedElementLastsUntilTheChangeIsDone2() {
+	Test.prints(["array 0", "values 6", "box 6"]);
+	O o = O();
+	o.list[1].change(o, 11);
+	o.list = [Slot(3)];
+	o.box.array[2] = make(o);
+	Console.print(f"array {o.box.array[2]}");
+	o.box.values[1] = lists(o);
+	Console.print(f"values {o.box.values[1]}");
+	o.box.slots[1].swap(o, 13);
+	Console.print(f"box {o.box.slots[1].n}");
+}

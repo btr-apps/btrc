@@ -1,6 +1,6 @@
 //! Manifest: AndroidManifest.xml from what the package says about its app.
 
-import AndroidPackage.{BinaryXML, JavaClass};
+import AndroidPackage.{BinaryXML, JavaClass, Resources};
 import AppFacts.AppFacts;
 import Library.Interop.Android.AndroidPermissions;
 
@@ -78,10 +78,14 @@ public MemoryRange<u8> writeManifest(AppFacts app, JavaClass activity, i64 oldes
 			Element("action", [nameOf("android.intent.action.MAIN")]), Element("category", [nameOf("android.intent.category.LAUNCHER")]),
 		]),
 	]));
-	parts.push(Element("application", [
+	Vector<Attribute> about = [
 		Attribute.ofResource("theme", 0x01010000, THEME), Attribute.ofText("label", 0x01010001, app.name), Attribute.ofTruth("debuggable", 0x0101000F, isDebuggable),
 		Attribute.ofTruth("supportsRtl", 0x010103AF, true), Attribute.ofTruth("extractNativeLibs", 0x010104EA, false), Attribute.ofTruth("enableOnBackInvokedCallback", 0x0101066C, true),
-	], inApp));
+	];
+	if (!app.icon.isEmpty) {
+		about.push(Attribute.ofResource("icon", 0x01010002, ICON));
+	}
+	parts.push(Element("application", about, inApp));
 	return BinaryXML.bytesOf(Element("manifest", [
 		Attribute.ofText("package", 0, app.identifier), Attribute.ofNumber("versionCode", 0x0101021B, app.build), Attribute.ofText("versionName", 0x0101021C, app.version),
 	], parts));
