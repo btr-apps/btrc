@@ -1,0 +1,187 @@
+//! ByteQueue: bytes that have come in and wait, next to each other in memory, until a whole line, frame or record of them is there.
+
+import Library.Core.Error;
+import Library.Core.Math;
+import Library.Core.MemoryRange;
+import Library.Core.String;
+import Library.Core.Text.TextSearch;
+
+/// The least memory that a queue gets when it grows.
+const i64 BYTE_QUEUE_LEAST_GROWTH = 64;
+
+/// A queue of bytes between a stream and whoever reads whole lines, frames or records from it. `Deque<u8>` is a queue of bytes too, but
+/// there they can go round the end of the memory. Here those that wait are always one range.
+///
+/// A stream reads into `room`, and `keep` says how much came. `waiting` and `take` give ranges of the same memory, without a copy.
+///
+/// ```btrc
+/// import Library.Core.Bytes.ByteQueue;
+///
+/// void main() {
+/// 	ByteQueue incoming = ByteQueue(256);
+/// 	for part in ["first line\nsec", "ond line\nthe rest"] {
+/// 		// A stream would do this: incoming.keep(stream.read(incoming.room(64)));
+/// 		incoming.push(part.toBytes());
+/// 		i64? length = incoming.find("\n");
+/// 		while (length != null) {
+/// 			Console.print(string.fromBytes(incoming.take(length)));
+/// 			incoming.drop(1);
+/// 			length = incoming.find("\n");
+/// 		}
+/// 	}
+/// 	Console.print(incoming.length);
+/// }
+/// // => first line
+/// // => second line
+/// // => 8
+/// ```
+///
+/// A range from `room`, `waiting` or `take` holds until the next `room`, `push`, `wipe` or `takeAll`. After that it's still memory that can
+/// be read, but with other bytes in it: with zeros if the queue has grown, and with later bytes of the queue if not. Neither the compiler
+/// nor an error says so. What is needed for longer is copied with `clone`.
+///
+/// Its methods can be called from a thread's closure, for an object that has a lock or a thread of its own. Two threads can't use one queue
+/// at the same time.
+public class ByteQueue {
+	private MemoryRange<u8> memory;
+	private i64 start = 0;
+	private i64 end = 0;
+	/// What `find` looked for last. It isn't at any place from `searchedFrom` to before `searchedTo`, counted from the first byte that waits.
+	private string mark = "";
+	private i64 searchedFrom = 0;
+	private i64 searchedTo = 0;
+
+	/// The most bytes that can wait.
+	public const i64 limit;
+
+	/// An empty queue with memory for exactly `capacity` bytes. It gets more when it needs it, but never more than `limit` bytes. With
+	/// `limit = capacity` it never grows, so it allocates nothing after this. Such a queue moves bytes less often the more room it has
+	/// beside those that wait: twice their number is enough.
+	@requires(capacity >= 0) @requires(limit >= capacity) public ByteQueue(i64 capacity = 0, i64 limit = I64_MAX) {
+		self.limit = limit;
+		self.memory = MemoryRange.allocate<u8>(capacity);
+	}
+
+	/// How many bytes wait.
+	@inline @realtime @send @range(min = 0) public i64 length { get => self.end - self.start; }
+
+	@inline @realtime @send public bool isEmpty { get => self.end == self.start; }
+
+	/// How many bytes there is memory for.
+	@inline @realtime @send @range(min = 0) public i64 capacity { get => self.memory.length; }
+
+	/// The next `count` bytes, or all that wait. They go on waiting, and can be changed in place.
+	@send public MemoryRange<u8> waiting(i64? count = null) {
+		return self.memory.subrange(self.start, self.length).sliceTo(count || self.length);
+	}
+
+	/// The next `count` bytes, which don't wait any more.
+	@send public MemoryRange<u8> take(i64 count) {
+		MemoryRange<u8> taken = self.waiting(count);
+		self.drop(count);
+		return taken;
+	}
+
+	/// Drops the next `count` bytes.
+	@send public void drop(i64 count) {
+		if (count < 0 || count > self.length) {
+			throw IndexError(count, self.length);
+		}
+		self.start += count;
+		self.searchedFrom = Math.max(0, self.searchedFrom - count);
+		self.searchedTo = Math.max(0, self.searchedTo - count);
+	}
+
+	/// Takes as many bytes as there are and `into` has room for, writes them to its start and returns how many.
+	@send public i64 moveTo(MemoryRange<u8> into) {
+		i64 count = Math.min(into.length, self.length);
+		into.copyFrom(self.take(count));
+		return count;
+	}
+
+	/// All the free memory behind the bytes that wait: `count` bytes or more. Whoever has written to its start calls `keep`. Bytes can be
+	/// taken and dropped between the two. Throws a `StateError` if `count` more bytes would be more than `limit`.
+	///
+	/// It moves the bytes that wait to the start of the memory if there isn't enough room behind them. It gets new memory if there is too
+	/// little in all, or if more than half of it waits: then the same bytes would be moved for each small read.
+	@send public MemoryRange<u8> room(i64 count) {
+		if (count < 0) {
+			throw IndexError(count, self.limit);
+		}
+		if (self.isEmpty) {
+			self.start = 0;
+			self.end = 0;
+		}
+		if (count > self.memory.length - self.end) {
+			self.makeRoom(count);
+		}
+		return self.memory.sliceFrom(self.end);
+	}
+
+	@send private void makeRoom(i64 count) {
+		i64 length = self.length;
+		if (count > self.limit - length) {
+			throw StateError(f"{count} more bytes don't fit into a queue that has {length} and may have {self.limit}");
+		}
+		MemoryRange<u8> old = self.memory;
+		if (count <= old.length - length && (length <= old.length / 2 || old.length == self.limit)) {
+			old.copyRange(0, old, self.start, length);
+		} else {
+			i64 twice = old.length > self.limit / 2 ? self.limit : Math.min(self.limit, Math.max(BYTE_QUEUE_LEAST_GROWTH, old.length * 2));
+			MemoryRange<u8> next = MemoryRange.allocate<u8>(Math.max(length + count, twice));
+			next.copyRange(0, old, self.start, length);
+			old.wipe();
+			self.memory = next;
+		}
+		self.start = 0;
+		self.end = length;
+	}
+
+	/// Adds the first `count` bytes of `room` to those that wait.
+	@send public void keep(i64 count) {
+		if (count < 0 || count > self.memory.length - self.end) {
+			throw IndexError(count, self.memory.length - self.end);
+		}
+		self.end += count;
+	}
+
+	/// Adds a copy of `bytes`, which can't be a range of this queue. Throws like `room`.
+	@send public void push(const MemoryRange<u8> bytes) {
+		self.room(bytes.length).copyFrom(bytes);
+		self.keep(bytes.length);
+	}
+
+	/// How many bytes wait before the first `mark` at or after `from`, or null if there is none yet. Asked again for the same one, it looks
+	/// only at what has come since, so it can be asked after each read.
+	@requires(!mark.isEmpty) @requires(from >= 0) @send public i64? find(string mark, i64 from = 0) {
+		if (from < self.searchedFrom || from > self.searchedTo || mark != self.mark) {
+			self.mark = mark;
+			self.searchedFrom = from;
+			self.searchedTo = from;
+		}
+		MemoryRange<u8> bytes = self.waiting();
+		i64 found = TextSearch.first(bytes.placeUnchecked(0), bytes.length, mark.start, mark.length, self.searchedTo);
+		self.searchedTo = found >= 0 ? found : Math.max(self.searchedTo, bytes.length - mark.length + 1);
+		return found >= 0 ? found : null;
+	}
+
+	/// Takes all that waits, as memory of its own, and leaves the queue without any. It's a copy only if most of the memory isn't used.
+	@send public MemoryRange<u8> takeAll() {
+		MemoryRange<u8> all = self.take(self.length);
+		MemoryRange<u8> own = all.length >= self.memory.length / 2 ? all : all.clone();
+		self.memory = MemoryRange.allocate<u8>(0);
+		self.start = 0;
+		self.end = 0;
+		return own;
+	}
+
+	/// Drops what waits, and fills all of the memory with zeros, for keys and what was encrypted. When the queue grows, it does that with
+	/// the old memory too, so no byte that went through it is left.
+	@noThrow @send public void wipe() {
+		self.memory.wipe();
+		self.start = 0;
+		self.end = 0;
+		self.searchedFrom = 0;
+		self.searchedTo = 0;
+	}
+}

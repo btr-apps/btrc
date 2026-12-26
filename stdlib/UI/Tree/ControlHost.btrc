@@ -15,7 +15,7 @@ import Library.UI.Items.ShownItem;
 import Library.UI.Layout.{LayoutEngine, LayoutFrame};
 import Library.UI.Motion.Motions;
 import Library.UI.ThemeCatalog;
-import Library.UI.Tree.{FocusScopes, LookParts, NodeColors, NodeHandlers, NodeMenu, NodeStorage, SizeHandlers, SliderDrags, SystemLook, ViewRebuilds, ViewRenewal, ViewTree};
+import Library.UI.Tree.{FocusScopes, HitTest, LookParts, NodeColors, NodeHandlers, NodeMenu, NodeStorage, SizeHandlers, SliderDrags, SystemLook, ViewRebuilds, ViewRenewal, ViewTree};
 import Library.UI.View.View;
 
 /// Shared host coordinating `ViewTree`, `LayoutEngine`, and any `IUIBackend` without view rebuilds.
@@ -651,22 +651,11 @@ public class ControlHost {
 		return self.focus.move(self, -1);
 	}
 
+	/// The node that a person sees at `(x, y)`, or none: the one in front, as far as the views around it that scroll show it. A list also has
+	/// rows a little above and below what it shows, and those aren't there for a person. Whoever wants to know what is at a point asks this,
+	/// for a press as well as for the wheel, a drag, a menu, hovering and a screen reader.
 	public Handle<View> hitTest(f64 x, f64 y) {
-		if (!Math.isFinite(x) || !Math.isFinite(y)) {
-			return Handle();
-		}
-		Point at = Point(x, y);
-		LayoutFrame fr = self.layout.frame;
-		for (i64 i = fr.visibleNodeCount - 1; i >= 0; i -= 1) {
-			i64 s = fr.topoSlotAt(i);
-			if (fr.rectAtSlot(s).contains(at)) {
-				Handle<View> h = self.tree.handleAtSlot(s);
-				if (self.isShown(h)) {
-					return h;
-				}
-			}
-		}
-		return Handle();
+		return Math.isFinite(x) && Math.isFinite(y) ? nodeAt(self, Point(x, y)) : Handle();
 	}
 
 	/// The node whose handler takes a click on `target`: its own, or else the nearest container around it that has one. A
