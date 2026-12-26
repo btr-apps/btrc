@@ -279,7 +279,6 @@ public class ClassFile {
 		string gives = types[types.length - 1];
 		TypeName result = TypeName(makes ? f"L{self.name};" : isReplaced && (gives.startsWith("L") || gives.startsWith("[")) ? "V" : gives);
 		result.nullable = makes ? false : self.nullable(annotations);
-		result.ownership = result.raw.startsWith("L") || result.raw.startsWith("[") ? "retained" : "";
 		Vector<JSONValue> parameters = [];
 		for (i64 i = 0; i < types.length - 1; i += 1) {
 			TypeName each = TypeName(types[i]);

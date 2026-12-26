@@ -1,6 +1,6 @@
 [package]
 name = "JavaClosed"
-stdlib = ["Library.Core", "Library.Interop.Android"]
+stdlib = ["Library.Core"]
 
 [app]
 name = "Closed files"
@@ -27,8 +27,7 @@ symbols = [
 "java/io/File.getPath" = { result = "text" }
 
 [native.bindings.resources]
-Activity = { module = "Library.Interop.Android.RawAndroidApp" }
-Context = { module = "Library.Interop.Android.RawAndroidApp" }
+Activity = { types = ["Landroid/app/Activity;", "Landroid/content/Context;"] }
 FileOutputStream = { types = ["Ljava/io/FileOutputStream;", "Ljava/lang/Object;"] }
 JavaOptional = { types = ["Ljava/util/Optional;"] }
 RandomAccessFile = { types = ["Ljava/io/RandomAccessFile;"], closes = false }
