@@ -92,7 +92,7 @@ public class DrawnUIBackend implements IUIBackend, IFrameCapture {
 	public FormLook formLook { get => desktopFormLook(); }
 	public ViewLook viewLook { get => ViewLook(rowMargin = 12.0); }
 	/// A test and an image have nobody who has chosen anything. A test can set it, and calls `session.followPerson()` then.
-	public Person person { get; set; } = Person.Usual;
+	public Person person { get; set; } = Person();
 
 	@inline @noThrow public void bindScene(ViewTree tree, LayoutEngine layout) {
 		self.boundTree = tree;
