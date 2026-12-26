@@ -67,7 +67,7 @@ class TestStdlibTls13Interop(unittest.TestCase):
             ["Library.Core", "Library.Crypto", "Library.System", "Library.Net"],
             r"""
 import Library.Core.Memory.Runtime;
-import Library.Crypto.{X509Certificate, X509Identity};
+import Library.Crypto.X509Certificate;
 import Library.Net.{HTTP, HTTPClient, HTTPFraming, IPAddr, SocketAddr, TLS, TLSConfig, TLSWireTable};
 import Library.System.File;
 
@@ -86,7 +86,7 @@ void main() {
 	if (mode == "https_redirect") {
 		X509Certificate rc = X509Certificate.parsePEM(rootPem);
 		HTTPClientConfig hCfg = HTTPClientConfig.withPinnedRootsDER([rc.rawDER]);
-		hCfg.identity = X509Identity.fromPEM(File.readText(Runtime.arg(4)), File.readText(Runtime.arg(5)));
+		hCfg.identity = TLSConfig.readIdentity(Runtime.arg(4), Runtime.arg(5));
 		HTTPClient client = HTTPClient(hCfg);
 		HTTPHeaders hdrs = HTTPHeaders();
 		hdrs.set("Authorization", "Bearer top-secret");
@@ -288,7 +288,7 @@ import Library.Net.{IPAddr, SocketAddr, TLS, TLSConfig, TLSServer, TLSWireTable,
 import Library.System.{File, Terminal};
 
 void main() {
-	TLSServerConfig cfg = TLSServerConfig.fromPEM(File.readText(Runtime.arg(1)), File.readText(Runtime.arg(2)));
+	TLSServerConfig cfg = TLSServerConfig.fromPEMFiles(Runtime.arg(1), Runtime.arg(2));
 	cfg.supportedGroups = [TLSNamedGroup.Secp384r1];
 	cfg.alpnProtocols = ["btrc-tls13"];
 	cfg.clientTrustStore = TrustStore.fromPEM(File.readText(Runtime.arg(3)));
