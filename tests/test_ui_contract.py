@@ -591,6 +591,32 @@ void main() {
 
 WINDOWS = WINDOWS.replace("TOLD", RENEWED[RENEWED.index("class Told"):RENEWED.index("void main()")])
 
+# A phone that can have more windows only while it's unfolded.
+FOLDED = WINDOWS[:WINDOWS.index("struct Kept")].replace(
+    "public bool hasManyWindows { get => true; }", "public bool isOpen = false;\n\tpublic bool hasManyWindows { get => self.isOpen; }") + """
+void main() {
+	Quiet system = Quiet(null);
+	useApplication(system);
+	Commands? app = null;
+	system.person = (quiet) => {
+		UISession? session = quiet.backends[0].session;
+		Commands? commands = app;
+		if (session == null || commands == null) { return; }
+		for isOpen in [false, true, true, false, true] {
+			quiet.isOpen = isOpen;
+			i64 before = commands.listRevision;
+			session.windowsMayHaveChanged();
+			Console.print(f"{isOpen}: {string.join(commands.all().map<string>((each) => f"{each.name} {each.shortcut}"), ", ")}, changed {commands.listRevision - before}");
+		}
+	};
+	UI.run((commands) => {
+		app = commands;
+		commands.action("song.save", "Save", () => {}, shortcut = "Primary+S", menu = "File");
+		return [UI.window("Songs", 300, 300).body(UI.label("songs"))];
+	}, newWindow = (_commands) => UI.window("More", 300, 300));
+}
+"""
+
 
 class Contract(test_stdlib_ui.UiProgram):
     def test_a_label_follows_every_value_that_it_can_read(self):
@@ -622,6 +648,14 @@ class Contract(test_stdlib_ui.UiProgram):
         self.assertEqual(self._run_ui_prog(APP), [more] + songs + [more] + songs + songs + ["two windows"] + songs + [
             # These don't start, so nothing is built.
             "btrc.toml says `many-windows = true` under [app], but the app has one window, and UI.run got no `newWindow`", none, none])
+
+    def test_new_window_comes_and_goes_with_what_the_system_can_do(self):
+        """It's always the first command, and nothing changes when the answer is the same."""
+        less, more = "song.save Primary+S", "window.new Primary+N, song.save Primary+S"
+        lines = self._run_ui_prog(FOLDED)
+        self.assertEqual([each.rpartition(", changed ")[0] for each in lines], [
+            f"false: {less}", f"true: {more}", f"true: {more}", f"false: {less}", f"true: {more}"])
+        self.assertEqual([each.endswith(" 0") for each in lines], [True, False, True, False, False])
 
     def test_a_command_asks_in_the_window_that_is_used(self):
         """A press on a control, or the keys that the system gives a window, say which one that is. A dialog blocks the window that it's in,

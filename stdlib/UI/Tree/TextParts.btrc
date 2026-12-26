@@ -1,4 +1,4 @@
-//! TextParts: where the lines of a text lie, how wide its digits are, and whether it's a heading.
+//! TextParts: where the lines of a text lie, how wide its digits are, whether it's a heading, and how the title of a window is shown.
 
 import Library.Core.Collections.Handle;
 import Library.UI.ControlCatalog;
@@ -23,6 +23,20 @@ public TextAlign? textAlignOf(ViewTree tree, Handle<View> node) {
 /// Whether a label is the heading of what follows it. A screen reader goes from one heading to the next.
 public bool isHeading(ViewTree tree, Handle<View> node) {
 	return (tree.storage.flags[tree.requireSlot(node)] & NODE_FLAG_HEADING) != 0;
+}
+
+/// How a phone shows the title of the window whose top node is `root`. One without a title has no bar.
+public TitleBar titleBarOf(ViewTree tree, Handle<View> root) {
+	u32 asked = tree.storage.flags[tree.requireSlot(root)] & NODE_FLAG_TITLE_BAR;
+	if (tree.titleOf(root).isEmpty || asked == 2 * NODE_FLAG_SMALL_TITLE) {
+		return TitleBar.None;
+	}
+	return asked == 0 ? TitleBar.Large : TitleBar.Small;
+}
+
+/// Says how a phone shows the title of a window.
+void setTitleBar(ViewTree tree, Handle<View> root, TitleBar bar) {
+	setBits(tree, root, NODE_FLAG_TITLE_BAR, u32(bar) * NODE_FLAG_SMALL_TITLE, PROP_BIT_TITLE);
 }
 
 /// Says where the lines of a label or a field lie.

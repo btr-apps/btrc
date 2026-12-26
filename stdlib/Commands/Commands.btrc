@@ -252,6 +252,21 @@ public class Commands implements IUndoLog {
 		return true;
 	}
 
+	/// Puts the command called `name` before all others, so that it stands first in its menu.
+	public void putFirst(string name) {
+		Map<string, RegisteredCommand> registered = self.registered.peek();
+		RegisteredCommand? found = registered[name];
+		if (found == null) {
+			return;
+		}
+		Map<string, RegisteredCommand> ordered = {};
+		ordered[name] = found;
+		for (i64 i = 0; i < registered.length; i += 1) {
+			ordered[registered.keyAt(i)] = registered.valueAt(i);
+		}
+		self.showList(ordered);
+	}
+
 	/// Fills `index` now and keeps it up to date as long as its owner keeps it. Give each index to one list, once.
 	public void keepIndex(ICommandIndex index) {
 		Commands.fill(index, self.registered.peek());

@@ -37,6 +37,8 @@ class RunningApp implements IKeptByProgram {
 	@weak private UISession? used = null;
 	private MenuBar? bar = null;
 	private bool hasEnded = false;
+	/// Whether "New Window" is there.
+	private bool offersWindow = false;
 
 	RunningApp(IUIApplication system, Function<Vector<Window>(Commands)> make, Function<void()>? atEnd, Function<Window(Commands)>? newWindow, @ui Function<Theme?()> theme) {
 		self.system = system;
@@ -50,7 +52,8 @@ class RunningApp implements IKeptByProgram {
 	void open() {
 		IUIApplication system = self.system;
 		self.commands.isKept = (shortcut) => system.keepsKeys(shortcut);
-		bool canOpenMore = self.newWindow != null && self.system.hasManyWindows;
+		bool canOpenMore = self.canOpenMore;
+		self.offersWindow = canOpenMore;
 		if (canOpenMore) {
 			// It stands first in its menu, so it comes before the commands of the app.
 			self.offerWindow("");
@@ -72,6 +75,24 @@ class RunningApp implements IKeptByProgram {
 		bar.install();
 		for window in wanted {
 			self.openWindow(window);
+		}
+	}
+
+	private bool canOpenMore { get => self.newWindow != null && self.system.hasManyWindows; }
+
+	/// Asks the system again whether a person can have more windows, and adds "New Window" or takes it away if the answer is another one now.
+	/// The windows that are open stay.
+	void windowsMayHaveChanged() {
+		bool canOpenMore = self.canOpenMore;
+		if (self.hasEnded || canOpenMore == self.offersWindow) {
+			return;
+		}
+		self.offersWindow = canOpenMore;
+		if (canOpenMore) {
+			self.offerWindow(freeShortcut(self.commands, ["Primary+N", "Primary+Shift+N"]));
+			self.commands.putFirst(NEW_WINDOW);
+		} else {
+			self.commands.unregister(NEW_WINDOW);
 		}
 	}
 

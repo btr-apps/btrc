@@ -67,6 +67,8 @@
 //!   takes the place of the system's in both, with the system's size and weight for what the text is for. When the system hasn't got it, the
 //!   text has the system's font. With `hasEqualDigits` the digits are equally wide, for which each system has a feature of the font
 //!   (`tnum`), also in a family of the app's own. Whoever measures a text measures it with those.
+//! - The title of a window: a phone shows it in the bar of the system, as `titleBarOf(tree, root)` says, and that bar is a part of the safe
+//!   area. A desktop has it in the frame of the window. `titleOf(root)` gives the text, and `PROP_BIT_TITLE` says that one of them has changed.
 //! - Lines of a text: `textAlignOf(tree, node)` says where they lie in a label or a field, by start and end, which change sides in a language that is
 //!   read from the right. Null leaves it to the system.
 //! - Themes: an app can have a look of its own, for which `useTheme` gives the `Theme`. Its corners are in the tree like any others, its fonts
@@ -303,7 +305,8 @@ public interface IUIApplication {
 	/// Whether shortcuts are written and pressed as on a Mac.
 	bool isApple { get; }
 
-	/// Whether a person can have more than one window of an app here. It's asked in `open`, and an iPhone says no.
+	/// Whether a person can have more than one window of an app here. An iPhone says no. It's asked in `open`, and again after each
+	/// `session.windowsMayHaveChanged()`, for a device that changes, such as a phone that is unfolded.
 	bool hasManyWindows { get; }
 
 	/// Whether the package of the app says that it can have more windows: `many-windows` under `[app]` in its btrc.toml, which the tool
