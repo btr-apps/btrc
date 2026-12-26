@@ -69,12 +69,16 @@ public class GtkWindow {
 		program.add(self);
 	}
 
+	/// Asks the program to close the window, as the person does with its button. The loop does it with its next turn.
+	void leave() {
+		self.isLeft = true;
+		Gtk.wake();
+	}
+
 	private void connect() {
 		self.handlers.push(KeptHandler(GtkHandler.on(self.widget, "close-request", () => {
 			GtkWindow? window = @weak(self);
-			if (window != null) {
-				window.isLeft = true;
-			}
+			window?.leave();
 			return true;
 		})));
 		self.handlers.push(KeptHandler(GtkHandler.tell(self.menuButton, "clicked", () => {

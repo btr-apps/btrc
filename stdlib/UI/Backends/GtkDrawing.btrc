@@ -303,7 +303,10 @@ class GtkDrawing {
 	}
 
 	private CanvasText setLine(string text, Font font) {
-		GtkObject layout = setText(self.widget, text, fontScale(typeScaleSize(font)));
+		// A label that nobody sees has the font as the texts beside the drawing have it.
+		GtkObject label = need(gtk_label_new(""), "gtk_label_new");
+		swapClass(label, "", fontClass(TextFont.of(font)));
+		GtkObject layout = layoutIn(label, text);
 		pango_layout_set_single_paragraph_mode(layout, 1);
 		var (_width, height) = sizeOf(layout);
 		return CanvasText(text, font, layout, height);

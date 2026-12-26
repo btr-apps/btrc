@@ -2,6 +2,7 @@
 
 import Library.Core.Concurrency.{Atomic, MainQueue};
 import Library.UI.Backends.{GtkBackend, GtkLibrary, GtkLooks, GtkWindow, UIBackend};
+import Library.UI.Services.{GtkServices, UIServices};
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.Session;
 
@@ -23,6 +24,8 @@ class GtkApplication implements IUIApplication {
 	private Vector<GtkPlace> places = [];
 	/// Whether another thread has woken the loop. A turn in which GTK also had something to do doesn't say so.
 	private const Atomic<bool> isWoken = Atomic<bool>(false);
+
+	public IUIServices services { get; private set; } = GtkServices();
 
 	GtkApplication() {}
 
@@ -86,7 +89,7 @@ class GtkApplication implements IUIApplication {
 		window.setContentSize(width, height);
 		place.backend.attachWindow(window);
 		var (rate, scale) = window.display;
-		return OpenedWindow(place.backend, window.contentSize, rate || RATE_WITHOUT_DISPLAY, scale || 1.0, theme);
+		return OpenedWindow(place.backend, window.contentSize, rate || RATE_WITHOUT_DISPLAY, scale || 1.0, theme, place.backend);
 	}
 }
 

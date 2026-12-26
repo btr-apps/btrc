@@ -1,8 +1,7 @@
 //! GtkControls: makes GTK's widget for each kind of node, and gives it the properties of the node.
 
 import Library.Core.Collections.Handle;
-import Library.Image.Color;
-import Library.UI.Backends.{GtkLibrary, GtkText};
+import Library.UI.Backends.GtkLibrary;
 import Library.UI.ControlCatalog;
 import Library.UI.IconCatalog;
 import Library.UI.Inspection;
@@ -27,11 +26,6 @@ const f64 SLIDER_STEP = 0.01;
 /// Whether a person types text into a control of this `kind`.
 @inline @realtime bool isGtkField(ControlKind kind) {
 	return kind == ControlKind.TextField || kind == ControlKind.SearchField;
-}
-
-/// Whether a control of this `kind` shows text in a font of its own size.
-@inline @realtime bool hasGtkText(ControlKind kind) {
-	return kind == ControlKind.Label || kind == ControlKind.Button;
 }
 
 /// Several choices beside each other: libadwaita's `AdwToggleGroup`, or GTK's own buttons, of which one stays down.
@@ -177,13 +171,12 @@ string? signalOf(ControlKind kind) {
 }
 
 /// Shows `text` and `icon` in `button`.
-void showButton(GtkObject button, string text, IconKind icon, f64 scale) {
+void showButton(GtkObject button, string text, IconKind icon) {
 	if (icon == IconKind.None) {
 		gtk_button_set_label(button, text);
 		GtkObject? label = gtk_button_get_child(button);
 		if (label != null) {
 			gtk_label_set_ellipsize(label, code(PANGO_ELLIPSIZE_END()));
-			gtk_label_set_attributes(label, scale == 1.0 ? null : textLooks(scale));
 		}
 		return;
 	}
@@ -196,7 +189,6 @@ void showButton(GtkObject button, string text, IconKind icon, f64 scale) {
 	GtkObject image = need(gtk_image_new(), "gtk_image_new");
 	gtk_image_set_from_icon_name(image, symbolicName(icon));
 	GtkObject label = need(gtk_label_new(text), "gtk_label_new");
-	gtk_label_set_attributes(label, scale == 1.0 ? null : textLooks(scale));
 	gtk_box_append(row, image);
 	gtk_box_append(row, label);
 	gtk_button_set_child(button, row);
@@ -230,12 +222,9 @@ void syncControl(ViewTree tree, Handle<View> node, ControlKind kind, GtkObject w
 		if ((dirtyMask & PROP_BIT_TEXT) != 0) {
 			gtk_label_set_text(widget, tree.textOf(node));
 		}
-		if ((dirtyMask & (PROP_BIT_FONT_SIZE | PROP_BIT_FOREGROUND)) != 0) {
-			gtk_label_set_attributes(widget, labelLooks(fontScale(tree.fontSizeOf(node)), tree.foregroundOf(node)));
-		}
 	} else if (kind == ControlKind.Button) {
-		if ((dirtyMask & (PROP_BIT_TITLE | PROP_BIT_ICON | PROP_BIT_FONT_SIZE)) != 0) {
-			showButton(widget, tree.titleOf(node), tree.iconOf(node), fontScale(tree.fontSizeOf(node)));
+		if ((dirtyMask & (PROP_BIT_TITLE | PROP_BIT_ICON)) != 0) {
+			showButton(widget, tree.titleOf(node), tree.iconOf(node));
 		}
 	} else if (isGtkField(kind)) {
 		// What a person has typed is there already, and setting it again would move the cursor to the start.
@@ -292,22 +281,22 @@ void syncControl(ViewTree tree, Handle<View> node, ControlKind kind, GtkObject w
 	}
 }
 
-/// The looks of a label's text, or null for the ones that it has from the theme.
-GtkTextLooks? labelLooks(f64 scale, Color? color) {
-	if (scale == 1.0 && color == null) {
-		return null;
+/// What a screen reader calls a box of this `kind`, or null for one that only places others, and for GTK's own controls.
+i64? roleOf(ControlKind kind) {
+	switch (kind) {
+		case ControlKind.Form:
+			return GTK_ACCESSIBLE_ROLE_FORM();
+		case ControlKind.Section, ControlKind.Row:
+			return GTK_ACCESSIBLE_ROLE_GROUP();
+		case ControlKind.Toolbar:
+			return GTK_ACCESSIBLE_ROLE_TOOLBAR();
+		case ControlKind.Dialog:
+			return GTK_ACCESSIBLE_ROLE_DIALOG();
+		case ControlKind.Image, ControlKind.Canvas:
+			return GTK_ACCESSIBLE_ROLE_IMG();
+		default:
+			return null;
 	}
-	GtkTextLooks looks = textLooks(scale);
-	if (color != null) {
-		// Pango has 16 bits for each channel.
-		GtkTextLook? ink = pango_attr_foreground_new(u16(color.r) * 257, u16(color.g) * 257, u16(color.b) * 257);
-		GtkTextLook? cover = pango_attr_foreground_alpha_new(u16(color.a) * 257);
-		if (ink != null && cover != null) {
-			pango_attr_list_insert(looks, ink);
-			pango_attr_list_insert(looks, cover);
-		}
-	}
-	return looks;
 }
 
 /// Says to a screen reader what `widget` is called.

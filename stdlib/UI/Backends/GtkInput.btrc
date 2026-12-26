@@ -24,8 +24,9 @@ class GtkInput {
 	@weak private GtkBackend? backend;
 	/// Whether the session has the press that is going on.
 	private bool hasPress = false;
-	/// Whether the pointer's left button is down.
-	bool isPressed { get; private set; } = false;
+	/// Whether the pointer's left button is down, and whether a finger is on the screen.
+	private bool isPressed = false;
+	private bool hasFinger = false;
 	/// How large two fingers have made the content since they touched the pad.
 	private f64 pinched = 1.0;
 	/// Whether the session has the press of a finger on the screen.
@@ -41,6 +42,9 @@ class GtkInput {
 		});
 		gtk_widget_add_controller(window.widget, self.controller);
 	}
+
+	/// Whether a person holds something, such as the knob of a slider.
+	bool isHeld { get => self.isPressed || self.hasFinger; }
 
 	/// Handles the event that GTK has now. True if a key was for the session, so that GTK doesn't get it.
 	private bool handle() {
@@ -101,8 +105,6 @@ class GtkInput {
 			if (self.hasPress) {
 				self.hasPress = false;
 				session.dispatchEvent(UISyntheticEvent.PointerUp(at.x, at.y, time, held));
-			} else {
-				session.host.commitSlider();
 			}
 		}
 	}
@@ -126,6 +128,7 @@ class GtkInput {
 	private void touch(GtkBackend backend, UISession session, GtkEvent event, i32 kind, Point at) {
 		HeldKeys held = heldIn(event);
 		i64 time = i64(gdk_event_get_time(event)) * NANOS_IN_A_MILLI;
+		self.hasFinger = kind == code(GDK_TOUCH_BEGIN()) || kind == code(GDK_TOUCH_UPDATE());
 		if (kind == code(GDK_TOUCH_BEGIN())) {
 			if (!self.isTouched && self.isContent(at) && !backend.isControl(session.host.hitTest(at.x, at.y))) {
 				self.isTouched = session.dispatchEvent(UISyntheticEvent.PointerDown(at.x, at.y, time, held));

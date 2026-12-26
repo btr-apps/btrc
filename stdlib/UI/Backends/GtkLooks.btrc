@@ -1,7 +1,7 @@
 //! GtkLooks: the style sheets that the backend adds to GTK's or libadwaita's own.
 //!
-//! One sheet gives containers the colors of their material. A node with a
-//! color, a border or round corners of its own gets a class, which all nodes that look the same share.
+//! They name the theme's own colors, so all follows by itself when the person chooses light, dark, another accent color or more
+//! contrast. A node with a color, a border or round corners of the app's own gets a class, which all nodes that look the same share.
 
 import Library.Image.Color;
 import Library.UI.Backends.GtkLibrary;
@@ -13,9 +13,24 @@ import Library.UI.ThemeCatalog;
 /// GTK's priority for the style sheet of an app.
 const u32 APP_PRIORITY = 600;
 
-/// The names of the colors, which libadwaita has itself.
+/// How much of a text's color one of less importance has, and a border, as in libadwaita. The second ones are for more contrast.
+const f64 SECOND_TEXT = 0.55;
+const f64 SECOND_TEXT_STRONG = 0.9;
+const f64 BORDER = 0.15;
+const f64 BORDER_STRONG = 0.5;
+
+/// The names of the colors, and the group of a form, which libadwaita has itself.
 string plainColors() {
 	return string.join([
+		"@define-color window_bg_color @theme_bg_color;",
+		"@define-color window_fg_color @theme_fg_color;",
+		"@define-color view_bg_color @theme_base_color;",
+		"@define-color card_bg_color @theme_base_color;",
+		"@define-color card_shade_color alpha(@theme_fg_color, 0.1);",
+		"@define-color accent_bg_color @theme_selected_bg_color;",
+		"@define-color accent_fg_color @theme_selected_fg_color;",
+		"@define-color accent_color @theme_selected_bg_color;",
+		"@define-color success_bg_color #26a269;",
 		"@define-color sidebar_bg_color shade(@theme_bg_color, 0.96);",
 		"@define-color headerbar_bg_color @theme_bg_color;",
 		"@define-color popover_bg_color @theme_base_color;",
@@ -24,7 +39,111 @@ string plainColors() {
 		"@define-color dialog_fg_color @theme_fg_color;",
 		"@define-color warning_bg_color #cd9309;",
 		"@define-color error_bg_color #c01c28;",
+		".card { background-color: @card_bg_color; border-radius: 12px; box-shadow: 0 0 0 1px alpha(@theme_fg_color, 0.1); }",
 	], "\n");
+}
+
+/// The color of GTK's themes for `ink`, as a style sheet writes it: for a text, or for a background. A theme has an accent color for
+/// each, since the one that a white text can be read on can't always be read itself.
+string cssInk(Ink ink, bool isText, bool isStrong) {
+	string textColor = isText ? "currentColor" : "@window_fg_color";
+	switch (ink) {
+		case Ink.Surface:
+			return "@window_bg_color";
+		case Ink.Elevated:
+			return "@card_bg_color";
+		case Ink.Canvas:
+			return "@view_bg_color";
+		case Ink.TextPrimary:
+			return textColor;
+		case Ink.TextSecondary:
+			return f"alpha({textColor}, {isStrong ? SECOND_TEXT_STRONG : SECOND_TEXT})";
+		case Ink.Accent:
+			return isText ? "@accent_color" : "@accent_bg_color";
+		case Ink.AccentForeground:
+			return "@accent_fg_color";
+		case Ink.Border:
+			return f"alpha({textColor}, {isStrong ? BORDER_STRONG : BORDER})";
+		case Ink.Danger:
+			return isText ? "@error_color" : "@error_bg_color";
+		case Ink.Warning:
+			return isText ? "@warning_color" : "@warning_bg_color";
+		case Ink.Success:
+			return isText ? "@success_color" : "@success_bg_color";
+		case Ink.Selection:
+			return "alpha(@accent_bg_color, 0.25)";
+	}
+}
+
+/// The class that gives a text the color for `ink`. "" for the usual one, which it has from what is around it.
+string inkClass(Ink? ink) {
+	return ink == null || ink == Ink.TextPrimary ? "" : f"btrc-ink-{i64(ink)}";
+}
+
+/// The class with which GTK tells the color for `ink` as a drawing of the app gets it.
+string probeClass(Ink ink) {
+	return f"btrc-probe-{i64(ink)}";
+}
+
+/// What an ink is, with more contrast or with the usual one, and the lines between the rows of a form.
+string inkSheet(bool isStrong) {
+	Vector<string> rules = [f".btrc-line-above \{ box-shadow: inset 0 1px {isStrong ? cssInk(Ink.Border, true, true) : "@card_shade_color"}; \}"];
+	for ink in [Ink.Surface, Ink.Elevated, Ink.Canvas, Ink.TextPrimary, Ink.TextSecondary, Ink.Accent, Ink.AccentForeground, Ink.Border, Ink.Danger, Ink.Warning, Ink.Success, Ink.Selection] {
+		// A text in a drawing isn't beside a background of its own, so these three are the ones for texts.
+		bool isSign = ink == Ink.Danger || ink == Ink.Warning || ink == Ink.Success;
+		rules.push(f".{probeClass(ink)} \{ color: {cssInk(ink, isSign, isStrong)}; \}");
+		if (ink != Ink.TextPrimary) {
+			rules.push(f".{inkClass(ink)} \{ color: {cssInk(ink, true, isStrong)}; \}");
+		}
+	}
+	return string.join(rules, "\n");
+}
+
+/// The class of a text for `font`, as GNOME names them. "" for the usual text, and for a font of the app's own.
+string fontClass(TextFont font) {
+	Font? role = font.role;
+	if (role == null) {
+		return "";
+	}
+	switch (role) {
+		case Font.Caption:
+			return "caption";
+		case Font.Body, Font.Subheadline:
+			return "";
+		case Font.Headline:
+			return "heading";
+		case Font.Title:
+			return "title-2";
+		case Font.LargeTitle:
+			return "title-1";
+	}
+}
+
+/// How heavy a text of `weight` is, from 100 to 900.
+i32 weightOf(FontWeight weight) {
+	switch (weight) {
+		case FontWeight.Regular:
+			return 400;
+		case FontWeight.Medium:
+			return 500;
+		case FontWeight.Semibold:
+			return 600;
+		case FontWeight.Bold:
+			return 700;
+	}
+}
+
+/// Gives `widget` the class `name` in place of `before`, and returns it. "" is none.
+string swapClass(GtkObject widget, string before, string name) {
+	if (name != before) {
+		if (!before.isEmpty) {
+			gtk_widget_remove_css_class(widget, before);
+		}
+		if (!name.isEmpty) {
+			gtk_widget_add_css_class(widget, name);
+		}
+	}
+	return name;
 }
 
 /// The room beside and above the text of a label is the layout's.
@@ -46,7 +165,7 @@ string controlSheet() {
 string contrastSheet() {
 	return string.join([
 		"button.btrc, entry.btrc, dropdown.btrc > button, toggle-group.btrc, scale.btrc > trough, switch.btrc { box-shadow: inset 0 0 0 1px currentColor; }",
-		".btrc-sidebar, .btrc-toolbar, .btrc-popover, .btrc-sheet, .btrc-osd { box-shadow: 0 0 0 1px currentColor; }",
+		".card, .btrc-sidebar, .btrc-toolbar, .btrc-popover, .btrc-sheet, .btrc-osd { box-shadow: 0 0 0 1px currentColor; }",
 	], "\n");
 }
 
@@ -77,31 +196,41 @@ string cssColor(Color color) {
 
 /// What a node has besides the look of its kind.
 struct Look {
-	const Color? background = null;
+	/// Colors as a style sheet writes them, or "".
+	const string background = "";
+	const string text = "";
 	const Color? border = null;
 	const f64 borderWidth = 0.0;
 	const f64 radius = 0.0;
-	const Color? text = null;
+	/// A font of the app's own, whose size is in points of the screen.
+	const TextFont? font = null;
 
-	bool isPlain { get => self.background == null && self.border == null && self.text == null && self.radius <= 0.0; }
+	bool isPlain { get => self.background.isEmpty && self.text.isEmpty && self.border == null && self.radius <= 0.0 && self.font == null; }
 
 	/// The rules of the look, which also name it.
 	string rules() {
-		string rules = "";
-		Color? background = self.background;
-		if (background != null) {
-			rules = f"background: {cssColor(background)};";
-		}
+		string rules = self.background.isEmpty ? "" : f"background: {self.background};";
 		Color? border = self.border;
 		if (border != null && self.borderWidth > 0.0) {
 			rules = f"{rules}border: {self.borderWidth}px solid {cssColor(border)};";
 		}
-		Color? text = self.text;
-		if (text != null) {
-			rules = f"{rules}color: {cssColor(text)};";
+		if (!self.text.isEmpty) {
+			rules = f"{rules}color: {self.text};";
+		}
+		TextFont? font = self.font;
+		if (font != null) {
+			rules = f"{rules}font-size: {font.size}px;font-weight: {weightOf(font.weight)};";
 		}
 		return self.radius > 0.0 ? f"{rules}border-radius: {self.radius}px;" : rules;
 	}
+}
+
+/// The color of a node as a style sheet writes it: the theme's for an `ink`, or the app's own, or "" for none.
+string cssColorOf(Color? color, Ink? ink, bool isText, bool isStrong) {
+	if (ink != null) {
+		return isText && ink == Ink.TextPrimary ? "" : cssInk(ink, isText, isStrong);
+	}
+	return color == null ? "" : cssColor(color);
 }
 
 /// A look that nodes have now, and how many.
@@ -118,17 +247,48 @@ class SharedLook {
 	}
 }
 
+/// A part of a color, which GTK has from 0 to 1.
+u8 channelOf(f32 part) {
+	return u8(Math.round(Math.clamp(f64(part), 0.0, 1.0) * 255.0));
+}
+
 /// The style sheets of the program's windows.
 class GtkLooks {
 	private const Map<string, SharedLook> looks = Map<string, SharedLook>();
 	private i64 made = 0;
 	private GtkObject? contrast = null;
+	private const GtkObject inks;
+	/// The colors that GTK has told, as long as they are the ones of the theme.
+	private const Map<Ink, Color> colors = Map<Ink, Color>();
+	/// Whether the theme has a high contrast now.
+	bool isStrong { get; private set; } = false;
 
 	GtkLooks() {
 		if (!Gtk.hasAdwaita()) {
 			GtkLooks.add(plainColors());
 		}
 		GtkLooks.add(controlSheet());
+		self.inks = GtkLooks.add(inkSheet(false));
+	}
+
+	/// The theme's color for `ink`, which GTK works out for a text that nobody sees.
+	Color colorOf(Ink ink) {
+		Color? known = self.colors[ink];
+		if (known != null) {
+			return known;
+		}
+		// A new one, since GTK tells a widget outside of a window nothing of another theme.
+		GtkObject probe = need(gtk_label_new(""), "gtk_label_new");
+		gtk_widget_add_css_class(probe, probeClass(ink));
+		GdkRGBA found = gtk_widget_get_color(probe);
+		Color color = Color(channelOf(found.red), channelOf(found.green), channelOf(found.blue), channelOf(found.alpha));
+		self.colors[ink] = color;
+		return color;
+	}
+
+	/// The theme has other colors now.
+	void forgetColors() {
+		self.colors.clear();
 	}
 
 	private static GtkObject add(string rules) {
@@ -193,6 +353,11 @@ class GtkLooks {
 			setChoice(settings, "gtk-interface-color-scheme", isDark ? GTK_INTERFACE_COLOR_SCHEME_DARK() : GTK_INTERFACE_COLOR_SCHEME_LIGHT());
 		} else {
 			setFlag(settings, "gtk-application-prefer-dark-theme", isDark);
+		}
+		self.forgetColors();
+		if (isStrong != self.isStrong) {
+			self.isStrong = isStrong;
+			gtk_css_provider_load_from_string(self.inks, inkSheet(isStrong));
 		}
 		GtkObject? before = self.contrast;
 		self.contrast = isStrong ? before || GtkLooks.add(contrastSheet()) : null;

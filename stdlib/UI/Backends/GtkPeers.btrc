@@ -5,6 +5,7 @@ import Library.Geometry.Rect;
 import Library.UI.Backends.{GtkControls, GtkDrawing, GtkLibrary, GtkLooks, GtkPlacing, GtkSignals};
 import Library.UI.ControlCatalog;
 import Library.UI.IconCatalog;
+import Library.UI.MaterialCatalog;
 import Library.UI.RawGtk;
 import Library.UI.Services.Menu;
 import Library.UI.ThemeCatalog;
@@ -126,13 +127,22 @@ class NodePeer {
 	/// What a right click on it opens.
 	KeptMenu? menu = null;
 	SharedLook? look = null;
-	string material = "";
+	private string material = "";
+	/// The classes that say what its text is for, and in which color of the theme.
+	private string font = "";
+	private string ink = "";
+	private string role = "";
 	/// What GTK calls when a person uses the control.
 	private const Vector<KeptHandler> handlers = [];
 
 	private NodePeer(ControlKind kind, GtkObject widget, PlacedBox? box, ScrollPeer? scroll, GtkDrawing? drawing, SegmentPeer? segments) {
 		self.kind = kind;
 		self.widget = widget;
+		// GTK takes a role only as long as nobody has asked for it.
+		i64? role = roleOf(kind);
+		if (role != null) {
+			setChoice(widget, "accessible-role", role);
+		}
 		self.box = box;
 		self.scroll = scroll;
 		self.drawing = drawing;
@@ -161,6 +171,11 @@ class NodePeer {
 		}
 		if (controlIsContainer(kind) || kind == ControlKind.WebView) {
 			PlacedBox box = kind == ControlKind.Window && root != null ? root : PlacedBox(calls);
+			if (kind == ControlKind.Section) {
+				// What libadwaita makes its boxed lists from. The class `boxed-list` itself is only for a `GtkListBox`, which would place
+				// its rows itself.
+				gtk_widget_add_css_class(box.widget, "card");
+			}
 			return NodePeer(kind, box.widget, box, null, null, null);
 		}
 		return NodePeer(kind, makeControl(kind), null, null, null, null);
@@ -214,18 +229,24 @@ class NodePeer {
 		closeAll(self.handlers);
 	}
 
-	/// Gives the widget the class `name` in place of `before`.
+	/// Whether it looks like a sidebar of the system.
+	bool isSidebar { get => self.kind == ControlKind.Surface && self.material == materialClass(ControlKind.Surface, MaterialKind.Sidebar); }
+
 	void setMaterial(string name) {
-		if (name == self.material) {
-			return;
-		}
-		if (!self.material.isEmpty) {
-			gtk_widget_remove_css_class(self.widget, self.material);
-		}
-		if (!name.isEmpty) {
-			gtk_widget_add_css_class(self.widget, name);
-		}
-		self.material = name;
+		self.material = swapClass(self.widget, self.material, name);
+	}
+
+	void setFont(string name) {
+		self.font = swapClass(self.widget, self.font, name);
+	}
+
+	void setInk(string name) {
+		self.ink = swapClass(self.widget, self.ink, name);
+	}
+
+	/// Gives it the class of what it is in a form: a line above a row, or a button that is a row itself.
+	void setRole(string name) {
+		self.role = swapClass(self.widget, self.role, name);
 	}
 
 	void setLook(GtkLooks looks, SharedLook? look) {

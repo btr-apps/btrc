@@ -1,0 +1,110 @@
+//! GtkReader: what the widgets of GTK show, and a person's clicks, typing and scrolls, for tests of a real window.
+
+import Library.Core.Collections.Handle;
+import Library.Geometry.Rect;
+import Library.UI.Backends.{GtkBackend, GtkControls, GtkLibrary, GtkPeers, GtkWindow};
+import Library.UI.ControlCatalog;
+import Library.UI.RawGtk;
+import Library.UI.View.View;
+
+/// Reads the widgets that a `GtkBackend` has made, and uses them as a person does. Null and false stand for a node that has no such
+/// widget.
+public struct GtkReader {
+	private const GtkBackend backend;
+
+	GtkReader(GtkBackend backend) {
+		self.backend = backend;
+	}
+
+	private NodePeer? peerOf(Handle<View> handle) {
+		self.backend.ensureOpen();
+		return self.backend.peerOf(handle);
+	}
+
+	/// The text that GTK shows in a label, a button or a field, or null for another view.
+	public string? textOf(Handle<View> handle) {
+		NodePeer? peer = self.peerOf(handle);
+		if (peer == null) {
+			return null;
+		}
+		if (peer.kind == ControlKind.Label) {
+			return gtk_label_get_text(peer.widget);
+		}
+		return peer.kind == ControlKind.Button ? gtk_button_get_label(peer.widget) : isGtkField(peer.kind) ? gtk_editable_get_text(peer.widget) : null;
+	}
+
+	/// Whether GTK's switch for `handle` is on, or null for another view.
+	public bool? switchStateOf(Handle<View> handle) {
+		NodePeer? peer = self.peerOf(handle);
+		return peer == null || peer.kind != ControlKind.Switch ? null : gtk_switch_get_active(peer.widget) != 0;
+	}
+
+	/// The number of the choice that GTK shows in a picker or a segmented control, or null for another view.
+	public i64? selectedIndexOf(Handle<View> handle) {
+		NodePeer? peer = self.peerOf(handle);
+		if (peer != null && peer.kind == ControlKind.Picker) {
+			u32 chosen = gtk_drop_down_get_selected(peer.widget);
+			return chosen == NOTHING_CHOSEN ? -1 : i64(chosen);
+		}
+		SegmentPeer? segments = peer.segments;
+		return segments == null ? null : segments.chosen;
+	}
+
+	/// The value of GTK's slider, progress bar or level bar for `handle`, or null for another view.
+	public f64? valueOf(Handle<View> handle) {
+		NodePeer? peer = self.peerOf(handle);
+		if (peer == null) {
+			return null;
+		}
+		if (peer.kind == ControlKind.ProgressIndicator) {
+			return gtk_progress_bar_get_fraction(peer.widget);
+		}
+		return peer.kind == ControlKind.LevelIndicator ? gtk_level_bar_get_value(peer.widget) : peer.kind == ControlKind.Slider ? gtk_range_get_value(peer.widget) : null;
+	}
+
+	/// Where the widget of `handle` is in the content of the window, as GTK has placed it, or null if it isn't shown.
+	public Rect? frameOf(Handle<View> handle) {
+		NodePeer? peer = self.peerOf(handle);
+		GtkWindow? window = self.backend.window;
+		if (peer == null || window == null || window.isClosed) {
+			return null;
+		}
+		var (isFound, bounds) = gtk_widget_compute_bounds(peer.widget, window.root.widget);
+		return isFound == 0 ? null : Rect(f64(bounds.origin.x), f64(bounds.origin.y), f64(bounds.size.width), f64(bounds.size.height));
+	}
+
+	/// Whether a screen reader says `name` for the widget of `handle`.
+	public bool speaks(Handle<View> handle, string name) {
+		NodePeer? peer = self.peerOf(handle);
+		return peer != null && gtk_test_accessible_check_text(peer.widget, code(GTK_ACCESSIBLE_PROPERTY_LABEL()), name) == null;
+	}
+
+	/// Clicks the control `handle` through GTK, as Space does. False if it's no control.
+	public bool click(Handle<View> handle) {
+		NodePeer? peer = self.peerOf(handle);
+		return peer != null && isGtkControl(peer.kind) && gtk_widget_activate(peer.widget) != 0;
+	}
+
+	/// Types `text` into the field `handle` in place of its text. False if it's no field.
+	public bool type(Handle<View> handle, string text) {
+		NodePeer? peer = self.peerOf(handle);
+		if (peer == null || !isGtkField(peer.kind)) {
+			return false;
+		}
+		gtk_widget_grab_focus(peer.widget);
+		gtk_editable_set_text(peer.widget, text);
+		return true;
+	}
+
+	/// Scrolls the scroll view `handle` as a person does, with the point `(x, y)` of its document at the top left. The session
+	/// hears of it at once.
+	public bool scrollTo(Handle<View> handle, f64 x, f64 y) {
+		ScrollPeer? scroll = self.peerOf(handle).scroll;
+		if (scroll == null || !Math.isFinite(x) || !Math.isFinite(y)) {
+			return false;
+		}
+		gtk_adjustment_set_value(scroll.acrossPlace, x);
+		gtk_adjustment_set_value(scroll.downPlace, y);
+		return true;
+	}
+}
