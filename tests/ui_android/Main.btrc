@@ -1,6 +1,7 @@
 //! The app that tests/test_ui_android.py uses. The first argument says what it does: "controls" uses settings above a list with as many
-//! rows as the second one says, "count" scrolls such a list and counts what that asks for, "files" has buttons that save and open a file, "title" scrolls a list under the title, "touches" has a
-//! button that fades and a sheet, "keys" has two fields and gets keys that come at once, and "contract" breaks a contract in its window.
+//! rows as the second one says, "count" scrolls such a list and counts what that asks for, "files" has buttons that save and open a
+//! file, "title" scrolls a list under the title, "touches" has a button that fades and a sheet, "keys" has two fields and gets keys
+//! that come at once, and "contract" breaks a contract in its window.
 
 import AndroidUI.{Finger, RawFinger};
 import Library.Commands.{Command, Commands, Field, Parameter};
