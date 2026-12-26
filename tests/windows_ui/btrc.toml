@@ -15,7 +15,7 @@ os = ["windows"]
 sdk-header = ["windows.h", "winuser.h"]
 symbols = [
 	"FindWindowExW", "PostMessageW", "GetClientRect", "GetGUIThreadInfo", "GetCurrentProcessId", "GetWindowThreadProcessId",
-	"GetWindowTextLengthW", "GetWindowTextW", "SendMessageW", "GetClassNameW", "RECT", "GUITHREADINFO",
+	"GetWindowTextLengthW", "GetWindowTextW", "SendMessageW", "GetClassNameW", "PeekMessageW", "RECT", "GUITHREADINFO", "MSG",
 ]
 
 [native.bindings.resources]
@@ -26,6 +26,7 @@ cbSize = "size"
 
 [native.bindings.overrides]
 SendMessageW = { status = "none" }
+PeekMessageW = { status = "none", blocking = "", parameters = { arg0 = "handle:MSG", arg1 = "null" } }
 FindWindowExW = { status = "none", result = "nullable_handle:HWND", parameters = { arg0 = "nullable", arg1 = "nullable", arg2 = "wide_text", arg3 = "nullable_wide_text" } }
 GetClientRect = { parameters = { arg1 = "out" } }
 GetGUIThreadInfo = { parameters = { arg1 = "handle:GUITHREADINFO" } }

@@ -141,6 +141,12 @@ bool waitFor(HWND top, u32 loop, bool isThere) {
 	return false;
 }
 
+/// Whether a key or a press still waits for this thread. What another thread sends can come before those that it has posted earlier.
+bool hasInput() {
+	MSG next = MSG();
+	return PeekMessageW(next, PRESS_KEY, RELEASE_KEY, 0) != 0 || PeekMessageW(next, MOVE_POINTER, RELEASE_BUTTON, 0) != 0;
+}
+
 /// Asks the app on its own thread, and goes on when it has answered.
 class Asker {
 	private const MainSender<string> questions;
@@ -211,6 +217,10 @@ void main() {
 		Sound sound = Sound(commands);
 		Atomic<i64> answered = Atomic<i64>(0);
 		MainQueue<string> questions = MainQueue<string>((question) => {
+			if (hasInput()) {
+				kept?.sender.send(question);
+				return;
+			}
 			if (!question.isEmpty) {
 				sound.say(question);
 			}
