@@ -310,8 +310,8 @@ public class Checks {
 		return found;
 	}
 
-	/// It can be seen where each field, switch and slider is, and whether a switch is on: a pixel of its edge, its rail or its mark has at
-	/// least PLACE_CONTRAST with what is around it. That is WCAG 1.4.11. A button and a picker are known by their text. The kinds in `weak` have
+	/// It can be seen where each field, switch, slider and arrow of a row is, and whether a switch is on: a pixel of its edge, its rail or its
+	/// mark has at least PLACE_CONTRAST with what is around it. That is WCAG 1.4.11. A button and a picker are known by their text. The kinds in `weak` have
 	/// lines that the system draws weaker by itself, and aren't looked at.
 	public void places(Vector<ControlKind> weak = []) {
 		for each in self.wholeNodes() {
@@ -323,8 +323,12 @@ public class Checks {
 				case ControlKind.TextField, ControlKind.SearchField:
 					// The middle of its lower edge, below its text.
 					self.place(node, "lower edge", Rect(seen.x + seen.width / 2.0 - 2.0, seen.bottom - 4.0, 4.0, 8.0));
+				case ControlKind.Disclosure:
+					// Without its arrow nobody sees that a row opens.
+					self.place(node, "arrow", seen);
 				case ControlKind.Switch:
-					self.place(node, "edge", seen);
+					// Its left edge, with more of what is around it than of what is in it.
+					self.place(node, "edge", Rect(seen.x - 5.0, seen.y + seen.height / 2.0 - 2.0, 9.0, 4.0));
 					if (node.checked) {
 						self.place(node, "mark", seen.insetBy(Insets.uniform(4.0)));
 					}
@@ -361,7 +365,8 @@ public class Checks {
 	}
 
 	/// The line around a field is seen at its left and its right in the same way, so nothing covers an end of it. A line that a scroll bar
-	/// has there doesn't count, since what is inside and outside of it has to be the same at both ends too.
+	/// has there doesn't count, since what is inside and outside of it has to be the same at both ends too. Only a bar that is right beside
+	/// the field, in the room that the layout left for it, may look different outside.
 	public void ends(View field, string name) {
 		Rect place = self.rectOf(field);
 		f64 middle = place.y + place.height / 2.0;
@@ -373,7 +378,24 @@ public class Checks {
 		// Just inside of the line, before a text can begin.
 		Color first = self.shot.color(place.x + 2.5, middle);
 		Color last = self.shot.color(place.right - 2.5, middle);
-		self.expect(isNear(before, after, 6) && isNear(first, last, 6), f"{name} is {written(first)} on {written(before)} at its left and {written(last)} on {written(after)} at its right");
+		bool isBesideBar = self.barLeftOf(field) <= place.right + 4.0;
+		self.expect((isBesideBar || isNear(before, after, 6)) && isNear(first, last, 6), f"{name} is {written(first)} on {written(before)} at its left and {written(last)} on {written(after)} at its right");
+	}
+
+	/// Where the bar beside the scroll view that has `view` begins, or how wide the window is if there is none. No view lies under its bar.
+	private f64 barLeftOf(View view) {
+		ControlHost host = self.session.host;
+		Handle<View> around = host.tree.parentOf(view.handle);
+		while (host.tree.isValid(around)) {
+			var (isDown, _isAcross) = host.tree.barsOf(around);
+			Rect? shown = isDown ? host.layout.shownOf(host.tree, around) : null;
+			if (shown != null) {
+				self.expect(self.rectOf(view).right <= shown.right + 0.5, f"a view at {self.rectOf(view)} is under the bar that begins at {shown.right}");
+				return shown.right;
+			}
+			around = host.tree.parentOf(around);
+		}
+		return self.size.width;
 	}
 
 	/// Prints which bars the layout has left room for in each scroll view, and where its content is seen.

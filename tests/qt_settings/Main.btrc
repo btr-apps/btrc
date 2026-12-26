@@ -256,7 +256,8 @@ class Try {
 				for each in self.parts {
 					var (name, part) = each;
 					Rect place = seen.rectOf(part);
-					seen.expect(place.x >= 0.0 && place.right <= seen.size.width && place.width >= 16.0, f"{name} is at {place}");
+					// A box of Fusion is 14 points wide.
+					seen.expect(place.x >= 0.0 && place.right <= seen.size.width && place.width >= 14.0, f"{name} is at {place}");
 					if (name == "name") {
 						seen.ends(part, name);
 					}

@@ -68,7 +68,8 @@ class WinUIControls {
 					self.fillButton(tree, node, peer);
 				}
 			case ControlKind.Disclosure:
-				if ((changed & (PROP_BIT_CHECKED | PROP_BIT_ARIA_LABEL | PROP_BIT_TITLE)) != 0) {
+				// A closed row is what a new view begins with, so nothing says that it is one.
+				if (peer.sign == null || (changed & (PROP_BIT_CHECKED | PROP_BIT_ARIA_LABEL | PROP_BIT_TITLE)) != 0) {
 					self.tellOpener(tree, node, peer);
 				}
 			case ControlKind.Switch:

@@ -246,26 +246,29 @@ class QtColors {
 		if (known != null) {
 			return known;
 		}
-		Color found = self.seenSource(kind, [QPaletteColorRole.Window]);
+		Color found = self.seenSource(kind, [QPaletteColorRole.Window], null);
 		self.lineSources[kind] = found;
 		return found;
 	}
 
-	/// What a slider has for the accent, from which a style makes its rail up to the knob. Breeze's own blue is weak on a white card.
+	/// What a slider has for the accent, from which a style makes its rail up to the knob. Breeze's own blue is weak on a white card, and it
+	/// lets some of the rail below show through.
 	Color accentOfRails() {
-		Color found = self.railAccent || self.seenSource(ControlKind.Slider, [QPaletteColorRole.Highlight, QPaletteColorRole.Accent]);
+		Color found = self.railAccent || self.seenSource(ControlKind.Slider, [QPaletteColorRole.Highlight, QPaletteColorRole.Accent], self.lineSourceOf(ControlKind.Slider));
 		self.railAccent = found;
 		return found;
 	}
 
-	/// The color for `roles` that is as near to what a control of `kind` has there as it can be, so that the style's line can be seen.
-	private Color seenSource(ControlKind kind, Vector<QPaletteColorRole> roles) {
+	/// The color for `roles` that is as near to what a control of `kind` has there as it can be, so that the style's line can be seen. The
+	/// control has `window` for `Window`, if that isn't one of them.
+	private Color seenSource(ControlKind kind, Vector<QPaletteColorRole> roles, Color? window) {
 		Color own = self.colorIn(self.paletteWith([]), roles[0]);
 		Color text = self.role(QPaletteColorRole.WindowText);
 		QWidget card = makeQWidget(self.qt);
 		card.setPalette(self.paletteWith([(QPaletteColorRole.Window, self.of(Ink.Elevated) as Color?)]));
 		QWidget sample = sampleOf(self.qt, kind, card);
-		sample.setGeometry(qRectOf(8, 8, 80, 24));
+		// Breeze draws no line around a field that is lower than its text with the room around it.
+		sample.setGeometry(qRectOf(8, 8, 80, 48));
 		QSlider? slider = sample as QSlider?;
 		if (slider != null && roles[0] == QPaletteColorRole.Highlight) {
 			slider.setRange(0, 1);
@@ -274,10 +277,18 @@ class QtColors {
 		i64 low = 0;
 		i64 high = LINE_STEPS;
 		Color found = own;
-		if (!self.isLineSeen(card, sample, kind, roles, own) && self.isLineSeen(card, sample, kind, roles, text)) {
+		@ui Function<bool(Color)> isSeen = (source) => {
+			Vector<(QPaletteColorRole, Color?)> colors = [(QPaletteColorRole.Window, window)];
+			for role in roles {
+				colors.push((role, source as Color?));
+			}
+			sample.setPalette(self.paletteWith(colors));
+			return self.isLineSeen(card, kind);
+		};
+		if (!isSeen(own) && isSeen(text)) {
 			while (high - low > 1) {
 				i64 middle = (low + high) / 2;
-				if (self.isLineSeen(card, sample, kind, roles, mixed(own, text, f64(middle) / f64(LINE_STEPS)))) {
+				if (isSeen(mixed(own, text, f64(middle) / f64(LINE_STEPS)))) {
 					high = middle;
 				} else {
 					low = middle;
@@ -288,11 +299,10 @@ class QtColors {
 		return found;
 	}
 
-	/// Whether the style draws a line for `sample` that can be told from the card and from the window, if `source` is its color for `roles`.
-	/// It looks at the pixels: at the middle row of a box, and at a column of a field or a rail.
-	private bool isLineSeen(QWidget card, QWidget sample, ControlKind kind, Vector<QPaletteColorRole> roles, Color source) {
-		sample.setPalette(self.paletteWith(roles.map<(QPaletteColorRole, Color?)>((role) => (role, source as Color?))));
-		QImage drawn = card.grab(qRectOf(0, 0, 96, 40)).toImage();
+	/// Whether the style draws a line for the control of `kind` in `card` that can be told from the card and from the window. It looks at the
+	/// pixels: at the middle row of a box, and at a column of a field or a rail.
+	private bool isLineSeen(QWidget card, ControlKind kind) {
+		QImage drawn = card.grab(qRectOf(0, 0, 96, 64)).toImage();
 		i32 width = drawn.width();
 		i32 height = drawn.height();
 		bool isAcross = kind == ControlKind.Switch;
