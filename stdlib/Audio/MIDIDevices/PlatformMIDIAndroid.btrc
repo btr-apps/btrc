@@ -1,0 +1,8 @@
+//! PlatformMIDI on Android.
+
+import Library.Audio.MIDIDevices.{MIDIBackend, MIDIManagerBackend};
+
+/// The system's own MIDI.
+@send IMIDIBackend createPlatformMIDIBackend() {
+	return MIDIManagerBackend();
+}

@@ -1,0 +1,77 @@
+# Android's MIDI service, for `Library.Audio.MIDIDevices`.
+[package]
+name = "Library.Audio.MIDIDevices.Android"
+stdlib = ["Library.Core", "Library.Interop.Android"]
+
+# An app has the service through its context. The words "input" and "output" are the device's here: a keyboard has an output port.
+[[native.bindings]]
+module = "Library.Audio.MIDIDevices.Android.RawMIDIManager"
+os = ["android"]
+sdk-jar = ["platforms/android-36/android.jar"]
+symbols = [
+	"android/content/Context.getSystemService(Ljava/lang/String;)Ljava/lang/Object;", "android/content/Context.MIDI_SERVICE",
+	"java/util/Objects.requireNonNull(Ljava/lang/Object;)Ljava/lang/Object;", "android/os/BaseBundle.getString(Ljava/lang/String;)Ljava/lang/String;",
+	"android/media/midi/MidiManager.getDevices", "android/media/midi/MidiManager.openDevice",
+	"android/media/midi/MidiManager.registerDeviceCallback(Landroid/media/midi/MidiManager$DeviceCallback;Landroid/os/Handler;)V",
+	"android/media/midi/MidiManager.unregisterDeviceCallback",
+	"android/media/midi/MidiDeviceInfo.getPorts", "android/media/midi/MidiDeviceInfo.getProperties", "android/media/midi/MidiDeviceInfo.getType",
+	"android/media/midi/MidiDeviceInfo.PROPERTY_MANUFACTURER", "android/media/midi/MidiDeviceInfo.PROPERTY_NAME", "android/media/midi/MidiDeviceInfo.PROPERTY_PRODUCT",
+	"android/media/midi/MidiDeviceInfo.PROPERTY_SERIAL_NUMBER", "android/media/midi/MidiDeviceInfo.TYPE_VIRTUAL",
+	"android/media/midi/MidiDeviceInfo$PortInfo.getName", "android/media/midi/MidiDeviceInfo$PortInfo.getPortNumber",
+	"android/media/midi/MidiDeviceInfo$PortInfo.getType", "android/media/midi/MidiDeviceInfo$PortInfo.TYPE_OUTPUT",
+	"android/media/midi/MidiDevice.openInputPort", "android/media/midi/MidiDevice.openOutputPort", "android/media/midi/MidiDevice.close",
+	"android/media/midi/MidiInputPort.close", "android/media/midi/MidiOutputPort.close",
+	"android/media/midi/MidiSender.connect", "android/media/midi/MidiSender.disconnect",
+	"android/media/midi/MidiReceiver.send([BIIJ)V", "android/media/midi/MidiReceiver.flush",
+]
+
+[native.bindings.resources]
+Context = { module = "Library.Interop.Android.RawAndroidApp" }
+Handler = { module = "Library.Interop.Android.RawAndroidApp" }
+# Any thread can use the service, the devices and their ports.
+MidiManager = { types = ["Landroid/media/midi/MidiManager;"], send = true }
+MidiDeviceInfo = { types = ["Landroid/media/midi/MidiDeviceInfo;"], send = true }
+Bundle = { types = ["Landroid/os/Bundle;", "Landroid/os/BaseBundle;"] }
+# An open device as its listener gets it. `Objects.requireNonNull` gives back the same one as a `MidiDevice`.
+AnyJavaObject = { types = ["Ljava/lang/Object;"], send = true }
+MidiDevice = { types = ["Landroid/media/midi/MidiDevice;"], send = true }
+ByteArray = { types = ["[B"], send = true }
+MidiInputPort = { types = ["Landroid/media/midi/MidiInputPort;", "Landroid/media/midi/MidiReceiver;"], send = true }
+MidiOutputPort = { types = ["Landroid/media/midi/MidiOutputPort;", "Landroid/media/midi/MidiSender;"], send = true }
+
+[native.bindings.overrides]
+"android/content/Context.getSystemService(Ljava/lang/String;)Ljava/lang/Object;" = { result = "nullable_handle:MidiManager" }
+"java/util/Objects.requireNonNull(Ljava/lang/Object;)Ljava/lang/Object;" = { result = "handle:MidiDevice" }
+"android/media/midi/MidiManager.openDevice" = { parameters = { arg1 = "handle:AndroidMIDIOpened", arg2 = "nullable_handle:Handler" } }
+"android/media/midi/MidiManager.registerDeviceCallback(Landroid/media/midi/MidiManager$DeviceCallback;Landroid/os/Handler;)V" = { parameters = { arg0 = "handle:AndroidMIDIChanges", arg1 = "nullable_handle:Handler" } }
+"android/media/midi/MidiManager.unregisterDeviceCallback" = { parameters = { arg0 = "handle:AndroidMIDIChanges" } }
+"android/media/midi/MidiSender.connect" = { parameters = { arg0 = "handle:AndroidMIDIReceiver" } }
+"android/media/midi/MidiSender.disconnect" = { parameters = { arg0 = "handle:AndroidMIDIReceiver" } }
+
+# Without a handler Android calls these on a thread that it doesn't say.
+[[native.bindings.delegates]]
+name = "AndroidMIDIChanges"
+thread = "worker"
+super = "android/media/midi/MidiManager$DeviceCallback"
+methods = [
+	{ name = "added", selector = "onDeviceAdded" },
+	{ name = "removed", selector = "onDeviceRemoved" },
+]
+
+[[native.bindings.delegates]]
+name = "AndroidMIDIOpened"
+thread = "worker"
+protocols = ["android/media/midi/MidiManager$OnDeviceOpenedListener"]
+[[native.bindings.delegates.methods]]
+name = "opened"
+selector = "onDeviceOpened"
+encoding = "(Landroid/media/midi/MidiDevice;)V"
+result = "void"
+params = [{ name = "device", role = "handle", handle = "AnyJavaObject", c-type = "void *" }]
+
+# Each open port has a thread that calls this.
+[[native.bindings.delegates]]
+name = "AndroidMIDIReceiver"
+thread = "worker"
+super = "android/media/midi/MidiReceiver"
+methods = [{ name = "played", selector = "onSend" }]

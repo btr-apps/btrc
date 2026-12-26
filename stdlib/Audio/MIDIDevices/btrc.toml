@@ -1,7 +1,7 @@
 # MIDI devices: keyboards, controllers, synthesizers and other programs, to listen to and to play.
 [package]
 name = "Library.Audio.MIDIDevices"
-stdlib = ["Library.Core", "Library.Audio", "Library.Audio.Devices", "Library.Audio.MIDIDevices.Apple", "Library.Audio.MIDIDevices.Linux", "Library.Audio.MIDIDevices.Windows", "Library.Interop.Posix", "Library.System"]
+stdlib = ["Library.Core", "Library.Audio", "Library.Audio.Devices", "Library.Audio.MIDIDevices.Android", "Library.Audio.MIDIDevices.Apple", "Library.Audio.MIDIDevices.Linux", "Library.Audio.MIDIDevices.Windows", "Library.Interop.Android", "Library.Interop.Posix", "Library.System"]
 
 # Which modules each system has, for Library.Audio.MIDIDevices.
 
@@ -22,7 +22,12 @@ file = "PlatformMIDIWindows.btrc"
 
 [[platform.modules]]
 module = "Library.Audio.MIDIDevices.PlatformMIDI"
-os = ["android", "web"]
+os = ["android"]
+file = "PlatformMIDIAndroid.btrc"
+
+[[platform.modules]]
+module = "Library.Audio.MIDIDevices.PlatformMIDI"
+os = ["web"]
 file = "PlatformMIDINone.btrc"
 
 [[platform.modules]]
@@ -36,3 +41,7 @@ modules = ["SequencerBackend.btrc"]
 [[platform.modules]]
 os = ["windows"]
 modules = ["WinMMBackend.btrc"]
+
+[[platform.modules]]
+os = ["android"]
+modules = ["MIDIManagerBackend.btrc"]
