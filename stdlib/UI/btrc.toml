@@ -593,9 +593,9 @@ symbols = [
 	"CanvasRenderingContext2D.restore", "CanvasRenderingContext2D.roundRect", "CanvasRenderingContext2D.save",
 	"CanvasRenderingContext2D.setFillStyle", "CanvasRenderingContext2D.setFont", "CanvasRenderingContext2D.setLineWidth",
 	"CanvasRenderingContext2D.setStrokeStyle", "CanvasRenderingContext2D.setTransform", "CanvasRenderingContext2D.stroke",
-	"Clipboard.readText", "Clipboard.writeText", "Document.activeElement", "Document.body", "Document.createElement",
+	"Clipboard.readText", "Clipboard.writeText", "DOMRect.width", "Document.activeElement", "Document.body", "Document.createElement",
 	"Document.documentElement", "Document.getElementById", "Document.hasFocus", "Document.head", "Document.hidden",
-	"Document.setTitle", "Element.append", "Element.closest", "Element.firstElementChild", "Element.id",
+	"Document.setTitle", "Element.append", "Element.closest", "Element.firstElementChild", "Element.getBoundingClientRect", "Element.id",
 	"Element.lastElementChild", "Element.matches", "Element.nextElementSibling", "Element.previousElementSibling",
 	"Element.querySelector", "Element.remove", "Element.removeAttribute", "Element.scrollLeft", "Element.scrollTop",
 	"Element.setAttribute", "Element.setClassName", "Element.setId", "Element.setInnerHTML", "Element.setPointerCapture",
@@ -649,12 +649,19 @@ params = [{ name = "time", c-type = "double", type = "f64" }, { name = "context"
 calls = [{ name = "requestFrame", symbol = "Window.requestAnimationFrame", fn = "callback", ctx = "callbackContext" }]
 
 [[native.bindings.callbacks]]
+name = "OnScroll"
+thread = "ui"
+mode = "c"
+params = [{ name = "context", role = "context", c-type = "void *" }]
+calls = [{ name = "listenScroll", symbol = "PlainEventTarget.addEventListener", fn = "callback", ctx = "callbackContext" }]
+
+[[native.bindings.callbacks]]
 name = "OnTask"
 thread = "caller"
 mode = "c"
-params = [{ name = "event", role = "handle", handle = "Event", c-type = "unsigned long" }, { name = "context", role = "context", c-type = "void *" }]
+params = [{ name = "context", role = "context", c-type = "void *" }]
 calls = [
-	{ name = "listenTask", symbol = "EventTarget.addEventListener", fn = "callback", ctx = "callbackContext" },
+	{ name = "listenTask", symbol = "PlainEventTarget.addEventListener", fn = "callback", ctx = "callbackContext" },
 	{ name = "listenPort", symbol = "MessagePort.addEventListener", fn = "callback", ctx = "callbackContext" },
 ]
 
