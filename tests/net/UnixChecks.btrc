@@ -1,5 +1,5 @@
 import Library.Net.UnixSocket;
-import Library.System.{Directory, Path};
+import Library.System.Path;
 import Library.Testing.Expect;
 import NetChecks.Report;
 
@@ -40,13 +40,13 @@ void talksOver(string path) {
 	}
 }
 
+/// The socket is in the folder where the program runs and goes by its name alone, because the path of a Unix socket has at most 103
+/// bytes, and an app on iOS has a folder for temporary files whose path alone is longer.
 public void checkUnixSockets(Report report) {
-	string folder = Directory.makeTempDir("btrc_net_");
-	string path = Path.join(folder, "socket");
+	string path = "btrc_net_socket";
 	if (hostPathStyle() == PathStyle.Windows) {
 		report.check("Unix sockets: a clear error", () => refusesPath(path));
 	} else {
 		report.check("Unix sockets: a line", () => talksOver(path));
 	}
-	Directory.removeAll(folder);
 }

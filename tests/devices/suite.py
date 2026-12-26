@@ -521,6 +521,7 @@ def main(words: list[str]) -> int:
         if Path("/proc").exists():  # a program on the simulator is a process of the Mac itself
             spare_others(words[1])
         started(device(words[1]))
+        unittest.TestCase.maxDiff = None  # the log is all that stays of a failure
         unittest.main(module=None, argv=["tests", *words[2:]], testRunner=unittest.TextTestRunner(resultclass=Lines, stream=sys.stderr))
     name, jobs, names = words[0], int(words[1]), words[2:]
     here = device(name)
