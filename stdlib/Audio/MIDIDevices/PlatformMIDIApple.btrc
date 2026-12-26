@@ -1,0 +1,8 @@
+//! PlatformMIDI on macOS, iOS and iPadOS.
+
+import Library.Audio.MIDIDevices.{CoreMIDIBackend, MIDIBackend};
+
+/// The system's own MIDI.
+@send IMIDIBackend createPlatformMIDIBackend() {
+	return CoreMIDIBackend();
+}

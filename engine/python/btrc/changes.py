@@ -122,7 +122,7 @@ def runs_other_code(types: Types, node: Core) -> bool:
     alone = fn.get("alone")
     return not native and alone is None or bool(fn.get("mutating") and native or fn.get("effects")) or (
         not (alone or makes and makes <= forbids) or own is not None and own.heap or not all(
-            number(types, each) for each in (*given, *(releases.inside(own) if own is not None else ()))))
+            number(types, each) for each in (*given, *(releases.inside(types, own) if own is not None else ()))))
 
 
 def number(types: Types, name: str) -> bool:
@@ -131,7 +131,7 @@ def number(types: Types, name: str) -> bool:
     type = types[name]
     return not (type.reference_counted or type.heap or type.native or type.abstract or isinstance(
         type, UserType) and not type.shape.get("underlying")) and all(
-            number(types, each) for each in releases.inside(type))
+            number(types, each) for each in releases.inside(types, type))
 
 
 def replaces(types: Types, code: Core | list) -> bool:
@@ -206,7 +206,7 @@ def named(types: Types, name: str) -> set[str]:
     """The names of the fields of a structure, and of those in it. What an address leads to is not in it."""
     type = types[name]
     return set() if type.heap or type.native else {*(type.fields if isinstance(type, UserType) else ())}.union(
-        *(named(types, each) for each in releases.inside(type)))
+        *(named(types, each) for each in releases.inside(types, type)))
 
 
 def element(types: Types, place: Core | None) -> set[str] | None:

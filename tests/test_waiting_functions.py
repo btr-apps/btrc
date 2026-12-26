@@ -105,6 +105,7 @@ SOUNDS_ONLY = """
     android/view/ViewGroup.setTouchscreenBlocksFocus android/graphics/Paint$Join.valueOf android/graphics/Paint.setStrokeJoin
     android/content/res/TypedArray.getDrawable android/widget/Switch.setThumbDrawable android/widget/Switch.setTrackDrawable
     android/widget/TextView.getTextCursorDrawable android/widget/ImageView.setImageDrawable
+    android/media/midi/MidiSender.connect android/media/midi/MidiSender.disconnect
     Microsoft.UI.Xaml.Controls.ComboBox.IsDropDownOpen IWinRT_Microsoft_UI_Xaml_Controls_IComboBox_get_IsDropDownOpen
     IWinRT_Microsoft_UI_Xaml_Controls_IComboBox_put_IsDropDownOpen IWinRT_Inside_Microsoft_UI_Xaml_IUIElementOverrides_OnDisconnectVisualChildren
     QDialog.open QtSlot_QDialog_open_call QEvent.setAccepted QtSlot_QEvent_setAccepted_call QLibraryInfo.path

@@ -14,6 +14,7 @@ import errno
 import http.server
 import json
 import os
+import re
 import stat
 import struct
 import tempfile
@@ -46,6 +47,9 @@ const system = (own, memory) => {
 		for (const [to, length] of places) { memory().set(data.subarray(at, at + length), to); at += length; } count(rest.at(-1), data.length); return error; };
 	for (const name of ["fd_write", "fd_pwrite"]) made[name] = (file, list, all, ...rest) => { if (isStream(name, file)) return own[name](file, list, all, ...rest);
 		const body = new Blob(pieces(list, all).map(([from, length]) => memory().slice(from, from + length))), [error] = ask(name, [file, ...rest], body); count(rest.at(-1), error ? 0 : body.size); return error; };
+	const variables = VARIABLES.map((each) => new TextEncoder().encode(each + String.fromCharCode(0)));
+	made.environ_sizes_get = (all, size) => { count(all, variables.length); count(size, variables.reduce((sum, each) => sum + each.length, 0)); return 0; };
+	made.environ_get = (places, at) => { variables.forEach((each, number) => { count(places + number * 4, at); memory().set(each, at); at += each.length; }); return 0; };
 	return made; };
 return { system, arguments: ARGUMENTS,
 	write: (file, piece) => output.push(new Uint32Array([file, piece.length]), piece),
@@ -168,10 +172,11 @@ class Files:
 class Page:
     """Serves one program to a browser of this computer, and waits for its result."""
 
-    def __init__(self, program: Path, arguments: list[str], room: Path, memory: int = 0):
+    def __init__(self, program: Path, arguments: list[str], room: Path, variables: dict[str, str], memory: int = 0):
         self.exit, self.output, self.ended, self.files = 0, b"", threading.Event(), Files(room)
         data = program.read_bytes()
-        ours = OURS.replace("ARGUMENTS", json.dumps(arguments).replace("</", "<\\/"))
+        given = {"ARGUMENTS": arguments, "VARIABLES": [f"{name}={value}" for name, value in variables.items()]}
+        ours = re.sub("|".join(given), lambda at: json.dumps(given[at[0]]).replace("</", "<\\/"), OURS)
         page = web_chrome.page_of(data).decode().replace("<script", f"{ours}<script", 1)
         if memory:  # what `memory-megabytes` in a manifest gives it
             page = page.replace("<title>", f"<meta name='btrc-memory' content='{memory}'><title>", 1)

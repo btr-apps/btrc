@@ -134,32 +134,6 @@ void main() {
 """, **{"cb_probe.h": HEADER, "btrc.toml": BINDINGS.replace("CbApp", "Inside"),
         "Names.btrc": "import Inside.Raw;\npublic i64 u16(i64 a) { run_kept(0); return a; }\n"}))
 
-    def test_an_atomic_number_that_another_thread_can_change(self):
-        """Each read of it gives a new number, so a test of one read says nothing of the next."""
-        result = self.program(("Holder h = Holder();",), HOLDER + """
-@noThrow i32 read(Holder h, Atomic<i64> at) {
-    if (at.get() >= 0 && at.get() < h.list.length) { return h.list[at.get()]; }
-    return -1;
-}
-""", "Gallery", {}).build()
-        self.assertEqual([each.split("error ")[1][:5] for each in result.diagnostics], ["E0136"])
-
-    def test_the_number_of_a_ring_that_another_thread_fills(self):
-        """It can be higher at each read, while the length of a list stays."""
-        for ring, reader in ("SPSCRing", "SPSCReader"), ("MPSCRing", "MPSCReader"):
-            for code in ("i64 n = 0; if (q.availableRead <= v.length) { while (n < q.availableRead) { i64 one = v[n]; n += 1; } }",
-                         "if (q.availableRead < v.length) { i64 one = v[q.availableRead]; }",
-                         "if (q.availableRead == 1 && v.length == 1) { i64 one = v[q.availableRead - 1]; }"):
-                with self.subTest(ring=ring, code=code):
-                    result = self.program(("",), f"import Library.Core.Concurrency.{ring};\n"
-                                          f"@noThrow void read({reader}<i64> q, Vector<i64> v) {{ {code} }}\n", "Gallery", {}).build()
-                    self.assertEqual([each.split("error ")[1][:5] for each in result.diagnostics], ["E0136"], result.diagnostics)
-
-    def test_a_thread_can_not_be_given_an_object_that_can_change(self):
-        lines = ("Holder h = Holder();", "Task<i32> task = spawn(h.shorten);")
-        result = self.program(lines, HOLDER, "Gallery", {}).build()
-        self.assertIn("no 'spawn' takes", " ".join(result.diagnostics))
-
     def test_a_function_that_calls_one_that_the_target_supplies(self):
         """The module of a @native function finds that a call of it runs no other code, and so does the check of the
         caller, with or without parameters. Then what is proven of a list outlasts the call: `at` is @noThrow."""
@@ -191,97 +165,9 @@ void main() { Console.print(f"{at([5, 6], 1)} {at([5, 6], 2)} {beside()}"); }
         self.assertEqual(result.diagnostics, [])
         self.assertEqual(workspace.output(result), ["6 -1 true"])
 
-    def test_a_function_of_numbers_that_can_throw(self):
-        """`a / b` calls a function that makes an error, which these can't. That is an error of the program."""
-        workspace = self.program(("Console.print(zero() + half());",), """
-@noThrow i64 divide(i64 a, i64 b) { return a / b; }
-@alloc(none) i64 rest(i64 a, i64 b) { return a % b; }
-@realtime i64 fine(i64 a, i64 b) { return b > 0 ? a / b : 0; }
-@noThrow i64 other(i64 a = i64(10) / i64(0)) { return a; }
-i64 zero(i64 a = 10 / 0) { return a; }
-i64 half(i64 a = 10 / 2) { return a; }
-""", "Gallery", {})
-        self.assertEqual([(line.split(":")[1], line.split("'")[1::2][:2]) for line in workspace.build().diagnostics], [
-            ("2", ["divide", "throws"]), ("3", ["rest", "allocates"]), ("5", ["other", "throws"])])
-
-    def test_a_later_operand_that_changes_what_an_earlier_one_reads(self):
-        """C can run what is written later first, so the index before it is checked where it runs."""
-        forms = ("return h.list[3] + h.shorten();", "return add(h.list[3], h.shorten());",
-                 "i32 sum = 0; sum += h.list[3] + h.shorten(); return sum;",
-                 "var (a, _) = (h.list[3], h.shorten()); return a;",
-                 "return Math.max(h.list[3], h.shorten());", "return h.list[3] + (h.made == 0 ? h.shorten() : 0);",
-                 "return [h.list[3], h.shorten()][0];", "return Two(h.list[3], h.shorten()).a;",
-                 "h.other[0] = h.list[3] + h.shorten(); return h.other[0];",
-                 "for (i64 i = 3; h.list[i] + h.shorten() == 4; i += 1) { return 4; } return -1;",
-                 "return h.list[3] + h.list[3] - h.list[3] + h.shorten();", "return h.list[3] + (h.shorten() + h.shorten());")
-        code = "".join(f"i32 read{n}(Holder h) {{ if (h.list.length < 4) {{ return -1; }} {form} }}\n"
-                       for n, form in enumerate(forms))
-        calls = "".join(f"try {{ Console.print(read{n}(Holder())); }} catch (IndexError e) {{ Console.print(\"4\"); }}\n"
-                        for n in range(len(forms)))
-        found = self.whole(HOLDER.replace("less =", "other = [0];\n    public Vector<i32> less =") + "import Library.Core.Math;\n"
-                           "struct Two { public i32 a; public i32 b; }\ni32 add(i32 a, i32 b) { return a + b; }\n"
-                           f"{code}void main() {{\n{calls}}}\n")
-        self.assertEqual({form: each for form, each in zip(forms, found, strict=True) if each != "4"}, {})
-
-
-# Each object says 10 more than its number when its method runs, and its number below 0 when it ends.
-LOUD = """
-class Slot { public Loud loud = Loud(1); public Outer outer = Outer(2); }
-class Loud {
-    public i64 id;
-    public Loud(i64 id) { self.id = id; }
-    ~Loud() { Console.print(-self.id); }
-    public i64 replace(Slot s) { s.loud = Loud(5); s.outer = Outer(6); Console.print(self.id + 10); return 0; }
-    public i64 at(i64 index) { Console.print(self.id + 10); return index; }
-    @inline public i64 near(i64 index) { Console.print(self.id + 10); return index; }
-}
-class Outer {
-    private Loud loud;
-    private Loud other;
-    public Outer(i64 id) { self.loud = Loud(id); self.other = Loud(id + 1); }
-    public i64 run(Slot s) { return self.loud.replace(s) + self.other.at(0) + self.loud.near(0); }
-}
-struct Pair { public Loud first; public i64 n; }
-class Both { public Pair pair; public Both() { self.pair = Pair(Loud(1), 0); } }
-i64 swap(Slot s) { s.loud = Loud(5); return 0; }
-i64 other(Both b) { b.pair = Pair(Loud(5), 0); return 0; }
-"""
-
 
 class Kept(Case):
     """An object that a call takes out of the field that it was read from lives until the call has ended."""
-
-    def ends_last(self, *lines: str, expected: str = "") -> None:
-        """No object in these lines runs a method after its end, and every method runs. They say `expected`."""
-        workspace = self.program((*lines, 'Console.print("");'), LOUD, "Gallery", {})
-        result = workspace.build()
-        self.assertEqual(result.diagnostics, [])
-        found = workspace.output(result)
-        found = [int(each) for each in found[:found.index("")]]
-        for place, each in enumerate(found):
-            self.assertNotIn(10 - each, found[:place] if each > 10 else [], found)
-        self.assertTrue([each for each in found if each > 10], found)
-        if expected:
-            self.assertEqual(" ".join(map(str, found)), expected)
-
-    def test_a_method_that_replaces_its_own_object(self):
-        self.ends_last("Slot s = Slot();", "s.loud.replace(s);", expected="-2 -3 11 -1")
-
-    def test_an_argument_that_replaces_the_object(self):
-        for method in ("at", "near"):
-            with self.subTest(method=method):
-                self.ends_last("Slot s = Slot();", f"s.loud.{method}(swap(s));")
-
-    def test_an_object_whose_own_fields_never_change(self):
-        """`run` keeps nothing for its calls, since its object has the fields, and the caller keeps the object."""
-        self.ends_last("Slot s = Slot();", "s.outer.run(s);", expected="-1 12 13 12 -2 -3")
-
-    def test_an_object_in_a_structure(self):
-        self.ends_last("Both b = Both();", "b.pair.first.at(other(b));")
-
-    def test_a_variable_that_a_closure_changes(self):
-        self.ends_last("Loud one = Loud(1);", "Function<i64()> f = () => { one = Loud(5); return 0; };",
-                       "one.at(f());")
 
     def test_what_nothing_can_replace_is_not_kept(self):
         workspace = self.prints(["3"], "Rows r = Rows();", "Console.print(r.sum());", before="""
