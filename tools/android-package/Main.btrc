@@ -51,7 +51,7 @@ void writePackage(string package, Vector<string> libraries, string out, string k
 		addIcon(archive, app.icon);
 	}
 	for each in app.files {
-		archive.add(f"assets/{each.name}", File.readBytes(each.source));
+		archive.add(f"assets/Files/{each.name}", File.readBytes(each.source));
 	}
 	archive.add("classes.dex", writeDex(classes));
 	for folder, data in parts {

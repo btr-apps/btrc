@@ -2,7 +2,7 @@
 [package]
 name = "Library.System"
 native = true
-stdlib = ["Library.Core", "Library.Interop.Posix", "Library.Interop.Apple", "Library.Interop.Windows", "Library.Interop.Web"]
+stdlib = ["Library.Core", "Library.Interop.Posix", "Library.Interop.Android", "Library.Interop.Apple", "Library.Interop.Windows", "Library.Interop.Web"]
 
 # One file per system for each module that differs between them.
 [platform]
