@@ -18,6 +18,17 @@ HeldKeys heldIn(i32 state) {
 	return HeldKeys((state & META_SHIFT) != 0, (state & META_CTRL) != 0, (state & META_ALT) != 0, (state & META_META) != 0);
 }
 
+/// The letter and the modifier keys of `shortcut` as a menu of Android shows them, or 0 for one without a letter, such as an arrow.
+(u16, i32) shortcutOf(string shortcut) {
+	KeyChord? chord = shortcut.isEmpty ? null : KeyChord.parse(shortcut);
+	string key = chord != null ? chord.key : "";
+	if (chord == null || key.length != 1) {
+		return (0, 0);
+	}
+	i32 modifiers = (chord.primary || chord.ctrl ? META_CTRL : 0) | (chord.alt ? META_ALT : 0) | (chord.shift ? META_SHIFT : 0) | (chord.meta ? META_META : 0);
+	return (u16(key.byteAt(0)), modifiers);
+}
+
 /// The name of the key `code`, or "" for one that types what it writes.
 string nameOfKey(i32 code) {
 	switch (code) {

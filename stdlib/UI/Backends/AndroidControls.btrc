@@ -6,8 +6,9 @@ import Library.Geometry.Rect;
 import Library.Image.Color;
 import Library.Interop.Android.RawAndroidApp;
 import Library.UI.Android.RawAndroid;
-import Library.UI.Backends.{AndroidLook, AndroidPeers, AndroidWindow};
+import Library.UI.Backends.{AndroidIcons, AndroidLook, AndroidPeers, AndroidWindow};
 import Library.UI.ControlCatalog;
+import Library.UI.IconCatalog;
 import Library.UI.Inspection;
 import Library.UI.MaterialCatalog;
 import Library.UI.ThemeCatalog;
@@ -31,6 +32,10 @@ const i32 SLIDER_STEPS = 100000;
 const f64 FINGER = 48.0;
 const f64 LONG_CONTROL = 160.0;
 const f64 LONG_FIELD = 200.0;
+/// How large an icon is, by Material, and how far it is from the title of its button.
+const f64 ICON_SIDE = 24.0;
+const f64 ICON_GAP = 8.0;
+const f64 ICON_ROOM = 12.0;
 const f64 LEVEL_WARNING_RATIO = 0.75;
 const f64 LEVEL_CRITICAL_RATIO = 0.9;
 /// The corner of a segment, and the shadows of what lies over the window, in points.
@@ -56,8 +61,10 @@ string textOf(CharSequence? from) {
 	return kind == ControlKind.TextField || kind == ControlKind.SearchField;
 }
 
-AndroidView makeField(Context context, bool isSearch) {
-	AndroidView field = EditText_new(context);
+AndroidView makeField(AndroidLook look, bool isSearch) {
+	AndroidView field = EditText_new(look.context);
+	look.fontOf(TextFont.of(Font.Body)).dress(field);
+	TextView_setTextColor(field, argbOf(look.colorOf(Ink.TextPrimary)));
 	TextView_setInputType(field, TYPES_TEXT);
 	TextView_setSingleLine(field, true);
 	TextView_setImeOptions(field, (isSearch ? RETURN_SEARCHES : RETURN_IS_DONE) | KEEPS_WINDOW);
@@ -83,9 +90,9 @@ AndroidView makeControl(ControlKind kind, AndroidLook look) {
 			TextView_setAllCaps(button, false);
 			return button;
 		case ControlKind.TextField:
-			return makeField(context, false);
+			return makeField(look, false);
 		case ControlKind.SearchField:
-			return makeField(context, true);
+			return makeField(look, true);
 		case ControlKind.Slider:
 			AndroidView slider = SeekBar_new(context);
 			ProgressBar_setMax(slider, SLIDER_STEPS);
@@ -106,7 +113,7 @@ AndroidView makeControl(ControlKind kind, AndroidLook look) {
 			ProgressBar_setMax(bar, SLIDER_STEPS);
 			return bar;
 		case ControlKind.Image:
-			return ImageView_new(context);
+			return View_new(context);
 		case ControlKind.Window, ControlKind.Viewport, ControlKind.Grid, ControlKind.Surface, ControlKind.Toolbar, ControlKind.Popover, ControlKind.Dialog, ControlKind.Canvas, ControlKind.WebView, ControlKind.Form, ControlKind.Section, ControlKind.Row:
 			AndroidView group = FrameLayout_new(context);
 			ViewGroup_setClipChildren(group, kind == ControlKind.Viewport);
@@ -134,6 +141,8 @@ Size sizeOfView(ControlKind kind, AndroidView view, bool isInRow, f64 density) {
 			return Size(LONG_CONTROL, height);
 		case ControlKind.Slider:
 			return Size(LONG_CONTROL, isInRow ? height : Math.max(FINGER, height));
+		case ControlKind.Image:
+			return Size(ICON_SIDE, ICON_SIDE);
 		case ControlKind.TextField, ControlKind.SearchField:
 			// Without a width it is as wide as what a person has typed.
 			return Size(LONG_FIELD, height);
@@ -199,6 +208,26 @@ void showText(ViewTree tree, Handle<View> handle, ControlKind kind, AndroidView 
 		}
 	} else if ((dirty & PROP_BIT_PLACEHOLDER) != 0) {
 		TextView_setHint(view, tree.placeholderOf(handle));
+	}
+}
+
+/// Shows the icon of a button before its title. One without a title is as large as a finger.
+void showIcon(ViewTree tree, Handle<View> handle, AndroidView view, AndroidLook look) {
+	IconKind icon = tree.iconOf(handle);
+	Resources? resources = Context_getResources(look.context);
+	if (resources == null) {
+		return;
+	}
+	Drawable? shown = icon != IconKind.None ? drawableOf(resources, icon, i32(Math.round(ICON_SIDE * look.density)), TextView_getCurrentTextColor(view)) : null;
+	TextView_setCompoundDrawablesRelativeWithIntrinsicBounds(view, shown, null, null, null);
+	bool isAlone = shown != null && shownTitle(tree, handle).isEmpty;
+	TextView_setCompoundDrawablePadding(view, isAlone ? 0 : i32(Math.round(ICON_GAP * look.density)));
+	if (isAlone) {
+		i32 room = i32(Math.round(ICON_ROOM * look.density));
+		i32 least = i32(Math.round(FINGER * look.density));
+		View_setPadding(view, room, room, room, room);
+		TextView_setMinWidth(view, least);
+		View_setMinimumWidth(view, least);
 	}
 }
 
@@ -326,6 +355,9 @@ void showProps(ViewTree tree, Handle<View> handle, ControlKind kind, AndroidView
 				placeButton(view, look, place);
 			}
 			showText(tree, handle, kind, view, look, dirty);
+			if ((dirty & (PROP_BIT_ICON | PROP_BIT_TITLE | PROP_BIT_FOREGROUND)) != 0) {
+				showIcon(tree, handle, view, look);
+			}
 		case ControlKind.Picker:
 			if ((dirty & (PROP_BIT_OPTIONS | PROP_BIT_SELECTED_INDEX)) != 0) {
 				showOptions(tree, handle, view, look, dirty);

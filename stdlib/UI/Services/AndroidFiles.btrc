@@ -1,0 +1,216 @@
+//! AndroidFiles: the files that a person has chosen on Android. They have an address that only Android understands, and no path.
+
+import Library.Core.Reactive.Background;
+import Library.Interop.Posix.FileDescriptor;
+import Library.System.{Directory, File, Path};
+import Library.UI.Android.RawAndroid;
+import Library.UI.Services.PickedFile;
+
+/// `Intent.FLAG_GRANT_READ_URI_PERMISSION` and `FLAG_GRANT_WRITE_URI_PERMISSION`.
+const i32 MAY_READ = 1;
+const i32 MAY_WRITE = 2;
+/// What a provider of files calls the kind of a folder.
+const string FOLDER_KIND = "vnd.android.document/directory";
+const string NAME_COLUMN = "_display_name";
+const string SIZE_COLUMN = "_size";
+const string KIND_COLUMN = "mime_type";
+
+/// What Android says about an address.
+struct AddressFacts {
+	const string name;
+	const i64? size;
+	const bool isFolder;
+	const bool isThere;
+}
+
+/// Opens the file at `address`, to read it with `"r"`, or to write it from its start with `"wt"`.
+@send FileDescriptor openAddress(ContentResolver files, Uri address, string mode) {
+	ParcelFileDescriptor? opened = ContentResolver_openFileDescriptor(files, address, mode);
+	if (opened == null) {
+		throw PlatformError("ContentResolver.openFileDescriptor", path = Uri_toString(address) || "", kind = ErrorKind.NotFound);
+	}
+	try {
+		return FileDescriptor(ParcelFileDescriptor_detachFd(opened));
+	} finally {
+		opened.close();
+	}
+}
+
+/// Goes to `offset` in `file`. What comes from another app or from a network can be a pipe, whose bytes can only be read one after the other.
+@send void goTo(FileDescriptor file, i64 offset, MemoryRange<u8> room) {
+	if (offset == 0) {
+		return;
+	}
+	try {
+		file.seek(offset, 0);
+		return;
+	} catch (PlatformError ignored) {}
+	i64 left = offset;
+	while (left > 0) {
+		i64 got = file.readBytes(room.subrange(0, Math.min(room.length, left)));
+		if (got == 0) {
+			return;
+		}
+		left -= got;
+	}
+}
+
+@send void readAddress(ContentResolver files, Uri address, i64 offset, i64 length, @send Function<void(const MemoryRange<u8>)> take) {
+	FileDescriptor file = openAddress(files, address, "r");
+	try {
+		MemoryRange<u8> room = MemoryRange.allocate<u8>(PART_BYTES);
+		goTo(file, offset, room);
+		i64 left = length;
+		while (left > 0) {
+			i64 got = file.readBytes(room.subrange(0, Math.min(room.length, left)));
+			if (got == 0) {
+				return;
+			}
+			take(room.subrange(0, got));
+			left -= got;
+		}
+	} finally {
+		file.close();
+	}
+}
+
+@send void writeAll(FileDescriptor file, const MemoryRange<u8> part) {
+	i64 done = 0;
+	while (done < part.length) {
+		done += file.writeBytes(part.sliceFrom(done));
+	}
+}
+
+/// Puts what `next` gives in place of the content of `address`. Android empties a file when it opens it for that, so all of it is written
+/// beside it first, and an error of `next` leaves the old content.
+@send void writeAddress(ContentResolver files, Uri address, @send Function<const MemoryRange<u8>?()> next) {
+	string folder = Directory.makeTempDir();
+	try {
+		string path = Path.join(folder, "content");
+		File.replace(path, () => next());
+		File from = File.openRead(path);
+		try {
+			FileDescriptor file = openAddress(files, address, "wt");
+			try {
+				MemoryRange<u8> room = MemoryRange.allocate<u8>(PART_BYTES);
+				i64 got = from.read(room);
+				while (got > 0) {
+					writeAll(file, room.subrange(0, got));
+					got = from.read(room);
+				}
+			} finally {
+				file.close();
+			}
+		} finally {
+			from.close();
+		}
+	} finally {
+		Directory.removeAll(folder);
+	}
+}
+
+@send i32 columnOf(Cursor found, string name) {
+	return Cursor_getColumnIndex(found, name);
+}
+
+/// Asks the app that has the file at `address` for its name, its size and its kind.
+@send AddressFacts lookAt(ContentResolver files, Uri address) {
+	string last = Uri_getLastPathSegment(address) || "";
+	Cursor? found = null;
+	try {
+		found = ContentResolver_query(files, address, null, null, null);
+	} catch (PlatformError ignored) {
+		// The app may not have it any more.
+	}
+	if (found == null) {
+		return AddressFacts(last, null, false, false);
+	}
+	Cursor rows = found;
+	try {
+		if (!Cursor_moveToFirst(rows)) {
+			return AddressFacts(last, null, false, false);
+		}
+		i32 name = columnOf(rows, NAME_COLUMN);
+		i32 size = columnOf(rows, SIZE_COLUMN);
+		i32 kind = columnOf(rows, KIND_COLUMN);
+		bool isFolder = kind >= 0 && Cursor_getString(rows, kind) == FOLDER_KIND;
+		string? shown = name >= 0 ? Cursor_getString(rows, name) : null;
+		return AddressFacts(shown || last, size >= 0 && !isFolder && !Cursor_isNull(rows, size) ? Cursor_getLong(rows, size) : null, isFolder, true);
+	} finally {
+		try {
+			Cursor_close(rows);
+		} catch (IError ignored) {}
+		rows.close();
+	}
+}
+
+/// The content of a file that a person has chosen.
+class AddressContent implements IPickedContent {
+	private const ContentResolver files;
+	const Uri address;
+
+	AddressContent(ContentResolver files, Uri address) {
+		self.files = files;
+		self.address = address;
+	}
+
+	public Run read(i64 offset, i64? length, @send Function<void(const MemoryRange<u8>)> take, @ui Function<void()> done) {
+		ContentResolver files = self.files;
+		Uri address = self.address;
+		return Run.start<bool>(() => {
+			readAddress(files, address, offset, length || I64_MAX, take);
+			return true;
+		}, (_isRead) => {
+			done();
+		});
+	}
+
+	public Run write(@send Function<const MemoryRange<u8>?()> next, @ui Function<void()> done) {
+		ContentResolver files = self.files;
+		Uri address = self.address;
+		return Run.start<bool>(() => {
+			writeAddress(files, address, next);
+			return true;
+		}, (_isWritten) => {
+			done();
+		});
+	}
+
+	/// Asks Android to let the app have the file after its next start too, and gives its address.
+	public string? keep() {
+		bool isKept = false;
+		for rights in [MAY_READ | MAY_WRITE, MAY_READ] {
+			try {
+				if (!isKept) {
+					ContentResolver_takePersistableUriPermission(self.files, self.address, rights);
+					isKept = true;
+				}
+			} catch (PlatformError ignored) {
+				// The app that has the file doesn't give so much.
+			}
+		}
+		return isKept ? Uri_toString(self.address) : null;
+	}
+}
+
+/// Gives `answer` the files at `addresses` in their order. With `isThere`, only those that exist. A job looks at them, since they can be on
+/// a network.
+void answerAddresses(ContentResolver files, Vector<Uri> addresses, bool isThere, @ui Function<void(Vector<PickedFile>)> answer) {
+	Vector<PickedFile> found = [];
+	answerNext(files, addresses, 0, isThere, found, answer);
+}
+
+void answerNext(ContentResolver files, Vector<Uri> addresses, i64 place, bool isThere, Vector<PickedFile> found, @ui Function<void(Vector<PickedFile>)> answer) {
+	if (place >= addresses.length) {
+		answer(found);
+		return;
+	}
+	Uri address = addresses[place];
+	Run.start<AddressFacts>(() => lookAt(files, address), (facts) => {
+		if (facts.isThere || !isThere) {
+			found.push(PickedFile(facts.name, AddressContent(files, address), facts.size, null, facts.isFolder));
+		}
+	}).whenDone((_run) => {
+		answerNext(files, addresses, place + 1, isThere, found, answer);
+	});
+}

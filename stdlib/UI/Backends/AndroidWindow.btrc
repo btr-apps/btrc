@@ -1,7 +1,9 @@
 //! AndroidWindow: the activity that shows a window of an app, how large it is, and what covers its edges.
+//!
+//! A window can also wait for its activity. Its views are made with another one then, and made again when its own comes.
 
 import Library.Geometry.Rect;
-import Library.Interop.Android.RawAndroidApp;
+import Library.Interop.Android.{RawAndroidApp, RawNDK};
 import Library.UI.Android.RawAndroid;
 import Library.UI.Backends.AndroidLook;
 import Library.UI.ThemeCatalog;
@@ -16,6 +18,8 @@ const i32 AS_LARGE_AS_PARENT = -1;
 const i32 AT_TOP_LEFT = 0x33;
 /// `View.NO_ID`.
 const i32 NO_ID = -1;
+/// The first version of Android that asks an app beforehand whether it wants to hear of the gesture for back.
+const i32 HAS_BACK_GESTURE = 33;
 
 /// What an activity tells of its window. All of it may run the app's code.
 struct AndroidWindowEvents {
@@ -26,7 +30,9 @@ struct AndroidWindowEvents {
 }
 
 class AndroidWindow {
-	const Activity activity;
+	private const Activity activity;
+	/// Has Android make the activity, or null when it's there.
+	private const @ui Function<void()>? start;
 	private const SystemWindow window;
 	/// The view that has all others.
 	const AndroidView root;
@@ -37,19 +43,25 @@ class AndroidWindow {
 	private i64 width = 0;
 	private i64 height = 0;
 	private WindowInsets? covers = null;
+	/// Hears of the gesture for back while something is open that it closes.
+	private AndroidBack? back = null;
 
-	AndroidWindow(Activity activity, string title) {
+	/// With `start` the window only borrows `activity`, and `show` calls it.
+	AndroidWindow(Activity activity, string title, @ui Function<void()>? start = null) {
 		self.activity = activity;
+		self.start = start;
 		SystemWindow? window = Activity_getWindow(activity);
 		if (window == null) {
 			throw PlatformError("Activity.getWindow", -1);
 		}
 		self.window = window;
-		Activity_requestWindowFeature(activity, FEATURE_NO_TITLE());
-		Activity_setTitle(activity, title);
-		Window_setStatusBarColor(window, 0);
-		Window_setNavigationBarColor(window, 0);
-		Window_setNavigationBarContrastEnforced(window, false);
+		if (start == null) {
+			Activity_requestWindowFeature(activity, FEATURE_NO_TITLE());
+			Activity_setTitle(activity, title);
+			Window_setStatusBarColor(window, 0);
+			Window_setNavigationBarColor(window, 0);
+			Window_setNavigationBarContrastEnforced(window, false);
+		}
 		AndroidView root = FrameLayout_new(contextOf(window));
 		self.root = root;
 		// The app's own state says what a view shows. What Android had kept of the old views would write over it.
@@ -91,6 +103,11 @@ class AndroidWindow {
 	}
 
 	void show() {
+		@ui Function<void()>? start = self.start;
+		if (start != null) {
+			start();
+			return;
+		}
 		Activity_setContentView(self.activity, self.root);
 		View_requestFocus(self.root);
 	}
@@ -161,10 +178,52 @@ class AndroidWindow {
 		}
 	}
 
+	/// Ends the activity soon, and with it the window.
+	void finish() {
+		if (self.start == null) {
+			Activity_finish(self.activity);
+		}
+	}
+
+	/// How many pixels the shorter side of the display has.
+	f64 shorterSideOfDisplay {
+		get {
+			Display? display = self.display;
+			return display != null ? f64(Math.min(Display_getWidth(display), Display_getHeight(display))) : 0.0;
+		}
+	}
+
+	/// Has `went` hear when a person goes back, in place of Android, or nobody for null. Older versions send a key for it.
+	void setBack(@ui Function<void()>? went) {
+		if ((went != null) == (self.back != null) || self.start != null || android_get_device_api_level() < HAS_BACK_GESTURE) {
+			return;
+		}
+		OnBackInvokedDispatcher? source = Activity_getOnBackInvokedDispatcher(self.activity);
+		AndroidBack? before = self.back;
+		if (source == null) {
+			return;
+		}
+		if (before != null) {
+			OnBackInvokedDispatcher_unregisterOnBackInvokedCallback(source, before);
+			before.close();
+			self.back = null;
+		} else if (went != null) {
+			@ui Function<void()> tell = went;
+			AndroidBack made = AndroidBack(() => {
+				try {
+					tell();
+				} catch (IError ignored) {}
+			});
+			self.back = made;
+			OnBackInvokedDispatcher_registerOnBackInvokedCallback(source, 0, made);
+		}
+	}
+
 	/// Lets go of the activity, which is gone or going.
 	@closes @noThrow void close() {
 		self.events = null;
 		try {
+			self.setBack(null);
 			View_removeOnLayoutChangeListener(self.root, self.layouts);
 			View_setOnApplyWindowInsetsListener(self.root, null);
 		} catch (IError ignored) {}

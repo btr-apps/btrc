@@ -9,7 +9,7 @@ import Library.Geometry.{Point, Rect};
 import Library.Image.Color;
 import Library.Interop.Android.RawAndroidApp;
 import Library.UI.Android.RawAndroid;
-import Library.UI.Backends.{AndroidControls, AndroidEvents, AndroidFrames, AndroidInput, AndroidKeyNames, AndroidLook, AndroidPeers, AndroidSliders, AndroidText, AndroidWindow, UIBackend};
+import Library.UI.Backends.{AndroidCapture, AndroidControls, AndroidEvents, AndroidFrames, AndroidInput, AndroidKeyNames, AndroidLook, AndroidMenus, AndroidPainter, AndroidPeers, AndroidSliders, AndroidText, AndroidWindow, UIBackend};
 import Library.UI.ControlCatalog;
 import Library.UI.FrameBuffer;
 import Library.UI.Input.Keymap;
@@ -24,7 +24,7 @@ import Library.UI.Virtual.ViewportMode;
 const f64 SAME_PLACE = 0.01;
 const u64 TEXT_BITS = PROP_BIT_TEXT | PROP_BIT_TITLE | PROP_BIT_FONT;
 
-public class AndroidBackend implements IUIBackend {
+public class AndroidBackend implements IUIBackend, IFrameCapture {
 	private HandleMap<View, NodePeer> peers = HandleMap<View, NodePeer>();
 	private HandleMap<View, NodePlace> places = HandleMap<View, NodePlace>();
 	private AndroidWindow window;
@@ -32,7 +32,10 @@ public class AndroidBackend implements IUIBackend {
 	private const AndroidTextMeasurer measurer;
 	private AndroidEvents? events = null;
 	private AndroidFrames? frames = null;
-	private const AndroidInput input = AndroidInput();
+	private AndroidInput? input = null;
+	private AndroidMenus? menus = null;
+	/// The dialogs and popovers, open or not, which a person leaves by going back.
+	private const Vector<Handle<View>> layers = [];
 	/// Who gets what a person does in the window.
 	@weak UISession? session = null;
 	private Handle<View> windowNode = Handle();
@@ -46,14 +49,17 @@ public class AndroidBackend implements IUIBackend {
 	private i64 batches = 0;
 	public bool isClosed { get; private set; } = false;
 
-	AndroidBackend(Activity activity, string title) {
-		AndroidWindow window = AndroidWindow(activity, title);
+	/// With `start` the window waits for its activity, and only borrows `activity`. `showWindow` calls `start`.
+	AndroidBackend(Activity activity, string title, @ui Function<void()>? start = null) {
+		AndroidWindow window = AndroidWindow(activity, title, start);
 		self.window = window;
 		AndroidLook look = AndroidLook(window.context, AndroidLook.chosenIn(window.context));
 		self.look = look;
 		self.measurer = AndroidTextMeasurer(look);
 		self.measurer.sizeOfView = (handle) => @weak(self)?.sizeOf(handle) || Size(FINGER, FINGER);
 		self.events = AndroidEvents(self);
+		self.menus = AndroidMenus((view) => @weak(self)?.nodeOf(view) || Handle());
+		self.input = AndroidInput((at) => @weak(self)?.openMenu(at) == true);
 		self.frames = AndroidFrames((seenAt) => {
 			@weak(self)?.showFrame(seenAt);
 		});
@@ -72,6 +78,7 @@ public class AndroidBackend implements IUIBackend {
 			View_setOnTouchListener(self.window.root, events.touches);
 			View_addOnUnhandledKeyEventListener(self.window.root, events.keys);
 		}
+		self.menus?.listen(self.window.root);
 	}
 
 	public UIBackendKind backendKind { get => UIBackendKind.AndroidView; }
@@ -94,6 +101,8 @@ public class AndroidBackend implements IUIBackend {
 
 	f64? rate { get => self.window.rate; }
 	f64 density { get => self.look.density; }
+	/// How long the shorter side of the display is, in points.
+	f64 shorterSideOfDisplay { get => self.window.shorterSideOfDisplay / self.look.density; }
 
 	private void ensureOpen() {
 		if (self.isClosed) {
@@ -122,8 +131,9 @@ public class AndroidBackend implements IUIBackend {
 		self.window.show();
 	}
 
-	/// An app on Android stays until the person or the system ends it.
-	public void closeWindow() {}
+	public void closeWindow() {
+		self.window.finish();
+	}
 
 	@noThrow public void askForFrame() {
 		self.frames?.ask();
@@ -149,6 +159,33 @@ public class AndroidBackend implements IUIBackend {
 			session.report(error);
 		}
 		session.showFrame(seenAt);
+		quietly(() => {
+			self.window.setBack(!self.hasOpenLayer ? null : () => {
+				@weak(self)?.goBack();
+			});
+		});
+	}
+
+	private bool hasOpenLayer {
+		get {
+			UISession? session = self.live;
+			for layer in self.layers {
+				if (session != null && session.host.tree.isValid(layer) && session.host.isShown(layer)) {
+					return true;
+				}
+			}
+			return false;
+		}
+	}
+
+	/// Leaves the dialog or the popover in front, as Escape does.
+	private void goBack() {
+		self.live?.pressKey(KeyChord(KeyName.of("escape")));
+	}
+
+	public void captureFrame(FrameBuffer into) {
+		self.ensureOpen();
+		captureView(self.window.root, self.look.density, into);
 	}
 
 	/// Tells the session how large the window is and what covers it, and what its display can do.
@@ -258,7 +295,10 @@ public class AndroidBackend implements IUIBackend {
 			}
 		}
 		self.places[handle] = NodePlace(Handle(), null);
-		self.peers[handle] = NodePeer(kind, view, scroll != null ? scroll.document : view, scroll);
+		self.peers[handle] = NodePeer(kind, view, scroll != null ? scroll.document : view, scroll, kind == ControlKind.Canvas || kind == ControlKind.Image ? AndroidPainter(view, self.look) : null);
+		if (kind == ControlKind.Dialog || kind == ControlKind.Popover) {
+			self.layers.push(handle);
+		}
 		self.windowNode = kind == ControlKind.Window ? handle : self.windowNode;
 	}
 
@@ -270,6 +310,8 @@ public class AndroidBackend implements IUIBackend {
 		self.windowNode = self.windowNode == handle ? Handle() : self.windowNode;
 		self.focusShown = self.focusShown == handle ? Handle() : self.focusShown;
 		self.sliders.forget(handle);
+		self.menus?.forget(handle);
+		self.layers.removeWhere((layer) => layer == handle);
 		if (place != null) {
 			self.leaveScroll(place.parent, handle);
 		}
@@ -289,6 +331,8 @@ public class AndroidBackend implements IUIBackend {
 		self.places.clear();
 		self.focusShown = Handle();
 		self.sliders.clear();
+		self.menus?.clear();
+		self.layers.clear();
 	}
 
 	private void leaveScroll(Handle<View> parent, Handle<View> child) {
@@ -314,6 +358,9 @@ public class AndroidBackend implements IUIBackend {
 		self.places[child] = NodePlace(parent, self.rectOf(child));
 		above.scroll.children?.push(child);
 		ViewGroup_addView_2(above.inside, peer.view, FrameLayout_LayoutParams_new(0, 0, AT_TOP_LEFT));
+		if (above.kind == ControlKind.Section && peer.kind == ControlKind.Label) {
+			View_setAccessibilityHeading(peer.view, true);
+		}
 	}
 
 	public void detachChild(Handle<View> parent, Handle<View> child) {
@@ -367,6 +414,10 @@ public class AndroidBackend implements IUIBackend {
 		} finally {
 			self.isShowing = false;
 		}
+		if (peer.painter != null && (dirtyMask & (PROP_BIT_IMAGE | PROP_BIT_ICON | PROP_BIT_FOREGROUND)) != 0) {
+			peer.painter?.showImage(tree.imageOf(handle), tree.imageFitOf(handle), tree.iconOf(handle), argbOf(tree.foregroundOf(handle) || self.look.colorOf(Ink.TextPrimary)));
+			peer.painter?.showCanvas(tree.drawingOf(handle));
+		}
 		if (peer.kind == ControlKind.Label && (dirtyMask & TEXT_BITS) != 0) {
 			self.measurer.forget(handle);
 		}
@@ -385,8 +436,17 @@ public class AndroidBackend implements IUIBackend {
 		}
 	}
 
-	public void setMenu(Handle<View> _handle, @ui Function<Vector<Command>(Point?)>? _shown, Commands _commands) {
+	public void setMenu(Handle<View> handle, @ui Function<Vector<Command>(Point?)>? shown, Commands commands) {
 		self.ensureOpen();
+		NodePeer? peer = self.peers[handle];
+		if (peer != null) {
+			self.menus?.set(handle, isUsedControl(peer.kind) && !isTextControl(peer.kind) ? peer.view : null, shown, commands);
+		}
+	}
+
+	private bool openMenu(Point at) {
+		UISession? session = self.live;
+		return session != null && self.menus?.openAt(session.host, self.window.root, at, self.look.density) == true;
 	}
 
 	// Where they are.
@@ -445,6 +505,7 @@ public class AndroidBackend implements IUIBackend {
 			return;
 		}
 		self.placeView(handle, peer, known.parent, Rect(x, y, width, height));
+		peer.painter?.setSize(Size(width, height));
 		ScrollPeer? scroll = peer.scroll;
 		if (scroll != null) {
 			self.showContent(handle, scroll, Size(scroll.across.content, scroll.down.content), Point(scroll.across.shown, scroll.down.shown));
@@ -555,7 +616,7 @@ public class AndroidBackend implements IUIBackend {
 		}
 		try {
 			Handle<View> node = self.nodeOf(view);
-			self.input.touch(session, view, event, node == self.windowNode ? Point() : self.originIn(node), self.look.density);
+			self.input?.touch(session, view, event, node == self.windowNode ? Point() : self.originIn(node), self.look.density);
 		} catch (IError error) {
 			session.report(error);
 		}
@@ -804,6 +865,8 @@ public class AndroidBackend implements IUIBackend {
 		} catch (IError ignored) {}
 		self.events?.close();
 		self.events = null;
+		self.input?.close();
+		self.menus?.close();
 		self.window.close();
 	}
 
@@ -815,6 +878,7 @@ public class AndroidBackend implements IUIBackend {
 /// Takes the view of `peer` out of its parent. Its id is no node's any more, so what it still tells reaches nobody.
 void endPeer(NodePeer peer) {
 	peer.scroll?.end();
+	peer.painter?.close();
 	if (peer.kind == ControlKind.Window) {
 		return;
 	}

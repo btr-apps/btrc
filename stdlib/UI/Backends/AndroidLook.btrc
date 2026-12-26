@@ -28,6 +28,19 @@ const u8 SELECTION_ALPHA = 0x33;
 /// What an opaque color has at least against the accent to be read on it.
 const f64 ENOUGH_CONTRAST = 4.5;
 
+/// What Android always has, such as a constant of an enum, though its class files don't say so.
+T always<T>(T? found) {
+	if (found == null) {
+		throw PlatformError("valueOf", -1);
+	}
+	return found;
+}
+
+/// A picture without a color, `width` by `height` pixels large.
+Bitmap emptyBitmap(i32 width, i32 height) {
+	return Bitmap_createBitmap_1(width, height, always(Bitmap_Config_valueOf("ARGB_8888")));
+}
+
 bool hasCards() {
 	return android_get_device_api_level() >= HAS_CARDS;
 }
@@ -259,11 +272,21 @@ class AndroidLook {
 
 	private Drawable circle(Color color, f64 room) {
 		Drawable made = GradientDrawable_new();
-		i32 size = i32(Math.round((SWITCH_HEIGHT - 2.0 * room) * self.density));
+		i32 size = i32(Math.round(SWITCH_HEIGHT * self.density));
 		GradientDrawable_setColor(made, argbOf(color));
 		GradientDrawable_setCornerRadius(made, f32(size));
 		GradientDrawable_setSize(made, size, size);
-		return InsetDrawable_new(made, i32(Math.round(room * self.density)));
+		// Half of a line that nobody sees leaves the room free.
+		GradientDrawable_setStroke(made, i32(Math.round(2.0 * room * self.density)), 0);
+		self.overlap(made);
+		return made;
+	}
+
+	/// Lets the thumb of a switch reach over the middle of it. Android makes a switch at least twice as wide as its thumb, without this
+	/// room of both.
+	private void overlap(Drawable part) {
+		i32 room = i32(Math.round((SWITCH_HEIGHT - SWITCH_WIDTH * 0.5) * self.density));
+		GradientDrawable_setPadding(part, room, 0, room, 0);
 	}
 
 	private Drawable pill(Color color, Color line) {
@@ -272,6 +295,7 @@ class AndroidLook {
 		GradientDrawable_setStroke(made, i32(Math.round(2.0 * self.density)), argbOf(line));
 		GradientDrawable_setCornerRadius(made, f32(SWITCH_HEIGHT * self.density));
 		GradientDrawable_setSize(made, i32(Math.round(SWITCH_WIDTH * self.density)), i32(Math.round(SWITCH_HEIGHT * self.density)));
+		self.overlap(made);
 		return made;
 	}
 

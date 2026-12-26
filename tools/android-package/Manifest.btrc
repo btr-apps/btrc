@@ -66,7 +66,7 @@ public MemoryRange<u8> writeManifest(AppFacts app, JavaClass activity, bool uses
 		inApp.push(Element("meta-data", [nameOf(f"btrc.asks.{word}"), Attribute.ofText("value", 0x01010024, reason)]));
 	}
 	inApp.push(Element("activity", [
-		nameOf(activity.name.replace("/", ".")), Attribute.ofTruth("exported", 0x01010010, true), Attribute.ofNumber("launchMode", 0x0101001D, 2),
+		nameOf(activity.name.replace("/", ".")), Attribute.ofTruth("exported", 0x01010010, true),
 		Attribute.ofFlags("configChanges", 0x0101001F, CHANGES), Attribute.ofFlags("windowSoftInputMode", 0x0101022B, RESIZE), Attribute.ofTruth("resizeableActivity", 0x010104F6, true),
 	], [
 		Element("intent-filter", [], [

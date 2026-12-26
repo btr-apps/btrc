@@ -7,7 +7,7 @@
 import Library.Core.Collections.Handle;
 import Library.Geometry.Point;
 import Library.UI.Android.RawAndroid;
-import Library.UI.Backends.{AndroidControls, AndroidKeyNames};
+import Library.UI.Backends.{AndroidControls, AndroidKeyNames, AndroidWindow};
 import Library.UI.ControlCatalog;
 import Library.UI.Input.HeldKeys;
 import Library.UI.Inspection;
@@ -21,6 +21,8 @@ const i32 TOUCH_MOVE = 2;
 const i32 TOUCH_CANCEL = 3;
 const i32 TOUCH_SECOND_DOWN = 5;
 const i32 TOUCH_SECOND_UP = 6;
+/// `MotionEvent.BUTTON_SECONDARY` and `BUTTON_STYLUS_PRIMARY`, which open a menu.
+const i32 SECOND_BUTTONS = 0x2 | 0x20;
 /// A finger that moves farther than this doesn't tap.
 const f64 TAP_ROOM = 8.0;
 const i64 NANOS_IN_A_MILLISECOND = 1000000;
@@ -51,13 +53,67 @@ Handle<View> dragTakerAt(ControlHost host, Handle<View> target) {
 	return Handle();
 }
 
+/// Tells when a finger has rested as long as a person has set for a long press.
+class AndroidHold {
+	private const AndroidMessages messages;
+	private const Handler loop;
+
+	AndroidHold(Function<void()> held) {
+		Looper? looper = Looper_getMainLooper();
+		if (looper == null) {
+			throw PlatformError("Looper.getMainLooper", -1);
+		}
+		AndroidMessages messages = AndroidMessages((_message) => {
+			quietly(held);
+			return true;
+		});
+		self.messages = messages;
+		self.loop = Handler_new(looper, messages);
+	}
+
+	void start() {
+		Handler_sendEmptyMessageDelayed(self.loop, 0, i64(ViewConfiguration_getLongPressTimeout()));
+	}
+
+	void stop() {
+		Handler_removeMessages(self.loop, 0);
+	}
+
+	@closes @noThrow void close() {
+		try {
+			self.stop();
+		} catch (IError ignored) {}
+		self.messages.close();
+	}
+}
+
 class AndroidInput {
+	/// Opens the menu at a point of the window, and returns whether there is one.
+	private const @ui Function<bool(Point)> openMenu;
+	private AndroidHold? hold = null;
+	/// The view that the finger is on.
+	private AndroidView? touched = null;
 	private FingerPhase phase = FingerPhase.Away;
 	private Point start = Point();
 	/// How far apart two fingers were last, in pixels.
 	private f64 span = 0.0;
 
-	AndroidInput() {}
+	AndroidInput(@ui Function<bool(Point)> openMenu) {
+		self.openMenu = openMenu;
+		self.hold = AndroidHold(() => {
+			@weak(self)?.takeHold();
+		});
+	}
+
+	/// Opens the menu under a finger that has rested. The finger does nothing more then.
+	private void takeHold() {
+		AndroidView? touched = self.touched;
+		@ui Function<bool(Point)> openMenu = self.openMenu;
+		if (self.phase == FingerPhase.Rests && touched != null && openMenu(self.start)) {
+			self.phase = FingerPhase.Away;
+			keepTouch(touched);
+		}
+	}
 
 	/// Takes a touch on `view`, whose coordinates begin at `origin` in the window, in points.
 	void touch(UISession session, AndroidView view, MotionEvent event, Point origin, f64 density) {
@@ -67,12 +123,22 @@ class AndroidInput {
 		i64 time = MotionEvent_getEventTime(event) * NANOS_IN_A_MILLISECOND;
 		if (action == TOUCH_DOWN) {
 			self.start = at;
+			self.touched = view;
+			@ui Function<bool(Point)> openMenu = self.openMenu;
+			if ((MotionEvent_getButtonState(event) & SECOND_BUTTONS) != 0) {
+				openMenu(at);
+				self.phase = FingerPhase.Away;
+				return;
+			}
 			self.phase = FingerPhase.Rests;
+			self.hold?.start();
 			if (!dragTakerAt(session.host, session.host.hitTest(at.x, at.y)).isNone && session.dispatchEvent(UISyntheticEvent.PointerDown(at.x, at.y, time, held))) {
 				self.phase = FingerPhase.Presses;
+				self.hold?.stop();
 				keepTouch(view);
 			}
 		} else if (action == TOUCH_SECOND_DOWN) {
+			self.hold?.stop();
 			if (self.phase == FingerPhase.Presses) {
 				session.dispatchEvent(UISyntheticEvent.PointerCancel(time));
 			}
@@ -95,7 +161,10 @@ class AndroidInput {
 			session.dispatchEvent(UISyntheticEvent.PointerMove(at.x, at.y, time, held));
 		} else if (action == TOUCH_MOVE && at.distanceTo(self.start) > TAP_ROOM) {
 			self.phase = FingerPhase.Away;
+			self.hold?.stop();
 		} else if (action == TOUCH_UP || action == TOUCH_CANCEL) {
+			self.hold?.stop();
+			self.touched = null;
 			FingerPhase last = self.phase;
 			self.phase = FingerPhase.Away;
 			if (last == FingerPhase.Presses) {
@@ -114,6 +183,12 @@ class AndroidInput {
 			session.dispatchEvent(UISyntheticEvent.PointerCancel(0));
 		}
 		self.phase = FingerPhase.Away;
+	}
+
+	@closes @noThrow void close() {
+		self.hold?.close();
+		self.hold = null;
+		self.touched = null;
 	}
 }
 

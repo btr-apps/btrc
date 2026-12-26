@@ -1,0 +1,253 @@
+//! AndroidServices: the clipboard, the questions for files and the menus of Android, which has no place for a tray.
+
+import Library.Core.Reactive.Background;
+import Library.Interop.Android.RawAndroidApp;
+import Library.UI.Android.RawAndroid;
+import Library.UI.Services.{AndroidFiles, AndroidMenuPeer, FilePicker, PickedFile, UIServices};
+
+/// `Activity.RESULT_OK`.
+const i32 IS_ANSWERED = -1;
+const string NO_ACTIVITY = "the app has no window that could ask Android";
+const string NO_NAMED_CLIPBOARD = "Android has one clipboard, without a name";
+const string ANY_KIND = "*/*";
+const string UNKNOWN_KIND = "application/octet-stream";
+/// The name of a file that the app gives none.
+const string UNNAMED = "Untitled";
+
+/// A question for files that a person hasn't answered yet.
+struct FileQuestion {
+	const i32 number;
+	/// Gets the addresses, or none.
+	const @ui Function<void(Vector<Uri>)> answer;
+
+	FileQuestion(i32 number, @ui Function<void(Vector<Uri>)> answer) {
+		self.number = number;
+		self.answer = answer;
+	}
+}
+
+class AndroidServices implements IUIServices {
+	/// The activity that a person sees, or saw last.
+	Activity? activity = null;
+	private const Vector<FileQuestion> questions = [];
+	private i32 asked = 0;
+
+	AndroidServices() {}
+
+	private Activity front {
+		get {
+			Activity? found = self.activity;
+			if (found == null) {
+				throw StateError(NO_ACTIVITY);
+			}
+			return found;
+		}
+	}
+
+	private Context context { get => contextOfActivity(self.front); }
+
+	private ContentResolver files {
+		get {
+			ContentResolver? found = Context_getContentResolver(self.context);
+			if (found == null) {
+				throw PlatformError("Context.getContentResolver", -1);
+			}
+			return found;
+		}
+	}
+
+	private SystemService clipboard {
+		get {
+			SystemService? found = Context_getSystemService(self.context, "clipboard");
+			if (found == null) {
+				throw PlatformError("Context.getSystemService", -1);
+			}
+			return found;
+		}
+	}
+
+	/// Android gives the clipboard only to the app that a person uses, and tells them of it.
+	public void readClipboard(string? name, @ui Function<void(string?, string)> answer) {
+		if (name != null) {
+			answer(null, NO_NAMED_CLIPBOARD);
+			return;
+		}
+		ClipData? copied = ClipboardManager_getPrimaryClip(self.clipboard);
+		ClipDataItem? first = copied != null && ClipData_getItemCount(copied) > 0 ? ClipData_getItemAt(copied, 0) : null;
+		CharSequence? text = first != null ? ClipData_Item_coerceToText(first, self.context) : null;
+		answer(text != null ? CharSequence_toString(text) : null, "");
+	}
+
+	public void writeClipboard(string? text, string? name, @ui Function<void(string)> answer) {
+		if (name != null) {
+			answer(NO_NAMED_CLIPBOARD);
+			return;
+		}
+		ClipData? made = text != null ? ClipData_newPlainText("", text) : null;
+		if (made != null) {
+			ClipboardManager_setPrimaryClip(self.clipboard, made);
+		} else {
+			ClipboardManager_clearPrimaryClip(self.clipboard);
+		}
+		answer("");
+	}
+
+	/// Has Android ask what `intent` says. `answer` gets the addresses that the person has chosen.
+	private void ask(Intent intent, @ui Function<void(Vector<Uri>)> answer) {
+		self.asked += 1;
+		FileQuestion question = FileQuestion(self.asked, answer);
+		self.questions.push(question);
+		try {
+			Activity_startActivityForResult(self.front, intent, question.number);
+		} catch (IError error) {
+			self.questions.removeAt(self.questions.length - 1);
+			throw error;
+		}
+	}
+
+	/// Takes the answer of Android to the question `number`. The activity that hears it can be another one than the one that has asked.
+	void takeAnswer(i32 number, i32 result, Intent? given) {
+		for (i64 i = 0; i < self.questions.length; i += 1) {
+			if (self.questions[i].number == number) {
+				FileQuestion question = self.questions[i];
+				self.questions.removeAt(i);
+				question.answer(result == IS_ANSWERED && given != null ? addressesIn(given) : []);
+				return;
+			}
+		}
+	}
+
+	public void askOpen(FilePickerOptions options, @ui Function<void(Vector<PickedFile>)> answer) {
+		// Android asks for a folder or for files, not for both at once.
+		Intent intent = Intent_new(options.canChooseFiles ? "android.intent.action.OPEN_DOCUMENT" : "android.intent.action.OPEN_DOCUMENT_TREE");
+		if (options.canChooseFiles) {
+			Vector<string> kinds = kindsOf(options.allowedExtensions);
+			Intent_addCategory(intent, "android.intent.category.OPENABLE");
+			Intent_setType(intent, kinds.length == 1 ? kinds[0] : ANY_KIND);
+			if (kinds.length > 1) {
+				Intent_putExtra_2(intent, "android.intent.extra.MIME_TYPES", StringArray.of(kinds));
+			}
+			Intent_putExtra(intent, "android.intent.extra.ALLOW_MULTIPLE", options.allowsMultipleSelection);
+		}
+		bool isFolder = !options.canChooseFiles;
+		self.ask(intent, (addresses) => {
+			if (isFolder && !addresses.isEmpty) {
+				// The address of a tree isn't one of a file, so nobody can be asked about it.
+				answer([PickedFile(folderName(addresses[0]), AddressContent(self.files, addresses[0]), isFolder = true)]);
+				return;
+			}
+			answerAddresses(self.files, addresses, false, answer);
+		});
+	}
+
+	/// Asks for the place first. Android makes an empty file there, which goes away again if it can't be written.
+	public void askSave(FilePickerOptions options, @ui Function<Run(PickedFile)> write, @ui Function<void(PickedFile?, string)> answer) {
+		string name = options.defaultFileName.isEmpty ? UNNAMED : options.defaultFileName;
+		if (!options.allowedExtensions.isEmpty && !name.contains(".")) {
+			name = f"{name}.{options.allowedExtensions[0]}";
+		}
+		Intent intent = Intent_new("android.intent.action.CREATE_DOCUMENT");
+		Intent_addCategory(intent, "android.intent.category.OPENABLE");
+		i64 dot = name.lastIndexOf(".");
+		Intent_setType(intent, (dot >= 0 ? kindOf(name.sliceFrom(dot + 1)) : null) || UNKNOWN_KIND);
+		Intent_putExtra_1(intent, "android.intent.extra.TITLE", name);
+		self.ask(intent, (addresses) => {
+			if (addresses.isEmpty) {
+				answer(null, "");
+				return;
+			}
+			ContentResolver files = self.files;
+			answerAddresses(files, addresses, false, (chosen) => {
+				if (chosen.isEmpty) {
+					answer(null, "Android doesn't say where the file is");
+					return;
+				}
+				write(chosen[0]).whenDone((run) => {
+					if (run.error != "") {
+						dropFile(files, addresses[0]);
+						answer(null, run.error);
+						return;
+					}
+					// Now it has another size.
+					answerAddresses(files, addresses, false, (saved) => {
+						answer(saved.isEmpty ? chosen[0] : saved[0], "");
+					});
+				});
+			});
+		});
+	}
+
+	public void reopen(string kept, @ui Function<void(Vector<PickedFile>)> answer) {
+		Uri? address = Uri_parse(kept);
+		answerAddresses(self.files, address != null ? [address] : [], true, answer);
+	}
+
+	public IMenuPeer? newMenu(string title, @ui Function<void(string)> onInvoke, @ui Function<(bool, bool)(string)> stateOf) {
+		return AndroidMenuPeer(title, onInvoke, stateOf);
+	}
+
+	/// Android has no place for a tray.
+	public ITrayPeer? newTray(string _title, string _tooltip, string _symbol) {
+		return null;
+	}
+}
+
+Context contextOfActivity(Activity activity) {
+	SystemWindow? window = Activity_getWindow(activity);
+	Context? found = window != null ? Window_getContext(window) : null;
+	if (found == null) {
+		throw PlatformError("Window.getContext", -1);
+	}
+	return found;
+}
+
+/// Removes a file that Android has made and that couldn't be written.
+void dropFile(ContentResolver files, Uri address) {
+	Run.start<bool>(() => DocumentsContract_deleteDocument(files, address), (_isGone) => {});
+}
+
+/// The addresses that `given` has: several in its clip, or one.
+Vector<Uri> addressesIn(Intent given) {
+	Vector<Uri> found = [];
+	ClipData? several = Intent_getClipData(given);
+	for (i32 i = 0; several != null && i < ClipData_getItemCount(several); i += 1) {
+		ClipDataItem? item = ClipData_getItemAt(several, i);
+		Uri? address = item != null ? ClipData_Item_getUri(item) : null;
+		if (address != null) {
+			found.push(address);
+		}
+	}
+	Uri? one = found.isEmpty ? Intent_getData(given) : null;
+	if (one != null) {
+		found.push(one);
+	}
+	return found;
+}
+
+/// The last part of the path of a folder, whose address says it behind a colon, such as `primary:Music/Songs`.
+string folderName(Uri address) {
+	string path = Uri_getLastPathSegment(address) || "";
+	string inside = path.sliceFrom(path.lastIndexOf(":") + 1);
+	return inside.sliceFrom(inside.lastIndexOf("/") + 1);
+}
+
+/// What Android calls the kind of a file with the ending `extension`, or null if it doesn't know it.
+string? kindOf(string extension) {
+	MimeTypeMap? kinds = MimeTypeMap_getSingleton();
+	return kinds != null ? MimeTypeMap_getMimeTypeFromExtension(kinds, extension.toLowerASCII()) : null;
+}
+
+/// The kinds of file with these endings. None means all, also where Android doesn't know one of them, since it would hide its files.
+Vector<string> kindsOf(Vector<string> extensions) {
+	Vector<string> kinds = [];
+	for extension in extensions {
+		string? kind = kindOf(extension);
+		if (kind == null) {
+			return [];
+		}
+		if (!kinds.contains(kind)) {
+			kinds.push(kind);
+		}
+	}
+	return kinds;
+}
