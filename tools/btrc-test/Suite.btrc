@@ -64,6 +64,9 @@ class Suite {
 	private const JobQueue<TestRun> runs;
 	/// The tests that run one after another at the end.
 	private Vector<TestRun> alone = [];
+	/// The tests whose time was up while others ran, by package and name. Each runs once more by itself, because a computer that has
+	/// much to do can make a test late that is right.
+	private Set<string> late = Set<string>();
 	/// The tests that run on a device, by its name and then by package.
 	private Map<string, Vector<DeviceRun>> onDevices = {};
 	private i64 building = 0;
@@ -118,16 +121,17 @@ class Suite {
 		return tests;
 	}
 
-	private void start(i64 number, KnownTest test) {
+	/// Starts a test, or leaves it for the end, when it has the computer for itself.
+	private void start(i64 number, KnownTest test, bool isLate = false) {
 		SuitePackage package = self.packages[number];
 		package.left += 1;
 		bool isAlone = test.needs.split(",").contains(ALONE);
 		Vector<string> missing = self.options.missing.clone();
-		if (!isAlone) {
+		if (!isAlone && !isLate) {
 			missing.push(ALONE);
 		}
 		TestRun run = TestRun(number, test.name, package.program, package.source.folder, test.limit == 0 ? TEST_MILLISECONDS : test.limit, string.join(missing, ","));
-		if (isAlone) {
+		if (isAlone || isLate) {
 			self.alone.push(run);
 			return;
 		}
@@ -229,6 +233,12 @@ class Suite {
 				self.report.passed += 1;
 			case TestResult.Failed(why):
 				self.report.fail(f"{outcome.name}: {why}", [package.source.folder, outcome.name], outcome.output);
+			case TestResult.Late(why):
+				if (self.late.add(f"{outcome.package} {outcome.name}") && !test.needs.split(",").contains(ALONE)) {
+					self.start(outcome.package, test, isLate = true);
+				} else {
+					self.report.fail(f"{outcome.name}: {why}", [package.source.folder, outcome.name], outcome.output);
+				}
 			case TestResult.Needs(need):
 				if (need == ALONE) {
 					self.start(outcome.package, test);

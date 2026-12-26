@@ -56,6 +56,15 @@ i64 deeper(i64 level) {
 	while (true) { Clock.sleepMillis(20); }
 }
 
+@test(timeoutMs = 500) void isLateAtFirst() {
+	if (File.exists("data/late")) {
+		File.remove("data/late");
+	} else {
+		File.writeText("data/late", "");
+		Clock.sleepMillis(5000);
+	}
+}
+
 @test void crashes() { Console.print(deeper(0)); }
 
 @test void readsItsData() { Expect.equal(File.readText("data/word.txt"), "hello"); }
@@ -144,7 +153,7 @@ class TestRunner(unittest.TestCase):
 
     def test_a_need_that_is_met_nowhere_is_listed_and_does_not_count_as_passed(self):
         self.assertTrue(any(line.startswith("ran nowhere, ") and "Some.needsTwoSystems" in line for line in self.lines), self.lines)
-        self.assertRegex(self.lines[-1], r"^7 passed, 6 failed, 1 ran nowhere, in ")
+        self.assertRegex(self.lines[-1], r"^8 passed, 6 failed, 1 ran nowhere, in ")
         code, lines = self.run_tests("Right", "needsTwoSystems")
         self.assertEqual((code, lines[-1].split(", in ")[0]), (3, "0 passed, 0 failed, 1 ran nowhere"))
         code, lines = self.run_tests("Right", "needsAScreen", "--without", "Window")
@@ -153,9 +162,9 @@ class TestRunner(unittest.TestCase):
     def test_an_unchanged_program_runs_again_only_where_it_failed_or_needs_something(self):
         code, lines = self.run_tests("Right")
         self.assertEqual(code, 1)
-        self.assertRegex(lines[-1], r"^6 passed \(4 of them before, with the same program\), 4 failed, 1 ran nowhere, in ")
+        self.assertRegex(lines[-1], r"^7 passed \(5 of them before, with the same program\), 4 failed, 1 ran nowhere, in ")
         code, lines = self.run_tests("Right", "--all")
-        self.assertRegex(lines[-1], r"^6 passed, 4 failed, 1 ran nowhere, in ")
+        self.assertRegex(lines[-1], r"^7 passed, 4 failed, 1 ran nowhere, in ")
         (self.folder / "Right" / "data" / "word.txt").write_text("other")
         self.addCleanup((self.folder / "Right" / "data" / "word.txt").write_text, "hello")
         code, lines = self.run_tests("Right")

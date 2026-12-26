@@ -15,6 +15,8 @@ const i64 MOST_OUTPUT = 16777216;
 enum TestResult {
 	Passed,
 	Failed(string why),
+	/// Its time was up.
+	Late(string why),
 	/// It has to run where this need is met.
 	Needs(string need),
 }
@@ -38,8 +40,8 @@ struct TestRun {
 			ProcessOutput ended = Process.run(self.program, ["--records", f"--without={self.missing}", self.name], {"BTRC_REPORT": "fail"}, self.folder, timeoutMs = i32(self.limitMilliseconds), maxOutputBytes = MOST_OUTPUT);
 			return TestOutcome.read(self.package, self.name, ProcessText(ended.stdout, ended.stderr, ended.exitCode, ended.signal), Clock.monotonicNanos() - start);
 		} catch (PlatformError error) {
-			string why = error.kind == ErrorKind.TimedOut ? f"it didn't end in {Duration.fromMillis(self.limitMilliseconds)}" : error.message();
-			return TestOutcome(self.package, self.name, TestResult.Failed(why), Clock.monotonicNanos() - start, "");
+			TestResult result = error.kind == ErrorKind.TimedOut ? TestResult.Late(f"it didn't end in {Duration.fromMillis(self.limitMilliseconds)}") : TestResult.Failed(error.message());
+			return TestOutcome(self.package, self.name, result, Clock.monotonicNanos() - start, "");
 		}
 	}
 }
