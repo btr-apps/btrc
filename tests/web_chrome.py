@@ -65,6 +65,10 @@ class Server:
             def __init__(self, *given):
                 super().__init__(*given, directory=str(folder))
 
+            def end_headers(self):
+                self.send_header("Cache-Control", "no-store")  # or Chrome shows a page again that the test has changed
+                super().end_headers()
+
             def log_message(self, *_given):
                 pass
 
