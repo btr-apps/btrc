@@ -81,7 +81,8 @@ class QtColors {
 	private const Map<Ink, Color> known = {};
 	/// What the controls of each kind have for `Window`, by `lineSourceOf`.
 	private const Map<ControlKind, Color> lineSources = {};
-	private Color? railAccent = null;
+	/// What they have for the accent, by `accentSourceOf`.
+	private const Map<ControlKind, Color> accentSources = {};
 	/// What is behind the texts of the window and of a button, once a color has been chosen for one.
 	private Vector<Color>? grounds = null;
 	private const Map<u32, QBrush> brushes = {};
@@ -114,7 +115,7 @@ class QtColors {
 		self.known.clear();
 		self.texts.clear();
 		self.lineSources.clear();
-		self.railAccent = null;
+		self.accentSources.clear();
 		self.grounds = null;
 	}
 
@@ -251,11 +252,15 @@ class QtColors {
 		return found;
 	}
 
-	/// What a slider has for the accent, from which a style makes its rail up to the knob. Breeze's own blue is weak on a white card, and it
-	/// lets some of the rail below show through.
-	Color accentOfRails() {
-		Color found = self.railAccent || self.seenSource(ControlKind.Slider, [QPaletteColorRole.Highlight, QPaletteColorRole.Accent], self.lineSourceOf(ControlKind.Slider));
-		self.railAccent = found;
+	/// What a slider or a box has for the accent, from which a style makes the rail up to the knob, or a box that is on. Breeze's own blue is
+	/// weak on a white card, and it lets some of the rail below show through.
+	Color accentSourceOf(ControlKind kind) {
+		Color? known = self.accentSources[kind];
+		if (known != null) {
+			return known;
+		}
+		Color found = self.seenSource(kind, [QPaletteColorRole.Highlight, QPaletteColorRole.Accent], self.lineSourceOf(kind));
+		self.accentSources[kind] = found;
 		return found;
 	}
 
@@ -269,10 +274,11 @@ class QtColors {
 		QWidget sample = sampleOf(self.qt, kind, card);
 		// Breeze draws no line around a field that is lower than its text with the room around it.
 		sample.setGeometry(qRectOf(8, 8, 80, 48));
-		QSlider? slider = sample as QSlider?;
-		if (slider != null && roles[0] == QPaletteColorRole.Highlight) {
-			slider.setRange(0, 1);
-			slider.setValue(1);
+		if (roles[0] == QPaletteColorRole.Highlight) {
+			QSlider? slider = sample as QSlider?;
+			slider?.setRange(0, 1);
+			slider?.setValue(1);
+			(sample as QCheckBox?)?.setChecked(true);
 		}
 		i64 low = 0;
 		i64 high = LINE_STEPS;
@@ -300,14 +306,20 @@ class QtColors {
 	}
 
 	/// Whether the style draws a line for the control of `kind` in `card` that can be told from the card and from the window. It looks at the
-	/// pixels: at the middle row of a box, and at a column of a field or a rail.
+	/// pixels: at the first ones of a box in its middle row, before its mark, and at a column of a field or a rail.
 	private bool isLineSeen(QWidget card, ControlKind kind) {
 		QImage drawn = card.grab(qRectOf(0, 0, 96, 64)).toImage();
 		i32 width = drawn.width();
 		i32 height = drawn.height();
 		bool isAcross = kind == ControlKind.Switch;
-		for (i32 i = 0; i < (isAcross ? width : height); i += 1) {
+		i32 end = isAcross ? width : height;
+		bool hasBegun = false;
+		for (i32 i = 0; i < end; i += 1) {
 			Color color = colorIn(isAcross ? drawn.pixel(i, height / 2) : drawn.pixel(width * 2 / 3, i));
+			if (isAcross && !hasBegun && color.contrast(self.of(Ink.Elevated)) > 1.1) {
+				hasBegun = true;
+				end = Math.min(end, i + 3);
+			}
 			if (Math.min(color.contrast(self.of(Ink.Elevated)), color.contrast(self.of(Ink.Canvas))) >= LEAST_LINE_CONTRAST) {
 				return true;
 			}
