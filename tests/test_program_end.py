@@ -142,7 +142,7 @@ class TestProgramEnd(unittest.TestCase):
         result = build.build(package, cls.shared / "store", jobs=4)
         if result.diagnostics:
             raise AssertionError("\n".join(map(str, result.diagnostics)))
-        return result.executable
+        return Path(result.executable)
 
     def setUp(self):
         folder = tempfile.TemporaryDirectory(prefix="btrc-end-", dir=self.shared)
