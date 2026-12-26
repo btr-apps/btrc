@@ -69,6 +69,12 @@ class KeptInOrder<T> {
 		return made;
 	}
 
+	/// Lets go of all that the last drawing made.
+	void forget() {
+		self.last.clear();
+		self.place = 0;
+	}
+
 	/// Ends a drawing, and lets go of what it didn't use.
 	void finish() {
 		Vector<T> before = self.last;
@@ -85,7 +91,7 @@ class CanvasDrawing {
 	private const CALayer layer;
 	private const InkColors inks;
 	private const SystemFonts fonts;
-	private const KeptInOrder<CanvasLine> lines = KeptInOrder<CanvasLine>();
+	const KeptInOrder<CanvasLine> lines = KeptInOrder<CanvasLine>();
 	private const KeptInOrder<CanvasPicture> pictures = KeptInOrder<CanvasPicture>();
 
 	CanvasDrawing(CALayer layer, InkColors inks, SystemFonts fonts) {
@@ -293,8 +299,9 @@ struct CanvasPeer {
 		}
 	}
 
-	/// Draws the shapes again, in other colors.
+	/// Draws the shapes again, in other colors or in another size of text.
 	void redraw() {
+		self.drawing.lines.forget();
 		CALayer_setNeedsDisplay(self.layer);
 	}
 

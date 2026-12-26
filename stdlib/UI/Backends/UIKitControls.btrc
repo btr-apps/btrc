@@ -115,6 +115,10 @@ UIVisualEffect? effectOf(MaterialKind material) {
 		return null;
 	}
 	if (hasGlass()) {
+		// The buttons in a bar are glass themselves, and the bar shows what is below it.
+		if (material == MaterialKind.Toolbar) {
+			return null;
+		}
 		return UIGlassEffect_effectWithStyle(material == MaterialKind.HUD ? GLASS_CLEAR : GLASS_REGULAR);
 	}
 	switch (material) {
@@ -141,7 +145,9 @@ CGSize sizeOfSwitch() {
 /// itself.
 Size sizeOfView(ControlKind kind, UIView view, bool isInRow) {
 	CGSize own = kind == ControlKind.Switch ? UIView_sizeThatFits(view, CGSize(0.0, 0.0)) : UIView_intrinsicContentSize(view);
-	f64 height = isInRow || kind == ControlKind.ProgressIndicator || kind == ControlKind.LevelIndicator ? Math.max(1.0, own.height) : Math.max(FINGER, own.height);
+	// UIKit gives these a height that a person knows them by.
+	bool isLow = kind == ControlKind.ProgressIndicator || kind == ControlKind.LevelIndicator || kind == ControlKind.SegmentedControl;
+	f64 height = isInRow || isLow ? Math.max(1.0, own.height) : Math.max(FINGER, own.height);
 	switch (kind) {
 		case ControlKind.Slider, ControlKind.ProgressIndicator, ControlKind.LevelIndicator:
 			return Size(LONG_CONTROL, height);
@@ -263,13 +269,17 @@ UIButtonConfiguration buttonLook(ButtonPlace place) {
 	}
 }
 
-/// Shows the title and the icon of a button, or the chosen option of a picker. In a toolbar it's a button of Liquid Glass. In a row of a
-/// form a button is a row with a text in the color of the app, and a picker shows its option at the end.
+/// Shows the title and the icon of a button, or the chosen option of a picker. In a toolbar it's a button of Liquid Glass, and one that
+/// has a color of its own is filled with it. In a row of a form a button is a row with a text in the color of the app, and a picker shows its option at the end.
 void showButton(ViewTree tree, Handle<View> handle, ControlKind kind, UIView view, SystemFonts fonts, ButtonPlace place) {
 	bool isPicker = kind == ControlKind.Picker;
 	bool isInRow = place == ButtonPlace.InRow;
 	string title = shownTitle(tree, handle, kind);
-	UIButtonConfiguration look = buttonLook(place);
+	Color? fill = isInRow ? null : tree.backgroundOf(handle);
+	UIButtonConfiguration look = fill != null ? UIButtonConfiguration_filledButtonConfiguration() : buttonLook(place);
+	if (fill != null) {
+		UIButtonConfiguration_setBaseBackgroundColor(look, shownColor(tree.backgroundInkOf(handle), fill));
+	}
 	TextFont font = tree.fontOf(handle);
 	if (!title.isEmpty) {
 		UIButtonConfiguration_setAttributedTitle(look, textInFont(title, fonts.of(font), false));
@@ -395,11 +405,11 @@ void showProps(ViewTree tree, Handle<View> handle, ControlKind kind, UIView view
 			}
 			showText(tree, handle, kind, view, fonts, dirty);
 		case ControlKind.Button:
-			if ((dirty & (PROP_BIT_TITLE | PROP_BIT_ICON | PROP_BIT_FONT | PROP_BIT_FOREGROUND)) != 0) {
+			if ((dirty & (PROP_BIT_TITLE | PROP_BIT_ICON | PROP_BIT_FONT | PROP_BIT_FOREGROUND | PROP_BIT_BACKGROUND)) != 0) {
 				showButton(tree, handle, kind, view, fonts, place);
 			}
 		case ControlKind.Picker:
-			if ((dirty & (PROP_BIT_TITLE | PROP_BIT_OPTIONS | PROP_BIT_SELECTED_INDEX | PROP_BIT_FONT | PROP_BIT_FOREGROUND)) != 0) {
+			if ((dirty & (PROP_BIT_TITLE | PROP_BIT_OPTIONS | PROP_BIT_SELECTED_INDEX | PROP_BIT_FONT | PROP_BIT_FOREGROUND | PROP_BIT_BACKGROUND)) != 0) {
 				showButton(tree, handle, kind, view, fonts, place);
 			}
 			if ((dirty & (PROP_BIT_OPTIONS | PROP_BIT_SELECTED_INDEX)) != 0 && chosen != null) {
@@ -443,7 +453,9 @@ void showProps(ViewTree tree, Handle<View> handle, ControlKind kind, UIView view
 		case ControlKind.Window, ControlKind.Viewport, ControlKind.Grid, ControlKind.Canvas, ControlKind.WebView, ControlKind.Form, ControlKind.Section, ControlKind.Row:
 			break;
 	}
-	if ((dirty & (PROP_BIT_BACKGROUND | PROP_BIT_CORNER_RADIUS | PROP_BIT_BORDER_WIDTH | PROP_BIT_BORDER_COLOR)) != 0) {
+	// A button has the shape that UIKit gives it, and its color is in its configuration.
+	bool isButton = kind == ControlKind.Button || kind == ControlKind.Picker;
+	if (!isButton && (dirty & (PROP_BIT_BACKGROUND | PROP_BIT_CORNER_RADIUS | PROP_BIT_BORDER_WIDTH | PROP_BIT_BORDER_COLOR)) != 0) {
 		showBox(tree, handle, view);
 	}
 }

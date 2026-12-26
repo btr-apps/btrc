@@ -152,7 +152,7 @@ class UIKitInput {
 		}
 		if (self.phase == FingerPhase.Presses) {
 			if (change == GESTURE_CHANGED) {
-				session.dispatchEvent(UISyntheticEvent.PointerMove(at.x, at.y, time, held));
+				self.move(session, touch, event, held);
 			} else {
 				self.phase = FingerPhase.Away;
 				session.dispatchEvent(change == GESTURE_ENDED ? UISyntheticEvent.PointerUp(at.x, at.y, time, held) : UISyntheticEvent.PointerCancel(time));
@@ -171,6 +171,18 @@ class UIKitInput {
 				session.dispatchEvent(UISyntheticEvent.PointerUp(at.x, at.y, time, held));
 			}
 			UIGestureRecognizer_setState(self.touches, isTap ? GESTURE_ENDED : GESTURE_FAILED);
+		}
+	}
+
+	/// Tells the session all places where `touch` has been since the last time. A pencil and a finger are read more often than the
+	/// display shows a frame, and UIKit gives the places of one frame together.
+	private void move(UISession session, UITouch touch, UIEvent event, HeldKeys held) {
+		NSArray? places = UIEvent_coalescedTouchesForTouch(event, touch);
+		u64 count = places != null ? NSArray_count(places) : 0;
+		for (u64 i = 0; i < Math.max(1, count); i += 1) {
+			UITouch place = (places != null && i < count ? NSArray_objectAtIndexedSubscript(places, i) : null) || touch;
+			CGPoint at = UITouch_locationInView(place, self.root);
+			session.dispatchEvent(UISyntheticEvent.PointerMove(at.x, at.y, i64(UITouch_timestamp(place) * NANOS_IN_A_SECOND), held));
 		}
 	}
 

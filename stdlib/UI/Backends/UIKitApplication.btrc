@@ -31,9 +31,10 @@ struct UIKitPlace {
 
 class UIKitApplication implements IUIApplication {
 	private Vector<UIKitPlace> places = [];
-	/// The scenes that have no window yet.
-	private Vector<UIWindowScene> scenes = [];
+	/// The first scene, until a window has taken it.
+	private UIWindowScene? firstScene = null;
 	private Function<void()>? open = null;
+	private Function<void()>? end = null;
 	private UIKitSceneRefused? refused = null;
 	private UIKitWake? wake = null;
 
@@ -45,6 +46,7 @@ class UIKitApplication implements IUIApplication {
 
 	public void run(Function<void()> open, Function<void()> end) {
 		self.open = open;
+		self.end = end;
 		UIKitWake wake = UIKitWake(() => {
 			self.takeValues();
 		});
@@ -54,10 +56,11 @@ class UIKitApplication implements IUIApplication {
 			if (scene != null) {
 				self.connect(scene);
 			}
-		}, (_note) => {
-			quietly(() => {
-				self.askForScene();
-			});
+		}, (note) => {
+			if (self.leave(note)) {
+				self.endApp();
+				exit(0);
+			}
 		}, (_note) => {
 			for place in self.places {
 				quietly(() => {
@@ -69,9 +72,7 @@ class UIKitApplication implements IUIApplication {
 				self.followKeyboard(note);
 			});
 		}, (_note) => {
-			try {
-				end();
-			} catch (IError ignored) {}
+			self.endApp();
 		});
 		try {
 			listenFor(life, "onConnected:", UISceneWillConnectNotification());
@@ -86,20 +87,46 @@ class UIKitApplication implements IUIApplication {
 		}
 	}
 
-	/// Gives a new scene to a window that has none, or opens the app's windows in the first one.
+	@noThrow private void endApp() {
+		Function<void()>? end = self.end;
+		self.end = null;
+		if (end != null) {
+			try {
+				end();
+			} catch (IError ignored) {}
+		}
+	}
+
+	/// Which window waits for `scene`: the one that had it before, or else one that has had none.
+	private i64? placeFor(UIWindowScene scene) {
+		string name = nameOfScene(scene);
+		i64? found = null;
+		for (i64 i = 0; i < self.places.length; i += 1) {
+			string before = self.places[i].window.sceneName;
+			if (self.places[i].window.isWaiting && before == name) {
+				return i;
+			}
+			if (found == null && self.places[i].window.isWaiting && before.isEmpty) {
+				found = i;
+			}
+		}
+		return found;
+	}
+
+	/// Gives a new scene to the window that waits for it, or opens the app's windows with the first one.
 	@noThrow private void connect(UIWindowScene scene) {
 		try {
-			for place in self.places {
-				if (place.window.isLeft) {
-					place.window.moveTo(scene);
-					return;
-				}
-			}
-			self.scenes.push(scene);
+			i64? place = self.placeFor(scene);
 			Function<void()>? open = self.open;
 			self.open = null;
-			if (open != null) {
+			if (place != null) {
+				self.places[place].window.moveTo(scene);
+			} else if (open != null) {
+				self.firstScene = scene;
 				open();
+			} else {
+				// The app has no window for it, as after "New Window" of iPadOS, and it would stay black.
+				self.giveBack(scene);
 			}
 		} catch (IError error) {
 			// Nobody is there to catch it, and without a window the app shows only black.
@@ -137,11 +164,8 @@ class UIKitApplication implements IUIApplication {
 	}
 
 	public OpenedWindow openWindow(string title, f64 width, f64 height) {
-		UIWindowScene? scene = null;
-		if (!self.scenes.isEmpty) {
-			scene = self.scenes[0];
-			self.scenes.removeAt(0);
-		}
+		UIWindowScene? scene = self.firstScene;
+		self.firstScene = null;
 		UIKitPlace place = UIKitPlace(scene, title);
 		self.places.push(place);
 		if (scene == null) {
@@ -152,19 +176,55 @@ class UIKitApplication implements IUIApplication {
 		return OpenedWindow(place.backend, size.isEmpty ? Size(width, height) : size, rate || RATE_WITHOUT_DISPLAY, scale || 1.0, place.backend.themeMode, place.backend);
 	}
 
-	/// Asks an iPad for a scene more when a window has none. On an iPhone an app has one.
+	private UIKitSceneRefused refusal {
+		get {
+			UIKitSceneRefused refused = self.refused || UIKitSceneRefused((_error) => {});
+			self.refused = refused;
+			return refused;
+		}
+	}
+
+	/// Asks an iPad for one scene more. On an iPhone an app has one.
 	private void askForScene() {
 		UIApplication app = UIApplication_sharedApplication();
-		if (!UIApplication_supportsMultipleScenes(app)) {
-			return;
+		if (UIApplication_supportsMultipleScenes(app)) {
+			UIApplication_requestSceneSessionActivation_userActivity_options_errorHandler(app, null, null, null, self.refusal);
 		}
-		for place in self.places {
-			if (place.window.isLeft) {
-				UIKitSceneRefused refused = self.refused || UIKitSceneRefused((_error) => {});
-				self.refused = refused;
-				UIApplication_requestSceneSessionActivation_userActivity_options_errorHandler(app, null, null, null, refused);
+	}
+
+	private void giveBack(UIWindowScene scene) {
+		UIApplication_requestSceneSessionDestruction_options_errorHandler(UIApplication_sharedApplication(), UIScene_session(scene), null, self.refusal);
+	}
+
+	/// Follows the system, which has taken a scene away. It keeps the scenes of an app in the background, and also one that a person
+	/// has closed, for "Reopen Closed Window". The windows wait for theirs, and end when the system no longer has it.
+	/// Returns whether that was the last one, with which the app ends as on a desktop.
+	@noThrow private bool leave(NSNotification? note) {
+		try {
+			return self.endLeft(note);
+		} catch (IError ignored) {
+			return false;
+		}
+	}
+
+	private bool endLeft(NSNotification? note) {
+		UIWindowScene? scene = note != null ? sceneOf(note) : null;
+		string name = scene != null ? nameOfScene(scene) : "";
+		bool isLast = false;
+		for (i64 i = self.places.length - 1; i >= 0; i -= 1) {
+			UIKitPlace place = self.places[i];
+			if (place.window.sceneName == name && !name.isEmpty) {
+				place.window.leaveScene();
+			}
+			if (place.window.isWaiting && !place.window.isKept) {
+				self.places.removeAt(i);
+				place.backend.session?.closeAtOnce();
+				place.backend.close();
+				place.window.close();
+				isLast = self.places.isEmpty;
 			}
 		}
+		return isLast;
 	}
 }
 

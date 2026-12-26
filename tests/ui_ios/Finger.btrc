@@ -135,7 +135,8 @@ struct Finger {
 		}
 	}
 
-	/// Presses Return on the keyboard, for which UIKit asks the field's delegate. It doesn't do that for `insertText` with a line break.
+	/// Presses Return. For a key of the keyboard UIKit asks the field's delegate, and for `insertText` with a line break it doesn't, even
+	/// if the field has the keyboard. So this asks the delegate itself.
 	void pressReturn(string field) {
 		UIView view = self.reach(field);
 		UITextFieldDelegate? delegate = UITextField_delegate(view);

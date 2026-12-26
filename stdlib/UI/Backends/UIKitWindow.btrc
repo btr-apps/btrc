@@ -7,7 +7,8 @@ import Library.UI.Backends.{UIKitColors, UIKitControls};
 import Library.UI.ThemeCatalog;
 import Library.UI.UIKit.RawUIKit;
 
-const i64 SCENE_UNATTACHED = -1;
+/// `UIViewLayoutRegionAdaptivityAxisVertical`: what the system has in a corner of the window makes room above the content.
+const u64 BELOW_CORNERS = 2;
 
 /// Calls `changed` from UIKit, which can't take an error.
 @noThrow void quietly(@ui Function<void()> changed) {
@@ -38,6 +39,13 @@ class UIKitWindow {
 	/// The view that holds all others. It's as large as the window.
 	const UIView root;
 	UIKitWindowEvents? events = null;
+	private const string title;
+	/// What the system keeps of the scene that the window has, or had.
+	private UISceneSession? kept = null;
+	/// The system's name for that scene, or "" before the first one.
+	string sceneName { get; private set; } = "";
+	/// Whether the system has taken the scene away.
+	private bool isLeft = false;
 	/// What an iPad calls if it keeps a window that should close.
 	private UIKitSceneRefused? refused = null;
 	/// How far the keyboard reaches into the window from below.
@@ -48,6 +56,7 @@ class UIKitWindow {
 
 	/// Makes a window in `scene`. Without one it waits for `moveTo`.
 	UIKitWindow(UIWindowScene? scene, string title) {
+		self.title = title;
 		UIView? made = scene != null ? UIWindow_alloc() : UIWindow_new();
 		UIView? root = UIView_new();
 		if (made == null || root == null) {
@@ -73,7 +82,7 @@ class UIKitWindow {
 			UIViewController_setView(host, root);
 			UIWindow_setRootViewController(self.win, host);
 			if (scene != null) {
-				UIScene_setTitle(scene, makeNSString(title));
+				self.nameScene(scene);
 			}
 		} catch (IError error) {
 			host.close();
@@ -105,17 +114,33 @@ class UIKitWindow {
 	/// The scene that the window is in, or null while it waits for one.
 	UIWindowScene? scene { get => UIWindow_windowScene(self.win); }
 
-	/// Whether the system has taken its scene away, as from an app that is in the background for long.
-	bool isLeft {
+	private void nameScene(UIWindowScene scene) {
+		UIScene_setTitle(scene, makeNSString(self.title));
+		self.kept = UIScene_session(scene);
+		self.sceneName = nameOfScene(scene);
+	}
+
+	/// Whether the window needs a scene: it has asked for its first one, or the system has taken the last one away.
+	bool isWaiting { get => self.isLeft || self.scene == null; }
+
+	/// Takes note that the system has taken the scene away, from an app in the background or because a person has closed it.
+	void leaveScene() {
+		self.isLeft = true;
+	}
+
+	/// Whether the system still has the scene, or keeps it to bring it back.
+	bool isKept {
 		get {
-			UIWindowScene? scene = self.scene;
-			return scene == null || UIScene_activationState(scene) == SCENE_UNATTACHED;
+			UISceneSession? kept = self.kept;
+			return kept == null || NSSet_containsObject(UIApplication_openSessions(UIApplication_sharedApplication()), kept);
 		}
 	}
 
-	/// Puts the window into another scene, as when the system has taken the last one from an app in the background.
+	/// Puts the window into `scene`.
 	void moveTo(UIWindowScene scene) {
 		UIWindow_setWindowScene(self.win, scene);
+		self.isLeft = false;
+		self.nameScene(scene);
 		if (self.isShown) {
 			UIWindow_makeKeyAndVisible(self.win);
 		}
@@ -145,7 +170,7 @@ class UIKitWindow {
 	/// The room at the edges that the display's round corners, the system's bars and the keyboard cover.
 	Insets safeArea {
 		get {
-			UIEdgeInsets area = UIView_safeAreaInsets(self.win);
+			UIEdgeInsets area = hasGlass() ? UIView_edgeInsetsForLayoutRegion(self.win, UIViewLayoutRegion_safeAreaLayoutRegionWithCornerAdaptation(BELOW_CORNERS)) : UIView_safeAreaInsets(self.win);
 			return Insets(area.left, area.top, area.right, Math.max(area.bottom, self.keyboard));
 		}
 	}
@@ -219,4 +244,9 @@ class UIKitWindow {
 	~UIKitWindow() {
 		self.close();
 	}
+}
+
+/// The system's name for `scene`, which stays the same when it takes the scene away and brings it back.
+string nameOfScene(UIWindowScene scene) {
+	return textOf(UISceneSession_persistentIdentifier(UIScene_session(scene)));
 }

@@ -175,6 +175,7 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 		} else if (session != null && hasContrast != self.hasContrast) {
 			self.hasContrast = hasContrast;
 			self.inks.setTheme(theme);
+			self.redrawCanvases();
 			session.readColorsAgain();
 		}
 	}
@@ -183,7 +184,16 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 	void followTextSize() {
 		self.measurer.forgetAll();
 		self.forms.forget();
+		self.redrawCanvases();
 		self.live?.measureAgain();
+	}
+
+	/// Draws all canvases again, in the colors and the fonts of now.
+	private void redrawCanvases() {
+		for peer in self.peers.slots {
+			CanvasPeer? canvas = peer.canvas;
+			canvas?.redraw();
+		}
 	}
 
 	private bool pressKey(UIKey key) {
@@ -208,10 +218,7 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 		if (theme != self.window.theme) {
 			self.window.setTheme(theme);
 		}
-		for peer in self.peers.slots {
-			CanvasPeer? canvas = peer.canvas;
-			canvas?.redraw();
-		}
+		self.redrawCanvases();
 	}
 
 	/// The system says how large a window is, so only the size of its node changes.

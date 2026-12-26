@@ -76,10 +76,9 @@ symbols = [
 	# The app, its scenes and its windows.
 	"UIApplicationMain", "UIApplication.sharedApplication", "UIApplication.keyWindow", "UIApplication.userInterfaceLayoutDirection",
 	"UISceneWillConnectNotification", "UISceneDidDisconnectNotification",
-	
 	"UIApplicationWillTerminateNotification", "UIApplication.supportsMultipleScenes",
 	"UIApplication.requestSceneSessionActivation:userActivity:options:errorHandler:", "UIContentSizeCategoryDidChangeNotification", "UIKeyboardWillChangeFrameNotification", "UIKeyboardFrameEndUserInfoKey",
-	"UIScene.setTitle:", "UIScene.activationState", "UIWindowScene.screen",
+	"UIScene.setTitle:", "UIWindowScene.screen",
 	"UIScreen.maximumFramesPerSecond", "UIScreen.nativeScale",
 	"UIWindow.alloc", "UIWindow.new", "UIWindow.initWithWindowScene:", "UIWindow.setRootViewController:", "UIWindow.rootViewController",
 	"UIWindow.makeKeyAndVisible", "UIWindow.convertRect:fromWindow:", "UIWindow.windowScene", "UIWindow.setWindowScene:",
@@ -150,6 +149,8 @@ symbols = [
 	"UIFontWeightRegular", "UIFontWeightMedium", "UIFontWeightSemibold", "UIFontWeightBold",
 	"UIControl.setContentHorizontalAlignment:", "UIView.setAccessibilityContainerType:",
 	"UIScene.session", "UIApplication.requestSceneSessionDestruction:options:errorHandler:",
+	"UISceneSession.persistentIdentifier", "UIApplication.openSessions", "NSSet.containsObject:",
+	"UIView.edgeInsetsForLayoutRegion:", "UIViewLayoutRegion.safeAreaLayoutRegionWithCornerAdaptation:",
 	"UIVisualEffectView.new", "UIVisualEffectView.setEffect:", "UIVisualEffectView.contentView",
 	"UIBlurEffect.effectWithStyle:", "UIGlassEffect.effectWithStyle:", "UIGlassEffect.setInteractive:",
 	"UIGlassContainerEffect.new", "UIGlassContainerEffect.setSpacing:",
@@ -166,7 +167,7 @@ symbols = [
 	"UIPinchGestureRecognizer.new", "UIPinchGestureRecognizer.scale", "UIPinchGestureRecognizer.setScale:",
 	"UILongPressGestureRecognizer.new", "UITapGestureRecognizer.new", "UITapGestureRecognizer.setButtonMaskRequired:",
 	"UITouch.locationInView:", "UITouch.timestamp", "UITouch.view", "UITouch.type",
-	"UIEvent.modifierFlags", "UIEvent.buttonMask",
+	"UIEvent.modifierFlags", "UIEvent.coalescedTouchesForTouch:", "UIEvent.buttonMask",
 	"UIPress.key", "UIKey.modifierFlags", "UIKey.charactersIgnoringModifiers", "UIKey.keyCode",
 	# Services.
 	"UIContextMenuInteraction.alloc", "UIContextMenuInteraction.initWithDelegate:", "UIView.addInteraction:",
@@ -216,6 +217,8 @@ UIFont = { types = ["UIFont"] }
 UITouch = { types = ["UITouch"] }
 UIPress = { types = ["UIPress"] }
 UIWindowScene = { types = ["UIWindowScene", "UIScene"] }
+UISceneSession = { types = ["UISceneSession"] }
+UIViewLayoutRegion = { types = ["UIViewLayoutRegion"] }
 UISheetPresentationControllerDetent = { types = ["UISheetPresentationControllerDetent"] }
 CADisplayLink = { types = ["CADisplayLink"] }
 CFRunLoopObserver = { types = ["CFRunLoopObserverRef"], retain = "CFRetain", release = "CFRelease" }
@@ -298,6 +301,7 @@ CTLineGetTypographicBounds = { parameters = { ascent = "out", descent = "out", l
 "NSArray.objectAtIndexedSubscript:" = { result = "nullable_handle:UITouch" }
 "NSArray.firstObject" = { result = "nullable_handle:UIPress" }
 "NSSet.anyObject" = { result = "nullable_handle:UITouch" }
+"NSSet.containsObject:" = { parameters = { anObject = "handle:UISceneSession" } }
 "CALayer.setDelegate:" = { parameters = { delegate = "nullable_handle:UIKitCanvasPainter" } }
 "CALayer.setContents:" = { parameters = { contents = "nullable_handle:CGImage" } }
 "CADisplayLink.displayLinkWithTarget:selector:" = { parameters = { target = "handle:UIKitRefreshTarget" } }
