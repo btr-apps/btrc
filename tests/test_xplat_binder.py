@@ -229,10 +229,19 @@ class XplatBinderTests(unittest.TestCase):
                 "#ifndef MOCK_JNI_H\n#define MOCK_JNI_H\n#include <stdint.h>\n"
                 "#define JNIEXPORT\n#define JNICALL\n"
                 "#define JNI_OK 0\n#define JNI_EDETACHED (-2)\n#define JNI_VERSION_1_6 0x00010006\n"
-                "typedef int32_t jint;\n"
+                "typedef int32_t jint;\ntypedef uint8_t jboolean;\n"
+                "typedef void *jobject;\ntypedef jobject jclass;\ntypedef struct jmethod_ *jmethodID;\n"
                 "typedef const struct JNINativeInterface_ *JNIEnv;\n"
                 "typedef const struct JNIInvokeInterface_ *JavaVM;\n"
-                "struct JNINativeInterface_ { int dummy; };\n"
+                "struct JNINativeInterface_ {\n"
+                "    jclass (*FindClass)(JNIEnv *, const char *);\n"
+                "    jclass (*GetObjectClass)(JNIEnv *, jobject);\n"
+                "    jmethodID (*GetMethodID)(JNIEnv *, jclass, const char *, const char *);\n"
+                "    jobject (*CallObjectMethod)(JNIEnv *, jobject, jmethodID, ...);\n"
+                "    jobject (*NewGlobalRef)(JNIEnv *, jobject);\n"
+                "    jboolean (*ExceptionCheck)(JNIEnv *);\n"
+                "    void (*ExceptionClear)(JNIEnv *);\n"
+                "};\n"
                 "struct JNIInvokeInterface_ {\n"
                 "    jint (*AttachCurrentThread)(JavaVM *, JNIEnv **, void *);\n"
                 "    jint (*DetachCurrentThread)(JavaVM *);\n"
@@ -247,10 +256,14 @@ class XplatBinderTests(unittest.TestCase):
                 "extern JNIEXPORT void JNICALL JNI_OnUnload(JavaVM *vm, void *reserved);\n"
                 "static _Atomic int g_attaches = 0, g_detaches = 0;\n"
                 "static _Atomic int g_t2_attached = 0, g_unloaded = 0;\n"
-                "static const struct JNINativeInterface_ g_env_tbl = { 1 };\n"
-                "static JNIEnv g_env = &g_env_tbl;\n"
+                "static jclass m_find(JNIEnv *e, const char *name) { (void)e; (void)name; return NULL; }\n"
+                "static jboolean m_check(JNIEnv *e) { (void)e; return 0; }\n"
+                "static const struct JNINativeInterface_ g_env_tbl = { .FindClass = m_find, .ExceptionCheck = m_check };\n"
+                "static JNIEnv g_env = &g_env_tbl;\nstatic pthread_t g_loads;\n"
                 "static jint m_get_env(JavaVM *v, void **out, jint ver) {\n"
-                "    (void)v; (void)ver; *out = NULL; return JNI_EDETACHED;\n"
+                "    (void)v; (void)ver;\n"
+                "    if (pthread_equal(pthread_self(), g_loads)) { *out = &g_env; return JNI_OK; }\n"
+                "    *out = NULL; return JNI_EDETACHED;\n"
                 "}\n"
                 "static jint m_attach(JavaVM *v, JNIEnv **out, void *a) {\n"
                 "    (void)v; (void)a; atomic_fetch_add(&g_attaches, 1); *out = &g_env; return JNI_OK;\n"
@@ -273,6 +286,7 @@ class XplatBinderTests(unittest.TestCase):
                 "    return (void *)1;\n"
                 "}\n"
                 "int main(void) {\n"
+                "    g_loads = pthread_self();\n"  # Java loads the library on a thread that it knows
                 "    if (btrc__jni_env_impl__() != NULL) return 10;\n"
                 "    if (JNI_OnLoad(&g_vm, NULL) != JNI_VERSION_1_6) return 11;\n"
                 "    pthread_t t1, t2; void *r1 = NULL, *r2 = NULL;\n"
@@ -295,7 +309,7 @@ class XplatBinderTests(unittest.TestCase):
             own_thread = next(line for source in res.outputs for line in Path(source).read_text().splitlines(keepends=True)
                               if line.startswith("_Thread_local bool btrc__own_thread__ ="))
             idx = ctext.index("static _Atomic(JavaVM *) btrc__jni_vm__")
-            end = ctext.index("#endif", idx)
+            end = ctext.index("#if defined(BTRC_APP)", idx)
             jni_tu = tmp / "jni_rt.c"
             jni_tu.write_text(
                 "#include <jni.h>\n#include <pthread.h>\n#include <stdatomic.h>\n#include <stddef.h>\n"

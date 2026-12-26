@@ -31,6 +31,9 @@ node ExternObjcMethod;
 /// One COM interface IID byte-list entry inside an `@externComVtbl` declaration.
 node ExternComIid;
 
+/// One method inside an `@externJavaClass` declaration.
+node ExternJavaMethod;
+
 /// One COM vtable method entry inside an `@externComVtbl` declaration.
 node ExternComMethod;
 
@@ -104,7 +107,7 @@ ExternParam externPtrParam<T : struct>(String cType, Type<T> type, @declares Var
 @extern @irreducible("@abiUnion(cType) type name")
 ExternParam externUnionParam<T>(String cType, Type<T> type, @declares Variable<T> name);
 
-/// One parameter that gets a constant of the header, such as `SQLITE_TRANSIENT`, and not what btrc passes.
+/// One parameter that gets a constant, `NULL` or one of the header such as `SQLITE_TRANSIENT`, and not what btrc passes.
 @extern @irreducible("@abiConstant(value) type name")
 ExternParam externConstantParam<T>(String value, Type<T> type, @declares Variable<T> name);
 
@@ -164,7 +167,7 @@ Declaration externPointerFn<R>(String symbol, Type<R> result, @declares Function
 Declaration externObjcMsg<R>(String selector, String cResult, Type<R> result, @declares Function<R> name,
 	ExternParam parameters);
 
-/// Includes the Objective-C runtime header and ARC `objc_retain`/`objc_release` C11 prototypes.
+/// Includes the Objective-C runtime header and the C11 prototypes of `objc_retain`, `objc_release` and `objc_autorelease`.
 @extern @irreducible("@externObjcRuntime;")
 Declaration externObjcRuntime();
 
@@ -239,6 +242,30 @@ i64 externJniBytesLen(Address<u8> jarr);
 /// Copies `count` bytes from a JNI `jbyteArray` reference into `dst`.
 @extern @irreducible("@externJniCopyBytes(dst, jarr, count);")
 Statement externJniCopyBytes(Address<u8> dst, Address<u8> jarr, i64 count);
+
+/// A Java array for `count` objects of the class `owner`, as a JNI global reference, or null with an exception.
+@extern @irreducible("@externJniArrayNew(owner, count)")
+Address<u8> externJniArrayNew(String owner, i64 count);
+
+/// The object at `index` of a Java array as a JNI global reference, or null, which can be one with an exception.
+@extern @irreducible("@externJniArrayGet(jarr, index)")
+Address<u8> externJniArrayGet(Address<u8> jarr, i64 index);
+
+/// Puts an object at `index` of a Java array. An exception says that it can't.
+@extern @irreducible("@externJniArraySet(jarr, index, jref);")
+Statement externJniArraySet(Address<u8> jarr, i64 index, Address<u8> jref);
+
+/// A Java array for `count` numbers of the type that a descriptor calls `kind`, as a JNI global reference, or null with an exception.
+@extern @irreducible("@externJniNumbersNew(kind, count)")
+Address<u8> externJniNumbersNew(String kind, i64 count);
+
+/// Copies `count` numbers from `index` of a Java array on to `dst`.
+@extern @irreducible("@externJniNumbersRead(kind, dst, jarr, index, count);")
+Statement externJniNumbersRead<T>(String kind, Address<T> dst, Address<u8> jarr, i64 index, i64 count);
+
+/// Copies `count` numbers from `src` into a Java array, from `index` on.
+@extern @irreducible("@externJniNumbersWrite(kind, jarr, index, src, count);")
+Statement externJniNumbersWrite<T>(String kind, Address<u8> jarr, i64 index, Address<T> src, i64 count);
 
 /// Releases a JNI global reference if non-null (no-op off Android).
 @extern @irreducible("@externJniReleaseRef(jref);")
@@ -396,9 +423,13 @@ ExternCbParam externCbBlockCtx(@declares Variable<Address<u8>> name);
 @extern @irreducible("@cbObjcSelf name")
 ExternCbParam externCbObjcSelf(@declares Variable<Address<u8>> name);
 
-/// The Objective-C `_cmd` selector parameter ignored when forwarding to the btrc dispatcher.
-@extern @irreducible("@cbObjcCmd name")
-ExternCbParam externCbObjcCmd(@declares Variable<Address<u8>> name);
+/// A parameter that the closure doesn't get: the selector of Objective-C, or the environment of JNI.
+@extern @irreducible("@cbIgnored name")
+ExternCbParam externCbIgnored(@declares Variable<Address<u8>> name);
+
+/// An object of Java that the callback gets a reference of its own to.
+@extern @irreducible("@cbJavaObject name")
+ExternCbParam externCbJavaObject(@declares Variable<Address<u8>> name);
 
 /// The COM `self` pointer parameter whose `btrc__com_obj__` carries a callback slot.
 @extern @irreducible("@cbComSelf name")
@@ -461,6 +492,16 @@ Declaration externObjcDelegate(String clsName, String superName, ExternObjcProto
 /// Releases an Objective-C object owned by a delegate token (`objc_release` under Apple targets).
 @extern @irreducible("@externObjcRelease(obj);")
 Statement externObjcRelease(Address<u8> obj);
+
+/// One method of a Java class, whose code is a trampoline. `how` says when the superclass's own method runs.
+@extern @irreducible("@javaMethod(methodName, descriptor, how, trampoline)")
+ExternJavaMethod externJavaMethod<R>(String methodName, String descriptor, String how, Function<R> trampoline);
+
+/// Declares what makes the objects of a Java class whose methods are trampolines. `superNames` has the superclass and then
+/// the interfaces. Where the system makes the objects, `own` is their type, and the methods get the object first.
+@extern @effect(allocates) @forbids(throws) @irreducible("@externJavaClass(clsName, superNames, madeBy, own) name(slot[[, methods, ...]]);")
+Declaration externJavaClass(String clsName, String superNames, String madeBy, String own,
+	@declares Function<Address<u8>> name, ExternParam slot, ExternJavaMethod methods);
 
 /// One 16-byte COM IID initializer inside `@externComVtbl`.
 @extern @irreducible("@comIid(bytes)")
@@ -626,7 +667,7 @@ surface library;
 	defaultBlocking = "io")
 surface host;
 
-@surface("public class {name} {{\n\tprivate {raw_type} raw;\n\tprivate bool closed = false;\n\n\t@noThrow {name}({raw_type} raw{count}) {{\n\t\tself.raw = raw;{bytes}\n\t}}\n\n\t~{name}() {{\n\t\t{dtor_body}\n\t}}\n{extra}}}",
+@surface("public class {name}{holds} {{\n\tprivate {raw_type} raw;\n\tprivate bool closed = false;\n\n\t@noThrow {name}({raw_type} raw{count}) {{\n\t\tself.raw = raw;{bytes}\n\t}}\n\n\t~{name}() {{\n\t\t{dtor_body}\n\t}}\n{extra}}}",
 	rcRelease = "if (!self.closed && !@externIsNull(self.raw)) {{\n\t\t\t{release_fn}(self.raw);\n\t\t\tself.closed = true;\n\t\t}}",
 	scalarRelease = "if (!self.closed) {{\n\t\t\t{release_fn}(self.raw);\n\t\t\tself.closed = true;\n\t\t}}",
 	noopRelease = "self.closed = true;",
@@ -643,6 +684,10 @@ surface host;
 	memoryWrite = "\n\t@realtime @noThrow public bool writeBytesAt(i64 byteOffset, const MemoryRange<u8> src) {\n\t\treturn self.writeBytesRangeAt(byteOffset, src, 0, src.length);\n\t}\n\n\t@realtime @noThrow public bool writeBytesRangeAt(i64 byteOffset, const MemoryRange<u8> src, i64 srcOffset, i64 count) {\n\t\tAddress<u8> to = self.within(byteOffset, count);\n\t\tif (@externIsNull(to) || srcOffset < 0 || srcOffset > src.length - count) {\n\t\t\treturn false;\n\t\t}\n\t\t@externWriteBytesRangeAt(to, byteOffset, @externRangeStart(src), srcOffset, src.length, count);\n\t\treturn true;\n\t}\n\n\t@realtime @noThrow public void writeByteAt(i64 byteOffset, u8 value) {\n\t\t@externWriteScalarAt(self.within(byteOffset, 1), byteOffset, value);\n\t}\n\n\t@realtime @noThrow public void writeU16At(i64 byteOffset, u16 value) {\n\t\t@externWriteScalarAt(self.within(byteOffset, 2), byteOffset, value);\n\t}\n\n\t@realtime @noThrow public void writeI32At(i64 byteOffset, i32 value) {\n\t\t@externWriteScalarAt(self.within(byteOffset, 4), byteOffset, value);\n\t}\n\n\t@realtime @noThrow public void writeU32At(i64 byteOffset, u32 value) {\n\t\t@externWriteScalarAt(self.within(byteOffset, 4), byteOffset, value);\n\t}\n\n\t@realtime @noThrow public void writeI64At(i64 byteOffset, i64 value) {\n\t\t@externWriteScalarAt(self.within(byteOffset, 8), byteOffset, value);\n\t}\n\n\t@realtime @noThrow public void writeU64At(i64 byteOffset, u64 value) {\n\t\t@externWriteScalarAt(self.within(byteOffset, 8), byteOffset, value);\n\t}\n\n\t@realtime @noThrow public void writeF32At(i64 byteOffset, f32 value) {\n\t\t@externWriteScalarAt(self.within(byteOffset, 4), byteOffset, value);\n\t}\n\n\t@realtime @noThrow public void writeF64At(i64 byteOffset, f64 value) {\n\t\t@externWriteScalarAt(self.within(byteOffset, 8), byteOffset, value);\n\t}\n\n\t/// All of the memory as a range, for code that writes straight into it. `owner` is what frees the memory when it\n\t/// ends: every range over the memory keeps it.\n\tpublic MemoryRange<u8> asRange<O : object>(O owner) {\n\t\tAddress<u8> start = self.rawHandleRt();\n\t\ti64 count = @externIsNull(start) ? 0 : self.bytes;\n\t\treturn ArrayPin<u8>(() => {\n\t\t\tO kept = owner;\n\t\t\treturn start;\n\t\t}, count).range();\n\t}\n",
 	asReadView = "\n\t@realtime @noThrow public ForeignReadView asReadView() {\n\t\treturn ForeignReadView(self.rawHandleRt(), self.bytes);\n\t}\n",
 	asWriteView = "\n\t@realtime @noThrow public ForeignWriteView asWriteView() {\n\t\treturn ForeignWriteView(self.rawHandleRt(), self.bytes);\n\t}\n",
+	elements = " implements IIterable<{elem}>",
+	objects = "\n\t/// How many elements the array has.\n\t{send}public i64 length {{ get => @externJniBytesLen(self.rawHandleRt()); }}\n\n\t{send}public {elem} get(i64 index) {{\n\t\tAddress<u8> found = @externJniArrayGet(self.rawHandleRt(), index);\n\t\tif (@externJniCheckException || @externIsNull(found)) {{\n\t\t\tthrow PlatformError(\"{name}.get\", -1);\n\t\t}}\n\t\treturn {elem}(found);\n\t}}\n\n\t{send}public {elem} operator [](i64 index) {{\n\t\treturn self.get(index);\n\t}}\n\n\t/// All elements, with a call into Java for each.\n\t@ui {send}public Vector<{elem}> toVector() {{\n\t\ti64 length = self.length;\n\t\tVector<{elem}> all = [];\n\t\tfor (i64 at = 0; at < length; at += 1) {{\n\t\t\tall.push(self.get(at));\n\t\t}}\n\t\treturn all;\n\t}}\n\n\t/// An array of Java with these elements.\n\t@ui {send}public static {name} of(Vector<{elem}> elements) {{\n\t\t{name} made = {name}(@externJniArrayNew(\"{java}\", elements.length));\n\t\tfor (i64 at = 0; at < elements.length; at += 1) {{\n\t\t\t@externJniArraySet(made.raw, at, elements[at].rawHandle());\n\t\t}}\n\t\tif (@externJniCheckException) {{\n\t\t\tthrow PlatformError(\"{name}.of\", -1);\n\t\t}}\n\t\treturn made;\n\t}}\n",
+	texts = "\n\t/// How many elements the array has.\n\t{send}public i64 length {{ get => @externJniBytesLen(self.rawHandleRt()); }}\n\n\t{send}public string get(i64 index) {{\n\t\tAddress<u8> found = @externJniArrayGet(self.rawHandleRt(), index);\n\t\tif (@externJniCheckException || @externIsNull(found)) {{\n\t\t\tthrow PlatformError(\"{name}.get\", -1);\n\t\t}}\n\t\ttry {{\n\t\t\ti64 length = @externJniStrLen(found);\n\t\t\tMemoryRange<u8> bytes = MemoryRange.allocate<u8>(length);\n\t\t\t@externJniCopyStr(@externRangeStart(bytes), found, length);\n\t\t\treturn string.fromSystemBytes(bytes, length);\n\t\t}} finally {{\n\t\t\t@externJniReleaseRef(found);\n\t\t}}\n\t}}\n\n\t{send}public {elem} operator [](i64 index) {{\n\t\treturn self.get(index);\n\t}}\n\n\t/// All elements, with a call into Java for each.\n\t@ui {send}public Vector<{elem}> toVector() {{\n\t\ti64 length = self.length;\n\t\tVector<{elem}> all = [];\n\t\tfor (i64 at = 0; at < length; at += 1) {{\n\t\t\tall.push(self.get(at));\n\t\t}}\n\t\treturn all;\n\t}}\n\n\t/// An array of Java with these texts.\n\t{send}public static {name} of(Vector<string> elements) {{\n\t\t{name} made = {name}(@externJniArrayNew(\"{java}\", elements.length));\n\t\tfor (i64 at = 0; at < elements.length; at += 1) {{\n\t\t\tvar bytes = elements[at].toBytes();\n\t\t\tAddress<u8> text = @externJniStrNew(@externRangeStart(bytes), bytes.length);\n\t\t\t@externJniArraySet(made.raw, at, text);\n\t\t\t@externJniReleaseRef(text);\n\t\t}}\n\t\tif (@externJniCheckException) {{\n\t\t\tthrow PlatformError(\"{name}.of\", -1);\n\t\t}}\n\t\treturn made;\n\t}}\n",
+	numbers = "\n\t/// How many elements the array has.\n\t{send}public i64 length {{ get => @externJniBytesLen(self.rawHandleRt()); }}\n\n\t{send}public {elem} get(i64 index) {{\n\t\tMemoryRange<{elem}> one = MemoryRange.allocate<{elem}>(1);\n\t\tself.read(one, index);\n\t\treturn one[0];\n\t}}\n\n\t{send}public {elem} operator [](i64 index) {{\n\t\treturn self.get(index);\n\t}}\n\n\t/// All elements, copied at once.\n\t@ui {send}public Vector<{elem}> toVector() {{\n\t\tVector<{elem}> all = [];\n\t\tall.resize(self.length, {zero});\n\t\tself.read(all.memoryRange());\n\t\treturn all;\n\t}}\n\n\t/// Copies the elements from `index` on to `into`, as many as it has room for.\n\t{send}public void read(MemoryRange<{elem}> into, i64 index = 0) {{\n\t\t@externJniNumbersRead(\"{kind}\", @externRangeStart(into), self.rawHandleRt(), index, into.length);\n\t\tif (@externJniCheckException) {{\n\t\t\tthrow PlatformError(\"{name}.read\", -1);\n\t\t}}\n\t}}\n\n\t/// Puts `from` in place of the elements from `index` on.\n\t{send}public void write(const MemoryRange<{elem}> from, i64 index = 0) {{\n\t\t@externJniNumbersWrite(\"{kind}\", self.rawHandleRt(), index, @externRangeStart(from), from.length);\n\t\tif (@externJniCheckException) {{\n\t\t\tthrow PlatformError(\"{name}.write\", -1);\n\t\t}}\n\t}}\n\n\t/// An array of Java for `length` numbers, which are 0.\n\t{send}public static {name} make(i64 length) {{\n\t\tAddress<u8> made = @externJniNumbersNew(\"{kind}\", length);\n\t\tif (@externJniCheckException || @externIsNull(made)) {{\n\t\t\tthrow PlatformError(\"{name}.make\", -1);\n\t\t}}\n\t\treturn {name}(made);\n\t}}\n",
 	consumeMethod = "\n\t@noThrow @ui {raw_type} takeRaw() {{\n\t\tself.closed = true;\n\t\treturn self.raw;\n\t}}\n",
 	consumeClosesMethod = "\n\t@closes @noThrow @ui {raw_type} takeRaw() {{\n\t\tself.closed = true;\n\t\treturn self.raw;\n\t}}\n")
 surface handle;
@@ -840,9 +885,15 @@ surface cbEnd;
 	fnType = "{effects}Function<{ret}({params})>",
 	foreignFn = "ForeignFn",
 	cVoidPtr = "void *",
+	cNull = "NULL",
 	readViewName = "ForeignReadView",
 	writeViewName = "ForeignWriteView",
 	objcRoot = "NSObject",
+	objcFirst = "cbObjcSelf:self_obj,cbObjcCmd:cmd_sel",
+	javaRoot = "java/lang/Object",
+	javaFirst = "cbJavaEnv:env,cbJavaSelf:self_obj,cbJavaSlot:self_slot",
+	comRoot = "",
+	comFirst = "cbComSelf:self_obj",
 	textType = "string?",
 	textsType = "Vector<string?>",
 	textCopy = "\tstring? {name}_text = null;\n\ttry {{\n\t\tif (!@externIsNull({name})) {{\n\t\t\ti64 {name}_length = @externStrLen({name});\n\t\t\tMemoryRange<u8> {name}_bytes = MemoryRange.allocate<u8>({name}_length);\n\t\t\t@externCopyBytes(@externRangeStart({name}_bytes), {name}, {name}_length);\n\t\t\t{name}_text = string.fromSystemBytes({name}_bytes);\n\t\t}}\n\t}} catch (IError {name}_error) {{\n\t\treturn {closed};\n\t}}\n",
@@ -857,12 +908,17 @@ surface cbEnd;
 	cbCtx = "@cbCtx(\"{c_type}\") {name}",
 	cbBlockCtx = "@cbBlockCtx {name}",
 	cbObjcSelf = "@cbObjcSelf {name}",
-	cbObjcCmd = "@cbObjcCmd {name}",
+	cbObjcCmd = "@cbIgnored {name}",
+	cbJavaEnv = "@cbIgnored {name}",
+	cbJavaSelf = "@cbIgnored {name}",
+	cbJavaSlot = "@cbCtx(\"int64_t\") {name}",
+	cbJavaObject = "@cbJavaObject {name}",
 	cbComSelf = "@cbComSelf {name}",
 	trampDecl = "@externCbTrampoline(\"{c_result}\", \"{fallback}\", {dispatch}) {raw_result} {name}({params});",
 	staticTrampDecl = "@externCbStaticTrampoline(\"{c_result}\", \"{fallback}\", {dispatch}) {raw_result} {name}({params});",
 	dispFn = "{attrs}{raw_result} {name}({ctx_type} {ctx_name}{extra_params}) {{\n{pre}\t{ret_pfx}{callee}({args});\n}}",
 	castExpr = "{type}({expr})",
+	dispObject = "{attrs}{raw_result} {name}({ctx_type} {ctx_name}{extra_params}) {{\n{pre}\t{type}? given_obj = {callee}({args});\n\t{raw_result} given_raw = @externNull<u8>();\n\tif (given_obj != null) {{\n\t\tgiven_raw = given_obj.rawHandleRt();\n\t}}\n\tif (!@externIsNull(given_raw)) {{\n{keep}\t}}\n\treturn given_raw;\n}}",
 	dispRetPfx = "return ",
 	cbClass = "public class {name} {{\n\tprivate Address<u8> slot = @externNull<u8>();\n\n\tpublic {name}({fn_type} cb_handler) {{\n\t\tself.slot = @externCbNew(self, cb_handler, 0, {rt_flag});\n\t}}\n\n\t{waits}~{name}() {{\n\t\tbool done = @externCbClose(self.slot);\n\t\t@externCbDrop(self.slot);\n\t}}\n\n\t@closes @noThrow {waits}public void close() {{\n\t\tbool done = @externCbClose(self.slot);\n\t}}\n\n\tForeignFn fnPtr() {{\n\t\tif (@externCbClosed(self.slot)) {{\n\t\t\tthrow PlatformError(\"{name}\", -1);\n\t\t}}\n\t\treturn @externCbFn({tramp});\n\t}}\n\n\t@ui Address<u8> slotRaw() {{\n\t\tif (@externCbClosed(self.slot)) {{\n\t\t\tthrow PlatformError(\"{name}\", -1);\n\t\t}}\n\t\treturn self.slot;\n\t}}\n\n\t@realtime @noThrow Address<u8> slotRawRt() {{\n\t\tif (@externCbClosed(self.slot)) {{\n\t\t\treturn @externNull<u8>();\n\t\t}}\n\t\treturn self.slot;\n\t}}\n}}",
 	cbStaticClass = "public class {name} {{\n\tprivate Address<u8> slot = @externNull<u8>();\n\n\tpublic {name}({fn_type} cb_handler) {{\n\t\tAddress<u8> s = @externCbNew(self, cb_handler, 0, {rt_flag});\n\t\tif (!@externCbStaticSet({tramp}, s)) {{\n\t\t\tbool done = @externCbClose(s);\n\t\t\t@externCbDrop(s);\n\t\t\tthrow PlatformError(\"{name}\", -1);\n\t\t}}\n\t\tself.slot = s;\n\t}}\n\n\t{waits}~{name}() {{\n\t\t@externCbStaticClear({tramp}, self.slot);\n\t\tbool done = @externCbClose(self.slot);\n\t\t@externCbDrop(self.slot);\n\t}}\n\n\t@closes @noThrow {waits}public void close() {{\n\t\t@externCbStaticClear({tramp}, self.slot);\n\t\tbool done = @externCbClose(self.slot);\n\t}}\n\n\tForeignFn fnPtr() {{\n\t\tif (@externCbClosed(self.slot)) {{\n\t\t\tthrow PlatformError(\"{name}\", -1);\n\t\t}}\n\t\treturn @externCbFn({tramp});\n\t}}\n}}",
@@ -873,12 +929,20 @@ surface cbEnd;
 	objcProto = "@objcProto(\"{name}\")",
 	objcMethod = "@objcMethod(\"{selector}\", \"{encoding}\", {tramp})",
 	objcDecl = "@externObjcDelegate(\"{cls_name}\", \"{super_name}\"{protos}) {factory}(@abi(\"void *\") Address<u8> slot{methods});",
+	javaProto = "{name}",
+	javaMethod = "@javaMethod(\"{selector}\", \"{encoding}\", \"{how}\", {tramp})",
+	javaDecl = "@externJavaClass(\"{cls_name}\", \"{super_name}{protos}\", \"{made_by}\", \"{own}\") {factory}(@abi(\"void *\") Address<u8> slot{methods});",
+	javaRelease = "@externJniReleaseRef(self.instance);",
 	comIid = "@comIid(\"{bytes}\")",
 	comMethod = "@comMethod({tramp})",
 	comDecl = "@externComVtbl({iids}) {factory}(@abi(\"void *\") Address<u8> slot{methods});",
-	sinkClass = "public class {name} {{\n\tprivate Address<u8> slot = @externNull<u8>();\n\tprivate Address<u8> raw = @externNull<u8>();\n\n\tpublic {name}({params}) {{\n\t\t{holder} cb_hold = {holder}({args});\n\t\tAddress<u8> s = @externCbNew(self, cb_hold, 1, false);\n\t\tAddress<u8> obj = {factory}(s);\n\t\tif (@externIsNull(obj)) {{\n\t\t\tbool done = @externCbClose(s);\n\t\t\t@externCbDrop(s);\n\t\t\tthrow PlatformError(\"{name}\", -1);\n\t\t}}\n\t\tself.slot = s;\n\t\tself.raw = obj;\n\t}}\n\n\t{waits}~{name}() {{\n\t\tif (@externCbClose(self.slot)) {{\n\t\t\t{release}\n\t\t}}\n\t\t@externCbDrop(self.slot);\n\t}}\n\n\t@closes @noThrow {waits}public void close() {{\n\t\tif (@externCbClose(self.slot)) {{\n\t\t\t{release}\n\t\t}}\n\t}}\n\n\t@ui Address<u8> rawHandle() {{\n\t\tif (@externCbClosed(self.slot)) {{\n\t\t\tthrow PlatformError(\"{name}\", -1);\n\t\t}}\n\t\treturn self.raw;\n\t}}\n}}",
-	objcRelease = "@externObjcRelease(self.raw);",
-	comRelease = "@externComRelease(self.raw);",
+	sinkClass = "public class {name}{sinkParent} {{\n\tprivate Address<u8> slot = @externNull<u8>();\n\tprivate Address<u8> instance = @externNull<u8>();\n\n\tpublic {name}({params}) {{\n{sinkFirst}\t\t{holder} cb_hold = {holder}({args});\n\t\tAddress<u8> s = @externCbNew(self, cb_hold, 1, false);\n\t\tAddress<u8> obj = {factory}(s);\n\t\tif (@externIsNull(obj)) {{\n\t\t\tbool done = @externCbClose(s);\n\t\t\t@externCbDrop(s);\n\t\t\tthrow PlatformError(\"{name}\", -1);\n\t\t}}\n\t\tself.slot = s;\n\t\tself.instance = obj;\n\t}}\n\n\t{waits}~{name}() {{\n\t\tif (@externCbClose(self.slot)) {{\n\t\t\t{release}\n\t\t}}\n\t\t@externCbDrop(self.slot);\n\t}}\n\n\t@closes @noThrow {waits}public void close() {{\n\t\tif (@externCbClose(self.slot)) {{\n\t\t\t{release}\n\t\t}}\n\t}}\n\n\t@ui {sinkOverride}Address<u8> rawHandle() {{\n\t\tif (@externCbClosed(self.slot)) {{\n\t\t\tthrow PlatformError(\"{name}\", -1);\n\t\t}}\n\t\treturn self.instance;\n\t}}\n{sinkRealtime}}}",
+	sinkParent = " extends {parent}",
+	sinkFirst = "\t\tsuper(@externNull<u8>());\n",
+	sinkOverride = "override ",
+	sinkRealtime = "\n\t@realtime @noThrow override Address<u8> rawHandleRt() {{\n\t\tif (@externCbClosed(self.slot)) {{\n\t\t\treturn @externNull<u8>();\n\t\t}}\n\t\treturn self.instance;\n\t}}\n",
+	objcRelease = "@externObjcRelease(self.instance);",
+	comRelease = "@externComRelease(self.instance);",
 	viewStruct = "/// Memory that C owns, as long as the manifest says. Outside of it a read gives 0, a write changes nothing,\n/// and a copy copies nothing and gives `false`: nothing here throws, so that realtime code can use it.\npublic struct {name} {{\n\tprivate Address<u8> raw = @externNull<u8>();\n{memory}\n\t@realtime @noThrow {name}(Address<u8> raw{count}) {{\n\t\tself.raw = raw;{bytes}\n\t}}\n\n\t@realtime @noThrow public bool isNull() {{\n\t\treturn @externIsNull(self.raw);\n\t}}\n\n\t@realtime @noThrow public u64 rawAddress() {{\n\t\treturn @externPtrAddress(self.raw);\n\t}}\n\n\t@realtime @noThrow Address<u8> rawHandleRt() {{\n\t\treturn self.raw;\n\t}}\n}}",
 	viewReadOnly = "\n\t@realtime @noThrow public ForeignReadView asReadOnly() {\n\t\treturn ForeignReadView(self.raw, self.bytes);\n\t}\n",
 	viewLength = ", i64({length})",
@@ -901,7 +965,7 @@ surface cb;
 @surface("foreign to", to = "[A-Za-z_]\\w*(<[A-Za-z_]\\w*>)?", unsigned = "[A-Za-z_]\\w*(<[A-Za-z_]\\w*>)?", element = "[A-Za-z_]\\w*(<[A-Za-z_]\\w*>)?")
 surface typeMapFields;
 @surface("pattern ownership", ownership = "rc|unique|borrowed", name = "[A-Za-z_]\\w*", rawType = "[A-Za-z_]\\w*(<[A-Za-z_]\\w*>)?",
-	retain = "([A-Za-z_]\\w*)?", release = "([A-Za-z_]\\w*)?", memory = "(readOnly|readWrite)?",
+	retain = "([A-Za-z_]\\w*)?", release = "([A-Za-z_]\\w*)?", memory = "(readOnly|readWrite)?", holds = "objects|texts|numbers", elem = "\\w+",
 	cType = "([A-Za-z_]\\w*(( +| *\\*+ *)[A-Za-z_]\\w*)*( *\\*)*)?", abiType = "([A-Za-z_]\\w*(( +| *\\*+ *)[A-Za-z_]\\w*)*( *\\*)*)?")
 surface handleFields;
 @surface("symbols", symbols = " *[A-Za-z_]\\w* *(, *[A-Za-z_]\\w* *)*,? *")
@@ -911,6 +975,8 @@ surface runtime_preludeFields;
 surface handle_macroFields;
 @surface("words word", words = "[A-Za-z_]\\w*(,[A-Za-z_]\\w*)*", word = "[A-Za-z_]\\w*")
 surface spellingFields;
+@surface("family type selector encoding own", family = "objc|java", lends = "[A-Za-z_]\\w*")
+surface delegateFields;
 @surface("flags", flags = "(-l\\w[\\w.+-]*|-framework,[A-Za-z_]\\w*)(,(-l\\w[\\w.+-]*|-framework,[A-Za-z_]\\w*))*")
 surface link_flagsFields;
 @surface("", check = "(errno|nonZero|negative|winBool|nullErrno|jniException|wsa|nullWin|invalidWin|invalidErrno|endErrno)?",

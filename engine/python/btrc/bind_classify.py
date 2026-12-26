@@ -24,10 +24,10 @@ class Classifier:
     """Classifies symbols of one `[[native.bindings]]` entry against `Convention` and overrides."""
 
     def __init__(self, module: str, conv: Convention, surface: Surface, unit: RawUnit,
-                 overrides: dict[str, dict], callbacks: list[dict] = (), facts=None):
+                 overrides: dict[str, dict], callbacks: list[dict] = (), facts=None, thread: str = ""):
         self.module, self.conv, self.surf, self.unit = module, conv, surface, unit
         self.reserved, self.overrides, self.handles = surface.names | WRAPPER_LOCALS, overrides, {}
-        self.callbacks, self.used_views, self.facts = callbacks, set(), facts
+        self.callbacks, self.used_views, self.facts, self.thread = callbacks, set(), facts, thread
         self._rx_handles = [(re.compile(h["pattern"]), h) for h in conv.handles]
         self._infallible = self._rule_words("infallible", "symbols", False)
         self._waits = bind_waits.waiting(conv, surface.part("host", "blockingKinds"))
@@ -121,6 +121,8 @@ class Classifier:
                 h = bhand.make_handle_spec(hname, spec, raw, c_tag, self.conv, self.unit, self.surf, self.used_views)
                 known = self.handles.setdefault(hname, h)
                 check_bind(known.sig != h.sig, f"handle '{hname}' collides for '{known.sig[0]}' and '{raw}'")
+                if h.element:
+                    self._match_handle(raw[1:])
                 return replace(known, out_retain=h.out_retain)
         return None
 
@@ -328,10 +330,12 @@ class Classifier:
         is_rt = bool(ov.get("realtime", False))
         if is_rt:
             bv.validate_realtime_func(self, fn, sym_key, ret_role, status, blocking, params)
+        thread = ov.get("thread", "" if blocking or is_rt else self.thread or fn.thread)
         return BoundFunc(fn.name, sym_key, fn.kind, fn.owner, fn.is_static, fn.jni_sig, raw_res, c_res, ret_role,
                          ret_type, ret_null, ret_own, ret_h, status, params,
-                         ov.get("thread", "" if blocking else fn.thread), blocking, fn.header, sname,
-                         bshare.together(self.surf, [kind for _, kind, _ in back], raw_void), is_rt, length, fn.method,
+                         thread=thread, blocking=blocking, header=fn.header, safe_name=sname, realtime=is_rt,
+                         emitted_result=bshare.together(self.surf, [kind for _, kind, _ in back], raw_void),
+                         length=length, method=fn.method,
                          newer=bind_load.newer(self.conv, fn.availability))
 
     def classify_all(self, symbols: list[str], headers: list[tuple[str, bool]]) -> ClassifiedModule:

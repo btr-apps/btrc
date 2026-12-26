@@ -1,0 +1,294 @@
+//! DexFile: classes.dex, with a class of Java for each one that a program declares. It has no code of its own beyond calls of the
+//! program's functions, so nobody writes Java.
+
+import AndroidPackage.{DexCode, DexNames, JavaClass};
+import Library.Core.Bytes.ByteWriter;
+import Library.Core.Compression.Adler32;
+import Library.Crypto.Legacy;
+
+const i64 HEADER_BYTES = 112;
+const i64 CLASS_BYTES = 32;
+const u32 NO_INDEX = 0xFFFFFFFF;
+
+const i64 IS_PUBLIC = 0x1;
+const i64 IS_PRIVATE = 0x2;
+const i64 IS_STATIC = 0x8;
+const i64 IS_NATIVE = 0x100;
+const i64 IS_CONSTRUCTOR = 0x10000;
+
+/// What each part of the file is in the list at its end.
+enum Section : u16 {
+	Header = 0, Strings = 1, Types = 2, Prototypes = 3, Fields = 4, Methods = 5, Classes = 6, List = 0x1000, TypeLists = 0x1001, ClassData = 0x2000, Code = 0x2001,
+	Texts = 0x2002
+}
+
+struct Listed {
+	public const Section kind;
+	public const i64 count;
+	public const i64 at;
+
+	Listed(Section kind, i64 count, i64 at) {
+		self.kind = kind;
+		self.count = count;
+		self.at = at;
+	}
+}
+
+/// A method of a class with its number and its code. A `native` one has no code.
+class DexMethod {
+	public const i64 number;
+	public const i64 access;
+	public const DexCode? code;
+	public i64 at = 0;
+
+	DexMethod(i64 number, i64 access, DexCode? code) {
+		self.number = number;
+		self.access = access;
+		self.code = code;
+	}
+}
+
+/// A class with all of its methods. Direct ones are constructors, static and private methods.
+class DexClass {
+	public const string name;
+	public const string superclass;
+	public const Vector<string> interfaces;
+	/// The number of the field with the slot, or none.
+	public const i64? slot;
+	public const bool isSlotStatic;
+	public Vector<DexMethod> direct = [];
+	public Vector<DexMethod> virtual = [];
+	public i64 dataAt = 0;
+
+	DexClass(string name, string superclass, Vector<string> interfaces = [], i64? slot = null, bool isSlotStatic = false) {
+		self.name = name;
+		self.superclass = superclass;
+		self.interfaces = interfaces;
+		self.slot = slot;
+		self.isSlotStatic = isSlotStatic;
+	}
+
+	/// A class that the program declares.
+	static DexClass declared(DexNames names, JavaClass of) {
+		DexClass made = DexClass(of.name, of.superclass, of.interfaces, names.field(of.name, SLOT, "J"), of.isMadeBySystem);
+		if (!of.isMadeBySystem) {
+			made.direct.push(DexMethod(names.method(of.name, "finalize", "V", ["J"]), IS_PRIVATE | IS_NATIVE, null));
+			made.virtual.push(DexMethod(names.method(of.name, "finalize", "V", []), IS_PUBLIC, DexCode.finalizer(names, of)));
+		}
+		made.direct.push(DexMethod(names.method(of.name, "<init>", "V", []), IS_PUBLIC | IS_CONSTRUCTOR, DexCode.constructor(names, of.superclass)));
+		for each in of.methods {
+			Vector<string> types = each.parameters;
+			string native = isObject(each.result) ? "V" : each.result;
+			if (each.superCall != SuperCall.Only) {
+				made.direct.push(DexMethod(names.method(of.name, each.name, native, nativeParameters(of, types)), IS_PRIVATE | IS_NATIVE, null));
+			}
+			made.virtual.push(DexMethod(names.method(of.name, each.name, each.result, types), IS_PUBLIC, DexCode.method(names, of, each)));
+		}
+		return made;
+	}
+
+	/// The class that loads the program's library.
+	static DexClass program(DexNames names) {
+		DexClass made = DexClass(PROGRAM, "java/lang/Object", ["java/lang/Runnable"]);
+		made.direct.push(DexMethod(names.method(PROGRAM, "<clinit>", "V", []), IS_STATIC | IS_CONSTRUCTOR, DexCode.loader(names)));
+		made.direct.push(DexMethod(names.method(PROGRAM, "<init>", "V", []), IS_PUBLIC | IS_CONSTRUCTOR, DexCode.constructor(names, "java/lang/Object")));
+		for each in [START, STOP] {
+			made.direct.push(DexMethod(names.method(PROGRAM, each, "V", [typeOf(ACTIVITY)]), IS_PUBLIC | IS_STATIC | IS_NATIVE, null));
+		}
+		made.virtual.push(DexMethod(names.method(PROGRAM, RUN, "V", []), IS_PUBLIC | IS_NATIVE, null));
+		return made;
+	}
+
+	/// Brings the methods into the order of their numbers, and gives the types that the class names a number.
+	void finish(DexNames names) {
+		names.type(typeOf(self.name));
+		names.type(typeOf(self.superclass));
+		for each in self.interfaces {
+			names.type(typeOf(each));
+		}
+		self.direct.sortByKey((DexMethod each) => each.number);
+		self.virtual.sortByKey((DexMethod each) => each.number);
+	}
+
+	/// Writes which fields and methods the class has.
+	void writeData(ByteWriter out) {
+		i64? slot = self.slot;
+		writeNumber(out, slot != null && self.isSlotStatic ? 1 : 0);
+		writeNumber(out, slot != null && !self.isSlotStatic ? 1 : 0);
+		writeNumber(out, self.direct.length);
+		writeNumber(out, self.virtual.length);
+		if (slot != null) {
+			writeNumber(out, slot);
+			writeNumber(out, IS_PUBLIC | (self.isSlotStatic ? IS_STATIC : 0));
+		}
+		for methods in [self.direct, self.virtual] {
+			i64 last = 0;
+			for each in methods {
+				writeNumber(out, each.number - last);
+				writeNumber(out, each.access);
+				writeNumber(out, each.at);
+				last = each.number;
+			}
+		}
+	}
+}
+
+/// A number in LEB128, seven bits in each byte.
+void writeNumber(ByteWriter out, i64 number) {
+	i64 rest = number;
+	while (rest >= 0x80) {
+		out.writeU8(u8(rest & 0x7F | 0x80));
+		rest = rest >> 7;
+	}
+	out.writeU8(u8(rest));
+}
+
+void align(ByteWriter out, i64 step) {
+	while (out.length % step != 0) {
+		out.writeU8(0);
+	}
+}
+
+/// The classes of a program as the bytes of classes.dex.
+public MemoryRange<u8> writeDex(Vector<JavaClass> declared) {
+	DexNames names = DexNames();
+	dexClasses(names, declared); // collects the names, whose numbers the second time has
+	names.sort();
+	Vector<DexClass> classes = dexClasses(names, declared);
+	Vector<Listed> sections = [Listed(Section.Header, 1, 0)];
+	i64 at = HEADER_BYTES;
+	Vector<i64> starts = [];
+	Vector<i64> counts = [names.strings.keys.length, names.types.keys.length, names.prototypes.keys.length, names.fields.keys.length, names.methods.keys.length, classes.length];
+	Vector<i64> sizes = [4, 4, 12, 8, 8, CLASS_BYTES];
+	Vector<Section> kinds = [Section.Strings, Section.Types, Section.Prototypes, Section.Fields, Section.Methods, Section.Classes];
+	for (i64 i = 0; i < counts.length; i += 1) {
+		starts.push(counts[i] == 0 ? 0 : at);
+		if (counts[i] > 0) {
+			sections.push(Listed(kinds[i], counts[i], at));
+		}
+		at += counts[i] * sizes[i];
+	}
+	i64 dataStart = at;
+	ByteWriter data = ByteWriter(); // its first byte is the one at `dataStart`, which is a multiple of 4
+	// The lists of types, which are the parameters of methods and the interfaces of classes.
+	Map<string, i64> lists = {};
+	Vector<string> wanted = names.parameterLists();
+	for each in classes {
+		if (!each.interfaces.isEmpty) {
+			wanted.push(interfaceList(each));
+		}
+	}
+	i64 listsAt = dataStart;
+	for list in wanted {
+		if (!lists.has(list)) {
+			align(data, 4);
+			lists[list] = dataStart + data.length;
+			Vector<string> types = list.split(PART);
+			data.writeU32LE(u32(types.length));
+			for each in types {
+				data.writeU16LE(u16(names.type(each)));
+			}
+		}
+	}
+	if (lists.length > 0) {
+		sections.push(Listed(Section.TypeLists, lists.length, listsAt));
+	}
+	align(data, 4);
+	i64 codeAt = dataStart + data.length;
+	i64 codes = 0;
+	for each in classes {
+		for methods in [each.direct, each.virtual] {
+			for method in methods {
+				DexCode? code = method.code;
+				if (code != null) {
+					align(data, 4);
+					method.at = dataStart + data.length;
+					data.writeU16LE(u16(code.registers));
+					data.writeU16LE(u16(code.parameters));
+					data.writeU16LE(u16(code.passed));
+					data.writeU16LE(0);
+					data.writeU32LE(0);
+					data.writeU32LE(u32(code.units.length));
+					for unit in code.units {
+						data.writeU16LE(unit);
+					}
+					codes += 1;
+				}
+			}
+		}
+	}
+	sections.push(Listed(Section.Code, codes, codeAt));
+	sections.push(Listed(Section.ClassData, classes.length, dataStart + data.length));
+	for each in classes {
+		each.dataAt = dataStart + data.length;
+		each.writeData(data);
+	}
+	sections.push(Listed(Section.Texts, names.strings.keys.length, dataStart + data.length));
+	Vector<i64> strings = [];
+	for text in names.strings.keys {
+		strings.push(dataStart + data.length);
+		writeNumber(data, text.length); // every name is ASCII
+		data.writeString(text);
+		data.writeU8(0);
+	}
+	align(data, 4);
+	i64 mapAt = dataStart + data.length;
+	sections.push(Listed(Section.List, 1, mapAt));
+	data.writeU32LE(u32(sections.length));
+	for each in sections {
+		data.writeU16LE(u16(each.kind));
+		data.writeU16LE(0);
+		data.writeU32LE(u32(each.count));
+		data.writeU32LE(u32(each.at));
+	}
+	ByteWriter body = ByteWriter();
+	body.writeU32LE(u32(dataStart + data.length));
+	body.writeU32LE(u32(HEADER_BYTES));
+	body.writeU32LE(0x12345678); // the order of the bytes
+	body.writeU64LE(0);
+	body.writeU32LE(u32(mapAt));
+	for (i64 i = 0; i < counts.length; i += 1) {
+		body.writeU32LE(u32(counts[i]));
+		body.writeU32LE(u32(starts[i]));
+	}
+	body.writeU32LE(u32(data.length));
+	body.writeU32LE(u32(dataStart));
+	names.writeInto(body, strings, lists);
+	for each in classes {
+		body.writeU32LE(u32(names.type(typeOf(each.name))));
+		body.writeU32LE(u32(IS_PUBLIC));
+		body.writeU32LE(u32(names.type(typeOf(each.superclass))));
+		body.writeU32LE(u32(each.interfaces.isEmpty ? 0 : lists[interfaceList(each)] || 0));
+		body.writeU32LE(NO_INDEX);
+		body.writeU32LE(0);
+		body.writeU32LE(u32(each.dataAt));
+		body.writeU32LE(0);
+	}
+	body.writeBytes(data.toMemoryRange());
+	const MemoryRange<u8> rest = body.toMemoryRange();
+	ByteWriter signed = ByteWriter();
+	signed.writeBytes(SHA1.hash(rest));
+	signed.writeBytes(rest);
+	const MemoryRange<u8> checked = signed.toMemoryRange();
+	ByteWriter out = ByteWriter(checked.length + 12);
+	out.writeString("dex\n035");
+	out.writeU8(0);
+	out.writeU32LE(Adler32.compute(checked));
+	out.writeBytes(checked);
+	return out.toMemoryRange();
+}
+
+Vector<DexClass> dexClasses(DexNames names, Vector<JavaClass> declared) {
+	Vector<DexClass> classes = [DexClass.program(names)];
+	for each in declared {
+		classes.push(DexClass.declared(names, each));
+	}
+	for each in classes {
+		each.finish(names);
+	}
+	return classes;
+}
+
+string interfaceList(DexClass of) {
+	return string.join(of.interfaces.map((string each) => typeOf(each)), PART);
+}

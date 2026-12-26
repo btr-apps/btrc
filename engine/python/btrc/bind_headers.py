@@ -14,6 +14,7 @@ from . import tools
 from .bind_shared import check_bind, check_lit
 from .conventions import (BindingError, Convention, MissingHeader, RawConst, RawFunc, RawParam, RawType, RawTypeRef,
                           RawUnit)
+from .toolchain import answered
 
 FOUND = {"RawConst": RawConst, "RawFunc": RawFunc, "RawParam": RawParam, "RawType": RawType, "RawTypeRef": RawTypeRef}
 MANIFEST = "btrc.toml"  # the name of the lines that include the headers
@@ -141,8 +142,8 @@ class Source:
         with tempfile.TemporaryFile() as given:
             given.write(whole.encode())
             given.seek(0)
-            ran = subprocess.run([*conv.command, "-v", "-E", "-dD", "-dI", "-x", language, "-"], stdin=given,
-                                 env={**os.environ, "LC_ALL": "C"}, capture_output=True, cwd="/")
+            ran = answered(subprocess.run([*conv.command, "-v", "-E", "-dD", "-dI", "-x", language, "-"], stdin=given,
+                                          env={**os.environ, "LC_ALL": "C"}, capture_output=True, cwd="/"))
         said = ran.stderr.decode(errors="replace")
         errors = [line for line in said.splitlines() if FAILED.search(line)]
         self.text, self.error = ran.stdout, "" if ran.returncode == 0 else next(
