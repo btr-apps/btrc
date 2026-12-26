@@ -91,52 +91,52 @@ public struct HCT {
 }
 
 /// Linear light from 0 to 100 of a stored value.
-private f64 lightOf(u8 stored) {
+f64 lightOf(u8 stored) {
 	f64 value = f64(stored) / 255.0;
 	return 100.0 * (value <= 0.040449936 ? value / 12.92 : Math.pow((value + 0.055) / 1.055, 2.4));
 }
 
-private u8 storedOf(f64 light) {
+u8 storedOf(f64 light) {
 	f64 value = light / 100.0;
 	f64 stored = value <= 0.0031308 ? value * 12.92 : 1.055 * Math.pow(value, 1.0 / 2.4) - 0.055;
 	return u8(i64(Math.clamp(stored * 255.0 + 0.5, 0.0, 255.0)));
 }
 
 /// The lightness of CIELAB for a luminance from 0 to 100, and back.
-private f64 toneOf(f64 luminance) {
+f64 toneOf(f64 luminance) {
 	f64 part = luminance / 100.0;
 	return part > 216.0 / 24389.0 ? 116.0 * Math.cbrt(part) - 16.0 : part * LAB_KAPPA;
 }
 
-private f64 lightOfTone(f64 tone) {
+f64 lightOfTone(f64 tone) {
 	f64 root = (tone + 16.0) / 116.0;
 	return tone > 8.0 ? 100.0 * root * root * root : 100.0 * tone / LAB_KAPPA;
 }
 
 /// What a cone answers to its light, and the light for an answer.
-private f64 answered(f64 light) {
+f64 answered(f64 light) {
 	f64 root = Math.pow(CAM_LUMINANCE * Math.abs(light) / 100.0, 0.42);
 	return (light < 0.0 ? -400.0 : 400.0) * root / (root + 27.13);
 }
 
-private f64 lightFor(f64 answer) {
+f64 lightFor(f64 answer) {
 	f64 size = Math.abs(answer);
 	f64 light = Math.pow(Math.max(0.0, 27.13 * size / (400.0 - size)), 1.0 / 0.42);
 	return answer < 0.0 ? -light : light;
 }
 
 /// How strong a hue looks, with the factor for this light.
-private f64 strengthOf(f64 angle) {
+f64 strengthOf(f64 angle) {
 	return 0.25 * (Math.cos(angle + 2.0) + 3.8) * 50000.0 / 13.0 * CAM_INDUCTION;
 }
 
-private f64 inductionOfGround() {
+f64 inductionOfGround() {
 	return Math.pow(1.64 - Math.pow(0.29, CAM_GROUND), 0.73);
 }
 
 /// The color with this hue, this chroma and this luminance, or null if a screen has none. It looks for the lightness of CIECAM16 that has the
 /// luminance, with Newton's method.
-private Color? found(f64 angle, f64 chroma, f64 luminance) {
+Color? found(f64 angle, f64 chroma, f64 luminance) {
 	f64 sine = Math.sin(angle);
 	f64 cosine = Math.cos(angle);
 	f64 strength = strengthOf(angle);

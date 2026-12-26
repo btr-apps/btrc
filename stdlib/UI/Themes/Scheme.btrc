@@ -14,7 +14,7 @@ public enum ColorRole : u8 {
 	SurfaceContainerLow = 24, SurfaceContainer = 25, SurfaceContainerHigh = 26, SurfaceContainerHighest = 27, InverseSurface = 28, InverseOnSurface = 29,
 	InversePrimary = 30, Scrim = 31, PrimaryDim = 32, SecondaryDim = 33, TertiaryDim = 34, ErrorDim = 35,
 	PrimaryFixed = 36, PrimaryFixedDim = 37, OnPrimaryFixed = 38, OnPrimaryFixedVariant = 39, SecondaryFixed = 40, SecondaryFixedDim = 41,
-	OnSecondaryFixed = 42, OnSecondaryFixedVariant = 43, TertiaryFixed = 44, TertiaryFixedDim = 45, OnTertiaryFixed = 46, OnTertiaryFixedVariant = 47
+	OnSecondaryFixed = 42, OnSecondaryFixedVariant = 43, TertiaryFixed = 44, TertiaryFixedDim = 45, OnTertiaryFixed = 46, OnTertiaryFixedVariant = 47,
 }
 
 /// How many colors a scheme has.
@@ -143,7 +143,7 @@ public class Scheme extends Palette {
 }
 
 /// `standard`, which is the color of `role` in the standard scheme, for a seed with another `hue`. `column` is 0 in the light.
-private Color made(ColorRole role, i64 column, Color standard, f64 hue) {
+Color made(ColorRole role, i64 column, Color standard, f64 hue) {
 	f64 tone = HCT.of(standard).tone;
 	switch (role) {
 		case ColorRole.Primary, ColorRole.OnPrimary, ColorRole.PrimaryContainer, ColorRole.OnPrimaryContainer, ColorRole.InversePrimary, ColorRole.PrimaryDim, ColorRole.PrimaryFixed, ColorRole.PrimaryFixedDim, ColorRole.OnPrimaryFixed, ColorRole.OnPrimaryFixedVariant:
@@ -168,13 +168,13 @@ private Color made(ColorRole role, i64 column, Color standard, f64 hue) {
 }
 
 /// The third hue goes with the seed's, on the side where it looks well.
-private f64 tertiaryHue(f64 hue) {
+f64 tertiaryHue(f64 hue) {
 	f64 turned = hue + (hue < 20.0 ? -40.0 : hue < 71.0 ? 48.0 : hue < 161.0 ? -32.0 : hue < 333.0 ? 40.0 : -32.0);
 	return turned < 0.0 ? turned + 360.0 : turned >= 360.0 ? turned - 360.0 : turned;
 }
 
 /// The red of an error keeps some distance from the seed.
-private f64 errorHue(f64 hue) {
+f64 errorHue(f64 hue) {
 	if (hue < 43.0) {
 		return hue < 3.0 ? 12.0 : hue < 13.0 ? 22.0 : hue < 23.0 ? 32.0 : hue < 33.0 ? 12.0 : 22.0;
 	}

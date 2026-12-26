@@ -56,7 +56,9 @@ f64 after(MovingRows rows, f64 seconds) {
 	goTo(rows, 0.0, swing);
 	goTo(other, -1.0, swing);
 	f64 one = after(rows, 0.05);
-	for (i64 i = 0; i < 9; i += 1) { after(other, 0.005); }
+	for (i64 i = 0; i < 9; i += 1) {
+		after(other, 0.005);
+	}
 	Expect.near(one - 1.0, after(other, 0.005), 1.0e-5);
 }
 
@@ -159,7 +161,10 @@ class Swinging extends DrawnTheme {
 	rows.go(1, to, appearance, Piece.Button, part);
 	Expect.equal(theme.asked.length, 0);
 	i64 frames = 0;
-	while (rows.endFrame() && frames < 1000) { rows.tick(FRAME); frames += 1; }
+	while (rows.endFrame() && frames < 1000) {
+		rows.tick(FRAME);
+		frames += 1;
+	}
 	Expect.equal(f64(rows.rowOf(1).corners.x), 8.0);
 	Expect.equal(rows.count, 0);
 }
@@ -227,7 +232,9 @@ class Swinging extends DrawnTheme {
 	Expect.near(square.at(90.0), 1.0, 1.0e-6);
 	// Corners with a radius of half the side make a circle.
 	Shape round = Shape.of([ShapePoint(0.0, 0.0, 2.0), ShapePoint(4.0, 0.0, 2.0), ShapePoint(4.0, 4.0, 2.0), ShapePoint(0.0, 4.0, 2.0)]);
-	for (i64 i = 0; i < 360; i += 7) { Expect.near(round.at(f64(i)), 1.0, 0.003); }
+	for (i64 i = 0; i < 360; i += 7) {
+		Expect.near(round.at(f64(i)), 1.0, 0.003);
+	}
 	Shape cookie = Shape.star(9, 0.8, 0.5);
 	Expect.near(cookie.at(-90.0), cookie.at(-50.0), 1.0e-3);
 	Expect.isTrue(cookie.at(-90.0) > cookie.at(-70.0) + 0.05);
@@ -281,10 +288,14 @@ class Swinging extends DrawnTheme {
 	for (i64 frame = 0; frame < 20; frame += 1) {
 		// A change on the way needs none either.
 		if (frame == 10) {
-			for (i64 row = 0; row < 64; row += 1) { rows.go(row, from, appearance, Piece.Button, part); }
+			for (i64 row = 0; row < 64; row += 1) {
+				rows.go(row, from, appearance, Piece.Button, part);
+			}
 		}
 		rows.tick(FRAME);
-		for (i64 i = 0; i < rows.count; i += 1) { table[rows.movingAt(i)] = rows.rowOf(rows.movingAt(i)); }
+		for (i64 i = 0; i < rows.count; i += 1) {
+			table[rows.movingAt(i)] = rows.rowOf(rows.movingAt(i));
+		}
 		rows.endFrame();
 	}
 	Expect.equal(Measure.allocations() - before, 0);
