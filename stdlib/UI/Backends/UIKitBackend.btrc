@@ -7,7 +7,7 @@ import Library.Commands.{Command, Commands};
 import Library.Core.Collections.{Handle, HandleMap};
 import Library.Geometry.{Point, Rect};
 import Library.Image.Color;
-import Library.UI.Backends.{UIBackend, UIKitCapture, UIKitColors, UIKitControls, UIKitDrawing, UIKitFonts, UIKitForm, UIKitFrames, UIKitInput, UIKitKeys, UIKitMenus, UIKitPeers, UIKitSliders, UIKitText, UIKitWindow};
+import Library.UI.Backends.{UIBackend, UIKitCapture, UIKitColors, UIKitControls, UIKitDrawing, UIKitFocus, UIKitFonts, UIKitForm, UIKitFrames, UIKitInput, UIKitItems, UIKitKeys, UIKitMenus, UIKitPeers, UIKitSliders, UIKitText, UIKitWindow};
 import Library.UI.ControlCatalog;
 import Library.UI.FrameBuffer;
 import Library.UI.Input.Keymap;
@@ -46,6 +46,11 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 	private const InkColors inks;
 	private const UIKitTextMeasurer measurer = UIKitTextMeasurer();
 	private const UIKitFormLook forms;
+	/// What VoiceOver knows of the items in lists.
+	private const UIKitItems items = UIKitItems();
+	/// The ring around the control with the focus, while the person uses keys and doesn't touch the display.
+	private const UIKitFocusRing ring = UIKitFocusRing();
+	private bool usesKeys = false;
 	/// How wide forms are in the window as it was last.
 	private FormWidth formWidth = FormWidth();
 	/// Whether the person wants more contrast.
@@ -64,6 +69,7 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 		self.inks = InkColors(window.root, theme);
 		self.forms = UIKitFormLook(window, shown);
 		self.formWidth = self.forms.width;
+		self.items.viewOf = (handle) => @weak(self)?.viewOf(handle);
 		self.measurer.sizeOfView = (tree, handle) => @weak(self)?.sizeOf(tree, handle) || Size(FINGER, FINGER);
 		window.events = UIKitWindowEvents(() => {
 			@weak(self)?.followWindow();
@@ -107,6 +113,7 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 	public void attachSession(UISession? session) {
 		self.ensureOpen();
 		self.session = session;
+		self.items.session = session;
 		self.followWindow();
 	}
 
@@ -211,12 +218,39 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 		}
 	}
 
+	/// Follows a touch in the window, which comes before what the touch does.
+	void takeTouch() {
+		self.useKeys(false);
+		self.takeCommands();
+	}
+
+	/// Shows the ring from the first key on, and takes it away at the next touch.
+	private void useKeys(bool usesKeys) {
+		if (self.usesKeys != usesKeys) {
+			self.usesKeys = usesKeys;
+			self.showRing();
+		}
+	}
+
+	/// Puts the ring around the control that has the focus. A field shows its cursor instead.
+	private void showRing() {
+		UISession? session = self.live;
+		Handle<View> node = session != null && self.usesKeys ? session.host.focusedHandle : Handle();
+		NodePeer? peer = self.peers[node];
+		if (peer == null || isTextControl(peer.kind) || !(isUsedControl(peer.kind) || peer.scroll != null)) {
+			self.ring.hide();
+		} else {
+			self.ring.show(node, peer.view, peer.scroll != null, cgColorOf(self.colorOf(Ink.Accent)));
+		}
+	}
+
 	private bool pressKey(UIKey key) {
 		UISession? session = self.live;
 		KeyChord? pressed = session != null ? chordOf(key) : null;
 		if (session == null || pressed == null) {
 			return false;
 		}
+		self.useKeys(true);
 		// A field gets what it types from UIKit.
 		bool isTyped = !self.focusShown.isNone && !pressed.meta && !pressed.ctrl && pressed.key != "escape" && pressed.key != "tab";
 		if (isTyped) {
@@ -233,6 +267,7 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 			self.window.setTheme(theme);
 		}
 		self.redrawCanvases();
+		self.showRing();
 	}
 
 	/// The system says how large a window is, so only the size of its node changes.
@@ -345,6 +380,10 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 		self.windowNode = self.windowNode == handle ? Handle() : self.windowNode;
 		self.focusShown = self.focusShown == handle ? Handle() : self.focusShown;
 		self.sliders.forget(handle);
+		self.items.forget(handle);
+		if (self.ring.node == handle) {
+			self.ring.hide();
+		}
 		if (place != null) {
 			self.leaveScroll(place.parent, handle);
 		}
@@ -429,7 +468,7 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 			self.placeAgain(handle);
 		}
 		if ((dirtyMask & PROP_BIT_ITEM) != 0) {
-			self.tellItem(tree, handle);
+			self.items.follow(self.places[handle].parent || Handle(), handle);
 		}
 		if (peer.picture != null && (dirtyMask & PROP_BIT_IMAGE) != 0) {
 			CATransaction_begin();
@@ -456,32 +495,6 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 			f64 zoom = tree.viewportZoomOf(handle);
 			Size content = Size(tree.viewportContentWidthOf(handle) * zoom, tree.viewportContentHeightOf(handle) * zoom);
 			self.showContent(handle, peer, scroll, content, Point(tree.viewportScrollXOf(handle) * zoom, tree.viewportScrollYOf(handle) * zoom));
-		}
-	}
-
-	/// Tells VoiceOver whether the item in the cell `cell` is selected, and whether what is below it in a tree is shown. The labels in the
-	/// cell say it, since VoiceOver goes from one to the next.
-	private void tellItem(ViewTree tree, Handle<View> cell) {
-		UISession? session = self.live;
-		ShownItem? item = session != null ? shownItemOf(session.host, cell) : null;
-		if (item != null) {
-			self.tellLabels(tree, cell, item);
-		}
-	}
-
-	private void tellLabels(ViewTree tree, Handle<View> node, ShownItem item) {
-		NodePeer? peer = self.peers[node];
-		if (peer != null && peer.kind == ControlKind.Label) {
-			UIView_setAccessibilityTraits(peer.view, UIAccessibilityTraitStaticText() | (item.isSelected == true ? UIAccessibilityTraitSelected() : 0));
-			if (hasGlass()) {
-				bool? isOpen = item.isOpen;
-				UIView_setAccessibilityExpandedStatus(peer.view, isOpen == null ? 0 : isOpen ? EXPANDED : COLLAPSED);
-			}
-		}
-		Handle<View> child = tree.firstChildOf(node);
-		while (tree.isValid(child)) {
-			self.tellLabels(tree, child, item);
-			child = tree.nextSiblingOf(child);
 		}
 	}
 
@@ -573,6 +586,8 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 		// UIKit gives the window's own view its frame.
 		if (peer.kind != ControlKind.Window && self.places[handle].frame != frame) {
 			UIView_setFrame(peer.view, CGRect(CGPoint(frame.x, frame.y), CGSize(frame.width, frame.height)));
+			self.items.resize(handle);
+			self.ring.follow(handle, peer.view);
 			// While the display turns, a button keeps its title where it was, unless it's told to place it again.
 			if (peer.kind == ControlKind.Button || peer.kind == ControlKind.Picker) {
 				UIView_setNeedsLayout(peer.view);
@@ -802,6 +817,7 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 		try {
 			bool isTab = NSString_length(typed) == 1 && i32(NSString_characterAtIndex(typed, 0)) == '\t';
 			if (isTab) {
+				self.useKeys(true);
 				session.pressKey(KeyChord(KeyName.of("tab")));
 			}
 			return isTab;
@@ -858,6 +874,7 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 
 	/// Brings the keyboard to a field that has got the focus, and puts it away when the field has lost it.
 	private void showFocus(Handle<View> handle, NodePeer peer, bool isFocused) {
+		self.showRing();
 		if (!isTextControl(peer.kind) || isFocused == (self.focusShown == handle)) {
 			return;
 		}

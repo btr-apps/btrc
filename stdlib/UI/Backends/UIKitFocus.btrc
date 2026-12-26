@@ -1,0 +1,70 @@
+//! UIKitFocus: the ring around the control that the keyboard works on.
+//!
+//! UIKit draws one only for the few views that its own order of Tab reaches: fields and tables. In a window of the library Tab reaches every
+//! control, so every control has to show it. The ring looks like UIKit's, and is there only while a person uses keys.
+
+import Library.Core.Collections.Handle;
+import Library.Geometry.Rect;
+import Library.UI.UIKit.RawUIKit;
+import Library.UI.View.View;
+
+/// How thick the ring is, and how far it is from its control, both as UIKit has them.
+const f64 RING_WIDTH = 3.0;
+const f64 RING_GAP = 2.0;
+/// The largest radius of a ring's corners. A control that is lower has round ends.
+const f64 RING_RADIUS = 26.0;
+
+class UIKitFocusRing {
+	private const UIView ring;
+	/// The node that has the ring, or none.
+	Handle<View> node { get; private set; } = Handle();
+	/// Whether the ring is inside of the edges, for a view that fills its place, such as a list.
+	private bool isInside = false;
+
+	UIKitFocusRing() {
+		UIView? ring = UIView_new();
+		if (ring == null) {
+			throw PlatformError("UIKit made no view", -1);
+		}
+		self.ring = ring;
+		UIView_setUserInteractionEnabled(ring, false);
+		CALayer layer = UIView_layer(ring);
+		CALayer_setCornerCurve(layer, kCACornerCurveContinuous());
+		CALayer_setBorderWidth(layer, RING_WIDTH);
+	}
+
+	/// Puts the ring around `view`, which shows `node`. It's in the view around that one, so it scrolls with it.
+	void show(Handle<View> node, UIView view, bool isInside, CGColor? color) {
+		UIView? around = UIView_superview(view);
+		if (around == null) {
+			self.hide();
+			return;
+		}
+		if (self.node != node) {
+			self.node = node;
+			self.isInside = isInside;
+			UIView_addSubview(around, self.ring);
+		}
+		CALayer_setBorderColor(UIView_layer(self.ring), color);
+		self.follow(node, view);
+	}
+
+	/// Follows `view`, which shows `node`, to its place, if it has the ring.
+	void follow(Handle<View> node, UIView view) {
+		if (self.node != node) {
+			return;
+		}
+		CGRect frame = UIView_frame(view);
+		f64 room = self.isInside ? -RING_WIDTH : RING_GAP + RING_WIDTH;
+		f64 height = frame.size.height + 2.0 * room;
+		UIView_setFrame(self.ring, CGRect(CGPoint(frame.origin.x - room, frame.origin.y - room), CGSize(frame.size.width + 2.0 * room, height)));
+		CALayer_setCornerRadius(UIView_layer(self.ring), Math.min(height / 2.0, RING_RADIUS));
+	}
+
+	void hide() {
+		if (!self.node.isNone) {
+			self.node = Handle();
+			UIView_removeFromSuperview(self.ring);
+		}
+	}
+}

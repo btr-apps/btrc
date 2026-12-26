@@ -49,7 +49,7 @@ symbols = [
 	"NSAttributedString.length", "NSAttributedString.alloc", "NSAttributedString.initWithString:attributes:",
 	"NSMutableDictionary.dictionaryWithCapacity:", "NSMutableDictionary.setObject:forKey:",
 	"NSMutableDictionary.setValue:forKey:", "NSMutableDictionary.setObject:forKeyedSubscript:", "NSDictionary.objectForKey:",
-	"NSNumber.numberWithBool:", "NSNull.null", "NSValue.CGRectValue",
+	"NSNumber.numberWithBool:", "NSNumber.boolValue", "NSBundle.mainBundle", "NSBundle.objectForInfoDictionaryKey:", "NSNull.null", "NSValue.CGRectValue",
 	"NSString.stringWithCharacters:length:", "NSString.length", "NSString.characterAtIndex:",
 	"NSString.dataUsingEncoding:allowLossyConversion:",
 	"NSArray.count", "NSArray.objectAtIndex:", "NSMutableArray.arrayWithCapacity:", "NSMutableArray.addObject:",
@@ -100,7 +100,9 @@ symbols = [
 	"UIView.setAccessibilityLabel:", "UIView.accessibilityLabel", "UIView.setAccessibilityValue:", "UIView.setIsAccessibilityElement:", "UIView.isAccessibilityElement",
 	"UIView.setAccessibilityTraits:", "UIView.setAccessibilityViewIsModal:", "UIView.setAccessibilityCustomActions:",
 	"UIAccessibilityTraitButton", "UIAccessibilityTraitImage", "UIAccessibilityTraitHeader", "UIAccessibilityTraitSelected",
-	"UIAccessibilityTraitStaticText", "UIView.setAccessibilityExpandedStatus:",
+	"UIAccessibilityTraitStaticText", "UIView.setAccessibilityElementsBlock:", "UIView.accessibilityElementIsFocused",
+	"UIAccessibilityElement.setAccessibilityContainer:", "UIAccessibilityElement.setAccessibilityFrameInContainerSpace:",
+	"UIAccessibilityPostNotification", "UIAccessibilityLayoutChangedNotification", "NSArray.arrayByAddingObject:",
 	"UIContentSizeCategoryAdjusting.setAdjustsFontForContentSizeCategory:",
 	"UIResponder.becomeFirstResponder", "UIResponder.resignFirstResponder", "UIResponder.isFirstResponder",
 	"UIResponder.pressesBegan:withEvent:",
@@ -120,7 +122,7 @@ symbols = [
 	"UIControl.removeTarget:action:forControlEvents:", "UIControl.sendActionsForControlEvents:", "UIControl.isTracking",
 	"UIControl.setShowsMenuAsPrimaryAction:", "UIControl.performPrimaryAction",
 	"UIButton.buttonWithType:", "UIButton.setMenu:", "UIButton.menu", "UIButton.setConfiguration:", "UIButton.configuration",
-	"UIButton.setChangesSelectionAsPrimaryAction:",
+	"UIButton.setChangesSelectionAsPrimaryAction:", "UIButton.setRole:",
 	"UIButtonConfiguration.plainButtonConfiguration", "UIButtonConfiguration.grayButtonConfiguration",
 	"UIButtonConfiguration.filledButtonConfiguration", "UIButtonConfiguration.glassButtonConfiguration",
 	"UIButtonConfiguration.prominentGlassButtonConfiguration",
@@ -201,6 +203,7 @@ UIView = { types = [
 	"UIResponder", "UIWindow", "UIView", "UIControl", "UIButton", "UILabel", "UITextField", "UISearchTextField", "UISlider",
 	"UISwitch", "UISegmentedControl", "UIProgressView", "UIImageView", "UIVisualEffectView", "UIScrollView",
 	"UITextInput", "UITextInputTraits", "UIContentSizeCategoryAdjusting", "UITableView", "UITableViewCell", "UITableViewHeaderFooterView",
+	"UIAccessibilityElement",
 ] }
 NSIndexPath = { types = ["NSIndexPath"] }
 UILayoutGuide = { types = ["UILayoutGuide"] }
@@ -220,6 +223,7 @@ NSArray = { types = ["NSArray", "NSMutableArray"] }
 NSString = { types = ["NSString", "CFStringRef"] }
 NSNumber = { types = ["NSNumber", "NSValue"] }
 NSNull = { types = ["NSNull"] }
+NSBundle = { types = ["NSBundle"] }
 NSAttributedString = { types = ["NSAttributedString", "CFAttributedStringRef"] }
 NSMutableDictionary = { types = ["NSMutableDictionary", "NSDictionary"] }
 NSData = { types = ["NSData", "CFDataRef"] }
@@ -301,11 +305,13 @@ CTLineGetTypographicBounds = { parameters = { ascent = "out", descent = "out", l
 "NSMutableDictionary.setValue:forKey:" = { parameters = { value = "nullable_handle:NSNumber" } }
 "NSMutableDictionary.setObject:forKeyedSubscript:" = { parameters = { obj = "nullable_handle:NSNull", key = "handle:NSString" } }
 "NSDictionary.objectForKey:" = { parameters = { aKey = "handle:NSString" }, result = "nullable_handle:NSNumber" }
+"NSBundle.objectForInfoDictionaryKey:" = { result = "nullable_handle:NSMutableDictionary" }
 "NSNotification.object" = { result = "nullable_handle:UIWindowScene" }
 "NSNotificationCenter.addObserver:selector:name:object:" = { parameters = { observer = "handle:UIKitLife", anObject = "nullable_handle:UIWindowScene" } }
 "NSNotificationCenter.removeObserver:" = { parameters = { observer = "handle:UIKitLife" } }
 # These put an object into an array, or take one out. Each has one class of object here.
 "NSMutableArray.addObject:" = { parameters = { anObject = "handle:UIMenuElement" } }
+"NSArray.arrayByAddingObject:" = { parameters = { anObject = "handle:UIView" } }
 "NSMutableArray.insertObject:atIndex:" = { parameters = { anObject = "handle:UTType" } }
 "NSMutableArray.setObject:atIndexedSubscript:" = { parameters = { obj = "handle:UISheetPresentationControllerDetent" } }
 "UIContextMenuConfiguration.configurationWithIdentifier:previewProvider:actionProvider:" = { parameters = { identifier = "nullable_handle:NSString", previewProvider = "callback_fn:UIKitMenuPreview", actionProvider = "callback_fn:UIKitMenuMaker" } }
@@ -323,6 +329,9 @@ CTLineGetTypographicBounds = { parameters = { ascent = "out", descent = "out", l
 "UIViewController.presentViewController:animated:completion:" = { parameters = { completion = "callback_fn:UIKitDone" } }
 "UIViewController.dismissViewControllerAnimated:completion:" = { parameters = { completion = "callback_fn:UIKitDone" } }
 "UIPresentationController.setDelegate:" = { parameters = { delegate = "nullable_handle:UIKitSheetEvents" } }
+"UIView.setAccessibilityElementsBlock:" = { parameters = { accessibilityElementsBlock = "callback_fn:UIKitElementsAsked" } }
+"UIAccessibilityElement.setAccessibilityContainer:" = { parameters = { accessibilityContainer = "nullable_handle:UIView" } }
+UIAccessibilityPostNotification = { parameters = { argument = "nullable_handle:UIView" } }
 "UIControl.addTarget:action:forControlEvents:" = { parameters = { target = "nullable_handle:UIKitActionTarget" } }
 "UIControl.removeTarget:action:forControlEvents:" = { parameters = { target = "nullable_handle:UIKitActionTarget" } }
 "UITableView.setDataSource:" = { parameters = { dataSource = "nullable_handle:UIKitTableRows" } }
@@ -390,6 +399,19 @@ methods = [
 ]
 
 # The gestures that the session hears of: fingers, the pencil and the pointer of a trackpad on views that aren't controls of UIKit.
+# An item of a list as VoiceOver knows it, which asks for its words when VoiceOver wants them.
+[[native.bindings.delegates]]
+name = "UIKitItemElement"
+objc-name = "BtrcUiKitItemElement"
+thread = "ui"
+super = "UIAccessibilityElement"
+methods = [
+	{ name = "words", selector = "accessibilityLabel", c-result = "id", result = "nullable_handle:NSString", encoding = "@@:", params = [] },
+	{ name = "traits", selector = "accessibilityTraits", c-result = "uint64_t", result = "u64", encoding = "Q@:", params = [] },
+	{ name = "openState", selector = "accessibilityExpandedStatus", c-result = "NSInteger", result = "i64", encoding = "q@:", params = [] },
+	{ name = "canBePressed", selector = "accessibilityRespondsToUserInteraction", c-result = "BOOL", result = "bool", closed-value = "false", params = [] },
+]
+
 [[native.bindings.delegates]]
 name = "UIKitTouches"
 objc-name = "BtrcUiKitTouches"
@@ -576,6 +598,15 @@ thread = "ui"
 mode = "objcBlock"
 c-result = "id"
 result = "nullable_handle:UIViewController"
+params = []
+
+# What VoiceOver finds in the cell of a list.
+[[native.bindings.callbacks]]
+name = "UIKitElementsAsked"
+thread = "ui"
+mode = "objcBlock"
+c-result = "id"
+result = "nullable_handle:NSArray"
 params = []
 
 # What a controller calls when it has come up or has gone.

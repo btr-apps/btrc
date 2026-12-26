@@ -5,6 +5,7 @@
 
 import Library.Geometry.Rect;
 import Library.UI.Backends.{UIBackend, UIKitBackend, UIKitControls, UIKitWake, UIKitWindow};
+import Library.UI.Input.Keymap;
 import Library.UI.Services.{UIKitServices, UIServices};
 import Library.UI.Tree.{Session, Values};
 import Library.UI.UIKit.RawUIKit;
@@ -46,6 +47,20 @@ class UIKitApplication implements IUIApplication {
 	public bool isApple { get => true; }
 
 	public bool hasManyWindows { get => UIApplication_supportsMultipleScenes(UIApplication_sharedApplication()); }
+
+	/// What Info.plist says. An iPhone has it too, though an app has one window there.
+	public bool? isPackedForManyWindows {
+		get {
+			NSMutableDictionary? scenes = NSBundle_objectForInfoDictionaryKey(NSBundle_mainBundle(), makeNSString("UIApplicationSceneManifest"));
+			NSNumber? word = scenes != null ? NSDictionary_objectForKey(scenes, makeNSString("UIApplicationSupportsMultipleScenes")) : null;
+			return word != null && NSNumber_boolValue(word);
+		}
+	}
+
+	/// What iPadOS does with any app: the Home Screen, the last app, search, pictures of the screen, the Dock, and a window put away.
+	public bool keepsKeys(string shortcut) {
+		return isOneOfKeys(shortcut, ["Cmd+H", "Cmd+Tab", "Shift+Cmd+Tab", "Cmd+Space", "Shift+Cmd+3", "Shift+Cmd+4", "Alt+Cmd+D", "Cmd+M"], true);
+	}
 
 	public void run(Function<void()> open, Function<void()>? another, Function<void()> end) {
 		self.open = open;

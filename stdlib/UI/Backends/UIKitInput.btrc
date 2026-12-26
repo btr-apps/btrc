@@ -101,7 +101,7 @@ class UIKitInput {
 			if (touch == null || backend == null || session == null || session.isClosed) {
 				return false;
 			}
-			backend.takeCommands();
+			backend.takeTouch();
 			CGPoint at = UITouch_locationInView(touch, self.root);
 			return !backend.isControl(session.host.hitTest(at.x, at.y));
 		} catch (IError ignored) {

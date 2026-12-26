@@ -8,7 +8,7 @@ from tests import real_headers
 
 from . import HOME, Streams, alone
 from .chrome import Web
-from .iphone import NAME, Simulator, xcrun
+from .iphone import PHONE, Simulator, xcrun
 from .page import Page
 
 
@@ -28,7 +28,7 @@ class Safari(Web):
 
     def run(self, program: Path, arguments: list[str], timeout: float, room: Path, streams: Streams, variables: dict[str, str]) -> int:
         with alone(HOME / "iphone/screen"), Page(program, arguments) as page:
-            xcrun("simctl", "openurl", NAME, page.url)
+            xcrun("simctl", "openurl", PHONE, page.url)
             return page.result(timeout, streams, lambda: "Safari sent no result")
 
 
