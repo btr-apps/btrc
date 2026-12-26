@@ -1,6 +1,7 @@
 //! Win32Peers: what Windows has for one node: a control, a window that this program draws, or only a place in one.
 
 import Library.Geometry.Rect;
+import Library.UI.Services.Menu;
 import Library.UI.Backends.{Win32Areas, Win32Constants};
 import Library.UI.ControlCatalog;
 import Library.UI.RawWin32;
@@ -14,6 +15,8 @@ class Win32Peer {
 	const Win32Area? area;
 	/// The window that the control is in.
 	Win32Area? around = null;
+	/// What a click with the right button opens.
+	KeptMenu? menu = null;
 	/// Where the layout has put it last, in points of the window.
 	Rect rect = Rect();
 	/// What Windows was told last of the control's place.

@@ -1,5 +1,6 @@
 //! Win32Capture: draws the windows of a Win32Backend into a `FrameBuffer`. Other windows over them aren't in it, and nothing has to be allowed.
 
+import Library.Image.Color;
 import Library.UI.Backends.{Win32Areas, Win32Constants};
 import Library.UI.FrameBuffer;
 import Library.UI.RawWin32;
@@ -7,7 +8,7 @@ import Library.UI.RawWin32;
 /// Memory that GDI draws in, `width` by `height` pixels with the first row at the top.
 class Win32Sheet {
 	const HDC context;
-	private const Win32Bitmap bitmap;
+	const Win32Bitmap bitmap;
 	private const Win32Object? before;
 	private const ForeignWriteView pixels;
 	private const i64 width;
@@ -23,7 +24,7 @@ class Win32Sheet {
 		head.biBitCount = 32;
 		how.bmiHeader = head;
 		HDC context = CreateCompatibleDC(null);
-		(Win32Bitmap bitmap, ForeignWriteView pixels) = CreateDIBSection(context, how, 0, 0);
+		var (bitmap, pixels) = CreateDIBSection(context, how, 0, 0);
 		self.context = context;
 		self.bitmap = bitmap;
 		self.pixels = pixels;
@@ -51,6 +52,21 @@ class Win32Sheet {
 				at += 4;
 			}
 		}
+	}
+
+	/// Takes a drawing in white on black for how much of each pixel is covered, and colors it with `ink`.
+	void coverWith(Color ink) {
+		GdiFlush();
+		MemoryRange<u8> bytes = MemoryRange.allocate<u8>(self.width * self.height * 4);
+		self.pixels.asReadOnly().copyBytesRangeAt(0, bytes, 0, bytes.length);
+		for (i64 at = 0; at < bytes.length; at += 4) {
+			u32 covered = (u32(bytes[at]) + u32(bytes[at + 1]) + u32(bytes[at + 2])) / 3;
+			bytes[at] = u8(u32(ink.b) * covered / 255);
+			bytes[at + 1] = u8(u32(ink.g) * covered / 255);
+			bytes[at + 2] = u8(u32(ink.r) * covered / 255);
+			bytes[at + 3] = u8(covered);
+		}
+		self.pixels.writeBytesAt(0, bytes);
 	}
 
 	@noThrow void end() {

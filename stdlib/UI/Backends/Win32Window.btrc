@@ -52,6 +52,8 @@ public class Win32Window {
 	private const Win32Program program;
 	private i64 owner = -1;
 	private bool isInBackground;
+	/// Whether a menu bar is between the title and the content.
+	bool hasBar = false;
 	/// Who takes the messages of the window before Windows does.
 	WindowHandler? follower = null;
 	/// Asks whether the window may close, when a person wants that. Without it, it closes.
@@ -180,7 +182,7 @@ public class Win32Window {
 		f64 scale = f64(inch) / PIXELS_AN_INCH;
 		MemoryRange<RECT> frame = MemoryRange.allocate<RECT>(1);
 		frame[0] = RECT(0, 0, i32(Math.round(width * scale)), i32(Math.round(height * scale)));
-		AdjustWindowRectExForDpi(frame, u32(GetWindowLongPtrW(window, GWL_STYLE)), 0, WS_EX_CONTROLPARENT, inch);
+		AdjustWindowRectExForDpi(frame, u32(GetWindowLongPtrW(window, GWL_STYLE)), self.hasBar ? 1 : 0, WS_EX_CONTROLPARENT, inch);
 		SetWindowPos(window, 0, 0, 0, frame[0].right - frame[0].left, frame[0].bottom - frame[0].top, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
 	}
 

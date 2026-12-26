@@ -17,7 +17,6 @@ import Library.UI.View.View;
 struct ControlState {
 	const bool isHovered;
 	const bool isPressed;
-	const bool isFocused;
 }
 
 const f64 CONTROL_RADIUS = 4.0;
@@ -82,9 +81,6 @@ class Win32ControlLook {
 		if (own == null || tree.borderColorOf(node) != null) {
 			painter.outline(area, round, Math.max(1.0, tree.borderWidthOf(node)), tree.borderColorOf(node) || self.colors.of(Ink.Border), opacity);
 		}
-		if (state.isFocused) {
-			painter.outline(area, round, 2.0, self.colors.of(own == null ? Ink.Accent : Ink.TextPrimary));
-		}
 	}
 
 	private void button(Win32Painter painter, ViewTree tree, Handle<View> node, Rect area, ControlState state, f64 opacity) {
@@ -94,7 +90,7 @@ class Win32ControlLook {
 		string title = tree.titleOf(node);
 		IconKind icon = tree.iconOf(node);
 		TextFont font = tree.fontOf(node);
-		SetText? sign = icon == IconKind.None ? null : SetText(self.fonts.factory, symbolOf(icon), self.fonts.symbolsOf(self.fonts.of(font).size + 2.0));
+		SetText? sign = icon == IconKind.None ? null : self.texts.setPart(node, 0, symbolOf(icon), self.fonts.symbolsOf(self.fonts.of(font).size + 2.0));
 		f64 before = sign == null ? 0.0 : sign.naturalWidth + (title.isEmpty ? 0.0 : ICON_GAP);
 		SetText? text = title.isEmpty ? null : self.texts.setText(node, title, font);
 		f64 room = Math.max(1.0, area.width - before - 2.0 * CONTROL_RADIUS);
@@ -124,9 +120,6 @@ class Win32ControlLook {
 		f64 knob = KNOB + (state.isHovered || state.isPressed ? 1.0 : 0.0);
 		f64 half = SWITCH_HEIGHT * 0.5;
 		painter.circle(Point(isOn ? track.right - half : track.x + half, track.y + half), knob, isOn ? self.colors.of(Ink.AccentForeground) : quiet, opacity);
-		if (state.isFocused) {
-			painter.outline(track, half, 2.0, ink);
-		}
 	}
 
 	private void slider(Win32Painter painter, ViewTree tree, Handle<View> node, Rect area, Color ground, ControlState state, f64 opacity) {
@@ -138,8 +131,8 @@ class Win32ControlLook {
 		Color accent = self.colors.of(Ink.Accent);
 		painter.fill(Rect(area.x, middle - TRACK * 0.5, area.width, TRACK), TRACK * 0.5, mixed(self.colors.of(Ink.TextSecondary), 0.5, ground), opacity);
 		painter.fill(Rect(area.x, middle - TRACK * 0.5, x - area.x, TRACK), TRACK * 0.5, accent, opacity);
-		painter.circle(Point(x, middle), THUMB, self.colors.of(state.isFocused ? Ink.TextPrimary : Ink.Border));
-		painter.circle(Point(x, middle), THUMB - (state.isFocused ? 2.0 : 1.0), self.colors.of(Ink.Elevated));
+		painter.circle(Point(x, middle), THUMB, self.colors.of(Ink.Border));
+		painter.circle(Point(x, middle), THUMB - 1.0, self.colors.of(Ink.Elevated));
 		painter.circle(Point(x, middle), state.isPressed ? KNOB - 1.0 : (state.isHovered ? KNOB + 1.0 : KNOB), accent, opacity);
 	}
 
@@ -180,7 +173,7 @@ class Win32ControlLook {
 		Color ink = self.colors.of(Ink.TextPrimary);
 		Color ground = self.colors.of(Ink.Elevated);
 		painter.fill(area, CONTROL_RADIUS, ground, opacity);
-		painter.outline(area, CONTROL_RADIUS, 1.0, self.colors.of(state.isFocused ? Ink.Accent : Ink.Border), opacity);
+		painter.outline(area, CONTROL_RADIUS, 1.0, self.colors.of(Ink.Border), opacity);
 		if (options.isEmpty) {
 			return;
 		}
@@ -193,7 +186,7 @@ class Win32ControlLook {
 				painter.fill(Rect(part.x + 3.0, part.y + 3.0, part.width - 6.0, part.height - 6.0), CONTROL_RADIUS - 1.0, mixed(ink, 0.12, ground), opacity);
 				painter.fill(Rect(part.x + part.width * 0.5 - 8.0, part.bottom - 5.0, 16.0, 2.0), 1.0, self.colors.of(Ink.Accent), opacity);
 			}
-			SetText text = SetText(self.fonts.factory, options[i], font);
+			SetText text = self.texts.setPart(node, i, options[i], font);
 			text.fit(Math.max(1.0, wide - 2.0 * ICON_GAP), font.lineHeight, 1);
 			f64 room = Math.min(text.naturalWidth, Math.max(1.0, wide - 2.0 * ICON_GAP));
 			painter.text(text, Point(part.x + (wide - room) * 0.5, part.y + (part.height - font.lineHeight) * 0.5), isChosen ? ink : self.colors.of(Ink.TextSecondary), opacity);

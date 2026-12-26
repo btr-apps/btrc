@@ -335,10 +335,10 @@ class Win32ControlCanvas {
 		self.factory = factory;
 	}
 
-	/// Begins to draw a control of `width` by `height` pixels into `context`.
-	Win32Painter begin(u64 context, i32 width, i32 height, f64 scale) {
+	/// Begins to draw a control of `width` by `height` pixels into `context`, whose corner is `left`, `top` there.
+	Win32Painter begin(u64 context, i32 width, i32 height, f64 scale, i32 left = 0, i32 top = 0) {
 		Win32Painter painter = self.painter || self.open();
-		self.area[0] = RECT(0, 0, width, height);
+		self.area[0] = RECT(left, top, left + width, top + height);
 		ID2D1DCRenderTarget_BindDC(painter.target, context, self.area);
 		painter.begin(Point(0.0, 0.0), scale);
 		return painter;

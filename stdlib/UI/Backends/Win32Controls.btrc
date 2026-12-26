@@ -110,10 +110,16 @@ class Win32Controls {
 		if ((changed & PROP_BIT_FONT) != 0 || SendMessageW(control, WM_GETFONT, 0, 0) == 0) {
 			self.setFont(tree, node, kind, control, scale);
 		}
-		if ((changed & (PROP_BIT_TITLE | PROP_BIT_ARIA_LABEL)) != 0 && !isWin32Field(kind)) {
-			// Nobody sees the text of a control that is drawn here, but a screen reader says it.
+		if ((changed & (PROP_BIT_TITLE | PROP_BIT_ARIA_LABEL)) != 0) {
 			string spoken = spokenNameOf(kind, tree.ariaLabelOf(node), tree.titleOf(node));
-			SetWindowTextW(control, utf8ToWideNullTerminated((spoken.isEmpty ? tree.titleOf(node) : spoken).replace("\0", "")));
+			MemoryRange<u16> name = utf8ToWideNullTerminated((spoken.isEmpty ? tree.titleOf(node) : spoken).replace("\0", ""));
+			if (kind == ControlKind.Button || kind == ControlKind.Switch) {
+				// Nobody sees the text of a control that is drawn here, but a screen reader says it.
+				SetWindowTextW(control, name);
+			} else {
+				// The text of the others is their value, or they have none.
+				self.program.nameFor(control, name);
+			}
 		}
 		switch (kind) {
 			case ControlKind.Switch:

@@ -8,12 +8,13 @@ import Library.Core.Collections.{Handle, HandleMap};
 import Library.Geometry.{Point, Rect};
 import Library.Image.Color;
 import Library.Interop.Windows.WideString;
-import Library.UI.Backends.{UIBackend, Win32Areas, Win32Constants, Win32ControlLook, Win32Controls, Win32Drawing, Win32Frames, Win32Input, Win32Look, Win32Palette, Win32Peers, Win32Program, Win32Text, Win32Window};
+import Library.UI.Backends.{UIBackend, Win32Areas, Win32Capture, Win32Constants, Win32ControlLook, Win32Controls, Win32Drawing, Win32Frames, Win32Input, Win32Look, Win32Menus, Win32Palette, Win32Peers, Win32Program, Win32Text, Win32Window};
 import Library.UI.ControlCatalog;
 import Library.UI.FrameBuffer;
 import Library.UI.Inspection;
 import Library.UI.Layout.{FormLook, LayoutAlign, LayoutEngine, TextMeasurer};
 import Library.UI.RawWin32;
+import Library.UI.Services.Menu;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.{ControlHost, NodeStorage, Session, ViewTree};
 import Library.UI.View.View;
@@ -22,7 +23,7 @@ import Library.UI.View.View;
 const f64 RATE_WITHOUT_DISPLAY = 1.0;
 
 /// The views of one window of Windows.
-public class Win32Backend implements IUIBackend {
+public class Win32Backend implements IUIBackend, IFrameCapture {
 	/// The window that it fills, which it closes at the end.
 	const Win32Window window;
 	private const Win32Program program;
@@ -40,6 +41,16 @@ public class Win32Backend implements IUIBackend {
 	private const Win32Frames frames;
 	/// Whose the controls and the drawn windows are, as the program knows it.
 	private i64 owner = -1;
+	/// The menu bar of the window, as the app sees it and as Windows has it.
+	private Win32MenuPeer? barMenu = null;
+	private Win32OpenMenu? bar = null;
+	/// Where the right button was pressed whose menu opens now.
+	private Point? clicked = null;
+	/// Whether a key was the last thing that a person did. Then the view with the keys has a ring around it.
+	private bool isByKey = false;
+	private Handle<View> ringed = Handle();
+	private Rect ring = Rect();
+	private Win32Area? ringArea = null;
 	/// The controls that have got another size.
 	private const Vector<Handle<View>> resized = [];
 	/// The controls that have to be drawn again.
@@ -120,7 +131,7 @@ public class Win32Backend implements IUIBackend {
 				self.takeSize(first == SIZE_MINIMIZED);
 				return 0;
 			case WM_DPICHANGED:
-				self.takeScale(session);
+				self.takeScale(session, second);
 				return 0;
 			case WM_MOVE, WM_DISPLAYCHANGE:
 				self.followWindow(false);
@@ -131,6 +142,17 @@ public class Win32Backend implements IUIBackend {
 				HWND? front = GetForegroundWindow();
 				bool isOurs = first == 0 && front != null && GetAncestor(front, GA_ROOTOWNER)?.rawAddress() == window;
 				return isOurs ? passToWindow(window, message, 1, second) : null;
+			case WM_MEASUREITEM, WM_DRAWITEM:
+				return self.program.menus.answer(message, second);
+			case WM_INITMENUPOPUP:
+				self.bar?.refresh(first);
+				return null;
+			case WM_COMMAND:
+				if (second == 0) {
+					self.bar?.choose(i64(first & 0xFFFF));
+					return 0;
+				}
+				return self.answerArea(session, self.areas[0], message, first, second);
 			case WM_SETFOCUS:
 				HWND? control = self.peers[self.focusShown].control;
 				if (control != null) {
@@ -179,6 +201,8 @@ public class Win32Backend implements IUIBackend {
 				return 0;
 			case WM_ERASEBKGND:
 				return 1;
+			case WM_CONTEXTMENU:
+				return self.openMenu(session, Handle(), second) ? 0 : null;
 			case WM_MOUSEACTIVATE:
 				return area.isPopup ? MA_NOACTIVATE : null;
 			case WM_COMMAND:
@@ -234,6 +258,9 @@ public class Win32Backend implements IUIBackend {
 				return 0;
 			case WM_ERASEBKGND:
 				return isDrawn ? 1 : null;
+			case WM_CONTEXTMENU:
+				// A field has a menu of Windows for its text, unless the app has given it one.
+				return isWin32Field(peer.kind) && self.openMenu(session, node, second) ? 0 : null;
 			case WM_MOUSEMOVE:
 				self.hover(session, node);
 				self.controls.tellLeave(control);
@@ -415,6 +442,8 @@ public class Win32Backend implements IUIBackend {
 		if (session == null) {
 			return false;
 		}
+		// Shift, Control and Alt alone do nothing yet.
+		self.setByKey(self.isByKey || key < 0x10 || key > 0x12);
 		Win32Peer? peer = self.peers[self.nodeOfWindow(window)];
 		bool isOpen = peer != null && peer.kind == ControlKind.Picker && SendMessageW(window, CB_GETDROPPEDSTATE, 0, 0) != 0;
 		return self.input.key(session, peer != null && isWin32Field(peer.kind) ? window : null, isOpen, key, about);
@@ -422,6 +451,7 @@ public class Win32Backend implements IUIBackend {
 
 	/// Takes a press at `at` on a control that something else in the window covers, such as the layer of a dialog. True if it did.
 	bool takePress(HWND window, i64 at) {
+		self.setByKey(false);
 		UISession? session = self.live;
 		Handle<View> node = session == null ? Handle() : self.nodeOfWindow(window);
 		if (session == null || node.isNone) {
@@ -491,6 +521,11 @@ public class Win32Backend implements IUIBackend {
 		if (session == null || self.isResizing || self.window.isClosed) {
 			return;
 		}
+		if (isResized && self.scale == session.backingScale) {
+			// An edge is dragged. Only a move brings the window to another display.
+			session.followWindow(self.window.contentSize, null, self.scale);
+			return;
+		}
 		var (rate, scale) = self.window.display;
 		if (rate != null) {
 			self.frames.setRate(rate);
@@ -513,7 +548,13 @@ public class Win32Backend implements IUIBackend {
 	}
 
 	/// The window is on a display with another scale. Its content stays as large as it was in points.
-	private void takeScale(UISession session) {
+	private void takeScale(UISession session, i64 second) {
+		// The left and the top edge, as the first two words of a `RECT`.
+		MemoryRange<u32> wanted = MemoryRange.allocate<u32>(2);
+		if (readQuestion(second, wanted)) {
+			// Where Windows wants it, so that it stays under the pointer of a person who drags it to another display.
+			SetWindowPos(self.window.handle(), 0, signed(wanted[0]), signed(wanted[1]), 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+		}
 		self.window.setContentSize(session.viewportW, session.viewportH);
 		self.followWindow(true);
 	}
@@ -569,7 +610,7 @@ public class Win32Backend implements IUIBackend {
 	}
 
 	/// As in the settings of Windows 11, where each row is a card.
-	public FormLook formLook { get => FormLook(Insets.symmetric(24.0, 16.0), 48.0, Insets.symmetric(16.0, 6.0), mostWidth = 1000.0, headingGap = 6.0, headingInset = 1.0, rowGap = 4.0, buttonAlign = LayoutAlign.End); }
+	public FormLook formLook { get => FormLook(Insets.symmetric(24.0, 16.0), 48.0, Insets.symmetric(16.0, 6.0), mostWidth = 1000.0, headingGap = 6.0, headingInset = 1.0, rowGap = 4.0, buttonAlign = LayoutAlign.Start); }
 
 	// Its picture.
 
@@ -613,6 +654,7 @@ public class Win32Backend implements IUIBackend {
 			self.isMoved = false;
 			self.settle(host.tree, host.layout.frame);
 		}
+		self.moveRing(host);
 		self.paint(host.tree, host.layout.frame, host.root);
 		for node in self.stale {
 			HWND? control = self.peers[node].control;
@@ -621,6 +663,29 @@ public class Win32Backend implements IUIBackend {
 			}
 		}
 		self.stale.clear();
+	}
+
+	private void setByKey(bool isByKey) {
+		if (isByKey != self.isByKey) {
+			self.isByKey = isByKey;
+			self.askForFrame();
+		}
+	}
+
+	/// Puts the ring around the view that has the keys now. A field has a line below its text instead.
+	private void moveRing(ControlHost host) {
+		Handle<View> node = self.isByKey ? host.focusedHandle : Handle();
+		Win32Peer? peer = node.isNone ? null : self.peers[node];
+		bool hasRing = peer != null && !isWin32Field(peer.kind) && peer.kind != ControlKind.Viewport;
+		Rect rect = hasRing ? peer.rect : Rect();
+		if (rect == self.ring && node == self.ringed) {
+			return;
+		}
+		self.ringArea?.mark(widened(self.ring, RING_REACH));
+		self.ringArea = hasRing ? self.areaOf(host.tree, node) : null;
+		self.ringArea?.mark(widened(rect, RING_REACH));
+		self.ring = rect;
+		self.ringed = node;
 	}
 
 	/// Gives each window its place and its parent, and hides those whose nodes aren't seen.
@@ -651,9 +716,6 @@ public class Win32Backend implements IUIBackend {
 			} else {
 				self.placeControl(tree, node, peer, self.areas[around], rect);
 			}
-		}
-		for area in self.areas {
-			area.finishMoves();
 		}
 		for node in self.resized {
 			Win32Peer? peer = self.peers[node];
@@ -794,6 +856,10 @@ public class Win32Backend implements IUIBackend {
 					self.input.scroll.draw(painter, tree, area.node, area.rect, self.colors.of(Ink.TextSecondary));
 				}
 			}
+			Win32Painter? around = self.ringArea.painter;
+			if (around != null) {
+				self.look.drawRing(around, self.ring, tree.kindOf(self.ringed) == ControlKind.Switch ? self.ring.height * 0.5 : CONTROL_RADIUS);
+			}
 		} finally {
 			for area in self.areas {
 				area.end();
@@ -808,9 +874,8 @@ public class Win32Backend implements IUIBackend {
 
 	private void paintControl(UISession session, Handle<View> node, Win32Peer peer, HWND control) {
 		bool isPressed = self.dragged == node || peer.kind != ControlKind.Slider && self.controls.isPressed(control, peer.kind);
-		bool isFocused = session.host.focusedHandle == node;
 		Color ground = self.look.groundOf(session.host.tree, session.host.tree.parentOf(node));
-		self.controls.paint(session.host.tree, node, control, peer.place, self.scale, ground, ControlState(self.hovered == node, isPressed, isFocused));
+		self.controls.paint(session.host.tree, node, control, peer.place, self.scale, ground, ControlState(self.hovered == node, isPressed));
 	}
 
 	// The nodes.
@@ -850,9 +915,16 @@ public class Win32Backend implements IUIBackend {
 		self.focusShown = self.focusShown == handle ? Handle() : self.focusShown;
 		self.hovered = self.hovered == handle ? Handle() : self.hovered;
 		self.dragged = self.dragged == handle ? Handle() : self.dragged;
+		if (self.ringed == handle) {
+			self.ringArea?.mark(widened(self.ring, RING_REACH));
+			self.ringArea = null;
+			self.ringed = Handle();
+			self.ring = Rect();
+		}
 		if (peer == null) {
 			return;
 		}
+		peer.menu.menu?.close();
 		Win32Area? area = peer.area;
 		HWND? window = area != null ? area.window : peer.control;
 		if (window != null) {
@@ -892,7 +964,75 @@ public class Win32Backend implements IUIBackend {
 		self.markAll();
 	}
 
-	public void setMenu(Handle<View> _handle, @ui Function<Vector<Command>(Point?)>? _shown, Commands _commands) {}
+	// Menus.
+
+	public void setMenu(Handle<View> handle, @ui Function<Vector<Command>(Point?)>? shown, Commands commands) {
+		self.ensureOpen();
+		Win32Peer? peer = self.peers[handle];
+		if (peer == null) {
+			return;
+		}
+		KeptMenu? before = peer.menu;
+		peer.menu = null;
+		before.menu?.close();
+		if (shown != null) {
+			@ui Function<Vector<Command>(Point?)> asked = shown;
+			peer.menu = KeptMenu(Menu("", [], commands, () => asked(self.clicked)));
+		}
+	}
+
+	/// Opens the menu of the view at a pixel of the screen, or of the one with the keys for -1, which a key has asked for. A view without
+	/// a menu shows that of the one around it. False if there is none.
+	private bool openMenu(UISession session, Handle<View> with, i64 second) {
+		ViewTree tree = session.host.tree;
+		bool isKey = second == -1;
+		Point place = isKey ? Point(0.0, 0.0) : self.pointAt(i32(lowHalf(second)), i32(highHalf(second)));
+		Handle<View> node = !with.isNone ? with : (isKey ? session.host.focusedHandle : session.host.hitTest(place.x, place.y));
+		while (!node.isNone && self.peers[node].menu == null) {
+			node = with.isNone ? tree.parentOf(node) : Handle();
+		}
+		Win32MenuPeer? menu = self.peers[node].menu.menu.peer as Win32MenuPeer?;
+		if (menu == null) {
+			return false;
+		}
+		MemoryRange<POINT> at = MemoryRange.allocate<POINT>(1);
+		if (isKey) {
+			Rect rect = self.peers[node].rect || Rect();
+			at[0] = POINT(i32(rect.x * self.scale), i32(rect.bottom * self.scale));
+			ClientToScreen(self.window.handle(), at);
+		} else {
+			at[0] = POINT(i32(lowHalf(second)), i32(highHalf(second)));
+		}
+		self.clicked = isKey ? null : place;
+		try {
+			self.program.menus.open(menu, self.window.handle(), at[0].x, at[0].y, self.colors, self.scale);
+		} finally {
+			self.clicked = null;
+		}
+		return true;
+	}
+
+	/// Shows `menu` as the bar of the window, or none.
+	void showBar(Win32MenuPeer? menu) {
+		if (self.isClosed || self.window.isClosed) {
+			return;
+		}
+		Size size = self.window.contentSize;
+		Win32OpenMenu? before = self.bar;
+		self.barMenu = menu;
+		self.bar = menu == null ? null : self.program.menus.openBar(menu, self.window.handle(), self.colors, self.scale);
+		if (menu == null && before != null) {
+			SetMenu(self.window.handle(), null);
+		}
+		if (before != null) {
+			self.program.menus.close(before);
+		}
+		self.window.hasBar = menu != null;
+		if ((before == null) != (menu == null)) {
+			// The bar takes its room from the content, whose size the app has chosen.
+			self.window.setContentSize(size.width, size.height);
+		}
+	}
 
 	public void updateProps(ViewTree tree, Handle<View> handle, u64 dirtyMask) {
 		self.ensureOpen();
@@ -984,6 +1124,9 @@ public class Win32Backend implements IUIBackend {
 				}
 			}
 		}
+		if (self.bar != null) {
+			self.showBar(self.barMenu);
+		}
 		self.isMoved = true;
 		self.markAll();
 		self.askForFrame();
@@ -1029,6 +1172,13 @@ public class Win32Backend implements IUIBackend {
 		self.isClosed = true;
 		self.frames.close();
 		try {
+			for peer in self.peers.slots {
+				peer.menu.menu?.close();
+			}
+			Win32OpenMenu? bar = self.bar;
+			if (bar != null) {
+				self.program.menus.close(bar);
+			}
 			self.peers.clear();
 			self.windows.clear();
 			self.areas.clear();

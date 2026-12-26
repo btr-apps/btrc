@@ -4,8 +4,9 @@
 
 import Library.Interop.Windows.WideString;
 import Library.System.{Directory, File, Path};
-import Library.UI.Backends.{Win32Constants, Win32Drawing, Win32Palette, Win32Text};
-import Library.UI.{RawCommonControls, RawDirect2D, RawWin32};
+import Library.UI.Backends.{Win32Constants, Win32Drawing, Win32Menus, Win32Palette, Win32Text};
+import Library.UI.Services.Win32FileDialog;
+import Library.UI.{RawCommonControls, RawDirect2D, RawShell, RawWin32, RawWin32Events};
 
 /// The class of all windows that this program draws itself.
 const string WINDOW_CLASS = "btrc";
@@ -68,12 +69,14 @@ class MessageRoom {
 /// The program as Windows knows it. An app makes one before its first window.
 class Win32Program {
 	private Win32Messages? messages = null;
+	private IAccPropServices? names = null;
 	private const Vector<WindowHandler?> handlers = [];
 	/// The windows with a handler, by the numbers that messages have for them.
 	private const Map<u64, HWND> windows = {};
 	const MessageRoom room = MessageRoom();
 	const SystemFonts fonts = SystemFonts();
 	const ID2D1Factory drawing = openDirect2D();
+	const Win32Menus menus;
 	/// What the person has chosen for all apps when it was asked last.
 	Win32Choices choices { get; private set; }
 	/// The first error of a handler. Windows can't take one, so the event loop throws it.
@@ -81,6 +84,9 @@ class Win32Program {
 
 	Win32Program() {
 		self.choices = Win32Choices.read();
+		self.menus = Win32Menus(self.fonts, Win32ControlCanvas(self.drawing));
+		// The dialogs for files want the thread to be one for windows.
+		CoInitializeEx(COINIT_APARTMENTTHREADED);
 		Win32Program.askForControls();
 		// This opens the library, which has to be after the question for its version.
 		if (!RawCommonControlsLibrary.isLoaded()) {
@@ -127,6 +133,13 @@ class Win32Program {
 		self.choices = now;
 		self.fonts.setTextScale(now.textScale);
 		return isNew;
+	}
+
+	/// Has screen readers call `control` by `name`, where the control has no text of its own for that.
+	void nameFor(HWND control, MemoryRange<u16> name) {
+		IAccPropServices known = self.names || makeNames(guidOf(0xB5F8350B, 0x0548, 0x48B1, 0xA6EE88BD00B4A5E7), null, COM_IN_PROCESS, guidOf(0x6E26E776, 0x04F0, 0x495D, 0x80E43330352E3169));
+		self.names = known;
+		IAccPropServices_SetHwndPropStr(known, control, OBJID_CLIENT, 0, guidOf(0x608D3DF8, 0x8128, 0x4AA7, 0xA428F55E49267291), name);
 	}
 
 	/// Handles one message. Windows can't take an error.

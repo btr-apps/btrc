@@ -32,6 +32,8 @@ const u32 WM_SYSKEYDOWN = 0x0104;
 const u32 WM_COMMAND = 0x0111;
 const u32 WM_HSCROLL = 0x0114;
 const u32 WM_VSCROLL = 0x0115;
+const u32 WM_MEASUREITEM = 0x002C;
+const u32 WM_DRAWITEM = 0x002B;
 const u32 WM_INITMENUPOPUP = 0x0117;
 const u32 WM_UPDATEUISTATE = 0x0128;
 const u32 WM_CTLCOLOREDIT = 0x0133;
@@ -42,6 +44,7 @@ const u32 WM_CTLCOLORSTATIC = 0x0138;
 const u32 WM_MOUSEMOVE = 0x0200;
 const u32 WM_LBUTTONDOWN = 0x0201;
 const u32 WM_LBUTTONUP = 0x0202;
+const u32 WM_RBUTTONUP = 0x0205;
 const u32 WM_LBUTTONDBLCLK = 0x0203;
 const u32 WM_MOUSEWHEEL = 0x020A;
 const u32 WM_MOUSEHWHEEL = 0x020E;
@@ -58,6 +61,10 @@ const u32 WM_THEMECHANGED = 0x031A;
 const u32 WM_APP_FRAME = 0x8001;
 /// Another thread has something for this one.
 const u32 WM_APP_WAKE = 0x8002;
+/// Something that waited for the loop has to be done.
+const u32 WM_APP_ASK = 0x8003;
+/// Something has happened to an icon beside the clock: its number, and the message that a window would have got.
+const u32 WM_APP_TRAY = 0x8004;
 
 // winuser.h: styles of windows.
 const u32 WS_OVERLAPPEDWINDOW = 0x00CF0000;
@@ -214,3 +221,7 @@ const i32 FW_NORMAL = 400;
 
 /// How many pixels an inch has on a display that isn't scaled. There a point is a pixel.
 const f64 PIXELS_AN_INCH = 96.0;
+/// The content of a window, for what a screen reader is told of it.
+const u32 OBJID_CLIENT = 0xFFFFFFFC;
+/// The thread has windows, and calls to its objects come as messages.
+const u32 COINIT_APARTMENTTHREADED = 0x2;

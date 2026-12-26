@@ -412,12 +412,16 @@ modules = [
 	"Backends/Win32Input.btrc",
 	"Backends/Win32Keys.btrc",
 	"Backends/Win32Look.btrc",
+	"Backends/Win32Menus.btrc",
 	"Backends/Win32Palette.btrc",
 	"Backends/Win32Peers.btrc",
 	"Backends/Win32Program.btrc",
 	"Backends/Win32Scroll.btrc",
 	"Backends/Win32Text.btrc",
 	"Backends/Win32Window.btrc",
+	"Services/Win32FileDialog.btrc",
+	"Services/Win32Services.btrc",
+	"Services/Win32Tray.btrc",
 ]
 
 [[native.libraries]]
@@ -458,20 +462,22 @@ module = "Library.UI.RawWin32"
 os = ["windows"]
 sdk-header = ["windows.h", "winuser.h", "wingdi.h", "winbase.h", "libloaderapi.h", "memoryapi.h", "processthreadsapi.h", "dwmapi.h", "uxtheme.h", "commctrl.h"]
 symbols = [
-	"CreateActCtxW", "GetSystemDirectoryW", "VirtualAlloc", "SetProcessDpiAwarenessContext", "GetClassInfoExW", "RegisterClassExW", "CreateWindowExW",
-	"createControl", "DestroyWindow", "DefWindowProcW", "IsWindowVisible", "IsIconic", "ShowWindow", "SetWindowPos", "BeginDeferWindowPos",
-	"DeferWindowPos", "EndDeferWindowPos", "GetClientRect", "GetWindowRect", "ClientToScreen", "ScreenToClient", "AdjustWindowRectExForDpi",
-	"GetDpiForWindow", "GetDpiForSystem", "SetWindowTextW", "GetWindowTextW", "GetWindowTextLengthW", "GetWindowLongPtrW", "SetWindowLongPtrW",
-	"dataOf", "GetAncestor", "SetParent", "GetParent", "GetClassNameW", "SendMessageW", "PostMessageW", "PeekMessageW", "TranslateMessage",
-	"DispatchMessageW", "MsgWaitForMultipleObjectsEx", "PostQuitMessage", "GetMessageTime", "GetMessagePos", "InvalidateRect", "ValidateRect",
-	"UpdateWindow", "RedrawWindow", "BeginPaint", "EndPaint", "EnableWindow", "SetFocus", "GetFocus", "GetForegroundWindow", "GetDC", "ReleaseDC",
-	"CreateCompatibleDC", "DeleteDC", "CreateDIBSection", "SelectObject", "putBack", "DeleteObject", "deleteFont", "deleteBrush", "BitBlt",
-	"PrintWindow", "GdiFlush", "CreateSolidBrush", "FillRect", "fillWith", "colorText", "colorGround", "CreateFontW", "GetSysColor",
-	"DwmSetWindowAttribute", "DwmExtendFrameIntoClientArea", "DwmFlush", "DwmGetCompositionTimingInfo", "SetWindowTheme", "MonitorFromWindow",
-	"GetMonitorInfoW", "EnumDisplaySettingsW", "SystemParametersInfoW", "GetKeyState", "MapVirtualKeyW", "SetCapture", "ReleaseCapture", "GetCapture",
-	"GetDoubleClickTime", "GetCursorPos", "arrowCursor", "SetCursor", "SetScrollInfo", "GetScrollInfo", "ShowScrollBar", "GetPointerType",
-	"GetPointerInfo", "TrackMouseEvent", "GetComboBoxInfo", "RECT", "POINT", "MSG", "PAINTSTRUCT", "WNDCLASSEXW", "ACTCTXW", "BITMAPINFO", "MARGINS",
-	"MONITORINFO", "MONITORINFOEXW", "DEVMODEW", "SCROLLINFO", "DWM_TIMING_INFO", "POINTER_INFO", "TRACKMOUSEEVENT", "COMBOBOXINFO",
+	"CreateActCtxW", "GetSystemDirectoryW", "SetProcessDpiAwarenessContext", "GetClassInfoExW", "RegisterClassExW", "CreateWindowExW", "createControl",
+	"DestroyWindow", "DefWindowProcW", "IsWindowVisible", "IsIconic", "ShowWindow", "SetWindowPos", "GetClientRect", "GetWindowRect", "ClientToScreen",
+	"ScreenToClient", "AdjustWindowRectExForDpi", "GetDpiForWindow", "GetDpiForSystem", "SetWindowTextW", "GetWindowTextW", "GetWindowTextLengthW",
+	"GetWindowLongPtrW", "SetWindowLongPtrW", "dataOf", "GetAncestor", "SetParent", "GetParent", "GetClassNameW", "SendMessageW", "PostMessageW",
+	"PeekMessageW", "TranslateMessage", "DispatchMessageW", "MsgWaitForMultipleObjectsEx", "PostQuitMessage", "GetMessageTime", "GetMessagePos",
+	"InvalidateRect", "ValidateRect", "UpdateWindow", "RedrawWindow", "BeginPaint", "EndPaint", "EnableWindow", "SetFocus", "GetFocus",
+	"GetForegroundWindow", "GetDC", "ReleaseDC", "CreateCompatibleDC", "DeleteDC", "CreateDIBSection", "SelectObject", "putBack", "DeleteObject",
+	"deleteFont", "deleteBrush", "BitBlt", "PrintWindow", "GdiFlush", "CreateSolidBrush", "FillRect", "fillWith", "colorText", "colorGround",
+	"CreateFontW", "GetSysColor", "DwmSetWindowAttribute", "DwmExtendFrameIntoClientArea", "DwmFlush", "DwmGetCompositionTimingInfo", "SetWindowTheme",
+	"MonitorFromWindow", "GetMonitorInfoW", "EnumDisplaySettingsW", "SystemParametersInfoW", "GetKeyState", "MapVirtualKeyW", "SetCapture",
+	"ReleaseCapture", "GetCapture", "GetDoubleClickTime", "GetCursorPos", "arrowCursor", "SetCursor", "SetScrollInfo", "GetScrollInfo", "ShowScrollBar",
+	"GetPointerType", "GetPointerInfo", "TrackMouseEvent", "GetComboBoxInfo", "CreateMenu", "CreatePopupMenu", "InsertMenuItemW", "DeleteMenu",
+	"GetMenuItemCount", "DestroyMenu", "SetMenu", "DrawMenuBar", "SetMenuInfo", "TrackPopupMenuEx", "ExcludeClipRect", "GetCurrentProcess",
+	"SetForegroundWindow", "GetActiveWindow", "RegisterWindowMessageW", "GetSystemMetricsForDpi", "CreateIconIndirect", "DestroyIcon", "programIcon",
+	"RECT", "POINT", "MSG", "PAINTSTRUCT", "WNDCLASSEXW", "ACTCTXW", "BITMAPINFO", "MARGINS", "MONITORINFO", "MONITORINFOEXW", "DEVMODEW", "SCROLLINFO",
+	"DWM_TIMING_INFO", "POINTER_INFO", "TRACKMOUSEEVENT", "COMBOBOXINFO", "MENUITEMINFOW", "MENUINFO", "ICONINFO",
 ]
 
 [native.bindings.resources]
@@ -485,10 +491,9 @@ Win32Brush = { types = ["HBRUSH"], ownership = "borrowed" }
 Win32Bitmap = { types = ["HBITMAP"], ownership = "borrowed" }
 Win32Object = { types = ["HGDIOBJ"], ownership = "borrowed" }
 Win32Font = { types = ["HFONT"], ownership = "borrowed" }
-Win32Places = { types = ["HDWP"], ownership = "borrowed" }
 Win32Monitor = { types = ["HMONITOR"], ownership = "borrowed" }
-# It stays until the program ends.
-Win32ActivationContext = { types = ["HANDLE"], ownership = "borrowed" }
+# The choice of the common controls, which stays until the program ends, and the number that stands for this process.
+Win32Handle = { types = ["HANDLE"], ownership = "borrowed" }
 
 [native.bindings.fields]
 cbSize = "size"
@@ -496,11 +501,11 @@ dmSize = "size"
 "WNDCLASSEXW.lpszClassName" = "text"
 "ACTCTXW.lpSource" = "text"
 "ACTCTXW.lpAssemblyDirectory" = "text"
+"MENUITEMINFOW.dwTypeData" = "text"
 
 [native.bindings.overrides]
 CreateActCtxW = { status = "invalidWin" }
 GetSystemDirectoryW = { status = "none", parameters = { arg0 = "buffer:arg1" } }
-VirtualAlloc = { status = "nullWin", result = "view:ForeignWriteView", parameters = { arg0 = "null" } }
 SetProcessDpiAwarenessContext = { status = "none", parameters = { arg0 = "as:u64" } }
 GetClassInfoExW = { parameters = { arg0 = "null", arg1 = "wide_text", arg2 = "handle:WNDCLASSEXW" } }
 RegisterClassExW = { status = "none", parameters = { arg0 = "handle:WNDCLASSEXW" } }
@@ -511,8 +516,6 @@ IsWindowVisible = { status = "none" }
 IsIconic = { status = "none" }
 ShowWindow = { status = "none" }
 SetWindowPos = { status = "none", parameters = { arg1 = "as:u64" } }
-BeginDeferWindowPos = { status = "nullWin" }
-DeferWindowPos = { status = "nullWin", parameters = { arg2 = "as:u64" } }
 GetClientRect = { parameters = { arg1 = "out" } }
 GetWindowRect = { parameters = { arg1 = "out" } }
 ClientToScreen = { parameters = { arg1 = "raw_buffer" } }
@@ -583,6 +586,25 @@ SetScrollInfo = { status = "none", parameters = { arg2 = "handle:SCROLLINFO" } }
 GetScrollInfo = { status = "none", parameters = { arg2 = "handle:SCROLLINFO" } }
 ShowScrollBar = { status = "none" }
 TrackMouseEvent = { status = "none", parameters = { arg0 = "handle:TRACKMOUSEEVENT" } }
+CreateMenu = { status = "nullWin" }
+CreatePopupMenu = { status = "nullWin" }
+InsertMenuItemW = { parameters = { arg3 = "handle:MENUITEMINFOW" } }
+DeleteMenu = { status = "none" }
+GetMenuItemCount = { status = "none" }
+DestroyMenu = { status = "none" }
+SetMenu = { status = "none", parameters = { arg1 = "nullable" } }
+DrawMenuBar = { status = "none" }
+SetMenuInfo = { status = "none", parameters = { arg1 = "handle:MENUINFO" } }
+# It handles the messages of the app until the menu is closed.
+TrackPopupMenuEx = { status = "none", blocking = "", parameters = { arg5 = "null" } }
+ExcludeClipRect = { status = "none", parameters = { arg0 = "as:u64" } }
+SetForegroundWindow = { status = "none" }
+GetActiveWindow = { status = "none", result = "nullable_handle:HWND" }
+RegisterWindowMessageW = { status = "none", parameters = { arg0 = "wide_text" } }
+GetSystemMetricsForDpi = { status = "none" }
+CreateIconIndirect = { status = "nullWin", parameters = { arg0 = "handle:ICONINFO" } }
+DestroyIcon = { status = "none" }
+programIcon = { of = "LoadIconW", status = "nullWin", parameters = { arg0 = "null", arg1 = "constant:IDI_APPLICATION" } }
 GetPointerType = { status = "none", parameters = { arg1 = "out" } }
 GetPointerInfo = { status = "none", parameters = { arg1 = "handle:POINTER_INFO" } }
 
@@ -590,7 +612,7 @@ GetPointerInfo = { status = "none", parameters = { arg1 = "handle:POINTER_INFO" 
 module = "Library.UI.RawWin32Events"
 os = ["windows"]
 sdk-header = ["windows.h"]
-symbols = ["CreateEventW", "SetEvent", "WaitForSingleObject"]
+symbols = ["CreateEventW", "SetEvent", "WaitForSingleObject", "VirtualAlloc"]
 
 [native.bindings.resources]
 # "The handle can be used by any thread of the process" (Microsoft Learn, "Kernel objects"). An event closes when neither thread has it
@@ -600,6 +622,7 @@ WinEvent = { types = ["HANDLE"], release = "CloseHandle", closes = false, send =
 [native.bindings.overrides]
 CreateEventW = { status = "nullWin", parameters = { arg0 = "null", arg3 = "nullable_wide_text" } }
 SetEvent = { status = "none" }
+VirtualAlloc = { status = "nullWin", result = "view:ForeignWriteView", parameters = { arg0 = "null" } }
 WaitForSingleObject = { status = "none", blocking = "threadWait", thread = "worker" }
 
 [[native.bindings]]
@@ -610,6 +633,103 @@ symbols = ["RegGetValueW"]
 
 [native.bindings.overrides]
 RegGetValueW = { status = "none", parameters = { arg0 = "constant:HKEY_CURRENT_USER", arg1 = "wide_text", arg2 = "wide_text", arg4 = "null", arg5 = "raw_buffer", arg6 = "raw_buffer" } }
+
+# What a message has in its `LPARAM` can be the address of a question in this process. A process can read and write its own memory with
+# these, and gets an error for an address that is wrong. In each module the type of an address stands for a number.
+[[native.bindings]]
+module = "Library.UI.RawMessageReading"
+os = ["windows"]
+sdk-header = ["windows.h", "memoryapi.h"]
+symbols = ["ReadProcessMemory"]
+
+[native.bindings.resources]
+Win32Handle.module = "Library.UI.RawWin32"
+Win32ReadAddress = { types = ["LPCVOID"], ownership = "borrowed" }
+
+[native.bindings.overrides]
+ReadProcessMemory = { status = "none", parameters = { arg1 = "as:u64", arg2 = "raw_buffer", arg4 = "null" } }
+
+[[native.bindings]]
+module = "Library.UI.RawMessageWriting"
+os = ["windows"]
+sdk-header = ["windows.h", "memoryapi.h"]
+symbols = ["WriteProcessMemory"]
+
+[native.bindings.resources]
+Win32Handle.module = "Library.UI.RawWin32"
+Win32WriteAddress = { types = ["LPVOID"], ownership = "borrowed" }
+
+[native.bindings.overrides]
+WriteProcessMemory = { status = "none", parameters = { arg1 = "as:u64", arg2 = "raw_buffer", arg4 = "null" } }
+
+[[native.bindings]]
+module = "Library.UI.RawClipboard"
+os = ["windows"]
+sdk-header = ["windows.h", "winuser.h", "winbase.h"]
+symbols = [
+	"OpenClipboard", "CloseClipboard", "EmptyClipboard", "IsClipboardFormatAvailable", "GetClipboardData", "SetClipboardData",
+	"GlobalAlloc", "GlobalLock", "GlobalUnlock", "GlobalSize", "GlobalFree",
+]
+
+[native.bindings.resources]
+HWND.module = "Library.UI.RawWin32"
+# The clipboard owns what it has got and what it gives.
+Win32Memory = { types = ["HANDLE", "HGLOBAL"], ownership = "borrowed" }
+
+[native.bindings.overrides]
+OpenClipboard = { status = "none", parameters = { arg0 = "nullable" } }
+CloseClipboard = { status = "none" }
+EmptyClipboard = { status = "none" }
+IsClipboardFormatAvailable = { status = "none" }
+GetClipboardData = { status = "none", result = "nullable_handle:Win32Memory" }
+SetClipboardData = { status = "none", result = "nullable_handle:Win32Memory" }
+GlobalAlloc = { status = "nullWin" }
+GlobalLock = { status = "nullWin", result = "view:ForeignWriteView" }
+GlobalUnlock = { status = "none" }
+GlobalSize = { status = "none" }
+GlobalFree = { status = "none", result = "nullable_handle:Win32Memory" }
+
+[[native.bindings]]
+module = "Library.UI.RawShell"
+os = ["windows"]
+sdk-header = ["windows.h", "combaseapi.h", "shellapi.h", "shobjidl.h", "oleacc.h"]
+symbols = [
+	"CoInitializeEx", "makeNames", "IAccPropServices_SetHwndPropStr", "makeFileDialog", "freeShellText", "SHCreateItemFromParsingName", "Shell_NotifyIconW", "NOTIFYICONDATAW", "COMDLG_FILTERSPEC",
+	"IFileDialog_SetOptions", "IFileDialog_SetTitle", "IFileDialog_SetFileName", "IFileDialog_SetFileTypes", "IFileDialog_SetDefaultExtension",
+	"IFileDialog_SetFolder", "IFileDialog_Show", "IFileDialog_GetResult", "IFileOpenDialog_GetResults",
+	"IShellItemArray_GetCount", "IShellItemArray_GetItemAt", "IShellItem_GetDisplayName",
+]
+
+[native.bindings.resources]
+HWND.module = "Library.UI.RawWin32"
+Win32Icon.module = "Library.UI.RawWin32"
+# A dialog to open files is a dialog for files. The header for C doesn't say so.
+FileDialog = { types = ["IFileDialog *", "IFileOpenDialog *"], ownership = "counted", retain = "btrc__com_addref_call__", release = "btrc__com_release_call__" }
+
+[native.bindings.fields]
+cbSize = "size"
+"COMDLG_FILTERSPEC.pszName" = "text"
+"COMDLG_FILTERSPEC.pszSpec" = "text"
+
+[native.bindings.overrides]
+CoInitializeEx = { status = "none", parameters = { arg0 = "null" } }
+makeNames = { of = "CoCreateInstance", parameters = { arg1 = "null", arg4 = "out_handle:IAccPropServices" } }
+IAccPropServices_SetHwndPropStr = { parameters = { arg5 = "wide_text" } }
+makeFileDialog = { of = "CoCreateInstance", parameters = { arg1 = "null", arg4 = "out_handle:FileDialog" } }
+freeShellText = { of = "CoTaskMemFree", parameters = { arg0 = "view:ForeignWriteView" } }
+SHCreateItemFromParsingName = { parameters = { arg0 = "wide_text", arg1 = "null", arg3 = "out_handle:IShellItem" } }
+Shell_NotifyIconW = { status = "none", parameters = { arg1 = "handle:NOTIFYICONDATAW" } }
+IFileDialog_SetTitle = { parameters = { arg1 = "wide_text" } }
+IFileDialog_SetFileName = { parameters = { arg1 = "wide_text" } }
+IFileDialog_SetDefaultExtension = { parameters = { arg1 = "wide_text" } }
+IFileDialog_SetFileTypes = { parameters = { arg2 = "handle:COMDLG_FILTERSPEC" } }
+# It handles the messages of the app until the person has answered.
+IFileDialog_Show = { status = "none", blocking = "", parameters = { arg1 = "nullable" } }
+IFileDialog_GetResult = { parameters = { arg1 = "out_handle:IShellItem" } }
+IFileOpenDialog_GetResults = { parameters = { arg1 = "out_handle:IShellItemArray" } }
+IShellItemArray_GetCount = { parameters = { arg1 = "out" } }
+IShellItemArray_GetItemAt = { parameters = { arg2 = "out_handle:IShellItem" } }
+IShellItem_GetDisplayName = { parameters = { arg2 = "out_view:ForeignWriteView" } }
 
 [[native.bindings]]
 module = "Library.UI.RawCompositor"

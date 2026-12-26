@@ -14,6 +14,8 @@ import Library.UI.Tree.ViewTree;
 import Library.UI.View.{Canvas, ImageFit, View};
 
 /// How much of its colors a view keeps that is switched off.
+/// How far the ring around the view with the keys reaches beyond it.
+const f64 RING_REACH = 3.0;
 const f64 DISABLED_OPACITY = 0.4;
 
 /// Draws nodes, and keeps their pictures and the content of their canvases for the next drawing.
@@ -84,8 +86,8 @@ class Win32Look {
 			case ControlKind.Surface:
 				return self.colors.of(Ink.Surface);
 			case ControlKind.Row:
-				// Each row of a form is a card, as in the settings of Windows.
-				return self.colors.of(Ink.Elevated);
+				// Each row of a form is a card, as in the settings of Windows. A button there without a text beside it stands by itself.
+				return isLoneButton(tree, node) ? null : self.colors.of(Ink.Elevated);
 			case ControlKind.Toolbar, ControlKind.Popover, ControlKind.Dialog:
 				return self.colors.of(Ink.Elevated);
 			default:
@@ -117,13 +119,9 @@ class Win32Look {
 			border = border || materialBorder(self.colors.theme, material);
 			width = Math.max(1.0, width);
 		}
-		if (kind == ControlKind.Row) {
+		if (kind == ControlKind.Row && !isLoneButton(tree, node)) {
 			border = border || self.colors.of(Ink.Border);
 			width = Math.max(1.0, width);
-		}
-		if (tree.isFocused(node)) {
-			border = self.colors.of(Ink.Accent);
-			width = Math.max(2.0, width);
 		}
 		f64 radius = kind == ControlKind.Row ? CARD_RADIUS : tree.cornerRadiusOf(node);
 		if (fill != null) {
@@ -132,6 +130,15 @@ class Win32Look {
 		if (border != null) {
 			painter.outline(area, radius, width, border, opacity);
 		}
+	}
+
+	/// Draws the ring around the view that has the keys, whose place is `area`: a line around its edge, and another one that can be seen on
+	/// every ground.
+	void drawRing(Win32Painter painter, Rect area, f64 radius) {
+		bool isLight = self.colors.theme == ThemeMode.Light;
+		Color strong = self.colors.theme == ThemeMode.HighContrast ? self.colors.of(Ink.TextPrimary) : (isLight ? Color(0, 0, 0, 255) : Color(255, 255, 255, 255));
+		painter.outline(widened(area, 1.0), radius + 1.0, 1.0, isLight ? Color(255, 255, 255, 180) : Color(0, 0, 0, 180));
+		painter.outline(widened(area, RING_REACH), radius + RING_REACH, 2.0, strong);
 	}
 
 	/// The frame around a field, whose text Windows shows. The line below it says whether a person types there.
@@ -216,6 +223,16 @@ const f64 LEVEL_HEIGHT = 4.0;
 /// From which part of its range on a level is high, and too high.
 const f64 LEVEL_WARNING = 0.75;
 const f64 LEVEL_DANGER = 0.9;
+
+/// `area` with `more` points on each side.
+@realtime Rect widened(Rect area, f64 more) {
+	return Rect(area.x - more, area.y - more, area.width + 2.0 * more, area.height + 2.0 * more);
+}
+
+/// Whether the row `node` of a form has only a button: no text, and an empty view before it.
+bool isLoneButton(ViewTree tree, Handle<View> node) {
+	return tree.titleOf(node).isEmpty && tree.childCountOf(node) == 2 && tree.kindOf(tree.firstChildOf(node)) == ControlKind.Grid;
+}
 
 string characterOf(i32 code) {
 	StringBuilder made = StringBuilder();

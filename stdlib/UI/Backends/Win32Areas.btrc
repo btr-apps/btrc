@@ -95,8 +95,6 @@ class Win32Area {
 	private bool isAllChanged = true;
 	/// Draws in it, while a picture is made.
 	Win32Painter? painter = null;
-	/// Moves of its controls that Windows does at once.
-	private Win32Places? moves = null;
 
 	Win32Area(Handle<View> node, HWND window, bool isPopup, ID2D1Factory factory) {
 		self.node = node;
@@ -140,20 +138,8 @@ class Win32Area {
 		}
 	}
 
-	/// Moves the window `child` in it with the next `finishMoves`.
+	/// Moves the window `child` in it.
 	void move(HWND child, PixelPlace place, u32 more) {
-		Win32Places moves = self.moves || BeginDeferWindowPos(FEW_MOVES);
-		self.moves = DeferWindowPos(moves, child, 0, place.left, place.top, place.width, place.height, SWP_NOZORDER | SWP_NOACTIVATE | more);
-	}
-
-	void finishMoves() {
-		Win32Places? moves = self.moves;
-		self.moves = null;
-		if (moves != null) {
-			EndDeferWindowPos(moves);
-		}
+		SetWindowPos(child, 0, place.left, place.top, place.width, place.height, SWP_NOZORDER | SWP_NOACTIVATE | more);
 	}
 }
-
-/// How many moves Windows makes room for at first. It takes more by itself.
-const i32 FEW_MOVES = 16;

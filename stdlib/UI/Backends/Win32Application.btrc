@@ -2,9 +2,10 @@
 
 import Library.Core.Concurrency.MainQueue;
 import Library.Geometry.Rect;
+import Library.Interop.Windows.WideString;
 import Library.UI.Backends.{UIBackend, Win32Backend, Win32Constants, Win32Frames, Win32Palette, Win32Program, Win32Window};
 import Library.UI.{RawCommonControls, RawWin32};
-import Library.UI.Services.{FallbackServices, UIServices};
+import Library.UI.Services.{UIServices, Win32Services};
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.Session;
 
@@ -32,7 +33,10 @@ class Win32Application implements IUIApplication {
 	Win32Application() {}
 
 	public bool isApple { get => false; }
-	public IUIServices services { get; private set; } = FallbackServices();
+	public IUIServices services { get => self.given; }
+	private const Win32Services given = Win32Services();
+	/// The message that says that the taskbar was started anew.
+	private u32 newTaskbar = 0;
 
 	public void run(Function<void()> open, Function<void()> end) {
 		Win32Calls calls = Win32Calls((window, message, first, second, _id, _own) => {
@@ -55,12 +59,16 @@ class Win32Application implements IUIApplication {
 			MainThread.wakeWith(() => {
 				PostMessageW(bell, WM_APP_WAKE, 0, 0);
 			});
+			self.newTaskbar = RegisterWindowMessageW(utf8ToWideNullTerminated("TaskbarCreated"));
+			self.given.onBar = () => self.showBar();
+			self.given.begin(program, bell);
 			open();
 			while (!self.places.isEmpty) {
 				self.handleNext(program);
 				self.closeLeft();
 			}
 		} finally {
+			self.given.end();
 			end();
 			for place in self.places {
 				place.backend.close();
@@ -84,10 +92,21 @@ class Win32Application implements IUIApplication {
 				case WM_APP_WAKE:
 					self.takeValues();
 					return 0;
+				case WM_APP_ASK:
+					self.given.takeWork();
+					return 0;
+				case WM_APP_TRAY:
+					self.given.takeTray(u32(first), u32(second & 0xFFFFFFFF));
+					return 0;
+				case WM_MEASUREITEM, WM_DRAWITEM:
+					return self.program?.menus.answer(message, second) || passToWindow(window, message, first, second);
 				case WM_SETTINGCHANGE, WM_SYSCOLORCHANGE, WM_DWMCOLORIZATIONCOLORCHANGED:
 					self.takeChoices();
 					return passToWindow(window, message, first, second);
 				default:
+					if (message == self.newTaskbar) {
+						self.given.renewTrays(true);
+					}
 					return passToWindow(window, message, first, second);
 			}
 		} catch (IError error) {
@@ -116,19 +135,26 @@ class Win32Application implements IUIApplication {
 			for place in self.places {
 				place.backend.takeChoices(before);
 			}
+			self.given.renewTrays(false);
 		}
 	}
 
+	/// Gives the app what other threads have for this one, whichever window it is for.
 	private void takeValues() {
+		try {
+			MainThread.takeAtOnce();
+		} catch (IError error) {
+			Console.printError(error.message());
+		}
+		HWND? bell = self.bell;
+		if (MainThread.hasLeft() && bell != null) {
+			PostMessageW(bell, WM_APP_WAKE, 0, 0);
+		}
+	}
+
+	private void showBar() {
 		for place in self.places {
-			UISession? session = place.backend.session;
-			if (session != null && !session.isClosed) {
-				HWND? bell = self.bell;
-				if (!session.takeValues() && bell != null) {
-					PostMessageW(bell, WM_APP_WAKE, 0, 0);
-				}
-				return;
-			}
+			place.backend.showBar(self.given.bar);
 		}
 	}
 
@@ -191,6 +217,7 @@ class Win32Application implements IUIApplication {
 		self.made += 1;
 		Win32Place place = Win32Place(self.made, Win32Backend(program, title, width, height, theme, bell, self.made));
 		self.places.push(place);
+		place.backend.showBar(self.given.bar);
 		Win32Window window = place.backend.window;
 		var (rate, scale) = window.display;
 		return OpenedWindow(place.backend, window.contentSize, rate || RATE_WITHOUT_DISPLAY, scale, theme, place.backend);

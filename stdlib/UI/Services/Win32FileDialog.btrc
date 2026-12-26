@@ -1,0 +1,96 @@
+//! Win32FileDialog: the dialogs with which Windows asks for files and folders.
+
+import Library.Interop.Windows.WideString;
+import Library.UI.{RawShell, RawWin32};
+import Library.UI.Services.FilePicker;
+
+const u32 COM_IN_PROCESS = 1;
+const u32 FOS_OVERWRITEPROMPT = 0x0002;
+const u32 FOS_PICKFOLDERS = 0x0020;
+const u32 FOS_FORCEFILESYSTEM = 0x0040;
+const u32 FOS_ALLOWMULTISELECT = 0x0200;
+const u32 FOS_PATHMUSTEXIST = 0x0800;
+const u32 FOS_FILEMUSTEXIST = 0x1000;
+/// The path of a file, and no other name for it.
+const i32 SIGDN_FILESYSPATH = -2147123200;
+/// `HRESULT_FROM_WIN32(ERROR_CANCELLED)`: the person has closed the dialog.
+const i32 DIALOG_CANCELED = -2147023673;
+/// The longest path that Windows has.
+const i64 PATH_UNITS = 32768;
+
+/// The GUID that is written as `first-second-third-last`, with the dash inside its last 16 digits left out.
+GUID guidOf(u32 first, u16 second, u16 third, u64 last) {
+	GUID id = GUID(first, second, third);
+	u8[8] rest = id.Data4;
+	for (i64 i = 0; i < 8; i += 1) {
+		rest[i] = u8((last >> (56 - 8 * u64(i))) & 0xFF);
+	}
+	id.Data4 = rest;
+	return id;
+}
+
+/// Asks which files or folders to open, and returns their paths, or none if the person has chosen none. A dialog of Windows asks for
+/// files or for folders, so it's files when both are allowed.
+Vector<string> askForPaths(FilePickerOptions options, HWND? owner) {
+	FileDialog dialog = makeFileDialog(guidOf(0xDC1C5A9C, 0xE88A, 0x4DDE, 0xA5A160F82A20AEF7), null, COM_IN_PROCESS, guidOf(0xD57C7288, 0xD4AD, 0x4768, 0xBE029D969532D960));
+	u32 how = FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | (options.canChooseFiles ? FOS_FILEMUSTEXIST : FOS_PICKFOLDERS) | (options.allowsMultipleSelection ? FOS_ALLOWMULTISELECT : 0);
+	Vector<string> paths = [];
+	if (!shows(dialog, options, how, owner)) {
+		return paths;
+	}
+	IShellItemArray chosen = IFileOpenDialog_GetResults(dialog);
+	u32 count = IShellItemArray_GetCount(chosen);
+	for (u32 i = 0; i < count; i += 1) {
+		paths.push(pathOf(IShellItemArray_GetItemAt(chosen, i)));
+	}
+	return paths;
+}
+
+/// Asks where to save a file, and returns its path, or null if the person doesn't want to.
+string? askForPlace(FilePickerOptions options, HWND? owner) {
+	FileDialog dialog = makeFileDialog(guidOf(0xC0B4E2F3, 0xBA21, 0x4773, 0x8DBA335EC946EB8B), null, COM_IN_PROCESS, guidOf(0x42F85136, 0xDB7E, 0x439C, 0x85F1E4075D135FC8));
+	if (!options.allowedExtensions.isEmpty) {
+		IFileDialog_SetDefaultExtension(dialog, utf8ToWideNullTerminated(options.allowedExtensions[0]));
+	}
+	return shows(dialog, options, FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_OVERWRITEPROMPT, owner) ? pathOf(IFileDialog_GetResult(dialog)) : null;
+}
+
+/// Shows the dialog until the person has answered, and returns whether something was chosen. Windows handles the messages of the app
+/// meanwhile, so its windows go on.
+bool shows(FileDialog dialog, FilePickerOptions options, u32 how, HWND? owner) {
+	IFileDialog_SetOptions(dialog, how);
+	if (!options.title.isEmpty) {
+		IFileDialog_SetTitle(dialog, utf8ToWideNullTerminated(options.title));
+	}
+	if (!options.defaultFileName.isEmpty) {
+		IFileDialog_SetFileName(dialog, utf8ToWideNullTerminated(options.defaultFileName));
+	}
+	if (!options.allowedExtensions.isEmpty && (how & FOS_PICKFOLDERS) == 0) {
+		string pattern = string.join(options.allowedExtensions.map<string>((ending) => f"*.{ending}"), ";");
+		COMDLG_FILTERSPEC kinds = COMDLG_FILTERSPEC();
+		kinds.pszName = utf8ToWideNullTerminated(pattern);
+		kinds.pszSpec = utf8ToWideNullTerminated(pattern);
+		IFileDialog_SetFileTypes(dialog, 1, kinds);
+	}
+	if (!options.initialDirectory.isEmpty) {
+		try {
+			IFileDialog_SetFolder(dialog, SHCreateItemFromParsingName(utf8ToWideNullTerminated(options.initialDirectory.replace("/", "\\")), guidOf(0x43826D1E, 0xE718, 0x42EE, 0xBC55A1E261C37BFE)));
+		} catch (PlatformError ignored) {
+			// There is no such folder. Then the dialog begins where the person was last.
+		}
+	}
+	i32 answer = IFileDialog_Show(dialog, owner);
+	if (answer < 0 && answer != DIALOG_CANCELED) {
+		throw PlatformError("IFileDialog_Show", answer);
+	}
+	return answer >= 0;
+}
+
+string pathOf(IShellItem item) {
+	ForeignWriteView text = IShellItem_GetDisplayName(item, SIGDN_FILESYSPATH);
+	try {
+		return text.asReadOnly().readWideStringAt(0, PATH_UNITS);
+	} finally {
+		freeShellText(text);
+	}
+}

@@ -1,0 +1,418 @@
+//! Win32Menus: the menus of Windows, drawn in the colors of the app. Windows opens and closes them, but draws all of them light.
+
+import Library.Geometry.{Point, Rect};
+import Library.Image.Color;
+import Library.Interop.Windows.WideString;
+import Library.UI.Backends.{Win32Constants, Win32ControlLook, Win32Controls, Win32Drawing, Win32Look, Win32Palette, Win32Text};
+import Library.UI.Input.Keymap;
+import Library.UI.{RawMessageReading, RawMessageWriting, RawWin32};
+import Library.UI.Services.UIServices;
+import Library.UI.ThemeCatalog;
+
+const u32 ODT_MENU = 1;
+const u32 ODS_SELECTED = 0x0001;
+const u32 ODS_NOACCEL = 0x0100;
+const u32 ODS_HOTLIGHT = 0x0040;
+/// How many words the questions have on a computer with 64 bits, and where in them the parts are. The last two are the app's own number.
+const i64 MEASURE_WORDS = 8;
+const i64 MEASURE_SIZE = 3;
+const i64 DRAW_WORDS = 16;
+const i64 DRAW_STATE = 4;
+const i64 DRAW_CONTEXT = 8;
+const i64 DRAW_PLACE = 10;
+const u32 MFT_SEPARATOR = 0x0800;
+const u32 MFT_OWNERDRAW = 0x0100;
+const u32 MFS_DISABLED = 0x0003;
+const u32 MFS_CHECKED = 0x0008;
+/// The state, the number, the menu in it, the data, the text and the kind.
+const u32 MIIM_ALL = 0x0001 | 0x0002 | 0x0004 | 0x0020 | 0x0040 | 0x0100;
+const u32 MIM_BACKGROUND = 0x0002;
+const u32 MIM_APPLYTOSUBMENUS = 0x80000000;
+const u32 MF_BYPOSITION = 0x0400;
+const u32 TPM_RIGHTBUTTON = 0x0002;
+const u32 TPM_RETURNCMD = 0x0100;
+/// The sizes of a menu of Windows 11 for a mouse, in points.
+const f64 MENU_ROW = 32.0;
+const f64 MENU_LINE = 5.0;
+const f64 MENU_INSET = 12.0;
+const f64 MENU_MARK_ROOM = 28.0;
+const f64 MENU_KEYS_GAP = 32.0;
+const f64 MENU_ARROW_ROOM = 24.0;
+const f64 MENU_SIGN = 12.0;
+const f64 BAR_INSET = 8.0;
+const i32 CHECK_SIGN = 0xE73E;
+const i32 RIGHT_ARROW = 0xE76C;
+
+/// A menu as the app sees it. Windows gets it anew each time it opens.
+class Win32MenuPeer implements IMenuPeer {
+	private const string name;
+	private @ui Function<void(string)>? onInvoke;
+	private @ui Function<(bool, bool)(string)>? stateOf;
+	private @ui Function<void()>? update = null;
+	private const @ui Function<void(Win32MenuPeer)> install;
+	/// Tells the window that shows it as its bar that the rows are others.
+	@ui Function<void()>? onShown = null;
+	Vector<MenuEntry> entries { get; private set; } = [];
+	bool isClosed { get; private set; } = false;
+
+	Win32MenuPeer(string title, @ui Function<void(string)> onInvoke, @ui Function<(bool, bool)(string)> stateOf, @ui Function<void(Win32MenuPeer)> install) {
+		self.name = title;
+		self.onInvoke = onInvoke;
+		self.stateOf = stateOf;
+		self.install = install;
+	}
+
+	public string title { get => self.isClosed ? "" : self.name; }
+	public i64 rowCount { get => self.isClosed ? 0 : self.entries.length; }
+
+	public bool isLineAt(i64 index) {
+		return !self.isClosed && index >= 0 && index < self.entries.length && self.entries[index].isLine;
+	}
+
+	public void beforeOpening(@ui Function<void()> update) {
+		self.update = update;
+	}
+
+	/// Lets the app set the rows, right before the menu opens.
+	void prepare() {
+		@ui Function<void()>? update = self.update;
+		if (!self.isClosed && update != null) {
+			update();
+		}
+	}
+
+	public void show(Vector<MenuEntry> entries) {
+		if (self.isClosed) {
+			return;
+		}
+		self.entries = entries;
+		@ui Function<void()>? onShown = self.onShown;
+		if (onShown != null) {
+			onShown();
+		}
+	}
+
+	/// Whether a row can be chosen now, and whether it has a mark.
+	(bool, bool) stateOfRow(string name) {
+		@ui Function<(bool, bool)(string)>? stateOf = self.stateOf;
+		return self.isClosed || stateOf == null || name.isEmpty ? (false, false) : stateOf(name);
+	}
+
+	public bool choose(string name) {
+		@ui Function<void(string)>? onInvoke = self.onInvoke;
+		var (canRun, _isOn) = self.stateOfRow(name);
+		if (onInvoke == null || !canRun) {
+			return false;
+		}
+		for entry in self.entries {
+			if (entry.submenu == null && entry.name == name) {
+				onInvoke(name);
+				return true;
+			}
+		}
+		return false;
+	}
+
+	public void installAsMenuBar() {
+		if (!self.isClosed) {
+			@ui Function<void(Win32MenuPeer)> install = self.install;
+			install(self);
+		}
+	}
+
+	@noThrow public void close() {
+		self.isClosed = true;
+		self.onInvoke = null;
+		self.stateOf = null;
+		self.update = null;
+		self.onShown = null;
+	}
+}
+
+/// A row that Windows shows now.
+struct Win32MenuRow {
+	const Win32MenuPeer menu;
+	const MenuEntry entry;
+	const bool canRun;
+	const bool isOn;
+	/// Whether it stands in the bar of a window.
+	const bool isInBar;
+	/// Whether a row of its menu has a mark, so that all have room for one.
+	const bool hasMarks;
+}
+
+/// Shows menus at a place of the screen and as the bars of windows, and draws their rows.
+class Win32Menus {
+	private const SystemFonts fonts;
+	private const Win32ControlCanvas canvas;
+	private const Vector<Win32OpenMenu> opened = [];
+	private MemoryRange<u32> words = MemoryRange.allocate<u32>(DRAW_WORDS);
+	private i64 made = 0;
+
+	Win32Menus(SystemFonts fonts, Win32ControlCanvas canvas) {
+		self.fonts = fonts;
+		self.canvas = canvas;
+	}
+
+	/// Opens `menu` with its corner at a pixel of the screen, and runs what the person chooses. It returns when the menu is closed. Until
+	/// then Windows handles the messages of the app, so its pictures go on.
+	void open(Win32MenuPeer menu, HWND window, i32 x, i32 y, Win32Palette colors, f64 scale) {
+		Win32OpenMenu shown = self.add(CreatePopupMenu(), colors, scale);
+		i64 number = 0;
+		try {
+			shown.fill(shown.native, menu, false);
+			if (shown.rows.isEmpty) {
+				return;
+			}
+			number = i64(TrackPopupMenuEx(shown.native, TPM_RETURNCMD | TPM_RIGHTBUTTON, x, y, window));
+		} finally {
+			self.close(shown);
+		}
+		shown.choose(number);
+	}
+
+	/// Makes `menu` the bar of `window`.
+	Win32OpenMenu openBar(Win32MenuPeer menu, HWND window, Win32Palette colors, f64 scale) {
+		Win32OpenMenu shown = self.add(CreateMenu(), colors, scale);
+		shown.fill(shown.native, menu, true);
+		SetMenu(window, shown.native);
+		return shown;
+	}
+
+	private Win32OpenMenu add(Win32Menu native, Win32Palette colors, f64 scale) {
+		self.made += 1;
+		Win32OpenMenu shown = Win32OpenMenu(self.made, native, colors, scale);
+		self.opened.push(shown);
+		return shown;
+	}
+
+	/// Ends a menu that Windows doesn't show any more.
+	void close(Win32OpenMenu shown) {
+		for (i64 i = 0; i < self.opened.length; i += 1) {
+			if (self.opened[i] === shown) {
+				self.opened.removeAt(i);
+				break;
+			}
+		}
+		shown.end();
+	}
+
+	/// Answers what Windows asks a window about a row: how large it is, and to draw it. `second` is the address of the question.
+	i64? answer(u32 message, i64 second) {
+		MemoryRange<u32> words = self.words;
+		bool isMeasured = message == WM_MEASUREITEM;
+		if (!readQuestion(second, words.subrange(0, isMeasured ? MEASURE_WORDS : DRAW_WORDS)) || words[0] != ODT_MENU) {
+			return null;
+		}
+		i64 own = isMeasured ? MEASURE_WORDS - 2 : DRAW_WORDS - 2;
+		Win32OpenMenu? menu = self.menuOf(words[own + 1]);
+		if (menu == null || i64(words[own]) >= menu.rows.length) {
+			return null;
+		}
+		Win32MenuRow row = menu.rows[i64(words[own])];
+		if (isMeasured) {
+			Size size = self.sizeOf(row);
+			words[MEASURE_SIZE] = u32(Math.ceil(size.width * menu.scale));
+			words[MEASURE_SIZE + 1] = u32(Math.ceil(size.height * menu.scale));
+			WriteProcessMemory(GetCurrentProcess(), u64(second), words.asBytes().subrange(0, MEASURE_WORDS * 4), u64(MEASURE_WORDS * 4));
+			return 1;
+		}
+		u64 context = u64(words[DRAW_CONTEXT]) | u64(words[DRAW_CONTEXT + 1]) << 32;
+		i32 left = signed(words[DRAW_PLACE]);
+		i32 top = signed(words[DRAW_PLACE + 1]);
+		i32 right = signed(words[DRAW_PLACE + 2]);
+		i32 bottom = signed(words[DRAW_PLACE + 3]);
+		bool isChosen = (words[DRAW_STATE] & (ODS_SELECTED | ODS_HOTLIGHT)) != 0;
+		Win32Painter painter = self.canvas.begin(context, right - left, bottom - top, menu.scale, left, top);
+		try {
+			self.draw(painter, row, Rect(0.0, 0.0, f64(right - left) / menu.scale, f64(bottom - top) / menu.scale), menu.colors, isChosen);
+		} finally {
+			self.canvas.end();
+		}
+		// Windows would draw its own arrow over the one that is there now.
+		ExcludeClipRect(context, left, top, right, bottom);
+		return 1;
+	}
+
+	private Win32OpenMenu? menuOf(u32 number) {
+		for menu in self.opened {
+			if (menu.number == i64(number)) {
+				return menu;
+			}
+		}
+		return null;
+	}
+
+	private SystemFont font { get => self.fonts.of(TextFont.of(Font.Body)); }
+
+	private SetText set(string text) {
+		return SetText(self.fonts.factory, text, self.font);
+	}
+
+	private Size sizeOf(Win32MenuRow row) {
+		if (row.entry.isLine) {
+			return Size(MENU_INSET, MENU_LINE);
+		}
+		f64 wide = self.set(row.entry.label).naturalWidth;
+		f64 high = Math.max(MENU_ROW, self.font.lineHeight + 8.0);
+		if (row.isInBar) {
+			return Size(wide + 2.0 * BAR_INSET, high);
+		}
+		string keys = keysOf(row.entry);
+		wide += keys.isEmpty ? 0.0 : MENU_KEYS_GAP + self.set(keys).naturalWidth;
+		return Size(wide + (row.hasMarks ? MENU_MARK_ROOM : 0.0) + (row.entry.submenu != null ? MENU_ARROW_ROOM : 0.0) + 2.0 * MENU_INSET, high);
+	}
+
+	private void draw(Win32Painter painter, Win32MenuRow row, Rect area, Win32Palette colors, bool isChosen) {
+		Color ground = groundOfMenu(colors, row.isInBar);
+		painter.clear(ground);
+		if (row.entry.isLine) {
+			painter.fill(Rect(0.0, Math.floor(area.height * 0.5), area.width, 1.0), 0.0, colors.of(Ink.Border));
+			return;
+		}
+		Color ink = colors.of(Ink.TextPrimary);
+		f64 opacity = row.canRun ? 1.0 : DISABLED_OPACITY;
+		if (isChosen && row.canRun) {
+			painter.fill(Rect(4.0, 2.0, area.width - 8.0, area.height - 4.0), CONTROL_RADIUS, mixed(colors.of(Ink.TextPrimary), 0.09, ground));
+		}
+		f64 left = row.isInBar ? (area.width - self.set(row.entry.label).naturalWidth) * 0.5 : MENU_INSET + (row.hasMarks ? MENU_MARK_ROOM : 0.0);
+		f64 top = (area.height - self.font.lineHeight) * 0.5;
+		painter.text(self.set(row.entry.label), Point(left, top), ink, opacity);
+		if (row.isInBar) {
+			return;
+		}
+		if (row.isOn) {
+			self.sign(painter, CHECK_SIGN, MENU_INSET, area, ink, opacity);
+		}
+		if (row.entry.submenu != null) {
+			self.sign(painter, RIGHT_ARROW, area.width - MENU_INSET - MENU_SIGN, area, ink, opacity);
+		}
+		string keys = keysOf(row.entry);
+		if (!keys.isEmpty) {
+			SetText set = self.set(keys);
+			painter.text(set, Point(area.width - MENU_INSET - set.naturalWidth, top), colors.of(Ink.TextSecondary), opacity);
+		}
+	}
+
+	private void sign(Win32Painter painter, i32 character, f64 left, Rect area, Color ink, f64 opacity) {
+		SystemFont font = self.fonts.symbolsOf(MENU_SIGN);
+		painter.text(SetText(self.fonts.factory, characterOf(character), font), Point(left, (area.height - font.lineHeight) * 0.5), ink, opacity);
+	}
+}
+
+/// The number below zero that a word can stand for.
+@realtime i32 signed(u32 word) {
+	return i32(word > 0x7FFFFFFF ? i64(word) - 0x100000000 : i64(word));
+}
+
+/// Reads the words that a message has the address of. False if nothing can be read there.
+bool readQuestion(i64 address, MemoryRange<u32> into) {
+	return ReadProcessMemory(GetCurrentProcess(), u64(address), into.asBytes(), u64(into.length * 4)) != 0;
+}
+
+Color groundOfMenu(Win32Palette colors, bool isInBar) {
+	return colors.of(isInBar ? Ink.Canvas : Ink.Elevated);
+}
+
+/// The keys of a command as Windows writes them.
+string keysOf(MenuEntry entry) {
+	KeyChord? keys = entry.shortcut.isEmpty ? null : KeyChord.parse(entry.shortcut);
+	return keys == null ? "" : keys.format(false);
+}
+
+/// A menu that Windows has now, with the ones in it.
+class Win32OpenMenu {
+	const i64 number;
+	const Win32Menu native;
+	const Win32Palette colors;
+	const f64 scale;
+	const Vector<Win32MenuRow> rows = [];
+	/// The menus of the bar, by the numbers that Windows gives them.
+	private const Map<u64, (Win32Menu, Win32MenuPeer)> popups = {};
+	private i64 barRows = 0;
+	private const Vector<Win32Brush> grounds = [];
+
+	Win32OpenMenu(i64 number, Win32Menu native, Win32Palette colors, f64 scale) {
+		self.number = number;
+		self.native = native;
+		self.colors = colors;
+		self.scale = scale;
+	}
+
+	/// Puts the rows of `menu` into `into`. The menus of a bar get theirs when they open.
+	void fill(Win32Menu into, Win32MenuPeer menu, bool isBar) {
+		menu.prepare();
+		Vector<MenuEntry> entries = menu.entries;
+		bool hasMarks = false;
+		for entry in entries {
+			var (_canRun, isOn) = entry.submenu == null ? menu.stateOfRow(entry.name) : (true, false);
+			hasMarks = hasMarks || isOn;
+		}
+		for entry in entries {
+			var (canRun, isOn) = entry.submenu == null ? menu.stateOfRow(entry.name) : (true, false);
+			i64 index = self.rows.length;
+			self.rows.push(Win32MenuRow(menu, entry, canRun, isOn, isBar, hasMarks));
+			MENUITEMINFOW about = MENUITEMINFOW();
+			about.fMask = MIIM_ALL;
+			about.fType = MFT_OWNERDRAW | (entry.isLine ? MFT_SEPARATOR : 0);
+			about.fState = (canRun ? 0 : MFS_DISABLED) | (isOn ? MFS_CHECKED : 0);
+			about.wID = u32(index + 1);
+			about.dwItemData = u64(self.number) << 32 | u64(index);
+			// Nobody sees this text, but a screen reader says it.
+			about.dwTypeData = utf8ToWideNullTerminated(entry.label.replace("\0", "").replace("&", "&&"));
+			Win32MenuPeer? inner = entry.submenu as Win32MenuPeer?;
+			if (inner != null) {
+				Win32Menu made = CreatePopupMenu();
+				about.hSubMenu = made;
+				if (isBar) {
+					self.popups[made.rawAddress()] = (made, inner);
+				} else {
+					self.fill(made, inner, false);
+				}
+			}
+			InsertMenuItemW(into, u32(GetMenuItemCount(into)), 1, about);
+		}
+		Win32Brush ground = CreateSolidBrush(gdiColor(groundOfMenu(self.colors, isBar)));
+		self.grounds.push(ground);
+		MENUINFO look = MENUINFO();
+		look.fMask = MIM_BACKGROUND;
+		look.hbrBack = ground;
+		SetMenuInfo(into, look);
+		if (isBar) {
+			self.barRows = self.rows.length;
+		}
+	}
+
+	/// Gives a menu of the bar its rows, right before it opens. `popup` is its number.
+	void refresh(u64 popup) {
+		(Win32Menu, Win32MenuPeer)? known = self.popups[popup];
+		if (known == null) {
+			return;
+		}
+		var (native, menu) = known;
+		while (GetMenuItemCount(native) > 0) {
+			DeleteMenu(native, 0, MF_BYPOSITION);
+		}
+		// Only one of them is open at a time.
+		while (self.rows.length > self.barRows) {
+			self.rows.removeAt(self.rows.length - 1);
+		}
+		self.fill(native, menu, false);
+	}
+
+	/// Runs the command of the row that Windows gave the number `number`, or nothing for 0.
+	void choose(i64 number) {
+		if (number > 0 && number <= self.rows.length) {
+			Win32MenuRow row = self.rows[number - 1];
+			row.menu.choose(row.entry.name);
+		}
+	}
+
+	void end() {
+		DestroyMenu(self.native);
+		for ground in self.grounds {
+			deleteBrush(ground);
+		}
+		self.grounds.clear();
+	}
+}

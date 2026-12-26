@@ -223,6 +223,7 @@ class SetText {
 /// Measures the texts of labels as this backend draws them, and keeps what it has set for the drawing.
 class Win32TextMeasurer implements ITextMeasurer {
 	private const HandleMap<View, SetText> texts = HandleMap<View, SetText>();
+	private const HandleMap<View, Vector<SetText>> parts = HandleMap<View, Vector<SetText>>();
 	private const SystemFonts fonts;
 
 	Win32TextMeasurer(SystemFonts fonts) {
@@ -287,9 +288,26 @@ class Win32TextMeasurer implements ITextMeasurer {
 		return made;
 	}
 
+	/// The text of the part `index` of a control that has several, such as its segments. Each stays set until it is another one.
+	SetText setPart(Handle<View> control, i64 index, string text, SystemFont font) {
+		Vector<SetText> parts = self.parts[control] || [];
+		if (index < parts.length && parts[index].font === font && parts[index].text == text) {
+			return parts[index];
+		}
+		SetText made = SetText(self.fonts.factory, text, font);
+		if (index < parts.length) {
+			parts[index] = made;
+		} else {
+			parts.push(made);
+		}
+		self.parts[control] = parts;
+		return made;
+	}
+
 	/// Forgets `label`, which is gone.
 	@noThrow void forget(Handle<View> label) {
 		self.texts.remove(label);
+		self.parts.remove(label);
 	}
 }
 
