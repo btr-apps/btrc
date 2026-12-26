@@ -291,7 +291,7 @@ class Emulator(Device):
                 with alone(self.home / ("screen" if self.name == "android" else f"{self.name}.screen")):
                     done = self.app(program, arguments, timeout, there, streams)
             else:
-                given = [f"{name}={value}" for name, value in {"TMPDIR": "/data/data/btrc.run/cache", **variables}.items()]
+                given = [f"{name}={value}" for name, value in {"HOME": FOLDERS, "TMPDIR": f"{FOLDERS}/cache", **variables}.items()]
                 line = shlex.join(["env", *given, f"{there}/program", *arguments])
                 (room.parent / "command").write_bytes(os.fsencode(
                     f"umask 022; {{ cd {shlex.quote(f'{there}/room/{place}')} && {line}; }} < {there}/in > {there}/out 2> {there}/errors"

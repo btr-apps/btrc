@@ -53,6 +53,9 @@ def main(name: str, package: str, built: str, seconds: str, *arguments: str) -> 
     if why := here.missing():
         return {"missing": why}
     program, left = (Path(built), {}) if built else build(here, Path(package).resolve())
+    if not built and sys.platform == "darwin":  # the Mac's disk: what would make the next build quick has up to 260 MB for each package
+        for state in Path(package, "build").glob(f"state.{here.target}*"):
+            state.unlink(missing_ok=True)
     data = Path(package, "data")
     started(here)
     with tempfile.TemporaryDirectory(prefix="btrc-device-", ignore_cleanup_errors=True) as folder:

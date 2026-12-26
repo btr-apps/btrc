@@ -616,6 +616,13 @@ tests = [
 ]
 
 [[cannot]]
+why = "`simctl spawn` passes on a program's output and its errors separately, and loses their order"
+on = ["iphone"]
+tests = [
+	"tests.test_console_thread.Printing.test_lines_of_several_threads_stay_whole",
+]
+
+[[cannot]]
 why = "an app has one window on an iPhone"
 on = ["iphone", "iphone27"]
 tests = [
