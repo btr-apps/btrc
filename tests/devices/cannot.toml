@@ -87,6 +87,13 @@ tests = [
 ]
 
 [[cannot]]
+why = "looks at this computer: at the bindings that it writes for it"
+on = ["iphone", "android", "android-10", "windows", "linux-arm64", "chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
+tests = [
+	"tests.test_bindings.BindingGeneratorTests.test_windows_android_and_web_generated_modules_compile_end_to_end",
+]
+
+[[cannot]]
 why = "looks at this computer: at the C of a build for it, or at its C compiler"
 on = ["android", "android-10", "windows", "chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
 tests = [
