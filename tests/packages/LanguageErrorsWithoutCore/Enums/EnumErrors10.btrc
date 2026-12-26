@@ -1,0 +1,7 @@
+//! Moved from test_enums.Enums.
+
+enum DupData { A, A(i64 x) } // 19: error E0111: 'A' is already declared in 'DupData'
+
+/// Duplicate payload variant names and duplicate parameter names.
+void enumErrors10() {
+}

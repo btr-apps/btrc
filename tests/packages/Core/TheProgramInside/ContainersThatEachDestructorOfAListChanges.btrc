@@ -1,0 +1,110 @@
+//! Moved from test_core_maps.TheProgramInside.
+
+import Library.Core.Collections.FlatIntMap;
+import Library.Core.Collections.WeightedCache;
+import Library.Testing.Test;
+
+class Item {
+	public i64 id;
+	Function<void(i64)>? end;
+	public Item? other = null;
+	public static i64 failed = 0;
+	public Item(i64 id, Function<void(i64)>? end = null) {
+		self.id = id;
+		self.end = end;
+	}
+	public ~Item() {
+		try {
+			Function<void(i64)>? end = self.end;
+			if (end != null) {
+				end(self.id);
+			}
+		} catch (IError error) {
+			Item.failed += 1;
+		}
+	}
+}
+
+string ids(IIterable<Item> items) {
+	StringBuilder out = StringBuilder();
+	for item in items {
+		out.append(f"{item.id} ");
+	}
+	return out.toString();
+}
+
+i64 idOf(Item? item) {
+	return item == null ? 0 : item.id;
+}
+
+class Table {
+	public Map<i64, Item> map = {};
+	public Set<string> set = Set<string>();
+	public WeightedCache<i64, Item> cache = WeightedCache<i64, Item>(40);
+	public FlatIntMap flat = FlatIntMap();
+	public Vector<Cell> cells = [];
+}
+
+class Cell {
+	Table table;
+	i64 id;
+	public static i64 ended = 0;
+	public static i64 wrong = 0;
+	public Cell(Table table, i64 id) {
+		self.table = table;
+		self.id = id;
+		self.fill();
+	}
+	void fill() {
+		self.table.map[self.id] = Item(self.id);
+		self.table.set.add(f"{self.id}");
+		self.table.cache.put(self.id, Item(self.id));
+		self.table.flat[self.id] = self.id;
+	}
+	bool isWrong(Item? item) { return item != null && item.id != self.id; }
+	~Cell() {
+		Cell.ended += 1;
+		try {
+			Table table = self.table;
+			if (self.isWrong(table.map[self.id]) || self.isWrong(table.cache[self.id])) { Cell.wrong += 1; }
+			if (self.id % 3 == 0) {
+				table.map.remove(self.id);
+				table.set.remove(f"{self.id}");
+				table.cache.remove(self.id);
+				table.flat.remove(self.id);
+			}
+			self.fill();
+			if (table.map[self.id] == null || table.cache[self.id] == null || !table.set.has(f"{self.id}")
+				|| table.flat[self.id] != self.id) { Cell.wrong += 1; }
+			for key, value in table.map { if (value.id != key) { Cell.wrong += 1; } }
+			if (self.id % 4 == 0) {
+				table.map.clear();
+				table.set.clear();
+				table.cache.clear();
+			}
+		} catch (IError error) {
+			Cell.wrong += 1;
+		}
+	}
+}
+
+void make(i64 count) {
+	Table table = Table();
+	for (i64 id = 0; id < count; id += 1) { table.cells.push(Cell(table, id)); }
+	table.cells.clear();
+}
+
+void run() {
+	Vector<i64> counts = [1, 4, 8, 9, 13, 30, 100];
+	for count in counts {
+		make(count);
+	}
+	Console.print(f"{Cell.ended} destructors, wrong {Cell.wrong}");
+}
+
+/// Each cell takes its entries out of the table, or all of them, and puts its own in again, while the others wait.
+@test void containersThatEachDestructorOfAListChanges() {
+	Test.prints(["165 destructors, wrong 0", "errors in destructors: 0"]);
+	run();
+	Console.print(f"errors in destructors: {Item.failed}");
+}

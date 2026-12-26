@@ -1,0 +1,270 @@
+//! Moved from test_crypto_vectors.TestPublishedVectors.
+
+import Library.Core.Bytes.Hex;
+import Library.Crypto.{BigInt, Digest, Ed25519, Errors, KeyPair, PBKDF2, RSA, X509Key};
+import Library.Crypto.{BigInt, RSA};
+import Library.Crypto.{Digest, Errors, HMAC};
+import Library.Crypto.{Digest, Errors, RSA};
+import Library.Crypto.{Errors, NISTCurve};
+import Library.Crypto.{Errors, SecretStream};
+import Library.Testing.Test;
+
+@test void hmacRfc4231() {
+	Test.prints([
+		"b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7",
+		"afd03944d84895626b0825f4ab46907f15f9dadbe4101ec682aa034c7cebc59cfaea9ea9076ede7f4af152e8b2fa9cb6",
+		"87aa7cdea5ef619d4ff0b4241a1d6cb02379f4e2ce4ec2787ad0b30545e17cdedaa833b7d6b8a702038b274eaea3f4e4be9d914eeb61f1702e696c203a126854",
+		"5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843",
+		"af45d2e376484031617f78d2b58a6b1b9c7ef464f5a01b47e42ec3736322445e8e2240ca5e69e2c78b3239ecfab21649",
+		"164b7a7bfcf819e2e395fbe73b56e0a387bd64222e831fd610270cd7ea2505549758bf75c05a994a6d034f65f8f0e6fdcaeab1a34d4a6b4b636e070a38bce737",
+		"773ea91e36800e46854db8ebd09181a72959098b3ef8c122d9635514ced565fe",
+		"88062608d3e6ad8a0aa2ace014c8a86f0aa635d947ac9febe83ef4e55966144b2a5ab39dc13814b94e3ab6e101a34f27",
+		"fa73b0089d56a284efb0f0756c890be9b1b5dbdd8ee81a3655f83e33b2279d39bf3e848279a722c806b485a47e67c807b946a337bee8942674278859e13292fb",
+		"82558a389a443c0ea4cc819899f2083a85f0faa3e578f8077a2e3ff46729665b",
+		"3e8a69b7783c25851933ab6290af6ca77a9981480850009cc5577c6e1f573b4e6801dd23c4a7d679ccf8a386c674cffb",
+		"b0ba465637458c6990e5a8c5f61d4af7e576d97ff94b872de76f8050361ee3dba91ca5c11aa25eb4d679275cc5788063a5f19741120c4f2de2adebeb10a298dd",
+		"60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54",
+		"4ece084485813e9088d2c63a041bc5b44f9ef1012a2b588f3cd11f05033ac4c60c2ef6ab4030fe8296248df163f44952",
+		"80b24263c7c1a3ebb71493c1dd7be8b49b46d1f41b4aeec1121b013783f8f3526b56d037e05f2598bd0fd2215d6a1e5295e64f73f63f0aec8b915a985d786598",
+		"9b09ffa71b942fcb27635fbcd5b0e944bfdc63644f0713938a7f51535c3a35e2",
+		"6617178e941f020d351e2f254e8fd32c602420feb0b8fb9adccebb82461e99c5a678cc31e799176d3860e6110c46523e",
+		"e37b6a775dc87dbaa4dfa9f96e5e3ffddebd71f8867289865df5a32d20cdc944b6022cac3c4982b10d5eeb55c3e4de15134676fb6de0446065c97440fa8c6a58",
+	]);
+	Console.print(Hex.encode(HMAC.compute(HashAlgorithm.SHA256, Hex.decode("0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b"), Hex.decode("4869205468657265"))));
+	Console.print(Hex.encode(HMAC.compute(HashAlgorithm.SHA384, Hex.decode("0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b"), Hex.decode("4869205468657265"))));
+	Console.print(Hex.encode(HMAC.compute(HashAlgorithm.SHA512, Hex.decode("0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b"), Hex.decode("4869205468657265"))));
+	Console.print(Hex.encode(HMAC.compute(HashAlgorithm.SHA256, Hex.decode("4a656665"), Hex.decode("7768617420646f2079612077616e7420666f72206e6f7468696e673f"))));
+	Console.print(Hex.encode(HMAC.compute(HashAlgorithm.SHA384, Hex.decode("4a656665"), Hex.decode("7768617420646f2079612077616e7420666f72206e6f7468696e673f"))));
+	Console.print(Hex.encode(HMAC.compute(HashAlgorithm.SHA512, Hex.decode("4a656665"), Hex.decode("7768617420646f2079612077616e7420666f72206e6f7468696e673f"))));
+	Console.print(Hex.encode(HMAC.compute(HashAlgorithm.SHA256, Hex.decode("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"), Hex.decode("dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"))));
+	Console.print(Hex.encode(HMAC.compute(HashAlgorithm.SHA384, Hex.decode("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"), Hex.decode("dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"))));
+	Console.print(Hex.encode(HMAC.compute(HashAlgorithm.SHA512, Hex.decode("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"), Hex.decode("dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"))));
+	Console.print(Hex.encode(HMAC.compute(HashAlgorithm.SHA256, Hex.decode("0102030405060708090a0b0c0d0e0f10111213141516171819"), Hex.decode("cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"))));
+	Console.print(Hex.encode(HMAC.compute(HashAlgorithm.SHA384, Hex.decode("0102030405060708090a0b0c0d0e0f10111213141516171819"), Hex.decode("cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"))));
+	Console.print(Hex.encode(HMAC.compute(HashAlgorithm.SHA512, Hex.decode("0102030405060708090a0b0c0d0e0f10111213141516171819"), Hex.decode("cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"))));
+	Console.print(Hex.encode(HMAC.compute(HashAlgorithm.SHA256, Hex.decode("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"), Hex.decode("54657374205573696e67204c6172676572205468616e20426c6f636b2d53697a65204b6579202d2048617368204b6579204669727374"))));
+	Console.print(Hex.encode(HMAC.compute(HashAlgorithm.SHA384, Hex.decode("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"), Hex.decode("54657374205573696e67204c6172676572205468616e20426c6f636b2d53697a65204b6579202d2048617368204b6579204669727374"))));
+	Console.print(Hex.encode(HMAC.compute(HashAlgorithm.SHA512, Hex.decode("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"), Hex.decode("54657374205573696e67204c6172676572205468616e20426c6f636b2d53697a65204b6579202d2048617368204b6579204669727374"))));
+	Console.print(Hex.encode(HMAC.compute(HashAlgorithm.SHA256, Hex.decode("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"), Hex.decode("5468697320697320612074657374207573696e672061206c6172676572207468616e20626c6f636b2d73697a65206b657920616e642061206c6172676572207468616e20626c6f636b2d73697a6520646174612e20546865206b6579206e6565647320746f20626520686173686564206265666f7265206265696e6720757365642062792074686520484d414320616c676f726974686d2e"))));
+	Console.print(Hex.encode(HMAC.compute(HashAlgorithm.SHA384, Hex.decode("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"), Hex.decode("5468697320697320612074657374207573696e672061206c6172676572207468616e20626c6f636b2d73697a65206b657920616e642061206c6172676572207468616e20626c6f636b2d73697a6520646174612e20546865206b6579206e6565647320746f20626520686173686564206265666f7265206265696e6720757365642062792074686520484d414320616c676f726974686d2e"))));
+	Console.print(Hex.encode(HMAC.compute(HashAlgorithm.SHA512, Hex.decode("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"), Hex.decode("5468697320697320612074657374207573696e672061206c6172676572207468616e20626c6f636b2d73697a65206b657920616e642061206c6172676572207468616e20626c6f636b2d73697a6520646174612e20546865206b6579206e6565647320746f20626520686173686564206265666f7265206265696e6720757365642062792074686520484d414320616c676f726974686d2e"))));
+}
+
+bool refuses(string key, string point) {
+	try {
+		NISTCurve.p256().sharedSecret(Hex.decode(key), Hex.decode(point));
+	} catch (InvalidKeyError e) {
+		return true;
+	}
+	return false;
+}
+
+@test void p256EcdhRfc5903AndInvalidPoints() {
+	Test.prints([
+		"04dad0b65394221cf9b051e1feca5787d098dfe637fc90b9ef945d0c37725811805271a0461cdb8252d61f1c456fa3e59ab1f45b33accf5f58389e0577b8990bb3",
+		"04d12dfb5289c8d4f81208b70270398c342296970a0bccb74c736fc7554494bf6356fbf3ca366cc23e8157854c13c58d6aac23f046ada30f8353e74f33039872ab",
+		"d6840f6b42f6edafd13116e0e12565202fef8e9ece7dce03812464d04b9442de",
+		"d6840f6b42f6edafd13116e0e12565202fef8e9ece7dce03812464d04b9442de", "true", "true", "true", "true", "true",
+		"true", "true", "true", "true", "true", "true", "true", "true", "true", "true",
+	]);
+	Console.print(Hex.encode(NISTCurve.p256().publicKey(Hex.decode("c88f01f510d9ac3f70a292daa2316de544e9aab8afe84049c62a9c57862d1433"))));
+	Console.print(Hex.encode(NISTCurve.p256().publicKey(Hex.decode("c6ef9c5d78ae012a011164acb397ce2088685d8f06bf9be0b283ab46476bee53"))));
+	Console.print(Hex.encode(NISTCurve.p256().sharedSecret(Hex.decode("c88f01f510d9ac3f70a292daa2316de544e9aab8afe84049c62a9c57862d1433"), Hex.decode("04d12dfb5289c8d4f81208b70270398c342296970a0bccb74c736fc7554494bf6356fbf3ca366cc23e8157854c13c58d6aac23f046ada30f8353e74f33039872ab"))));
+	Console.print(Hex.encode(NISTCurve.p256().sharedSecret(Hex.decode("c6ef9c5d78ae012a011164acb397ce2088685d8f06bf9be0b283ab46476bee53"), Hex.decode("04dad0b65394221cf9b051e1feca5787d098dfe637fc90b9ef945d0c37725811805271a0461cdb8252d61f1c456fa3e59ab1f45b33accf5f58389e0577b8990bb3"))));
+	Console.print(refuses("c88f01f510d9ac3f70a292daa2316de544e9aab8afe84049c62a9c57862d1433", "0400000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"));
+	Console.print(refuses("c88f01f510d9ac3f70a292daa2316de544e9aab8afe84049c62a9c57862d1433", "04d12dfb5289c8d4f81208b70270398c342296970a0bccb74c736fc7554494bf6356fbf3ca366cc23e8157854c13c58d6aac23f046ada30f8353e74f33039872aa"));
+	Console.print(refuses("c88f01f510d9ac3f70a292daa2316de544e9aab8afe84049c62a9c57862d1433", "0456fbf3ca366cc23e8157854c13c58d6aac23f046ada30f8353e74f33039872abd12dfb5289c8d4f81208b70270398c342296970a0bccb74c736fc7554494bf63"));
+	Console.print(refuses("c88f01f510d9ac3f70a292daa2316de544e9aab8afe84049c62a9c57862d1433", "04ffffffff00000001000000000000000000000000ffffffffffffffffffffffff56fbf3ca366cc23e8157854c13c58d6aac23f046ada30f8353e74f33039872ab"));
+	Console.print(refuses("c88f01f510d9ac3f70a292daa2316de544e9aab8afe84049c62a9c57862d1433", "04d12dfb5289c8d4f81208b70270398c342296970a0bccb74c736fc7554494bf63ffffffff00000001000000000000000000000001000000000000000000000000"));
+	Console.print(refuses("c88f01f510d9ac3f70a292daa2316de544e9aab8afe84049c62a9c57862d1433", "04ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"));
+	Console.print(refuses("c88f01f510d9ac3f70a292daa2316de544e9aab8afe84049c62a9c57862d1433", "00"));
+	Console.print(refuses("c88f01f510d9ac3f70a292daa2316de544e9aab8afe84049c62a9c57862d1433", "02d12dfb5289c8d4f81208b70270398c342296970a0bccb74c736fc7554494bf63"));
+	Console.print(refuses("c88f01f510d9ac3f70a292daa2316de544e9aab8afe84049c62a9c57862d1433", "d12dfb5289c8d4f81208b70270398c342296970a0bccb74c736fc7554494bf6356fbf3ca366cc23e8157854c13c58d6aac23f046ada30f8353e74f33039872ab"));
+	Console.print(refuses("c88f01f510d9ac3f70a292daa2316de544e9aab8afe84049c62a9c57862d1433", "04d12dfb5289c8d4f81208b70270398c342296970a0bccb74c736fc7554494bf6356fbf3ca366cc23e8157854c13c58d6aac23f046ada30f8353e74f33039872ab00"));
+	Console.print(refuses("c88f01f510d9ac3f70a292daa2316de544e9aab8afe84049c62a9c57862d1433", ""));
+	Console.print(refuses("0000000000000000000000000000000000000000000000000000000000000000", "04d12dfb5289c8d4f81208b70270398c342296970a0bccb74c736fc7554494bf6356fbf3ca366cc23e8157854c13c58d6aac23f046ada30f8353e74f33039872ab"));
+	Console.print(refuses("ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551", "04d12dfb5289c8d4f81208b70270398c342296970a0bccb74c736fc7554494bf6356fbf3ca366cc23e8157854c13c58d6aac23f046ada30f8353e74f33039872ab"));
+	Console.print(refuses("ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff", "04d12dfb5289c8d4f81208b70270398c342296970a0bccb74c736fc7554494bf6356fbf3ca366cc23e8157854c13c58d6aac23f046ada30f8353e74f33039872ab"));
+	Console.print(refuses("8f01f510d9ac3f70a292daa2316de544e9aab8afe84049c62a9c57862d1433", "04d12dfb5289c8d4f81208b70270398c342296970a0bccb74c736fc7554494bf6356fbf3ca366cc23e8157854c13c58d6aac23f046ada30f8353e74f33039872ab"));
+}
+
+/// The signature verifies; another message, salt length or hash, and a change in the first or last byte, don't.
+void check(RSAPublicKey key, MemoryRange<u8> message, MemoryRange<u8> signature) {
+	bool good = RSA.verifyPSS(key, message, signature) && RSA.verifyPSS(key, message, signature, HashAlgorithm.SHA256, 32);
+	bool bad = RSA.verifyPSS(key, "other".toBytes(), signature)
+		|| RSA.verifyPSS(key, message, signature, HashAlgorithm.SHA256, 20)
+		|| RSA.verifyPSS(key, message, signature, HashAlgorithm.SHA256, 0)
+		|| RSA.verifyPSS(key, message, signature, HashAlgorithm.SHA256, I64_MAX)
+		|| RSA.verifyPSS(key, message, signature, HashAlgorithm.SHA256, I64_MAX - 10)
+		|| RSA.verifyPSS(key, message, signature, HashAlgorithm.SHA384)
+		|| RSA.verifyPSS(key, message, signature.subrange(1, signature.length - 1));
+	signature[0] ^= 1;
+	bad = bad || RSA.verifyPSS(key, message, signature);
+	signature[0] ^= 1;
+	i64 end = signature.length - 1;
+	signature[end] ^= 1;
+	bad = bad || RSA.verifyPSS(key, message, signature);
+	Console.print(good && !bad);
+}
+
+@test void rsaPssWycheproof() {
+	Test.prints(["true", "true", "true", "false"]);
+	RSAPublicKey key = RSAPublicKey.fromHex("a2b451a07d0aa5f96e455671513550514a8a5b462ebef717094fa1fee82224e637f9746d3f7cafd31878d80325b6ef5a1700f65903b469429e89d6eac8845097b5ab393189db92512ed8a7711a1253facd20f79c15e8247f3d3e42e46e48c98e254a2fe9765313a03eff8f17e1a029397a1fa26a8dce26f490ed81299615d9814c22da610428e09c7d9658594266f5c021d0fceca08d945a12be82de4d1ece6b4c03145b5d3495d4ed5411eb878daf05fd7afc3e09ada0f1126422f590975a1969816f48698bcbba1b4d9cae79d460d8f9f85e7975005d9bc22c4e5ac0f7c1a45d12569a62807d3b9a02e5a530e773066f453d1f5b4c2e9cf7820283f742b9d5", "010001");
+	check(key, Hex.decode(""), Hex.decode("4f01e0c12b08625ecac89a69231906edf826380f37c959a96690d046316d68ffce9d5c471694fcebfc6b45534864689256e4fc81c78e583f675d0c94b449647451e81beff01a11a516d5e5ce3f1a910437cb8a3a5096b19fb15f4524a35b23d89cdba12cf5b71aac1047b28c562df7c5542c34ce23a182cf7e0e231934b17294799d44877a1d68ef1b8f073619b7618e6b7c22db20030d98cf591ffc3d4da5f58613ecd5ecfc3b40a1d02f40891ca43695cd4c088b05a8054c89c595a47e274816f35384226f74459ee63e25a1bfc03c360490552ec38343f8ace502f065303b00bc0ec320711b211fde92e57feb9013c3609342495ec0d7cabdec21e54acc38"));
+	check(key, Hex.decode("54657374"), Hex.decode("401eb03cdb47ca88033e3030f6bdecbac8f5c8fc1dd6a13d23d379ed9a2b309891d13d74fea9d21d159b9e6d8f37efa2489962e24555f56dd434ff1d31ce4f9f5abd3f22cbea8b691d6a11e44efb83e2bca155e6a164325e0fde2a8865afd5c9f51161a9d615f62af7ec2e31b3e5ab649c164490d31d88cfae35b84aea7925690f929a144b6d2f48e8fb894a52deecd1b9a6496990c4ecf1588699a42cacd10c53af350514e4291ea9a058e77f101e32c1c0cefa61d945f7bc931f8bd19e7ba3169358a60e5a8b0123bc3199b9fdcafe8e519c41ba675491a27b85e44ef2d77277c10fe107293c8290186913bc9a99b640d8da041b64f31eab1d35920985f4a5"));
+	check(key, Hex.decode("313233343030"), Hex.decode("68caf07e71ee654ffabf07d342fc4059deb4f7e5970746c423b1e8f668d5332275cc35eb61270aebd27855b1e80d59def47fe8882867fd33c2308c91976baa0b1df952caa78db4828ab81e79949bf145cbdfd1c4987ed036f81e8442081016f20fa4b587574884ca6f6045959ce3501ae7c02b1902ec1d241ef28dee356c0d30d28a950f1fbc683ee7d9aad26b048c13426fe3975d5638afeb5b9c1a99d162d3a5810e8b074d7a2eae2be52b577151f76e1f734b0a956ef4f22be64dc20a81ad1316e4f79dff5fc41fc08a20bc612283a88415d41595bfea66d59de7ac12e230f72244ad9905aef0ead3fa41ed70bf4218863d5f041292f2d14ce0a7271c6d36"));
+	// No signature at all: zero, one, n - 1 and n itself.
+	MemoryRange<u8> n = Hex.decode("a2b451a07d0aa5f96e455671513550514a8a5b462ebef717094fa1fee82224e637f9746d3f7cafd31878d80325b6ef5a1700f65903b469429e89d6eac8845097b5ab393189db92512ed8a7711a1253facd20f79c15e8247f3d3e42e46e48c98e254a2fe9765313a03eff8f17e1a029397a1fa26a8dce26f490ed81299615d9814c22da610428e09c7d9658594266f5c021d0fceca08d945a12be82de4d1ece6b4c03145b5d3495d4ed5411eb878daf05fd7afc3e09ada0f1126422f590975a1969816f48698bcbba1b4d9cae79d460d8f9f85e7975005d9bc22c4e5ac0f7c1a45d12569a62807d3b9a02e5a530e773066f453d1f5b4c2e9cf7820283f742b9d5");
+	MemoryRange<u8> zero = MemoryRange.allocate<u8>(256);
+	MemoryRange<u8> one = MemoryRange.allocate<u8>(256);
+	one[255] = 1;
+	MemoryRange<u8> last = Hex.decode("a2b451a07d0aa5f96e455671513550514a8a5b462ebef717094fa1fee82224e637f9746d3f7cafd31878d80325b6ef5a1700f65903b469429e89d6eac8845097b5ab393189db92512ed8a7711a1253facd20f79c15e8247f3d3e42e46e48c98e254a2fe9765313a03eff8f17e1a029397a1fa26a8dce26f490ed81299615d9814c22da610428e09c7d9658594266f5c021d0fceca08d945a12be82de4d1ece6b4c03145b5d3495d4ed5411eb878daf05fd7afc3e09ada0f1126422f590975a1969816f48698bcbba1b4d9cae79d460d8f9f85e7975005d9bc22c4e5ac0f7c1a45d12569a62807d3b9a02e5a530e773066f453d1f5b4c2e9cf7820283f742b9d5");
+	last[255] -= 1;
+	MemoryRange<u8> none = MemoryRange.allocate<u8>(0);
+	Console.print(RSA.verifyPSS(key, none, zero) || RSA.verifyPSS(key, none, one) || RSA.verifyPSS(key, none, last) || RSA.verifyPSS(key, none, n));
+}
+
+@test void rsaSigningWithAndWithoutCrt() {
+	Test.prints([
+		"0d968c72bc0cf9baf1ad2f5f73285cd5cad7e9a83981542951b77ef6dbdd766e82ba4da35b31d1cc12af2275ae4391260fa3f3b5e64829adb50273073de452d4c4c1ea34f22bfc0c9facb105498e506585dde7d6a005d3954a0c9e8ce92adc9545e4a76b8683690b580732509eaa30ae3ff401d94488aaecbaa4b16b57156cc787ba54ec2f9c244e7521bf0bdd01590884e52854500df1f3ec251b34b93e2b297b884df3d360d84e3825d92feb5f82954c6cf958f1e411b199485d9fc6437e79262a5125be18b382e561ce00178b2415ab24ba9a14915bdc69f7780926d9b44471633dc9c7879f6f0739cfca71a9531a081a1c608420ceddd624748f9a616a01",
+		"0d968c72bc0cf9baf1ad2f5f73285cd5cad7e9a83981542951b77ef6dbdd766e82ba4da35b31d1cc12af2275ae4391260fa3f3b5e64829adb50273073de452d4c4c1ea34f22bfc0c9facb105498e506585dde7d6a005d3954a0c9e8ce92adc9545e4a76b8683690b580732509eaa30ae3ff401d94488aaecbaa4b16b57156cc787ba54ec2f9c244e7521bf0bdd01590884e52854500df1f3ec251b34b93e2b297b884df3d360d84e3825d92feb5f82954c6cf958f1e411b199485d9fc6437e79262a5125be18b382e561ce00178b2415ab24ba9a14915bdc69f7780926d9b44471633dc9c7879f6f0739cfca71a9531a081a1c608420ceddd624748f9a616a01",
+		"0d968c72bc0cf9baf1ad2f5f73285cd5cad7e9a83981542951b77ef6dbdd766e82ba4da35b31d1cc12af2275ae4391260fa3f3b5e64829adb50273073de452d4c4c1ea34f22bfc0c9facb105498e506585dde7d6a005d3954a0c9e8ce92adc9545e4a76b8683690b580732509eaa30ae3ff401d94488aaecbaa4b16b57156cc787ba54ec2f9c244e7521bf0bdd01590884e52854500df1f3ec251b34b93e2b297b884df3d360d84e3825d92feb5f82954c6cf958f1e411b199485d9fc6437e79262a5125be18b382e561ce00178b2415ab24ba9a14915bdc69f7780926d9b44471633dc9c7879f6f0739cfca71a9531a081a1c608420ceddd624748f9a616a01",
+		"0d968c72bc0cf9baf1ad2f5f73285cd5cad7e9a83981542951b77ef6dbdd766e82ba4da35b31d1cc12af2275ae4391260fa3f3b5e64829adb50273073de452d4c4c1ea34f22bfc0c9facb105498e506585dde7d6a005d3954a0c9e8ce92adc9545e4a76b8683690b580732509eaa30ae3ff401d94488aaecbaa4b16b57156cc787ba54ec2f9c244e7521bf0bdd01590884e52854500df1f3ec251b34b93e2b297b884df3d360d84e3825d92feb5f82954c6cf958f1e411b199485d9fc6437e79262a5125be18b382e561ce00178b2415ab24ba9a14915bdc69f7780926d9b44471633dc9c7879f6f0739cfca71a9531a081a1c608420ceddd624748f9a616a01",
+	]);
+	BigInt n = BigInt.fromHex("bfb9ee67c978e2fd67fc4425035ff19f5ffbdb127719945261cc7bc9a91900f95839927533ef303cf1de36a0ddbfe8a8c92027f66bd33c14c5628c00df0fbf5b759c0affb3eeeba4e909905eb53960dfa7a8f7d648931f1b37dbfe7e913f4ca0e426c5fc0464125606f674635c3f052820a99d79f26d54e9092d63db24ec0cf1c32ea40980a715842fc4aeba7719ef7a6f435e7e0e8a17021e8ed119e968876526f9b8bfb748a650809ee372dfbf1d2185560b92e28253a72d98a89d01c47b4d66c312a3a94f814a7045a33a9848d33cc0a4f298c7dda7cc3a1321ccbef5e52f29320646fa61549337a9f384e26599abea7d1cf2515389e54d43cf3b616206b5");
+	BigInt e = BigInt.fromHex("010001");
+	BigInt d = BigInt.fromHex("a698b6ab62aaf37ac487b4e300aab6f708dd7d3fef53bfc95207f02c8c0e1905917efd5f70504ff735282509e5862371beca7d4f27e476198a6696470f8ccc77799bad0701e002ccda5e201fdb934f3528a7af2b7906b609dda100e413ec0ff6e2293af241127fc856e682bdefe326e4f674cc4cb1b60509359b46609f15aa2c4a911e35c1999887ca6851a1321783988dc7f4a2c62fb55edbf7e31f7eaabdb955c61b6a4f5f8f5c040d7e5273f41eb4047fa43479bf6e57cea61d1b0cd78f3371fb23fa0c6b7d6340dec992cd7e3fe07ce9e0808927cf547afd0b4025eab8094e3d63eaad565b9f2af7ca1138a2358e046b54d8450f48d18c2366d7c87ab821");
+	BigInt p = BigInt.fromHex("c78e60677a7c85b63dda3283cc12a3981214532c6f0963b11d8094cfba54eecd0077b6effcf3c96880465c3f4eb8b8013bfbbe2e4db7087cc140c650eaa8a363e83f40826f35323015840a37fdbba759e0d6b99852028247835dcf84cef73e9482117477dd683e302621d8a258f7f81a3bc0c8700d436f4adbdfa142659ba60d");
+	BigInt q = BigInt.fromHex("f5f49a81d9ef31dddf5bc17e951674d2d81a9a0a4f073c8cb837b7fe21ab90ea74613aeec62b221c47f5b9f34911a3bba910e5ebeb91c3f5f3edfdc249cbd6a3ce3990dc306f6abb9dfc21627c68d558a7a5b4248503542deffa38b13942f0d509b7a6897cb627cf0f1bdc2477c38be8bfeefbb1e2db3063881ece78a7f82149");
+	BigInt dP = BigInt.fromHex("aafc498a209f758a7370f47b8d6e231277db4670fa2b176a7916e56b20030a2249564a3f5384277d0cfc3caa59ef586a66550bdd6ce579b63b781ef4d23bf0d3f7f9ca72788b2217a537dff19dcd1e559a9b21a76c0d8e476c3e03438e7ab6fa548054452846db9231fa2a3ee0f0877b22dbca62885ad18f58da42b83b8ba439");
+	BigInt dQ = BigInt.fromHex("a5d1bb39404cdb39d29471e77d6c1e66e7fb474f1be8ad11d240fe72ff10442b4d3b20184ad259b4e76eeb66f2244a5702acb9d64c8381b2183aa392915e33df4bf1d3901fb77e25ef6544bcb9539442a904366748a5ede2ea9fb0090ba9ede43320f5ce4b9e23489dcf12a4237a5aa118856e7b878e6f192b74598f4eef22c1");
+	BigInt qInv = BigInt.fromHex("64d9dd4f3e89a26e09265dc82bbba16a52036b0cfb664e1c59a2bbcbdd0ff9558032bfb99c9327fffcb7ffb7feed0423c9f26e1977184e57207dde70dedc479befb4cba1189c77e0c4416a832eeb55dc87d7a12915e9b8a2d87fc54985a614377e2c87140f08be26330dd9a1ad63b4b0e5423a6e57b52488d5279a092bc7f71b");
+	MemoryRange<u8> salt = Hex.decode("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f");
+	MemoryRange<u8> message = "btrc".toBytes();
+	RSAPrivateKey plain = RSAPrivateKey(n, e, d);
+	RSAPrivateKey crt = RSAPrivateKey.fromCRT(n, e, d, p, q, dP, dQ, qInv);
+	// The factors the other way round (qInv then belongs to neither), and one wrong CRT exponent: the signature must still be right.
+	RSAPrivateKey swapped = RSAPrivateKey.fromCRT(n, e, d, q, p, dQ, dP, qInv);
+	RSAPrivateKey wrong = RSAPrivateKey.fromCRT(n, e, d, p, q, dP + BigInt.fromU64(2), dQ, qInv);
+	Console.print(Hex.encode(RSA.signPSS(plain, message, salt = salt)));
+	Console.print(Hex.encode(RSA.signPSS(crt, message, salt = salt)));
+	Console.print(Hex.encode(RSA.signPSS(swapped, message, salt = salt)));
+	Console.print(Hex.encode(RSA.signPSS(wrong, message, salt = salt)));
+}
+
+/// A frame changed in its tag byte, its text or its authenticator, or cut short, is refused and changes nothing; then it opens.
+void open(SecretStreamPull pull, MemoryRange<u8> frame, MemoryRange<u8> aad) {
+	i64 refused = 0;
+	for (i64 i = 0; i < frame.length; i += 1) {
+		frame[i] ^= 0x80;
+		try {
+			pull.pull(frame, aad);
+		} catch (AuthenticationError e) {
+			refused += 1;
+		}
+		frame[i] ^= 0x80;
+	}
+	try {
+		pull.pull(frame.subrange(0, frame.length - 1), aad);
+	} catch (AuthenticationError e) {
+		refused += 1;
+	}
+	var (text, tag) = pull.pull(frame, aad);
+	Console.print(f"{refused == frame.length + 1} {u8(tag)} {Hex.encode(text)}");
+}
+
+@test void secretstreamFramesAreLibsodiums() {
+	Test.prints([
+		"0dff2db0dcccf8b9cea79016f3d4ae8e52", "296d379956219b8fb33877456333ce376c1ac51c4e870a8ab6e5f7cc",
+		"1ea93c39fd9b133f010efb40da3d2a9a7014d275b907cfd18a1b7b54953f04cfe58ef934824a658a624fcb44f1cadf43d38d9db77dc9ba99767f7aa5870be3bd6fc0d977c9465656a207ed19623e489508",
+		"58d89f0e4326d1f8b89104f1f2dfde6d15c30bfb84b04336483158186456d7b5f7",
+		"26b508a9d927bf20e35bd0e19160115e7799171d23da37cc569e", "8870fb4c24c9a591fd5147474ab460eb62588ae10e", "true 0 ",
+		"true 0 66697273742d7061727479",
+		"true 0 000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f",
+		"true 2 72656b65792061667465722074686973", "true 1 776974682064617461", "true 3 6c617374",
+	]);
+	MemoryRange<u8> key = MemoryRange.allocate<u8>(32);
+	MemoryRange<u8> header = MemoryRange.allocate<u8>(24);
+	for (i64 i = 0; i < 32; i += 1) {
+		key[i] = u8(i);
+	}
+	for (i64 i = 0; i < 24; i += 1) {
+		header[i] = u8(0x40 + i);
+	}
+	SecretStreamPush push = SecretStreamPush.initWithHeader(key, header);
+	try {
+		Console.print(Hex.encode(push.push(Hex.decode(""), Hex.decode(""), SecretStreamTag.Message)));
+		Console.print(Hex.encode(push.push(Hex.decode("66697273742d7061727479"), Hex.decode(""), SecretStreamTag.Message)));
+		Console.print(Hex.encode(push.push(Hex.decode("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f"), Hex.decode(""), SecretStreamTag.Message)));
+		Console.print(Hex.encode(push.push(Hex.decode("72656b65792061667465722074686973"), Hex.decode(""), SecretStreamTag.Rekey)));
+		Console.print(Hex.encode(push.push(Hex.decode("776974682064617461"), Hex.decode("686561646572206279746573"), SecretStreamTag.Push)));
+		Console.print(Hex.encode(push.push(Hex.decode("6c617374"), Hex.decode(""), SecretStreamTag.Final)));
+	} finally {
+		push.close();
+	}
+	SecretStreamPull pull = SecretStreamPull.init(key, header);
+	try {
+		open(pull, Hex.decode("0dff2db0dcccf8b9cea79016f3d4ae8e52"), Hex.decode(""));
+		open(pull, Hex.decode("296d379956219b8fb33877456333ce376c1ac51c4e870a8ab6e5f7cc"), Hex.decode(""));
+		open(pull, Hex.decode("1ea93c39fd9b133f010efb40da3d2a9a7014d275b907cfd18a1b7b54953f04cfe58ef934824a658a624fcb44f1cadf43d38d9db77dc9ba99767f7aa5870be3bd6fc0d977c9465656a207ed19623e489508"), Hex.decode(""));
+		open(pull, Hex.decode("58d89f0e4326d1f8b89104f1f2dfde6d15c30bfb84b04336483158186456d7b5f7"), Hex.decode(""));
+		open(pull, Hex.decode("26b508a9d927bf20e35bd0e19160115e7799171d23da37cc569e"), Hex.decode("686561646572206279746573"));
+		open(pull, Hex.decode("8870fb4c24c9a591fd5147474ab460eb62588ae10e"), Hex.decode(""));
+	} finally {
+		pull.close();
+	}
+}
+
+@test void securityHardeningEd25519RsaPssPbkdf2AndKeys() {
+	Test.prints(["true", "true", "true", "true"]);
+	// 1. Ed25519.sign rejects a 64-byte secret key whose public-key half does not match the seed.
+	KeyPair kp = Ed25519.keyPairFromSeed(Hex.decode("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60"));
+	MemoryRange<u8> goodSig = Ed25519.sign(kp.secretKey, "hello".toBytes());
+	MemoryRange<u8> badSk = kp.secretKey.clone();
+	badSk[32] ^= 1;
+	bool edMismatchRejected = false;
+	try {
+		Ed25519.sign(badSk, "hello".toBytes());
+	} catch (InvalidKeyError e) {
+		edMismatchRejected = true;
+	}
+	Console.print(Ed25519.verify(kp.publicKey, "hello".toBytes(), goodSig) && edMismatchRejected);
+
+	// 2. PBKDF2 rejects dkLen exceeding RFC 8018 (2^32 - 1) * hLen.
+	bool pbkdf2Rejected = false;
+	try {
+		PBKDF2.deriveKey(HashAlgorithm.SHA256, "pw".toBytes(), "salt".toBytes(), 1, 4294967296 * 32);
+	} catch (InvalidArgumentError e) {
+		pbkdf2Rejected = true;
+	}
+	Console.print(pbkdf2Rejected);
+
+	// 3. BigInt.modPowConstantTime handles bases wider than 2*n limbs.
+	BigInt wideBase = BigInt.fromHex("01" + "ff" + "00" + "11" + "22" + "33" + "44" + "55" + "66" + "77" + "88" + "99" + "aa" + "bb" + "cc" + "dd" + "ee" + "ff" + "01");
+	BigInt mod = BigInt.fromU64(65537);
+	BigInt exp = BigInt.fromU64(19);
+	Console.print(wideBase.modPowConstantTime(exp, mod) == wideBase.modPow(exp, mod));
+
+	// 4. X509PrivateKey rejects invalid EC scalars and forbids PKCS#1 v1.5 signing with isPSSOnly keys.
+	bool zeroP256Rejected = false;
+	try {
+		X509PrivateKey.fromP256Scalar(MemoryRange.allocate<u8>(32));
+	} catch (InvalidKeyError e) {
+		zeroP256Rejected = true;
+	}
+	bool zeroP384Rejected = false;
+	try {
+		X509PrivateKey.fromP384Scalar(MemoryRange.allocate<u8>(48));
+	} catch (InvalidKeyError e) {
+		zeroP384Rejected = true;
+	}
+	RSAPrivateKey rsa2048 = RSAPrivateKey(BigInt.fromHex("bfb9ee67c978e2fd67fc4425035ff19f5ffbdb127719945261cc7bc9a91900f95839927533ef303cf1de36a0ddbfe8a8c92027f66bd33c14c5628c00df0fbf5b759c0affb3eeeba4e909905eb53960dfa7a8f7d648931f1b37dbfe7e913f4ca0e426c5fc0464125606f674635c3f052820a99d79f26d54e9092d63db24ec0cf1c32ea40980a715842fc4aeba7719ef7a6f435e7e0e8a17021e8ed119e968876526f9b8bfb748a650809ee372dfbf1d2185560b92e28253a72d98a89d01c47b4d66c312a3a94f814a7045a33a9848d33cc0a4f298c7dda7cc3a1321ccbef5e52f29320646fa61549337a9f384e26599abea7d1cf2515389e54d43cf3b616206b5"), BigInt.fromHex("010001"), BigInt.fromHex("a698b6ab62aaf37ac487b4e300aab6f708dd7d3fef53bfc95207f02c8c0e1905917efd5f70504ff735282509e5862371beca7d4f27e476198a6696470f8ccc77799bad0701e002ccda5e201fdb934f3528a7af2b7906b609dda100e413ec0ff6e2293af241127fc856e682bdefe326e4f674cc4cb1b60509359b46609f15aa2c4a911e35c1999887ca6851a1321783988dc7f4a2c62fb55edbf7e31f7eaabdb955c61b6a4f5f8f5c040d7e5273f41eb4047fa43479bf6e57cea61d1b0cd78f3371fb23fa0c6b7d6340dec992cd7e3fe07ce9e0808927cf547afd0b4025eab8094e3d63eaad565b9f2af7ca1138a2358e046b54d8450f48d18c2366d7c87ab821"));
+	X509PrivateKey pssOnly = X509PrivateKey.fromRSA(rsa2048, true);
+	bool pssOnlyBlocksPkcs1 = false;
+	try {
+		pssOnly.sign(X509SignatureAlgorithm.RsaPkcs1Sha256, "msg".toBytes());
+	} catch (InvalidKeyError e) {
+		pssOnlyBlocksPkcs1 = true;
+	}
+	Console.print(zeroP256Rejected && zeroP384Rejected && pssOnlyBlocksPkcs1);
+}

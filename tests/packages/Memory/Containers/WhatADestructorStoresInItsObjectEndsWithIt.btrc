@@ -1,0 +1,29 @@
+//! Moved from test_storage.Containers.
+
+import Library.Testing.Test;
+
+class Count {
+    public static i64 made = 0;
+    public static i64 ended = 0;
+    public static i64 most = 0;
+    public static void show() { Console.print(f"{Count.made} {Count.made - Count.ended}"); Count.made = 0; Count.ended = 0; }
+}
+
+class Leaf {
+    public Leaf() { Count.made += 1; Count.most = Math.max(Count.most, Count.made - Count.ended); }
+    ~Leaf() { Count.ended += 1; }
+}
+
+        class Node {
+            public Vector<Leaf> leaves = [];
+            public Node? other = null;
+            ~Node() { try { self.leaves.push(Leaf()); } catch (IError error) {} }
+        }
+
+        void pair() { Node one = Node(); Node two = Node(); one.other = two; }
+
+@test void whatADestructorStoresInItsObjectEndsWithIt() {
+	Test.prints(["10 0"]);
+	for (i64 i = 0; i < 5; i += 1) { pair(); }
+	Console.print(f"{Count.made} {Count.made - Count.ended}");
+}

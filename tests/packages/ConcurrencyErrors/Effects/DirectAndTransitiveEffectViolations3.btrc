@@ -1,0 +1,23 @@
+//! Moved from test_effects.Effects.
+
+@noThrow
+void bad() {
+	try {
+		throw Error("x"); // 3: error E0136: '@raise' has effect 'throws', forbidden here (throws)
+	} catch (ArithmeticError e) {
+	}
+}
+
+void directAndTransitiveEffectViolations3() {
+	bad();
+}
+
+interface IFast { @realtime i64 f(); }
+
+class Base { public i64 f() { return 1; } }
+
+class Sub extends Base implements IFast {} // 7: error E0137: 'f' must keep effect restriction 'throws' from 'IFast'
+
+void overrideAndInterfaceEffectSubtyping5() {
+	Console.print(i64(1));
+}

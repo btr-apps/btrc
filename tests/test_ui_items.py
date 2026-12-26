@@ -42,6 +42,7 @@ void run(i64 kind, i64 place) {
 	check(name, !hasRun || kind != 4 || shown.source.peek().get(LOG_ROOM - 1).text == "log 30" ? "" : "the entry of the destructor isn't there");
 	shown.set(70);
 	check(f"{name}, then", shown.incomplete());
+	for (i64 at = 0; at < shown.source.peek().length; at += 1) { shown.source.peek().get(at).end = null; } // one that stays has what is shown
 }
 void main() {
 	for (i64 kind = 0; kind < VIEW_KINDS; kind += 1) {
@@ -70,6 +71,7 @@ void change(i64 kind, i64 what) {
 	check(name, shown.count == (what == 2 ? 0 : expected) ? "" : f"{shown.count} items");
 	shown.set(70);
 	check(f"{name}, then", shown.incomplete());
+	shown.inside.call = () => {}; // its function has what is shown
 }
 /// A view is scrolled to item 20. While the text of item 22 is read, `more` items come in at the top, and then it fails if
 /// `throws` is true. What was seen stays in its place.
@@ -112,6 +114,7 @@ void leave(i64 kind, bool atEnd) {
 	try { shown.set(60); } catch (IError thrown) { error = thrown.message(); }
 	check(f"view {kind} goes, atEnd {atEnd}", shown.host.tree.nodeCount == 1 && error.isEmpty ? "" : f"{shown.host.tree.nodeCount} nodes, {error}");
 	shown.show();
+	shown.inside.call = () => {}; // its function has what is shown
 }
 void main() {
 	for (i64 kind = 0; kind < 4; kind += 1) {

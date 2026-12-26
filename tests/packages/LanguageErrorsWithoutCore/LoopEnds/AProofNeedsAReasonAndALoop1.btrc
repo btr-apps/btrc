@@ -1,0 +1,7 @@
+//! Moved from test_loop_ends.LoopEnds.
+
+import Hello.Geometry;
+
+void aProofNeedsAReasonAndALoop1() {
+	@proven while (true) { } // 10: error E0001: expected '(', found 'while'
+}

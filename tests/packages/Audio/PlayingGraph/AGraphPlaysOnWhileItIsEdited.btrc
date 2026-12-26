@@ -1,0 +1,128 @@
+//! Moved from test_audio_graph.PlayingGraphTests.
+
+import Library.Audio.DSP.AudioBusMixer;
+import Library.Audio.DSP.AudioParameters;
+import Library.Audio.DSP.AudioProcessor;
+import Library.Audio.DSP.BiquadFilter;
+import Library.Audio.DSP.EffectChain;
+import Library.Audio.DSP.Effects;
+import Library.Audio.DSP.SignalGraph;
+import Library.Core.Collections.Handle;
+import Library.Core.Concurrency.Atomic;
+import Library.Core.Math.ParameterRange;
+import Library.Testing.Test;
+
+bool same(MemoryRange<f32> a, MemoryRange<f32> b) {
+	for (i64 i = 0; i < a.length; i += 1) {
+		if (Math.f32ToBits(a[i]) != Math.f32ToBits(b[i])) {
+			return false;
+		}
+	}
+	return true;
+}
+
+@test void aGraphPlaysOnWhileItIsEdited() {
+	Test.prints(["true", "true", "true", "true"]);
+	SignalGraph graph = SignalGraph(48000.0);
+	Handle<SignalNode> sine = graph.addSineOsc(440.0, 0.5);
+	Handle<SignalNode> out = graph.addOutput();
+	graph.connect(sine, out);
+	graph.prepare(64);
+	var (wantLeft, _) = graph.renderOffline(256, 64);
+	SignalGraphPlayer player = graph.takePlayer();
+	MemoryRange<f32> left = MemoryRange.allocate<f32>(64);
+	MemoryRange<f32> right = MemoryRange.allocate<f32>(64);
+	player.processBlock(left, right, 64);
+	Console.print(same(left, wantLeft.subrange(0, 64)));
+
+	// An unconnected node changes nothing, before or after the edit is prepared.
+	Handle<SignalNode> mixer = graph.addMixer(0.5);
+	player.processBlock(left, right, 64);
+	Console.print(same(left, wantLeft.subrange(64, 64)));
+	graph.prepare(64);
+	player.processBlock(left, right, 64);
+	Console.print(same(left, wantLeft.subrange(128, 64)));
+
+	// A new route is heard once it is prepared, and the oscillator keeps its phase.
+	graph.disconnect(sine, out);
+	graph.connect(sine, mixer);
+	graph.connect(mixer, out);
+	graph.prepare(64);
+	player.processBlock(left, right, 64);
+	bool half = true;
+	for (i64 i = 0; i < 64; i += 1) {
+		half = half && Math.abs(f64(left[i]) - f64(wantLeft[192 + i]) * 0.5) < 1e-6;
+	}
+	Console.print(half);
+}
+
+class PrepareProbe extends AudioProcessorBase {
+	public i64 states = 0;
+	public f64 lastRate = 0.0;
+
+	public PrepareProbe() {
+		super([AudioParameter("unused", "", ParameterRange(0.0, 1.0, 0.0))]);
+	}
+
+	@exclusive public override IAudioProcessorState newState(f64 sampleRate, i64 maxBlockSize) {
+		self.states += 1;
+		self.lastRate = sampleRate;
+		return PassesOn();
+	}
+}
+
+class PassesOn implements IAudioProcessorState {
+	PassesOn() {}
+	@dsp public void reset() {}
+	@dsp public void processBlock(MemoryRange<f32> left, MemoryRange<f32> right, i64 frames) {}
+}
+
+Handle<AudioBus> ringing(AudioBusMixer mixer, DelayProcessor delay, PrepareProbe probe) {
+	Handle<AudioBus> master = mixer.createBus("Master");
+	Handle<AudioBus> wet = mixer.createBus("Wet", master);
+	delay.parameters[DELAY_PARAM_TIME_L_MS] = 2.0;
+	delay.parameters[DELAY_PARAM_TIME_R_MS] = 3.0;
+	delay.parameters[DELAY_PARAM_FEEDBACK] = 0.7;
+	ReverbProcessor reverb = ReverbProcessor();
+	mixer.addBusProcessor(wet, delay);
+	mixer.addBusProcessor(wet, reverb);
+	mixer.addBusProcessor(wet, probe);
+	return wet;
+}
+
+@test void busEditsKeepEveryTailAndPrepareOnlyNewProcessors() {
+	Test.prints(["true true 1"]);
+	PrepareProbe probe = PrepareProbe();
+	AudioBusMixer still = AudioBusMixer(48000.0, 64);
+	Handle<AudioBus> stillWet = ringing(still, DelayProcessor(100.0), PrepareProbe());
+	AudioBusMixerPlayer stillPlayer = still.takePlayer();
+	AudioBusMixer edited = AudioBusMixer(48000.0, 64);
+	Handle<AudioBus> editedWet = ringing(edited, DelayProcessor(100.0), probe);
+	AudioBusMixerPlayer editedPlayer = edited.takePlayer();
+	MemoryRange<f32> impulse = MemoryRange.allocate<f32>(64);
+	impulse[0] = 1.0;
+	stillPlayer.mixVoiceStereo(stillWet, impulse, impulse, 64);
+	editedPlayer.mixVoiceStereo(editedWet, impulse, impulse, 64);
+	MemoryRange<f32> wantLeft = MemoryRange.allocate<f32>(64);
+	MemoryRange<f32> wantRight = MemoryRange.allocate<f32>(64);
+	MemoryRange<f32> left = MemoryRange.allocate<f32>(64);
+	MemoryRange<f32> right = MemoryRange.allocate<f32>(64);
+	bool exact = true;
+	bool audible = false;
+	Handle<AudioBus> last = Handle<AudioBus>();
+	for (i64 block = 0; block < 100; block += 1) {
+		stillPlayer.processBlock(wantLeft, wantRight, 64);
+		editedPlayer.processBlock(left, right, 64);
+		for (i64 i = 0; i < 64; i += 1) {
+			exact = exact && Math.f32ToBits(left[i]) == Math.f32ToBits(wantLeft[i]) && Math.f32ToBits(right[i]) == Math.f32ToBits(wantRight[i]);
+			audible = audible || block > 90 && left[i] != 0.0;
+		}
+		last = edited.createBus("Other", block % 2 == 1 ? last : null);
+		edited.addBusProcessor(last, GainProcessor(-3.0));
+		if (block % 3 == 0) {
+			edited.removeBus(last);
+			last = edited.createBus("Again");
+		}
+	}
+	Console.print(f"{exact} {audible} {probe.states}");
+}

@@ -1,0 +1,5 @@
+//! Moved from test_strings.Strings.
+
+void aCharacterByItsNumber2() {
+	Console.print("\u{d800}"); // 17: error E0001: '\u{d800}' isn't an escape: there's no character with this number
+}

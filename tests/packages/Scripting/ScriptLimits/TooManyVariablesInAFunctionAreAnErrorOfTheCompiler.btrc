@@ -1,0 +1,54 @@
+//! Moved from test_scripting_limits.ScriptLimits.
+
+import Library.Core.Time.{Duration, ManualClock, Stopwatch};
+import Library.Scripting.{Canceller, Engine, Error, Permissions, Value};
+import Library.Testing.Test;
+
+string attempt(ScriptEngine engine, string source) {
+	try {
+		return engine.eval(source).toString();
+	} catch (ScriptCancelledError e) {
+		return f"cancelled: {e.text}";
+	} catch (ScriptBudgetError e) {
+		return f"limit: {e.text}";
+	} catch (ScriptSandboxError e) {
+		return f"denied: {e.text}";
+	} catch (ScriptRuntimeError e) {
+		return f"error: {e.text}";
+	}
+}
+
+/// Default permissions with every host function in `granted`.
+ScriptPermissions granting(Vector<string> granted) {
+	ScriptPermissions permissions = ScriptPermissions();
+	for name in granted {
+		permissions.grant(name);
+	}
+	return permissions;
+}
+
+string compiled(i64 variables, i64 captured) {
+	StringBuilder source = StringBuilder();
+	source.append("fn outer() { ");
+	for (i64 i = 0; i < variables; i += 1) { source.append(f"let v{i} = {i}; "); }
+	source.append("fn inner() { return 0");
+	for (i64 i = 0; i < captured; i += 1) { source.append(f" + v{i}"); }
+	source.append("; } return inner(); } outer()");
+	try {
+		return ScriptEngine().eval(source.toString()).toString();
+	} catch (ScriptCompileError e) {
+		return f"compiler: {e.text}";
+	} catch (ScriptRuntimeError e) {
+		return f"error: {e.text}";
+	}
+}
+
+@test void tooManyVariablesInAFunctionAreAnErrorOfTheCompiler() {
+	Test.prints([
+		"32640", "compiler: a function has more than 1024 variables",
+		"compiler: a function uses more than 256 variables of the functions around it",
+	]);
+	Console.print(compiled(1000, 256));
+	Console.print(compiled(1100, 1));
+	Console.print(compiled(1000, 257));
+}

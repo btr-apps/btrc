@@ -1,0 +1,20 @@
+//! Moved from test_enums.Enums.
+
+const i64 LIMIT = 10;
+
+enum Quality { Draft, Full }
+
+enum Other { One, Two }
+
+enum Edit { Trim(f64 start, f64 end), Reverse }
+
+i64 bad(Quality q) { // 5: error E0109: 'bad' returns i64, but it can reach its end without returning
+	switch (q) {
+		case Quality.Draft: break;
+		case Quality.Full: return 2;
+	}
+}
+
+/// Switch arm with break does not satisfy function return (E0109).
+void switchErrors20() {
+}

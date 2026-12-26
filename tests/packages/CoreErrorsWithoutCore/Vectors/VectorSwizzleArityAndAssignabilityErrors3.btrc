@@ -1,0 +1,7 @@
+//! Moved from test_vectors.Vectors.
+
+import Hello.Geometry;
+
+void vectorSwizzleArityAndAssignabilityErrors3() {
+	f32x4 v = f32x4(1.0, 2.0); // 12: error E0106: no 'f32x4' takes (a number, a number)
+}

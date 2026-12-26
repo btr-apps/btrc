@@ -1,0 +1,12 @@
+//! Moved from test_net_codes.TestNetCodes.
+
+import Library.Net.TLSWireTable;
+import Library.Testing.Test;
+
+/// RFC 8446, 6.2 and B.2.
+@test void everyAlertOfTheRfcHasAName() {
+	Test.prints(["bad_certificate_status_response true", "unknown_psk_identity true"]);
+	for code in [u8(113), u8(115)] {
+		Console.print(f"{tlsAlertName(code)} {TLSAlertDescription.of(code) != null}");
+	}
+}

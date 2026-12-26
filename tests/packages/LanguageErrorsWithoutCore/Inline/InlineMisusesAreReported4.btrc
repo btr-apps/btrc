@@ -1,0 +1,9 @@
+//! Moved from test_inline.Inline.
+
+class A {
+	@inline public A() {} // 17: error E0122: '@inline' is only for value type constructors, not 'A'
+}
+
+void inlineMisusesAreReported4() {
+	Console.print(true);
+}

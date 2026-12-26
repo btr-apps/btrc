@@ -1,0 +1,44 @@
+//! Moved from test_audio_graph.SoundFileTest.
+
+import Library.Audio.DSP.AudioBusMixer;
+import Library.Audio.DSP.AudioParameters;
+import Library.Audio.DSP.AudioProcessor;
+import Library.Audio.DSP.BiquadFilter;
+import Library.Audio.DSP.EffectChain;
+import Library.Audio.DSP.Effects;
+import Library.Audio.DSP.SignalGraph;
+import Library.Audio.SampleFormat;
+import Library.Audio.WAVCodec;
+import Library.Core.Bytes.Hex;
+import Library.Core.Collections.Handle;
+import Library.Core.Concurrency.Atomic;
+import Library.Core.Math.ParameterRange;
+import Library.Testing.Test;
+
+void show(string hex) {
+	try {
+		WAVAudio audio = WAVCodec.decode(Hex.decode(hex));
+		i64 last = audio.frameCount - 1;
+		i64 lastChannel = audio.channels - 1;
+		WAVAudio again = WAVCodec.decode(WAVCodec.encode(audio));
+		string ends = f"{audio.channelData[0][0]} {audio.channelData[lastChannel][last]} {again.channelData[lastChannel][last]}";
+		Console.print(f"{audio.format} {audio.channels} {audio.frameCount} {ends}");
+	} catch (IError e) {
+		Console.print(e.message());
+	}
+}
+
+@test void wavTakesTheExtensibleHeaderAndEverySampleFormat() {
+	Test.prints([
+		"SampleFormat.I24 1 3 0 -1 -1", "SampleFormat.I32 1 3 0 -1 -1", "SampleFormat.U8 1 3 0 -1 -1",
+		"SampleFormat.F32 1 3 0 -1 -1", "SampleFormat.F64 1 3 0 -1 -1", "SampleFormat.I16 3 1 0 -1 -1",
+		"WAV format 2 is not PCM or floating point",
+	]);
+	show("524946464600000057415645666d742028000000feff010080bb0000803202000300180016001800000000000100000000001000800000aa00389b71646174610900000000000000004000008000");
+	show("524946464800000057415645666d742028000000feff010080bb000000ee02000400200016001800000000000100000000001000800000aa00389b71646174610c000000000000000000004000000080");
+	show("524946464000000057415645666d742028000000feff010080bb000080bb00000100080016000800000000000100000000001000800000aa00389b71646174610300000080c00000");
+	show("524946464800000057415645666d742028000000feff010080bb000000ee02000400200016002000000000000300000000001000800000aa00389b71646174610c000000000000000000003f000080bf");
+	show("524946465400000057415645666d742028000000feff010080bb000000dc05000800400016004000000000000300000000001000800000aa00389b7164617461180000000000000000000000000000000000e03f000000000000f0bf");
+	show("524946464200000057415645666d742028000000feff030080bb0000006504000600100016001000000000000100000000001000800000aa00389b716461746106000000000000400080");
+	show("524946464200000057415645666d742028000000feff010080bb0000007701000200100016001000000000000200000000001000800000aa00389b716461746106000000000000000000");
+}

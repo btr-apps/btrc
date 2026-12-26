@@ -1,0 +1,38 @@
+//! Moved from test_changes.Ranges.
+
+import Library.Testing.Test;
+
+class Holder {
+    public Vector<i32> list = [1, 2, 3, 4];
+    public Vector<i32> less = Vector<i32>(16);
+    public Item? item = null;
+    public i64 made = 0;
+    public Holder() { self.less.push(9); }
+    public i32 shorten() { self.list = self.less; return 0; }
+    public i32 now { get { return self.shorten(); } }
+}
+
+class Plain { public i64 n = 0; public void take(i32 more) { self.n += more; } }
+
+class Item {
+    public Holder holder;
+    public Item(Holder holder) { self.holder = holder; }
+    ~Item() { self.holder.list = self.holder.less; }
+    public bool replaced(Slot slot, Holder other) { slot.item = Item(other); return true; }
+}
+
+class Slot { public Item item; public Slot(Holder h) { self.item = Item(h); } }
+
+i32 read(Holder h) {
+    MemoryRange<i32> range = h.list.memoryRange();
+    if (range.length < 4) { return -1; }
+    h.list.pop();
+    return range[3];
+}
+
+@test void aRangeOverTheMemoryOfAList4() {
+	Test.prints(["closed"]);
+	Holder h = Holder();
+	try { Console.print(read(h)); }
+	catch (RangeOpenError e) { Console.print("closed"); }
+}

@@ -1,0 +1,5 @@
+//! Moved from test_collections.Collections.
+
+void mapLiteralAndMapLoopErrorsAreReported6() {
+	var m = {"a" 1}; // 15: error E0001: expected ':', found '1'
+}
