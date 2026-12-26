@@ -1,7 +1,7 @@
 //! Numbers: what a constant expression of C is worth, with the conversions of C11 6.3.1.8 and the types of 6.4.4.1.
 
-import HeaderReader.Convention;
-import HeaderReader.Names;
+import Binder.Convention;
+import Binder.Names;
 import Library.Core.Bytes.ASCII;
 
 /// The most tokens of one constant expression.

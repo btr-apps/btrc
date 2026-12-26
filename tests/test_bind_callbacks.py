@@ -236,6 +236,42 @@ class BindCallbackTests(unittest.TestCase):
             res_alloc = build.build(pkg, tmp / "store", language=LANGUAGE)
             self.assertTrue(any("E0136" in d for d in res_alloc.diagnostics), res_alloc.diagnostics)
 
+    def test_each_result_of_a_callback_without_context(self):
+        """C calls a function of the program that gives a small and a large struct, a number or nothing, and calls it again
+        once it's closed. A struct has a template of its own, and so has nothing. Only a callback of Objective-C may give an object."""
+        kinds = {"small": ("small_t", "it.a * 100u + it.b"), "large": ("large_t", "it.a * 10000u + it.b * 100u + it.c"),
+                 "number": ("int64_t", "(uint64_t)(it + 100)")}
+        hdr = (
+            "#include <stdint.h>\n"
+            "typedef struct { uint8_t a; uint8_t b; } small_t;\ntypedef struct { uint64_t a; uint64_t b; uint64_t c; } large_t;\n"
+            + "".join(f"typedef {c} (*{name}_fn)(uint64_t at);\nstatic {name}_fn g_{name};\nstatic inline void set_{name}({name}_fn fn) {{ g_{name} = fn; }}\n"
+                      f"static inline uint64_t ask_{name}(uint64_t at) {{ {c} it = g_{name}(at); return {gives}; }}\n" for name, (c, gives) in kinds.items())
+            + "typedef void (*nothing_fn)(uint64_t at);\nstatic nothing_fn g_nothing;\nstatic inline void set_nothing(nothing_fn fn) { g_nothing = fn; }\n"
+              "static inline void ask_nothing(uint64_t at) { g_nothing(at); }\n"
+        )
+        names = [*kinds, "nothing"]
+        toml = (
+            '[[native.bindings]]\nmodule = "FormsApp.Raw"\nheader = ["forms.h"]\n'
+            f'symbols = ["small_t", "large_t", {", ".join(f"\"ask_{name}\"" for name in names)}]\n'
+            + "".join(f'[[native.bindings.callbacks]]\nname = "{name.capitalize()}Call"\nthread = "caller"\ncontextless = true\nsig-type = "{name}_fn"\n'
+                      + ('closed-value = "-7"\n' if name == "number" else 'closed-value = "0"\n')
+                      + f'calls = [{{ symbol = "set_{name}", fn = "fn" }}]\n' for name in names)
+        )
+        closures = {"small": "(u64 at) => small_t(u8(at), u8(at + 1))", "large": "(u64 at) => large_t(at, at + 1, at + 2)",
+                    "number": "(u64 at) => i64(at) * 2",
+                    "nothing": "(u64 at) => {\n\t\ttry { heard.push(at); } catch (IError ignored) {}\n\t}"}
+        main = "import FormsApp.Raw;\n"
+        for name, closure in closures.items():
+            tell = "ask_nothing(7);\n\tConsole.print(f\"{heard}\");" if name == "nothing" else f"Console.print(f\"{{ask_{name}(7)}}\");"
+            main += (f"void {name}() {{\n\tVector<u64> heard = [];\n\t{name.capitalize()}Call call = {name.capitalize()}Call({closure});\n"
+                     f"\ttry {{\n\tset_{name}(call);\n\t{tell}\n\t}} finally {{\n\t\tcall.close();\n\t}}\n\t{tell}\n}}\n")
+        main += "void main() {\n" + "".join(f"\t{name}();\n" for name in names) + "}\n"
+        with tempfile.TemporaryDirectory(prefix="btrc-forms-") as td:
+            pkg = _make_pkg(Path(td), "FormsApp", {"forms.h": hdr, "btrc.toml": toml, "Main.btrc": main})
+            res, out = _run_pkg(pkg, Path(td) / "store")
+        self.assertEqual(res.diagnostics, [])
+        self.assertEqual(out, "708\n0\n70809\n0\n114\n93\n[7]\n[7]\n")
+
     def test_com_sink_and_its_methods_live_c11(self):
         """Live pure ISO C11 COM IUnknown sink (multi-IID QueryInterface, AddRef/Release,
         methods of its own), called by the names that the header gives the methods, with HRESULT status checks."""
