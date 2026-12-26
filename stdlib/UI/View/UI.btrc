@@ -369,8 +369,9 @@ public class UI {
 		return picker.labeled(value.label);
 	}
 
-	/// A window that opens with a size of `width` by `height`: `UI.window("Photos", 1280, 800).body(photos)`. The title follows the
-	/// states in it, as in `UI.window(song.value.name, 800, 600)`. A phone shows it in the bar of the system, as `titleBar` says.
+	/// A window that opens with a size of `width` by `height`: `UI.window("Photos", 1280, 800).body(page(photos))`. The function
+	/// `page` makes the views. With live reload the window calls it again after each edit of it. The title follows the states in it, as in
+	/// `UI.window(song.value.name, 800, 600)`. A phone shows it in the bar of the system, as `titleBar` says.
 	public static Window window(@lazy @ui Function<string()> title, f64 width, f64 height, TitleBar titleBar = TitleBar.Large) {
 		return Window(title, width, height, titleBar);
 	}

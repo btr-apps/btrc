@@ -1,0 +1,9 @@
+//! Moved from test_structs.Structs.
+
+struct R { string s; @mut void set(string n) { self.s = n; } }
+
+void f(R r) { r.set("x"); } // 17: error E0108: 'r' borrows its object from the caller, so it can't be mutated; copy it into a variable first
+
+void mutMethodsPropertiesOperatorsStaticsAndClosures7() {
+	f(R("a"));
+}

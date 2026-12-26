@@ -78,46 +78,46 @@ public class X509Certificate {
 	/// Raw signature bytes extracted from the outer `BIT STRING`.
 	public const MemoryRange<u8> signatureBytes;
 	/// Whether `BasicConstraints` extension was present.
-	public bool hasBasicConstraints = false;
+	public bool hasBasicConstraints { get; private set; } = false;
 	/// `BasicConstraints.cA` flag.
-	public bool isCA = false;
+	public bool isCA { get; private set; } = false;
 	/// Optional `BasicConstraints.pathLenConstraint`.
-	public i64? pathLenConstraint = null;
+	public i64? pathLenConstraint { get; private set; } = null;
 	/// Whether `KeyUsage` extension was present.
-	public bool hasKeyUsage = false;
+	public bool hasKeyUsage { get; private set; } = false;
 	/// `KeyUsage` `digitalSignature` bit (bit 0).
-	public bool keyUsageDigitalSignature = false;
+	public bool keyUsageDigitalSignature { get; private set; } = false;
 	/// `KeyUsage` `keyCertSign` bit (bit 5).
-	public bool keyUsageKeyCertSign = false;
+	public bool keyUsageKeyCertSign { get; private set; } = false;
 	/// Whether `ExtendedKeyUsage` extension was present.
-	public bool hasExtendedKeyUsage = false;
+	public bool hasExtendedKeyUsage { get; private set; } = false;
 	/// Extended Key Usage OID strings.
-	public Vector<string> extendedKeyUsages = Vector<string>();
+	public const MemoryRange<string> extendedKeyUsages { get; private set; } = Vector<string>().memoryRange();
 	/// Whether `SubjectAltName` extension (`2.5.29.17`) was present.
-	public bool hasSANExtension = false;
+	public bool hasSANExtension { get; private set; } = false;
 	/// Subject Alternative Name `dNSName` entries.
-	public Vector<string> sanDNSNames = Vector<string>();
+	public const MemoryRange<string> sanDNSNames { get; private set; } = Vector<string>().memoryRange();
 	/// Subject Alternative Name `iPAddress` entries (4 bytes for IPv4, 16 bytes for IPv6).
-	public Vector<const MemoryRange<u8>> sanIPAddresses = Vector<const MemoryRange<u8>>();
+	public const MemoryRange<const MemoryRange<u8>> sanIPAddresses { get; private set; } = Vector<const MemoryRange<u8>>().memoryRange();
 	/// Subject Alternative Name `directoryName` entries in canonical DN form.
-	public Vector<string> sanDirectoryNames = Vector<string>();
+	public const MemoryRange<string> sanDirectoryNames { get; private set; } = Vector<string>().memoryRange();
 	/// Mail addresses in the `SubjectAltName` (`rfc822Name`), as they are written there.
-	public Vector<string> sanMailAddresses = Vector<string>();
+	public const MemoryRange<string> sanMailAddresses { get; private set; } = Vector<string>().memoryRange();
 	/// URIs in the `SubjectAltName`, as they are written there.
-	public Vector<string> sanURIs = Vector<string>();
+	public const MemoryRange<string> sanURIs { get; private set; } = Vector<string>().memoryRange();
 	/// Tags of the kinds of `GeneralName` in the `SubjectAltName`.
-	public Vector<u8> sanTags = Vector<u8>();
+	public const MemoryRange<u8> sanTags { get; private set; } = Vector<u8>().memoryRange();
 	/// Mail addresses that stand elsewhere: in the subject, and in the `SubjectAltName` as a `SmtpUTF8Mailbox` (RFC 9598), which can have letters that
 	/// aren't ASCII before the `@`. Constraints on mail addresses are about them too.
 	Vector<string> otherMailAddresses = Vector<string>();
 	/// Optional `SubjectKeyIdentifier` bytes (`2.5.29.14`).
-	public Optional<const MemoryRange<u8>> subjectKeyId = null;
+	public Optional<const MemoryRange<u8>> subjectKeyId { get; private set; } = null;
 	/// Optional `AuthorityKeyIdentifier.keyIdentifier` bytes (`2.5.29.35`).
-	public Optional<const MemoryRange<u8>> authorityKeyId = null;
+	public Optional<const MemoryRange<u8>> authorityKeyId { get; private set; } = null;
 	/// Optional `NameConstraints` extension (`2.5.29.30`).
-	public X509NameConstraints? nameConstraints = null;
+	public X509NameConstraints? nameConstraints { get; private set; } = null;
 	/// First unrecognized critical extension OID encountered (non-empty causes chain verification to reject).
-	public string unsupportedCriticalOID = "";
+	public string unsupportedCriticalOID { get; private set; } = "";
 	/// What a `TRUSTED CERTIFICATE` of OpenSSL says that it is trusted for. Without a purpose it is for all of them.
 	X509Purposes trusted = X509Purposes();
 	/// What it is rejected for, whatever else says that it is trusted.
@@ -254,9 +254,7 @@ public class X509Certificate {
 				self.keyUsageKeyCertSign = X509Certificate.bitStringHasBit(bits, unused, X509_KEY_USAGE_KEY_CERT_SIGN_BIT);
 			case OID_EXT_EXTENDED_KEY_USAGE:
 				self.hasExtendedKeyUsage = true;
-				for purpose in ASN1.parseItems(value, "ExtendedKeyUsage") {
-					self.extendedKeyUsages.push(purpose.asOIDString());
-				}
+				self.extendedKeyUsages = ASN1.parseItems(value, "ExtendedKeyUsage").map<string>((purpose) => purpose.asOIDString()).memoryRange();
 			case OID_EXT_SUBJECT_ALT_NAME:
 				self.readAlternativeNames(value);
 			case OID_EXT_SUBJECT_KEY_ID:
@@ -307,21 +305,27 @@ public class X509Certificate {
 
 	private void readAlternativeNames(const MemoryRange<u8> value) {
 		self.hasSANExtension = true;
+		Vector<string> hosts = [];
+		Vector<const MemoryRange<u8>> addresses = [];
+		Vector<string> directories = [];
+		Vector<string> mails = [];
+		Vector<string> links = [];
+		Vector<u8> tags = [];
 		for name in ASN1.parseItems(value, "SubjectAltName") {
 			switch (name.tag) {
 				case X509_GN_DNS_TAG:
-					self.sanDNSNames.push(name.asIA5Text());
+					hosts.push(name.asIA5Text());
 				case X509_GN_IP_TAG:
 					if (name.content.length != X509_IPV4_BYTES && name.content.length != X509_IPV6_BYTES) {
 						throw FormatError("malformed SAN iPAddress byte length (must be 4 or 16)");
 					}
-					self.sanIPAddresses.push(name.content);
+					addresses.push(name.content);
 				case X509_GN_DIRECTORY_NAME_TAG:
-					self.sanDirectoryNames.push(X509DistinguishedName.ofGeneralName(name).canonical);
+					directories.push(X509DistinguishedName.ofGeneralName(name).canonical);
 				case X509_GN_MAIL_TAG:
-					self.sanMailAddresses.push(name.asIA5Text());
+					mails.push(name.asIA5Text());
 				case X509_GN_URI_TAG:
-					self.sanURIs.push(name.asIA5Text());
+					links.push(name.asIA5Text());
 				case X509_GN_OTHER_TAG:
 					Vector<ASN1Element> parts = name.children();
 					if (parts.length == 2 && parts[0].tag == ASN1_TAG_OID && parts[0].asOIDString() == OID_SMTP_UTF8_MAILBOX) {
@@ -331,10 +335,16 @@ public class X509Certificate {
 				default:
 					break;
 			}
-			if (!self.sanTags.contains(name.tag)) {
-				self.sanTags.push(name.tag);
+			if (!tags.contains(name.tag)) {
+				tags.push(name.tag);
 			}
 		}
+		self.sanDNSNames = hosts.memoryRange();
+		self.sanIPAddresses = addresses.memoryRange();
+		self.sanDirectoryNames = directories.memoryRange();
+		self.sanMailAddresses = mails.memoryRange();
+		self.sanURIs = links.memoryRange();
+		self.sanTags = tags.memoryRange();
 	}
 
 	private static bool bitStringHasBit(const MemoryRange<u8> payload, u8 unusedBits, i64 bitIndex) {
@@ -366,15 +376,17 @@ public class X509Certificate {
 		}
 	}
 
-	/// Parses a DER-encoded X.509 certificate (strict RFC 5280 structural & extension validation).
+	/// Parses a DER-encoded X.509 certificate (strict RFC 5280 structural & extension validation). It keeps a copy of `der`, so that nobody
+	/// can change its key or names after a chain was checked.
 	/// Set `forTrustAnchor = true` ONLY when loading trust anchors so legacy SHA-1 self-signatures parse without ever passing `verifySignature`.
 	public static X509Certificate parseDER(const MemoryRange<u8> der, bool forTrustAnchor = false) {
-		return X509Certificate(ASN1.parseExact(der), der, forTrustAnchor);
+		const MemoryRange<u8> own = der.clone();
+		return X509Certificate(ASN1.parseExact(own), own, forTrustAnchor);
 	}
 
 	/// Parses an OpenSSL `TRUSTED CERTIFICATE` DER payload (`Certificate || optional X509_CERT_AUX`).
 	public static X509Certificate parseTrustedDER(const MemoryRange<u8> der, bool forTrustAnchor = false) {
-		ByteReader reader = ASN1.readerOf(der);
+		ByteReader reader = ASN1.readerOf(der.clone());
 		ASN1Element element = ASN1.read(reader, 0);
 		X509Certificate certificate = X509Certificate(element, element.raw, forTrustAnchor);
 		if (!reader.isEOF) {
@@ -460,7 +472,7 @@ public class X509Certificate {
 
 	/// Whether the certificate's own list of purposes has `oid`, or every purpose, or it has no list.
 	private bool hasPurpose(string oid) {
-		return !self.hasExtendedKeyUsage || self.extendedKeyUsages.contains(oid) || self.extendedKeyUsages.contains(OID_EKU_ANY);
+		return !self.hasExtendedKeyUsage || self.extendedKeyUsages.indexOf(oid) >= 0 || self.extendedKeyUsages.indexOf(OID_EKU_ANY) >= 0;
 	}
 
 	/// Whether this certificate is for `host`. Only its alternative names count (RFC 9525).

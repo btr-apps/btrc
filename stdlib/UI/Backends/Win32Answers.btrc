@@ -62,6 +62,9 @@ class Win32Answers {
 				// Else it's seen in the picture of the window around it, which has it already.
 				return 0;
 			case WM_ERASEBKGND:
+				if (area.node.isNone && self.views.window.isOpening) {
+					self.picture.fillGround(session.host);
+				}
 				return 1;
 			case WM_CONTEXTMENU:
 				return self.menus.openMenu(session, Handle(), second) ? 0 : null;

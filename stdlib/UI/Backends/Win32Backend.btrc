@@ -204,14 +204,6 @@ public class Win32Backend implements IUIBackend, IFrameCapture {
 		return !self.isClosed && !self.window.isClosed && ownerOf(window) == self.window.handle().rawAddress();
 	}
 
-	/// Has the controls and the focus as the last key or press has left them, so that the next one finds them so, however long the next
-	/// picture takes.
-	void takeChanges() {
-		if (self.frames.isWanted) {
-			self.live?.sync();
-		}
-	}
-
 	/// Gives a key for `window` to the session before Windows gets it. True if Windows shouldn't get it.
 	bool takeKey(u64 window, u64 key, i64 about) {
 		UISession? session = self.live;
@@ -312,6 +304,7 @@ public class Win32Backend implements IUIBackend, IFrameCapture {
 			SetWindowPos(self.window.handle(), 0, signed(wanted[0]), signed(wanted[1]), 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
 		}
 		self.window.setContentSize(session.viewportW, session.viewportH);
+		self.window.showIcon();
 		self.followWindow(true);
 	}
 
@@ -341,6 +334,11 @@ public class Win32Backend implements IUIBackend, IFrameCapture {
 	}
 
 	public void showWindow() {
+		UISession? session = self.live;
+		if (session != null) {
+			// The first picture has to get the graphics card, which takes a while. The window would be empty until then.
+			self.picture.show(session);
+		}
 		self.window.show();
 	}
 
@@ -370,7 +368,7 @@ public class Win32Backend implements IUIBackend, IFrameCapture {
 	public ViewLook viewLook {
 		get {
 			f64 line = self.program.fonts.of(TextFont.of(Font.Body)).lineHeight;
-			return ViewLook(gap = 8.0, padding = 16.0, toolbarInsets = Insets.symmetric(12.0, 6.0), smallCorner = 4.0, mediumCorner = 8.0, largeCorner = 8.0, surfaceCorner = Corner.Medium, sheetCorner = Corner.Medium, rowHeight = Math.max(40.0, Math.ceil(line) + 16.0), dimming = 0.3, menusLeaveOut = true);
+			return ViewLook(gap = 8.0, padding = 16.0, toolbarInsets = Insets.symmetric(12.0, 6.0), smallCorner = 4.0, mediumCorner = 8.0, largeCorner = 8.0, surfaceCorner = Corner.Medium, sheetCorner = Corner.Medium, rowHeight = Math.max(40.0, Math.ceil(line) + 16.0), dimming = 0.3, rowMargin = 16.0, selectionMargin = 4.0, questionFont = Font.Title, menusLeaveOut = true);
 		}
 	}
 
@@ -466,11 +464,15 @@ public class Win32Backend implements IUIBackend, IFrameCapture {
 		}
 		self.views.focusShown = isFocused ? handle : Handle();
 		SetFocus(isFocused && control != null ? control : self.window.handle());
-		if (isFocused && self.picture.isByKey && self.live != null) {
+		UISession? session = self.live;
+		if (session == null || !isFocused) {
+			return;
+		}
+		if (self.picture.isByKey) {
 			self.frames.ask();
 		}
-		if (isFocused && control == null) {
-			self.reading.tellFocus(handle);
+		if (control == null) {
+			self.reading.tellFocus(session.host, handle);
 		}
 	}
 
