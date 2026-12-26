@@ -1,0 +1,38 @@
+//! Memory whose bytes can't be anything, and an object that has to be closed.
+
+void aRangeOfBytesIsNoRangeOfBools() {
+	MemoryRange<u8> bytes = MemoryRange.allocate<u8>(4);
+	MemoryRange<bool> bools = bytes.reinterpret<bool>(); // 46: error E0103: expected a bitwise, found bool
+	Console.print(bools[0]);
+}
+
+void theBytesOfBoolsCannotBeWritten() {
+	MemoryRange<bool> bools = MemoryRange.allocate<bool>(4);
+	MemoryRange<u8> bytes = bools.asBytes(); // 32: error E0103: 'asBytes' requires a bitwise, not bool
+	Console.print(bytes.length);
+}
+
+class Door {
+	public bool isOpen = true;
+	@closes public void close() {
+		self.isOpen = false;
+	}
+}
+
+void aDoorThatNobodyCloses() { // 1: error E0141: 'door' must be closed before leaving this scope
+	Door door = Door();
+	Console.print(door.isOpen);
+}
+
+void aListOfThreesGivesNoPairs() {
+	Vector<(i64, i64, i64)> list = [];
+	for a, b in list {} // 14: error E0103: expected Map<K, V>, found Vector<(i64, i64, i64)>
+}
+
+i64 sum(Map<string, i64> all) {
+	i64 total = 0;
+	for _key, value in all {
+		total += value;
+	}
+	return total;
+}

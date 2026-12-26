@@ -1,0 +1,17 @@
+//! A length is worked out from numbers, constants and the steps between them.
+
+T sum<T : number, N : Number>(T[N] values) { return values[0]; }
+
+i64 same<N : Number>(i32[N] a, i32[N] b) { return a.length; }
+
+void a() { sum([]); } // 12: error E0104: can't infer which type this is
+
+void b() { sum(["a"]); } // 16: error E0103: expected a number, found string
+
+void c() { i32[2] x = [1, 2]; same(x, [3]); } // 39: error E0103: 1 element given, 2 needed
+
+void d() { Vector<i32> v = [1]; sum(v); } // 37: error E0103: expected an array, found Vector<i32>
+
+void theLengthOfAList() {
+	same([1, 2], [3]); // 15: error E0103: 1 element given, 2 needed
+}

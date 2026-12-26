@@ -2,92 +2,120 @@
 
 import Library.Image.PNGChunks;
 
+const i64 PNG_FILTERS = 5;
+/// How many bytes are filtered together, in local arrays.
+const i64 PNG_LANES = 16;
+
 /// Filters rows of the same length with all five filters.
 class PNGFilters {
 	/// How many bytes there are from a value to the same one of the next pixel.
-	private i64 step;
+	private const i64 step;
 	/// The length of a row.
-	private i64 count;
-	/// What the filters make of a row, in the order of their numbers.
-	private Vector<MemoryRange<u8>> tried = Vector<MemoryRange<u8>>();
+	private const i64 count;
+	/// What the filters make of a row, one after the other in the order of their numbers.
+	private MemoryRange<u8> tried;
+	/// How large the values of each are together, as signed bytes. A row with small ones is compressed better.
+	private i64[PNG_FILTERS] sizes = [0; PNG_FILTERS];
 
 	PNGFilters(i64 count, i64 step) {
 		self.count = count;
 		self.step = step;
-		for (i64 filter = 0; filter < 5; filter += 1) {
-			self.tried.push(MemoryRange.allocate<u8>(count));
-		}
+		self.tried = MemoryRange.allocate<u8>(count * PNG_FILTERS);
 	}
 
 	/// Filters `row` into `out` with `wanted`, or with the filter that leaves the smallest values, and returns the one it used.
 	/// `above` is the row before it, or zeros for the first one.
 	PNGWireFilter write(const MemoryRange<u8> row, const MemoryRange<u8> above, PNGWireFilter? wanted, MemoryRange<u8> out) {
-		PNGWireFilter best = PNGWireFilter.None;
-		i64 least = I64_MAX;
-		for filter in [PNGWireFilter.None, PNGWireFilter.Sub, PNGWireFilter.Up, PNGWireFilter.Average, PNGWireFilter.Paeth] {
-			if (wanted == null || wanted == filter) {
-				i64 size = self.tryFilter(filter, row, above);
-				if (size < least) {
-					least = size;
+		if (wanted == PNGWireFilter.None) {
+			out.copyFrom(row);
+			return PNGWireFilter.None;
+		}
+		i64 count = self.count;
+		i64 first = Math.min(self.step, count);
+		i64 grouped = first + (count - first) / PNG_LANES * PNG_LANES;
+		self.sizes = [0; PNG_FILTERS];
+		// The first pixel has nothing on its left.
+		self.filterBytes(row, above, 0, first, self.tried);
+		self.filterGroups(row.subrange(first, grouped - first), row.subrange(0, grouped - first), above.subrange(first, grouped - first), above.subrange(0, grouped - first), first, self.tried);
+		self.filterBytes(row, above, grouped, count, self.tried);
+		PNGWireFilter best = wanted || PNGWireFilter.None;
+		if (wanted == null) {
+			for filter in [PNGWireFilter.Sub, PNGWireFilter.Up, PNGWireFilter.Average, PNGWireFilter.Paeth] {
+				if (self.sizes[i64(filter)] < self.sizes[i64(best)]) {
 					best = filter;
 				}
 			}
 		}
-		out.copyFrom(self.tried[i64(best)]);
+		out.copyFrom(self.tried.subrange(i64(best) * count, count));
 		return best;
 	}
 
-	/// Filters a row, and returns how large the values are together, as signed bytes. A row with small ones is compressed better.
-	private i64 tryFilter(PNGWireFilter filter, const MemoryRange<u8> row, const MemoryRange<u8> above) {
-		MemoryRange<u8> out = self.tried[i64(filter)];
-		i64 first = Math.min(self.step, row.length);
-		i64 size = 0;
-		// The first pixel has nothing on its left.
-		for (i64 i = 0; i < first; i += 1) {
-			u8 up = above[i];
-			u8 guess = filter == PNGWireFilter.Up || filter == PNGWireFilter.Paeth ? up : (filter == PNGWireFilter.Average ? up >> 1 : u8(0));
-			out[i] = row[i] - guess;
-			size += i64(PNGFilters.sizeOf(out[i]));
+	/// Filters the bytes from `begin` to `end` one after the other.
+	private void filterBytes(const MemoryRange<u8> row, const MemoryRange<u8> above, i64 begin, i64 end, MemoryRange<u8> tried) {
+		for (i64 i = begin; i < end; i += 1) {
+			u8 left = i < self.step ? u8(0) : row[i - self.step];
+			u8 corner = i < self.step ? u8(0) : above[i - self.step];
+			u8 over = above[i];
+			u8[PNG_FILTERS] guesses = [0, left, over, PNGFilters.averageOf(left, over), PNGFilters.paethOf(left, over, corner)];
+			for (i64 filter = 0; filter < PNG_FILTERS; filter += 1) {
+				u8 value = row[i] - guesses[filter];
+				tried[filter * self.count + i] = value;
+				self.sizes[filter] += i64(PNGFilters.sizeOf(value));
+			}
 		}
-		// The loops go over ranges of one length that are variables of this function, so that the compiler can do many bytes at once.
-		i64 count = row.length - first;
-		const MemoryRange<u8> values = row.sliceFrom(first);
-		const MemoryRange<u8> left = row.subrange(0, count);
-		const MemoryRange<u8> over = above.subrange(first, count);
-		const MemoryRange<u8> corner = above.subrange(0, count);
-		MemoryRange<u8> rest = out.subrange(first, count);
-		if (values.length != count || left.length != count || over.length != count || corner.length != count || rest.length != count) {
-			throw IndexError(count, values.length);
+	}
+
+	/// Filters whole groups of bytes. `left`, `over` and `corner` are what stands beside each of `values`, above it, and above the one beside
+	/// it. The first one is byte `first` of the row.
+	private void filterGroups(const MemoryRange<u8> values, const MemoryRange<u8> left, const MemoryRange<u8> over, const MemoryRange<u8> corner, i64 first, MemoryRange<u8> tried) {
+		for (i64 at = 0; at <= values.length - PNG_LANES; at += PNG_LANES) {
+			u8[PNG_LANES] value = values.getArray<PNG_LANES>(at);
+			u8[PNG_LANES] a = left.getArray<PNG_LANES>(at);
+			u8[PNG_LANES] b = over.getArray<PNG_LANES>(at);
+			u8[PNG_LANES] c = corner.getArray<PNG_LANES>(at);
+			u8[PNG_LANES] sub = value;
+			u8[PNG_LANES] up = value;
+			u8[PNG_LANES] average = value;
+			u8[PNG_LANES] paeth = value;
+			for (i64 i = 0; i < PNG_LANES; i += 1) {
+				sub[i] = value[i] - a[i];
+			}
+			for (i64 i = 0; i < PNG_LANES; i += 1) {
+				up[i] = value[i] - b[i];
+			}
+			for (i64 i = 0; i < PNG_LANES; i += 1) {
+				average[i] = value[i] - PNGFilters.averageOf(a[i], b[i]);
+			}
+			for (i64 i = 0; i < PNG_LANES; i += 1) {
+				paeth[i] = value[i] - PNGFilters.paethOf(a[i], b[i], c[i]);
+			}
+			self.keep(0, value, first + at, tried);
+			self.keep(1, sub, first + at, tried);
+			self.keep(2, up, first + at, tried);
+			self.keep(3, average, first + at, tried);
+			self.keep(4, paeth, first + at, tried);
 		}
-		switch (filter) {
-			case PNGWireFilter.None:
-				rest.copyFrom(values);
-			case PNGWireFilter.Sub:
-				for (i64 i = 0; i < count; i += 1) {
-					rest[i] = values[i] - left[i];
-				}
-			case PNGWireFilter.Up:
-				for (i64 i = 0; i < count; i += 1) {
-					rest[i] = values[i] - over[i];
-				}
-			case PNGWireFilter.Average:
-				for (i64 i = 0; i < count; i += 1) {
-					rest[i] = values[i] - ((left[i] & over[i]) + ((left[i] ^ over[i]) >> 1));
-				}
-			case PNGWireFilter.Paeth:
-				for (i64 i = 0; i < count; i += 1) {
-					rest[i] = values[i] - PNGFilters.paethOf(left[i], over[i], corner[i]);
-				}
+	}
+
+	/// Keeps what a filter made of the bytes from `at` on, and adds how large they are.
+	@inline private void keep(i64 filter, u8[PNG_LANES] made, i64 at, MemoryRange<u8> tried) {
+		// As the distance of two bytes, which many processors add up in one step.
+		i32 size = 0;
+		for (i64 i = 0; i < PNG_LANES; i += 1) {
+			size += Math.abs(i32(made[i] ^ 128) - 128);
 		}
-		for (i64 i = 0; i < count; i += 1) {
-			size += i64(PNGFilters.sizeOf(rest[i]));
-		}
-		return size;
+		self.sizes[filter] += i64(size);
+		tried.setArray(filter * self.count + at, made);
 	}
 
 	@inline @noThrow private static u8 sizeOf(u8 value) {
 		u8 negative = 0 - value;
 		return value < negative ? value : negative;
+	}
+
+	/// The average of two bytes, rounded down, without a number that needs more than a byte.
+	@inline @noThrow private static u8 averageOf(u8 a, u8 b) {
+		return (a & b) + ((a ^ b) >> 1);
 	}
 
 	/// The same as `pngPaeth`, without a number that needs more than a byte.

@@ -755,14 +755,14 @@ class BindingSdkAndCacheTests(unittest.TestCase):
             self.assertEqual(subprocess.check_output([r_okc.executable], text=True).strip(), "42")
             # Direct `sysHeader` `>` breakout guard + Round-24 reader/evaluator/declarator regression checks.
             from header_text import HeaderReader, eval_int
-            from btrc import bind_classify, bind_emit, bind_shared, conventions, jobs as bjobs
+            from bound import bound
+            from btrc import bind_shared, conventions, jobs as bjobs
             loaded_l = bjobs.language({"language": str(ROOT / "spec"), "identity": "sdk-hdr-test"})
             surf_l, convs_l = conventions.load_surface(loaded_l), conventions.load_conventions(loaded_l)
             tr_l = {n: (t.lowest, t.highest) for n, t in loaded_l.types.items()
                     if t.lowest is not None and t.highest is not None and t.mantissa is None}
-            bad_mod = conventions.ClassifiedModule("Ev.Hdr", "c", "c", [("stdio.h>\n#include <x.h", True)], {}, [], [], [])
             with self.assertRaises(conventions.BindingError):
-                bind_emit.emit_module(surf_l, convs_l["c"], bad_mod, conventions.RawUnit())
+                bound(convs_l["c"], conventions.RawUnit(), [], [("stdio.h>\n#include <x.h", True)])
             # Round-24/25 #1: bare `transparent_union` & non-`__attribute__` macros (`CF_SWIFT_NAME`/`__declspec`) rejected.
             for tu_hdr in (
                 "typedef union transparent_union { void *p; } dispatch_object_t;\nvoid f1(dispatch_object_t o);\nint transparent_union(int x);\n",
@@ -775,8 +775,9 @@ class BindingSdkAndCacheTests(unittest.TestCase):
                 self.assertEqual(r_tu.unit.types["dispatch_object_t"].kind, "union_agg", tu_hdr)
                 if "int transparent_union" in tu_hdr:
                     self.assertIn("transparent_union", r_tu.unit.functions)
-                with self.assertRaises(conventions.BindingError, msg=tu_hdr):
-                    bind_classify.Classifier("Mod.TU1", convs_l["apple"], surf_l, r_tu.unit, {}).classify_all(["f1"], [("tu.h", False)])
+                # C gets the whole union, and not the pointer in it.
+                self.assertIn('raw_f1(@abiInside("dispatch_object_t") Address<u8> o)',
+                              bound(convs_l["apple"], r_tu.unit, ["f1"]), tu_hdr)
             # Round-25/26 ReDoS, Unicode-digit, and targeted `_replay_defs` speed guards.
             import time as _time
             t0 = _time.process_time()  # other programs on the computer don't count
@@ -863,20 +864,26 @@ class BindingSdkAndCacheTests(unittest.TestCase):
                 ("windows", "typedef int ((MY_ATTR (HANDLE)));\nvoid f(HANDLE h);\n"),
             ):
                 rb = HeaderReader(convs_l[cn], type_ranges=tr_l).read_text(hdr)
-                mod = bind_classify.Classifier("Mod.B24", convs_l[cn], surf_l, rb.unit, {}).classify_all(["f"], [("b.h", False)])
-                self.assertEqual(mod.handles, {}, hdr)
-                self.assertEqual(mod.functions[0].params[0].btrc_type, "i32", hdr)
+                mod = bound(convs_l[cn], rb.unit, ["f"])
+                self.assertNotIn("class ", mod, hdr)
+                self.assertRegex(mod, r"public void f\(i32 \w+\)", hdr)
             # A struct, an array or a pointer to an integer is no handle either.
+            for hdr, name in (
+                ("typedef struct _S { int x; } MY_ATTR (CFBadStructRef);\nvoid f(CFBadStructRef s);\n", "CFBadStructRef"),
+                ("typedef struct _S { int x; } ((MY_ATTR (CFBadN2Ref)));\nvoid f(CFBadN2Ref p);\n", "CFBadN2Ref"),
+            ):
+                rb = HeaderReader(convs_l["apple"], type_ranges=tr_l).read_text(hdr)
+                mod = bound(convs_l["apple"], rb.unit, ["f"])
+                self.assertIn(f"public struct {name} {{", mod)
+                self.assertNotIn("class ", mod)
             for cn, hdr in (
-                ("apple", "typedef struct _S { int x; } MY_ATTR (CFBadStructRef);\nvoid f(CFBadStructRef s);\n"),
-                ("apple", "typedef struct _S { int x; } ((MY_ATTR (CFBadN2Ref)));\nvoid f(CFBadN2Ref p);\n"),
                 ("apple", "typedef int (*MY_ATTR (IOPMAssertionID));\nvoid f(IOPMAssertionID p);\n"),
                 ("apple", "typedef int (*MY_ATTR (CFBadIntPtrRef));\nvoid f(CFBadIntPtrRef p);\n"),
                 ("apple", "typedef int (MY_ATTR (CFBadArrRef))[4];\nvoid f(CFBadArrRef p);\n"),
             ):
                 rb = HeaderReader(convs_l[cn], type_ranges=tr_l).read_text(hdr)
                 with self.assertRaises(conventions.BindingError, msg=hdr):
-                    bind_classify.Classifier("Mod.B24", convs_l[cn], surf_l, rb.unit, {}).classify_all(["f"], [("b.h", False)])
+                    bound(convs_l[cn], rb.unit, ["f"])
             # Round-27: active-def invalidation (no stale #define resurrection) + unknown-base `_sync_cast` purge.
             for r_src in (
                 "#define K1 (LONG)-1\n#undef K1\n#define K1 42\ntypedef uint8_t LONG;\nenum E { EV = K1 };\n",
@@ -917,16 +924,15 @@ class BindingSdkAndCacheTests(unittest.TestCase):
                 "size_t get_len(void);\nvoid use_str(CFStringRef s);\nconst char *q_lbl(dispatch_queue_t q);\n"
                 "size_t read_b(const uint8_t *buf, size_t len);\nvoid use_d(CFDataRef d);\nint use_a(IOPMAssertionID a);\n"
             )
-            m_ok24 = bind_classify.Classifier("Mod.OK24", convs_l["apple"], surf_l, r_ok24.unit, {}).classify_all(
-                ["get_len", "use_str", "q_lbl", "read_b", "use_d", "use_a"], [("ok24.h", False)])
-            self.assertEqual(m_ok24.functions[0].emitted_result, "i64")
+            m_ok24 = bound(convs_l["apple"], r_ok24.unit, ["get_len", "use_str", "q_lbl", "read_b", "use_d", "use_a"])
+            self.assertIn("public i64 get_len()", m_ok24)
             for cn, ok_h, ok_s in (
                 ("windows", "typedef void MY_ATTR (*MyFn)(void *, HANDLE);\ntypedef void MY_ATTR C2(int, HANDLE);\nint f(HANDLE h);\n", "f"),
                 ("posix", "typedef void MY_ATTR MyCb(const char *, FILE *);\nint f(FILE *fp);\n", "f"),
             ):
                 r_okw = HeaderReader(convs_l[cn], type_ranges=tr_l)
                 r_okw.read_text(ok_h)
-                bind_classify.Classifier("Mod.OKW", convs_l[cn], surf_l, r_okw.unit, {}).classify_all([ok_s], [("okw.h", False)])
+                bound(convs_l[cn], r_okw.unit, [ok_s])
             # 8. Live macOS: `<dispatch/dispatch.h>` + `<Security/SecCertificate.h>` + `<CoreFoundation/CFString.h>`.
             if sys.platform == "darwin" and os.environ.get("SDKROOT"):
                 p_disp = make_package(tmp, "DispLive", {

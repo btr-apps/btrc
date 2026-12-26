@@ -1,0 +1,57 @@
+//! Fixed arrays, `T[N]`: values of one type, one after the other, whose number is part of the type.
+
+import Library.Testing.Test;
+
+class Counter { public i64 live = 0; public Counter() {} }
+
+class Node {
+	Counter counter;
+	public Node(Counter counter) { self.counter = counter; counter.live += 1; }
+	public ~Node() { self.counter.live -= 1; }
+}
+
+struct Filter { public f32[8] taps = [0.5; 8]; public i32[2][3] grid = [[7; 3]; 2]; }
+
+const i32 SIZE = 4;
+
+void nodes(Counter counter) {
+	Node[3] all = [Node(counter); 3];
+	Console.print(f"{counter.live}");
+	all[1] = Node(counter);
+	Console.print(f"{counter.live}");
+}
+
+@test void oneValueForEachElement() {
+	Test.prints(["0 0.5 8 0.5 7 4", "c ab", "1", "2", "0"]);
+	f32[8] taps = [0.0; 8];
+	taps[3] = 0.5;
+	i32[SIZE] sizes = [SIZE; SIZE];
+	Filter f = Filter();
+	Console.print(f"{taps[2]} {taps[3]} {taps.length} {f.taps[7]} {f.grid[1][2]} {sizes[3]}");
+	string[2] names = ["a" + "b"; 2];
+	names[0] = "c";
+	Console.print(f"{names[0]} {names[1]}");
+	var counter = Counter();
+	nodes(counter);
+	Console.print(f"{counter.live}");
+}
+
+struct At { public i32 x; public i32 y = 0; }
+
+struct Tables { public static const i32[3] ORDER = [2, 0, 1]; public static i32[2] counts = [1, 2]; public i32 x; }
+
+class Holder {
+	public static const At[2] PLACES = [At(1, 2), At(3, 4)];
+	public static const i32[2][2] GRID = [[1, 2], [3, 4]];
+	public static f32[2] scale = [1, 2];
+}
+
+@test void staticArraysOfAType() {
+	Test.prints(["3 3 7 0.5 2", "4 3 true"]);
+	Tables.counts[1] = 7;
+	Holder.scale[0] = 0.5;
+	i32 sum = 0;
+	for each in Tables.ORDER { sum += each; }
+	Console.print(f"{Tables.ORDER.length} {sum} {Tables.counts[1]} {Holder.scale[0]} {Holder.scale[1]}");
+	Console.print(f"{Holder.PLACES[1].y} {Holder.GRID[1][0]} {Holder.PLACES == Holder.PLACES}");
+}
