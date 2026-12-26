@@ -892,9 +892,9 @@
 
 [left.Testing]
 "test_testing_checks.Audit.test_what_is_in_a_popover_does_not_overlap" = "no main without arguments"
-"test_testing_tools.Expectations.test_a_failed_check_shows_the_values" = "aFailedCheckShowsTheValues: line 1 that it prints is \"assertion failed [equal] at TestingTests.Expectations.AFailedCheckShowsTheValues:31: expected 4, got 3\", not \"assertion failed [equal] at Program.Program:15: expected 4, got 3\""
 "test_testing_tools.Expectations.test_vectors_are_compared_item_by_item" = "vectorsAreComparedItemByItem: line 1 that it prints is \"assertion failed [equalItems] at TestingTests.Expectations.VectorsAreComparedItemByItem:16: expected 5 as item 1, got 2\", not \"assertion failed [equalItems] at Program.Program:8: expected 5 as item 1, got 2\""
-"test_testing_checks.Input.test_the_driver_says_when_nothing_took_the_input" = "theDriverSaysWhenNothingTookTheInput: Unix socket path length 105 exceeds 103-byte limit"
+"test_testing_tools.Expectations.test_a_failed_check_shows_the_values" = "aFailedCheckShowsTheValues: line 1 that it prints is \"assertion failed [equal] at TestingTests.Expectations.AFailedCheckShowsTheValues:31: expected 4, got 3\", not \"assertion failed [equal] at Program.Program:15: expected 4, got 3\""
+"test_testing_checks.Input.test_the_driver_says_when_nothing_took_the_input" = "theDriverSaysWhenNothingTookTheInput: Unix socket path length 106 exceeds 103-byte limit"
 
 [left.UI]
 "test_ui_widgets.Widgets.test_nothing_is_left_of_a_window_that_has_ended" = "nothingIsLeftOfAWindowThatHasEnded: it ended with exit code 1: btrc: these objects are never freed, because they keep each other: 2 x Loop.me -> Loop made at Widgets/NothingIsLeftOfAWindowThatHasEnded.btrc:144; '@weak' on Loop.me ends this"
