@@ -355,7 +355,7 @@ public class File implements IByteStream {
 	}
 
 	/// Gives the file at `path` the second name `newName`, on the same volume. Both then name one file, until each is removed. If
-	/// `path` is a symbolic link, `newName` is a second name of that link.
+	/// `path` is a symbolic link, `newName` is a second name of that link. Android refuses it to every program.
 	public static void hardLink(string path, string newName) {
 		platformFileHardLink(path, newName);
 	}

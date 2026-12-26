@@ -5,11 +5,13 @@ import Library.Interop.Posix.FileSystem;
 import Library.Interop.Posix.Raw;
 import Library.Interop.Posix.RawStat;
 import Library.Interop.Posix.StatFields;
+import Library.System.CurrentTarget;
 import Library.System.File;
 import Library.System.FileTarget;
 import Library.System.FolderBackend;
 import Library.System.RawFolder;
 import Library.System.RawPosix;
+import Library.System.TargetOS;
 
 @inline FileInfo posixInfo(stat info) {
 	u32 mode = u32(info.st_mode);
@@ -238,6 +240,9 @@ void platformFileHardLink(string path, string newName) {
 	try {
 		linkat(i32(AT_FDCWD()), path, i32(AT_FDCWD()), newName, 0);
 	} catch (PlatformError e) {
+		if (e.kind == ErrorKind.PermissionDenied && currentTargetOS() == TargetOS.Android) {
+			throw PlatformError(e.operation, e.code, newName, e.kind, "Android lets no program make a hard link");
+		}
 		throw e.at(newName);
 	}
 }
