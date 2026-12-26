@@ -10,6 +10,10 @@ import Library.System.{ChildPipe, Process, Terminal};
 /// The number that the editor's messages have among those of the engines.
 const i64 FROM_EDITOR = 0;
 
+/// How long nobody has to type before an engine saves what it knows, and how long after that it does so again.
+const i64 KEEP_MS = 2000;
+const i64 KEEP_AGAIN_MS = 30000;
+
 /// What a question to the engine is about.
 enum QuestionKind { Text, Close, Files, Errors, AllErrors, Hover, Definition, Completion, Arguments, Doc, Format, Keep }
 
@@ -48,8 +52,7 @@ class Question {
 					return "close";
 				case QuestionKind.Files:
 					return "files";
-				case QuestionKind.Errors:
-				case QuestionKind.AllErrors:
+				case QuestionKind.Errors, QuestionKind.AllErrors:
 					return "diagnostics";
 				case QuestionKind.Hover:
 					return "hover";
@@ -127,8 +130,9 @@ class Engine {
 	/// Every file of the package, and those that may have other errors since the last change.
 	Vector<string> files = [];
 	Vector<string> unchecked = [];
-	/// Whether it knows something that it hasn't saved for its next start.
+	/// Whether it knows something that it hasn't saved for its next start, and when it last saved that.
 	bool hasNews = false;
+	private i64 keptAt = 0;
 
 	Engine(i64 number, string package, string target, BlockingQueue<Arrival> arrivals) {
 		self.number = number;
@@ -156,7 +160,22 @@ class Engine {
 	bool isIdle { get => self.waiting.isEmpty; }
 
 	/// Whether a new question is answered at once, because the engine has nothing to do or can leave it.
-	bool canLeave { get => self.waiting.values().all((each) => each.canDrop); }
+	bool canLeave { get => self.waiting.values().filter((each) => !each.canDrop).isEmpty; }
+
+	/// When to save what it knows, if nobody has typed since `changedAt`: soon for the first time, and then not all the time.
+	i64 keepsAt(i64 changedAt) {
+		return Math.max(changedAt + KEEP_MS, self.keptAt == 0 ? 0 : self.keptAt + KEEP_AGAIN_MS);
+	}
+
+	/// Saves what it knows.
+	void keep() {
+		self.hasNews = false;
+		self.keptAt = Clock.monotonicMillis();
+		self.ask(Question(QuestionKind.Keep));
+	}
+
+	/// Whether it's saving.
+	bool isKeeping { get => !self.waiting.values().filter((each) => each.kind == QuestionKind.Keep).isEmpty; }
 
 	/// Asks a question. Its answer arrives later.
 	void ask(Question question) {

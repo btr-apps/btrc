@@ -13,8 +13,8 @@ const i64 IDLE_ENGINES = 2;
 /// How long after its start an engine that ended is started again.
 const i64 RESTART_MS = 10000;
 const i64 LONG_WAIT_MS = 3600000;
-/// How long nobody has to type before an engine saves what it knows.
-const i64 KEEP_MS = 5000;
+/// How long the editor waits at the end for the engines to save what they know. It gives a server two seconds.
+const i64 LAST_KEEP_MS = 1500;
 const string WATCH_ID = "watch-files";
 
 /// What the server can do, for the answer to `initialize`.
@@ -47,6 +47,9 @@ class EditorServer {
 	private i64 changedAt = 0;
 	private bool canWatch = false;
 	private bool isStopping = false;
+	/// The request to shut down, while engines still save what they know, and until when they may.
+	private JSONValue? lastRequest = null;
+	private i64 lastKeepEnds = 0;
 	/// Whether the editor wants to know how long each question took.
 	private bool traces = false;
 	private i32? exitCode = null;
@@ -71,12 +74,26 @@ class EditorServer {
 			if (code != null) {
 				return code;
 			}
+			if (self.isStopping) {
+				self.shutDown();
+				continue;
+			}
 			self.showHeldBack();
 			if (self.arrivals.length == 0) {
 				self.checkNext();
 			}
 		}
 		return 1;
+	}
+
+	/// Answers the request to shut down, once every engine has saved what it knows or the time for that is over.
+	private void shutDown() {
+		JSONValue? id = self.lastRequest;
+		bool areKeeping = !self.engines.values().filter((each) => each.isKeeping).isEmpty;
+		if (id != null && (!areKeeping || Clock.monotonicMillis() >= self.lastKeepEnds)) {
+			self.lastRequest = null;
+			self.send(JSONRPC.result(id, JSONValue.Null));
+		}
 	}
 
 	private void send(string message) {
@@ -131,7 +148,13 @@ class EditorServer {
 			})));
 		} else if (method == "shutdown") {
 			self.isStopping = true;
-			self.send(JSONRPC.result(id, JSONValue.Null));
+			self.lastRequest = id;
+			self.lastKeepEnds = Clock.monotonicMillis() + LAST_KEEP_MS;
+			for engine in self.engines.values() {
+				if (engine.hasNews && engine.canLeave) {
+					engine.keep();
+				}
+			}
 		} else if (method == "completionItem/resolve") {
 			self.askDoc(id, parameters);
 		} else {
@@ -352,7 +375,8 @@ class EditorServer {
 			question.parameters["line"] = JSONValue.Int(line);
 			question.parameters["column"] = JSONValue.Int(column);
 		}
-		question.canDrop = true;
+		// The list for a word is right while more of the word is typed, so it isn't left for the next letter.
+		question.canDrop = kind != QuestionKind.Completion;
 		engine.ask(question);
 	}
 
@@ -420,13 +444,12 @@ class EditorServer {
 					next.checked = next.document.version;
 					self.askErrors(engine, QuestionKind.Errors, next.document.path);
 				}
+			} else if (engine.isIdle && engine.hasNews && now >= engine.keepsAt(self.changedAt)) {
+				engine.keep();
 			} else if (engine.isIdle && now >= self.changedAt + PAUSE_MS) {
 				string? path = engine.unchecked.pop();
 				if (path != null) {
 					self.askErrors(engine, QuestionKind.AllErrors, path);
-				} else if (engine.hasNews && now >= self.changedAt + KEEP_MS) {
-					engine.hasNews = false;
-					engine.ask(Question(QuestionKind.Keep));
 				}
 			}
 		}
@@ -444,6 +467,9 @@ class EditorServer {
 	/// How long to wait for a message: until typing has paused, if something waits for that.
 	private i64 waitMillis() {
 		i64 now = Clock.monotonicMillis();
+		if (self.isStopping) {
+			return self.lastRequest == null ? LONG_WAIT_MS : Math.max(0, self.lastKeepEnds - now);
+		}
 		i64 until = now + LONG_WAIT_MS;
 		for file in self.files.values() {
 			if (file.holdsBack) {
@@ -454,7 +480,7 @@ class EditorServer {
 			if (engine.isIdle && !engine.unchecked.isEmpty) {
 				until = Math.min(until, self.changedAt + PAUSE_MS);
 			} else if (engine.isIdle && engine.hasNews) {
-				until = Math.min(until, self.changedAt + KEEP_MS);
+				until = Math.min(until, engine.keepsAt(self.changedAt));
 			}
 		}
 		return Math.max(0, until - now);
@@ -576,7 +602,7 @@ class EditorServer {
 			return;
 		}
 		OpenFile? file = self.files[question.path];
-		if (file == null || question.version != file.document.version) {
+		if (file == null || question.version != file.document.version && question.kind != QuestionKind.Completion) {
 			self.send(JSONRPC.error(id, RPCError.Outdated, "the text has changed"));
 			return;
 		}
@@ -641,7 +667,7 @@ class EditorServer {
 
 	/// A completion with the comment of its declaration.
 	private static JSONValue documented(JSONValue item, string comment) {
-		Map<string, JSONValue> made = (JSON.asObject(item) || Map<string, JSONValue>()).clone();
+		Map<string, JSONValue> made = JSON.asObject(item) || Map<string, JSONValue>();
 		if (!comment.isEmpty) {
 			made["documentation"] = JSONValue.Object({"kind": JSONValue.Text("markdown"), "value": JSONValue.Text(comment)});
 		}

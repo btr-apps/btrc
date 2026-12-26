@@ -8,32 +8,28 @@ const i64 PAUSE_MS = 400;
 
 /// An error in a text, at a line and a column as the engine has them.
 struct ShownError {
-	const i64 line;
+	private i64 atLine;
 	const i64 column;
 	const string code;
 	const string message;
 	/// Whether it's one that only a look at the whole program finds.
 	const bool isOfProgram;
 
+	i64 line { get => self.atLine; }
+
 	ShownError(JSONNode found) {
-		self.line = found["line"].integer;
+		self.atLine = found["line"].integer;
 		self.column = found["column"].integer;
 		self.code = found["code"].textOr("");
 		self.message = found["message"].text;
 		self.isOfProgram = found["whole"].booleanOr(false);
 	}
 
-	private ShownError(ShownError other, i64 line) {
-		self.line = line;
-		self.column = other.column;
-		self.code = other.code;
-		self.message = other.message;
-		self.isOfProgram = other.isOfProgram;
-	}
-
 	/// The same error after a change that put in `count` lines behind `line`.
 	ShownError after(i64 line, i64 count) {
-		return self.line > line ? ShownError(self, self.line + count) : self;
+		ShownError moved = self;
+		moved.atLine += self.atLine > line ? count : 0;
+		return moved;
 	}
 
 	/// The errors that the engine found.
