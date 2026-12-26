@@ -17,7 +17,7 @@ import Library.UI.Inspection;
 import Library.UI.Motion.Animator;
 import Library.UI.FrameBuffer;
 import Library.UI.ThemeCatalog;
-import Library.UI.Tree.{ControlHost, Display, FocusScopes, RunningApp, ViewRenewal, ViewTree};
+import Library.UI.Tree.{ControlHost, Display, FocusScopes, RunningApp, Values, ViewRenewal, ViewTree};
 import Library.UI.View.Dialog;
 import Library.UI.View.View;
 import Library.UI.Virtual.ViewportMode;
@@ -188,8 +188,8 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 		}
 	}
 
-	/// Whether something is left to do, or to move, after a frame.
-	private bool needsFrame { get => self.animator.activeCount > 0 || MainThread.hasLeft() || self.host.tree.dirtyNodeCount > 0 || self.host.bindings.hasChanged || self.host.bindings.isRead(self.display.time); }
+	/// Whether something has to be shown or moved now.
+	private bool needsFrame { get => self.animator.activeCount > 0 || self.host.needsSync || self.display.isTimed(self.host.bindings); }
 
 	/// Makes the frame that the backend was asked for. A person sees it at `seenAt`, in nanoseconds on the clock of
 	/// `Clock.monotonicNanos`, and the animations are where they have to be then. The backend calls it with the display's signal, and
@@ -198,45 +198,29 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 		if (self.isClosed || self.isInFrame) {
 			return;
 		}
-		// The first picture after a rest moves an animation by one period, and not by the whole rest.
-		f64 seconds = self.isMoving ? f64(seenAt - self.display.time.peek()) / NANOS_PER_SECOND : 1.0 / self.display.rate.peek();
 		self.isInFrame = true;
-		self.isMoving = false;
+		self.isAsked = false;
 		try {
-			self.display.time.value = seenAt;
-			// Looks at once, so that the next write of another state is told to the other windows.
-			self.host.bindings.hasChanged;
-			self.takeValues();
-			self.moveOn(Math.max(0.0, seconds));
+			i64 passed = self.display.passTo(seenAt, self.host.bindings);
+			takeValues();
+			// Another window may have written what this one doesn't show.
+			if (self.needsFrame) {
+				// The first picture after a rest moves an animation by one period, and not by the whole rest.
+				self.moveOn(self.isMoving ? Math.max(0.0, f64(passed) / NANOS_PER_SECOND) : 1.0 / self.display.rate.peek());
+			}
 		} catch (IError error) {
 			self.report(error);
 		}
 		self.isInFrame = false;
-		if (!self.isClosed && self.needsFrame) {
-			self.isMoving = true;
+		self.isMoving = !self.isClosed && self.needsFrame;
+		if (self.isMoving || !self.isClosed && MainThread.hasLeft()) {
 			self.askForFrame();
 		}
 	}
 
-	/// Gives the app what other threads have for the main thread, also while the window is hidden and has no frames. The backend
-	/// calls it when `MainThread.wakeWith` has woken the system's loop. An error goes to `report`.
-	///
-	/// It returns false if something is left because another thread was busy with it at that moment. Then the backend wakes the loop
-	/// once more.
-	public bool takeValues() {
-		try {
-			MainThread.takeAtOnce();
-		} catch (IError error) {
-			self.report(error);
-		}
-		return !MainThread.hasLeft();
-	}
-
 	/// Tells of an error that no function of the app can catch, because the system has called: the standard error says it.
 	@noThrow public void report(IError error) {
-		try {
-			Console.printError(error.message());
-		} catch (IError ignored) {}
+		tellOfError(error);
 	}
 
 	/// Measures all texts and controls again and shows them in their new sizes, for a backend whose system has other ones now, such

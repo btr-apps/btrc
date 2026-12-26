@@ -70,7 +70,7 @@ sdk-header = [
 	"AppKit/NSPasteboard.h", "AppKit/NSMenu.h", "AppKit/NSMenuItem.h", "AppKit/NSSavePanel.h", "AppKit/NSOpenPanel.h",
 	"AppKit/NSStatusBar.h", "AppKit/NSStatusBarButton.h", "AppKit/NSStatusItem.h",
 	"AppKit/NSEvent.h", "AppKit/NSText.h", "AppKit/NSTextInputClient.h",
-	"Foundation/NSRunLoop.h", "QuartzCore/CADisplayLink.h",
+	"Foundation/NSRunLoop.h", "QuartzCore/CADisplayLink.h", "CoreFoundation/CFRunLoop.h",
 ]
 symbols = [
 	"objc_lookUpClass", "class_createInstance", "sel_registerName", "CGColorSpaceCreateDeviceRGB", "CGColorCreateSRGB",
@@ -182,12 +182,15 @@ symbols = [
 	"NSStatusItem.button", "NSStatusItem.setMenu:", "NSStatusItem.menu",
 	"NSWindow.displayLinkWithTarget:selector:", "CADisplayLink.addToRunLoop:forMode:", "CADisplayLink.setPaused:",
 	"CADisplayLink.targetTimestamp", "CADisplayLink.invalidate", "NSRunLoop.mainRunLoop", "NSRunLoopCommonModes",
+	"CFRunLoopGetMain", "CFRunLoopWakeUp", "CFRunLoopAddObserver", "CFRunLoopObserverCreateWithHandler", "kCFRunLoopCommonModes",
+	"kCFRunLoopBeforeWaiting", "kCFRunLoopAfterWaiting",
 	"NSDefaultRunLoopMode", "NSDate.distantFuture", "NSApplication.effectiveAppearance",
 	"NSNotificationCenter.removeObserver:name:object:", "NSViewBoundsDidChangeNotification", "NSView.setPostsBoundsChangedNotifications:",
 ]
 
 [native.bindings.resources]
 ObjcClass = { types = ["Class"], ownership = "borrowed" }
+CFRunLoopObserver = { types = ["CFRunLoopObserverRef"], retain = "CFRetain", release = "CFRelease" }
 NSView = { types = [
 	"NSResponder", "NSWindow", "NSView", "NSClipView", "NSButton", "NSStatusBarButton", "NSTextField", "NSSearchField",
 	"NSSlider", "NSSwitch", "NSPopUpButton", "NSSegmentedControl", "NSProgressIndicator", "NSLevelIndicator", "NSImageView",
@@ -213,6 +216,7 @@ CgDecodePtr = { types = ["CGFloat *"], ownership = "borrowed", nullable = true }
 [native.bindings.overrides]
 CGBitmapContextCreate = { parameters = { data = "raw_buffer" } }
 class_createInstance = { result = "nullable_handle:NSView" }
+CFRunLoopObserverCreateWithHandler = { parameters = { block = "callback_fn:UILoopObserver" } }
 "NSArray.objectAtIndex:" = { result = "nullable_handle:NSURL" }
 "NSMutableArray.addObject:" = { parameters = { anObject = "handle:NSString" } }
 "NSControl.setTarget:" = { parameters = { target = "nullable_handle:UIActionTarget" } }
@@ -289,6 +293,18 @@ thread = "ui"
 super = "NSObject"
 methods = [
 	{ name = "onLaunched", selector = "onLaunched", c-result = "void", result = "void", params = [] },
+]
+
+# The main thread's run loop calls it before it sleeps and after it. The functions of the app that get values may use a lock.
+[[native.bindings.callbacks]]
+name = "UILoopObserver"
+thread = "caller"
+mode = "objcBlock"
+c-result = "void"
+result = "void"
+params = [
+	{ name = "observer", c-type = "struct __CFRunLoopObserver *", role = "handle", handle = "CFRunLoopObserver" },
+	{ name = "activity", c-type = "CFRunLoopActivity", type = "u64" },
 ]
 
 # AppKit calls it at once, on the main thread.

@@ -52,8 +52,9 @@
 //!   the system has around them: a rounded group behind a section, a card behind each row, or a line between two rows.
 //!
 //! **Other threads.** `IUIApplication.run` gives `MainThread.wakeWith` a function that wakes the system's loop from any thread, before
-//! the system calls anything, since that takes a lock. Woken up, the loop calls `session.takeValues` of one of its windows, also
-//! while they are hidden and have no frames, and wakes itself again if that returns false.
+//! the system calls anything, since that takes a lock. Woken up, the loop calls `takeValues()` of `Tree/Values.btrc`, whatever windows
+//! there are, also while they are hidden and have no frames, and wakes itself again if that returns false. The function has to be woken
+//! too while the system has a loop of its own, as for an open menu.
 //!
 //! **Without threads**, as in a browser, `IUIApplication.run` also gives `MainThread.tellOfJobs` an object, whose `onJobGiven` is called
 //! for each job, also while the window rests. The system then calls `session.runJobs` with the display's next refresh as the deadline,
@@ -65,7 +66,7 @@
 //! what they reach never blocks.
 //!
 //! **Errors.** None goes through code of the system. A function that the system calls catches it and gives it to `session.report`.
-//! `showFrame`, `takeValues` and `followWindow` do that by themselves.
+//! `showFrame`, `takeValues` and `followWindow` do that by themselves. Without a session it goes to `tellOfError`.
 //!
 //! **The end.** A backend holds its session with `@weak`, and the session holds the backend. When the person closes the window, the
 //! backend calls `session.closeAtOnce()`, in the callback or soon after it, and lets go of its views. That waits for nothing: the

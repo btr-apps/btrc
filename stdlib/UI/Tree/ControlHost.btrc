@@ -514,6 +514,9 @@ public class ControlHost {
 		return arranged;
 	}
 
+	/// Whether `syncFrame` would do something, unless the window has another size.
+	bool needsSync { get => self.tree.dirtyNodeCount > 0 || self.arranged < self.toArrange || self.bindings.hasChanged; }
+
 	/// Solves the layout, and tells the nodes that have another size now. What they and the bindings change then is solved
 	/// again, so it's in this frame. A handler that never comes to rest goes on in the next one.
 	/// A handler can start another frame. Each frame reports only its own error.
