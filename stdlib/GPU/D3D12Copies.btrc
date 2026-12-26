@@ -18,14 +18,14 @@ const i64 D3D12_FILL_BYTES = 262144;
 
 /// Records copies into the command list being built, reusing one set of records.
 class D3D12CopyEncoder {
-	ID3D12Device device;
-	D3D12SubmitQueue submits;
-	D3D12SyncRecorder sync;
+	const ID3D12Device device;
+	const D3D12SubmitQueue submits;
+	const D3D12SyncRecorder sync;
 	// What Direct3D 12 can't copy in one step goes through this buffer. It grows to the largest such copy.
 	D3D12BufferEntry? between = null;
-	D3D12_TEXTURE_COPY_LOCATION texelsInBuffer;
-	D3D12_TEXTURE_COPY_LOCATION srcTexture;
-	D3D12_TEXTURE_COPY_LOCATION dstTexture;
+	const D3D12_TEXTURE_COPY_LOCATION texelsInBuffer;
+	const D3D12_TEXTURE_COPY_LOCATION srcTexture;
+	const D3D12_TEXTURE_COPY_LOCATION dstTexture;
 	MemoryRange<D3D12_BOX> box = MemoryRange.allocate<D3D12_BOX>(1);
 	// The texels that `fill` repeats.
 	MemoryRange<u8> texels = MemoryRange.allocate<u8>(D3D12_ROW_PITCH_ALIGNMENT);
@@ -222,13 +222,6 @@ class D3D12CopyEncoder {
 			self.srcTexture.SubresourceIndex = u32(src.subresource(from.mipLevel, from.layer) + plane * src.planeStride);
 			self.dstTexture.SubresourceIndex = u32(dst.subresource(to.mipLevel, to.layer) + plane * dst.planeStride);
 			ID3D12GraphicsCommandList_CopyTextureRegion(cl, self.dstTexture, u32(to.x), u32(to.y), u32(dst.depthOf(to.layer)), self.srcTexture, box);
-		}
-	}
-
-	/// Direct3D 12 has no command that filters one mip level into the next: that takes a shader.
-	void generateMipmaps(D3D12TextureEntry tex) {
-		if (tex.mipLevels > 1) {
-			throw StateError("the Direct3D 12 backend can't generate mipmaps: upload every mip level instead");
 		}
 	}
 }

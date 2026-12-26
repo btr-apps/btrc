@@ -1,5 +1,6 @@
 //! The processes of Linux and Android, from `/proc`.
 
+import Library.Core.Time.Duration;
 import Library.Interop.Posix.FileDescriptor;
 import Library.Interop.Posix.FileSystem;
 import Library.Interop.Posix.Raw;
@@ -15,6 +16,9 @@ import Library.System.Signal;
 
 /// Room for `/proc/<pid>/stat`, which has about 50 numbers and a name of up to 64 bytes.
 const i64 STAT_BYTES = 2048;
+
+/// `/proc` counts time in these, whatever the kernel itself does.
+const i64 TICKS_PER_SECOND = 100;
 
 /// Where the words stand in `/proc/<pid>/stat`, counted from the one after the program's name.
 const i64 STAT_STATE = 0;
@@ -142,20 +146,31 @@ bool? belongsToAnotherRun(i32 pid) {
 	return null;
 }
 
-/// What a process that holds the pipe of `reader` shows for it.
-string pipeName(i32 reader) {
-	return File.readLink(f"/proc/self/fd/{reader}");
+/// The number in what `/proc` shows for an open pipe, which is `pipe:[1234]`. 0 for anything else.
+i64 pipeNumberIn(string link) {
+	return link.startsWith("pipe:[") ? link.slice(6, link.length - 1).parseI64() || 0 : 0;
 }
 
-/// Whether `pid` holds one of the pipes `names`, or `null` if it doesn't say: it's ending or has ended, or belongs to another user.
-bool? holdsPipe(i32 pid, Vector<string> names) {
+/// The number of the pipe that `reader` is an end of. No other pipe has it until the system starts again.
+i64 pipeNumber(i32 reader) {
+	return pipeNumberIn(File.readLink(f"/proc/self/fd/{reader}"));
+}
+
+/// Now, in the unit of `ProcessFacts.started`: hundredths of a second since the system started.
+i64 processClock() {
+	var (_, now) = clock_gettime(i32(CLOCK_BOOTTIME()));
+	return i64(now.tv_sec) * TICKS_PER_SECOND + i64(now.tv_nsec) / (NANOS_PER_SECOND / TICKS_PER_SECOND);
+}
+
+/// Whether `pid` holds one of the pipes `numbers`, or `null` if it doesn't say: it's ending or has ended, or belongs to another user.
+bool? holdsPipe(i32 pid, Vector<i64> numbers) {
 	try {
 		for folder in threadFolders(pid) {
 			Vector<FolderItem> open = posixListFolder(f"{folder}/fd");
 			bool hasClosedOne = false;
 			for item in open {
 				try {
-					if (names.contains(File.readLink(f"{folder}/fd/{item.name}"))) {
+					if (numbers.contains(pipeNumberIn(File.readLink(f"{folder}/fd/{item.name}")))) {
 						return true;
 					}
 				} catch (PlatformError closed) {
