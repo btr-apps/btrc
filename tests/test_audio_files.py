@@ -292,7 +292,9 @@ void main() {
 	while (heard[begin] == 0.0) { begin += 1; }
 	i64 quiet = 0;
 	for (i64 i = begin; i < heard.length; i += 1) { quiet += heard[i] == 0.0 ? 1 : 0; }
-	Console.print(f"{quiet} {frameOf(heard[begin + 200]) == 400000 + 200}");
+	// The first sample of a fade is silent.
+	i64 first = frameOf(heard[begin + 200]) - 200;
+	Console.print(f"{quiet} {first == 400000 || first == 400001}");
 	// Jumps while it plays: only the last one counts, and there is sound all the time.
 	for (i64 i = 0; i < 20; i += 1) { player.seconds.value = f64(i); }
 	player.share.value = 0.25;
@@ -319,6 +321,36 @@ void main() {
 }
 """)
         self.assertEqual(lines, ["0 true", "25", "0 true", "10 false", "0 0"])
+
+    def test_jumps_and_pauses_never_click(self):
+        lines = self.run_lines(PLAYING + """
+void main() {
+	string path = f"{Directory.makeTempDir()}/steady.wav";
+	MemoryRange<f32> steady = MemoryRange.allocate<f32>(48000 * 60);
+	steady.fill(0.5);
+	File.writeBytes(path, WAVCodec.encode(WAVAudio(48000, SampleFormat.I16, [steady])));
+	VirtualAudioBackend devices = VirtualAudioBackend.simple(48000.0, 32);
+	AudioEngine audio = engineOf(devices);
+	AudioPlayer player = audio.openFile(path);
+	player.play();
+	for (i64 i = 0; i < 120; i += 1) {
+		until(devices, f"sound {i}", () => last(devices, 0) > 0.49);
+		i64 kind = i % 4;
+		if (kind == 0) { player.pause(); }
+		// The stream may still fade out, or have stopped, or play on.
+		for (i64 wait = 0; wait < i % 9; wait += 1) { devices.run(0.001); MainThread.waitForValues(200000); }
+		player.seconds.value = f64(i % 50);
+		for (i64 wait = 0; wait < i % 5; wait += 1) { devices.run(0.001); MainThread.waitForValues(200000); }
+		if (kind == 1) { player.pause(); }
+		if (kind == 2) { player.seconds.value = f64(i % 7); }
+		for (i64 wait = 0; wait < i % 7; wait += 1) { devices.run(0.001); MainThread.waitForValues(200000); }
+		player.play();
+		devices.run(0.0007);
+	}
+	Console.print(f"{largestStep(devices.played("virtual", 0)) < 0.02} {player.gaps}");
+}
+""")
+        self.assertEqual(lines, ["true 0"])
 
     def test_a_disk_that_is_too_slow_gives_silence_which_is_counted_and_then_the_next_sample(self):
         lines = self.run_lines(PLAYING + """
@@ -398,7 +430,7 @@ void main() {
 	AudioPlayer missing = audio.openFile(f"{folder}/nothing.wav");
 	missing.play();
 	until(devices, "a reason", () => missing.failure != "");
-	Console.print(missing.failure.contains("nothing.wav"));
+	Console.print(f"{missing.failure.contains("nothing.wav")} {missing.isPlaying}");
 	string text = f"{folder}/text.wav";
 	File.writeText(text, "Hello");
 	AudioPlayer wrong = audio.openFile(text);
@@ -419,7 +451,7 @@ void main() {
 }
 """)
         self.assertEqual(lines, [
-            "true", "this isn't a WAV or a FLAC file", "FLAC frame footer CRC-16 mismatch -1", str(9 * 4096)])
+            "true false", "this isn't a WAV or a FLAC file", "FLAC frame footer CRC-16 mismatch -1", str(9 * 4096)])
 
 
 if __name__ == "__main__":

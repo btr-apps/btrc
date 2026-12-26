@@ -14,7 +14,6 @@ const f64 JUMP_SECONDS = 0.005;
 /// What the main thread, the job that reads and the audio thread tell each other. Any thread can use it.
 class PlaybackSignals {
 	private const Atomic<i64> jump = Atomic<i64>(0);
-	private const Atomic<i64> heardFrom = Atomic<i64>(0);
 	private const Atomic<bool> over = Atomic<bool>(false);
 	private const Atomic<bool> reading = Atomic<bool>(false);
 	private const Atomic<i64> late = Atomic<i64>(0);
@@ -30,17 +29,10 @@ class PlaybackSignals {
 	/// The number of the last jump that the app asked for. What was read for an earlier one is of no use.
 	@noThrow @realtime @send i64 lastJump { get => self.jump.get(); }
 
-	/// Counts one more jump. The sound before it goes on until its own is there, but for `isSilent` nothing does.
-	@noThrow @realtime @send i64 beginJump(bool isSilent) {
-		i64 number = self.jump.add(1) + 1;
-		if (isSilent) {
-			self.heardFrom.set(number);
-		}
-		return number;
+	/// Counts one more jump. The sound before it goes on until its own is there.
+	@noThrow @realtime @send i64 beginJump() {
+		return self.jump.add(1) + 1;
 	}
-
-	/// The first jump whose sound may be heard. The app has paused since the ones before it.
-	@noThrow @realtime @send i64 firstHeard { get => self.heardFrom.get(); }
 
 	/// Whether the app has let go of the player.
 	@noThrow @realtime @send bool isOver { get => self.over.get(); }
@@ -133,11 +125,22 @@ class FileSound {
 	}
 }
 
-/// Mixes `ending` into `now`. It has `left` of `all` frames left until it is silent.
-@dsp void mixEnding(MemoryRange<f32> now, const MemoryRange<f32> ending, i64 left, i64 all, i64 frames) {
-	for (i64 i = 0; i < frames && i < now.length && i < ending.length; i += 1) {
-		f32 gain = f32(Math.max(left - i, 0)) / f32(all);
-		now[i] = now[i] * (1.0 - gain) + ending[i] * gain;
+/// How loud the ending sound still is when `left` of `all` frames of a fade are left.
+@inline @dsp f32 endingGain(i64 left, i64 all) {
+	return f32(Math.max(left, 0)) / f32(all);
+}
+
+/// Fades `sound` in. It has `left` of `all` frames left until it's as loud as it is.
+@dsp void fadeIn(MemoryRange<f32> sound, i64 left, i64 all, i64 frames) {
+	for (i64 i = 0; i < frames && i < sound.length; i += 1) {
+		sound[i] *= 1.0 - endingGain(left - i, all);
+	}
+}
+
+/// Adds `ending` to `sound` while it fades out.
+@dsp void addEnding(MemoryRange<f32> sound, const MemoryRange<f32> ending, i64 left, i64 all, i64 frames) {
+	for (i64 i = 0; i < frames && i < sound.length && i < ending.length; i += 1) {
+		sound[i] += ending[i] * endingGain(left - i, all);
 	}
 }
 
@@ -172,9 +175,11 @@ class FileCallback implements IAudioCallback {
 	private const PlanReader<FileSound> sounds;
 	private const PlaybackSignals signals;
 	private const PlaybackCalls calls;
-	/// The sound that fades out, and for how many more frames.
+	/// The sound that fades out, or nothing after a silence, and for how many more frames that of the last jump fades in.
 	private const Slot<FileSound> before = Slot<FileSound>();
 	private i64 fadeLeft = 0;
+	/// The first jump whose sound may be heard. The stream was silent after those before it.
+	private i64 firstHeard = 0;
 	private const i64 fadeFrames;
 	/// Whether the last block had less sound than it has room for.
 	private bool isLate = false;
@@ -189,38 +194,41 @@ class FileCallback implements IAudioCallback {
 		self.fadeFrames = Math.max(i64(JUMP_SECONDS * sampleRate), 1);
 	}
 
-	/// Goes on with the sound of the last jump, if there is a new one. The one before it fades out, unless the stream has stopped
-	/// since it was heard.
-	@dsp private void takeNext() {
-		FileSound? playing = self.sounds.takeKept();
-		bool cuts = playing != null && playing.jump < self.signals.firstHeard;
-		if (cuts) {
-			FileSound? ending = self.before.take();
-			if (ending != null) {
-				self.sounds.leave(ending);
-			}
-			self.fadeLeft = 0;
+	/// Ends the fade of the last jump, and what fades out in it.
+	@dsp private void endFade() {
+		FileSound? ending = self.before.take();
+		if (ending != null) {
+			self.sounds.leave(ending);
+		}
+		self.fadeLeft = 0;
+	}
+
+	/// Goes on with the sound of the last jump, if there is a new one. The one before it fades out, unless the stream was silent
+	/// since the jump.
+	@dsp private void takeNext(bool isAfterSilence) {
+		if (isAfterSilence) {
+			self.firstHeard = self.signals.lastJump;
+			self.endFade();
 		}
 		FileSound? next = self.fadeLeft == 0 ? self.sounds.tryTakeNext() : null;
 		if (next == null) {
-			if (playing != null) {
-				self.sounds.put(playing);
-			}
 			return;
 		}
+		FileSound? playing = self.sounds.takeKept();
 		if (playing != null) {
-			if (cuts) {
+			if (playing.jump < self.firstHeard) {
 				self.sounds.leave(playing);
 			} else {
 				self.before.put(playing);
-				self.fadeLeft = self.fadeFrames;
 			}
 		}
+		// The stream itself fades in after a silence, and a sound that a newer jump has replaced isn't heard at all.
+		self.fadeLeft = isAfterSilence || next.jump < self.firstHeard ? 0 : self.fadeFrames;
 		self.sounds.put(next);
 	}
 
 	@dsp public void process(AudioBlock block) {
-		self.takeNext();
+		self.takeNext(block.isAfterSilence);
 		FileSound? playing = self.sounds.takeKept();
 		Vector<MemoryRange<f32>> outputs = block.outputs;
 		i64 left = block.stereoLeft;
@@ -228,7 +236,7 @@ class FileCallback implements IAudioCallback {
 		if (playing == null) {
 			return;
 		}
-		if (playing.jump < self.signals.firstHeard) {
+		if (playing.jump < self.firstHeard) {
 			self.sounds.put(playing);
 			return;
 		}
@@ -240,10 +248,14 @@ class FileCallback implements IAudioCallback {
 			for (i64 done = 0; done < block.frames; done += PLAYBACK_PART) {
 				i64 count = Math.min(block.frames - done, PLAYBACK_PART);
 				isLate = !playing.take(count) || isLate;
-				if (ending != null) {
-					ending.take(count);
-					mixEnding(playing.left, ending.left, self.fadeLeft, self.fadeFrames, count);
-					mixEnding(playing.right, ending.right, self.fadeLeft, self.fadeFrames, count);
+				if (self.fadeLeft > 0) {
+					fadeIn(playing.left, self.fadeLeft, self.fadeFrames, count);
+					fadeIn(playing.right, self.fadeLeft, self.fadeFrames, count);
+					if (ending != null) {
+						ending.take(count);
+						addEnding(playing.left, ending.left, self.fadeLeft, self.fadeFrames, count);
+						addEnding(playing.right, ending.right, self.fadeLeft, self.fadeFrames, count);
+					}
 					self.fadeLeft = Math.max(self.fadeLeft - count, 0);
 				}
 				if (left == right) {

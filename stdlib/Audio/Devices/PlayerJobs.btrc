@@ -127,6 +127,9 @@ class PlayerJobs {
 		} catch (IError broken) {
 			self.fail(broken);
 		}
+		if (self.written == start && end.get() == I64_MAX) {
+			return; // There is a newer jump already, whose job comes next. Until then the sound before goes on.
+		}
 		self.sounds.publish(FileSound(ring.takeReader(), end, READ_AHEAD_PARTS * self.partFrames, jump, start));
 	}
 

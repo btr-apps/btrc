@@ -81,7 +81,8 @@ public class AudioPlayer {
 	/// The place in seconds. Writing it jumps there, whether the file plays or not.
 	public IValue<f64> seconds { get => PlayerPlace(self, false); }
 
-	/// The same as a share of the whole file, from 0.0 to 1.0, for a slider that is there before the duration is known.
+	/// The same as a share of the whole file, from 0.0 to 1.0, for a slider. It stays at 0.0 until the duration is known: a window that
+	/// opens where the user stopped last time sets `seconds`.
 	public IValue<f64> share { get => PlayerPlace(self, true); }
 
 	/// Whether the file plays, or will as soon as it's open. It's false again after the end.
@@ -160,7 +161,7 @@ public class AudioPlayer {
 		wanted = length > 0.0 ? Math.min(wanted, length) : wanted;
 		self.ended.value = false;
 		self.place.value = wanted;
-		i64 jump = self.signals.beginJump(!self.stream.isRunning);
+		i64 jump = self.signals.beginJump();
 		if (self.requests.add(PlayerRequest.Jump(jump, wanted), JobPriority.Critical).isNone) {
 			throw StateError("the disk has too much to do: it doesn't answer");
 		}
@@ -186,6 +187,9 @@ public class AudioPlayer {
 				}
 			case PlayerReport.Failed(reason):
 				self.problem.value = reason;
+				if (self.length.peek() == 0.0) {
+					self.stream.stop(); // There is nothing to play.
+				}
 		}
 	}
 
