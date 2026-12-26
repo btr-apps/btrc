@@ -151,10 +151,13 @@ class Guest(Device):
             place: str = ".", there: str = "") -> int:
         """`place` is the folder in `room` where the program starts, and `there` the folder in the guest."""
         there = there or self.folder()
-        files, data = [{"name": "work", "size": -1}], []
-        for file in sorted(room.rglob("*")):
+        brought = Path(program).parent / "Files"  # links to what the app brings
+        found = [(f"work/{file.relative_to(room)}", file) for file in sorted(room.rglob("*"))]
+        found += [(f"Files/{file.relative_to(brought)}", file) for file in sorted(brought.rglob("*", recurse_symlinks=True))]
+        files, data = [{"name": name, "size": -1} for name in ("work", *["Files"] * brought.exists())], []
+        for name, file in found:
             if file.is_dir() or file.is_file():  # and not a link that leads nowhere
-                files.append({"name": f"work/{file.relative_to(room)}", "size": -1 if file.is_dir() else file.stat().st_size})
+                files.append({"name": name, "size": -1 if file.is_dir() else file.stat().st_size})
                 data += [] if file.is_dir() else [file.read_bytes()]
         files.append({"name": f"{program.stem}.exe", "size": len(own := program.read_bytes())})
         asked = json.dumps({"folder": there, "program": f"{there}/{program.stem}.exe", "arguments": arguments, "variables": variables, "place": place,
