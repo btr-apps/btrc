@@ -885,8 +885,8 @@
 [left.Scripting]
 "test_scripting_values.ScriptValues.test_the_host_lets_go_of_a_list_at_any_time" = "a main that isn't a declaration of its own"
 "test_scripting_memory.ScriptMemory.test_a_clock_may_change_a_list_or_call_the_engine_during_a_search" = "aClockMayChangeAListOrCallTheEngineDuringASearch: it ended with exit code 1: btrc: these objects are never freed, because they keep each other: 1 x the function at ScriptMemory/AClockMayChangeAListOrCallTheEngineDuringASearch.btrc:77 -> Vector<ScriptEngine> -> ScriptEngine.machine -> ScriptMachine.p"
-"test_scripting_memory.ScriptMemory.test_a_script_gives_the_same_while_a_search_is_under_way" = "aScriptGivesTheSameWhileASearchIsUnderWay: it didn't end in 10s"
 "test_scripting_memory.ScriptMemory.test_values_that_only_refer_to_each_other_are_freed" = "valuesThatOnlyReferToEachOtherAreFreed: it didn't end in 10s"
+"test_scripting_memory.ScriptMemory.test_a_script_gives_the_same_while_a_search_is_under_way" = "aScriptGivesTheSameWhileASearchIsUnderWay: it didn't end in 10s"
 
 [left.System]
 
