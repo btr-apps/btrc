@@ -165,8 +165,8 @@ tests = [
 ]
 
 [[cannot]]
-why = "looks at this computer: at its numbers for the errors of a name, and Android has others"
-on = ["android", "android-10"]
+why = "looks at this computer: at its numbers for the errors of a name, and each system has its own"
+on = ["android", "android-10", "windows"]
 tests = [
 	"tests.test_net_sockets.TestNames.test_a_name_without_addresses_is_not_found",
 ]
@@ -177,6 +177,13 @@ on = ["android", "android-10", "windows"]
 tests = [
 	"tests.test_net_sockets.TestSockets.test_a_client_that_gave_up_does_not_end_the_listener",
 	"tests.test_net_sockets.TestSockets.test_a_datagram_says_when_it_was_cut",
+]
+
+[[cannot]]
+why = "looks at this computer: at a server of it whose queue is full, and `ssh` takes the connection in its place"
+on = ["windows"]
+tests = [
+	"tests.test_net_limits.TestDefaultDeadlines.test_connect",
 ]
 
 [[cannot]]
@@ -450,6 +457,15 @@ why = "iOS shows one app at a time, and this test runs btrc-drive beside the app
 on = ["iphone"]
 tests = [
 	"tests.test_btrc_drive.TestBtrcDriveAndTestingUI.test_live_e2e_btrc_drive_binary_cli_roi_filmstrip_run_and_mcp",
+]
+
+[[cannot]]
+why = "PipeWire and ALSA are of Linux alone"
+on = ["android", "android-10", "windows", "chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
+tests = [
+	"tests.test_audio_linux.AlsaTests",
+	"tests.test_audio_linux.PipeWireHeaderTests",
+	"tests.test_audio_linux.PipeWireTests",
 ]
 
 [[cannot]]
