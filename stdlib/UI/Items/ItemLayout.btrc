@@ -88,11 +88,9 @@ struct ItemPlaces {
 		return (Math.clamp(first * self.columns, 0, self.count), Math.clamp(end * self.columns, 0, self.count));
 	}
 
-	/// How many items `seen` can return, wherever the view is scrolled to.
-	i64 mostSeen {
-		get {
-			i64 lines = i64(Math.ceil(self.shown / self.step)) + 1 + 2 * SPARE_LINES;
-			return Math.min(self.count, lines * self.columns);
-		}
-	}
+	/// How many items `seen` can return in a list that is long enough, wherever the view is scrolled to.
+	i64 room { get => (i64(Math.ceil(self.shown / self.step)) + 1 + 2 * SPARE_LINES) * self.columns; }
+
+	/// How many it can return in this one.
+	i64 mostSeen { get => Math.min(self.count, self.room); }
 }

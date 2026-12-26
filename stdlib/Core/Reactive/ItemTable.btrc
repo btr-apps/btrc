@@ -1,0 +1,146 @@
+//! ItemTable: the items of a list by their keys, in blocks that other threads can read while the list goes on to change.
+
+import Library.Core.Collections.Handle;
+import Library.Core.Concurrency.Atomic;
+import Library.Core.Error;
+import Library.Core.IError;
+import Library.Core.Math;
+import Library.Core.Memory.{Memory, Storage};
+import Library.Core.Vector;
+
+/// How many items a block has room for. Only the first one of a table begins smaller, since most lists are short.
+const i64 ITEM_BLOCK = 512;
+const i64 FIRST_ROOM = 8;
+
+/// The items of some slots, null for a slot that isn't in use. While it's lent nobody changes it.
+class ItemBlock<T> {
+	private Storage<T?> items;
+	/// How many readers on other threads it's lent to.
+	private Atomic<i64> readers = Atomic<i64>(0);
+
+	/// Room for `room` items, the first of them those of `before`.
+	ItemBlock(i64 room, ItemBlock<T>? before) {
+		Storage<T?> items = Storage.filled<T?>(room, null);
+		for (i64 i = 0; before != null && i < before.room; i += 1) {
+			Memory.replace(items, items.start, i, before.get(i));
+		}
+		self.items = items;
+	}
+
+	@inline @realtime @send i64 room { get => self.items.count; }
+
+	/// The item in a slot of this block, which has to be below `room`.
+	@inline @realtime @send T? get(i64 at) {
+		return Memory.read(self.items.start, at);
+	}
+
+	void set(i64 at, T? item) {
+		Memory.replace(self.items, self.items.start, at, item);
+	}
+
+	@inline @realtime @noThrow @send void lend() {
+		self.readers.add(1, MemoryOrder.Relaxed);
+	}
+
+	/// A reader is done with it, on whatever thread.
+	@inline @realtime @noThrow @send void giveBack() {
+		self.readers.sub(1, MemoryOrder.Release);
+	}
+
+	@inline @realtime @noThrow bool isLent { get => self.readers.get(MemoryOrder.Acquire) != 0; }
+}
+
+/// The items of a list, each in a slot that it keeps while it's there.
+///
+/// Another thread gets the blocks themselves, and no copy of the items. A change of an item makes a new block if somebody still reads the
+/// old one, so it never waits, and it copies at most 512 items however many there are.
+class ItemTable<T> {
+	private HandleAllocator<T> slots = HandleAllocator<T>();
+	private Vector<ItemBlock<T>> blocks = [];
+
+	ItemTable() {}
+
+	/// How many slots were ever given out.
+	@inline i64 slotCount { get => self.slots.slotCount; }
+
+	/// Whether the item of `key` is still here.
+	@inline bool isValid(Handle<T> key) {
+		return self.slots.isValid(key);
+	}
+
+	/// The item of `key`, or null for any other key.
+	T? get(Handle<T> key) {
+		i64 slot = self.slots.slotOf(key);
+		return slot < 0 ? null : self.blockAt(slot / ITEM_BLOCK).get(slot % ITEM_BLOCK);
+	}
+
+	/// The block with the items of the slots from `number * ITEM_BLOCK` on, which were all given out. One that goes from item to item asks
+	/// for it once.
+	@inline @noThrow ItemBlock<T> blockAt(i64 number) {
+		return Memory.read(self.blocks.storage.start, number);
+	}
+
+	/// The blocks, for a reader on another thread, which gives each of them back.
+	Vector<ItemBlock<T>> lend() {
+		Vector<ItemBlock<T>> lent = self.blocks.clone();
+		for block in lent {
+			block.lend();
+		}
+		return lent;
+	}
+
+	/// Has a block for the slot that nobody else reads. After this a change of the slot's item needs no memory.
+	private void own(i64 slot) {
+		i64 number = slot / ITEM_BLOCK;
+		i64 at = slot % ITEM_BLOCK;
+		if (number == self.blocks.length) {
+			self.blocks.push(ItemBlock<T>(number == 0 ? FIRST_ROOM : ITEM_BLOCK, null));
+		}
+		ItemBlock<T> block = self.blocks[number];
+		if (at >= block.room || block.isLent) {
+			i64 room = at < block.room ? block.room : Math.min(ITEM_BLOCK, Math.max(at + 1, block.room * 2));
+			self.blocks[number] = ItemBlock<T>(room, block);
+		}
+	}
+
+	/// Makes ready what `set` needs for these keys, so that it can't fail in the middle of them.
+	void prepare(Vector<Handle<T>> keys) {
+		for key in keys {
+			if (self.slots.isValid(key)) {
+				self.own(key.slot);
+			}
+		}
+	}
+
+	/// Puts an item in a free slot, and returns its key.
+	Handle<T> insert(T item) {
+		Handle<T> key = self.slots.allocate();
+		try {
+			self.own(key.slot);
+		} catch (IError withoutMemory) {
+			self.slots.release(key);
+			throw withoutMemory;
+		}
+		self.blockAt(key.slot / ITEM_BLOCK).set(key.slot % ITEM_BLOCK, item);
+		return key;
+	}
+
+	/// Replaces the item of `key`, if it's still here.
+	void set(Handle<T> key, T item) {
+		if (self.slots.isValid(key)) {
+			self.own(key.slot);
+			self.blockAt(key.slot / ITEM_BLOCK).set(key.slot % ITEM_BLOCK, item);
+		}
+	}
+
+	/// Takes the item of `key` out. If there's no memory for a block of its own, the item ends when another one gets the slot.
+	@noThrow void remove(Handle<T> key) {
+		if (!self.slots.release(key)) {
+			return;
+		}
+		try {
+			self.own(key.slot);
+			self.blockAt(key.slot / ITEM_BLOCK).set(key.slot % ITEM_BLOCK, null);
+		} catch (IError withoutMemory) {}
+	}
+}

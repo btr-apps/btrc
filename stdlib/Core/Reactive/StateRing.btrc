@@ -14,6 +14,7 @@
 import Library.Core.Collections.Handle;
 import Library.Core.Math;
 import Library.Core.Collections.RingWindow;
+import Library.Core.Memory.{Memory, Storage};
 import Library.Core.Reactive.{Filtered, ItemSource};
 import Library.Core.Reactive.State;
 import Library.Core.Reactive.StateList;
@@ -22,16 +23,13 @@ import Library.Core.Vector;
 /// The last items that were added, as many as it has room for. When it's full, the oldest one goes. Adding one takes the
 /// same time however many there are.
 public class StateRing<T> extends ItemSource<T> implements IItems<T> {
-	private RingWindow<T> items;
 	private RingWindow<Handle<T>> keys;
-	private HandleAllocator<T> allocator = HandleAllocator<T>();
-	/// The number of the item of each slot of the allocator. The first item that was ever added has 0.
+	/// The number of the item of each slot of the table. The first item that was ever added has 0.
 	private Vector<i64> numberOfSlot = [];
 
 	/// Room for `capacity` items.
 	public StateRing(i64 capacity) {
 		super();
-		self.items = RingWindow<T>(capacity);
 		self.keys = RingWindow<Handle<T>>(capacity);
 	}
 
@@ -39,7 +37,7 @@ public class StateRing<T> extends ItemSource<T> implements IItems<T> {
 	@range(min = 0) public i64 length {
 		get {
 			self.follow();
-			return self.items.length;
+			return self.keys.length;
 		}
 	}
 
@@ -52,7 +50,7 @@ public class StateRing<T> extends ItemSource<T> implements IItems<T> {
 
 	public T get(i64 index) {
 		self.follow();
-		return self.items.get(index);
+		return self.valueOf(self.keys.get(index));
 	}
 
 	public Handle<T> keyAt(i64 index) {
@@ -71,27 +69,26 @@ public class StateRing<T> extends ItemSource<T> implements IItems<T> {
 	}
 
 	/// These items, which are always known in full.
-	public IItems<T> soFar { get => self; }
-
-	override i64 count() {
-		return self.items.length;
+	public IItems<T> soFar(i64 first, i64 count) {
+		return self;
 	}
 
-	override i64 slotCount() {
-		return self.allocator.slotCount;
+	override i64 count() {
+		return self.keys.length;
 	}
 
 	override Handle<T> at(i64 place) {
 		return self.keys.get(place);
 	}
 
-	override i64 find(Handle<T> key) {
-		i64 slot = self.allocator.slotOf(key);
-		return slot >= 0 && slot < self.numberOfSlot.length ? self.numberOfSlot[slot] - self.items.totalPushed + self.items.length : -1;
+	override void copyKeys(i64 from, i64 end, Storage<Handle<T>> keys, i64 at) {
+		for (i64 place = from; place < end; place += 1) {
+			Memory.write(keys.start, at + place - from, self.keys.get(place));
+		}
 	}
 
-	override T valueOf(Handle<T> key) {
-		return self.items.get(self.find(key));
+	override i64 find(Handle<T> key) {
+		return self.table.isValid(key) ? self.numberOfSlot[key.slot] - self.keys.totalPushed + self.keys.length : -1;
 	}
 
 	override i64 revisionOf(Handle<T> key) {
@@ -99,24 +96,23 @@ public class StateRing<T> extends ItemSource<T> implements IItems<T> {
 	}
 
 	override i64 lastRevision() {
-		return self.items.totalPushed - 1;
+		return self.keys.totalPushed - 1;
 	}
 
 	/// Adds an item at the end, and returns its key.
 	public Handle<T> add(T item) {
 		// What needs memory comes first, so that the ring stays as it is without it.
-		self.numberOfSlot.resize(Math.max(self.numberOfSlot.length, self.allocator.slotCount + 1), -1);
-		Handle<T> key = self.allocator.allocate();
+		self.numberOfSlot.resize(Math.max(self.numberOfSlot.length, self.table.slotCount + 1), -1);
+		Handle<T> key = self.table.insert(item);
 		Handle<T>? oldest = self.keys.isFull ? self.keys.oldest() : null;
-		if (oldest != null) {
-			self.allocator.release(oldest);
-			self.changes?.add(oldest.bits, isMove = true);
-		}
-		self.numberOfSlot[key.slot] = self.items.totalPushed;
-		self.items.push(item);
+		self.numberOfSlot[key.slot] = self.keys.totalPushed;
 		self.keys.push(key);
+		if (oldest != null) {
+			self.changes?.add(oldest.bits, isMove = true);
+			self.table.remove(oldest);
+		}
 		self.changes?.add(key.bits, isMove = true);
-		self.version.value = self.items.totalPushed;
+		self.version.value = self.keys.totalPushed;
 		return key;
 	}
 

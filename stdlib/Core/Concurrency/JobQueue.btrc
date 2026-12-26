@@ -582,7 +582,7 @@ class JobSlots<T> implements IJobSource {
 	}
 
 	/// Takes back each job that waits, as `cancel` does.
-	@noThrow @send private void dropAll() {
+	@noThrow @send void dropAll() {
 		i64 used = Math.min(self.ends.get(FRESH, MemoryOrder.Acquire), self.capacity);
 		for (i64 slot = 0; slot < used; slot += 1) {
 			while ((self.cellOf(slot, STATE) & WAITS) != 0) {
