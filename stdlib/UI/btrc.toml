@@ -634,7 +634,6 @@ dwSize = "size"
 
 [native.bindings.overrides]
 InitCommonControlsEx = { status = "none", parameters = { arg0 = "handle:INITCOMMONCONTROLSEX" } }
-DefSubclassProc = { blocking = "", parameters = { arg0 = "as:u64" } }
 
 # Windows calls it on the thread of the window with each message for one of the program's windows.
 [[native.bindings.callbacks]]

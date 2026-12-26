@@ -248,18 +248,18 @@ class Win32Controls {
 				return 1;
 			case WM_PAINT:
 				RECT size = GetClientRect(control);
-				i64 top = passToControl(number, LB_GETTOPINDEX, 0, 0);
-				i64 chosen = passToControl(number, LB_GETCURSEL, 0, 0);
-				f64 row = f64(passToControl(number, LB_GETITEMHEIGHT, 0, 0)) / scale;
+				i64 top = passToControl(control, LB_GETTOPINDEX, 0, 0);
+				i64 chosen = passToControl(control, LB_GETCURSEL, 0, 0);
+				f64 row = f64(passToControl(control, LB_GETITEMHEIGHT, 0, 0)) / scale;
 				self.paintWith(control, size.right, size.bottom, scale, (painter, area) => {
 					self.look.list(painter, tree, node, area, top, chosen, row);
 				});
 				return 0;
 			case WM_MOUSEMOVE, WM_KEYDOWN, WM_VSCROLL, WM_MOUSEWHEEL, LB_SETCURSEL, LB_SETTOPINDEX:
 				// The list would draw the row that it changes at once, as Windows 95 did.
-				passToControl(number, WM_SETREDRAW, 0, 0);
-				i64 answer = passToControl(number, message, first, second);
-				passToControl(number, WM_SETREDRAW, 1, 0);
+				passToControl(control, WM_SETREDRAW, 0, 0);
+				i64 answer = passToControl(control, message, first, second);
+				passToControl(control, WM_SETREDRAW, 1, 0);
 				InvalidateRect(control, 0);
 				return answer;
 			default:

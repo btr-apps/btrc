@@ -288,7 +288,7 @@ public class Win32Backend implements IUIBackend {
 
 	/// Lets Windows handle a message, and then draws a control again that may look another way now.
 	private i64 passOn(HWND control, u32 message, u64 first, i64 second, bool isDrawn) {
-		i64 answer = passToControl(control.rawAddress(), message, first, second);
+		i64 answer = passToControl(control, message, first, second);
 		if (isDrawn) {
 			InvalidateRect(control, 0);
 		}

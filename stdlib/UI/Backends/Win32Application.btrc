@@ -86,9 +86,9 @@ class Win32Application implements IUIApplication {
 					return 0;
 				case WM_SETTINGCHANGE, WM_SYSCOLORCHANGE, WM_DWMCOLORIZATIONCOLORCHANGED:
 					self.takeChoices();
-					return passToControl(window, message, first, second);
+					return passToWindow(window, message, first, second);
 				default:
-					return passToControl(window, message, first, second);
+					return passToWindow(window, message, first, second);
 			}
 		} catch (IError error) {
 			self.program?.keep(error);
