@@ -4,6 +4,7 @@
 import Library.Core.Bytes.Bytes;
 import Library.GPU.Command;
 import Library.GPU.Device;
+import Library.GPU.DeviceLoss;
 import Library.GPU.FrameClock;
 import Library.GPU.RawVulkan;
 import Library.GPU.RenderPassDesc;
@@ -172,7 +173,7 @@ VkQueryPool createVkTimestampPool(VkDevice dev) {
 
 /// The device's queue. It numbers submissions with consecutive serials, maps them to the caller's
 /// tickets, and frees slots and closed resources once the GPU has finished with them.
-class VkSubmitQueue {
+class VkSubmitQueue implements IGPULossReader {
 	VkOpenDevice gpu;
 	VkSyncRecorder sync;
 	Vector<VkSubmitSlot> slots;
@@ -210,6 +211,19 @@ class VkSubmitQueue {
 		self.waits = waitArray;
 		self.signals = signalArray;
 		self.submitInfo = si;
+	}
+
+	/// A call on a lost device can end with another error, as a present does whose surface went with it. So a fence is
+	/// asked too. Nothing was submitted before the first one exists.
+	public PlatformError? lossBehind(PlatformError failure) {
+		if (failure.code == VK_ERROR_DEVICE_LOST) {
+			return failure;
+		}
+		if (self.slots.isEmpty) {
+			return null;
+		}
+		i32 status = vkGetFenceStatus(self.gpu.device, self.slots[0].fence);
+		return status == VK_ERROR_DEVICE_LOST ? vulkanFailure("vkGetFenceStatus", status) : null;
 	}
 
 	private VkSubmitSlot? slotOf(i64 serial) {

@@ -90,7 +90,7 @@ GPULimits describeVkLimits(VkPhysicalDeviceLimits told, VkDeviceLimits limits) {
 }
 
 /// Everything `openVkDevice` created or found; `VulkanBackend` owns it from then on.
-class VkOpenDevice implements IGPULossReader {
+class VkOpenDevice {
 	VkInstance instance;
 	VkPhysicalDevice physical;
 	VkDevice device;
@@ -116,10 +116,6 @@ class VkOpenDevice implements IGPULossReader {
 		self.promised = promised;
 		self.info = info;
 		self.canPresent = canPresent;
-	}
-
-	public PlatformError? lossBehind(PlatformError failure) {
-		return failure.code == VK_ERROR_DEVICE_LOST ? failure : null;
 	}
 }
 

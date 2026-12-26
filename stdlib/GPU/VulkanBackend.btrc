@@ -45,7 +45,7 @@ public class VulkanBackend implements IGPUBackend {
 		table.features.vertexStorageWrites = gpu.limits.vertexStorageWrites;
 		table.features.pixelStorageWrites = gpu.limits.pixelStorageWrites;
 		table.features.preservesNaN = (gpu.limits.floatModes & floatModeBit(SPV_MODE_SIGNED_ZERO_INF_NAN_PRESERVE, 32)) != 0;
-		table.loss.reader = gpu;
+		table.loss.reader = queue;
 		self.resources = table;
 		self.objects = objects;
 		self.submits = queue;
@@ -346,6 +346,7 @@ public class VulkanBackend implements IGPUBackend {
 		for swapchain in self.objects.swapchains.slots {
 			swapchain?.close();
 		}
+		self.resources.loss.reader = null;
 		self.isClosed = true;
 		self.objects.closed = true;
 		if (!self.submits.waitForEnd()) {
