@@ -1,0 +1,274 @@
+//! PlayerJobs: what the jobs of an `AudioPlayer` do with its file, one after the other and never on the main thread.
+
+import Library.Audio.AudioReader;
+import Library.Audio.Devices.AudioDevice;
+import Library.Audio.Devices.AudioFileBytes;
+import Library.Audio.Devices.AudioRing;
+import Library.Audio.Devices.AudioStream;
+import Library.Audio.Devices.EngineJobs;
+import Library.Audio.Devices.FilePlayback;
+import Library.Audio.Devices.StreamSignals;
+import Library.Audio.Realtime.PlanSwitch;
+import Library.Core.Concurrency.{Atomic, AtomicSlot, JobQueue, JobTable, MainQueue};
+
+/// How much sound waits for the audio thread. A disk that sleeps or a computer with a lot to do may take that long.
+const f64 READ_AHEAD_SECONDS = 2.0;
+/// How many parts that is. A jump is heard once the first of them is there.
+const i64 READ_AHEAD_PARTS = 16;
+/// How many requests can wait. The jobs drop all jumps but the last one.
+const i64 PLAYER_REQUEST_ROOM = 256;
+
+/// What the jobs do.
+enum PlayerRequest {
+	/// Comes first: opens the file, and has the engine open the stream. It has the queue, for the audio thread.
+	Open(UnstartedJobQueue<PlayerRequest> queue),
+	/// The sound before the audio thread gets shorter.
+	ReadOn,
+	/// Goes to a place in seconds.
+	Jump(i64 number, f64 seconds),
+	/// The app has let go of the player.
+	End,
+}
+
+/// What the main thread gets to know.
+enum PlayerReport {
+	Opened(f64 seconds, f64 sampleRate),
+	/// The signals have a new place.
+	Place,
+	/// The last sample of a jump has passed the speaker.
+	Ended(i64 jump),
+	Failed(string reason),
+}
+
+/// The file of a player, and the sound that was read of it last.
+class PlayerJobs {
+	static JobTable<PlayerJobs> all = JobTable<PlayerJobs>();
+	private const IAudioReader reader;
+	private const PlaybackSignals signals;
+	private const MainSender<PlayerReport> reports;
+	/// The queue lives as long as this does, also when the main thread has dropped it: its last job closes the file.
+	private const UnstartedJobQueue<PlayerRequest> requests;
+	/// The audio thread's end is in the callback.
+	private const PlanSwitch<FileSound> sounds;
+	/// The end of the ring that sound goes in, for the last jump.
+	private AudioRingWriter? writer = null;
+	private Atomic<i64> end = Atomic<i64>(0);
+	private i64 jump = -1;
+	/// The frame after the last one that went in.
+	private i64 written = 0;
+	/// A part of the file, a range for each channel, and then for both sides.
+	private const i64 partFrames;
+	private const Vector<MemoryRange<f32>> part;
+	private const Vector<MemoryRange<f32>> sides;
+	private const Vector<(f32, f32)> gains;
+
+	PlayerJobs(@exclusive IAudioReader reader, @exclusive PlanSwitch<FileSound> sounds, PlaybackSignals signals, MainSender<PlayerReport> reports, UnstartedJobQueue<PlayerRequest> requests) {
+		Vector<MemoryRange<f32>> part = [];
+		self.reader = reader;
+		self.sounds = sounds;
+		self.signals = signals;
+		self.reports = reports;
+		self.requests = requests;
+		i64 partFrames = Math.max(i64(READ_AHEAD_SECONDS * reader.sampleRate) / READ_AHEAD_PARTS, 1);
+		self.partFrames = partFrames;
+		for (i64 c = 0; c < reader.channels; c += 1) {
+			part.push(MemoryRange.allocate<f32>(partFrames));
+		}
+		self.part = part;
+		self.sides = [MemoryRange.allocate<f32>(partFrames), MemoryRange.allocate<f32>(partFrames)];
+		self.gains = stereoGains(positionsOfSpeakers(reader.speakers, reader.channels));
+	}
+
+	/// Does what the main thread or the audio thread asks for, which one job at a time does.
+	@send static void answer(i64 number, PlayerOpening opening, @exclusive PlayerRequest request) {
+		PlayerJobs? player = PlayerJobs.all.tryTake(number);
+		if (opening.signals.isOver) {
+			return; // The file is closed here.
+		}
+		switch (request) {
+			case PlayerRequest.Open(queue):
+				player = opening.open(queue);
+				if (opening.signals.lastJump == 0) {
+					player?.goTo(0, 0.0);
+				}
+			case PlayerRequest.ReadOn:
+				opening.signals.beginReading();
+			case PlayerRequest.Jump(jump, seconds):
+				if (player != null && jump == opening.signals.lastJump) {
+					player.goTo(jump, seconds);
+				}
+			case PlayerRequest.End:
+				break;
+		}
+		if (player != null) {
+			player.readOn(READ_AHEAD_PARTS);
+			PlayerJobs.all.put(number, player);
+		}
+	}
+
+	/// What was read before is still played.
+	private void fail(IError broken) {
+		self.end.set(self.written, MemoryOrder.Release);
+		self.reports.send(PlayerReport.Failed(broken.message()));
+	}
+
+	/// Begins again at a place, with sound that the audio thread takes as soon as the first part is there.
+	void goTo(i64 jump, f64 seconds) {
+		i64 start = Math.clamp(i64(Math.round(seconds * self.reader.sampleRate)), 0, self.reader.frameCount);
+		Atomic<i64> end = Atomic<i64>(I64_MAX);
+		AudioRing ring = AudioRing(2, READ_AHEAD_PARTS * self.partFrames);
+		self.writer = ring.takeWriter();
+		self.end = end;
+		self.jump = jump;
+		self.written = start;
+		try {
+			self.reader.seek(start);
+			self.readOn(1);
+		} catch (IError broken) {
+			self.fail(broken);
+		}
+		if (self.written == start && end.get() == I64_MAX) {
+			return; // There is a newer jump already, whose job comes next. Until then the sound before goes on.
+		}
+		self.sounds.publish(FileSound(ring.takeReader(), end, READ_AHEAD_PARTS * self.partFrames, jump, start));
+	}
+
+	/// Reads as many parts as there is room for, but not more than `most`, and stops when there is a newer jump.
+	private void readOn(i64 most) {
+		AudioRingWriter? writer = self.writer;
+		if (writer == null || self.end.get() != I64_MAX) {
+			return;
+		}
+		try {
+			for (i64 i = 0; i < most && self.jump == self.signals.lastJump && !self.signals.isOver && writer.availableWrite >= self.partFrames; i += 1) {
+				i64 count = self.reader.read(self.part, 0, self.partFrames);
+				self.mix(count);
+				self.written += writer.put(self.sides, count);
+				if (self.written >= self.reader.frameCount || count == 0) {
+					self.end.set(self.written, MemoryOrder.Release);
+					return;
+				}
+			}
+		} catch (IError broken) {
+			self.fail(broken);
+		}
+	}
+
+	private void mix(i64 frames) {
+		MemoryRange<f32> left = self.sides[0];
+		MemoryRange<f32> right = self.sides[1];
+		left.fillRange(0.0, 0, frames);
+		right.fillRange(0.0, 0, frames);
+		for (i64 c = 0; c < self.part.length; c += 1) {
+			MemoryRange<f32> channel = self.part[c];
+			var (toLeft, toRight) = self.gains[c];
+			for (i64 i = 0; i < frames; i += 1) {
+				left[i] += channel[i] * toLeft;
+				right[i] += channel[i] * toRight;
+			}
+		}
+	}
+}
+
+/// All that the first job of a player needs. Any thread can use it.
+class PlayerOpening {
+	private const string path;
+	private const PlaybackSignals playback;
+	private const MainSender<PlayerReport> reports;
+	/// Tells the main thread from the audio thread, which can only give a job.
+	private const UnstartedJobQueue<PlayerReport> news;
+	private const EngineOrders engine;
+
+	PlayerOpening(string path, PlaybackSignals playback, MainSender<PlayerReport> reports, UnstartedJobQueue<PlayerReport> news, EngineOrders engine) {
+		self.path = path;
+		self.playback = playback;
+		self.reports = reports;
+		self.news = news;
+		self.engine = engine;
+	}
+
+	@noThrow @realtime @send PlaybackSignals signals { get => self.playback; }
+
+	/// Opens the file and then the stream, which runs at the file's rate. It's `null` when the file can't be read, and the main
+	/// thread knows why.
+	@exclusive @send PlayerJobs? open(UnstartedJobQueue<PlayerRequest> queue) {
+		try {
+			IAudioReader reader = openAudio(AudioFileBytes(self.path));
+			f64 sampleRate = reader.sampleRate;
+			PlanSwitch<FileSound> sounds = PlanSwitch<FileSound>();
+			UnstartedJobQueue<PlayerReport> news = self.news;
+			PlaybackCalls calls = PlaybackCalls(() => !queue.add(PlayerRequest.ReadOn, JobPriority.Critical).isNone, () => !news.add(PlayerReport.Place).isNone, (i64 jump) => !news.add(PlayerReport.Ended(jump)).isNone);
+			FileCallback callback = FileCallback(sounds.takeReader(), self.playback, sampleRate, calls);
+			self.reports.send(PlayerReport.Opened(f64(reader.frameCount) / sampleRate, sampleRate));
+			PlayerJobs player = PlayerJobs(reader, sounds, self.playback, self.reports, queue);
+			self.engine.open(AudioStreamConfig(output = AudioEndpoint(), sampleRate = sampleRate), callback);
+			return player;
+		} catch (IError broken) {
+			self.reports.send(PlayerReport.Failed(broken.message()));
+			return null;
+		}
+	}
+}
+
+/// How the sound of each position gets to both sides: the front as it is, the centre at half its power to each, the sides and the
+/// back at half their power to their own, and nothing of the low effects (ITU-R BS.775). It's divided by what a side gets
+/// at most, so that it can't be too loud.
+Vector<(f32, f32)> stereoGains(Vector<AudioChannelPosition> positions) {
+	Vector<(f32, f32)> gains = [];
+	f32 left = 0.0;
+	f32 right = 0.0;
+	for position in positions {
+		var (l, r) = stereoGain(position);
+		gains.push((l, r));
+		left += l;
+		right += r;
+	}
+	f32 most = Math.max(Math.max(left, right), 1.0);
+	for (i64 i = 0; i < gains.length; i += 1) {
+		var (l, r) = gains[i];
+		gains[i] = (l / most, r / most);
+	}
+	return gains;
+}
+
+(f32, f32) stereoGain(AudioChannelPosition position) {
+	const f32 half = 0.70710678;
+	switch (position) {
+		case AudioChannelPosition.Mono:
+			return (1.0, 1.0);
+		case AudioChannelPosition.FrontLeft:
+			return (1.0, 0.0);
+		case AudioChannelPosition.FrontRight:
+			return (0.0, 1.0);
+		case AudioChannelPosition.LowFrequency, AudioChannelPosition.LowFrequency2:
+			return (0.0, 0.0);
+		case AudioChannelPosition.BackLeft, AudioChannelPosition.SideLeft, AudioChannelPosition.FrontLeftOfCenter, AudioChannelPosition.TopFrontLeft, AudioChannelPosition.TopBackLeft:
+			return (half, 0.0);
+		case AudioChannelPosition.BackRight, AudioChannelPosition.SideRight, AudioChannelPosition.FrontRightOfCenter, AudioChannelPosition.TopFrontRight, AudioChannelPosition.TopBackRight:
+			return (0.0, half);
+		default:
+			return (half, half);
+	}
+}
+
+/// The positions that a speaker mask gives to the channels of a file. Without one, or with one that has too few, the first two are
+/// left and right.
+Vector<AudioChannelPosition> positionsOfSpeakers(u32 speakers, i64 channels) {
+	Vector<AudioChannelPosition> all = speakerMaskPositions();
+	Vector<AudioChannelPosition> found = [];
+	for (i64 bit = 0; bit < all.length && found.length < channels; bit += 1) {
+		if ((speakers >> u32(bit) & 1) != u32(0)) {
+			found.push(all[bit]);
+		}
+	}
+	if (channels == 1) {
+		return [AudioChannelPosition.Mono];
+	}
+	if (found.length < channels) {
+		found = [AudioChannelPosition.FrontLeft, AudioChannelPosition.FrontRight];
+	}
+	while (found.length < channels) {
+		found.push(AudioChannelPosition.LowFrequency);
+	}
+	return found;
+}

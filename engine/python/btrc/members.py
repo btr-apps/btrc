@@ -314,6 +314,8 @@ class Members(Inference):
         elif parameter.takes == "Variable":
             made = core.values[index] = self.table.declare(value, type, not self.in_body)
             made.immutable, made.weak = parameter.has("immutable"), feature.weak
+            if made.immutable and self.in_body:
+                made.const_value = next((self.exact(each) for each in core.values if isinstance(each, Core)), None)
             if feature.kind == self.language.top:
                 made.module = self.table.module
             elif not self.in_body and feature.kind not in self.language.structural:

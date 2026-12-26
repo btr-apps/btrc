@@ -23,7 +23,7 @@ from .inference import Core
 from .loader import TYPE, VALUE
 from .members import Members
 from .parser import LEAF, MANY, NODE, PARAMETER
-from .reader import Parameter
+from .reader import LENGTH, Parameter
 from .symbol_table import CheckError, Expansion, Local, Word, resolved
 from .type_names import constant
 
@@ -303,8 +303,7 @@ class Flow(Members):
         """A node of a feature that no program writes, which the checker adds itself."""
         made = Core(feature, values, word)
         made.types.update(types)
-        made = self.fitted(made, None)
-        if isinstance(made, CheckError):
+        if isinstance(made := self.fitted(made, None), CheckError):
             raise made
         return self.commit(made)
 
@@ -360,16 +359,18 @@ class Flow(Members):
                             0 if variable(target) else -1])
 
     def filter_overloads(self, over: list, pattern: int, given: list) -> tuple:
-        """Partitions overloads into fast-matching and generic-head-mismatched groups."""
-        heads = self.language.pattern_heads[pattern]
-        if not heads or len(over) != len(heads):
+        """Partitions overloads into fast-matching and generic-head-mismatched groups. A name is a variable or a
+        function, or else the length that a type parameter stands for."""
+        if over and over[0][0] is self.language.reads:
+            used = [each for each in over if all(one.takes != "TypeName" for one in each[0].parameters)]
+            named = isinstance(given[0], Word) and self.types.get(self.table.type_names.get(given[0].text))
+            return (used, over) if named and LENGTH in named.categories else (used,)
+        if not (heads := self.language.pattern_heads[pattern]) or len(over) != len(heads):
             return (over,)
-        fast, rest = [], []
-        for item, h in zip(over, heads):
-            other = any(isinstance(g := given[p], Core) and (
-                not g.type.startswith(pf) if g.type else g.category is not None and g.category not in cats)
-                for p, pf, cats in h)
-            (rest if other else fast).append(item)
+        others = [any(isinstance(g := given[p], Core) and (
+            not g.type.startswith(pf) if g.type else g.category is not None and g.category not in cats)
+            for p, pf, cats in h) for h in heads]
+        fast, rest = ([each for each, other in zip(over, others) if other is late] for late in (False, True))
         return (fast, rest) if fast and rest else (over,)
 
 
@@ -494,14 +495,11 @@ def within(core: Core, wanted: Callable[[Parameter], bool]) -> Core | None:
 
 def escapes(code: Core | list, breaks: bool = True, continues: bool = True) -> bool:
     """Whether `code` has an uncaptured @exits targeting outside `code` (`breaks` or `continues`)."""
-    if not (breaks or continues):
-        return False
     for item in code if isinstance(code, list) else [code]:
         if not isinstance(item, Core) or item.values is None:
             continue
-        if (lv := item.feature.annotation("exits")) is not None:
-            if continues if "loop" in lv.words() else breaks:
-                return True
+        if (lv := item.feature.annotation("exits")) and (continues if "loop" in lv.words() else breaks):
+            return True
         for param, val in zip(item.feature.parameters, item.values):
             if not param.has("loop") and isinstance(val, (Core, list)) and escapes(
                     val, breaks and item.feature.scrutinee is None, continues):
@@ -509,9 +507,24 @@ def escapes(code: Core | list, breaks: bool = True, continues: bool = True) -> b
     return False
 
 
+def always(condition: Core, truth: bool) -> bool:
+    """Whether a condition is `truth` each time, because it's written so: as `true`, or as `a && b` of two such."""
+    logic = condition.feature.logic
+    if logic == "negation":
+        return always(condition.values[0], not truth)
+    met = (always(each, truth) for each in condition.values if logic)
+    return all(met) if logic == ("conjunction" if truth else "disjunction") else any(met)
+
+
+def loop_test(loop: Core) -> Core:
+    """The condition of a loop."""
+    return next(value for parameter, value in operands(loop) if parameter.takes == "value" and parameter.guard is None)
+
+
 def ends(code: Core | list, leaves: str = "") -> bool:
     """Whether no code runs after this code: `""` means leaves the function, `"loop"` means
-    leaves the function or enclosing loop, and `"any"` includes leaving an enclosing branch."""
+    leaves the function or enclosing loop, and `"any"` includes leaving an enclosing branch. Nothing runs after a
+    loop whose condition always holds and that has no `break`."""
     if isinstance(code, list):
         return any(ends(each, leaves) for each in code)
     if leaves and (lv := code.feature.annotation("exits")) is not None and (leaves == "any" or "loop" in lv.words()):
@@ -519,12 +532,13 @@ def ends(code: Core | list, leaves: str = "") -> bool:
     if code.feature.handles is not None:
         _, g_idx, h_idx, c_idx = code.feature.handles
         cleanup = code.values[c_idx]
-        if cleanup:
-            if ends(cleanup, leaves):
-                return True
-            if leaves != "any" and escapes(cleanup, True, leaves == ""):
-                return False
+        if cleanup and ends(cleanup, leaves):
+            return True
+        if leaves != "any" and escapes(cleanup or [], True, leaves == ""):
+            return False
         return ends(code.values[g_idx], leaves) and all(ends(h, leaves) for h in code.values[h_idx])
+    if code.feature.loops:
+        return always(loop_test(code), True) and not escapes(marked(code, "loop"), continues=False)
     annotation = code.feature.annotation("terminates")
     if annotation is None:
         return False

@@ -614,14 +614,15 @@ void main() {
                         self.assertIn(64, info["added"])  # OuterAligned has 128 bytes, with its AlignedCell at 64
                         self.assertLessEqual({32, 64, 128}, info["multiplied"])
 
-            # Compare #3: GPU `@sizeOf<T>()` and `@alignOf<T>()` across Metal, PTX, SPIR-V, DXIL (E0143 on WGSL).
+            # Compare #3: GPU `@sizeOf<T>()`, `@alignOf<T>()` and `@offsetOf<T>(field)` across Metal, PTX, SPIR-V, DXIL (E0143 on WGSL).
             sz_src = (
                 "@align(64) public struct AlignedCell { public f32 a = 0.0; public f32 b = 0.0; }\n"
                 "public struct OuterAligned { public f32 tag = 0.0; public AlignedCell cell = AlignedCell(0.0, 0.0); }\n"
                 "@gpu(compute)\n"
                 "public void sizes(ReadWriteBuffer<i64> out) {\n"
                 "\tout[0] = @sizeOf<AlignedCell>();\n\tout[1] = @alignOf<AlignedCell>();\n"
-                "\tout[2] = @sizeOf<OuterAligned>();\n\tout[3] = @alignOf<OuterAligned>();\n}\n"
+                "\tout[2] = @sizeOf<OuterAligned>();\n\tout[3] = @alignOf<OuterAligned>();\n"
+                "\tout[4] = @offsetOf<AlignedCell>(b);\n\tout[5] = @offsetOf<OuterAligned>(cell);\n}\n"
             )
             sz_pkg, sz_store = _gpu_pkg(tmp, "GpuSizes", sz_src)
             for tgt in ("metal", "ptx", "spirv", "dxil"):
@@ -633,7 +634,7 @@ void main() {
                         verify_metal_live(out, ("GpuSizes_qKernels_qsizes",))
                     elif tgt == "ptx":
                         [info] = verify_ptx_files(res.outputs).values()
-                        self.assertEqual(re.findall(r"st\.global\.b64 [^;]*, (\d+);", info["text"]), ["64", "64", "128", "64"])
+                        self.assertEqual(re.findall(r"st\.global\.b64 [^;]*, (\d+);", info["text"]), ["64", "64", "128", "64", "4", "64"])
                     elif tgt == "spirv":
                         verify_spirv(Path(out).read_bytes())
                         if spv_val and not in_sandbox():
@@ -645,6 +646,7 @@ void main() {
                         if info["ir"]:
                             self.assertIn("i64 64", info["ir"])
                             self.assertIn("i64 128", info["ir"])
+                            self.assertIn("i64 4,", info["ir"])
             wgsl_sz = run_build(sz_pkg, sz_store, jobs=1, target="wgsl")
             self.assertTrue(any("E0143" in d for d in wgsl_sz.diagnostics), wgsl_sz.diagnostics)
 
@@ -684,7 +686,7 @@ void main() {
                 "enum Color : i32 { Red = 0, Green = 1 }\n"
                 "const f32x2 BASE_V = f32x2(1.5, 2.5);\n"
                 "const i64 SCALAR_K = (1 + 2) * 3 - 4;\n"
-                "struct Pt { public i64 x; public i64 y; }\n"
+                "struct Pt { public i64 x; public i64 y = 4; }\n"
                 "struct GoodStatic {\n"
                 "\tpublic static i64 a = SCALAR_K;\n"
                 "\tpublic static bool b = true && !false;\n"
@@ -697,7 +699,7 @@ void main() {
                 "\tpublic static f32x2 v = BASE_V;\n"
                 "\tpublic static f32x4 v4 = f32x4(1.0);\n"
                 "\tpublic static f32x4x4 m4 = f32x4x4(1.0);\n"
-                "\tpublic static Pt pt = Pt(3, 4);\n"
+                "\tpublic static Pt pt = Pt(3);\n"
                 "}\n"
                 "void main() {\n"
                 "\tf32x4 sum = f32x4(1.0) + f32x4(2.0);\n"
@@ -716,7 +718,7 @@ void main() {
                 ("dot", "struct S { public static f32 d = dot(f32x2(1.0, 2.0), f32x2(3.0, 4.0)); }\n"),
                 ("sqrt", "struct S { public static f32 s = sqrt(4.0); }\n"),
                 ("ternary_struct", "struct P { public i64 x; }\nstruct S { public static P p = true ? P(1) : P(2); }\n"),
-                ("default_arg", "struct P { public i64 x = 1; public i64 y = 2; }\nstruct S { public static P p = P(10); }\n"),
+                ("default_arg", "i64 two() { return 2; }\nstruct P { public i64 x = 1; public i64 y = two(); }\nstruct S { public static P p = P(10); }\n"),
                 ("const_vec_alias",
                  "const f32x4 V2 = f32x4(1.0) + f32x4(2.0);\nstruct S { public static f32x4 g = V2; }\n"),
                 ("const_eq_alias",

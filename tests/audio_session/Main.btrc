@@ -1,0 +1,200 @@
+//! What tests/test_audio_phones.py runs on an iPhone: silent streams, and the notifications that iOS sends for a call, for pulled
+//! headphones and when its audio server starts again.
+
+import AudioSession.RawNotifications;
+import Library.Audio.Devices.{AudioBlock, AudioDevice, AudioDeviceHost, AudioEngine, AudioPurpose, AudioStream, AudioStreamControls};
+import Library.Audio.DSP.AudioMath;
+import Library.Core.Concurrency.{Atomic, MainQueue};
+import Library.Core.Reactive.State;
+import Library.Core.Time.Clock;
+
+class Silent implements IAudioCallback {
+	Silent() {}
+	@dsp public void process(AudioBlock block) {}
+}
+
+/// Waits like a window does, until `isSo`.
+void until(string what, Function<bool()> isSo, Function<string()> state) {
+	i64 end = Clock.monotonicNanos() + 15000000000;
+	while (!isSo()) {
+		if (Clock.monotonicNanos() > end) {
+			throw StateError(f"it never came: {what}: {state()}");
+		}
+		MainThread.waitForValues(4000000);
+	}
+}
+
+/// Sends a notification with numbers.
+void post(string name, Vector<string> keys, Vector<u64> numbers) {
+	AppleRef? center = NSNotificationCenter_defaultCenter();
+	AppleRef? all = NSMutableDictionary_dictionaryWithCapacity(4);
+	AppleRef? text = NSString_stringWithUTF8String(name);
+	for (i64 i = 0; i < keys.length; i += 1) {
+		AppleRef? key = NSString_stringWithUTF8String(keys[i]);
+		AppleRef? number = NSNumber_numberWithUnsignedInteger(numbers[i]);
+		if (all != null && key != null && number != null) {
+			NSMutableDictionary_setObject_forKey(all, number, key);
+		}
+	}
+	if (center != null && text != null) {
+		NSNotificationCenter_postNotificationName_object_userInfo(center, text, null, all);
+	}
+}
+
+/// Plays silence and counts its blocks.
+class Counting implements IAudioCallback {
+	private const Atomic<i64> blocks;
+
+	Counting(Atomic<i64> blocks) {
+		self.blocks = blocks;
+	}
+
+	@dsp public void process(AudioBlock block) {
+		self.blocks.add(1);
+	}
+}
+
+/// What the app's one session is for now.
+string category() {
+	AppleRef? session = AVAudioSession_sharedInstance();
+	AppleRef? name = session == null ? null : AVAudioSession_category(session);
+	return name == null ? "" : NSString_UTF8String(name) || "";
+}
+
+/// Whether a stream goes on: a hundred more blocks come within ten seconds.
+bool goesOn(Atomic<i64> blocks) {
+	i64 before = blocks.get();
+	i64 end = Clock.monotonicNanos() + 10000000000;
+	while (blocks.get() < before + 100 && Clock.monotonicNanos() < end) {
+		Clock.sleepMillis(5);
+	}
+	return blocks.get() >= before + 100;
+}
+
+/// An app can have several engines, each with its own host, and iOS has one session for all of them. The streams are used without an
+/// engine here, because that would open a stream again which iOS has stopped, and nobody would see it.
+void shareTheSession() {
+	AudioDeviceHost game = AudioDeviceHost.system();
+	AudioDeviceHost player = AudioDeviceHost.system();
+	Atomic<i64> blocks = Atomic<i64>(0);
+	AudioStream effects = game.open(AudioStreamConfig(AudioEndpoint(), purpose = AudioPurpose.Game), Counting(blocks));
+	AudioStream? song = null;
+	try {
+		effects.start();
+		Console.print(f"{goesOn(blocks)} {category()}");
+		song = player.open(AudioStreamConfig(AudioEndpoint()), Silent());
+		song.start();
+		Console.print(category()); // A song is heard with the ringer off, which the category of a game doesn't let it.
+		song.close();
+		song = null;
+		Console.print(f"{goesOn(blocks)} {effects.state}");
+	} finally {
+		song?.close();
+		effects.close();
+	}
+}
+
+/// Counts the blocks of a microphone, and those with any sound. It keeps none of it.
+class Hearing implements IAudioCallback {
+	private const Atomic<i64> blocks;
+	private const Atomic<i64> sounds;
+
+	Hearing(Atomic<i64> blocks, Atomic<i64> sounds) {
+		self.blocks = blocks;
+		self.sounds = sounds;
+	}
+
+	@dsp public void process(AudioBlock block) {
+		self.blocks.add(1);
+		if (block.inputs.length > 0) {
+			self.sounds.add(peakOf(block.inputs[0], block.frames) > 0.0 ? 1 : 0);
+		}
+	}
+}
+
+/// A game plays, and then a second engine wants to record. iOS has to change the session for that, and the game goes on. Only an app with
+/// a reason in its Info.plist can do this. If the Mac's user is asked for the microphone, this waits a minute for the answer.
+void recordBesideAGame() {
+	AudioDeviceHost game = AudioDeviceHost.system();
+	Atomic<i64> blocks = Atomic<i64>(0);
+	AudioStream effects = game.open(AudioStreamConfig(AudioEndpoint(), purpose = AudioPurpose.Game), Counting(blocks));
+	AudioStream? voice = null;
+	try {
+		effects.start();
+		Console.print(f"{goesOn(blocks)} {category()}");
+		AudioDeviceHost recorder = AudioDeviceHost.system(records = true);
+		Console.print(category());
+		Atomic<i64> heard = Atomic<i64>(0);
+		Atomic<i64> sounds = Atomic<i64>(0);
+		voice = recorder.open(AudioStreamConfig(output = null, input = AudioEndpoint()), Hearing(heard, sounds));
+		voice.start();
+		Console.print(f"{goesOn(heard)} {goesOn(blocks)} {effects.state} {category()}");
+		i64 end = Clock.monotonicNanos() + 60000000000;
+		while (sounds.get() == 0 && Clock.monotonicNanos() < end) {
+			Clock.sleepMillis(50);
+		}
+		Console.print(f"heard something: {sounds.get() > 0}");
+		voice.close();
+		voice = null;
+		Console.print(f"{goesOn(blocks)} {effects.state}");
+	} finally {
+		voice?.close();
+		effects.close();
+	}
+}
+
+/// Asks for the microphone as an app does. If a person has decided before, iOS answers without a question.
+void askForMicrophone() {
+	AudioEngine audio = AudioEngine();
+	State<string> answer = State<string>("");
+	audio.askForMicrophone((access) => {
+		answer.value = f"{access} '{audio.microphoneFailure}'";
+	});
+	until("an answer", () => answer.value != "", () => answer.value);
+	Console.print(answer.value);
+}
+
+/// With `record` or `ask` this uses the microphone, for which the app needs a reason in its Info.plist and iOS a decision.
+void main(Vector<string> args) {
+	if (args.contains("ask")) {
+		askForMicrophone();
+	} else if (args.contains("record")) {
+		recordBesideAGame();
+	} else {
+		playThroughACall();
+	}
+}
+
+void playThroughACall() {
+	shareTheSession();
+	AudioEngine audio = AudioEngine();
+	AudioStreamControls music = audio.open(AudioStreamConfig(AudioEndpoint()), Silent());
+	AudioStreamControls synth = audio.open(AudioStreamConfig(AudioEndpoint(), purpose = AudioPurpose.Instrument, leastDelay = true), Silent());
+	Function<bool()> bothRun = () => music.state == AudioStreamState.Running && synth.state == AudioStreamState.Running;
+	Function<string()> states = () => f"{music.state} {music.isStarted} '{music.failure}', {synth.state} {synth.isStarted} '{synth.failure}'";
+	music.start();
+	synth.start();
+	until("both", bothRun, states);
+	string kind = "AVAudioSessionInterruptionTypeKey";
+	post("AVAudioSessionInterruptionNotification", [kind], [1]);
+	until("a call", () => music.state == AudioStreamState.Interrupted && synth.state == AudioStreamState.Interrupted, states);
+	Console.print(states());
+	post("AVAudioSessionInterruptionNotification", [kind, "AVAudioSessionInterruptionOptionKey"], [0, 1]);
+	until("its end", bothRun, states);
+	post("AVAudioSessionInterruptionNotification", [kind], [1]);
+	post("AVAudioSessionInterruptionNotification", [kind], [0]);
+	until("the end of another call", () => music.state == AudioStreamState.Stopped && synth.state == AudioStreamState.Running, states);
+	Console.print(states());
+	music.start();
+	until("music again", bothRun, states);
+	post("AVAudioSessionRouteChangeNotification", ["AVAudioSessionRouteChangeReasonKey"], [2]);
+	until("pulled headphones", () => music.state == AudioStreamState.Stopped && synth.state == AudioStreamState.Running, states);
+	Console.print(states());
+	music.start();
+	until("music through the speaker", bothRun, states);
+	post("AVAudioSessionMediaServicesWereResetNotification", [], []);
+	Clock.sleepMillis(300); // The streams open again here.
+	until("both again", bothRun, states);
+	Console.print(states());
+	Console.print("main returns while it plays");
+}
