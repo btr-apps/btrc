@@ -159,16 +159,16 @@ class FirstDraw {
 	private MainQueue<i64>? turns = null;
 	private i64 looks = 0;
 
-	void wait(UISession session, @ui Function<void()> begin) {
+	void wait(UISession session, Function<void()> begin) {
 		self.turns = MainQueue<i64>((_turn) => {
 			@weak(self)?.look(session, begin);
 		});
 		self.look(session, begin);
 	}
 
-	void look(UISession session, @ui Function<void()> begin) {
+	private void look(UISession session, Function<void()> begin) {
 		self.looks += 1;
-		MainSender<i64>? sender = self.turns?.sender;
+		MainSender<i64>? sender = self.turns.sender;
 		if (sender == null || self.looks > MOST_EMPTY || !anyShotOf(session, "").isEven) {
 			begin();
 			return;
@@ -207,6 +207,8 @@ class Try {
 	const Window window;
 	const Vector<(string, View)> parts;
 	const AtomicSlot<Shot> saving;
+	/// 1 when the window has done its own steps. The thread that saves its pictures tells the driver.
+	const Atomic<i64> isReady;
 	UISession? session = null;
 	const FirstDraw first = FirstDraw();
 	Steps? steps = null;
@@ -217,7 +219,8 @@ class Try {
 	/// Whether something changed in the step before, so that this one shows how it looks at rest.
 	bool wasNew = false;
 
-	Try(AtomicSlot<Shot> saving) {
+	Try(AtomicSlot<Shot> saving, Atomic<i64> isReady) {
+		self.isReady = isReady;
 		Commands commands = Commands();
 		State<bool> isOpen = State(false);
 		Sound sound = Sound(commands, ["Speakers", "Headphones", "Studio Monitors"]);
@@ -262,7 +265,7 @@ class Try {
 					Console.print(f"step {step}: {error.message()}");
 				}
 				if (step == OWN_STEPS - 1) {
-					File.writeText(READY, "");
+					self.isReady.set(1);
 				}
 			});
 		});
@@ -658,6 +661,7 @@ void window() {
 	AtomicSlot<Shot> saving = AtomicSlot<Shot>();
 	Atomic<i64> over = Atomic<i64>(0);
 	Atomic<i64> pictures = Atomic<i64>(0);
+	Atomic<i64> isReady = Atomic<i64>(0);
 	VoidTask saver = spawn(() => {
 		bool isLast = false;
 		while (!isLast) {
@@ -666,11 +670,14 @@ void window() {
 			if (next != null) {
 				write(next);
 				pictures.add(1);
+			} else if (isReady.get() == 1) {
+				isReady.set(2);
+				File.writeText(READY, "");
 			}
 			Clock.sleep(Duration.fromMillis(20));
 		}
 	});
-	Try made = Try(saving);
+	Try made = Try(saving, isReady);
 	WinUIApplication system = WinUIApplication();
 	try {
 		system.run(() => made.open(system), null, () => {
