@@ -358,7 +358,14 @@ void main() {
 				isRight = isRight && some.length == 20000;
 			}
 			Console.print(f"from place to place: all right {isRight}");
-			// The item that is asked for comes with the filter, which hasn't found it yet.
+			// The item that is asked for comes with the filter, which hasn't found it yet. How far the scrolls above have come depends on the
+			// threads, and one that is far away comes to the middle, so the view goes to the end first.
+			while (some.isRunning) {
+				MainThread.waitForValues(10000000);
+				session.sync();
+			}
+			session.dispatchEvent(UISyntheticEvent.Scroll(rows.handle, 0.0, 4000000.0));
+			session.sync();
 			end.value = "5";
 			position.scrollTo(list.keyAt(195));
 			session.sync();
