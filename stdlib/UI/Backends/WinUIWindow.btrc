@@ -87,7 +87,8 @@ class WinUIWindow {
 		}
 	}
 
-	f64 scale { get => scaleOf(self.handle); }
+	/// How many pixels are as wide as a point: what WinUI draws with, and before it has drawn anything, what the display has.
+	f64 scale { get => self.content.xamlRoot.rasterizationScale || scaleOf(self.handle); }
 
 	/// How many pictures a second its display shows, or null if Windows doesn't say.
 	f64? refreshRate { get => refreshRateOf(self.handle); }

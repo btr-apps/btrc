@@ -409,6 +409,27 @@ public class Window extends RuntimeObject {
 		}
 	}
 
+	/// Calls `handler` at each `Activated`, until `offActivated` gets the number that this gives.
+	public i64 onActivated(@ui Function<void(RuntimeObject? sender, WindowActivatedEventArgs? args)> handler) {
+		KeptObjectObjectHandler kept = KeptObjectObjectHandler(ObjectObjectHandler((IInspectable? value0, IInspectable? value1) => {
+			try {
+				handler(objectOf(value0), windowActivatedEventArgsOf(value1));
+				return 0;
+			} catch (IError error) {
+				return statusOf(error);
+			}
+		}));
+		i64 token = IWinRT_Microsoft_UI_Xaml_IWindow_add_Activated(self.iWindow(), kept.handler);
+		self.keep("Activated", token, kept);
+		return token;
+	}
+
+	/// Takes a handler of `Activated` away.
+	public void offActivated(i64 token) {
+		IWinRT_Microsoft_UI_Xaml_IWindow_remove_Activated(self.iWindow(), token);
+		self.drop("Activated", token);
+	}
+
 	/// `Title`.
 	public string title {
 		get => textOf(IWinRT_Microsoft_UI_Xaml_IWindow_get_Title(self.iWindow()));
@@ -514,6 +535,14 @@ public class UIElement extends DependencyObject {
 		IInspectable part = self.iuiElementKept || asMicrosoft_UI_Xaml_IUIElement(self.object);
 		self.iuiElementKept = part;
 		return part;
+	}
+
+	/// `XamlRoot`.
+	public XamlRoot? xamlRoot {
+		get => xamlRootOf(IWinRT_Microsoft_UI_Xaml_IUIElement_get_XamlRoot(self.iuiElement()));
+		set {
+			IWinRT_Microsoft_UI_Xaml_IUIElement_put_XamlRoot(self.iuiElement(), value == null ? null : asMicrosoft_UI_Xaml_IXamlRoot(value.object));
+		}
 	}
 
 	/// `Opacity`.
@@ -853,6 +882,544 @@ public class UIElement extends DependencyObject {
 /// The object as a `UIElement`. Using it is an error if it isn't one.
 public UIElement? uiElementOf(IInspectable? object) {
 	return object == null ? null : UIElement(object);
+}
+
+/// `Microsoft.UI.Xaml.XamlRoot`.
+public class XamlRoot extends RuntimeObject {
+	private IInspectable? iXamlRootKept = null;
+
+	public XamlRoot(IInspectable object) {
+		super(object);
+	}
+
+	private IInspectable iXamlRoot() {
+		IInspectable part = self.iXamlRootKept || asMicrosoft_UI_Xaml_IXamlRoot(self.object);
+		self.iXamlRootKept = part;
+		return part;
+	}
+
+	/// `RasterizationScale`.
+	public f64 rasterizationScale {
+		get => IWinRT_Microsoft_UI_Xaml_IXamlRoot_get_RasterizationScale(self.iXamlRoot());
+	}
+}
+
+/// The object as a `XamlRoot`. Using it is an error if it isn't one.
+public XamlRoot? xamlRootOf(IInspectable? object) {
+	return object == null ? null : XamlRoot(object);
+}
+
+/// `Microsoft.UI.Xaml.WindowActivatedEventArgs`.
+public class WindowActivatedEventArgs extends RuntimeObject {
+	private IInspectable? iWindowActivatedEventArgsKept = null;
+
+	public WindowActivatedEventArgs(IInspectable object) {
+		super(object);
+	}
+
+	private IInspectable iWindowActivatedEventArgs() {
+		IInspectable part = self.iWindowActivatedEventArgsKept || asMicrosoft_UI_Xaml_IWindowActivatedEventArgs(self.object);
+		self.iWindowActivatedEventArgsKept = part;
+		return part;
+	}
+
+	/// `WindowActivationState`.
+	public WindowActivationState windowActivationState {
+		get => WindowActivationState(IWinRT_Microsoft_UI_Xaml_IWindowActivatedEventArgs_get_WindowActivationState(self.iWindowActivatedEventArgs()));
+	}
+}
+
+/// The object as a `WindowActivatedEventArgs`. Using it is an error if it isn't one.
+public WindowActivatedEventArgs? windowActivatedEventArgsOf(IInspectable? object) {
+	return object == null ? null : WindowActivatedEventArgs(object);
+}
+
+/// `Microsoft.UI.Xaml.Controls.MenuBar`.
+public class MenuBar extends Control {
+	private IInspectable? iMenuBarKept = null;
+
+	public MenuBar(IInspectable object) {
+		super(object);
+	}
+
+	private IInspectable iMenuBar() {
+		IInspectable part = self.iMenuBarKept || asMicrosoft_UI_Xaml_Controls_IMenuBar(self.object);
+		self.iMenuBarKept = part;
+		return part;
+	}
+
+	/// `Items`.
+	public VectorOfMenuBarItem? items {
+		get => vectorOfMenuBarItemOf(IWinRT_Microsoft_UI_Xaml_Controls_IMenuBar_get_Items(self.iMenuBar()));
+	}
+}
+
+/// The object as a `MenuBar`. Using it is an error if it isn't one.
+public MenuBar? menuBarOf(IInspectable? object) {
+	return object == null ? null : MenuBar(object);
+}
+
+/// `Microsoft.UI.Xaml.Controls.Control`.
+public class Control extends FrameworkElement {
+	private IInspectable? iControlKept = null;
+
+	public Control(IInspectable object) {
+		super(object);
+	}
+
+	private IInspectable iControl() {
+		IInspectable part = self.iControlKept || asMicrosoft_UI_Xaml_Controls_IControl(self.object);
+		self.iControlKept = part;
+		return part;
+	}
+
+	/// `IsEnabled`.
+	public bool isEnabled {
+		get => IWinRT_Microsoft_UI_Xaml_Controls_IControl_get_IsEnabled(self.iControl());
+		set {
+			IWinRT_Microsoft_UI_Xaml_Controls_IControl_put_IsEnabled(self.iControl(), value);
+		}
+	}
+
+	/// `FontSize`.
+	public f64 fontSize {
+		get => IWinRT_Microsoft_UI_Xaml_Controls_IControl_get_FontSize(self.iControl());
+		set {
+			IWinRT_Microsoft_UI_Xaml_Controls_IControl_put_FontSize(self.iControl(), value);
+		}
+	}
+
+	/// `FontFamily`.
+	public FontFamily? fontFamily {
+		get => fontFamilyOf(IWinRT_Microsoft_UI_Xaml_Controls_IControl_get_FontFamily(self.iControl()));
+		set {
+			IWinRT_Microsoft_UI_Xaml_Controls_IControl_put_FontFamily(self.iControl(), value == null ? null : asMicrosoft_UI_Xaml_Media_IFontFamily(value.object));
+		}
+	}
+
+	/// `FontWeight`.
+	public FontWeight fontWeight {
+		get => IWinRT_Microsoft_UI_Xaml_Controls_IControl_get_FontWeight(self.iControl());
+		set {
+			IWinRT_Microsoft_UI_Xaml_Controls_IControl_put_FontWeight(self.iControl(), value);
+		}
+	}
+
+	/// `Foreground`.
+	public Brush? foreground {
+		get => brushOf(IWinRT_Microsoft_UI_Xaml_Controls_IControl_get_Foreground(self.iControl()));
+		set {
+			IWinRT_Microsoft_UI_Xaml_Controls_IControl_put_Foreground(self.iControl(), value == null ? null : asMicrosoft_UI_Xaml_Media_IBrush(value.object));
+		}
+	}
+
+	/// `Background`.
+	public Brush? background {
+		get => brushOf(IWinRT_Microsoft_UI_Xaml_Controls_IControl_get_Background(self.iControl()));
+		set {
+			IWinRT_Microsoft_UI_Xaml_Controls_IControl_put_Background(self.iControl(), value == null ? null : asMicrosoft_UI_Xaml_Media_IBrush(value.object));
+		}
+	}
+
+	/// `Padding`.
+	public Thickness padding {
+		get => IWinRT_Microsoft_UI_Xaml_Controls_IControl_get_Padding(self.iControl());
+		set {
+			IWinRT_Microsoft_UI_Xaml_Controls_IControl_put_Padding(self.iControl(), value);
+		}
+	}
+
+	/// `IsTextScaleFactorEnabled`.
+	public bool isTextScaleFactorEnabled {
+		get => IWinRT_Microsoft_UI_Xaml_Controls_IControl_get_IsTextScaleFactorEnabled(self.iControl());
+		set {
+			IWinRT_Microsoft_UI_Xaml_Controls_IControl_put_IsTextScaleFactorEnabled(self.iControl(), value);
+		}
+	}
+}
+
+/// The object as a `Control`. Using it is an error if it isn't one.
+public Control? controlOf(IInspectable? object) {
+	return object == null ? null : Control(object);
+}
+
+/// `Microsoft.UI.Xaml.FrameworkElement`.
+public class FrameworkElement extends UIElement {
+	private IInspectable? iFrameworkElementKept = null;
+
+	public FrameworkElement(IInspectable object) {
+		super(object);
+	}
+
+	private IInspectable iFrameworkElement() {
+		IInspectable part = self.iFrameworkElementKept || asMicrosoft_UI_Xaml_IFrameworkElement(self.object);
+		self.iFrameworkElementKept = part;
+		return part;
+	}
+
+	/// `Width`.
+	public f64 width {
+		get => IWinRT_Microsoft_UI_Xaml_IFrameworkElement_get_Width(self.iFrameworkElement());
+		set {
+			IWinRT_Microsoft_UI_Xaml_IFrameworkElement_put_Width(self.iFrameworkElement(), value);
+		}
+	}
+
+	/// `Height`.
+	public f64 height {
+		get => IWinRT_Microsoft_UI_Xaml_IFrameworkElement_get_Height(self.iFrameworkElement());
+		set {
+			IWinRT_Microsoft_UI_Xaml_IFrameworkElement_put_Height(self.iFrameworkElement(), value);
+		}
+	}
+
+	/// `MinWidth`.
+	public f64 minWidth {
+		get => IWinRT_Microsoft_UI_Xaml_IFrameworkElement_get_MinWidth(self.iFrameworkElement());
+		set {
+			IWinRT_Microsoft_UI_Xaml_IFrameworkElement_put_MinWidth(self.iFrameworkElement(), value);
+		}
+	}
+
+	/// `MinHeight`.
+	public f64 minHeight {
+		get => IWinRT_Microsoft_UI_Xaml_IFrameworkElement_get_MinHeight(self.iFrameworkElement());
+		set {
+			IWinRT_Microsoft_UI_Xaml_IFrameworkElement_put_MinHeight(self.iFrameworkElement(), value);
+		}
+	}
+
+	/// `RequestedTheme`.
+	public ElementTheme requestedTheme {
+		get => ElementTheme(IWinRT_Microsoft_UI_Xaml_IFrameworkElement_get_RequestedTheme(self.iFrameworkElement()));
+		set {
+			IWinRT_Microsoft_UI_Xaml_IFrameworkElement_put_RequestedTheme(self.iFrameworkElement(), i32(value));
+		}
+	}
+
+	/// `HorizontalAlignment`.
+	public HorizontalAlignment horizontalAlignment {
+		get => HorizontalAlignment(IWinRT_Microsoft_UI_Xaml_IFrameworkElement_get_HorizontalAlignment(self.iFrameworkElement()));
+		set {
+			IWinRT_Microsoft_UI_Xaml_IFrameworkElement_put_HorizontalAlignment(self.iFrameworkElement(), i32(value));
+		}
+	}
+
+	/// `VerticalAlignment`.
+	public VerticalAlignment verticalAlignment {
+		get => VerticalAlignment(IWinRT_Microsoft_UI_Xaml_IFrameworkElement_get_VerticalAlignment(self.iFrameworkElement()));
+		set {
+			IWinRT_Microsoft_UI_Xaml_IFrameworkElement_put_VerticalAlignment(self.iFrameworkElement(), i32(value));
+		}
+	}
+}
+
+/// The object as a `FrameworkElement`. Using it is an error if it isn't one.
+public FrameworkElement? frameworkElementOf(IInspectable? object) {
+	return object == null ? null : FrameworkElement(object);
+}
+
+/// What the class `Microsoft.UI.Xaml.Controls.MenuBar` has for all of its objects, and what makes them.
+public class MenuBarStatics extends RuntimeObject {
+	private IInspectable? iMenuBarFactoryKept = null;
+
+	public MenuBarStatics() {
+		super(factoryOf("Microsoft.UI.Xaml.Controls.MenuBar"));
+	}
+
+	private IInspectable iMenuBarFactory() {
+		IInspectable part = self.iMenuBarFactoryKept || asMicrosoft_UI_Xaml_Controls_IMenuBarFactory(self.object);
+		self.iMenuBarFactoryKept = part;
+		return part;
+	}
+
+	/// Makes an object.
+	public MenuBar make() {
+		var (inside, object) = IWinRT_Microsoft_UI_Xaml_Controls_IMenuBarFactory_CreateInstance(self.iMenuBarFactory(), null); // no object is around this one, so what's inside isn't needed
+		IInspectable made = madeObject(object, "Microsoft.UI.Xaml.Controls.MenuBar");
+		return MenuBar(made);
+	}
+}
+
+/// `Windows.Foundation.Collections.IVector`1`.
+public class VectorOfMenuBarItem extends RuntimeObject {
+	private IInspectable? iVectorKept = null;
+
+	public VectorOfMenuBarItem(IInspectable object) {
+		super(object);
+	}
+
+	private IInspectable iVector() {
+		IInspectable part = self.iVectorKept || asWindows_Foundation_Collections_IVector_Microsoft_UI_Xaml_Controls_MenuBarItem(self.object);
+		self.iVectorKept = part;
+		return part;
+	}
+
+	/// `GetAt`.
+	public MenuBarItem? getAt(u32 index) {
+		return menuBarItemOf(IWinRT_Windows_Foundation_Collections_IVector_Microsoft_UI_Xaml_Controls_MenuBarItem_GetAt(self.iVector(), index));
+	}
+
+	/// `Size`.
+	public u32 size {
+		get => IWinRT_Windows_Foundation_Collections_IVector_Microsoft_UI_Xaml_Controls_MenuBarItem_get_Size(self.iVector());
+	}
+
+	/// `GetView`.
+	public VectorViewOfMenuBarItem? getView() {
+		return vectorViewOfMenuBarItemOf(IWinRT_Windows_Foundation_Collections_IVector_Microsoft_UI_Xaml_Controls_MenuBarItem_GetView(self.iVector()));
+	}
+
+	/// `IndexOf`.
+	public (u32, bool) indexOf(MenuBarItem? value) {
+		var (given0, given1) = IWinRT_Windows_Foundation_Collections_IVector_Microsoft_UI_Xaml_Controls_MenuBarItem_IndexOf(self.iVector(), value == null ? null : asMicrosoft_UI_Xaml_Controls_IMenuBarItem(value.object));
+		return (given0, given1);
+	}
+
+	/// `SetAt`.
+	public void setAt(u32 index, MenuBarItem? value) {
+		IWinRT_Windows_Foundation_Collections_IVector_Microsoft_UI_Xaml_Controls_MenuBarItem_SetAt(self.iVector(), index, value == null ? null : asMicrosoft_UI_Xaml_Controls_IMenuBarItem(value.object));
+	}
+
+	/// `InsertAt`.
+	public void insertAt(u32 index, MenuBarItem? value) {
+		IWinRT_Windows_Foundation_Collections_IVector_Microsoft_UI_Xaml_Controls_MenuBarItem_InsertAt(self.iVector(), index, value == null ? null : asMicrosoft_UI_Xaml_Controls_IMenuBarItem(value.object));
+	}
+
+	/// `RemoveAt`.
+	public void removeAt(u32 index) {
+		IWinRT_Windows_Foundation_Collections_IVector_Microsoft_UI_Xaml_Controls_MenuBarItem_RemoveAt(self.iVector(), index);
+	}
+
+	/// `Append`.
+	public void append(MenuBarItem? value) {
+		IWinRT_Windows_Foundation_Collections_IVector_Microsoft_UI_Xaml_Controls_MenuBarItem_Append(self.iVector(), value == null ? null : asMicrosoft_UI_Xaml_Controls_IMenuBarItem(value.object));
+	}
+
+	/// `RemoveAtEnd`.
+	public void removeAtEnd() {
+		IWinRT_Windows_Foundation_Collections_IVector_Microsoft_UI_Xaml_Controls_MenuBarItem_RemoveAtEnd(self.iVector());
+	}
+
+	/// `Clear`.
+	public void clear() {
+		IWinRT_Windows_Foundation_Collections_IVector_Microsoft_UI_Xaml_Controls_MenuBarItem_Clear(self.iVector());
+	}
+}
+
+/// The object as a `VectorOfMenuBarItem`. Using it is an error if it isn't one.
+public VectorOfMenuBarItem? vectorOfMenuBarItemOf(IInspectable? object) {
+	return object == null ? null : VectorOfMenuBarItem(object);
+}
+
+/// `Microsoft.UI.Xaml.Controls.MenuBarItem`.
+public class MenuBarItem extends Control {
+	private IInspectable? iMenuBarItemKept = null;
+
+	public MenuBarItem(IInspectable object) {
+		super(object);
+	}
+
+	private IInspectable iMenuBarItem() {
+		IInspectable part = self.iMenuBarItemKept || asMicrosoft_UI_Xaml_Controls_IMenuBarItem(self.object);
+		self.iMenuBarItemKept = part;
+		return part;
+	}
+
+	/// `Title`.
+	public string title {
+		get => textOf(IWinRT_Microsoft_UI_Xaml_Controls_IMenuBarItem_get_Title(self.iMenuBarItem()));
+		set {
+			IWinRT_Microsoft_UI_Xaml_Controls_IMenuBarItem_put_Title(self.iMenuBarItem(), textFor(value));
+		}
+	}
+
+	/// `Items`.
+	public VectorOfMenuFlyoutItemBase? items {
+		get => vectorOfMenuFlyoutItemBaseOf(IWinRT_Microsoft_UI_Xaml_Controls_IMenuBarItem_get_Items(self.iMenuBarItem()));
+	}
+}
+
+/// The object as a `MenuBarItem`. Using it is an error if it isn't one.
+public MenuBarItem? menuBarItemOf(IInspectable? object) {
+	return object == null ? null : MenuBarItem(object);
+}
+
+/// `Windows.Foundation.Collections.IVectorView`1`.
+public class VectorViewOfMenuBarItem extends RuntimeObject {
+	private IInspectable? iVectorViewKept = null;
+
+	public VectorViewOfMenuBarItem(IInspectable object) {
+		super(object);
+	}
+
+	private IInspectable iVectorView() {
+		IInspectable part = self.iVectorViewKept || asWindows_Foundation_Collections_IVectorView_Microsoft_UI_Xaml_Controls_MenuBarItem(self.object);
+		self.iVectorViewKept = part;
+		return part;
+	}
+
+	/// `GetAt`.
+	public MenuBarItem? getAt(u32 index) {
+		return menuBarItemOf(IWinRT_Windows_Foundation_Collections_IVectorView_Microsoft_UI_Xaml_Controls_MenuBarItem_GetAt(self.iVectorView(), index));
+	}
+
+	/// `Size`.
+	public u32 size {
+		get => IWinRT_Windows_Foundation_Collections_IVectorView_Microsoft_UI_Xaml_Controls_MenuBarItem_get_Size(self.iVectorView());
+	}
+
+	/// `IndexOf`.
+	public (u32, bool) indexOf(MenuBarItem? value) {
+		var (given0, given1) = IWinRT_Windows_Foundation_Collections_IVectorView_Microsoft_UI_Xaml_Controls_MenuBarItem_IndexOf(self.iVectorView(), value == null ? null : asMicrosoft_UI_Xaml_Controls_IMenuBarItem(value.object));
+		return (given0, given1);
+	}
+}
+
+/// The object as a `VectorViewOfMenuBarItem`. Using it is an error if it isn't one.
+public VectorViewOfMenuBarItem? vectorViewOfMenuBarItemOf(IInspectable? object) {
+	return object == null ? null : VectorViewOfMenuBarItem(object);
+}
+
+/// What the class `Microsoft.UI.Xaml.Controls.MenuBarItem` has for all of its objects, and what makes them.
+public class MenuBarItemStatics extends RuntimeObject {
+	private IInspectable? iMenuBarItemFactoryKept = null;
+
+	public MenuBarItemStatics() {
+		super(factoryOf("Microsoft.UI.Xaml.Controls.MenuBarItem"));
+	}
+
+	private IInspectable iMenuBarItemFactory() {
+		IInspectable part = self.iMenuBarItemFactoryKept || asMicrosoft_UI_Xaml_Controls_IMenuBarItemFactory(self.object);
+		self.iMenuBarItemFactoryKept = part;
+		return part;
+	}
+
+	/// Makes an object.
+	public MenuBarItem make() {
+		var (inside, object) = IWinRT_Microsoft_UI_Xaml_Controls_IMenuBarItemFactory_CreateInstance(self.iMenuBarItemFactory(), null); // no object is around this one, so what's inside isn't needed
+		IInspectable made = madeObject(object, "Microsoft.UI.Xaml.Controls.MenuBarItem");
+		return MenuBarItem(made);
+	}
+}
+
+/// `Windows.Foundation.Collections.IVector`1`.
+public class VectorOfMenuFlyoutItemBase extends RuntimeObject {
+	private IInspectable? iVectorKept = null;
+
+	public VectorOfMenuFlyoutItemBase(IInspectable object) {
+		super(object);
+	}
+
+	private IInspectable iVector() {
+		IInspectable part = self.iVectorKept || asWindows_Foundation_Collections_IVector_Microsoft_UI_Xaml_Controls_MenuFlyoutItemBase(self.object);
+		self.iVectorKept = part;
+		return part;
+	}
+
+	/// `GetAt`.
+	public MenuFlyoutItemBase? getAt(u32 index) {
+		return menuFlyoutItemBaseOf(IWinRT_Windows_Foundation_Collections_IVector_Microsoft_UI_Xaml_Controls_MenuFlyoutItemBase_GetAt(self.iVector(), index));
+	}
+
+	/// `Size`.
+	public u32 size {
+		get => IWinRT_Windows_Foundation_Collections_IVector_Microsoft_UI_Xaml_Controls_MenuFlyoutItemBase_get_Size(self.iVector());
+	}
+
+	/// `GetView`.
+	public VectorViewOfMenuFlyoutItemBase? getView() {
+		return vectorViewOfMenuFlyoutItemBaseOf(IWinRT_Windows_Foundation_Collections_IVector_Microsoft_UI_Xaml_Controls_MenuFlyoutItemBase_GetView(self.iVector()));
+	}
+
+	/// `IndexOf`.
+	public (u32, bool) indexOf(MenuFlyoutItemBase? value) {
+		var (given0, given1) = IWinRT_Windows_Foundation_Collections_IVector_Microsoft_UI_Xaml_Controls_MenuFlyoutItemBase_IndexOf(self.iVector(), value == null ? null : asMicrosoft_UI_Xaml_Controls_IMenuFlyoutItemBase(value.object));
+		return (given0, given1);
+	}
+
+	/// `SetAt`.
+	public void setAt(u32 index, MenuFlyoutItemBase? value) {
+		IWinRT_Windows_Foundation_Collections_IVector_Microsoft_UI_Xaml_Controls_MenuFlyoutItemBase_SetAt(self.iVector(), index, value == null ? null : asMicrosoft_UI_Xaml_Controls_IMenuFlyoutItemBase(value.object));
+	}
+
+	/// `InsertAt`.
+	public void insertAt(u32 index, MenuFlyoutItemBase? value) {
+		IWinRT_Windows_Foundation_Collections_IVector_Microsoft_UI_Xaml_Controls_MenuFlyoutItemBase_InsertAt(self.iVector(), index, value == null ? null : asMicrosoft_UI_Xaml_Controls_IMenuFlyoutItemBase(value.object));
+	}
+
+	/// `RemoveAt`.
+	public void removeAt(u32 index) {
+		IWinRT_Windows_Foundation_Collections_IVector_Microsoft_UI_Xaml_Controls_MenuFlyoutItemBase_RemoveAt(self.iVector(), index);
+	}
+
+	/// `Append`.
+	public void append(MenuFlyoutItemBase? value) {
+		IWinRT_Windows_Foundation_Collections_IVector_Microsoft_UI_Xaml_Controls_MenuFlyoutItemBase_Append(self.iVector(), value == null ? null : asMicrosoft_UI_Xaml_Controls_IMenuFlyoutItemBase(value.object));
+	}
+
+	/// `RemoveAtEnd`.
+	public void removeAtEnd() {
+		IWinRT_Windows_Foundation_Collections_IVector_Microsoft_UI_Xaml_Controls_MenuFlyoutItemBase_RemoveAtEnd(self.iVector());
+	}
+
+	/// `Clear`.
+	public void clear() {
+		IWinRT_Windows_Foundation_Collections_IVector_Microsoft_UI_Xaml_Controls_MenuFlyoutItemBase_Clear(self.iVector());
+	}
+}
+
+/// The object as a `VectorOfMenuFlyoutItemBase`. Using it is an error if it isn't one.
+public VectorOfMenuFlyoutItemBase? vectorOfMenuFlyoutItemBaseOf(IInspectable? object) {
+	return object == null ? null : VectorOfMenuFlyoutItemBase(object);
+}
+
+/// `Microsoft.UI.Xaml.Controls.MenuFlyoutItemBase`.
+public class MenuFlyoutItemBase extends Control {
+	public MenuFlyoutItemBase(IInspectable object) {
+		super(object);
+	}
+}
+
+/// The object as a `MenuFlyoutItemBase`. Using it is an error if it isn't one.
+public MenuFlyoutItemBase? menuFlyoutItemBaseOf(IInspectable? object) {
+	return object == null ? null : MenuFlyoutItemBase(object);
+}
+
+/// `Windows.Foundation.Collections.IVectorView`1`.
+public class VectorViewOfMenuFlyoutItemBase extends RuntimeObject {
+	private IInspectable? iVectorViewKept = null;
+
+	public VectorViewOfMenuFlyoutItemBase(IInspectable object) {
+		super(object);
+	}
+
+	private IInspectable iVectorView() {
+		IInspectable part = self.iVectorViewKept || asWindows_Foundation_Collections_IVectorView_Microsoft_UI_Xaml_Controls_MenuFlyoutItemBase(self.object);
+		self.iVectorViewKept = part;
+		return part;
+	}
+
+	/// `GetAt`.
+	public MenuFlyoutItemBase? getAt(u32 index) {
+		return menuFlyoutItemBaseOf(IWinRT_Windows_Foundation_Collections_IVectorView_Microsoft_UI_Xaml_Controls_MenuFlyoutItemBase_GetAt(self.iVectorView(), index));
+	}
+
+	/// `Size`.
+	public u32 size {
+		get => IWinRT_Windows_Foundation_Collections_IVectorView_Microsoft_UI_Xaml_Controls_MenuFlyoutItemBase_get_Size(self.iVectorView());
+	}
+
+	/// `IndexOf`.
+	public (u32, bool) indexOf(MenuFlyoutItemBase? value) {
+		var (given0, given1) = IWinRT_Windows_Foundation_Collections_IVectorView_Microsoft_UI_Xaml_Controls_MenuFlyoutItemBase_IndexOf(self.iVectorView(), value == null ? null : asMicrosoft_UI_Xaml_Controls_IMenuFlyoutItemBase(value.object));
+		return (given0, given1);
+	}
+}
+
+/// The object as a `VectorViewOfMenuFlyoutItemBase`. Using it is an error if it isn't one.
+public VectorViewOfMenuFlyoutItemBase? vectorViewOfMenuFlyoutItemBaseOf(IInspectable? object) {
+	return object == null ? null : VectorViewOfMenuFlyoutItemBase(object);
 }
 
 /// `Microsoft.UI.Xaml.WindowEventArgs`.
@@ -1195,82 +1762,6 @@ public PointerPoint? pointerPointOf(IInspectable? object) {
 	return object == null ? null : PointerPoint(object);
 }
 
-/// `Microsoft.UI.Xaml.FrameworkElement`.
-public class FrameworkElement extends UIElement {
-	private IInspectable? iFrameworkElementKept = null;
-
-	public FrameworkElement(IInspectable object) {
-		super(object);
-	}
-
-	private IInspectable iFrameworkElement() {
-		IInspectable part = self.iFrameworkElementKept || asMicrosoft_UI_Xaml_IFrameworkElement(self.object);
-		self.iFrameworkElementKept = part;
-		return part;
-	}
-
-	/// `Width`.
-	public f64 width {
-		get => IWinRT_Microsoft_UI_Xaml_IFrameworkElement_get_Width(self.iFrameworkElement());
-		set {
-			IWinRT_Microsoft_UI_Xaml_IFrameworkElement_put_Width(self.iFrameworkElement(), value);
-		}
-	}
-
-	/// `Height`.
-	public f64 height {
-		get => IWinRT_Microsoft_UI_Xaml_IFrameworkElement_get_Height(self.iFrameworkElement());
-		set {
-			IWinRT_Microsoft_UI_Xaml_IFrameworkElement_put_Height(self.iFrameworkElement(), value);
-		}
-	}
-
-	/// `MinWidth`.
-	public f64 minWidth {
-		get => IWinRT_Microsoft_UI_Xaml_IFrameworkElement_get_MinWidth(self.iFrameworkElement());
-		set {
-			IWinRT_Microsoft_UI_Xaml_IFrameworkElement_put_MinWidth(self.iFrameworkElement(), value);
-		}
-	}
-
-	/// `MinHeight`.
-	public f64 minHeight {
-		get => IWinRT_Microsoft_UI_Xaml_IFrameworkElement_get_MinHeight(self.iFrameworkElement());
-		set {
-			IWinRT_Microsoft_UI_Xaml_IFrameworkElement_put_MinHeight(self.iFrameworkElement(), value);
-		}
-	}
-
-	/// `RequestedTheme`.
-	public ElementTheme requestedTheme {
-		get => ElementTheme(IWinRT_Microsoft_UI_Xaml_IFrameworkElement_get_RequestedTheme(self.iFrameworkElement()));
-		set {
-			IWinRT_Microsoft_UI_Xaml_IFrameworkElement_put_RequestedTheme(self.iFrameworkElement(), i32(value));
-		}
-	}
-
-	/// `HorizontalAlignment`.
-	public HorizontalAlignment horizontalAlignment {
-		get => HorizontalAlignment(IWinRT_Microsoft_UI_Xaml_IFrameworkElement_get_HorizontalAlignment(self.iFrameworkElement()));
-		set {
-			IWinRT_Microsoft_UI_Xaml_IFrameworkElement_put_HorizontalAlignment(self.iFrameworkElement(), i32(value));
-		}
-	}
-
-	/// `VerticalAlignment`.
-	public VerticalAlignment verticalAlignment {
-		get => VerticalAlignment(IWinRT_Microsoft_UI_Xaml_IFrameworkElement_get_VerticalAlignment(self.iFrameworkElement()));
-		set {
-			IWinRT_Microsoft_UI_Xaml_IFrameworkElement_put_VerticalAlignment(self.iFrameworkElement(), i32(value));
-		}
-	}
-}
-
-/// The object as a `FrameworkElement`. Using it is an error if it isn't one.
-public FrameworkElement? frameworkElementOf(IInspectable? object) {
-	return object == null ? null : FrameworkElement(object);
-}
-
 /// What the class `Microsoft.UI.Xaml.Automation.AutomationProperties` has for all of its objects, and what makes them.
 public class AutomationPropertiesStatics extends RuntimeObject {
 	private IInspectable? iAutomationPropertiesStaticsKept = null;
@@ -1304,90 +1795,6 @@ public class AutomationPropertiesStatics extends RuntimeObject {
 	public void setLevel(DependencyObject? element, i32 value) {
 		IWinRT_Microsoft_UI_Xaml_Automation_IAutomationPropertiesStatics_SetLevel(self.iAutomationPropertiesStatics(), element == null ? null : asMicrosoft_UI_Xaml_IDependencyObject(element.object), value);
 	}
-}
-
-/// `Microsoft.UI.Xaml.Controls.Control`.
-public class Control extends FrameworkElement {
-	private IInspectable? iControlKept = null;
-
-	public Control(IInspectable object) {
-		super(object);
-	}
-
-	private IInspectable iControl() {
-		IInspectable part = self.iControlKept || asMicrosoft_UI_Xaml_Controls_IControl(self.object);
-		self.iControlKept = part;
-		return part;
-	}
-
-	/// `IsEnabled`.
-	public bool isEnabled {
-		get => IWinRT_Microsoft_UI_Xaml_Controls_IControl_get_IsEnabled(self.iControl());
-		set {
-			IWinRT_Microsoft_UI_Xaml_Controls_IControl_put_IsEnabled(self.iControl(), value);
-		}
-	}
-
-	/// `FontSize`.
-	public f64 fontSize {
-		get => IWinRT_Microsoft_UI_Xaml_Controls_IControl_get_FontSize(self.iControl());
-		set {
-			IWinRT_Microsoft_UI_Xaml_Controls_IControl_put_FontSize(self.iControl(), value);
-		}
-	}
-
-	/// `FontFamily`.
-	public FontFamily? fontFamily {
-		get => fontFamilyOf(IWinRT_Microsoft_UI_Xaml_Controls_IControl_get_FontFamily(self.iControl()));
-		set {
-			IWinRT_Microsoft_UI_Xaml_Controls_IControl_put_FontFamily(self.iControl(), value == null ? null : asMicrosoft_UI_Xaml_Media_IFontFamily(value.object));
-		}
-	}
-
-	/// `FontWeight`.
-	public FontWeight fontWeight {
-		get => IWinRT_Microsoft_UI_Xaml_Controls_IControl_get_FontWeight(self.iControl());
-		set {
-			IWinRT_Microsoft_UI_Xaml_Controls_IControl_put_FontWeight(self.iControl(), value);
-		}
-	}
-
-	/// `Foreground`.
-	public Brush? foreground {
-		get => brushOf(IWinRT_Microsoft_UI_Xaml_Controls_IControl_get_Foreground(self.iControl()));
-		set {
-			IWinRT_Microsoft_UI_Xaml_Controls_IControl_put_Foreground(self.iControl(), value == null ? null : asMicrosoft_UI_Xaml_Media_IBrush(value.object));
-		}
-	}
-
-	/// `Background`.
-	public Brush? background {
-		get => brushOf(IWinRT_Microsoft_UI_Xaml_Controls_IControl_get_Background(self.iControl()));
-		set {
-			IWinRT_Microsoft_UI_Xaml_Controls_IControl_put_Background(self.iControl(), value == null ? null : asMicrosoft_UI_Xaml_Media_IBrush(value.object));
-		}
-	}
-
-	/// `Padding`.
-	public Thickness padding {
-		get => IWinRT_Microsoft_UI_Xaml_Controls_IControl_get_Padding(self.iControl());
-		set {
-			IWinRT_Microsoft_UI_Xaml_Controls_IControl_put_Padding(self.iControl(), value);
-		}
-	}
-
-	/// `IsTextScaleFactorEnabled`.
-	public bool isTextScaleFactorEnabled {
-		get => IWinRT_Microsoft_UI_Xaml_Controls_IControl_get_IsTextScaleFactorEnabled(self.iControl());
-		set {
-			IWinRT_Microsoft_UI_Xaml_Controls_IControl_put_IsTextScaleFactorEnabled(self.iControl(), value);
-		}
-	}
-}
-
-/// The object as a `Control`. Using it is an error if it isn't one.
-public Control? controlOf(IInspectable? object) {
-	return object == null ? null : Control(object);
 }
 
 /// `Microsoft.UI.Xaml.Media.FontFamily`.
@@ -3255,125 +3662,6 @@ public class MenuFlyoutStatics extends RuntimeObject {
 	}
 }
 
-/// `Windows.Foundation.Collections.IVector`1`.
-public class VectorOfMenuFlyoutItemBase extends RuntimeObject {
-	private IInspectable? iVectorKept = null;
-
-	public VectorOfMenuFlyoutItemBase(IInspectable object) {
-		super(object);
-	}
-
-	private IInspectable iVector() {
-		IInspectable part = self.iVectorKept || asWindows_Foundation_Collections_IVector_Microsoft_UI_Xaml_Controls_MenuFlyoutItemBase(self.object);
-		self.iVectorKept = part;
-		return part;
-	}
-
-	/// `GetAt`.
-	public MenuFlyoutItemBase? getAt(u32 index) {
-		return menuFlyoutItemBaseOf(IWinRT_Windows_Foundation_Collections_IVector_Microsoft_UI_Xaml_Controls_MenuFlyoutItemBase_GetAt(self.iVector(), index));
-	}
-
-	/// `Size`.
-	public u32 size {
-		get => IWinRT_Windows_Foundation_Collections_IVector_Microsoft_UI_Xaml_Controls_MenuFlyoutItemBase_get_Size(self.iVector());
-	}
-
-	/// `GetView`.
-	public VectorViewOfMenuFlyoutItemBase? getView() {
-		return vectorViewOfMenuFlyoutItemBaseOf(IWinRT_Windows_Foundation_Collections_IVector_Microsoft_UI_Xaml_Controls_MenuFlyoutItemBase_GetView(self.iVector()));
-	}
-
-	/// `IndexOf`.
-	public (u32, bool) indexOf(MenuFlyoutItemBase? value) {
-		var (given0, given1) = IWinRT_Windows_Foundation_Collections_IVector_Microsoft_UI_Xaml_Controls_MenuFlyoutItemBase_IndexOf(self.iVector(), value == null ? null : asMicrosoft_UI_Xaml_Controls_IMenuFlyoutItemBase(value.object));
-		return (given0, given1);
-	}
-
-	/// `SetAt`.
-	public void setAt(u32 index, MenuFlyoutItemBase? value) {
-		IWinRT_Windows_Foundation_Collections_IVector_Microsoft_UI_Xaml_Controls_MenuFlyoutItemBase_SetAt(self.iVector(), index, value == null ? null : asMicrosoft_UI_Xaml_Controls_IMenuFlyoutItemBase(value.object));
-	}
-
-	/// `InsertAt`.
-	public void insertAt(u32 index, MenuFlyoutItemBase? value) {
-		IWinRT_Windows_Foundation_Collections_IVector_Microsoft_UI_Xaml_Controls_MenuFlyoutItemBase_InsertAt(self.iVector(), index, value == null ? null : asMicrosoft_UI_Xaml_Controls_IMenuFlyoutItemBase(value.object));
-	}
-
-	/// `RemoveAt`.
-	public void removeAt(u32 index) {
-		IWinRT_Windows_Foundation_Collections_IVector_Microsoft_UI_Xaml_Controls_MenuFlyoutItemBase_RemoveAt(self.iVector(), index);
-	}
-
-	/// `Append`.
-	public void append(MenuFlyoutItemBase? value) {
-		IWinRT_Windows_Foundation_Collections_IVector_Microsoft_UI_Xaml_Controls_MenuFlyoutItemBase_Append(self.iVector(), value == null ? null : asMicrosoft_UI_Xaml_Controls_IMenuFlyoutItemBase(value.object));
-	}
-
-	/// `RemoveAtEnd`.
-	public void removeAtEnd() {
-		IWinRT_Windows_Foundation_Collections_IVector_Microsoft_UI_Xaml_Controls_MenuFlyoutItemBase_RemoveAtEnd(self.iVector());
-	}
-
-	/// `Clear`.
-	public void clear() {
-		IWinRT_Windows_Foundation_Collections_IVector_Microsoft_UI_Xaml_Controls_MenuFlyoutItemBase_Clear(self.iVector());
-	}
-}
-
-/// The object as a `VectorOfMenuFlyoutItemBase`. Using it is an error if it isn't one.
-public VectorOfMenuFlyoutItemBase? vectorOfMenuFlyoutItemBaseOf(IInspectable? object) {
-	return object == null ? null : VectorOfMenuFlyoutItemBase(object);
-}
-
-/// `Microsoft.UI.Xaml.Controls.MenuFlyoutItemBase`.
-public class MenuFlyoutItemBase extends Control {
-	public MenuFlyoutItemBase(IInspectable object) {
-		super(object);
-	}
-}
-
-/// The object as a `MenuFlyoutItemBase`. Using it is an error if it isn't one.
-public MenuFlyoutItemBase? menuFlyoutItemBaseOf(IInspectable? object) {
-	return object == null ? null : MenuFlyoutItemBase(object);
-}
-
-/// `Windows.Foundation.Collections.IVectorView`1`.
-public class VectorViewOfMenuFlyoutItemBase extends RuntimeObject {
-	private IInspectable? iVectorViewKept = null;
-
-	public VectorViewOfMenuFlyoutItemBase(IInspectable object) {
-		super(object);
-	}
-
-	private IInspectable iVectorView() {
-		IInspectable part = self.iVectorViewKept || asWindows_Foundation_Collections_IVectorView_Microsoft_UI_Xaml_Controls_MenuFlyoutItemBase(self.object);
-		self.iVectorViewKept = part;
-		return part;
-	}
-
-	/// `GetAt`.
-	public MenuFlyoutItemBase? getAt(u32 index) {
-		return menuFlyoutItemBaseOf(IWinRT_Windows_Foundation_Collections_IVectorView_Microsoft_UI_Xaml_Controls_MenuFlyoutItemBase_GetAt(self.iVectorView(), index));
-	}
-
-	/// `Size`.
-	public u32 size {
-		get => IWinRT_Windows_Foundation_Collections_IVectorView_Microsoft_UI_Xaml_Controls_MenuFlyoutItemBase_get_Size(self.iVectorView());
-	}
-
-	/// `IndexOf`.
-	public (u32, bool) indexOf(MenuFlyoutItemBase? value) {
-		var (given0, given1) = IWinRT_Windows_Foundation_Collections_IVectorView_Microsoft_UI_Xaml_Controls_MenuFlyoutItemBase_IndexOf(self.iVectorView(), value == null ? null : asMicrosoft_UI_Xaml_Controls_IMenuFlyoutItemBase(value.object));
-		return (given0, given1);
-	}
-}
-
-/// The object as a `VectorViewOfMenuFlyoutItemBase`. Using it is an error if it isn't one.
-public VectorViewOfMenuFlyoutItemBase? vectorViewOfMenuFlyoutItemBaseOf(IInspectable? object) {
-	return object == null ? null : VectorViewOfMenuFlyoutItemBase(object);
-}
-
 /// `Microsoft.UI.Xaml.Controls.MenuFlyoutItem`.
 public class MenuFlyoutItem extends MenuFlyoutItemBase {
 	private IInspectable? iMenuFlyoutItemKept = null;
@@ -3770,6 +4058,9 @@ class KeptOuterApplication implements IKeptHandler {
 
 /// `Microsoft.UI.Xaml.DispatcherShutdownMode`.
 public enum DispatcherShutdownMode : i32 { OnLastWindowClose = 0, OnExplicitShutdown = 1 }
+
+/// `Microsoft.UI.Xaml.WindowActivationState`.
+public enum WindowActivationState : i32 { CodeActivated = 0, Deactivated = 1, PointerActivated = 2 }
 
 /// `Microsoft.UI.Xaml.Visibility`.
 public enum Visibility : i32 { Visible = 0, Collapsed = 1 }
