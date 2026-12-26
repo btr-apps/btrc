@@ -1,0 +1,147 @@
+//! DexNames: the tables of a DEX file. An instruction names a string, a type, a field or a method by its number in one of them, and
+//! each table is sorted. So the code is written twice: the first time only collects the names, and then their numbers are known.
+
+import Library.Core.Bytes.ByteWriter;
+
+/// Between the parts of a key. No name has it, and it comes before every letter, so the keys sort as the parts do.
+const string PART = "\t";
+
+/// One table. A key has all the parts of an entry.
+public class DexTable {
+	Map<string, i64> numbers = {};
+	public Vector<string> keys = [];
+
+	/// The number of an entry, which is 0 until the table is sorted.
+	public i64 numberOf(string key) {
+		i64? known = self.numbers[key];
+		if (known == null) {
+			self.numbers[key] = 0;
+			self.keys.push(key);
+		}
+		return known || 0;
+	}
+
+	public void sort() {
+		self.keys.sort();
+		for (i64 i = 0; i < self.keys.length; i += 1) {
+			self.numbers[self.keys[i]] = i;
+		}
+	}
+}
+
+public class DexNames {
+	public DexTable strings = DexTable();
+	public DexTable types = DexTable();
+	public DexTable prototypes = DexTable();
+	public DexTable fields = DexTable();
+	public DexTable methods = DexTable();
+
+	public i64 string(string text) {
+		return self.strings.numberOf(text);
+	}
+
+	/// A type by its descriptor: `J` or `Landroid/view/View;`.
+	public i64 type(string descriptor) {
+		self.strings.numberOf(descriptor);
+		return self.types.numberOf(descriptor);
+	}
+
+	/// The types of a method, whose result is the first part of the key.
+	public i64 prototype(string result, Vector<string> parameters) {
+		self.type(result);
+		for each in parameters {
+			self.type(each);
+		}
+		self.string(shorty(result, parameters));
+		return self.prototypes.numberOf(prototypeKey(result, parameters));
+	}
+
+	public i64 field(string owner, string name, string type) {
+		self.type(typeOf(owner));
+		self.string(name);
+		self.type(type);
+		return self.fields.numberOf(string.join([typeOf(owner), name, type], PART));
+	}
+
+	public i64 method(string owner, string name, string result, Vector<string> parameters) {
+		self.type(typeOf(owner));
+		self.string(name);
+		self.prototype(result, parameters);
+		return self.methods.numberOf(string.join([typeOf(owner), name, prototypeKey(result, parameters)], PART));
+	}
+
+	public void sort() {
+		self.strings.sort();
+		self.types.sort();
+		self.prototypes.sort();
+		self.fields.sort();
+		self.methods.sort();
+	}
+
+	/// Writes the tables that have only numbers. `lists` has the place of each list of types.
+	public void writeInto(ByteWriter out, Vector<i64> strings, Map<string, i64> lists) {
+		for at in strings {
+			out.writeU32LE(u32(at));
+		}
+		for descriptor in self.types.keys {
+			out.writeU32LE(u32(self.string(descriptor)));
+		}
+		for key in self.prototypes.keys {
+			Vector<string> parts = key.split(PART);
+			Vector<string> parameters = parts.slice(1, parts.length - 1);
+			out.writeU32LE(u32(self.string(shorty(parts[0], parameters))));
+			out.writeU32LE(u32(self.type(parts[0])));
+			out.writeU32LE(u32(lists[string.join(parameters, PART)] || 0));
+		}
+		for key in self.fields.keys {
+			Vector<string> parts = key.split(PART);
+			out.writeU16LE(u16(self.type(parts[0])));
+			out.writeU16LE(u16(self.type(parts[2])));
+			out.writeU32LE(u32(self.string(parts[1])));
+		}
+		for key in self.methods.keys {
+			Vector<string> parts = key.split(PART);
+			out.writeU16LE(u16(self.type(parts[0])));
+			out.writeU16LE(u16(self.prototypes.numberOf(string.join(parts.sliceFrom(2), PART))));
+			out.writeU32LE(u32(self.string(parts[1])));
+		}
+	}
+
+	/// The lists of types that the methods take, each as its types with a `PART` between them.
+	public Vector<string> parameterLists() {
+		Set<string> lists = Set<string>();
+		for key in self.prototypes.keys {
+			Vector<string> parts = key.split(PART);
+			if (parts.length > 2) {
+				lists.add(string.join(parts.slice(1, parts.length - 1), PART));
+			}
+		}
+		return lists.toVector();
+	}
+}
+
+/// The result, each parameter, and an end, so that a shorter list comes first.
+string prototypeKey(string result, Vector<string> parameters) {
+	Vector<string> parts = [result];
+	parts.extend(parameters);
+	parts.push("");
+	return string.join(parts, PART);
+}
+
+/// The descriptor of a class: `Landroid/view/View;`.
+public string typeOf(string name) {
+	return f"L{name};";
+}
+
+/// The types of a method with one letter each: `VLI`.
+string shorty(string result, Vector<string> parameters) {
+	string letters = letterOf(result);
+	for each in parameters {
+		letters = f"{letters}{letterOf(each)}";
+	}
+	return letters;
+}
+
+string letterOf(string type) {
+	return type.startsWith("[") ? "L" : type.slice(0, 1);
+}
