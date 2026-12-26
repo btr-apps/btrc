@@ -1,0 +1,21 @@
+//! Numbers in a program whose locale has a comma where English has a point.
+
+import Library.Core.Data.{JSON, TOML};
+import Library.Testing.{Expect, Test};
+import NumbersTests.RawLocale;
+
+@test void aGermanLocaleChangesNoNumber() {
+	Test.needs(TestNeed.POSIX);
+	if (setlocale(i32(LC_ALL()), "de_DE.UTF-8") == null) {
+		Test.needs(TestNeed.MacOS); // It always has this locale. Other systems have it where somebody has added it.
+		Expect.fail("there is no German locale");
+	}
+	f64 value = 3.25;
+	f32 small = 0.5;
+	f16 half = 0.1;
+	bf16 brain = 1.5;
+	Expect.equal(f"{value} {small} {value * 1e200} {half} {brain}", "3.25 0.5 3.25e+200 0.1 1.5");
+	Expect.equal(JSON.stringify(JSONValue.Number(value)), "3.25");
+	Expect.equal(TOML.stringify({"value": TOMLValue.Float(value)}).trim(), "value = 3.25");
+	Expect.equal(Expect.notNull("3.25".parseF64()), value);
+}

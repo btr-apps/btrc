@@ -1,0 +1,75 @@
+//! What a program can call of the code that it has for a graphics processor, and numbers of 16 bits.
+
+import Library.Core.Concurrency.Atomic;
+import Library.Testing.Expect;
+
+@dsp public f32x4 gain(f32x4 sample, f32 factor) {
+	return sample * factor;
+}
+
+@gpu(compute) public void saxpy(ReadBuffer<f32> a, ReadWriteBuffer<f32> out, f32 k) {
+	u32 i = GPU.globalId().x;
+	out[i] = a[i] * k;
+	GPU.waitForWorkgroup();
+}
+
+@test void dspCodeRunsOnTheProcessor() {
+	f32x4 louder = gain(f32x4(2.0, 3.0, 4.0, 5.0), 2.0);
+	Expect.equal(louder.x, f32(4));
+	Expect.equal(louder.y, f32(6));
+}
+
+u32 place() {
+	return GPU.globalId().x;
+}
+
+@gpu(compute) public void grid(u32 base) {
+	u32 i = place() + base;
+}
+
+/// Building a call runs no shader code, and the host can still call its own function values.
+@test void aShaderCanCallAHelperThatMainCannot() {
+	GPUCall work = GPU.call(grid, 3);
+	Function<i64()> seven = () => 7;
+	Expect.equal(seven(), 7);
+}
+
+@test void aNumberOf16BitsIsRoundedOnce() {
+	// 1 + 3 * 2^-11 - 2^-30 is nearest to 1 + 2^-10. Rounded to an f32 first, it lies in the middle and becomes 1 + 2^-9.
+	f16 half = 1.0014648428186774;
+	Expect.isTrue(f32(half) == 1.0009765625);
+	f64 besideAHalf = 1.0014648428186774;
+	Expect.isTrue(f32(f16(besideAHalf)) == 1.0009765625);
+	f64 belowAHalf = 1.0004882803186774; // 1 + 2^-11 - 2^-30
+	Expect.isTrue(f32(f16(belowAHalf)) == 1.0);
+	// 1 + 3 * 2^-8 - 2^-30 is nearest to 1 + 2^-7. Rounded to an f32 first, it becomes 1 + 2^-6.
+	bf16 brain = 1.0117187490686774;
+	Expect.isTrue(f32(brain) == 1.0078125);
+	f64 besideABrain = 1.0117187490686774;
+	Expect.isTrue(f32(bf16(besideABrain)) == 1.0078125);
+	f64 belowABrain = 1.0039062490686774; // 1 + 2^-8 - 2^-30
+	Expect.isTrue(f32(bf16(belowABrain)) == 1.0);
+	// 2049 and 2051 lie in the middle of two numbers of f16, and the even one counts.
+	i64 signed = 2049;
+	Expect.isTrue(f32(f16(signed)) == 2048.0);
+	u64 unsigned = 2051;
+	Expect.isTrue(f32(f16(unsigned)) == 2052.0);
+	// 2^-24, the smallest number that an f16 has.
+	f16 small = f16(5.960464477539063e-8);
+	Expect.isTrue(f32(small) > 0.0 && f32(small) < 1.0e-7);
+}
+
+@test void aNumberChangesEveryLaneOfAVector() {
+	f32x4 all = f32x4(2.0, 4.0, 6.0, 8.0);
+	all += 2.0;
+	all *= 0.5;
+	all -= 1.0;
+	Expect.isTrue(all == f32x4(1.0, 2.0, 3.0, 4.0));
+	f32x3x3 matrix = f32x3x3(2.0);
+	Expect.isTrue(matrix[1] == f32x3(0.0, 2.0, 0.0));
+}
+
+@test void anAtomicCanHaveANumberOf16Bits() {
+	Atomic<f16> shared = Atomic<f16>(1.5);
+	Expect.isTrue(shared.get() == 1.5);
+}

@@ -1,0 +1,68 @@
+//! Goals with numbers that have a fraction, in two lists.
+
+import Library.Core.Data.JSON;
+import Library.Testing.Expect;
+import Library.Testing.Goals;
+
+GoalRegistry perfGoals() {
+	GoalRegistry goals = GoalRegistry();
+	goals.addMilestone(MilestoneSpec("v1", "Release V1", 1));
+	goals.addGoal(GoalSpec("canvas_ratio", "Canvas ratio \"pro\"\\line1\nline2", category = "design", metric = "content_ratio", comparator = GoalComparator.GreaterOrEqual, target = 0.65, unit = "ratio", verifyCmd = "btrc-build \"test\"\\run", milestone = "v1", weight = 2));
+	goals.addGoal(GoalSpec("p99_120hz", "120Hz frame p99", category = "perf", metric = "frame_p99_ms", comparator = GoalComparator.LessOrEqual, target = 8.33, unit = "ms", verifyCmd = "btrc-build bench", milestone = "v1"));
+	return goals;
+}
+
+GoalRegistry safetyGoals() {
+	GoalRegistry goals = GoalRegistry();
+	goals.addMilestone(MilestoneSpec("s1", "Zero Leaks", 1));
+	goals.addGoal(GoalSpec("leaks_zero", "Zero leaks", category = "safety", metric = "leaks", comparator = GoalComparator.Equal, target = 0.0, unit = "count", verifyCmd = "btrc-build test", milestone = "s1"));
+	return goals;
+}
+
+@test void goalsAreHeldAgainstWhatWasMeasured() {
+	GoalRegistry perfReg = perfGoals();
+	GoalRegistry safeReg = safetyGoals();
+	Expect.equal(perfReg.goals.length, 2);
+	Expect.equal(safeReg.goals.length, 1);
+	Expect.equal(perfReg.milestones.length, 1);
+	Expect.equal(safeReg.milestones.length, 1);
+
+	// Verify an escaped title, GoalComparator.*, and f64 target threshold
+	GoalSpec g0 = Expect.notNull(perfReg.goal("canvas_ratio"));
+	Expect.isTrue(g0.title.contains("\"pro\"") && g0.title.contains("\\") && g0.title.contains("\n"));
+	Expect.isTrue(g0.verifyCmd.contains("\"test\"") && g0.verifyCmd.contains("\\"));
+	Expect.equal(g0.comparator, GoalComparator.GreaterOrEqual);
+	Expect.near(g0.target, 0.65, 1e-9);
+	Expect.isTrue(g0.evaluate(0.72) && !g0.evaluate(0.50));
+	Expect.isTrue(JSON.asObject(perfReg.toCatalogJSONValue()) != null);
+
+	// Free comparator helpers (no GoalComparatorOps wrapper)
+	Expect.equal(goalComparatorName(GoalComparator.LessOrEqual), "lte");
+	Expect.isTrue(goalComparatorMatches(GoalComparator.LessThan, 4.2, 4.5));
+	Expect.isFalse(goalComparatorMatches(GoalComparator.Equal, Math.nan(), 1.0));
+	Expect.equal(goalStatusName(GoalStatus.Passed), "passed");
+
+	// Evaluate fractional metrics of perfGoals and integer metrics of safetyGoals
+	Map<string, f64> perfMeas = Map<string, f64>();
+	perfMeas["content_ratio"] = 0.78;
+	perfMeas["frame_p99_ms"] = 9.5;
+	GoalReport perfRep = perfReg.evaluate(perfMeas);
+	Expect.isFalse(perfRep.allPassed);
+	Expect.equal(perfRep.passedGoals, 1);
+	Expect.equal(perfRep.failedGoals, 1);
+	Expect.near(perfRep.progressPercent, 66.666666, 1e-3);
+	Expect.isTrue(JSON.asObject(perfRep.toJSONValue()) != null);
+	Expect.isTrue(JSON.asObject(perfRep.toJSONValue()) != null);
+
+	Map<string, f64> safeMeas = Map<string, f64>();
+	safeMeas["leaks"] = 0.0;
+	GoalReport safeRep = safeReg.evaluate(safeMeas);
+	Expect.isTrue(safeRep.allPassed && safeRep.passedGoals == 1);
+
+	// Weight saturation guard
+	GoalSpec heavy1 = GoalSpec("h1", "H1", "c", "m1", GoalComparator.Equal, 1.0, "u", "cmd", "v1", I64_MAX - 5);
+	GoalSpec heavy2 = GoalSpec("h2", "H2", "c", "m2", GoalComparator.Equal, 1.0, "u", "cmd", "v1", 100);
+	GoalReport satRep = GoalReport([GoalEvaluation(heavy1, GoalStatus.Passed, 1.0), GoalEvaluation(heavy2, GoalStatus.Passed, 1.0)]);
+	Expect.equal(satRep.totalWeight, I64_MAX);
+	Expect.equal(satRep.passedWeight, I64_MAX);
+}

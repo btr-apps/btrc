@@ -1,0 +1,15 @@
+//! How types lie in memory and in files: structs with a `@layout`, offsets of fields, and how large a value can be.
+
+@layout(little) struct Track { u16 number = 0; string title = ""; } // 24: error E0103: '@layout' is for numbers, arrays of them and structs that have it too, and 'title' is string
+
+void aFieldWithoutALayoutIsAnError1() { }
+
+@layout(big) struct Outer { Plain[2] plain = [Plain(); 2]; } // 21: error E0103: '@layout' is for numbers, arrays of them and structs that have it too, and 'plain' is Plain[2]
+
+struct Plain { u8 a = 0; }
+
+void aFieldWithoutALayoutIsAnError2() { }
+
+void onlyAStructWithALayoutIsReadFromBytes2() {
+	Console.print("ab".toBytes().read<u16>()); // 36: error E0103: expected a record, found u16
+}

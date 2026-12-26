@@ -1,0 +1,112 @@
+//! The limit of memory is for what a script has in use, and not for what it has used.
+
+import Library.Scripting.{Engine, Error, Permissions, Value};
+import Library.Testing.Expect;
+import ScriptingTests.Limited;
+
+const string STOP = "memory item budget exceeded (10000)";
+
+/// Calls `frame` many times. Returns how many calls worked, and the error that stopped them if there was one.
+(i64, string) calls(ScriptEngine engine, string source, i64 count = 20000) {
+	engine.eval(source);
+	i64 done = 0;
+	try {
+		while (done < count) {
+			engine.call("frame", [ScriptValue.ofInt(done)]);
+			done += 1;
+		}
+	} catch (ScriptBudgetError error) {
+		return (done, error.text);
+	}
+	return (done, "");
+}
+
+/// Expects that the limit stops the calls of `frame` after more than `least` and fewer than `most` of them.
+i64 stopsBetween(i64 least, i64 most, string source) {
+	var (done, why) = calls(ScriptEngine(), source);
+	Expect.equal(why, STOP, source);
+	Expect.isTrue(least < done && done < most, f"{done} calls of {source}");
+	return done;
+}
+
+@test(timeoutMs = 60000) void whatACallHasUsedIsGivenBack() {
+	for source in [
+		"fn frame(t) { let x = t * 2; return x; }",
+		"fn frame(t) { let xs = range(20); push(xs, str(t) + \"!\"); let m = {a: xs}; m[str(t)] = split(\"a,b\", \",\"); let f = (y) => y + t; return f(len(xs)); }",
+		"let queue = []; fn frame(t) { push(queue, t); return pop(queue); }",
+		"fn frame(t) { try { throw \"no \" + str(t); } catch (e) { return e; } }",
+	] {
+		var (done, why) = calls(ScriptEngine(), source);
+		Expect.equal(why, "", source);
+		Expect.equal(done, 20000);
+	}
+	ScriptEngine many = ScriptEngine();
+	for (i64 i = 0; i < 20000; i += 1) {
+		many.eval("let xs = [1, 2, 3]; len(xs)");
+	}
+	Expect.equal(many.memoryItemsUsed, 5);
+}
+
+/// However the script holds on to it.
+@test(timeoutMs = 60000) void whatStaysInUseHasItsLimit() {
+	stopsBetween(9900, 10000, "let all = []; fn frame(t) { push(all, t); }");
+	stopsBetween(4900, 5000, "let all = {}; fn frame(t) { all[str(t)] = t; }");
+	stopsBetween(3300, 3400, "let all = []; fn frame(t) { push(all, () => t); }");
+	stopsBetween(9400, 10000, "fn frame(t) { print(t); }");
+}
+
+/// One byte of a text keeps all of it: these are 100 items of 64 bytes for each call.
+@test(timeoutMs = 60000) void aPieceOfATextCountsAsAllOfIt() {
+	string big = "let big = \"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"; ";
+	string grow = "let t = \"\"; for (let i = 0; i < 100; i += 1) { t = t + big; }";
+	stopsBetween(90, 100, big + "let all = []; fn frame(n) { " + grow + " push(all, slice(t, 0, 1)); }");
+	stopsBetween(90, 100, big + "let all = []; fn frame(n) { " + grow + " push(all, split(t, \"9a\")[1]); }");
+	stopsBetween(90, 100, big + "let all = {}; fn frame(n) { " + grow + " all[t + str(n)] = 1; }");
+	stopsBetween(90, 100, big + "let all = []; fn frame(n) { " + grow + " let m = {}; m[t] = 1; push(all, keys(m)[0]); }");
+}
+
+/// It goes on once it uses less, and what the host prints is given back.
+@test(timeoutMs = 60000) void aScriptThatStoppedAtTheLimitGoesOn() {
+	ScriptEngine engine = ScriptEngine();
+	string source = "let all = []; fn frame(t) { push(all, t); }";
+	var (done, why) = calls(engine, source);
+	Expect.equal(why, STOP);
+	Expect.equal(done, stopsBetween(9900, 10000, source));
+	Expect.equal(attempt(engine, "all = null; let xs = range(9000); len(xs)"), "9000");
+	ScriptEngine printer = ScriptEngine();
+	for (i64 i = 0; i < 20000; i += 1) {
+		printer.eval("print(\"line\")");
+		printer.clearOutput();
+	}
+	Expect.equal(printer.memoryItemsUsed, 0);
+}
+
+/// A list of the host costs only what the script adds. What a function of the host returns counts.
+@test(timeoutMs = 60000) void whatTheHostGives() {
+	Vector<ScriptValue> rows = [];
+	for (i64 i = 0; i < 50000; i += 1) {
+		rows.push(ScriptValue.ofInt(i));
+	}
+	ScriptEngine host = ScriptEngine(granting(["read"]));
+	host.registerHostFunction("read", (_args) => ScriptValue.ofText("0123456789abcdef".repeat(4000)));
+	host.setGlobal("rows", ScriptValue.ofList(rows));
+	var (added, why) = calls(host, "fn frame(t) { push(rows, t); }");
+	Expect.equal(why, STOP);
+	Expect.isTrue(9900 <= added && added < 10000, f"{added}");
+	host.setGlobal("rows", ScriptValue.ofNull());
+	var (read, noReason) = calls(host, "fn frame(t) { let text = read(); return len(text); }", 100);
+	Expect.equal(noReason, "");
+	Expect.equal(read, 100);
+	var (kept, full) = calls(host, "let all = []; fn frame(t) { push(all, read()); }", 100);
+	Expect.equal(full, STOP);
+	Expect.equal(kept, 9);
+}
+
+/// Without that, the third script would have no room for its list.
+@test(timeoutMs = 60000) void aListThatHoldsItselfIsFreed() {
+	ScriptEngine engine = ScriptEngine();
+	for (i64 i = 0; i < 50; i += 1) {
+		Expect.equal(attempt(engine, "let a = range(4000); a[0] = a; a = null; 1"), "1");
+	}
+	Expect.equal(engine.memoryItemsUsed, 1);
+}
