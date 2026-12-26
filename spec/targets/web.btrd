@@ -145,11 +145,17 @@ helper hasThreads;
 @include("stdatomic.h", "stdint.h")
 helper idleWorkers;
 
+// Where a thread, or whatever else of the browser runs the program, has its stack of a megabyte and behind that the thread's own variables.
+// The address is the one between the two, or NULL without memory.
+@emit("btrc__thread_place__",
+	helpers = "#if defined(__wasm_atomics__)\nenum {{ btrc__stack__ = 1048576 }};\n\nstatic inline uint8_t *btrc__thread_place__(void) {{\n\tsize_t align__ = __builtin_wasm_tls_align() > 16U ? __builtin_wasm_tls_align() : 16U;\n\tuint8_t *made__ = aligned_alloc(align__, ((size_t)btrc__stack__ + __builtin_wasm_tls_size() + align__ - 1U) / align__ * align__);\n\treturn made__ == NULL ? NULL : made__ + btrc__stack__;\n}}\n#endif")
+@include("stddef.h", "stdint.h", "stdlib.h")
+helper threadPlace;
+
 // The page makes the threads, since a worker that waits can't start another one. A thread that ends leaves its worker to the next
-// one, with the place that this gave it: a stack of a megabyte, and behind that the thread's own variables. The page gets the address
-// between the two. Without threads, a task runs where it's started.
+// one, with the place that this gave it. Without threads, a task runs where it's started.
 @emit("btrc__thread_run__",
-	helpers = "#if defined(__wasm_atomics__)\n__attribute__((import_module(\"btrc\"), import_name(\"start\")))\nextern void btrc__web_start__(void (*main__)(void *), void *thread__, uint8_t *place__);\nextern _Thread_local void *btrc__heap__;\nextern void Library__Core__Memory__ThreadHeap__endThread(void *heap__);\n\nstatic void btrc__thread_main__(void *raw__) {{\n\t{helper.mayWait} = true;\n\t{helper.threadWork}(raw__);\n\tif (btrc__heap__ != NULL) {{\n\t\tLibrary__Core__Memory__ThreadHeap__endThread(btrc__heap__);\n\t}}\n\tatomic_fetch_add(&{helper.idleWorkers}, 1);\n}}\n#endif\n\nstatic inline bool btrc__thread_run__(btrc__thread__ *made__) {{\n#if defined(__wasm_atomics__)\n\tconst size_t stack__ = 1048576U;\n\tuint8_t *place__ = NULL;\n\tint32_t idle__ = atomic_load(&{helper.idleWorkers});\n\twhile (idle__ > 0 && !atomic_compare_exchange_weak(&{helper.idleWorkers}, &idle__, idle__ - 1)) {{\n\t}}\n\tif (idle__ <= 0) {{\n\t\tsize_t align__ = __builtin_wasm_tls_align() > 16U ? __builtin_wasm_tls_align() : 16U;\n\t\tplace__ = aligned_alloc(align__, (stack__ + __builtin_wasm_tls_size() + align__ - 1U) / align__ * align__);\n\t\tif (place__ == NULL) {{\n\t\t\treturn false;\n\t\t}}\n\t\tplace__ += stack__;\n\t}}\n\tbtrc__web_start__(btrc__thread_main__, made__, place__);\n#else\n\t{helper.threadWork}(made__);\n#endif\n\treturn true;\n}}")
+	helpers = "#if defined(__wasm_atomics__)\n__attribute__((import_module(\"btrc\"), import_name(\"start\")))\nextern void btrc__web_start__(void (*main__)(void *), void *thread__, uint8_t *place__);\nextern _Thread_local void *btrc__heap__;\nextern void Library__Core__Memory__ThreadHeap__endThread(void *heap__);\n\nstatic void btrc__thread_main__(void *raw__) {{\n\t{helper.mayWait} = true;\n\t{helper.threadWork}(raw__);\n\tif (btrc__heap__ != NULL) {{\n\t\tLibrary__Core__Memory__ThreadHeap__endThread(btrc__heap__);\n\t}}\n\tatomic_fetch_add(&{helper.idleWorkers}, 1);\n}}\n#endif\n\nstatic inline bool btrc__thread_run__(btrc__thread__ *made__) {{\n#if defined(__wasm_atomics__)\n\tuint8_t *place__ = NULL;\n\tint32_t idle__ = atomic_load(&{helper.idleWorkers});\n\twhile (idle__ > 0 && !atomic_compare_exchange_weak(&{helper.idleWorkers}, &idle__, idle__ - 1)) {{\n\t}}\n\tif (idle__ <= 0) {{\n\t\tplace__ = {helper.threadPlace}();\n\t\tif (place__ == NULL) {{\n\t\t\treturn false;\n\t\t}}\n\t}}\n\tbtrc__web_start__(btrc__thread_main__, made__, place__);\n#else\n\t{helper.threadWork}(made__);\n#endif\n\treturn true;\n}}")
 @include("stdatomic.h", "stdbool.h", "stddef.h", "stdint.h", "stdlib.h")
 helper threadRun;
 
@@ -171,6 +177,25 @@ helper liveAt;
 @emit("static void btrc__live_start__(void) {{\n}}")
 helper liveImpl;
 
+// The page's thread also runs the program where that asks for it. Another thread gives the page one function, once, and the page makes an
+// instance of the program for it, on the memory that all threads share. So the program's constants and what `main` has set are there
+// already, and nothing is set up again. That instance has a stack and thread variables of its own, and may not wait: it goes round until a
+// mutex is free. Every later message says only that there is something to do, so none can have the page call anything else.
+//
+// The section `btrc.page.more` says what the script of the page has more for that: each piece after `/*add*/` belongs behind the text after
+// `/*after*/`. Only a program with threads has it, and only with a binding of the browser's. `tables/web_page.webidl` of
+// Library.Interop.Web declares what the pieces make:
+//
+// `ProgramPage` takes the function, which has to be one that the program has given the browser as a callback, and says that there is something
+// to do. It also makes the place that whatever else of the browser runs the program needs for a stack.
+//
+// `ProgramScope` is for a scope of the browser that has no thread of the program, such as an audio worklet. An object of it has what such a
+// scope needs to run the program: the compiled program, the memory, that place, and the two numbers of a callback, of no other function.
+// `halt` isn't 0 any more when the program has ended. `hear` ends the program with the error that the scope sends through a port.
+@emit("", helpers = "#if defined(__wasm_atomics__)\n__asm__(\".section .custom_section.btrc.page.more,\\\"G\\\",@,btrc_page_more,comdat\");\n__asm__(\".ascii \\\"/*after*/let turns, limit = 0, refused = 0/*add*/, hear = null, halt = null, program = null\\\"\");\n__asm__(\".ascii \\\"/*after*/const megabytes = (size) => Math.ceil(size / 1048576) + ' MB'; /*add*/const numbersOf = (own) => {{ for (const [key, each] of callbacks) if (each === own) {{ const [call, context] = key.split(' ').map(Number); return {{ call, context }}; }} throw new TypeError('the program has not given the browser this function'); }}; globalThis.ProgramPage = {{ take: (own) => {{ const page = {{ ...numbersOf(own), place: program.btrc_place() }}; if (page.place !== 0) postMessage({{ page }}); return page.place !== 0; }}, wake: () => {{ postMessage({{ page: null }}); return true; }}, place: () => program.btrc_place(), drop: (place) => program.btrc_drop(place) }}; \\\"\");\n__asm__(\".ascii \\\"/*after*/const send = (what) => /*add*/isPage ? hear({{ turn: Atomics.add(turns, 0, 1), ...what }}) : \\\"\");\n__asm__(\".ascii \\\"/*after*/const over = (code, error) => {{ if (isPage/*add*/ && !isShared\\\"\");\n__asm__(\".ascii \\\"/*after*/if (isOver) return; isOver = true; /*add*/Atomics.store(halt, 0, 1); \\\"\");\n__asm__(\".ascii \\\"/*after*/worker.onmessage = ({{ data }}) => {{ /*add*/if (data.page !== undefined) {{ callPage(data.page); return; }} \\\"\");\n__asm__(\".ascii \\\"/*after*/early = new Map(); let next = 0, isOver = false; /*add*/hear = (data) => workers[0].onmessage({{ data }}); halt = new Int32Array(new SharedArrayBuffer(4)); let work = null, isBegun = false; const callPage = (page) => {{ if (isOver) return; if (page === null) {{ if (work !== null) enter(work); }} else if (!isBegun) {{ isBegun = true; beginPage(page); }} }}; const beginPage = async ({{ call, context, place }}) => {{ memory = shared; isShared = true; turns = count; limit = most * 65536; try {{ program = (await WebAssembly.instantiate(compiled, importsOf(compiled, {{ run, take, memory, start: (main, thread, place) => hear({{ start: {{ main, thread, place }} }}), processors: () => navigator.hardwareConcurrency || 1, refuse: (size) => {{ refused = size >>> 0; }} }}))).exports; table = program.__indirect_function_table; program.__stack_pointer.value = place; program.__wasm_init_tls(place); work = () => table.get(call)(context); isInside = false; enter(work); }} catch (error) {{ fail(error); }} }}; globalThis.ProgramScope = class {{ constructor(block, place, more) {{ Object.assign(this, more, numbersOf(block), {{ compiled, memory: shared, place, halt, origin: performance.timeOrigin }}); }} hear(port) {{ port.onmessage = ({{ data }}) => {{ if (!hasFailed) fail(new Error(data)); }}; }} }}; \\\"\");\n__asm__(\".ascii \\\"/*after*/table = exports.__indirect_function_table; isInside = false; }} /*add*/program = exports; \\\"\");\n__asm__(\".text\");\n__attribute__((weak, export_name(\"btrc_place\"))) uint8_t *btrc__page_place__(void) {{\n\treturn {helper.threadPlace}();\n}}\n__attribute__((weak, export_name(\"btrc_drop\"))) void btrc__page_drop__(uint8_t *place__) {{\n\tfree(place__ - btrc__stack__);\n}}\n#endif")
+@include("stddef.h", "stdint.h", "stdlib.h")
+helper pageMore;
+
 // A page's program calls the browser through one list of calls, which `spec/language/bindings.btrd` makes from Web IDL. Each
 // is the address of a text that says what to call, and then a word for each argument: a number, or where some bytes are and
 // how many. A call that gives nothing back stays in the list, with its texts copied, until one gives something back or the
@@ -184,24 +209,24 @@ helper liveImpl;
 helper web;
 
 @when(R, void)
-@emit("{result} {name}({parameters:, |void}) {{\n\t(void){helper.web}.used__;\n\tbtrc__web_call__(\"{kind} {owner}.{symbol}({parameters.abi:,}){given}\");{parameters.web:}\n\tbtrc__web_end__();\n}}",
+@emit("{result} {name}({parameters:, |void}) {{\n\t{helper.pageMore}(void){helper.web}.used__;\n\tbtrc__web_call__(\"{kind} {owner}.{symbol}({parameters.abi:,}){given}\");{parameters.web:}\n\tbtrc__web_end__();\n}}",
 	declarations = "{result} {name}({parameters:, |void});")
 irreducible externWasm;
 
 // A text comes in two steps: how long it is, and then its bytes, into a string that has room for them.
 @when(R, object)
-@emit("{result} {name}({parameters:, |void}) {{\n\t(void){helper.web}.used__;\n\tbtrc__web_call__(\"{kind} {owner}.{symbol}({parameters.abi:,}){given}\");{parameters.web:}\n\tint64_t length__ = (int64_t)btrc__web_run__();\n\tif (length__ < 0) {{\n\t\treturn NULL;\n\t}}\n\t{result} made__ = {helper.tryAlloc}(sizeof(*made__) + (size_t)length__, _Alignof(max_align_t), {R.id});\n\tif (made__ == NULL) {{\n\t\tabort();\n\t}}\n\t{R.start}(made__);\n\t(*made__).start = (uint8_t *)made__ + sizeof(*made__);\n\t(*made__).bytes = length__;\n\tbtrc__web_take__((*made__).start);\n\treturn made__;\n}}",
+@emit("{result} {name}({parameters:, |void}) {{\n\t{helper.pageMore}(void){helper.web}.used__;\n\tbtrc__web_call__(\"{kind} {owner}.{symbol}({parameters.abi:,}){given}\");{parameters.web:}\n\tint64_t length__ = (int64_t)btrc__web_run__();\n\tif (length__ < 0) {{\n\t\treturn NULL;\n\t}}\n\t{result} made__ = {helper.tryAlloc}(sizeof(*made__) + (size_t)length__, _Alignof(max_align_t), {R.id});\n\tif (made__ == NULL) {{\n\t\tabort();\n\t}}\n\t{R.start}(made__);\n\t(*made__).start = (uint8_t *)made__ + sizeof(*made__);\n\t(*made__).bytes = length__;\n\tbtrc__web_take__((*made__).start);\n\treturn made__;\n}}",
 	declarations = "{result} {name}({parameters:, |void});")
 @include("stddef.h", "stdint.h", "stdlib.h")
 irreducible externWasm;
 @when(R, optional) @when(R, referenceCounted)
-@emit("{result} {name}({parameters:, |void}) {{\n\t(void){helper.web}.used__;\n\tbtrc__web_call__(\"{kind} {owner}.{symbol}({parameters.abi:,}){given}\");{parameters.web:}\n\tint64_t length__ = (int64_t)btrc__web_run__();\n\tif (length__ < 0) {{\n\t\treturn NULL;\n\t}}\n\t{result} made__ = {helper.tryAlloc}(sizeof(*made__) + (size_t)length__, _Alignof(max_align_t), {R.id});\n\tif (made__ == NULL) {{\n\t\tabort();\n\t}}\n\t{R.start}(made__);\n\t(*made__).start = (uint8_t *)made__ + sizeof(*made__);\n\t(*made__).bytes = length__;\n\tbtrc__web_take__((*made__).start);\n\treturn made__;\n}}",
+@emit("{result} {name}({parameters:, |void}) {{\n\t{helper.pageMore}(void){helper.web}.used__;\n\tbtrc__web_call__(\"{kind} {owner}.{symbol}({parameters.abi:,}){given}\");{parameters.web:}\n\tint64_t length__ = (int64_t)btrc__web_run__();\n\tif (length__ < 0) {{\n\t\treturn NULL;\n\t}}\n\t{result} made__ = {helper.tryAlloc}(sizeof(*made__) + (size_t)length__, _Alignof(max_align_t), {R.id});\n\tif (made__ == NULL) {{\n\t\tabort();\n\t}}\n\t{R.start}(made__);\n\t(*made__).start = (uint8_t *)made__ + sizeof(*made__);\n\t(*made__).bytes = length__;\n\tbtrc__web_take__((*made__).start);\n\treturn made__;\n}}",
 	declarations = "{result} {name}({parameters:, |void});")
 @include("stddef.h", "stdint.h", "stdlib.h")
 irreducible externWasm;
 
 @when(R, scalar)
-@emit("{result} {name}({parameters:, |void}) {{\n\t(void){helper.web}.used__;\n\tbtrc__web_call__(\"{kind} {owner}.{symbol}({parameters.abi:,}){given}\");{parameters.web:}\n\treturn ({result})btrc__web_run__();\n}}",
+@emit("{result} {name}({parameters:, |void}) {{\n\t{helper.pageMore}(void){helper.web}.used__;\n\tbtrc__web_call__(\"{kind} {owner}.{symbol}({parameters.abi:,}){given}\");{parameters.web:}\n\treturn ({result})btrc__web_run__();\n}}",
 	declarations = "{result} {name}({parameters:, |void});")
 irreducible externWasm;
 

@@ -106,14 +106,15 @@ public class Mutex<T> {
 		return left;
 	}
 
-	/// A thread that had to wait can't know whether others still do, so it leaves the mutex marked as awaited.
+	/// A thread that had to wait can't know whether others still do, so it leaves the mutex marked as awaited. The one of a page can't
+	/// sleep, and goes round until another thread has unlocked the mutex.
 	@noThrow @blocking(threadWait) @send private i64 wait(i64 nanos) {
 		i64 left = nanos;
 		while (!self.change(FREE, AWAITED)) {
 			if (self.change(HELD, AWAITED) || Memory.atomicLoad(self.state, i32(MemoryOrder.Relaxed)) == AWAITED) {
 				i64 rest = Thread.wait(self.state, AWAITED, left > 0 ? left : I64_MAX);
-				Mutex.sleepUntilUnlocked<T>(rest >= 0);
-				left = left > 0 ? rest : left;
+				Mutex.sleepUntilUnlocked<T>(rest >= 0 || Thread.runBeside());
+				left = left > 0 && rest >= 0 ? rest : left;
 			}
 		}
 		return left;

@@ -37,6 +37,13 @@ public class Runtime {
 		return Thread.runBeside();
 	}
 
+	/// Whether the calling thread may sleep until another one wakes it. In a browser the page's own thread may not, and what would have to
+	/// wait there throws `ErrorKind.Unsupported`.
+	@noThrow @send public static bool canWait() {
+		AtomicCell<i32> cell = @cell(i32(0));
+		return Thread.wait(cell, 1, 1) >= 0;
+	}
+
 	/// Returns process argument `index`, throwing `IndexError` if out of range. Argument 0 is the program.
 	///
 	/// An argument has the bytes that the system gave. That is UTF-8, unless it names a file whose name isn't: on Windows,

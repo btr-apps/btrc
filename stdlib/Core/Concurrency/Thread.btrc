@@ -18,8 +18,7 @@ public class Thread {
 
 	/// Sleeps while `cell` is `expected`, until a wake-up comes or `nanos` nanoseconds have passed. It can also end early,
 	/// so the caller looks at `cell` again. Returns how much of `nanos` is left, and 0 if the time ran out. `I64_MAX` is no
-	/// limit. The result is below 0 where nothing can wait: in a page without threads. A caller that may throw throws
-	/// `cantWait` then.
+	/// limit. The result is below 0 on a thread that can't wait: the one of a page. A caller that may throw throws `cantWait` then.
 	@blocking(threadWait) @native static i64 wait(AtomicCell<i32> cell, i32 expected, i64 nanos);
 
 	/// Wakes one thread that sleeps on `cell`, or all of them.
@@ -36,16 +35,30 @@ public class Thread {
 		return Memory.read(Memory.own<i64>(OWN_THREADS), 0) != 0;
 	}
 
-	/// The error of `what`, which would have to wait in a page without threads. There nobody could end the wait, and the page
-	/// would stand still meanwhile.
+	/// The error of `what`, which would have to wait on the thread of a page. The page would stand still meanwhile, and without other
+	/// threads nobody could end the wait.
 	static PlatformError cantWait(string what) {
-		return PlatformError(what, kind = ErrorKind.Unsupported, detail = "this page has no threads, so nothing can wait in it");
+		return PlatformError(what, kind = ErrorKind.Unsupported, detail = Thread.runBeside() ? "the thread of a page can't wait" : "this page has no threads, so nothing can wait in it");
 	}
 
 	/// A number that no other thread has while this one lives.
 	@inline @realtime @send static u64 current() {
 		return @addressInt(Memory.own<i64>(OWN_ALLOCATIONS));
 	}
+}
+
+/// Work for a thread that is there already.
+public interface IThreadWork {
+	/// Does the work. It lets go of all that the work needed before it says to anybody that the work is over.
+	@send void run();
+}
+
+/// A thread that the program hasn't started, and that does work for it: the one of a page, for a program that runs beside it.
+/// `ThreadBound` keeps a value there.
+public interface IWorkThread {
+	/// Takes `work`, and calls its `run` when all that came before it is over, or at once if this is called on that thread itself. It
+	/// returns whether it took the work, and waits for nothing.
+	@send bool give(IThreadWork work);
 }
 
 /// What `Ending.isOver` is once nobody waits for the thread any more, which goes on alone.
@@ -88,6 +101,17 @@ class Ending {
 		Memory.atomicStore(self.thread, Thread.current(), i32(MemoryOrder.Relaxed));
 	}
 
+	/// Says that the work has ended, on a thread that goes on after it. The end of a new thread does the same in the runtime. The caller
+	/// keeps this object meanwhile.
+	@noThrow @send void endHere() {
+		if (Memory.atomicCompareExchange(self.isOver, 0, 1, i32(MemoryOrder.SequentiallyConsistent))) {
+			Thread.wake(self.isOver, true);
+			return;
+		}
+		Ending given = Memory.take(self.forThread.start, 0);
+		Memory.atomicFetchAdd(Memory.read(Memory.own<AtomicCell<i64>>(OWN_TASKS), ALONE), i64(-1), i32(MemoryOrder.SequentiallyConsistent));
+	}
+
 	/// Waits until the thread has ended, or until `nanos` have passed. Returns whether it has ended.
 	@blocking(threadWait) @send bool wait(i64 nanos) {
 		i64 left = nanos;
@@ -96,6 +120,9 @@ class Ending {
 				return false;
 			}
 			left = Thread.wait(self.isOver, 0, left);
+			if (left < 0) {
+				throw Thread.cantWait("the end of a task");
+			}
 		}
 		return true;
 	}
