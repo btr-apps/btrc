@@ -1,5 +1,5 @@
-//! HeapUnit: what the memory of the heap is made of, and the locks and calls that all parts of the heap need. The heap has no
-//! objects, since those need a heap, so it keeps what it knows in units at fixed places.
+//! HeapUnit: what the memory of the heap is made of, and the locks and calls that all parts of the heap need. The heap
+//! has no objects, since those need a heap, so it keeps what it knows in units at fixed places.
 
 import Library.Core.Concurrency.Atomic;
 import Library.Core.Memory.Memory;
@@ -12,8 +12,8 @@ const i32 OWN_HEAP_STATE = 11;
 /// The locks of the heap, cells of `i32`, each with a cache line of its own.
 const i32 OWN_HEAP_LOCKS = 12;
 
-/// 16 bytes, the smallest block that there is and what every block is a multiple of. A free block is linked to the next one
-/// in its first unit.
+/// 16 bytes, the smallest block that there is and what every block is a multiple of. A free block is linked to the next
+/// one in its first unit.
 @align(16) struct HeapUnit {
 	Address<HeapUnit>? link = null;
 	u64 number = 0;
@@ -59,11 +59,11 @@ const i64 CALL_MOVE = 4;
 const i64 CALL_SLEEP = 5;
 /// Wakes a thread that sleeps there.
 const i64 CALL_WAKE = 6;
-/// Has `endThread` called with the first address, the heap of the calling thread, when that thread ends. It returns null if nobody
-/// will call it.
+/// Has `endThread` called with the first address, the heap of the calling thread, when that thread ends. It returns
+/// null if nobody will call it.
 const i64 CALL_BEGIN_THREAD = 7;
-/// Says why there is no block, which C programs find in `errno`: the first number is one of the two below. The second one
-/// is how many bytes the block should have had.
+/// Says why there is no block, which C programs find in `errno`: the first number is one of the two below. The second
+/// one is how many bytes the block should have had.
 const i64 CALL_REFUSE = 8;
 const i64 NO_MEMORY = 0;
 const i64 BAD_ALIGNMENT = 1;
@@ -72,8 +72,8 @@ const i64 CALL_CLEAR = 9;
 /// Ends the program at once.
 const i64 CALL_ABORT = 10;
 
-/// What the target does for the heap: `call`, with up to two addresses in the heap and two numbers. It returns null if the system
-/// refused.
+/// What the target does for the heap: `call`, with up to two addresses in the heap and two numbers. It returns null if
+/// the system refused.
 @noThrow @native Address<HeapUnit>? askSystem(i64 call, Address<HeapUnit>? first, Address<HeapUnit>? second, i64 bytes, i64 more);
 
 /// The one place that asks. The target defines the C names of the heap beside it.
@@ -95,8 +95,8 @@ const i64 CALL_ABORT = 10;
 /// The lock for the chunks, and after it 16 for the heaps of the threads. A heap has the one that its number leads to.
 const i64 CHUNKS_LOCK = 0;
 const i64 LOCKS = 17;
-/// How many cells of `i32` a lock's cache line has. The second one of a heap's lock counts the heaps with that lock that have
-/// blocks to take back.
+/// How many cells of `i32` a lock's cache line has. Those after the lock count what waits for the heaps with that lock:
+/// see `waitingCell`.
 const i64 LOCK_CELLS = 16;
 
 const i32 LOCK_FREE = 0;
@@ -111,6 +111,11 @@ const i64 LOOKS = 100;
 	return Memory.offset(Memory.own<AtomicCell<i32>>(OWN_HEAP_LOCKS), lock * LOCK_CELLS);
 }
 
+/// Whether a lock is taken: one of the three numbers above. It can change at any moment.
+@inline @noThrow i32 stateOf(i64 lock) {
+	return Memory.atomicLoad(Memory.read(lockCell(lock), 0), i32(MemoryOrder.Relaxed));
+}
+
 @inline @noThrow bool changeLock(i64 lock, i32 from, i32 to) {
 	return Memory.atomicCompareExchange(Memory.read(lockCell(lock), 0), from, to, i32(MemoryOrder.Acquire));
 }
@@ -121,13 +126,13 @@ const i64 LOOKS = 100;
 		return;
 	}
 	for (i64 look = 0; look < LOOKS; look += 1) {
-		if (Memory.atomicLoad(Memory.read(lockCell(lock), 0), i32(MemoryOrder.Relaxed)) == LOCK_FREE && changeLock(lock, LOCK_FREE, LOCK_TAKEN)) {
+		if (stateOf(lock) == LOCK_FREE && changeLock(lock, LOCK_FREE, LOCK_TAKEN)) {
 			return;
 		}
 	}
 	// Whoever has slept can't know whether others still do, so it takes the lock as one that is wanted.
 	while (!changeLock(lock, LOCK_FREE, LOCK_WANTED)) {
-		if (Memory.atomicLoad(Memory.read(lockCell(lock), 0), i32(MemoryOrder.Relaxed)) == LOCK_WANTED || changeLock(lock, LOCK_TAKEN, LOCK_WANTED)) {
+		if (stateOf(lock) == LOCK_WANTED || changeLock(lock, LOCK_TAKEN, LOCK_WANTED)) {
 			callSystem(CALL_SLEEP, null, null, lock, i64(LOCK_WANTED));
 		}
 	}

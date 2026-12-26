@@ -1,0 +1,31 @@
+
+public struct Vec2 {
+	public f64 x = 0.0;
+	public f64 y = 0.0;
+
+	public f64 dot(Vec2 other) {
+		return self.x * other.x + self.y * other.y;
+	}
+}
+
+public struct Secret {
+	public i64 pubVal;
+	private i64 hidden;
+
+	public static Secret make(i64 a, i64 b) {
+		return Secret(a, b);
+	}
+
+	public i64 sum() {
+		return self.pubVal + self.hidden;
+	}
+}
+
+public struct Explicit {
+	public i64 tag = 10;
+	public i64 val;
+
+	public Explicit(i64 v) {
+		self.val = v;
+	}
+}

@@ -4,6 +4,8 @@ takes a minute can take an hour."""
 import contextlib
 import json
 import queue
+import socket
+import subprocess
 import time
 from pathlib import Path
 
@@ -29,6 +31,23 @@ class Patience:
         rest = self.seconds - self.quiet()
         self.end = time.monotonic() + rest
         return rest <= 0
+
+
+def connection_of(process: subprocess.Popen, listener: socket.socket, seconds: float) -> socket.socket:
+    """The connection that a program of the test makes to `listener`. If it ends without one, the test fails with what the program said."""
+    listener.settimeout(0.2)
+    end = time.monotonic() + seconds
+    while True:
+        ended = process.poll()
+        with contextlib.suppress(TimeoutError):
+            wire = listener.accept()[0]
+            wire.settimeout(seconds)
+            return wire
+        if ended is not None or time.monotonic() > end:
+            process.kill()
+            output, errors = process.communicate()
+            raise AssertionError(f"the program made no connection. {'It still ran' if ended is None else f'It ended with {ended}'} and said "
+                                 f"{output!r} and {errors!r}")
 
 
 def next_message(messages: queue.Queue, environment: dict[str, str]):

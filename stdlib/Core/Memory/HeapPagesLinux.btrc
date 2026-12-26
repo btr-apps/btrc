@@ -11,7 +11,7 @@ const i64 SPAN_UNITS = 4096;
 const i64 SPANS = 64;
 /// A bit for each span that a chunk can give away. The first one describes the others.
 const u64 ALL_SPANS = 0xFFFFFFFFFFFFFFFE;
-/// How many units the heap of a thread has: 141, and one for each 256 bytes of the largest block that shares a span.
+/// How many units the heap of a thread has: 142, and one for each 256 bytes of the largest block that shares a span.
 const i64 HEAP_UNITS = 272;
 /// The memory of a large block is a multiple of 64 KB, which every size of page is a part of.
 const u64 LARGE_BITS = 16;
@@ -42,8 +42,8 @@ const bool PAGES_ARE_ZERO = true;
 	return wanted;
 }
 
-/// Gives memory back that nothing uses any more. The system can refuse to cut a mapping in two, when the process has as many as it
-/// may have. Then only the addresses are lost.
+/// Gives memory back that nothing uses any more. The system can refuse to cut a mapping in two, when the process has as
+/// many as it may have. Then only the addresses are lost.
 @noThrow void releasePages(Address<HeapUnit> start, i64 bytes) {
 	if (callSystem(CALL_UNMAP, start, null, bytes) == null) {
 		discardPages(start, bytes);
@@ -55,8 +55,8 @@ const bool PAGES_ARE_ZERO = true;
 	return callSystem(CALL_DISCARD, start, null, bytes) != null;
 }
 
-/// Makes a mapping longer or shorter, which moves its pages and copies nothing. Returns where it is afterwards, again at a
-/// multiple of a chunk, or null if it stays as it was.
+/// Makes a mapping longer or shorter, which moves its pages and copies nothing. Returns where it is afterwards, again
+/// at a multiple of a chunk, or null if it stays as it was.
 @noThrow Address<HeapUnit>? resizePages(Address<HeapUnit> start, i64 bytes, i64 wanted) {
 	if (callSystem(CALL_RESIZE, start, null, bytes, wanted) != null) {
 		return start;
@@ -65,7 +65,7 @@ const bool PAGES_ARE_ZERO = true;
 	if (place == null) {
 		return null;
 	}
-	// A block that the program has marked a part of can't move. Some systems have unmapped `place` by then, and another thread
-	// can have a mapping there now, so nothing may be given back. What is lost is addresses, and no memory.
+	// A block that the program has marked a part of can't move. Some systems have unmapped `place` by then, and another
+	// thread can have a mapping there now, so nothing may be given back. What is lost is addresses, and no memory.
 	return callSystem(CALL_MOVE, start, place, bytes, wanted) == null ? null : place;
 }

@@ -5,7 +5,7 @@ import Library.Core.Reactive.{Selection, State, StateList};
 import Library.Testing.Test;
 import Library.UI.Inspection;
 import Library.UI.Items.{Item, ItemLayout};
-import Library.UI.Layout.LayoutEngine;
+import Library.UI.Layout.LayoutFrame;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ControlHost;
 import Library.UI.Tree.Session;
