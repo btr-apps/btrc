@@ -110,6 +110,9 @@ class Edits:
                 "changed": changed}
 
     def patch(self, sources: list[str], output: str, program: str) -> str | None:
-        """Compiles files into a library that the running program can load. Returns what is wrong with them."""
-        return toolchain.compile_shared(
-            {"cc": resolve_cc(), "flags": self.flags, "sources": sources, "output": output, "program": program})
+        """Compiles files into a library that the running program can load. Returns what is wrong with them. If somebody
+        ends the C compiler, this asks it once more: nobody saves a file again for that."""
+        job = {"cc": resolve_cc(), "flags": self.flags, "sources": sources, "output": output, "program": program}
+        with suppress(toolchain.Stopped):
+            return toolchain.compile_shared(job)
+        return toolchain.compile_shared(job)

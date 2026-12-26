@@ -1,6 +1,6 @@
 //! LiveRun: a package's program that runs while its files are edited, and gets each edit when a file is saved.
 
-import BtrcEditor.{Engine, Guard};
+import BtrcEditor.Engine;
 import EngineClient.{EngineClient, LiveSession};
 import Library.Core.Concurrency.{BlockingQueue, Task};
 import Library.Core.Data.JSON;
@@ -66,7 +66,6 @@ class LiveRun {
 	/// Runs the program until it ends or `saves` is closed. Returns its exit code if it has ended by itself.
 	private static i32? run(i64 number, string package, BlockingQueue<bool> saves, BlockingQueue<Arrival> arrivals) {
 		EngineClient engine = EngineClient(package);
-		Guard? guard = null;
 		try {
 			LiveSession session = LiveSession(engine, package, (event, facts) => { LiveRun.tell(number, arrivals, event, facts); }, pipes = true);
 			try {
@@ -77,8 +76,6 @@ class LiveRun {
 						ChildPipe? output = session.output;
 						if (output != null && session.processId != followed) {
 							followed = session.processId;
-							guard?.end();
-							guard = Guard(followed);
 							spawn(() => { LiveRun.pass((room) => output.read(room), number, arrivals); }).detach();
 						}
 					}
@@ -92,7 +89,6 @@ class LiveRun {
 			}
 		} finally {
 			engine.close();
-			guard?.end();
 		}
 		return null;
 	}

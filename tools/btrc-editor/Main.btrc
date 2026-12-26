@@ -1,9 +1,8 @@
 //! Main: the program `btrc-editor`. Without arguments it is the language server of btrc on standard input and output.
 //! `btrc-editor dap` runs a program under the debugger for an editor that speaks the debug adapter protocol.
-//! `btrc-editor guard <pid> <debugger pid>` is what that starts beside the program, and ends both with the server.
 //! `btrc-editor extension <folder>` writes the files of the VS Code extension there that say what the language is, and packs it.
 
-import BtrcEditor.{DebugServer, EditorServer, Engine, Extension, Guard};
+import BtrcEditor.{DebugServer, EditorServer, Engine, Extension};
 import Library.Core.Concurrency.{BlockingQueue, Task};
 import Library.System.{StdioStream, Terminal};
 
@@ -22,18 +21,13 @@ i32 main(Vector<string> args) {
 		Console.print(packExtension(args[2]));
 		return 0;
 	}
-	bool guards = args.length == 4 && args[1] == "guard";
 	bool debugs = args.length == 2 && args[1] == "dap";
-	if (args.length > 1 && !debugs && !guards) {
+	if (args.length > 1 && !debugs) {
 		Stdio.writeStderr("usage: btrc-editor [dap | extension <folder>]\n");
 		return 2;
 	}
 	StdioStream stream = Stdio.stream();
 	try {
-		if (guards) {
-			guard(i32(args[2].parseI64() || 0), i32(args[3].parseI64() || 0), stream);
-			return 0;
-		}
 		return serve(stream, debugs);
 	} finally {
 		stream.close();

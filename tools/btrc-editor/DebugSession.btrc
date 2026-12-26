@@ -1,10 +1,10 @@
 //! DebugSession: one run of a program under the debugger: where it is, what is in its variables, and how it goes on.
 
-import BtrcEditor.{Debugger, DebugNames, DebugValues, Engine, Guard};
+import BtrcEditor.{Debugger, DebugNames, DebugValues, Engine};
 import EngineClient.EngineClient;
 import Library.Core.Concurrency.BlockingQueue;
 import Library.Core.Data.{JSON, JSONNode};
-import Library.System.Path;
+import Library.System.{OtherProcess, Path, Signal};
 
 /// The function of the runtime that every `throw` calls.
 const string RAISE = "btrc__raise__";
@@ -65,7 +65,7 @@ class DebugSession {
 	private Map<i64, Frame> frames = Map<i64, Frame>();
 	private Step? step = null;
 	bool isPausing = false;
-	private Guard? guard = null;
+	private OtherProcess? program = null;
 	/// The answer about threads that the debugger gave last. An editor can only pause a program that has one.
 	private JSONValue known = JSON.parse("{\"threads\":[{\"id\":1,\"name\":\"main\"}]}");
 
@@ -411,17 +411,19 @@ class DebugSession {
 		return found["success"].booleanOr(false) ? self.values.show(RawValue(found["body"], 0)).text : "";
 	}
 
-	/// Has a guard look after the program, which runs from now on.
+	/// From now on the program with this number ends with this server. The debugger ends it together with itself, but not if it's killed
+	/// or crashes, or if this server goes while the program is just stopping or going on.
 	void watch(i64 pid) {
-		self.guard = Guard(pid, self.debugger.pid);
+		self.program = OtherProcess.find(i32(pid));
+		self.program?.endWithThisProgram();
 	}
 
-	/// Ends the program if it still runs, and doesn't rely on the debugger for that.
+	/// Ends the program if it still runs, and doesn't rely on the debugger for that. What the program itself has started goes on, as it
+	/// does when LLDB ends the program.
 	void endProgram() {
-		Guard? guard = self.guard;
-		self.guard = null;
 		self.isPausing = false;
-		guard?.end();
+		self.program?.kill(Signal.SIGKILL);
+		self.program = null;
 	}
 
 	/// Ends the program and all that this session has started.
