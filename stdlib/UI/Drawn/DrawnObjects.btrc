@@ -1,0 +1,104 @@
+//! DrawnObjects: the small lit things of a window. Each control that has one gets a layer of a texture, where its picture is drawn again while
+//! it moves.
+
+import Library.Core.Collections.Handle;
+import Library.GPU.{CommandEncoder, Device};
+import Library.UI.Models.{Model, ModelLight, ModelTiles};
+import Library.UI.Themes.Glyph;
+
+/// The picture of an object: its layer, and how large it is in points. The square of the icon is in its middle.
+public struct ObjectSpot {
+	public const i32 layer;
+	public const f64 width;
+	public const f64 height;
+}
+
+/// What a control shows, and what its picture was made for.
+class ShownObject {
+	const Handle<ModelTile> tile;
+	const Model model;
+	const f64 size;
+	const f64 pixelsPerPoint;
+	bool isDark;
+
+	ShownObject(Handle<ModelTile> tile, Model model, f64 size, f64 pixelsPerPoint, bool isDark) {
+		self.tile = tile;
+		self.model = model;
+		self.size = size;
+		self.pixelsPerPoint = pixelsPerPoint;
+		self.isDark = isDark;
+	}
+}
+
+/// The objects of one window, each under the slot of its control. There are as many at once as there are layers.
+///
+/// A control says with `show` what it has and what state it's in, whenever one of them changes. After that a move takes only `advance` and
+/// `draw`, which allocate nothing, and what the painter has for the control stays the same.
+public class DrawnObjects {
+	private const ModelTiles tiles;
+	private const Map<i64, ShownObject> shown = {};
+
+	/// Pictures in `layers` of `texture`, which has the format RGBA8Unorm and can be drawn into.
+	public DrawnObjects(GPUDevice device, GPUTexture texture, Vector<i32> layers) {
+		self.tiles = ModelTiles(device, texture, layers);
+	}
+
+	/// Shows the object of `glyph` for the control in `slot`. It moves once when `isChosen` becomes true, and a little when `isNear` does. With
+	/// `isStill` it's at its end at once, and so is one that a control shows for the first time.
+	///
+	/// Null if `glyph` is no object, if every layer is in use, or if the picture is larger than a layer. The control draws the outline of the
+	/// icon then.
+	public ObjectSpot? show(i64 slot, Glyph glyph, f64 pixelsPerPoint, bool isDark, bool isChosen, bool isNear, bool isStill = false) {
+		Model? model = glyph.model;
+		if (model == null) {
+			self.hide(slot);
+			return null;
+		}
+		ShownObject? object = self.shown[slot];
+		bool isFirst = object == null || object.model !== model || object.size != glyph.size || object.pixelsPerPoint != pixelsPerPoint;
+		if (isFirst) {
+			self.hide(slot);
+			if (!self.tiles.isLargeEnoughFor(model, glyph.size, pixelsPerPoint)) {
+				return null;
+			}
+			Handle<ModelTile>? tile = self.tiles.open(model, glyph.size, pixelsPerPoint, lightFor(isDark));
+			if (tile == null) {
+				return null;
+			}
+			object = ShownObject(tile, model, glyph.size, pixelsPerPoint, isDark);
+			self.shown[slot] = object;
+		}
+		if (object == null) {
+			return null;
+		}
+		if (object.isDark != isDark) {
+			object.isDark = isDark;
+			self.tiles.setLight(object.tile, lightFor(isDark));
+		}
+		self.tiles.change(object.tile, isChosen, isNear, isStill || isFirst);
+		return ObjectSpot(self.tiles.tile(object.tile).layer, model.width * glyph.size, model.height * glyph.size);
+	}
+
+	/// Gives back the layer of the control in `slot`, if it has one.
+	public void hide(i64 slot) {
+		ShownObject? object = self.shown[slot];
+		if (object != null) {
+			self.tiles.close(object.tile);
+			self.shown.remove(slot);
+		}
+	}
+
+	/// Lets `seconds` pass. Returns whether a picture has to be drawn again.
+	public bool advance(f64 seconds) {
+		return self.tiles.advance(seconds);
+	}
+
+	/// Records the drawing of every picture that has changed, outside of any pass.
+	public void draw(GPUCommandEncoder encoder) {
+		self.tiles.draw(encoder);
+	}
+}
+
+ModelLight lightFor(bool isDark) {
+	return isDark ? ModelLight.Night : ModelLight.Day;
+}

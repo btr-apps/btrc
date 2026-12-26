@@ -195,6 +195,11 @@ public class ModelTiles {
 		return handle;
 	}
 
+	/// Whether a layer has room for the picture that `open` would make.
+	public bool isLargeEnoughFor(Model model, f64 size, f64 pixels) {
+		return Math.max(model.width, model.height) * size * pixels <= f64(self.side);
+	}
+
 	/// Puts `model` into the memory of the GPU, unless it's there. `open` does it too, and this does it earlier.
 	public void load(Model model) {
 		self.loadedOf(model);
