@@ -24,11 +24,15 @@ bool isState(string word) {
 	return word == HOVER || word == PRESSED || word == FOCUS;
 }
 
-/// The picture for `state`. Only one control can be in it at a time, so each is brought into it by itself, drawn, and copied into the picture of all.
+/// The picture for `state`, or as nobody touches it if that is empty. Only one control can be in it at a time, so each is brought into it by itself, drawn, and copied into the picture of all.
 Image pictureOfState(UISession session, DrawnBackend backend, string state, f64 scale) {
 	FrameBuffer frame = FrameBuffer();
+	rest(session, backend);
 	backend.captureFrame(frame);
 	Image all = frame.copy();
+	if (state.isEmpty) {
+		return all;
+	}
 	if (state == FOCUS) {
 		Handle<View> first = Handle();
 		while (session.dispatchEvent(UISyntheticEvent.KeyPress("Tab"))) {
@@ -73,14 +77,19 @@ Vector<Handle<View>> controlsIn(UISession session) {
 	return found;
 }
 
-/// Lets `node` come to rest in its state and copies it into `all`.
-void take(UISession session, DrawnBackend backend, Handle<View> node, FrameBuffer frame, Image all, f64 scale) {
+/// Lets everything that moves arrive.
+void rest(UISession session, DrawnBackend backend) {
 	for (i64 i = 0; i < MOST_FRAMES; i += 1) {
 		session.frame(0.1, () => { backend.advance(0.1); });
 		if (!backend.advance(0.0)) {
-			break;
+			return;
 		}
 	}
+}
+
+/// Copies `node` into `all` as it is when it has come to rest in its state.
+void take(UISession session, DrawnBackend backend, Handle<View> node, FrameBuffer frame, Image all, f64 scale) {
+	rest(session, backend);
 	backend.captureFrame(frame);
 	Rect? place = session.host.layout.frame.rectOf(session.tree, node);
 	if (place == null) {

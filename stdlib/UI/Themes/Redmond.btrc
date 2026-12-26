@@ -217,21 +217,20 @@ public class Redmond extends DrawnTheme {
 	}
 
 	public override Look picker(Part part) {
-		return self.ringed(self.standing(part, part.isPressed ? SECONDARY : TEXT), part, 1.0).withQuiet(self.paint(part, part.isEnabled ? SECONDARY : DISABLED));
+		return self.hushed(part, self.ringed(self.standing(part, part.isPressed ? SECONDARY : TEXT), part, 1.0));
 	}
 
 	/// It has no ring: the line below its text gets the accent and is twice as thick.
 	public override Look field(Part part) {
-		Paint quiet = self.paint(part, part.isEnabled ? SECONDARY : DISABLED);
 		if (!part.isEnabled) {
-			return self.inset(self.plate(part, STANDING_DISABLED, DISABLED, CONTROL), self.paint(part, LINE)).withQuiet(quiet);
+			return self.hushed(part, self.inset(self.plate(part, STANDING_DISABLED, DISABLED, CONTROL), self.paint(part, LINE)));
 		}
 		if (part.isFocused || part.isWrong) {
 			Paint below = part.isWrong ? self.paint(part, FAILED) : self.accentOf(part);
-			return self.plate(part, part.isFocused ? WRITING : STANDING, TEXT, CONTROL).bordered(Edge(self.paint(part, LINE), 1.0)).lined(Edge(below, part.isFocused ? 2.0 : 1.0, span = EdgeSpan.Bottom)).withQuiet(quiet);
+			return self.hushed(part, self.plate(part, part.isFocused ? WRITING : STANDING, TEXT, CONTROL).bordered(Edge(self.paint(part, LINE), 1.0)).lined(Edge(below, part.isFocused ? 2.0 : 1.0, span = EdgeSpan.Bottom)));
 		}
 		Paint edge = Paint.gradient(part.color(STRONG), part.color(LINE), 270.0, length = 1.0, start = 1.0);
-		return self.inset(self.plate(part, part.isHovered || part.isTarget ? STANDING_HOVER : STANDING, TEXT, CONTROL), edge).withQuiet(quiet);
+		return self.hushed(part, self.inset(self.plate(part, part.isHovered || part.isTarget ? STANDING_HOVER : STANDING, TEXT, CONTROL), edge));
 	}
 
 	public override Look checkbox(Part part) {
@@ -581,6 +580,13 @@ public class Redmond extends DrawnTheme {
 		Look look = Look.on(Paint.through(part.isDark ? self.paneInDark : self.pane), self.paint(part, TEXT), corner).withQuiet(self.paint(part, SECONDARY));
 		Color light = part.color(PANE_LIGHT);
 		return self.inset(look.light(Paint(light, light, blend = Blend.Luminosity)), self.paint(part, OPENED_LINE)).cutting();
+	}
+
+	/// `look` with a placeholder and an icon that are quieter than its text: the magnifier of a search field, the arrow of a picker.
+	private Look hushed(Part part, Look look) {
+		Look next = look.withQuiet(self.paint(part, part.isEnabled ? SECONDARY : DISABLED));
+		next.icon = next.quiet;
+		return next;
 	}
 
 	/// `look` with two lines around it when it has the focus, so that one of them can be seen on every ground. `outside` is how far the control

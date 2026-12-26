@@ -6,7 +6,7 @@ import Library.Testing.{Expect, Test};
 import Library.UI.Backends.DrawnUIBackend;
 import Library.UI.{Person, ThemeCatalog};
 import Library.UI.Motion.Spring;
-import Library.UI.Themes.{Appearance, DrawnTheme, Legibility, Look, MountainView, Move, Paint, Part, Redmond, SeenColor, SoMa, TextStyle};
+import Library.UI.Themes.{Appearance, Cupertino, DrawnTheme, Legibility, Look, MountainView, Move, Paint, Part, Redmond, SeenColor, SoMa, TextStyle};
 
 /// Glass bars, a shadow and a swing for everything, and a gray text that can't be read on a hovered plain button.
 class Loud extends DrawnTheme {
@@ -114,8 +114,8 @@ string shown(Look look) {
 }
 
 @test void everyThemeCanBeRead() {
-	Vector<DrawnTheme> themes = [DrawnTheme(), SoMa(), MountainView(), Redmond()];
-	Vector<string> names = ["the plain one", "SoMa", "MountainView", "Redmond"];
+	Vector<DrawnTheme> themes = [DrawnTheme(), SoMa(), MountainView(), Cupertino(), Redmond()];
+	Vector<string> names = ["the plain one", "SoMa", "MountainView", "Cupertino", "Redmond"];
 	Vector<string> wrong = [];
 	for (i64 i = 0; i < themes.length; i += 1) {
 		Legibility found = Legibility(themes[i]);
