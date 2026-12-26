@@ -206,6 +206,20 @@ tests = [
 ]
 
 [[cannot]]
+why = "looks at this computer: starts its ffmpeg"
+on = ["android", "android-10", "windows", "chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
+tests = [
+	"tests.test_audio_formats.FormatTests.test_ffmpeg_reads_the_same_samples_and_the_other_way_round",
+]
+
+[[cannot]]
+why = "looks at this computer: kills the command that starts the program, which then brings back no files"
+on = ["android", "android-10", "windows", "chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
+tests = [
+	"tests.test_audio_recording.LastWriteTests.test_a_file_is_whole_up_to_the_last_part_after_a_crash",
+]
+
+[[cannot]]
 why = "looks at this computer: at its link-local addresses"
 on = ["android", "android-10", "windows"]
 tests = [
