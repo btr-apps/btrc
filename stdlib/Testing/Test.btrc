@@ -29,7 +29,8 @@ public enum TestNeed : u8 {
 	Sockets,
 	/// The functions of POSIX, which Windows and browsers haven't got.
 	POSIX,
-	/// `btrc-build`, for a test of the compiler's own commands. They aren't in the test's program, so it runs each time.
+	/// `btrc-build`, for a test of the compiler's own commands. They aren't in the test's program, so it runs each time. A phone, a guest
+	/// or a page hasn't got it: there the test does nothing, and is listed with what it needs.
 	Compiler,
 	/// LLDB, and on a Mac the permission to use it without a password.
 	Debugger,
