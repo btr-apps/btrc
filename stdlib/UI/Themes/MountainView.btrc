@@ -399,12 +399,12 @@ public class MountainView extends DrawnTheme {
 		return self.on(part, ColorRole.OutlineVariant, ColorRole.OnSurface, 0.0);
 	}
 
-	/// At the edge of a window it's a part of that window. On a card or a picture it floats.
+	/// At the edge of a window it's a part of that window, and gets darker when the content below it scrolls. On a card or a picture it floats.
 	public override Look bar(Part part) {
 		if (part.place == Place.Card || part.place == Place.Picture) {
 			return self.on(part, ColorRole.SurfaceContainer, ColorRole.OnSurfaceVariant, self.half(part)).shadowed(self.level3);
 		}
-		return self.on(part, ColorRole.SurfaceContainer, ColorRole.OnSurfaceVariant, 0.0);
+		return self.on(part, part.isScrolled ? ColorRole.SurfaceContainer : ColorRole.Surface, ColorRole.OnSurfaceVariant, 0.0);
 	}
 
 	public override Look sidebar(Part part) {
@@ -456,12 +456,21 @@ public class MountainView extends DrawnTheme {
 		}
 	}
 
+	private static bool isPartOfWindow(Piece piece) {
+		switch (piece) {
+			case Piece.Dialog, Piece.Shade, Piece.Message, Piece.Tab, Piece.TabMark, Piece.Bar, Piece.Sidebar:
+				return true;
+			default:
+				return false;
+		}
+	}
+
 	/// What a person touches is fast, and what is as large as a part of the window takes a little longer.
 	public override Move move(Change change, Piece piece, Part part, f64 distance) {
 		if (part.isBusy && piece == Piece.ProgressFill && change == Change.Form) {
 			return self.waitingForm;
 		}
-		bool isLarge = piece == Piece.Dialog || piece == Piece.Shade || piece == Piece.Message || piece == Piece.Tab || piece == Piece.TabMark || piece == Piece.Sidebar;
+		bool isLarge = MountainView.isPartOfWindow(piece);
 		switch (change) {
 			case Change.Place:
 				// What a person drags stays under the finger.
