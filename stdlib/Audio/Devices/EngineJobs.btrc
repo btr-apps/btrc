@@ -7,7 +7,7 @@ import Library.Audio.Devices.AudioStream;
 import Library.Audio.Devices.AudioStreamStatus;
 import Library.Audio.Devices.DeviceBackend;
 import Library.Audio.Devices.StreamSignals;
-import Library.Core.Concurrency.{Atomic, AtomicSlot, JobQueue, MainQueue, Mutex, Slot, Timer};
+import Library.Core.Concurrency.{Atomic, AtomicSlot, JobQueue, JobTable, MainQueue, Slot, Timer};
 
 /// How long after one look at the devices the next one is, in nanoseconds.
 const i64 LOOK_PAUSE = 250000000;
@@ -100,8 +100,7 @@ class EngineStream {
 
 /// What an engine on the main thread and its jobs have in common. Any thread can use it.
 class EngineLink {
-	private static Atomic<i64> made = Atomic<i64>(0);
-	private const i64 ownNumber = EngineLink.made.add(1);
+	private const i64 ownNumber = EngineJobs.all.newNumber();
 	private const MainSender<EngineReport> reports;
 	private const Atomic<bool> over = Atomic<bool>(false);
 
@@ -109,7 +108,7 @@ class EngineLink {
 		self.reports = reports;
 	}
 
-	/// Tells the engines of a program apart.
+	/// The engine's number in `EngineJobs.all`.
 	@noThrow @realtime @send i64 number { get => self.ownNumber; }
 
 	@send void tell(@exclusive EngineReport report) {
@@ -124,48 +123,18 @@ class EngineLink {
 	}
 }
 
-/// The engines whose streams and devices are still there, by their numbers. Only jobs use this. The main thread has nothing but
-/// an `EngineLink` and a queue, which hold no device: so whatever it drops, it never waits for one.
-class OpenEngines {
-	private static Mutex<Map<i64, AtomicSlot<EngineJobs>>> all = Mutex<Map<i64, AtomicSlot<EngineJobs>>>({});
-
-	/// Does what the main thread asks of an engine.
-	@send static void answer(EngineLink link, @send Function<IAudioDeviceBackend()> connect, UnstartedJobQueue<i64> levels, @exclusive EngineRequest request) {
-		AtomicSlot<EngineJobs>? place = OpenEngines.all.lock().value[link.number];
-		if (link.isOver) {
-			// This job has it alone after that, so the streams fade out here, while other engines go on.
-			OpenEngines.all.lock().value.remove(link.number);
-			return;
-		}
-		switch (request) {
-			case EngineRequest.Begin(queue):
-				AtomicSlot<EngineJobs> made = AtomicSlot<EngineJobs>();
-				made.tryPut(EngineJobs(link, connect, levels, queue));
-				OpenEngines.all.lock().value[link.number] = made;
-			default:
-				// One job of an engine runs at a time, so nothing else takes it from its place.
-				EngineJobs? engine = place?.tryTake();
-				if (engine != null) {
-					try {
-						engine.answer(request);
-					} finally {
-						place?.tryPut(engine);
-					}
-				}
-		}
-	}
-}
-
 /// The queue of an engine's requests. One job runs at a time, in the order in which they came. The first one gets the devices from
 /// `connect`. `levels` has the levels of a stream read on the main thread.
 UnstartedJobQueue<EngineRequest> engineQueue(EngineLink link, @send Function<IAudioDeviceBackend()> connect, UnstartedJobQueue<i64> levels) {
 	return UnstartedJobQueue<EngineRequest>(JobGroup(1), REQUEST_ROOM, (EngineRequest request, RunningJob job) => {
-		OpenEngines.answer(link, connect, levels, request);
+		EngineJobs.answer(link, connect, levels, request);
 	});
 }
 
-/// The devices of an engine and all its streams.
+/// The devices of an engine and all its streams. The main thread has nothing but an `EngineLink` and a queue, which hold no
+/// device: so whatever it drops, it never waits for one.
 class EngineJobs {
+	static JobTable<EngineJobs> all = JobTable<EngineJobs>();
 	private const EngineLink link;
 	/// Gives the devices, which can take long.
 	private const @send Function<IAudioDeviceBackend()> connect;
@@ -188,7 +157,27 @@ class EngineJobs {
 		self.requests = requests;
 	}
 
-	void answer(EngineRequest request) {
+	/// Does what the main thread asks of an engine, which one job at a time does.
+	@send static void answer(EngineLink link, @send Function<IAudioDeviceBackend()> connect, UnstartedJobQueue<i64> levels, @exclusive EngineRequest request) {
+		EngineJobs? engine = EngineJobs.all.tryTake(link.number);
+		if (link.isOver) {
+			return; // The streams fade out here, and the devices are closed.
+		}
+		switch (request) {
+			case EngineRequest.Begin(queue):
+				EngineJobs.all.put(link.number, EngineJobs(link, connect, levels, queue));
+			default:
+				if (engine != null) {
+					try {
+						engine.follow(request);
+					} finally {
+						EngineJobs.all.put(link.number, engine);
+					}
+				}
+		}
+	}
+
+	private void follow(EngineRequest request) {
 		switch (request) {
 			case EngineRequest.Open(number, slot):
 				StreamOpening? opening = slot.tryTake();
@@ -207,7 +196,7 @@ class EngineJobs {
 				break; // All streams are looked after below.
 		}
 		for each in self.streams {
-			self.follow(each);
+			self.lookAfter(each);
 		}
 		self.tell();
 		if (self.streams.length > 0 || self.isWatched) {
@@ -244,7 +233,7 @@ class EngineJobs {
 	}
 
 	/// Opens, starts or stops a stream, as the app wants it now.
-	private void follow(EngineStream each) {
+	private void lookAfter(EngineStream each) {
 		try {
 			if (each.stream == null) {
 				self.open(each);
