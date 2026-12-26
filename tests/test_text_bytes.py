@@ -10,6 +10,7 @@ from pathlib import Path
 
 from test_core_text import Text
 from manifests import manifest
+from shared_tools import for_one_line
 
 
 class BrokenText(Text):
@@ -97,8 +98,9 @@ i32 main(Vector<string> args) {
             except UnicodeDecodeError as error:
                 wants.append(f"the bytes are no UTF-8 from byte {error.start} on")
         self.assertGreater(sum("no UTF-8" in want for want in wants), 100)
-        found = self.run_again([case.hex() for case in cases])
-        self.assertEqual(found, [*wants, "~", "\x7f", *["the bytes are no UTF-8 from byte 0 on"] * 2, "a"])
+        for part in for_one_line([case.hex() for case in cases]):
+            found, wanted, wants = self.run_again(part), wants[:len(part)], wants[len(part):]
+            self.assertEqual(found, [*wanted, "~", "\x7f", *["the bytes are no UTF-8 from byte 0 on"] * 2, "a"])
 
     def test_a_photo_with_a_latin_1_caption_opens(self):
         # One entry: the image description, 5 bytes of text at byte 26.
