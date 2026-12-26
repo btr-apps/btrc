@@ -6,7 +6,7 @@ import Library.Geometry.{Point, Rect};
 import Library.Image.Color;
 import Library.UI.{ControlCatalog, FrameBuffer, Inspection, Person, Theme, ThemeCatalog};
 import Library.UI.Backends.UIBackend;
-import Library.UI.Drawn.{ControlState, DrawnControls, DrawnField, DrawnMenu, DrawnPointer, DrawnTexts, DrawnThumbs, TextEdit};
+import Library.UI.Drawn.{ControlState, DrawnControls, DrawnField, DrawnMenu, DrawnTexts, DrawnThumbs, TextEdit, TextSpan};
 import Library.UI.Input.{HeldKeys, Keymap};
 import Library.UI.Layout.{FormLook, TextMeasurer, ViewLook};
 import Library.UI.Painter.SoftwarePainter;
@@ -14,6 +14,15 @@ import Library.UI.Services.Clipboard;
 import Library.UI.Themes.{Appearance, DrawnTheme, Look, Paint, Part, TextSetter};
 import Library.UI.Tree.{ControlHost, Session, ViewTree};
 import Library.UI.View.View;
+
+/// What an input method of the system can know about the field that has the keys. The places are in bytes; `unitsBefore` counts in units of UTF-16.
+public struct FieldText {
+	public const string text;
+	/// What is selected, or where the caret is.
+	public const TextSpan selected;
+	/// The letters that it still composes, or none.
+	public const TextSpan marked;
+}
 
 /// The menu of a node, as the host has given it.
 struct NodeCommands {
@@ -31,7 +40,8 @@ struct NodeCommands {
 ///
 /// Whoever has the window of the system calls `pointerDown`, `pointerMove`, `pointerUp`, `menuAsked`, `keyDown`, `typed` and `point` for what
 /// the person does, and `advance` for each frame. A key goes to `keyDown` first. If that isn't for anything, the system makes a text of it, as
-/// its keyboard and its input methods do, and that goes to `typed`. While nothing moves, the next frame is due after `nextBeat`.
+/// its keyboard and its input methods do, and that goes to `typed`, or to `compose` as long as the input method isn't done. What such a method
+/// asks is in `fieldText`, `rectOf` and `letterAt`. While nothing moves, the next frame is due after `nextBeat`.
 public class DrawnBackend implements IUIBackend, IFrameCapture {
 	private DrawnTheme theme;
 	private ThemeMode mode;
@@ -351,6 +361,7 @@ public class DrawnBackend implements IUIBackend, IFrameCapture {
 		session.dispatchEvent(UISyntheticEvent.PointerDown(at.x, at.y, nanos, held));
 		DrawnField? field = self.fieldIn(host);
 		if (field != null && host.hitTest(at.x, at.y) == field.node) {
+			self.endComposing();
 			self.controls.arrangeField(host);
 			Point? inside = self.insideField(host, field, at);
 			if (inside != null) {
@@ -499,6 +510,10 @@ public class DrawnBackend implements IUIBackend, IFrameCapture {
 			return true;
 		}
 		DrawnField? field = self.fieldIn(host);
+		if (field != null && field.edit.isComposing) {
+			// The arrows and the return key choose a word then, so all keys go to the input method.
+			return false;
+		}
 		if (field != null && self.pressInField(session, field, pressed)) {
 			return true;
 		}
@@ -520,7 +535,7 @@ public class DrawnBackend implements IUIBackend, IFrameCapture {
 		DrawnField? field = self.field;
 		if (field != null && isField && field.node == focused) {
 			string text = host.tree.textOf(focused);
-			if (text != field.edit.text) {
+			if (text != field.edit.known) {
 				field.edit.follow(text);
 				self.controls.change(focused);
 			}
@@ -529,10 +544,16 @@ public class DrawnBackend implements IUIBackend, IFrameCapture {
 		if (field == null && !isField) {
 			return null;
 		}
-		field = isField ? DrawnField(focused, host.tree.textOf(focused)) : null;
-		self.field = field;
-		self.controls.useField(field);
-		return field;
+		DrawnField? now = isField ? DrawnField(focused, host.tree.textOf(focused)) : null;
+		self.field = now;
+		self.controls.useField(now);
+		if (field != null && field.edit.isComposing) {
+			// The person has gone on without choosing, so the letters stay as they are.
+			field.edit.endComposing();
+			host.dispatchSetText(field.node, field.edit.text);
+			self.session?.finishInput();
+		}
+		return now;
 	}
 
 	/// Where `at` in the window is in `field`.
@@ -577,19 +598,92 @@ public class DrawnBackend implements IUIBackend, IFrameCapture {
 		}
 	}
 
-	/// Hears that the person has typed `text`, with the keyboard or an input method of the system, and returns whether a field took it.
-	public bool typed(string text) {
+	/// Hears that the person has typed `text`, with the keyboard or an input method of the system, and returns whether a field took it. It goes in the
+	/// place of what was composed, or else of what is selected, or of `instead`, as when a letter gets its accent afterwards.
+	public bool typed(string text, TextSpan? instead = null) {
 		UISession? session = self.session;
-		DrawnField? field = session == null || self.menu != null ? null : self.fieldIn(session.host);
-		if (session == null || field == null || text.isEmpty) {
+		DrawnField? field = self.typedInto;
+		if (session == null || field == null || text.isEmpty && instead == null && !field.edit.isComposing) {
 			return false;
 		}
-		field.edit.type(text);
+		field.edit.type(text, instead);
+		self.showTyped(session, field);
+		return true;
+	}
+
+	/// Hears that an input method composes `letters`, in which `chosen` is selected or has the caret, and returns whether a field took them. The app
+	/// hears of the text when `typed` or `endComposing` comes. Without letters the person has given up.
+	public bool compose(string letters, TextSpan chosen, TextSpan? instead = null) {
+		UISession? session = self.session;
+		DrawnField? field = self.typedInto;
+		if (session == null || field == null) {
+			return false;
+		}
+		field.edit.compose(letters, chosen, instead);
+		self.showTyped(session, field);
+		return true;
+	}
+
+	/// Takes what is composed as it is. Whoever has the window lets the input method know if it wasn't the one to say so: `fieldText` has nothing
+	/// marked any more after a press into the field, after another field has the keys and after the app has set the text.
+	public void endComposing() {
+		UISession? session = self.session;
+		DrawnField? field = self.field;
+		if (session != null && field != null && field.edit.isComposing) {
+			field.edit.endComposing();
+			self.showTyped(session, field);
+		}
+	}
+
+	/// The field that letters go to, or null while a menu is open.
+	private DrawnField? typedInto {
+		get {
+			UISession? session = self.session;
+			return session == null || self.menu != null ? null : self.fieldIn(session.host);
+		}
+	}
+
+	private void showTyped(UISession session, DrawnField field) {
 		field.rest();
-		self.tellText(session, field);
+		if (!field.edit.isComposing) {
+			self.tellText(session, field);
+		}
 		self.controls.change(field.node);
 		self.askForFrame();
-		return true;
+	}
+
+	/// What the field with the keys has, or null if none has them.
+	public FieldText? fieldText {
+		get {
+			DrawnField? field = self.typedInto;
+			return field == null ? null : FieldText(field.edit.text, TextSpan(field.edit.start, field.edit.end), field.edit.marked);
+		}
+	}
+
+	/// Where the letters `span` of that field are seen in the window, for the list of words that an input method shows beside them. For a place
+	/// between two letters it has no width.
+	public Rect? rectOf(TextSpan span) {
+		UISession? session = self.session;
+		DrawnField? field = self.typedInto;
+		Rect? place = session == null || field == null ? null : session.host.layout.frame.rectOf(session.tree, field.node);
+		if (session == null || field == null || place == null) {
+			return null;
+		}
+		self.controls.arrangeField(session.host);
+		Rect inside = field.rectOf(self.setter, span);
+		return Rect(place.x + inside.x, place.y + inside.y, inside.width, inside.height);
+	}
+
+	/// Before which byte of that field's text `at` in the window is, or null if it isn't in the field.
+	public i64? letterAt(Point at) {
+		UISession? session = self.session;
+		DrawnField? field = self.typedInto;
+		Point? inside = session == null || field == null || session.host.hitTest(at.x, at.y) != field.node ? null : self.insideField(session.host, field, at);
+		if (session == null || field == null || inside == null) {
+			return null;
+		}
+		self.controls.arrangeField(session.host);
+		return field.placeAt(self.setter, inside.x);
 	}
 
 	/// Gives the app the new text of `field`. It can answer with another one, as a field does that takes only digits.
@@ -603,7 +697,7 @@ public class DrawnBackend implements IUIBackend, IFrameCapture {
 	public f64? nextBeat { get => self.controls.nextBeat; }
 
 	private i64 choiceUnder(UISession session, Handle<View> node, Point at) {
-		return choiceAt(session.host, node, at, self.appearance, self.anywhere(Place.Window));
+		return self.controls.choiceAt(session.host, node, at);
 	}
 
 	/// Brings all that is drawn up to date for a frame that is seen `seconds` after the last one. Returns whether something still moves, so

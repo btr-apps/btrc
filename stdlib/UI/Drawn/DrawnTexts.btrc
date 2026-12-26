@@ -3,10 +3,10 @@
 import Library.Core.Collections.Handle;
 import Library.Geometry.Rect;
 import Library.UI.{ControlCatalog, IconCatalog, ThemeCatalog};
-import Library.UI.Drawn.{ControlState, ControlTexts};
+import Library.UI.Drawn.{ControlState, ControlTexts, DrawnChoices};
 import Library.UI.Layout.TextMeasurer;
 import Library.UI.Themes.{Appearance, DrawnTheme, Glyph, Look, Part, TextSetter, TextStyle};
-import Library.UI.Tree.ViewTree;
+import Library.UI.Tree.{TextParts, ViewTree};
 import Library.UI.View.View;
 
 /// How wide a field and a slider like to be when nobody says it. They get as long as the place that they have.
@@ -44,6 +44,7 @@ class DrawnTexts implements ITextMeasurer {
 		part.theme = self.appearance.theme;
 		part.isTouched = self.isTouched;
 		part.role = tree.isDestructive(control) ? Role.Danger : Role.Plain;
+		part.isBusy = isBusy(tree, control);
 		return part;
 	}
 
@@ -80,15 +81,17 @@ class DrawnTexts implements ITextMeasurer {
 			case ControlKind.Slider:
 				return Size(SLIDER_WIDTH, Math.max(self.appearance.room(Piece.SliderTrack, part).height, self.appearance.room(Piece.SliderThumb, part).height));
 			case ControlKind.ProgressIndicator, ControlKind.LevelIndicator:
-				return Size(SLIDER_WIDTH, self.appearance.room(Piece.ProgressTrack, part).height);
+				Room track = self.appearance.room(Piece.ProgressTrack, part);
+				if (!part.isBusy) {
+					return Size(SLIDER_WIDTH, track.height);
+				}
+				Room sign = self.appearance.room(Piece.ProgressFill, part);
+				return Size(sign.width > 0.0 ? Math.max(sign.width, track.width) : SLIDER_WIDTH, Math.max(sign.height, track.height));
 			case ControlKind.Picker:
 				Room box = self.appearance.room(Piece.Picker, part);
 				return Size(Math.ceil(self.widestOption(tree, control, Piece.Picker, font, part) + 2.0 * box.padding + box.gap + self.appearance.glyph(Piece.Picker, IconKind.ChevronDown, part).size), box.height);
 			case ControlKind.SegmentedControl:
-				Room track = self.appearance.room(Piece.SegmentTrack, part);
-				f64 choices = f64(Math.max(1, tree.optionsOf(control).length));
-				f64 choice = Math.ceil(self.widestOption(tree, control, Piece.Segment, font, part) + 2.0 * self.appearance.room(Piece.Segment, part).padding);
-				return Size(choices * choice + (choices - 1.0) * track.gap + 2.0 * track.padding, track.height);
+				return sizeOfChoices(tree, control, self.appearance, self.setter, part);
 			default:
 				return desktopControlSize(tree, control, (text, own) => self.extentOf(text, Piece.Window, own, part));
 		}

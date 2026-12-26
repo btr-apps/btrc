@@ -8,9 +8,9 @@ import Library.Core.Reactive.State;
 import Library.Geometry.{Point, Rect};
 import Library.Image.{Image, PNGCodec};
 import Library.System.File;
-import Library.UI.{ControlCatalog, FrameBuffer, ThemeCatalog};
+import Library.UI.{ControlCatalog, FrameBuffer, IconCatalog, ThemeCatalog};
 import Library.UI.Drawn.DrawnBackend;
-import Library.UI.Layout.LayoutFrame;
+import Library.UI.Layout.{LayoutAlign, LayoutFrame};
 import Library.UI.Themes.{DrawnTheme, TextSetter};
 import Library.UI.Tree.Session;
 import Library.UI.View.{UI, View, Window};
@@ -92,6 +92,40 @@ Scene words(Commands commands) {
 	], gap = 24.0).pad(32.0)), 14.4, steps);
 }
 
+/// The parts of a window with an icon at each, and others with only words. The person goes to the next one, past one, and back while the mark is
+/// still on its way.
+Scene tabs(Commands commands) {
+	Choice part = Choice(commands, "part", "Part", ["Library", "Playlists", "Albums"]);
+	Choice time = Choice(commands, "time", "Time", ["Today", "This week", "All year"]);
+	Vector<Step> steps = [
+		Step(0.3, "Part", 0.5), Step(0.8, "Part", 0.5, true), Step(0.9, "Part", 0.5), Step(1.6, "Part", 0.9, true), Step(1.7, "Part", 0.9), Step(2.4, "Part", 0.1, true),
+		Step(2.5, "Part", 0.1), Step(3.2, "Time", 0.9), Step(3.6, "Time", 0.9, true), Step(3.65, "Time", 0.9), Step(3.7, "Time", 0.5, true), Step(3.75, "Time", 0.5),
+	];
+	return Scene(UI.window("Tabs", WIDTH, HEIGHT).body(UI.column([
+		UI.picker(part, PickerStyle.Tabs, [IconKind.Library, IconKind.Playlist, IconKind.Album]).align(LayoutAlign.Start), UI.picker(time, PickerStyle.Tabs).align(LayoutAlign.Start),
+		UI.label(part.text),
+	], gap = 24.0).pad(32.0)), 5.0, steps);
+}
+
+/// Work of which nobody knows at first how long it takes, and later how much of it is done. The person moves it on.
+Scene work(Commands commands) {
+	State<bool> isEndless = State(true);
+	State<f64> done = State(0.0);
+	Command more = commands.action("more", "Go on", () => {
+		isEndless.value = false;
+		done.value = Math.min(1.0, done.value + 0.3);
+	});
+	Vector<Step> steps = [
+		Step(0.3, "Go on"), Step(5.2, "Go on", isDown = true), Step(5.3, "Go on"), Step(6.1, "Go on", isDown = true), Step(6.2, "Go on"),
+		Step(7.0, "Go on", isDown = true), Step(7.1, "Go on"), Step(7.9, "Go on", isDown = true), Step(8.0, "Go on"),
+	];
+	return Scene(UI.window("Work", WIDTH, HEIGHT).body(UI.column([
+		UI.row([UI.button(more)]),
+		UI.label(isEndless.value ? "Looking for songs like this one" : f"{Math.round(done.value * 100.0)} % done").busy(() => isEndless.value),
+		UI.progress(done.value).busy(() => isEndless.value),
+	], gap = 24.0).pad(32.0)), 8.8, steps);
+}
+
 /// Where the control with the name `name` is in the window, the one on top if several have it.
 Rect placeOf(UISession session, string name) {
 	LayoutFrame frame = session.host.layout.frame;
@@ -141,15 +175,16 @@ void waitForLetters(UISession session, DrawnBackend backend, TextSetter letters)
 	}
 }
 
-/// Writes the pictures of the film into `folder`, as `name`-10000.png and so on: of the words with `isOfWords`, and else of the controls.
-void film(string folder, string name, DrawnTheme theme, ThemeMode mode, bool isOfWords = false) {
+/// Writes the pictures of the film into `folder`, as `name`-10000.png and so on: of the words for `words`, of the parts of a window for `tabs`,
+/// of a progress bar for `work`, and else of the controls.
+void film(string folder, string name, DrawnTheme theme, ThemeMode mode, string way = "film") {
 	Commands commands = Commands();
 	TextSetter letters = TextSetter();
 	DrawnBackend backend = DrawnBackend(theme, WIDTH, HEIGHT, SCALE, mode, letters = letters);
 	UISession session = UISession.withBackend(backend, WIDTH, HEIGHT, FRAMES_PER_SECOND, backend, mode, SCALE, commands = commands);
 	try {
 		backend.attachSession(session);
-		Scene scene = isOfWords ? words(commands) : Scene(filmed(commands), LENGTH, steps());
+		Scene scene = way == "words" ? words(commands) : way == "tabs" ? tabs(commands) : way == "work" ? work(commands) : Scene(filmed(commands), LENGTH, steps());
 		scene.window.mount(session.host);
 		session.sync();
 		waitForLetters(session, backend, letters);

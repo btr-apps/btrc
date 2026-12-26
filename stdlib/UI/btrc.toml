@@ -238,6 +238,7 @@ symbols = [
 	"NSSegmentedControl.setSelectedSegment:", "NSSegmentedControl.selectedSegment", "NSSegmentedControl.setSelectedSegmentBezelColor:",
 	"NSProgressIndicator.new", "NSProgressIndicator.setMinValue:", "NSProgressIndicator.setMaxValue:", "NSProgressIndicator.setDoubleValue:",
 	"NSProgressIndicator.doubleValue", "NSProgressIndicator.setIndeterminate:", "NSProgressIndicator.setStyle:",
+	"NSProgressIndicator.startAnimation:", "NSProgressIndicator.stopAnimation:",
 	"NSLevelIndicator.new", "NSLevelIndicator.setMinValue:", "NSLevelIndicator.setMaxValue:", "NSLevelIndicator.setWarningValue:", "NSLevelIndicator.setCriticalValue:",
 	"NSImage.imageWithSystemSymbolName:accessibilityDescription:",
 	"NSImageView.new", "NSImageView.setImage:", "NSImageView.image", "NSImageView.setImageScaling:",

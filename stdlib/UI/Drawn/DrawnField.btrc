@@ -2,7 +2,7 @@
 
 import Library.Core.Collections.Handle;
 import Library.Geometry.{Point, Rect};
-import Library.UI.Drawn.{ControlTexts, TextEdit};
+import Library.UI.Drawn.{ControlTexts, TextEdit, TextSpan};
 import Library.UI.ThemeCatalog;
 import Library.UI.Themes.{Appearance, Look, Part, TextSetter, TextStyle};
 import Library.UI.View.View;
@@ -15,15 +15,19 @@ const f64 OVERHANG = 2.0;
 /// How high a caret and a selection are if a theme says nothing, as part of the text's size. That's the usual height of letters with what goes
 /// below the line.
 const f64 CARET_SHARE = 1.25;
+/// How high the line below letters is that are still composed, and how far it's below the middle of the text, as part of the text's size.
+const f64 MARK_HEIGHT = 1.0;
+const f64 MARK_SHARE = 0.5;
 
 /// A window has at most one, for the field that a person types into. The text is in `edit`. This knows where its letters are in the control: a
 /// text that is longer than the field is scrolled so far that the caret is seen.
 class DrawnField {
 	const Handle<View> node;
 	const TextEdit edit;
-	/// Where the caret and the selection lie in the control. They are 0 wide if there's nothing to see.
+	/// Where the caret, the selection and the line below composed letters lie in the control. They are 0 wide if there's nothing to see.
 	Rect caret = Rect(0.0, 0.0, 0.0, 0.0);
 	Rect selection = Rect(0.0, 0.0, 0.0, 0.0);
+	Rect mark = Rect(0.0, 0.0, 0.0, 0.0);
 	/// The part of the control in which its text is seen.
 	Rect shown = Rect(0.0, 0.0, 0.0, 0.0);
 	/// Whether the press goes on that has placed the caret.
@@ -71,6 +75,10 @@ class DrawnField {
 		f64 from = setter.caretAt(style, text, self.edit.start);
 		f64 to = setter.caretAt(style, text, self.edit.end);
 		self.selection = Rect(self.left + from, middle - behindHigh * 0.5, to - from, behindHigh);
+		TextSpan marked = self.edit.marked;
+		f64 markFrom = marked.isEmpty ? 0.0 : setter.caretAt(style, text, marked.start);
+		f64 markTo = marked.isEmpty ? 0.0 : setter.caretAt(style, text, marked.end);
+		self.mark = Rect(self.left + markFrom, Math.round((middle + style.size * MARK_SHARE) * pixels) / pixels, markTo - markFrom, MARK_HEIGHT);
 		if (text.isEmpty) {
 			return usual;
 		}
@@ -78,8 +86,16 @@ class DrawnField {
 		return ControlText(text, Rect(self.left, area.y, length + style.size, area.height), style, state.isRightToLeft ? TextAlign.End : TextAlign.Start, usual.at);
 	}
 
+	/// Where the letters `span` are seen in the control. It's as high as a selection, and has no width for a place between two letters.
+	Rect rectOf(TextSetter setter, TextSpan span) {
+		TextSpan inside = span.within(self.edit.text.length);
+		f64 from = Math.clamp(self.left + setter.caretAt(self.style, self.edit.text, inside.start), self.shown.x, self.shown.right);
+		f64 to = Math.clamp(self.left + setter.caretAt(self.style, self.edit.text, inside.end), from, self.shown.right);
+		return Rect(from, self.selection.y, to - from, self.selection.height);
+	}
+
 	/// The place in the text that is nearest to `x` in the control.
-	private i64 placeAt(TextSetter setter, f64 x) {
+	i64 placeAt(TextSetter setter, f64 x) {
 		return setter.placeAt(self.style, self.edit.text, x - self.left);
 	}
 

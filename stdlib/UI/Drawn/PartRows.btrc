@@ -22,12 +22,12 @@ class PartRows {
 	private const RowPool lookPool = RowPool(MOST_LOOKS, reserved = 1);
 	/// What was asked, and the row of its look, or -1 for a label that has the text of what it's on.
 	const Vector<Asked?> asked = [];
-	const MemoryRange<i64> lookOf = MemoryRange.allocate<i64>(MOST_PARTS);
+	MemoryRange<i64> lookOf = MemoryRange.allocate<i64>(MOST_PARTS);
 	/// Where it is in its node.
 	const PlaceRows places = PlaceRows();
 	/// For how many shadows it has room, outside and inside.
-	const MemoryRange<i64> shadowsOf = MemoryRange.allocate<i64>(MOST_PARTS);
-	const MemoryRange<i64> innerShadowsOf = MemoryRange.allocate<i64>(MOST_PARTS);
+	MemoryRange<i64> shadowsOf = MemoryRange.allocate<i64>(MOST_PARTS);
+	MemoryRange<i64> innerShadowsOf = MemoryRange.allocate<i64>(MOST_PARTS);
 	private MemoryRange<f32x4> row = MemoryRange.allocate<f32x4>(LOOK_VECTORS);
 	/// How many kinds of glass the list has, and the numbers of the one that is written next, or of an outline.
 	private i64 glassCount = 0;
@@ -127,10 +127,11 @@ class PartRows {
 		self.write(own);
 	}
 
-	/// How the theme and the app want the part `asked`. A caret isn't seen at every second beat, and neither is one without a width.
+	/// How the theme and the app want the part `asked`. A caret isn't seen at every second beat, and what marks something isn't without a width.
 	Look lookFor(Asked asked) {
 		Look look = asked.own.over(self.appearance.look(asked.piece, asked.part));
-		bool isGone = asked.piece == Piece.Caret && asked.part.beat % 2 == 1 || (asked.piece == Piece.Caret || asked.piece == Piece.Selection) && asked.part.width <= 0.0;
+		bool isMark = asked.piece == Piece.Caret || asked.piece == Piece.Selection || asked.piece == Piece.SegmentThumb || asked.piece == Piece.TabMark;
+		bool isGone = asked.piece == Piece.Caret && asked.part.beat % 2 == 1 || isMark && asked.part.width <= 0.0;
 		return isGone ? look.faded(0.0) : look;
 	}
 

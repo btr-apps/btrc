@@ -3,7 +3,7 @@
 # function: `drawSystemText`, which draws a text in black.
 [package]
 name = "Library.Fonts.System"
-stdlib = ["Library.Core", "Library.Fonts", "Library.System"]
+stdlib = ["Library.Core", "Library.Fonts", "Library.Interop.Web", "Library.System"]
 
 [[native.bindings]]
 module = "Library.Fonts.System.RawCoreText"
@@ -38,5 +38,10 @@ file = "SystemTextApple.btrc"
 
 [[platform.modules]]
 module = "Library.Fonts.System.SystemText"
-os = ["windows", "linux", "android", "web"]
+os = ["web"]
+file = "SystemTextWeb.btrc"
+
+[[platform.modules]]
+module = "Library.Fonts.System.SystemText"
+os = ["windows", "linux", "android"]
 file = "SystemTextNone.btrc"

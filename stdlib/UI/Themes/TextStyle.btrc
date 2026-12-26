@@ -131,6 +131,11 @@ public struct TextStyle {
 		self.raised = raised;
 	}
 
+	/// Whether a text looks the same in both. A theme makes each of its typefaces once.
+	public bool isSameAs(TextStyle other) {
+		return self.face === other.face && self.size == other.size && self.line == other.line && self.weight == other.weight && self.tracking == other.tracking && self.wordSpace == other.wordSpace && self.cut == other.cut && self.hasEqualDigits == other.hasEqualDigits && self.raised == other.raised;
+	}
+
 	/// What a window that we draw has for `role`: the system's family with our sizes.
 	public static TextStyle of(Font role) {
 		f64 size = typeScaleSize(role);

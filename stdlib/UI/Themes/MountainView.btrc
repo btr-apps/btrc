@@ -87,6 +87,8 @@ public class MountainView extends DrawnTheme {
 	public MountainView(Color? seed = null) {
 		super();
 		self.symbols = MaterialSymbols();
+		self.hasTabs = true;
+		self.progressBeat = WAITING_BEAT;
 		// 24 points above the answers of a question, with the 8 that are always there.
 		self.answersAtEnd = true;
 		self.answersRoom = 16.0;
@@ -140,13 +142,15 @@ public class MountainView extends DrawnTheme {
 			case Piece.ProgressTrack, Piece.ProgressFill:
 				return part.isBusy ? Room(38.0, 0.0, width = 38.0) : Room(4.0, 0.0, between = 4.0);
 			case Piece.TrackEnd:
-				return Room(part.isBusy || part.isMeter || !part.isProgress && part.scale == Scale.Small ? 0.0 : 4.0, 0.0);
+				return Room(part.isMeter || !part.isProgress && part.scale == Scale.Small ? 0.0 : 4.0, 0.0);
 			case Piece.SegmentTrack:
 				return Room(40.0, 0.0, gap = 2.0);
 			case Piece.Segment:
 				return self.buttonRoom(part);
 			case Piece.Tab:
 				return Room(48.0, 16.0);
+			case Piece.TabMark:
+				return Room(3.0, 16.0);
 			case Piece.ScrollThumb:
 				return Room(24.0, 2.0, width = part.isHovered || part.isPressed ? 8.0 : 4.0);
 			case Piece.Menu:
@@ -175,7 +179,7 @@ public class MountainView extends DrawnTheme {
 				return Room(16.0, 4.0, width = 16.0);
 			case Piece.Selection, Piece.Caret:
 				return super.room(piece, part);
-			case Piece.Window, Piece.Shade, Piece.Focus:
+			case Piece.Window, Piece.Shade, Piece.Focus, Piece.SegmentThumb:
 				return Room(0.0, 0.0);
 		}
 	}
@@ -319,22 +323,19 @@ public class MountainView extends DrawnTheme {
 		return self.on(part, ColorRole.SecondaryContainer, ColorRole.Primary, ROUND);
 	}
 
-	/// What is done is a wave that gets flat at both ends of the way, and a level is flat. While nobody knows how long it takes it's a small shape
-	/// that turns, and turns into the next one with every beat.
+	/// What is done is a wave that gets flat at both ends of the way, and a level is flat.
 	public override Look progressFill(Part part) {
 		Look look = self.on(part, ColorRole.Primary, ColorRole.OnPrimary, ROUND);
-		if (part.isBusy) {
-			look = look.shaped(self.waiting[part.beat % self.waiting.length]);
-			look.turn = f64(part.beat) * WAITING_TURN;
-			look.spin = WAITING_SPIN;
-		} else {
-			look.wave = Wave(40.0, !part.isMeter && part.value > 0.1 && part.value < 0.95 ? 3.0 : 0.0, 1.0);
-		}
+		look.wave = Wave(40.0, !part.isMeter && part.value > 0.1 && part.value < 0.95 ? 3.0 : 0.0, 1.0);
 		return look;
 	}
 
-	public override f64 beat(Piece piece, Part part) {
-		return piece == Piece.ProgressFill ? WAITING_BEAT : 0.0;
+	/// While nobody knows how long it takes it's a small shape that turns, and becomes the next one with every beat.
+	public override Look busyProgress(Part part) {
+		Look look = self.on(part, ColorRole.Primary, ColorRole.OnPrimary, ROUND).shaped(self.waiting[part.beat % self.waiting.length]);
+		look.turn = f64(part.beat) * WAITING_TURN;
+		look.spin = WAITING_SPIN;
+		return look;
 	}
 
 	/// There's no box around the choices: they are a group of buttons that are nearly joined.
@@ -350,13 +351,13 @@ public class MountainView extends DrawnTheme {
 		return self.withTouch(look.round(self.inRow(part, round, inner)), part);
 	}
 
-	/// The line below the chosen tab is as wide as its words.
 	public override Look tab(Part part) {
-		Look look = Look.bare(self.paint(part, part.isOn ? ColorRole.Primary : ColorRole.OnSurfaceVariant));
-		if (part.isOn) {
-			look = look.lined(Edge(self.paint(part, ColorRole.Primary), 3.0, span = EdgeSpan.Bottom, inset = 16.0));
-		}
-		return self.withTouch(look, part);
+		return self.withTouch(Look.bare(self.paint(part, part.isOn ? ColorRole.Primary : ColorRole.OnSurfaceVariant)), part);
+	}
+
+	/// A line as wide as the words of its tab, and round above.
+	public override Look tabMark(Part part) {
+		return self.usable(self.on(part, ColorRole.Primary, ColorRole.OnPrimary, 0.0).round(Corners(3.0, 3.0, 0.0, 0.0)), part);
 	}
 
 	public override Look scrollThumb(Part part) {
@@ -460,7 +461,7 @@ public class MountainView extends DrawnTheme {
 		if (part.isBusy && piece == Piece.ProgressFill && change == Change.Form) {
 			return self.waitingForm;
 		}
-		bool isLarge = piece == Piece.Dialog || piece == Piece.Shade || piece == Piece.Message || piece == Piece.Tab || piece == Piece.Sidebar;
+		bool isLarge = piece == Piece.Dialog || piece == Piece.Shade || piece == Piece.Message || piece == Piece.Tab || piece == Piece.TabMark || piece == Piece.Sidebar;
 		switch (change) {
 			case Change.Place:
 				// What a person drags stays under the finger.

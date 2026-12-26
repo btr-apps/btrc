@@ -18,8 +18,9 @@ public struct DrawListSize {
 	public const i64 glasses = 96;
 	/// How many layers of 1,024 by 1,024 pixels the letters have.
 	public const i64 glyphLayers = 4;
-	/// How many layers of 256 by 256 pixels the pictures have.
-	public const i64 pictureLayers = 16;
+	/// How many layers of 256 by 256 pixels the pictures have, and how many of these are for letters with colors, such as emoji.
+	public const i64 pictureLayers = 32;
+	public const i64 letterLayers = 16;
 }
 
 /// The tables. Its owner says which row belongs to what, writes a row when it changes, and says in which order the instances are
@@ -74,8 +75,9 @@ public class DrawList {
 
 	public DrawList(DrawListSize size = DrawListSize()) {
 		self.size = size;
-		self.glyphs = GlyphTexture(size.glyphLayers);
-		self.pictures = PictureTexture(size.pictureLayers);
+		PictureTexture pictures = PictureTexture(size.pictureLayers);
+		self.pictures = pictures;
+		self.glyphs = GlyphTexture(size.glyphLayers, pictures, size.letterLayers);
 		self.instances = MemoryRange.allocate<Instance>(size.instances);
 		self.parts = MemoryRange.allocate<DrawnPart>(size.parts);
 		self.groups = MemoryRange.allocate<DrawnGroup>(size.groups);
@@ -101,7 +103,8 @@ public class DrawList {
 
 	/// Makes the instance in `row` a letter of `part`: `glyph` of `shapes` in a text of `size` points, with its origin at `(x, y)` in the
 	/// part, where `y` is the baseline. It begins at the nearest quarter of a pixel and stands on a whole one. With `isIcon` it has the
-	/// color of the icons. Returns false for a space, which needs no instance, and for a letter that is too large for the texture.
+	/// color of the icons. A letter with colors of its own keeps them. Returns false for a space, which needs no instance, for a letter that is
+	/// too large for the texture, and for one whose picture isn't there yet.
 	///
 	/// The part and its group have to be in their place, because that decides where in a pixel the letter begins.
 	public bool setGlyph(i64 row, u32 part, IGlyphShapes shapes, i64 glyph, f64 size, f64 x, f64 y, bool isIcon = false) {
@@ -119,6 +122,10 @@ public class DrawList {
 		}
 		f64 left = (whole + f64(spot.left) - corner) / scale;
 		f64 top = (Math.round(above + y * scale) + f64(spot.top) - above) / scale;
+		if (spot.hasColors) {
+			self.setPicture(row, part, left, top, PictureSpot(spot.layer, spot.column, spot.row, spot.width, spot.height));
+			return true;
+		}
 		f32x4 place = f32x4(f32(left), f32(top), f32(f64(spot.width) / scale), f32(f64(spot.height) / scale));
 		self.setInstance(row, Instance(place, part, DRAWS_GLYPH, u32(spot.column + spot.row * 65536), u32(spot.layer) + (isIcon ? GLYPH_IS_ICON : u32(0))));
 		return true;

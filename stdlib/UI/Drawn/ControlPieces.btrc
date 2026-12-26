@@ -11,6 +11,9 @@ import Library.UI.View.View;
 /// The parts of a field after its box.
 const i64 SELECTION_PART = 1;
 const i64 CARET_PART = 2;
+const i64 MARK_PART = 3;
+/// The part of a progress bar that says how much is done.
+const i64 PROGRESS_PART = 1;
 
 /// How far a slider or a progress bar is, from 0 to 1.
 f64 shareOf(ViewTree tree, Handle<View> node) {
@@ -30,7 +33,7 @@ bool isSurface(ViewTree tree, Handle<View> node) {
 }
 
 /// How many parts `node` is drawn from. A text and what only arranges others have none. `given` is what it is as an item of a list or a part of a
-/// menu, which its kind doesn't say.
+/// menu, which its kind doesn't say. For a segmented control and for tabs `DrawnChoices` says it, and also what each part is and where it lies.
 i64 pieceCountOf(ViewTree tree, Handle<View> node, Piece? given) {
 	if (given != null && given != Piece.Row) {
 		return 1;
@@ -39,16 +42,15 @@ i64 pieceCountOf(ViewTree tree, Handle<View> node, Piece? given) {
 		case ControlKind.Window, ControlKind.Toolbar, ControlKind.Popover, ControlKind.Dialog, ControlKind.Button, ControlKind.Disclosure, ControlKind.Picker, ControlKind.Section:
 			return 1;
 		case ControlKind.TextField, ControlKind.SearchField:
-			// The box, what is selected and the caret. A field has the last two also when nobody types into it, so the number of its parts stays.
-			return CARET_PART + 1;
+			// The box, what is selected, the caret, and the line below letters that are still composed. A field has the last three also when nobody
+			// types into it, so the number of its parts stays.
+			return MARK_PART + 1;
 		case ControlKind.Switch:
 			return 2;
 		case ControlKind.ProgressIndicator, ControlKind.LevelIndicator:
 			return 3;
 		case ControlKind.Slider:
 			return 4;
-		case ControlKind.SegmentedControl:
-			return 1 + tree.optionsOf(node).length;
 		case ControlKind.Row:
 			// The line between it and the row above.
 			return tree.isFirstChild(node) ? 0 : 1;
@@ -84,7 +86,7 @@ Piece pieceAt(ViewTree tree, Handle<View> node, i64 at, Piece? given = null) {
 		case ControlKind.Button, ControlKind.Disclosure:
 			return Piece.Button;
 		case ControlKind.TextField, ControlKind.SearchField:
-			return at == SELECTION_PART ? Piece.Selection : at == CARET_PART ? Piece.Caret : tree.kindOf(node) == ControlKind.TextField ? Piece.Field : Piece.SearchField;
+			return at == SELECTION_PART ? Piece.Selection : at == CARET_PART || at == MARK_PART ? Piece.Caret : tree.kindOf(node) == ControlKind.TextField ? Piece.Field : Piece.SearchField;
 		case ControlKind.Picker:
 			return Piece.Picker;
 		case ControlKind.Section:
@@ -94,11 +96,9 @@ Piece pieceAt(ViewTree tree, Handle<View> node, i64 at, Piece? given = null) {
 		case ControlKind.Switch:
 			return at == 0 ? Piece.SwitchTrack : Piece.SwitchThumb;
 		case ControlKind.ProgressIndicator, ControlKind.LevelIndicator:
-			return at == 0 ? Piece.ProgressTrack : at == 1 ? Piece.ProgressFill : Piece.TrackEnd;
+			return at == 0 ? Piece.ProgressTrack : at == PROGRESS_PART ? Piece.ProgressFill : Piece.TrackEnd;
 		case ControlKind.Slider:
 			return at == 0 ? Piece.SliderTrack : at == 1 ? Piece.SliderFill : at == 2 ? Piece.TrackEnd : Piece.SliderThumb;
-		case ControlKind.SegmentedControl:
-			return at == 0 ? Piece.SegmentTrack : Piece.Segment;
 		default:
 			if (hasThumb(tree, node) && at == (hasBox(tree, node, given) ? 1 : 0)) {
 				return Piece.ScrollThumb;
@@ -129,10 +129,8 @@ bool hasFocusFrame(ViewTree tree, Handle<View> node, Appearance appearance, Piec
 	return appearance.hasFocusFrame && given != Piece.MenuItem && (given != null || controlIsInteractive(tree.kindOf(node)));
 }
 
-/// Where that frame lies: around the whole control, or around the chosen one of several choices.
-Rect placeOfFocus(ViewTree tree, Handle<View> node, Size size, Appearance appearance, Part part) {
-	i64 chosen = tree.kindOf(node) == ControlKind.SegmentedControl ? tree.selectedIndexOf(node) : -1;
-	Rect inside = chosen < 0 ? Rect(0.0, 0.0, size.width, size.height) : placeOfPiece(tree, node, chosen + 1, size, appearance, part);
+/// Where that frame lies around the control or the choice at `inside`.
+Rect placeOfFocus(Rect inside, Appearance appearance, Part part) {
 	Room beyond = appearance.room(Piece.Focus, part);
 	return Rect(inside.x - beyond.padding, inside.y - beyond.across, inside.width + 2.0 * beyond.padding, inside.height + 2.0 * beyond.across);
 }
@@ -159,6 +157,17 @@ Rect trackEndIn(Size size, f64 high, f64 begins, Appearance appearance, Part par
 	f64 x = size.width - dot.padding - (high + dot.height) / 2.0;
 	f64 side = x >= begins ? dot.height : 0.0;
 	return Rect(x + (dot.height - side) / 2.0, (size.height - side) / 2.0, side, side);
+}
+
+/// Where `piece` of a progress bar lies in a control of `size` while nobody knows how much is done: in the middle, as wide as its room says or as
+/// the control. The dot at the end isn't there then, since there's no end.
+Rect placeWhileEndless(Piece piece, Size size, Appearance appearance, Part part) {
+	if (piece == Piece.TrackEnd) {
+		return Rect(size.width, size.height / 2.0, 0.0, 0.0);
+	}
+	Room room = appearance.room(piece, part);
+	f64 wide = room.width > 0.0 ? room.width : size.width;
+	return Rect((size.width - wide) / 2.0, (size.height - room.height) / 2.0, wide, room.height);
 }
 
 /// The same for a person who reads from the left.
@@ -192,6 +201,9 @@ Rect placeFromStart(ViewTree tree, Handle<View> node, i64 at, Size size, Appeara
 					return Rect(x, middle - thumb.height / 2.0, thumb.width, thumb.height);
 			}
 		case ControlKind.ProgressIndicator, ControlKind.LevelIndicator:
+			if (part.isBusy) {
+				return placeWhileEndless(pieceAt(tree, node, at), size, appearance, part);
+			}
 			f64 high = appearance.room(Piece.ProgressTrack, part).height;
 			f64 filled = size.width * shareOf(tree, node);
 			f64 between = appearance.room(Piece.ProgressFill, part).between;
@@ -200,14 +212,6 @@ Rect placeFromStart(ViewTree tree, Handle<View> node, i64 at, Size size, Appeara
 				return trackEndIn(size, high, begins, appearance, part);
 			}
 			return at == 0 ? Rect(begins, middle - high / 2.0, size.width - begins, high) : Rect(0.0, middle - high / 2.0, filled, high);
-		case ControlKind.SegmentedControl:
-			if (at == 0) {
-				return Rect(0.0, 0.0, size.width, size.height);
-			}
-			Room track = appearance.room(Piece.SegmentTrack, part);
-			f64 choices = f64(Math.max(1, tree.optionsOf(node).length));
-			f64 wide = (size.width - 2.0 * track.padding - (choices - 1.0) * track.gap) / choices;
-			return Rect(track.padding + f64(at - 1) * (wide + track.gap), track.padding, wide, size.height - 2.0 * track.padding);
 		case ControlKind.Row:
 			Room line = appearance.room(Piece.Divider, part);
 			f64 begins = part.isRightToLeft ? line.across : line.padding;
