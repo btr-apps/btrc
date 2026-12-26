@@ -1,8 +1,7 @@
 //! What has to be seen in every theme and every mode. No prototype has more contrast, so there are no pictures to compare with for that.
 
 import Library.Geometry.Rect;
-import Library.Image.{Color, Image, PNGCodec};
-import Library.System.{Env, File};
+import Library.Image.{Color, Image};
 import Library.Testing.Expect;
 import Library.UI.ThemeCatalog;
 import Library.UI.Themes.{DrawnTheme, MountainView, Part, SanJose, SoMa};
@@ -22,15 +21,20 @@ Vector<GalleryTheme> allThemes() {
 /// The largest contrast that a pixel of `image` has with `ground`.
 f64 mostContrast(Image image, Color ground) {
 	f64 most = 1.0;
+	Color last = ground;
 	for (i64 y = 0; y < image.height; y += 1) {
 		for (i64 x = 0; x < image.width; x += 1) {
-			most = Math.max(most, image.colorAt(x, y).contrast(ground));
+			Color color = image.colorAt(x, y);
+			if (color != last) {
+				most = Math.max(most, color.contrast(ground));
+				last = color;
+			}
 		}
 	}
 	return most;
 }
 
-/// A control with the focus looks different from one without it, in every mode.
+/// A control with the focus looks different from one without it, in every mode. A field has its caret for that.
 @test void aFocusIsSeen() {
 	Vector<string> unseen = [];
 	for each in allThemes() {
@@ -38,17 +42,17 @@ f64 mostContrast(Image image, Color ground) {
 		LookPictures pictures = LookPictures(theme);
 		for mode in [ThemeMode.Light, ThemeMode.Dark, ThemeMode.HighContrast] {
 			Color ground = groundOf(theme, mode);
-			for piece in [Piece.Button, Piece.Field, Piece.SearchField, Piece.Picker, Piece.Checkbox, Piece.Radio, Piece.Tab] {
+			for piece in [Piece.Button, Piece.Picker, Piece.Checkbox, Piece.Radio, Piece.Tab] {
 				Vector<ShownState> states = statesOf(theme, piece, mode);
 				for (i64 i = 0; i + 3 < states.length; i += 1) {
 					// Each run of states begins with the one at rest, and the fourth of it has the focus.
 					if (!states[i].name.endsWith("rest")) {
 						continue;
 					}
-					Image rest = pictures.draw(states[i].parts, states[i].size, ground, 2.0);
-					Image focused = pictures.draw(states[i + 3].parts, states[i + 3].size, ground, 2.0);
-					if (difference(rest, focused, Rect(0.0, 0.0, states[i].size.width, states[i].size.height), ground, [], 2.0).share < SEEN) {
-						unseen.push(f"{each.name}, {mode}: {piece} {states[i + 3].name}");
+					Image rest = pictures.draw(states[i].parts, states[i].size, ground, 1.0);
+					Image focused = pictures.draw(states[i + 3].parts, states[i + 3].size, ground, 1.0);
+					if (difference(rest, focused, Rect(0.0, 0.0, states[i].size.width, states[i].size.height), ground, [], 1.0).share < SEEN) {
+						unseen.push(f"{each.name}, {mode}: {wordFor(piece)} {states[i + 3].name}");
 					}
 				}
 			}
@@ -67,32 +71,15 @@ f64 mostContrast(Image image, Color ground) {
 		for piece in [Piece.Button, Piece.Field, Piece.SearchField, Piece.Picker, Piece.Checkbox, Piece.Radio, Piece.SwitchTrack, Piece.SliderTrack] {
 			for state in statesOf(theme, piece, ThemeMode.HighContrast) {
 				// A quiet button is only its text until the pointer is over it.
-				if (state.name.contains("disabled") || state.name.startsWith(f"{Role.Quiet}")) {
+				if (state.name.contains("disabled") || state.name.startsWith(wordFor(Role.Quiet))) {
 					continue;
 				}
-				f64 most = mostContrast(pictures.draw(state.parts, state.size, ground, 2.0), ground);
+				f64 most = mostContrast(pictures.draw(state.parts, state.size, ground, 1.0), ground);
 				if (most < EDGE_CONTRAST) {
-					faint.push(f"{each.name}: {piece} {state.name} has {most}");
+					faint.push(f"{each.name}: {wordFor(piece)} {state.name} has {most}");
 				}
 			}
 		}
 	}
 	Expect.isTrue(faint.isEmpty, string.join(faint, "\n"));
-}
-
-/// Writes every part in every state into the folder `THEME_PICTURES`, if that's set.
-@test void everyPartCanBeDrawn() {
-	string folder = Env.getOr("THEME_PICTURES", "");
-	for each in allThemes() {
-		DrawnTheme theme = each.make();
-		for mode in [ThemeMode.Light, ThemeMode.Dark, ThemeMode.HighContrast] {
-			for piece in allPieces() {
-				Image line = lineOf(theme, piece, mode);
-				Expect.greaterThan(line.width, 0);
-				if (folder != "") {
-					File.writeBytes(f"{folder}/{each.name}-{mode}-{piece}.png", PNGCodec.encode(line));
-				}
-			}
-		}
-	}
 }

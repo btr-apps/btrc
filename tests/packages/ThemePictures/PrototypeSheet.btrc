@@ -8,7 +8,7 @@ import Library.Image.{Color, Image, PNGCodec};
 import Library.System.File;
 import Library.UI.ThemeCatalog;
 import Library.UI.Themes.{Palette, Part};
-import Library.UI.Themes.Gallery.LookPictures;
+import Library.UI.Themes.Gallery.{LookPictures, PartStates};
 
 /// One control in one state, such as `Button.Main.hover`. All places are in points, from the corner of the cell.
 struct PrototypeCell {
@@ -74,7 +74,7 @@ Color colorOf(string text) {
 T named<T : discrete>(string name) {
 	for (i64 i = 0; i < 256; i += 1) {
 		T? value = T.of(i);
-		if (value != null && f"{value}" == name) {
+		if (value != null && wordFor(value) == name) {
 			return value;
 		}
 	}

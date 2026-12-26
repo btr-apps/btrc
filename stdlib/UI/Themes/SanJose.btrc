@@ -172,7 +172,7 @@ public class SanJose extends DrawnTheme {
 			case Piece.Header:
 				return Room(32.0, part.place == Place.Popover ? 12.0 : part.place == Place.Sidebar ? 8.0 : 16.0);
 			case Piece.Divider:
-				return part.place == Place.List ? Room(1.0, 0.0) : part.place == Place.Popover ? Room(2.0, 12.0, across = 5.0) : Room(2.0, 0.0);
+				return part.place == Place.List || part.place == Place.Card ? Room(1.0, 0.0) : part.place == Place.Popover ? Room(2.0, 12.0, across = 5.0) : Room(2.0, 0.0);
 			case Piece.Bar:
 				return Room(56.0, isFloating(part) ? 8.0 : 12.0);
 			case Piece.Sidebar:
@@ -329,7 +329,7 @@ public class SanJose extends DrawnTheme {
 	}
 
 	public override Look divider(Part part) {
-		return part.place == Place.List ? plate(part, LINE, TEXT, 0.0) : plate(part, DIVIDER, TEXT, part.height / 2.0);
+		return part.place == Place.List || part.place == Place.Card ? plate(part, LINE, TEXT, 0.0) : plate(part, DIVIDER, TEXT, part.height / 2.0);
 	}
 
 	/// The bar of a window is a part of the frame. One over a list, a card or a picture floats, and has the tools for what is selected there.

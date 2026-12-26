@@ -1,11 +1,32 @@
-//! ThemeGalleryApp: opens the gallery with all themes.
+//! ThemeGalleryApp: opens the gallery with all themes. With a folder as its argument it writes the pictures there instead, one for each part, and
+//! shows no window.
 
-import Library.UI.Themes.{MountainView, SanJose, SoMa};
-import Library.UI.Themes.Gallery.ThemeGallery;
+import Library.Image.PNGCodec;
+import Library.System.File;
+import Library.UI.ThemeCatalog;
+import Library.UI.Themes.{DrawnTheme, MountainView, SanJose, SoMa};
+import Library.UI.Themes.Gallery.{PartStates, ThemeGallery};
 import Library.UI.View.UI;
 
-void main() {
-	UI.run((commands) => [ThemeGallery.window(commands, [
-		GalleryTheme("SoMa", () => SoMa()), GalleryTheme("Mountain View", () => MountainView()), GalleryTheme("San Jose", () => SanJose()),
-	])]);
+Vector<GalleryTheme> allThemes() {
+	return [GalleryTheme("SoMa", () => SoMa()), GalleryTheme("Mountain View", () => MountainView()), GalleryTheme("San Jose", () => SanJose())];
+}
+
+void write(string folder) {
+	for each in allThemes() {
+		DrawnTheme theme = each.make();
+		for mode in [ThemeMode.Light, ThemeMode.Dark, ThemeMode.HighContrast] {
+			for piece in allPieces() {
+				File.writeBytes(f"{folder}/{each.name} {wordFor(mode)} {wordFor(piece)}.png", PNGCodec.encode(lineOf(theme, piece, mode)));
+			}
+		}
+	}
+}
+
+void main(Vector<string> args) {
+	if (args.length > 1) {
+		write(args[1]);
+		return;
+	}
+	UI.run((commands) => [ThemeGallery.window(commands, allThemes())]);
 }

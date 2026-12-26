@@ -77,7 +77,7 @@ Vector<GalleryCell> allCells() {
 	for piece in allPieces() {
 		Vector<ShownState> states = statesOf(plain, piece, ThemeMode.Light);
 		for (i64 i = 0; i < states.length; i += 1) {
-			cells.push(GalleryCell(piece, i, f"{piece}: {states[i].name}"));
+			cells.push(GalleryCell(piece, i, f"{wordFor(piece)}: {states[i].name}"));
 		}
 	}
 	return cells;

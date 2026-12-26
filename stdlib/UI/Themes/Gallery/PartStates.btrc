@@ -8,6 +8,12 @@ import Library.UI.Themes.Gallery.LookPictures;
 /// How much ground there is around each part, for its shadows and its focus ring.
 const f64 MARGIN = 24.0;
 
+/// The word for a value in the code, such as `Button` for `Piece.Button`.
+public string wordFor<T : discrete>(T value) {
+	string whole = f"{value}";
+	return whole.sliceFrom(whole.lastIndexOf(".") + 1);
+}
+
 /// All parts that a theme has looks for.
 public Vector<Piece> allPieces() {
 	Vector<Piece> all = [];
@@ -129,12 +135,12 @@ public Vector<ShownState> statesOf(DrawnTheme theme, Piece piece, ThemeMode mode
 		case Piece.Button:
 			for role in [Role.Main, Role.Plain, Role.Quiet, Role.Danger, Role.Send] {
 				part.role = role;
-				addStates(all, theme, piece, part, f"{role}, ");
+				addStates(all, theme, piece, part, f"{wordFor(role)}, ");
 			}
 		case Piece.Row:
 			for place in [Place.List, Place.Sidebar, Place.Card] {
 				part.place = place;
-				addStates(all, theme, piece, part, f"{place}, ");
+				addStates(all, theme, piece, part, f"{wordFor(place)}, ");
 			}
 		default:
 			if (piece == Piece.MenuItem) {
