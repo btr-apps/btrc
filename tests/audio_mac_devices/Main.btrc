@@ -1,9 +1,10 @@
-//! What tests/test_audio_mac.py runs to see that the HAL says when a device comes and goes. The device is one of this program's own,
-//! which no other program sees, and nothing plays.
+//! What tests/test_audio_mac.py runs to see that the HAL says when a device comes and goes, and that two engines share one. The device
+//! is one of this program's own, which no other program sees, and it only gets silence.
 
 import AudioMacDevices.RawAggregate;
-import Library.Audio.Devices.{AudioDevice, AudioEngine};
-import Library.Core.Concurrency.MainQueue;
+import Library.Audio.Devices.{AudioBlock, AudioDevice, AudioEngine, AudioStream, AudioStreamControls};
+import Library.Core.Bytes.Bytes;
+import Library.Core.Concurrency.{Atomic, MainQueue};
 import Library.Core.Reactive.StateList;
 import Library.Core.Time.Clock;
 
@@ -63,6 +64,75 @@ u32 made(string part) {
 	return AudioHardwareCreateAggregateDevice(all);
 }
 
+/// Plays silence and counts its blocks.
+class Blocks implements IAudioCallback {
+	private const Atomic<i64> count;
+
+	Blocks(Atomic<i64> count) {
+		self.count = count;
+	}
+
+	@dsp public void process(AudioBlock block) {
+		self.count.add(1);
+	}
+}
+
+/// How many frames the device's blocks have now. A callback can't tell, since a stream cuts them into blocks of its own size.
+u32 framesOf(u32 device) {
+	AudioObjectPropertyAddress size = AudioObjectPropertyAddress(kAudioDevicePropertyBufferFrameSize(), kAudioObjectPropertyScopeGlobal(), kAudioObjectPropertyElementMain());
+	MemoryRange<u8> raw = MemoryRange.allocate<u8>(4);
+	AudioObjectGetPropertyData(device, size, 0, null, raw);
+	return Bytes.readU32LE(raw, 0);
+}
+
+/// A stream on the program's own device.
+class Player {
+	private const u32 device;
+	private const Atomic<i64> count;
+	const AudioStreamControls sound;
+
+	Player(u32 device, AudioEngine audio, i64 bufferFrames, f64 sampleRate = 0.0) {
+		Atomic<i64> count = Atomic<i64>(0);
+		AudioStreamConfig config = AudioStreamConfig(AudioEndpoint(OWN), sampleRate = sampleRate, bufferFrames = bufferFrames);
+		self.device = device;
+		self.count = count;
+		self.sound = audio.open(config, Blocks(count));
+		self.sound.start();
+	}
+
+	/// The frames of the device's blocks, once this has played some more of them.
+	u32 frameCount(string what) {
+		i64 before = self.count.get();
+		until(what, () => self.count.get() > before + 20);
+		return framesOf(self.device);
+	}
+}
+
+/// A device has one buffer size for all of them, and the shortest one that somebody wants.
+void shareTheDevice(u32 device) {
+	Player plain = Player(device, AudioEngine(), 0);
+	u32 usual = plain.frameCount("the device's own blocks");
+	plain.sound.close();
+	Player guitar = Player(device, AudioEngine(), 128);
+	Console.print(guitar.frameCount("short blocks"));
+	AudioEngine other = AudioEngine();
+	Player film = Player(device, other, 1024);
+	film.frameCount("a film of another engine");
+	Console.print(guitar.frameCount("the guitar beside it"));
+	Player broken = Player(device, other, 1000, 3072000.0); // About 16 frames of the device, at a rate that no unit has.
+	until("a stream that can't be", () => broken.sound.failure != "");
+	broken.sound.close();
+	Console.print(guitar.frameCount("the guitar after that"));
+	film.sound.close();
+	until("the end of the film", () => film.sound.state == AudioStreamState.Closed);
+	Console.print(guitar.frameCount("the guitar alone"));
+	guitar.sound.close();
+	until("the end of the guitar", () => guitar.sound.state == AudioStreamState.Closed);
+	plain = Player(device, AudioEngine(), 0);
+	Console.print(plain.frameCount("the device's own blocks again") == usual);
+	plain.sound.close();
+}
+
 void main() {
 	AudioEngine audio = AudioEngine();
 	i64 _none = audio.outputs.length;
@@ -71,6 +141,7 @@ void main() {
 	u32 number = made(hasSpeakers ? "BuiltInSpeakerDevice" : audio.outputs.get(0).id);
 	try {
 		until("another device", () => lists(audio, OWN));
+		shareTheDevice(number);
 	} finally {
 		AudioHardwareDestroyAggregateDevice(number);
 	}

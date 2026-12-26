@@ -2,12 +2,15 @@
 name = "AudioSession"
 stdlib = ["Library.Core", "Library.Audio.Devices"]
 
-# Notifications like those that iOS sends for a call and for headphones.
+# Notifications like those that iOS sends for a call and for headphones, and what the session is for.
 [[native.bindings]]
 module = "AudioSession.RawNotifications"
 os = ["ios"]
-sdk-header = ["CoreFoundation/CFBase.h", "Foundation/NSString.h", "Foundation/NSDictionary.h", "Foundation/NSValue.h", "Foundation/NSNotification.h"]
+sdk-header = ["CoreFoundation/CFBase.h", "Foundation/NSString.h", "Foundation/NSDictionary.h", "Foundation/NSValue.h", "Foundation/NSNotification.h", "AVFAudio/AVAudioSession.h"]
 symbols = [
+	"AVAudioSession.sharedInstance",
+	"AVAudioSession.category",
+	"NSString.UTF8String",
 	"NSNotificationCenter.defaultCenter",
 	"NSNotificationCenter.postNotificationName:object:userInfo:",
 	"NSMutableDictionary.dictionaryWithCapacity:",
@@ -17,4 +20,4 @@ symbols = [
 ]
 
 [native.bindings.resources]
-AppleRef = { types = ["NSString", "NSDictionary", "NSMutableDictionary", "NSNumber", "NSNotificationCenter", "id"], retain = "CFRetain", release = "CFRelease" }
+AppleRef = { types = ["NSString", "NSDictionary", "NSMutableDictionary", "NSNumber", "NSNotificationCenter", "AVAudioSession", "id"], retain = "CFRetain", release = "CFRelease" }

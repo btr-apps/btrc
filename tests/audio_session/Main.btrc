@@ -2,8 +2,8 @@
 //! headphones and when its audio server starts again.
 
 import AudioSession.RawNotifications;
-import Library.Audio.Devices.{AudioBlock, AudioDevice, AudioEngine, AudioPurpose, AudioStream, AudioStreamControls};
-import Library.Core.Concurrency.MainQueue;
+import Library.Audio.Devices.{AudioBlock, AudioDevice, AudioDeviceHost, AudioEngine, AudioPurpose, AudioStream, AudioStreamControls};
+import Library.Core.Concurrency.{Atomic, MainQueue};
 import Library.Core.Time.Clock;
 
 class Silent implements IAudioCallback {
@@ -39,7 +39,61 @@ void post(string name, Vector<string> keys, Vector<u64> numbers) {
 	}
 }
 
+/// Plays silence and counts its blocks.
+class Counting implements IAudioCallback {
+	private const Atomic<i64> blocks;
+
+	Counting(Atomic<i64> blocks) {
+		self.blocks = blocks;
+	}
+
+	@dsp public void process(AudioBlock block) {
+		self.blocks.add(1);
+	}
+}
+
+/// What the app's one session is for now.
+string category() {
+	AppleRef? session = AVAudioSession_sharedInstance();
+	AppleRef? name = session == null ? null : AVAudioSession_category(session);
+	return name == null ? "" : NSString_UTF8String(name) || "";
+}
+
+/// Whether a stream goes on: a hundred more blocks come within ten seconds.
+bool goesOn(Atomic<i64> blocks) {
+	i64 before = blocks.get();
+	i64 end = Clock.monotonicNanos() + 10000000000;
+	while (blocks.get() < before + 100 && Clock.monotonicNanos() < end) {
+		Clock.sleepMillis(5);
+	}
+	return blocks.get() >= before + 100;
+}
+
+/// An app can have several engines, each with its own host, and iOS has one session for all of them. The streams are used without an
+/// engine here, because that would open a stream again which iOS has stopped, and nobody would see it.
+void shareTheSession() {
+	AudioDeviceHost game = AudioDeviceHost.system();
+	AudioDeviceHost player = AudioDeviceHost.system();
+	Atomic<i64> blocks = Atomic<i64>(0);
+	AudioStream effects = game.open(AudioStreamConfig(AudioEndpoint(), purpose = AudioPurpose.Game), Counting(blocks));
+	AudioStream? song = null;
+	try {
+		effects.start();
+		Console.print(f"{goesOn(blocks)} {category()}");
+		song = player.open(AudioStreamConfig(AudioEndpoint()), Silent());
+		song.start();
+		Console.print(category()); // A song is heard with the ringer off, which the category of a game doesn't let it.
+		song.close();
+		song = null;
+		Console.print(f"{goesOn(blocks)} {effects.state}");
+	} finally {
+		song?.close();
+		effects.close();
+	}
+}
+
 void main() {
+	shareTheSession();
 	AudioEngine audio = AudioEngine();
 	AudioStreamControls music = audio.open(AudioStreamConfig(AudioEndpoint()), Silent());
 	AudioStreamControls synth = audio.open(AudioStreamConfig(AudioEndpoint(), purpose = AudioPurpose.Instrument, leastDelay = true), Silent());

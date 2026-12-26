@@ -2,13 +2,14 @@
 name = "AudioMacDevices"
 stdlib = ["Library.Core", "Library.Audio.Devices"]
 
-# A device of this program's own, which no other program sees.
+# A device of this program's own, which no other program sees, and the size of its blocks.
 [[native.bindings]]
 module = "AudioMacDevices.RawAggregate"
 os = ["macos"]
 sdk-header = ["CoreFoundation/CFBase.h", "CoreAudio/AudioHardware.h", "Foundation/NSArray.h", "Foundation/NSDictionary.h", "Foundation/NSString.h", "Foundation/NSValue.h"]
 symbols = [
-	"AudioHardwareCreateAggregateDevice", "AudioHardwareDestroyAggregateDevice", "NSArray.arrayWithObject:",
+	"AudioHardwareCreateAggregateDevice", "AudioHardwareDestroyAggregateDevice", "AudioObjectGetPropertyData",
+	"kAudioDevicePropertyBufferFrameSize", "kAudioObjectPropertyScopeGlobal", "kAudioObjectPropertyElementMain", "NSArray.arrayWithObject:",
 	"NSMutableDictionary.dictionaryWithCapacity:", "NSMutableDictionary.setObject:forKey:", "NSNumber.numberWithInt:", "NSString.stringWithUTF8String:",
 ]
 
@@ -16,4 +17,5 @@ symbols = [
 AppleRef = { types = ["CFDictionaryRef", "NSArray", "NSString", "NSDictionary", "NSMutableDictionary", "NSNumber", "id"], retain = "CFRetain", release = "CFRelease" }
 
 [native.bindings.overrides]
+AudioObjectGetPropertyData = { parameters = { arg3 = "nullable_raw_buffer", arg5 = "inout_buffer:arg4" } }
 AudioHardwareCreateAggregateDevice = { parameters = { arg1 = "out" } }
