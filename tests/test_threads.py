@@ -771,6 +771,36 @@ class Threads(Programs):
             with self.subTest(before):
                 self.prints([], "Cache c = Cache();", "c.keep(MemoryRange.allocate<u8>(1));", before=before)
 
+    def test_an_object_of_safe_methods_leads_to_what_it_was_given(self):
+        """Each method of a peer says that any thread can call it, but its page is still the code's that made the peer."""
+        peer = """import Library.Core.Concurrency.{Atomic, BlockingQueue};
+class Page { public i64 number = 0; public void change() { self.number += 1; } }
+class Peer {
+    private const Page page;
+    public const Atomic<i64> calls = Atomic<i64>(0);
+    public Peer(Page page) { self.page = page; }
+    @send public i64 read() { self.calls.add(1); return self.page.number; }
+}
+Peer peerOf(Page page) { return Peer(page); }
+"""
+        read = "Page page = Page(); Peer peer = {}(page); Task<i64> t = spawn(() => peer.read()); "
+        for make in ("Peer", "peerOf"):
+            for code, change in (("E0136", "page.change();"), ("E0148", "BlockingQueue<Page>().push(page);")):
+                with self.subTest(make=make, change=change):
+                    self.assertIn("another thread uses 'page' until 't' is joined", self.reports_code(
+                        code, read.format(make), f"try {{ {change} }} finally {{ t.join(); }}", before=peer, corpus="Gallery"))
+            self.prints(["0 1"], read.format(make), "i64 seen = t.join();", "page.change();",
+                        'Console.print(f"{seen} {page.number}");', before=peer, corpus="Gallery")
+        # The queue gets what no thread changes, though the end of the peer runs code that changes the page.
+        self.prints(["2"], """
+            BlockingQueue<Atomic<i64>> all = BlockingQueue<Atomic<i64>>();
+            for (i64 round = 0; round < 2; round += 1) {
+                Peer peer = Peer(Page());
+                all.push(peer.calls);
+                spawn(() => { peer.read(); });
+            }""", "Console.print(all.length);", before=peer.replace("    @send", """    ~Peer() { self.page.change(); }
+    @send""", 1), corpus="Gallery")
+
     def test_only_one_thread_can_have_memory_that_anything_writes_to(self):
         made = "MemoryRange<u8> b = MemoryRange.allocate<u8>(8); "
         for code, expected in (
