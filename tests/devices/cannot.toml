@@ -36,6 +36,42 @@ tests = [
 ]
 
 [[cannot]]
+why = "iOS lets no app start another program"
+on = ["iphone", "iphone27", "ipad"]
+run = false
+tests = [
+	"tests.test_program_end.TestProgramEnd.test_the_whole_chain_ends_when_the_first_program_is_killed",
+	"tests.test_program_end.TestProgramEnd.test_two_hundred_children_at_once",
+	"tests.test_program_end.TestProgramEnd.test_a_child_that_may_go_on",
+	"tests.test_program_end.TestProgramEnd.test_a_program_that_is_done",
+	"tests.test_program_end.TestProgramEnd.test_a_run_with_what_has_lost_its_parent_and_what_does_not_listen",
+	"tests.test_program_end.TestProgramEnd.test_a_child_that_is_just_starting",
+	"tests.test_program_end.TestProgramEnd.test_a_guard_that_was_killed_is_replaced",
+	"tests.test_program_end.TestProgramEnd.test_a_sandboxed_app_may_not_list_the_processes",
+	"tests.test_program_end.TestProgramEnd.test_a_program_that_does_not_use_process_has_no_guard_in_it",
+	"tests.test_program_end.TestProgramEnd.test_a_program_that_is_asked_to_end_finishes_first",
+	"tests.test_program_end.TestProgramEnd.test_a_second_ctrl_c_ends_a_program_that_still_works",
+]
+
+[[cannot]]
+why = "looks at this computer: finds and ends the programs of the test by their numbers here"
+on = ["android", "android-10", "windows", "chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
+run = false
+tests = [
+	"tests.test_program_end.TestProgramEnd.test_the_whole_chain_ends_when_the_first_program_is_killed",
+	"tests.test_program_end.TestProgramEnd.test_two_hundred_children_at_once",
+	"tests.test_program_end.TestProgramEnd.test_a_child_that_may_go_on",
+	"tests.test_program_end.TestProgramEnd.test_a_program_that_is_done",
+	"tests.test_program_end.TestProgramEnd.test_a_run_with_what_has_lost_its_parent_and_what_does_not_listen",
+	"tests.test_program_end.TestProgramEnd.test_a_child_that_is_just_starting",
+	"tests.test_program_end.TestProgramEnd.test_a_guard_that_was_killed_is_replaced",
+	"tests.test_program_end.TestProgramEnd.test_a_sandboxed_app_may_not_list_the_processes",
+	"tests.test_program_end.TestProgramEnd.test_a_program_that_does_not_use_process_has_no_guard_in_it",
+	"tests.test_program_end.TestProgramEnd.test_a_program_that_is_asked_to_end_finishes_first",
+	"tests.test_program_end.TestProgramEnd.test_a_second_ctrl_c_ends_a_program_that_still_works",
+]
+
+[[cannot]]
 why = "looks at this computer: its signal reaches the command that starts the program, and not the program"
 on = ["iphone", "android", "android-10", "linux-arm64"]
 tests = [
