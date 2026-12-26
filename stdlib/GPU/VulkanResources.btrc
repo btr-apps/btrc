@@ -356,27 +356,34 @@ class VkStageLayout {
 	i64[GPU_BINDING_COUNT] sizes;
 	// The binding numbers in use, in order.
 	const Vector<i64> bindings;
-	// Those of them with a dynamic offset, in the same order.
+	// Those of them with a dynamic offset, in the same order, and the offsets that the next draw binds.
 	const Vector<i64> movable;
+	MemoryRange<u32> offsets;
 	// Both as one bit for each binding.
-	u64 reads = 0;
-	u64 dynamic = 0;
+	const u64 reads;
+	const u64 dynamic;
 	const VkSetTable sets;
 
 	VkStageLayout(VkDescriptorSetLayout handle, i32[GPU_BINDING_COUNT] types, i64[GPU_BINDING_COUNT] sizes, Vector<i64> bindings) {
+		Vector<i64> movable = Vector<i64>();
+		u64 reads = 0;
+		u64 dynamic = 0;
+		for b in bindings {
+			reads |= u64(1) << u64(b);
+			if (sizes[b] > 0) {
+				dynamic |= u64(1) << u64(b);
+				movable.push(b);
+			}
+		}
 		self.handle = handle;
 		self.types = types;
 		self.sizes = sizes;
 		self.bindings = bindings;
-		self.movable = Vector<i64>();
+		self.movable = movable;
+		self.offsets = MemoryRange.allocate<u32>(movable.length);
+		self.reads = reads;
+		self.dynamic = dynamic;
 		self.sets = VkSetTable(bindings.length);
-		for b in bindings {
-			self.reads |= u64(1) << u64(b);
-			if (sizes[b] > 0) {
-				self.dynamic |= u64(1) << u64(b);
-				self.movable.push(b);
-			}
-		}
 	}
 
 	/// Whether the offset of buffer `binding` goes with the call that binds a set, and isn't written into the set.

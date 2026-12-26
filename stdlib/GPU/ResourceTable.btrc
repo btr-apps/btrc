@@ -417,10 +417,10 @@ public class GPUResourceTable {
 	}
 
 	/// The texture `id`, which has to have been made with `usage`.
-	GPUTextureFacts usedTexture(Handle<GPUTexture> id, string what, u32 usage, string usageName, i32? binding = null) {
+	GPUTextureFacts usedTexture(Handle<GPUTexture> id, string what, u32 usage, i32? binding = null) {
 		GPUTextureFacts facts = self.textureFacts(id, what, binding);
 		if ((facts.usage & usage) == 0) {
-			throw InvalidArgumentError(f"{named(what, binding)} was made without TEXTURE_USAGE_{usageName}");
+			throw InvalidArgumentError(f"{named(what, binding)} was made without {usageFlags(usage)}");
 		}
 		return facts;
 	}

@@ -230,12 +230,12 @@ class GPUCommandCheck {
 	}
 
 	/// The texture `id`, which has to have been made with `usage` if the program uses it, and not the device itself.
-	private GPUTextureFacts usedTexture(Handle<GPUTexture> id, string what, u32 usage, string usageName) {
-		return self.isOwn ? self.table.textureFacts(id, what) : self.table.usedTexture(id, what, usage, usageName);
+	private GPUTextureFacts usedTexture(Handle<GPUTexture> id, string what, u32 usage) {
+		return self.isOwn ? self.table.textureFacts(id, what) : self.table.usedTexture(id, what, usage);
 	}
 
 	private GPUTextureFacts attachment(Handle<GPUTexture> id, i32 mip, i32 layer, string what) {
-		GPUTextureFacts facts = self.usedTexture(id, what, TEXTURE_USAGE_RENDER_TARGET, "RENDER_TARGET");
+		GPUTextureFacts facts = self.usedTexture(id, what, TEXTURE_USAGE_RENDER_TARGET);
 		requireSubresource(facts, mip, layer);
 		i32 width = textureMipExtent(facts.width, mip);
 		i32 height = textureMipExtent(facts.height, mip);
@@ -255,7 +255,7 @@ class GPUCommandCheck {
 		if (source.sampleCount == 1) {
 			throw InvalidArgumentError("a color attachment with one sample has nothing to resolve");
 		}
-		GPUTextureFacts facts = self.table.usedTexture(color.resolveTargetId, what, TEXTURE_USAGE_RENDER_TARGET, "RENDER_TARGET");
+		GPUTextureFacts facts = self.table.usedTexture(color.resolveTargetId, what, TEXTURE_USAGE_RENDER_TARGET);
 		requireSubresource(facts, color.resolveMipLevel, color.resolveArrayLayer);
 		if (facts.sampleCount != 1) {
 			throw InvalidArgumentError(f"the resolve target has {facts.sampleCount} samples, and needs one");
@@ -331,7 +331,7 @@ class GPUCommandCheck {
 	private void copyRows(BufferRows rows, TextureRegion region, bool upload) {
 		GPUBufferFacts bytes = self.table.usedBuffer(rows.buffer, "the copy's buffer", upload ? BUFFER_USAGE_COPY_SRC : BUFFER_USAGE_COPY_DST, upload ? "COPY_SRC" : "COPY_DST");
 		string what = "the copy's texture";
-		GPUTextureFacts facts = self.usedTexture(region.texture, what, upload ? TEXTURE_USAGE_COPY_DST : TEXTURE_USAGE_COPY_SRC, upload ? "COPY_DST" : "COPY_SRC");
+		GPUTextureFacts facts = self.usedTexture(region.texture, what, upload ? TEXTURE_USAGE_COPY_DST : TEXTURE_USAGE_COPY_SRC);
 		requireSubresource(facts, region.mipLevel, region.layer);
 		region.requireInside(facts.width, facts.height);
 		if (facts.sampleCount != 1) {
@@ -361,8 +361,8 @@ class GPUCommandCheck {
 	}
 
 	private void copyTexture(TextureRegion from, TextureRegion to) {
-		GPUTextureFacts source = self.table.usedTexture(from.texture, "the copy's source", TEXTURE_USAGE_COPY_SRC, "COPY_SRC");
-		GPUTextureFacts target = self.table.usedTexture(to.texture, "the copy's destination", TEXTURE_USAGE_COPY_DST, "COPY_DST");
+		GPUTextureFacts source = self.table.usedTexture(from.texture, "the copy's source", TEXTURE_USAGE_COPY_SRC);
+		GPUTextureFacts target = self.table.usedTexture(to.texture, "the copy's destination", TEXTURE_USAGE_COPY_DST);
 		requireSubresource(source, from.mipLevel, from.layer);
 		requireSubresource(target, to.mipLevel, to.layer);
 		from.requireInside(source.width, source.height);

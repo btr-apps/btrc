@@ -59,8 +59,6 @@ class VkEncoder {
 	MemoryRange<f32> blend;
 	const VkBufferArray vertexBuffer;
 	MemoryRange<u64> vertexOffset;
-	const VkDescriptorSetArray bindSet;
-	MemoryRange<u32> dynamicOffsets;
 	const Vector<u64> key;
 	const VkWriteDescriptorSet writes;
 	const Vector<VkDescriptorBufferInfo> bufferInfos;
@@ -88,8 +86,6 @@ class VkEncoder {
 		self.blend = MemoryRange.allocate<f32>(4);
 		self.vertexBuffer = VkBufferArray(1);
 		self.vertexOffset = MemoryRange.allocate<u64>(1);
-		self.bindSet = VkDescriptorSetArray(1);
-		self.dynamicOffsets = MemoryRange.allocate<u32>(GPU_BIND_SLOTS);
 		self.key = Vector<u64>(GPU_BINDING_COUNT * SET_KEY_WORDS);
 		VkWriteDescriptorSet writes = VkWriteDescriptorSet(GPU_BINDING_COUNT);
 		Vector<VkDescriptorBufferInfo> bufInfos = Vector<VkDescriptorBufferInfo>(GPU_BINDING_COUNT);
@@ -411,19 +407,17 @@ class VkEncoder {
 		}
 		GPUStageBinds binds = bound.binds;
 		if (bound.needSet(stage)) {
-			bound.set = self.findSet(slot, binds, stage);
+			bound.set.set(0, stage.sets.sets[self.findSet(slot, binds, stage)]);
 			bound.layout = stage;
 		} else if (!self.rebind && !binds.needBinding(stage.reads)) {
 			return;
 		}
 		binds.bound(stage.reads);
 		Vector<i64> movable = stage.movable;
-		i64 offsets = movable.length;
-		for (i64 i = 0; i < offsets; i += 1) {
-			self.dynamicOffsets[i] = u32(binds.places[movable[i]].offset & 0xFFFFFFFF);
+		for (i64 i = 0; i < movable.length; i += 1) {
+			stage.offsets[i] = u32(binds.places[movable[i]].offset & 0xFFFFFFFF);
 		}
-		self.bindSet.set(0, stage.sets.sets[bound.set]);
-		vkCmdBindDescriptorSets(slot.commands, bindPoint, layout.handle, setNumber, self.bindSet, self.dynamicOffsets.sliceTo(offsets));
+		vkCmdBindDescriptorSets(slot.commands, bindPoint, layout.handle, setNumber, bound.set, stage.offsets);
 	}
 
 	/// The number of the set that names what `binds` has for `stage`. It writes one if there is none.

@@ -14,6 +14,7 @@ import Library.GPU.ResourceTable;
 import Library.GPU.ShaderModule;
 
 const i64 VERTEX_FETCH_ALIGNMENT = 4;
+const string SHADER_TEXTURE = "the shader's texture";
 // What a buffer passes to a kernel parameter: its address, which has 64 bits on every device, and the number of its bytes if the
 // parameter has room for that.
 const i64 GPU_ADDRESS_BYTES = 8;
@@ -65,7 +66,9 @@ class GPUDrawCheck {
 	const Vector<GPUTextureSeen> texturesSeen = [];
 	// How many indexes the bound index buffer has from its offset on, or -1 without one.
 	i64 indexCount = -1;
-	GPUPipelineFacts? pipeline = null;
+	GPUPipelineFacts pipeline;
+	// Stands for no pipeline.
+	private const GPUPipelineFacts none;
 	// How many command buffers and how many pipelines were checked.
 	i64 checked = 0;
 	i64 pipelinesSet = 0;
@@ -85,8 +88,11 @@ class GPUDrawCheck {
 	bool biased = false;
 
 	GPUDrawCheck(GPUResourceTable table, GPULimits limits) {
+		GPUPipelineFacts none = GPUPipelineFacts();
 		self.table = table;
 		self.limits = limits;
+		self.none = none;
+		self.pipeline = none;
 		self.slots = Math.min(i64(limits.maxBindGroups), MOST_SLOTS);
 		self.vertexSlots = Math.min(i64(limits.maxVertexBuffers), i64(MAX_VERTEX_BUFFER_SLOTS));
 	}
@@ -99,7 +105,7 @@ class GPUDrawCheck {
 
 	/// Starts a pass: nothing is bound yet.
 	void beginPass() {
-		self.pipeline = null;
+		self.pipeline = self.none;
 		self.settled = false;
 		self.biased = false;
 		self.indexCount = -1;
@@ -111,7 +117,7 @@ class GPUDrawCheck {
 
 	/// Takes the pipeline that the next draws or dispatches run, or none.
 	void setPipeline(GPUPipelineFacts? pipeline) {
-		self.pipeline = pipeline;
+		self.pipeline = pipeline || self.none;
 		self.pipelinesSet += 1;
 		self.settled = false;
 		self.newBuffers = EVERY_SLOT;
@@ -148,7 +154,7 @@ class GPUDrawCheck {
 	}
 
 	void dispatch(i32 x, i32 y, i32 z) {
-		GPUPipelineFacts pipe = self.requirePipeline("Dispatch", "compute");
+		self.requirePipeline("Dispatch", "compute");
 		i32 most = self.limits.maxComputeWorkgroupsPerDimension;
 		if (x > most || y > most || z > most) {
 			throw InvalidArgumentError(f"Dispatch of {x}x{y}x{z} workgroups exceeds the device's {most} per dimension");
@@ -161,22 +167,22 @@ class GPUDrawCheck {
 			self.pipelinesSet += 1;
 			self.newBuffers = EVERY_SLOT;
 			self.newTextures = EVERY_SLOT;
-			self.checkBindings(pipe);
+			self.checkBindings(self.pipeline);
 			self.settled = true;
 		}
 	}
 
 	/// Works out what a draw can have with this pipeline and these bindings. An error names the draw `what`.
 	private void settle(string what) {
-		GPUPipelineFacts pipe = self.requirePipeline(what, "render");
-		self.checkBindings(pipe);
+		self.requirePipeline(what, "render");
+		self.checkBindings(self.pipeline);
 		if (self.newVertexBuffers) {
-			self.countVertices(pipe);
-			self.fixedVertexBase = pipe.fixedVertexBase != null;
-			self.fixedInstanceBase = pipe.fixedInstanceBase != null;
+			self.countVertices(self.pipeline);
+			self.fixedVertexBase = self.pipeline.fixedVertexBase != null;
+			self.fixedInstanceBase = self.pipeline.fixedInstanceBase != null;
 			self.newVertexBuffers = false;
 		}
-		if (self.biased && !pipe.isTriangles) {
+		if (self.biased && !self.pipeline.isTriangles) {
 			throw InvalidArgumentError("points and lines can't have a depth bias");
 		}
 		self.settled = true;
@@ -293,16 +299,14 @@ class GPUDrawCheck {
 		self.settled = false;
 	}
 
-	private GPUPipelineFacts requirePipeline(string what, string kind) {
-		GPUPipelineFacts? pipe = self.pipeline;
-		if (pipe == null) {
+	private void requirePipeline(string what, string kind) {
+		if (self.pipeline === self.none) {
 			throw StateError(f"{what} needs a bound {kind} pipeline");
 		}
-		string? missing = pipe.missingShader;
+		string? missing = self.pipeline.missingShader;
 		if (missing != null) {
 			throw StateError(f"no shader is registered as '{missing}'");
 		}
-		return pipe;
 	}
 
 	/// Checks what the pipeline's shaders name, as far as it changed since the last draw.
@@ -370,8 +374,7 @@ class GPUDrawCheck {
 
 	/// The function that runs in a stage of the pipeline, by its name.
 	private string shaderIn(BindingStage stage) {
-		GPUPipelineFacts? pipe = self.pipeline;
-		string name = pipe == null ? "" : (stage == BindingStage.Pixel ? pipe.pixelShader : pipe.firstShader);
+		string name = stage == BindingStage.Pixel ? self.pipeline.pixelShader : self.pipeline.firstShader;
 		return name.isEmpty ? "the shader" : f"the shader '{name}'";
 	}
 
@@ -438,30 +441,21 @@ class GPUDrawCheck {
 	/// Checks the texture in the slot of `need`. `purpose` is the number of the pipeline, the pass and the need: a texture
 	/// that was right for them once stays it, however often a draw binds it again.
 	private void checkTexture(GPUBindingNeed need, i64 purpose) {
-		string what = "the shader's texture";
 		Handle<GPUTexture> id = self.textures[stagePlace(need.stage, need.slot)];
 		if (id.isNone) {
-			throw StateError(f"{named(what, need.slot)} isn't bound");
+			throw StateError(f"{named(SHADER_TEXTURE, need.slot)} isn't bound");
 		}
 		if (self.texturesSeen[id.slot].fits == purpose) {
 			return;
 		}
-		u32 usage = TEXTURE_USAGE_STORAGE;
-		string usageName = "STORAGE";
-		if (need.kind == ShaderBindingKind.SampledTexture) {
-			usage = TEXTURE_USAGE_SAMPLED;
-			usageName = "SAMPLED";
-		} else if (need.kind == ShaderBindingKind.Texture) {
-			usage = TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_STORAGE;
-			usageName = "SAMPLED or TEXTURE_USAGE_STORAGE";
-		}
-		GPUTextureFacts facts = self.table.usedTexture(id, what, usage, usageName, need.slot);
+		u32 usage = (need.kind == ShaderBindingKind.StorageTexture ? 0 : TEXTURE_USAGE_SAMPLED) | (need.kind == ShaderBindingKind.SampledTexture ? 0 : TEXTURE_USAGE_STORAGE);
+		GPUTextureFacts facts = self.table.usedTexture(id, SHADER_TEXTURE, usage, need.slot);
 		ShaderTextureShape? shape = need.texture;
 		if (shape != null) {
 			requireShape(facts, shape, need.slot);
 		}
-		self.table.contents.readAll(id, facts, what, need.slot);
-		self.useTexture(id, (need.kind == ShaderBindingKind.StorageTexture ? USED_FOR_WRITING : USED_FOR_READING) | stageUse(need.stage), what, need.slot);
+		self.table.contents.readAll(id, facts, SHADER_TEXTURE, need.slot);
+		self.useTexture(id, (need.kind == ShaderBindingKind.StorageTexture ? USED_FOR_WRITING : USED_FOR_READING) | stageUse(need.stage), SHADER_TEXTURE, need.slot);
 		self.texturesSeen[id.slot] = GPUTextureSeen(id, self.checked, purpose);
 	}
 
@@ -551,17 +545,15 @@ class GPUDrawCheck {
 	}
 
 	private Error fixedBase(bool vertex) {
-		GPUPipelineFacts? pipe = self.pipeline;
-		string? reason = pipe == null ? null : (vertex && self.fixedVertexBase ? pipe.fixedVertexBase : pipe.fixedInstanceBase);
+		string? reason = vertex && self.fixedVertexBase ? self.pipeline.fixedVertexBase : self.pipeline.fixedInstanceBase;
 		return InvalidArgumentError(reason || "");
 	}
 
 	private void checkInstances(i64 firstInstance, i64 instances) {
-		GPUPipelineFacts? pipe = self.pipeline;
-		if (pipe == null) {
+		if (self.pipeline === self.none) {
 			return;
 		}
-		for need in pipe.vertexNeeds {
+		for need in self.pipeline.vertexNeeds {
 			if (need.perInstance && need.reach != 0) {
 				i64 last = firstInstance + (instances - 1) / i64(need.stepRate);
 				i64 elements = need.elementsIn(self.vertexBuffers[need.slot].bytes);
