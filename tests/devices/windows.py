@@ -29,7 +29,7 @@ from pathlib import Path
 
 from tests import real_headers
 
-from . import ROOT, Device, Streams, preparing
+from . import ROOT, Device, Streams, Unsettled, preparing
 
 LIVE = Path(os.environ.get("BTRC_WINDOWS_LIVE") or Path.home() / ".cache/btrc/work/win-live/bin/windows-live.sh")
 GUEST = LIVE.parents[1]
@@ -111,7 +111,8 @@ class Guest(Device):
             with socket.socket() as free:
                 free.bind(("127.0.0.1", 0))
                 port = free.getsockname()[1]
-            wait = f"Get-Process agent | Where-Object {{ $_.Path -like '{at}*' }} | Wait-Process; Remove-Item -Recurse -Force {at}"
+            wait = (f"Get-Process agent | Where-Object {{ $_.Path -like '{at}*' }} | Wait-Process; Remove-Item -Recurse -Force {at} "
+                    f"# in use: btrc's tests/devices reach agent {number} of {self.home} by this. It ends by itself when no test has asked for a while")
             way = subprocess.Popen([*words("-oControlMaster=no", "-oControlPath=none", "-oExitOnForwardFailure=yes", "-oServerAliveInterval=30",
                                            "-L", f"127.0.0.1:{port}:127.0.0.1:{theirs}"), wait],
                                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
@@ -154,6 +155,8 @@ class Guest(Device):
         brought = Path(program).parent / "Files"  # links to what the app brings
         found = [(f"work/{file.relative_to(room)}", file) for file in sorted(room.rglob("*"))]
         found += [(f"Files/{file.relative_to(brought)}", file) for file in sorted(brought.rglob("*", recurse_symlinks=True))]
+        if wrong := next((name for name, _ in found if any(re.search(r'[<>:"|?*\\\0-\x1f]|[ .]$', part) for part in name.split("/"))), None):
+            raise RuntimeError(f"Windows allows no file named {wrong!r}")
         files, data = [{"name": name, "size": -1} for name in ("work", *["Files"] * brought.exists())], []
         for name, file in found:
             if file.is_dir() or file.is_file():  # and not a link that leads nowhere
@@ -203,7 +206,11 @@ class Guest(Device):
         ways = set()
 
         def look() -> None:
-            for at in map(str, json.loads(self.ask("ports", there.rpartition("/")[2]) or "[]")):
+            try:
+                listening = json.loads(self.ask("ports", there.rpartition("/")[2]) or "[]")
+            except Unsettled:  # what the program prints still goes on
+                return
+            for at in map(str, listening):
                 host, _, port = at.rpartition(":")
                 way = f"[::1]:{port}:[::1]:{port}" if "[" in host else f"127.0.0.1:{port}:127.0.0.1:{port}"
                 if way not in ways:
@@ -221,9 +228,12 @@ class Guest(Device):
 
 def received(back) -> tuple[int, bytes]:
     """The next part of an agent's answer."""
-    head = back.read(16)
+    try:
+        head = back.read(16)
+    except ConnectionError:
+        head = b""
     if len(head) < 16:
-        raise RuntimeError("the agent in the guest gave no answer")
+        raise Unsettled("the line to the agent in the guest ended while the program ran")
     kind, length = struct.unpack("<qq", head)
     return kind, back.read(length)
 

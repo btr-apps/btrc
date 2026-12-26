@@ -1,0 +1,1 @@
+public struct S { public i64 x; }
