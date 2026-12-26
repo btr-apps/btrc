@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import atexit
 import contextlib
 import glob
 import os
@@ -10,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from functools import cache
 from pathlib import Path
 from unittest import mock
 
@@ -134,11 +136,19 @@ def run_shader_app(executable: str | Path, native: bool) -> list[str]:
     return ran.stdout.splitlines()
 
 
+@cache
+def gpu_app_store() -> str:
+    """One store for all programs of this process, so that the library is compiled once."""
+    folder = tempfile.TemporaryDirectory(prefix="btrc-gpu-store-")
+    atexit.register(folder.cleanup)
+    return folder.name
+
+
 def run_gpu_app(name: str, main_src: str) -> list[str]:
     """Builds a program for this computer and returns the lines it prints."""
     with tempfile.TemporaryDirectory() as td:
         tmp = Path(td)
-        res = build.build(make_gpu_app(tmp, name, main_src), tmp / "store", jobs=4, language=LANGUAGE)
+        res = build.build(make_gpu_app(tmp, name, main_src), Path(gpu_app_store()), jobs=4, language=LANGUAGE)
         if res.diagnostics:
             raise AssertionError("\n".join(map(str, res.diagnostics)))
         proc = subprocess.run([str(res.executable)], capture_output=True, text=True, timeout=60, env={**os.environ, "BTRC_GUI_BACKGROUND": "1"})
