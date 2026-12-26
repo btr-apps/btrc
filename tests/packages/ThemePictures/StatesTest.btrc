@@ -44,7 +44,7 @@ f64 mostContrast(Image image, Color ground) {
 		DrawnTheme theme = each.make();
 		LookPictures pictures = LookPictures(theme);
 		for mode in [ThemeMode.Light, ThemeMode.Dark, ThemeMode.HighContrast] {
-			Color ground = groundOf(theme, mode);
+			Color ground = pictures.groundIn(mode);
 			for piece in [Piece.Button, Piece.Picker, Piece.Checkbox, Piece.Radio, Piece.Tab] {
 				Vector<ShownState> states = statesOf(theme, piece, mode);
 				for (i64 i = 0; i + 3 < states.length; i += 1) {
@@ -72,7 +72,7 @@ f64 mostContrast(Image image, Color ground) {
 	for each in allThemes() {
 		DrawnTheme theme = each.make();
 		LookPictures pictures = LookPictures(theme);
-		Color ground = groundOf(theme, ThemeMode.HighContrast);
+		Color ground = pictures.groundIn(ThemeMode.HighContrast);
 		for piece in [Piece.Button, Piece.Field, Piece.SearchField, Piece.Picker, Piece.Checkbox, Piece.Radio, Piece.SwitchTrack, Piece.SliderTrack] {
 			for state in statesOf(theme, piece, ThemeMode.HighContrast) {
 				// A quiet button is only its text until the pointer is over it.

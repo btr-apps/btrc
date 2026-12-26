@@ -2,7 +2,7 @@
 
 import Library.Core.Math.Curve;
 import Library.Image.Color;
-import Library.Testing.Expect;
+import Library.Testing.{Expect, Test};
 import Library.UI.ThemeCatalog;
 import Library.UI.Themes.{Look, Move, Paint, Part, SanJose};
 
@@ -74,4 +74,38 @@ EdgeSpan? spanOf(Look look) {
 	part.isOnAfter = true;
 	Expect.equal(theme.row(part).corner.bottomStart, 0.0);
 	Expect.equal(spanOf(theme.row(part)), EdgeSpan.Sides);
+}
+
+/// The sizes that the maker publishes.
+@test void boxesSwitchesAndThumbsHaveFourSizes() {
+	Test.prints([
+		"Scale.Small: a box of 14, a switch of 22 by 14 with a thumb of 6 or 8, a slider's thumb of 18, a bar of 4",
+		"Scale.Regular: a box of 16, a switch of 26 by 16 with a thumb of 8 or 10, a slider's thumb of 20, a bar of 6",
+		"Scale.Large: a box of 18, a switch of 30 by 18 with a thumb of 10 or 12, a slider's thumb of 22, a bar of 8",
+		"Scale.Huge: a box of 20, a switch of 34 by 20 with a thumb of 12 or 14, a slider's thumb of 24, a bar of 10"
+	]);
+	SanJose theme = SanJose();
+	for scale in [Scale.Small, Scale.Regular, Scale.Large, Scale.Huge] {
+		Part part = Part();
+		part.scale = scale;
+		Room track = theme.room(Piece.SwitchTrack, part);
+		f64 off = theme.room(Piece.SwitchThumb, part).width;
+		part.isOn = true;
+		f64 on = theme.room(Piece.SwitchThumb, part).width;
+		Console.print(f"{scale}: a box of {theme.room(Piece.Checkbox, part).height}, a switch of {track.width} by {track.height} with a thumb of {off} or {on}, a slider's thumb of {theme.room(Piece.SliderThumb, part).width}, a bar of {theme.room(Piece.ProgressTrack, part).height}");
+	}
+}
+
+/// What floats comes from the control that it belongs to, on whichever side of that it has room.
+@test void aMenuComesFromItsControl() {
+	SanJose theme = SanJose();
+	Part part = theme.part(Piece.Menu, 200.0);
+	part.originY = 0.0;
+	Expect.equal(theme.arriving(Piece.Menu, part).y, -4.0);
+	Expect.equal(theme.arriving(Piece.Tooltip, part).y, -4.0);
+	part.originY = 1.0;
+	Expect.equal(theme.arriving(Piece.Menu, part).y, 4.0);
+	Expect.equal(theme.arriving(Piece.Tooltip, part).y, 4.0);
+	Expect.equal(theme.arriving(Piece.Dialog, part).y, 20.0);
+	Expect.equal(theme.leaving(Piece.Dialog, part).y, 0.0);
 }

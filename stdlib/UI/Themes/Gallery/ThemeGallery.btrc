@@ -3,11 +3,11 @@
 import Library.Commands.{Commands, Parameter};
 import Library.Core.Reactive.{Background, StateList};
 import Library.Geometry.Rect;
-import Library.Image.{Color, Image};
+import Library.Image.Image;
 import Library.UI.Items.ItemLayout;
 import Library.UI.Layout.LayoutAlign;
 import Library.UI.ThemeCatalog;
-import Library.UI.Themes.{DrawnTheme, Paint, Part};
+import Library.UI.Themes.{DrawnTheme, Part};
 import Library.UI.Themes.Gallery.{LookPictures, PartStates};
 import Library.UI.View.{UI, View, Window};
 
@@ -86,7 +86,8 @@ Vector<GalleryCell> allCells() {
 /// The state with the number `state` of `piece`, on the ground of the theme's window.
 public Image pictureOf(DrawnTheme theme, Piece piece, i64 state, ThemeMode mode) {
 	ShownState shown = statesOf(theme, piece, mode)[state];
-	return LookPictures(theme).draw(shown.parts, shown.size, groundOf(theme, mode), PICTURE_SCALE).forDisplay(PICTURE_SCALE);
+	LookPictures pictures = LookPictures(theme);
+	return pictures.draw(shown.parts, shown.size, pictures.groundIn(mode), PICTURE_SCALE).forDisplay(PICTURE_SCALE);
 }
 
 /// All states of `piece` in one picture, from left to right.
@@ -101,11 +102,6 @@ public Image lineOf(DrawnTheme theme, Piece piece, ThemeMode mode) {
 		x += state.size.width;
 		high = Math.max(high, state.size.height);
 	}
-	return LookPictures(theme).draw(parts, Size(x, high), groundOf(theme, mode), PICTURE_SCALE).forDisplay(PICTURE_SCALE);
-}
-
-/// The color of a window of `theme`.
-public Color groundOf(DrawnTheme theme, ThemeMode mode) {
-	Paint? ground = theme.look(Piece.Window, theme.part(Piece.Window, 0.0, mode)).ground;
-	return ground == null ? themeColor(mode, Ink.Surface) : ground.from;
+	LookPictures pictures = LookPictures(theme);
+	return pictures.draw(parts, Size(x, high), pictures.groundIn(mode), PICTURE_SCALE).forDisplay(PICTURE_SCALE);
 }

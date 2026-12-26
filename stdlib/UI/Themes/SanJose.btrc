@@ -159,8 +159,8 @@ public class SanJose extends DrawnTheme {
 				// Half of what lies between two tabs is on each side of the words.
 				return part.scale == Scale.Small ? Room(32.0, 12.0, gap = 6.0) : Room(48.0, 16.0, gap = 6.0);
 			case Piece.Menu:
-				// The maker's own open 6 points below a picker and 8 below a button. Here nobody says which of them it is.
-				return Room(0.0, 8.0, gap = 6.0, across = 8.0);
+				// The choices of a picker open nearer to it than a menu does to its button.
+				return Room(0.0, 8.0, gap = part.around == Piece.Picker ? Math.max(6.0, 5.0 + step) : 8.0, across = 8.0);
 			case Piece.MenuItem:
 				return Room(height, height * 0.375, gap = 6.0);
 			case Piece.Row:
