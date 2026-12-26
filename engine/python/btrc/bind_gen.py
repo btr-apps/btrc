@@ -314,7 +314,7 @@ def run_bind_job(job: dict) -> bytes:
 def class_facts(clf: Classifier, h: conventions.HandleSpec, spec: dict) -> dict:
     """What two bindings that share a class have to agree on, and what each C type is that the class holds."""
     return {"raw type": h.raw_type, "ownership": h.ownership, "retain": h.retain, "release": h.release,
-            "memory": h.memory, "closes": h.closes, "send": h.send, **{
+            "memory": h.memory, "closes": h.closes or bool(h.closer), "send": h.send, **{
                 f"C type {each}": c_name(clf, conventions.RawTypeRef(each, each))
                 for each in spec.get("types", [h.name]) if each in clf.unit.types}}
 

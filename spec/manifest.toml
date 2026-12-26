@@ -155,6 +155,10 @@ error-text = ["{text}"]
 # `release` if it counts them, and ownership = "borrowed" if something else ends it. Without `types` the class has the
 # name of the C type. What isn't said is as the system's own convention has it for these types. A class that another
 # binding has made is taken from there with `module` alone: one above in this file, or one of a package in `uses`.
+#
+# With `closes = true` the program has to call `close` on every path. An AutoCloseable of Java has a `close` that calls Java's. Its
+# destructor does that too if the program made the object, which the name of the method says (`open`, `new`, `obtain`, ...) or else
+# `result = "owned"` or "borrowed" of the override. `closes = false` leaves both to somebody else.
 [native.bindings.resources."*"]
 module = "{module}"
 types = ["{text}"]
