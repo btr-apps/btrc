@@ -50,6 +50,16 @@ struct NamedError {
 		return found;
 	}
 
+	/// A line of code whose comments have the words of these errors, one for each.
+	static string reworded(string line, Vector<NamedError> errors) {
+		Vector<RegexMatch> starts = Regex.compile(COMMENT).findAll(line);
+		Vector<string> comments = [];
+		for (i64 i = 0; i < errors.length; i += 1) {
+			comments.push(line.slice(starts[i].start, starts[i].end) + oneLine(errors[i].message));
+		}
+		return line.slice(0, starts[0].start) + string.join(comments, " ");
+	}
+
 	/// An error from its line among the compiler's.
 	static NamedError reported(string text) {
 		RegexMatch? start = Regex.compile(REPORT).find(text);
