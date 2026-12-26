@@ -1,0 +1,19 @@
+//! A page has no way to ask for the version of its system.
+
+import Library.System.SystemVersion;
+
+@inline Version? platformVersion() {
+	return null;
+}
+
+@inline i64? platformAndroidLevel() {
+	return null;
+}
+
+@inline Version? platformKernel() {
+	return null;
+}
+
+@inline string? platformDistribution() {
+	return null;
+}

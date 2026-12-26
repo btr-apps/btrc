@@ -8,7 +8,7 @@
 //! What the program itself has started goes on, as it does when LLDB ends the program: only the program belongs to the debugger.
 
 import Library.Core.Time.Clock;
-import Library.System.{OtherProcess, Process, SignalListener, StdioStream};
+import Library.System.{OtherProcess, Process, Signal, SignalListener, StdioStream};
 
 /// How long the guard may take to end the program and itself.
 const i64 GUARD_GRACE_MS = 2000;
@@ -48,12 +48,12 @@ void guard(i32 pid, i32 debuggerPid, StdioStream input) {
 		while (input.read(unused) > 0) {
 			isServerThere = true;
 		}
-		program?.end();
+		program?.kill(Signal.SIGKILL);
 		if (debugger != null && !isServerThere) {
 			for (i64 waited = 0; waited < GUARD_GRACE_MS && debugger.isRunning; waited += GUARD_LOOK_MS) {
 				Clock.sleepMillis(GUARD_LOOK_MS);
 			}
-			debugger.end();
+			debugger.kill(Signal.SIGKILL);
 		}
 	} finally {
 		signals.close();

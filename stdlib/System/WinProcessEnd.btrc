@@ -1,0 +1,28 @@
+//! How a process of Windows ends in place of a signal, which Windows doesn't have.
+
+import Library.Interop.Windows.Raw;
+import Library.System.RawWinHandle;
+import Library.System.RawWinProc;
+import Library.System.Signal;
+
+const i32 WIN_SIGNAL_EXIT_BASE = 128;
+
+/// The exit code of a process that ends for `sig`. Throws for a signal that doesn't end one by default, in the name of `operation`.
+u32 winExitCodeOf(Signal sig, string operation) {
+	SignalFacts facts = signalFacts(sig);
+	if (!facts.isEnd) {
+		throw PlatformError(operation, kind = ErrorKind.Unsupported, detail = f"Windows can only end a process, not send it {sig}");
+	}
+	return u32(WIN_SIGNAL_EXIT_BASE + facts.linux);
+}
+
+/// Ends `process` with the exit code `code`. One that has ended already is no error, although Windows denies access to it.
+void endWinProcess(WinHandle process, u32 code) {
+	try {
+		TerminateProcess(process, code);
+	} catch (PlatformError e) {
+		if (WaitForSingleObject(process, 0) != u32(WAIT_OBJECT_0())) {
+			throw e;
+		}
+	}
+}

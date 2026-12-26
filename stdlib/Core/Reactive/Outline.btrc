@@ -2,7 +2,7 @@
 
 import Library.Core.Collections.{FlatIntMap, Handle};
 import Library.Core.Math;
-import Library.Core.Reactive.{ItemSource, KeyOrder, Selection};
+import Library.Core.Reactive.{ItemSource, KeyOrder, Selection, ViewPlace};
 import Library.Core.Reactive.State;
 import Library.Core.Reactive.StateList;
 import Library.Core.Vector;
@@ -105,7 +105,7 @@ public class Outline<T> implements IItems<T> {
 	}
 
 	/// These items, which are always known in full.
-	public IItems<T> soFar(i64 first, i64 count) {
+	public IItems<T> soFar(ViewPlace _place) {
 		return self;
 	}
 

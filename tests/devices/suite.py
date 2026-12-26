@@ -11,6 +11,7 @@ system, or that looks into the files of the build, checks nothing about the devi
 from __future__ import annotations
 
 import contextlib
+import functools
 import importlib
 import json
 import os
@@ -41,11 +42,54 @@ FREE = 82e9  # bytes of the disk that stay free
 PATIENCE = 300  # seconds that a program may take at least: a test's own limit is for this computer when it does nothing else
 
 
+@functools.cache
+def guard() -> int:
+    """One end of a pipe whose other end closes when this process ends, also when it is killed."""
+    return os.pipe()[0]
+
+
+def child(command: list[str], **options) -> subprocess.Popen:
+    """Starts a program that calls `end_with_runner`, with a session of its own."""
+    return subprocess.Popen(command, stdin=subprocess.DEVNULL, start_new_session=True, pass_fds=[guard()],
+                            env={**os.environ, "BTRC_DEVICES_GUARD": str(guard())}, **options)
+
+
+def end_with_runner() -> None:
+    """Ends this process and all of its group when the runner that started it ends."""
+    if held := os.environ.pop("BTRC_DEVICES_GUARD", ""):  # without one it was started by hand
+        end = os.killpg
+        threading.Thread(target=lambda: (os.read(int(held), 1), end(0, signal.SIGKILL)), daemon=True).start()
+
+
+def parent(number: int) -> int:
+    return int(Path(f"/proc/{number}/stat").read_text().rpartition(")")[2].split()[1])
+
+
+def spare_others(name: str) -> None:
+    """Lets a test send signals only to itself and to what it started. A process number that it has from its program is one of the device,
+    and here a process that has nothing to do with the test."""
+    for function in ("kill", "killpg"):
+        original = getattr(os, function)
+
+        def send(number: int, what: int, original=original) -> None:
+            above = number
+            while above not in (0, 1, os.getpid()):
+                try:
+                    above = parent(above)
+                except FileNotFoundError:  # it has ended, or the number stands for a group or for every process
+                    break
+            if above != os.getpid():
+                raise RuntimeError(f"this test didn't start process {number}: is it a number from {name}?")
+            original(number, what)
+
+        setattr(os, function, send)
+
+
 def listening() -> set[tuple[str, int]]:
     """The ports, of "tcp" or "udp", on which the test that started this process listens, or a program that it started."""
     test = os.getppid()
     while test > 1 and b"tests.devices.suite" not in Path(f"/proc/{test}/cmdline").read_bytes().split(b"\0"):
-        test = int(Path(f"/proc/{test}/stat").read_text().rpartition(")")[2].split()[1])
+        test = parent(test)
     own, family = set(), [test]
     for each in family:
         with contextlib.suppress(OSError):  # one that has just ended
@@ -162,12 +206,13 @@ def program(name: str, environment: str, executable: str, arguments: list[str]) 
         for each in known:
             if Path(temporary, each).is_dir():
                 skip = (f"--exclude={name}" for name in ("build", "store", "stdlib", "spec", *PACKAGES))
-                command = ["tar", "-c", "--hard-dereference", *skip, "-C", temporary, each]
+                command = ["tar", "-c", "--sparse", "--hard-dereference", *skip, "-C", temporary, each]
                 with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as pack:
                     subprocess.run(["tar", "-x", "-p", "-C", room], stdin=pack.stdout, check=True)
         for file in room.rglob("*"):
             leads = os.readlink(file) if file.is_symlink() else ""
-            if leads.startswith("/nix/store/"):  # what this computer built with, and too long for the `tar` of Android 10
+            # What this computer built with is too long for the `tar` of Android 10, and no file on a phone can have a TB.
+            if leads.startswith("/nix/store/") or file.lstat().st_size > 1 << 40:
                 file.unlink()
             elif leads.startswith(f"{temporary}/"):
                 file.unlink()
@@ -286,6 +331,8 @@ def classes(names: list[str]) -> list[str]:
 
 
 def main(words: list[str]) -> int:
+    if words[0] in ("store", "tests"):
+        end_with_runner()
     if words[0] == "program":
         status = program(words[1], words[2], words[3], words[4:])
         if status > 128:  # as if a signal had ended the program itself
@@ -300,6 +347,8 @@ def main(words: list[str]) -> int:
     if words[0] == "tests":
         replace_build(words[1])
         be_patient(words[2:])
+        if Path("/proc").exists():  # a program on the simulator is a process of the Mac itself
+            spare_others(words[1])
         started(device(words[1]))
         unittest.main(module=None, argv=["tests", *words[2:]], testRunner=unittest.TextTestRunner(resultclass=Lines, stream=sys.stderr))
     name, jobs, names = words[0], int(words[1]), words[2:]
@@ -312,7 +361,9 @@ def main(words: list[str]) -> int:
     logs.mkdir(parents=True, exist_ok=True)
     os.environ.pop("BTRC_SHARED_STORE", None)
     os.environ["BTRC_TOOL_STORE"] = str(HOME / "tools")
-    subprocess.run([sys.executable, "-B", "-m", "tests.devices.suite", "store", name], cwd=ROOT, stdout=sys.stderr, check=True)
+    again = [sys.executable, "-B", "-m", "tests.devices.suite"]
+    if child([*again, "store", name], cwd=ROOT, stdout=sys.stderr).wait():
+        return 1
     os.environ["BTRC_SHARED_STORE"] = str(HOME / "store")
 
     ours = {file for file in (HOME / "store").rglob("*") if file.is_file()}
@@ -349,8 +400,7 @@ def main(words: list[str]) -> int:
             print(f"# {each} waits: the disk has only {shutil.disk_usage(HOME).free / 1e9:.1f} GB free", file=sys.stderr, flush=True)
             time.sleep(60)
         with (logs / f"{each}.txt").open("w") as log:
-            tests = subprocess.Popen([sys.executable, "-B", "-m", "tests.devices.suite", "tests", name, each], cwd=ROOT,
-                                     stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+            tests = child([*again, "tests", name, each], cwd=ROOT, stdout=log, stderr=subprocess.STDOUT)
             try:
                 late = tests.wait(LIMIT) < -1
             except subprocess.TimeoutExpired:

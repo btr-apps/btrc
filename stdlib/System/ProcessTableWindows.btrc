@@ -2,54 +2,56 @@
 
 import Library.Interop.Windows.Raw;
 import Library.System.ProcessFacts;
+import Library.System.RawWinHandle;
 import Library.System.RawWinProc;
-import Library.System.WinChildPipe;
+import Library.System.Signal;
+import Library.System.WinOwnedHandle;
+import Library.System.WinProcessEnd;
 
-/// The exit code of a process that was ended by force.
-const u32 WIN_FORCED_EXIT_CODE = 1;
-
-/// Reads when a process started, or returns `null` if it has ended. Windows has no groups and sessions as POSIX has them.
-private ProcessFacts? factsOf(WinProcHandle process, i32 pid) {
-	if (WaitForSingleObject(process, 0) != u32(WAIT_TIMEOUT())) {
-		return null;
-	}
-	var (started, _, _, _) = GetProcessTimes(process);
-	return ProcessFacts(pid, 0, 0, 0, i64(started.dwHighDateTime) << 32 | i64(started.dwLowDateTime), false);
+/// Opens `pid` for `access`. Throws if there is no such process, or if this program may not do that.
+WinOwnedHandle openWinProcess(i32 pid, u32 access) {
+	return WinOwnedHandle.of(OpenProcess(access | u32(PROCESS_QUERY_LIMITED_INFORMATION()) | u32(SYNCHRONIZE()), 0, u32(pid)));
 }
 
-/// Opens `pid`, or returns `null` if it's gone or if this program may not do that.
-private WinOwnedHandle? openWinProcess(i32 pid, u32 access) {
-	try {
-		return ownedWinHandle(OpenProcess(access | u32(PROCESS_QUERY_LIMITED_INFORMATION()) | u32(SYNCHRONIZE()), 0, u32(pid)));
-	} catch (PlatformError refused) {
-		return null;
-	}
+/// What there is to know about a process that is open. Windows has no groups and sessions as POSIX has them.
+ProcessFacts factsOf(WinHandle process, i32 pid) {
+	var (started, _ended, _kernel, _user) = GetProcessTimes(process);
+	bool hasEnded = WaitForSingleObject(process, 0) == u32(WAIT_OBJECT_0());
+	return ProcessFacts(pid, 0, 0, 0, i64(started.dwHighDateTime) << 32 | i64(started.dwLowDateTime), hasEnded);
 }
 
-/// Reads what there is to know about `pid`, or returns `null` if it's gone or belongs to another user.
+/// Reads what there is to know about `pid`, or returns `null` if it's gone or if Windows doesn't show it to this program.
 ProcessFacts? readProcessFacts(i32 pid) {
-	WinOwnedHandle? process = openWinProcess(pid, 0);
 	try {
-		WinProcHandle? handle = process?.raw();
-		return handle == null ? null : factsOf(handle, pid);
-	} finally {
-		process?.close();
+		WinOwnedHandle process = openWinProcess(pid, 0);
+		try {
+			// The numbers of processes are multiples of four, and Windows takes the three after one for the same.
+			return i32(GetProcessId(process.raw())) == pid ? factsOf(process.raw(), pid) : null;
+		} finally {
+			process.close();
+		}
+	} catch (PlatformError hidden) {
+		return null;
 	}
 }
 
-/// Ends the process `seen` if it's still the same. Returns `false` if this program may not do that.
-bool endProcess(ProcessFacts seen) {
-	WinOwnedHandle? process = openWinProcess(seen.pid, u32(PROCESS_TERMINATE()));
+/// Ends the process `seen` for `sig` if it still runs. Throws if this program may not do that, or if `sig` doesn't end a process.
+void signalProcess(ProcessFacts seen, Signal sig, bool inGroup = false) {
+	u32 code = winExitCodeOf(sig, "OtherProcess.kill");
 	try {
-		WinProcHandle? handle = process?.raw();
-		if (handle == null) {
-			return readProcessFacts(seen.pid) != seen;
+		WinOwnedHandle process = openWinProcess(seen.pid, u32(PROCESS_TERMINATE()));
+		try {
+			// As long as the handle is open, Windows gives the number to no other process.
+			if (factsOf(process.raw(), seen.pid) == seen) {
+				endWinProcess(process.raw(), code);
+			}
+		} finally {
+			process.close();
 		}
-		if (factsOf(handle, seen.pid) == seen) {
-			TerminateProcess(handle, WIN_FORCED_EXIT_CODE);
+	} catch (PlatformError e) {
+		ProcessFacts? now = readProcessFacts(seen.pid);
+		if (now != null && !now.hasEnded && now == seen) {
+			throw e;
 		}
-		return true;
-	} finally {
-		process?.close();
 	}
 }

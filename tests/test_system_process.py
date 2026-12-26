@@ -40,6 +40,7 @@ import Library.System.OtherProcess;
 import Library.System.Path;
 import Library.System.Process;
 import Library.System.ProcessMetrics;
+import Library.System.Signal;
 import Library.System.Terminal;
 import ProcessTool.RawSignal;
 
@@ -225,11 +226,11 @@ void run(string command, string a, string b) {
 			return;
 		}
 		bool ran = found.isRunning;
-		bool mayEnd = found.end();
-		while (mayEnd && found.isRunning) {
+		found.kill(Signal.SIGKILL);
+		while (found.isRunning) {
 			Clock.sleepMillis(1);
 		}
-		Console.print(f"{ran} {mayEnd} {OtherProcess.find(pid) == null}");
+		Console.print(f"{ran} {OtherProcess.find(pid) == null}");
 	} else if (command == "sample") {
 		ProcessMetrics.sample();
 		i64 start = Runtime.allocationCount();
@@ -270,7 +271,7 @@ void run(string command, string a, string b) {
 	} else if (command == "read") {
 		string text = Stdio.readStdin(i64(a.parseI64() || 0));
 		while (!text.isEmpty) {
-			Console.print(f"[{text}]");
+			Stdio.writeStdout(f"[{text}]\n");
 			text = Stdio.readStdin(i64(a.parseI64() || 0));
 		}
 	} else if (command == "list") {
@@ -674,15 +675,15 @@ class TestSystemProcess(unittest.TestCase):
         child = self.start("full", "echo started", through=(sys.executable, "-c", self.LOWERED))
         self.assertRegex(child.communicate(timeout=60)[0], "^error .* 24\n$")
 
-    @unittest.skipUnless(sys.platform == "darwin", "Linux keeps them")
     def test_a_process_of_another_program_can_be_ended(self):
         with subprocess.Popen(["sleep", "60"]) as other:
             self.addCleanup(other.kill)
-            self.assertEqual(self.run_tool("end", str(other.pid)), "true true true")  # though nobody has waited for it
+            self.assertEqual(self.run_tool("end", str(other.pid)), "true true")  # though nobody has waited for it
             self.assertEqual(other.wait(60), -signal.SIGKILL)
             self.assertEqual(self.run_tool("end", str(other.pid)), "none")
         self.assertEqual(self.run_tool("end", "0"), "none")
 
+    @unittest.skipUnless(sys.platform == "darwin", "Linux keeps them")
     def test_a_child_gets_every_byte_of_a_variable(self):
         done = subprocess.run([self.tool, "shell", "printf %s \"$ODD\" | od -An -tx1"], capture_output=True, text=True,
                               env={**os.environb, b"ODD": b"a\xff\xfe"}, timeout=60)
@@ -691,7 +692,8 @@ class TestSystemProcess(unittest.TestCase):
     # Memory and streams
 
     def test_a_clock_read_and_a_question_about_a_file_allocate_nothing(self):
-        clocks, open_files, _, _ = self.run_tool("allocations", self.tool).split()
+        (self.dir / "file").write_text("a file")
+        clocks, open_files, _, _ = self.run_tool("allocations", "file").split()
         self.assertEqual((clocks, open_files), ("0", "0"))
 
     def test_a_sample_allocates_little(self):
@@ -754,10 +756,14 @@ class TestSystemProcess(unittest.TestCase):
     def test_a_character_that_arrives_in_parts_is_read_whole(self):
         child = self.start("read", "4096", stdin=subprocess.PIPE)
         self.addCleanup(child.stdin.close)
-        for part in (b"a\xe2", b"\x82", b"\xac b\xff", b"\xc3"):
+        os.write(child.stdin.fileno(), b"a\xe2")
+        self.assertEqual(child.stdout.readline(), "[a]\n")
+        for part in (b"\x82", b"\xac b\xff"):
             os.write(child.stdin.fileno(), part)
             time.sleep(0.5)
-        self.assertEqual(child.communicate(timeout=60)[0], "[a]\n[\u20ac b\ufffd]\n[\ufffd]\n")
+        self.assertEqual(child.stdout.readline(), "[\u20ac b\ufffd]\n")
+        os.write(child.stdin.fileno(), b"\xc3")
+        self.assertEqual(child.communicate(timeout=60)[0], "[\ufffd]\n")
 
     def test_a_short_read_returns_whole_characters(self):
         self.assertEqual(self.run_tool("read", "1", given="a\u20acb"), "[a]\n[\u20ac]\n[b]")
