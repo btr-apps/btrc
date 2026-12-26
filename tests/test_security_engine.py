@@ -45,17 +45,18 @@ class TestEngineSecurityHardening(unittest.TestCase):
     def test_each_part_of_a_state_is_checked_before_it_is_read(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
             root, file = Path(folder), Path(folder, "state")
-            pieces = [{name: (data := marshal.dumps([name, n]), hashlib.sha256(data).digest()) for name in "ab"} for n in (1, 2)]
-            one, other = (build.packed({"build": n}, ["stale", n], each) for n, each in enumerate(pieces, 1))
+            pieces = [{name: (data := marshal.dumps([name, n]), hashlib.sha256(data).digest()) for name in "ab"}
+                      for n in (1, 2)]
+            places = [store.placed(str(root / f"state{n}"), each) for n, each in enumerate(pieces, 1)]
+            one, other = (build.packed({"build": n}, (["stale", n], each)) for n, each in enumerate(places, 1))
             for n, state in enumerate((one, other), 1):
                 store.write(build.state_key(root, state), b"")
                 file.write_bytes(state)
                 front, (rest, found) = build.kept(file, True, root)
                 self.assertEqual((front, rest), ({"build": n}, ["stale", n]))
                 self.assertEqual([build.opened(each) for each in found.values()], [["a", n], ["b", n]])
-            front, end = build.HEAD + int.from_bytes(one[len(build.FORM):len(build.FORM) + 8]), len(one) - sum(
-                len(data) for data, _ in pieces[0].values())
-            wrong = {f"byte {at}": one[:at] + bytes([one[at] ^ 1]) + one[at + 1:] for at in range(end)}
+            front = build.HEAD + int.from_bytes(one[len(build.FORM):len(build.FORM) + 8])
+            wrong = {f"byte {at}": one[:at] + bytes([one[at] ^ 1]) + one[at + 1:] for at in range(len(one))}
             wrong |= {"the rest of another": one[:front] + other[front:], "the front of another": other[:front] + one[front:],
                       "a part missing": one[:-1], "something behind it": one + b"X"}
             with mock.patch.object(build.marshal, "loads", side_effect=AssertionError("marshal.loads called on a wrong state")):
@@ -65,12 +66,18 @@ class TestEngineSecurityHardening(unittest.TestCase):
                         self.assertEqual(build.kept(file, True, root), (None, None))
                         if state[:front] != one[:front] and state[:front] != other[:front] or len(state) != len(one):
                             self.assertEqual(build.kept(file, False, root), (None, None))
-            # The index, which the front's hash covers, has the hash of each piece.
-            for what, state in {**{f"byte {at}": one[:at] + bytes([one[at] ^ 1]) + one[at + 1:] for at in range(end, len(one))},
-                                "the pieces of another": one[:end] + other[end:]}.items():
-                file.write_bytes(state)
-                _, (_, found) = build.kept(file, True, root)
-                wrong_ones = [name for name, piece in found.items() if bytes(piece[0]) != pieces[0][name][0]]
+            # The second part, which the front's hash covers, has the hash of each piece in the file with the graph.
+            file.write_bytes(one)
+            _, (_, found) = build.kept(file, True, root)
+            graph, others = (Path(each["a"][0][0]) for each in places)
+            whole = graph.read_bytes()
+            self.assertEqual(whole, b"".join(data for data, _ in pieces[0].values()))
+            broken = {f"byte {at}": whole[:at] + bytes([whole[at] ^ 1]) + whole[at + 1:] for at in range(len(whole))}
+            broken |= {"the pieces of another": others.read_bytes(), "a part missing": whole[:-1], "no file": None}
+            for what, data in broken.items():
+                graph.unlink() if data is None else graph.write_bytes(data)
+                wrong_ones = [name for name, ((_, at, size), _) in found.items()
+                              if (data or b"")[at:at + size] != pieces[0][name][0]]
                 self.assertTrue(wrong_ones, what)
                 with mock.patch.object(build.marshal, "loads", side_effect=AssertionError("marshal.loads called on a wrong piece")):
                     for name in wrong_ones:
@@ -79,6 +86,28 @@ class TestEngineSecurityHardening(unittest.TestCase):
             # A build with nothing to do reads only the front, which is still the one that the store knows.
             file.write_bytes(wrong["the rest of another"])
             self.assertEqual(build.kept(file, False, root), ({"build": 1}, None))
+
+    def test_a_state_is_not_written_through_a_link(self) -> None:
+        """A package from somebody else can have links where a build puts the graph, also once it has been built here."""
+        with tempfile.TemporaryDirectory() as folder:
+            own, state = Path(folder, "own"), str(Path(folder, "state"))
+            own.write_text("mine")
+            for name in ("graph-a-state", "graph-b-state"):
+                Path(folder, name).symlink_to(own)
+            pieces = {name: (data := marshal.dumps(name), hashlib.sha256(data).digest()) for name in "ab"}
+            for _ in range(3):
+                places = store.placed(state, pieces)
+                self.assertEqual([build.opened(each) for each in places.values()], ["a", "b"])
+                path = Path(places["a"][0][0])
+                self.assertFalse(path.is_symlink())
+                kept = path.read_bytes()
+                path.unlink()
+                path.symlink_to(own)
+                self.assertRaises(build.Damaged, store.placed, state, {**places, "a": pieces["a"]})
+                path.unlink()
+                path.write_bytes(kept)
+                pieces = {**places, "b": pieces["b"]}
+            self.assertEqual(own.read_text(), "mine")
 
     def test_fetched_manifest_forbids_conventions_file(self) -> None:
         loaded = jobs.language({"language": str(build.LANGUAGE), "identity": "sec-test"})
