@@ -572,10 +572,10 @@ public class GPUDevice {
 		var (x, y, z) = (shader.workgroupX, shader.workgroupY, shader.workgroupZ);
 		GPULimits most = self.limits;
 		if (x < 1 || y < 1 || z < 1 || x > most.maxComputeWorkgroupSizeX || y > most.maxComputeWorkgroupSizeY || z > most.maxComputeWorkgroupSizeZ) {
-			throw InvalidArgumentError(f"{shader.entryPoint} has workgroups of {x}x{y}x{z}, and the device allows 1x1x1 to {most.maxComputeWorkgroupSizeX}x{most.maxComputeWorkgroupSizeY}x{most.maxComputeWorkgroupSizeZ}");
+			throw InvalidArgumentError(f"{shader.name} has workgroups of {x}x{y}x{z}, and the device allows 1x1x1 to {most.maxComputeWorkgroupSizeX}x{most.maxComputeWorkgroupSizeY}x{most.maxComputeWorkgroupSizeZ}");
 		}
 		if (i64(x) * i64(y) * i64(z) > i64(most.maxComputeInvocationsPerWorkgroup)) {
-			throw InvalidArgumentError(f"{shader.entryPoint} has workgroups of {x}x{y}x{z}, which is more than the {most.maxComputeInvocationsPerWorkgroup} invocations that the device allows");
+			throw InvalidArgumentError(f"{shader.name} has workgroups of {x}x{y}x{z}, which is more than the {most.maxComputeInvocationsPerWorkgroup} invocations that the device allows");
 		}
 	}
 

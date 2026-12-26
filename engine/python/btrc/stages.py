@@ -466,8 +466,7 @@ class Stages(Annotations, Constants, Run):
         if module is None or found:
             return found
         [scope] = yield [("scope", path)]
-        for line, column, name in scope["unknown"]:
-            found.append([file, line, column, "E0112", f"there's no module '{name}'"])
+        found += [[file, line, column, "E0112", text] for line, column, text in scope["unknown"]]
         here = [] if alone else [each[:2] for each in (yield from self.compiled_here(path, "declarations"))]
         checks = dict(zip(map(tuple, here), (yield [("check", path, *each) for each in here])))
         made = [checks.get((each["label"], each["n"])) for each in parsed["declarations"]]

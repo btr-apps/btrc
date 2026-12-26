@@ -192,9 +192,9 @@ class GPUPipelineFacts {
 			return;
 		}
 		if (stage == BindingStage.Pixel) {
-			self.pixelShader = shader.entryPoint;
+			self.pixelShader = shader.name;
 		} else {
-			self.firstShader = shader.entryPoint;
+			self.firstShader = shader.name;
 		}
 		for b in shader.bindings {
 			if (self.declared(stage, b.slot, slotKindOf(b.kind)) == null) {

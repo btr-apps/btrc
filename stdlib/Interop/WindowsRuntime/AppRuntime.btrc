@@ -1,0 +1,31 @@
+//! AppRuntime: adds Microsoft's Windows App SDK, which has WinUI 3, to a program that isn't a package itself.
+//!
+//! The runtime is a package that the machine has or hasn't. Microsoft's own way is a DLL that goes with every program and looks
+//! for it. Windows 11 can add a package by itself since version 22H2, so a program ships nothing for it, and shows its other
+//! controls where this gives `false`.
+
+import Library.Interop.Windows.WideString;
+import Library.Interop.WindowsRuntime.RawPackages;
+
+/// Adds the newest package of a family that is at least as new as `least` to this process, for as long as it runs. Then
+/// Windows finds the classes that the package has.
+/// It gives `false` if Windows is older than 11 with 22H2, or if the machine doesn't have such a package.
+///
+/// @param family the package's name and its publisher's, such as `Microsoft.WindowsAppRuntime.2_8wekyb3d8bbwe`
+/// @param least the four parts of the version, such as `[2, 7, 2, 0]`
+public bool addPackage(string family, Vector<u16> least) {
+	u64 version = 0;
+	for part in least {
+		version = version << 16 | u64(part);
+	}
+	try {
+		var (status, name) = TryCreatePackageDependency(utf8ToWideNullTerminated(family), version, 0, 0, 0);
+		if (status < 0 || name == null) {
+			return false;
+		}
+		var (added, dependency, package) = AddPackageDependency(name, 0, 0);
+		return added >= 0;
+	} catch (PlatformError missing) {
+		return false; // Windows doesn't have these functions
+	}
+}
