@@ -1,0 +1,14 @@
+//! A number is never narrowed by itself.
+
+i64 half(i64 value) { return value / 2; }
+
+void tooMany() { half(1, 2); } // error E0103: 'half' takes 1 argument, not 2
+
+void narrows() {
+	i64 big = 2;
+	i32 small = big; // 14: error E0103: expected i32, found i64
+}
+
+void isNoNumber() {
+	i64 a = 1__0; // 10: error E0001: '1__0' isn't a number
+}

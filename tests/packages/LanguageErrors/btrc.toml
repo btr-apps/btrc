@@ -1,0 +1,4 @@
+# Programs that the compiler refuses. A comment beside each mistake has the error that it gets.
+[package]
+name = "LanguageErrors"
+stdlib = ["Library.Core"]

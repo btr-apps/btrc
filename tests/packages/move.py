@@ -1,0 +1,408 @@
+"""Moves literal tests from Python to btrc: programs with the lines that they print, and programs with the error they get.
+
+    nix develop -c env PYTHONPATH=engine/python python3 -B tests/packages/move.py <Package> <test file> ...
+
+It writes `tests/packages/<Package>`, where each program is a `@test` function, and `tests/packages/<Package>Errors`, where
+a comment beside each mistake has its error. `literal.py` finds what a test expects without a build. So a moved test that
+passes gives what the Python one wants. One that doesn't is written into a module of its own, in case another program was
+in its way, and if it still doesn't pass it is left out and listed. moved.toml says which Python tests have moved; nothing
+here deletes one.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tomllib
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import literal
+from literal import ROOT, Literal, Made
+
+from btrc import jobs
+from btrc.build import LANGUAGE
+from btrc.lexer import END, NAME, LexError, Tokens, lex
+
+PACKAGES = ROOT / "tests" / "packages"
+MOVED = PACKAGES / "moved.toml"
+SYMBOLS = jobs.language({"language": str(LANGUAGE), "identity": "moves"}).symbols
+MOST_LINES = 700  # of a module: the repository allows 1,000
+REPORT = re.compile(r"(?:([^:]+)(?::(\d+):(\d+))?: )?error (E\d{4}): (.*)", re.S)
+FAILED = re.compile(r"FAILED (\S+?): (.*)\. Again: btrc-build test (\S+)(?: (\S+))?$")
+MAIN = re.compile(r"\b(void|i32) main\(\)")
+
+
+class Unmovable(Exception):
+    """Why a literal test can't be written as a btrc test."""
+
+
+@dataclass
+class Item:
+    """An import or a declaration of a module, with the comment above it."""
+    names: tuple[str, ...]
+    text: str
+
+
+@dataclass
+class Program:
+    """One program of a test."""
+    test: str  # the Python test
+    name: str  # the function that it becomes
+    made: Made
+    imports: list[str] = field(default_factory=list)
+    items: list[Item] = field(default_factory=list)
+    words: set[str] = field(default_factory=set)
+    function: str = ""
+    others: dict[str, str] = field(default_factory=dict)  # the modules beside the one with `main`
+    apart: bool = False
+
+
+def camel(name: str) -> str:
+    first, *rest = [each for each in name.removeprefix("test_").split("_") if each]
+    return first + "".join(each[:1].upper() + each[1:] for each in rest)
+
+
+def pascal(name: str) -> str:
+    return "".join(each[:1].upper() + each[1:] for each in name.split("_") if each)
+
+
+def quoted(text: str) -> str:
+    """A text as btrc writes it."""
+    plain = {"\\": "\\\\", '"': '\\"', "\n": "\\n", "\t": "\\t", "\r": "\\r", "\0": "\\0"}
+    return '"' + "".join(plain.get(each) or (each if each.isprintable() else f"\\u{{{ord(each):x}}}") for each in text) + '"'
+
+
+def declared(tokens: Tokens, first: int, last: int) -> tuple[str, ...]:
+    """The name that the declaration in these tokens gives."""
+    words, depth, at = [], 0, first
+    while at < last:
+        text = tokens.text(at)
+        if text == "@" or text.startswith("@") and depth == 0:  # an annotation, with what is in its brackets
+            at += 1 if text != "@" else 2
+            if at < last and tokens.text(at) == "(":
+                level = 0
+                while at < last:
+                    level += (tokens.text(at) == "(") - (tokens.text(at) == ")")
+                    at += 1
+                    if not level:
+                        break
+            continue
+        if text in ("class", "struct", "interface", "enum") and tokens.kinds[at + 1] == NAME:
+            return (tokens.text(at + 1),)
+        if text == "<":
+            depth += 1
+        elif text in (">", ">>"):
+            depth -= len(text)
+        elif depth == 0 and text in ("(", "=", ";", "{"):
+            break
+        elif depth == 0 and tokens.kinds[at] == NAME:
+            words.append(text)
+        at += 1
+    return tuple(words[-1:])
+
+
+def items(source: str) -> list[tuple[Item, int, int]]:
+    """The imports and declarations of a module, each with where it starts and ends. A comment belongs to what is below it."""
+    tokens, found, first, depth, begin = lex(source, SYMBOLS), [], 0, 0, 0
+    for at in range(len(tokens.starts)):
+        if tokens.kinds[at] == END:
+            break
+        text = tokens.text(at)
+        depth += sum(each in "([{" for each in text) - sum(each in ")]}" for each in text) if text[0] not in "\"'" else 0
+        following = tokens.text(at + 1) if tokens.kinds[at + 1] != END else ""
+        if depth == 0 and (text == ";" or text == "}" and following != ";"):
+            end = tokens.ends[at]
+            line = source.find("\n", end)
+            rest = source[end:line if line >= 0 else len(source)].strip()
+            if not rest or rest.startswith("//"):
+                end = line + 1 if line >= 0 else len(source)
+            names = ("import",) if tokens.text(first) == "import" else declared(tokens, first, at)
+            found.append((Item(names, source[begin:end].strip("\n")), begin, end))
+            begin, first = end, at + 1
+    return found
+
+
+def words(source: str) -> set[str]:
+    return set(re.findall(r"[A-Za-z_]\w*", source))
+
+
+def with_comments(made: Made) -> dict[str, str]:
+    """The files of a wrong program, with each error beside its line."""
+    lines = {file: text.split("\n") for file, text in made.files.items()}
+    for error in reversed(made.errors):
+        file, line, column, code, message = REPORT.fullmatch(error).groups()
+        if file not in lines or not line:
+            raise Unmovable("an error without a line in its modules")
+        if "'main'" in message:
+            raise Unmovable("an error about main")
+        text = lines[file][int(line) - 1]
+        if (main := MAIN.search(text)) and int(column) > main.start(1):
+            raise Unmovable("an error in the line of main")
+        lines[file][int(line) - 1] = f"{text.rstrip()} // {column}: error {code}: {' '.join(message.split())}"
+    return {file: "\n".join(text) for file, text in lines.items()}
+
+
+def program(test: Literal, made: Made, name: str) -> Program:
+    """Reads what a test builds. The module with `main` becomes a function `name`."""
+    new = Program(test.name, name, made)
+    files = with_comments(made) if made.errors else dict(made.files)
+    corpus = ROOT / "tests" / "corpus" / made.name
+    if corpus.is_dir():  # a test changes a copy of a package in tests/corpus, and this one uses that package
+        same = {file for file, text in files.items() if (corpus / file).is_file() and (corpus / file).read_text() == text}
+        files = {file: text for file, text in files.items() if file not in same}
+        if same:
+            made.corpus.append(made.name)
+    mains = [file for file, text in files.items() if MAIN.search(text)]
+    if len(mains) != 1:
+        raise Unmovable("no main without arguments" if not mains else "more than one main")
+    source = files.pop(mains[0])
+    new.others = files
+    try:
+        parts = items(source)
+    except LexError:
+        parts = []
+    if any(each.startswith("error E0001") for each in (error.partition(": ")[2] for error in made.errors or ())) or not parts:
+        # What the parser can't read stands as it is.
+        new.apart, new.function = True, MAIN.sub(lambda found: f"{found[1]} {name}()", source, count=1).strip("\n")
+        return new
+    new.words = words(source) - {"main"}
+    for item, _, _ in parts:
+        if item.names == ("import",):
+            new.imports += re.findall(r"import [^;]*;(?: //.*)?", item.text)
+            if comment := [line for line in item.text.split("\n") if line.startswith("//") and "error E" not in line]:
+                new.made.comment = [each.lstrip("/! ") for each in comment] + new.made.comment
+        elif item.names == ("main",):
+            new.function = item.text
+        else:
+            new.items.append(item)
+    if not new.function:
+        raise Unmovable("a main that isn't a declaration of its own")
+    if any("error E" in each for each in new.imports):
+        new.apart = True
+    found = MAIN.search(new.function)
+    if found[1] == "i32" and not made.errors:
+        raise Unmovable("a main that returns a number")
+    new.function = f"{new.function[:found.start()]}{found[1]} {name}(){new.function[found.end():]}".strip("\n")
+    if not made.errors:
+        head, _, body = new.function.partition("{")
+        list_ = ", ".join(map(quoted, made.printed))
+        if len(list_) > 110:
+            list_ = "\n\t\t" + ",\n\t\t".join(map(quoted, made.printed)) + ",\n\t"
+        new.function = f"@test {head.lstrip()}{{\n\tTest.prints([{list_}]);\n{body.lstrip(chr(10))}"
+        if not body.startswith("\n"):  # `void main() { ... }` on one line
+            new.function = f"@test {head.lstrip()}{{\n\tTest.prints([{list_}]);\n\t{body.strip().removesuffix('}').strip()}\n}}"
+    return new
+
+
+class Module:
+    """A module of the new package, with the programs that can stand in it together."""
+
+    def __init__(self, path: str, about: str):
+        self.path, self.about, self.programs = path, about, []
+        self.imports, self.items, self.words, self.parts = [], {}, set(), []
+
+    @property
+    def lines(self) -> int:
+        return sum(part.count("\n") + 2 for part in self.parts)
+
+    def takes(self, new: Program) -> bool:
+        """Whether no name of the program means something else here, and nothing of the module in the program."""
+        if new.apart or self.programs and (self.programs[0].apart or self.lines > MOST_LINES):
+            return not self.programs
+        mine: dict[str, list[str]] = {}
+        for item in new.items:
+            for name in item.names:
+                mine.setdefault(name, []).append(item.text)
+        for name, texts in mine.items():
+            if name in self.items and self.items[name] != texts or name not in self.items and name in self.words:
+                return False
+            if any("error E" in text for text in texts) and name in self.items:
+                return False
+        return new.name not in self.words and not any(
+            name in new.words and name not in mine for name in (*self.items, *(each.name for each in self.programs)))
+
+    def add(self, new: Program) -> None:
+        known = set(self.items)
+        for each in new.imports:
+            if each not in self.imports:
+                self.imports.append(each)
+        for item in new.items:
+            for name in item.names:
+                if name not in known:
+                    self.items.setdefault(name, []).append(item.text)
+            if not known.intersection(item.names):
+                self.parts.append(item.text.strip("\n"))
+        comment = "".join(f"/// {line}\n" for line in new.made.comment)
+        self.parts.append(comment + new.function)
+        self.words |= new.words | {new.name}
+        self.programs.append(new)
+
+    def text(self, errors: bool) -> str:
+        imports = [*self.imports]
+        if not errors and not any("Library.Testing.Test;" in each for each in imports):
+            imports.append("import Library.Testing.Test;")
+        whole = [f"//! {self.about}", "\n".join(sorted(imports)), *self.parts]
+        return "\n\n".join(each for each in whole if each) + "\n"
+
+
+def split(tests: list[Literal], apart: set[str]) -> tuple[list[Program], dict[str, str]]:
+    """The programs of the literal tests, and why some can't be written."""
+    programs, left = [], {}
+    for test in tests:
+        name, new = camel(test.name.rpartition(".")[2]), []
+        try:
+            for number, made in enumerate(test.made, 1):
+                new.append(program(test, made, name if len(test.made) == 1 else f"{name}{number}"))
+                new[-1].apart |= f"{test.name}#{number}" in apart
+        except Unmovable as error:
+            left[test.name] = str(error)
+            continue
+        programs += new
+    return programs, left
+
+
+def modules(programs: list[Program], package: str) -> dict[str, Module]:
+    """Puts the programs into modules: those of a class of tests together, as far as their names allow it."""
+    found: dict[str, Module] = {}
+    for new in programs:
+        owner = pascal(new.test.split(".")[-2]).removesuffix("Tests").removesuffix("Test")
+        about = f"Moved from {new.test.rpartition('.')[0]}."
+        if new.others:  # a folder of its own, since other modules have its names too
+            folder = pascal(new.name)
+            for file, text in list(new.others.items()):
+                new.others[file] = renamed(text, new.made.name, folder, new.others, package)
+            new.imports = [renamed(each, new.made.name, folder, new.others, package) for each in new.imports]
+            new.function = renamed(new.function, new.made.name, folder, new.others, package) if new.apart else new.function
+            found[f"{folder}/Program.btrc"] = module = Module(f"{folder}/Program.btrc", about)
+            module.add(new)
+            continue
+        number = 1
+        while True:
+            path = f"{owner}Test{number if number > 1 else ''}.btrc"
+            module = found.setdefault(path, Module(path, about))
+            if module.takes(new):
+                module.add(new)
+                break
+            number += 1
+    return found
+
+
+def renamed(text: str, old: str, folder: str, files: dict[str, str], package: str) -> str:
+    """The imports of a program's own modules, which are in a folder of the new package."""
+    for file in files:
+        module = file.removesuffix(".btrc").replace("/", ".")
+        text = re.sub(rf"(?m)^(\s*import )(.*?)\b{old}\.{module}\b", rf"\1\2{package}.{folder}.{module}", text)
+    return text
+
+
+def write(package: str, programs: list[Program], errors: bool) -> dict[str, Module]:
+    """Writes one package. Returns its modules by path."""
+    folder = PACKAGES / package
+    shutil.rmtree(folder, ignore_errors=True)
+    folder.mkdir(parents=True)
+    name = f"{package}Tests" if not errors else package
+    found = modules(programs, name)
+    stdlib = {each for new in programs for each in new.made.stdlib} | ({"Library.Core", "Library.Testing"} if not errors else set())
+    corpus = {each for new in programs for each in new.made.corpus
+              if any(f"import {each}." in text for text in (*new.imports, new.function, *new.others.values()))}
+    about = "Programs that the compiler refuses. A comment beside each mistake has its error" if errors else "Tests"
+    lines = [f"# {about}. Most were moved from Python by move.py.", "[package]", f'name = "{name}"', f"stdlib = {json.dumps(sorted(stdlib))}"]
+    if corpus:
+        lines += ["", "[dependencies]", *(f'{each} = {{ path = "../../corpus/{each}" }}' for each in sorted(corpus))]
+    (folder / "btrc.toml").write_text("\n".join(lines) + "\n")
+    if not errors:
+        (folder / "Main.btrc").write_text("//! The program of these tests.\n\nimport Library.Testing.TestProgram;\n\n"
+                                          "i32 main(Vector<string> args) {\n\treturn TestProgram.run(@tests(), args);\n}\n")
+    for path, module in found.items():
+        (folder / path).parent.mkdir(exist_ok=True)
+        (folder / path).write_text(module.text(errors))
+        for new in module.programs:
+            for file, text in new.others.items():
+                (folder / Path(path).parent / file).parent.mkdir(parents=True, exist_ok=True)
+                (folder / Path(path).parent / file).write_text(text)
+    return found
+
+
+def run(package: str) -> list[tuple[str, str]]:
+    """Runs a package with the new runner. Returns where something failed, and why."""
+    command = [sys.executable, "-B", "-S", "-m", "btrc.cli", "test", str(PACKAGES / package), "--all",
+               *(["--store", os.environ["BTRC_MOVE_STORE"]] if "BTRC_MOVE_STORE" in os.environ else [])]
+    done = subprocess.run(command, capture_output=True, text=True, cwd=ROOT)
+    failed = [FAILED.fullmatch(line) for line in done.stdout.splitlines() if line.startswith("FAILED ")]
+    print(f"  {package}: {(done.stdout.splitlines() or [done.stderr])[-1]}", flush=True)
+    if None in failed or done.returncode and not failed:
+        raise SystemExit(done.stdout + done.stderr)
+    return [(each[4] or each[1], each[2]) for each in failed]
+
+
+def agree(package: str, tests: list[Literal], errors: bool) -> tuple[list[Program], dict[str, str]]:
+    """Writes the tests until all that are left pass. Returns their programs, and why the others were left out."""
+    apart, out = set(), {}
+    while True:
+        programs, left = split([each for each in tests if each.name not in out], apart)
+        out |= left
+        if not programs:
+            shutil.rmtree(PACKAGES / package, ignore_errors=True)
+            return [], out
+        found, again = write(package, programs, errors), 0
+        numbers = {id(new): number for test in tests for number, new in enumerate(
+            (each for each in programs if each.test == test.name), 1)}
+        for where, why in run(package):
+            file, _, line = where.partition(":")
+            if file.endswith(".btrc"):
+                path = next((path for path, module in found.items() if path == file or "/" in file and path.startswith(
+                    file.rpartition("/")[0] + "/")), None)
+                guilty = found[path].programs if path else []
+                guilty = [new for new in guilty if at(PACKAGES / package / file, new, int(line.split(":")[0] or 0))] or guilty
+            else:
+                suite, _, name = where.rpartition(".")
+                guilty = [new for path, module in found.items() if path.removesuffix(".btrc").replace("/", ".") == suite
+                          for new in module.programs if new.name == name]
+            if not guilty:
+                raise SystemExit(f"nobody knows which test this is: {where}: {why}")
+            for new in guilty:
+                if new.apart:
+                    out[new.test] = f"{new.name}: {why}"
+                else:
+                    apart.add(f"{new.test}#{numbers[id(new)]}")
+                again += 1
+        if not again:
+            return programs, out
+
+
+def at(file: Path, new: Program, line: int) -> bool:
+    """Whether a line of a module is in the function that a program became."""
+    text = file.read_text()
+    start = text.find(new.function)
+    return start >= 0 and text.count("\n", 0, start) < line <= text.count("\n", 0, start + len(new.function)) + 1
+
+
+def main(package: str, files: list[str]) -> None:
+    tests = literal.every(files)
+    whole = [each for each in tests if not each.why]
+    known = tomllib.loads(MOVED.read_text()) if MOVED.exists() else {}
+    moved, out = {}, {}
+    # A test with wrong programs and right ones is in both packages.
+    for name, errors in ((package, False), (f"{package}Errors", True)):
+        part = [Literal(each.name, [made for made in each.made if bool(made.errors) == errors]) for each in whole]
+        programs, left = agree(name, [each for each in part if each.made], errors)
+        out |= left
+        for new in programs:
+            moved.setdefault(new.test, []).append(f"{name} {new.name}")
+    known.pop(package, None)
+    known[package] = {test: names for test, names in moved.items() if test not in out}
+    MOVED.write_text("# The tests in Python that btrc tests have taken the place of, by package. move.py writes this file.\n" + "".join(
+        f"\n[{name}]\n" + "".join(f"{json.dumps(test)} = {json.dumps(names, ensure_ascii=False)}\n" for test, names in part.items())
+        for name, part in sorted(known.items())))
+    print(f"{package}: {len(tests)} tests, {len(whole)} literal, {len(known[package])} moved")
+    for test, why in out.items():
+        print(f"  not moved: {test}: {why}")
+
+
+if __name__ == "__main__":
+    main(sys.argv[1], sys.argv[2:])
