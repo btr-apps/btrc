@@ -40,7 +40,7 @@ class Ran {
 	i64 restarted = 0;
 }
 
-/// A window with a field and three commands.
+/// A window with a field, another one that can never be saved, and three commands.
 class Asked {
 	const AskingBackend backend;
 	const UISession session;
@@ -65,7 +65,10 @@ class Asked {
 			throw StateError("the disk is full");
 			return JSONValue.Null;
 		});
-		UI.window("Song", 400, 300).body(UI.column([UI.textField(self.name).id("name"), UI.toggle(State(false)).id("loud")])).mount(session.host);
+		UI.window("Song", 400, 300).body(UI.column([UI.textField(self.name).id("name"), UI.textField(State("")).id("artist"), UI.toggle(State(false)).id("loud")])).mount(session.host);
+		session.host.onTextEnded(session.tree.findByTag("artist"), (_node, _text, _isKept) => {
+			session.commands.press("song.save");
+		});
 		session.sync();
 		session.host.setFocus(session.tree.findByTag("name"));
 	}
@@ -122,41 +125,61 @@ class Asked {
 	app.session.commands.press("song.clear");
 	Console.print(f"{app.key("Return")}");
 	Console.print(app.state());
+	app.key("Escape");
 	app.session.commands.press("song.restart");
 	Console.print(f"{app.key("Return")}");
 	Console.print(app.state());
 	app.session.close();
 }
 
-@test void theNextQuestionTakesThePlaceAndAClosedWindowAsksNothing() {
+@test void theNextQuestionWaitsAndAClosedWindowAsksNothing() {
 	Test.prints([
-		"Save didn't work [the disk is full] OK:usual, dialogs 0, focus none, cleared 0, restarted 0", "false, shown 2, closed 1",
-		"true, shown 2, closed 2", "false, closed 3",
+		"Clear? [All tracks go.] Cancel:cancel Clear:destroys, dialogs 0, focus none, cleared 0, restarted 0", "shown 1, closed 0",
+		"Save didn't work [the disk is full] OK:usual, dialogs 0, focus none, cleared 1, restarted 0", "shown 2, closed 1, has a dialog true",
+		"nothing, dialogs 0, focus name, cleared 1, restarted 0", "shown 2, closed 2",
+		"false false, shown 3, closed 3",
 	]);
 	Asked app = Asked();
 	app.session.commands.press("song.clear");
-	Question? first = app.session.question;
 	app.session.commands.press("song.save");
+	Question unneeded = Question("Go on?", "", [Answer("Yes")], (_place) => {});
+	app.session.ask(unneeded);
+	unneeded.withdraw();
 	Console.print(app.state());
-	Console.print(f"{first != null && first.answer(1)}, shown {app.backend.shown}, closed {app.backend.closed}");
-	Console.print(f"{app.key("Escape")}, shown {app.backend.shown}, closed {app.backend.closed}");
+	Console.print(f"shown {app.backend.shown}, closed {app.backend.closed}");
+	app.session.dispatchEvent(UISyntheticEvent.Answer(1));
+	Console.print(app.state());
+	Console.print(f"shown {app.backend.shown}, closed {app.backend.closed}, has a dialog {app.session.host.hasDialog}");
+	app.key("Return");
+	Console.print(app.state());
+	Console.print(f"shown {app.backend.shown}, closed {app.backend.closed}");
 	app.session.commands.press("song.clear");
 	Question? last = app.session.question;
+	Question behind = Question("Go on?", "", [Answer("Yes")], (_place) => {});
+	app.session.ask(behind);
 	app.session.close();
-	Console.print(f"{last != null && last.answer(1)}, closed {app.backend.closed}");
+	Console.print(f"{last != null && last.answer(1)} {behind.answer(0)}, shown {app.backend.shown}, closed {app.backend.closed}");
 }
 
-@test void aQuestionThatIsReplacedAndAnsweredAtOnceGivesTheFocusBack() {
-	Test.prints(["nothing, dialogs 0, focus name, cleared 0, restarted 1", "nothing, dialogs 0, focus name, cleared 1, restarted 1"]);
+@test void aChangeThatFailsIsToldBeforeTheQuestionThatEndsIt() {
+	Test.prints([
+		"Save didn't work [the disk is full] OK:usual, dialogs 0, focus none, cleared 0, restarted 0", "has a dialog true, turns false",
+		"Clear? [All tracks go.] Cancel:cancel Clear:destroys, dialogs 0, focus none, cleared 0, restarted 0", "has a dialog true, turns false",
+		"nothing, dialogs 0, focus artist, cleared 1, restarted 0", "has a dialog false, turns true",
+	]);
 	Asked app = Asked();
+	Handle<View> artist = app.session.tree.findByTag("artist");
+	Handle<View> loud = app.session.tree.findByTag("loud");
+	app.session.host.setFocus(artist);
+	app.session.dispatchEvent(UISyntheticEvent.TextInput(artist, "Nina"));
 	app.session.commands.press("song.clear");
-	app.session.sync();
-	app.session.commands.press("song.restart");
-	app.session.dispatchEvent(UISyntheticEvent.Answer(1));
+	for answer in [i64(0), 1] {
+		Console.print(app.state());
+		Console.print(f"has a dialog {app.session.host.hasDialog}, turns {app.session.dispatchEvent(UISyntheticEvent.ToggleSwitch(loud))}");
+		app.session.dispatchEvent(UISyntheticEvent.Answer(answer));
+	}
 	Console.print(app.state());
-	app.session.commands.press("song.clear");
-	app.session.dispatchEvent(UISyntheticEvent.Answer(1));
-	Console.print(app.state());
+	Console.print(f"has a dialog {app.session.host.hasDialog}, turns {app.session.dispatchEvent(UISyntheticEvent.ToggleSwitch(loud))}");
 	app.session.close();
 }
 

@@ -280,15 +280,15 @@ public interface IUIBackend {
 /// question is open, the session takes nothing for the window behind it, and `host.hasDialog` is true. The session gives the focus back.
 public interface IUIQuestions {
 	/// Shows `question` over the window and all that is open in it, and returns at once, without a loop of its own. False if it can't be
-	/// shown, such as without a window. At most one is open. It comes in the middle of a handler, so the system can show it with the next
+	/// shown, such as without a window. At most one is open: the session shows the next one after `closeQuestion`. It comes in the middle of a handler, so the system can show it with the next
 	/// frame, or when something else has ended its own movement.
 	///
 	/// When a person has chosen, the backend calls `question.answer(place)` once the system lets it show the next question, and gives
 	/// an error of that to `session.report`. `Library.Testing.UI.QuestionCheck` presses each button of the system once.
 	bool showQuestion(Question question);
 
-	/// Takes the question away, whose answer has come or isn't needed any more: a driver has given it, the window closes, or another
-	/// question takes its place. It does nothing when the system has closed it already.
+	/// Takes the question away, whose answer has come or isn't needed any more: a driver has given it, the window closes, or the app has
+	/// withdrawn it. It does nothing when the system has closed it already.
 	@noThrow void closeQuestion();
 }
 
