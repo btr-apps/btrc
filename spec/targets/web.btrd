@@ -5,6 +5,8 @@
 @flags("-std=c11", "-pedantic-errors", "-Werror=return-type", "-Werror=uninitialized",
 	"-Werror=format", "-Werror=sign-compare", "-Werror=shift-count-overflow", "-Werror=shift-count-negative",
 	"-Werror=strict-prototypes", "-ffp-contract=off", replace)
+@flags("-Wl,--export-table", stage = link)
+@flags("-Wl,--gc-sections", "-Wl,--strip-debug", stage = link, profile = release)
 @flags(stage = link, profile = live, replace)
 @predefined("_ILP32", "__BIGGEST_ALIGNMENT__=16", "__BITINT_MAXWIDTH__=128", "__FLOAT128__",
 	"__GCC_DESTRUCTIVE_SIZE=64", "__ILP32__", "__INT64_C(c)=c##LL", "__INT64_C_SUFFIX__=LL", "__INT64_FMTd__=\"lld\"",
@@ -91,6 +93,10 @@ helper wake;
 @emit("")
 helper sharedWaits;
 
+// Nobody else can be at work that this thread would have to wait for.
+@emit("btrc__nap__", helpers = "static inline void btrc__nap__(void) {{\n}}")
+helper nap;
+
 // A task runs where it is started.
 @emit("btrc__thread_run__",
 	helpers = "static inline bool btrc__thread_run__(btrc__thread__ *made__) {{\n\t{helper.threadWork}(made__);\n\treturn true;\n}}")
@@ -104,3 +110,87 @@ helper cpuCountImpl;
 @emit("btrc__live_fn__ btrc__live_lookup__(const char *name__, btrc__live_fn__ fallback__) {{\n\t(void)name__;\n\treturn fallback__;\n}}",
 	types = "typedef void (*btrc__live_fn__)(void);")
 helper liveImpl;
+
+// A page's program calls the browser through one list of calls, which `spec/language/bindings.btrd` makes from Web IDL. Each
+// is the address of a text that says what to call, and then a word for each argument: a number, or where some bytes are and
+// how many. A call that gives nothing back stays in the list, with its texts copied, until one gives something back or the
+// program returns to the browser. So a frame's changes are one call into the browser. The first call finds no room, and
+// the browser learns where the list is.
+@emit("btrc__web__",
+	types = "typedef struct btrc__web_calls__ {{\n\tuint32_t used__;\n\tuint32_t text_used__;\n\tuint32_t now__;\n\tuint32_t room__;\n\tuint64_t words__[4096];\n\tuint8_t text__[65536];\n}} btrc__web_calls__;",
+	declarations = "extern btrc__web_calls__ btrc__web__;",
+	helpers = "__attribute__((import_module(\"btrc\"), import_name(\"run\")))\nextern double btrc__web_run_all__(btrc__web_calls__ *calls__);\n__attribute__((import_module(\"btrc\"), import_name(\"take\")))\nextern void btrc__web_take__(uint8_t *to__);\nstatic inline double btrc__web_run__(void) {{\n\treturn btrc__web_run_all__(&btrc__web__);\n}}\nstatic inline void btrc__web_end__(void) {{\n\tif (btrc__web__.now__ != 0U) {{\n\t\t(void)btrc__web_run__();\n\t}}\n}}\nstatic inline void btrc__web_call__(const char *does__) {{\n\tif (btrc__web__.used__ >= btrc__web__.room__ || btrc__web__.text_used__ > sizeof(btrc__web__.text__) / 2U) {{\n\t\t(void)btrc__web_run__();\n\t}}\n\tbtrc__web__.words__[btrc__web__.used__] = (uint64_t)(uintptr_t)does__;\n\tbtrc__web__.used__ += 1U;\n}}\nstatic inline void btrc__web_number__(double number__) {{\n\tmemcpy(&btrc__web__.words__[btrc__web__.used__], &number__, sizeof(number__));\n\tbtrc__web__.used__ += 1U;\n}}\nstatic inline void btrc__web_place__(const uint8_t *start__, uint32_t length__) {{\n\tbtrc__web__.words__[btrc__web__.used__] = (uint64_t)(uintptr_t)start__ | (uint64_t)length__ << 32;\n\tbtrc__web__.used__ += 1U;\n}}\nstatic inline void btrc__web_bytes__(const void *start__, int64_t length__) {{\n\tbtrc__web_place__(start__, (uint32_t)length__);\n\tbtrc__web__.now__ = 1U;\n}}\nstatic inline void btrc__web_string__(const void *string__, const uint8_t *start__, int64_t length__) {{\n\tuint32_t size__ = (uint32_t)length__;\n\tif (string__ == NULL) {{\n\t\tbtrc__web_place__(NULL, UINT32_MAX);\n\t}} else if (atomic_load_explicit(&(*(const {helper.object} *)string__).references__, memory_order_relaxed) == -1) {{\n\t\tbtrc__web_place__(start__, size__ | UINT32_C(0x80000000));\n\t}} else if (size__ <= sizeof(btrc__web__.text__) - btrc__web__.text_used__) {{\n\t\tuint8_t *to__ = btrc__web__.text__ + btrc__web__.text_used__;\n\t\tif (size__ != 0U) {{\n\t\t\tmemcpy(to__, start__, size__);\n\t\t}}\n\t\tbtrc__web__.text_used__ += size__;\n\t\tbtrc__web_place__(to__, size__);\n\t}} else {{\n\t\tbtrc__web_bytes__(start__, length__);\n\t}}\n}}")
+@include("stdatomic.h", "stddef.h", "stdint.h", "string.h")
+helper web;
+
+@when(R, void)
+@emit("{result} {name}({parameters:, |void}) {{\n\t(void){helper.web}.used__;\n\tbtrc__web_call__(\"{kind} {owner}.{symbol}({parameters.abi:,}){given}\");{parameters.web:}\n\tbtrc__web_end__();\n}}",
+	declarations = "{result} {name}({parameters:, |void});")
+irreducible externWasm;
+
+// A text comes in two steps: how long it is, and then its bytes, into a string that has room for them.
+@when(R, object)
+@emit("{result} {name}({parameters:, |void}) {{\n\t(void){helper.web}.used__;\n\tbtrc__web_call__(\"{kind} {owner}.{symbol}({parameters.abi:,}){given}\");{parameters.web:}\n\tint64_t length__ = (int64_t)btrc__web_run__();\n\tif (length__ < 0) {{\n\t\treturn NULL;\n\t}}\n\t{result} made__ = {helper.tryAlloc}(sizeof(*made__) + (size_t)length__, _Alignof(max_align_t), {R.id});\n\tif (made__ == NULL) {{\n\t\tabort();\n\t}}\n\t{R.start}(made__);\n\t(*made__).start = (uint8_t *)made__ + sizeof(*made__);\n\t(*made__).bytes = length__;\n\tbtrc__web_take__((*made__).start);\n\treturn made__;\n}}",
+	declarations = "{result} {name}({parameters:, |void});")
+@include("stddef.h", "stdint.h", "stdlib.h")
+irreducible externWasm;
+@when(R, optional) @when(R, referenceCounted)
+@emit("{result} {name}({parameters:, |void}) {{\n\t(void){helper.web}.used__;\n\tbtrc__web_call__(\"{kind} {owner}.{symbol}({parameters.abi:,}){given}\");{parameters.web:}\n\tint64_t length__ = (int64_t)btrc__web_run__();\n\tif (length__ < 0) {{\n\t\treturn NULL;\n\t}}\n\t{result} made__ = {helper.tryAlloc}(sizeof(*made__) + (size_t)length__, _Alignof(max_align_t), {R.id});\n\tif (made__ == NULL) {{\n\t\tabort();\n\t}}\n\t{R.start}(made__);\n\t(*made__).start = (uint8_t *)made__ + sizeof(*made__);\n\t(*made__).bytes = length__;\n\tbtrc__web_take__((*made__).start);\n\treturn made__;\n}}",
+	declarations = "{result} {name}({parameters:, |void});")
+@include("stddef.h", "stdint.h", "stdlib.h")
+irreducible externWasm;
+
+@when(R, scalar)
+@emit("{result} {name}({parameters:, |void}) {{\n\t(void){helper.web}.used__;\n\tbtrc__web_call__(\"{kind} {owner}.{symbol}({parameters.abi:,}){given}\");{parameters.web:}\n\treturn ({result})btrc__web_run__();\n}}",
+	declarations = "{result} {name}({parameters:, |void});")
+irreducible externWasm;
+
+// Web IDL has other results, which no binding of a page uses yet.
+@emit("{result} {name}({parameters:, |void}) {{\n\tabort();\n}}",
+	declarations = "{result} {name}({parameters:, |void});")
+@include("stdlib.h")
+irreducible externWasm;
+
+// What a browser gets: the file `program.wasm` is the program, and the script gives it the browser. `btrc-build` takes this
+// text out of the program's section `btrc.page`. It has no `"` and no `\`, because it is in quotes twice.
+@emit("__asm__(\".ascii \\\"<!doctype html><html><head><meta charset='utf-8'><meta name='viewport' content='width=device-width, initial-scale=1, viewport-fit=cover'><link rel='icon' href='data:,'><title></title></head><body><script>(async () => {{ 'use strict'; \\\"\");")
+helper webPageStart;
+
+// The objects of the browser that the program holds, each under one number, with how often it holds them. A number that nothing
+// holds ends when the program has returned. Only what can hear events, such as an element, gets the same number each time: anything
+// else is mostly new, such as the measures of a text, and looking for it would cost more than a second number.
+@emit("__asm__(\".ascii \\\"const objects = [null], counts = [0], free = [], numbers = new Map(), fresh = []; let freshLength = 0; \\\"\");\n__asm__(\".ascii \\\"const numberOf = (object) => {{ if (object === null || object === undefined) return 0; const isKnown = object instanceof EventTarget; let number = isKnown ? numbers.get(object) : undefined; if (number === undefined) {{ number = free.length ? free.pop() : objects.length; objects[number] = object; counts[number] = 0; if (isKnown) numbers.set(object, number); fresh[freshLength++] = number; }} return number; }}; \\\"\");\n__asm__(\".ascii \\\"const forget = (number) => {{ numbers.delete(objects[number]); objects[number] = null; free.push(number); }}; \\\"\");\n__asm__(\".ascii \\\"const forgetFresh = () => {{ while (freshLength > 0) {{ const number = fresh[--freshLength]; if (counts[number] === 0 && objects[number] !== null) forget(number); }} }}; \\\"\");")
+helper webPageObjects;
+
+// The program's memory, and the texts in it. A constant text is read once. The others are behind the list of calls, which has them
+// from its byte 32784 on: they are decoded in one go, and if they are ASCII, each of them is a piece of what that gives. They
+// always begin at the same place, so the view of a short length is kept.
+@emit("__asm__(\".ascii \\\"const decoder = new TextDecoder('utf-8', {{ ignoreBOM: true }}), encoder = new TextEncoder(), constants = new Map(); let memory, bytes, words, reals, given = null, pool = '', poolStart = 0, poolEnd = 0, views = []; \\\"\");\n__asm__(\".ascii \\\"const look = () => {{ if (!bytes || bytes.buffer !== memory.buffer) {{ bytes = new Uint8Array(memory.buffer); words = new Uint32Array(memory.buffer); reals = new Float64Array(memory.buffer); views = []; }} }}; \\\"\");\n__asm__(\".ascii \\\"const textAt = (start, length) => start >= poolStart && start + length <= poolEnd ? pool.substring(start - poolStart, start - poolStart + length) : length === 0 ? '' : decoder.decode(bytes.subarray(start, start + length)); \\\"\");\n__asm__(\".ascii \\\"const fillPool = (start, length) => {{ poolEnd = 0; if (length === 0) return; pool = decoder.decode(length < 1024 ? views[length] || (views[length] = bytes.subarray(start, start + length)) : bytes.subarray(start, start + length)); if (pool.length === length) {{ poolStart = start; poolEnd = start + length; }} }}; \\\"\");\n__asm__(\".ascii \\\"const readText = (at) => {{ const start = words[at * 2], length = words[at * 2 + 1]; if (length === 4294967295) return null; if (length < 2147483648) return textAt(start, length); let text = constants.get(start); if (text === undefined) {{ text = textAt(start, length - 2147483648); constants.set(start, text); }} return text; }}; \\\"\");")
+helper webPageMemory;
+
+// The program is called for one thing at a time: what the browser tells while the program runs waits until it has returned.
+@emit("__asm__(\".ascii \\\"let table, isInside = true, hasFailed = false; const waiting = [], callbacks = new Map(); \\\"\");\n__asm__(\".ascii \\\"const tell = (what, error) => console.error(what + ': ' + (error && error.stack || error)); \\\"\");\n__asm__(\".ascii \\\"const leave = () => {{ try {{ if (!hasFailed) run(0); }} catch (error) {{ hasFailed = true; tell('the program', error); }} forgetFresh(); isInside = false; }}; \\\"\");\n__asm__(\".ascii \\\"const enter = (call, value, context) => {{ if (hasFailed) return; if (isInside) {{ waiting.push([call, value, context]); return; }} isInside = true; try {{ call(value, context); }} catch (error) {{ if (!(error instanceof Ended)) {{ tell('the program', error); }} hasFailed = true; }} leave(); if (waiting.length) enter(...waiting.shift()); }}; \\\"\");\n__asm__(\".ascii \\\"const plain = (value) => typeof value === 'number' ? value : typeof value === 'boolean' ? Number(value) : numberOf(value); \\\"\");\n__asm__(\".ascii \\\"const callback = (index, context) => {{ const key = index + ' ' + context; let made = callbacks.get(key); if (made === undefined) {{ const own = table.get(index), count = own.length - 1; if (count === 1) {{ const call = (value, given) => own(plain(value), given); made = (value) => enter(call, value, context); }} else {{ const call = (values, given) => own(...Array.from({{ length: count }}, (_, at) => plain(values[at])), given); made = (...values) => enter(call, values, context); }} callbacks.set(key, made); }} return made; }}; \\\"\");")
+helper webPageCallbacks;
+
+// What the program asks for is a list of calls. Each has the address of a text such as `set Element.title(u32,DOMString)undefined`
+// and a word for each argument. The first call of a text makes the function that does it, and the array that each call fills with its
+// arguments.
+// What the browser doesn't have ends the program with its name, unless its result may be null: then it is null. A call that fails
+// gives null or false where the result can say that. One without a result has run later than the program made it. Of both, the
+// program hears with an `error` event of the window. Every other one that fails ends the program, which would go on with a value
+// that nobody has given.
+@emit("__asm__(\".ascii \\\"let place = 0; const calls = new Map(), isNumber = /^(unrestricted |unsigned )*(byte|octet|short|long|long long|float|double)$/, isText = /^(DOM|USV|Byte)String$/; \\\"\");\n__asm__(\".ascii \\\"const arrays = {{ Uint8Array, Uint8ClampedArray, ArrayBuffer: Uint8Array, Float32Array, Int32Array }}; \\\"\");\n__asm__(\".ascii \\\"const reader = (type) => isText.test(type) ? readText : type === 'boolean' ? (at) => reals[at] !== 0 : isNumber.test(type) ? (at) => reals[at] : type === 'u32' ? (at) => objects[reals[at]] : arrays[type] ? (at) => new arrays[type](memory.buffer, words[at * 2], words[at * 2 + 1]) : (at) => callback(reals[at], reals[at + 1]); \\\"\");\n__asm__(\".ascii \\\"const writer = (type) => type === 'undefined' || type === 'void' ? () => 0 : type === 'boolean' ? (value) => value ? 1 : 0 : isNumber.test(type) ? (value) => Number(value) : !isText.test(type) ? numberOf : (value) => {{ if (value === null || value === undefined) return -1; given = value instanceof ArrayBuffer ? new Uint8Array(value) : ArrayBuffer.isView(value) ? new Uint8Array(value.buffer, value.byteOffset, value.byteLength) : encoder.encode(value); return given.length; }}; \\\"\");\n__asm__(\".ascii \\\"class Missing extends Error {{}} const absent = Symbol('absent'); \\\"\");\n__asm__(\".ascii \\\"const action = (kind, owner, symbol) => {{ if (kind === 'new') {{ const Made = globalThis[owner]; return (_, values) => Made === undefined ? absent : new Made(...values); }} if (kind === 'get') return (on) => symbol in on ? on[symbol] : absent; if (kind === 'set') {{ const name = symbol[3].toLowerCase() + symbol.slice(4); return (on, values) => {{ if (!(name in on)) return absent; on[name] = values[0]; }}; }} if (kind !== 'static') return (on, values) => typeof on[symbol] === 'function' ? on[symbol].apply(on, values) : absent; const holder = [globalThis[owner], globalThis[owner[0].toLowerCase() + owner.slice(1)], globalThis].find((each) => each !== null && each !== undefined && symbol in Object(each)); return (_, values) => holder === undefined ? absent : typeof holder[symbol] === 'function' ? holder[symbol].apply(holder, values) : holder[symbol]; }}; \\\"\");\n__asm__(\".ascii \\\"const learn = (address) => {{ let end = address; while (bytes[end] !== 0) end++; const text = textAt(address, end - address), [, kind, owner, symbol, inside, result, mark] = /^([a-z]*) ([^.]*)[.]([^(]*)[(](.*)[)]([^?]*)([?]?)$/.exec(text), types = inside === '' ? [] : inside.split(','), size = types.length, canBeNull = mark === '?', isNothing = result === 'undefined' || result === 'void', needed = !isNothing || types.some((type) => arrays[type]); let call; if (kind === 'count') {{ call = symbol === 'wasmRetain' ? (at) => {{ counts[reals[at]]++; return 0; }} : (at) => {{ const number = reals[at]; if (--counts[number] === 0) forget(number); return 0; }}; }} else {{ const readers = types.filter((type) => type !== 'void *').map(reader), act = action(kind, owner, symbol), write = writer(result), count = readers.length, first = kind === 'new' || kind === 'static' ? 0 : 1, values = new Array(count - first).fill(null), places = []; types.forEach((type, at) => {{ if (type !== 'void *') places.push(at); }}); call = (at) => {{ for (let each = first; each < count; each++) values[each - first] = readers[each](at + places[each]); const value = act(first === 0 ? null : readers[0](at + places[0]), values); if (value === absent ? !canBeNull : !isNothing && !canBeNull && (value === null || value === undefined)) throw new Missing('the browser has no ' + owner + '.' + symbol); return write(value === absent ? null : value); }}; }} const made = {{ text, size, call, none: canBeNull && isText.test(result) ? -1 : canBeNull || result === 'boolean' || !needed ? 0 : null }}; calls.set(address, made); return made; }}; \\\"\");\n__asm__(\".ascii \\\"const run = (at) => {{ if (at !== 0) place = at / 8; if (place === 0) return 0; look(); let result = 0, here = place + 2; const end = here + words[place * 2]; fillPool(place * 8 + 32784, words[place * 2 + 1]); while (here < end) {{ const made = calls.get(words[here * 2]) || learn(words[here * 2]); try {{ result = made.call(here + 1); }} catch (error) {{ if (made.none === null || error instanceof Missing) throw error; result = made.none; reportError(new Error(made.text + ': ' + error, {{ cause: error }})); }} here += 1 + made.size; }} poolEnd = 0; words[place * 2] = 0; words[place * 2 + 1] = 0; words[place * 2 + 2] = 0; words[place * 2 + 3] = 4000; return result; }}; \\\"\");\n__asm__(\".ascii \\\"const take = (to) => {{ look(); bytes.set(given, to); given = null; }}; \\\"\");")
+helper webPageCalls;
+
+// What WASI has of a system, as far as a page has it.
+@emit("__asm__(\".ascii \\\"class Ended extends Error {{}} const lines = ['', '', '']; \\\"\");\n__asm__(\".ascii \\\"const system = {{ fd_write: (file, list, count, written) => {{ if (file !== 1 && file !== 2) return 8; look(); let all = 0; for (let at = list / 4; at < list / 4 + count * 2; at += 2) {{ lines[file] += decoder.decode(bytes.subarray(words[at], words[at] + words[at + 1])); all += words[at + 1]; }} const ready = lines[file].split(String.fromCharCode(10)); lines[file] = ready.pop(); for (const line of ready) file === 2 ? console.error(line) : console.log(line); words[written / 4] = all; return 0; }}, fd_fdstat_get: (file, to) => {{ if (file > 2) return 8; look(); bytes.fill(0, to, to + 24); bytes[to] = 2; return 0; }}, fd_prestat_get: () => 8, clock_time_get: (clock, precision, to) => {{ if (clock > 1) return 52; look(); const now = clock === 0 ? performance.timeOrigin + performance.now() : performance.now(), nanos = BigInt(Math.round(now * 1000000)); words[to / 4] = Number(nanos & 4294967295n); words[to / 4 + 1] = Number(nanos >> 32n); return 0; }}, random_get: (to, length) => {{ look(); try {{ for (let at = 0; at < length; at += 65536) crypto.getRandomValues(bytes.subarray(to + at, to + Math.min(length, at + 65536))); }} catch (error) {{ tell('random_get', error); return 29; }} return 0; }}, args_sizes_get: (count, size) => {{ look(); words[count / 4] = 0; words[size / 4] = 0; return 0; }}, args_get: () => 0, environ_get: () => 0, sched_yield: () => 0, proc_exit: (code) => {{ if (code !== 0) console.error('the program ended with ' + code); throw new Ended('the program ended with ' + code); }} }}; system.environ_sizes_get = system.args_sizes_get; \\\"\");")
+helper webPageSystem;
+
+// The program starts as soon as the browser has compiled it, which it does while the file still arrives. A function of WASI that a
+// page doesn't have returns the number for that, which the program looks at. Anything else that the program imports and nobody has
+// stops it here, and the browser says its name.
+@emit("__asm__(\".ascii \\\"const file = 'program.wasm', compiled = await WebAssembly.compileStreaming(fetch(file)).catch(async () => WebAssembly.compile(await (await fetch(file)).arrayBuffer())), own = {{ run, take }}, imports = {{}}; for (const {{ module, name }} of WebAssembly.Module.imports(compiled)) (imports[module] = imports[module] || {{}})[name] = module === 'btrc' ? own[name] : module === 'wasi_snapshot_preview1' ? system[name] || (() => 52) : undefined; \\\"\");\n__asm__(\".ascii \\\"const {{ exports }} = await WebAssembly.instantiate(compiled, imports); memory = exports.memory; table = exports.__indirect_function_table; isInside = false; enter(() => exports._start()); }})();</script></body></html> \\\"\");")
+helper webPageEnd;
+
+@emit("btrc__web_calls__ {helper.web} = {{ 0 }};\n__asm__(\".section .custom_section.btrc.page,\\\"\\\",@\");\n{helper.webPageStart}\n{helper.webPageObjects}\n{helper.webPageMemory}\n{helper.webPageCallbacks}\n{helper.webPageCalls}\n{helper.webPageSystem}\n{helper.webPageEnd}\n__asm__(\".text\");\n")
+helper targetEntryState;
