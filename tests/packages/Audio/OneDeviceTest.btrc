@@ -1,0 +1,211 @@
+//! Moved from test_audio_devices.OneDeviceTests.
+
+import Library.Audio.DSP.IStereoSource;
+import Library.Audio.DSP.Resampler;
+import Library.Audio.Devices.AudioBlock;
+import Library.Audio.Devices.AudioDevice;
+import Library.Audio.Devices.AudioDeviceHost;
+import Library.Audio.Devices.AudioStream;
+import Library.Audio.Devices.DeviceBackend;
+import Library.Audio.Devices.VirtualAudioBackend;
+import Library.Audio.Devices.{AudioRing, StereoOutput};
+import Library.Core.Concurrency.Atomic;
+import Library.Core.Time.Clock;
+import Library.Testing.Test;
+
+class Sides implements IStereoSource {
+	@dsp public void processBlock(MemoryRange<f32> outL, MemoryRange<f32> outR, i64 frames) {
+		outL.tryFillRange(0.5, 0, frames);
+		outR.tryFillRange(-0.25, 0, frames);
+	}
+}
+
+@test void aMonoOutputGetsTheMeanOfAStereoSource() {
+	Test.prints([" 0.125", " 0.5 -0.25", " 0.5 -0.25 0 0"]);
+	Vector<i64> counts = [1, 2, 4];
+	for channels in counts {
+		VirtualAudioBackend backend = VirtualAudioBackend.simple(48000.0, 600, 0, channels);
+		AudioDeviceHost host = AudioDeviceHost.withBackend(backend);
+		AudioStream stream = host.open(AudioStreamConfig(output = AudioEndpoint()), StereoOutput(Sides()));
+		try {
+			stream.start();
+			backend.run(0.1);
+			string samples = "";
+			for (i64 c = 0; c < channels; c += 1) {
+				samples = samples + f" {backend.played("virtual", c)[4100]}";
+			}
+			Console.print(samples);
+		} finally {
+			stream.close();
+		}
+	}
+}
+
+/// What main reads of the blocks that `Through` got.
+class Notes {
+	private const Atomic<f64> least = Atomic<f64>(1000.0);
+	private const Atomic<f64> most = Atomic<f64>(0.0);
+	private const Atomic<i64> longestBlock = Atomic<i64>(0);
+	private const Atomic<i64> count = Atomic<i64>(0);
+	private const f64 settled;
+
+	/// The delay counts for sound that is heard `settledAt` seconds after the clock began, or later.
+	public Notes(f64 settledAt = 0.0) { self.settled = settledAt; }
+
+	@dsp @send public f64 leastDelay { get => self.least.get(); }
+	@dsp @send public f64 mostDelay { get => self.most.get(); }
+	@dsp @send public f64 settledAt { get => self.settled; }
+	@dsp @send public i64 longest { get => self.longestBlock.get(); }
+	@dsp @send public i64 blocks { get => self.count.get(); }
+
+	@dsp @send void addBlock(i64 frames) {
+		self.count.add(1);
+		if (frames > self.longest) { self.longestBlock.set(frames); }
+	}
+
+	@dsp @send void addDelay(f64 millis) {
+		if (millis < self.leastDelay) { self.least.set(millis); }
+		if (millis > self.mostDelay) { self.most.set(millis); }
+	}
+}
+
+class Through implements IAudioCallback {
+	private const Notes notes;
+
+	public Through(Notes notes) { self.notes = notes; }
+
+	@dsp public void process(AudioBlock block) {
+		Vector<MemoryRange<f32>> outputs = block.outputs;
+		Vector<MemoryRange<f32>> inputs = block.inputs;
+		i64 frames = block.frames;
+		for (i64 c = 0; c < outputs.length && c < inputs.length; c += 1) {
+			outputs[c].tryCopyRange(0, inputs[c], 0, frames);
+		}
+		self.notes.addBlock(frames);
+		if (block.inputTime != 0 && block.outputTime > i64(self.notes.settledAt * 1000000000.0)) {
+			self.notes.addDelay(f64(block.outputTime - block.inputTime) / 1000000.0);
+		}
+	}
+}
+
+void refuse(AudioDeviceHost host, AudioEndpoint? output, AudioEndpoint? input) {
+	try {
+		host.open(AudioStreamConfig(output, input), Through(Notes())).close();
+	} catch (IError e) {
+		Console.print(e.message());
+	}
+}
+
+@test void aStreamUsesTheChannelsItChoseInTheirOrder() {
+	Test.prints([
+		" 1 4 0 2",
+		"the audio device 'Virtual speakers' has 2 output channels, and channel 2 was asked for (the first is 0)",
+		"the audio device 'Virtual speakers' has no inputs", "there is no audio device 'headphones'",
+		"there is no default audio output", "AudioEndpoint: channel 1 is chosen twice",
+		"AudioStreamConfig: a stream needs an output, an input or both",
+	]);
+	VirtualAudioBackend backend = VirtualAudioBackend.simple(48000.0, 64, 4, 4);
+	backend.plugIn(VirtualAudioBackend.device("speakers", 48000.0, 64, 0, 2));
+	backend.setSound("virtual", (channel, seconds) => f32(channel + 1));
+	AudioDeviceHost host = AudioDeviceHost.withBackend(backend);
+	AudioStreamConfig chosen = AudioStreamConfig(AudioEndpoint("virtual", [1, 0, 3]), AudioEndpoint("virtual", [3, 0, 1]));
+	AudioStream stream = host.open(chosen, Through(Notes()));
+	try {
+		stream.start();
+		backend.run(0.1);
+		string samples = "";
+		for (i64 c = 0; c < 4; c += 1) {
+			samples = samples + f" {backend.played("virtual", c)[4000]}";
+		}
+		Console.print(samples);
+	} finally {
+		stream.close();
+	}
+	refuse(host, AudioEndpoint("speakers", [0, 2]), null);
+	refuse(host, null, AudioEndpoint("speakers"));
+	refuse(host, AudioEndpoint("headphones"), null);
+	backend.unplug("virtual");
+	refuse(host, AudioEndpoint(), null);
+	try { AudioEndpoint("speakers", [1, 1]); } catch (IError e) { Console.print(e.message()); }
+	try { AudioStreamConfig(); } catch (IError e) { Console.print(e.message()); }
+}
+
+@test void eightChannelsInAndOutInOneCallbackReachItUnchanged() {
+	Test.prints(["48000 128 128 128 0 0 128", " 9600 19600 29600 39600 49600 59600 69600 79600", "5.333333 5.333334"]);
+	VirtualAudioBackend backend = VirtualAudioBackend.simple(48000.0, 128, 8, 8);
+	backend.setSound("virtual", (channel, seconds) => f32(channel * 10000 + i64(Math.round(seconds * 48000.0)) % 10000));
+	AudioDeviceHost host = AudioDeviceHost.withBackend(backend);
+	Notes through = Notes();
+	AudioStream stream = host.open(AudioStreamConfig(output = AudioEndpoint(), input = AudioEndpoint()), Through(through));
+	try {
+		stream.start();
+		backend.run(0.5);
+		Console.print(f"{stream.sampleRate} {stream.bufferFrames} {stream.inputLatency} {stream.outputLatency} {stream.xrunCount} {stream.conversions.length} {through.longest}");
+		// What the microphone hears at frame 9600 comes out of the speaker two blocks later.
+		string samples = "";
+		for (i64 c = 0; c < 8; c += 1) {
+			samples = samples + f" {backend.played("virtual", c)[9600 + 256]}";
+		}
+		Console.print(samples);
+		Console.print(f"{through.leastDelay} {through.mostDelay}");
+	} finally {
+		stream.close();
+	}
+}
+
+f64 noise(Vector<f32> samples, i64 from, i64 to, f64 step) {
+	f64 cosines = 0.0;
+	f64 sines = 0.0;
+	f64 weight = 0.0;
+	f64 span = f64(to - from);
+	for (i64 i = from; i < to; i += 1) {
+		f64 w = 0.5 - 0.5 * Math.cos(Math.tau() * f64(i - from) / span);
+		cosines += w * f64(samples[i]) * Math.cos(step * f64(i));
+		sines += w * f64(samples[i]) * Math.sin(step * f64(i));
+		weight += w;
+	}
+	cosines *= 2.0 / weight;
+	sines *= 2.0 / weight;
+	f64 rest = 0.0;
+	for (i64 i = from; i < to; i += 1) {
+		f64 w = 0.5 - 0.5 * Math.cos(Math.tau() * f64(i - from) / span);
+		f64 left = f64(samples[i]) - cosines * Math.cos(step * f64(i)) - sines * Math.sin(step * f64(i));
+		rest += w * left * left;
+	}
+	return 10.0 * Math.log10(rest / weight / ((cosines * cosines + sines * sines) / 2.0));
+}
+
+@test void whatADeviceDoesNotGiveIsConvertedAndSaid() {
+	Test.prints([
+		"44100 441", "the output runs at 48000 Hz and is converted from 44100 Hz", "44100 441",
+		"the input runs at 48000 Hz and is converted to 44100 Hz", "87759 -99.21214370355403 0",
+	]);
+	VirtualAudioBackend backend = VirtualAudioBackend.simple(48000.0, 480, 1, 2);
+	backend.setSound("virtual", (channel, seconds) => f32(0.5 * Math.sin(Math.tau() * 1000.0 * seconds)));
+	AudioDeviceHost host = AudioDeviceHost.withBackend(backend);
+	AudioStream output = host.open(AudioStreamConfig(output = AudioEndpoint(), sampleRate = 44100.0), Through(Notes()));
+	try {
+		Console.print(f"{output.sampleRate} {output.bufferFrames}");
+		for note in output.conversions { Console.print(note); }
+	} finally {
+		output.close();
+	}
+
+	AudioRing ring = AudioRing(1, 131072);
+	AudioRingReader heard = ring.takeReader();
+	RingCallback hears = RingCallback(recording = ring.takeWriter());
+	AudioStream input = host.open(AudioStreamConfig(input = AudioEndpoint(), sampleRate = 44100.0), hears);
+	try {
+		Console.print(f"{input.sampleRate} {input.bufferFrames}");
+		for note in input.conversions { Console.print(note); }
+		input.start();
+		backend.run(2.0);
+		Vector<MemoryRange<f32>> all = [MemoryRange.allocate<f32>(131072)];
+		i64 count = heard.take(all, 131072);
+		Vector<f32> samples = [];
+		for (i64 i = 0; i < count; i += 1) { samples.push(all[0][i]); }
+		Console.print(f"{count} {noise(samples, 1000, 80000, Math.tau() * 1000.0 / 44100.0)} {input.xrunCount}");
+	} finally {
+		input.close();
+	}
+}
