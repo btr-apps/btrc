@@ -7,6 +7,7 @@
 
 import Library.Commands.{Command, Commands, Field, Parameter};
 import Library.Core.Collections.Handle;
+import Library.Core.Concurrency.MainQueue;
 import Library.Core.Memory.Runtime;
 import Library.Core.Reactive.State;
 import Library.Geometry.Rect;
@@ -15,7 +16,7 @@ import Library.System.File;
 import Library.UI.{ControlCatalog, FrameBuffer, ThemeCatalog};
 import Library.UI.Drawn.DrawnBackend;
 import Library.UI.Layout.LayoutFrame;
-import Library.UI.Themes.{DrawnTheme, MountainView, SoMa};
+import Library.UI.Themes.{DrawnTheme, MountainView, SoMa, TextSetter};
 import Library.UI.Tree.Session;
 import Library.UI.View.{UI, View, Window};
 
@@ -72,12 +73,23 @@ DrawnTheme themeNamed(string name) {
 
 void picture(string folder, string theme, string name, ThemeMode mode) {
 	Commands commands = Commands();
-	DrawnBackend backend = DrawnBackend(themeNamed(theme), WIDTH, HEIGHT, SCALE, mode);
+	TextSetter letters = TextSetter();
+	DrawnBackend backend = DrawnBackend(themeNamed(theme), WIDTH, HEIGHT, SCALE, mode, letters = letters);
 	UISession session = UISession.withBackend(backend, WIDTH, HEIGHT, 120.0, backend, mode, SCALE, commands = commands);
 	try {
 		backend.attachSession(session);
 		controlsOf(commands).mount(session.host);
 		session.sync();
+		backend.advance(0.0);
+		// A window shows its texts when their fonts have come. A picture waits for that.
+		while (letters.isWaiting) {
+			MainThread.waitForValues(1000000000);
+			session.sync();
+			backend.advance(0.0);
+		}
+		if (letters.error != "") {
+			throw StateError(letters.error);
+		}
 		FrameBuffer frame = FrameBuffer();
 		backend.captureFrame(frame);
 		Image image = Image.allocate(frame.width, frame.height);
