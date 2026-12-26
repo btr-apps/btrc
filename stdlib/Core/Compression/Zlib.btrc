@@ -1,15 +1,31 @@
 //! Zlib: RFC 1950 Zlib compression and decompression wrapping `Deflate` + `Adler32`.
 
-import Library.Core.Bytes.Bytes;
-import Library.Core.Compression.Adler32;
-import Library.Core.Compression.Deflate;
-import Library.Core.Compression.Inflater;
+import Library.Core.Bytes.{Bytes, ByteWriter};
+import Library.Core.Compression.{Adler32, Deflate, DeflateEncoder, Inflater};
+import Library.Core.Concurrency.{Parallel, Progress};
 import Library.Core.Error;
+import Library.Core.Math;
 import Library.Core.MemoryRange;
+
+/// A part of the Deflate stream in a Zlib stream, with the Adler-32 of the bytes in it.
+class ZlibPart {
+	const MemoryRange<u8> bytes;
+	const u32 checksum;
+	@range(min = 0) const i64 length;
+
+	ZlibPart(const MemoryRange<u8> input, i64 number) {
+		i64 begin = number * DEFLATE_PART_BYTES;
+		const MemoryRange<u8> own = input.subrange(begin, Math.min(input.length - begin, DEFLATE_PART_BYTES));
+		self.bytes = Deflate.partOf(input, number);
+		self.checksum = Adler32.compute(own);
+		self.length = own.length;
+	}
+}
 
 /// Pure-btrc RFC 1950 Zlib framing codec.
 public class Zlib {
-	/// Compresses `input` into a standard RFC 1950 Zlib stream (header + raw Deflate + Adler-32).
+	/// Compresses `input` into a standard RFC 1950 Zlib stream (header + raw Deflate + Adler-32). For more than a few megabytes use
+	/// `compressOnThreads`, which gives the same bytes.
 	public static MemoryRange<u8> compress(const MemoryRange<u8> input) {
 		MemoryRange<u8> deflated = Deflate.compress(input);
 		u32 adler = Adler32.compute(input);
@@ -20,6 +36,23 @@ public class Zlib {
 		out.copyRange(2, deflated, 0, deflated.length);
 		Bytes.writeU32BE(out, 2 + deflated.length, adler);
 		return out;
+	}
+
+	/// The same as `compress`, on all processors. `progress` hears of each megabyte, and can end the work.
+	@blocking(spawn, threadWait) public static MemoryRange<u8> compressOnThreads(const MemoryRange<u8> input, Progress? progress = null) {
+		i64 count = Deflate.partCount(input.length);
+		ByteWriter out = ByteWriter(input.length / 2 + 64);
+		out.writeU16BE(0x789C);
+		u32 checksum = Adler32().finish();
+		i64 done = 0;
+		Parallel.inOrder<ZlibPart>(count, (i64 number) => ZlibPart(input, number), (ZlibPart part) => {
+			out.writeBytes(part.bytes);
+			checksum = Adler32.join(checksum, part.checksum, part.length);
+			done += 1;
+			progress?.report(f64(done) / f64(count));
+		});
+		out.writeU32BE(checksum);
+		return out.take();
 	}
 
 	/// Decompresses an RFC 1950 Zlib stream, validating header flags, trailing Adler-32 checksum, and optional `maxOutputBytes` cap (`null` means uncapped).
