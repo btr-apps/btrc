@@ -91,11 +91,11 @@ struct LookNumbers {
 		row[AT_CORNERS] = self.isRightToLeft ? fourOf(corner.topEnd, corner.topStart, corner.bottomStart, corner.bottomEnd) : fourOf(corner.topStart, corner.topEnd, corner.bottomEnd, corner.bottomStart);
 		row[AT_SIZE] = fourOf(look.wider, look.higher, look.melts, corner.smooth);
 		Wave? wave = look.wave;
-		row[AT_CONTENT] = wave != null ? fourOf(contentOf(look, part), wave.height, wave.length, self.isRightToLeft ? -wave.speed : wave.speed) : fourOf(contentOf(look, part), 0.0, 40.0, 0.0);
+		row[AT_CONTENT] = wave != null ? fourOf(LookNumbers.contentOf(look, part), wave.height, wave.length, self.isRightToLeft ? -wave.speed : wave.speed) : fourOf(LookNumbers.contentOf(look, part), 0.0, 40.0, 0.0);
 		self.paint(look.ground, row, AT_GROUND);
-		Material? glass = look.ground?.material;
+		Material? glass = look.ground.material;
 		row[AT_GLASS] = glass != null ? fourOf(glass.blur, glass.saturation, glass.bend, glass.light) : fourOf(0.0, 1.0, 0.0, 0.0);
-		row[AT_NOISE] = fourOf(glass?.noise || 0.0, 0.0, 0.0, 0.0);
+		row[AT_NOISE] = fourOf(glass.noise || 0.0, 0.0, 0.0, 0.0);
 		self.paint(look.over, row, AT_OVER);
 		self.edge(look.edge, row, AT_EDGE, AT_EDGE_FORM);
 		self.edge(look.line, row, AT_LINE, AT_LINE_FORM);
@@ -136,7 +136,7 @@ struct LookNumbers {
 	}
 
 	private void edge(Edge? edge, MemoryRange<f32x4> row, i64 paint, i64 form) {
-		self.paint(edge?.paint, row, paint);
+		self.paint(edge.paint, row, paint);
 		if (edge == null) {
 			row[form] = f32x4(0.0);
 			return;

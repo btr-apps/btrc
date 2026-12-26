@@ -11,13 +11,15 @@ const f32 ROOM_REST = 0.05;
 /// there as `Change.Room` of its theme says. The layout places a group again with what `seenAt` gives while one in it moves, so the neighbors
 /// give way in the same frame. Only `fit` needs memory.
 public class RoomRows {
-	private const MoveTable table = MoveTable();
+	private const MoveTable table;
 	private const MovingRows rows;
 
 	public RoomRows() {
+		MoveTable table = MoveTable();
+		self.table = table;
 		MemoryRange<f32> limits = MemoryRange.allocate<f32>(2);
 		limits.fill(ROOM_REST);
-		self.rows = MovingRows([0, 2], limits, self.table);
+		self.rows = MovingRows([0, 2], limits, table);
 	}
 
 	/// How many rows there are.
