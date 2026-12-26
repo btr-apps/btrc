@@ -11,6 +11,9 @@ const i32 BY_NAME = 2;
 const i32 DOWN = 0;
 const i32 UP = 1;
 const i32 MOVE = 2;
+const i64 FRAME_MILLIS = 16;
+/// For how many frames a finger rests before it leaves the glass.
+const i64 RESTS = 8;
 /// `EditorInfo.IME_ACTION_DONE`: the key of a keyboard that ends the typing.
 const i32 DONE = 6;
 
@@ -76,8 +79,8 @@ struct Finger {
 		throw StateError(f"there's no '{name}'");
 	}
 
-	private void touch(i32 action, i64 since, f64 x, f64 y) {
-		Activity_dispatchTouchEvent(self.activity, there(MotionEvent_obtain(since, SystemClock_uptimeMillis(), action, f32(x), f32(y), 0), "touch"));
+	private void touch(i32 action, i64 since, f64 x, f64 y, i64? at = null) {
+		Activity_dispatchTouchEvent(self.activity, there(MotionEvent_obtain(since, at || SystemClock_uptimeMillis(), action, f32(x), f32(y), 0), "touch"));
 	}
 
 	private void tapView(SeenView view) {
@@ -99,17 +102,24 @@ struct Finger {
 		self.tapView(self.reach(words, BY_TEXT));
 	}
 
-	/// Puts a finger on what shows `words`, and moves it down by this many pixels, one after the other, or up where they're negative.
-	void drag(string words, Vector<f64> ways) {
+	/// Puts a finger on what shows `words`, and moves it down by this many pixels, one after the other, or up where they're negative. It
+	/// rests at the end, so nothing goes on by itself.
+	void drag(string words, Vector<f64> parts) {
+		Vector<f64> ways = [];
+		ways.extend(parts);
+		for (i64 i = 0; i < RESTS; i += 1) {
+			ways.push(0.0);
+		}
 		SeenView view = self.views(words, BY_TEXT)[0];
 		var (left, top) = self.placeOf(view);
 		f64 x = f64(left) + f64(View_getWidth(view)) / 2.0;
 		f64 y = f64(top) + f64(View_getHeight(view)) / 2.0;
-		i64 since = SystemClock_uptimeMillis();
-		self.touch(DOWN, since, x, y);
-		for way in ways {
-			y += way;
-			self.touch(MOVE, since, x, y);
+		// The finger has taken the time of a frame for each part, so Android sees how fast it was.
+		i64 since = SystemClock_uptimeMillis() - (ways.length + 1) * FRAME_MILLIS;
+		self.touch(DOWN, since, x, y, since);
+		for (i64 i = 0; i < ways.length; i += 1) {
+			y += ways[i];
+			self.touch(MOVE, since, x, y, since + (i + 1) * FRAME_MILLIS);
 		}
 		self.touch(UP, since, x, y);
 	}
