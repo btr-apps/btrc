@@ -257,7 +257,9 @@ class PollCore {
 			i64 heard = 0;
 			try {
 				if ((left & PLACE_IS_ANSWERED) != 0) {
-					heard = self.system.answered(place);
+					// This is noted before the place asks for more, which would otherwise be taken for heard already.
+					i64 answer = self.system.answered(place, (self.heard.get(place) & POLL_WANTS_READ) != 0);
+					isDue = self.note(place, answer) || isDue;
 				}
 				if ((left & PLACE_ASKS) != 0 && handle >= 0) {
 					// After a read that was missed the place is called again, and says then what it waits for.

@@ -18,7 +18,7 @@ class PlatformPoller {
 	}
 
 	/// Only Windows has answers to read.
-	@send i64 answered(i64 place) {
+	@send i64 answered(i64 place, bool wantsRead) {
 		return 0;
 	}
 

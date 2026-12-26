@@ -240,12 +240,13 @@ class PlatformPoller {
 		return (kept, woken);
 	}
 
-	/// Reads the answer to the question of a place, for the thread that has the turn there. Returns what is to be told.
+	/// Reads the answer to the question of a place, for the thread that has the turn there. Returns what is to be told. `wantsRead` says whether
+	/// the place is called when there is something to read, or only notes that.
 	///
-	/// If that has the place called, what its owner says then is asked next. Otherwise this asks again at once: for the next handle of the
+	/// If the answer has the place called, what its owner says then is asked next. Otherwise this asks again at once: for the next handle of the
 	/// place, for what it waits for by now, for the end if it doesn't want to read, and if Windows took the question back because the thread
 	/// that asked is gone.
-	@send i64 answered(i64 place) {
+	@send i64 answered(i64 place, bool wantsRead) {
 		i32 status = i32(self.memory[place * ASK_WORDS] & 0xFFFFFFFF);
 		u32 events = status == 0 ? u32(self.memory[place * ASK_WORDS + ASK_EVENTS] & 0xFFFFFFFF) : 0;
 		i64 had = self.asked.get(place);
@@ -262,9 +263,9 @@ class PlatformPoller {
 			heard = hasEnded ? POLL_END : 0;
 			heard |= (events & (AFD_RECEIVE | AFD_ACCEPT)) != 0 ? POLL_READ : 0;
 			heard |= (events & AFD_SEND) != 0 && (had & ASK_WANTS_ROOM) != 0 ? POLL_WRITE : 0;
-			isCalled = hasEnded || (heard & POLL_WRITE) != 0 || ((heard & POLL_READ) != 0 && (had & ASK_WANTS_READ) != 0);
+			isCalled = hasEnded || (heard & POLL_WRITE) != 0 || ((heard & POLL_READ) != 0 && wantsRead);
 			i64 told = hasEnded ? ASK_WANTS : ((heard & POLL_READ) != 0 ? ASK_WANTS_READ : 0) | ((heard & POLL_WRITE) != 0 ? ASK_WANTS_ROOM : 0);
-			next = (isCalled ? had & ~told : had) | (hasEnded ? ASK_WAS_ENDED : 0) | (isBroken ? ASK_WAS_BROKEN : 0);
+			next = had & ~told | (hasEnded ? ASK_WAS_ENDED : 0) | (isBroken ? ASK_WAS_BROKEN : 0);
 		}
 		if (isCalled) {
 			self.asked.set(place, PlatformPoller.unasked(next));
