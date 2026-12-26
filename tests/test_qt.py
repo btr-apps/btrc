@@ -27,7 +27,7 @@ from tests import native_sdks, real_headers
 
 NO_QT = 77
 OWNERS = """import Library.Interop.Qt.Qt;
-import Library.UI.Qt.Classes;
+import Library.UI.Qt.{Classes, Raw};
 
 /// A widget of the program, with a field that Qt knows nothing of.
 class Named extends QWidget {
@@ -183,7 +183,7 @@ the end
 PLAIN = """import Library.UI.View.UI;
 
 void main() {
-	UI.run((_commands) => UI.window("Plain", 200.0, 100.0).body(UI.label("nothing chosen")));
+	UI.run((_commands) => [UI.window("Plain", 200.0, 100.0).body(UI.label("nothing chosen"))]);
 }
 """
 
