@@ -246,7 +246,7 @@ void use(Menus menus) {
 	commands.execute("item.trash");
 	host.syncFrame(200.0, 100.0);
 	i64 left = 0;
-	for each in menus.shown { left += each().length; }
+	for each in menus.shown { left += each(null).length; }
 	Console.print(f"{list.length} items, {left} menus");
 	host.clearAllHandlers();
 }
@@ -255,7 +255,7 @@ void main() {
 	Menus menus = Menus();
 	use(menus);
 	i64 left = 0;
-	for each in menus.shown { left += each().length; }
+	for each in menus.shown { left += each(null).length; }
 	Console.print(f"without a window: {left}");
 }
 """

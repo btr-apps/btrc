@@ -1,16 +1,11 @@
 //! Form: the sections and rows of `UI.form`, as nodes that each system shows its own way. `FormLook` says how they are laid out.
 
 import Library.Core.Collections.Handle;
-import Library.Core.Reactive.State;
-import Library.Geometry.Rect;
 import Library.UI.ControlCatalog;
 import Library.UI.Layout.{FormLook, GridTrack, LayoutAlign};
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.{ControlHost, NodeStorage};
-import Library.UI.View.{UI, View};
-
-/// The room between a label and the control below it.
-const f64 STACKED_GAP = 4.0;
+import Library.UI.View.{Axis, Scroll, UI, View};
 
 /// Whether `view` likes to be as long as it can, or has something in it that does.
 bool isLong(View view) {
@@ -36,21 +31,32 @@ View follows(View view, @ui Function<void(ControlHost, Handle<View>, FormLook)> 
 	});
 }
 
-/// A form with the sections in `parts`. What isn't in a section gets one without a heading.
+/// Whether one of `views` is shown now. A binding that asks follows all of them.
+bool isOneShown(Vector<View> views) {
+	for view in views {
+		@ui Function<bool()>? shown = view.shownWhen;
+		if (shown == null || shown()) {
+			return true;
+		}
+	}
+	return false;
+}
+
+/// A form with the sections in `parts`. What isn't in a section gets one without a heading. The form fills its place, and its sections
+/// scroll when they are higher.
 View formOf(Vector<View> parts) {
-	State<bool> isNarrow = State(false);
 	Vector<View> blocks = [];
 	Vector<View> loose = [];
 	for part in parts {
 		if (!part.isSection) {
-			loose.push(rowOf(part, isNarrow));
+			loose.push(part);
 			continue;
 		}
 		if (!loose.isEmpty) {
 			blocks.push(sectionOf("", loose));
 			loose = [];
 		}
-		blocks.push(sectionOf(part.caption, part.children.map<View>((row) => rowOf(row, isNarrow))));
+		blocks.push(sectionOf(part.caption, part.children).visible(isOneShown([part])));
 	}
 	if (!loose.isEmpty) {
 		blocks.push(sectionOf("", loose));
@@ -59,21 +65,21 @@ View formOf(Vector<View> parts) {
 		live.tree.setGap(node, look.sectionGap);
 		live.tree.setMaxSize(node, look.mostWidth, DEFAULT_MAX_EXTENT);
 	});
-	return follows(View(ControlKind.Form, [column]), (live, node, look) => {
+	View content = follows(View(ControlKind.Grid, [column]), (live, node, look) => {
 		live.tree.setPadding(node, look.margin.left, look.margin.top, look.margin.right, look.margin.bottom);
 	}).with((host, node) => {
 		host.tree.setGridTrackColumns(node, [GridTrack.fr()]);
 		host.tree.setGridTrackRows(node, [GridTrack.auto()]);
-		host.onResized(node, (_node, size) => {
-			ControlHost? live = @weak(host);
-			isNarrow.value = live != null && size.width < live.look.form.stacksBelow;
-		});
+	});
+	return View(ControlKind.Form, [scrollView(content, Axis.Vertical)]).grow().with((host, node) => {
+		host.tree.setAlign(node, LayoutAlign.Stretch);
 	});
 }
 
-/// A section with its heading above it, or without one for an empty title.
-View sectionOf(string title, Vector<View> rows) {
-	View section = follows(View(ControlKind.Section, rows), (live, node, look) => {
+/// A section with a row for each of `views` and its heading above it, or without one for an empty title. It's hidden while all of them
+/// are.
+View sectionOf(string title, Vector<View> views) {
+	View section = follows(View(ControlKind.Section, views.map<View>((view) => rowOf(view))).visible(isOneShown(views)), (live, node, look) => {
 		live.tree.setGap(node, look.rowGap);
 	}).with((host, node) => {
 		host.tree.setTitle(node, title);
@@ -94,39 +100,39 @@ View sectionOf(string title, Vector<View> rows) {
 	});
 }
 
-/// The row of `view`, with its label at the start and `view` at the end, or below the label while the form is narrow.
-View rowOf(View view, State<bool> isNarrow) {
+/// The row of `view`, with its label at the start and `view` at the end. In a row that is too narrow for both the label stands above
+/// `view`, but a switch stays beside it.
+View rowOf(View view) {
 	string label = view.caption;
 	bool isButton = view.kind == ControlKind.Button && label.isEmpty;
+	bool stacks = !label.isEmpty && view.kind != ControlKind.Switch;
 	// A width that the app gives stays.
-	bool sharesRow = !label.isEmpty && view.fixedWidth == 0.0 && isLong(view);
+	bool isShared = !label.isEmpty && view.fixedWidth == 0.0 && isLong(view);
 	Vector<View> cells = [view];
-	if (sharesRow) {
+	if (!label.isEmpty) {
 		cells = [follows(UI.label(label), (live, node, look) => {
-			live.tree.setFlexGrow(node, isNarrow.value ? 0.0 : 1.0 - look.controlShare);
+			live.tree.setFlexGrow(node, isShared ? 1.0 - look.controlShare : 1.0);
 		}), view];
-	} else if (!label.isEmpty) {
-		cells = [UI.label(label), UI.spacer(), view];
 	} else if (isButton) {
 		cells = [follows(View(ControlKind.Grid), (live, node, look) => {
 			live.tree.setFlexGrow(node, look.buttonAlign == LayoutAlign.End ? 1.0 : 0.0);
 		}), view];
 	}
 	follows(view, (live, node, look) => {
-		if (sharesRow) {
-			live.tree.setFlexGrow(node, isNarrow.value ? 0.0 : look.controlShare);
+		if (isShared) {
+			live.tree.setFlexGrow(node, look.controlShare);
 		} else if (label.isEmpty) {
 			live.tree.setFlexGrow(node, !isButton || look.buttonAlign == LayoutAlign.Stretch ? 1.0 : 0.0);
 		}
 	});
-	return follows(View(ControlKind.Row, cells), (live, node, look) => {
-		bool isStacked = sharesRow && isNarrow.value;
-		live.tree.setHorizontal(node, !isStacked);
-		live.tree.setAlign(node, isStacked ? LayoutAlign.Stretch : LayoutAlign.Center);
-		live.tree.setGap(node, isButton ? 0.0 : isStacked ? STACKED_GAP : STANDARD_GAP);
+	return follows(View(ControlKind.Row, cells).visible(isOneShown([view])), (live, node, look) => {
+		live.tree.setHorizontal(node, !stacks || !look.stacks);
 		live.tree.setPadding(node, look.rowInsets.left, look.rowInsets.top, look.rowInsets.right, look.rowInsets.bottom);
 		live.tree.setMinSize(node, 0.0, look.rowHeight);
 	}).with((host, node) => {
 		host.tree.setTitle(node, label);
+		host.tree.setStacks(node, stacks);
+		host.tree.setAlign(node, LayoutAlign.Center);
+		host.tree.setGap(node, isButton ? 0.0 : STANDARD_GAP);
 	});
 }

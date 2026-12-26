@@ -23,6 +23,9 @@ const u32 NODE_FLAG_HAS_FG = 64;
 const u32 NODE_FLAG_HAS_BORDER = 128;
 const u32 NODE_FLAG_EXPLICIT_POS = 256;
 const u32 NODE_FLAG_HAS_ALIGN_SELF = 512;
+/// A row whose label may stand above its control, and one where it does because the row is too narrow, as the layout has found.
+const u32 NODE_FLAG_STACKS = 1024;
+const u32 NODE_FLAG_STACKED = 2048;
 
 const i64 MAX_NODE_STORAGE_CAP = 1048576;
 const f64 DEFAULT_MAX_EXTENT = 1000000.0;
@@ -70,6 +73,8 @@ struct LaidText {
 	const i64 broken = 0;
 	/// How many lines the label has now, before its limit.
 	const i64 lines = 1;
+	/// The width of its widest word, or 0 while nobody has asked.
+	const f64 word = 0.0;
 }
 
 /// Dense preallocated SoA node storage owned by `ViewTree` (package-internal).
