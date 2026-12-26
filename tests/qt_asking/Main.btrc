@@ -1,0 +1,19 @@
+//! Main: the window "Asking" with Qt. tests/test_qt.py presses the buttons of its questions through AT-SPI, and ends the program.
+
+import Library.Core.Text.ConsoleOutput;
+import Library.UI.Backends.{Qt, QtApplication};
+import UILook.Asking;
+
+i32 main() {
+	ConsoleOutput.useThread();
+	if (!useQt()) {
+		Console.print("this computer has no Qt 6");
+		return 77;
+	}
+	Asking asking = Asking();
+	QtApplication system = QtApplication();
+	system.run(() => asking.open(system), null, () => {
+		asking.close();
+	});
+	return 0;
+}

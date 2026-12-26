@@ -381,6 +381,28 @@ class Windows(unittest.TestCase):
             self.assertEqual(replied(address, *button, attributes), [], "a button has no text for a value")
             self.assertIsNone(app.poll())
 
+    def test_the_answers_to_a_question(self) -> None:
+        """A driver presses the buttons of three message boxes, which come one after the other. The fourth is answered before Qt has shown it."""
+        with self._display() as (root, environment), contextlib.ExitStack() as running:
+            address, program = self._bus(root, running), self._built("qt_asking", root)
+            environment |= {"AT_SPI_BUS_ADDRESS": address, "QT_LINUX_ACCESSIBILITY_ALWAYS_ON": "1"}
+            app = subprocess.Popen([program], env=environment, cwd=root / "qt_asking")
+            running.callback(app.wait)
+            running.callback(app.terminate)
+            said = "answered"
+            for button, answer in ("Don't Save", " 0"), ("Cancel", " 1"), ("Save", " 2 1"):
+                until(lambda: app.poll() is not None or f"push button {button}" in spoken(address), f"the button '{button}'")
+                if app.poll() == NO_QT:
+                    self.skipTest("programs find no Qt 6 here")
+                self.assertIsNone(app.poll(), "the program has ended")
+                things = spoken(address)
+                self.assertLessEqual({"label Save the changes?", "label They're lost if you don't."}, set(things))
+                replied(address, *things[f"push button {button}"], "org.a11y.atspi.Action.DoAction", "int32:0")
+                said += answer
+                until(lambda: f"label {said}" in spoken(address), f"the label '{said}'")
+            until(lambda: "push button Save" not in spoken(address), "the end of the last box")
+            self.assertIsNone(app.poll())
+
 
 class Unchosen(unittest.TestCase):
     """An app that says neither `useQt()` nor `useWinUI()` has nothing of either in what the compiler writes for it."""

@@ -1,0 +1,53 @@
+//! Asking: a window that asks one question again until the driver has given each of its answers with the buttons of the system. Then the program
+//! answers a question itself, before the system has shown it. The window says what has been answered. The tests of Qt and of WinUI use it.
+
+import Library.Commands.Commands;
+import Library.Core.Reactive.State;
+import Library.UI.Backends.UIBackend;
+import Library.UI.Question;
+import Library.UI.Tree.Session;
+import Library.UI.View.{UI, Window};
+
+public class Asking {
+	private UISession? opened = null;
+	private const State<string> said = State("answered");
+	private i64 count = 0;
+
+	@noThrow public Asking() {}
+
+	/// Opens the window, which asks at once.
+	public void open(IUIApplication system) {
+		State<string> said = self.said;
+		Window window = UI.window("Asking", 560.0, 360.0).body(UI.column([UI.label(() => said.value)]));
+		OpenedWindow place = system.openWindow(window.title, window.width, window.height);
+		UISession session = UISession.withBackend(place.backend, place.size.width, place.size.height, place.refreshHz, place.capture, place.theme, place.scale, isApple = false, commands = Commands());
+		self.opened = session;
+		window.mount(session.host);
+		session.sync();
+		place.backend.attachSession(session);
+		place.backend.showWindow();
+		self.ask();
+	}
+
+	private Question ask() {
+		Question question = Question("Save the changes?", "They're lost if you don't.", [Answer("Don't Save", AnswerRole.Destroys), Answer("Cancel", AnswerRole.Cancel), Answer("Save")], (place) => {
+			@weak(self)?.take(place);
+		});
+		self.opened?.ask(question);
+		return question;
+	}
+
+	private void take(i64 place) {
+		self.count += 1;
+		self.said.value = f"{self.said.peek()} {place}";
+		if (self.count < 3) {
+			self.ask();
+		} else if (self.count == 3) {
+			self.ask().answer(1);
+		}
+	}
+
+	public void close() {
+		self.opened?.closeAtOnce();
+	}
+}

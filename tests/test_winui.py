@@ -1,6 +1,6 @@
-"""Windows of WinUI 3 that use themselves as a person does: `tests/winui_settings` with a list and with controls of several sizes, and
-`tests/winui_look`, what a screen reader gets of `tests/winui_spoken`, and the menu in `tests/winui_menu`. All are built here. They run only where BTRC_WINUI=yes says that the
-runtime of the Windows App SDK is installed and its licence is accepted.
+"""Windows of WinUI 3 that use themselves as a person does: `tests/winui_settings` with a list and with controls of several sizes,
+`tests/winui_look`, what a screen reader gets of `tests/winui_spoken`, the menu in `tests/winui_menu` and the questions of `tests/winui_asking`.
+All are built here. They run only where BTRC_WINUI=yes says that the runtime of the Windows App SDK is installed and its licence is accepted.
 
 From the repository root:
     env PYTHONPATH=.:tests:engine/python python3 -B -m unittest tests/test_winui.py
@@ -53,6 +53,9 @@ class TestWinUI(unittest.TestCase):
 
     def test_a_slider_has_its_menu(self) -> None:
         self._use("winui_menu", "the slider has its menu")
+
+    def test_the_answers_to_a_question(self) -> None:
+        self._use("winui_asking", "each answer gets back")
 
 
 if __name__ == "__main__":

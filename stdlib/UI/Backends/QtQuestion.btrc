@@ -1,0 +1,69 @@
+//! QtQuestion: the question of a window as Qt's own `QMessageBox`.
+
+import Library.Interop.Qt.Qt;
+import Library.UI.Backends.QtControls;
+import Library.UI.Qt.Classes;
+import Library.UI.Question;
+import Library.UI.Tree.Values;
+
+/// What `QMessageBox` sorts its buttons by, so that they stand as the desktop has them.
+const i32 ACCEPT_ROLE = 0;
+const i32 REJECT_ROLE = 1;
+const i32 DESTRUCTIVE_ROLE = 2;
+
+/// The question that a window has now.
+class QtQuestion {
+	private const Qt qt;
+	private QMessageBox? box = null;
+
+	QtQuestion(Qt qt) {
+		self.qt = qt;
+	}
+
+	/// Shows `question` over `window` and returns at once.
+	void show(Question question, QWidget window) {
+		QMessageBox box = makeQMessageBox(self.qt, window);
+		box.setText(question.title);
+		box.setInformativeText(question.text);
+		Vector<QPushButton?> buttons = [];
+		for answer in question.answers {
+			i32 role = answer.role == AnswerRole.Cancel ? REJECT_ROLE : answer.role == AnswerRole.Destroys ? DESTRUCTIVE_ROLE : ACCEPT_ROLE;
+			buttons.push(box.addButton(withoutMarks(answer.label), role));
+		}
+		i64? usual = question.usualPlace;
+		if (usual != null) {
+			box.setDefaultButton(buttons[usual]);
+		}
+		i64? cancel = question.cancelPlace;
+		if (cancel != null) {
+			box.setEscapeButton(buttons[cancel]);
+		}
+		for (i64 place = 0; place < buttons.length; place += 1) {
+			i64 chosen = place;
+			buttons[place]?.onClicked((bool _isChecked) => {
+				@weak(self)?.answer(question, chosen);
+			});
+		}
+		self.box = box;
+		box.open();
+	}
+
+	private void answer(Question question, i64 place) {
+		self.close();
+		try {
+			question.answer(place);
+		} catch (IError error) {
+			tellOfError(error);
+		}
+	}
+
+	/// Takes the box away without an answer, if there is one.
+	@noThrow void close() {
+		QMessageBox? box = self.box;
+		self.box = null;
+		try {
+			box?.hide();
+			box?.deleteLater();
+		} catch (IError ignored) {}
+	}
+}

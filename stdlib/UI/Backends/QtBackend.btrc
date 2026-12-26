@@ -9,13 +9,14 @@ import Library.Core.Time.Clock;
 import Library.Geometry.{Point, Rect};
 import Library.Image.Color;
 import Library.Interop.Qt.{Qt, QtSpeech};
-import Library.UI.Backends.{QtControls, QtInput, QtKeys, QtLook, QtMenus, QtPeers, QtPictures, QtText, QtWindow, UIBackend};
+import Library.UI.Backends.{QtControls, QtInput, QtKeys, QtLook, QtMenus, QtPeers, QtPictures, QtQuestion, QtText, QtWindow, UIBackend};
 import Library.UI.ControlCatalog;
 import Library.UI.FrameBuffer;
 import Library.UI.Inspection;
 import Library.UI.Items.ShownItem;
 import Library.UI.Layout.{FormLook, TextMeasurer, ViewLook};
 import Library.UI.Qt.{Classes, Raw};
+import Library.UI.Question;
 import Library.UI.Services.Menu;
 import Library.UI.Theme;
 import Library.UI.ThemeCatalog;
@@ -31,7 +32,7 @@ const f64 RING_WIDTH = 2.0;
 const f64 NANOS_IN_A_SECOND = 1000000000.0;
 
 /// The views of one window of Qt.
-public class QtBackend implements IUIBackend, IFrameCapture {
+public class QtBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 	const QtWindow window;
 	private const Qt qt;
 	private const QtColors colors;
@@ -41,6 +42,7 @@ public class QtBackend implements IUIBackend, IFrameCapture {
 	private const QtPictures pictures;
 	private const QtInput input;
 	private const QtFilter filter;
+	private const QtQuestion question;
 	private const HandleMap<View, QtPeer> peers = HandleMap<View, QtPeer>();
 	/// The nodes of the controls, by the addresses of their widgets.
 	private const Map<u64, Handle<View>> nodes = {};
@@ -74,6 +76,7 @@ public class QtBackend implements IUIBackend, IFrameCapture {
 		self.pictures = QtPictures(qt, colors, fonts);
 		self.input = QtInput(qt);
 		self.filter = QtFilter(qt);
+		self.question = QtQuestion(qt);
 		self.scale = window.scale;
 		self.barRoom = barRoomOf(window.whole);
 		self.desktop = theme;
@@ -674,7 +677,7 @@ public class QtBackend implements IUIBackend, IFrameCapture {
 			if (isControl) {
 				peer.core.setEnabled(isOn);
 			}
-			self.fade(peer, tree.opacityOf(handle) * (isOn || isControl ? 1.0 : QT_DISABLED_OPACITY));
+			peer.fade(self.qt, tree.opacityOf(handle) * (isOn || isControl ? 1.0 : QT_DISABLED_OPACITY));
 		}
 		if ((dirtyMask & PROP_BIT_Z_INDEX) != 0) {
 			peer.order = tree.zIndexOf(handle);
@@ -696,31 +699,9 @@ public class QtBackend implements IUIBackend, IFrameCapture {
 			self.showFocus(tree, handle);
 		}
 		if ((dirtyMask & PROP_BIT_LAYOUT) != 0) {
-			self.leave(peer, tree.isLeaving(handle));
+			peer.leave(tree.isLeaving(handle));
 			self.syncScroll(tree, handle, peer);
 		}
-	}
-
-	/// A view that goes is seen until it has faded, and gets nothing from a person any more.
-	private void leave(QtPeer peer, bool isLeaving) {
-		if (isLeaving != peer.isLeaving) {
-			peer.isLeaving = isLeaving;
-			peer.view.setAttribute(QtWidgetAttribute.WA_TransparentForMouseEvents, isLeaving);
-		}
-	}
-
-	private void fade(QtPeer peer, f64 opacity) {
-		QGraphicsOpacityEffect? effect = peer.effect;
-		if (effect == null) {
-			if (opacity >= 1.0) {
-				return;
-			}
-			effect = makeQGraphicsOpacityEffect(self.qt);
-			peer.view.setGraphicsEffect(effect);
-			peer.effect = effect;
-		}
-		effect.setOpacity(opacity);
-		effect.setEnabled(opacity < 1.0);
 	}
 
 	/// Has the box behind a view, and the picture in it, drawn again with the colors of now.
@@ -930,12 +911,12 @@ public class QtBackend implements IUIBackend, IFrameCapture {
 		}
 	}
 
-	/// Tells the session where a person has scrolled a scroll view, and shows at once what is seen there.
 	/// Scrolls `node` by `by` points as the wheel, a fling and its bar do, for a test.
 	public void turnBar(Handle<View> node, f64 by) {
 		self.peers[node].scroll?.turn(by);
 	}
 
+	/// Tells the session where a person has scrolled a scroll view, and shows at once what is seen there.
 	private void followScroll(Handle<View> node) {
 		QtPeer? peer = self.peers[node];
 		QtScroll? scroll = peer.scroll;
@@ -971,11 +952,22 @@ public class QtBackend implements IUIBackend, IFrameCapture {
 		});
 	}
 
+	public bool showQuestion(Question question) {
+		self.ensureOpen();
+		self.question.show(question, self.window.whole);
+		return true;
+	}
+
+	@noThrow public void closeQuestion() {
+		self.question.close();
+	}
+
 	@closes @noThrow public void close() {
 		if (self.isClosed) {
 			return;
 		}
 		self.isClosed = true;
+		self.question.close();
 		self.filter.backend = null;
 		try {
 			self.qt.whenReady(self.window.handle, null);

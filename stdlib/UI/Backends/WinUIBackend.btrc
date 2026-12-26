@@ -10,11 +10,12 @@ import Library.Core.Collections.{Handle, HandleMap};
 import Library.Geometry.{Point, Rect};
 import Library.Image.Color;
 import Library.Interop.WindowsRuntime.RuntimeObject;
-import Library.UI.Backends.{UIBackend, Win32Backend, Win32Controls, Win32Frames, Win32Look, Win32Menus, Win32Palette, Win32Program, Win32Text, WinUIAccent, WinUIAnswers, WinUIBar, WinUIControls, WinUIInput, WinUILook, WinUIMeasures, WinUIMenus, WinUIPeers, WinUIPictures, WinUIReading, WinUIViews, WinUIWindow};
+import Library.UI.Backends.{UIBackend, Win32Backend, Win32Controls, Win32Frames, Win32Look, Win32Menus, Win32Palette, Win32Program, Win32Text, WinUIAccent, WinUIAnswers, WinUIBar, WinUIControls, WinUIInput, WinUILook, WinUIMeasures, WinUIMenus, WinUIPeers, WinUIPictures, WinUIQuestion, WinUIReading, WinUIViews, WinUIWindow};
 import Library.UI.ControlCatalog;
 import Library.UI.FrameBuffer;
 import Library.UI.Inspection;
 import Library.UI.Layout.{FormLook, LayoutAlign, TextMeasurer, ViewLook};
+import Library.UI.Question;
 import Library.UI.Services.Menu;
 import Library.UI.Theme;
 import Library.UI.ThemeCatalog;
@@ -30,15 +31,13 @@ const u64 PICTURE_BITS = PROP_BIT_IMAGE | PROP_BIT_ICON | PROP_BIT_FOREGROUND | 
 const f64 SAME_SPOT = 0.01;
 
 /// The views of one window of WinUI.
-public class WinUIBackend implements IUIBackend, IFrameCapture {
+public class WinUIBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 	const WinUIWindow window;
 	private const Win32Program program;
 	private const WinUIViews views;
 	private const WinUIAccent accent;
 	private const WinUIMenus menus;
 	private const HandleMap<View, WinUIPeer> peers;
-	/// The pictures that have to be drawn again.
-	private const Vector<Handle<View>> stale = [];
 	private const Win32TextMeasurer labelTexts;
 	private const WinUIMeasures sizes;
 	private const Win32Palette colors;
@@ -59,6 +58,7 @@ public class WinUIBackend implements IUIBackend, IFrameCapture {
 	private Point? clicked = null;
 	private f64 scale;
 	private WinUIBar? bar = null;
+	private const WinUIQuestion question = WinUIQuestion();
 	/// What the window's view tells the session.
 	private const RuntimeHandlers handlers = RuntimeHandlers();
 	private bool isResizing = false;
@@ -85,7 +85,7 @@ public class WinUIBackend implements IUIBackend, IFrameCapture {
 		self.controls = controls;
 		self.answers = WinUIAnswers(peers, controls);
 		self.reading = WinUIReading(peers, views, controls);
-		self.pictures = WinUIPictures(program, texts, colors);
+		self.pictures = WinUIPictures(views, program, texts, colors);
 		self.scale = window.scale;
 		self.frames = Win32Frames(bell, number, window.refreshRate || RATE_WITHOUT_DISPLAY);
 		self.showTheme(theme);
@@ -761,8 +761,7 @@ public class WinUIBackend implements IUIBackend, IFrameCapture {
 	}
 
 	private void markPicture(Handle<View> node, WinUIPeer peer) {
-		if (peer.isPicture && !self.stale.contains(node)) {
-			self.stale.push(node);
+		if (peer.isPicture && self.pictures.mark(node)) {
 			self.askForFrame();
 		}
 	}
@@ -773,27 +772,10 @@ public class WinUIBackend implements IUIBackend, IFrameCapture {
 		if (tree == null || self.isClosed || self.window.isClosed) {
 			return;
 		}
-		for node in self.stale {
-			WinUIPeer? peer = self.peers[node];
-			Image? image = peer == null ? null : peer.core as Image?;
-			if (peer != null && image != null && tree.isValid(node)) {
-				self.drawPicture(tree, node, peer, image);
-			}
-		}
-		self.stale.clear();
+		self.pictures.drawMarked(tree, self.peers, self.scale);
 		if (self.isFocusLeft) {
 			self.isFocusLeft = false;
 			self.giveKeys();
-		}
-	}
-
-	private void drawPicture(ViewTree tree, Handle<View> node, WinUIPeer peer, Image image) {
-		i64 width = i64(Math.round(peer.rect.width * self.scale));
-		i64 height = i64(Math.round(peer.rect.height * self.scale));
-		peer.drawnWidth = width;
-		peer.drawnHeight = height;
-		if (width > 0 && height > 0) {
-			self.views.setPixels(image, width, height, self.pictures.draw(tree, node, width, height, self.scale));
 		}
 	}
 
@@ -975,11 +957,22 @@ public class WinUIBackend implements IUIBackend, IFrameCapture {
 		});
 	}
 
+	public bool showQuestion(Question question) {
+		self.ensureOpen();
+		XamlRoot? root = self.window.root.xamlRoot;
+		return root != null && self.question.show(question, root, self.window.theme);
+	}
+
+	@noThrow public void closeQuestion() {
+		self.question.close();
+	}
+
 	@closes @noThrow public void close() {
 		if (self.isClosed) {
 			return;
 		}
 		self.isClosed = true;
+		self.question.close();
 		self.frames.close();
 		try {
 			for peer in self.peers.slots {
