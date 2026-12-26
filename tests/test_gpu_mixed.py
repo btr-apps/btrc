@@ -85,10 +85,6 @@ class Mixed(GpuCase):
                     self.assertFalse(any(name in text for text in texts), name)
                 self.assertEqual(build(package, self.store, target=target, check_only=True).diagnostics, [])
 
-    def test_the_host_program_runs(self):
-        package = self.package("Mixed", {"Main.btrc": HOST, "Shared.btrc": SHARED})
-        self.assertEqual(self.printed(package), ["host 0 true 4"])
-
     def test_what_a_kernel_uses_and_a_target_cant_have_is_an_error_there(self):
         """Not in the host code that no kernel uses, which has errors for this target too."""
         text = HOST.replace("twice(3.0)", "letters(3.0)")

@@ -1,0 +1,15 @@
+//! What a FLAC file may become in memory.
+
+import Library.Audio.FLACCodec;
+import Library.Testing.Expect;
+
+@test void aFlacFileGetsNoMoreMemoryThanItsReaderAllows() {
+	MemoryRange<u8> silence = FLACCodec.encode(FLACAudio(48000, 16, [MemoryRange.allocate<i32>(1024)]));
+	Expect.equal(FLACCodec.decode(silence, 16384).frameCount, 1024);
+	try {
+		FLACCodec.decode(silence, 512);
+	} catch (FormatError refused) {
+		return;
+	}
+	Expect.fail("1024 frames fit in 512 bytes");
+}
