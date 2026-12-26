@@ -101,12 +101,10 @@ __declspec(dllexport) extern const char* const D3D12SDKPath = @PATH@;
 
 
 def add_debug_layer(app: Path, name: str) -> None:
-    """Gives the program `name` in `app` the module `<name>.DebugLayer`."""
+    """Gives the program `name` in `app` the module `<name>.DebugLayer`, and `agility.c`, which the link has to take along."""
     if agility := os.environ.get("BTRC_AGILITY_SDK"):
         version, path = agility.split(maxsplit=1)
         (app / "agility.c").write_text(AGILITY_SRC.replace("@VERSION@", str(int(version))).replace("@PATH@", json.dumps(path)))
-        with (app / "btrc.toml").open("a") as manifest:
-            manifest.write('\n[[native.libraries]]\nos = ["windows"]\nsources = ["agility.c"]\n')
     (app / "DebugLayer.btrc").write_text(LAYER_SRC.replace("@APP@", name).replace("@TOLD@", TOLD))
     with (app / "btrc.toml").open("a") as manifest:
         manifest.write(LAYER_TOML.replace("@APP@", name))
