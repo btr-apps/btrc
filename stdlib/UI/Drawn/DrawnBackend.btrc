@@ -39,6 +39,8 @@ public class DrawnBackend implements IUIBackend, IFrameCapture {
 	private const DrawnControls controls;
 	private const DrawnTexts measurer;
 	private const TextSetter setter;
+	/// The backend of the system that this window is in, or null in a test. It knows the colors that a person has chosen for more contrast.
+	private const IUIBackend? system;
 	private const SoftwarePainter painter = SoftwarePainter();
 	@weak private UISession? session = null;
 	private f64 width;
@@ -64,14 +66,16 @@ public class DrawnBackend implements IUIBackend, IFrameCapture {
 	/// Called when the window needs a frame.
 	public @noThrow @ui Function<void()>? onFrameAsked = null;
 
-	/// An app gives all its windows the same `letters`, since those keep the fonts.
-	public DrawnBackend(DrawnTheme theme, f64 width, f64 height, f64 scale = 2.0, ThemeMode mode = ThemeMode.Light, Person person = Person(), TextSetter? letters = null) {
+	/// An app gives all its windows the same `letters`, since those keep the fonts. A window of a real system also names the backend of that
+	/// `system`: without it, a person who wants more contrast gets the theme's colors for that, and not their own.
+	public DrawnBackend(DrawnTheme theme, f64 width, f64 height, f64 scale = 2.0, ThemeMode mode = ThemeMode.Light, Person person = Person(), TextSetter? letters = null, IUIBackend? system = null) {
 		self.theme = theme;
 		self.mode = mode;
 		self.width = width;
 		self.height = height;
 		self.scale = scale;
-		Appearance appearance = Appearance(theme, person);
+		self.system = system;
+		Appearance appearance = Appearance(theme, person, system);
 		self.appearance = appearance;
 		TextSetter setter = letters || TextSetter();
 		self.setter = setter;
@@ -90,7 +94,7 @@ public class DrawnBackend implements IUIBackend, IFrameCapture {
 
 	/// Takes what the person has chosen in the system now.
 	public void usePerson(Person person) {
-		self.useAppearance(Appearance(self.theme, person));
+		self.useAppearance(Appearance(self.theme, person, self.system));
 		self.session?.followPerson();
 	}
 
@@ -109,7 +113,7 @@ public class DrawnBackend implements IUIBackend, IFrameCapture {
 		DrawnTheme? drawn = theme as DrawnTheme?;
 		if (drawn != null && drawn !== self.theme) {
 			self.theme = drawn;
-			self.useAppearance(Appearance(drawn, self.appearance.person));
+			self.useAppearance(Appearance(drawn, self.appearance.person, self.system));
 		}
 	}
 
@@ -611,6 +615,10 @@ public class DrawnBackend implements IUIBackend, IFrameCapture {
 		}
 		ControlHost host = session.host;
 		Point? at = self.pointer;
+		if (at != null) {
+			// The lights in the controls follow it. Without a pointer they go out where it was last.
+			self.controls.rows.pointer = f32x2(f32(at.x), f32(at.y));
+		}
 		self.controls.useScale(self.scale);
 		// Nothing is under a finger before it presses.
 		Handle<View> thumb = !self.held.isNone ? self.held : at == null || self.isFinger ? Handle() : self.thumbAt(host, at);

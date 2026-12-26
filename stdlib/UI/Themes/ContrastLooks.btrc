@@ -6,7 +6,7 @@ import Library.UI.Themes.Part;
 
 /// The colors of one piece in one state, by what they're for. Null is no ground, or no line. In a contrast theme `Canvas` is the window and
 /// `Surface` a button, `TextPrimary` is on both, `Accent` is what is chosen with `AccentForeground` on it, and what is disabled has
-/// `TextSecondary`.
+/// `TextSecondary`, for which `Appearance` takes a darker gray unless the system says a color.
 struct ContrastLook {
 	const Ink? ground;
 	const Ink text;

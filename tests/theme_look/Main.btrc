@@ -11,7 +11,7 @@
 //! - `hover`, `pressed` or `focus`: every control as it looks with the pointer over it, pressed, or reached with Tab, in `SoMa-focus-light.png`.
 //! - `typing`: every field as it looks while somebody types into it, with a caret or with a word that is selected.
 //! - `scripts`: texts in Chinese, Arabic and others, whose letters come from the system.
-//! - `layers`: two menus, a question and a list, in one picture.
+//! - `layers`: two menus, a question and a list that lie over the window, in one picture.
 //! - `contrast`: for a person who wants more contrast, in `SoMa-contrast.png`.
 //! - `large`: with texts one and a half times as large, in `SoMa-large-light.png`.
 
@@ -133,6 +133,9 @@ void main() {
 			} else {
 				picture(folder, theme, isWay ? f"{theme}-{way}-{name}" : f"{theme}-{name}", mode, isState(way) || way == "scripts" ? way : "", Person(textSize = way == "large" ? 1.5 : 1.0));
 			}
+		}
+		if (!isWay) {
+			picture(folder, theme, f"{theme}-contrast", ThemeMode.HighContrast, person = Person(moreContrast = true));
 		}
 	}
 }

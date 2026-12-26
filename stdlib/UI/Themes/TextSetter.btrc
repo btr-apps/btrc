@@ -184,7 +184,7 @@ public class TextSetter {
 	/// The font of `source` at a weight and a cut. While that is made, it's the one of `family` that is nearest to it, or null without any.
 	@ui private FontFace? faceFor(FontFamily family, FontSource source, f64 axis, f64 cut) {
 		FontFace? nearest = null;
-		f64 least = Math.infinity();
+		f64 least = Math.inf();
 		bool isAsked = false;
 		for face in self.faces {
 			FontFace? made = face.face;
