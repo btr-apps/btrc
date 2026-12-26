@@ -296,22 +296,27 @@ void main() {
 		Console.print(Math.round(loudest * 100.0));
 		Console.print(texts(session).contains("No take yet"));
 		session.commands.press("record");
-		frames(session, devices, "a second on the disk", () => texts(session).contains("Recording 1 s"));
+		// These devices play faster than the clock, so on a busy computer the window can go from 0 s to 2 s.
+		frames(session, devices, "a second on the disk", () => texts(session).contains("Recording ") && !texts(session).contains("Recording 0 s"));
 		session.commands.press("record");
-		frames(session, devices, "the file", () => texts(session).contains("Saved 1 s"));
+		frames(session, devices, "the file", () => texts(session).contains("Saved "));
 		IAudioReader reader = openAudio(AudioFileBytes(f"{folder}/Take 1.wav"));
 		MemoryRange<f32> heard = MemoryRange.allocate<f32>(reader.frameCount);
 		reader.read([heard], 0, reader.frameCount);
 		loudest = 0.0;
 		for sample in heard { loudest = Math.max(loudest, sample); }
-		Console.print(f"{reader.channels} {reader.frameCount > 48000} {Math.round(loudest * 100.0)}");
+		Console.print(f"{reader.channels} {Math.round(loudest * 100.0)} {texts(session).contains(f"Saved {reader.frameCount / 48000} s")} {reader.frameCount}");
 		session.commands.press("play");
 		frames(session, devices, "silence", () => !texts(session).contains(" ms"));
 	});
 }
 """, imports=APP)
         self.assertRegex(lines[0], r"Virtual virtual to Virtual virtual, \d+\.\d ms$")
-        self.assertEqual(lines[1:], ["29", "true", "2 true 29"])
+        self.assertEqual(lines[1:3], ["29", "true"])
+        said, frames = lines[3].rsplit(" ", 1)
+        self.assertEqual(said, "2 29 true")
+        # The window says "1 s" from the 48,000th frame on, which is also the end of a part of the file and of a block.
+        self.assertGreaterEqual(int(frames), 48000)
 
 
 if __name__ == "__main__":
