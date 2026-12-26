@@ -384,7 +384,8 @@ def verify(modules: list[tuple[str, str, dict]], language) -> list[tuple[str, st
                            f"without this restriction and drop it there")
             what, call = broken(*last[:2], forbid, forbid in shared)[0]
             helps = advice(language, who[2], forbid)
-            if [f"{WRITE}{key[0]}.{key[1]}", 0] in nodes.get(key, {}).get("direct", ()):  # a static field
+            if covers((forbid,), language.waits) and [f"{WRITE}{key[0]}.{key[1]}", 0] in nodes.get(key, {}).get(
+                    "direct", ()):  # a static field
                 helps = (f": '{key[1]}' is made when it's first used, and another thread may be making it then: read "
                          f"it before, and give this code the object in a variable or a field")
             elif at := next((at for at, each in enumerate(chain) if each.startswith(CALLED_BY_C)), 0):
