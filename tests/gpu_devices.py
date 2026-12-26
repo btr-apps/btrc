@@ -18,6 +18,10 @@ from pathlib import Path
 from typing import NamedTuple
 
 import shared_tools  # noqa: F401
+from gpu_expected import is_expected
+
+# The GPU that runs the shaders of a target.
+KINDS = {"metal": "metal", "ptx": "cuda", "spirv": "vulkan"}
 
 
 class Texture(NamedTuple):
@@ -156,7 +160,7 @@ def cuda_function(api, text: bytes, kernel: str) -> tuple[C.c_void_p, str]:
 def ptx_errors(text: str, kernel: str) -> str:
     """What NVIDIA's driver says is wrong with PTX: nothing without a driver."""
     if (made := cuda_device()) is None:
-        return ""
+        return "found no NVIDIA driver with CUDA" if is_expected("cuda") else ""
     try:
         return cuda_function(made[0], text.encode(), kernel)[1]
     finally:
