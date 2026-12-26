@@ -1,179 +1,49 @@
 //! WebAudioBackend: sound in a page of a browser, through Web Audio.
 //!
-//! A browser gives sound to a page's own thread alone. A program without other threads runs there, as every app with a window does. It makes
-//! its blocks on that thread, and a queue on the browser's audio thread has the next ones, so a page that is busy for longer than the
-//! queue lasts has a gap. A program with threads runs beside the page and gets an error that says so.
+//! A browser gives sound to the page's own thread alone, and what it calls for each block has to be a script on its audio thread. Which of
+//! two ways a program gets depends on the processor that it's built for:
 //!
-//! A browser lists devices with their names only to a page that may record, and until then there are the default ones.
+//! - A program with threads (`wasm32_threads`) runs beside the page. The browser's audio thread calls the program itself for each block of
+//!   128 frames, in the memory that all its threads share. Nothing waits in between, and a busy page or a busy program makes no gap.
+//! - A program with one thread (`wasm32`) runs on the page's thread, as every app with a window does. It makes its blocks there, and a
+//!   queue on the browser's audio thread has the next ones, so a page that is busy for longer than the queue lasts has a gap.
+//!
+//! In both, the sound waits until a person has clicked or pressed a key in the page, because a browser lets it play only then.
 
-import Library.Audio.Devices.{AudioDevice, AudioPurpose, AudioSystemEvents, DeviceBackend, WebAudioPage, WebAudioStream, WebContext};
-import Library.Audio.Devices.Web.RawWebAudio;
-import Library.Core.Data.JSON;
-import Library.Core.Memory.Runtime;
+import Library.Audio.Devices.{AudioDevice, AudioSystemEvents, DeviceBackend, WebAudioStream, WebSound};
+import Library.Core.Concurrency.{Atomic, ThreadBound};
+import Library.Interop.Web.PageThread;
 
-/// A browser asks for so many frames at a time.
-const i64 WEB_BLOCK = 128;
-
-/// What a browser calls the device that it uses by itself, and Chrome the one for calls. Both are other names of a device in the list.
-const string DEFAULT_DEVICE = "default";
-const string CALL_DEVICE = "communications";
-
-/// How long an open microphone waits for the stream that asked for it.
-const i32 UNTAKEN_MILLIS = 5000;
-
-/// The browser's name for a no of the person's.
-const string NOT_ALLOWED = "NotAllowedError";
-
-/// A device as the browser lists it.
-struct WebDevice {
-	string id;
-	string name;
-	bool isInput;
-}
-
-class WebAudioBackend implements IAudioDeviceBackend, IAudioSystemEvents, IMicrophoneAccess, IWebSound {
+/// Any thread can have it. Everything of the browser's happens on the page's thread, which the others wait for.
+class WebAudioBackend implements IAudioDeviceBackend, IAudioSystemEvents, IMicrophoneAccess {
 	public const AudioBackendKind kind = AudioBackendKind.WebAudio;
 	private const AudioSystemNews news;
-	private const WebPermit permit;
-	private const WebPatience patience = WebPatience();
-	/// The contexts by their keys. The first is the default device's at its own rate.
-	private Map<string, WebContext> contexts = {};
-	private Vector<WebDevice> listed = [];
-	private WebAnswer? listing = null;
-	/// What the browser was asked for and hasn't answered yet: microphones by their keys, and the question alone under "".
-	private Map<string, WebAnswer> asking = {};
-	/// Who waits for the answer to the question alone.
-	private Vector<@realtime @send Function<void(MicrophoneAccess)>> answering = [];
-	private WebAnswer? looking = null;
-	private OnPageEvent? changed = null;
-	private MicrophoneAccess access = MicrophoneAccess.Undecided;
-	/// The microphones that the browser has opened for streams that come next, by the device and the purpose. One that no stream has
-	/// taken after `UNTAKEN_MILLIS` is let go, since the browser shows that the page records for as long as it's there.
-	private Map<string, WebMicrophone> microphones = {};
-	private OnPageEvent? untaken = null;
-	private i32 lettingGo = 0;
-	/// Why the browser didn't open one, by the same keys, until the devices change.
-	private Map<string, string> missing = {};
+	private const WebAccess access;
+	private const ThreadBound<WebSound> sound;
+	/// Whether this page can have sound.
+	private const Atomic<bool> isThere = Atomic<bool>(false);
 
 	public WebAudioBackend() {
 		AudioSystemNews news = AudioSystemNews();
+		WebAccess access = WebAccess();
 		self.news = news;
-		self.permit = WebPermit(news);
-		self.permit.askFor(self);
+		self.access = access;
+		self.sound = ThreadBound<WebSound>(PageThread(), () => WebSound(news, access));
 	}
 
 	public string name { get => "Web Audio"; }
 
-	/// Throws if this page can't have sound.
-	private void require() {
-		if (Runtime.hasThreads()) {
-			throw AudioUnsupportedError("a browser gives sound only to the page's own thread, and a program with threads runs beside it: build it for the processor wasm32");
-		}
-		if (!Reflect_has(Page_globalThis(), "AudioContext")) {
-			throw AudioUnsupportedError("this browser has no Web Audio");
-		}
-		if (!hasContext("audioWorklet")) {
-			throw AudioUnsupportedError("a browser gives sound only to a page from a safe address, such as one with https");
-		}
-	}
-
-	public void resume() {
-		for _key, context in self.contexts {
-			context.resume();
-		}
-	}
-
-	private WebContext contextFor(f64 rate, string sink, bool isPatient) {
-		string key = f"{rate} {isPatient} {sink}";
-		WebContext? known = self.contexts[key];
-		if (known != null) {
-			return known;
-		}
-		WebContext made = WebContext(rate, sink, isPatient, self.permit);
-		self.contexts[key] = made;
-		return made;
-	}
-
-	/// The browser's own rate for the default device.
-	private WebContext standard { get => self.contextFor(0.0, "", false); }
-
 	public Vector<AudioDevice> devices() {
-		self.require();
-		self.listenToBrowser();
-		WebContext standard = self.standard;
-		f64 rate = standard.rate;
-		i64 count = Math.max(i64(AudioDestinationNode_maxChannelCount(AudioContext_destination(standard.context))), 1);
-		bool records = PageNavigator_mediaDevices(Page_navigator()) != null;
-		Vector<AudioDevice> found = [AudioDevice(DEFAULT_DEVICE, "Default", records ? channelsOf(1, rate, true) : AudioDeviceChannels.none(), channelsOf(count, rate, true))];
-		for each in self.listed {
-			AudioDeviceChannels channels = channelsOf(each.isInput ? 1 : 2, rate, false);
-			found.push(AudioDevice(each.id, each.name, each.isInput ? channels : AudioDeviceChannels.none(), each.isInput ? AudioDeviceChannels.none() : channels));
-		}
-		return found;
-	}
-
-	/// Hears from now on of devices that come and go, and of what the person allows.
-	private void listenToBrowser() {
-		MediaDevices? media = PageNavigator_mediaDevices(Page_navigator());
-		if (media == null || self.changed != null) {
-			return;
-		}
-		OnPageEvent changed = OnPageEvent((_event) => {
-			try {
-				@weak(self)?.list();
-			} catch (IError ignored) {}
-		});
-		self.changed = changed;
-		hearDevices(changed, media, "devicechange", false);
-		self.list();
-		Permissions? permissions = PageNavigator_permissions(Page_navigator());
-		if (permissions != null) {
-			self.looking = WebAnswer(Permissions_query(permissions, optionsOf({"name": JSONValue.Text("microphone")})), (state, _error) => {
-				if (state != null) {
-					@weak(self)?.noteState(Result_state(state) || "");
-				}
-			});
-		}
-	}
-
-	private void noteState(string state) {
-		self.access = state == "granted" ? MicrophoneAccess.Allowed : state == "denied" ? MicrophoneAccess.Refused : self.access;
-	}
-
-	/// Asks the browser for its devices.
-	private void list() {
-		self.missing.clear();
-		MediaDevices? media = PageNavigator_mediaDevices(Page_navigator());
-		if (media != null) {
-			self.listing = WebAnswer(MediaDevices_enumerateDevices(media), (devices, _error) => {
-				if (devices != null) {
-					@weak(self)?.noteDevices(devices);
-				}
-			});
-		}
-	}
-
-	private void noteDevices(Result devices) {
-		bool canChoose = hasContext("setSinkId");
-		Vector<WebDevice> listed = [];
-		for (i32 at = 0; true; at += 1) {
-			PageItem? each = Result_at(devices, at);
-			if (each == null) {
-				break;
-			}
-			string id = PageItem_deviceId(each) || "";
-			string name = PageItem_label(each) || "";
-			string kind = PageItem_kind(each) || "";
-			if (id != "" && name != "" && id != DEFAULT_DEVICE && id != CALL_DEVICE && (kind == "audioinput" || kind == "audiooutput" && canChoose)) {
-				listed.push(WebDevice(id, name, kind == "audioinput"));
-			}
-		}
-		self.listed = listed;
-		self.news.tell(AudioSystemEvent.Devices);
+		return self.sound.ask<Vector<AudioDevice>>((sound) => sound.value.devices());
 	}
 
 	public i64 deviceVersion() {
-		self.require();
+		if (!self.isThere.get()) {
+			self.isThere.set(self.sound.ask<bool>((sound) => {
+				sound.value.require();
+				return true;
+			}));
+		}
 		return self.news.changeCount;
 	}
 
@@ -189,153 +59,23 @@ class WebAudioBackend implements IAudioDeviceBackend, IAudioSystemEvents, IMicro
 	}
 
 	public DeviceStream open(DeviceRequest request) {
-		self.require();
 		if (request.exclusive) {
 			throw AudioUnsupportedError("a browser shares every audio device with other programs");
 		}
 		AudioDevice? output = request.output;
 		AudioDevice? input = request.input;
-		WebMicrophone? microphone = null;
-		if (input != null) {
-			string wanted = microphoneKey(input, request.purpose);
-			microphone = self.microphones[wanted];
-			self.microphones.remove(wanted);
-			string? error = self.missing[wanted];
-			if (error != null) {
-				throw error == NOT_ALLOWED ? AudioPermissionError("this page may not record") : StateError(f"the browser can't open '{input.name}': {error}");
-			}
-			if (microphone == null) {
-				self.openMicrophone(input, request.purpose);
-				throw StateError(f"the browser is opening '{input.name}'");
-			}
-		}
-		bool isPatient = isListenedTo(request.purpose) && input == null && request.bufferFrames == 0;
-		WebContext own = self.standard;
-		f64 rate = request.sampleRate == own.rate ? 0.0 : request.sampleRate;
-		string sink = output == null || output.id == DEFAULT_DEVICE ? "" : output.id;
-		WebContext context = self.contextFor(rate, sink, isPatient);
-		i64 block = Math.max((request.bufferFrames + WEB_BLOCK - 1) / WEB_BLOCK, isPatient ? 4 : 1) * WEB_BLOCK;
-		i64 outputs = output == null ? 0 : output.outputs.count;
-		if (outputs > 2) {
-			AudioDestinationNode_setChannelCount(AudioContext_destination(context.context), u32(outputs));
-		}
-		DeviceFormat format = DeviceFormat(sampleRate = context.rate, deviceRate = own.rate, inputChannels = input == null ? 0 : input.inputs.count, outputChannels = outputs, bufferFrames = block, maxFrames = block);
-		if (context.failure != "") {
-			throw StateError(context.failure);
-		}
-		WebQueue queue = WebQueue(context, format, isPatient, self.patience, microphone);
-		format.outputLatency = output == null ? 0 : queue.wanted + context.latency;
-		format.inputLatency = input == null ? 0 : block + context.latency;
-		return WebAudioStream(format, queue);
+		WebRequest wanted = WebRequest(output == null ? null : output.id, output == null ? 0 : output.outputs.count, input == null ? null : input.id, input == null ? "" : input.name, input == null ? 0 : input.inputs.count, request.sampleRate, request.bufferFrames, request.purpose);
+		WebLink link = WebLink();
+		return WebAudioStream(self.sound, link, self.sound.ask<WebOpened>((sound) => sound.value.open(wanted, link)));
 	}
 
-	/// Opens a microphone, which the browser does later. The streams that wait for it try again then.
-	private void openMicrophone(AudioDevice device, AudioPurpose purpose) {
-		string key = microphoneKey(device, purpose);
-		if (self.asking[key] != null) {
-			return;
-		}
-		bool isPlain = wantsPlainInput(purpose);
-		Map<string, JSONValue> wanted = {"echoCancellation": JSONValue.Bool(!isPlain), "noiseSuppression": JSONValue.Bool(!isPlain), "autoGainControl": JSONValue.Bool(!isPlain)};
-		if (device.id != DEFAULT_DEVICE) {
-			wanted["deviceId"] = JSONValue.Object({"exact": JSONValue.Text(device.id)});
-		}
-		self.askBrowser(key, wanted, (stream, error) => {
-			WebMicrophone? opened = stream == null ? null : WebMicrophone(stream);
-			WebAudioBackend? live = @weak(self);
-			if (live == null) {
-				return;
-			}
-			if (opened != null) {
-				live.microphones[key] = opened;
-				live.letGoLater();
-			} else {
-				live.missing[key] = error;
-			}
-			live.news.tell(AudioSystemEvent.Devices);
-		});
-	}
-
-	/// Lets go of the microphones that nobody has taken by then.
-	private void letGoLater() {
-		self.stopLettingGo();
-		OnPageEvent untaken = self.untaken || OnPageEvent((_event) => {
-			try {
-				@weak(self)?.letGo();
-			} catch (IError ignored) {}
-		});
-		self.untaken = untaken;
-		self.lettingGo = hearTicks(untaken, UNTAKEN_MILLIS);
-	}
-
-	private void letGo() {
-		self.stopLettingGo();
-		self.microphones.clear();
-	}
-
-	private void stopLettingGo() {
-		if (self.lettingGo != 0) {
-			Page_clearInterval(self.lettingGo);
-			self.lettingGo = 0;
-		}
-	}
-
-	/// Asks for a sound that records, under `key` until the browser has answered.
-	private void askBrowser(string key, Map<string, JSONValue> wanted, Function<void(Result?, string)> take) {
-		MediaDevices? media = PageNavigator_mediaDevices(Page_navigator());
-		if (media == null) {
-			throw AudioUnsupportedError("a browser lets only a page from a safe address record, such as one with https");
-		}
-		self.asking[key] = WebAnswer(MediaDevices_getUserMedia(media, optionsOf({"audio": JSONValue.Object(wanted)})), (stream, error) => {
-			WebAudioBackend? live = @weak(self);
-			if (live != null) {
-				live.asking.remove(key);
-				live.access = stream != null ? MicrophoneAccess.Allowed : error == NOT_ALLOWED ? MicrophoneAccess.Refused : live.access;
-			}
-			take(stream, error);
-		});
-	}
-
-	public MicrophoneAccess microphoneAccess { get => self.access; }
+	public MicrophoneAccess microphoneAccess { get => self.access.get(); }
 
 	/// The browser asks when a page wants a microphone, so this opens one and lets it go. From then on the devices have names.
 	public void askForMicrophone(@realtime @send Function<void(MicrophoneAccess)> answered) {
-		if (self.asking[""] == null) {
-			self.askBrowser("", {}, (stream, _error) => {
-				if (stream != null) {
-					endTracks(stream);
-				}
-				WebAudioBackend? live = @weak(self);
-				if (live != null) {
-					live.list();
-					Vector<@realtime @send Function<void(MicrophoneAccess)>> answering = live.answering;
-					live.answering = [];
-					for each in answering {
-						each(live.access);
-					}
-				}
-			});
-		}
-		self.answering.push(answered);
+		self.sound.ask<bool>((sound) => {
+			sound.value.askForMicrophone(answered);
+			return true;
+		});
 	}
-
-	~WebAudioBackend() {
-		self.changed?.close();
-		self.untaken?.close();
-		if (self.lettingGo != 0) {
-			try {
-				Page_clearInterval(self.lettingGo);
-			} catch (IError gone) {}
-		}
-	}
-}
-
-/// What a browser tells of a device: it brings each sound to the device's rate itself.
-AudioDeviceChannels channelsOf(i64 count, f64 rate, bool isDefault) {
-	Vector<AudioChannelPosition> positions = count == 1 ? [AudioChannelPosition.Mono] : [AudioChannelPosition.FrontLeft, AudioChannelPosition.FrontRight];
-	return AudioDeviceChannels(AudioDeviceChannels.numbered(count), AudioDeviceChannels.usualRates(8000.0, 96000.0), rate, WEB_BLOCK, WEB_BLOCK, i64(LONGEST_QUEUE_SECONDS * rate), isDefault, positions);
-}
-
-string microphoneKey(AudioDevice device, AudioPurpose purpose) {
-	return f"{device.id} {wantsPlainInput(purpose)}";
 }

@@ -20,8 +20,8 @@ symbols = [
 	"MediaDevices.getUserMedia", "MediaStreamAudioSourceNode.connect", "MediaStreamAudioSourceNode.disconnect",
 	"MessagePort.postMessage", "MessagePort.start", "Page.clearInterval", "Page.globalThis", "Page.navigator",
 	"PageClass.prototype", "PageItem.deviceId", "PageItem.kind", "PageItem.label", "PageItem.stop", "PageNavigator.mediaDevices",
-	"PageNews.data", "PageNavigator.permissions", "PageNavigator.userActivation", "Permissions.query", "Reflect.construct", "Reflect.get",
-	"Reflect.has", "Result.at", "Result.getTracks", "Result.name", "Result.state", "Result.toString", "URL.createObjectURL",
+	"PageNews.data", "PageNavigator.permissions", "PageNavigator.userActivation", "Permissions.query", "ProgramScope.hear",
+	"Reflect.construct", "Reflect.get", "Reflect.has", "Reflect.set", "Result.at", "Result.getTracks", "Result.name", "Result.state", "Result.toString", "URL.createObjectURL",
 	"UserActivation.hasBeenActive",
 ]
 
@@ -37,6 +37,23 @@ calls = [
 	{ name = "hearPermission", symbol = "Result.addEventListener", fn = "callback", ctx = "callbackContext" },
 	{ name = "hearPort", symbol = "MessagePort.addEventListener", fn = "callback", ctx = "callbackContext" },
 	{ name = "hearTicks", symbol = "Page.setInterval", fn = "callback", ctx = "callbackContext" },
+]
+
+# A block that the browser's audio thread asks for, in a program with threads. It gets -1 once nobody has the callback any more.
+[[native.bindings.callbacks]]
+name = "OnPageBlock"
+c-result = "int32_t"
+result = "i32"
+closed-value = "-1"
+realtime = true
+params = [
+	{ name = "samples", c-type = "float *", role = "view", view = "ForeignWriteView" },
+	{ name = "frames", c-type = "int32_t", type = "i32" },
+	{ name = "seconds", c-type = "double", type = "f64" },
+	{ name = "context", c-type = "void *", role = "context" },
+]
+calls = [
+	{ name = "scopeOf", symbol = "ProgramScope.constructor", fn = "block", ctx = "blockContext" },
 ]
 
 # What comes of a promise.

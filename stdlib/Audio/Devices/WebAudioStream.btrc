@@ -1,235 +1,78 @@
-//! WebAudioStream: a stream in a page. The app's callback runs on the page's thread, as everything of a program with a page does, and a
-//! queue on the browser's audio thread has the next blocks.
-//!
-//! So sound has no gap as long as nothing keeps the page's thread longer than the queue lasts. After a gap the queue is longer.
+//! WebAudioStream: a stream in a page of a browser. What the browser has of it is the page's, under a number: see `WebSound`.
 
-import Library.Audio.Devices.{AudioPurpose, DeviceBackend, WebAudioPage, WebContext, WebSoundQueue};
+import Library.Audio.Devices.{DeviceBackend, WebSound, WebSoundBlock};
 import Library.Audio.Devices.Web.RawWebAudio;
-import Library.Core.Bytes.Bytes;
-import Library.Core.Concurrency.{Atomic, AtomicSlot};
-import Library.Core.Data.JSON;
+import Library.Core.Concurrency.{Atomic, AtomicSlot, ThreadBound};
+import Library.Core.Memory.Runtime;
 import Library.Core.Time.Clock;
 
-/// How much sound waits at first, in seconds: for what somebody listens to, and for what answers a person. The second is a frame of a
-/// slow display.
-const f64 PATIENT_QUEUE_SECONDS = 0.1;
-const f64 QUICK_QUEUE_SECONDS = 0.02;
-
-/// The longest that a queue gets. A page that is busy for longer has gaps.
-const f64 LONGEST_QUEUE_SECONDS = 0.5;
-
-/// How much longer than at first the queues of this page have to be. Each gap doubles it.
-class WebPatience {
-	f64 factor { get; private set; } = 1.0;
-
-	WebPatience() {}
-
-	void grow() {
-		self.factor = Math.min(self.factor * 2.0, LONGEST_QUEUE_SECONDS / QUICK_QUEUE_SECONDS);
-	}
-}
-
-/// The queue of one stream in the browser, which plays to its end also after the stream has ended.
-class WebQueue extends WebContextUser {
-	private const WebContext context;
-	private const DeviceFormat format;
-	private const WebPatience patience;
-	private const bool isPatient;
-	private const WebMicrophone? microphone;
-	private const PageClass samples;
-	/// What the queue gets: a number and then the samples of one or more blocks.
-	private MemoryRange<f32> message;
-	private const OnPageEvent asked;
-	private AudioWorkletNode? node = null;
-	private MessagePort? port = null;
-	private MediaStreamAudioSourceNode? source = null;
-	/// Whether the context counts this queue.
-	private bool isInside = false;
-	/// Who makes the sound. The queue plays what it has when nobody does, and then rests.
+/// What the threads of the program, of the page and of the browser's sound have together of a stream.
+class WebLink {
+	/// Set before the first block.
+	private DeviceFormat format = DeviceFormat();
+	/// Who makes the sound. Whoever runs a block takes it out for that, and there is silence while nobody is there.
 	const AtomicSlot<DeviceCallback> callback = AtomicSlot<DeviceCallback>();
+	/// When what passes the context's clock at 0 is heard, on the system's clock, or 0 if the browser hasn't said, and how long a block is
+	/// on its way.
+	private const Atomic<i64> zero = Atomic<i64>(0);
+	private const Atomic<i64> delay = Atomic<i64>(0);
 	/// Whether the browser didn't take the script.
 	const Atomic<bool> isBroken = Atomic<bool>(false);
 
-	WebQueue(WebContext context, DeviceFormat format, bool isPatient, WebPatience patience, WebMicrophone? microphone) {
-		self.context = context;
+	WebLink() {}
+
+	/// The page has opened the stream.
+	@send void open(DeviceFormat format) {
 		self.format = format;
-		self.isPatient = isPatient;
-		self.patience = patience;
-		self.microphone = microphone;
-		self.samples = Reflect_get(Page_globalThis(), "Float32Array");
-		i64 longest = i64(LONGEST_QUEUE_SECONDS * format.sampleRate) + format.maxFrames;
-		self.message = MemoryRange.allocate<f32>(1 + longest * Math.max(format.outputChannels, 1));
-		self.asked = OnPageEvent((event) => {
-			try {
-				if (event != null) {
-					@weak(self)?.answer(PageNews_data(event).toBytes());
-				}
-			} catch (IError ignored) {}
-		});
-		context.whenReady(self);
 	}
 
-	/// Frames that should wait in the queue now.
-	i64 wanted {
-		get {
-			f64 seconds = Math.min((self.isPatient ? PATIENT_QUEUE_SECONDS : QUICK_QUEUE_SECONDS) * self.patience.factor, LONGEST_QUEUE_SECONDS);
-			return Math.max(i64(seconds * self.format.sampleRate), 2 * self.format.bufferFrames);
-		}
+	@send void setClock(i64 zero, i64 delay) {
+		self.delay.set(delay);
+		self.zero.set(zero);
 	}
 
-	override void onScript(bool isThere) {
-		if (!isThere) {
-			self.isBroken.set(true);
-			return;
-		}
-		i64 outputs = self.format.outputChannels;
-		JSONValue numbers = JSONValue.Object({
-			"inputs": JSONValue.Int(self.format.inputChannels), "outputs": JSONValue.Int(outputs), "block": JSONValue.Int(self.format.bufferFrames),
-			"longest": JSONValue.Int(i64(LONGEST_QUEUE_SECONDS * self.format.sampleRate)),
-		});
-		AudioWorkletNode node = AudioWorkletNode_constructor(self.context.context, SOUND_QUEUE, optionsOf({
-			"numberOfInputs": JSONValue.Int(self.format.inputChannels > 0 ? 1 : 0), "numberOfOutputs": JSONValue.Int(1),
-			"outputChannelCount": JSONValue.Array([JSONValue.Int(Math.max(outputs, 1))]), "processorOptions": numbers,
-		}));
-		MessagePort port = AudioWorkletNode_port(node);
-		self.node = node;
-		self.port = port;
-		hearPort(self.asked, port, "message", false);
-		MessagePort_start(port);
-		// A browser calls only what leads to a speaker. The output of a stream that only records is silent.
-		AudioWorkletNode_connect(node, AudioContext_destination(self.context.context));
-		WebMicrophone? microphone = self.microphone;
-		if (microphone != null) {
-			MediaStreamAudioSourceNode source = AudioContext_createMediaStreamSource(self.context.context, microphone.stream);
-			MediaStreamAudioSourceNode_connect(source, node);
-			self.source = source;
-		}
-		self.begin();
-	}
-
-	/// Fills the queue, so that the sound begins without a question.
-	void begin() {
-		if (self.port == null || self.callback.isEmpty) {
-			return;
-		}
-		if (!self.isInside) {
-			self.isInside = self.context.enter(self);
-		}
-		if (self.isInside) {
-			self.fill(self.format.outputChannels > 0 ? self.wanted : 0, 0.0, null);
-		}
-	}
-
-	/// Makes `frames` frames now.
-	void run(i64 frames) {
-		if (self.isInside) {
-			self.fill(frames, 0.0, null);
-		}
-	}
-
-	/// The queue has a question: how many frames, when they pass the context's clock, and how many gaps there were.
-	private void answer(MemoryRange<u8> question) {
-		if (question.length < QUEUE_NUMBERS * 8) {
-			return;
-		}
-		i64 frames = i64(Bytes.readF64LE(question, 0));
-		if (frames == 0) {
-			self.rest();
-			return;
-		}
-		i64 gaps = i64(Bytes.readF64LE(question, 16));
-		if (gaps > 0) {
-			self.patience.grow();
-		}
-		self.fill(frames, Bytes.readF64LE(question, 8), question.subrange(QUEUE_NUMBERS * 8, question.length - QUEUE_NUMBERS * 8), gaps);
-	}
-
-	/// Nothing is left to play, and nothing comes.
-	private void rest() {
-		if (self.isInside && self.callback.isEmpty) {
-			self.isInside = false;
-			self.context.leave(self);
-		}
-	}
-
-	/// Calls the callback for `frames` frames, and sends the queue what it gave. `seconds` is when the first of them passes the context's
-	/// clock, or 0. `heard` has what the microphone heard for them, or null for silence.
-	private void fill(i64 frames, f64 seconds, MemoryRange<u8>? heard, i64 gaps = 0) {
+	/// Handles one block on the browser's audio thread. Its first frame passes the context's clock at `seconds`. `samples` has the microphone's,
+	/// and behind them room for what is played.
+	@dsp @send i32 render(ForeignWriteView samples, i64 frames, f64 seconds) {
 		DeviceCallback? callback = self.callback.tryTake();
 		if (callback == null) {
-			self.send(0.0, 0);
-			return;
+			return BLOCK_IS_SILENT;
 		}
-		if (gaps > 0) {
-			callback.miss(gaps);
-		}
-		i64 inputs = self.format.inputChannels;
-		i64 outputs = self.format.outputChannels;
-		f64 rate = self.format.sampleRate;
-		i64 now = Clock.monotonicNanos();
-		i64 first = seconds == 0.0 ? 0 : self.context.heardAt(seconds);
-		i64 count = outputs == 0 ? frames : Math.min(frames, (self.message.length - 1) / outputs);
-		i64 done = 0;
-		while (done < count) {
-			i64 part = Math.min(count - done, self.format.maxFrames);
-			for (i64 i = 0; i < part * inputs; i += 1) {
-				i64 at = (done * inputs + i) * 4;
-				callback.input[i] = heard != null && at + 4 <= heard.length ? Bytes.readF32LE(heard, at) : 0.0;
-			}
-			i64 passed = i64(f64(done) / rate * 1000000000.0);
-			i64 recorded = inputs == 0 ? 0 : now - i64(f64(count) / rate * 1000000000.0) + passed;
-			callback.process(part, now, recorded, outputs == 0 || first == 0 ? 0 : first + passed);
-			for (i64 i = 0; i < part * outputs; i += 1) {
-				self.message[1 + done * outputs + i] = callback.output[i];
-			}
-			done += part;
-		}
+		i64 count = Math.min(frames, self.format.maxFrames);
+		i64 inputs = self.format.inputChannels * 4;
+		i64 outputs = self.format.outputChannels * 4;
+		i64 zero = self.zero.get();
+		i64 heard = zero == 0 ? 0 : zero + i64(seconds * 1000000000.0);
+		i64 now = zero == 0 ? Clock.monotonicNanos() : heard - self.delay.get();
+		i64 long = i64(f64(count) / self.format.sampleRate * 1000000000.0);
+		samples.copyBytesRangeAt(0, callback.inputBytes, 0, count * inputs);
+		callback.process(count, now, inputs == 0 ? 0 : now - long, outputs == 0 ? 0 : heard);
+		samples.writeBytesRangeAt(self.format.maxFrames * inputs, callback.outputBytes, 0, count * outputs);
 		self.callback.tryPut(callback);
-		self.send(f64(outputs > 0 ? self.wanted : self.format.bufferFrames), count * outputs);
+		return BLOCK_IS_MADE;
 	}
+}
 
-	/// Tells the queue how many frames should wait in it, and gives it the samples of the message.
-	private void send(f64 wanted, i64 samples) {
-		MessagePort? port = self.port;
-		if (port != null) {
-			self.message[0] = f32(wanted);
-			self.post(port, self.message.subrange(0, 1 + samples));
-		}
-	}
-
-	private void post(MessagePort port, MemoryRange<f32> message) {
-		MessagePort_postMessage(port, Reflect_construct(self.samples, Array_of(message)));
-	}
-
-	@send ~WebQueue() {
-		self.asked.close();
-		try {
-			MessagePort? port = self.port;
-			if (port != null) {
-				MemoryRange<f32> end = MemoryRange.allocate<f32>(1);
-				end[0] = -1.0;
-				self.post(port, end);
-			}
-			MediaStreamAudioSourceNode? source = self.source;
-			if (source != null) {
-				MediaStreamAudioSourceNode_disconnect(source);
-			}
-			AudioWorkletNode? node = self.node;
-			if (node != null) {
-				AudioWorkletNode_disconnect(node);
-			}
-		} catch (IError gone) {}
-	}
+/// A stream that a page has opened.
+struct WebOpened {
+	DeviceFormat format;
+	i64 number;
 }
 
 /// An open stream in a page.
 class WebAudioStream extends DeviceStream {
-	private WebQueue? queue;
+	private const ThreadBound<WebSound> sound;
+	private const WebLink link;
+	private const i64 number;
+	private bool isRunning = false;
+	private bool isClosed = false;
 
-	WebAudioStream(DeviceFormat format, WebQueue queue) {
-		super(format);
-		self.queue = queue;
-		self.urgent.set(false);
+	WebAudioStream(ThreadBound<WebSound> sound, WebLink link, WebOpened opened) {
+		super(opened.format);
+		self.sound = sound;
+		self.link = link;
+		self.number = opened.number;
+		self.urgent.set(Runtime.hasThreads());
 	}
 
 	@send ~WebAudioStream() {
@@ -237,32 +80,60 @@ class WebAudioStream extends DeviceStream {
 	}
 
 	@send override bool deviceIsLost() {
-		WebQueue? queue = self.queue;
-		return queue != null && queue.isBroken.get();
+		return self.link.isBroken.get();
 	}
 
 	public override void start(@exclusive DeviceCallback callback) {
-		WebQueue? queue = self.queue;
-		if (queue == null) {
+		if (self.isClosed) {
 			throw StateError("the page's sound is closed");
 		}
-		queue.callback.tryPut(callback);
-		queue.begin();
+		self.link.callback.tryPut(callback);
+		self.isRunning = true;
+		i64 number = self.number;
+		self.sound.tell((sound) => {
+			sound.value.begin(number);
+		});
 	}
 
-	/// The page can't wait, so the blocks of this time are made now.
+	/// A page without threads can't wait, so it makes the blocks of this time now.
 	override void letRun(i64 nanoseconds) {
-		self.queue?.run(Math.max(i64(f64(nanoseconds) / 1000000000.0 * self.format.sampleRate), 1));
+		if (Runtime.hasThreads()) {
+			Clock.sleepNanos(nanoseconds);
+			return;
+		}
+		i64 number = self.number;
+		i64 frames = Math.max(i64(f64(nanoseconds) / 1000000000.0 * self.format.sampleRate), 1);
+		self.sound.tell((sound) => {
+			sound.value.run(number, frames);
+		});
 	}
 
-	/// No block runs now, since the page's thread makes them all.
 	@exclusive @noThrow @send public override DeviceCallback? stop() {
-		WebQueue? queue = self.queue;
-		return queue == null ? null : queue.callback.tryTake();
+		if (!self.isRunning) {
+			return null;
+		}
+		self.isRunning = false;
+		DeviceCallback callback = takeBack(self.link.callback);
+		i64 number = self.number;
+		try {
+			self.sound.tell((sound) => {
+				sound.value.rest(number);
+			});
+		} catch (IError noMemory) {}
+		return callback;
 	}
 
 	@closes @noThrow @send public override void close() {
 		self.stop();
-		self.queue = null;
+		if (self.isClosed) {
+			return;
+		}
+		self.isClosed = true;
+		i64 number = self.number;
+		try {
+			self.sound.tell((sound) => {
+				sound.value.end(number);
+			});
+		} catch (IError noMemory) {}
 	}
 }

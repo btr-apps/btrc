@@ -37,6 +37,13 @@ public class Runtime {
 		return Thread.runBeside();
 	}
 
+	/// Whether the calling thread may sleep until another one wakes it. In a browser the page's own thread may not, and what would have to
+	/// wait there throws `ErrorKind.Unsupported`.
+	@noThrow @send public static bool canWait() {
+		AtomicCell<i32> cell = @cell(i32(0));
+		return Thread.wait(cell, 1, 1) >= 0;
+	}
+
 	/// How often live reload has brought newer code into this program since it started. It's -1 in a program that was built or started in
 	/// another way, whose code stays as it is.
 	@noThrow @realtime public static i64 patchCount() {

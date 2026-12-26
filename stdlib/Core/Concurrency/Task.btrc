@@ -45,15 +45,33 @@ class TaskThread {
 
 	/// Does the work of the thread, and keeps the error that ends it.
 	@send void run(@send Function<void()> work) {
-		self.ending.begin();
+		self.begin();
 		try {
 			work();
 		} catch (IError thrown) {
-			self.error.begin(thrown);
+			self.fail(thrown);
 		}
+		self.end();
+	}
+
+	/// The work begins on the calling thread, ends with an error, and has ended.
+	@noThrow @send void begin() {
+		self.ending.begin();
+	}
+
+	@send void fail(IError thrown) {
+		self.error.begin(thrown);
+	}
+
+	@noThrow @send void end() {
 		if ((self.add(TASK_ENDED) & TASK_DROPPED) != 0) {
 			self.finish();
 		}
+	}
+
+	/// Tells those who wait that the work has ended, on a thread that goes on after it.
+	@noThrow @send void endHere() {
+		self.ending.endHere();
 	}
 
 	/// Says that nothing can join the task any more. It goes on, and the program knows of it until it has ended.
