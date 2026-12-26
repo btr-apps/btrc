@@ -29,6 +29,7 @@ const i64 TARGET = 8;
 
 const u8 PIECES = 32;
 const u8 PLACES = 9;
+const i64 SCALES = 4;
 /// Along how many steps of a gradient the contrast is measured. The least one can be between its ends.
 const i64 GRADIENT_STEPS = 8;
 
@@ -119,22 +120,23 @@ public class Legibility {
 		}
 	}
 
-	/// Asks for one state in a window with the keys, in a part of it that hasn't got them, and in a window behind others.
+	/// Asks for one state in all sizes, and for the usual size also in a part of the window that hasn't got the keys and in a window behind
+	/// others. No color depends on two of these at once.
 	private void askWindows(Appearance shown, Piece piece, Part part) {
 		Part asked = part;
-		if (self.askPlaces(shown, piece, asked)) {
+		if (self.askPlaces(shown, piece, asked, SCALES)) {
 			return;
 		}
 		asked.hasKeys = false;
-		if (self.askPlaces(shown, piece, asked)) {
+		if (self.askPlaces(shown, piece, asked, 1)) {
 			return;
 		}
 		asked.isActive = false;
-		self.askPlaces(shown, piece, asked);
+		self.askPlaces(shown, piece, asked, 1);
 	}
 
-	/// Asks for one state in all places and sizes, and returns whether it has found a fault.
-	private bool askPlaces(Appearance shown, Piece piece, Part part) {
+	/// Asks for one state in all places and in so many `sizes`, and returns whether it has found a fault.
+	private bool askPlaces(Appearance shown, Piece piece, Part part, i64 sizes) {
 		Part asked = part;
 		for (u8 number = 0; number < PLACES; number += 1) {
 			Place place = Place(number);
@@ -142,8 +144,8 @@ public class Legibility {
 				continue;
 			}
 			asked.place = place;
-			for scale in [Scale.Regular, Scale.Small, Scale.Large, Scale.Huge] {
-				asked.scale = scale;
+			for (i64 size = 0; size < sizes; size += 1) {
+				asked.scale = size == 0 ? Scale.Regular : size == 1 ? Scale.Small : size == 2 ? Scale.Large : Scale.Huge;
 				if (self.faults.length >= self.most) {
 					return true;
 				}

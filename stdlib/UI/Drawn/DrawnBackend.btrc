@@ -6,13 +6,19 @@ import Library.Geometry.{Point, Rect};
 import Library.Image.Color;
 import Library.UI.{ControlCatalog, FrameBuffer, Inspection, Person, Theme, ThemeCatalog};
 import Library.UI.Backends.UIBackend;
-import Library.UI.Drawn.{ControlState, DrawnControls, DrawnPointer, DrawnTexts};
-import Library.UI.Input.HeldKeys;
+import Library.UI.Drawn.{ControlState, DrawnControls, DrawnMenu, DrawnPointer, DrawnTexts};
+import Library.UI.Input.{HeldKeys, Keymap};
 import Library.UI.Layout.{FormLook, TextMeasurer, ViewLook};
 import Library.UI.Painter.SoftwarePainter;
 import Library.UI.Themes.{Appearance, DrawnTheme, Look, Paint, Part, TextSetter};
 import Library.UI.Tree.{ControlHost, Session, ViewTree};
 import Library.UI.View.View;
+
+/// The menu of a node, as the host has given it.
+struct NodeCommands {
+	const @ui Function<Vector<Command>(Point?)> shown;
+	const Commands commands;
+}
 
 /// The views of one window, drawn in the look of a `DrawnTheme` and the same on every system. It hears of the views as the backend of a
 /// system does, and what each control does with a press or a key is the library's.
@@ -22,8 +28,8 @@ import Library.UI.View.View;
 /// UISession session = UISession.withBackend(backend, 960.0, 640.0, 120.0, backend, ThemeMode.Light, 2.0);
 /// ```
 ///
-/// Whoever has the window of the system calls `pointerDown`, `pointerMove`, `pointerUp` and `point` for what the person does, and `advance` for
-/// each frame.
+/// Whoever has the window of the system calls `pointerDown`, `pointerMove`, `pointerUp`, `menuAsked`, `keyDown` and `point` for what the person
+/// does, and `advance` for each frame.
 public class DrawnBackend implements IUIBackend, IFrameCapture {
 	private DrawnTheme theme;
 	private ThemeMode mode;
@@ -41,6 +47,12 @@ public class DrawnBackend implements IUIBackend, IFrameCapture {
 	private bool isFinger = false;
 	/// The choice of a segmented control that a press began on, or -1.
 	private i64 pressedChoice = -1;
+	/// The menus of the nodes that have one, by their slots, and the one that is open.
+	private const Map<i64, NodeCommands> menus = {};
+	private DrawnMenu? menu = null;
+	/// Whether the press that opened the menu goes on, and whether the pointer has moved since. Letting go over a row chooses it then.
+	private bool isHeldOpen = false;
+	private bool hasMoved = false;
 	/// Called when the window needs a frame.
 	public @noThrow @ui Function<void()>? onFrameAsked = null;
 
@@ -95,6 +107,7 @@ public class DrawnBackend implements IUIBackend, IFrameCapture {
 		part.mode = self.mode;
 		part.place = place;
 		part.isTouched = self.isFinger;
+		part.isRightToLeft = self.appearance.person.direction == Direction.RightToLeft;
 		return part;
 	}
 
@@ -153,6 +166,7 @@ public class DrawnBackend implements IUIBackend, IFrameCapture {
 	}
 
 	public void destroyNativeNode(Handle<View> handle) {
+		self.menus.remove(handle.slot);
 		self.controls.end(handle);
 	}
 
@@ -167,8 +181,13 @@ public class DrawnBackend implements IUIBackend, IFrameCapture {
 		self.controls.change(handle);
 	}
 
-	/// Our own menus aren't drawn yet, so none opens.
-	public void setMenu(Handle<View> _handle, @ui Function<Vector<Command>(Point?)>? _shown, Commands _commands) {}
+	public void setMenu(Handle<View> handle, @ui Function<Vector<Command>(Point?)>? shown, Commands commands) {
+		if (shown == null) {
+			self.menus.remove(handle.slot);
+		} else {
+			self.menus[handle.slot] = NodeCommands(shown, commands);
+		}
+	}
 
 	public void beginBatchArrange() {}
 
@@ -208,20 +227,131 @@ public class DrawnBackend implements IUIBackend, IFrameCapture {
 		}
 	}
 
+	/// The menu that is open, or null. It can have ended with its window's content.
+	private DrawnMenu? openMenu(ControlHost host) {
+		DrawnMenu? menu = self.menu;
+		if (menu != null && !menu.isOpen(host)) {
+			self.menu = null;
+			self.controls.useMenu(null);
+			return null;
+		}
+		return menu;
+	}
+
+	/// The row of `menu` at `at`, or -1.
+	private i64 rowAt(ControlHost host, DrawnMenu menu, Point at) {
+		return menu.rowOf(host.hitTest(at.x, at.y));
+	}
+
+	private void show(UISession session, DrawnMenu menu, Rect around, f64 least, i64 chosen) {
+		self.menu = menu;
+		self.controls.useMenu(menu);
+		menu.open(session.host, self.appearance, self.setter, self.anywhere(Place.Popover), around, least, self.theme.menuPlace, chosen);
+		session.finishInput();
+	}
+
+	/// Opens the menu of the picker `node`, with its choices.
+	private void openPicker(UISession session, Handle<View> node) {
+		ControlHost host = session.host;
+		Rect? place = host.layout.frame.rectOf(host.tree, node);
+		if (place == null) {
+			return;
+		}
+		i64 chosen = host.tree.selectedIndexOf(node);
+		Vector<DrawnMenuRow> rows = [];
+		for option in host.tree.optionsOf(node) {
+			rows.push(DrawnMenuRow(option, isOn = rows.length == chosen));
+		}
+		DrawnMenu menu = DrawnMenu(node, rows, (index) => {
+			@weak(host)?.dispatchSelect(node, index);
+		});
+		self.show(session, menu, place, place.width, chosen);
+	}
+
+	/// Opens the menu that is meant by a right click at `at`, or by a long press. Without a point it's the one of the control with the focus.
+	/// False if there is none.
+	public bool menuAsked(Point? at) {
+		UISession? session = self.session;
+		if (session == null) {
+			return false;
+		}
+		ControlHost host = session.host;
+		self.openMenu(host)?.close(host);
+		Handle<View> node = at == null ? host.focusedHandle : host.hitTest(at.x, at.y);
+		while (host.tree.isValid(node)) {
+			NodeCommands? own = self.menus[node.slot];
+			Rect? place = host.layout.frame.rectOf(host.tree, node);
+			if (own != null && place != null) {
+				Commands commands = own.commands;
+				Vector<Command> shown = own.shown(at);
+				if (shown.isEmpty) {
+					return false;
+				}
+				DrawnMenu menu = DrawnMenu(Handle(), menuRowsOf(shown, commands, session.isAppleShortcuts), (index) => {
+					commands.press(shown[index].name);
+				});
+				self.show(session, menu, at == null ? place : Rect(at.x, at.y, 0.0, 0.0), 0.0, -1);
+				return true;
+			}
+			node = host.tree.parentOf(node);
+		}
+		return false;
+	}
+
 	/// Hears that the person presses at `at`, `nanos` after the start of the clock, with these keys held.
 	public void pointerDown(Point at, i64 nanos, HeldKeys held = HeldKeys(), bool isFinger = false) {
 		self.point(at, isFinger);
+		self.controls.pressedAt = at;
 		UISession? session = self.session;
-		if (session != null) {
-			session.dispatchEvent(UISyntheticEvent.PointerDown(at.x, at.y, nanos, held));
-			self.pressedChoice = self.choiceUnder(session, session.pressedNode, at);
+		if (session == null) {
+			return;
 		}
+		ControlHost host = session.host;
+		DrawnMenu? menu = self.openMenu(host);
+		self.isHeldOpen = false;
+		self.hasMoved = true;
+		if (menu != null) {
+			// A press beside a menu closes it and does nothing else.
+			if (host.hitTest(at.x, at.y).isNone || !self.isOnMenu(host, menu, at)) {
+				menu.close(host);
+				session.finishInput();
+			} else {
+				menu.goTo(host, self.rowAt(host, menu, at));
+			}
+			return;
+		}
+		session.dispatchEvent(UISyntheticEvent.PointerDown(at.x, at.y, nanos, held));
+		Handle<View> pressed = session.pressedNode;
+		self.pressedChoice = self.choiceUnder(session, pressed, at);
+		if (!pressed.isNone && host.tree.kindOf(pressed) == ControlKind.Picker) {
+			// It opens while the person still presses, so that one press can open it and choose.
+			session.dispatchEvent(UISyntheticEvent.PointerCancel(nanos));
+			self.isHeldOpen = true;
+			self.hasMoved = false;
+			self.openPicker(session, pressed);
+		}
+	}
+
+	private bool isOnMenu(ControlHost host, DrawnMenu menu, Point at) {
+		Rect? place = host.layout.frame.rectOf(host.tree, menu.panel);
+		return place != null && at.x >= place.x && at.y >= place.y && at.x < place.x + place.width && at.y < place.y + place.height;
 	}
 
 	/// Hears that the pointer has moved, pressed or not.
 	public void pointerMove(Point at, i64 nanos, HeldKeys held = HeldKeys()) {
 		self.point(at, self.isFinger);
-		self.session?.dispatchEvent(UISyntheticEvent.PointerMove(at.x, at.y, nanos, held));
+		UISession? session = self.session;
+		if (session == null) {
+			return;
+		}
+		DrawnMenu? menu = self.openMenu(session.host);
+		if (menu != null) {
+			i64 row = self.rowAt(session.host, menu, at);
+			self.hasMoved = self.hasMoved || row >= 0;
+			menu.goTo(session.host, row);
+			return;
+		}
+		session.dispatchEvent(UISyntheticEvent.PointerMove(at.x, at.y, nanos, held));
 	}
 
 	/// Hears that the person lets go at `at`.
@@ -229,6 +359,16 @@ public class DrawnBackend implements IUIBackend, IFrameCapture {
 		self.point(at, self.isFinger);
 		UISession? session = self.session;
 		if (session == null) {
+			return;
+		}
+		DrawnMenu? menu = self.openMenu(session.host);
+		if (menu != null) {
+			i64 row = self.rowAt(session.host, menu, at);
+			if (row >= 0 && (self.hasMoved || !self.isHeldOpen)) {
+				menu.take(session.host, row);
+				session.finishInput();
+			}
+			self.isHeldOpen = false;
 			return;
 		}
 		Handle<View> pressed = session.pressedNode;
@@ -239,6 +379,32 @@ public class DrawnBackend implements IUIBackend, IFrameCapture {
 		if (choice >= 0 && session.tree.isValid(pressed) && session.host.hitTest(at.x, at.y) == pressed && self.choiceUnder(session, pressed, at) == choice) {
 			session.host.dispatchSelect(pressed, choice);
 		}
+	}
+
+	/// Hears that the person presses the keys `chord`, such as `"Primary+S"`, and returns whether they were for something.
+	public bool keyDown(string chord, i64 nanos) {
+		UISession? session = self.session;
+		KeyChord? pressed = KeyChord.parse(chord);
+		if (session == null || pressed == null) {
+			return false;
+		}
+		self.controls.pressedAt = null;
+		ControlHost host = session.host;
+		DrawnMenu? menu = self.openMenu(host);
+		if (menu != null) {
+			menu.press(host, pressed, nanos);
+			session.finishInput();
+			return true;
+		}
+		Handle<View> focused = host.focusedHandle;
+		bool isOpening = pressed.move == MoveKey.Down || pressed.move == MoveKey.Up || pressed.key == "space";
+		if (!focused.isNone && host.tree.kindOf(focused) == ControlKind.Picker && isOpening && pressed.held(session.isAppleShortcuts) == HeldKeys()) {
+			self.openPicker(session, focused);
+			self.openMenu(host)?.goTo(host, Math.max(0, host.tree.selectedIndexOf(focused)));
+			session.finishInput();
+			return true;
+		}
+		return session.dispatchEvent(UISyntheticEvent.KeyPress(chord));
 	}
 
 	private i64 choiceUnder(UISession session, Handle<View> node, Point at) {
@@ -257,7 +423,11 @@ public class DrawnBackend implements IUIBackend, IFrameCapture {
 		self.controls.useScale(self.scale);
 		// Nothing is under a finger before it presses.
 		Handle<View> hovered = at == null || self.isFinger ? Handle() : host.pressedBy(host.hitTest(at.x, at.y));
-		self.controls.useTouch(Touch(hovered, host.pressedBy(session.pressedNode), self.isFinger));
+		DrawnMenu? menu = self.openMenu(host);
+		if (menu != null) {
+			hovered = menu.activeNode;
+		}
+		self.controls.useTouch(Touch(hovered, host.pressedBy(session.pressedNode), menu == null ? Handle() : menu.owner, self.isFinger));
 		return self.controls.refresh(host, seconds);
 	}
 

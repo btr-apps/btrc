@@ -1,0 +1,4 @@
+# Tests of small lit models: their motion, and their pictures on the software device.
+[package]
+name = "ModelsTests"
+stdlib = ["Library.Core", "Library.GPU", "Library.Testing", "Library.UI.Models"]

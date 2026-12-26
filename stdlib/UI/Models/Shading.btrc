@@ -1,0 +1,320 @@
+//! Shading: what the GPU does for a picture of a model.
+//!
+//! A picture takes three passes. In the first one the lamp and the sky look at the model, and what each sees nearest is kept (`depthPlace`,
+//! `depthColor`). The second draws the model and its floor, and asks these two pictures how much light gets to each pixel. The third makes four
+//! pixels of that into one.
+
+import Library.UI.Models.{Mesh, ModelLight, ModelMotion};
+
+/// Half of what the lamp and the sky see, in units of the model.
+public const f32 LIT_HALF = 2.1;
+/// How many pixels wide and high the picture is that each of them sees.
+public const i32 LIT_SIDE = 512;
+/// Where the floor is, and how far from its middle there can be a shadow.
+const f32 FLOOR = -1.0;
+const f32 FLOOR_REACH = 1.62;
+
+/// Places in a circle with the radius 1, equally far from each other.
+const f32x2[16] DISC = [
+	f32x2(0.1768, 0.0000), f32x2(-0.2258, 0.2068), f32x2(0.0346, -0.3938), f32x2(0.2846, 0.3712), f32x2(-0.5222, -0.0924), f32x2(0.4947, -0.3147),
+	f32x2(-0.1655, 0.6155), f32x2(-0.3156, -0.6076), f32x2(0.6846, 0.2500), f32x2(-0.7123, 0.2940), f32x2(0.3434, -0.7337), f32x2(0.2537, 0.8089),
+	f32x2(-0.7647, -0.4432), f32x2(0.8971, -0.1972), f32x2(-0.5475, 0.7788), f32x2(-0.1265, -0.9761)
+];
+
+/// A part of a model, as the GPU reads it.
+public struct PartData {
+	/// The color, and in `w` how rough it is.
+	public f32x4 color;
+	/// The second color, and in `w` how much of a metal it is.
+	public f32x4 second;
+	/// The axis of its grain, and in `w` the kind of grain.
+	public f32x4 axis;
+	/// The middle of its grain, and in `w` how much light it gives.
+	public f32x4 center;
+	/// Its joint and its lamp's drive, each -1 for none, and where the drive turns the lamp off and on.
+	public f32x4 moves;
+}
+
+/// All that changes from one drawing of a model to the next.
+public struct ModelScene {
+	public JointRows[8] joints;
+	public f32x4[2] drives;
+	/// Three rows from the model to the camera, and three each to what the lamp and the sky see.
+	public f32x4[3] camera;
+	public f32x4[3] lampView;
+	public f32x4[3] skyView;
+	/// How much a unit is of the picture's half width and half height at the distance 1, how far away the camera is, and how many pixels a
+	/// unit has.
+	public f32x4 lens;
+	/// Where the camera is, and in `w` how high the model is above the floor.
+	public f32x4 eye;
+	public ModelLight light;
+}
+
+public struct Surface {
+	@position public f32x4 position;
+	public f32x3 world;
+	public f32x3 normal;
+	/// Where it is when the model rests, so that its grain moves with it.
+	public f32x3 local;
+	@flat public u32 part;
+}
+
+public struct FloorPoint {
+	@position public f32x4 position;
+	public f32x3 world;
+}
+
+f32x3 onRows(f32x4 x, f32x4 y, f32x4 z, f32x4 at) {
+	return f32x3(dot(x, at), dot(y, at), dot(z, at));
+}
+
+/// `at` after the move of joint `joint`: a place if its `w` is 1, and a direction if it's 0.
+f32x3 moved(ModelScene scene, f32 joint, f32x4 at) {
+	if (joint < 0.0) {
+		return at.xyz;
+	}
+	JointRows rows = scene.joints[u32(joint) & 7];
+	return onRows(rows.x, rows.y, rows.z, at);
+}
+
+/// Where a place in the world is on the picture.
+f32x4 projected(ModelScene scene, f32x3 world) {
+	f32x3 seen = onRows(scene.camera[0], scene.camera[1], scene.camera[2], f32x4(world.x, world.y, world.z, 1.0));
+	f32 away = scene.lens.z - seen.z;
+	f32 near = scene.lens.z - 3.5;
+	f32 far = scene.lens.z + 3.5;
+	return f32x4(seen.x * scene.lens.x, seen.y * scene.lens.y, (away - near) * far / (far - near), away);
+}
+
+@gpu(vertex) public Surface modelPlace(ReadBuffer<u32> corners, ReadBuffer<MeshPoint> points, ReadBuffer<PartData> parts, ModelScene scene) {
+	MeshPoint point = points[corners[GPU.vertexIndex()]];
+	u32 part = u32(point.place.w);
+	f32 joint = parts[part].moves.x;
+	f32x3 local = point.place.xyz;
+	f32x3 world = moved(scene, joint, f32x4(local.x, local.y, local.z, 1.0));
+	return Surface(projected(scene, world), world, moved(scene, joint, point.normal), local, part);
+}
+
+/// The same point as the lamp sees it, or as the sky does with `isSky`.
+@gpu(vertex) public f32x4 depthPlace(ReadBuffer<u32> corners, ReadBuffer<MeshPoint> points, ReadBuffer<PartData> parts, ModelScene scene, u32 isSky) {
+	MeshPoint point = points[corners[GPU.vertexIndex()]];
+	f32x3 local = point.place.xyz;
+	f32x3 world = moved(scene, parts[u32(point.place.w)].moves.x, f32x4(local.x, local.y, local.z, 1.0));
+	f32x4 at = f32x4(world.x, world.y, world.z, 1.0);
+	f32x3 seen = isSky == 1 ? onRows(scene.skyView[0], scene.skyView[1], scene.skyView[2], at) : onRows(scene.lampView[0], scene.lampView[1], scene.lampView[2], at);
+	return f32x4(seen.x * 2.0 - 1.0, 1.0 - seen.y * 2.0, seen.z, 1.0);
+}
+
+@gpu(pixel) public f32 depthColor() {
+	return GPU.pixelPosition().z;
+}
+
+/// How far away the nearest thing is that the lamp or the sky sees at `at`, from 0 to 1. The sky's picture is to the right of the lamp's.
+f32 nearest(Texture2D<f32> lit, f32x2 at, u32 isSky) {
+	f32 side = f32(LIT_SIDE);
+	u32 x = u32(clamp(at.x * side, 0.0, side - 1.0)) + isSky * u32(LIT_SIDE);
+	return load(lit, u32x2(x, u32(clamp(at.y * side, 0.0, side - 1.0))), 0).x;
+}
+
+/// The depth that a flat surface has at `off` from a place where its depth is known, in what a light sees.
+f32 slopeOf(f32x3 normal, f32x2 off) {
+	return (normal.x * off.x + normal.y * off.y) / max(-normal.z, 0.25);
+}
+
+f32x2 disc(u32 n, f32x2 turn, f32 radius) {
+	f32x2 at = DISC[n & 15];
+	return f32x2(at.x * turn.x - at.y * turn.y, at.x * turn.y + at.y * turn.x) * radius;
+}
+
+/// How much of the lamp gets to `at`, from 0 to 1. The farther away the thing is that throws the shadow, the softer it gets: `spread` says how
+/// much, and `widest` is the most.
+f32 lampAt(Texture2D<f32> lit, f32x3 at, f32x3 normal, f32x2 turn, f32 spread, f32 widest) {
+	f32 found = 0.0;
+	f32 count = 0.0;
+	for (u32 n = 0; n < 16; n += 2) {
+		f32x2 off = disc(n, turn, widest);
+		f32 there = nearest(lit, at.xy + off, 0);
+		if (there < at.z + slopeOf(normal, off) - 0.006) {
+			found += there;
+			count += 1.0;
+		}
+	}
+	if (count < 0.5) {
+		return 1.0;
+	}
+	f32 radius = clamp((at.z - found / count) * spread, 0.004, widest);
+	f32 open = 0.0;
+	for (u32 n = 0; n < 16; n += 1) {
+		f32x2 off = disc(n, turn, radius);
+		open += nearest(lit, at.xy + off, 0) < at.z + slopeOf(normal, off) - 0.004 ? f32(0.0) : f32(1.0);
+	}
+	return smoothstep(0.0, 1.0, open / 16.0);
+}
+
+/// How much of the sky a place sees within `radius`, from 0 to 1.
+f32 skyAt(Texture2D<f32> lit, f32x3 at, f32x3 normal, f32x2 turn, f32 radius) {
+	f32 open = 0.0;
+	for (u32 n = 0; n < 16; n += 1) {
+		f32x2 off = disc(n, turn, radius);
+		open += nearest(lit, at.xy + off, 1) < at.z + slopeOf(normal, off) - 0.006 ? f32(0.0) : f32(1.0);
+	}
+	return open / 16.0;
+}
+
+/// Another turn of the disc for each pixel, so that its 16 places don't show. Four pixels of it become one.
+f32x2 discTurn() {
+	f32x4 at = GPU.pixelPosition();
+	f32 angle = 6.2831853 * fract(52.9829189 * fract(at.x * 0.06711056 + at.y * 0.00583715));
+	return f32x2(cos(angle), sin(angle));
+}
+
+f32 hash(f32x2 at) {
+	return fract(sin(dot(at, f32x2(41.3, 289.1))) * 43758.547);
+}
+
+f32 noise(f32x2 at) {
+	f32x2 cell = floor(at);
+	f32x2 f = at - cell;
+	f32x2 s = f * f * (f32x2(3.0) - f * 2.0);
+	f32 low = mix(hash(cell), hash(cell + f32x2(1.0, 0.0)), s.x);
+	f32 high = mix(hash(cell + f32x2(0.0, 1.0)), hash(cell + f32x2(1.0, 1.0)), s.x);
+	return mix(low, high, s.y);
+}
+
+f32 oneIn(f32 low, f32 high, f32 x) {
+	return smoothstep(low, high, x);
+}
+
+/// A photo studio: a large soft box above on the left, a strip on the right, a pale floor, and a darker room behind the camera.
+f32x3 studio(f32x3 way, f32 rough) {
+	f32 soft = 0.06 + rough * 0.7;
+	f32x3 made = mix(f32x3(0.30, 0.29, 0.29), f32x3(0.86, 0.88, 0.92), oneIn(-0.4 - rough, 0.7 + rough, way.y));
+	f32 box = max(abs(way.x + 0.42) - 0.34, abs(way.y - 0.62) - 0.22);
+	f32 strip = max(abs(way.x - 0.80) - 0.07, abs(way.y - 0.25) - 0.5);
+	f32 inFront = way.z > -0.3 ? f32(1.0) : f32(0.0);
+	made += f32x3(1.90, 1.86, 1.78) * ((1.0 - oneIn(-soft, soft, box)) * inFront);
+	made += f32x3(0.90, 0.95, 1.05) * (1.0 - oneIn(-soft, soft, strip));
+	return made;
+}
+
+/// From light to the numbers of a display, as film does it: bright places keep their color, and dark ones get darker.
+f32x3 developed(f32x3 light) {
+	f32x3 c = light * 1.02 / (f32x3(1.0) + max(light - 0.7, f32x3(0.0)) * 0.6);
+	c = pow(clamp(c, 0.0, 1.0), f32x3(0.4545));
+	c = mix(c, c * c * (f32x3(3.0) - c * 2.0), 0.55);
+	f32 gray = dot(c, f32x3(0.3, 0.59, 0.11));
+	return clamp(mix(f32x3(gray), c, 1.03), 0.0, 1.0);
+}
+
+@gpu(pixel) public f32x4 modelColor(Surface at, ReadBuffer<PartData> parts, Texture2D<f32> lit, ModelScene scene) {
+	PartData part = parts[at.part];
+	ModelLight light = scene.light;
+	f32x3 n = normalize(at.normal);
+	f32x3 toEye = normalize(scene.eye.xyz - at.world);
+	f32x3 toLamp = light.lamp.xyz;
+	f32x3 h = normalize(toLamp + toEye);
+	f32x3 color = part.color.xyz;
+	f32 rough = part.color.w;
+	f32 metal = part.second.w;
+	f32 glow = part.center.w;
+
+	// What each light sees of this place.
+	f32x2 turn = discTurn();
+	f32x3 raised = at.world + n * 0.012;
+	f32x4 place = f32x4(raised.x, raised.y, raised.z, 1.0);
+	f32x4 way = f32x4(n.x, n.y, n.z, 0.0);
+	f32x3 fromLamp = onRows(scene.lampView[0], scene.lampView[1], scene.lampView[2], place);
+	f32x3 lampNormal = onRows(scene.lampView[0], scene.lampView[1], scene.lampView[2], way) * (2.0 * LIT_HALF);
+	f32x3 fromSky = onRows(scene.skyView[0], scene.skyView[1], scene.skyView[2], place);
+	f32x3 skyNormal = onRows(scene.skyView[0], scene.skyView[1], scene.skyView[2], way) * (2.0 * LIT_HALF);
+	f32 facing = max(dot(n, toLamp), 0.0);
+	f32 open = facing > 0.0 ? lampAt(lit, fromLamp, lampNormal, turn, 0.22, 0.045) : f32(0.0);
+	// A wall sees half of the sky at most, and what looks down sees none.
+	f32 around = clamp(skyAt(lit, fromSky, skyNormal, turn, 0.07) / clamp(0.5 + 0.5 * n.y, 0.35, 1.0), 0.0, 1.0);
+	f32 sky = 0.25 + 0.75 * around;
+
+	f32 sheen = 0.0;
+	if (part.axis.w == 1.0) {
+		f32 along = dot(at.local, part.axis.xyz);
+		f32x3 across = at.local - part.axis.xyz * along;
+		f32 sum = across.x + across.y + across.z;
+		f32 fibers = noise(f32x2(along * 1.6 + 3.0, sum * 13.0 + 7.0)) * 0.6 + noise(f32x2(along * 5.0, sum * 43.0)) * 0.4;
+		color = mix(color, part.second.xyz, fibers);
+	} else if (part.axis.w == 2.0) {
+		f32x3 out = at.local - part.center.xyz;
+		out = out - part.axis.xyz * dot(out, part.axis.xyz);
+		f32 radius = length(out);
+		f32x3 ring = cross(part.axis.xyz, out) / max(radius, 0.001);
+		f32x3 ringWay = moved(scene, part.moves.x, f32x4(ring.x, ring.y, ring.z, 0.0));
+		// Light is drawn out across the rings: it shows where a ring lies across the way between a light and the eye.
+		f32 first = dot(ringWay, h);
+		f32 second = dot(ringWay, normalize(f32x3(0.55, 0.62, 0.40) + toEye));
+		sheen = pow(max(1.0 - first * first, 0.0), 40.0) + 0.55 * pow(max(1.0 - second * second, 0.0), 60.0);
+		// Rings that are finer than a pixel don't show one by one.
+		rough += 0.08 * sin(radius * 200.0) * oneIn(50.0, 130.0, scene.lens.w);
+		color = metal > 0.5 ? color * (0.55 + 0.70 * sheen) : color + f32x3(0.10, 0.10, 0.11) * (sheen * facing * open);
+	}
+	if (part.moves.y >= 0.0) {
+		u32 drive = u32(part.moves.y);
+		f32x4 four = scene.drives[(drive >> 2) & 1];
+		u32 lane = drive & 3;
+		f32 value = lane == 0 ? four.x : (lane == 1 ? four.y : (lane == 2 ? four.z : four.w));
+		f32 on = oneIn(part.moves.z, part.moves.w, value);
+		color = mix(color, part.second.xyz, on);
+		glow *= on;
+	}
+
+	f32 nv = max(dot(n, toEye), 0.001);
+	f32 nh = max(dot(n, h), 0.0);
+	f32 a = max(rough * rough, 0.02);
+	f32 spread = nh * nh * (a * a - 1.0) + 1.0;
+	f32 mirror = min(a * a / (3.14159 * spread * spread) * 0.25 / mix(facing * nv + 0.02, 1.0, a + 0.1), 6.0);
+	f32x3 f0 = mix(f32x3(0.045), color, metal);
+	f32x3 shine = f0 + (f32x3(1.0) - f0) * (pow(1.0 - nv, 5.0) * (1.0 - rough * 0.8));
+	f32x3 above = mix(light.ground.xyz, light.sky.xyz, n.y * 0.5 + 0.5) * (light.sky.w * sky);
+	f32 side = max(dot(n, light.fill.xyz), 0.0) * light.fill.w * sky;
+	f32x3 made = color * (1.0 - metal) * (light.lampColor.xyz * (facing * open) + above + side);
+	made += shine * studio(reflect(toEye * -1.0, n), rough) * (light.room.x * mix(sky, 1.0, 0.3) * mix(1.0, 0.75, rough));
+	made += shine * (mirror * facing * open * 1.3);
+	made += f32x3(0.42, 0.45, 0.52) * (pow(1.0 - nv, 3.0) * light.room.y * sky);
+	made += color * glow;
+	f32x3 shown = developed(made);
+	return f32x4(shown.x, shown.y, shown.z, 1.0);
+}
+
+/// The square of the floor that can have a shadow.
+@gpu(vertex) public FloorPoint floorPlace(ModelScene scene) {
+	u32 n = GPU.vertexIndex();
+	f32 x = n == 1 || n == 2 || n == 4 ? FLOOR_REACH : -FLOOR_REACH;
+	f32 z = n == 2 || n == 4 || n == 5 ? FLOOR_REACH : -FLOOR_REACH;
+	f32x3 world = f32x3(x * 1.25, FLOOR, z);
+	return FloorPoint(projected(scene, world), world);
+}
+
+/// The shadow on the floor, which is all of it that can be seen: black, and as strong as its alpha.
+@gpu(pixel) public f32x4 floorColor(FloorPoint at, Texture2D<f32> lit, ModelScene scene) {
+	f32x2 turn = discTurn();
+	f32x4 place = f32x4(at.world.x, at.world.y, at.world.z, 1.0);
+	f32x4 way = f32x4(0.0, 1.0, 0.0, 0.0);
+	f32x3 lampNormal = onRows(scene.lampView[0], scene.lampView[1], scene.lampView[2], way) * (2.0 * LIT_HALF);
+	f32 open = lampAt(lit, onRows(scene.lampView[0], scene.lampView[1], scene.lampView[2], place), lampNormal, turn, 0.6, 0.10);
+	f32 near = 1.0 - skyAt(lit, onRows(scene.skyView[0], scene.skyView[1], scene.skyView[2], place), f32x3(0.0, 0.0, -1.0), turn, 0.045);
+	f32 reach = length(f32x2(at.world.x * 0.8, at.world.z));
+	f32 dark = ((1.0 - open) * 0.30 + near * 0.55 * exp(-5.0 * scene.eye.w)) * (1.0 - oneIn(0.6, FLOOR_REACH, reach));
+	return f32x4(0.0, 0.0, 0.0, clamp(dark * scene.light.room.z, 0.0, 1.0));
+}
+
+/// A triangle over the whole tile.
+@gpu(vertex) public f32x4 tilePlace() {
+	u32 n = GPU.vertexIndex();
+	return f32x4(n == 1 ? f32(3.0) : f32(-1.0), n == 2 ? f32(3.0) : f32(-1.0), 0.0, 1.0);
+}
+
+/// Four pixels of the large picture as one.
+@gpu(pixel) public f32x4 tileColor(Texture2D<f32> large) {
+	f32x4 at = GPU.pixelPosition();
+	u32 x = u32(at.x) * 2;
+	u32 y = u32(at.y) * 2;
+	return (load(large, u32x2(x, y), 0) + load(large, u32x2(x + 1, y), 0) + load(large, u32x2(x, y + 1), 0) + load(large, u32x2(x + 1, y + 1), 0)) * 0.25;
+}

@@ -6,7 +6,7 @@ import Library.Testing.{Expect, Test};
 import Library.UI.Backends.DrawnUIBackend;
 import Library.UI.{Person, ThemeCatalog};
 import Library.UI.Motion.Spring;
-import Library.UI.Themes.{Appearance, Cupertino, DrawnTheme, Legibility, Look, MountainView, Move, Paint, Part, Redmond, SeenColor, SoMa, TextStyle};
+import Library.UI.Themes.{Appearance, Cupertino, DesignDistrict, DrawnTheme, Legibility, Look, MountainView, Move, Paint, Part, Redmond, SeenColor, SoMa, TextStyle};
 
 /// Glass bars, a shadow and a swing for everything, and a gray text that can't be read on a hovered plain button.
 class Loud extends DrawnTheme {
@@ -113,16 +113,36 @@ string shown(Look look) {
 	Console.print(f"{mixed(Blend.Take, Color.white, Color.hex(0x123456FF))} {mixed(Blend.Add, Color.hex(0xFFFFFF80), Color.hex(0x123456FF))} {mixed(Blend.Luminosity, Color.hex(0x808080FF), Color.hex(0x2050A0FF))}");
 }
 
-@test void everyThemeCanBeRead() {
-	Vector<DrawnTheme> themes = [DrawnTheme(), SoMa(), MountainView(), Cupertino(), Redmond()];
-	Vector<string> names = ["the plain one", "SoMa", "MountainView", "Cupertino", "Redmond"];
-	Vector<string> wrong = [];
-	for (i64 i = 0; i < themes.length; i += 1) {
-		Legibility found = Legibility(themes[i]);
-		wrong.push(f"{names[i]}: {found.faults.length} pairs of colors in {found.asked} looks");
-		for fault in found.faults {
-			wrong.push(f"  {fault.toString()}");
-		}
+/// Names every pair of colors in `theme` that a person can't read.
+void mustBeReadable(DrawnTheme theme) {
+	Legibility found = Legibility(theme);
+	Vector<string> wrong = [f"{found.faults.length} pairs of colors in {found.asked} looks"];
+	for fault in found.faults {
+		wrong.push(f"  {fault.toString()}");
 	}
-	Expect.isTrue(wrong.length == themes.length, string.join(wrong, "\n"));
+	Expect.isTrue(found.faults.isEmpty, string.join(wrong, "\n"));
+}
+
+@test void thePlainThemeCanBeRead() {
+	mustBeReadable(DrawnTheme());
+}
+
+@test void soMaCanBeRead() {
+	mustBeReadable(SoMa());
+}
+
+@test void mountainViewCanBeRead() {
+	mustBeReadable(MountainView());
+}
+
+@test void cupertinoCanBeRead() {
+	mustBeReadable(Cupertino());
+}
+
+@test void redmondCanBeRead() {
+	mustBeReadable(Redmond());
+}
+
+@test void designDistrictCanBeRead() {
+	mustBeReadable(DesignDistrict());
 }
