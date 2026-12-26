@@ -206,17 +206,37 @@ class TestSecrets(LimitsTestCase):
         self.check("android-10")
 
     def test_on_windows(self) -> None:
-        """In Wine, or in the session of the person who has signed in to a Windows guest."""
-        folder = self.tmp / "windows"
+        """In Wine, or in the session of the person who has signed in to a Windows guest. If that session keeps entries only until its end, the
+        program says that there is no store, and a copy of it that wants no more than that has to pass everything."""
+        said = self.windows("windows", PROGRAM)
+        if real_headers.REAL_WINDOWS and said and said != [f"{CHECKS} passed"]:
+            self.assertEqual(said, ["FAILED Secrets.write: this session of Windows keeps no secrets after its end (code 1312)"])
+            real_headers.not_tested(f"{self.id()}: secrets on Windows 11 after the person has signed out, which this guest keeps none for")
+            package = Path(shutil.copytree(PACKAGE, self.tmp / "ForSession", ignore=shutil.ignore_patterns("build")))
+            source = (package / "SecretsWindows.btrc").read_text()
+            self.assertEqual(source.count("CRED_PERSIST_LOCAL_MACHINE()"), 2)
+            (package / "SecretsWindows.btrc").write_text(source.replace("CRED_PERSIST_LOCAL_MACHINE()", "CRED_PERSIST_SESSION()"))
+            facts = (package / "btrc.toml").read_text()
+            (package / "btrc.toml").write_text(facts.replace('"CRED_PERSIST_LOCAL_MACHINE"', '"CRED_PERSIST_SESSION"'))
+            program = Path(shutil.copytree(PROGRAM, self.tmp / "program", ignore=shutil.ignore_patterns("build")))
+            facts = (program / "btrc.toml").read_text().replace(', "Library.System.Secrets"]', "]")
+            (program / "btrc.toml").write_text(f'{facts}\n[dependencies]\n"Library.System.Secrets" = {{ path = "{package}" }}\n')
+            said = self.windows("windows-session", program)
+        self.assertIn(said, ([f"{CHECKS} passed"], []))
+
+    def windows(self, name: str, package: Path) -> list[str]:
+        """What the program prints on Windows, or nothing if this machine can't run it."""
+        folder = self.tmp / name
         folder.mkdir()
         with real_headers.system("windows", self, "x86_64") as sdk:
             with mock.patch.dict(os.environ, {"BTRC_CC": str(native_sdks._script(folder / "cc", sdk.compiler))}):
-                result = build(PROGRAM, self.tmp / "store-windows", target="windows", processor="x86_64", jobs=4)
+                result = build(package, self.tmp / "store-windows", target="windows", processor="x86_64", jobs=4)
             self.assertEqual(result.diagnostics, [], "\n".join(map(str, result.diagnostics)))
-            sources = result.outputs or sorted(map(str, (PROGRAM / "build/windows-x86_64").rglob("*.c")))
+            sources = result.outputs or sorted(map(str, (package / "build/windows-x86_64").rglob("*.c")))
             program = sdk.link([*sources, "-ladvapi32", "-lws2_32"], folder, "secrets.exe")
-        if (done := real_headers.run_windows(self, program, folder, 900)) is not None:
-            self.assertEqual((done.stdout.splitlines(), done.returncode), ([f"{CHECKS} passed"], 0), done.stderr)
+        done = real_headers.run_windows(self, program, folder, 900)
+        self.assertEqual(done.returncode if done else 0, 0, done and done.stderr)
+        return done.stdout.splitlines() if done else []
 
     def test_a_session_over_the_network_on_windows(self) -> None:
         """Windows gives it no Credential Manager. The program hears so, and keeps nothing in another place."""
@@ -225,7 +245,7 @@ class TestSecrets(LimitsTestCase):
             self.skipTest(why)
         self.assertEqual(devices.run_on("windows", PROGRAM, ["isAvailable"]).output.strip(), "false")
         self.assertRegex(devices.run_on("windows", PROGRAM, ["keep", f"btrc-test-{secrets.token_hex(8)}", "01ff"]).output.strip(),
-                         r"^FAILED Secrets.write: a session over the network has no Credential Manager")
+                         r"^FAILED Secrets.write: this session of Windows keeps no secrets after its end")
 
 
 @unittest.skipUnless(sys.platform == "linux", "the Secret Service is Linux' own")
