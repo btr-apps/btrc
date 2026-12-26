@@ -1,6 +1,6 @@
 //! android-package: makes an APK from a program that `btrc-build build <package> --target android --profile app` has built.
 
-import AndroidPackage.{Archive, DexFile, JavaClass, Manifest, Signature};
+import AndroidPackage.{Archive, DexFile, JavaClass, Manifest, Resources, Signature};
 import AppFacts.AppFacts;
 import Library.Commands.{Command, CommandArguments, CommandLine};
 import Library.Core.Data.JSON;
@@ -40,6 +40,12 @@ void writePackage(string package, Vector<string> libraries, string out, string k
 		throw StateError(f"{app.name} has background-sound = true, and Android lets it play on only if it shows what plays: give a NowPlaying of Library.Audio.NowPlaying the track");
 	}
 	archive.add("AndroidManifest.xml", writeManifest(app, activities[0], app.hasBackgroundSound ? services[0] : null, usesNetwork, isDebuggable));
+	if (!app.icon.isEmpty) {
+		addIcon(archive, app.icon);
+	}
+	for each in app.files {
+		archive.add(f"assets/{each.name}", File.readBytes(each.source));
+	}
 	archive.add("classes.dex", writeDex(classes));
 	for folder, data in parts {
 		archive.add(f"lib/{folder}/libmain.so", data);

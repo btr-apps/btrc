@@ -1,5 +1,6 @@
-"""Chrome without a window, which a test drives through the DevTools protocol: it opens a page that btrc has built, points, scrolls
-and types in it as a person does, and takes pictures. Chrome gets a profile of its own, which goes away with it."""
+"""A browser without a window, which a test drives: it opens a page that btrc has built, points, scrolls and types in it as a person
+does, and takes pictures. `Browser` has what is the same for all of them, `Chrome` here speaks the DevTools protocol, and `Firefox` in
+web_firefox.py speaks WebDriver BiDi. Each gets a profile of its own, which goes away with it."""
 
 import base64
 import contextlib
@@ -13,6 +14,7 @@ import subprocess
 import tempfile
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 NAMES = ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "chrome")
@@ -84,107 +86,51 @@ class Server:
 
 def remove_left(folder: Path) -> None:
     """Removes the profiles of runs that something ended from outside: nobody holds the lock of their `owner` any more."""
-    for each in folder.glob("btrc-chrome-*/owner"):
+    for each in folder.glob("btrc-*/owner"):
         with contextlib.suppress(OSError), open(each, "rb") as owner:
             fcntl.flock(owner, fcntl.LOCK_EX | fcntl.LOCK_NB)
             shutil.rmtree(each.parent, ignore_errors=True)
 
 
-class ChromeError(Exception):
+class BrowserError(Exception):
     pass
 
 
-class Chrome:
+class Browser:
     """One browser with one page. `lines` has what the page has written to its console, and `errors` what of it are errors."""
 
-    def __init__(self, width: int = 1000, height: int = 700, scale: float = 1.0, seconds: float = 60.0, *flags: str):
-        program = find_chrome()
-        if program is None:
-            raise ChromeError("there is no Chrome")
-        self.home = tempfile.mkdtemp(prefix="btrc-chrome-", dir=os.environ.get("BTRC_CHROME_HOME"))
+    name = ""
+
+    def __init__(self, seconds: float):
+        self.home = tempfile.mkdtemp(prefix=f"btrc-{self.name.lower()}-", dir=os.environ.get("BTRC_CHROME_HOME"))
         remove_left(Path(self.home).parent)
         self.owner = open(Path(self.home) / "new", "wb")  # noqa: SIM115 - it stays locked for as long as this process runs
         fcntl.flock(self.owner, fcntl.LOCK_EX)
         os.rename(self.owner.name, Path(self.home) / "owner")  # only now, so that nobody finds it without its lock
         self.ends = time.monotonic() + seconds
         self.lines, self.errors, self.events, self.answers, self.last, self.rest = [], [], [], {}, 0, b""
-        to_read, self.to = os.pipe()
-        self.of, to_write = os.pipe()
-        # Chrome reads the protocol from its file 3 and writes it to its file 4.
-        with open(Path(self.home) / "stderr", "wb") as errors:
-            self.process = subprocess.Popen(
-                ["/bin/sh", "-c", f'exec "$@" 3<&{to_read} 4>&{to_write}', "sh", program, "--headless=new",
-                 "--remote-debugging-pipe", f"--user-data-dir={self.home}", "--no-first-run", "--no-default-browser-check",
-                 "--disable-extensions", "--disable-background-networking", "--disable-component-update", "--mute-audio",
-                 f"--window-size={width},{height}", *flags, "about:blank"],
-                pass_fds=(to_read, to_write), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=errors)
-        os.close(to_read)
-        os.close(to_write)
-        self.session = ""
-        target = next(each for each in self.send("Target.getTargets")["targetInfos"] if each["type"] == "page")
-        self.session = self.send("Target.attachToTarget", targetId=target["targetId"], flatten=True)["sessionId"]
-        for domain in ("Page", "Runtime", "Log"):
-            self.send(f"{domain}.enable")
-        self.resize(width, height, scale)
 
-    def __enter__(self) -> "Chrome":
+    def __enter__(self) -> "Browser":
         return self
 
     def __exit__(self, *_error) -> None:
         self.close()
 
-    def close(self) -> None:
-        self.process.kill()
-        self.process.wait()
-        os.close(self.to)
-        os.close(self.of)
-        self.owner.close()
-        shutil.rmtree(self.home, ignore_errors=True)
-
     def _take(self, until: float) -> bool:
-        """Reads what Chrome has said, and returns whether that was something."""
+        """Reads what the browser has said, and returns whether that was something."""
         left = min(until, self.ends) - time.monotonic()
         if not select.select([self.of], [], [], max(0.0, left))[0]:
             if time.monotonic() >= self.ends:
-                raise ChromeError("Chrome took too long. " + self.told())
+                raise BrowserError(f"{self.name} took too long. {self.told()}")
             return False
         data = os.read(self.of, 1 << 20)
         if not data:
-            raise ChromeError("Chrome has ended. " + self.told())
-        *whole, self.rest = (self.rest + data).split(b"\0")
-        for each in map(json.loads, whole):
-            if "id" in each:
-                self.answers[each["id"]] = each
-                continue
-            self.events.append(each)
-            what, given = each["method"], each["params"]
-            if what == "Runtime.consoleAPICalled":
-                text = " ".join(str(one.get("value", one.get("description", ""))) for one in given["args"])
-                (self.errors if given["type"] in ("error", "warning") else self.lines).append(text)
-            elif what == "Runtime.exceptionThrown":
-                told = given["exceptionDetails"]
-                self.errors.append(told.get("exception", {}).get("description", told["text"]))
-            elif what == "Log.entryAdded" and given["entry"]["level"] == "error":
-                self.errors.append(given["entry"]["text"] + " " + given["entry"].get("url", ""))
+            raise BrowserError(f"{self.name} has ended. {self.told()}")
+        self._hear(data)
         return True
 
     def told(self) -> str:
         return f"lines: {self.lines[-20:]}, errors: {self.errors[-20:]}"
-
-    def send(self, method: str, **params) -> dict:
-        """Asks Chrome for something, and returns its answer."""
-        self.last += 1
-        own = self.last
-        message = {"id": own, "method": method, "params": params}
-        if self.session and not method.startswith(("Target.", "Browser.")):
-            message["sessionId"] = self.session
-        os.write(self.to, json.dumps(message).encode() + b"\0")
-        while own not in self.answers:
-            self._take(self.ends)
-        answer = self.answers.pop(own)
-        if "error" in answer:
-            raise ChromeError(f"{method}: {answer['error']['message']}")
-        return answer["result"]
 
     def wait(self, seconds: float) -> None:
         """Lets the page go on for a while."""
@@ -204,35 +150,15 @@ class Chrome:
             if found := self.ask(expression):
                 return found
             self.wait(0.02)
-        raise ChromeError(f"it never became true: {expression}. {self.told()}")
-
-    def open(self, url: str) -> None:
-        self.send("Page.navigate", url=url)
-
-    def ask(self, expression: str):
-        """What JavaScript in the page gives."""
-        answer = self.send("Runtime.evaluate", expression=expression, returnByValue=True, awaitPromise=True)
-        if told := answer.get("exceptionDetails"):
-            raise ChromeError(told.get("exception", {}).get("description", told["text"]))
-        if answer["result"].get("subtype") == "node":
-            raise ChromeError(f"an element can't come out of the page, only something about it: {expression}")
-        return answer["result"].get("value")
-
-    def resize(self, width: int, height: int, scale: float = 1.0) -> None:
-        self.send("Emulation.setDeviceMetricsOverride", width=width, height=height, deviceScaleFactor=scale, mobile=False)
-
-    def prefer(self, **features: str) -> None:
-        """Sets media features, such as `prefers_color_scheme="dark"`."""
-        self.send("Emulation.setEmulatedMedia", features=[
-            {"name": name.replace("_", "-"), "value": value} for name, value in features.items()])
+        raise BrowserError(f"it never became true: {expression}. {self.told()}")
 
     def picture(self, path: Path) -> None:
-        path.write_bytes(base64.b64decode(self.send("Page.captureScreenshot", format="png")["data"]))
+        path.write_bytes(self.screenshot())
 
     def contrasts(self) -> dict[str, float]:
         """How well each text that shows can be read: the most contrast that a pixel has with the color that most pixels around it have.
         A text of a control that can't be used isn't looked at."""
-        data = self.send("Page.captureScreenshot", format="png")["data"]
+        data = base64.b64encode(self.screenshot()).decode()
         return self.ask("""(async () => {
             const picture = await createImageBitmap(await (await fetch('data:image/png;base64,""" + data + """')).blob());
             const context = new OffscreenCanvas(picture.width, picture.height).getContext('2d'), scale = picture.width / innerWidth, found = {};
@@ -258,30 +184,6 @@ class Chrome:
             return found;
         })()""")
 
-    def pointer(self, kind: str, x: float, y: float, **more) -> None:
-        self.send("Input.dispatchMouseEvent", type=kind, x=x, y=y, **more)
-
-    def click(self, x: float, y: float, button: str = "left", count: int = 1) -> None:
-        self.pointer("mouseMoved", x, y)
-        self.pointer("mousePressed", x, y, button=button, clickCount=count)
-        self.pointer("mouseReleased", x, y, button=button, clickCount=count)
-
-    def drag(self, x: float, y: float, to_x: float, to_y: float, steps: int = 8) -> None:
-        self.pointer("mouseMoved", x, y)
-        self.pointer("mousePressed", x, y, button="left", clickCount=1)
-        for at in range(1, steps + 1):
-            self.pointer("mouseMoved", x + (to_x - x) * at / steps, y + (to_y - y) * at / steps, button="left", buttons=1)
-        self.pointer("mouseReleased", to_x, to_y, button="left", clickCount=1)
-
-    def wheel(self, x: float, y: float, down: float, across: float = 0.0) -> None:
-        self.pointer("mouseWheel", x, y, deltaX=across, deltaY=down)
-
-    def key(self, key: str, code: str = "", number: int = 0, text: str = "", modifiers: int = 0) -> None:
-        """Presses a key. `modifiers` adds up 1 for Alt, 2 for Control, 4 for Meta and 8 for Shift."""
-        given = {"key": key, "code": code or key, "windowsVirtualKeyCode": number, "modifiers": modifiers}
-        self.send("Input.dispatchKeyEvent", type="keyDown" if text else "rawKeyDown", **given, **({"text": text} if text else {}))
-        self.send("Input.dispatchKeyEvent", type="keyUp", **given)
-
     def type(self, text: str) -> None:
         for each in text:
             self.key(each, text=each)
@@ -302,5 +204,183 @@ class Chrome:
             if isinstance(found, list):
                 return tuple(found)
             if time.monotonic() > until:
-                raise ChromeError(f"nobody can press {name}: {found}. {self.told()}")
+                raise BrowserError(f"nobody can press {name}: {found}. {self.told()}")
             self.wait(0.02)
+
+class Chrome(Browser):
+    name = "Chrome"
+
+    def __init__(self, width: int = 1000, height: int = 700, scale: float = 1.0, seconds: float = 60.0, *flags: str):
+        program = find_chrome()
+        if program is None:
+            raise BrowserError("there is no Chrome")
+        super().__init__(seconds)
+        to_read, self.to = os.pipe()
+        self.of, to_write = os.pipe()
+        # Chrome reads the protocol from its file 3 and writes it to its file 4.
+        with open(Path(self.home) / "stderr", "wb") as errors:
+            self.process = subprocess.Popen(
+                ["/bin/sh", "-c", f'exec "$@" 3<&{to_read} 4>&{to_write}', "sh", program, "--headless=new",
+                 "--remote-debugging-pipe", f"--user-data-dir={self.home}", "--no-first-run", "--no-default-browser-check",
+                 "--disable-extensions", "--disable-background-networking", "--disable-component-update", "--mute-audio",
+                 f"--window-size={width},{height}", *flags, "about:blank"],
+                pass_fds=(to_read, to_write), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=errors)
+        os.close(to_read)
+        os.close(to_write)
+        self.session = ""
+        target = next(each for each in self.send("Target.getTargets")["targetInfos"] if each["type"] == "page")
+        self.session = self.send("Target.attachToTarget", targetId=target["targetId"], flatten=True)["sessionId"]
+        for domain in ("Page", "Runtime", "Log"):
+            self.send(f"{domain}.enable")
+        self.resize(width, height, scale)
+
+    def close(self) -> None:
+        self.process.kill()
+        self.process.wait()
+        os.close(self.to)
+        os.close(self.of)
+        self.owner.close()
+        shutil.rmtree(self.home, ignore_errors=True)
+
+    def _hear(self, data: bytes) -> None:
+        *whole, self.rest = (self.rest + data).split(b"\0")
+        for each in map(json.loads, whole):
+            if "id" in each:
+                self.answers[each["id"]] = each
+                continue
+            self.events.append(each)
+            what, given = each["method"], each["params"]
+            if what == "Runtime.consoleAPICalled":
+                text = " ".join(str(one.get("value", one.get("description", ""))) for one in given["args"])
+                (self.errors if given["type"] in ("error", "warning") else self.lines).append(text)
+            elif what == "Runtime.exceptionThrown":
+                told = given["exceptionDetails"]
+                self.errors.append(told.get("exception", {}).get("description", told["text"]))
+            elif what == "Log.entryAdded" and given["entry"]["level"] == "error":
+                self.errors.append(given["entry"]["text"] + " " + given["entry"].get("url", ""))
+
+    def send(self, method: str, **params) -> dict:
+        """Asks Chrome for something, and returns its answer."""
+        self.last += 1
+        own = self.last
+        message = {"id": own, "method": method, "params": params}
+        if self.session and not method.startswith(("Target.", "Browser.")):
+            message["sessionId"] = self.session
+        os.write(self.to, json.dumps(message).encode() + b"\0")
+        while own not in self.answers:
+            self._take(self.ends)
+        answer = self.answers.pop(own)
+        if "error" in answer:
+            raise BrowserError(f"{method}: {answer['error']['message']}")
+        return answer["result"]
+
+    def open(self, url: str) -> None:
+        self.send("Page.navigate", url=url)
+
+    def ask(self, expression: str):
+        """What JavaScript in the page gives."""
+        answer = self.send("Runtime.evaluate", expression=expression, returnByValue=True, awaitPromise=True)
+        if told := answer.get("exceptionDetails"):
+            raise BrowserError(told.get("exception", {}).get("description", told["text"]))
+        if answer["result"].get("subtype") == "node":
+            raise BrowserError(f"an element can't come out of the page, only something about it: {expression}")
+        return answer["result"].get("value")
+
+    def resize(self, width: int, height: int, scale: float = 1.0) -> None:
+        self.send("Emulation.setDeviceMetricsOverride", width=width, height=height, deviceScaleFactor=scale, mobile=False)
+
+    def prefer(self, **features: str) -> None:
+        """Sets media features, such as `prefers_color_scheme="dark"`."""
+        self.send("Emulation.setEmulatedMedia", features=[
+            {"name": name.replace("_", "-"), "value": value} for name, value in features.items()])
+
+    def screenshot(self) -> bytes:
+        return base64.b64decode(self.send("Page.captureScreenshot", format="png")["data"])
+
+    def pointer(self, kind: str, x: float, y: float, **more) -> None:
+        self.send("Input.dispatchMouseEvent", type=kind, x=x, y=y, **more)
+
+    def click(self, x: float, y: float, button: str = "left", by: str = "mouse") -> None:
+        """Presses at this place with a mouse or a pen."""
+        self.pointer("mouseMoved", x, y, pointerType=by)
+        self.pointer("mousePressed", x, y, pointerType=by, button=button, clickCount=1)
+        self.pointer("mouseReleased", x, y, pointerType=by, button=button, clickCount=1)
+
+    def drag(self, x: float, y: float, to_x: float, to_y: float, steps: int = 8) -> None:
+        self.pointer("mouseMoved", x, y)
+        self.pointer("mousePressed", x, y, button="left", clickCount=1)
+        for at in range(1, steps + 1):
+            self.pointer("mouseMoved", x + (to_x - x) * at / steps, y + (to_y - y) * at / steps, button="left", buttons=1)
+        self.pointer("mouseReleased", to_x, to_y, button="left", clickCount=1)
+
+    def wheel(self, x: float, y: float, down: float, across: float = 0.0) -> None:
+        self.pointer("mouseWheel", x, y, deltaX=across, deltaY=down)
+
+    def key(self, key: str, code: str = "", number: int = 0, text: str = "", modifiers: int = 0) -> None:
+        """Presses a key. `modifiers` adds up 1 for Alt, 2 for Control, 4 for Meta and 8 for Shift."""
+        given = {"key": key, "code": code or key, "windowsVirtualKeyCode": number, "modifiers": modifiers}
+        self.send("Input.dispatchKeyEvent", type="keyDown" if text else "rawKeyDown", **given, **({"text": text} if text else {}))
+        self.send("Input.dispatchKeyEvent", type="keyUp", **given)
+
+    def touch(self, *places: tuple[float, float]) -> None:
+        """Puts a finger on the first place, moves it over the others, and lifts it."""
+        for number, (x, y) in enumerate(places):
+            self.send("Input.dispatchTouchEvent", type="touchMove" if number else "touchStart", touchPoints=[{"x": x, "y": y}])
+        self.send("Input.dispatchTouchEvent", type="touchEnd", touchPoints=[])
+
+    def take_fingers(self) -> None:
+        """Has a screen for fingers from now on."""
+        self.send("Emulation.setTouchEmulationEnabled", enabled=True, maxTouchPoints=1)
+
+    def be_phone(self, width: int, height: int, scale: float) -> None:
+        self.send("Emulation.setDeviceMetricsOverride", width=width, height=height, deviceScaleFactor=scale, mobile=True)
+        self.take_fingers()
+
+    def take_keys(self) -> None:
+        """Gives the page the keys, which nobody does for a browser without a window."""
+        self.send("Emulation.setFocusEmulationEnabled", enabled=True)
+
+    def reload_as(self, agent: str) -> None:
+        """Loads the page again for a browser that calls itself `agent`."""
+        self.send("Emulation.setUserAgentOverride", userAgent=agent)
+        self.send("Page.reload")
+
+    def compose(self, text: str) -> None:
+        """Has an input method show `text` in the field, which isn't done yet."""
+        self.send("Input.imeSetComposition", text=text, selectionStart=len(text), selectionEnd=len(text))
+
+    def commit(self, text: str) -> None:
+        """Ends what `compose` began, with `text`."""
+        self.send("Input.insertText", text=text)
+
+    def readings(self) -> list[tuple[str, str, object]]:
+        """What a screen reader finds, in its order: the role, the name, and what the browser calls the thing itself."""
+        self.send("Accessibility.enable")
+        nodes = {each["nodeId"]: each for each in self.send("Accessibility.getFullAXTree")["nodes"]}
+        found, left = [], [next(iter(nodes))]
+        while left:
+            each = nodes.get(left.pop())
+            if each is None:
+                continue
+            if not each["ignored"]:
+                found.append((each["role"]["value"], each.get("name", {}).get("value", ""), each["nodeId"]))
+            left.extend(reversed(each.get("childIds", [])))
+        return found
+
+    def with_chooser(self, opens: Callable[[], None], file: Path | None) -> None:
+        """Does `opens`, which has the browser ask for a file, and chooses this one, or none."""
+        self.send("Page.setInterceptFileChooserDialog", enabled=True, **({} if file else {"cancel": True}))
+        before = len(self.events)
+        opens()
+        if file:
+            while not (asked := [each["params"] for each in self.events[before:] if each["method"] == "Page.fileChooserOpened"]):
+                self._take(self.ends)
+            self.send("DOM.setFileInputFiles", files=[str(file)], backendNodeId=asked[0]["backendNodeId"])
+
+    def pages(self) -> list[str]:
+        """The address of each page that the browser has open."""
+        return [each["url"] for each in self.send("Target.getTargets")["targetInfos"] if each["type"] == "page"]
+
+    def show(self) -> None:
+        """Puts this page before the others."""
+        self.send("Page.bringToFront")

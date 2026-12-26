@@ -9,8 +9,8 @@ const i64 PBKDF2_MAX_BLOCKS = 4294967295;
 
 /// RFC 2898 PBKDF2-HMAC parameterized by `HashAlgorithm`.
 public class PBKDF2 {
-	/// Derives `dkLen` bytes from `password` and `salt` using `iterations` rounds of HMAC. 100,000 of them with SHA-256
-	/// take about 0.26 s in a page with one thread, whose pictures wait for that.
+	/// Derives `dkLen` bytes from `password` and `salt` using `iterations` rounds of HMAC. As many as a password needs take
+	/// long, and in a page with one thread the pictures wait for that.
 	@dataIndependentTiming public static MemoryRange<u8> deriveKey(HashAlgorithm algo, const MemoryRange<u8> password, const MemoryRange<u8> salt, i64 iterations, i64 dkLen) {
 		if (iterations < 1) {
 			throw InvalidArgumentError("PBKDF2 iterations must be at least 1");

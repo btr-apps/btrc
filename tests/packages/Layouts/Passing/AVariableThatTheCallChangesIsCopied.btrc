@@ -1,0 +1,49 @@
+//! Moved from test_layouts.Passing.
+
+import Library.Core.Collections.Array;
+import Library.Testing.Test;
+
+struct Matrix {
+	public f32[16] at = [0.0; 16];
+	@mut public f32 bump() { self.at[0] += 1.0; return self.at[0]; }
+	public f32 first() { return self.at[0]; }
+	public f32 after(Function<void()> change) { change(); return self.at[0]; }
+}
+
+class Box {
+	public Matrix kept = Matrix();
+	public Matrix[2] two = [Matrix(), Matrix()];
+	public Vector<Matrix> all = [Matrix()];
+	public f32 show(Matrix m) { self.kept.at[0] = 9.0; self.two[1].at[0] = 9.0; self.all.clear(); self.all.push(self.kept); return m.at[0]; }
+	public f32 run() { return self.show(self.kept) + self.show(self.two[1]); }
+	public f32 element() { self.all = [Matrix()]; f32 was = self.show(self.all[0]); return was; }
+	public Box() {}
+}
+
+f32 pair(Matrix m, f32 b) { return m.at[0] * 10.0 + b; }
+
+f32 other(f32 b, Matrix m) { return m.at[0] * 10.0 + b; }
+
+f32 call(Matrix m, Function<void()> change) { change(); return m.at[0]; }
+
+Matrix up(Matrix m) { Matrix made = m; made.at[0] = m.at[0] + 1.0; made.at[1] = m.at[0]; return made; }
+
+@test void aVariableThatTheCallChangesIsCopied() {
+	Test.prints(["9 0", "1 22", "0 5", "0 5", "5 4", "12 6 6 5"]);
+	Box box = Box();
+	Console.print(f"{box.run()} {box.element()}");
+	Matrix m = Matrix();
+	Console.print(f"{pair(m, m.bump())} {other(m.bump(), m)}");
+	Matrix c = Matrix();
+	Function<void()> change = () => { c.at[0] = 5.0; };
+	Console.print(f"{call(c, change)} {c.at[0]}");
+	c.at[0] = 0.0;
+	Console.print(f"{c.after(change)} {c.at[0]}");
+	m = up(m); m = up(up(m));
+	Console.print(f"{m.at[0]} {m.at[1]}");
+	Vector<Matrix> all = [m, m];
+	f32 sum = 0.0;
+	for each in all { sum += up(each).first(); }
+	Matrix[2] two = [m, c]; two[0] = up(two[0]); two[1] = up(two[0]);
+	Console.print(f"{sum} {two[0].first()} {two[1].at[1]} {(m.at[0] > 100.0 ? m : c).first()}");
+}

@@ -3,7 +3,7 @@
 import Library.Audio.Devices.AndroidFocus;
 import Library.Audio.Devices.AudioSystemEvents;
 import Library.Audio.Devices.Android.RawAudioManager;
-import Library.Core.Concurrency.{Atomic, Mutex};
+import Library.Core.Concurrency.Atomic;
 import Library.Interop.Android.{AndroidApp, RawAndroidApp};
 
 /// A device, by the numbers that Android gives its two directions while it's plugged in. A direction that it doesn't have is 0.
@@ -48,20 +48,20 @@ class AndroidListeners {
 
 /// The devices for one backend. The app can come after it, since Android makes the activity when `main` has ended.
 class AndroidRoutes {
-	private const Mutex<Vector<AndroidListeners>> listeners;
+	/// They are there once there is an app.
+	private AndroidListeners? listeners = null;
 	private const Atomic<bool> isUsed;
 	private const AudioSystemNews news;
 
 	AndroidRoutes(AudioSystemNews news) {
-		Mutex<Vector<AndroidListeners>> listeners = Mutex<Vector<AndroidListeners>>([]);
 		Atomic<bool> isUsed = Atomic<bool>(true);
-		self.listeners = listeners;
 		self.isUsed = isUsed;
 		self.news = news;
-		listenTo(listeners, news);
+		self.listen();
+		// The end of the listeners waits for a call of Android's that still runs, and Android's main thread may not wait. So these functions
+		// don't have them: whoever hears that the app is back asks for the devices, and `list` listens then.
 		AndroidApp.whenShown(() => {
 			if (isUsed.get()) {
-				listenTo(listeners, news);
 				news.tell(AudioSystemEvent.Returned);
 			}
 			return isUsed.get();
@@ -78,8 +78,18 @@ class AndroidRoutes {
 		self.isUsed.set(false);
 	}
 
+	/// Begins to listen once there is an app.
+	private void listen() {
+		Context? context = AndroidApp.context();
+		AudioManager? manager = audioManager();
+		if (self.listeners == null && context != null && manager != null) {
+			self.listeners = AndroidListeners(context, manager, self.news);
+		}
+	}
+
 	/// The devices that the user can choose from, without those that Android has for itself.
 	Vector<AndroidDevice> list() {
+		self.listen();
 		AudioManager? manager = audioManager();
 		AudioDeviceInfoArray? all = manager == null ? null : AudioManager_getDevices(manager, GET_DEVICES_ALL());
 		Vector<AndroidDevice> found = [];
@@ -96,18 +106,6 @@ class AndroidRoutes {
 			addDevice(found, AndroidDevice(f"{type} {AudioDeviceInfo_getAddress(each)} {name}", name, isInput ? AudioDeviceInfo_getId(each) : 0, isInput ? 0 : AudioDeviceInfo_getId(each)));
 		}
 		return found;
-	}
-}
-
-/// Begins to listen once there is an app.
-@send void listenTo(Mutex<Vector<AndroidListeners>> listeners, AudioSystemNews news) {
-	Context? context = AndroidApp.context();
-	AudioManager? manager = audioManager();
-	if (context != null && manager != null) {
-		MutexGuard<Vector<AndroidListeners>> guard = listeners.lock();
-		if (guard.value.isEmpty) {
-			guard.value.push(AndroidListeners(context, manager, news));
-		}
 	}
 }
 

@@ -27,7 +27,7 @@ symbols = [
 	"MPRemoteCommandCenter.togglePlayPauseCommand", "MPRemoteCommandCenter.stopCommand", "MPRemoteCommandCenter.nextTrackCommand",
 	"MPRemoteCommandCenter.previousTrackCommand", "MPRemoteCommandCenter.changePlaybackPositionCommand",
 	"MPRemoteCommand.setEnabled:", "MPRemoteCommand.addTargetWithHandler:", "MPRemoteCommand.removeTarget:",
-	"MPRemoteCommandHandlerStatusSuccess", "MPChangePlaybackPositionCommandEvent.positionTime",
+	"MPRemoteCommandHandlerStatusSuccess", "MPRemoteCommandHandlerStatusCommandFailed", "MPChangePlaybackPositionCommandEvent.positionTime",
 ]
 
 [native.bindings.resources]
