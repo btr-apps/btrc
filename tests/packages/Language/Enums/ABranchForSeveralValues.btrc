@@ -1,0 +1,198 @@
+//! Moved from test_enums.Enums.
+
+import Library.Testing.Test;
+
+const i64 TWO = 2;
+
+enum Color { Red, Green, Blue }
+
+enum Edit { Trim(f64 by), Cut, Undo, Redo }
+
+i64 color(Color of) {
+	switch (of) {
+		case Color.Red, Color.Green: return 1;
+		case Color.Blue: return 2;
+	}
+}
+
+i64 edit(Edit of) {
+	switch (of) {
+		case Edit.Trim(by): return 1;
+		case Edit.Undo, Edit.Cut, Edit.Redo:
+			i64 made = 2;
+			return made;
+	}
+}
+
+i64 number(i64 of) {
+	switch (of) {
+		case 1, TWO, -3, 'a': return 1;
+		default: return 2;
+	}
+}
+
+@test void aBranchForSeveralValues() {
+	Test.prints(["1", "1", "2", "1", "2", "2", "2", "1", "1", "1", "1", "2"]);
+	Console.print(color(Color.Red));
+	Console.print(color(Color.Green));
+	Console.print(color(Color.Blue));
+	Console.print(edit(Edit.Trim(1.0)));
+	Console.print(edit(Edit.Cut));
+	Console.print(edit(Edit.Undo));
+	Console.print(edit(Edit.Redo));
+	Console.print(number(1));
+	Console.print(number(2));
+	Console.print(number(-3));
+	Console.print(number(97));
+	Console.print(number(4));
+}
+
+string kindOf(string name) {
+	switch (name) {
+		case "png", "jpeg", "gif": return "image";
+		case "": return "nothing";
+		case "caf\u{e9}": return "place";
+		case "htm", "html": { string kind = "page"; return kind; }
+		default: return f"unknown {name}";
+	}
+}
+
+class Track {
+	public string title;
+	public Track(string title) { self.title = title; }
+	public string name() { return f"{self.title}g"; }
+}
+
+void finish() {
+	Track track = Track("x");
+	Console.print("out");
+	switch (track.title) {
+		case "x": track.title = "y"; Console.print("field");
+		default: Console.print("wrong");
+	}
+}
+
+@test void aSwitchOverAString() {
+	Test.prints([
+		"image", "image", "image", "nothing", "place", "page", "page", "unknown pngx", "unknown gi", "made", "1", "2",
+		"out", "field",
+	]);
+	Console.print(kindOf("png"));
+	Console.print(kindOf("jpeg"));
+	Console.print(kindOf("gif"));
+	Console.print(kindOf(""));
+	Console.print(kindOf("café"));
+	Console.print(kindOf("htm"));
+	Console.print(kindOf("html"));
+	Console.print(kindOf("pngx"));
+	Console.print(kindOf("gi"));
+	switch (Track("pn").name()) { case "png": Console.print("made"); default: Console.print("wrong"); }
+	for each in ["a", "b", "c", "d"] {
+		switch (each) {
+			case "a": Console.print(i64(1));
+			case "b": switch (each + "b") { case "b": Console.print("wrong"); case "bb": Console.print(i64(2)); default: break; }
+			case "c": finish(); return;
+			default: Console.print("wrong");
+		}
+	}
+}
+
+enum Tag : u8 { A = 1, B = 7, C = 42 }
+
+enum SignedTag : i8 { Neg = -5, Zero = 0, Pos = 9 }
+
+i64 classify(i64? x) {
+	if (x == null) {
+		return 0;
+	} else if (x < 0) {
+		return -1;
+	} else if (x == 0) {
+		return 10;
+	} else {
+		return x * 2;
+	}
+}
+
+@test void elseIfChainsAndEnumToInt() {
+	Test.prints(["0", "-1", "10", "14", "42", "7", "-5", "9"]);
+	Console.print(classify(null));
+	Console.print(classify(-5));
+	Console.print(classify(0));
+	Console.print(classify(7));
+	Console.print(i32(Tag.C));
+	Console.print(u8(Tag.B));
+	Console.print(i64(SignedTag.Neg));
+	Console.print(i32(SignedTag.Pos));
+}
+
+class Tracked {
+	public i64 id;
+	public Tracked(i64 id) { self.id = id; }
+	~Tracked() { Console.print(-self.id); }
+}
+
+enum Inner { Hit(Tracked t), Miss }
+
+enum Outer { Wrap(Inner inner, Tracked extra), Empty }
+
+enum Quality { Draft, Full }
+
+Outer makeOuter(i64 a, i64 b) {
+	return Outer.Wrap(Inner.Hit(Tracked(a)), Tracked(b));
+}
+
+i64 earlyReturn() {
+	switch (makeOuter(1, 2)) {
+		case Outer.Wrap(inner, _):
+			switch (inner) {
+				case Inner.Hit(t): return t.id;
+				case Inner.Miss: return 0;
+			}
+		case Outer.Empty: return -1;
+	}
+}
+
+void loopSwitch() {
+	i64 i = 0;
+	while (i < 2) {
+		var loopObj = Tracked(10 + i);
+		i += 1;
+		switch (makeOuter(20 + i, 30 + i)) {
+			case Outer.Wrap(inner, extra):
+				if (i == 1) {
+					continue;
+				}
+				switch (inner) {
+					case Inner.Hit(t):
+						Console.print(t.id);
+						break;
+					case Inner.Miss:
+						break;
+				}
+				Console.print(extra.id);
+			case Outer.Empty:
+				break;
+		}
+		Console.print(loopObj.id);
+	}
+}
+
+i64 narrowedAfterSwitch(Quality q) {
+	Tracked? chosen = null;
+	switch (q) {
+		case Quality.Draft: chosen = Tracked(50);
+		case Quality.Full: chosen = Tracked(60);
+	}
+	return chosen.id;
+}
+
+/// earlyReturn: Tracked(1) and Tracked(2) both released before returning 1.
+/// loopSwitch iter 1 (i=1): continue releases extra(31), inner(21), temp outer, loopObj(10)!
+/// loopSwitch iter 2 (i=2): inner break exits inner switch only; prints 22, 32, releases temp outer & extras, prints 11, releases loopObj(11).
+/// narrowedAfterSwitch: assigns Tracked(60), returns 60, releases 60.
+@test void switchArcCleanupNestedSwitchLoopsAndNarrowing() {
+	Test.prints(["-2", "-1", "1", "-31", "-21", "-10", "22", "32", "-22", "-32", "11", "-11", "-60", "60"]);
+	Console.print(earlyReturn());
+	loopSwitch();
+	Console.print(narrowedAfterSwitch(Quality.Full));
+}

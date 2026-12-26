@@ -1,0 +1,463 @@
+//! What a poller hears of pipes and sockets.
+
+import Library.Core.Concurrency.{Atomic, BlockingQueue, Task};
+import Library.Core.Time.Clock;
+import Library.System.Poller;
+import SystemChecks.Checks;
+import SystemChecks.Ends;
+
+const i64 WAIT_MILLIS = 10000;
+const i64 QUIET_MILLIS = 200;
+/// A connection is full once it has taken nothing for this long: what the system moves to the other end makes room again for a moment.
+const i64 FULL_MILLIS = 50;
+/// How often a check repeats what needs two threads at the same moment.
+const i64 ROUNDS = 300;
+
+/// Counts the calls of one place of a poller. It reads nothing, so it waits for something to read, or for room, only once each time that
+/// somebody asks for it.
+class Heard {
+	const Atomic<bool> wantsRead = Atomic<bool>(false);
+	const Atomic<bool> wantsRoom = Atomic<bool>(false);
+	const Atomic<i64> calls = Atomic<i64>(0);
+	const Atomic<i64> reads = Atomic<i64>(0);
+	const Atomic<i64> writes = Atomic<i64>(0);
+	const Atomic<i64> ends = Atomic<i64>(0);
+
+	Heard() {}
+
+	@send PollInterest note(Readiness ready) {
+		self.reads.add(ready.canRead ? 1 : 0);
+		self.writes.add(ready.canWrite ? 1 : 0);
+		self.ends.add(ready.hasEnded ? 1 : 0);
+		if (ready.canRead) {
+			self.wantsRead.set(false);
+		}
+		if (ready.canWrite) {
+			self.wantsRoom.set(false);
+		}
+		self.calls.add(1);
+		if (self.wantsRoom.get()) {
+			return self.wantsRead.get() ? PollInterest.ReadAndRoom : PollInterest.Room;
+		}
+		return self.wantsRead.get() ? PollInterest.Read : PollInterest.Nothing;
+	}
+
+	/// Has `place`, whose calls this counts, wait for something to read.
+	void askForRead(PollPlace place) {
+		self.wantsRead.set(true);
+		place.call();
+	}
+
+	/// Has `place`, whose calls this counts, wait for room.
+	void askForRoom(PollPlace place) {
+		self.wantsRoom.set(true);
+		place.call();
+	}
+}
+
+/// Whether `count` grows over `had` in time.
+bool grows(Atomic<i64> count, i64 had) {
+	i64 start = Clock.monotonicMillis();
+	while (count.get() <= had) {
+		if (Clock.monotonicMillis() - start > WAIT_MILLIS) {
+			return false;
+		}
+		Clock.sleepMillis(1);
+	}
+	return true;
+}
+
+/// Whether nothing more is heard for a while.
+bool staysQuiet(Heard heard) {
+	Clock.sleepMillis(QUIET_MILLIS);
+	i64 had = heard.calls.get();
+	Clock.sleepMillis(QUIET_MILLIS);
+	return heard.calls.get() == had;
+}
+
+/// Does `work` with both ends of a new pipe or of two sockets, and closes them.
+void withEnds(string kind, Function<void(Ends)> work) {
+	Ends ends = makeEnds(kind);
+	try {
+		work(ends);
+	} finally {
+		ends.close();
+	}
+}
+
+/// Writes a few bytes, for which there is room.
+@send void say(End end, string text) {
+	if ((end.write(text.toBytes()) || 0) != text.length) {
+		throw StateError("no room for a few bytes");
+	}
+}
+
+/// Reads until `count` bytes have come and nothing more is there, or until the end, and returns how many there were.
+i64 readAll(End end, i64 count) {
+	MemoryRange<u8> room = MemoryRange.allocate<u8>(65536);
+	i64 start = Clock.monotonicMillis();
+	i64 total = 0;
+	while (true) {
+		i64? got = end.read(room);
+		if (got == null) {
+			if (total >= count || Clock.monotonicMillis() - start > WAIT_MILLIS) {
+				return total;
+			}
+			Clock.sleepMillis(1);
+			continue;
+		}
+		if (got == 0) {
+			return total;
+		}
+		total += got;
+	}
+	return total;
+}
+
+/// Writes until no more is taken, and returns how much was.
+i64 fill(End end) {
+	MemoryRange<u8> data = MemoryRange.allocate<u8>(65536);
+	i64 last = Clock.monotonicMillis();
+	i64 total = 0;
+	while (Clock.monotonicMillis() - last < FULL_MILLIS) {
+		i64? count = end.write(data);
+		if (count == null) {
+			Clock.sleepMillis(1);
+			continue;
+		}
+		total += count;
+		last = Clock.monotonicMillis();
+	}
+	return total;
+}
+
+/// `ends` are both ends of a pipe or a pair of sockets: what is written to its `writer` comes out of its `reader`.
+void checkBothEnds(Checks check, string what, Ends ends) {
+	Heard reading = Heard();
+	Heard writing = Heard();
+	Poller poller = Poller(2, (place, ready) => (place.index == 0 ? reading : writing).note(ready));
+	try {
+		poller.place(0).watch(ends.reader.handle);
+		poller.place(1).watch(ends.writer.handle);
+		check.that(staysQuiet(reading) && staysQuiet(writing), f"{what}: nothing is told twice");
+		i64 had = reading.reads.get();
+		say(ends.writer, "abc");
+		check.that(grows(reading.reads, had), f"{what}: something to read");
+		had = reading.calls.get();
+		say(ends.writer, "def");
+		check.that(staysQuiet(reading) && reading.calls.get() == had, f"{what}: more to read isn't told to an owner that doesn't wait for it");
+		had = reading.reads.get();
+		reading.askForRead(poller.place(0));
+		check.that(grows(reading.reads, had), f"{what}: but at once when it does");
+		check.that(readAll(ends.reader, 6) == 6, f"{what}: all of it is there");
+		reading.askForRead(poller.place(0));
+		staysQuiet(reading);
+		had = reading.reads.get();
+		say(ends.writer, "abc");
+		check.that(grows(reading.reads, had) && readAll(ends.reader, 3) == 3, f"{what}: and so is what comes while it waits");
+		had = writing.calls.get();
+		for (i64 i = 0; i < 100; i += 1) {
+			say(ends.writer, "abc");
+			readAll(ends.reader, 3);
+		}
+		check.that(staysQuiet(writing) && writing.calls.get() == had, f"{what}: small writes bring no calls: {writing.calls.get() - had}");
+		i64 filled = fill(ends.writer);
+		writing.askForRoom(poller.place(1));
+		check.that(staysQuiet(writing), f"{what}: no room while it's full");
+		had = writing.writes.get();
+		check.that(readAll(ends.reader, filled) == filled && grows(writing.writes, had), f"{what}: room again after {filled} bytes were read");
+		filled = fill(ends.writer);
+		staysQuiet(writing);
+		had = writing.writes.get();
+		writing.askForRoom(poller.place(1));
+		check.that(readAll(ends.reader, filled) == filled && grows(writing.writes, had), f"{what}: and a second time");
+		check.that(reading.ends.get() == 0 && writing.ends.get() == 0, f"{what}: no end before it's over");
+		say(ends.writer, "ghi");
+		poller.place(1).unwatch();
+		ends.writer.close();
+		check.that(grows(reading.ends, 0), f"{what}: the end");
+		check.that(readAll(ends.reader, 3) == 3, f"{what}: what came before the end can be read");
+		poller.place(0).unwatch();
+		check.that(staysQuiet(reading), f"{what}: nothing after the watch is over");
+	} finally {
+		poller.close();
+	}
+}
+
+/// The writer hears that nobody reads any more: during the watch, or, if `isBefore`, because that was so when it began.
+void checkLostReader(Checks check, string what, Ends ends, bool isBefore) {
+	Heard writing = Heard();
+	Poller poller = Poller(1, (place, ready) => writing.note(ready));
+	try {
+		if (!isBefore) {
+			poller.place(0).watch(ends.writer.handle);
+			check.that(staysQuiet(writing) && writing.ends.get() == 0, f"{what}: no end for the writer yet");
+		}
+		ends.reader.close();
+		if (isBefore) {
+			poller.place(0).watch(ends.writer.handle);
+		}
+		check.that(grows(writing.ends, 0), f"{what}: the reader is gone, before the watch: {isBefore}");
+	} finally {
+		poller.close();
+	}
+}
+
+/// A place that gets another handle hears nothing more of the first one.
+void checkNextHandle(Checks check, Ends first, Ends second) {
+	Heard heard = Heard();
+	Poller poller = Poller(1, (place, ready) => heard.note(ready));
+	try {
+		poller.place(0).watch(first.reader.handle);
+		poller.place(0).unwatch();
+		poller.place(0).watch(second.reader.handle);
+		staysQuiet(heard);
+		i64 had = heard.reads.get();
+		say(first.writer, "abc");
+		check.that(staysQuiet(heard) && heard.reads.get() == had, "a place hears nothing of the handle that it had before");
+		say(second.writer, "abc");
+		check.that(grows(heard.reads, had), "and hears of the one that it has");
+	} finally {
+		poller.close();
+	}
+}
+
+/// The first handle ends during a call that then begins to watch the second. The place hears nothing of that end afterwards.
+void checkLateEnd(Checks check, Ends first, Ends second) {
+	i64 next = second.reader.handle;
+	Heard heard = Heard();
+	Atomic<bool> isInside = Atomic<bool>(false);
+	Atomic<bool> goesOn = Atomic<bool>(false);
+	Poller poller = Poller(1, (place, ready) => {
+		if (isInside.trySet(false, true)) {
+			while (!goesOn.get()) {
+				Clock.sleepMillis(1);
+			}
+			place.unwatch();
+			place.watch(next);
+			return PollInterest.Read;
+		}
+		return heard.note(ready);
+	});
+	try {
+		poller.place(0).watch(first.reader.handle);
+		poller.place(0).call();
+		while (!isInside.get()) {
+			Clock.sleepMillis(1);
+		}
+		first.writer.close();
+		Clock.sleepMillis(QUIET_MILLIS);
+		goesOn.set(true);
+		say(second.writer, "abc");
+		check.that(grows(heard.reads, 0) && staysQuiet(heard), "the second handle has something to read");
+		check.that(heard.ends.get() == 0, "and the end of the first one doesn't count for it");
+	} finally {
+		goesOn.set(true);
+		poller.close();
+	}
+}
+
+/// Asking for room when the reader is gone brings the end too.
+void checkRoomWithoutReader(Checks check, string what, Ends ends) {
+	Heard writing = Heard();
+	Poller poller = Poller(1, (place, ready) => writing.note(ready));
+	try {
+		poller.place(0).watch(ends.writer.handle);
+		ends.reader.close();
+		staysQuiet(writing);
+		i64 had = writing.ends.get();
+		check.that(had > 0, f"{what}: the reader is gone");
+		writing.askForRoom(poller.place(0));
+		check.that(writing.ends.get() >= had, f"{what}: asking for room without a reader throws nothing");
+	} finally {
+		poller.close();
+	}
+}
+
+/// The owner of a connection as in a program: in each call it reads all that is there, and it waits for room when somebody asks for it.
+class Connection {
+	private const End end;
+	private const Atomic<bool> wantsRoom = Atomic<bool>(false);
+	const Atomic<i64> bytes = Atomic<i64>(0);
+	const Atomic<i64> rooms = Atomic<i64>(0);
+
+	Connection(End end) {
+		self.end = end;
+	}
+
+	@send PollInterest work(Readiness ready) {
+		MemoryRange<u8> room = MemoryRange.allocate<u8>(4096);
+		i64 count = ready.canRead ? self.end.read(room) || 0 : 0;
+		while (count > 0) {
+			self.bytes.add(count);
+			count = self.end.read(room) || 0;
+		}
+		if (ready.canWrite && self.wantsRoom.trySet(true, false)) {
+			self.rooms.add(1);
+		}
+		return self.wantsRoom.get() ? PollInterest.ReadAndRoom : PollInterest.Read;
+	}
+
+	@send void askForRoom(PollPlace place) {
+		self.wantsRoom.set(true);
+		place.call();
+	}
+}
+
+/// Somebody waits for something to read and somebody else for room, on one socket at the same time. Each hears of its own, whichever comes
+/// first.
+void checkBothAtOnce(Checks check, Ends ends) {
+	Connection connection = Connection(ends.writer);
+	Poller poller = Poller(1, (place, ready) => connection.work(ready));
+	try {
+		poller.place(0).watch(ends.writer.handle);
+		for isReadFirst in [true, false, true] {
+			i64 filled = fill(ends.writer);
+			i64 rooms = connection.rooms.get();
+			i64 bytes = connection.bytes.get();
+			connection.askForRoom(poller.place(0));
+			Clock.sleepMillis(QUIET_MILLIS);
+			check.that(connection.rooms.get() == rooms, "a full socket has no room for who waits for it");
+			if (isReadFirst) {
+				say(ends.reader, "abc");
+				check.that(grows(connection.bytes, bytes), "who waits for room too hears that there is something to read");
+				check.that(connection.rooms.get() == rooms, "which isn't room");
+			}
+			check.that(readAll(ends.reader, filled) == filled && grows(connection.rooms, rooms), f"room for who also waits to read, that first: {isReadFirst}");
+			if (!isReadFirst) {
+				say(ends.reader, "abc");
+				check.that(grows(connection.bytes, bytes), "and then something to read");
+			}
+		}
+	} finally {
+		poller.close();
+	}
+}
+
+/// Somebody asks for room while a wait for something to read is on, and a byte comes at that moment. Both are heard, every time.
+void checkLaterInterest(Checks check, Ends ends) {
+	Connection connection = Connection(ends.writer);
+	BlockingQueue<i64> turns = BlockingQueue<i64>();
+	const End other = ends.reader;
+	Poller poller = Poller(1, (place, ready) => connection.work(ready));
+	VoidTask writing = spawn(() => {
+		while (turns.pop() != null) {
+			say(other, "a");
+		}
+	});
+	i64 heard = 0;
+	try {
+		poller.place(0).watch(ends.writer.handle);
+		for (i64 round = 0; round < ROUNDS; round += 1) {
+			if (round % 2 == 0) {
+				turns.push(round);
+				connection.askForRoom(poller.place(0));
+			} else {
+				connection.askForRoom(poller.place(0));
+				turns.push(round);
+			}
+			if (!grows(connection.bytes, round) || !grows(connection.rooms, round)) {
+				break;
+			}
+			heard += 1;
+		}
+	} finally {
+		turns.close();
+		writing.join();
+		poller.close();
+	}
+	check.that(heard == ROUNDS, f"nothing is lost when more is asked for: {heard} of {ROUNDS} rounds, {connection.bytes.get()} bytes and room {connection.rooms.get()} times");
+}
+
+/// A wait goes on when the place is called for another reason and wants nothing more.
+void checkWaitGoesOn(Checks check, Ends ends) {
+	Heard heard = Heard();
+	Poller poller = Poller(1, (place, ready) => heard.note(ready));
+	try {
+		poller.place(0).watch(ends.reader.handle);
+		poller.place(0).call();
+		check.that(grows(heard.calls, 0) && staysQuiet(heard) && heard.reads.get() == 0, "a call without anything to read");
+		say(ends.writer, "abc");
+		check.that(grows(heard.reads, 0), "and what the place waited for before");
+	} finally {
+		poller.close();
+	}
+}
+
+/// A socket is closed while its place waits for it, and the place gets the next one at once, whose number is often the same. What came for the
+/// closed one is never told about the next, and what comes for the next always is.
+void checkClosedWhileWaiting(Checks check) {
+	Heard heard = Heard();
+	Poller poller = Poller(1, (place, ready) => heard.note(ready));
+	i64 wrong = 0;
+	i64 lost = 0;
+	try {
+		PollPlace place = poller.place(0);
+		for (i64 round = 0; round < ROUNDS && lost == 0; round += 1) {
+			withEnds("a socket", (first) => {
+				place.watch(first.reader.handle);
+				if (round % 3 != 0) {
+					say(first.writer, "abc");
+				}
+				if (round % 3 == 2) {
+					heard.askForRoom(place);
+				}
+				place.unwatch();
+			});
+			withEnds("a socket", (second) => {
+				i64 had = heard.reads.get();
+				place.watch(second.reader.handle);
+				Clock.sleepMillis(2);
+				wrong += heard.reads.get() == had ? 0 : 1;
+				had = heard.reads.get();
+				say(second.writer, "abc");
+				lost += grows(heard.reads, had) ? 0 : 1;
+				place.unwatch();
+			});
+		}
+	} finally {
+		poller.close();
+	}
+	check.that(wrong == 0, f"a place hears of a socket that was closed: {wrong} times");
+	check.that(lost == 0, "a place hears of the next socket every time");
+}
+
+/// A handle that can't be watched, and one that isn't.
+void checkWrongHandles(Checks check) {
+	Poller poller = Poller(40, (place, ready) => PollInterest.Nothing);
+	try {
+		PollPlace last = poller.place(39);
+		last.unwatch();
+		check.kind(ErrorKind.Other, "watching a handle that isn't open", () => last.watch(1000000));
+		check.kind(ErrorKind.Other, "and once more, since the place is free again", () => last.watch(1000000));
+		withEnds("a socket", (ends) => {
+			last.watch(ends.reader.handle);
+			try {
+				last.watch(ends.writer.handle);
+				check.that(false, "a place takes a second handle");
+			} catch (StateError e) {
+				check.that(true, "a place takes no second handle");
+			}
+			last.unwatch();
+		});
+	} finally {
+		poller.close();
+	}
+}
+
+public void checkHandles(Checks check) {
+	for kind in endKinds() {
+		withEnds(kind, (ends) => checkBothEnds(check, kind, ends));
+		for isBefore in [false, true] {
+			withEnds(kind, (ends) => checkLostReader(check, kind, ends, isBefore));
+		}
+		withEnds(kind, (ends) => checkRoomWithoutReader(check, kind, ends));
+		withEnds(kind, (first) => withEnds(kind, (second) => checkNextHandle(check, first, second)));
+		withEnds(kind, (first) => withEnds(kind, (second) => checkLateEnd(check, first, second)));
+		withEnds(kind, (ends) => checkWaitGoesOn(check, ends));
+	}
+	withEnds("a socket", (ends) => checkBothAtOnce(check, ends));
+	withEnds("a socket", (ends) => checkLaterInterest(check, ends));
+	checkClosedWhileWaiting(check);
+	checkWrongHandles(check);
+}

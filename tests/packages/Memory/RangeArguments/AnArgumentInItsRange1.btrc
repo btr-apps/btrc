@@ -1,0 +1,42 @@
+//! Moved from test_range_arguments.RangeArguments.
+
+import Library.Testing.Test;
+
+i64 item(Vector<i64> v, @range(min = 0) i64 i) { return i < v.length ? v[i] : -1; }
+
+i64 twice(@range(min = 0) i64 i) { return i * 2; }
+
+bool small(@range(min = 0) i64 i) { return i < 100; }
+
+class First {
+    public i64 seen;
+    public First(Vector<i64> v, @range(min = 0) i64 i) { self.seen = item(v, i); }
+}
+
+i64 f(Vector<i64> v) { i64 n = 0; do { n += 1; } while (n < 3 && item(v, 2) > 0); return n; }
+
+@test void anArgumentInItsRange1() {
+	Test.prints(["true"]);
+	Console.print(f([1, 2, 3]) >= 0);
+}
+
+class Next extends First { public Next(Vector<i64> v, @range(min = 0) i64 i) { super(v, i); } }
+
+@requires(i >= 0 && small(i)) i64 asked(Vector<i64> v, i64 i) { return twice(i); }
+
+@ensures(result >= 0 && small(result)) i64 given(Vector<i64> v) { return v.length; }
+
+i64 rounds(Vector<i64> v, i64 i) {
+    if (i < 0) { return -1; }
+    i64 n = 0;
+    do { n += 1; } while (n < 3 && item(v, i) > 0);
+    return n;
+}
+
+@test void whatIsKnownThere() {
+	Test.prints(["2", "4", "3", "3"]);
+	Console.print(Next([1, 2, 3], 1).seen);
+	Console.print(asked([1, 2, 3], 2));
+	Console.print(given([1, 2, 3]));
+	Console.print(rounds([1, 2, 3], 1));
+}

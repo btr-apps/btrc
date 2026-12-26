@@ -1,0 +1,11 @@
+//! Moved from test_functions.VectorFunctionalAndInline.
+
+import LanguageTests.VectorFunctionalAndInline.InlineFunctionWithLambdaAndDefaultLambdaAcrossModules.Ops;
+import Library.Testing.Test;
+
+@test void inlineFunctionWithLambdaAndDefaultLambdaAcrossModules() {
+	Test.prints(["15", "12", "7"]);
+	Console.print(applyPlus(10, 5));
+	Console.print(transform(6));
+	Console.print(transform(6, (v) => v + 1));
+}

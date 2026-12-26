@@ -1,0 +1,7 @@
+//! Moved from test_enums.Enums.
+
+enum E { Bad() } // 10: error E0122: 'Bad' needs at least one parameter
+
+/// Empty payload parens.
+void enumErrors9() {
+}

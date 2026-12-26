@@ -1,0 +1,185 @@
+//! Moved from test_audio_destructors.DestructorsInside.
+
+import Library.Audio.DSP.AudioBusMixer;
+import Library.Audio.DSP.AudioParameters;
+import Library.Audio.DSP.AudioProcessor;
+import Library.Audio.DSP.EffectChain;
+import Library.Audio.DSP.Effects;
+import Library.Audio.DSP.IStereoSource;
+import Library.Audio.DSP.SignalGraph;
+import Library.Audio.Realtime.PlanSwitch;
+import Library.Core.Collections.Handle;
+import Library.Core.Math.ParameterRange;
+import Library.Testing.Test;
+
+/// Which change comes, and in which call of the program's code.
+class Place {
+	public i64 left = 0;
+	public i64 changed = 0;
+	public i64 wrong = 0;
+	public Function<void()>? change = null;
+	public Place() {}
+}
+
+class Places {
+	public static Place now = Place();
+	/// What the program's code does each time that an edit calls it.
+	public static void pass() {
+		Place now = Places.now;
+		if (now.left == 0) { return; }
+		now.left -= 1;
+		Function<void()>? change = now.change;
+		if (now.left > 0 || change == null) { return; }
+		now.changed += 1;
+		try {
+			change();
+		} catch (IError error) {}
+	}
+}
+
+/// A processor that leaves the sound as it is.
+class Hook extends AudioProcessorBase {
+	public Hook() { super([AudioParameter("unused", "", ParameterRange(0.0, 1.0, 0.0))]); }
+	~Hook() { Places.pass(); }
+	@exclusive public override IAudioProcessorState newState(f64 sampleRate, i64 maxBlockSize) {
+		Places.pass();
+		return HookState();
+	}
+}
+
+class HookState implements IAudioProcessorState {
+	public HookState() {}
+	@dsp public void reset() {}
+	@dsp public void processBlock(MemoryRange<f32> left, MemoryRange<f32> right, i64 frames) {}
+}
+
+/// Runs `call` with `change` inside it at each place in turn. `make` returns both and a check for one run.
+i64 atEachPlace(string name, Function<(Function<void()>, Function<void()>, Function<bool()>)()> make) {
+	i64 places = 0;
+	while (places < 500) {
+		var (call, change, isRight) = make();
+		Places.now.changed = 0;
+		Places.now.change = change;
+		Places.now.left = places + 1;
+		string error = "";
+		try {
+			call();
+		} catch (IError thrown) {
+			error = thrown.message();
+		}
+		Places.now.left = 0;
+		Places.now.change = null;
+		if (Places.now.changed == 0) { break; }
+		places += 1;
+		if (!isRight()) {
+			Places.now.wrong += 1;
+			Console.print(f"{name}, call {places} of the program: wrong {error}");
+		}
+	}
+	return places;
+}
+
+void tell(i64 places) { Console.print(f"wrong {Places.now.wrong} inside {places > 0}"); }
+
+/// Samples of one value, a block of them unless it says how many.
+MemoryRange<f32> level(f64 value, i64 count = 64) {
+	MemoryRange<f32> samples = MemoryRange.allocate<f32>(count);
+	samples.fill(f32(value));
+	return samples;
+}
+
+/// What the 20th block of `source` sounds like, when every fade is over. Refills the buses' voices before each block.
+i64 heard(IStereoSource source, Function<void()> refill) {
+	MemoryRange<f32> left = level(0.0);
+	MemoryRange<f32> right = level(0.0);
+	for (i64 block = 0; block < 20; block += 1) {
+		refill();
+		source.processBlock(left, right, 64);
+	}
+	return i64(Math.round(f64(left[63])));
+}
+
+class Nodes {
+	public const SignalGraph graph;
+	public const SignalGraphPlayer player;
+	public Vector<Handle<SignalNode>> all = [];
+	public Vector<Handle<SignalNode>> hooks = [];
+	public Handle<SignalNode> output = Handle<SignalNode>();
+	public Nodes() {
+		SignalGraph graph = SignalGraph(48000.0);
+		graph.prepare(64);
+		self.graph = graph;
+		self.player = graph.takePlayer();
+		self.output = graph.addOutput();
+	}
+	/// An input that is as loud as its number, and a mixer after it.
+	public Handle<SignalNode> add() {
+		// Its number is taken first, because another `add` can run in the middle of this one.
+		i64 number = self.all.length;
+		self.all.push(Handle());
+		f64 value = f64(1 << number);
+		Handle<SignalNode> input = self.graph.addBufferInput(level(value, 1 << 16), level(value, 1 << 16));
+		self.all[number] = input;
+		Handle<SignalNode> mixer = self.graph.addMixer();
+		self.graph.connect(input, mixer);
+		self.graph.connect(mixer, self.output);
+		return input;
+	}
+	/// A processor that nothing feeds.
+	public void hook() {
+		Handle<SignalNode> node = self.graph.addProcessor(Hook());
+		self.hooks.push(node);
+		self.graph.connect(node, self.output);
+	}
+}
+
+(Function<void()>, Function<void()>, Function<bool()>) run(i64 which, i64 what) {
+	Nodes nodes = Nodes();
+	SignalGraph graph = nodes.graph;
+	Handle<SignalNode> first = nodes.add();
+	Handle<SignalNode> second = nodes.add();
+	nodes.add();
+	nodes.hook();
+	nodes.hook();
+	Handle<SignalNode> hook = nodes.hooks[0];
+	graph.publish();
+	heard(nodes.player, () => {});
+	Function<void()> call = () => {
+		graph.removeNode(first);
+		graph.removeNode(hook);
+		graph.publish();
+	};
+	if (which == 1) { call = () => { graph.prepare(128); }; }
+	if (which == 2) { call = () => { nodes.hook(); nodes.add(); graph.publish(); }; }
+	if (which == 3) { call = () => { graph.renderOffline(64, 64); graph.topologicalOrder(); graph.digest(); }; }
+	Function<void()> change = () => { nodes.add(); graph.publish(); };
+	if (what == 1) { change = () => { graph.removeNode(second); graph.publish(); }; }
+	if (what == 2) { change = () => { graph.removeNode(second); nodes.add(); graph.publish(); }; }
+	if (what == 3) { change = () => { graph.disconnect(second, graph.topologicalOrder()[0]); graph.digest(); graph.publish(); }; }
+	Function<bool()> isRight = () => {
+		i64 expected = 0;
+		i64 live = 0;
+		for (i64 i = 0; i < nodes.all.length; i += 1) {
+			if (graph.hasNode(nodes.all[i])) {
+				live += 1;
+				expected += 1 << i;
+			}
+		}
+		if (which == 0 && graph.hasNode(first) || (what == 1 || what == 2) && graph.hasNode(second)) { return false; }
+		i64 others = nodes.all.length;
+		for node in nodes.hooks { if (graph.hasNode(node)) { others += 1; } }
+		if (graph.edgeCount != live + others || graph.nodeCount != 1 + live + others) { return false; }
+		var (left, _) = graph.renderOffline(64, 64);
+		return i64(left[63]) == expected && heard(nodes.player, () => {}) == expected;
+	};
+	return (call, change, isRight);
+}
+
+@test void anEditOfASignalGraph() {
+	Test.prints(["wrong 0 inside true"]);
+	i64 places = 0;
+	for (i64 which = 0; which < 4; which += 1) {
+		for (i64 what = 0; what < 4; what += 1) { places += atEachPlace(f"call {which} change {what}", () => run(which, what)); }
+	}
+	tell(places);
+}

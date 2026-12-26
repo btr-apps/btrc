@@ -1,0 +1,28 @@
+//! How many bytes a reference takes, which is a word of the target's processor.
+
+import Library.System.{Env, TargetOS};
+import Library.Testing.Expect;
+
+class Thing {
+	public Thing() {}
+}
+
+class Holder<T> {
+	public T item;
+
+	public Holder(T item) {
+		self.item = item;
+	}
+
+	public i64 bytes() {
+		return T.size;
+	}
+}
+
+@test void aReferenceTakesOneWord() {
+	i64 word = PlatformInfo.current().target == TargetOS.Web ? 4 : 8;
+	Expect.equal(string.size, word);
+	Expect.equal(Thing.size, word);
+	Expect.equal(Holder<string>("x").bytes(), word);
+	Expect.equal(Holder<Thing>(Thing()).bytes(), word);
+}

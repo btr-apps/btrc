@@ -4,6 +4,8 @@ output and a file.
     nix develop -c env PYTHONPATH=.:tests:engine/python python3 -B -m unittest tests.test_devices
 """
 
+import contextlib
+import io
 import json
 import os
 import signal
@@ -19,7 +21,7 @@ from tests.devices import DEVICES, Missing, available, device, run_on, suite
 from tests.devices.android import PHONES, Emulator
 
 HERE = Path(__file__).parent / "devices"
-PROGRAM, RANDOM = HERE / "program", HERE / "random"
+PROGRAM, RANDOM, BROUGHT = HERE / "program", HERE / "random", HERE / "brought"
 
 
 # Each prints the number of a process that it started, or that this one started, and waits.
@@ -80,6 +82,23 @@ class TestDevices(unittest.TestCase):
                 "test_no_place": "unsettled", "test_too_long": "unsettled", "test_waits": "passed"}, said.stderr)
             self.assertEqual(found["test_no_place"][1], "no place")
 
+    def test_a_device_that_goes_away_settles_nothing(self):
+        lost, silent = ConnectionResetError("the way is gone"), RuntimeError("no answer for 10 minutes")
+        for ends, there, wanted in ((0, False, 0), (3, True, 3), (3, False, suite.UNSETTLED), (3, silent, suite.UNSETTLED),
+                                    (lost, True, lost), (lost, False, suite.UNSETTLED), (suite.Unsettled("no place"), True, suite.UNSETTLED)):
+            with (self.subTest(ends=ends, there=there), tempfile.TemporaryDirectory() as folder,
+                  mock.patch.dict(os.environ, {"BTRC_DEVICES_STARTED": f"{folder}/started"}), mock.patch.object(suite, "device") as known,
+                  contextlib.redirect_stderr(io.StringIO())):
+                known().shares_files, known().run.side_effect, known().running.side_effect = True, [ends], [there]
+                try:
+                    found = suite.program("phone", "Program", [])
+                except ConnectionResetError as error:
+                    found = error
+                self.assertEqual(found, wanted)
+                said = Path(folder, "started.unsettled")
+                self.assertEqual(said.exists() and said.read_text(), wanted == suite.UNSETTLED and (
+                    "no place" if there is True else "phone went away while it ran this program"))
+
     def test_a_runner_that_is_killed_leaves_nothing_behind(self):
         for name, script in (("a class of tests", RUNNER), ("a worker that fills the store", STORE)):
             with self.subTest(name), subprocess.Popen(
@@ -137,6 +156,15 @@ class TestDevices(unittest.TestCase):
                 self.assertEqual([len(draw) for draw in draws], [64] * 8)
                 self.assertEqual(len(set(draws)), 8, draws)
                 self.assertTrue(all(len(set(bytes.fromhex(draw))) > 16 for draw in draws), draws)
+
+    def test_an_app_has_the_files_that_it_brings(self):
+        for name in DEVICES:
+            with self.subTest(name):
+                if why := device(name).missing():
+                    self.skipTest(f"no {name} here: {why}")
+                if device(name).target in ("android", "web"):
+                    self.skipTest("App.file doesn't open files there yet")
+                self.assertEqual(run_on(name, BROUGHT).output.splitlines(), ["one file", "a file in a folder"])
 
     def test_a_device_that_is_missing_is_an_error(self):
         for name in DEVICES:

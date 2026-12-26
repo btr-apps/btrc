@@ -60,17 +60,18 @@ Member limitedTestMethod(Number<i64> limit, Member member);
 /// }
 /// ```
 @reducible("@tests()")
-Vector<TestCase> tests(@tests(testCase, functionValue, methodOfNew) TestCase cases, @count(cases) Number count) {
-	var list = Vector<TestCase>(count);
+Vector<TestCase> tests(@tests(testCase, functionValue, methodOfNew) Closure<TestCase> cases, @count(cases) Number count) {
+	var list = Vector<Closure<TestCase>>(count);
 	list.push(cases);
-	return list;
+	return list.map((each) => each());
 }
 
-/// One test in the list.
+/// One test in the list. A function makes it, so that the C of the list has nothing to let go of after each test, and grows with their
+/// number and not with its square.
 @native @reducible("@testCase(suite, name, body, limit, module, label, line)")
-TestCase testCase(String suite, String name, Closure<void> body, Number<i64> limit, String module, String label,
+Closure<TestCase> testCase(String suite, String name, Closure<void> body, Number<i64> limit, String module, String label,
 	Number<i64> line) {
-	TestCase(suite, name, body, i64(limit) > 0 ? i64(limit) : null, SourceLocation(module, label, line))
+	() => TestCase(suite, name, body, i64(limit) > 0 ? i64(limit) : null, SourceLocation(module, label, line))
 }
 
 /// What a test in a class does: it calls the method on a new object.

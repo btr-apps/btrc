@@ -1,0 +1,24 @@
+//! Moved from test_cycles.Ends.
+
+import Library.Testing.Test;
+
+class Node {
+    public i64 id;
+    public Node(i64 id) { self.id = id; }
+    ~Node() { Console.print(self.id); }
+}
+
+class Holder {
+    public Node? item = null;
+    public Holder(Node? item) { self.item = item; }
+}
+
+@realtime void dropInRt(Holder h) {
+    h.item = null;
+}
+
+@test void anObjectThatPrintsWhenItEndsDoesSoAfterTheRealtimeCodeThatDropsIt() {
+	Test.prints(["77", "1"]);
+	dropInRt(Holder(Node(77)));
+	Console.print(i64(1));
+}

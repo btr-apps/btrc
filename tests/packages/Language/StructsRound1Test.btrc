@@ -1,0 +1,65 @@
+//! Moved from test_structs_more.StructsRound1.
+
+import Library.Testing.Test;
+
+struct LocalBuf {
+	public i64 count = 2;
+	@get public i64 length() { return self.count; }
+	@proven(index < length => getUnchecked)
+	public i64 get(i64 index) {
+		if (index < 0 || index >= self.count) { throw IndexError(index, self.count); }
+		return index;
+	}
+	@dsp public i64 getUnchecked(i64 index) { return 999; }
+	@mut public bool clear() { self.count = 0; return true; }
+}
+
+@test void round2BoundsSoundnessAndRegressions1() {
+	Test.prints(["-7,-8"]);
+	LocalBuf a = LocalBuf(2);
+	i64 r1 = -1;
+	i64 i = 1;
+	try {
+		if (i >= 0 && i < a.length) {
+			for (i64 k = 0; k < 2; k = k + 1) {
+				if (k == 1) { r1 = a.get(i); }
+				a.count = 0;
+			}
+		}
+	}
+	catch (IndexError e) { r1 = -7; }
+	LocalBuf b = LocalBuf(2);
+	i64 r2 = -1;
+	try { if (i >= 0 && i < b.length && b.clear()) { r2 = b.get(i); } }
+	catch (IndexError e) { r2 = -8; }
+	Console.print(f"{r1},{r2}");
+}
+
+struct Color {
+	public f32 r = 0.0;
+	public f32 g = 0.0;
+	public f32 b = 0.0;
+	@dsp public f32 luminance() { return self.r * 0.25 + self.g * 0.5 + self.b * 0.25; }
+}
+
+@dsp i64 patchZero(Vector<i64> v, i64 i) {
+	if (i >= 0 && i < v.length && v[i] == 0) { v[i] = 7; return v[i]; }
+	return -1;
+}
+
+@realtime f32 totalLum(Vector<Color> cs) {
+	f32 s = 0.0;
+	for (i64 i = 0; i < cs.length; i = i + 1) {
+		f32 l = cs[i].luminance();
+		s = s + l + cs[i].r;
+	}
+	return s;
+}
+
+@test void round2BoundsSoundnessAndRegressions2() {
+	Test.prints(["7,7,12"]);
+	Vector<i64> v = [1, 0, 3];
+	i64 got = patchZero(v, 1);
+	Vector<Color> cs = [Color(2.0, 2.0, 2.0), Color(4.0, 4.0, 4.0)];
+	Console.print(f"{got},{v[1]},{totalLum(cs)}");
+}

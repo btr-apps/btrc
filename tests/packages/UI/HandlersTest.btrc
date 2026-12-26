@@ -1,0 +1,99 @@
+//! Moved from test_ui_handlers.Handlers.
+
+import Library.Commands.{Command, CommandLine, Commands};
+import Library.Core.Concurrency.{MainQueue, Mutex};
+import Library.Core.Data.JSON;
+import Library.Core.Reactive.{Background, State, StateList};
+import Library.Core.Time.Clock;
+import Library.System.File;
+import Library.Testing.Expect;
+import Library.Testing.Test;
+import Library.UI.Items.{Item, ItemLayout};
+import Library.UI.Tree.{ControlHost, Session};
+import Library.UI.View.{Canvas, UI, View, Window};
+
+public class Notes {
+	public State<string> path = State("lakes.txt");
+	public Background<string> text = Background("");
+	public StateList<i64> sizes = StateList<i64>([3, 1, 2]);
+	public i64 most = 0;
+	public Map<string, i64> opened = {};
+	public Notes() {}
+
+	/// All that a click may do: change states and maps, sort, print, and begin work in the background.
+	public void open() {
+		string path = self.path.value;
+		self.opened[path] = (self.opened[path] || 0) + 1;
+		Vector<i64> values = [3, 1, 2];
+		Vector<i64> sorted = values.map<i64>((each) => each * 2).filter((each) => each > 2);
+		sorted.sortBy((a, b) => b - a);
+		self.most = sorted[0];
+		Console.print(f"opens {path}, {sorted}");
+		self.text.run(() => {
+			File.writeText(path, "Lakes and rivers");
+			string read = File.readText(path);
+			File.remove(path);
+			return read;
+		});
+	}
+
+	/// A click can also make what works in the background, and a command can answer with it.
+	public Run count() {
+		Background<i64> pages = Background<i64>(0);
+		pages.run(() => i64(File.exists("lakes.txt") ? 1 : 0));
+		return Run.start<string>(() => File.exists("/") ? "a folder" : "nothing", (found) => { Console.print(f"counts {found}"); });
+	}
+}
+
+@test void aClickChangesStatesAndBeginsWork() {
+	Test.prints([
+		"opens lakes.txt, [6, 4]", "at once: 6 '' true", "then: Lakes and rivers ", "counts a folder", "enabled false",
+		"enabled true", "prints",
+	]);
+	UISession session = UISession.headless(300, 200, 120.0);
+	try {
+		Notes notes = Notes();
+		@ui Function<bool()> isIdle = () => !notes.text.isRunning;
+		Command open = session.commands.action("note.open", "Open", () => { notes.open(); }, isEnabled = isIdle);
+		Run counting = Run();
+		Command count = session.commands.action("note.count", "Count", () => { counting = notes.count(); });
+		View button = UI.button(open);
+		View second = UI.button(count);
+		State<bool> hasPrinter = State(false);
+		View printer = UI.button(session.commands.action("note.print", "Print", () => { Console.print("prints"); }, isEnabled = () => hasPrinter.value));
+		View text = UI.label(notes.text.value);
+		View list = UI.items<i64>(notes.sizes, (size) => UI.label(f"{size.value} pages"), ItemLayout.Rows(24.0));
+		UI.window("Notes", 300, 200).body(UI.column([button, second, printer, text, list.grow()])).mount(session.host);
+		session.sync();
+		session.host.dispatchClick(button.handle);
+		Console.print(f"at once: {notes.most} '{notes.text.peek()}' {notes.text.isRunning}");
+		while (notes.text.isRunning) { MainThread.waitForValues(1000000000); }
+		session.sync();
+		Console.print(f"then: {session.tree.textOf(text.handle)} {notes.text.error}");
+		session.host.dispatchClick(second.handle);
+		while (!counting.isDone) { MainThread.waitForValues(1000000000); }
+		// A button can be used while its command can run.
+		for isReady in [false, true] {
+			hasPrinter.value = isReady;
+			session.sync();
+			Console.print(f"enabled {session.tree.isEnabled(printer.handle)}");
+			session.host.dispatchClick(printer.handle);
+		}
+	} finally { session.close(); }
+}
+
+i32 aCommandOfAProgramWithoutAWindowMayWaitProgram() {
+	CommandLine line = CommandLine("notes");
+	line.register(Command("write"), (_args) => {
+		File.writeText("tool.txt", "from a tool");
+		string read = File.readText("tool.txt");
+		File.remove("tool.txt");
+		return JSONValue.Text(read);
+	});
+	return line.run(["write"]);
+}
+
+@test void aCommandOfAProgramWithoutAWindowMayWait() {
+	Test.prints(["from a tool"]);
+	Expect.equal(aCommandOfAProgramWithoutAWindowMayWaitProgram(), i32(0));
+}

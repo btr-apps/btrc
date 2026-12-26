@@ -274,6 +274,7 @@ class Recorder implements IUIBackend {
 	public FormLook formLook { get => desktopFormLook(); }
 	public ViewLook viewLook { get => ViewLook(); }
 	public bool reducesMotion { get => false; }
+	public bool hasHighContrast { get => false; }
 	public void useTheme(Theme? _theme) {}
 	public void resizeSurface(f64 width, f64 height) {}
 	public void setBackingScale(f64 scale) {}
@@ -334,6 +335,7 @@ bool moves(i64 what, i64 at) {
 		Places.wrong += 1;
 		Console.print(f"frame, change {what} at {at}: wrong");
 	}
+	window.backend.inside = () => {}; // its function has the window
 	return wasCalled;
 }
 /// Adds or destroys nodes, and fails at one of the calls.

@@ -1,0 +1,7 @@
+//! Moved from test_vectors.Vectors.
+
+@gpu(pixel) void b() {} // 13: error E0103: expected a gpucolor, found void
+
+void gpuEntryValidationAndBufferRestrictions5() {
+	
+}

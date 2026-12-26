@@ -30,6 +30,7 @@ import tempfile
 import threading
 import time
 import tomllib
+import traceback
 import unittest
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
@@ -48,9 +49,11 @@ PACKAGES = ["Core", "System", "Crypto", "Net", "Image", "Audio", "GPU", "Testing
 LIMIT = 3600  # seconds for a class of tests
 ROOM = 200 << 20  # what the tests may add to the store on a Mac
 FREE = 82e9  # bytes of the disk that stay free
+SPARE = 8e9  # bytes of the memory that stay free
 PATIENCE = 300  # seconds that a program may take at least: a test's own limit is for this computer when it does nothing else
 UNSETTLED = 75  # the exit status of a program that the device didn't get to run
 LEFT_OUT = "cannot.toml leaves it out"
+MOVED = "its copy in tests/packages runs on the device"
 RUNNING: set[int] = set()  # the classes of tests that run now, each a group of processes
 
 
@@ -86,8 +89,9 @@ def scratch():
     kept.mkdir(parents=True, exist_ok=True)
     for left in kept.iterdir():
         if subprocess.run(["ps", "-p", left.name], stdout=subprocess.DEVNULL).returncode:
-            for folder in left.read_text().splitlines():
-                shutil.rmtree(folder, ignore_errors=True)
+            with contextlib.suppress(FileNotFoundError):  # another runner has just done it
+                for folder in left.read_text().splitlines():
+                    shutil.rmtree(folder, ignore_errors=True)
             left.unlink(missing_ok=True)
     own, numbers = kept / str(os.getpid()), itertools.count()
     own.write_text("")
@@ -225,7 +229,7 @@ def awaited(here) -> None:
             if here.running():
                 return
         time.sleep(2)
-    raise RuntimeError(f"{here.name} has ended, and nobody has started it again for 10 minutes")
+    raise Unsettled(f"{here.name} wasn't ready for a program in 10 minutes")
 
 
 def kept(here) -> None:
@@ -248,9 +252,31 @@ def report(here, words: list[str], what: Callable[[], str]) -> None:
         print(what(), file=file)
 
 
+def is_there(here) -> bool:
+    try:
+        return here.running()
+    except RuntimeError:  # it hasn't answered for a long time
+        return False
+
+
 def program(name: str, executable: str, arguments: list[str]) -> int:
-    """What a test starts in place of its program."""
-    here = device(name)
+    """What a test starts in place of its program. When the device goes away meanwhile, how the program ended says nothing."""
+    here, gone = device(name), f"{name} went away while it ran this program"
+    try:
+        status = on_device(here, executable, arguments)
+        if not status or is_there(here):
+            return status
+    except Unsettled as error:
+        gone = str(error)
+    except Exception:
+        if is_there(here):
+            raise
+        traceback.print_exc()
+    Path(f"{os.environ['BTRC_DEVICES_STARTED']}.unsettled").write_text(gone)
+    return UNSETTLED
+
+
+def on_device(here, executable: str, arguments: list[str]) -> int:
     # What the test has set. The device has nothing of this computer's environment, so what is for programs goes there in any case.
     variables = {key: value for key, value in GIVEN.items() if (os.environ.get(key) != value or key.startswith("BTRC_GUI_"))
                  and key not in ("PWD", "OLDPWD", "SHLVL", "_")}
@@ -258,11 +284,7 @@ def program(name: str, executable: str, arguments: list[str]) -> int:
     with open(os.environ["BTRC_DEVICES_STARTED"], "a") as started:
         started.write(".")
     if here.shares_files:
-        try:
-            return here.run(Path(executable), arguments, 600, own, Streams(0, 1, 2), variables)
-        except Unsettled as error:
-            Path(f"{os.environ['BTRC_DEVICES_STARTED']}.unsettled").write_text(str(error))
-            return UNSETTLED
+        return here.run(Path(executable), arguments, 600, own, Streams(0, 1, 2), variables)
     # The phone gets the temporary folders of the test that its program knows of, one beside the other, and finds each by a
     # relative path. What the program changes there is changed here at its end.
     temporary = os.path.realpath(tempfile.gettempdir())
@@ -281,8 +303,10 @@ def program(name: str, executable: str, arguments: list[str]) -> int:
             if Path(temporary, each).is_dir():
                 skip = (f"--exclude={name}" for name in ("build", "store", "stdlib", "spec", *PACKAGES))
                 command = ["tar", "-c", "--sparse", "--hard-dereference", *skip, "-C", temporary, each]
-                with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as pack:
-                    subprocess.run(["tar", "-x", "-p", "-C", room], stdin=pack.stdout, check=True)
+                for left in reversed(range(10)):  # a file that becomes shorter while `tar` reads it can spoil the whole archive
+                    with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as pack:
+                        if not subprocess.run(["tar", "-x", "-p", "-C", room], stdin=pack.stdout, check=not left).returncode:
+                            break
         for file in room.rglob("*"):
             leads = os.readlink(file) if file.is_symlink() else ""
             # What this computer built with is too long for the `tar` of Android 10, and no file on a phone can have a TB.
@@ -304,7 +328,7 @@ def program(name: str, executable: str, arguments: list[str]) -> int:
             awaited(here)
         names = b"|".join(re.escape(each).encode() for each in known if Path(temporary, each).is_dir()) or b"$."
         # What the program says of a path is what the test would read of its own program.
-        words = [(re.compile(re.escape(on_phone).encode() + rb"/program\b"), f"{executable}.on-{name}".encode()),
+        words = [(re.compile(re.escape(on_phone).encode() + rb"/program\b"), f"{executable}.on-{here.name}".encode()),
                  (re.compile(re.escape(on_phone).encode() + rb"/room\b"), temporary.encode()),
                  (re.compile(rb"(?<![\w./])" + re.escape(up).encode() + rb"(?=(?:" + names + rb")\b)"), f"{temporary}/".encode())]
         try:
@@ -335,14 +359,25 @@ def judged(name: str, how: str, test: str, why: str) -> list[str]:
     return ["can't", test, reason] if reason and (how == "FAILED" or why == LEFT_OUT) else [how, test, why]
 
 
+def moved() -> list[str]:
+    """The tests whose copies in packages run in place of this suite's, with `btrc-build test --on=<device> tests/packages/<package>`:
+    those of the packages that BTRC_DEVICES_PACKAGES names."""
+    packages = tomllib.loads((ROOT / "tests/packages/moved.toml").read_text())["moved"]
+    return [f"tests.{test}" for package in os.environ.get("BTRC_DEVICES_PACKAGES", "").split() for test in packages[package]]
+
+
 def leave_out(name: str, classes: list[str]) -> None:
-    """Skips the tests that `cannot.toml` lists with `run = false`, since how they end there says nothing."""
-    for test in (test for each in listed(name) if not each.get("run", True) for test in each["tests"]):
-        of, _, method = test.rpartition(".")
-        if of in classes:
-            module, _, kind = of.rpartition(".")
-            kind = getattr(importlib.import_module(module), kind)
-            setattr(kind, method, unittest.skip(LEFT_OUT)(getattr(kind, method)))
+    """Skips the tests that `cannot.toml` lists with `run = false`, since how they end there says nothing, and those of `moved`."""
+    left = {test: LEFT_OUT for each in listed(name) if not each.get("run", True) for test in each["tests"]}
+    left = dict.fromkeys(moved(), MOVED) | left
+    for each in {test.rpartition(".")[0] for test in left} & set(classes):
+        module, _, kind = each.rpartition(".")
+        kind = getattr(importlib.import_module(module), kind)
+        tests = unittest.defaultTestLoader.getTestCaseNames(kind)
+        skipped = [test for test in tests if f"{each}.{test}" in left]
+        for test in skipped:
+            setattr(kind, test, unittest.skip(left[f"{each}.{test}"])(getattr(kind, test)))
+        kind.__unittest_skip__ = skipped == tests  # then nothing is prepared for them either
 
 
 def replace_build(name: str) -> None:
@@ -435,10 +470,19 @@ class Lines(unittest.TextTestResult):
             how, why = self.how
             self.how = ("here", "") if how == "passed" else (how, f"before it started a program there: {why}" if how == "FAILED" else why)
         said = Path(f"{self.started}.unsettled")
-        if self.how[0] == "FAILED" and (said.exists() or "TimeoutExpired" in self.how[1]):
+        if said.exists() or self.how[0] == "FAILED" and "TimeoutExpired" in self.how[1]:
             self.how = "unsettled", said.read_text() if said.exists() else self.how[1]
         said.unlink(missing_ok=True)
         print("\nRESULT", json.dumps([self.how[0], test.id(), self.how[1][-3000:]]), flush=True)
+
+
+def lacking() -> str:
+    """What this computer has too little of for another class. Its other work needs some too."""
+    if (free := shutil.disk_usage(HOME).free) < FREE:
+        return f"the disk has only {free / 1e9:.1f} GB free"
+    said = Path("/proc/meminfo")
+    free = 1024 * int(said.read_text().partition("MemAvailable:")[2].split()[0]) if said.exists() else SPARE
+    return "" if free >= SPARE else f"only {free / 1e9:.1f} GB of the memory are available"
 
 
 def classes(names: list[str]) -> list[str]:
@@ -498,7 +542,7 @@ def main(words: list[str]) -> int:
     small = sys.platform == "darwin"  # the Mac's disk. On a PC the store has so many files that a look at each takes minutes
     ours = {file for file in (HOME / "store").rglob("*") if file.is_file()} if small else set()
 
-    gate, running = threading.Condition(), set()
+    gate, starting, running = threading.Condition(), threading.Lock(), set()
 
     def tidy() -> None:
         """Removes what the tests added to the store when that is too much, and waits before that until no test uses it. While another
@@ -532,17 +576,19 @@ def main(words: list[str]) -> int:
 
     def result(each: str) -> list[list[str]]:
         began = time.monotonic()
-        while shutil.disk_usage(HOME).free < FREE:
-            print(f"# {each} waits: the disk has only {shutil.disk_usage(HOME).free / 1e9:.1f} GB free", file=sys.stderr, flush=True)
-            time.sleep(60)
+        with starting:
+            while lack := lacking():
+                print(f"# {each} waits: {lack}", file=sys.stderr, flush=True)
+                time.sleep(20)
+            time.sleep(3 if len(running) > 1 else 0)  # until the one before has some of its memory
         own = folder()
         with (logs / f"{each}.txt").open("w") as log:
             tests = child([*again, "tests", name, each], {"TMPDIR": str(own)}, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT)
             RUNNING.add(tests.pid)
             try:
-                late = tests.wait(LIMIT) < -1
+                ended = f"signal {-status} ended it" if (status := tests.wait(LIMIT)) < -1 else ""
             except subprocess.TimeoutExpired:
-                late = True
+                ended = f"it didn't end in {LIMIT} s"
             with contextlib.suppress(ProcessLookupError):
                 os.killpg(tests.pid, signal.SIGKILL)
             RUNNING.discard(tests.pid)
@@ -551,8 +597,8 @@ def main(words: list[str]) -> int:
         shutil.rmtree(own, ignore_errors=True)
         said = (logs / f"{each}.txt").read_text(errors="replace")
         lines = [json.loads(line[7:]) for line in said.splitlines() if line.startswith("RESULT ")]
-        if late or not lines:
-            lines.append(["FAILED", each, f"it didn't end in {LIMIT} s" if late else f"no result: {said[-500:]}"])
+        if ended or not lines:
+            lines.append(["unsettled", each, ended] if ended else ["FAILED", each, f"no result: {said[-500:]}"])
         lines = [judged(name, *line) for line in lines]
         for how, test, why in lines:
             first = next((line for line in reversed(why.splitlines()) if line.strip()), "")

@@ -81,15 +81,24 @@ void main() {
     @live_session
     def test_the_clipboard_and_a_menu_hold_any_text(self):
         self.assertEqual(self.lines("""import Library.Commands.Commands;
+import Library.Core.Concurrency.MainQueue;
 import Library.UI.Services.Clipboard;
 import Library.UI.Services.Menu;
 """ + BROKEN + """
+/// Waits for the answer, which iOS gives in the background.
+string? readFrom(string board) {
+	string? copied = null;
+	bool isRead = false;
+	Clipboard.readTextNamed(board, (found) => { copied = found; isRead = true; });
+	while (!isRead) { MainThread.waitForValues(1000000000); }
+	return copied;
+}
+
 void main() {
 	string board = "com.btrc.ui.test.text";
 	for text in ["a\\0b", half(), "日本 🎧"] {
 		Clipboard.writeTextNamed(board, text);
-		string? copied = null;
-		Clipboard.readTextNamed(board, (found) => { copied = found; });
+		string? copied = readFrom(board);
 		Commands commands = Commands();
 		Menu menu = Menu(text, [commands.action("one", text, () => {})], commands);
 		try {
@@ -97,7 +106,7 @@ void main() {
 		} finally { menu.close(); }
 	}
 	Clipboard.clearNamed(board);
-	Clipboard.readTextNamed(board, (found) => { Console.print(shown(found)); });
+	Console.print(shown(readFrom(board)));
 }
 """, UI), ["a<0>b, a<0>b", "\ufffdb, \ufffdb", "日本 🎧, 日本 🎧", "none"])
 

@@ -296,7 +296,10 @@ void main() {
 	TLSServer srv = TLSServer.bind(SocketAddr.v4(IPv4Addr.localhost(), 0), cfg);
 	try {
 		Stdio.writeStdout(f"{srv.localAddr().port}\\n");
-		TLSStream s = srv.acceptAndHandshake();
+		TLSStream? s = srv.acceptAndHandshake();
+		if (s == null) {
+			throw StateError("no client");
+		}
 		try {
 			MemoryRange<u8> got = s.readExact(19);
 			s.writeText("btrc-p384-mtls:" + string.fromBytes(got));

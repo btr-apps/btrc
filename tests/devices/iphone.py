@@ -38,14 +38,17 @@ ENTER = """#include <fcntl.h>
 #include <unistd.h>
 __attribute__((constructor)) static void enter(void) {
     const char *room = getenv("BTRC_ROOM"), *output = getenv("BTRC_OUTPUT"), *go = getenv("BTRC_GO"), *temporary = getenv("BTRC_TMPDIR");
+    const char *errors = getenv("BTRC_ERRORS");
     if (room == NULL || chdir(room) != 0) {
         return;
     }
-    if (output != NULL && go != NULL) {
+    if (output != NULL && errors != NULL && go != NULL) {
         int file = open(output, O_WRONLY | O_CREAT | O_APPEND, 0644);
+        int other = open(errors, O_WRONLY | O_CREAT | O_APPEND, 0644); // the same one for a test that wants the lines in their order
         (void)dup2(file, 1);
-        (void)dup2(file, 2);
+        (void)dup2(other, 2);
         (void)close(file);
+        (void)close(other);
         while (access(go, F_OK) != 0) {
             if (access(output, F_OK) != 0) { // the folder of both is gone, and so is whoever started this
                 _exit(1);
@@ -59,6 +62,7 @@ __attribute__((constructor)) static void enter(void) {
     (void)unsetenv("BTRC_TMPDIR");
     (void)unsetenv("BTRC_ROOM");
     (void)unsetenv("BTRC_OUTPUT");
+    (void)unsetenv("BTRC_ERRORS");
     (void)unsetenv("BTRC_GO");
     (void)unsetenv("DYLD_INSERT_LIBRARIES");
 }
@@ -173,6 +177,7 @@ class Simulator(Device):
                 # `room` can be any folder, also one that has nothing to do with the tests.
                 beside = Path(os.path.realpath(held.enter_context(tempfile.TemporaryDirectory(prefix="btrc-app-"))))
                 output, go = beside / "output", beside / "go"
+                errors = output if streams.are_one() else beside / "errors"
                 if program.suffix != ".app":  # a test has built it, so nobody has said how the app is called
                     (nameless := beside / "package").mkdir()
                     (nameless / "btrc.toml").write_text(f'[package]\nname = "{program.name}"\n')
@@ -181,14 +186,15 @@ class Simulator(Device):
                 if "SIMCTL_CHILD_TMPDIR" in variables:
                     variables["SIMCTL_CHILD_BTRC_TMPDIR"] = variables["SIMCTL_CHILD_TMPDIR"]
                 held.enter_context(alone(self.home / "screen"))
-                held.callback(lambda: streams.write(output.read_bytes()) if output.exists() else None)
+                for file in {output, errors}:
+                    held.callback(lambda file=file: streams.write(file.read_bytes(), errors=file is not output) if file.exists() else None)
                 self.answered("install", self.known, program)
                 held.callback(xcrun, "simctl", "uninstall", self.known, name, check=False)
                 for word in filter(self.asks.__contains__, self.says_no_to):  # simctl has the same names for these
                     self.answered("privacy", self.known, "revoke" if word in self.refuses else "grant", word, name)
                 output.touch()
-                pid = int(self.answered("launch", "--terminate-running-process", self.known, name, *arguments, **variables,
-                                        SIMCTL_CHILD_BTRC_OUTPUT=str(output), SIMCTL_CHILD_BTRC_GO=str(go)).rpartition(" ")[2])
+                variables |= {"SIMCTL_CHILD_BTRC_OUTPUT": str(output), "SIMCTL_CHILD_BTRC_ERRORS": str(errors), "SIMCTL_CHILD_BTRC_GO": str(go)}
+                pid = int(self.answered("launch", "--terminate-running-process", self.known, name, *arguments, **variables).rpartition(" ")[2])
             with contextlib.closing(select.kqueue()) as queue:
                 queue.control([select.kevent(pid, select.KQ_FILTER_PROC, select.KQ_EV_ADD,
                                              select.KQ_NOTE_EXIT | NOTE_EXITSTATUS)], 0)
@@ -206,12 +212,13 @@ class Simulator(Device):
         xcrun("simctl", "io", self.known, "screenshot", "--type=png", file)
 
     def entering(self) -> Path:
-        """The library with ENTER, which every program on the device loads first."""
-        library, source = self.home / "enter.dylib", self.home / "enter.c"
+        """The library with ENTER, which every program on the device loads first. Each version has its own, since other branches run too."""
+        library = self.home / f"enter-{hashlib.sha256(ENTER.encode()).hexdigest()[:12]}.dylib"
         with alone(self.home / "entering"):
-            if not library.exists() or not source.exists() or source.read_text() != ENTER:
-                source.write_text(ENTER)
-                subprocess.run([*clang(), "-dynamiclib", source, "-o", library], check=True, env=environment())
+            if not library.exists():
+                (source := library.with_suffix(".c")).write_text(ENTER)
+                subprocess.run([*clang(), "-dynamiclib", source, "-o", made := library.with_suffix(".new")], check=True, env=environment())
+                made.rename(library)
         return library
 
 

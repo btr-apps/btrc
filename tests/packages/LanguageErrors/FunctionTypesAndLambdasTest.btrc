@@ -1,0 +1,83 @@
+//! Moved from test_functions.FunctionTypesAndLambdas.
+
+void aFunctionThatDoesNotFitSaysWhatIsWrong1() {
+	Function<i64(i64, i64)> f = (a, a) => a; // 34: error E0111: 'a' is already declared in this scope
+}
+
+void aFunctionThatDoesNotFitSaysWhatIsWrong2() {
+	Function<i64(i64)> f = (void a) => 1; // 31: error E0103: 'a' can't be void, which has no values
+}
+
+void aFunctionThatDoesNotFitSaysWhatIsWrong3() {
+	string x = (i64 a) => a; // 13: error E0103: expected string, found a closure
+}
+
+void aFunctionThatDoesNotFitSaysWhatIsWrong4() {
+	Function<i64(i64)>? f = (a, b) => a; // 26: error E0103: expected Function<i64(i64)>?, found a closure
+}
+
+void aFunctionThatDoesNotFitSaysWhatIsWrong5() {
+	Function<i64(i64)> f = (string a) => 1; // 33: error E0103: expected i64, found string
+}
+
+void aFunctionThatDoesNotFitSaysWhatIsWrong6() {
+	Function<Function<i64(i64)>()> f = () => (a, b) => 1; // 43: error E0103: expected Function<i64(i64)>, found a closure
+}
+
+void aFunctionThatDoesNotFitSaysWhatIsWrong7() {
+	Function<Function<i64(i64)>()> f = () => (string a) => 1; // 51: error E0103: expected i64, found string
+}
+
+string g(string s) { return s; }
+
+void aFunctionThatDoesNotFitSaysWhatIsWrong8() {
+	Function<Function<i64(i64)>()> f = () => g; // 43: error E0103: expected Function<i64(i64)>, found Function<string(string)>
+}
+
+void aFunctionThatDoesNotFitSaysWhatIsWrong9() {
+	Function<void()> f = () => null; // 29: error E0103: expected void, found an optional
+}
+
+void aFunctionThatDoesNotFitSaysWhatIsWrong10() {
+	Function<void()> f = () => 5; // 29: error E0103: expected void, found a number
+}
+
+void aFunctionThatDoesNotFitSaysWhatIsWrong11() {
+	Function<void()> f = () => "a"; // 29: error E0103: expected void, found string
+}
+
+void take<R>(Function<R(bool)> f) { }
+
+void aFunctionThatDoesNotFitSaysWhatIsWrong12() {
+	take((bool b) => { if (b) { return i64(1); } return "a"; }); // 54: error E0103: expected i64, found string
+}
+
+void aFunctionThatDoesNotFitSaysWhatIsWrong13() {
+	take((bool b) => { return null; }); // 7: error E0104: can't infer which type this is
+}
+
+void aFunctionThatDoesNotFitSaysWhatIsWrong14() {
+	take((bool b) => null); // 7: error E0104: can't infer which type this is
+}
+
+i64 count<T, U>(T n) { return 1; }
+
+void aFunctionThatDoesNotFitSaysWhatIsWrong15() {
+	Function<i64(i64)> f = count; // 25: error E0104: can't infer which type 'U' is: write it out in the call
+}
+
+void aFunctionThatDoesNotFitSaysWhatIsWrong16() {
+	Console.print(null?.length); // 22: error E0104: can't infer the type that this is a member of
+}
+
+void aFunctionThatDoesNotFitSaysWhatIsWrong17() {
+	Console.print(null.length); // 16: error E0103: the length of this isn't known: put it in a variable first
+}
+
+void anArrowLambdaGivesAnOptionalWhatAReturnStatementGivesIt1() {
+	Function<Vector<string>?()> names = () => [1]; // 45: error E0103: expected string, found a number
+}
+
+void anArrowLambdaGivesAnOptionalWhatAReturnStatementGivesIt2() {
+	Function<Vector<i64>?()> list = () => (i64 x) => x; // 40: error E0103: expected Vector<i64>?, found a closure
+}

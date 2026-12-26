@@ -1,0 +1,17 @@
+//! Moved from test_generic_classes.GenericClasses.
+
+class Slot<T : number> {
+	public T value;
+
+	public Slot(T value) {
+		self.value = value;
+	}
+
+	public T twice() {
+		return self.value + self.value;
+	}
+}
+
+void aTypeParameterOfAClassCanAskForACategory() {
+	Slot<bool> slot = Slot(true); // 2: error E0102: 'Slot<bool>' is no type: it takes a number, not bool
+}

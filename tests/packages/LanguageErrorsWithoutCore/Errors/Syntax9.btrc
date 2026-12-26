@@ -1,0 +1,7 @@
+//! Moved from test_language.Errors.
+
+import Hello.Geometry;
+
+void syntax9() {
+	i32 x = 0b102; // 10: error E0001: '0b102' isn't a number
+}

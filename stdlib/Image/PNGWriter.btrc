@@ -1,0 +1,149 @@
+//! PNGWriter: filters and compresses the rows of a PNG in parts, which threads can make at the same time, and writes them in order.
+
+import Library.Core.Bytes.{Bytes, ByteWriter};
+import Library.Core.Compression.{Adler32, Deflate};
+import Library.Core.Concurrency.{Parallel, Progress};
+import Library.Image.{Image, ImageHeaders, PixelFormat, PNGChunks, PNGFilters};
+
+/// About how many bytes the rows of a part have. Every part is compressed by itself, which costs little with this many.
+const i64 PNG_PART_BYTES = 1048576;
+/// How far back a copy in Deflate can reach.
+const i64 PNG_WINDOW_BYTES = 32768;
+
+/// How the rows of an image are filtered and put into parts.
+struct PNGLayout {
+	i64 height;
+	i64 rowBytes;
+	/// How many bytes a pixel has.
+	i64 step;
+	bool isDeep;
+	/// The filter of all rows, or null for the best one of each.
+	PNGWireFilter? filter;
+
+	/// A row in the file has a byte more, for its filter.
+	@send i64 lineBytes { get => self.rowBytes + 1; }
+	@send i64 rowsInPart { get => Math.max(1, PNG_PART_BYTES / self.lineBytes); }
+	@send i64 partCount { get => (self.height + self.rowsInPart - 1) / self.rowsInPart; }
+
+	/// The rows from `first` up to `end`, filtered.
+	MemoryRange<u8> filtered(const MemoryRange<u8> pixels, i64 first, i64 end) {
+		MemoryRange<u8> out = MemoryRange.allocate<u8>((end - first) * self.lineBytes);
+		PNGFilters filters = PNGFilters(self.rowBytes, self.step);
+		MemoryRange<u8> nothing = MemoryRange.allocate<u8>(first == 0 ? self.rowBytes : 0);
+		i64 swappedBytes = self.isDeep ? self.rowBytes : 0;
+		Vector<MemoryRange<u8>> swapped = [MemoryRange.allocate<u8>(swappedBytes), MemoryRange.allocate<u8>(swappedBytes)];
+		if (self.isDeep && first > 0) {
+			self.swap(pixels, first - 1, swapped[(first - 1) % 2]);
+		}
+		for (i64 y = first; y < end; y += 1) {
+			const MemoryRange<u8> above = y == 0 ? nothing : (self.isDeep ? swapped[(y - 1) % 2] : self.row(pixels, y - 1));
+			if (self.isDeep) {
+				self.swap(pixels, y, swapped[y % 2]);
+			}
+			const MemoryRange<u8> row = self.isDeep ? swapped[y % 2] : self.row(pixels, y);
+			i64 start = (y - first) * self.lineBytes;
+			out[start] = u8(filters.write(row, above, self.filter, out.subrange(start + 1, self.rowBytes)));
+		}
+		return out;
+	}
+
+	private const MemoryRange<u8> row(const MemoryRange<u8> pixels, i64 y) {
+		return pixels.subrange(y * self.rowBytes, self.rowBytes);
+	}
+
+	/// A file has the high byte of 16 bits first.
+	private void swap(const MemoryRange<u8> pixels, i64 y, MemoryRange<u8> into) {
+		const MemoryRange<u8> row = self.row(pixels, y);
+		for (i64 i = 0; i + 1 < row.length && i + 1 < into.length; i += 2) {
+			into[i] = row[i + 1];
+			into[i + 1] = row[i];
+		}
+	}
+}
+
+/// Some rows, as a part of the file's compressed stream.
+class PNGPart {
+	const i64 number;
+	const MemoryRange<u8> bytes;
+	/// The Adler-32 of the filtered rows, and how many bytes they have.
+	const u32 checksum;
+	@range(min = 0) const i64 length;
+
+	PNGPart(const MemoryRange<u8> pixels, PNGLayout layout, i64 number) {
+		i64 first = number * layout.rowsInPart;
+		i64 end = Math.min(layout.height, first + layout.rowsInPart);
+		// Copies can come from the rows before. The part before this one has filtered them in the same way.
+		i64 begin = Math.max(0, first - (PNG_WINDOW_BYTES + layout.lineBytes - 1) / layout.lineBytes);
+		const MemoryRange<u8> filtered = layout.filtered(pixels, begin, end);
+		i64 known = (first - begin) * layout.lineBytes;
+		const MemoryRange<u8> own = filtered.sliceFrom(known);
+		self.number = number;
+		self.bytes = Deflate.compressPart(filtered, known, end == layout.height);
+		self.checksum = Adler32.compute(own);
+		self.length = own.length;
+	}
+}
+
+/// Writes one file.
+class PNGWriter {
+	private const MemoryRange<u8> pixels;
+	private const PNGLayout layout;
+	/// What is written so far, or since somebody has emptied it.
+	const ByteWriter out;
+	private u32 checksum = Adler32().finish();
+
+	PNGWriter(Image image, PNGWireFilter? filter) {
+		PixelFormat format = image.format;
+		if (format.isFloat || format.isBlueFirst) {
+			throw InvalidArgumentError(f"a PNG has whole numbers of 8 or 16 bits with red first, not {format.name}: convert the image with toFormat");
+		}
+		PNGColorType colorType = format.channels == 1 ? PNGColorType.Gray : (format.channels == 2 ? PNGColorType.GrayAlpha : (format.channels == 3 ? PNGColorType.RGB : PNGColorType.RGBA));
+		bool isDeep = format.bitDepth == 16;
+		ByteWriter out = ByteWriter(Math.min(image.bytes.length, PNG_PART_BYTES) + 1024);
+		out.write(PNGSignature());
+		MemoryRange<u8> header = MemoryRange.allocate<u8>(Bytes.sizeOf<PNGHeader>());
+		header.write(0, PNGHeader(u32(image.width), u32(image.height), isDeep ? 16 : 8, u8(colorType)));
+		writePNGChunk(out, PNGChunkType.IHDR, header);
+		PNGColor.write(out, image);
+		self.pixels = image.bytes;
+		self.layout = PNGLayout(image.height, image.width * format.bytesPerPixel, format.bytesPerPixel, isDeep, filter);
+		self.out = out;
+	}
+
+	/// Writes the next part, and after the last one the end of the file.
+	void add(PNGPart part) {
+		bool isLast = part.number == self.layout.partCount - 1;
+		self.checksum = Adler32.join(self.checksum, part.checksum, part.length);
+		// A Zlib stream begins with two bytes, which say Deflate with a window of 32 KiB, and ends with the checksum of all that is in it.
+		MemoryRange<u8> before = MemoryRange.allocate<u8>(part.number == 0 ? 2 : 0);
+		if (part.number == 0) {
+			Bytes.writeU16BE(before, 0, 0x789C);
+		}
+		MemoryRange<u8> after = MemoryRange.allocate<u8>(isLast ? 4 : 0);
+		if (isLast) {
+			Bytes.writeU32BE(after, 0, self.checksum);
+		}
+		writePNGChunk(self.out, PNGChunkType.IDAT, part.bytes, before, after);
+		if (isLast) {
+			writePNGChunk(self.out, PNGChunkType.IEND, MemoryRange.allocate<u8>(0));
+		}
+	}
+
+	void addAll() {
+		for (i64 number = 0; number < self.layout.partCount; number += 1) {
+			self.add(PNGPart(self.pixels, self.layout, number));
+		}
+	}
+
+	/// The same on all processors. `written` is called after each part.
+	@blocking(spawn, threadWait) void addAllOnThreads(Progress? progress, Function<void()> written) {
+		const MemoryRange<u8> pixels = self.pixels;
+		PNGLayout layout = self.layout;
+		i64 count = layout.partCount;
+		Parallel.inOrder<PNGPart>(count, (i64 number) => PNGPart(pixels, layout, number), (PNGPart part) => {
+			self.add(part);
+			written();
+			progress?.report(f64(part.number + 1) / f64(count));
+		});
+	}
+}
