@@ -10,7 +10,7 @@ from collections.abc import Callable
 from . import constant_rules, exclusive, layout, releases
 from .changes import assigned_fields, call_parts, changes, ends_objects, field, known, owner, runs_other_code
 from .fields import fixed_fields
-from .flow_analysis import every, variable
+from .flow_analysis import always, every, variable
 from .inequalities import UNKNOWN, Env, Sum, join, number, only, plus, times
 from .inference import Core
 from .lexer import unescape
@@ -336,7 +336,10 @@ def refined(env: Env, cond: Core, truth: bool, checker) -> Env:
         return env.copy()
     if cond.feature.logic == "negation":
         return refine(env, cond.values[0], not truth, checker)
-    if cond.feature.logic in ("conjunction", "disjunction"):
+    if cond.feature.logic and not cond.values:
+        (out := env.copy()).impossible |= not always(cond, truth)
+        return out
+    if cond.feature.logic:
         first, second = cond.values
         last = cond.feature.logic == "conjunction"  # what the first has to be for the second to run
         out = refine(env, first, last, checker)

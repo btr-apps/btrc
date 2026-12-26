@@ -737,6 +737,41 @@ class Errors(Case):
         self.reports("Program.btrc:1:5: error E0109: 'half' returns i32, but it can reach its end without returning",
                      "Console.print(half(4));", before="i32 half(i32 n) {\n\tif (n < 1) {\n\t\treturn n;\n\t}\n}\n\n")
 
+    def test_a_loop_that_only_a_return_ends(self):
+        """No `return` is needed behind it, in a function, a getter or a closure, and none for what it leaves open."""
+        self.prints(["4", "3 closed", "10", "6"], "Console.print(root(10));", "Console.print(waited());",
+                    "Function<i64(i64)> up = n => { while (true) { n += 1; if (n % 5 == 0) { return n; } } };",
+                    "Console.print(up(5));", "Console.print(Steps().next);", before="""i64 root(i64 n) {
+	i64 at = 0;
+	while (true) { at += 1; if (at * at > n) { return at; } }
+}
+class Door { public i64 passed = 0; @closes public void close() { Console.write(f"{self.passed} "); } }
+string waited() {
+	Door door = Door();
+	while (true && !false) {
+		door.passed += 1;
+		if (door.passed < 3) { continue; }
+		door.close();
+		return "closed";
+	}
+}
+class Steps {
+	i64 at = 1;
+	public i64 next { get { do { self.at += 1; if (self.at % 6 == 0) { return self.at; } } while (true); } }
+}
+""")
+        # A `break` of this loop goes on behind it, one of a loop or a `switch` inside doesn't.
+        for inside, error in (("if (n > 3) { break; }", True), ("while (n < 9) { n += 1; break; }", False),
+                              ("switch (n) { case 1: n = 2; break; default: n = 3; }", False)):
+            before = f"i64 f(i64 n) {{\n\twhile (true) {{ {inside} if (n > 5) {{ return n; }} n += 1; }}\n}}\n"
+            errors = ["Program.btrc:1:5: error E0109: 'f' returns i64, but it can reach its end without returning"]
+            with self.subTest(inside=inside):
+                workspace = self.workspace()
+                workspace.main("Console.print(f(6));", before=before)
+                self.assertEqual(workspace.build().diagnostics, errors * error)
+        self.reports("Program.btrc:1:5: error E0109: 'f' returns i64, but it can reach its end without returning",
+                     "Console.print(f(true));", before="i64 f(bool on) {\n\twhile (on || false) { return 1; }\n}\n")
+
     def test_modules(self):
         self.reports("Program.btrc:1:8: error E0112: there's no module 'Hello.Missing'", "Console.print(true);",
                      before="import Hello.Missing;\n\n")

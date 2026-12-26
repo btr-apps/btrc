@@ -598,10 +598,12 @@ T temporaryValue<T, V>(Variable<V> name, @retains V value, @retains T result);
 @synthesized(sequence)
 T sequenceValue<A, T>(A first, @retains T result);
 
-@irreducible("true")
+/// A condition that always holds. A `while (true)` without a `break` goes on until the function returns or throws, so
+/// it needs no `return` behind it.
+@irreducible("true") @logic(conjunction)
 bool true();
 
-@irreducible("false")
+@irreducible("false") @logic(disjunction)
 bool false();
 
 /// Reads a variable.
