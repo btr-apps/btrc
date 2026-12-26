@@ -470,7 +470,7 @@ class SPIRVIds {
 	}
 
 	/// What the shader takes a texture of image type `type` for.
-	ShaderTextureShape shape(const MemoryRange<u8> code, i64 type, string entryPoint) {
+	ShaderTextureShape shape(const MemoryRange<u8> code, i64 type, string name) {
 		SPIRVInstruction image = SPIRVInstruction(code, self.facts[type].image);
 		u32 dimension = image[3];
 		bool layered = image[5] != 0;
@@ -478,7 +478,7 @@ class SPIRVIds {
 		if (dimension != SPV_DIM_2D) {
 			known = dimension == SPV_DIM_1D ? GPUTextureDimension.D1 : (dimension == SPV_DIM_3D ? GPUTextureDimension.D3 : GPUTextureDimension.Cube);
 			if (layered || dimension > SPV_DIM_CUBE) {
-				throw InvalidArgumentError(f"SPIR-V entry point '{entryPoint}' uses a kind of image that btrc has no texture for");
+				throw InvalidArgumentError(f"SPIR-V entry point '{name}' uses a kind of image that btrc has no texture for");
 			}
 		}
 		bool depth = image[4] == 1;
@@ -596,18 +596,18 @@ string floatModeName(u32 mode) {
 ///
 /// A driver doesn't refuse such a shader, and computes in its own way: NVIDIA's `abs` and `floor` take a NaN for a
 /// number unless the shader asks for `SignedZeroInfNanPreserve`, as every shader does that btrc compiles.
-void requireFloatModes(u32 wanted, u32 has, string entryPoint) {
+void requireFloatModes(u32 wanted, u32 has, string name) {
 	u32 missing = wanted & ~has;
 	if (missing == 0) {
 		return;
 	}
 	i64 bit = i64(Bits.ctz32(missing));
-	throw InvalidArgumentError(f"the shader '{entryPoint}' needs shader{floatModeName(SPV_MODE_DENORM_PRESERVE + u32(bit / 3))}Float{16 << i32(bit % 3)}, which this Vulkan device lacks");
+	throw InvalidArgumentError(f"the shader '{name}' needs shader{floatModeName(SPV_MODE_DENORM_PRESERVE + u32(bit / 3))}Float{16 << i32(bit % 3)}, which this Vulkan device lacks");
 }
 
 /// Throws if the entry point asks for two ways of computing where the device has one for several widths. `apart` says which widths
 /// the device keeps apart: all, only 32 bits from the others, or none. Vulkan leaves undefined what else happens.
-void requireOneWay(u32 wanted, u32 one, u32 other, i32 apart, string entryPoint) {
+void requireOneWay(u32 wanted, u32 one, u32 other, i32 apart, string name) {
 	u32 first = (wanted >> ((one - SPV_MODE_DENORM_PRESERVE) * 3)) & 7;
 	u32 second = (wanted >> ((other - SPV_MODE_DENORM_PRESERVE) * 3)) & 7;
 	// The bits of 16, 32 and 64 are 1, 2 and 4.
@@ -618,7 +618,7 @@ void requireOneWay(u32 wanted, u32 one, u32 other, i32 apart, string entryPoint)
 		collides = collides || ((first & 5) != 0 && (second & 5) != 0);
 	}
 	if (collides) {
-		throw InvalidArgumentError(f"the shader '{entryPoint}' asks for {floatModeName(one)} and {floatModeName(other)}, and this Vulkan device can't have both for these widths of floats");
+		throw InvalidArgumentError(f"the shader '{name}' asks for {floatModeName(one)} and {floatModeName(other)}, and this Vulkan device can't have both for these widths of floats");
 	}
 }
 
@@ -626,8 +626,8 @@ void requireOneWay(u32 wanted, u32 one, u32 other, i32 apart, string entryPoint)
 /// each with its binding number, its kind, and whether the shader only reads it.
 ///
 /// A module can hold many entry points, and before SPIR-V 1.4 none of them lists its resources, so this
-/// follows the code of each function that the entry point reaches.
-SPIRVInterface reflectSPIRV(const MemoryRange<u8> code, string entryPoint) {
+/// follows the code of each function that the entry point reaches. Errors call the shader `name`.
+SPIRVInterface reflectSPIRV(const MemoryRange<u8> code, string entryPoint, string name) {
 	i64 headerBytes = Bytes.sizeOf<SPIRVHeader>();
 	SPIRVHeader header = code.length < headerBytes ? SPIRVHeader() : code.read<SPIRVHeader>();
 	if (header.magic != SPIRV_MAGIC || (code.length & 3) != 0) {
@@ -731,7 +731,7 @@ SPIRVInterface reflectSPIRV(const MemoryRange<u8> code, string entryPoint) {
 		at = words.end;
 	}
 	if (entry == 0) {
-		throw InvalidArgumentError(f"SPIR-V module has no entry point '{entryPoint}'");
+		throw InvalidArgumentError(f"SPIR-V module has no entry point '{name}'");
 	}
 	ids.reachFrom(entry);
 	out.inputs = ids.numbered(interfaces, SPV_INPUT);
@@ -754,7 +754,7 @@ SPIRVInterface reflectSPIRV(const MemoryRange<u8> code, string entryPoint) {
 			continue;
 		}
 		if (variable.descriptorSet != 0) {
-			throw InvalidArgumentError(f"SPIR-V entry point '{entryPoint}' uses descriptor set {variable.descriptorSet}; btrc binds set 0 only");
+			throw InvalidArgumentError(f"SPIR-V entry point '{name}' uses descriptor set {variable.descriptorSet}; btrc binds set 0 only");
 		}
 		SPIRVId held = ids.facts[pointee];
 		bool readOnly = variable.readOnly || held.readOnly;
@@ -764,13 +764,13 @@ SPIRVInterface reflectSPIRV(const MemoryRange<u8> code, string entryPoint) {
 		} else if (isBlock && storage == SPV_UNIFORM) {
 			out.bindings.push(ShaderBindingInfo(variable.binding, ShaderBindingKind.UniformBuffer, readOnly = true, byteSize = held.bytes));
 		} else if (storage == SPV_UNIFORM_CONSTANT && held.op == SPV_OP_TYPE_SAMPLER) {
-			out.bindings.push(ShaderBindingInfo(variable.binding, ShaderBindingKind.Sampler, readOnly = true, compares = comparesWith(pairs, v, entryPoint)));
+			out.bindings.push(ShaderBindingInfo(variable.binding, ShaderBindingKind.Sampler, readOnly = true, compares = comparesWith(pairs, v, name)));
 		} else if (storage == SPV_UNIFORM_CONSTANT && held.op == SPV_OP_TYPE_IMAGE) {
 			// `Sampled` is 1 for a sampled image and 2 for a storage image.
 			bool sampled = held.detail == 1;
-			out.bindings.push(ShaderBindingInfo(variable.binding, sampled ? ShaderBindingKind.SampledTexture : ShaderBindingKind.StorageTexture, readOnly = sampled || readOnly, texture = ids.shape(code, pointee, entryPoint), samplers = samplersOf(ids, pairs, v)));
+			out.bindings.push(ShaderBindingInfo(variable.binding, sampled ? ShaderBindingKind.SampledTexture : ShaderBindingKind.StorageTexture, readOnly = sampled || readOnly, texture = ids.shape(code, pointee, name), samplers = samplersOf(ids, pairs, v)));
 		} else {
-			throw InvalidArgumentError(f"SPIR-V entry point '{entryPoint}' uses an unsupported resource at binding {variable.binding}: combined image samplers and descriptor arrays are not bound");
+			throw InvalidArgumentError(f"SPIR-V entry point '{name}' uses an unsupported resource at binding {variable.binding}: combined image samplers and descriptor arrays are not bound");
 		}
 	}
 	if (pushed != null) {
@@ -794,14 +794,14 @@ u32 samplersOf(SPIRVIds ids, Vector<SPIRVPair> pairs, i64 texture) {
 }
 
 /// Whether the entry point compares with the variable `sampler`, or null if it doesn't use it.
-bool? comparesWith(Vector<SPIRVPair> pairs, i64 sampler, string entryPoint) {
+bool? comparesWith(Vector<SPIRVPair> pairs, i64 sampler, string name) {
 	bool? compares = null;
 	for pair in pairs {
 		if (pair.sampler != sampler) {
 			continue;
 		}
 		if (compares != null && compares != pair.compares) {
-			throw InvalidArgumentError(f"SPIR-V entry point '{entryPoint}' uses one sampler for comparing and for plain texels, and no sampler does both");
+			throw InvalidArgumentError(f"SPIR-V entry point '{name}' uses one sampler for comparing and for plain texels, and no sampler does both");
 		}
 		compares = pair.compares;
 	}

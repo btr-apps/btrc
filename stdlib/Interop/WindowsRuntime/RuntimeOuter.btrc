@@ -1,0 +1,66 @@
+//! RuntimeOuter: the object of a program around one of a class of the Windows Runtime, by which the program changes what the
+//! class does (`OnLaunched` of an application). COM calls it aggregation.
+//!
+//! Windows makes the inside one and gets the address of the outer one, which has the functions of the program. Whoever asks for
+//! an interface asks the outer one. What that doesn't have the inside one answers, and then the objects that the program added.
+
+import Library.Interop.WindowsRuntime.{Raw, RuntimeObject};
+
+const string UNKNOWN_NUMBER = "00000000-0000-0000-c000-000000000046";
+const i32 E_NOTIMPL = -2147467263;
+const i32 E_NOINTERFACE = -2147467262;
+/// What the last method of a COM sink says when it gives the object that the sink is around: see `com-sinks` in the manifest.
+const i32 IS_AROUND = 1;
+
+/// What an outer object answers with. The packages that `btrc-build bind` makes give it to the functions of the outer object.
+public class RuntimeOuter {
+	/// Where the number of an interface goes before `ask`, as C has it.
+	public MemoryRange<u8> asked = MemoryRange.allocate<u8>(16);
+	const Vector<RuntimeObject> also;
+	IInspectable? inside = null;
+	bool isGiven = false;
+
+	/// `also` are objects whose interfaces the outer object has too.
+	public RuntimeOuter(Vector<RuntimeObject> also) {
+		self.also = also;
+	}
+
+	/// Says which object Windows made inside. Until then the outer one has no other interface than its own.
+	public void begin(IInspectable? inside) {
+		self.inside = inside;
+	}
+
+	/// Answers for an interface that the outer object isn't itself: the one with the number in `asked`. `result` is the
+	/// address for the object.
+	@noThrow public i32 ask(u64 result) {
+		IInspectable? inside = self.inside;
+		if (inside == null) {
+			return E_NOINTERFACE;
+		}
+		try {
+			if (!self.isGiven) {
+				self.isGiven = askInto(inside, guidOf(UNKNOWN_NUMBER), result) >= 0;
+				return self.isGiven ? IS_AROUND : E_NOINTERFACE;
+			}
+			GUID id = guidIn(self.asked);
+			for each in self.also {
+				if (askInto(each.object, id, result) >= 0) {
+					return 0;
+				}
+			}
+		} catch (IError error) {
+			return statusOf(error);
+		}
+		return E_NOINTERFACE;
+	}
+
+	/// The name of the class, which is the one of the object inside.
+	@noThrow public i32 name(u64 result) {
+		IInspectable? inside = self.inside;
+		try {
+			return inside == null ? E_NOTIMPL : nameInto(inside, result);
+		} catch (IError error) {
+			return statusOf(error);
+		}
+	}
+}

@@ -5,6 +5,7 @@
 //! the whole page. Only a scroll view has a listener of its own, which `DomBackend` makes, since it comes with each frame.
 
 import Library.Core.Collections.Handle;
+import Library.Core.Math;
 import Library.Geometry.Point;
 import Library.UI.Backends.{DomBackend, DomControls, DomKeys, DomPeers};
 import Library.UI.ControlCatalog;
@@ -12,7 +13,7 @@ import Library.UI.Input.{HeldKeys, Keymap};
 import Library.UI.Inspection;
 import Library.UI.RawDom;
 import Library.UI.Services.WebMenu;
-import Library.UI.Tree.{ControlHost, Session};
+import Library.UI.Tree.{ControlHost, Session, ViewTree};
 import Library.UI.View.View;
 
 /// How much a step of a wheel zooms while Control is held, which is how browsers tell of two fingers on a trackpad.
@@ -98,6 +99,7 @@ class DomInput {
 				} else {
 					session.host.dispatchToggle(node);
 				}
+				session.finishInput();
 			}
 		});
 		self.on(root, "input", (live, session, event) => {
@@ -112,6 +114,7 @@ class DomInput {
 		self.on(root, "compositionend", (live, session, event) => {
 			self.isComposing = false;
 			live.takeText(session.host, live.nodeOf(Event_target(event)));
+			session.finishInput();
 		});
 		self.on(root, "submit", (live, session, event) => {
 			// Return in a field of a form would load the page again.
@@ -316,14 +319,17 @@ class DomInput {
 		if (isDomField(kind)) {
 			if (!isEnd && (!self.isComposing || self.marksEachWord)) {
 				live.takeText(session.host, node);
+				session.finishInput();
 			}
 		} else if (kind == ControlKind.Slider) {
 			session.host.dispatchSlider(node, HTMLInputElement_valueAsNumber(target), isEnd);
 			if (isEnd) {
 				live.tellValue(node);
+				session.finishInput();
 			}
 		} else if (isEnd) {
 			live.takeChoice(session.host, node, kind, target);
+			session.finishInput();
 		}
 	}
 
@@ -352,9 +358,30 @@ class DomInput {
 				return;
 			}
 		}
-		if (session.pressKey(pressed) || name == "escape" && session.host.hasDialog) {
+		bool isAlone = isPlain && !held.alt && !held.shift;
+		if (session.pressKey(pressed) || name == "escape" && session.host.hasDialog || isAlone && self.slide(live, session, event, name)) {
 			Event_preventDefault(event);
 		}
+	}
+
+	/// Moves the slider that has the keys, by a hundredth with an arrow and by a tenth with the keys for pages, and returns whether `key`
+	/// is one of these. By itself Firefox would go to the end with each of them, because our sliders have no steps.
+	private bool slide(DomBackend live, UISession session, Event event, string key) {
+		Element? slider = Event_target(event);
+		Handle<View> node = live.nodeOf(slider);
+		f64 hundredths = hundredthsOf(key);
+		if (slider == null || hundredths == 0.0 || live.kindOf(node) != ControlKind.Slider) {
+			return false;
+		}
+		ViewTree tree = session.host.tree;
+		f64 low = tree.minValueOf(node);
+		f64 high = tree.maxValueOf(node);
+		f64 value = Math.clamp(HTMLInputElement_valueAsNumber(slider) + (high - low) * hundredths / 100.0, low, high);
+		HTMLInputElement_setValue(slider, f"{value}");
+		session.host.dispatchSlider(node, value, true);
+		live.tellValue(node);
+		session.finishInput();
+		return true;
 	}
 
 	@closes @noThrow void close() {
@@ -371,6 +398,22 @@ class DomInput {
 bool isMenuOf(Event event) {
 	Element? target = Event_target(event);
 	return target != null && Element_closest(target, "." + MENU_CLASS) != null;
+}
+
+/// How far a key moves a slider, in hundredths of its length.
+f64 hundredthsOf(string key) {
+	switch (key) {
+		case "right", "up":
+			return 1.0;
+		case "left", "down":
+			return -1.0;
+		case "pageup":
+			return 10.0;
+		case "pagedown":
+			return -10.0;
+		default:
+			return 0.0;
+	}
 }
 
 /// When `event` happened, on the clock of `Clock.monotonicNanos`.

@@ -1,0 +1,54 @@
+# Classes that every Windows has. tests/test_windows_runtime.py puts Windows' own metadata of them beside this file.
+[package]
+name = "RuntimeChecks"
+stdlib = ["Library.Core", "Library.Interop.WindowsRuntime"]
+
+[dependencies]
+"RuntimeChecks.Classes" = { path = "Classes" }
+
+[[native.bindings]]
+module = "RuntimeChecks.Classes"
+os = ["windows"]
+conventions = "winrt"
+idl = ["Windows.Foundation.winmd", "Windows.Data.winmd", "Windows.Globalization.winmd"]
+declarations = ["Classes/btrc.toml"]
+symbols = [
+	"Windows.Data.Json.JsonObject",
+	"Windows.Data.Json.JsonObject.Parse",
+	"Windows.Data.Json.JsonObject.Stringify",
+	"Windows.Data.Json.JsonObject.GetNamedString",
+	"Windows.Data.Json.JsonObject.GetNamedNumber",
+	"Windows.Data.Json.JsonObject.SetNamedValue",
+	"Windows.Data.Json.JsonValue.CreateStringValue",
+	"Windows.Data.Json.JsonValue.CreateNumberValue",
+	"Windows.Data.Json.JsonValue.ValueType",
+	"Windows.Foundation.Uri.CreateUri",
+	"Windows.Foundation.Uri.Host",
+	"Windows.Foundation.Uri.Port",
+	"Windows.Foundation.Collections.PropertySet",
+	"Windows.Foundation.Collections.PropertySet.MapChanged",
+	"Windows.Foundation.Collections.PropertySet.Insert",
+	"Windows.Foundation.Collections.PropertySet.Lookup",
+	"Windows.Foundation.Collections.PropertySet.Size",
+	"Windows.Foundation.Collections.IMapChangedEventArgs<String>.Key",
+	"Windows.Foundation.Collections.IMapChangedEventArgs<String>.CollectionChange",
+	"Windows.Foundation.PropertyValue.CreateString",
+	"Windows.Foundation.PropertyValue.CreateInt32",
+	"Windows.Foundation.PropertyValue.CreateRect",
+	"Windows.Foundation.IPropertyValue.GetString",
+	"Windows.Foundation.IPropertyValue.GetInt32",
+	"Windows.Foundation.IPropertyValue.GetRect",
+	"Windows.Foundation.IPropertyValue.Type",
+	"Windows.Globalization.Calendar.CreateCalendarDefaultCalendarAndClock",
+	"Windows.Globalization.Calendar.Languages",
+	"Windows.Globalization.Calendar.ResolvedLanguage",
+	"Windows.Data.Json.JsonArray",
+	"Windows.Data.Json.JsonArray.Append",
+	"Windows.Data.Json.JsonArray.Size",
+	"Windows.Data.Json.JsonArray.GetNumberAt",
+	"Windows.Data.Json.JsonArray.Stringify",
+	"Windows.Foundation.PropertyValue.CreateInt32Array",
+	"Windows.Foundation.PropertyValue.CreateStringArray",
+	"Windows.Foundation.IPropertyValue.GetInt32Array",
+	"Windows.Foundation.IPropertyValue.GetStringArray",
+]
