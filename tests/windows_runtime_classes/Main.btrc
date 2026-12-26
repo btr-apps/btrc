@@ -1,6 +1,7 @@
 //! Main: uses classes that every Windows has, through the package that `btrc-build bind` makes of their metadata.
 
 import Library.Interop.WindowsRuntime.RuntimeObject;
+import Library.Testing.Measure;
 import RuntimeChecks.Classes.Classes;
 import RuntimeChecks.Classes.Raw;
 
@@ -8,6 +9,7 @@ void main() {
 	withRuntime(true, () => {
 		texts();
 		handlers();
+		costs();
 		lists();
 		arrays();
 	});
@@ -49,6 +51,24 @@ void handlers() {
 		Rect rect = value.getRect();
 		Console.print(f"{value.type} {rect.X} {rect.Y} {rect.Width} {rect.Height}");
 	}
+}
+
+/// What happens often makes no objects here: a text goes over as a number, and an event whose handler takes nothing gives nothing to hold.
+void costs() {
+	StringMap names = StringMapStatics().make();
+	Vector<i64> seen = [0];
+	RuntimeHandlers handlers = RuntimeHandlers();
+	names.onMapChanged(handlers, () => {
+		seen[0] += 1;
+	});
+	Vector<string> values = ["Grüße 😀", "", "drei"];
+	names.insert("name", values[2]);
+	i64 before = Measure.allocations();
+	for (i64 i = 0; i < 10; i += 1) {
+		names.insert("name", values[i % 3]);
+	}
+	i64 made = Measure.allocations() - before;
+	Console.print(f"{made} objects for 10 texts, {seen[0]} changes, {names.lookup("name")}");
 }
 
 /// Windows reads a list of the program, and gives one.

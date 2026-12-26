@@ -10,7 +10,7 @@ import Library.Core.Collections.{Handle, HandleMap};
 import Library.Geometry.{Point, Rect};
 import Library.Image.Color;
 import Library.Interop.WindowsRuntime.RuntimeObject;
-import Library.UI.Backends.{UIBackend, Win32Backend, Win32Controls, Win32Frames, Win32Look, Win32Menus, Win32Palette, Win32Program, Win32Text, WinUIAccent, WinUIAnswers, WinUIBar, WinUIControls, WinUIInput, WinUILook, WinUIMeasures, WinUIMenus, WinUIPeers, WinUIPictures, WinUIQuestion, WinUIReading, WinUIViews, WinUIWindow};
+import Library.UI.Backends.{UIBackend, Win32Backend, Win32Controls, Win32Frames, Win32Look, Win32Menus, Win32Palette, Win32Program, Win32Text, WinUIAccent, WinUIAnswers, WinUIBar, WinUIControls, WinUIInput, WinUILook, WinUIMeasures, WinUIMenus, WinUIPeers, WinUIPictures, WinUIQuestion, WinUIReading, WinUIScrolling, WinUIViews, WinUIWindow};
 import Library.UI.ControlCatalog;
 import Library.UI.FrameBuffer;
 import Library.UI.Inspection;
@@ -27,8 +27,6 @@ import Library.UI.WinUI.Classes;
 
 const u64 BOX_BITS = PROP_BIT_BACKGROUND | PROP_BIT_BORDER_COLOR | PROP_BIT_BORDER_WIDTH | PROP_BIT_CORNER_RADIUS | PROP_BIT_MATERIAL | PROP_BIT_CHILDREN | PROP_BIT_TITLE;
 const u64 PICTURE_BITS = PROP_BIT_IMAGE | PROP_BIT_ICON | PROP_BIT_FOREGROUND | PROP_BIT_BACKGROUND;
-/// Two places in a content that are closer than this are the same.
-const f64 SAME_SPOT = 0.01;
 
 /// The views of one window of WinUI.
 public class WinUIBackend implements IUIBackend, IUIQuestions, IFrameCapture {
@@ -44,6 +42,7 @@ public class WinUIBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 	private const WinUIControls controls;
 	private const WinUIAnswers answers;
 	private const WinUIReading reading;
+	private const WinUIScrolling scrolling;
 	private const WinUIPictures pictures;
 	private const WinUIInput input = WinUIInput();
 	private const Win32Frames frames;
@@ -85,6 +84,7 @@ public class WinUIBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 		self.controls = controls;
 		self.answers = WinUIAnswers(peers, controls);
 		self.reading = WinUIReading(peers, views, controls);
+		self.scrolling = WinUIScrolling(peers);
 		self.pictures = WinUIPictures(views, program, texts, colors);
 		self.scale = window.scale;
 		self.frames = Win32Frames(bell, number, window.refreshRate || RATE_WITHOUT_DISPLAY);
@@ -95,6 +95,7 @@ public class WinUIBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 		};
 		self.watchRoot(window.root);
 		self.answers.backend = self;
+		self.scrolling.backend = self;
 	}
 
 	private void ensureOpen() {
@@ -404,6 +405,9 @@ public class WinUIBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 
 	public ViewLook viewLook { get => winUIViewLook(self.program.fonts.of(self.colors.fontOf(Font.Body)).lineHeight); }
 
+	/// How often WinUI has been told where a view is, for a test: a view that scrolls along isn't moved.
+	public i64 moves { get => self.views.moves; }
+
 	/// Whether the person has switched the animations of Windows off.
 	public bool reducesMotion { get => self.program.choices.reducesMotion; }
 	public bool hasHighContrast { get => self.program.choices.theme == ThemeMode.HighContrast; }
@@ -432,7 +436,7 @@ public class WinUIBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 
 	private void showTheme(ThemeMode theme) {
 		bool isOfPerson = theme == ThemeMode.HighContrast && self.program.choices.theme == ThemeMode.HighContrast;
-		self.accent.show(theme == ThemeMode.HighContrast && !isOfPerson ? (self.colors.of(Ink.Accent), self.colors.of(Ink.AccentForeground)) : null);
+		self.accent.show(theme == ThemeMode.HighContrast && !isOfPerson ? AppContrast(self.colors.of(Ink.Accent), self.colors.of(Ink.AccentForeground), self.colors.of(Ink.Border)) : null);
 		self.window.setTheme(isOfPerson ? null : self.colors.of(Ink.Canvas).luminance < 0.3);
 		Color? ground = self.colors.ownOf(Ink.Canvas);
 		self.window.paintTitle(ground == null ? null : gdiColor(ground), ground == null ? null : gdiColor(self.colors.of(Ink.TextPrimary)));
@@ -504,8 +508,8 @@ public class WinUIBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 		if (peer.isLayer) {
 			self.views.raise(peer.view);
 		}
-		peer.scroll.view?.onViewChanged(peer.handlers, (RuntimeObject? _sender, ScrollViewerViewChangedEventArgs? _event) => {
-			@weak(self)?.followScroll(handle);
+		peer.scroll.view?.onViewChanged(peer.handlers, () => {
+			@weak(self)?.scrolling.follow(handle);
 		});
 		if (isWinUIControl(kind)) {
 			self.answers.watch(handle, peer);
@@ -688,7 +692,7 @@ public class WinUIBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 		if (self.live != null && ((dirtyMask & PROP_BIT_ITEM) != 0 || !peer.isAsked)) {
 			self.reading.tell(self, handle, peer);
 		} else if (peer.kind == ControlKind.Label && (dirtyMask & (PROP_BIT_TEXT | PROP_BIT_TITLE)) != 0) {
-			self.reading.name(tree, handle, peer);
+			self.reading.rename(self, tree, handle, peer);
 		}
 		if ((dirtyMask & PROP_BIT_FOCUSED) != 0) {
 			self.showFocus(handle, tree.isFocused(handle));
@@ -707,7 +711,7 @@ public class WinUIBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 			self.views.setDirections(scroll.view, mode == ViewportMode.ScrollX || mode == ViewportMode.PanZoom2D, mode == ViewportMode.ScrollY || mode == ViewportMode.PanZoom2D);
 			f64 zoom = tree.viewportZoomOf(handle);
 			Size content = Size(tree.viewportContentWidthOf(handle) * zoom, tree.viewportContentHeightOf(handle) * zoom);
-			self.showContent(peer, scroll, content, Point(tree.viewportScrollXOf(handle) * zoom, tree.viewportScrollYOf(handle) * zoom));
+			self.scrolling.show(peer, scroll, content, Point(tree.viewportScrollXOf(handle) * zoom, tree.viewportScrollYOf(handle) * zoom));
 		}
 	}
 
@@ -766,12 +770,15 @@ public class WinUIBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 		}
 	}
 
-	/// Does what waits until the views have their places: draws the pictures, and gives the keys to a control that is seen now.
+	/// Does what waits for the layout: places what is in the documents that have moved, names the items that show something else, draws the
+	/// pictures, and gives the keys to a control that is seen now.
 	private void settle() {
 		ViewTree? tree = self.tree;
 		if (tree == null || self.isClosed || self.window.isClosed) {
 			return;
 		}
+		self.scrolling.placeMoved();
+		self.reading.nameChanged(tree);
 		self.pictures.drawMarked(tree, self.peers, self.scale);
 		if (self.isFocusLeft) {
 			self.isFocusLeft = false;
@@ -884,77 +891,8 @@ public class WinUIBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 		}
 		WinUIScroll? scroll = peer.scroll;
 		if (scroll != null) {
-			self.showContent(peer, scroll, Size(scroll.across.content, scroll.down.content), Point(scroll.across.shown, scroll.down.shown));
+			self.scrolling.show(peer, scroll, Size(scroll.across.content, scroll.down.content), Point(scroll.across.shown, scroll.down.shown));
 		}
-	}
-
-	// Scrolling.
-
-	/// Shows a content of the size `content` from `at` on in a scroll view, all in points. When WinUI has scrolled there itself, it isn't told,
-	/// so it goes on with the momentum of the fingers.
-	private void showContent(WinUIPeer peer, WinUIScroll scroll, Size content, Point at) {
-		bool isWider = scroll.across.resize(content.width, Math.max(1.0, peer.rect.width));
-		bool isLonger = scroll.down.resize(content.height, Math.max(1.0, peer.rect.height));
-		if (isWider || isLonger) {
-			scroll.document.width = scroll.across.length;
-			scroll.document.height = scroll.down.length;
-		} else if (Math.abs(at.x - scroll.across.shown) < SAME_SPOT && Math.abs(at.y - scroll.down.shown) < SAME_SPOT) {
-			return;
-		}
-		f64 beforeX = scroll.across.document;
-		f64 beforeY = scroll.down.document;
-		f64 toX = scroll.across.show(at.x);
-		f64 toY = scroll.down.show(at.y);
-		if (toX != beforeX || toY != beforeY) {
-			// A content that has just grown can be scrolled that far only after WinUI has laid it out.
-			scroll.view.updateLayout();
-			self.moveDocument(scroll);
-		}
-	}
-
-	/// Scrolls the document to where its axes say it is, and keeps what is in it at its place in the window.
-	private void moveDocument(WinUIScroll scroll) {
-		scroll.knownX = scroll.across.document;
-		scroll.knownY = scroll.down.document;
-		scroll.view.scrollToHorizontalOffset(scroll.knownX);
-		scroll.view.scrollToVerticalOffset(scroll.knownY);
-		for child in scroll.children {
-			WinUIPeer? peer = self.peers[child];
-			if (peer != null) {
-				self.placeAgain(child, peer);
-			}
-		}
-	}
-
-	/// Tells the session where WinUI has scrolled a scroll view, and shows at once what is seen there.
-	private void followScroll(Handle<View> node) {
-		self.answer((session) => {
-			ControlHost host = session.host;
-			WinUIScroll? scroll = self.peers[node].scroll;
-			if (scroll == null || !host.tree.isValid(node)) {
-				return;
-			}
-			f64 nowX = scroll.view.horizontalOffset;
-			f64 nowY = scroll.view.verticalOffset;
-			if (Math.abs(nowX - scroll.knownX) < SAME_SPOT && Math.abs(nowY - scroll.knownY) < SAME_SPOT) {
-				return;
-			}
-			scroll.knownX = nowX;
-			scroll.knownY = nowY;
-			f64 fromX = scroll.across.shown;
-			f64 fromY = scroll.down.shown;
-			f64 toX = scroll.across.follow(nowX);
-			f64 toY = scroll.down.follow(nowY);
-			if (scroll.across.document != nowX || scroll.down.document != nowY) {
-				self.moveDocument(scroll);
-			}
-			if (toX != fromX || toY != fromY) {
-				f64 zoom = host.tree.viewportZoomOf(node);
-				host.tree.setViewportCamera(node, toX / zoom, toY / zoom, zoom);
-				host.dispatchScroll(node, toX - fromX, toY - fromY);
-				session.sync();
-			}
-		});
 	}
 
 	public bool showQuestion(Question question) {

@@ -64,12 +64,21 @@ public class ScrollAxis {
 		return same + (place - same) / (last - 2.0 * same) * (other - 2.0 * same);
 	}
 
-	/// Shows the content from `place` on, and returns where the document has to be scrolled to.
+	/// Shows the content from `place` on, and returns where the document has to be scrolled to. `start` stays when the place is near, so what is
+	/// in the document stays at its place there.
 	public f64 show(f64 place) {
+		f64 proper = self.across(place, self.lastContent, self.lastDocument);
+		f64 kept = place - self.start;
 		self.shown = place;
-		self.document = self.across(place, self.lastContent, self.lastDocument);
+		self.document = !self.isAtEnd(proper) && Math.abs(kept - proper) <= MOST_DRIFT ? kept : proper;
 		self.start = place - self.document;
 		return self.document;
+	}
+
+	/// Whether `proper`, a place of the document, is in its first or its last quarter.
+	private bool isAtEnd(f64 proper) {
+		f64 same = self.lastDocument / 4.0;
+		return proper <= same || proper >= self.lastDocument - same;
 	}
 
 	/// Follows the system, which has scrolled the document to `now`, and returns where the content is now. After that,
@@ -85,11 +94,9 @@ public class ScrollAxis {
 			self.start = self.shown - now;
 		}
 		f64 proper = self.across(self.shown, self.lastContent, self.lastDocument);
-		f64 same = self.lastDocument / 4.0;
-		bool isAtEnd = proper <= same || proper >= self.lastDocument - same;
-		f64 drift = Math.abs(self.shown - self.start - proper);
-		if (drift > (isAtEnd ? 0.5 : MOST_DRIFT)) {
-			self.show(self.shown);
+		if (Math.abs(self.shown - self.start - proper) > (self.isAtEnd(proper) ? 0.5 : MOST_DRIFT)) {
+			self.document = proper;
+			self.start = self.shown - proper;
 		}
 		return self.shown;
 	}

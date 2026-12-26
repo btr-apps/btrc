@@ -14,6 +14,8 @@ class RuntimeClassText {
 	Set<string> written = Set<string>();
 	/// The interfaces that members ask for, each with the name of the function that has it.
 	Map<string, RuntimeType> asked = {};
+	/// The functions among these that other classes call, to hand an object to a function.
+	Set<string> shared = Set<string>();
 
 	RuntimeClassText(string name, RuntimeType type) {
 		self.name = name;
@@ -224,7 +226,10 @@ public class RuntimeClasses {
 					for one in method.parameters.slice(0, more) {
 						string name = beginSmall(one.name);
 						takes.push(f"{self.inBtrc(one.type)} {name}");
-						gives.push(self.taken(one.type, name));
+						if (one.type.kind == TypeKind.Text) {
+							throw FormatError(f"what makes an object of {type.name} takes a text, which nothing here can pass");
+						}
+						gives.push(self.taken(one.type, name, []));
 					}
 					return (f"{self.tables.call(owner, method.name)}({string.join(gives, ", ")}", takes);
 				}
@@ -324,7 +329,7 @@ public class RuntimeClasses {
 		Vector<string> gives = [];
 		for each in method.parameters {
 			string name = f"value{raw.length}";
-			raw.push(each.type.isObject ? f"IInspectable? {name}" : f"{takes[raw.length].split(" ")[1]} {name}");
+			raw.push(takes[raw.length] == HOLDER ? f"IInspectable? {name}" : f"{takes[raw.length].split(" ")[1]} {name}");
 			kinds.push(f"{self.inBtrc(each.type)} {beginSmall(each.name)}");
 			gives.push(each.type.kind == TypeKind.Text ? f"lentText({name})" : self.given(each.type, name));
 		}
@@ -340,7 +345,11 @@ public class RuntimeClasses {
 	}
 
 	/// Adds a member of a type, or of the class above it that has the member. `below` is the class that a program named for it.
-	void addMember(RuntimeType type, string member, RuntimeType? below = null) {
+	///
+	/// The handler of an event `Some()` takes nothing, so what happens often makes no objects.
+	void addMember(RuntimeType type, string said, RuntimeType? below = null) {
+		bool isPlain = said.endsWith("()");
+		string member = isPlain ? said.slice(0, said.length - 2) : said;
 		RuntimeType named = below || type;
 		FoundMember? found = self.memberOf(type, member);
 		if (found == null) {
@@ -348,7 +357,7 @@ public class RuntimeClasses {
 			if (above == null) {
 				throw FormatError(f"{type.name} and what it extends have no member {member}");
 			}
-			self.addMember(self.types.find(above).type, member, named);
+			self.addMember(self.types.find(above).type, said, named);
 			return;
 		}
 		for each in self.wanted.words("runtime_overridable") {
@@ -368,8 +377,11 @@ public class RuntimeClasses {
 		}
 		string own = f"self.{partOf(into, found.owner)}()";
 		string first = found.methods[0].name;
+		if (isPlain && !first.startsWith("add_")) {
+			throw FormatError(f"{type.name}.{member} is no event, so nothing can be left out");
+		}
 		if (first.startsWith("add_")) {
-			self.addEvent(into, found, own, member);
+			self.addEvent(into, found, own, member, isPlain);
 		} else if (first.startsWith("get_") || first.startsWith("put_")) {
 			self.addProperty(into, found, own, member);
 		} else {
@@ -419,7 +431,9 @@ public class RuntimeClasses {
 				get = f"get => {self.given(each.result, f"{call}({own})")};";
 			} else {
 				type = self.inBtrc(each.parameters[0].type);
-				set = f"set \{\n\t\t\t{call}({own}, {self.taken(each.parameters[0].type, "value")});\n\t\t\}";
+				Vector<string> texts = [];
+				string gives = self.taken(each.parameters[0].type, "value", texts);
+				set = f"set \{\n{withTexts(texts, f"\t\t\t{call}({own}, {gives});\n", "\t\t\t")}\t\t\}";
 			}
 		}
 		into.members.push(f"\t/// `{member}`.\n\tpublic {type} {beginSmall(member)} \{\n{get == "" ? "" : f"\t\t{get}\n"}{set == "" ? "" : f"\t\t{set}\n"}\t\}\n");
@@ -429,6 +443,7 @@ public class RuntimeClasses {
 		RuntimeMethod method = found.methods[0];
 		Vector<string> takes = [];
 		Vector<string> gives = [own];
+		Vector<string> texts = [];
 		Vector<RuntimeType> results = method.result.kind == TypeKind.Nothing ? [] : [method.result];
 		for each in method.parameters {
 			if (each.isOut && (each.type.kind != TypeKind.List || each.type.isAddress)) {
@@ -439,7 +454,7 @@ public class RuntimeClasses {
 					self.addList(each.type.arguments[0]);
 				}
 				takes.push(f"{each.type.kind == TypeKind.Interface ? "RuntimeObject?" : self.inBtrc(each.type)} {name}");
-				gives.push(self.taken(each.type, name));
+				gives.push(self.taken(each.type, name, texts));
 			}
 		}
 		string call = f"{self.tables.call(found.owner, method.name)}({string.join(gives, ", ")})";
@@ -466,16 +481,20 @@ public class RuntimeClasses {
 			type = f"({string.join(results.map((RuntimeType each) => self.inBtrc(each)), ", ")})";
 			body = f"\t\tvar ({string.join(names, ", ")}) = {call};\n\t\treturn ({string.join(parts, ", ")});\n";
 		}
-		into.members.push(f"\t/// `{member}`.\n\tpublic {type} {beginSmall(member)}({string.join(takes, ", ")}) \{\n{body}\t\}\n");
+		into.members.push(f"\t/// `{member}`.\n\tpublic {type} {beginSmall(member)}({string.join(takes, ", ")}) \{\n{withTexts(texts, body, "\t\t")}\t\}\n");
 	}
 
 	/// An event is a function that adds a handler, and one that takes it away again by the number that the first one gave.
-	void addEvent(RuntimeClassText into, FoundMember found, string own, string member) {
+	void addEvent(RuntimeClassText into, FoundMember found, string own, string member, bool isPlain) {
 		RuntimeMethod adds = found.methods[0];
 		RuntimeType delegate = adds.parameters[0].type;
-		HandlerShape shape = self.tables.handler(delegate);
+		HandlerShape shape = self.tables.handler(delegate, isPlain);
 		var (raw, kinds, gives) = self.passed(self.tables.methods(delegate)[0], shape.takes);
-		into.members.push(f"\t/// Calls `handler` at each `{member}` as long as `handlers` is there, or until `off{member}` gets the number that this gives.\n\tpublic i64 on{member}(RuntimeHandlers handlers, @ui Function<void({kinds})> handler) \{\n\t\tKept{shape.name} kept = Kept{shape.name}({shape.name}(({raw}) => \{\n\t\t\ttry \{\n\t\t\t\thandler({gives});\n\t\t\t\treturn 0;\n\t\t\t\} catch (IError error) \{\n\t\t\t\treturn statusOf(error);\n\t\t\t\}\n\t\t\}));\n\t\ti64 token = {self.tables.call(found.owner, adds.name)}({own}, kept.handler);\n\t\thandlers.keep(self.object, \"{member}\", token, kept);\n\t\treturn token;\n\t\}\n");
+		if (isPlain) {
+			kinds = "";
+			gives = "";
+		}
+		into.members.push(f"\t/// Calls `handler` at each `{member}` as long as `handlers` is there, or until `off{member}` gets the number that this gives.\n\tpublic i64 on{member}(RuntimeHandlers handlers, @ui Function<void({kinds})> handler) \{\n\t\tKept{shape.name} kept = Kept{shape.name}({shape.name}(({raw}) => \{\n\t\t\ttry \{\n\t\t\t\thandler({gives});\n\t\t\t\treturn 0;\n\t\t\t\} catch (IError error) \{\n\t\t\t\treturn statusOf(error);\n\t\t\t\}\n\t\t\}));\n\t\ti64 token = {self.tables.call(found.owner, adds.name, isPlain)}({own}, kept.handler);\n\t\thandlers.keep(self.object, \"{member}\", token, kept);\n\t\treturn token;\n\t\}\n");
 		into.members.push(f"\t/// Takes a handler of `{member}` away.\n\tpublic void off{member}(RuntimeHandlers handlers, i64 token) \{\n\t\t{self.tables.call(found.owner, found.methods[1].name)}({own}, token);\n\t\thandlers.drop(self.object, \"{member}\", token);\n\t\}\n");
 	}
 
@@ -533,16 +552,22 @@ public class RuntimeClasses {
 		}
 	}
 
-	/// What a function of C gets for a value of btrc.
-	string taken(RuntimeType type, string value) {
+	/// What a function of C gets for a value of btrc. A text is a number that has to end after the call, and `texts` gets its name for that.
+	string taken(RuntimeType type, string value, Vector<string> texts) {
 		switch (type.kind) {
 			case TypeKind.Text:
-				return f"textFor({value})";
+				texts.push(value);
+				return f"{value}Text";
 			case TypeKind.Object:
 				return f"{value}.object";
-			case TypeKind.Class, TypeKind.Interface:
-				RuntimeType own = type.kind == TypeKind.Class ? self.types.find(type.name).ownInterface() : type;
-				return f"{value} == null ? null : {self.tables.ask(own)}({value}.object)";
+			case TypeKind.Class:
+				// The object keeps its interface, so one that is handed over again and again isn't asked each time.
+				RuntimeClassText its = self.classFor(type);
+				string part = partOf(its, self.types.find(type.name).ownInterface());
+				its.shared.add(part);
+				return f"{value}?.{part}()";
+			case TypeKind.Interface:
+				return f"{value} == null ? null : {self.tables.ask(type)}({value}.object)";
 			case TypeKind.Choice:
 				return f"{self.numberOf(type)}({value})";
 			case TypeKind.List:
@@ -556,7 +581,7 @@ public class RuntimeClasses {
 	string given(RuntimeType type, string value) {
 		switch (type.kind) {
 			case TypeKind.Text:
-				return f"textOf({value})";
+				return f"givenText({value})";
 			case TypeKind.Object:
 				return f"objectOf({value})";
 			case TypeKind.Class, TypeKind.Interface:
@@ -600,7 +625,7 @@ public class RuntimeClasses {
 			string functions = "";
 			for name, owner in each.asked {
 				fields += f"\tprivate IInspectable? {name}Kept = null;\n";
-				functions += f"\n\tprivate IInspectable {name}() \{\n\t\tIInspectable part = self.{name}Kept || {self.tables.ask(owner)}(self.object);\n\t\tself.{name}Kept = part;\n\t\treturn part;\n\t\}\n";
+				functions += f"\n\t{each.shared.has(name) ? "" : "private "}IInspectable {name}() \{\n\t\tIInspectable part = self.{name}Kept || {self.tables.ask(owner)}(self.object);\n\t\tself.{name}Kept = part;\n\t\treturn part;\n\t\}\n";
 			}
 			i64 end = each.head.indexOf("\{\n") + 2;
 			string members = each.members.isEmpty ? "" : "\n" + string.join(each.members, "\n");
@@ -640,4 +665,21 @@ string beginSmall(string name) {
 	}
 	i64 small = end > 1 && end < name.length ? end - 1 : end;
 	return name.slice(0, small).toLowerASCII() + name.sliceFrom(small);
+}
+
+/// The lines `body`, which begin with `tabs`, with the numbers of the texts that they use. Each text ends after them.
+string withTexts(Vector<string> texts, string body, string tabs) {
+	if (texts.isEmpty) {
+		return body;
+	}
+	string before = "";
+	string makes = "";
+	string ends = "";
+	for each in texts {
+		before += f"{tabs}u64 {each}Text = 0;\n";
+		makes += f"{tabs}\t{each}Text = madeText({each});\n";
+		ends += f"{tabs}\tendText({each}Text);\n";
+	}
+	string inside = "\t" + body.slice(0, body.length - 1).replace("\n", "\n\t") + "\n";
+	return f"{before}{tabs}try \{\n{makes}{inside}{tabs}\} finally \{\n{ends}{tabs}\}\n";
 }

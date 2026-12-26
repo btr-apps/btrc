@@ -1,0 +1,112 @@
+//! WinUIScrolling: keeps the scroll views of WinUI and the session at the same place, whoever has scrolled.
+//!
+//! WinUI moves a document with all that is in it. So a view that stays in it isn't told anything while it scrolls.
+
+import Library.Core.Collections.{Handle, HandleMap};
+import Library.Geometry.Point;
+import Library.UI.Backends.{WinUIBackend, WinUIPeers};
+import Library.UI.Tree.{ControlHost, Session, ViewTree};
+import Library.UI.View.View;
+import Library.UI.WinUI.Classes;
+
+/// Two places in a content that are closer than this are the same.
+const f64 SAME_SPOT = 0.01;
+
+class WinUIScrolling {
+	private const HandleMap<View, WinUIPeer> peers;
+	/// The scroll views whose documents have moved, so that what is in them may have another place there.
+	private const Vector<WinUIScroll> moved = [];
+	/// The window that the scroll views are in.
+	@weak WinUIBackend? backend = null;
+
+	WinUIScrolling(HandleMap<View, WinUIPeer> peers) {
+		self.peers = peers;
+	}
+
+	/// Shows a content of the size `content` from `at` on in a scroll view, all in points. When WinUI has scrolled there itself, it isn't told,
+	/// so it goes on with the momentum of the fingers.
+	void show(WinUIPeer peer, WinUIScroll scroll, Size content, Point at) {
+		bool isWider = scroll.across.resize(content.width, Math.max(1.0, peer.rect.width));
+		bool isLonger = scroll.down.resize(content.height, Math.max(1.0, peer.rect.height));
+		if (isWider || isLonger) {
+			scroll.document.width = scroll.across.length;
+			scroll.document.height = scroll.down.length;
+		} else if (Math.abs(at.x - scroll.across.shown) < SAME_SPOT && Math.abs(at.y - scroll.down.shown) < SAME_SPOT) {
+			return;
+		}
+		f64 beforeX = scroll.across.document;
+		f64 beforeY = scroll.down.document;
+		f64 toX = scroll.across.show(at.x);
+		f64 toY = scroll.down.show(at.y);
+		if (toX != beforeX || toY != beforeY) {
+			if (isWider || isLonger) {
+				// A content that has just grown can be scrolled that far only after WinUI has laid it out.
+				scroll.view.updateLayout();
+			}
+			self.moveDocument(scroll);
+		}
+	}
+
+	/// Scrolls the document to where its axes say it is. What is in it gets its place there once the layout says where that is in the window.
+	private void moveDocument(WinUIScroll scroll) {
+		scroll.knownX = scroll.across.document;
+		scroll.knownY = scroll.down.document;
+		scroll.view.scrollToHorizontalOffset(scroll.knownX);
+		scroll.view.scrollToVerticalOffset(scroll.knownY);
+		if (!scroll.isMoved) {
+			scroll.isMoved = true;
+			self.moved.push(scroll);
+			self.backend?.askForFrame();
+		}
+	}
+
+	/// Gives what is in the documents that have moved its places there. Those that a person has seen move along have them already.
+	void placeMoved() {
+		while (true) {
+			WinUIScroll? scroll = self.moved.pop();
+			if (scroll == null) {
+				return;
+			}
+			scroll.isMoved = false;
+			for child in scroll.children {
+				WinUIPeer? peer = self.peers[child];
+				if (peer != null) {
+					self.backend?.placeAgain(child, peer);
+				}
+			}
+		}
+	}
+
+	/// Tells the session where WinUI has scrolled a scroll view, and shows at once what is seen there.
+	void follow(Handle<View> node) {
+		self.backend?.answer((session) => {
+			ControlHost host = session.host;
+			WinUIScroll? scroll = self.peers[node].scroll;
+			if (scroll == null || !host.tree.isValid(node)) {
+				return;
+			}
+			f64 nowX = scroll.view.horizontalOffset;
+			f64 nowY = scroll.view.verticalOffset;
+			if (Math.abs(nowX - scroll.knownX) < SAME_SPOT && Math.abs(nowY - scroll.knownY) < SAME_SPOT) {
+				return;
+			}
+			scroll.knownX = nowX;
+			scroll.knownY = nowY;
+			f64 fromX = scroll.across.shown;
+			f64 fromY = scroll.down.shown;
+			f64 toX = scroll.across.follow(nowX);
+			f64 toY = scroll.down.follow(nowY);
+			if (scroll.across.document != nowX || scroll.down.document != nowY) {
+				self.moveDocument(scroll);
+			}
+			if (toX != fromX || toY != fromY) {
+				f64 zoom = host.tree.viewportZoomOf(node);
+				host.tree.setViewportCamera(node, toX / zoom, toY / zoom, zoom);
+				host.dispatchScroll(node, toX - fromX, toY - fromY);
+				session.sync();
+			}
+			// WinUI can draw before the next layout, so what is in a document that went back to its proper place moves with it now.
+			self.placeMoved();
+		});
+	}
+}

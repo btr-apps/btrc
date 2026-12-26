@@ -47,6 +47,8 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 	Point dragStart = Point();
 	/// What the window asks a person now, or null. The system shows it, or a dialog of the library.
 	public Question? question { get; private set; } = null;
+	/// What it asks after that, in this order.
+	private Vector<Question> waiting = [];
 	/// That dialog, or none.
 	private Handle<View> questionView = Handle();
 	/// What had the focus before the question of the system.
@@ -194,31 +196,46 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 		}));
 	}
 
-	/// Shows `question` in place of one that is still there: as the system's own, or in a dialog of the library where the system has none
-	/// or the app has a theme.
+	/// Shows `question` as the system's own, or in a dialog of the library where the system has none or the app has a theme. While another
+	/// one is open, it waits until that has gone. The change of a text ends first, so if that fails, the person hears of it before.
 	public void ask(Question question) {
 		self.ensureOpen();
-		self.question?.withdraw();
+		try {
+			self.host.endTextEditing();
+		} finally {
+			question.ended = () => {
+				@weak(self)?.endQuestions();
+			};
+			self.waiting.push(question);
+			self.showQuestion();
+		}
+	}
+
+	/// Shows the question that waits the longest, unless one is open.
+	private void showQuestion() {
+		if (self.question != null || self.waiting.isEmpty || self.isClosed) {
+			return;
+		}
+		Question question = self.waiting[0];
+		self.waiting.removeAt(0);
 		self.question = question;
-		question.ended = () => {
-			@weak(self)?.endQuestion();
-		};
 		IUIQuestions? system = self.host.look.own == null ? self.backend as IUIQuestions? : null;
 		if (system == null || !system.showQuestion(question)) {
 			self.questionView = showDialog(self.host, question);
 			return;
 		}
 		self.focusBefore = self.host.focusedHandle;
-		try {
-			// The change of a text ends, as behind a dialog.
-			self.host.setFocus(Handle());
-		} finally {
-			self.host.focus.isSystemAsking = question.isOpen;
-		}
+		self.host.setFocus(Handle());
+		self.host.focus.isSystemAsking = true;
 	}
 
-	/// Takes the question off the window, and gives the focus back.
-	private void endQuestion() {
+	/// Forgets the questions that have ended. If the window shows one of them, it takes that away, gives the focus back, and shows the next.
+	private void endQuestions() {
+		self.waiting = self.waiting.filter((question) => question.isOpen);
+		Question? shown = self.question;
+		if (shown == null || shown.isOpen) {
+			return;
+		}
 		self.question = null;
 		if (self.host.tree.isValid(self.questionView)) {
 			self.host.destroySubtree(self.questionView);
@@ -230,6 +247,7 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 				self.host.setFocus(self.focusBefore);
 			}
 		}
+		self.showQuestion();
 	}
 
 	/// Tells why `command` failed.
@@ -923,6 +941,9 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 		self.commands.showError = null;
 		self.commands.hasDialog = null;
 		try {
+			for question in self.waiting {
+				question.withdraw();
+			}
 			self.question?.withdraw();
 		} catch (IError ignored) {}
 		try {

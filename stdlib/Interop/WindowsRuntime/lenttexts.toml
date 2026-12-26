@@ -1,0 +1,6 @@
+# Written by hand: the functions of Windows for a text, with the text as a number.
+HRESULT = "typedef long HRESULT;"
+WindowsCreateString = "HRESULT WindowsCreateString(const wchar_t *source, uint32_t length, _Out_ uint64_t *result);"
+WindowsGetStringLen = "uint32_t WindowsGetStringLen(uint64_t text);"
+WindowsGetStringRawBuffer = "const wchar_t *WindowsGetStringRawBuffer(uint64_t text, uint32_t *length);"
+WindowsDeleteString = "HRESULT WindowsDeleteString(uint64_t text);"

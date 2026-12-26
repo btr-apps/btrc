@@ -56,6 +56,9 @@ class WinUIViews {
 	private const Map<u32, SolidColorBrush> brushes = {};
 	private const Map<string, FontFamily> families = {};
 
+	/// How often WinUI has been told where a view is.
+	i64 moves { get; private set; } = 0;
+
 	/// Lets go of what it keeps, before WinUI ends.
 	@noThrow void forget() {
 		try {
@@ -396,6 +399,7 @@ class WinUIViews {
 
 	/// Puts `view` at a point of the canvas that it is in.
 	void move(UIElement view, f64 x, f64 y) {
+		self.moves += 1;
 		self.canvases.setLeft(view, x);
 		self.canvases.setTop(view, y);
 	}
@@ -494,6 +498,11 @@ string writtenColor(u32 color) {
 /// A color as WinUI has it, from one with the alpha in the highest byte.
 Color colorOfWinUI(u32 color) {
 	return Color(u8(color >> 24), u8(color >> 16 & 0xFF), u8(color >> 8 & 0xFF), u8(color & 0xFF));
+}
+
+/// A color of WinUI in one number, as `colorOfWinUI` takes it.
+u32 numberOf(Color color) {
+	return u32(color.a) << 24 | u32(color.r) << 16 | u32(color.g) << 8 | u32(color.b);
 }
 
 /// Whether an element has a pointer that is pressed.

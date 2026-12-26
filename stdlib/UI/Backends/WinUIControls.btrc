@@ -165,8 +165,14 @@ class WinUIControls {
 		string text = tree.textOf(node);
 		text = (text.isEmpty ? tree.titleOf(node) : text).replace("\0", "");
 		SetText set = self.texts.setText(node, text, tree.fontOf(node));
-		self.views.setFont(label, set.font.family, set.font.size, set.font.weight, set.font.lineHeight);
-		if (label.text != text) {
+		ShownLabel shown = peer.label || ShownLabel();
+		peer.label = shown;
+		if (shown.font !== set.font) {
+			shown.font = set.font;
+			self.views.setFont(label, set.font.family, set.font.size, set.font.weight, set.font.lineHeight);
+		}
+		if (shown.text != text) {
+			shown.text = text;
 			label.text = text;
 		}
 		if (peer.rect.width <= 0.0) {
@@ -176,10 +182,22 @@ class WinUIControls {
 		i64 own = set.linesIn(f64(ENDLESS));
 		i64 room = Math.max(1, i64(Math.floor((peer.rect.height + 0.5) / set.font.lineHeight)));
 		i64 most = tree.mostLinesOf(node);
-		i64 shown = most > 0 ? Math.min(most, room) : room;
-		label.textWrapping = lines > own && shown > 1 ? TextWrapping.Wrap : TextWrapping.NoWrap;
-		label.textTrimming = lines > shown ? TextTrimming.CharacterEllipsis : TextTrimming.None;
-		label.maxLines = lines > shown ? i32(shown) : 0;
+		i64 seen = most > 0 ? Math.min(most, room) : room;
+		TextWrapping wrapping = lines > own && seen > 1 ? TextWrapping.Wrap : TextWrapping.NoWrap;
+		TextTrimming trimming = lines > seen ? TextTrimming.CharacterEllipsis : TextTrimming.None;
+		i32 mostLines = lines > seen ? i32(seen) : 0;
+		if (shown.wrapping != wrapping) {
+			shown.wrapping = wrapping;
+			label.textWrapping = wrapping;
+		}
+		if (shown.trimming != trimming) {
+			shown.trimming = trimming;
+			label.textTrimming = trimming;
+		}
+		if (shown.mostLines != mostLines) {
+			shown.mostLines = mostLines;
+			label.maxLines = mostLines;
+		}
 	}
 
 	private void fillButton(ViewTree tree, Handle<View> node, WinUIPeer peer) {
