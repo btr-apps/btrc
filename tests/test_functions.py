@@ -110,6 +110,36 @@ class FunctionTypesAndLambdas(FunctionCase):
         self.reports("Program.btrc:2:40: error E0103: expected Vector<i64>?, found a closure",
                      "Function<Vector<i64>?()> list = () => (i64 x) => x;", corpus="Gallery")
 
+    def test_a_function_that_does_not_fit_says_what_is_wrong(self):
+        gives = "string g(string s) { return s; }\n"
+        takes = "void take<R>(Function<R(bool)> f) { }\n"
+        for expected, line, before in (
+                ("2:34: error E0111: 'a' is already declared in this scope", "Function<i64(i64, i64)> f = (a, a) => a;", ""),
+                ("2:31: error E0103: 'a' can't be void, which has no values", "Function<i64(i64)> f = (void a) => 1;", ""),
+                ("2:13: error E0103: expected string, found a closure", "string x = (i64 a) => a;", ""),
+                ("2:26: error E0103: expected Function<i64(i64)>?, found a closure", "Function<i64(i64)>? f = (a, b) => a;", ""),
+                ("2:33: error E0103: expected i64, found string", "Function<i64(i64)> f = (string a) => 1;", ""),
+                ("2:43: error E0103: expected Function<i64(i64)>, found a closure",
+                 "Function<Function<i64(i64)>()> f = () => (a, b) => 1;", ""),
+                ("2:51: error E0103: expected i64, found string",
+                 "Function<Function<i64(i64)>()> f = () => (string a) => 1;", ""),
+                ("3:43: error E0103: expected Function<i64(i64)>, found Function<string(string)>",
+                 "Function<Function<i64(i64)>()> f = () => g;", gives),
+                ("2:29: error E0103: expected void, found an optional", "Function<void()> f = () => null;", ""),
+                ("2:29: error E0103: expected void, found a number", "Function<void()> f = () => 5;", ""),
+                ("2:29: error E0103: expected void, found string", 'Function<void()> f = () => "a";', ""),
+                ("3:54: error E0103: expected i64, found string",
+                 'take((bool b) => { if (b) { return i64(1); } return "a"; });', takes),
+                ("3:7: error E0104: can't infer which type this is", "take((bool b) => { return null; });", takes),
+                ("3:7: error E0104: can't infer which type this is", "take((bool b) => null);", takes),
+                ("3:25: error E0104: can't infer which type 'U' is: write it out in the call",
+                 "Function<i64(i64)> f = count;", "i64 count<T, U>(T n) { return 1; }\n"),
+                ("2:22: error E0104: can't infer the type that this is a member of", "Console.print(null?.length);", ""),
+                ("2:16: error E0103: the length of this isn't known: put it in a variable first",
+                 "Console.print(null.length);", "")):
+            with self.subTest(line=line):
+                self.reports(f"Program.btrc:{expected}", line, before=before)
+
 
 class FunctionValues(FunctionCase):
     def test_top_level_static_enum_bound_field_and_property_callables(self):

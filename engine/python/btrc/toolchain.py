@@ -16,16 +16,26 @@ import subprocess
 import tempfile
 import threading
 import time
+from contextlib import suppress
 from pathlib import Path
 
 from .build import packed, stamp_of
-from .store import Store, digest, saved
+from .store import Store, digest, saved, write
 
 OUTPUT, OBJECT = "{btrc output}", "{btrc object}"  # where a command takes its output file and its objects
+ONE = ["-c", "-o", "0.o"]  # how `cc` compiles the only file
+NAMED = b'#line 1 "0.c"\n'  # in front of each file: a debugger's data has its name, and no object depends on its place
 DIRECTORY = "{directory}"  # in a target's @flags too: the folder that the command runs in, which holds its output
 
 
-def ask(cc: str, store: Store) -> tuple[list, list]:
+def asked(cc: str) -> subprocess.Popen:
+    """Starts to ask `cc` what it would run."""
+    return subprocess.Popen([cc, "-###", "-save-temps", "-x", "c", "-", "-o", "program"], stdin=subprocess.DEVNULL,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, cwd=os.sep, text=True,
+                            close_fds=False)
+
+
+def ask(cc: str, store: Store, process: subprocess.Popen | None) -> tuple[list, list]:
     """What `cc` says it would run to compile and link a program (`-###`), with what is in `cc` and in each file and
     folder that it names in place of the path, and those paths. So a `cc` that runs another compiler now, or has
     another SDK, is another compiler, and the same one in another folder isn't. With `-save-temps`, the files between
@@ -44,22 +54,23 @@ def ask(cc: str, store: Store) -> tuple[list, list]:
                 now[path] = [stamp, hashlib.file_digest(file, "sha256").hexdigest()]
         return [os.path.basename(path), now[path][1]]
 
-    lines = start([cc, "-###", "-save-temps", "-x", "c", "-", "-o", "program"], cwd=os.sep).stderr.splitlines()
+    lines = (process or asked(cc)).communicate(timeout=120)[1].splitlines()
     names, paths = [line for line in lines if " version " in line], []
     for word in dict.fromkeys([cc, *(word for line in lines if line.startswith(" ") for word in shlex.split(line))]):
+        option, _, place = word.partition("=")
         if not os.path.isabs(word):
-            names.append(word)
+            names.append(option if os.path.isabs(place) and not os.path.exists(place) else word)
         elif os.path.exists(word):  # what isn't there is what it would write: zig has a new name for that each time
             paths.append(word)
             names.append([content(path) for path in sorted(each.path for each in os.scandir(word) if each.is_file())]
                          if os.path.isdir(word) else content(word))
     if (now := {path: each for path, each in now.items() if each[0][1] < started}) != known:
-        store.write(memory, packed(now), replace=True)
+        write(memory, packed(now))
     return names, paths
 
 
 def probe(job: dict) -> bytes:
-    """The commands that compile C from standard input and link objects, checked against `cc`,
+    """The commands that compile C files and link objects, checked against `cc`,
     each None where only `cc` will do. `ok` is True iff `cc` both compiles and links the target
     probe program with the target's compile and link flags, and `why` is its error otherwise."""
     cc, flags, link_flags, program = job["cc"], job["flags"], job.get("link_flags", []), job["program"]
@@ -71,69 +82,98 @@ def probe(job: dict) -> bytes:
         first, second = Path(directory, "first"), Path(directory, "second")
         first.mkdir()
         second.mkdir()
-        wrapped, stand_in = first / "probe.o", first / "stand-in.o"
-        out_bin, prog1, prog2 = first / f"out{sfx}", first / f"program{sfx}", second / f"program{sfx}"
+        stand_in, out_bin = first / "stand-in.o", first / f"out{sfx}"
+        prog1, prog2 = first / f"program{sfx}", second / f"program{sfx}"
         stand_in.write_bytes(b"")  # the driver only checks that its inputs exist
-        through_cc = [cc, *flags, "-x", "c", "-", "-c", "-o", OUTPUT]
-        compiled = Background(lambda: run(fill(through_cc, wrapped), first, program, said))
-        compiler = Background(lambda: driver(fill(through_cc, first / "out.o"), first))
-        linkers = Background(lambda: candidates(
-            driver([cc, str(stand_in), *link_flags, "-o", str(out_bin)], first), first))
-        if compiled.result() is None:
+        Path(first, "0.c").write_bytes(NAMED + program.encode())
+        through_cc = fill([cc, *flags, *ONE], first / "0.o")
+        compiled = Background(lambda: run([*through_cc, "0.c"], first / "0.o", said))
+        compiler = Background(lambda: driver([*through_cc, "0.c"], first))
+        linker = Background(lambda: driver([cc, str(stand_in), *link_flags, "-o", str(out_bin)], first))
+        unwrapped = Background(lambda: unwrap(linker.result(), first))  # the program behind a wrapper is faster
+        if (wrapped := compiled.result()) is None:
             return json.dumps({**found, "why": first_error(said)}).encode()
-        linked = Background(lambda: run([cc, str(wrapped), *link_flags, "-o", str(prog1)], first, said=said))
-        # Tries run in another directory, so a command that depends on where it runs is caught.
-        compile = template(compiler.result(), {str(first / "out.o"): OUTPUT})
-        compile = compile and [argument.replace(os.path.realpath(first), DIRECTORY) for argument in compile]
-        if compile and same(wrapped, run(fill(compile, second / "probe.o"), second, program)):
-            found["compile"] = compile
+        linked = Background(lambda: run([cc, str(wrapped), *link_flags, "-o", str(prog1)], prog1, said))
+        # Tries run in another directory, so a command that depends on where it runs is caught. This one names no
+        # output: then it takes several files, and each object is named after its source.
+        if (command := compiler.result()) and command[-1:] == ["0.c"] and "-o" in command:
+            del command[-1], command[(at := command.index("-o")):at + 2]
+            command = [argument.replace(os.path.realpath(first), DIRECTORY) for argument in command]
+            with suppress(OSError, RuntimeError):
+                early, job = Early(command), {"command": command, "text": program, "module": "the probe"}
+                tried = [*compile_c([job] * 2), early.compile(job)]
+                early.end()
+                found["compile"] = command if tried == [wrapped.read_bytes()] * 3 else None
         if linked.result() is None:
             return json.dumps({**found, "why": first_error(said)}).encode()
         found["ok"] = True
-        for command in linkers.result():
+        for command in (unwrapped.result(), linker.result()):
             link = template(command, {str(stand_in): OBJECT, str(out_bin): OUTPUT})
             # It has the same file name as the reference: an ad-hoc signature contains the file name.
-            if link and same(linked.result(), run(fill(link, prog2, [str(wrapped)]), second)):
+            tried = link and run(fill(link, prog2, [str(wrapped)]), prog2, [])
+            if tried and tried.read_bytes() == prog1.read_bytes():
                 found["link"] = link
                 break
             prog2.unlink(missing_ok=True)
     return json.dumps(found).encode()
 
 
-class Background:
-    """A probe step running on its own thread: most of its time is spent waiting on a program."""
+class Background(threading.Thread):
+    """A step on its own thread: most of its time is spent waiting on a program."""
 
     def __init__(self, step):
-        self.value = None
-        self.thread = threading.Thread(target=self.run, args=(step,))
-        self.thread.start()
+        super().__init__()
+        self.step, self.value = step, None
+        self.start()
 
-    def run(self, step) -> None:
-        try:
-            self.value = step()
-        except (OSError, subprocess.SubprocessError, ValueError):
-            self.value = None
+    def run(self) -> None:
+        with suppress(OSError, subprocess.SubprocessError, ValueError):
+            self.value = self.step()
 
     def result(self):
-        self.thread.join()
+        self.join()
         return self.value
 
 
-def candidates(linker: list[str] | None, directory: Path) -> list[list[str]]:
-    """Ways to link, fastest first: the program behind the linker wrapper, then the wrapper."""
-    return [command for command in (unwrap(linker, directory), linker) if command is not None]
+class Early:
+    """A C compiler that starts before there is C for it. Its own start takes longer than a small file, and an edit has
+    to be parsed and checked in that time. It gets the file through its input, and the object is the same."""
+
+    def __init__(self, command: list[str]):
+        self.command, self.folder = command, tempfile.TemporaryDirectory(prefix="btrc-")
+        self.object = Path(self.folder.name, "0.o")
+        self.process = subprocess.Popen(
+            [*fill(command, self.object), "-o", self.object.name, "-"], cwd=self.folder.name, stdin=subprocess.PIPE,
+            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, close_fds=False)
+
+    def compile(self, job: dict) -> bytes:
+        with suppress(OSError, ValueError, subprocess.TimeoutExpired):  # it can have ended by itself
+            self.process.communicate(NAMED + c_of(job), timeout=120)
+            if self.process.returncode == 0:
+                return self.object.read_bytes()
+        return compile_c([job])[0]  # which says what's wrong
+
+    def end(self) -> None:
+        with self.folder, self.process:
+            self.process.kill()
 
 
-def compile_c(job: dict) -> bytes:
-    """Compiles one C file, read from standard input, and returns the object file."""
+def c_of(job: dict) -> bytes:
+    return Path(*job["digests"]).read_bytes() if job["text"] is None else job["text"].encode()
+
+
+def compile_c(jobs: list[dict]) -> list[bytes]:
+    """The object files of some C files, from one start of the compiler, which takes as long as the C of four modules.
+    `cc` itself gets one file at a time."""
     with tempfile.TemporaryDirectory(prefix="btrc-") as directory:
-        output = Path(directory) / "module.o"
-        command = fill(job["command"] or [job["cc"], *job["flags"], "-x", "c", "-", "-c", "-o", OUTPUT], output)
-        text = job["text"] if job["text"] is not None else Path(*job["digests"]).read_text()
-        process = start(command, text, cwd=directory)
+        files = [Path(directory, f"{number}.c") for number in range(len(jobs))]
+        for file, job in zip(files, jobs):
+            file.write_bytes(NAMED + c_of(job))
+        command = fill(jobs[0]["command"] or [jobs[0]["cc"], *jobs[0]["flags"], *ONE], files[0])
+        process = start([*command, *(file.name for file in files)], cwd=directory)
         if process.returncode != 0:
-            raise RuntimeError(f"the C compiler rejected {job['module']}:\n{process.stderr}")
-        return output.read_bytes()
+            raise RuntimeError(f"the C compiler rejected {jobs[0]['module']}:\n{process.stderr}")
+        return [file.with_suffix(".o").read_bytes() for file in files]
 
 
 def compile_shared(job: dict) -> str | None:
@@ -180,14 +220,9 @@ def fill(command: list[str], output: Path, objects: list[str] = ()) -> list[str]
 
 def template(command: list[str] | None, paths: dict[str, str]) -> list[str] | None:
     """`command` with each path in `paths` replaced by its placeholder, if each appears exactly once."""
-    if command is None:
-        return None
-    replaced = [paths.get(argument, argument) for argument in command]
-    if any(replaced.count(placeholder) != 1 for placeholder in paths.values()):
-        return None
-    if any(path in argument for argument in replaced for path in paths):
-        return None
-    return replaced
+    replaced = [paths.get(argument, argument) for argument in command or ()]
+    return replaced if all(replaced.count(placeholder) == 1 for placeholder in paths.values()) and not any(
+        path in argument for argument in replaced for path in paths) else None
 
 
 def driver(command: list[str], directory: Path) -> list[str] | None:
@@ -226,17 +261,11 @@ def first_error(said: list[str]) -> str:
     return next((line for line in lines if "error" in line), "".join(lines[:1]))
 
 
-def run(command: list[str], directory: Path, stdin: str = "", said: list[str] | None = None) -> Path | None:
-    """Runs a probe command; the output file it names, or None if it failed, with its messages in `said`."""
-    process = start(command, stdin, directory)
-    if said is not None:
-        said.append(process.stderr)
-    output = Path(command[command.index("-o") + 1]) if "-o" in command else None
-    return output if process.returncode == 0 and output is not None and output.exists() else None
-
-
-def same(first: Path, second: Path | None) -> bool:
-    return second is not None and first.read_bytes() == second.read_bytes()
+def run(command: list[str], output: Path, said: list[str]) -> Path | None:
+    """Runs a probe command where its output goes: that file, or None if it failed, with its messages in `said`."""
+    process = start(command, cwd=output.parent)
+    said.append(process.stderr)
+    return output if process.returncode == 0 and output.exists() else None
 
 
 def is_script(path: str) -> bool:

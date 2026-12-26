@@ -15,7 +15,7 @@ import Library.Core.Collections.Handle;
 import Library.Core.Math;
 import Library.Core.Collections.RingWindow;
 import Library.Core.Memory.{Memory, Storage};
-import Library.Core.Reactive.{Filtered, ItemSource};
+import Library.Core.Reactive.{Filtered, ItemSource, ViewPlace};
 import Library.Core.Reactive.State;
 import Library.Core.Reactive.StateList;
 import Library.Core.Vector;
@@ -69,7 +69,7 @@ public class StateRing<T> extends ItemSource<T> implements IItems<T> {
 	}
 
 	/// These items, which are always known in full.
-	public IItems<T> soFar(i64 first, i64 count) {
+	public IItems<T> soFar(ViewPlace _place) {
 		return self;
 	}
 

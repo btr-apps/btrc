@@ -6,6 +6,7 @@ uses from other declarations.
 """
 
 from collections.abc import Callable
+from functools import cache
 
 from . import fields
 from .fields import settled_default
@@ -78,11 +79,6 @@ def renumber(node: list, number: Callable[[int], int]) -> list:
     return node
 
 
-def operator_arity(language: Language, owner: str | None, declared: dict) -> int | None:
-    """The parameter count of a member operator declaration, or None for any other declaration."""
-    return len(declared["parameters"]) if owner and declared["name"] in language.operators else None
-
-
 def interface(language: Language, node: list, found: dict, access: str = "", inlined: bool = False,
               accessor: str = "", weak: bool = False, closes: bool = False, rng: list | None = None,
               mut: bool = False, align: int = 0) -> dict:
@@ -148,9 +144,8 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
         if len(cons) == 2:
             t_c, cat_c = (cons[0][1], cons[1][1]) if cons[0][0] == "TypeName" else (cons[1][1], cons[0][1])
             found.setdefault("constraints", []).append([t_c[2], cat_c[2], t_c[1]])
-    if feature.bounds in ("min", "range"):
-        if all(isinstance(v, int) for v in numbers) and len(numbers) == (1 if feature.bounds == "min" else 2):
-            rng = [numbers[0], None if len(numbers) == 1 else numbers[1]]
+    if len(numbers) == {"min": 1, "range": 2}.get(feature.bounds) and all(isinstance(v, int) for v in numbers):
+        rng = [numbers[0], numbers[1] if len(numbers) == 2 else None]
     if feature.proven:
         pnames = [c[2] for p, c in parameters if p.takes == "Name" and c[0] == LEAF]
         found.setdefault("proven", []).append([feature.proven, pnames[0] if len(pnames) == 2 else "", pnames[-1]])
@@ -380,6 +375,7 @@ def mentioned(language: Language) -> list[list[tuple]]:
     return found
 
 
+@cache
 def asked(language: Language, pattern: int) -> tuple:
     """What `mentions` asks about a pattern, the same at each of its nodes: the names it uses by itself, for each
     kind, whether it begins a scope, the names of its `self`, and what each of its children is."""
@@ -405,9 +401,7 @@ def mentions(language: Language, node: list, found: dict[str, set], modules: lis
     if scopes is None:
         scopes = [set()]
         fields.uses(language, node, found)
-    if node[1] not in language.asks:
-        language.asks[node[1]] = asked(language, node[1])
-    names, pushed, own, children = language.asks[node[1]]
+    names, pushed, own, children = asked(language, node[1])
     for kind, each in names:
         found.setdefault(kind, set()).update(each)
     first = language.grammar.patterns[node[1]][0]

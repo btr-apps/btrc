@@ -1,7 +1,6 @@
 //! TrustStore: the certificates that a peer's chain may end in: the system's own, or those that a program or a variable names in their place.
 
 import Library.Crypto.ASN1;
-import Library.Crypto.ConstantTime;
 import Library.Crypto.X509Certificate;
 import Library.Crypto.X509Chain;
 import Library.Crypto.X509Key;
@@ -207,7 +206,7 @@ public class TrustStore implements ICertificateVerifier {
 	/// Adds a parsed `X509Certificate` root CA, deduplicating by `rawDER` while merging any `TRUSTED CERTIFICATE` distrust OIDs.
 	public void addRoot(X509Certificate cert) {
 		for existing in self.roots {
-			if (ConstantTime.equals(existing.rawDER, cert.rawDER)) {
+			if (existing.rawDER == cert.rawDER) {
 				for rej in cert.auxRejectOIDs {
 					if (!existing.auxRejectOIDs.contains(rej)) {
 						existing.auxRejectOIDs.push(rej);

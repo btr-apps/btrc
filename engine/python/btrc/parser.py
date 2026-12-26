@@ -141,6 +141,7 @@ class Grammar:
                 state.stop_kind = owner_kind
             else:
                 raise LanguageError(f"{where}: a keyword or a symbol follows `...`, to end it")
+        self.named = {overloads[0].name: n for n, overloads in enumerate(self.patterns)}
         # The patterns that are a free word and values in parentheses, and the pattern of a call: a function that the
         # program declares with the name of such a word is called instead (closures.own_call).
         self.word_calls = {n: overloads[0].parts[0][1] for n, overloads in enumerate(self.patterns)

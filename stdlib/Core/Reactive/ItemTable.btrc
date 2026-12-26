@@ -11,12 +11,24 @@ import Library.Core.Vector;
 /// How many items a block has room for. Only the first one of a table begins smaller, since most lists are short.
 const i64 ITEM_BLOCK = 512;
 const i64 FIRST_ROOM = 8;
+/// How many empty blocks a table has ready when other threads begin to read it.
+const i64 SPARE_BLOCKS = 16;
+
+/// What a block's state has besides the number of its readers once the list has another block in its place.
+const i64 REPLACED = 1 << 40;
+/// The state of a block that is empty and that nobody reads.
+const i64 IS_SPARE = -1;
 
 /// The items of some slots, null for a slot that isn't in use. While it's lent nobody changes it.
+///
+/// An item ends when the last block that has it lets it go. If no other thread reads the block, that's when the list removes or replaces
+/// the item, on the main thread. If one does, the list goes on with a copy of the block, and the item stays in this one until the last
+/// reader gives it back. That reader empties it, so the item's destructor runs on the reader's thread, and the compiler accepts only items
+/// for which it can.
 class ItemBlock<T> {
 	private Storage<T?> items;
-	/// How many readers on other threads it's lent to.
-	private Atomic<i64> readers = Atomic<i64>(0);
+	/// How many readers on other threads it's lent to, and `REPLACED`, or `IS_SPARE`.
+	private Atomic<i64> state = Atomic<i64>(0);
 
 	/// Room for `room` items, the first of them those of `before`.
 	ItemBlock(i64 room, ItemBlock<T>? before) {
@@ -38,25 +50,74 @@ class ItemBlock<T> {
 		Memory.replace(self.items, self.items.start, at, item);
 	}
 
+	/// For a reader on another thread. Relaxed, because the job that gives the block to that thread brings what this one wrote in it.
 	@inline @realtime @noThrow @send void lend() {
-		self.readers.add(1, MemoryOrder.Relaxed);
+		self.state.add(1, MemoryOrder.Relaxed);
 	}
 
 	/// A reader is done with it, on whatever thread.
-	@inline @realtime @noThrow @send void giveBack() {
-		self.readers.sub(1, MemoryOrder.Release);
+	///
+	/// Release, because the reader's last looks at the items have to come before what is done to the block afterwards. This pairs with the
+	/// acquire in `isLent`, after which the main thread changes an item here, in `leave`, after which it empties the block, and in the
+	/// `giveBack` of the last reader, which empties it too. That holds for every reader, also if others gave the block back or got it since:
+	/// all of these are atomic additions to `state`, and whoever acquires the number after them comes after every release before it.
+	///
+	/// Only one of all empties it. After `leave` nobody lends the block any more, so its number of readers only falls: one `giveBack` finds
+	/// `REPLACED + 1`, or `leave` finds that there is no reader. Both can't be, since the two change the same number in one order.
+	@noThrow @send void giveBack() {
+		if (self.state.sub(1, MemoryOrder.AcquireRelease) == REPLACED + 1) {
+			self.empty();
+		}
 	}
 
-	@inline @realtime @noThrow bool isLent { get => self.readers.get(MemoryOrder.Acquire) != 0; }
+	/// The list has another block in its place now. Release, because the main thread has copied the items just before, and the last reader
+	/// ends them: it pairs with the acquire in `giveBack`.
+	@noThrow void leave() {
+		if (self.state.add(REPLACED, MemoryOrder.AcquireRelease) == 0) {
+			self.empty();
+		}
+	}
+
+	/// Ends the items, for the one that had the block last.
+	@noThrow @send private void empty() {
+		for (i64 i = 0; i < self.items.count; i += 1) {
+			T? _ended = Memory.take(self.items.start, i);
+		}
+		// Release: the items are gone from here before `tryFill` finds the block spare, with an acquire, and writes others in their places.
+		self.state.set(IS_SPARE, MemoryOrder.Release);
+	}
+
+	/// Takes the items of `before`, if this block is a spare one. Needs no memory.
+	@noThrow bool tryFill(ItemBlock<T> before) {
+		if (self.state.get(MemoryOrder.Acquire) != IS_SPARE) {
+			return false;
+		}
+		for (i64 i = 0; i < before.room; i += 1) {
+			Memory.replace(self.items, self.items.start, i, before.get(i));
+		}
+		// Relaxed: only the main thread knows this block until it lends it.
+		self.state.set(0, MemoryOrder.Relaxed);
+		return true;
+	}
+
+	/// Whether a thread still reads it. If not, all that they read came before this, and the main thread can change the items: see `giveBack`.
+	@inline @realtime @noThrow bool isLent { get => self.state.get(MemoryOrder.Acquire) != 0; }
 }
 
 /// The items of a list, each in a slot that it keeps while it's there.
 ///
-/// Another thread gets the blocks themselves, and no copy of the items. A change of an item makes a new block if somebody still reads the
-/// old one, so it never waits, and it copies at most 512 items however many there are.
+/// Another thread gets the blocks themselves, and no copy of the items. A change of an item copies its block first if somebody still reads
+/// that one, so it never waits, and it copies at most 512 items however many there are.
+///
+/// The copy goes to a spare block, so it takes no memory. When there is none left, it makes a new one, which then stays as a spare too, so
+/// that a list that changes in many places at once does this only the first time. If there's no memory for it, the change fails with an
+/// `OutOfMemoryError` and the list is as before.
 class ItemTable<T> {
 	private HandleAllocator<T> slots = HandleAllocator<T>();
 	private Vector<ItemBlock<T>> blocks = [];
+	/// Empty blocks, and ones that were replaced and that somebody still reads. The one at `nextSpare` has been here longest.
+	private Vector<ItemBlock<T>> spares = [];
+	private i64 nextSpare = 0;
 
 	ItemTable() {}
 
@@ -82,6 +143,11 @@ class ItemTable<T> {
 
 	/// The blocks, for a reader on another thread, which gives each of them back.
 	Vector<ItemBlock<T>> lend() {
+		while (self.spares.length < SPARE_BLOCKS) {
+			ItemBlock<T> block = ItemBlock<T>(ITEM_BLOCK, null);
+			block.leave();
+			self.spares.push(block);
+		}
 		Vector<ItemBlock<T>> lent = self.blocks.clone();
 		for block in lent {
 			block.lend();
@@ -97,10 +163,26 @@ class ItemTable<T> {
 			self.blocks.push(ItemBlock<T>(number == 0 ? FIRST_ROOM : ITEM_BLOCK, null));
 		}
 		ItemBlock<T> block = self.blocks[number];
-		if (at >= block.room || block.isLent) {
-			i64 room = at < block.room ? block.room : Math.min(ITEM_BLOCK, Math.max(at + 1, block.room * 2));
-			self.blocks[number] = ItemBlock<T>(room, block);
+		if (block.isLent) {
+			self.replace(number, block);
+		} else if (at >= block.room) {
+			self.blocks[number] = ItemBlock<T>(Math.min(ITEM_BLOCK, Math.max(at + 1, block.room * 2)), block);
 		}
+	}
+
+	/// Puts a copy in the place of a block that somebody reads.
+	private void replace(i64 number, ItemBlock<T> block) {
+		i64 next = self.nextSpare;
+		ItemBlock<T> copy = self.spares[next];
+		if (copy.tryFill(block)) {
+			self.spares[next] = block;
+		} else {
+			copy = ItemBlock<T>(ITEM_BLOCK, block);
+			self.spares.insert(next, block);
+		}
+		self.nextSpare = (next + 1) % self.spares.length;
+		self.blocks[number] = copy;
+		block.leave();
 	}
 
 	/// Makes ready what `set` needs for these keys, so that it can't fail in the middle of them.
