@@ -80,25 +80,26 @@ View all(Commands commands) {
 	});
 	Command open = commands.action("open", "Open File", () => {
 		FilePicker.open(FilePickerOptions(allowedExtensions = ["txt"]), (files) => {
-			files[0].read((part) => { said.value = f"{part.length} bytes of {files[0].name}"; }, () => {});
+			files[0].read((part) => { Console.print(f"{part.length} bytes"); }, () => { said.value = f"read {files[0].name}"; });
 		}).whenDone((run) => {
 			if (run.isCanceled) { said.value = "canceled"; }
 		});
 	});
 	Command ask = commands.action("ask", "Ask", () => { isOpen.value = true; });
 	Command yes = commands.action("yes", "Yes", () => { said.value = "yes"; isOpen.value = false; });
+	Command tab = commands.action("tab", "One More", () => { commands.execute("window.new"); });
 	Command never = commands.action("never", "Never", () => {}, isEnabled = () => false);
 	return UI.column([
 		UI.label(f"said: {said.value}, name: {name.value}"),
 		UI.textField(name, "Name"),
-		UI.row([UI.button(hello), UI.button(open), UI.button(ask)]),
+		UI.row([UI.button(hello), UI.button(open), UI.button(ask), UI.button(tab)]),
 		UI.label("Here is a menu.").menu([hello, copy, never]).id("menu"),
 		UI.dialog(UI.column([UI.label("Really?"), UI.button(yes)]).pad(20.0), isOpen),
 	]).pad(12.0);
 }
 
 void main() {
-	UI.run((commands) => [UI.window("Kinds", 500, 400).body(all(commands))]);
+	UI.run((commands) => [UI.window("Kinds", 500, 400).body(all(commands))], newWindow = (commands) => UI.window("Another", 500, 400));
 }
 """
 
@@ -232,10 +233,18 @@ class UIWebTest(ChromeTest):
         chrome.wait(0.5)
         chooser = next(each["params"] for each in chrome.events if each["method"] == "Page.fileChooserOpened")
         chrome.send("DOM.setFileInputFiles", files=[str(file)], backendNodeId=chooser["backendNodeId"])
-        self.says(chrome, "said: 5 bytes of Small.txt")
+        self.says(chrome, "said: read Small.txt")
+        self.assertEqual(chrome.lines, ["5 bytes"])
         chrome.send("Page.setInterceptFileChooserDialog", enabled=True, cancel=True)
         self.press(chrome, "Open File")
         self.says(chrome, "said: canceled")
+        self.press(chrome, "One More")
+        for _ in range(100):
+            tabs = [each["url"] for each in chrome.send("Target.getTargets")["targetInfos"] if each["type"] == "page"]
+            if len(tabs) == 2 and tabs[0] == tabs[1]:
+                break
+            chrome.wait(0.05)
+        self.assertEqual(tabs, [chrome.ask("location.href")] * 2)
         self.assertEqual(chrome.errors, [])
 
         # A call of the browser that fails is told, and the program goes on.
