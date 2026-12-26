@@ -12,7 +12,7 @@ import Library.UI.Backends.{DomControls, DomDrawing, DomFrames, DomInput, DomIte
 import Library.UI.ControlCatalog;
 import Library.UI.Inspection;
 import Library.UI.Items.ShownItem;
-import Library.UI.Layout.{FormLook, TextMeasurer, ViewLook};
+import Library.UI.Layout.{EdgeRoom, FormLook, TextMeasurer, ViewLook};
 import Library.UI.RawDom;
 import Library.UI.Services.{Menu, WebMenu};
 import Library.UI.Theme;
@@ -411,7 +411,7 @@ class DomBackend implements IUIBackend {
 		DomScroll? scroll = peer.scroll;
 		if (scroll != null && (dirtyMask & PROP_BIT_LAYOUT) != 0) {
 			f64 zoom = tree.viewportZoomOf(handle);
-			Size content = Size(tree.viewportContentWidthOf(handle) * zoom, tree.viewportContentHeightOf(handle) * zoom);
+			Size content = contentSizeOf(tree, handle);
 			self.showContent(tree, handle, peer, scroll, content, Point(tree.viewportScrollXOf(handle) * zoom, tree.viewportScrollYOf(handle) * zoom));
 		}
 	}

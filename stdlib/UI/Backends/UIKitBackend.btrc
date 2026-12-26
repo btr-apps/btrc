@@ -13,7 +13,7 @@ import Library.UI.FrameBuffer;
 import Library.UI.Input.Keymap;
 import Library.UI.Inspection;
 import Library.UI.Items.ShownItem;
-import Library.UI.Layout.{FormLook, TextMeasurer, ViewLook};
+import Library.UI.Layout.{EdgeRoom, FormLook, TextMeasurer, ViewLook};
 import Library.UI.Services.{Menu, UIKitServices};
 import Library.UI.Theme;
 import Library.UI.ThemeCatalog;
@@ -553,7 +553,7 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 			UIScrollView_setAlwaysBounceVertical(peer.view, isDown);
 			UIScrollView_setAlwaysBounceHorizontal(peer.view, isAcross);
 			f64 zoom = tree.viewportZoomOf(handle);
-			Size content = Size(tree.viewportContentWidthOf(handle) * zoom, tree.viewportContentHeightOf(handle) * zoom);
+			Size content = contentSizeOf(tree, handle);
 			self.showContent(handle, peer, scroll, content, Point(tree.viewportScrollXOf(handle) * zoom, tree.viewportScrollYOf(handle) * zoom));
 		}
 	}

@@ -177,9 +177,14 @@ class SoftwarePainter {
 		}
 	}
 
-	/// Writes `text` into `area`, in lines as wide as that and in the middle from top to bottom. The last line
-	/// ends in three dots when there is more text than `most` lines, or than the area has room for. 0 is no limit.
-	void paragraph(string text, f64 fontSize, i64 most, Rect area, Color ink, f64 opacity) {
+	/// The part of the free room that is before a text.
+	@inline @realtime static f64 shareBefore(TextAlign align) {
+		return align == TextAlign.Center ? 0.5 : align == TextAlign.End ? 1.0 : 0.0;
+	}
+
+	/// Writes `text` into `area`, in lines as wide as that and in the middle from top to bottom. `align` says where they lie in it. The last
+	/// line ends in three dots when there is more text than `most` lines, or than the area has room for. 0 is no limit.
+	void paragraph(string text, f64 fontSize, i64 most, Rect area, Color ink, f64 opacity, TextAlign align = TextAlign.Start) {
 		f64 step = fontSize * DRAWN_LINE;
 		i64 columns = drawnColumns(area.width, fontSize);
 		i64 room = Math.max(1, i64(Math.floor((area.height + COLUMN_EPS) / step)));
@@ -194,9 +199,12 @@ class SoftwarePainter {
 				line = cutTextLineAt(text, at, columns);
 			}
 			f64 y = top + f64(i) * step;
-			self.text(text, area.x, y, area.width, ink, opacity, line.start, line.end);
+			f64 width = f64((line.columns + (isCut ? 3 : 0)) * BITMAP_FONT_ADVANCE);
+			f64 left = area.x + SoftwarePainter.shareBefore(align) * Math.max(0.0, area.width - width);
+			self.text(text, left, y, area.right - left, ink, opacity, line.start, line.end);
 			if (isCut) {
-				self.text("...", area.x + f64(line.columns * BITMAP_FONT_ADVANCE), y, Math.max(0.0, area.width - f64(line.columns * BITMAP_FONT_ADVANCE)), ink, opacity);
+				f64 dots = left + f64(line.columns * BITMAP_FONT_ADVANCE);
+				self.text("...", dots, y, Math.max(0.0, area.right - dots), ink, opacity);
 			}
 			at = line.next;
 		}

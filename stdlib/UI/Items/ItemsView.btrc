@@ -6,7 +6,7 @@ import Library.Geometry.{Point, Rect};
 import Library.Image.Color;
 import Library.UI.ControlCatalog;
 import Library.UI.Input.{HeldKeys, Keymap};
-import Library.UI.Items.{Item, ItemLayout, ScrollPosition, ShownItem};
+import Library.UI.Items.{Item, ItemGlides, ItemLayout, ScrollPosition, ShownItem};
 import Library.UI.Layout.ViewLook;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.{ControlHost, LookParts, ViewportScroll};
@@ -30,11 +30,19 @@ class ItemSlot<T> {
 	/// Where the item was placed in the content the last time, and how far it was from there to the next line.
 	f64 start = 0.0;
 	f64 step = 0.0;
+	/// Where on its line it was.
+	f64 across = 0.0;
+	/// Where the heights of fitted rows have the item, or -1.
 	/// Where the heights of fitted rows have the item, or -1, and how high it was measured to be, or 0 before that.
 	i64 row = -1;
 	f64 height = 0.0;
 	/// Whether a person uses this cell out of view, while a filter hasn't looked at its item yet.
 	bool isHeld = false;
+	/// Whether its item is gone or has left the view, and is only seen until it has faded.
+	bool isGoing = false;
+	/// Whether the item was seen here before the last change and still is, and whether the cell has got it with that change.
+	bool isKnown = false;
+	bool isGiven = false;
 
 	ItemSlot(Item<T> item, View view) {
 		self.item = item;
@@ -54,6 +62,8 @@ class ItemsView<T> {
 	@ui Function<bool()> followsEnd;
 	Handle<View> node = Handle();
 	State<Size> size = State(Size());
+	/// What the bars of the system cover beside that.
+	State<Insets> covered = State(Insets());
 	State<f64> scrolled = State(0.0);
 	private ScrollPosition? position;
 	/// How the items were placed the last time, how far they could be scrolled, and whether it followed the end then.
@@ -95,6 +105,9 @@ class ItemsView<T> {
 	private i64 followed = 0;
 	/// How many items there were the last time.
 	private i64 count = 0;
+	/// Where the items were before the last change, when the list has a spring, and whether the list had no size since.
+	private const ItemGlides glides = ItemGlides();
+	private bool wasHidden = true;
 	private Vector<ItemSlot<T>> slots = [];
 	/// The slot of each item that is seen, and the slots that are free.
 	private FlatIntMap slotOf = FlatIntMap();
@@ -142,6 +155,7 @@ class ItemsView<T> {
 		Size size = self.size.value;
 		if (size.isEmpty) {
 			// It isn't laid out yet, or it's hidden. Then it stays where it was scrolled to.
+			self.wasHidden = true;
 			return;
 		}
 		self.followPosition();
@@ -167,6 +181,10 @@ class ItemsView<T> {
 			self.reserve(places.mostSeen);
 		}
 		var (first, end) = places.seen(from);
+		// What a person does with a list that filters while they type is there at once.
+		u8 spring = isRunning || self.wasHidden ? 0 : host.motions.springOfRows(host, self.node);
+		self.wasHidden = false;
+		self.glides.begin(spring, self.places, self.from + wanted - self.bar, places.count, host.motions.frameNumber);
 		self.sort(host, items, first, end, isRunning);
 		// The slots have the places of these items now, so a scroll and the next change start from here.
 		self.places = places;
@@ -183,9 +201,10 @@ class ItemsView<T> {
 		}
 		for (i64 index = first; index < end; index += 1) {
 			if (!self.slotOf.has(index)) {
-				i64 slot = self.free.pop() || self.addSlot(host, items, index);
+				i64 slot = self.free.pop() || self.moreSlot(host, items, index, places.room);
 				self.slots[slot].index = index;
 				self.slots[slot].row = index;
+				self.slots[slot].isGiven = true;
 				self.slots[slot].height = 0.0;
 				self.slotOf[index] = slot;
 			}
@@ -193,12 +212,14 @@ class ItemsView<T> {
 		bool isCounted = places.count == self.count;
 		self.count = places.count;
 		if (places.count == 0 && !isRunning) {
-			self.removeSlots(host);
+			if (!self.letGo(host, items, places, from)) {
+				self.removeSlots(host);
+			}
 			return;
 		}
 		for slot in self.slots {
 			// A filter that still runs takes the rows that are read for those that are seen, so nothing else is read then.
-			if ((slot.index >= 0 || !isRunning) && (self.give(host, slot, items, first) || !isCounted)) {
+			if ((slot.index >= 0 || !isRunning && !slot.isGoing) && (self.give(host, slot, items, first) || !isCounted)) {
 				markItem(host, slot.view.handle);
 			}
 		}
@@ -207,11 +228,11 @@ class ItemsView<T> {
 			return;
 		}
 		f64 highest = Math.inf();
+		self.letGo(host, items, places, from);
 		for slot in self.slots {
-			host.tree.setVisible(slot.view.handle, slot.index >= 0 || slot.isHeld);
 			setSides(host.tree, slot.view.handle, self.inside);
 			if (slot.index >= 0) {
-				self.place(host, slot, places, from);
+				self.arrange(host, slot, places, from);
 				if (slot.start + slot.step > from && slot.start < highest) {
 					highest = slot.start;
 					self.top = slot.item.currentKey;
@@ -292,13 +313,14 @@ class ItemsView<T> {
 	/// is there stays while a filter runs, since nobody knows yet how many items it lets through.
 	private ItemPlaces placesFor(ItemLayout layout, IItems<T> items, Size size, bool isRunning) {
 		VirtualIndex? heights = self.heightsFor(layout, items);
-		ItemPlaces whole = ItemPlaces.of(layout, items.length, size, self.gap, heights, self.rowHeight, self.scale);
+		Insets covered = self.covered.value;
+		ItemPlaces whole = ItemPlaces.of(layout, items.length, size, covered, self.gap, heights, self.rowHeight, self.scale);
 		if (self.barRoom <= 0.0 || size.isEmpty) {
 			self.hasBar = false;
 			return whole;
 		}
 		Size rest = whole.isSideways ? Size(size.width, Math.max(1.0, size.height - self.barRoom)) : Size(Math.max(1.0, size.width - self.barRoom), size.height);
-		ItemPlaces beside = ItemPlaces.of(layout, items.length, rest, self.gap, heights, self.rowHeight, self.scale);
+		ItemPlaces beside = ItemPlaces.of(layout, items.length, rest, covered, self.gap, heights, self.rowHeight, self.scale);
 		self.hasBar = whole.end > 0.0 || beside.end > 0.0 || isRunning && self.hasBar;
 		return self.hasBar ? beside : whole;
 	}
@@ -491,17 +513,33 @@ class ItemsView<T> {
 		self.free.clear();
 		for (i64 i = 0; i < self.slots.length; i += 1) {
 			ItemSlot<T> slot = self.slots[i];
-			i64 index = slot.index >= 0 || slot.isHeld ? items.placeOf(slot.item.currentKey) : -1;
+			i64 then = slot.index;
+			i64 index = then >= 0 || slot.isHeld || slot.isGoing ? items.placeOf(slot.item.currentKey) : -1;
 			bool isInUse = !slot.view.handle.isNone && (slot.view.handle == focused || slot.view.handle == pressed);
-			bool stays = index >= 0 && !self.slotOf.has(index) && (index >= first && index < end || isInUse);
+			bool isSeen = index >= first && index < end;
+			bool stays = index >= 0 && !self.slotOf.has(index) && (isSeen || isInUse);
 			// All that were in view have been looked at. One that wasn't can still come, and its cell stays out of view until then.
-			bool wasInView = slot.index >= 0 && slot.start < bottom && slot.start + slot.step > self.from;
-			slot.isHeld = isRunning && isInUse && index < 0 && (slot.isHeld || slot.index >= 0 && !wasInView);
+			bool wasInView = then >= 0 && slot.start < bottom && slot.start + slot.step > self.from;
+			slot.isHeld = isRunning && isInUse && index < 0 && (slot.isHeld || then >= 0 && !wasInView);
+			if (then >= 0) {
+				self.glides.see(then, slot.start, slot.step, index, stays && isSeen);
+			}
+			slot.isKnown = stays && isSeen && (then >= 0 || slot.isGoing);
+			slot.isGiven = false;
+			slot.isGoing = !stays && !slot.isHeld && (slot.isGoing ? host.tree.isLeaving(slot.view.handle) : wasInView && index != then);
 			slot.index = stays ? index : -1;
 			slot.row = slot.index;
 			if (stays) {
 				self.slotOf[index] = i;
-			} else if (!slot.isHeld) {
+			} else if (!slot.isHeld && !slot.isGoing) {
+				self.free.push(i);
+			}
+		}
+		self.glides.decide(items.length, host.motions.frameNumber);
+		for (i64 i = 0; i < self.slots.length && self.glides.spring == 0; i += 1) {
+			ItemSlot<T> slot = self.slots[i];
+			if (slot.isGoing && !host.tree.isLeaving(slot.view.handle)) {
+				slot.isGoing = false;
 				self.free.push(i);
 			}
 		}
@@ -543,12 +581,69 @@ class ItemsView<T> {
 		return isOther;
 	}
 
+	/// Shows the cell of an item that is seen at its place, and lets it come there from where the item was.
+	private void arrange(ControlHost host, ItemSlot<T> slot, ItemPlaces places, f64 from) {
+		Handle<View> cell = slot.view.handle;
+		u8 spring = slot.isKnown || slot.isGiven ? self.glides.spring : 0;
+		f64 start = slot.start - self.glides.from;
+		f64 across = slot.across;
+		if (slot.isGiven && spring != 0 && self.glides.isNew(slot.index)) {
+			host.tree.setVisible(cell, false);
+			host.motions.fade(host, cell, true, spring);
+		} else if (host.tree.isLeaving(cell)) {
+			// It was going, and is back.
+			host.motions.fade(host, cell, true, spring);
+		} else {
+			host.tree.setVisible(cell, true);
+		}
+		self.place(host, slot, places, from);
+		if (spring != 0) {
+			Point away = slot.isKnown ? places.along(start - (slot.start - from), across - slot.across) : self.glides.awayOf(places, slot.index, from);
+			host.motions.glideFrom(host, cell, away, spring);
+		}
+	}
+
+	/// Lets the cells whose items are gone or have left the view fade, and hides those that are free. Returns whether one is still seen.
+	private bool letGo(ControlHost host, IItems<T> items, ItemPlaces places, f64 from) {
+		bool isSeen = false;
+		for slot in self.slots {
+			Handle<View> cell = slot.view.handle;
+			if (!slot.isGoing) {
+				if (slot.index < 0) {
+					host.tree.setVisible(cell, slot.isHeld);
+				}
+				continue;
+			}
+			isSeen = true;
+			f64 seen = slot.start - self.glides.from;
+			f64 to = seen;
+			f64 across = slot.across;
+			if (!host.tree.isLeaving(cell)) {
+				i64 now = items.placeOf(slot.item.currentKey);
+				if (now >= 0) {
+					// It goes just out of the view, on the side where it is now.
+					Rect at = places.at(now);
+					to = Math.clamp(places.startOf(now) - from, -slot.step - places.before, places.shown + places.after);
+					slot.across = places.isSideways ? at.y : at.x + self.outside;
+				}
+				host.motions.fade(host, cell, false, self.glides.spring);
+			}
+			slot.start = to + from;
+			Point there = places.along(to, slot.across);
+			Rect shown = Rect(there.x, there.y, 0.0, 0.0).snapped(host.backingScale);
+			host.tree.setLocalPosition(cell, shown.x, shown.y);
+			host.motions.glideFrom(host, cell, places.along(seen - to, across - slot.across), self.glides.spring);
+		}
+		return isSeen;
+	}
+
 	private void place(ControlHost host, ItemSlot<T> slot, ItemPlaces places, f64 from) {
 		Rect at = places.at(slot.index);
 		if (self.outside > 0.0) {
 			at = Rect(at.x + self.outside, at.y, Math.max(0.0, at.width - 2.0 * self.outside), at.height);
 		}
 		slot.start = places.isSideways ? at.x : at.y;
+		slot.across = places.isSideways ? at.y : at.x;
 		slot.step = places.stepOf(slot.index);
 		Rect seen = (places.isSideways ? Rect(at.x - from, at.y, at.width, at.height) : Rect(at.x, at.y - from, at.width, at.height)).snapped(host.backingScale);
 		host.tree.setLocalPosition(slot.view.handle, seen.x, seen.y);
@@ -572,6 +667,27 @@ class ItemsView<T> {
 		self.slots.reserve(count);
 		self.free.reserve(count);
 		self.slotOf.reserve(count);
+	}
+
+	/// A slot for the item at `index` when none is free. While items go there can be twice as many cells as without that, and after those
+	/// the ones that are going are taken.
+	private i64 moreSlot(ControlHost host, IItems<T> items, i64 index, i64 room) {
+		for (i64 i = 0; i < self.slots.length && self.slots.length >= 2 * room; i += 1) {
+			if (self.slots[i].isGoing) {
+				self.slots[i].isGoing = false;
+				return i;
+			}
+		}
+		return self.addSlot(host, items, index);
+	}
+
+	/// Shows the items again when a cell has faded, so that it's free and its item can end.
+	private void hearGone(Handle<View> cell) {
+		for slot in self.slots {
+			if (slot.isGoing && slot.view.handle == cell) {
+				self.moved.value = self.moved.peek() + 1;
+			}
+		}
 	}
 
 	/// Makes one more slot, with the item at `index`, and returns its number.
@@ -603,6 +719,13 @@ class ItemsView<T> {
 		// The list says how large a cell is, also of one that would fill the room of a row.
 		host.tree.setFlexGrow(view.handle, 0.0);
 		setSides(host.tree, view.handle, self.inside);
+		Handle<View> cell = view.handle;
+		host.handlersFor(cell).gone = () => {
+			ItemsView<T>? list = @weak(self);
+			if (list != null) {
+				list.hearGone(cell);
+			}
+		};
 		self.slots.push(ItemSlot<T>(item, view));
 		return self.slots.length - 1;
 	}

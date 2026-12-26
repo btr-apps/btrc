@@ -83,6 +83,10 @@ public interface ITextMeasurer {
 	/// How large `control` likes to be with what it shows: its title, its icon, its options and its font. Asked once for each, and
 	/// again after one of these has changed, but not for a text that a person types. Never asked for a label.
 	///
+	/// All that a control shows ends at the right edge of the size that it gets, and begins at the left one, so that the values of a form end at
+	/// one edge. Some controls of a system leave room for a shadow or a finger there. The backend gives such a control a frame that is
+	/// larger by that room, and says its size without it. `valueEndsOf` in the module `Library.Testing.UI.ValueEnds` measures it.
+	///
 	/// `updateProps` has run for all that is new in the frame, and all the questions of a frame come after that, one after the other.
 	/// So a backend can ask its own view, and one for which that is expensive measures all new controls at the first question.
 	@ui Size sizeOfControl(ViewTree tree, Handle<View> control);
