@@ -329,10 +329,6 @@ public class View {
 	/// Says that the words of a label stand for work that goes on while `works` is true: `UI.label("Thinking").busy(() => isThinking.value)`, or
 	/// `() => !commands.working.isEmpty` for the commands that work in the background. A window that we draw shows it in the letters, as its
 	/// theme says. With the system's own controls the words stay as they are, so they have to say it by themselves.
-	///
-	/// A progress bar has no end while `works` is true, for work of which nobody knows how long it takes:
-	/// `UI.progress(loaded.value).busy(() => !hasLength.value)`. In a window that we draw, what stands there then can have another size than the
-	/// bar. The system's own bars do it on macOS, Android, the web and with Qt. Those of iOS, GTK and Windows go on showing their share.
 	public View busy(@lazy @ui Function<bool()> works) {
 		return self.bind<bool>(works, (host, node, now) => {
 			setBusy(host.tree, node, now);
