@@ -30,6 +30,7 @@ the names it uses, so the cache serves it across packages, branches and clean ch
 
 import json
 import os
+from functools import partial
 
 from . import captures, descriptions, effect_graph, interface as decls, jobs, manifest, packages, reader, releases
 from .annotations import Annotations
@@ -39,7 +40,7 @@ from .fields import harmless, imported, mark
 from .lexer import NAMED
 from .loader import TYPE, split
 from .manifest import LOCK, MANIFEST, OLD
-from .queries import Untracked
+from .queries import Untracked, as_rules
 from .run import BuildError, Run
 from .scheduler import Job
 from .store import key
@@ -66,17 +67,11 @@ class Stages(Annotations, Constants, Run):
                 f"from btrc import jobs\njobs.work({str(self.store.root)!r}, {self.base!r})")
 
     def rules(self) -> dict:
-        return {**super().rules(), "parse": self.parse, "package": self.package_rule,
-                "declarations": self.declarations, "declaration": self.declaration, "signatures": self.signatures,
-                "replaces": self.replaces, "replaced": self.replaced,
-                "annotations": self.annotations, "annotation": self.annotation,
-                "rule names": self.rule_names,
-                "exported types": self.exported_types, "module variables": self.module_variables,
-                "function signature": self.function_signature, "type raw": self.type_raw,
-                "has generics": self.has_generics, "names": self.names, "types": self.types,
-                "variables": self.variables, "shape": self.shape, "harmless": lambda path: harmless(self, path),
-                "private members": self.private_members, "has private": self.has_private,
-                "check": self.check, "forward": self.forward, "diagnostics": self.diagnostics}
+        return {**super().rules(), "package": self.package_rule, "harmless": partial(harmless, self), **as_rules(
+            self.parse, self.declarations, self.declaration, self.signatures, self.replaces, self.replaced,
+            self.annotations, self.annotation, self.rule_names, self.exported_types, self.module_variables,
+            self.function_signature, self.type_raw, self.has_generics, self.names, self.types, self.variables,
+            self.shape, self.private_members, self.has_private, self.check, self.forward, self.diagnostics)}
 
     # Files
 

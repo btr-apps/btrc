@@ -11,6 +11,7 @@ from pathlib import Path
 from . import bind_gen, conventions, jobs, toolchain
 from .build import executable_on_path, joined
 from .manifest import line_of, manifest
+from .queries import as_rules
 from .run import BuildError
 from .scheduler import Job
 from .store import digest, key
@@ -207,5 +208,5 @@ def compile_source(job: dict) -> bytes:
         return made.read_bytes()
 
 
-RULES = {"manifest": manifest, "libraries": libraries, "linked": linked, "c source": c_source, "exports": exports,
-         "header": header, "runtime": runtime, "runtime object": runtime_object}
+RULES = as_rules(bind_gen.bindings, bind_gen.bind_entry, bind_gen.link_flags, manifest, libraries, linked, c_source,
+                 exports, header, runtime, runtime_object)

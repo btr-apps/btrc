@@ -48,6 +48,11 @@ class Start(list):
     them next: they get a head start. The rule's value must not depend on them."""
 
 
+def as_rules(*functions: Callable) -> dict[str, Callable]:
+    """Functions as rules: a query has the name of its rule's function, with spaces."""
+    return {each.__name__.replace("_", " "): each for each in functions}
+
+
 class Wait:
     __slots__ = ("task", "nodes", "changes", "remaining")
 

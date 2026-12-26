@@ -30,12 +30,13 @@ from pathlib import Path
 from . import reader, scheduler, toolchain
 from .build import (ENGINE, ROOT, Inputs, Result, Step, joined, kept, packed, stamp_of, state_key, state_path,
                     stdlib_files, tagged)
-from .queries import Engine, Peek, Untracked
+from .queries import Engine, Peek, Untracked, as_rules
 from .scheduler import STAGES, Again, Job, Pool
 from .store import Store, digest, key, write
 
-LIBRARIES = (  # in libraries.py
-    "manifest", "libraries", "linked", "c source", "exports", "header", "runtime", "runtime object")
+NATIVE = (  # in bind_gen.py and libraries.py
+    "bindings", "bind entry", "link flags", "manifest", "libraries", "linked", "c source", "exports", "header",
+    "runtime", "runtime object")
 
 
 class BuildError(RuntimeError):
@@ -144,13 +145,12 @@ class Run:
         raise NotImplementedError
 
     def rules(self) -> dict:
-        return {"file": self.file, "files": lambda root: leaf(self.listing.get(root, [])),
+        return {"files": lambda root: leaf(self.listing.get(root, [])),
                 # With links resolved: another checkout of the compiler has the standard library somewhere else.
                 "uses": lambda root: leaf(self.uses.get(root, [])), "compiler": self.compiler_leaf,
-                "sdkroot": lambda: leaf(os.environ.get("SDKROOT", "")), "toolchain": self.toolchain,
-                **dict.fromkeys(("bindings", "bind entry", "link flags"), self.bindings_rule),
-                "table": self.table, "module": self.module, "imports": self.imports, "parsed ok": self.parsed_ok,
-                "scope": self.scope, "healthy": self.healthy, **dict.fromkeys(LIBRARIES, self.libraries_rule)}
+                "sdkroot": lambda: leaf(os.environ.get("SDKROOT", "")), **dict.fromkeys(NATIVE, self.native_rule),
+                **as_rules(self.file, self.toolchain, self.table, self.module, self.imports, self.parsed_ok, self.scope,
+                        self.healthy)}
 
     # Before and after the queries
 
@@ -321,12 +321,8 @@ class Run:
                 return (yield [("bind entry", owner, *bindings["entries"][path])])[0]
         return {}
 
-    def bindings_rule(self, *asked):
-        from . import bind_gen
-        return (yield from bind_gen.RULES[self.engine.current[0]](self, *asked))
-
-    def libraries_rule(self, *asked):
-        from . import libraries
+    def native_rule(self, *asked):
+        from . import libraries  # which loads the binder
         return (yield from libraries.RULES[self.engine.current[0]](self, *asked))
 
     # Modules

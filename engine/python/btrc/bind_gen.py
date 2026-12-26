@@ -446,6 +446,3 @@ def link_flags(run):
     made = yield [("bind entry", root, *each) for root, one in (own, *others)
                   for path, each in one["entries"].items() if root == run.package or path in reach]
     return dedup_link_flags(each.get("link_flags", ()) for each in made)
-
-
-RULES = {"bindings": bindings, "bind entry": bind_entry, "link flags": link_flags}
