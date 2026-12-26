@@ -129,7 +129,6 @@ why = "looks at this computer: at the C of a build for it, or at its C compiler"
 on = ["iphone", "android", "android-10", "windows", "linux-arm64", "linux-arm64-glibc", "chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
 tests = [
 	"tests.test_counts.Counts.test_what_a_round_counts",
-	"tests.test_crypto_stack.TestTheAddressSanitizer.test_it_finds_nothing",
 	"tests.test_crypto_stack_arm.TestNothingIsLeftBehindOnARM.test_no_secret_stays_in_memory_that_was_given_back",
 	"tests.test_crypto_stack_arm.TestNothingIsLeftBehindOnARM.test_no_secret_stays_on_the_stack_or_in_a_register",
 ]
@@ -283,8 +282,8 @@ tests = [
 ]
 
 [[cannot]]
-why = "looks at this computer: at the machine code that its gcc makes of the C, which here is that for Windows"
-on = ["windows"]
+why = "looks at this computer: at the machine code that its gcc makes of the C, which here is that for another system"
+on = ["android", "android-10", "windows"]
 tests = [
 	"tests.test_crypto_machine_code.TestNoJumpOnSecrets",
 ]

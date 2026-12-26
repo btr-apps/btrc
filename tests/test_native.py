@@ -22,7 +22,7 @@ CLOCK = ("public @native i64 ticks();\n\npublic @native i64 sum(i64 a, i64 b);\n
 SUM = '\n@emit("{a} + {b}")\nnative Library.Core.Clock.sum;\n'
 NOTE = ("class Note {\n\tpublic i64 pitch;\n\n\tpublic Note(i64 pitch) {\n\t\tself.pitch = pitch;\n\t}\n\n"
         "\t~Note() {\n\t\tConsole.print(0 - self.pitch);\n\t}\n}\n\n")
-NO_CODE = f"error E0124: {here()} has no code for '{{}}', which only the target can supply"
+NO_CODE = f"error E0124: {here().partition('-')[0]} has no code for '{{}}', which only the target can supply"
 
 
 class Native(Case):
