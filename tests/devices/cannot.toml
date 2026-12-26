@@ -88,6 +88,7 @@ tests = [
 why = "looks at this computer: at the program's memory in its /proc"
 on = ["android", "android-10"]
 tests = [
+	"tests.test_crypto_memory.TestNoCompilerRemovesAWipe.test_a_wiped_key_is_gone",
 	"tests.test_crypto_memory.TestSecretsAreWiped.test_a_private_key_leaves_nothing",
 	"tests.test_crypto_memory.TestSecretsAreWiped.test_a_tls_connection_leaves_nothing",
 ]
