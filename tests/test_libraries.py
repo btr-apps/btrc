@@ -155,6 +155,37 @@ class Libraries(unittest.TestCase):
                             "x86_64-linux-musl", "libshapes.a", "linux", "x86_64"):
                         self.prints(result, "9 16 2")  # it needs nothing from the system
 
+    @unittest.skipUnless(ZIG, "needs zig, as a C compiler for other processors")
+    def test_each_processor_has_a_library_of_its_own(self):
+        processors, name = ("x86_64", "aarch64"), "libshapes.so.2"
+        compilers, there, built = {}, {}, {}
+        for each in processors:
+            compilers[each] = self.write(f"../zig-{each}", f'#!/bin/sh\nexec {ZIG} cc -target {each}-linux-gnu "$@"\n')
+            compilers[each].chmod(0o755)
+            made = self.library(name, f"-Wl,-soname,{name}", cc=str(compilers[each]))
+            there[each] = self.package / "native" / each / name
+            there[each].parent.mkdir()
+            shutil.copy(made, there[each])
+
+        def make(compiler: str, processor: str):
+            with mock.patch.dict(os.environ, {"BTRC_CC": str(compilers[compiler])}):
+                return self.build(f'file = "native/{{processor}}/{name}"\n', target="linux", processor=processor)
+        self.assertNotEqual(there["x86_64"].read_bytes(), there["aarch64"].read_bytes())
+        for each in processors:
+            for said in ("", each):  # what `--processor` says
+                with self.subTest(each, said=said):
+                    result = make(each, said)
+                    self.assertEqual(result.diagnostics, [])
+                    [built[each, said]] = map(Path, result.outputs)
+                    self.assertEqual(built[each, said].name, name)
+                    self.assertEqual(built[each, said].read_bytes(), there[each].read_bytes())
+        # The second program with `--processor` has left the first one's library alone.
+        self.assertEqual(built["x86_64", "x86_64"].read_bytes(), there["x86_64"].read_bytes())
+        there["aarch64"].unlink()
+        for said in ("", "aarch64"):
+            with self.subTest("a library is missing", said=said):
+                self.assertIn(f"there's no file 'native/aarch64/{name}'", "\n".join(make("aarch64", said).diagnostics))
+
     def test_two_shared_libraries_with_one_name(self):
         for folder in ("native", "native/other"):
             (self.package / folder).mkdir(exist_ok=True)

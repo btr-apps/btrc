@@ -45,11 +45,9 @@ def libraries(run, root: str):
             for value in whole[way] if way == "sources" else [whole[way]]:
                 wrong += [(way, why) for why in (yield from linked_with(run, root, way, value, whole, link, out))]
             out["links"].append(link)
-            for module in modules:
-                out["includes"][module] = [flag[2:] for flag in link["flags"] if flag[:2] == "-I"]
-        text = run.read(file)
-        out["diagnostics"] += [[run.display(file), line_of(text, ("native", "libraries", n, part)), 1, "E0144", why]
-                               for part, why in wrong]
+            out["includes"] |= dict.fromkeys(modules, [flag[2:] for flag in link["flags"] if flag[:2] == "-I"])
+        out["diagnostics"] += [[run.display(file), line_of(run.read(file), ("native", "libraries", n, part)), 1,
+                                "E0144", why] for part, why in wrong]
     return out
 
 
@@ -61,6 +59,11 @@ def target(run):
 
 def linked_with(run, root: str, way: str, value: str, entry: dict, link: dict, out: dict):
     """Adds to `link` what the C compiler takes for one library, and returns what is wrong with it."""
+    if "{processor}" in value:
+        yield [("compiler",)]  # which knows for which processor it makes programs, if the build doesn't say it
+        cc, names = run.inputs.cc, target(run).processors
+        own = run.inputs.processor or cc and toolchain.start([*cc, "-dumpmachine"]).stdout.partition("-")[0]
+        value = value.replace("{processor}", own if own in names else next(iter(names), "{processor}"))
     path = os.path.join(root, value)
     if way == "pkg-config":
         yield [("compiler",)]  # the environment, which says where pkg-config looks, is a part of it
@@ -88,8 +91,7 @@ def linked_with(run, root: str, way: str, value: str, entry: dict, link: dict, o
             return [f"'{value}' isn't a library for {target(run).name}"]
         if not archive and f"{(name := name.format(name=os.path.basename(path)))}\0".encode() not in data:
             return [f"'{value}' doesn't have the name {name} in it, so a program wouldn't find it"]
-        link["flags"] += [path] if archive else [
-            flag.format(path=path) for flag in target(run).flags_of("beside")]
+        link["flags"] += [path] if archive else [flag.format(path=path) for flag in target(run).flags_of("beside")]
         link["files"].append(path)
         link["beside"] += [path] * (not archive)
     elif way == "sources":
@@ -107,17 +109,15 @@ def linked(run):
     used = [link for each in found for link in each["links"] if not link["modules"]
             or any(table["names"].get(module) in reachable for module in link["modules"])]
     objects = yield [tuple(source) for link in used for source in link["sources"]]
-    beside: dict[str, str] = {}
+    folder, beside = os.path.join(run.output, "bin", joined(run.target_name, run.profile)), {}
     for path in (path for link in used for path in link["beside"]):
-        if beside.setdefault(name := os.path.basename(path), path) != path:
-            raise BuildError("E0144", f"{beside[name]} and {path} can't both be beside the program")
-    files = [path for link in used for path in link["files"]]
-    digests = yield [("file", path) for path in files]
-    folder = os.path.join(run.output, "bin", joined(run.target_name, run.profile))
-    for name, path in beside.items():
-        run.write(os.path.join(folder, name), Path(path).read_bytes(), executable=True)
-    return {"objects": objects, "flags": [flag for link in used for flag in link["flags"]],
-            "files": files, "digests": digests, "beside": [os.path.join(folder, name) for name in beside]}
+        if beside.setdefault(made := os.path.join(folder, os.path.basename(path)), path) != path:
+            raise BuildError("E0144", f"{beside[made]} and {path} can't both be beside the program")
+    digests = yield [("file", path) for link in used for path in link["files"]]
+    for made, path in beside.items():
+        run.write(made, Path(path).read_bytes(), executable=True)
+    return {"objects": objects, "flags": [flag for link in used for flag in link["flags"]], "digests": digests,
+            "files": [path for link in used for path in link["files"]], "beside": [*beside]}
 
 
 def c_name(run, table: dict) -> str:
@@ -194,9 +194,8 @@ def c_source(run, root: str, name: str, flags: str):
 
 def compile_source(job: dict) -> bytes:
     with toolchain.scratch() as directory:
-        made, rule = Path(directory, "source.o"), Path(directory, "source.d")
-        command = [*job["cc"], *job["flags"], "-MMD", "-MF", str(rule), "-c", job["path"], "-o", str(made)]
-        done = toolchain.start(command)
+        made, rule = os.path.join(directory, "source.o"), Path(directory, "source.d")
+        done = toolchain.start([*job["cc"], *job["flags"], "-MMD", "-MF", str(rule), "-c", job["path"], "-o", made])
         if rule.is_file():
             read = re.findall(r"(?:[^\s\\]|\\.)+", rule.read_text().replace("\\\n", " ").partition(": ")[2])
             for each in (os.path.realpath(re.sub(r"\\(.)", r"\1", word)) for word in read):
@@ -205,7 +204,7 @@ def compile_source(job: dict) -> bytes:
                     raise RuntimeError(f"it includes {each}, which isn't a .h file of its package")
         if done.returncode:
             raise RuntimeError(f"the C compiler rejected {job['name']}:\n{done.stderr}")
-        return made.read_bytes()
+        return Path(made).read_bytes()
 
 
 RULES = as_rules(bind_gen.bindings, bind_gen.bind_entry, bind_gen.link_flags, manifest, libraries, linked, c_source,
