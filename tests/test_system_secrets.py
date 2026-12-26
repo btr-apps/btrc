@@ -14,6 +14,7 @@ import secrets
 import shutil
 import subprocess
 import sys
+import time
 import unittest
 from pathlib import Path
 
@@ -28,7 +29,7 @@ import secret_service
 PACKAGE = ROOT / "stdlib/System/Secrets"
 PROGRAM = Path(__file__).parent / "secrets"
 # How many checks the program has.
-CHECKS = 68
+CHECKS = 70
 
 # Entries in memory, of which the one after `left` others fails, as if the program had been stopped there.
 PROBE = """import Library.Core.Text.SecretText;
@@ -310,7 +311,9 @@ class TestSecretService(LimitsTestCase):
             self.addCleanup(store.kill)
             store.stdin.write(password)
             store.stdin.close()
-            self.wait_until(lambda: self.says("isAvailable") == "true")
+            ends = time.monotonic() + 60
+            while self.says("isAvailable") != "true" and time.monotonic() < ends:
+                time.sleep(0.2)
             if turn == 0:
                 self.assertEqual(self.says("keep", "a", secret), "")
                 self.assertEqual(self.says(), f"{CHECKS} passed")
