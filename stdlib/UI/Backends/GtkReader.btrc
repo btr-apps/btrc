@@ -87,6 +87,20 @@ public struct GtkReader {
 			&& gtk_test_accessible_check_number(peer.widget, code(GTK_ACCESSIBLE_RELATION_SET_SIZE()), i32(count)) == null;
 	}
 
+	/// Whether a screen reader says that the widget of `handle` is a row of a list or of a tree.
+	public bool speaksRow(Handle<View> handle) {
+		NodePeer? peer = self.peerOf(handle);
+		i64 role = peer == null ? -1 : i64(gtk_accessible_get_accessible_role(peer.widget));
+		return role == GTK_ACCESSIBLE_ROLE_OPTION() || role == GTK_ACCESSIBLE_ROLE_TREE_ITEM();
+	}
+
+	/// Whether the widget of `handle` has GTK's focus, which is where a screen reader reads.
+	public bool hasFocus(Handle<View> handle) {
+		NodePeer? peer = self.peerOf(handle);
+		GtkWindow? window = self.backend.window;
+		return peer != null && window != null && gtk_window_get_focus(window.widget)?.rawAddress() == peer.widget.rawAddress();
+	}
+
 	/// Clicks the control `handle` through GTK, as Space does. False if it's no control.
 	public bool click(Handle<View> handle) {
 		NodePeer? peer = self.peerOf(handle);

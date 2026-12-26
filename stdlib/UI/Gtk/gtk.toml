@@ -370,6 +370,7 @@ gtk_window_set_titlebar = "extern void gtk_window_set_titlebar(GtkWindow *window
 gtk_window_destroy = "extern void gtk_window_destroy(GtkWindow *window);"
 GtkAccessible = "typedef struct _GtkAccessible GtkAccessible;"
 gtk_accessible_get_at_context = "extern GtkATContext *gtk_accessible_get_at_context(GtkAccessible *self);"
+gtk_accessible_get_accessible_role = "extern GtkAccessibleRole gtk_accessible_get_accessible_role(GtkAccessible *self);"
 gtk_accessible_update_state = "extern void gtk_accessible_update_state(GtkAccessible *self, GtkAccessibleState first_state, ...);"
 gtk_accessible_update_property = "extern void gtk_accessible_update_property(GtkAccessible *self, GtkAccessibleProperty first_property, ...);"
 gtk_accessible_update_relation = "extern void gtk_accessible_update_relation(GtkAccessible *self, GtkAccessibleRelation first_relation, ...);"

@@ -201,15 +201,16 @@ void main() {
 """
 
 
-ROWS = """import Library.Core.Reactive.StateList;
+ROWS = """import Library.Core.Collections.Handle;
+import Library.Core.Reactive.{Selection, StateList};
 import Library.Core.Time.Clock;
 import Library.UI.Backends.{GtkBackend, GtkWindow};
 import Library.UI.Items.{ItemLayout, ShownItem};
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.Session;
-import Library.UI.View.{UI, Window};
+import Library.UI.View.{UI, View, Window};
 
-/// Whether GTK says of each row which one it is, after a second.
+/// Whether GTK says of each row that it's a row, and which one, after a second.
 string places(GtkBackend backend, UISession session) {
 	i64 end = Clock.monotonicNanos() + 1000000000;
 	while (Clock.monotonicNanos() < end) {
@@ -222,10 +223,23 @@ string places(GtkBackend backend, UISession session) {
 		ShownItem? item = shownItemOf(session.host, node.handle);
 		if (item != null && node.visible) {
 			rows += 1;
-			wrong += backend.shown.speaksPlace(node.handle, item.index + 1, item.count) ? 0 : 1;
+			wrong += backend.shown.speaksRow(node.handle) && backend.shown.speaksPlace(node.handle, item.index + 1, item.count) ? 0 : 1;
 		}
 	}
 	return f"{rows > 5}, wrong {wrong}";
+}
+
+/// Which row has GTK's focus after the person has pressed `key` in the list, counted from 0. -1 for the list, and -2 for neither.
+i64 reached(GtkBackend backend, UISession session, string key) {
+	session.dispatchEvent(UISyntheticEvent.KeyPress(key));
+	places(backend, session);
+	for node in session.inspectTree() {
+		if (backend.shown.hasFocus(node.handle)) {
+			ShownItem? item = shownItemOf(session.host, node.handle);
+			return item == null ? isListOf(session.host, node.handle) ? -1 : -2 : item.index;
+		}
+	}
+	return -2;
 }
 
 void show(GtkWindow window, GtkBackend backend) {
@@ -235,13 +249,19 @@ void show(GtkWindow window, GtkBackend backend) {
 	backend.attachWindow(window);
 	UISession session = UISession.withBackend(backend, 360.0, 300.0, 1.0, null, ThemeMode.Light, 1.0, isApple = false);
 	try {
-		UI.window("Rows", 360.0, 300.0).body(UI.items<string>(songs, (song) => UI.label(song.value), ItemLayout.Rows(24.0)).grow()).mount(session.host);
+		UI.window("Rows", 360.0, 300.0).body(UI.items<string>(songs, (song) => UI.label(song.value), ItemLayout.Rows(24.0), Selection()).grow()).mount(session.host);
 		session.sync();
 		backend.attachSession(session);
 		backend.showWindow();
 		Console.print(f"at first: {places(backend, session)}");
 		songs.insert(0, "A new song");
 		Console.print(f"with one more above: {places(backend, session)}");
+		for node in session.inspectTree() {
+			if (isListOf(session.host, node.handle)) { session.host.setFocus(node.handle); }
+		}
+		for key in ["F5", "Down", "Down", "End"] {
+			Console.print(f"after {key} at {reached(backend, session, key)}");
+		}
 	} finally { session.close(); }
 }
 
@@ -339,7 +359,8 @@ class GtkTests(test_stdlib_ui.UiProgram):
             "rests again: true", "ends", "returned"])
 
     def test_a_screen_reader_hears_which_rows_a_list_shows(self):
-        self.assertEqual(self.lines(ROWS), ["at first: true, wrong 0", "with one more above: true, wrong 0"])
+        self.assertEqual(self.lines(ROWS), ["at first: true, wrong 0", "with one more above: true, wrong 0",
+                                            "after F5 at -1", "after Down at 0", "after Down at 1", "after End at 1000"])
 
     def test_a_second_start_of_an_installed_app_opens_a_window_in_the_first(self):
         if shutil.which("dbus-daemon") is None:

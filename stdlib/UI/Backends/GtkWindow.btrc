@@ -18,6 +18,8 @@ public class GtkWindow {
 	const GtkObject widget;
 	/// Everything that the layout places is in here, below the header bar.
 	const PlacedBox root;
+	/// All that the window shows. The window itself cuts its round corners out of it.
+	const GtkObject inside;
 	/// What lies over it with the header bar, or null where libadwaita is missing.
 	const WindowCover? cover;
 	const GtkObject surface;
@@ -61,11 +63,13 @@ public class GtkWindow {
 			gtk_overlay_set_child(over, bars);
 			adw_window_set_content(widget, over);
 			self.cover = WindowCover(over, header);
+			self.inside = over;
 		} else {
 			gtk_header_bar_pack_end(header, button);
 			gtk_window_set_titlebar(widget, header);
 			gtk_window_set_child(widget, root.widget);
 			self.cover = null;
+			self.inside = root.widget;
 		}
 		gtk_window_set_title(widget, title);
 		gtk_widget_add_css_class(widget, "btrc-ground");
@@ -247,6 +251,11 @@ public class GtkWindow {
 		} else {
 			gtk_widget_grab_focus(target);
 		}
+	}
+
+	/// Shows a mark around the control with the keys, as GTK does after a Tab that it has seen itself, or none.
+	void markFocus(bool isShown) {
+		gtk_window_set_focus_visible(self.widget, isShown ? 1 : 0);
 	}
 
 	void showMenuButton(bool isShown) {

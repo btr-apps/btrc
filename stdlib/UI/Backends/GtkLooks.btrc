@@ -16,11 +16,15 @@ import Library.UI.ThemeCatalog;
 /// GTK's priority for the style sheet of an app.
 const u32 APP_PRIORITY = 600;
 
-/// How much of a text's color one of less importance has, and a border, as in libadwaita. The second ones are for more contrast.
-const f64 SECOND_TEXT = 0.55;
+/// How much of a text's color one of less importance has, and a border. The second ones are for more contrast, as in libadwaita, and so is
+/// the border. libadwaita's 0.55 for the text gives a contrast of 3.2 on a light window. This gives more than 4.5 on each of its grounds.
+const f64 SECOND_TEXT = 0.7;
 const f64 SECOND_TEXT_STRONG = 0.9;
 const f64 BORDER = 0.15;
 const f64 BORDER_STRONG = 0.5;
+/// How much of the usual text's color is in the title of a button that destroys something.
+const f64 DANGER = 0.2;
+const f64 DANGER_STRONG = 0.5;
 /// What libadwaita gives a page of settings: the room around it and between its groups, and how high a row is.
 const f64 PAGE_ACROSS = 12.0;
 const f64 PAGE_DOWN = 24.0;
@@ -117,6 +121,10 @@ string inkSheet(bool isStrong) {
 		if (ink != Ink.TextPrimary) {
 			rules.push(f".{inkClass(ink)} \{ color: {cssInk(ink, true, isStrong)}; \}");
 		}
+	}
+	if (Gtk.hasSheet()) {
+		// Red on a light red. The text goes further to the usual color, since a window's ground may have any color of the app's.
+		rules.push(f"button.btrc.destructive-action \{ color: mix(@destructive_color, @window_fg_color, {isStrong ? DANGER_STRONG : DANGER}); \}");
 	}
 	return string.join(rules, "\n");
 }
@@ -384,11 +392,13 @@ class GtkLooks {
 		if (known != null) {
 			return known;
 		}
-		GdkRGBA found = GtkLooks.found(probeClass(ink));
-		Color color = Color(channelOf(found.red), channelOf(found.green), channelOf(found.blue), channelOf(found.alpha));
+		Color color = GtkLooks.told(probeClass(ink));
 		self.colors[ink] = color;
 		return color;
 	}
+
+	/// What is behind all that a window shows.
+	Color ground { get => self.theme?.colorOf(Ink.Canvas, self.mode) || GtkLooks.told(probeClass(Ink.Surface)); }
 
 	/// How dark a dialog makes the window, from 0 to 1.
 	f64 dimming { get => Math.min(1.0, f64(GtkLooks.found("btrc-shade").alpha) * DIALOG_SHADE); }
@@ -399,6 +409,11 @@ class GtkLooks {
 		GtkObject probe = need(gtk_label_new(""), "gtk_label_new");
 		gtk_widget_add_css_class(probe, name);
 		return gtk_widget_get_color(probe);
+	}
+
+	private static Color told(string name) {
+		GdkRGBA found = GtkLooks.found(name);
+		return Color(channelOf(found.red), channelOf(found.green), channelOf(found.blue), channelOf(found.alpha));
 	}
 
 	/// The desktop has other colors now, or texts of another size.
