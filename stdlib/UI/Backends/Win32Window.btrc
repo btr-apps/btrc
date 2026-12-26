@@ -176,6 +176,13 @@ public class Win32Window {
 		setWindowNumber(window, DWMWA_SYSTEMBACKDROP_TYPE, theme == ThemeMode.HighContrast ? DWMSBT_NONE : DWMSBT_MAINWINDOW);
 	}
 
+	/// Gives the title bar the colors `ground` and `text`, as GDI has them, or Windows' own for `DWMWA_COLOR_DEFAULT`.
+	void paintTitle(u32 ground, u32 text) {
+		HWND window = self.handle();
+		setWindowNumber(window, DWMWA_CAPTION_COLOR, ground);
+		setWindowNumber(window, DWMWA_TEXT_COLOR, text);
+	}
+
 	/// Fills the row of pixels right above the content, which belongs to the frame, with a color as GDI has it.
 	void fillAboveContent(u32 color) {
 		HWND window = self.handle();

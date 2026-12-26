@@ -121,6 +121,7 @@ i32 weightOf(FontWeight weight) {
 /// The fonts of the program. Its texts have a few kinds, so a font is found by looking at all of them.
 class SystemFonts {
 	const IDWriteFactory factory;
+	private const IDWriteFontCollection known;
 	/// Whether Windows has the font of Windows 11, which has another shape for small and for large texts.
 	private const bool isVariable;
 	private const string symbols;
@@ -135,6 +136,7 @@ class SystemFonts {
 		IDWriteFactory factory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, IID_IDWriteFactory);
 		IDWriteFontCollection known = IDWriteFactory_GetSystemFontCollection(factory, 0);
 		self.factory = factory;
+		self.known = known;
 		self.isVariable = SystemFonts.has(known, VARIABLE_FONT);
 		self.symbols = SystemFonts.has(known, SYMBOL_FONT) ? SYMBOL_FONT : OLDER_SYMBOL_FONT;
 	}
@@ -170,6 +172,10 @@ class SystemFonts {
 		var (usual, weight) = windowsFontOf(wanted);
 		f64 size = usual * self.textScale;
 		string family = !self.isVariable ? OLDER_TEXT_FONT : size < SMALL_UNTIL ? "Segoe UI Variable Small" : size < TEXT_UNTIL ? VARIABLE_FONT : "Segoe UI Variable Display";
+		string? own = wanted.family;
+		if (own != null && SystemFonts.has(self.known, own)) {
+			family = own;
+		}
 		SystemFont made = SystemFont(self.factory, family, size, weight);
 		self.fonts.push(KnownFont(wanted, made));
 		return made;

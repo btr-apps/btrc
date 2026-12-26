@@ -4,6 +4,7 @@ import Library.Image.Color;
 import Library.Interop.Windows.WideString;
 import Library.UI.Backends.Win32Constants;
 import Library.UI.{RawRegistry, RawWin32};
+import Library.UI.Theme;
 import Library.UI.ThemeCatalog;
 
 const string THEME_KEY = "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize";
@@ -92,6 +93,8 @@ class Win32Palette {
 	/// One for each `Ink`, in its order.
 	private const Vector<Color> colors = [];
 
+	private Theme? own = null;
+
 	Win32Palette(ThemeMode theme, Win32Choices choices) {
 		self.theme = theme;
 		self.choices = choices;
@@ -109,6 +112,23 @@ class Win32Palette {
 		self.fill();
 	}
 
+	/// Takes the colors of the app's own before Windows', or only these for null.
+	void use(Theme? own) {
+		self.own = own;
+		self.fill();
+	}
+
+	/// The app's own color for `ink`, or null where it has Windows'.
+	Color? ownOf(Ink ink) {
+		return self.own?.colorOf(ink, self.theme);
+	}
+
+	/// The font of a text that is for `role`.
+	TextFont fontOf(Font role) {
+		TextFont usual = TextFont.of(role);
+		return self.own?.fontOf(usual) || usual;
+	}
+
 	void setChoices(Win32Choices choices) {
 		self.choices = choices;
 		self.fill();
@@ -117,7 +137,8 @@ class Win32Palette {
 	private void fill() {
 		self.colors.clear();
 		for (i64 i = 0; i < INKS; i += 1) {
-			self.colors.push(self.colorFor(Ink(i)));
+			Ink ink = Ink(i);
+			self.colors.push(self.ownOf(ink) || self.colorFor(ink));
 		}
 	}
 

@@ -19,6 +19,7 @@ import Library.UI.Inspection;
 import Library.UI.Layout.{FormLook, LayoutAlign, LayoutFrame, TextMeasurer, ViewLook};
 import Library.UI.RawWin32;
 import Library.UI.Services.Menu;
+import Library.UI.Theme;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.{ControlHost, NodeStorage, Session, ViewTree};
 import Library.UI.View.View;
@@ -44,7 +45,7 @@ public class Win32Backend implements IUIBackend, IFrameCapture, IRead {
 	/// Stands for the order of all windows in the last picture.
 	private u64 order = 0;
 	/// Takes the corner of the window on the desktop, for each picture.
-	private const MemoryRange<POINT> corner = MemoryRange.allocate<POINT>(1);
+	private MemoryRange<POINT> corner = MemoryRange.allocate<POINT>(1);
 	private const Win32TextMeasurer labelTexts;
 	private const Win32Look look;
 	private const Win32Controls controls;
@@ -732,6 +733,9 @@ public class Win32Backend implements IUIBackend, IFrameCapture, IRead {
 		for area in self.areas {
 			area.markAll();
 		}
+		for node in self.windows {
+			self.peers[node].fieldPrint?.renew();
+		}
 	}
 
 	private void markControl(Handle<View> node) {
@@ -925,7 +929,11 @@ public class Win32Backend implements IUIBackend, IFrameCapture, IRead {
 			MemoryRange<POINT> origin = self.corner;
 			origin[0] = POINT(0, 0);
 			ClientToScreen(self.window.handle(), origin);
-			SetWindowPos(own.window, HWND_TOP, origin[0].x + place.left, origin[0].y + place.top, place.width, place.height, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+			PixelPlace onDesktop = PixelPlace(origin[0].x + place.left, origin[0].y + place.top, place.width, place.height);
+			if (!peer.isShown || onDesktop != peer.place) {
+				peer.place = onDesktop;
+				SetWindowPos(own.window, HWND_TOP, onDesktop.left, onDesktop.top, onDesktop.width, onDesktop.height, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+			}
 		} else {
 			own.inside = around;
 			own.rect = rect;
@@ -1430,12 +1438,27 @@ public class Win32Backend implements IUIBackend, IFrameCapture, IRead {
 				}
 			}
 		}
-		if (self.bar != null) {
-			self.showBar(self.barMenu, true);
-		}
+		self.paintFrame();
 		self.isMoved = true;
 		self.markAll();
 		self.askForFrame();
+	}
+
+	/// Draws all in the colors of the app's theme from now on. The title bar and the menu bar go along with the ground of the window.
+	public void useTheme(Theme? theme) {
+		self.ensureOpen();
+		self.colors.use(theme);
+		self.paintFrame();
+		self.markAll();
+		self.askForFrame();
+	}
+
+	private void paintFrame() {
+		Color? ground = self.colors.ownOf(Ink.Canvas);
+		self.window.paintTitle(ground == null ? DWMWA_COLOR_DEFAULT : gdiColor(ground), ground == null ? DWMWA_COLOR_DEFAULT : gdiColor(self.colors.of(Ink.TextPrimary)));
+		if (self.bar != null) {
+			self.showBar(self.barMenu, true);
+		}
 	}
 
 	public void resizeSurface(f64 width, f64 height) {

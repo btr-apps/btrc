@@ -95,7 +95,7 @@ class Win32Pixels {
 
 	/// Copies all of its pixels from the address `from`, where a row has `stride` bytes.
 	void take(u64 from, u32 stride) {
-		ID2D1Bitmap_CopyFromMemory(self.room, null, from, stride);
+		ID2D1Bitmap_CopyFromMemory(self.room, from, stride);
 	}
 }
 
@@ -118,8 +118,7 @@ class CanvasContent {
 		self.fonts = fonts;
 	}
 
-	SetText textOf(string text, Font font) {
-		TextFont wanted = TextFont.of(font);
+	SetText textOf(string text, TextFont wanted) {
 		SystemFont shown = self.fonts.of(wanted);
 		for (i64 i = self.nextText; i < Math.min(self.lastTexts.length, self.nextText + MOST_SKIPPED); i += 1) {
 			SetText known = self.lastTexts[i];
@@ -343,7 +342,7 @@ class Win32Painter {
 					case ShapeKind.Line:
 						self.line(place.origin, Point(area.x + shape.to.x, area.y + shape.to.y), shape.width, ink, opacity);
 					case ShapeKind.Text:
-						self.canvasText(content.textOf(canvas.texts[shape.content], shape.font), place, ink, opacity);
+						self.canvasText(content.textOf(canvas.texts[shape.content], colors.fontOf(shape.font)), place, ink, opacity);
 					case ShapeKind.Picture:
 						self.picture(content.pictureOf(canvas.pictures[shape.content]), place, false, opacity);
 					case ShapeKind.Wave:

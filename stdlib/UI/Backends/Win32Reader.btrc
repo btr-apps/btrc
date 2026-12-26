@@ -3,6 +3,7 @@
 //! would put these windows beside each other and after all texts, so the window around them says where each of them is: `Win32Placed`.
 
 import Library.Core.Collections.{Handle, HandleMap};
+import Library.Core.Reactive.Background;
 import Library.Geometry.Rect;
 import Library.Interop.Windows.WideString;
 import Library.UI.Backends.{Win32Constants, Win32Element, Win32Peers, Win32Placed, Win32Read, Win32Words};
@@ -134,20 +135,21 @@ class Win32Reader {
 	private MemoryRange<u64> value = MemoryRange.allocate<u64>(3);
 	@weak IRead? shown = null;
 
-	/// What Windows calls the button that opens something, and the one that closes it.
-	private const string openWord;
-	private const string closeWord;
+	/// What Windows calls the button that opens something, and the one that closes it. Another thread reads them from the disk when the first
+	/// reader has come.
+	private const Background<string> openWord = Background<string>("");
+	private const Background<string> closeWord = Background<string>("");
 
 	Win32Reader() {
-		self.openWord = readerWord(WORD_OPEN);
-		self.closeWord = readerWord(WORD_CLOSE);
+		self.openWord.run(() => readerWord(WORD_OPEN));
+		self.closeWord.run(() => readerWord(WORD_CLOSE));
 	}
 
 	/// The name of `node`, which for an arrow without one is what it does.
 	string nameOf(ViewTree tree, Handle<View> node) {
 		string name = readerNameOf(tree, node);
 		bool isNameless = name.isEmpty && tree.kindOf(node) == ControlKind.Disclosure;
-		return !isNameless ? name : (tree.isChecked(node) ? self.closeWord : self.openWord);
+		return !isNameless ? name : (tree.isChecked(node) ? self.closeWord : self.openWord).peek();
 	}
 
 	/// Answers WM_GETOBJECT for the window of `node`, or for the whole one, or returns null when Windows answers for itself.
