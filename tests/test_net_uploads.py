@@ -35,17 +35,19 @@ MemoryRange<u8> body(i64 size) {
 	return all;
 }
 
-/// post <url> <size> <limit in ms> [<root>]
+/// post <url> <size of the body> <size of a header> <limit in ms> [<root>]
 void main() {
 	HTTPClientConfig config = HTTPClientConfig();
-	config.requestTimeoutMs = i32(Runtime.arg(3).parseI64() || 0);
-	if (Runtime.args().length > 4) {
-		config.pinnedRootsDER = [X509Certificate.parsePEMBundle(File.readText(Runtime.arg(4)))[0].rawDER];
+	config.requestTimeoutMs = i32(Runtime.arg(4).parseI64() || 0);
+	if (Runtime.args().length > 5) {
+		config.pinnedRootsDER = [X509Certificate.parsePEMBundle(File.readText(Runtime.arg(5)))[0].rawDER];
 	}
 	MemoryRange<u8> data = body(Runtime.arg(2).parseI64() || 0);
+	HTTPHeaders headers = HTTPHeaders();
+	headers.add("X-Long", "x".repeat(Runtime.arg(3).parseI64() || 0));
 	i64 start = Clock.monotonicMillis();
 	try {
-		HTTPResponse got = HTTPClient(config).post(Runtime.arg(1), data);
+		HTTPResponse got = HTTPClient(config).post(Runtime.arg(1), data, headers);
 		string said = got.body.length < 100 ? got.bodyText() : got.body == data ? "the same" : f"{got.body.length} other bytes";
 		Console.print(f"{got.statusCode} {said}");
 	} catch (PlatformError e) {
@@ -58,6 +60,7 @@ void main() {
 """
 
 NO = b"HTTP/1.1 413 Content Too Large\r\nContent-Length: 3\r\n\r\nbig"
+NO_HEAD = b"HTTP/1.1 431 Request Header Fields Too Large\r\nContent-Length: 4\r\n\r\nlong"
 
 
 class Peer:
@@ -65,7 +68,10 @@ class Peer:
 
     def __init__(self, conn: socket.socket, done: threading.Event) -> None:
         self.conn, self.done = conn, done
-        head = b""
+        head = conn.recv(1000)
+        if b"\r\nX-Long: xxx" in head:
+            self.first, self.length = head, SIZE
+            return
         while b"\r\n\r\n" not in head:
             head += conn.recv(65536)
         head, self.first = head.split(b"\r\n\r\n", 1)
@@ -81,6 +87,11 @@ class Peer:
 
 def refuses_and_closes(peer: Peer) -> str:
     peer.conn.sendall(NO)
+    return ""
+
+
+def refuses_the_head(peer: Peer) -> str:
+    peer.conn.sendall(NO_HEAD)
     return ""
 
 
@@ -140,7 +151,7 @@ class TestUploads(LimitsTestCase):
         super().setUpClass()
         cls.program = cls.build("Uploads", PROGRAM)
 
-    def post(self, serve: Callable[[Peer], str], tls: bool, size: int = SIZE, limit: int = 12_000) -> tuple[str, int, str]:
+    def post(self, serve: Callable[[Peer], str], tls: bool, size: int = SIZE, limit: int = 12_000, header: int = 0) -> tuple[str, int, str]:
         """What the client prints, how many milliseconds it took, and how much of the body the server saw."""
         done, saw = threading.Event(), []
 
@@ -152,6 +163,9 @@ class TestUploads(LimitsTestCase):
 
         def accept() -> None:
             with contextlib.suppress(OSError), listener.accept()[0] as conn:
+                # As servers do. Or else the system holds an answer back until the client confirms what came before it, such as the tickets of
+                # TLS, and forgets it when the server closes.
+                conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
                 answer(conn, done)
 
         with socket.create_server(("127.0.0.1", 0)) as listener:
@@ -164,7 +178,7 @@ class TestUploads(LimitsTestCase):
             server.start()
             try:
                 url = f"{'https' if tls else 'http'}://localhost:{listener.getsockname()[1]}/"
-                ran = subprocess.run([self.program, url, str(size), str(limit), *root], capture_output=True, text=True, timeout=KILL_AFTER, check=False)
+                ran = subprocess.run([self.program, url, str(size), str(header), str(limit), *root], capture_output=True, text=True, timeout=KILL_AFTER, check=False)
             finally:
                 done.set()
                 server.join()
@@ -180,6 +194,13 @@ class TestUploads(LimitsTestCase):
                     self.assertEqual(said, "413 big")
                     self.assertLess(took, 3000)
                     self.assertNotEqual(saw, "all", "the client sent everything although the server had refused it")
+
+    def test_an_answer_is_read_after_the_write_has_failed(self) -> None:
+        # Nobody looks for an answer before the head is out, and this one is more than the server and the system take. So the write goes on
+        # until the server has closed the connection, and fails.
+        for tls in (False, True):
+            with self.subTest(tls=tls):
+                self.assertEqual(self.post(refuses_the_head, tls, 10, header=SIZE // 3)[0], "431 long")
 
     def test_a_server_that_gives_no_answer(self) -> None:
         for tls in (False, True):
