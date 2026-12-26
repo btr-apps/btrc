@@ -1,62 +1,65 @@
 r"""Windows 11 in a virtual machine that somebody else started: this only uses it. `BTRC_WINDOWS_LIVE` names a script that the
 guest has, in the folder beside its key and the number of its port. Without the variable it's the guest in ~/.cache/btrc/work/win-live.
 
-Each program is a folder in C:\n there, with `run.ps1`, which starts it, and its own folder `work`. One session of ssh sends it, runs it
-and brings it back, since a session takes a second or more. What has windows is started by a program that waits on the guest's desktop for
-the file `go`. All of the input goes there before the start, and the output comes at the end, as two parts. The program reaches this
-computer's TCP ports through ssh, as the guest has no other network.
+A program of ours stays on the guest's desktop, `agent`, and starts the others: it gets a program with its folder through one TCP port and
+sends back what the program has changed there. All of the input goes there before the start, and the output comes at the end, as two parts.
+The program reaches this computer's TCP ports through ssh, as the guest has no other network.
 """
 
 from __future__ import annotations
 
 import contextlib
+import fcntl
+import hashlib
 import io
 import json
 import os
 import re
+import socket
+import struct
 import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import uuid
 from pathlib import Path
 
 from tests import real_headers
 
-from . import Device, Streams
+from . import ROOT, Device, Streams
 
 LIVE = Path(os.environ.get("BTRC_WINDOWS_LIVE") or Path.home() / ".cache/btrc/work/win-live/bin/windows-live.sh")
 GUEST = LIVE.parents[1]
 BUSY = 300  # seconds that the guest may take for an answer
+BESIDE = 2  # as many programs run there at the same time, since others use the guest too
 
 
-def ssh(command: str = "", *before: str, input: Path | None = None, output: Path | None = None, wait: float = BUSY) -> str:
-    """Runs a command of PowerShell in the guest, or with `before` what ssh itself does with these options."""
+def words(*more: str) -> list:
+    """The start of a command of ssh, before the command for PowerShell in the guest."""
     port = str(json.loads((GUEST / "guest.json").read_text())["port"])
     options = {"IdentitiesOnly": "yes", "IdentityAgent": "none", "BatchMode": "yes", "StrictHostKeyChecking": "accept-new", "ConnectTimeout": 20,
-               "UserKnownHostsFile": GUEST / "hosts", "LogLevel": "ERROR", "ControlMaster": "auto", "ControlPath": GUEST / "way", "ControlPersist": 60}
-    words = ["ssh", "-F", "/dev/null", "-i", GUEST / "ssh-key", *(f"-o{name}={value}" for name, value in options.items()), "-p", port, *before]
-    with open(input or os.devnull, "rb") as source, open(output or os.devnull, "wb") as sink:
-        done = subprocess.run([*words, "btrc@127.0.0.1", *[command][:len(command)]], stdin=source, stdout=sink if output else subprocess.PIPE,
-                              stderr=subprocess.PIPE, timeout=wait)
+               "UserKnownHostsFile": GUEST / "hosts", "LogLevel": "ERROR"}
+    return ["ssh", "-F", "/dev/null", "-i", GUEST / "ssh-key", *(f"-o{name}={value}" for name, value in options.items()), "-p", port, *more, "btrc@127.0.0.1"]
+
+
+def ssh(command: str, *before: str, input: Path = Path(os.devnull)) -> str:
+    """Runs a command of PowerShell in the guest, or with `before` what ssh itself does with these options."""
+    shared = ("-oControlMaster=auto", f"-oControlPath={GUEST / 'way'}", "-oControlPersist=60")
+    with input.open("rb") as source:
+        done = subprocess.run([*words(*shared, *before), *[command][:len(command)]], stdin=source, capture_output=True, timeout=BUSY)
     if done.returncode:
         raise RuntimeError(f"the guest failed at {command or before}: {done.stderr.decode(errors='replace').strip()}")
-    return "" if output else done.stdout.decode(errors="replace")
+    return done.stdout.decode(errors="replace")
 
 
-# Starts the program with the words in `line`, because cmd takes no line of more than 8191 characters and none with a line break. The
-# variables come from a file for the same reason. A handle that is asked for keeps the exit status.
-RUN = r"""$ErrorActionPreference = 'Stop'
-(Get-Content -Raw -Encoding UTF8 {0}\variables | ConvertFrom-Json).PSObject.Properties | ForEach-Object {{ Set-Item "env:$($_.Name)" $_.Value }}
-$given = @{{ FilePath = '{0}\{1}.exe'; WorkingDirectory = '{0}\work\{2}'; RedirectStandardInput = '{0}\in' }}
-$line = Get-Content -Raw -Encoding UTF8 {0}\line
-if ($line) {{ $given.ArgumentList = $line }}
-$program = Start-Process @given -RedirectStandardOutput {0}\out -RedirectStandardError {0}\err -NoNewWindow -PassThru
-$null = $program.Handle
-$program.WaitForExit()
-Set-Content {0}\exit.new $program.ExitCode
-Move-Item {0}\exit.new {0}\exit
-"""
+# Runs what tests/devices/agent is, on the desktop: {0} is its folder, and the file `port` in it gets the port. The session of ssh lasts
+# as long as the agent, its port leads there, and it removes the folder at the end.
+START = """New-Item -ItemType Directory -Force {0}\\work | Out-Null
+cmd /d /c tar -xf - -C {0}
+Set-Content {0}\\go 1
+while (-not (Test-Path {0}\\port)) {{ Start-Sleep -Milliseconds 50 }}
+Get-Content {0}\\port"""
 
 
 class Guest(Device):
@@ -74,6 +77,53 @@ class Guest(Device):
     @staticmethod
     def folder() -> str:
         return f"C:/n/btrc-{os.getpid()}-{uuid.uuid4().hex[:12]}"
+
+    def running(self) -> bool:
+        return all(map(self.answers, range(BESIDE)))
+
+    def answers(self, number: int) -> bool:
+        """Whether an agent of this version is there."""
+        state = self.home / f"agent-{number}.json"
+        if not state.exists() or (known := json.loads(state.read_text()))["source"] != source():
+            return False
+        with socket.socket() as way:
+            return way.connect_ex(("127.0.0.1", known["port"])) == 0 and Path(f"/proc/{known['ssh']}").exists()
+
+    def start(self) -> None:
+        program = self.built(ROOT / "tests/devices/agent")
+        for number in range(BESIDE):
+            if self.answers(number):
+                continue
+            at = self.folder().replace("/", "\\")
+            with tempfile.NamedTemporaryFile(prefix="btrc-agent-") as pack:
+                with tarfile.open(pack.name, "w") as file:
+                    file.add(os.path.realpath(program), "agent.exe")
+                    data = f"@{at}\\agent.exe {at}\\port > {at}\\said 2>&1".encode()
+                    (info := tarfile.TarInfo("line.cmd")).size = len(data)
+                    file.addfile(info, io.BytesIO(data))
+                theirs = int(ssh(START.format(at), input=Path(pack.name)))
+            with socket.socket() as free:
+                free.bind(("127.0.0.1", 0))
+                port = free.getsockname()[1]
+            wait = f"Get-Process agent | Where-Object {{ $_.Path -like '{at}*' }} | Wait-Process; Remove-Item -Recurse -Force {at}"
+            way = subprocess.Popen([*words("-oControlMaster=no", "-oControlPath=none", "-oExitOnForwardFailure=yes", "-oServerAliveInterval=30",
+                                           "-L", f"127.0.0.1:{port}:127.0.0.1:{theirs}"), wait],
+                                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+            (self.home / f"agent-{number}.json").write_text(json.dumps({"source": source(), "port": port, "ssh": way.pid}))
+            end = time.monotonic() + BUSY
+            while not self.answers(number):
+                if way.poll() is not None or time.monotonic() > end:
+                    raise RuntimeError(f"no way leads to the agent in {at}")
+                time.sleep(0.1)
+
+    @contextlib.contextmanager
+    def agent(self):
+        """The port of an agent that nobody else uses inside of `with`."""
+        with contextlib.ExitStack() as opened:
+            locks = [opened.enter_context(open(self.home / f"agent-{number}.lock", "w")) for number in range(BESIDE)]
+            while (number := next(filter(lambda each: taken(locks[each]), range(BESIDE)), None)) is None:
+                time.sleep(0.1)
+            yield json.loads((self.home / f"agent-{number}.json").read_text())["port"]
 
     @contextlib.contextmanager
     def reaching(self, ports: set[tuple[str, int]]):
@@ -94,52 +144,60 @@ class Guest(Device):
             place: str = ".", there: str = "") -> int:
         """`place` is the folder in `room` where the program starts, and `there` the folder in the guest."""
         there = there or self.folder()
-        at = there.replace("/", "\\")
         given = os.fdopen(os.dup(streams.input), "rb").read() if isinstance(streams.input, int) and streams.input >= 0 else b""
-        with tempfile.TemporaryDirectory(prefix="btrc-guest-") as folder:
-            pack, back = Path(folder, "pack"), Path(folder, "back")
-            with tarfile.open(pack, "w") as file:
-                file.add(room, "work")
-                file.add(os.path.realpath(program), f"{program.stem}.exe")
-                for name, data in (("line", subprocess.list2cmdline(arguments).encode()), ("in", given), ("variables", json.dumps(variables).encode()),
-                                   ("run.ps1", RUN.format(at, program.stem, place.replace("/", "\\")).encode()),
-                                   ("line.cmd", f"@powershell -NoProfile -ExecutionPolicy Bypass -File {at}\\run.ps1".encode())):
-                    (info := tarfile.TarInfo(name)).size = len(data)
-                    file.addfile(info, io.BytesIO(data))
-            # A program with windows needs the desktop, which only what waits there can give it. The others start sooner without it.
-            has_windows = b"user32.dll" in program.read_bytes().lower()
-            starts = f"Invoke-Expression (Get-Content -Raw {at}\\run.ps1)"
-            if has_windows:
-                starts = f"Set-Content {at}\\go 1; while (-not (Test-Path {at}\\exit)) {{ Start-Sleep -Milliseconds 50 }}"
-            clears = f"Remove-Item -Recurse -Force {at} -ErrorAction SilentlyContinue; exit 0"
-            try:
-                ssh(f"New-Item -ItemType Directory -Force {at} | Out-Null; cmd /d /c tar -xf - -C {at}; {starts}; "
-                    f"cmd /d /c tar -cf - -C {at} --exclude=*.exe work out err exit; {clears}", input=pack, output=back, wait=timeout)
-            except subprocess.TimeoutExpired:
-                ssh(f"Get-Process | Where-Object {{ $_.Path -like '{at}\\*' }} | Stop-Process -Force; Start-Sleep 1; "
-                    f"Get-Content {at}\\out, {at}\\err; {clears}", output=back)
-                streams.write(posix(back.read_bytes(), at, program.stem, there))
-                raise TimeoutError("It wrote:") from None
-            came = Path(folder, "came")
-            with tarfile.open(back) as file:
-                file.extractall(came, filter="data")
-            for name, errors in (("out", False), ("err", True)):
-                if (came / name).exists():
-                    streams.write(posix((came / name).read_bytes(), at, program.stem, there), errors)
-            if not (came / "exit").exists():
-                raise RuntimeError(f"Windows didn't start {program.name}")
-            for file in room.rglob("*"):  # Windows has no modes to give back
-                if (same := came / "work" / file.relative_to(room)).exists() and not file.is_symlink():
-                    same.chmod(file.stat().st_mode)
-            room.rename(room.with_name("sent"))
-            (came / "work").rename(room)
-            return int((came / "exit").read_text().strip() or 0) & 0xFF
+        files, data = [{"name": "work", "size": -1}], []
+        for file in sorted(room.rglob("*")):
+            if file.is_dir() or file.is_file():  # and not a link that leads nowhere
+                files.append({"name": f"work/{file.relative_to(room)}", "size": -1 if file.is_dir() else file.stat().st_size})
+                data += [] if file.is_dir() else [file.read_bytes()]
+        files.append({"name": f"{program.stem}.exe", "size": len(own := program.read_bytes())})
+        asked = json.dumps({"folder": there, "program": f"{there}/{program.stem}.exe", "arguments": arguments, "variables": variables, "place": place,
+                            "millis": int(timeout * 1000), "input": len(given), "files": files}).encode()
+        with self.agent() as port, socket.create_connection(("127.0.0.1", port), 60) as way, way.makefile("rb") as back:
+            way.settimeout(timeout + BUSY)
+            way.sendall(b"".join([struct.pack("<q", len(asked)), asked, *data, own, given]))
+            size = back.read(8)
+            if len(size) < 8:
+                raise RuntimeError("the agent in the guest gave no answer")
+            said = json.loads(back.read(struct.unpack("<q", size)[0]))
+            if "why" in said:
+                raise (TimeoutError if said["isLate"] else RuntimeError)(said["why"])
+            output, errors = back.read(said["output"]), back.read(said["errors"])
+            streams.write(posix(output, there, program.stem))
+            streams.write(posix(errors, there, program.stem), errors=True)
+            left = {each["name"] for each in said["files"]}
+            for file in sorted(room.rglob("*"), reverse=True):
+                if str(file.relative_to(room)) not in left and (file.is_dir() or file.is_file()):
+                    file.rmdir() if file.is_dir() and not file.is_symlink() else file.unlink()
+            for each in said["files"]:
+                file = room / each["name"]
+                if each["size"] < 0:
+                    file.mkdir(parents=True, exist_ok=True)
+                elif not each["isSame"]:
+                    file.write_bytes(back.read(each["size"]))
+        return said["exit"] & 0xFF
 
 
-def posix(said: bytes, at: str, program: str, there: str) -> bytes:
+def taken(lock) -> bool:
+    """Takes a lock if nobody has it. It's free again when the file is closed."""
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return False
+    return True
+
+
+def source() -> str:
+    """The version of the agent."""
+    folder = ROOT / "tests/devices/agent"
+    return hashlib.sha256(b"".join((folder / name).read_bytes() for name in ("btrc.toml", "Main.btrc"))).hexdigest()
+
+
+def posix(said: bytes, there: str, program: str) -> bytes:
     """What a program wrote, with the paths of its folder as they are on other systems."""
-    said = said.replace(f"{at}\\{program}.exe".encode(), f"{there}/program".encode())
-    return re.sub(re.escape(f"{at}\\work".encode()) + rb"([\\\w.+-]*)", lambda path: f"{there}/room".encode() + path[1].replace(b"\\", b"/"), said)
+    at = re.escape(there.encode()).replace(b"/", rb"[\\/]")
+    said = re.sub(at + rb"[\\/]" + re.escape(f"{program}.exe".encode()), f"{there}/program".encode(), said)
+    return re.sub(at + rb"[\\/]work([\\/\w.+-]*)", lambda path: f"{there}/room".encode() + path[1].replace(b"\\", b"/"), said)
 
 
 DEVICE = Guest
