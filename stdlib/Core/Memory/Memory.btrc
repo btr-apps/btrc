@@ -26,6 +26,8 @@ const i32 OWN_LINES = 7;
 /// How many mutexes the calling thread has locked, an `i64`. While `main` has one, it doesn't end what realtime code of other
 /// threads let go of, because a destructor could need the same mutex.
 const i32 OWN_HELD = 8;
+/// An `i64` that nothing changes: 1 where the system runs threads beside this one, and 0 in a page without threads.
+const i32 OWN_THREADS = 9;
 
 /// The program has no such function, and each line is written at once.
 const i32 LINES_AT_ONCE = 1;
