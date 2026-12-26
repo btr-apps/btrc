@@ -189,6 +189,8 @@ class Win32Painter {
 	f64 pixelsPerPoint { get; private set; } = 1.0;
 	/// Whether what is written now are signs and not letters.
 	private bool isForSigns = false;
+	/// The part of the pixels that is drawn.
+	private MemoryRange<D2D_RECT_F> part = MemoryRange.allocate<D2D_RECT_F>(1);
 
 	Win32Painter(D2DTarget target) {
 		self.target = target;
@@ -292,7 +294,7 @@ class Win32Painter {
 			self.isForSigns = text.font.isForSigns;
 			ID2D1RenderTarget_SetTextAntialiasMode(self.target, self.isForSigns ? D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE : D2D1_TEXT_ANTIALIAS_MODE_DEFAULT);
 		}
-		ID2D1RenderTarget_DrawTextLayout(self.target, D2D_POINT_2F(f32(at.x), f32(at.y)), text.layout, self.of(color, opacity), D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
+		ID2D1RenderTarget_DrawTextLayout(self.target, D2D_POINT_2F(f32(at.x), f32(at.y)), text.layout.address, self.of(color, opacity), D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
 	}
 
 	/// The pixels of `picture` for this target.
@@ -313,14 +315,15 @@ class Win32Painter {
 		return ID2D1RenderTarget_CreateBitmap(self.target, D2D_SIZE_U(u32(width), u32(height)), null, 0, how);
 	}
 
-	/// Draws `pixels` in `area`, which has just as many.
-	void pixels(Win32Pixels pixels, Rect area, f64 opacity) {
-		ID2D1RenderTarget_DrawBitmap(self.target, pixels.room, edgesOf(area), f32(opacity), D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR);
+	/// Draws the first `width` by `height` of `pixels` in `area`, which has just as many.
+	void pixels(Win32Pixels pixels, i32 width, i32 height, Rect area, f64 opacity) {
+		self.part[0] = D2D_RECT_F(0.0, 0.0, f32(width), f32(height));
+		ID2D1RenderTarget_DrawBitmap(self.target, pixels.room, edgesOf(area), f32(opacity), D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR, self.part);
 	}
 
 	void picture(DrawnPicture picture, Rect area, bool hasSquares = false, f64 opacity = 1.0) {
 		if (!area.isEmpty) {
-			ID2D1RenderTarget_DrawBitmap(self.target, picture.on(self), edgesOf(area), f32(opacity), hasSquares ? D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR : D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+			ID2D1RenderTarget_DrawBitmap(self.target, picture.on(self), edgesOf(area), f32(opacity), hasSquares ? D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR : D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, null);
 		}
 	}
 

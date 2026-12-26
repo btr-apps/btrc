@@ -11,8 +11,11 @@ import Library.UI.RawWin32;
 class FieldPrint {
 	private Win32Sheet? sheet = null;
 	private Win32Pixels? pixels = null;
+	/// How large the field is in it, and how much room there is.
 	private i32 width = 0;
 	private i32 height = 0;
+	private i32 roomWidth = 0;
+	private i32 roomHeight = 0;
 	private bool isOld = true;
 
 	FieldPrint() {}
@@ -25,18 +28,23 @@ class FieldPrint {
 	/// Draws the field `control`, which has the pixels of `place`, at `area`.
 	void draw(Win32Painter painter, HWND control, Rect area, PixelPlace place, f64 opacity) {
 		Win32Sheet? sheet = self.sheet;
-		if (sheet == null || place.width != self.width || place.height != self.height) {
+		if (sheet == null || place.width > self.roomWidth || place.height > self.roomHeight) {
+			// A field that grows with the edge of the window doesn't need new memory for each pixel.
+			self.roomWidth = Math.max(self.roomWidth, place.width + place.width / 2);
+			self.roomHeight = Math.max(self.roomHeight, place.height);
 			sheet?.end();
-			sheet = Win32Sheet(i64(place.width), i64(place.height));
+			sheet = Win32Sheet(i64(self.roomWidth), i64(self.roomHeight));
 			self.sheet = sheet;
 			self.pixels = null;
+		}
+		if (place.width != self.width || place.height != self.height) {
 			self.width = place.width;
 			self.height = place.height;
 			self.isOld = true;
 		}
 		Win32Pixels? pixels = self.pixels;
 		if (pixels == null || pixels.drawing != painter.number) {
-			pixels = Win32Pixels(painter, self.width, self.height);
+			pixels = Win32Pixels(painter, self.roomWidth, self.roomHeight);
 			self.pixels = pixels;
 			self.isOld = true;
 		}
@@ -47,7 +55,7 @@ class FieldPrint {
 			SendMessageW(control, WM_PRINTCLIENT, u64(context), PRF_CLIENT);
 			sheet.giveTo(pixels);
 		}
-		painter.pixels(pixels, area, opacity);
+		painter.pixels(pixels, self.width, self.height, area, opacity);
 	}
 
 	~FieldPrint() {

@@ -158,7 +158,7 @@ public class Win32Backend implements IUIBackend, IFrameCapture, IRead {
 			case WM_NCACTIVATE:
 				// The title bar stays as it is while a popover or a dialog of the window has the keys.
 				HWND? front = GetForegroundWindow();
-				bool isOurs = first == 0 && front != null && GetAncestor(front, GA_ROOTOWNER)?.rawAddress() == window;
+				bool isOurs = first == 0 && front != null && ownerOf(front.rawAddress()) == window;
 				i64 answer = passToWindow(window, message, isOurs ? 1 : first, second);
 				self.coverBarLine();
 				return answer;
@@ -200,7 +200,7 @@ public class Win32Backend implements IUIBackend, IFrameCapture, IRead {
 	private void takeActivation(UISession session, u64 first, i64 second) {
 		bool hasKeys = (first & 0xFFFF) != 0;
 		HWND? front = hasKeys ? null : GetForegroundWindow();
-		bool isOurs = second != 0 && front != null && GetAncestor(front, GA_ROOTOWNER)?.rawAddress() == self.window.handle().rawAddress();
+		bool isOurs = second != 0 && front != null && ownerOf(front.rawAddress()) == self.window.handle().rawAddress();
 		session.setActive(hasKeys || isOurs);
 	}
 
@@ -411,9 +411,9 @@ public class Win32Backend implements IUIBackend, IFrameCapture, IRead {
 	}
 
 	/// The node of a control whose window is `window`, or none.
-	private Handle<View> nodeOfWindow(HWND window) {
-		Handle<View> node = self.nodeAt(GetWindowLongPtrW(window, GWLP_ID));
-		return self.peers[node].control?.rawAddress() == window.rawAddress() ? node : Handle();
+	private Handle<View> nodeOfWindow(u64 window) {
+		Handle<View> node = self.nodeAt(dataOf(window, GWLP_ID));
+		return self.peers[node].control?.rawAddress() == window ? node : Handle();
 	}
 
 	/// Handles what a control says of itself.
@@ -503,20 +503,20 @@ public class Win32Backend implements IUIBackend, IFrameCapture, IRead {
 	// What the program's loop gives before Windows gets it.
 
 	/// Whether `window` is that of this backend, or in it or over it.
-	bool has(HWND window) {
-		return !self.isClosed && !self.window.isClosed && GetAncestor(window, GA_ROOTOWNER)?.rawAddress() == self.window.handle().rawAddress();
+	bool has(u64 window) {
+		return !self.isClosed && !self.window.isClosed && ownerOf(window) == self.window.handle().rawAddress();
 	}
 
 	/// The point of the window for one of the desktop.
 	private Point pointAt(i32 x, i32 y) {
-		MemoryRange<POINT> at = MemoryRange.allocate<POINT>(1);
+		MemoryRange<POINT> at = self.corner;
 		at[0] = POINT(x, y);
 		ScreenToClient(self.window.handle(), at);
 		return Point(f64(at[0].x) / self.scale, f64(at[0].y) / self.scale);
 	}
 
 	/// Gives a key for `window` to the session before Windows gets it. True if Windows shouldn't get it.
-	bool takeKey(HWND window, u64 key, i64 about) {
+	bool takeKey(u64 window, u64 key, i64 about) {
 		UISession? session = self.live;
 		if (session == null) {
 			return false;
@@ -524,8 +524,8 @@ public class Win32Backend implements IUIBackend, IFrameCapture, IRead {
 		// Shift, Control and Alt alone do nothing yet.
 		self.setByKey(self.isByKey || key < 0x10 || key > 0x12);
 		Win32Peer? peer = self.peers[self.nodeOfWindow(window)];
-		bool isOpen = peer != null && peer.kind == ControlKind.Picker && SendMessageW(window, CB_GETDROPPEDSTATE, 0, 0) != 0;
-		if (self.input.key(session, peer != null && isWin32Field(peer.kind) ? window : null, isOpen, key, about)) {
+		bool isOpen = peer != null && self.isListOpen(peer);
+		if (self.input.key(session, peer != null && isWin32Field(peer.kind) ? peer.control : null, isOpen, key, about)) {
 			return true;
 		}
 		bool hasOwnUse = peer != null && peer.kind != ControlKind.Button && peer.kind != ControlKind.Switch && peer.kind != ControlKind.Disclosure;
@@ -536,17 +536,23 @@ public class Win32Backend implements IUIBackend, IFrameCapture, IRead {
 		return true;
 	}
 
+	private bool isListOpen(Win32Peer peer) {
+		HWND? control = peer.control;
+		return peer.kind == ControlKind.Picker && control != null && SendMessageW(control, CB_GETDROPPEDSTATE, 0, 0) != 0;
+	}
+
 	/// Takes a press at `at` on a control that something else in the window covers, such as the layer of a dialog. True if it did.
-	bool takePress(HWND window, i64 at) {
+	bool takePress(u64 window, i64 at) {
 		self.setByKey(false);
 		UISession? session = self.live;
 		Handle<View> node = session == null ? Handle() : self.nodeOfWindow(window);
-		if (session == null || node.isNone) {
+		HWND? control = self.peers[node].control;
+		if (session == null || control == null) {
 			return false;
 		}
-		MemoryRange<POINT> place = MemoryRange.allocate<POINT>(1);
+		MemoryRange<POINT> place = self.corner;
 		place[0] = POINT(lowHalf(at), highHalf(at));
-		ClientToScreen(window, place);
+		ClientToScreen(control, place);
 		Point point = self.pointAt(place[0].x, place[0].y);
 		if (session.host.hitTest(point.x, point.y) == node) {
 			return false;
@@ -556,13 +562,13 @@ public class Win32Backend implements IUIBackend, IFrameCapture, IRead {
 	}
 
 	/// Takes a turn of the wheel at the place `x`, `y` of the desktop. False if Windows' own control needs it, such as an open list.
-	bool takeWheel(HWND window, i32 x, i32 y, i32 turn, bool isAcross) {
+	bool takeWheel(u64 window, i32 x, i32 y, i32 turn, bool isAcross) {
 		UISession? session = self.live;
 		Win32Peer? peer = self.peers[self.nodeOfWindow(window)];
-		if (session == null || peer != null && peer.kind == ControlKind.Picker && SendMessageW(window, CB_GETDROPPEDSTATE, 0, 0) != 0) {
+		if (session == null || peer != null && self.isListOpen(peer)) {
 			return false;
 		}
-		self.input.wheel(session, self.pointAt(x, y), turn, isAcross);
+		self.input.wheel(session, self.pointAt(x, y), turn, isAcross, self.program.choices);
 		if (self.input.scroll.isMoving) {
 			self.askForFrame();
 		}

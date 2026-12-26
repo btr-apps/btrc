@@ -253,6 +253,17 @@ i64 passToWindow(u64 window, u32 message, u64 first, i64 second) {
 	return DefWindowProcW(window, message, first, second);
 }
 
+/// The window that has `window` in it or for which it's open, and that no other one has, all by their numbers.
+u64 ownerOf(u64 window) {
+	u64 found = window;
+	u64 next = window;
+	while (next != 0) {
+		found = next;
+		next = u64(dataOf(next, GWLP_HWNDPARENT));
+	}
+	return found;
+}
+
 /// The text of a window: its title, or what a field or a button shows.
 string windowText(HWND window) {
 	MemoryRange<u16> units = MemoryRange.allocate<u16>(i64(GetWindowTextLengthW(window)) + 1);

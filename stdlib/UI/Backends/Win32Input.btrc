@@ -4,7 +4,7 @@
 
 import Library.Core.Collections.Handle;
 import Library.Geometry.Point;
-import Library.UI.Backends.{Win32Areas, Win32Constants, Win32Keys, Win32Program, Win32Scroll};
+import Library.UI.Backends.{Win32Areas, Win32Constants, Win32Keys, Win32Palette, Win32Program, Win32Scroll};
 import Library.UI.ControlCatalog;
 import Library.UI.Input.{HeldKeys, Keymap};
 import Library.UI.Inspection;
@@ -14,20 +14,10 @@ import Library.UI.View.View;
 
 /// How much larger one notch of the wheel with Control makes a content.
 const f64 ZOOM_NOTCH = 1.1;
-/// What Windows gives as the lines of a notch when a notch is a page.
-const u32 WHOLE_PAGE = 0xFFFFFFFF;
 
 /// When the message came that is handled now, in nanoseconds.
 i64 messageNanos() {
 	return i64(u32(GetMessageTime())) * 1000000;
-}
-
-/// How many lines a notch of the wheel is, as the person has chosen.
-f64 linesOfNotch(bool isAcross) {
-	MemoryRange<u32> lines = MemoryRange.allocate<u32>(1);
-	lines[0] = 3;
-	SystemParametersInfoW(isAcross ? SPI_GETWHEELSCROLLCHARS : SPI_GETWHEELSCROLLLINES, 0, lines.asBytes(), 0);
-	return lines[0] == WHOLE_PAGE ? 20.0 : f64(lines[0]);
 }
 
 class Win32Input {
@@ -95,14 +85,14 @@ class Win32Input {
 	}
 
 	/// Handles a turn of the wheel by `turn`, of which a notch is 120, or two fingers on a touch pad, which send small parts of one.
-	void wheel(UISession session, Point at, i32 turn, bool isAcross) {
+	void wheel(UISession session, Point at, i32 turn, bool isAcross, Win32Choices choices) {
 		HeldKeys held = heldKeys();
 		if (held.ctrl) {
 			session.dispatchEvent(UISyntheticEvent.Pinch(at.x, at.y, Math.pow(ZOOM_NOTCH, f64(turn) / WHEEL_NOTCH)));
 			return;
 		}
 		bool isSideways = isAcross || held.shift;
-		f64 way = f64(turn) / WHEEL_NOTCH * linesOfNotch(isSideways) * WHEEL_LINE;
+		f64 way = f64(turn) / WHEEL_NOTCH * (isSideways ? choices.wheelAcross : choices.wheelDown) * WHEEL_LINE;
 		bool hasNotches = turn % i32(WHEEL_NOTCH) == 0;
 		// Away from the person is up, but to the right.
 		self.scroll.scroll(session, at, isAcross ? way : (held.shift ? -way : 0.0), isSideways ? 0.0 : -way, hasNotches);

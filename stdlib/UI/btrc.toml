@@ -511,6 +511,7 @@ modules = [
 	"Backends/Win32Scroll.btrc",
 	"Backends/Win32Taskbar.btrc",
 	"Backends/Win32Text.btrc",
+	"Backends/Win32TextLayout.btrc",
 	"Backends/Win32Window.btrc",
 	"Backends/Win32Words.btrc",
 	"Services/Win32FileDialog.btrc",
@@ -561,19 +562,19 @@ symbols = [
 	"ScreenToClient", "AdjustWindowRectExForDpi", "GetDpiForWindow", "GetDpiForSystem", "SetWindowTextW", "GetWindowTextW", "GetWindowTextLengthW",
 	"GetWindowLongPtrW", "SetWindowLongPtrW", "dataOf", "GetAncestor", "SetParent", "GetParent", "GetClassNameW", "SendMessageW", "PostMessageW",
 	"PeekMessageW", "TranslateMessage", "DispatchMessageW", "MsgWaitForMultipleObjectsEx", "PostQuitMessage", "GetMessageTime", "GetMessagePos",
-	"InvalidateRect", "ValidateRect", "UpdateWindow", "RedrawWindow", "BeginPaint", "EndPaint", "EnableWindow", "SetFocus", "GetFocus",
-	"GetForegroundWindow", "GetDC", "GetWindowDC", "ReleaseDC", "CreateCompatibleDC", "DeleteDC", "CreateDIBSection", "SelectObject", "putBack",
-	"DeleteObject", "deleteFont", "deleteBrush", "BitBlt", "PrintWindow", "GdiFlush", "CreateSolidBrush", "FillRect", "fillWith", "colorText",
-	"colorGround", "CreateFontW", "GetSysColor", "DwmSetWindowAttribute", "DwmExtendFrameIntoClientArea", "DwmFlush", "DwmGetCompositionTimingInfo",
-	"SetWindowTheme", "MonitorFromWindow", "GetMonitorInfoW", "EnumDisplaySettingsW", "SystemParametersInfoW", "GetKeyState", "MapVirtualKeyW",
-	"SetCapture", "ReleaseCapture", "GetCapture", "GetDoubleClickTime", "GetCursorPos", "arrowCursor", "SetCursor", "SetScrollInfo", "GetScrollInfo",
-	"ShowScrollBar", "GetPointerType", "GetPointerInfo", "TrackMouseEvent", "GetComboBoxInfo", "SetLayeredWindowAttributes", "HideCaret", "ShowCaret",
-	"LoadLibraryExW", "LoadStringW", "CreateMenu", "CreatePopupMenu", "InsertMenuItemW", "DeleteMenu", "GetMenuItemCount", "DestroyMenu", "SetMenu",
-	"DrawMenuBar", "SetMenuInfo", "TrackPopupMenuEx", "ExcludeClipRect", "GetCurrentProcess", "SetForegroundWindow", "AllowSetForegroundWindow",
-	"GetActiveWindow", "RegisterWindowMessageW", "GetCommandLineW", "FindWindowExW", "GetWindowThreadProcessId", "GetSystemMetricsForDpi",
-	"CreateIconIndirect", "DestroyIcon", "programIcon", "RECT", "POINT", "MSG", "PAINTSTRUCT", "WNDCLASSEXW", "ACTCTXW", "BITMAPINFO", "MARGINS",
-	"MONITORINFO", "MONITORINFOEXW", "DEVMODEW", "SCROLLINFO", "DWM_TIMING_INFO", "POINTER_INFO", "TRACKMOUSEEVENT", "COMBOBOXINFO", "MENUITEMINFOW",
-	"MENUINFO", "ICONINFO",
+	"ShutdownBlockReasonCreate", "ShutdownBlockReasonDestroy", "InvalidateRect", "ValidateRect", "UpdateWindow", "RedrawWindow", "BeginPaint",
+	"EndPaint", "EnableWindow", "SetFocus", "GetFocus", "GetForegroundWindow", "GetDC", "GetWindowDC", "ReleaseDC", "CreateCompatibleDC", "DeleteDC",
+	"CreateDIBSection", "SelectObject", "putBack", "DeleteObject", "deleteFont", "deleteBrush", "BitBlt", "PrintWindow", "GdiFlush", "CreateSolidBrush",
+	"FillRect", "fillWith", "colorText", "colorGround", "CreateFontW", "GetSysColor", "DwmSetWindowAttribute", "DwmExtendFrameIntoClientArea",
+	"DwmFlush", "DwmGetCompositionTimingInfo", "SetWindowTheme", "MonitorFromWindow", "GetMonitorInfoW", "EnumDisplaySettingsW",
+	"SystemParametersInfoW", "GetKeyState", "MapVirtualKeyW", "SetCapture", "ReleaseCapture", "GetCapture", "GetDoubleClickTime", "GetCursorPos",
+	"arrowCursor", "SetCursor", "SetScrollInfo", "GetScrollInfo", "ShowScrollBar", "GetPointerType", "GetPointerInfo", "TrackMouseEvent",
+	"GetComboBoxInfo", "SetLayeredWindowAttributes", "HideCaret", "ShowCaret", "LoadLibraryExW", "LoadStringW", "CreateMenu", "CreatePopupMenu",
+	"InsertMenuItemW", "DeleteMenu", "GetMenuItemCount", "DestroyMenu", "SetMenu", "DrawMenuBar", "SetMenuInfo", "TrackPopupMenuEx", "ExcludeClipRect",
+	"GetCurrentProcess", "SetForegroundWindow", "AllowSetForegroundWindow", "GetActiveWindow", "RegisterWindowMessageW", "GetCommandLineW",
+	"FindWindowExW", "GetWindowThreadProcessId", "GetSystemMetricsForDpi", "CreateIconIndirect", "DestroyIcon", "programIcon", "RECT", "POINT", "MSG",
+	"PAINTSTRUCT", "WNDCLASSEXW", "ACTCTXW", "BITMAPINFO", "MARGINS", "MONITORINFO", "MONITORINFOEXW", "DEVMODEW", "SCROLLINFO", "DWM_TIMING_INFO",
+	"POINTER_INFO", "TRACKMOUSEEVENT", "COMBOBOXINFO", "MENUITEMINFOW", "MENUINFO", "ICONINFO",
 ]
 
 [native.bindings.resources]
@@ -593,6 +594,8 @@ Win32Library = { types = ["HMODULE", "HINSTANCE"], ownership = "borrowed" }
 Win32Handle = { types = ["HANDLE"], ownership = "borrowed" }
 
 [native.bindings.fields]
+# A window is an object here, which is too much for one of each message. Its number is enough to find it.
+"MSG.hwnd" = "memory"
 cbSize = "size"
 dmSize = "size"
 "WNDCLASSEXW.lpszClassName" = "text"
@@ -635,6 +638,8 @@ dataOf = { of = "GetWindowLongPtrW", parameters = { arg0 = "as:u64" } }
 SetParent = { status = "none", result = "nullable_handle:HWND", parameters = { arg1 = "nullable" } }
 GetAncestor = { status = "none", result = "nullable_handle:HWND" }
 GetParent = { status = "none", result = "nullable_handle:HWND" }
+ShutdownBlockReasonCreate = { status = "none", parameters = { arg1 = "wide_text" } }
+ShutdownBlockReasonDestroy = { status = "none" }
 PeekMessageW = { status = "none", blocking = "", parameters = { arg0 = "handle:MSG", arg1 = "null" } }
 TranslateMessage = { status = "none", parameters = { arg0 = "handle:MSG" } }
 DispatchMessageW = { parameters = { arg0 = "handle:MSG" } }
@@ -924,25 +929,23 @@ sdk-header = ["windows.h", "dwrite.h"]
 symbols = [
 	"DWriteCreateFactory", "IDWriteFactory_CreateTextFormat", "IDWriteFactory_CreateTextLayout", "IDWriteTextFormat_SetWordWrapping",
 	"IDWriteTextFormat_SetTrimming", "IDWriteTextFormat_SetLineSpacing", "DWRITE_LINE_METRICS", "IDWriteFactory_CreateEllipsisTrimmingSign",
-	"releaseLayout", "IDWriteTextLayout_SetTrimming", "IDWriteTextLayout_SetWordWrapping", "IDWriteTextLayout_SetMaxWidth",
-	"IDWriteTextLayout_SetMaxHeight", "IDWriteTextLayout_GetMetrics", "IDWriteTextLayout_GetLineMetrics", "IDWriteFactory_GetSystemFontCollection",
-	"IDWriteFontCollection_FindFamilyName",
+	"releaseLayout", "IDWriteTextLayout_SetTrimming", "IDWriteTextLayout_SetMaxWidth", "IDWriteTextLayout_SetMaxHeight", "IDWriteTextLayout_GetMetrics",
+	"IDWriteTextLayout_GetLineMetrics", "IDWriteFactory_GetSystemFontCollection", "IDWriteFontCollection_FindFamilyName",
 ]
-
-[native.bindings.resources]
-# A text that changes often gets a new layout each time, so the one that keeps it lets go of it by hand and allocates nothing.
-IDWriteTextLayout = { types = ["IDWriteTextLayout *"], ownership = "borrowed" }
 
 [native.bindings.overrides]
 DWriteCreateFactory = { parameters = { arg2 = "out_handle:IDWriteFactory" } }
 IDWriteFactory_CreateTextFormat = { parameters = { arg1 = "wide_text", arg2 = "null", arg7 = "wide_text", arg8 = "out_handle:IDWriteTextFormat" } }
-IDWriteFactory_CreateTextLayout = { parameters = { arg1 = "buffer:arg2", arg6 = "out_handle:IDWriteTextLayout" } }
+IDWriteFactory_CreateTextLayout = { parameters = { arg1 = "buffer:arg2", arg6 = "out_view:ForeignWriteView" } }
 IDWriteFactory_CreateEllipsisTrimmingSign = { parameters = { arg2 = "out_handle:IDWriteInlineObject" } }
 IDWriteFactory_GetSystemFontCollection = { parameters = { arg1 = "out_handle:IDWriteFontCollection" } }
 IDWriteFontCollection_FindFamilyName = { parameters = { arg1 = "wide_text", arg2 = "out", arg3 = "out" } }
-releaseLayout = { of = "IDWriteTextLayout_Release", status = "none" }
-IDWriteTextLayout_GetMetrics = { parameters = { arg1 = "out" } }
-IDWriteTextLayout_GetLineMetrics = { status = "none", parameters = { arg1 = "nullable_raw_buffer", arg3 = "out" } }
+releaseLayout = { of = "IDWriteTextLayout_Release", status = "none", parameters = { arg0 = "view:ForeignWriteView" } }
+IDWriteTextLayout_SetTrimming = { parameters = { arg0 = "view:ForeignWriteView" } }
+IDWriteTextLayout_SetMaxWidth = { parameters = { arg0 = "view:ForeignWriteView" } }
+IDWriteTextLayout_SetMaxHeight = { parameters = { arg0 = "view:ForeignWriteView" } }
+IDWriteTextLayout_GetMetrics = { parameters = { arg0 = "view:ForeignWriteView", arg1 = "out" } }
+IDWriteTextLayout_GetLineMetrics = { status = "none", parameters = { arg0 = "view:ForeignWriteView", arg1 = "nullable_raw_buffer", arg3 = "out" } }
 
 [[native.bindings]]
 module = "Library.UI.RawDirect2D"
@@ -962,7 +965,8 @@ symbols = [
 HWND.module = "Library.UI.RawWin32"
 # Memory that GDI draws in, by its address.
 PixelAddress = { types = ["const void *"], ownership = "borrowed" }
-IDWriteTextLayout.module = "Library.UI.RawDirectWrite"
+# A text that changes often gets a new layout each time. It has only its address here, since an object for each would be allocated.
+IDWriteTextLayout = { types = ["IDWriteTextLayout *"], ownership = "borrowed" }
 # What draws into a window or a device context is a render target, and the brush of one color a brush. The header for C doesn't say so.
 D2DTarget = { types = ["ID2D1RenderTarget *", "ID2D1HwndRenderTarget *", "ID2D1DCRenderTarget *"], ownership = "counted", retain = "btrc__com_addref_call__", release = "btrc__com_release_call__" }
 D2DBrush = { types = ["ID2D1Brush *", "ID2D1SolidColorBrush *"], ownership = "counted", retain = "btrc__com_addref_call__", release = "btrc__com_release_call__" }
@@ -974,8 +978,9 @@ ID2D1Factory_CreateDCRenderTarget = { parameters = { arg2 = "out_handle:D2DTarge
 ID2D1DCRenderTarget_BindDC = { parameters = { arg1 = "as:u64", arg2 = "raw_buffer" } }
 ID2D1RenderTarget_CreateSolidColorBrush = { parameters = { arg2 = "null", arg3 = "out_handle:D2DBrush" } }
 ID2D1Bitmap_CopyFromMemory = { parameters = { arg1 = "null", arg2 = "as:u64" } }
+ID2D1RenderTarget_DrawBitmap = { parameters = { arg5 = "nullable_raw_buffer" } }
+ID2D1RenderTarget_DrawTextLayout = { parameters = { arg2 = "as:u64" } }
 ID2D1RenderTarget_CreateBitmap = { parameters = { arg2 = "nullable_raw_buffer", arg5 = "out_handle:ID2D1Bitmap" } }
-ID2D1RenderTarget_DrawBitmap = { parameters = { arg5 = "null" } }
 ID2D1RenderTarget_DrawRectangle = { parameters = { arg4 = "null" } }
 ID2D1RenderTarget_DrawRoundedRectangle = { parameters = { arg4 = "null" } }
 ID2D1RenderTarget_DrawEllipse = { parameters = { arg4 = "null" } }

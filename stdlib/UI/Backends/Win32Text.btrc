@@ -4,7 +4,7 @@
 
 import Library.Core.Collections.{Handle, HandleMap};
 import Library.Interop.Windows.WideString;
-import Library.UI.Backends.Win32Constants;
+import Library.UI.Backends.{Win32Constants, Win32TextLayout};
 import Library.Geometry.Rect;
 import Library.UI.ControlCatalog;
 import Library.UI.IconCatalog;
@@ -21,7 +21,6 @@ const i32 DWRITE_STYLE_NORMAL = 0;
 const i32 DWRITE_STRETCH_NORMAL = 5;
 const i32 DWRITE_WORD_WRAPPING_WRAP = 0;
 const i32 DWRITE_WORD_WRAPPING_NO_WRAP = 1;
-const i32 DWRITE_TRIMMING_GRANULARITY_CHARACTER = 1;
 const i32 DWRITE_LINE_SPACING_METHOD_UNIFORM = 1;
 /// The fonts of Windows 11 and of the versions before it, the best one first. Windows 10 has the second and the fourth.
 const string VARIABLE_FONT = "Segoe UI Variable Text";
@@ -41,8 +40,6 @@ const f64 ICON_GAP = 8.0;
 const f64 CHEVRON = 12.0;
 /// How many units of UTF-16 there is room for at first, enough for nearly every label.
 const i64 FIRST_UNITS = 256;
-/// Wider and higher than any text.
-const f32 ENDLESS = 1.0e6;
 /// The changes after which a label has another text to break.
 const u64 TEXT_BITS = PROP_BIT_TEXT | PROP_BIT_TITLE | PROP_BIT_FONT;
 
@@ -68,10 +65,10 @@ class SystemFont {
 		IDWriteTextFormat format = IDWriteFactory_CreateTextFormat(factory, utf8ToWideNullTerminated(family), weight, DWRITE_STYLE_NORMAL, DWRITE_STRETCH_NORMAL, f32(size), utf8ToWideNullTerminated(""));
 		// A label of Windows has lines of whole pixels, each as high as the font, and no room between them. So lines are evenly far
 		// apart, and the leading is 0.
-		IDWriteTextLayout line = IDWriteFactory_CreateTextLayout(factory, utf8ToWideNullTerminated("x").sliceTo(1), format, ENDLESS, ENDLESS);
+		TextLayout line = TextLayout.of(factory, utf8ToWideNullTerminated("x").sliceTo(1), format);
 		MemoryRange<DWRITE_LINE_METRICS> about = MemoryRange.allocate<DWRITE_LINE_METRICS>(1);
-		IDWriteTextLayout_GetLineMetrics(line, about, 1);
-		releaseLayout(line);
+		line.readLines(about);
+		line.release();
 		f64 lineHeight = Math.round(f64(about[0].height));
 		IDWriteTextFormat_SetLineSpacing(format, DWRITE_LINE_SPACING_METHOD_UNIFORM, f32(lineHeight), about[0].baseline);
 		self.format = format;
@@ -146,13 +143,13 @@ class SystemFonts {
 		return exists != 0;
 	}
 
-	/// `text` as DirectWrite sets it in `font`. Whoever keeps it calls `releaseLayout`.
-	IDWriteTextLayout layoutOf(string text, SystemFont font) {
+	/// `text` as DirectWrite sets it in `font`. Who keeps it calls `release`.
+	TextLayout layoutOf(string text, SystemFont font) {
 		if (self.units.length < text.length) {
 			self.units = MemoryRange.allocate<u16>(text.length * 2);
 		}
 		i64 length = writeWideText(text, self.units);
-		return IDWriteFactory_CreateTextLayout(self.factory, self.units.sliceTo(length), font.format, ENDLESS, ENDLESS);
+		return TextLayout.of(self.factory, self.units.sliceTo(length), font.format);
 	}
 
 	/// The person wants the texts `scale` times as large as usual. What was set before keeps its font.
@@ -199,7 +196,7 @@ class SetText {
 	private const SystemFonts fonts;
 	string text { get; private set; }
 	SystemFont font { get; private set; }
-	IDWriteTextLayout layout { get; private set; }
+	TextLayout layout { get; private set; }
 	private f64 width = f64(ENDLESS);
 	private f64 height = f64(ENDLESS);
 	private i64 lines = 1;
@@ -217,7 +214,7 @@ class SetText {
 
 	~SetText() {
 		try {
-			releaseLayout(self.layout);
+			self.layout.release();
 		} catch (IError ignored) {}
 	}
 
@@ -230,8 +227,8 @@ class SetText {
 		if (self.shows(text, font)) {
 			return;
 		}
-		IDWriteTextLayout next = self.fonts.layoutOf(text, font);
-		releaseLayout(self.layout);
+		TextLayout next = self.fonts.layoutOf(text, font);
+		self.layout.release();
 		self.layout = next;
 		self.text = text;
 		self.font = font;
@@ -242,7 +239,7 @@ class SetText {
 	}
 
 	private void measure() {
-		DWRITE_TEXT_METRICS size = IDWriteTextLayout_GetMetrics(self.layout);
+		DWRITE_TEXT_METRICS size = self.layout.size;
 		self.naturalWidth = Math.ceil(f64(size.width));
 		self.lines = i64(size.lineCount);
 	}
@@ -251,9 +248,9 @@ class SetText {
 		// Nothing breaks in a width that has room for the widest line.
 		f64 wanted = width >= self.naturalWidth ? f64(ENDLESS) : Math.max(1.0, width);
 		if (wanted != self.width) {
-			IDWriteTextLayout_SetMaxWidth(self.layout, f32(wanted));
+			self.layout.setWidth(wanted);
 			self.width = wanted;
-			self.lines = i64(IDWriteTextLayout_GetMetrics(self.layout).lineCount);
+			self.lines = i64(self.layout.size.lineCount);
 		}
 		return self.lines;
 	}
@@ -267,11 +264,11 @@ class SetText {
 		bool isCut = lines > shown;
 		f64 high = isCut ? f64(shown) * self.font.lineHeight + 0.5 : f64(ENDLESS);
 		if (isCut && !self.isTrimmed) {
-			IDWriteTextLayout_SetTrimming(self.layout, DWRITE_TRIMMING(DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0), self.font.ellipsis);
+			self.layout.cutWith(self.font.ellipsis);
 			self.isTrimmed = true;
 		}
 		if (high != self.height) {
-			IDWriteTextLayout_SetMaxHeight(self.layout, f32(high));
+			self.layout.setHeight(high);
 			self.height = high;
 		}
 	}
