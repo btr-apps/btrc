@@ -1,7 +1,7 @@
 # What plays, on the lock screen, in the desktop's media controls and for the media keys.
 [package]
 name = "Library.Audio.NowPlaying"
-stdlib = ["Library.Core", "Library.Audio", "Library.Audio.NowPlaying.Android", "Library.Audio.NowPlaying.Apple", "Library.Audio.NowPlaying.Web", "Library.Audio.NowPlaying.Windows", "Library.Commands", "Library.Interop.Android", "Library.Interop.WindowsRuntime", "Library.Net", "Library.System", "Library.System.DBus"]
+stdlib = ["Library.Core", "Library.Audio", "Library.Audio.NowPlaying.Android", "Library.Audio.NowPlaying.Apple", "Library.Audio.NowPlaying.Web", "Library.Audio.NowPlaying.Windows", "Library.Commands", "Library.Interop.Android", "Library.Interop.Web", "Library.Interop.WindowsRuntime", "Library.Net", "Library.System", "Library.System.DBus"]
 
 [[platform.modules]]
 module = "Library.Audio.NowPlaying.PlatformNowPlaying"
