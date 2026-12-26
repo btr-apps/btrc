@@ -17,6 +17,7 @@ import faulthandler
 import fcntl
 import functools
 import importlib
+import itertools
 import json
 import os
 import re
@@ -74,31 +75,40 @@ def end_with_runner() -> None:
 
 def end_all_of(folder: str | Path) -> None:
     """Ends what still runs from a folder of tests. A program on the simulator isn't a child of the command that started it."""
-    subprocess.run(["pkill", "-KILL", "-f", re.escape(str(folder))], check=False)
+    subprocess.run(["pkill", "-KILL", "-f", re.escape(str(folder)) + "/"], check=False)
 
 
 @contextlib.contextmanager
 def scratch():
-    """A folder for the temporary files of the tests, which is gone when this process ends. A process that is killed can't remove its
-    own, so the next one does it."""
-    kept = HOME / "scratch"  # has a link to each such folder, whose name is the number of its process
+    """Gives a function that makes a folder for the temporary files of one class of tests. All of them are gone when this process ends. A
+    process that is killed can't remove its own, so the next one does it."""
+    kept = HOME / "scratch"  # has a file for each such process, which is called by its number and names the folders
     kept.mkdir(parents=True, exist_ok=True)
-    for link in kept.iterdir():
-        if subprocess.run(["ps", "-p", link.name], stdout=subprocess.DEVNULL).returncode:
-            shutil.rmtree(link.readlink(), ignore_errors=True)
-            link.unlink(missing_ok=True)
-    folder, link = Path(tempfile.mkdtemp(prefix="btrc-")), kept / str(os.getpid())
-    link.unlink(missing_ok=True)
-    link.symlink_to(folder)
+    for left in kept.iterdir():
+        if subprocess.run(["ps", "-p", left.name], stdout=subprocess.DEVNULL).returncode:
+            for folder in left.read_text().splitlines():
+                shutil.rmtree(folder, ignore_errors=True)
+            left.unlink(missing_ok=True)
+    own, numbers = kept / str(os.getpid()), itertools.count()
+    own.write_text("")
+
+    def folder() -> Path:
+        while True:  # the name is short, because Chrome puts a socket there, whose path has at most 107 bytes
+            with contextlib.suppress(FileExistsError):
+                (made := Path(tempfile.gettempdir(), f"{next(numbers):x}")).mkdir(mode=0o700)
+                with own.open("a") as file:
+                    print(made, file=file)
+                return made
 
     def end() -> None:
         for tests in list(RUNNING):
             with contextlib.suppress(ProcessLookupError):
                 os.killpg(tests, signal.SIGKILL)
-        end_all_of(folder)
-        shutil.rmtree(folder, ignore_errors=True)
-        if not folder.exists():
-            link.unlink(missing_ok=True)
+        for made in own.read_text().splitlines():
+            if Path(made).exists():
+                end_all_of(made)
+                shutil.rmtree(made, ignore_errors=True)
+        own.unlink()
 
     before = signal.signal(signal.SIGTERM, lambda *_: (end(), os._exit(128 + signal.SIGTERM)))
     try:
@@ -525,8 +535,9 @@ def main(words: list[str]) -> int:
         while shutil.disk_usage(HOME).free < FREE:
             print(f"# {each} waits: the disk has only {shutil.disk_usage(HOME).free / 1e9:.1f} GB free", file=sys.stderr, flush=True)
             time.sleep(60)
-        with (logs / f"{each}.txt").open("w") as log, tempfile.TemporaryDirectory(prefix="", dir=folder, ignore_cleanup_errors=True) as own:
-            tests = child([*again, "tests", name, each], {"TMPDIR": own}, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT)
+        own = folder()
+        with (logs / f"{each}.txt").open("w") as log:
+            tests = child([*again, "tests", name, each], {"TMPDIR": str(own)}, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT)
             RUNNING.add(tests.pid)
             try:
                 late = tests.wait(LIMIT) < -1
@@ -536,7 +547,8 @@ def main(words: list[str]) -> int:
                 os.killpg(tests.pid, signal.SIGKILL)
             RUNNING.discard(tests.pid)
             tests.wait()
-            end_all_of(own)
+        end_all_of(own)
+        shutil.rmtree(own, ignore_errors=True)
         said = (logs / f"{each}.txt").read_text(errors="replace")
         lines = [json.loads(line[7:]) for line in said.splitlines() if line.startswith("RESULT ")]
         if late or not lines:

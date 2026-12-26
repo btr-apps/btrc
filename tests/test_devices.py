@@ -33,9 +33,9 @@ RUNNER = f"import sys, time; from tests.devices import suite; suite.child([sys.e
 SCRATCH = """import subprocess, sys, time
 from tests.devices import suite
 with suite.scratch() as folder:
-    (folder / "big").write_text("text")
-    suite.RUNNING.add(suite.child([sys.executable, "-c", "import time; time.sleep(90)", folder]).pid)
-    print(folder, flush=True)
+    (own := folder()).joinpath("big").write_text("text")
+    suite.RUNNING.add(suite.child([sys.executable, "-c", "import time; time.sleep(90)", own]).pid)
+    print(own, flush=True)
     time.sleep(90)
 """
 STORE = """import os, time, shared_store
@@ -106,11 +106,11 @@ class TestDevices(unittest.TestCase):
             killed, left = begin()
             with killed:
                 killed.kill()
-            self.assertTrue(left.exists())
-            last, own = begin()
+            (old := left / "old").touch()
+            last, own = begin()  # which can have the same name
             with last:
-                self.assertFalse(left.exists())
                 last.terminate()
+            self.assertFalse(old.exists())
             self.assertEqual((own.exists(), list(Path(home, "scratch").iterdir())), (False, []))
 
     def test_a_program_on_each_device(self):
