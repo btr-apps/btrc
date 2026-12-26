@@ -13,6 +13,10 @@ Version? platformVersion() {
 	return Version.parse(string.fromBytes(text.sliceTo(length)));
 }
 
+Version? platformKernel() {
+	return readKernelVersion();
+}
+
 i64? platformAndroidLevel() {
 	return i64(android_get_device_api_level());
 }

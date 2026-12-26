@@ -9,6 +9,15 @@ bool endsSoon(ChildProcess child) {
 	return child.waitFor(20000) != null;
 }
 
+/// Ends `child`, so that closing it doesn't wait.
+void endNow(@closes ChildProcess child) {
+	try {
+		child.kill(Signal.SIGKILL);
+	} finally {
+		child.close();
+	}
+}
+
 void checkFound(Checks check, string own, Signal sig) {
 	ChildProcess child = Process.spawn(own, ["sleep", "60000"]);
 	try {
@@ -27,8 +36,7 @@ void checkFound(Checks check, string own, Signal sig) {
 			found.kill(sig);
 		});
 	} finally {
-		child.kill(Signal.SIGKILL);
-		child.close();
+		endNow(child);
 	}
 }
 
@@ -43,8 +51,7 @@ void checkOtherProgram(Checks check) {
 		found?.kill(Signal.SIGKILL);
 		check.that(endsSoon(shell), "a process that runs another program gets the signal");
 	} finally {
-		shell.kill(Signal.SIGKILL);
-		shell.close();
+		endNow(shell);
 	}
 }
 

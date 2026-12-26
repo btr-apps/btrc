@@ -15,6 +15,10 @@ const string PRETTY_NAME = "PRETTY_NAME=";
 	return null;
 }
 
+Version? platformKernel() {
+	return readKernelVersion();
+}
+
 @inline i64? platformAndroidLevel() {
 	return null;
 }

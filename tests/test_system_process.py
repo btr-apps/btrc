@@ -40,6 +40,7 @@ import Library.System.OtherProcess;
 import Library.System.Path;
 import Library.System.Process;
 import Library.System.ProcessMetrics;
+import Library.System.Signal;
 import Library.System.Terminal;
 import ProcessTool.RawSignal;
 
