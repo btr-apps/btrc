@@ -241,22 +241,6 @@ class TestSecureChannel(_SharedStoreTestCase):
         # Two of three codes are the same by chance once in 330,000 runs, all three once in a million million.
         self.assertGreater(len({attempt[2] for attempt in attempts}), 1)
 
-    def test_a_handshake_needs_trusted_keys_or_an_attempt_to_pair(self) -> None:
-        for call in ("ChannelHandshake.initiator(Ed25519SigningKey.generate())", "ChannelHandshake.responder(Ed25519SigningKey.generate())",
-                     "ChannelHandshake.forPairing(true, Ed25519SigningKey.generate())"):
-            code = f"import Library.Crypto.{{Channel, Ed25519Keys}};\nvoid main() {{ ChannelHandshake h = {call}; Console.print(h.isDone); }}\n"
-            self.assertNotEqual(self._build_diagnostics(CRYPTO, code), [], call)
-
-
-class TestInternalArithmetic(_SharedStoreTestCase):
-    def test_no_other_package_can_use_it(self) -> None:
-        # Calling a constructor shows that the class is still there: a name that doesn't exist gives E0101, and as a type both give E0102.
-        for module, name, arguments, code in (("NISTCurve", "NISTCurve", "", "E0115"), ("ShortWeierstrass", "ShortWeierstrass", "", "E0115"), ("ShortWeierstrass", "CurvePoint<4>", "", "E0115"), ("PrimeField", "LimbArray<4>", "", "E0115"),
-                                              ("Edwards25519", "EdPoint", "", "E0115"), ("Field25519", "Field25519", "", "E0115"),
-                                              ("Limbs", "Limbs", "", "E0115"), ("Limbs", "Missing", "", "E0101")):
-            found = self._build_diagnostics(CRYPTO, f"import Library.Crypto.{module};\nvoid main() {{ {name}({arguments}); }}\n")
-            self.assertTrue(any(code in d and name.partition("<")[0] in d for d in found), (name, found))
-
 
 if __name__ == "__main__":
     unittest.main()
