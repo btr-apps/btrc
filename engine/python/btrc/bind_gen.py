@@ -12,7 +12,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from . import (bind_cb, bind_checks, bind_emit, bind_headers, bind_load, bind_structs, bind_views, conventions, jobs,
-               reader, templates, tools)
+               reader, tools)
 from .bind_classify import Classifier
 from .bind_com import c_name
 from .bind_emit import emit_module  # noqa: F401
@@ -141,6 +141,12 @@ def resolve_inputs(root: str, entry: dict, loaded, target: str = "") -> tuple[
     return files, convs, absent, [f"{entry['module']}: {why}" for why in wrong], other if other != target else ""
 
 
+def not_for(run, target: str, why: str) -> str:
+    """Says that this computer has no headers of the target: its compiler is for another system, and so is the SDK."""
+    cc = f"{' '.join(run.inputs.cc)} makes no programs for it" if run.inputs.cc else run.no_compiler()
+    return f"the headers of {target} can't be read, because {cc}: {why}"
+
+
 def sdk_note(target: str, other: str) -> str:
     """Says after an error of the headers which ones were there."""
     sdk = os.environ.get("SDKROOT", "")
@@ -151,43 +157,36 @@ def sdk_note(target: str, other: str) -> str:
 def read_c(job: dict, conv: conventions.Convention, type_ranges: dict, bool_type: str,
            seen: tuple[dict, dict], statements: dict | None) -> tuple[conventions.Convention, RawUnit]:
     """Reads the headers of a job as the C compiler for its target does. Without that one, another compiler reads the
-    target's SDK. If only the SDK of another system is there, a header that needs one is read as that system's compiler
-    does: a program can be checked with it, not built."""
+    target's SDK. If only the SDK of another system is there, a header can have nothing from one."""
     target, other = job["target"], job["other"]
     wanted = {*job["symbols"], *(each["name"] for each in job["extras"].get("delegates", ()))}  # no C header has one
     named = set(re.findall(r"\w+", json.dumps([job["extras"], job["overrides"]])))
-    needs, own = any(is_sdk for _, is_sdk, _ in job["files"]), [*job["quote_dirs"], *job["search_dirs"]]
-    for system in (*[target][:not (other and needs)], *filter(None, [other])):
-        loaded, sources = jobs.language({**job, "target": system}), []
-        flags = job["flags"] if system == target else templates.load(loaded, system).flags_for("")
-        # Another compiler defines the macros of this computer, which only the table of its own target names.
-        native = job["native"] if system == target else not os.environ.get("SDKROOT")
-        tables = loaded.targets if native else jobs.language({**job, "target": ""}).targets | loaded.targets
-        compiler = conv.compiled_for(tables, system, flags, other * (system == other),
-                                     job["processor"] * (system == target))
-        folders = [part for d in job["quote_dirs"] for part in ("-iquote", d)]
-        folders += [part for d in job["search_dirs"] for part in ("-isystem", d)]
-        if not native:
-            flags = compiler.command[1:]
-            folders += bind_headers.sdk_flags(compiler, job["cc"], system == (other or target))
-        try:
-            made = bind_headers.read_files(
-                replace(compiler, command=(job["cc"], *flags, *folders)), job["files"], wanted, named, sources,
-                type_ranges, bool_type, statements)
-            for source in sources if job.get("inside") else ():
-                stays_inside(source, job["inside"])
-            return made
-        except BindingError as err:
-            missing = isinstance(err, conventions.MissingHeader)
-            if system == other or not (other and missing):
-                said = str(err)
-                if missing and said.startswith(bind_headers.MANIFEST):  # it has the name of a file, and the line in it
-                    name, is_sdk, _ = job["files"][int(said.split(":")[1]) - 1]
-                    said = f"cannot locate {'sdk-' * is_sdk}header '{name}'"
-                raise BindingError(said + sdk_note(target, other)) from None
-        finally:
-            for source in sources:
-                note_files(source, [Path(each).resolve() for each in own], [name for name, *_ in job["files"]], seen)
+    own, sources = [*job["quote_dirs"], *job["search_dirs"]], []
+    loaded, flags = jobs.language({**job, "target": target}), job["flags"]
+    # Another compiler defines the macros of this computer, which only the table of its own target names.
+    tables = loaded.targets if job["native"] else jobs.language({**job, "target": ""}).targets | loaded.targets
+    compiler = conv.compiled_for(tables, target, flags, job["processor"])
+    folders = [part for d in job["quote_dirs"] for part in ("-iquote", d)]
+    folders += [part for d in job["search_dirs"] for part in ("-isystem", d)]
+    if not job["native"]:
+        flags = compiler.command[1:]
+        folders += bind_headers.sdk_flags(compiler, job["cc"], not other)
+    try:
+        made = bind_headers.read_files(
+            replace(compiler, command=(*job["cc"], *flags, *folders)), job["files"], wanted, named, sources,
+            type_ranges, bool_type, statements)
+        for source in sources if job.get("inside") else ():
+            stays_inside(source, job["inside"])
+        return made
+    except BindingError as err:
+        said = str(err)
+        if isinstance(err, conventions.MissingHeader) and said.startswith(bind_headers.MANIFEST):
+            name, is_sdk, _ = job["files"][int(said.split(":")[1]) - 1]  # it has the name of a file, and the line in it
+            said = f"cannot locate {'sdk-' * is_sdk}header '{name}'"
+        raise BindingError(said + sdk_note(target, other)) from None
+    finally:
+        for source in sources:
+            note_files(source, [Path(each).resolve() for each in own], [name for name, *_ in job["files"]], seen)
 
 
 def stays_inside(source: bind_headers.Source, root: str) -> None:
@@ -291,8 +290,7 @@ def run_bind_job(job: dict) -> bytes:
     # An OSError isn't among them: the store would give it back after the disk is all right again.
     except (BindingError, reader.LanguageError, ValueError, IndexError, KeyError) as err:
         name = f"{job['module']}: " if isinstance(err, BindingError) else ""
-        note = sdk_note(job["target"], job["other"]) if conv and conv.foreign else ""
-        made = {"diagnostics": stated([f"{name}{err}{note}"])}
+        made = {"diagnostics": stated([f"{name}{err}"])}
     return json.dumps({**made, "files": {str(path): each for path, each in read.items()},
                        "absent": [str(path) for path in absent]}).encode()
 
@@ -331,11 +329,11 @@ def bind_entry(run, root: str, _, host: str, entry_json: str):
     mod_name = entry["module"]
     if "declarations" in entry:  # what `btrc-build bind` wrote from the headers, which can be on another computer
         entry |= {"header": [], "sdk-header": []}
-    if entry.get("sdk-header") or entry.get("header") or entry.get("sdk-jar"):
+    if reads := entry.get("sdk-header") or entry.get("header") or entry.get("sdk-jar"):
         yield [("sdkroot",)]
     if (entry.get("sdk-header") or entry.get("header") or "declarations" in entry) and run.inputs.cc is None:
-        why = f"{mod_name}: {run.no_compiler()}, and a binding's headers are read with the one that builds the program"
-        return {"diagnostics": stated([why], "E0147")}
+        why = f"{run.no_compiler()}, and a binding's headers are read with the one that builds the program"
+        return {"diagnostics": stated([why + f". {run.advice}" * run.foreign], "E0147")}
     yield [("compiler",)]  # another one can have other macros and other headers
     run.settle()  # the job runs it
     known = conventions.load_surface(run.language).part("host", "targets").split(",")
@@ -346,8 +344,12 @@ def bind_entry(run, root: str, _, host: str, entry_json: str):
     digests = yield [("file", p) for p in paths + absent]
     if wrong:
         return {"diagnostics": stated(wrong), "deps": paths, "absent": absent}
-    [compiler] = (yield [("toolchain",)]) if run.compiles and run.foreign else [{}]
-    native = compiler.get("ok", not run.foreign)
+    [compiler] = (yield [("toolchain",)]) if run.probe and run.foreign and run.inputs.cc and reads else [{}]
+    if native := compiler.get("ok", not run.foreign):
+        other = ""  # the compiler itself finds the target's headers
+    elif other and any(is_sdk for _, is_sdk, _ in files):
+        return {"diagnostics": stated([not_for(run, target, compiler.get("why") or run.advice)], "E0147"),
+                "deps": paths, "absent": absent}
     job = job_of(run, root, entry, target, (files, convs, other), native)
     bkey = key("bind", run.identity, run.tools[2], native, host, run.inputs.processor, run.flags, mod_name, entry_json,
                [rel for rel, _ in convs], digests, job["search_dirs"], job["quote_dirs"],
@@ -410,8 +412,8 @@ def shared_classes(run, root: str, entries: dict, entry: dict):
 
 
 def bindings(run, root: str):
-    """What makes each binding module of a package, and the modules that its platform files are. The package that is
-    built has all of its bindings made. One of another package is made for the first module that imports it."""
+    """What makes each binding module of a package, and the modules that its platform files are. A module is made for
+    the first one that imports it, and all of those in the package that is built."""
     surf = conventions.load_surface(run.language)
     host = active_os(surf, run.target.name)
     found, libraries, files = yield [("manifest", root), ("libraries", root), ("files", root)]
@@ -431,12 +433,7 @@ def bindings(run, root: str):
         entry["shares"], more = yield from shared_classes(run, root, entries, entry)
         entries[path], shares[path] = [name, host, json.dumps(entry, sort_keys=True)], [*entry["shares"]]
         wrong += more
-    diagnostics = found["diagnostics"] + stated(wrong)
-    if root == run.package:
-        made = yield [("bind entry", root, *each) for each in entries.values()]
-        diagnostics += [each for one in made for each in one["diagnostics"]]
-        entries = {path: entries[path] for path, one in zip(entries, made) if "digest" in one}
-    return {"entries": entries, "shares": shares, "names": names, "diagnostics": diagnostics}
+    return {"entries": entries, "shares": shares, "names": names, "diagnostics": found["diagnostics"] + stated(wrong)}
 
 
 def link_flags(run):

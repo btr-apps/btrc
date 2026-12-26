@@ -104,7 +104,7 @@ CaseLabel labelVariant<O>(@matches TypeName<O> type, @memberOf(type) Field<O> va
 CaseLabel labelPayload<O>(@matches TypeName<O> type, @memberOf(type) Function<O> variant,
 	@binds(variant) Binding bindings, @variant Number tag);
 
-/// Matches a number, a constant that is one, or a text in quotes.
+/// Matches a number, a text in quotes, or a constant that is one of these.
 @irreducible("value")
 CaseLabel labelValue<T : caseValue>(@matches T value);
 

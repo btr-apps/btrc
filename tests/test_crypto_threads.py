@@ -115,13 +115,12 @@ void main() {{
 # What a connection has for its records moves between threads with it, and each time only one of them has it.
 SECRETS = """import Library.Core.Concurrency.{Atomic, JobQueue};
 import Library.Core.Time.{Clock, Duration};
-import Library.Crypto.{AESGCM, BLAKE2b, BLAKE2s, ChaCha20, Channel, Digest, Ed25519Keys, HMAC, KeyPair, Legacy, NISTCurve, Poly1305, SHA3, SecretStream, SystemRandom, X25519};
+import Library.Crypto.{AEAD, AESGCM, BLAKE2b, BLAKE2s, ChaCha20, Channel, Digest, Ed25519Keys, HMAC, KeyPair, Legacy, NISTCurve, Poly1305, SHA3, SecretStream, SystemRandom, X25519};
 
 /// One of everything that holds a secret and wipes it at its end.
 class Secrets {
-	private const AESGCMKey key = AESGCMKey(SystemRandom.bytes(32));
-	private const AESGCMScratch aes = AESGCMScratch();
-	private const ChaCha20Poly1305Scratch chacha = ChaCha20Poly1305Scratch();
+	private AEAD? cipher = AESGCM(SystemRandom.bytes(32));
+	private AEAD? other = ChaCha20Poly1305(SystemRandom.bytes(32));
 	private const Poly1305 poly = Poly1305(SystemRandom.bytes(32));
 	private const KeyPair pair = X25519.generateKeyPair();
 	private const HMAC mac = HMAC(HashAlgorithm.SHA384, SystemRandom.bytes(32));
@@ -140,8 +139,8 @@ class Secrets {
 	}
 
 	@noThrow @send void close() {
-		self.aes.wipe();
-		self.chacha.wipe();
+		self.cipher = null;
+		self.other = null;
 		self.poly.wipe();
 		self.pair.wipe();
 		self.push.close();

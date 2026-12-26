@@ -1,0 +1,36 @@
+//! DesktopEntry: what a desktop on Linux wants to know of an app, by the Desktop Entry Specification of freedesktop.org. The file is
+//! `share/applications/<identifier>.desktop`, beside the folder of the program.
+
+import AppFacts.AppFacts;
+
+/// What makes an argument of `Exec` need quotes.
+const string RESERVED = " \t\n\"'\\><~|&;$*?#()`";
+
+/// The entry of an app whose program the desktop starts as `program`, a name in PATH or a whole path. With many windows it has the action
+/// "New Window", which starts the program with `--new-window`. Without, it says so, and then the desktop offers none.
+public string writeDesktopEntry(AppFacts app, string program) {
+	string start = argumentOf(program);
+	Vector<string> lines = [
+		"[Desktop Entry]", "Type=Application", "Version=1.5", f"Name={valueOf(app.name)}", f"Exec={start}", f"Icon={app.identifier}",
+		f"StartupWMClass={app.identifier}", f"SingleMainWindow={!app.hasManyWindows}",
+	];
+	if (app.hasManyWindows) {
+		lines.extend(["Actions=new-window;", "", "[Desktop Action new-window]", "Name=New Window", f"Exec={start} --new-window"]);
+	}
+	return string.join(lines, "\n") + "\n";
+}
+
+/// A text as a value has it.
+string valueOf(string text) {
+	return text.replace("\\", "\\\\").replace("\n", "\\n").replace("\t", "\\t").replace("\r", "\\r");
+}
+
+/// An argument of `Exec`, where a percent sign begins a code of the desktop.
+string argumentOf(string text) {
+	bool needsQuotes = false;
+	for (i64 i = 0; i < text.length; i += 1) {
+		needsQuotes = needsQuotes || RESERVED.contains(text.slice(i, i + 1));
+	}
+	string escaped = text.replace("%", "%%").replace("\\", "\\\\").replace("\"", "\\\"").replace("`", "\\`").replace("$", "\\$");
+	return valueOf(needsQuotes ? f"\"{escaped}\"" : escaped);
+}

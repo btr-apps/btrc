@@ -2,8 +2,10 @@
 
 Such a field is const, or private and assigned only by its type's constructors, and these use `self` for
 nothing else, so that no other code sees the object before it is whole. A file has all the code that can
-name its private fields, so its parse says which these are. What is read from one stays the same whatever a
-program calls or stores: bounds.py keeps its proofs, and loop_reads.py has a loop read it once.
+name its private fields, so its parse says which these are. A property without code, such as
+`{ get; private set; }`, is a private field under another name, unless a class of the program replaces it.
+What is read from a fixed field stays the same whatever a program calls or stores: bounds.py keeps its proofs,
+and loop_reads.py has a loop read it once.
 """
 
 
@@ -90,12 +92,18 @@ def settled_default(language: Language, node: list) -> str | None:
         else None
 
 
+def is_literal(language: Language, node: list) -> bool:
+    """Whether a default value is a number or a text in quotes, or a word such as `true`: it can stand at the call."""
+    takes = {each.takes for each in language.grammar.patterns[node[1]][0].parameters}
+    return takes <= {"Number", "Character", "String"} and settled_default(language, node) == ""
+
+
 def imported(path: str):
-    """The names that the modules which a module can use declare, and what is harmless of those."""
+    """The names that the modules which a module can use declare, and what is harmless of those and of its own."""
     [scope] = yield [("scope", path)]
     others = yield [("declarations", other) for other in scope["visible"]]
-    found = yield [("harmless", other) for other in scope["visible"]]
-    return {label.rpartition(".")[2] for each in others for label, *_ in each}, set().union(*found)
+    own, *found = yield [("harmless", other) for other in (path, *scope["visible"])]
+    return {label.rpartition(".")[2] for each in others for label, *_ in each}, set().union(*found), {*own}
 
 
 def harmless(run, path: str):
@@ -133,7 +141,7 @@ def fixed_fields(types, type) -> dict:
 
 
 def mark(language: Language, declared: list[dict], types: dict[str, dict], functions: dict[str, list],
-         others: set[str], safe: set[str]) -> None:
+         others: set[str], safe: set[str], mine: set[str]) -> None:
     """Adds to each class and structure of a file its fixed fields, each with whether its parts are fixed too, and
     those that code asks about: see intervals.place_key.
     And to its functions whether a getter gives nothing else, and whether an inline one reads nothing else of an
@@ -143,7 +151,8 @@ def mark(language: Language, declared: list[dict], types: dict[str, dict], funct
     make an object either. One
     that reads a module's constant isn't, since that can be a structure with operators of its own. A structure
     is immutable if all its fields are fixed and it has no @mut method, so that only an assignment to its place
-    changes it. A function also gets the numbers of its parameters whose default values run no code."""
+    changes it. A function also gets the numbers of its parameters whose default values run no code, and whether it is
+    one of those in `mine` that are harmless, so that changes.py says of a call what `safe` says of it here."""
     assigned = {name for each in declared for name in each["mentions"].get("Assigned", ())}
     here = {each["declares"]["name"] for each in declared}
     asked = {name for each in declared for name in each["mentions"].get("Asked", ())}
@@ -153,6 +162,10 @@ def mark(language: Language, declared: list[dict], types: dict[str, dict], funct
         members.setdefault(split(each["owner"] or "")[0], []).append((each, {*each["mentions"].get("Self", ())}))
     for word, type in (*types.items(), ("", {"fields": (), "functions": functions, "reference_counted": False})):
         names, own = {name for name, *_ in type["fields"]}, members.get(word, ())
+        # The properties without code that no class replaces, each with whether only this file can assign it.
+        stored = {name: all(each["access"] == "private" for each in found if each["accessor"] == "set")
+                  for name, found in type["functions"].items()
+                  if all(each.get("backing") and not each.get("virtual") for each in found)}
         consts = type.get("consts", ())
         for each, used in own:
             mentions, static = each["mentions"], {*each["mentions"].get("Static", ())}
@@ -166,20 +179,23 @@ def mark(language: Language, declared: list[dict], types: dict[str, dict], funct
                         type["reference_counted"] and function.get("object")):
                     function["alone"] = plain
         if type["reference_counted"] is False or type["extends"] or any(
-                each["declares"].get("constructor") and not used <= {".", *names} for each, used in own):
+                each["declares"].get("constructor") and not used <= {".", *names, *stored} for each, used in own):
             continue
+        called = {name: name.split(".")[1] if "." in name else name for name in names}  # by what code calls them
         fixed = type["fixed"] = {
-            name: name in consts or f"{name}[]" not in assigned for name, _, access, _, weak in type["fields"]
-            if not weak and (name in consts or access == "private" and name not in assigned)}
-        if counted := sorted(asked & fixed.keys()):
+            name: name in consts or f"{called[name]}[]" not in assigned for name, _, access, _, weak in type["fields"]
+            if not weak and (name in consts or access == "private" and called[name] not in assigned
+                             and stored.get(called[name], called[name] == name))}
+        if counted := sorted(name for name in fixed if called[name] in asked):
             type["asked"] = counted
         whole = {name for name in fixed if fixed[name]}
+        steady = whole | {called[name] for name in whole}
         if type["reference_counted"] is None and whole == names and not any(
                 each.get("mutating") for functions in type["functions"].values() for each in functions):
             type["immutable"] = True
         for each, used in own:
-            alone = used == {*each["mentions"].get("Member", ())} <= whole
-            copied = (type["reference_counted"] or type.get("immutable")) and used - {"."} <= whole == names
+            alone = used == {*each["mentions"].get("Member", ())} <= steady
+            copied = (type["reference_counted"] or type.get("immutable")) and whole == names and used <= {".", *steady}
             for function in type["functions"].get(each["declares"]["name"], ()):
                 if function["n"] == each["n"] and not function.get("virtual"):
                     function.update({key: True for key, holds in (
@@ -190,7 +206,9 @@ def mark(language: Language, declared: list[dict], types: dict[str, dict], funct
     for each in declared:
         made, word = each["declares"], split(each["owner"] or "")[0]
         inside = functions if not word or made.get("constructor") else types.get(word, {}).get("functions", {})
-        for function in inside.get(made["name"], ()) if made.get("constants") else ():
-            if function["n"] == each["n"]:
+        for function in inside.get(made["name"], ()):
+            if function["n"] == each["n"] and made.get("constants"):
                 function["settled"] = [index for index, said in zip(made["defaults"], made["constants"])
                                        if said == "" or said in cases]
+            if each["label"] in mine:
+                function["harmless"] = True
