@@ -52,6 +52,31 @@ class Threads(Programs):
             self.assertIn("closure in 'main' forbids 'sharedMut', reached 'sharedMut' via main", found)
         self.prints(["3"], "var a = spawn(() => Shared.LIMIT);", "Console.print(a.join());", before=shared)
 
+    def test_a_const_field_that_any_thread_can_use(self):
+        """A list of objects with such a field leads to nothing that another thread could change, so a task can fill it.
+        It can't if the field gets another object, or has one that is for one thread."""
+        before = """
+        class Progress { public const Atomic<i64> blocks = Atomic<i64>(0); public Progress() {} }
+        class Link { public const Progress progress = Progress(); public Link() {} }
+        i64 run(Link link) {
+            Task<i64> task = spawn(() => {
+                Vector<Link> all = [link];
+                all.push(link);
+                for each in all { each.progress.blocks.add(1); }
+                return all.length;
+            });
+            link.progress.blocks.add(1);
+            return task.join();
+        }
+        """
+        self.prints(["2 3"], "Link link = Link();", "i64 length = run(link);",
+                    'Console.print(f"{length} {link.progress.blocks.get()}");', before=before)
+        for was, wanted in (("const Progress progress", "Progress progress"),
+                            ("const Atomic<i64> blocks", "i64 count = 0; public const Atomic<i64> blocks")):
+            with self.subTest(wanted):
+                found = self.reports_code("E0136", "Console.print(run(Link()));", before=before.replace(was, wanted))
+                self.assertIn("another thread can use 'link' too", found)
+
     def test_threads_can_count_with_the_same_static_cell(self):
         self.prints(["1", "true"], "Task<i64> a = spawn(tables);", "Task<i64> b = spawn(() => i64(numbers()));", "Console.print(a.join());",
                     "Console.print(b.join() > 0);", before="""

@@ -65,7 +65,8 @@ def alone(checker, declaration: Core) -> Local | None:
 def shares(checker, name: str, seen: tuple[str, ...] = (), inside: bool = True) -> bool:
     """Whether code that is given a value of a type can reach something with it that other threads
     could change: an object, but for text and one that all it can do with is @send, or a closure
-    that isn't. `inside` asks for a type argument, and what such a function takes or returns, too."""
+    that isn't. A const field is as safe as what is in it. `inside` asks for a type argument, and
+    what such a function takes or returns, too."""
     types, wanted = checker.types, checker.language.box_effects
     if name in seen or name in checker.language.texts or name not in types or not types[name].reference_counted:
         return False
@@ -91,9 +92,14 @@ def shares(checker, name: str, seen: tuple[str, ...] = (), inside: bool = True) 
                 if checker.table.hidden(checker.declared, member, access, type.shape["package"], type.name) or (
                         function and function.get("abstract") and not types[each].shape["abstract"]):
                     continue  # no one can use it, or the type has another function with the code for it
-                if function is None or not vouches(checker.language, function):
+                if function is None:
+                    if member not in type.shape.get("consts", ()) or shares(
+                            checker, type.fields[member][0], seen, inside):
+                        return True
+                elif vouches(checker.language, function):
+                    given += exclusive.passed(type, function)
+                else:
                     return True
-                given += exclusive.passed(type, function)
     return inside and any(shares(checker, each, seen) for each in given)
 
 
