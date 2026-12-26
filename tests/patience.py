@@ -13,21 +13,22 @@ class Patience:
 
     def __init__(self, store: str | Path, build: Path | None = None, seconds: int = 300):
         self.store, self.build, self.seconds = Path(store), build, seconds
-        self.last, self.end = 0, time.monotonic() + seconds
+        self.end = time.monotonic() + seconds
 
-    def built(self) -> int:
-        """When the last file came."""
-        last = 0
+    def quiet(self) -> float:
+        """How many seconds ago the last file came."""
+        last = 0.0
         for each in (*self.store.glob("*/*"), *(self.build.rglob("*") if self.build else ())):
             with contextlib.suppress(FileNotFoundError):
-                last = max(last, each.stat().st_mtime_ns)
-        return last
+                last = max(last, each.stat().st_mtime)
+        return time.time() - last
 
     def is_over(self) -> bool:
         if time.monotonic() < self.end:
             return False
-        before, self.last, self.end = self.last, self.built(), time.monotonic() + self.seconds
-        return before == self.last
+        rest = self.seconds - self.quiet()
+        self.end = time.monotonic() + rest
+        return rest <= 0
 
 
 def next_message(messages: queue.Queue, environment: dict[str, str]):
