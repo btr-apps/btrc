@@ -20,7 +20,7 @@ def main(words: list[str]) -> int:
         return 0
     if not words:
         for name in DEVICES:
-            print(f"{name:17}{device(name).missing() or 'here'}")
+            print(f"{name:20}{device(name).missing() or 'here'}")
         return 0
     print("usage: python3 -m tests.devices [run <device> <package> [arguments] | stop <device>]", file=sys.stderr)
     return 2

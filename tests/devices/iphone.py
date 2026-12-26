@@ -21,7 +21,7 @@ import sys
 import uuid
 from pathlib import Path
 
-from . import HOME, Device, alone, wait
+from . import HOME, Device, Streams, alone, through, wait
 
 NAME, MODEL = "btrc-devices-iphone", "com.apple.CoreSimulator.SimDeviceType.iPhone-17e"
 OLDEST = "17.0"  # the version of iOS that spec/targets/ios.btrd is for
@@ -81,7 +81,7 @@ def found() -> dict:
 
 
 class Simulator(Device):
-    target = "ios"
+    target, shares_files = "ios", True
 
     def missing(self) -> str:
         if sys.platform != "darwin":
@@ -106,24 +106,22 @@ class Simulator(Device):
     def stop(self) -> None:
         xcrun("simctl", "shutdown", NAME)
 
-    def run(self, program: Path, arguments: list[str], timeout: float, room: Path) -> tuple[int, str]:
-        variables = {"SIMCTL_CHILD_BTRC_ROOM": str(room), "SIMCTL_CHILD_DYLD_INSERT_LIBRARIES": str(self.entering())}
+    def run(self, program: Path, arguments: list[str], timeout: float, room: Path, streams: Streams, variables: dict[str, str]) -> int:
+        variables = {f"SIMCTL_CHILD_{name}": value for name, value in variables.items()} | {
+            "SIMCTL_CHILD_BTRC_ROOM": str(room), "SIMCTL_CHILD_DYLD_INSERT_LIBRARIES": str(self.entering())}
         if b"/UIKit.framework/UIKit" in program.read_bytes():
             with alone(HOME / "iphone/screen"):
-                return self.run_app(program, arguments, timeout, room, variables)
-        output = room.parent / "output"
-        with output.open("wb") as file, subprocess.Popen(
-                ["/usr/bin/xcrun", "simctl", "spawn", NAME, program, *arguments], stdin=subprocess.DEVNULL, stdout=file,
-                stderr=file, env=environment(**variables)) as process:
+                return self.run_app(program, arguments, timeout, room, streams, variables)
+        with through(["/usr/bin/xcrun", "simctl", "spawn", NAME, program, *arguments], streams, environment(**variables)) as process:
             try:
-                wait(lambda: process.poll() is not None, timeout, room, self.picture, lambda: text(output))
+                wait(lambda: process.poll() is not None, timeout, room, self.picture)
             except TimeoutError:  # the program isn't a child of `simctl`
                 process.kill()
                 subprocess.run(["/usr/bin/pkill", "-KILL", "-f", f"^{re.escape(str(program))}"], check=False)
                 raise
-        return process.returncode, re.sub(r"Child process terminated with signal \d+: .*\n\Z", "", text(output))
+        return process.returncode
 
-    def run_app(self, program: Path, arguments: list[str], timeout: float, room: Path, variables: dict) -> tuple[int, str]:
+    def run_app(self, program: Path, arguments: list[str], timeout: float, room: Path, streams: Streams, variables: dict) -> int:
         name = f"dev.btrc.test.{uuid.uuid4().hex[:12]}"
         app, output, go = room.parent / f"{program.name}.app", room.parent / "output", room.parent / "go"
         app.mkdir()
@@ -145,13 +143,14 @@ class Simulator(Device):
                 go.touch()
                 ended = []
                 try:
-                    wait(lambda: ended.extend(queue.control([], 1, 0)) or bool(ended), timeout, room, self.picture, lambda: text(output))
+                    wait(lambda: ended.extend(queue.control([], 1, 0)) or bool(ended), timeout, room, self.picture)
                 except TimeoutError:
                     os.kill(pid, signal.SIGKILL)
                     raise
             status = os.waitstatus_to_exitcode(ended[0].data)
-            return status if status >= 0 else 128 - status, text(output)
+            return status if status >= 0 else 128 - status
         finally:
+            streams.write(output.read_bytes())
             xcrun("simctl", "uninstall", NAME, name, check=False)
 
     def picture(self, file: Path) -> None:
@@ -165,10 +164,6 @@ class Simulator(Device):
                 source.write_text(ENTER)
                 subprocess.run([*clang(), "-dynamiclib", source, "-o", library], check=True, env=environment())
         return library
-
-
-def text(file: Path) -> str:
-    return file.read_bytes().decode(errors="replace")
 
 
 DEVICE = Simulator

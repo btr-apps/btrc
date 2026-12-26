@@ -13,6 +13,8 @@ needs it and stays on, because everyone shares it: only `stop` ends it. By hand:
 
     nix develop -c env PYTHONPATH=.:engine/python python3 -B -m tests.devices run android tests/system [arguments]
     nix develop -c env PYTHONPATH=.:engine/python python3 -B -m tests.devices stop android
+
+`tests/devices/suite.py` runs whole test files of this repository on a device.
 """
 
 from __future__ import annotations
@@ -22,6 +24,7 @@ import fcntl
 import importlib
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -31,13 +34,15 @@ import threading
 import time
 from collections.abc import Callable, Iterable
 from pathlib import Path
-from typing import NamedTuple
+from typing import BinaryIO, NamedTuple
 
 ROOT = Path(__file__).resolve().parents[2]
 HOME = Path(os.environ.get("BTRC_DEVICES_HOME") or Path.home() / ".cache/btrc/devices")
 DEVICES = {  # the module of each device
     "iphone": "iphone", "safari": "safari", "android": "android", "android-10": "android", "chrome": "chrome",
-    "chrome-swiftshader": "chrome"}
+    "chrome-swiftshader": "chrome", "chrome-one-thread": "chrome", "linux-arm64": "linux", "linux-arm64-glibc": "linux", "windows": "windows"}
+SIGNAL = re.compile(rb"(?m)^(Child process terminated with signal \d+: .*|Aborted|Segmentation fault|Killed|Terminated|Bus error|"
+                    rb"Illegal instruction|Floating point exception)( \(core dumped\))? *\n\Z")
 BUILD = """import json, os, sys
 from btrc.build import build
 made = build(sys.argv[1], sys.argv[2], os.cpu_count() or 1, target=sys.argv[3], processor=sys.argv[4])
@@ -46,7 +51,7 @@ print(json.dumps([made.executable, list(map(str, made.diagnostics)) or [made.why
 
 class Run(NamedTuple):
     exit: int                # as a shell gives it: 128 and the number of the signal for a program that a signal ended
-    output: str              # what it wrote to its output and its error output, in the order in which it came
+    output: str              # what it wrote to its output and its error output, in the order in which it came, except on Windows
     files: dict[str, bytes]  # what is in its folder at the end, but for the files that it was given and left alone
 
 
@@ -54,11 +59,24 @@ class Missing(RuntimeError):
     """The device isn't on this computer. The message says what is missing."""
 
 
+class Streams(NamedTuple):
+    """The input of a program, its output and its error output, as `subprocess` takes them."""
+    input: int | BinaryIO
+    output: int | BinaryIO
+    errors: int | BinaryIO
+
+    def write(self, data: bytes, errors: bool = False) -> None:
+        """For a device that brings the output of a program at its end."""
+        to = self.errors if errors and self.errors != subprocess.STDOUT else self.output
+        os.write(to if isinstance(to, int) else to.fileno(), data) if data else None
+
+
 class Device:
     """What each kind of device answers. Only `run` has no answer here."""
 
     target, processor = "", ""
     has_files = True  # whether a program there can read and write files
+    shares_files = False  # whether these are the files of this computer
 
     def __init__(self, name: str):
         self.name, self.home = name, HOME / name
@@ -96,8 +114,8 @@ class Device:
     def stop(self) -> None:
         """Shuts it down, for everyone who uses it."""
 
-    def run(self, program: Path, arguments: list[str], timeout: float, room: Path) -> tuple[int, str]:
-        """Runs a program whose folder is `room`: its exit status and its output."""
+    def run(self, program: Path, arguments: list[str], timeout: float, room: Path, streams: Streams, variables: dict[str, str]) -> int:
+        """Runs a program whose folder is `room`, with these variables in its environment, and returns its exit status."""
         raise NotImplementedError
 
 
@@ -127,8 +145,18 @@ def run_on(name: str, package: str | Path, arguments: Iterable = (), timeout: fl
         for file in files:
             (shutil.copytree if file.is_dir() else shutil.copy2)(file, room / file.name)
         given = contents(room)
-        status, output = here.run(program, [str(each) for each in arguments], timeout, room)
-        return Run(status, output, {at: data for at, data in contents(room).items() if given.get(at) != data})
+        output = Path(folder, "output")
+        with output.open("wb", buffering=0) as file:
+            try:
+                status = here.run(program, [str(each) for each in arguments], timeout, room,
+                                  Streams(subprocess.DEVNULL, file, subprocess.STDOUT), {})
+            except TimeoutError as error:
+                raise TimeoutError(f"it ran longer than {timeout:g} s. {error}\n{text(output)}") from None
+        return Run(status, text(output), {at: data for at, data in contents(room).items() if given.get(at) != data})
+
+
+def text(file: Path) -> str:
+    return file.read_bytes().decode(errors="replace")
 
 
 def contents(folder: Path) -> dict[str, bytes]:
@@ -163,12 +191,29 @@ def started(here: Device) -> None:
             here.start()
 
 
-def wait(ended: Callable[[], bool], timeout: float, room: Path, picture: Callable[[Path], None], said: Callable[[], str]) -> None:
+@contextlib.contextmanager
+def through(command: list, streams: Streams, variables: dict[str, str]):
+    """Starts a command that runs a program on the device, and passes its output on. That a signal ended the program isn't
+    part of the output, though the command says so in the last line: the exit status tells it."""
+    merged, pieces = streams.errors == subprocess.STDOUT, []
+    with subprocess.Popen(command, stdin=streams.input, stdout=subprocess.PIPE if merged else streams.output,
+                          stderr=subprocess.STDOUT if merged else subprocess.PIPE, env=variables) as process:
+        pipe = process.stdout if merged else process.stderr
+        reader = threading.Thread(target=lambda: pieces.extend(iter(lambda: pipe.read1(1 << 16), b"")), daemon=True)
+        reader.start()
+        try:
+            yield process
+        finally:
+            reader.join(10)
+            streams.write(SIGNAL.sub(b"", b"".join(pieces)), errors=True)
+
+
+def wait(ended: Callable[[], bool], timeout: float, room: Path, picture: Callable[[Path], None]) -> None:
     """Waits until a program has ended, and makes the pictures that it asks for: `picture` writes one to a file."""
     end, seen = time.monotonic() + timeout, set()
     while not ended():
         if time.monotonic() > end:
-            raise TimeoutError(f"it ran longer than {timeout:g} s. It wrote:\n{said()}")
+            raise TimeoutError("It wrote:")
         empty = {each for each in room.rglob("*.png") if each.stat().st_size == 0}
         for wanted in empty & seen:  # one that is empty at two looks isn't one that the program just writes itself
             new = wanted.with_suffix(".new")

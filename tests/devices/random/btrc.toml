@@ -1,0 +1,3 @@
+[package]
+name = "RandomDraws"
+stdlib = ["Library.Core", "Library.Crypto"]

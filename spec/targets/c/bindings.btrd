@@ -49,62 +49,73 @@ irreducible externFunctionCheck;
 
 @when(T, address)
 @emit("{type} {name}", name = "{name}", arg = "({cType})(uintptr_t){name}", abi = "{cType}",
-	objcArg = "(void *)(uintptr_t){name}", objcAbi = "void *", jniVal = "{{ .l = (jobject)(uintptr_t){name} }}")
+	objcArg = "(void *)(uintptr_t){name}", objcAbi = "void *", jniVal = "{{ .l = (jobject)(uintptr_t){name} }}", web = "\nbtrc__web_number__((double)(uintptr_t){name});")
 @include("stdint.h")
 irreducible externParam;
 
 @when(T, foreignFn)
 @emit("{type} {name}", name = "{name}", arg = "({cType})({name}.fn)", abi = "{cType}",
-	objcArg = "(void (*)(void))({name}.fn)", objcAbi = "void (*)(void)", jniVal = "{{ .j = 0 }}")
+	objcArg = "(void (*)(void))({name}.fn)", objcAbi = "void (*)(void)", jniVal = "{{ .j = 0 }}", web = "\nbtrc__web_number__((double)(uintptr_t){name}.fn);")
 irreducible externParam;
 
 @when(T, bool)
 @emit("{type} {name}", name = "{name}", arg = "({cType}){name}", abi = "{cType}",
-	objcArg = "{name}", objcAbi = "{type}", jniVal = "{{ .z = (jboolean)({name} ? 1 : 0) }}")
+	objcArg = "{name}", objcAbi = "{type}", jniVal = "{{ .z = (jboolean)({name} ? 1 : 0) }}", web = "\nbtrc__web_number__((double){name});")
 irreducible externParam;
 
 @when(T, f32)
 @emit("{type} {name}", name = "{name}", arg = "({cType}){name}", abi = "{cType}",
-	objcArg = "{name}", objcAbi = "{type}", jniVal = "{{ .f = (jfloat){name} }}")
+	objcArg = "{name}", objcAbi = "{type}", jniVal = "{{ .f = (jfloat){name} }}", web = "\nbtrc__web_number__((double){name});")
 irreducible externParam;
 
 @when(T, f64)
 @emit("{type} {name}", name = "{name}", arg = "({cType}){name}", abi = "{cType}",
-	objcArg = "{name}", objcAbi = "{type}", jniVal = "{{ .d = (jdouble){name} }}")
+	objcArg = "{name}", objcAbi = "{type}", jniVal = "{{ .d = (jdouble){name} }}", web = "\nbtrc__web_number__((double){name});")
 irreducible externParam;
 
 @when(T, i8)
 @emit("{type} {name}", name = "{name}", arg = "({cType}){name}", abi = "{cType}",
-	objcArg = "{name}", objcAbi = "{type}", jniVal = "{{ .b = (jbyte){name} }}")
+	objcArg = "{name}", objcAbi = "{type}", jniVal = "{{ .b = (jbyte){name} }}", web = "\nbtrc__web_number__((double){name});")
 irreducible externParam;
 
 @when(T, i16)
 @emit("{type} {name}", name = "{name}", arg = "({cType}){name}", abi = "{cType}",
-	objcArg = "{name}", objcAbi = "{type}", jniVal = "{{ .s = (jshort){name} }}")
+	objcArg = "{name}", objcAbi = "{type}", jniVal = "{{ .s = (jshort){name} }}", web = "\nbtrc__web_number__((double){name});")
 irreducible externParam;
 
 @when(T, u16)
 @emit("{type} {name}", name = "{name}", arg = "({cType}){name}", abi = "{cType}",
-	objcArg = "{name}", objcAbi = "{type}", jniVal = "{{ .c = (jchar){name} }}")
+	objcArg = "{name}", objcAbi = "{type}", jniVal = "{{ .c = (jchar){name} }}", web = "\nbtrc__web_number__((double){name});")
 irreducible externParam;
 
 @when(T, i64, u64)
 @emit("{type} {name}", name = "{name}", arg = "({cType}){name}", abi = "{cType}",
-	objcArg = "{name}", objcAbi = "{type}", jniVal = "{{ .j = (jlong){name} }}")
+	objcArg = "{name}", objcAbi = "{type}", jniVal = "{{ .j = (jlong){name} }}", web = "\nbtrc__web_number__((double){name});")
 irreducible externParam;
 
 @when(T, integer)
 @emit("{type} {name}", name = "{name}", arg = "({cType}){name}", abi = "{cType}",
-	objcArg = "{name}", objcAbi = "{type}", jniVal = "{{ .i = (jint){name} }}")
+	objcArg = "{name}", objcAbi = "{type}", jniVal = "{{ .i = (jint){name} }}", web = "\nbtrc__web_number__((double){name});")
 irreducible externParam;
 
 @when(T, struct) @when(T, 17)
 @emit("const {type} *{name}", name = "{name}", arg = "btrc__to_c__{type}__(*{name})", abi = "{cType}",
-	objcArg = "btrc__to_c__{type}__(*{name})", objcAbi = "{cType}")
+	objcArg = "btrc__to_c__{type}__(*{name})", objcAbi = "{cType}", web = "\nbtrc__web_bytes__((*{name}).rangeAddr, (*{name}).length);")
 irreducible externParam;
 @when(T, struct)
 @emit("{type} {name}", name = "{name}", arg = "btrc__to_c__{type}__({name})", abi = "{cType}",
-	objcArg = "btrc__to_c__{type}__({name})", objcAbi = "{cType}")
+	objcArg = "btrc__to_c__{type}__({name})", objcAbi = "{cType}", web = "\nbtrc__web_bytes__({name}.rangeAddr, {name}.length);")
+irreducible externParam;
+
+@when(T, object)
+@emit("{type} {name}", name = "{name}", arg = "({cType}){name}", abi = "{cType}",
+	objcArg = "{name}", objcAbi = "{type}", jniVal = "{{ .l = (jobject)(uintptr_t){name} }}", web = "\nbtrc__web_string__({name}, {name} == NULL ? NULL : (*{name}).start, {name} == NULL ? -1 : (*{name}).bytes);")
+@include("stddef.h", "stdint.h")
+irreducible externParam;
+@when(T, optional) @when(T, referenceCounted)
+@emit("{type} {name}", name = "{name}", arg = "({cType}){name}", abi = "{cType}",
+	objcArg = "{name}", objcAbi = "{type}", jniVal = "{{ .l = (jobject)(uintptr_t){name} }}", web = "\nbtrc__web_string__({name}, {name} == NULL ? NULL : (*{name}).start, {name} == NULL ? -1 : (*{name}).bytes);")
+@include("stddef.h", "stdint.h")
 irreducible externParam;
 
 @emit("{type} {name}", name = "{name}", arg = "({cType}){name}", abi = "{cType}",
@@ -364,12 +375,13 @@ irreducible externJni;
 @include("stddef.h", "stdint.h", "string.h")
 irreducible externJni;
 
+// Only a page has a browser to call. Elsewhere these functions are there so that the bindings can be checked.
 @when(R, void)
-@emit("#if defined(__wasm__)\n__attribute__((import_module(\"{moduleName}\"), import_name(\"{symbol}\")))\nextern {result} {name}__wasm__({parameters:, |void});\n#endif\n{result} {name}({parameters:, |void}) {{\n#if defined(__wasm__)\n\t{name}__wasm__({parameters.name:, });\n#else\n\t(void)\"{moduleName}.{symbol}\";\n#endif\n}}",
+@emit("{result} {name}({parameters:, |void}) {{\n\t(void)\"{kind} {owner}.{symbol} {given}\";\n}}",
 	declarations = "{result} {name}({parameters:, |void});")
 irreducible externWasm;
 
-@emit("#if defined(__wasm__)\n__attribute__((import_module(\"{moduleName}\"), import_name(\"{symbol}\")))\nextern {result} {name}__wasm__({parameters:, |void});\n#endif\n{result} {name}({parameters:, |void}) {{\n#if defined(__wasm__)\n\treturn {name}__wasm__({parameters.name:, });\n#else\n\t(void)\"{moduleName}.{symbol}\";\n\treturn ({result}){{ 0 }};\n#endif\n}}",
+@emit("{result} {name}({parameters:, |void}) {{\n\t(void)\"{kind} {owner}.{symbol} {given}\";\n\treturn ({result}){{ 0 }};\n}}",
 	declarations = "{result} {name}({parameters:, |void});")
 irreducible externWasm;
 

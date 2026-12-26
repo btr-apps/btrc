@@ -19,7 +19,7 @@ from unittest import mock
 
 from btrc import build
 from test_build import run_program
-from tests import native_sdks, real_headers
+from tests import devices, native_sdks, real_headers
 
 PROGRAM = Path(__file__).parent / "system"
 # What Wine does otherwise than Windows, where these pass.
@@ -62,12 +62,12 @@ class TestSystemChecks(unittest.TestCase):
     def passes(self, executable) -> None:
         self.check(run_program(executable, cwd=self.dir, encoding="utf-8", errors="replace"))
 
-    def check(self, done: subprocess.CompletedProcess, known: tuple[str, ...] = ()) -> None:
+    def check(self, done: subprocess.CompletedProcess, known: tuple[str, ...] = (), least: int = 100) -> None:
         """The program prints a line for each check that fails and, last, how many passed."""
         lines = done.stdout.splitlines()
         self.assertTrue(lines and " passed, " in lines[-1], done.stdout + done.stderr)
         self.assertEqual([line for line in lines if line.startswith("FAILED") and not line.startswith(known)], [])
-        self.assertGreater(int(lines[-1].split()[0]), 100, lines[-1])
+        self.assertGreater(int(lines[-1].split()[0]), least, lines[-1])
         for line in lines:
             if line.startswith("NOT TESTED: "):
                 real_headers.not_tested(f"{self.id()}: {line.removeprefix('NOT TESTED: ')}")
@@ -90,7 +90,15 @@ class TestSystemChecks(unittest.TestCase):
 
     def test_on_android(self):
         self.programs("android", "checks")
-        real_headers.not_tested(f"{self.id()}: built, but only Android can run it")
+
+    def test_on_phones(self):
+        for name in ("iphone", "android", "android-10"):
+            with self.subTest(name):
+                if why := devices.device(name).missing():
+                    real_headers.not_tested(f"{self.id()}: no {name} here: {why}")
+                    continue
+                done = devices.run_on(name, self.dir / "SystemChecks", timeout=600)
+                self.check(subprocess.CompletedProcess(name, done.exit, done.output, ""), least=60)
 
 
 if __name__ == "__main__":

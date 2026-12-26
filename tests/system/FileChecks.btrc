@@ -1,6 +1,6 @@
 //! Files, links and folders, with what each system does the same.
 
-import Library.System.{Directory, File, Path, ProcessMetrics};
+import Library.System.{Directory, Env, File, Path, ProcessMetrics, TargetOS};
 import SystemChecks.Checks;
 
 /// Works in the empty folder `top`, and leaves some files there.
@@ -91,11 +91,15 @@ public void checkFiles(Checks check, string top) {
 	checkWritingAt(check, at("written"));
 	if (links) {
 		File.symlink("file", at("keep/first"));
-		File.hardLink(at("keep/first"), at("keep/second"));
-		check.that(File.linkInfo(at("keep/second")).isSymlink && File.readLink(at("keep/second")) == "file", "a hard link to a link names the link");
+		if (PlatformInfo.current().target == TargetOS.Android) {
+			check.kind(ErrorKind.PermissionDenied, "a hard link on Android", () => File.hardLink(at("keep/first"), at("keep/second")));
+		} else {
+			File.hardLink(at("keep/first"), at("keep/second"));
+			check.that(File.linkInfo(at("keep/second")).isSymlink && File.readLink(at("keep/second")) == "file", "a hard link to a link names the link");
+			File.remove(at("keep/second"));
+		}
 		check.that(File.realPath(at("keep/first")) == File.realPath(at("keep/file")), f"the real path behind a link: {File.realPath(at("keep/first"))}");
 		File.remove(at("keep/first"));
-		File.remove(at("keep/second"));
 	}
 	string real = File.realPath(at("keep/inner/../file"));
 	check.that(File.realPath(real) == real && Path.fileName(real) == "file" && !real.contains("..") && File.readText(real) == "outside", f"a real path is its own: {real}");

@@ -92,13 +92,13 @@ class Chrome:
         to_read, self.to = os.pipe()
         self.of, to_write = os.pipe()
         # Chrome reads the protocol from its file 3 and writes it to its file 4.
-        self.process = subprocess.Popen(
-            ["/bin/sh", "-c", f'exec "$@" 3<&{to_read} 4>&{to_write}', "sh", program, "--headless=new",
-             "--remote-debugging-pipe", f"--user-data-dir={self.home}", "--no-first-run", "--no-default-browser-check",
-             "--disable-extensions", "--disable-background-networking", "--disable-component-update", "--mute-audio",
-             "--hide-scrollbars=false", f"--window-size={width},{height}", *flags, "about:blank"],
-            pass_fds=(to_read, to_write), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-            stderr=open(Path(self.home) / "stderr", "wb"))
+        with open(Path(self.home) / "stderr", "wb") as errors:
+            self.process = subprocess.Popen(
+                ["/bin/sh", "-c", f'exec "$@" 3<&{to_read} 4>&{to_write}', "sh", program, "--headless=new",
+                 "--remote-debugging-pipe", f"--user-data-dir={self.home}", "--no-first-run", "--no-default-browser-check",
+                 "--disable-extensions", "--disable-background-networking", "--disable-component-update", "--mute-audio",
+                 "--hide-scrollbars=false", f"--window-size={width},{height}", *flags, "about:blank"],
+                pass_fds=(to_read, to_write), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=errors)
         os.close(to_read)
         os.close(to_write)
         self.session = ""
@@ -171,6 +171,11 @@ class Chrome:
         until = time.monotonic() + seconds
         while time.monotonic() < until:
             self._take(until)
+
+    def wait_lines(self, count: int) -> None:
+        """Waits until the page has printed this many lines, or has told an error."""
+        while len(self.lines) < count and not self.errors:
+            self._take(self.ends)
 
     def wait_for(self, expression: str, seconds: float = 20.0):
         """Waits until JavaScript in the page gives something true, and returns it."""
