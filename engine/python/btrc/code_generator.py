@@ -309,6 +309,9 @@ class Writer(Control):
                 names = ["failed", "never"] if self.fails else ["never"]
                 return "\0".join(self.fill(self.handler_emit().named[each]) for each in names).join(
                     ["\0", "\0"] if len(names) > 1 else ["", ""]), 0, ""
+            if slot.name == "final":  # a new version of the program can override a method while it runs
+                name = self.own.get("declared_in", self.own["name"]) + "#"
+                return "0" if self.reached is None else self.asked((), [(self.own["module"], name, self.own["n"])]), 0, ""
             if slot.name == "preconditions":
                 self.pre_done = True
                 boxed = closure_emit.box_params(self, self.fn_params) if self.scopes else []
