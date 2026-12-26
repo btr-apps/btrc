@@ -3,10 +3,12 @@
     nix develop -c env PYTHONPATH=engine/python python3 -B tests/packages/move.py <Package> [<test file> ...]
     nix develop -c env PYTHONPATH=engine/python python3 -B tests/packages/move.py --written <Package>
     nix develop -c env PYTHONPATH=engine/python python3 -B tests/packages/move.py --changed
+    nix develop -c env PYTHONPATH=engine/python python3 -B tests/packages/move.py --left [<test file> ...]
 
 The first moves the tests of these Python files, and again those of all files that the package has already. The second notes which
 Python tests the ones stand for that somebody has written by hand, as `[written]` in the package's own notes.toml says. The third names
 the Python tests that have changed since they were moved. Their copies in btrc still test the old text until their package is moved again.
+The fourth prints what is left, with the file, the line and a word for each test that left.py explains.
 If two branches have moved the same package, take either side of `tests/packages/<Package>`, and move it again.
 
 It writes `tests/packages/<Package>`, where each program is a `@test` function, and `tests/packages/<Package>Errors`, where
@@ -37,6 +39,7 @@ from pathlib import Path
 import literal
 import losses
 from literal import NOTES, ROOT, Literal, Made
+from left import show
 from own import Own, lists
 
 from btrc import jobs
@@ -420,27 +423,29 @@ def clear(folder: Path) -> None:
     for path in sorted(folder.rglob("*"), reverse=True):
         if path.is_dir() and not any(path.iterdir()):
             OWN.remove(path)
-    if not [path for path in folder.rglob("*.btrc") if path.name != "Main.btrc" and "build" not in path.parts]:
+    if not (folder / "notes.toml").exists() and not [
+            path for path in folder.rglob("*.btrc") if path.name != "Main.btrc" and "build" not in path.parts]:
         OWN.remove(folder)
 
 
 def write(package: str, programs: list[Program], errors: bool) -> dict[str, Module]:
     """Writes one package. Returns its modules by path."""
     folder = PACKAGES / package
+    known = tomllib.loads((folder / "btrc.toml").read_text()) if (folder / "btrc.toml").exists() else {}
+    if more := known.keys() - {"package", "dependencies"}:
+        raise SystemExit(f"{folder / 'btrc.toml'} has [{', '.join(sorted(more))}], which this tool can't write again: give those tests a package of their own")
     clear(folder)
     name = f"{package}Tests" if not errors else package
     found = modules(programs, name)
-    stdlib = {each for new in programs for each in new.made.stdlib} | ({"Library.Core", "Library.Testing"} if not errors else set())
-    corpus = {each for new in programs for each in new.made.corpus
-              if any(f"import {each}." in text for text in (*new.imports, new.function, *new.others.values()))}
-    if (folder / "btrc.toml").exists():
-        known = tomllib.loads((folder / "btrc.toml").read_text())
-        stdlib |= set(known["package"]["stdlib"])
-        corpus |= set(known.get("dependencies", ()))
+    stdlib = {each for new in programs for each in new.made.stdlib} | ({"Library.Core", "Library.Testing"} if not errors else set()) | {
+        *known.get("package", {}).get("stdlib", ())}
+    needed = {each: {"path": f"../../corpus/{each}"} for new in programs for each in new.made.corpus
+              if any(f"import {each}." in text for text in (*new.imports, new.function, *new.others.values()))} | known.get("dependencies", {})
     about = "Programs that the compiler refuses. A comment beside each mistake has its error" if errors else "Tests"
-    lines = [f"# {about}. Most were moved from Python by move.py.", "[package]", f'name = "{name}"', f"stdlib = {json.dumps(sorted(stdlib))}"]
-    if corpus:
-        lines += ["", "[dependencies]", *(f'{each} = {{ path = "../../corpus/{each}" }}' for each in sorted(corpus))]
+    lines = [f"# {about}. Most were moved from Python by move.py.", "[package]", f'name = "{name}"', f"stdlib = {json.dumps(sorted(stdlib))}",
+             *(f"{key} = {json.dumps(value)}" for key, value in known.get("package", {}).items() if key not in ("name", "stdlib"))]  # by hand
+    if needed:
+        lines += ["", "[dependencies]", *(f"{each} = {{ path = {json.dumps(needed[each]['path'])} }}" for each in sorted(needed))]
     OWN.write(folder / "btrc.toml", "\n".join(lines) + "\n")
     if not errors:
         OWN.write(folder / "Main.btrc", "//! The program of these tests.\n\nimport Library.Testing.TestProgram;\n\n"
@@ -621,8 +626,10 @@ def checked(test: str, names: list[str]) -> list[str]:
 
 
 def written(package: str, name: str) -> bool:
-    """Whether a package has a test of this name."""
-    return any(re.search(rf"^@test.* void {name}\(", file.read_text(), re.M) for file in (PACKAGES / package).rglob("*.btrc"))
+    """Whether a package has a test of this name. One of wrong programs has functions without `@test`, or a module of that name."""
+    found = rf"^@test.* void {name}\(" if "Errors" not in package else rf"^[^/\n]*\b{name}[0-9]*\("
+    return any(re.search(found, file.read_text(), re.M) or "Errors" in package and file.stem == pascal(name)
+               for file in (PACKAGES / package).rglob("*.btrc"))
 
 
 def digest(test: Literal) -> str:
@@ -679,6 +686,8 @@ if __name__ == "__main__":
     match sys.argv[1:]:
         case ["--changed"]:
             sys.exit(changed())
+        case ["--left", *files]:
+            show(files)
         case ["--written", package]:
             by_hand(package)
         case [package, *files] if not package.startswith("-"):
