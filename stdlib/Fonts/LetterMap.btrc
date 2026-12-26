@@ -10,7 +10,7 @@ const i64 LAST_LETTER = 0x10FFFF;
 /// Has the outline's number for each letter, or 0 for a letter that the font doesn't have.
 class LetterMap {
 	/// Which page the letters from `i * PAGE` on are in. Page 0 is empty.
-	private const MemoryRange<u16> pages = MemoryRange.allocate<u16>(ALL_PAGES);
+	private MemoryRange<u16> pages = MemoryRange.allocate<u16>(ALL_PAGES);
 	private const Vector<u16> glyphs = [];
 	private const i64 count;
 
