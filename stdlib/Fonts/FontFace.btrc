@@ -1,8 +1,8 @@
 //! FontFace: a font at one weight. It knows how wide its letters are and how they look.
 
 import Library.Core.Concurrency.Atomic;
-import Library.Core.Text.{Unicode, UTF8};
-import Library.Fonts.{FontFile, FontPart, FontVariations, GlyphOutline, Kerning};
+import Library.Core.Text.UTF8;
+import Library.Fonts.{FontFile, FontPart, FontVariations, GlyphOutline, JoinedLetters, Kerning, LetterOrder};
 
 /// Numbers for fonts and sets of symbols, each used once.
 public class ShapeNumbers {
@@ -37,7 +37,8 @@ public struct OtherLetter {
 
 /// Where a text gets the letters that its font lacks.
 public interface ILetterSource {
-	/// The letter in the bytes of `text` from `start` to before `end`, which are one with all that belongs to it. Null if it isn't here.
+	/// The letter in the bytes of `text` from `start` to before `end`, which are one with all that belongs to it, or a word whose letters join.
+	/// Null if it isn't here.
 	OtherLetter? letterFor(string text, i64 start, i64 end);
 }
 
@@ -123,13 +124,19 @@ public class FontFace implements IGlyphShapes {
 	/// letter. If there is `into`, each letter is added there, with the line's start at `(x, y)`. The length is the same with and without.
 	public f64 setLine(string text, i64 start, i64 end, LineSetting setting, Vector<PlacedGlyph>? into = null, f64 x = 0.0, f64 y = 0.0) {
 		FontPen pen = FontPen(self, setting);
+		i64 first = into == null ? 0 : into.length;
+		bool hasOthers = false;
 		i64 at = start;
 		while (at < end) {
 			i64 next = pen.addNext(text, at);
 			if (into != null && pen.isSeen) {
 				into.push(pen.placed(x, y, at));
+				hasOthers = hasOthers || pen.isOther;
 			}
 			at = next;
+		}
+		if (into != null && hasOthers) {
+			orderLine(self, text, setting, into, first);
 		}
 		return pen.length;
 	}
@@ -149,6 +156,8 @@ public struct FontPen {
 	/// The last letter's outline, or -1 at the start. It's one of the font, unless `shapes` says what else has it.
 	public i64 glyph = -1;
 	private IGlyphShapes? shapes = null;
+	/// Whether something else than the font has the last letter.
+	public bool isOther { get => self.shapes != null; }
 	/// Where the origin of the last letter is.
 	private f64 place = 0.0;
 	/// Whether the last code point has something to draw. A space hasn't, and one that only says where a line may end has no width either.
@@ -189,13 +198,14 @@ public struct FontPen {
 	}
 
 	/// Goes past the letter of `text` at the byte `at`, and returns where the next one starts. One that the font lacks comes from elsewhere, and
-	/// then it's all that belongs together.
+	/// so does one that the text wants as a picture, such as a red heart. Then it's all that belongs together.
 	@mut public i64 addNext(string text, i64 at) {
 		var (code, bytes) = UTF8.decodeNextString(text, at);
 		FontFace? face = self.face;
 		ILetterSource? others = self.setting.others;
-		if (code >= 0x80 && face != null && others != null && !isOnlySign(i64(code)) && face.glyphOf(i64(code)) == 0) {
-			i64 end = Unicode.graphemeEnd(text, at);
+		bool isPicture = isPictureSign(text, at + bytes);
+		if ((code >= 0x80 || isPicture) && face != null && others != null && !isOnlySign(i64(code)) && (isPicture || face.glyphOf(i64(code)) == 0)) {
+			i64 end = wholeEnd(text, at);
 			OtherLetter? other = others.letterFor(text, at, end);
 			if (other != null) {
 				self.place = self.next;
@@ -226,6 +236,11 @@ public struct FontPen {
 			at = self.addNext(text, at);
 		}
 	}
+}
+
+/// Whether the sign at the byte `at` of `text` is U+FE0F, which asks for the letter before it as a picture with colors.
+@inline bool isPictureSign(string text, i64 at) {
+	return at + 2 < text.length && text.byteAt(at) == 0xEF && text.byteAt(at + 1) == 0xB8 && text.byteAt(at + 2) == 0x8F;
 }
 
 /// Whether `code` only says something about the letters around it: where a line may end, which way they go or which form they have.

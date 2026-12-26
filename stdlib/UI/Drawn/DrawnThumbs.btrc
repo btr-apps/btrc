@@ -3,7 +3,8 @@
 import Library.Core.Collections.Handle;
 import Library.Geometry.{Point, Rect};
 import Library.UI.ControlCatalog;
-import Library.UI.Themes.{Appearance, Look, Part};
+import Library.UI.Drawn.{ControlState, DrawnNode, PartRows};
+import Library.UI.Themes.{Appearance, DrawnTheme, Look, Move, Part};
 import Library.UI.Tree.ViewTree;
 import Library.UI.View.View;
 import Library.UI.Virtual.ViewportMode;
@@ -120,5 +121,39 @@ class DrawnThumbs {
 				self.seen.removeAt(i);
 			}
 		}
+	}
+
+	/// Lets the part `row`, the thumb of the view `node`, say how far that has scrolled. `size` and `state` are those of the view.
+	void show(PartRows parts, ViewTree tree, Handle<View> node, i64 row, Size size, Part state, Touch touch) {
+		Appearance appearance = parts.appearance;
+		Part part = state;
+		part.isHovered = touch.thumb == node;
+		part.isPressed = part.isHovered && touch.isThumbPressed;
+		Rect place = thumbIn(tree, node, size, appearance, part);
+		part.width = place.width;
+		part.height = place.height;
+		Asked? before = parts.asked[row];
+		if (before != null && before.part.isHovered != part.isHovered) {
+			parts.places.go(row, place, appearance, Piece.ScrollThumb, part);
+		} else {
+			parts.places.put(row, place);
+		}
+		// Whether it's seen is no question for the theme, but a new answer all the same.
+		part.isOn = part.isHovered || self.isSeen(node.slot) || appearance.theme.thumbStays <= 0.0;
+		Asked asked = Asked(Piece.ScrollThumb, part, OwnLook());
+		if (before != null && before == asked) {
+			return;
+		}
+		parts.asked[row] = asked;
+		Look look = appearance.look(Piece.ScrollThumb, part);
+		look.opacity = part.isOn ? look.opacity : 0.0;
+		parts.countShadows(row, look);
+		if (parts.lookOf[row] >= 0) {
+			parts.looks.go(parts.lookOf[row], look, appearance, Piece.ScrollThumb, part, part.isOn ? Change.Arrive : Change.Leave);
+			return;
+		}
+		parts.lookOf[row] = parts.takeLook();
+		parts.looks.put(parts.lookOf[row], look, part);
+		parts.write(parts.lookOf[row]);
 	}
 }
