@@ -1,0 +1,16 @@
+//! What tests/test_devices.py runs on each device: it reads a file that it was given, leaves another one, and says what
+//! it got.
+
+import Library.Core.Memory.Runtime;
+import Library.System.File;
+
+i32 main() {
+	for argument in Runtime.args().sliceFrom(1) {
+		Console.print(f"argument {argument}");
+	}
+	string given = File.readText("given.txt");
+	Console.print(f"given {given}");
+	Console.printError("an error line");
+	File.writeText("left.txt", given + " and left");
+	return 7;
+}

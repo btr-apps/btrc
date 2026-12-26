@@ -291,7 +291,7 @@ def read(cls, symbols: list[str]) -> tuple[list[dict], list[str]]:
     return found.entries(), others
 
 
-def tags_of(unit: RawUnit, said: dict[str, str]) -> dict[str, int]:
+def tags_of(unit: RawUnit, said: dict[str, str]) -> dict[str, tuple[str, int]]:
     """The enumerator with the name of each struct: VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO for a VkBufferCreateInfo."""
     facts, plain, ends, made = Facts(said), lambda text: text.replace("_", "").lower(), {}, {}
     for owner, known in unit.types.items() if "own name" in said.values() else ():
@@ -301,8 +301,8 @@ def tags_of(unit: RawUnit, said: dict[str, str]) -> dict[str, int]:
                 continue
             kind, struct = plain(each.type.base), plain(owner)
             if kind not in ends:
-                ends[kind] = {plain(name)[len(kind):]: value for name, value in unit.types[each.type.base].variants
-                              if plain(name).startswith(kind)}
+                ends[kind] = {plain(name)[len(kind):]: (name, value) for name, value in unit.types[
+                    each.type.base].variants if plain(name).startswith(kind)}
             places = [at for at in range(1, len(struct)) if kind.startswith(struct[:at]) and struct[at:] in ends[kind]]
             made |= {owner: ends[kind][struct[places[0]:]]} if places else {}
     return made
@@ -428,7 +428,7 @@ def write(cls, structs: list[dict], view_writer) -> list[str]:
     cls._used_ov |= {name for name, said in cls.overrides.items() if said.get("of") in owners}
     classes = {each["c-type"]: each["name"] for each in structs if not each.keys() & {"value", "lent"}}
     views = {each["c-type"]: each["name"] for each in structs if "lent" in each}
-    tags = tags_of(cls.unit, dict(cls.facts.said))
+    tags = {owner: number for owner, (_, number) in tags_of(cls.unit, dict(cls.facts.said)).items()}
     types = Structs(cls) if classes or views else None
     blocks = [ClassWriter(types, each, classes).text(each["c-type"] in views, tags)
               for each in structs if each["name"] in classes.values()]

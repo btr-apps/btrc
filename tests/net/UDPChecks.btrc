@@ -1,0 +1,75 @@
+import Library.Net.{SocketAddr, UDP};
+import Library.Testing.Expect;
+import NetChecks.Report;
+
+UDPDatagram receive(UDPSocket socket, i64 maxBytes = 2000) {
+	Expect.isTrue(socket.pollReadable(LIMIT_MS), "no datagram came");
+	return socket.recvFrom(maxBytes);
+}
+
+void withSockets(bool ipv6, Function<void(UDPSocket, UDPSocket)> work) {
+	UDPSocket one = UDPSocket.bind(ownAddress(ipv6));
+	try {
+		UDPSocket other = UDPSocket.bind(ownAddress(ipv6));
+		try {
+			work(one, other);
+		} finally {
+			other.close();
+		}
+	} finally {
+		one.close();
+	}
+}
+
+void answers(UDPSocket one, UDPSocket other) {
+	Expect.equal(one.sendTextTo("question", other.localAddr()), 8);
+	UDPDatagram question = receive(other);
+	Expect.equal(question.bodyText(), "question");
+	Expect.equal(question.sender.toString(), one.localAddr().toString());
+	other.sendTextTo("answer", question.sender);
+	UDPDatagram answer = receive(one);
+	Expect.equal(f"{answer.bodyText()} {answer.truncated}", "answer false");
+	Expect.isFalse(one.pollReadable(50), "nothing more comes");
+}
+
+void sizes(UDPSocket one, UDPSocket other) {
+	one.sendTextTo("longer than wanted", other.localAddr());
+	one.sendTextTo("", other.localAddr());
+	one.sendTextTo("fits", other.localAddr());
+	UDPDatagram cut = receive(other, 6);
+	Expect.equal(f"{cut.bodyText()} {cut.truncated} {cut.sender}", f"longer true {one.localAddr()}");
+	Expect.equal(receive(other).data.length, 0, "an empty datagram");
+	UDPDatagram whole = receive(other, 4);
+	Expect.equal(f"{whole.bodyText()} {whole.truncated}", "fits false");
+}
+
+/// The address of a socket that is closed again.
+SocketAddr unusedAddress(bool ipv6) {
+	UDPSocket socket = UDPSocket.bind(ownAddress(ipv6));
+	try {
+		return socket.localAddr();
+	} finally {
+		socket.close();
+	}
+}
+
+/// Windows tells the sender of a datagram that nobody takes with its next receive, which has to go on with what others send.
+void nobody(bool ipv6) {
+	SocketAddr gone = unusedAddress(ipv6);
+	UDPSocket one = UDPSocket.bind(ownAddress(ipv6));
+	try {
+		one.sendTextTo("to nobody", gone);
+		Expect.isFalse(one.pollReadable(200));
+		one.sendTextTo("to itself", one.localAddr());
+		Expect.equal(receive(one).bodyText(), "to itself");
+	} finally {
+		one.close();
+	}
+}
+
+public void checkUDP(Report report, bool ipv6) {
+	string over = ipv6 ? "over IPv6" : "over IPv4";
+	report.check(f"UDP {over}: a question and an answer", () => withSockets(ipv6, answers));
+	report.check(f"UDP {over}: a datagram that is cut, an empty one and one that fits", () => withSockets(ipv6, sizes));
+	report.check(f"UDP {over}: a datagram that nobody takes", () => nobody(ipv6));
+}

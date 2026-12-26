@@ -23,7 +23,8 @@ COMPILER_ENVIRONMENT = ("BTRC_CC", "BTRC_AR", "NIX_CFLAGS", "NIX_LDFLAGS", "NIX_
 
 # How a file begins that btrc keeps for itself, in a store or in a build folder. What begins in another way counts as
 # not there, so this is another number whenever one of those files has something else in it.
-FORM = b"btrc 2.%d\n" % marshal.version
+FORM = b"btrc 3.%d\n" % marshal.version
+HEAD = len(FORM) + 48  # with the lengths of the two parts and the hash of the second
 UNLOCKED: set[str] = set()  # the packages of which this process said that nothing keeps other builds apart
 
 
@@ -190,8 +191,10 @@ def state_path(package: str, target: str = "", profile: str = "") -> str:
 
 def state_key(store: str | os.PathLike, state: bytes) -> str:
     """The file with which a store says that it wrote a state. The state itself is in the package's folder, which can
-    come from somebody else, and which can be moved."""
-    return os.path.join(store, "states", hashlib.sha256(state).hexdigest())
+    come from somebody else, and which can be moved. The name is the hash of the part in front, which has the hash of
+    the rest in it, so a build with nothing to do reads and checks only that part."""
+    front = HEAD + int.from_bytes(state[len(FORM):len(FORM) + 8])
+    return os.path.join(store, "states", hashlib.sha256(state[:front]).hexdigest())
 
 
 def read_target(path: str) -> str | None:
@@ -206,23 +209,25 @@ def read_target(path: str) -> str | None:
 def packed(value, more=None) -> bytes:
     """What `kept` reads: a value, and a second one that not every reader needs. In one file they are always of one
     build, when several run at once."""
-    parts = marshal.dumps(value), marshal.dumps(more)
-    return b"".join((FORM, *(len(part).to_bytes(8, "little") for part in parts), *parts))
+    first, second = marshal.dumps(value), marshal.dumps(more)
+    sizes = (len(first).to_bytes(8), len(second).to_bytes(8))
+    return b"".join((FORM, *sizes, hashlib.sha256(second).digest(), first, second))
 
 
 def kept(path: str | os.PathLike, whole: bool = False, trust: str | os.PathLike | None = None) -> tuple:
     """The value that this version of btrc keeps in a file, and with `whole` the second one too. Both are None if the
-    file isn't there, if another version wrote it, if a part of it is missing, or if `trust` is a store that didn't."""
+    file isn't there, if another version wrote it, if a part of it is missing or is another one, or if `trust` is a
+    store that didn't write it. Nothing in a part is used before the part is checked."""
     try:
         with open(path, "rb") as file:
-            raw = file.read()
-        if trust is not None and not os.path.exists(state_key(trust, raw)):
-            return None, None
-        off = len(FORM)
-        first, second = (int.from_bytes(raw[off + i:off + i + 8], "little") for i in (0, 8))
-        if raw.startswith(FORM) and len(raw) == off + 16 + first + second:
-            return (marshal.loads(raw[off + 16:off + 16 + first]),
-                    marshal.loads(raw[off + 16 + first:]) if whole else None)
+            head = file.read(HEAD)
+            first, second = (int.from_bytes(head[len(FORM) + at:len(FORM) + at + 8]) for at in (0, 8))
+            if not head.startswith(FORM) or os.stat(file.fileno()).st_size != HEAD + first + second:
+                return None, None
+            front, rest = head + file.read(first), file.read() if whole else None
+        if (trust is None or os.path.exists(state_key(trust, front))) and (
+                not whole or hashlib.sha256(rest).digest() == head[-32:]):
+            return marshal.loads(front[HEAD:]), marshal.loads(rest) if whole else None
     except (OSError, EOFError, ValueError, TypeError, MemoryError):
         pass
     return None, None

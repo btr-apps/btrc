@@ -1,11 +1,12 @@
 """The two jobs that run the language phases: parse one file, and check one declaration.
 
-Each takes a dict of plain data and returns bytes, so it can run on any thread or in a
-subinterpreter, and its result can be cached under the hash of its input.
+Each takes a dict of plain data and returns bytes, so it can run in another process, and its result can be cached under
+the hash of its input.
 """
 
 import json
 import sys
+from pathlib import Path
 
 from . import (bounds, changes, closure_emit, code_generator, derived, effects, interface as declarations, layout,
                loader, lowering, ownership, parts, rules, symbol_table, synthesized, templates)
@@ -13,8 +14,9 @@ from .interface import renumber, unfit
 from .languages import language, target_of
 from .lexer import NAMED, LexError, lex, location
 from .parser import LEAF, MANY, NODE, ParseError, Parser
-from .store import digest
+from .store import Store, digest
 from .types import Checker
+from .workers import work as serve
 
 # Each item of a list, operator and `else if` of a program is inside the one before it.
 sys.setrecursionlimit(100_000)
@@ -41,6 +43,11 @@ def check_names(loaded: loader.Language, tree: list, target: templates.Target) -
 
     walk(tree)
     return found
+
+
+def bind(job: dict) -> bytes:
+    from .bind_gen import run_bind_job  # only a package with bindings loads the binder
+    return run_bind_job(job)
 
 
 def parse(job: dict) -> bytes:
@@ -272,3 +279,12 @@ def written(data: dict | list) -> str:
 
 def encode(data: dict | list) -> bytes:
     return written(data).encode()
+
+
+RUNS = [bind, parse, check]  # what workers do
+
+
+def work(store: str, base: dict) -> None:
+    """What a worker does that isn't a copy of the build's process: it loads the language first."""
+    target_of(base)
+    serve(Store(Path(store)), RUNS, sys.stdin.buffer, sys.stdout.buffer)

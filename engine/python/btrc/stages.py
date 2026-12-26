@@ -30,6 +30,7 @@ the names it uses, so the cache serves it across packages, branches and clean ch
 
 import json
 import os
+from functools import partial
 
 from . import captures, descriptions, effect_graph, interface as decls, jobs, manifest, packages, reader, releases
 from .annotations import Annotations
@@ -39,17 +40,19 @@ from .fields import harmless, imported, mark
 from .lexer import NAMED
 from .loader import TYPE, split
 from .manifest import LOCK, MANIFEST, OLD
-from .queries import Untracked
+from .queries import Untracked, as_rules
 from .run import BuildError, Run
 from .scheduler import Job
 from .store import key
-from .symbol_table import full, members, named, qualified, usable
+from .symbol_table import full, members, named, qualified, repeated, usable
 
 
 class Stages(Annotations, Constants, Run):
     failures = (BuildError, reader.LanguageError)
+    runs = jobs.RUNS
 
     def setup(self) -> str:
+        """Loads the language here, and returns the Python a worker runs first to load it there."""
         self.trees, self.language, self.target = {}, jobs.language(self.base), jobs.target_of(self.base)
         self.base["target"], self.suffix, own = self.target.name, f".{self.language.name}", self.inputs.processor
         self.probe = (self.target.processor_probe.format(processor=own) if own else "") + self.target.probe
@@ -62,20 +65,14 @@ class Stages(Annotations, Constants, Run):
         entries = [feature.label for feature in self.language.features if feature.annotation("entry") is not None]
         self.entry = " or ".join(f"`{label}`" for label in dict.fromkeys(entries))
         return (f"import sys\nsys.path.insert(0, {os.path.dirname(ENGINE)!r})\n"
-                f"import btrc.jobs\nbtrc.jobs.target_of({self.base!r})")
+                f"from btrc import jobs\njobs.work({str(self.store.root)!r}, {self.base!r})")
 
     def rules(self) -> dict:
-        return {**super().rules(), "parse": self.parse, "package": self.package_rule,
-                "declarations": self.declarations, "declaration": self.declaration, "signatures": self.signatures,
-                "replaces": self.replaces, "replaced": self.replaced,
-                "annotations": self.annotations, "annotation": self.annotation,
-                "rule names": self.rule_names,
-                "exported types": self.exported_types, "module variables": self.module_variables,
-                "function signature": self.function_signature, "type raw": self.type_raw,
-                "has generics": self.has_generics, "names": self.names, "types": self.types,
-                "variables": self.variables, "shape": self.shape, "harmless": lambda path: harmless(self, path),
-                "private members": self.private_members, "has private": self.has_private,
-                "check": self.check, "forward": self.forward, "diagnostics": self.diagnostics}
+        return {**super().rules(), "package": self.package_rule, "harmless": partial(harmless, self), **as_rules(
+            self.parse, self.declarations, self.declaration, self.signatures, self.replaces, self.replaced,
+            self.annotations, self.annotation, self.rule_names, self.exported_types, self.module_variables,
+            self.function_signature, self.type_raw, self.has_generics, self.names, self.types, self.variables,
+            self.shape, self.private_members, self.has_private, self.check, self.forward, self.diagnostics)}
 
     # Files
 
@@ -175,17 +172,11 @@ class Stages(Annotations, Constants, Run):
         functions, types, variables, aliases = {}, {}, {}, {}
         declared = (parsed or {}).get("declarations", [])
         _, interfaces = yield from self.interfaces(path, declared)
+        again = repeated(self.language, declared)
         for each, interface in zip(declared, interfaces):
             owner = split(each["owner"] or "")[0]
-            if (name := interface["name"]) is None or interface["kind"] == "Annotation":
-                continue
-            arity, acc = decls.operator_arity(self.language, owner, interface), interface.get("accessor")
-            existing = types[owner]["functions"].get(name, []) if owner in types else []
-            distinct_op = each["n"] and arity is not None and owner in types and all(
-                len(old["parameters"]) != arity for old in existing)
-            distinct_acc = (each["n"] and acc and owner in types and (existing or interface.get("derived"))
-                            and all(old.get("accessor") and old.get("accessor") != acc for old in existing))
-            if each["n"] and not (distinct_op or distinct_acc):
+            if ((name := interface["name"]) is None or interface["kind"] == "Annotation"
+                    or (each["label"], each["n"]) in again):
                 continue
             if interface["kind"] == TYPE:
                 aliases[name] = {"access": each["access"], "alias": interface["result"]}
@@ -470,26 +461,17 @@ class Stages(Annotations, Constants, Run):
         here = [each[:2] for each in (yield from self.compiled_here(path, "declarations"))]
         checks = dict(zip(map(tuple, here), (yield [("check", path, *each) for each in here])))
         made = [checks.get((each["label"], each["n"])) for each in parsed["declarations"]]
-        errors, entries, seen = [], 0, {}  # each error with its declaration and its token there
+        errors, entries = [], 0  # each error with its declaration and its token there
+        again = repeated(self.language, parsed["declarations"])
         for declaration, each in zip(parsed["declarations"], made):
             key_of = declaration["label"], declaration["n"]
             reports = each["diagnostics"] + (yield from captures.report(self, path, declaration, each)) if each else []
             errors += [(*key_of, *report) for report in reports]
-            name, again = declaration["declares"]["name"], None
-            arity = decls.operator_arity(self.language, declaration["owner"], declaration["declares"])
-            acc = declaration["declares"].get("accessor", "")
-            prev = seen.get(declaration["label"])
-            ok_pair = (acc and (prev or declaration["declares"].get("derived"))
-                       and all(p and p != acc for p in prev or ())
-                       ) or (arity is not None and prev is not None and arity not in prev)
-            if name is not None and (prev is not None or declaration["n"]) and not ok_pair:
-                again = f"'{declaration['label']}' is already declared in {module}"
+            name, place = declaration["declares"]["name"], (*key_of, declaration["declares"].get("token"))
+            if key_of in again:
+                errors.append((*place, "E0111", f"'{key_of[0]}' is already declared in {module}"))
             elif not declaration["owner"] and name in scope["inside"]:
-                again = f"'{name}' is already declared: {module}.{name} is a module"
-            if not again:
-                seen.setdefault(declaration["label"], []).append(arity if arity is not None else acc)
-            if again:
-                errors.append((*key_of, declaration["declares"]["token"], "E0111", again))
+                errors.append((*place, "E0111", f"'{name}' is already declared: {module}.{name} is a module"))
             entries += declaration["entry"]
             if declaration["entry"] and entries > 1:
                 errors.append((*key_of, 0, "E0113", f"a program has one {self.entry}, and this is one more"))

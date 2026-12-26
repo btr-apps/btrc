@@ -76,6 +76,27 @@ name = "OnBand"
 sig-type = "BandListener"
 """
 
+KIT = """#include <stdint.h>
+typedef enum KitKind { KIT_KIND_DRUM_INFO = 3, KIT_KIND_CASE_INFO, KIT_KIND_STAND_INFO = 8 } KitKind;
+typedef struct KitDrumInfo { KitKind kind; int32_t size; } KitDrumInfo;
+typedef struct KitStandInfo { KitKind kind; int32_t height; } KitStandInfo;
+struct kit_case { int32_t width; };
+extern int32_t kit_play(const KitDrumInfo *drum, const KitStandInfo *stand);
+"""
+KIT_MANIFEST = """[[native.bindings]]
+module = "Band.Kit"
+conventions = "c"
+header = ["band.h"]
+declarations = ["band.toml"]
+symbols = ["kit_play", "kit_case"]
+
+[native.bindings.fields]
+kind = "own name"
+
+[native.bindings.overrides]
+kit_play = { status = "none" }
+"""
+
 
 class Declarations(unittest.TestCase):
     def setUp(self):
@@ -163,6 +184,17 @@ class Declarations(unittest.TestCase):
         self.assertRegex(first, r"^# `btrc-build bind` wrote this file from band\.h \(SHA-256 [0-9a-f]{64}\)\. "
                                 r"Don't edit it\.$")
         self.assertNotIn(str(self.root), self.file.read_text())
+
+    def test_an_enum_keeps_the_value_that_says_which_struct_it_is(self):
+        # No function and no field has that value, only a struct's name. And a binding can name a struct by its tag.
+        (self.package / "band.h").write_text(KIT)
+        self.assertEqual(self.rows(KIT_MANIFEST), {
+            "KitKind": "typedef enum KitKind { KIT_KIND_DRUM_INFO = 3, KIT_KIND_STAND_INFO = 8 } KitKind;",
+            "KitDrumInfo": "typedef struct KitDrumInfo { KitKind kind; int32_t size; } KitDrumInfo;",
+            "KitStandInfo": "typedef struct KitStandInfo { KitKind kind; int32_t height; } KitStandInfo;",
+            "struct kit_case": "struct kit_case { int32_t width; };",
+            "kit_play": "extern int32_t kit_play(const KitDrumInfo *drum, const KitStandInfo *stand);",
+        })
 
     def test_what_no_library_has_is_an_error_and_writes_nothing(self):
         for name in ("band_twice", "band_away"):

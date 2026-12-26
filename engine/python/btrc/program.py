@@ -18,6 +18,7 @@ members is a generic function with the class's type parameters before its own.
 
 import os
 import re
+from functools import partial
 
 from . import jobs, parts, replaced, tools
 from .build import joined
@@ -25,7 +26,7 @@ from .effect_queries import EffectQueries
 from .embedded import Embedded
 from .lexer import lex, location
 from .loader import COMPILED
-from .queries import Start
+from .queries import Start, as_rules
 from .run import describe
 from .sections import after, order_section
 from .stages import Stages
@@ -36,17 +37,12 @@ LINE_MARKER = re.compile(r"\x00([LN])(\d+)\x00")
 
 class Program(Embedded, EffectQueries, Stages):
     def rules(self) -> dict:
-        return {**super().rules(), "text": self.text, "object": self.object, "used": self.used,
-                "instances used": self.instances_used, "instances of": self.instances_of,
-                "used instance": self.used_instance, "instances": self.instances,
-                "instance objects": self.instance_objects, "reachable": self.reachable,
-                "module effects": self.module_effects, "keeps": self.keeps, "kept": self.kept,
-                "effect errors": self.effect_errors,
-                "effect diagnostics": self.effect_diagnostics, "calls of": self.calls_of,
-                "tests": lambda root: parts.tests(self, root), "emitted": lambda path: parts.emitted(self, path),
-                "on": self.on_target, COMPILED: self.compiled, "reached": self.reached, "in use": self.in_use,
-                "compiled errors": self.compiled_errors,
-                "program": self.program, "build": self.build}
+        return {**super().rules(), "tests": partial(parts.tests, self), "on": self.on_target,
+                "emitted": partial(parts.emitted, self), COMPILED: self.compiled, **as_rules(
+                    self.text, self.object, self.used, self.instances_used, self.instances_of, self.used_instance,
+                    self.instances, self.instance_objects, self.reachable, self.module_effects, self.keeps, self.kept,
+                    self.effect_errors, self.effect_diagnostics, self.calls_of, self.reached, self.in_use,
+                    self.compiled_errors, self.program, self.build)}
 
     def on_target(self, target: str, query: str, *rest):
         if target not in self.others:

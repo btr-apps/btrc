@@ -99,10 +99,8 @@ def shares(checker, name: str, seen: tuple[str, ...] = (), inside: bool = True) 
 
 def uncovers(node: Core, shares: Callable[[str], bool]) -> bool:
     """Whether a node is a cast that gives what other threads can change, from a value that any thread can use."""
-    parameters = node.feature.parameters
-    cast = node.feature.owns_result and any(each.takes == "Type" for each in parameters)
-    return cast and shares(node.type) and not any(
-        shares(value.type) for parameter, value in zip(parameters, node.values) if parameter.takes == "value")
+    cast = node.feature.owns_result and any(each.takes == "Type" for each in node.feature.parameters)
+    return cast and shares(node.type) and not ((of := receiver(node)) and shares(of.type))
 
 
 def receiver(node) -> Core | None:

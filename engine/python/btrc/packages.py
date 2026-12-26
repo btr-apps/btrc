@@ -14,7 +14,7 @@ from .build import executable_on_path, folder_of, stamp_of
 from .manifest import LOCK, MANIFEST, declared, errors
 from .reader import LanguageError
 from .run import BuildError
-from .store import digest, keep, key
+from .store import digest, keep, key, write
 
 
 class Graph:
@@ -123,7 +123,7 @@ class Graph:
         rows = ["# btrc-build writes this file. Keep it with the sources: a build takes what it says."]
         for name in sorted(self.used):
             rows += ["", "[[packages]]", *(f"{each} = {json.dumps(text)}" for each, text in self.used[name].items())]
-        self.run.store.write(os.path.join(self.run.package, LOCK), ("\n".join(rows) + "\n").encode(), replace=True)
+        write(os.path.join(self.run.package, LOCK), ("\n".join(rows) + "\n").encode())
 
 
 def inside(path: str, folder: str) -> bool:
@@ -157,7 +157,7 @@ def change(run, command: str, words: list[str]) -> list[str]:
         raise BuildError("E0144", f"{MANIFEST}:{line}: {why}")
     run.loaded[path] = text.encode()
     graph = Graph(run, {name: name if old else words[0] for name in names})
-    run.store.write(path, text.encode(), replace=True)
+    write(path, text.encode())
     made = [f"{each['name']} {each['version']}, commit {each['commit']}" for each in graph.used.values()
             if each not in graph.lock.get("packages", ())]
     return [note] * mine + made or [note]

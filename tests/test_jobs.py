@@ -1,7 +1,11 @@
 """The queue of jobs: their order while they are moved and taken back, handles, closing, and what it costs."""
 
+import tempfile
 import unittest
+from pathlib import Path
 
+from shared_tools import thread_sanitizer
+from test_build import run_program
 from test_soundness import Programs
 
 HELPERS = """
@@ -14,6 +18,7 @@ class Ends {
 	Atomic<i64> ends;
 	public Ends(Atomic<i64> ends) { self.ends = ends; }
 	public ~Ends() { self.ends.add(1); }
+	@send public void keep() {}
 }
 
 struct TileJob { Ends owner; i64 at; }
@@ -165,6 +170,81 @@ i64 countFine(i64 rounds, Function<bool(i64)> isFine) {
 """
 
 
+# Each job holds its queue. If one stayed in a queue that has closed, neither would end, and the group would count it as waiting for ever.
+CLOSING = """
+import Library.Core.Concurrency.Task;
+import Library.Core.Time.Clock;
+
+class Turn {
+	private JobQueue<Turn> queue;
+	private Tally tally;
+	private bool goesBack;
+	private Ends ends;
+	@send Turn(JobQueue<Turn> queue, Tally tally, bool goesBack) {
+		self.queue = queue;
+		self.tally = tally;
+		self.goesBack = goesBack;
+		self.ends = tally.make();
+	}
+	@send void give() {
+		self.tally.given.add(1);
+		if (self.queue.add(self).isNone) { self.tally.refused.add(1); }
+	}
+	@send void run() {
+		if (self.goesBack) { self.give(); }
+	}
+}
+
+class Tally {
+	const Atomic<i64> given = Atomic<i64>(0);
+	const Atomic<i64> refused = Atomic<i64>(0);
+	const Atomic<i64> made = Atomic<i64>(0);
+	const Atomic<i64> ended = Atomic<i64>(0);
+	Tally() {}
+	@send Ends make() {
+		self.made.add(1);
+		return Ends(self.ended);
+	}
+}
+
+/// Closes a queue in each round, while `turns` jobs go back there after each run and `threads` threads outside give jobs. Prints how many
+/// jobs and queues are left, how many jobs the groups still count as waiting, and how many times more jobs were given than the groups
+/// and the handles say.
+void closeWhileJobsCome(i64 rounds, i64 turns, i64 threads) {
+	Tally tally = Tally();
+	i64 waiting = 0;
+	i64 counted = 0;
+	for (i64 round = 0; round < rounds; round += 1) {
+		JobGroup group = JobGroup();
+		Ends ofQueue = tally.make();
+		JobQueue<Turn> queue = JobQueue<Turn>(group, 64, (Turn turn, RunningJob _job) => {
+			turn.run();
+			ofQueue.keep();
+		});
+		for (i64 i = 0; i < turns; i += 1) { Turn(queue, tally, true).give(); }
+		Atomic<i64> begun = Atomic<i64>(0);
+		Vector<VoidTask> outside = [];
+		for (i64 i = 0; i < threads; i += 1) {
+			outside.push(spawn(() => {
+				begun.add(1);
+				for (i64 job = 0; job < 200; job += 1) { Turn(queue, tally, false).give(); }
+			}));
+		}
+		while (begun.get() < threads) {}
+		// Another moment in each round.
+		i64 until = Clock.monotonicNanos() + round % 50 * 1000;
+		while (Clock.monotonicNanos() < until) {}
+		queue.close();
+		for each in outside { each.join(); }
+		waiting += group.waitingCount;
+		counted += group.doneCount + group.droppedCount;
+	}
+	for (i64 wait = 0; wait < 500 && tally.ended.get() < tally.made.get(); wait += 1) { Clock.sleepMillis(10); }
+	Console.print(f"{tally.made.get() - tally.ended.get()} {waiting} {tally.given.get() - counted - tally.refused.get()}");
+}
+"""
+
+
 class Jobs(Programs):
     def program(self, lines, before, corpus, modules):
         return super().program(lines, HELPERS + before, corpus, modules)
@@ -260,6 +340,19 @@ class Jobs(Programs):
             Console.print(group.doneCount + group.droppedCount - 1);
             Console.print(group.waitingCount);
             queues.lock().value.clear();""", before="import Library.Core.Time.Clock;")
+
+    def test_no_job_stays_in_a_queue_that_closes_while_it_comes(self):
+        """From a job of the queue, and from threads outside."""
+        self.prints(["0 0 0", "0 0 0"], "closeWhileJobsCome(3000, 8, 0);", "closeWhileJobsCome(3000, 0, 2);", before=CLOSING)
+
+    def test_the_thread_sanitizer_finds_nothing_while_queues_close(self):
+        with tempfile.TemporaryDirectory() as folder, thread_sanitizer(self, Path(folder)):
+            workspace = self.program(("closeWhileJobsCome(500, 8, 2);",), CLOSING, "Gallery", {})
+            workspace.store = Path(folder) / "store"
+            result = workspace.build()
+            self.assertEqual(result.diagnostics, [])
+            done = run_program(result.executable, seconds=200)
+        self.assertEqual((done.stdout.split(), done.stderr, done.returncode), (["0"] * 3, "", 0))
 
     def test_places_of_queues_are_used_again(self):
         self.prints(["3000", "1000", "too many queues of jobs are open: there is room for 1024", "1025"], """
