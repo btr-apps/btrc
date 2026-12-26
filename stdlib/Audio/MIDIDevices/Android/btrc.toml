@@ -10,7 +10,7 @@ os = ["android"]
 sdk-jar = ["platforms/android-36/android.jar"]
 symbols = [
 	"android/content/Context.getSystemService(Ljava/lang/String;)Ljava/lang/Object;", "android/content/Context.MIDI_SERVICE",
-	"java/util/Objects.requireNonNull(Ljava/lang/Object;)Ljava/lang/Object;", "android/os/BaseBundle.getString(Ljava/lang/String;)Ljava/lang/String;",
+	"android/os/BaseBundle.getString(Ljava/lang/String;)Ljava/lang/String;",
 	"android/media/midi/MidiManager.getDevices", "android/media/midi/MidiManager.openDevice",
 	"android/media/midi/MidiManager.registerDeviceCallback(Landroid/media/midi/MidiManager$DeviceCallback;Landroid/os/Handler;)V",
 	"android/media/midi/MidiManager.unregisterDeviceCallback",
@@ -32,16 +32,14 @@ Handler = { module = "Library.Interop.Android.RawAndroidApp" }
 MidiManager = { types = ["Landroid/media/midi/MidiManager;"], send = true }
 MidiDeviceInfo = { types = ["Landroid/media/midi/MidiDeviceInfo;"], send = true }
 Bundle = { types = ["Landroid/os/Bundle;", "Landroid/os/BaseBundle;"] }
-# An open device as its listener gets it. `Objects.requireNonNull` gives back the same one as a `MidiDevice`.
-AnyJavaObject = { types = ["Ljava/lang/Object;"], send = true }
-MidiDevice = { types = ["Landroid/media/midi/MidiDevice;"], send = true }
+# It's closed by whoever got it from the listener, not by the listener's function, which only passes it on.
+MidiDevice = { types = ["Landroid/media/midi/MidiDevice;"], closes = false, send = true }
 ByteArray = { types = ["[B"], send = true }
 MidiInputPort = { types = ["Landroid/media/midi/MidiInputPort;", "Landroid/media/midi/MidiReceiver;"], send = true }
 MidiOutputPort = { types = ["Landroid/media/midi/MidiOutputPort;", "Landroid/media/midi/MidiSender;"], send = true }
 
 [native.bindings.overrides]
 "android/content/Context.getSystemService(Ljava/lang/String;)Ljava/lang/Object;" = { result = "nullable_handle:MidiManager" }
-"java/util/Objects.requireNonNull(Ljava/lang/Object;)Ljava/lang/Object;" = { result = "handle:MidiDevice" }
 "android/media/midi/MidiManager.openDevice" = { parameters = { arg1 = "handle:AndroidMIDIOpened", arg2 = "nullable_handle:Handler" } }
 "android/media/midi/MidiManager.registerDeviceCallback(Landroid/media/midi/MidiManager$DeviceCallback;Landroid/os/Handler;)V" = { parameters = { arg0 = "handle:AndroidMIDIChanges", arg1 = "nullable_handle:Handler" } }
 "android/media/midi/MidiManager.unregisterDeviceCallback" = { parameters = { arg0 = "handle:AndroidMIDIChanges" } }
@@ -62,12 +60,7 @@ methods = [
 name = "AndroidMIDIOpened"
 thread = "worker"
 protocols = ["android/media/midi/MidiManager$OnDeviceOpenedListener"]
-[[native.bindings.delegates.methods]]
-name = "opened"
-selector = "onDeviceOpened"
-encoding = "(Landroid/media/midi/MidiDevice;)V"
-result = "void"
-params = [{ name = "device", role = "handle", handle = "AnyJavaObject", c-type = "void *" }]
+methods = [{ name = "opened", selector = "onDeviceOpened" }]
 
 # Each open port has a thread that calls this.
 [[native.bindings.delegates]]
