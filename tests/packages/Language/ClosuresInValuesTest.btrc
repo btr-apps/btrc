@@ -39,6 +39,10 @@ Work askFor(Vector<string> names, string greeting) {
 	return Work.Ask((name) => f"{greeting} {name}", (name) => names.contains("*") || names.contains(name));
 }
 
+void addTo(Vector<Work> all, Vector<string> names) {
+	all.push(Work.Ask((name) => f"{names.length} for {name}", (name) => !names.contains(name)));
+}
+
 Row rowOf(i64 step) {
 	return Row(step, (value) => value + step);
 }
@@ -53,6 +57,9 @@ Row rowOf(i64 step) {
 	Expect.equal(answer(all[1], "here"), "hello here");
 	Expect.equal(answer(all[1], "there"), "refused");
 	Expect.equal(answer(all[2], "there"), "welcome there");
+	addTo(all, ["one", "two"]);
+	Expect.equal(answer(all[3], "three"), "2 for three");
+	Expect.equal(answer(all[3], "two"), "refused");
 }
 
 @test void aStructATupleAndAnObjectKeepTheirs() {
