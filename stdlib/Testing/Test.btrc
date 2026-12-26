@@ -1,0 +1,135 @@
+//! Test: what a test says about itself in its first lines, such as what it needs from the computer.
+
+import Library.Core.Data.JSON;
+import Library.System.{Env, TargetOS};
+
+/// What a test can need that not every computer has.
+public enum TestNeed : u8 {
+	/// A graphics processor and its driver.
+	GPU,
+	/// A screen on which windows open.
+	Window,
+	/// Other computers, in the local network or on the internet.
+	Network,
+	/// The computer for itself, because the test measures time.
+	Alone,
+	Linux,
+	MacOS,
+	Windows,
+	IPhone,
+	Android,
+	Browser,
+}
+
+/// The name of `need` alone, such as `GPU`.
+string nameOf(TestNeed need) {
+	string text = f"{need}";
+	return text.sliceFrom(text.indexOf(".") + 1);
+}
+
+/// Ends a test that needs something that isn't here. That is no failure: the runner gives the test to a computer that has it, or
+/// lists it among those that ran nowhere.
+public class TestNeedError extends Error {
+	public const TestNeed need;
+
+	public TestNeedError(TestNeed need) {
+		super(f"this test needs {nameOf(need)}, which isn't here");
+		self.need = need;
+	}
+}
+
+/// The system that `need` asks for, or null if it is about something else.
+@noThrow bool? isThisSystem(TestNeed need) {
+	TargetOS system = PlatformInfo.current().target;
+	switch (need) {
+		case TestNeed.Linux:
+			return system == TargetOS.Linux;
+		case TestNeed.MacOS:
+			return system == TargetOS.MacOS;
+		case TestNeed.Windows:
+			return system == TargetOS.Windows;
+		case TestNeed.IPhone:
+			return system == TargetOS.IOS || system == TargetOS.IPadOS;
+		case TestNeed.Android:
+			return system == TargetOS.Android;
+		case TestNeed.Browser:
+			return system == TargetOS.Web;
+		case TestNeed.GPU, TestNeed.Window, TestNeed.Network, TestNeed.Alone:
+			return null;
+	}
+}
+
+/// What a test tells its runner, in lines among the test's own output. Such a line starts with a character that no text has.
+class TestRecords {
+	/// The first character of a record: the separator of records in ASCII.
+	static const string MARK = "\u{1e}";
+	private static bool isOn = false;
+	/// The needs that this run can't meet, a bit for each.
+	private static u32 missing = 0;
+
+	/// From now on this program writes records. `missing` are the names of needs.
+	static void start(Vector<string> missing) {
+		TestRecords.isOn = true;
+		for name in missing {
+			TestRecords.missing |= TestRecords.bitOf(TestRecords.needNamed(name));
+		}
+	}
+
+	private static u32 bitOf(TestNeed need) {
+		return u32(1) << u32(u8(need));
+	}
+
+	private static TestNeed needNamed(string name) {
+		i64 number = 0;
+		TestNeed? need = TestNeed.of(number);
+		while (need != null) {
+			if (nameOf(need) == name) {
+				return need;
+			}
+			number += 1;
+			need = TestNeed.of(number);
+		}
+		throw InvalidArgumentError(f"no test can need '{name}'");
+	}
+
+	static void write(Map<string, JSONValue> fields) {
+		if (TestRecords.isOn) {
+			Console.print(f"{TestRecords.MARK}{JSON.stringify(JSONValue.Object(fields))}");
+		}
+	}
+
+	static bool lacks(TestNeed need) {
+		return (TestRecords.missing & TestRecords.bitOf(need)) != 0;
+	}
+}
+
+/// What a test says about itself.
+///
+/// ```btrc
+/// import Library.Testing.{Expect, Test};
+///
+/// @test void copiesATexture() {
+/// 	Test.needs(TestNeed.GPU);
+/// 	Expect.isTrue(true);
+/// }
+///
+/// void main() {}
+/// ```
+public class Test {
+	/// Says that the test can only run where `need` is, and ends it elsewhere with a `TestNeedError`. It is the first line of the
+	/// test, and there is one for each need. `btrc-build test` runs such a test each time, since what it tests isn't all in the
+	/// program.
+	public static void needs(TestNeed need) {
+		TestRecords.write({"needs": JSONValue.Text(nameOf(need))});
+		bool? system = isThisSystem(need);
+		if (system != null ? !system : TestRecords.lacks(need)) {
+			throw TestNeedError(need);
+		}
+	}
+
+	/// Says which lines the test prints from start to end. `btrc-build test` compares them after the test has ended, so they can be
+	/// lines of destructors too.
+	public static void prints(Vector<string> lines) {
+		TestRecords.write({"prints": JSONValue.Array(lines.map((line) => JSONValue.Text(line)))});
+	}
+}

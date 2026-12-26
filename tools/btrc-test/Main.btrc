@@ -1,0 +1,107 @@
+//! btrc-test: the command `test` of `btrc-build`.
+
+import BtrcDocs.SampleRunner;
+import BtrcTest.{KeptResults, Report, Suite, TestPackage};
+import EngineClient.{EngineClient, ProgramRun};
+import Library.Commands.{Command, CommandArguments, CommandLine};
+import Library.Core.Data.{JSON, JSONNode};
+import Library.Core.Memory.Runtime;
+import Library.Core.Time.Clock;
+import Library.System.{Env, File, Path};
+
+const i64 PROGRAM_MILLISECONDS = 60000;
+
+/// The value of an option in the command that starts the engine, which has those that the person gave.
+string engineOption(string name, string fallback) {
+	string? value = null;
+	bool isNext = false;
+	for word in JSON.read(Env.getOr("BTRC_ENGINE", "[]")).items {
+		if (isNext) {
+			value = word.text;
+		} else if (word.text.startsWith(f"{name}=")) {
+			value = word.text.sliceFrom(name.length + 1);
+		}
+		isNext = word.text == name;
+	}
+	return value || fallback;
+}
+
+/// Runs a package's program, and then the samples in its doc comments. It is a debug build, and with `BTRC_REPORT` one that leaves
+/// objects that keep each other fails.
+bool testProgram(CommandArguments args, string package, Vector<string> words) {
+	EngineClient engine = EngineClient(package);
+	try {
+		JSONNode built = engine.ask("build", {"package": JSONValue.Text(package), "profile": JSONValue.Text(args.text("profile"))});
+		for each in built["diagnostics"].items {
+			Console.printError(each.text);
+		}
+		if (built["diagnostics"].items.length > 0) {
+			return false;
+		}
+		JSONNode known = engine.ask("dependencies");
+		string name = known["name"].text;
+		Map<string, string> uses = {};
+		addAnswered(uses, known["uses"]);
+		bool hasProgram = !built["executable"].isNull;
+		if (!hasProgram) {
+			uses[name] = package;
+		} else {
+			i32 code = runProgram(built["executable"].text, words, PROGRAM_MILLISECONDS, {"BTRC_REPORT": "fail"});
+			if (code != 0) {
+				Console.printError(f"btrc-build: {name} failed: exit code {code}");
+				return false;
+			}
+		}
+		addNamed(uses, args.texts("dep"));
+		return runSamples(engine, [package], uses, asJSON = false, isNeeded = !hasProgram);
+	} finally {
+		engine.close();
+	}
+}
+
+/// Runs the tests that the words ask for, and returns the exit code.
+i32 test(CommandArguments args) {
+	i64 start = Clock.monotonicNanos();
+	Vector<TestPackage> packages = [];
+	Vector<string> words = [];
+	Vector<string> folders = [];
+	for word in args.texts("tests") {
+		if (words.isEmpty && File.exists(word) && File.info(word).isDirectory) {
+			folders.push(word);
+		} else {
+			words.push(word);
+		}
+	}
+	for folder in folders.isEmpty ? ["."] : folders {
+		packages.extend(TestPackage.find(folder));
+	}
+	if (packages.length == 1 && packages[0].kind == PackageKind.Program) {
+		return testProgram(args, packages[0].folder, words) ? 0 : 1;
+	}
+	string store = engineOption("--store", Path.join(Env.getOr("HOME", Env.getOr("USERPROFILE", ".")), ".cache/btrc/store"));
+	i64 jobs = engineOption("--jobs", "").parseI64() || Runtime.cpuCount();
+	KeptResults kept = KeptResults(store);
+	Report report = Report(showsOutput = !words.isEmpty);
+	Suite(packages, SuiteOptions(words, args.texts("without"), args.text("profile"), args.flag("all", false), jobs), kept, report).run();
+	kept.sweep(Clock.unixSeconds());
+	report.end(Clock.monotonicNanos() - start);
+	return report.exitCode;
+}
+
+i32 main(Vector<string> args) {
+	CommandLine line = CommandLine("btrc-build");
+	i32 result = 0;
+	JSONValue none = JSONValue.Array([]);
+	line.register(Command("test", description = "Runs the tests of packages, each in a process of its own. A package whose program lists no tests runs, and then the samples in its doc comments", parameters = [
+		CommandParameter("tests", ParameterKind.List, description = "Folders of packages, or folders with packages in them, and then parts of the names of tests", fallback = none, positional = true),
+		CommandParameter("without", ParameterKind.List, description = "Something that tests need and this computer lacks, such as GPU or Window. Those tests are listed and don't run", fallback = none),
+		CommandParameter("all", ParameterKind.Flag, false, "Runs tests that passed before with the same program too"),
+		CommandParameter("dep", ParameterKind.List, description = "A package that the samples use: Name=folder", fallback = none),
+		CommandParameter("profile", description = "The target's profile", fallback = JSONValue.Text("debug")),
+	]), (given) => {
+		result = test(given);
+		return JSONValue.Null;
+	});
+	i32 code = line.run(args.sliceFrom(1));
+	return code == 0 ? result : code;
+}

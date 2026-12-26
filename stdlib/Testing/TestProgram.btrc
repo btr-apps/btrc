@@ -1,0 +1,121 @@
+//! TestProgram: the program of a package of tests, which runs those that its arguments name.
+
+import Library.Core.Data.JSON;
+import Library.Core.Time.Duration;
+import Library.Testing.{Measure, Test};
+
+/// How a test ended.
+enum TestEnd {
+	Passed,
+	Failed(string why),
+	/// It needs something that isn't here.
+	Elsewhere(string need),
+}
+
+/// Runs the tests of a package. The package's program is this and nothing else:
+///
+/// ```btrc
+/// import Library.Testing.TestProgram;
+///
+/// i32 main(Vector<string> args) { return TestProgram.run(@tests(), args); }
+/// ```
+///
+/// `btrc-build test <package>` builds that and gives each test a process of its own. The program can run by itself too, for a debugger:
+/// its arguments are parts of the tests' names, and without any it runs all of them.
+///
+/// `--list` prints a line of JSON for each test in place of running it. With `--records` the arguments are whole names, and lines of
+/// JSON between the output say what came of each test. `--without=GPU,Window` says what the computer lacks.
+public class TestProgram {
+	private static TestEnd endOf(TestCase test) {
+		try {
+			test.body();
+		} catch (TestNeedError error) {
+			return TestEnd.Elsewhere(nameOf(error.need));
+		} catch (IError error) {
+			return TestEnd.Failed(error.message());
+		}
+		return TestEnd.Passed;
+	}
+
+	/// Runs one test for a runner that reads the records.
+	private static void runForRunner(TestCase test) {
+		TestRecords.write({"test": JSONValue.Text(test.fullName)});
+		i64? start = Measure.nanos();
+		TestEnd end = TestProgram.endOf(test);
+		Map<string, JSONValue> record = {"nanos": Measure.json(Measure.between(start, Measure.nanos()))};
+		switch (end) {
+			case TestEnd.Passed:
+				record["ended"] = JSONValue.Text("passed");
+			case TestEnd.Failed(why):
+				record["ended"] = JSONValue.Text("failed");
+				record["why"] = JSONValue.Text(why);
+			case TestEnd.Elsewhere(need):
+				record["ended"] = JSONValue.Text("elsewhere");
+				record["why"] = JSONValue.Text(need);
+		}
+		TestRecords.write(record);
+	}
+
+	/// Runs one test for a person, and returns whether it hasn't failed.
+	private static bool runForPerson(TestCase test) {
+		i64? start = Measure.nanos();
+		TestEnd end = TestProgram.endOf(test);
+		i64? took = Measure.between(start, Measure.nanos());
+		string time = took != null ? Duration.fromNanos(took).toString() : Measure.text(null);
+		switch (end) {
+			case TestEnd.Passed:
+				Console.print(f"passed {test.fullName} ({time})");
+				return true;
+			case TestEnd.Failed(why):
+				Console.print(f"FAILED {test.fullName} at {test.at} ({time}): {why}");
+				return false;
+			case TestEnd.Elsewhere(need):
+				Console.print(f"not here {test.fullName}: it needs {need}");
+				return true;
+		}
+	}
+
+	private static void list(Vector<TestCase> tests) {
+		for test in tests {
+			i64? limit = test.timeoutMs;
+			Console.print(JSON.stringify(JSONValue.Object({
+				"test": JSONValue.Text(test.fullName), "limit": limit != null ? JSONValue.Int(limit) : JSONValue.Null, "at": JSONValue.Text(f"{test.at}"),
+			})));
+		}
+	}
+
+	/// Runs tests as the program's arguments say, `args` with the program's own name in front, and returns its exit code. That is 1 if a
+	/// test fails and nobody reads the records, or if the arguments name no test.
+	public static i32 run(Vector<TestCase> tests, Vector<string> args) {
+		Vector<string> names = [];
+		Vector<string> missing = [];
+		bool hasRecords = false;
+		for word in args.sliceFrom(1) {
+			if (word == "--list") {
+				TestProgram.list(tests);
+				return 0;
+			}
+			if (word == "--records") {
+				hasRecords = true;
+			} else if (word.startsWith("--without=")) {
+				missing = word.sliceFrom("--without=".length).split(",");
+			} else {
+				names.push(word);
+			}
+		}
+		if (hasRecords) {
+			TestRecords.start(missing);
+			Vector<TestCase> named = tests.filter((test) => names.contains(test.fullName));
+			for test in named {
+				TestProgram.runForRunner(test);
+			}
+			return named.length == names.length ? 0 : 1;
+		}
+		Vector<TestCase> chosen = tests.filter((test) => names.isEmpty || names.filter((name) => test.fullName.contains(name)).length > 0);
+		bool isGood = !chosen.isEmpty;
+		for test in chosen {
+			isGood = TestProgram.runForPerson(test) && isGood;
+		}
+		return isGood ? 0 : 1;
+	}
+}

@@ -41,7 +41,7 @@ from .build import ENGINE, LANGUAGE, Inputs, alone, build
 VALUES = {"--jobs": os.cpu_count() or 1, "--store": os.path.expanduser("~/.cache/btrc/store"), "--keep-days": 30.0,
           "--language": LANGUAGE, "--target": "", "--processor": "", "--profile": "", "--as": ""}
 ENGINE_OPTIONS = ("--jobs", "--store", "--keep-days", "--language", "--target")
-TOOLS = {"docs": "btrc-docs", "docs-test": "btrc-docs", "test": "btrc-docs", "lsp": "btrc-editor", "live": "btrc-dev",
+TOOLS = {"docs": "btrc-docs", "docs-test": "btrc-docs", "test": "btrc-test", "lsp": "btrc-editor", "live": "btrc-dev",
          "watch": "btrc-dev", "debug": "btrc-dev", "bundle": "btrc-dev"}
 CHANGES = "add update".split()  # the commands that change what a package depends on
 

@@ -1,0 +1,248 @@
+//! Suite: builds packages of tests and runs their tests, on all processors at once.
+
+import BtrcTest.{Builder, KeptResults, Report, SuiteEvent, TestPackage, TestRun, WrongPrograms};
+import Library.Core.Concurrency.{BlockingQueue, JobQueue, Task};
+import Library.Core.Data.{JSON, JSONNode};
+import Library.Core.Time.Clock;
+import Library.System.{File, Path, Process};
+
+/// The most tests that wait at once.
+const i64 MOST_WAITING = 100000;
+/// A build uses about this many processors well, so there are this many times fewer builders.
+const i64 PROCESSORS_FOR_A_BUILD = 4;
+/// The need of a test that measures time.
+const string ALONE = "Alone";
+const i64 LARGEST_DISTANCE = 4294967295;
+
+/// What the command line asks for.
+struct SuiteOptions {
+	/// Parts of the names of the tests that are wanted, or none for all.
+	const Vector<string> names;
+	/// The needs that this computer can't meet, by name.
+	const Vector<string> missing;
+	const string profile;
+	/// Whether tests run whose program has passed them before.
+	const bool runsAll;
+	const i64 jobs;
+
+	bool wants(string test) {
+		return self.names.isEmpty || self.names.filter((name) => test.contains(name)).length > 0;
+	}
+}
+
+/// A package of the suite, with its tests once it is built.
+class SuitePackage {
+	const TestPackage source;
+	string program = "";
+	string hash = "";
+	Vector<KnownTest> tests = [];
+	/// How many of its tests haven't ended.
+	i64 left = 0;
+
+	SuitePackage(TestPackage source) {
+		self.source = source;
+	}
+
+	i64 indexOf(string test) {
+		for (i64 i = 0; i < self.tests.length; i += 1) {
+			if (self.tests[i].name == test) {
+				return i;
+			}
+		}
+		throw StateError(f"{self.source.folder} has no test {test}");
+	}
+}
+
+/// One run of `btrc-build test`.
+class Suite {
+	private const SuiteOptions options;
+	private const Vector<SuitePackage> packages;
+	private const KeptResults kept;
+	private const Report report;
+	private const BlockingQueue<SuiteEvent> events;
+	private const BlockingQueue<BuildRequest> builds = BlockingQueue<BuildRequest>();
+	private const JobQueue<TestRun> runs;
+	/// The tests that run one after another at the end.
+	private Vector<TestRun> alone = [];
+	private i64 building = 0;
+	private i64 running = 0;
+
+	Suite(Vector<TestPackage> packages, SuiteOptions options, KeptResults kept, Report report) {
+		self.options = options;
+		self.packages = packages.map((package) => SuitePackage(package));
+		self.kept = kept;
+		self.report = report;
+		BlockingQueue<SuiteEvent> events = BlockingQueue<SuiteEvent>();
+		self.events = events;
+		self.runs = JobQueue<TestRun>(JobGroup(options.jobs), MOST_WAITING, (TestRun test, RunningJob job) => {
+			events.push(SuiteEvent.Ended(test.run()));
+		});
+	}
+
+	private void build(i64 number) {
+		TestPackage package = self.packages[number].source;
+		self.building += 1;
+		self.builds.push(BuildRequest(number, package.folder, self.options.profile, package.kind == PackageKind.WrongPrograms, package.data.clone()));
+	}
+
+	/// Compares the errors of a package of wrong programs with its comments.
+	private void compare(SuitePackage package, Vector<string> errors) {
+		for each in compared(package.source.named, errors) {
+			string? wrong = each.wrong;
+			if (!self.options.wants(each.place)) {
+				continue;
+			}
+			if (wrong == null) {
+				self.report.passed += 1;
+			} else {
+				self.report.fail(f"{each.place}: {wrong}", [package.source.folder, each.place]);
+			}
+		}
+	}
+
+	/// The tests of a program that never ran: the program lists them, and the package's last run says how long they take.
+	private Vector<KnownTest> listed(string program) {
+		Map<string, KnownTest> before = {};
+		for each in self.kept.ofPackage(Path.fileName(program)) {
+			before[each.name] = each;
+		}
+		Vector<KnownTest> tests = [];
+		for line in linesOf(Process.run(program, ["--list"], timeoutMs = i32(TEST_MILLISECONDS)).stdout) {
+			JSONNode test = JSON.read(line);
+			string name = test["test"].text;
+			KnownTest? last = before[name];
+			tests.push(KnownTest(name, test["limit"].integerOr(0), last == null ? 0 : last.nanos, last == null ? "" : last.needs));
+		}
+		return tests;
+	}
+
+	private void start(i64 number, KnownTest test) {
+		SuitePackage package = self.packages[number];
+		package.left += 1;
+		bool isAlone = test.needs.split(",").contains(ALONE);
+		Vector<string> missing = self.options.missing.clone();
+		if (!isAlone) {
+			missing.push(ALONE);
+		}
+		TestRun run = TestRun(number, test.name, package.program, package.source.folder, test.limit == 0 ? TEST_MILLISECONDS : test.limit, string.join(missing, ","));
+		if (isAlone) {
+			self.alone.push(run);
+			return;
+		}
+		// The longest one first, and before them those that nobody knows.
+		i64 distance = test.nanos == 0 ? 0 : Math.max(0, LARGEST_DISTANCE - test.nanos / 1000);
+		if (self.runs.add(run, distance = distance).isNone) {
+			throw StateError(f"more than {MOST_WAITING} tests wait");
+		}
+		self.running += 1;
+	}
+
+	private void takeBuild(BuiltPackage built) {
+		SuitePackage package = self.packages[built.package];
+		if (package.source.kind == PackageKind.WrongPrograms) {
+			self.compare(package, built.errors);
+			return;
+		}
+		for error in built.errors.slice(0, Math.min(MOST_ERRORS, built.errors.length)) {
+			self.report.fail(error, [package.source.folder]);
+		}
+		if (built.program.isEmpty || !built.errors.isEmpty) {
+			if (built.errors.isEmpty) {
+				self.report.fail(f"{package.source.folder} has no program for this computer", [package.source.folder]);
+			}
+			return;
+		}
+		package.program = File.realPath(built.program);
+		package.hash = built.hash;
+		package.tests = self.kept.ofProgram(built.hash) || self.listed(package.program);
+		for test in package.tests {
+			if (!self.options.wants(test.name)) {
+				continue;
+			}
+			if (test.hasPassed && !self.options.runsAll && self.options.names.isEmpty) {
+				self.report.passed += 1;
+				self.report.unchanged += 1;
+			} else {
+				self.start(built.package, test);
+			}
+		}
+	}
+
+	private void takeOutcome(TestOutcome outcome) {
+		SuitePackage package = self.packages[outcome.package];
+		i64 at = package.indexOf(outcome.name);
+		KnownTest test = package.tests[at];
+		test.nanos = outcome.nanos;
+		test.needs = outcome.needs;
+		test.hasPassed = false;
+		package.left -= 1;
+		switch (outcome.result) {
+			case TestResult.Passed:
+				test.hasPassed = outcome.needs.isEmpty;
+				self.report.passed += 1;
+			case TestResult.Failed(why):
+				self.report.fail(f"{outcome.name}: {why}", [package.source.folder, outcome.name], outcome.output);
+			case TestResult.Needs(need):
+				if (need == ALONE) {
+					self.start(outcome.package, test);
+				} else {
+					self.report.missNowhere(f"needs {need}", f"{package.source.folder} {outcome.name}");
+				}
+		}
+		package.tests[at] = test;
+		if (package.left == 0) {
+			self.kept.keep(package.hash, Path.fileName(package.program), package.tests);
+		}
+	}
+
+	/// Waits for the next build or test that ends, and takes what came of it.
+	private void takeNext() {
+		SuiteEvent? event = self.events.pop();
+		if (event == null) {
+			return;
+		}
+		switch (event) {
+			case SuiteEvent.Built(package):
+				self.building -= 1;
+				self.takeBuild(package);
+			case SuiteEvent.Ended(outcome):
+				self.running -= 1;
+				self.takeOutcome(outcome);
+		}
+	}
+
+	/// Builds the packages and runs what they have. The first package is built alone, since the others use what its build makes.
+	void run() {
+		if (self.packages.isEmpty) {
+			return;
+		}
+		i64 count = Math.min(self.packages.length, Math.max(1, self.options.jobs / PROCESSORS_FOR_A_BUILD));
+		i64 jobs = self.options.jobs;
+		Vector<VoidTask> builders = [];
+		BlockingQueue<BuildRequest> builds = self.builds;
+		BlockingQueue<SuiteEvent> events = self.events;
+		for (i64 i = 0; i < count; i += 1) {
+			i64 workers = i == 0 ? jobs : Math.max(2, jobs / PROCESSORS_FOR_A_BUILD);
+			builders.push(spawn(() => {
+				buildAll(builds, workers, events);
+			}));
+		}
+		self.build(0);
+		while (self.building > 0) {
+			self.takeNext();
+		}
+		for (i64 i = 1; i < self.packages.length; i += 1) {
+			self.build(i);
+		}
+		self.builds.close();
+		while (self.building + self.running > 0) {
+			self.takeNext();
+		}
+		for builder in builders {
+			builder.join();
+		}
+		while (!self.alone.isEmpty) {
+			self.takeOutcome(self.alone.removeAt(0).run());
+		}
+	}
+}

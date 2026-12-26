@@ -1,0 +1,4 @@
+# Tests of Library.Core.
+[package]
+name = "CoreTests"
+stdlib = ["Library.Core", "Library.Testing"]

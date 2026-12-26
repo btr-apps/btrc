@@ -1,9 +1,9 @@
 //! SampleRunner: builds each sample as a small package of its own, runs it, and compares what it prints.
 
-import BtrcDocs.DocSample;
+import BtrcDocs.{DocFile, DocSample};
 import EngineClient.EngineClient;
 import Library.Core.Data.{JSON, JSONNode};
-import Library.System.{File, Path, Process};
+import Library.System.{Directory, File, Path, Process};
 
 const i32 SAMPLE_MILLISECONDS = 30000;
 const string LOCK = "btrc.lock";
@@ -130,4 +130,56 @@ Vector<string> linesOf(string text) {
 		lines.pop();
 	}
 	return lines;
+}
+
+/// Runs the samples in the doc comments of `paths`, and returns whether each does what it says. `asJSON` prints what came of each
+/// one; without it only those that fail are named.
+public bool runSamples(EngineClient engine, Vector<string> paths, Map<string, string> uses, bool asJSON, bool isNeeded = false) {
+	JSONNode language = engine.ask("language");
+	string folder = Directory.makeTempDir("btrc-docs-");
+	Vector<JSONValue> all = [];
+	i64 failed = 0;
+	i64 done = 0;
+	try {
+		SampleRunner runner = SampleRunner(engine, language, folder);
+		runner.prepare(uses, paths[0]);
+		for file in DocFile.readAll(engine, paths, language["name"].text) {
+			for sample in file.samples {
+				SampleResult result = runner.run(sample);
+				all.push(result.toJSON());
+				done += sample.mode == SampleMode.Ignore ? 0 : 1;
+				if (!result.message.isEmpty) {
+					failed += 1;
+					Console.printError(f"{sample.file}:{sample.line}: doc sample failed: {result.message}");
+				}
+			}
+		}
+	} finally {
+		Directory.removeAll(folder);
+	}
+	if (asJSON) {
+		Console.print(JSON.stringify(JSONValue.Array(all), sortKeys = true));
+	}
+	if (isNeeded && done == 0) {
+		throw StateError(f"{paths[0]} has nothing to test: no program and no doc samples");
+	}
+	return failed == 0;
+}
+
+/// Adds the packages of an answer of the engine, which has the folder of each by its name.
+public void addAnswered(Map<string, string> uses, JSONNode answer) {
+	for each in answer.fields {
+		uses[each.key] = each.value.text;
+	}
+}
+
+/// Adds the packages that `--dep Name=folder` names.
+public void addNamed(Map<string, string> uses, Vector<string> named) {
+	for each in named {
+		i64 equals = each.indexOf("=");
+		if (equals < 1) {
+			throw InvalidArgumentError(f"--dep needs Name=folder, not '{each}'");
+		}
+		uses[each.slice(0, equals)] = each.sliceFrom(equals + 1);
+	}
 }
