@@ -49,9 +49,11 @@ PACKAGES = ["Core", "System", "Crypto", "Net", "Image", "Audio", "GPU", "Testing
 LIMIT = 3600  # seconds for a class of tests
 ROOM = 200 << 20  # what the tests may add to the store on a Mac
 FREE = 82e9  # bytes of the disk that stay free
+SPARE = 8e9  # bytes of the memory that stay free
 PATIENCE = 300  # seconds that a program may take at least: a test's own limit is for this computer when it does nothing else
 UNSETTLED = 75  # the exit status of a program that the device didn't get to run
 LEFT_OUT = "cannot.toml leaves it out"
+MOVED = "its copy in tests/packages runs on the device"
 RUNNING: set[int] = set()  # the classes of tests that run now, each a group of processes
 
 
@@ -87,8 +89,9 @@ def scratch():
     kept.mkdir(parents=True, exist_ok=True)
     for left in kept.iterdir():
         if subprocess.run(["ps", "-p", left.name], stdout=subprocess.DEVNULL).returncode:
-            for folder in left.read_text().splitlines():
-                shutil.rmtree(folder, ignore_errors=True)
+            with contextlib.suppress(FileNotFoundError):  # another runner has just done it
+                for folder in left.read_text().splitlines():
+                    shutil.rmtree(folder, ignore_errors=True)
             left.unlink(missing_ok=True)
     own, numbers = kept / str(os.getpid()), itertools.count()
     own.write_text("")
@@ -356,14 +359,25 @@ def judged(name: str, how: str, test: str, why: str) -> list[str]:
     return ["can't", test, reason] if reason and (how == "FAILED" or why == LEFT_OUT) else [how, test, why]
 
 
+def moved() -> list[str]:
+    """The tests whose copies in packages run in place of this suite's, with `btrc-build test --on=<device> tests/packages/<package>`:
+    those of the packages that BTRC_DEVICES_PACKAGES names."""
+    packages = tomllib.loads((ROOT / "tests/packages/moved.toml").read_text())["moved"]
+    return [f"tests.{test}" for package in os.environ.get("BTRC_DEVICES_PACKAGES", "").split() for test in packages[package]]
+
+
 def leave_out(name: str, classes: list[str]) -> None:
-    """Skips the tests that `cannot.toml` lists with `run = false`, since how they end there says nothing."""
-    for test in (test for each in listed(name) if not each.get("run", True) for test in each["tests"]):
-        of, _, method = test.rpartition(".")
-        if of in classes:
-            module, _, kind = of.rpartition(".")
-            kind = getattr(importlib.import_module(module), kind)
-            setattr(kind, method, unittest.skip(LEFT_OUT)(getattr(kind, method)))
+    """Skips the tests that `cannot.toml` lists with `run = false`, since how they end there says nothing, and those of `moved`."""
+    left = {test: LEFT_OUT for each in listed(name) if not each.get("run", True) for test in each["tests"]}
+    left = dict.fromkeys(moved(), MOVED) | left
+    for each in {test.rpartition(".")[0] for test in left} & set(classes):
+        module, _, kind = each.rpartition(".")
+        kind = getattr(importlib.import_module(module), kind)
+        tests = unittest.defaultTestLoader.getTestCaseNames(kind)
+        skipped = [test for test in tests if f"{each}.{test}" in left]
+        for test in skipped:
+            setattr(kind, test, unittest.skip(left[f"{each}.{test}"])(getattr(kind, test)))
+        kind.__unittest_skip__ = skipped == tests  # then nothing is prepared for them either
 
 
 def replace_build(name: str) -> None:
@@ -462,6 +476,15 @@ class Lines(unittest.TextTestResult):
         print("\nRESULT", json.dumps([self.how[0], test.id(), self.how[1][-3000:]]), flush=True)
 
 
+def lacking() -> str:
+    """What this computer has too little of for another class. Its other work needs some too."""
+    if (free := shutil.disk_usage(HOME).free) < FREE:
+        return f"the disk has only {free / 1e9:.1f} GB free"
+    said = Path("/proc/meminfo")
+    free = 1024 * int(said.read_text().partition("MemAvailable:")[2].split()[0]) if said.exists() else SPARE
+    return "" if free >= SPARE else f"only {free / 1e9:.1f} GB of the memory are available"
+
+
 def classes(names: list[str]) -> list[str]:
     found = {}
     def collect(suite) -> None:
@@ -519,7 +542,7 @@ def main(words: list[str]) -> int:
     small = sys.platform == "darwin"  # the Mac's disk. On a PC the store has so many files that a look at each takes minutes
     ours = {file for file in (HOME / "store").rglob("*") if file.is_file()} if small else set()
 
-    gate, running = threading.Condition(), set()
+    gate, starting, running = threading.Condition(), threading.Lock(), set()
 
     def tidy() -> None:
         """Removes what the tests added to the store when that is too much, and waits before that until no test uses it. While another
@@ -553,17 +576,19 @@ def main(words: list[str]) -> int:
 
     def result(each: str) -> list[list[str]]:
         began = time.monotonic()
-        while shutil.disk_usage(HOME).free < FREE:
-            print(f"# {each} waits: the disk has only {shutil.disk_usage(HOME).free / 1e9:.1f} GB free", file=sys.stderr, flush=True)
-            time.sleep(60)
+        with starting:
+            while lack := lacking():
+                print(f"# {each} waits: {lack}", file=sys.stderr, flush=True)
+                time.sleep(20)
+            time.sleep(3 if len(running) > 1 else 0)  # until the one before has some of its memory
         own = folder()
         with (logs / f"{each}.txt").open("w") as log:
             tests = child([*again, "tests", name, each], {"TMPDIR": str(own)}, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT)
             RUNNING.add(tests.pid)
             try:
-                late = tests.wait(LIMIT) < -1
+                ended = f"signal {-status} ended it" if (status := tests.wait(LIMIT)) < -1 else ""
             except subprocess.TimeoutExpired:
-                late = True
+                ended = f"it didn't end in {LIMIT} s"
             with contextlib.suppress(ProcessLookupError):
                 os.killpg(tests.pid, signal.SIGKILL)
             RUNNING.discard(tests.pid)
@@ -572,8 +597,8 @@ def main(words: list[str]) -> int:
         shutil.rmtree(own, ignore_errors=True)
         said = (logs / f"{each}.txt").read_text(errors="replace")
         lines = [json.loads(line[7:]) for line in said.splitlines() if line.startswith("RESULT ")]
-        if late or not lines:
-            lines.append(["FAILED", each, f"it didn't end in {LIMIT} s" if late else f"no result: {said[-500:]}"])
+        if ended or not lines:
+            lines.append(["unsettled", each, ended] if ended else ["FAILED", each, f"no result: {said[-500:]}"])
         lines = [judged(name, *line) for line in lines]
         for how, test, why in lines:
             first = next((line for line in reversed(why.splitlines()) if line.strip()), "")

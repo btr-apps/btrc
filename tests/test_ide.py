@@ -241,7 +241,8 @@ class IdeTests(unittest.TestCase):
                        "/// A sound is a number here.\npublic class Dog implements Loud {\n\tpublic i64 weight = 1;\n\n"
                        "\tpublic Dog(i64 weight) {\n\t\tself.weight = weight;\n\t}\n\n"
                        "\tpublic i64 sound(i64 times) {\n\t\treturn times * self.weight;\n\t}\n}\n"),
-            "Radio": "public class Radio {\n\tpublic i64 sound(i64 times) {\n\t\treturn times;\n\t}\n}\n",
+            "Radio": ("public class Radio {\n\tpublic i64 sound(i64 times) {\n\t\treturn times;\n\t}\n\n"
+                      "\tpublic static i64 bark = 5;\n}\n"),
             "Yard": ("import Hello.Animal;\nimport Hello.Radio;\n\npublic i64 noise(Loud one) {\n\treturn one.sound(2);\n}\n\n"
                      "public i64 yard() {\n\tDog dog = Dog(3); // makes a sound\n\tRadio radio = Radio();\n"
                      "\treturn dog.sound(1) + radio.sound(1) + noise(dog);\n}\n\n"
@@ -299,6 +300,7 @@ class IdeTests(unittest.TestCase):
         for place, name, why in (
                 (at("Yard", "Dog dog", "dog"), "radio", "Yard.btrc:10:"), (at("Yard", "noise(dog)", "noise"), "yard", "yard"),
                 (at("Animal", "public i64 sound", "sound"), "weight", "Dog in Hello.Animal has a 'weight' already"),
+                (at("Radio", "i64 sound", "sound"), "bark", "Radio in Hello.Radio has a 'bark' already"),
                 (at("Animal", "class Dog", "Dog"), "Radio", "another 'Radio' already in Hello.Radio"),
                 (at("Animal", "Dog(i64 weight)", "weight"), "kilos", "Yard.btrc:16: 'Dog.Dog' has no parameter 'weight'"),
                 (at("Yard", "Dog dog", "dog"), "class", "can't be a name"), (at("Yard", "Dog dog", "dog"), "a b", "can't be a name"),

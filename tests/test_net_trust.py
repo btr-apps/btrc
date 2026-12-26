@@ -42,7 +42,7 @@ Vector<const MemoryRange<u8>> chainOf(string pem) {
 void check(ICertificateVerifier verifier, Vector<string> arguments) {
 	i64 days = arguments[1].parseI64() || 0;
 	try {
-		verifier.verifyPeerChain(chainOf(File.readText(arguments[2])), arguments[0], Clock.unixSeconds() + days * 86400);
+		verifier.verifyPeerChain(TrustAnchors.joined(chainOf(File.readText(arguments[2]))), arguments[0], Clock.unixSeconds() + days * 86400);
 		Console.print("0 trusted");
 	} catch (TLSCertificateError e) {
 		Console.print(f"{u8(e.verifyStatus)} {e.message()}");
@@ -105,7 +105,7 @@ void checkWithThreads(TrustStore store, Vector<string> arguments) {
 			Console.print(verdict);
 		}
 	}
-	check(store, [host, "0", arguments[2]]);
+	check(store.anchors(), [host, "0", arguments[2]]);
 }
 
 /// How many allocations a check of the chain in the file `path` needs, once the store is ready.
@@ -132,7 +132,7 @@ void main() {
 		} else if (what == "store") {
 			TrustStore store = TrustStore.fromPEMFile(arguments[0]);
 			arguments.removeAt(0);
-			check(store, arguments);
+			check(store.anchors(), arguments);
 		} else if (what == "threads") {
 			TrustStore store = TrustStore.fromPEMFile(arguments[0]);
 			arguments.removeAt(0);
