@@ -1,4 +1,4 @@
-//! Moved from test_stdlib_ml.TestStdlibML.
+//! Tests for `Library.ML`, with its kernels for a GPU.
 
 import Library.ML.{Autograd, DType, GGUF, Quantization, Tensor};
 import Library.ML.{Autograd, Layers, Optimizers, Tensor};

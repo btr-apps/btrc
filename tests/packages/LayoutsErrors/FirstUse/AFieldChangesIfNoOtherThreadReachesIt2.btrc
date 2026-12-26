@@ -1,4 +1,4 @@
-//! Moved from test_static_fields.FirstUse.
+//! Static fields that are made when a program first uses them, because their values are no data.
 
 import Library.Core.Concurrency.Task;
 

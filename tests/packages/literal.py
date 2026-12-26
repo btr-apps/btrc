@@ -236,7 +236,7 @@ def sources(package: Path) -> dict[str, bytes]:
 
 
 def corpus_packages(package: Path, manifest: dict) -> tuple[list[str], list[str]]:
-    """The packages of the standard library and those of tests/corpus that a package names."""
+    """The packages of the standard library that a package names, and those of tests/corpus. One of tools/ has its folder too."""
     stdlib, corpus = list(manifest["package"].get("stdlib", [])), []
     for name, where in manifest.get("dependencies", {}).items():
         folder = (package / where.get("path", "?")).resolve()
@@ -244,6 +244,10 @@ def corpus_packages(package: Path, manifest: dict) -> tuple[list[str], list[str]
             if folder != (known := ROOT / "stdlib" / "Core") and sources(folder) != sources(known):
                 refuse("changes Library.Core")
             stdlib.append(name)
+        elif folder.is_relative_to(ROOT / "stdlib"):
+            stdlib.append(name)
+        elif folder.is_relative_to(ROOT / "tools"):
+            corpus.append(f"{name} = {folder.relative_to(ROOT)}")
         elif (known := ROOT / "tests" / "corpus" / folder.name).is_dir():
             if folder != known and sources(folder) != sources(known):
                 refuse("changes another package")
