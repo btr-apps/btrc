@@ -6,16 +6,19 @@ import AndroidPackage.{DexNames, JavaClass};
 /// The instructions that are needed, as the table of Dalvik's bytecode numbers them.
 enum Opcode : u16 {
 	MoveObject = 0x08, MoveResult = 0x0A, MoveResultWide = 0x0B, MoveResultObject = 0x0C, ReturnVoid = 0x0E, Return = 0x0F, ReturnWide = 0x10,
-	ReturnObject = 0x11, Constant = 0x12, ConstantString = 0x1A, IfZero = 0x38, GetWide = 0x53, GetStaticWide = 0x61, InvokeSuper = 0x75, InvokeDirect = 0x76,
+	ReturnObject = 0x11, Constant = 0x12, ConstantWide = 0x16, ConstantString = 0x1A, CompareLong = 0x31, IfZero = 0x38, IfNotZero = 0x39, GetWide = 0x53, GetStaticWide = 0x61, InvokeSuper = 0x75, InvokeDirect = 0x76,
 	InvokeStatic = 0x77
 }
 
 /// The field with the slot, in each class.
 public const string SLOT = "slot";
-/// The class that loads the program's library, and its method that runs `main` with the first activity. After that it does nothing.
+/// The class that loads the program's library, and its methods that run `main` with the first activity, and end the process after the last one.
 public const string PROGRAM = "btrc/Program";
 public const string ACTIVITY = "android/app/Activity";
 public const string START = "start";
+public const string STOP = "stop";
+/// Runs once the system has heard that the last activity is destroyed, and ends the process.
+public const string RUN = "run";
 
 /// The code of one method.
 public class DexCode {
@@ -61,6 +64,14 @@ public class DexCode {
 		self.put(type == "V" ? Opcode.ReturnVoid : isWide(type) ? Opcode.ReturnWide : isObject(type) ? Opcode.ReturnObject : Opcode.Return, register);
 	}
 
+	/// Ends a method. The end of an activity can be that of the process.
+	void leave(JavaClass of, JavaMethod method, i64 this, string result) {
+		if (of.isActivity && method.name == "onDestroy") {
+			self.invoke(Opcode.InvokeStatic, self.names.method(PROGRAM, STOP, "V", [typeOf(ACTIVITY)]), this, 1);
+		}
+		self.giveBack(result);
+	}
+
 	/// The code that loads the program, before the first use of a class.
 	public static DexCode loader(DexNames names) {
 		DexCode code = DexCode(names, 1, 0);
@@ -92,10 +103,27 @@ public class DexCode {
 		}
 		DexCode code = DexCode(names, this + 1 + words, 1 + words);
 		i64 above = names.method(of.superclass, method.name, result, types);
-		bool keepsResult = method.superCall == SuperCall.First && isObject(result);
+		i64 slot = names.field(of.name, SLOT, "J");
 		if (of.isActivity && method.name == "onCreate") {
 			code.invoke(Opcode.InvokeStatic, names.method(PROGRAM, START, "V", [typeOf(ACTIVITY)]), this, 1);
 		}
+		if (of.isMadeBySystem) {
+			// Without a slot the program hasn't asked for this class, and its objects do what those of the superclass do.
+			code.put(Opcode.GetStaticWide, 3);
+			code.units.push(u16(slot));
+			code.put(Opcode.ConstantWide, 0);
+			code.units.push(0);
+			code.put(Opcode.CompareLong, 0);
+			code.units.push(3); // the slot with the zero in the register 0
+			code.put(Opcode.IfNotZero, 0);
+			i64 jump = code.units.length;
+			code.units.push(0);
+			code.invoke(Opcode.InvokeSuper, above, this, 1 + words);
+			code.takeResult(result);
+			code.leave(of, method, this, result);
+			code.units[jump] = u16(code.units.length - jump + 1);
+		}
+		bool keepsResult = method.superCall == SuperCall.First && isObject(result);
 		if (method.superCall == SuperCall.First) {
 			code.invoke(Opcode.InvokeSuper, above, this, 1 + words);
 			if (keepsResult) {
@@ -103,12 +131,10 @@ public class DexCode {
 			}
 		}
 		code.moveObject(2, this);
-		if (of.isMadeBySystem) {
-			code.put(Opcode.GetStaticWide, 3);
-		} else {
+		if (!of.isMadeBySystem) {
 			code.units.push(u16(i64(Opcode.GetWide) | 3 << 8 | 2 << 12));
+			code.units.push(u16(slot));
 		}
-		code.units.push(u16(names.field(of.name, SLOT, "J")));
 		Vector<string> given = nativeParameters(of, types);
 		string native = isObject(result) ? "V" : result;
 		code.invoke(Opcode.InvokeDirect, names.method(of.name, method.name, native, given), 2, 3 + words + (of.isMadeBySystem ? 1 : 0));
@@ -122,7 +148,7 @@ public class DexCode {
 			code.takeResult(result);
 			code.giveBack(result);
 		} else if (keepsResult || !isObject(result)) {
-			code.giveBack(result);
+			code.leave(of, method, this, result);
 		} else if (sameType >= 0) {
 			code.giveBack(result, sameType);
 		} else {
