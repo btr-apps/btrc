@@ -911,6 +911,21 @@ class WhatTheCompilerSees(Interop):
                     self.assertRegex(said[0], rf"^btrc.toml: error E0147: the headers of {target} can't be read, because \S+ makes no programs "
                                               rf"for it: .+\. {FOR[target]}$")
 
+    def test_a_binding_without_headers_needs_no_compiler(self):
+        """The one that BTRC_CC names isn't there. A header needs it, and the error says so. A list of a browser's functions doesn't."""
+        manifest = 'idl = ["host.webidl"]\nsymbols = ["Host.log"]\n'
+        (package := self.folder / "App").mkdir()
+        (package / "host.webidl").write_text("namespace Host {\n  undefined log(long code);\n};\n")
+        named = manifests.manifest("App", folders={"Library.Core": ROOT / "stdlib" / "Core"})
+        web = f'[[native.bindings]]\nmodule = "App.Raw"\nconventions = "web"\n{manifest}\n{named}'
+        with mock.patch.dict(os.environ, BTRC_CC="no-such-compiler"):
+            said = self.package("symbols = []\n", "", "void main() {}\n", check_only=True).diagnostics
+            self.assertEqual(1, len(said), said)
+            self.assertIn("error E0147: there's no executable C compiler 'no-such-compiler' (from BTRC_CC)", said[0])
+            (package / "btrc.toml").write_text(web)
+            (package / "Program.btrc").write_text("import App.Raw;\n\nvoid main() {\n\tHost_log(1);\n}\n")
+            self.assertEqual([], build.build(package, self.folder / "store", language=ROOT / "spec", target="web", check_only=True).diagnostics)
+
     def test_a_local_header_needs_no_sdk(self):
         """It's read with the macros of the target, also if the headers of another system are there."""
         sdk = self.folder / "sdk" / "include"

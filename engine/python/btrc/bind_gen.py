@@ -141,9 +141,10 @@ def resolve_inputs(root: str, entry: dict, loaded, target: str = "") -> tuple[
     return files, convs, absent, [f"{entry['module']}: {why}" for why in wrong], other if other != target else ""
 
 
-def not_for(cc: list[str], target: str, why: str) -> str:
+def not_for(run, target: str, why: str) -> str:
     """Says that this computer has no headers of the target: its compiler is for another system, and so is the SDK."""
-    return f"the headers of {target} can't be read, because {' '.join(cc)} makes no programs for it: {why}"
+    cc = f"{' '.join(run.inputs.cc)} makes no programs for it" if run.inputs.cc else run.no_compiler()
+    return f"the headers of {target} can't be read, because {cc}: {why}"
 
 
 def sdk_note(target: str, other: str) -> str:
@@ -326,7 +327,7 @@ def bind_entry(run, root: str, _, host: str, entry_json: str):
     mod_name = entry["module"]
     if "declarations" in entry:  # what `btrc-build bind` wrote from the headers, which can be on another computer
         entry |= {"header": [], "sdk-header": []}
-    if entry.get("sdk-header") or entry.get("header") or entry.get("sdk-jar"):
+    if reads := entry.get("sdk-header") or entry.get("header") or entry.get("sdk-jar"):
         yield [("sdkroot",)]
     if (entry.get("sdk-header") or entry.get("header") or "declarations" in entry) and run.inputs.cc is None:
         why = f"{run.no_compiler()}, and a binding's headers are read with the one that builds the program"
@@ -341,11 +342,11 @@ def bind_entry(run, root: str, _, host: str, entry_json: str):
     digests = yield [("file", p) for p in paths + absent]
     if wrong:
         return {"diagnostics": stated(wrong), "deps": paths, "absent": absent}
-    [compiler] = (yield [("toolchain",)]) if run.probe and run.foreign else [{}]
+    [compiler] = (yield [("toolchain",)]) if run.probe and run.foreign and run.inputs.cc and reads else [{}]
     if native := compiler.get("ok", not run.foreign):
         other = ""  # the compiler itself finds the target's headers
     elif other and any(is_sdk for _, is_sdk, _ in files):
-        return {"diagnostics": stated([not_for(run.inputs.cc, target, compiler.get("why") or run.advice)], "E0147"),
+        return {"diagnostics": stated([not_for(run, target, compiler.get("why") or run.advice)], "E0147"),
                 "deps": paths, "absent": absent}
     job = job_of(run, root, entry, target, (files, convs, other), native)
     bkey = key("bind", run.identity, run.tools[2], native, host, run.inputs.processor, run.flags, mod_name, entry_json,

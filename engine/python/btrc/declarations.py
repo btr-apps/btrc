@@ -32,7 +32,7 @@ def bind(workspace) -> list[str]:
         if wrong:
             raise BuildError("E0144", wrong[0])
         if (foreign := run.target.foreign) and other and any(is_sdk for _, is_sdk, _ in found):
-            raise BuildError("E0147", bind_gen.not_for(run.inputs.cc, system, run.advice))
+            raise BuildError("E0147", bind_gen.not_for(run, system, run.advice))
         read = {}
         job = bind_gen.job_of(run, root, whole, system, (found, convs, other), not foreign)
         try:
