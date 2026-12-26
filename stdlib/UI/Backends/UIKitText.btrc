@@ -16,6 +16,8 @@ import Library.UI.View.View;
 
 /// Wider than any line.
 const f64 ENDLESS = 1e7;
+/// A place is at whole pixels, so it can be this much lower than the lines in it.
+const f64 PLACE_ROUNDING = 1.0;
 /// The changes after which a label has another text to break.
 const u64 TEXT_BITS = PROP_BIT_TEXT | PROP_BIT_TITLE | PROP_BIT_FONT;
 /// Those after which it looks different besides.
@@ -148,24 +150,22 @@ class UIKitTextMeasurer implements ITextMeasurer {
 	}
 
 	/// Where the view of `label` is in its place `room`: as wide as its longest line. UIKit draws a label again for each new width,
-	/// and this one stays the same until the text breaks at other places. The layout keeps a margin at both sides of a text, which UIKit
-	/// has nowhere, so all of it goes to the end of the text, and a label starts where a button and a line start.
+	/// and this one stays the same until the text breaks at other places.
 	Rect placeOf(Handle<View> label, Rect room) {
 		SetText? set = self.texts[label];
 		LabelLook look = self.looks[label] || LabelLook();
 		if (look.isFilled) {
 			return room;
 		}
-		f64 spare = 2.0 * textInsetOf(ControlKind.Label);
-		f64 width = Math.max(0.0, room.width - spare);
+		f64 width = room.width;
 		if (set != null && !self.isMirrored) {
 			i64 lines = set.linesIn(width);
-			i64 fit = i64(Math.floor(room.height / set.lineHeight));
+			i64 fit = i64(Math.floor((room.height + PLACE_ROUNDING) / set.lineHeight));
 			// What is seen of a text that's cut depends on the width.
 			bool isCut = lines > (look.most > 0 ? Math.min(look.most, fit) : fit);
 			width = isCut ? width : Math.min(width, set.longestIn(width));
 		}
-		return Rect(self.isMirrored ? room.x + room.width - width : room.x, room.y, width, room.height);
+		return Rect(room.x, room.y, width, room.height);
 	}
 
 	/// Takes the look of `label` after a change of `dirty`, and lets go of a text that is another one now.
