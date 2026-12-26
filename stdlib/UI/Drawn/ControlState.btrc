@@ -54,6 +54,9 @@ struct Touch {
 	/// In a segmented control, the choice that the pointer is on and the one that is pressed, or -1.
 	const i64 hoveredChoice = -1;
 	const i64 pressedChoice = -1;
+	/// The view whose thumb the pointer is on, and whether the person holds it.
+	const Handle<View> thumb = Handle();
+	const bool isThumbPressed = false;
 	const bool isFinger = false;
 	const bool isActive = true;
 }
