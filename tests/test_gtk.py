@@ -312,7 +312,6 @@ import Library.Image.Color;
 import Library.UI.Backends.{GtkBackend, GtkWindow};
 import Library.UI.FrameBuffer;
 import Library.UI.IconCatalog;
-import Library.UI.Input.UISyntheticEvent;
 import Library.UI.Inspection;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.Session;
