@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -35,24 +36,35 @@ def program(name: str, executable: str, arguments: list[str]) -> int:
     """What a test starts in place of its program."""
     here, before = device(name), json.loads(Path(os.environ[BEFORE]).read_text())
     variables = {key: value for key, value in os.environ.items() if before.get(key) != value and key not in (BEFORE, "PWD", "OLDPWD", "SHLVL", "_")}
+    own = Path.cwd()
+    if here.shares_files or not here.has_files:
+        return here.run(Path(executable), arguments, 600, own, Streams(0, 1, 2), variables)
+    # The phone gets the temporary folders of the test that its program knows of, one beside the other, and finds each by a
+    # relative path. What the program changes there is changed here at its end.
+    temporary = os.path.realpath(tempfile.gettempdir())
+    place = os.path.relpath(own, temporary) if own.is_relative_to(temporary) else "here"
+    path = re.compile(re.escape(temporary) + r"/[^\s:;,'\"]+")
+    known = {place.split("/")[0], *(os.path.relpath(at, temporary).split("/")[0] for word in (*arguments, *variables.values()) for at in path.findall(word))}
+    there = lambda word: path.sub(lambda at: os.path.relpath(at[0], own if place != "here" else f"{temporary}/here"), word)  # noqa: E731
     with tempfile.TemporaryDirectory(prefix="btrc-device-", ignore_cleanup_errors=True) as folder:
-        room, own = Path(os.path.realpath(folder), "room"), Path.cwd()
-        if here.shares_files:
-            return here.run(Path(executable), arguments, 600, own, Streams(0, 1, 2), variables)
-        room.mkdir()
-        if here.has_files and own.is_relative_to(os.path.realpath(tempfile.gettempdir())):
-            shutil.copytree(own, room, symlinks=True, dirs_exist_ok=True, ignore=shutil.ignore_patterns("build", "store", "stdlib", "spec", *PACKAGES))
+        room = Path(os.path.realpath(folder), "room")
+        (room / place).mkdir(parents=True)
+        for each in known:
+            if Path(temporary, each).is_dir():
+                shutil.copytree(Path(temporary, each), room / each, symlinks=True, dirs_exist_ok=True,
+                                ignore=shutil.ignore_patterns("build", "store", "stdlib", "spec", *PACKAGES))
         given = contents(room)
         try:
-            return here.run(Path(executable), arguments, 600, room, Streams(0, 1, 2), variables)
+            return here.run(Path(executable), [*map(there, arguments)], 600, room, Streams(0, 1, 2),
+                            {key: there(value) for key, value in variables.items()}, place)
         finally:
             left = contents(room)
             for at in given.keys() - left.keys():
-                (own / at).unlink(missing_ok=True)
+                Path(temporary, at).unlink(missing_ok=True)
             for at, data in left.items():
                 if given.get(at) != data:
-                    (own / at).parent.mkdir(parents=True, exist_ok=True)
-                    (own / at).write_bytes(data)
+                    Path(temporary, at).parent.mkdir(parents=True, exist_ok=True)
+                    Path(temporary, at).write_bytes(data)
 
 
 def replace_build(name: str) -> None:
@@ -66,7 +78,7 @@ def replace_build(name: str) -> None:
     os.environ[BEFORE] = file.name
 
     def built(package, store, *words, **options):
-        if len(words) > 3 or options.get("target") or options.get("check_only"):
+        if len(words) > 3 or any(map(options.get, ("target", "check_only", "only_look"))):  # `only_look` asks for a part of btrc
             return original(package, store, *words, **options)
         with mock.patch.dict(os.environ, more):
             result = original(package, store, *words, **options | {"target": here.target, "processor": here.processor})
@@ -146,6 +158,7 @@ def main(words: list[str]) -> int:
     logs = HOME / "logs" / name
     logs.mkdir(parents=True, exist_ok=True)
     os.environ.pop("BTRC_SHARED_STORE", None)
+    os.environ["BTRC_TOOL_STORE"] = str(HOME / "tools")
     subprocess.run([sys.executable, "-B", "-m", "tests.devices.suite", "store", name], cwd=ROOT, stdout=sys.stderr, check=True)
     os.environ["BTRC_SHARED_STORE"] = str(HOME / "store")
 

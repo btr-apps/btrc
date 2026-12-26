@@ -10,7 +10,8 @@ from pathlib import Path
 
 from tests.devices import DEVICES, Missing, Run, available, device, run_on
 
-PROGRAM = Path(__file__).parent / "devices/program"
+HERE = Path(__file__).parent / "devices"
+PROGRAM, RANDOM = HERE / "program", HERE / "random"
 
 
 class TestDevices(unittest.TestCase):
@@ -30,6 +31,16 @@ class TestDevices(unittest.TestCase):
                     else:
                         with self.assertRaisesRegex(ValueError, f"no files on {name}"):
                             run_on(name, PROGRAM, files=[given])
+
+    def test_random_numbers_of_each_system(self):
+        for name in DEVICES:
+            with self.subTest(name):
+                if why := device(name).missing():
+                    self.skipTest(f"no {name} here: {why}")
+                draws = [draw for _ in range(2) for draw in run_on(name, RANDOM).output.split()]
+                self.assertEqual([len(draw) for draw in draws], [64] * 8)
+                self.assertEqual(len(set(draws)), 8, draws)
+                self.assertTrue(all(len(set(bytes.fromhex(draw))) > 16 for draw in draws), draws)
 
     def test_a_device_that_is_missing_is_an_error(self):
         for name in DEVICES:
