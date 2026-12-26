@@ -35,7 +35,7 @@ symbols = [
 	"UIButton.menu", "UIMenu.children", "UIMenuElement.title", "UIMenuLeaf.performWithSender:target:",
 	"UIResponder.becomeFirstResponder", "UIResponder.isFirstResponder", "UIKeyInput.insertText:", "UITextField.delegate",
 	"UITextFieldDelegate.textFieldShouldReturn:", "UILabel.text",
-	"UIScrollView.setContentOffset:", "UIScrollView.contentSize",
+	"UIScrollView.setContentOffset:", "UIScrollView.contentSize", "UIScrollView.adjustedContentInset", "UIView.safeAreaInsets", "UIView.sizeThatFits:",
 	"UIWindow.rootViewController", "UIResponder.keyCommands", "UIResponder.nextResponder", "UIKeyCommand.input", "UIKeyCommand.modifierFlags",
 	"UIKeyCommand.action", "UIApplication.sendAction:to:from:forEvent:", "UIView.layer", "CALayer.borderWidth",
 	"UIWindow.windowScene", "UIWindowScene.traitOverrides", "UIMutableTraits.setAccessibilityContrast:", "UIView.traitCollection", "UILabel.textColor",
