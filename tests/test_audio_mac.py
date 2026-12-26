@@ -3,17 +3,16 @@
 No test here opens an input, because that is a recording."""
 from __future__ import annotations
 
-import os
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest import mock
 
 from btrc.build import build
-from tests.test_audio_graph import DEVICE_IMPORTS, ROOT, _run, _thread_sanitizer
+from shared_tools import thread_sanitizer
+from tests.test_audio_graph import DEVICE_IMPORTS, ROOT, _run
 from manifests import tables
 
 BUFFER_LISTS = """#include <CoreAudioTypes/CoreAudioBaseTypes.h>
@@ -77,7 +76,7 @@ AudioUnitHandle unitWithoutDevice() {
 
 @unittest.skipUnless(sys.platform == "darwin", "needs CoreAudio")
 class AudioUnitTests(unittest.TestCase):
-    def run_inside(self, code: str, environment: dict[str, str] | None = None) -> list[str]:
+    def run_inside(self, code: str) -> list[str]:
         """Runs a program that is a copy of the package with a `main`, because the package keeps its audio units to itself."""
         with tempfile.TemporaryDirectory() as raw:
             pkg = Path(raw) / "Audio" / "Devices"
@@ -99,20 +98,16 @@ class AudioUnitTests(unittest.TestCase):
             own = [line for line in code.splitlines() if line.startswith("import ")]
             rest = "\n".join(line for line in code.splitlines() if not line.startswith("import "))
             (pkg / "Main.btrc").write_text("\n".join([*own, IMPORTS]) + rest)
-            with mock.patch.dict(os.environ, environment or {}):
-                res = build(pkg, Path(raw) / "store", jobs=2)
+            res = build(pkg, Path(raw) / "store", jobs=2)
             self.assertEqual(res.diagnostics, [], res.diagnostics)
             ran = subprocess.run([res.executable], capture_output=True, text=True, timeout=120)
             self.assertEqual(ran.returncode, 0, f"{ran.stdout}\n{ran.stderr[:4000]}")
         return ran.stdout.splitlines()
 
-    def thread_sanitizer(self) -> str:
+    def thread_sanitizer(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
-        compiler = _thread_sanitizer(Path(folder.name))
-        if compiler is None:
-            self.skipTest("no compiler here links a program with ThreadSanitizer that runs")
-        return compiler
+        return thread_sanitizer(self, Path(folder.name))
 
     def test_an_app_cannot_name_the_audio_unit(self):
         # The bindings are a package of their own, which `Library.Audio.Devices` uses and its apps don't.
@@ -151,7 +146,8 @@ void main() {
     def test_a_slice_with_input_that_comes_late_uses_no_unit_after_the_stop(self):
         # A thread of the test stands for the system's, and never stops asking for slices. The unit leads to no device and
         # has no input, so it refuses each one: what counts is when the slice still uses it.
-        shown = self.run_inside("""
+        with self.thread_sanitizer():
+            shown = self.run_inside("""
 import Library.Core.Concurrency.Task;
 CoreAudioStream open(AtomicSlot<CoreAudioRun> slot, CoreAudioEndpoint endpoint) {
 	AuRenderCallback unused = AuRenderCallback(
@@ -228,7 +224,7 @@ void main() {
 	}
 	Console.print(f"{late} {silentRounds}");
 }
-""", {"BTRC_CC": self.thread_sanitizer()})
+""")
         self.assertEqual(shown, ["0 50"])
 
     def test_a_refused_microphone_is_an_error_of_its_own_type(self):
@@ -250,7 +246,7 @@ void main() {
         self.assertEqual(shown, ["true false"])
 
     def test_this_mac_calls_no_block_after_a_stop_or_an_end(self):
-        with mock.patch.dict(os.environ, {"BTRC_CC": self.thread_sanitizer()}):
+        with self.thread_sanitizer():
             lines = _run(DEVICE_IMPORTS + """
 void main() {
 	AudioDeviceHost host = AudioDeviceHost.system();
