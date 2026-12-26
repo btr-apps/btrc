@@ -33,7 +33,7 @@ symbols = [
 	"UIView.accessibilityElements", "UIView.accessibilityTraits", "UIView.superview", "UIView.hitTest:withEvent:", "UIView.convertRect:toView:", "UIView.isDescendantOfView:",
 	"UIControl.sendActionsForControlEvents:", "UISwitch.isOn", "UISwitch.setOn:animated:", "UISlider.value", "UISlider.setValue:animated:",
 	"UIButton.menu", "UIMenu.children", "UIMenuElement.title", "UIMenuLeaf.performWithSender:target:",
-	"UIResponder.becomeFirstResponder", "UIResponder.isFirstResponder", "UIKeyInput.insertText:", "UITextField.delegate",
+	"UIResponder.becomeFirstResponder", "UIResponder.isFirstResponder", "UIResponder.pressesBegan:withEvent:", "NSSet.setWithObject:", "NSArray.arrayWithObject:", "NSArray.firstObject", "UIKeyInput.insertText:", "UITextField.delegate",
 	"UITextFieldDelegate.textFieldShouldReturn:", "UILabel.text",
 	"UIScrollView.setContentOffset:", "UIScrollView.contentSize",
 	"UIWindow.rootViewController", "UIResponder.keyCommands", "UIResponder.nextResponder", "UIKeyCommand.input", "UIKeyCommand.modifierFlags",
@@ -60,6 +60,7 @@ UIColor = { types = ["UIColor"] }
 UITextFieldDelegate = { types = ["UITextFieldDelegate"] }
 UIApplication = { types = ["UIApplication"] }
 UIEvent = { types = ["UIEvent"] }
+UIKey = { types = ["UIKey"] }
 UIMenuElement = { types = ["UIMenuElement", "UIMenu", "UIMenuLeaf", "UIKeyCommand", "UIAlertAction"] }
 CADisplayLink = { types = ["CADisplayLink"] }
 NSRunLoop = { types = ["NSRunLoop"] }
@@ -80,6 +81,27 @@ methods = [
 	] },
 ]
 
+# A key of a keyboard and its press, as UIKit gives them to the view that has the keys. No program can make UIKit's own.
+[[native.bindings.delegates]]
+name = "TypedKey"
+objc-name = "PhoneAppTypedKey"
+thread = "ui"
+super = "UIKey"
+methods = [
+	{ name = "number", selector = "keyCode", c-result = "long", result = "i64", params = [] },
+	{ name = "held", selector = "modifierFlags", c-result = "long", result = "i64", params = [] },
+	{ name = "written", selector = "charactersIgnoringModifiers", c-result = "id", result = "nullable_handle:NSString", encoding = "@@:", params = [] },
+]
+
+[[native.bindings.delegates]]
+name = "TypedPress"
+objc-name = "PhoneAppTypedPress"
+thread = "ui"
+super = "UIPress"
+methods = [
+	{ name = "key", selector = "key", c-result = "id", result = "nullable_handle:UIKey", encoding = "@@:", params = [] },
+]
+
 # What an `id` is.
 [native.bindings.overrides]
 "CADisplayLink.displayLinkWithTarget:selector:" = { parameters = { target = "handle:RefreshTarget" } }
@@ -89,6 +111,9 @@ class_getName = { result = "text" }
 "UIColor.getRed:green:blue:alpha:" = { parameters = { red = "out", green = "out", blue = "out", alpha = "out" } }
 "NSArray.objectAtIndex:" = { result = "nullable_handle:UIView" }
 "NSArray.objectAtIndexedSubscript:" = { result = "nullable_handle:UIMenuElement" }
+"NSArray.arrayWithObject:" = { parameters = { anObject = "handle:TypedKey" } }
+"NSArray.firstObject" = { result = "nullable_handle:UIKey" }
+"NSSet.setWithObject:" = { parameters = { object = "handle:TypedPress" } }
 "UIApplication.sendAction:to:from:forEvent:" = { parameters = { target = "nullable_handle:UIView", sender = "nullable_handle:UIMenuElement" } }
 "NSArray.valueForKey:" = { result = "handle:NSArray" }
 "UITextField.delegate" = { result = "nullable_handle:UITextFieldDelegate" }

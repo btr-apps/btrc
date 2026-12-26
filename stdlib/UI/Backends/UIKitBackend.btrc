@@ -543,7 +543,7 @@ public class UIKitBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 			self.sheets.follow(tree, handle, peer.view);
 		}
 		if ((dirtyMask & PROP_BIT_FOCUSED) != 0) {
-			self.fields.showFocus(handle, peer, tree.isFocused(handle));
+			self.fields.showFocus(handle, peer, tree.isFocused(handle), self.sheets);
 		}
 		ScrollPeer? scroll = peer.scroll;
 		if (scroll != null && (dirtyMask & PROP_BIT_LAYOUT) != 0) {
@@ -888,7 +888,7 @@ public class UIKitBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 	}
 
 	@noThrow void giveKeys() {
-		self.fields.giveKeys();
+		self.fields.giveKeys(self.sheets);
 	}
 
 	/// Tells the app that a person has pulled down the sheet of the popover `node`.
