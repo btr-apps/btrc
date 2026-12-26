@@ -48,7 +48,7 @@ import Library.UI.ControlCatalog;
 import Library.UI.Input.Drag;
 import Library.UI.Items.ItemLayout;
 import Library.UI.ThemeCatalog;
-import Library.UI.Tree.Session;
+import Library.UI.Tree.{ControlHost, Session};
 import Library.UI.View.UI;
 import Library.UI.View.View;
 import SystemInput.Events;
@@ -180,6 +180,13 @@ void use(AppKitBackend backend, UISession session) {
 """
 
 QUICK = """
+/// Lets AppKit handle events until `isDone`, or for ten seconds. Right after they were posted, AppKit can answer that there are none. There's no
+/// `session.sync()` here, since that would show what a key has changed before the next one comes.
+void handleUntil(AppKitBackend backend, Function<bool()> isDone) {
+	f64 end = now() + 10.0;
+	while (!isDone() && now() < end) { backend.pumpEvents(64); }
+}
+
 void use(AppKitBackend backend, UISession session) {
 	State<string> name = State("");
 	State<string> city = State("");
@@ -197,8 +204,45 @@ void use(AppKitBackend backend, UISession session) {
 	key(i32('b'));
 	key(i32('k'), 40, COMMAND);
 	key(i32('c'));
-	backend.pumpEvents(64);
+	i64 handled = 0;
+	f64 end = now() + 10.0;
+	while (handled < 5 && now() < end) { handled += backend.pumpEvents(64); }
 	Console.print(f"name {name.value}, city {city.value}, search {search.value}");
+}
+"""
+
+# What a control of AppKit has handled by itself, the session hears of only from the control.
+HANDLED = QUICK[:QUICK.index("void use(")] + """
+void use(AppKitBackend backend, UISession session) {
+	State<string> name = State("");
+	State<string> city = State("");
+	State<string> search = State("");
+	State<bool> isOpen = State(false);
+	View first = UI.textField(name, "Name");
+	View second = UI.textField(city, "City");
+	View find = UI.button(session.commands.action("find", "Find", () => { isOpen.value = true; }));
+	UI.window("Songs", WIDTH, HEIGHT).body(UI.layers([UI.column([first, second, find]), UI.dialog(UI.textField(search, "Search"), isOpen)])).mount(session.host);
+	// The first field takes two letters, and then the next one goes on.
+	ControlHost host = session.host;
+	Handle<View> next = second.handle;
+	host.onTextChanged(first.handle, (_node, text) => {
+		name.value = text;
+		if (text.length == 2) { @weak(host)?.setFocus(next); }
+	});
+	session.sync();
+	host.setFocus(first.handle);
+	session.sync();
+	key(i32('a'));
+	key(i32('b'));
+	key(i32('c'));
+	handleUntil(backend, () => name.value.length + city.value.length == 3);
+	Console.print(f"name {name.value}, city {city.value}");
+	Rect place = host.layout.frame.rectOf(session.tree, find.handle) || Rect();
+	mouse(1, place.centerX, place.centerY);
+	mouse(2, place.centerX, place.centerY);
+	key(i32('d'));
+	handleUntil(backend, () => name.value.length + city.value.length + search.value.length == 4);
+	Console.print(f"open {isOpen.value}, city {city.value}, search {search.value}");
 }
 """
 
@@ -271,6 +315,11 @@ class AppKitInput(unittest.TestCase):
     def test_keys_that_come_before_the_next_picture(self):
         """AppKit gives a letter to its own field, so that has to have changed right after Tab and after a dialog has opened."""
         self.assertEqual(self.lines(QUICK), ["name a, city b, search c"])
+
+    @live_session
+    def test_a_key_after_what_a_control_of_appkit_has_done(self):
+        """A field that is full gives the focus to the next one, and a click on a button opens a dialog. The next letter goes there."""
+        self.assertEqual(self.lines(HANDLED), ["name ab, city c", "open true, city c, search d"])
 
     @live_session
     def test_a_long_list_scrolls_with_the_fingers(self):

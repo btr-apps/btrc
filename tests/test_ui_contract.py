@@ -529,11 +529,11 @@ KEYS = RENEWED[:RENEWED.index("void main()")].replace(
 	/// The control that the system gives the keys to, and what each control shows.
 	public Handle<View> keys = Handle();
 	public Map<Handle<View>, f64> values = {};
-	public Map<Handle<View>, string> texts = {};
+	public Map<Handle<View>, string> written = {};
 	public void updateProps(ViewTree tree, Handle<View> handle, u64 dirtyMask) {
 		if ((dirtyMask & PROP_BIT_FOCUSED) != 0 && tree.isFocused(handle)) { self.keys = handle; }
 		if ((dirtyMask & PROP_BIT_VALUE) != 0) { self.values[handle] = tree.valueOf(handle); }
-		if ((dirtyMask & PROP_BIT_TEXT) != 0) { self.texts[handle] = tree.textOf(handle); }
+		if ((dirtyMask & PROP_BIT_TEXT) != 0) { self.written[handle] = tree.textOf(handle); }
 	}
 """) + """
 /// Presses keys as a system does it: the session gets each one first, and what it doesn't take goes to the control that has the keys.
@@ -543,8 +543,8 @@ void press(Told backend, UISession session, Vector<string> keys) {
 		if (session.dispatchEvent(UISyntheticEvent.KeyPress(key))) { continue; }
 		switch (session.tree.kindOf(at)) {
 			case ControlKind.TextField:
-				backend.texts[at] = (backend.texts[at] || "") + key;
-				session.host.dispatchSetText(at, backend.texts[at] || "");
+				backend.written[at] = (backend.written[at] || "") + key;
+				session.host.dispatchSetText(at, backend.written[at] || "");
 			case ControlKind.Slider:
 				backend.values[at] = (backend.values[at] || 0.0) + (key == "right" ? 0.125 : 0.0);
 				session.host.dispatchSlider(at, backend.values[at] || 0.0, true);
@@ -570,9 +570,11 @@ void main() {
 		session.commands.action("find", "Find", () => { isOpen.value = true; }, "Primary+K");
 		View first = UI.textField(name, "Name");
 		View slider = UI.slider(volume);
-		View full = UI.label("Full").onClick(() => { volume.value = 0.75; });
+		View full = UI.label("Full");
 		View around = UI.layers([UI.column([first, UI.textField(city, "City"), UI.button(play), slider, full]), UI.dialog(UI.textField(search, "Search"), isOpen)]);
 		UI.window("Songs", 200.0, 400.0).body(around).mount(session.host);
+		// A click on a text leaves the focus where it is.
+		session.host.onClick(full.handle, (_node) => { volume.value = 0.75; });
 		session.sync();
 		session.host.setFocus(first.handle);
 		session.sync();
