@@ -203,7 +203,7 @@ class RawType:
     kind: str
     target: RawTypeRef | None = None
     fields: list[RawParam] = field(default_factory=list)
-    variants: list[tuple[str, int]] = field(default_factory=list)
+    variants: list[list] = field(default_factory=list)  # each name with its value
     underlying: str = ""
     closeable: bool = False
     eval_failed: bool = False
@@ -220,17 +220,15 @@ class RawUnit:
     types: dict[str, RawType] = field(default_factory=dict)
     tags: dict[str, RawType] = field(default_factory=dict)
     consts: dict[str, RawConst] = field(default_factory=dict)
+    sized: dict[str, RawConst] = field(default_factory=dict)  # macros whose value only the C compiler knows
     objc_headers: set[tuple[str, bool]] = field(default_factory=set)  # the ones that the C file doesn't include
     c_included_paths: set[Path] = field(default_factory=set)
     protocols: set[str] = field(default_factory=set)
     extends: dict[str, list[str]] = field(default_factory=dict)  # a class's protocols, and its superclass at the end
-    sized: dict[str, RawConst] = field(default_factory=dict)  # macros whose value only the C compiler knows
     macros: frozenset[str] = frozenset()
     objc_types: set[str] = field(default_factory=set)  # the types and tags that only Objective-C headers declare
     classes: set[str] = field(default_factory=set)  # and the names of its classes and protocols
     declared: list[str] = field(default_factory=list)  # the declarations that a package's own file has
-    # The tokens of the declaration of each name, `struct x` for a tag, for those who ask with an empty dict.
-    statements: dict[str, list[str]] | None = None
 
     def not_in_c(self, path: Path | None) -> bool:
         """Whether the C file of a binding has nothing from the header at `path`. Without headers nothing is known."""
@@ -282,6 +280,7 @@ class Convention:
     foreign: str = ""
     command: tuple[str, ...] = ("cc", "-std=c11", "-w")  # the C compiler, and what it always gets
     char_unsigned: bool = False  # whether a plain `char` has no sign
+    store: str = ""  # the one that has the tools that read declarations
     _sets: dict[str, frozenset[str]] = field(default_factory=dict, repr=False, compare=False)
 
     def __post_init__(self) -> None:

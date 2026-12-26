@@ -246,6 +246,7 @@ import Library.Core.Collections.Handle;
 import Library.Core.Reactive.{Selection, StateList};
 import Library.UI.ControlCatalog;
 import Library.UI.Items.ItemLayout;
+import Library.UI.Theme;
 import Library.UI.ThemeCatalog;
 import Library.Geometry.Point;
 import Library.Image.Color;
@@ -277,10 +278,13 @@ class Menus implements IUIBackend {
 	public void beginBatchArrange() {}
 	public void arrangeNode(Handle<View> _handle, f64 _x, f64 _y, f64 _width, f64 _height) {}
 	public void endBatchArrange() {}
+	public void shiftNode(Handle<View> _handle, f64 _x, f64 _y) {}
 	public void setThemeMode(ThemeMode _mode) {}
 	public Color colorOf(Ink ink) { return themeColor(ThemeMode.Dark, ink); }
 	public FormLook formLook { get => desktopFormLook(); }
 	public ViewLook viewLook { get => ViewLook(); }
+	public bool reducesMotion { get => false; }
+	public void useTheme(Theme? _theme) {}
 	public void resizeSurface(f64 _width, f64 _height) {}
 	public void setBackingScale(f64 _scale) {}
 }

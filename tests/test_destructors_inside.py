@@ -268,10 +268,13 @@ class Recorder implements IUIBackend {
 		self.places[handle] = Rect(x, y, width, height);
 	}
 	public void endBatchArrange() {}
+	public void shiftNode(Handle<View> _handle, f64 _x, f64 _y) {}
 	public void setThemeMode(ThemeMode mode) {}
 	public Color colorOf(Ink ink) { return themeColor(ThemeMode.Dark, ink); }
 	public FormLook formLook { get => desktopFormLook(); }
 	public ViewLook viewLook { get => ViewLook(); }
+	public bool reducesMotion { get => false; }
+	public void useTheme(Theme? _theme) {}
 	public void resizeSurface(f64 width, f64 height) {}
 	public void setBackingScale(f64 scale) {}
 }

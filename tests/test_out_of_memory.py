@@ -687,7 +687,8 @@ class Holder {
 	}
 	/// Only the menus from `first` up to `end` and their children should respond.
 	public bool has(i64 first, i64 end) {
-		bool isRight = self.bar.menuCount == end - first;
+		// "Edit" is always there.
+		bool isRight = self.bar.menuCount == 1 + end - first;
 		for (i64 index = 0; index < end; index += 1) {
 			for path in [f"Menu {index}", f"Menu {index}/More"] {
 				self.chosen.clear();
@@ -710,7 +711,7 @@ bool isFailing(i64 size, i64 at, i64 again, Count wrong) {
 		hasFailed = true;
 	}
 	failAt(0);
-	bool isRight = holder.bar.menuCount == (hasFailed ? size : size + 1);
+	bool isRight = holder.bar.menuCount == 1 + (hasFailed ? size : size + 1);
 	holder.bar.update();
 	isRight = isRight && holder.has(0, size + 1);
 	// The first menu goes and another one comes, then all go.
@@ -723,7 +724,7 @@ bool isFailing(i64 size, i64 at, i64 again, Count wrong) {
 	isRight = isRight && holder.has(size + 2, size + 2);
 	for (i64 index = 0; index < size + 2; index += 1) { holder.take(index, false); }
 	holder.bar.update();
-	isRight = isRight && holder.bar.menuCount == 0 && !holder.bar.triggerItem(f"Menu {size + 1}") && !holder.bar.triggerItem(f"Menu {size + 1}/More");
+	isRight = isRight && holder.bar.menuCount == 1 && !holder.bar.triggerItem(f"Menu {size + 1}") && !holder.bar.triggerItem(f"Menu {size + 1}/More");
 	holder.bar.close();
 	wrong.count += isRight && holder.bar.isClosed ? 0 : 1;
 	return hasFailed;

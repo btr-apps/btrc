@@ -247,7 +247,7 @@ public class View {
 		return self.with((host, node) => {
 			host.bind(node, (live) => {
 				Ink now = ink();
-				live.motions.setForeground(live, node, live.look.colorOf(now), now);
+				live.motions.setForeground(live, node, live.look.colorOf(now), live.look.systemInk(now));
 			});
 		});
 	}
@@ -257,7 +257,7 @@ public class View {
 		return self.withBehind((host, node) => {
 			host.bind(node, (live) => {
 				Ink now = ink();
-				live.motions.setBackground(live, node, live.look.colorOf(now), now);
+				live.motions.setBackground(live, node, live.look.colorOf(now), live.look.systemInk(now));
 			});
 		});
 	}

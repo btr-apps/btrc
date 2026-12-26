@@ -14,6 +14,7 @@ import Library.UI.Layout.{FormLook, LayoutEngine, LayoutFrame, TextMeasurer, Vie
 import Library.UI.MaterialCatalog;
 import Library.UI.Motion.Motions;
 import Library.UI.FrameBuffer;
+import Library.UI.Theme;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ControlHost;
 import Library.UI.Tree.NodeStorage;
@@ -76,8 +77,14 @@ public class DrawnUIBackend implements IUIBackend, IFrameCapture {
 	@inline @realtime public UIBackendKind backendKind { get => UIBackendKind.Drawn; }
 	public const ITextMeasurer texts = DrawnTextMeasurer();
 
+	private Theme? theme = null;
+
 	public Color colorOf(Ink ink) {
-		return themeColor(self.themeMode, ink);
+		return self.theme?.colorOf(ink, self.themeMode) || themeColor(self.themeMode, ink);
+	}
+
+	public void useTheme(Theme? theme) {
+		self.theme = theme;
 	}
 
 	public FormLook formLook { get => desktopFormLook(); }
@@ -180,13 +187,13 @@ public class DrawnUIBackend implements IUIBackend, IFrameCapture {
 		if (!tree.isEnabled(handle)) {
 			op *= 0.5;
 		}
-		Color surf = themeColor(self.themeMode, Ink.Surface);
-		Color elev = themeColor(self.themeMode, Ink.Elevated);
-		Color canv = themeColor(self.themeMode, Ink.Canvas);
-		Color ink = themeColor(self.themeMode, Ink.TextPrimary);
-		Color acc = themeColor(self.themeMode, Ink.Accent);
-		Color accInk = themeColor(self.themeMode, Ink.AccentForeground);
-		Color bdr = themeColor(self.themeMode, Ink.Border);
+		Color surf = self.colorOf(Ink.Surface);
+		Color elev = self.colorOf(Ink.Elevated);
+		Color canv = self.colorOf(Ink.Canvas);
+		Color ink = self.colorOf(Ink.TextPrimary);
+		Color acc = self.colorOf(Ink.Accent);
+		Color accInk = self.colorOf(Ink.AccentForeground);
+		Color bdr = self.colorOf(Ink.Border);
 		Color? customBg = tree.backgroundOf(handle);
 		Color? customFg = tree.foregroundOf(handle);
 		Color? customBdr = tree.borderColorOf(handle);
@@ -215,7 +222,7 @@ public class DrawnUIBackend implements IUIBackend, IFrameCapture {
 			}
 			painter.text(lbl, x + inset, y + Math.max(2.0, (h - f64(BITMAP_FONT_HEIGHT)) * 0.5), w - 2.0 * inset, btnInk, op);
 		} else if (kind == ControlKind.Disclosure) {
-			painter.text(tree.isChecked(handle) ? "v" : ">", x + Math.max(0.0, (w - f64(BITMAP_FONT_WIDTH)) * 0.5), y + Math.max(0.0, (h - f64(BITMAP_FONT_HEIGHT)) * 0.5), w, customFg || themeColor(self.themeMode, Ink.TextSecondary), op);
+			painter.text(tree.isChecked(handle) ? "v" : ">", x + Math.max(0.0, (w - f64(BITMAP_FONT_WIDTH)) * 0.5), y + Math.max(0.0, (h - f64(BITMAP_FONT_HEIGHT)) * 0.5), w, customFg || self.colorOf(Ink.TextSecondary), op);
 		} else if (kind == ControlKind.Switch) {
 			bool on = tree.isChecked(handle);
 			Color track = on ? acc : elev;
@@ -321,7 +328,7 @@ public class DrawnUIBackend implements IUIBackend, IFrameCapture {
 		SoftwarePainter painter = self.painter;
 		painter.surface = into.surface;
 		painter.scale = self.backingScale;
-		into.surface.fillRect(0, 0, self.width, self.height, themeColor(self.themeMode, Ink.Canvas));
+		into.surface.fillRect(0, 0, self.width, self.height, self.colorOf(Ink.Canvas));
 		ViewTree? tree = self.boundTree;
 		LayoutEngine? layout = self.boundLayout;
 		if (tree != null && layout != null) {

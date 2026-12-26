@@ -17,27 +17,35 @@ public enum Font : u8 { Caption = 0, Body = 1, Subheadline = 2, Headline = 3, Ti
 
 public enum FontWeight : u8 { Regular = 0, Medium = 1, Semibold = 2, Bold = 3 }
 
-/// The font of a text: what the text is for, or a size and a weight that the app gives itself.
+/// The font of a text: what the text is for, or a size and a weight that the app gives itself. Both can have a family of the app's own.
 public struct TextFont {
 	/// What the text is for. Then the system's own font for that counts, and not `size` and `weight`. Null when the app gives them.
 	public const Font? role;
 	/// In points, for a person who hasn't chosen larger text. For a role it's what we draw in a window of our own.
 	public const f64 size;
 	public const FontWeight weight;
+	/// The family of the font, such as `Avenir Next`, or null for the system's, which also counts when there is no such family here. With
+	/// a `role`, the size and the weight are still the system's.
+	public const string? family;
 
 	/// A size and a weight of the app's own.
-	public TextFont(f64 size, FontWeight weight = FontWeight.Regular, Font? role = null) {
+	public TextFont(f64 size, FontWeight weight = FontWeight.Regular, string? family = null, Font? role = null) {
 		if (!Math.isFinite(size) || size < 1.0) {
 			throw InvalidArgumentError("a text is at least 1 point high");
 		}
 		self.role = role;
 		self.size = size;
 		self.weight = weight;
+		self.family = family;
+	}
+
+	TextFont withFamily(string name) {
+		return TextFont(self.size, self.weight, name, self.role);
 	}
 
 	/// The font that a system has for `role`.
 	@inline public static TextFont of(Font role) {
-		return TextFont(typeScaleSize(role), typeScaleWeight(role), role);
+		return TextFont(typeScaleSize(role), typeScaleWeight(role), null, role);
 	}
 }
 
@@ -176,19 +184,50 @@ struct ThemedColor {
 	}
 }
 
-/// Whether `text` has at least the contrast `least` on windows and on cards.
-@realtime bool reads(ThemeMode mode, Color text, f64 least) {
-	return text.contrast(themeColor(mode, Ink.Surface)) >= least && text.contrast(themeColor(mode, Ink.Elevated)) >= least;
+/// Whether every text and symbol of `mode` can be read on each surface that it is drawn on, in a window that we draw.
+public bool verifyContrast(ThemeMode mode) {
+	return unreadable(mode, (ink) => themeColor(mode, ink)) == null;
 }
 
-/// Whether every text and symbol of `mode` can be read on each surface that it is drawn on, by WCAG's AA (4.5), or AAA (7.0)
-/// in high contrast.
-@realtime public bool verifyContrast(ThemeMode mode) {
-	f64 least = themeMinContrast(mode);
-	Color canvas = themeColor(mode, Ink.Canvas);
-	Color primary = themeColor(mode, Ink.TextPrimary);
-	Color secondary = themeColor(mode, Ink.TextSecondary);
-	bool texts = reads(mode, primary, least) && reads(mode, secondary, least) && primary.contrast(canvas) >= least && secondary.contrast(canvas) >= least;
-	bool accents = reads(mode, themeColor(mode, Ink.Accent), least) && themeColor(mode, Ink.AccentForeground).contrast(themeColor(mode, Ink.Accent)) >= least;
-	return texts && accents && reads(mode, themeColor(mode, Ink.Danger), least) && reads(mode, themeColor(mode, Ink.Warning), least) && reads(mode, themeColor(mode, Ink.Success), least);
+/// The first text or symbol of `mode` that can't be read on a surface that it's drawn on, in words for an error, or null. WCAG's AA asks
+/// for 4.5, and its AAA for 7.0 in high contrast.
+string? unreadable(ThemeMode mode, @ui Function<Color(Ink)> colorOf) {
+	for ink in [Ink.TextPrimary, Ink.TextSecondary, Ink.Accent, Ink.Danger, Ink.Warning, Ink.Success] {
+		for ground in [Ink.Surface, Ink.Elevated, Ink.Canvas] {
+			// Only texts are on what is behind the content.
+			bool isDrawn = ground != Ink.Canvas || ink == Ink.TextPrimary || ink == Ink.TextSecondary;
+			string? fault = isDrawn ? unreadablePair(mode, ink, colorOf(ink), ground, colorOf(ground)) : null;
+			if (fault != null) {
+				return fault;
+			}
+		}
+	}
+	return unreadablePair(mode, Ink.AccentForeground, colorOf(Ink.AccentForeground), Ink.Accent, colorOf(Ink.Accent));
 }
+
+string? unreadablePair(ThemeMode mode, Ink ink, Color text, Ink ground, Color behind) {
+	f64 least = themeMinContrast(mode);
+	f64 has = text.over(behind).contrast(behind);
+	if (has >= least) {
+		return null;
+	}
+	return f"{ink} can't be read on {ground} in the mode {mode}: {text} has a contrast of {tenths(has)} to {behind}, and a text needs {tenths(least)}. {readable(text, behind, least)} has it";
+}
+
+f64 tenths(f64 number) {
+	return Math.round(number * 10.0) / 10.0;
+}
+
+/// The color closest to `wanted` that has the contrast `least` to `ground`, on the way to black or to white.
+Color readable(Color wanted, Color ground, f64 least) {
+	Color end = Color.black.contrast(ground) > Color.white.contrast(ground) ? Color.black : Color.white;
+	for (i64 step = 1; step < COLOR_STEPS; step += 1) {
+		Color tried = end.withAlpha(u8(step * 255 / COLOR_STEPS)).over(wanted.withAlpha(255));
+		if (tried.contrast(ground) >= least) {
+			return tried;
+		}
+	}
+	return end;
+}
+
+const i64 COLOR_STEPS = 64;

@@ -4,12 +4,15 @@ import Library.Core.Reactive.State;
 import Library.Image.Color;
 import Library.UI.Backends.UIBackend;
 import Library.UI.Layout.{FormLook, ViewLook};
+import Library.UI.Theme;
 import Library.UI.ThemeCatalog;
 
 /// What the backend says of the look of its system. A binding that reads something here runs again when the person switches between
 /// light and dark, or chooses another accent color, more contrast or larger text.
 public class SystemLook {
 	private const IUIBackend backend;
+	/// The look of the app's own, if it has one. The backend has it too, for its colors.
+	Theme? own = null;
 	private const State<ThemeMode> theme;
 	/// How often the look has changed without another theme.
 	private const State<i64> changes = State(0);
@@ -32,10 +35,16 @@ public class SystemLook {
 	/// The theme, for one that isn't a binding.
 	ThemeMode modeNow { get => self.theme.peek(); }
 
-	/// The system's color for `ink`.
+	/// The color for `ink`: that of the app's theme, or the system's.
 	public Color colorOf(Ink ink) {
 		self.follow();
 		return self.backend.colorOf(ink);
+	}
+
+	/// `ink`, if `colorOf` gives the system's color for it, which a backend may take in place of the number. Null for a color of the app's
+	/// theme.
+	Ink? systemInk(Ink ink) {
+		return self.own?.colorOf(ink, self.mode) == null ? ink : null;
 	}
 
 	public FormLook form {
@@ -60,7 +69,8 @@ public class SystemLook {
 
 	/// Lets everything that has read the look read it again.
 	void readAgain() {
-		self.viewNow = self.backend.viewLook;
+		ViewLook system = self.backend.viewLook;
+		self.viewNow = self.own?.over(system) || system;
 		self.changes.value = self.changes.peek() + 1;
 	}
 }

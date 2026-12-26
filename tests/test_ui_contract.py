@@ -17,6 +17,7 @@ import Library.Core.Collections.Handle;
 import Library.Core.Data.JSON;
 import Library.Core.Reactive.{Background, Filtered, Selection, StateList};
 import Library.UI.Inspection;
+import Library.UI.Theme;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.Session;
 import Library.UI.View.{UI, View};
@@ -38,6 +39,22 @@ void step(UISession session, Vector<Known> all, Vector<View> labels, Vector<stri
 	Console.print(f"{what}: {string.join(changed, ", ")}");
 }
 
+Vector<Known> known(UISession session, Parameter volume, Background<i64> work, Selection selection, StateList<string> songs, Filtered<string> some) {
+	Commands commands = session.commands;
+	return [
+		Known("undoCount", () => f"{commands.undoCount}"), Known("redoCount", () => f"{commands.redoCount}"),
+		Known("undoLabel", () => commands.undoLabel || "none"), Known("redoLabel", () => commands.redoLabel || "none"),
+		Known("revision", () => f"{commands.revision}"), Known("journal", () => f"{commands.revision >= 0 ? commands.journal.length : 0}"),
+		Known("working", () => f"{commands.working.length}"), Known("commands", () => f"{commands.all().length}"),
+		Known("isEnabled", () => f"{commands.isEnabled("later")}"), Known("isPreviewed", () => f"{volume.isPreviewed}"),
+		Known("text", () => volume.text), Known("isRunning", () => f"{work.isRunning}"), Known("result", () => f"{work.value}"),
+		Known("error", () => work.error), Known("selection", () => f"{selection.length}"), Known("isSelected", () => f"{selection.has<string>(songs.keyAt(0))}"),
+		Known("list", () => f"{songs.length}"), Known("filtered", () => f"{some.length}"),
+		Known("refreshHz", () => f"{session.display.refreshHz}"), Known("scale", () => f"{session.display.scale}"),
+		Known("theme", () => themeModeWireName(session.themeMode))
+	];
+}
+
 void main() {
 	UISession session = UISession.headless(400, 800, 60.0);
 	try {
@@ -48,18 +65,7 @@ void main() {
 		Selection selection = Selection();
 		StateList<string> songs = StateList<string>(["one", "two"]);
 		Filtered<string> some = songs.filtered((song) => song.startsWith("t"));
-		Vector<Known> all = [
-			Known("undoCount", () => f"{commands.undoCount}"), Known("redoCount", () => f"{commands.redoCount}"),
-			Known("undoLabel", () => commands.undoLabel || "none"), Known("redoLabel", () => commands.redoLabel || "none"),
-			Known("revision", () => f"{commands.revision}"), Known("journal", () => f"{commands.revision >= 0 ? commands.journal.length : 0}"),
-			Known("working", () => f"{commands.working.length}"), Known("commands", () => f"{commands.all().length}"),
-			Known("isEnabled", () => f"{commands.isEnabled("later")}"), Known("isPreviewed", () => f"{volume.isPreviewed}"),
-			Known("text", () => volume.text), Known("isRunning", () => f"{work.isRunning}"), Known("result", () => f"{work.value}"),
-			Known("error", () => work.error), Known("selection", () => f"{selection.length}"), Known("isSelected", () => f"{selection.has<string>(songs.keyAt(0))}"),
-			Known("list", () => f"{songs.length}"), Known("filtered", () => f"{some.length}"),
-			Known("refreshHz", () => f"{session.display.refreshHz}"), Known("scale", () => f"{session.display.scale}"),
-			Known("theme", () => themeModeWireName(session.themeMode))
-		];
+		Vector<Known> all = known(session, volume, work, selection, songs, some);
 		Vector<View> labels = [];
 		Vector<string> before = [];
 		for each in all {
@@ -95,14 +101,17 @@ void main() {
 
 HEAD = """import Library.Commands.{Command, Commands};
 import Library.Core.Collections.Handle;
+import Library.Core.Data.JSON;
+import Library.Core.Reactive.{State, StateList};
 import Library.Geometry.{Point, Rect};
 import Library.Image.Color;
 import Library.UI.Backends.{DrawnUIBackend, UIBackend};
 import Library.UI.ControlCatalog;
 import Library.UI.Input.Keymap;
 import Library.UI.Inspection;
-import Library.UI.Layout.{FormLook, TextMeasurer, ViewLook};
-import Library.UI.Services.{FallbackServices, UIServices};
+import Library.UI.Layout.{FormLook, LayoutAlign, TextMeasurer, ViewLook};
+import Library.UI.Services.{FallbackServices, Menu, UIServices};
+import Library.UI.Theme;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.{ControlHost, Session, ViewTree};
 import Library.UI.View.{UI, View, Window};
@@ -127,7 +136,7 @@ class Quiet implements IUIApplication {
 	}
 }
 
-void tryApp(bool? packed, bool hasMore) {
+void tryApp(bool? packed, bool hasMore, bool hasTwo = false) {
 	useApplication(Quiet(packed));
 	Function<Window(Commands)>? more = null;
 	if (hasMore) { more = (_commands) => UI.window("More", 200, 100); }
@@ -135,10 +144,12 @@ void tryApp(bool? packed, bool hasMore) {
 		UI.run((commands) => {
 			commands.action("tab.close", "Close Tab", () => {}, shortcut = "Primary+W", menu = "File");
 			commands.action("song.save", "Save", () => {}, shortcut = "Primary+S", menu = "File");
-			return [UI.window("Songs", 200, 100).body(UI.label("songs")).toolbar([UI.label(string.join(commands.all().map<string>((each) => {
+			Vector<Window> windows = [UI.window("Songs", 200, 100).body(UI.label("songs")).toolbar([UI.label(string.join(commands.all().map<string>((each) => {
 				Console.print(f"{each.name} has '{commands.keysOf(each)}'");
 				return each.name;
 			}), " "))])];
+			if (hasTwo) { windows.push(UI.window("Mixer", 200, 100)); }
+			return windows;
 		}, newWindow = more);
 	} catch (IError error) { Console.print(error.message()); }
 }
@@ -147,19 +158,107 @@ void main() {
 	tryApp(null, true);
 	tryApp(true, true);
 	tryApp(false, false);
+	Console.print("two windows");
+	tryApp(true, false, true);
 	tryApp(true, false);
 	tryApp(false, true);
+	tryApp(false, false, true);
 }
 """
+
+# An app with two windows. The system does what a person would do in them.
+WINDOWS = HEAD + APP[APP.index("class Quiet"):APP.index("void tryApp(")].replace(
+    "class Quiet implements IUIApplication {", """class Quiet implements IUIApplication {
+	public Vector<Told> backends = [];
+	public Function<void(Quiet)>? person = null;""").replace(
+    "try { open(); } finally { end(); }", """try {
+			open();
+			Function<void(Quiet)>? person = self.person;
+			if (person != null) { person(self); }
+		} finally { end(); }""").replace(
+    "return OpenedWindow(DrawnUIBackend(i64(width), i64(height), ThemeMode.Dark, 1.0),", """Told made = Told();
+		self.backends.push(made);
+		return OpenedWindow(made,""") + """
+TOLD
+struct Kept {
+	const MenuBar bar;
+	@noThrow Kept(@closes MenuBar bar) { self.bar = bar; }
+}
+
+void main() {
+	Quiet system = Quiet(null);
+	useApplication(system);
+	Vector<View> buttons = [];
+	Vector<View> shown = [];
+	Vector<Window> windows = [];
+	Vector<Kept> menus = [];
+	Commands? app = null;
+	system.person = (quiet) => {
+		UISession? first = quiet.backends[0].session;
+		UISession? second = quiet.backends[1].session;
+		Commands? commands = app;
+		if (first == null || second == null || commands == null) { return; }
+		MenuBar menu = menus[0].bar;
+		Function<string()> asked = () => f"{first.host.hasDialog} {second.host.hasDialog}";
+		// A press on a control of the second window, and then a command of the menu that asks first.
+		second.host.dispatchClick(buttons[1].handle);
+		menu.triggerItem("song.delete");
+		first.sync();
+		second.sync();
+		Console.print(f"after a click in the second: {asked()}");
+		// Its dialog blocks what belongs to the window, and not what belongs to the app.
+		Console.print(f"with a dialog: {menu.triggerItem("song.delete")} {menu.triggerItem("undo")} {menu.triggerItem("app.settings")}");
+		second.dispatchEvent(UISyntheticEvent.KeyPress("Escape"));
+		second.sync();
+		// The system gives the first window the keys.
+		second.setActive(false);
+		first.setActive(true);
+		first.sync();
+		second.sync();
+		Console.print(f"active: {first.tree.textOf(shown[0].handle)} {second.tree.textOf(shown[1].handle)}");
+		menu.triggerItem("song.delete");
+		first.sync();
+		Console.print(f"in the first: {asked()}");
+		first.dispatchEvent(UISyntheticEvent.KeyPress("Escape"));
+		first.sync();
+		Console.print(f"undo {menu.triggerItem("undo")} {commands.undoCount}, {menu.triggerItem("redo")} {commands.undoCount}");
+		// The second window is closed, and the commands stay with the first.
+		second.closeAtOnce();
+		menu.triggerItem("song.delete");
+		first.sync();
+		Console.print(f"after the second is closed: {first.host.hasDialog}");
+	};
+	UI.run((commands) => {
+		app = commands;
+		commands.action("song.play", "Play", () => { commands.record(() => {}, () => {}); });
+		commands.register(Command("song.delete", "Delete", menu = "Song", needsConfirmation = true), (_args) => JSONValue.Null);
+		commands.action("app.settings", "Settings", () => {}, menu = "Tools", ofApp = true);
+		menus.push(Kept(MenuBar(commands)));
+		for (i64 i = 0; i < 2; i += 1) {
+			Command? play = commands.find("song.play");
+			if (play != null) { buttons.push(UI.button(play)); }
+			Window window = UI.window(f"{i}", 300, 300);
+			windows.push(window);
+			shown.push(UI.label(f"{window.isActive}"));
+			windows[i].body(UI.column([buttons[i], shown[i]]));
+		}
+		return windows;
+	});
+	menus[0].bar.close();
+}
+"""
+
+PROPERTIES = re.findall(r"PROP_BIT_\w+(?= = )", (test_stdlib_ui.UI_STDLIB / "ControlCatalog.btrc").read_text())
 
 # A backend that keeps which properties it was told of.
 RENEWED = HEAD + """
 class Told implements IUIBackend {
 	public Map<Handle<View>, u64> told = {};
+	@weak public UISession? session = null;
 	public Told() {}
 	public UIBackendKind backendKind { get => UIBackendKind.Drawn; }
 	public ITextMeasurer texts { get => DrawnTextMeasurer(); }
-	public void attachSession(UISession? _session) {}
+	public void attachSession(UISession? session) { self.session = session; }
 	@noThrow public void askForFrame() {}
 	public void showWindow() {}
 	public void closeWindow() {}
@@ -172,10 +271,13 @@ class Told implements IUIBackend {
 	public void beginBatchArrange() {}
 	public void arrangeNode(Handle<View> _handle, f64 _x, f64 _y, f64 _width, f64 _height) {}
 	public void endBatchArrange() {}
+	public void shiftNode(Handle<View> _handle, f64 _x, f64 _y) {}
 	public void setThemeMode(ThemeMode _mode) {}
 	public Color colorOf(Ink ink) { return themeColor(ThemeMode.Dark, ink); }
 	public FormLook formLook { get => desktopFormLook(); }
 	public ViewLook viewLook { get => ViewLook(); }
+	public bool reducesMotion { get => false; }
+	public void useTheme(Theme? _theme) {}
 	public void resizeSurface(f64 _width, f64 _height) {}
 	public void setBackingScale(f64 _scale) {}
 }
@@ -198,9 +300,7 @@ void main() {
 		session.renewViews();
 		for each in [label, button, padded] {
 			u64 told = backend.told[each.handle] || 0;
-			for (prop, name) in [PROPS] {
-				if ((told & prop) == 0) { Console.print(f"{name} isn't told"); }
-			}
+			PROPS
 		}
 		Rect? box = session.host.layout.frame.rectOf(session.tree, padded.handle);
 		Rect? text = session.host.layout.frame.rectOf(session.tree, session.tree.findByTag("inside"));
@@ -210,7 +310,7 @@ void main() {
 		}
 	} finally { session.close(); }
 }
-"""
+""".replace("PROPS", " ".join(f'if ((told & {name}) == 0) {{ Console.print("{name} isn\'t told"); }}' for name in PROPERTIES))
 
 # A backend with a look of its own, in a window that gets wider.
 LOOK = RENEWED[:RENEWED.index("void main()")].replace("public ViewLook viewLook { get => ViewLook(); }", """public ViewLook viewLook { get; private set; } = phone(16.0);
@@ -219,6 +319,10 @@ LOOK = RENEWED[:RENEWED.index("void main()")].replace("public ViewLook viewLook 
 }
 
 class Told""", 1) + """
+string placesOf(UISession session, View tool, View padded, View own, View sheet) {
+	return f"tool {placeOf(session, tool)}, padded {placeOf(session, padded)}, own {placeOf(session, own)}, sheet {placeOf(session, sheet)} {session.tree.isSheet(sheet.handle)}";
+}
+
 string placeOf(UISession session, View view) {
 	Rect? place = session.host.layout.frame.rectOf(session.tree, view.handle);
 	return place == null ? "none" : f"{place.x} {place.y} {place.width} {place.height}";
@@ -234,14 +338,12 @@ void main() {
 		View own = UI.column([UI.label("one").height(10.0), UI.label("two").height(10.0)], gap = 1.0).pad(2.0);
 		View surface = UI.surface(UI.label("on glass"));
 		View round = UI.surface(UI.label("on glass")).corner(Corner.Large);
-		View sheet = UI.popover(UI.label("a sheet"), isOpen).size(200.0, 300.0);
+		View sheet = UI.popover(UI.label("a sheet"), isOpen).size(200.0, 300.0).align(LayoutAlign.Center);
 		View rows = UI.items<string>(StateList<string>(["a", "b", "c"]), (song) => UI.label(song.value));
 		UI.window("Look", 400.0, 600.0).toolbar([tool]).body(UI.layers([UI.column([padded, own, surface, round, rows]), sheet])).mount(session.host);
 		session.sync();
 		ViewTree tree = session.tree;
-		Handle<View> bar = tree.parentOf(tool.handle);
-		Function<string()> all = () => f"tool {placeOf(session, tool)}, padded {placeOf(session, padded)}, own {placeOf(session, own)}, sheet {placeOf(session, sheet)} {tree.isSheet(sheet.handle)}";
-		Console.print(all());
+		Console.print(placesOf(session, tool, padded, own, sheet));
 		Console.print(f"{tree.cornerRadiusOf(surface.handle)} {tree.cornerRadiusOf(round.handle)} {tree.cornerRadiusOf(sheet.handle)}, row {session.host.layout.frame.rectOf(tree, tree.firstChildOf(rows.handle)).height || 0.0}");
 		// The safe area is outside of the sheet.
 		session.followWindow(Size(400.0, 600.0), null, null, Insets(0.0, 40.0, 0.0, 30.0));
@@ -254,12 +356,14 @@ void main() {
 		backend.lookWider();
 		session.readColorsAgain();
 		session.sync();
-		Console.print(all());
+		Console.print(placesOf(session, tool, padded, own, sheet));
 		session.host.dismiss(sheet.handle);
 		Console.print(f"open {isOpen.value}");
 	} finally { session.close(); }
 }
 """
+
+WINDOWS = WINDOWS.replace("TOLD", RENEWED[RENEWED.index("class Told"):RENEWED.index("void main()")])
 
 
 class Contract(test_stdlib_ui.UiProgram):
@@ -280,28 +384,33 @@ class Contract(test_stdlib_ui.UiProgram):
 
     def test_keys_that_the_system_keeps_and_an_app_that_its_package_knows(self):
         """A command whose keys the system keeps has none. The package and `UI.run` have to say the same of more windows."""
-        with_more = ["window.new has ''", "tab.close has ''", "song.save has 'Primary+S'"]
-        self.assertEqual(self._run_ui_prog(APP), with_more * 2 + with_more[1:] + [
-            "btrc.toml says `many-windows = true` under [app], but UI.run got no `newWindow`",
-            "UI.run got a `newWindow`, but btrc.toml doesn't say `many-windows = true` under [app]"])
+        more = "window.new has ''"
+        songs = ["tab.close has ''", "song.save has 'Primary+S'"]
+        none = "the app can have more than one window, but btrc.toml doesn't say `many-windows = true` under [app]"
+        self.assertEqual(self._run_ui_prog(APP), [more] + songs + [more] + songs + songs + ["two windows"] + songs + [
+            # These don't start, so nothing is built.
+            "btrc.toml says `many-windows = true` under [app], but the app has one window, and UI.run got no `newWindow`", none, none])
+
+    def test_a_command_asks_in_the_window_that_is_used(self):
+        """A press on a control, or the keys that the system gives a window, say which one that is. A dialog blocks the window that it's in,
+        and not what belongs to the app."""
+        self.assertEqual(self._run_ui_prog(WINDOWS), [
+            "after a click in the second: false true", "with a dialog: false false true", "active: true false", "in the first: true false",
+            "undo true 0, true 1", "after the second is closed: true"])
 
     def test_a_view_that_is_made_again_gets_every_property(self):
         """The names come from the list of properties itself, so a new one is in the test at once. A label has its padding around it."""
-        names = re.findall(r"PROP_BIT_\w+(?= = )", (test_stdlib_ui.UI_STDLIB / "ControlCatalog.btrc").read_text())
-        self.assertGreater(len(names), 28)
-        props = ", ".join(f'({name}, "{name}")' for name in names)
-        self.assertEqual(self._run_ui_prog(RENEWED.replace("[PROPS]", f"[{props}]").replace(
-            "import Library.Geometry", "import Library.Core.Data.JSON;\nimport Library.Geometry", 1)), [
+        self.assertGreater(len(PROPERTIES), 28)
+        self.assertEqual(self._run_ui_prog(RENEWED), [
             "destructive true, told true", "10 10 20 20", "true false"])
 
     def test_what_a_view_has_from_the_look_of_the_system(self):
         """Room, corners and the height of a row come from the system where the app gives none, and follow it. A popover is a sheet in a
         narrow window."""
-        self.assertEqual(self._run_ui_prog(LOOK.replace(
-            "import Library.Geometry.{Point, Rect}", "import Library.Core.Reactive.{State, StateList};\nimport Library.Geometry.{Point, Rect}", 1)), [
-            "tool 16 4 32 20, padded 0 28 400 58, own 0 92 400 25, sheet 0 300 400 300 true", "20 30 30, row 44",
-            "sheet 0 270 400 300", "sheet 0 28 200 300 false, told true",
-            "tool 16 4 32 20, padded 0 28 800 66, own 0 100 800 25, sheet 0 28 200 300 false", "open false"])
+        self.assertEqual(self._run_ui_prog(LOOK), [
+            "tool 16 4 33 20, padded 0 28 400 58, own 0 92 400 25, sheet 0 300 400 300 true", "20 30 30, row 44",
+            "sheet 0 270 400 300", "sheet 300 164 200 300 false, told true",
+            "tool 16 4 33 20, padded 0 28 800 66, own 0 100 800 25, sheet 300 164 200 300 false", "open false"])
 
 
 if __name__ == "__main__":
