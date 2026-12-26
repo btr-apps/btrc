@@ -1,0 +1,19 @@
+//! Moved from test_tuples.Tuples.
+
+import Library.Testing.Test;
+
+(i64, string) pair() {
+	return (11, "ok");
+}
+
+@test void shadowingDestructureReadsOuterTupleFirst() {
+	Test.prints(["11", "ok", "11"]);
+	var p = pair();
+	if (true) {
+		var (p, s) = p;
+		Console.print(p);
+		Console.print(s);
+	}
+	var (orig, _) = p;
+	Console.print(orig);
+}

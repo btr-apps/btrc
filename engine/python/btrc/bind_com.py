@@ -195,10 +195,27 @@ def classify_callback_fn(cls, pname: str, p: RawParam, ref: RawTypeRef, call: di
     return BoundParam(pname, "callback_fn", cbn, raw, abi, handle=cbn, check=arg)
 
 
+def classify_calls(cls, made: list[BoundFunc]) -> None:
+    """Adds the C functions that take a declared callback. An entry of only a `symbol` names a function that the module
+    has already: C calls there what an earlier function kept of the callback, as a run loop does."""
+    rows = [(cb, call) for cb in cls.callbacks for call in cb.get("calls", ())]
+    for cb, call in rows:
+        check_bind(not isinstance(call, dict) or bool(set(call) - CALL_KEYS),
+                   f"callback '{cb['name']}' call entry is invalid")
+        if [*call] != ["symbol"]:
+            made.append(classify_call(cls, cb, call))
+    for cb, call in rows:
+        if [*call] == ["symbol"]:
+            of = [each for each in made if call["symbol"] in (each.sym_key, each.safe_name)]
+            check_bind(not of, f"callback '{cb['name']}' call '{call['symbol']}' names no 'fn', so it has to be one of "
+                       "the module's 'symbols': a function that calls what C has kept")
+            for each in of:
+                each.runs.append(cb["name"])
+
+
 def classify_call(cls, cb: dict, call: dict) -> BoundFunc:
     """The C function of an entry in a callback's `calls`: its `fn` and `ctx` take that callback, which comes first."""
     name, fn_only = cb["name"], not bshare.takes_context(cb)
-    check_bind(not isinstance(call, dict) or bool(set(call) - CALL_KEYS), f"callback '{name}' call entry is invalid")
     sym, nulls, ctx = call.get("symbol", ""), call.get("nullable", ()), call.get("ctx", "")
     check_bind(not isinstance(nulls, (list, tuple)) or not all(isinstance(x, str) for x in nulls),
                f"callback '{name}' call 'nullable' must be string list")

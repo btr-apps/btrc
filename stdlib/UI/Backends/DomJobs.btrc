@@ -37,7 +37,7 @@ class DomJobs {
 	@weak private DomFrames? frames = null;
 
 	DomJobs() {
-		self.come = OnTask((_event) => {
+		self.come = OnTask(() => {
 			try {
 				@weak(self)?.work();
 			} catch (IError ignored) {}

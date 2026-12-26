@@ -178,7 +178,7 @@ def _generate_x509_pki(ossl: str, d: Path) -> dict[str, Path]:
     nc_mix_dot = d / "nc_mix_dot.pem"
     sign(leaf_ec_csr, nc_mixed_ca, nc_mixed_k, wext("nc_mix_dot", "basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\nsubjectAltName=DNS:secret.mit.edu.\n"), nc_mix_dot)
     nc_mix_email = d / "nc_mix_email.pem"
-    sign(leaf_ec_csr, nc_mixed_ca, nc_mixed_k, wext("nc_mix_email", "basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\nsubjectAltName=DNS:www.mit.edu,email:a@mit.edu\n"), nc_mix_email)
+    sign(leaf_ec_csr, nc_mixed_ca, nc_mixed_k, wext("nc_mix_email", "basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\nsubjectAltName=DNS:www.mit.edu,email:a@example.org\n"), nc_mix_email)
 
     # 9c. Non-DNS SAN leaf (must NOT fall back to CN), Canonical DN delimiter-collision pair, and SHA-1 self-signed root + peer
     email_only_leaf = d / "email_only.pem"
@@ -613,17 +613,17 @@ void main() {
 	bool appleDateHonored = false;
 	if (appleVer != null) {
 		try {
-			appleVer.verifyPeerChain([rootEc.rawDER], "localhost");
+			appleVer.verifyPeerChain(TrustAnchors.joined([rootEc.rawDER]), "localhost");
 		} catch (TLSCertificateError e) {
 			appleRejectsSelfSigned = true;
 		}
 		try {
-			appleVer.verifyPeerChain([Hex.decode("deadbeef")], "localhost");
+			appleVer.verifyPeerChain(TrustAnchors.joined([Hex.decode("deadbeef")]), "localhost");
 		} catch (TLSCertificateError e) {
 			appleBadDerTyped = e.verifyStatus == X509VerifyStatus.MalformedCertificate;
 		}
 		try {
-			appleVer.verifyPeerChain([rootEc.rawDER], string.fromBytes(Hex.decode("610062")));
+			appleVer.verifyPeerChain(TrustAnchors.joined([rootEc.rawDER]), string.fromBytes(Hex.decode("610062")));
 		} catch (TLSCertificateError e) {
 			appleNULHostRejected = e.verifyStatus == X509VerifyStatus.HostnameMismatch;
 		}
@@ -631,9 +631,9 @@ void main() {
 		for mc in macCerts {
 			if (mc.notBeforeUnix < now && now < mc.notAfterUnix && mc.signatureAlgorithm != X509SignatureAlgorithm.UnsupportedLegacy) {
 				try {
-					appleVer.verifyPeerChain([mc.rawDER], "", now, false, false);
+					appleVer.verifyPeerChain(TrustAnchors.joined([mc.rawDER]), "", now, false, false);
 					try {
-						appleVer.verifyPeerChain([mc.rawDER], "", mc.notBeforeUnix - 86400, false, false);
+						appleVer.verifyPeerChain(TrustAnchors.joined([mc.rawDER]), "", mc.notBeforeUnix - 86400, false, false);
 					} catch (TLSCertificateError e) {
 						appleDateHonored = true;
 						break;
@@ -801,13 +801,12 @@ void main() {
 			Console.print(text);
 		}
 	}
-	for tag in certificate.sanOtherTags {
+	for tag in certificate.sanTags {
 		Console.print(tag);
 	}
 }
 """, args=[str(names / "cert.pem")])
-        # A constraint on mail addresses, URIs or registered numbers still refuses the certificate.
-        self.assertEqual(lines, ["localhost", "one@example.com", "two@example.com", "spiffe://example.com/server", "129", "134", "136"])
+        self.assertEqual(lines, ["localhost", "one@example.com", "two@example.com", "spiffe://example.com/server", "129", "134", "130", "136"])
 
 
 if __name__ == "__main__":
