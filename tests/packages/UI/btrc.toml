@@ -32,3 +32,9 @@ thread = "ui"
 mode = "c"
 params = [{ name = "time", c-type = "double", type = "f64" }, { name = "context", role = "context", c-type = "void *" }]
 calls = [{ name = "requestFrame", symbol = "Window.requestAnimationFrame", fn = "callback", ctx = "callbackContext" }]
+
+[[platform.modules]]
+os = ["macos"]
+modules = [
+	"AppKitControlsTest.btrc", "AppKitDisplayTest.btrc", "Scrolling/AScrollInARealWindowAllocatesNothingButTheTextOfNewRows.btrc",
+]
