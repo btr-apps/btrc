@@ -1,4 +1,4 @@
-//! Moved from test_properties.Properties.
+//! Properties on classes and interfaces: computed, auto-properties, inheritance and optional reads.
 
 class A {
 	public i64 x { get => 1; } // 13: error E0111: 'A.x' is already declared in LanguageErrorsWithoutCore.Properties.PropertyMisusesReportRealNames23

@@ -1,4 +1,5 @@
-//! Moved from test_storage.Containers.
+//! What a container promises: its values end once, each destructor finds the container whole, and it takes no more memory or time than it
+//! needs. And what a destructor can do to other objects.
 
 import Library.Core.Memory.SlotPool;
 import Library.Testing.Test;

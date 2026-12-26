@@ -1,0 +1,14 @@
+//! A change to a part of an element: a field of it, or a call of its @mut method.
+
+struct Body {
+	public f32 x;
+	public i32 hits = 0;
+	public f32[2] at = [0, 0];
+	@mut public void scale(f32 by) { self.x = self.x * by; }
+	@mut public i32 hit() { self.hits += 1; return self.hits; }
+	public f32 twice() { return self.x * 2; }
+}
+
+@realtime void at(Vector<Body> bodies, i64 i) { bodies[i].x = 1; } // 55: error E0136: 'at' forbids 'allocates', reached 'allocates' via at > Vector.place > throwOutside // 55: error E0136: 'at' forbids 'throws', reached 'throws' via at > Vector.place > throwOutside
+
+void theIndexIsCheckedOnce() {}

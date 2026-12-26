@@ -1,4 +1,4 @@
-//! Moved from test_scripting_language.ScriptLanguage.
+//! What the script language means: the variables of loops, and long chains of branches.
 
 import Library.Core.Time.{Duration, ManualClock, Stopwatch};
 import Library.Scripting.{Canceller, Engine, Error, Permissions, Value};

@@ -1,0 +1,13 @@
+//! Value `struct`s, `@align(N)`, `@derives`, `MemoryRange`/lock-free rings, interface devirtualization, Salsa invalidation, and by-value
+//! C/ObjC struct FFI.
+
+import Library.Core.MemoryRange;
+
+enum Action { Key(i32 code), None }
+
+struct Binding { public Action act = Action.None; }
+
+/// Struct holding a dataEnum isn't `plain`.
+void migrationBoxLayoutOrderDspBoundsAndPlainDataEnum2() {
+	MemoryRange<Binding> mr = MemoryRange.allocate<Binding>(1); // 49: error E0103: expected a plain, found Binding
+}
