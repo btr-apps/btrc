@@ -9,6 +9,7 @@ import re
 import unittest
 
 from test_language import Case
+from manifests import manifest
 
 TYPES = """class Track {
 	public const string name;
@@ -258,9 +259,8 @@ class ConstFields(Case):
     def test_a_length_that_another_package_tested_holds_across_calls(self):
         self.shows(["348", "42", "0"], *ROW_LINES, before=ROW.replace("public class", "class") + "\n")
         workspace = self.workspace("Gallery")
-        workspace.add("Shapes", '[package]\nname = "Shapes"\n\n'
-                                '[dependencies]\n"Library.Core" = { path = "../Core" }\n', Row=ROW)
-        workspace.main(*ROW_LINES, before="import Shapes.Row;\n\n")
+        workspace.write("btrc.toml", manifest("Gallery", "Library.Core", folders={"Neighbor": "../Neighbor"}))
+        workspace.main(*ROW_LINES, before="import Neighbor.Row;\n\n")
         result = workspace.build()
         self.assertEqual(result.diagnostics, [])
         self.assertEqual(workspace.output(result), ["348", "42", "0"])
@@ -269,9 +269,8 @@ class ConstFields(Case):
         shown = ["5 -1 2 -2 1 -3", "5 0 5 2 4"]
         self.shows(shown, *LINK_LINES, before=re.sub("(?m)^public ", "", LINKS) + READS)
         workspace = self.workspace("Gallery")
-        workspace.add("Shapes", '[package]\nname = "Shapes"\n\n'
-                                '[dependencies]\n"Library.Core" = { path = "../Core" }\n', Links=LINKS)
-        workspace.main(*LINK_LINES, before="import Shapes.Links;\n\n" + READS)
+        workspace.write("btrc.toml", manifest("Gallery", "Library.Core", folders={"Neighbor": "../Neighbor"}))
+        workspace.main(*LINK_LINES, before="import Neighbor.Links;\n\n" + READS)
         result = workspace.build()
         self.assertEqual(result.diagnostics, [])
         self.assertEqual(workspace.output(result), shown)

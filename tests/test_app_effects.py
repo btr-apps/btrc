@@ -10,6 +10,7 @@ import unittest
 
 from test_build import ROOT, Workspace
 from test_language import Case
+from manifests import manifest
 
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
@@ -36,7 +37,7 @@ public interface IVoice {
 	@audioSafe void render();
 }
 """
-IMPORT = "import Shapes.Rules;\n\n"
+IMPORT = "import Neighbor.Rules;\n\n"
 REPORT = IMPORT + "void report() {\n\tsendPacket();\n}\n\n"
 RUN = REPORT + "void run(@audioSafe Function<void()> callback) {\n\tcallback();\n}\n\n"
 
@@ -44,9 +45,9 @@ RUN = REPORT + "void run(@audioSafe Function<void()> callback) {\n\tcallback();\
 class AppEffects(Case):
     """The rules are in one package, and the program that uses them in another."""
 
-    def rules(self, *lines: str, before: str = IMPORT, rules: str = RULES) -> Workspace:
+    def rules(self, *lines: str, before: str = IMPORT) -> Workspace:
         workspace = self.workspace("Gallery")
-        workspace.add("Shapes", SHAPES, Rules=rules)
+        workspace.write("btrc.toml", manifest("Gallery", "Library.Core", folders={"Neighbor": "../Neighbor"}))
         workspace.main(*lines, before=before)
         return workspace
 
@@ -149,7 +150,9 @@ class AppEffects(Case):
                     before="", corpus="Gallery")
 
     def test_a_changed_rule_checks_again_what_uses_it(self):
-        workspace = self.rules("mix();", before=REPORT + "@audioSafe void mix() {\n\treport();\n}\n\n")
+        workspace = self.workspace("Gallery")
+        workspace.add("Shapes", SHAPES, Rules=RULES)
+        workspace.main("mix();", before=REPORT.replace("Neighbor", "Shapes") + "@audioSafe void mix() {\n\treport();\n}\n\n")
         error = "Program.btrc:8:2: error E0136: 'mix' forbids 'network', reached 'network' via mix > report"
         self.assertEqual(workspace.build().diagnostics, [error])
         workspace.add("Shapes", SHAPES, Rules=RULES.replace("@blocking, @network", "@blocking"))
@@ -173,7 +176,7 @@ class AppEffectTools(Case):
     def test_the_docs_and_the_editor_show_a_rule(self):
         workspace = self.workspace("Gallery")
         workspace.add("Shapes", SHAPES, Rules=RULES)
-        workspace.main("mix();", before=IMPORT + "@audioSafe void mix() {}\n\n")
+        workspace.main("mix();", before="import Shapes.Rules;\n\n@audioSafe void mix() {}\n\n")
         text = "\n".join(page.read_text() for page in tool_commands.write_docs([workspace.root / "Shapes"], workspace.root / "pages"))
         self.assertIn("## `@audioSafe`\n\n```btrc\n@effect(forbids = [@blocking, @network, @inner])\n"
                       "public annotation @audioSafe\n```\n\nFor the audio thread", text)

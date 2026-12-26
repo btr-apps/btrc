@@ -608,9 +608,9 @@ class Fails extends Base {
                                                          "Program.btrc:11:7: error E0129: 'B' can't inherit from itself"])
 
     def test_a_class_inherits_from_another_package(self):
-        imports = "import Shapes.Boxes;\nimport Shapes.Solids;\n\n"
+        imports = "import Shapes.Boxes;\nimport Neighbor.Solids;\n\n"
         workspace = self.workspace("Gallery")
-        workspace.add("Shapes", manifest("Shapes"), Solids=SOLIDS)
+        workspace.write("btrc.toml", manifest("Gallery", "Library.Core", folders={"Neighbor": "../Neighbor", "Shapes": "../Shapes"}))
         workspace.main("Prism prism = Prism(2);", "Console.print(twice(prism));", "Solid solid = prism;",
                        "Console.print(solid.volume() + solid.height);", "Tall tall = Tall();",
                        "Console.print(area(tall) * tall.height);",

@@ -8,6 +8,7 @@ From the repository root:
 import unittest
 
 from test_language import Case
+from manifests import manifest
 
 TYPES = """struct Name {
 	public string first;
@@ -275,9 +276,8 @@ class Holder {
     def test_private_fields_take_part_in_another_package_too(self):
         self.shows(["true false", "true false"], *SPOT_LINES, before=SPOT.replace("public struct", "struct") + "\n")
         workspace = self.workspace("Gallery")
-        workspace.add("Shapes", '[package]\nname = "Shapes"\n\n'
-                                '[dependencies]\n"Library.Core" = { path = "../Core" }\n', Spot=SPOT)
-        workspace.main(*SPOT_LINES, before="import Shapes.Spot;\n\n")
+        workspace.write("btrc.toml", manifest("Gallery", "Library.Core", folders={"Neighbor": "../Neighbor"}))
+        workspace.main(*SPOT_LINES, before="import Neighbor.Spot;\n\n")
         result = workspace.build()
         self.assertEqual(result.diagnostics, [])
         self.assertEqual(workspace.output(result), ["true false", "true false"])

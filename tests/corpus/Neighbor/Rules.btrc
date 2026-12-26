@@ -1,0 +1,18 @@
+//! Effects and a rule for them, which other packages name.
+
+/// Talks to the network.
+public annotation @network;
+
+/// Only this package can name it.
+annotation @inner;
+
+/// For the audio thread: nothing here may wait or reach the network.
+@effect(forbids = [@blocking, @network, @inner])
+public annotation @audioSafe;
+
+@network
+public void sendPacket() {}
+
+public interface IVoice {
+	@audioSafe void render();
+}
