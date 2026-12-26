@@ -107,6 +107,11 @@ public class DexCode {
 		if (of.isActivity && method.name == "onCreate") {
 			code.invoke(Opcode.InvokeStatic, names.method(PROGRAM, START, "V", [typeOf(ACTIVITY)]), this, 1);
 		}
+		if (method.superCall == SuperCall.Only) {
+			code.invoke(Opcode.InvokeSuper, above, this, 1 + words);
+			code.leave(of, method, this, result);
+			return code;
+		}
 		if (of.isMadeBySystem) {
 			// Without a slot the program hasn't asked for this class, and its objects do what those of the superclass do.
 			code.put(Opcode.GetStaticWide, 3);
