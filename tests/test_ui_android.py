@@ -89,6 +89,7 @@ class OnAndroid:
             "cover: fades", "behind: pressed",
             "sheet: open, its list is at the top", "a pull up: open, its list has scrolled",
             "a pull down: open, its list is at the top", "a pull down at the top: closed",
+            "spoken: Behind, Open, Expand Upper, Upper",
             "branch: opened, 1 open", "branch: closed, 0 open",
         ], done.output)
 

@@ -77,12 +77,13 @@ struct Finger {
 		return (place[0], place[1]);
 	}
 
-	/// The control that TalkBack calls `name`, if a person sees all of it.
+	/// The control that TalkBack calls `name`, if a person sees its middle, which is where they touch it.
 	private SeenView reach(string name, i32 by = BY_NAME) {
 		for view in self.views(name, by) {
 			// Everything around the view can cut it off too: a form gets shorter as long as the keyboard is there.
 			AndroidRect seen = Rect_new();
-			if (!View_getGlobalVisibleRect(view, seen) || Rect_width(seen) < View_getWidth(view) || Rect_height(seen) < View_getHeight(view)) {
+			var (left, top) = self.placeOf(view);
+			if (!View_getGlobalVisibleRect(view, seen) || !Rect_contains(seen, left + View_getWidth(view) / 2, top + View_getHeight(view) / 2)) {
 				throw HiddenError(f"'{name}' is cut off");
 			}
 			return view;

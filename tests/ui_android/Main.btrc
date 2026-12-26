@@ -370,6 +370,7 @@ Window touches(Commands commands) {
 		(_activity) => {},
 		(activity) => {
 			say(activity, "a pull down at the top");
+			Console.print(f"> spoken: {string.join(Finger(activity).spoken(), ", ")}");
 			Console.print(f"> branch: {Finger(activity).turnBranch("Upper")}, {opened.length} open");
 		},
 		(activity) => {

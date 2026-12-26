@@ -479,7 +479,7 @@ public class AndroidBackend implements IUIBackend, IFrameCapture {
 			peer.painter?.showCanvas(tree.drawingOf(handle));
 		}
 		if (peer.kind == ControlKind.Label && (dirtyMask & TEXT_BITS) != 0) {
-			self.measurer.forget(handle);
+			self.measurer.change(handle);
 		}
 		if ((dirtyMask & PROP_BIT_FOCUSED) != 0) {
 			self.showFocus(handle, peer, tree.isFocused(handle));
