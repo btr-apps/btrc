@@ -137,6 +137,15 @@ public void requireValidSampleRate(f64 sampleRate, string context) {
 	return x;
 }
 
+/// The largest magnitude among the first `count` samples.
+@dsp public f32 peakOf(const MemoryRange<f32> samples, i64 count) {
+	f32 peak = 0.0;
+	for (i64 i = 0; i < count && i < samples.length; i += 1) {
+		peak = Math.max(peak, Math.abs(samples[i]));
+	}
+	return peak;
+}
+
 /// Computes normalized distance attenuation gain in `[0.0, 1.0]` (`@dsp`, guards NaN/Inf/degenerate distances).
 @dsp public f32 distanceAttenuation(f32 distance, f32 refDistance = 1.0, f32 maxDistance = 50.0, f32 rolloff = 1.0, AttenuationModel model = AttenuationModel.InverseDistance) {
 	f64 dist = f64(distance);

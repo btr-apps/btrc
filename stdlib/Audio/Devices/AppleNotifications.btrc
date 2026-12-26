@@ -1,0 +1,58 @@
+//! AppleNotifications: what macOS, iOS and iPadOS tell every part of an app that wants to know.
+
+import Library.Audio.Devices.Apple.RawAppleNotifications;
+
+/// Calls a function for each notification that has one of some names, on the thread that it comes from.
+class AppleNotifications {
+	private const NotificationBlock block;
+	private Vector<AppleRef> observers = [];
+
+	/// `heard` gets the name and the numbers that come with the notification.
+	AppleNotifications(Vector<string> names, @send Function<void(string, AppleNumbers)> heard) {
+		self.block = NotificationBlock((notification) => {
+			try {
+				if (notification != null) {
+					AppleRef? name = NSNotification_name(notification);
+					heard(name == null ? "" : NSString_UTF8String(name) || "", AppleNumbers(NSNotification_userInfo(notification)));
+				}
+			} catch (IError outOfMemory) {}
+		});
+		AppleRef? center = NSNotificationCenter_defaultCenter();
+		for each in names {
+			AppleRef? name = NSString_stringWithUTF8String(each);
+			AppleRef? observer = center == null || name == null ? null : NSNotificationCenter_addObserverForName_object_queue_usingBlock(center, name, null, null, self.block);
+			if (observer != null) {
+				self.observers.push(observer);
+			}
+		}
+	}
+
+	@send ~AppleNotifications() {
+		try {
+			AppleRef? center = NSNotificationCenter_defaultCenter();
+			for each in self.observers {
+				if (center != null) {
+					NSNotificationCenter_removeObserver(center, each);
+				}
+			}
+		} catch (IError outOfMemory) {}
+		self.block.close();
+	}
+}
+
+/// The numbers that come with a notification.
+class AppleNumbers {
+	private const AppleRef? all;
+
+	AppleNumbers(AppleRef? all) {
+		self.all = all;
+	}
+
+	/// The number that Apple's constant `key` names, whose text is its own name, or 0 without one.
+	@send u64 of(string key) {
+		AppleRef? all = self.all;
+		AppleRef? name = NSString_stringWithUTF8String(key);
+		AppleRef? number = all == null || name == null ? null : NSDictionary_objectForKey(all, name);
+		return number == null ? 0 : NSNumber_unsignedIntegerValue(number);
+	}
+}

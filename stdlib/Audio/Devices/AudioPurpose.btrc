@@ -4,7 +4,22 @@
 /// recording is processed.
 ///
 /// `Music` plays also when an iPhone's ringer is off, and records without the system's own processing where a device has
-/// such an input. `Voice` is for calls: Android and Windows then record with the echo cancellation that the device has,
+/// such an input. `Instrument` is what the user plays, such as a synth or an amplifier: it does the same, but mixes with the
+/// music of other apps. `Voice` is for calls: Android and Windows then record with the echo cancellation that the device has,
 /// and iOS only tunes the sound for speech. `Game` mixes with the user's own music and is silent with the ringer off, and
 /// so is `Alert`. macOS and ALSA treat all of them alike.
-public enum AudioPurpose : u8 { Music = 0, Movie = 1, Game = 2, Voice = 3, Alert = 4 }
+///
+/// A phone takes the sound away for a call or an alarm. All streams of an `AudioEngine` go on after it, but `Music` and `Movie` only if
+/// the system says so, and else they are stopped. They are stopped too when the headphones are pulled out, so that they don't play
+/// to the whole room.
+public enum AudioPurpose : u8 { Music = 0, Movie = 1, Game = 2, Voice = 3, Alert = 4, Instrument = 5 }
+
+/// Whether somebody listens to the sound for itself, so that it should wait for them.
+bool isListenedTo(AudioPurpose purpose) {
+	return purpose == AudioPurpose.Music || purpose == AudioPurpose.Movie;
+}
+
+/// Whether a recording should be as the microphone heard it, without what is made for speech.
+bool wantsPlainInput(AudioPurpose purpose) {
+	return purpose == AudioPurpose.Music || purpose == AudioPurpose.Instrument;
+}

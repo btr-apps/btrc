@@ -254,10 +254,12 @@ class CallbackReport(unittest.TestCase):
     """An object that has a callback whose function has the object never ends, unless something closes the callback. The
     callback itself has only a number that C gives back, so the report goes from it to the function."""
 
-    def leaves(self, wanted: list[str], printed: list[str], program: str,
+    def leaves(self, wanted: list[str], printed: list[str], program: str, header: str = "",
                why: str = "these objects are never freed, because they keep each other", code: int = 1) -> None:
         with tempfile.TemporaryDirectory() as directory:
-            package = _make_pkg(Path(directory), "Ticks", {"ticks.h": HEADER, "btrc.toml": BINDINGS, "Main.btrc": program})
+            files = {"ticks.h": HEADER + header, "Main.btrc": program, "btrc.toml": BINDINGS.replace(
+                '"tick_again"', '"tick_again", "tick_keep"') if header else BINDINGS}
+            package = _make_pkg(Path(directory), "Ticks", files)
             result = build(package, Path(directory) / "store", profile="debug",
                            target="macos" if sys.platform == "darwin" else "linux")
             self.assertEqual(result.diagnostics, [])
@@ -302,6 +304,39 @@ class Player {
 	{ Player two = Player(); two.start(); two.tickOnce(); two.tick?.close(); Console.print(two.n); }
 }
 """)
+
+    KEEP = """/* Has one more reference to the object in the first field of `All.held` from then on. */
+static inline void tick_keep(void) {
+    extern int64_t **Ticks__Main__All__held__value__;
+    *(int64_t *)(intptr_t)Ticks__Main__All__held__value__[2] += INT64_C(1) << 32;
+}
+"""
+
+    def test_what_a_static_field_has_is_no_leak_and_what_c_has_beside_it_is_one(self):
+        program = """import Ticks.Raw;
+class Node { public Node? next = null; public Vector<Node> more = []; ~Node() { Console.print("ends"); } }
+struct Pair { public Node? one = null; public i64 n = 0; }
+class Kept { ~Kept() { Console.print("no"); } }
+class Held { public Kept? kept = null; public Node? node = null; public Pair pair = Pair(); public Tick? tick = null; }
+class All {
+	public static Vector<i64> numbers = [1];
+	public static Map<string, Node> nodes = {"a": Node()};
+	public static Held held = Held();
+}
+void main() {
+	All.numbers.push(2);
+	Node ring = Node(); ring.next = ring; ring.more.push(Node()); All.nodes["ring"] = ring;
+	All.held.pair.one = Node();
+	All.held.node = Node(); All.held.node = null;
+	All.held.tick = Tick((i32 n) => { Console.print(n); });
+	Console.print("end");
+}
+"""
+        self.leaves([], ["ends", "end"], program)
+        keeps = "\tAll.held.kept = Kept(); tick_keep(); All.held.kept = null;\n\tAll.held.kept = Kept(); tick_keep();\n"
+        self.leaves(["1 x Kept, made at Main.btrc:18", "1 x Kept, made at Main.btrc:19"], ["ends", "end"],
+                    program.removesuffix("}\n") + keeps + "}\n", self.KEEP,
+                    "these objects are never freed, because C still has them")
 
     WORKING = """import Library.Core.Concurrency.{Atomic, MainQueue};
 import Library.Core.Reactive.Background;

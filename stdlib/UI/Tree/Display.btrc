@@ -1,0 +1,53 @@
+//! Display: the display that a window is on.
+
+import Library.Core.Reactive.{Bindings, State};
+
+/// The display that a window is on. A binding that reads from it runs again when the window has moved to another one, or when a person
+/// has changed its settings.
+///
+/// An app that draws with the GPU itself tells its swapchain there: `chain.frameStream.displayRateHz = display.refreshHz`.
+public class Display {
+	const State<f64> rate;
+	const State<f64> pixels;
+	private const State<i64> time = State(0);
+	private i64 shownAt = 0;
+
+	Display(f64 refreshHz, State<f64> pixels) {
+		self.rate = State(refreshHz);
+		self.pixels = pixels;
+	}
+
+	/// How many pictures it shows a second.
+	public f64 refreshHz { get => self.rate.value; }
+
+	/// How many of its pixels are as wide as a point.
+	public f64 scale { get => self.pixels.value; }
+
+	/// When a person will see the picture that is made now, on the clock of `Clock.monotonicNanos`. A binding that reads it runs for
+	/// every picture, and the window rests only when none does. So read it only while something moves:
+	/// `isPlaying.value ? song.beatAt(display.seenAt) : song.stoppedAt.value`.
+	public i64 seenAt {
+		get {
+			i64 _followed = self.time.value;
+			return self.shownAt;
+		}
+	}
+
+	/// Whether something in the window of `bindings` needs the time of every picture.
+	bool isTimed(Bindings bindings) {
+		return bindings.isRead(self.time);
+	}
+
+	/// Takes the time of the next picture, and returns how many nanoseconds have passed since the last one. The bindings hear of it only
+	/// if one needs it: a write is told to all windows, and two at rest would wake each other for ever.
+	i64 passTo(i64 seenAt, Bindings bindings) {
+		i64 passed = seenAt - self.shownAt;
+		self.shownAt = seenAt;
+		if (self.isTimed(bindings)) {
+			self.time.value = seenAt;
+			// Looks at once, so that the next write of another state is told to the other windows.
+			bindings.hasChanged;
+		}
+		return passed;
+	}
+}

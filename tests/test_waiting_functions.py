@@ -69,8 +69,15 @@ SOUNDS_ONLY = """
     NSOpenPanel.openPanel NSOpenPanel.URLs NSOpenPanel.allowsMultipleSelection NSOpenPanel.canChooseDirectories
     NSOpenPanel.canChooseFiles NSOpenPanel.setAllowsMultipleSelection: NSOpenPanel.setCanChooseDirectories:
     NSOpenPanel.setCanChooseFiles: MTLLibrary.newFunctionWithName: MTLLibrary.newFunctionWithName:constantValues:error:
+    NSNotificationCenter.addObserverForName:object:queue:usingBlock:
     NSApplication.sendEvent: NSSearchField.setSendsSearchStringImmediately: NSGraphicsContext.flushGraphics CGContextFlush pw_stream_connect NSAutoreleasePool.drain
     IDXGISwapChain3_GetFrameLatencyWaitableObject
+    UIApplication.openSessions UIDocumentPickerViewController.initForOpeningContentTypes:asCopy: UIGestureRecognizer.setDelaysTouchesEnded:
+    UISceneWillConnectNotification UISceneDidDisconnectNotification UIView.setAccessibilityElementsBlock: UIView.setAccessibilityViewIsModal:
+    UIViewController.presentViewController:animated:completion: UIViewController.presentedViewController UIViewController.presentationController
+    UIViewController.sheetPresentationController UIViewController.setModalPresentationStyle: UIPresentationController.setDelegate:
+    UISheetPresentationController.setDetents: UISheetPresentationController.invalidateDetents
+    UISheetPresentationController.setPrefersGrabberVisible: UISheetPresentationControllerDetent.customDetentWithIdentifier:resolver:
 """.split()
 
 KNOWN = {*DOES_NOT_WAIT.split(), *SOUNDS_ONLY, *NOT_HERE}
@@ -84,7 +91,7 @@ def functions(binding: dict):
     """Each function's name in the header and the overrides for its name in the manifest."""
     types = {"addrinfo", "sockaddr_in", "timespec", "posix_spawn_file_actions_t", "posix_spawnattr_t"}
     constant = re.compile(r"[A-Z][A-Z0-9_]*|k[A-Z]\w+|[A-Z]+_[A-Z0-9_]+|(_SC|SYS)_\w+"
-                          r"|(e|AudioCategory_|AVAudio\w+Option|AVAudio\w+Permission)[A-Z]\w+"
+                          r"|(e|AudioCategory_|AVAudio\w+(Option|Permission|Reason))[A-Z]\w+"
                           r"|(File|JobObject)\w+Info(rmation|Ex)?|GetFileExInfoStandard")
     for name in binding.get("symbols", ()):
         override = binding.get("overrides", {}).get(name, {})

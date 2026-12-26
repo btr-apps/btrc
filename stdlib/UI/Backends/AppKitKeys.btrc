@@ -1,0 +1,91 @@
+//! AppKitKeys: how AppKit writes keys and modifier keys, and how a `KeyChord` does.
+
+import Library.Core.Text.UTF8;
+import Library.UI.Input.{HeldKeys, Keymap};
+import Library.UI.RawAppKit;
+
+const u64 APPKIT_SHIFT = 0x20000;
+const u64 APPKIT_CONTROL = 0x40000;
+const u64 APPKIT_OPTION = 0x80000;
+const u64 APPKIT_COMMAND = 0x100000;
+/// The characters of F1 to F35 follow this one.
+const i32 BEFORE_F1 = 0xF703;
+const i32 LAST_FUNCTION_KEY = 35;
+
+/// The modifier keys that were held during `event`.
+HeldKeys heldIn(NSEvent event) {
+	u64 flags = NSEvent_modifierFlags(event);
+	return HeldKeys((flags & APPKIT_SHIFT) != 0, (flags & APPKIT_CONTROL) != 0, (flags & APPKIT_OPTION) != 0, (flags & APPKIT_COMMAND) != 0);
+}
+
+/// The name of the key for which AppKit writes the character `code`, or "" for one that types what it writes.
+string nameOf(i32 code) {
+	switch (code) {
+		case 0x3:
+			return "enter";
+		case 0x8:
+			return "backspace";
+		case 0x9:
+			return "tab";
+		case 0xD:
+			return "return";
+		case 0x19: // with Shift
+			return "tab";
+		case 0x1B:
+			return "escape";
+		case 0x20:
+			return "space";
+		case 0x7F:
+			return "backspace";
+		case 0xF700:
+			return "up";
+		case 0xF701:
+			return "down";
+		case 0xF702:
+			return "left";
+		case 0xF703:
+			return "right";
+		case 0xF728:
+			return "delete";
+		case 0xF729:
+			return "home";
+		case 0xF72B:
+			return "end";
+		case 0xF72C:
+			return "pageup";
+		case 0xF72D:
+			return "pagedown";
+		default:
+			return "";
+	}
+}
+
+/// The key that `event` presses with its modifier keys, or null for one that writes nothing yet, such as an accent.
+KeyChord? chordOf(NSEvent event) {
+	NSString? written = NSEvent_charactersIgnoringModifiers(event);
+	if (written == null || NSString_length(written) == 0) {
+		return null;
+	}
+	i32 code = i32(NSString_characterAtIndex(written, 0));
+	string name = nameOf(code);
+	bool isFunctionKey = code > BEFORE_F1 && code <= BEFORE_F1 + LAST_FUNCTION_KEY;
+	KeyName key = isFunctionKey ? KeyName.of(f"f{code - BEFORE_F1}") : name.isEmpty ? KeyName.ofCharacter(code) : KeyName.of(name);
+	HeldKeys held = heldIn(event);
+	return KeyChord(key, false, held.ctrl, held.alt, held.shift, held.meta);
+}
+
+/// The character that AppKit writes for the key called `name`, for the shortcut of a menu item.
+string menuKey(string name) {
+	if (name.length > 1 && name.byteAt(0) == 'f') {
+		i64? number = name.sliceFrom(1).parseI64();
+		if (number != null && number >= 1 && number <= LAST_FUNCTION_KEY) {
+			return UTF8.fromCodePoints([BEFORE_F1 + i32(number)]);
+		}
+	}
+	for code in [i32(0x3), 0x8, 0x9, 0xD, 0x1B, 0x20, 0xF700, 0xF701, 0xF702, 0xF703, 0xF728, 0xF729, 0xF72B, 0xF72C, 0xF72D] {
+		if (nameOf(code) == name) {
+			return UTF8.fromCodePoints([code]);
+		}
+	}
+	return name;
+}

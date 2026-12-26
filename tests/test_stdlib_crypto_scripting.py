@@ -256,17 +256,17 @@ void main() {
 	MemoryRange<u8> cNonce = Hex.decode("070000004041424344454647");
 	MemoryRange<u8> cAad = Hex.decode("50515253c0c1c2c3c4c5c6c7");
 	MemoryRange<u8> cPt = "Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it.".toBytes();
-	MemoryRange<u8> cSealed = ChaCha20Poly1305.seal(cKey, cNonce, cPt, cAad);
+	MemoryRange<u8> cSealed = ChaCha20Poly1305(cKey).seal(cNonce, cPt, cAad);
 	Console.print(Hex.encode(cSealed.subrange(0, 16)));
 	Console.print(Hex.encode(cSealed.subrange(cSealed.length - 16, 16)));
-	Console.print(ConstantTime.equals(ChaCha20Poly1305.open(cKey, cNonce, cSealed, cAad), cPt));
+	Console.print(ConstantTime.equals(ChaCha20Poly1305(cKey).open(cNonce, cSealed, cAad), cPt));
 	// Tamper with ciphertext -> must fail auth with zero plaintext leak!
 	cSealed[0] = cSealed[0] ^ 0x80;
 	bool chachaTamper = false;
 	MemoryRange<u8> leakCheck = MemoryRange.allocate<u8>(cPt.length);
 	leakCheck.fill(0xaa);
 	try {
-		ChaCha20Poly1305.openInto(cKey, cNonce, cSealed, cAad, leakCheck);
+		ChaCha20Poly1305(cKey).openInto(cNonce, cSealed, cAad, leakCheck);
 	} catch (AuthenticationError e) {
 		chachaTamper = true;
 	}
@@ -275,12 +275,12 @@ void main() {
 
 	// 3. XChaCha20-Poly1305 round-trip & tamper rejection
 	MemoryRange<u8> xNonce = Hex.decode("404142434445464748494a4b4c4d4e4f5051525354555657");
-	MemoryRange<u8> xSealed = XChaCha20Poly1305.seal(cKey, xNonce, "extended nonce".toBytes(), cAad);
-	MemoryRange<u8> xOpen = XChaCha20Poly1305.open(cKey, xNonce, xSealed, cAad);
+	MemoryRange<u8> xSealed = XChaCha20Poly1305(cKey).seal(xNonce, "extended nonce".toBytes(), cAad);
+	MemoryRange<u8> xOpen = XChaCha20Poly1305(cKey).open(xNonce, xSealed, cAad);
 	Console.print(string.fromBytes(xOpen, xOpen.length));
 	bool xTamper = false;
 	try {
-		XChaCha20Poly1305.open(cKey, xNonce, xSealed, "wrong aad".toBytes());
+		XChaCha20Poly1305(cKey).open(xNonce, xSealed, "wrong aad".toBytes());
 	} catch (AuthenticationError e) {
 		xTamper = true;
 	}
@@ -290,33 +290,33 @@ void main() {
 	MemoryRange<u8> z16 = MemoryRange.allocate<u8>(16);
 	MemoryRange<u8> z12 = MemoryRange.allocate<u8>(12);
 	MemoryRange<u8> empty = MemoryRange.allocate<u8>(0);
-	Console.print(Hex.encode(AESGCM.seal(z16, z12, z16, empty)));
+	Console.print(Hex.encode(AESGCM(z16).seal(z12, z16, empty)));
 
 	MemoryRange<u8> k128 = Hex.decode("feffe9928665731c6d6a8f9467308308");
 	MemoryRange<u8> iv128 = Hex.decode("cafebabefacedbaddecaf888");
 	MemoryRange<u8> pt128 = Hex.decode("d9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a721c3c0c95956809532fcf0e2449a6b525b16aedf5aa0de657ba637b39");
 	MemoryRange<u8> aad128 = Hex.decode("feedfacedeadbeeffeedfacedeadbeefabaddad2");
-	MemoryRange<u8> gcm4 = AESGCM.seal(k128, iv128, pt128, aad128);
+	MemoryRange<u8> gcm4 = AESGCM(k128).seal(iv128, pt128, aad128);
 	Console.print(Hex.encode(gcm4.subrange(0, 16)));
 	Console.print(Hex.encode(gcm4.subrange(gcm4.length - 16, 16)));
-	Console.print(ConstantTime.equals(AESGCM.open(k128, iv128, gcm4, aad128), pt128));
+	Console.print(ConstantTime.equals(AESGCM(k128).open(iv128, gcm4, aad128), pt128));
 
 	// 5. NIST SP 800-38D AES-256-GCM Test Case 16 (with AAD) + tampered tag & AAD rejection
 	MemoryRange<u8> k256 = Hex.decode("feffe9928665731c6d6a8f9467308308feffe9928665731c6d6a8f9467308308");
-	MemoryRange<u8> gcm16 = AESGCM.seal(k256, iv128, pt128, aad128);
+	MemoryRange<u8> gcm16 = AESGCM(k256).seal(iv128, pt128, aad128);
 	Console.print(Hex.encode(gcm16.subrange(0, 16)));
 	Console.print(Hex.encode(gcm16.subrange(gcm16.length - 16, 16)));
-	Console.print(ConstantTime.equals(AESGCM.open(k256, iv128, gcm16, aad128), pt128));
+	Console.print(ConstantTime.equals(AESGCM(k256).open(iv128, gcm16, aad128), pt128));
 	bool gcmAadFail = false;
 	try {
-		AESGCM.open(k256, iv128, gcm16, empty);
+		AESGCM(k256).open(iv128, gcm16, empty);
 	} catch (AuthenticationError e) {
 		gcmAadFail = true;
 	}
 	gcm16[gcm16.length - 1] = gcm16[gcm16.length - 1] ^ 1;
 	bool gcmTagFail = false;
 	try {
-		AESGCM.open(k256, iv128, gcm16, aad128);
+		AESGCM(k256).open(iv128, gcm16, aad128);
 	} catch (AuthenticationError e) {
 		gcmTagFail = true;
 	}
@@ -551,7 +551,7 @@ void main() {{
             (["Library.Core", "Library.Crypto"], "import Library.Crypto.Field25519;\nvoid main() { Field25519 f = Field25519.zero(); }\n", ""),
             (["Library.Core", "Library.Crypto"], "import Library.Crypto.ShortWeierstrass;\nvoid main() { CurvePoint<4>(); }\n", "E0115"),
             (["Library.Core", "Library.Crypto"], "import Library.Crypto.X25519;\nvoid main() { X25519.scalarMultRaw(MemoryRange.allocate<u8>(32), MemoryRange.allocate<u8>(32)); }\n", ""),
-            (["Library.Core", "Library.Crypto"], "import Library.Crypto.{AESBlocks, AESGCM};\nvoid main() { AESGCMKey k = AESGCMKey(MemoryRange.allocate<u8>(16)); AESBlocks().block(k.round, 0); }\n", "E0115"),
+            (["Library.Core", "Library.Crypto"], "import Library.Crypto.{AESBlocks, AESGCM};\nvoid main() { AESGCM k = AESGCM(MemoryRange.allocate<u8>(16)); AESBlocks().block(k.key.round, 0); }\n", "E0115"),
             (["Library.Core", "Library.Crypto"], "import Library.Crypto.{Digest, ECDH, Errors, RSA};\nvoid main() { RSA.mgf1(HashAlgorithm.SHA256, MemoryRange.allocate<u8>(4), 4); }\n", "E0115"),
             (["Library.Core", "Library.Scripting"], "import Library.Scripting.Lexer;\nvoid main() { ScriptLexer l = ScriptLexer(\"1\"); }\n", ""),
             (["Library.Core", "Library.Scripting"], "import Library.Scripting.Engine;\nvoid main() { ScriptEngine e = ScriptEngine(); Console.print(e.machine.isOpen); }\n", ""),
@@ -574,7 +574,7 @@ void main() {{
 	MemoryRange<u8> xNonce = Hex.decode("404142434445464748494a4b4c4d4e4f5051525354555657");
 	MemoryRange<u8> xAad = Hex.decode("50515253c0c1c2c3c4c5c6c7");
 	MemoryRange<u8> xPt = "Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it.".toBytes();
-	MemoryRange<u8> xSealed = XChaCha20Poly1305.seal(xKey, xNonce, xPt, xAad);
+	MemoryRange<u8> xSealed = XChaCha20Poly1305(xKey).seal(xNonce, xPt, xAad);
 	Console.print(Hex.encode(xSealed.subrange(0, xPt.length)));
 	Console.print(Hex.encode(xSealed.subrange(xPt.length, 16)));
 
@@ -650,7 +650,7 @@ void main() {{
 	pssTopBit.copyFrom(pssEm);
 	pssTopBit[0] = 0x80;
 	bool pTopBit = !RSA.verifyPSS(pub, msg, BigInt.fromBigEndian(pssTopBit).modPow(dBig, pub.n).toBigEndian(256));
-	bool pWrongSalt = !RSA.verifyPSS(pub, msg, pssGood, 16);
+	bool pWrongSalt = !RSA.verifyPSS(pub, msg, pssGood, saltLen = 16);
 	Console.print(bBadDi && bShortPs && bTrail && bSGeN && pBadBc && pTopBit && pWrongSalt);
 
 	// 4. Ed25519 non-canonical -0 (x == 0, sign == 1) rejection

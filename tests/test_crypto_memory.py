@@ -26,7 +26,7 @@ from test_net_limits import KILL_AFTER, LimitsTestCase, peer
 from test_stdlib_tls import _find_openssl3
 
 ALLOCATIONS = """import Library.Core.Memory.Runtime;
-import Library.Crypto.{AESGCM, BLAKE2b, BLAKE2s, ChaCha20, Digest, Errors, HMAC, Poly1305, SHA256, SHA512};
+import Library.Crypto.{AEAD, AESGCM, BLAKE2b, BLAKE2s, ChaCha20, Digest, Errors, HMAC, Poly1305, SHA256, SHA512};
 import Library.Net.{IPAddr, SocketAddr};
 
 /// Counts what one kind of call allocates, for every length that it is tried with.
@@ -73,12 +73,17 @@ MemoryRange<u8> filled(i64 length) {
 	return made;
 }
 
+AEAD cipherWith(bool aes, MemoryRange<u8> key) {
+	if (aes) {
+		return AESGCM(key);
+	}
+	return ChaCha20Poly1305(key);
+}
+
 void ciphers(bool aes, i64 keyBytes, i64 nonceBytes) {
 	MemoryRange<u8> key = filled(keyBytes);
 	MemoryRange<u8> nonce = filled(nonceBytes);
-	AESGCMKey aesKey = AESGCMKey(aes ? key : filled(16));
-	AESGCMScratch aesScratch = AESGCMScratch();
-	ChaCha20Poly1305Scratch chachaScratch = ChaCha20Poly1305Scratch();
+	AEAD cipher = cipherWith(aes, key);
 	Count inPlace = Count();
 	Count into = Count();
 	for length in lengths() {
@@ -89,22 +94,12 @@ void ciphers(bool aes, i64 keyBytes, i64 nonceBytes) {
 		MemoryRange<u8> opened = filled(length);
 		MemoryRange<u8> inside = buffer.subrange(5, length + 16);
 		inPlace.start();
-		if (aes) {
-			AESGCM.sealInPlace(aesKey, nonce, inside, aad, aesScratch);
-			AESGCM.openInPlace(aesKey, nonce, inside, aad, aesScratch);
-		} else {
-			ChaCha20Poly1305.sealInPlace(key, nonce, inside, aad, chachaScratch);
-			ChaCha20Poly1305.openInPlace(key, nonce, inside, aad, chachaScratch);
-		}
+		cipher.sealInPlace(nonce, inside, aad);
+		cipher.openInPlace(nonce, inside, aad);
 		inPlace.stop(length);
 		into.start();
-		if (aes) {
-			AESGCM.sealIntoWithScratch(aesKey, nonce, text, aad, sealed, aesScratch);
-			AESGCM.openIntoWithScratch(aesKey, nonce, sealed, aad, opened, aesScratch);
-		} else {
-			ChaCha20Poly1305.sealIntoWithScratch(key, nonce, text, aad, sealed, chachaScratch);
-			ChaCha20Poly1305.openIntoWithScratch(key, nonce, sealed, aad, opened, chachaScratch);
-		}
+		cipher.sealInto(nonce, text, aad, sealed);
+		cipher.openInto(nonce, sealed, aad, opened);
 		into.stop(length);
 	}
 	string name = f"{aes ? "AES" : "ChaCha20"} {keyBytes} {nonceBytes}";

@@ -728,7 +728,7 @@ i64 cost(Keymap keys, Commands commands, string chord) {
 }
 
 void main() {
-	for text in ["primary+a", "Ctrl+A", "control+a", "Alt+a", "option+a", "opt+a", " Shift + A ", "cmd+a", "command+a", "meta+a", "SUPER+a", "Ctrl+Alt+Shift+Cmd+ArrowRight", "audiovolumemute", "é"] {
+	for text in ["primary+a", "Ctrl+A", "control+a", "Alt+a", "option+a", "opt+a", " Shift + A ", "cmd+a", "command+a", "meta+a", "SUPER+a", "Ctrl+Alt+Shift+Cmd+Right", "Escape", "audiovolumemute", "é"] {
 		KeyChord? chord = KeyChord.parse(text);
 		Console.print(chord != null ? f"{chord.format(true)} {chord.format(false)} {chord.key}" : "none");
 	}
@@ -742,10 +742,8 @@ void main() {
 	Console.print(f"{keys.press(KeyChord(KeyName.of("Tab"), shift = true), commands, true) == KeyDispatchOutcome.FocusPrev} {keys.unbind("Ctrl+Shift+K")} {keys.bindingCount}");
 	Console.print(f"{cost(keys, commands, "Escape")} {cost(keys, commands, "Shift+Tab")} {cost(keys, commands, "Primary+Shift+Z")} {cost(keys, commands, "Enter")} {cost(keys, commands, "?+?")}");
 }
-""", UI), ["Cmd+A Ctrl+A a", "Ctrl+A Ctrl+A a", "Ctrl+A Ctrl+A a", "Alt+A Alt+A a", "Alt+A Alt+A a", "Alt+A Alt+A a",
-           "Shift+A Shift+A a", *["Cmd+A Meta+A a"] * 4,
-           "Ctrl+Alt+Shift+Cmd+ARROWRIGHT Ctrl+Alt+Shift+Meta+ARROWRIGHT arrowright", "AUDIOVOLUMEMUTE AUDIOVOLUMEMUTE audiovolumemute",
-           "é é é", *["true"] * 7, "clear none none", "true true 0", "0 0 0 0 0"])
+""", UI), ["⌘A Ctrl+A a", *["⌃A Ctrl+A a"] * 2, *["⌥A Alt+A a"] * 3, "⇧A Shift+A a", *["⌘A Meta+A a"] * 4,
+           "⌃⌥⇧⌘→ Ctrl+Alt+Shift+Meta+Right right", "⎋ Esc escape", "AUDIOVOLUMEMUTE AUDIOVOLUMEMUTE audiovolumemute", "é é é", *["true"] * 7, "clear none none", "true true 0", "0 0 0 0 0"])
 
     def test_the_harness_fails_a_goal_nobody_measured_and_an_app_that_did_nothing(self):
         self.assertEqual(self.lines(WINDOW + """import Library.Core.Data.JSON;
