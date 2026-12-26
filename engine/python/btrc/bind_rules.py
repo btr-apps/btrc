@@ -235,7 +235,7 @@ def ret_ownership(fn: RawFunc, h: HandleSpec, ov: dict, conv: Convention) -> str
     """Whether a returned handle is `retained` (+1) or `borrowed` (+0)."""
     for said, owned, lent in ((ov.get("result"), ("retained", "owned"), "borrowed"),
                               (fn.result.ownership_attr, ("retained",), "not_retained"),
-                              (h.ownership, ("unique",), "borrowed")):
+                              ("" if h.closer else h.ownership, ("unique",), "borrowed")):
         if said in (*owned, lent):
             return "retained" if said in owned else "borrowed"
     words = set(WORD_SPLIT.findall(fn.name))

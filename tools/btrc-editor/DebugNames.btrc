@@ -1,0 +1,131 @@
+//! DebugNames: what the names in the generated C are called in btrc.
+
+import Library.System.Path;
+
+/// btrc's name for a number of C: `u8` for `uint8_t`. Another type keeps its name.
+string numberName(string name) {
+	if (name.endsWith("_t")) {
+		return name.replace("uint", "u").replace("int", "i").replace("_t", "");
+	}
+	return name == "double" ? "f64" : name == "float" ? "f32" : name == "_Bool" ? "bool" : name;
+}
+
+/// The count that a part of a name is, or -1. No program can write a number there.
+i64 countIn(string part) {
+	return part.isEmpty || part.byteAt(0) < 48 || part.byteAt(0) > 57 ? -1 : part.parseI64() || -1;
+}
+
+/// What is left of a text without the beginning that it may have.
+string without(string prefix, string text) {
+	return text.startsWith(prefix) ? text.sliceFrom(prefix.length) : text;
+}
+
+/// A type: `Debuggee.Track.Place`, or `Library.Core.Vector.Vector` with the type of its elements.
+class NamedType {
+	/// Its module and its name, with dots between the parts. A type of the language has no module.
+	const string path;
+	const Vector<NamedType> arguments;
+
+	NamedType(string path, Vector<NamedType> arguments) {
+		self.path = path;
+		self.arguments = arguments;
+	}
+
+	/// Reads the type that C has as `Debuggee__Track__Track *`.
+	static NamedType of(string written) {
+		string name = without("struct ", without("const ", written)).replace("*", "").trim();
+		return TypeReader(numberName(name).split("__")).next();
+	}
+
+	string module {
+		get {
+			i64 at = self.path.lastIndexOf(".");
+			return at < 0 ? "" : self.path.slice(0, at);
+		}
+	}
+
+	string name { get => self.path.sliceFrom(self.path.lastIndexOf(".") + 1); }
+
+	/// The type as a program writes it.
+	string text {
+		get {
+			if (self.name == "Optional" && self.arguments.length == 1) {
+				return f"{self.arguments[0].text}?";
+			}
+			if (self.name == "Closure") {
+				return "Function";
+			}
+			return self.arguments.isEmpty ? self.name : f"{self.name}<{string.join(self.arguments.map((each) => each.text), ", ")}>";
+		}
+	}
+}
+
+/// Reads a type from the parts of its name in C. Behind the name of a type comes how many type arguments it has, and then those.
+class TypeReader {
+	private const Vector<string> parts;
+	private i64 at = 0;
+
+	TypeReader(Vector<string> parts) {
+		self.parts = parts;
+	}
+
+	NamedType next() {
+		Vector<string> path = [];
+		Vector<NamedType> arguments = [];
+		while (self.at < self.parts.length && countIn(self.parts[self.at]) < 0) {
+			path.push(self.parts[self.at]);
+			self.at += 1;
+		}
+		if (self.at < self.parts.length) {
+			i64 count = countIn(self.parts[self.at]);
+			self.at += 1;
+			while (arguments.length < count && self.at < self.parts.length) {
+				arguments.push(self.next());
+			}
+		}
+		return NamedType(string.join(path, "."), arguments);
+	}
+}
+
+/// The variable `first` for C's `first`, `first__2` and `first__0n1`.
+string variableName(string name) {
+	i64 at = name.lastIndexOf("__");
+	return at > 0 && countIn(without("0n", name.sliceFrom(at + 2))) >= 0 ? name.slice(0, at) : name;
+}
+
+/// The number of the function value whose code a function of C is, or -1 if it's none.
+i64 lambdaOf(string name) {
+	i64 at = name.lastIndexOf("__fn__");
+	return at < 0 ? -1 : countIn(name.sliceFrom(at + 6).split("__")[0]);
+}
+
+/// The function `Track.sum` for C's `Debuggee__Track__Track__sum__direct__` in the file `Track.btrc`. `line` is where the program is in
+/// it, which tells one lambda from another. Without the file, the name alone comes back, since nothing tells a module from a type then.
+string functionName(string name, string path, i64 line) {
+	if (lambdaOf(name) >= 0) {
+		string around = name.slice(0, name.lastIndexOf("__fn__"));
+		return f"lambda in {functionName(around, path, line)}, line {line}";
+	}
+	Vector<string> parts = name.split("__");
+	string file = Path.stem(path);
+	Vector<string> own = [];
+	bool isKnown = parts.sliceFrom(1).contains(file);
+	bool isInModule = !isKnown;
+	bool isFirst = true; // the package's name, which a file can have too
+	for part in parts {
+		if (isInModule) {
+			if (part.isEmpty || countIn(part) >= 0 || part.startsWith("0")) {
+				break;
+			}
+			own.push(part);
+		} else {
+			isInModule = !isFirst && part == file;
+		}
+		isFirst = false;
+	}
+	// `Track__sum__direct__` ends with a word about how C calls the function.
+	if (name.endsWith("__") && own.length > 1 && parts.length >= 2 && own.last() == parts[parts.length - 2]) {
+		own.pop();
+	}
+	return isKnown ? string.join(own, ".") : own.last() || name;
+}

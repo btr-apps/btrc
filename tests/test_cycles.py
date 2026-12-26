@@ -165,12 +165,12 @@ class Ring {
         )
         # `Point` has NULL in slot 3, where `Ring` has its function `visit__`.
         c_code = workspace.c("Gallery.Program", instances=False)
-        self.assertIn("Gallery__Program__Point__class__[] = {\n"
+        self.assertIn("btrc__once__(Gallery__Program__Point__class__)[] = {\n"
                       "\t{ .function = (void (*)(void))Gallery__Program__Point__finalize__ },\n"
                       "\t{ .function = (void (*)(void))Gallery__Program__Point__drop__ },\n"
                       "\t{ .data = Gallery__Program__Point__inherits__ },\n"
                       "\t{ .function = NULL },", c_code)
-        self.assertIn("Gallery__Program__Ring__class__[] = {\n"
+        self.assertIn("btrc__once__(Gallery__Program__Ring__class__)[] = {\n"
                       "\t{ .function = (void (*)(void))Gallery__Program__Ring__finalize__ },\n"
                       "\t{ .function = (void (*)(void))Gallery__Program__Ring__drop__ },\n"
                       "\t{ .data = Gallery__Program__Ring__inherits__ },\n"
