@@ -28,6 +28,11 @@ const i64 SWAPPING_API_LEVEL = 30;
 		for name in names {
 			room.write(f"d/sub/{name}");
 		}
+		// A system that refuses the call says nothing, and there would be nothing to test.
+		swapNames(folder, link);
+		Expect.isTrue(room.isLink("d/sub"));
+		swapNames(folder, link);
+		Expect.isTrue(room.isLink("link"));
 		Atomic<bool> isDone = Atomic<bool>(false);
 		VoidTask swapping = spawn(() => {
 			while (!isDone.get()) {
