@@ -512,8 +512,8 @@ Color colorOfWinUI(u32 color) {
 }
 
 /// A color of WinUI in one number, as `colorOfWinUI` takes it.
-u32 numberOf(Color color) {
-	return u32(color.a) << 24 | u32(color.r) << 16 | u32(color.g) << 8 | u32(color.b);
+u32 numberOfWinUI(Color color) {
+	return u32(color.A) << 24 | u32(color.R) << 16 | u32(color.G) << 8 | u32(color.B);
 }
 
 /// Whether an element has a pointer that is pressed.

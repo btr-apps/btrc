@@ -453,7 +453,7 @@ class Lists {
 		for (i64 i = 0; i < UNCOUNTED + COUNTED; i += 1) {
 			if (i == UNCOUNTED) {
 				before = Measure.allocations();
-				moved = backend?.moves || 0;
+				moved = backend.moves || 0;
 				started = Clock.monotonicNanos();
 			}
 			session.dispatchEvent(UISyntheticEvent.Scroll(self.list.handle, 0.0, -48.0));
@@ -461,7 +461,7 @@ class Lists {
 		}
 		i64 made = Measure.allocations() - before;
 		f64 each = f64(Clock.monotonicNanos() - started) / 1000.0 / f64(COUNTED);
-		moved = (backend?.moves || 0) - moved;
+		moved = (backend.moves || 0) - moved;
 		string last = string.join(self.shownRows(session), ", ");
 		Console.print(f"  first {first}, last {last}, {Math.round(each)} microseconds for two rows");
 		bool isKnown = made <= COUNTED * 2 * KNOWN_OBJECTS && moved <= COUNTED * 2 * MOST_MOVES && first != last;

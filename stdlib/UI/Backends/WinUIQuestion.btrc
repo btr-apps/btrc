@@ -49,10 +49,11 @@ class WinUIQuestion {
 
 	/// Shows `question` over the window of `root` in its light or dark look. False if it has too many answers for WinUI.
 	bool show(Question question, XamlRoot root, ElementTheme theme) {
-		DialogButtons? buttons = dialogButtonsOf(question);
-		if (buttons == null) {
+		DialogButtons? found = dialogButtonsOf(question);
+		if (found == null) {
 			return false;
 		}
+		DialogButtons buttons = found;
 		self.asked = question;
 		if (self.open != null) {
 			self.next = () => {
@@ -83,7 +84,7 @@ class WinUIQuestion {
 			}
 		});
 		dialog.onClosed(handlers, (ContentDialog? _sender, ContentDialogClosedEventArgs? event) => {
-			ContentDialogResult result = event?.result || ContentDialogResult.None;
+			ContentDialogResult result = event.result || ContentDialogResult.None;
 			i64? place = result == ContentDialogResult.Primary ? buttons.primary : result == ContentDialogResult.Secondary ? buttons.secondary : buttons.close;
 			@weak(self)?.end(place);
 		});

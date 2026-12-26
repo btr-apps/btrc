@@ -3,7 +3,7 @@
 //! WinUI moves a document with all that is in it. So a view that stays in it isn't told anything while it scrolls.
 
 import Library.Core.Collections.{Handle, HandleMap};
-import Library.Geometry.Point;
+import Library.Geometry.{Point, Rect};
 import Library.UI.Backends.{WinUIBackend, WinUIPeers};
 import Library.UI.Tree.{ControlHost, Session, ViewTree};
 import Library.UI.View.View;
