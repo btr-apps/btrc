@@ -10,13 +10,15 @@ module = "Library.UI.Qt"
 os = ["linux"]
 conventions = "qt"
 sdk-header = [
-	"QAccessibilityHints", "QAction", "QApplication", "QCheckBox", "QClipboard", "QComboBox", "QFileDialog", "QGraphicsOpacityEffect", "QLabel", "QLineEdit", "QMenu",
+	"QAccessibilityHints", "QAction", "QApplication", "QCheckBox", "QClipboard", "QComboBox", "QFileDialog", "QGraphicsOpacityEffect", "QLabel", "QLibraryInfo", "QLineEdit", "QLocale", "QMenu",
 	"QMenuBar", "QMouseEvent", "QPainter", "QPaintEvent", "QProgressBar", "QPushButton", "QScreen", "QScrollArea", "QScrollBar", "QSlider",
-	"QStyle", "QStyleHints", "QToolButton", "QWindow",
+	"QStyle", "QStyleHints", "QToolButton", "QTranslator", "QWindow",
 ]
 declarations = ["../btrc.toml"]
 symbols = [
 	"QApplication.QApplication", "QApplication.exec", "QApplication.activePopupWidget", "QApplication.activeWindow", "QCoreApplication.quit",
+	"QCoreApplication.installTranslator", "QCoreApplication.translate", "QTranslator.QTranslator", "QTranslator.load(QLocale, QString, QString, QString, QString)",
+	"QLocale.system", "QLibraryInfo.path",
 	"QGuiApplication.clipboard", "QGuiApplication.font", "QGuiApplication.palette", "QGuiApplication.setQuitOnLastWindowClosed",
 	"QGuiApplication.styleHints", "QStyleHints.mouseDoubleClickInterval", "QStyleHints.colorScheme", "QStyleHints.setColorScheme",
 	"QStyleHints.accessibility", "QAccessibilityHints.contrastPreference", "QAccessibilityHints.motionPreference",

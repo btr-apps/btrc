@@ -1,0 +1,4 @@
+# The settings window of the UI contract, with WinUI 3 or, with the word "win32", as Windows has it without it.
+[package]
+name = "SettingsWindow"
+stdlib = ["Library.Core", "Library.Commands", "Library.Geometry", "Library.Image", "Library.System", "Library.UI"]

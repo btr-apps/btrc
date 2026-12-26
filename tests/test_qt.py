@@ -1,16 +1,23 @@
 """Objects of Qt 6: who ends one, what a call says after Qt has ended it, and where an error in a lambda or an override comes out. It runs
-without a display, on Qt's own platform for that. And what an app has of Qt and of WinUI that chooses neither: nothing.
+without a display, on Qt's own platform for that. Windows of Qt in an X server of the test's own, which no display shows: the settings window
+with a list of 100,000 rows, the look window, and one that follows what a person wishes for all apps. And what an app has of Qt and of WinUI
+that chooses neither: nothing.
 
-From the repository root on Linux, in a shell in which programs find Qt 6 (`libQt6Widgets.so.6`) and its platforms (`QT_PLUGIN_PATH`):
+From the repository root on Linux, in a shell in which programs find Qt 6 (`libQt6Widgets.so.6`) and its platforms (`QT_PLUGIN_PATH`),
+with `Xvfb` and `dbus-daemon` for the windows:
     env PYTHONPATH=.:tests:engine/python python3 -B -m unittest tests/test_qt.py
 """
 
 from __future__ import annotations
 
+import contextlib
 import os
+import shutil
 import subprocess
 import sys
+import time
 import unittest
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import mock
@@ -181,6 +188,40 @@ void main() {
 """
 
 
+# A bus for one test. It starts no services, so nothing of the desktop comes on it.
+BUS = """\
+<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN" "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+<busconfig>
+  <type>session</type>
+  <listen>unix:path=PLACE</listen>
+  <policy context="default">
+    <allow send_destination="*" eavesdrop="true"/>
+    <allow eavesdrop="true"/>
+    <allow own="*"/>
+  </policy>
+</busconfig>
+"""
+# What desktop_portal.py changes, one after the other, as the app hears it.
+WISHES = """\
+Light, less motion false
+HighContrast, less motion false
+HighContrast, less motion true
+Light, less motion true
+Light, less motion false
+Dark, less motion false
+HighContrast, less motion false
+"""
+
+
+def until(there: Callable[[], bool], what: str) -> None:
+    """Waits for something that a program of the test makes."""
+    end = time.monotonic() + 30
+    while not there():
+        if time.monotonic() > end:
+            raise AssertionError(f"{what} hasn't come")
+        time.sleep(0.05)
+
+
 def made(root: str, name: str, code: str, packages: list[str], target: str = "", check_only: bool = False):
     """The result of a build of a program with this code."""
     folder = Path(root, name)
@@ -203,6 +244,74 @@ class Objects(unittest.TestCase):
         if done.returncode == NO_QT:
             self.skipTest("programs find no Qt 6 here")
         self.assertEqual((done.stdout, done.returncode), (PRINTED, 0), done.stderr)
+
+
+@unittest.skipUnless(sys.platform.startswith("linux"), "Library.UI has Qt on Linux")
+class Windows(unittest.TestCase):
+    """Windows that use themselves as a person does, look at their own pictures, and count the steps that were right."""
+
+    @contextlib.contextmanager
+    def _display(self) -> Iterator[tuple[Path, dict[str, str]]]:
+        """An X server that no display shows, and a folder and an environment for one program in it."""
+        if shutil.which("Xvfb") is None:
+            self.skipTest("there is no Xvfb here")
+        with TemporaryDirectory(prefix="btrc-qt-", ignore_cleanup_errors=True) as root:
+            place = Path(root, "display")
+            with place.open("w") as out:
+                command = ["Xvfb", "-displayfd", str(out.fileno()), "-screen", "0", "1280x900x24", "-nolisten", "tcp"]
+                server = subprocess.Popen(command, pass_fds=[out.fileno()], stderr=subprocess.DEVNULL)
+            try:
+                until(lambda: place.read_text().endswith("\n"), "the X server")
+                hidden = ("WAYLAND_DISPLAY", "DBUS_SESSION_BUS_ADDRESS", "QT_STYLE_OVERRIDE", "BTRC_GUI_BACKGROUND")
+                own = {name: value for name, value in os.environ.items() if name not in hidden}
+                yield Path(root), own | {
+                    "DISPLAY": f":{place.read_text().strip()}", "QT_QPA_PLATFORM": "xcb", "XDG_RUNTIME_DIR": root,
+                    "XDG_CONFIG_HOME": str(Path(root, "config")), "XDG_CACHE_HOME": str(Path(root, "cache")),
+                }
+            finally:
+                server.terminate()
+                server.wait()
+
+    def _run(self, name: str, root: Path, environment: dict[str, str]) -> subprocess.CompletedProcess[str]:
+        """Builds the program in tests/`name`, and runs it in the display. It leaves its pictures in its folder."""
+        for each in (name, "ui_look"):
+            shutil.copytree(Path(__file__).parent / each, root / each, ignore=shutil.ignore_patterns("build"))
+        result = build.build(root / name, root / "store", jobs=4)
+        self.assertEqual(result.diagnostics, [], "\n".join(map(str, result.diagnostics)))
+        done = subprocess.run([result.executable], capture_output=True, text=True, timeout=180, env=environment, cwd=root / name)
+        if done.returncode == NO_QT:
+            self.skipTest("programs find no Qt 6 here")
+        return done
+
+    def test_a_settings_window_and_a_list_are_used(self) -> None:
+        with self._display() as (root, environment):
+            done = self._run("qt_settings", root, environment)
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+
+    def test_the_look(self) -> None:
+        """An app's theme, light, dark and high contrast, the motion of views and the mark of the keys."""
+        with self._display() as (root, environment):
+            done = self._run("qt_look", root, environment)
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+
+    def test_what_a_person_wishes_for_all_apps(self) -> None:
+        """High contrast, less motion and dark colors change while a window is open, as a desktop portal says it."""
+        if shutil.which("dbus-daemon") is None:
+            self.skipTest("there is no dbus-daemon here")
+        with self._display() as (root, environment), contextlib.ExitStack() as running:
+            place = root / "bus"
+            (root / "bus.conf").write_text(BUS.replace("PLACE", str(place)))
+            environment |= {"DBUS_SESSION_BUS_ADDRESS": f"unix:path={place}", "XDG_CURRENT_DESKTOP": "GNOME"}
+            bus = subprocess.Popen(["dbus-daemon", f"--config-file={root / 'bus.conf'}", "--nofork", "--nopidfile"])
+            running.callback(bus.wait)
+            running.callback(bus.terminate)
+            until(place.exists, "the session bus")
+            # The portal changes its answers once it is asked for the first time, so a slow build doesn't matter.
+            portal = subprocess.Popen([sys.executable, "-I", str(Path(__file__).parent / "desktop_portal.py"), "600"], env=environment, stdout=subprocess.DEVNULL)
+            running.callback(portal.wait)
+            running.callback(portal.terminate)
+            done = self._run("qt_wishes", root, environment)
+        self.assertEqual((done.stdout.partition(" pictures")[0].rpartition("\n")[0] + "\n", done.returncode), (WISHES, 0), done.stderr)
 
 
 class Unchosen(unittest.TestCase):

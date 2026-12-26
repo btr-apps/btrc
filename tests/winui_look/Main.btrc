@@ -1,0 +1,38 @@
+//! Main: the look window with WinUI 3.
+
+import Library.Core.Text.ConsoleOutput;
+import Library.Image.{Image, PNGCodec};
+import Library.System.File;
+import Library.UI.Backends.{WinUI, WinUIApplication, WinUIBackend};
+import Library.UI.FrameBuffer;
+import UILook.Look;
+
+i32 main() {
+	ConsoleOutput.useThread();
+	if (!useWinUI()) {
+		Console.print("this machine has no WinUI");
+		return 2;
+	}
+	LookWindow made = LookWindow();
+	Vector<(string, FrameBuffer)> whole = [];
+	made.also = (session, name) => {
+		WinUIBackend? backend = session.backend as WinUIBackend?;
+		if (backend != null && !name.startsWith("moving")) {
+			FrameBuffer frame = FrameBuffer();
+			backend.captureWindow(frame);
+			whole.push((name, frame));
+		}
+	};
+	WinUIApplication system = WinUIApplication();
+	system.run(() => made.open(system), null, () => {
+		made.session?.closeAtOnce();
+	});
+	for each in whole {
+		var (name, frame) = each;
+		Image image = Image.allocate(frame.width, frame.height);
+		MemoryRange<u8> pixels = frame.pixels();
+		image.bytes.copyRange(0, pixels, 0, pixels.length);
+		File.writeBytes(f"whole-{name}.png", PNGCodec.encode(image));
+	}
+	return made.finish() ? 0 : 1;
+}

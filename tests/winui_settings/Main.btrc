@@ -1,0 +1,650 @@
+//! Main: the settings window of the UI contract, light and then dark, that closes by itself. The program starts itself a second time for
+//! it, ends that after a minute, and says how it ended. A step that throws doesn't stop the others, and the program then ends with 1.
+
+import Library.Commands.{Command, Commands, Field, Parameter};
+import Library.Core.Collections.Handle;
+import Library.Core.Concurrency.{Atomic, AtomicSlot, MainQueue, Task};
+import Library.Core.Memory.Runtime;
+import Library.Core.Reactive.{Selection, State, StateList};
+import Library.Core.Text.ConsoleOutput;
+import Library.Core.Time.{Clock, Duration};
+import Library.Geometry.{Point, Rect};
+import Library.Image.{Image, PNGCodec};
+import Library.System.{File, Process, Signal};
+import Library.UI.Backends.{UIBackend, WinUI, WinUIApplication, WinUIBackend};
+import Library.UI.FrameBuffer;
+import Library.UI.IconCatalog;
+import Library.UI.Inspection;
+import Library.UI.Items.ItemLayout;
+import Library.UI.Layout.LayoutAlign;
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.Session;
+import Library.UI.View.{UI, View, Window};
+
+class Sound {
+	public const Choice device;
+	public const Parameter volume;
+	public const Flag muted;
+	public const Text name;
+	public const Command reset;
+	/// Changes three values at once, as one step that undo takes back.
+	public const Command change;
+
+	public Sound(Commands commands, Vector<string> devices) {
+		Parameter volume = commands.number("sound.volume", "Volume", 0.8, unit = Unit.Percent);
+		Flag muted = commands.flag("sound.muted", "Start Muted");
+		Choice device = commands.choice("sound.device", "Output Device", devices);
+		Text name = commands.text("sound.name", "Name", "Studio");
+		self.device = device;
+		self.volume = volume;
+		self.muted = muted;
+		self.name = name;
+		self.change = commands.action("sound.change", "Use the Kitchen", () => {
+			volume.value = 0.25;
+			device.value = 2;
+			name.value = "Kitchen";
+		});
+		self.reset = commands.action("sound.reset", "Reset Sound", () => {
+			volume.reset();
+			muted.reset();
+		}, shortcut = "Primary+R", menu = "Sound");
+	}
+}
+
+/// How many steps the window does by itself, before the driver comes.
+const i64 OWN_STEPS = 6;
+/// How many the driver does in drive.ps1, through UI Automation as a screen reader does.
+const i64 DRIVEN_STEPS = 12;
+/// How many it does in the window with the list, in drive-list.ps1.
+const i64 LIST_STEPS = 4;
+/// How many the window with controls of several sizes does: one for its first pictures, and one for each option.
+const i64 SIZE_STEPS = 4;
+/// How many pictures of the window are taken from the first on that shows something, one in each turn of the loop, and how many are empty
+/// at most before that.
+const i64 FIRST_PICTURES = 12;
+const i64 MOST_EMPTY = 600;
+/// The texts in the controls of that window, which have to have the size that each control was given.
+const string[8] WORDS = ["Speakers", "Headphones", "Studio Monitors", "Day", "Working Week", "Month", "Reset Sound", "Search the Library"];
+/// What the state has to be at some time after a step of the driver, each as a part of its text.
+const string[7] EXPECTED = ["volume 40%", "muted true", "name Attic", "device Headphones", "volume 80%, muted false, name Attic", "volume 55%", "volume 80%, muted false, name Attic, keys at Volume"];
+/// Where the window leaves its counts for the program that started it.
+const string COUNTS = "counts.txt";
+
+View sliderWithValue(Parameter value, Command reset) {
+	return UI.row([UI.slider(value).menu([reset]).grow(), UI.label(value.text).width(40.0)]).labeled(value.label);
+}
+
+class Shot {
+	public const string name;
+	public const i64 width;
+	public const i64 height;
+	public const MemoryRange<u8> pixels;
+
+	public Shot(string name, i64 width, i64 height, MemoryRange<u8> pixels) {
+		self.name = name;
+		self.width = width;
+		self.height = height;
+		self.pixels = pixels;
+	}
+
+	/// Whether all pixels have the same color, as in a window that nothing is drawn in yet.
+	bool isEven {
+		get {
+			for (i64 i = 4; i < self.pixels.length; i += 1) {
+				if (self.pixels[i] != self.pixels[i - 4]) {
+					return false;
+				}
+			}
+			return true;
+		}
+	}
+
+	/// How many pixels differ from the ones of `other`, without those in `ignored`.
+	i64 differencesTo(Shot other, Vector<Rect> ignored) {
+		if (self.width != other.width || self.height != other.height) {
+			return self.width * self.height;
+		}
+		i64 found = 0;
+		for (i64 y = 0; y < self.height; y += 1) {
+			for (i64 x = 0; x < self.width; x += 1) {
+				i64 at = 4 * (y * self.width + x);
+				if ((self.pixels[at] != other.pixels[at] || self.pixels[at + 1] != other.pixels[at + 1] || self.pixels[at + 2] != other.pixels[at + 2]) && !isInOne(ignored, x, y)) {
+					found += 1;
+				}
+			}
+		}
+		return found;
+	}
+}
+
+bool isInOne(Vector<Rect> areas, i64 x, i64 y) {
+	for area in areas {
+		if (area.contains(Point(f64(x), f64(y)))) {
+			return true;
+		}
+	}
+	return false;
+}
+
+bool isWord(string text) {
+	for word in WORDS {
+		if (word == text) {
+			return true;
+		}
+	}
+	return false;
+}
+
+void write(Shot shot) {
+	Image image = Image.allocate(shot.width, shot.height);
+	image.bytes.copyRange(0, shot.pixels, 0, shot.pixels.length);
+	File.writeBytes(shot.name, PNGCodec.encode(image));
+}
+
+bool handOver(AtomicSlot<Shot> saving, string name, i64 width, i64 height, @exclusive MemoryRange<u8> pixels) {
+	return saving.tryPut(Shot(name, width, height, pixels));
+}
+
+/// Does the steps one after the other. Another thread sends them, so each has to wake the window.
+class Steps {
+	private const MainQueue<i64> numbers;
+
+	Steps(i64 count, @ui Function<void(i64)> take) {
+		MainQueue<i64> numbers = MainQueue<i64>(take);
+		MainSender<i64> sender = numbers.sender;
+		self.numbers = numbers;
+		VoidTask sending = spawn(() => {
+			for (i64 i = 0; i < count; i += 1) {
+				Clock.sleep(Duration.fromMillis(1000));
+				sender.send(i);
+			}
+		});
+		sending.detach();
+	}
+}
+
+class Try {
+	const Commands commands;
+	const Sound sound;
+	const StateList<string> songs = StateList<string>();
+	const State<bool> isOpen;
+	const Window window;
+	const Vector<(string, View)> parts;
+	const AtomicSlot<Shot> saving;
+	UISession? session = null;
+	Steps? steps = null;
+	string said = "";
+	i64 done = 0;
+	/// The parts of `EXPECTED` that came, in their order.
+	i64 reached = 0;
+	/// Whether something changed in the step before, so that this one shows how it looks at rest.
+	bool wasNew = false;
+
+	Try(AtomicSlot<Shot> saving) {
+		Commands commands = Commands();
+		State<bool> isOpen = State(false);
+		Sound sound = Sound(commands, ["Speakers", "Headphones", "Studio Monitors"]);
+		self.commands = commands;
+		self.isOpen = isOpen;
+		self.sound = sound;
+		self.saving = saving;
+		View device = UI.picker(sound.device);
+		View volume = sliderWithValue(sound.volume, sound.reset);
+		View muted = UI.toggle(sound.muted);
+		View name = UI.textField(sound.name, "Name");
+		View reset = UI.button(sound.reset);
+		Vector<(string, View)> parts = [];
+		parts.push(("device", device));
+		parts.push(("volume", volume));
+		parts.push(("muted", muted));
+		parts.push(("name", name));
+		parts.push(("reset", reset));
+		self.parts = parts;
+		self.window = UI.window("Sound", 480.0, 400.0).body(UI.form([
+			UI.section("Output", [device, volume]),
+			UI.section("Input", [name.visible(!isOpen.value), muted]),
+			reset
+		]));
+	}
+
+	void open(IUIApplication system) {
+		OpenedWindow place = system.openWindow(self.window.title, self.window.width, self.window.height);
+		UISession session = UISession.withBackend(place.backend, place.size.width, place.size.height, place.refreshHz, place.capture, place.theme, place.scale, isApple = false, commands = self.commands);
+		self.session = session;
+		self.window.mount(session.host);
+		session.sync();
+		place.backend.attachSession(session);
+		place.backend.showWindow();
+		Console.print(f"open, {place.size.width} by {place.size.height} points, scale {place.scale}, {place.refreshHz} Hz, {place.theme}");
+		self.steps = Steps(55, (step) => {
+			try {
+				self.next(step);
+				self.done += step < OWN_STEPS ? 1 : 0;
+			} catch (IError error) {
+				Console.print(f"step {step}: {error.message()}");
+			}
+		});
+	}
+
+	void shoot(string name) {
+		UISession? session = self.session;
+		if (session == null) {
+			return;
+		}
+		FrameBuffer frame = FrameBuffer();
+		session.captureFrame(frame);
+		if (!handOver(self.saving, name, frame.width, frame.height, frame.pixels())) {
+			Console.print(f"{name}: the last picture isn't written yet");
+		}
+	}
+
+	string focusedTitle(UISession session) {
+		Handle<View> focused = session.host.focusedHandle;
+		if (!session.tree.isValid(focused)) {
+			return "nothing";
+		}
+		string title = session.tree.titleOf(focused);
+		return title.isEmpty ? session.tree.ariaLabelOf(focused) : title;
+	}
+
+	/// Opens the menu of the volume as a click with the right button on its slider does.
+	void openMenu(UISession session) {
+		var (_name, volume) = self.parts[1];
+		Rect rect = session.host.layout.frame.rectOf(session.tree, session.tree.firstChildOf(volume.handle)) || Rect();
+		WinUIBackend? backend = session.backend as WinUIBackend?;
+		backend?.openMenuAt(Point(rect.x + rect.width / 2.0, rect.y + rect.height / 2.0));
+	}
+
+	void next(i64 step) {
+		UISession? session = self.session;
+		if (session == null || session.isClosed) {
+			return;
+		}
+		string now = f"device {self.sound.device.text}, volume {self.sound.volume.text}, muted {self.sound.muted.value}, name {self.sound.name.value}, keys at {self.focusedTitle(session)}";
+		bool isNew = now != self.said;
+		if (isNew) {
+			Console.print(f"step {step}: {now}");
+			self.said = now;
+		}
+		while (step >= OWN_STEPS && self.reached < EXPECTED.length && now.contains(EXPECTED[self.reached])) {
+			self.reached += 1;
+		}
+		switch (step) {
+			case 0:
+				// The backend has it from XamlRoot.RasterizationScale.
+				Console.print(f"scale {session.backingScale}");
+				for each in self.parts {
+					var (name, part) = each;
+					Console.print(f"{name} {session.host.layout.frame.rectOf(session.tree, part.handle) || Rect()}");
+				}
+				self.shoot("light.png");
+			case 1:
+				session.dispatchEvent(UISyntheticEvent.SetTheme(ThemeMode.Dark));
+			case 2:
+				self.shoot("dark.png");
+				self.commands.press("sound.change");
+			case 3:
+				self.shoot("changed.png");
+				self.isOpen.value = true;
+			case 4:
+				self.shoot("hidden.png");
+				self.isOpen.value = false;
+				self.commands.press("sound.reset");
+				session.dispatchEvent(UISyntheticEvent.SetTheme(ThemeMode.Light));
+			case 5:
+				self.shoot("again.png");
+				self.openMenu(session);
+				Console.print("ready for the driver");
+			default:
+				if (isNew || self.wasNew) {
+					self.shoot(f"driven-{step}{isNew ? "" : "-at-rest"}.png");
+				}
+				self.wasNew = isNew;
+				if (step == 54) {
+					session.backend.closeWindow();
+				}
+		}
+	}
+}
+
+/// A list of 100,000 songs, and beside it 40 fields that scroll, for the focus.
+class Lists {
+	const Commands commands;
+	const Window window;
+	const Selection chosen;
+	UISession? session = null;
+	Steps? steps = null;
+
+	Lists() {
+		Commands commands = Commands();
+		Selection chosen = Selection();
+		self.commands = commands;
+		self.chosen = chosen;
+		StateList<string> songs = StateList<string>();
+		for (i64 i = 1; i <= 100000; i += 1) {
+			songs.add(f"Song {i}");
+		}
+		Vector<View> fields = [];
+		for (i64 i = 1; i <= 40; i += 1) {
+			fields.push(UI.textField(commands.text(f"field{i}", f"Field {i}", ""), f"Field {i}"));
+		}
+		View list = UI.items<string>(songs, (song) => UI.label(song.value), ItemLayout.Rows(24.0), selection = chosen).describe((_text) => "Songs").width(220.0).height(360.0);
+		self.window = UI.window("Songs", 480.0, 400.0).body(UI.row([list, UI.scroll(UI.column(fields)).width(220.0).height(360.0)]));
+	}
+
+	void open(IUIApplication system) {
+		OpenedWindow place = system.openWindow(self.window.title, self.window.width, self.window.height);
+		UISession session = UISession.withBackend(place.backend, place.size.width, place.size.height, place.refreshHz, place.capture, place.theme, place.scale, isApple = false, commands = self.commands);
+		self.session = session;
+		self.window.mount(session.host);
+		session.sync();
+		place.backend.attachSession(session);
+		place.backend.showWindow();
+		self.steps = Steps(40, (step) => {
+			if (step == 39) {
+				session.backend.closeWindow();
+			}
+		});
+	}
+}
+
+/// Controls with the usual text and with a large one, each as wide as it likes to be. No text in them may be cut off.
+class Sizes {
+	const Commands commands;
+	const Window window;
+	const Vector<Choice> choices;
+	/// Each control with its name, and at the end one that is too narrow on purpose.
+	const Vector<(string, View)> parts;
+	/// A picture of each option. They are written when the window is closed.
+	const Vector<Shot> pictures = [];
+	/// The first pictures of the window, which no person may see it change in.
+	const Vector<Shot> first = [];
+	i64 empty = 0;
+	UISession? session = null;
+	Steps? steps = null;
+
+	Sizes() {
+		Commands commands = Commands();
+		Vector<Choice> choices = [];
+		Vector<(string, View)> parts = [];
+		Vector<View> columns = [];
+		Vector<f64> sizes = [14.0, 22.0];
+		for size in sizes {
+			Choice device = commands.choice(f"device{size}", "Output Device", ["Speakers", "Headphones", "Studio Monitors"]);
+			Choice view = commands.choice(f"view{size}", "View", ["Day", "Working Week", "Month"]);
+			choices.push(device);
+			choices.push(view);
+			Vector<View> made = [
+				UI.picker(device).textSize(size),
+				UI.picker(view, PickerStyle.Segments).textSize(size),
+				UI.button(commands.action(f"reset{size}", "Reset Sound", () => {})).textSize(size),
+				UI.button(commands.action(f"find{size}", "Search the Library", () => {})).icon(IconKind.Search).textSize(size),
+				UI.textField(commands.text(f"name{size}", "Name", "Studio"), "Name").textSize(size)
+			];
+			Vector<string> names = ["picker", "segments", "button", "button with an icon", "field"];
+			for (i64 i = 0; i < made.length; i += 1) {
+				parts.push((f"{names[i]} at {size}", made[i]));
+			}
+			columns.push(UI.column(made, gap = 12.0, align = LayoutAlign.Start));
+		}
+		View narrow = UI.picker(choices[0]).width(60.0);
+		parts.push(("narrow", narrow));
+		columns.push(narrow);
+		self.commands = commands;
+		self.choices = choices;
+		self.parts = parts;
+		self.window = UI.window("Sizes", 620.0, 600.0).body(UI.column(columns, gap = 20.0, align = LayoutAlign.Start));
+	}
+
+	void open(IUIApplication system) {
+		OpenedWindow place = system.openWindow(self.window.title, self.window.width, self.window.height);
+		UISession session = UISession.withBackend(place.backend, place.size.width, place.size.height, place.refreshHz, place.capture, place.theme, place.scale, isApple = false, commands = self.commands);
+		self.session = session;
+		self.window.mount(session.host);
+		session.sync();
+		place.backend.attachSession(session);
+		place.backend.showWindow();
+		self.takeFirst(session);
+	}
+
+	private void begin(UISession session) {
+		// Each option of the choices is shown for one step, and looked at in the next one.
+		self.steps = Steps(5, (step) => {
+			try {
+				if (step == 0) {
+					self.compareFirst(session);
+				} else if (step < 4) {
+					self.look(session, step - 1);
+				}
+				if (step < 3) {
+					// As a person does it, so that each is a command.
+					for each in self.parts {
+						var (name, part) = each;
+						if (name.startsWith("picker") || name.startsWith("segments")) {
+							session.host.dispatchSelect(part.handle, step);
+						}
+					}
+				} else if (step == 4) {
+					session.backend.closeWindow();
+				}
+			} catch (IError error) {
+				Console.print(f"sizes failed: {error.message()}");
+			}
+		});
+	}
+
+	/// Takes a picture now and in each of the next turns of the loop, while WinUI loads the window and draws it. The steps begin after that.
+	private void takeFirst(UISession session) {
+		Shot shot = anyShotOf(session, f"first-{self.first.length}.png");
+		if (shot.isEven && self.first.isEmpty) {
+			self.empty += 1;
+		} else {
+			self.first.push(shot);
+		}
+		if (self.first.length < FIRST_PICTURES && self.empty < MOST_EMPTY) {
+			MainQueue<i64> turns = self.turns || MainQueue<i64>((_turn) => self.takeFirst(session));
+			self.turns = turns;
+			MainSender<i64> sender = turns.sender;
+			// WinUI draws only when the main thread has nothing else to do, so it gets the time of a frame until the next picture.
+			spawn(() => {
+				Clock.sleep(Duration.fromMillis(16));
+				sender.send(0);
+			}).detach();
+		} else {
+			self.begin(session);
+		}
+	}
+
+	private MainQueue<i64>? turns = null;
+
+	/// Each of the first pictures has to be empty, or the same as the window at rest.
+	private void compareFirst(UISession session) {
+		Shot rest = shotOf(session, "first-at-rest.png");
+		// The line below the chosen segment grows, which is WinUI's own movement.
+		Vector<Rect> ignored = [];
+		for each in self.parts {
+			var (name, part) = each;
+			Rect rect = session.host.layout.frame.rectOf(session.tree, part.handle) || Rect();
+			if (name.startsWith("segments")) {
+				f64 scale = session.backingScale;
+				ignored.push(Rect(rect.x * scale - 1.0, rect.y * scale - 1.0, rect.width * scale + 2.0, rect.height * scale + 2.0));
+			}
+		}
+		Vector<string> said = [];
+		// Without a picture that shows something, nothing was looked at.
+		bool isGood = self.first.length == FIRST_PICTURES;
+		for picture in self.first {
+			i64 others = picture.differencesTo(rest, ignored);
+			said.push(f"{others}");
+			isGood = isGood && others == 0;
+		}
+		self.pictures.push(rest);
+		for picture in self.first {
+			self.pictures.push(picture);
+		}
+		Console.print(f"  {self.empty} empty pictures, then pixels that differ from the window at rest: {string.join(said, ", ")}");
+		Console.print(isGood ? "driver: nothing moves when the window opens" : "driver: the window as it opens failed");
+	}
+
+	private void look(UISession session, i64 option) {
+		WinUIBackend? backend = session.backend as WinUIBackend?;
+		if (backend == null) {
+			throw StateError("the window isn't one of WinUI");
+		}
+		Vector<string> wrong = [];
+		for each in self.parts {
+			var (name, part) = each;
+			Vector<string> cut = backend.cutTexts(part.handle);
+			Rect rect = session.host.layout.frame.rectOf(session.tree, part.handle) || Rect();
+			f64 size = name.endsWith("22") ? 22.0 : 14.0;
+			for each in backend.drawnTexts(part.handle) {
+				var (text, drawn) = each;
+				if (isWord(text) && Math.abs(drawn - size) > 0.01) {
+					wrong.push(f"{name} draws '{text}' with {drawn} points");
+				}
+			}
+			if (option == 0) {
+				Console.print(f"  {name}: {rect.width} by {rect.height}");
+			}
+			if (name == "narrow" ? cut.isEmpty : !cut.isEmpty || rect.width < 20.0 || rect.height < 20.0) {
+				wrong.push(f"{name}, {rect.width} by {rect.height}, cuts off [{string.join(cut, ", ")}]");
+			}
+		}
+		self.pictures.push(shotOf(session, f"sizes-{option}.png"));
+		Console.print(wrong.isEmpty ? f"driver: sizes with option {option}" : f"driver: sizes with option {option} failed: {string.join(wrong, "; ")}");
+	}
+}
+
+/// A picture of the window as it is, which can be empty while it opens.
+Shot anyShotOf(UISession session, string name) {
+	FrameBuffer frame = FrameBuffer();
+	session.captureFrame(frame);
+	return Shot(name, frame.width, frame.height, frame.pixels());
+}
+
+/// A picture that shows something. An empty one is an error, since nothing can be found in it.
+Shot shotOf(UISession session, string name) {
+	Shot shot = anyShotOf(session, name);
+	if (shot.isEven) {
+		throw StateError(f"the picture {name} is empty: all of its pixels have one color");
+	}
+	return shot;
+}
+
+void sizesWindow() {
+	ConsoleOutput.useThread();
+	if (!useWinUI()) {
+		return;
+	}
+	Sizes made = Sizes();
+	WinUIApplication system = WinUIApplication();
+	system.run(() => made.open(system), null, () => {
+		made.session?.closeAtOnce();
+	});
+	for picture in made.pictures {
+		write(picture);
+	}
+}
+
+void listWindow() {
+	ConsoleOutput.useThread();
+	if (!useWinUI()) {
+		return;
+	}
+	Lists made = Lists();
+	WinUIApplication system = WinUIApplication();
+	system.run(() => made.open(system), null, () => {
+		made.session?.closeAtOnce();
+	});
+}
+
+void window() {
+	ConsoleOutput.useThread();
+	if (!useWinUI()) {
+		Console.print("this machine doesn't have the Windows App SDK");
+		return;
+	}
+	AtomicSlot<Shot> saving = AtomicSlot<Shot>();
+	Atomic<i64> over = Atomic<i64>(0);
+	Atomic<i64> pictures = Atomic<i64>(0);
+	VoidTask saver = spawn(() => {
+		bool isLast = false;
+		while (!isLast) {
+			isLast = over.get() == 1;
+			Shot? next = saving.tryTake();
+			if (next != null) {
+				write(next);
+				pictures.add(1);
+			}
+			Clock.sleep(Duration.fromMillis(20));
+		}
+	});
+	Try made = Try(saving);
+	WinUIApplication system = WinUIApplication();
+	try {
+		system.run(() => made.open(system), null, () => {
+			Console.print("ends");
+			made.session?.closeAtOnce();
+		});
+	} finally {
+		over.set(1);
+		saver.join();
+	}
+	Console.print(f"returned after {made.done} own steps, and {made.reached} of {EXPECTED.length} states came{made.reached < EXPECTED.length ? f", but not '{EXPECTED[made.reached]}'" : ""}");
+	File.writeText(COUNTS, f"{made.done + made.reached} {pictures.get()}");
+}
+
+/// How many steps the driver did, by what it printed.
+i64 drivenIn(string printed) {
+	return printed.split("\n").filter((line) => line.startsWith("driver: ") && !line.contains(" failed: ") && !line.contains("the tree")).length;
+}
+
+/// Shows the window `name` in a program of its own, and has `driver` work it. Gives how many steps the driver did, or null when the
+/// window didn't end by itself without an error.
+i64? drive(string name, string driver) {
+	ChildProcess shown = Process.spawn(Process.executablePath(), [name]);
+	try {
+		Clock.sleep(Duration.fromMillis(name == "window" ? 9000 : 3000));
+		ProcessOutput driven = Process.run("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", driver, "-id", f"{shown.pid}"], timeoutMs = 60000);
+		Console.print(f"{driven.stdout}{driven.stderr}{driver} ended with {driven.exitCode}");
+		i32? code = null;
+		for (i64 i = 0; i < 300 && code == null; i += 1) {
+			Clock.sleep(Duration.fromMillis(100));
+			code = shown.tryWait();
+		}
+		Console.print(code == null ? f"{name} stays, so it's ended by force" : f"{name} ended with {code || -1}");
+		if (code == null) {
+			shown.kill(Signal.SIGKILL);
+		}
+		return code != null && code == 0 ? drivenIn(driven.stdout) : null;
+	} finally {
+		shown.close();
+	}
+}
+
+i32 main(Vector<string> args) {
+	if (args.length > 1) {
+		if (args[1] == "list") {
+			listWindow();
+		} else if (args[1] == "sizes") {
+			sizesWindow();
+		} else {
+			window();
+		}
+		return 0;
+	}
+	i64? inSettings = drive("window", "drive.ps1");
+	i64? inList = drive("list", "drive-list.ps1");
+	ProcessOutput sizes = Process.run(Process.executablePath(), ["sizes"], timeoutMs = 60000);
+	Console.print(f"{sizes.stdout}{sizes.stderr}sizes ended with {sizes.exitCode}");
+	i64 done = (inSettings || 0) + (inList || 0) + drivenIn(sizes.stdout);
+	i64 pictures = 0;
+	if (File.exists(COUNTS)) {
+		Vector<string> counts = File.readText(COUNTS).split(" ");
+		done += counts[0].parseI64() || 0;
+		pictures = counts[1].parseI64() || 0;
+	}
+	i64 all = OWN_STEPS + DRIVEN_STEPS + EXPECTED.length + LIST_STEPS + SIZE_STEPS;
+	Console.print(f"{done} of {all} steps, {pictures} pictures");
+	return done == all && inSettings != null && inList != null && sizes.exitCode == 0 && pictures >= OWN_STEPS - 1 ? 0 : 1;
+}

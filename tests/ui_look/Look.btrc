@@ -1,0 +1,436 @@
+//! Look: a window with all that an app's theme, the motion and the look of a system touch, in steps with a picture of each. WinUI's program
+//! and Qt's show the same window.
+
+import Library.Commands.{Command, Commands, Field, Parameter};
+import Library.Core.Collections.Handle;
+import Library.Core.Data.JSON;
+import Library.Core.Concurrency.{Atomic, MainQueue, Task};
+import Library.Core.Math.Curve;
+import Library.Core.Reactive.{Outline, Selection, State, StateList};
+import Library.Core.Time.{Clock, Duration};
+import Library.Geometry.{Point, Rect};
+import Library.Image.{Color, Image, PNGCodec};
+import Library.System.File;
+import Library.UI.Backends.UIBackend;
+import Library.UI.ControlCatalog;
+import Library.UI.IconCatalog;
+import Library.UI.Inspection;
+import Library.UI.Layout.{LayoutAlign, ViewLook};
+import Library.UI.Services.Menu;
+import Library.UI.Theme;
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.Session;
+import Library.UI.View.{UI, View, Window};
+import UILook.LookChecks;
+
+/// How many steps the window has. The last pictures of a movement have numbers from `MOVING` on.
+public const i64 LOOK_STEPS = 14;
+const i64 MOVING = 100;
+/// How far the parts of a pixel at the edge of a letter may be apart. After another theme WinUI smooths the same text in the same color a
+/// little differently, by 9 of 255 in each part.
+const i64 EDGE_DIFFERENCE = 27;
+/// The number of a look whether the window shows anything yet, how many of those there are at most, and how long it is until the next.
+const i64 FIRST = -1;
+const i64 FIRST_LOOKS = 100;
+const i64 FIRST_MILLISECONDS = 100;
+/// How many pictures the movement is shown in, and how long it is until the next.
+const i64 MOVING_PICTURES = 6;
+const i64 MOVING_MILLISECONDS = 30;
+/// How long the system has to show what a step has changed, once the step is over. A step can take longer than that on a busy computer.
+const i64 STEP_MILLISECONDS = 800;
+/// After which step something moves.
+const i64 MOVING_STEP = 10;
+
+class Folder {
+	public const i64 number;
+	public const i64 above;
+	public const string name;
+
+	public Folder(i64 number, i64 above, string name) {
+		self.number = number;
+		self.above = above;
+		self.name = name;
+	}
+}
+
+Theme warm() {
+	return Theme().accent(light = Color.hex(0x8A3A0BFF), dark = Color.hex(0xFF9D5CFF)).color(Ink.Canvas, light = Color.hex(0xFBF3E6FF), dark = Color.hex(0x241C14FF)).color(Ink.Elevated, light = Color.hex(0xFFFDF8FF), dark = Color.hex(0x33291FFF)).corner(Corner.Medium, 3.0).family("Georgia");
+}
+
+Theme cool() {
+	return Theme().accent(light = Color.hex(0x006B5EFF), dark = Color.hex(0x5FD9C6FF)).color(Ink.TextPrimary, light = Color.hex(0x10302CFF), dark = Color.hex(0xD6F5EFFF)).color(Ink.Canvas, light = Color.hex(0xE9F5F3FF), dark = Color.hex(0x0E1F1CFF)).corner(Corner.Medium, 14.0);
+}
+
+/// Waits until so many steps have ended, so that none begins before the system has drawn what the one before has changed.
+@send @blocking(threadWait) void waitFor(Atomic<i64> ended, i64 count) {
+	while (ended.get() < count) {
+		Clock.sleep(Duration.fromMillis(5));
+	}
+}
+
+public class LookWindow {
+	private const Commands commands;
+	private const Window window;
+	private const State<bool> isAsking;
+	private const State<bool> isWide;
+	private const State<bool> hasNote;
+	private const Parameter level;
+	private const View slider;
+	private const View asking;
+	private const View note;
+	private const MenuBar bar;
+	private const Vector<Shot> pictures = [];
+	public UISession? session { get; private set; } = null;
+	private MainQueue<i64>? numbers = null;
+	/// How many steps are over, and how many milliseconds the longest one took.
+	private const Atomic<i64> ended = Atomic<i64>(0);
+	private i64 longest = 0;
+	/// Whether the system has drawn anything yet, and when the window was shown.
+	private const Atomic<bool> isDrawn = Atomic<bool>(false);
+	private i64 opened = 0;
+	/// When the views have begun to move, and how much was seen of the note at each picture since.
+	private i64 moved = 0;
+	private const Vector<string> onTheWay = [];
+	/// Is called after each picture with its name, for one that the backend takes in another way.
+	public @ui Function<void(UISession, string)>? also = null;
+	public i64 done { get; private set; } = 0;
+
+	public LookWindow() {
+		Commands commands = Commands();
+		State<bool> isAsking = State(false);
+		State<bool> isWide = State(false);
+		State<bool> hasNote = State(true);
+		State<Curve> curve = State(Curve.through([(0.0, 0.0), (0.5, 0.7), (1.0, 1.0)]));
+		StateList<Folder> folders = StateList<Folder>([Folder(0, -1, "Music"), Folder(1, 0, "Albums"), Folder(2, 1, "First"), Folder(3, 0, "Singles"), Folder(4, -1, "Pictures"), Folder(5, 4, "Summer")]);
+		StateList<string> names = StateList<string>(["One", "Two", "Three", "Four", "Five", "Six"]);
+		Outline<Folder> outline = folders.outline((folder) => folder.number, (folder) => folder.above, Selection());
+		Parameter level = commands.number("app.level", "Level", 0.4);
+		Field<bool> isOn = commands.flag("app.on", "On", true);
+		Command ask = commands.action("app.ask", "Ask", () => { isAsking.value = true; }, menu = "File");
+		Command yes = commands.action("app.yes", "Yes", () => { isAsking.value = false; });
+		Command remove = Command("app.remove", "Delete", menu = "File", destructive = true);
+		commands.register(remove, (args) => JSONValue.Null);
+		commands.action("app.louder", "Louder", () => { level.value = 0.9; });
+		View tree = UI.items<Folder>(outline, (folder) => UI.branch<Folder>(outline, folder, UI.label(folder.value.name)), selection = Selection()).labeled("Folders");
+		View list = UI.items<string>(names, (name) => UI.row([UI.label(name.value)]).pad(8.0), selection = Selection()).labeled("Names");
+		View slider = UI.slider(level);
+		View asking = UI.button(ask).icon(IconKind.Info);
+		View paper = UI.curveEditor(curve).height(60.0);
+		View note = UI.label("A note").visible(hasNote.value).animate();
+		View corners = UI.row([
+			UI.label("Small").pad().background(Ink.Selection).corner(Corner.Small),
+			UI.label("Medium").pad().background(Ink.Selection).corner(Corner.Medium),
+			UI.surface(UI.label("Surface").pad()),
+			note
+		]).animate();
+		View buttons = UI.row([asking, UI.button(remove).icon(IconKind.Trash), UI.label("Less important").color(Ink.TextSecondary)]).animate();
+		self.commands = commands;
+		self.isAsking = isAsking;
+		self.isWide = isWide;
+		self.hasNote = hasNote;
+		self.level = level;
+		self.slider = slider;
+		self.asking = asking;
+		self.note = note;
+		self.bar = MenuBar(commands);
+		self.window = UI.window("Look", 520.0, 600.0).body(UI.layers([
+			UI.column([
+				UI.row([tree, list], align = LayoutAlign.Stretch).grow(), paper,
+				UI.form([UI.section("Form", [slider.labeled("Level"), UI.toggle(isOn)])]).height(150.0),
+				UI.row([UI.label("").width(isWide.value ? 200.0 : 0.0), corners]).animate(), buttons
+			]).pad(),
+			UI.dialog(UI.column([UI.label("Are you sure?"), UI.button(yes)]), isAsking)
+		]));
+	}
+
+	public void open(IUIApplication system) {
+		self.bar.install();
+		OpenedWindow place = system.openWindow(self.window.title, self.window.width, self.window.height);
+		UISession session = UISession.withBackend(place.backend, place.size.width, place.size.height, place.refreshHz, place.capture, ThemeMode.Light, place.scale, isApple = false, commands = self.commands);
+		self.session = session;
+		self.window.mount(session.host);
+		session.dispatchEvent(UISyntheticEvent.SetTheme(ThemeMode.Light));
+		session.sync();
+		place.backend.attachSession(session);
+		self.opened = Clock.monotonicMillis();
+		place.backend.showWindow();
+		ViewLook look = place.backend.viewLook;
+		Console.print(f"open, {place.size.width} by {place.size.height}, scale {place.scale}; gap {look.gap}, padding {look.padding}, corners {look.smallCorner} {look.mediumCorner} {look.largeCorner}, rows {look.rowHeight}, less motion {place.backend.reducesMotion}");
+		MainQueue<i64> numbers = MainQueue<i64>((step) => {
+			i64 start = Clock.monotonicMillis();
+			try {
+				if (step == FIRST) {
+					self.lookForFirst(session);
+				} else {
+					self.next(session, step);
+					self.done += 1;
+				}
+			} catch (IError error) {
+				Console.print(f"step {step}: {error.message()}");
+			}
+			self.longest = Math.max(self.longest, Clock.monotonicMillis() - start);
+			self.ended.add(1);
+		});
+		MainSender<i64> sender = numbers.sender;
+		self.numbers = numbers;
+		Atomic<i64> ended = self.ended;
+		Atomic<bool> isDrawn = self.isDrawn;
+		VoidTask sending = spawn(() => {
+			i64 sent = 0;
+			while (sent < FIRST_LOOKS && !isDrawn.get()) {
+				Clock.sleep(Duration.fromMillis(FIRST_MILLISECONDS));
+				sender.send(FIRST);
+				sent += 1;
+				waitFor(ended, sent);
+			}
+			for (i64 i = 0; i < LOOK_STEPS; i += 1) {
+				Clock.sleep(Duration.fromMillis(STEP_MILLISECONDS));
+				sender.send(i);
+				sent += 1;
+				waitFor(ended, sent);
+				for (i64 moving = 0; i == MOVING_STEP && moving < MOVING_PICTURES; moving += 1) {
+					Clock.sleep(Duration.fromMillis(MOVING_MILLISECONDS));
+					sender.send(MOVING + moving);
+					sent += 1;
+					waitFor(ended, sent);
+				}
+			}
+		});
+		sending.detach();
+	}
+
+	/// Notes when the window shows something for the first time. The steps begin after that.
+	private void lookForFirst(UISession session) {
+		try {
+			Shot(session, "first");
+			self.isDrawn.set(true);
+			Console.print(f"something is drawn after {Clock.monotonicMillis() - self.opened} ms");
+		} catch (StateError ignored) {}
+	}
+
+	/// Does a step: takes a picture, looks whether it shows what the step before has asked for, and asks for the next.
+	private void next(UISession session, i64 step) {
+		switch (step) {
+			case 0:
+				Checks seen = self.shoot(session, "look");
+				self.looks(session, seen, false);
+				self.icons(seen);
+				self.openFirst(session);
+				self.tell(seen);
+			case 1:
+				Checks seen = self.shoot(session, "tree-open");
+				self.looks(session, seen, false);
+				self.isShown(session, seen, "Albums");
+				session.useTheme(warm());
+				self.tell(seen);
+			case 2:
+				Checks seen = self.shoot(session, "warm");
+				self.looks(session, seen, false, Color.hex(0xFBF3E6FF), Color.hex(0x8A3A0BFF));
+				session.useTheme(cool());
+				self.tell(seen);
+			case 3:
+				Checks seen = self.shoot(session, "cool");
+				self.looks(session, seen, false, Color.hex(0xE9F5F3FF), Color.hex(0x006B5EFF));
+				session.dispatchEvent(UISyntheticEvent.SetTheme(ThemeMode.Dark));
+				self.tell(seen);
+			case 4:
+				Checks seen = self.shoot(session, "cool-dark");
+				self.looks(session, seen, true, Color.hex(0x0E1F1CFF), Color.hex(0x5FD9C6FF));
+				session.dispatchEvent(UISyntheticEvent.SetTheme(ThemeMode.HighContrast));
+				self.tell(seen);
+			case 5:
+				Checks seen = self.shoot(session, "contrast");
+				seen.margin(null);
+				seen.texts(HIGH_CONTRAST);
+				seen.expect(!isNear(seen.ground, Color.hex(0x0E1F1CFF), 9) && !isNear(seen.ground, Color.hex(0xE9F5F3FF), 9), "the theme's ground is there in high contrast");
+				session.dispatchEvent(UISyntheticEvent.SetTheme(ThemeMode.Dark));
+				session.useTheme(null);
+				self.tell(seen);
+			case 6:
+				Checks seen = self.shoot(session, "dark");
+				self.looks(session, seen, true);
+				session.dispatchEvent(UISyntheticEvent.SetTheme(ThemeMode.Light));
+				self.tell(seen);
+			case 7:
+				Checks seen = self.shoot(session, "none-again");
+				self.isSame(seen, "tree-open");
+				self.isAsking.value = true;
+				self.tell(seen);
+			case 8:
+				Checks seen = self.shoot(session, "dialog");
+				Rect dialog = self.dialogOf(session);
+				Color before = self.shotOf("none-again").color(2.0, 2.0);
+				for at in [Point(2.0, 2.0), Point(seen.size.width - 3.0, 2.0), Point(2.0, seen.size.height - 3.0), Point(seen.size.width - 3.0, seen.size.height - 3.0)] {
+					Color corner = seen.shot.color(at.x, at.y);
+					seen.expect(corner.luminance < before.luminance * 0.9, f"the window isn't darker at {at.x} {at.y}: {written(corner)}");
+				}
+				seen.expect(Math.abs(dialog.centerX - seen.size.width * 0.5) < 2.0 && Math.abs(dialog.centerY - seen.size.height * 0.5) < 2.0, f"the dialog isn't in the middle: {dialog}");
+				Color ground = seen.shot.ground(dialog);
+				seen.expect(session.backend.hasHighContrast ? isNear(ground, session.backend.colorOf(Ink.Elevated), 9) : ground.luminance > 0.7, f"the dialog is {written(ground)}");
+				seen.expect(seen.shot.contrast(dialog) > TEXT_CONTRAST, "the dialog has no text that can be read");
+				self.isAsking.value = false;
+				self.tell(seen);
+			case 9:
+				Checks seen = self.shoot(session, "dialog-gone");
+				self.isSame(seen, "none-again");
+				for (i64 i = 0; i < 12 && self.focused(session).isNone; i += 1) {
+					session.dispatchEvent(UISyntheticEvent.KeyPress("Tab"));
+				}
+				self.tell(seen);
+			case MOVING_STEP:
+				Checks seen = self.shoot(session, "marked");
+				Rect marked = session.host.layout.frame.rectOf(session.tree, self.focused(session)) || Rect();
+				var (around, beside) = seen.shot.differences(self.shotOf("dialog-gone"), marked.insetBy(Insets.uniform(-5.0)));
+				seen.expect(!marked.isEmpty && around > 200 && beside == 0, f"{around} pixels changed around the view with the keys, and {beside} elsewhere");
+				self.isWide.value = true;
+				self.hasNote.value = false;
+				self.moved = Clock.monotonicMillis();
+				self.tell(seen);
+			case 11:
+				Checks seen = self.shoot(session, "moved");
+				seen.texts();
+				self.hasMoved(session, seen);
+				self.commands.press("app.louder");
+				self.tell(seen);
+			case 12:
+				Checks seen = self.shoot(session, "level");
+				var (inSlider, beside) = seen.shot.differences(self.shotOf("moved"), seen.rectOf(self.slider));
+				seen.expect(inSlider > 60 && beside == 0, f"{inSlider} pixels of the slider changed, and {beside} elsewhere");
+				self.commands.undo();
+				self.tell(seen);
+			case 13:
+				Checks seen = self.shoot(session, "undone");
+				self.isSame(seen, "moved");
+				session.backend.closeWindow();
+				self.tell(seen);
+			default:
+				i64 after = Clock.monotonicMillis() - self.moved;
+				self.onTheWay.push(f"{after} ms {Math.round(session.tree.opacityOf(self.note.handle) * 100.0)}%");
+				self.shoot(session, f"moving-{step - MOVING}");
+		}
+	}
+
+	/// A window in one of the app's looks has its ground, its cards and its accent, and texts that can be read. A high contrast that the person
+	/// has on for all apps goes before all of that, whatever the app has asked for.
+	private void looks(UISession session, Checks seen, bool isDark, Color? ground = null, Color? accent = null) {
+		if (session.backend.hasHighContrast) {
+			seen.expect(session.themeMode == ThemeMode.HighContrast, f"the mode is {session.themeMode} in the person's high contrast");
+			seen.margin(null, session.backend.colorOf(Ink.Canvas));
+			seen.texts(HIGH_CONTRAST);
+			seen.accent(self.slider, session.backend.colorOf(Ink.Accent));
+			return;
+		}
+		seen.margin(isDark, ground);
+		seen.card(isDark);
+		seen.texts();
+		if (accent != null) {
+			seen.accent(self.slider, accent);
+		}
+	}
+
+	/// Ends a step, with an error if its picture shows something else.
+	private void tell(Checks seen) {
+		if (!seen.wrong.isEmpty) {
+			throw StateError(f"{seen.shot.name}: {string.join(seen.wrong, "; ")}");
+		}
+	}
+
+	private Shot shotOf(string name) {
+		for shot in self.pictures {
+			if (shot.name == name) {
+				return shot;
+			}
+		}
+		throw StateError(f"there's no picture {name}");
+	}
+
+	/// The window looks as it did before.
+	private void isSame(Checks seen, string name) {
+		var (found, _) = seen.shot.differences(self.shotOf(name), Rect(0.0, 0.0, 10000.0, 10000.0), EDGE_DIFFERENCE);
+		seen.expect(found == 0, f"{found} pixels are others than in {name}");
+	}
+
+	private void isShown(UISession session, Checks seen, string text) {
+		for node in session.inspectTree() {
+			if (node.shownText == text && node.visible && node.frame.height > 4.0) {
+				return;
+			}
+		}
+		seen.expect(false, f"'{text}' isn't there");
+	}
+
+	/// A button with a symbol shows more than its title.
+	private void icons(Checks seen) {
+		Rect button = seen.rectOf(self.asking);
+		f64 found = seen.shot.inkWidth(button.insetBy(Insets.uniform(5.0)));
+		seen.expect(found >= 36.0, f"what is in the button Ask is {found} points wide, which is its title without the symbol");
+	}
+
+	private Rect dialogOf(UISession session) {
+		for node in session.inspectTree() {
+			if (node.kind == ControlKind.Dialog && node.visible) {
+				return node.frame;
+			}
+		}
+		return Rect();
+	}
+
+	/// Some of the pictures on the way are neither the first one nor the last.
+	private void hasMoved(UISession session, Checks seen) {
+		if (session.backend.reducesMotion) {
+			return;
+		}
+		i64 between = 0;
+		Rect whole = Rect(0.0, 0.0, 10000.0, 10000.0);
+		for (i64 i = 0; i < MOVING_PICTURES; i += 1) {
+			Shot moving = self.shotOf(f"moving-{i}");
+			var (fromFirst, _) = moving.differences(self.shotOf("marked"), whole);
+			var (fromLast, _) = moving.differences(seen.shot, whole);
+			between += fromFirst > 0 && fromLast > 0 ? 1 : 0;
+		}
+		seen.expect(between >= 2, f"{between} of {MOVING_PICTURES} pictures show the views on their way; the note was at {string.join(self.onTheWay, ", ")}");
+	}
+
+	/// The view with the mark of the keys around it.
+	private Handle<View> focused(UISession session) {
+		for node in session.inspectTree() {
+			if (session.tree.showsFocus(node.handle)) {
+				return node.handle;
+			}
+		}
+		return Handle();
+	}
+
+	private void openFirst(UISession session) {
+		for node in session.inspectTree() {
+			if (node.kind == ControlKind.Disclosure && node.visible) {
+				session.host.dispatchToggle(node.handle);
+				return;
+			}
+		}
+		throw StateError("no row of the tree has an arrow");
+	}
+
+	private Checks shoot(UISession session, string name) {
+		Shot shot = Shot(session, name);
+		self.pictures.push(shot);
+		@ui Function<void(UISession, string)>? also = self.also;
+		if (also != null) {
+			also(session, name);
+		}
+		return Checks(session, shot);
+	}
+
+	/// Writes the pictures once the window is gone, and says whether all went well.
+	public bool finish() {
+		for shot in self.pictures {
+			Image image = Image.allocate(shot.width, shot.height);
+			image.bytes.copyRange(0, shot.pixels, 0, shot.pixels.length);
+			File.writeBytes(f"{shot.name}.png", PNGCodec.encode(image));
+		}
+		i64 all = LOOK_STEPS + MOVING_PICTURES;
+		Console.print(f"the longest step took {self.longest} ms");
+		Console.print(f"{self.done} of {all} steps, {self.pictures.length} pictures");
+		return self.done == all;
+	}
+}
