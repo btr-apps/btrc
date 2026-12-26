@@ -1,10 +1,9 @@
 //! ChannelStream: a `SecureChannel` over a connection. After the handshake, every frame follows its length in four bytes, highest first.
 
-import Library.Core.Bytes.Bytes;
+import Library.Core.Bytes.{ByteQueue, Bytes};
 import Library.Crypto.Channel;
 import Library.Crypto.Errors;
 import Library.Crypto.Ed25519Keys;
-import Library.Net.ReceiveBuffer;
 import Library.Net.SocketDeadline;
 import Library.Net.Transport;
 
@@ -28,7 +27,7 @@ public const i64 CHANNEL_MAX_MESSAGE_BYTES = 16777216;
 public class ChannelStream {
 	private ITransport transport;
 	private SecureChannel channel;
-	private ReceiveBuffer incoming = ReceiveBuffer(CHANNEL_READ_BYTES);
+	private ByteQueue incoming = ByteQueue(CHANNEL_READ_BYTES);
 	private bool peerEnded = false;
 	private i32 closeTimeoutMs = DEFAULT_CLOSE_TIMEOUT_MS;
 
@@ -228,7 +227,7 @@ public class ChannelStream {
 				self.abandon();
 				throw PlatformError("ChannelStream.receive", kind = ErrorKind.BrokenPipe, detail = "the connection ended without the peer closing the channel");
 			}
-			self.incoming.add(got);
+			self.incoming.keep(got);
 			if (self.incoming.length < count && SocketDeadline.isOver(deadlineNs)) {
 				throw SocketDeadline.timeOut("ChannelStream.receive");
 			}

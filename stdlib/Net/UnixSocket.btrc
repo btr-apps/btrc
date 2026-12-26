@@ -4,9 +4,8 @@
 //! sockets too (`afunix.h`), but the framing, deadlines and closing here wait on POSIX descriptors, so a program there uses TCP on the
 //! loopback interface instead.
 
-import Library.Core.Bytes.{Bytes, ByteStream};
+import Library.Core.Bytes.{ByteQueue, Bytes, ByteStream};
 import Library.Core.Text.UTF8;
-import Library.Net.ReceiveBuffer;
 import Library.Net.SocketDeadline;
 import Library.Net.UnixSocketBackend;
 
@@ -36,7 +35,7 @@ public void validateUnixSocketPath(string path) {
 /// A connection over a socket file, whose bytes can be read and written as they are, as lines of text or as frames with their length in front.
 public class UnixStream extends ByteStream {
 	@closes private PlatformUnixStream backend;
-	private ReceiveBuffer incoming = ReceiveBuffer(UNIX_READ_CHUNK_BYTES);
+	private ByteQueue incoming = ByteQueue(UNIX_READ_CHUNK_BYTES);
 
 	UnixStream(@closes PlatformUnixStream backend) {
 		self.backend = backend;
@@ -106,7 +105,7 @@ public class UnixStream extends ByteStream {
 	/// Takes in what a read brings by `deadlineNs`. Returns whether anything came before the end.
 	@send private bool fill(i64? deadlineNs) {
 		i64 count = self.backend.read(self.incoming.room(UNIX_READ_CHUNK_BYTES), deadlineNs);
-		self.incoming.add(count);
+		self.incoming.keep(count);
 		return count > 0;
 	}
 
@@ -155,7 +154,7 @@ public class UnixStream extends ByteStream {
 			return null;
 		}
 		MemoryRange<u8> payload = MemoryRange.allocate<u8>(length);
-		self.incoming.take(UNIX_FRAME_LENGTH_BYTES);
+		self.incoming.drop(UNIX_FRAME_LENGTH_BYTES);
 		self.incoming.moveTo(payload);
 		return payload;
 	}

@@ -1,9 +1,8 @@
 //! HTTPReader: reads the head, the lines and the body of an HTTP/1.1 message (RFC 9112), from a connection or from bytes that are all there.
 
-import Library.Core.Bytes.ByteWriter;
+import Library.Core.Bytes.{ByteQueue, ByteWriter};
 import Library.Core.Text.UTF8;
 import Library.Net.HTTP;
-import Library.Net.ReceiveBuffer;
 import Library.Net.SocketDeadline;
 import Library.Net.Transport;
 
@@ -13,7 +12,7 @@ const i64 HTTP_BODY_INIT_CAPACITY = 4096;
 /// Reads each byte of a message once, looking for line ends only in what is new.
 class HTTPReader {
 	private ITransport? transport;
-	private ReceiveBuffer buffer;
+	private ByteQueue buffer;
 	private i64 readAhead;
 	private i64? deadlineNs;
 	private bool isLate = false;
@@ -27,13 +26,13 @@ class HTTPReader {
 		self.transport = transport;
 		self.deadlineNs = deadlineNs;
 		self.readAhead = readAhead;
-		self.buffer = ReceiveBuffer(readAhead);
+		self.buffer = ByteQueue(readAhead);
 	}
 
 	/// Reads a message that has arrived in full.
-	static HTTPReader over(MemoryRange<u8> message) {
-		HTTPReader reader = HTTPReader(null, 0);
-		reader.buffer = ReceiveBuffer.over(message);
+	static HTTPReader over(const MemoryRange<u8> message) {
+		HTTPReader reader = HTTPReader(null, message.length);
+		reader.buffer.push(message);
 		return reader;
 	}
 
@@ -55,7 +54,7 @@ class HTTPReader {
 
 	/// The status line of the head that `hasHead` has found, which stays unread.
 	string firstLine() {
-		return HTTPReader.over(self.buffer.waiting()).readLine(self.buffered);
+		return HTTPReader.startLine(self.buffer.waiting());
 	}
 
 	/// Waits for more bytes, until `untilNs` at most. Returns `false` once there are none.
@@ -67,7 +66,7 @@ class HTTPReader {
 		// The buffer grows with a long head, but what one read may take doesn't.
 		MemoryRange<u8> room = self.buffer.room(1);
 		i64 count = self.read(from, room.sliceTo(Math.min(room.length, self.readAhead)), untilNs);
-		self.buffer.add(Math.max(count, 0));
+		self.buffer.keep(Math.max(count, 0));
 		return count > 0;
 	}
 

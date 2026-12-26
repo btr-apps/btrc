@@ -1,9 +1,8 @@
 //! RPCReader: finds the messages of JSON-RPC in a stream, one a line or with a `Content-Length:` header.
 
-import Library.Core.Bytes.{ASCII, ByteStream};
+import Library.Core.Bytes.{ASCII, ByteQueue, ByteStream};
 import Library.Core.Data.{JSON, JSONRPC};
 import Library.Core.Text.UTF8;
-import Library.Net.ReceiveBuffer;
 
 const i64 RPC_READ_BYTES = 65536;
 const i64 RPC_MAX_HEADER_BYTES = 16384;
@@ -18,7 +17,7 @@ const string RPC_LENGTH_HEADER = "content-length";
 /// `StdioStream`, has a decoder of its own: `decoder.add(stream.read(decoder.room()))`, then `next` until that gives null.
 public class RPCDecoder {
 	private const i64 maxBytes;
-	private ReceiveBuffer incoming = ReceiveBuffer(RPC_READ_BYTES);
+	private ByteQueue incoming = ByteQueue(RPC_READ_BYTES);
 	/// The length that the lines of the header gave so far, while `isInHeader`, and then how long the message is.
 	private i64? length = null;
 	private bool isInHeader = false;
@@ -44,7 +43,7 @@ public class RPCDecoder {
 
 	/// Takes in the first `count` bytes of `room`. None means that the stream has ended.
 	public void add(i64 count) {
-		self.incoming.add(count);
+		self.incoming.keep(count);
 		self.hasEnded = count == 0;
 	}
 

@@ -1,10 +1,9 @@
 //! TLSRecord: the records of a TLS 1.3 connection (RFC 8446, 5), and what may still come after the handshake (RFC 8446, 4.6).
 
-import Library.Core.Bytes.Bytes;
+import Library.Core.Bytes.{ByteQueue, Bytes};
 import Library.Crypto.Errors;
 import Library.Crypto.Digest;
 import Library.Crypto.X509Certificate;
-import Library.Net.ReceiveBuffer;
 import Library.Net.SocketDeadline;
 import Library.Net.TLSKeySchedule;
 import Library.Net.TLSWireCodec;
@@ -34,13 +33,13 @@ const i64 TLS_MAX_EARLY_DATA_BYTES = 16384;
 /// its end is an error then, even if the peer has ended its side well.
 class TLSRecordEngine {
 	private ITransport transport;
-	/// What has come in and isn't used yet. There is room for two records, so that most reads bring a whole one.
-	private ReceiveBuffer incoming = ReceiveBuffer(2 * TLS_MAX_RECORD_BYTES);
+	/// What has come in and isn't used yet. There is room for two records, so that most reads bring a whole one, and it never needs more.
+	private ByteQueue incoming = ByteQueue(2 * TLS_MAX_RECORD_BYTES, limit = 2 * TLS_MAX_RECORD_BYTES);
 	private MemoryRange<u8> sendBuffer;
 	/// What is left of the last record of application data, decrypted in place in `incoming`.
 	private MemoryRange<u8> data;
 	/// The handshake messages that aren't whole or haven't been read yet.
-	private ReceiveBuffer messages = ReceiveBuffer(TLS_HANDSHAKE_ROOM_BYTES);
+	private ByteQueue messages = ByteQueue(TLS_HANDSHAKE_ROOM_BYTES, limit = TLS_MAX_HANDSHAKE_BYTES + TLS_HANDSHAKE_HEADER_BYTES);
 	private TLSRecordCipher? readCipher = null;
 	private TLSRecordCipher? writeCipher = null;
 	private MemoryRange<u8> exporterSecret;
@@ -207,7 +206,7 @@ class TLSRecordEngine {
 			if (n <= 0) {
 				throw TLSError("the connection ended without a close_notify", TLSAlertDescription.UnexpectedMessage);
 			}
-			self.incoming.add(n);
+			self.incoming.keep(n);
 			reads += 1;
 			// The peer may send for ever, a little at a time; still allow draining already-buffered segments on a 0 ms poll.
 			if (self.incoming.length < count && SocketDeadline.isOver(deadlineNs) && (reads >= 16 || SocketDeadline.isOver(drainLimit))) {

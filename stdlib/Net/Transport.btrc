@@ -1,7 +1,6 @@
 //! Transport: what a protocol needs of the connection it runs over (`ITransport`), and a connection in memory.
 
-import Library.Core.Bytes.ByteStream;
-import Library.Net.ReceiveBuffer;
+import Library.Core.Bytes.{ByteQueue, ByteStream};
 
 /// How long connecting takes at most unless the caller says otherwise, in milliseconds.
 public const i32 DEFAULT_CONNECT_TIMEOUT_MS = 10000;
@@ -40,19 +39,19 @@ public interface ITransport extends IByteStream {
 
 /// A connection in memory, to try a protocol without the system's sockets. It never waits: a read of nothing returns 0.
 public class MemoryTransport extends ByteStream implements ITransport {
-	private ReceiveBuffer incoming;
-	private ReceiveBuffer outgoing;
+	private ByteQueue incoming;
+	private ByteQueue outgoing;
 	private bool failWrites = false;
 	private i64 maxChunkSize = 0;
 
-	MemoryTransport(ReceiveBuffer incoming, ReceiveBuffer outgoing) {
+	MemoryTransport(ByteQueue incoming, ByteQueue outgoing) {
 		self.incoming = incoming;
 		self.outgoing = outgoing;
 	}
 
 	/// One end of a connection. The caller plays the peer with `injectIncoming` and `drainOutgoing`, or makes one with `makePeer`.
 	public static MemoryTransport create() {
-		return MemoryTransport(ReceiveBuffer(MEMORY_TRANSPORT_BYTES), ReceiveBuffer(MEMORY_TRANSPORT_BYTES));
+		return MemoryTransport(ByteQueue(MEMORY_TRANSPORT_BYTES), ByteQueue(MEMORY_TRANSPORT_BYTES));
 	}
 
 	/// The other end: it reads what this one writes, and the other way round.
