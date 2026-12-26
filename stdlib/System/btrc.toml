@@ -1,6 +1,7 @@
 # Safe cross-platform OS, filesystem, process, terminal, CLI, synchronization, and binary symbol standard library.
 [package]
 name = "Library.System"
+native = true
 stdlib = ["Library.Core", "Library.Interop.Posix", "Library.Interop.Apple", "Library.Interop.Windows", "Library.Interop.Web"]
 
 # One file per system for each module that differs between them.
@@ -85,6 +86,10 @@ modules = [
 	{ module = "Library.System.ProcessSpawn", os = ["macos", "ios", "ipados", "linux"], file = "ProcessSpawn.btrc" },
 	{ module = "Library.System.ProcessSpawn", os = ["android"], file = "ProcessSpawnAndroid.btrc" },
 	{ module = "Library.System.ChildStreams", os = ["macos", "ios", "ipados", "linux", "android"], file = "ChildStreams.btrc" },
+	{ module = "Library.System.ChildGuard", os = ["macos", "linux", "android"], file = "ChildGuard.btrc" },
+	{ module = "Library.System.ChildGuard", os = ["ios", "ipados"], file = "ChildGuardMobile.btrc" },
+	{ module = "Library.System.GuardProgram", os = ["macos", "linux", "android"], file = "GuardProgram.btrc" },
+	{ module = "Library.System.GuardNews", os = ["macos", "linux", "android"], file = "GuardNews.btrc" },
 	{ module = "Library.System.ProcessTree", os = ["macos", "ios", "ipados", "linux", "android"], file = "ProcessTree.btrc" },
 	{ module = "Library.System.PidFd", os = ["linux"], file = "PidFdLinux.btrc" },
 	{ module = "Library.System.PidFd", os = ["android"], file = "PidFdAndroid.btrc" },
@@ -259,6 +264,7 @@ sdk-header = ["spawn.h", "fcntl.h"]
 symbols = [
 	"posix_spawn", "posix_spawn_file_actions_t", "posix_spawnattr_t", "posix_spawn_file_actions_init", "posix_spawn_file_actions_destroy", "posix_spawn_file_actions_adddup2",
 	"posix_spawn_file_actions_addopen", "posix_spawnattr_init", "posix_spawnattr_destroy", "posix_spawnattr_setflags", "posix_spawnattr_setsigdefault", "POSIX_SPAWN_SETSIGDEF", "AT_EACCESS",
+	"posix_spawnattr_setsigmask", "POSIX_SPAWN_SETSIGMASK", "POSIX_SPAWN_SETSID",
 	"posix_spawn_file_actions_addchdir_np", "posix_spawn_file_actions_addinherit_np", "POSIX_SPAWN_CLOEXEC_DEFAULT",
 ]
 
@@ -270,6 +276,7 @@ posix_spawn_file_actions_addopen.status = "nonZero"
 posix_spawnattr_init.status = "nonZero"
 posix_spawnattr_setflags.status = "nonZero"
 posix_spawnattr_setsigdefault = { status = "nonZero", parameters = { arg1 = "raw_buffer" } }
+posix_spawnattr_setsigmask = { status = "nonZero", parameters = { arg1 = "raw_buffer" } }
 posix_spawn_file_actions_addchdir_np.status = "nonZero"
 posix_spawn_file_actions_addinherit_np.status = "nonZero"
 posix_spawn_file_actions_destroy.status = "none"
@@ -283,6 +290,7 @@ sdk-header = ["spawn.h", "fcntl.h"]
 symbols = [
 	"posix_spawn", "posix_spawn_file_actions_t", "posix_spawnattr_t", "posix_spawn_file_actions_init", "posix_spawn_file_actions_destroy", "posix_spawn_file_actions_adddup2",
 	"posix_spawn_file_actions_addopen", "posix_spawnattr_init", "posix_spawnattr_destroy", "posix_spawnattr_setflags", "posix_spawnattr_setsigdefault", "POSIX_SPAWN_SETSIGDEF", "AT_EACCESS",
+	"posix_spawnattr_setsigmask", "POSIX_SPAWN_SETSIGMASK", "POSIX_SPAWN_SETSID",
 	"posix_spawn_file_actions_addinherit_np", "POSIX_SPAWN_CLOEXEC_DEFAULT",
 ]
 
@@ -294,6 +302,7 @@ posix_spawn_file_actions_addopen.status = "nonZero"
 posix_spawnattr_init.status = "nonZero"
 posix_spawnattr_setflags.status = "nonZero"
 posix_spawnattr_setsigdefault = { status = "nonZero", parameters = { arg1 = "raw_buffer" } }
+posix_spawnattr_setsigmask = { status = "nonZero", parameters = { arg1 = "raw_buffer" } }
 posix_spawn_file_actions_addinherit_np.status = "nonZero"
 posix_spawn_file_actions_destroy.status = "none"
 posix_spawnattr_destroy.status = "none"
@@ -307,6 +316,7 @@ symbols = [
 	"posix_spawn", "posix_spawn_file_actions_t", "posix_spawnattr_t", "posix_spawn_file_actions_init", "posix_spawn_file_actions_destroy", "posix_spawn_file_actions_adddup2",
 	"posix_spawn_file_actions_addopen", "posix_spawn_file_actions_addclose", "posix_spawnattr_init", "posix_spawnattr_destroy", "posix_spawnattr_setflags", "AT_EACCESS",
 	"posix_spawn_file_actions_addchdir_np", "posix_spawnattr_setsigmask", "POSIX_SPAWN_SETSIGMASK", "pthread_sigmask", "sigdelset", "SIG_BLOCK",
+	"sigfillset", "POSIX_SPAWN_SETSID",
 ]
 
 [native.bindings.overrides]
@@ -331,7 +341,7 @@ conventions = "posix"
 sdk-header = ["unistd.h", "fcntl.h", "signal.h", "string.h", "errno.h", "sys/syscall.h"]
 symbols = [
 	"fork", "startOf", "sigfillset", "sigdelset", "pthread_sigmask", "holdSignals", "SIG_BLOCK", "SIG_SETMASK",
-	"setMask", "setAction", "copyInChild", "openInChild", "closeInChild", "enterFolder", "runProgram", "SYS_openat", "AT_FDCWD", "SYS_chdir", "SYS_execve", "SYS_write", "errorPlace", "sendByte", "sendError", "endChild",
+	"setMask", "setAction", "startSession", "copyInChild", "openInChild", "closeInChild", "enterFolder", "runProgram", "SYS_openat", "AT_FDCWD", "SYS_chdir", "SYS_execve", "SYS_write", "errorPlace", "sendByte", "sendError", "endChild",
 ]
 
 [native.bindings.overrides]
@@ -341,6 +351,7 @@ pthread_sigmask = { status = "nonZero", parameters = { arg1 = "null", arg2 = "ha
 holdSignals = { of = "pthread_sigmask", status = "nonZero", parameters = { arg1 = "handle:sigset_t", arg2 = "handle:sigset_t" } }
 setMask = { of = "pthread_sigmask", status = "none", realtime = true, parameters = { arg1 = "handle:sigset_t", arg2 = "null" } }
 setAction = { of = "sigaction", status = "none", realtime = true, parameters = { arg1 = "handle:sigaction", arg2 = "null" } }
+startSession = { of = "setsid", status = "none", realtime = true }
 copyInChild = { of = "dup2", status = "none", realtime = true }
 openInChild = { of = "syscall", status = "none", realtime = true, variadic = ["int", "const char *", "int"], parameters = { arg2 = "raw_buffer" } }
 closeInChild = { of = "close", status = "none", blocking = "", realtime = true }
@@ -355,8 +366,8 @@ endChild = { of = "_exit", realtime = true }
 module = "Library.System.RawPidFd"
 os = ["linux", "android"]
 conventions = "posix"
-sdk-header = ["unistd.h", "sys/syscall.h"]
-symbols = ["syscall", "SYS_pidfd_open", "SYS_pidfd_send_signal"]
+sdk-header = ["unistd.h", "sys/syscall.h", "time.h"]
+symbols = ["syscall", "SYS_pidfd_open", "SYS_pidfd_send_signal", "CLOCK_BOOTTIME"]
 
 [native.bindings.overrides.syscall]
 status = "errno"
@@ -629,16 +640,16 @@ symbols = [
 	"CreateProcessW", "GetConsoleCP", "WaitForSingleObject", "WaitForMultipleObjects",
 	"InitializeProcThreadAttributeList", "UpdateProcThreadAttribute", "DeleteProcThreadAttributeList",
 	"PROC_THREAD_ATTRIBUTE_HANDLE_LIST", "PROC_THREAD_ATTRIBUTE_JOB_LIST", "EXTENDED_STARTUPINFO_PRESENT",
-	"CreateJobObjectW", "SetInformationJobObject", "TerminateJobObject",
+	"CreateJobObjectW", "SetInformationJobObject", "TerminateJobObject", "AssignProcessToJobObject", "IsProcessInJob", "PROCESS_SET_QUOTA",
 	"JobObjectExtendedLimitInformation", "JOB_OBJECT_LIMIT_BREAKAWAY_OK", "JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE",
 	"CreateToolhelp32Snapshot", "Process32FirstW", "Process32NextW", "TH32CS_SNAPPROCESS",
-	"OpenProcess", "PROCESS_QUERY_LIMITED_INFORMATION", "PROCESS_TERMINATE", "SYNCHRONIZE", "GetProcessId", "GetProcessTimes",
+	"OpenProcess", "PROCESS_QUERY_LIMITED_INFORMATION", "PROCESS_QUERY_INFORMATION", "PROCESS_TERMINATE", "SYNCHRONIZE", "GetProcessId", "GetProcessTimes",
 	"GetExitCodeProcess", "TerminateProcess", "GetLastError",
-	"GetStdHandle", "STD_INPUT_HANDLE", "STD_ERROR_HANDLE", "GetCurrentProcess", "DuplicateHandle", "DUPLICATE_SAME_ACCESS",
+	"GetStdHandle", "STD_INPUT_HANDLE", "STD_OUTPUT_HANDLE", "STD_ERROR_HANDLE", "GetCurrentProcess", "DuplicateHandle", "DUPLICATE_SAME_ACCESS",
 	"GENERIC_READ", "GENERIC_WRITE", "FILE_SHARE_READ", "FILE_SHARE_WRITE", "OPEN_EXISTING", "FILE_ATTRIBUTE_NORMAL",
 	"PIPE_ACCESS_INBOUND", "PIPE_ACCESS_OUTBOUND", "PIPE_TYPE_BYTE", "PIPE_WAIT", "PIPE_REJECT_REMOTE_CLIENTS",
 	"FILE_FLAG_OVERLAPPED", "FILE_FLAG_FIRST_PIPE_INSTANCE",
-	"HANDLE_FLAG_INHERIT", "STARTF_USESTDHANDLES", "CREATE_UNICODE_ENVIRONMENT", "CREATE_NO_WINDOW",
+	"HANDLE_FLAG_INHERIT", "STARTF_USESTDHANDLES", "CREATE_UNICODE_ENVIRONMENT", "CREATE_NO_WINDOW", "DETACHED_PROCESS", "CREATE_BREAKAWAY_FROM_JOB",
 	"INFINITE", "WAIT_OBJECT_0", "WAIT_TIMEOUT", "WAIT_FAILED",
 	"ERROR_FILE_NOT_FOUND", "ERROR_ACCESS_DENIED", "ERROR_BROKEN_PIPE", "ERROR_NO_DATA",
 	"ERROR_BAD_EXE_FORMAT", "ERROR_DIRECTORY", "ERROR_EXE_MACHINE_TYPE_MISMATCH", "ERROR_TIMEOUT", "ERROR_IO_PENDING", "STATUS_PENDING", "PVOID",

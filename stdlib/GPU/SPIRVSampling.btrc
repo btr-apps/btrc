@@ -1,0 +1,164 @@
+//! SPIRVSampling: finds which textures an entry point samples with which samplers, and whether it compares.
+//!
+//! A texture and a sampler meet in one instruction, which may be in a function that got them as parameters. So a pair
+//! of parameters is looked up again in each call of its function, until both are variables of the module.
+
+import Library.GPU.SPIRVReflect;
+
+const u32 SPV_OP_FUNCTION_PARAMETER = 55;
+const u32 SPV_OP_SAMPLED_IMAGE = 86;
+const u32 SPV_OP_IMAGE_SAMPLE_IMPLICIT_LOD = 87;
+const u32 SPV_OP_IMAGE_SAMPLE_DREF_IMPLICIT_LOD = 89;
+const u32 SPV_OP_IMAGE_SAMPLE_DREF_EXPLICIT_LOD = 90;
+const u32 SPV_OP_IMAGE_SAMPLE_PROJ_DREF_IMPLICIT_LOD = 93;
+const u32 SPV_OP_IMAGE_SAMPLE_PROJ_DREF_EXPLICIT_LOD = 94;
+const u32 SPV_OP_IMAGE_FETCH = 95;
+const u32 SPV_OP_IMAGE_DREF_GATHER = 97;
+
+/// A texture and a sampler that `function` uses together. Both are ids of values, and in the end those of variables.
+struct SPIRVPair {
+	i64 function;
+	i64 texture;
+	i64 sampler;
+	bool compares;
+}
+
+/// The value `id`, which is the same as `from`, or the parameter number `index` of `function`.
+struct SPIRVValue {
+	i64 id;
+	i64 from;
+	i64 function;
+	i64 index;
+}
+
+/// A call. Its arguments are `count` ids in a list from `first` on.
+struct SPIRVCall {
+	i64 caller;
+	i64 callee;
+	i64 first;
+	i64 count;
+}
+
+class SPIRVSampling {
+	Vector<SPIRVValue> values = [];
+	Vector<SPIRVCall> calls = [];
+	Vector<i64> arguments = [];
+	// The ids of a texture and a sampler that were put together, and those that a sampling instruction then used.
+	Vector<SPIRVPair> joined = [];
+	Vector<SPIRVPair> pairs = [];
+	// How many parameters the function has so far.
+	i64 parameters = 0;
+
+	SPIRVSampling() {}
+
+	/// Notes what an instruction in the body of `function` says about textures and samplers.
+	void note(SPIRVIds ids, SPIRVInstruction words, i64 function) {
+		u32 op = words.op;
+		if (op == SPV_OP_FUNCTION_PARAMETER && words.length >= 3) {
+			self.values.push(SPIRVValue(ids.id(words[2]), 0, function, self.parameters));
+			self.parameters += 1;
+		} else if ((op == SPV_OP_LOAD || op == SPV_OP_COPY_OBJECT) && words.length >= 4) {
+			i64 type = ids.id(words[1]);
+			if (isOpaque(ids.facts[type].op)) {
+				self.values.push(SPIRVValue(ids.id(words[2]), ids.id(words[3]), function, 0));
+			}
+		} else if (op == SPV_OP_FUNCTION_CALL && words.length >= 4) {
+			i64 first = self.arguments.length;
+			for (i64 word = 4; word < words.length; word += 1) {
+				self.arguments.push(ids.id(words[word]));
+			}
+			self.calls.push(SPIRVCall(function, ids.id(words[3]), first, words.length - 4));
+		} else if (op == SPV_OP_SAMPLED_IMAGE && words.length >= 5) {
+			self.joined.push(SPIRVPair(ids.id(words[2]), ids.id(words[3]), ids.id(words[4]), false));
+		} else if (op >= SPV_OP_IMAGE_SAMPLE_IMPLICIT_LOD && op <= SPV_OP_IMAGE_DREF_GATHER && op != SPV_OP_IMAGE_FETCH && words.length >= 4) {
+			self.use(ids.id(words[3]), function, comparesIn(op));
+		}
+	}
+
+	/// Notes that `function` samples with what `OpSampledImage` made as the value `made`.
+	private void use(i64 made, i64 function, bool compares) {
+		for (i64 at = self.joined.length - 1; at >= 0; at -= 1) {
+			SPIRVPair pair = self.joined[at];
+			if (pair.function == made) {
+				self.add(SPIRVPair(function, pair.texture, pair.sampler, compares));
+				return;
+			}
+		}
+	}
+
+	private void add(SPIRVPair pair) {
+		if (!self.pairs.contains(pair)) {
+			self.pairs.push(pair);
+		}
+	}
+
+	/// Where the value `id` comes from: a variable, or a parameter of the function it is in.
+	private i64 origin(i64 id) {
+		SPIRVValue? found = self.valueOf(id);
+		// An id comes from an earlier one, except in a damaged module.
+		for (i64 steps = 0; found != null && found.from != 0 && steps < self.values.length; steps += 1) {
+			id = found.from;
+			found = self.valueOf(id);
+		}
+		return id;
+	}
+
+	private SPIRVValue? valueOf(i64 id) {
+		for value in self.values {
+			if (value.id == id) {
+				return value;
+			}
+		}
+		return null;
+	}
+
+	/// What `id` is in a call of the function whose parameter it is, or `id` itself if it's a variable.
+	private i64 inCall(i64 id, SPIRVCall call) {
+		SPIRVValue? value = self.valueOf(id);
+		if (value == null) {
+			return id;
+		}
+		return value.function == call.callee && value.index < call.count ? self.origin(self.arguments[call.first + value.index]) : 0;
+	}
+
+	/// The variables of the pairs that the entry point reaches. `ids` knows what that is.
+	Vector<SPIRVPair> resolved(SPIRVIds ids) {
+		Vector<SPIRVPair> found = [];
+		for (i64 at = 0; at < self.pairs.length; at += 1) {
+			SPIRVPair pair = self.pairs[at];
+			if (!ids.facts[pair.function].reached) {
+				continue;
+			}
+			i64 texture = self.origin(pair.texture);
+			i64 sampler = self.origin(pair.sampler);
+			if (self.valueOf(texture) == null && self.valueOf(sampler) == null) {
+				found.push(SPIRVPair(0, texture, sampler, pair.compares));
+				continue;
+			}
+			for call in self.calls {
+				if (call.callee == pair.function) {
+					i64 givenTexture = self.inCall(texture, call);
+					i64 givenSampler = self.inCall(sampler, call);
+					if (givenTexture != 0 && givenSampler != 0) {
+						self.add(SPIRVPair(call.caller, givenTexture, givenSampler, pair.compares));
+					}
+				}
+			}
+		}
+		return found;
+	}
+}
+
+@inline bool isOpaque(u32 op) {
+	return op == SPV_OP_TYPE_IMAGE || op == SPV_OP_TYPE_SAMPLER || op == SPV_OP_TYPE_SAMPLED_IMAGE;
+}
+
+/// Whether the sampling instruction `op` compares the texels with a number.
+bool comparesIn(u32 op) {
+	switch (op) {
+		case SPV_OP_IMAGE_SAMPLE_DREF_IMPLICIT_LOD, SPV_OP_IMAGE_SAMPLE_DREF_EXPLICIT_LOD, SPV_OP_IMAGE_SAMPLE_PROJ_DREF_IMPLICIT_LOD, SPV_OP_IMAGE_SAMPLE_PROJ_DREF_EXPLICIT_LOD, SPV_OP_IMAGE_DREF_GATHER:
+			return true;
+		default:
+			return false;
+	}
+}

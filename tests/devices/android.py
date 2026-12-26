@@ -219,9 +219,13 @@ class Emulator(Device):
     def booting(self, process: Path) -> bool:
         """Whether the emulator with the number in the file `process` is there, though Android may not answer yet."""
         try:
-            words = Path(f"/proc/{process.read_text()}/cmdline").read_bytes().split(b"\0")
+            here = Path("/proc") / process.read_text()
+            line = here.joinpath("cmdline").read_bytes()
+            if not line:  # it has ended, or it's just starting the emulator itself in its own place
+                return here.joinpath("stat").read_text().rpartition(")")[2].split()[0] != "Z"
         except OSError:
             return False
+        words = line.split(b"\0")
         return all(word.encode() in words for word in ("-avd", self.name, str(self.port)))
 
     def start(self) -> None:

@@ -19,9 +19,10 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
-from . import ROOT, Device, Streams, alone, app_of, made, through, wait
+from . import ROOT, Device, Streams, Unsettled, alone, app_of, made, preparing, through, wait
 
 PHONE, KIND = "btrc-devices-iphone", "com.apple.CoreSimulator.SimDeviceType"
 MODELS = {  # `iphone` has iOS 26 and `iphone27` has iOS 27, which draws some controls in another way
@@ -36,7 +37,7 @@ ENTER = """#include <fcntl.h>
 #include <stdlib.h>
 #include <unistd.h>
 __attribute__((constructor)) static void enter(void) {
-    const char *room = getenv("BTRC_ROOM"), *output = getenv("BTRC_OUTPUT"), *go = getenv("BTRC_GO");
+    const char *room = getenv("BTRC_ROOM"), *output = getenv("BTRC_OUTPUT"), *go = getenv("BTRC_GO"), *temporary = getenv("BTRC_TMPDIR");
     if (room == NULL || chdir(room) != 0) {
         return;
     }
@@ -46,9 +47,16 @@ __attribute__((constructor)) static void enter(void) {
         (void)dup2(file, 2);
         (void)close(file);
         while (access(go, F_OK) != 0) {
+            if (access(output, F_OK) != 0) { // the folder of both is gone, and so is whoever started this
+                _exit(1);
+            }
             usleep(1000);
         }
     }
+    if (temporary != NULL) { // iOS gives an app a folder of its own, whose name is too long for that of a socket
+        (void)setenv("TMPDIR", temporary, 1);
+    }
+    (void)unsetenv("BTRC_TMPDIR");
     (void)unsetenv("BTRC_ROOM");
     (void)unsetenv("BTRC_OUTPUT");
     (void)unsetenv("BTRC_GO");
@@ -62,9 +70,9 @@ def environment(**more: str) -> dict[str, str]:
     return {name: value for name, value in os.environ.items() if name not in ("SDKROOT", "DEVELOPER_DIR")} | more
 
 
-def xcrun(*words, check: bool = True, **more: str) -> str:
+def xcrun(*words, check: bool = True, limit: float | None = None, **more: str) -> str:
     done = subprocess.run(["/usr/bin/xcrun", *map(str, words)], capture_output=True, text=True, stdin=subprocess.DEVNULL,
-                          env=environment(**more))
+                          env=environment(**more), timeout=limit)
     if check and done.returncode:
         raise RuntimeError(f"xcrun {' '.join(map(str, words[:3]))} failed: {done.stderr.strip()}")
     return done.stdout.strip()
@@ -136,13 +144,8 @@ class Simulator(Device):
     def run(self, program: Path, arguments: list[str], timeout: float, room: Path, streams: Streams, variables: dict[str, str]) -> int:
         variables = {f"SIMCTL_CHILD_{name}": value for name, value in variables.items()} | {
             "SIMCTL_CHILD_BTRC_ROOM": str(room), "SIMCTL_CHILD_DYLD_INSERT_LIBRARIES": str(self.entering())}
-        if program.suffix != ".app" and has_windows(program):  # a test has built it, so nobody has said how the app is called
-            (nameless := room.parent / "package").mkdir()
-            (nameless / "btrc.toml").write_text(f'[package]\nname = "{program.name}"\n')
-            program = packed(nameless, program, room.parent / f"{program.name}.app")
-        if program.suffix == ".app":
-            with alone(self.home / "screen"):
-                return self.run_app(program, arguments, timeout, room, streams, variables)
+        if program.suffix == ".app" or has_windows(program):
+            return self.run_app(program, arguments, timeout, room, streams, variables)
         with through(["/usr/bin/xcrun", "simctl", "spawn", self.known, program, *arguments], streams, environment(**variables)) as process:
             try:
                 wait(lambda: process.poll() is not None, timeout, room, self.picture)
@@ -152,16 +155,40 @@ class Simulator(Device):
                 raise
         return process.returncode
 
-    def run_app(self, program: Path, arguments: list[str], timeout: float, room: Path, streams: Streams, variables: dict) -> int:
-        output, go = room.parent / "output", room.parent / "go"
-        name = plistlib.loads((program / "Info.plist").read_bytes())["CFBundleIdentifier"]
-        xcrun("simctl", "install", self.known, program)
+    def answered(self, command: str, *words, **more: str) -> str:
+        """What the device does for an app through its service for `simctl`. That one can stop answering for good when this Mac has far
+        too much to do. Then only the service starts again, and the device stays on."""
         try:
-            for word in filter(self.asks.__contains__, self.says_no_to):  # simctl has the same names for these
-                xcrun("simctl", "privacy", self.known, "revoke" if word in self.refuses else "grant", word, name)
-            output.touch()
-            pid = int(xcrun("simctl", "launch", "--terminate-running-process", self.known, name, *arguments, **variables,
-                            SIMCTL_CHILD_BTRC_OUTPUT=str(output), SIMCTL_CHILD_BTRC_GO=str(go)).rpartition(" ")[2])
+            return xcrun("simctl", command, *words, limit=300, **more)
+        except subprocess.TimeoutExpired:
+            xcrun("simctl", "spawn", self.known, "launchctl", "kickstart", "-k", "system/com.apple.CoreSimulator.bridge", check=False, limit=60)
+        try:
+            return xcrun("simctl", command, *words, limit=300, **more)
+        except subprocess.TimeoutExpired:
+            raise Unsettled(f"simctl {command} gave no answer in 5 minutes, twice") from None
+
+    def run_app(self, program: Path, arguments: list[str], timeout: float, room: Path, streams: Streams, variables: dict) -> int:
+        with contextlib.ExitStack() as held:
+            with preparing():
+                # `room` can be any folder, also one that has nothing to do with the tests.
+                beside = Path(os.path.realpath(held.enter_context(tempfile.TemporaryDirectory(prefix="btrc-app-"))))
+                output, go = beside / "output", beside / "go"
+                if program.suffix != ".app":  # a test has built it, so nobody has said how the app is called
+                    (nameless := beside / "package").mkdir()
+                    (nameless / "btrc.toml").write_text(f'[package]\nname = "{program.name}"\n')
+                    program = packed(nameless, program, beside / f"{program.name}.app")
+                name = plistlib.loads((program / "Info.plist").read_bytes())["CFBundleIdentifier"]
+                if "SIMCTL_CHILD_TMPDIR" in variables:
+                    variables["SIMCTL_CHILD_BTRC_TMPDIR"] = variables["SIMCTL_CHILD_TMPDIR"]
+                held.enter_context(alone(self.home / "screen"))
+                held.callback(lambda: streams.write(output.read_bytes()) if output.exists() else None)
+                self.answered("install", self.known, program)
+                held.callback(xcrun, "simctl", "uninstall", self.known, name, check=False)
+                for word in filter(self.asks.__contains__, self.says_no_to):  # simctl has the same names for these
+                    self.answered("privacy", self.known, "revoke" if word in self.refuses else "grant", word, name)
+                output.touch()
+                pid = int(self.answered("launch", "--terminate-running-process", self.known, name, *arguments, **variables,
+                                        SIMCTL_CHILD_BTRC_OUTPUT=str(output), SIMCTL_CHILD_BTRC_GO=str(go)).rpartition(" ")[2])
             with contextlib.closing(select.kqueue()) as queue:
                 queue.control([select.kevent(pid, select.KQ_FILTER_PROC, select.KQ_EV_ADD,
                                              select.KQ_NOTE_EXIT | NOTE_EXITSTATUS)], 0)
@@ -174,9 +201,6 @@ class Simulator(Device):
                     raise
             status = os.waitstatus_to_exitcode(ended[0].data)
             return status if status >= 0 else 128 - status
-        finally:
-            streams.write(output.read_bytes())
-            xcrun("simctl", "uninstall", self.known, name, check=False)
 
     def picture(self, file: Path) -> None:
         xcrun("simctl", "io", self.known, "screenshot", "--type=png", file)

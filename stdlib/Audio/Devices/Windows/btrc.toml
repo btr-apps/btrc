@@ -81,6 +81,7 @@ freeText = { of = "CoTaskMemFree", parameters = { arg0 = "view:ForeignWriteView"
 freeFormat = { of = "CoTaskMemFree", parameters = { arg0 = "handle:WAVEFORMATEXTENSIBLEView" } }
 CoIncrementMTAUsage = { parameters = { arg0 = "out" } }
 # In a method, arg0 is the object.
+# `realtime` have those that every program has to call for each block, on the thread that Windows wakes for it.
 IMMDeviceEnumerator_EnumAudioEndpoints = { blocking = "io", parameters = { arg3 = "out_handle:IMMDeviceCollection" } }
 IMMDeviceEnumerator_GetDefaultAudioEndpoint = { blocking = "io", parameters = { arg3 = "out_handle:IMMDevice" } }
 IMMDeviceEnumerator_GetDevice = { blocking = "io", parameters = { arg1 = "wide_text", arg2 = "out_handle:IMMDevice" } }
@@ -94,7 +95,7 @@ audioClient3 = { of = "IAudioClient_QueryInterface", parameters = { arg2 = "out_
 IAudioClient_Initialize = { blocking = "io", parameters = { arg5 = "handle:WAVEFORMATEXTENSIBLE", arg6 = "null" } }
 IAudioClient_GetBufferSize = { parameters = { arg1 = "out" } }
 IAudioClient_GetStreamLatency = { parameters = { arg1 = "out" } }
-IAudioClient_GetCurrentPadding = { status = "none", parameters = { arg1 = "out" } }
+IAudioClient_GetCurrentPadding = { status = "none", realtime = true, parameters = { arg1 = "out" } }
 IAudioClient_GetMixFormat = { parameters = { arg1 = "out_handle:WAVEFORMATEXTENSIBLEView" } }
 IAudioClient_GetDevicePeriod = { parameters = { arg1 = "out", arg2 = "out" } }
 audioRenderClient = { of = "IAudioClient_GetService", parameters = { arg2 = "out_handle:IAudioRenderClient" } }
@@ -104,11 +105,11 @@ audioSessionControl = { of = "IAudioClient_GetService", parameters = { arg2 = "o
 IAudioClient2_SetClientProperties = { status = "none" }
 IAudioSessionControl_SetDisplayName = { parameters = { arg1 = "wide_text", arg2 = "null" } }
 IAudioClock_GetFrequency = { parameters = { arg1 = "out" } }
-IAudioClock_GetPosition = { status = "none", parameters = { arg1 = "out", arg2 = "out" } }
-IAudioRenderClient_GetBuffer = { status = "none", parameters = { arg2 = "out_view:ForeignWriteView" } }
-IAudioRenderClient_ReleaseBuffer = { status = "none" }
-IAudioCaptureClient_GetBuffer = { status = "none", parameters = { arg1 = "out_view:ForeignReadView", arg2 = "out", arg3 = "out", arg4 = "out", arg5 = "out" } }
-IAudioCaptureClient_ReleaseBuffer = { status = "none" }
+IAudioClock_GetPosition = { status = "none", realtime = true, parameters = { arg1 = "out", arg2 = "out" } }
+IAudioRenderClient_GetBuffer = { status = "none", realtime = true, parameters = { arg2 = "out_view:ForeignWriteView" } }
+IAudioRenderClient_ReleaseBuffer = { status = "none", realtime = true }
+IAudioCaptureClient_GetBuffer = { status = "none", realtime = true, parameters = { arg1 = "out_view:ForeignReadView", arg2 = "out", arg3 = "out", arg4 = "out", arg5 = "out" } }
+IAudioCaptureClient_ReleaseBuffer = { status = "none", realtime = true }
 
 
 [native.bindings.overrides.tryInitialize]

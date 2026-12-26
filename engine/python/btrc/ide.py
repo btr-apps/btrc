@@ -55,7 +55,7 @@ class OverlayProgram(Program):
         self.setup()
         self.target_name = self.target.name
         self.base["target"] = self.target_name
-        self.flags = self.target.flags_for("") or []
+        self.flags, self.link_flags = self.target.flags_for("") or [], self.target.flags_of("link", "")
         self.compiles = False
         self.listing = dict(self.inputs.packages)
         self.stamp([p for _, paths in self.inputs.packages for p in paths])
@@ -200,7 +200,10 @@ class IdeWorkspace:
         parsed = self.query(("parse", real))
         if parsed is None:
             return []
-        raw = list(self.query(("diagnostics", real)))
+        raw, names, missing = list(self.query(("diagnostics", real))), self.query(("table",))["names"], []
+        for name, line, column in parsed["imports"]:  # what is wrong with a binding stands where the file needs it
+            found = names.get(name) and self.query(("diagnostics", names[name])) or ()
+            missing += [[self.prog.display(real), line, column, *each[3:]] for each in found if each[0] == "btrc.toml"]
         used = self.query(("module", real)) is not None  # a file for another system isn't
         if used and not raw:  # what a GPU can't do in the file's shaders
             raw += self.query(("compiled errors", real))
@@ -214,7 +217,8 @@ class IdeWorkspace:
                 for item in self.prog.format_diags(real, parsed, reports) if reports and tokens else ():
                     if item not in raw and item[1] not in broken:
                         raw.append(item)
-        return [{"path": f, "line": ln, "column": col, "code": code, "message": msg} for f, ln, col, code, msg in raw]
+        return [{"path": f, "line": ln, "column": col, "code": code, "message": msg}  # and not the names that it has
+                for f, ln, col, code, msg in [*missing, *raw] if not missing or code not in ("E0101", "E0102")]
 
     def symbols(self, path: str | Path) -> list[dict]:
         real = self.norm(path)

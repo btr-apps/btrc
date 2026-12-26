@@ -13,9 +13,9 @@ class PlatformSignalListener {
 		throw PlatformError("SignalListener", kind = ErrorKind.Unsupported, detail = "WebAssembly has no signals");
 	}
 
-	Signal? next(i64? deadline) {
+	@send Signal? next(i64? deadline) {
 		return null;
 	}
 
-	@closes @noThrow void close() {}
+	@closes @noThrow @send void close() {}
 }

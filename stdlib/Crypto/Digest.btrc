@@ -19,8 +19,12 @@ public interface IDigest {
 	/// Finalizes the digest and returns the resulting bytes without mutating future `reset()` calls.
 	MemoryRange<u8> finish();
 
-	/// Resets the digest state to its initial IV without reallocating internal buffers.
+	/// Goes back to where a digest starts, or to where `rememberState()` was called, without allocating.
 	@realtime void reset();
+
+	/// From now on `reset()` and the end of a digest go back to the state after the bytes so far, so that a key doesn't have to be taken in for
+	/// each message. The bytes have to end with a whole block.
+	void rememberState();
 
 	/// Output digest length in bytes.
 	@realtime @range(min = 1) i64 digestSize { get; }

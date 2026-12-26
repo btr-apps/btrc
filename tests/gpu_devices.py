@@ -37,6 +37,17 @@ class Texture(NamedTuple):
 SAMPLER = Texture(0, (0, 0, 0), "", b"")
 
 
+class Longer(bytes):
+    """A buffer with more bytes than the kernel is told about, to see what an index past the end does to them."""
+    told = 0
+
+    @classmethod
+    def by(cls, seen: bytes, more: bytes) -> "Longer":
+        made = cls(seen + more)
+        made.told = len(seen)
+        return made
+
+
 class Value(bytes):
     """The bytes of a parameter that is a value: a uniform buffer in Vulkan, and the value itself in CUDA."""
 
@@ -57,7 +68,7 @@ let library = try! device.makeLibrary(source: String(contentsOfFile: args[1], en
 let pipeline = try! device.makeComputePipelineState(function: library.makeFunction(name: args[2])!)
 let command = device.makeCommandQueue()!.makeCommandBuffer()!, encoder = command.makeComputeCommandEncoder()!
 encoder.setComputePipelineState(pipeline)
-var buffers: [MTLBuffer] = []
+var buffers: [MTLBuffer] = [], lengths = [UInt64](repeating: 0, count: 16)
 for (index, words) in args[5...].map({ $0.split(separator: ":").map({ Int($0)! }) }).enumerated() {
     let size = words[0]
     if words[1] == 1 {  // a sampler
@@ -78,7 +89,9 @@ for (index, words) in args[5...].map({ $0.split(separator: ":").map({ Int($0)! }
     }
     let buffer = input.withUnsafeBytes { device.makeBuffer(bytes: $0.baseAddress!, length: size)! }
     input = Data(input.dropFirst(size)); encoder.setBuffer(buffer, offset: 0, index: index); buffers.append(buffer)
+    lengths[index] = UInt64(words[2])
 }
+encoder.setBytes(&lengths, length: 128, index: 22)
 encoder.dispatchThreadgroups(MTLSize(width: (Int(args[3])! + 63) / 64, height: 1, depth: 1),
                              threadsPerThreadgroup: MTLSize(width: 64, height: 1, depth: 1))
 encoder.endEncoding(); command.commit(); command.waitUntilCompleted()
@@ -109,8 +122,12 @@ def contents(each: bytes | Texture) -> bytes:
 
 def described(each: bytes | Texture) -> str:
     if not isinstance(each, Texture):
-        return f"{len(each)}:0"
+        return f"{len(each)}:0:{told(each)}"
     return ":".join(map(str, [len(each.texels), each.form or 1, *each.size, {"f16": 2, "u32": 4, "": 0}[each.kind]]))
+
+
+def told(each: bytes) -> int:
+    return each.told if isinstance(each, Longer) else len(each)
 
 
 def split(data: bytes, like: list[bytes | Texture]) -> list[bytes]:
@@ -183,7 +200,8 @@ def cuda(path: str, kernel: str, buffers: list[bytes | Texture], count: int, fas
                 ok(api.cuMemAlloc_v2(C.byref(place), C.c_size_t(len(each))), "cuMemAlloc")
                 ok(api.cuMemcpyHtoD_v2(place, each, C.c_size_t(len(each))), "cuMemcpyHtoD")
         values = [C.create_string_buffer(bytes(each), len(each) + 16) if isinstance(each, Value)
-                  else cuda_objects(api, each, n, buffers) if isinstance(each, Texture) else C.pointer(place)
+                  else cuda_objects(api, each, n, buffers) if isinstance(each, Texture)
+                  else (C.c_uint64 * 2)(place.value, told(each))  # a buffer is its address and its bytes
                   for n, (place, each) in enumerate(zip(places, buffers))]
         given = (C.c_void_p * len(buffers))(*(C.cast(each, C.c_void_p) for each in values))
         ok(api.cuLaunchKernel(function, (count + 63) // 64, 1, 1, 64, 1, 1, 0, None, given, None), "cuLaunchKernel")
@@ -199,8 +217,9 @@ def cuda(path: str, kernel: str, buffers: list[bytes | Texture], count: int, fas
 
 def cuda_objects(api, texture: Texture, slot: int, buffers: list[bytes | Texture]) -> C.Array:
     """What a kernel gets for a texture: 16 texture objects, of which the one with the texture's own number gives its
-    texels as they are, and the one with a sampler's number filters. A sampler itself is nothing."""
-    objects = (C.c_uint64 * 16)()
+    texels as they are, and the one with a sampler's number filters. Behind them come the bits of an alpha that the format
+    lacks, and none do here. A sampler itself is nothing."""
+    objects = (C.c_uint64 * 17)()
     if texture is SAMPLER:
         return objects
     layered, (width, height, depth) = texture.form == 5, texture.size
@@ -289,7 +308,7 @@ def vulkan(path: str, kernel: str, buffers: list[bytes | Texture], count: int, f
             images.append((handle, image, layers, (width, height, depth)))
             written.append((2, data("QQi", 0, view, 1)))
         else:
-            written.append((6 if type(each) is Value else 7, data("QQQ", handle, 0, 2 ** 64 - 1)))
+            written.append((6 if type(each) is Value else 7, data("QQQ", handle, 0, told(each))))
         block, size = memory_for("Buffer", handle, 6)
         place = C.c_void_p()
         ok(api.vkMapMemory(device, C.c_uint64(block), C.c_uint64(0), C.c_uint64(size), 0, C.byref(place)), "vkMapMemory")

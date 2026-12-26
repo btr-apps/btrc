@@ -19,6 +19,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
+import real_headers  # noqa: E402
 from btrc.build import build  # noqa: E402
 from first_line import first_line  # noqa: E402
 from manifests import manifest  # noqa: E402
@@ -950,7 +951,8 @@ void main() {
             apple = ("macos", "ios", "ipados") if sys.platform == "darwin" and os.environ.get("SDKROOT") else ()
             for tgt in (*apple, "web"):
                 for label, pkg_dir in (("Crypto", crypto_copy), ("Net", net_copy)):
-                    res = build(pkg_dir, td / f"s_{label}_{tgt}", target=tgt, jobs=4, check_only=True)
+                    with real_headers.for_target(tgt, self):
+                        res = build(pkg_dir, td / f"s_{label}_{tgt}", target=tgt, jobs=4, check_only=True)
                     self.assertEqual(res.diagnostics, [], f"{label} target={tgt}: {res.diagnostics}")
             win_sdk = native_sysroot("windows", td / "win_sdk")
             if win_sdk is None:

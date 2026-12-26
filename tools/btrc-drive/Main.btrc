@@ -9,6 +9,7 @@ import Library.Core.Time.Stopwatch;
 import Library.Core.Time.Clock;
 import Library.Geometry.Rect;
 import Library.Net.RPCReader;
+import Library.Net.UnixSocket;
 import Library.System.Directory;
 import Library.System.Env;
 import Library.System.File;
@@ -263,7 +264,6 @@ DriverClient connectManagedApp(ChildProcess child, string appBin, string sockPat
 		Clock.sleepMillis(sleepMs);
 		sleepMs = nextPollSleepMs(sleepMs);
 	}
-	throw StateError(f"timed out waiting {timeoutMs}ms for driver socket '{sockPath}'");
 }
 
 JSONValue runManagedApp(string appBin, Vector<string> appArgs, CUJScript? script, string? flagSock, i32 timeoutMs) {
@@ -289,6 +289,7 @@ JSONValue runManagedApp(string appBin, Vector<string> appArgs, CUJScript? script
 		sockPath = Path.join(dir, "s.sock");
 	}
 	try {
+		validateUnixSocketPath(sockPath);
 		ChildProcess child = spawnManagedApp(appBin, appArgs, sockPath);
 		try {
 			DriverClient client = connectManagedApp(child, appBin, sockPath, timeoutMs);

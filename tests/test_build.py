@@ -84,7 +84,10 @@ class Workspace:
                      target=target or self.target, profile=profile)
 
     def write(self, name: str, text: str) -> None:
-        (self.package / name).write_text(text)
+        """The file has the new text at once: a program that looks at it meanwhile never finds it empty."""
+        made = self.package.parent / "written.btrc"
+        made.write_text(text)
+        os.replace(made, self.package / name)
 
     def add(self, name: str, declared: str, **modules: str) -> None:
         """Writes a package beside the workspace's own, or adds to one that is there: its package

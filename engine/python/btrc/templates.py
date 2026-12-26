@@ -28,7 +28,7 @@ from .symbol_table import CheckError, Word
 LAYOUT = ("module", "includes", "definitions")  # the slots of a @file layout that aren't sections
 BUILT_IN = ("value", "n", "enclosing", "before", "cleanup", "unwind", "expr", "ret", "check", "after", "env", "cell",
             "params", "fields", "drops", "visits", "envParams", "inits", "captureArgs", "line", "name",
-            "lent", "calls", "made", *layout.LAYOUT_SLOTS)
+            "lent", "calls", "made", "final", *layout.LAYOUT_SLOTS)
 AROUND = ("before", "after")  # a core feature's templates for a line before the statement it is in, and one after
 OF_TYPE = ("name", "value", "n", "stride", "align")  # and those of a template of a generic type
 WRITTEN = ("spelled", "identifier")  # and what every type has besides its named templates
@@ -143,7 +143,9 @@ class Target:
         self.probe, self.probe_ext = ("", "") if probe is None else (probe.text(), probe.named.get("extension") or "")
         if not isinstance(self.probe_ext, str):
             raise LanguageError(f"{probe.where}: @probe `extension` must be a string")
-        self.processor_probe = str(probe.named.get("processor", "")) if probe is not None else ""
+        self.processor_probe, self.compiler = ("", "") if probe is None else (
+            str(probe.named.get(name, "")) for name in ("processor", "compiler"))
+        self.compiler = self.compiler.replace("{system}", meta.system().lower())
         self.processors = [row.named["processor"] for row in declaration.all("predefined") if "processor" in row.named]
         fmt = optional_only(declaration, "format")
         if fmt is not None and not fmt.words():

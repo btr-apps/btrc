@@ -9,6 +9,8 @@ PlatformError noChildren(string operation, string program = "") {
 class PlatformChildPipe {
 	PlatformChildPipe(bool isInput) {}
 
+	@noThrow void closeChildEnd() {}
+
 	@send i64 read(MemoryRange<u8> buffer) {
 		throw noChildren("ChildPipe.read");
 	}

@@ -79,9 +79,9 @@ symbols = [
 	"UIApplicationWillTerminateNotification", "UIApplication.supportsMultipleScenes",
 	"UIApplication.requestSceneSessionActivation:userActivity:options:errorHandler:", "UIContentSizeCategoryDidChangeNotification", "UIKeyboardWillChangeFrameNotification", "UIKeyboardFrameEndUserInfoKey",
 	"UIScene.setTitle:", "UIWindowScene.screen",
-	"UIScreen.maximumFramesPerSecond", "UIScreen.nativeScale",
+	"UIScreen.maximumFramesPerSecond", "UIScreen.nativeScale", "UIScreen.coordinateSpace",
 	"UIWindow.alloc", "UIWindow.new", "UIWindow.initWithWindowScene:", "UIWindow.setRootViewController:", "UIWindow.rootViewController",
-	"UIWindow.makeKeyAndVisible", "UIWindow.convertRect:fromWindow:", "UIWindow.windowScene", "UIWindow.setWindowScene:",
+	"UIWindow.makeKeyAndVisible", "UICoordinateSpace.convertRect:fromCoordinateSpace:", "UIWindow.windowScene", "UIWindow.setWindowScene:",
 	"UIViewController.setView:", "UIViewController.view", "UIViewController.new",
 	"UIViewController.presentViewController:animated:completion:", "UIViewController.dismissViewControllerAnimated:completion:",
 	"UIViewController.presentedViewController", "UIViewController.setModalPresentationStyle:",
@@ -208,7 +208,7 @@ ObjcClass = { types = ["Class"], ownership = "borrowed" }
 UIView = { types = [
 	"UIResponder", "UIWindow", "UIView", "UIControl", "UIButton", "UILabel", "UITextField", "UISearchTextField", "UISlider",
 	"UISwitch", "UISegmentedControl", "UIProgressView", "UIImageView", "UIVisualEffectView", "UIScrollView",
-	"UITextInput", "UITextInputTraits", "UIContentSizeCategoryAdjusting", "UITableView", "UITableViewCell", "UITableViewHeaderFooterView",
+	"UITextInput", "UITextInputTraits", "UIContentSizeCategoryAdjusting", "UICoordinateSpace", "UITableView", "UITableViewCell", "UITableViewHeaderFooterView",
 ] }
 NSIndexPath = { types = ["NSIndexPath"] }
 UILayoutGuide = { types = ["UILayoutGuide"] }

@@ -66,8 +66,8 @@ class UIKitWindow {
 	private bool isLeft = false;
 	/// What an iPad calls if it keeps a window that should close.
 	private UIKitSceneRefused? refused = null;
-	/// How far the keyboard reaches into the window from below.
-	private f64 keyboard = 0.0;
+	/// Where the keyboard ends up on the display, or null before the first one.
+	private CGRect? keyboard = null;
 	/// The theme that the app has chosen for the window, or null while the window has that of the system.
 	private ThemeMode? chosen = null;
 	/// Whether the window has asked for its place on the display.
@@ -84,8 +84,8 @@ class UIKitWindow {
 		}
 		self.win = scene != null ? UIWindow_initWithWindowScene(made, scene) : made;
 		self.root = root;
-		self.tabKeys = tabCommands();
 		UIView_setBackgroundColor(root, UIColor_systemBackgroundColor());
+		self.tabKeys = tabCommands();
 		UIKitHost host = UIKitHost(() => {
 			@weak(self)?.tellChanged();
 		}, () => {
@@ -215,19 +215,31 @@ class UIKitWindow {
 	Insets safeArea {
 		get {
 			UIEdgeInsets area = hasGlass() ? UIView_edgeInsetsForLayoutRegion(self.win, UIViewLayoutRegion_safeAreaLayoutRegionWithCornerAdaptation(BELOW_CORNERS)) : UIView_safeAreaInsets(self.win);
-			return Insets(area.left, area.top, area.right, Math.max(area.bottom, self.keyboard));
+			return Insets(area.left, area.top, area.right, Math.max(area.bottom, self.covered));
+		}
+	}
+
+	/// How far the keyboard reaches into the window from below. The window of an iPad can be anywhere on the display. A keyboard that floats, or
+	/// that is small as next to a hardware keyboard, covers nothing on its way.
+	private f64 covered {
+		get {
+			CGRect? keyboard = self.keyboard;
+			UIWindowScene? scene = self.scene;
+			if (keyboard == null || scene == null) {
+				return 0.0;
+			}
+			CGRect here = UICoordinateSpace_convertRect_fromCoordinateSpace(self.win, keyboard, UIScreen_coordinateSpace(UIWindowScene_screen(scene)));
+			CGSize size = UIView_bounds(self.win).size;
+			bool isDocked = here.origin.y + here.size.height >= size.height && here.size.width >= size.width;
+			return isDocked ? Math.clamp(size.height - here.origin.y, 0.0, size.height) : 0.0;
 		}
 	}
 
 	/// Takes where the keyboard ends up, in the coordinates of the display.
 	void setKeyboard(CGRect frame) {
-		CGRect here = UIWindow_convertRect_fromWindow(self.win, frame, null);
-		CGSize size = UIView_bounds(self.win).size;
-		// A keyboard that floats, or that is small as next to a hardware keyboard, covers nothing on its way.
-		bool isDocked = here.origin.y + here.size.height >= size.height && here.size.width >= size.width;
-		f64 covered = isDocked ? Math.clamp(size.height - here.origin.y, 0.0, size.height) : 0.0;
-		if (covered != self.keyboard) {
-			self.keyboard = covered;
+		f64 before = self.covered;
+		self.keyboard = frame;
+		if (self.covered != before) {
 			self.tellChanged();
 		}
 	}

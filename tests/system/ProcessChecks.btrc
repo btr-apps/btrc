@@ -117,18 +117,17 @@ void checkWindowsRuns(Checks check, string own, string top) {
 	string beats = Path.join(top, "beats");
 	ChildProcess parent = Process.spawn(own, ["runs", "beat", beats]);
 	try {
-		for (i32 i = 0; i < 400 && !File.exists(beats); i += 1) {
-			Clock.sleepMillis(50);
-		}
+		check.that(soon(() => File.exists(beats) && File.info(beats).size > 0), "a program runs a child that writes");
 		parent.kill();
 		parent.wait();
 	} finally {
 		parent.close();
 	}
-	Clock.sleepMillis(1000);
-	i64 size = File.info(beats).size;
-	Clock.sleepMillis(1000);
-	check.that(size > 0 && File.info(beats).size == size, "a child ends with the program that ran it");
+	check.that(soon(() => {
+		i64 size = File.info(beats).size;
+		Clock.sleepMillis(1000);
+		return File.info(beats).size == size;
+	}), "a child ends with the program that ran it");
 }
 
 /// What the child wrote, byte by byte, and what isn't a program.
@@ -236,7 +235,7 @@ void checkStop(Checks check, string own) {
 			i64 began = Clock.monotonicMillis();
 			i32? none = waiting.waitFor(30);
 			i64 waited = Clock.monotonicMillis() - began;
-			check.that(none == null && waited >= 29 && waiting.waitFor(0) == null && waiting.waitFor(-1) == null, f"a child that runs has no exit code after {waited} ms");
+			check.that(none == null && waited >= 30 && waiting.waitFor(0) == null && waiting.waitFor(-1) == null, f"a child that runs has no exit code after {waited} ms");
 			if (round == 0) {
 				waiting.input.close();
 				check.that(waiting.waitFor(60000) == 0 && waiting.waitFor(0) == 0, "waiting ends with the child");
@@ -261,7 +260,40 @@ void checkStop(Checks check, string own) {
 	}
 }
 
-/// A child that this program talks to while it runs.
+/// The errors of a child: in the pipe of its output, in one of their own, or where those of this program go.
+void checkErrors(Checks check, string own) {
+	ChildProcess together = Process.spawn(own, ["both"], pipes = true, errors = ChildErrors.WithOutput);
+	try {
+		string all = "";
+		for (i64 i = 0; i < 3; i += 1) {
+			all += f"out {i}\nerror {i}\n";
+		}
+		string got = readFrom(together.output, all.length);
+		check.that(got == all && together.wait() == 0, f"output and errors in the order in which they were written: {got}");
+		check.that(together.output.read(MemoryRange.allocate<u8>(8)) == 0, "one pipe for both comes to its end");
+		try {
+			together.errors.close();
+			check.that(false, "one pipe for both has no second one");
+		} catch (StateError e) {
+			check.that(true, "one pipe for both has no second one");
+		}
+	} finally {
+		together.close();
+	}
+	ChildProcess apart = Process.spawn(own, ["both"], pipes = true, errors = ChildErrors.Piped);
+	try {
+		string output = readFrom(apart.output, 18);
+		string errors = readFrom(apart.errors, 24);
+		check.that(output == "out 0\nout 1\nout 2\n" && errors == "error 0\nerror 1\nerror 2\n", f"each in its own pipe: {output} {errors}");
+		check.that(apart.errors.read(MemoryRange.allocate<u8>(8)) == 0 && apart.wait() == 0, "the pipe of the errors comes to its end");
+	} finally {
+		apart.close();
+	}
+	check.refuses("errors in a pipe without pipes", () => {
+		Process.spawn(own, ["both"], errors = ChildErrors.Piped).close();
+	});
+}
+
 /// What a child reads and writes with `Stdio.stream()`: a cut character comes back at once, and bytes that are no UTF-8 stay as they are.
 void checkStream(Checks check, string own) {
 	ChildProcess echo = Process.spawn(own, ["echo"], pipes = true);
@@ -418,6 +450,7 @@ public void checkProcesses(Checks check, string own, string top) {
 	checkPipes(check, own);
 	checkStop(check, own);
 	checkStream(check, own);
+	checkErrors(check, own);
 
 	i64 began = Clock.monotonicNanos();
 	check.kind(ErrorKind.TimedOut, "deadline", () => {

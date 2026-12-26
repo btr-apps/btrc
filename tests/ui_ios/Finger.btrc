@@ -66,7 +66,7 @@ struct SeenText {
 }
 
 struct Finger {
-	private const UIView window;
+	const UIView window;
 
 	Finger() {
 		UIView? window = UIApplication_keyWindow(UIApplication_sharedApplication());
@@ -104,6 +104,15 @@ struct Finger {
 			return view;
 		}
 		throw StateError(f"there's no control '{spoken}'");
+	}
+
+	UIView labelOf(string words) {
+		for view in self.views {
+			if (class_getName(object_getClass(view)) == "UILabel" && textFromUIKit(UILabel_text(view)) == words) {
+				return view;
+			}
+		}
+		throw StateError(f"there's no label '{words}'");
 	}
 
 	void press(string button) {
@@ -264,12 +273,8 @@ struct Finger {
 
 	/// How far below the top of the window the middle of the label `text` is.
 	f64 middleOf(string text) {
-		for view in self.views {
-			if (class_getName(object_getClass(view)) == "UILabel" && textFromUIKit(UILabel_text(view)) == text) {
-				return self.topOf(view) + UIView_bounds(view).size.height / 2.0;
-			}
-		}
-		throw StateError(f"there's no label '{text}'");
+		UIView label = self.labelOf(text);
+		return self.topOf(label) + UIView_bounds(label).size.height / 2.0;
 	}
 
 	/// How wide the window is.

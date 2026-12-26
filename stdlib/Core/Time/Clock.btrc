@@ -10,8 +10,11 @@ public class Clock {
 	/// Nanoseconds since 1970, or on the clock that nobody can set.
 	@noThrow @realtime @native static i64 read(bool since1970);
 
-	/// Sleeps for about `nanos`, which is more than 0. It can end early.
-	@noThrow @blocking(threadWait) @native static void pause(i64 nanos);
+	/// Sleeps for about `nanos`, which is more than 0, on a cell that nobody wakes. It can end early.
+	@noThrow private static void pause(i64 nanos) {
+		AtomicCell<i32> nobody = @cell(i32(0));
+		Thread.wait(nobody, 0, nanos);
+	}
 
 	/// Nanoseconds on a clock that nobody can set. It stands still while the machine sleeps, as the times of sound and display do, but
 	/// goes on during that on Windows and in a browser.

@@ -45,6 +45,7 @@ public class VulkanBackend implements IGPUBackend {
 		table.features.vertexStorageWrites = gpu.limits.vertexStorageWrites;
 		table.features.pixelStorageWrites = gpu.limits.pixelStorageWrites;
 		table.features.preservesNaN = (gpu.limits.floatModes & floatModeBit(SPV_MODE_SIGNED_ZERO_INF_NAN_PRESERVE, 32)) != 0;
+		table.loss.reader = queue;
 		self.resources = table;
 		self.objects = objects;
 		self.submits = queue;
@@ -64,11 +65,13 @@ public class VulkanBackend implements IGPUBackend {
 	@realtime public GPUResourceTable resources { get; private set; }
 	public GPUFormatSupport formatSupport(GPUFormat format) {
 		self.requireOpen();
-		return vkFormatSupport(self.gpu.physical, format);
+		return vkFormatSupport(self.gpu, format);
 	}
 	@inline public GPUAdapterInfo adapterInfo { get => self.gpu.info; }
 	@realtime public bool isClosed { get; private set; } = false;
 	@realtime public GPUCounts executed { get; private set; } = GPUCounts();
+	@inline @realtime public GPUCounts added { get => self.zeroFills + GPUCounts(copies = self.submits.addedCopies + self.submits.sync.filledBuffers); }
+	GPUCounts zeroFills = GPUCounts();
 
 	private void requireOpen() {
 		if (self.isClosed) {
@@ -79,7 +82,12 @@ public class VulkanBackend implements IGPUBackend {
 	public Handle<GPUBuffer> createBuffer(i64 byteLength, i64 alignedByteLength, u32 usage, string label) {
 		self.requireOpen();
 		VkBufferEntry entry = createVkBuffer(self.gpu.memory, byteLength, alignedByteLength, usage);
-		entry.clear();
+		try {
+			entry.start();
+		} catch (IError err) {
+			VkRetired.ofBuffer(0, entry).destroy(self.gpu.memory);
+			throw err;
+		}
 		Handle<GPUBuffer> id = self.resources.addBuffer(byteLength, usage);
 		self.objects.buffers[id] = entry;
 		return id;
@@ -87,21 +95,38 @@ public class VulkanBackend implements IGPUBackend {
 
 	public void writeBufferBytes(Handle<GPUBuffer> bufferId, i64 at, const MemoryRange<u8> src) {
 		self.requireOpen();
-		self.objects.buffer(bufferId).write(at, src);
+		if (self.objects.buffer(bufferId).mapped == null) {
+			self.submits.stage(self.objects.buffer(bufferId), at, src);
+		} else {
+			self.reachable(bufferId, at == 0 ? src.length : 0).write(at, src);
+		}
 	}
 
 	public MemoryRange<u8>? mappedBytes(Handle<GPUBuffer> bufferId) {
 		self.requireOpen();
-		return self.objects.buffer(bufferId).bytes();
+		return self.objects.buffer(bufferId).mapped == null ? null : self.reachable(bufferId, 0).bytes();
+	}
+
+	/// A buffer for the CPU to use, of which it writes the first `written` bytes at once. The others have their zeros by
+	/// then: from the CPU, or from the first submission that used the buffer, and only then this waits.
+	private VkBufferEntry reachable(Handle<GPUBuffer> bufferId, i64 written) {
+		VkBufferEntry entry = self.objects.buffer(bufferId);
+		if (entry.sync.unfilled != null) {
+			entry.clearFrom(written);
+		} else if (entry.sync.filledSerial > self.submits.finishedSerial) {
+			self.submits.waitForSerial(entry.sync.filledSerial);
+		}
+		return entry;
 	}
 
 	public void readBufferInto(Handle<GPUBuffer> bufferId, i64 at, MemoryRange<u8> dst) {
 		self.requireOpen();
-		VkBufferEntry buf = self.objects.buffer(bufferId);
 		if (dst.isEmpty) {
 			return;
 		}
-		if (buf.cached || dst.length <= VK_DIRECT_READ_BYTES) {
+		VkBufferEntry buf = self.objects.buffer(bufferId);
+		if (buf.mapped != null && (buf.cached || dst.length <= VK_DIRECT_READ_BYTES)) {
+			self.reachable(bufferId, 0);
 			self.submits.waitForSerial(buf.sync.lastSerial);
 			buf.read(at, dst);
 			return;
@@ -113,6 +138,7 @@ public class VulkanBackend implements IGPUBackend {
 			try {
 				self.encoder.copy.bufferToBuffer(slot.commands, buf, at, staging, 0, dst.length);
 				self.submits.submit(slot, 0, null);
+				self.submits.addedCopies += 1;
 			} catch (IError err) {
 				self.submits.abandon();
 				throw err;
@@ -144,7 +170,7 @@ public class VulkanBackend implements IGPUBackend {
 		self.requireOpen();
 		var (mips, sampleBytes) = buildMipChain(desc.width, desc.height, desc.depthOrArrayLayers, desc.mipLevels, desc.format, rowPitchAlignment, desc.dimension);
 		i64 totalBytes = checkedTextureBytes(sampleBytes, desc.sampleCount, maxMemoryBytes);
-		VkTextureEntry entry = createVkTexture(self.gpu.physical, self.gpu.memory, desc, mips);
+		VkTextureEntry entry = createVkTexture(self.gpu, desc, mips);
 		Handle<GPUTexture> id = self.resources.addTexture(desc);
 		self.objects.textures[id] = entry;
 		return (id, totalBytes);
@@ -182,6 +208,7 @@ public class VulkanBackend implements IGPUBackend {
 					self.encoder.copy.textureToBuffer(slot.commands, tex, VK_IMAGE_ASPECT_STENCIL_BIT, whole, staging, BufferRows(Handle<GPUBuffer>(), firstBytes, i64(width)));
 				}
 				self.submits.submit(slot, 0, null);
+				self.submits.addedCopies += both ? 2 : 1;
 			} catch (IError err) {
 				self.submits.abandon();
 				throw err;
@@ -195,9 +222,11 @@ public class VulkanBackend implements IGPUBackend {
 			return copied;
 		}
 		MemoryRange<u8> out = MemoryRange.allocate<u8>(mip.byteSize);
+		bool isFloat = tex.nativeFormat != vulkanFormat(tex.format);
 		for (i64 y = 0; y < i64(height); y += 1) {
 			for (i64 x = 0; x < i64(width); x += 1) {
-				writeDepthStencil(out, y * mip.rowPitch + x * i64(bytesPerPixel(tex.format)), tex.format, Bytes.readU32LE(copied, y * pitch + x * 4), copied[firstBytes + y * i64(width) + x]);
+				u32 depth = Bytes.readU32LE(copied, y * pitch + x * 4);
+				writeDepthStencil(out, y * mip.rowPitch + x * i64(bytesPerPixel(tex.format)), tex.format, isFloat ? depth24(depth) : depth, copied[firstBytes + y * i64(width) + x]);
 			}
 		}
 		return out;
@@ -217,7 +246,7 @@ public class VulkanBackend implements IGPUBackend {
 	public Handle<GPUSampler> createSampler(SamplerDesc desc) {
 		self.requireOpen();
 		VkSampler made = buildVkSampler(self.gpu.device, desc, self.gpu.limits.maxAnisotropy);
-		Handle<GPUSampler> id = self.resources.addSampler();
+		Handle<GPUSampler> id = self.resources.addSampler(desc);
 		self.objects.samplers[id] = made;
 		return id;
 	}
@@ -285,7 +314,7 @@ public class VulkanBackend implements IGPUBackend {
 	/// Creates a swapchain for `surface`, which was made with this backend's `instance` and stays the caller's:
 	/// close the swapchain, then destroy the surface, then close the device.
 	public IGPUSwapchain createSurfaceSwapchain(SwapchainDesc desc, VkSurfaceKHR surface) {
-		return self.openSwapchain(desc, surface);
+		return self.resources.loss.asking(self.openSwapchain(desc, surface));
 	}
 
 	private IGPUSwapchain openSwapchain(SwapchainDesc desc, VkSurfaceKHR? surface) {
@@ -294,18 +323,20 @@ public class VulkanBackend implements IGPUBackend {
 	}
 
 	/// The submission also hands the image of `frame` to the display, so `present` has nothing left to submit.
-	public void submitCommandBuffer(GPUCommandBuffer cmdBuf, i64 fenceTicket, SwapchainFrame? frame) {
+	public void submitCommandBuffer(GPUCommandBuffer cmdBuf, i64 fenceTicket, SwapchainFrame? frame, GPUCommandBuffer? zeros) {
 		self.requireOpen();
 		VulkanSwapchainState? target = frame == null ? null : self.objects.swapchains[frame.textureId];
 		VkSubmitSlot slot = self.submits.begin();
 		try {
-			GPUCounts counts = self.encoder.encode(slot, cmdBuf);
+			GPUCounts filling = zeros == null ? GPUCounts() : self.encoder.encode(slot, zeros);
+			GPUCounts counts = self.encoder.encode(slot, cmdBuf, isMore = zeros != null);
 			VkSemaphore? rendered = null;
 			if (target != null && frame != null) {
 				rendered = target.recordHandover(slot.commands, frame);
 			}
 			self.submits.submit(slot, fenceTicket, rendered);
 			self.executed += counts;
+			self.zeroFills += filling;
 		} catch (IError err) {
 			self.submits.abandon();
 			throw err;
@@ -345,6 +376,7 @@ public class VulkanBackend implements IGPUBackend {
 		for swapchain in self.objects.swapchains.slots {
 			swapchain?.close();
 		}
+		self.resources.loss.reader = null;
 		self.isClosed = true;
 		self.objects.closed = true;
 		if (!self.submits.waitForEnd()) {
