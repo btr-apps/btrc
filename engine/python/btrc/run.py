@@ -140,10 +140,6 @@ class Run:
         return (f"there's no executable C compiler '{custom}' (from BTRC_CC)" if custom
                 else "there's no C compiler named cc on the PATH")
 
-    def setup(self) -> str:
-        """Loads the language here, and returns the Python a worker runs first to load it there."""
-        raise NotImplementedError
-
     def rules(self) -> dict:
         return {"files": lambda root: leaf(self.listing.get(root, [])),
                 # With links resolved: another checkout of the compiler has the standard library somewhere else.
@@ -256,11 +252,6 @@ class Run:
     def find(self, action: str) -> bytes | None:
         self.engine.use(self.engine.current, action)
         return self.store.find(action)
-
-    def put(self, action: str, data: bytes) -> None:
-        self.engine.use(self.engine.current, action)
-        self.store.write_entry(action, data)
-        self.store.keep(action, data)
 
     def write(self, path: str, data: bytes, executable: bool = False) -> None:
         """Writes a build output unless the file already has those bytes, and records which node wrote it."""
