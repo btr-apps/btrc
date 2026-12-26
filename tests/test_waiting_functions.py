@@ -31,7 +31,7 @@ DOES_NOT_WAIT = """
     posix_spawnattr_init posix_spawnattr_destroy posix_spawnattr_setflags
     socket bind listen shutdown setsockopt getsockopt getsockname getpeername freeaddrinfo gai_strerror ioctlsocket
     WSAStartup WSACleanup
-    arc4random_buf BCryptGenRandom WebCrypto.getRandomValues
+    arc4random_buf BCryptGenRandom Crypto.getRandomValues
     proc_listallpids proc_pidinfo proc_pidfdinfo task_self_trap mach_port_deallocate task_info _NSGetExecutablePath
 
     GetFullPathNameW GetSystemDirectoryW GetTempPathW GetCurrentDirectoryW GetModuleFileNameW GetFileType SetFilePointerEx
