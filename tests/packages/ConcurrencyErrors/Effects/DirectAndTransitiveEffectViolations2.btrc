@@ -1,4 +1,4 @@
-//! Moved from test_effects.Effects.
+//! @noThrow, @realtime, @dsp, @alloc, @ui, @blocking, @allocates, @arenaAllocates, @requires, @ensures.
 
 @noThrow
 i64 bad(i64 a, i64 b) {

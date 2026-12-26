@@ -1,4 +1,4 @@
-//! Moved from test_strings.Strings.
+//! Strings and string literals: UTF-8 bytes, escaping, optionals and prelude resolution.
 
 void aCharacterByItsNumber6() {
 	Console.print("a\d"); // 18: error E0001: '\d' isn't an escape: a backslash is written '\\', and a character by its number '\u{41}'

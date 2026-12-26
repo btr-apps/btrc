@@ -1,4 +1,4 @@
-//! Moved from test_hardware_layouts.HardwareProviderTests.
+//! What `Library.Hardware` reads from a device: gamepad layouts, HID usages, and systems without devices.
 
 import Library.Core.Bytes.Hex;
 import Library.Hardware.Backends.HardwareHost;

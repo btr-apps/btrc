@@ -1,4 +1,4 @@
-//! Moved from test_strings.Strings.
+//! Strings and string literals: UTF-8 bytes, escaping, optionals and prelude resolution.
 
 void aCharacterByItsNumber1() {
 	Console.print("\u{110000}"); // 17: error E0001: '\u{110000}' isn't an escape: there's no character with this number

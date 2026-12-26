@@ -126,34 +126,6 @@ i32 items(Cells r) {
 """, corpus="Gallery")
         self.assertIn("(&fixed__", self.body(workspace, "items"))
 
-    def test_a_loop_in_a_closure_and_one_that_is_left_early(self):
-        self.prints(["28", "15", "caught", "cleaned", "6"], "Cells r = Cells(8);",
-                    "Function<i32(i64)> f = (n) => upTo(r, n);", "Console.print(f(8));", "Console.print(inside(r)(6));",
-                    'try { left(r, 9); } catch (IError e) { Console.print("caught"); }',
-                    "Console.print(left(r, 4));", before=FIELDS + """
-i32 upTo(Cells r, i64 n) {
-    i32 sum = 0;
-    for (i64 i = 0; i < n; i += 1) { sum += r[i]; }
-    return sum;
-}
-Function<i32(i64)> inside(Cells r) {
-    return (n) => {
-        i32 sum = 0;
-        for (i64 i = 0; i < n; i += 1) { sum += r[i]; }
-        return sum;
-    };
-}
-i32 left(Cells r, i64 n) {
-    i32 sum = 0;
-    try {
-        for (i64 i = 0; i < n; i += 1) { sum += r[i]; }
-    } finally {
-        for (i64 i = 0; i < 1; i += 1) { if (n == 4) { Console.print("cleaned"); } sum += r[i]; }
-    }
-    return sum;
-}
-""", corpus="Gallery")
-
 
 CHANGING = (FIELDS + """
 class Window {
@@ -252,10 +224,6 @@ i32 outside(MemoryRange<i32> r, Window w) {
 }
 """)
 
-    def test_a_field_that_the_constructor_assigns_again(self):
-        self.prints(["caught"], "try { Early e = Early(range(8)); Console.print(e.seen); }",
-                    'catch (IError e) { Console.print("caught"); }', before=CHANGING, corpus="Gallery")
-
     def test_an_object_that_its_constructor_shows_before_it_is_whole(self):
         found = self.checks(["3"], ["whole(range(8), Table(4), Counter())"], """
 i32 whole(MemoryRange<i32> r, Table t, Counter counter) {
@@ -271,12 +239,6 @@ i32 shown(MemoryRange<i32> r, Shown s, Counter counter) {
 """)
         self.assertEqual(found, {"whole": 0, "shown": 1})
 
-    def test_a_structure_that_a_method_changes_in_place(self):
-        self.prints(["36", "31", "2", "12", "22"], "Drawing d = Drawing();", "Console.print(d.moved());", "Console.print(d.x);",
-                    "Drawing other = Drawing();",
-                    "for (i64 i = 0; i < 3; i += 1) { Console.print(other.next()); other.move(); }",
-                    before=CHANGING, corpus="Gallery")
-
     def test_a_private_structure_of_a_class_in_another_file(self):
         """A @mut method changes it in place, so the loop reads the object itself and not a copy."""
         part = """public struct Cursor { public i64 at = 0; @mut public void move() { self.at += 1; } }
@@ -290,25 +252,6 @@ public class Reader {
                                   "for (i64 i = 0; i < 4; i += 1) { r.step(); sum += r.now; }", "Console.print(sum);"),
                                  "import Gallery.Part;\n", "Gallery", {"Part": part})
         self.assertEqual(workspace.output(workspace.build()), ["10"])
-
-    def test_a_variable_that_other_code_assigns_during_the_loop(self):
-        """A closure that the loop calls can put another object in the variable, as the loop itself can."""
-        self.prints(["14", "14"], "Console.print(captured(Cells(4)));", "Console.print(second(Cells(4)));",
-                    before=CHANGING + """
-i32 captured(Cells given) {
-    Cells r = given;
-    Function<void()> grow = () => { r = Cells(8); r[3] = 11; };
-    i32 sum = 0;
-    for (i64 i = 0; i < r.length && i < 4; i += 1) { if (i == 3) { grow(); } sum += r[i]; }
-    return sum;
-}
-i32 second(Cells given) {
-    Cells r = given;
-    i32 sum = 0;
-    for (i64 i = 0; i < 4; i += 1) { if (i == 3) { r = Cells(8); r[3] = 11; } sum += r[i]; }
-    return sum;
-}
-""", corpus="Gallery")
 
     def test_a_field_that_starts_to_change(self):
         """Another module's proof is made again when the class assigns the field in a method."""

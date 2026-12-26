@@ -1,4 +1,5 @@
-//! Moved from test_structs.Structs.
+//! Value `struct`s, `@align(N)`, `@derives`, `MemoryRange`/lock-free rings, interface devirtualization, Salsa invalidation, and by-value
+//! C/ObjC struct FFI.
 
 struct S { i64 x; @mut void bad() { var f = () => self.x; f(); } } // 45: error E0108: can't capture mutable 'self' in a closure; copy it into a variable first
 
