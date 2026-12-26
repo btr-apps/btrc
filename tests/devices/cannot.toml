@@ -105,6 +105,13 @@ tests = [
 
 [[cannot]]
 why = "looks at this computer: at the C of a build for it, or at its C compiler"
+on = ["iphone", "android-10", "windows", "linux-arm64", "linux-arm64-glibc", "chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
+tests = [
+	"tests.test_crypto_stack.TestTheAddressSanitizer.test_it_finds_nothing",
+]
+
+[[cannot]]
+why = "looks at this computer: at the C of a build for it, or at its C compiler"
 on = ["windows", "linux-arm64", "linux-arm64-glibc"]
 tests = [
 	"tests.test_core_bytes.Ranges.test_a_big_endian_processor_is_refused",
