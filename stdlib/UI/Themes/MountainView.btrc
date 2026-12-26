@@ -21,6 +21,7 @@ const f64 ROUND = 1000.0;
 /// How strong the color of the content lies over its ground, and how strong it is at least where that would make a text too weak.
 const f64 HOVERED = 0.08;
 const f64 PRESSED = 0.10;
+const f64 DRAGGED = 0.16;
 const f64 LEAST_LAYER = 0.02;
 /// What is left of a disabled control: its content and its ground, both in the color of texts.
 const f64 DISABLED_CONTENT = 0.38;
@@ -29,10 +30,11 @@ const f64 SHADE = 0.32;
 
 /// How much wider a pressed button in a group gets, as a part of its width.
 const f64 PRESSED_WIDER = 0.15;
-/// How long the sign for waiting keeps a shape, in seconds, and how far it turns meanwhile: a quarter turn with each new shape, and one turn
-/// more in 4.666 seconds.
+/// How long the sign for waiting keeps a shape, in seconds, and how far it turns on with each new one. All the time it goes around once in
+/// 4.666 seconds besides.
 const f64 WAITING_BEAT = 0.65;
-const f64 WAITING_TURN = 90.0 + 360.0 * 0.65 / 4.666;
+const f64 WAITING_TURN = 90.0;
+const f64 WAITING_SPIN = 360.0 / 4.666;
 /// How small a menu, a dialog and a message begin.
 const f64 COMING = 0.8;
 
@@ -58,6 +60,8 @@ public class MountainView extends DrawnTheme {
 	/// And those for colors and opacity, which are 3800 and 1600 stiff.
 	private const Move fastColor = Move.on(Spring(0.10193, 0.0));
 	private const Move largeColor = Move.on(Spring(0.15708, 0.0));
+	/// How the layer of a pressed part spreads from the pointer.
+	private const Move ripple = Move.along(0.45, Curve.bezier(0.2, 0.0, 0.0, 1.0));
 
 	/// Two shadows for each level, one of a light that comes from somewhere and one of the light all around.
 	private const Vector<Shadow> level1 = [Shadow(1.0, 2.0, Color(0, 0, 0, 77)), Shadow(1.0, 3.0, Color(0, 0, 0, 38), spread = 1.0)];
@@ -84,6 +88,7 @@ public class MountainView extends DrawnTheme {
 		super();
 		self.symbols = MaterialSymbols();
 		self.hasTabs = true;
+		self.progressBeat = WAITING_BEAT;
 		// 24 points above the answers of a question, with the 8 that are always there.
 		self.answersAtEnd = true;
 		self.answersRoom = 16.0;
@@ -137,7 +142,7 @@ public class MountainView extends DrawnTheme {
 			case Piece.ProgressTrack, Piece.ProgressFill:
 				return part.isBusy ? Room(38.0, 0.0, width = 38.0) : Room(4.0, 0.0, between = 4.0);
 			case Piece.TrackEnd:
-				return Room(part.isBusy || part.isMeter || !part.isProgress && part.scale == Scale.Small ? 0.0 : 4.0, 0.0);
+				return Room(part.isMeter || !part.isProgress && part.scale == Scale.Small ? 0.0 : 4.0, 0.0);
 			case Piece.SegmentTrack:
 				return Room(40.0, 0.0, gap = 2.0);
 			case Piece.Segment:
@@ -145,11 +150,11 @@ public class MountainView extends DrawnTheme {
 			case Piece.Tab:
 				return Room(48.0, 16.0);
 			case Piece.TabMark:
-				return super.room(piece, part);
+				return Room(3.0, 16.0);
 			case Piece.ScrollThumb:
 				return Room(24.0, 2.0, width = part.isHovered || part.isPressed ? 8.0 : 4.0);
 			case Piece.Menu:
-				return Room(0.0, 4.0, gap = 0.0, across = 4.0, width = 112.0);
+				return Room(0.0, 4.0, gap = 0.0, across = 4.0, width = 112.0, between = 2.0);
 			case Piece.MenuItem:
 				return Room(part.isTouched ? 48.0 : 44.0, 12.0, between = 4.0);
 			case Piece.Row:
@@ -318,21 +323,19 @@ public class MountainView extends DrawnTheme {
 		return self.on(part, ColorRole.SecondaryContainer, ColorRole.Primary, ROUND);
 	}
 
-	/// What is done is a wave that gets flat at both ends of the way, and a level is flat. While nobody knows how long it takes it's a small shape
-	/// that turns, and turns into the next one with every beat.
+	/// What is done is a wave that gets flat at both ends of the way, and a level is flat.
 	public override Look progressFill(Part part) {
 		Look look = self.on(part, ColorRole.Primary, ColorRole.OnPrimary, ROUND);
-		if (part.isBusy) {
-			look = look.shaped(self.waiting[part.beat % self.waiting.length]);
-			look.turn = f64(part.beat) * WAITING_TURN;
-		} else {
-			look.wave = Wave(40.0, !part.isMeter && part.value > 0.1 && part.value < 0.95 ? 3.0 : 0.0, 1.0);
-		}
+		look.wave = Wave(40.0, !part.isMeter && part.value > 0.1 && part.value < 0.95 ? 3.0 : 0.0, 1.0);
 		return look;
 	}
 
-	public override f64 beat(Piece piece, Part part) {
-		return piece == Piece.ProgressFill ? WAITING_BEAT : 0.0;
+	/// While nobody knows how long it takes it's a small shape that turns, and becomes the next one with every beat.
+	public override Look busyProgress(Part part) {
+		Look look = self.on(part, ColorRole.Primary, ColorRole.OnPrimary, ROUND).shaped(self.waiting[part.beat % self.waiting.length]);
+		look.turn = f64(part.beat) * WAITING_TURN;
+		look.spin = WAITING_SPIN;
+		return look;
 	}
 
 	/// There's no box around the choices: they are a group of buttons that are nearly joined.
@@ -348,21 +351,22 @@ public class MountainView extends DrawnTheme {
 		return self.withTouch(look.round(self.inRow(part, round, inner)), part);
 	}
 
-	/// The line below the chosen tab is as wide as its words.
 	public override Look tab(Part part) {
-		Look look = Look.bare(self.paint(part, part.isOn ? ColorRole.Primary : ColorRole.OnSurfaceVariant));
-		if (part.isOn) {
-			look = look.lined(Edge(self.paint(part, ColorRole.Primary), 3.0, span = EdgeSpan.Bottom, inset = 16.0));
-		}
-		return self.withTouch(look, part);
+		return self.withTouch(Look.bare(self.paint(part, part.isOn ? ColorRole.Primary : ColorRole.OnSurfaceVariant)), part);
+	}
+
+	/// A line as wide as the words of its tab, and round above.
+	public override Look tabMark(Part part) {
+		return self.usable(self.on(part, ColorRole.Primary, ColorRole.OnPrimary, 0.0).round(Corners(3.0, 3.0, 0.0, 0.0)), part);
 	}
 
 	public override Look scrollThumb(Part part) {
 		return self.on(part, ColorRole.Outline, ColorRole.OnSurface, ROUND);
 	}
 
+	/// Each section is a surface of its own. The corners where two of them meet are smaller.
 	public override Look menu(Part part) {
-		return self.on(part, ColorRole.SurfaceContainerLow, ColorRole.OnSurface, LARGE).shadowed(self.level2);
+		return self.on(part, ColorRole.SurfaceContainerLow, ColorRole.OnSurface, 0.0).round(self.inColumn(part, LARGE, SMALL)).shadowed(self.level2);
 	}
 
 	public override Look popover(Part part) {
@@ -457,7 +461,7 @@ public class MountainView extends DrawnTheme {
 		if (part.isBusy && piece == Piece.ProgressFill && change == Change.Form) {
 			return self.waitingForm;
 		}
-		bool isLarge = piece == Piece.Dialog || piece == Piece.Shade || piece == Piece.Message || piece == Piece.Tab || piece == Piece.Sidebar;
+		bool isLarge = piece == Piece.Dialog || piece == Piece.Shade || piece == Piece.Message || piece == Piece.Tab || piece == Piece.TabMark || piece == Piece.Sidebar;
 		switch (change) {
 			case Change.Place:
 				// What a person drags stays under the finger.
@@ -558,12 +562,12 @@ public class MountainView extends DrawnTheme {
 
 	/// `look` with what the pointer, the finger and the keys add: a layer in the color of what is on it, and a ring.
 	private Look withTouch(Look look, Part part) {
-		f64 strength = part.isPressed || part.isTarget ? PRESSED : part.isHovered ? HOVERED : 0.0;
+		f64 strength = part.isTarget ? DRAGGED : part.isPressed ? PRESSED : part.isHovered ? HOVERED : 0.0;
 		return self.usable(self.ringed(strength > 0.0 ? self.layered(look, part, strength) : look, part), part);
 	}
 
 	/// `look` under a layer of its text's color. The standard has the same strength everywhere, with which some of its own texts have less than
-	/// the contrast that it asks for. There the layer is as strong as they allow.
+	/// the contrast that it asks for. There the layer is as strong as they allow. That of a pressed part begins where the pointer is.
 	private Look layered(Look look, Part part, f64 strength) {
 		Color layer = look.text.from;
 		Color quiet = look.quiet.from || layer;
@@ -577,7 +581,10 @@ public class MountainView extends DrawnTheme {
 			}
 			left -= 0.01;
 		}
-		return look.tint(layer, left);
+		if (!part.isPressed || part.isTarget) {
+			return look.tint(layer, left);
+		}
+		return look.spreading(faded(layer, left), faded(layer, part.isHovered ? Math.min(left, HOVERED) : 0.0), Math.sqrt(part.width * part.width + part.height * part.height), self.ripple);
 	}
 
 	/// What a part without a ground stands on.

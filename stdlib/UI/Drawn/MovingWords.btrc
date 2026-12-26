@@ -3,7 +3,7 @@
 import Library.Fonts.{FontFace, GlyphOutline};
 import Library.Geometry.Rect;
 import Library.Image.Color;
-import Library.UI.Drawn.{ControlState, DrawnNode, PartRows};
+import Library.UI.Drawn.{Beats, ControlState, DrawnNode, PartRows};
 import Library.UI.Painter.DrawList;
 import Library.UI.Themes.{Appearance, DrawnTheme, Look, Move, Paint, Part, TextSetter};
 
@@ -144,12 +144,9 @@ bool isAfter(PlacedGlyph old, PlacedGlyph now, f64 x) {
 class MovingWords {
 	/// How long the window has been there, in seconds.
 	f64 clock = 0.0;
-	/// The slots of the labels whose words stand for work.
-	const Vector<i64> busy = [];
+	/// The labels whose words stand for work.
+	const Beats busy = Beats();
 	const Vector<WordChange> changes = [];
-	/// For how many seconds there have been some that stand for work, and how many seconds a beat of theirs has.
-	private f64 busyFor = 0.0;
-	private f64 length = 0.0;
 
 	MovingWords() {
 		for (i64 at = 0; at < MOST_WORD_CHANGES; at += 1) {
@@ -159,7 +156,7 @@ class MovingWords {
 
 	/// Forgets all labels.
 	void clear() {
-		self.busy.truncate(0);
+		self.busy.clear();
 		for change in self.changes {
 			change.slot = -1;
 		}
@@ -167,7 +164,7 @@ class MovingWords {
 
 	/// Forgets the label in `slot`.
 	void end(i64 slot) {
-		self.rest(slot);
+		self.busy.end(slot);
 		WordChange? change = self.changeOf(slot);
 		if (change != null) {
 			change.slot = -1;
@@ -184,20 +181,6 @@ class MovingWords {
 		return null;
 	}
 
-	/// Says that the words of the label in `slot` stand for work.
-	void work(i64 slot) {
-		self.rest(slot);
-		self.busy.push(slot);
-	}
-
-	/// Says that they don't, or not any more.
-	void rest(i64 slot) {
-		i64 at = self.busy.indexOf(slot);
-		if (at >= 0) {
-			self.busy.swapRemove(at);
-		}
-	}
-
 	/// Lets the label in `slot`, which is the part `row`, look as `asked` says: on what it lies, in which state, and in which color of its own, if it
 	/// has one. Then its look has nothing but that, and so has that of words that stand for work. Another one has the text of the part that it's on.
 	/// `color` is what the letters have in any case.
@@ -207,17 +190,17 @@ class MovingWords {
 		if (part.isBusy) {
 			part.width = words.width;
 			part.height = words.height;
-			part.beat = self.beat;
+			part.beat = self.busy.now;
 			Asked? before = parts.asked[row];
 			bool wasBusy = parts.lookOf[row] >= 0 && before != null && before.part.isBusy;
 			parts.asked[row] = Asked(asked.piece, part, OwnLook(text = color));
-			self.work(slot);
+			self.busy.begin(slot);
 			if (!wasBusy) {
 				parts.putWords(row, parts.appearance.busyWords(color, part), part);
 			}
 			return;
 		}
-		self.rest(slot);
+		self.busy.end(slot);
 		parts.asked[row] = null;
 		Color? named = asked.own.text;
 		if (named == null) {
@@ -226,18 +209,4 @@ class MovingWords {
 			parts.putWords(row, Look.bare(Paint.flat(named)), part);
 		}
 	}
-
-	/// Which beat it is of the words that stand for work.
-	i64 beat { get => self.length <= 0.0 ? 0 : i64(Math.floor(self.busyFor / self.length)); }
-
-	/// Hears that `seconds` have passed and that a beat is `length` long. Returns whether a new one has begun.
-	bool beatAfter(f64 seconds, f64 length) {
-		i64 before = self.beat;
-		self.length = length;
-		self.busyFor = self.busy.isEmpty ? 0.0 : self.busyFor + seconds;
-		return !self.busy.isEmpty && self.beat != before;
-	}
-
-	/// In how many seconds the next beat begins, or null if there's none.
-	f64? nextBeat { get => self.busy.isEmpty || self.length <= 0.0 ? null : self.length * (Math.floor(self.busyFor / self.length) + 1.0) - self.busyFor; }
 }

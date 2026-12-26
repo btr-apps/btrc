@@ -109,11 +109,11 @@ i64 difference(Color one, Color other) {
 	part.isBusy = true;
 	part.width = theme.room(Piece.ProgressFill, part).width;
 	part.height = part.width;
-	Expect.near(theme.beat(Piece.ProgressFill, part), 0.65, 1.0e-9);
+	Expect.near(theme.progressBeat, 0.65, 1.0e-9);
 	Vector<Shape> seen = [];
 	for (i64 beat = 0; beat < 7; beat += 1) {
 		part.beat = beat;
-		Shape? shape = theme.progressFill(part).shape;
+		Shape? shape = theme.look(Piece.ProgressFill, part).shape;
 		Expect.isTrue(shape != null);
 		if (shape != null) {
 			// Each is as large as fits: nowhere beyond the box, and at its edge somewhere.
@@ -127,5 +127,5 @@ i64 difference(Color one, Color other) {
 		}
 	}
 	part.beat = 7;
-	Expect.isTrue(theme.progressFill(part).shape === seen[0]);
+	Expect.isTrue(theme.look(Piece.ProgressFill, part).shape === seen[0]);
 }

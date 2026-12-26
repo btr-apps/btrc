@@ -364,6 +364,15 @@ void syncControlVisualProps(ViewTree tree, Handle<View> handle, ControlKind kind
 		if ((dirtyMask & PROP_BIT_PROGRESS) != 0) {
 			NSProgressIndicator_setDoubleValue(v, tree.progressOf(handle));
 		}
+		if ((dirtyMask & PROP_BIT_BUSY) != 0) {
+			bool isEndless = isBusy(tree, handle);
+			NSProgressIndicator_setIndeterminate(v, isEndless);
+			if (isEndless) {
+				NSProgressIndicator_startAnimation(v, null);
+			} else {
+				NSProgressIndicator_stopAnimation(v, null);
+			}
+		}
 	} else if (kind == ControlKind.LevelIndicator) {
 		if ((dirtyMask & (PROP_BIT_MIN_VALUE | PROP_BIT_MAX_VALUE)) != 0) {
 			f64 lo = tree.minValueOf(handle);

@@ -12,6 +12,8 @@ import Library.UI.View.View;
 const i64 SELECTION_PART = 1;
 const i64 CARET_PART = 2;
 const i64 MARK_PART = 3;
+/// The part of a progress bar that says how much is done.
+const i64 PROGRESS_PART = 1;
 
 /// How far a slider or a progress bar is, from 0 to 1.
 f64 shareOf(ViewTree tree, Handle<View> node) {
@@ -94,7 +96,7 @@ Piece pieceAt(ViewTree tree, Handle<View> node, i64 at, Piece? given = null) {
 		case ControlKind.Switch:
 			return at == 0 ? Piece.SwitchTrack : Piece.SwitchThumb;
 		case ControlKind.ProgressIndicator, ControlKind.LevelIndicator:
-			return at == 0 ? Piece.ProgressTrack : at == 1 ? Piece.ProgressFill : Piece.TrackEnd;
+			return at == 0 ? Piece.ProgressTrack : at == PROGRESS_PART ? Piece.ProgressFill : Piece.TrackEnd;
 		case ControlKind.Slider:
 			return at == 0 ? Piece.SliderTrack : at == 1 ? Piece.SliderFill : at == 2 ? Piece.TrackEnd : Piece.SliderThumb;
 		default:
@@ -157,6 +159,17 @@ Rect trackEndIn(Size size, f64 high, f64 begins, Appearance appearance, Part par
 	return Rect(x + (dot.height - side) / 2.0, (size.height - side) / 2.0, side, side);
 }
 
+/// Where `piece` of a progress bar lies in a control of `size` while nobody knows how much is done: in the middle, as wide as its room says or as
+/// the control. The dot at the end isn't there then, since there's no end.
+Rect placeWhileEndless(Piece piece, Size size, Appearance appearance, Part part) {
+	if (piece == Piece.TrackEnd) {
+		return Rect(size.width, size.height / 2.0, 0.0, 0.0);
+	}
+	Room room = appearance.room(piece, part);
+	f64 wide = room.width > 0.0 ? room.width : size.width;
+	return Rect((size.width - wide) / 2.0, (size.height - room.height) / 2.0, wide, room.height);
+}
+
 /// The same for a person who reads from the left.
 Rect placeFromStart(ViewTree tree, Handle<View> node, i64 at, Size size, Appearance appearance, Part part) {
 	f64 middle = size.height / 2.0;
@@ -188,6 +201,9 @@ Rect placeFromStart(ViewTree tree, Handle<View> node, i64 at, Size size, Appeara
 					return Rect(x, middle - thumb.height / 2.0, thumb.width, thumb.height);
 			}
 		case ControlKind.ProgressIndicator, ControlKind.LevelIndicator:
+			if (part.isBusy) {
+				return placeWhileEndless(pieceAt(tree, node, at), size, appearance, part);
+			}
 			f64 high = appearance.room(Piece.ProgressTrack, part).height;
 			f64 filled = size.width * shareOf(tree, node);
 			f64 between = appearance.room(Piece.ProgressFill, part).between;
