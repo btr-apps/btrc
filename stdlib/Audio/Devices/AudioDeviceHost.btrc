@@ -96,7 +96,15 @@ public class AudioDeviceHost {
 		if (self.seenVersion == null) {
 			self.seenVersion = self.backend.deviceVersion();
 		}
-		AudioStream stream = AudioStream(self.backend, config, callback, self.devices());
+		return self.kept(AudioStream(self.backend, config, callback, self.devices()));
+	}
+
+	/// A stream that has no device yet, and is `Failed` until `reconnect` or `update` finds what it needs.
+	AudioStream openLater(AudioStreamConfig config, @exclusive IAudioCallback callback) {
+		return self.kept(AudioStream(self.backend, config, callback, null));
+	}
+
+	private AudioStream kept(@closes AudioStream stream) {
 		try {
 			self.streams.push(WeakRef<AudioStream>(stream));
 		} catch (IError e) {
@@ -111,7 +119,8 @@ public class AudioDeviceHost {
 	/// stream, the first call only takes note of the devices.
 	///
 	/// It also moves the streams of this host: one on the default device goes to the new default, and one that lost its
-	/// device goes on when the device is back. Moving takes as long as opening the device. A stream keeps its rate and its
+	/// device goes on when the device is back. One with the least delay gets longer blocks if gaps keep coming. Moving takes as
+	/// long as opening the device. A stream keeps its rate and its
 	/// longest block; `AudioStream.conversions` says what is converted on the new device.
 	public bool update() {
 		i64 version = self.backend.deviceVersion();
@@ -126,7 +135,7 @@ public class AudioDeviceHost {
 		for reference in self.streams {
 			AudioStream? stream = reference.value;
 			if (stream != null) {
-				changed = stream.noteBlocks() || stream.isLost != stream.toldLoss || changed;
+				changed = stream.noteGaps() || stream.noteBlocks() || stream.isLost != stream.toldLoss || changed;
 				anyLost = anyLost || stream.isLost;
 			}
 		}
