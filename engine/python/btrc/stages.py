@@ -406,7 +406,7 @@ class Stages(Annotations, Constants, Run):
         tag = f"{module}.{label}" + (f"<{', '.join(types)}>" if types else "")
         read, retry, rules = {}, False, []
         while True:
-            prof_tpl = f"profile_{self.profile}" if self.profile in self.target.profile_templates else ""
+            prof_tpl = self.form if self.form in self.target.profile_templates else ""
             job = {**self.base, "module": module, "tree": tree, "own": own, "owner": owner,
                    "functions": functions, "types": shapes, "type_names": type_names,
                    "variables": {word: {**info, "const_value": values[word]} for word, info in variables.items()},

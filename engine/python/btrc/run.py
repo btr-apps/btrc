@@ -81,8 +81,9 @@ class Run:
             self.target_name = joined(self.target.name, self.inputs.processor)
             choice = str(self.language.surfaces["host"].all("surface")[0].named["compilerChoice"])
             self.watched[choice] = stamp_of(choice)  # `cc` can be a program that runs what this link leads to
-            # What a patch is for has read the headers already.
-            self.flags = self.target.flags_for("live" if self.profile == "patch" else self.profile)
+            # A patch has the files of the program that it's for, whose build has made most of them already.
+            profile = "live" if self.profile == "patch" else self.profile
+            self.flags, self.form = self.target.flags_for(profile), f"profile_{profile}"
             if self.flags is None:
                 raise BuildError("E0004", f"target '{self.target.name}' has no profile '{self.profile}'")
             if self.inputs.processor and self.inputs.processor not in self.target.processors:

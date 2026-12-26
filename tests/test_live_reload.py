@@ -6,6 +6,7 @@ From the repository root:
 
 import time
 import unittest
+from pathlib import Path
 
 from test_build import Workspace
 from tool_commands import LiveRun
@@ -49,6 +50,16 @@ public class Box<T> { public i64 number() { return NUMBER; } }
 public i64 step() { Base.count += 1; Base.seen.push(NUMBER); return Base.count * 10 + Base.seen.length; }
 public bool isChild(Base base) { i64 now = NUMBER; return now > 0 && (base as Child?) != null; }
 public i64 version() { return NUMBER; }
+"""
+# A class that extends one of the program's, has a static field, and has a list for a type that the program has none for.
+SQUARE = """import Gallery.Shape;
+
+public class Square extends Shape {
+	public static i64 count = 0;
+	private const Vector<u16> sides = [];
+	public Square(i64 side) { Square.count += 1; self.sides.push(u16(side)); }
+	public override i64 size() { return i64(self.sides[0]); }
+}
 """
 COUNTED = "public class Box { public i64 n = 0; }\npublic i64 version() { Box box = Box(); return box.n + %d; }\n"
 
@@ -114,6 +125,34 @@ class LiveReload(unittest.TestCase):
         ws.edit("LiveMod.btrc", "return twice(one());", "return twice(one()) + 2;")
         self.assertEqual(run.ended(), (0, "1\n2\n4\n", ""))
         self.assertNotIn("restart", run.names())
+        self.assertEqual([Path(file).name for file in run.events()[-1]["files"]], ["Gallery.LiveMod.c"])
+
+    def test_a_patch_brings_types(self):
+        """The next patches find what the first one made: the object, its type and the static field."""
+        def step(body: str) -> str:
+            return f"import Gallery.{{Shape, Square}};\n\npublic i64 step(Vector<Shape> made) {{\n{body}\n}}\n"
+
+        ws = Workspace(self, "Gallery")
+        ws.write("Shape.btrc", "public class Shape { public i64 size() { return 1; } }\n")
+        ws.write("Look.btrc", "import Gallery.Shape;\n\npublic i64 look(Vector<Shape> made) { return made.isEmpty ? 0 : made[0].size(); }\n")
+        ws.write("LiveMod.btrc", step("\treturn 1;").replace("{Shape, Square}", "Shape"))
+        ws.main("Vector<Shape> made = [];", 'string last = "";', "i64 now = 0;", "while (now < 200) {", "\tnow = step(made);",
+                '\tstring text = f"{now} {look(made)}";', "\tif (text != last) { Console.print(text); }", "\tlast = text;", "}",
+                before="import Gallery.{LiveMod, Look, Shape};\n\n")
+        run, printed = LiveRun(self, ws.package, ws.language), "1 0\n"
+        run.until(lambda: run.output.read_text() == printed)
+        ws.write("Square.btrc", SQUARE)
+        for name, code, line in (
+                ("LiveMod", step("\tif (made.isEmpty) { made.push(Square(3)); }\n\treturn 30 + Square.count;"), "31 3"),
+                ("LiveMod", step("\tSquare? square = made[0] as Square?;\n\treturn square == null ? 0 : 100 + Square.count;"), "101 3"),
+                ("Square", SQUARE.replace("[0]);", "[0]) + 1;"), "101 4"),
+                ("LiveMod", step("\treturn 200 + Square.count;"), "201 4")):
+            ws.write(f"{name}.btrc", code)
+            printed += f"{line}\n"
+            run.until(lambda: run.output.read_text().endswith(f"{line}\n"))
+        self.assertEqual(run.ended()[0], 0)
+        self.assertNotIn("restart", run.names())
+        self.assertEqual(run.output.read_text(), printed)
 
     def test_an_edit_of_what_a_type_is_starts_the_program_again(self):
         for edit, old, new in (
@@ -124,8 +163,6 @@ class LiveReload(unittest.TestCase):
                 ("a function that calls something now", "i64 plain() { return 1; }", "i64 plain() { return seven(); }"),
                 ("another value of a constant", "2 * 4", "2 * 5"),
                 ("what is done when an object ends", "public bool wide", "~Window() { self.size = 0; } public bool wide"),
-                ("a type that the program doesn't have", "return false;", "Late late = Late(); return late.is; } class Late { public bool is = false;"),
-                ("a generic type for another type", "return false;", "Vector<u16> late = []; return late.length > 0;"),
                 ("what a constructor does", "self.size = size; }", "self.size = size; self.list.push(5); self.list.pop(); }"),
                 ("a field's value at the start", "= [1, 2, 3, 4]", "= [4, 3, 2, 1]"),
                 ("another parameter", "open(Window window)", "open(Window window, i64 at = 0)")):
@@ -186,11 +223,10 @@ class LiveReload(unittest.TestCase):
         ws.write("LiveMod.btrc", code("First", 1))
         ws.main("i64 last = 0;", "while (last < 4) {", "\ti64 now = version();", "\tif (now != last) { Console.print(now); }",
                 "\tlast = now;", "}", before="import Gallery.LiveMod;\n\n")
-        run, again = LiveRun(self, ws.package, ws.language), ["restart", "start"]
-        done = ["start", *again]  # a patch can't bring a class that the program doesn't have
+        run, done = LiveRun(self, ws.package, ws.language), ["start", "patch"]
         run.until(lambda: run.output.read_text() == "1\n")
         ws.write("LiveMod.btrc", code("Second", 2))
-        for size, wrong, right, then in ((3, "First", "Second", ["patch"]), (4, "Second", "First", again)):
+        for size, wrong, right in ((3, "First", "Second"), (4, "Second", "First")):
             run.until_events(*done)
             time.sleep(0.2)
             ws.write("LiveMod.btrc", code(wrong, size) + "public i64 wrong() { return true; }\n")
@@ -199,11 +235,9 @@ class LiveReload(unittest.TestCase):
             self.assertIn("error E0103", said)
             time.sleep(0.2)
             ws.write("LiveMod.btrc", code(right, size))
-            done += then
+            done.append("patch")
         self.assertEqual(run.ended()[:2], (0, "1\n2\n3\n4\n"))
         self.assertEqual(run.names(), done)
-        self.assertEqual([each["why"] for each in run.events() if each["event"] == "restart"],
-                         [f"Box{name} is new" for name in ("Second", "First")])
 
     def test_what_is_printed_to_a_file_before_the_program_ends(self):
         """A restart ends the program from outside, so nothing may still wait in its memory by then."""

@@ -735,28 +735,29 @@ native Library.System.GuardProgram.GuardProgram.isThere;
 @include("stdint.h", "unistd.h")
 helper cpuCountImpl;
 
-// In the profile `live` each function that a patch can replace has a place with its name and a pointer to its newest version, which a
-// call loads. All places are together in a section of the program, each as large as its alignment, so nothing is between them. A thread
-// of its own, which takes none of the program's signals, looks for patches. It finds all that is new first and writes the pointers then:
-// one write replaces a function, also while a thread for audio is in the old one, which stays in memory.
+// In the profile `live` each function that a patch can replace has a place, with a pointer to its newest version that a call loads. All
+// places of a program are together in a section, each as large as its alignment, so nothing is between them, and so are those of a patch.
+//
+// A patch is compiled from the same C as the program. All that it shares with others has the name that it has there, and the system takes
+// a name from where it came first: from the program, or from the patch that brought it. So there is one of each class and static field,
+// and a call from anywhere goes through one place. A thread of its own, which takes none of the program's signals, looks for patches. It
+// finds where the functions of a new one belong and writes the pointers then: one write replaces a function, also while a thread for
+// audio is in the old one, which stays in memory.
 
-@emit("btrc__live_at__", types = "typedef void (*btrc__live_fn__)(void);\ntypedef struct btrc__live_at__ {{\n\t_Alignas(32) const char *name__;\n\t_Atomic(btrc__live_fn__) function__;\n\tbtrc__live_fn__ next__;\n}} btrc__live_at__;")
+@emit("btrc__live_at__", types = "typedef void (*btrc__live_fn__)(void);\ntypedef struct btrc__live_at__ {{\n\t_Alignas(32) const char *name__;\n\t_Atomic(btrc__live_fn__) function__;\n\tstruct btrc__live_at__ *first__;\n}} btrc__live_at__;")
 @include("stdatomic.h")
 helper livePlace;
-@emit("static __attribute__((used, section(\"btrc_live\"))) {helper.livePlace}")
-helper liveAt;
-@emit("extern {helper.livePlace} btrc__live_first__[] __asm__(\"__start_btrc_live\") __attribute__((weak));\nextern {helper.livePlace} btrc__live_end__[] __asm__(\"__stop_btrc_live\") __attribute__((weak));")
+@emit("extern {helper.livePlace} btrc__live_first__[] __asm__(\"__start_btrc_live\") __attribute__((weak, visibility(\"hidden\")));\nextern {helper.livePlace} btrc__live_end__[] __asm__(\"__stop_btrc_live\") __attribute__((weak, visibility(\"hidden\")));")
 helper liveBounds;
+// Tells the program of a patch where the places of that are.
+@emit("void btrc__live_join__({helper.livePlace} *first__, btrc__live_at__ *end__);\n\nstatic __attribute__((constructor)) void btrc__live_here__(void) {{\n\tbtrc__live_join__(btrc__live_first__, btrc__live_end__);\n}}")
+helper liveJoin;
+@emit("__attribute__((used, section(\"btrc_live\"))) {helper.livePlace}", helpers = "#if defined(BTRC_PATCH)\n{helper.liveBounds}\n{helper.liveJoin}\n#endif")
+helper liveAt;
 
-@emit("{helper.liveBounds}\n\nstatic void btrc__live_load__(const char *path__) {{\n\tvoid *library__ = dlopen(path__, RTLD_NOW | RTLD_LOCAL);\n\tif (library__ == NULL) {{\n\t\t(void)fprintf(stderr, \"a patch doesn't fit the program: %s\\n\", dlerror());\n\t\treturn;\n\t}}\n\tfor (btrc__live_at__ *at__ = btrc__live_first__; at__ != btrc__live_end__; at__ = at__ + 1) {{\n\t\tunion {{ void *raw; btrc__live_fn__ fn; }} found__ = {{ .raw = dlsym(library__, at__->name__) }};\n\t\tat__->next__ = found__.fn;\n\t}}\n\tfor (btrc__live_at__ *at__ = btrc__live_first__; at__ != btrc__live_end__; at__ = at__ + 1) {{\n\t\tif (at__->next__ != NULL) {{\n\t\t\tatomic_store_explicit(&at__->function__, at__->next__, memory_order_release);\n\t\t}}\n\t}}\n}}\n\nstatic void btrc__live_look__(const char *manifest__) {{\n\tstatic long long seen__ = 0;\n\tlong long patch__ = 0;\n\tchar path__[1024];\n\tFILE *fp__ = fopen(manifest__, \"r\");\n\tif (fp__ == NULL) {{\n\t\treturn;\n\t}}\n\tif (fscanf(fp__, \"%lld\\n\", &patch__) == 1 && patch__ > seen__ && fgets(path__, (int)sizeof(path__), fp__) != NULL) {{\n\t\tseen__ = patch__;\n\t\tpath__[strcspn(path__, \"\\r\\n\")] = '\\0';\n\t\tbtrc__live_load__(path__);\n\t}}\n\tfclose(fp__);\n}}\n\nstatic void *btrc__live_follow__(void *manifest__) {{\n\tconst struct timespec pause__ = {{ 0, 10000000 }};\n\tfor (;;) {{\n\t\tbtrc__live_look__(manifest__);\n\t\t(void)nanosleep(&pause__, NULL);\n\t}}\n\treturn NULL;\n}}\n\nstatic void btrc__live_start__(void) {{\n\tchar *manifest__ = getenv(\"BTRC_LIVE_MANIFEST\");\n\tpthread_t thread__;\n\tsigset_t all__;\n\tsigset_t before__;\n\tif (manifest__ == NULL || manifest__[0] == '\\0') {{\n\t\treturn;\n\t}}\n\t(void)sigfillset(&all__);\n\t(void)pthread_sigmask(SIG_SETMASK, &all__, &before__);\n\tif (pthread_create(&thread__, NULL, btrc__live_follow__, manifest__) == 0) {{\n\t\t(void)pthread_detach(thread__);\n\t}}\n\t(void)pthread_sigmask(SIG_SETMASK, &before__, NULL);\n}}")
+@emit("static btrc__live_at__ *btrc__live_new__ = NULL;\nstatic btrc__live_at__ *btrc__live_new_end__ = NULL;\n\nvoid btrc__live_join__({helper.livePlace} *first__, btrc__live_at__ *end__);\nvoid btrc__live_join__(btrc__live_at__ *first__, btrc__live_at__ *end__) {{\n\tbtrc__live_new__ = first__;\n\tbtrc__live_new_end__ = end__;\n}}\n\nstatic void btrc__live_load__(const char *path__) {{\n\tvoid *program__ = dlopen(NULL, RTLD_NOW);\n\tbtrc__live_new_end__ = btrc__live_new__;\n\tif (dlopen(path__, RTLD_NOW | RTLD_GLOBAL) == NULL) {{\n\t\t(void)fprintf(stderr, \"a patch doesn't fit the program: %s\\n\", dlerror());\n\t\treturn;\n\t}}\n\tfor (btrc__live_at__ *at__ = btrc__live_new__; at__ != btrc__live_new_end__; at__ = at__ + 1) {{\n\t\tat__->first__ = dlsym(program__, at__->name__);\n\t}}\n\tfor (btrc__live_at__ *at__ = btrc__live_new__; at__ != btrc__live_new_end__; at__ = at__ + 1) {{\n\t\tif (at__->first__ != NULL) {{\n\t\t\tatomic_store_explicit(&at__->first__->function__, at__->function__, memory_order_release);\n\t\t}}\n\t}}\n}}\n\nstatic void btrc__live_look__(const char *manifest__) {{\n\tstatic long long seen__ = 0;\n\tlong long patch__ = 0;\n\tchar path__[1024];\n\tFILE *fp__ = fopen(manifest__, \"r\");\n\tif (fp__ == NULL) {{\n\t\treturn;\n\t}}\n\tif (fscanf(fp__, \"%lld\\n\", &patch__) == 1 && patch__ > seen__ && fgets(path__, (int)sizeof(path__), fp__) != NULL) {{\n\t\tseen__ = patch__;\n\t\tpath__[strcspn(path__, \"\\r\\n\")] = '\\0';\n\t\tbtrc__live_load__(path__);\n\t}}\n\tfclose(fp__);\n}}\n\nstatic void *btrc__live_follow__(void *manifest__) {{\n\tconst struct timespec pause__ = {{ 0, 10000000 }};\n\tfor (;;) {{\n\t\tbtrc__live_look__(manifest__);\n\t\t(void)nanosleep(&pause__, NULL);\n\t}}\n\treturn NULL;\n}}\n\nstatic void btrc__live_start__(void) {{\n\tchar *manifest__ = getenv(\"BTRC_LIVE_MANIFEST\");\n\tpthread_t thread__;\n\tsigset_t all__;\n\tsigset_t before__;\n\tif (manifest__ == NULL || manifest__[0] == '\\0') {{\n\t\treturn;\n\t}}\n\t(void)sigfillset(&all__);\n\t(void)pthread_sigmask(SIG_SETMASK, &all__, &before__);\n\tif (pthread_create(&thread__, NULL, btrc__live_follow__, manifest__) == 0) {{\n\t\t(void)pthread_detach(thread__);\n\t}}\n\t(void)pthread_sigmask(SIG_SETMASK, &before__, NULL);\n}}")
 @include("dlfcn.h", "pthread.h", "signal.h", "stddef.h", "stdio.h", "stdlib.h", "string.h", "time.h")
 helper liveImpl;
-
-// The name of what a program has once, such as a class's table, where it is defined. A patch has such a definition too, under another
-// name that nothing uses, and so it reads the program's own.
-
-@emit("btrc__once__", helpers = "#if defined(BTRC_PATCH)\n#define btrc__once__(name) name##__unused__\n#else\n#define btrc__once__(name) name\n#endif")
-helper once;
 
 @emit("")
 helper targetEntryState;

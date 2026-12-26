@@ -23,8 +23,9 @@ public class LiveSession {
 	private i64 generation = 0;
 
 	/// `tell` hears of each thing that the session does. `start` has the program's process id in `process`. `restart` comes before the
-	/// `start` of a program that a patch wasn't enough for, with what has changed in `why`. `patch` has the names of the functions in
-	/// `changed`, and in `files` the C of all modules that have changed since the program started. `errors` has the texts of what is wrong with the code.
+	/// `start` of a program that a patch wasn't enough for. `why` has the reason, and `details` what the C compiler said if it was that.
+	/// `patch` has the names of the functions in `changed`, and in `files` the C of the modules that have changed. `errors` has the texts
+	/// of what is wrong with the code.
 	///
 	/// With `pipes` this program reads what the other one writes: see `output`.
 	public LiveSession(EngineClient engine, string package, Function<void(string, Map<string, JSONValue>)> tell, bool pipes = false) {
@@ -118,7 +119,10 @@ public class LiveSession {
 		string library = Path.join(self.folder, f"patch_{self.generation}.lib");
 		JSONNode wrong = self.engine.ask("patch", {"sources": files.value, "output": JSONValue.Text(library), "program": JSONValue.Text(self.executable)});
 		if (!wrong.isNull) {
-			self.say("errors", {"errors": JSONValue.Array([wrong.value])});
+			// The code is right, so it's the system that can't bring this into a program that runs, such as a new class on Windows.
+			self.say("restart", {"why": JSONValue.Text("a patch can't bring this edit"), "details": wrong.value});
+			self.stop();
+			self.start();
 			return;
 		}
 		File.atomicWriteText(self.manifest, f"{self.generation}\n{library}\n");
