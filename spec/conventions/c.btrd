@@ -235,6 +235,16 @@ rule c_sdk_of_web;
 rule c_sdk_of_windows;
 @map(kind = "sdk_of", header = "features.h", systems = "linux")
 rule c_sdk_of_linux;
+// How a header says from which version of a system on something is there, and which of the target's flags or macros says
+// what the oldest one is that a program can run on.
+@syntax("availability", "__availability__")
+syntax availability;
+@map(kind = "system", systems = "macos", name = "macOS", since = "\\bmacosx? , introduced = ([0-9._]+)", least = "-mmacosx-version-min=")
+rule c_system_macos;
+@map(kind = "system", systems = "ios,ipados", name = "iOS", since = "\\bios , introduced = ([0-9._]+)", least = "-miphoneos-version-min=")
+rule c_system_ios;
+@map(kind = "system", systems = "android", name = "Android API level", since = "\\bandroid , (?:strict , )?introduced = ([0-9]+)", least = "__ANDROID_MIN_SDK_VERSION__=")
+rule c_system_android;
 
 // The functions that can wait: the calling thread can stand still until something outside it is done, so `@ui` and
 // `@realtime` code can't call them. `to` is the kind of work, as spec/language/effects.btrd describes the kinds. What

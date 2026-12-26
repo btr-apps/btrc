@@ -69,6 +69,9 @@ public class ControlHost {
 	/// The commands that the buttons press, or none. The window sets them before its views are mounted.
 	public Commands? commands = null;
 
+	/// Builds what the window shows once more, with the newest version of the app's functions. The window sets it.
+	@ui Function<void()>? renew = null;
+
 	const SliderDrags sliders = SliderDrags();
 	/// What moves now, for the views with `animate`.
 	const Motions motions = Motions();
