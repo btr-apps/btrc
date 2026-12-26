@@ -159,8 +159,8 @@ public class QtBackend implements IUIBackend, IFrameCapture {
 		return false;
 	}
 
-	/// The person has chosen other colors or another font for the desktop.
-	private void takeLook(bool isFont) {
+	/// The person has chosen other colors, more contrast, less motion, or another font for the desktop.
+	void takeLook(bool isFont) {
 		UISession? session = self.live;
 		if (session == null) {
 			return;
@@ -361,7 +361,7 @@ public class QtBackend implements IUIBackend, IFrameCapture {
 	public ViewLook viewLook { get => breezeViewLook(); }
 
 	/// Plasma's switch for animations is the time that they take, which is 0 without them.
-	public bool reducesMotion { get => animationsAreOff(self.window.whole); }
+	public bool reducesMotion { get => animationsAreOff(self.qt, self.window.whole); }
 
 	public Color colorOf(Ink ink) {
 		return self.colors.of(ink);
@@ -378,8 +378,10 @@ public class QtBackend implements IUIBackend, IFrameCapture {
 		self.ensureOpen();
 		self.colors.change(mode);
 		QStyleHints? hints = QGuiApplication.styleHints(self.qt);
-		if (hints != null && mode != desktopTheme(self.qt)) {
-			hints.setColorScheme(mode == ThemeMode.Dark ? QtColorScheme.Dark : QtColorScheme.Light);
+		// A high contrast has the colors of the desktop, whether they're light or dark.
+		bool isDark = mode == ThemeMode.Dark;
+		if (hints != null && mode != ThemeMode.HighContrast && (hints.colorScheme() == QtColorScheme.Dark) != isDark) {
+			hints.setColorScheme(isDark ? QtColorScheme.Dark : QtColorScheme.Light);
 		}
 		self.dressWindow();
 		self.dressAll();
@@ -711,20 +713,16 @@ public class QtBackend implements IUIBackend, IFrameCapture {
 
 	/// Has the box behind a view, and the picture in it, drawn again with the colors of now.
 	private void dress(ViewTree tree, Handle<View> node, QtPeer peer) {
-		QtBox? box = peer.box;
-		if (box == null) {
+		if (!peer.isDrawn) {
 			return;
 		}
 		QtBoxLook look = qtBoxOf(tree, node, peer.kind, self.colors);
 		bool isPicture = peer.isPicture;
 		if (!look.isSeen && !isPicture) {
-			if (box.paints != null) {
-				box.paints = null;
-				box.update();
-			}
+			peer.draw(null);
 			return;
 		}
-		box.paints = (painter) => {
+		peer.draw((painter) => {
 			QtBackend? own = @weak(self);
 			Size size = Size(peer.frame.width, peer.frame.height);
 			if (own == null || !tree.isValid(node)) {
@@ -736,8 +734,7 @@ public class QtBackend implements IUIBackend, IFrameCapture {
 			if (isPicture) {
 				own.pictures.draw(painter, tree, node, size, own.scale);
 			}
-		};
-		box.update();
+		});
 	}
 
 	// The keys.

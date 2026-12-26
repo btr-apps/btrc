@@ -66,6 +66,8 @@ public class QtApplication implements IUIApplication {
 		self.given.begin(qt, (menu) => {
 			@weak(self)?.showBar(menu);
 		});
+		QAccessibilityHints? wishes = QGuiApplication.styleHints(qt)?.accessibility();
+		Vector<QtConnection> heard = wishes == null ? [] : [wishes.onContrastPreferenceChanged((_wish) => self.takeWish()), wishes.onMotionPreferenceChanged((_wish) => self.takeWish())];
 		QtWaker waker = qt.waker;
 		qt.whenWoken(() => self.takeWork());
 		MainThread.wakeWith(() => waker.wake());
@@ -77,6 +79,9 @@ public class QtApplication implements IUIApplication {
 		} finally {
 			MainThread.wakeWith(null);
 			qt.whenWoken(null);
+			for connection in heard {
+				connection.close();
+			}
 			self.end(end);
 			application.end();
 		}
@@ -95,6 +100,13 @@ public class QtApplication implements IUIApplication {
 			self.another = null;
 			self.bar = null;
 			self.qt = null;
+		}
+	}
+
+	/// The person wants more or less contrast, or more or less motion, in all apps.
+	private void takeWish() {
+		for place in self.places {
+			place.backend.takeLook(false);
 		}
 	}
 

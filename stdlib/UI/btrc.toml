@@ -1027,6 +1027,7 @@ ID2D1RenderTarget_EndDraw = { status = "none", parameters = { arg1 = "null", arg
 [[platform.modules]]
 os = ["windows"]
 modules = [
+	"Backends/WinUIAccent.btrc",
 	"Backends/WinUIApplication.btrc",
 	"Backends/WinUIBackend.btrc",
 	"Backends/WinUIBar.btrc",
@@ -1091,6 +1092,13 @@ symbols = [
 	"Microsoft.UI.Xaml.UnhandledExceptionEventArgs.Message",
 	"Microsoft.UI.Xaml.UnhandledExceptionEventArgs.Handled",
 	"Microsoft.UI.Xaml.ResourceDictionary.MergedDictionaries",
+	"Microsoft.UI.Xaml.ResourceDictionary.ThemeDictionaries",
+	"Microsoft.UI.Xaml.ResourceDictionary.Lookup",
+	"Microsoft.UI.Xaml.Media.LinearGradientBrush",
+	"Microsoft.UI.Xaml.Media.GradientBrush.GradientStops",
+	"Microsoft.UI.Xaml.Media.GradientStopCollection.GetAt",
+	"Microsoft.UI.Xaml.Media.GradientStopCollection.Size",
+	"Microsoft.UI.Xaml.Media.GradientStop.Color",
 	"Microsoft.UI.Xaml.Controls.XamlControlsResources",
 	"Microsoft.UI.Xaml.XamlTypeInfo.XamlControlsXamlMetaDataProvider",
 	"Microsoft.UI.Xaml.Markup.XamlReader.Load",
@@ -1512,7 +1520,7 @@ module = "Library.UI.Qt"
 os = ["linux"]
 conventions = "qt"
 sdk-header = [
-	"QAction", "QApplication", "QCheckBox", "QClipboard", "QComboBox", "QFileDialog", "QGraphicsOpacityEffect", "QLabel", "QLineEdit", "QMenu",
+	"QAccessibilityHints", "QAction", "QApplication", "QCheckBox", "QClipboard", "QComboBox", "QFileDialog", "QGraphicsOpacityEffect", "QLabel", "QLineEdit", "QMenu",
 	"QMenuBar", "QMouseEvent", "QPainter", "QPaintEvent", "QProgressBar", "QPushButton", "QScreen", "QScrollArea", "QScrollBar", "QSlider",
 	"QStyle", "QStyleHints", "QToolButton", "QWindow",
 ]
@@ -1521,6 +1529,8 @@ symbols = [
 	"QApplication.QApplication", "QApplication.exec", "QApplication.activePopupWidget", "QApplication.activeWindow", "QCoreApplication.quit",
 	"QGuiApplication.clipboard", "QGuiApplication.font", "QGuiApplication.palette", "QGuiApplication.setQuitOnLastWindowClosed",
 	"QGuiApplication.styleHints", "QStyleHints.mouseDoubleClickInterval", "QStyleHints.colorScheme", "QStyleHints.setColorScheme",
+	"QStyleHints.accessibility", "QAccessibilityHints.contrastPreference", "QAccessibilityHints.motionPreference",
+	"QAccessibilityHints.contrastPreferenceChanged", "QAccessibilityHints.motionPreferenceChanged",
 	"QStyle.styleHint",
 	"QObject.QObject", "QObject.installEventFilter", "override QObject.eventFilter",
 	"QWidget.QWidget", "override QWidget.paintEvent", "QWidget.setParent(QWidget *) as putInto", "QWidget.show", "QWidget.setVisible",
@@ -1547,7 +1557,7 @@ symbols = [
 	"QAbstractSlider.setPageStep", "QAbstractSlider.isSliderDown", "QAbstractSlider.valueChanged", "QAbstractSlider.sliderReleased",
 	"QSlider.QSlider(Qt::Orientation, QWidget *)", "QScrollBar",
 	"QComboBox.QComboBox", "QComboBox.clear", "QComboBox.insertItem(int, QIcon, QString, QVariant)", "QComboBox.setCurrentIndex",
-	"QComboBox.count", "QComboBox.activated",
+	"QComboBox.count", "QComboBox.activated", "QComboBox.setSizeAdjustPolicy",
 	"QProgressBar.QProgressBar", "QProgressBar.setTextVisible", "QProgressBar.setRange", "QProgressBar.setValue",
 	"QScrollArea.QScrollArea", "QScrollArea.setWidget", "QFrame.setFrameShape", "QAbstractScrollArea.viewport",
 	"QAbstractScrollArea.horizontalScrollBar", "QAbstractScrollArea.verticalScrollBar",

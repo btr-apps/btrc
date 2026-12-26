@@ -263,8 +263,12 @@ class QtColors {
 	}
 }
 
-/// Whether the person wants no animations. Plasma's switch for that sets the time that they take, which is 0 then.
-bool animationsAreOff(QWidget widget) {
+/// Whether the person wants no animations. A desktop says so itself, and Plasma's switch also sets the time that they take to 0.
+bool animationsAreOff(Qt qt, QWidget widget) {
+	QAccessibilityHints? wishes = QGuiApplication.styleHints(qt)?.accessibility();
+	if (wishes != null && wishes.motionPreference() == QtMotionPreference.ReducedMotion) {
+		return true;
+	}
 	QStyle? style = widget.style();
 	return style != null && style.styleHint(QStyleStyleHint.SH_Widget_Animation_Duration, null, widget) == 0;
 }
@@ -272,7 +276,14 @@ bool animationsAreOff(QWidget widget) {
 /// The theme that the desktop has now.
 ThemeMode desktopTheme(Qt qt) {
 	QStyleHints? hints = QGuiApplication.styleHints(qt);
-	return hints != null && hints.colorScheme() == QtColorScheme.Dark ? ThemeMode.Dark : ThemeMode.Light;
+	QAccessibilityHints? wishes = hints?.accessibility();
+	if (hints == null) {
+		return ThemeMode.Light;
+	}
+	if (wishes != null && wishes.contrastPreference() == QtContrastPreference.HighContrast) {
+		return ThemeMode.HighContrast;
+	}
+	return hints.colorScheme() == QtColorScheme.Dark ? ThemeMode.Dark : ThemeMode.Light;
 }
 
 /// A font, and how large its letters are.

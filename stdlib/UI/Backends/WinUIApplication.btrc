@@ -1,9 +1,11 @@
 //! WinUIApplication: an app whose windows are made of WinUI 3, with the loop of WinUI.
 
 import Library.Core.Concurrency.MainQueue;
+import Library.Core.Time.Clock;
 import Library.Geometry.Rect;
 import Library.Interop.Windows.WideString;
 import Library.Interop.WindowsRuntime.{Raw, RuntimeObject};
+import Library.System.EndRequest;
 import Library.UI.Backends.{UIBackend, Win32Backend, Win32Constants, Win32Frames, Win32Menus, Win32Palette, Win32Program, Win32Taskbar, WinUIAccent, WinUIBackend, WinUIMenus, WinUIViews};
 import Library.UI.Input.Keymap;
 import Library.UI.{RawCommonControls, RawWin32};
@@ -16,6 +18,8 @@ import Library.UI.WinUI.{Classes, Raw};
 const u32 WM_APP_READY = 0x8011;
 const u32 WM_APP_LEFT = 0x8012;
 const u32 WM_APP_ANOTHER = 0x8013;
+/// Windows ends a program that takes longer than five seconds at the end of a session.
+const i64 LONGEST_END_MILLIS = 4000;
 
 struct WinUIPlace {
 	const u64 number;
@@ -209,6 +213,14 @@ public class WinUIApplication implements IUIApplication {
 					Win32Program? program = self.program;
 					i64? answer = program == null ? null : program.menus.answer(message, second);
 					return answer || passToWindow(window, message, first, second);
+				case WM_QUERYENDSESSION:
+					// Each window says for itself whether it may close.
+					return 1;
+				case WM_ENDSESSION:
+					if (first != 0) {
+						self.finish();
+					}
+					return 0;
 				case WM_SETTINGCHANGE, WM_SYSCOLORCHANGE, WM_DWMCOLORIZATIONCOLORCHANGED:
 					self.takeChoices();
 					return passToWindow(window, message, first, second);
@@ -222,6 +234,13 @@ public class WinUIApplication implements IUIApplication {
 			self.fail(error);
 			return 0;
 		}
+	}
+
+	/// The person leaves Windows. It ends the program as soon as this returns, so what the app does at its end runs now.
+	private void finish() {
+		EndRequest.send();
+		i64 latest = Clock.monotonicMillis() + LONGEST_END_MILLIS;
+		while (!takeValues() && Clock.monotonicMillis() < latest) {}
 	}
 
 	private void open() {

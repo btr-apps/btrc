@@ -22,16 +22,35 @@ class QtBox extends QWidget {
 	}
 
 	public override void paintEvent(QPaintEvent? _event) {
-		@ui Function<void(QPainter)>? paints = self.paints;
-		if (paints == null) {
-			return;
-		}
-		QPainter painter = makeQPainter(self.qt, self.asQPaintDevice());
-		try {
-			paints(painter);
-		} finally {
-			painter.close();
-		}
+		paintOn(self, self.paints);
+	}
+}
+
+/// A text, and what is behind it when it has a color, a border or round corners of its own.
+class QtLabel extends QLabel {
+	/// Draws what is behind the text. Null draws nothing.
+	@ui Function<void(QPainter)>? paints = null;
+
+	QtLabel(Qt qt) {
+		super(beginQLabel(qt));
+	}
+
+	public override void paintEvent(QPaintEvent? event) {
+		paintOn(self, self.paints);
+		super.paintEvent(event);
+	}
+}
+
+/// Lets `paints` draw on `widget`, which Qt has asked to show itself.
+@ui void paintOn(QWidget widget, @ui Function<void(QPainter)>? paints) {
+	if (paints == null) {
+		return;
+	}
+	QPainter painter = makeQPainter(widget.qt, widget.asQPaintDevice());
+	try {
+		paints(painter);
+	} finally {
+		painter.close();
 	}
 }
 
@@ -101,8 +120,24 @@ class QtPeer {
 	/// Whether it's over all other views of the window, and not cut off by those around it.
 	bool isLayer { get => self.coversWindow || self.kind == ControlKind.Popover || self.kind == ControlKind.Dialog; }
 
-	/// The widget that the program draws for it, or null for a control or a text of Qt.
-	QtBox? box { get => self.view as QtBox?; }
+	/// Whether the program draws its widget, or what is behind its text. A control of Qt draws itself.
+	bool isDrawn { get => (self.view as QtBox?) != null || (self.view as QtLabel?) != null; }
+
+	/// Has `paints` draw it from now on, or nothing for null.
+	void draw(@ui Function<void(QPainter)>? paints) {
+		QtBox? box = self.view as QtBox?;
+		QtLabel? label = self.view as QtLabel?;
+		if (paints == null && (box == null || box.paints == null) && (label == null || label.paints == null)) {
+			return;
+		}
+		if (box != null) {
+			box.paints = paints;
+		}
+		if (label != null) {
+			label.paints = paints;
+		}
+		self.view.update();
+	}
 
 	/// Whether it has a picture or shapes of its own.
 	bool isPicture { get => self.kind == ControlKind.Image || self.kind == ControlKind.Canvas; }
@@ -130,7 +165,7 @@ QtPeer controlPeer(Handle<View> node, ControlKind kind, QWidget made) {
 QtPeer peerFor(Qt qt, Handle<View> node, ControlKind kind) {
 	switch (kind) {
 		case ControlKind.Label:
-			QLabel label = makeQLabel(qt);
+			QtLabel label = QtLabel(qt);
 			label.setTextFormat(QtTextFormat.PlainText);
 			label.setAlignment(i32(QtAlignmentFlag.AlignLeft) | i32(QtAlignmentFlag.AlignTop));
 			return controlPeer(node, kind, label);
@@ -143,7 +178,10 @@ QtPeer peerFor(Qt qt, Handle<View> node, ControlKind kind) {
 		case ControlKind.Slider:
 			return controlPeer(node, kind, makeQSlider(qt, QtOrientation.Horizontal));
 		case ControlKind.Picker:
-			return controlPeer(node, kind, makeQComboBox(qt));
+			QComboBox picker = makeQComboBox(qt);
+			// Qt would keep the width of the options that it had when it was shown first.
+			picker.setSizeAdjustPolicy(QComboBoxSizeAdjustPolicy.AdjustToContents);
+			return controlPeer(node, kind, picker);
 		case ControlKind.Disclosure:
 			QToolButton arrow = makeQToolButton(qt);
 			arrow.setAutoRaise(true);
