@@ -360,11 +360,12 @@ class Flow(Members):
                             0 if variable(target) else -1])
 
     def filter_overloads(self, over: list, pattern: int, given: list) -> tuple:
-        """Partitions overloads into fast-matching and generic-head-mismatched groups. A name is a variable, or else
-        the length that a type parameter stands for."""
+        """Partitions overloads into fast-matching and generic-head-mismatched groups. A name is a variable or a
+        function, or else the length that a type parameter stands for."""
         if over and over[0][0] is self.language.reads:
             named = isinstance(given[0], Word) and self.types.get(self.table.type_names.get(given[0].text))
-            return (over[:1], over[1:]) if named and LENGTH in named.categories else (over[:1],)
+            used = [each for each in over if all(one.takes != "TypeName" for one in each[0].parameters)]
+            return (used, over) if named and LENGTH in named.categories else (used,)
         if not (heads := self.language.pattern_heads[pattern]) or len(over) != len(heads):
             return (over,)
         others = [any(isinstance(g := given[p], Core) and (

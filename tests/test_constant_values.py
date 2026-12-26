@@ -100,7 +100,7 @@ void c() { const i32 none = 0; i32[none] all = []; }
 void d() { const i32 two = 2; i32[two] all = [1, 2, 3]; }
 void e() { const i32 two = 2; i32[two] all = [1, 2]; all[two] = 1; }
 void main() {}
-""", [f"Main.btrc:2:49: {LENGTH}, not 'chosen'", f"Main.btrc:3:30: {LENGTH}, not 'COUNT'",
+""", [f"Main.btrc:2:49: {LENGTH}, not 'chosen'", f"Main.btrc:3:31: {LENGTH}, not 'COUNT'",
       "Main.btrc:4:36: E0102: a length is a whole number from 1, not 0", "Main.btrc:5:46: E0103: 3 elements given, 2 needed",
       "Main.btrc:6:58: E0142: index 2 is out of range for length 2"])
 
