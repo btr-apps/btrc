@@ -21,10 +21,14 @@ public enum TestNeed : u8 {
 	Browser,
 	/// Programs that it starts, which iOS and browsers refuse.
 	ChildProcesses,
-	/// Files, which a browser hasn't got.
-	Files,
+	/// Folders, and files with links, owners, modes and times, which a page in a browser hasn't got.
+	Folders,
 	/// Files with two names, which Android refuses.
 	HardLinks,
+	/// Sockets, to this computer too, which a page in a browser hasn't got.
+	Sockets,
+	/// The functions of POSIX, which Windows and browsers haven't got.
+	POSIX,
 }
 
 /// The name of `need` alone, such as `GPU`.
@@ -62,8 +66,10 @@ public class TestNeedError extends Error {
 			return system == TargetOS.Web;
 		case TestNeed.ChildProcesses:
 			return system != TargetOS.Web && system != TargetOS.IOS && system != TargetOS.IPadOS;
-		case TestNeed.Files:
+		case TestNeed.Folders, TestNeed.Sockets:
 			return system != TargetOS.Web;
+		case TestNeed.POSIX:
+			return system != TargetOS.Web && system != TargetOS.Windows;
 		case TestNeed.HardLinks:
 			return system != TargetOS.Web && system != TargetOS.Android;
 		case TestNeed.GPU, TestNeed.Window, TestNeed.Network, TestNeed.Alone:

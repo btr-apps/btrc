@@ -21,6 +21,9 @@ sys.path[:0] = [str(ROOT), str(ROOT / "tests"), str(ROOT / "engine" / "python")]
 
 from tests.devices import HOME, Streams, device, started  # noqa: E402
 
+# What a target has on none of its devices, by the name of a TestNeed.
+LACKS = {"web": {"Sockets": "a page has no sockets", "Folders": "a page has no folders, and its files have no links, owners, modes or times",
+                 "POSIX": "a page has no processes, no environment and no POSIX", "ChildProcesses": "a page has no processes, no environment and no POSIX"}}
 ERROR = re.compile(r"(?m)^(\S+\.btrc):\d+(?::\d+)?: error .*$")
 
 
@@ -54,7 +57,7 @@ def main(name: str, package: str, built: str, seconds: str, *arguments: str) -> 
     with tempfile.TemporaryDirectory(prefix="btrc-device-", ignore_cleanup_errors=True) as folder:
         room = Path(os.path.realpath(folder), "room")
         room.mkdir()
-        if data.is_dir() and here.has_files:
+        if data.is_dir():
             shutil.copytree(data, room / "data")
         texts, late = [Path(folder, each) for each in ("output", "errors")], {}
         with texts[0].open("wb", buffering=0) as output, texts[1].open("wb", buffering=0) as errors:
@@ -62,7 +65,7 @@ def main(name: str, package: str, built: str, seconds: str, *arguments: str) -> 
                 status = here.run(program, list(arguments), float(seconds), room, Streams(subprocess.DEVNULL, output, errors), {})
             except TimeoutError:
                 status, late = 124, {"late": True}
-        return {"program": str(program), "left": left, "lacks": getattr(here, "lacks", {}), "exit": status, **late, **{each.name: each.read_text(errors="replace") for each in texts}}
+        return {"program": str(program), "left": left, "lacks": LACKS.get(here.target, {}) | here.lacks, "exit": status, **late, **{each.name: each.read_text(errors="replace") for each in texts}}
 
 
 if __name__ == "__main__":

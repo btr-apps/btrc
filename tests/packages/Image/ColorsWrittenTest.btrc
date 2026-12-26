@@ -16,7 +16,6 @@ string pixel(Image image, i64 x = 0) {
 }
 
 @test void aProfileSurvivesEditingAndWriting() {
-	Test.needs(TestNeed.Files);
 	Test.prints(["true", "Apple RGB, sRGB in name only", "218 122 68 255"]);
 	Image image = PNGCodec.decode(File.readBytes("data/AProfileSurvivesEditingAndWriting/apple.png"));
 	Image edited = image.toFormat(PixelFormat.RGBA32F).resized(8, 8).flipHorizontal().toFormat(PixelFormat.RGBA8);

@@ -15,7 +15,6 @@ string pixel(Image image, i64 x = 0) {
 }
 
 @test void whatIsWholeIsReadAndTheRestIsNamed() {
-	Test.needs(TestNeed.Files);
 	Test.prints([
 		"value: 6 - M1 1", "count: 6 - - 1", "next: 6 Canon - 1", "loop: 6 Canon - 1", "low: 6 - - 1", "gps: 6 - - 1",
 		"short: 6 - - 1", "whole: 6 - - 0", "nothing: EXIF: the value of tag 271 is outside the data",

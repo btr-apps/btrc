@@ -15,7 +15,6 @@ string pixel(Image image, i64 x = 0) {
 }
 
 @test void gpsPositionsHaveMinutesAndSeconds() {
-	Test.needs(TestNeed.Files);
 	Test.prints(["48858333 -2290000", "3: 48 51 30"]);
 	ExifDocument exif = ExifReader.parse(File.readBytes("data/GpsPositionsHaveMinutesAndSeconds/gps.exif"));
 	f64? latitude = exif.latitude;

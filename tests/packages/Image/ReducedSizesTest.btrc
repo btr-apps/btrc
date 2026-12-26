@@ -15,14 +15,12 @@ string pixel(Image image, i64 x = 0) {
 }
 
 @test void aReducedJpegKeepsTheColorDetailOfTheFile() {
-	Test.needs(TestNeed.Files);
 	Test.prints(["16: 128 60 128 255, 128 200 128 255"]);
 	Image image = JPEGCodec.decodeScaled(File.readBytes("data/AReducedJpegKeepsTheColorDetailOfTheFile/stripes.jpg"), 16, 8);
 	Console.print(f"{image.width}: {pixel(image, 4)}, {pixel(image, 5)}");
 }
 
 @test void colorsStoredAtHalfTheWidthKeepTheirDetailAtHalfTheSize() {
-	Test.needs(TestNeed.Files);
 	Test.prints(["16 x 8: 128 60 128 255, 128 200 128 255", "8 x 16: 60, 200"]);
 	Image wide = JPEGCodec.decodeScaled(File.readBytes("data/ColorsStoredAtHalfTheWidthKeepTheirDetailAtHalfTheSize/wide.jpg"), 16, 8);
 	Console.print(f"{wide.width} x {wide.height}: {pixel(wide, 4)}, {pixel(wide, 5)}");

@@ -109,6 +109,7 @@ class PlayerModel {
 }
 
 @test void uiDriverOutputPathDriveTraversalAndAncestorSymlinks() {
+	Test.needs(TestNeed.Folders);
 	Test.prints(["driver-path-ok"]);
 	// Drive-relative and colon-segment traversal rejections
 	Expect.throws(() => { validateDriverOutputPath("C:"); });

@@ -225,7 +225,7 @@ def program(test: Literal, made: Made, name: str) -> Program:
         head, _, body = new.function.partition("{")
         list_, warned = (wrapped([quoted(line.replace(made.room, new.data) if made.room else line) for line in lines])
                          for lines in (made.printed, made.warned))
-        first = "".join(f"\tTest.needs(TestNeed.{need});\n" for need in ["Files"] * bool(made.data) + NOTES["needs"].get(test.name, [])) + f"\tTest.prints([{list_}]);\n"
+        first = "".join(f"\tTest.needs(TestNeed.{need});\n" for need in NOTES["needs"].get(test.name, [])) + f"\tTest.prints([{list_}]);\n"
         first += f"\tTest.printsErrors([{warned}]);\n" if made.warned else ""
         test_ = f"@test(timeoutMs = {NOTES['limits'][test.name]})" if test.name in NOTES["limits"] else "@test"
         new.function = f"{test_} {head.lstrip()}{{\n{first}{body.lstrip(chr(10))}"

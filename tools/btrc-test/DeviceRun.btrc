@@ -52,6 +52,14 @@ class MissingDeviceError extends Error {
 	}
 }
 
+/// A module of a package that doesn't compile for a device, by its path in the package, and the first error.
+struct LeftModule {
+	const string path;
+	const string why;
+	/// What all of its tests say they need and the device lacks, with the reason, or empty.
+	const string need;
+}
+
 /// Tests of one package that run on one device. One program runs them all, since the start of a program takes a phone much longer than
 /// this computer.
 struct DeviceRun {
@@ -86,14 +94,14 @@ struct DeviceRun {
 	}
 
 	/// This run with the tests that the package's program has on the device, if their names have a part of `names`. Each module that
-	/// doesn't compile for the device goes into `left`, with its error.
-	DeviceRun chosen(Map<string, string> left) {
+	/// doesn't compile for the device goes into `left`.
+	DeviceRun chosen(Vector<LeftModule> left) {
 		JSONNode answer = self.start("", ["--list"], START_MILLISECONDS);
 		if (answer["exit"].integerOr(1) != 0) {
 			throw StateError(f"on {self.device}: the program can't list its tests: {answer["output"].text}{answer["errors"].textOr("")}");
 		}
 		for each in answer["left"].fields {
-			left[each.key] = each.value.text;
+			left.push(LeftModule(each.key, each.value.text, lackedBy(File.readText(Path.join(self.folder, each.key)), answer["lacks"])));
 		}
 		Vector<string> lacks = [];
 		for each in answer["lacks"].fields {
@@ -202,6 +210,25 @@ struct DeviceRun {
 		}
 		return outcomes;
 	}
+}
+
+/// What the tests in the text of a module need of what a device `lacks`, with the reason. It's empty if one of them doesn't say so: then
+/// it's a fault that the module doesn't compile there.
+string lackedBy(string module, JSONNode lacks) {
+	string need = "";
+	for test in module.split("@test").sliceFrom(1) {
+		string own = "";
+		for each in lacks.fields {
+			if (test.contains(f"Test.needs(TestNeed.{each.key});")) {
+				own = f"{each.key}: {each.value.text}";
+			}
+		}
+		if (own.isEmpty) {
+			return "";
+		}
+		need = own;
+	}
+	return need;
 }
 
 /// One device's work: it runs what comes into `runs`, until that is closed, and puts each result into `events`.

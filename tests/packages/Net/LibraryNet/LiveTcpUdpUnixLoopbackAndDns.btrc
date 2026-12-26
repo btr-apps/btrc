@@ -39,6 +39,7 @@ bool unixSendBlockingRoundTrip(UnixStream cli, UnixStream srv) {
 }
 
 @test void liveTcpUdpUnixLoopbackAndDns() {
+	Test.needs(TestNeed.Sockets);
 	Test.prints([
 		"true", "true", "true", "true", "true", "true", "true", "true", "true", "true", "true", "true", "true", "true",
 		"true", "true", "true", "true",

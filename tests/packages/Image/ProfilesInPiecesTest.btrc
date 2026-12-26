@@ -20,7 +20,6 @@ string spaceOf(ImageInfo info) {
 }
 
 @test void aPhotoWithADamagedProfileIsShown() {
-	Test.needs(TestNeed.Files);
 	Test.prints([
 		"whole: 204 100 50 255, none, 221 92 23 255, whole, none",
 		"missing: 204 100 50 255, none, the profile can't be read: a piece of it is missing, the profile can't be read: a piece of it is missing, none",
@@ -43,7 +42,6 @@ string spaceOf(ImageInfo info) {
 }
 
 @test void decodeAndReadInfoSayTheSameAboutInks() {
-	Test.needs(TestNeed.Files);
 	Test.prints([
 		"table: sRGB, sRGB, true, whole", "plain: sRGB, sRGB, true, whole",
 		"cut: sRGB, sRGB, true, the profile can't be read: ICC profile size mismatch or truncated",

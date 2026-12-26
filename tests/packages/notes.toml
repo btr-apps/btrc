@@ -1,10 +1,10 @@
 # What a person says about the tests that move.py moves, by the names of their Python forms.
 
-# What a test needs that not every system has: names of Library.Testing.TestNeed. A test that reads files which its Python form
-# makes gets `Files` by itself.
+# What a test needs that not every system has: names of Library.Testing.TestNeed.
 [needs]
-"test_stdlib_testing.TestLibraryTesting.test_ui_driver_output_path_drive_traversal_and_ancestor_symlinks" = ["Files"]
-"test_ui_handlers.Handlers.test_a_click_changes_states_and_begins_work" = ["Files"]
+"test_stdlib_testing.TestLibraryTesting.test_ui_driver_output_path_drive_traversal_and_ancestor_symlinks" = ["Folders"]
+"test_stdlib_system_net.TestLibraryNet.test_live_tcp_udp_unix_loopback_and_dns" = ["Sockets"]
+"test_stdlib_system_net.TestLibrarySystem.test_tables_error_path_and_env_clock" = ["POSIX"]
 
 # The milliseconds that a test may take, where the Python form compares its time.
 [limits]

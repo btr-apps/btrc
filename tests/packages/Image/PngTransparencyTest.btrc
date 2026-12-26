@@ -15,7 +15,6 @@ string pixel(Image image, i64 x = 0) {
 }
 
 @test void transparencyChunksAreRead() {
-	Test.needs(TestNeed.Files);
 	Test.prints(["7 7 7 0, 8 8 8 255", "1 2 3 0, 1 2 4 255", "9 8 7 64, 6 5 4 255"]);
 	for name in ["gray", "rgb", "palette"] {
 		Image image = PNGCodec.decode(File.readBytes(f"data/TransparencyChunksAreRead/{name}.png"));

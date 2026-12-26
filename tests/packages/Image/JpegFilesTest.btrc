@@ -23,7 +23,6 @@ void decode(string name, i64 most) {
 }
 
 @test void theCoefficientsCountAgainstTheLimit() {
-	Test.needs(TestNeed.Files);
 	Test.prints(["16384", "too large", "16384"]);
 	decode("one", 16384);
 	decode("many", 16384);

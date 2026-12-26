@@ -571,6 +571,7 @@
 "test_arc_shared.SharedObjects.test_a_valid_index_allocates_nothing_when_storing_a_reference" = ["Memory aValidIndexAllocatesNothingWhenStoringAReference"]
 "test_arc_shared.SharedObjects.test_an_object_that_its_parent_shared_before_its_fields_had_values" = ["Memory anObjectThatItsParentSharedBeforeItsFieldsHadValues"]
 "test_arc_shared.SharedObjects.test_main_ends_what_realtime_code_let_go_of_when_it_sleeps" = ["Memory mainEndsWhatRealtimeCodeLetGoOfWhenItSleeps"]
+"test_arc_shared.SharedObjects.test_what_a_thread_lets_go_of_in_realtime_code_ends_on_the_thread_of_main" = ["Memory whatAThreadLetsGoOfInRealtimeCodeEndsOnTheThreadOfMain1", "Memory whatAThreadLetsGoOfInRealtimeCodeEndsOnTheThreadOfMain2"]
 "test_weak.WeakReferences.test_a_structure_with_a_weak_field_keeps_nothing_alive" = ["Memory aStructureWithAWeakFieldKeepsNothingAlive"]
 "test_weak.WeakReferences.test_back_pointer_breaks_cycle_and_expires_on_drop" = ["Memory backPointerBreaksCycleAndExpiresOnDrop"]
 "test_weak.WeakReferences.test_weak_cleared_before_destructor_runs" = ["Memory weakClearedBeforeDestructorRuns"]
@@ -875,7 +876,6 @@
 "test_pool.Pools.test_the_first_item_with_an_error_ends_the_loop_with_it" = "changes Library.Core"
 "test_pool.Pools.test_the_owner_takes_the_newest_piece_and_a_thief_the_oldest" = "changes Library.Core"
 "test_storage.Containers.test_a_container_is_whole_wherever_a_destructor_can_run" = "no main without arguments"
-"test_arc_shared.SharedObjects.test_what_a_thread_lets_go_of_in_realtime_code_ends_on_the_thread_of_main" = "whatAThreadLetsGoOfInRealtimeCodeEndsOnTheThreadOfMain2: error E0136: closure in 'whatAThreadLetsGoOfInRealtimeCodeEndsOnTheThreadOfMain2' forbids 'sharedMut', reached 'sharedMut' via whatAThreadLetsGoOfInRealtimeCodeEndsOnTheThreadOfMain2 > Box.clear > Function<void()> > IStoragePin > Storage > Ite"
 "test_cycles.Report.test_no_other_build_lists_anything" = "noOtherBuildListsAnything: it ended with exit code 1: btrc: these objects are never freed, because they keep each other: 1 x Node.next -> Node made at ReportTest.btrc:16; '@weak' on Node.next ends this"
 
 [left.Net]

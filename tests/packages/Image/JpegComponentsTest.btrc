@@ -15,13 +15,11 @@ string pixel(Image image, i64 x = 0) {
 }
 
 @test void adobeRgbMarkedInExifIsHonored() {
-	Test.needs(TestNeed.Files);
 	Test.prints(["Adobe RGB (1998)", "sRGB"]);
 	for name in ["r03", "r98"] { Console.print(space(JPEGCodec.decode(File.readBytes(f"data/AdobeRgbMarkedInExifIsHonored/{name}.jpg")))); }
 }
 
 @test void rgbJpegsKeepTheirColors() {
-	Test.needs(TestNeed.Files);
 	Test.prints(["254 10 20 255", "254 10 20 255", "254 0 0 255", "254 0 0 255"]);
 	for name in ["adobe", "names", "ycc", "jfif"] { Console.print(pixel(JPEGCodec.decode(File.readBytes(f"data/RgbJpegsKeepTheirColors/{name}.jpg")))); }
 }

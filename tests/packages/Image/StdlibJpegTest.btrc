@@ -397,7 +397,6 @@ f64 computePsnr(Image a, Image b) {
 }
 
 @test void losslessSamplesWithEveryPredictor() {
-	Test.needs(TestNeed.Files);
 	Test.prints([
 		"19 23 1 16 true", "19 23 1 16 true", "19 23 1 16 true", "19 23 1 16 true", "19 23 1 16 true",
 		"19 23 1 16 true", "19 23 1 16 true", "8 9 2 14 true", "7 5 4 12 true", "5 6 3 2 true", "3 40 1 16 true",

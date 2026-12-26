@@ -13,7 +13,7 @@ enum DeviceAnswer {
 	/// A test has ended.
 	Ran(string device, TestOutcome outcome),
 	/// A module of a package doesn't compile for the device, so its tests aren't in the program.
-	Left(string device, i64 package, string module, string why),
+	Left(string device, i64 package, LeftModule module),
 	/// All tests of a package have ended. If none could run, `why` says why, and `isMissing` whether the device isn't here.
 	Done(string device, i64 package, string why, bool isMissing),
 }
@@ -23,10 +23,10 @@ void answerAll(BlockingQueue<DeviceRun> runs, BlockingQueue<DeviceAnswer> answer
 	DeviceRun? next = runs.pop();
 	while (next != null) {
 		try {
-			Map<string, string> left = {};
+			Vector<LeftModule> left = [];
 			DeviceRun chosen = next.chosen(left);
-			for module, why in left {
-				answers.push(DeviceAnswer.Left(next.device, next.package, module, why));
+			for module in left {
+				answers.push(DeviceAnswer.Left(next.device, next.package, module));
 			}
 			for outcome in chosen.run() {
 				answers.push(DeviceAnswer.Ran(next.device, outcome));
@@ -107,8 +107,13 @@ class DeviceSuite {
 			switch (answer) {
 				case DeviceAnswer.Ran(device, outcome):
 					self.takeOutcome(device, outcome);
-				case DeviceAnswer.Left(device, package, module, why):
-					self.report.fail(device, self.packages[package].folder, module, f"it doesn't compile for {device}: {why}", isTest = false);
+				case DeviceAnswer.Left(device, package, module):
+					string folder = self.packages[package].folder;
+					if (module.need.isEmpty) {
+						self.report.fail(device, folder, module.path, f"it doesn't compile for {device}: {module.why}", isTest = false);
+					} else {
+						self.report.miss(device, folder, module.path, f"needs {module.need} on {device}", f"needs {module.need}");
+					}
 				case DeviceAnswer.Done(device, package, why, isMissing):
 					self.takeEnd(device, self.packages[package].folder, why, isMissing);
 					left -= 1;

@@ -15,7 +15,6 @@ string pixel(Image image, i64 x = 0) {
 }
 
 @test void jpegProfilesAreHonored() {
-	Test.needs(TestNeed.Files);
 	Test.prints([
 		"p3-v4: Display P3, 204 100 50 255, 219 92 30 255", "p3-v2: Display P3, 204 100 50 255, 219 92 30 255",
 		"apple: none, 204 100 50 255, 218 122 68 255", "srgb: sRGB, 204 100 50 255, 204 100 50 255",
@@ -30,7 +29,6 @@ string pixel(Image image, i64 x = 0) {
 }
 
 @test void pngColorChunksAreHonored() {
-	Test.needs(TestNeed.Files);
 	Test.prints([
 		"wide: none, 228 113 49 255", "pq: Rec. 2020 PQ, ", "p3: Display P3, 219 92 30 255",
 		"tagged: sRGB, 204 100 50 255",
@@ -42,7 +40,6 @@ string pixel(Image image, i64 x = 0) {
 }
 
 @test void pngProfilesAreHonored() {
-	Test.needs(TestNeed.Files);
 	Test.prints([
 		"p3-v4: Display P3, 204 100 50 255, 219 92 30 255", "p3-v2: Display P3, 204 100 50 255, 219 92 30 255",
 		"apple: none, 204 100 50 255, 218 122 68 255", "srgb: sRGB, 204 100 50 255, 204 100 50 255",

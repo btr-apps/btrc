@@ -25,7 +25,6 @@ string pixel(Image image, i64 x = 0) {
 }
 
 @test void aPngOfExactlyTheLimitIsRead() {
-	Test.needs(TestNeed.Files);
 	Test.prints(["64", "refused"]);
 	Console.print(PNGCodec.decode(File.readBytes("data/APngOfExactlyTheLimitIsRead/limit.png"), 64).bytes.length);
 	try { PNGCodec.decode(File.readBytes("data/APngOfExactlyTheLimitIsRead/limit.png"), 63); } catch (OutOfMemory e) { Console.print("refused"); }

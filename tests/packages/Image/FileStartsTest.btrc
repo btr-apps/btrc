@@ -22,7 +22,6 @@ void show(ImageInfo info) {
 }
 
 @test void theStartOfAFileTellsItsSizeAndColors() {
-	Test.needs(TestNeed.Files);
 	Test.prints(["40 x 24, Display P3, orientation 6, RGBA8", "40 x 24, Display P3, orientation 6, RGB8"]);
 	show(JPEGCodec.readInfo(File.readBytes("data/TheStartOfAFileTellsItsSizeAndColors/start.jpg")));
 	show(PNGCodec.readInfo(File.readBytes("data/TheStartOfAFileTellsItsSizeAndColors/start.png")));
