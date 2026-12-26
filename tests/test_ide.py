@@ -306,6 +306,12 @@ class IdeTests(unittest.TestCase):
                 (at("Yard", "Dog dog", "dog"), "class", "can't be a name"), (at("Yard", "Dog dog", "dog"), "a b", "can't be a name"),
                 (at("Yard", "makes a", "makes"), "x", "no name")):
             self.assertIn(why, server.rename(*place, name).get("why", ""), (place, name))
+        # If the search ever misses a use, nothing is renamed: the error in the new text says where that use is.
+        for place, line in ((at("Animal", "class Dog", "Dog"), 16), (at("Yard", "dog.sound", "sound"), 16),
+                            (at("Yard", "noise(dog)", "dog"), 11)):
+            found, open = server.places(*server.meant(*place))
+            with mock.patch.object(server, "places", return_value=(found[:-1], open)):
+                self.assertIn(f"Yard.btrc:{line}: ", server.rename(*place, "fresh")["why"])
         self.assertEqual({name: server.diagnostics(f"{name}.btrc") for name in texts}, dict.fromkeys(texts, []))
         self.assertEqual(server.overlays, {})  # the texts are what they were
         # What each name in some lines is, without the words of the language.
