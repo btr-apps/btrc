@@ -890,7 +890,7 @@ void main() {
 	bool u16Bad = false; try { UTF8.decodeUTF16LE(Hex.decode("00d8"), false); } catch (FormatError e) { u16Bad = true; }
 	string u16Odd = UTF8.decodeUTF16LE(Hex.decode("4100ff"), true);
 	bool u8Trunc = !UTF8.isValid(Hex.decode("e282"));
-	bool misc = Bits.bitReverseLow(1, 0) == 0 && Duration(-9223372036854775808).toString().startsWith("-");
+	bool misc = Bits.bitReverseLow(1, 0) == 0 && Duration(-9223372036854775808).toString().startsWith("-") && Duration(1).inMillisRoundedUp() == 1 && Duration(1000000).inMillisRoundedUp() == 1 && Duration(-1).inMillisRoundedUp() == 0;
 	// Round-1 regression checks: Regex NFA budget, JSON finite/UTF-8, TOML 4-5 quotes/UTF-8, BufferPool double-release.
 	bool reBomb = regexFails("((((a{10}){10}){10}){10})");
 	JSONValue j0 = JSON.parse("0e999");
