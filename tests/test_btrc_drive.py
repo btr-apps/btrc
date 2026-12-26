@@ -854,6 +854,8 @@ i32 main(Vector<string> args) {
                     b"Content-Length: 2\r\n\r\n\xff\xfe",  # no UTF-8: an error, and the next message is read
                     _frame_mcp({"jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": {"name": "undo", "arguments": {}}}),
                 ])
+                # This can hang on a Mac with so many open pipes that new ones hold 512 bytes: the server answers while it still
+                # gets messages, and the time limit doesn't end a write that waits.
                 mcp_cl = subprocess.run([drive_bin, "--sock", str(sock), "mcp"], input=mcp_in, capture_output=True, timeout=20, env=bg_env)
                 self.assertEqual(mcp_cl.returncode, 0, mcp_cl.stderr)
                 cl_msgs = _parse_framed_mcp(mcp_cl.stdout)
