@@ -648,12 +648,18 @@ const i64 ROOM_CELL = 2;
 	}
 }
 
-/// Keeps a block of another heap for the thread's next one of `size` bytes, if the thread has spans for that size and
-/// not enough such blocks yet. Returns whether it did.
+/// Whether the thread allocates blocks of `size` bytes, so that it can use one of another heap. A thread that only frees
+/// what others allocated asks this for each block.
+@inline @noThrow bool wantsSpare(Address<HeapUnit> heap, u64 size) {
+	return size <= MOST_SPARE && linkAt(heap, sharedUnit(size)) != null;
+}
+
+/// Keeps a block of another heap for the thread's next one of `size` bytes, if it hasn't enough such blocks yet. Returns
+/// whether it did.
 @noThrow bool keepSpare(Address<HeapUnit> heap, Address<HeapUnit> block, u64 size) {
 	Address<HeapUnit>? first = linkAt(heap, sharedUnit(size));
 	u64 room = numberAt(heap, PENDING);
-	if (first == null || size > MOST_SPARE || size > room) {
+	if (first == null || size > room) {
 		return false;
 	}
 	Address<HeapUnit> spare = unitAt(heap, SPARE + (lockedUnit(size) - LOCKED_SPANS) * HEADER_UNITS);
@@ -683,6 +689,9 @@ const i64 ROOM_CELL = 2;
 /// Counts the room for blocks of other heaps again. An allocation that takes one doesn't, so that it stays as short as
 /// any other.
 @noThrow void countSpare(Address<HeapUnit> heap) {
+	if (numberAt(heap, PENDING) == SPARE_BYTES) {
+		return; // it has kept none since the last time
+	}
 	u64 room = SPARE_BYTES;
 	for (i64 unit = SPARE; unit < SHARED; unit += HEADER_UNITS) {
 		room -= (SPARE_BLOCKS - numberAt(heap, unit + BLOCKS)) * numberAt(heap, unit + OWNER);

@@ -152,7 +152,7 @@ const u64 MOST_BYTES = u64(1) << 60;
 		returnBlocks(owner, block);
 	} else if (isSame(heap, owner)) {
 		putOwn(heap, header, block);
-	} else if (!keepSpare(heap, block, numberAt(header, OWNER))) {
+	} else if (!wantsSpare(heap, numberAt(header, OWNER)) || !keepSpare(heap, block, numberAt(header, OWNER))) {
 		addToBatch(heap, owner, block, numberAt(header, OWNER));
 	}
 }
