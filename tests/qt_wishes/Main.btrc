@@ -18,7 +18,7 @@ const i64 LOOKS = 60;
 const i64 LOOK_MILLISECONDS = 200;
 
 class Wishes {
-	private const Commands commands = Commands();
+	private const Commands commands;
 	private const Window window;
 	private const Vector<Shot> pictures = [];
 	UISession? session = null;
@@ -28,13 +28,15 @@ class Wishes {
 	private bool isDue = false;
 
 	Wishes() {
-		Parameter volume = self.commands.number("volume", "Volume", 0.6);
+		Commands commands = Commands();
+		self.commands = commands;
+		Parameter volume = commands.number("volume", "Volume", 0.6);
 		self.window = UI.window("Wishes", 420.0, 260.0).body(UI.form([
 			UI.section("Output", [
 				UI.slider(volume).labeled("Volume"),
-				UI.textField(self.commands.text("name", "Name", "Studio"), "Name").labeled("Name")
+				UI.textField(commands.text("name", "Name", "Studio"), "Name").labeled("Name")
 			]),
-			UI.section("Reset", [UI.button(self.commands.action("reset", "Reset Sound", () => {
+			UI.section("Reset", [UI.button(commands.action("reset", "Reset Sound", () => {
 				volume.reset();
 			}))])
 		]));
