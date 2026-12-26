@@ -3,44 +3,63 @@
 //! VoiceOver does, and with "form" it measures the settings in a picture of the display.
 
 import Library.Commands.{Command, Commands, Field, Parameter};
-import Library.Core.Concurrency.{MainQueue, Task};
 import Library.Core.Memory.Runtime;
 import Library.Core.Reactive.{Background, Selection, State, StateList};
-import Library.Core.Time.Clock;
 import Library.UI.Items.ItemLayout;
 import Library.UI.View.{UI, View, Window};
 import PhoneApp.{Finger, FormPicture, RawFinger};
 
-/// Long enough for some frames, in which a slider comes to rest and the list shows its rows.
-const i64 BETWEEN_STEPS_NANOS = 300000000;
+/// How long the app rests before a step, in seconds, and how many frames the display shows meanwhile. A slider comes to rest in them, and
+/// the list shows its rows. A simulator with much to do shows none for a while, so the time alone says nothing.
+const f64 BETWEEN_STEPS = 0.3;
+const i64 FRAMES_BETWEEN_STEPS = 10;
 
-/// Does the steps one after the other on the main thread, and ends the app after the last or with the first error. With `goesOn` something else
-/// ends it later.
+/// Does the steps one after the other on the main thread, and ends the app after the last or with the first error. With `goesOn` something
+/// else ends it later.
 class Steps {
-	private const MainQueue<i64> numbers;
+	private const Vector<@ui Function<void()>> steps;
+	private const bool goesOn;
+	private const RefreshTarget target;
+	private const CADisplayLink link;
+	private i64 next = 0;
+	private i64 frames = 0;
+	/// When the display has shown the first frame after the last step.
+	private f64 since = 0.0;
 
 	Steps(Vector<@ui Function<void()>> steps, bool goesOn = false) {
-		i64 count = steps.length;
-		MainQueue<i64> numbers = MainQueue<i64>((number) => {
-			try {
-				steps[number]();
-			} catch (IError error) {
-				Console.print(f"> step {number + 1}: {error.message()}");
-				exit(1);
-			}
-			if (number == count - 1 && !goesOn) {
-				exit(0);
-			}
+		self.steps = steps;
+		self.goesOn = goesOn;
+		RefreshTarget target = RefreshTarget((_link) => {
+			@weak(self)?.follow();
 		});
-		MainSender<i64> sender = numbers.sender;
-		self.numbers = numbers;
-		VoidTask sending = spawn(() => {
-			for (i64 i = 0; i < count; i += 1) {
-				Clock.sleepNanos(BETWEEN_STEPS_NANOS);
-				sender.send(i);
+		self.target = target;
+		self.link = CADisplayLink_displayLinkWithTarget_selector(target, sel_registerName("onRefresh:"));
+		CADisplayLink_addToRunLoop_forMode(self.link, NSRunLoop_mainRunLoop(), NSRunLoopCommonModes());
+	}
+
+	@noThrow private void follow() {
+		try {
+			f64 now = CADisplayLink_timestamp(self.link);
+			self.since = self.frames == 0 ? now : self.since;
+			self.frames += 1;
+			if (self.next < self.steps.length && self.frames > FRAMES_BETWEEN_STEPS && now - self.since >= BETWEEN_STEPS) {
+				self.frames = 0;
+				self.next += 1;
+				self.steps[self.next - 1]();
+				if (self.next == self.steps.length && !self.goesOn) {
+					exit(0);
+				}
 			}
-		});
-		sending.detach();
+		} catch (IError error) {
+			self.fail(error);
+		}
+	}
+
+	@noThrow private void fail(IError error) {
+		try {
+			Console.print(f"> step {self.next}: {error.message()}");
+			exit(1);
+		} catch (IError ignored) {}
 	}
 }
 

@@ -18,10 +18,13 @@ module = "PhoneApp.RawFinger"
 os = ["ios", "ipados"]
 sdk-header = [
 	"stdlib.h", "objc/runtime.h", "CoreGraphics/CGGeometry.h", "Foundation/NSString.h", "Foundation/NSData.h", "Foundation/NSArray.h",
+	"Foundation/NSRunLoop.h", "QuartzCore/CADisplayLink.h",
 	"UIKit/UIKit.h",
 ]
 symbols = [
-	"exit", "object_getClass", "class_getName",
+	"exit", "sel_registerName", "NSRunLoop.mainRunLoop", "NSRunLoopCommonModes",
+	"CADisplayLink.displayLinkWithTarget:selector:", "CADisplayLink.addToRunLoop:forMode:", "CADisplayLink.invalidate", "CADisplayLink.timestamp",
+	"object_getClass", "class_getName",
 	"NSString.stringWithCharacters:length:", "NSString.dataUsingEncoding:allowLossyConversion:", "NSData.length", "NSData.getBytes:length:",
 	"NSArray.count", "NSArray.objectAtIndex:", "NSArray.objectAtIndexedSubscript:",
 	"UIApplication.sharedApplication", "UIApplication.keyWindow", "UIApplication.connectedScenes", "NSSet.allObjects",
@@ -48,13 +51,28 @@ UITextFieldDelegate = { types = ["UITextFieldDelegate"] }
 UIApplication = { types = ["UIApplication"] }
 UIEvent = { types = ["UIEvent"] }
 UIMenuElement = { types = ["UIMenuElement", "UIMenu", "UIMenuLeaf", "UIKeyCommand"] }
+CADisplayLink = { types = ["CADisplayLink"] }
+NSRunLoop = { types = ["NSRunLoop"] }
 NSArray = { types = ["NSArray"] }
 NSSet = { types = ["NSSet"] }
 NSString = { types = ["NSString"] }
 NSData = { types = ["NSData"] }
 
+# What the display calls for each refresh.
+[[native.bindings.delegates]]
+name = "RefreshTarget"
+objc-name = "PhoneAppRefreshTarget"
+thread = "ui"
+super = "NSObject"
+methods = [
+	{ name = "onRefresh", selector = "onRefresh:", c-result = "void", result = "void", encoding = "v@:@", params = [
+		{ name = "link", c-type = "id", role = "handle", handle = "CADisplayLink" },
+	] },
+]
+
 # What an `id` is.
 [native.bindings.overrides]
+"CADisplayLink.displayLinkWithTarget:selector:" = { parameters = { target = "handle:RefreshTarget" } }
 object_getClass = { parameters = { obj = "handle:UIView" } }
 class_getName = { result = "text" }
 "NSArray.objectAtIndex:" = { result = "nullable_handle:UIView" }
