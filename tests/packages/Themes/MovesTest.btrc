@@ -357,3 +357,55 @@ class Swinging extends DrawnTheme {
 	rows.tick(0.1);
 	Expect.isTrue(rows.turnAt(0) < 90.0 && rows.turnAt(0) > -45.0);
 }
+
+@test void aWaveNeedsFramesUntilItIsFlatOrGone() {
+	Swinging theme = Swinging();
+	Appearance appearance = Appearance(theme, Person());
+	LookRows rows = LookRows(ColorMixing.Stored);
+	rows.fit(1);
+	Part part = theme.part(Piece.ProgressFill, 200.0);
+	Look flat = Look();
+	Look waving = Look();
+	waving.wave = Wave(40.0, 3.0, 1.0);
+	rows.put(0, flat, part);
+	Expect.isFalse(rows.endFrame());
+	rows.go(0, waving, appearance, Piece.ProgressFill, part);
+	rows.finish();
+	rows.tick(0.01);
+	// It rests, and still the window goes on.
+	Expect.equal(rows.rowOf(0).waveHeight, f32(3.0));
+	Expect.equal(rows.rowOf(0).waveSpeed, f32(1.0));
+	rows.endFrame();
+	rows.tick(0.01);
+	Expect.equal(rows.count, 0);
+	Expect.isTrue(rows.endFrame());
+	// While it gets flat it keeps its length and its speed.
+	rows.go(0, flat, appearance, Piece.ProgressFill, part);
+	rows.tick(0.1);
+	Expect.isTrue(rows.rowOf(0).waveHeight < f32(3.0));
+	Expect.equal(rows.rowOf(0).waveLength, f32(40.0));
+	Expect.equal(rows.rowOf(0).waveSpeed, f32(1.0));
+	rows.finish();
+	rows.tick(0.01);
+	rows.endFrame();
+	Expect.isFalse(rows.endFrame());
+	rows.put(0, waving, part);
+	Expect.isTrue(rows.endFrame());
+	rows.forget(0);
+	Expect.isFalse(rows.endFrame());
+}
+
+@test void whatIsThereAtOnceIsDrawnOnce() {
+	LookRows rows = LookRows(ColorMixing.Stored);
+	rows.fit(1);
+	Swinging theme = Swinging();
+	Appearance still = Appearance(theme, Person(lessMotion = true));
+	Part part = theme.part(Piece.Button, 80.0);
+	rows.put(0, theme.button(part), part);
+	Expect.equal(rows.count, 0);
+	part.isPressed = true;
+	rows.go(0, still.look(Piece.Button, part), still, Piece.Button, part);
+	rows.tick(1.0 / 120.0);
+	Expect.equal(rows.count, 1);
+	rows.endFrame();
+}
