@@ -5,7 +5,6 @@ From the repository root:
 """
 
 import tempfile
-import time
 import unittest
 from pathlib import Path
 
@@ -129,7 +128,6 @@ class LiveWindow(unittest.TestCase):
                                ("UI.column([\n", 'UI.column([\n\t\tUI.label("more"),\n', "more"),
                                ('\t\tUI.label("more"),\n', "", "second"), ('"second"', '"last"', "last")):
             run.until(lambda: run.output.read_text().splitlines() == printed)
-            time.sleep(0.2)
             path = package / "Screen.btrc"
             path.write_text(path.read_text().replace(old, new))
             done.append("patch")
