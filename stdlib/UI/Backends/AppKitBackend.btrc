@@ -151,9 +151,7 @@ public class AppKitBackend implements IUIBackend, IFrameCapture {
 
 	private const FormLook rows = desktopFormLook();
 	public FormLook formLook { get => self.rows; }
-	/// No call of AppKit gives these.
-	private const ViewLook room = ViewLook(padding = 16.0, smallCorner = 6.0, mediumCorner = 10.0, largeCorner = 16.0);
-	public ViewLook viewLook { get => self.room; }
+	public ViewLook viewLook { get => appKitViewLook(); }
 
 	public void showWindow() {
 		self.hostWindow?.show();
@@ -867,9 +865,7 @@ public class AppKitBackend implements IUIBackend, IFrameCapture {
 		}
 		ScrollPeer? scroll = peer.scroll;
 		if (scroll != null && (dirtyMask & PROP_BIT_LAYOUT) != 0) {
-			ViewportMode vm = tree.viewportModeOf(handle);
-			NSScrollView_setHasVerticalScroller(v, vm == ViewportMode.ScrollY || vm == ViewportMode.PanZoom2D);
-			NSScrollView_setHasHorizontalScroller(v, vm == ViewportMode.ScrollX || vm == ViewportMode.PanZoom2D);
+			scroll.showBars(v, tree, handle);
 			f64 zoom = tree.viewportZoomOf(handle);
 			Size content = Size(tree.viewportContentWidthOf(handle) * zoom, tree.viewportContentHeightOf(handle) * zoom);
 			self.showContent(handle, peer, scroll, content, Point(tree.viewportScrollXOf(handle) * zoom, tree.viewportScrollYOf(handle) * zoom));
@@ -902,6 +898,11 @@ public class AppKitBackend implements IUIBackend, IFrameCapture {
 		}
 		ScrollPeer? scroll = peer.scroll;
 		if (scroll != null) {
+			ControlHost? host = self.eventHost;
+			if (host != null && host.tree.isValid(handle)) {
+				// The layout can have given the view another bar.
+				scroll.showBars(peer.view, host.tree, handle);
+			}
 			self.showContent(handle, peer, scroll, Size(scroll.across.content, scroll.down.content), Point(scroll.across.shown, scroll.down.shown));
 		}
 	}

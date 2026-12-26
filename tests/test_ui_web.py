@@ -29,7 +29,7 @@ void main() {
 			muted.reset();
 		}, shortcut = "Primary+R");
 		return [UI.window("Sound", 420, 300).body(UI.form([
-			UI.section("Output", [UI.picker(device), sliderWithValue(volume)]), UI.toggle(muted), UI.button(reset),
+			UI.section("Output", [UI.picker(device), sliderWithValue(volume)]), UI.toggle(muted), UI.section("", [UI.button(reset)]),
 		]))];
 	});
 }
@@ -64,6 +64,11 @@ void main() {
 	});
 }
 """
+
+# The same with a button that writes how many objects the program has made so far.
+COUNTED = ROWS.replace("import Library.UI.Items", "import Library.Testing.Measure;\nimport Library.UI.Items").replace(
+    "\t\treturn [UI.window", "\t\tCommand count = commands.action(\"count\", \"Count\", () => { Console.print(f\"{Measure.allocations()}\"); });\n\t\treturn [UI.window").replace(
+    "UI.button(more)]", "UI.button(more), UI.button(count)]")
 
 KINDS = """import Library.Commands.{Command, Commands};
 import Library.Core.Data.JSON;
@@ -184,6 +189,56 @@ void main() {
 """
 
 
+READ = """import Library.Commands.{Command, Commands, Field, Parameter};
+import Library.Core.Data.JSON;
+import Library.Core.Reactive.{Outline, Selection, State, StateList};
+import Library.Image.Color;
+import Library.UI.{IconCatalog, Theme, ThemeCatalog};
+import Library.UI.View.{UI, View};
+
+/// The two looks of an app's own that the programs for the other systems have.
+Theme? lookOf(i64 number) {
+	switch (number) {
+		case 1:
+			return Theme().accent(light = Color.hex(0x8A3A0BFF), dark = Color.hex(0xFF9D5CFF)).color(Ink.Canvas, light = Color.hex(0xFBF3E6FF), dark = Color.hex(0x241C14FF))
+				.color(Ink.Elevated, light = Color.hex(0xFFFDF8FF), dark = Color.hex(0x33291FFF)).corner(Corner.Medium, 3.0).family("Georgia");
+		case 2:
+			return Theme().accent(light = Color.hex(0x006B5EFF), dark = Color.hex(0x5FD9C6FF)).color(Ink.TextPrimary, light = Color.hex(0x10302CFF), dark = Color.hex(0xD6F5EFFF))
+				.color(Ink.Canvas, light = Color.hex(0xE9F5F3FF), dark = Color.hex(0x0E1F1CFF)).corner(Corner.Medium, 14.0);
+		default:
+			return null;
+	}
+}
+
+void main() {
+	State<i64> look = State(0);
+	State<bool> isAsked = State(false);
+	State<f64> loud = State(0.4);
+	State<string> name = State("In a field");
+	StateList<i64> rows = StateList<i64>([1, 2, 3]);
+	Selection chosen = Selection();
+	UI.run((commands) => {
+		Command next = commands.action("next", "Next Look", () => { look.value = (look.value + 1) % 3; });
+		Command ask = commands.action("ask", "Ask", () => { isAsked.value = true; });
+		Command yes = commands.action("yes", "Yes", () => { isAsked.value = false; });
+		Command remove = Command("remove", "Remove", destructive = true);
+		commands.register(remove, (args) => JSONValue.Null);
+		Command choose = commands.action("choose", "Choose", () => { chosen.set(rows.keyAt(1)); });
+		Field<bool> isOn = commands.flag("on", "Is On", true);
+		Choice kind = commands.choice("kind", "Kind", ["First Kind", "Second Kind"]);
+		return [UI.window("Read", 700, 620).body(UI.column([
+			UI.row([UI.button(next), UI.button(ask).icon(IconKind.Info), UI.button(remove), UI.button(choose), UI.picker(kind, PickerStyle.Segments)]),
+			UI.row([UI.label("A title").font(Font.LargeTitle), UI.label("Less important").color(Ink.TextSecondary), UI.label("A link").color(Ink.Accent), UI.label(f"Look {look.value}").font(Font.Caption)]),
+			UI.row([UI.label("On a selection").pad().background(Ink.Selection), UI.surface(UI.label("On a surface").pad())]),
+			UI.items<i64>(rows, (row) => UI.row([UI.label(f"Row {row.value}").grow(), UI.label(f"beside {row.value}").color(Ink.TextSecondary)]), selection = chosen).height(110.0),
+			UI.form([UI.section("Heading", [UI.slider(loud, 0.0, 1.0).labeled("Level"), UI.toggle(isOn), UI.textField(name, "Name")])]).height(200.0),
+			UI.dialog(UI.column([UI.label("Really?"), UI.button(yes)]), isAsked),
+		]).pad())];
+	}, theme = lookOf(look.value));
+}
+"""
+
+
 class UIWebTest(ChromeTest):
     def window(self, title: str, source: str, *libraries: str) -> web_chrome.Chrome:
         chrome = self.open(self.program(title, source, "Library.Commands", "Library.UI", *libraries))
@@ -205,9 +260,8 @@ class UIWebTest(ChromeTest):
 
     def press(self, chrome: web_chrome.Chrome, words: str, kind: str = "mouse") -> None:
         """Presses the button with these words."""
-        at = chrome.wait_for(f"(() => {{ const found = [...document.querySelectorAll('button')].find((one) => one.innerText.startsWith({words!r}) && "
-                             "one.checkVisibility({ visibilityProperty: true })); if (!found) return null; const place = found.getBoundingClientRect(); "
-                             "return [place.x + place.width / 2, place.y + place.height / 2]; })()")
+        at = chrome.middle(f"[...document.querySelectorAll('button')].find((one) => one.innerText.startsWith({words!r}) && "
+                           "one.checkVisibility({ visibilityProperty: true }))", f"the button {words!r}")
         if kind == "touch":
             self.touch(chrome, at)
         else:
@@ -250,6 +304,8 @@ class UIWebTest(ChromeTest):
                           "(() => { const range = document.createRange(); range.selectNodeContents([...document.querySelectorAll('#n0 .label')]"
                           ".find((each) => each.textContent == '80%')); return range; })()].map((each) => Math.round(each.getBoundingClientRect().right))")
         self.assertEqual(len(set(ends)), 1, ends)
+        self.assertEqual(chrome.ask("[...document.querySelectorAll('#n0 .section')].map((each) => getComputedStyle(each).outlineStyle)"),
+                         ["solid", "solid", "none"])  # a button that is alone has no card
         switch, slider = "#n0 input.switch", "#n0 input[type=range]"
         # Every control is as large as the browser makes it, and lies in the box of its section.
         self.assertEqual(chrome.ask("(() => { const boxes = [...document.querySelectorAll('#n0 .section')].map((each) => each.getBoundingClientRect()); "
@@ -261,6 +317,7 @@ class UIWebTest(ChromeTest):
         chrome.ask(f"document.querySelector({slider!r}).focus()")
         chrome.key("ArrowLeft", number=37)
         self.says(chrome, "79")
+        self.shows(chrome, f"document.querySelector({slider!r}).ariaValueText.startsWith('79')", True)
         chrome.key("r", "KeyR", 82, modifiers=2)  # a browser that got it would load the page again
         self.says(chrome, "80")
         self.shows(chrome, f"document.querySelector({switch!r}).checked", False)
@@ -281,6 +338,9 @@ class UIWebTest(ChromeTest):
             self.press(chrome, "Ten Times More")
             self.shows(chrome, f"Number({first}.ariaSetSize)", size)
         self.assertLess(chrome.ask("document.querySelectorAll('main *').length"), few * 1.2)
+        # The rows end where the scroll bar begins, and nothing of the list lies below it.
+        self.assertEqual(chrome.ask("(() => { const list = document.querySelector('.scroll'), box = list.getBoundingClientRect(); return [list.offsetWidth > list.clientWidth, "
+                                    "document.querySelector('[role=option]').getBoundingClientRect().right - box.left - list.clientWidth, list.scrollWidth - list.clientWidth]; })()"), [True, 0, 0])
         chrome.ask("document.querySelector('.scroll').scrollTop = 1e9")
         self.shows(chrome, "[...document.querySelectorAll('[role=option]')].some((each) => each.checkVisibility() && each.innerText.startsWith('Row " + str(size - 1) + "'))", True)
         # The rows that the list has above what it shows lie behind the button, and take none of its presses.
@@ -327,7 +387,7 @@ class UIWebTest(ChromeTest):
         chrome.wait(0.5)  # Chrome takes a tap right after a fast swipe for the end of the swipe
         self.press(chrome, "Open", "touch")
         self.shows(chrome, place, [0, 390, 700])
-        # What is behind the sheet doesn't get the press that closes it.
+        # What is behind the sheet doesn't get the press that closes it, so this touches the button though the sheet's ground lies over it.
         at = chrome.ask("(() => { const at = document.querySelector('#n0 button').getBoundingClientRect(); return [at.x + at.width / 2, at.y + at.height / 2]; })()")
         self.touch(chrome, at)
         self.says(chrome, "no sheet is open")
@@ -338,7 +398,7 @@ class UIWebTest(ChromeTest):
         self.assertIn(("treeitem", "Folder 1"), self.read_out(chrome))
         self.assertIn(("button", "Folder 1"), self.read_out(chrome))
         self.shows(chrome, f"{opener}.ariaExpanded", "false")
-        chrome.click(*chrome.ask(f"(() => {{ const at = {opener}.getBoundingClientRect(); return [at.x + at.width / 2, at.y + at.height / 2]; }})()"))
+        chrome.click(*chrome.middle(opener, "the arrow of the row"))
         self.shows(chrome, f"{opener}.ariaExpanded", "true")
         self.says(chrome, "Folder 11")
         self.assertEqual(chrome.ask("[...document.querySelectorAll('.scroll')].map((each) => each.tabIndex)"), [0, 0, -1])
@@ -369,6 +429,36 @@ class UIWebTest(ChromeTest):
         self.press(chrome, "Other Look")
         self.shows(chrome, f"{found('Title')}.fontFamily.includes('Warm')", False)
         self.assertNotIn(light, chrome.ask(look))
+        self.assertEqual(chrome.errors, [])
+
+    def test_every_text_can_be_read(self):
+        """In light, in dark, with more contrast and in the colors that a person has forced, with the page's own look and with two of an app."""
+        chrome = self.window("Read", READ, "Library.Image")
+        chrome.resize(1000, 700, 2.0)
+        self.press(chrome, "Choose")
+        self.assertEqual(chrome.ask("[...document.querySelectorAll('#n0 .segments span')].filter((each) => each.scrollWidth > each.clientWidth).map((each) => each.innerText)"), [])
+        hard = []
+        for look in range(3):
+            self.says(chrome, f"Look {look}")
+            for least, features in ((4.5, {"prefers_color_scheme": "light"}), (4.5, {"prefers_color_scheme": "dark"}),
+                                    (7.0, {"prefers_color_scheme": "light", "prefers_contrast": "more"}), (7.0, {"prefers_color_scheme": "dark", "prefers_contrast": "more"}),
+                                    (7.0, {"prefers_color_scheme": "light", "forced_colors": "active"}), (7.0, {"prefers_color_scheme": "dark", "forced_colors": "active"})):
+                chrome.prefer(**features)
+                for asks in (False, True):
+                    if asks:
+                        self.press(chrome, "Ask")
+                        self.shows(chrome, "document.querySelector('dialog').open", True)
+                    chrome.wait(0.3)
+                    found = chrome.contrasts()
+                    self.assertTrue({"Really?", "Yes"} <= set(found) if asks else {"A title", "Row 2", "beside 2", "Heading", "Second Kind", "Remove"} <= set(found), found)
+                    if look == 0 or "prefers_contrast" in features:
+                        found.pop("A link", None)  # the accent color is the person's own, unless the app has one
+                    hard += [f"look {look}, {' '.join(features.values())}: '{text}' {contrast:.1f}" for text, contrast in found.items()
+                             if contrast < least and (not asks or text in ("Really?", "Yes"))]
+                self.press(chrome, "Yes")
+                self.shows(chrome, "document.querySelector('dialog').open", False)
+            self.press(chrome, "Next Look")
+        self.assertEqual(hard, [], "\n".join(hard))
         self.assertEqual(chrome.errors, [])
 
     def test_a_view_that_moves_and_one_that_fades(self):
@@ -414,6 +504,41 @@ class UIWebTest(ChromeTest):
         self.press(chrome, "More")
         chrome.wait(1)
         self.assertEqual({each[0] for each in chrome.ask("seen.splice(0)")}, {tops[0], tops[-1]})
+        self.assertEqual(chrome.errors, [])
+
+    def test_a_list_that_scrolls_makes_nothing_but_the_answers_of_the_browser(self):
+        chrome = self.window("Counted", COUNTED, "Library.Testing")
+        for _ in range(3):
+            self.press(chrome, "Ten Times More")
+        self.says(chrome, "of 100000 are")
+        chrome.ask("""window.measured = 0;
+            const measure = CanvasRenderingContext2D.prototype.measureText;
+            CanvasRenderingContext2D.prototype.measureText = function (text) { measured += 1; return measure.call(this, text); };
+            window.scrollAlong = (step) => new Promise((done) => {
+                const list = document.querySelector('.scroll'), count = [...document.querySelectorAll('button')].find((one) => one.innerText == 'Count');
+                const seen = []; let frame = 0;
+                const next = () => {
+                    if (frame == 50 || frame == 60 || frame == 61 || frame == 162) { count.click(); seen.push(measured); }
+                    if (frame++ == 170) { done(seen); return; }
+                    list.scrollTop += step;
+                    requestAnimationFrame(next);
+                };
+                requestAnimationFrame(next);
+            })""")
+        # The wheel, a fling and the bar. The first frames after a rest make new elements, so that a screen reader finds new rows.
+        for step, rows in ((24, 100), (240, 1000), (5000, 2000)):
+            before = len(chrome.lines)
+            asked = chrome.ask(f"scrollAlong({step})")
+            for _ in range(200):
+                if len(chrome.lines) >= before + 4:
+                    break
+                chrome.wait(0.05)
+            made = [int(line) for line in chrome.lines[before:]]
+            self.assertEqual(len(made), 4, chrome.told())
+            # The last two stretches have the same but for a hundred frames.
+            answers = (asked[3] - asked[2]) - (asked[2] - asked[1])
+            self.assertGreaterEqual(answers, 2 * rows - 80, step)
+            self.assertEqual((made[3] - made[2]) - (made[2] - made[1]), answers, step)
         self.assertEqual(chrome.errors, [])
 
     def test_a_row_is_another_thing_for_a_screen_reader_when_it_shows_another_item(self):
@@ -492,6 +617,7 @@ class UIWebTest(ChromeTest):
         self.assertEqual(chrome.ask("[...document.querySelectorAll('.menu button')].map((each) => each.disabled)"), [False, False, True, False])
         # The browser keeps Ctrl+N for itself, so nothing here says that it does something in the app.
         self.assertEqual(chrome.ask("[...document.querySelectorAll('.menu button')].map((each) => each.querySelector('kbd')?.innerText ?? '')"), ["Ctrl+H", "", "", ""])
+        self.assertNotEqual(*chrome.ask("[...document.querySelectorAll('.menu button')].slice(2).map((each) => { each.disabled = false; return getComputedStyle(each).color; })"))
         chrome.key("ArrowDown", number=40)
         chrome.key("Enter", number=13, text="\r")
         self.says(chrome, "said: copied")
