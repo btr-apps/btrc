@@ -272,8 +272,9 @@ def classify_left_out(cls, fn: RawFunc, p: RawParam, ref: RawTypeRef, pname: str
     check_bind(not constant and (idx in fn.never_null or ref.nullable is False or (
                ref.nullable is None and (ref.in_nonnull_region or ref.sal_dir))),
                f"parameter '{name}' of '{sym_key}' is never null, so it can't be left out")
+    union = not constant and br.is_ptr_union_val(p.type.base, p.type.c_tag, cls.unit)  # its first member is null
     return BoundParam(pname, "left_out", "", cls._mp("rawPtr"), constant or cls.surf.part("cb", "cNull"),
-                      check="c_constant")
+                      check="" if union else "c_constant")
 
 
 def _void_stars(cls, ref: RawTypeRef) -> int:
@@ -316,8 +317,8 @@ def validate_realtime_func(cls, fn, sym_key: str, ret_role: str, status: dict, b
                            params: list[BoundParam]) -> None:
     """Enforces strict `@realtime` safety on C functions marked `realtime = true`."""
     ref = cls._resolve_alias(fn.result)
-    lent = ret_role == "handle" and cls._match_handle(ref.raw, ref.c_tag).lent
-    check_bind(fn.kind != "c_fn" or status or blocking or not lent and ret_role not in ("unit", "scalar", "view"),
+    free = ret_role in ("unit", "scalar", "view") or ret_role == "handle" and cls._match_handle(ref.raw, ref.c_tag).lent
+    check_bind(fn.kind not in ("c_fn", "idl_fn") or status or blocking or not free,
                f"realtime override on '{sym_key}' forbids status checks, blocking, or heap/text results")
     ok_roles = ("scalar", "view", "out_view", "buffer", "inout_buffer", "raw_buffer",
                 "out_scalar", "inout_scalar", "handle", "callback_ctx", "left_out")

@@ -1,0 +1,77 @@
+"""Linux on another processor: qemu translates a program for ARM and passes its calls on to this computer's Linux.
+
+`linux-arm64` has musl, which zig links into the program. `linux-arm64-glibc` needs glibc for ARM in the Nix store, since
+such a program loads it when it starts. A program gets all of this computer's files.
+"""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+from tests import real_headers
+
+from . import Device, Streams, alone, through
+
+STORE = Path("/nix/store")
+# Linux itself starts qemu for each program for ARM, and so also for one that a program starts. A user namespace has its own
+# list of such rules, which needs no rights and is gone when the program ends. The rule is in Linux since 6.7.
+BEGIN = r"""
+mount -t binfmt_misc none "$1" &&
+printf '%s' ':arm:M::\x7fELF\x02\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x02\x00\xb7\x00:\xff\xff\xff\xff\xff\xff\xff\x00\xff\xff\xff\xff\xff\xff\xff\xff\xfe\xff\xff\xff:'"$2"':F' > "$1/register" &&
+cd "$5" || exit 126
+user=$3 group=$4
+shift 5
+exec unshare --user --map-user="$user" --map-group="$group" "$@"
+"""
+
+
+def newest(pattern: str) -> Path | None:
+    return next(iter(sorted(STORE.glob(pattern), reverse=True)), None) if sys.platform == "linux" else None
+
+
+class Processor(Device):
+    target, processor, shares_files = "linux", "aarch64", True
+
+    def __init__(self, name: str):
+        super().__init__(name)
+        self.is_glibc = name.endswith("glibc")
+        self.qemu = newest("*-qemu-user-*/bin/qemu-aarch64")
+        self.glibc = newest("*-aarch64-unknown-linux-gnu-glibc-*/lib/ld-linux-aarch64.so.1") if self.is_glibc else None
+
+    def missing(self) -> str:
+        if sys.platform != "linux":
+            return "qemu runs single programs only on Linux"
+        if self.qemu is None or not real_headers.zig():
+            return "the Nix store has no qemu-user, or no zig"
+        return "the Nix store has no glibc for ARM" if self.is_glibc and self.glibc is None else ""
+
+    def compiler(self) -> tuple[list[str], Path | None]:
+        zig, headers = real_headers.zig()
+        folder, abi = self.home / "headers", "gnu" if self.is_glibc else "musl"
+        parts = real_headers.LINUX_PARTS["aarch64"]
+        if self.is_glibc:
+            parts = ("aarch64-linux-gnu", "generic-glibc", *parts[2:])
+        with alone(self.home / "copying"):
+            if not (folder / "include/stdio.h").exists():
+                real_headers._together(parts, headers, folder)
+        return [str(zig), "cc", "-target", f"aarch64-linux-{abi}", "-D_GNU_SOURCE", "-pthread"], folder
+
+    def run(self, program: Path, arguments: list[str], timeout: float, room: Path, streams: Streams, variables: dict[str, str]) -> int:
+        mount = self.home / "programs"
+        mount.mkdir(parents=True, exist_ok=True)
+        command = ["unshare", "--user", "--map-root-user", "--mount", "/bin/sh", "-c", BEGIN, "sh",
+                   mount, self.qemu, str(os.getuid()), str(os.getgid()), room, program, *arguments]
+        libraries = {"QEMU_LD_PREFIX": str(self.glibc.parents[1])} if self.glibc else {}
+        with through(command, streams, os.environ | libraries | variables) as process:
+            try:
+                status = process.wait(timeout)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                raise TimeoutError("It wrote:") from None
+        return status if status >= 0 else 128 - status
+
+
+DEVICE = Processor

@@ -303,8 +303,7 @@ class Flow(Members):
         """A node of a feature that no program writes, which the checker adds itself."""
         made = Core(feature, values, word)
         made.types.update(types)
-        made = self.fitted(made, None)
-        if isinstance(made, CheckError):
+        if isinstance(made := self.fitted(made, None), CheckError):
             raise made
         return self.commit(made)
 
@@ -363,8 +362,8 @@ class Flow(Members):
         """Partitions overloads into fast-matching and generic-head-mismatched groups. A name is a variable or a
         function, or else the length that a type parameter stands for."""
         if over and over[0][0] is self.language.reads:
-            named = isinstance(given[0], Word) and self.types.get(self.table.type_names.get(given[0].text))
             used = [each for each in over if all(one.takes != "TypeName" for one in each[0].parameters)]
+            named = isinstance(given[0], Word) and self.types.get(self.table.type_names.get(given[0].text))
             return (used, over) if named and LENGTH in named.categories else (used,)
         if not (heads := self.language.pattern_heads[pattern]) or len(over) != len(heads):
             return (over,)

@@ -5,6 +5,7 @@ import json
 import os
 import re
 import subprocess
+import tempfile
 import tomllib
 from dataclasses import replace
 from pathlib import Path
@@ -132,8 +133,13 @@ class Source:
     def __init__(self, conv: Convention, text: str, names: list[str] = (), language: str = "c"):
         ends, self.included, self.files = "".join(f'"{VALUES}:{name}" {name}\n' for name in names), [], []
         whole = f'{words(conv)}#line 1 "{MANIFEST}"\n{text}\n' + (f'#line 1 "{VALUES}"\n{ends}' if ends else "")
-        ran = subprocess.run([*conv.command, "-v", "-E", "-dD", "-dI", "-x", language, "-"], input=whole.encode(),
-                             env={**os.environ, "LC_ALL": "C"}, capture_output=True, cwd="/")
+        # Not through a pipe: the compiler prints before it reads. With many open pipes, macOS says that one can take
+        # more when it can't, and then this process and the compiler wait for each other.
+        with tempfile.TemporaryFile() as given:
+            given.write(whole.encode())
+            given.seek(0)
+            ran = subprocess.run([*conv.command, "-v", "-E", "-dD", "-dI", "-x", language, "-"], stdin=given,
+                                 env={**os.environ, "LC_ALL": "C"}, capture_output=True, cwd="/")
         said = ran.stderr.decode(errors="replace")
         errors = [line for line in said.splitlines() if FAILED.search(line)]
         self.text, self.error = ran.stdout, "" if ran.returncode == 0 else next(
@@ -166,7 +172,7 @@ def read_files(conv: Convention, files: list[tuple[str, bool, str]], wanted: set
                statements: dict | None = None) -> tuple[Convention, RawUnit]:
     """Reads the headers of a binding as its C file includes them. If one isn't C, or doesn't have what is `wanted`, all
     are read as Objective-C too. `named` are macros that a value may be. `seen` gets the sources that were read, and
-    `statements` the tokens of each name's declaration."""
+    `statements` the tokens of each name's declaration, with `struct x` for a tag."""
     names, stands_here = [name for name in wanted | named if name.isidentifier()], any(path for *_, path in files)
     is_c = stands_here or not conv.syntax.get("objc_interface")  # what `btrc-build bind` wrote is C
 

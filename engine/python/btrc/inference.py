@@ -475,9 +475,8 @@ class Inference(TypeCode):
                 raise miss or next(filter(None, missing), None) or CheckError(
                     where, "E0104", f"can't infer which {category + ' ' if category else ''}type this is"
                     + both_ways(self.language, value))
-        if core.pending is None and len(core.generics) > len(core.feature.generics):
-            if any(name not in core.types and name not in core.feature.generics for name in core.generics):
-                raise unknown(core)
+        if core.pending is None and core.generics.keys() - core.types.keys() - core.feature.generics.keys():
+            raise unknown(core)
 
     def supercategory(self, categories: list[str]) -> str | None:
         """The narrowest category containing all of `categories`, if those categories are pairwise disjoint."""

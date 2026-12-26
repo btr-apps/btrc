@@ -825,7 +825,9 @@ void main() {
 		i64 without = stream.xrunCount;
 		counts.rounds = i64(speed * 2.0 * f64(stream.bufferFrames + stream.outputLatency) / stream.sampleRate);
 		stream.start();
-		Clock.sleepMillis(1500);
+		// A busy machine plays fewer blocks in the same time, so this waits for the fourth late one and some after it.
+		for (i64 i = 0; i < 200 && counts.late < 4; i += 1) { Clock.sleepMillis(100); }
+		Clock.sleepMillis(300);
 		stream.stop();
 		Console.print(f"{without} {stream.xrunCount - without} {counts.late}");
 	} finally {

@@ -38,7 +38,7 @@ module = "Library.Crypto.RawRandomWeb"
 os = ["web"]
 conventions = "web"
 idl = ["tables/web_crypto.webidl"]
-symbols = ["WebCrypto.getRandomValues"]
+symbols = ["Crypto.getRandomValues"]
 
 [[platform.modules]]
 module = "Library.Crypto.RandomBackend"

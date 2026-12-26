@@ -29,6 +29,27 @@ symbols = [
 "WebStorage.localStorage".blocking = "io"
 "WebStorage.sessionStorage".blocking = "io"
 
+# What WASI's C library has for files. A page has none of them, but the page of a test gives a program the ones of its folder.
+[[native.bindings]]
+module = "Library.Interop.Web.RawFiles"
+os = ["web"]
+conventions = "wasi"
+sdk-header = ["fcntl.h", "unistd.h", "stdio.h", "sys/stat.h"]
+symbols = [
+	"open", "close", "read", "write", "pread", "pwrite", "lseek", "fsync", "ftruncate", "unlink", "rename", "statPath", "lstat", "fstat",
+	"O_RDONLY", "O_WRONLY", "O_RDWR", "O_CREAT", "O_EXCL", "O_TRUNC", "O_APPEND", "SEEK_SET", "SEEK_CUR", "SEEK_END",
+	"S_IFMT", "S_IFDIR", "S_IFREG", "S_IFLNK",
+]
+
+# C has a struct with the name of the function `stat`, which keeps it.
+[native.bindings.overrides]
+open = { variadic = ["mode_t"] }
+close = { status = "none" }
+lseek = { status = "errno" }
+statPath = { of = "stat", parameters = { arg1 = "out" } }
+lstat = { parameters = { arg1 = "out" } }
+fstat = { parameters = { arg1 = "out" } }
+
 [[platform.modules]]
 os = ["web"]
 modules = ["WebSystem.btrc"]

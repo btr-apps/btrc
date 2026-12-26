@@ -60,7 +60,7 @@ def ask(cc: str, store: Store, process: subprocess.Popen | None) -> tuple[list, 
         option, _, place = word.partition("=")
         if not os.path.isabs(word):
             names.append(option if os.path.isabs(place) and not os.path.exists(place) else word)
-        elif os.path.exists(word):  # what isn't there is what it would write: zig has a new name for that each time
+        elif os.path.exists(word) and os.path.getsize(word):  # the others are zig's own files, new for each question
             paths.append(word)
             names.append([content(path) for path in sorted(each.path for each in os.scandir(word) if each.is_file())]
                          if os.path.isdir(word) else content(word))
@@ -200,14 +200,13 @@ def link(job: dict) -> bytes:
         return output.read_bytes()
 
 
-def start(command: list[str], stdin: str = "", cwd: str | Path | None = None,
-          env: dict | None = None) -> subprocess.CompletedProcess:
+def start(command: list[str], cwd: str | Path | None = None, env: dict | None = None) -> subprocess.CompletedProcess:
     """Runs a tool and waits for it. The build's own input isn't the tool's: zig reads all of it when it is asked what
     it would run, and a terminal has no end. With `close_fds=False` Python starts a program without a fork of the
     build, which holds the GIL while the build's memory map is copied. Nothing leaks to the program: Python opens its
     own files so that no program it starts inherits them."""
-    return subprocess.run(command, input=stdin, capture_output=True, text=True, cwd=cwd, env=env, timeout=120,
-                          close_fds=False)
+    return subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, text=True, cwd=cwd, env=env,
+                          timeout=120, close_fds=False)
 
 
 def fill(command: list[str], output: Path, objects: list[str] = ()) -> list[str]:

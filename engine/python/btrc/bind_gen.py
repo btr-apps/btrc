@@ -19,7 +19,6 @@ from .bind_emit import emit_module  # noqa: F401
 from .bind_shared import check_bind, dedup_link_flags, finalize_flags
 from .bind_resources import name_errors
 from .conventions import BindingError, RawUnit
-from .queries import Untracked
 from .scheduler import Again, Job
 from .store import digest, key
 
@@ -335,8 +334,8 @@ def bind_entry(run, root: str, _, host: str, entry_json: str):
     if (entry.get("sdk-header") or entry.get("header") or "declarations" in entry) and run.inputs.cc is None:
         why = f"{mod_name}: {run.no_compiler()}, and a binding's headers are read with the one that builds the program"
         return {"diagnostics": stated([why], "E0147")}
-    yield Untracked([("compiler",)])
-    run.settle()  # the job runs the compiler
+    yield [("compiler",)]  # another one can have other macros and other headers
+    run.settle()  # the job runs it
     known = conventions.load_surface(run.language).part("host", "targets").split(",")
     target = host if host in known else run.target.name
     files, convs, absent, wrong, other = resolve_inputs(root, entry, run.language, target)
