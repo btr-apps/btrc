@@ -33,7 +33,7 @@ def packed(phone, package: Path, folder: str) -> Path:
     """The APK of the app in `package`, for the emulator `phone`."""
     phone.home.mkdir(parents=True, exist_ok=True)
     command, headers = phone.compiler()
-    program = built(package, "android", phone.processor, "app", BTRC_CC=script(phone.home / "cc", command), SDKROOT=str(headers))
+    program = built(package, "android", phone.processor, "app", BTRC_CC=script(phone.home / phone.cc, command), SDKROOT=str(headers))
     apk = Path(folder, f"{package.name}.apk")
     subprocess.run([built(ROOT / "tools/android-package"), "apk", package, program, "--out", apk], check=True)
     return apk
