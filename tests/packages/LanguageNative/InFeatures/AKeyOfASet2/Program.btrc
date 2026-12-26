@@ -4,23 +4,46 @@ import LanguageNativeTests.InFeatures.AKeyOfASet2.Parts;
 import Library.Testing.Test;
 
 public class Bad implements IHashable, IFormattable {
-    public u64 hashCode() { throw StateError("hash"); }
-    public bool operator ==(Bad other) { throw StateError("equal"); }
-    public string toString() { throw StateError("text"); }
+	public u64 hashCode() {
+		throw StateError("hash");
+	}
+	public bool operator ==(Bad other) {
+		throw StateError("equal");
+	}
+	public string toString() {
+		throw StateError("text");
+	}
 }
 
 public struct Pair {
-    public Bad one;
-    public i64 two;
-    public bool operator ==(Pair other) { return self.one == other.one; }
+	public Bad one;
+	public i64 two;
+	public bool operator ==(Pair other) {
+		return self.one == other.one;
+	}
 }
 
 @test void aKeyOfASet2() {
 	Test.prints(["hash", "0", "hash", "0", "hash", "0"]);
-	try { Set<Bad>().add(Bad()); Console.print("not thrown"); } catch (IError e) { Console.print(e.message()); }
+	try {
+		Set<Bad>().add(Bad());
+		Console.print("not thrown");
+	} catch (IError e) {
+		Console.print(e.message());
+	}
 	Console.print(Trace.steps);
-	try { add<Bad>(Set<Bad>(), Bad()); Console.print("not thrown"); } catch (IError e) { Console.print(e.message()); }
+	try {
+		add<Bad>(Set<Bad>(), Bad());
+		Console.print("not thrown");
+	} catch (IError e) {
+		Console.print(e.message());
+	}
 	Console.print(Trace.steps);
-	try { adds<Bad>(Set<Bad>(), Bad()); Console.print("not thrown"); } catch (IError e) { Console.print(e.message()); }
+	try {
+		adds<Bad>(Set<Bad>(), Bad());
+		Console.print("not thrown");
+	} catch (IError e) {
+		Console.print(e.message());
+	}
 	Console.print(Trace.steps);
 }

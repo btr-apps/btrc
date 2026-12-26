@@ -2,25 +2,43 @@
 
 import Library.Testing.Test;
 
-i64 half(i64 all, i64 by) { return all / by; }
+i64 half(i64 all, i64 by) {
+	return all / by;
+}
 
-u32 rest(u32 all, u32 by) { return all % by; }
+u32 rest(u32 all, u32 by) {
+	return all % by;
+}
 
 @test void aCheckedDivisionLeavesItsThrowOutOfTheFunctionThatUsesIt() {
 	Test.prints(["4", "division by zero", "1", "remainder by zero"]);
-	try { Console.print(half(9, 2)); } catch (IError error) { Console.print(error.message()); }
-	try { Console.print(half(9, 0)); } catch (IError error) { Console.print(error.message()); }
-	try { Console.print(rest(9, 2)); } catch (IError error) { Console.print(error.message()); }
-	try { Console.print(rest(9, 0)); } catch (IError error) { Console.print(error.message()); }
+	try {
+		Console.print(half(9, 2));
+	} catch (IError error) {
+		Console.print(error.message());
+	}
+	try {
+		Console.print(half(9, 0));
+	} catch (IError error) {
+		Console.print(error.message());
+	}
+	try {
+		Console.print(rest(9, 2));
+	} catch (IError error) {
+		Console.print(error.message());
+	}
+	try {
+		Console.print(rest(9, 0));
+	} catch (IError error) {
+		Console.print(error.message());
+	}
 }
 
-@noThrow
-i64 fastAdd(i64 a, i64 b) {
+@noThrow i64 fastAdd(i64 a, i64 b) {
 	return a + b;
 }
 
-@realtime
-i64 caller(i64 x) {
+@realtime i64 caller(i64 x) {
 	return fastAdd(x, 1) + fastAdd(x, 2);
 }
 

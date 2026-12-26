@@ -4,24 +4,56 @@ import Library.Testing.Test;
 
 class Item {
 	public i64 n;
-	public Item(i64 n) { self.n = n; }
-	~Item() { self.n = -self.n; }
-	public i64 dropping(Box box) { box.drop(); return self.n; }
-	public i64 ending(Box box) { box.other = null; return self.n; }
-	public i64 calling(@realtime Function<void()> f) { f(); return self.n; }
-	public i64 nested(Box box) { box.outer = null; return self.n; }
+	public Item(i64 n) {
+		self.n = n;
+	}
+	~Item() {
+		self.n = -self.n;
+	}
+	public i64 dropping(Box box) {
+		box.drop();
+		return self.n;
+	}
+	public i64 ending(Box box) {
+		box.other = null;
+		return self.n;
+	}
+	public i64 calling(@realtime Function<void()> f) {
+		f();
+		return self.n;
+	}
+	public i64 nested(Box box) {
+		box.outer = null;
+		return self.n;
+	}
 }
 
 class Late {
 	Box box;
 	Item spare;
-	public Late(Box box, Item spare) { self.box = box; self.spare = spare; }
-	~Late() { self.box.item = self.spare; }
+	public Late(Box box, Item spare) {
+		self.box = box;
+		self.spare = spare;
+	}
+	~Late() {
+		self.box.item = self.spare;
+	}
 }
 
-class Outer { Late late; public Outer(Late late) { self.late = late; } }
+class Outer {
+	Late late;
+	public Outer(Late late) {
+		self.late = late;
+	}
+}
 
-class Other { i64 n = 0; public Other() {} ~Other() { self.n = 1; } }
+class Other {
+	i64 n = 0;
+	public Other() {}
+	~Other() {
+		self.n = 1;
+	}
+}
 
 class Box {
 	public Item item = Item(1);
@@ -29,11 +61,23 @@ class Box {
 	public Other? other = null;
 	public Outer? outer = null;
 	public Box() {}
-	@realtime public void drop() { self.late = null; }
-	public i64 dropping() { return self.item.dropping(self); }
-	public i64 ending() { return self.item.ending(self); }
-	public i64 calling() { return self.item.calling(() => { self.late = null; }); }
-	public i64 nested() { return self.item.nested(self); }
+	@realtime public void drop() {
+		self.late = null;
+	}
+	public i64 dropping() {
+		return self.item.dropping(self);
+	}
+	public i64 ending() {
+		return self.item.ending(self);
+	}
+	public i64 calling() {
+		return self.item.calling(() => {
+			self.late = null;
+		});
+	}
+	public i64 nested() {
+		return self.item.nested(self);
+	}
 }
 
 @test void whatRealtimeCodeLetsGoOfCanEndInAnyCall() {

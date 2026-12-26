@@ -31,7 +31,9 @@ struct Span implements IIterable<i64>, IFormattable {
 	public i64 hi;
 
 	public i64 length {
-		get { return self.hi - self.lo; }
+		get {
+			return self.hi - self.lo;
+		}
 	}
 
 	public i64 get(i64 index) {
@@ -59,8 +61,7 @@ Pair<f32, string>? optPair(bool present) {
 	return present ? Pair<f32, string>(2.5, "ok") : null;
 }
 
-@realtime
-i64 sumSpanDirect(Span s) {
+@realtime i64 sumSpanDirect(Span s) {
 	i64 total = 0;
 	for v in s {
 		total += v;

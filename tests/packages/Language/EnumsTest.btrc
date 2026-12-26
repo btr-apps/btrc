@@ -4,7 +4,7 @@ import Library.Core.Error;
 import Library.Testing.Test;
 
 enum Edit {
-	Trim(i64 start, i64 end), Cut(i64 end), Undo, Name(string text), Label(i64 at, string text), Mark(string text)
+	Trim(i64 start, i64 end), Cut(i64 end), Undo, Name(string text), Label(i64 at, string text), Mark(string text),
 }
 
 i64 endOf(Edit edit) {
@@ -12,17 +12,21 @@ i64 endOf(Edit edit) {
 		case Edit.Trim(_, end), Edit.Cut(end):
 			end += 1;
 			return end;
-		case Edit.Name(_), Edit.Undo, Edit.Label(_, _), Edit.Mark(_): return 0;
+		case Edit.Name(_), Edit.Undo, Edit.Label(_, _), Edit.Mark(_):
+			return 0;
 	}
 }
 
 string textOf(Edit edit) {
 	switch (edit) {
 		case Edit.Label(_, text), Edit.Name(text), Edit.Mark(text):
-			Function<void()> add = () => { text += "!"; };
+			Function<void()> add = () => {
+				text += "!";
+			};
 			add();
 			return text;
-		default: return "none";
+		default:
+			return "none";
 	}
 }
 
@@ -50,12 +54,19 @@ enum Plain { First, Second }
 class Calls {
 	public i64 count = 0;
 	public Calls() {}
-	public u8 next() { self.count += 1; return 7; }
+	public u8 next() {
+		self.count += 1;
+		return 7;
+	}
 }
 
 void attempt(Function<void()> body) {
-	try { body(); Console.print("fine"); }
-	catch (InvalidArgumentError error) { Console.print(error.message()); }
+	try {
+		body();
+		Console.print("fine");
+	} catch (InvalidArgumentError error) {
+		Console.print(error.message());
+	}
 }
 
 @test void aNumberAsAnEnumValue() {
@@ -70,34 +81,54 @@ void attempt(Function<void()> body) {
 	Console.print(i64(Signed(i8(-5))));
 	Console.print(calls.count);
 	Console.print(i64(Plain(i64(1))));
-	attempt(() => { Color(u8(2)); });
-	attempt(() => { Color(i64(256)); });
-	attempt(() => { Color(i64(7)); });
+	attempt(() => {
+		Color(u8(2));
+	});
+	attempt(() => {
+		Color(i64(256));
+	});
+	attempt(() => {
+		Color(i64(7));
+	});
 	i64 below = -1;
 	u64 top = 0xFFFFFFFFFFFFFFFF;
-	attempt(() => { Wide(below); });
-	attempt(() => { Wide(top); });
-	attempt(() => { Signed(u32(4294967291)); });
-	attempt(() => { Signed(i64(-5)); });
-	attempt(() => { Plain(i32(-1)); });
+	attempt(() => {
+		Wide(below);
+	});
+	attempt(() => {
+		Wide(top);
+	});
+	attempt(() => {
+		Signed(u32(4294967291));
+	});
+	attempt(() => {
+		Signed(i64(-5));
+	});
+	attempt(() => {
+		Plain(i32(-1));
+	});
 }
 
 class Tracked {
 	public i64 id;
-	public Tracked(i64 id) { self.id = id; }
-	~Tracked() { Console.print(-self.id); }
+	public Tracked(i64 id) {
+		self.id = id;
+	}
+	~Tracked() {
+		Console.print(-self.id);
+	}
 }
 
 enum PlainEdit {
 	Trim(f64 start, f64 end = 10.0),
 	Gain(f64 start),
-	Reverse
+	Reverse,
 }
 
 enum ClipEdit {
 	Hold(Tracked item, i64 tag = 7),
 	Pair((i64, Tracked) both),
-	Empty
+	Empty,
 }
 
 ClipEdit keep(ClipEdit e) {
@@ -134,47 +165,55 @@ enum FullSigned : i8 { N0 = -128, N1 = -127, N2 = -126, N3 = -125, N4 = -124, N5
 
 class Box<T> {
 	public T value;
-	public Box(T value) { self.value = value; }
+	public Box(T value) {
+		self.value = value;
+	}
 }
 
 enum Tree {
 	Leaf(Tracked? item),
 	Pair((i64, Tracked) entry),
 	Node(Box<Tree> left, Tracked tag = Tracked(99)),
-	Empty
+	Empty,
 }
 
 const Tree DEFAULT_TREE = Tree.Empty;
 
 i64 pickDiscrete<T : discrete>(T x) {
 	switch (x) {
-		default: return 7;
+		default:
+			return 7;
 	}
 }
 
 i64 pickTagged<T : tagged>(T x) {
 	switch (x) {
-		default: return 8;
+		default:
+			return 8;
 	}
 }
 
 i64 pickInt<T : integer>(T x) {
 	switch (x) {
-		case 0: return 10;
-		default: return 20;
+		case 0:
+			return 10;
+		default:
+			return 20;
 	}
 }
 
 i64 inspectTree(Tree? maybe) {
 	Tree t = maybe || Tree.Empty;
 	switch (t) {
-		case Tree.Leaf(item): return item != null ? item.id : 0;
+		case Tree.Leaf(item):
+			return item != null ? item.id : 0;
 		case Tree.Pair(entry):
 			var (n, tr) = entry;
 			return n + tr.id;
 		case Tree.Node(left, tag):
 			return inspectTree(left.value) + tag.id;
-		case Tree.Empty: return 1;
+		case Tree.Empty:
+			return 1;
 	}
 }
 

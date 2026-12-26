@@ -45,11 +45,17 @@ class Holds<T> {
 
 public class Book extends Ledger {}
 
-class Shelf { public Ledger one = Ledger(); }
+class Shelf {
+	public Ledger one = Ledger();
+}
 
-public i64 read() { return Shelf().one.total; }
+public i64 read() {
+	return Shelf().one.total;
+}
 
-Ledger open() { return Shelf().one; }
+Ledger open() {
+	return Shelf().one;
+}
 
 @test void whatIsPublicHasPublicTypes() {
 	Test.prints(["3"]);

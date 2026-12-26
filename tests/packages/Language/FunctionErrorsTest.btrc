@@ -6,5 +6,8 @@ import Library.Testing.Test;
 @test void controlFlowNarrowingTypeAndNativeErrors() {
 	Test.prints(["2"]);
 	string? s = "hi";
-	if (s != null) { var f = () => s.length; Console.print(f()); }
+	if (s != null) {
+		var f = () => s.length;
+		Console.print(f());
+	}
 }

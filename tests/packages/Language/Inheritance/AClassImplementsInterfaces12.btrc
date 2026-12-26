@@ -113,8 +113,7 @@ class A implements IShape, IArea {
 	}
 }
 
-abstract class B implements IShape {
-}
+abstract class B implements IShape {}
 
 class C extends B {
 	public f64 area() {

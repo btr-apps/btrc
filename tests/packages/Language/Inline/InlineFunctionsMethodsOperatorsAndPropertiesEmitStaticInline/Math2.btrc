@@ -51,16 +51,24 @@ public class Gauge implements IRead {
 
 public class BaseOp {
 	public i64 v { get => 1; }
-	public i64 step(i64 x) { return x; }
+	public i64 step(i64 x) {
+		return x;
+	}
 }
 
 public class FastOp extends BaseOp {
 	private i64 raw = 5;
 	@inline public override i64 v { get => self.raw; }
-	@inline public override i64 step(i64 x) { return x + self.raw; }
+	@inline public override i64 step(i64 x) {
+		return x + self.raw;
+	}
 	@inline public i64 rw {
-		get { return self.raw; }
-		set { self.raw = value; }
+		get {
+			return self.raw;
+		}
+		set {
+			self.raw = value;
+		}
 	}
 	@inline public void bump(i64 d) {
 		self.raw += d;
@@ -69,8 +77,12 @@ public class FastOp extends BaseOp {
 
 public class Note {
 	public i64 id;
-	public Note(i64 id) { self.id = id; }
-	~Note() { Console.print(0 - self.id); }
+	public Note(i64 id) {
+		self.id = id;
+	}
+	~Note() {
+		Console.print(0 - self.id);
+	}
 }
 
 @inline public i64 useLocal(i64 x) {

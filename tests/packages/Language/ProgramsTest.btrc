@@ -27,8 +27,7 @@ import Library.Testing.Test;
 @test void aBlockHasItsOwnVariables3() {
 	Test.prints(["5"]);
 	{
-		for (i32 i = 0; i < 1; i += 1) {
-		}
+		for (i32 i = 0; i < 1; i += 1) {}
 	}
 	i32 i = 5;
 	Console.print(i);

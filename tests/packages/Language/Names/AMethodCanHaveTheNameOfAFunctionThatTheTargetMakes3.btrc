@@ -9,8 +9,7 @@ class Note {
 		return self.pitch;
 	}
 
-	~Note() {
-	}
+	~Note() {}
 }
 
 @test void aMethodCanHaveTheNameOfAFunctionThatTheTargetMakes3() {

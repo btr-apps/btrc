@@ -4,111 +4,206 @@ import Library.Core.IHashable;
 import Library.Core.Time.Clock;
 import Library.Testing.Test;
 
-        class Box {}
+class Box {}
 
-        class Item {
-            public Function<void()>? end = null;
-            ~Item() {
-                try { Function<void()>? end = self.end; if (end != null) { end(); } } catch (IError error) {}
-            }
-        }
+class Item {
+	public Function<void()>? end = null;
+	~Item() {
+		try {
+			Function<void()>? end = self.end;
+			if (end != null) {
+				end();
+			}
+		} catch (IError error) {}
+	}
+}
 
-        class Named<V> extends Map<string, V> { public Named() { super(); } }
+class Named<V> extends Map<string, V> {
+	public Named() {
+		super();
+	}
+}
 
-        @ui void fill(Map<i64, Box> all, Box one) { all[1] = one; }
+@ui void fill(Map<i64, Box> all, Box one) {
+	all[1] = one;
+}
 
-        @ui void empty(Map<i64, Box> all) { all.clear(); }
+@ui void empty(Map<i64, Box> all) {
+	all.clear();
+}
 
-        @ui void emptyNamed(Named<Box> all) { all.clear(); }
+@ui void emptyNamed(Named<Box> all) {
+	all.clear();
+}
 
 @test void aCallCountsTheOverridesOfTheClassThatItsObjectCanHave1() {
 	Test.prints(["2"]);
-	Map<i64, Item> all = {}; all[1] = Item(); Named<Item> named = Named<Item>(); named["a"] = Item();
-	fill({}, Box()); empty({}); emptyNamed(Named<Box>()); Console.print(all.length + named.length);
+	Map<i64, Item> all = {};
+	all[1] = Item();
+	Named<Item> named = Named<Item>();
+	named["a"] = Item();
+	fill({}, Box());
+	empty({});
+	emptyNamed(Named<Box>());
+	Console.print(all.length + named.length);
 }
 
-        abstract class Widget {
-            public Widget() {}
-            abstract void draw();
-            public void refresh() { self.draw(); }
-            public void refreshTwice() { self.refresh(); self.refresh(); }
-        }
+abstract class Widget {
+	public Widget() {}
+	abstract void draw();
+	public void refresh() {
+		self.draw();
+	}
+	public void refreshTwice() {
+		self.refresh();
+		self.refresh();
+	}
+}
 
-        class Label extends Widget {
-            public i64 drawn = 0;
-            public Label() { super(); }
-            override void draw() { self.drawn += 1; }
-            @ui public void set() { self.refresh(); super.refreshTwice(); }
-        }
+class Label extends Widget {
+	public i64 drawn = 0;
+	public Label() {
+		super();
+	}
+	override void draw() {
+		self.drawn += 1;
+	}
+	@ui public void set() {
+		self.refresh();
+		super.refreshTwice();
+	}
+}
 
-        class Title extends Label { public Title() { super(); } }
+class Title extends Label {
+	public Title() {
+		super();
+	}
+}
 
-        class Slow extends Widget {
-            public Slow() { super(); }
-            override void draw() { Clock.waitMillis(1); }
-        }
+class Slow extends Widget {
+	public Slow() {
+		super();
+	}
+	override void draw() {
+		Clock.waitMillis(1);
+	}
+}
 
-        class Slower extends Slow { public Slower() { super(); } }
+class Slower extends Slow {
+	public Slower() {
+		super();
+	}
+}
 
-        @ui void show(Label label, Title other) { label.refreshTwice(); label.set(); other.refresh(); }
+@ui void show(Label label, Title other) {
+	label.refreshTwice();
+	label.set();
+	other.refresh();
+}
 
 @test void aCallCountsTheOverridesOfTheClassThatItsObjectCanHave2() {
 	Test.prints(["5"]);
-	Label label = Label(); show(label, Title()); Slow().refresh(); Console.print(label.drawn);
+	Label label = Label();
+	show(label, Title());
+	Slow().refresh();
+	Console.print(label.drawn);
 }
 
-void click(@ui Function<void()> work) { work(); }
+void click(@ui Function<void()> work) {
+	work();
+}
 
-void slowly() { Clock.waitMillis(1); }
+void slowly() {
+	Clock.waitMillis(1);
+}
 
-void run(Function<void()> work) { work(); }
+void run(Function<void()> work) {
+	work();
+}
 
-void again(Function<void(i64)> each, i64 count) { if (count > 0) { each(count); again(each, count - 1); } }
+void again(Function<void(i64)> each, i64 count) {
+	if (count > 0) {
+		each(count);
+		again(each, count - 1);
+	}
+}
 
-void twice(Function<void(i64)> each) { again((i64 n) => each(n * 2), 3); }
+void twice(Function<void(i64)> each) {
+	again((i64 n) => each(n * 2), 3);
+}
 
-void quietly(Function<void()> work) { try { work(); } catch (IError failed) {} }
+void quietly(Function<void()> work) {
+	try {
+		work();
+	} catch (IError failed) {}
+}
 
-void with(Function<void(Function<void()>)> give) { give(() => slowly()); }
+void with(Function<void(Function<void()>)> give) {
+	give(() => slowly());
+}
 
 class Later {
 	public Function<void()> last = () => {};
-	public void add(Function<void()> work) { self.last = work; }
+	public void add(Function<void()> work) {
+		self.last = work;
+	}
 }
 
-void through(Later later, Function<void()> work) { later.add(() => work()); }
+void through(Later later, Function<void()> work) {
+	later.add(() => work());
+}
 
 class Name implements IHashable {
 	public string text;
-	public Name(string text) { self.text = text; }
-	public u64 hashCode() { return self.text.hashCode(); }
-	public bool operator ==(Name other) { return self.text == other.text; }
+	public Name(string text) {
+		self.text = text;
+	}
+	public u64 hashCode() {
+		return self.text.hashCode();
+	}
+	public bool operator ==(Name other) {
+		return self.text == other.text;
+	}
 }
 
 void slowlyNot() {}
 
-@noThrow void calm() { quietly(() => { throw StateError("no"); }); }
+@noThrow void calm() {
+	quietly(() => {
+		throw StateError("no");
+	});
+}
 
 @test void aClosureCountsWhereItIsGivenToWhatRunsIt() {
 	Test.prints(["3", "123", "5", "12"]);
-	Vector<i64> numbers = [3, 1, 2]; Later later = Later();
-	Map<string, i64> names = Map<string, i64>(); Map<Name, i64> others = Map<Name, i64>();
+	Vector<i64> numbers = [3, 1, 2];
+	Later later = Later();
+	Map<string, i64> names = Map<string, i64>();
+	Map<Name, i64> others = Map<Name, i64>();
 	click(() => {
-	    Console.print(numbers.map((each) => each * 2).length);
-	    numbers.sortBy((a, b) => a - b);
-	    Console.print(f"{numbers[0]}{numbers[1]}{numbers[2]}");
-	    names["a"] = 5; others[Name("b")] = names["a"] || 0; Console.print(others[Name("b")] || 0);
-	    i64 sum = 0; twice((n) => { sum += n; }); Console.print(sum);
-	    later.add(() => slowly()); through(later, () => slowly());
+		Console.print(numbers.map((each) => each * 2).length);
+		numbers.sortBy((a, b) => a - b);
+		Console.print(f"{numbers[0]}{numbers[1]}{numbers[2]}");
+		names["a"] = 5;
+		others[Name("b")] = names["a"] || 0;
+		Console.print(others[Name("b")] || 0);
+		i64 sum = 0;
+		twice((n) => {
+			sum += n;
+		});
+		Console.print(sum);
+		later.add(() => slowly());
+		through(later, () => slowly());
 	});
 	click(slowlyNot);
 	calm();
 }
 
-bool badPost(i64 v) { throw Error("post-boom"); }
+bool badPost(i64 v) {
+	throw Error("post-boom");
+}
 
-@ensures(badPost(result))
-i64 sneaky() {
+@ensures(badPost(result)) i64 sneaky() {
 	try {
 		return 5;
 	} catch (IError e) {
@@ -118,12 +213,20 @@ i64 sneaky() {
 
 @test void step9EffectAndContractRegressions1() {
 	Test.prints(["outer:post-boom"]);
-	try { Console.print(sneaky()); } catch (IError e) { Console.print(f"outer:{e.message()}"); }
+	try {
+		Console.print(sneaky());
+	} catch (IError e) {
+		Console.print(f"outer:{e.message()}");
+	}
 }
 
-bool same<T : IEquatable>(T a, T b) { return a == b; }
+bool same<T : IEquatable>(T a, T b) {
+	return a == b;
+}
 
-@realtime bool fast(i64 a, i64 b) { return same(a, b); }
+@realtime bool fast(i64 a, i64 b) {
+	return same(a, b);
+}
 
 @test void step9EffectAndContractRegressions2() {
 	Test.prints(["true"]);
@@ -132,9 +235,17 @@ bool same<T : IEquatable>(T a, T b) { return a == b; }
 
 enum E { Bad(i64 x = i64(10) / i64(0)), Good(i64 y = 1) }
 
-@realtime E good() { return E.Good(); }
+@realtime E good() {
+	return E.Good();
+}
 
 @test void step9EffectAndContractRegressions3() {
 	Test.prints(["1"]);
-	E e = good(); switch (e) { case E.Bad(x): Console.print(x); case E.Good(y): Console.print(y); }
+	E e = good();
+	switch (e) {
+		case E.Bad(x):
+			Console.print(x);
+		case E.Good(y):
+			Console.print(y);
+	}
 }

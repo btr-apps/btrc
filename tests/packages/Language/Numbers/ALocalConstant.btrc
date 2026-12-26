@@ -6,7 +6,14 @@ import Library.Testing.Test;
 i32 kindOf(i64 at) {
 	const i32 one = 1;
 	const i64 two = one + 1;
-	switch (at) { case one: return 10; case two: return 20; default: return 0; }
+	switch (at) {
+		case one:
+			return 10;
+		case two:
+			return 20;
+		default:
+			return 0;
+	}
 }
 
 @test void aLocalConstant() {
@@ -14,11 +21,16 @@ i32 kindOf(i64 at) {
 	const i32 count = 3;
 	f32[count] all = [1; count];
 	const i32 last = count - 1;
-	Function<i64()> twice = () => { i32[count * 2] more = [0; count * 2]; return more.length; };
+	Function<i64()> twice = () => {
+		i32[count * 2] more = [0; count * 2];
+		return more.length;
+	};
 	Console.print(f"{all.length} {all[last]} {twice()} {kindOf(1)} {kindOf(2)} {kindOf(3)}");
 }
 
-i32[2] pick(i32 n) { return n == 0 ? [1, 2] : n == 1 ? [3, 4] : [5, 6]; }
+i32[2] pick(i32 n) {
+	return n == 0 ? [1, 2] : n == 1 ? [3, 4] : [5, 6];
+}
 
 @test void eitherOfTwoArrays() {
 	Test.prints(["2 3 8 4 5"]);
@@ -30,17 +42,26 @@ i32[2] pick(i32 n) { return n == 0 ? [1, 2] : n == 1 ? [3, 4] : [5, 6]; }
 	Console.print(f"{a[1]} {list.length} {b[0]} {pick(1)[1]} {pick(2)[0]}");
 }
 
-i64 size<T, N : Number>(T[N] all) { return N; }
+i64 size<T, N : Number>(T[N] all) {
+	return N;
+}
 
 class Ring<T, N : Number> {
 	T[N] all;
-	public Ring(T first) { self.all = [first; N]; }
-	public i64 last { get { return N - 1; } }
+	public Ring(T first) {
+		self.all = [first; N];
+	}
+	public i64 last {
+		get {
+			return N - 1;
+		}
+	}
 }
 
 @test void theNumberThatATypeParameterStandsFor() {
 	Test.prints(["4 8"]);
-	i32[4] a = [1, 2, 3, 4]; Console.print(f"{size(a)} {Ring<i32, 9>(1).last}");
+	i32[4] a = [1, 2, 3, 4];
+	Console.print(f"{size(a)} {Ring<i32, 9>(1).last}");
 }
 
 /// From tightest: `* /`, `+ -`, `<< >>`, `&`, `^`, `|`, comparisons, `== !=`, `&&`, `||`.

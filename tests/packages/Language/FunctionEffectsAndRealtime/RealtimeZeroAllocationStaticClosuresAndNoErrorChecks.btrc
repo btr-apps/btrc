@@ -2,10 +2,14 @@
 
 import Library.Testing.Test;
 
-@realtime i64 addOne(i64 x) { return x + 1; }
+@realtime i64 addOne(i64 x) {
+	return x + 1;
+}
 
 class Math {
-	@realtime public static i64 square(i64 x) { return x * x; }
+	@realtime public static i64 square(i64 x) {
+		return x * x;
+	}
 }
 
 @realtime i64 apply(@realtime Function<i64(i64)> cb, i64 v) {
