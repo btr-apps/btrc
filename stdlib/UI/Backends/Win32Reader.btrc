@@ -335,7 +335,7 @@ class Win32Reader {
 		for row in self.childrenOf(host, node) {
 			ShownItem? item = shownItemOf(host, row);
 			if (item != null && item.isSelected == true) {
-				if (item.key == self.told) {
+				if (self.told == item.key) {
 					return row;
 				}
 				found = found.isNone ? row : found;
