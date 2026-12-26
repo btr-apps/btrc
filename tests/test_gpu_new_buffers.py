@@ -2,6 +2,7 @@
 
 The program fills buffers with a pattern, closes them, makes new ones and counts those with another byte than zero. It does so for each kind of
 memory that a buffer can have, once the device is done and while it still works, and also lets commands read the new ones first.
+Then it writes over one buffer many times, and a command and the CPU have to find what the writes before them left.
 Direct3D 12 is Wine's here, or that of Windows 11 with BTRC_WINDOWS_LIVE and the `wine` of a Windows guest first on PATH.
 
 From the repository root:
@@ -48,6 +49,7 @@ class Buffers {
 	Vector<Held> open = [];
 	MemoryRange<u8> pattern;
 	MemoryRange<u8> found = MemoryRange.allocate<u8>(LONGEST);
+	MemoryRange<u8> before = MemoryRange.allocate<u8>(3145732);
 
 	Buffers(GPUDevice device, u32 usage) {
 		MemoryRange<u8> pattern = MemoryRange.allocate<u8>(LONGEST);
@@ -137,6 +139,40 @@ class Buffers {
 		} finally { to.close(); }
 		return wrong;
 	}
+
+	/// Writes over parts of a buffer again and again, more than any backend keeps waiting, with one command in between.
+	/// Returns whether that command and the CPU find what the writes before them left.
+	bool inOrder() {
+		const i64 length = 3145732;
+		MemoryRange<u8> wanted = MemoryRange.allocate<u8>(length);
+		MemoryRange<u8> found = self.found.sliceTo(length);
+		bool right = true;
+		i64 random = 7;
+		GPUBuffer to = self.device.createBuffer(length, self.usage); try {
+		GPUBuffer from = self.device.createBuffer(length, self.usage); try {
+			for (i64 write = 0; write < 400; write += 1) {
+				random = (random * 48271) % 2147483647;
+				i64 size = 1 + random % (write % 4 == 0 ? 1500000 : 3000);
+				random = (random * 48271) % 2147483647;
+				MemoryRange<u8> part = wanted.subrange(random % (length - size), size);
+				part.fill(u8(1 + write % 255));
+				from.writeBytes(random % (length - size), part);
+				if (write == 250) {
+					GPUCommandEncoder encoder = self.device.createCommandEncoder();
+					encoder.copyBufferToBuffer(from.id, 0, to.id, 0, length);
+					self.device.queue.submit(encoder.finish());
+					from.readInto(0, found);
+					right = right && found == wanted;
+					self.before.copyFrom(wanted);
+				}
+			}
+			from.readInto(0, found);
+			right = right && found == wanted;
+			to.readInto(0, found);
+			right = right && found == self.before;
+		} finally { from.close(); } } finally { to.close(); }
+		return right;
+	}
 }
 
 bool isZero(MemoryRange<u8> bytes) {
@@ -175,6 +211,7 @@ void check(GPUDevice device, string name, u32 usage) {
 		device.queue.waitIdle();
 		Console.print(f"{name}, written in the middle: {buffers.written(OTHERS)}");
 		buffers.close();
+		Console.print(f"{name}, writes in order: {buffers.inOrder()}");
 	}
 	device.queue.waitIdle();
 }
@@ -193,6 +230,7 @@ void main() {
 WHEN = ("first", "the same sizes", "other sizes", "while the device works")
 EXPECTED = [f"{name}, {when}: 0" for name in ("storage", "upload", "readback", "vertices")
             for when in (WHEN + ("read by a command", "written in the middle") if name == "storage" else WHEN)]
+EXPECTED.insert(6, "storage, writes in order: true")
 
 
 class NewBuffers(GpuCase):
