@@ -1,0 +1,235 @@
+//! GtkText: how large the text of a control is in GTK, and where it breaks into lines.
+//!
+//! GTK's own widgets are asked, with the font, the style sheets and the size of texts that they have now. So a larger font of the
+//! system makes the layout larger too. A text is set once, when it changes. After that it's only broken anew for each other width.
+
+import Library.Core.Collections.{Handle, HandleMap};
+import Library.Geometry.Rect;
+import Library.Image.Color;
+import Library.UI.Backends.{GtkLibrary, GtkLooks};
+import Library.UI.ControlCatalog;
+import Library.UI.Layout.TextMeasurer;
+import Library.UI.Gtk.RawGtk;
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.ViewTree;
+import Library.UI.View.View;
+
+/// Pango's own unit of length: so many are a point.
+const f64 PANGO_UNITS = 1024.0;
+/// A length that Pango takes for no limit.
+const i32 NO_LIMIT = -1;
+
+/// `gtk-xft-dpi` has 1024 for each dot in an inch, and a display without a setting has 96 dots.
+const f64 USUAL_DPI = 96.0 * 1024.0;
+/// How wide a control is at least that a person drags or fills in. GTK leaves that to the app.
+const f64 FIELD_WIDTH = 180.0;
+const f64 BAR_WIDTH = 140.0;
+
+/// Adds `look` to `looks`, for the whole text.
+void addLook(GtkTextLooks looks, GtkTextLook? look) {
+	if (look != null) {
+		pango_attr_list_insert(looks, look);
+	}
+}
+
+/// How much larger the desktop shows texts, which a person sets, such as under "Accessibility" in GNOME.
+f64 textScaleNow() {
+	i32 dpi = numberOf(need(gtk_settings_get_for_display(Gtk.display()), "gtk_settings_get_for_display"), "gtk-xft-dpi");
+	return dpi > 0 ? f64(dpi) / USUAL_DPI : 1.0;
+}
+
+/// The font family `own`, and after it the one of the system for a computer that hasn't got it, as Pango reads both.
+string familiesOf(string own) {
+	GtkFontWords? system = pango_font_description_from_string(wordsOf(need(gtk_settings_get_for_display(Gtk.display()), "gtk_settings_get_for_display"), "gtk-font-name"));
+	string? usual = system == null ? null : pango_font_description_get_family(system);
+	return usual == null ? own : f"{own},{usual}";
+}
+
+/// The looks of a label's text in a font and a color of the app's own, or null when the theme says both.
+GtkTextLooks? labelLooks(TextFont font, Color? color, f64 textScale) {
+	string? family = font.family;
+	if (font.role != null && family == null && color == null) {
+		return null;
+	}
+	GtkTextLooks? looks = pango_attr_list_new();
+	if (looks == null) {
+		return null;
+	}
+	if (font.role == null) {
+		addLook(looks, pango_attr_size_new_absolute(i32(font.size * textScale * PANGO_UNITS)));
+		addLook(looks, pango_attr_weight_new(weightOf(font.weight)));
+	}
+	if (family != null) {
+		addLook(looks, pango_attr_family_new(familiesOf(family)));
+	}
+	if (color != null) {
+		// Pango has 16 bits for each channel.
+		addLook(looks, pango_attr_foreground_new(u16(color.r) * 257, u16(color.g) * 257, u16(color.b) * 257));
+		addLook(looks, pango_attr_foreground_alpha_new(u16(color.a) * 257));
+	}
+	return looks;
+}
+
+/// `text` in the font of `widget`.
+GtkObject layoutIn(GtkObject widget, string text) {
+	GtkObject layout = need(gtk_widget_create_pango_layout(widget, null), "gtk_widget_create_pango_layout");
+	// Not as an argument above, where C ends the text at a NUL.
+	pango_layout_set_text(layout, text, i32(text.length));
+	return layout;
+}
+
+/// How wide and how high `layout` is, in points.
+(f64, f64) sizeOf(GtkObject layout) {
+	var (width, height) = pango_layout_get_size(layout);
+	return (f64(width) / PANGO_UNITS, f64(height) / PANGO_UNITS);
+}
+
+/// Tells `widget`, and all that is seen in it, that their font is another one now. GTK does that with the next picture, and until then
+/// they say the size that they had. A widget that gets another direction hears at once.
+void tellOfFont(GtkObject widget) {
+	bool isLeftward = gtk_widget_get_direction(widget) == code(GTK_TEXT_DIR_RTL());
+	gtk_widget_set_direction(widget, code(isLeftward ? GTK_TEXT_DIR_LTR() : GTK_TEXT_DIR_RTL()));
+	gtk_widget_set_direction(widget, code(GTK_TEXT_DIR_NONE()));
+	GtkObject? part = gtk_widget_get_first_child(widget);
+	while (part != null) {
+		if (gtk_widget_get_visible(part) != 0) {
+			tellOfFont(part);
+		}
+		part = gtk_widget_get_next_sibling(part);
+	}
+}
+
+/// How large `widget` likes to be.
+Size naturalSize(GtkObject widget) {
+	var (_leastWidth, width) = gtk_widget_measure(widget, code(GTK_ORIENTATION_HORIZONTAL()), -1);
+	var (_leastHeight, height) = gtk_widget_measure(widget, code(GTK_ORIENTATION_VERTICAL()), -1);
+	return Size(f64(width), f64(height));
+}
+
+/// The text of one control, and how it was broken last.
+struct SetLabel {
+	const GtkObject layout;
+	/// Pango leaves no room between two lines, and a line needn't be whole points high.
+	const f64 lineHeight;
+	f64 width = 0.0;
+	i64 lines = 0;
+}
+
+/// Measures the texts and controls as GTK shows them.
+class GtkTextMeasurer implements ITextMeasurer {
+	/// The widget of each label and control.
+	private const HandleMap<View, GtkObject> widgets = HandleMap<View, GtkObject>();
+	private const HandleMap<View, SetLabel> texts = HandleMap<View, SetLabel>();
+	private const GtkObject plain;
+	/// How much larger the desktop shows texts. GTK tells when it changes, so nobody asks for each row.
+	@ui public f64 textScale { get; private set; } = 1.0;
+
+	GtkTextMeasurer() {
+		self.textScale = textScaleNow();
+		self.plain = need(gtk_label_new(""), "gtk_label_new");
+	}
+
+	/// Measures `node` by its `widget`.
+	void add(Handle<View> node, GtkObject widget) {
+		self.widgets[node] = widget;
+	}
+
+	@noThrow void forget(Handle<View> node) {
+		self.widgets.remove(node);
+		self.texts.remove(node);
+	}
+
+	/// How high one line of the usual text is. A new label has the font of now, since GTK tells one outside of a window of no change.
+	f64 lineHeight { get => naturalSize(need(gtk_label_new(""), "gtk_label_new")).height; }
+
+	@ui public Size sizeOfControl(ViewTree tree, Handle<View> control) {
+		GtkObject? widget = self.widgets[control];
+		if (widget == null) {
+			return Size();
+		}
+		// GTK says that a hidden widget needs no room.
+		bool isHidden = gtk_widget_get_visible(widget) == 0;
+		if (isHidden) {
+			gtk_widget_set_visible(widget, 1);
+		}
+		Size natural = naturalSize(widget);
+		if (isHidden) {
+			gtk_widget_set_visible(widget, 0);
+		}
+		switch (tree.kindOf(control)) {
+			case ControlKind.TextField, ControlKind.SearchField:
+				return Size(Math.max(FIELD_WIDTH, natural.width), natural.height);
+			case ControlKind.Slider, ControlKind.ProgressIndicator, ControlKind.LevelIndicator:
+				return Size(Math.max(BAR_WIDTH, natural.width), natural.height);
+			case ControlKind.Picker:
+				return Size(natural.width + self.roomForOptions(tree, control, widget), natural.height);
+			default:
+				return natural;
+		}
+	}
+
+	/// How much wider than the chosen option of a picker the widest one is, so that a picker is as wide whatever is chosen.
+	@ui private f64 roomForOptions(ViewTree tree, Handle<View> picker, GtkObject widget) {
+		i64 chosen = tree.selectedIndexOf(picker);
+		f64 shown = 0.0;
+		f64 widest = 0.0;
+		i64 index = 0;
+		for option in tree.optionsOf(picker) {
+			var (width, _height) = sizeOf(layoutIn(widget, option));
+			shown = index == chosen ? width : shown;
+			widest = Math.max(widest, width);
+			index += 1;
+		}
+		return Math.ceil(widest - shown);
+	}
+
+	/// Takes a copy of what the label shows, with the font, the distance of the lines and all else that the style sheet says.
+	private SetLabel set(Handle<View> label, string text) {
+		GtkObject widget = self.widgets[label] || self.plain;
+		// This makes GTK work out the style that the label has now.
+		naturalSize(widget);
+		GtkObject layout = need(pango_layout_copy(need(gtk_label_get_layout(widget), "gtk_label_get_layout")), "pango_layout_copy");
+		pango_layout_set_text(layout, text, i32(text.length));
+		pango_layout_set_width(layout, NO_LIMIT);
+		pango_layout_set_height(layout, NO_LIMIT);
+		pango_layout_set_ellipsize(layout, code(PANGO_ELLIPSIZE_NONE()));
+		pango_layout_set_wrap(layout, code(PANGO_WRAP_WORD_CHAR()));
+		var (_width, height) = sizeOf(layout);
+		i64 lines = Math.max(1, i64(pango_layout_get_line_count(layout)));
+		SetLabel made = SetLabel(layout, height / f64(lines), -1.0, lines);
+		self.texts[label] = made;
+		return made;
+	}
+
+	@ui public TextExtent measure(Handle<View> label, string text, TextFont _font) {
+		SetLabel made = self.set(label, text);
+		var (width, _height) = sizeOf(made.layout);
+		// GTK gives a label whole points. The first line gets them, and the next ones begin where Pango puts them.
+		f64 first = Math.ceil(made.lineHeight);
+		return TextExtent(Math.ceil(width), made.lines, first, made.lineHeight - first);
+	}
+
+	@ui public i64 countLines(Handle<View> label, string text, TextFont _font, f64 width) {
+		SetLabel known = self.texts[label] || self.set(label, text);
+		if (known.width == width) {
+			return known.lines;
+		}
+		pango_layout_set_width(known.layout, i32(Math.min(width * PANGO_UNITS, f64(i32.max))));
+		known.width = width;
+		known.lines = Math.max(1, i64(pango_layout_get_line_count(known.layout)));
+		self.texts[label] = known;
+		return known.lines;
+	}
+
+	/// How many lines of `label` a place of `height` shows, or 0 as long as nobody has measured its text.
+	i64 linesFor(Handle<View> label, f64 height) {
+		SetLabel? known = self.texts[label];
+		return known == null || known.lineHeight <= 0.0 ? 0 : Math.max(1, i64(Math.floor(height / known.lineHeight + 0.05)));
+	}
+
+	/// The font of the system has changed, so every text is another one.
+	void clear() {
+		self.textScale = textScaleNow();
+		self.texts.clear();
+	}
+}

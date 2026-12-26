@@ -1,0 +1,92 @@
+//! GtkInstance: an installed app runs once. A second start asks the one that runs, over the desktop's D-Bus, and opens nothing itself.
+//!
+//! The action "New Window" of the desktop entry starts the program with `--new-window`, the same word as on Windows. Every second start
+//! asks for a window, so nothing has to read the word, and a first start with it opens the app as usual.
+
+import Library.System.{Directory, Path, Process};
+import Library.UI.Backends.{GtkLibrary, GtkSignals};
+import Library.UI.Gtk.RawGtk;
+
+/// The action of the desktop entry that opens one more window, as the entries of GNOME's own apps have it.
+const string NEW_WINDOW_ACTION = "new-window";
+const string DESKTOP_ENTRY = ".desktop";
+const i64 LONGEST_NAME = 4096;
+
+/// What the desktop knows of this app.
+struct InstalledApp {
+	/// Such as `org.example.Songs`, which is the name of the desktop entry too.
+	const string identifier;
+	/// Whether the menu of the app's icon has "New Window".
+	const bool hasNewWindow;
+	/// What the desktop calls it, in the person's language where the entry has that.
+	const string name;
+}
+
+/// The desktop entry of this app, or null for a program that isn't installed. It's in `share/applications` beside the folder of the
+/// program, and the last part of its name is the program's: `org.example.Songs.desktop` for `songs`.
+InstalledApp? installedApp() {
+	string program = Process.executablePath();
+	string folder = Path.join(Path.parent(Path.parent(program)), "share/applications");
+	string name = Path.stem(program).toLowerASCII();
+	try {
+		for entry in Directory.list(folder) {
+			string identifier = Path.stem(entry.name);
+			if (entry.name.endsWith(DESKTOP_ENTRY) && identifier.toLowerASCII().endsWith(f".{name}") && g_application_id_is_valid(identifier) != 0) {
+				GtkKeyFile? facts = g_key_file_new();
+				if (facts == null || g_key_file_load_from_file(facts, Path.join(folder, entry.name), 0) == 0) {
+					return null;
+				}
+				string? shown = g_key_file_get_locale_string(facts, "Desktop Entry", "Name")?.readCStringAt(0, LONGEST_NAME);
+				return InstalledApp(identifier, g_key_file_has_group(facts, f"Desktop Action {NEW_WINDOW_ACTION}") != 0, shown || name);
+			}
+		}
+	} catch (IError ignored) {}
+	return null;
+}
+
+/// Says what a screen reader calls the app, and the desktop where it asks for one: `installed`'s name, or else the program's.
+void nameApp(InstalledApp? installed) {
+	string name = installed.name || Path.stem(Process.executablePath());
+	// GLib complains about a second name.
+	if (g_get_application_name() != name) {
+		g_set_application_name(name);
+	}
+}
+
+/// This start of an app that has an identifier. Whoever makes it closes it.
+class GtkInstance {
+	private const GtkObject application;
+	private const Vector<KeptHandler> handlers = [];
+
+	/// Asks the desktop whether the app runs already. If this is the first start, `asked` is called for each later one, and with
+	/// `hasNewWindow` also for the action of the desktop entry.
+	GtkInstance(string identifier, bool hasNewWindow, @ui Function<void()> asked) {
+		// Wayland and X11 find the icon and the name of the app by it.
+		g_set_prgname(identifier);
+		GtkObject application = need(g_application_new(identifier, 0), "g_application_new");
+		self.application = application;
+		if (hasNewWindow) {
+			GtkObject action = need(g_simple_action_new(NEW_WINDOW_ACTION), "g_simple_action_new");
+			self.handlers.push(KeptHandler(GtkHandler.tell(action, "activate", asked)));
+			g_action_map_add_action(application, action);
+		}
+		self.handlers.push(KeptHandler(GtkHandler.tell(application, "activate", asked)));
+		// Without a D-Bus every start is the first one.
+		g_application_register(application);
+	}
+
+	bool isSecond { get => g_application_get_is_registered(self.application) != 0 && g_application_get_is_remote(self.application) != 0; }
+
+	/// Asks the app that runs for one more window, or to come to the front, and waits until the message is on its way.
+	void askFirst() {
+		g_application_activate(self.application);
+		GtkObject? bus = g_application_get_dbus_connection(self.application);
+		if (bus != null) {
+			g_dbus_connection_flush_sync(bus);
+		}
+	}
+
+	@closes @noThrow void close() {
+		closeAll(self.handlers);
+	}
+}

@@ -71,7 +71,7 @@ public class TextBuffer {
 		self.before = self.last;
 		self.beforeRoom = self.lastRoom;
 		self.last = writer.text;
-		self.last.bytes = writer.count;
+		self.last.endAt(writer.count);
 		self.lastRoom = room;
 		return self.last;
 	}
