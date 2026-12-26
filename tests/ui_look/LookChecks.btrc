@@ -217,7 +217,7 @@ public class Checks {
 	}
 
 	/// The window's own color.
-	Color ground { get => self.shot.color(2.0, self.size.height - 3.0); }
+	public Color ground { get => self.shot.color(2.0, self.size.height - 3.0); }
 
 	public Rect rectOf(View view) {
 		return self.session.host.layout.frame.rectOf(self.session.tree, view.handle) || Rect();
