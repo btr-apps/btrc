@@ -38,6 +38,8 @@ const Tone BLUE_ROW = Tone(0x0064E1FF, 0x0059D1FF);
 const Tone BLUE_BAR = Tone(0x007AFFFF, 0x007AFFFF);
 const Tone SYMBOL = Tone(0x0076FFFF, 0x0090FFFF);
 const Tone FOCUS = Tone(0x0067F47F, 0x1AA9FF7F, 0x1AA9FFFF);
+/// Behind the letters of a field that are selected.
+const Tone SELECTED_LETTERS = Tone(0xB3D7FFFF, 0x3F638BFF);
 /// A selected row whose list hasn't got the keys.
 const Tone AWAY = Tone(0xDCDCDCFF, 0x464646FF);
 
@@ -156,6 +158,8 @@ public class Cupertino extends DrawnTheme {
 				return Room(self.controlHeight(part), 7.0);
 			case Piece.SearchField:
 				return Room(part.isTouched ? 44.0 : 28.0, 7.5, gap = 4.5);
+			case Piece.Caret:
+				return Room(0.0, 0.0, width = part.isTouched ? 2.0 : 1.5);
 			case Piece.Checkbox, Piece.Radio:
 				f64 side = part.isTouched ? 22.0 : part.scale == Scale.Small ? 14.0 : part.scale == Scale.Large ? 18.0 : 16.0;
 				return Room(side, 0.0, width = side);
@@ -285,6 +289,15 @@ public class Cupertino extends DrawnTheme {
 		look.icon = self.letters(part, SECOND_LABEL);
 		look = look.light(self.ink(part, CARD_FILL)).bordered(self.glassLine(part)).shadowed(self.glassDepth);
 		return self.ringed(look.round(Corners.all(part.height / 2.0, 1.0)), part);
+	}
+
+	public override Look selection(Part part) {
+		return Look.on(self.ink(part, SELECTED_LETTERS), self.letters(part, LABEL), 0.0);
+	}
+
+	/// The caret has the accent, not the color of the text.
+	public override Look caret(Part part) {
+		return Look.on(self.ink(part, BLUE_BAR), self.letters(part, LABEL), part.width / 2.0);
 	}
 
 	/// The box that opens a menu looks like a button, whatever it's for.
