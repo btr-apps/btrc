@@ -20,9 +20,10 @@ from pathlib import Path
 from unittest import mock
 
 from test_build import ROOT, build
-from btrc import bind_gen
+from btrc import bind_gen, toolchain
 from btrc.build import alone, executable_on_path
 from btrc.run import Run
+from btrc.store import Store
 from manifests import manifest, tables
 from shared_tools import own_store
 
@@ -105,7 +106,15 @@ class SharedStore(unittest.TestCase):
             self.built_by(checkout)
         return [line.split("\t")[0] for line in times.read_text().splitlines()]
 
-    # What the C compiler and the linker get is in their keys, and of the engine only the code that starts them.
+    def test_an_empty_file_that_the_compiler_writes_when_it_is_asked_is_no_part_of_it(self):
+        # zig writes one with a new time for each question, and a build that saw another compiler in that began again.
+        folder = self.root / "writes"
+        self.compiler(folder, str(folder), asked=': > "$tools/input"; printf \' "%s"\\n\' "$tools/input" >&2')
+        _, paths = toolchain.ask(str(folder / "cc"), Store(self.store), None)
+        self.assertTrue((folder / "input").exists())
+        self.assertIn(str(folder / "inner"), paths)
+        self.assertNotIn(str(folder / "input"), paths)
+
     def test_a_change_of_the_engine_compiles_no_c_again(self):
         checkout = self.checkout("btrc")
         self.counts(1)
@@ -279,6 +288,15 @@ class SharedStore(unittest.TestCase):
         front.mkdir()
         shutil.copy2(self.root / "tools" / "cc", front / "cc")
         with mock.patch.dict(os.environ, self.finds(front)):
+            self.assertEqual(self.compiled(), [])
+
+    # zig gives each file that it would write another name each time, also behind an option.
+    def test_a_compiler_that_makes_up_names_is_the_same_one(self):
+        folder = self.root / "tools"
+        with mock.patch.dict(os.environ, self.compiler(
+                folder, str(folder), asked="echo \" -object-file-name=/no/such/folder/$$.obj /no/such/folder/$$.obj\" >&2")):
+            self.assertIn("Hello.Program", self.compiled())
+            shutil.rmtree(self.package / "build")
             self.assertEqual(self.compiled(), [])
 
     # A C compiler looks for headers in folders that these variables name.

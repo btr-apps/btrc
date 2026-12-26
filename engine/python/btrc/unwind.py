@@ -132,10 +132,11 @@ class Control(TypeWriter):
         return [self.fill(h_emit.named[way + ("Void" if void else "Return")], ret="" if void else self.type(
             self.return_type, None), cleanup=self.cleanup_lines(0, 0, consume))]
 
-    def hoist_call(self, core: Core, text: str, flag: str, throws: bool = True) -> tuple[str, int, str]:
+    def hoist_call(self, core: Core, text: str, flag: str, throws: bool = True, given=()) -> tuple[str, int, str]:
         """Puts a call that may throw before its statement, with a test of whether it did: of its own flag,
         which has the number `flag`, or of the thread's error, unless the function's own declaration
-        in the target says that its code never throws. A call that takes a variable over goes there too."""
+        in the target says that its code never throws. A call that takes a variable over goes there too, and the lines
+        in `given` that empty the variable follow it at once: the statement can give the variable another object."""
         self.temporaries += not flag
         num, h_emit = flag or str(self.temporaries), self.handler_emit()
         self.includes.update(h_emit.includes)
@@ -152,10 +153,11 @@ class Control(TypeWriter):
         if name and self.fails and function["module"] == self.own["module"] and not function["generics"]:
             self.fails = {(function.get("declared_in", function["name"]), function["n"])}
         self.fails |= fails
-        self.statements[-1][0].append(self.fill(
+        del self.statements[-1][1][:len(given)]
+        self.statements[-1][0].extend([self.fill(
             h_emit.named[("hoist" if throws else "quiet") + ("Void" if void else "Value")], expr=text, n=num,
             ret="" if void else self.type(core.type, None), unwind=unwind, check=check,
-            before=self.fill(h_emit.named["flag"], n=num) if flag else ""))
+            before=self.fill(h_emit.named["flag"], n=num) if flag else ""), *given])
         return self.hoisted_value(core, h_emit, n=num)
 
     def hoisted_value(self, core: Core, emit: Emit, types: dict | None = None, **values) -> tuple[str, int, str]:
@@ -405,14 +407,25 @@ class Control(TypeWriter):
                           and each.feature.kind in self.target.language.effect_kinds
                           and "enter" in self.target.emit(each, self.types).named and each.feature not in self.fn_hooks]
 
-    def hooks(self, effects: Iterable[Feature]) -> tuple[list[str], list[str]]:
-        """The lines that code has first and last for effects that it promises, such as raising the realtime depth."""
+    def hooks(self, effects: Iterable[Feature], form: str = "enter") -> tuple[list[str], list[str]]:
+        """The lines that code has first and last for effects that it promises, such as raising the realtime depth.
+        In a body that is a function of its own, `around` had both already, and only the form `apart` is left."""
         first, last = {}, {}  # each line once, even if two effects have it
         for emit in filter(None, (self.target.emits.get(each.name, [None])[-1] for each in effects)):
-            if "enter" in emit.named:
+            if form in emit.named:
                 self.includes.update(emit.includes)
-                first[self.fill(emit.named["enter"])] = last[self.fill(emit.named["leave"])] = None
+                first[self.fill(emit.named[form])] = None
+                if form == "enter":
+                    last[self.fill(emit.named["leave"])] = None
         return [*first], [*last]
+
+    def around(self, slot: Slot) -> str:
+        """The lines before or after a call of a function's body."""
+        if slot.name == "before":
+            (lines, self.fn_leave), self.fn_first = self.hooks(self.fn_hooks), "apart"
+        else:
+            lines, self.fn_leave = self.fn_leave[::-1], []
+        return slot.separator.join(lines)
 
     def visit_slot(self, core: Core) -> str:
         """Fills `{visit}` on a type declaration from `visitSlot`, or `noVisitSlot` if its objects hold no reference."""

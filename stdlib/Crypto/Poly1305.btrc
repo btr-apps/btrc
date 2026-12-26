@@ -24,12 +24,12 @@ public class Poly1305 {
 		self.reset(key);
 	}
 
-	~Poly1305() {
+	@send ~Poly1305() {
 		self.wipe();
 	}
 
-	/// Wipes the key, the sum and the part of a block.
-	@noThrow public void wipe() {
+	/// Wipes the key, the sum and the part of a block. Any thread can call it, one at a time.
+	@dsp public void wipe() {
 		@wipe(self.r);
 		@wipe(self.pad);
 		@wipe(self.h);
@@ -232,14 +232,14 @@ public class Poly1305 {
 	@inline @realtime @range(min = 1) public i64 tagSize { get => 16; }
 
 	/// Computes the 16-byte Poly1305 tag over `data` under 32-byte one-time `key`.
-	public static MemoryRange<u8> compute(const MemoryRange<u8> key, const MemoryRange<u8> data) {
+	@dataIndependentTiming public static MemoryRange<u8> compute(const MemoryRange<u8> key, const MemoryRange<u8> data) {
 		Poly1305 p = Poly1305(key);
 		p.update(data);
 		return p.finish();
 	}
 
 	/// Verifies `expectedTag` over `data` in constant time.
-	public static bool verify(const MemoryRange<u8> key, const MemoryRange<u8> data, const MemoryRange<u8> expectedTag) {
+	@dataIndependentTiming public static bool verify(const MemoryRange<u8> key, const MemoryRange<u8> data, const MemoryRange<u8> expectedTag) {
 		MemoryRange<u8> actual = Poly1305.compute(key, data);
 		bool ok = ConstantTime.equals(actual, expectedTag);
 		actual.wipe();

@@ -2,11 +2,9 @@
 
 import EngineClient.EngineClient;
 import Library.Core.Data.{JSON, JSONNode};
-import Library.Core.Time.Clock;
-import Library.System.{Directory, File, Path, Process, Signal};
+import Library.System.{Directory, File, Path, Process};
 
 const i64 STOP_MILLISECONDS = 5000;
-const i64 POLL_MILLISECONDS = 5;
 
 /// Runs the `live` build of a package, and puts each edit into it: as a patch if the engine says that this is enough, and else by
 /// starting the program again.
@@ -125,13 +123,7 @@ public class LiveSession {
 
 	/// Waits a few seconds for the program to end by itself. Returns its exit code, or `null` if it still runs.
 	public i32? waitForEnd() {
-		i64 end = Clock.monotonicMillis() + STOP_MILLISECONDS;
-		i32? code = self.exitCode();
-		while (code == null && self.program != null && Clock.monotonicMillis() < end) {
-			Clock.sleepMillis(POLL_MILLISECONDS);
-			code = self.exitCode();
-		}
-		return code;
+		return self.program?.waitFor(STOP_MILLISECONDS);
 	}
 
 	private void stop() {
@@ -140,10 +132,7 @@ public class LiveSession {
 			return;
 		}
 		try {
-			program.kill(Signal.SIGTERM);
-			if (self.waitForEnd() == null) {
-				program.kill(Signal.SIGKILL);
-			}
+			program.stop(STOP_MILLISECONDS);
 		} finally {
 			self.program = null;
 			program.close();

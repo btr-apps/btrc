@@ -2,8 +2,8 @@
 //! builds it for this machine and for others.
 
 import Library.Core.Memory.Runtime;
-import Library.System.{Directory, Path, Process};
-import SystemChecks.{Checks, Child, ClockChecks, FileChecks, ProcessChecks, ReplaceChecks, SignalChecks, WindowsChecks};
+import Library.System.{Directory, Env, Path, Process, TargetOS};
+import SystemChecks.{Checks, Child, ClockChecks, FileChecks, FileLimitChecks, OtherChecks, ProcessChecks, ReplaceChecks, SignalChecks, VersionChecks, WindowsChecks};
 
 i32 main() {
 	Vector<string> args = Runtime.args();
@@ -20,10 +20,17 @@ i32 main() {
 	};
 	try {
 		checkClocks(check);
+		checkVersions(check);
 		checkFiles(check, room("files"));
+		checkFileLimits(check, room("limits"));
 		checkReplacing(check, own, room("replacing"));
-		checkProcesses(check, own, room("processes"));
-		checkSignals(check, own);
+		if (PlatformInfo.current().isMobile && PlatformInfo.current().target != TargetOS.Android) {
+			Console.print("NOT TESTED: child processes: iOS lets no app start another program");
+		} else {
+			checkProcesses(check, own, room("processes"));
+			checkOthers(check, own);
+			checkSignals(check, own);
+		}
 		if (hostPathStyle() == PathStyle.Windows) {
 			checkWindows(check, own, room("windows"));
 		}

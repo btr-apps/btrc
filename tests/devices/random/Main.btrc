@@ -1,0 +1,14 @@
+//! What tests/test_devices.py runs on each device to see that Crypto gets random numbers from the system there: two draws, and
+//! one that is longer than what a browser gives at once.
+
+import Library.Core.Bytes.Hex;
+import Library.Crypto.SystemRandom;
+
+i32 main() {
+	Console.print(Hex.encode(SystemRandom.bytes(32)));
+	Console.print(Hex.encode(SystemRandom.bytes(32)));
+	MemoryRange<u8> long = SystemRandom.bytes(200000);
+	Console.print(Hex.encode(long.subrange(0, 32)));
+	Console.print(Hex.encode(long.subrange(199968, 32)));
+	return 0;
+}

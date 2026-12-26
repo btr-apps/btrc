@@ -30,8 +30,10 @@ annotation entries;
 /// `@flags(...)` without `profile` applies to every profile. Adding `lines` enables emitting the
 /// target's `file` line directive for that profile. On a target that `@extends` another, `replace`
 /// replaces the parent's flags for the matching stage and profile instead of appending. In the flags of the
-/// `patch` profile, which makes a library for a program that runs, `{program}` is the program's file.
-@on(target) @takes(0, any) @named(profile, stage) @words(lines, replace)
+/// `patch` profile, which makes a library for a program that runs, `{program}` is the program's file. Flags with a
+/// `processor` are for a build with `--processor` and that name. A build for a processor that no `@flags` names, or without
+/// `--processor`, gets the others alone.
+@on(target) @takes(0, any) @named(profile, processor, stage) @words(lines, replace)
 annotation flags;
 
 /// The target's reserved names, each a regular expression that must match a whole name. A variable
@@ -199,6 +201,9 @@ annotation escape;
 ///   function/closure entry and every exit. An `@inline` function has neither: it is code of its caller. If it's a
 ///   method that can release something, `inlineDeclarationsEntered` and `inlineHelpersEntered` replace the templates
 ///   without `Entered`: they add the function that an object's table has, which has these lines around the call.
+///   If the effect also has a template `apart`, the template `apart` of the function replaces its own: the body is then a
+///   function that no C compiler puts into another, `{before}` and `{after}` are the lines around its call, and it begins
+///   with the effect's `apart`.
 /// - A template of a call may define `entry`, which calls an `@inline` method as the object's table would, for a call
 ///   through an interface whose object is known, and `inline`, for one of an `@inline` method that skips the table.
 /// - A target template may define a `profile_<name>` named template (such as `profile_live`) which

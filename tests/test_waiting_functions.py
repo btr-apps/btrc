@@ -24,27 +24,30 @@ ROOT = Path(__file__).resolve().parents[1]
 DOES_NOT_WAIT = """
     close closedir lseek dup dup2 pipe pipe2 fcntl mmap munmap fdopendir getcwd isatty getpid getppid getuid geteuid getgid getsid
     gethostname sysconf getenv setenv unsetenv environ clock_gettime clock_gettime_nsec_np mach_timebase_info kill eventfd
-    epoll_create1 epoll_ctl kqueue prctl syscall android_get_device_api_level __android_log_write
-    sigemptyset sigaddset sigismember sigpending pthread_sigmask
+    epoll_create1 epoll_ctl kqueue prctl syscall uname android_get_device_api_level __system_property_get __android_log_write
+    sigemptyset sigfillset sigaddset sigdelset sigismember sigpending pthread_sigmask sigaction sigignore sysctl memmove __errno _exit
     posix_spawn_file_actions_init posix_spawn_file_actions_destroy posix_spawn_file_actions_adddup2 posix_spawn_file_actions_addopen
     posix_spawn_file_actions_addclose posix_spawn_file_actions_addchdir_np posix_spawn_file_actions_addinherit_np
-    posix_spawnattr_init posix_spawnattr_destroy posix_spawnattr_setflags
+    posix_spawnattr_init posix_spawnattr_destroy posix_spawnattr_setflags posix_spawnattr_setsigdefault posix_spawnattr_setsigmask
     socket bind listen shutdown setsockopt getsockopt getsockname getpeername freeaddrinfo gai_strerror ioctlsocket
     WSAStartup WSACleanup
-    arc4random_buf BCryptGenRandom WebCrypto.getRandomValues
-    proc_listallpids proc_pidinfo proc_pidfdinfo task_self_trap mach_port_deallocate task_info _NSGetExecutablePath
+    arc4random_buf BCryptGenRandom Crypto.getRandomValues
+    proc_listallpids proc_pidinfo proc_pidfdinfo task_self_trap task_name_for_pid mach_port_deallocate task_info
+    proc_signal_with_audittoken dlopen dlsym _NSGetExecutablePath
 
-    GetFullPathNameW GetSystemDirectoryW GetTempPathW GetCurrentDirectoryW GetModuleFileNameW GetFileType SetFilePointerEx
+    RtlGetVersion GetFullPathNameW GetSystemDirectoryW GetTempPathW GetCurrentDirectoryW GetModuleFileNameW GetFileType SetFilePointerEx
     ConvertStringSecurityDescriptorToSecurityDescriptorW GetSecurityDescriptorControl RtlNtStatusToDosError SetLastError GetLastError
     GetSystemPowerStatus GetSystemInfo GetComputerNameW GetEnvironmentVariableW SetEnvironmentVariableW GetEnvironmentStringsW
     GetCurrentProcess GetCurrentProcessId GetCurrentThreadId QueryPerformanceCounter QueryPerformanceFrequency
     CreateNamedPipeW CreateEventW SetEvent ResetEvent CancelIoEx SetHandleInformation DuplicateHandle CloseHandle GetStdHandle
     InitializeProcThreadAttributeList UpdateProcThreadAttribute DeleteProcThreadAttributeList CreateJobObjectW
     SetInformationJobObject TerminateJobObject TerminateProcess GetExitCodeProcess CreateToolhelp32Snapshot Process32FirstW
-    Process32NextW GetProcessMemoryInfo GetProcessTimes GetConsoleCP GetConsoleMode SetConsoleMode CreateFileMappingW MapViewOfFile
+    Process32NextW OpenProcess GetProcessId GetProcessMemoryInfo GetProcessTimes GetConsoleCP GetConsoleMode SetConsoleMode
+    CreateFileMappingW MapViewOfFile
     CertCloseStore CertCreateCertificateContext CertAddEncodedCertificateToStore CertFreeCertificateContext CertFreeCertificateChain
+    CertVerifyCertificateChainPolicy
 
-    Performance.now Date.now Navigator.hardwareConcurrency Navigator.userAgent Navigator.language
+    Performance.now Date.now Navigator.hardwareConcurrency Navigator.userAgent Navigator.language XMLHttpRequest.open
     Navigator.battery BatteryManager.charging BatteryManager.level BatteryManager.chargingTime BatteryManager.dischargingTime
 """
 
@@ -60,7 +63,7 @@ SYSTEM = ("Interop", "System", "Net", "Crypto")
 SOUNDS_LIKE_WAITING = re.compile(r"wait|sync|modal|sleep|join|block|open|connect|accept|recv|send(?!Action)|flush|idle|acquire|"
                                  r"present|drain|poll|drawable$|compile(?!Options)|library(?!\.)|PipelineState(?=With)|Pipelines$|readPipe|writePipe", re.I)
 SOUNDS_ONLY = """
-    vkCreateDescriptorPool snd_pcm_nonblock pw_proxy_sync cuMemcpyAsync vkGetPhysicalDeviceSurfacePresentModesKHR
+    vkCreateDescriptorPool snd_pcm_nonblock pw_proxy_sync cuMemcpyAsync cuMemsetD8Async vkGetPhysicalDeviceSurfacePresentModesKHR
     MTLCommandBuffer.presentDrawable: CAMetalLayer.setDisplaySyncEnabled: CAMetalLayer.setAllowsNextDrawableTimeout:
     NSSavePanel.beginSheetModalForWindow:completionHandler:
     NSOpenPanel.openPanel NSOpenPanel.URLs NSOpenPanel.allowsMultipleSelection NSOpenPanel.canChooseDirectories

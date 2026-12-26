@@ -1,0 +1,3 @@
+[package]
+name = "DeviceProgram"
+stdlib = ["Library.Core", "Library.System"]

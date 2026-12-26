@@ -326,9 +326,8 @@ class Groups:
     def check_store(self, node: Core, operands: list[tuple]) -> None:
         """A local can alias a parameter. Putting it in an object would let another thread keep it after the call."""
         for target, source in node.feature.assigns:
-            if source is None or layout.root(self.types, node.values[target]) is not None:
-                continue
-            for value, has in operands:
+            stores = source is not None and layout.root(self.types, node.values[target]) is None
+            for value, has in operands if stores else ():
                 if value is node.values[source] and (kept := self.group(has) & self.borrowed):
                     raise CheckError(node.word, exclusive.CODE, f"this keeps memory from {self.named(kept)} that "
                                      f"the caller can still use: mark the parameter with {exclusive.MARK} or copy it")

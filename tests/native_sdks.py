@@ -23,6 +23,7 @@ from typing import NamedTuple, NoReturn
 
 ZIG = "/nix/store/*-zig-0*/bin/zig"
 NDK = "/nix/store/*-android-sdk-ndk-*/libexec/android-sdk/ndk/*/toolchains/llvm/prebuilt/*"
+CLASSES = "/nix/store/*-android-sdk-platforms-*/libexec/android-sdk/platforms/android-36/android.jar"
 ALSA = "/nix/store/*-alsa-lib-*-dev/include"
 PIPEWIRE = "/nix/store/*-pipewire-*-dev/include"
 ANDROID_API = 29
@@ -71,6 +72,16 @@ def android(test: unittest.TestCase) -> Sdk:
     """The NDK's headers and its own compiler."""
     ndk = _found(NDK) or _missing(test, f"Android NDK in its Nix store ({NDK})")
     return Sdk(ndk / "sysroot", [str(ndk / "bin/clang"), f"--target=aarch64-linux-android{ANDROID_API}", "-D_GNU_SOURCE"])
+
+
+def android_app(test: unittest.TestCase, folder: Path) -> Sdk:
+    """One folder with the headers of `android` and the classes of Android 16, for a binding that names some of these."""
+    ndk, classes = android(test), _found(CLASSES) or _missing(test, f"classes of Android 16 in their Nix store ({CLASSES})")
+    jar = folder / "platforms" / classes.parent.name / classes.name
+    jar.parent.mkdir(parents=True)
+    shutil.copyfile(classes, jar)  # a link would lead out of the folder, and a binding reads nothing outside of it
+    (folder / "usr").symlink_to(ndk.root / "usr")
+    return Sdk(folder, ndk.compiler)
 
 
 def linux(test: unittest.TestCase, libc: str, folder: Path) -> Sdk:

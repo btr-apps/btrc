@@ -1,0 +1,430 @@
+"""Runs test files of this repository on a device: what a test builds is built for the device, and what it starts runs there.
+
+    nix develop -c env PYTHONPATH=.:tests:engine/python python3 -B -m tests.devices.suite android 8 tests.test_crypto_vectors ...
+
+The number says how many test classes run at once. A build for this computer becomes one for the device, and the test gets
+a script in place of the program, with the same arguments, input, output and exit status. A test that builds for another
+system, or that looks into the files of the build, checks nothing about the device. One line says how each test ended.
+`cannot.toml` names the tests that a device can't run, and why: one of them that passes is a failure.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import functools
+import importlib
+import json
+import os
+import re
+import shutil
+import signal
+import stat
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import tomllib
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from unittest import mock
+
+if __name__ == "__main__" and not __package__:  # a program's script starts this file by its path
+    sys.path[:0] = [str(Path(__file__).resolve().parents[2]), str(Path(__file__).resolve().parents[1])]
+
+from tests.devices import HOME, ROOT, Missing, Streams, alone, device, script, started
+
+PACKAGES = ["Core", "System", "Crypto", "Net", "Image", "Audio", "GPU", "Testing"]  # what the tests needn't build again
+LIMIT = 3600  # seconds for a class of tests
+ROOM = 200 << 20  # what the tests may add to the store on a Mac
+FREE = 82e9  # bytes of the disk that stay free
+PATIENCE = 300  # seconds that a program may take at least: a test's own limit is for this computer when it does nothing else
+
+
+@functools.cache
+def guard() -> int:
+    """One end of a pipe whose other end closes when this process ends, also when it is killed."""
+    return os.pipe()[0]
+
+
+def child(command: list[str], **options) -> subprocess.Popen:
+    """Starts a program that calls `end_with_runner`, with a session of its own."""
+    return subprocess.Popen(command, stdin=subprocess.DEVNULL, start_new_session=True, pass_fds=[guard()],
+                            env={**os.environ, "BTRC_DEVICES_GUARD": str(guard())}, **options)
+
+
+def end_with_runner() -> None:
+    """Ends this process and all of its group when the runner that started it ends."""
+    if held := os.environ.pop("BTRC_DEVICES_GUARD", ""):  # without one it was started by hand
+        end = os.killpg
+        threading.Thread(target=lambda: (os.read(int(held), 1), end(0, signal.SIGKILL)), daemon=True).start()
+
+
+def parent(number: int) -> int:
+    return int(Path(f"/proc/{number}/stat").read_text().rpartition(")")[2].split()[1])
+
+
+def spare_others(name: str) -> None:
+    """Lets a test send signals only to itself and to what it started. A process number that it has from its program is one of the device,
+    and here a process that has nothing to do with the test."""
+    for function in ("kill", "killpg"):
+        original = getattr(os, function)
+
+        def send(number: int, what: int, original=original) -> None:
+            above = number
+            while above not in (0, 1, os.getpid()):
+                try:
+                    above = parent(above)
+                except FileNotFoundError:  # it has ended, or the number stands for a group or for every process
+                    break
+            if above != os.getpid():
+                raise RuntimeError(f"this test didn't start process {number}: is it a number from {name}?")
+            original(number, what)
+
+        setattr(os, function, send)
+
+
+def listening() -> set[tuple[str, int]]:
+    """The ports, of "tcp" or "udp", on which the test that started this process listens, or a program that it started."""
+    test = os.getppid()
+    while test > 1 and b"tests.devices.suite" not in Path(f"/proc/{test}/cmdline").read_bytes().split(b"\0"):
+        test = parent(test)
+    own, family = set(), [test]
+    for each in family:
+        with contextlib.suppress(OSError):  # one that has just ended
+            own |= {os.readlink(file) for file in Path(f"/proc/{each}/fd").iterdir()}
+            family += [int(child) for file in Path(f"/proc/{each}/task").glob("*/children") for child in file.read_text().split()]
+    found = set()
+    for kind, waits in (("tcp", "0A"), ("udp", "07")):
+        for file in (Path(f"/proc/net/{kind}"), Path(f"/proc/net/{kind}6")):
+            lines = [line.split() for line in file.read_text().splitlines()[1:]] if file.exists() else []
+            found |= {(kind, int(line[1].rpartition(":")[2], 16)) for line in lines if line[3] == waits and f"socket:[{line[9]}]" in own}
+    return found
+
+
+def entries(folder: Path) -> dict[str, tuple]:
+    """What is in a folder: the kind and mode, the time, and the content or where a link leads."""
+    found = {}
+    for file in sorted(folder.rglob("*")):
+        state = file.lstat()
+        what = os.readlink(file) if file.is_symlink() else ""
+        if file.is_file() and not what:
+            with contextlib.suppress(PermissionError):
+                what = file.read_bytes()
+        found[str(file.relative_to(folder))] = state.st_mode, None if file.is_dir() else int(state.st_mtime), what
+    return found
+
+
+def follow(before: dict[str, tuple], room: Path, folder: Path) -> None:
+    """Does in `folder` what the program changed in `room`, its copy on the phone."""
+    after = entries(room)
+    for at in sorted(before.keys() - after.keys(), reverse=True):
+        with contextlib.suppress(OSError):
+            (Path.rmdir if stat.S_ISDIR(before[at][0]) else Path.unlink)(folder / at)
+    for at, (mode, _, what) in after.items():
+        if before.get(at) == after[at]:
+            continue
+        to = folder / at
+        if stat.S_ISDIR(mode):
+            to.mkdir(parents=True, exist_ok=True)
+            to.chmod(stat.S_IMODE(mode))
+        elif stat.S_ISREG(mode) or stat.S_ISLNK(mode):
+            to.parent.mkdir(parents=True, exist_ok=True)
+            if stat.S_ISLNK(mode) or to.is_symlink():
+                to.unlink(missing_ok=True)
+            shutil.copy2(room / at, to, follow_symlinks=False)
+
+
+@contextlib.contextmanager
+def translated(to: int, words: list[tuple[re.Pattern, bytes]]):
+    """A descriptor for output that goes on to `to` with other words in it."""
+    source, sink = os.pipe()
+
+    def pass_on() -> None:
+        while data := os.read(source, 1 << 16):
+            for pattern, new in words:
+                data = pattern.sub(lambda _, new=new: new, data)
+            while data:
+                data = data[os.write(to, data):]
+
+    thread = threading.Thread(target=pass_on)
+    thread.start()
+    try:
+        yield sink
+    finally:
+        os.close(sink)
+        thread.join()
+        os.close(source)
+
+
+def awaited(here) -> None:
+    """Waits until the device is there. One that ends while the tests run is started again by the process that runs them all: a test can have
+    a limit that the device would inherit, and can be ended before the device is ready."""
+    end = time.monotonic() + 600
+    while time.monotonic() < end:
+        with alone(here.home / "starting"):
+            if here.running():
+                return
+        time.sleep(2)
+    raise RuntimeError(f"{here.name} has ended, and nobody has started it again for 10 minutes")
+
+
+def kept(here) -> None:
+    """Starts the device again each time it has ended, and tidies it."""
+    while True:
+        time.sleep(10)
+        try:
+            if started(here):
+                print(f"# {here.name} had ended and was started again at {time.strftime('%H:%M:%S')}", file=sys.stderr, flush=True)
+            here.tidy()
+        except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+            print(f"# {here.name} at {time.strftime('%H:%M:%S')}: {error}", file=sys.stderr, flush=True)
+
+
+def program(name: str, environment: str, executable: str, arguments: list[str]) -> int:
+    """What a test starts in place of its program. The file `environment` has the variables that the test itself got."""
+    here, before = device(name), json.loads(Path(environment).read_text())
+    variables = {key: value for key, value in os.environ.items() if before.get(key) != value and key not in ("PWD", "OLDPWD", "SHLVL", "_")}
+    own = Path.cwd()
+    if here.shares_files:
+        return here.run(Path(executable), arguments, 600, own, Streams(0, 1, 2), variables)
+    # The phone gets the temporary folders of the test that its program knows of, one beside the other, and finds each by a
+    # relative path. What the program changes there is changed here at its end.
+    temporary = os.path.realpath(tempfile.gettempdir())
+    place = os.path.relpath(own, temporary) if own.is_relative_to(temporary) else "here"
+    path = re.compile(re.escape(temporary) + r"/[^\s:;,'\"]+")
+    named = re.compile(re.escape(temporary).encode() + rb"/(?=([\w.+-]+))")
+    inside = {at[1].decode() for at in named.finditer(Path(executable).read_bytes())}  # paths that are in the program's own text
+    said = [at for word in (*arguments, *variables.values()) for at in path.findall(word)]
+    known = {*inside, place.split("/")[0], *(os.path.relpath(at, temporary).split("/")[0] for at in said)}
+    up = "../" * (place.count("/") + 1)  # the rest of a path stays as it is, since a test can mean its last `/.` or `/`
+    there = lambda word: path.sub(lambda at: up + at[0][len(temporary) + 1:], word)  # noqa: E731
+    with tempfile.TemporaryDirectory(prefix="btrc-device-", ignore_cleanup_errors=True) as folder:
+        room = Path(os.path.realpath(folder), "room")
+        (room / place).mkdir(parents=True)
+        for each in known:
+            if Path(temporary, each).is_dir():
+                skip = (f"--exclude={name}" for name in ("build", "store", "stdlib", "spec", *PACKAGES))
+                command = ["tar", "-c", "--sparse", "--hard-dereference", *skip, "-C", temporary, each]
+                with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as pack:
+                    subprocess.run(["tar", "-x", "-p", "-C", room], stdin=pack.stdout, check=True)
+        for file in room.rglob("*"):
+            leads = os.readlink(file) if file.is_symlink() else ""
+            # What this computer built with is too long for the `tar` of Android 10, and no file on a phone can have a TB.
+            if leads.startswith("/nix/store/") or file.lstat().st_size > 1 << 40:
+                file.unlink()
+            elif leads.startswith(f"{temporary}/"):
+                file.unlink()
+                file.symlink_to(os.path.relpath(leads, temporary + "/" + str(file.parent.relative_to(room))))
+        given, runs = entries(room), Path(executable)
+        if inside and place.count("/") == 0:
+            runs = room.parent / "changed"  # `..///` is as long as `/tmp/`, and leads from the first folder to the others
+            runs.write_bytes(named.sub(b"..".ljust(len(temporary) + 1, b"/"), Path(executable).read_bytes()))
+            runs.chmod(0o755)
+        awaited(here)
+        on_phone = here.folder()
+        names = b"|".join(re.escape(each).encode() for each in known if Path(temporary, each).is_dir()) or b"$."
+        # What the program says of a path is what the test would read of its own program.
+        words = [(re.compile(re.escape(on_phone).encode() + rb"/program\b"), f"{executable}.on-{name}".encode()),
+                 (re.compile(re.escape(on_phone).encode() + rb"/room\b"), temporary.encode()),
+                 (re.compile(rb"(?<![\w./])" + re.escape(up).encode() + rb"(?=(?:" + names + rb")\b)"), f"{temporary}/".encode())]
+        try:
+            with here.reaching(listening()), translated(1, words) as output, translated(2, words) as errors:
+                return here.run(runs, [*map(there, arguments)], 600, room, Streams(0, output, errors),
+                                {key: there(value) for key, value in variables.items()}, place, on_phone)
+        finally:
+            follow(given, room, Path(temporary))
+
+
+def judged(name: str, how: str, test: str, why: str) -> list[str]:
+    """How a test ended, seen by what `cannot.toml` says of it on this device."""
+    listed = tomllib.loads(Path(__file__).with_name("cannot.toml").read_text())["cannot"]
+    reason = next((each["why"] for each in listed if name in each["on"] and test in each["tests"]), "")
+    if reason and how == "passed":
+        return ["FAILED", test, f"it passes, but cannot.toml says that {name} can't run it: {reason}"]
+    return ["can't", test, reason] if reason and how == "FAILED" else [how, test, why]
+
+
+def replace_build(name: str) -> None:
+    from btrc import build
+    here, original = device(name), build.build
+    command, headers = here.compiler()
+    here.home.mkdir(parents=True, exist_ok=True)
+    more = {"BTRC_CC": script(here.home / "cc", command)} | ({"SDKROOT": str(headers)} if headers else {})
+    with tempfile.NamedTemporaryFile("w", prefix="btrc-environment-", delete=False) as file:
+        json.dump(dict(os.environ), file)
+
+    def built(package, store, *words, **options):
+        if len(words) > 3 or any(map(options.get, ("target", "check_only", "only_look"))):  # `only_look` asks for a part of btrc
+            return original(package, store, *words, **options)
+        with mock.patch.dict(os.environ, more):
+            result = original(package, store, *words, **options | {"target": here.target, "processor": here.processor})
+        if result is not None and result.executable:
+            result.executable = script(Path(f"{result.executable}.on-{name}"), [sys.executable, "-B", __file__, "program", name, file.name, result.executable])
+        return result
+
+    build.build = built
+
+
+def be_patient(names: list[str]) -> None:
+    """Gives the tests of these classes more time for a program than they say, since it also has to get to the device."""
+    for name in ("wait", "communicate"):
+        original = getattr(subprocess.Popen, name)
+
+        def longer(self, *words, original=original, **options):
+            if (options.get("timeout") or 0) >= 5:  # a shorter one looks whether the program still runs
+                options["timeout"] = max(options["timeout"], PATIENCE)
+            return original(self, *words, **options)
+
+        setattr(subprocess.Popen, name, longer)
+    for name in names:
+        module = importlib.import_module(".".join(name.split(".")[:2]))
+        if hasattr(module, "KILL_AFTER"):
+            module.KILL_AFTER = PATIENCE
+
+
+class Lines(unittest.TextTestResult):
+    """Writes a line for each test: how it ended, its name and the last line of its error."""
+
+    def startTest(self, test) -> None:
+        super().startTest(test)
+        self.how = "passed", ""
+
+    def addSubTest(self, test, subtest, error) -> None:
+        super().addSubTest(test, subtest, error)
+        if error:
+            self.how = "FAILED", f"{subtest.params}: {error[1]}"
+
+    def addError(self, test, error) -> None:
+        super().addError(test, error)
+        said = getattr(error[1], "stderr", None)  # of a program that failed
+        self.how = "FAILED", f"{error[0].__name__}: {said if isinstance(said, str) and said.strip() else error[1]}"
+        if not hasattr(test, "_testMethodName"):  # setUpClass
+            self.stopTest(test)
+
+    def addFailure(self, test, error) -> None:
+        super().addFailure(test, error)
+        self.how = "FAILED", str(error[1])
+
+    def addSkip(self, test, reason) -> None:
+        super().addSkip(test, reason)
+        self.how = "skipped", reason
+        if not hasattr(test, "_testMethodName"):
+            self.stopTest(test)
+
+    def stopTest(self, test) -> None:
+        super().stopTest(test)
+        print("\nRESULT", json.dumps([self.how[0], test.id(), self.how[1][-3000:]]), flush=True)
+
+
+def classes(names: list[str]) -> list[str]:
+    found = {}
+    def collect(suite) -> None:
+        for each in suite:
+            if isinstance(each, unittest.TestSuite):
+                collect(each)
+            else:
+                found[each.id() if isinstance(each, unittest.loader._FailedTest) else f"{type(each).__module__}.{type(each).__qualname__}"] = None
+    collect(unittest.defaultTestLoader.loadTestsFromNames(names))
+    return list(found)
+
+
+def main(words: list[str]) -> int:
+    if words[0] in ("store", "tests"):
+        end_with_runner()
+    if words[0] == "program":
+        status = program(words[1], words[2], words[3], words[4:])
+        if status > 128:  # as if a signal had ended the program itself
+            signal.signal(status - 128, signal.SIG_DFL) if status - 128 not in (signal.SIGKILL, signal.SIGSTOP) else None
+            os.kill(os.getpid(), status - 128)
+        return status
+    if words[0] == "store":
+        replace_build(words[1])
+        import shared_store
+        shared_store.fill(HOME / "store", PACKAGES, os.cpu_count() or 1)
+        return 0
+    if words[0] == "tests":
+        replace_build(words[1])
+        be_patient(words[2:])
+        if Path("/proc").exists():  # a program on the simulator is a process of the Mac itself
+            spare_others(words[1])
+        started(device(words[1]))
+        unittest.main(module=None, argv=["tests", *words[2:]], testRunner=unittest.TextTestRunner(resultclass=Lines, stream=sys.stderr))
+    name, jobs, names = words[0], int(words[1]), words[2:]
+    here = device(name)
+    if why := here.missing():
+        raise Missing(f"no {name} here: {why}")
+    started(here)
+    threading.Thread(target=kept, args=[here], daemon=True).start()
+    logs = HOME / "logs" / name
+    logs.mkdir(parents=True, exist_ok=True)
+    os.environ.pop("BTRC_SHARED_STORE", None)
+    os.environ["BTRC_TOOL_STORE"] = str(HOME / "tools")
+    again = [sys.executable, "-B", "-m", "tests.devices.suite"]
+    if child([*again, "store", name], cwd=ROOT, stdout=sys.stderr).wait():
+        return 1
+    os.environ["BTRC_SHARED_STORE"] = str(HOME / "store")
+
+    ours = {file for file in (HOME / "store").rglob("*") if file.is_file()}
+
+    gate, running = threading.Condition(), set()
+
+    def tidy() -> None:
+        """Removes what the tests added to the store when that is too much, and waits before that until no test uses it."""
+        while True:
+            added = [file for file in (HOME / "store").rglob("*") if file.is_file() and file not in ours]
+            if sum(file.stat().st_size for file in added if file.exists()) <= ROOM:
+                return
+            if not running:
+                for file in added:
+                    file.unlink(missing_ok=True)
+                return
+            gate.wait()
+
+    def run(each: str) -> list[list[str]]:
+        with gate:
+            if sys.platform == "darwin":  # the Mac's disk is small
+                tidy()
+            running.add(each)
+        try:
+            return result(each)
+        finally:
+            with gate:
+                running.remove(each)
+                gate.notify_all()
+
+    def result(each: str) -> list[list[str]]:
+        began = time.monotonic()
+        while shutil.disk_usage(HOME).free < FREE:
+            print(f"# {each} waits: the disk has only {shutil.disk_usage(HOME).free / 1e9:.1f} GB free", file=sys.stderr, flush=True)
+            time.sleep(60)
+        with (logs / f"{each}.txt").open("w") as log:
+            tests = child([*again, "tests", name, each], cwd=ROOT, stdout=log, stderr=subprocess.STDOUT)
+            try:
+                late = tests.wait(LIMIT) < -1
+            except subprocess.TimeoutExpired:
+                late = True
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(tests.pid, signal.SIGKILL)
+            tests.wait()
+        said = (logs / f"{each}.txt").read_text(errors="replace")
+        lines = [json.loads(line[7:]) for line in said.splitlines() if line.startswith("RESULT ")]
+        if late or not lines:
+            lines.append(["FAILED", each, f"it didn't end in {LIMIT} s" if late else f"no result: {said[-500:]}"])
+        lines = [judged(name, *line) for line in lines]
+        for how, test, why in lines:
+            first = next((line for line in reversed(why.splitlines()) if line.strip()), "")
+            print(f"{how}\t{test}\t{first[:300]}", flush=True)
+        print(f"# {each}: {time.monotonic() - began:.0f} s", file=sys.stderr, flush=True)
+        return lines
+
+    with ThreadPoolExecutor(jobs) as pool:
+        every = [line for lines in pool.map(run, classes(names)) for line in lines]
+    counts = {how: sum(line[0] == how for line in every) for how in ("passed", "FAILED", "can't", "skipped")}
+    print(f"{name}: " + ", ".join(f"{count} {how}" for how, count in counts.items()) + f". The whole output is in {logs}.")
+    return 1 if counts["FAILED"] else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

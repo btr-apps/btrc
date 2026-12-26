@@ -219,6 +219,14 @@ class RealtimeRelease(CycleCase):
                     "Counter d = Counter();", "More fourth = More(d);", "Function<void()>? any = fourth.alike;",
                     "if (any != null) { any(); }", 'Console.print(f"ordinary {d.timing}");', before=BEFORE + WAYS)
 
+    def test_a_function_with_data_independent_timing_gives_one_too(self):
+        self.prints(["given 0101"],
+                    "Counter a = Counter();", "plain(More(a));", "Counter b = Counter();", "steady(More(b));",
+                    'Console.print(f"given {a.timing}{b.timing}");', before=BEFORE + WAYS + """
+void plain(More more) { render(more.clear); }
+@dataIndependentTiming void steady(More more) { render(more.clear); }
+""")
+
     def test_a_function_given_to_realtime_code_must_promise_every_restriction(self):
         # @noThrow @alloc(none) @ui still allows an unbounded loop.
         for use in ("render(more.alike);", "@realtime Function<void()>? may = more.alike;",

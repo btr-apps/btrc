@@ -22,6 +22,30 @@ const i64 X509_TBS_MIN_FIELDS = 6;
 const i64 X509_KEY_USAGE_DIGITAL_SIG_BIT = 0;
 const i64 X509_KEY_USAGE_KEY_CERT_SIGN_BIT = 5;
 
+/// Purposes of a key, as far as a check of a chain has to tell them apart.
+struct X509Purposes {
+	/// Every purpose there is.
+	const bool all = false;
+	const bool server = false;
+	const bool client = false;
+	/// Some that are none of these.
+	const bool others = false;
+
+	@inline @realtime bool isEmpty { get => !self.all && !self.server && !self.client && !self.others; }
+
+	/// The purpose `oid`.
+	static X509Purposes named(string oid) {
+		bool all = oid == OID_EKU_ANY;
+		bool server = oid == OID_EKU_SERVER_AUTH;
+		bool client = oid == OID_EKU_CLIENT_AUTH;
+		return X509Purposes(all, server, client, !all && !server && !client);
+	}
+
+	@inline @realtime X509Purposes with(X509Purposes more) {
+		return X509Purposes(self.all || more.all, self.server || more.server, self.client || more.client, self.others || more.others);
+	}
+}
+
 /// Parsed X.509 v1/v2/v3 certificate preserving exact DER slices, canonical DNs, extensions, and OpenSSL aux trust.
 public class X509Certificate {
 	/// Complete original DER encoding of this certificate.
@@ -87,10 +111,10 @@ public class X509Certificate {
 	public X509NameConstraints? nameConstraints = null;
 	/// First unrecognized critical extension OID encountered (non-empty causes chain verification to reject).
 	public string unsupportedCriticalOID = "";
-	/// OpenSSL `TRUSTED CERTIFICATE` aux permitted trust purpose OIDs (empty means unrestricted).
-	public Vector<string> auxTrustOIDs = Vector<string>();
-	/// OpenSSL `TRUSTED CERTIFICATE` aux explicitly distrusted purpose OIDs.
-	public Vector<string> auxRejectOIDs = Vector<string>();
+	/// What a `TRUSTED CERTIFICATE` of OpenSSL says that it is trusted for. Without a purpose it is for all of them.
+	X509Purposes trusted = X509Purposes();
+	/// What it is rejected for, whatever else says that it is trusted.
+	X509Purposes rejected = X509Purposes();
 	/// What its policy extensions say.
 	X509Policies policies = X509Policies();
 	/// Whether subject and issuer are the same name.
@@ -309,8 +333,14 @@ public class X509Certificate {
 		sequence.expectTag(ASN1_TAG_SEQUENCE);
 		for list in sequence.children() {
 			if (list.tag == ASN1_TAG_SEQUENCE || list.tag == ASN1_TAG_CTX0_CONSTRUCTED) {
+				X509Purposes purposes = X509Purposes();
 				for purpose in list.children() {
-					(list.tag == ASN1_TAG_SEQUENCE ? self.auxTrustOIDs : self.auxRejectOIDs).push(purpose.asOIDString());
+					purposes = purposes.with(X509Purposes.named(purpose.asOIDString()));
+				}
+				if (list.tag == ASN1_TAG_SEQUENCE) {
+					self.trusted = self.trusted.with(purposes);
+				} else {
+					self.rejected = self.rejected.with(purposes);
 				}
 			}
 		}
@@ -375,50 +405,37 @@ public class X509Certificate {
 
 	/// Marks this certificate as distrusted for every purpose.
 	public void distrust() {
-		self.auxRejectOIDs.push(OID_EKU_ANY);
+		self.rejected = self.rejected.with(X509Purposes.named(OID_EKU_ANY));
 	}
 
 	/// Whether this certificate is explicitly distrusted for all purposes (`anyExtendedKeyUsage` in OpenSSL aux reject).
 	public bool isUniversallyDistrusted() {
-		return self.auxRejectOIDs.contains(OID_EKU_ANY);
+		return self.rejected.all;
 	}
 
 	/// Whether this certificate explicitly rejects `serverAuth` (or `anyExtendedKeyUsage`) via OpenSSL `TRUSTED CERTIFICATE` aux distrust.
 	public bool isDistrustedForServerAuth() {
-		return self.auxRejectOIDs.contains(OID_EKU_SERVER_AUTH) || self.auxRejectOIDs.contains(OID_EKU_ANY);
+		return self.rejected.all || self.rejected.server;
 	}
 
 	/// Whether this certificate explicitly rejects `clientAuth` (or `anyExtendedKeyUsage`) via OpenSSL `TRUSTED CERTIFICATE` aux distrust.
 	public bool isDistrustedForClientAuth() {
-		return self.auxRejectOIDs.contains(OID_EKU_CLIENT_AUTH) || self.auxRejectOIDs.contains(OID_EKU_ANY);
+		return self.rejected.all || self.rejected.client;
 	}
 
 	/// Whether this certificate permits TLS server authentication (`serverAuth` or `anyExtendedKeyUsage`, respecting OpenSSL aux distrust).
 	public bool allowsServerAuth() {
-		if (self.isDistrustedForServerAuth()) {
-			return false;
-		}
-		if (!self.auxTrustOIDs.isEmpty && !self.auxTrustOIDs.contains(OID_EKU_SERVER_AUTH) && !self.auxTrustOIDs.contains(OID_EKU_ANY)) {
-			return false;
-		}
-		if (!self.hasExtendedKeyUsage) {
-			return true;
-		}
-		return self.extendedKeyUsages.contains(OID_EKU_SERVER_AUTH) || self.extendedKeyUsages.contains(OID_EKU_ANY);
+		return !self.isDistrustedForServerAuth() && (self.trusted.isEmpty || self.trusted.all || self.trusted.server) && self.hasPurpose(OID_EKU_SERVER_AUTH);
 	}
 
 	/// Whether this certificate permits TLS client authentication (`clientAuth` or `anyExtendedKeyUsage`, respecting OpenSSL aux distrust).
 	public bool allowsClientAuth() {
-		if (self.isDistrustedForClientAuth()) {
-			return false;
-		}
-		if (!self.auxTrustOIDs.isEmpty && !self.auxTrustOIDs.contains(OID_EKU_CLIENT_AUTH) && !self.auxTrustOIDs.contains(OID_EKU_ANY)) {
-			return false;
-		}
-		if (!self.hasExtendedKeyUsage) {
-			return true;
-		}
-		return self.extendedKeyUsages.contains(OID_EKU_CLIENT_AUTH) || self.extendedKeyUsages.contains(OID_EKU_ANY);
+		return !self.isDistrustedForClientAuth() && (self.trusted.isEmpty || self.trusted.all || self.trusted.client) && self.hasPurpose(OID_EKU_CLIENT_AUTH);
+	}
+
+	/// Whether the certificate's own list of purposes has `oid`, or every purpose, or it has no list.
+	private bool hasPurpose(string oid) {
+		return !self.hasExtendedKeyUsage || self.extendedKeyUsages.contains(oid) || self.extendedKeyUsages.contains(OID_EKU_ANY);
 	}
 
 	/// Whether this certificate is for `host`. Only its alternative names count (RFC 9525).
@@ -433,7 +450,7 @@ public class X509Certificate {
 				return false;
 			case X509Host.IP(address):
 				for mine in self.sanIPAddresses {
-					if (ConstantTime.equals(mine, address)) {
+					if (mine == address) {
 						return true;
 					}
 				}

@@ -1,0 +1,66 @@
+//! AndroidApp: the app that this program is on Android: its context, its activity, and what a person lets it do.
+
+import Library.Interop.Android.RawAndroidApp;
+
+/// What a person has decided about something that an app asks for. Android doesn't tell a question that nobody has asked from a no, so
+/// it's `Undecided` until this run of the program has asked.
+public enum AndroidAccess : u8 { Undecided = 0, Asking = 1, Allowed = 2, Refused = 3 }
+
+/// The app that this program is on Android, for every library that needs its context or its activity, or that asks a person for
+/// something. A program without an app, such as one in adb's shell, has none of these: `isRunning()` is false there.
+///
+/// Whoever makes the activity calls `enter` with it. `UI.run` does, so an app doesn't have to.
+///
+/// What an app asks for goes by the words of `[app.asks]` in its btrc.toml, such as `microphone`, which has the reason beside it.
+///
+/// These functions wait for other threads for a moment, so a handler can't call them. The engine of a library asks on a job.
+public class AndroidApp {
+	/// Takes the activity that this program begins with. Its `onCreate` calls this, before anything asks for the app. The app then hears by
+	/// itself of its other activities, and lets go of each that ends. A second call only takes the new activity.
+	@blocking(threadWait) public static void enter(Activity activity) {
+		throw missing();
+	}
+
+	/// Whether `enter` was called.
+	@blocking(threadWait) @send public static bool isRunning() {
+		return false;
+	}
+
+	/// The context of the whole app, for the services of Android, or null if this program isn't an app. It stays the same.
+	@blocking(threadWait) @send public static Context? context() {
+		return null;
+	}
+
+	/// The activity that a person sees, or null while the app isn't in front.
+	@blocking(threadWait) @send public static Activity? activity() {
+		return null;
+	}
+
+	/// Calls `told` each time that the app comes back to the front, on Android's main thread, until `told` returns false.
+	@blocking(threadWait) @send public static void whenShown(@send Function<bool()> told) {
+		throw missing();
+	}
+
+	/// Whether a person lets the app do what `word` stands for. Reading it asks nobody. It throws if `[app.asks]` doesn't have the word.
+	@blocking(threadWait) @send public static AndroidAccess accessTo(string word) {
+		throw missing();
+	}
+
+	/// The reason that `[app.asks]` has for `word`. It throws if there is none.
+	@blocking(threadWait) @send public static string reasonFor(string word) {
+		throw missing();
+	}
+
+	/// Has Android ask for what `word` stands for, and calls `answered` once on any thread: with `Allowed`, or with `Refused`. If a person has
+	/// said no before, the app first shows the reason, since Android's own question doesn't have it. Several questions come one after the
+	/// other. Where the answer is known, nobody is asked.
+	///
+	/// It throws if `[app.asks]` doesn't have the word, and if the app isn't in front, since Android shows no question then.
+	@blocking(threadWait) @send public static void ask(string word, @send Function<void(AndroidAccess)> answered) {
+		throw missing();
+	}
+}
+
+StateError missing() {
+	return StateError("AndroidApp isn't written yet: only its functions are there");
+}

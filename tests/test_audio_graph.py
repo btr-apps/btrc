@@ -23,7 +23,7 @@ sys.path.insert(0, str(ROOT / "engine" / "python"))
 from btrc.build import build  # noqa: E402
 from tests import native_sdks  # noqa: E402
 from manifests import manifest  # noqa: E402
-from shared_tools import thread_sanitizer  # noqa: E402
+from shared_tools import thread_sanitizer, without_sanitizer  # noqa: E402
 
 IMPORTS = """import Library.Audio.DSP.BiquadFilter;
 import Library.Audio.DSP.AudioBusMixer;
@@ -587,6 +587,7 @@ void main() {
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "macOS can't limit the memory of a program")
     def test_a_broken_flac_file_takes_no_memory_for_what_its_header_promises(self):
+        without_sanitizer("it takes terabytes of addresses, so the program can't start with a limit")
         info = struct.pack(">HHHIHQ", 16, 65535, 0, 0, 0, 0)[:10] + struct.pack(">Q", 48000 << 44 | 7 << 41 | 15 << 36 | 3000 * 65535) + bytes(16)
         head = b"fLaC" + struct.pack(">I", 0x80000000 | len(info)) + info
         lines = _run("""import Library.Audio.FLACCodec;
@@ -825,7 +826,9 @@ void main() {
 		i64 without = stream.xrunCount;
 		counts.rounds = i64(speed * 2.0 * f64(stream.bufferFrames + stream.outputLatency) / stream.sampleRate);
 		stream.start();
-		Clock.sleepMillis(1500);
+		// A busy machine plays fewer blocks in the same time, so this waits for the fourth late one and some after it.
+		for (i64 i = 0; i < 200 && counts.late < 4; i += 1) { Clock.sleepMillis(100); }
+		Clock.sleepMillis(300);
 		stream.stop();
 		Console.print(f"{without} {stream.xrunCount - without} {counts.late}");
 	} finally {

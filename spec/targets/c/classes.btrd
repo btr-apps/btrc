@@ -21,7 +21,7 @@
 	temporary = "{name} *temporary__{n} = NULL;", storeTemporary = "{name}__store__(&temporary__{n}, {value})",
 	releaseTemporary = "{name}__store__(&temporary__{n}, NULL);", copyRead = "(&fixed__{n})",
 	copy = "{name} fixed__{n};\n__builtin_memcpy((unsigned char *)&fixed__{n} + sizeof({helper.object}), (const unsigned char *){value} + sizeof({helper.object}), sizeof({name}) - sizeof({helper.object}));",
-	embedded = "{name} parent__;", finalizes = "{name}__finalize__(finalized);", 
+	embedded = "{name} parent__;", finalizes = "{name}__finalize__(finalized);",
 	drops = "if ((({helper.object} *)dropped)->class__ != {name}__class__) {{\n\t{name}__drop__(dropped);\n}}",
 	visits = "{name}__visit__(visited__, cb__, ctx__);",
 	starts = "{helper.shareFields}(&made->object__);",
@@ -113,6 +113,7 @@ irreducible uninitializedField;
 // leaves the object an object of the parent class, then the class's own `start`, then the body, with `whole`
 // after each statement that sets the last field.
 @emit("void {name}__set__({O} {self}{parameters+:, }) {{\n\t{preconditions:\n}\n\t{parent:\n}\n\t{O.start}({self});\n\tif ({helper.failed}()) {{\n\t\t{unwind:\n}\n\t}}\n\t{body:\n}\n\t{cleanup:\n}\n}}\n\n{O} ({name})({parameters:, |void}) {{\n\t{O} made = {O.new}();\n\t{name}__set__(made{parameters.name+:, });\n\tif ({helper.failed}()) {{\n\t\t{helper.dropPartial}(made, {O.id});\n\t\treturn NULL;\n\t}}\n\treturn made;\n}}{parameters.defaults+:\n\n}",
+	apart = "static __attribute__((noinline)) void {name}__apart__({O} {self}{parameters+:, });\n\nvoid {name}__set__({O} {self}{parameters+:, }) {{\n\t{before:\n}\n\t{name}__apart__({self}{parameters.name+:, });\n\t{after:\n}\n}}\n\nstatic __attribute__((noinline)) void {name}__apart__({O} {self}{parameters+:, }) {{\n\t{preconditions:\n}\n\t{parent:\n}\n\t{O.start}({self});\n\tif ({helper.failed}()) {{\n\t\t{unwind:\n}\n\t}}\n\t{body:\n}\n\t{cleanup:\n}\n}}\n\n{O} ({name})({parameters:, |void}) {{\n\t{O} made = {O.new}();\n\t{name}__set__(made{parameters.name+:, });\n\tif ({helper.failed}()) {{\n\t\t{helper.dropPartial}(made, {O.id});\n\t\treturn NULL;\n\t}}\n\treturn made;\n}}{parameters.defaults+:\n\n}",
 	declarations = "void {name}__set__({O} {self}{parameters+:, });\n{O} ({name})({parameters:, |void});\n#if defined(BTRC_REPORT)\n#define {name}(...) (({O}){helper.here}({name}(__VA_ARGS__)))\n#endif{parameters.defaultDeclarations+:\n}",
 	whole = "{O.whole}({self});")
 irreducible constructor;
@@ -125,6 +126,7 @@ irreducible callParent;
 // The class's `finalize__` runs the destructor. One that calls what can fail sets aside an error that
 // is on its way out, which its own calls and handlers would take for theirs.
 @emit("void {O.destroy}({O} {self}) {{\n\t{body:\n}\n}}", ending = "{O.destroy}(finalized);",
+	apart = "static __attribute__((noinline)) void {O.destroy}__apart__({O} {self});\n\nvoid {O.destroy}({O} {self}) {{\n\tvoid *saved__ = {helper.error};\n\tvoid (*report__)(void *) = *btrc__report_slot__();\n\t{helper.error} = NULL;\n\t{before:\n}\n\t{O.destroy}__apart__({self});\n\t{after:\n}\n\t{helper.error} = saved__;\n\t*btrc__report_slot__() = report__;\n}}\n\nstatic __attribute__((noinline)) void {O.destroy}__apart__({O} {self}) {{\n\t{body:\n}\n}}",
 	calling = "static void {O.destroy}__body__({O} {self}) {{\n\t{body:\n}\n}}\n\nvoid {O.destroy}({O} {self}) {{\n\tvoid *saved__ = {helper.error};\n\tvoid (*report__)(void *) = *btrc__report_slot__();\n\t{helper.error} = NULL;\n\t{O.destroy}__body__({self});\n\t{helper.error} = saved__;\n\t*btrc__report_slot__() = report__;\n}}",
 	declarations = "void {O.destroy}({O} {self});")
 irreducible destructor;
@@ -136,6 +138,7 @@ irreducible destructor;
 // `{name}__direct__`, which the table has, does what a method with these effects does first and last.
 @when(R, void)
 @emit("void {name}__direct__(void *self__{parameters+:, }) {{\n\t{O} {self} = self__;\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
+	apart = "static __attribute__((noinline)) void {name}__apart__(void *self__{parameters+:, });\n\nvoid {name}__direct__(void *self__{parameters+:, }) {{\n\t{before:\n}\n\t{name}__apart__(self__{parameters.name+:, });\n\t{after:\n}\n}}\n\nstatic __attribute__((noinline)) void {name}__apart__(void *self__{parameters+:, }) {{\n\t{O} {self} = self__;\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
 	declarations = "void {name}__direct__(void *self__{parameters+:, });\n#define {name}__fails__ {check}{parameters.defaultDeclarations+:\n}",
 	helpers = "static inline void {name}(void *self__{parameters+:, }) {{\n\t((void (*)(void *{parameters.type+:, }))(({helper.object} *)self__)->class__[4 + {place}].function)(self__{parameters.name+:, });\n}}",
 	direct = "#define {name} {name}__direct__",
@@ -149,6 +152,7 @@ irreducible destructor;
 irreducible method;
 
 @emit("{result} {name}__direct__(void *self__{parameters+:, }) {{\n\t{O} {self} = self__;\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
+	apart = "static __attribute__((noinline)) {result} {name}__apart__(void *self__{parameters+:, });\n\n{result} {name}__direct__(void *self__{parameters+:, }) {{\n\t{before:\n}\n\t{result} result__ = {name}__apart__(self__{parameters.name+:, });\n\t{after:\n}\n\treturn result__;\n}}\n\nstatic __attribute__((noinline)) {result} {name}__apart__(void *self__{parameters+:, }) {{\n\t{O} {self} = self__;\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
 	declarations = "{result} {name}__direct__(void *self__{parameters+:, });\n#define {name}__fails__ {check}{parameters.defaultDeclarations+:\n}",
 	helpers = "static inline {result} {name}(void *self__{parameters+:, }) {{\n\treturn (({result} (*)(void *{parameters.type+:, }))(({helper.object} *)self__)->class__[4 + {place}].function)(self__{parameters.name+:, });\n}}",
 	direct = "#define {name} {name}__direct__",
@@ -163,6 +167,7 @@ irreducible method;
 
 @when(R, void)
 @emit("{result} {name}__direct__(void *self__{parameters+:, }) {{\n\t{O} {self} = self__;\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
+	apart = "static __attribute__((noinline)) {result} {name}__apart__(void *self__{parameters+:, });\n\n{result} {name}__direct__(void *self__{parameters+:, }) {{\n\t{before:\n}\n\t{name}__apart__(self__{parameters.name+:, });\n\t{after:\n}\n}}\n\nstatic __attribute__((noinline)) {result} {name}__apart__(void *self__{parameters+:, }) {{\n\t{O} {self} = self__;\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
 	declarations = "{result} {name}__direct__(void *self__{parameters+:, });\n#define {name}__fails__ {check}{parameters.defaultDeclarations+:\n}",
 	helpers = "#define {name} {name}__direct__",
 	direct = "#define {name} {name}__direct__",
@@ -174,6 +179,7 @@ irreducible method;
 irreducible genericMethod;
 
 @emit("{result} {name}__direct__(void *self__{parameters+:, }) {{\n\t{O} {self} = self__;\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
+	apart = "static __attribute__((noinline)) {result} {name}__apart__(void *self__{parameters+:, });\n\n{result} {name}__direct__(void *self__{parameters+:, }) {{\n\t{before:\n}\n\t{result} result__ = {name}__apart__(self__{parameters.name+:, });\n\t{after:\n}\n\treturn result__;\n}}\n\nstatic __attribute__((noinline)) {result} {name}__apart__(void *self__{parameters+:, }) {{\n\t{O} {self} = self__;\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
 	declarations = "{result} {name}__direct__(void *self__{parameters+:, });\n#define {name}__fails__ {check}{parameters.defaultDeclarations+:\n}",
 	helpers = "#define {name} {name}__direct__",
 	direct = "#define {name} {name}__direct__",
@@ -187,6 +193,7 @@ irreducible genericMethod;
 // A method that replaces one has only its code: a call names the method that it replaces.
 @when(R, void)
 @emit("void {name}__direct__(void *self__{parameters+:, }) {{\n\t{O} {self} = self__;\n\t{body:\n}\n}}",
+	apart = "static __attribute__((noinline)) void {name}__apart__(void *self__{parameters+:, });\n\nvoid {name}__direct__(void *self__{parameters+:, }) {{\n\t{before:\n}\n\t{name}__apart__(self__{parameters.name+:, });\n\t{after:\n}\n}}\n\nstatic __attribute__((noinline)) void {name}__apart__(void *self__{parameters+:, }) {{\n\t{O} {self} = self__;\n\t{body:\n}\n}}",
 	declarations = "void {name}__direct__(void *self__{parameters+:, });",
 	inlineDeclarations = "static inline void {name}__direct__(void *self__{parameters+:, });\n#define {name} {name}__direct__",
 	inlineHelpers = "static inline void {name}__direct__(void *self__{parameters+:, }) {{\n\t{O} {self} = self__;\n\t{body:\n}\n}}",
@@ -197,6 +204,7 @@ irreducible genericMethod;
 irreducible overrideMethod;
 
 @emit("{result} {name}__direct__(void *self__{parameters+:, }) {{\n\t{O} {self} = self__;\n\t{body:\n}\n}}",
+	apart = "static __attribute__((noinline)) {result} {name}__apart__(void *self__{parameters+:, });\n\n{result} {name}__direct__(void *self__{parameters+:, }) {{\n\t{before:\n}\n\t{result} result__ = {name}__apart__(self__{parameters.name+:, });\n\t{after:\n}\n\treturn result__;\n}}\n\nstatic __attribute__((noinline)) {result} {name}__apart__(void *self__{parameters+:, }) {{\n\t{O} {self} = self__;\n\t{body:\n}\n}}",
 	declarations = "{result} {name}__direct__(void *self__{parameters+:, });",
 	inlineDeclarations = "static inline {result} {name}__direct__(void *self__{parameters+:, });\n#define {name} {name}__direct__",
 	inlineHelpers = "static inline {result} {name}__direct__(void *self__{parameters+:, }) {{\n\t{O} {self} = self__;\n\t{body:\n}\n}}",
@@ -229,6 +237,7 @@ irreducible virtualFunction;
 
 @when(R, void)
 @emit("{result} {name}({parameters:, |void}) {{\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
+	apart = "static __attribute__((noinline)) {result} {name}__apart__({parameters:, |void});\n\n{result} {name}({parameters:, |void}) {{\n\t{before:\n}\n\t{name}__apart__({parameters.name:, });\n\t{after:\n}\n}}\n\nstatic __attribute__((noinline)) {result} {name}__apart__({parameters:, |void}) {{\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
 	declarations = "{result} {name}({parameters:, |void});\n#define {name}__fails__ {check}{parameters.defaultDeclarations+:\n}",
 	defaults = "{parameters.defaults:\n\n}",
 	inlineDeclarations = "static inline {result} {name}({parameters:, |void});{parameters.defaultDeclarations+:\n}",
@@ -238,6 +247,7 @@ irreducible virtualFunction;
 irreducible staticMethod;
 
 @emit("{result} {name}({parameters:, |void}) {{\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
+	apart = "static __attribute__((noinline)) {result} {name}__apart__({parameters:, |void});\n\n{result} {name}({parameters:, |void}) {{\n\t{before:\n}\n\t{result} result__ = {name}__apart__({parameters.name:, });\n\t{after:\n}\n\treturn result__;\n}}\n\nstatic __attribute__((noinline)) {result} {name}__apart__({parameters:, |void}) {{\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
 	declarations = "{result} {name}({parameters:, |void});\n#define {name}__fails__ {check}{parameters.defaultDeclarations+:\n}",
 	defaults = "{parameters.defaults:\n\n}",
 	inlineDeclarations = "static inline {result} {name}({parameters:, |void});{parameters.defaultDeclarations+:\n}",

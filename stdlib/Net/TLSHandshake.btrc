@@ -472,8 +472,9 @@ class TLSServerHandshake extends TLSHandshake {
 		if (gotCookie == null || !ConstantTime.equals(gotCookie, cookie)) {
 			throw TLSError("missing or invalid cookie in second ClientHello", TLSAlertDescription.IllegalParameter);
 		}
-		if (second.keyShareCount != 1) {
-			throw TLSError("second ClientHello after HRR must contain exactly 1 key_share", TLSAlertDescription.IllegalParameter);
+		// RFC 8446 section 4.1.2: a share that was asked for is the only one, and otherwise the shares stay as they are.
+		if (second.keyShareCount != (asksForShare ? 1 : first.keyShareCount)) {
+			throw TLSError("second ClientHello after HRR has another number of key shares than it was asked for", TLSAlertDescription.IllegalParameter);
 		}
 		if (TLSServerHandshake.selectALPN(self.config, second.alpnProtocols) != self.alpn) {
 			throw TLSError("second ClientHello after HRR changed ALPN selection", TLSAlertDescription.IllegalParameter);

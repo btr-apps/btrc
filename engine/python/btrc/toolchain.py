@@ -57,9 +57,10 @@ def ask(cc: str, store: Store, process: subprocess.Popen | None) -> tuple[list, 
     lines = (process or asked(cc)).communicate(timeout=120)[1].splitlines()
     names, paths = [line for line in lines if " version " in line], []
     for word in dict.fromkeys([cc, *(word for line in lines if line.startswith(" ") for word in shlex.split(line))]):
+        option, _, place = word.partition("=")
         if not os.path.isabs(word):
-            names.append(word)
-        elif os.path.exists(word):  # what isn't there is what it would write: zig has a new name for that each time
+            names.append(option if os.path.isabs(place) and not os.path.exists(place) else word)
+        elif os.path.exists(word) and os.path.getsize(word):  # the others are zig's own files, new for each question
             paths.append(word)
             names.append([content(path) for path in sorted(each.path for each in os.scandir(word) if each.is_file())]
                          if os.path.isdir(word) else content(word))
@@ -99,8 +100,10 @@ def probe(job: dict) -> bytes:
             del command[-1], command[(at := command.index("-o")):at + 2]
             command = [argument.replace(os.path.realpath(first), DIRECTORY) for argument in command]
             with suppress(OSError, RuntimeError):
-                tried = compile_c([{"command": command, "text": program, "module": "the probe"}] * 2)
-                found["compile"] = command if tried == [wrapped.read_bytes()] * 2 else None
+                early, job = Early(command), {"command": command, "text": program, "module": "the probe"}
+                tried = [*compile_c([job] * 2), early.compile(job)]
+                early.end()
+                found["compile"] = command if tried == [wrapped.read_bytes()] * 3 else None
         if linked.result() is None:
             return json.dumps({**found, "why": first_error(said)}).encode()
         found["ok"] = True
@@ -132,14 +135,40 @@ class Background(threading.Thread):
         return self.value
 
 
+class Early:
+    """A C compiler that starts before there is C for it. Its own start takes longer than a small file, and an edit has
+    to be parsed and checked in that time. It gets the file through its input, and the object is the same."""
+
+    def __init__(self, command: list[str]):
+        self.command, self.folder = command, tempfile.TemporaryDirectory(prefix="btrc-")
+        self.object = Path(self.folder.name, "0.o")
+        self.process = subprocess.Popen(
+            [*fill(command, self.object), "-o", self.object.name, "-"], cwd=self.folder.name, stdin=subprocess.PIPE,
+            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, close_fds=False)
+
+    def compile(self, job: dict) -> bytes:
+        with suppress(OSError, ValueError, subprocess.TimeoutExpired):  # it can have ended by itself
+            self.process.communicate(NAMED + c_of(job), timeout=120)
+            if self.process.returncode == 0:
+                return self.object.read_bytes()
+        return compile_c([job])[0]  # which says what's wrong
+
+    def end(self) -> None:
+        with self.folder, self.process:
+            self.process.kill()
+
+
+def c_of(job: dict) -> bytes:
+    return Path(*job["digests"]).read_bytes() if job["text"] is None else job["text"].encode()
+
+
 def compile_c(jobs: list[dict]) -> list[bytes]:
     """The object files of some C files, from one start of the compiler, which takes as long as the C of four modules.
     `cc` itself gets one file at a time."""
     with tempfile.TemporaryDirectory(prefix="btrc-") as directory:
         files = [Path(directory, f"{number}.c") for number in range(len(jobs))]
         for file, job in zip(files, jobs):
-            text = Path(*job["digests"]).read_bytes() if job["text"] is None else job["text"].encode()
-            file.write_bytes(NAMED + text)
+            file.write_bytes(NAMED + c_of(job))
         command = fill(jobs[0]["command"] or [jobs[0]["cc"], *jobs[0]["flags"], *ONE], files[0])
         process = start([*command, *(file.name for file in files)], cwd=directory)
         if process.returncode != 0:
@@ -171,14 +200,13 @@ def link(job: dict) -> bytes:
         return output.read_bytes()
 
 
-def start(command: list[str], stdin: str = "", cwd: str | Path | None = None,
-          env: dict | None = None) -> subprocess.CompletedProcess:
+def start(command: list[str], cwd: str | Path | None = None, env: dict | None = None) -> subprocess.CompletedProcess:
     """Runs a tool and waits for it. The build's own input isn't the tool's: zig reads all of it when it is asked what
     it would run, and a terminal has no end. With `close_fds=False` Python starts a program without a fork of the
     build, which holds the GIL while the build's memory map is copied. Nothing leaks to the program: Python opens its
     own files so that no program it starts inherits them."""
-    return subprocess.run(command, input=stdin, capture_output=True, text=True, cwd=cwd, env=env, timeout=120,
-                          close_fds=False)
+    return subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, text=True, cwd=cwd, env=env,
+                          timeout=120, close_fds=False)
 
 
 def fill(command: list[str], output: Path, objects: list[str] = ()) -> list[str]:
@@ -191,14 +219,9 @@ def fill(command: list[str], output: Path, objects: list[str] = ()) -> list[str]
 
 def template(command: list[str] | None, paths: dict[str, str]) -> list[str] | None:
     """`command` with each path in `paths` replaced by its placeholder, if each appears exactly once."""
-    if command is None:
-        return None
-    replaced = [paths.get(argument, argument) for argument in command]
-    if any(replaced.count(placeholder) != 1 for placeholder in paths.values()):
-        return None
-    if any(path in argument for argument in replaced for path in paths):
-        return None
-    return replaced
+    replaced = [paths.get(argument, argument) for argument in command or ()]
+    return replaced if all(replaced.count(placeholder) == 1 for placeholder in paths.values()) and not any(
+        path in argument for argument in replaced for path in paths) else None
 
 
 def driver(command: list[str], directory: Path) -> list[str] | None:
