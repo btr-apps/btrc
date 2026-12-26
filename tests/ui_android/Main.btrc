@@ -490,20 +490,23 @@ Window questions(Commands commands) {
 Window answered() {
 	Window window = UI.window("Songs", 390.0, 800.0);
 	Vector<i64> given = [];
-	Vector<Question> asked = [];
+	Vector<@ui Function<void()>> driver = [];
 	// A busy phone can take half a minute until the dialog has the keys.
 	MainThread.keep(Ticks(() => {
-		Activity? activity = AndroidApp.activity();
-		if (!asked.isEmpty && activity != null && !Finger(activity).isSeen) {
-			asked[0].answer(1);
+		if (!driver.isEmpty) {
+			driver[0]();
 		}
 	}, 12000));
-	MainThread.keep(Steps([(_activity) => {
+	MainThread.keep(Steps([(activity) => {
 		Question question = Question("Clear the songs?", "", [Answer("Cancel", AnswerRole.Cancel), Answer("Clear", AnswerRole.Destroys)], (place) => {
 			given.push(place);
 		});
 		@weak(window)?.ask(question);
-		asked.push(question);
+		driver.push(() => {
+			if (!Finger(activity).isSeen) {
+				question.answer(1);
+			}
+		});
 	}, (_activity) => {
 		Console.print(f"> driver: {given.length} answers, the first is {given.isEmpty ? -1 : given[0]}");
 	}]));
