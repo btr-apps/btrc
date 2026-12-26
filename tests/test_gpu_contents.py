@@ -16,7 +16,7 @@ from pathlib import Path
 
 from gpu_expected import needs_gpu, no_gpu
 from test_gpu_math import GpuCase
-from test_stdlib_gpu_faults import vulkan_drivers
+from test_stdlib_gpu_faults import vulkan_drivers, vulkan_layer
 from test_stdlib_gpu_vk_d3d12 import build_d3d12_program, find_wine, find_zig_bin, run_windows_program
 from test_stdlib_gpu_xplat import LANGUAGE, cross_target_sdkroot, find_vulkan_loader, make_gpu_app
 from test_stdlib_gpu_xplat import build as program_builder
@@ -218,6 +218,7 @@ STORAGE
 	void costs() {
 		i64 before = self.dev.queue.fence.submittedValue;
 		i64 copies = self.dev.executed.copies;
+		i64 added = self.dev.added.copies;
 		GPUTexture drawn = self.dev.createTexture(64, 64, GPUFormat.RGBA8Unorm, DRAWN); try {
 		GPUTexture whole = self.dev.createTexture(64, 64, GPUFormat.RGBA8Unorm, COPIED); try {
 		GPUTexture bands = self.dev.createTexture(64, 64, GPUFormat.RGBA8Unorm, COPIED); try {
@@ -225,16 +226,21 @@ STORAGE
 			for (i32 y = 0; y < 64; y += 16) {
 				self.submit((encoder) => encoder.copyBufferToTexture(BufferRows(self.ones.id, 0, 1024), TextureRegion(bands.id, 0, y, 64, 16)));
 			}
+			added = self.dev.added.copies - added;
 			self.copied(drawn);
 			self.copied(whole);
 			self.copied(bands);
-			Console.print(f"textures that are written whole: {self.dev.queue.fence.submittedValue - before} submissions, {self.dev.executed.copies - copies} copies");
+			Console.print(f"textures that are written whole: {self.dev.queue.fence.submittedValue - before} submissions, {self.dev.executed.copies - copies} copies, {added} added");
 			GPUTexture made = self.dev.createTexture(64, 64, GPUFormat.RGBA8Unorm, COPIED); try {
 				before = self.dev.queue.fence.submittedValue;
 				copies = self.dev.executed.copies;
+				i64 first = self.dev.added.copies;
 				self.copied(made);
+				i64 second = self.dev.added.copies;
 				self.copied(made);
-				Console.print(f"a texture that is read twice: {self.dev.queue.fence.submittedValue - before} submissions, {self.dev.executed.copies - copies} copies");
+				// Some devices add copies for the buffer that the texels go to, as many each time.
+				added = second - first - (self.dev.added.copies - second);
+				Console.print(f"a texture that is read twice: {self.dev.queue.fence.submittedValue - before} submissions, {self.dev.executed.copies - copies} copies, {added} added");
 			} finally { made.close(); }
 		} finally { bands.close(); } } finally { whole.close(); } } finally { drawn.close(); }
 	}
@@ -405,7 +411,7 @@ EXPECTED = [
     "a loaded attachment: 0", "loaded samples: 0",
     "a loaded depth32float: 0", "only depth stored: 4608", "a loaded depth32float-stencil8: 0", "only depth stored: 4608",
     "a sampled rgba8unorm: 0", "a sampled depth32float: 0", WRITES,
-    "textures that are written whole: 8 submissions, 8 copies", "a texture that is read twice: 3 submissions, 3 copies",
+    "textures that are written whole: 8 submissions, 8 copies, 0 added", "a texture that is read twice: 2 submissions, 2 copies, 1 added",
     f"in the same commands: the copy's source {GONE} (command 2, copyTextureToTexture)", "after it: 0",
     f"loaded: the color attachment {GONE} (command 0, beginRenderPass)", f"copied: the copy's texture {GONE} (command 0, copyTextureToBuffer)",
     f"read: the texture {GONE}", f"written in part: the copy's texture {GONE} (command 0, copyBufferToTexture)", "written whole: 1024",
@@ -475,8 +481,13 @@ class Contents(GpuCase):
                 executable = self.built_here(tmp, "Vulkan")
             for driver in vulkan_drivers():
                 with self.subTest(driver=driver or "this computer's"):
-                    device = self.check(self.run_here(executable, LD_LIBRARY_PATH=str(loader), **({"VK_DRIVER_FILES": driver} if driver else {})))
+                    more = {"LD_LIBRARY_PATH": str(loader), **({"VK_DRIVER_FILES": driver} if driver else {})}
+                    device = self.check(self.run_here(executable, **more))
                     self.assertEqual("llvmpipe" in device, driver is not None, "another driver ran than the one asked for")
+                    # The zeros and a texture's first use are in one submission, so a barrier has to stand between them.
+                    self.run_here(executable, **more, **vulkan_layer(tmp))
+                    said = tmp / "layer.txt"
+                    self.assertEqual(said.read_text() if said.exists() else "", "")
 
     @unittest.skipUnless(sys.platform == "win32" or sys.platform.startswith("linux"), "needs Windows, or Linux with Wine")
     def test_direct3d_12(self):

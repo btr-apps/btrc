@@ -153,6 +153,7 @@ public class SoftwareBackend implements IGPUBackend {
 		return everyFormatSupport(format);
 	}
 	@realtime public GPUCounts executed { get; private set; } = GPUCounts();
+	@realtime public GPUCounts added { get; private set; } = GPUCounts();
 
 	/// Runs `shader` for the vertex shader that `ShaderModule.fromSoftware` names `entryName`. It doesn't say which textures it
 	/// takes, so each one that is bound for it counts as read and written: a new one gets its zeros before, and one that a pass
@@ -384,8 +385,27 @@ public class SoftwareBackend implements IGPUBackend {
 		}
 	}
 
-	public void submitCommandBuffer(GPUCommandBuffer cmdBuf, i64 fenceTicket, SwapchainFrame? frame) {
+	public void submitCommandBuffer(GPUCommandBuffer cmdBuf, i64 fenceTicket, SwapchainFrame? frame, GPUCommandBuffer? zeros) {
 		self.requireOpen("submit");
+		if (zeros != null) {
+			self.run(zeros, true);
+		}
+		self.run(cmdBuf, false);
+		if (fenceTicket > self.completedTicket) {
+			self.completedTicket = fenceTicket;
+			self.finishTimes.record(fenceTicket, Clock.monotonicNanos());
+		}
+	}
+
+	private void count(GPUCounts one, bool areZeros) {
+		if (areZeros) {
+			self.added += one;
+		} else {
+			self.executed += one;
+		}
+	}
+
+	private void run(GPUCommandBuffer cmdBuf, bool areZeros) {
 		SoftwareRenderPipelineData? renderPipe = null;
 		SoftwareComputePipelineData? computePipe = null;
 		RenderPassDesc? pass = null;
@@ -438,38 +458,34 @@ public class SoftwareBackend implements IGPUBackend {
 					case GPUCommand.Draw(vertices, instances, firstVertex, firstInstance):
 						if (renderPipe != null) {
 							self.rasterizer.executeDraw(renderPipe, null, true, vertices, instances, firstVertex, 0, firstInstance);
-							self.executed += GPUCounts(draws = 1);
+							self.count(GPUCounts(draws = 1), areZeros);
 						}
 					case GPUCommand.DrawIndexed(count, instances, firstIndex, baseVertex, firstInstance):
 						if (renderPipe != null) {
 							self.rasterizer.executeDraw(renderPipe, indexes, index32, count, instances, firstIndex, baseVertex, firstInstance);
-							self.executed += GPUCounts(draws = 1);
+							self.count(GPUCounts(draws = 1), areZeros);
 						}
 					case GPUCommand.Dispatch(x, y, z):
 						if (computePipe != null) {
 							self.computeRunner.dispatch(computePipe, x, y, z);
-							self.executed += GPUCounts(dispatches = 1);
+							self.count(GPUCounts(dispatches = 1), areZeros);
 						}
 					case GPUCommand.CopyBufferToBuffer(src, srcOffset, dst, dstOffset, count):
 						self.requireBuffer(dst).copyRange(dstOffset, self.requireBuffer(src), srcOffset, count);
-						self.executed += GPUCounts(copies = 1);
+						self.count(GPUCounts(copies = 1), areZeros);
 					case GPUCommand.CopyBufferToTexture(source, target):
 						copySoftwareRows(true, self.requireBuffer(source.buffer), source, self.requireTexture(target.texture), target);
-						self.executed += GPUCounts(copies = 1);
+						self.count(GPUCounts(copies = 1), areZeros);
 					case GPUCommand.CopyTextureToBuffer(source, target):
 						copySoftwareRows(false, self.requireBuffer(target.buffer), target, self.requireTexture(source.texture), source);
-						self.executed += GPUCounts(copies = 1);
+						self.count(GPUCounts(copies = 1), areZeros);
 					case GPUCommand.CopyTextureToTexture(source, target):
 						copySoftwareTexture(self.requireTexture(source.texture), source, self.requireTexture(target.texture), target);
-						self.executed += GPUCounts(copies = 1);
+						self.count(GPUCounts(copies = 1), areZeros);
 					case GPUCommand.GenerateMipmaps(id):
 						generateSoftwareMipmaps(self.requireTexture(id));
-						self.executed += GPUCounts(copies = 1);
+						self.count(GPUCounts(copies = 1), areZeros);
 				}
-			}
-			if (fenceTicket > self.completedTicket) {
-				self.completedTicket = fenceTicket;
-				self.finishTimes.record(fenceTicket, Clock.monotonicNanos());
 			}
 		} finally {
 			self.beginPass();

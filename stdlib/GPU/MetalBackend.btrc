@@ -105,6 +105,7 @@ public class MetalBackend implements IGPUBackend {
 	@realtime public GPULimits limits { get; private set; }
 	@realtime public GPUResourceTable resources { get; private set; }
 	@realtime public GPUCounts executed { get; private set; } = GPUCounts();
+	@realtime public GPUCounts added { get; private set; } = GPUCounts();
 
 	public GPUFormatSupport formatSupport(GPUFormat format) {
 		MetalEncoder open = self.requireOpen("ask for a format");
@@ -294,6 +295,7 @@ public class MetalBackend implements IGPUBackend {
 		PoolRef? pool = pushPool();
 		try {
 			self.cmdBuffersCount += 1;
+			self.added += GPUCounts(copies = hasStencil(desc.format) ? 2 : 1);
 			if (hasStencil(desc.format)) {
 				return readMetalDepthStencilMipBytes(open.device, open.batch, entry, mipLevel, layer);
 			}
@@ -421,12 +423,13 @@ public class MetalBackend implements IGPUBackend {
 	}
 
 	/// The drawable of `frame` is shown by the same Metal command buffer, so `present` has nothing left to submit.
-	public void submitCommandBuffer(GPUCommandBuffer cmdBuf, i64 fenceTicket, SwapchainFrame? frame) {
+	public void submitCommandBuffer(GPUCommandBuffer cmdBuf, i64 fenceTicket, SwapchainFrame? frame, GPUCommandBuffer? zeros) {
 		MetalEncoder open = self.requireOpen("submit");
 		PoolRef? pool = pushPool();
 		try {
 			open.batch.begin();
-			open.encode(cmdBuf);
+			GPUCounts filling = zeros == null ? GPUCounts() : open.encode(zeros);
+			GPUCounts counts = open.encode(cmdBuf);
 			MTLObject? drawable = null;
 			if (frame != null) {
 				MetalSwapchainState? chain = self.objects.swapchains[frame.textureId];
@@ -435,7 +438,8 @@ public class MetalBackend implements IGPUBackend {
 			if (open.batch.commit(fenceTicket, drawable)) {
 				self.cmdBuffersCount += 1;
 			}
-			self.executed += open.counts;
+			self.executed += counts;
+			self.added += filling;
 		} finally {
 			open.batch.abort();
 			drainPool(pool);

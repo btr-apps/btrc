@@ -182,10 +182,10 @@ void main() {
 				hasFailed = isFailing(device, at, again);
 				failed += hasFailed ? 1 : 0;
 				// Two copies of zeros, one for each layer, and the two of the program.
-				wrong += device.executed.copies == 4 ? 0 : 1;
+				wrong += device.added.copies == 2 && device.executed.copies == 2 ? 0 : 1;
 				// Another texture beside it is new too.
 				isFailing(device, 0, 0);
-				wrong += device.executed.copies == 8 ? 0 : 1;
+				wrong += device.added.copies == 4 && device.executed.copies == 4 ? 0 : 1;
 			} finally { device.close(); }
 		}
 	}

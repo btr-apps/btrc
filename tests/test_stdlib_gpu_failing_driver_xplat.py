@@ -19,7 +19,7 @@ from unittest import mock
 import real_headers
 from gpu_expected import needs_gpu, no_gpu
 from gpu_failing_driver import NO_BYTES_C, Changed, changed_files, failing_source, library_for_tests, not_told_of_the_loss, rebuild, run_tool, runs_of
-from test_stdlib_gpu_faults import find_lavapipe, vulkan_headers
+from test_stdlib_gpu_faults import find_lavapipe, vulkan_headers, vulkan_layer
 from test_stdlib_gpu_rules import D3D12_MAIN, VULKAN_MAIN, compile_hlsl, find_glslang
 from test_stdlib_gpu_vk_d3d12 import HLSL_CONVENTION, HLSL_TOML, find_wine, run_windows_program
 from test_stdlib_gpu_xplat import LANGUAGE, build, find_vulkan_loader, make_gpu_app
@@ -141,16 +141,6 @@ class VulkanFailureTests(unittest.TestCase):
 
     def test_the_validation_layer_says_nothing(self):
         self.assertEqual(self.said, "")
-
-
-def vulkan_layer(tmp: Path) -> dict[str, str]:
-    """The settings for Khronos' validation layer, which writes to `layer.txt`, if this computer has it."""
-    layers = Path("/run/opengl-driver/share/vulkan/explicit_layer.d")
-    if not (layers / "VkLayer_khronos_validation.json").exists():
-        return {}
-    settings = tmp / "vk_layer_settings.txt"
-    settings.write_text(f"khronos_validation.debug_action = VK_DBG_LAYER_ACTION_LOG_MSG\nkhronos_validation.log_filename = {tmp / 'layer.txt'}\nkhronos_validation.report_flags = error\n")
-    return {"VK_LAYER_PATH": str(layers), "VK_INSTANCE_LAYERS": "VK_LAYER_KHRONOS_validation", "VK_LAYER_SETTINGS_PATH": str(settings)}
 
 
 # Direct3D 12, whose functions are the methods of its objects. Closing a command list fails after it has closed.

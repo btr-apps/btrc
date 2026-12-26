@@ -52,7 +52,7 @@ class GPUTextureContents {
 	const Vector<i64> lacking = [];
 	// The notes for the texture that is made next, if it has more parts than the one before it in its slot.
 	MemoryRange<i32>? spare = null;
-	// Of the commands that were checked last: what they changed, and what they need zeros for.
+	// What the commands of the submission that is checked change, and what those that were checked last need zeros for.
 	const Vector<PartChange> changes = [];
 	const Vector<TextureBlank> blanks = [];
 
@@ -90,9 +90,11 @@ class GPUTextureContents {
 		self.lacking[slot] = all;
 	}
 
-	/// Starts with new commands. What the ones before them changed stays.
-	void begin() {
-		self.changes.clear();
+	/// Starts with new commands. What the ones before them changed stays. With `isMore`, `undo` puts that back too.
+	void begin(bool isMore) {
+		if (!isMore) {
+			self.changes.clear();
+		}
 		self.blanks.clear();
 	}
 

@@ -166,6 +166,7 @@ public class CUDABackend implements IGPUBackend {
 	public GPUAdapterInfo adapterInfo { get; private set; }
 	@realtime public bool isClosed { get; private set; } = false;
 	@realtime public GPUCounts executed { get; private set; } = GPUCounts();
+	@realtime public GPUCounts added { get; private set; } = GPUCounts();
 
 	private void ensureOpen() {
 		if (self.isClosed) {
@@ -208,6 +209,7 @@ public class CUDABackend implements IGPUBackend {
 		try {
 			// The driver gives out memory again as a closed buffer left it.
 			cuMemsetD8Async(made.address, 0, alignedByteLength, self.stream);
+			self.added += GPUCounts(copies = 1);
 			self.launcher.use(made, true);
 		} catch (IError e) {
 			cuMemFree(made.address);
@@ -230,6 +232,7 @@ public class CUDABackend implements IGPUBackend {
 		chunk.mark = self.timeline.next;
 		self.launcher.use(buffer, true);
 		cuMemcpyAsync(buffer.address + u64(at), chunk.address + u64(chunk.used), src.length, self.stream);
+		self.added += GPUCounts(copies = 1);
 		chunk.used += src.length;
 	}
 
@@ -246,6 +249,7 @@ public class CUDABackend implements IGPUBackend {
 		for (i64 done = 0; done < dst.length; done += CUDA_CHUNK_BYTES) {
 			i64 count = Math.min(dst.length - done, CUDA_CHUNK_BYTES);
 			cuMemcpyAsync(self.readback.address, buffer.address + u64(at + done), count, self.reads);
+			self.added += GPUCounts(copies = 1);
 			cuStreamSynchronize(self.reads);
 			self.readback.view.copyBytesRangeAt(0, dst, done, count);
 		}
@@ -398,8 +402,26 @@ public class CUDABackend implements IGPUBackend {
 
 	/// CUDA takes each command as it comes. When the driver fails at one of them, those before it still run, and the
 	/// next submission that gets the ticket finishes after them.
-	public void submitCommandBuffer(GPUCommandBuffer cmdBuf, i64 fenceTicket, SwapchainFrame? frame) {
+	public void submitCommandBuffer(GPUCommandBuffer cmdBuf, i64 fenceTicket, SwapchainFrame? frame, GPUCommandBuffer? zeros) {
 		self.ensureOpen();
+		if (zeros != null) {
+			self.run(zeros, true);
+		}
+		self.run(cmdBuf, false);
+		self.timeline.mark(fenceTicket);
+		self.timeline.poll();
+		self.releaseFinished();
+	}
+
+	private void count(GPUCounts one, bool areZeros) {
+		if (areZeros) {
+			self.added += one;
+		} else {
+			self.executed += one;
+		}
+	}
+
+	private void run(GPUCommandBuffer cmdBuf, bool areZeros) {
 		CUDAKernel? kernel = null;
 		for (i64 i = 0; i < cmdBuf.length; i += 1) {
 			switch (cmdBuf.get(i)) {
@@ -421,25 +443,25 @@ public class CUDABackend implements IGPUBackend {
 				case GPUCommand.Dispatch(x, y, z):
 					if (kernel != null) {
 						self.launcher.run(kernel, x, y, z);
-						self.executed += GPUCounts(dispatches = 1);
+						self.count(GPUCounts(dispatches = 1), areZeros);
 					}
 				case GPUCommand.EndComputePass:
 					kernel = null;
 				case GPUCommand.CopyBufferToBuffer(srcId, srcOffset, dstId, dstOffset, count):
 					self.copy(self.bufferAt(srcId), srcOffset, self.bufferAt(dstId), dstOffset, count);
-					self.executed += GPUCounts(copies = 1);
+					self.count(GPUCounts(copies = 1), areZeros);
 				case GPUCommand.CopyBufferToTexture(source, target):
 					self.copyToTexture(source, target);
-					self.executed += GPUCounts(copies = 1);
+					self.count(GPUCounts(copies = 1), areZeros);
 				case GPUCommand.CopyTextureToBuffer(source, target):
 					self.copyFromTexture(source, target);
-					self.executed += GPUCounts(copies = 1);
+					self.count(GPUCounts(copies = 1), areZeros);
 				case GPUCommand.CopyTextureToTexture(source, target):
 					self.copyTexture(source, target);
-					self.executed += GPUCounts(copies = 1);
+					self.count(GPUCounts(copies = 1), areZeros);
 				case GPUCommand.GenerateMipmaps(textureId):
 					self.mipmaps.make(textureId, self.textureAt(textureId));
-					self.executed += GPUCounts(copies = 1);
+					self.count(GPUCounts(copies = 1), areZeros);
 				case GPUCommand.BeginRenderPass(_), GPUCommand.SetViewport(_, _, _, _, _, _), GPUCommand.SetScissor(_, _, _, _), GPUCommand.SetBlendColor(_), GPUCommand.SetStencilReference(_, _), GPUCommand.SetDepthBias(_), GPUCommand.Draw(_, _, _, _), GPUCommand.DrawIndexed(_, _, _, _, _), GPUCommand.EndRenderPass:
 					throw computeOnly("render passes");
 				case GPUCommand.SetRenderPipeline(_):
@@ -450,9 +472,6 @@ public class CUDABackend implements IGPUBackend {
 					throw computeOnly("index buffers");
 			}
 		}
-		self.timeline.mark(fenceTicket);
-		self.timeline.poll();
-		self.releaseFinished();
 	}
 
 	public i64 pollCompletedFence() {

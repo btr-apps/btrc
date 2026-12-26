@@ -231,6 +231,8 @@ class VkSubmitQueue implements IGPULossReader {
 	i64 lastSerial = 0;
 	i64 finishedSerial = 0;
 	i64 finishedTicket = 0;
+	// The copies that no command of the program asked for.
+	i64 addedCopies = 0;
 
 	VkSubmitQueue(VkOpenDevice gpu) {
 		self.gpu = gpu;
@@ -392,6 +394,7 @@ class VkSubmitQueue implements IGPULossReader {
 		slot.submittedNs = Clock.monotonicNanos();
 		vkQueueSubmit(self.gpu.queue, self.submitInfo, slot.fence);
 		self.lastSerial += 1;
+		self.addedCopies += self.staged.length;
 		self.staged.clear();
 		self.stagedBytes = 0;
 		self.next = null;

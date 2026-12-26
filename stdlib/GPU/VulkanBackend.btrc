@@ -70,6 +70,8 @@ public class VulkanBackend implements IGPUBackend {
 	@inline public GPUAdapterInfo adapterInfo { get => self.gpu.info; }
 	@realtime public bool isClosed { get; private set; } = false;
 	@realtime public GPUCounts executed { get; private set; } = GPUCounts();
+	@inline @realtime public GPUCounts added { get => self.zeroFills + GPUCounts(copies = self.submits.addedCopies + self.submits.sync.filledBuffers); }
+	GPUCounts zeroFills = GPUCounts();
 
 	private void requireOpen() {
 		if (self.isClosed) {
@@ -136,6 +138,7 @@ public class VulkanBackend implements IGPUBackend {
 			try {
 				self.encoder.copy.bufferToBuffer(slot.commands, buf, at, staging, 0, dst.length);
 				self.submits.submit(slot, 0, null);
+				self.submits.addedCopies += 1;
 			} catch (IError err) {
 				self.submits.abandon();
 				throw err;
@@ -205,6 +208,7 @@ public class VulkanBackend implements IGPUBackend {
 					self.encoder.copy.textureToBuffer(slot.commands, tex, VK_IMAGE_ASPECT_STENCIL_BIT, whole, staging, BufferRows(Handle<GPUBuffer>(), firstBytes, i64(width)));
 				}
 				self.submits.submit(slot, 0, null);
+				self.submits.addedCopies += both ? 2 : 1;
 			} catch (IError err) {
 				self.submits.abandon();
 				throw err;
@@ -317,18 +321,20 @@ public class VulkanBackend implements IGPUBackend {
 	}
 
 	/// The submission also hands the image of `frame` to the display, so `present` has nothing left to submit.
-	public void submitCommandBuffer(GPUCommandBuffer cmdBuf, i64 fenceTicket, SwapchainFrame? frame) {
+	public void submitCommandBuffer(GPUCommandBuffer cmdBuf, i64 fenceTicket, SwapchainFrame? frame, GPUCommandBuffer? zeros) {
 		self.requireOpen();
 		VulkanSwapchainState? target = frame == null ? null : self.objects.swapchains[frame.textureId];
 		VkSubmitSlot slot = self.submits.begin();
 		try {
-			GPUCounts counts = self.encoder.encode(slot, cmdBuf);
+			GPUCounts filling = zeros == null ? GPUCounts() : self.encoder.encode(slot, zeros);
+			GPUCounts counts = self.encoder.encode(slot, cmdBuf, isMore = zeros != null);
 			VkSemaphore? rendered = null;
 			if (target != null && frame != null) {
 				rendered = target.recordHandover(slot.commands, frame);
 			}
 			self.submits.submit(slot, fenceTicket, rendered);
 			self.executed += counts;
+			self.zeroFills += filling;
 		} catch (IError err) {
 			self.submits.abandon();
 			throw err;

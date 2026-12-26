@@ -59,7 +59,7 @@ class MetalEncoder {
 	MetalBufferEntry? indexes = null;
 	i64 indexOffset = 0;
 	bool index32 = true;
-	// What the last command buffer had.
+	// What the commands had so far.
 	GPUCounts counts = GPUCounts();
 
 	MetalEncoder(MTLObject device, MetalFacts gpu, MetalObjects objects, MetalCommandBatch batch) {
@@ -69,13 +69,14 @@ class MetalEncoder {
 		self.batch = batch;
 	}
 
-	/// Encodes all commands of `cmdBuf`. The batch commits them, or drops them if this throws.
-	void encode(GPUCommandBuffer cmdBuf) {
+	/// Encodes all commands of `cmdBuf` and returns what they were. The batch commits them, or drops them if this throws.
+	GPUCounts encode(GPUCommandBuffer cmdBuf) {
 		self.counts = GPUCounts();
 		try {
 			for (i64 i = 0; i < cmdBuf.length; i += 1) {
 				self.command(cmdBuf, cmdBuf.get(i));
 			}
+			return self.counts;
 		} finally {
 			self.forget();
 		}

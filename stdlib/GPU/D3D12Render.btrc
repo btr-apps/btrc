@@ -147,10 +147,12 @@ class D3D12Encoder {
 		self.resolves.clear();
 	}
 
-	/// Records all of `cmdBuf` for `slot` into `cl` and returns what it recorded.
-	GPUCounts encode(D3D12SubmitSlot slot, ID3D12GraphicsCommandList cl, GPUCommandBuffer cmdBuf) {
+	/// Records all of `cmdBuf` for `slot` into `cl` and returns what it recorded. With `isMore`, `cl` has other commands already.
+	GPUCounts encode(D3D12SubmitSlot slot, ID3D12GraphicsCommandList cl, GPUCommandBuffer cmdBuf, bool isMore = false) {
 		self.counts = GPUCounts();
-		self.pass = 0;
+		if (!isMore) {
+			self.pass = 0;
+		}
 		self.setHeaps(cl);
 		for (i64 i = 0; i < cmdBuf.length; i += 1) {
 			self.record(slot, cl, cmdBuf, cmdBuf.get(i));

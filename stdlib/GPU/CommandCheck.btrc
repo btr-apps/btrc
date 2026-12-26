@@ -73,10 +73,12 @@ class GPUCommandCheck {
 	}
 
 	/// Checks every command of `cmdBuf`. Throws at the first one that breaks a rule. After them `frame` is presented, if
-	/// there is one.
-	void check(GPUCommandBuffer cmdBuf, Handle<GPUTexture>? frame) {
-		self.table.contents.begin();
-		self.table.uses.restart(self.table.buffers.length, self.table.textures.length);
+	/// there is one. With `isMore`, they run in one submission with the commands that were checked before them.
+	void check(GPUCommandBuffer cmdBuf, Handle<GPUTexture>? frame, bool isMore = false) {
+		self.table.contents.begin(isMore);
+		if (!isMore) {
+			self.table.uses.restart(self.table.buffers.length, self.table.textures.length);
+		}
 		self.draws.begin();
 		Vector<GPUCommand> commands = cmdBuf.list.commands;
 		i64 count = commands.length;

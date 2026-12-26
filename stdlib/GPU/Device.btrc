@@ -437,8 +437,13 @@ public class GPUDevice {
 		return !self.isClosed && !texture.isClosed && self.gpuImpl === texture.ownerBackend;
 	}
 
-	/// The commands that this device has run, with those that filled new textures with zeros.
+	/// The commands of the program that this device has run.
 	@inline @realtime public GPUCounts executed { get => self.gpuImpl.executed; }
+
+	/// What this device has run beside them: zeros for a new buffer or texture that the program uses before all of it is
+	/// written, copies that bring the bytes of a `writeBytes` into memory that only the GPU reaches, and copies that a
+	/// `readBytes` needs out of it.
+	@inline @realtime public GPUCounts added { get => self.gpuImpl.added; }
 
 	/// What this device can do with textures of `format`.
 	public GPUFormatSupport formatSupport(GPUFormat format) {

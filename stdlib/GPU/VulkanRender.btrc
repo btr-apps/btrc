@@ -105,10 +105,12 @@ class VkEncoder {
 		self.imageInfos = imgInfos;
 	}
 
-	/// Records all of `cmdBuf` into `slot` and returns what it recorded.
-	GPUCounts encode(VkSubmitSlot slot, GPUCommandBuffer cmdBuf) {
+	/// Records all of `cmdBuf` into `slot` and returns what it recorded. With `isMore`, the slot has other commands already.
+	GPUCounts encode(VkSubmitSlot slot, GPUCommandBuffer cmdBuf, bool isMore = false) {
 		self.counts = GPUCounts();
-		self.pass = 0;
+		if (!isMore) {
+			self.pass = 0;
+		}
 		VkCommandBuffer cb = slot.commands;
 		for (i64 i = 0; i < cmdBuf.length; i += 1) {
 			GPUCommand cmd = cmdBuf.get(i);

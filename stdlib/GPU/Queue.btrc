@@ -246,16 +246,17 @@ public class GPUQueue implements IFrameClock {
 		i64 ticket = 0;
 		Handle<GPUTexture>? shown = frame == null ? null : frame.textureId;
 		GPUTextureContents contents = self.gpuImpl.resources.contents;
+		GPUCommandBuffer? zeros = null;
 		try {
 			self.rules.check(cmdBuf, shown);
 			if (!contents.blanks.isEmpty) {
 				contents.undo();
-				GPUCommandBuffer zeros = self.zeros.record(contents.blanks);
-				self.rules.checkOwn(zeros);
-				self.hand(zeros, null);
-				self.rules.check(cmdBuf, shown);
+				GPUCommandBuffer filling = self.zeros.record(contents.blanks);
+				self.rules.checkOwn(filling);
+				self.rules.check(cmdBuf, shown, isMore = true);
+				zeros = filling;
 			}
-			ticket = self.hand(cmdBuf, frame);
+			ticket = self.hand(cmdBuf, frame, zeros);
 		} catch (IError err) {
 			contents.undo();
 			throw err;
@@ -266,12 +267,12 @@ public class GPUQueue implements IFrameClock {
 		return ticket;
 	}
 
-	/// Gives checked commands to the device, and returns their ticket.
-	private i64 hand(GPUCommandBuffer cmdBuf, SwapchainFrame? frame) {
+	/// Gives checked commands to the device, after the `zeros` that they need, and returns their ticket.
+	private i64 hand(GPUCommandBuffer cmdBuf, SwapchainFrame? frame, GPUCommandBuffer? zeros) {
 		GPUDeviceLoss loss = self.gpuImpl.resources.loss;
 		loss.requireDevice();
 		try {
-			self.gpuImpl.submitCommandBuffer(cmdBuf, self.fence.submittedValue + 1, frame);
+			self.gpuImpl.submitCommandBuffer(cmdBuf, self.fence.submittedValue + 1, frame, zeros);
 		} catch (PlatformError failure) {
 			throw loss.named(failure);
 		}

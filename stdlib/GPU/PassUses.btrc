@@ -47,7 +47,7 @@ class GPUPassUses {
 
 	GPUPassUses() {}
 
-	/// Starts over for a command buffer, on a device with so many slots for buffers and textures.
+	/// Starts over for a submission, on a device with so many slots for buffers and textures.
 	void restart(i64 buffers, i64 textures) {
 		self.list.clear();
 		self.starts.clear();

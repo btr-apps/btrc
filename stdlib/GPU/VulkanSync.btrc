@@ -143,6 +143,8 @@ class VkSyncRecorder {
 	const Vector<VkSyncTrack> used;
 	// The buffers that get their zeros before the next barrier.
 	const Vector<VkBuffer> unfilled;
+	// How many new buffers got their zeros so far.
+	i64 filledBuffers = 0;
 	const VkImageMemoryBarrier images;
 	const VkMemoryBarrier memory;
 	i64 imageCount = 0;
@@ -297,6 +299,7 @@ class VkSyncRecorder {
 			if (t.unfilled != null) {
 				t.unfilled = null;
 				t.filledSerial = serial;
+				self.filledBuffers += 1;
 			}
 		}
 		self.used.clear();
