@@ -30,7 +30,7 @@ class Constants:
             return text
         names, files, others = type_names.names(text), [path], []
         if names:
-            table = yield from self.near(path)
+            table = yield from self.table_of(path)
             [scope] = yield [("scope", path)]
             files += reversed(scope["visible"])
             others = yield [("module variables", each) for each in files]
@@ -61,7 +61,7 @@ class Constants:
 
     def nameable(self, path: str):
         """What a module can name, as `types` has it, with the type of an alias as it is written."""
-        table = yield from self.near(path)
+        table = yield from self.table_of(path)
         scope, own = yield [("scope", path), ("exported types", path)]
         others = yield [("exported types", other) for other in scope["visible"]]
         found = {}

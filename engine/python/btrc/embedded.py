@@ -101,7 +101,7 @@ class Embedded:
                     check_growth(key, parents)
             seen.update(batch)
             if path:
-                table = yield from self.near(path, sorted({key[0] for key in batch}))
+                table = yield from self.table_of(path, sorted({key[0] for key in batch}))
             else:
                 [table] = yield [("table",)]
             made = yield [(*self.on, query, table["names"][name], *rest) for name, *rest in batch]

@@ -111,7 +111,7 @@ def emitted(run, path: str):
     marked = [bool(each["declares"].get("test")) for each in (parsed or {}).get("declarations", [])]
     if not any(marked):
         return declarations
-    table = yield from run.near(path)
+    table = yield from run.table_of(path)
     own = yield [("parse", other) for other, owner in table["owner"].items() if owner == table["owner"][path]]
     if any("Tests" in each["mentions"] for module in own if module for each in module.get("declarations", [])):
         return declarations

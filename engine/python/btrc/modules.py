@@ -82,7 +82,7 @@ class Modules:
         [table] = yield [("table",)]
         return table["owner"].get(table["names"].get(path, path))
 
-    def near(self, path: str, others: Iterable[str] = ()):
+    def table_of(self, path: str, others: Iterable[str] = ()):
         """The table of the package that a module is in, with those of some other modules by name."""
         homes = {*(yield [("home", each) for each in (path, *others)])}
         return (yield [("table", *(() if homes & {None, self.package} else sorted(homes)))])[0]
@@ -103,7 +103,7 @@ class Modules:
         """The modules that a module imports. It can import those of its own package and of the
         packages that its package depends on, and has imported those of a prelude among them. `unknown` says what is
         wrong with an import of any other."""
-        table = yield from self.near(path)
+        table = yield from self.table_of(path)
         [imports] = yield [("imports", path)]
         own, missing = table["owner"][path], []
         visible = [*table["implicit"][own], *table.get("companions", {}).get(path, ())]

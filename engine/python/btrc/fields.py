@@ -111,7 +111,7 @@ def harmless(run, path: str):
     numbers, and the static functions of a @native module's types that forbid allocation, have no effect and take only
     numbers."""
     language = run.language
-    table = yield from run.near(path)
+    table = yield from run.table_of(path)
     [parsed] = yield [("parse", path)]
     if parsed is None or parsed["diagnostics"]:
         return []

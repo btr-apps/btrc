@@ -269,7 +269,7 @@ class Stages(Annotations, Constants, Modules, Run):
         else the ones of the modules it imports, each with its package: the check says which of
         them the module can use. An empty answer is a value too, so declaring the name later
         reruns whatever asked for it."""
-        table = yield from self.near(path)
+        table = yield from self.table_of(path)
         scope, own = yield [("scope", path), ("function signature", path, name)]
         visible = [] if own else scope["visible"]
         others = yield [("function signature", other, name) for other in visible]
@@ -288,7 +288,7 @@ class Stages(Annotations, Constants, Modules, Run):
     def variables(self, path: str):
         """The variables of modules that a module can name, each with its module and its type: its
         own, and the ones that the modules it imports export."""
-        table = yield from self.near(path)
+        table = yield from self.table_of(path)
         scope, own = yield [("scope", path), ("module variables", path)]
         files = [*scope["visible"], path]
         answers = yield [*(("module variables", other) for other in scope["visible"]),
@@ -322,7 +322,7 @@ class Stages(Annotations, Constants, Modules, Run):
         (type, ctors), visible, module = yield [("type raw", path, word), ("types", path), ("module", path)]
         if not type:
             return None
-        table = yield from self.near(path)
+        table = yield from self.table_of(path)
         package = table["packages"][table["owner"][path]]
         generic = {name: f"${name}" for name, _ in type["generics"]}
         priv_rc = releases.private_rc(self.language, type, lambda w: full(visible, w, generic)) if not own else []
@@ -361,7 +361,7 @@ class Stages(Annotations, Constants, Modules, Run):
         named_arg = (True,) if mentions.get("Arguments") else ()
         asked = mentions["Function"] + [label] * (interface.get("kind") == "Function" and not declaration["owner"])
         # An instance can be for types of packages that this one doesn't use.
-        table = yield from self.near(path, sorted({each.rpartition(".")[0] for each in named(types)} - {""}))
+        table = yield from self.table_of(path, sorted({each.rpartition(".")[0] for each in named(types)} - {""}))
         visible, every, *answers = yield [("types", path), ("variables", path),
                                           *(("names", path, name, *named_arg) for name in asked)]
         functions = {name: found for name, found in zip(asked, answers) if found}

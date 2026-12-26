@@ -54,7 +54,7 @@ class Annotations:
     def annotation(self, path: str, word: str, listed: bool = False):
         """What an annotation is where a module names it: its full name, which is an effect, and for a rule the
         effects that it forbids. None if there is none that the module can use. A rule can't be `listed` in another."""
-        table = yield from self.near(path)
+        table = yield from self.table_of(path)
         [scope] = yield [("scope", path)]
         files = [path, *scope["visible"]]
         declared = yield [("annotations", other) for other in files]
