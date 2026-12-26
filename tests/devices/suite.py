@@ -436,7 +436,7 @@ def replace_build(name: str) -> None:
     here, original = device(name), build.build
     command, headers = here.compiler()
     here.home.mkdir(parents=True, exist_ok=True)
-    more = {"BTRC_CC": script(here.home / "cc", command)} | ({"SDKROOT": str(headers)} if headers else {})
+    more = {"BTRC_CC": script(here.home / here.cc, command)} | ({"SDKROOT": str(headers)} if headers else {})
     with tempfile.NamedTemporaryFile("w", prefix="btrc-environment-", delete=False) as file:
         json.dump(dict(os.environ) | {"BTRC_DEVICES_STARTED": f"{file.name}.started"}, file)
     Lines.started = Path(f"{file.name}.started")
