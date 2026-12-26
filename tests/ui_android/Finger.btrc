@@ -179,8 +179,8 @@ struct Finger {
 		SeenView? around = View_getParent(view);
 		while (around != null) {
 			AccessibilityNodeInfo info = there(View_createAccessibilityNodeInfo(around), "description");
-			CollectionItemInfo? item = AccessibilityNodeInfo_getCollectionItemInfo(info);
-			CollectionInfo? list = AccessibilityNodeInfo_getCollectionInfo(info);
+			AccessibilityNodeInfoCollectionItemInfo? item = AccessibilityNodeInfo_getCollectionItemInfo(info);
+			AccessibilityNodeInfoCollectionInfo? list = AccessibilityNodeInfo_getCollectionInfo(info);
 			row = row < 0 && item != null ? AccessibilityNodeInfo_CollectionItemInfo_getRowIndex(item) : row;
 			if (list != null) {
 				return f"{row + 1} of {AccessibilityNodeInfo_CollectionInfo_getRowCount(list)}";

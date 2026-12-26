@@ -87,7 +87,8 @@ class AndroidApplication implements IUIApplication {
 
 	/// Android has all keys with the Meta key for itself, and those that change the app.
 	public bool keepsKeys(string shortcut) {
-		return KeyChord.parse(shortcut)?.meta == true || isOneOfKeys(shortcut, ["Alt+Tab", "Shift+Alt+Tab"], false);
+		KeyChord? chord = KeyChord.parse(shortcut);
+		return chord != null && chord.meta || isOneOfKeys(shortcut, ["Alt+Tab", "Shift+Alt+Tab"], false);
 	}
 
 	public void run(Function<void()> open, Function<void()>? another, Function<void()> end) {
@@ -122,7 +123,7 @@ class AndroidApplication implements IUIApplication {
 			});
 		}, (activity, hasFocus) => {
 			quietly(() => {
-				self.placeOf(activity).backend?.session?.setActive(hasFocus);
+				self.placeOf(activity).backend.session?.setActive(hasFocus);
 			});
 		});
 	}
