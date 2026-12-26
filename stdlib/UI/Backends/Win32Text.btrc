@@ -51,6 +51,8 @@ class SystemFont {
 	const string family;
 	/// In points, as large as the person wants it.
 	const f64 size;
+	/// Whether it has signs and no letters.
+	const bool isForSigns;
 	const i32 weight;
 	const IDWriteTextFormat format;
 	/// What stands at the end of a text that is cut off.
@@ -58,7 +60,8 @@ class SystemFont {
 	/// How high one line of it is.
 	const f64 lineHeight;
 
-	SystemFont(IDWriteFactory factory, string family, f64 size, i32 weight) {
+	SystemFont(IDWriteFactory factory, string family, f64 size, i32 weight, bool isForSigns = false) {
+		self.isForSigns = isForSigns;
 		self.family = family;
 		self.size = size;
 		self.weight = weight;
@@ -178,7 +181,7 @@ class SystemFonts {
 				return font;
 			}
 		}
-		SystemFont made = SystemFont(self.factory, self.symbols, size, 400);
+		SystemFont made = SystemFont(self.factory, self.symbols, size, 400, true);
 		self.symbolFonts.push(made);
 		return made;
 	}

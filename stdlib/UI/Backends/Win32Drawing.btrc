@@ -17,6 +17,8 @@ const u32 D2D1_ALPHA_MODE_PREMULTIPLIED = 1;
 const u32 D2D1_ALPHA_MODE_IGNORE = 3;
 const u32 DXGI_FORMAT_B8G8R8A8_UNORM = 87;
 const u32 D2D1_ANTIALIAS_MODE_ALIASED = 1;
+const i32 D2D1_TEXT_ANTIALIAS_MODE_DEFAULT = 0;
+const i32 D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE = 2;
 const u32 D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR = 0;
 const u32 D2D1_BITMAP_INTERPOLATION_MODE_LINEAR = 1;
 const u32 D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT = 4;
@@ -169,6 +171,8 @@ class Win32Painter {
 	const i64 number;
 	/// How many pixels a point has.
 	f64 pixelsPerPoint { get; private set; } = 1.0;
+	/// Whether what is written now are signs and not letters.
+	private bool isForSigns = false;
 
 	Win32Painter(D2DTarget target) {
 		self.target = target;
@@ -267,6 +271,11 @@ class Win32Painter {
 
 	/// Draws `text` from its top left corner `at` on.
 	void text(SetText text, Point at, Color color, f64 opacity = 1.0) {
+		if (text.font.isForSigns != self.isForSigns) {
+			// The thin lines of a sign would get colored edges on a display for which the person has chosen those.
+			self.isForSigns = text.font.isForSigns;
+			ID2D1RenderTarget_SetTextAntialiasMode(self.target, self.isForSigns ? D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE : D2D1_TEXT_ANTIALIAS_MODE_DEFAULT);
+		}
 		ID2D1RenderTarget_DrawTextLayout(self.target, D2D_POINT_2F(f32(at.x), f32(at.y)), text.layout, self.of(color, opacity), D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
 	}
 

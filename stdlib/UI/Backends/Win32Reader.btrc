@@ -21,8 +21,9 @@ const i32 HAS_NO_PART = -2147467262;
 const i32 IS_NOT_POSSIBLE = -2146233079;
 /// The object of another part was written, which belongs to the same element from then on.
 const i32 IS_PART = 2;
-/// Windows calls the elements on the thread of the window, and they are the window's own.
-const u32 ON_OWN_THREAD = 0x21;
+/// Windows calls the elements on the thread of the window, and they are the window's own: `ProviderOptions_ServerSideProvider` and
+/// `ProviderOptions_UseComThreading`.
+const u32 ON_OWN_THREAD = 0x02 | 0x20;
 /// The number that every runtime number of a part of a window begins with.
 const u32 BELOW_WINDOW = 3;
 const u64 IS_NOTHING = 0;

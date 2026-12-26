@@ -938,10 +938,10 @@ symbols = [
 	"D2D1CreateFactory", "ID2D1Factory_CreateHwndRenderTarget", "ID2D1Factory_CreateDCRenderTarget", "ID2D1HwndRenderTarget_Resize",
 	"ID2D1DCRenderTarget_BindDC", "ID2D1RenderTarget_BeginDraw", "ID2D1RenderTarget_EndDraw", "ID2D1RenderTarget_Clear", "ID2D1RenderTarget_SetDpi",
 	"ID2D1RenderTarget_SetTransform", "ID2D1RenderTarget_CreateSolidColorBrush", "ID2D1RenderTarget_CreateBitmap", "ID2D1RenderTarget_DrawBitmap",
-	"ID2D1RenderTarget_SetAntialiasMode", "ID2D1RenderTarget_FillRectangle", "ID2D1RenderTarget_DrawRectangle",
-	"ID2D1RenderTarget_FillRoundedRectangle", "ID2D1RenderTarget_DrawRoundedRectangle", "ID2D1RenderTarget_FillEllipse",
-	"ID2D1RenderTarget_DrawEllipse", "ID2D1RenderTarget_DrawLine", "ID2D1RenderTarget_DrawTextLayout", "ID2D1RenderTarget_PushAxisAlignedClip",
-	"ID2D1RenderTarget_PopAxisAlignedClip", "ID2D1SolidColorBrush_SetColor",
+	"ID2D1RenderTarget_SetTextAntialiasMode", "ID2D1RenderTarget_SetAntialiasMode", "ID2D1RenderTarget_FillRectangle",
+	"ID2D1RenderTarget_DrawRectangle", "ID2D1RenderTarget_FillRoundedRectangle", "ID2D1RenderTarget_DrawRoundedRectangle",
+	"ID2D1RenderTarget_FillEllipse", "ID2D1RenderTarget_DrawEllipse", "ID2D1RenderTarget_DrawLine", "ID2D1RenderTarget_DrawTextLayout",
+	"ID2D1RenderTarget_PushAxisAlignedClip", "ID2D1RenderTarget_PopAxisAlignedClip", "ID2D1SolidColorBrush_SetColor",
 ]
 
 [native.bindings.resources]

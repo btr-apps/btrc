@@ -7,8 +7,8 @@ import Library.UI.RawReader;
 import Library.UI.Tree.{ControlHost, ViewTree};
 import Library.UI.View.View;
 
-/// Windows calls it on the thread of the window, for a window that has an element already.
-const u32 IS_FOR_WINDOW = 0x25;
+/// It adds to what a window says of itself: `ProviderOptions_OverrideProvider`.
+const u32 IS_FOR_WINDOW = ON_OWN_THREAD | 0x08;
 
 /// The place of the window of `node`. What the control is and does comes from the window itself. Only the name comes from here, for a
 /// control of which Windows tells the rest.
