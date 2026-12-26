@@ -208,8 +208,11 @@ class Suite {
 		package.program = File.realPath(built.program);
 		package.hash = built.hash;
 		package.tests = self.kept.ofProgram(built.hash) || self.listed(package.program);
+		// The full name of a test means only that one, and not those that have it in theirs.
+		Vector<string> names = self.options.names.clone();
+		Vector<string> parts = names.filter((name) => package.tests.filter((test) => test.name == name).isEmpty);
 		for test in package.tests {
-			if (!self.options.wants(test.name)) {
+			if (!names.isEmpty && !names.contains(test.name) && parts.filter((part) => test.name.contains(part)).isEmpty) {
 				continue;
 			}
 			if (test.hasPassed && !self.options.runsAll && self.options.names.isEmpty) {
