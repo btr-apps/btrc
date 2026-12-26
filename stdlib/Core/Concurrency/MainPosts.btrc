@@ -35,8 +35,13 @@ class MainPosts {
 		}
 	}
 
+	/// Rings at once if values wait already, since those have rung for nobody.
 	@send void wakeWith(@ui @send Function<void()>? wake) {
-		self.wake.lock().value.wake = wake;
+		MutexGuard<MainWake> guard = self.wake.lock();
+		guard.value.wake = wake;
+		if (self.numbers.length > 0) {
+			guard.value.ring();
+		}
 	}
 
 	/// How many values wait. One that is sent after this wakes the main thread again.

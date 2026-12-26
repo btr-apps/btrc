@@ -19,7 +19,7 @@ import Library.UI.Tree.NodeColors;
 import Library.UI.Tree.NodeHandlers;
 import Library.UI.Tree.NodeMenu;
 import Library.UI.Tree.NodeStorage;
-import Library.UI.Tree.{SizeHandlers, SystemLook};
+import Library.UI.Tree.{SizeHandlers, SliderDrags, SystemLook};
 import Library.UI.Tree.{ViewRenewal, ViewTree};
 import Library.UI.View.View;
 
@@ -71,10 +71,7 @@ public class ControlHost {
 	/// The commands that the buttons press, or none. The window sets them before its views are mounted.
 	public Commands? commands = null;
 
-	bool sliderActive = false;
-	Handle<View> sliderNode = Handle();
-	f64 sliderInitialVal = 0.0;
-	f64 sliderCurrentVal = 0.0;
+	const SliderDrags sliders = SliderDrags();
 
 	/// The handlers of the nodes that have some.
 	HandleMap<View, NodeHandlers> handlers = HandleMap<View, NodeHandlers>();
@@ -290,7 +287,7 @@ public class ControlHost {
 			self.clearNodeHandlers(h);
 			self.focus.forget(h, kind);
 			self.capturedNode = self.capturedNode == h ? Handle() : self.capturedNode;
-			self.sliderActive = self.sliderActive && self.sliderNode != h;
+			self.sliders.end(h);
 			self.rootNode = self.rootNode == h ? Handle() : self.rootNode;
 		}
 		self.focus.follow(self);
@@ -517,6 +514,9 @@ public class ControlHost {
 		return arranged;
 	}
 
+	/// Whether `syncFrame` would do something, unless the window has another size.
+	bool needsSync { get => self.tree.dirtyNodeCount > 0 || self.arranged < self.toArrange || self.bindings.hasChanged; }
+
 	/// Solves the layout, and tells the nodes that have another size now. What they and the bindings change then is solved
 	/// again, so it's in this frame. A handler that never comes to rest goes on in the next one.
 	/// A handler can start another frame. Each frame reports only its own error.
@@ -561,7 +561,7 @@ public class ControlHost {
 				self.setFocus(Handle());
 			}
 			self.capturedNode = Handle();
-			self.sliderActive = false;
+			self.sliders.clear();
 			return (0, null);
 		}
 		self.focus.follow(self);
@@ -573,8 +573,9 @@ public class ControlHost {
 		if (!cap.isNone && !self.isInteractable(cap)) {
 			self.capturedNode = Handle();
 		}
-		if (self.sliderActive && !self.isInteractable(self.sliderNode)) {
-			self.sliderActive = false;
+		SliderDrag? drag = self.sliders.last;
+		if (drag != null) {
+			self.sliders.keepOnly((node) => self.isInteractable(node));
 		}
 		var (changed, failed) = self.solveFrame(viewportW, viewportH);
 		LayoutFrame fr = self.layout.frame;
@@ -881,78 +882,77 @@ public class ControlHost {
 		return self.isInteractable(target) && (self.tree.kindOf(target) == ControlKind.Slider || self.handlers[target].slider != null);
 	}
 
+	/// Begins a drag of the slider `target`. Others can be dragged at the same time.
 	public bool beginSliderGesture(Handle<View> target) {
 		if (!self.isSlider(target)) {
 			return false;
 		}
-		self.sliderActive = true;
-		self.sliderNode = target;
-		self.sliderInitialVal = self.tree.valueOf(target);
-		self.sliderCurrentVal = self.sliderInitialVal;
+		self.sliders.begin(target, self.tree.valueOf(target));
 		self.capturedNode = target;
 		return true;
 	}
 
+	/// Gives the slider `target` a value while it's dragged, and with `commit` the last one of the drag.
 	public bool dispatchSlider(Handle<View> target, f64 value, bool commit) {
 		if (!Math.isFinite(value) || !self.isSlider(target)) {
 			return false;
 		}
-		if (!self.sliderActive || self.sliderNode != target) {
+		if (self.sliders.of(target) == null) {
 			self.beginSliderGesture(target);
 		}
 		self.tree.setValue(target, value);
-		self.sliderCurrentVal = self.tree.valueOf(target);
+		self.sliders.move(target, self.tree.valueOf(target));
 		if (commit) {
-			self.endSliderGesture();
+			self.endSliderGesture(target);
 		}
-		if (self.quietDepth > 0) {
-			return true;
-		}
-		@ui Function<void(Handle<View>, f64, DragPhase)>? cb = self.handlers[target].slider;
-		if (cb != null) {
-			cb(target, self.sliderCurrentVal, commit ? DragPhase.End : DragPhase.Move);
-		}
+		self.tellOfSlider(target, commit ? DragPhase.End : DragPhase.Move);
 		return true;
 	}
 
-	/// Ends the drag of a slider where it is now, if there is one.
-	void commitSlider() {
-		if (self.sliderActive) {
-			self.dispatchSlider(self.sliderNode, self.sliderCurrentVal, true);
+	private void tellOfSlider(Handle<View> target, DragPhase phase) {
+		@ui Function<void(Handle<View>, f64, DragPhase)>? told = self.quietDepth == 0 ? self.handlers[target].slider : null;
+		if (told != null) {
+			told(target, self.tree.valueOf(target), phase);
 		}
 	}
 
-	/// Clears any active slider gesture state without reverting the slider's current value.
-	public void endSliderGesture() {
-		if (!self.sliderActive) {
-			return;
-		}
-		Handle<View> target = self.sliderNode;
-		self.sliderActive = false;
-		if (self.capturedNode == target) {
-			self.capturedNode = Handle();
+	/// Ends the drag of `slider` where it is now, or for null those of all sliders. One that isn't dragged stays as it is.
+	public void commitSlider(Handle<View>? slider = null) {
+		SliderDrag? drag = slider != null ? self.sliders.of(slider) : self.sliders.last;
+		while (drag != null) {
+			self.dispatchSlider(drag.node, drag.now, true);
+			self.endSliderGesture(drag.node);
+			drag = slider != null ? null : self.sliders.last;
 		}
 	}
 
-	public bool cancelSliderGesture() {
-		if (!self.sliderActive) {
-			return false;
-		}
-		Handle<View> target = self.sliderNode;
-		f64 initial = self.sliderInitialVal;
-		self.endSliderGesture();
-		if (!self.tree.isValid(target)) {
-			return false;
-		}
-		self.tree.setValue(target, initial);
-		f64 restored = self.tree.valueOf(target);
-		if (self.quietDepth == 0) {
-			@ui Function<void(Handle<View>, f64, DragPhase)>? cb = self.handlers[target].slider;
-			if (cb != null) {
-				cb(target, restored, DragPhase.Cancel);
+	/// Forgets the drag of `slider`, or for null those of all sliders, without telling anybody. The values stay.
+	public void endSliderGesture(Handle<View>? slider = null) {
+		SliderDrag? drag = slider != null ? self.sliders.of(slider) : self.sliders.last;
+		while (drag != null) {
+			self.sliders.end(drag.node);
+			SliderDrag? next = self.sliders.last;
+			if (self.capturedNode == drag.node) {
+				self.capturedNode = next != null ? next.node : Handle();
 			}
+			drag = slider != null ? null : next;
 		}
-		return true;
+	}
+
+	/// Takes `slider` back to where it was before its drag, or for null all sliders that are dragged. False when none is.
+	public bool cancelSliderGesture(Handle<View>? slider = null) {
+		SliderDrag? drag = slider != null ? self.sliders.of(slider) : self.sliders.last;
+		bool isAny = false;
+		while (drag != null) {
+			self.endSliderGesture(drag.node);
+			if (self.tree.isValid(drag.node)) {
+				self.tree.setValue(drag.node, drag.before);
+				self.tellOfSlider(drag.node, DragPhase.Cancel);
+				isAny = true;
+			}
+			drag = slider != null ? null : self.sliders.last;
+		}
+		return isAny;
 	}
 
 	private i64 visibleChildCountOf(Handle<View> handle) {
