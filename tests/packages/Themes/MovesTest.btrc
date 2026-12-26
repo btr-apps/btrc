@@ -361,6 +361,90 @@ class Swinging extends DrawnTheme {
 	Expect.isTrue(rows.turnAt(0) < 90.0 && rows.turnAt(0) > -45.0);
 }
 
+@test void whatTurnsAllTheTimeGoesHomeOnTheShorterWay() {
+	Swinging theme = Swinging();
+	Appearance appearance = Appearance(theme, Person());
+	LookRows rows = LookRows(ColorMixing.Stored);
+	rows.fit(1);
+	Part part = theme.part(Piece.ProgressFill, 38.0);
+	Look look = Look();
+	look.spin = 90.0;
+	rows.put(0, look, part);
+	for (i64 i = 0; i < 35; i += 1) {
+		rows.tick(0.1);
+		Expect.equal(rows.count, 1);
+		Expect.isTrue(rows.endFrame());
+	}
+	// 315 degrees, so home is 45 degrees further.
+	Expect.near(rows.turnAt(0), 315.0, 0.01);
+	look.spin = 0.0;
+	rows.go(0, look, appearance, Piece.ProgressFill, part);
+	rows.tick(0.1);
+	Expect.near(rows.turnAt(0), 337.5, 0.01);
+	rows.endFrame();
+	rows.tick(0.2);
+	Expect.near(rows.turnAt(0), 360.0, 0.01);
+	rows.endFrame();
+	Expect.isFalse(rows.endFrame());
+	// However long it turns, the numbers stay small.
+	look.spin = -720.0;
+	rows.put(0, look, part);
+	for (i64 i = 0; i < 100; i += 1) {
+		rows.tick(0.3);
+		rows.endFrame();
+	}
+	Expect.isTrue(Math.abs(rows.turnAt(0)) < 720.0);
+	rows.forget(0);
+	Expect.isFalse(rows.endFrame());
+}
+
+@test void aLightSpreadsFromThePointerAndIsEverywhereThen() {
+	Swinging theme = Swinging();
+	Appearance appearance = Appearance(theme, Person());
+	LookRows rows = LookRows(ColorMixing.Stored);
+	rows.fit(1);
+	Part part = theme.part(Piece.Button, 40.0);
+	Look plain = Look.on(Paint.flat(Color.white), Paint.flat(Color.black), 8.0);
+	Look hovered = plain.tint(Color.black, 0.2);
+	Look pressed = plain.spreading(faded(Color.black, 0.4), faded(Color.black, 0.2), 100.0, Move.along(0.4, Curve.bezier(0.0, 0.0, 1.0, 1.0)));
+	rows.put(0, hovered, part);
+	rows.go(0, pressed, appearance, Piece.Button, part);
+	LookRow seen = rows.rowOf(0);
+	// It begins with a fifth of its size, and at first nobody sees a difference.
+	Expect.equal(seen.overPaint % 256, PAINT_POINTER);
+	Expect.near(f64(seen.overLine.startPoints), 20.0, 0.001);
+	Expect.near(f64(seen.over.from.w), 0.2, 0.001);
+	Expect.near(f64(seen.over.to.w), 0.2, 0.001);
+	rows.tick(0.2);
+	rows.endFrame();
+	seen = rows.rowOf(0);
+	Expect.near(f64(seen.overLine.startPoints), 60.0, 0.01);
+	Expect.near(f64(seen.over.from.w), 0.4, 0.001);
+	// Another fact changes while it's pressed, and the light goes on.
+	rows.go(0, pressed.grown(2.0, 2.0), appearance, Piece.Button, part);
+	rows.tick(0.1);
+	rows.endFrame();
+	Expect.near(f64(rows.rowOf(0).overLine.startPoints), 80.0, 0.01);
+	rows.tick(0.2);
+	rows.endFrame();
+	seen = rows.rowOf(0);
+	Expect.equal(seen.overPaint % 256, PAINT_FLAT);
+	Expect.near(f64(seen.over.to.w), 0.4, 0.001);
+	// Let go and pressed again, it begins anew, and around it the part stays as it was.
+	rows.go(0, hovered, appearance, Piece.Button, part);
+	rows.tick(0.1);
+	rows.endFrame();
+	Expect.near(f64(rows.rowOf(0).over.from.w), 0.3, 0.003);
+	rows.go(0, pressed, appearance, Piece.Button, part);
+	seen = rows.rowOf(0);
+	Expect.near(f64(seen.overLine.startPoints), 20.0, 0.001);
+	Expect.near(f64(seen.over.to.w), 0.3, 0.003);
+	// Without motion it's there at once.
+	rows.put(0, hovered, part);
+	rows.go(0, pressed, Appearance(theme, Person(lessMotion = true)), Piece.Button, part);
+	Expect.equal(rows.rowOf(0).overPaint % 256, PAINT_FLAT);
+}
+
 @test void aWaveNeedsFramesUntilItIsFlatOrGone() {
 	Swinging theme = Swinging();
 	Appearance appearance = Appearance(theme, Person());

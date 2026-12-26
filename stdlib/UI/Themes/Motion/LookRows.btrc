@@ -39,6 +39,9 @@ public class LookRows {
 	/// Which rows swing as a wave that runs on although nothing of them changes, and how many those are.
 	private MemoryRange<bool> isWaving = MemoryRange.allocate<bool>(0);
 	private i64 waves = 0;
+	/// How many degrees each row turns in a second all the time, and the rows that do.
+	private MemoryRange<f64> spins = MemoryRange.allocate<f64>(0);
+	private const Vector<i64> spinning = [];
 
 	public LookRows(ColorMixing mixing) {
 		MoveTable table = MoveTable();
@@ -90,6 +93,9 @@ public class LookRows {
 		MemoryRange<bool> isWaving = MemoryRange.allocate<bool>(rows);
 		isWaving.copyRange(0, self.isWaving, 0, old);
 		self.isWaving = isWaving;
+		MemoryRange<f64> spins = MemoryRange.allocate<f64>(rows);
+		spins.copyRange(0, self.spins, 0, old);
+		self.spins = spins;
 	}
 
 	/// Lets `row` look like `look`, which is that of `part`, at once, and forgets how it moved: a part that has just come into its place, a cell
@@ -98,6 +104,7 @@ public class LookRows {
 		LookNumbers(self.mixing, part.isRightToLeft).write(look, part, self.rows.next);
 		self.rows.put(row);
 		self.turns[row] = look.turn;
+		self.spin(row, look.spin);
 		self.wave(row, look.wave);
 		self.shape(row, look.shape, 0);
 	}
@@ -108,6 +115,7 @@ public class LookRows {
 			self.rows.next[at] = self.rows.endAt(row, at);
 		}
 		self.rows.put(row);
+		self.spin(row, 0.0);
 		self.wave(row, null);
 		self.shape(row, null, 0);
 	}
@@ -120,17 +128,35 @@ public class LookRows {
 		}
 	}
 
+	private void spin(i64 row, f64 speed) {
+		if (speed == self.spins[row]) {
+			return;
+		}
+		if (self.spins[row] == 0.0) {
+			self.spinning.push(row);
+		} else if (speed == 0.0) {
+			i64 at = 0;
+			while (self.spinning[at] != row) {
+				at += 1;
+			}
+			self.spinning.removeAt(at);
+		}
+		self.spins[row] = speed;
+	}
+
 	/// Lets `row` go to `look`, which is that of `part`. `appearance` says how each change of it moves. `whole` is `Change.Arrive` for a part that
 	/// has just come, whose row has what it comes from, and `Change.Leave` for one that goes.
 	public void go(i64 row, Look look, Appearance appearance, Piece piece, Part part, Change whole = Change.Form) {
 		LookNumbers(self.mixing, part.isRightToLeft).write(look, part, self.rows.next);
 		self.settle(row);
-		self.settleTurn(row, look.turn);
+		self.settleTurn(row, look);
+		self.spin(row, look.spin);
 		self.wave(row, look.wave);
 		for (i64 group = 0; group < LOOK_GROUPS; group += 1) {
 			if (self.rows.isOther(row, group)) {
 				f64 distance = group == GROUP_FORM ? self.rows.distance(row, group) : 0.0;
-				self.rows.go(row, group, self.table.numberOf(appearance.move(LookRows.changeOf(group, whole), piece, part, distance)));
+				Move move = group != GROUP_SPREAD ? appearance.move(LookRows.changeOf(group, whole), piece, part, distance) : appearance.person.lessMotion ? Move.none() : look.spread || Move.none();
+				self.rows.go(row, group, self.table.numberOf(move));
 			}
 		}
 		if (look.shape != null || self.outlineOf[row] >= 0) {
@@ -195,6 +221,7 @@ public class LookRows {
 	private void settle(i64 row) {
 		self.settleWave(row);
 		self.settlePaint(row, AT_GROUND);
+		self.settleSpread(row);
 		self.settlePaint(row, AT_OVER);
 		self.settleLine(row, AT_EDGE, AT_EDGE_FORM);
 		self.settleLine(row, AT_LINE, AT_LINE_FORM);
@@ -202,6 +229,19 @@ public class LookRows {
 		self.settlePaint(row, AT_ICON);
 		self.settleLine(row, AT_INNER_RING, AT_INNER_RING + 4);
 		self.settleLine(row, AT_RING, AT_RING + 4);
+	}
+
+	/// Lets a light that spreads begin anew, unless the one that is there is still meant. What lies outside of it stays as it was seen.
+	private void settleSpread(i64 row) {
+		f32x4 way = self.rows.next[AT_OVER + 3];
+		if (way.z == 0.0 || self.rows.endAt(row, AT_OVER) != self.rows.endAt(row, AT_OVER + 1)) {
+			return;
+		}
+		bool wasEverywhere = self.rows.shownAt(row, AT_SPREAD).x >= 1.0;
+		self.rows.set(row, AT_OVER + 1, self.rows.shownAt(row, wasEverywhere ? AT_OVER : AT_OVER + 1));
+		self.rows.set(row, AT_OVER + 2, self.rows.next[AT_OVER + 2]);
+		self.rows.set(row, AT_OVER + 3, way);
+		self.rows.set(row, AT_SPREAD, f32x4(way.w, 0.0, 0.0, 0.0));
 	}
 
 	/// A wave gets higher and flatter. Its length and its speed are there at once, and stay while it gets flat.
@@ -216,8 +256,10 @@ public class LookRows {
 	}
 
 	/// A part turns forward by up to one turn as its look says, so that a sign for waiting can go on. Every other angle is the shorter way around.
-	/// The numbers stay small, however long that sign turns.
-	private void settleTurn(i64 row, f64 turn) {
+	/// The numbers stay small, however long that sign turns. One that has turned all the time and doesn't any more goes to its angle, which it can
+	/// have at any whole turn.
+	private void settleTurn(i64 row, Look look) {
+		f64 turn = look.turn;
 		f32 whole = f32(360.0 * Math.floor(f64(self.rows.endAt(row, AT_SHIFT).z) / 360.0));
 		if (whole != 0.0) {
 			self.rows.shift(row, AT_SHIFT, f32x4(0.0, 0.0, -whole, 0.0));
@@ -228,6 +270,11 @@ public class LookRows {
 		}
 		self.turns[row] = turn;
 		f32x4 to = self.rows.next[AT_SHIFT];
+		if (self.spins[row] != 0.0 && look.spin == 0.0) {
+			f64 now = self.turnAt(row);
+			self.rows.next[AT_SHIFT] = f32x4(to.x, to.y, f32(turn + 360.0 * Math.round((now - turn) / 360.0)), 0.0);
+			return;
+		}
 		self.rows.next[AT_SHIFT] = f32x4(to.x, to.y, self.rows.endAt(row, AT_SHIFT).z + f32(way), 0.0);
 	}
 
@@ -272,7 +319,7 @@ public class LookRows {
 		} else {
 			// The shorter way around.
 			f64 turn = f64(to.x - was.x);
-			next[way] = f32x4(was.x + f32(turn - 360.0 * Math.round(turn / 360.0)), to.y, 0.0, 0.0);
+			next[way] = f32x4(was.x + f32(turn - 360.0 * Math.round(turn / 360.0)), to.y, to.z, to.w);
 		}
 	}
 
@@ -280,15 +327,21 @@ public class LookRows {
 	public void tick(f64 seconds) {
 		self.table.begin(seconds);
 		self.rows.tick(seconds);
+		for (i64 i = 0; i < self.spinning.length; i += 1) {
+			i64 row = self.spinning[i];
+			f64 end = f64(self.rows.endAt(row, AT_SHIFT).z);
+			f64 whole = Math.abs(end) >= 360.0 ? 360.0 * Math.trunc(end / 360.0) : 0.0;
+			self.rows.shift(row, AT_SHIFT, f32x4(0.0, 0.0, f32(self.spins[row] * seconds - whole), 0.0));
+		}
 		self.outlines.tick(seconds);
 	}
 
 	/// Ends the frame, and says whether the window needs another one. What came to rest in this one is no longer among those that move. While a
-	/// wave is shown there's always another one.
+	/// wave is shown or something turns all the time there's always another one.
 	public bool endFrame() {
 		self.rows.endFrame();
 		self.outlines.endFrame();
-		return self.rows.count + self.outlines.count + self.waves > 0;
+		return self.rows.count + self.outlines.count + self.waves + self.spinning.length > 0;
 	}
 
 	/// Lets everything be at its end with the next frame, as when a person wants no motion any more.
@@ -307,6 +360,16 @@ public class LookRows {
 		look.over = self.colorsOf(numbers, row, AT_OVER);
 		look.overLine = self.lineOf(row, AT_OVER);
 		look.overPaint = self.paintOf(row, AT_OVER);
+		if (self.rows.shownAt(row, AT_OVER + 3).z != 0.0) {
+			f32 spread = self.rows.shownAt(row, AT_SPREAD).x;
+			if (spread >= 1.0) {
+				look.over.to = look.over.from;
+				look.overPaint = PAINT_FLAT + 256 * blendOf(self.rows.shownAt(row, AT_OVER + 3));
+			} else {
+				look.overLine.startPoints *= spread;
+				look.overLine.endPoints *= spread;
+			}
+		}
 		look.text = self.colorsOf(numbers, row, AT_TEXT);
 		look.textLine = self.lineOf(row, AT_TEXT);
 		look.textPaint = self.paintOf(row, AT_TEXT);

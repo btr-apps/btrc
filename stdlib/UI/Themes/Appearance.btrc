@@ -70,6 +70,7 @@ public class Appearance {
 		Look next = look;
 		next.wave = null;
 		next.turn = 0.0;
+		next.spin = 0.0;
 		if (part.isBusy && part.beat % 2 == 1 && self.theme.beat(piece, part) > 0.0) {
 			next.opacity = look.opacity * BUSY_OPACITY;
 		}

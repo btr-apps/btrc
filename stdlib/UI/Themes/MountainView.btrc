@@ -21,6 +21,7 @@ const f64 ROUND = 1000.0;
 /// How strong the color of the content lies over its ground, and how strong it is at least where that would make a text too weak.
 const f64 HOVERED = 0.08;
 const f64 PRESSED = 0.10;
+const f64 DRAGGED = 0.16;
 const f64 LEAST_LAYER = 0.02;
 /// What is left of a disabled control: its content and its ground, both in the color of texts.
 const f64 DISABLED_CONTENT = 0.38;
@@ -29,10 +30,11 @@ const f64 SHADE = 0.32;
 
 /// How much wider a pressed button in a group gets, as a part of its width.
 const f64 PRESSED_WIDER = 0.15;
-/// How long the sign for waiting keeps a shape, in seconds, and how far it turns meanwhile: a quarter turn with each new shape, and one turn
-/// more in 4.666 seconds.
+/// How long the sign for waiting keeps a shape, in seconds, and how far it turns on with each new one. All the time it goes around once in
+/// 4.666 seconds besides.
 const f64 WAITING_BEAT = 0.65;
-const f64 WAITING_TURN = 90.0 + 360.0 * 0.65 / 4.666;
+const f64 WAITING_TURN = 90.0;
+const f64 WAITING_SPIN = 360.0 / 4.666;
 /// How small a menu, a dialog and a message begin.
 const f64 COMING = 0.8;
 
@@ -58,6 +60,8 @@ public class MountainView extends DrawnTheme {
 	/// And those for colors and opacity, which are 3800 and 1600 stiff.
 	private const Move fastColor = Move.on(Spring(0.10193, 0.0));
 	private const Move largeColor = Move.on(Spring(0.15708, 0.0));
+	/// How the layer of a pressed part spreads from the pointer.
+	private const Move ripple = Move.along(0.45, Curve.bezier(0.2, 0.0, 0.0, 1.0));
 
 	/// Two shadows for each level, one of a light that comes from somewhere and one of the light all around.
 	private const Vector<Shadow> level1 = [Shadow(1.0, 2.0, Color(0, 0, 0, 77)), Shadow(1.0, 3.0, Color(0, 0, 0, 38), spread = 1.0)];
@@ -320,6 +324,7 @@ public class MountainView extends DrawnTheme {
 		if (part.isBusy) {
 			look = look.shaped(self.waiting[part.beat % self.waiting.length]);
 			look.turn = f64(part.beat) * WAITING_TURN;
+			look.spin = WAITING_SPIN;
 		} else {
 			look.wave = Wave(40.0, !part.isMeter && part.value > 0.1 && part.value < 0.95 ? 3.0 : 0.0, 1.0);
 		}
@@ -554,12 +559,12 @@ public class MountainView extends DrawnTheme {
 
 	/// `look` with what the pointer, the finger and the keys add: a layer in the color of what is on it, and a ring.
 	private Look withTouch(Look look, Part part) {
-		f64 strength = part.isPressed || part.isTarget ? PRESSED : part.isHovered ? HOVERED : 0.0;
+		f64 strength = part.isTarget ? DRAGGED : part.isPressed ? PRESSED : part.isHovered ? HOVERED : 0.0;
 		return self.usable(self.ringed(strength > 0.0 ? self.layered(look, part, strength) : look, part), part);
 	}
 
 	/// `look` under a layer of its text's color. The standard has the same strength everywhere, with which some of its own texts have less than
-	/// the contrast that it asks for. There the layer is as strong as they allow.
+	/// the contrast that it asks for. There the layer is as strong as they allow. That of a pressed part begins where the pointer is.
 	private Look layered(Look look, Part part, f64 strength) {
 		Color layer = look.text.from;
 		Color quiet = look.quiet.from || layer;
@@ -573,7 +578,10 @@ public class MountainView extends DrawnTheme {
 			}
 			left -= 0.01;
 		}
-		return look.tint(layer, left);
+		if (!part.isPressed || part.isTarget) {
+			return look.tint(layer, left);
+		}
+		return look.spreading(faded(layer, left), faded(layer, part.isHovered ? Math.min(left, HOVERED) : 0.0), Math.sqrt(part.width * part.width + part.height * part.height), self.ripple);
 	}
 
 	/// What a part without a ground stands on.

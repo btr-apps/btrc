@@ -22,7 +22,7 @@ const i64 AT_EDGE_FORM = 3;
 const i64 AT_LINE_FORM = 4;
 /// A paint has four vectors: the color that it begins with, the one that it ends with, and where those two lie: `startShare, startPoints,
 /// endShare, endPoints`, as in the painter's `PaintLine`. The last one is the angle in degrees, and the `PAINT_` number with 256 times the
-/// `BLEND_` number.
+/// `BLEND_` number. Only `over` has two more there: 1 if it's a light that spreads from the pointer, and with which share of its size it begins.
 const i64 AT_GROUND = 5;
 /// The glass of the ground: blur, saturation, bend and light, and in the next vector its noise.
 const i64 AT_GLASS = 9;
@@ -43,7 +43,9 @@ const i64 AT_SHIFT = 73;
 const i64 AT_WHOLE = 74;
 /// The opacity and the blur of the whole part.
 const i64 AT_FADE = 75;
-const i64 LOOK_NUMBERS = 76;
+/// How much of its size a light that spreads has, of 1. Any other paint has all of it.
+const i64 AT_SPREAD = 76;
+const i64 LOOK_NUMBERS = 77;
 
 /// What moves together: each group has a move of its own.
 const i64 GROUP_FORM = 0;
@@ -53,11 +55,12 @@ const i64 GROUP_FOCUS = 3;
 const i64 GROUP_DEPTH = 4;
 const i64 GROUP_WHOLE = 5;
 const i64 GROUP_FADE = 6;
-const i64 LOOK_GROUPS = 7;
+const i64 GROUP_SPREAD = 7;
+const i64 LOOK_GROUPS = 8;
 
 /// Where each group begins, and the width of a row at last.
 Vector<i64> startsOfLook() {
-	return [AT_CORNERS, AT_GROUND, AT_TEXT, AT_INNER_RING, AT_SHADOWS, AT_SHIFT, AT_FADE, LOOK_NUMBERS];
+	return [AT_CORNERS, AT_GROUND, AT_TEXT, AT_INNER_RING, AT_SHADOWS, AT_SHIFT, AT_FADE, AT_SPREAD, LOOK_NUMBERS];
 }
 
 /// Whether vector `at` is a color.
@@ -97,6 +100,11 @@ struct LookNumbers {
 		row[AT_GLASS] = glass != null ? fourOf(glass.blur, glass.saturation, glass.bend, glass.light) : fourOf(0.0, 1.0, 0.0, 0.0);
 		row[AT_NOISE] = fourOf(glass.noise || 0.0, 0.0, 0.0, 0.0);
 		self.paint(look.over, row, AT_OVER);
+		if (look.spread != null && (look.over.spot || 0.0) > 0.0) {
+			f32x4 way = row[AT_OVER + 3];
+			row[AT_OVER + 3] = f32x4(way.x, way.y, 1.0, f32(look.spreadFrom));
+		}
+		row[AT_SPREAD] = f32x4(1.0, 0.0, 0.0, 0.0);
 		self.edge(look.edge, row, AT_EDGE, AT_EDGE_FORM);
 		self.edge(look.line, row, AT_LINE, AT_LINE_FORM);
 		self.paint(look.text, row, AT_TEXT);
