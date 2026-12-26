@@ -1,15 +1,19 @@
 """Textures that a compute function writes: `WriteTexture2D<rgba16float>` and `store`, on every target that has them.
 
 From the repository root:
-    nix develop -c env PYTHONPATH=tests python3 -B -m unittest tests/test_gpu_store.py
+    nix develop -c env PYTHONPATH=.:tests:engine/python python3 -B -m unittest tests.test_gpu_store
 """
 
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
+from dxil_container import verify_dxil
+from gpu_expected import needs_gpu, no_gpu
 from test_gpu import build, verify_metal_live, verify_spirv
 from test_gpu_math import GpuCase
+from test_stdlib_gpu_vk_d3d12 import build_d3d12_program, find_wine, find_zig_bin, run_windows_program
 from test_stdlib_gpu_xplat import make_gpu_app, run_shader_app
 
 KERNELS = """
@@ -133,6 +137,9 @@ class Stores(GpuCase):
         spirv, = self.built(package, "spirv").outputs
         verify_spirv(Path(spirv).read_bytes())
         self.validate("spirv", str(spirv))
+        dxil = {Path(each).stem.rpartition(".")[2]: Path(each).read_bytes() for each in self.built(package, "dxil").outputs}
+        self.assertEqual(verify_dxil(dxil["places"], (8, 8, 1))["resources"], [(2, 0, 1, 1), (6, 0, 0, 0)])
+        self.assertEqual(verify_dxil(dxil["copies"], (4, 4, 1))["resources"], [(3, 0, 0, 0), (6, 0, 1, 1), (6, 0, 2, 2)])
 
     def test_errors(self):
         for text, code in WRONG.items():
@@ -153,6 +160,18 @@ class Stores(GpuCase):
     @unittest.skipUnless(sys.platform in ("darwin", "linux"), "needs a GPU of this system")
     def test_the_gpu_stores_the_same(self):
         self.assertEqual(self.lines(True), SEEN)
+
+    @unittest.skipUnless(sys.platform == "win32" or sys.platform.startswith("linux"), "needs Windows, or Linux with Wine")
+    def test_direct3d_12_stores_the_same(self):
+        if find_zig_bin() is None or (find_wine() is None and sys.platform != "win32"):
+            no_gpu("d3d12", "found no zig to link a Windows program with, or no Wine to run it")
+        main = MAIN.replace("@DEVICE@", "createForBackend(GPUBackendKind.D3D12)").replace(
+            "@NATIVE@", "import Library.GPU.{Backend, NativeDevice, Settings};\n").replace("import Stored.Kernels;\n", KERNELS)
+        with tempfile.TemporaryDirectory() as folder:
+            tmp = Path(folder)
+            ran = run_windows_program(build_d3d12_program(tmp, "Stored", main), tmp)
+            needs_gpu(ran)
+            self.assertEqual((ran.returncode, ran.stdout.splitlines()), (0, SEEN), ran.stderr)
 
 
 if __name__ == "__main__":

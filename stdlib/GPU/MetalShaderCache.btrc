@@ -5,6 +5,8 @@ import Library.Core.Bytes.Bytes;
 import Library.Core.Bytes.Hash;
 import Library.GPU.MetalFoundation;
 import Library.GPU.MetalResources;
+import Library.GPU.MSLSampling;
+import Library.GPU.ResourceTable;
 import Library.GPU.Settings;
 import Library.GPU.RawMetal;
 import Library.GPU.ShaderModule;
@@ -35,6 +37,7 @@ struct MetalBinaryLibrary {
 /// The compiled libraries by their source text, and the loaded ones by the hash of their bytes.
 class MetalShaderCache {
 	Map<string, MTLObject> sourceLibs = {};
+	Map<string, MSLSampling> samplings = {};
 	Map<u64, MetalBinaryLibrary> binaryLibs = {};
 	/// The value of one constant.
 	MemoryRange<u8> constant = MemoryRange.allocate<u8>(4);
@@ -44,6 +47,7 @@ class MetalShaderCache {
 	@noThrow void clear() {
 		try {
 			self.sourceLibs.clear();
+			self.samplings.clear();
 			self.binaryLibs.clear();
 		} catch (IError ignored) {}
 	}
@@ -118,6 +122,29 @@ class MetalShaderCache {
 			throw InvalidArgumentError(f"Metal shader function '{entryPoint}' not found in library: {reason}");
 		}
 		return fn;
+	}
+
+	/// Adds to the needs of a stage which samplers its shader samples each texture with. Metal doesn't tell that of a compiled
+	/// function, so it comes from the source, and a shader without one says nothing.
+	void addSampling(Vector<GPUBindingNeed> found, ShaderModule shader, BindingStage stage) {
+		string? source = shader.sourceText;
+		if (source == null) {
+			return;
+		}
+		MSLSampling sampling = self.samplings[source] || MSLSampling(source);
+		self.samplings[source] = sampling;
+		for each in sampling.slotsOf(shader.entryPoint) {
+			for (i64 i = 0; i < found.length; i += 1) {
+				GPUBindingNeed need = found[i];
+				SlotKind kind = slotKindOf(need.kind);
+				if (need.stage == stage && kind == SlotKind.Texture && need.slot == each.texture) {
+					need.samplers |= u32(1) << u32(each.sampler);
+				} else if (need.stage == stage && kind == SlotKind.Sampler && need.slot == each.sampler) {
+					need.compares = each.compares;
+				}
+				found[i] = need;
+			}
+		}
 	}
 
 	/// Finds the function of `shader` in its MSL or its `.metallib` bytes, or without either in `libraries`, the latest one

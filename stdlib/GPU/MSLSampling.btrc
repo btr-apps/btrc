@@ -1,0 +1,394 @@
+//! MSLSampling: finds in Metal source which textures an entry point samples with which samplers, and whether it compares.
+//!
+//! Metal tells which textures and samplers a compiled function uses, but not which of them meet. In the source they meet in one
+//! call, `picture.sample(smooth, at)`, which may be in a function that got them as parameters. So a pair of parameters is looked
+//! up again in each call of its function, until both are parameters of the entry point.
+//!
+//! It reads names, brackets and commas, and knows nothing else of the language. What it can't follow, such as a macro, gives no
+//! pair, and nothing is said of the texture then.
+
+import Library.Core.Bytes.ASCII;
+
+const u8 MSL_END = 0;
+const u8 MSL_NAME = 1;
+const u8 MSL_NUMBER = 2;
+
+/// A texture or a sampler that is parameter number `index` of `function`. Names are hashes of their letters. `slot` is -1 where
+/// the source gives none.
+struct MSLParameter {
+	u64 function;
+	u64 name;
+	i64 index;
+	i32 slot;
+}
+
+/// The name of a parameter of `caller`, which is argument number `index` of call number `call`.
+struct MSLArgument {
+	u64 caller;
+	u64 callee;
+	i64 call;
+	i64 index;
+	u64 name;
+}
+
+/// A texture and a sampler that `function` samples with.
+struct MSLPair {
+	u64 function;
+	u64 texture;
+	u64 sampler;
+	bool compares;
+}
+
+/// The slots of a texture and a sampler that an entry point samples with.
+struct MSLSlots {
+	i32 texture;
+	i32 sampler;
+	bool compares;
+}
+
+/// An open bracket: the call it belongs to, or none, and the argument that is being read.
+struct MSLBracket {
+	u64 callee = 0;
+	// What the call is a method of: `picture` in `picture.sample(`.
+	u64 receiver = 0;
+	bool samples = false;
+	bool compares = false;
+	i64 call = 0;
+	i64 index = 0;
+	// The argument is one name alone if it has one token.
+	i64 tokens = 0;
+	u64 name = 0;
+}
+
+u64 nameHash(string text, i64 start, i64 end) {
+	u64 made = 14695981039346656037;
+	for (i64 i = start; i < end; i += 1) {
+		made = (made ^ u64(text.byteAt(i))) * 1099511628211;
+	}
+	return made;
+}
+
+/// The names, numbers and symbols of a source, one after the other, without comments and lines of the preprocessor.
+class MSLTokens {
+	string text;
+	i64 start = 0;
+	i64 end = 0;
+	/// What was read: `MSL_NAME`, `MSL_NUMBER`, the symbol itself, or `MSL_END`.
+	u8 kind = MSL_END;
+	u64 name = 0;
+	i32 number = 0;
+
+	MSLTokens(string text) {
+		self.text = text;
+	}
+
+	private u8 at(i64 place) {
+		return place < self.text.length ? self.text.byteAt(place) : 0;
+	}
+
+	bool startsWith(string letters) {
+		for (i64 i = 0; i < letters.length; i += 1) {
+			if (self.start + i >= self.end || self.at(self.start + i) != letters.byteAt(i)) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	private void skipTo(u8 last) {
+		while (self.end < self.text.length && self.at(self.end) != last) {
+			self.end += self.at(self.end) == '\\' ? 2 : 1;
+		}
+	}
+
+	/// Moves `end` over spaces, comments, texts and lines that begin with `#`.
+	private void skipRest() {
+		while (self.end < self.text.length) {
+			u8 ch = self.at(self.end);
+			u8 then = self.at(self.end + 1);
+			if (ch <= ' ') {
+				self.end += 1;
+			} else if (ch == '#' || (ch == '/' && then == '/')) {
+				self.skipTo('\n');
+			} else if (ch == '"') {
+				self.end += 1;
+				self.skipTo('"');
+				self.end += 1;
+			} else if (ch == '/' && then == '*') {
+				self.end += 2;
+				while (self.end < self.text.length && !(self.at(self.end) == '*' && self.at(self.end + 1) == '/')) {
+					self.end += 1;
+				}
+				self.end += 2;
+			} else {
+				return;
+			}
+		}
+	}
+
+	void next() {
+		self.skipRest();
+		self.start = self.end;
+		u8 ch = self.at(self.end);
+		if (ch == 0) {
+			self.kind = MSL_END;
+		} else if (ASCII.isAlphaNum(ch) || ch == '_') {
+			while (ASCII.isAlphaNum(self.at(self.end)) || self.at(self.end) == '_') {
+				self.end += 1;
+			}
+			self.kind = ASCII.isDigit(ch) ? MSL_NUMBER : MSL_NAME;
+			self.name = nameHash(self.text, self.start, self.end);
+			self.number = 0;
+			for (i64 i = self.start; i < self.end && ASCII.isDigit(self.at(i)) && self.number < 1000; i += 1) {
+				self.number = self.number * 10 + i32(self.at(i) - '0');
+			}
+		} else {
+			self.end += 1;
+			self.kind = ch;
+		}
+	}
+
+	/// Whether the last token stands right after the one before, without a space.
+	@inline bool touches(i64 before) {
+		return self.start == before;
+	}
+}
+
+class MSLSampling {
+	Vector<MSLParameter> parameters = [];
+	Vector<MSLArgument> arguments = [];
+	Vector<MSLPair> pairs = [];
+	private Vector<MSLBracket> open = [];
+	private i64 calls = 0;
+
+	MSLSampling(string source) {
+		MSLTokens tokens = MSLTokens(source);
+		u64 name = 0;
+		// The function whose parameters were just read, and where they begin in the list.
+		u64 function = 0;
+		i64 first = 0;
+		tokens.next();
+		while (tokens.kind != MSL_END) {
+			u8 kind = tokens.kind;
+			if (kind == '(' && name != 0) {
+				function = name;
+				first = self.parameters.length;
+				self.readParameters(tokens, function);
+			} else if (kind == '{') {
+				self.readBody(tokens, function);
+				function = 0;
+			} else if (kind == '[') {
+				self.skipAttribute(tokens);
+			} else if (function != 0) {
+				// It was only declared here, or it's no function.
+				self.parameters.resize(first, MSLParameter(0, 0, 0, -1));
+				function = 0;
+			}
+			name = kind == MSL_NAME ? tokens.name : 0;
+			tokens.next();
+		}
+	}
+
+	/// Reads up to the last `]` of what begins with `[`. Returns the number in `texture(3)` or `sampler(3)`, or -1.
+	private i32 skipAttribute(MSLTokens tokens) {
+		i32 slot = -1;
+		i64 depth = 1;
+		bool isSlot = false;
+		while (depth > 0) {
+			tokens.next();
+			switch (tokens.kind) {
+				case MSL_END:
+					return slot;
+				case '[':
+					depth += 1;
+				case ']':
+					depth -= 1;
+				case MSL_NAME:
+					isSlot = tokens.startsWith("texture") || tokens.startsWith("sampler");
+				case MSL_NUMBER:
+					slot = isSlot ? tokens.number : slot;
+				default:
+					{}
+			}
+		}
+		return slot;
+	}
+
+	/// Reads the parameters of `function` up to the `)`, and notes the textures and samplers among them.
+	private void readParameters(MSLTokens tokens, u64 function) {
+		i64 index = 0;
+		i64 depth = 1;
+		i64 angles = 0;
+		bool isTyped = false;
+		bool isWanted = false;
+		u64 name = 0;
+		i32 slot = -1;
+		while (depth > 0) {
+			tokens.next();
+			u8 kind = tokens.kind;
+			if (kind == MSL_END) {
+				return;
+			}
+			if ((kind == ',' && depth == 1 && angles == 0) || (kind == ')' && depth == 1)) {
+				if (isWanted && name != 0) {
+					self.parameters.push(MSLParameter(function, name, index, slot));
+				}
+				index += 1;
+				isTyped = false;
+				isWanted = false;
+				name = 0;
+				slot = -1;
+			}
+			if (kind == '(') {
+				depth += 1;
+			} else if (kind == ')') {
+				depth -= 1;
+			} else if (kind == '<') {
+				angles += 1;
+			} else if (kind == '>') {
+				angles = Math.max(angles - 1, 0);
+			} else if (kind == '[') {
+				slot = Math.max(slot, self.skipAttribute(tokens));
+			} else if (kind == MSL_NAME && angles == 0) {
+				if (isTyped) {
+					name = tokens.name;
+				} else if (!tokens.startsWith("const") && !tokens.startsWith("thread") && !tokens.startsWith("metal")) {
+					isTyped = true;
+					isWanted = tokens.startsWith("texture") || tokens.startsWith("depth") || tokens.startsWith("sampler");
+				}
+			}
+		}
+	}
+
+	/// Reads the body of `function` up to its last `}`. That of a struct has no function, and gives nothing.
+	private void readBody(MSLTokens tokens, u64 function) {
+		// The last name, what it is a member of, and where it ends.
+		u64 name = 0;
+		u64 receiver = 0;
+		i64 nameEnd = -1;
+		bool samples = false;
+		bool compares = false;
+		bool isMember = false;
+		self.open.clear();
+		self.open.push(MSLBracket());
+		while (!self.open.isEmpty) {
+			tokens.next();
+			i64 top = self.open.length - 1;
+			MSLBracket bracket = self.open[top];
+			u8 kind = tokens.kind;
+			if (kind == MSL_END) {
+				return;
+			}
+			if (kind == ',' || kind == ';' || kind == ')' || kind == ']' || kind == '}') {
+				self.endArgument(function, bracket);
+				bracket.index += 1;
+				bracket.tokens = 0;
+				self.open[top] = bracket;
+				if (kind == ')' || kind == ']' || kind == '}') {
+					self.open.pop();
+				}
+				name = 0;
+				isMember = false;
+				continue;
+			}
+			bracket.tokens += 1;
+			if (kind == MSL_NAME) {
+				receiver = isMember ? name : 0;
+				name = tokens.name;
+				nameEnd = tokens.end;
+				bracket.name = name;
+				samples = tokens.startsWith("sample") || tokens.startsWith("gather");
+				compares = tokens.startsWith("sample_compare") || tokens.startsWith("gather_compare");
+				isMember = false;
+			} else if (kind == '.') {
+				isMember = true;
+			} else {
+				if (kind == '<' && name != 0 && tokens.touches(nameEnd)) {
+					// `float2x2<a, b>(c)` has commas of its own, so which argument the next one is isn't known.
+					bracket.callee = 0;
+				}
+				bool isCall = kind == '(' && name != 0;
+				if (kind == '(' || kind == '[' || kind == '{') {
+					self.calls += isCall ? 1 : 0;
+					self.open[top] = bracket;
+					self.open.push(isCall ? MSLBracket(name, receiver, samples, compares, self.calls) : MSLBracket());
+				}
+				name = 0;
+				isMember = false;
+			}
+			if (kind != '(' && kind != '[' && kind != '{') {
+				self.open[top] = bracket;
+			}
+		}
+	}
+
+	/// Notes the argument that `bracket` has read, if it is one name alone: the sampler of a texture, or a parameter that `function`
+	/// gives to another one.
+	private void endArgument(u64 function, MSLBracket bracket) {
+		if (function == 0 || bracket.callee == 0 || bracket.tokens != 1 || bracket.name == 0) {
+			return;
+		}
+		if (bracket.receiver != 0) {
+			if (bracket.samples && bracket.index == 0) {
+				self.add(MSLPair(function, bracket.receiver, bracket.name, bracket.compares));
+			}
+		} else if (self.parameter(function, bracket.name) != null) {
+			self.arguments.push(MSLArgument(function, bracket.callee, bracket.call, bracket.index, bracket.name));
+		}
+	}
+
+	private void add(MSLPair pair) {
+		if (!self.pairs.contains(pair)) {
+			self.pairs.push(pair);
+		}
+	}
+
+	private MSLParameter? parameter(u64 function, u64 name) {
+		for each in self.parameters {
+			if (each.function == function && each.name == name) {
+				return each;
+			}
+		}
+		return null;
+	}
+
+	/// What call number `call` of `callee` has as its argument number `index`, or 0.
+	private u64 given(u64 callee, i64 call, i64 index) {
+		for each in self.arguments {
+			if (each.callee == callee && each.call == call && each.index == index) {
+				return each.name;
+			}
+		}
+		return 0;
+	}
+
+	/// The slots of the textures and samplers that `entryPoint` samples with, by itself or through other functions.
+	Vector<MSLSlots> slotsOf(string entryPoint) {
+		u64 entry = nameHash(entryPoint, 0, entryPoint.length);
+		Vector<MSLSlots> found = [];
+		for (i64 at = 0; at < self.pairs.length; at += 1) {
+			MSLPair pair = self.pairs[at];
+			MSLParameter? texture = self.parameter(pair.function, pair.texture);
+			MSLParameter? sampler = self.parameter(pair.function, pair.sampler);
+			if (texture == null || sampler == null) {
+				continue;
+			}
+			if (pair.function == entry) {
+				if (texture.slot >= 0 && sampler.slot >= 0) {
+					found.push(MSLSlots(texture.slot, sampler.slot, pair.compares));
+				}
+				continue;
+			}
+			for (i64 i = 0; i < self.arguments.length; i += 1) {
+				MSLArgument each = self.arguments[i];
+				if (each.callee == pair.function && each.index == texture.index) {
+					u64 with = self.given(pair.function, each.call, sampler.index);
+					if (with != 0) {
+						self.add(MSLPair(each.caller, each.name, with, pair.compares));
+					}
+				}
+			}
+		}
+		return found;
+	}
+}

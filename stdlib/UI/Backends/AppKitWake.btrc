@@ -1,9 +1,55 @@
 //! AppKitWake: wakes AppKit's event loop from another thread.
 
+import Library.Core.Concurrency.Atomic;
+import Library.Core.Concurrency.MainQueue;
 import Library.UI.RawAppKit;
 import Library.UI.RawApplePool;
+import Library.UI.Tree.Values;
 
 const u64 APPKIT_EVENT_APPLICATION_DEFINED = 15;
+
+/// Takes the values of other threads whenever one wakes the loop. It looks before each sleep of the loop and after it, also of those
+/// that AppKit runs itself for an open menu, a dialog or the edge of a window that is dragged. An event would wait until they end.
+class AppKitWake {
+	private const UILoopObserver watcher;
+
+	AppKitWake() {
+		Atomic<bool> isWaiting = Atomic<bool>(false);
+		UILoopObserver watcher = UILoopObserver((_observer, _activity) => {
+			if (isWaiting.trySet(true, false) && !takeValues()) {
+				isWaiting.set(true);
+				try {
+					wakeLoop();
+				} catch (IError ignored) {}
+			}
+		});
+		self.watcher = watcher;
+		CFRunLoop? loop = CFRunLoopGetMain();
+		CFRunLoopObserver? observer = CFRunLoopObserverCreateWithHandler(null, kCFRunLoopBeforeWaiting() | kCFRunLoopAfterWaiting(), true, 0, watcher);
+		NSString? modes = kCFRunLoopCommonModes();
+		if (loop == null || observer == null || modes == null) {
+			watcher.close();
+			throw PlatformError("CFRunLoopObserverCreateWithHandler", -1);
+		}
+		CFRunLoopAddObserver(loop, observer, modes);
+		MainThread.wakeWith(() => {
+			isWaiting.set(true);
+			wakeLoop();
+		});
+	}
+
+	@closes @noThrow void close() {
+		self.watcher.close();
+	}
+}
+
+/// Ends the sleep of the loop, whatever it waits for. Any thread can do this.
+@send void wakeLoop() {
+	CFRunLoop? loop = CFRunLoopGetMain();
+	if (loop != null) {
+		CFRunLoopWakeUp(loop);
+	}
+}
 
 /// Puts an event without a meaning at the front of the program's events, so that a wait for one ends. AppKit lets any thread
 /// do this.

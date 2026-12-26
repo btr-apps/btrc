@@ -17,7 +17,17 @@ public enum GestureActionKind : u8 { None = 0, Click = 1, DoubleClick = 2, DragP
 /// Follows one pointer from its press to its release.
 public class GestureRecognizer {
 	private f64 dragThresh;
-	private i64 dblClickNs;
+	private i64 doubleClickLimit = 0;
+	/// How long the second click of a double click may take, which a person can set in most systems.
+	public i64 doubleClickNanos {
+		get => self.doubleClickLimit;
+		set {
+			if (value < 0) {
+				throw InvalidArgumentError("GestureRecognizer doubleClickNanos must be non-negative");
+			}
+			self.doubleClickLimit = value;
+		}
+	}
 	private f64 fineScale;
 	public GesturePhase phase { get; private set; } = GesturePhase.Idle;
 	public Handle<View> activeTarget { get; private set; } = Handle();
@@ -40,15 +50,13 @@ public class GestureRecognizer {
 		if (!Math.isFinite(dragThresholdPx) || dragThresholdPx < 0.0) {
 			throw InvalidArgumentError("GestureRecognizer dragThresholdPx must be finite and non-negative");
 		}
-		if (doubleClickWindowNanos < 0) {
-			throw InvalidArgumentError("GestureRecognizer doubleClickWindowNanos must be non-negative");
-		}
+
 		if (!Math.isFinite(optionFineScale) || optionFineScale <= 0.0 || optionFineScale > 1.0) {
 			throw InvalidArgumentError("GestureRecognizer optionFineScale must be in (0, 1]");
 		}
 		self.dragThresh = dragThresholdPx;
-		self.dblClickNs = doubleClickWindowNanos;
 		self.fineScale = optionFineScale;
+		self.doubleClickNanos = doubleClickWindowNanos;
 	}
 
 	@inline @realtime public bool isActive { get => self.phase != GesturePhase.Idle; }
@@ -111,7 +119,7 @@ public class GestureRecognizer {
 			return GestureActionKind.DragCommit;
 		}
 		if (ended == GesturePhase.Pressed) {
-			bool withinTime = self.lastClickNs >= 0 && timestampNanos >= self.lastClickNs && (timestampNanos - self.lastClickNs) <= self.dblClickNs;
+			bool withinTime = self.lastClickNs >= 0 && timestampNanos >= self.lastClickNs && (timestampNanos - self.lastClickNs) <= self.doubleClickLimit;
 			bool withinDist = Math.isFinite(x) && Math.isFinite(y) && Math.hypot(x - self.lastClickX, y - self.lastClickY) <= (self.dragThresh * 2.0 + 2.0);
 			bool isDouble = withinTime && withinDist && self.lastClickTarget == self.activeTarget;
 			self.lastClickTarget = self.activeTarget;

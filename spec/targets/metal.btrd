@@ -66,9 +66,21 @@ irreducible arrayFill;
 irreducible staticConstant;
 @emit("", staticDecls = "#define {enclosing}_q{name} (({type})({value}))") irreducible staticConstant;
 
-@emit("const device {T}*") type ReadBuffer;
-@emit("device {T}*") type ReadWriteBuffer;
-@emit("device {T}*") type WriteBuffer;
+// Metal doesn't check an index. So a buffer brings the number of its last element. A read past it gives that one, for one `min` of two
+// registers, and so does the place of a part of an element or of an atomic one. A whole element past it isn't written: that costs 1 %
+// more than such a `min` at most, and a changed last element would be hard to find. The command encoder puts the bytes of each buffer from its
+// offset on into buffer 22, and a draw or dispatch works out `last` once for all of its threads. Each buffer has room for an element:
+// Metal's reflection tells its size, and the command check compares.
+@emit("", types = "template <typename T> struct btrc_qread {{\n\tconst device T *start;\n\tuint last;\n\tconst device T &operator[](uint index) const {{ return start[min(index, last)]; }}\n}};\ntemplate <typename T> struct btrc_qplace {{\n\tdevice T *at;\n\tbool isInside;\n\tvoid operator=(T value) const {{\n\t\tif (isInside) {{\n\t\t\t*at = value;\n\t\t}}\n\t}}\n}};\ntemplate <typename T> struct btrc_qbuffer {{\n\tdevice T *start;\n\tuint last;\n\tdevice T &operator[](uint index) const {{ return start[min(index, last)]; }}\n\tbtrc_qplace<T> whole(uint index) const {{ return btrc_qplace<T>{{ start + index, index <= last }}; }}\n}};\ntemplate <typename T> static inline uint btrc_qlast(constant ulong *bytes, uint slot) {{\n\treturn uint(clamp(bytes[slot] / sizeof(T), 1ul, 1ul << 32) - 1ul);\n}}")
+helper span;
+// `init` is what stands on the left of an assignment: for an element a place that takes nothing when it is outside, and for all else
+// its own text.
+@emit("{buffer}[{index}]", init = "{buffer}.whole({index})") irreducible rwBufferGet;
+@emit("{buffer}.whole({index}) = {value}") irreducible writeBufferSet;
+@emit("{left.init} = {value}") irreducible assign;
+@emit("btrc_qread<{T}>", types = "{helper.span}") type ReadBuffer;
+@emit("btrc_qbuffer<{T}>", types = "{helper.span}") type ReadWriteBuffer;
+@emit("btrc_qbuffer<{T}>", types = "{helper.span}") type WriteBuffer;
 @when(T, i32) @emit("atomic_int") type GPUAtomic;
 @when(T, u32) @emit("atomic_uint") type GPUAtomic;
 
@@ -77,19 +89,19 @@ helper vout;
 
 // Shader entry points and context-passing calls.
 
-@emit("{type} {name}", name = "{name}", gpuInit = "", implParam = "const device {E}* {name}", gpuParam = "const device {E}* {name} [[buffer({n})]]")
+@emit("{type} {name}", name = "{type}{{ {name}_qin, btrc_qlast<{E}>(btrc_qbytes, {n}) }}", gpuInit = "{type} {name} = {{ {name}_qin, btrc_qlast<{E}>(btrc_qbytes, {n}) }};", implParam = "{type} {name}", gpuParam = "const device {E}* {name}_qin [[buffer({n})]]")
 irreducible gpuReadBufferParam;
-@emit("{type} {name}", name = "{name}", gpuInit = "", implParam = "device {E}* {name}", gpuParam = "device {E}* {name} [[buffer({n})]]")
+@emit("{type} {name}", name = "{type}{{ {name}_qin, btrc_qlast<{E}>(btrc_qbytes, {n}) }}", gpuInit = "{type} {name} = {{ {name}_qin, btrc_qlast<{E}>(btrc_qbytes, {n}) }};", implParam = "{type} {name}", gpuParam = "device {E}* {name}_qin [[buffer({n})]]")
 irreducible gpuRwBufferParam;
-@emit("{type} {name}", name = "{name}", gpuInit = "", implParam = "device {E}* {name}", gpuParam = "device {E}* {name} [[buffer({n})]]")
+@emit("{type} {name}", name = "{type}{{ {name}_qin, btrc_qlast<{E}>(btrc_qbytes, {n}) }}", gpuInit = "{type} {name} = {{ {name}_qin, btrc_qlast<{E}>(btrc_qbytes, {n}) }};", implParam = "{type} {name}", gpuParam = "device {E}* {name}_qin [[buffer({n})]]")
 irreducible gpuWriteBufferParam;
 @emit("{type} {name}", name = "{name}_qin", gpuInit = "{T} {name} = {name}_qin;", implParam = "{T} {name}", gpuParam = "constant {T}& {name}_qin [[buffer({n})]]")
 irreducible gpuValueParam;
 @emit("", gpuInit = "", stageInput = "{T} {name} [[stage_in]]", stagePosition = "{T.position}({name})")
 irreducible gpuVertexOutputParam;
-@emit("", name = "{name}_qin[btrc_qvid]", implParam = "{T} {name}", gpuParam = "const device {T}* {name}_qin [[buffer({n})]]")
+@emit("", name = "{name}_qin[min(btrc_qvid, btrc_qlast<{T}>(btrc_qbytes, {n}))]", types = "{helper.span}", implParam = "{T} {name}", gpuParam = "const device {T}* {name}_qin [[buffer({n})]]")
 irreducible gpuVertexInput;
-@emit("", name = "{name}_qin[btrc_qiid]", implParam = "{T} {name}", gpuParam = "const device {T}* {name}_qin [[buffer({n})]]")
+@emit("", name = "{name}_qin[min(btrc_qiid, btrc_qlast<{T}>(btrc_qbytes, {n}))]", types = "{helper.span}", implParam = "{T} {name}", gpuParam = "const device {T}* {name}_qin [[buffer({n})]]")
 irreducible gpuInstanceInput;
 
 // A field, and as `vary` what it is in the output of a vertex function.
@@ -109,9 +121,14 @@ irreducible positionField;
 	helpers = "{next}\nstatic inline float4 {name}_qposition({name} vertex__) {{\n\treturn vertex__.{members.position:};\n}}",
 	position = "{name}_qposition")
 irreducible structDeclaration;
+// Only a struct of plain fields can be in a buffer, where the CPU has to find its fields. One with a buffer or a texture
+// has Metal's own alignment.
+@when(T, plain)
+@emit("", types = "{next}", layouts = "struct alignas({align}) {name} {{\n\t{members:\n}\n}};", declarations = "{next}", helpers = "{next}", type = "{next}", start = "{next}", constInit = "{next}")
+irreducible structDeclaration;
 @emit("",
 	types = "struct {name};",
-	layouts = "struct alignas({align}) {name} {{\n\t{members:\n}\n}};",
+	layouts = "struct {name} {{\n\t{members:\n}\n}};",
 	declarations = "{members.staticDecls:\n}",
 	helpers = "static inline void {name}_qstart(thread {name} *made) {{\n\t(void)made;\n\t{members.start:\n}\n}}",
 	type = "{name}", start = "{name}_qstart", constInit = "{name}{{ {args:, } }}")
@@ -167,20 +184,20 @@ irreducible function;
 	inlineHelpers = "static inline {result} {name}(thread const btrc_qctx& btrc_q{parameters+:, }) {{\n\t{body:\n}\n}}{parameters.defaults+:\n\n}")
 irreducible staticMethod;
 
-@emit("[[max_total_threads_per_threadgroup({x:|64} * {y:|1} * {z:|1})]] kernel void {name}(uint3 btrc_qgid [[thread_position_in_grid]], uint3 btrc_qlid [[thread_position_in_threadgroup]], uint3 btrc_qwgid [[threadgroup_position_in_grid]]{parameters.gpuParam+:, }) {{\n\tconst btrc_qctx btrc_q = {{ btrc_qgid, btrc_qlid, btrc_qwgid, 0u, 0u, float4(0.0f) }};\n\t{parameters.gpuInit:\n}\n\t{body:\n}\n}}",
-	sharing = "[[max_total_threads_per_threadgroup({x:|64} * {y:|1} * {z:|1})]] kernel void {name}(uint3 btrc_qgid [[thread_position_in_grid]], uint3 btrc_qlid [[thread_position_in_threadgroup]], uint3 btrc_qwgid [[threadgroup_position_in_grid]], uint btrc_qindex [[thread_index_in_threadgroup]]{parameters.gpuParam+:, }) {{\n\tconst btrc_qctx btrc_q = {{ btrc_qgid, btrc_qlid, btrc_qwgid, 0u, 0u, float4(0.0f) }};\n\t{parameters.gpuInit:\n}\n\tconst uint btrc_qthreads = {x:|64} * {y:|1} * {z:|1};\n\t{kept:\n}\n\tthreadgroup_barrier(mem_flags::mem_threadgroup);\n\t{body:\n}\n}}")
+@emit("[[max_total_threads_per_threadgroup({x:|64} * {y:|1} * {z:|1})]] kernel void {name}(uint3 btrc_qgid [[thread_position_in_grid]], uint3 btrc_qlid [[thread_position_in_threadgroup]], uint3 btrc_qwgid [[threadgroup_position_in_grid]]{parameters.gpuParam+:, }, constant ulong *btrc_qbytes [[buffer(22)]]) {{\n\tconst btrc_qctx btrc_q = {{ btrc_qgid, btrc_qlid, btrc_qwgid, 0u, 0u, float4(0.0f) }};\n\t{parameters.gpuInit:\n}\n\t{body:\n}\n}}",
+	sharing = "[[max_total_threads_per_threadgroup({x:|64} * {y:|1} * {z:|1})]] kernel void {name}(uint3 btrc_qgid [[thread_position_in_grid]], uint3 btrc_qlid [[thread_position_in_threadgroup]], uint3 btrc_qwgid [[threadgroup_position_in_grid]], uint btrc_qindex [[thread_index_in_threadgroup]]{parameters.gpuParam+:, }, constant ulong *btrc_qbytes [[buffer(22)]]) {{\n\tconst btrc_qctx btrc_q = {{ btrc_qgid, btrc_qlid, btrc_qwgid, 0u, 0u, float4(0.0f) }};\n\t{parameters.gpuInit:\n}\n\tconst uint btrc_qthreads = {x:|64} * {y:|1} * {z:|1};\n\t{kept:\n}\n\tthreadgroup_barrier(mem_flags::mem_threadgroup);\n\t{body:\n}\n}}")
 irreducible gpuCompute;
-@emit("static inline {result} {name}_qimpl(thread const btrc_qctx& btrc_q{parameters.implParam+:, }) {{\n\t{body:\n}\n}}\n\nvertex {result} {name}(uint btrc_qvid [[vertex_id]], uint btrc_qiid [[instance_id]]{parameters.gpuParam+:, }) {{\n\tconst btrc_qctx btrc_q = {{ uint3(0u), uint3(0u), uint3(0u), btrc_qvid, btrc_qiid, float4(0.0f) }};\n\treturn {name}_qimpl(btrc_q{parameters.name+:, });\n}}")
+@emit("static inline {result} {name}_qimpl(thread const btrc_qctx& btrc_q{parameters.implParam+:, }) {{\n\t{body:\n}\n}}\n\nvertex {result} {name}(uint btrc_qvid [[vertex_id]], uint btrc_qiid [[instance_id]]{parameters.gpuParam+:, }, constant ulong *btrc_qbytes [[buffer(22)]]) {{\n\tconst btrc_qctx btrc_q = {{ uint3(0u), uint3(0u), uint3(0u), btrc_qvid, btrc_qiid, float4(0.0f) }};\n\treturn {name}_qimpl(btrc_q{parameters.name+:, });\n}}")
 irreducible gpuVertexStruct;
-@emit("static inline {result} {name}_qimpl(thread const btrc_qctx& btrc_q{parameters.implParam+:, }) {{\n\t{body:\n}\n}}\n\nvertex {helper.vout} {name}(uint btrc_qvid [[vertex_id]], uint btrc_qiid [[instance_id]]{parameters.gpuParam+:, }) {{\n\tconst btrc_qctx btrc_q = {{ uint3(0u), uint3(0u), uint3(0u), btrc_qvid, btrc_qiid, float4(0.0f) }};\n\treturn {helper.vout}{{ {name}_qimpl(btrc_q{parameters.name+:, }) }};\n}}")
+@emit("static inline {result} {name}_qimpl(thread const btrc_qctx& btrc_q{parameters.implParam+:, }) {{\n\t{body:\n}\n}}\n\nvertex {helper.vout} {name}(uint btrc_qvid [[vertex_id]], uint btrc_qiid [[instance_id]]{parameters.gpuParam+:, }, constant ulong *btrc_qbytes [[buffer(22)]]) {{\n\tconst btrc_qctx btrc_q = {{ uint3(0u), uint3(0u), uint3(0u), btrc_qvid, btrc_qiid, float4(0.0f) }};\n\treturn {helper.vout}{{ {name}_qimpl(btrc_q{parameters.name+:, }) }};\n}}")
 irreducible gpuVertex;
-@emit("fragment {result} {name}({parameters.stageInput:, |float4 btrc_qfpos [[position]]}{parameters.gpuParam+:, }) {{\n\tconst btrc_qctx btrc_q = {{ uint3(0u), uint3(0u), uint3(0u), 0u, 0u, {parameters.stagePosition:|btrc_qfpos} }};\n\t{parameters.gpuInit:\n}\n\t{body:\n}\n}}")
+@emit("fragment {result} {name}({parameters.stageInput:, |float4 btrc_qfpos [[position]]}{parameters.gpuParam+:, }, constant ulong *btrc_qbytes [[buffer(22)]]) {{\n\tconst btrc_qctx btrc_q = {{ uint3(0u), uint3(0u), uint3(0u), 0u, 0u, {parameters.stagePosition:|btrc_qfpos} }};\n\t{parameters.gpuInit:\n}\n\t{body:\n}\n}}")
 irreducible gpuPixel;
-@emit("fragment {result} {name}({parameters.stageInput:, |float4 btrc_qfpos [[position]]}{parameters.gpuParam+:, }) {{\n\tconst btrc_qctx btrc_q = {{ uint3(0u), uint3(0u), uint3(0u), 0u, 0u, {parameters.stagePosition:|btrc_qfpos} }};\n\t{parameters.gpuInit:\n}\n\t{body:\n}\n}}")
+@emit("fragment {result} {name}({parameters.stageInput:, |float4 btrc_qfpos [[position]]}{parameters.gpuParam+:, }, constant ulong *btrc_qbytes [[buffer(22)]]) {{\n\tconst btrc_qctx btrc_q = {{ uint3(0u), uint3(0u), uint3(0u), 0u, 0u, {parameters.stagePosition:|btrc_qfpos} }};\n\t{parameters.gpuInit:\n}\n\t{body:\n}\n}}")
 irreducible gpuPixel2;
-@emit("fragment {result} {name}({parameters.stageInput:, |float4 btrc_qfpos [[position]]}{parameters.gpuParam+:, }) {{\n\tconst btrc_qctx btrc_q = {{ uint3(0u), uint3(0u), uint3(0u), 0u, 0u, {parameters.stagePosition:|btrc_qfpos} }};\n\t{parameters.gpuInit:\n}\n\t{body:\n}\n}}")
+@emit("fragment {result} {name}({parameters.stageInput:, |float4 btrc_qfpos [[position]]}{parameters.gpuParam+:, }, constant ulong *btrc_qbytes [[buffer(22)]]) {{\n\tconst btrc_qctx btrc_q = {{ uint3(0u), uint3(0u), uint3(0u), 0u, 0u, {parameters.stagePosition:|btrc_qfpos} }};\n\t{parameters.gpuInit:\n}\n\t{body:\n}\n}}")
 irreducible gpuPixel3;
-@emit("fragment {result} {name}({parameters.stageInput:, |float4 btrc_qfpos [[position]]}{parameters.gpuParam+:, }) {{\n\tconst btrc_qctx btrc_q = {{ uint3(0u), uint3(0u), uint3(0u), 0u, 0u, {parameters.stagePosition:|btrc_qfpos} }};\n\t{parameters.gpuInit:\n}\n\t{body:\n}\n}}")
+@emit("fragment {result} {name}({parameters.stageInput:, |float4 btrc_qfpos [[position]]}{parameters.gpuParam+:, }, constant ulong *btrc_qbytes [[buffer(22)]]) {{\n\tconst btrc_qctx btrc_q = {{ uint3(0u), uint3(0u), uint3(0u), 0u, 0u, {parameters.stagePosition:|btrc_qfpos} }};\n\t{parameters.gpuInit:\n}\n\t{body:\n}\n}}")
 irreducible gpuPixel4;
 
 @emit("{function}(btrc_q{arguments+:, })") irreducible call;
