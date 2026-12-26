@@ -103,7 +103,6 @@ symbols = [
 	"UIView.accessibilityElementsHidden", "UIView.setAccessibilityElementsHidden:", "UIView.setAccessibilityExpandedStatus:",
 	"UIAccessibilityTraitButton", "UIAccessibilityTraitImage", "UIAccessibilityTraitHeader", "UIAccessibilityTraitSelected",
 	"UIAccessibilityTraitStaticText", "UIView.setAccessibilityElementsBlock:", "UIView.accessibilityElementIsFocused",
-	"UIAccessibilityElement.setAccessibilityContainer:", "UIAccessibilityElement.setAccessibilityFrameInContainerSpace:",
 	"UIAccessibilityPostNotification", "UIAccessibilityLayoutChangedNotification", "NSArray.arrayByAddingObject:",
 	"UIContentSizeCategoryAdjusting.setAdjustsFontForContentSizeCategory:",
 	"UIResponder.becomeFirstResponder", "UIResponder.resignFirstResponder", "UIResponder.isFirstResponder",
@@ -207,7 +206,6 @@ UIView = { types = [
 	"UIResponder", "UIWindow", "UIView", "UIControl", "UIButton", "UILabel", "UITextField", "UISearchTextField", "UISlider",
 	"UISwitch", "UISegmentedControl", "UIProgressView", "UIImageView", "UIVisualEffectView", "UIScrollView",
 	"UITextInput", "UITextInputTraits", "UIContentSizeCategoryAdjusting", "UITableView", "UITableViewCell", "UITableViewHeaderFooterView",
-	"UIAccessibilityElement",
 ] }
 NSIndexPath = { types = ["NSIndexPath"] }
 UILayoutGuide = { types = ["UILayoutGuide"] }
@@ -344,7 +342,6 @@ CTLineGetTypographicBounds = { parameters = { ascent = "out", descent = "out", l
 "UIViewController.dismissViewControllerAnimated:completion:" = { parameters = { completion = "callback_fn:UIKitDone" } }
 "UIPresentationController.setDelegate:" = { parameters = { delegate = "nullable_handle:UIKitSheetEvents" } }
 "UIView.setAccessibilityElementsBlock:" = { parameters = { accessibilityElementsBlock = "callback_fn:UIKitElementsAsked" } }
-"UIAccessibilityElement.setAccessibilityContainer:" = { parameters = { accessibilityContainer = "nullable_handle:UIView" } }
 UIAccessibilityPostNotification = { parameters = { argument = "nullable_handle:UIView" } }
 "UIControl.addTarget:action:forControlEvents:" = { parameters = { target = "nullable_handle:UIKitActionTarget" } }
 "UIControl.removeTarget:action:forControlEvents:" = { parameters = { target = "nullable_handle:UIKitActionTarget" } }
@@ -420,13 +417,12 @@ methods = [
 	] },
 ]
 
-# The gestures that the session hears of: fingers, the pencil and the pointer of a trackpad on views that aren't controls of UIKit.
 # An item of a list as VoiceOver knows it, which asks for its words when VoiceOver wants them.
 [[native.bindings.delegates]]
 name = "UIKitItemElement"
 objc-name = "BtrcUiKitItemElement"
 thread = "ui"
-super = "UIAccessibilityElement"
+super = "UIView"
 methods = [
 	{ name = "words", selector = "accessibilityLabel", c-result = "id", result = "nullable_handle:NSString", encoding = "@@:", params = [] },
 	{ name = "traits", selector = "accessibilityTraits", c-result = "uint64_t", result = "u64", encoding = "Q@:", params = [] },
@@ -434,6 +430,7 @@ methods = [
 	{ name = "canBePressed", selector = "accessibilityRespondsToUserInteraction", c-result = "BOOL", result = "bool", closed-value = "false", params = [] },
 ]
 
+# The gestures that the session hears of: fingers, the pencil and the pointer of a trackpad on views that aren't controls of UIKit.
 [[native.bindings.delegates]]
 name = "UIKitTouches"
 objc-name = "BtrcUiKitTouches"

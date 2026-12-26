@@ -1,9 +1,9 @@
 //! UIKitItems: what VoiceOver knows of the items in the lists of a window.
 //!
 //! VoiceOver keeps the element that it reads, and asks it for its words. The cells of a list show other items after a scroll, so an item
-//! has an element of its own, which goes with it from cell to cell. A cell has the element of its item, and after it the buttons and other
-//! controls that a person uses in it. UIKit asks for them when VoiceOver or another such tool wants to know, so they cost nothing for
-//! those who use none.
+//! has an element of its own, a clear view that goes with it from cell to cell. A cell has the element of its item, and after it the
+//! buttons and other controls that a person uses in it. UIKit asks for them when VoiceOver or another such tool wants to know, so they
+//! cost nothing for those who use none.
 
 import Library.Core.Collections.{Handle, HandleMap};
 import Library.UI.Backends.UIKitControls;
@@ -134,7 +134,7 @@ class UIKitItems {
 		cell.shown = null;
 		if (before != null) {
 			before.place.cell = Handle();
-			UIAccessibilityElement_setAccessibilityContainer(before.element, null);
+			UIView_removeFromSuperview(before.element);
 		}
 	}
 
@@ -158,9 +158,9 @@ class UIKitItems {
 				}
 				shown.place.cell = cell;
 				known.shown = shown;
-				UIAccessibilityElement_setAccessibilityContainer(shown.element, view);
+				UIView_addSubview(view, shown.element);
 			}
-			UIAccessibilityElement_setAccessibilityFrameInContainerSpace(shown.element, UIView_bounds(view));
+			UIView_setFrame(shown.element, UIView_bounds(view));
 			found = NSArray_arrayByAddingObject(found, shown.element);
 		}
 		for control in controls {
@@ -189,6 +189,8 @@ class UIKitItems {
 		}, () => @weak(self)?.traitsOf(place.cell) || 0, () => @weak(self)?.openStateOf(place.cell) || 0, () => @weak(self)?.itemIn(place.cell).isSelected != null);
 		ItemElement made = ItemElement(key, place, element);
 		try {
+			UIView_setIsAccessibilityElement(made.element, true);
+			UIView_setUserInteractionEnabled(made.element, false);
 			kept[key] = made;
 			self.lists[list] = kept;
 		} catch (IError error) {
@@ -252,7 +254,7 @@ class UIKitItems {
 		ItemElement? shown = self.cells[cell].shown;
 		UIView? view = shown != null ? self.viewOf(cell) : null;
 		if (shown != null && view != null) {
-			UIAccessibilityElement_setAccessibilityFrameInContainerSpace(shown.element, UIView_bounds(view));
+			UIView_setFrame(shown.element, UIView_bounds(view));
 		}
 	}
 
