@@ -511,6 +511,12 @@ irreducible externLocalHandle;
 @include("stddef.h")
 irreducible externNull;
 
+@emit("/* {helper.cbSlot}__close__ calls {T.drop} */")
+irreducible externCbEnds;
+
+@emit("/* {helper.cbSlot}__close__ calls {T.drop} */")
+irreducible externCbHolderEnds;
+
 @emit("(({ptr}) == NULL)")
 @include("stddef.h")
 irreducible externIsNull;
