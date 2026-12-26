@@ -53,6 +53,7 @@ SPARE = 8e9  # bytes of the memory that stay free
 PATIENCE = 300  # seconds that a program may take at least: a test's own limit is for this computer when it does nothing else
 UNSETTLED = 75  # the exit status of a program that the device didn't get to run
 LEFT_OUT = "cannot.toml leaves it out"
+MOVED = "its copy in tests/packages runs on the device"
 RUNNING: set[int] = set()  # the classes of tests that run now, each a group of processes
 
 
@@ -357,14 +358,25 @@ def judged(name: str, how: str, test: str, why: str) -> list[str]:
     return ["can't", test, reason] if reason and (how == "FAILED" or why == LEFT_OUT) else [how, test, why]
 
 
+def moved() -> list[str]:
+    """The tests whose copies in packages run in place of this suite's, with `btrc-build test --on=<device> tests/packages/<package>`:
+    those of the packages that BTRC_DEVICES_PACKAGES names."""
+    packages = tomllib.loads((ROOT / "tests/packages/moved.toml").read_text())["moved"]
+    return [f"tests.{test}" for package in os.environ.get("BTRC_DEVICES_PACKAGES", "").split() for test in packages[package]]
+
+
 def leave_out(name: str, classes: list[str]) -> None:
-    """Skips the tests that `cannot.toml` lists with `run = false`, since how they end there says nothing."""
-    for test in (test for each in listed(name) if not each.get("run", True) for test in each["tests"]):
-        of, _, method = test.rpartition(".")
-        if of in classes:
-            module, _, kind = of.rpartition(".")
-            kind = getattr(importlib.import_module(module), kind)
-            setattr(kind, method, unittest.skip(LEFT_OUT)(getattr(kind, method)))
+    """Skips the tests that `cannot.toml` lists with `run = false`, since how they end there says nothing, and those of `moved`."""
+    left = {test: LEFT_OUT for each in listed(name) if not each.get("run", True) for test in each["tests"]}
+    left = dict.fromkeys(moved(), MOVED) | left
+    for each in {test.rpartition(".")[0] for test in left} & set(classes):
+        module, _, kind = each.rpartition(".")
+        kind = getattr(importlib.import_module(module), kind)
+        tests = unittest.defaultTestLoader.getTestCaseNames(kind)
+        skipped = [test for test in tests if f"{each}.{test}" in left]
+        for test in skipped:
+            setattr(kind, test, unittest.skip(left[f"{each}.{test}"])(getattr(kind, test)))
+        kind.__unittest_skip__ = skipped == tests  # then nothing is prepared for them either
 
 
 def replace_build(name: str) -> None:
