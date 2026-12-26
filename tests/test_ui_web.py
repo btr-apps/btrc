@@ -360,7 +360,7 @@ class UIWebTest(ChromeTest):
 
     def test_a_view_that_moves_and_one_that_fades(self):
         chrome = self.window("Moves", MOVES)
-        found = lambda words: f"[...document.querySelectorAll('label')].find((each) => each.innerText == '{words}')"
+        found = lambda words: f"[...document.querySelectorAll('label')].find((each) => each.textContent == '{words}')"
         # The words that go fade, and nobody can use them any more. Those below go up in many small steps, for which the browser lays out nothing.
         watch = ("(() => { window.seen = []; const look = () => { const moving = " + found("It moves") + ", fading = " + found("It fades") + "; "
                  "seen.push([moving.getBoundingClientRect().top, Number(getComputedStyle(fading).opacity), fading.inert, fading.checkVisibility({ visibilityProperty: true })]); "
