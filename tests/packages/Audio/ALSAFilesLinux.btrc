@@ -1,6 +1,10 @@
 //! ALSA with one device, whose name is that of a plugin in the test's own settings.
 
 import Library.Audio.Devices.{ALSABackend, AudioDevice, DeviceBackend};
+import Library.Core.Concurrency.Atomic;
+import Library.Core.Time.Clock;
+import Library.System.{Directory, File};
+import Library.Testing.Expect;
 
 /// ALSA with one device, which no sound card has.
 class FileBackend implements IAudioDeviceBackend {
@@ -30,4 +34,46 @@ class FileBackend implements IAudioDeviceBackend {
 
 IAudioDeviceBackend alsaWithFiles() {
 	return FileBackend();
+}
+
+/// Waits until something was told. How often this program heard of it doesn't matter.
+bool isTold(Atomic<i64> events) {
+	i64 end = Clock.monotonicNanos() + 10000000000;
+	while (events.get() == 0 && Clock.monotonicNanos() < end) {
+		Clock.sleepMillis(1);
+	}
+	Clock.sleepMillis(20);
+	bool isTold = events.get() > 0;
+	events.set(0);
+	return isTold;
+}
+
+/// A folder in place of /dev/snd, which only the kernel may change: cards come and go in it, and so does the folder.
+void followsCardsIn(string folder) {
+	Atomic<i64> events = Atomic<i64>(0);
+	ALSABackend alsa = ALSABackend(folder);
+	alsa.listen((event) => {
+		events.add(1);
+	});
+	Expect.isFalse(alsa.isListening, "there is no folder yet, so somebody has to look");
+	Directory.create(folder);
+	i64 version = alsa.deviceVersion();
+	Expect.isTrue(alsa.isListening, "the folder is there");
+	Expect.equal(alsa.deviceVersion(), version, "nothing has changed");
+	File.writeText(f"{folder}/pcmC1D0p", "");
+	Expect.isTrue(isTold(events), "a card came");
+	Expect.notEqual(alsa.deviceVersion(), version, "a card came");
+	version = alsa.deviceVersion();
+	File.setPermissions(f"{folder}/pcmC1D0p", 0o600);
+	Expect.isTrue(isTold(events), "a card has other permissions");
+	Expect.notEqual(alsa.deviceVersion(), version, "a card has other permissions");
+	File.remove(f"{folder}/pcmC1D0p");
+	Expect.isTrue(isTold(events), "a card went");
+	Expect.isTrue(alsa.isListening, "a card went");
+	Directory.remove(folder);
+	Expect.isTrue(isTold(events), "the folder went");
+	Expect.isFalse(alsa.isListening, "the folder went");
+	Directory.create(folder);
+	version = alsa.deviceVersion();
+	Expect.isTrue(alsa.isListening, "the folder is there again");
 }

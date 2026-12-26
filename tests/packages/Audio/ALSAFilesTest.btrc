@@ -100,3 +100,13 @@ void playsWhatItRecords(string folder) {
 		Expect.equal(Bytes.readF32LE(played, (primed * 2 + n) * 4), -recordedAt(n), f"sample {n}");
 	}
 }
+
+@test void theKernelSaysWhenACardComesOrGoes() {
+	Test.needs(TestNeed.Linux);
+	string folder = Directory.makeTempDir();
+	try {
+		followsCardsIn(f"{folder}/snd");
+	} finally {
+		Directory.removeAll(folder);
+	}
+}

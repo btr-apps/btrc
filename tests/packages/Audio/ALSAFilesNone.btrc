@@ -5,3 +5,7 @@ import Library.Audio.Devices.DeviceBackend;
 IAudioDeviceBackend alsaWithFiles() {
 	throw StateError("this system has no ALSA");
 }
+
+void followsCardsIn(string folder) {
+	throw StateError(f"this system has no ALSA to follow {folder}");
+}

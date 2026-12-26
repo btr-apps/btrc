@@ -12,6 +12,7 @@
 "test_audio_linux.PipeWireTests.test_each_block_that_the_graph_gets_too_late_is_one_xrun" = ["Audio eachBlockThatTheGraphGetsTooLateIsOneXrun"]
 "test_audio_linux.PipeWireTests.test_two_clocks_an_unplugged_input_a_new_default_and_the_end_of_the_daemon" = ["Audio streamsFollowAnUnpluggedInputANewDefaultAndTheEndOfTheDaemon"]
 "test_audio_linux.PipeWireTests.test_exclusive_means_alone_and_a_stream_says_what_it_is" = ["Audio exclusiveMeansAloneAndAStreamSaysWhatItIs"]
+"test_audio_linux.AlsaTests.test_the_kernel_says_when_a_card_comes_or_goes" = ["Audio theKernelSaysWhenACardComesOrGoes"]
 "test_audio_linux.AlsaTests.test_input_and_output_of_one_device_go_through_the_callback_in_order" = ["Audio inputAndOutputOfOneDeviceGoThroughTheCallbackInOrder"]
 "test_audio_files.ReaderTests.test_parts_of_a_file_are_what_the_whole_file_has" = ["Audio partsOfAFileAreWhatTheWholeFileHas"]
 "test_audio_files.ReaderTests.test_any_sample_of_a_long_file_is_found_without_reading_the_file" = ["Audio anySampleOfALongFileIsFoundWithoutReadingTheFile"]
