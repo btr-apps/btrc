@@ -317,7 +317,7 @@ void main() {
 	try {
 		Console.print(f"Own.otf is {App.file("Own.otf").readBytes().length} bytes long");
 		Console.print(App.file("help/more/first.txt").readText());
-		App.file("help/none.txt");
+		App.file("help/none.txt").readBytes();
 	} catch (PlatformError error) {
 		Console.print(error.message());
 	}
