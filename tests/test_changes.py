@@ -346,6 +346,37 @@ f64 clean(f64 x) { return Math.isFinite(x) ? Math.clamp(x, 0.0, 2.0) : 0.0; }
 @noThrow i64 half(Vector<i64> v, i64 i) { return i >= 0 && i < v.length ? (v[i] & 255) / 2 : 0; }
 """)
 
+    def test_a_function_that_calls_one_that_the_target_supplies(self):
+        """The module of a @native function finds that a call of it runs no other code, and so does the check of the
+        caller, with or without parameters. Then what is proven of a list outlasts the call: `at` is @noThrow."""
+        workspace = self.workspace("Hello")
+        with (workspace.own_language() / "targets" / "c.btrd").open("a") as file:
+            file.write('\n@emit("true")\nnative Hello.Gauge.Gauge.raw;\n'
+                       '\n@emit("({n} > 1)")\nnative Hello.Gauge.Gauge.wide;\n')
+        workspace.write("btrc.toml", manifest("Hello", "Library.Core", native=True))
+        workspace.write("Gauge.btrc", """//! What the target knows.
+
+public class Gauge {
+	@realtime @native static bool raw();
+	@realtime @native static bool wide(i64 n);
+	@realtime static bool both() { return Gauge.raw() && Gauge.wide(2); }
+}
+@noThrow bool beside() { return Gauge.raw(); }
+""")
+        workspace.write("Program.btrc", """import Hello.Gauge;
+
+@noThrow bool raw() { return Gauge.raw(); }
+@noThrow bool wide() { return Gauge.wide(2); }
+@noThrow bool both() { return Gauge.both(); }
+@noThrow i64 at(Vector<i64> list, i64 n) {
+	return n >= 0 && n < list.length && raw() && wide() && both() && Gauge.raw() ? list[n] : -1;
+}
+void main() { Console.print(f"{at([5, 6], 1)} {at([5, 6], 2)} {beside()}"); }
+""")
+        result = workspace.build()
+        self.assertEqual(result.diagnostics, [])
+        self.assertEqual(workspace.output(result), ["6 -1 true"])
+
     def test_a_function_of_numbers_that_can_throw(self):
         """`a / b` calls a function that makes an error, which these can't. That is an error of the program."""
         workspace = self.program(("Console.print(zero() + half());",), """

@@ -1,0 +1,283 @@
+//! UIKitSheets: the popovers of a narrow window, which iOS shows as sheets at its lower edge.
+//!
+//! The sheets are UIKit's own: UIKit moves them, dims what is behind them, and lets a person pull them down. While the window is narrow, the
+//! view of a popover is in the page of its sheet and not in the window. One that isn't open is in a page that nobody sees.
+
+import Library.Core.Collections.Handle;
+import Library.Geometry.Point;
+import Library.UI.Backends.{UIKitBackend, UIKitControls, UIKitInput, UIKitMenus};
+import Library.UI.Tree.{ControlHost, FocusScopes, Session, ViewTree};
+import Library.UI.UIKit.RawUIKit;
+import Library.UI.View.View;
+
+const i64 PAGE_SHEET = 1;
+
+/// The sheet for one popover.
+class UIKitSheet {
+	const Handle<View> node;
+	/// What UIKit shows, and what the view of the popover is in.
+	const UIViewController controller;
+	private const UIView page;
+	private const UIKitSheetEvents events;
+	private const UIKitSheetHeight heightAsked;
+	private const UIKitInput input;
+	private const UIKitMenus menus;
+	/// How high the content is, without what the system keeps free below it.
+	f64 height = 0.0;
+	/// Whether the popover has ended.
+	bool isGone = false;
+
+	/// Puts `view`, which shows the popover `node`, into a page. `leave` is called after a person has pulled the sheet down.
+	UIKitSheet(UIKitBackend backend, Handle<View> node, UIView view, @ui Function<void(Handle<View>)> leave) {
+		UIViewController? controller = UIViewController_new();
+		UIView? page = UIView_new();
+		if (controller == null || page == null) {
+			throw PlatformError("UIViewController.new", -1);
+		}
+		self.node = node;
+		self.controller = controller;
+		self.page = page;
+		if (!hasGlass()) {
+			UIView_setBackgroundColor(page, UIColor_systemBackgroundColor());
+		}
+		UIViewController_setModalPresentationStyle(controller, PAGE_SHEET);
+		UIViewController_setView(controller, page);
+		UIView_addSubview(page, view);
+		self.events = UIKitSheetEvents((_sheet) => {
+			try {
+				leave(node);
+			} catch (IError ignored) {}
+		});
+		self.heightAsked = UIKitSheetHeight((_context) => @weak(self).height || 0.0);
+		// The library knows the popover at the lower edge of the window, wherever UIKit moves the sheet.
+		self.input = UIKitInput(backend, page, () => @weak(backend)?.cornerOf(node) || Point());
+		self.menus = UIKitMenus(page, (at) => {
+			Point corner = @weak(backend)?.cornerOf(node) || Point();
+			return @weak(backend)?.menuAt(Point(at.x + corner.x, at.y + corner.y));
+		});
+	}
+
+	bool hasMenu { get => self.menus.isOpen; }
+
+	/// Tells UIKit how the sheet looks. It forgets that with each time that the sheet closes.
+	void prepare() {
+		UIPresentation? sheet = UIViewController_sheetPresentationController(self.controller);
+		if (sheet == null) {
+			return;
+		}
+		NSArray heights = NSMutableArray_arrayWithCapacity(1);
+		NSMutableArray_setObject_atIndexedSubscript(heights, UISheetPresentationControllerDetent_customDetentWithIdentifier_resolver(null, self.heightAsked), 0);
+		UISheetPresentationController_setDetents(sheet, heights);
+		UISheetPresentationController_setPrefersGrabberVisible(sheet, true);
+		UIPresentationController_setDelegate(sheet, self.events);
+	}
+
+	/// Makes the sheet as high as its content is now.
+	void resize(f64 height) {
+		if (self.height == height) {
+			return;
+		}
+		self.height = height;
+		UIPresentation? sheet = UIViewController_sheetPresentationController(self.controller);
+		if (sheet != null) {
+			UISheetPresentationController_invalidateDetents(sheet);
+		}
+	}
+
+	/// Ends what UIKit calls.
+	@noThrow void end() {
+		self.input.close();
+		self.menus.close();
+		self.events.close();
+		self.heightAsked.close();
+	}
+}
+
+/// All popovers of a window that are sheets now.
+class UIKitSheets {
+	@weak UIKitBackend? backend = null;
+	private const UIKitHost host;
+	private Vector<UIKitSheet> sheets = [];
+	/// The sheets on the display, each over the one before it.
+	private Vector<UIKitSheet> shown = [];
+	/// Whether UIKit moves a sheet now. It opens and closes only one at a time.
+	private bool isMoving = false;
+	private const UIKitDone moved;
+
+	/// Shows the sheets over `host`, the controller of the window.
+	UIKitSheets(UIKitHost host) {
+		self.host = host;
+		self.moved = UIKitDone(() => {
+			@weak(self)?.rest();
+		});
+	}
+
+	private UIKitSheet? sheetOf(Handle<View> node) {
+		for sheet in self.sheets {
+			if (sheet.node == node && !sheet.isGone) {
+				return sheet;
+			}
+		}
+		return null;
+	}
+
+	/// Whether the view of `node` is in a sheet's page and not in the window.
+	bool holds(Handle<View> node) {
+		return self.sheetOf(node) != null;
+	}
+
+	/// Whether a menu is open in a sheet.
+	bool hasMenu {
+		get {
+			for sheet in self.shown {
+				if (sheet.hasMenu) {
+					return true;
+				}
+			}
+			return false;
+		}
+	}
+
+	/// Makes a sheet for the popover `node` as soon as the library says that it's one. The sheet has a ground and round corners itself, and
+	/// comes and goes as UIKit moves it, so the view has none of that.
+	void follow(ViewTree tree, Handle<View> node, UIView view) {
+		UIKitBackend? backend = self.backend;
+		if (backend == null || !tree.isSheet(node)) {
+			return;
+		}
+		if (!self.holds(node)) {
+			self.sheets.push(UIKitSheet(backend, node, view, (left) => {
+				@weak(self)?.leave(left);
+			}));
+		}
+		UIVisualEffectView_setEffect(view, null);
+		CALayer_setCornerRadius(UIView_layer(view), 0.0);
+		UIView_setAlpha(view, 1.0);
+		UIView_setHidden(view, false);
+	}
+
+	/// Follows the size of the popover `node`.
+	void resize(Handle<View> node, f64 height) {
+		self.sheetOf(node)?.resize(height);
+	}
+
+	/// Whether the popover of `sheet` is open, and no question lies over it. That one is in the window, and the sheet would hide it.
+	private bool isWanted(ControlHost host, UIKitSheet sheet) {
+		if (sheet.isGone || !host.tree.isSheet(sheet.node) || !host.isShown(sheet.node)) {
+			return false;
+		}
+		Handle<View> dialog = host.focus.dialog;
+		return dialog.isNone || FocusScopes.isIn(host.tree, sheet.node, dialog);
+	}
+
+	/// Opens and closes what has changed since the last frame, one sheet after the other.
+	void present(UISession session) {
+		if (self.sheets.isEmpty || self.isMoving) {
+			return;
+		}
+		ControlHost host = session.host;
+		for (i64 i = 0; i < self.shown.length; i += 1) {
+			if (!self.isWanted(host, self.shown[i])) {
+				self.hideFrom(i, self.shown[i].isGone || host.tree.isSheet(self.shown[i].node));
+				return;
+			}
+		}
+		for (i64 i = self.sheets.length - 1; i >= 0; i -= 1) {
+			UIKitSheet sheet = self.sheets[i];
+			bool isBack = !sheet.isGone && !host.tree.isSheet(sheet.node);
+			if ((sheet.isGone || isBack) && !self.isShown(sheet)) {
+				self.sheets.removeAt(i);
+				sheet.end();
+				if (isBack) {
+					self.backend?.takeBack(host.tree, sheet.node);
+				}
+			}
+		}
+		for sheet in self.sheets {
+			if (!self.isShown(sheet) && self.isWanted(host, sheet)) {
+				self.show(sheet);
+				return;
+			}
+		}
+	}
+
+	private bool isShown(UIKitSheet sheet) {
+		for each in self.shown {
+			if (each.node == sheet.node) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/// The controller that shows the sheet number `i`.
+	private UIViewController below(i64 i) {
+		return i == 0 ? self.host : self.shown[i - 1].controller;
+	}
+
+	private void show(UIKitSheet sheet) {
+		UIViewController below = self.below(self.shown.length);
+		sheet.prepare();
+		self.shown.push(sheet);
+		self.isMoving = true;
+		UIViewController_presentViewController_animated_completion(below, sheet.controller, true, self.moved);
+		if (UIViewController_presentedViewController(below) == null) {
+			// The window isn't on the display. The next frame tries again.
+			self.shown.pop();
+			self.isMoving = false;
+			return;
+		}
+		self.backend?.giveKeys();
+	}
+
+	/// Takes the sheet number `i` away, and those over it.
+	private void hideFrom(i64 i, bool isAnimated) {
+		UIViewController below = self.below(i);
+		while (self.shown.length > i) {
+			self.shown.pop();
+		}
+		self.isMoving = true;
+		UIViewController_dismissViewControllerAnimated_completion(below, isAnimated, self.moved);
+	}
+
+	/// Goes on after UIKit has moved a sheet.
+	@noThrow private void rest() {
+		self.isMoving = false;
+		self.backend?.giveKeys();
+		self.backend?.askForFrame();
+	}
+
+	/// Follows a person who has pulled the sheet of `node` down. If the app keeps the popover open, the next frame shows it again.
+	@noThrow private void leave(Handle<View> node) {
+		try {
+			i64 i = 0;
+			while (i < self.shown.length && self.shown[i].node != node) {
+				i += 1;
+			}
+			while (self.shown.length > i) {
+				self.shown.pop();
+			}
+		} catch (IError ignored) {}
+		self.backend?.dismiss(node);
+		self.rest();
+	}
+
+	/// Forgets the popover `node`, which has ended.
+	void forget(Handle<View> node) {
+		UIKitSheet? sheet = self.sheetOf(node);
+		if (sheet != null) {
+			sheet.isGone = true;
+		}
+	}
+
+	@closes @noThrow void close() {
+		for sheet in self.sheets {
+			sheet.end();
+		}
+		try {
+			self.sheets.clear();
+			self.shown.clear();
+		} catch (IError ignored) {}
+		self.moved.close();
+	}
+}

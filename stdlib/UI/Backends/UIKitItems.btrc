@@ -1,0 +1,348 @@
+//! UIKitItems: what VoiceOver knows of the items in the lists of a window.
+//!
+//! VoiceOver keeps the element that it reads, and asks it for its words. The cells of a list show other items after a scroll, so an item
+//! has an element of its own, a clear view that goes with it from cell to cell. A cell has the element of its item, and after it the
+//! buttons and other controls that a person uses in it. UIKit asks for them when VoiceOver or another such tool wants to know, so they
+//! cost nothing for those who use none.
+
+import Library.Core.Collections.{Handle, HandleMap};
+import Library.UI.Backends.UIKitControls;
+import Library.UI.ControlCatalog;
+import Library.UI.Inspection;
+import Library.UI.Items.ShownItem;
+import Library.UI.Tree.{ControlHost, Session, ViewTree};
+import Library.UI.UIKit.RawUIKit;
+import Library.UI.View.View;
+
+/// What VoiceOver calls a view with items: "Songs, list".
+const i64 UI_ACCESSIBILITY_LIST = 2;
+
+/// Whether what is below an item of a tree is shown.
+const i64 EXPANDED = 1;
+const i64 COLLAPSED = 2;
+
+/// How many items of a list keep their element. When there are more, those that no cell shows lose it.
+const i64 MOST_ELEMENTS = 256;
+
+/// The cell that shows an item now, or none.
+class ItemPlace {
+	Handle<View> cell = Handle();
+	ItemPlace() {}
+}
+
+/// An item as VoiceOver knows it.
+struct ItemElement {
+	const u64 key;
+	const ItemPlace place;
+	const UIKitItemElement element;
+
+	@noThrow ItemElement(u64 key, ItemPlace place, @closes UIKitItemElement element) {
+		self.key = key;
+		self.place = place;
+		self.element = element;
+	}
+
+	@noThrow void close() {
+		self.element.close();
+	}
+}
+
+/// The cell of a list, after UIKit has asked for what is in it.
+class ItemCell {
+	const Handle<View> list;
+	const UIKitElementsAsked asked;
+	/// The element of the item that it shows, or null as long as nobody has asked for it.
+	ItemElement? shown = null;
+
+	@noThrow ItemCell(Handle<View> list, @closes UIKitElementsAsked asked) {
+		self.list = list;
+		self.asked = asked;
+	}
+
+	@noThrow void close() {
+		self.asked.close();
+	}
+}
+
+class UIKitItems {
+	/// Gives the view of a node.
+	@ui Function<UIView?(Handle<View>)> viewOf = (_node) => null;
+	/// Whose lists they are.
+	@weak UISession? session = null;
+	private HandleMap<View, ItemCell> cells = HandleMap<View, ItemCell>();
+	/// The elements of each list, by the keys of its items.
+	private HandleMap<View, Map<u64, ItemElement>> lists = HandleMap<View, Map<u64, ItemElement>>();
+
+	UIKitItems() {}
+
+	/// The item that `cell` shows, or null when it shows none, or none that can be read now.
+	@noThrow private ShownItem? itemIn(Handle<View> cell) {
+		UISession? session = self.session;
+		try {
+			return session == null || session.isClosed ? null : shownItemOf(session.host, cell);
+		} catch (IError ignored) {
+			return null;
+		}
+	}
+
+	/// Follows `cell` of `list`, which shows another item or something else of the same one. VoiceOver doesn't go along to another item:
+	/// it leaves the cell as if that had left the window.
+	void follow(Handle<View> list, Handle<View> cell) {
+		ItemCell? known = self.cells[cell];
+		if (known == null) {
+			self.listen(list, cell);
+			return;
+		}
+		ItemElement? before = known.shown;
+		if (before == null || self.itemIn(cell).key == before.key) {
+			return;
+		}
+		bool isRead = UIView_accessibilityElementIsFocused(before.element);
+		if (!isRead) {
+			for control in self.controlsIn(cell) {
+				isRead = isRead || UIView_accessibilityElementIsFocused(control);
+			}
+		}
+		self.leave(known);
+		if (isRead) {
+			UIAccessibilityPostNotification(UIAccessibilityLayoutChangedNotification(), self.viewOf(list));
+		}
+	}
+
+	/// Follows `node`, which is new. For VoiceOver a list is one from the start, also without items.
+	void begin(Handle<View> node, UIView view) {
+		UISession? session = self.session;
+		if (session != null && isListOf(session.host, node)) {
+			UIView_setAccessibilityContainerType(view, UI_ACCESSIBILITY_LIST);
+		}
+	}
+
+	private void listen(Handle<View> list, Handle<View> cell) {
+		UIView? view = self.viewOf(cell);
+		if (view == null) {
+			return;
+		}
+		UIKitElementsAsked asked = UIKitElementsAsked(() => {
+			try {
+				return @weak(self)?.elementsIn(cell);
+			} catch (IError ignored) {
+				return null;
+			}
+		});
+		ItemCell made = ItemCell(list, asked);
+		try {
+			UIView_setAccessibilityElementsBlock(view, made.asked);
+			self.cells[cell] = made;
+		} catch (IError error) {
+			made.close();
+			throw error;
+		}
+	}
+
+	/// Takes the element of the item away from the cell that has shown it.
+	private void leave(ItemCell cell) {
+		ItemElement? before = cell.shown;
+		cell.shown = null;
+		if (before != null) {
+			before.place.cell = Handle();
+			UIView_removeFromSuperview(before.element);
+		}
+	}
+
+	/// What VoiceOver finds in `cell`.
+	private NSArray? elementsIn(Handle<View> cell) {
+		ItemCell? known = self.cells[cell];
+		UIView? view = self.viewOf(cell);
+		ShownItem? item = self.itemIn(cell);
+		if (known == null || view == null || item == null) {
+			return null;
+		}
+		NSArray found = NSMutableArray_arrayWithCapacity(1);
+		Vector<UIView> controls = self.controlsIn(cell);
+		if (controls.isEmpty || !self.wordsIn(cell).isEmpty) {
+			ItemElement shown = self.elementFor(known.list, item.key);
+			if (shown.place.cell != cell) {
+				self.leave(known);
+				ItemCell? before = self.cells[shown.place.cell];
+				if (before != null) {
+					self.leave(before);
+				}
+				shown.place.cell = cell;
+				known.shown = shown;
+				UIView_addSubview(view, shown.element);
+			}
+			UIView_setFrame(shown.element, UIView_bounds(view));
+			found = NSArray_arrayByAddingObject(found, shown.element);
+		}
+		for control in controls {
+			found = NSArray_arrayByAddingObject(found, control);
+		}
+		return found;
+	}
+
+	/// The element of the item `key` in `list`, which is the same one as long as the list keeps it.
+	private ItemElement elementFor(Handle<View> list, u64 key) {
+		Map<u64, ItemElement> kept = self.lists[list] || Map<u64, ItemElement>();
+		ItemElement? known = kept[key];
+		if (known != null) {
+			return known;
+		}
+		if (kept.length >= MOST_ELEMENTS) {
+			dropUnseen(kept);
+		}
+		ItemPlace place = ItemPlace();
+		UIKitItemElement element = UIKitItemElement(() => {
+			try {
+				return makeNSString(@weak(self)?.wordsIn(place.cell) || "");
+			} catch (IError ignored) {
+				return null;
+			}
+		}, () => @weak(self)?.traitsOf(place.cell) || 0, () => @weak(self)?.openStateOf(place.cell) || 0, () => @weak(self)?.itemIn(place.cell).isSelected != null);
+		ItemElement made = ItemElement(key, place, element);
+		try {
+			UIView_setIsAccessibilityElement(made.element, true);
+			UIView_setUserInteractionEnabled(made.element, false);
+			kept[key] = made;
+			self.lists[list] = kept;
+		} catch (IError error) {
+			made.close();
+			throw error;
+		}
+		return made;
+	}
+
+	/// An item that can be selected says whether it is. Any other one is a button if a press on it does something, and else a text.
+	@noThrow private u64 traitsOf(Handle<View> cell) {
+		bool? isSelected = self.itemIn(cell).isSelected;
+		if (isSelected != null) {
+			return isSelected ? UIAccessibilityTraitSelected() : 0;
+		}
+		UISession? session = self.session;
+		try {
+			bool isPressed = session != null && !session.isClosed && takesPress(session.host, cell);
+			return isPressed ? UIAccessibilityTraitButton() : UIAccessibilityTraitStaticText();
+		} catch (IError ignored) {
+			return 0;
+		}
+	}
+
+	@noThrow private i64 openStateOf(Handle<View> cell) {
+		bool? isOpen = self.itemIn(cell).isOpen;
+		return isOpen == null ? 0 : isOpen ? EXPANDED : COLLAPSED;
+	}
+
+	/// The texts in `cell` and the names of its pictures, in the order in which they stand there.
+	private string wordsIn(Handle<View> cell) {
+		UISession? session = self.session;
+		Vector<string> words = [];
+		if (session != null && !session.isClosed) {
+			addWords(session.host.tree, cell, words);
+		}
+		return string.join(words, ", ");
+	}
+
+	/// The controls in `cell`, and what else VoiceOver goes to by itself.
+	private Vector<UIView> controlsIn(Handle<View> cell) {
+		Vector<UIView> found = [];
+		UISession? session = self.session;
+		if (session != null && !session.isClosed) {
+			self.addControls(session.host.tree, cell, found);
+		}
+		return found;
+	}
+
+	private void addControls(ViewTree tree, Handle<View> node, Vector<UIView> found) {
+		if (!tree.isVisible(node)) {
+			return;
+		}
+		if (hasOwnElement(tree.kindOf(node))) {
+			UIView? view = self.viewOf(node);
+			if (view != null) {
+				found.push(view);
+			}
+			return;
+		}
+		Handle<View> child = tree.firstChildOf(node);
+		while (tree.isValid(child)) {
+			self.addControls(tree, child, found);
+			child = tree.nextSiblingOf(child);
+		}
+	}
+
+	/// Tells VoiceOver how large `cell` is after a change, if it has asked for its item.
+	void resize(Handle<View> cell) {
+		ItemElement? shown = self.cells[cell].shown;
+		UIView? view = shown != null ? self.viewOf(cell) : null;
+		if (shown != null && view != null) {
+			UIView_setFrame(shown.element, UIView_bounds(view));
+		}
+	}
+
+	/// Ends what is kept for `node`, a cell or a list that ends.
+	void forget(Handle<View> node) {
+		ItemCell? cell = self.cells.remove(node);
+		if (cell != null) {
+			cell.close();
+			self.leave(cell);
+		}
+		Map<u64, ItemElement>? kept = self.lists.remove(node);
+		if (kept != null) {
+			for _key, each in kept {
+				each.close();
+			}
+		}
+	}
+}
+
+/// Whether VoiceOver goes to a node of this `kind` by itself, also in the cell of a list: to use it, or to hear how it changes.
+bool hasOwnElement(ControlKind kind) {
+	return isUsedControl(kind) || kind == ControlKind.ProgressIndicator || kind == ControlKind.LevelIndicator || kind == ControlKind.Viewport || kind == ControlKind.WebView;
+}
+
+/// Whether a press on `node`, or on what is in it, does something. The controls in it have elements of their own.
+bool takesPress(ControlHost host, Handle<View> node) {
+	if (!host.tree.isValid(node) || hasOwnElement(host.tree.kindOf(node))) {
+		return false;
+	}
+	if (host.handlers[node].click != null) {
+		return true;
+	}
+	Handle<View> child = host.tree.firstChildOf(node);
+	while (host.tree.isValid(child)) {
+		if (takesPress(host, child)) {
+			return true;
+		}
+		child = host.tree.nextSiblingOf(child);
+	}
+	return false;
+}
+
+void addWords(ViewTree tree, Handle<View> node, Vector<string> words) {
+	if (!tree.isValid(node) || !tree.isVisible(node) || hasOwnElement(tree.kindOf(node))) {
+		return;
+	}
+	string name = tree.ariaLabelOf(node).trim();
+	string said = name.isEmpty && tree.kindOf(node) == ControlKind.Label ? tree.textOf(node).trim() : name;
+	if (!said.isEmpty) {
+		words.push(said);
+		return;
+	}
+	Handle<View> child = tree.firstChildOf(node);
+	while (tree.isValid(child)) {
+		addWords(tree, child, words);
+		child = tree.nextSiblingOf(child);
+	}
+}
+
+/// Ends the elements of the items that no cell shows.
+void dropUnseen(Map<u64, ItemElement> kept) {
+	Vector<u64> unseen = [];
+	for key, each in kept {
+		if (each.place.cell.isNone) {
+			unseen.push(key);
+		}
+	}
+	for key in unseen {
+		kept.remove(key)?.close();
+	}
+}

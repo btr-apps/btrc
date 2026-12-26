@@ -86,12 +86,15 @@ class PrimeField<N : Number> {
 	private LimbArray<N> square;
 	/// `-p^(-1) mod 2^64`.
 	private u64 inverse;
+	/// Whether this is the prime of P-256, which has a shorter way.
+	private bool isP256;
 
 	PrimeField(LimbArray<N> prime, LimbArray<N> one, LimbArray<N> square, u64 inverse) {
 		self.prime = prime;
 		self.one = one;
 		self.square = square;
 		self.inverse = inverse;
+		self.isP256 = prime.limbs.length == 4 && prime.limbs[0] == 0xffffffffffffffff && prime.limbs[1] == 0xffffffff && prime.limbs[2] == 0 && prime.limbs[3] == 0xffffffff00000001;
 	}
 
 	/// `t` with `top`, 0 or 1, above it, less the prime unless it is below that. It is below twice the prime.
@@ -114,6 +117,9 @@ class PrimeField<N : Number> {
 	///
 	/// Each row adds a multiple of `b` and one of the prime, the second chosen so that the lowest limb becomes zero and drops out.
 	@realtime LimbArray<N> multiply(LimbArray<N> a, LimbArray<N> b) {
+		if (self.isP256) {
+			return self.multiplyP256(a, b);
+		}
 		LimbArray<N> t = LimbArray<N>();
 		u64 top = 0;
 		for (i64 i = 0; i < a.limbs.length; i += 1) {
@@ -134,6 +140,38 @@ class PrimeField<N : Number> {
 			var (last, more) = Limbs.add(sum, top, 0);
 			t.limbs[t.limbs.length - 1] = last;
 			top = over + more;
+		}
+		return self.settled(t, top);
+	}
+
+	/// The same modulo `2^256 - 2^224 + 2^192 + 2^96 - 1`. A row's lowest limb is itself the multiple of the prime that makes it zero, and shifts
+	/// and additions are enough for that multiple.
+	@realtime private LimbArray<N> multiplyP256(LimbArray<N> a, LimbArray<N> b) {
+		LimbArray<N> t = LimbArray<N>();
+		// The prime has four limbs. This tells the compiler that the places below are there.
+		if (t.limbs.length < 4) {
+			return t;
+		}
+		u64 top = 0;
+		for (i64 i = 0; i < a.limbs.length; i += 1) {
+			u64 x = a.limbs[i];
+			var (q, c0) = Limbs.multiplyAdd(x, b.limbs[0], t.limbs[0], 0);
+			var (s1, c1) = Limbs.multiplyAdd(x, b.limbs[1], t.limbs[1], c0);
+			var (s2, c2) = Limbs.multiplyAdd(x, b.limbs[2], t.limbs[2], c1);
+			var (s3, c3) = Limbs.multiplyAdd(x, b.limbs[3], t.limbs[3], c2);
+			var (s4, over) = Limbs.add(top, c3, 0);
+			// q (2^64 - 2^32 + 1), for the two highest limbs
+			var (low, borrow) = Limbs.subtract(q, q << 32, 0);
+			var (high, _) = Limbs.subtract(q, q >> 32, borrow);
+			var (t0, k0) = Limbs.add(s1, q << 32, 0);
+			var (t1, k1) = Limbs.add(s2, q >> 32, k0);
+			var (t2, k2) = Limbs.add(s3, low, k1);
+			var (t3, k3) = Limbs.add(s4, high, k2);
+			t.limbs[0] = t0;
+			t.limbs[1] = t1;
+			t.limbs[2] = t2;
+			t.limbs[3] = t3;
+			top = over + k3;
 		}
 		return self.settled(t, top);
 	}

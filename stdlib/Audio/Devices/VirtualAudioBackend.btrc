@@ -1,18 +1,19 @@
 //! VirtualAudioBackend: audio devices in memory, for tests. Time passes only when the test says so.
 //!
 //! Every device has its own clock, which may run a little fast or slow like a real one's, and can be plugged in, unplugged
-//! and made the default while streams play.
+//! and made the default while streams play. Any thread can use the backend, so a test keeps it while an `AudioEngine` has it.
 
 import Library.Audio.Devices.AudioDevice;
+import Library.Audio.Devices.AudioSystemEvents;
 import Library.Audio.Devices.DeviceBackend;
-import Library.Core.Concurrency.Slot;
+import Library.Core.Concurrency.{Mutex, Slot};
 
 /// A device in memory and what it played.
 class VirtualDevice {
 	AudioDevice device;
 	/// How fast its clock runs: 1.0001 is a ten thousandth too fast.
 	f64 speed;
-	Function<f32(i64, f64)>? sound = null;
+	@send Function<f32(i64, f64)>? sound = null;
 	/// The samples that each output channel played since the backend was made: the sum of all streams.
 	Vector<Vector<f32>> played = [];
 	bool isPluggedIn = true;
@@ -36,18 +37,19 @@ class VirtualDevice {
 
 /// The audio thread of a virtual device: it calls back when the backend's time has come.
 class VirtualThread {
+	const i64 number;
 	VirtualDevice device;
 	DeviceFormat format;
 	/// What it calls, from a start to the next stop.
 	const Slot<DeviceCallback> callback = Slot<DeviceCallback>();
 	bool isRunning = false;
-	bool isClosed = false;
 	/// When the next block is due, in seconds.
 	f64 due = 0.0;
 	/// Seconds between two frames.
 	f64 frameSeconds;
 
-	VirtualThread(VirtualDevice device, DeviceFormat format) {
+	VirtualThread(i64 number, VirtualDevice device, DeviceFormat format) {
+		self.number = number;
 		self.device = device;
 		self.format = format;
 		self.frameSeconds = 1.0 / (format.sampleRate * device.speed);
@@ -61,7 +63,7 @@ class VirtualThread {
 		}
 		i64 frames = self.format.bufferFrames;
 		f64 seconds = f64(frames) * self.frameSeconds;
-		Function<f32(i64, f64)>? sound = self.device.sound;
+		@send Function<f32(i64, f64)>? sound = self.device.sound;
 		i64 inputs = self.format.inputChannels;
 		for (i64 i = 0; i < frames * inputs; i += 1) {
 			callback.input[i] = sound == null ? 0.0 : sound(i % inputs, self.due - seconds + f64(i / inputs) * self.frameSeconds);
@@ -86,37 +88,40 @@ class VirtualThread {
 
 /// A stream on a virtual device.
 class VirtualStream extends DeviceStream {
-	VirtualAudioBackend backend;
-	VirtualThread thread;
+	const Mutex<VirtualDevices> devices;
+	/// The number of its thread.
+	const i64 thread;
 
-	VirtualStream(VirtualAudioBackend backend, VirtualThread thread) {
-		super(thread.format);
-		self.backend = backend;
+	VirtualStream(Mutex<VirtualDevices> devices, i64 thread, DeviceFormat format) {
+		super(format);
+		self.devices = devices;
 		self.thread = thread;
 	}
 
-	override bool deviceIsLost() {
-		return !self.thread.device.isPluggedIn;
+	@send override bool deviceIsLost() {
+		return self.devices.lock().value.isLost(self.thread);
 	}
 
 	override void letRun(i64 nanoseconds) {
-		self.backend.run(f64(nanoseconds) / 1000000000.0);
+		self.devices.lock().value.run(f64(nanoseconds) / 1000000000.0);
 	}
 
 	public override void start(@exclusive DeviceCallback callback) {
-		self.thread.callback.put(callback);
-		self.thread.isRunning = true;
-		self.thread.due = self.backend.now + f64(self.format.bufferFrames) * self.thread.frameSeconds;
+		self.devices.lock().value.start(self.thread, callback);
 	}
 
-	@exclusive @noThrow public override DeviceCallback? stop() {
-		self.thread.isRunning = false;
-		return self.thread.callback.take();
+	@exclusive @noThrow @send public override DeviceCallback? stop() {
+		try {
+			return self.devices.lock().value.stop(self.thread);
+		} catch (IError neverComes) {
+			return null;
+		}
 	}
 
-	@closes @noThrow public override void close() {
-		self.thread.isRunning = false;
-		self.thread.isClosed = true;
+	@closes @noThrow @send public override void close() {
+		try {
+			self.devices.lock().value.close(self.thread);
+		} catch (IError neverComes) {}
 	}
 }
 
@@ -125,35 +130,30 @@ i64 virtualNanoseconds(f64 seconds) {
 	return i64((seconds + 1.0) * 1000000000.0);
 }
 
-/// Devices that a test makes up.
-public class VirtualAudioBackend implements IAudioDeviceBackend {
-	public const AudioBackendKind kind = AudioBackendKind.Virtual;
+/// All virtual devices of a backend and the threads of their streams, which one thread uses at a time.
+class VirtualDevices {
 	Vector<VirtualDevice> known = [];
 	Vector<VirtualThread> threads = [];
+	i64 threadCount = 0;
 	f64 now = 0.0;
 	i64 version = 0;
+	MicrophoneAccess access = MicrophoneAccess.Allowed;
+	/// Who waits for the user's answer.
+	Vector<@realtime @send Function<void(MicrophoneAccess)>> waiting = [];
 
-	public VirtualAudioBackend() {}
+	VirtualDevices() {}
 
-	/// A backend with one device, which is the default for both directions.
-	public static VirtualAudioBackend simple(f64 sampleRate, i64 bufferFrames, i64 inputs = 2, i64 outputs = 2) {
-		VirtualAudioBackend backend = VirtualAudioBackend();
-		backend.plugIn(VirtualAudioBackend.device("virtual", sampleRate, bufferFrames, inputs, outputs, true));
-		return backend;
+	void decide(MicrophoneAccess access) {
+		self.access = access;
+		if (access == MicrophoneAccess.Allowed || access == MicrophoneAccess.Refused) {
+			for answered in self.waiting {
+				answered(access);
+			}
+			self.waiting.clear();
+		}
 	}
 
-	/// Describes a device that runs at one rate and takes any buffer size up to eight times its own.
-	public static AudioDevice device(string id, f64 sampleRate, i64 bufferFrames, i64 inputs, i64 outputs, bool isDefault = false) {
-		Vector<f64> rates = [sampleRate];
-		AudioDeviceChannels none = AudioDeviceChannels.none();
-		return AudioDevice(id, f"Virtual {id}", inputs == 0 ? none : AudioDeviceChannels(AudioDeviceChannels.numbered(inputs), rates, sampleRate, bufferFrames, 1, bufferFrames * 8, isDefault), outputs == 0 ? none : AudioDeviceChannels(AudioDeviceChannels.numbered(outputs), rates, sampleRate, bufferFrames, 1, bufferFrames * 8, isDefault));
-	}
-
-	public string name { get => "Virtual"; }
-
-	/// Adds a device, or brings back one that was unplugged, with its sound and what it played. Its clock runs at `speed`
-	/// times the right one.
-	public void plugIn(AudioDevice device, f64 speed = 1.0) {
+	void plugIn(AudioDevice device, f64 speed) {
 		self.version += 1;
 		if (device.inputs.isDefault) {
 			self.clearDefault(true);
@@ -172,15 +172,13 @@ public class VirtualAudioBackend implements IAudioDeviceBackend {
 		self.known.push(added);
 	}
 
-	/// Pulls the plug of a device. Its streams are lost.
-	public void unplug(string id) {
+	void unplug(string id) {
 		VirtualDevice device = self.require(id);
 		device.isPluggedIn = false;
 		self.version += 1;
 	}
 
-	/// Makes a device the default for one direction.
-	public void setDefault(string id, bool isInput) {
+	void setDefault(string id, bool isInput) {
 		VirtualDevice device = self.require(id);
 		self.clearDefault(isInput);
 		device.setDefault(isInput, true);
@@ -193,19 +191,26 @@ public class VirtualAudioBackend implements IAudioDeviceBackend {
 		}
 	}
 
-	/// Sets what the inputs of a device hear: the sample of a channel at a number of seconds.
-	public void setSound(string id, Function<f32(i64, f64)> sound) {
-		self.require(id).sound = sound;
+	VirtualDevice require(string id) {
+		for device in self.known {
+			if (device.device.id == id && device.isPluggedIn) {
+				return device;
+			}
+		}
+		throw InvalidArgumentError(f"there is no virtual device '{id}'");
 	}
 
-	/// What one output channel of a device played since the backend was made, silence included. Its rate is the one of the
-	/// streams that played it.
-	public Vector<f32> played(string id, i64 channel) {
-		return self.require(id).played[channel];
+	void addGap(string id) {
+		for thread in self.threads {
+			DeviceCallback? callback = thread.device.device.id == id ? thread.callback.take() : null;
+			if (callback != null) {
+				callback.miss();
+				thread.callback.put(callback);
+			}
+		}
 	}
 
-	/// Lets this many seconds pass: each device calls back whenever its clock says so.
-	public void run(f64 seconds) {
+	void run(f64 seconds) {
 		f64 end = self.now + seconds;
 		while (true) {
 			VirtualThread? next = null;
@@ -223,44 +228,175 @@ public class VirtualAudioBackend implements IAudioDeviceBackend {
 		self.now = end;
 	}
 
-	private VirtualDevice require(string id) {
-		for device in self.known {
-			if (device.device.id == id && device.isPluggedIn) {
-				return device;
-			}
-		}
-		throw InvalidArgumentError(f"there is no virtual device '{id}'");
-	}
-
-	public Vector<AudioDevice> devices() {
+	/// A list of its own of the devices that are plugged in.
+	@exclusive Vector<AudioDevice> listed() {
 		Vector<AudioDevice> devices = [];
 		for device in self.known {
 			if (device.isPluggedIn) {
-				devices.push(device.device);
+				devices.push(device.device.copy());
 			}
 		}
 		return devices;
 	}
 
-	public i64 deviceVersion() {
-		return self.version;
+	/// The number of a new thread for the device `id`.
+	i64 open(string id, DeviceFormat format) {
+		self.threadCount += 1;
+		self.threads.push(VirtualThread(self.threadCount, self.require(id), format));
+		return self.threadCount;
 	}
 
-	public bool runsTogether(DeviceRequest request) {
+	@noThrow private VirtualThread? find(i64 number) {
+		for thread in self.threads {
+			if (thread.number == number) {
+				return thread;
+			}
+		}
+		return null;
+	}
+
+	bool isLost(i64 number) {
+		VirtualThread? thread = self.find(number);
+		return thread == null || !thread.device.isPluggedIn;
+	}
+
+	void start(i64 number, @exclusive DeviceCallback callback) {
+		VirtualThread? thread = self.find(number);
+		if (thread != null) {
+			thread.callback.put(callback);
+			thread.isRunning = true;
+			thread.due = self.now + f64(thread.format.bufferFrames) * thread.frameSeconds;
+		}
+	}
+
+	@exclusive @noThrow DeviceCallback? stop(i64 number) {
+		VirtualThread? thread = self.find(number);
+		if (thread == null) {
+			return null;
+		}
+		thread.isRunning = false;
+		return thread.callback.take();
+	}
+
+	void close(i64 number) {
+		self.threads.removeWhere((thread) => thread.number == number);
+	}
+}
+
+/// Devices that a test makes up.
+public class VirtualAudioBackend implements IAudioDeviceBackend, IAudioSystemEvents, IMicrophoneAccess {
+	private const Mutex<VirtualDevices> all = Mutex<VirtualDevices>(VirtualDevices());
+	private const AudioSystemNews news = AudioSystemNews();
+
+	public VirtualAudioBackend() {}
+
+	/// A backend with one device, which is the default for both directions.
+	public static VirtualAudioBackend simple(f64 sampleRate, i64 bufferFrames, i64 inputs = 2, i64 outputs = 2) {
+		VirtualAudioBackend backend = VirtualAudioBackend();
+		backend.plugIn(VirtualAudioBackend.device("virtual", sampleRate, bufferFrames, inputs, outputs, true));
+		return backend;
+	}
+
+	/// Describes a device that runs at one rate and takes any buffer size up to eight times its own.
+	public static AudioDevice device(string id, f64 sampleRate, i64 bufferFrames, i64 inputs, i64 outputs, bool isDefault = false) {
+		Vector<f64> rates = [sampleRate];
+		AudioDeviceChannels none = AudioDeviceChannels.none();
+		return AudioDevice(id, f"Virtual {id}", inputs == 0 ? none : AudioDeviceChannels(AudioDeviceChannels.numbered(inputs), rates, sampleRate, bufferFrames, 1, bufferFrames * 8, isDefault), outputs == 0 ? none : AudioDeviceChannels(AudioDeviceChannels.numbered(outputs), rates, sampleRate, bufferFrames, 1, bufferFrames * 8, isDefault));
+	}
+
+	@realtime @send public AudioBackendKind kind { get => AudioBackendKind.Virtual; }
+
+	@send public string name { get => "Virtual"; }
+
+	/// Adds a device, or brings back one that was unplugged, with its sound and what it played. Its clock runs at `speed`
+	/// times the right one.
+	@send public void plugIn(AudioDevice device, f64 speed = 1.0) {
+		self.all.lock().value.plugIn(device.copy(), speed);
+		self.news.tell(AudioSystemEvent.Devices);
+	}
+
+	/// Pulls the plug of a device. Its streams are lost.
+	@send public void unplug(string id) {
+		self.all.lock().value.unplug(id);
+		self.news.tell(AudioSystemEvent.Devices);
+	}
+
+	/// Makes a device the default for one direction.
+	@send public void setDefault(string id, bool isInput) {
+		self.all.lock().value.setDefault(id, isInput);
+		self.news.tell(AudioSystemEvent.Devices);
+	}
+
+	/// Says what a system would say, such as that a call has the sound. A device that comes or goes is told without this.
+	@send public void tell(AudioSystemEvent event) {
+		self.news.tell(event);
+	}
+
+	@send public void listen(@send Function<void(AudioSystemEvent)> told) {
+		self.news.listen(told);
+	}
+
+	@realtime @send public bool isListening { get => true; }
+
+	/// Sets what the inputs of a device hear: the sample of a channel at a number of seconds.
+	@send public void setSound(string id, @send Function<f32(i64, f64)> sound) {
+		self.all.lock().value.require(id).sound = sound;
+	}
+
+	/// What one output channel of a device has played since the backend was made, silence included. Its rate is the one of the
+	/// streams that played it.
+	@send @exclusive public Vector<f32> played(string id, i64 channel) {
+		return self.all.lock().value.require(id).played[channel].clone();
+	}
+
+	/// Says that a block of each stream that runs on a device came too late.
+	@send public void addGap(string id) {
+		self.all.lock().value.addGap(id);
+	}
+
+	/// Lets this many seconds pass: each device calls back whenever its clock says so.
+	@send public void run(f64 seconds) {
+		self.all.lock().value.run(seconds);
+	}
+
+	@send @exclusive public Vector<AudioDevice> devices() {
+		return self.all.lock().value.listed();
+	}
+
+	/// What the user of the virtual computer has decided about recording. It's `Allowed` unless a test says something else.
+	@send public MicrophoneAccess microphoneAccess { get => self.all.lock().value.access; }
+
+	/// Decides for the user. After `Undecided`, a stream with an input has the user asked, and this is the answer.
+	@send public void setMicrophoneAccess(MicrophoneAccess access) {
+		self.all.lock().value.decide(access);
+	}
+
+	/// Notes who wants the answer. `setMicrophoneAccess` gives it.
+	@send public void askForMicrophone(@realtime @send Function<void(MicrophoneAccess)> answered) {
+		self.all.lock().value.waiting.push(answered);
+	}
+
+	/// How many wait for the user's answer.
+	@send public i64 questions { get => self.all.lock().value.waiting.length; }
+
+	@send public i64 deviceVersion() {
+		return self.all.lock().value.version;
+	}
+
+	@send public bool runsTogether(DeviceRequest request) {
 		AudioDevice? output = request.output;
 		AudioDevice? input = request.input;
 		return output != null && input != null && output.id == input.id && output.outputs.sampleRate == request.sampleRate && input.inputs.sampleRate == request.sampleRate;
 	}
 
 	/// The output takes any rate, as if a system converted it; an input runs at its own.
-	public DeviceStream open(DeviceRequest request) {
+	@send public DeviceStream open(DeviceRequest request) {
 		AudioDevice? output = request.output;
 		AudioDevice? input = request.input;
 		AudioDevice? chosen = output || input;
 		if (chosen == null) {
 			throw InvalidArgumentError("a stream needs an output, an input or both");
 		}
-		VirtualDevice device = self.require(chosen.id);
 		f64 deviceRate = chosen.channels(output == null).sampleRate;
 		f64 rate = output == null ? deviceRate : request.sampleRate;
 		if (request.exclusive && deviceRate != request.sampleRate) {
@@ -268,9 +404,6 @@ public class VirtualAudioBackend implements IAudioDeviceBackend {
 		}
 		i64 frames = request.bufferFrames > 0 ? request.bufferFrames : i64(Math.ceil(f64(chosen.channels(output == null).bufferFrames) * rate / deviceRate));
 		DeviceFormat format = DeviceFormat(rate, deviceRate, input == null ? 0 : input.inputs.count, output == null ? 0 : output.outputs.count, frames, frames, input == null ? 0 : frames, output == null ? 0 : frames);
-		self.threads.removeWhere((thread) => thread.isClosed);
-		VirtualThread thread = VirtualThread(device, format);
-		self.threads.push(thread);
-		return VirtualStream(self, thread);
+		return VirtualStream(self.all, self.all.lock().value.open(chosen.id, format), format);
 	}
 }

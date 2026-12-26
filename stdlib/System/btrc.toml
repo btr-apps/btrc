@@ -56,6 +56,8 @@ modules = [
 	{ module = "Library.System.ExecutablePathBackend", os = ["linux", "android"], file = "ExecutablePathLinux.btrc" },
 	{ module = "Library.System.ExecutablePathBackend", os = ["windows"], file = "ExecutablePathWindows.btrc" },
 	{ module = "Library.System.ExecutablePathBackend", os = ["web"], file = "ExecutablePathWeb.btrc" },
+	{ module = "Library.System.ProgramEndCall", os = ["macos", "ios", "ipados", "linux", "android", "windows"], file = "ProgramEndNative.btrc" },
+	{ module = "Library.System.ProgramEndCall", os = ["web"], file = "ProgramEndWeb.btrc" },
 	{ module = "Library.System.PowerBackend", os = ["macos"], file = "PowerMac.btrc" },
 	{ module = "Library.System.PowerBackend", os = ["ios", "ipados"], file = "PowerAppleMobile.btrc" },
 	{ module = "Library.System.PowerBackend", os = ["linux", "android"], file = "PowerLinux.btrc" },
@@ -121,6 +123,20 @@ status = "none"
 [native.bindings.overrides.task_info.parameters]
 arg2 = "handle:mach_task_basic_info_data_t"
 arg3 = "inout"
+
+# C calls it when the program ends, on the thread that ends it.
+[[native.bindings]]
+module = "Library.System.RawProgramEnd"
+os = ["macos", "ios", "ipados", "linux", "android", "windows"]
+sdk-header = ["stdlib.h"]
+
+[[native.bindings.callbacks]]
+name = "EndingFunction"
+thread = "worker"
+contextless = true
+c-result = "void"
+params = []
+calls = [{ name = "callAtExit", symbol = "atexit", fn = "arg0" }]
 
 # What names a process and never a later one with the same number. macOS can send a signal by it since 14.2, so a program looks for that
 # function when it runs. `dlopen` without a path opens nothing: it gives what this program has loaded, in which `dlsym` looks.

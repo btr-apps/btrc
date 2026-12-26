@@ -1,0 +1,34 @@
+//! UIKitCapture: draws a window of UIKit into a `FrameBuffer`, with Liquid Glass and all else that the system draws itself.
+
+import Library.Geometry.Rect;
+import Library.UI.Backends.UIKitControls;
+import Library.UI.FrameBuffer;
+import Library.UI.UIKit.RawUIKit;
+
+const u32 CG_ALPHA_PREMULTIPLIED_LAST = 1;
+
+/// Draws `view`, which is `size` points large, with `scale` pixels for each into `into`.
+void captureView(UIView view, Size size, f64 scale, FrameBuffer into) {
+	if (size.width < 1.0 || size.height < 1.0) {
+		throw StateError("a window without a size has no picture");
+	}
+	i64 width = i64(Math.clamp(Math.ceil(size.width * scale), 1.0, UI_MAX_SURFACE_DIM));
+	i64 height = i64(Math.clamp(Math.ceil(size.height * scale), 1.0, UI_MAX_SURFACE_DIM));
+	into.resize(width, height, scale);
+	// The context writes here until it's flushed, so the memory is kept for as long.
+	MemoryRange<u8> pixels = into.surface.bytes;
+	CGContext? context = CGBitmapContextCreate(pixels, width, height, RGBA_BITS_PER_COMPONENT, into.surface.strideBytes, CGColorSpaceCreateDeviceRGB(), CG_ALPHA_PREMULTIPLIED_LAST);
+	if (context == null) {
+		throw PlatformError("CGBitmapContextCreate", -1);
+	}
+	// The y of a view goes down, and a bitmap's goes up.
+	CGContextTranslateCTM(context, 0.0, f64(height));
+	CGContextScaleCTM(context, scale, -scale);
+	UIGraphicsPushContext(context);
+	try {
+		UIView_drawViewHierarchyInRect_afterScreenUpdates(view, CGRect(CGPoint(0.0, 0.0), CGSize(size.width, size.height)), true);
+	} finally {
+		UIGraphicsPopContext();
+	}
+	CGContextFlush(context);
+}
