@@ -63,12 +63,21 @@ public string readWideText(Function<u32(MemoryRange<u16>)> write) {
 
 /// The text of `wide` up to its first NUL, or all of it.
 @send public string wideToUTF8(const MemoryRange<u16> wide) {
-	ByteWriter out = ByteWriter(wide.length);
+	MemoryRange<u8> bytes = wideToBytes(wide);
+	return string.fromSystemBytes(bytes, bytes.length);
+}
+
+/// The text of `wide` up to its first NUL, or all of it, in UTF-8. The only copy that this makes is what it returns.
+@send public MemoryRange<u8> wideToBytes(const MemoryRange<u16> wide) {
+	i64 end = wide.indexOf(0);
+	i64 length = end < 0 ? wide.length : end;
+	// No unit needs more than three bytes, so the writer never takes more memory.
+	ByteWriter out = ByteWriter(3 * length);
 	i64 i = 0;
-	while (i < wide.length && wide[i] != 0) {
+	while (i < length) {
 		i32 char = i32(wide[i]);
 		i += 1;
-		if (char >= 0xD800 && char < 0xDC00 && i < wide.length && wide[i] >= 0xDC00 && wide[i] <= 0xDFFF) {
+		if (char >= 0xD800 && char < 0xDC00 && i < length && wide[i] >= 0xDC00 && wide[i] <= 0xDFFF) {
 			char = 0x10000 + ((char - 0xD800) << 10) + (i32(wide[i]) - 0xDC00);
 			i += 1;
 		}
@@ -88,6 +97,5 @@ public string readWideText(Function<u32(MemoryRange<u16>)> write) {
 			out.writeU8(u8(0x80 | (char & 0x3F)));
 		}
 	}
-	MemoryRange<u8> bytes = out.toMemoryRange();
-	return string.fromSystemBytes(bytes, bytes.length);
+	return out.take();
 }
