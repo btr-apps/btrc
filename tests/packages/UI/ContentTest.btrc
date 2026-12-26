@@ -1,0 +1,126 @@
+//! A command that takes a content: from a drop, from a menu, and from a program.
+
+import Library.Commands.{Command, CommandRun, Commands, Content};
+import Library.Core.Data.JSON;
+import Library.Core.Reactive.{Background, StateList};
+import Library.System.{Directory, File, Path, PickedFile};
+import Library.Testing.Test;
+
+string namesOf(StateList<string> songs) {
+	Vector<string> names = [];
+	for (i64 index = 0; index < songs.length; index += 1) {
+		names.push(songs[index]);
+	}
+	return string.join(names, " ");
+}
+
+/// Commands that take pictures, a text, and songs that change their places.
+class Shelf {
+	const Commands commands = Commands();
+	const StateList<string> songs = StateList<string>(["Lake", "River", "Sea"]);
+	const Command add;
+	const Command note;
+	const Command move;
+
+	Shelf() {
+		StateList<string> songs = self.songs;
+		Commands commands = self.commands;
+		self.add = commands.receive("photos.add", "Add Photos", [ContentType.files([".png", ".jpg"])], (given) => {
+			Console.print(f"adds {string.join(given.files.map<string>((file) => file.name), ", ")} at {given.index || -1}");
+			commands.record(() => { Console.print("takes them away"); }, () => { Console.print("adds them again"); });
+		}, menu = "File");
+		self.note = commands.receive("note.add", "Add a Note", [ContentType.text(), ContentType.files([".txt"], several = false)], (given) => {
+			Console.print(given.files.isEmpty ? f"notes {given.text}" : f"notes the file {given.files[0].name}");
+		});
+		self.move = commands.receive("songs.move", "Move Songs", [ContentType.items<string>()], (given) => {
+			songs.move(given.items<string>(), given.index || songs.length);
+			Console.print(f"{namesOf(songs)}, copy {given.isCopy}");
+		});
+	}
+}
+
+/// The text of the error that `body` throws, or nothing.
+string failure(Function<void()> body) {
+	try {
+		body();
+	} catch (IError error) {
+		return error.message();
+	}
+	return "nothing";
+}
+
+PickedFile fileAt(string path) {
+	return factsOf(path).file();
+}
+
+@test void whatIsDroppedGoesToTheCommandAsFarAsItTakesIt() {
+	Test.prints([
+		"adds a.png, b.jpg at 2", "true", "false", "false", "takes them away", "adds them again",
+		"notes hello", "notes the file c.txt", "takes 2 files false, one true, a text true, songs false",
+	]);
+	Shelf shelf = Shelf();
+	Commands commands = shelf.commands;
+	Content mixed = Content.ofFiles([fileAt("a.png"), fileAt("c.txt"), fileAt("b.jpg")]);
+	Console.print(commands.give("photos.add", mixed, ContentPlace(2)));
+	Console.print(commands.give("photos.add", Content.ofFiles([fileAt("c.txt")])));
+	Console.print(commands.give("photos.add", Content.ofText("hello")));
+	commands.undo();
+	commands.redo();
+	commands.give("note.add", Content.ofText("hello"));
+	commands.give("note.add", Content.ofFiles([fileAt("c.txt")]));
+	ContentOffer two = ContentOffer(2, ["txt"]);
+	ContentOffer song = ContentOffer.of(Content.ofItem<string>(shelf.songs.keyAt(0)));
+	Console.print(f"takes 2 files {commands.takes("note.add", two)}, one {commands.takes("note.add", ContentOffer(1, ["txt"]))}, a text {commands.takes("note.add", ContentOffer(hasText = true))}, songs {commands.takes("note.add", song)}");
+}
+
+@test void songsThatChangePlacesAreOneStepAndCanBeCopied() {
+	Test.prints(["River Sea Lake, copy false", "true", "Sea River Lake, copy true", "true"]);
+	Shelf shelf = Shelf();
+	Console.print(shelf.commands.give("songs.move", Content.ofItem<string>(shelf.songs.keyAt(0)), ContentPlace(3)));
+	Console.print(shelf.commands.give("songs.move", Content.ofItem<string>(shelf.songs.keyAt(1)), ContentPlace(0, isCopy = true)));
+}
+
+@test void aMenuAsksForTheFilesOfTheCommand() {
+	Test.prints(["asks 'Add Photos' for png jpg, folders false, several true", "adds a.png at -1", "asks 'Add a Note' for txt, folders false, several false"]);
+	Shelf shelf = Shelf();
+	shelf.commands.askFiles = (title, endings, isSeveral, isFolders, chosen) => {
+		Console.print(f"asks '{title}' for {string.join(endings, " ")}, folders {isFolders}, several {isSeveral}");
+		return Run.start<bool>(() => true, (_done) => {
+			chosen(title == "Add Photos" ? [fileAt("a.png")] : []);
+		});
+	};
+	shelf.commands.press("photos.add");
+	shelf.commands.waitForRuns();
+	shelf.commands.press("note.add");
+	shelf.commands.waitForRuns();
+}
+
+@test void aProgramGivesPathsATextOrKeys() {
+	Test.prints([
+		"'photos.add' needs 'files'", "'c.png' isn't a whole path from the root of the disk", "there is nothing there",
+		"adds new.png at 1", "'photos.add' takes no files of this kind", "notes hello", "'note.add' needs 'text' or 'files'",
+		"Lake Sea River, copy false", "'items' must be a list of whole numbers",
+	]);
+	Shelf shelf = Shelf();
+	Commands commands = shelf.commands;
+	string folder = Directory.current();
+	string picture = Path.join(folder, "new.png");
+	string text = Path.join(folder, "new.txt");
+	File.writeText(picture, "not really");
+	File.writeText(text, "words");
+	Console.print(failure(() => { commands.execute("photos.add"); }));
+	Console.print(failure(() => { commands.execute("photos.add", {"files": JSONValue.List([JSONValue.Text("c.png")])}); }));
+	for path in [Path.join(folder, "none.png"), picture, text] {
+		CommandRun run = commands.start("photos.add", {"files": JSONValue.List([JSONValue.Text(path)]), "index": JSONValue.Int(1)});
+		commands.waitForRuns();
+		if (run.error != "") {
+			Console.print(run.error.startsWith("there is nothing at") ? "there is nothing there" : run.error);
+		}
+	}
+	File.remove(picture);
+	File.remove(text);
+	commands.execute("note.add", {"text": JSONValue.Text("hello")});
+	Console.print(failure(() => { commands.execute("note.add"); }));
+	commands.execute("songs.move", {"items": JSONValue.List([JSONValue.Int(i64(shelf.songs.keyAt(1).bits))]), "index": JSONValue.Int(3)});
+	Console.print(failure(() => { commands.execute("songs.move", {"items": JSONValue.List([JSONValue.Text("one")])}); }));
+}
