@@ -154,7 +154,7 @@ class TLSWireCodec {
 		for label in mine {
 			MemoryRange<u8> bytes = label.toBytes();
 			for other in theirs {
-				if (ConstantTime.equals(bytes, other)) {
+				if (bytes == other) {
 					return label;
 				}
 			}

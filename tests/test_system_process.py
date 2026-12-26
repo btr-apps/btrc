@@ -802,9 +802,20 @@ class TestSystemProcess(unittest.TestCase):
         for name in ("NUL", "sub/NUL", "aux.txt", "COM1", "com9.log", "LPT\u00b9", "CONIN$", "ab:c", "a/b:stream", "a.", "a /b"):
             with self.subTest(name):
                 self.assertEqual(self.run_tool("isSafe", name), "false")
-        for name in ("a/b.txt", "COM10", "nulls", "console", "a.b/.c", "./a", "a/../b"):
+        for name in ("a/b.txt", "COM10", "nulls", "console", "a.b/.c", "./a", "a..b", "..a/b"):
             with self.subTest(name):
                 self.assertEqual(self.run_tool("isSafe", name), "true")
+
+    def test_a_name_with_two_dots_can_lead_out_through_a_link(self):
+        outside, inside = self.dir / "outside", self.dir / "archive"
+        (outside / "folder").mkdir(parents=True)
+        inside.mkdir()
+        (outside / "secret").write_text("theirs")
+        (inside / "a").symlink_to(outside / "folder")
+        self.assertEqual((inside / "a/../secret").read_text(), "theirs")
+        for name in ("a/../secret", "a/..", "..", "../a", "a/b/../../c", "./a/../b", "a/./../b"):
+            with self.subTest(name):
+                self.assertEqual(self.run_tool("isSafe", name), "false")
 
 
 if __name__ == "__main__":
