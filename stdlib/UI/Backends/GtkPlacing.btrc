@@ -98,6 +98,9 @@ class PlacedBox {
 		return child;
 	}
 
+	/// What is in it, with what is in front last.
+	Vector<GtkObject> widgets { get => self.children.map<GtkObject>((child) => child.widget); }
+
 	void remove(PlacedChild child) {
 		for (i64 i = 0; i < self.children.length; i += 1) {
 			if (self.children[i] === child) {

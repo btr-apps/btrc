@@ -32,7 +32,7 @@ const u64 LOOK_BITS = PROP_BIT_BACKGROUND | PROP_BIT_CORNER_RADIUS | PROP_BIT_BO
 public class GtkBackend implements IUIBackend, IFrameCapture {
 	private HandleMap<View, NodePeer> peers = HandleMap<View, NodePeer>();
 	private HandleMap<View, NodePlace> places = HandleMap<View, NodePlace>();
-	/// The node of each control's widget, by the widget's address.
+	/// The node of each widget, by the widget's address.
 	private const Map<u64, Handle<View>> nodes = Map<u64, Handle<View>>();
 	private GtkWindow? window = null;
 	private GtkInput? input = null;
@@ -294,7 +294,7 @@ public class GtkBackend implements IUIBackend, IFrameCapture {
 		NodePeer? peer = self.peers[parent];
 		ScrollPeer? scroll = peer.scroll;
 		if (scroll != null) {
-			return Point(rect.x - (scroll.across.shown - scroll.across.document), rect.y - (scroll.down.shown - scroll.down.document));
+			return Point(rect.x - (scroll.across.shown - scroll.across.start), rect.y - (scroll.down.shown - scroll.down.start));
 		}
 		SidebarPeer? sidebar = peer.sidebar;
 		return Point(sidebar == null || sidebar.sidebar == node ? rect.x : rect.x + sidebar.shownWidth, rect.y);
@@ -358,7 +358,7 @@ public class GtkBackend implements IUIBackend, IFrameCapture {
 		while (at != null) {
 			// A field has the keys in a widget of its own.
 			Handle<View>? node = self.nodes[at.rawAddress()];
-			if (node != null) {
+			if (node != null && self.isControl(node)) {
 				return node;
 			}
 			at = gtk_widget_get_parent(at);
@@ -533,6 +533,7 @@ public class GtkBackend implements IUIBackend, IFrameCapture {
 		NodePeer peer = NodePeer.of(kind, window != null && !window.isClosed ? window.root : null, self.themeMode, self.placing);
 		self.peers[handle] = peer;
 		self.places[handle] = NodePlace(Handle(), null, null, null);
+		self.nodes[peer.widget.rawAddress()] = handle;
 		if (kind == ControlKind.Window) {
 			self.windowNode = handle;
 		} else if (kind == ControlKind.Viewport) {
@@ -547,7 +548,6 @@ public class GtkBackend implements IUIBackend, IFrameCapture {
 		if (!isGtkControl(kind)) {
 			return;
 		}
-		self.nodes[peer.widget.rawAddress()] = handle;
 		string? signal = peer.segments != null ? peer.segments.signal : signalOf(kind);
 		if (signal != null) {
 			self.hearUse(peer, handle, peer.widget, signal);
@@ -675,15 +675,17 @@ public class GtkBackend implements IUIBackend, IFrameCapture {
 		self.placeAgain(parent);
 	}
 
+	/// The nodes in `parent`, with what is in front last. The boxes know them before the backend has a session.
 	private Vector<Handle<View>> childrenOf(Handle<View> parent) {
 		Vector<Handle<View>> children = [];
-		ControlHost? host = self.eventHost;
-		if (host != null && host.tree.isValid(parent)) {
-			// In their order, which says what is in front.
-			Handle<View> child = host.tree.firstChildOf(parent);
-			while (!child.isNone) {
-				children.push(child);
-				child = host.tree.nextSiblingOf(child);
+		NodePeer? peer = self.peers[parent];
+		SidebarPeer? sidebar = peer.sidebar;
+		for box in [sidebar == null ? peer.box : sidebar.side, sidebar.rest] {
+			for widget in box.widgets || Vector<GtkObject>() {
+				Handle<View>? child = self.nodes[widget.rawAddress()];
+				if (child != null) {
+					children.push(child);
+				}
 			}
 		}
 		return children;
