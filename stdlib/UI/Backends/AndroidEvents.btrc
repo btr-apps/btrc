@@ -59,7 +59,7 @@ class AndroidEvents {
 		self.keys = AndroidKeys((_view, event) => event != null && @weak(backend)?.pressKey(event) == true);
 		self.speech = AndroidSpeech((view, spoken) => {
 			@weak(backend)?.speak(view, spoken);
-		});
+		}, (view, action, _more) => @weak(backend)?.act(view, action) == true);
 	}
 
 	/// Has `view`, which shows a control of this `kind`, tell what a person does with it.

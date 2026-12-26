@@ -6,7 +6,7 @@ import AndroidUI.{Finger, RawFinger};
 import Library.Commands.{Command, Commands, Field, Parameter};
 import Library.Core.Concurrency.{MainQueue, MainReceivers, Task};
 import Library.Core.Memory.Runtime;
-import Library.Core.Reactive.{Selection, State, StateList};
+import Library.Core.Reactive.{Outline, Selection, State, StateList};
 import Library.Core.Time.Clock;
 import Library.Interop.Android.{AndroidApp, RawAndroidApp};
 import Library.UI.Items.ItemLayout;
@@ -288,8 +288,8 @@ class Ticks implements IKeptByProgram {
 	}
 }
 
-/// A button above another one, which goes when it's pressed, and a sheet with a list. Fingers press where the first button still fades, and
-/// scroll the list and pull the sheet with it.
+/// A button above another one, which goes when it's pressed, a sheet with a list, and a tree. Fingers press where the first button still
+/// fades, scroll the list and pull the sheet with it, and TalkBack opens and closes the branch of the tree.
 Window touches(Commands commands) {
 	State<bool> isCovered = State(true);
 	State<bool> isOpen = State(false);
@@ -301,6 +301,9 @@ Window touches(Commands commands) {
 		names.push(f"Row {i}");
 	}
 	StateList<string> rows = StateList<string>(names);
+	Selection opened = Selection();
+	StateList<string> parts = StateList<string>(["Upper", "Lower"]);
+	Outline<string> tree = parts.outline((part) => part == "Upper" ? 1 : 2, (part) => part == "Upper" ? -1 : 1, opened);
 	@ui Function<void(Activity, string)> say = (activity, done) => {
 		string place = isOpen.value ? View_getScrollY(Finger(activity).listOf("Row ")) > 0 ? "open, its list has scrolled" : "open, its list is at the top" : "closed";
 		Console.print(f"> {done}: {place}");
@@ -340,12 +343,17 @@ Window touches(Commands commands) {
 			Finger(activity).drag("Row 2", [30.0, 200.0, 200.0, 200.0, 200.0]);
 		},
 		(_activity) => {},
-		(activity) => { say(activity, "a pull down at the top"); },
+		(activity) => {
+			say(activity, "a pull down at the top");
+			Console.print(f"> branch: {Finger(activity).turnBranch("Upper")}, {opened.length} open");
+		},
+		(activity) => { Console.print(f"> branch: {Finger(activity).turnBranch("Upper")}, {opened.length} open"); },
 	]));
 	return UI.window("Touches", 390.0, 800.0).body(UI.column([
 		// It takes so long that a busy phone has time to press while it fades.
 		UI.layers([UI.button(behind), UI.button(cover).visible(isCovered.value)]).animate(Spring(20.0, 0.0)),
 		UI.button(open),
+		UI.items<string>(tree, (part) => UI.branch<string>(tree, part, UI.label(part.value)), ItemLayout.SystemRows).height(200.0),
 		UI.popover(UI.items<string>(rows, (row) => UI.label(row.value), ItemLayout.Rows(44.0)).height(300.0), isOpen),
 	]));
 }

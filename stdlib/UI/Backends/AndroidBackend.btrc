@@ -950,20 +950,21 @@ public class AndroidBackend implements IUIBackend, IFrameCapture {
 
 	/// Tells TalkBack what `view` doesn't say itself.
 	@noThrow void speak(AndroidView? view, AccessibilityNodeInfo? spoken) {
-		UISession? session = self.live;
-		if (session == null || spoken == null) {
-			return;
-		}
-		try {
+		self.tell((session) => {
 			Handle<View> handle = self.nodeOf(view);
 			NodePeer? peer = self.peers[handle];
-			if (peer != null && session.host.tree.isValid(handle)) {
+			if (spoken != null && peer != null && session.host.tree.isValid(handle)) {
 				describe(session.host, handle, peer.kind, spoken);
 				self.voice.note(handle, shownItemOf(session.host, handle).key);
 			}
-		} catch (IError error) {
-			session.report(error);
-		}
+		});
+	}
+
+	/// Does what a person asks TalkBack for in `view`, or returns false for what Android does itself.
+	@noThrow bool act(AndroidView? view, i32 action) {
+		bool isDone = false;
+		self.tell((session) => { isDone = openBy(session.host, self.nodeOf(view), action); });
+		return isDone;
 	}
 
 	/// What TalkBack says for the view of `handle`, or null when it has nothing to say.

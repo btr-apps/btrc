@@ -85,6 +85,7 @@ class OnAndroid:
             "cover: fades", "behind: pressed",
             "sheet: open, its list is at the top", "a pull up: open, its list has scrolled",
             "a pull down: open, its list is at the top", "a pull down at the top: closed",
+            "branch: opened, 1 open", "branch: closed, 0 open",
         ], done.output)
 
     def test_it_ends_without_an_error(self):

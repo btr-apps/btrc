@@ -26,6 +26,7 @@ symbols = [
 	"android/view/inputmethod/EditorInfo.new", "android/view/inputmethod/InputConnection.setSelection",
 	"android/view/inputmethod/InputConnection.setComposingText(Ljava/lang/CharSequence;I)Z", "android/view/inputmethod/InputConnection.finishComposingText",
 	"android/view/inputmethod/InputConnection.performEditorAction",
+	"android/view/View.performAccessibilityAction", "android/view/accessibility/AccessibilityNodeInfo.getActions",
 	"android/view/accessibility/AccessibilityNodeInfo.getHintText", "android/view/accessibility/AccessibilityNodeInfo.getCollectionInfo", "android/view/accessibility/AccessibilityNodeInfo.getCollectionItemInfo",
 	"android/view/accessibility/AccessibilityNodeInfo$CollectionInfo.getRowCount", "android/view/accessibility/AccessibilityNodeInfo$CollectionItemInfo.getRowIndex",
 	"java/lang/CharSequence.toString", "java/util/ArrayList.new()V", "java/util/ArrayList.size", "java/util/ArrayList.get",

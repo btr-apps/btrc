@@ -14,6 +14,9 @@ import Library.UI.View.View;
 const i32 IMPORTANT = 1;
 /// `AccessibilityNodeInfo.ACTION_CLEAR_ACCESSIBILITY_FOCUS`.
 const i32 LEAVE = 0x80;
+/// `AccessibilityNodeInfo.ACTION_EXPAND` and `ACTION_COLLAPSE`.
+const i32 OPEN = 0x40000;
+const i32 CLOSE = 0x80000;
 /// The first version of Android in which a view says which thing it shows.
 const i32 HAS_UNIQUE_IDS = 33;
 /// `AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED`: what TalkBack knows of a view is old.
@@ -109,7 +112,35 @@ void describe(ControlHost host, Handle<View> handle, ControlKind kind, Accessibi
 	bool? isOpen = item.isOpen;
 	if (isOpen != null) {
 		showOpen(spoken, isOpen);
+		// TalkBack says "collapsed" for what can be opened, and "expanded" for what can be closed.
+		AccessibilityNodeInfo_addAction(spoken, isOpen ? CLOSE : OPEN);
 	}
+}
+
+/// The arrow of a tree's row in the cell `handle`, or none.
+Handle<View> openerIn(ViewTree tree, Handle<View> handle) {
+	Handle<View> child = tree.firstChildOf(handle);
+	while (tree.isValid(child)) {
+		Handle<View> found = tree.kindOf(child) == ControlKind.Disclosure ? child : openerIn(tree, child);
+		if (!found.isNone) {
+			return found;
+		}
+		child = tree.nextSiblingOf(child);
+	}
+	return Handle();
+}
+
+/// Opens or closes the branch in the cell `handle`, if that's the `action`.
+bool openBy(ControlHost host, Handle<View> handle, i32 action) {
+	if (action != OPEN && action != CLOSE || !host.tree.isValid(handle)) {
+		return false;
+	}
+	Handle<View> opener = openerIn(host.tree, handle);
+	if (opener.isNone || host.tree.isChecked(opener) == (action == OPEN)) {
+		return false;
+	}
+	host.dispatchToggle(opener);
+	return true;
 }
 
 /// Tells TalkBack whether what a view opens is open, on a version of Android that has a word for it.

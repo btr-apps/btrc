@@ -14,6 +14,9 @@ const i32 MOVE = 2;
 const i64 FRAME_MILLIS = 16;
 /// For how many frames a finger rests before it leaves the glass.
 const i64 RESTS = 8;
+/// `AccessibilityNodeInfo.ACTION_EXPAND` and `ACTION_COLLAPSE`.
+const i32 EXPAND = 0x40000;
+const i32 COLLAPSE = 0x80000;
 /// `EditorInfo.IME_ACTION_DONE`: the key of a keyboard that ends the typing.
 const i32 DONE = 6;
 
@@ -216,6 +219,19 @@ struct Finger {
 		}
 		found.sortBy((a, b) => a.top - b.top);
 		return found;
+	}
+
+	/// Opens or closes the branch with the label `words` as TalkBack does, by what its row offers, and says which of both that is.
+	string turnBranch(string words) {
+		SeenView? row = self.reach(words, BY_TEXT);
+		while (row != null) {
+			i32 offered = AccessibilityNodeInfo_getActions(there(View_createAccessibilityNodeInfo(row), "description")) & (EXPAND | COLLAPSE);
+			if (offered != 0) {
+				return View_performAccessibilityAction(row, offered, null) ? offered == EXPAND ? "opened" : offered == COLLAPSE ? "closed" : "offers both" : "refused";
+			}
+			row = View_getParent(row);
+		}
+		return "offers nothing";
 	}
 
 	/// What TalkBack knows of the row that is the label `view` or has it: which one it is, and of how many.

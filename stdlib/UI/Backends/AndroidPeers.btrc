@@ -16,15 +16,12 @@ const f64 LONGEST_CONTENT = 16000000.0;
 /// `View.OVER_SCROLL_IF_CONTENT_SCROLLS`.
 const i32 PULLS_IF_IT_SCROLLS = 1;
 
-/// How much of a pixel a place may be off after some sums and still count as the middle between two pixels.
-const f64 OFF = 0.001;
 /// For how many sizes the objects are kept by which Android hears of them.
 const i64 MOST_SIZES = 8;
 
-/// The whole pixel that is next to a place in points. The middle between two goes to the second one. Without `OFF` the edge of a row in the
-/// middle of a pixel would go to and fro while its list scrolls, and Android would lay it out again each time.
+/// The whole pixel that is next to a place in points, by the rule of the layout.
 f64 pixelOf(f64 points, f64 density) {
-	return Math.floor(points * density + 0.5 + OFF);
+	return Math.round(snapToBackingScale(points, density) * density);
 }
 
 /// A size in pixels with the object that says it to Android.
