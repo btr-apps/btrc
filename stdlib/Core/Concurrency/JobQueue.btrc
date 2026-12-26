@@ -234,11 +234,6 @@ class JobSlots<T> implements IJobSource {
 		self.cells = Storage.withRoom<AtomicCell<i64>>(capacity * SLOT_CELLS);
 	}
 
-	/// A job can come while another thread closes the queue. It stays until here.
-	~JobSlots() {
-		self.dropAll();
-	}
-
 	/// Lets the pool's threads take jobs from here until this is closed. It doesn't start them: `Pool.begin` does.
 	@allocates @send void open() {
 		self.place = Pool.ofProgram().open(self);
@@ -279,7 +274,9 @@ class JobSlots<T> implements IJobSource {
 		}
 		i64 fresh = self.ends.get(FRESH, MemoryOrder.Relaxed);
 		@proven("some thread always gets ahead") while (fresh < self.capacity) {
-			if (self.ends.trySet(FRESH, fresh, fresh + 1, MemoryOrder.Relaxed)) {
+			// Not relaxed: `close` finds the slots through this number, and sequentially consistent steps, as in `add`, order only each
+			// other. With a relaxed one it could miss a slot on its first use, and that job would stay for ever. No test shows that.
+			if (self.ends.trySet(FRESH, fresh, fresh + 1, MemoryOrder.SequentiallyConsistent)) {
 				return fresh;
 			}
 			fresh = self.ends.get(FRESH, MemoryOrder.Relaxed);
@@ -297,7 +294,8 @@ class JobSlots<T> implements IJobSource {
 		}
 	}
 
-	/// Returns the job's handle, or one that stands for none if the job won't run.
+	/// Returns the job's handle, or one that stands for none if the job won't run. Each job is counted once: as done, as dropped, or, if
+	/// there is no room or the queue is closed, by the caller, who gets that handle. A stale one counts as dropped and gives it too.
 	@noThrow @realtime @send Handle<T> add(T job, i64 score, i64 lane, i64 generation) {
 		if (generation != self.group.generation(lane) || generation == 0) {
 			self.group.count(DROPPED, 1);
@@ -326,6 +324,13 @@ class JobSlots<T> implements IJobSource {
 		}
 		if ((now & CHANGED) == 0) {
 			self.putOnList(slot);
+		}
+		// `close` writes the queue's state, and then reads how many slots were used and the state of each. This has written those two, and
+		// then reads the queue's. All of these steps are sequentially consistent, so there is one order for them: `close` finds the job, or
+		// this finds the queue closed. If both do, or a thread has taken the job already, only one of them changes the slot from waiting.
+		if (Memory.atomicLoad(self.state, i32(MemoryOrder.SequentiallyConsistent)) != QUEUE_OPEN && self.tryTakeBack(slot, use)) {
+			self.emptied(slot);
+			return Handle<T>();
 		}
 		Pool.ready().wakeOne();
 		return Handle.at<T>(self.table, use, slot);
@@ -370,11 +375,19 @@ class JobSlots<T> implements IJobSource {
 		if (slot == NO_SLOT) {
 			return false;
 		}
+		if (!self.tryTakeBack(slot, job.generation)) {
+			return false;
+		}
+		self.drop(slot);
+		return true;
+	}
+
+	/// Takes the job of this use of a slot for the calling thread. Returns false if it doesn't wait there any more.
+	@noThrow @realtime @send private bool tryTakeBack(i64 slot, i64 use) {
 		i64 now = self.cellOf(slot, STATE);
-		@proven("some thread always gets ahead") while (isWaiting(now, job.generation)) {
+		@proven("some thread always gets ahead") while (isWaiting(now, use)) {
 			if (self.trySetCell(slot, STATE, now, now & ~WAITS)) {
 				self.countWaiting(-1);
-				self.drop(slot);
 				return true;
 			}
 			now = self.cellOf(slot, STATE);
@@ -563,7 +576,8 @@ class JobSlots<T> implements IJobSource {
 
 	/// Takes no more jobs and drops those that wait. This never waits for another thread, so a queue can end anywhere.
 	@noThrow @send void close() {
-		if (Memory.atomicCompareExchange(self.state, QUEUE_OPEN, QUEUE_CLOSING, i32(MemoryOrder.AcquireRelease))) {
+		// Before `dropAll` looks at the slots: `add` says why.
+		if (Memory.atomicCompareExchange(self.state, QUEUE_OPEN, QUEUE_CLOSING, i32(MemoryOrder.SequentiallyConsistent))) {
 			self.dropAll();
 			Pool.ready().leave(self.place);
 		}
@@ -583,9 +597,9 @@ class JobSlots<T> implements IJobSource {
 
 	/// Takes back each job that waits, as `cancel` does.
 	@noThrow @send void dropAll() {
-		i64 used = Math.min(self.ends.get(FRESH, MemoryOrder.Acquire), self.capacity);
+		i64 used = Math.min(self.ends.get(FRESH, MemoryOrder.SequentiallyConsistent), self.capacity);
 		for (i64 slot = 0; slot < used; slot += 1) {
-			while ((self.cellOf(slot, STATE) & WAITS) != 0) {
+			while ((self.cellOf(slot, STATE, MemoryOrder.SequentiallyConsistent) & WAITS) != 0) {
 				if (self.tryTake(slot)) {
 					self.countWaiting(-1);
 					self.drop(slot);
@@ -595,9 +609,15 @@ class JobSlots<T> implements IJobSource {
 	}
 
 	@noThrow @send private void drop(i64 slot) {
-		T unused = Memory.take(self.values.start, slot);
+		T unused = self.emptied(slot);
 		self.group.count(DROPPED, 1);
+	}
+
+	/// The job of a slot, which is free from now on.
+	@noThrow @realtime @send private T emptied(i64 slot) {
+		T job = Memory.take(self.values.start, slot);
 		self.giveSlot(slot);
+		return job;
 	}
 }
 

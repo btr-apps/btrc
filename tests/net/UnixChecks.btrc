@@ -1,0 +1,52 @@
+import Library.Net.UnixSocket;
+import Library.System.{Directory, Path};
+import Library.Testing.Expect;
+import NetChecks.Report;
+
+/// `Library.Net` has no Unix sockets on Windows, and says so.
+void refusesPath(string path) {
+	for listens in [false, true] {
+		try {
+			if (listens) {
+				UnixListener.bind(path).close();
+			} else {
+				UnixStream.connect(path).close();
+			}
+			Expect.fail("no error");
+		} catch (PlatformError e) {
+			Expect.equal(e.message(), f"UnixSocket '{path}': AF_UNIX sockets are not supported on this target");
+			Expect.isTrue(e.kind == ErrorKind.Unsupported);
+		}
+	}
+}
+
+void talksOver(string path) {
+	UnixListener listener = UnixListener.bind(path);
+	try {
+		UnixStream client = UnixStream.connect(path);
+		try {
+			UnixStream? server = listener.accept(LIMIT_MS);
+			try {
+				client.sendLine("hello");
+				Expect.equal(server?.recvLine() || "", "hello");
+			} finally {
+				server?.close();
+			}
+		} finally {
+			client.close();
+		}
+	} finally {
+		listener.close();
+	}
+}
+
+public void checkUnixSockets(Report report) {
+	string folder = Directory.makeTempDir("btrc_net_");
+	string path = Path.join(folder, "socket");
+	if (hostPathStyle() == PathStyle.Windows) {
+		report.check("Unix sockets: a clear error", () => refusesPath(path));
+	} else {
+		report.check("Unix sockets: a line", () => talksOver(path));
+	}
+	Directory.removeAll(folder);
+}

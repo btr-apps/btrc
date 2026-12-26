@@ -38,9 +38,7 @@ def c_name(cls, ref: RawTypeRef) -> str:
 def _fields_of(cls, record: RawTypeRef) -> dict[str, RawTypeRef]:
     """The C type of each field of a struct that the headers show, and as `in.x` those of a struct inside it."""
     found = {}
-    for each in br.fields_of(_in_c(cls, record), cls.unit):
-        if each.bits is not None:
-            continue
+    for each in (field for field in br.fields_of(_in_c(cls, record), cls.unit) if field.bits is None):
         ref = found[each.name] = cls._resolve_alias(each.type)
         if not ref.pointers and ref.array_len is None:
             found |= {f"{each.name}.{name}": inner for name, inner in _fields_of(cls, ref).items()}

@@ -44,9 +44,7 @@ def classify_out(cls, pname: str, ref: RawTypeRef, p: RawParam, sym_key: str, nx
     if (bh := cls._match_handle(inner, ref.c_tag)) is not None and bh.ownership != "allocated" and not (
             cls.conv.reader == "c" and ref.pointers == 1 and br.is_ptr_union_val(ref.base, ref.c_tag, cls.unit)):
         nl = bool(ref.inner_null is True or (bh.raw_type == cls._mp("rawPtr") and ref.inner_null is not False))
-        at = cls._mp("addrType").format(elem=bh.raw_type)
-        return BoundParam(pname, "out_handle", cls._opt(bh.name, nl), at, cls._c_abi(ref), nl,
-                          br.out_ownership(ref, bh), bh.name, elem_type=bh.raw_type)
+        return cls._handle_param(pname, ref, bh, nl, br.out_ownership(ref, bh), out=True)
     if ref.pointers != 1:
         return None
     if tm := value_rule(cls.conv, ref):
@@ -57,8 +55,7 @@ def classify_out(cls, pname: str, ref: RawTypeRef, p: RawParam, sym_key: str, nx
     else:
         return None
     elem = tm["to"]
-    return BoundParam(pname, "out_scalar", elem, cls._mp("addrType").format(elem=elem), inner_c, elem_type=elem,
-                      check=check)
+    return BoundParam(pname, "out_scalar", elem, cls._addr(elem), inner_c, elem_type=elem, check=check)
 
 
 def classify_value_param(cls, ref: RawTypeRef, pname: str, p: RawParam, po: str,
@@ -154,14 +151,11 @@ def classify_xplat_param(cls, pname: str, ref: RawTypeRef, p: RawParam, po: str,
         mode, lidx = ov_buf_pairs[idx]
         len_p = raw_params[lidx]
         if mode == "text":
-            return replace(classify_text_like(cls, pname, ref, p, mode, sym_key), paired_idx=lidx,
-                           len_type=cls._int_len_type(len_p), len_c_type=cls._c_abi(len_p.type))
+            return cls._with_length(classify_text_like(cls, pname, ref, p, mode, sym_key), lidx, len_p)
         elem = buffer_elem(cls, ref) if ref.pointers == 1 else None
         if elem is None and "inout" not in mode and (h := cls._match_handle(ref.raw, ref.c_tag)) is not None:
-            is_null = mode.startswith("nullable_")  # several structs or handles in one object, which knows how many
-            return BoundParam(pname, "handle", cls._opt(h.name, is_null), h.raw_type, cls._c_abi(ref), is_null,
-                              "borrowed", h.name, paired_idx=lidx, len_type=cls._int_len_type(len_p),
-                              len_c_type=cls._c_abi(len_p.type))
+            # several structs or handles in one object, which knows how many
+            return cls._with_length(cls._handle_param(pname, ref, h, mode.startswith("nullable_")), lidx, len_p)
         check_bind(elem is None or (mode != "buffer" and ref.is_const),
                    f"{mode} override on incompatible '{p.name or pname}' of '{sym_key}'")
         if mode == "buffer":
@@ -169,9 +163,8 @@ def classify_xplat_param(cls, pname: str, ref: RawTypeRef, p: RawParam, po: str,
             return made if elem == cls._buf_elem(ref) else replace(made, check="")  # a struct has its own checks
         is_null = mode.startswith("nullable_")
         rt = cls._opt(cls._mp("rangeType").format(elem=elem), is_null)
-        at = cls._mp("addrType").format(elem=elem)
         len_c = bshare.strip_one_ptr(cls._c_abi(cls._resolve_alias(len_p.type)))
-        return BoundParam(pname, "inout_buffer", rt, at, cls._c_abi(ref), is_null, elem_type=elem,
+        return BoundParam(pname, "inout_buffer", rt, cls._addr(elem), cls._c_abi(ref), is_null, elem_type=elem,
                           check=cls._buf_elem_check(ref), paired_idx=lidx, len_type=bmem.inout_len_type(cls, len_p),
                           len_c_type=len_c)
     if po.startswith("as:"):
@@ -196,8 +189,7 @@ def classify_xplat_param(cls, pname: str, ref: RawTypeRef, p: RawParam, po: str,
             es = br.enum_scalar(inner, cls.conv, cls.unit)
             sc = es if es in cls.surf.ranges else ""
         check_bind(not sc or sc == raw_void, f"inout override on non-scalar '{p.name or pname}' of '{sym_key}'")
-        return BoundParam(pname, "inout_scalar", sc, cls._mp("addrType").format(elem=sc), cls._c_abi(inner),
-                          elem_type=sc, check=chk_s)
+        return BoundParam(pname, "inout_scalar", sc, cls._addr(sc), cls._c_abi(inner), elem_type=sc, check=chk_s)
     if po.startswith(("view:", "out_view:")):
         role, vn = po.split(":", 1)
         out = role == "out_view"
@@ -210,23 +202,19 @@ def classify_xplat_param(cls, pname: str, ref: RawTypeRef, p: RawParam, po: str,
                    f"{role} override '{po}' on incompatible '{p.name or pname}' of '{sym_key}'")
         cls.used_views.add(vn)
         rp = cls._mp("rawPtr")
-        raw = cls._mp("addrType").format(elem=rp) if out else rp
-        return BoundParam(pname, role, vn, raw, cls._c_abi(ref), handle=vn, elem_type=rp if out else "")
+        return BoundParam(pname, role, vn, cls._addr(rp) if out else rp, cls._c_abi(ref), handle=vn,
+                          elem_type=rp if out else "")
     if po.startswith(("out_handle:", "nullable_out_handle:")):
-        is_null, hn = po.startswith("nullable_"), po.split(":", 1)[1]
+        hn = po.split(":", 1)[1]
         inner = RawTypeRef(f"{ref.base} *", ref.base, 1, c_tag=ref.c_tag)
         bh = None if ref.is_const else bhand.materialize_in_classifier(cls, hn) if _void_stars(cls, ref) or (
             ref.pointers == 2 and cls.stands_for(hn, inner)) else (
             cls._match_handle(inner.raw, ref.c_tag) if ref.pointers == 2 else None)
         check_bind(bh is None or bh.name != hn or bh.ownership == "allocated" or bh.raw_type != cls._mp("rawPtr"),
                    f"out_handle override '{po}' on incompatible '{p.name or pname}' of '{sym_key}'")
-        at = cls._mp("addrType").format(elem=bh.raw_type)
-        return BoundParam(pname, "out_handle", cls._opt(bh.name, is_null), at, cls._c_abi(ref), is_null,
-                          br.out_ownership(ref, bh), bh.name, elem_type=bh.raw_type)
+        return cls._handle_param(pname, ref, bh, po.startswith("nullable_"), br.out_ownership(ref, bh), out=True)
     if h := named_handle(cls, po, ref, sym_key, ""):
-        is_null = po.startswith("nullable_")
-        return BoundParam(pname, "handle", cls._opt(h.name, is_null), h.raw_type, cls._c_abi(ref), is_null, "borrowed",
-                          h.name)
+        return cls._handle_param(pname, ref, h, po.startswith("nullable_"))
     if po.startswith(("callback_ctx:", "nullable_callback_ctx:")):
         is_null, cbn = po.startswith("nullable_"), po.split(":", 1)[1]
         cb = next((c for c in cls.callbacks if c["name"] == cbn and bshare.takes_context(c)), None)
@@ -242,7 +230,7 @@ def classify_xplat_param(cls, pname: str, ref: RawTypeRef, p: RawParam, po: str,
         is_null = po.startswith("nullable_")
         check = cls._buf_elem_check(ref) if elem == cls._buf_elem(ref) else ""
         return BoundParam(pname, "raw_buffer", cls._opt(cls._range(elem, ref), is_null),
-                          cls._mp("addrType").format(elem=elem), cls._c_abi(ref), is_null, elem_type=elem, check=check)
+                          cls._addr(elem), cls._c_abi(ref), is_null, elem_type=elem, check=check)
     return None
 
 
@@ -250,7 +238,7 @@ def classify_array_param(cls, pname: str, ref: RawTypeRef, p: RawParam, po: str,
                          raw_void: str) -> BoundParam:
     """Classifies fixed-size C array parameters as `in_array` or `out_array`."""
     if (rec := value_rule(cls.conv, ref)) and not (po or ref.pointers or ref.sal_count) and ref.array_len:
-        return BoundParam(pname, "in_array", cls._range(rec["to"], ref), cls._mp("addrType").format(elem=rec["to"]),
+        return BoundParam(pname, "in_array", cls._range(rec["to"], ref), cls._addr(rec["to"]),
                           rec["foreign"], count=ref.array_len, check="in_structs" if ref.is_const else "inout_structs")
     known = cls.conv.type_maps.get(ref.base, {"to": raw_void})
     numeric = (not ref.c_tag and not ref.sal_count and not ref.pointers and ref.array_len > 0
@@ -266,7 +254,7 @@ def classify_array_param(cls, pname: str, ref: RawTypeRef, p: RawParam, po: str,
     kind = cls._range(elem, ref) if role == "in_array" else elem
     ctok = cls.conv.first_token("const_tok") if ref.is_const else ""
     c_abi = f"{ctok} {ref.base} *" if ctok else f"{ref.base} *"
-    return BoundParam(pname, role, kind, cls._mp("addrType").format(elem=elem), c_abi, elem_type=elem,
+    return BoundParam(pname, role, kind, cls._addr(elem), c_abi, elem_type=elem,
                       count=ref.array_len)
 
 
@@ -331,8 +319,8 @@ def validate_realtime_func(cls, fn, sym_key: str, ret_role: str, status: dict, b
                            params: list[BoundParam]) -> None:
     """Enforces strict `@realtime` safety on C functions marked `realtime = true`."""
     ref = cls._resolve_alias(fn.result)
-    lent = ret_role == "handle" and cls._match_handle(ref.raw, ref.c_tag).lent
-    check_bind(fn.kind not in ("c_fn", "idl_fn") or status or blocking or not lent and ret_role not in ("unit", "scalar", "view"),
+    free = ret_role in ("unit", "scalar", "view") or ret_role == "handle" and cls._match_handle(ref.raw, ref.c_tag).lent
+    check_bind(fn.kind not in ("c_fn", "idl_fn") or status or blocking or not free,
                f"realtime override on '{sym_key}' forbids status checks, blocking, or heap/text results")
     ok_roles = ("scalar", "view", "out_view", "buffer", "inout_buffer", "raw_buffer",
                 "out_scalar", "inout_scalar", "handle", "callback_ctx", "left_out")
@@ -362,7 +350,7 @@ def classify_text_like(cls, pname: str, ref: RawTypeRef, p: RawParam, po: str,
     is_null = po.startswith("nullable_") or bool(ref.nullable is True or (not po and p.optional))
     bt, raw_t, elem = (
         (cls._mp("textType"), rp, "") if kind == "text" else
-        (cls._range(u16, ref), cls._mp("addrType").format(elem=u16), u16)
+        (cls._range(u16, ref), cls._addr(u16), u16)
         if kind == "wide_text" else (cls._mp("vecType").format(elem=cls._mp("textType")), cls._mp("ptrListType"), ""))
     return BoundParam(pname, kind, cls._opt(bt, is_null), raw_t, ref.raw, is_null, elem_type=elem)
 
