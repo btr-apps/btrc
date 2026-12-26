@@ -224,7 +224,7 @@ class AndroidLook {
 			case Ink.Border:
 				return self.colorOf(Ink.TextPrimary).withAlpha(HAIRLINE_ALPHA);
 			case Ink.Danger:
-				return self.attribute(colorError(), ink);
+				return self.palette(system_error_light(), system_error_dark()) || self.attribute(colorError(), ink);
 			case Ink.Selection:
 				return self.colorOf(Ink.Accent).withAlpha(SELECTION_ALPHA);
 			case Ink.Warning, Ink.Success:

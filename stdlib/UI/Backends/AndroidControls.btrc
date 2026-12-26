@@ -43,6 +43,9 @@ const f64 SEGMENT_CORNER = 20.0;
 const f64 POPOVER_SHADOW = 8.0;
 const f64 DIALOG_SHADOW = 24.0;
 const f64 SHEET_CORNER = 16.0;
+/// How dark the window is below a dialog, by Material, and how far the shade reaches over the edges of the layer, in points.
+const u8 SHADE_ALPHA = 0x52;
+const f64 SHADE_BEYOND = 200.0;
 
 /// Where a button stands, which decides how Android draws it.
 enum ButtonPlace { Alone, InBar, InRow }
@@ -388,6 +391,13 @@ void showProps(ViewTree tree, Handle<View> handle, ControlKind kind, AndroidView
 	if ((dirty & (PROP_BIT_BACKGROUND | PROP_BIT_CORNER_RADIUS | PROP_BIT_BORDER_WIDTH | PROP_BIT_BORDER_COLOR | PROP_BIT_MATERIAL)) != 0) {
 		showBox(tree, handle, kind, view, look);
 	}
+}
+
+/// Darkens what is below `layer`, in which a dialog stands. The layer doesn't reach behind the bars of the system, but the shade does.
+void dimBelow(AndroidView layer, f64 density) {
+	Drawable shade = GradientDrawable_new();
+	GradientDrawable_setColor(shade, argbOf(Color.black.withAlpha(SHADE_ALPHA)));
+	View_setBackground(layer, InsetDrawable_new(shade, i32(-SHADE_BEYOND * density)));
 }
 
 /// Tells TalkBack of the node `handle` what its view doesn't say itself.

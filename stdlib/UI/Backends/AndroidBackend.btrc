@@ -356,10 +356,15 @@ public class AndroidBackend implements IUIBackend, IFrameCapture {
 			return;
 		}
 		self.places[child] = NodePlace(parent, self.rectOf(child));
+		AndroidEvents? events = self.events;
 		above.scroll.children?.push(child);
 		ViewGroup_addView_2(above.inside, peer.view, FrameLayout_LayoutParams_new(0, 0, AT_TOP_LEFT));
 		if (above.kind == ControlKind.Section && peer.kind == ControlKind.Label) {
 			View_setAccessibilityHeading(peer.view, true);
+		}
+		if (peer.kind == ControlKind.Dialog && events != null) {
+			dimBelow(above.view, self.look.density);
+			View_setOnTouchListener(above.view, events.touches);
 		}
 	}
 

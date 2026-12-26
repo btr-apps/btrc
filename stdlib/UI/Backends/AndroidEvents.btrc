@@ -68,6 +68,9 @@ class AndroidEvents {
 		switch (kind) {
 			case ControlKind.Canvas, ControlKind.Image:
 				View_setAccessibilityDelegate(view, self.speech);
+			case ControlKind.Popover, ControlKind.Dialog:
+				// Without it Android gives a touch to what is below.
+				View_setOnTouchListener(view, self.touches);
 			case ControlKind.Button:
 				View_setOnClickListener(view, self.clicks);
 			case ControlKind.TextField, ControlKind.SearchField:
