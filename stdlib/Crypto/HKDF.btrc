@@ -32,6 +32,7 @@ public class HKDF {
 		}
 		HMAC mac = HMAC(algo, prk);
 		MemoryRange<u8> counter = MemoryRange.allocate<u8>(1);
+		MemoryRange<u8> block = MemoryRange.allocate<u8>(hashLen);
 		i64 written = 0;
 		try {
 			for (i64 step = 1; written < length; step += 1) {
@@ -44,18 +45,16 @@ public class HKDF {
 				}
 				counter[0] = u8(step);
 				mac.update(counter);
-				MemoryRange<u8> block = mac.finish();
-				try {
-					i64 take = Math.min(length - written, hashLen);
-					okm.copyRange(written, block, 0, take);
-					written += take;
-				} finally {
-					block.wipe();
-				}
+				mac.finishInto(block);
+				i64 take = Math.min(length - written, hashLen);
+				okm.copyRange(written, block, 0, take);
+				written += take;
 			}
 		} catch (IError e) {
 			okm.wipe();
 			throw e;
+		} finally {
+			block.wipe();
 		}
 		return okm;
 	}

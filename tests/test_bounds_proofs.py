@@ -316,6 +316,21 @@ i32 until(Block b, Vector<i32> items) {
             reads = re.findall(r"Vector__(getUnchecked|get|0x[0-9a-fx]+)__", bodies[name])
             self.assertEqual(reads, ["getUnchecked"], name)
 
+    def test_an_index_that_can_be_null(self):
+        self.proves(["1", "0", "0", "2"], ["checked(range(8), 1)", "checked(range(8), null)", "checked(range(8), 8)",
+                                           "stepped(range(5), 0)"], """
+i32 checked(MemoryRange<i32> r, i64? i) {
+    if (i != null && i >= 0 && i < r.length) { return r[i]; }
+    return 0;
+}
+i32 stepped(MemoryRange<i32> r, i64? start) {
+    i32 last = 0;
+    i64? i = start;
+    while (i != null && i >= 0 && i < r.length) { last = r[i]; i += 2; }
+    return last - 2;
+}
+""")
+
     def test_a_divisor(self):
         self.proves(["5", "3", "4"], ["positive(10, 2)", "parts(range(9), 3)", "moved(8, 1)"], """
 i64 positive(i64 a, i64 b) {
@@ -789,6 +804,22 @@ i32 early(MemoryRange<i32> r) {
 }
 """)
         self.assertEqual({"shorter": 3, "after": 2, "step": 2, "again": 2, "compared": 2, "early": 2}, found)
+
+    def test_an_index_that_can_be_null_and_changes(self):
+        self.keeps(["assigned(range(8), 7)", "grown(range(8), 7)"], """
+i32 assigned(MemoryRange<i32> r, i64? given) {
+    i64? i = given;
+    if (i == null || i < 0 || i >= r.length) { return 0; }
+    i = 9;
+    return r[i];
+}
+i32 grown(MemoryRange<i32> r, i64? given) {
+    i64? i = given;
+    if (i == null || i < 0 || i >= r.length) { return 0; }
+    i += 1;
+    return r[i];
+}
+""")
 
     def test_a_length_that_changes(self):
         self.keeps(["called(Block(range(8)))", "alias([1, 2, 3])", "argument([1, 2, 3])", "condition([1, 2, 3])",

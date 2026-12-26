@@ -1,0 +1,91 @@
+//! CardWatch: says when the sound cards of a Linux computer change, which ALSA itself doesn't.
+
+import Library.Audio.Devices.Linux.RawInotify;
+import Library.Core.Bytes.Bytes;
+import Library.Core.Concurrency.{Atomic, Task};
+import Library.Interop.Posix.FileDescriptor;
+
+/// Room for the events that come at once, in bytes. The kernel keeps what doesn't fit for the next read.
+const i64 CARD_EVENT_ROOM = 4096;
+/// The bytes of an event in front of the name of its file, of which the last four say how long that is.
+const i64 CARD_EVENT_HEADER = 16;
+
+/// What the kernel says about one folder. Two threads can use it: one reads, and another one ends that.
+class FolderEvents {
+	private const FileDescriptor events;
+	private const i32 number;
+	private const Atomic<bool> running = Atomic<bool>(true);
+
+	/// Throws when there is no such folder.
+	FolderEvents(string folder) {
+		FileDescriptor events = FileDescriptor(inotify_init1(i32(IN_CLOEXEC())));
+		try {
+			self.number = inotify_add_watch(events.raw(), folder, u32(IN_CREATE() | IN_DELETE() | IN_ATTRIB() | IN_ONLYDIR()));
+		} catch (IError noFolder) {
+			events.close();
+			throw noFolder;
+		}
+		self.events = events;
+	}
+
+	@send ~FolderEvents() {
+		self.events.close();
+	}
+
+	/// Whether there can be more events. They end with the folder, and with `stop`.
+	@send bool isRunning { get => self.running.get(); }
+
+	/// Ends `read`, which gets a last event from this.
+	@noThrow @send void stop() {
+		try {
+			inotify_rm_watch(self.events.raw(), self.number);
+		} catch (IError folderIsGone) {} // Then `read` has got that already.
+	}
+
+	/// Calls `changed` whenever something has happened, until there can be no more.
+	@send void read(@send Function<void()> changed) {
+		MemoryRange<u8> read = MemoryRange.allocate<u8>(CARD_EVENT_ROOM);
+		while (self.isRunning) {
+			i64 length = 0;
+			try {
+				length = self.events.readBytes(read);
+			} catch (IError broken) {}
+			bool isLast = length <= 0;
+			i64 at = 0;
+			while (at + CARD_EVENT_HEADER <= length) {
+				isLast = isLast || (Bytes.readU32LE(read, at + 4) & u32(IN_IGNORED())) != 0;
+				at += CARD_EVENT_HEADER + i64(Bytes.readU32LE(read, at + CARD_EVENT_HEADER - 4));
+			}
+			if (isLast) {
+				self.running.set(false); // Before the call, so that whoever is called knows that nothing follows.
+			}
+			changed();
+		}
+	}
+}
+
+/// Calls `changed` on a thread of its own when something comes to the folder of the sound cards or leaves it. It does so too when a file
+/// there gets other permissions: a new card is there a moment before this user may open it.
+class CardWatch {
+	private const FolderEvents events;
+	private const VoidTask thread;
+
+	/// Throws when there is no such folder, as on a computer that never had a sound card.
+	CardWatch(string folder, @send Function<void()> changed) {
+		FolderEvents events = FolderEvents(folder);
+		self.events = events;
+		self.thread = spawn(() => {
+			events.read(changed);
+		});
+	}
+
+	~CardWatch() {
+		self.events.stop();
+		try {
+			self.thread.join();
+		} catch (IError neverComes) {}
+	}
+
+	/// Whether it still says something. The folder can go with the last card.
+	bool isRunning { get => self.events.isRunning; }
+}

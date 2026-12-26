@@ -529,6 +529,32 @@ string textOf(Edit edit) {
                 self.assertEqual([each.partition(": ")[2] for each in found],
                                  [f"error {'E0111' if 'declared' in message else 'E0135'}: {message}"])
 
+    def test_a_switch_over_a_string_with_constants(self):
+        """A constant that is a text in quotes, of the module or of another one."""
+        names = 'public const string PNG = "image/png";\nconst string CAFE = "caf\\u{e9}";\n'
+        before = """import Gallery.Names;
+
+const string GIF = "image/gif";
+i64 kindOf(string name) {
+	switch (name) {
+		case PNG, GIF: return 1;
+		case "text/plain", "text": return 2;
+		case CAFE: return 3;
+		default: return 0;
+	}
+}
+
+"""
+        self.prints(["1 1 2 2 3 0"], 'Console.print(f"{kindOf("image/png")} {kindOf(GIF)} {kindOf("text/plain")} '
+                                     '{kindOf("text")} {kindOf("café")} {kindOf("PNG")}");', before=before, corpus="Gallery",
+                    Names=names)
+        for label, message, column in (('PNG, "image/png"', 'duplicate value "image/png"', 13), ('SAME, PNG', 'duplicate value "image/png"', 14),
+                                       ("later", "branch value must be a text in quotes", 8)):
+            with self.subTest(label):
+                self.reports(f"Program.btrc:7:{column}: error E0135: {message}", 'string later = "a";',
+                             'switch ("a") {', f"\tcase {label}: return;", "\tdefault: return;", "}", Names=names, corpus="Gallery",
+                             before='import Gallery.Names;\nconst string SAME = PNG;\n\n')
+
     def test_a_switch_over_a_string(self):
         before = """string kindOf(string name) {
 	switch (name) {
@@ -573,7 +599,8 @@ class Track {
 """, corpus="Gallery")
         for why, first, second in (
                 ('E0135: duplicate value "png"', '"png"', '"png"'), ('E0135: duplicate value "A"', '"A"', '"\\u{41}"'),
-                ("E0135: branch value must be a text in quotes", '"png"', "NAME"),
+                ('E0135: duplicate value "jpeg"', '"jpeg"', "NAME"),
+                ("E0135: branch value must be a text in quotes", '"png"', 'f"{NAME}"'),
                 ("E0103: expected string, found i64", '"png"', "i64(3)")):
             with self.subTest(second=second):
                 self.reports(f"Program.btrc:6:8: error {why}", "switch (NAME) {", f"\tcase {first}: break;",

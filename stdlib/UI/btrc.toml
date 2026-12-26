@@ -5,7 +5,7 @@
 # screens made with the functions of `UI`, composed widgets, deterministic `DrawnUIBackend`, and live macOS `AppKitBackend`.
 [package]
 name = "Library.UI"
-stdlib = ["Library.Core", "Library.Geometry", "Library.System", "Library.Commands", "Library.Image"]
+stdlib = ["Library.Core", "Library.Geometry", "Library.System", "Library.Commands", "Library.Image", "Library.Interop.Android", "Library.Interop.Posix", "Library.UI.Android", "Library.UI.UIKit"]
 
 # The application of each system, the modules that only one system has, and what macOS gives in AppKit.
 
@@ -16,8 +16,38 @@ file = "Backends/AppKitApplication.btrc"
 
 [[platform.modules]]
 module = "Library.UI.Backends.PlatformApplication"
-os = ["ios", "ipados", "linux", "windows", "android"]
+os = ["android"]
+file = "Backends/AndroidApplication.btrc"
+
+[[platform.modules]]
+module = "Library.UI.Backends.PlatformApplication"
+os = ["linux", "windows"]
 file = "Backends/MissingApplication.btrc"
+
+[[platform.modules]]
+os = ["android"]
+modules = [
+	"Backends/AndroidAccessibility.btrc", "Backends/AndroidBackend.btrc", "Backends/AndroidCapture.btrc", "Backends/AndroidControls.btrc", "Backends/AndroidEvents.btrc",
+	"Backends/AndroidFades.btrc", "Backends/AndroidFrames.btrc", "Backends/AndroidIcons.btrc", "Backends/AndroidInput.btrc", "Backends/AndroidKeyNames.btrc",
+	"Backends/AndroidLook.btrc", "Backends/AndroidMenus.btrc", "Backends/AndroidPainter.btrc", "Backends/AndroidPeers.btrc", "Backends/AndroidSheets.btrc",
+	"Backends/AndroidSliders.btrc", "Backends/AndroidText.btrc", "Backends/AndroidWindow.btrc",
+	"Services/AndroidFiles.btrc", "Services/AndroidMenuPeer.btrc", "Services/AndroidServices.btrc",
+]
+
+[[platform.modules]]
+module = "Library.UI.Backends.PlatformApplication"
+os = ["ios", "ipados"]
+file = "Backends/UIKitApplication.btrc"
+
+[[platform.modules]]
+os = ["ios", "ipados"]
+modules = [
+	"Backends/UIKitBackend.btrc", "Backends/UIKitCapture.btrc", "Backends/UIKitColors.btrc", "Backends/UIKitControls.btrc",
+	"Backends/UIKitDrawing.btrc", "Backends/UIKitFields.btrc", "Backends/UIKitFocus.btrc", "Backends/UIKitFonts.btrc", "Backends/UIKitForm.btrc", "Backends/UIKitFrames.btrc",
+	"Backends/UIKitInput.btrc", "Backends/UIKitItems.btrc", "Backends/UIKitKeys.btrc", "Backends/UIKitMenus.btrc",
+	"Backends/UIKitPeers.btrc", "Backends/UIKitSheets.btrc", "Backends/UIKitSliders.btrc", "Backends/UIKitText.btrc",
+	"Backends/UIKitWake.btrc", "Backends/UIKitWindow.btrc", "Services/UIKitMenuBar.btrc", "Services/UIKitServices.btrc",
+]
 
 [[platform.modules]]
 module = "Library.UI.Backends.PlatformApplication"

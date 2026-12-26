@@ -231,6 +231,6 @@ def system(target: str, test: unittest.TestCase, processor: str = "x86_64"):
 
 
 def for_target(target: str, test: unittest.TestCase):
-    """What a loop over several targets needs for `target`: the headers of Windows, of WASI, and of Apple's systems where this isn't a Mac."""
-    needed = target in ("windows", "web") or target in APPLE and sys.platform != "darwin"
-    return system(target, test) if needed else contextlib.nullcontext()
+    """What a loop over several targets needs for `target`: the headers of each system but this computer's."""
+    here = target in APPLE if sys.platform == "darwin" else target == "linux"
+    return contextlib.nullcontext() if here else system(target, test)

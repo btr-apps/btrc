@@ -1,9 +1,10 @@
 """What uses an array or an element where it is stored, though reading either gives a copy.
 
-A change to a part of an element, as in `items[0].x = 5` and `items[0].scale(2)`, or of what a guard has: the element is
-replaced by the place where it is stored. See @assignTarget. And a constant that is set to an array, which a loop over
-the array has: where nothing changes the array while the constant exists, the array itself is read. And a cell for
-atomic numbers, which nothing can copy.
+A change to a part of an element, as in `items[0].x = 5` and `items[0].scale(2)`, or of what a guard has: the element
+is replaced by the place where it is stored. See @assignTarget. So is one that a single value is read from, as in
+`rows[0][5]`, where nothing else runs. And a constant that is set to an array, which a loop over the array has: where
+nothing changes the array while the constant exists, the array itself is read. And a cell for atomic numbers, which
+nothing can copy.
 """
 
 from . import layout, releases
@@ -16,18 +17,20 @@ from .symbol_table import CheckError, Local, Word
 
 def change(checker, declaration: Core) -> None:
     """Replaces each element that checked code changes a part of."""
-    for core in every(declaration):
-        changed = [value for parameter, value in zip(core.feature.parameters, core.values) if isinstance(value, Core)
-                   and (parameter.has("lvalue") or layout.is_mut_receiver(core, parameter))]
+    nodes = every(declaration)
+    for core, read in [(core, False) for core in nodes] + [(core, True) for core in nodes if core.feature.otherwise]:
+        changed = [core] if read else [
+            value for parameter, value in zip(core.feature.parameters, core.values) if isinstance(value, Core)
+            and (parameter.has("lvalue") or layout.is_mut_receiver(core, parameter))]
         for element in changed:
             while (base := layout.projected(checker.types, element)) is not None:
                 element = base
             setter = checker.language.setters.get(element.feature.name)
             if setter is not None and setter.part:
-                place(checker, core, element, setter)
+                place(checker, core, element, setter, read)
 
 
-def place(checker, core: Core, element: Core, setter) -> None:
+def place(checker, core: Core, element: Core, setter, read: bool) -> None:
     """Replaces the element that a node changes. What else the node needs is evaluated before the element is found if it
     can move that. If the node itself can, as a method can that gets the element's address, the element's object counts
     it while it runs. A structure such as a MemoryRange needs no count: the variable that has it keeps the elements. The
@@ -64,6 +67,8 @@ def place(checker, core: Core, element: Core, setter) -> None:
             *without, *every(element)))
 
     if runs(core):
+        if read:
+            return
         settle(core)
     try:
         if not setter.part_call and any(each in checker.types and checker.types[each].reference_counted for each in [
@@ -72,8 +77,12 @@ def place(checker, core: Core, element: Core, setter) -> None:
         part = language.by_name[setter.part]
         element.become(checker.added(part, operands, element.word, **{part.result: element.type}))
     except CheckError:
+        if read:
+            return
         raise CheckError(element.word, "E0108", f"'{language.spell(operands[0].type)}' gives a copy here: "
                                                 f"change a variable, and store that") from None
+    if read:
+        return
     if held := runs():
         settle(operands[0])
     keep(element.values[0])  # the address, which is found once
