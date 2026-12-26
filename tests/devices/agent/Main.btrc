@@ -22,6 +22,10 @@ import Library.System.{ChildPipe, Directory, File, Path, Process};
 const i32 IDLE_MILLIS = 1800000;
 /// How long it waits for output before it looks at the connection and at the clock.
 const i64 LOOK_NANOS = 2000000;
+/// After as many looks without output, the beginning of a line goes too. It can be a question that waits for an answer.
+const i64 QUIET_LOOKS = 10;
+/// How many bytes of a line wait at most.
+const i64 MAX_WAITING = 65536;
 
 /// What a part of an answer is, as the runner has it too.
 const i64 OUTPUT = 0;
@@ -36,6 +40,43 @@ class Part {
 	Part(i64 kind, MemoryRange<u8> data) {
 		self.kind = kind;
 		self.data = data;
+	}
+}
+
+/// One of a program's two streams on its way to the runner. Whole lines go at once. The beginning of one waits for the rest, so that the
+/// other stream's lines don't get into it.
+class Lines {
+	const i64 kind;
+	private MemoryRange<u8> begun = MemoryRange.allocate<u8>(0);
+
+	Lines(i64 kind) {
+		self.kind = kind;
+	}
+
+	void add(const MemoryRange<u8> data, TCPStream to) {
+		ByteWriter both = ByteWriter();
+		both.writeBytes(self.begun);
+		both.writeBytes(data);
+		MemoryRange<u8> all = both.take();
+		i64 end = all.length;
+		while (end > 0 && all[end - 1] != 10) {
+			end -= 1;
+		}
+		if (all.length - end > MAX_WAITING) {
+			end = all.length;
+		}
+		if (end > 0) {
+			send(to, self.kind, all.subrange(0, end));
+		}
+		self.begun = all.sliceFrom(end);
+	}
+
+	/// Sends the beginning of a line too.
+	void flush(TCPStream to) {
+		if (self.begun.length > 0) {
+			send(to, self.kind, self.begun);
+			self.begun = MemoryRange.allocate<u8>(0);
+		}
 	}
 }
 
@@ -141,19 +182,26 @@ i32? run(TCPStream stream, ChildProcess child, i64 millis) {
 	});
 	i64 end = Clock.monotonicMillis() + millis;
 	i64 open = 2;
+	i64 quiet = 0;
 	bool isOver = false;
+	Vector<Lines> lines = [Lines(OUTPUT), Lines(ERRORS)]; // by their kind
 	while (open > 0) {
 		Part? part = written.popWithin(LOOK_NANOS);
-		if (part != null) {
-			if (part.data.length == 0) {
-				open -= 1;
-			} else if (!isOver) {
-				try {
-					send(stream, part.kind, part.data);
-				} catch (PlatformError gone) {
-					isOver = true;
+		quiet = part == null ? quiet + 1 : 0;
+		try {
+			if (part != null && !isOver) {
+				lines[part.kind].add(part.data, stream);
+			}
+			for each in lines {
+				if (!isOver && (quiet == QUIET_LOOKS || part != null && part.data.length == 0 && part.kind == each.kind)) {
+					each.flush(stream);
 				}
 			}
+		} catch (PlatformError gone) {
+			isOver = true;
+		}
+		if (part != null && part.data.length == 0) {
+			open -= 1;
 		}
 		if (!isOver && stream.pollReadable(0)) {
 			try {
