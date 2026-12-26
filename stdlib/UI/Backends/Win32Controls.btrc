@@ -282,15 +282,20 @@ class Win32Controls {
 	i64 colorWith(u64 context, Color ink, Color ground) {
 		colorText(context, gdiColor(ink));
 		colorGround(context, gdiColor(ground));
-		u32 color = gdiColor(ground);
+		return i64(self.brushOf(ground).rawAddress());
+	}
+
+	/// The brush that fills with `color`, which is made once.
+	Win32Brush brushOf(Color color) {
+		u32 wanted = gdiColor(color);
 		for known in self.brushes {
-			if (known.color == color) {
-				return i64(known.brush.rawAddress());
+			if (known.color == wanted) {
+				return known.brush;
 			}
 		}
-		Win32Brush made = CreateSolidBrush(color);
-		self.brushes.push(ColoredBrush(color, made));
-		return i64(made.rawAddress());
+		Win32Brush made = CreateSolidBrush(wanted);
+		self.brushes.push(ColoredBrush(wanted, made));
+		return made;
 	}
 
 	@noThrow void close() {

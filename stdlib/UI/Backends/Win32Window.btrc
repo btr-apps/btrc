@@ -52,6 +52,9 @@ public class Win32Window {
 	private const Win32Program program;
 	private i64 owner = -1;
 	private bool isInBackground;
+	/// What `fillAboveContent` works with, for each new size of the window.
+	private MemoryRange<POINT> corner = MemoryRange.allocate<POINT>(1);
+	private MemoryRange<RECT> line = MemoryRange.allocate<RECT>(1);
 	/// Whether a menu bar is between the title and the content.
 	bool hasBar = false;
 	/// Who takes the messages of the window before Windows does.
@@ -190,21 +193,18 @@ public class Win32Window {
 		setWindowNumber(window, DWMWA_TEXT_COLOR, text);
 	}
 
-	/// Fills the row of pixels right above the content, which belongs to the frame, with a color as GDI has it.
-	void fillAboveContent(u32 color) {
+	/// Fills the row of pixels right above the content, which belongs to the frame, with `brush`.
+	void fillAboveContent(Win32Brush brush) {
 		HWND window = self.handle();
 		RECT whole = GetWindowRect(window);
 		RECT content = GetClientRect(window);
-		MemoryRange<POINT> corner = MemoryRange.allocate<POINT>(1);
-		ClientToScreen(window, corner);
-		i32 left = corner[0].x - whole.left;
-		i32 top = corner[0].y - whole.top;
-		MemoryRange<RECT> line = MemoryRange.allocate<RECT>(1);
-		line[0] = RECT(left, top - 1, left + content.right, top);
+		self.corner[0] = POINT(0, 0);
+		ClientToScreen(window, self.corner);
+		i32 left = self.corner[0].x - whole.left;
+		i32 top = self.corner[0].y - whole.top;
+		self.line[0] = RECT(left, top - 1, left + content.right, top);
 		HDC context = GetWindowDC(window);
-		Win32Brush brush = CreateSolidBrush(color);
-		FillRect(context, line, brush);
-		deleteBrush(brush);
+		FillRect(context, self.line, brush);
 		ReleaseDC(window, context);
 	}
 

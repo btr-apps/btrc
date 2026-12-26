@@ -828,7 +828,9 @@ public class Win32Backend implements IUIBackend, IFrameCapture, IRead {
 				self.seen.resize(slot + 1, SeenNode());
 				self.shares.resize(slot + 1, 1.0);
 			}
-			SeenNode around = i > 0 && parent >= 0 && parent < self.seen.length ? self.seen[parent] : SeenNode();
+			// What covers the window isn't cut off or moved along by the view that it belongs to.
+			bool isInside = i > 0 && parent >= 0 && parent < self.seen.length && (nodes.flags[slot] & NODE_FLAG_OVER_WINDOW) == 0;
+			SeenNode around = isInside ? self.seen[parent] : SeenNode();
 			Handle<View> node = tree.handleAtSlot(slot);
 			Win32Peer? peer = node.isNone ? null : self.peers[node];
 			if (peer == null) {
@@ -1266,7 +1268,7 @@ public class Win32Backend implements IUIBackend, IFrameCapture, IRead {
 	/// Windows draws a light line between a menu bar and the content, also in a dark window.
 	private void coverBarLine() {
 		if (self.bar != null) {
-			self.window.fillAboveContent(gdiColor(self.colors.of(Ink.Canvas)));
+			self.window.fillAboveContent(self.controls.brushOf(self.colors.of(Ink.Canvas)));
 		}
 	}
 
@@ -1385,6 +1387,12 @@ public class Win32Backend implements IUIBackend, IFrameCapture, IRead {
 		MemoryRange<POINT> corner = MemoryRange.allocate<POINT>(1);
 		ClientToScreen(self.window.handle(), corner);
 		return Rect(f64(corner[0].x) + rect.x * self.scale, f64(corner[0].y) + rect.y * self.scale, rect.width * self.scale, rect.height * self.scale);
+	}
+
+	public Handle<View> readNodeAt(f64 x, f64 y) {
+		Point at = self.pointAt(i32(x), i32(y));
+		UISession? session = self.live;
+		return session == null ? Handle() : session.host.hitTest(at.x, at.y);
 	}
 
 	public void readPress(Handle<View> node) {

@@ -144,9 +144,11 @@ class Win32Palette {
 		self.fill();
 	}
 
-	/// The app's own color for `ink`, or null where it has Windows'.
+	/// The app's own color for `ink`, or null where it has Windows'. The colors of a contrast theme are the person's for all apps, so none of
+	/// the app's go before them.
 	Color? ownOf(Ink ink) {
-		return self.own?.colorOf(ink, self.theme);
+		bool isChosen = self.theme == ThemeMode.HighContrast && self.choices.theme == ThemeMode.HighContrast;
+		return isChosen ? null : self.own?.colorOf(ink, self.theme);
 	}
 
 	/// The font of a text that is for `role`.

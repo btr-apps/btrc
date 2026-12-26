@@ -15,6 +15,8 @@ interface IRead {
 	HWND? readWindowOf(Handle<View> node);
 	/// The view of the control or the scroll view that has the window with this number, or none.
 	Handle<View> readNodeOf(u64 window);
+	/// The view that a person sees at a pixel of the screen, or none.
+	Handle<View> readNodeAt(f64 x, f64 y);
 	/// Where `node` is on the screen, in pixels.
 	Rect readPlaceOf(Handle<View> node);
 	/// Presses the button or the switch of `node` after the handler that runs now, since what it does can wait for an answer in a dialog.

@@ -87,9 +87,9 @@ i32 readerKindOf(ControlHost host, Handle<View> node) {
 		return item.level == null ? UIA_LIST_ITEM : UIA_TREE_ITEM;
 	}
 	ControlKind kind = host.tree.kindOf(node);
-	Handle<View> cell = kind == ControlKind.Viewport ? host.tree.firstChildOf(node) : Handle();
-	ShownItem? first = cell.isNone ? null : shownItemOf(host, cell);
-	if (first != null) {
+	if (isListOf(host, node)) {
+		Handle<View> cell = host.tree.firstChildOf(node);
+		ShownItem? first = cell.isNone ? null : shownItemOf(host, cell);
 		return first.level == null ? UIA_LIST : UIA_TREE;
 	}
 	switch (kind) {
@@ -239,7 +239,8 @@ class Win32Reader {
 				// The control in it has the name of the row.
 				return !tree.titleOf(node).isEmpty && !self.isNamedInside(tree, node, tree.titleOf(node));
 			case ControlKind.Grid, ControlKind.Surface, ControlKind.Image, ControlKind.Canvas, ControlKind.Section, ControlKind.Form:
-				return !readerNameOf(tree, node).isEmpty;
+				// What a control in it is called too, a reader says with the control.
+				return !readerNameOf(tree, node).isEmpty && !self.isNamedInside(tree, node, readerNameOf(tree, node));
 			default:
 				return true;
 		}

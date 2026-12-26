@@ -312,20 +312,11 @@ class Win32Element {
 	@noThrow private i32 giveAt(f64 x, f64 y, ForeignWriteView result) {
 		return self.with((reader, host) => {
 			writeLong(result, 0);
-			IRead? shown = reader.shown;
-			Handle<View> found = self.node;
-			bool goesOn = shown != null;
-			while (goesOn && shown != null) {
-				goesOn = false;
-				for child in reader.childrenOf(host, found) {
-					Rect place = shown.readPlaceOf(child);
-					if (x >= place.x && y >= place.y && x < place.x + place.width && y < place.y + place.height) {
-						found = child;
-						goesOn = true;
-					}
-				}
+			Handle<View> found = reader.shown?.readNodeAt(x, y) || Handle();
+			if (!found.isNone && !reader.isRead(host, found)) {
+				found = reader.parentOf(host, found);
 			}
-			if (found == self.node) {
+			if (found.isNone || found == host.root || found == self.node) {
 				self.give(reader, result);
 			} else {
 				reader.give(found, result);
