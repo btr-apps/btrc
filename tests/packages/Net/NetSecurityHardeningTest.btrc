@@ -16,6 +16,7 @@ Ed25519SigningKey chanKey(u8 b) {
 }
 
 @test void netSecurityHardeningUrlDnsRpcHttpAndChannel() {
+	Test.needs(TestNeed.Sockets);
 	Test.prints(["true", "true", "true", "true", "true"]);
 	// 1. URL authority hardening: reject backslash, multiple '@', invalid host chars, and HTTP port 0.
 	bool urlBad = urlFails("https://good.com\\@evil.com/secret")
@@ -27,7 +28,7 @@ Ed25519SigningKey chanKey(u8 b) {
 	bool portZeroRejected = false;
 	MemoryTransport mt = MemoryTransport.create();
 	try {
-		HTTPClient().sendOverTransport(mt, HTTPMethod.Get, "http://example.com:0/");
+		HTTPClient.sendOverTransport(mt, HTTPMethod.Get, "http://example.com:0/");
 	} catch (FormatError e) {
 		portZeroRejected = true;
 	} finally {
@@ -81,7 +82,7 @@ Ed25519SigningKey chanKey(u8 b) {
 		cfg.maxTrailerBytes = 200;
 		bool extRej = false;
 		try {
-			HTTPClient(cfg).sendOverTransport(ht, HTTPMethod.Get, "http://example.com/");
+			HTTPClient.sendOverTransport(ht, HTTPMethod.Get, "http://example.com/", config = cfg);
 		} catch (FormatError e) {
 			extRej = true;
 		}
@@ -115,7 +116,10 @@ Ed25519SigningKey chanKey(u8 b) {
 			Ed25519SigningKey sk = chanKey(2);
 			TrustedKeys st = TrustedKeys();
 			st.add("cli", ck.publicKey());
-			TCPStream rawSrv = chanListen.accept();
+			TCPStream? rawSrv = chanListen.accept();
+			if (rawSrv == null) {
+				throw StateError("no client");
+			}
 			ChannelStream cs = ChannelStream.server(rawSrv, sk, st, 5000);
 			try {
 				cs.receive();

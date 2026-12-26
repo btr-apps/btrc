@@ -870,6 +870,8 @@ class LanguageFilesMore(Case):
         for label, path, old, new, expected in (
             ("layout non-pow2", "language/btrc.btrd", "@layout(4, 4)", "@layout(4, 3)", "power-of-two"),
             ("layout zero", "language/btrc.btrd", "@layout(4, 4)", "@layout(0, 4)", "positive size"),
+            ("two numbers", "language/vectors.btrd", "@components(2)", "@components(2, 3)", "one positive whole number"),
+            ("two ranges", "language/btrc.btrd", "@layout(4, 4)", "@range(0, 1) @layout(4, 4)", "a type has one @range"),
             ("derives non-gen", "language/btrc.btrd", "@layout(4, 4)\ntype i32;",
              "@layout(4, 4)\n@derives(plain)\ntype i32;", "generic type"),
             ("derives neg min", "language/structs.btrd", "minFields = 1", "minFields = -1", "minFields"),
@@ -903,6 +905,10 @@ class LanguageFilesMore(Case):
                 "@constructor @irreducible(\"name(params, ...) { body ... }\")\n"
                 "Mem ctor<O : rec>(@self O self, @declares Function<O> name, Param params, @body Stmt body);\n"
                 "@irreducible(\"type name\") Param param<T>(Type<T> type, @declares Variable<T> name);\n"
+                "@irreducible(\"type name = value\") @defaultValue Param last<T>(Type<T> type, @declares Variable<T> name, @retains T value);\n"
+                "@reducible(\"@fields(name; types, ...; given, ...; lastTypes, ...; lastGiven, ...; values, ...; fields, ...; all, ...)\")\n"
+                "@constructor Mem fieldsCtor<T, L>(Name name, Type<T> types, Name given, Type<L> lastTypes, Name lastGiven, @retains L values,\n"
+                "\tName fields, Name all) { name(types given, lastTypes lastGiven = values) { self.fields = all; } }\n"
                 "@irreducible(\"void name() { body ... }\") Mem meth<O : rec>(@self O self, @declares Function<void> name, @body Stmt body);\n"
                 "@irreducible(\"let type name = value;\") Stmt letS<T>(Type<T> type, @declares Variable<T> name, @retains T value);\n"
                 "@irreducible(\"value;\") Stmt exprS<T>(T value);\n"
@@ -926,7 +932,7 @@ class LanguageFilesMore(Case):
                 '@emit("{decl}") irreducible alignDecl;\n@emit("{type} {name};") irreducible fieldDecl;\n'
                 '@emit("{mem}", deref = "(*{name})") irreducible mutMem;\n'
                 '@emit("{O} {name}({params:, |void}) {{\\n\\t{O} {self}__ = {{ 0 }};\\n\\t{O} *{self} = &{self}__;\\n\\t{body:\\n}\\n\\treturn {self}__;\\n}}", declarations = "{O} {name}({params:, |void});") irreducible ctor;\n'
-                '@emit("{type} {name}") irreducible param;\n'
+                '@emit("{type} {name}") irreducible param;\n@emit("{type} {name}") irreducible last;\n'
                 '@mutating @emit("void {name}({O} *{self}) {{\\n\\t{body:\\n}\\n}}", declarations = "void {name}({O} *{self});") irreducible meth;\n'
                 '@emit("void {name}({O} {self}) {{\\n\\t{body:\\n}\\n}}", declarations = "void {name}({O} {self});") irreducible meth;\n'
                 '@emit("{type} {name} = {value};") irreducible letS;\n@emit("{value};") irreducible exprS;\n'

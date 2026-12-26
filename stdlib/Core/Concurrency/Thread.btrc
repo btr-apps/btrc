@@ -3,13 +3,17 @@
 import Library.Core.Concurrency.Atomic;
 import Library.Core.{Error, String};
 import Library.Core.Math;
-import Library.Core.Memory.Memory;
+import Library.Core.Memory.{Memory, Storage};
+
+/// Which of the cells at `OWN_TASKS` counts the threads that go on alone, and have something of the program until they end. The
+/// report of a debug build can't tell what such a thread has from what is never freed.
+const i64 ALONE = 17;
 
 /// What the system does for threads. Programs use `spawn`, `Task`, `Mutex` and `CondVar`.
 public class Thread {
 	/// Runs `entry` on a new thread of the system, and returns whether there is one. Once the thread has let go of `entry`,
-	/// it sets `isOver` to 1 and wakes all who wait for that. `isOver` is a field of `owner`, which the thread keeps until
-	/// then. The thread lets go of it last, so an object in one of its fields could outlive the wait.
+	/// it sets `isOver`, a field of `owner`, from 0 to 1 and wakes all who wait for that. It uses nothing of the program after
+	/// that step. If `isOver` is 2 by then, it lets go of `owner` instead: see `Ending.leave`.
 	@blocking(spawn) @allocates @native static bool start(@send Function<void()> entry, Ending owner, AtomicCell<i32> isOver);
 
 	/// Sleeps while `cell` is `expected`, until a wake-up comes or `nanos` nanoseconds have passed. It can also end early,
@@ -44,10 +48,40 @@ public class Thread {
 	}
 }
 
-/// Whether a thread has ended. It has no fields that are objects: see `Thread.start`.
+/// What `Ending.isOver` is once nobody waits for the thread any more, which goes on alone.
+const i32 THREAD_LEFT = 2;
+
+/// Whether a thread has ended. Whoever starts one keeps this until the thread has ended, or calls `leave`.
 class Ending {
-	AtomicCell<i32> isOver = @cell(i32(0));
+	private AtomicCell<i32> isOver = @cell(i32(0));
 	private AtomicCell<u64> thread = @cell(u64(0));
+	/// Room for the reference that the thread gets with `leave`. Its `count` stays 0, so it doesn't end with this object.
+	private Storage<Ending> forThread = Storage.withRoom<Ending>(1);
+
+	/// Runs `entry` on a new thread, and returns whether there is one.
+	@blocking(spawn) @allocates @send bool start(@send Function<void()> entry) {
+		bool isStarted = Thread.start(entry, self, self.isOver);
+		if (!isStarted) {
+			Memory.atomicStore(self.isOver, 1, i32(MemoryOrder.Relaxed));
+		}
+		return isStarted;
+	}
+
+	/// Says that nobody waits for the thread any more, so that the caller can let go of this object. A thread that has ended uses
+	/// nothing here any more. One that still runs gets a reference of its own, which it lets go of last.
+	@noThrow @send void leave() {
+		if (Memory.atomicLoad(self.isOver, i32(MemoryOrder.Acquire)) != 0) {
+			return;
+		}
+		Address<AtomicCell<i64>> cells = Memory.own<AtomicCell<i64>>(OWN_TASKS);
+		Memory.put(self.forThread, self.forThread.start, 0, self);
+		Memory.atomicFetchAdd(Memory.read(cells, ALONE), i64(1), i32(MemoryOrder.SequentiallyConsistent));
+		if (!Memory.atomicCompareExchange(self.isOver, 0, THREAD_LEFT, i32(MemoryOrder.SequentiallyConsistent))) {
+			// It has ended in between.
+			Memory.atomicFetchAdd(Memory.read(cells, ALONE), i64(-1), i32(MemoryOrder.SequentiallyConsistent));
+			Ending given = Memory.take(self.forThread.start, 0);
+		}
+	}
 
 	/// Says that the calling thread is the one that this is about.
 	@send void begin() {

@@ -2,11 +2,12 @@
 
     nix develop -c env PYTHONPATH=.:tests:engine/python python3 -B -m tests.devices.suite android 8 tests.test_crypto_vectors ...
 
-The number says how many test classes run at once. Without names, all of tests/test_*.py run, so that a new file is never
-forgotten. A build for this computer becomes one for the device, and the test gets a script in place of the program, with
-the same arguments, input, output and exit status. A test that builds for another system, or that looks into the files of
-the build, checks nothing about the device: it's "here" if it passes and has started no program on the device. One line
-says how each test ended.
+The number says how many test classes run at once. Without names, all of tests/test_*.py run, so that a new file is
+never forgotten, but none whose tests are all in tests/packages now, and no class again that started nothing on the
+device, until its file changes. A build for this computer becomes one for the device, and the test gets a script in
+place of the program, with the same arguments, input, output and exit status. A test that builds for another system, or
+that looks into the files of the build, checks nothing about the device: it's "here" if it passes and has started no
+program on the device. One line says how each test ended.
 `cannot.toml` names the tests that a device can't run, and why: one of them that passes is a failure.
 A test whose program reached a time limit, or that the device didn't get to run, is "unsettled" and has to run again.
 """
@@ -17,6 +18,7 @@ import contextlib
 import faulthandler
 import fcntl
 import functools
+import hashlib
 import importlib
 import itertools
 import json
@@ -24,6 +26,7 @@ import os
 import re
 import shutil
 import signal
+import socket
 import stat
 import subprocess
 import sys
@@ -54,6 +57,7 @@ SPARE = 8e9  # bytes of the memory that stay free
 PATIENCE = 300  # seconds that a program may take at least: a test's own limit is for this computer when it does nothing else
 UNSETTLED = 75  # the exit status of a program that the device didn't get to run
 WAITING = 600  # seconds that a class of tests may do nothing while no program of it runs
+SILENT = 1200  # and as many while its programs do nothing either
 LOOK = 20  # seconds between two looks at that
 WAITED = 76  # the exit status of a class that did so
 LEFT_OUT = "cannot.toml leaves it out"
@@ -80,18 +84,35 @@ def end_with_runner() -> None:
         threading.Thread(target=lambda: (os.read(int(held), 1), end(0, signal.SIGKILL)), daemon=True).start()
 
 
+def programs() -> tuple[set[int], float]:
+    """The programs that this process has started and those have, and the seconds of a processor that they have used."""
+    with subprocess.Popen(["ps", "-axo", "pid=,ppid=,stat=,time="], stdout=subprocess.PIPE, text=True) as listing:
+        rows = [line.split() for line in listing.stdout]
+    of, used = {}, {}
+    for own, parent, state, spent in rows:
+        if int(own) != listing.pid and state[0] != "Z":
+            of.setdefault(int(parent), []).append(int(own))
+            used[int(own)] = sum(float(part) * scale for part, scale in zip(reversed(re.split("[-:]", spent)), (1, 60, 3600, 86400)))
+    found, left = set(), [os.getpid()]
+    while left:
+        more = of.get(left.pop(), [])
+        found.update(more)
+        left += more
+    return found, sum(used[each] for each in found)
+
+
 def end_when_waiting() -> None:
-    """Ends this process when it has done nothing for a while and no program of it runs: then a test waits for something that never comes."""
-    since, before = time.monotonic(), time.process_time()
-    while time.monotonic() - since < WAITING:
+    """Ends this process when a test waits for something that never comes: it has computed nothing for `WAITING` seconds while no program of it
+    ran, or for `SILENT` seconds while its programs computed nothing either. One on a device may, but then it has a limit of its own."""
+    since, before, (known, used) = time.monotonic(), time.process_time(), programs()
+    while time.monotonic() - since < (SILENT if known else WAITING):
         time.sleep(LOOK)
-        with subprocess.Popen(["ps", "-axo", "pid=,ppid=,stat="], stdout=subprocess.PIPE, text=True) as listing:
-            rows = [line.split() for line in listing.stdout]
-        runs = any(int(parent) == os.getpid() and int(own) != listing.pid and state[0] != "Z" for own, parent, state in rows)
-        if runs or time.process_time() - before > 0.2:
+        now, spent = programs()
+        waits_for_a_place = any(Lines.started.parent.glob(f"{Lines.started.name}.busy-*"))
+        if now - known or spent - used > 1 or time.process_time() - before > 0.2 or waits_for_a_place:
             since = time.monotonic()
-        before = time.process_time()
-    print(f"\nNothing has run or been computed for {WAITING} s. Every thread is here:", file=sys.stderr, flush=True)
+        known, used, before = now, spent, time.process_time()
+    print(f"\nNothing has been computed for {time.monotonic() - since:.0f} s. Every thread is here:", file=sys.stderr, flush=True)
     faulthandler.dump_traceback(sys.stderr)
     os._exit(WAITED)
 
@@ -379,11 +400,16 @@ def judged(name: str, how: str, test: str, why: str) -> list[str]:
     return ["can't", test, reason] if reason and (how == "FAILED" or why == LEFT_OUT) else [how, test, why]
 
 
+def packages() -> dict[str, dict]:
+    """The packages of tests, each with the Python tests that have moved there."""
+    return tomllib.loads((ROOT / "tests/packages/moved.toml").read_text())["moved"]
+
+
 def moved() -> list[str]:
     """The tests whose copies in packages run in place of this suite's, with `btrc-build test --on=<device> tests/packages/<package>`:
     those of the packages that BTRC_DEVICES_PACKAGES names."""
-    packages = tomllib.loads((ROOT / "tests/packages/moved.toml").read_text())["moved"]
-    return [f"tests.{test}" for package in os.environ.get("BTRC_DEVICES_PACKAGES", "").split() for test in packages[package]]
+    every = packages()
+    return [f"tests.{test}" for package in os.environ.get("BTRC_DEVICES_PACKAGES", "").split() for test in every[package]]
 
 
 def leave_out(name: str, classes: list[str]) -> None:
@@ -447,6 +473,9 @@ def be_patient(names: list[str]) -> None:
                     options.pop("input", None)
 
         setattr(subprocess.Popen, name, longer)
+    limit = socket.socket.settimeout
+    # A test's own server waits for its program too, which may first have to wait for a place on the device.
+    socket.socket.settimeout = lambda self, seconds: limit(self, max(seconds, PATIENCE) if seconds is not None and seconds >= 5 else seconds)
     for name in names:
         module = importlib.import_module(".".join(name.split(".")[:2]))
         if hasattr(module, "KILL_AFTER"):
@@ -509,16 +538,24 @@ def lacking() -> str:
     return "" if free >= SPARE else f"only {free / 1e9:.1f} GB of the memory are available"
 
 
-def classes(names: list[str]) -> list[str]:
+def classes(names: list[str]) -> dict[str, set[str]]:
+    """The classes of tests, each with its tests."""
     found = {}
     def collect(suite) -> None:
         for each in suite:
             if isinstance(each, unittest.TestSuite):
                 collect(each)
             else:
-                found[each.id() if isinstance(each, unittest.loader._FailedTest) else f"{type(each).__module__}.{type(each).__qualname__}"] = None
+                own = each.id() if isinstance(each, unittest.loader._FailedTest) else f"{type(each).__module__}.{type(each).__qualname__}"
+                found.setdefault(own, set()).add(each.id())
     collect(unittest.defaultTestLoader.loadTestsFromNames(names))
-    return list(found)
+    return found
+
+
+def digest(name: str) -> str:
+    """What the file of a class of tests is."""
+    file = ROOT / "tests" / f"{name.split('.')[1]}.py"
+    return hashlib.sha256(file.read_bytes()).hexdigest() if file.exists() else ""
 
 
 def main(words: list[str]) -> int:
@@ -548,7 +585,7 @@ def main(words: list[str]) -> int:
         threading.Thread(target=end_when_waiting, daemon=True).start()
         unittest.TestCase.maxDiff = None  # the log is all that stays of a failure
         unittest.main(module=None, argv=["tests", *words[2:]], testRunner=unittest.TextTestRunner(resultclass=Lines, stream=sys.stderr))
-    name, jobs, names = words[0], int(words[1]), words[2:] or [f"tests.{each.stem}" for each in sorted((ROOT / "tests").glob("test_*.py"))]
+    name, jobs, names = words[0], int(words[1]), words[2:]
     here = device(name)
     if why := here.missing():
         raise Missing(f"no {name} here: {why}")
@@ -556,6 +593,17 @@ def main(words: list[str]) -> int:
     threading.Thread(target=kept, args=[here], daemon=True).start()
     logs = HOME / "logs" / name
     logs.mkdir(parents=True, exist_ok=True)
+    kept_here = logs / "here.json"  # the classes that had nothing for this device, and what their file was
+    had_nothing = json.loads(kept_here.read_text()) if kept_here.exists() else {}
+    if names:
+        chosen = list(classes(names))
+    else:
+        os.environ["BTRC_DEVICES_PACKAGES"] = " ".join(packages())
+        every = classes([f"tests.{each.stem}" for each in sorted((ROOT / "tests").glob("test_*.py"))])
+        left = {each for each, tests in every.items() if tests - set(moved())}
+        chosen = [each for each in every if each in left and had_nothing.get(each) != digest(each)]
+        print(f"# {len(chosen)} classes of {len(every)}. {len(every) - len(left)} have moved to tests/packages, and "
+              f"{len(left) - len(chosen)} started nothing on {name} and are as they were", file=sys.stderr, flush=True)
     os.environ.pop("BTRC_SHARED_STORE", None)
     os.environ["BTRC_TOOL_STORE"] = str(HOME / "tools")
     using = (HOME / "store.lock").open("w")  # every runner on this computer has the store while it holds this
@@ -625,10 +673,15 @@ def main(words: list[str]) -> int:
         said = (logs / f"{each}.txt").read_text(errors="replace")
         lines = [json.loads(line[7:]) for line in said.splitlines() if line.startswith("RESULT ")]
         if status == WAITED:
-            lines.append(["FAILED", each, f"a test waited {WAITING} s for something while no program of it ran. {each}.txt says where"])
+            lines.append(["FAILED", each, f"a test waited for something that never came. {each}.txt says where"])
         elif ended or not lines:
             lines.append(["unsettled", each, ended] if ended else ["FAILED", each, f"no result: {said[-500:]}"])
         lines = [judged(name, *line) for line in lines]
+        with gate:
+            had_nothing.pop(each, None)
+            if all(how in ("here", "skipped") for how, _, _ in lines):
+                had_nothing[each] = digest(each)
+            kept_here.write_text(json.dumps(had_nothing, indent=1, sort_keys=True))
         for how, test, why in lines:
             first = next((line for line in reversed(why.splitlines()) if line.strip()), "")
             print(f"{how}\t{test}\t{first[:300]}", flush=True)
@@ -636,7 +689,7 @@ def main(words: list[str]) -> int:
         return lines
 
     with scratch() as folder, ThreadPoolExecutor(jobs) as pool:
-        every = [line for lines in pool.map(run, classes(names)) for line in lines]
+        every = [line for lines in pool.map(run, chosen) for line in lines]
     counts = {how: sum(line[0] == how for line in every) for how in ("passed", "here", "FAILED", "can't", "skipped", "unsettled")}
     print(f"{name}: " + ", ".join(f"{count} {how}" for how, count in counts.items()) + f". The whole output is in {logs}.")
     return 1 if counts["FAILED"] or counts["unsettled"] else 0
