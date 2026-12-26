@@ -406,7 +406,7 @@ void main() {
 		}
 		Console.print(edgeOf(session));
 		// The first and the last row have a round corner of the card in their last columns then.
-		session.followTheme(() => Theme().corner(Corner.Medium, 16.0));
+		session.useTheme(Theme().corner(Corner.Medium, 16.0));
 		session.dispatchEvent(UISyntheticEvent.SetScale(2.0));
 		session.sync();
 		Console.print(f"round: {edgeOf(session)}");
