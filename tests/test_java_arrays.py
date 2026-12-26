@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "engine" / "python"), str(ROOT / "tests")]
 
 from btrc import build  # noqa: E402
+from manifests import nothing_newer  # noqa: E402
 from tests.test_xplat_binder_round2 import LANGUAGE, _build_class, _make_pkg  # noqa: E402
 
 SHOP = _build_class("shop/Shop", [
@@ -81,6 +82,7 @@ class JavaArrays(unittest.TestCase):
                 jar.writestr("shop/Shop.class", SHOP)
                 jar.writestr("shop/Shop$Listener.class", LISTENER)
                 jar.writestr("shop/Item.class", ITEM)
+            nothing_newer(sdk / "shop.jar")
             package = _make_pkg(Path(folder), "Arrays", files)
             with mock.patch.dict(os.environ, SDKROOT=str(sdk)):
                 return build.build(package, Path(folder, "store"), language=LANGUAGE, target="android")

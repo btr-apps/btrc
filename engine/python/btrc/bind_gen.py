@@ -144,6 +144,8 @@ def resolve_inputs(root: str, entry: dict, loaded, target: str = "") -> tuple[
                 wrong.append(f"sdk-jar '{name}' escapes SDKROOT")
             else:
                 files += [(name, True, path) for path in locate(name, f"cannot locate sdk-jar '{name}'", sdk)]
+                files += [(name, True, path) for each in conv.syntax.get("java_versions", ()) for path in locate(
+                    each, f"there's no {each} beside '{name}', and it says what an older system hasn't", real.parent)]
     return files, convs, absent, [f"{entry['module']}: {why}" for why in wrong], other if other != target else ""
 
 
@@ -243,6 +245,8 @@ def read_unit(job: dict, loaded, surf: conventions.Surface, seen: tuple[dict, di
     without one. `statements` gets the tokens of each name's declaration."""
     all_convs = conventions.load_conventions(loaded, [(rel, Path(real)) for rel, real in job.get("conv_files", ())])
     conv = replace(all_convs[job["conventions"]], store=job["store"])
+    conv = bind_load.for_system(conv, job["target"], [*job["flags"], *(
+        text for row in loaded.targets[job["target"]].target.all("predefined") for text in row.texts())])
     if conv.reader != "c":
         paths = [real for _, _, real in job["files"]]
         overrides = [f"-{owner}.{method['selector']}" for each in job.get("extras", {}).get("delegates", ())
