@@ -1,0 +1,172 @@
+//! Win32Application: an app of Windows, with its windows and its event loop.
+
+import Library.Core.Concurrency.MainQueue;
+import Library.Geometry.Rect;
+import Library.UI.Backends.{UIBackend, Win32Backend, Win32Constants, Win32Frames, Win32Program, Win32Window};
+import Library.UI.{RawCommonControls, RawWin32};
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.Session;
+
+struct Win32Place {
+	const u64 number;
+	const Win32Backend backend;
+
+	@noThrow Win32Place(u64 number, @closes Win32Backend backend) {
+		self.number = number;
+		self.backend = backend;
+	}
+}
+
+class Win32Application implements IUIApplication {
+	private const Vector<Win32Place> places = [];
+	private const Win32Program program;
+	/// A window that is never seen, while the app runs. Other threads post to it, which reaches this one also while Windows has a loop of
+	/// its own.
+	private HWND? bell = null;
+	private u64 made = 0;
+
+	Win32Application() {
+		self.program = Win32Program();
+	}
+
+	public bool isApple { get => false; }
+
+	public void run(Function<void()> open, Function<void()> end) {
+		Win32Calls calls = Win32Calls((window, message, first, second, _id, _own) => {
+			return window == null ? 0 : @weak(self)?.takeCall(window, message, first, second) || 0;
+		});
+		try {
+			self.runWith(calls, open, end);
+		} finally {
+			calls.close();
+		}
+	}
+
+	private void runWith(Win32Calls calls, Function<void()> open, Function<void()> end) {
+		try {
+			HWND bell = self.program.openHidden();
+			followCalls(calls, bell, 0, 0);
+			self.bell = bell;
+			MainThread.wakeWith(() => {
+				PostMessageW(bell, WM_APP_WAKE, 0, 0);
+			});
+			open();
+			while (!self.places.isEmpty) {
+				self.handleNext();
+				self.closeLeft();
+			}
+		} finally {
+			end();
+			for place in self.places {
+				place.backend.close();
+			}
+			self.places.clear();
+			HWND? bell = self.bell;
+			self.bell = null;
+			if (bell != null) {
+				DestroyWindow(bell);
+			}
+		}
+	}
+
+	/// Handles what other threads have posted: that a refresh of a display has come, or that they have values for this one.
+	@noThrow private i64 takeCall(HWND window, u32 message, u64 first, i64 second) {
+		try {
+			switch (message) {
+				case WM_APP_FRAME:
+					self.showFrame(first);
+					return 0;
+				case WM_APP_WAKE:
+					self.takeValues(window);
+					return 0;
+				default:
+					return DefSubclassProc(window, message, first, second);
+			}
+		} catch (IError error) {
+			self.program.failed = self.program.failed || error;
+			return 0;
+		}
+	}
+
+	private void showFrame(u64 number) {
+		for place in self.places {
+			if (place.number == number) {
+				place.backend.showFrame();
+				return;
+			}
+		}
+	}
+
+	private void takeValues(HWND window) {
+		for place in self.places {
+			UISession? session = place.backend.session;
+			if (session != null && !session.isClosed) {
+				if (!session.takeValues()) {
+					PostMessageW(window, WM_APP_WAKE, 0, 0);
+				}
+				return;
+			}
+		}
+	}
+
+	/// Sleeps until messages come, and handles all that are there.
+	private void handleNext() {
+		MsgWaitForMultipleObjectsEx(0, WITHOUT_END, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+		MSG next = MSG();
+		while (PeekMessageW(next, 0, 0, PM_REMOVE) != 0) {
+			if (!self.takeKey(next)) {
+				TranslateMessage(next);
+				DispatchMessageW(next);
+			}
+			self.program.rethrow();
+		}
+	}
+
+	private bool takeKey(MSG next) {
+		HWND? window = next.hwnd;
+		if (window == null || next.message != WM_KEYDOWN && next.message != WM_SYSKEYDOWN) {
+			return false;
+		}
+		for place in self.places {
+			if (place.backend.has(window)) {
+				return place.backend.takeKey(next.wParam, next.lParam);
+			}
+		}
+		return false;
+	}
+
+	/// Ends the windows that a person has closed.
+	private void closeLeft() {
+		for (i64 i = self.places.length - 1; i >= 0; i -= 1) {
+			Win32Place place = self.places[i];
+			if (place.backend.window.isLeft) {
+				self.places.removeAt(i);
+				place.backend.session?.close();
+				place.backend.close();
+			}
+		}
+	}
+
+	public OpenedWindow openWindow(string title, f64 width, f64 height) {
+		ThemeMode theme = systemTheme();
+		HWND? bell = self.bell;
+		if (bell == null) {
+			throw StateError("a window opens while the app runs");
+		}
+		self.made += 1;
+		Win32Place place = Win32Place(self.made, Win32Backend(self.program, title, width, height, theme, bell, self.made));
+		self.places.push(place);
+		Win32Window window = place.backend.window;
+		var (rate, scale) = window.display;
+		return OpenedWindow(place.backend, window.contentSize, rate || RATE_WITHOUT_DISPLAY, scale, theme);
+	}
+}
+
+/// Whether the person has chosen light or dark apps, or a high contrast.
+ThemeMode systemTheme() {
+	return ThemeMode.Dark;
+}
+
+IUIApplication platformApplication() {
+	return Win32Application();
+}

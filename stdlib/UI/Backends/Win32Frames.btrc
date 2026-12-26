@@ -1,0 +1,120 @@
+//! Win32Frames: tells the refreshes of the display that a window of Windows is on, one for each time it is asked.
+//!
+//! A thread waits for them, since the wait of the window manager blocks. It posts each one to a window, and Windows hands that out
+//! also in its own loops, as for an open menu or the edge of a window that is dragged.
+
+import Library.Core.Concurrency.{Atomic, Task};
+import Library.Core.Time.Clock;
+import Library.UI.Backends.Win32Constants;
+import Library.UI.{RawWin32, RawWin32Events};
+
+const f64 NANOS_IN_A_SECOND = 1.0e9;
+const u32 WITHOUT_END = 0xFFFFFFFF;
+
+/// What the window and the thread that waits for it share.
+class RefreshLink {
+	private const HWND bell;
+	/// Which window of the app the refreshes are for.
+	private const u64 number;
+	private const WinEvent asked;
+	/// How long the display shows a picture, in nanoseconds.
+	const Atomic<i64> period;
+	private const Atomic<bool> isEnding = Atomic<bool>(false);
+
+	RefreshLink(HWND bell, u64 number, f64 rate) {
+		self.bell = bell;
+		self.number = number;
+		self.asked = CreateEventW(0, 0, null);
+		self.period = Atomic<i64>(i64(NANOS_IN_A_SECOND / rate));
+	}
+
+	@send void ask() {
+		SetEvent(self.asked);
+	}
+
+	@send void end() {
+		self.isEnding.set(true);
+		SetEvent(self.asked);
+	}
+
+	/// Posts the next refresh each time one is asked for, until `end`.
+	@send void run() {
+		i64 last = 0;
+		while (true) {
+			WaitForSingleObject(self.asked, WITHOUT_END);
+			if (self.isEnding.get()) {
+				return;
+			}
+			i32 waited = DwmFlush();
+			// Without a window manager the wait ends at once, or it fails. Then the time says when the next refresh is.
+			i64 period = self.period.get();
+			i64 rest = last + period - Clock.monotonicNanos();
+			if (rest > 0 && (waited < 0 || rest > period / 2)) {
+				Clock.sleepNanos(rest);
+			}
+			last = Clock.monotonicNanos();
+			if (self.isEnding.get()) {
+				return;
+			}
+			PostMessageW(self.bell, WM_APP_FRAME, self.number, 0);
+		}
+	}
+}
+
+/// The refreshes for one window. While nobody asks, its thread sleeps.
+class Win32Frames {
+	private const RefreshLink link;
+	private const VoidTask thread;
+	private i64 lastSeen = 0;
+	private bool isClosed = false;
+
+	/// Posts to `bell`, with `number`. `rate` is that of the display, in refreshes a second.
+	Win32Frames(HWND bell, u64 number, f64 rate) {
+		RefreshLink link = RefreshLink(bell, number, rate);
+		self.link = link;
+		self.thread = spawn(() => {
+			link.run();
+		});
+	}
+
+	/// Asks for the next refresh, which comes as `WM_APP_FRAME`.
+	@noThrow void ask() {
+		if (!self.isClosed) {
+			try {
+				self.link.ask();
+			} catch (IError ignored) {}
+		}
+	}
+
+	/// The window is on a display with another rate.
+	void setRate(f64 rate) {
+		self.link.period.set(i64(NANOS_IN_A_SECOND / rate));
+		self.lastSeen = 0;
+	}
+
+	/// When a person sees the picture that is drawn now, on the clock of `Clock.monotonicNanos`. Pictures that follow each other are whole
+	/// periods apart, however late each message comes, so what moves does it evenly.
+	i64 seenAt() {
+		i64 period = Math.max(1, self.link.period.get());
+		i64 next = Clock.monotonicNanos() + period;
+		i64 since = next - self.lastSeen;
+		i64 steps = Math.max(1, (since + period / 2) / period);
+		bool isMoving = self.lastSeen > 0 && since < i64(NANOS_IN_A_SECOND);
+		self.lastSeen = isMoving ? self.lastSeen + steps * period : next;
+		return self.lastSeen;
+	}
+
+	@closes @noThrow void close() {
+		if (self.isClosed) {
+			return;
+		}
+		self.isClosed = true;
+		try {
+			self.link.end();
+		} catch (IError ignored) {}
+	}
+
+	~Win32Frames() {
+		self.close();
+	}
+}

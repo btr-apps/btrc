@@ -1,0 +1,63 @@
+//! Win32Input: what a person does in a window of Windows, as events for its `UISession`.
+//!
+//! The controls of Windows work by themselves. The session gets the presses and drags on other views, and the keys.
+
+import Library.Geometry.Point;
+import Library.UI.Backends.{Win32Constants, Win32Frames, Win32Keys, Win32Program};
+import Library.UI.Input.Keymap;
+import Library.UI.Inspection;
+import Library.UI.RawWin32;
+import Library.UI.Tree.Session;
+
+/// When the message came that is handled now, in nanoseconds.
+i64 messageNanos() {
+	return i64(u32(GetMessageTime())) * 1000000;
+}
+
+class Win32Input {
+	/// Whether the session has the press that is going on.
+	private bool hasPress = false;
+
+	Win32Input() {}
+
+	/// Handles a message of the pointer, whose place is in pixels of the window. False if it is none.
+	bool pointer(UISession session, HWND window, u32 message, i64 second, f64 scale) {
+		Point at = Point(f64(lowHalf(second)) / scale, f64(highHalf(second)) / scale);
+		switch (message) {
+			case WM_LBUTTONDOWN:
+				session.host.held = heldKeys();
+				self.hasPress = session.dispatchEvent(UISyntheticEvent.PointerDown(at.x, at.y, messageNanos(), heldKeys()));
+				if (self.hasPress) {
+					SetCapture(window);
+				}
+				return true;
+			case WM_MOUSEMOVE:
+				if (self.hasPress) {
+					session.dispatchEvent(UISyntheticEvent.PointerMove(at.x, at.y, messageNanos(), heldKeys()));
+				}
+				return true;
+			case WM_LBUTTONUP:
+				if (self.hasPress) {
+					self.hasPress = false;
+					ReleaseCapture();
+					session.dispatchEvent(UISyntheticEvent.PointerUp(at.x, at.y, messageNanos(), heldKeys()));
+				}
+				return true;
+			case WM_CAPTURECHANGED:
+				if (self.hasPress) {
+					// Windows gives the pointer to another window.
+					self.hasPress = false;
+					session.dispatchEvent(UISyntheticEvent.PointerCancel(messageNanos()));
+				}
+				return true;
+			default:
+				return false;
+		}
+	}
+
+	/// Gives a key to the session, and returns whether it did something with it.
+	bool key(UISession session, u64 key, i64 about) {
+		KeyChord? pressed = chordOf(key, about);
+		return pressed != null && session.pressKey(pressed);
+	}
+}

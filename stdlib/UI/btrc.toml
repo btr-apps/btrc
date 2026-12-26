@@ -26,7 +26,12 @@ file = "Backends/AppKitApplication.btrc"
 
 [[platform.modules]]
 module = "Library.UI.Backends.PlatformApplication"
-os = ["ios", "ipados", "linux", "windows", "android", "web"]
+os = ["windows"]
+file = "Backends/Win32Application.btrc"
+
+[[platform.modules]]
+module = "Library.UI.Backends.PlatformApplication"
+os = ["ios", "ipados", "linux", "android", "web"]
 file = "Backends/MissingApplication.btrc"
 
 [[platform.modules]]
@@ -400,6 +405,22 @@ methods = [
 
 # Windows: the windows, controls and drawing of Win32Backend.
 
+[[platform.modules]]
+os = ["windows"]
+modules = [
+	"Backends/Win32Backend.btrc",
+	"Backends/Win32Constants.btrc",
+	"Backends/Win32Drawing.btrc",
+	"Backends/Win32Frames.btrc",
+	"Backends/Win32Input.btrc",
+	"Backends/Win32Keys.btrc",
+	"Backends/Win32Look.btrc",
+	"Backends/Win32Peers.btrc",
+	"Backends/Win32Program.btrc",
+	"Backends/Win32Text.btrc",
+	"Backends/Win32Window.btrc",
+]
+
 [[native.libraries]]
 os = ["windows"]
 modules = ["Library.UI.RawWin32"]
@@ -431,13 +452,13 @@ symbols = [
 	"createControl", "DestroyWindow", "DefWindowProcW", "IsWindowVisible", "IsIconic", "ShowWindow", "SetWindowPos", "BeginDeferWindowPos",
 	"DeferWindowPos", "EndDeferWindowPos", "GetClientRect", "GetWindowRect", "ClientToScreen", "ScreenToClient", "AdjustWindowRectExForDpi",
 	"GetDpiForWindow", "GetDpiForSystem", "SetWindowTextW", "GetWindowTextW", "GetWindowTextLengthW", "GetWindowLongPtrW", "SetWindowLongPtrW",
-	"dataOf", "SetParent", "GetParent", "GetClassNameW", "SendMessageW", "PostMessageW", "PeekMessageW", "TranslateMessage", "DispatchMessageW",
-	"MsgWaitForMultipleObjectsEx", "PostQuitMessage", "GetMessageTime", "GetMessagePos", "InvalidateRect", "ValidateRect", "UpdateWindow",
-	"RedrawWindow", "BeginPaint", "EndPaint", "EnableWindow", "SetFocus", "GetFocus", "GetForegroundWindow", "GetDC", "ReleaseDC", "CreateCompatibleDC",
-	"DeleteDC", "CreateDIBSection", "SelectObject", "putBack", "DeleteObject", "deleteFont", "deleteBrush", "BitBlt", "PrintWindow", "GdiFlush",
-	"CreateSolidBrush", "FillRect", "fillWith", "colorText", "colorGround", "CreateFontW", "GetSysColor", "DwmSetWindowAttribute",
-	"DwmExtendFrameIntoClientArea", "DwmFlush", "DwmGetCompositionTimingInfo", "SetWindowTheme", "MonitorFromWindow", "GetMonitorInfoW",
-	"EnumDisplaySettingsW", "SystemParametersInfoW", "GetKeyState", "MapVirtualKeyW", "SetCapture", "ReleaseCapture", "GetCapture",
+	"dataOf", "GetAncestor", "SetParent", "GetParent", "GetClassNameW", "SendMessageW", "PostMessageW", "PeekMessageW", "TranslateMessage",
+	"DispatchMessageW", "MsgWaitForMultipleObjectsEx", "PostQuitMessage", "GetMessageTime", "GetMessagePos", "InvalidateRect", "ValidateRect",
+	"UpdateWindow", "RedrawWindow", "BeginPaint", "EndPaint", "EnableWindow", "SetFocus", "GetFocus", "GetForegroundWindow", "GetDC", "ReleaseDC",
+	"CreateCompatibleDC", "DeleteDC", "CreateDIBSection", "SelectObject", "putBack", "DeleteObject", "deleteFont", "deleteBrush", "BitBlt",
+	"PrintWindow", "GdiFlush", "CreateSolidBrush", "FillRect", "fillWith", "colorText", "colorGround", "CreateFontW", "GetSysColor",
+	"DwmSetWindowAttribute", "DwmExtendFrameIntoClientArea", "DwmFlush", "DwmGetCompositionTimingInfo", "SetWindowTheme", "MonitorFromWindow",
+	"GetMonitorInfoW", "EnumDisplaySettingsW", "SystemParametersInfoW", "GetKeyState", "MapVirtualKeyW", "SetCapture", "ReleaseCapture", "GetCapture",
 	"GetDoubleClickTime", "GetCursorPos", "arrowCursor", "SetCursor", "SetScrollInfo", "GetScrollInfo", "ShowScrollBar", "GetPointerType",
 	"GetPointerInfo", "RECT", "POINT", "MSG", "PAINTSTRUCT", "WNDCLASSEXW", "ACTCTXW", "BITMAPINFO", "MARGINS", "MONITORINFO", "MONITORINFOEXW",
 	"DEVMODEW", "SCROLLINFO", "DWM_TIMING_INFO", "POINTER_INFO",
@@ -495,6 +516,7 @@ SetWindowLongPtrW = { status = "none" }
 # The number of a window that a message has in its `LPARAM`.
 dataOf = { of = "GetWindowLongPtrW", parameters = { arg0 = "as:u64" } }
 SetParent = { status = "none", result = "nullable_handle:HWND", parameters = { arg1 = "nullable" } }
+GetAncestor = { status = "none", result = "nullable_handle:HWND" }
 GetParent = { status = "none", result = "nullable_handle:HWND" }
 PeekMessageW = { status = "none", blocking = "", parameters = { arg0 = "handle:MSG", arg1 = "null" } }
 TranslateMessage = { status = "none", parameters = { arg0 = "handle:MSG" } }
@@ -552,6 +574,22 @@ GetPointerType = { status = "none", parameters = { arg1 = "out" } }
 GetPointerInfo = { status = "none", parameters = { arg1 = "handle:POINTER_INFO" } }
 
 [[native.bindings]]
+module = "Library.UI.RawWin32Events"
+os = ["windows"]
+sdk-header = ["windows.h"]
+symbols = ["CreateEventW", "SetEvent", "WaitForSingleObject"]
+
+[native.bindings.resources]
+# "The handle can be used by any thread of the process" (Microsoft Learn, "Kernel objects"). An event closes when neither thread has it
+# any more.
+WinEvent = { types = ["HANDLE"], release = "CloseHandle", closes = false, send = true }
+
+[native.bindings.overrides]
+CreateEventW = { status = "nullWin", parameters = { arg0 = "null", arg3 = "nullable_wide_text" } }
+SetEvent = { status = "none" }
+WaitForSingleObject = { status = "none", blocking = "threadWait", thread = "worker" }
+
+[[native.bindings]]
 module = "Library.UI.RawCommonControls"
 os = ["windows"]
 sdk-header = ["windows.h", "commctrl.h"]
@@ -582,6 +620,24 @@ params = [
 	{ name = "own", c-type = "DWORD_PTR", type = "u64" },
 ]
 calls = [{ name = "followMessages", symbol = "SetWindowSubclass", fn = "pfnSubclass" }]
+
+# The same for the one window to which other threads post: that a refresh of the display has come, or that they have values for the
+# main thread. The functions that get those may use a lock.
+[[native.bindings.callbacks]]
+name = "Win32Calls"
+thread = "caller"
+contextless = true
+c-result = "LRESULT"
+result = "i64"
+params = [
+	{ name = "window", c-type = "HWND", role = "handle", handle = "HWND" },
+	{ name = "message", c-type = "UINT", type = "u32" },
+	{ name = "first", c-type = "WPARAM", type = "u64" },
+	{ name = "second", c-type = "LPARAM", type = "i64" },
+	{ name = "id", c-type = "UINT_PTR", type = "u64" },
+	{ name = "own", c-type = "DWORD_PTR", type = "u64" },
+]
+calls = [{ name = "followCalls", symbol = "SetWindowSubclass", fn = "pfnSubclass" }]
 
 [[native.bindings]]
 module = "Library.UI.RawDirectWrite"

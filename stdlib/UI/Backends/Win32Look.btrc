@@ -1,0 +1,169 @@
+//! Win32Look: draws the views that aren't controls of Windows: boxes, texts, icons, pictures and canvases.
+
+import Library.Core.Collections.{Handle, HandleMap};
+import Library.Core.Bytes.ASCII;
+import Library.Geometry.{Point, Rect};
+import Library.Image.{Color, Image};
+import Library.UI.Backends.{Win32Drawing, Win32Text};
+import Library.UI.ControlCatalog;
+import Library.UI.IconCatalog;
+import Library.UI.Inspection;
+import Library.UI.Layout.LayoutEngine;
+import Library.UI.MaterialCatalog;
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.{ControlHost, NodeStorage, ViewTree};
+import Library.UI.View.{Canvas, ImageFit, View};
+
+/// How much of its colors a view keeps that is switched off.
+const f64 DISABLED_OPACITY = 0.4;
+
+/// Draws nodes, and keeps their pictures and the content of their canvases for the next drawing.
+class Win32Look {
+	private const Win32TextMeasurer texts;
+	private const TextFonts fonts;
+	private const HandleMap<View, DrawnPicture> pictures = HandleMap<View, DrawnPicture>();
+	private const HandleMap<View, CanvasContent> canvases = HandleMap<View, CanvasContent>();
+	private const HandleMap<View, SetText> icons = HandleMap<View, SetText>();
+
+	Win32Look(Win32TextMeasurer texts, TextFonts fonts) {
+		self.fonts = fonts;
+		self.texts = texts;
+	}
+
+	@noThrow void forget(Handle<View> node) {
+		self.pictures.remove(node);
+		self.canvases.remove(node);
+		self.icons.remove(node);
+	}
+
+	/// Draws the views of the window that `host` shows, in the order of its layout. `isControl` says which of them Windows draws.
+	void draw(Win32Painter painter, ControlHost host, ThemeMode theme, @ui Function<bool(Handle<View>)> isControl) {
+		ViewTree tree = host.tree;
+		LayoutFrame frame = host.layout.frame;
+		NodeStorage nodes = tree.storage;
+		for (i64 i = 0; i < frame.visibleNodeCount; i += 1) {
+			i64 slot = frame.topoSlotAt(i);
+			Handle<View> node = tree.handleAtSlot(slot);
+			if (node.isNone || isControl(node)) {
+				continue;
+			}
+			// A view is seen through all viewports around it.
+			i64 clips = 0;
+			i64 around = nodes.parentSlots[slot];
+			while (around >= 0) {
+				if (nodes.kinds[around] == ControlKind.Viewport) {
+					painter.clip(frame.rectAtSlot(around));
+					clips += 1;
+				}
+				around = nodes.parentSlots[around];
+			}
+			self.drawNode(painter, tree, node, frame.rectAtSlot(slot), theme);
+			while (clips > 0) {
+				painter.unclip();
+				clips -= 1;
+			}
+		}
+	}
+
+	private void drawNode(Win32Painter painter, ViewTree tree, Handle<View> node, Rect area, ThemeMode theme) {
+		ControlKind kind = tree.kindOf(node);
+		f64 opacity = tree.opacityOf(node) * (tree.isEnabled(node) ? 1.0 : DISABLED_OPACITY);
+		if (kind == ControlKind.Window) {
+			painter.fill(area, 0.0, tree.backgroundOf(node) || themeColor(theme, Ink.Canvas));
+			return;
+		}
+		self.drawBox(painter, tree, node, kind, area, theme, opacity);
+		if (kind == ControlKind.Label) {
+			self.drawLabel(painter, tree, node, area, theme, opacity);
+		} else if (kind == ControlKind.Image) {
+			self.drawImage(painter, tree, node, area, theme, opacity);
+		} else if (kind == ControlKind.Canvas) {
+			Canvas? drawing = tree.drawingOf(node);
+			if (drawing != null) {
+				CanvasContent content = self.canvases[node] || CanvasContent(self.fonts);
+				self.canvases[node] = content;
+				painter.shapes(drawing, content, area, theme, opacity);
+			}
+		}
+	}
+
+	/// The box behind a view, if it has a color, a material or a border.
+	private void drawBox(Win32Painter painter, ViewTree tree, Handle<View> node, ControlKind kind, Rect area, ThemeMode theme, f64 opacity) {
+		Color? fill = tree.backgroundOf(node);
+		Color? border = tree.borderColorOf(node);
+		f64 width = tree.borderWidthOf(node);
+		MaterialKind material = tree.materialOf(node);
+		bool isPanel = kind == ControlKind.Surface || kind == ControlKind.Toolbar || kind == ControlKind.Popover || kind == ControlKind.Dialog;
+		if (material != MaterialKind.None) {
+			fill = fill || materialTint(theme, material);
+			border = border || materialBorder(theme, material);
+			width = Math.max(1.0, width);
+		} else if (isPanel) {
+			fill = fill || themeColor(theme, kind == ControlKind.Surface ? Ink.Surface : Ink.Elevated);
+		}
+		if (tree.isFocused(node)) {
+			border = themeColor(theme, Ink.Accent);
+			width = Math.max(2.0, width);
+		}
+		f64 radius = tree.cornerRadiusOf(node);
+		if (fill != null) {
+			painter.fill(area, radius, fill, opacity);
+		}
+		if (border != null) {
+			painter.outline(area, radius, width, border, opacity);
+		}
+	}
+
+	private void drawLabel(Win32Painter painter, ViewTree tree, Handle<View> node, Rect area, ThemeMode theme, f64 opacity) {
+		string text = tree.textOf(node);
+		text = text.isEmpty ? tree.titleOf(node) : text;
+		if (text.isEmpty) {
+			return;
+		}
+		f64 inset = textInsetOf(ControlKind.Label);
+		SetText set = self.texts.setText(node, text, tree.fontSizeOf(node));
+		set.fit(area.width - 2.0 * inset, area.height, tree.mostLinesOf(node));
+		painter.text(set, Point(area.x + inset, area.y), tree.foregroundOf(node) || themeColor(theme, Ink.TextPrimary), opacity);
+	}
+
+	private void drawImage(Win32Painter painter, ViewTree tree, Handle<View> node, Rect area, ThemeMode theme, f64 opacity) {
+		Image? image = tree.imageOf(node);
+		if (image != null) {
+			DrawnPicture? known = self.pictures[node];
+			DrawnPicture picture = known != null && known.picture === image ? known : DrawnPicture(image);
+			self.pictures[node] = picture;
+			Rect whole = placeImage(Size(f64(image.width), f64(image.height)), area.size, tree.imageFitOf(node), painter.pixelsPerPoint);
+			painter.clip(area);
+			painter.picture(picture, Rect(area.x + whole.x, area.y + whole.y, whole.width, whole.height), false, opacity);
+			painter.unclip();
+			return;
+		}
+		IconKind icon = tree.iconOf(node);
+		if (icon != IconKind.None) {
+			self.drawIcon(painter, node, icon, area, tree.foregroundOf(node) || themeColor(theme, Ink.TextPrimary), opacity);
+		}
+	}
+
+	/// Draws a symbol of Windows' own font in the middle of `area`.
+	private void drawIcon(Win32Painter painter, Handle<View> node, IconKind icon, Rect area, Color color, f64 opacity) {
+		TextFont font = self.fonts.symbolsOf(Math.max(8.0, Math.min(area.width, area.height)));
+		string sign = symbolOf(icon);
+		SetText? known = self.icons[node];
+		SetText set = known != null && known.font === font && known.text == sign ? known : SetText(self.fonts.factory, sign, font);
+		self.icons[node] = set;
+		painter.text(set, Point(area.x + (area.width - set.naturalWidth) * 0.5, area.y + (area.height - font.lineHeight) * 0.5), color, opacity);
+	}
+}
+
+/// The character of `icon` in the font of Windows for symbols.
+string symbolOf(IconKind icon) {
+	string digits = iconFluentGlyph(icon);
+	i32 code = 0;
+	for (i64 i = 0; i < digits.length; i += 1) {
+		i32 digit = i32(ASCII.toLowerByte(digits.byteAt(i)));
+		code = code * 16 + (digit >= 'a' ? digit - 'a' + 10 : digit - '0');
+	}
+	StringBuilder made = StringBuilder();
+	made.appendChar(code);
+	return made.toString();
+}

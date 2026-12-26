@@ -4,6 +4,7 @@ import Library.Geometry.{Point, Rect};
 import Library.Image.{Color, Image, PixelFormat};
 import Library.UI.Backends.{Win32Constants, Win32Text};
 import Library.UI.RawDirect2D;
+import Library.UI.RawWin32;
 import Library.UI.ThemeCatalog;
 import Library.UI.View.{Canvas, ImageFit};
 
@@ -24,15 +25,8 @@ const u32 D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT = 4;
 const i32 D2DERR_RECREATE_TARGET = -2003238900;
 
 /// The program's connection to Direct2D.
-class Direct2D {
-	/// Made with the first drawing.
-	static Direct2D shared = Direct2D();
-
-	const ID2D1Factory factory;
-
-	private Direct2D() {
-		self.factory = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, IID_ID2D1Factory);
-	}
+ID2D1Factory openDirect2D() {
+	return D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, IID_ID2D1Factory);
 }
 
 @inline @realtime D3DCOLORVALUE colorOf(Color color, f64 opacity = 1.0) {
@@ -98,8 +92,11 @@ class CanvasContent {
 	private Vector<DrawnPicture> pictures = [];
 	private i64 nextText = 0;
 	private i64 nextPicture = 0;
+	private const TextFonts fonts;
 
-	CanvasContent() {}
+	CanvasContent(TextFonts fonts) {
+		self.fonts = fonts;
+	}
 
 	SetText textOf(string text, Font font) {
 		f64 size = typeScaleSize(font);
@@ -111,7 +108,7 @@ class CanvasContent {
 				return known;
 			}
 		}
-		SetText made = SetText(text, TextFonts.shared.of(size));
+		SetText made = SetText(self.fonts.factory, text, self.fonts.of(size));
 		self.texts.push(made);
 		return made;
 	}
@@ -153,7 +150,8 @@ class Win32Painter {
 	private const D2DBrush brush;
 	/// What pictures that were made for this target know it by.
 	const i64 number;
-	private f64 scale = 1.0;
+	/// How many pixels a point has.
+	f64 pixelsPerPoint { get; private set; } = 1.0;
 
 	Win32Painter(D2DTarget target) {
 		self.target = target;
@@ -164,7 +162,7 @@ class Win32Painter {
 
 	/// Begins a drawing whose point `origin` is at the top left corner, for a display with `scale` pixels for a point.
 	void begin(Point origin, f64 scale) {
-		self.scale = scale;
+		self.pixelsPerPoint = scale;
 		ID2D1RenderTarget_SetDpi(self.target, f32(PIXELS_AN_INCH * scale), f32(PIXELS_AN_INCH * scale));
 		ID2D1RenderTarget_BeginDraw(self.target);
 		self.moveTo(origin);
@@ -216,7 +214,7 @@ class Win32Painter {
 			return;
 		}
 		// A line is a whole number of pixels wide, so its edges are sharp.
-		f64 wide = Math.max(1.0, Math.round(width * self.scale)) / self.scale;
+		f64 wide = Math.max(1.0, Math.round(width * self.pixelsPerPoint)) / self.pixelsPerPoint;
 		Rect middle = Rect(area.x + wide * 0.5, area.y + wide * 0.5, area.width - wide, area.height - wide);
 		f64 round = Math.clamp(radius, 0.0, Math.min(area.width, area.height) * 0.5) - wide * 0.5;
 		if (round > 0.0) {
@@ -313,15 +311,59 @@ class Win32Painter {
 
 	/// Draws the loudest of the peaks of each column of pixels, up and down from the middle of `area`.
 	private void wave(const MemoryRange<f32> peaks, Rect area, Rect around, Color ink, f64 opacity) {
-		f64 pixel = 1.0 / self.scale;
+		f64 pixel = 1.0 / self.pixelsPerPoint;
 		f64 middle = area.y + area.height * 0.5;
-		i64 first = i64(Math.floor(Math.max(around.x, area.x) * self.scale));
-		i64 end = i64(Math.ceil(Math.min(around.right, area.right) * self.scale));
+		i64 first = i64(Math.floor(Math.max(around.x, area.x) * self.pixelsPerPoint));
+		i64 end = i64(Math.ceil(Math.min(around.right, area.right) * self.pixelsPerPoint));
 		D2DBrush brush = self.of(ink, opacity);
 		for (i64 column = first; column < end; column += 1) {
 			f64 x = f64(column) * pixel;
 			f64 height = waveHeight(peaks, area, x, pixel);
 			ID2D1RenderTarget_FillRectangle(self.target, edgesOf(Rect(x, middle - height * 0.5, pixel, height)), brush);
 		}
+	}
+}
+
+/// What a window shows. It draws into the window's own target, which is lost when the graphics card is.
+class Win32Surface {
+	private const HWND window;
+	private const ID2D1Factory factory;
+	private Win32Painter? painter = null;
+	private D2D_SIZE_U size = D2D_SIZE_U(0, 0);
+
+	Win32Surface(HWND window, ID2D1Factory factory) {
+		self.factory = factory;
+		self.window = window;
+	}
+
+	/// Begins a picture of `width` by `height` pixels, with the point `origin` at its top left corner.
+	Win32Painter begin(u32 width, u32 height, Point origin, f64 scale) {
+		Win32Painter? known = self.painter;
+		D2D_SIZE_U wanted = D2D_SIZE_U(Math.max(1, width), Math.max(1, height));
+		if (known == null) {
+			D2D1_RENDER_TARGET_PROPERTIES how = D2D1_RENDER_TARGET_PROPERTIES();
+			how.pixelFormat = D2D1_PIXEL_FORMAT(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE);
+			D2D1_HWND_RENDER_TARGET_PROPERTIES at = D2D1_HWND_RENDER_TARGET_PROPERTIES();
+			at.hwnd = self.window;
+			at.pixelSize = wanted;
+			at.presentOptions = D2D1_PRESENT_OPTIONS_IMMEDIATELY;
+			known = Win32Painter(ID2D1Factory_CreateHwndRenderTarget(self.factory, how, at));
+			self.painter = known;
+		} else if (wanted.width != self.size.width || wanted.height != self.size.height) {
+			ID2D1HwndRenderTarget_Resize(known.target, wanted);
+		}
+		self.size = wanted;
+		known.begin(origin, scale);
+		return known;
+	}
+
+	/// Shows the picture. False if the target was lost, and the picture has to be drawn again.
+	bool end() {
+		Win32Painter? painter = self.painter;
+		if (painter != null && !painter.end()) {
+			self.painter = null;
+			return false;
+		}
+		return true;
 	}
 }

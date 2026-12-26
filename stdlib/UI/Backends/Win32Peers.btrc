@@ -1,0 +1,32 @@
+//! Win32Peers: what Windows has for one node: a control, or only its place in what the window draws.
+
+import Library.Core.Collections.Handle;
+import Library.Geometry.Rect;
+import Library.UI.ControlCatalog;
+import Library.UI.RawWin32;
+import Library.UI.View.View;
+
+/// One node as the backend keeps it.
+class Win32Peer {
+	const ControlKind kind;
+	/// The control of Windows, for a kind that has one.
+	const HWND? control;
+	Handle<View> parent = Handle();
+	/// Where it is in the window, in points, once it is arranged.
+	Rect? rect = null;
+	/// The pixels that Windows was told last.
+	i32 left = 0;
+	i32 top = 0;
+	i32 width = -1;
+	i32 height = -1;
+
+	Win32Peer(ControlKind kind, HWND? control) {
+		self.kind = kind;
+		self.control = control;
+	}
+}
+
+/// Whether Windows has a control for `kind`.
+@realtime bool isWin32ControlKind(ControlKind kind) {
+	return kind == ControlKind.Button;
+}

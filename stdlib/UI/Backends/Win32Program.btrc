@@ -4,8 +4,8 @@
 
 import Library.Interop.Windows.WideString;
 import Library.System.{Directory, File, Path};
-import Library.UI.Backends.Win32Constants;
-import Library.UI.{RawCommonControls, RawWin32};
+import Library.UI.Backends.{Win32Constants, Win32Drawing, Win32Text};
+import Library.UI.{RawCommonControls, RawDirect2D, RawWin32};
 
 /// The class of all windows that this program draws itself.
 const string WINDOW_CLASS = "btrc";
@@ -48,18 +48,17 @@ class MessageRoom {
 	}
 }
 
-/// The program as Windows knows it.
+/// The program as Windows knows it. An app makes one before its first window.
 class Win32Program {
-	/// Made with the first window, so a program without one asks for nothing.
-	static Win32Program shared = Win32Program();
-
-	private const Win32Messages messages;
+	private Win32Messages? messages = null;
 	private const Vector<WindowHandler?> handlers = [];
 	const MessageRoom room = MessageRoom();
+	const TextFonts fonts = TextFonts();
+	const ID2D1Factory drawing = openDirect2D();
 	/// The first error of a handler. Windows can't take one, so the event loop throws it.
 	IError? failed = null;
 
-	private Win32Program() {
+	Win32Program() {
 		Win32Program.askForControls();
 		SetProcessDpiAwarenessContext(PER_MONITOR_AWARE);
 		INITCOMMONCONTROLSEX controls = INITCOMMONCONTROLSEX();
@@ -71,7 +70,7 @@ class Win32Program {
 		plain.style = 0;
 		RegisterClassExW(plain);
 		self.messages = Win32Messages((window, message, first, second, isControl, own) => {
-			return window == null ? 0 : Win32Program.take(window, message, first, second, isControl != 0, own);
+			return window == null ? 0 : @weak(self)?.take(window, message, first, second, isControl != 0, own) || 0;
 		});
 	}
 
@@ -96,22 +95,21 @@ class Win32Program {
 	}
 
 	/// Handles one message. Windows can't take an error.
-	@noThrow private static i64 take(HWND window, u32 message, u64 first, i64 second, bool isControl, u64 own) {
-		Win32Program program = Win32Program.shared;
+	@noThrow private i64 take(HWND window, u32 message, u64 first, i64 second, bool isControl, u64 own) {
 		try {
 			i64 owner = i64(own >> 32) - 1;
-			WindowHandler? handler = owner >= 0 && owner < program.handlers.length ? program.handlers[owner] : null;
+			WindowHandler? handler = owner >= 0 && owner < self.handlers.length ? self.handlers[owner] : null;
 			i64? answer = handler != null ? handler(window, message, first, second, i64(own & 0xFFFFFFFF)) : null;
 			if (answer != null) {
 				return answer;
 			}
 		} catch (IError error) {
-			program.failed = program.failed || error;
+			self.failed = self.failed || error;
 		}
 		try {
 			return isControl || message == WM_NCDESTROY ? DefSubclassProc(window, message, first, second) : DefWindowProcW(window, message, first, second);
 		} catch (IError error) {
-			program.failed = program.failed || error;
+			self.failed = self.failed || error;
 			return 0;
 		}
 	}
@@ -132,7 +130,10 @@ class Win32Program {
 
 	/// Sends the messages of `window` to `owner`, with the number `place`.
 	void watch(HWND window, i64 owner, i64 place, bool isControl) {
-		followMessages(self.messages, window, isControl ? 1 : 0, (u64(owner + 1) << 32) | u64(place));
+		Win32Messages? messages = self.messages;
+		if (messages != null) {
+			followMessages(messages, window, isControl ? 1 : 0, (u64(owner + 1) << 32) | u64(place));
+		}
 	}
 
 	/// Makes a window that this program draws, for `owner`.
@@ -142,9 +143,14 @@ class Win32Program {
 		return made;
 	}
 
-	/// Makes a control of Windows in `around`.
-	HWND openControl(string kind, u32 style, HWND around, i64 owner, i64 place) {
-		HWND made = createControl(0, utf8ToWideNullTerminated(kind), utf8ToWideNullTerminated(""), style, 0, 0, 0, 0, around, 0);
+	/// Makes a window that is never seen and has no owner.
+	HWND openHidden() {
+		return CreateWindowExW(WS_EX_TOOLWINDOW, utf8ToWideNullTerminated(WINDOW_CLASS), utf8ToWideNullTerminated(""), WS_POPUP, 0, 0, 0, 0, null);
+	}
+
+	/// Makes a control of Windows in `around`, which knows it by `number`.
+	HWND openControl(string kind, u32 style, HWND around, i64 owner, i64 place, i64 number) {
+		HWND made = createControl(0, utf8ToWideNullTerminated(kind), utf8ToWideNullTerminated(""), style, 0, 0, 0, 0, around, u64(number));
 		self.watch(made, owner, place, true);
 		return made;
 	}

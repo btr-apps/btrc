@@ -48,19 +48,22 @@ bool worksInBackground() {
 
 /// A window with a title bar. Whoever makes it closes it.
 public class Win32Window {
-	private HWND? window;
-	private const i64 owner;
+	private HWND? window = null;
+	private const Win32Program program;
+	private i64 owner = -1;
 	private bool isInBackground;
 	/// Who takes the messages of the window before Windows does.
 	WindowHandler? follower = null;
 	/// Asks whether the window may close, when a person wants that. Without it, it closes.
 	public @ui Function<bool()>? onClose = null;
 	public bool isClosed { get; private set; } = false;
+	/// Whether the person has closed the window, and only `close` is left to do.
+	bool isLeft { get; private set; } = false;
 
-	private Win32Window(string title, bool isInBackground) {
-		Win32Program program = Win32Program.shared;
+	private Win32Window(Win32Program program, string title, bool isInBackground) {
+		self.program = program;
 		self.isInBackground = isInBackground;
-		self.owner = program.follow((window, message, first, second, place) => @weak(self)?.handle(window, message, first, second, place));
+		self.owner = program.follow((window, message, first, second, place) => @weak(self)?.take(window, message, first, second, place));
 		try {
 			self.window = program.open(title, WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, WS_EX_CONTROLPARENT, null, self.owner, 0);
 		} catch (IError error) {
@@ -70,8 +73,8 @@ public class Win32Window {
 	}
 
 	/// Opens a window whose content is `width` by `height` points large. `show` puts it on the display.
-	public static Win32Window create(string title, f64 width, f64 height, ThemeMode theme = ThemeMode.Dark) {
-		Win32Window made = Win32Window(title, worksInBackground());
+	static Win32Window create(Win32Program program, string title, f64 width, f64 height, ThemeMode theme = ThemeMode.Dark) {
+		Win32Window made = Win32Window(program, title, worksInBackground());
 		try {
 			made.setThemeMode(theme);
 			made.setContentSize(width, height);
@@ -82,7 +85,7 @@ public class Win32Window {
 		return made;
 	}
 
-	private i64? handle(HWND window, u32 message, u64 first, i64 second, i64 place) {
+	private i64? take(HWND window, u32 message, u64 first, i64 second, i64 place) {
 		WindowHandler? follower = self.follower;
 		i64? answer = follower != null && !self.isClosed ? follower(window, message, first, second, place) : null;
 		if (answer != null) {
@@ -92,14 +95,14 @@ public class Win32Window {
 			case WM_ERASEBKGND:
 				return 1;
 			case WM_CLOSE:
+				// The program's loop closes it, since that waits for the commands that still work.
 				@ui Function<bool()>? mayClose = self.onClose;
-				if (mayClose == null || mayClose()) {
-					self.close();
-				}
+				self.isLeft = mayClose == null || mayClose();
 				return 0;
 			case WM_NCDESTROY:
 				// Windows takes a window away when the one that owns it goes.
 				self.window = null;
+				self.isLeft = true;
 				self.isClosed = true;
 				return null;
 			default:
@@ -120,7 +123,7 @@ public class Win32Window {
 	public f64 backingScaleFactor { get => scaleOf(self.handle()); }
 
 	/// The refresh rate and the scale of the display that most of the window is on. The rate is null if Windows doesn't say it.
-	public (f64?, f64?) display {
+	public (f64?, f64) display {
 		get {
 			HWND window = self.handle();
 			return (refreshRateOf(window), scaleOf(window));
@@ -190,7 +193,7 @@ public class Win32Window {
 			if (window != null) {
 				DestroyWindow(window);
 			}
-			Win32Program.shared.forget(self.owner);
+			self.program.forget(self.owner);
 		} catch (IError ignored) {}
 	}
 
