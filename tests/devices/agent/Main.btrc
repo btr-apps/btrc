@@ -106,8 +106,11 @@ void main() {
 	TCPListener listener = TCPListener.bind(SocketAddr.parse("127.0.0.1:0"));
 	try {
 		File.atomicWriteText(Runtime.arg(1), f"{listener.localAddr().port}");
-		while (listener.pollAcceptable(IDLE_MILLIS)) {
-			TCPStream stream = listener.accept();
+		while (true) {
+			TCPStream? stream = listener.accept(IDLE_MILLIS);
+			if (stream == null) {
+				return;
+			}
 			try {
 				answer(stream);
 			} catch (IError error) {
