@@ -5,6 +5,7 @@ import Library.Core.Concurrency.MainQueue;
 import Library.Core.Time.Clock;
 import Library.Geometry.Rect;
 import Library.Interop.Windows.WideString;
+import Library.System.EndRequest;
 import Library.UI.Input.Keymap;
 import Library.UI.Backends.{UIBackend, Win32Backend, Win32Constants, Win32Frames, Win32Palette, Win32Program, Win32Taskbar, Win32Window};
 import Library.UI.{RawCommonControls, RawWin32};
@@ -147,6 +148,7 @@ class Win32Application implements IUIApplication {
 						self.takeReasonsAway();
 						return 0;
 					}
+					EndRequest.send();
 					self.endsBy = Clock.monotonicNanos() + Math.clamp(hangingMillis() - SPARE_MILLIS, 0, LONGEST_END_MILLIS) * 1000000;
 					self.finishWork();
 					return 0;
