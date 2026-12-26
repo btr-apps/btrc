@@ -139,6 +139,25 @@ class LibraryOutput(unittest.TestCase):
         self.assertIn("-lm", needs)
         self.runs(made, str(made / "libDsp.a"), *needs)
 
+    @unittest.skipUnless(sys.platform == "linux", "reads files for Linux")
+    def test_the_loader_finds_all_functions_at_the_start_and_then_nobody_can_change_them(self):
+        # For glibc alone. A program for musl from zig is linked statically: it has no loader and no table of functions.
+        libraries = self.package / "build" / "lib"
+        with mock.patch.dict(os.environ, {"NIX_HARDENING_ENABLE": ""}):  # Nix gives its linker the options by itself
+            for kind in ("static", "shared"):
+                self.assertEqual(self.build("--as", kind), (0, ""))
+            made = libraries / "linux-static"
+            needs = (made / "Dsp.h").read_text().partition("The linker needs: ")[2].partition(" */")[0].split()
+            self.runs(made, str(made / "libDsp.a"), *needs)
+            (self.package / "Program.btrc").write_text('void main() {\n\tConsole.print("hello");\n}\n')
+            self.assertEqual(self.build(), (0, ""))
+        [program] = (each for each in (self.package / "build" / "bin").rglob("Dsp") if each.is_file())
+        for made in (program, libraries / "linux-shared" / SHARED, self.root / "uses"):
+            with self.subTest(made.name):
+                said = subprocess.run(["readelf", "-dlW", made], capture_output=True, text=True, check=True).stdout
+                self.assertIn("BIND_NOW", said)
+                self.assertIn("GNU_RELRO", said)
+
     @unittest.skipUnless(real_headers.zig(), "needs zig, as a C compiler for Windows")
     def test_libraries_for_windows(self):
         compiler, source = self.root / "cc", self.root / "uses.c"
