@@ -117,7 +117,7 @@ def probe(job: dict) -> bytes:
                     tried = [*compile_c([job] * 2), early.compile(job)]
                 finally:
                     early.end()
-                made = named(wrapped.read_bytes(), program.encode())
+                made = named(wrapped.read_bytes(), job["module"])
                 found["compile"] = command if tried == [made] * 3 else None
         if linked.result() is None:
             return json.dumps({**found, "why": first_error(said)}).encode()
@@ -181,9 +181,9 @@ class Early:
 
     def compile(self, job: dict) -> bytes:
         with suppress(OSError, ValueError, subprocess.TimeoutExpired):  # it can have ended by itself
-            self.process.communicate(NAMED + (source := c_of(job)), timeout=SECONDS)
+            self.process.communicate(NAMED + c_of(job), timeout=SECONDS)
             if self.process.returncode == 0:
-                return named(self.object.read_bytes(), source)
+                return named(self.object.read_bytes(), job["module"])
         return compile_c([job])[0]  # which says what's wrong
 
     def end(self) -> None:
@@ -195,10 +195,10 @@ def c_of(job: dict) -> bytes:
     return Path(*job["digests"]).read_bytes() if job["text"] is None else job["text"].encode()
 
 
-def named(made: bytes, source: bytes) -> bytes:
-    """An object in which its C file has a name of its own, from what is in it. Apple's linker takes files of one name
-    for one file, and then a debugger finds only the first of them."""
-    return made.replace(UNIT.encode(), digest(source)[:len(UNIT)].encode())
+def named(made: bytes, module: str) -> bytes:
+    """An object in which its C file has a name of its own, from its module: other C with the same code gives the same
+    object. Apple's linker takes files of one name for one file, and a debugger finds only the first."""
+    return made.replace(UNIT.encode(), digest(module.encode())[:len(UNIT)].encode())
 
 
 def compile_c(jobs: list[dict]) -> list[bytes]:
@@ -212,7 +212,7 @@ def compile_c(jobs: list[dict]) -> list[bytes]:
         process = start([*command, *(file.name for file in files)], cwd=directory)
         if process.returncode != 0:
             raise Rejected(f"the C compiler rejected {jobs[0]['module']}:\n{process.stderr}")
-        return [named(file.with_suffix(".o").read_bytes(), source) for file, source in files.items()]
+        return [named(file.with_suffix(".o").read_bytes(), job["module"]) for file, job in zip(files, jobs)]
 
 
 def compile_shared(job: dict) -> str | None:

@@ -471,7 +471,7 @@ class Run:
         reads = {path: self.outputs.get(path) or self.stamps.get(path) for path in (made["path"], *headers)}
         output = yield Job(
             "compile", made["label"], early.compile if early else lambda given: toolchain.compile_c([given])[0], job,
-            key("compile", self.code("toolchain.py"), self.target_name, compiler, made["digest"],
+            key("compile", self.code("toolchain.py"), self.target_name, compiler, made["label"], made["digest"],
                 [each.replace(owner, ".") for each in cflags] if inc_dirs else cflags, inc_digs), process=True,
             reads=reads, several=toolchain.compile_c if job["command"] and not early else None)
         name, folder = made["label"].split()[0], joined(self.target_name, self.profile)
