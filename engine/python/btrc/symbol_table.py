@@ -308,10 +308,8 @@ class SymbolTable:
         self.annotations: dict[str, list] = job.get("annotations", {})
         self.tests: list[list] = job.get("tests", [])  # those of the package, if the declaration lists them
         # Each variable of a module that is named here: its Local, made from its module and its type.
-        self.variables = {
-            name: Local(name, found["type"], True, True, found["module"], found.get("const_value"),
-                        settable=found["settable"])
-            for name, found in job["variables"].items()}
+        self.variables = {name: Local(name, found["type"], True, True, found["module"], found.get("const_value"),
+                                      settable=found["settable"]) for name, found in job["variables"].items()}
         self.types = types or Types(language, job["types"])
         read_only.top_level(self.types, self.variables, self.functions)
         self.scopes: list[dict[tuple[str, int], Local]] = [{}]
@@ -396,6 +394,11 @@ class SymbolTable:
         if not searched:
             raise CheckError(word, "E0101", f"'{type.word}' extends no type that '{word.text}' could be in")
         accessors = {fn.get("accessor") for each in searched for fn in each.functions.get(word.text, ())}
+        hidden = [self.hidden(word, word.text, access, each.shape["package"], each.name) for each in searched
+                  for access in (*(fn["access"] for fn in each.functions.get(word.text, ())),
+                                 *(has[word.text][1] for has in (each.fields, each.static_fields) if word.text in has))]
+        if arity is None and hidden and all(hidden):  # whatever it is, only its package can use it
+            raise hidden[0]
         if not accessor and any(accessors):
             raise CheckError(word, "E0101", f"'{word.text}' is a property of '{type.word}', not a field" if field
                              else f"'{word.text}' is a property of '{type.word}', not a function", not field)

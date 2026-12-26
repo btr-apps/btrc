@@ -533,7 +533,7 @@ void main() {
 import Library.Core.Memory.Runtime;
 import Library.Core.Bytes.{Bytes, ByteWriter, Hex};
 import Library.Net.{TLS, TLSConfig, TLSKeySchedule, TLSServer, TLSWireTable, Transport};
-import Library.System.{File, Terminal};
+import Library.System.Terminal;
 
 /// A server that answers the first ClientHello with one HelloRetryRequest carrying `extensions`, then ends the stream.
 class RetryingServer implements ITransport {
@@ -699,7 +699,7 @@ void main() {
 	retry("cookie", f"002b00020304{cookie}");
 	retry("other group", "002b00020304003300020017");
 
-	TLSServerConfig other = TLSServerConfig.fromPEM(File.readText(Runtime.arg(1)), File.readText(Runtime.arg(2)));
+	TLSServerConfig other = TLSServerConfig.fromPEMFiles(Runtime.arg(1), Runtime.arg(2));
 	other.supportedGroups = [TLSNamedGroup.Secp384r1];
 	serve("server lacks the share", other);
 }
@@ -722,7 +722,7 @@ void main() {
             """
 import Library.Core.Memory.Runtime;
 import Library.Core.Bytes.Hex;
-import Library.Crypto.{ConstantTime, X509Certificate, X509Identity};
+import Library.Crypto.{ConstantTime, X509Certificate};
 import Library.Net.{HTTP, HTTPClient, HTTPFraming, IPAddr, SocketAddr, TCP, TLS, TLSConfig, TLSKeySchedule, TLSServer, TLSWireTable, TrustStore};
 import Library.System.{File, Terminal};
 
@@ -746,7 +746,7 @@ void main() {
 	string role = Runtime.arg(1);
 	string sc = Runtime.arg(2);
 	if (role == "server") {
-		TLSServerConfig cfg = TLSServerConfig.fromPEM(File.readText(Runtime.arg(3)), File.readText(Runtime.arg(4)));
+		TLSServerConfig cfg = TLSServerConfig.fromPEMFiles(Runtime.arg(3), Runtime.arg(4));
 		SocketAddr bindAddr = SocketAddr.v4(IPv4Addr.localhost(), 0);
 		if (sc == "s1_mtls") {
 			cfg.cipherSuites = [TLSCipherSuite.Aes128GcmSha256];
@@ -855,7 +855,7 @@ void main() {
 	if (sc == "s1_mtls") {
 		MemoryRange<u8> big = makeBigPayload();
 		TLSConfig cCfg = TLSConfig.withPinnedRootPEM("localhost", rootPem);
-		cCfg.identity = X509Identity.fromPEM(File.readText(Runtime.arg(5)), File.readText(Runtime.arg(6)));
+		cCfg.identity = TLSConfig.readIdentity(Runtime.arg(5), Runtime.arg(6));
 		cCfg.cipherSuites = [TLSCipherSuite.Aes128GcmSha256];
 		cCfg.supportedGroups = [TLSNamedGroup.X25519];
 		cCfg.alpnProtocols = ["h2", "http/1.1"];
