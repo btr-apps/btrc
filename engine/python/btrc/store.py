@@ -81,7 +81,7 @@ def settled(path: str, old: list | None) -> list | None:
 
 
 def read_settled(path: str, stamp: list, old: list | None, load: Callable[[str], str]) -> list:
-    """The stamp of a file with the hash that `load` gives, which reads it again if somebody has written it meanwhile."""
+    """The stamp of a file with the hash that `load` gives. If somebody writes it meanwhile, it's read again."""
     read = load(path)
     while (now := settled(path, old)) not in (stamp, None):
         stamp, read = now, load(path)
