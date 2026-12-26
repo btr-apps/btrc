@@ -360,7 +360,7 @@ class Run:
         busy = self.engine.pool.ready  # then waiting for a faster way to compile costs nothing
         [tools] = yield [("toolchain",)] if self.foreign else (Untracked if busy else Peek)([("toolchain",)])
         if self.foreign and not tools.get("ok", True):
-            return {"path": made["path"], "cross": tools["why"] or "it can't"}
+            return {"path": made["path"], "cross": tools["why"]}
         job = {"module": made["label"], "text": self.generated.get(made["path"]), "cc": self.inputs.cc,
                "digests": {made["path"]: made["digest"]}, "flags": cflags,
                "command": None if inc_dirs else (tools and tools["compile"])}

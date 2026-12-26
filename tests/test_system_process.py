@@ -366,6 +366,10 @@ class TestSystemProcess(unittest.TestCase):
         self.assertIn(done.returncode, (0, 2), done.stderr)
         return done.stdout.removesuffix("\n")
 
+    def beside(self, script: str) -> str:
+        """What a command of the shell prints where the tool runs, which can be another device. A process has its number there."""
+        return self.run_tool("shell", script).split(" ", 2)[2]
+
     # Child processes
 
     def test_a_child_reads_nothing_unless_it_is_given_something(self):
@@ -373,19 +377,14 @@ class TestSystemProcess(unittest.TestCase):
 
     def test_a_child_that_has_ended_keeps_its_number_until_the_deadline(self):
         # The shell ends at once. What it started holds the pipe, so the run goes on until the deadline.
-        child = self.start("shell", "echo $$ > number; sleep 60 &", "4000")
-        number = self.dir / "number"
-        while not (number.exists() and number.read_text().endswith("\n")):
-            time.sleep(0.01)
-        time.sleep(1)
-        self.assertIsNone(child.poll(), "the machine is too slow for this test")
-        os.kill(int(number.read_text()), 0)
-        self.assertEqual(child.communicate(timeout=60)[0], "error TimedOut {}\n".format(60 if sys.platform == "darwin" else 110))
+        ended = self.run_tool("shell", "(sleep 1; kill -0 $$ && echo there > number; sleep 60) &", "4000")
+        self.assertEqual(ended, "error TimedOut {}".format(60 if sys.platform == "darwin" else 110))
+        self.assertTrue((self.dir / "number").exists())
 
     def processes(self) -> list[tuple[int, int, str, str]]:
         """Parent, process id, state and command of every process."""
-        shown = subprocess.run(["ps", "-A", "-o", "ppid=,pid=,stat=,args="], capture_output=True, text=True, check=True).stdout
-        return [(int(parent), int(number), state, " ".join(command)) for parent, number, state, *command in map(str.split, shown.splitlines())]
+        shown = map(str.split, self.beside("ps -A -o ppid= -o pid= -o stat= -o args=").splitlines())
+        return [(int(parent), int(number), state, " ".join(command)) for parent, number, state, *command in shown]
 
     def check_late_runs(self, kind: str, script: str, *limit: str, through: tuple[str, ...] = ()) -> int:
         """Five runs of `script`, in which `@` is a sleep, end soon after their limit and leave no sleep behind. Returns the tool's pid."""
@@ -484,14 +483,7 @@ class TestSystemProcess(unittest.TestCase):
 
     def test_a_deadline_ends_what_the_child_started(self):
         self.assertRegex(self.run_tool("shell", "sleep 60 & echo $! > number; wait", "1000"), "^error TimedOut")
-        number = int((self.dir / "number").read_text())
-        for _ in range(500):
-            try:
-                os.kill(number, 0)
-            except ProcessLookupError:
-                return
-            time.sleep(0.01)
-        self.fail("what the child started still runs")
+        self.assertFalse(self.is_running(self.number_in("number")))
 
     def test_a_program_that_ignores_its_children_gets_no_wrong_code(self):
         # Linux then reaps the child itself, so nobody can say how it ended. macOS still tells.
@@ -519,10 +511,11 @@ class TestSystemProcess(unittest.TestCase):
         text, end = "", time.monotonic() + limit
         while text.count(want) < times:
             self.assertTrue(select.select([ours], [], [], max(0, end - time.monotonic()))[0], f"no {want!r} in {text!r}")
+            part = ""
             with contextlib.suppress(OSError):  # Linux says so when the program has ended
                 part = os.read(ours, 1000).decode()
-                text += part
-                self.assertTrue(part, f"it ended without {want!r} in {text!r}")
+            self.assertTrue(part, f"it ended without {want!r} in {text!r}")
+            text += part
 
     def number_in(self, name: str, limit: float = 30) -> int:
         """The process id that a shell writes to the file `name`."""
@@ -533,14 +526,13 @@ class TestSystemProcess(unittest.TestCase):
         return int(file.read_text())
 
     def end(self, number: int) -> None:
-        with contextlib.suppress(ProcessLookupError):
-            os.kill(number, signal.SIGKILL)
+        self.beside(f"kill -9 {number} 2>&1")
 
     def is_running(self, number: int, limit: float = 5) -> bool:
         """Whether the process still runs after `limit` seconds. Returns as soon as it has ended."""
         end = time.monotonic() + limit
         while time.monotonic() < end:
-            state = subprocess.run(["ps", "-o", "stat=", "-p", str(number)], capture_output=True, text=True).stdout.strip()
+            state = self.beside(f"ps -o stat= -p {number}").strip()
             if not state or "Z" in state or "E" in state:  # macOS shows E while a program's last output waits to be read
                 return False
             time.sleep(0.05)

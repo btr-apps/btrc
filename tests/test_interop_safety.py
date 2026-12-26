@@ -981,7 +981,7 @@ class WhatTheCompilerSees(Interop):
             flags = templates.load(language, target).flags_for("")
             source = bind_headers.Source(posix.compiled_for(targets, target, flags), "")
             self.assertEqual(source.error, "", target)
-            self.assertEqual(macros(source).keys() & posix.syntax_set("processors"), {processor}, target)
+            self.assertEqual(macros(source).keys() & posix.syntax_union("processors"), {processor}, target)
             self.assertEqual("__LP64__" in macros(source), target == "android", target)
 
     def test_a_macro_that_a_flag_defines_is_defined_for_the_targets_with_the_flag(self):
