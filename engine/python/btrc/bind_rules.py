@@ -8,9 +8,8 @@ import re
 from collections.abc import Iterable
 from dataclasses import replace
 
-from .bind_eval import enum_underlying_kind, parse_const_int
-from .bind_shared import check_bind, listed
-from .conventions import Convention, HandleSpec, RawConst, RawFunc, RawParam, RawTypeRef, RawUnit, Surface
+from .bind_shared import check_bind, listed, whole
+from .conventions import Convention, HandleSpec, RawConst, RawFunc, RawParam, RawType, RawTypeRef, RawUnit, Surface
 
 OUT_ROLES = ("out_scalar", "inout_scalar", "out_handle", "out_view", "out_array", "inout_buffer")
 WORD_SPLIT = re.compile(r"[A-Z]+(?=[A-Z][a-z]|$)|[A-Z]?[a-z0-9]+")
@@ -133,6 +132,14 @@ def _has_bad_alias(name: str, unit: RawUnit, conv: Convention, surf: Surface | N
     return False
 
 
+def enum_type(known: RawType, conv: Convention) -> str:
+    """The C type of an enum: the one that it's declared with, or the first that has all of its values."""
+    values = [value for _, value in known.variants]
+    is_wide = min(values) < -1 << 31 or max(values) >= 1 << (32 if min(values) >= 0 else 31)
+    return known.underlying or conv.syntax["enum_types"][2 * is_wide + (min(values) >= 0 and max(values) >= 1 << (
+        63 if is_wide else 31))]
+
+
 def enum_scalar(ref: RawTypeRef, conv: Convention, unit: RawUnit) -> str:
     """The integer that a C `choice_set` (typedef or named tag) is declared with, or that holds its values."""
     if ref.pointers != 0 or conv.reader != "c" or ref.c_tag not in ("", conv.first_token("enum_kw")):
@@ -140,7 +147,7 @@ def enum_scalar(ref: RawTypeRef, conv: Convention, unit: RawUnit) -> str:
     td = (unit.tags if ref.c_tag else unit.types).get(ref.base)
     if td is None or td.kind != "choice_set" or td.eval_failed or not td.variants:
         return ""
-    under = td.underlying or conv.syntax["enum_types"][enum_underlying_kind(td.variants)]
+    under = enum_type(td, conv)
     under = resolve_alias(RawTypeRef(under, under), unit, conv, lambda _r, _t="": False).raw
     return conv.type_maps.get(under, {}).get("to", "")
 
@@ -381,7 +388,7 @@ def validate_choice_set(cls, td, sym: str) -> tuple[str, list[tuple[str, int]]]:
 
 def int_literal(cls, value: str, sym: str) -> tuple[str, str]:
     """The type of an integer macro, for which C has none, and its number: `i64`, or `u64` for what only that holds."""
-    number, types = parse_const_int(value), (cls._mp("rawI64"), cls._mp("rawU64"))
+    number, types = whole(value), (cls._mp("rawI64"), cls._mp("rawU64"))
     check_bind(number is None, f"constant '{sym}' has non-literal value '{value}'")
     fits = [each for each in types if each in cls.surf.ranges
             and cls.surf.ranges[each][0] <= number <= cls.surf.ranges[each][1]]
@@ -401,7 +408,7 @@ def check_helper_headers(handles: Iterable[HandleSpec], conv: Convention, unit: 
 
 def scalar_literal(cls, c: RawConst, sym: str, kind: str) -> str:
     """The number or flag of a constant that no C file can read, as btrc writes it."""
-    number, flags = parse_const_int(c.value), [cls.surf.part("wrapper", each) for each in ("zeroBool", "trueBool")]
+    number, flags = whole(c.value), [cls.surf.part("wrapper", each) for each in ("zeroBool", "trueBool")]
     if kind == cls._mp("rawBool"):
         check_bind(c.value not in flags and (number not in (0, 1) or c.c_tag == "long"),
                    f"constant '{sym}' has invalid flag literal '{c.value}'")

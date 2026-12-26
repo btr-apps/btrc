@@ -14,7 +14,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from btrc import bind_gen, bind_pp, bind_scan, build, conventions, jobs, live, manifest, packages, store
+from btrc import bind_gen, bind_headers, build, conventions, jobs, live, manifest, packages, store
 from manifests import manifest as make_manifest
 
 
@@ -98,7 +98,7 @@ class TestEngineSecurityHardening(unittest.TestCase):
             root = Path(folder)
             ok = root / "ok.toml"
             ok.write_text('A = "#define A 1"\nB = "int foo(int x);"\n')
-            self.assertEqual(len(bind_pp.rows(str(ok))), 2)
+            self.assertEqual(len(bind_headers.rows(str(ok))), 2)
             for bad_text in (
                 'X = "#include \\"/etc/passwd\\""\n',
                 'X = "int a;\\n  #  include <stdio.h>"\n',
@@ -108,7 +108,7 @@ class TestEngineSecurityHardening(unittest.TestCase):
                 bad = root / "bad.toml"
                 bad.write_text(bad_text)
                 with self.assertRaises(conventions.BindingError):
-                    bind_pp.rows(str(bad))
+                    bind_headers.rows(str(bad))
 
     def test_stays_inside_checks_top_level_includes(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
@@ -128,7 +128,7 @@ class TestEngineSecurityHardening(unittest.TestCase):
             sdk.mkdir()
             conv = type("C", (), {"syntax": {"sdk_folders": ["..", "../.."]}})()
             with mock.patch.dict(os.environ, {"SDKROOT": str(sdk)}):
-                self.assertEqual(bind_scan.sdk_folders(conv, "sdk_folders"), [])
+                self.assertEqual(bind_headers.sdk_folders(conv, "sdk_folders"), [])
 
     def test_store_find_rejects_blob_path_traversal_and_keep_rejects_dotdot(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
