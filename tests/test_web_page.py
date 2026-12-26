@@ -319,7 +319,7 @@ void main() {
         (package / "btrc.toml").write_text(manifest("Keeps", "Library.Core"))
         (package / "Main.btrc").write_text(KEEPS)
         program = device("chrome").built(package)
-        with (Page(program, [], self.folder, memory=1 << 30) as page, web_chrome.Chrome(seconds=300) as chrome,
+        with (Page(program, [], self.folder, {}, memory=1 << 30) as page, web_chrome.Chrome(seconds=300) as chrome,
               tempfile.TemporaryFile() as output):
             chrome.send("Page.addScriptToEvaluateOnNewDocument", source=TAKES)
             chrome.open(page.url)
