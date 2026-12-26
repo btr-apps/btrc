@@ -1,108 +1,250 @@
-"""What a page does for a program, in Chrome without a window."""
+"""Windows of Library.UI in Chrome without a window, used as a person does: with a mouse, a finger, a pen, keys and an input method."""
 
 from __future__ import annotations
 
 import sys
-import tempfile
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "engine" / "python"), str(ROOT / "tests")]
 
-from btrc import build  # noqa: E402
-from tests import real_headers, web_chrome  # noqa: E402
-from manifests import manifest  # noqa: E402
+from tests import web_chrome  # noqa: E402
+from tests.test_web_page import ChromeTest  # noqa: E402
 
+SETTINGS = """import Library.Commands.{Command, Commands, Field, Parameter};
+import Library.UI.View.{UI, View, Window};
 
-def section(number: int, *items: bytes) -> bytes:
-    """A section of a small WebAssembly file."""
-    inside = bytes([len(items)]) + b"".join(items)
-    return bytes([number, len(inside)]) + inside
-
-
-def name(text: str) -> bytes:
-    return bytes([len(text)]) + text.encode()
-
-
-class WebPageTest(unittest.TestCase):
-    """Builds programs for the web and opens them in Chrome."""
-
-    def setUp(self):
-        if web_chrome.find_chrome() is None:
-            real_headers.not_tested(f"{self.id()}: it needs Chrome")
-            self.skipTest("Chrome isn't here")
-        holder = tempfile.TemporaryDirectory(prefix="btrc-web-")
-        self.addCleanup(holder.cleanup)
-        self.folder = Path(holder.name)
-
-    def program(self, title: str, source: str, *libraries: str) -> Path:
-        package = self.folder / title
-        package.mkdir()
-        (package / "btrc.toml").write_text(manifest(title, "Library.Core", *libraries))
-        (package / "Main.btrc").write_text(source)
-        with real_headers.system("web", self) as web:
-            made = build.build(package, self.folder / f"{title}-store", target="web", jobs=2)
-            self.assertEqual(made.diagnostics, [])
-            return web.link(["-Wl,--export-table", *made.outputs], package, "program.wasm")
-
-    def open(self, program: Path, seconds: float = 1.0) -> web_chrome.Chrome:
-        folder = program.parent / "page"
-        web_chrome.write_page(program, folder)
-        server = web_chrome.Server(folder)
-        self.addCleanup(server.close)
-        chrome = web_chrome.Chrome()
-        self.addCleanup(chrome.close)
-        chrome.open(server.url)
-        chrome.wait(seconds)
-        return chrome
-
-    def test_random_bytes_come_from_the_browser_and_an_error_there_reaches_the_program(self):
-        program = self.program("Random", """import Library.Crypto.SystemRandom;
+View sliderWithValue(Parameter value) {
+	return UI.row([UI.slider(value).grow(), UI.label(value.text).width(48).id("volume")]).labeled(value.label);
+}
 
 void main() {
-	MemoryRange<u8> first = SystemRandom.bytes(32);
-	MemoryRange<u8> second = SystemRandom.bytes(32);
-	MemoryRange<u8> none = MemoryRange.allocate<u8>(32);
-	Console.print(first != second && first != none && second != none);
-	MemoryRange<u8> many = SystemRandom.bytes(100000);
-	// Each part of 65,536 bytes is another call of the browser, so the end is looked at by itself.
-	Console.print(many.sliceFrom(99968) != none && many.subrange(65536, 32) != none && many.subrange(65504, 32) != none);
-	Map<string, i64> seeded = { "a": 1 };
-	Console.print(seeded["a"] || 0);
+	UI.run((commands) => {
+		Choice device = commands.choice("sound.device", "Output Device", ["Built-in Speakers", "Headphones", "HDMI"]);
+		Parameter volume = commands.number("sound.volume", "Volume", 0.8, unit = Unit.Percent);
+		Field<bool> muted = commands.flag("sound.muted", "Start Muted");
+		Command reset = commands.action("sound.reset", "Reset Sound", () => {
+			volume.reset();
+			muted.reset();
+		}, shortcut = "Primary+R");
+		return [UI.window("Sound", 420, 300).body(UI.form([
+			UI.section("Output", [UI.picker(device), sliderWithValue(volume)]), UI.toggle(muted), UI.button(reset),
+		]))];
+	});
 }
-""", "Library.Crypto")
-        chrome = self.open(program)
-        self.assertEqual((chrome.lines, chrome.errors), (["true", "true", "1"], []), chrome)
+"""
 
-        # The same program in a page whose browser refuses.
-        page = program.parent / "page/index.html"
-        page.write_text(page.read_text().replace(
-            "'use strict';", "'use strict'; Crypto.prototype.getRandomValues = () => { throw new Error('refused'); };", 1))
-        chrome.lines.clear()
-        chrome.open(chrome.ask("location.href"))
+ROWS = """import Library.Commands.{Command, Commands};
+import Library.Core.Reactive.{Selection, StateList};
+import Library.UI.Items.{Item, ItemLayout};
+import Library.UI.View.{UI, View};
+
+View row(Item<i64> item) {
+	return UI.row([UI.label(f"Row {item.value}").grow(), UI.label(f"{item.value * 7919 % 100003}").width(80)]);
+}
+
+Vector<i64> numbersTo(i64 count) {
+	Vector<i64> numbers = [];
+	for (i64 i = 0; i < count; i += 1) {
+		numbers.push(i);
+	}
+	return numbers;
+}
+
+void main() {
+	UI.run((commands) => {
+		StateList<i64> rows = StateList<i64>(numbersTo(100));
+		Selection chosen = Selection();
+		Command more = commands.action("more", "Ten Times More", () => { rows.setAll(numbersTo(rows.length * 10)); });
+		return [UI.window("Rows", 400, 600).body(UI.column([
+			UI.row([UI.label(f"{chosen.length} of {rows.length} are selected").grow(), UI.button(more)]),
+			UI.items(rows, row, ItemLayout.Rows(24), chosen),
+		]))];
+	});
+}
+"""
+
+KINDS = """import Library.Commands.{Command, Commands};
+import Library.Core.Reactive.State;
+import Library.UI.Services.{Clipboard, FilePicker, PickedFile};
+import Library.UI.View.{UI, View};
+
+View all(Commands commands) {
+	State<string> name = State("");
+	State<bool> isOpen = State(false);
+	State<string> said = State("nothing");
+	Command hello = commands.action("hello", "Say Hello", () => { said.value = "hello"; }, shortcut = "Primary+H");
+	Command copy = commands.action("copy", "Copy Name", () => {
+		Clipboard.writeText(name.value).whenDone((run) => { said.value = f"copied {run.error}"; });
+	});
+	Command open = commands.action("open", "Open File", () => {
+		FilePicker.open(FilePickerOptions(allowedExtensions = ["txt"]), (files) => {
+			files[0].read((part) => { said.value = f"{part.length} bytes of {files[0].name}"; }, () => {});
+		}).whenDone((run) => {
+			if (run.isCanceled) { said.value = "canceled"; }
+		});
+	});
+	Command ask = commands.action("ask", "Ask", () => { isOpen.value = true; });
+	Command yes = commands.action("yes", "Yes", () => { said.value = "yes"; isOpen.value = false; });
+	Command never = commands.action("never", "Never", () => {}, isEnabled = () => false);
+	return UI.column([
+		UI.label(f"said: {said.value}, name: {name.value}"),
+		UI.textField(name, "Name"),
+		UI.row([UI.button(hello), UI.button(open), UI.button(ask)]),
+		UI.label("Here is a menu.").menu([hello, copy, never]).id("menu"),
+		UI.dialog(UI.column([UI.label("Really?"), UI.button(yes)]).pad(20.0), isOpen),
+	]).pad(12.0);
+}
+
+void main() {
+	UI.run((commands) => [UI.window("Kinds", 500, 400).body(all(commands))]);
+}
+"""
+
+
+class UIWebTest(ChromeTest):
+    def window(self, title: str, source: str, *libraries: str) -> web_chrome.Chrome:
+        chrome = self.open(self.program(title, source, "Library.Commands", "Library.UI", *libraries))
+        self.text = lambda: chrome.ask("document.querySelector('#n0').innerText.replace(/\\s+/g, ' ').trim()")
+        chrome.wait_for("document.querySelectorAll('#n0 button').length > 0", 60)
+        return chrome
+
+    def shows(self, chrome: web_chrome.Chrome, expression: str, wanted) -> None:
+        """Waits until JavaScript in the page gives `wanted`. The program shows what came of an event with its next picture."""
+        found = None
+        for _ in range(200):
+            if (found := chrome.ask(expression)) == wanted:
+                return
+            chrome.wait(0.05)
+        self.fail(f"{expression} is {found!r} and not {wanted!r}. {chrome.told()}")
+
+    def says(self, chrome: web_chrome.Chrome, words: str) -> None:
+        self.shows(chrome, f"document.querySelector('#n0').innerText.includes({words!r})", True)
+
+    def press(self, chrome: web_chrome.Chrome, words: str, kind: str = "mouse") -> None:
+        """Presses the button with these words."""
+        at = chrome.wait_for(f"(() => {{ const found = [...document.querySelectorAll('button')].find((one) => one.innerText.startsWith({words!r}) && "
+                             "one.checkVisibility({ visibilityProperty: true })); if (!found) return null; const place = found.getBoundingClientRect(); "
+                             "return [place.x + place.width / 2, place.y + place.height / 2]; })()")
+        if kind == "touch":
+            self.touch(chrome, at)
+        else:
+            chrome.pointer("mouseMoved", *at, pointerType=kind)
+            chrome.pointer("mousePressed", *at, pointerType=kind, button="left", clickCount=1)
+            chrome.pointer("mouseReleased", *at, pointerType=kind, button="left", clickCount=1)
+
+    def touch(self, chrome: web_chrome.Chrome, *places) -> None:
+        """Puts a finger on the first place, moves it over the others, and lifts it."""
+        for number, (x, y) in enumerate(places):
+            chrome.send("Input.dispatchTouchEvent", type="touchMove" if number else "touchStart", touchPoints=[{"x": x, "y": y}])
+        chrome.send("Input.dispatchTouchEvent", type="touchEnd", touchPoints=[])
+
+    def read_out(self, chrome: web_chrome.Chrome) -> set[tuple[str, str]]:
+        """The role and the name of what a screen reader finds."""
+        nodes = chrome.send("Accessibility.getFullAXTree")["nodes"]
+        return {(each["role"]["value"], each.get("name", {}).get("value", "")) for each in nodes if not each["ignored"]}
+
+    def test_the_window_of_settings(self):
+        chrome = self.window("Settings", SETTINGS)
+        found = self.read_out(chrome)
+        for each in (("combobox", "Output Device"), ("slider", "Volume"), ("switch", "Start Muted"), ("button", "Reset Sound")):
+            self.assertIn(each, found)
+        self.assertEqual(chrome.ask("document.title"), "Sound")
+        self.says(chrome, "80")
+        switch, slider = "#n0 input.switch", "#n0 input[type=range]"
+        chrome.click(*chrome.center(switch))
+        self.shows(chrome, f"document.querySelector({switch!r}).checked", True)
+        chrome.ask(f"document.querySelector({slider!r}).focus()")
+        chrome.key("ArrowLeft", number=37)
+        self.says(chrome, "79")
+        chrome.key("r", "KeyR", 82, modifiers=2)  # a browser that got it would load the page again
+        self.says(chrome, "80")
+        self.shows(chrome, f"document.querySelector({switch!r}).checked", False)
+        chrome.prefer(forced_colors="active")
+        self.assertEqual(chrome.ask("getComputedStyle(document.querySelector('#n0 button')).forcedColorAdjust"), "auto")
+        self.assertEqual(chrome.errors, [])
+
+    def test_a_list_has_elements_only_for_the_rows_that_show(self):
+        chrome = self.window("Rows", ROWS)
+        first = "[...document.querySelectorAll('[role=option]')].filter((each) => each.checkVisibility() && each.getBoundingClientRect().bottom > " \
+                "document.querySelector('.scroll').getBoundingClientRect().top + 1).sort((a, b) => a.ariaPosInSet - b.ariaPosInSet)[0]"
+        place = f"Number({first}?.ariaPosInSet)"
+        self.shows(chrome, place, 1)
+        few = chrome.ask("document.querySelectorAll('main *').length")
+        size = 100
+        for _ in range(3):
+            size *= 10
+            self.press(chrome, "Ten Times More")
+            self.shows(chrome, f"Number({first}.ariaSetSize)", size)
+        self.assertLess(chrome.ask("document.querySelectorAll('main *').length"), few * 1.2)
+        chrome.ask("document.querySelector('.scroll').scrollTop = 1e9")
+        self.shows(chrome, "[...document.querySelectorAll('[role=option]')].some((each) => each.checkVisibility() && each.innerText.startsWith('Row " + str(size - 1) + "'))", True)
+        chrome.ask("document.querySelector('.scroll').scrollTop = 0")
+        self.shows(chrome, place, 1)
+        self.assertLess(chrome.ask("document.querySelectorAll('main *').length"), few * 1.3)
+        # A finger scrolls and chooses, and keys go on from there.
+        chrome.send("Emulation.setTouchEmulationEnabled", enabled=True, maxTouchPoints=1)
+        self.touch(chrome, *((200, 500 - step * 20) for step in range(16)))
+        chrome.wait_for("document.querySelector('.scroll').scrollTop > 200")
         chrome.wait(1)
-        self.assertEqual(chrome.lines, [])
-        self.assertIn("refused", " ".join(chrome.errors))
+        self.touch(chrome, (200, 300))
+        self.says(chrome, f"1 of {size} are selected")
+        chrome.key("End", number=35)
+        self.shows(chrome, "Number(document.querySelector('[aria-selected=true]')?.ariaPosInSet)", size)
+        self.assertEqual(chrome.errors, [])
 
-    def test_a_program_ends_before_main_with_the_name_of_a_function_that_nobody_has(self):
-        page = web_chrome.page_of(self.program("Page", 'void main() { Console.print("ran"); }\n').read_bytes())
-        nothing = b"\x60\x00\x00"  # a function type without parameters and results
-        module = b"\0asm\1\0\0\0" + section(1, nothing) + section(2, name("nobody") + name("missingFunction") + b"\0\0") \
-            + section(3, b"\0") + section(5, b"\0\1") \
-            + section(7, name("memory") + b"\2\0", name("_start") + b"\0\1") + section(10, b"\4\0\x10\0\x0b")
-        folder = self.folder / "Lonely"
-        folder.mkdir()
-        (folder / "program.wasm").write_bytes(module)
-        (folder / "index.html").write_bytes(page)
-        server = web_chrome.Server(folder)
-        self.addCleanup(server.close)
-        with web_chrome.Chrome() as chrome:
-            chrome.open(server.url)
-            chrome.wait(1)
-            told = " ".join(chrome.errors)
-            self.assertIn("missingFunction", told)
-            self.assertIn("nobody", told)
+    def test_what_a_person_does_with_keys_a_mouse_a_finger_and_a_pen(self):
+        chrome = self.window("Kinds", KINDS)
+        chrome.click(*chrome.center("#n0 input"))
+        chrome.type("Zoé")
+        chrome.send("Input.imeSetComposition", text="にほ", selectionStart=2, selectionEnd=2)
+        chrome.wait(0.3)
+        self.assertIn("name: Zoé", self.text())
+        self.assertNotIn("にほ", self.text())
+        chrome.send("Input.insertText", text="日本")
+        self.says(chrome, "name: Zoé日本")
+        self.press(chrome, "Say Hello", "touch")
+        self.says(chrome, "said: hello")
+
+        self.press(chrome, "Ask", "pen")
+        self.shows(chrome, "document.querySelector('dialog').matches(':modal')", True)
+        self.press(chrome, "Yes")
+        self.says(chrome, "said: yes")
+        self.shows(chrome, "document.querySelector('dialog').open", False)
+        chrome.key("h", "KeyH", 72, modifiers=2)
+        self.says(chrome, "said: hello")
+
+        x, y = chrome.ask("(() => { const place = [...document.querySelectorAll('#n0 label')].find((each) => each.innerText.startsWith('Here')).getBoundingClientRect(); "
+                          "return [place.x + 20, place.y + place.height / 2]; })()")
+        chrome.click(x, y, button="right")
+        chrome.wait_for("document.querySelectorAll('.menu button').length === 3")
+        self.assertEqual(chrome.ask("[...document.querySelectorAll('.menu button')].map((each) => each.disabled)"), [False, False, True])
+        chrome.key("ArrowDown", number=40)
+        chrome.key("Enter", number=13, text="\r")
+        self.says(chrome, "said: copied")
+        self.shows(chrome, "document.querySelectorAll('.menu').length", 0)
+
+        file = self.folder / "Small.txt"
+        file.write_bytes(b"small")
+        chrome.send("Page.setInterceptFileChooserDialog", enabled=True)
+        self.press(chrome, "Open File")
+        chrome.wait(0.5)
+        chooser = next(each["params"] for each in chrome.events if each["method"] == "Page.fileChooserOpened")
+        chrome.send("DOM.setFileInputFiles", files=[str(file)], backendNodeId=chooser["backendNodeId"])
+        self.says(chrome, "said: 5 bytes of Small.txt")
+        chrome.send("Page.setInterceptFileChooserDialog", enabled=True, cancel=True)
+        self.press(chrome, "Open File")
+        self.says(chrome, "said: canceled")
+        self.assertEqual(chrome.errors, [])
+
+        # A call of the browser that fails is told, and the program goes on.
+        chrome.ask("HTMLDialogElement.prototype.showModal = () => { throw new Error('refused here'); }; 1")
+        self.press(chrome, "Ask")
+        chrome.wait(0.5)
+        self.assertIn("refused here", " ".join(chrome.errors))
+        chrome.key("h", "KeyH", 72, modifiers=2)
+        self.says(chrome, "said: hello")
 
 
 if __name__ == "__main__":
