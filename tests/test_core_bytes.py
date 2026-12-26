@@ -5,6 +5,7 @@ From the repository root:
 """
 
 import os
+import struct
 import subprocess
 import sys
 import tempfile
@@ -22,6 +23,59 @@ from manifests import manifest  # noqa: E402
 KINDS = (("U16", "u16", 2), ("I16", "i16", 2), ("U32", "u32", 4), ("I32", "i32", 4), ("U64", "u64", 8),
          ("I64", "i64", 8))
 
+# Writes through views of the same bytes as other types, at each address, in every way that a program can write a part of an element.
+VIEWS = """
+import Library.Core.Bytes.Bytes;
+struct Inner { u16 low; u16 high; }
+struct Sample {
+	u32 count;
+	Inner inner;
+	f64 level;
+	u32[2] words;
+
+	@mut public void bump(u32 by) {
+		self.count += by;
+		self.words[0] = self.count ^ by;
+	}
+}
+/// Writes numbers of two types to the same places in turn, and adds up the bits that are there then.
+i64 inTurn(MemoryRange<i32x2> whole, MemoryRange<f32x2> broken) {
+	i64 sum = 0;
+	for (i64 i = 0; i < whole.length; i += 1) {
+		whole[i].x = 5;
+		broken[i].x = f32(1.5);
+		whole[i].x += 1;
+		sum += whole[i].x;
+	}
+	return sum;
+}
+void main() {
+	Function<i64(MemoryRange<i32x2>, MemoryRange<f32x2>)> turns = inTurn;
+	for (i64 start = 0; start < 17; start += 1) {
+		MemoryRange<u8> bytes = MemoryRange.allocate<u8>(140).sliceFrom(start);
+		MemoryRange<Sample> samples = bytes.viewAs<Sample>();
+		samples[1].count = 7;
+		samples[1].inner.high = 9;
+		samples[1].level = 0.5;
+		samples[1].level *= 3;
+		samples[1].bump(2);
+		samples[1].words[1] = 11;
+		samples[2] = samples[1];
+		samples[2].bump(1);
+		MemoryRange<u32x4> blocks = bytes.sliceFrom(72).viewAs<u32x4>();
+		blocks[0] = u32x4(1, 2, 3, 4);
+		blocks[1] = blocks[0] + u32x4(samples[1].count);
+		blocks[1].y = 40;
+		blocks[1].z ^= 1;
+		bytes.sliceFrom(104).viewAs<u16>()[1] = 513;
+		string line = "";
+		for (i64 at = 24; at < 108; at += 4) { line += f"{Bytes.readU32LE(bytes, at)} "; }
+		MemoryRange<u8> shared = bytes.sliceFrom(32);
+		Console.print(f"{line}{turns(shared.sliceTo(24).viewAs<i32x2>(), shared.sliceTo(24).viewAs<f32x2>())}");
+	}
+}
+"""
+
 
 class Ranges(unittest.TestCase):
     def built(self, folder: str, code: str, compiler: str = ""):
@@ -33,7 +87,7 @@ class Ranges(unittest.TestCase):
         environment = {}
         if compiler:
             script = Path(folder) / "compiler"
-            script.write_text(f'#!/bin/sh\nexec cc {compiler} "$@"\n')
+            script.write_text(f'#!/bin/sh\nexec cc "$@" {compiler}\n')
             script.chmod(0o755)
             environment["BTRC_CC"] = str(script)
         with mock.patch.dict(os.environ, environment):
@@ -129,6 +183,25 @@ void main() {
 	Console.print(f"refused {refuses(() => { Bytes.readU64LE(bytes, last); })} {Bytes.tryReadU64BE(bytes, last - 3) == null}");
 }
 """)
+
+    def test_a_view_of_other_memory_can_be_written_at_any_address(self):
+        half = [9, 9 << 16, 0, struct.unpack("2I", struct.pack("d", 1.5))[1]]
+        line = [*half, 9 ^ 2, 11, 10, *half[1:], 10 ^ 1, 11, 1, 2, 3, 4, 10, 40, 12 ^ 1, 13, 513 << 16]
+        bits = struct.unpack("I", struct.pack("f", 1.5))[0] + 1
+        expected = [" ".join(map(str, [*line, 3 * bits]))] * 17
+        self.prints(expected, VIEWS)
+        for options in ("-O3", "-O1 -fsanitize=type"):  # The second finds a value that is read as one of another type.
+            with tempfile.TemporaryDirectory() as folder:
+                tried = subprocess.run(["cc", *options.split(), "-x", "c", "-", "-o", f"{folder}/empty"], check=False,
+                                       input=b"int main(void) { return 0; }", capture_output=True)
+                if tried.returncode:
+                    print("\nskipped: this C compiler doesn't have -fsanitize=type")
+                    continue
+                result = self.built(folder, VIEWS, options)
+                self.assertEqual(result.diagnostics, [])
+                done = subprocess.run([result.executable], capture_output=True, text=True, timeout=60)
+                self.assertEqual((done.stdout.splitlines(), done.returncode), (expected, 0), options)
+                self.assertNotIn("Bytes__Main__", done.stderr, options)
 
     def test_words_of_three_bytes(self):
         self.prints(["wrong 0"], """import Library.Core.Bytes.Bytes;
