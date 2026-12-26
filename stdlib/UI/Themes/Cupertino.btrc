@@ -4,6 +4,7 @@ import Library.Core.Math.Curve;
 import Library.Fonts.Inter.InterFamily;
 import Library.Fonts.RobotoMono.RobotoMonoFamily;
 import Library.Image.Color;
+import Library.UI.Symbols.Lucide.LucideSymbols;
 import Library.UI.{IconCatalog, ThemeCatalog};
 import Library.UI.Motion.Spring;
 import Library.UI.Themes.{DrawnTheme, Glyph, Look, Move, Paint, Palette, Part, TextStyle};
@@ -103,6 +104,7 @@ public class Cupertino extends DrawnTheme {
 
 	public Cupertino() {
 		super();
+		self.symbols = LucideSymbols();
 		// The texts and signs of an app's own views have to reach WCAG's 4.5, so they are the published forms with more contrast where the
 		// usual ones don't.
 		self.color(Ink.Canvas, Color.hex(0xF6F6F6FF), Color.hex(0x282828FF));
