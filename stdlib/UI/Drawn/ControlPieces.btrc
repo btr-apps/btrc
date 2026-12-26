@@ -129,6 +129,17 @@ bool hasFocusFrame(ViewTree tree, Handle<View> node, Appearance appearance, Piec
 	return appearance.hasFocusFrame && given != Piece.MenuItem && (given != null || controlIsInteractive(tree.kindOf(node)));
 }
 
+/// Whether `node` has one more part over its choices: the mark of the theme that glides to the chosen one.
+bool hasSegmentThumb(ViewTree tree, Handle<View> node, Appearance appearance) {
+	return appearance.hasSegmentThumb && tree.kindOf(node) == ControlKind.SegmentedControl;
+}
+
+/// Where that mark lies. While nothing is chosen it has no size, so that it's not seen and doesn't glide to the first choice of all.
+Rect placeOfThumb(ViewTree tree, Handle<View> node, Size size, Appearance appearance, Part part) {
+	i64 chosen = tree.selectedIndexOf(node);
+	return chosen < 0 ? Rect(0.0, 0.0, 0.0, 0.0) : placeOfPiece(tree, node, chosen + 1, size, appearance, part);
+}
+
 /// Where that frame lies: around the whole control, or around the chosen one of several choices.
 Rect placeOfFocus(ViewTree tree, Handle<View> node, Size size, Appearance appearance, Part part) {
 	i64 chosen = tree.kindOf(node) == ControlKind.SegmentedControl ? tree.selectedIndexOf(node) : -1;

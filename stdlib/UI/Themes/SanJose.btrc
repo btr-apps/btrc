@@ -286,11 +286,14 @@ public class SanJose extends DrawnTheme {
 	}
 
 	public override Look segment(Part part) {
-		if (!part.isOn) {
-			return ringed(Look.bare(ink(part, !part.isEnabled ? DISABLED_TEXT : isActive(part) ? TEXT : SECONDARY)).round(Corners.all(10.0)), part);
-		}
+		Look look = Look.bare(ink(part, !part.isEnabled ? DISABLED_TEXT : part.isOn || isActive(part) ? TEXT : SECONDARY)).round(Corners.all(10.0));
+		return part.isOn ? touched(look, part) : ringed(look, part);
+	}
+
+	/// The mark goes away from the eye with the words on it when it's pressed.
+	public override Look segmentThumb(Part part) {
 		Look look = plate(part, CONTENT, part.isEnabled ? TEXT : DISABLED_TEXT, 10.0);
-		return touched(look.bordered(firm(part, part.isEnabled ? ACTIVE_CHOSEN : DISABLED_LINE)), part);
+		return pushed(look.bordered(firm(part, part.isEnabled ? ACTIVE_CHOSEN : DISABLED_LINE)), part);
 	}
 
 	/// Words with a mark below the chosen one, as wide as they are.
@@ -419,7 +422,7 @@ public class SanJose extends DrawnTheme {
 				if (piece == Piece.SliderThumb || piece == Piece.SliderFill) {
 					return Move.none();
 				}
-				return piece == Piece.Segment || piece == Piece.Tab ? self.glide : self.state;
+				return piece == Piece.SegmentThumb || piece == Piece.Tab ? self.glide : self.state;
 			case Change.Color, Change.Text, Change.Depth, Change.Focus:
 				// A row changes at once, and everything else takes its time.
 				return piece == Piece.Row && part.place != Place.Sidebar ? Move.none() : self.state;

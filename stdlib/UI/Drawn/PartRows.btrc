@@ -127,10 +127,11 @@ class PartRows {
 		self.write(own);
 	}
 
-	/// How the theme and the app want the part `asked`. A caret isn't seen at every second beat, and neither is one without a width.
+	/// How the theme and the app want the part `asked`. A caret isn't seen at every second beat, and what marks something isn't without a width.
 	Look lookFor(Asked asked) {
 		Look look = asked.own.over(self.appearance.look(asked.piece, asked.part));
-		bool isGone = asked.piece == Piece.Caret && asked.part.beat % 2 == 1 || (asked.piece == Piece.Caret || asked.piece == Piece.Selection) && asked.part.width <= 0.0;
+		bool isMark = asked.piece == Piece.Caret || asked.piece == Piece.Selection || asked.piece == Piece.SegmentThumb;
+		bool isGone = asked.piece == Piece.Caret && asked.part.beat % 2 == 1 || isMark && asked.part.width <= 0.0;
 		return isGone ? look.faded(0.0) : look;
 	}
 

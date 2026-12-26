@@ -98,7 +98,7 @@ Piece? under(Piece piece) {
 			return Piece.SliderTrack;
 		case Piece.ProgressFill:
 			return Piece.ProgressTrack;
-		case Piece.Segment:
+		case Piece.Segment, Piece.SegmentThumb:
 			return Piece.SegmentTrack;
 		case Piece.MenuItem:
 			return Piece.Menu;
@@ -112,7 +112,7 @@ Piece? under(Piece piece) {
 /// How large `piece` is shown where its theme leaves that to the layout.
 Size usualSize(Piece piece) {
 	switch (piece) {
-		case Piece.Button, Piece.Segment, Piece.Tab:
+		case Piece.Button, Piece.Segment, Piece.SegmentThumb, Piece.Tab:
 			return Size(96.0, 32.0);
 		case Piece.Checkbox, Piece.Radio, Piece.SwitchThumb, Piece.SliderThumb:
 			return Size(16.0, 16.0);
@@ -230,14 +230,21 @@ ShownState shown(DrawnTheme theme, Piece piece, Part part, string name) {
 		around.isOn = false;
 		around.isEnabled = true;
 	}
-	return ShownState(name, Size(Math.max(size.width, ground.width) + 2.0 * MARGIN, high + 2.0 * MARGIN), [
-		PlacedPart(below, Rect(MARGIN, MARGIN + (high - ground.height) / 2.0, ground.width, ground.height), around), PlacedPart(piece, Rect(x, y, width, size.height), part),
-	]);
+	Rect place = Rect(x, y, width, size.height);
+	Vector<PlacedPart> parts = [PlacedPart(below, Rect(MARGIN, MARGIN + (high - ground.height) / 2.0, ground.width, ground.height), around), PlacedPart(piece, place, part)];
+	if (piece == Piece.Segment && part.isOn) {
+		// Empty for a theme whose chosen part has a ground of its own.
+		parts.push(PlacedPart(Piece.SegmentThumb, place, part));
+		if (part.isFocused) {
+			parts.push(frameAround(theme, piece, place, part));
+		}
+	}
+	return ShownState(name, Size(Math.max(size.width, ground.width) + 2.0 * MARGIN, high + 2.0 * MARGIN), parts);
 }
 
-/// As large as the theme's room says, and as usual where that says nothing.
+/// As large as the theme's room says, and as usual where that says nothing. The mark of a chosen part is as large as that part.
 Size sizeOf(DrawnTheme theme, Piece piece, Part part) {
-	Room room = theme.room(piece, part);
+	Room room = theme.room(piece == Piece.SegmentThumb ? Piece.Segment : piece, part);
 	Size usual = usualSize(piece);
 	bool isSquare = piece == Piece.Button && part.role == Role.Send;
 	return Size(isSquare ? Math.max(room.width, room.height) : room.width > 0.0 && piece != Piece.Button ? room.width : usual.width, room.height > 0.0 ? room.height : usual.height);

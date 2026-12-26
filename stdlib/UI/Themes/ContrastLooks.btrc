@@ -51,6 +51,9 @@ ContrastLook contrastLookOf(Piece piece, Part part) {
 				return ContrastLook(null, Ink.TextSecondary, null);
 			}
 			return part.isOn || !isRest ? ContrastLook(Ink.Accent, Ink.AccentForeground, null) : ContrastLook(null, part.role == Role.Danger ? Ink.Danger : Ink.TextPrimary, null);
+		case Piece.SegmentThumb:
+			// The words of a chosen part that can't be used have no other color than the rest, so a line says which it is.
+			return isDisabled ? ContrastLook(null, Ink.TextSecondary, Ink.TextSecondary) : ContrastLook(Ink.Accent, Ink.AccentForeground, null);
 		case Piece.Header, Piece.Focus:
 			return ContrastLook(null, Ink.TextPrimary, null);
 		case Piece.Divider, Piece.Caret:

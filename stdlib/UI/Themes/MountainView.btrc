@@ -171,7 +171,7 @@ public class MountainView extends DrawnTheme {
 				return Room(16.0, 4.0, width = 16.0);
 			case Piece.Selection, Piece.Caret:
 				return super.room(piece, part);
-			case Piece.Window, Piece.Shade, Piece.Focus:
+			case Piece.Window, Piece.Shade, Piece.Focus, Piece.SegmentThumb:
 				return Room(0.0, 0.0);
 		}
 	}

@@ -93,7 +93,7 @@ public class DrawnTheme extends Theme {
 				return Room(0.0, 4.0, gap = 0.0, across = 4.0);
 			case Piece.Tooltip, Piece.Badge:
 				return Room(24.0, 8.0, gap = 4.0);
-			case Piece.Window, Piece.Shade, Piece.Focus, Piece.Selection:
+			case Piece.Window, Piece.Shade, Piece.Focus, Piece.Selection, Piece.SegmentThumb:
 				return Room(0.0, 0.0);
 			case Piece.Caret:
 				// A height of 0 is that of the text, for this one and the selection.
@@ -139,6 +139,8 @@ public class DrawnTheme extends Theme {
 				return self.segmentTrack(part);
 			case Piece.Segment:
 				return self.segment(part);
+			case Piece.SegmentThumb:
+				return self.segmentThumb(part);
 			case Piece.Tab:
 				return self.tab(part);
 			case Piece.ScrollThumb:
@@ -330,6 +332,12 @@ public class DrawnTheme extends Theme {
 
 	public Look segment(Part part) {
 		return self.touched(part.isOn ? self.surface(part, Ink.Elevated, 6.0).bordered(self.hairline(part)) : Look.bare(self.words(part)).round(Corners.all(6.0)), part);
+	}
+
+	/// The mark of the chosen part of a segmented control, for a theme in which it glides from one to the next as `Change.Place` says. It's as
+	/// large as the part that it marks, and `segment` then has only the words. Nothing by default, for a theme whose chosen part has a ground.
+	public Look segmentThumb(Part part) {
+		return Look.bare(self.words(part));
 	}
 
 	public Look tab(Part part) {

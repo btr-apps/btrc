@@ -364,6 +364,8 @@ class DrawnControls {
 		if (tree.kindOf(node) == ControlKind.Section) {
 			self.listRowsOf(tree, node);
 		}
+		i64 thumb = pieces > 0 && hasSegmentThumb(tree, node, self.appearance) ? pieces : -1;
+		pieces += thumb < 0 ? 0 : 1;
 		i64 frame = pieces > 0 && hasFocusFrame(tree, node, self.appearance, given) ? pieces : -1;
 		pieces += frame < 0 ? 0 : 1;
 		if (pieces == 0 && !isLabel) {
@@ -400,17 +402,17 @@ class DrawnControls {
 		DrawnNode drawn = self.nodes[slot];
 		bool isSegmented = tree.kindOf(node) == ControlKind.SegmentedControl;
 		for (i64 at = 0; at < pieces; at += 1) {
-			Piece piece = at == frame ? Piece.Focus : isTile ? Piece.Row : pieceAt(tree, node, at, given);
+			Piece piece = at == frame ? Piece.Focus : at == thumb ? Piece.SegmentThumb : isTile ? Piece.Row : pieceAt(tree, node, at, given);
 			if (piece == Piece.ScrollThumb) {
 				self.thumbs.show(self.parts, tree, node, drawn.firstPart + at, size, state, self.touch);
 				continue;
 			}
-			Part part = isSegmented && at > 0 && at != frame ? choiceOf(state, tree, node, at - 1, self.touch) : state;
+			Part part = isSegmented && at > 0 && at != frame ? choiceOf(state, tree, node, at == thumb ? tree.selectedIndexOf(node) : at - 1, self.touch) : state;
 			if (at == frame) {
 				part.around = isTile ? Piece.Row : pieceAt(tree, node, 0, given);
 			}
 			Rect whole = Rect(0.0, 0.0, size.width, size.height);
-			Rect place = at == frame ? placeOfFocus(tree, node, size, self.appearance, part) : isTile ? whole : placeOfPiece(tree, node, at, size, self.appearance, part);
+			Rect place = at == frame ? placeOfFocus(tree, node, size, self.appearance, part) : at == thumb ? placeOfThumb(tree, node, size, self.appearance, part) : isTile ? whole : placeOfPiece(tree, node, at, size, self.appearance, part);
 			if (isField && (at == SELECTION_PART || at == CARET_PART)) {
 				place = field == null ? Rect(0.0, 0.0, 0.0, 0.0) : at == CARET_PART ? field.caret : field.selection;
 				part.beat = field == null || at != CARET_PART ? 0 : field.beatAfter(0.0, self.appearance.caretBeat);

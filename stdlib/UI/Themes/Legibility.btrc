@@ -27,7 +27,7 @@ const i64 PRESSED = 2;
 const i64 OPEN = 4;
 const i64 TARGET = 8;
 
-const u8 PIECES = 36;
+const u8 PIECES = 37;
 const u8 PLACES = 9;
 const i64 SCALES = 4;
 /// Along how many steps of a gradient the contrast is measured. The least one can be between its ends.
@@ -232,12 +232,14 @@ public class Legibility {
 		return has >= least || (worst != null && worst.contrast <= has) ? worst : Unreadable(piece, part, color, ground, has, least);
 	}
 
-	/// What's behind a choice or a row of a menu: the box around all of them.
+	/// What's behind a choice or a row of a menu: the box around all of them, and for the chosen one the mark that glides there.
 	private Color trackUnder(Appearance shown, Piece piece, Part part, Color behind, bool isSolid) {
 		Part around = self.theme.part(piece == Piece.Segment ? Piece.SegmentTrack : Piece.Menu, 200.0, part.mode);
 		around.place = part.place;
 		Paint? ground = shown.look(piece == Piece.Segment ? Piece.SegmentTrack : Piece.Menu, around).ground;
-		return ground == null ? behind : seen(ground, behind, 0.0, isSolid);
+		Color box = ground == null ? behind : seen(ground, behind, 0.0, isSolid);
+		Paint? mark = piece == Piece.Segment && part.isOn && shown.hasSegmentThumb ? shown.look(Piece.SegmentThumb, part).ground : null;
+		return mark == null ? box : seen(mark, box, 0.0, isSolid);
 	}
 
 	/// The colors that the theme has in `place`, on its window.
@@ -353,7 +355,7 @@ bool isMark(Piece piece) {
 /// Whether something in `piece` has to be seen. The tracks, the thumbs and the lines hold nothing.
 bool isShown(Piece piece) {
 	switch (piece) {
-		case Piece.SwitchThumb, Piece.SliderTrack, Piece.SliderThumb, Piece.TrackEnd, Piece.ProgressTrack, Piece.SegmentTrack, Piece.ScrollThumb, Piece.Divider, Piece.Shade, Piece.Focus, Piece.Caret:
+		case Piece.SwitchThumb, Piece.SliderTrack, Piece.SliderThumb, Piece.TrackEnd, Piece.ProgressTrack, Piece.SegmentTrack, Piece.SegmentThumb, Piece.ScrollThumb, Piece.Divider, Piece.Shade, Piece.Focus, Piece.Caret:
 			return false;
 		default:
 			return true;
