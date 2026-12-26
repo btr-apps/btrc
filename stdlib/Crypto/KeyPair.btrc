@@ -16,7 +16,7 @@ public class KeyPair {
 		self.secBytes = secretKey.clone();
 	}
 
-	~KeyPair() {
+	@send ~KeyPair() {
 		self.secBytes.wipe();
 	}
 
@@ -37,7 +37,7 @@ public class KeyPair {
 	@realtime public bool isWiped { get; private set; } = false;
 
 	/// Zeroes the owned secret key bytes immediately without waiting for destruction.
-	@realtime public void wipe() {
+	@dsp public void wipe() {
 		if (!self.isWiped) {
 			self.isWiped = true;
 			self.secBytes.wipe();

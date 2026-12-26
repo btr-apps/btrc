@@ -15,31 +15,107 @@ import subprocess
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
+from shared_tools import thread_sanitizer
 from test_net_limits import KILL_AFTER, LimitsTestCase
 from test_stdlib_tls import _find_openssl3
 
 ROOT = Path(__file__).resolve().parents[1]
 STATUS = re.search(r"enum X509VerifyStatus : u8 \{ (.*?) \}", (ROOT / "stdlib/Crypto/X509Chain.btrc").read_text())[1].split(", ")
-PROGRAM = """import Library.Core.Memory.Runtime;
+PROGRAM = """import Library.Core.Concurrency.Task;
+import Library.Core.Memory.Runtime;
 import Library.Crypto.{ASN1, X509Certificate, X509Chain, X509Identity};
 import Library.Net.{TLSKeySchedule, TrustStore};
 import Library.Core.Time.Clock;
 import Library.System.File;
 
-/// Asks `verifier` about the chain in the file `arguments[2]` for the host `arguments[0]`, `arguments[1]` days from now.
-void check(ICertificateVerifier verifier, Vector<string> arguments) {
+Vector<const MemoryRange<u8>> chainOf(string pem) {
 	Vector<const MemoryRange<u8>> chain = [];
-	for block in ASN1.decodePEMBlocks(File.readText(arguments[2])) {
+	for block in ASN1.decodePEMBlocks(pem) {
 		chain.push(block.der);
 	}
+	return chain;
+}
+
+/// Asks `verifier` about the chain in the file `arguments[2]` for the host `arguments[0]`, `arguments[1]` days from now.
+void check(ICertificateVerifier verifier, Vector<string> arguments) {
 	i64 days = arguments[1].parseI64() || 0;
 	try {
-		verifier.verifyPeerChain(chain, arguments[0], Clock.unixSeconds() + days * 86400);
+		verifier.verifyPeerChain(chainOf(File.readText(arguments[2])), arguments[0], Clock.unixSeconds() + days * 86400);
 		Console.print("0 trusted");
 	} catch (TLSCertificateError e) {
 		Console.print(f"{u8(e.verifyStatus)} {e.message()}");
 	}
+}
+
+/// A connection of a server: an object of the thread that serves it, which has the certificates that all connections share.
+class Connection {
+	private const TrustAnchors anchors;
+	private Vector<string> said = [];
+
+	Connection(TrustAnchors anchors) {
+		self.anchors = anchors;
+	}
+
+	void check(string host, string pem) {
+		try {
+			X509Certificate shown = self.anchors.verifyPeerChain(TrustAnchors.joined(chainOf(pem)), host);
+			self.said.push(shown.rawDER == chainOf(pem)[0] ? "0 trusted" : "another certificate");
+		} catch (TLSCertificateError e) {
+			self.said.push(f"{u8(e.verifyStatus)} {e.message()}");
+		}
+	}
+
+	string verdict() {
+		return string.join(self.said, "; ");
+	}
+}
+
+/// What `count` connections say about the chain `pem`, each verdict once.
+@send Vector<string> serve(TrustAnchors anchors, string host, string pem, i64 count) {
+	Vector<string> found = [];
+	for (i64 i = 0; i < count; i += 1) {
+		Connection connection = Connection(anchors);
+		connection.check(host, pem);
+		if (!found.contains(connection.verdict())) {
+			found.push(connection.verdict());
+		}
+	}
+	return found;
+}
+
+/// The connections of eight threads ask the same certificates of `store` about the chain in the file `arguments[2]` for the host `arguments[1]`,
+/// `arguments[0]` of them on each thread. If there is a third file, its certificate is distrusted from then on, and the last line is what the
+/// store says after that.
+void checkWithThreads(TrustStore store, Vector<string> arguments) {
+	i64 count = arguments[0].parseI64() || 1;
+	string host = arguments[1];
+	string pem = File.readText(arguments[2]);
+	TrustAnchors anchors = store.anchors();
+	if (arguments.length > 3) {
+		store.addDistrustedDER(chainOf(File.readText(arguments[3]))[0]);
+	}
+	Vector<Task<Vector<string>>> tasks = [];
+	for (i64 i = 0; i < 8; i += 1) {
+		tasks.push(spawn(() => serve(anchors, host, pem, count)));
+	}
+	for task in tasks {
+		for verdict in task.join() {
+			Console.print(verdict);
+		}
+	}
+	check(store, [host, "0", arguments[2]]);
+}
+
+/// How many allocations a check of the chain in the file `path` needs, once the store is ready.
+i64 allocations(TrustStore store, string path) {
+	MemoryRange<u8> chain = TrustAnchors.joined(chainOf(File.readText(path)));
+	TrustAnchors anchors = store.anchors();
+	anchors.verifyPeerChain(chain.clone(), "localhost");
+	i64 before = Runtime.allocationCount();
+	anchors.verifyPeerChain(chain.clone(), "localhost");
+	return Runtime.allocationCount() - before;
 }
 
 void main() {
@@ -57,6 +133,14 @@ void main() {
 			TrustStore store = TrustStore.fromPEMFile(arguments[0]);
 			arguments.removeAt(0);
 			check(store, arguments);
+		} else if (what == "threads") {
+			TrustStore store = TrustStore.fromPEMFile(arguments[0]);
+			arguments.removeAt(0);
+			checkWithThreads(store, arguments);
+		} else if (what == "allocations") {
+			for path in arguments.slice(1, arguments.length) {
+				Console.print(allocations(TrustStore.fromPEMFile(path), arguments[0]));
+			}
 		} else if (what == "identity") {
 			X509Identity.fromPEM(File.readText(arguments[0]), File.readText(arguments[1]));
 			Console.print("belong together");
@@ -234,6 +318,71 @@ class TestTrust(LimitsTestCase):
         self.assertEqual((loaded, len(skipped)), ("1 loaded", 2), skipped)
         for name in ("damaged.pem", "good.pem"):
             self.assertTrue(any(str(empty / name) in line for line in skipped), skipped)
+
+    def shared(self, store: str, host: str, *distrusted: str, connections: int = 2) -> tuple[str, str]:
+        """What the connections of eight threads say with one store's certificates, and the store once it distrusts more."""
+        folder = self.made.folder
+        *threads, last = self.lines("threads", str(folder / f"{store}.pem"), str(connections), host,
+                                    self.made.chain("leaf", "ca"), *(str(folder / f"{name}.pem") for name in distrusted))
+        self.assertEqual(threads, threads[:1] * 8)
+        return threads[0], last
+
+    def test_threads_share_the_certificates_of_a_store(self) -> None:
+        made = self.made
+        damaged = "-----BEGIN CERTIFICATE-----\nMAMCAQU=\n-----END CERTIFICATE-----\n"
+        made.make("other_root", "other_root", CA)
+        # openssl writes what a certificate isn't for behind it.
+        made.run("x509", "-in", "root.pem", "-addreject", "serverAuth", "-trustout", "-out", "rejected.pem")
+        made.run("x509", "-in", "root.pem", "-addtrust", "emailProtection", "-trustout", "-out", "for_mail.pem")
+        for name in ("root", "other_root"):
+            (made.folder / f"partly_{name}.pem").write_text(damaged + (made.folder / f"{name}.pem").read_text())
+        for store, host, status, words in (
+            ("root", "localhost", "Valid", "trusted"), ("root", "elsewhere", "HostnameMismatch", "'elsewhere'"),
+            ("rejected", "localhost", "ExtendedKeyUsageViolation", "distrusted"), ("for_mail", "localhost", "ExtendedKeyUsageViolation", "serverAuth"),
+            ("partly_other_root", "localhost", "UntrustedRoot", "(1 certificates of the trust store couldn't be loaded)"),
+        ):
+            shared, last = self.shared(store, host)
+            number, text = shared.split(" ", 1)
+            self.assertEqual((STATUS[int(number)], words in text, last), (status, True, shared), shared)
+        # What the threads have stays as it was, and the store knows of the certificate that is distrusted now.
+        shared, last = self.shared("partly_root", "localhost", "ca")
+        self.assertEqual((shared, STATUS[int(last.split()[0])]), ("0 trusted", "ExtendedKeyUsageViolation"))
+
+    def test_a_thousand_connections_share_them(self) -> None:
+        self.assertEqual(self.shared("root", "localhost", connections=125), ("0 trusted", "0 trusted"))
+
+    def test_the_number_of_roots_doesnt_matter_for_a_check(self) -> None:
+        made = self.made
+        roots = [(made.folder / "root.pem").read_text()]
+        for number in range(40):
+            made.run("req", "-x509", "-key", "root.key", "-days", "2", "-subj", f"/CN=Root {number}",
+                     "-out", "one_more.pem")
+            roots.append((made.folder / "one_more.pem").read_text())
+        for name, some in (("few", roots[:2]), ("many", roots)):
+            (made.folder / f"{name}.pem").write_text("".join(some))
+        few, many = self.lines("allocations", made.chain("leaf", "ca"),
+                               str(made.folder / "few.pem"), str(made.folder / "many.pem"))
+        self.assertEqual(few, many)
+
+    def test_the_thread_sanitizer_finds_nothing(self) -> None:
+        with thread_sanitizer(self, self.tmp):
+            program = self.build("TrustThreads", PROGRAM)
+        with mock.patch.object(self, "program", program):
+            self.assertEqual(self.shared("root", "localhost", "root", connections=25)[0], "0 trusted")
+
+    def test_roots_can_have_the_same_name(self) -> None:
+        """A root that was renewed with another key keeps its name, and in some stores both are there."""
+        made = self.made
+        keys = "subjectKeyIdentifier=hash\nauthorityKeyIdentifier=keyid\n"
+        for number in range(3):
+            made.make(f"renewed{number}", f"renewed{number}", CA + "subjectKeyIdentifier=hash\n", subject="/CN=renewed")
+        for number in range(3):
+            made.make(f"of{number}", f"renewed{number}", LEAF + keys * (number < 2))  # the last one says no key
+        for names, trusted in (((0, 1, 2), (0, 1, 2)), ((2, 1, 0), (0, 1, 2)), ((0, 2), (0, 2)), ((1,), (1,))):
+            store = Path(made.chain(*(f"renewed{number}" for number in names)))
+            for number in range(3):
+                got = self.verdict("store", str(store), "localhost", "0", made.chain(f"of{number}"))[0]
+                self.assertEqual(got, "Valid" if number in trusted else "BadSignature", (names, number))
 
     def test_a_common_name_is_no_host_name(self) -> None:
         self.made.make("no_names", "ca", LEAF.replace("subjectAltName=DNS:localhost\n", ""), subject="/CN=localhost")

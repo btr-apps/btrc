@@ -406,7 +406,7 @@ public class X509PrivateKey {
 	/// Optional required PSS algorithm when `id-RSASSA-PSS` PKCS#8 carried RFC 4055 parameters.
 	public const X509SignatureAlgorithm? pssRequiredAlgo;
 	private MemoryRange<u8> rawSecret;
-	private RSAPrivateKey? rsaKey;
+	private const RSAPrivateKey? rsaKey;
 
 	X509PrivateKey(X509PublicKeyKind kind, MemoryRange<u8> rawSecret, RSAPrivateKey? rsaKey, bool isPSSOnly = false, X509SignatureAlgorithm? pssRequiredAlgo = null) {
 		self.kind = kind;
@@ -416,7 +416,7 @@ public class X509PrivateKey {
 		self.rsaKey = rsaKey;
 	}
 
-	~X509PrivateKey() {
+	@send ~X509PrivateKey() {
 		self.rawSecret.wipe();
 	}
 
@@ -664,19 +664,27 @@ public class X509PrivateKey {
 		}
 	}
 
-	/// Signs `message` under `algo` (DER-encoded `ECDSA-Sig-Value` for ECDSA, raw 64B for Ed25519, modulus-len for RSA).
-	public MemoryRange<u8> sign(X509SignatureAlgorithm algo, const MemoryRange<u8> message) {
+	/// An ECDSA signature in DER, which has a curve and working memory of its own.
+	@exclusive private static MemoryRange<u8> signECDSA(X509PublicKeyKind kind, const MemoryRange<u8> secret, const MemoryRange<u8> message) {
+		NISTCurve curve = kind == X509PublicKeyKind.P384 ? NISTCurve.p384() : NISTCurve.p256();
+		// The compiler can't tell that nothing else has what the encoder made. Of a copy it can.
+		return ASN1.encodeECDSASignature(curve.sign(secret, message), curve.bytes).clone();
+	}
+
+	/// Signs `message` under `algo` (DER-encoded `ECDSA-Sig-Value` for ECDSA, raw 64B for Ed25519, modulus-len for RSA). Any number of
+	/// threads can sign with one key at the same time.
+	@exclusive @send public MemoryRange<u8> sign(X509SignatureAlgorithm algo, const MemoryRange<u8> message) {
 		switch (algo) {
 			case X509SignatureAlgorithm.EcdsaSha256:
 				if (self.kind != X509PublicKeyKind.P256) {
 					throw InvalidKeyError("ECDSA P-256 SHA-256 signature requires an ECDSA P-256 private key");
 				}
-				return ASN1.encodeECDSASignature(NISTCurve.p256().sign(self.rawSecret, message), X509_P256_SCALAR_BYTES);
+				return X509PrivateKey.signECDSA(self.kind, self.rawSecret, message);
 			case X509SignatureAlgorithm.EcdsaSha384:
 				if (self.kind != X509PublicKeyKind.P384) {
 					throw InvalidKeyError("ECDSA P-384 SHA-384 signature requires an ECDSA P-384 private key");
 				}
-				return ASN1.encodeECDSASignature(NISTCurve.p384().sign(self.rawSecret, message), X509_P384_SCALAR_BYTES);
+				return X509PrivateKey.signECDSA(self.kind, self.rawSecret, message);
 			case X509SignatureAlgorithm.Ed25519:
 				if (self.kind != X509PublicKeyKind.Ed25519) {
 					throw InvalidKeyError("Ed25519 signature requires an Ed25519 private key");
