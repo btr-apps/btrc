@@ -24,7 +24,6 @@ class GtkInput {
 	@weak private GtkBackend? backend;
 	/// Whether the session has the press that is going on.
 	private bool hasPress = false;
-	/// Whether the pointer's left button is down, and whether a finger is on the screen.
 	/// How large two fingers have made the content since they touched the pad.
 	private f64 pinched = 1.0;
 	/// Whether the session has the press of a finger on the screen.

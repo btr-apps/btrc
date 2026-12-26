@@ -13,7 +13,7 @@ import subprocess
 import sys
 import time
 import unittest
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -194,6 +194,79 @@ void main() {
 """
 
 
+ROWS = """import Library.Core.Reactive.StateList;
+import Library.Core.Time.Clock;
+import Library.UI.Backends.{GtkBackend, GtkWindow};
+import Library.UI.Items.{ItemLayout, ShownItem};
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.Session;
+import Library.UI.View.{UI, Window};
+
+/// Whether GTK says of each row which one it is, after a second.
+string places(GtkBackend backend, UISession session) {
+	i64 end = Clock.monotonicNanos() + 1000000000;
+	while (Clock.monotonicNanos() < end) {
+		backend.pumpEvents(64);
+		Clock.sleepMillis(2);
+	}
+	i64 rows = 0;
+	i64 wrong = 0;
+	for node in session.inspectTree() {
+		ShownItem? item = shownItemOf(session.host, node.handle);
+		if (item != null && node.visible) {
+			rows += 1;
+			wrong += backend.shown.speaksPlace(node.handle, item.index + 1, item.count) ? 0 : 1;
+		}
+	}
+	return f"{rows > 5}, wrong {wrong}";
+}
+
+void show(GtkWindow window, GtkBackend backend) {
+	StateList<string> songs = StateList<string>([]);
+	for (i64 i = 0; i < 1000; i += 1) { songs.add(f"Song {i}"); }
+	window.setContentSize(360.0, 300.0);
+	backend.attachWindow(window);
+	UISession session = UISession.withBackend(backend, 360.0, 300.0, 1.0, null, ThemeMode.Light, 1.0, isApple = false);
+	try {
+		UI.window("Rows", 360.0, 300.0).body(UI.items<string>(songs, (song) => UI.label(song.value), ItemLayout.Rows(24.0)).grow()).mount(session.host);
+		session.sync();
+		backend.attachSession(session);
+		backend.showWindow();
+		Console.print(f"at first: {places(backend, session)}");
+		songs.insert(0, "A new song");
+		Console.print(f"with one more above: {places(backend, session)}");
+	} finally { session.close(); }
+}
+
+void main() {
+	GtkWindow window = GtkWindow("Rows");
+	try {
+		GtkBackend backend = GtkBackend(ThemeMode.Light);
+		try {
+			show(window, backend);
+		} finally { backend.close(); }
+	} finally { window.close(); }
+}
+"""
+
+MORE = """import Library.UI.View.{UI, Window};
+
+Window made(i64 number) {
+	Console.print(f"window {number}");
+	return UI.window(f"Window {number}", 420.0, 300.0).body(UI.label("Songs"));
+}
+
+void main() {
+	UI.run((_commands) => [made(1)], newWindow = (_commands) => made(2));
+	Console.print("returned");
+}
+"""
+
+# A bus that starts no programs, so that none of the computer's own services come up.
+BUS = """<busconfig><type>session</type><listen>unix:path={path}</listen>
+<policy context="default"><allow send_destination="*" eavesdrop="true"/><allow own="*"/></policy></busconfig>"""
+
+
 @unittest.skipUnless(sys.platform.startswith("linux"), "the backend of GTK is Linux's")
 class GtkTests(test_stdlib_ui.UiProgram):
     packages = (*test_stdlib_ui.UI_DEPS, "Library.Testing")
@@ -210,16 +283,22 @@ class GtkTests(test_stdlib_ui.UiProgram):
         with TemporaryDirectory() as room, contextlib.ExitStack() as running:
             own = {name: value for name, value in os.environ.items() if name not in ("DISPLAY", "WAYLAND_DISPLAY", "DBUS_SESSION_BUS_ADDRESS")}
             own |= {"XDG_RUNTIME_DIR": room, "HOME": room, "XDG_CONFIG_HOME": room, "XDG_CACHE_HOME": room}
-            weston = subprocess.Popen(["weston", "--backend=headless", "--renderer=pixman", "--socket=test", "--idle-time=0"], env=own,
-                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            running.callback(weston.wait)
-            running.callback(weston.kill)
-            for _ in range(100):
-                if (Path(room) / "test").exists():
-                    break
-                time.sleep(0.1)
+            self.serve(running, ["weston", "--backend=headless", "--renderer=pixman", "--socket=test", "--idle-time=0"], own, Path(room, "test"))
             yield own | {"WAYLAND_DISPLAY": "test", "GDK_BACKEND": "wayland", "LD_LIBRARY_PATH": ":".join(each.stdout.strip() for each in asked),
                          "GSETTINGS_BACKEND": "memory", "GTK_A11Y": "test", "GSK_RENDERER": "cairo", "BTRC_GUI_BACKGROUND": "1"}
+
+    def serve(self, running: contextlib.ExitStack, command: list[str], environment: dict[str, str], socket: Path) -> None:
+        """Runs a program until `running` ends, and waits for the socket on which it answers."""
+        server = subprocess.Popen(command, env=environment, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        running.callback(server.wait)
+        running.callback(server.kill)
+        self.wait(socket.exists)
+
+    def wait(self, is_done: Callable[[], bool]) -> None:
+        end = time.monotonic() + 20
+        while not is_done():
+            self.assertLess(time.monotonic(), end)
+            time.sleep(0.05)
 
     def program(self, text: str) -> str:
         folder, made = self._build_ui_prog(text)
@@ -250,6 +329,31 @@ class GtkTests(test_stdlib_ui.UiProgram):
         self.assertEqual(self.lines(test_ui_run.APP), [
             "rests: true, read 1 times", "read 2 times, in a new picture: true", "a picture for each refresh: true, allocations: 0",
             "rests again: true", "ends", "returned"])
+
+    def test_a_screen_reader_hears_which_rows_a_list_shows(self):
+        self.assertEqual(self.lines(ROWS), ["at first: true, wrong 0", "with one more above: true, wrong 0"])
+
+    def test_a_second_start_of_an_installed_app_opens_a_window_in_the_first(self):
+        if shutil.which("dbus-daemon") is None:
+            native_sdks._missing(self, "dbus-daemon")
+        made = self.program(MORE)
+        with self.display() as environment, TemporaryDirectory() as folder, contextlib.ExitStack() as running:
+            home, bus, said = Path(folder), Path(folder, "bus"), Path(folder, "said")
+            (home / "bin").mkdir()
+            shutil.copy(made, home / "bin/songs")
+            (home / "share/applications").mkdir(parents=True)
+            (home / "share/applications/org.example.Songs.desktop").write_text("[Desktop Entry]\nType=Application\nName=Songs\nExec=songs\n")
+            (home / "bus.conf").write_text(BUS.format(path=bus))
+            environment |= {"DBUS_SESSION_BUS_ADDRESS": f"unix:path={bus}", "ADW_DISABLE_PORTAL": "1"}
+            self.serve(running, ["dbus-daemon", f"--config-file={home / 'bus.conf'}", "--nofork"], environment, bus)
+            with said.open("w") as out:
+                first = subprocess.Popen([home / "bin/songs"], env=environment, stdout=out)
+            running.callback(first.wait)
+            running.callback(first.kill)
+            self.wait(lambda: said.read_text() == "window 1\n")
+            second = subprocess.run([home / "bin/songs", "--new-window"], env=environment, capture_output=True, text=True, timeout=60)
+            self.assertEqual((second.returncode, second.stdout), (0, "returned\n"), second.stderr)
+            self.wait(lambda: said.read_text() == "window 1\nwindow 2\n")
 
     def test_without_gtk_the_app_says_so(self):
         done = subprocess.run([self.program(ALONE)], capture_output=True, text=True, timeout=60,
