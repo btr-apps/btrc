@@ -20,9 +20,10 @@ from pathlib import Path
 from unittest import mock
 
 from test_build import ROOT, build
-from btrc import bind_gen
+from btrc import bind_gen, toolchain
 from btrc.build import alone, executable_on_path
 from btrc.run import Run
+from btrc.store import Store
 from manifests import manifest, tables
 from shared_tools import own_store
 
@@ -105,7 +106,15 @@ class SharedStore(unittest.TestCase):
             self.built_by(checkout)
         return [line.split("\t")[0] for line in times.read_text().splitlines()]
 
-    # What the C compiler and the linker get is in their keys, and of the engine only the code that starts them.
+    def test_an_empty_file_that_the_compiler_writes_when_it_is_asked_is_no_part_of_it(self):
+        # zig writes one with a new time for each question, and a build that saw another compiler in that began again.
+        folder = self.root / "writes"
+        self.compiler(folder, str(folder), asked=': > "$tools/input"; printf \' "%s"\\n\' "$tools/input" >&2')
+        _, paths = toolchain.ask(str(folder / "cc"), Store(self.store), None)
+        self.assertTrue((folder / "input").exists())
+        self.assertIn(str(folder / "inner"), paths)
+        self.assertNotIn(str(folder / "input"), paths)
+
     def test_a_change_of_the_engine_compiles_no_c_again(self):
         checkout = self.checkout("btrc")
         self.counts(1)
@@ -379,6 +388,13 @@ class SharedStore(unittest.TestCase):
             self.assertIn("'which' takes 1 argument, not 0", "\n".join(build(self.package, self.store).diagnostics))
         self.assertEqual(saves, [])
         header.write_text(first)
+        self.assertEqual(self.prints(), "1")
+
+    # What the system refuses once isn't an answer about these headers: the next build asks again.
+    def test_an_error_of_the_system_is_not_kept(self):
+        self.header("static inline int which(void) {\n\treturn 1;\n}\n")
+        with mock.patch.object(bind_gen, "read_unit", side_effect=OSError(66, "Directory not empty", "/somewhere")):
+            self.assertIn("Directory not empty", "\n".join(build(self.package, self.store).diagnostics))
         self.assertEqual(self.prints(), "1")
 
     # A header that is another one each time can't be compiled, and the build says so.

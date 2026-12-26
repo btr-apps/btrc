@@ -46,6 +46,9 @@ syntax attribute_list;
 syntax ignored;
 @syntax("__extension__", "__stdcall", "__cdecl", "__fastcall")
 syntax bare_ignored;
+// The options that a C file of btrc is compiled with aren't for the headers of a package, whose author never saw them.
+@syntax("#pragma GCC diagnostic ignored \"-Wpedantic\"\n")
+syntax before_headers;
 // How a C file includes a header of the system, one of the package, and one that may not be there.
 @syntax("#include <{name}>")
 syntax include_system;
@@ -53,6 +56,9 @@ syntax include_system;
 syntax include_own;
 @syntax("#if __has_include(<{name}>)\n#include <{name}>\n#endif\n")
 syntax include_if_there;
+// The structs of C's own headers. A file of declarations has them for the reader, and its C file includes time.h.
+@syntax("struct timespec", "struct tm")
+syntax c_library;
 // What the compiler of this computer or the one who packaged it may define too, and a compiler for another system doesn't.
 @syntax("TARGET_OS_UEFI", "__OPTIMIZE__", "__SSP_STRONG__", "_FORTIFY_SOURCE", "_LIBCPP_HARDENING_MODE")
 syntax only_here;
@@ -116,9 +122,11 @@ typeMap c_void;
 typeMap c_bool;
 @map(foreign = "_Bool", to = "bool")
 typeMap c_cbool;
-// Whether a plain `char` has a sign is up to the target: `unsigned` is its type where it has none. A buffer of them has
-// the `element` type on every target: it holds bytes, and one program can fill it on all.
-@map(foreign = "char", to = "i8", unsigned = "u8", element = "u8")
+// Some types of C are other ones for some targets. The compiler says which with a macro: where it has the one in `when`, the
+// type is `then`. WebAssembly has 32 bits for an address and for a `long`, and Windows for a `long`.
+// Whether a plain `char` has a sign is up to the target too. A buffer of them has the `element` type on every target: it
+// holds bytes, and one program can fill it on all.
+@map(foreign = "char", to = "i8", when = "__CHAR_UNSIGNED__=1", then = "u8", element = "u8")
 typeMap c_char;
 @map(foreign = "signed char", to = "i8")
 typeMap c_schar;
@@ -146,17 +154,17 @@ typeMap c_sint;
 typeMap c_unsigned;
 @map(foreign = "unsigned int", to = "u32")
 typeMap c_uint;
-@map(foreign = "long", to = "i64")
+@map(foreign = "long", to = "i64", when = "__SIZEOF_LONG__=4", then = "i32")
 typeMap c_long;
-@map(foreign = "long int", to = "i64")
+@map(foreign = "long int", to = "i64", when = "__SIZEOF_LONG__=4", then = "i32")
 typeMap c_long_int;
-@map(foreign = "signed long", to = "i64")
+@map(foreign = "signed long", to = "i64", when = "__SIZEOF_LONG__=4", then = "i32")
 typeMap c_slong;
-@map(foreign = "signed long int", to = "i64")
+@map(foreign = "signed long int", to = "i64", when = "__SIZEOF_LONG__=4", then = "i32")
 typeMap c_slong_int;
-@map(foreign = "unsigned long", to = "u64")
+@map(foreign = "unsigned long", to = "u64", when = "__SIZEOF_LONG__=4", then = "u32")
 typeMap c_ulong;
-@map(foreign = "unsigned long int", to = "u64")
+@map(foreign = "unsigned long int", to = "u64", when = "__SIZEOF_LONG__=4", then = "u32")
 typeMap c_ulong_int;
 @map(foreign = "long long", to = "i64")
 typeMap c_llong;
@@ -190,15 +198,15 @@ typeMap c_u32;
 typeMap c_i64;
 @map(foreign = "uint64_t", to = "u64")
 typeMap c_u64;
-@map(foreign = "size_t", to = "i64", check = "nonNegative")
+@map(foreign = "size_t", to = "i64", when = "__SIZEOF_SIZE_T__=4", then = "i32", check = "nonNegative")
 typeMap c_size_t;
-@map(foreign = "ssize_t", to = "i64")
+@map(foreign = "ssize_t", to = "i64", when = "__SIZEOF_SIZE_T__=4", then = "i32")
 typeMap c_ssize_t;
-@map(foreign = "intptr_t", to = "i64")
+@map(foreign = "intptr_t", to = "i64", when = "__SIZEOF_POINTER__=4", then = "i32")
 typeMap c_intptr_t;
-@map(foreign = "uintptr_t", to = "u64")
+@map(foreign = "uintptr_t", to = "u64", when = "__SIZEOF_POINTER__=4", then = "u32")
 typeMap c_uintptr_t;
-@map(foreign = "ptrdiff_t", to = "i64")
+@map(foreign = "ptrdiff_t", to = "i64", when = "__SIZEOF_PTRDIFF_T__=4", then = "i32")
 typeMap c_ptrdiff_t;
 
 // Base pointer classification rules.

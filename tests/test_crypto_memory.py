@@ -17,10 +17,11 @@ import sys
 import threading
 import unittest
 from collections.abc import Iterator, Mapping
-from pathlib import Path
 from unittest import mock
 
 import real_headers
+import shared_tools
+from shared_tools import without_sanitizer
 from test_net_limits import KILL_AFTER, LimitsTestCase, peer
 from test_stdlib_tls import _find_openssl3
 
@@ -425,15 +426,7 @@ def memory(command: list[object], stream: str) -> Iterator[bytes]:
         said = getattr(child, stream).readline()
         if not said.startswith(b"ready"):
             raise AssertionError(said)
-        held = b""
-        with open(f"/proc/{child.pid}/mem", "rb") as opened:
-            for line in Path(f"/proc/{child.pid}/maps").read_text().splitlines():
-                start, end = (int(address, 16) for address in line.split()[0].split("-"))
-                if "rw" in line.split()[1]:
-                    opened.seek(start)
-                    with contextlib.suppress(OSError):
-                        held += opened.read(end - start)
-        yield held
+        yield shared_tools.memory_of(child)
     finally:
         child.kill()
         child.wait()
@@ -496,6 +489,7 @@ class TestSecretsAreWiped(LimitsTestCase):
 
     @classmethod
     def setUpClass(cls) -> None:
+        without_sanitizer("it takes terabytes of addresses, too many to read them all")
         super().setUpClass()
         cls.openssl = _find_openssl3()
         if cls.openssl is None:

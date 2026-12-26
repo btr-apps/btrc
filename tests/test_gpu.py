@@ -329,7 +329,7 @@ class GpuTargets(unittest.TestCase):
         self.assertEqual(r_c.diagnostics, [])
         found = verify_ptx_files(r_c.outputs)
         self.assertEqual(set(found), {"scaleBuf", "wide"})
-        self.assertEqual(found["wide"]["parameters"], [".param .u64 p0", ".param .u64 p1", ".param .u64 p2"])
+        self.assertEqual(found["wide"]["parameters"], [".param .u64 p0[2]", ".param .u64 p1[2]", ".param .u64 p2[2]"])
         self.assertLessEqual({"cvt.f32.f16", "cvt.rn.f16.f32", "add.rn.f64", "st.global.b64"}, found["wide"]["used"])
         self.assertLessEqual({2, 8}, found["wide"]["multiplied"])
 
@@ -700,7 +700,17 @@ class GpuTargets(unittest.TestCase):
             "@gpu(compute)\npublic void k(ReadBuffer<f32> s1, ReadBuffer<f32> s2, ReadWriteBuffer<f32> dst) {\n"
             "\tu32 i = GPU.globalId().x;\n\tvar cur = i > 0 ? s2 : s1;\n\tdst[i] = cur[i];\n}\n"
         )
-        for src in (buf_assign, buf_param_assign, buf_tern):
+        # An array or a struct of buffers is a choice between them as well.
+        buf_array = (
+            "@gpu(compute)\npublic void k(ReadBuffer<f32> s1, ReadBuffer<f32> s2, ReadWriteBuffer<f32> dst) {\n"
+            "\tu32 i = GPU.globalId().x;\n\tReadBuffer<f32>[2] both = [s1, s2];\n\tdst[i] = both[i & 1][i];\n}\n"
+        )
+        buf_struct = (
+            "struct Two { ReadBuffer<f32> one; ReadBuffer<f32> two; }\n"
+            "@gpu(compute)\npublic void k(ReadBuffer<f32> s1, ReadBuffer<f32> s2, ReadWriteBuffer<f32> dst) {\n"
+            "\tu32 i = GPU.globalId().x;\n\tTwo both = Two(s1, s2);\n\tdst[i] = both.one[i] + both.two[i];\n}\n"
+        )
+        for src in (buf_assign, buf_param_assign, buf_tern, buf_array, buf_struct):
             bp, bs = self.make_pkg({"Kernels.btrc": src})
             for tgt in ("wgsl", "spirv", "dxil"):
                 with self.subTest(buf_e0143=tgt):
@@ -715,6 +725,26 @@ class GpuTargets(unittest.TestCase):
                         verify_metal_live(br.outputs[0], ("Shaders_qKernels_qk",))
                     else:
                         verify_ptx_files(br.outputs)
+
+        # A texture can only be a parameter there and on CUDA, where it is sixteen objects. Metal takes one in any place.
+        tex_head = "@gpu(compute)\npublic void k(Texture2D<f32> a, Texture2D<f32> b, WriteBuffer<f32> dst) {\n\tu32 i = GPU.globalId().x;\n"
+        tex_load = "\tdst[i] = load(PICTURE, u32x2(i, 0), 0).x;\n}\n"
+        for src in (
+            tex_head + "\tTexture2D<f32>[2] both = [a, b];\n" + tex_load.replace("PICTURE", "both[i & 1]"),
+            "struct Pair { Texture2D<f32> one; Texture2D<f32> two; }\n" + tex_head + "\tPair both = Pair(a, b);\n" + tex_load.replace("PICTURE", "both.two"),
+            tex_head + tex_load.replace("PICTURE", "i > 3 ? a : b"),
+            tex_head + "\tvar one = a;\n\tif (i > 3) { one = b; }\n" + tex_load.replace("PICTURE", "one"),
+        ):
+            tp, ts = self.make_pkg({"Kernels.btrc": src})
+            for tgt in ("wgsl", "spirv", "dxil", "ptx"):
+                with self.subTest(tex_e0143=tgt, src=src):
+                    tr = build(tp, ts, target=tgt)
+                    self.assertGreaterEqual(len(tr.diagnostics), 1)
+                    self.assertTrue(all("error E0143" in d for d in tr.diagnostics), tr.diagnostics)
+            with self.subTest(tex_ok="metal", src=src):
+                tr = build(tp, ts, target="metal")
+                self.assertEqual(tr.diagnostics, [])
+                verify_metal_live(tr.outputs[0], ("Shaders_qKernels_qk",))
 
         # 3. Forward-to-forward consts, shorthand splats/diags over const, vector-op const, matrix-eq const,
         # and helpers calling stage intrinsics across all 5 GPU targets + live oracles.

@@ -35,8 +35,13 @@ class MainPosts {
 		}
 	}
 
+	/// Rings at once if values wait already, since those have rung for nobody.
 	@send void wakeWith(@ui @send Function<void()>? wake) {
-		self.wake.lock().value.wake = wake;
+		MutexGuard<MainWake> guard = self.wake.lock();
+		guard.value.wake = wake;
+		if (self.numbers.length > 0) {
+			guard.value.ring();
+		}
 	}
 
 	/// How many values wait. One that is sent after this wakes the main thread again.
@@ -54,7 +59,12 @@ class MainPosts {
 		self.numbers.waitForItem(nanos);
 	}
 
-	/// The number of the queue whose value came first, or null if none waits or another thread adds one right now.
+	/// The number of the queue whose value came first, or null if none waits.
+	@send i64? take() {
+		return self.numbers.tryPop();
+	}
+
+	/// The same, but also null if another thread adds one right now.
 	@send i64? takeAtOnce() {
 		return self.numbers.takeAtOnce();
 	}

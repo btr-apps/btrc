@@ -1,10 +1,11 @@
 //! FocusScopes: which node the keyboard writes to, and how a dialog or a popover keeps the focus and gives it back.
 
 import Library.Core.Collections.Handle;
+import Library.Geometry.Rect;
 import Library.UI.ControlCatalog;
-import Library.UI.Layout.LayoutEngine;
+import Library.UI.Layout.LayoutFrame;
 import Library.UI.Tree.ControlHost;
-import Library.UI.Tree.NodeStorage;
+import Library.UI.Tree.{NodeStorage, ViewportScroll};
 import Library.UI.Tree.ViewTree;
 import Library.UI.View.View;
 
@@ -27,6 +28,11 @@ class FocusScopes {
 	Handle<View> dialog = Handle();
 	/// Whether Tab goes to every control, or only to what a person types in. That is a setting of macOS.
 	bool reachesAll = true;
+	/// Whether the next layout scrolls the node with the focus into view, because it has just got the focus or somebody types in it.
+	bool isRevealed = false;
+	/// Whether it was in view after the last layout, and how large the views around it that scroll were then, all together.
+	private bool wasInView = false;
+	private Size around = Size();
 	/// All dialogs and popovers of the window, and those of them that are open, in the order in which they opened.
 	private Vector<Handle<View>> layers = [];
 	private Vector<FocusScope> open = [];
@@ -120,13 +126,20 @@ class FocusScopes {
 		return host.isInteractable(node) && controlIsFocusable(host.tree.kindOf(node));
 	}
 
-	/// Whether Tab stops at `node`.
+	/// Whether Tab stops at `node`. A view that scrolls is a stop when its keys do something, as in a list with a selection, or when it
+	/// can be scrolled now and nothing in it is a stop, as for a long text. A canvas is one when it does something with keys or a click.
 	private bool isStop(ControlHost host, Handle<View> node) {
 		if (!self.canFocus(host, node)) {
 			return false;
 		}
 		ControlKind kind = host.tree.kindOf(node);
-		return self.reachesAll || kind == ControlKind.TextField || kind == ControlKind.SearchField || kind == ControlKind.Viewport || kind == ControlKind.WebView;
+		if (kind == ControlKind.Viewport) {
+			return host.handlers[node].key != null || canScroll(host, node) && self.firstIn(host, node).isNone;
+		}
+		if (kind == ControlKind.Canvas) {
+			return host.handlers[node].key != null || self.reachesAll && host.handlers[node].click != null;
+		}
+		return self.reachesAll || kind == ControlKind.TextField || kind == ControlKind.SearchField || kind == ControlKind.WebView;
 	}
 
 	/// The first control in `outer` where Tab stops, or else the first view there that scrolls, or none.
@@ -154,6 +167,36 @@ class FocusScopes {
 		return scrolling;
 	}
 
+	/// Shows the system's mark around the node with the focus, or takes it away. A person who goes with Tab has to see where they are. One
+	/// who presses something knows that.
+	private void mark(ControlHost host, bool isMarked) {
+		if (host.tree.isFocusMarked != isMarked) {
+			host.tree.isFocusMarked = isMarked;
+			i64? slot = host.tree.slotOf(self.focused);
+			if (slot != null) {
+				host.tree.markDirtySlot(slot, PROP_BIT_FOCUSED);
+			}
+		}
+	}
+
+	/// Gives the focus to `target`, or to the nearest view around it that takes keys, as a press on it does. What is pressed stays under
+	/// the finger, so nothing scrolls.
+	void press(ControlHost host, Handle<View> target) {
+		Handle<View> node = target;
+		bool isTaken = host.setFocus(target);
+		while (!isTaken && host.tree.isValid(node)) {
+			ControlKind kind = host.tree.kindOf(node);
+			if (host.handlers[node].key != null) {
+				host.setFocus(node);
+				isTaken = true;
+			} else {
+				node = kind == ControlKind.Window || isLayer(kind) ? Handle() : host.tree.parentOf(node);
+			}
+		}
+		self.isRevealed = false;
+		self.mark(host, false);
+	}
+
 	/// Moves the focus `step` (1 or -1) on in paint order, past nodes that can't take it and around the ends.
 	Handle<View> move(ControlHost host, i64 step) {
 		self.follow(host);
@@ -171,11 +214,42 @@ class FocusScopes {
 			Handle<View> next = host.tree.handleAtSlot(painted.topoSlotAt(place));
 			if (self.isStop(host, next)) {
 				host.setFocus(next);
+				self.mark(host, true);
 				return next;
 			}
 		}
 		host.setFocus(Handle());
 		return Handle();
+	}
+
+	/// Scrolls the node with the focus into view after a layout, if it has just got the focus, or if the room for it has another size now,
+	/// as when the keyboard of a phone comes up. Where a person has scrolled it out of view it stays. Returns whether something has
+	/// moved, so that the layout has to go on.
+	bool keepInView(ControlHost host) {
+		if (self.focused.isNone) {
+			return false;
+		}
+		Rect place = host.layout.frame.rectOf(host.tree, self.focused) || Rect();
+		Size around = Size();
+		bool isInView = true;
+		Handle<View> viewport = viewportAround(host, self.focused);
+		while (!viewport.isNone) {
+			Rect shown = host.layout.frame.rectOf(host.tree, viewport) || Rect();
+			around = Size(around.width + shown.width, around.height + shown.height);
+			isInView = isInView && place.right > shown.x && place.x < shown.right && place.bottom > shown.y && place.y < shown.bottom;
+			viewport = viewportAround(host, viewport);
+		}
+		bool isDue = self.isRevealed || self.wasInView && around != self.around;
+		self.isRevealed = false;
+		self.around = around;
+		self.wasInView = isInView || isDue;
+		return isDue && scrollIntoView(host, self.focused);
+	}
+
+	/// Hears that `viewport` was scrolled. What has the focus there stays where the scroll has taken it, also when it got the focus just
+	/// before.
+	void followScroll(ControlHost host, Handle<View> viewport) {
+		self.isRevealed = self.isRevealed && !FocusScopes.isIn(host.tree, self.focused, viewport);
 	}
 
 	/// Leaves the dialog or the popover that opened last, as Escape does. False when none is open, or when it doesn't say what
@@ -185,11 +259,10 @@ class FocusScopes {
 		if (self.open.isEmpty) {
 			return false;
 		}
-		@ui Function<void()>? leave = host.handlers[self.open[self.open.length - 1].layer].dismiss;
-		if (leave != null) {
-			leave();
-		}
-		return leave != null;
+		Handle<View> layer = self.open[self.open.length - 1].layer;
+		bool canLeave = host.handlers[layer].dismiss != null;
+		host.dismiss(layer);
+		return canLeave;
 	}
 
 	/// Whether the text of `field` is changed in the dialog or popover that Escape leaves, so that the change ends with it.

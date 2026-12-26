@@ -183,7 +183,9 @@ public enum GPUTopology : u8 { PointList = 0, LineList = 1, LineStrip = 2, Trian
 	return i32(topologyNumbers(value).d3d12);
 }
 
-/// What a render target holds when a pass begins.
+/// What a render target holds when a pass begins: the clear color, what it had, or with `DontCare` nothing that a program can
+/// rely on. `DontCare` is for a pass that draws every pixel. Those that it leaves out have what was there on one GPU and
+/// something else on another, and the software device puts a pattern there.
 public enum GPULoadOp : u8 { DontCare = 0, Load = 1, Clear = 2 }
 
 /// `MTLLoadAction`.
@@ -210,7 +212,8 @@ public enum GPULoadOp : u8 { DontCare = 0, Load = 1, Clear = 2 }
 	}
 }
 
-/// What becomes of a render target when a pass ends.
+/// What becomes of a render target when a pass ends. `DontCare` gives its content away, which saves a GPU the writing: for a
+/// depth texture that only this pass needs, or samples that are resolved. To read it later is an error.
 public enum GPUStoreOp : u8 { DontCare = 0, Store = 1 }
 
 /// `MTLStoreAction`.

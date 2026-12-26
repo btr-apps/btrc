@@ -11,19 +11,21 @@ import Library.Commands.{Command, Commands};
 import Library.Core.Collections.{Handle, HandleMap};
 import Library.Core.Concurrency.MainQueue;
 import Library.Geometry.{Point, Rect};
+import Library.Image.Color;
 import Library.UI.Backends.AppKitCapture;
 import Library.UI.Backends.AppKitControls;
-import Library.UI.Backends.{AppKitDrawing, AppKitFrames, AppKitInput, AppKitPeers, AppKitText, AppKitWake, AppKitWindow, UIBackend};
+import Library.UI.Backends.{AppKitDrawing, AppKitForm, AppKitFrames, AppKitInput, AppKitLook, AppKitPeers, AppKitReader, AppKitText, AppKitWake, AppKitWindow, UIBackend};
 import Library.UI.ControlCatalog;
 import Library.UI.FrameBuffer;
 import Library.UI.Inspection;
-import Library.UI.Layout.TextMeasurer;
+import Library.UI.Layout.{FormLook, TextMeasurer, ViewLook};
 import Library.UI.RawAppKit;
-import Library.UI.Services.Menu;
+import Library.UI.Services.{AppKitServices, Menu};
+import Library.UI.Theme;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ControlHost;
 import Library.UI.Tree.Session;
-import Library.UI.Tree.ViewTree;
+import Library.UI.Tree.{Values, ViewTree};
 import Library.UI.View.View;
 import Library.UI.Virtual.ViewportMode;
 
@@ -48,8 +50,9 @@ public class AppKitBackend implements IUIBackend, IFrameCapture {
 	Handle<View> focusShown = Handle();
 	Handle<View> windowNodeHandle = Handle();
 	public ThemeMode themeMode { get; private set; }
-	/// The colors that canvases draw with.
-	private const InkColors inks;
+	/// What the person has chosen for all apps.
+	private ThemeMode systemMode;
+	private const AppKitColors colors;
 	f64? scaleOverride = null;
 	/// Whether the window gets a size from the session now, and a scroll view its place.
 	private bool isResizing = false;
@@ -68,11 +71,13 @@ public class AppKitBackend implements IUIBackend, IFrameCapture {
 	public AppKitBackend(ThemeMode theme = ThemeMode.Dark) {
 		ensureFlippedViewClass();
 		self.themeMode = theme;
-		self.inks = InkColors(theme);
+		self.systemMode = systemTheme();
+		self.colors = AppKitColors(appearanceForTheme(theme), theme);
 		self.runLoopDefaultModeStr = makeAppKitString("kCFRunLoopDefaultMode");
+		self.labelTexts.backend = self;
 	}
 
-	private void ensureOpen() {
+	void ensureOpen() {
 		if (self.isClosed) {
 			throw StateError("AppKitBackend is closed");
 		}
@@ -92,10 +97,18 @@ public class AppKitBackend implements IUIBackend, IFrameCapture {
 				@weak(self)?.followWindow(true);
 			}, () => {
 				@weak(self)?.takeScroll();
+			}, () => {
+				@weak(self)?.followLook();
+			}, (isActive) => {
+				AppKitBackend? backend = @weak(self);
+				backend.session?.setActive(isActive);
 			});
 			self.frames = AppKitFrames(shown, (seenAt) => {
 				@weak(self)?.showFrame(seenAt);
 			});
+			if (self.colors.isThemed) {
+				self.paintOwn();
+			}
 			self.followWindow(false);
 			if (self.isFrameWanted) {
 				self.frames?.start();
@@ -108,8 +121,45 @@ public class AppKitBackend implements IUIBackend, IFrameCapture {
 		self.frames?.start();
 	}
 
+	public bool reducesMotion { get => NSWorkspace_accessibilityDisplayShouldReduceMotion(NSWorkspace_sharedWorkspace()); }
+
+	public Color colorOf(Ink ink) {
+		return self.colors.colorOf(ink);
+	}
+
+	public void useTheme(Theme? theme) {
+		self.ensureOpen();
+		self.colors.use(theme);
+		self.showColors();
+		self.paintOwn();
+	}
+
+	/// Gives the window and the controls the colors of the app's theme, or the system's again.
+	private void paintOwn() {
+		AppKitWindow? window = self.hostWindow;
+		if (window != null && !window.isClosed) {
+			window.paint(self.colors.ownOf(Ink.Canvas));
+		}
+		Color? accent = self.colors.ownOf(Ink.Accent);
+		for peer in self.peers.slots {
+			if (peer != null) {
+				tintControl(peer.kind, peer.view, accent);
+			}
+		}
+	}
+
+	private const FormLook rows = desktopFormLook();
+	public FormLook formLook { get => self.rows; }
+	/// No call of AppKit gives these.
+	private const ViewLook room = ViewLook(padding = 16.0, smallCorner = 6.0, mediumCorner = 10.0, largeCorner = 16.0);
+	public ViewLook viewLook { get => self.room; }
+
 	public void showWindow() {
 		self.hostWindow?.show();
+	}
+
+	public void closeWindow() {
+		self.hostWindow?.leave();
 	}
 
 	/// Makes the frame for one refresh of the display, and rests if it's the last one for now.
@@ -158,6 +208,9 @@ public class AppKitBackend implements IUIBackend, IFrameCapture {
 		var (rate, scale) = window.display;
 		session.followWindow(isAsking ? window.contentSize : Size(session.viewportW, session.viewportH), rate, self.scaleOverride == null ? scale : null);
 	}
+
+	/// What AppKit shows now, for a test.
+	public AppKitReader shown { get => AppKitReader(self); }
 
 	private ControlHost? eventHost {
 		get {
@@ -229,10 +282,8 @@ public class AppKitBackend implements IUIBackend, IFrameCapture {
 			}
 			session.report(error);
 		}
-		if (NSEvent_type(event) == APPKIT_EVENT_APPLICATION_DEFINED) {
-			if (session != null && !session.isClosed && !session.takeValues()) {
-				wakeAppKit();
-			}
+		if (NSEvent_type(event) == APPKIT_EVENT_APPLICATION_DEFINED && !takeValues()) {
+			wakeAppKit();
 		}
 	}
 
@@ -292,12 +343,19 @@ public class AppKitBackend implements IUIBackend, IFrameCapture {
 	/// Puts the view of `handle` at `rect` of the window, in the view of `parent`. AppKit isn't told what it knows.
 	private void placeView(Handle<View> handle, NSView view, Handle<View> parent, Rect rect) {
 		Point origin = self.originIn(parent);
-		f64 width = self.isLabel(handle) ? self.labelTexts.widthFor(handle, rect.width, rect.height) : rect.width;
-		Rect frame = Rect(rect.x - origin.x, rect.y - origin.y, width, rect.height);
+		Point shift = self.places[handle].shift || Point();
+		Rect frame = Rect(rect.x - origin.x + shift.x, rect.y - origin.y + shift.y, rect.width, rect.height);
+		if (self.isLabel(handle)) {
+			frame = self.labelTexts.frameFor(handle, frame);
+		} else if (self.isControl(handle)) {
+			// A control can draw its shadow beside its place.
+			CGRect whole = NSView_frameForAlignmentRect(view, CGRect(CGPoint(frame.x, frame.y), CGSize(frame.width, frame.height)));
+			frame = Rect(whole.origin.x, whole.origin.y, whole.size.width, whole.size.height);
+		}
 		if (self.places[handle].frame != frame) {
 			self.applyFrame(view, frame.x, frame.y, frame.width, frame.height);
 		}
-		self.places[handle] = NodePlace(parent, rect, frame);
+		self.places[handle] = NodePlace(parent, rect, frame, shift);
 	}
 
 	private bool isLabel(Handle<View> handle) {
@@ -336,7 +394,8 @@ public class AppKitBackend implements IUIBackend, IFrameCapture {
 		return true;
 	}
 
-	/// Updates live `NSAppearance` (`Aqua`, `DarkAqua`, or HighContrast) across the attached window and all mounted views.
+	/// Shows the window in the appearance for `theme`. When it's the one that the person has chosen for macOS, the window keeps
+	/// following that, with its contrast.
 	public void setThemeMode(ThemeMode theme) {
 		self.ensureOpen();
 		self.themeMode = theme;
@@ -344,16 +403,46 @@ public class AppKitBackend implements IUIBackend, IFrameCapture {
 		if (hw != null && !hw.isClosed) {
 			hw.setThemeMode(theme);
 		}
-		self.inks.setTheme(theme);
-		NSAppearance? app = appearanceForTheme(theme);
+		NSAppearance? appearance = appearanceFor(theme);
+		NSView? root = hw == null ? self.viewOf(self.windowNodeHandle) : null;
+		if (root != null) {
+			NSAppearanceCustomization_setAppearance(root, appearance);
+		}
+		self.readColors(appearance);
+	}
+
+	/// Draws with the colors that `appearance` has now, or the one of macOS for null. AppKit's own views follow it by themselves.
+	private void readColors(NSAppearance? appearance) {
+		self.colors.follow(appearance, self.themeMode);
+		self.showColors();
+		if (self.colors.isThemed) {
+			self.paintOwn();
+		}
+	}
+
+	private void showColors() {
 		for peer in self.peers.slots {
 			if (peer != null) {
 				peer.canvas?.redraw();
-				if (app != null) {
-					NSAppearanceCustomization_setAppearance(peer.view, app);
-				}
+				peer.part?.show(self.colors);
 			}
 		}
+	}
+
+	/// Follows what the person has chosen in the settings of macOS: light or dark, more contrast, and the accent color.
+	private void followLook() {
+		UISession? session = self.session;
+		if (self.isClosed || session == null || session.isClosed) {
+			return;
+		}
+		ThemeMode chosen = systemTheme();
+		if (chosen != self.systemMode) {
+			self.systemMode = chosen;
+			session.dispatchEvent(UISyntheticEvent.SetTheme(chosen));
+			return;
+		}
+		self.readColors(appearanceFor(self.themeMode));
+		session.readColorsAgain();
 	}
 
 	/// Resizes the attached `AppKitWindow` content area and root container view to logical `(width, height)`.
@@ -412,12 +501,12 @@ public class AppKitBackend implements IUIBackend, IFrameCapture {
 	}
 
 	/// The view of `handle`. With a `kind`, only if it is one of that kind.
-	private NSView? viewOf(Handle<View> handle, ControlKind? kind = null) {
+	NSView? viewOf(Handle<View> handle, ControlKind? kind = null) {
 		NodePeer? peer = self.peers[handle];
 		return peer != null && (kind == null || peer.kind == kind) ? peer.view : null;
 	}
 
-	private ScrollPeer? scrollOf(Handle<View> handle) {
+	ScrollPeer? scrollOf(Handle<View> handle) {
 		NodePeer? peer = self.peers[handle];
 		return peer == null ? null : peer.scroll;
 	}
@@ -441,161 +530,6 @@ public class AppKitBackend implements IUIBackend, IFrameCapture {
 		self.directFrameWriteCount += 1;
 	}
 
-	private Rect readViewFrame(NSView view) {
-		CGRect r = NSView_frame(view);
-		return Rect(r.origin.x, r.origin.y, Math.max(0.0, r.size.width), Math.max(0.0, r.size.height));
-	}
-
-	/// Reads the live native `NSView.frame` in parent-relative coordinates, or `null`.
-	public Rect? nativeFrameOf(Handle<View> handle) {
-		self.ensureOpen();
-		NSView? v = self.viewOf(handle);
-		return v != null ? self.readViewFrame(v) : null;
-	}
-
-	/// Returns the live Objective-C runtime class name of `handle`'s native peer view, or `null`.
-	public string? nativeControlClassOf(Handle<View> handle) {
-		self.ensureOpen();
-		NSView? v = self.viewOf(handle);
-		return v != null ? appKitText(NSView_className(v)) : null;
-	}
-
-	/// What VoiceOver says for `handle`'s native view: its accessibility label, or `null` when it has none.
-	public string? nativeAccessibilityLabelOf(Handle<View> handle) {
-		self.ensureOpen();
-		NSView? v = self.viewOf(handle);
-		NSString? spoken = v != null ? NSAccessibility_accessibilityLabel(v) : null;
-		return spoken != null ? appKitText(spoken) : null;
-	}
-
-	/// Reads the native `NSSwitch.state` (`true` when `1`, `false` when `0`) for a `Switch` peer, or `null`.
-	public bool? nativeSwitchStateOf(Handle<View> handle) {
-		self.ensureOpen();
-		NSView? v = self.viewOf(handle, ControlKind.Switch);
-		return v != null ? (NSSwitch_state(v) != 0) : null;
-	}
-
-	/// The text that AppKit shows in a label or a field, or null for another view.
-	public string? nativeTextOf(Handle<View> handle) {
-		self.ensureOpen();
-		NodePeer? peer = self.peers[handle];
-		return peer != null && (peer.kind == ControlKind.Label || isAppKitField(peer.kind)) ? appKitText(NSControl_stringValue(peer.view)) : null;
-	}
-
-	/// Reads the live selected index of a native `Picker` (`NSPopUpButton`) or `SegmentedControl`, or `null`.
-	public i64? nativeSelectedIndexOf(Handle<View> handle) {
-		self.ensureOpen();
-		NodePeer? peer = self.peers[handle];
-		if (peer == null) {
-			return null;
-		}
-		ControlKind k = peer.kind;
-		NSView v = peer.view;
-		if (k == ControlKind.Picker) {
-			return NSPopUpButton_indexOfSelectedItem(v);
-		}
-		if (k == ControlKind.SegmentedControl) {
-			return NSSegmentedControl_selectedSegment(v);
-		}
-		return null;
-	}
-
-	/// Reads the live numeric value of a native `ProgressIndicator`, `LevelIndicator`, or `Slider`, or `null`.
-	public f64? nativeProgressOf(Handle<View> handle) {
-		self.ensureOpen();
-		NodePeer? peer = self.peers[handle];
-		if (peer == null) {
-			return null;
-		}
-		ControlKind k = peer.kind;
-		NSView v = peer.view;
-		if (k == ControlKind.ProgressIndicator) {
-			return NSProgressIndicator_doubleValue(v);
-		}
-		if (k == ControlKind.LevelIndicator || k == ControlKind.Slider) {
-			return NSControl_doubleValue(v);
-		}
-		return null;
-	}
-
-	/// Whether AppKit shows a picture or an icon in an image, or a picture in a canvas.
-	public bool nativeHasImageOf(Handle<View> handle) {
-		self.ensureOpen();
-		NodePeer? peer = self.peers[handle];
-		if (peer == null) {
-			return false;
-		}
-		PictureLayer? picture = peer.picture;
-		return picture != null && !picture.isEmpty || peer.kind == ControlKind.Image && NSImageView_image(peer.view) != null;
-	}
-
-	/// Reads the native `NSAppearance.name` currently assigned to `handle`'s view, or `null`.
-	public string? nativeAppearanceNameOf(Handle<View> handle) {
-		self.ensureOpen();
-		NSView? v = self.viewOf(handle);
-		if (v == null) {
-			return null;
-		}
-		NSAppearance? app = NSAppearanceCustomization_appearance(v);
-		if (app == null) {
-			return null;
-		}
-		NSString? nsName = NSAppearance_name(app);
-		return nsName != null ? appKitText(nsName) : null;
-	}
-
-	/// Returns whether `handle`'s native `NSView` (or `Viewport` document view) uses top-left-origin flipped coordinates.
-	public bool isNativeFlipped(Handle<View> handle) {
-		self.ensureOpen();
-		ScrollPeer? scroll = self.scrollOf(handle);
-		NSView? v = scroll != null ? scroll.document : self.viewOf(handle);
-		return v != null && NSView_isFlipped(v);
-	}
-
-	/// Reads `NSScrollView.documentVisibleRect` for a `Viewport` peer, or `null`.
-	public Rect? scrollVisibleRectOf(Handle<View> handle) {
-		self.ensureOpen();
-		NSView? sv = self.viewOf(handle, ControlKind.Viewport);
-		if (sv == null) {
-			return null;
-		}
-		CGRect r = NSScrollView_documentVisibleRect(sv);
-		return Rect(r.origin.x, r.origin.y, Math.max(0.0, r.size.width), Math.max(0.0, r.size.height));
-	}
-
-	/// Scrolls the scroll view `handle` as a person does, with the point `(x, y)` of its document at the top left. The session
-	/// hears of it with the next `pumpEvents`.
-	public bool scrollViewportTo(Handle<View> handle, f64 x, f64 y) {
-		self.ensureOpen();
-		NodePeer? peer = self.peers[handle];
-		ScrollPeer? scroll = self.scrollOf(handle);
-		if (peer == null || scroll == null || !Math.isFinite(x) || !Math.isFinite(y)) {
-			return false;
-		}
-		NSClipView_scrollToPoint(scroll.clip, CGPoint(x, y));
-		NSScrollView_reflectScrolledClipView(peer.view, scroll.clip);
-		return true;
-	}
-
-	/// Dispatches a real native AppKit `NSControl.performClick:` on `handle`, exercising `BtrcUiActionTarget`.
-	public bool triggerNativeClick(Handle<View> handle) {
-		self.ensureOpen();
-		NodePeer? peer = self.peers[handle];
-		if (peer == null || peer.target == null) {
-			return false;
-		}
-		NSControl_performClick(peer.view, null);
-		return true;
-	}
-
-	/// Sends `handle`'s wired native `NSControl.sendAction:to:` through AppKit to its `BtrcUiActionTarget`.
-	public bool triggerNativeAction(Handle<View> handle) {
-		self.ensureOpen();
-		NodePeer? peer = self.peers[handle];
-		ActionTarget? called = peer == null ? null : peer.target;
-		return peer != null && called != null && NSControl_sendAction_to(peer.view, self.action, called.target);
-	}
-
 	void handleNativeAction(Handle<View> handle) {
 		if (self.isClosed) {
 			return;
@@ -609,8 +543,8 @@ public class AppKitBackend implements IUIBackend, IFrameCapture {
 		NSView v = peer.view;
 		if (k == ControlKind.Button) {
 			host.dispatchClick(handle);
-		} else if (k == ControlKind.Switch) {
-			bool liveOn = NSSwitch_state(v) != 0;
+		} else if (k == ControlKind.Switch || k == ControlKind.Disclosure) {
+			bool liveOn = (k == ControlKind.Switch ? NSSwitch_state(v) : NSButton_state(v)) != 0;
 			if (host.tree.isChecked(handle) == liveOn) {
 				host.withQuiet(() => {
 					host.tree.setChecked(handle, !liveOn);
@@ -688,9 +622,8 @@ public class AppKitBackend implements IUIBackend, IFrameCapture {
 		if (made == null) {
 			throw PlatformError("AppKit made no view", -1);
 		}
-		NSAppearance? app = appearanceForTheme(self.themeMode);
-		if (app != null) {
-			NSAppearanceCustomization_setAppearance(made, app);
+		if (kind == ControlKind.Window && hw == null) {
+			NSAppearanceCustomization_setAppearance(made, appearanceFor(self.themeMode));
 		}
 		ScrollPeer? scroll = kind == ControlKind.Viewport ? ScrollPeer(made) : null;
 		self.places[handle] = NodePlace(Handle(), null);
@@ -699,10 +632,12 @@ public class AppKitBackend implements IUIBackend, IFrameCapture {
 			hw?.watchScrolls(scroll.clip, true);
 		}
 		if (!isInteractiveAppKitControl(kind)) {
-			CanvasPeer? canvas = kind == ControlKind.Canvas ? CanvasPeer.of(made, self.inks) : null;
+			CanvasPeer? canvas = kind == ControlKind.Canvas ? CanvasPeer.of(made, self.colors) : null;
 			PictureLayer? picture = kind == ControlKind.Canvas || kind == ControlKind.Image ? PictureLayer(made) : null;
 			try {
-				self.peers[handle] = NodePeer(kind, made, null, scroll, canvas, picture);
+				FormPart? part = FormPart.of(made, kind);
+				part?.show(self.colors);
+				self.peers[handle] = NodePeer(kind, made, null, scroll, canvas, picture, null, part);
 			} catch (IError error) {
 				canvas?.close();
 				throw error;
@@ -717,6 +652,9 @@ public class AppKitBackend implements IUIBackend, IFrameCapture {
 		}), isAppKitField(kind) ? self.typingIn(handle) : null);
 		try {
 			self.peers[handle] = NodePeer(kind, made, called, null);
+			if (self.colors.isThemed) {
+				tintControl(kind, made, self.colors.ownOf(Ink.Accent));
+			}
 		} catch (IError error) {
 			called.close();
 			throw error;
@@ -796,7 +734,8 @@ public class AppKitBackend implements IUIBackend, IFrameCapture {
 			made.menu?.close();
 			throw error;
 		}
-		NSView_setMenu(peer.view, made.menu.peer.nativeMenu);
+		AppKitMenu? native = made != null ? made.menu.peer as AppKitMenu? : null;
+		NSView_setMenu(peer.view, native != null ? native.nativeMenu : null);
 		peer.menu.menu?.close();
 		if (peer.kind == ControlKind.Label) {
 			self.labelTexts.setHasMenu(handle, shown != null);
@@ -817,8 +756,8 @@ public class AppKitBackend implements IUIBackend, IFrameCapture {
 	public void attachChild(Handle<View> parent, Handle<View> child) {
 		self.ensureOpen();
 		NodePeer? above = self.peers[parent];
-		NSView? view = self.viewOf(child);
-		if (above == null || view == null) {
+		NodePeer? below = self.peers[child];
+		if (above == null || below == null) {
 			return;
 		}
 		self.places[child] = NodePlace(parent, self.rectOf(child));
@@ -826,7 +765,14 @@ public class AppKitBackend implements IUIBackend, IFrameCapture {
 		if (scroll != null) {
 			scroll.children.push(child);
 		}
-		NSView_addSubview(scroll != null ? scroll.document : above.view, view);
+		if (above.kind == ControlKind.Row) {
+			FormPart? part = below.part == null ? FormPart.inRow(below.view, below.kind) : null;
+			if (part != null) {
+				part.show(self.colors);
+				self.peers[child] = below.withPart(part);
+			}
+		}
+		NSView_addSubview(scroll != null ? scroll.document : above.view, below.view);
 	}
 
 	public void detachChild(Handle<View> parent, Handle<View> child) {
@@ -885,7 +831,13 @@ public class AppKitBackend implements IUIBackend, IFrameCapture {
 				hw.setTitle(tree.titleOf(handle));
 			}
 		}
-		syncControlVisualProps(tree, handle, kind, v, dirtyMask, self.themeMode);
+		u64 shownBits = dirtyMask;
+		if ((dirtyMask & PROP_BIT_FOCUSED) != 0 && (kind == ControlKind.Viewport || kind == ControlKind.Canvas)) {
+			showFocusRing(v, tree.showsFocus(handle));
+			// The ring took the place of a border.
+			shownBits |= tree.showsFocus(handle) ? 0 : PROP_BIT_BORDER_COLOR;
+		}
+		syncControlVisualProps(tree, handle, kind, v, shownBits, self.colors);
 		if (kind == ControlKind.Label && (dirtyMask & LABEL_BITS) != 0) {
 			self.labelTexts.follow(tree, handle, dirtyMask);
 			self.placeAgain(handle);
@@ -934,6 +886,7 @@ public class AppKitBackend implements IUIBackend, IFrameCapture {
 			return;
 		}
 		self.placeView(handle, peer.view, known.parent, Rect(x, y, width, height));
+		peer.part?.place(Size(width, height), self.rows.rowInsets.left);
 		PictureLayer? picture = peer.picture;
 		if (picture != null) {
 			picture.place(Size(width, height), self.backingScale);
@@ -942,6 +895,20 @@ public class AppKitBackend implements IUIBackend, IFrameCapture {
 		ScrollPeer? scroll = peer.scroll;
 		if (scroll != null) {
 			self.showContent(handle, peer, scroll, Size(scroll.across.content, scroll.down.content), Point(scroll.across.shown, scroll.down.shown));
+		}
+	}
+
+	/// The view's frame is moved, and with it all that is in it. AppKit does no layout for that.
+	public void shiftNode(Handle<View> handle, f64 x, f64 y) {
+		self.ensureOpen();
+		NodePeer? peer = self.peers[handle];
+		NodePlace? known = self.places[handle];
+		Rect? rect = known.rect;
+		if (peer != null && known != null) {
+			self.places[handle] = NodePlace(known.parent, rect, known.frame, Point(x, y));
+			if (rect != null) {
+				self.placeView(handle, peer.view, known.parent, rect);
+			}
 		}
 	}
 
@@ -976,11 +943,11 @@ public class AppKitBackend implements IUIBackend, IFrameCapture {
 		if (rootView == null) {
 			throw StateError("AppKitBackend.captureFrame requires a mounted Window node or attached AppKitWindow");
 		}
-		Rect r = self.readViewFrame(rootView);
+		Rect r = frameOfView(rootView);
 		if (r.width < 1.0 || r.height < 1.0) {
 			r = self.rectOf(self.windowNodeHandle) || r;
 		}
-		captureNativeView(rootView, r.width, r.height, scale, self.themeMode, into);
+		captureNativeView(rootView, r.width, r.height, scale, self.colors.of(Ink.Canvas), into);
 	}
 
 	@closes @noThrow public void close() {

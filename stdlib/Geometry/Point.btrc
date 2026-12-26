@@ -54,11 +54,16 @@ public struct Point implements IFormattable {
 	}
 }
 
-/// The coordinate nearest to `value` that is on a pixel of a display with `backingScale` pixels for each unit.
+/// What a sum of many lengths can be off by, in pixels, and more. Nobody sees it.
+const f64 SNAP_SLACK = 1.0 / 1024.0;
+
+/// The coordinate nearest to `value` that is on a pixel of a display with `backingScale` pixels for each unit. One that lies halfway
+/// between two pixels goes to the one after it, on both sides of 0 and also when a sum has made it a little smaller, so that rows that are
+/// equally far apart stay that wherever they are.
 @inline @realtime public f64 snapToBackingScale(f64 value, f64 backingScale) {
 	f64 pixels = value * backingScale;
 	if (backingScale <= 0.0 || !Math.isFinite(pixels)) {
 		return Math.isFinite(value) ? value : 0.0;
 	}
-	return Math.round(pixels) / backingScale;
+	return Math.floor(pixels + 0.5 + SNAP_SLACK) / backingScale;
 }

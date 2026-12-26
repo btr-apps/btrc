@@ -16,7 +16,7 @@
 //! ```
 
 import Library.Core.Collections.Heap;
-import Library.Core.Concurrency.{MainReceivers, Pool};
+import Library.Core.Concurrency.{Pool, WriteWatchers};
 import Library.Core.Error;
 import Library.Core.IError;
 import Library.Core.Map;
@@ -81,15 +81,56 @@ public class Bindings {
 	/// Every write until this one has marked its readers.
 	i64 upTo = 0;
 	bool isRunning = false;
+	/// The one that hears of writes, if anybody does, and the table in which each state of `readers` stands for it.
+	private Watching? watching = null;
+	private WriteWatchers? table = null;
 
 	/// Without any function yet.
 	public Bindings() {}
 
-	/// Tells `watcher`, as long as it exists, of the first write of any state after some `Bindings` has looked for changes. So a
-	/// window that rests asks for a frame. It can't write a state itself.
-	public static void watchWrites(IWriteWatcher watcher) {
-		Pool.receivers().addWatcher(watcher);
+	/// Tells `watcher`, as long as it exists, when a function here has something new to show: at the first write of a state that one
+	/// has read, after the last look for changes. So a window that rests asks for a frame, and one that shows none of the states
+	/// that change goes on resting. It can't write a state itself. A second watcher takes the place of the first.
+	public void watchWrites(IWriteWatcher watcher) {
+		Watching? known = self.watching;
+		if (known != null) {
+			known.watcher = watcher;
+			known.isTold = false;
+			return;
+		}
+		WriteWatchers table = Pool.receivers().watchers;
+		Watching made = table.watch();
+		made.watcher = watcher;
+		for state in self.readers.keys() {
+			Bindings.watch(table, made, state);
+		}
+		if (!self.failed.isEmpty) {
+			table.followAll(made);
+		}
+		self.table = table;
+		self.watching = made;
 		Writes.isWatched = true;
+	}
+
+	/// Lets `by` hear of the writes of `state`, which is the first time that somebody here reads it.
+	private static void watch(WriteWatchers? table, Watching? by, i64 state) {
+		if (table == null || by == null) {
+			return;
+		}
+		if (state == ANY_STATE) {
+			table.followAll(by);
+		} else {
+			table.add(state, by);
+		}
+	}
+
+	private void letGoOf(i64 state) {
+		Watching? by = self.watching;
+		if (by != null && state == ANY_STATE) {
+			self.table?.letGoOfAll(by);
+		} else if (by != null) {
+			self.table?.remove(state, by);
+		}
 	}
 
 	/// Whether the function of a binding here has read `state`, and runs again after a write.
@@ -101,6 +142,10 @@ public class Bindings {
 	public Binding add(@ui Function<void()> work) {
 		self.marked.reserve(self.open + 1);
 		self.failed.reserve(self.open + 1);
+		if (!self.isRunning) {
+			// Or a state that was written right before, as in the handler that opens a view, would let `work` run twice.
+			self.markReaders();
+		}
 		Binding binding = Binding(self, work, self.made);
 		self.made += 1;
 		self.open += 1;
@@ -151,7 +196,7 @@ public class Bindings {
 					self.run(binding);
 				} catch (IError error) {
 					failed = failed || error;
-					self.failed.push(binding);
+					self.keepFailed(binding);
 				}
 				binding = Heap.takeFirst<Binding>(self.marked, (a, b) => a.number - b.number);
 			}
@@ -162,6 +207,17 @@ public class Bindings {
 			throw failed;
 		}
 		return ran;
+	}
+
+	/// Keeps `binding`, which threw, until any state is written.
+	private void keepFailed(Binding binding) {
+		Watching? by = self.watching;
+		if (self.failed.isEmpty && by != null) {
+			self.table?.followAll(by);
+		}
+		self.failed.push(binding);
+		// Each state notes its next write again, also one that was written since the last look.
+		Writes.looked = Writes.count;
 	}
 
 	/// Runs what has changed, then what that has changed itself, and so on until nothing is left, but at most `most` times.
@@ -210,6 +266,10 @@ public class Bindings {
 		for binding in self.failed {
 			self.mark(binding);
 		}
+		Watching? by = self.watching;
+		if (!self.failed.isEmpty && by != null) {
+			self.table?.letGoOfAll(by);
+		}
 		self.failed.clear();
 		if (now - self.upTo <= RECENT_WRITES) {
 			for (i64 number = self.upTo + 1; number <= now; number += 1) {
@@ -226,6 +286,9 @@ public class Bindings {
 		}
 		self.upTo = now;
 		Writes.looked = now;
+		if (by != null) {
+			by.isTold = false;
+		}
 	}
 
 	private void markReadersOf(i64 state) {
@@ -253,14 +316,27 @@ public class Bindings {
 			return;
 		}
 		self.forget(binding);
+		bool isNoted = false;
+		bool isBehind = false;
 		try {
 			for (i64 i = count - 1; i >= 0; i -= 1) {
-				self.addRead(binding, Reads.at(first, i));
+				i64 state = Reads.at(first, i);
+				self.addRead(binding, state);
+				isNoted = isNoted || Writes.changedSince(state, Writes.looked);
+				isBehind = isBehind || Writes.changedSince(state, self.upTo);
 			}
 		} catch (IError error) {
 			// It doesn't follow all states, so the next `runChanged` runs it again.
 			self.mark(binding);
 			throw error;
+		}
+		if (isNoted) {
+			// Its write is noted already, and nobody was told, because nobody here had read the state. So it notes the next one again.
+			Writes.looked = Writes.count;
+		}
+		if (isBehind) {
+			// It was written after the last look, perhaps by the function itself, so the function runs again.
+			self.watching?.tell();
 		}
 	}
 
@@ -283,7 +359,17 @@ public class Bindings {
 			self.freeRead = self.reads.length - 1;
 		}
 		i64 at = self.freeRead;
-		self.readers[state] = at;
+		if (next < 0) {
+			Bindings.watch(self.table, self.watching, state);
+		}
+		try {
+			self.readers[state] = at;
+		} catch (IError error) {
+			if (next < 0) {
+				self.letGoOf(state);
+			}
+			throw error;
+		}
 		// Nothing fails from here on.
 		self.freeRead = self.reads[at].next;
 		self.reads[at] = read;
@@ -314,6 +400,7 @@ public class Bindings {
 				self.readers[read.state] = read.next;
 			} else {
 				self.readers.remove(read.state);
+				self.letGoOf(read.state);
 			}
 			self.reads[at] = Read(ANY_STATE, null, self.freeRead, -1, -1);
 			self.freeRead = at;

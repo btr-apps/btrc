@@ -2,8 +2,10 @@
 
 import Library.Core.Concurrency.MainQueue;
 import Library.Geometry.Rect;
-import Library.UI.Backends.{AppKitBackend, AppKitControls, AppKitWake, AppKitWindow, UIBackend};
+import Library.UI.Backends.{AppKitBackend, AppKitControls, AppKitLook, AppKitWake, AppKitWindow, UIBackend};
+import Library.UI.Input.Keymap;
 import Library.UI.RawAppKit;
+import Library.UI.Services.{AppKitServices, UIServices};
 import Library.UI.ThemeCatalog;
 
 /// What a session starts with as the rate of a window that is on no display, until `followWindow` tells the real one. No picture is
@@ -22,20 +24,40 @@ struct AppKitPlace {
 
 class AppKitApplication implements IUIApplication {
 	private Vector<AppKitPlace> places = [];
+	private Function<void()>? another = null;
+	/// How many windows the app has asked for, which the loop opens next.
+	private i64 wanted = 0;
+	public IUIServices services { get; private set; } = AppKitServices();
 
 	AppKitApplication() {}
 
 	public bool isApple { get => true; }
+	public bool hasManyWindows { get => true; }
+	public bool? isPackedForManyWindows { get => null; }
 
-	public void run(Function<void()> open, Function<void()> end) {
+	/// What macOS and the menu of every app have: quit, hide, change the app or the window, log out, lock, Spotlight and pictures of the
+	/// screen.
+	public bool keepsKeys(string shortcut) {
+		return isOneOfKeys(shortcut, ["Cmd+Q", "Alt+Cmd+Q", "Shift+Cmd+Q", "Ctrl+Cmd+Q", "Cmd+H", "Alt+Cmd+H", "Cmd+Tab", "Shift+Cmd+Tab", "Cmd+`", "Cmd+Space", "Alt+Cmd+Escape", "Shift+Cmd+3", "Shift+Cmd+4", "Shift+Cmd+5"], true);
+	}
+
+	public void run(Function<void()> open, Function<void()>? another, Function<void()> end) {
+		self.another = another;
 		NSApplication app = ensureAppKitApplication();
-		MainThread.wakeWith(() => {
-			wakeAppKit();
-		});
+		AppKitWake wake = AppKitWake();
+		try {
+			self.runUntilClosed(app, open, end);
+		} finally {
+			wake.close();
+		}
+	}
+
+	private void runUntilClosed(NSApplication app, Function<void()> open, Function<void()> end) {
 		try {
 			open();
 			while (!self.places.isEmpty) {
 				self.handleNext(app);
+				self.openWanted();
 				self.closeLeft();
 			}
 		} finally {
@@ -63,13 +85,31 @@ class AppKitApplication implements IUIApplication {
 		NSApplication_updateWindows(app);
 	}
 
+	/// Opens the windows that were asked for. The loop can wait, and the handler that asked can't.
+	private void openWanted() {
+		Function<void()>? another = self.another;
+		while (self.wanted > 0) {
+			self.wanted -= 1;
+			if (another != null) {
+				another();
+			}
+		}
+	}
+
+	@noThrow public void askForWindow() {
+		self.wanted += 1;
+		try {
+			wakeAppKit();
+		} catch (IError ignored) {}
+	}
+
 	/// Ends the windows that a person has closed.
 	private void closeLeft() {
 		for (i64 i = self.places.length - 1; i >= 0; i -= 1) {
 			AppKitPlace place = self.places[i];
 			if (place.window.isLeft) {
 				self.places.removeAt(i);
-				place.backend.session?.close();
+				place.backend.session?.closeAtOnce();
 				place.backend.close();
 				place.window.close();
 			}
@@ -84,19 +124,8 @@ class AppKitApplication implements IUIApplication {
 		window.setContentSize(width, height);
 		place.backend.attachWindow(window);
 		var (rate, scale) = window.display;
-		return OpenedWindow(place.backend, window.contentSize, rate || RATE_WITHOUT_DISPLAY, scale || window.backingScaleFactor, theme);
+		return OpenedWindow(place.backend, window.contentSize, rate || RATE_WITHOUT_DISPLAY, scale || window.backingScaleFactor, theme, place.backend);
 	}
-}
-
-/// Whether the person has chosen the light or the dark appearance of macOS.
-ThemeMode systemTheme() {
-	NSAppearance? now = NSApplication_effectiveAppearance(ensureAppKitApplication());
-	NSString? name = now != null ? NSAppearance_name(now) : null;
-	string known = name != null ? appKitText(name) : "";
-	if (known.contains("HighContrast")) {
-		return ThemeMode.HighContrast;
-	}
-	return known.contains("Dark") ? ThemeMode.Dark : ThemeMode.Light;
 }
 
 IUIApplication platformApplication() {

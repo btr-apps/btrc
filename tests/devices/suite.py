@@ -4,12 +4,18 @@
 
 The number says how many test classes run at once. A build for this computer becomes one for the device, and the test gets
 a script in place of the program, with the same arguments, input, output and exit status. A test that builds for another
-system, or that looks into the files of the build, checks nothing about the device. One line says how each test ended.
+system, or that looks into the files of the build, checks nothing about the device: it's "here" if it passes and has
+started no program on the device. One line says how each test ended.
+`cannot.toml` names the tests that a device can't run, and why: one of them that passes is a failure.
 """
 
 from __future__ import annotations
 
 import contextlib
+import faulthandler
+import fcntl
+import functools
+import importlib
 import json
 import os
 import re
@@ -21,34 +27,88 @@ import sys
 import tempfile
 import threading
 import time
+import tomllib
 import unittest
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest import mock
 
+GIVEN = dict(os.environ)
 if __name__ == "__main__" and not __package__:  # a program's script starts this file by its path
     sys.path[:0] = [str(Path(__file__).resolve().parents[2]), str(Path(__file__).resolve().parents[1])]
+    os.environ.clear()  # what a test gives its program is for the device, and the file has what the runner itself needs here
+    os.environ.update(json.loads(Path(sys.argv[3]).read_text()))
 
-from tests.devices import HOME, ROOT, Missing, Streams, device, script, started
+from tests.devices import HOME, ROOT, Missing, Streams, alone, device, script, started
 
 PACKAGES = ["Core", "System", "Crypto", "Net", "Image", "Audio", "GPU", "Testing"]  # what the tests needn't build again
 LIMIT = 3600  # seconds for a class of tests
 ROOM = 200 << 20  # what the tests may add to the store on a Mac
 FREE = 82e9  # bytes of the disk that stay free
+PATIENCE = 300  # seconds that a program may take at least: a test's own limit is for this computer when it does nothing else
+LEFT_OUT = "cannot.toml leaves it out"
 
 
-def listening() -> set[int]:
-    """The ports on which the test listens, which started this process."""
-    own, process = set(), os.getppid()
-    while process > 1:
-        with contextlib.suppress(OSError):
-            own |= {os.readlink(file) for file in Path(f"/proc/{process}/fd").iterdir()}
-        words = Path(f"/proc/{process}/cmdline").read_bytes().split(b"\0")
-        if b"tests.devices.suite" in words:
-            break
-        process = int(Path(f"/proc/{process}/stat").read_text().rpartition(")")[2].split()[1])
-    lines = [line.split() for file in ("/proc/net/tcp", "/proc/net/tcp6") if Path(file).exists() for line in Path(file).read_text().splitlines()[1:]]
-    return {int(line[1].rpartition(":")[2], 16) for line in lines if line[3] == "0A" and f"socket:[{line[9]}]" in own}
+@functools.cache
+def guard() -> int:
+    """One end of a pipe whose other end closes when this process ends, also when it is killed."""
+    return os.pipe()[0]
+
+
+def child(command: list[str], **options) -> subprocess.Popen:
+    """Starts a program that calls `end_with_runner`, with a session of its own."""
+    return subprocess.Popen(command, stdin=subprocess.DEVNULL, start_new_session=True, pass_fds=[guard()],
+                            env={**os.environ, "BTRC_DEVICES_GUARD": str(guard())}, **options)
+
+
+def end_with_runner() -> None:
+    """Ends this process and all of its group when the runner that started it ends."""
+    if held := os.environ.pop("BTRC_DEVICES_GUARD", ""):  # without one it was started by hand
+        end = os.killpg
+        threading.Thread(target=lambda: (os.read(int(held), 1), end(0, signal.SIGKILL)), daemon=True).start()
+
+
+def parent(number: int) -> int:
+    return int(Path(f"/proc/{number}/stat").read_text().rpartition(")")[2].split()[1])
+
+
+def spare_others(name: str) -> None:
+    """Lets a test send signals only to itself and to what it started. A process number that it has from its program is one of the device,
+    and here a process that has nothing to do with the test."""
+    for function in ("kill", "killpg"):
+        original = getattr(os, function)
+
+        def send(number: int, what: int, original=original) -> None:
+            above = number
+            while above not in (0, 1, os.getpid()):
+                try:
+                    above = parent(above)
+                except FileNotFoundError:  # it has ended, or the number stands for a group or for every process
+                    break
+            if above != os.getpid():
+                raise RuntimeError(f"this test didn't start process {number}: is it a number from {name}?")
+            original(number, what)
+
+        setattr(os, function, send)
+
+
+def listening() -> set[tuple[str, int]]:
+    """The ports, of "tcp" or "udp", on which the test that started this process listens, or a program that it started."""
+    test = os.getppid()
+    while test > 1 and b"tests.devices.suite" not in Path(f"/proc/{test}/cmdline").read_bytes().split(b"\0"):
+        test = parent(test)
+    own, family = set(), [test]
+    for each in family:
+        with contextlib.suppress(OSError):  # one that has just ended
+            own |= {os.readlink(file) for file in Path(f"/proc/{each}/fd").iterdir()}
+            family += [int(child) for file in Path(f"/proc/{each}/task").glob("*/children") for child in file.read_text().split()]
+    found = set()
+    for kind, waits in (("tcp", "0A"), ("udp", "07")):
+        for file in (Path(f"/proc/net/{kind}"), Path(f"/proc/net/{kind}6")):
+            lines = [line.split() for line in file.read_text().splitlines()[1:]] if file.exists() else []
+            found |= {(kind, int(line[1].rpartition(":")[2], 16)) for line in lines if line[3] == waits and f"socket:[{line[9]}]" in own}
+    return found
 
 
 def entries(folder: Path) -> dict[str, tuple]:
@@ -84,12 +144,69 @@ def follow(before: dict[str, tuple], room: Path, folder: Path) -> None:
             shutil.copy2(room / at, to, follow_symlinks=False)
 
 
-def program(name: str, environment: str, executable: str, arguments: list[str]) -> int:
-    """What a test starts in place of its program. The file `environment` has the variables that the test itself got."""
-    here, before = device(name), json.loads(Path(environment).read_text())
-    variables = {key: value for key, value in os.environ.items() if before.get(key) != value and key not in ("PWD", "OLDPWD", "SHLVL", "_")}
+@contextlib.contextmanager
+def translated(to: int, words: list[tuple[re.Pattern, bytes]], before: Callable[[], None] = lambda: None):
+    """A descriptor for output that goes on to `to` with other words in it. `before` is called before each part of it."""
+    source, sink = os.pipe()
+
+    def pass_on() -> None:
+        while data := os.read(source, 1 << 16):
+            before()
+            for pattern, new in words:
+                data = pattern.sub(lambda _, new=new: new, data)
+            while data:
+                data = data[os.write(to, data):]
+
+    thread = threading.Thread(target=pass_on)
+    thread.start()
+    try:
+        yield sink
+    finally:
+        os.close(sink)
+        thread.join()
+        os.close(source)
+
+
+def awaited(here) -> None:
+    """Waits until the device is there. One that ends while the tests run is started again by the process that runs them all: a test can have
+    a limit that the device would inherit, and can be ended before the device is ready."""
+    end = time.monotonic() + 600
+    while time.monotonic() < end:
+        with alone(here.home / "starting"):
+            if here.running():
+                return
+        time.sleep(2)
+    raise RuntimeError(f"{here.name} has ended, and nobody has started it again for 10 minutes")
+
+
+def kept(here) -> None:
+    """Starts the device again each time it has ended, and tidies it."""
+    while True:
+        time.sleep(10)
+        try:
+            if started(here):
+                print(f"# {here.name} had ended and was started again at {time.strftime('%H:%M:%S')}", file=sys.stderr, flush=True)
+            here.tidy()
+        except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+            print(f"# {here.name} at {time.strftime('%H:%M:%S')}: {error}", file=sys.stderr, flush=True)
+
+
+def report(here, words: list[str], what: Callable[[], str]) -> None:
+    """Adds to `reports.txt`, beside the output of the tests, what the device says of a program, and where this process is."""
+    with (HOME / "logs" / here.name / "reports.txt").open("a") as file:
+        print(f"\n==== {time.strftime('%m-%d %H:%M:%S')}", *words, file=file, flush=True)
+        faulthandler.dump_traceback(file)
+        print(what(), file=file)
+
+
+def program(name: str, executable: str, arguments: list[str]) -> int:
+    """What a test starts in place of its program."""
+    here = device(name)
+    variables = {key: value for key, value in GIVEN.items() if os.environ.get(key) != value and key not in ("PWD", "OLDPWD", "SHLVL", "_")}
     own = Path.cwd()
-    if here.shares_files or not here.has_files:
+    with open(os.environ["BTRC_DEVICES_STARTED"], "a") as started:
+        started.write(".")
+    if here.shares_files:
         return here.run(Path(executable), arguments, 600, own, Streams(0, 1, 2), variables)
     # The phone gets the temporary folders of the test that its program knows of, one beside the other, and finds each by a
     # relative path. What the program changes there is changed here at its end.
@@ -98,7 +215,8 @@ def program(name: str, environment: str, executable: str, arguments: list[str]) 
     path = re.compile(re.escape(temporary) + r"/[^\s:;,'\"]+")
     named = re.compile(re.escape(temporary).encode() + rb"/(?=([\w.+-]+))")
     inside = {at[1].decode() for at in named.finditer(Path(executable).read_bytes())}  # paths that are in the program's own text
-    known = {*inside, place.split("/")[0], *(os.path.relpath(at, temporary).split("/")[0] for word in (*arguments, *variables.values()) for at in path.findall(word))}
+    said = [at for word in (*arguments, *variables.values()) for at in path.findall(word)]
+    known = {*inside, place.split("/")[0], *(os.path.relpath(at, temporary).split("/")[0] for at in said)}
     up = "../" * (place.count("/") + 1)  # the rest of a path stays as it is, since a test can mean its last `/.` or `/`
     there = lambda word: path.sub(lambda at: up + at[0][len(temporary) + 1:], word)  # noqa: E731
     with tempfile.TemporaryDirectory(prefix="btrc-device-", ignore_cleanup_errors=True) as folder:
@@ -107,10 +225,15 @@ def program(name: str, environment: str, executable: str, arguments: list[str]) 
         for each in known:
             if Path(temporary, each).is_dir():
                 skip = (f"--exclude={name}" for name in ("build", "store", "stdlib", "spec", *PACKAGES))
-                with subprocess.Popen(["tar", "-c", "--hard-dereference", *skip, "-C", temporary, each], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as pack:
+                command = ["tar", "-c", "--sparse", "--hard-dereference", *skip, "-C", temporary, each]
+                with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as pack:
                     subprocess.run(["tar", "-x", "-p", "-C", room], stdin=pack.stdout, check=True)
         for file in room.rglob("*"):
-            if file.is_symlink() and (leads := os.readlink(file)).startswith(f"{temporary}/"):
+            leads = os.readlink(file) if file.is_symlink() else ""
+            # What this computer built with is too long for the `tar` of Android 10, and no file on a phone can have a TB.
+            if leads.startswith("/nix/store/") or file.lstat().st_size > 1 << 40:
+                file.unlink()
+            elif leads.startswith(f"{temporary}/"):
                 file.unlink()
                 file.symlink_to(os.path.relpath(leads, temporary + "/" + str(file.parent.relative_to(room))))
         given, runs = entries(room), Path(executable)
@@ -118,12 +241,50 @@ def program(name: str, environment: str, executable: str, arguments: list[str]) 
             runs = room.parent / "changed"  # `..///` is as long as `/tmp/`, and leads from the first folder to the others
             runs.write_bytes(named.sub(b"..".ljust(len(temporary) + 1, b"/"), Path(executable).read_bytes()))
             runs.chmod(0o755)
+        on_phone = here.folder()
+        late = threading.Timer(PATIENCE - 60, report, [here, [executable, *arguments], lambda: here.threads(on_phone)])  # the test ends it soon
+        late.daemon = True
+        late.start()
+        awaited(here)
+        names = b"|".join(re.escape(each).encode() for each in known if Path(temporary, each).is_dir()) or b"$."
+        # What the program says of a path is what the test would read of its own program.
+        words = [(re.compile(re.escape(on_phone).encode() + rb"/program\b"), f"{executable}.on-{name}".encode()),
+                 (re.compile(re.escape(on_phone).encode() + rb"/room\b"), temporary.encode()),
+                 (re.compile(rb"(?<![\w./])" + re.escape(up).encode() + rb"(?=(?:" + names + rb")\b)"), f"{temporary}/".encode())]
         try:
-            with here.reaching(listening()):
-                return here.run(runs, [*map(there, arguments)], 600, room, Streams(0, 1, 2),
-                                {key: there(value) for key, value in variables.items()}, place)
+            # A test that reads the number of a port connects to it at once.
+            with here.reaching(listening()), here.reached(on_phone) as look, translated(
+                1, words, look if b"TCPListener" in runs.read_bytes() else lambda: None) as output, translated(2, words) as errors:
+                status = here.run(runs, [*map(there, arguments)], 600, room, Streams(0, output, errors),
+                                  {key: there(value) for key, value in variables.items()}, place, on_phone)
+            if status == 128 + signal.SIGTERM:
+                report(here, [executable, *arguments], here.senders)
+            return status
         finally:
             follow(given, room, Path(temporary))
+
+
+def listed(name: str) -> list[dict]:
+    """What `cannot.toml` says of this device."""
+    return [each for each in tomllib.loads(Path(__file__).with_name("cannot.toml").read_text())["cannot"] if name in each["on"]]
+
+
+def judged(name: str, how: str, test: str, why: str) -> list[str]:
+    """How a test ended, seen by what `cannot.toml` says of it on this device."""
+    reason = next((each["why"] for each in listed(name) if test in each["tests"]), "")
+    if reason and how in ("passed", "here"):
+        return ["FAILED", test, f"it passes, but cannot.toml says that {name} can't run it: {reason}"]
+    return ["can't", test, reason] if reason and (how == "FAILED" or why == LEFT_OUT) else [how, test, why]
+
+
+def leave_out(name: str, classes: list[str]) -> None:
+    """Skips the tests that `cannot.toml` lists with `run = false`, since how they end there says nothing."""
+    for test in (test for each in listed(name) if not each.get("run", True) for test in each["tests"]):
+        of, _, method = test.rpartition(".")
+        if of in classes:
+            module, _, kind = of.rpartition(".")
+            kind = getattr(importlib.import_module(module), kind)
+            setattr(kind, method, unittest.skip(LEFT_OUT)(getattr(kind, method)))
 
 
 def replace_build(name: str) -> None:
@@ -133,7 +294,9 @@ def replace_build(name: str) -> None:
     here.home.mkdir(parents=True, exist_ok=True)
     more = {"BTRC_CC": script(here.home / "cc", command)} | ({"SDKROOT": str(headers)} if headers else {})
     with tempfile.NamedTemporaryFile("w", prefix="btrc-environment-", delete=False) as file:
-        json.dump(dict(os.environ), file)
+        json.dump(dict(os.environ) | {"BTRC_DEVICES_STARTED": f"{file.name}.started"}, file)
+    Lines.started = Path(f"{file.name}.started")
+    Lines.started.touch()
 
     def built(package, store, *words, **options):
         if len(words) > 3 or any(map(options.get, ("target", "check_only", "only_look"))):  # `only_look` asks for a part of btrc
@@ -145,14 +308,39 @@ def replace_build(name: str) -> None:
         return result
 
     build.build = built
+    if not here.shares_files:
+        import shared_tools
+        shared_tools.memory_of = lambda process: here.memory(process.pid)
+
+
+def be_patient(names: list[str]) -> None:
+    """Gives the tests of these classes more time for a program than they say, since it also has to get to the device."""
+    for name in ("wait", "communicate"):
+        original = getattr(subprocess.Popen, name)
+
+        def longer(self, *words, original=original, **options):
+            if (options.get("timeout") or 0) >= 5:  # a shorter one looks whether the program still runs
+                options["timeout"] = max(options["timeout"], PATIENCE)
+            return original(self, *words, **options)
+
+        setattr(subprocess.Popen, name, longer)
+    for name in names:
+        module = importlib.import_module(".".join(name.split(".")[:2]))
+        if hasattr(module, "KILL_AFTER"):
+            module.KILL_AFTER = PATIENCE
 
 
 class Lines(unittest.TextTestResult):
     """Writes a line for each test: how it ended, its name and the last line of its error."""
 
+    started = Path(os.devnull)  # has a byte for each program that was started on the device
+    prepared = None  # whether that has happened before the first test of the class
+
     def startTest(self, test) -> None:
         super().startTest(test)
-        self.how = "passed", ""
+        self.how, self.before = ("passed", ""), self.started.stat().st_size
+        if self.prepared is None:
+            self.prepared = self.before > 0
 
     def addSubTest(self, test, subtest, error) -> None:
         super().addSubTest(test, subtest, error)
@@ -178,6 +366,8 @@ class Lines(unittest.TextTestResult):
 
     def stopTest(self, test) -> None:
         super().stopTest(test)
+        if self.how[0] == "passed" and not self.prepared and self.started.stat().st_size == self.before:
+            self.how = "here", ""
         print("\nRESULT", json.dumps([self.how[0], test.id(), self.how[1][-3000:]]), flush=True)
 
 
@@ -194,8 +384,10 @@ def classes(names: list[str]) -> list[str]:
 
 
 def main(words: list[str]) -> int:
+    if words[0] in ("store", "tests"):
+        end_with_runner()
     if words[0] == "program":
-        status = program(words[1], words[2], words[3], words[4:])
+        status = program(words[1], words[3], words[4:])
         if status > 128:  # as if a signal had ended the program itself
             signal.signal(status - 128, signal.SIG_DFL) if status - 128 not in (signal.SIGKILL, signal.SIGSTOP) else None
             os.kill(os.getpid(), status - 128)
@@ -207,17 +399,30 @@ def main(words: list[str]) -> int:
         return 0
     if words[0] == "tests":
         replace_build(words[1])
+        be_patient(words[2:])
+        leave_out(words[1], words[2:])
+        for module in list(sys.modules.values()):  # what this computer has isn't what the device has
+            if hasattr(module, "vulkan_drivers"):
+                module.vulkan_drivers = lambda: [None]
+        if Path("/proc").exists():  # a program on the simulator is a process of the Mac itself
+            spare_others(words[1])
+        started(device(words[1]))
         unittest.main(module=None, argv=["tests", *words[2:]], testRunner=unittest.TextTestRunner(resultclass=Lines, stream=sys.stderr))
     name, jobs, names = words[0], int(words[1]), words[2:]
     here = device(name)
     if why := here.missing():
         raise Missing(f"no {name} here: {why}")
     started(here)
+    threading.Thread(target=kept, args=[here], daemon=True).start()
     logs = HOME / "logs" / name
     logs.mkdir(parents=True, exist_ok=True)
     os.environ.pop("BTRC_SHARED_STORE", None)
     os.environ["BTRC_TOOL_STORE"] = str(HOME / "tools")
-    subprocess.run([sys.executable, "-B", "-m", "tests.devices.suite", "store", name], cwd=ROOT, stdout=sys.stderr, check=True)
+    using = (HOME / "store.lock").open("w")  # every runner on this computer has the store while it holds this
+    fcntl.flock(using, fcntl.LOCK_SH)
+    again = [sys.executable, "-B", "-m", "tests.devices.suite"]
+    if child([*again, "store", name], cwd=ROOT, stdout=sys.stderr).wait():
+        return 1
     os.environ["BTRC_SHARED_STORE"] = str(HOME / "store")
 
     ours = {file for file in (HOME / "store").rglob("*") if file.is_file()}
@@ -225,14 +430,20 @@ def main(words: list[str]) -> int:
     gate, running = threading.Condition(), set()
 
     def tidy() -> None:
-        """Removes what the tests added to the store when that is too much, and waits before that until no test uses it."""
+        """Removes what the tests added to the store when that is too much, and waits before that until no test uses it. While another
+        runner has the store, it stays."""
         while True:
             added = [file for file in (HOME / "store").rglob("*") if file.is_file() and file not in ours]
             if sum(file.stat().st_size for file in added if file.exists()) <= ROOM:
                 return
             if not running:
-                for file in added:
-                    file.unlink(missing_ok=True)
+                try:
+                    fcntl.flock(using, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    for file in added:
+                        file.unlink(missing_ok=True)
+                except BlockingIOError:
+                    pass
+                fcntl.flock(using, fcntl.LOCK_SH)
                 return
             gate.wait()
 
@@ -254,8 +465,7 @@ def main(words: list[str]) -> int:
             print(f"# {each} waits: the disk has only {shutil.disk_usage(HOME).free / 1e9:.1f} GB free", file=sys.stderr, flush=True)
             time.sleep(60)
         with (logs / f"{each}.txt").open("w") as log:
-            tests = subprocess.Popen([sys.executable, "-B", "-m", "tests.devices.suite", "tests", name, each], cwd=ROOT,
-                                     stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+            tests = child([*again, "tests", name, each], cwd=ROOT, stdout=log, stderr=subprocess.STDOUT)
             try:
                 late = tests.wait(LIMIT) < -1
             except subprocess.TimeoutExpired:
@@ -267,6 +477,7 @@ def main(words: list[str]) -> int:
         lines = [json.loads(line[7:]) for line in said.splitlines() if line.startswith("RESULT ")]
         if late or not lines:
             lines.append(["FAILED", each, f"it didn't end in {LIMIT} s" if late else f"no result: {said[-500:]}"])
+        lines = [judged(name, *line) for line in lines]
         for how, test, why in lines:
             first = next((line for line in reversed(why.splitlines()) if line.strip()), "")
             print(f"{how}\t{test}\t{first[:300]}", flush=True)
@@ -275,7 +486,7 @@ def main(words: list[str]) -> int:
 
     with ThreadPoolExecutor(jobs) as pool:
         every = [line for lines in pool.map(run, classes(names)) for line in lines]
-    counts = {how: sum(line[0] == how for line in every) for how in ("passed", "FAILED", "skipped")}
+    counts = {how: sum(line[0] == how for line in every) for how in ("passed", "here", "FAILED", "can't", "skipped")}
     print(f"{name}: " + ", ".join(f"{count} {how}" for how, count in counts.items()) + f". The whole output is in {logs}.")
     return 1 if counts["FAILED"] else 0
 

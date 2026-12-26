@@ -40,8 +40,8 @@ public const u64 PROP_BIT_BORDER_COLOR = u64(1) << 15;
 public const u64 PROP_BIT_BORDER_WIDTH = u64(1) << 16;
 /// Corner radius in logical pixels.
 public const u64 PROP_BIT_CORNER_RADIUS = u64(1) << 17;
-/// Text point size.
-public const u64 PROP_BIT_FONT_SIZE = u64(1) << 18;
+/// The font of the text: a role, or a size and a weight.
+public const u64 PROP_BIT_FONT = u64(1) << 18;
 /// Role-based translucent surface material.
 public const u64 PROP_BIT_MATERIAL = u64(1) << 19;
 /// Canonical icon identifier.
@@ -60,9 +60,19 @@ public const u64 PROP_BIT_IMAGE = u64(1) << 25;
 public const u64 PROP_BIT_OPTIONS = u64(1) << 26;
 /// Dirty bit: the limit of lines of a label changed.
 public const u64 PROP_BIT_MOST_LINES = u64(1) << 27;
+/// Which item of a list the node shows, how many there are, and whether it's selected or open. `shownItemOf` gives that.
+public const u64 PROP_BIT_ITEM = u64(1) << 28;
+/// Whether pressing a button destroys something, which `isDestructive` says.
+public const u64 PROP_BIT_DESTRUCTIVE = u64(1) << 29;
+/// Every property of a node, also one that this list gets later: all that a backend shows of a view that it makes once more.
+public const u64 ALL_PROPS = ~u64(0);
 
-/// Irreducible retained UI tree controls (containers and leaves).
-public enum ControlKind : u8 { Window = 0, Viewport = 1, Grid = 2, Surface = 3, Toolbar = 4, Popover = 5, Dialog = 6, Label = 7, Button = 8, TextField = 9, SearchField = 10, Slider = 11, Switch = 12, Picker = 13, SegmentedControl = 14, ProgressIndicator = 15, LevelIndicator = 16, Image = 17, Canvas = 18, WebView = 19 }
+/// What the size of a control depends on that isn't the size the app gives it.
+const u64 SIZING_BITS = PROP_BIT_TEXT | PROP_BIT_TITLE | PROP_BIT_FONT | PROP_BIT_OPTIONS | PROP_BIT_ICON;
+
+/// Irreducible retained UI tree controls (containers and leaves). `Form`, `Section` and `Row` are the parts of `UI.form`, as `FormLook`
+/// says. A `Disclosure` is the small button that opens and closes what is in a row of a tree, and `isChecked` says whether that's open.
+public enum ControlKind : u8 { Window = 0, Viewport = 1, Grid = 2, Surface = 3, Toolbar = 4, Popover = 5, Dialog = 6, Label = 7, Button = 8, TextField = 9, SearchField = 10, Slider = 11, Switch = 12, Picker = 13, SegmentedControl = 14, ProgressIndicator = 15, LevelIndicator = 16, Image = 17, Canvas = 18, WebView = 19, Form = 20, Section = 21, Row = 22, Disclosure = 23 }
 
 /// Human-readable name of `backend`.
 @noThrow public string uiBackendLabel(UIBackendKind backend) {
@@ -107,7 +117,7 @@ public enum ControlKind : u8 { Window = 0, Viewport = 1, Grid = 2, Surface = 3, 
 			return "alertdialog";
 		case ControlKind.Label:
 			return "text";
-		case ControlKind.Button:
+		case ControlKind.Button, ControlKind.Disclosure:
 			return "button";
 		case ControlKind.TextField:
 			return "textbox";
@@ -131,6 +141,10 @@ public enum ControlKind : u8 { Window = 0, Viewport = 1, Grid = 2, Surface = 3, 
 			return "canvas";
 		case ControlKind.WebView:
 			return "document";
+		case ControlKind.Form:
+			return "form";
+		case ControlKind.Section, ControlKind.Row:
+			return "group";
 	}
 }
 
@@ -143,15 +157,25 @@ struct ControlTraits {
 
 @inline @realtime ControlTraits controlTraits(ControlKind kind) {
 	switch (kind) {
-		case ControlKind.Window, ControlKind.Grid, ControlKind.Surface, ControlKind.Toolbar, ControlKind.Popover, ControlKind.Dialog:
+		case ControlKind.Window, ControlKind.Grid, ControlKind.Surface, ControlKind.Toolbar, ControlKind.Popover, ControlKind.Dialog, ControlKind.Form, ControlKind.Section, ControlKind.Row:
 			return ControlTraits(false, false, true);
 		case ControlKind.Viewport:
 			return ControlTraits(true, true, true);
-		case ControlKind.Button, ControlKind.TextField, ControlKind.SearchField, ControlKind.Slider, ControlKind.Switch, ControlKind.Picker, ControlKind.SegmentedControl, ControlKind.Canvas, ControlKind.WebView:
+		case ControlKind.Button, ControlKind.TextField, ControlKind.SearchField, ControlKind.Slider, ControlKind.Switch, ControlKind.Picker, ControlKind.SegmentedControl, ControlKind.Canvas, ControlKind.WebView, ControlKind.Disclosure:
 			return ControlTraits(true, true, false);
 		case ControlKind.Label, ControlKind.ProgressIndicator, ControlKind.LevelIndicator, ControlKind.Image:
 			return ControlTraits(false, false, false);
 	}
+}
+
+/// Whether a person types the text of `kind`, so that its size doesn't follow the text.
+@inline @realtime bool controlIsTyped(ControlKind kind) {
+	return kind == ControlKind.TextField || kind == ControlKind.SearchField;
+}
+
+/// Whether `kind` shows a text or a value as text.
+@inline @realtime bool controlHasText(ControlKind kind) {
+	return controlIsTyped(kind) || kind == ControlKind.Label || kind == ControlKind.Button || kind == ControlKind.Picker || kind == ControlKind.SegmentedControl;
 }
 
 /// Whether `kind` can receive keyboard focus in tab traversal.
@@ -212,5 +236,13 @@ struct ControlTraits {
 			return "Canvas";
 		case ControlKind.WebView:
 			return "WebView";
+		case ControlKind.Form:
+			return "Form";
+		case ControlKind.Section:
+			return "Section";
+		case ControlKind.Row:
+			return "Row";
+		case ControlKind.Disclosure:
+			return "Disclosure";
 	}
 }

@@ -430,7 +430,7 @@ void main() {
 	try {
 		Commands commands = session.commands;
 		State<bool> isOpen = State(false);
-		commands.register(Command("song.export", "Export Song", "Writes a WAV file", "Cmd+E"), (_arguments) => {
+		commands.register(Command("song.export", "Export Song", "Writes a WAV file", "Primary+E"), (_arguments) => {
 			Console.print("exported");
 			return JSONValue.Null;
 		});
@@ -600,6 +600,53 @@ void main() {
 }
 """
 
+MIXER = HEAD + """
+import Library.Commands.{Command, Commands, Field, Parameter};
+import Library.Core.Data.JSON;
+
+void tell(UISession session, string what, Parameter drums, Parameter voice, Flag muted) {
+	session.sync();
+	Console.print(f"{what}: {drums.value} {voice.value} {muted.value}, {session.commands.undoCount} steps");
+}
+
+void main() {
+	UISession session = UISession.headless(400, 300, 120.0);
+	try {
+		Commands commands = session.commands;
+		Parameter drums = commands.number("drums", "Drums", 0.5);
+		Parameter voice = commands.number("voice", "Voice", 0.5);
+		Flag muted = commands.flag("mute", "Mute");
+		ControlHost host = session.host;
+		View left = UI.slider(drums);
+		View right = UI.slider(voice);
+		UI.window("Mixer", 400, 300).body(UI.column([left, right])).mount(host);
+		session.sync();
+		host.dispatchSlider(left.handle, 0.6, false);
+		host.dispatchSlider(right.handle, 0.2, false);
+		host.dispatchSlider(left.handle, 0.7, false);
+		tell(session, "two fingers", drums, voice, muted);
+		host.commitSlider(left.handle);
+		host.dispatchSlider(right.handle, 0.3, false);
+		tell(session, "one has left", drums, voice, muted);
+		host.dispatchSlider(left.handle, 0.8, false);
+		commands.press("mute");
+		tell(session, "a command", drums, voice, muted);
+		host.commitSlider(right.handle);
+		host.dispatchSlider(left.handle, 0.8, true);
+		tell(session, "the fingers leave after it", drums, voice, muted);
+		while (commands.undo()) { tell(session, "undone", drums, voice, muted); }
+		host.dispatchSlider(left.handle, 0.9, false);
+		host.dispatchSlider(right.handle, 0.9, false);
+		host.cancelSliderGesture(left.handle);
+		tell(session, "one taken back", drums, voice, muted);
+		host.cancelSliderGesture();
+		tell(session, "both", drums, voice, muted);
+	} finally {
+		session.close();
+	}
+}
+"""
+
 
 class Screens(test_stdlib_ui.UiProgram):
     def test_panes_open_close_and_follow_their_divider(self):
@@ -629,6 +676,14 @@ class Screens(test_stdlib_ui.UiProgram):
     def test_a_control_changes_a_state_and_shows_it(self):
         self.assertEqual(self._run_ui_prog(CONTROLS), [
             "one column true", "slider 0.25", "Sea 240, enabled false", "Lake 400, slider 1", "Lake"])
+
+    def test_two_fingers_drag_two_sliders(self):
+        """Each has a preview of its own. A command keeps those that are open, each as a step before its own."""
+        self.assertEqual(self._run_ui_prog(MIXER), [
+            "two fingers: 0.7 0.2 false, 0 steps", "one has left: 0.7 0.3 false, 1 steps", "a command: 0.8 0.3 true, 4 steps",
+            "the fingers leave after it: 0.8 0.3 true, 4 steps", "undone: 0.8 0.3 false, 3 steps", "undone: 0.7 0.3 false, 2 steps",
+            "undone: 0.7 0.5 false, 1 steps", "undone: 0.5 0.5 false, 0 steps", "one taken back: 0.5 0.9 false, 0 steps",
+            "both: 0.5 0.5 false, 0 steps"])
 
     def test_an_edit_of_a_document_is_one_undo_step(self):
         self.assertEqual(self._run_ui_prog(DOCUMENT), [
@@ -678,12 +733,12 @@ class Screens(test_stdlib_ui.UiProgram):
     def test_a_command_is_found_by_a_part_of_its_name(self):
         self.assertEqual(self._run_ui_prog(PALETTE), [
             "closed: [Song]",
-            "open: [Song] [Export Song] [Writes a WAV file] [Cmd+E] [Play]",
+            "open: [Song] [Export Song] [Writes a WAV file] [Ctrl+E] [Play]",
             "has the focus: true",
-            "typed: [Song] [Export Song] [Writes a WAV file] [Cmd+E]",
+            "typed: [Song] [Export Song] [Writes a WAV file] [Ctrl+E]",
             "exported",
             "after a click: [Song]",
-            "open again: [Song] [Export Song] [Writes a WAV file] [Cmd+E] [Play] [Stop]",
+            "open again: [Song] [Export Song] [Writes a WAV file] [Ctrl+E] [Play] [Stop]",
         ])
 
     def test_a_command_that_needs_a_confirmation_asks_first(self):

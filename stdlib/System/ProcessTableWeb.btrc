@@ -1,0 +1,11 @@
+//! WebAssembly has no processes.
+
+import Library.System.ProcessFacts;
+import Library.System.Signal;
+
+ProcessFacts? readProcessFacts(i32 pid) {
+	return null;
+}
+
+/// Nothing can be found here, so there is nothing to send a signal to.
+void signalProcess(ProcessFacts seen, Signal sig, bool inGroup = false) {}

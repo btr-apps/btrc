@@ -1,0 +1,218 @@
+//! LayoutFrame: where all nodes of a window are, as `LayoutEngine` has solved it.
+
+import Library.Core.Bytes.Bits;
+import Library.Core.Collections.Handle;
+import Library.Geometry.Rect;
+import Library.UI.Tree.NodeStorage;
+import Library.UI.Tree.ViewTree;
+import Library.UI.View.View;
+
+/// How many columns or rows a grid can have.
+const i64 MAX_SOLVER_TRACKS = 128;
+
+/// Where every node is, by its slot in the tree: now, and when the backend was last told. Also the order in which the nodes
+/// are painted, and those that moved.
+public class LayoutFrame {
+	public i64 capacity { get; private set; }
+	/// The node, its parent and its place as the backend knows them.
+	MemoryRange<Handle<View>> prevHandles;
+	MemoryRange<i64> prevParentSlots;
+	MemoryRange<f64> prevX;
+	MemoryRange<f64> prevY;
+	MemoryRange<f64> prevW;
+	MemoryRange<f64> prevH;
+	MemoryRange<f64> prevRelX;
+	MemoryRange<f64> prevRelY;
+	/// The place in the window, and the one in the parent.
+	MemoryRange<f64> currX;
+	MemoryRange<f64> currY;
+	MemoryRange<f64> currW;
+	MemoryRange<f64> currH;
+	MemoryRange<f64> relX;
+	MemoryRange<f64> relY;
+	/// The size that a node would like to have.
+	MemoryRange<f64> measW;
+	MemoryRange<f64> measH;
+	/// The width that a node can do with, because its texts break. Only a row that has too little room asks for it.
+	MemoryRange<f64> leastW;
+	/// By how much each child of one row can get narrower.
+	MemoryRange<f64> spare;
+	MemoryRange<i64> topoSlots;
+	MemoryRange<i64> dfsStack;
+	MemoryRange<i64> dirtySlots;
+	MemoryRange<f64> colOff;
+	MemoryRange<f64> colSz;
+	MemoryRange<f64> rowOff;
+	MemoryRange<f64> rowSz;
+	MemoryRange<f64> trackAuto;
+	MemoryRange<f64> trackLeast;
+	public i64 visibleNodeCount { get; private set; } = 0;
+	public i64 dirtyRectCount { get; private set; } = 0;
+	public i64 solveCount { get; private set; } = 0;
+	/// Whether a node has to be told of its place again, though nothing has moved.
+	bool hasInvalid = false;
+
+	public LayoutFrame(i64 initialCapacity = 128) {
+		i64 c = i64(Bits.nextPow2(u64(Math.clamp(initialCapacity, 16, MAX_NODE_STORAGE_CAP))));
+		self.capacity = c;
+		self.prevHandles = MemoryRange.allocate<Handle<View>>(c);
+		self.prevParentSlots = MemoryRange.allocate<i64>(c);
+		self.prevX = MemoryRange.allocate<f64>(c);
+		self.prevY = MemoryRange.allocate<f64>(c);
+		self.prevW = MemoryRange.allocate<f64>(c);
+		self.prevH = MemoryRange.allocate<f64>(c);
+		self.prevRelX = MemoryRange.allocate<f64>(c);
+		self.prevRelY = MemoryRange.allocate<f64>(c);
+		self.currX = MemoryRange.allocate<f64>(c);
+		self.currY = MemoryRange.allocate<f64>(c);
+		self.currW = MemoryRange.allocate<f64>(c);
+		self.currH = MemoryRange.allocate<f64>(c);
+		self.relX = MemoryRange.allocate<f64>(c);
+		self.relY = MemoryRange.allocate<f64>(c);
+		self.measW = MemoryRange.allocate<f64>(c);
+		self.measH = MemoryRange.allocate<f64>(c);
+		self.leastW = MemoryRange.allocate<f64>(c);
+		self.spare = MemoryRange.allocate<f64>(Math.max(c, MAX_SOLVER_TRACKS));
+		self.topoSlots = MemoryRange.allocate<i64>(c);
+		self.dfsStack = MemoryRange.allocate<i64>(c);
+		self.dirtySlots = MemoryRange.allocate<i64>(c);
+		self.colOff = MemoryRange.allocate<f64>(MAX_SOLVER_TRACKS);
+		self.colSz = MemoryRange.allocate<f64>(MAX_SOLVER_TRACKS);
+		self.rowOff = MemoryRange.allocate<f64>(MAX_SOLVER_TRACKS);
+		self.rowSz = MemoryRange.allocate<f64>(MAX_SOLVER_TRACKS);
+		self.trackAuto = MemoryRange.allocate<f64>(MAX_SOLVER_TRACKS);
+		self.trackLeast = MemoryRange.allocate<f64>(MAX_SOLVER_TRACKS);
+		self.prevParentSlots.fill(-1);
+	}
+
+	/// Makes room for `requiredSlots` nodes. The places that are known stay.
+	public void ensureCapacity(i64 requiredSlots) {
+		if (requiredSlots > MAX_NODE_STORAGE_CAP) {
+			throw OutOfMemory(requiredSlots);
+		}
+		if (requiredSlots <= self.capacity) {
+			return;
+		}
+		// All ranges are there before the first one is stored, so nothing changes when there's no memory for one.
+		LayoutFrame larger = LayoutFrame(requiredSlots);
+		i64 kept = self.capacity;
+		larger.prevHandles.copyRange(0, self.prevHandles, 0, kept);
+		larger.prevParentSlots.copyRange(0, self.prevParentSlots, 0, kept);
+		larger.prevX.copyRange(0, self.prevX, 0, kept);
+		larger.prevY.copyRange(0, self.prevY, 0, kept);
+		larger.prevW.copyRange(0, self.prevW, 0, kept);
+		larger.prevH.copyRange(0, self.prevH, 0, kept);
+		larger.prevRelX.copyRange(0, self.prevRelX, 0, kept);
+		larger.prevRelY.copyRange(0, self.prevRelY, 0, kept);
+		larger.currX.copyRange(0, self.currX, 0, kept);
+		larger.currY.copyRange(0, self.currY, 0, kept);
+		larger.currW.copyRange(0, self.currW, 0, kept);
+		larger.currH.copyRange(0, self.currH, 0, kept);
+		self.prevHandles = larger.prevHandles;
+		self.prevParentSlots = larger.prevParentSlots;
+		self.prevX = larger.prevX;
+		self.prevY = larger.prevY;
+		self.prevW = larger.prevW;
+		self.prevH = larger.prevH;
+		self.prevRelX = larger.prevRelX;
+		self.prevRelY = larger.prevRelY;
+		self.currX = larger.currX;
+		self.currY = larger.currY;
+		self.currW = larger.currW;
+		self.currH = larger.currH;
+		self.relX = larger.relX;
+		self.relY = larger.relY;
+		self.measW = larger.measW;
+		self.measH = larger.measH;
+		self.leastW = larger.leastW;
+		self.spare = larger.spare;
+		self.topoSlots = larger.topoSlots;
+		self.dfsStack = larger.dfsStack;
+		self.dirtySlots = larger.dirtySlots;
+		self.capacity = larger.capacity;
+	}
+
+	/// Ends a solve that found `visible` nodes, of which `dirty` have moved.
+	@inline @ui void endSolve(i64 visible, i64 dirty) {
+		self.visibleNodeCount = visible;
+		self.dirtyRectCount = dirty;
+		self.solveCount = Math.satAdd(self.solveCount, 1);
+		self.hasInvalid = false;
+	}
+
+	/// Ends a solve that wasn't needed, because everything is where it was.
+	@inline @ui void keepPlaces() {
+		self.dirtyRectCount = 0;
+	}
+
+	@inline @ui public void invalidateSlot(i64 slot) {
+		if (slot >= 0 && slot < self.capacity) {
+			self.prevHandles[slot] = Handle();
+			self.prevParentSlots[slot] = -1;
+			self.hasInvalid = true;
+		}
+	}
+
+	/// The place of the node in `slot` in its parent.
+	@inline @ui Rect placeInParent(i64 slot) {
+		return Rect(self.relX[slot], self.relY[slot], self.currW[slot], self.currH[slot]);
+	}
+
+	/// The same in the window.
+	@inline @ui public Rect rectAtSlot(i64 slot) {
+		return Rect(self.currX[slot], self.currY[slot], self.currW[slot], self.currH[slot]);
+	}
+
+	/// Keeps the size that the node in `slot` would like to have, and the width that it can do with.
+	@inline @ui void setMeasured(i64 slot, f64 width, f64 height, f64 least) {
+		self.measW[slot] = width;
+		self.measH[slot] = height;
+		self.leastW[slot] = Math.min(width, least);
+	}
+
+	/// How much of its `spare` each of `count` children keeps when all of them have `room` together: those that want little get
+	/// it, and the others share the rest equally.
+	@ui f64 shareOf(i64 count, f64 room) {
+		f64 share = 0.0;
+		for (i64 round = 0; round < count; round += 1) {
+			f64 rest = Math.max(0.0, room);
+			i64 larger = 0;
+			for (i64 i = 0; i < count; i += 1) {
+				f64 spare = self.spare[i];
+				rest -= spare <= share ? spare : 0.0;
+				larger += spare > share ? 1 : 0;
+			}
+			f64 next = larger > 0 ? rest / f64(larger) : share;
+			if (next <= share) {
+				break;
+			}
+			share = next;
+		}
+		return share;
+	}
+
+	/// Gives the node in `slot` its place in its parent.
+	@inline @ui void place(i64 slot, f64 x, f64 y, f64 width, f64 height) {
+		self.relX[slot] = x;
+		self.relY[slot] = y;
+		self.currW[slot] = width;
+		self.currH[slot] = height;
+	}
+
+	/// Solved `Rect` for `handle`, or `null` if it is invalid or no layout has placed it.
+	public Rect? rectOf(ViewTree tree, Handle<View> handle) {
+		i64? slot = tree.slotOf(handle);
+		if (slot == null || slot < 0 || slot >= self.capacity || self.prevHandles[slot] != handle) {
+			return null;
+		}
+		return self.rectAtSlot(slot);
+	}
+
+	@inline @ui public i64 topoSlotAt(i64 index) {
+		return self.topoSlots[index];
+	}
+
+	@inline @ui public i64 dirtySlotAt(i64 index) {
+		return self.dirtySlots[index];
+	}
+}

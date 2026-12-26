@@ -1,0 +1,177 @@
+//! WriteWatchers: which windows show which states, so that a write tells just those that show its state.
+
+import Library.Core.Bytes.Bits;
+import Library.Core.IError;
+import Library.Core.Math;
+import Library.Core.MemoryRange;
+import Library.Core.Vector;
+
+/// Hears that a state was written which some `Bindings` show.
+public interface IWriteWatcher {
+	@noThrow void onStateWritten();
+}
+
+/// What `Bindings` keep to hear of writes, as long as they exist.
+class Watching {
+	@weak IWriteWatcher? watcher = null;
+	/// Whether the watcher has heard of a write since the last look for changes.
+	bool isTold = false;
+	/// For how many reasons every write matters.
+	i64 wantsAll = 0;
+
+	Watching() {}
+
+	@noThrow void tell() {
+		if (!self.isTold) {
+			self.isTold = true;
+			self.watcher?.onStateWritten();
+		}
+	}
+}
+
+/// That some `Bindings` show a state, or an entry that nobody uses, with `UNUSED` as its state.
+struct WatchedState {
+	@weak Watching? by;
+	i64 state;
+	/// The next entry of the same place, or the next one that nobody uses.
+	i64 next;
+}
+
+const i64 UNUSED = -1;
+const i64 LEAST_PLACES = 256;
+
+/// One entry for each state and each `Bindings` that show it. A write looks here once, however many windows rest.
+class WriteWatchers {
+	/// The first entry of each place, or -1. A state's place is its number in the size of this, a power of 2.
+	private MemoryRange<i64> places = WriteWatchers.emptyPlaces(LEAST_PLACES);
+	private Vector<WatchedState> entries = [];
+	private i64 free = -1;
+	/// Those that hear of every write, with room for all that there are.
+	private Vector<WatchedState> everything = [];
+	private i64 made = 0;
+
+	WriteWatchers() {}
+
+	private static MemoryRange<i64> emptyPlaces(i64 count) {
+		MemoryRange<i64> places = MemoryRange.allocate<i64>(count);
+		places.fill(-1);
+		return places;
+	}
+
+	@inline private i64 placeOf(i64 state) {
+		return state & (self.places.length - 1);
+	}
+
+	/// Lets `by` hear of the writes of `state`.
+	void add(i64 state, Watching by) {
+		if (self.free < 0 && self.entries.length >= self.places.length) {
+			self.sort();
+		}
+		if (self.free < 0) {
+			self.entries.push(WatchedState(null, UNUSED, -1));
+			self.free = self.entries.length - 1;
+		}
+		i64 at = self.free;
+		self.free = self.entries[at].next;
+		self.link(at, WatchedState(by, state, -1));
+	}
+
+	private void link(i64 at, WatchedState entry) {
+		i64 place = self.placeOf(entry.state);
+		self.entries[at] = WatchedState(entry.by, entry.state, self.places[place]);
+		self.places[place] = at;
+	}
+
+	private void leave(i64 at) {
+		self.entries[at] = WatchedState(null, UNUSED, self.free);
+		self.free = at;
+	}
+
+	/// Takes out what `Bindings` that have ended have left, and gives the others as many places as they need.
+	private void sort() {
+		i64 living = 0;
+		for entry in self.entries {
+			living += entry.by != null ? 1 : 0;
+		}
+		self.places = WriteWatchers.emptyPlaces(i64(Bits.nextPow2(u64(Math.max(LEAST_PLACES, living * 2)))));
+		self.free = -1;
+		for (i64 at = self.entries.length - 1; at >= 0; at -= 1) {
+			WatchedState entry = self.entries[at];
+			if (entry.by != null) {
+				self.link(at, entry);
+			} else {
+				self.leave(at);
+			}
+		}
+	}
+
+	/// Takes `by` from those that hear of `state`. It needs no memory.
+	void remove(i64 state, Watching by) {
+		i64 place = self.placeOf(state);
+		i64 before = -1;
+		i64 at = self.places[place];
+		while (at >= 0) {
+			WatchedState entry = self.entries[at];
+			if (entry.state == state && entry.by === by) {
+				if (before >= 0) {
+					self.entries[before] = WatchedState(self.entries[before].by, self.entries[before].state, entry.next);
+				} else {
+					self.places[place] = entry.next;
+				}
+				self.leave(at);
+				return;
+			}
+			before = at;
+			at = entry.next;
+		}
+	}
+
+	/// Makes a new one, with a place among those that hear of every write.
+	Watching watch() {
+		self.everything.reserve(self.made + 1);
+		self.made += 1;
+		return Watching();
+	}
+
+	/// Lets `by` hear of every write, until `letGoOfAll` is called as often. It needs no memory.
+	void followAll(Watching by) {
+		by.wantsAll += 1;
+		if (by.wantsAll == 1) {
+			self.forgetEnded(null);
+			self.everything.push(WatchedState(by, UNUSED, -1));
+		}
+	}
+
+	void letGoOfAll(Watching by) {
+		by.wantsAll -= 1;
+		if (by.wantsAll == 0) {
+			self.forgetEnded(by);
+		}
+	}
+
+	private void forgetEnded(Watching? alsoThis) {
+		for (i64 i = self.everything.length - 1; i >= 0; i -= 1) {
+			Watching? by = self.everything[i].by;
+			if (by == null || by === alsoThis) {
+				self.everything.removeAt(i);
+			}
+		}
+	}
+
+	/// Tells those that show `state` of a write.
+	@noThrow void tell(i64 state) {
+		try {
+			for each in self.everything {
+				each.by?.tell();
+			}
+			i64 at = self.places[self.placeOf(state)];
+			while (at >= 0) {
+				WatchedState entry = self.entries[at];
+				if (entry.state == state) {
+					entry.by?.tell();
+				}
+				at = entry.next;
+			}
+		} catch (IError ignored) {}
+	}
+}

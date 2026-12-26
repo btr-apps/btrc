@@ -1,23 +1,14 @@
 # Mount-once reactive retained cross-platform native UI foundation:
 # catalogs of controls, materials, themes and icons (`ControlCatalog`, `MaterialCatalog`,
 # `ThemeCatalog`, `IconCatalog`), `UI.items` for lists of any length in cells that are used
-# again, unified Z-layered `Grid`, physical-pixel `LODRefinery`, framerate-independent `Animator`, nanosecond `GestureRecognizer` + `Keymap`,
+# again, unified Z-layered `Grid`, physical-pixel `LODRefinery`, springs for what moves (`Motion`), nanosecond `GestureRecognizer` + `Keymap`,
 # screens made with the functions of `UI`, composed widgets, deterministic `DrawnUIBackend`, and live macOS `AppKitBackend`.
 [package]
 name = "Library.UI"
 stdlib = ["Library.Core", "Library.Geometry", "Library.System", "Library.Commands", "Library.Image"]
 
-# The services of each system, platform module filtering, and macOS AppKit SDK bindings.
+# The application of each system, the modules that only one system has, and what macOS gives in AppKit.
 
-[[platform.modules]]
-module = "Library.UI.Services.PlatformServices"
-os = ["macos"]
-file = "Services/AppKitServices.btrc"
-
-[[platform.modules]]
-module = "Library.UI.Services.PlatformServices"
-os = ["ios", "ipados", "linux", "windows", "android", "web"]
-file = "Services/FallbackServices.btrc"
 
 [[platform.modules]]
 module = "Library.UI.Backends.PlatformApplication"
@@ -36,12 +27,15 @@ modules = [
 	"Backends/AppKitControls.btrc",
 	"Backends/AppKitPeers.btrc",
 	"Backends/AppKitCapture.btrc",
-	"Backends/AppKitDrawing.btrc", "Backends/AppKitText.btrc",
+	"Backends/AppKitDrawing.btrc", "Backends/AppKitText.btrc", "Backends/AppKitLook.btrc",
 	"Backends/AppKitBackend.btrc",
+	"Backends/AppKitForm.btrc",
 	"Backends/AppKitWake.btrc",
 	"Backends/AppKitWindow.btrc",
 	"Backends/AppKitKeys.btrc",
 	"Backends/AppKitInput.btrc",
+	"Backends/AppKitReader.btrc",
+	"Services/AppKitServices.btrc",
 ]
 
 [[native.bindings]]
@@ -66,18 +60,18 @@ sdk-header = [
 	"Foundation/NSGeometry.h",
 	"AppKit/NSGraphics.h", "AppKit/NSAppearance.h", "AppKit/NSApplication.h",
 	"AppKit/NSWindow.h", "AppKit/NSResponder.h", "AppKit/NSViewController.h",
-	"AppKit/NSAccessibilityProtocols.h", "AppKit/NSView.h", "AppKit/NSCell.h", "AppKit/NSControl.h", "AppKit/NSButton.h",
+	"AppKit/NSWorkspace.h", "AppKit/NSAccessibility.h", "AppKit/NSAccessibilityProtocols.h", "AppKit/NSView.h", "AppKit/NSLayoutConstraint.h", "AppKit/NSCell.h", "AppKit/NSControl.h", "AppKit/NSButton.h", "AppKit/NSButtonCell.h",
 	"AppKit/NSTextField.h", "AppKit/NSSearchField.h", "AppKit/NSSlider.h",
 	"AppKit/NSSwitch.h", "AppKit/NSPopUpButton.h", "AppKit/NSSegmentedControl.h",
 	"AppKit/NSProgressIndicator.h", "AppKit/NSLevelIndicator.h",
 	"AppKit/NSImageRep.h", "AppKit/NSImage.h",
-	"AppKit/NSImageView.h", "AppKit/NSFont.h",
+	"AppKit/NSImageView.h", "AppKit/NSFont.h", "AppKit/NSFontManager.h", "AppKit/NSFontDescriptor.h", "AppKit/NSColorSpace.h",
 	"AppKit/NSColor.h", "AppKit/NSVisualEffectView.h", "AppKit/NSClipView.h",
 	"AppKit/NSScrollView.h", "AppKit/NSScreen.h", "QuartzCore/CALayer.h", "QuartzCore/CATransaction.h",
 	"AppKit/NSPasteboard.h", "AppKit/NSMenu.h", "AppKit/NSMenuItem.h", "AppKit/NSSavePanel.h", "AppKit/NSOpenPanel.h",
 	"AppKit/NSStatusBar.h", "AppKit/NSStatusBarButton.h", "AppKit/NSStatusItem.h",
-	"AppKit/NSEvent.h", "AppKit/NSText.h", "AppKit/NSTextInputClient.h",
-	"Foundation/NSRunLoop.h", "QuartzCore/CADisplayLink.h",
+	"AppKit/NSEvent.h", "AppKit/NSTrackingArea.h", "AppKit/NSText.h", "AppKit/NSTextInputClient.h",
+	"Foundation/NSRunLoop.h", "QuartzCore/CADisplayLink.h", "CoreFoundation/CFRunLoop.h",
 ]
 symbols = [
 	"objc_lookUpClass", "class_createInstance", "sel_registerName", "CGColorSpaceCreateDeviceRGB", "CGColorCreateSRGB",
@@ -91,7 +85,7 @@ symbols = [
 	"CTLineCreateWithAttributedString", "CTLineGetTypographicBounds", "CTLineGetTrailingWhitespaceWidth", "CTLineDraw",
 	"CTTypesetterCreateWithAttributedString", "CTTypesetterSuggestLineBreak", "CTTypesetterCreateLine", "NSAttributedString.length",
 	"NSControl.setLineBreakMode:", "NSControl.cell", "NSCell.setTruncatesLastVisibleLine:", "NSTextField.setMaximumNumberOfLines:",
-	"NSView.intrinsicContentSize", "NSView.setClipsToBounds:", "NSApplication.userInterfaceLayoutDirection",
+	"NSView.intrinsicContentSize", "NSView.alignmentRectInsets", "NSView.frameForAlignmentRect:", "NSView.setClipsToBounds:", "NSApplication.userInterfaceLayoutDirection",
 	"kCTFontAttributeName", "kCTForegroundColorFromContextAttributeName",
 	"NSAttributedString.alloc", "NSAttributedString.initWithString:attributes:", "NSMutableDictionary.dictionaryWithCapacity:",
 	"NSMutableDictionary.setObject:forKey:", "NSMutableDictionary.setValue:forKey:", "NSMutableDictionary.setObject:forKeyedSubscript:",
@@ -112,13 +106,13 @@ symbols = [
 	"NSView.convertPoint:fromView:", "NSControl.tag", "NSControl.setTag:", "NSTextField.setDelegate:",
 	"NSMenu.performKeyEquivalent:",
 	"NSAppearance.appearanceNamed:", "NSAppearance.name",
-	"NSAppearanceCustomization.appearance", "NSAppearanceCustomization.setAppearance:",
+	"NSAppearanceCustomization.setAppearance:",
 	"NSApplication.sharedApplication", "NSApplication.mainWindow", "NSApplication.isRunning", "NSApplication.activationPolicy",
 	"NSApplication.setActivationPolicy:", "NSApplication.finishLaunching", "NSApplication.setMainMenu:",
 	"NSApplication.nextEventMatchingMask:untilDate:inMode:dequeue:", "NSApplication.sendEvent:", "NSApplication.updateWindows",
 	"NSApplication.sendAction:to:from:",
 	"NSWindow.windowWithContentViewController:", "NSWindow.setTitle:", "NSWindow.setContentSize:",
-	"NSWindow.makeKeyAndOrderFront:",
+	"NSWindow.makeKeyAndOrderFront:", "NSWindow.setBackgroundColor:",
 	"NSWindow.orderBack:", "NSWindow.orderOut:", "NSWindow.close", "NSWindow.displayIfNeeded", "NSWindow.backingScaleFactor",
 	"NSViewController.setView:", "NSView.addSubview:", "NSView.removeFromSuperview", "NSView.setFrame:", "NSView.frame",
 	"NSView.setHidden:",
@@ -128,23 +122,40 @@ symbols = [
 	"NSControl.setEnabled:", "NSControl.setStringValue:", "NSControl.stringValue",
 	"NSControl.setDoubleValue:", "NSControl.doubleValue", "NSControl.setFont:",
 	"NSControl.setTarget:", "NSControl.setAction:", "NSControl.performClick:", "NSControl.sendAction:to:",
-	"NSButton.buttonWithTitle:target:action:", "NSButton.setTitle:", "NSButton.title",
+	"NSButton.buttonWithTitle:target:action:", "NSButton.setTitle:", "NSButton.setHasDestructiveAction:", "NSButton.title",
+	"NSButton.setButtonType:", "NSButtonTypeOnOff", "NSButton.setBezelStyle:", "NSBezelStyleDisclosure", "NSButton.state", "NSButton.setState:",
 	"NSButton.setImage:", "NSButton.image", "NSButton.setImagePosition:",
 	"NSTextField.labelWithString:", "NSTextField.textFieldWithString:", "NSTextField.setPlaceholderString:", "NSTextField.setTextColor:",
 	"NSSearchField.new", "NSSearchField.setSendsSearchStringImmediately:",
-	"NSSlider.sliderWithValue:minValue:maxValue:target:action:", "NSSlider.setMinValue:", "NSSlider.setMaxValue:",
+	"NSSlider.sliderWithValue:minValue:maxValue:target:action:", "NSSlider.setMinValue:", "NSSlider.setMaxValue:", "NSSlider.setTrackFillColor:",
 	"NSSwitch.new", "NSSwitch.state", "NSSwitch.setState:",
 	"NSPopUpButton.new", "NSPopUpButton.addItemWithTitle:", "NSPopUpButton.removeAllItems", "NSPopUpButton.selectItemAtIndex:",
 	"NSPopUpButton.indexOfSelectedItem", "NSPopUpButton.numberOfItems",
 	"NSSegmentedControl.new", "NSSegmentedControl.setSegmentCount:", "NSSegmentedControl.segmentCount", "NSSegmentedControl.setLabel:forSegment:",
-	"NSSegmentedControl.setSelectedSegment:", "NSSegmentedControl.selectedSegment",
+	"NSSegmentedControl.setSelectedSegment:", "NSSegmentedControl.selectedSegment", "NSSegmentedControl.setSelectedSegmentBezelColor:",
 	"NSProgressIndicator.new", "NSProgressIndicator.setMinValue:", "NSProgressIndicator.setMaxValue:", "NSProgressIndicator.setDoubleValue:",
 	"NSProgressIndicator.doubleValue", "NSProgressIndicator.setIndeterminate:", "NSProgressIndicator.setStyle:",
 	"NSLevelIndicator.new", "NSLevelIndicator.setMinValue:", "NSLevelIndicator.setMaxValue:", "NSLevelIndicator.setWarningValue:", "NSLevelIndicator.setCriticalValue:",
-	"NSImage.alloc", "NSImage.initWithCGImage:size:",
 	"NSImage.imageWithSystemSymbolName:accessibilityDescription:",
 	"NSImageView.new", "NSImageView.setImage:", "NSImageView.image", "NSImageView.setImageScaling:",
-	"NSFont.systemFontOfSize:", "NSColor.colorWithSRGBRed:green:blue:alpha:",
+	"NSFontManager.sharedFontManager", "NSFontManager.fontWithFamily:traits:weight:size:", "NSFontManager.weightOfFont:", "NSFont.pointSize",
+	"NSFont.systemFontOfSize:weight:", "NSFontWeightRegular", "NSFontWeightMedium", "NSFontWeightSemibold", "NSFontWeightBold",
+	"NSFont.preferredFontForTextStyle:options:", "NSFontTextStyleCaption1", "NSFontTextStyleBody", "NSFontTextStyleSubheadline",
+	"NSFontTextStyleHeadline", "NSFontTextStyleTitle1", "NSFontTextStyleLargeTitle",
+	"NSColor.colorWithSRGBRed:green:blue:alpha:", "NSColor.colorUsingColorSpace:", "NSColorSpace.sRGBColorSpace",
+	"NSColor.redComponent", "NSColor.greenComponent", "NSColor.blueComponent", "NSColor.alphaComponent",
+	"NSColor.windowBackgroundColor", "NSColor.keyboardFocusIndicatorColor", "NSColor.labelColor", "NSColor.secondaryLabelColor",
+	"NSColor.controlAccentColor", "NSColor.alternateSelectedControlTextColor", "NSColor.separatorColor", "NSColor.systemRedColor",
+	"NSColor.systemOrangeColor", "NSColor.systemGreenColor", "NSColor.unemphasizedSelectedContentBackgroundColor",
+	"NSColor.quaternarySystemFillColor", "NSColor.tertiarySystemFillColor", "NSSystemColorsDidChangeNotification",
+	"NSAppearance.performAsCurrentDrawingAppearance:", "NSAppearanceCustomization.effectiveAppearance",
+	"NSControl.setControlSize:", "NSControlSizeMini", "NSControl.setAlignment:", "NSTextAlignmentRight",
+	"NSTextField.setBezeled:", "NSTextField.setDrawsBackground:", "NSView.setFocusRingType:", "NSFocusRingTypeNone",
+	"NSButton.setShowsBorderOnlyWhileMouseInside:", "NSColor.secondarySystemFillColor", "CALayer.setHidden:", "CALayer.setMask:",
+	"NSImageSymbolConfiguration.configurationWithPointSize:weight:", "NSImage.imageWithSymbolConfiguration:", "NSImage.size",
+	"NSImage.CGImageForProposedRect:context:hints:", "NSTrackingArea.alloc", "NSTrackingArea.initWithRect:options:owner:userInfo:",
+	"NSTrackingMouseEnteredAndExited", "NSTrackingActiveInKeyWindow", "NSTrackingInVisibleRect", "NSView.addTrackingArea:",
+	"NSView.removeTrackingArea:", "NSValue.valueWithNonretainedObject:", "NSValue.nonretainedObjectValue",
 	"NSVisualEffectView.setMaterial:", "NSVisualEffectView.setBlendingMode:", "NSVisualEffectView.setState:",
 	"NSClipView.scrollToPoint:", "NSScrollView.new", "NSScrollView.setDocumentView:", "NSScrollView.contentView",
 	"NSScrollView.documentVisibleRect", "NSScrollView.reflectScrolledClipView:",
@@ -153,6 +164,8 @@ symbols = [
 	"NSScreen.mainScreen", "NSScreen.backingScaleFactor", "NSScreen.minimumRefreshInterval", "NSWindow.screen", "NSWindow.setDelegate:",
 	"NSNotificationCenter.defaultCenter", "NSNotificationCenter.addObserver:selector:name:object:",
 	"NSNotificationCenter.removeObserver:", "NSApplicationDidChangeScreenParametersNotification",
+	"NSWorkspace.sharedWorkspace", "NSWorkspace.notificationCenter", "NSWorkspace.accessibilityDisplayShouldReduceMotion",
+	"NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification",
 	"CALayer.setCornerRadius:", "CALayer.setBackgroundColor:", "CALayer.setBorderColor:", "CALayer.setBorderWidth:",
 	"CALayer.layer", "CALayer.setDelegate:", "CALayer.setActions:", "CALayer.setNeedsDisplay", "CALayer.setNeedsDisplayOnBoundsChange:",
 	"CALayer.setContents:", "CALayer.setContentsScale:", "CALayer.contentsScale", "CALayer.contentsAreFlipped", "CALayer.bounds",
@@ -177,12 +190,15 @@ symbols = [
 	"NSStatusItem.button", "NSStatusItem.setMenu:", "NSStatusItem.menu",
 	"NSWindow.displayLinkWithTarget:selector:", "CADisplayLink.addToRunLoop:forMode:", "CADisplayLink.setPaused:",
 	"CADisplayLink.targetTimestamp", "CADisplayLink.invalidate", "NSRunLoop.mainRunLoop", "NSRunLoopCommonModes",
+	"CFRunLoopGetMain", "CFRunLoopWakeUp", "CFRunLoopAddObserver", "CFRunLoopObserverCreateWithHandler", "kCFRunLoopCommonModes",
+	"kCFRunLoopBeforeWaiting", "kCFRunLoopAfterWaiting",
 	"NSDefaultRunLoopMode", "NSDate.distantFuture", "NSApplication.effectiveAppearance",
 	"NSNotificationCenter.removeObserver:name:object:", "NSViewBoundsDidChangeNotification", "NSView.setPostsBoundsChangedNotifications:",
 ]
 
 [native.bindings.resources]
 ObjcClass = { types = ["Class"], ownership = "borrowed" }
+CFRunLoopObserver = { types = ["CFRunLoopObserverRef"], retain = "CFRetain", release = "CFRelease" }
 NSView = { types = [
 	"NSResponder", "NSWindow", "NSView", "NSClipView", "NSButton", "NSStatusBarButton", "NSTextField", "NSSearchField",
 	"NSSlider", "NSSwitch", "NSPopUpButton", "NSSegmentedControl", "NSProgressIndicator", "NSLevelIndicator", "NSImageView",
@@ -193,8 +209,10 @@ NSArray = { types = ["NSArray", "NSMutableArray"] }
 NSSavePanel = { types = ["NSSavePanel", "NSOpenPanel"] }
 NSString = { types = ["NSString", "CFStringRef"] }
 NSFont = { types = ["NSFont"] }
+NSFontManager = { types = ["NSFontManager"] }
 NSCell = { types = ["NSCell"] }
 NSNumber = { types = ["NSNumber"] }
+NSValue = { types = ["NSValue"] }
 NSNull = { types = ["NSNull"] }
 NSAttributedString = { types = ["NSAttributedString", "CFAttributedStringRef"] }
 NSMutableDictionary = { types = ["NSMutableDictionary", "NSDictionary"] }
@@ -207,6 +225,7 @@ CgDecodePtr = { types = ["CGFloat *"], ownership = "borrowed", nullable = true }
 [native.bindings.overrides]
 CGBitmapContextCreate = { parameters = { data = "raw_buffer" } }
 class_createInstance = { result = "nullable_handle:NSView" }
+CFRunLoopObserverCreateWithHandler = { parameters = { block = "callback_fn:UILoopObserver" } }
 "NSArray.objectAtIndex:" = { result = "nullable_handle:NSURL" }
 "NSMutableArray.addObject:" = { parameters = { anObject = "handle:NSString" } }
 "NSControl.setTarget:" = { parameters = { target = "nullable_handle:UIActionTarget" } }
@@ -215,6 +234,11 @@ class_createInstance = { result = "nullable_handle:NSView" }
 "NSApplication.sendAction:to:from:" = { parameters = { target = "nullable_handle:UIMenuItemTarget", sender = "nullable_handle:NSMenuItem" } }
 "NSSavePanel.beginWithCompletionHandler:" = { parameters = { handler = "callback_fn:UIPanelAnswer" } }
 "NSSavePanel.beginSheetModalForWindow:completionHandler:" = { parameters = { handler = "callback_fn:UIPanelAnswer" } }
+"NSAppearance.performAsCurrentDrawingAppearance:" = { parameters = { block = "callback_fn:UIWithAppearance" } }
+"NSValue.valueWithNonretainedObject:" = { parameters = { anObject = "handle:UIAppearanceWatch" } }
+"NSImage.CGImageForProposedRect:context:hints:" = { parameters = { proposedDestRect = "nullable_raw_buffer" } }
+"NSTrackingArea.initWithRect:options:owner:userInfo:" = { parameters = { owner = "nullable_handle:UIPointerWatch" } }
+"NSValue.nonretainedObjectValue" = { result = "nullable_handle:NSView" }
 "NSMenu.setDelegate:" = { parameters = { delegate = "nullable_handle:UIMenuOpening" } }
 "NSTextField.setDelegate:" = { parameters = { delegate = "nullable_handle:UIFieldEvents" } }
 "NSWindow.setDelegate:" = { parameters = { delegate = "nullable_handle:UIWindowEvents" } }
@@ -263,6 +287,31 @@ methods = [
 	{ name = "onIsFlipped", selector = "isFlipped", c-result = "BOOL", result = "bool", closed-value = "true", params = [] },
 ]
 
+# AppKit calls it on the main thread when the window has another appearance: light, dark, or one with more contrast.
+[[native.bindings.delegates]]
+name = "UIAppearanceWatch"
+objc-name = "BtrcUiAppearanceWatch"
+thread = "ui"
+super = "NSView"
+methods = [
+	{ name = "onChanged", selector = "viewDidChangeEffectiveAppearance", c-result = "void", result = "void", params = [] },
+]
+
+# AppKit calls it on the main thread when the pointer comes to a view, or leaves it.
+[[native.bindings.delegates]]
+name = "UIPointerWatch"
+objc-name = "BtrcUiPointerWatch"
+thread = "ui"
+super = "NSObject"
+methods = [
+	{ name = "onEntered", selector = "mouseEntered:", c-result = "void", result = "void", encoding = "v@:@", params = [
+		{ name = "event", c-type = "uintptr_t", type = "u64" },
+	] },
+	{ name = "onExited", selector = "mouseExited:", c-result = "void", result = "void", encoding = "v@:@", params = [
+		{ name = "event", c-type = "uintptr_t", type = "u64" },
+	] },
+]
+
 [[native.bindings.delegates]]
 name = "UILaunchMarker"
 objc-name = "BtrcUiAppLaunched"
@@ -271,6 +320,27 @@ super = "NSObject"
 methods = [
 	{ name = "onLaunched", selector = "onLaunched", c-result = "void", result = "void", params = [] },
 ]
+
+# The main thread's run loop calls it before it sleeps and after it. The functions of the app that get values may use a lock.
+[[native.bindings.callbacks]]
+name = "UILoopObserver"
+thread = "caller"
+mode = "objcBlock"
+c-result = "void"
+result = "void"
+params = [
+	{ name = "observer", c-type = "struct __CFRunLoopObserver *", role = "view", view = "ForeignReadView" },
+	{ name = "activity", c-type = "CFRunLoopActivity", type = "u64" },
+]
+
+# AppKit calls it at once, on the main thread.
+[[native.bindings.callbacks]]
+name = "UIWithAppearance"
+thread = "ui"
+mode = "objcBlock"
+c-result = "void"
+result = "void"
+params = []
 
 # AppKit calls it once on the main thread, when the user has closed a panel.
 [[native.bindings.callbacks]]
@@ -341,7 +411,7 @@ methods = [
 ]
 
 # AppKit calls all of them on the main thread: the window has another size, is on another display, that has another scale, the
-# settings of the displays are others, a view has scrolled, and the window closes. While a person pulls at the edge of a window or
+# settings of the displays are others, the person has chosen other colors, a view has scrolled, and the window closes. While a person pulls at the edge of a window or
 # at a scroll bar, only these are called.
 [[native.bindings.delegates]]
 name = "UIWindowEvents"
@@ -362,10 +432,19 @@ methods = [
 	{ name = "onDisplaysSet", selector = "onDisplaysSet:", c-result = "void", result = "void", encoding = "v@:@", params = [
 		{ name = "notification", c-type = "uintptr_t", type = "u64" },
 	] },
+	{ name = "onColorsSet", selector = "onColorsSet:", c-result = "void", result = "void", encoding = "v@:@", params = [
+		{ name = "notification", c-type = "uintptr_t", type = "u64" },
+	] },
 	{ name = "onScrolled", selector = "onScrolled:", c-result = "void", result = "void", encoding = "v@:@", params = [
 		{ name = "notification", c-type = "uintptr_t", type = "u64" },
 	] },
 	{ name = "onClosing", selector = "windowWillClose:", c-result = "void", result = "void", encoding = "v@:@", params = [
+		{ name = "notification", c-type = "uintptr_t", type = "u64" },
+	] },
+	{ name = "onKeysGained", selector = "windowDidBecomeKey:", c-result = "void", result = "void", encoding = "v@:@", params = [
+		{ name = "notification", c-type = "uintptr_t", type = "u64" },
+	] },
+	{ name = "onKeysLost", selector = "windowDidResignKey:", c-result = "void", result = "void", encoding = "v@:@", params = [
 		{ name = "notification", c-type = "uintptr_t", type = "u64" },
 	] },
 ]

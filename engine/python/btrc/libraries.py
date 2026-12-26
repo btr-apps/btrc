@@ -5,7 +5,6 @@ import json
 import os
 import re
 import shlex
-import tempfile
 from pathlib import Path
 
 from . import bind_gen, conventions, jobs, toolchain
@@ -153,8 +152,8 @@ def header(run):
     run.write(made, part("module", "cHeader").format(
         name=name, guard=c_name(table).upper() + "_H", c_name=c_name(table),
         functions="\n".join(each["sections"]["inlinePrototype"] for each in given),
-        flags=" ".join([*more["flags"], *(each for each in run.target.flags_of("link") if each[:2] == "-l"), *flags])
-    ).encode())
+        flags=" ".join([*more["flags"], *(each for each in run.target.flags_of("link")
+                                          if each.startswith(("-l", "-Wl,-z"))), *flags])).encode())
     return made
 
 
@@ -194,7 +193,7 @@ def c_source(run, root: str, name: str, flags: str):
 
 
 def compile_source(job: dict) -> bytes:
-    with tempfile.TemporaryDirectory(prefix="btrc-") as directory:
+    with toolchain.scratch() as directory:
         made, rule = Path(directory, "source.o"), Path(directory, "source.d")
         done = toolchain.start([job["cc"], *job["flags"], "-MMD", "-MF", str(rule), "-c", job["path"], "-o", str(made)])
         if rule.is_file():

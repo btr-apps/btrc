@@ -6,16 +6,19 @@
 
 import Library.Interop.Posix.FileDescriptor;
 import Library.Interop.Posix.Raw;
-import Library.Core.Time.Clock;
+import Library.Core.Bytes.ByteQueue;
+import Library.Core.Concurrency.Mutex;
+import Library.Core.Time.{Clock, Duration};
+import Library.System.ChildGuard;
 import Library.System.ChildPipeBackend;
 import Library.System.ChildStreams;
 import Library.System.Directory;
 import Library.System.Env;
 import Library.System.File;
 import Library.System.HostEnvBackend;
-import Library.System.InputBuffer;
 import Library.System.Path;
 import Library.System.Process;
+import Library.System.ProcessFacts;
 import Library.System.ProcessMux;
 import Library.System.ProcessRun;
 import Library.System.ProcessSpawn;
@@ -38,15 +41,45 @@ const i32 SIGNAL_EXIT_BASE = 128;
 /// The folders of programs if the variable `PATH` isn't there.
 const string DEFAULT_PATH = "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin";
 
+/// Children that may go on, whose `ChildProcess` was closed while they ran. Nobody waits for them, so the system keeps the number of
+/// each that has ended until this program takes it back, which it does when the next child starts.
+class LeftChildren {
+	private static Mutex<Vector<i32>> pids = Mutex<Vector<i32>>([]);
+
+	static void add(i32 pid) {
+		LeftChildren.pids.lock().value.push(pid);
+	}
+
+	/// Takes back the numbers of those that have ended.
+	static void collect() {
+		MutexGuard<Vector<i32>> left = LeftChildren.pids.lock();
+		for (i64 i = left.value.length - 1; i >= 0; i -= 1) {
+			bool isGone = true;
+			try {
+				var (ended, _status) = waitpid(left.value[i], i32(WNOHANG()));
+				isGone = ended != 0;
+			} catch (PlatformError nobody) {}
+			if (isGone) {
+				left.value.removeAt(i);
+			}
+		}
+	}
+}
+
 /// A child, by its number. That stays its own until somebody has waited for it.
 class PlatformChildProcess {
 	const i32 pid;
+	/// What the guard calls it, or 0 if it has none.
+	private const i32 guarded;
+	private const bool keepsRunning;
 	bool isClosed = false;
 	i32 terminationSignal = 0;
 	private i32 cachedExit = 0;
 
-	PlatformChildProcess(i32 pid) {
+	PlatformChildProcess(i32 pid, i32 guarded, bool keepsRunning) {
 		self.pid = pid;
+		self.guarded = guarded;
+		self.keepsRunning = keepsRunning;
 	}
 
 	~PlatformChildProcess() {
@@ -67,6 +100,7 @@ class PlatformChildProcess {
 		self.cachedExit = code;
 		self.terminationSignal = sig;
 		self.isClosed = true;
+		ChildGuard.ends(self.guarded);
 		return code;
 	}
 
@@ -82,6 +116,31 @@ class PlatformChildProcess {
 		return wpid == 0 ? null : self.endWith(rawStatus);
 	}
 
+	i32? waitFor(i64 millis) {
+		i32? code = self.tryWait();
+		i64 left = Math.satMul(millis, NANOS_PER_MILLI);
+		if (code != null || left <= 0) {
+			return code;
+		}
+		i64 deadline = Math.satAdd(Clock.monotonicNanos(), left);
+		ProcessMux mux = ProcessMux();
+		try {
+			mux.addChild(self.pid);
+			while (left > 0) {
+				switch (mux.waitOne(left)) {
+					case ProcessEvent.ChildEnded:
+						return self.wait();
+					default:
+						break;
+				}
+				left = deadline - Clock.monotonicNanos();
+			}
+		} finally {
+			mux.close();
+		}
+		return self.tryWait();
+	}
+
 	void kill(Signal sig) {
 		if (self.isClosed) {
 			return;
@@ -92,10 +151,13 @@ class PlatformChildProcess {
 	@closes @noThrow void close() {
 		if (!self.isClosed) {
 			try {
-				self.wait();
-			} catch (IError ignored) {
-				self.isClosed = true;
-			}
+				if (!self.keepsRunning) {
+					self.wait();
+				} else if (self.tryWait() == null) {
+					LeftChildren.add(self.pid);
+				}
+			} catch (IError ignored) {}
+			self.isClosed = true;
 		}
 	}
 }
@@ -180,14 +242,41 @@ ChildStream sharedOr(PlatformChildPipe? pipe) {
 	return pipe == null ? ChildStream.Shared : ChildStream.Descriptor(pipe.childFd());
 }
 
-/// With `input` and `output` the child gets their ends in place of the two streams of this program.
-PlatformChildProcess platformSpawnProcess(string program, Vector<string> args, Map<string, string>? env, string? cwd, bool inheritEnv, PlatformChildPipe? input, PlatformChildPipe? output) {
-	string path = posixProgramPath(program, cwd);
-	ChildStreams streams = ChildStreams(sharedOr(input), sharedOr(output), ChildStream.Shared);
-	i32 pid = startPosixChild(path, posixBuildArgv(program, path, args), posixChildEnv(env, inheritEnv), cwd, streams);
-	input?.closeChildEnd();
-	output?.closeChildEnd();
-	return PlatformChildProcess(pid);
+PlatformChildProcess platformSpawnProcess(ChildStart start) {
+	string path = posixProgramPath(start.program, start.cwd);
+	ChildStreams streams = ChildStreams(sharedOr(start.input), sharedOr(start.output), sharedOr(start.errors));
+	Vector<string> argv = posixBuildArgv(start.program, path, start.args);
+	Vector<string> envp = posixChildEnv(start.env, start.inheritEnv);
+	LeftChildren.collect();
+	i32 guarded = start.keepsRunning ? 0 : ChildGuard.begin(start.output?.ownFd(), start.errors?.ownFd());
+	i32 pid = startGuarded(guarded, path, argv, envp, start.cwd, streams, start.keepsRunning ? ChildKind.KeepsRunning : ChildKind.Beside);
+	start.closeChildEnds();
+	return PlatformChildProcess(pid, guarded, start.keepsRunning);
+}
+
+bool platformTakeProcess(ProcessFacts other) {
+	try {
+		// Sends nothing, and only says whether this program may.
+		kill(other.pid, 0);
+	} catch (PlatformError e) {
+		if (e.code == i32(ESRCH())) {
+			return true;
+		}
+		throw e;
+	}
+	return ChildGuard.take(other);
+}
+
+/// Starts a child that the guard was told of, and tells it whether that worked.
+i32 startGuarded(i32 guarded, string path, Vector<string> argv, Vector<string> envp, string? cwd, ChildStreams streams, ChildKind kind) {
+	try {
+		i32 pid = startPosixChild(path, argv, envp, cwd, streams, kind);
+		ChildGuard.runs(guarded, pid);
+		return pid;
+	} catch (IError e) {
+		ChildGuard.ends(guarded);
+		throw e;
+	}
 }
 
 void setNonBlocking(FileDescriptor file) {
@@ -210,7 +299,7 @@ i32 waitPosixPid(i32 pid) {
 /// Reads one output stream of a child.
 class PosixOutputReader {
 	@closes private PipePair pipe = privatePipe();
-	private InputBuffer kept = InputBuffer(PIPE_CHUNK);
+	private const ByteQueue kept = ByteQueue(PIPE_CHUNK);
 	bool isAtEnd = false;
 
 	~PosixOutputReader() {
@@ -251,7 +340,7 @@ class PosixOutputReader {
 	}
 
 	MemoryRange<u8> bytes() {
-		return self.kept.bytes();
+		return self.kept.takeAll();
 	}
 
 	@closes @noThrow void close() {
@@ -332,6 +421,8 @@ class PosixRun {
 	@closes private ProcessMux mux = ProcessMux();
 	/// 0 before the child has started and after it was reaped.
 	private i32 pid = 0;
+	/// What the guard calls the child, or 0 if it has none.
+	private i32 guarded = 0;
 	/// Whether the child has ended. The system reports that only once.
 	private bool hasEnded = false;
 
@@ -353,7 +444,8 @@ class PosixRun {
 			childInput = ChildStream.Descriptor(writer.childFd());
 		}
 		ChildStreams streams = ChildStreams(childInput, ChildStream.Descriptor(self.output.childFd()), ChildStream.Descriptor(self.errors.childFd()));
-		self.pid = startPosixChild(path, argv, envp, self.run.cwd, streams);
+		self.guarded = ChildGuard.begin(self.output.fd, self.errors.fd);
+		self.pid = startGuarded(self.guarded, path, argv, envp, self.run.cwd, streams, ChildKind.Beside);
 		self.output.watch(self.mux);
 		self.errors.watch(self.mux);
 		self.input?.watch(self.mux);
@@ -387,6 +479,7 @@ class PosixRun {
 		i32 ended = self.pid;
 		self.pid = 0;
 		var (exitCode, signal) = PlatformChildProcess.decodeWaitStatus(waitPosixPid(ended));
+		ChildGuard.ends(self.guarded);
 		return ProcessOutput(exitCode, signal, self.output.bytes(), self.errors.bytes());
 	}
 
@@ -418,6 +511,7 @@ class PosixRun {
 				self.breakOff();
 			} catch (IError ignored) {}
 			self.pid = 0;
+			ChildGuard.ends(self.guarded);
 		}
 		self.mux.close();
 		self.input?.close();

@@ -7,6 +7,10 @@ import Library.System.SpawnTarget;
 /// Where a standard stream of a child leads: to the same place as this program's own, to nothing, or to a descriptor of this program.
 enum ChildStream { Shared, Empty, Descriptor(i32 fd) }
 
+/// How a child belongs to this program: beside it in the group and session of the same terminal, in a session of its own because it may
+/// go on after this program, or as its guard, which also holds back every signal.
+enum ChildKind { Beside, KeepsRunning, Guard }
+
 /// The three standard streams of a child.
 struct ChildStreams {
 	const ChildStream input;

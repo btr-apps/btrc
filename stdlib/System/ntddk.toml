@@ -1,0 +1,8 @@
+# `btrc-build bind` wrote this file from ddk/ntddk.h (SHA-256 93419bae179dce34f4477822c16a6b8937afe955ea50e0599e5ba3ba79472b80). Don't edit it.
+LONG = "typedef long LONG;"
+ULONG = "typedef unsigned long ULONG, *PULONG;"
+NTSTATUS = "typedef LONG NTSTATUS;"
+WCHAR = "typedef wchar_t WCHAR;"
+wchar_t = "typedef unsigned short wchar_t;"
+OSVERSIONINFOW = "typedef struct _OSVERSIONINFOW { ULONG dwOSVersionInfoSize; ULONG dwMajorVersion; ULONG dwMinorVersion; ULONG dwBuildNumber; ULONG dwPlatformId; WCHAR szCSDVersion[128]; } OSVERSIONINFOW, *POSVERSIONINFOW, *LPOSVERSIONINFOW, RTL_OSVERSIONINFOW, *PRTL_OSVERSIONINFOW;"
+RtlGetVersion = "__attribute__ ((dllimport)) NTSTATUS __attribute__ ((__stdcall__)) RtlGetVersion(PRTL_OSVERSIONINFOW lpVersionInformation);"

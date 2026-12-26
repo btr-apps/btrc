@@ -17,7 +17,7 @@ import Library.Core.Error;
 import Library.Core.IIterable;
 import Library.Core.Math;
 import Library.Core.Memory.Storage;
-import Library.Core.Reactive.{Filtered, ItemSource, ItemTable, KeyOrder, Outline};
+import Library.Core.Reactive.{Filtered, ItemSource, ItemTable, KeyOrder, Outline, ViewPlace};
 import Library.Core.Reactive.Selection;
 import Library.Core.Reactive.State;
 import Library.Core.Vector;
@@ -33,11 +33,10 @@ public interface IItems<T> extends IIterable<T> {
 	/// Where the item with this key is, or -1.
 	i64 placeOf(Handle<T> key);
 
-	/// These items for a view that can't wait. It shows them from the one at `first` on and has room for `count`, also if there are fewer.
-	/// Those that it shows are right, and the others as far as they're known while a new filter still looks at them. For anything but a
-	/// `Filtered` it's these items themselves. `UI.items` calls it, and nothing else has to: all other members give the whole answer,
-	/// however long it takes.
-	IItems<T> soFar(i64 first, i64 count);
+	/// These items for a view that can't wait and is at `place`, which can get another `first` here. Those that the view shows are right, and
+	/// the others as far as they're known while a new filter still looks at them. For anything but a `Filtered` it's these items themselves.
+	/// `UI.items` calls it, and nothing else has to: all other members give the whole answer, however long it takes.
+	IItems<T> soFar(ViewPlace place);
 }
 
 /// What keeps the steps of undo for a list. The commands of a program do.
@@ -191,7 +190,7 @@ public class StateList<T> extends ItemSource<T> implements IItems<T> {
 	}
 
 	/// These items, which are always known in full.
-	public IItems<T> soFar(i64 first, i64 count) {
+	public IItems<T> soFar(ViewPlace _place) {
 		return self;
 	}
 

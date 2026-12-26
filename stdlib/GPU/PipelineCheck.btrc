@@ -182,6 +182,9 @@ void requireInterfaces(RenderPipelineDesc desc, Vector<ShaderVariable>? vertexIn
 			if (numbers != input.numbers) {
 				throw InvalidArgumentError(f"the pixel shader reads input {input.location} as another kind of number than the vertex shader writes");
 			}
+			if (input.isFlat == false && input.numbers != ShaderNumberKind.Float) {
+				throw InvalidArgumentError(f"the pixel shader reads input {input.location} as whole numbers, which can't be interpolated: declare it flat");
+			}
 		}
 	}
 	if (pixelOutputs != null) {
@@ -226,6 +229,9 @@ ShaderNumberKind? numbersAt(Vector<ShaderVariable> variables, i32 location) {
 void requireStages(GPUPipelineFacts? facts, GPULimits limits, GPUFeatures features) {
 	if (facts == null) {
 		return;
+	}
+	if (facts.workgroupBytes > limits.maxComputeWorkgroupStorageBytes) {
+		throw InvalidArgumentError(f"the threads of a workgroup share {facts.workgroupBytes} bytes in this shader, and the device allows {limits.maxComputeWorkgroupStorageBytes}");
 	}
 	for stage in [BindingStage.First, BindingStage.Pixel] {
 		i32 buffers = 0;

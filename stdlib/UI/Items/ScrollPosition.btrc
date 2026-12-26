@@ -3,8 +3,22 @@
 import Library.Core.Collections.Handle;
 import Library.Core.Reactive.State;
 
-/// Scrolls the items view that it was given to: `UI.items(songs, songCell, ItemLayout.Rows(24), position = position)`, and then
-/// `position.scrollTo(playing.key)`.
+/// Scrolls the items view that it was given to.
+///
+/// ```btrc
+/// import Library.Core.Collections.Handle;
+/// import Library.Core.Reactive.StateList;
+/// import Library.UI.Items.{ItemLayout, ScrollPosition};
+/// import Library.UI.View.{UI, View};
+///
+/// View songs(StateList<string> titles, ScrollPosition position) {
+/// 	return UI.items<string>(titles, (song) => UI.label(song.value), ItemLayout.Rows(24.0), position = position);
+/// }
+///
+/// void showPlaying(ScrollPosition position, Handle<string> playing) {
+/// 	position.scrollTo(playing);
+/// }
+/// ```
 public class ScrollPosition {
 	/// The key of the item that was asked for last, and how many were.
 	u64 key { get; private set; } = 0;

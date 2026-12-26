@@ -125,8 +125,10 @@ class Counted implements ITextMeasurer {
 	public i64 counted = 0;
 	const DrawnTextMeasurer drawn = DrawnTextMeasurer();
 	public Counted() {}
-	@ui public TextExtent measure(Handle<View> label, string text, f64 fontSize) { self.measured += 1; return self.drawn.measure(label, text, fontSize); }
-	@ui public i64 countLines(Handle<View> label, string text, f64 fontSize, f64 width) { self.counted += 1; return self.drawn.countLines(label, text, fontSize, width); }
+	@ui public f64 textScale { get => 1.0; }
+	@ui public Size sizeOfControl(ViewTree tree, Handle<View> control) { return self.drawn.sizeOfControl(tree, control); }
+	@ui public TextExtent measure(Handle<View> label, string text, TextFont font) { self.measured += 1; return self.drawn.measure(label, text, font); }
+	@ui public i64 countLines(Handle<View> label, string text, TextFont font, f64 width) { self.counted += 1; return self.drawn.countLines(label, text, font, width); }
 }
 
 void asked() {
@@ -143,7 +145,7 @@ void asked() {
 	}
 	Vector<(string, @ui Function<f64()>)> steps = [
 		("first", () => 200.0), ("the same", () => 200.0), ("narrower", () => 150.0), ("wide enough", () => 600.0), ("wider", () => 700.0), ("as before", () => 150.0),
-		("another text", () => { tree.setText(labels[1], "Short"); return 150.0; }), ("another font", () => { tree.setFontSize(labels[0], 20.0); return 150.0; }),
+		("another text", () => { tree.setText(labels[1], "Short"); return 150.0; }), ("another font", () => { tree.setFont(labels[0], TextFont(20.0)); return 150.0; }),
 		("a limit", () => { tree.setMostLines(labels[0], 1); return 150.0; }), ("another color", () => { tree.setOpacity(labels[0], 0.5); return 150.0; })
 	];
 	string told = "";
@@ -289,6 +291,7 @@ import Library.Core.Data.JSON;
 import Library.System.{Env, File};
 import Library.UI.Backends.AppKitBackend;
 import Library.UI.Layout.TextMeasurer;
+import Library.UI.ThemeCatalog;
 import Library.UI.View.View;
 
 void main() {
@@ -299,12 +302,12 @@ void main() {
 		for text in JSON.asArray(JSON.parse(File.readText(Env.getOr("TEXTS", "")))) || [] {
 			string shown = JSON.asString(text) || "";
 			for size in sizes {
-				TextExtent whole = texts.measure(Handle(1), shown, size);
+				TextExtent whole = texts.measure(Handle(1), shown, TextFont(size));
 				string heights = "";
 				for (f64 width = 60.0; width <= 400.0; width += 7.0) {
 					// A label has 2 points of room on each side of its text.
-					i64 lines = width - 4.0 < whole.width ? texts.countLines(Handle(1), shown, size, width - 4.0) : whole.lines;
-					heights = f"{heights}{f64(lines) * whole.lineHeight} ";
+					i64 lines = width - 4.0 < whole.width ? texts.countLines(Handle(1), shown, TextFont(size), width - 4.0) : whole.lines;
+					heights = f"{heights}{whole.heightOf(lines)} ";
 				}
 				Console.print(heights);
 			}
@@ -391,19 +394,19 @@ class Text(test_stdlib_ui.UiProgram):
 
     def test_labels_are_as_high_as_their_lines(self):
         self.assertEqual(self._run_ui_prog(LABELS), [
-            "400: 400 x 22, then 30", "300: 300 x 39, then 47", "200: 200 x 39, then 47", "100: 100 x 92, then 100",
-            "60: 60 x 162, then 170", "4: 4 x 22, then 30", "1: 1 x 22, then 30", "400: 400 x 22, then 30",
+            "400: 400 x 18, then 26", "300: 300 x 36, then 44", "200: 200 x 36, then 44", "100: 100 x 71, then 79",
+            "60: 60 x 158, then 166", "4: 4 x 615, then 623", "1: 1 x 615, then 623", "400: 400 x 18, then 26",
             "0 allocations in 200 sizes",
-            "200 wide, most 0: 39 high, 2 lines of ink, outside false", "120 wide, most 0: 74 high, 4 lines of ink, outside false",
-            "120 wide, most 2: 39 high, 2 lines of ink, outside false", "120 wide, most 1: 22 high, 1 lines of ink, outside false",
-            "60 wide, most 3: 57 high, 3 lines of ink, outside false",
-            "a wide row: 0,139 40x22 48,139 355x22 411,143 140x14", "a narrow row: 0,139 40x22 48,113 104x74 160,143 140x14",
-            "two texts in columns: 0,107 146x22 0,137 146x56 154,130 146x39", "a grid: 0,0 40x57 48,0 144x57",
+            "200 wide, most 0: 36 high, 2 lines of ink, outside false", "120 wide, most 0: 71 high, 4 lines of ink, outside false",
+            "120 wide, most 2: 36 high, 2 lines of ink, outside false", "120 wide, most 1: 18 high, 1 lines of ink, outside false",
+            "60 wide, most 3: 53 high, 3 lines of ink, outside false",
+            "a wide row: 0,141 33x18 41,141 347x18 396,143 140x14", "a narrow row: 0,141 33x18 41,115 111x71 160,143 140x14",
+            "two texts in columns: 0,111 146x18 0,137 146x53 154,132 146x36", "a grid: 0,0 33x53 41,0 151x53",
             # Measured texts, and lines counted for a width.
             "first 3+3, the same 0+0, narrower 0+3, wide enough 0+0, wider 0+0, as before 0+0, another text 1+0, "
             "another font 1+1, a limit 0+0, another color 0+0, ",
-            "notes 500 wide: 0+22 22+22 44+22 66+22", "notes 200 wide: 0+22 22+57 79+22 101+57",
-            "notes 120 wide: 0+22 22+74 96+22 118+74", "notes 500 wide: 0+22 22+22 44+22 66+22"])
+            "notes 500 wide: 0+18 18+18 36+18 54+18", "notes 200 wide: 0+18 18+53 71+18 89+53",
+            "notes 120 wide: 0+18 18+71 89+18 107+71", "notes 500 wide: 0+18 18+18 36+18 54+18"])
 
     @live_session
     def test_appkit_breaks_where_the_layout_does(self):

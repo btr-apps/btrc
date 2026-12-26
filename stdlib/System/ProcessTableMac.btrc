@@ -1,9 +1,12 @@
 //! The processes of macOS, from `libproc`.
 
+import Library.Core.Time.{Clock, Duration};
 import Library.Interop.Posix.Raw;
 import Library.System.ProcessFacts;
 import Library.System.RawLibproc;
 import Library.System.RawPosix;
+import Library.System.RawProcessToken;
+import Library.System.Signal;
 
 const i64 MICROS_PER_SECOND = 1000000;
 
@@ -51,22 +54,27 @@ Vector<i32> processNumbers() {
 	return found;
 }
 
-/// What a process that holds the writing end of the pipe of `reader` shows for it.
-string pipeName(i32 reader) {
+/// The number of the pipe that `reader` is an end of. macOS gives it to another pipe once this one is closed.
+i64 pipeNumber(i32 reader) {
 	pipe_fdinfo info = pipe_fdinfo();
 	proc_pidfdinfo(getpid(), reader, i32(PROC_PIDFDPIPEINFO()), info, i32(pipe_fdinfo.byteSize()));
-	return f"{info.pipeinfo.pipe_peerhandle}";
+	return i64(info.pipeinfo.pipe_peerhandle);
 }
 
-/// Whether `pid` holds the writing end of one of the pipes `names`, or `null` if it doesn't say, because it's ending or has ended.
-bool? holdsPipe(i32 pid, Vector<string> names) {
+/// Now, in the unit of `ProcessFacts.started`: microseconds since 1970.
+i64 processClock() {
+	return Clock.realtimeNanos() / NANOS_PER_MICRO;
+}
+
+/// Whether `pid` holds the writing end of one of the pipes `numbers`, or `null` if it doesn't say, because it's ending or has ended.
+bool? holdsPipe(i32 pid, Vector<i64> numbers) {
 	proc_bsdinfo process = proc_bsdinfo();
 	if (proc_pidinfo(pid, i32(PROC_PIDTBSDINFO()), 0, process, i32(proc_bsdinfo.byteSize())) <= 0) {
 		return null;
 	}
 	pipe_fdinfo info = pipe_fdinfo();
 	for (i32 fd = 0; fd < i32(process.pbi_nfiles); fd += 1) {
-		if (proc_pidfdinfo(pid, fd, i32(PROC_PIDFDPIPEINFO()), info, i32(pipe_fdinfo.byteSize())) > 0 && names.contains(f"{info.pipeinfo.pipe_handle}")) {
+		if (proc_pidfdinfo(pid, fd, i32(PROC_PIDFDPIPEINFO()), info, i32(pipe_fdinfo.byteSize())) > 0 && numbers.contains(i64(info.pipeinfo.pipe_handle))) {
 			return true;
 		}
 	}
@@ -74,18 +82,66 @@ bool? holdsPipe(i32 pid, Vector<string> names) {
 	return proc_pidinfo(pid, i32(PROC_PIDTBSDINFO()), 0, process, i32(proc_bsdinfo.byteSize())) > 0 ? false : null;
 }
 
-/// Ends the process `seen` if it's still the same. Returns `false` if this program may not do that.
-bool endProcess(ProcessFacts seen) {
-	ProcessFacts? now = readProcessFacts(seen.pid);
-	if (now == null || !seen.isUnchanged(now)) {
-		return true;
+/// `task_info` counts in units of four bytes.
+const i64 TOKEN_UNIT_BYTES = 4;
+
+/// The function that sends a signal by a token. `null` before macOS 14.2.
+NewerProcessCalls? callsWithToken() {
+	OpenProgram? program = dlopen(i32(RTLD_LAZY()));
+	if (program == null) {
+		return null;
 	}
-	// macOS has no descriptor for a process. If it ended between the last call and this one, and the system had given out all other
-	// numbers since, this would hit another process.
+	NewerProcessCalls calls = NewerProcessCalls(program);
+	return calls.has(NewerProcessCallsFunction.proc_signal_with_audittoken) ? calls : null;
+}
+
+/// What names the process that has the number `pid` now, and never a later one. `null` for a process with the rights of another user.
+audit_token_t? tokenOf(i32 pid) {
+	u32 own = task_self_trap();
 	try {
-		kill(seen.pid, i32(SIGKILL()));
-		return true;
-	} catch (PlatformError e) {
-		return e.code != i32(EPERM());
+		var (refused, name) = task_name_for_pid(own, pid);
+		if (refused != 0) {
+			return null;
+		}
+		try {
+			audit_token_t token = audit_token_t();
+			var (failed, _units) = task_info(name, u32(TASK_AUDIT_TOKEN()), token, u32(audit_token_t.byteSize() / TOKEN_UNIT_BYTES));
+			return failed == 0 ? token : null;
+		} finally {
+			mach_port_deallocate(own, name);
+		}
+	} finally {
+		mach_port_deallocate(own, own);
+	}
+}
+
+/// Sends `sig` to the process `seen` if it still runs, and with `inGroup` only if it's also still in its group and session. Throws if
+/// this program may not do that.
+void signalProcess(ProcessFacts seen, Signal sig, bool inGroup = false) {
+	i32 signal = hostSignalNumber(sig);
+	NewerProcessCalls? calls = callsWithToken();
+	i32 failed = i32(ESRCH());
+	// A process gets another token when it starts another program in its own place. So the token is asked for each time, and once more if
+	// that happened just now.
+	while (failed == i32(ESRCH())) {
+		audit_token_t? token = calls == null ? null : tokenOf(seen.pid);
+		// Since the number is that of `seen` after the token was there, the token is that of `seen` too.
+		ProcessFacts? now = readProcessFacts(seen.pid);
+		if (now == null || now.hasEnded || !(inGroup ? seen.isUnchanged(now) : seen == now)) {
+			return;
+		}
+		if (calls != null && token != null) {
+			failed = calls.proc_signal_with_audittoken(token, signal);
+		} else {
+			try {
+				kill(seen.pid, signal);
+				return;
+			} catch (PlatformError e) {
+				failed = e.code;
+			}
+		}
+	}
+	if (failed != 0) {
+		throw PlatformError("kill", failed);
 	}
 }

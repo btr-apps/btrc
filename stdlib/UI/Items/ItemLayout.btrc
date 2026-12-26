@@ -8,6 +8,8 @@ const i64 SPARE_LINES = 2;
 
 /// How the items of a view are placed.
 public enum ItemLayout {
+	/// Each on a line of its own, as high as the system makes a row that a person presses: more for a finger than for a mouse.
+	SystemRows,
 	/// Each on a line of its own, so many points high.
 	Rows(f64 height),
 	/// Each on a line of its own, as high as its cell needs, as for a log with errors of several lines. A label is as high as
@@ -44,10 +46,12 @@ struct ItemPlaces {
 		self.heights = heights;
 	}
 
-	/// Places `count` items in a view of size `view`. Fitted rows have `heights`.
-	static ItemPlaces of(ItemLayout layout, i64 count, Size view, f64 gap, VirtualIndex? heights) {
+	/// Places `count` items in a view of size `view`. Fitted rows have `heights`, and those of the system are `rowHeight` high.
+	static ItemPlaces of(ItemLayout layout, i64 count, Size view, f64 gap, VirtualIndex? heights, f64 rowHeight) {
 		i64 placed = view.isEmpty ? 0 : count;
 		switch (layout) {
+			case ItemLayout.SystemRows:
+				return ItemPlaces.of(ItemLayout.Rows(rowHeight), count, view, gap, heights, rowHeight);
 			case ItemLayout.Rows(height):
 				return ItemPlaces(placed, false, 1, Size(view.width, ItemPlaces.checked(height)), gap, view);
 			case ItemLayout.FittedRows(expected):

@@ -525,14 +525,14 @@ void main() {
 				ses.tree.setLocalPosition(lbl, 104.0, 64.0);
 				ses.tree.setPreferredSize(lbl, 140.0, 22.0);
 				ses.tree.setText(lbl, "Native AppKit");
-				ses.tree.setFontSize(lbl, 15.0);
+				ses.tree.setFont(lbl, TextFont(15.0));
 				ses.tree.setForeground(lbl, Color.hex(0xF0F4F8FF));
 
 				ses.tree.setLocalPosition(btn, 12.0, 104.0);
 				ses.tree.setPreferredSize(btn, 110.0, 32.0);
 				ses.tree.setTitle(btn, "Run");
 				ses.tree.setIcon(btn, IconKind.Play);
-				ses.tree.setFontSize(btn, 13.0);
+				ses.tree.setFont(btn, TextFont(13.0));
 
 				ses.tree.setLocalPosition(tf, 132.0, 104.0);
 				ses.tree.setPreferredSize(tf, 120.0, 26.0);
@@ -599,44 +599,44 @@ void main() {
 				ses.sync();
 				i64 pumped = be.pumpEvents(16);
 
-				bool classesOk = be.nativeControlClassOf(sf) == "NSSearchField"
-					&& be.nativeControlClassOf(pk) == "NSPopUpButton"
-					&& be.nativeControlClassOf(seg) == "NSSegmentedControl"
-					&& be.nativeControlClassOf(prog) == "NSProgressIndicator"
-					&& be.nativeControlClassOf(lvl) == "NSLevelIndicator"
-					&& be.nativeControlClassOf(img) == "NSImageView"
-					&& be.nativeControlClassOf(btn) == "NSButton"
-					&& be.nativeControlClassOf(sw) == "NSSwitch"
-					&& be.nativeControlClassOf(sld) == "NSSlider"
-					&& be.nativeControlClassOf(vp) == "NSScrollView"
-					&& be.isNativeFlipped(root);
+				bool classesOk = be.shown.classOf(sf) == "NSSearchField"
+					&& be.shown.classOf(pk) == "NSPopUpButton"
+					&& be.shown.classOf(seg) == "NSSegmentedControl"
+					&& be.shown.classOf(prog) == "NSProgressIndicator"
+					&& be.shown.classOf(lvl) == "NSLevelIndicator"
+					&& be.shown.classOf(img) == "NSImageView"
+					&& be.shown.classOf(btn) == "NSButton"
+					&& be.shown.classOf(sw) == "NSSwitch"
+					&& be.shown.classOf(sld) == "NSSlider"
+					&& be.shown.classOf(vp) == "NSScrollView"
+					&& be.shown.isFlipped(root);
 
-				bool propsOk = be.nativeSelectedIndexOf(pk) == 1
-					&& be.nativeSelectedIndexOf(seg) == 1
-					&& Math.abs((be.nativeProgressOf(prog) || 0.0) - 0.65) < 0.01
-					&& Math.abs((be.nativeProgressOf(lvl) || 0.0) - 8.0) < 0.01
-					&& be.nativeHasImageOf(img)
-					&& be.nativeSwitchStateOf(sw) == true;
+				bool propsOk = be.shown.selectedIndexOf(pk) == 1
+					&& be.shown.selectedIndexOf(seg) == 1
+					&& Math.abs((be.shown.valueOf(prog) || 0.0) - 0.65) < 0.01
+					&& Math.abs((be.shown.valueOf(lvl) || 0.0) - 8.0) < 0.01
+					&& be.shown.hasImage(img)
+					&& be.shown.switchStateOf(sw) == true;
 
 				// Blocker #3: Duplicate Picker option titles never trigger NSRangeException.
 				Vector<string> dupOpts = ["Auto", "Auto", "Manual"];
 				ses.tree.setSelectedIndex(pk, 2);
 				ses.tree.setOptions(pk, dupOpts);
 				ses.sync();
-				Rect? vpVis = be.scrollVisibleRectOf(vp);
+				Rect? vpVis = be.shown.visibleRectOf(vp);
 				bool docNonZero = vpVis != null && vpVis.width >= 100.0 && vpVis.height >= 40.0;
 				propsOk = propsOk && docNonZero;
 				ses.tree.setOptions(pk, pkOpts);
 				ses.tree.setSelectedIndex(pk, 1);
 				ses.sync();
 
-				bool actBtn = be.triggerNativeClick(btn);
-				bool actSw = be.triggerNativeAction(sw);
-				bool actSld = be.triggerNativeAction(sld);
-				bool actPk = be.triggerNativeAction(pk);
-				bool actSeg = be.triggerNativeAction(seg);
-				bool actTf = be.nativeTextOf(tf) == "hello" && be.typeText(tf, "hello you");
-				bool actSf = be.nativeTextOf(sf) == "filter" && be.typeText(sf, "filters");
+				bool actBtn = be.shown.click(btn);
+				bool actSw = be.shown.sendAction(sw);
+				bool actSld = be.shown.sendAction(sld);
+				bool actPk = be.shown.sendAction(pk);
+				bool actSeg = be.shown.sendAction(seg);
+				bool actTf = be.shown.textOf(tf) == "hello" && be.typeText(tf, "hello you");
+				bool actSf = be.shown.textOf(sf) == "filter" && be.typeText(sf, "filters");
 				bool actionsOk = actBtn && actSw && actSld && actPk && actSeg && actTf && actSf
 					&& btnClicks == 1 && swCalls == 1 && swVal
 					&& Math.abs(sldVal - 42.0) < 0.01
@@ -648,7 +648,7 @@ void main() {
 				i64 sc = Math.max(1, i64(Math.round(cap.backingScale)));
 				Color redPx = cap.colorAt(52 * sc, 52 * sc);
 				Color bgPx = cap.colorAt(390 * sc, 290 * sc);
-				Color expectedBg = themeColor(ThemeMode.Dark, Ink.Canvas);
+				Color expectedBg = be.colorOf(Ink.Canvas);
 				i64 nonBg = 0;
 				for (i64 y = 0; y < cap.height; y += 2) {
 					for (i64 x = 0; x < cap.width; x += 2) {
@@ -662,20 +662,21 @@ void main() {
 				bool captureOk = cap.width >= 420 && cap.height >= 320 && redExact && bgDark && nonBg > 1500;
 
 				be.setThemeMode(ThemeMode.Light);
-				bool lightOk = be.nativeAppearanceNameOf(root) == "NSAppearanceNameAqua";
+				bool lightOk = be.shown.appearanceOf(root) == "NSAppearanceNameAqua";
 				be.setThemeMode(ThemeMode.Dark);
-				bool darkOk = be.nativeAppearanceNameOf(root) == "NSAppearanceNameDarkAqua";
+				bool darkOk = be.shown.appearanceOf(root) == "NSAppearanceNameDarkAqua";
 
 				// Audit #13: UISession.dispatchEvent SetTheme, Resize, and SetScale forward cleanly to AppKitBackend in lockstep.
 				bool evLight = ses.dispatchEvent(UISyntheticEvent.SetTheme(ThemeMode.Light));
-				bool sesLightOk = evLight && ses.themeMode == ThemeMode.Light && be.themeMode == ThemeMode.Light && be.nativeAppearanceNameOf(root) == "NSAppearanceNameAqua" && be.nativeAppearanceNameOf(surf) == "NSAppearanceNameAqua";
+				// What has a material of the system also has its vibrant appearance.
+				bool sesLightOk = evLight && ses.themeMode == ThemeMode.Light && be.themeMode == ThemeMode.Light && be.shown.appearanceOf(root) == "NSAppearanceNameAqua" && be.shown.appearanceOf(surf) == "NSAppearanceNameVibrantLight";
 				bool evHc = ses.dispatchEvent(UISyntheticEvent.SetTheme(ThemeMode.HighContrast));
-				string hcRootApp = be.nativeAppearanceNameOf(root) || "";
-				string hcSurfApp = be.nativeAppearanceNameOf(surf) || "";
+				string hcRootApp = be.shown.appearanceOf(root) || "";
+				string hcSurfApp = be.shown.appearanceOf(surf) || "";
 				bool hcNameOk = hcRootApp == "NSAppearanceNameAccessibilityHighContrastDarkAqua" || hcRootApp == "NSAppearanceNameDarkAqua";
 				bool sesHcOk = evHc && ses.themeMode == ThemeMode.HighContrast && be.themeMode == ThemeMode.HighContrast && hcNameOk && hcSurfApp == hcRootApp;
 				bool evResize = ses.dispatchEvent(UISyntheticEvent.Resize(300.0, 220.0));
-				Rect? resizedRoot = be.nativeFrameOf(root);
+				Rect? resizedRoot = be.shown.frameOf(root);
 				bool sesResizeOk = evResize && resizedRoot != null && Math.abs(resizedRoot.width - 300.0) < 0.5 && Math.abs(resizedRoot.height - 220.0) < 0.5 && ses.viewRebuildCount == 0;
 				bool evScale2 = ses.dispatchEvent(UISyntheticEvent.SetScale(2.0));
 				Image cap2x = shot(ses);
@@ -704,7 +705,7 @@ void main() {
 import Library.Commands.{Command, Commands};
 import Library.Core.Data.JSON;
 import Library.UI.Services.Clipboard;
-import Library.UI.Services.FilePicker;
+import Library.UI.Services.{AppKitServices, FilePicker};
 import Library.UI.Services.Menu;
 import Library.UI.Services.TrayItem;
 
@@ -722,12 +723,14 @@ class ClosedMenuBox {
 
 void main() {
 	// Read-only probe on generalPasteboard + full roundtrip on isolated named pasteboard (never clobbers user clipboard).
-	string? _gen = Clipboard.readText();
+	Clipboard.readText((_text) => {});
 	string board = "com.btrc.ui.test.native.s2c";
-	bool wOk = Clipboard.writeTextNamed(board, "btrc-native-clip");
-	string? rVal = Clipboard.readTextNamed(board);
+	bool wOk = Clipboard.writeTextNamed(board, "btrc-native-clip").error == "";
+	string? rVal = null;
+	Clipboard.readTextNamed(board, (text) => { rVal = text; });
 	Clipboard.clearNamed(board);
-	string? afterClear = Clipboard.readTextNamed(board);
+	string? afterClear = "not read";
+	Clipboard.readTextNamed(board, (text) => { afterClear = text; });
 	bool clipOk = wOk && rVal == "btrc-native-clip" && afterClear == null;
 
 	// Menu, with a line between two sections and a command that can't run, a second Menu, and MenuBar with a menu in a menu.
@@ -753,7 +756,8 @@ void main() {
 		try {
 			bar.install();
 			bool trigSubParent = bar.triggerItem("Export");
-			bool barOk = bar.menuCount == 1 && bar.triggerItem("doc.new") && bar.triggerItem("doc.export") && !bar.triggerItem("doc.locked");
+			// "File" of the app, and "Edit".
+			bool barOk = bar.menuCount == 2 && bar.triggerItem("doc.new") && bar.triggerItem("doc.export") && !bar.triggerItem("doc.locked");
 
 			Menu ctx = Menu("Ctx", [exported], cmds);
 			try {
@@ -769,7 +773,7 @@ void main() {
 			cmds.action("doc.export", "Export PNG", () => { subCount += 1; });
 			cmds.action("doc.share", "Share PNG", () => { shared = true; }, menu = "File/Export");
 			bool replaced = !bar.triggerItem("doc.export") && bar.triggerItem("doc.share") && fileMenu.triggerItem("doc.export");
-			menuOk = menuOk && replaced && shared && bar.menuCount == 1 && subCount == 4;
+			menuOk = menuOk && replaced && shared && bar.menuCount == 2 && subCount == 4;
 		} finally {
 			bar.close();
 		}
@@ -803,9 +807,9 @@ void main() {
 	Vector<string> exts = [".png", "raw"];
 	FilePickerOptions openOpts = FilePickerOptions("Choose Photos", true, true, true, exts);
 	bool extNormalized = openOpts.allowedExtensions.length == 2 && openOpts.allowedExtensions[0] == "png";
-	FilePickerResult openRes = FilePicker.probeOpenPanel(openOpts);
+	AppKitPanel openRes = AppKitPanels.toOpen(openOpts);
 	FilePickerOptions saveOpts = FilePickerOptions("Export Image", true, false, false, exts, "render.png");
-	FilePickerResult saveRes = FilePicker.probeSavePanel(saveOpts);
+	AppKitPanel saveRes = AppKitPanels.toSave(saveOpts);
 	bool rejBadName = false;
 	bool rejBadDir = false;
 	bool rejBadExt = false;
@@ -814,8 +818,8 @@ void main() {
 	try { FilePickerOptions("T", true, false, false, null, "", "/tmp/../etc"); } catch (InvalidArgumentError _e) { rejBadDir = true; }
 	Vector<string> badExts = ["*.png"];
 	try { FilePickerOptions("T", true, false, false, badExts); } catch (InvalidArgumentError _e) { rejBadExt = true; }
-	try { FilePicker.probeOpenPanel(FilePickerOptions("T", false, false)); } catch (InvalidArgumentError _e) { rejNoChoice = true; }
-	bool pickerOk = extNormalized && openRes.accepted && openRes.firstPath == "Choose Photos" && saveRes.accepted && saveRes.firstPath == "render.png" && rejBadName && rejBadDir && rejBadExt && rejNoChoice;
+	try { AppKitPanels.toOpen(FilePickerOptions("T", false, false)); } catch (InvalidArgumentError _e) { rejNoChoice = true; }
+	bool pickerOk = extNormalized && openRes.isRight && openRes.title == "Choose Photos" && saveRes.isRight && saveRes.fileName == "render.png" && rejBadName && rejBadDir && rejBadExt && rejNoChoice;
 
 	Console.print(f"{clipOk}:{menuOk}:{trayOk}:{pickerOk}");
 }
@@ -852,7 +856,7 @@ void main() {
         cross_code = """
 import Library.Commands.{Command, Commands};
 import Library.Core.Collections.Handle;
-import Library.Core.Reactive.{State, StateList};
+import Library.Core.Reactive.{Background, State, StateList};
 import Library.Image.Image;
 import Library.UI.BitmapFont;
 import Library.Core.Math.Curve;
@@ -884,7 +888,7 @@ void main() {
 	}
 
 	Clipboard.writeText("x");
-	string? _txt = Clipboard.readText();
+	Clipboard.readText((_text) => {});
 	Clipboard.clear();
 
 	Commands cmds = Commands();
@@ -902,8 +906,7 @@ void main() {
 	}
 
 	FilePickerOptions opts = FilePickerOptions("Open");
-	FilePickerResult _o = FilePicker.probeOpenPanel(opts);
-	FilePickerResult _s = FilePicker.probeSavePanel(opts);
+	Run _asked = FilePicker.open(opts, (_picked) => {});
 
 	UISession ses = UISession.headless(128, 96, 120.0, ThemeMode.Dark, 1.0);
 	try {

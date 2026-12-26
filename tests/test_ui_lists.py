@@ -489,7 +489,7 @@ string topRow(UISession session, View list) {
 	Handle<View> first = Handle();
 	f64 top = 1000000.0;
 	for node in session.inspectTree() {
-		if (node.parentHandle == list.handle && node.visible && node.frame.y > -20.0 && node.frame.y < top) {
+		if (node.parentHandle == list.handle && node.visible && node.frame.bottom > 0.0 && node.frame.y < top) {
 			top = node.frame.y;
 			first = node.handle;
 		}
@@ -564,8 +564,13 @@ void fitted(bool onThreads) {
 		session.sync();
 		session.dispatchEvent(UISyntheticEvent.Scroll(rows.handle, 0.0, 100007.0 * 20.0));
 		session.sync();
+		// Up to a row that all of the filters keep, and that begins above the view.
+		for (i64 i = 0; i < 20 && !topRow(session, rows).startsWith("Song 100002"); i += 1) {
+			session.dispatchEvent(UISyntheticEvent.Scroll(rows.handle, 0.0, -10.0));
+			session.sync();
+		}
 		string first = topRow(session, rows);
-		bool isRight = true;
+		bool isRight = !first.endsWith(" at 0");
 		for wanted in ["02", "2", "", "02", ""] {
 			end.value = wanted;
 			session.sync();
@@ -576,14 +581,14 @@ void fitted(bool onThreads) {
 			}
 			isRight = isRight && isTight(session, rows) && topRow(session, rows) == first;
 		}
-		Console.print(f"rows of different heights: {first.replace("\\n", ", ")}, stays and has no gaps {isRight}");
+		Console.print(f"rows of different heights: {first.replace("\\n", ", ").split(" at ")[0]}, stays and has no gaps {isRight}");
 	} finally { session.close(); }
 }
 
 /// The first row that is seen goes, and the next one that fits is found long after some above it.
 void waiting(ItemLayout layout) {
 	StateList<string> list = StateList<string>();
-	for (i64 i = 0; i < 4000; i += 1) { list.add(i >= 1980 && i < 2000 || i >= 3990 ? f"Song {i}!" : f"Song {i}"); }
+	for (i64 i = 0; i < 4000; i += 1) { list.add(i >= 1980 && i < 2000 || i >= 3980 ? f"Song {i}!" : f"Song {i}"); }
 	State<string> end = State("");
 	Filtered<string> some = list.filteredBy(() => {
 		string wanted = end.value;
@@ -606,7 +611,7 @@ void waiting(ItemLayout layout) {
 		bool isStill = true;
 		while (some.isRunning) {
 			string seen = topRow(session, rows);
-			isStill = isStill && (seen == "none" || seen == "Song 3990! at 0");
+			isStill = isStill && (seen == "none" || seen == "Song 3980! at 0");
 			MainThread.waitForValues(10000000);
 			session.sync();
 		}
@@ -614,9 +619,47 @@ void waiting(ItemLayout layout) {
 	} finally { session.close(); }
 }
 
+/// A new filter comes while the view is at the end, and in the same frame a person scrolls to the start or to the middle. One step of the
+/// filter takes longer than a frame, so the rows there are still those of the last filter when the view gets there.
+void jumping(ItemLayout layout, f64 distance) {
+	StateList<string> list = named(4000);
+	State<string> end = State("");
+	Filtered<string> some = list.filtered((song) => {
+		i64 until = Clock.monotonicNanos() + (end.value == "" ? 0 : 5000);
+		while (Clock.monotonicNanos() < until) {}
+		return song.endsWith(end.value);
+	});
+	UISession session = UISession.headless(200, 200, 120.0);
+	try {
+		View rows = UI.items<string>(some, (song) => UI.row([UI.label(song.value)]), layout);
+		UI.window("Songs", 200, 200).body(rows).mount(session.host);
+		i64 _all = some.length;
+		session.sync();
+		bool isRight = true;
+		for digit in ["3", "8", "5"] {
+			session.dispatchEvent(UISyntheticEvent.Scroll(rows.handle, 0.0, 100000.0));
+			end.value = digit;
+			session.dispatchEvent(UISyntheticEvent.Scroll(rows.handle, 0.0, distance));
+			for (i64 frame = 0; frame == 0 || some.isRunning; frame += 1) {
+				for node in session.inspectTree() {
+					if (node.parentHandle == rows.handle && node.visible && node.frame.bottom > 0.0 && node.frame.y < 200.0) {
+						isRight = isRight && songIn(session, node.handle).endsWith(digit);
+					}
+				}
+				MainThread.waitForValues(10000000);
+				session.sync();
+			}
+		}
+		Console.print(f"a jump with a new filter: only its rows {isRight}, and in the end {topRow(session, rows)}");
+	} finally { session.close(); }
+}
+
 void main() {
 	fitted(false);
 	fitted(true);
+	jumping(ItemLayout.Rows(20.0), -100000.0);
+	jumping(ItemLayout.Rows(20.0), -30000.0);
+	jumping(ItemLayout.FittedRows(20.0), -100000.0);
 	waiting(ItemLayout.Rows(20.0));
 	waiting(ItemLayout.FittedRows(20.0));
 	for onThreads in [false, true] {
@@ -725,8 +768,9 @@ class Lists(test_stdlib_ui.UiProgram):
             "'0007' ran on true: 1 bar, as before true; 1 first row; then 180 of 380, Song 100007 at 0; Song 100007 has the focus true",
             "'' ran on true: 1 bar, as before false; 1 first row; then 2000140 of 4000000, Song 100007 at 0; Song 100007 has the focus true",
             "from 2000140 of 4000000, Song 100007 at 0 to 2000180 of 4000000, Song 100027 at 0, runs true"]
-        self.assertEqual(self._run_ui_prog(BAR), ["rows of different heights: Song 100002, by two people 100002 at -8, stays and has no gaps true"] * 2 + [
-            "the next row is far below: Song 3990! at 0, and no other was there before true"] * 2 + half * 2)
+        self.assertEqual(self._run_ui_prog(BAR), ["rows of different heights: Song 100002, by two people 100002, stays and has no gaps true"] * 2 + [
+            "a jump with a new filter: only its rows true, and in the end Song 5 at 0"] * 3 + [
+            "the next row is far below: Song 3980! at 0, and no other was there before true"] * 2 + half * 2)
 
 
 if __name__ == "__main__":

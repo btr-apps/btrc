@@ -1,8 +1,12 @@
-//! TextMeasurer: how much room the text of a label needs, which only the backend knows that shows it.
+//! TextMeasurer: how much room a text and a control need, which only the backend knows that shows them.
 
 import Library.Core.Collections.Handle;
+import Library.Geometry.Rect;
 import Library.UI.ControlCatalog;
+import Library.UI.IconCatalog;
 import Library.UI.Layout.TextLines;
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.ViewTree;
 import Library.UI.View.View;
 
 /// How wide a column of the drawn font is, and how far its lines are apart, for a font size of 1.
@@ -10,71 +14,84 @@ const f64 DRAWN_COLUMN = 0.62;
 const f64 DRAWN_LINE = 1.35;
 /// A width that ends in a rounding error still has its last column.
 const f64 COLUMN_EPS = 1e-6;
+/// The room of an icon beside the title of a button.
+const f64 ICON_ROOM = 22.0;
 
-/// How large the text of a label is.
+/// How large the text of a label is. Unless the app gives it another size, a label is just as large, up to the next whole pixel: its
+/// text begins at the left edge of its place and fills the height. A system whose label leaves some room around the text gives it a
+/// frame that is larger by that, so that texts, lines and controls stand exactly below each other.
 public struct TextExtent {
 	/// The widest line, when only the breaks count that the text has itself.
 	public const f64 width;
 	/// How many lines these are.
 	public const i64 lines;
 	public const f64 lineHeight;
-}
+	/// The room that the system leaves between two lines, beside their own height. It's less than 0 where they overlap a little, as the
+	/// very large texts of an iPhone do.
+	public const f64 leading = 0.0;
 
-/// How large a control of a system likes to be.
-public struct ControlExtent {
-	/// The least width and height. A control that shows no text of its own, such as a slider or a field, has exactly these.
-	public const f64 width;
-	public const f64 height;
-	/// How much room it adds to its text, left and right together, and above and below together.
-	public const f64 across;
-	public const f64 down;
-
-	public ControlExtent(f64 width, f64 height, f64 across = 0.0, f64 down = 0.0) {
-		self.width = width;
-		self.height = height;
-		self.across = across;
-		self.down = down;
+	/// How high `count` lines of it are.
+	@inline @realtime public f64 heightOf(i64 count) {
+		return f64(count) * self.lineHeight + f64(Math.max(0, count - 1)) * self.leading;
 	}
 }
 
-/// How large the controls are on a Mac, and those that we draw.
-@ui public ControlExtent desktopControlExtent(ControlKind kind) {
+/// How large `control` is on a Mac and in a window that we draw, whose texts are as large as `measure` says.
+@ui public Size desktopControlSize(ViewTree tree, Handle<View> control, @ui Function<TextExtent(string, TextFont)> measure) {
+	ControlKind kind = tree.kindOf(control);
+	TextFont font = tree.fontOf(control);
 	switch (kind) {
 		case ControlKind.Button:
-			return ControlExtent(64.0, 28.0, 24.0, 10.0);
-		case ControlKind.TextField:
-			return ControlExtent(180.0, 28.0);
-		case ControlKind.SearchField:
-			return ControlExtent(180.0, 28.0);
+			string title = tree.titleOf(control);
+			TextExtent text = measure(title.isEmpty ? tree.textOf(control) : title, font);
+			f64 icon = tree.iconOf(control) != IconKind.None ? ICON_ROOM : 0.0;
+			return Size(Math.max(64.0, text.width + icon + 24.0), Math.max(28.0, text.heightOf(text.lines) + 10.0));
+		case ControlKind.TextField, ControlKind.SearchField:
+			return Size(180.0, 28.0);
 		case ControlKind.Slider:
-			return ControlExtent(140.0, 24.0);
+			return Size(140.0, 24.0);
 		case ControlKind.Switch:
-			return ControlExtent(44.0, 24.0);
-		case ControlKind.Picker:
-			return ControlExtent(140.0, 28.0);
-		case ControlKind.SegmentedControl:
-			return ControlExtent(140.0, 28.0);
-		case ControlKind.ProgressIndicator:
-			return ControlExtent(140.0, 14.0);
-		case ControlKind.LevelIndicator:
-			return ControlExtent(140.0, 14.0);
+			return Size(44.0, 24.0);
+		case ControlKind.Disclosure:
+			return Size(16.0, 16.0);
+		case ControlKind.Picker, ControlKind.SegmentedControl:
+			f64 widest = 0.0;
+			i64 options = 0;
+			for option in tree.optionsOf(control) {
+				widest = Math.max(widest, measure(option, font).width);
+				options += 1;
+			}
+			// A picker shows one option beside its arrows, and a segmented control all of them, equally wide.
+			return Size(Math.max(80.0, kind == ControlKind.Picker ? widest + 44.0 : f64(options) * (widest + 24.0)), 28.0);
+		case ControlKind.ProgressIndicator, ControlKind.LevelIndicator:
+			return Size(140.0, 14.0);
 		default:
-			return ControlExtent(80.0, 28.0);
+			return Size(80.0, 28.0);
 	}
 }
 
-/// Measures texts and controls as a backend shows them. The layout asks once when the text of a label or its font changes, and once
-/// for each width that is too small for it. `fontSize` is that of the app. A system on which a person has chosen larger text, as with
-/// Dynamic Type, shows and measures it larger, and calls `session.measureAgain()` after a change.
+/// Measures texts and controls as a backend shows them. The layout keeps every answer, so a frame in which nothing gets another text or
+/// font asks nothing.
+///
+/// A font with a role is the system's own, in the size that the person has chosen, as with Dynamic Type. One of the app's own is
+/// shown and measured `textScale` times as large. After a change of either, the backend calls `session.measureAgain()`.
 public interface ITextMeasurer {
-	/// How large a control of this kind likes to be with text of that size. The layout keeps the last answer for each kind.
-	@ui ControlExtent sizeOfControl(ControlKind kind, f64 fontSize);
+	/// How much larger the person has the texts than usual: 1 where nothing was chosen, or where the system has no such choice. A
+	/// width that the app gives to a view with a text grows with it.
+	@ui f64 textScale { get; }
+
+	/// How large `control` likes to be with what it shows: its title, its icon, its options and its font. Asked once for each, and
+	/// again after one of these has changed, but not for a text that a person types. Never asked for a label.
+	///
+	/// `updateProps` has run for all that is new in the frame, and all the questions of a frame come after that, one after the other.
+	/// So a backend can ask its own view, and one for which that is expensive measures all new controls at the first question.
+	@ui Size sizeOfControl(ViewTree tree, Handle<View> control);
 
 	/// Takes the text of `label`, and measures it.
-	@ui TextExtent measure(Handle<View> label, string text, f64 fontSize);
+	@ui TextExtent measure(Handle<View> label, string text, TextFont font);
 
 	/// How many lines the text of `label` has that was measured last, when none is wider than `width`, which is more than 0.
-	@ui i64 countLines(Handle<View> label, string text, f64 fontSize, f64 width);
+	@ui i64 countLines(Handle<View> label, string text, TextFont font, f64 width);
 }
 
 /// How many columns of the drawn font fit into `width`.
@@ -100,15 +117,17 @@ public interface ITextMeasurer {
 public class DrawnTextMeasurer implements ITextMeasurer {
 	public DrawnTextMeasurer() {}
 
-	@ui public ControlExtent sizeOfControl(ControlKind kind, f64 _fontSize) {
-		return desktopControlExtent(kind);
+	@ui public f64 textScale { get => 1.0; }
+
+	@ui public Size sizeOfControl(ViewTree tree, Handle<View> control) {
+		return desktopControlSize(tree, control, (text, font) => drawnTextExtent(text, font.size));
 	}
 
-	@ui public TextExtent measure(Handle<View> _label, string text, f64 fontSize) {
-		return drawnTextExtent(text, fontSize);
+	@ui public TextExtent measure(Handle<View> _label, string text, TextFont font) {
+		return drawnTextExtent(text, font.size);
 	}
 
-	@ui public i64 countLines(Handle<View> _label, string text, f64 fontSize, f64 width) {
-		return countTextLines(text, drawnColumns(width, fontSize));
+	@ui public i64 countLines(Handle<View> _label, string text, TextFont font, f64 width) {
+		return countTextLines(text, drawnColumns(width, font.size));
 	}
 }
