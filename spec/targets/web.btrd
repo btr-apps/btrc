@@ -133,6 +133,13 @@ helper idleWorkers;
 @include("stdatomic.h", "stdbool.h", "stddef.h", "stdint.h", "stdlib.h")
 helper threadRun;
 
+// Where there is one thread, none can reach what another one has. So what a callback of the browser leads to, which is the whole window,
+// isn't shared: its counts need no atomic operation, and a text that nobody has any more is written in place.
+@emit("btrc__into__",
+	helpers = "static inline void *btrc__into__(const void *owner__, void *value__) {{\n#if defined(__wasm_atomics__)\n\tif (owner__ != NULL && value__ != NULL && {helper.isShared}(owner__) && !{helper.isShared}(value__)) {{\n\t\t{helper.share}(value__, NULL);\n\t}}\n#else\n\t(void)owner__;\n#endif\n\treturn value__;\n}}")
+@include("stddef.h")
+helper into;
+
 @emit("btrc__cpu_count__()",
 	helpers = "#if defined(__wasm_atomics__)\n__attribute__((import_module(\"btrc\"), import_name(\"processors\")))\nextern int32_t btrc__web_processors__(void);\n#endif\n\nstatic inline int64_t btrc__cpu_count__(void) {{\n#if defined(__wasm_atomics__)\n\treturn btrc__web_processors__();\n#else\n\treturn 1;\n#endif\n}}")
 @include("stdint.h")

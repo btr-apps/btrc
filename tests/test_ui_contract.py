@@ -249,6 +249,7 @@ void main() {
 """
 
 PROPERTIES = re.findall(r"PROP_BIT_\w+(?= = )", (test_stdlib_ui.UI_STDLIB / "ControlCatalog.btrc").read_text())
+ICONS = re.findall(r'case IconKind\.(\w+):\s+return IconNames\(.*"([^"]*)"\);', (test_stdlib_ui.UI_STDLIB / "IconCatalog.btrc").read_text())
 
 # A backend that keeps which properties it was told of.
 RENEWED = HEAD + """
@@ -436,6 +437,15 @@ class Contract(test_stdlib_ui.UiProgram):
             "tool 16 4 33 20, padded 0 28 800 66, own 0 100 800 25, sheet 300 164 200 300 false", "open false",
             "window 0, dimming 0, dialog 30, list 0, row 4, column 0, button 6",
             "a button with IconKind.Play, then IconKind.Pause, Play"])
+
+    def test_a_circle_in_an_icon_is_whole(self):
+        """One arc of a path is at most a half here, so a part that begins with an arc has as many as it takes to come back to its start."""
+        self.assertGreater(len(ICONS), 20)
+        circles = [(name, part) for name, path in ICONS for part in path.split("M") if re.match(r"[\d.]+ [\d.]+a", part)]
+        self.assertEqual([name for name, _part in circles], ["None", "Record", "Search", "Settings", "Info"])
+        for name, part in circles:
+            arcs = [[float(number) for number in re.findall(r"-?[\d.]+", arc)] for arc in part.split("a")[1:]]
+            self.assertEqual((sum(arc[5] for arc in arcs), sum(arc[6] for arc in arcs)), (0.0, 0.0), f"{name}: {part}")
 
 
 if __name__ == "__main__":

@@ -1,0 +1,223 @@
+//! WebFiles: the files that a person gives a page, and those that the page gives back as downloads.
+
+import Library.Core.Concurrency.{BlockingQueue, MainQueue, MainReceivers};
+import Library.Core.Reactive.Background;
+import Library.UI.Backends.DomControls;
+import Library.UI.RawDom;
+import Library.UI.Services.{FilePicker, PickedFile, WebPromise};
+
+/// How many bytes of a file are in the program's memory at once.
+const f64 PART_OF_FILE = 1048576.0;
+
+/// The content of a file that a person has chosen in the browser.
+class WebFile implements IPickedContent {
+	private const Blob bytes;
+
+	WebFile(Blob bytes) {
+		self.bytes = bytes;
+	}
+
+	public Run read(i64 offset, i64? length, @send Function<void(const MemoryRange<u8>)> take, @ui Function<void()> done) {
+		Run run = Run();
+		Blob bytes = self.bytes;
+		f64 size = Blob_size(bytes);
+		f64 from = f64(offset);
+		f64 end = length == null ? size : Math.min(size, from + f64(length));
+		BlockingQueue<PartTaker> taker = BlockingQueue<PartTaker>();
+		Run.start<bool>(() => {
+			taker.tryPush(PartTaker(take));
+			return true;
+		}, (_isReady) => {
+			readPart(bytes, from, end, taker, run, done);
+		});
+		return run;
+	}
+
+	/// A page can't change a file that is there. What it writes is a download.
+	public Run write(@send Function<const MemoryRange<u8>?()> _next, @ui Function<void()> _done) {
+		Run run = Run();
+		run.end("a browser doesn't let a page write into a file that a person has opened");
+		return run;
+	}
+
+	public string? keep() {
+		return null;
+	}
+}
+
+/// A part of a file to write, or null after the last one, and the function that gives the next.
+class GivenPart {
+	const MemoryRange<u8>? part;
+	const @send Function<const MemoryRange<u8>?()> next;
+
+	GivenPart(const MemoryRange<u8>? part, @send Function<const MemoryRange<u8>?()> next) {
+		self.part = part;
+		self.next = next;
+	}
+}
+
+/// The function that takes the parts of a file. Only the jobs have it, one after the other.
+class PartTaker {
+	const @send Function<void(const MemoryRange<u8>)> take;
+
+	PartTaker(@send Function<void(const MemoryRange<u8>)> take) {
+		self.take = take;
+	}
+}
+
+/// Gives the function in `taker` the bytes from `at` to `end`, one part after the other, and then ends `run`. The function works in a
+/// job, as on every system, and waits in `taker` for the next part.
+void readPart(Blob bytes, f64 at, f64 end, BlockingQueue<PartTaker> taker, Run run, @ui Function<void()> done) {
+	if (run.isDone) {
+		return;
+	}
+	if (at >= end) {
+		run.end(run.use(done));
+		return;
+	}
+	f64 next = Math.min(end, at + PART_OF_FILE);
+	await(Blob_arrayBuffer(Blob_slice(bytes, at, next)), (part, error) => {
+		if (part == null || error != "") {
+			run.end(error);
+			return;
+		}
+		const MemoryRange<u8> got = Result_valueOf(part).toBytes();
+		Run.start<bool>(() => {
+			PartTaker? taking = taker.tryPop();
+			if (taking != null) {
+				taking.take(got);
+				taker.tryPush(taking);
+			}
+			return true;
+		}, (_isTaken) => {
+			readPart(bytes, next, end, taker, run, done);
+		}).whenDone((taken) => {
+			if (taken.error != "") {
+				run.end(taken.error, taken.isCanceled);
+			}
+		});
+	});
+}
+
+/// A file that the browser downloads each time when it's written.
+class WebDownload implements IPickedContent {
+	private const string name;
+	/// What was written last.
+	private Blob? bytes = null;
+	/// The address of the last download, which has the bytes until there is another one.
+	private string address = "";
+
+	WebDownload(string name) {
+		self.name = name;
+	}
+
+	public Run read(i64 offset, i64? length, @send Function<void(const MemoryRange<u8>)> take, @ui Function<void()> done) {
+		Blob? bytes = self.bytes;
+		if (bytes == null) {
+			Run none = Run();
+			none.end("nothing was written yet");
+			return none;
+		}
+		return WebFile(bytes).read(offset, length, take, done);
+	}
+
+	public Run write(@send Function<const MemoryRange<u8>?()> next, @ui Function<void()> done) {
+		Run run = Run();
+		self.addPart(Array_constructor(), next, run, done);
+		return run;
+	}
+
+	/// Asks `next` for a part in a job and adds it to `parts`, until there is none. Then the browser downloads them.
+	private void addPart(Array parts, @send Function<const MemoryRange<u8>?()> next, Run run, @ui Function<void()> done) {
+		WebDownload file = self;
+		Run.start<GivenPart>(() => {
+			const MemoryRange<u8>? part = next();
+			return GivenPart(part == null ? null : part.clone(), next);
+		}, (given) => {
+			const MemoryRange<u8>? part = given.part;
+			if (part != null) {
+				// A `Blob` is in the browser's memory, not in the program's.
+				Array_push(parts, Blob_constructor(Array_of(part.clone())));
+				file.addPart(parts, given.next, run, done);
+				return;
+			}
+			Blob all = Blob_constructor(parts);
+			file.bytes = all;
+			file.download(all);
+			run.end(run.use(done));
+		}).whenDone((asked) => {
+			if (asked.error != "") {
+				run.end(asked.error, asked.isCanceled);
+			}
+		});
+	}
+
+	private void download(Blob all) {
+		if (!self.address.isEmpty) {
+			URL_revokeObjectURL(self.address);
+		}
+		self.address = URL_createObjectURL(all);
+		Element link = makeElement("a");
+		HTMLAnchorElement_setHref(link, self.address);
+		HTMLAnchorElement_setDownload(link, self.name);
+		HTMLElement_click(link);
+	}
+
+	public string? keep() {
+		return null;
+	}
+}
+
+/// The browser's question which files to open, which stays until the person has answered.
+class FileQuestion implements IKeptByProgram {
+	private const Element input = makeElement("input");
+	private const OnEvent answered;
+
+	FileQuestion(FilePickerOptions options, @ui Function<void(Vector<PickedFile>)> answer) {
+		self.answered = OnEvent((_event) => {
+			FileQuestion? asked = @weak(self);
+			try {
+				if (asked != null) {
+					answer(asked.files());
+				}
+			} catch (IError thrown) {
+				tellConsole(thrown);
+			}
+			try {
+				asked?.end();
+			} catch (IError ignored) {}
+		});
+		HTMLInputElement_setType(self.input, "file");
+		HTMLInputElement_setMultiple(self.input, options.allowsMultipleSelection);
+		Vector<string> endings = [];
+		for extension in options.allowedExtensions {
+			endings.push("." + extension);
+		}
+		HTMLInputElement_setAccept(self.input, string.join(endings, ","));
+		for type in ["change", "cancel"] {
+			listen(self.answered, self.input, type, false);
+		}
+	}
+
+	void ask() {
+		MainThread.keep(self);
+		HTMLElement_click(self.input);
+	}
+
+	private Vector<PickedFile> files() {
+		Vector<PickedFile> found = [];
+		FileList? chosen = HTMLInputElement_files(self.input);
+		for (u32 i = 0; chosen != null && i < FileList_length(chosen); i += 1) {
+			Blob? file = FileList_item(chosen, i);
+			if (file != null) {
+				found.push(PickedFile(Blob_name(file) || "", WebFile(file), i64(Blob_size(file))));
+			}
+		}
+		return found;
+	}
+
+	private void end() {
+		self.answered.close();
+		MainThread.letGo(self);
+	}
+}
