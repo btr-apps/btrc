@@ -533,6 +533,13 @@ class TestNothingIsLeftBehind(LimitsTestCase):
             found[operation] = kept(runs, self.public(program, operation, own[-1]))
         self.assertEqual({operation: each for operation, each in found.items() if each}, {})
 
+    def test_the_address_sanitizer_finds_nothing(self) -> None:
+        secrets, program = self.secrets(), self.program("cc", "-O1 -fsanitize=address")
+        for operation in OPERATIONS:
+            secret = secrets.get(operation.split()[0], secrets[""])[0]
+            ran = subprocess.run([program, operation, str(len(secret)), "show"], input=secret.hex().encode(), capture_output=True, timeout=KILL_AFTER, env={"ASAN_OPTIONS": "detect_leaks=0"})
+            self.assertEqual((ran.stderr.decode(), ran.returncode), ("", 0), operation)
+
 
 if __name__ == "__main__":
     unittest.main()
