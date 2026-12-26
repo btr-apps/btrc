@@ -477,9 +477,10 @@ class BindingGeneratorTests(unittest.TestCase):
                         "WeirdSal", "BadSalArr", "UpdateInOut", "RegCb", "BadWinArr", "BadWinMulti"):
             with self.assertRaises(bind_classify.BindingError):
                 self._classify_emit("windows", rw.unit, [bad_sal], [("win.h", True)])
-        with self.assertRaises(bind_classify.BindingError):
-            self._classify_emit("windows", rw.unit, ["CreateFileW"], [("win.h", True)],
-                                {"CreateFileW": {"parameters": {"lpFileName": "text"}}})
+        _, wide = self._classify_emit("windows", rw.unit, ["CreateFileW"], [("win.h", True)],
+                                      {"CreateFileW": {"parameters": {"lpFileName": "text"}}})
+        self.assertIn("CreateFileW(string lpFileName, u32 dwDesiredAccess)", wide)
+        self.assertIn(".utf16In(", wide)
         with self.assertRaises(bind_classify.BindingError):
             self._classify_emit("windows", rw.unit, ["UseHwnd"], [("win.h", True)],
                                 {"UseHwnd": {"parameters": {"w": "consumed"}}})
