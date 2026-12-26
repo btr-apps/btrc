@@ -3,7 +3,7 @@
 import Library.Core.Math;
 import Library.Core.MemoryRange;
 import Library.Game.Tilemap;
-import Library.Geometry.{Bounds, Quaternion, Transform, Vectors};
+import Library.Geometry.{Bounds, Quaternion, Transform};
 import Library.Geometry.{Camera2D, Camera3D, Frustum};
 import Library.Testing.Test;
 

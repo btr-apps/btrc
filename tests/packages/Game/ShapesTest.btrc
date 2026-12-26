@@ -1,7 +1,7 @@
 //! Moved from test_game_scene.Shapes.
 
 import Library.Geometry.{Bounds, Camera2D};
-import Library.Geometry.{Bounds, Quaternion, Transform, Vectors};
+import Library.Geometry.{Bounds, Quaternion, Transform};
 import Library.Testing.Test;
 
 const f64 INFINITE = 1.0e300 * 1.0e300;

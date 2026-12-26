@@ -24,7 +24,7 @@ import Library.Game.SpatialHash2D;
 import Library.Game.Tilemap;
 import Library.Geometry.Camera3D;
 import Library.Geometry.{Bounds, Camera3D, PanZoom, Point, Quaternion, Rect, Spline, Transform};
-import Library.Geometry.{Bounds, Quaternion, Transform, Vectors};
+import Library.Geometry.{Bounds, Quaternion, Transform};
 import Library.Geometry.{Camera2D, Camera3D, Frustum};
 import Library.Hardware.Gamepad;
 import Library.Hardware.GamepadTables;
@@ -108,7 +108,7 @@ import Library.Testing.Test;
 	ovCam.position = f32x2(3.0e38, 0.0);
 	bool panOvErr = false;
 	try { ovCam.pan(f32x2(3.0e38, 0.0)); } catch (InvalidArgumentError e) { panOvErr = true; }
-	bool c2Ok = clampOk && c2SetterErrs && panOvErr && isFiniteVec2(ovCam.position)
+	bool c2Ok = clampOk && c2SetterErrs && panOvErr && Math.isFiniteVec2(ovCam.position)
 		&& Math.abs(f64(backWorld.x - sampleWorld.x)) < 1e-3
 		&& Math.abs(f64(backWorld.y - sampleWorld.y)) < 1e-3;
 

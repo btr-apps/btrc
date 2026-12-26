@@ -20,7 +20,7 @@ import Library.Game.Scene;
 import Library.Game.SceneRenderer;
 import Library.Geometry.Camera3D;
 import Library.Geometry.{Bounds, Camera2D};
-import Library.Geometry.{Bounds, Quaternion, Transform, Vectors};
+import Library.Geometry.{Bounds, Quaternion, Transform};
 import Library.Geometry.{Camera2D, Camera3D, Frustum};
 import Library.Testing.Test;
 

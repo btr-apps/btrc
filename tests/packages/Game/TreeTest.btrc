@@ -3,7 +3,6 @@
 import Library.Core.Collections.Handle;
 import Library.Game.ComponentStore;
 import Library.Game.Scene;
-import Library.Geometry.Vectors;
 import Library.Testing.Test;
 
 /// What `work` throws, or nothing.
