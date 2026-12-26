@@ -1,0 +1,87 @@
+//! What tests/test_audio_phones.py runs on each phone: silence through the phone's own devices.
+
+import Library.Audio.{SampleFormat, WAVCodec};
+import Library.Audio.Devices.{AudioBlock, AudioDevice, AudioEngine, AudioPlayer, AudioStream, AudioStreamControls, AudioStreamStatus};
+import Library.Core.Concurrency.{Atomic, MainQueue};
+import Library.Core.Time.Clock;
+import Library.System.File;
+
+/// Counts the frames that a device takes, and plays silence.
+class Silent implements IAudioCallback {
+	const Atomic<i64> frames;
+
+	Silent(Atomic<i64> frames) { self.frames = frames; }
+
+	@dsp public void process(AudioBlock block) {
+		self.frames.add(block.frames);
+	}
+}
+
+/// Waits like a window does, until `isSo`, and says how long that took.
+void until(string what, Function<bool()> isSo, Function<string()> state) {
+	i64 from = Clock.monotonicNanos();
+	while (!isSo()) {
+		if (Clock.monotonicNanos() - from > 15000000000) {
+			throw StateError(f"it never came: {what}: {state()}");
+		}
+		MainThread.waitForValues(4000000);
+	}
+	Console.print(f"{what} ({(Clock.monotonicNanos() - from) / 1000000} ms)");
+}
+
+string wordsOf(AudioStreamStatus status) {
+	return f"{status.state} on '{status.outputName}', {status.sampleRate} Hz, {status.blockFrames} frames, {Math.round(status.delay * 10000.0) / 10.0} ms, {status.gaps} gaps, '{status.conversions}' '{status.failure}'";
+}
+
+@ui AudioPlayer playing(AudioEngine audio) {
+	AudioPlayer player = audio.openFile("silence.wav");
+	player.play();
+	return player;
+}
+
+@ui void drop(Vector<AudioPlayer> players) { players.clear(); }
+
+void main() {
+	File.writeBytes("silence.wav", WAVCodec.encode(WAVAudio(44100, SampleFormat.I16, [MemoryRange.allocate<f32>(44100 * 5)])));
+	AudioEngine audio = AudioEngine();
+	i64 _none = audio.outputs.length;
+	until("the devices", () => audio.outputs.length > 0, () => "");
+	for device in audio.outputs {
+		Console.print(f"device '{device.id}' '{device.name}', {device.outputs.count} channels, {device.outputs.sampleRate} Hz, {device.outputs.bufferFrames} frames");
+	}
+
+	// A synth at the device's own rate, and one at another.
+	for (i64 round = 0; round < 2; round += 1) {
+		Atomic<i64> frames = Atomic<i64>(0);
+		AudioStreamControls synth = audio.open(AudioStreamConfig(AudioEndpoint(), sampleRate = round == 0 ? 0.0 : 32000.0, leastDelay = true), Silent(frames));
+		synth.start();
+		until("a second of a synth", () => synth.state == AudioStreamState.Running && f64(frames.get()) > synth.status.sampleRate, () => wordsOf(synth.status));
+		Console.print(wordsOf(synth.status));
+		synth.stop();
+		until("a stop", () => synth.state == AudioStreamState.Stopped, () => wordsOf(synth.status));
+		i64 stopped = frames.get();
+		synth.start();
+		until("another start", () => frames.get() > stopped + 4800, () => wordsOf(synth.status));
+		synth.close();
+	}
+
+	i64 ends = 0;
+	AudioPlayer player = audio.openFile("silence.wav", whenEnded = () => { ends += 1; });
+	player.play();
+	Function<string()> state = () => f"{player.seconds.value} s, {player.failure}, {wordsOf(player.sound.status)}";
+	until("a second of a file", () => player.seconds.value > 1.0, state);
+	player.seconds.value = 3.0;
+	until("half a second after a jump", () => player.seconds.value > 3.5, state);
+	until("its end", () => player.isEnded, state);
+	Console.print(f"ended {ends} times at {player.seconds.value} s, {player.gaps} gaps, '{player.failure}'");
+
+	Vector<AudioPlayer> players = [];
+	for (i64 i = 0; i < 10; i += 1) {
+		players.push(playing(audio));
+	}
+	until("ten players", () => players.filter((each) => each.seconds.value > 0.05).length == 10, () => players[9].failure);
+	drop(players);
+	player.play();
+	until("the first one again", () => player.seconds.value > 0.1 && player.seconds.value < 3.0, state);
+	Console.print("main returns while it plays");
+}

@@ -547,7 +547,7 @@ void main() {
 """, UI), ["in one popover: sibling_overlap", "in one dialog: sibling_overlap", "in two: passes"])
 
     def test_text_that_a_control_cuts_off_fails(self):
-        self.assertEqual(self.lines(AUDIT + """import Library.UI.Layout.LayoutEngine;
+        self.assertEqual(self.lines(AUDIT + """import Library.UI.Layout.TextMeasurer;
 import Library.Core.Collections.Handle;
 import Library.UI.Tree.NodeStorage;
 import Library.UI.Layout.LayoutAlign;
@@ -561,7 +561,7 @@ void main() {
 			audit(f"{controlKindName(kind)} {more}", (UISession session, Handle<View> root) => {
 				session.tree.setAlign(root, LayoutAlign.Start);
 				string text = "Built-in microphone";
-				f64 wide = TextMeasureCache().measure(text, 13.0).width;
+				f64 wide = drawnTextExtent(text, 13.0).width;
 				Handle<View> made = node(session, root, kind, "made", more == 40.0 ? more : wide + more, 28.0);
 				session.tree.setARIALabel(made, "Input");
 				session.tree.setTitle(made, text);
@@ -600,7 +600,7 @@ void main() {
 	try {
 		UISession session = UISession.withBackend(native, 640.0, 400.0, 120.0);
 		try {
-			native.attachHost(session.host);
+			native.attachSession(session);
 			Handle<View> root = window(session, 640.0, 400.0);
 			Handle<View> gain = UI.slider(session.commands.number("gain", "Gain", 0.5)).size(120.0, 24.0).mount(session.host, root);
 			Handle<View> loop = node(session, root, ControlKind.Switch, "loop", 60.0, 24.0);
@@ -612,11 +612,11 @@ void main() {
 			session.sync();
 			Vector<Handle<View>> shown = [gain, loop, search, open];
 			for each in shown {
-				Console.print(native.nativeAccessibilityLabelOf(each) || "nothing");
+				Console.print(native.shown.accessibilityLabelOf(each) || "nothing");
 			}
 			session.tree.setARIALabel(search, "");
 			session.sync();
-			Console.print(native.nativeAccessibilityLabelOf(search) != "Search tracks");
+			Console.print(native.shown.accessibilityLabelOf(search) != "Search tracks");
 		} finally {
 			session.close();
 		}

@@ -6,19 +6,50 @@ import Library.Image.Color;
 /// UI appearance theme modes.
 public enum ThemeMode : u8 { Light = 0, Dark = 1, HighContrast = 2 }
 
-/// Semantic color roles mapped across Light, Dark, and HighContrast themes. `Surface` is the background of windows and
-/// panels, `Elevated` that of cards and popovers, and `Canvas` what is behind the content. `AccentForeground` is for text
-/// on `Accent`, and `Border` for hairlines.
-public enum Ink : u8 { Surface = 0, Elevated = 1, Canvas = 2, TextPrimary = 3, TextSecondary = 4, Accent = 5, AccentForeground = 6, Border = 7, Danger = 8, Warning = 9, Success = 10 }
+/// What a color is for. Each system has its own color for each, which follows what the person has chosen there, such as the accent
+/// color, dark windows or more contrast. `Surface` is the background of windows and panels, `Elevated` that of cards and popovers, and
+/// `Canvas` what is behind the content. `AccentForeground` is for text on `Accent`, and `Border` for hairlines. `Selection` is behind a
+/// selected row, whose texts keep their colors.
+public enum Ink : u8 { Surface = 0, Elevated = 1, Canvas = 2, TextPrimary = 3, TextSecondary = 4, Accent = 5, AccentForeground = 6, Border = 7, Danger = 8, Warning = 9, Success = 10, Selection = 11 }
 
-/// Dynamic Type typography scale levels.
+/// What a text is for. Each system has its own size and weight for each. `Body` is the usual text, and in a control the control's own.
 public enum Font : u8 { Caption = 0, Body = 1, Subheadline = 2, Headline = 3, Title = 4, LargeTitle = 5 }
 
-/// The room between views, and around the content of a panel or a dialog, where the app gives no number.
-public const f64 STANDARD_GAP = 8.0;
-public const f64 STANDARD_PADDING = 12.0;
+public enum FontWeight : u8 { Regular = 0, Medium = 1, Semibold = 2, Bold = 3 }
 
-/// Corner-radius design tokens.
+/// The font of a text: what the text is for, or a size and a weight that the app gives itself. Both can have a family of the app's own.
+public struct TextFont {
+	/// What the text is for. Then the system's own font for that counts, and not `size` and `weight`. Null when the app gives them.
+	public const Font? role;
+	/// In points, for a person who hasn't chosen larger text. For a role it's what we draw in a window of our own.
+	public const f64 size;
+	public const FontWeight weight;
+	/// The family of the font, such as `Avenir Next`, or null for the system's, which also counts when there is no such family here. With
+	/// a `role`, the size and the weight are still the system's.
+	public const string? family;
+
+	/// A size and a weight of the app's own.
+	public TextFont(f64 size, FontWeight weight = FontWeight.Regular, string? family = null, Font? role = null) {
+		if (!Math.isFinite(size) || size < 1.0) {
+			throw InvalidArgumentError("a text is at least 1 point high");
+		}
+		self.role = role;
+		self.size = size;
+		self.weight = weight;
+		self.family = family;
+	}
+
+	TextFont withFamily(string name) {
+		return TextFont(self.size, self.weight, name, self.role);
+	}
+
+	/// The font that a system has for `role`.
+	@inline public static TextFont of(Font role) {
+		return TextFont(typeScaleSize(role), typeScaleWeight(role), null, role);
+	}
+}
+
+/// How round the corners of a view are. The system says how many points each is, in its `ViewLook`. `Full` makes the ends round.
 public enum Corner : u8 { Small = 0, Medium = 1, Large = 2, Full = 3 }
 
 /// The name of `mode` that `parseThemeMode` reads, such as `high_contrast`.
@@ -113,15 +144,29 @@ struct ThemedColor {
 			return ThemedColor(0x92400EFF, 0xF5B442FF, 0xFFE05CFF);
 		case Ink.Success:
 			return ThemedColor(0x15733AFF, 0x54D686FF, 0x76F5A2FF);
+		case Ink.Selection:
+			return ThemedColor(0x0C5CD640, 0x4C9AFF40, 0x78C8FF40);
 	}
 }
 
-/// The color that `token` has in `mode`.
+/// The color that `token` has in `mode` in a window that we draw. A view asks `host.look.colorOf`, which knows the system's color.
 @inline @realtime public Color themeColor(ThemeMode mode, Ink token) {
 	return themedColor(token).inMode(mode);
 }
 
-/// Point size for Dynamic Type `scale`.
+/// How heavy a text of the kind `scale` is in a window that we draw.
+@inline @realtime public FontWeight typeScaleWeight(Font scale) {
+	switch (scale) {
+		case Font.Caption, Font.Body, Font.Subheadline:
+			return FontWeight.Regular;
+		case Font.Headline, Font.Title:
+			return FontWeight.Semibold;
+		case Font.LargeTitle:
+			return FontWeight.Bold;
+	}
+}
+
+/// How large a text of the kind `scale` is in a window that we draw, in points.
 @inline @realtime public f64 typeScaleSize(Font scale) {
 	switch (scale) {
 		case Font.Caption:
@@ -139,33 +184,50 @@ struct ThemedColor {
 	}
 }
 
-/// Pixel value for corner-radius `token`.
-@inline @realtime public f64 radiusPx(Corner token) {
-	switch (token) {
-		case Corner.Small:
-			return 4.0;
-		case Corner.Medium:
-			return 8.0;
-		case Corner.Large:
-			return 12.0;
-		case Corner.Full:
-			return 9999.0;
+/// Whether every text and symbol of `mode` can be read on each surface that it is drawn on, in a window that we draw.
+public bool verifyContrast(ThemeMode mode) {
+	return unreadable(mode, (ink) => themeColor(mode, ink)) == null;
+}
+
+/// The first text or symbol of `mode` that can't be read on a surface that it's drawn on, in words for an error, or null. WCAG's AA asks
+/// for 4.5, and its AAA for 7.0 in high contrast.
+string? unreadable(ThemeMode mode, @ui Function<Color(Ink)> colorOf) {
+	for ink in [Ink.TextPrimary, Ink.TextSecondary, Ink.Accent, Ink.Danger, Ink.Warning, Ink.Success] {
+		for ground in [Ink.Surface, Ink.Elevated, Ink.Canvas] {
+			// Only texts are on what is behind the content.
+			bool isDrawn = ground != Ink.Canvas || ink == Ink.TextPrimary || ink == Ink.TextSecondary;
+			string? fault = isDrawn ? unreadablePair(mode, ink, colorOf(ink), ground, colorOf(ground)) : null;
+			if (fault != null) {
+				return fault;
+			}
+		}
 	}
+	return unreadablePair(mode, Ink.AccentForeground, colorOf(Ink.AccentForeground), Ink.Accent, colorOf(Ink.Accent));
 }
 
-/// Whether `text` has at least the contrast `least` on windows and on cards.
-@realtime bool reads(ThemeMode mode, Color text, f64 least) {
-	return text.contrast(themeColor(mode, Ink.Surface)) >= least && text.contrast(themeColor(mode, Ink.Elevated)) >= least;
-}
-
-/// Whether every text and symbol of `mode` can be read on each surface that it is drawn on, by WCAG's AA (4.5), or AAA (7.0)
-/// in high contrast.
-@realtime public bool verifyContrast(ThemeMode mode) {
+string? unreadablePair(ThemeMode mode, Ink ink, Color text, Ink ground, Color behind) {
 	f64 least = themeMinContrast(mode);
-	Color canvas = themeColor(mode, Ink.Canvas);
-	Color primary = themeColor(mode, Ink.TextPrimary);
-	Color secondary = themeColor(mode, Ink.TextSecondary);
-	bool texts = reads(mode, primary, least) && reads(mode, secondary, least) && primary.contrast(canvas) >= least && secondary.contrast(canvas) >= least;
-	bool accents = reads(mode, themeColor(mode, Ink.Accent), least) && themeColor(mode, Ink.AccentForeground).contrast(themeColor(mode, Ink.Accent)) >= least;
-	return texts && accents && reads(mode, themeColor(mode, Ink.Danger), least) && reads(mode, themeColor(mode, Ink.Warning), least) && reads(mode, themeColor(mode, Ink.Success), least);
+	f64 has = text.over(behind).contrast(behind);
+	if (has >= least) {
+		return null;
+	}
+	return f"{ink} can't be read on {ground} in the mode {mode}: {text} has a contrast of {tenths(has)} to {behind}, and a text needs {tenths(least)}. {readable(text, behind, least)} has it";
 }
+
+f64 tenths(f64 number) {
+	return Math.round(number * 10.0) / 10.0;
+}
+
+/// The color closest to `wanted` that has the contrast `least` to `ground`, on the way to black or to white.
+Color readable(Color wanted, Color ground, f64 least) {
+	Color end = Color.black.contrast(ground) > Color.white.contrast(ground) ? Color.black : Color.white;
+	for (i64 step = 1; step < COLOR_STEPS; step += 1) {
+		Color tried = end.withAlpha(u8(step * 255 / COLOR_STEPS)).over(wanted.withAlpha(255));
+		if (tried.contrast(ground) >= least) {
+			return tried;
+		}
+	}
+	return end;
+}
+
+const i64 COLOR_STEPS = 64;

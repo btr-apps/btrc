@@ -63,10 +63,10 @@ def _zig(test: unittest.TestCase) -> Path:
 
 
 def windows(test: unittest.TestCase) -> Sdk:
-    """MinGW-w64's headers."""
+    """MinGW-w64's headers, with nothing defined, as btrc-build has it."""
     zig = _zig(test)
     return Sdk(zig.parent.parent / "lib/zig/libc/include/any-windows-any",
-               [str(zig), "cc", "-target", "x86_64-windows-gnu", "-DWIN32_LEAN_AND_MEAN", "-DUNICODE", "-D_UNICODE"])
+               [str(zig), "cc", "-target", "x86_64-windows-gnu"])
 
 
 def android(test: unittest.TestCase) -> Sdk:

@@ -1,0 +1,668 @@
+//! Motions: what moves in a window now, for `View.animate`.
+//!
+//! The app, the tree and the layout only know where something goes. Here is how far each part of a node is still away from that, and a
+//! spring takes the distance to 0. So another end on the way changes only the distance: the view goes on from where a person sees it,
+//! with the speed that it has. The layout is solved once for each change and not in each frame, and what is at rest costs nothing.
+
+import Library.Core.Collections.Handle;
+import Library.Core.MemoryRange;
+import Library.Geometry.{Point, Rect};
+import Library.Image.Color;
+import Library.UI.ControlCatalog;
+import Library.UI.Layout.LayoutFrame;
+import Library.UI.Motion.Spring;
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.{ControlHost, NodeStorage, ViewTree};
+import Library.UI.View.View;
+import Library.UI.Virtual.ViewportMode;
+
+/// The parts of a node that can move, each with a distance of its own. A color has four, for red, green, blue and alpha.
+const i64 MOVING_X = 0;
+const i64 MOVING_Y = 1;
+const i64 MOVING_WIDTH = 2;
+const i64 MOVING_HEIGHT = 3;
+const i64 MOVING_OPACITY = 4;
+const i64 MOVING_BACKGROUND = 5;
+const i64 MOVING_FOREGROUND = 9;
+const i64 MOVING_CAMERA_X = 13;
+const i64 MOVING_CAMERA_Y = 14;
+const i64 MOVING_PARTS = 15;
+
+/// The bits of these parts in the word that says what of a node moves.
+const u32 PLACE_BITS = 3;
+const u32 SIZE_BITS = 12;
+const u32 OPACITY_BIT = 16;
+const u32 BACKGROUND_BITS = 15 << 5;
+const u32 FOREGROUND_BITS = 15 << 9;
+const u32 CAMERA_BITS = 3 << 13;
+
+/// What is nearer to its end than this has arrived: a part of a pixel, and less than one step of a color.
+const f64 PIXEL_REST = 0.25;
+const f64 SHADE_REST = 1.0 / 1024.0;
+
+const i64 MOST_SPRINGS = 255;
+
+/// How far one part of a node is from its end, and how fast it moves, by the second.
+struct Distance {
+	const f64 away;
+	const f64 speed;
+}
+
+class Motions {
+	/// The springs that views have asked for, each once.
+	private Vector<Spring> springs = [];
+	private Vector<SpringStep> steps = [];
+	/// Whether a node has asked to move. Until then nothing here has any memory, and nothing asks for more.
+	private bool isAsked = false;
+
+	/// The node that the numbers of a slot are about. A slot whose node is another one starts again.
+	private MemoryRange<Handle<View>> nodes = MemoryRange.allocate<Handle<View>>(0);
+	/// The spring that a node has asked for, and the one that it moves on now, each as its place in `springs` plus one.
+	private MemoryRange<u8> own = MemoryRange.allocate<u8>(0);
+	private MemoryRange<u8> used = MemoryRange.allocate<u8>(0);
+	/// In which frame the node, or what it shows, was new. Until the next one it's at its end at once, like the whole window at first.
+	/// It's the only one that is kept for the nodes of a window in which nothing moves.
+	private MemoryRange<i64> born = MemoryRange.allocate<i64>(0);
+	private i64 frame = 1;
+	/// Where the last layout has put the node in its parent, if one has.
+	private MemoryRange<Rect> places = MemoryRange.allocate<Rect>(0);
+	private MemoryRange<bool> isPlaced = MemoryRange.allocate<bool>(0);
+	/// What of the node moves, and how far each part is away.
+	private MemoryRange<u32> parts = MemoryRange.allocate<u32>(0);
+	private MemoryRange<Distance> distances = MemoryRange.allocate<Distance>(0);
+	/// Whether the backend shows the node beside its place.
+	private MemoryRange<bool> isShifted = MemoryRange.allocate<bool>(0);
+	/// The ends of what moves. The places are in the layout.
+	private MemoryRange<f64> opacities = MemoryRange.allocate<f64>(0);
+	private MemoryRange<Color> backgrounds = MemoryRange.allocate<Color>(0);
+	private MemoryRange<Color> foregrounds = MemoryRange.allocate<Color>(0);
+	private Vector<Ink?> backgroundInks = [];
+	private Vector<Ink?> foregroundInks = [];
+	private MemoryRange<Point> cameras = MemoryRange.allocate<Point>(0);
+	/// The slots of the nodes that move, in no order.
+	private MemoryRange<i64> moving = MemoryRange.allocate<i64>(0);
+	private i64 count = 0;
+
+	/// Whether the person wants no motion, as the backend says.
+	bool isReduced = false;
+	/// Whether all that changes until the end of the frame is at its end at once, such as after the window has got another size.
+	private bool isAtOnce = true;
+	/// Whether a content moves now because it glides, and not because a person scrolls it.
+	bool isGliding { get; private set; } = false;
+
+	Motions() {}
+
+	/// Whether something moves, so that the window needs the next frame.
+	bool isMoving { get => self.count > 0; }
+
+	/// Lets what changes in the next frame be at its end at once. It's for a change that a person makes by hand, such as the edge of a
+	/// window or a divider that is dragged, and for a change of everything, such as another theme.
+	void moveAtOnce() {
+		self.isAtOnce = true;
+	}
+
+	/// Hears that `node` is new.
+	void begin(ControlHost host, Handle<View> node) {
+		i64? slot = host.tree.slotOf(node);
+		if (slot == null) {
+			return;
+		}
+		if (host.tree.slotCapacity > self.born.length) {
+			self.born = Motions.kept(self.born, MemoryRange.allocate<i64>(host.tree.slotCapacity));
+		}
+		self.born[slot] = self.frame;
+	}
+
+	/// Lets `node`, and what is in it, move on `spring` from now on.
+	void add(ControlHost host, Handle<View> node, Spring spring) {
+		if (!spring.isUsable) {
+			throw InvalidArgumentError(f"nothing comes to rest on a spring of {spring.seconds} seconds with a bounce of {spring.bounce}");
+		}
+		i64? slot = host.tree.slotOf(node);
+		if (slot == null) {
+			return;
+		}
+		u8 number = self.numberOf(spring);
+		self.isAsked = true;
+		self.fit(host.tree.slotCapacity);
+		self.know(slot, node);
+		self.own[slot] = number;
+	}
+
+	/// The number of `spring`, which is its place in `springs` plus one.
+	private u8 numberOf(Spring spring) {
+		i64 place = 0;
+		while (place < self.springs.length && self.springs[place] != spring) {
+			place += 1;
+		}
+		if (place == MOST_SPRINGS) {
+			throw InvalidArgumentError(f"a window can't have more than {MOST_SPRINGS} different springs");
+		}
+		if (place == self.springs.length) {
+			self.springs.push(spring);
+			self.steps.push(spring.step(0.0));
+		}
+		return u8(place + 1);
+	}
+
+	/// Makes room for so many slots.
+	private void fit(i64 slots) {
+		if (slots <= self.nodes.length) {
+			return;
+		}
+		self.nodes = Motions.kept(self.nodes, MemoryRange.allocate<Handle<View>>(slots));
+		self.own = Motions.kept(self.own, MemoryRange.allocate<u8>(slots));
+		self.used = Motions.kept(self.used, MemoryRange.allocate<u8>(slots));
+		self.places = Motions.kept(self.places, MemoryRange.allocate<Rect>(slots));
+		self.isPlaced = Motions.kept(self.isPlaced, MemoryRange.allocate<bool>(slots));
+		self.parts = Motions.kept(self.parts, MemoryRange.allocate<u32>(slots));
+		self.distances = Motions.kept(self.distances, MemoryRange.allocate<Distance>(slots * MOVING_PARTS));
+		self.isShifted = Motions.kept(self.isShifted, MemoryRange.allocate<bool>(slots));
+		self.opacities = Motions.kept(self.opacities, MemoryRange.allocate<f64>(slots));
+		self.backgrounds = Motions.kept(self.backgrounds, MemoryRange.allocate<Color>(slots));
+		self.foregrounds = Motions.kept(self.foregrounds, MemoryRange.allocate<Color>(slots));
+		self.cameras = Motions.kept(self.cameras, MemoryRange.allocate<Point>(slots));
+		self.moving = Motions.kept(self.moving, MemoryRange.allocate<i64>(slots));
+		while (self.backgroundInks.length < slots) {
+			self.backgroundInks.push(null);
+			self.foregroundInks.push(null);
+		}
+	}
+
+	/// `larger` with the values of `old` at its start.
+	private static MemoryRange<T> kept<T>(const MemoryRange<T> old, MemoryRange<T> larger) {
+		larger.copyRange(0, old, 0, old.length);
+		return larger;
+	}
+
+	/// Starts the slot again if `node` is another one than before. Whatever moved there has gone with the old one.
+	@ui private void know(i64 slot, Handle<View> node) {
+		if (self.nodes[slot] == node) {
+			return;
+		}
+		self.stop(slot, self.parts[slot]);
+		self.nodes[slot] = node;
+		self.own[slot] = 0;
+		self.isPlaced[slot] = false;
+		self.isShifted[slot] = false;
+	}
+
+	/// The spring on which the node in `slot` moves, or 0: its own, or the one of a view that it's in. What scrolls doesn't follow the
+	/// spring of a view around the one that scrolls it, since it's the person who moves it.
+	@ui private u8 springFor(NodeStorage nodes, i64 slot) {
+		i64 at = slot;
+		while (at >= 0) {
+			if (self.nodes[at] == nodes.slotHandles[at] && self.own[at] != 0) {
+				return self.own[at];
+			}
+			if (Motions.isScrolled(nodes, at)) {
+				return 0;
+			}
+			at = nodes.parentSlots[at];
+		}
+		return 0;
+	}
+
+	/// Whether the node in `slot` is what a view scrolls, or a row of a list. Each scroll changes its place, and a pinch its size.
+	@ui private static bool isScrolled(NodeStorage nodes, i64 slot) {
+		i64 around = nodes.parentSlots[slot];
+		return around >= 0 && nodes.kinds[around] == ControlKind.Viewport && nodes.viewportModes[around] != ViewportMode.Fixed;
+	}
+
+	/// The spring for a change of the node in `slot` that comes now, or 0 when it's at its end at once.
+	@ui private u8 springNow(ControlHost host, i64 slot) {
+		if (!self.isAsked || self.isAtOnce || self.isReduced) {
+			return 0;
+		}
+		self.fit(host.tree.slotCapacity);
+		self.know(slot, host.tree.storage.slotHandles[slot]);
+		return self.born[slot] == self.frame ? 0 : self.springFor(host.tree.storage, slot);
+	}
+
+	/// Makes `part` of the node in `slot` be `more` further away from its end than it is, and lets it move there.
+	@ui private void push(i64 slot, i64 part, f64 more, u8 spring) {
+		Distance now = self.distances[slot * MOVING_PARTS + part];
+		self.distances[slot * MOVING_PARTS + part] = Distance(now.away + more, now.speed);
+		if (self.parts[slot] == 0) {
+			self.moving[self.count] = slot;
+			self.count += 1;
+		}
+		self.parts[slot] = self.parts[slot] | u32(1) << u32(part);
+		self.used[slot] = spring;
+	}
+
+	/// Lets the parts `bits` of the node in `slot` be at their ends.
+	@ui private void stop(i64 slot, u32 bits) {
+		u32 left = self.parts[slot] & bits;
+		if (left == 0) {
+			return;
+		}
+		for (i64 part = 0; part < MOVING_PARTS; part += 1) {
+			if ((left & u32(1) << u32(part)) != 0) {
+				self.distances[slot * MOVING_PARTS + part] = Distance(0.0, 0.0);
+			}
+		}
+		self.parts[slot] = self.parts[slot] & ~bits;
+		if (self.parts[slot] == 0) {
+			i64 at = 0;
+			while (self.moving[at] != slot) {
+				at += 1;
+			}
+			self.count -= 1;
+			self.moving[at] = self.moving[self.count];
+		}
+	}
+
+	@ui private f64 awayOf(i64 slot, i64 part) {
+		return self.distances[slot * MOVING_PARTS + part].away;
+	}
+
+	// Places.
+
+	/// Lets the nodes that the layout has moved, `changed` of them, go there from where they are seen.
+	@ui void follow(ControlHost host, LayoutFrame frame, i64 changed) {
+		if (!self.isAsked) {
+			return;
+		}
+		self.fit(host.tree.slotCapacity);
+		NodeStorage nodes = host.tree.storage;
+		for (i64 i = 0; i < changed; i += 1) {
+			i64 slot = frame.dirtySlotAt(i);
+			Handle<View> node = nodes.slotHandles[slot];
+			if (node.isNone) {
+				continue;
+			}
+			self.know(slot, node);
+			u8 spring = Motions.isScrolled(nodes, slot) ? 0 : self.springNow(host, slot);
+			Rect now = frame.placeInParent(slot);
+			if (spring != 0 && self.isPlaced[slot]) {
+				Rect before = self.places[slot];
+				self.pushIf(slot, MOVING_X, before.x - now.x, spring);
+				self.pushIf(slot, MOVING_Y, before.y - now.y, spring);
+				// The lines of a text would break again in every frame.
+				if (nodes.kinds[slot] != ControlKind.Label) {
+					self.pushIf(slot, MOVING_WIDTH, before.width - now.width, spring);
+					self.pushIf(slot, MOVING_HEIGHT, before.height - now.height, spring);
+				}
+			}
+			self.places[slot] = now;
+			self.isPlaced[slot] = true;
+		}
+	}
+
+	@ui private void pushIf(i64 slot, i64 part, f64 more, u8 spring) {
+		if (more != 0.0) {
+			self.push(slot, part, more, spring);
+		}
+	}
+
+	/// How large the node in `slot` is seen, when it will be `whole` large.
+	@ui Size sizeNow(i64 slot, Size whole) {
+		if (slot >= self.parts.length || (self.parts[slot] & SIZE_BITS) == 0) {
+			return whole;
+		}
+		return Size(Math.max(0.0, whole.width + self.awayOf(slot, MOVING_WIDTH)), Math.max(0.0, whole.height + self.awayOf(slot, MOVING_HEIGHT)));
+	}
+
+	/// How far from its place the node in `slot` is seen.
+	@ui Point shiftNow(i64 slot) {
+		bool isMoving = slot < self.parts.length && (self.parts[slot] & PLACE_BITS) != 0;
+		return isMoving ? Point(self.awayOf(slot, MOVING_X), self.awayOf(slot, MOVING_Y)) : Point();
+	}
+
+	/// Tells the backend how far from its place `node` is seen, if that isn't what it knows.
+	void showShift(ControlHost host, i64 slot, Handle<View> node) {
+		if (slot >= self.parts.length || self.nodes[slot] != node) {
+			return;
+		}
+		Point shift = self.shiftNow(slot);
+		bool isAway = shift.x != 0.0 || shift.y != 0.0;
+		if (isAway || self.isShifted[slot]) {
+			self.isShifted[slot] = isAway;
+			host.backend.shiftNode(node, shift.x, shift.y);
+		}
+	}
+
+	/// Lets `node` and all that is in it be at their ends at once, now and until the next frame. It's for a view that comes, and for a
+	/// cell that shows another item.
+	void arrive(ControlHost host, Handle<View> node) {
+		i64? slot = host.tree.slotOf(node);
+		if (!self.isAsked || slot == null) {
+			return;
+		}
+		self.fit(host.tree.slotCapacity);
+		NodeStorage nodes = host.tree.storage;
+		i64 at = slot;
+		while (at >= 0) {
+			self.know(at, nodes.slotHandles[at]);
+			self.end(host, at);
+			self.isPlaced[at] = false;
+			self.born[at] = self.frame;
+			at = nodes.nextIn(at, slot);
+		}
+	}
+
+	// Opacity, colors, and coming and going.
+
+	/// Shows `node` with `opacity`, now or on its spring.
+	void setOpacity(ControlHost host, Handle<View> node, f64 opacity) {
+		i64? slot = host.tree.slotOf(node);
+		u8 spring = slot == null ? 0 : self.springNow(host, slot);
+		if (slot == null || spring == 0) {
+			self.endOpacity(host, node);
+			host.tree.setOpacity(node, opacity);
+			return;
+		}
+		f64 shown = host.tree.opacityOf(node);
+		self.opacities[slot] = Math.clamp(opacity, 0.0, 1.0);
+		if (!host.tree.isLeaving(node) && shown != self.opacities[slot]) {
+			self.goTo(slot, MOVING_OPACITY, shown, self.opacities[slot], spring);
+		}
+	}
+
+	/// Lets `node` come or go. One that goes takes no room and no press from now on, and is seen until it has faded.
+	void setVisible(ControlHost host, Handle<View> node, bool isVisible) {
+		i64? slot = host.tree.slotOf(node);
+		bool isThere = slot != null && host.tree.isVisible(node) && !host.tree.isLeaving(node);
+		if (slot == null || isThere == isVisible) {
+			return;
+		}
+		u8 spring = self.springNow(host, slot);
+		if (spring == 0) {
+			self.endOpacity(host, node);
+			host.tree.setVisible(node, isVisible);
+			return;
+		}
+		f64 whole = (self.parts[slot] & OPACITY_BIT) == 0 ? host.tree.opacityOf(node) : self.opacities[slot];
+		if (!isVisible) {
+			host.tree.setLeaving(node, true);
+			self.opacities[slot] = whole;
+			self.goTo(slot, MOVING_OPACITY, host.tree.opacityOf(node), 0.0, spring);
+			return;
+		}
+		if (host.tree.isLeaving(node)) {
+			host.tree.setLeaving(node, false);
+		} else {
+			self.arrive(host, node);
+			host.tree.setVisible(node, true);
+			host.tree.setOpacity(node, 0.0);
+		}
+		self.opacities[slot] = whole;
+		self.goTo(slot, MOVING_OPACITY, host.tree.opacityOf(node), self.opacities[slot], spring);
+	}
+
+	/// Moves `part` from `shown`, which is what a person sees, to `end`, with the speed that it has.
+	@ui private void goTo(i64 slot, i64 part, f64 shown, f64 end, u8 spring) {
+		self.push(slot, part, shown - end - self.awayOf(slot, part), spring);
+	}
+
+	/// Shows `node` as it will be, when it was coming or going or its opacity was changing.
+	private void endOpacity(ControlHost host, Handle<View> node) {
+		i64? slot = host.tree.slotOf(node);
+		if (slot != null && slot < self.nodes.length && self.nodes[slot] == node && (self.parts[slot] & OPACITY_BIT) != 0) {
+			self.stop(slot, OPACITY_BIT);
+			self.showOpacity(host.tree, slot, node);
+		}
+	}
+
+	/// Shows `color` behind `node`, now or on its spring. `ink` is what the color is for, or null for one of the app's own.
+	void setBackground(ControlHost host, Handle<View> node, Color color, Ink? ink) {
+		i64? slot = self.colorSlot(host, node, BACKGROUND_BITS);
+		if (slot == null) {
+			host.tree.setBackground(node, color, ink);
+			return;
+		}
+		Color shown = host.tree.backgroundOf(node) || Color.transparent;
+		self.backgrounds[slot] = color;
+		self.backgroundInks[slot] = ink;
+		self.shade(slot, MOVING_BACKGROUND, shown, color, self.springNow(host, slot));
+		host.tree.setBackground(node, shown, shown == color ? ink : null);
+	}
+
+	/// The same for the color of its text.
+	void setForeground(ControlHost host, Handle<View> node, Color color, Ink? ink) {
+		Color? known = host.tree.foregroundOf(node);
+		i64? slot = known == null ? null : self.colorSlot(host, node, FOREGROUND_BITS);
+		if (slot == null || known == null) {
+			host.tree.setForeground(node, color, ink);
+			return;
+		}
+		self.foregrounds[slot] = color;
+		self.foregroundInks[slot] = ink;
+		self.shade(slot, MOVING_FOREGROUND, known, color, self.springNow(host, slot));
+		host.tree.setForeground(node, known, known == color ? ink : null);
+	}
+
+	/// The slot of `node` if a color of it moves to its end, or null when it's there at once. Then nothing moves there any more.
+	private i64? colorSlot(ControlHost host, Handle<View> node, u32 bits) {
+		i64? slot = host.tree.slotOf(node);
+		if (slot == null) {
+			return null;
+		}
+		if (self.springNow(host, slot) != 0) {
+			return slot;
+		}
+		if (slot < self.nodes.length && self.nodes[slot] == node) {
+			self.stop(slot, bits);
+		}
+		return null;
+	}
+
+	@ui private void shade(i64 slot, i64 part, Color from, Color to, u8 spring) {
+		f32x4 start = lightOf(from);
+		f32x4 end = lightOf(to);
+		self.goTo(slot, part, f64(start.x), f64(end.x), spring);
+		self.goTo(slot, part + 1, f64(start.y), f64(end.y), spring);
+		self.goTo(slot, part + 2, f64(start.z), f64(end.z), spring);
+		self.goTo(slot, part + 3, f64(start.w), f64(end.w), spring);
+	}
+
+	@ui private Color shadeNow(i64 slot, i64 part, Color end) {
+		f32x4 left = f32x4(f32(self.awayOf(slot, part)), f32(self.awayOf(slot, part + 1)), f32(self.awayOf(slot, part + 2)), f32(self.awayOf(slot, part + 3)));
+		return colorOf(lightOf(end) + left);
+	}
+
+	// Scrolling to something.
+
+	/// Lets the view `viewport` scroll to `to`, and returns whether it does. It moves also in a window where no view has asked for a
+	/// motion. When it returns false, nothing moves now, and the caller puts the camera there itself.
+	bool glide(ControlHost host, Handle<View> viewport, Point to) {
+		i64? slot = host.tree.slotOf(viewport);
+		if (slot == null || self.isReduced || self.isAtOnce) {
+			return false;
+		}
+		u8 spring = self.numberOf(Spring.Quick);
+		self.fit(host.tree.slotCapacity);
+		self.know(slot, viewport);
+		self.cameras[slot] = to;
+		self.goTo(slot, MOVING_CAMERA_X, host.tree.viewportScrollXOf(viewport), to.x, spring);
+		self.goTo(slot, MOVING_CAMERA_Y, host.tree.viewportScrollYOf(viewport), to.y, spring);
+		return true;
+	}
+
+	/// Where the content of `viewport` will be when it has come to rest, or null when it doesn't glide.
+	Point? glidesTo(ControlHost host, Handle<View> viewport) {
+		i64 slot = host.tree.slotOf(viewport) || -1;
+		bool isKnown = slot >= 0 && slot < self.nodes.length && self.nodes[slot] == viewport;
+		return isKnown && (self.parts[slot] & CAMERA_BITS) != 0 ? self.cameras[slot] : null;
+	}
+
+	/// Hears that `viewport` was scrolled. When a person did that, it stays there and doesn't glide on.
+	void followScroll(ControlHost host, Handle<View> viewport) {
+		i64 slot = host.tree.slotOf(viewport) || -1;
+		if (slot >= 0 && slot < self.nodes.length && self.nodes[slot] == viewport) {
+			self.stop(slot, CAMERA_BITS);
+		}
+	}
+
+	// Frames.
+
+	/// Takes all that moves on by `seconds`, and gives the backend what a person sees then. It needs no memory.
+	void tick(ControlHost host, f64 seconds) {
+		if (self.count == 0) {
+			return;
+		}
+		if (self.isReduced) {
+			self.finish(host);
+			return;
+		}
+		for (i64 i = 0; i < self.springs.length; i += 1) {
+			self.steps[i] = self.springs[i].step(seconds);
+		}
+		// A scroll shows other rows, so its handlers run before the backend gets any place.
+		self.moveAll(host, CAMERA_BITS);
+		if (self.count == 0) {
+			return;
+		}
+		host.backend.beginBatchArrange();
+		try {
+			self.moveAll(host, ~CAMERA_BITS);
+		} finally {
+			host.backend.endBatchArrange();
+		}
+	}
+
+	/// Moves the parts `bits` of all nodes that move, and shows them.
+	private void moveAll(ControlHost host, u32 bits) {
+		f64 pixel = PIXEL_REST / host.pixels.peek();
+		// The last one takes the place of one that has arrived, and it was here already.
+		for (i64 i = self.count - 1; i >= 0; i -= 1) {
+			// A handler can end motions.
+			i64 slot = i < self.count ? self.moving[i] : -1;
+			if (slot < 0 || (self.parts[slot] & bits) == 0) {
+				continue;
+			}
+			Handle<View> node = self.nodes[slot];
+			if (!host.tree.isValid(node)) {
+				self.stop(slot, self.parts[slot]);
+				continue;
+			}
+			u32 moved = self.parts[slot] & bits;
+			self.stop(slot, self.step(slot, moved, pixel));
+			self.show(host, slot, node, moved);
+		}
+	}
+
+	/// Moves the parts `moved` of one node, and returns those that have arrived. A color arrives when all four of it have, so that it
+	/// gets its own value again.
+	@ui private u32 step(i64 slot, u32 moved, f64 pixel) {
+		SpringStep step = self.steps[self.used[slot] - 1];
+		f64 frequency = self.springs[self.used[slot] - 1].frequency;
+		u32 resting = 0;
+		for (i64 part = 0; part < MOVING_PARTS; part += 1) {
+			u32 bit = u32(1) << u32(part);
+			if ((moved & bit) == 0) {
+				continue;
+			}
+			Distance was = self.distances[slot * MOVING_PARTS + part];
+			Distance now = Distance(step.away(was.away, was.speed), step.speed(was.away, was.speed));
+			self.distances[slot * MOVING_PARTS + part] = now;
+			f64 rest = (bit & (PLACE_BITS | SIZE_BITS | CAMERA_BITS)) != 0 ? pixel : SHADE_REST;
+			resting |= Math.abs(now.away) + Math.abs(now.speed) / frequency < rest ? bit : 0;
+		}
+		resting = Motions.wholeOf(resting, moved, BACKGROUND_BITS);
+		return Motions.wholeOf(resting, moved, FOREGROUND_BITS);
+	}
+
+	/// `resting` without the parts `bits`, unless all of them that have `moved` rest.
+	@inline private static u32 wholeOf(u32 resting, u32 moved, u32 bits) {
+		return (resting & bits) == (moved & bits) ? resting : resting & ~bits;
+	}
+
+	/// Shows the parts `moved` of `node` as they are now.
+	private void show(ControlHost host, i64 slot, Handle<View> node, u32 moved) {
+		if ((moved & SIZE_BITS) != 0) {
+			Rect whole = host.layout.frame.rectAtSlot(slot);
+			Size size = self.sizeNow(slot, Size(whole.width, whole.height));
+			host.backend.arrangeNode(node, whole.x, whole.y, size.width, size.height);
+		}
+		if ((moved & PLACE_BITS) != 0) {
+			self.showShift(host, slot, node);
+		}
+		self.showLook(host, slot, node, moved);
+	}
+
+	/// The same for all that is in the tree, from where the backend gets it with the next frame.
+	private void showLook(ControlHost host, i64 slot, Handle<View> node, u32 moved) {
+		ViewTree tree = host.tree;
+		if ((moved & OPACITY_BIT) != 0) {
+			self.showOpacity(tree, slot, node);
+		}
+		if ((moved & BACKGROUND_BITS) != 0) {
+			bool isThere = (self.parts[slot] & BACKGROUND_BITS) == 0;
+			Color end = self.backgrounds[slot];
+			tree.setBackground(node, isThere ? end : self.shadeNow(slot, MOVING_BACKGROUND, end), isThere ? self.backgroundInks[slot] : null);
+		}
+		if ((moved & FOREGROUND_BITS) != 0) {
+			bool isThere = (self.parts[slot] & FOREGROUND_BITS) == 0;
+			Color end = self.foregrounds[slot];
+			tree.setForeground(node, isThere ? end : self.shadeNow(slot, MOVING_FOREGROUND, end), isThere ? self.foregroundInks[slot] : null);
+		}
+		if ((moved & CAMERA_BITS) != 0) {
+			Point end = self.cameras[slot];
+			f64 zoom = tree.viewportZoomOf(node);
+			f64 x = end.x + self.awayOf(slot, MOVING_CAMERA_X);
+			f64 y = end.y + self.awayOf(slot, MOVING_CAMERA_Y);
+			f64 movedX = (x - tree.viewportScrollXOf(node)) * zoom;
+			f64 movedY = (y - tree.viewportScrollYOf(node)) * zoom;
+			self.isGliding = true;
+			try {
+				tree.setViewportCamera(node, x, y, zoom);
+				host.dispatchScroll(node, movedX, movedY);
+			} finally {
+				self.isGliding = false;
+			}
+		}
+	}
+
+	private void showOpacity(ViewTree tree, i64 slot, Handle<View> node) {
+		bool isLeaving = tree.isLeaving(node);
+		if ((self.parts[slot] & OPACITY_BIT) != 0) {
+			tree.setOpacity(node, (isLeaving ? 0.0 : self.opacities[slot]) + self.awayOf(slot, MOVING_OPACITY));
+			return;
+		}
+		if (isLeaving) {
+			tree.setVisible(node, false);
+			tree.setLeaving(node, false);
+		}
+		tree.setOpacity(node, self.opacities[slot]);
+	}
+
+	/// Lets all that moves be at its end with the next frame, as when a person wants no motion any more.
+	void finish(ControlHost host) {
+		while (self.count > 0) {
+			self.end(host, self.moving[self.count - 1]);
+		}
+	}
+
+	/// Lets the node in `slot` be at its end with the next frame.
+	private void end(ControlHost host, i64 slot) {
+		u32 moved = self.parts[slot];
+		self.stop(slot, moved);
+		Handle<View> node = self.nodes[slot];
+		if (moved == 0 || !host.tree.isValid(node)) {
+			return;
+		}
+		if ((moved & (PLACE_BITS | SIZE_BITS)) != 0) {
+			host.layout.frame.invalidateSlot(slot);
+		}
+		self.showLook(host, slot, node, moved);
+	}
+
+	/// Says that the frame is done: what changes from now on moves again.
+	void endFrame() {
+		self.frame += 1;
+		self.isAtOnce = false;
+	}
+}
+
+/// A color as linear light, multiplied by its alpha, so that the way from one to another has no dark or false colors.
+f32x4 lightOf(Color color) {
+	f32x4 light = color.toLinear();
+	return f32x4(light.x * light.w, light.y * light.w, light.z * light.w, light.w);
+}
+
+Color colorOf(f32x4 light) {
+	f32 alpha = Math.clamp(light.w, f32(0.0), f32(1.0));
+	return alpha <= f32(0.0) ? Color.transparent : Color.fromLinear(f32x4(light.x / alpha, light.y / alpha, light.z / alpha, alpha));
+}
