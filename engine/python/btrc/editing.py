@@ -13,7 +13,7 @@ from .build import Inputs, read_target, state_path
 from .lexer import Tokens, lex
 from .program import Program
 from .queries import ACTIONS, DEPENDENTS, FIRST, VALUE, Engine
-from .recovery import Reading
+from .reading import Reading
 from .scheduler import Job, Pool
 from .store import key
 

@@ -172,9 +172,28 @@ class IdeTests(unittest.TestCase):
         self.assertEqual(resps[0]["result"], [])
         self.assertIn("square", [s["name"] for s in resps[1]["result"]])
 
+    def test_a_text_read_after_another_is_what_it_is_alone(self):
+        """Only what changed is read again. The type has what a member alone can lack: a parameter, fields that the
+        constructor is made of, and two members with one name."""
+        import random
+        from btrc import jobs, reading
+        loaded = jobs.language({"language": str(ROOT / "spec" / "language"), "identity": "reading"})
+        text = ("import Library.Core.Math;\n\nclass Box<T> {\n\tT value;\n\tprivate i64 count = 0;\n\n"
+                "\ti64 add(i64 one) {\n\t\tself.count += one;\n\t\treturn self.count;\n\t}\n\n"
+                "\ti64 add(i64 one, i64 two) {\n\t\treturn self.add(one) + two;\n\t}\n\n"
+                "\tT held { get => self.value; }\n}\n\nvoid main() {\n\ti64 a = 1;\n\tif (a > 0) {\n\t\ta = 2;\n\t}\n}\n")
+        pieces = ["x", " ", "\n", ";", "{", "}", "(", "\"", "// ", "i64 z = 3;", "i64 count = 1;\n", "void f() {}\n"]
+        chosen, new, last = random.Random(7), text, None
+        for step in range(150):
+            last = reading.Reading(loaded, new, last)
+            alone = reading.Reading(loaded, new)
+            self.assertEqual((last.parsed, last.declarations), (alone.parsed, alone.declarations), new)
+            at = chosen.randrange(len(new))
+            new = text if step % 5 == 4 else new[:at] + chosen.choice(pieces) + new[at + chosen.randrange(3):]
+
     def test_recovering_parser_works_on_non_btrc_mini_language(self):
         import tempfile
-        from btrc import jobs, recovery
+        from btrc import jobs, reading
         with tempfile.TemporaryDirectory(prefix="btrc-mini-ide-") as d:
             mini = Path(d)
             (mini / "mini.btrd").write_text(
@@ -196,7 +215,7 @@ class IdeTests(unittest.TestCase):
             )
             loaded = jobs.language({"language": str(mini), "identity": "mini-rec"})
             src = "def alpha begin give 1 ~ bad stuff ~ give 2 ~ finish\ndef beta begin give 3 ~ finish\n"
-            parsed = recovery.Reading(loaded, src).parsed
+            parsed = reading.Reading(loaded, src).parsed
             self.assertEqual([d["label"] for d in parsed["declarations"]], ["alpha", "beta"])
             self.assertEqual(len(parsed["diagnostics"]), 1)
             self.assertEqual(parsed["diagnostics"][0][2], "E0001")

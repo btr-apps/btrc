@@ -8,14 +8,14 @@ knows the variables around it, or the type that it's looked for in.
 """
 
 import json
-from bisect import bisect
 from collections.abc import Iterable
 
 from . import bounds, ownership, rules
 from .lexer import NAME, location
 from .loader import Type, split
 from .lowering import located
-from .recovery import Reading, collect_facts, extract_doc, fmt_sig, left_out, offset_of, tok_span
+from .reading import Reading
+from .recovery import collect_facts, extract_doc, fmt_sig, left_out, offset_of, tok_span
 from .symbol_table import CheckError, Local, SymbolTable, UserType, Word
 from .types import Checker
 
@@ -179,13 +179,14 @@ class Places:
 
     # What can stand at the cursor
 
-    def sought(self, real: str, start: int, end: int) -> tuple[Reading, Reached | CheckError | None, SymbolTable] | None:
+    def sought(self, real: str, start: int, end: int) -> (
+            tuple[Reading, Reached | CheckError | None, SymbolTable] | None):
         """What the checker knows where a text has a name, which can be empty: it ends there, or with an error about
         that name, or doesn't come to it. In a comment or a string there is nothing."""
         last = self.prog.reading(real)
         reading = Reading(self.prog.language, last.source[:start] + SOUGHT + last.source[end:], last)
-        token = bisect(reading.tokens.starts, start) - 1
-        if token < 0 or reading.tokens.text(token) != SOUGHT:
+        token = reading.token_at(start)
+        if reading.tokens.text(token) != SOUGHT:
             return None
         declared = self.around(reading, start)
         job = declared and self.prog.check_of(real, declared)
@@ -301,8 +302,9 @@ class Places:
     def callee(self, real: str, offset: int) -> tuple[list[dict], int, str]:
         """The functions that the call around a place can mean, which of its arguments the place is in, and the name of
         that argument if it's written."""
-        tokens, depth, number = self.prog.reading(real).tokens, 0, 0
-        at = last = bisect(tokens.starts, offset - 1) - 1
+        reading, depth, number = self.prog.reading(real), 0, 0
+        tokens = reading.tokens
+        at = last = reading.token_at(offset - 1)
         while at >= 0 and (depth or tokens.text(at) not in ("(", "{", "}", ";", "[")):
             text = tokens.text(at)
             depth += (text in (")", "]", "}")) - (text in ("(", "[", "{"))
@@ -331,8 +333,8 @@ class Places:
         return self.query(("names", real, name)) or [], number, named
 
     def arguments(self, path: str, line: int, column: int) -> dict | None:
-        """The signatures of the function that is called around a place, the one that fits the arguments so far, and which
-        of its parameters the place is for."""
+        """The signatures of the function that is called around a place, the one that fits the arguments so far, and
+        which of its parameters the place is for."""
         real = self.norm(path)
         if self.query(("module", real)) is None:
             return None
@@ -351,14 +353,14 @@ class Places:
             named in each["names"] if named else number < max(1, len(each["parameters"])))]
         active = fits[0] if fits else 0
         return {"signatures": found, "active": active,
-                "parameter": found[active]["names"].index(named) if named and fits else number}
+                "argument": found[active]["names"].index(named) if named and fits else number}
 
     def doc(self, module: str, name: str, n: int = 0) -> str:
         """The doc comment of a declaration."""
         path = self.query(("table",))["names"].get(module)
         parsed = path and self.query(("parse", path))
-        each = next((each for each in (parsed or {}).get("declarations", ()) if (each["label"], each["n"]) == (name, n)),
-                    None)
+        each = next((each for each in (parsed or {}).get("declarations", ()) if (
+            each["label"], each["n"]) == (name, n)), None)
         if each is None:
             return ""
         source = self.prog.read(path)

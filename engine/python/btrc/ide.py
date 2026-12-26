@@ -187,8 +187,8 @@ class Lines:
 
 
 QUERIES = {
-    "shutdown": IdeWorkspace.shutdown, "keep": IdeWorkspace.keep, "open": IdeWorkspace.open, "change": IdeWorkspace.open,
-    "text": IdeWorkspace.close, "close": IdeWorkspace.close, "files": IdeWorkspace.files,
+    "shutdown": IdeWorkspace.shutdown, "keep": IdeWorkspace.keep, "open": IdeWorkspace.open,
+    "change": IdeWorkspace.open, "text": IdeWorkspace.close, "close": IdeWorkspace.close, "files": IdeWorkspace.files,
     "syntax": lambda ws: grammar_of(ws.prog.language, ws.prog.store.root),  # the file for the formatter
     "diagnostics": IdeWorkspace.diagnostics, "symbols": IdeWorkspace.symbols, "hover": IdeWorkspace.hover,
     "definition": IdeWorkspace.definition, "completions": IdeWorkspace.completions,

@@ -6,14 +6,16 @@ A statement, a member or an argument that only lacks a symbol is checked like an
 left out.
 """
 
+import marshal
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
 
 from . import effects, jobs, restrictions, symbol_table
 from .flow_analysis import every, operands
-from .lexer import END, NAME, SYMBOL, LexError, Tokens, lex, location
+from .interface import renumber
+from .lexer import END, NAME, SYMBOL, Tokens, location
 from .loader import TYPE, VALUE
-from .parser import LEAF, MANY, NODE, WORD, Grammar, ParseError, Parser, State, below
+from .parser import MANY, NODE, WORD, Grammar, ParseError, Parser, State
 from .reader import ONE, split
 from .types import Checker
 
@@ -43,6 +45,36 @@ class Repaired(Tokens):
         return "\n" in self.source[self.ends[index - 1] if index else 0:self.starts[index]]
 
 
+@dataclass(slots=True)
+class Part:
+    """An item of one of a declaration's outermost lists, such as a member or a statement. A tree has `[MANY, [], n]`
+    for its part with the number `n`."""
+    wanted: tuple  # what the grammar wanted there
+    nodes: bytes  # its trees, with the tokens numbered as when it was parsed, when it started at token `numbered`
+    numbered: int
+    first: int = 0  # its first token in the declaration, how many it has, and where they start and end in the text
+    size: int = 0
+    kinds: bytes = b""
+    start: int = 0
+    end: int = 0
+    after: int = 0  # where the token behind it ends
+    stays: bool = True  # no token was put in or taken out
+    alone: dict | None = None  # what the declaration declares without its other parts
+
+    def trees(self) -> list[list]:
+        found, by = marshal.loads(self.nodes), self.first - self.numbered
+        return [renumber(each, lambda token: token + by) for each in found] if by else found
+
+
+def as_bytes(tree: list) -> bytes:
+    """Equal trees give equal bytes. Newer formats of marshal also have which objects are the same one."""
+    return marshal.dumps(tree, 2)
+
+
+def is_part(node: list) -> bool:
+    return node[0] == MANY and len(node) == 3
+
+
 class RepairingParser(Parser):
     """Parses each declaration as a build does, and repairs one that has an error until it is whole."""
 
@@ -51,7 +83,10 @@ class RepairingParser(Parser):
         self.errors: list[list] = []
         self.known: dict[tuple, tuple] = {}  # the items of lists that were parsed, and the token after each
         self.place, self.fitting = -1, set()  # the furthest place that wanted a token, and those that fit there
-        self.kept: dict[int, Item] = {}  # what the text before had too, by where it starts now
+        # What the text before had too, by where it starts now: whole declarations, and parts of others.
+        self.kept: dict[int, object] = {}
+        self.last: dict[tuple, Part] = {}
+        self.parts: list[Part] = []  # those of this declaration
 
     def note(self, words) -> None:
         if self.position > self.place:
@@ -74,14 +109,42 @@ class RepairingParser(Parser):
         if len(steps) > 1 or steps[0][0] != ONE or self.taken:
             return super().item(steps, separator, after, groups)
         here = steps[0][1], self.position, len(self.stops)
-        if here not in self.known:
+        if here not in self.known and not self.take_over(*here):
             item: list[list] = [[]]
             super().item(steps, separator, after, item)
             if self.taken:
                 return groups[0].extend(item[0])
-            self.known[here] = [] if self.lacks_name(here[1], item[0][0]) else item[0], self.position
+            found = [] if self.lacks_name(here[1], item[0][0]) else item[0]
+            if here[2] == 1 and found:
+                found = self.noted(Part(here[0], as_bytes(found), here[1] - self.base), here[1], self.position)
+            self.known[here] = found, self.position
         node, self.position = self.known[here]
         groups[0].extend(node)
+
+    def fits(self, known, place: int) -> bool:
+        """Whether the tokens here are those of a declaration or a part whose text is here. An open bracket before
+        them can make others of it."""
+        starts, ends, end = self.tokens.starts, self.tokens.ends, place + known.size
+        return (end < len(ends) and ends[end - 1] - starts[place] == known.end - known.start
+                and bytes(self.tokens.kinds[place:end]) == known.kinds)
+
+    def take_over(self, wanted: tuple, place: int, depth: int) -> bool:
+        """Whether a part of the last text is here too."""
+        part = self.last.get((wanted, self.tokens.starts[place])) if depth == 1 else None
+        if part is None or not self.fits(part, place):
+            return False
+        self.known[wanted, place, depth] = self.noted(replace(part), place, place + part.size), place + part.size
+        return True
+
+    def noted(self, part: Part, place: int, end: int) -> list[list]:
+        """Notes a part with these tokens, and gives what stands for it in the tree."""
+        starts, ends = self.tokens.starts, self.tokens.ends
+        part.first, part.size, part.start = place - self.base, end - place, starts[place]
+        part.end, part.after, part.kinds = ends[end - 1], ends[end], bytes(self.tokens.kinds[place:end])
+        part.stays = not isinstance(self.tokens, Repaired) or all(
+            starts[at] < ends[at] for at in range(place, end + (self.tokens.kinds[end] != END)))
+        self.parts.append(part)
+        return [[MANY, [], len(self.parts) - 1]]
 
     def lacks_name(self, start: int, node: list) -> bool:
         """Whether a node that ends at the current token has a name that was put in, except in what was left out."""
@@ -100,16 +163,16 @@ class RepairingParser(Parser):
     def declarations(self, kind: str) -> list[tuple]:
         found, base, kinds = [], 0, self.tokens.kinds
         while kinds[base] != END:
-            if (item := self.kept.get(self.tokens.starts[base])) is not None and item.fits(self.tokens, base):
-                found.append((base, item, base + item.size))
+            if (item := self.kept.get(self.tokens.starts[base])) is not None and self.fits(item, base):
+                found.append((base, item, base + item.size, []))
                 base += item.size
                 continue
-            self.known, repairs = {}, 0
+            self.known, self.parts, repairs = {}, [], 0
             while (node := self.attempt(kind, base)) is None and kinds[base] != END and repairs < REPAIRS:
                 self.repair(kind, base)
                 kinds, repairs = self.tokens.kinds, repairs + 1
             if node is not None:
-                found += [] if self.lacks_name(base, node) else [(base, node, self.position)]
+                found += [] if self.lacks_name(base, node) else [(base, node, self.position, self.parts)]
                 base = self.position
                 continue
             starts = self.grammar.prefix[kind].literals  # too much is wrong here: it goes on at the next declaration
@@ -178,99 +241,6 @@ def incomplete(declarations: list[dict], tokens: Tokens | None) -> set[int]:
     around = [[(each["end"] - each["first"], number) for number, each in enumerate(declarations)
                if each["first"] <= index < each["end"]] for index in lacking]
     return {min(each)[1] for each in around if each}
-
-
-@dataclass(slots=True)
-class Item:
-    """A declaration at the top of a text. `found` is what the parse of the text would have for it alone, and `counts`
-    how often each name that it declares was declared before it and is after it. It holds for the next text too,
-    wherever its tokens stand there, as long as those numbers are the same."""
-    tree: list
-    base: int  # its first token, how many it has, and where they start and end in the text
-    size: int
-    start: int
-    end: int
-    found: dict
-    counts: dict[str, tuple[int, int]]
-    stays: bool
-
-    def fits(self, tokens: Tokens, base: int) -> bool:
-        last = base + self.size - 1
-        return last < len(tokens.ends) and tokens.ends[last] - tokens.starts[base] == self.end - self.start
-
-    def moved(self, base: int, start: int) -> Item:
-        """The same declaration at another place."""
-        by, declared = base - self.base, self.found["declarations"]
-        found = {**self.found, "declarations": [
-            {**each, "first": each["first"] + by, "end": each["end"] + by} for each in declared]} if by else self.found
-        return replace(self, base=base, start=start, end=self.end + start - self.start, found=found)
-
-
-class Reading:
-    """A text that is being edited, as its parse found it: `parsed` is what a build's parse gives, and `declarations`
-    has the trees too. With the reading of the text before it, only the declarations that changed are parsed."""
-
-    def __init__(self, loaded, source: str, last: Reading | None = None):
-        self.source, self.items, self.counts, errors, tokens = source, [], {}, [], None
-        while tokens is None:
-            try:
-                tokens = lex(source, loaded.symbols)
-            except LexError as error:  # the rest of the line is left out, or all if the error is at the end
-                errors.append([*location(source, error.offset), "E0001", str(error)])
-                line = source[error.offset:].split("\n", 1)[0]
-                source = source[:error.offset] + " " * len(line) + source[error.offset + len(line):] if (
-                    line.strip()) else ""
-        parser = RepairingParser(tokens, loaded.grammar)
-        parser.errors, parser.kept = errors, last.unchanged(source) if last else {}
-        for base, found, end in parser.declarations(loaded.top):
-            self.items.append(self.item(loaded, parser.tokens, base, found, end))
-        self.text, self.tokens, found = source, parser.tokens, [each.found for each in self.items]
-        self.declarations = [each for one in found for each in one["declarations"]]
-        self.parsed = {
-            "declarations": [{name: each[name] for name in each if name not in ("tree", "end", "implicit")}
-                             for each in self.declarations],
-            **{name: [each for one in found for each in one[name]] for name in ("imports", "diagnostics")},
-            "has_forbids": any(one["has_forbids"] for one in found), "key": ""}
-        self.parsed["diagnostics"] += errors
-
-    def item(self, loaded, tokens: Tokens, base: int, found: list | Item, end: int) -> Item:
-        """The declaration with these tokens, whose tree is `found`, or that the last text had too."""
-        start, tree, before = tokens.starts[base], found, {**self.counts}
-        if isinstance(found, Item):
-            if all(before.get(name, 0) == count for name, (count, _) in found.counts.items()):
-                self.counts.update((name, count) for name, (_, count) in found.counts.items())
-                return found.moved(base, start)
-            tree = found.tree
-        reader = jobs.Declarations(loaded, self.source, tokens, [])
-        reader.counts = self.counts
-        read = reader.read([(base, tree, end)])
-        counts = {name: (before.get(name, 0), now) for name, now in self.counts.items() if now != before.get(name, 0)}
-        # An error and an import have a line and a column, and what was repaired isn't in the text.
-        repaired = isinstance(tokens, Repaired) and any(
-            tokens.starts[at] == tokens.ends[at] for at in range(base, end))
-        return Item(tree, base, end - base, start, tokens.ends[end - 1], read, counts,
-                    not (read["diagnostics"] or read["imports"] or repaired))
-
-    def unchanged(self, source: str) -> dict[int, Item]:
-        """The declarations that another text can have too, by where they start in it: those in front of all that
-        differs and those behind it. The token behind one has to be the same, because the parser has looked at it."""
-        old, found = self.text, {}
-        size, more = min(len(old), len(source)), len(source) - len(old)
-        front = common(size, lambda count: old[:count] == source[:count])
-        back = len(old) - common(size - front, lambda count: old[-count:] == source[-count:])
-        for item, after in zip(self.items, [*self.items[1:], None]):
-            if item.stays and ((after.start + 1 if after else len(old)) <= front or item.start >= back):
-                found[item.start + (more if item.start >= back else 0)] = item
-        return found
-
-
-def common(most: int, equal: Callable[[int], bool]) -> int:
-    """The largest number up to `most` that is `equal`, where all below one that is are too."""
-    least = 0
-    while least < most:
-        middle = (least + most + 1) // 2
-        least, most = (middle, most) if equal(middle) else (least, middle - 1)
-    return least
 
 
 def left_out(language, node: list, token: int) -> bool:
