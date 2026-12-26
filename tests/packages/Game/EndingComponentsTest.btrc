@@ -1,0 +1,79 @@
+//! A component whose destructor looks at the store that it was in.
+
+import Library.Core.Collections.Handle;
+import Library.Game.{ComponentStore, Scene};
+import Library.Testing.Expect;
+
+class Notes {
+	Vector<string> lines = [];
+	/// How many ends found the store out of order, so that a read of it failed.
+	i64 failures = 0;
+	ComponentStore<Item>? store = null;
+}
+
+/// Says when it ends what the store has at that moment.
+class Item {
+	string name;
+	Notes notes;
+
+	Item(string name, Notes notes) {
+		self.name = name;
+		self.notes = notes;
+	}
+
+	~Item() {
+		try {
+			ComponentStore<Item>? store = self.notes.store;
+			if (store != null) {
+				string names = "";
+				for (i64 row = 0; row < store.length; row += 1) {
+					Item? each = store.valueAt(row);
+					bool isFound = each != null && store[store.entityAt(row)] === each;
+					names += " " + (each == null ? "none" : each.name) + (isFound ? "" : " lost");
+				}
+				self.notes.lines.push(f"{self.name} ends:{names}");
+			}
+		} catch (IError error) {
+			self.notes.failures += 1;
+		}
+	}
+}
+
+@test void aValueThatEndsFindsTheStoreInOrder() {
+	Scene scene = Scene();
+	ComponentStore<Item> store = ComponentStore<Item>(1);
+	Notes notes = Notes();
+	notes.store = store;
+	Vector<Handle<Entity>> ids = [];
+	for (i64 i = 0; i < 4; i += 1) {
+		ids.push(scene.spawn());
+		store.set(scene, ids[i], Item(f"a{i}", notes));
+	}
+	store.set(scene, ids[1], Item("b1", notes));
+	store.remove(ids[0]);
+	scene.destroy(ids[2]);
+	Expect.equal(store.pruneDead(scene), 1);
+	Handle<Entity> again = scene.spawn();
+	store.set(scene, again, Item("c2", notes));
+	Expect.isTrue(!store.has(ids[2]) && store.has(again));
+
+	Scene other = Scene();
+	Handle<Entity> stranger = other.spawn();
+	Expect.throws(() => {
+		store.set(other, stranger, Item("d", notes));
+	}, "another scene");
+	Expect.throws(() => {
+		store.set(scene, stranger, Item("e", notes));
+	}, "doesn't live");
+	store.clear();
+	store.set(other, stranger, Item("f", notes));
+	Expect.isTrue(store.length == 1 && store.has(stranger));
+	notes.store = null;
+	Expect.equal(notes.failures, 0);
+	Expect.equalItems(notes.lines.slice(0, 3), ["a1 ends: a0 b1 a2 a3", "a0 ends: a3 b1 a2", "a2 ends: a3 b1"]);
+	// The two values that the store refused, and then the three that it had when it was cleared.
+	Expect.equalItems(notes.lines.slice(3, 5), ["d ends: a3 b1 c2", "e ends: a3 b1 c2"]);
+	Vector<string> last = notes.lines.sliceFrom(5);
+	last.sort();
+	Expect.equalItems(last, ["a3 ends:", "b1 ends:", "c2 ends:"]);
+}

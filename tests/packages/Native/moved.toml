@@ -1,0 +1,7 @@
+# The tests in Python that btrc tests have taken the place of, each with a digest of what it was then, and the literal ones that
+# stay, with the reason. move.py writes this file.
+
+[moved]
+"test_library_packages.LibraryPackages.test_core_native_intrinsics_and_e0123_gate" = { digest = "s4481bb73c8341aa", tests = ["Native aNumberComesBackFromItsBits", "Native theHashOfAnObjectCanBeItsOwn", "Native equalNumbersHaveOneHash", "Native otherValuesHaveOtherHashes", "Native anAddressOfAnotherTypeIsTheSameAddress", "InteropErrors theBitsOfANumberAreForNativePackages"] }
+
+[left]
