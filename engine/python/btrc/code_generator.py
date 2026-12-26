@@ -183,10 +183,8 @@ class Writer(Control):
                         lambda s: s.separator.join(lines[s.name]) if s.name in lines else once(s))
                 text = template.fill(lambda slot: self.slot(core, slot)[0])
                 return text if text or name != "init" else self.emit(core)[0]  # the node's own text is data
-        if name == "written":  # a place that is written as it is read
-            return self.emit(core)[0]
-        if name == "init":
-            return layout.emit_init(self, core)
+        if name in ("init", "written"):  # a place without a form of its own is written as it is read
+            return layout.emit_init(self, core) if name == "init" else self.emit(core)[0]
         if core.values is None or not main.passthrough or main.slots[0].name in feature.generics:
             return ""
         inner = core.values[feature.by_name[main.slots[0].name]]
