@@ -54,11 +54,13 @@ Vector<string> appFileNames() {
 /// Adds the files in `folder`, which is "" for the outermost one. Android lists nothing for a file, and a package has no empty folder.
 void addNames(AssetManager assets, string folder, Vector<string> names) {
 	StringArray? inside = AssetManager_list(assets, folder.isEmpty ? BESIDE : f"{BESIDE}/{folder}");
-	i64 count = inside == null ? 0 : inside.length;
-	if (count == 0 && !folder.isEmpty) {
-		names.push(folder);
+	if (inside == null || inside.length == 0) {
+		if (!folder.isEmpty) {
+			names.push(folder);
+		}
+		return;
 	}
-	for (i64 i = 0; i < count; i += 1) {
+	for (i64 i = 0; i < inside.length; i += 1) {
 		string name = inside.get(i);
 		addNames(assets, folder.isEmpty ? name : f"{folder}/{name}", names);
 	}
