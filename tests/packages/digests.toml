@@ -563,13 +563,14 @@
 "test_structs.Structs.test_a_part_of_an_element_with_references_can_be_written" = "44440e4bbfbbe5cc"
 
 [ML]
+"test_codes.TestCodes.test_every_value_comes_back" = "d6fcf7b1f0baff5b"
 "test_ml_formats.GgufFiles.test_an_unknown_type_refuses_only_its_own_tensor" = "e45336082b60488f"
 "test_ml_formats.GgufFiles.test_no_choice_of_names_makes_a_header_slow_to_read" = "c13c3eff15477fa3"
-"test_ml_formats.GgufFiles.test_quantized_rows_are_loaded_from_a_mapped_file" = "089a941e27326f65"
+"test_ml_formats.GgufFiles.test_quantized_rows_are_loaded_from_a_mapped_file" = "b4f25c78da29f9fd"
 "test_ml_formats.GgufFiles.test_shapes_and_values_of_a_file_built_by_hand" = "6dc01f98f0981279"
 "test_ml_formats.SafetensorsFiles.test_a_name_that_is_there_twice_is_refused" = "fe3f1c875f5f7262"
 "test_ml_formats.SafetensorsFiles.test_bytes_that_belong_to_no_tensor_are_refused" = "e014147bb0390877"
-"test_ml_formats.SafetensorsFiles.test_types_and_shapes_that_a_tensor_cannot_hold_refuse_only_themselves" = "ead24e713c1d7fa9"
+"test_ml_formats.SafetensorsFiles.test_types_and_shapes_that_a_tensor_cannot_hold_refuse_only_themselves" = "26731d2328bfbfc6"
 "test_ml_tensors.Tensors.test_products_of_matrices_are_the_sums_of_the_plain_loop" = "380213e29ffb1e24"
 "test_ml_tensors.Tensors.test_the_kernels_give_the_numbers_of_a_tensor" = "042d410d0c9bfc5b"
 "test_ml_tensors.Tensors.test_the_layout_of_the_largest_tensors_of_published_models" = "61d46742453c8564"
@@ -577,7 +578,6 @@
 "test_stdlib_ml.TestStdlibML.test_autograd_tied_weights_ilayer_mha_and_identity_optimizers" = "ad3c4a821b6de7ec"
 "test_stdlib_ml.TestStdlibML.test_safetensors_and_gguf_codecs_and_malformed_rejections" = "4cebe7ba3204ecf2"
 "test_stdlib_ml.TestStdlibML.test_tensor_ops_norms_rope_and_quantization" = "a7d4d788856fc749"
-"test_codes.TestCodes.test_every_value_comes_back" = "d6fcf7b1f0baff5b"
 
 [Memory]
 "test_soundness.Soundness.test_a_closure_can_be_a_call_that_returns_nothing" = "c931e263a1f01196"
@@ -757,12 +757,6 @@
 "test_stdlib_scripting_structs.TestStdlibRound2Structs.test_script_value_splitmix_exact_int_float_and_bounded_cyclic_map_hash" = "8f8f47155e457d0c"
 
 [System]
-"test_stdlib_platform_erg.TestPlatformErgonomicsAndBlake2s.test_app_dirs_cross_platform_live_and_traversal_rejection" = "054258fde563c14c"
-"test_stdlib_platform_erg.TestPlatformErgonomicsAndBlake2s.test_blake2s_rfc7693_vectors_keyed_streaming_and_errors" = "5e44a11784663f32"
-"test_stdlib_platform_erg.TestPlatformErgonomicsAndBlake2s.test_job_queue_drop_blocking_queue_dual_path_and_power_state" = "cb9196255d4e0b94"
-"test_stdlib_hardware.TestLibraryHardware.test_gamepad_tables_unified_backend_keys_deadzone_rumble_and_provider" = "950e788ddea4eee7"
-"test_stdlib_hardware.TestLibraryHardware.test_hid_report_descriptor_parser_and_transport_device" = "d38c91e47554cbdc"
-"test_stdlib_hardware.TestLibraryHardware.test_usb_descriptors_and_ble_adv_tlv_over_transports" = "95a13b09e613a7ca"
 "test_hardware_layouts.GamepadLayoutTests.test_linux_events_after_a_drop_wait_for_a_resync" = "8ac2ce06630c59d4"
 "test_hardware_layouts.GamepadLayoutTests.test_linux_events_read_with_the_ranges_of_the_device" = "4387f353e89c4b0e"
 "test_hardware_layouts.GamepadLayoutTests.test_linux_hat_axis_is_the_d_pad" = "22664e928a2012a7"
@@ -770,6 +764,12 @@
 "test_hardware_layouts.HardwareProviderTests.test_a_bluetooth_name_that_is_not_utf8_reads_with_replacement_characters" = "6dd97cddae129ca2"
 "test_hardware_layouts.HardwareProviderTests.test_a_system_without_devices_throws_instead_of_listing_none" = "072ba6b46a67a6b1"
 "test_hardware_layouts.HardwareProviderTests.test_top_level_usage_says_what_a_hid_device_is" = "4dcf35df01fe9d06"
+"test_stdlib_hardware.TestLibraryHardware.test_gamepad_tables_unified_backend_keys_deadzone_rumble_and_provider" = "950e788ddea4eee7"
+"test_stdlib_hardware.TestLibraryHardware.test_hid_report_descriptor_parser_and_transport_device" = "d38c91e47554cbdc"
+"test_stdlib_hardware.TestLibraryHardware.test_usb_descriptors_and_ble_adv_tlv_over_transports" = "95a13b09e613a7ca"
+"test_stdlib_platform_erg.TestPlatformErgonomicsAndBlake2s.test_app_dirs_cross_platform_live_and_traversal_rejection" = "1b10288f81a92664"
+"test_stdlib_platform_erg.TestPlatformErgonomicsAndBlake2s.test_blake2s_rfc7693_vectors_keyed_streaming_and_errors" = "5e44a11784663f32"
+"test_stdlib_platform_erg.TestPlatformErgonomicsAndBlake2s.test_job_queue_drop_blocking_queue_dual_path_and_power_state" = "cb9196255d4e0b94"
 "test_stdlib_system_win_oracle.TestLibrarySystemWindowsRealSdkAndFormat.test_win_process_format_and_path_root_live_host" = "965fd021baf3db9d"
 
 [Testing]
