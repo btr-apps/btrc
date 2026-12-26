@@ -120,3 +120,13 @@ Corner cornerOf(u32 flag, ControlKind kind, ViewLook look) {
 			return kind == ControlKind.Popover || kind == ControlKind.Dialog ? look.sheetCorner : look.surfaceCorner;
 	}
 }
+
+/// Lets `node` fill its row from top to bottom, or its column from side to side, unless the app has said how high or how wide it is.
+void fillAcross(ViewTree tree, Handle<View> node) {
+	i64 slot = tree.requireSlot(node);
+	i64 parent = tree.storage.parentSlots[slot];
+	bool isInRow = parent >= 0 && (tree.storage.flags[parent] & NODE_FLAG_HORIZONTAL) != 0;
+	if ((isInRow ? tree.storage.prefH[slot] : tree.storage.prefW[slot]) <= 0.0) {
+		tree.setAlignSelf(node, LayoutAlign.Stretch);
+	}
+}
