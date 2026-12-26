@@ -739,13 +739,13 @@ class Errors(Case):
 
     def test_a_loop_that_only_a_return_ends(self):
         """No `return` is needed behind it, in a function, a getter or a closure, and none for what it leaves open."""
-        self.prints(["4", "3 closed", "10", "6"], "Console.print(root(10));", "Console.print(waited());",
+        self.prints(["4", "3", "closed", "10", "6"], "Console.print(root(10));", "Console.print(waited());",
                     "Function<i64(i64)> up = n => { while (true) { n += 1; if (n % 5 == 0) { return n; } } };",
                     "Console.print(up(5));", "Console.print(Steps().next);", before="""i64 root(i64 n) {
 	i64 at = 0;
 	while (true) { at += 1; if (at * at > n) { return at; } }
 }
-class Door { public i64 passed = 0; @closes public void close() { Console.write(f"{self.passed} "); } }
+class Door { public i64 passed = 0; @closes public void close() { Console.print(self.passed); } }
 string waited() {
 	Door door = Door();
 	while (true && !false) {
