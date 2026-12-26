@@ -32,7 +32,7 @@ from unittest import mock
 if __name__ == "__main__" and not __package__:  # a program's script starts this file by its path
     sys.path[:0] = [str(Path(__file__).resolve().parents[2]), str(Path(__file__).resolve().parents[1])]
 
-from tests.devices import HOME, ROOT, Missing, Streams, device, script, started
+from tests.devices import HOME, ROOT, Missing, Streams, alone, device, script, started
 
 PACKAGES = ["Core", "System", "Crypto", "Net", "Image", "Audio", "GPU", "Testing"]  # what the tests needn't build again
 LIMIT = 3600  # seconds for a class of tests
@@ -114,6 +114,29 @@ def translated(to: int, words: list[tuple[re.Pattern, bytes]]):
         os.close(source)
 
 
+def awaited(here) -> None:
+    """Waits until the device is there. One that ends while the tests run is started again by the process that runs them all: a test can have
+    a limit that the device would inherit, and can be ended before the device is ready."""
+    end = time.monotonic() + 600
+    while time.monotonic() < end:
+        with alone(here.home / "starting"):
+            if here.running():
+                return
+        time.sleep(2)
+    raise RuntimeError(f"{here.name} has ended, and nobody has started it again for 10 minutes")
+
+
+def kept(here) -> None:
+    """Starts the device again each time it has ended."""
+    while True:
+        time.sleep(10)
+        try:
+            if started(here):
+                print(f"# {here.name} had ended and was started again at {time.strftime('%H:%M:%S')}", file=sys.stderr, flush=True)
+        except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+            print(f"# {here.name} at {time.strftime('%H:%M:%S')}: {error}", file=sys.stderr, flush=True)
+
+
 def program(name: str, environment: str, executable: str, arguments: list[str]) -> int:
     """What a test starts in place of its program. The file `environment` has the variables that the test itself got."""
     here, before = device(name), json.loads(Path(environment).read_text())
@@ -150,7 +173,7 @@ def program(name: str, environment: str, executable: str, arguments: list[str]) 
             runs = room.parent / "changed"  # `..///` is as long as `/tmp/`, and leads from the first folder to the others
             runs.write_bytes(named.sub(b"..".ljust(len(temporary) + 1, b"/"), Path(executable).read_bytes()))
             runs.chmod(0o755)
-        started(here)  # a phone can end while the tests run
+        awaited(here)
         on_phone = here.folder()
         names = b"|".join(re.escape(each).encode() for each in known if Path(temporary, each).is_dir()) or b"$."
         # What the program says of a path is what the test would read of its own program.
@@ -273,12 +296,14 @@ def main(words: list[str]) -> int:
     if words[0] == "tests":
         replace_build(words[1])
         be_patient(words[2:])
+        started(device(words[1]))
         unittest.main(module=None, argv=["tests", *words[2:]], testRunner=unittest.TextTestRunner(resultclass=Lines, stream=sys.stderr))
     name, jobs, names = words[0], int(words[1]), words[2:]
     here = device(name)
     if why := here.missing():
         raise Missing(f"no {name} here: {why}")
     started(here)
+    threading.Thread(target=kept, args=[here], daemon=True).start()
     logs = HOME / "logs" / name
     logs.mkdir(parents=True, exist_ok=True)
     os.environ.pop("BTRC_SHARED_STORE", None)

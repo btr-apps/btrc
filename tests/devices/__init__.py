@@ -185,11 +185,13 @@ def alone(path: Path):
         yield
 
 
-def started(here: Device) -> None:
-    """Starts the device if it isn't running."""
+def started(here: Device) -> bool:
+    """Starts the device if it isn't running, and returns whether it had to."""
     with alone(here.home / "starting"):
-        if not here.running():
-            here.start()
+        if here.running():
+            return False
+        here.start()
+        return True
 
 
 @contextlib.contextmanager

@@ -18,6 +18,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -166,6 +167,13 @@ class Emulator(Device):
             if time.monotonic() > end:
                 raise RuntimeError(f"{self.name} hasn't answered for 10 minutes: {self.home / f'{self.name}.log'} may say why")
 
+    def booting(self, process: Path) -> bool:
+        """Whether the emulator with the number in the file `process` is there, though Android may not answer yet."""
+        if not process.exists():
+            return False
+        said = subprocess.run(["ps", "-ww", "-o", "args=", "-p", process.read_text()], capture_output=True, text=True).stdout
+        return f"-avd {self.name} -port {self.port} " in said
+
     def start(self) -> None:
         phone = self.home / "avd" / f"{self.name}.avd"
         phone.mkdir(parents=True, exist_ok=True)
@@ -179,20 +187,24 @@ class Emulator(Device):
             "hw.lcd.width": 1080, "hw.lcd.height": 2400, "hw.lcd.density": 420, "hw.keyboard": "yes", "hw.gpu.enabled": "yes",
             "disk.dataPartition.size": "4G", "tag.id": "google_apis", "target": f"android-{self.level}",
             "image.sysdir.1": f"system-images/android-{self.level}/google_apis/x86_64/"}.items()))
-        said = self.home / f"{self.name}.log"
-        if said.exists():  # why the last one ended
-            said.replace(said.with_suffix(".old.log"))
-        with said.open("w") as log:
-            emulator = subprocess.Popen(
-                [self.sdk / "emulator/emulator", "-avd", self.name, "-port", str(self.port), "-no-window", "-no-audio", "-no-boot-anim",
-                 "-no-snapshot", "-no-metrics", "-gpu", "swiftshader_indirect", "-camera-back", "none", "-camera-front", "none"],
-                env=self.variables, stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
-        end = time.monotonic() + 600
+        said, process = self.home / f"{self.name}.log", self.home / f"{self.name}.pid"
+        if not self.booting(process):  # who began it can have been ended meanwhile
+            if said.exists():  # why the last one ended
+                said.replace(self.home / f"{self.name}.{time.strftime('%m%d-%H%M%S', time.localtime(said.stat().st_mtime))}.log")
+                for old in sorted(self.home.glob(f"{self.name}.*-*.log"))[:-20]:
+                    old.unlink()
+            with said.open("w") as log:
+                emulator = subprocess.Popen(
+                    [self.sdk / "emulator/emulator", "-avd", self.name, "-port", str(self.port), "-no-window", "-no-audio", "-no-boot-anim",
+                     "-no-snapshot", "-no-metrics", "-gpu", "swiftshader_indirect", "-camera-back", "none", "-camera-front", "none"],
+                    env=self.variables, stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
+            process.write_text(str(emulator.pid))
+            threading.Thread(target=emulator.wait, daemon=True).start()  # so that it's gone from the list of processes when it ends
+        end = time.monotonic() + BUSY
         while not self.running():
-            if emulator.poll() is not None or time.monotonic() > end:
-                raise RuntimeError(f"Android's emulator didn't start: {self.home / f'{self.name}.log'} says why")
+            if not self.booting(process) or time.monotonic() > end:
+                raise RuntimeError(f"Android's emulator didn't start: {said} says why")
             time.sleep(1)
-        emulator.returncode = 0  # it goes on when this process ends, and Python needn't warn of that
         # Nothing moves on its own in a picture, and the screen stays on.
         for setting in ("window_animation_scale", "transition_animation_scale", "animator_duration_scale"):
             self.adb("shell", "settings", "put", "global", setting, 0)
