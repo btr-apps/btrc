@@ -386,6 +386,38 @@ void showCorners() {
 }
 """
 
+# A size that follows a state, with the room around a label and without, and what stands behind the views.
+SIZES = """import Library.Core.Math;
+import Library.Core.Reactive.State;
+import Library.Geometry.Rect;
+import Library.UI.Tree.Session;
+import Library.UI.View.{UI, View};
+
+void main() {
+	State<f64> width = State(0.0);
+	State<bool> isHigh = State(false);
+	View bar = UI.label("a text").width(width.value).height(isHigh.value ? 40.0 : 20.0);
+	View padded = UI.label("b").pad(4.0).size(width.value + 10.0, 30.0);
+	View behind = UI.label("behind");
+	UISession session = UISession.headless(600, 200, 120.0);
+	try {
+		UI.window("Sizes", 600, 200).body(UI.column([UI.row([bar, padded, behind], gap = 5.0)])).mount(session.host);
+		Vector<f64> widths = [0.0, 200.0, 50.0, 0.0];
+		for next in widths {
+			width.value = next;
+			isHigh.value = next == 50.0;
+			session.sync();
+			Vector<string> places = [];
+			for each in [bar, padded, behind] {
+				Rect at = session.host.layout.frame.rectOf(session.tree, each.handle) || Rect();
+				places.push(f"{Math.round(at.x)} {Math.round(at.width)} by {Math.round(at.height)}");
+			}
+			Console.print(string.join(places, ", "));
+		}
+	} finally { session.close(); }
+}
+"""
+
 WINDOWS = WINDOWS.replace("TOLD", RENEWED[RENEWED.index("class Told"):RENEWED.index("void main()")])
 
 
@@ -404,6 +436,12 @@ class Contract(test_stdlib_ui.UiProgram):
             "work ends: revision 4, journal 4, working 0, isRunning false, result 7",
             "one is selected, and one more there: selection 1, isSelected true, list 3, filtered 2",
             "another display and theme: refreshHz 120, scale 2, theme light"])
+
+    def test_a_size_follows_a_state_and_moves_what_stands_behind(self):
+        """0 is no width at all, and not the width of the content."""
+        self.assertEqual(self._run_ui_prog(SIZES), [
+            "0 0 by 20, 5 10 by 30, 20 49 by 18", "0 200 by 20, 205 210 by 30, 420 49 by 18", "0 50 by 40, 55 60 by 30, 120 49 by 18",
+            "0 0 by 20, 5 10 by 30, 20 49 by 18"])
 
     def test_keys_that_the_system_keeps_and_an_app_that_its_package_knows(self):
         """A command whose keys the system keeps has none. The package and `UI.run` have to say the same of more windows."""
