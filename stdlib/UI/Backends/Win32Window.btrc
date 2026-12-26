@@ -3,7 +3,7 @@
 import Library.Geometry.{Point, Rect};
 import Library.Interop.Windows.WideString;
 import Library.System.Env;
-import Library.UI.Backends.{Win32Constants, Win32Program};
+import Library.UI.Backends.{Win32AppIcon, Win32Constants, Win32Program};
 import Library.UI.FrameBuffer;
 import Library.UI.Win32.RawWin32;
 import Library.UI.ThemeCatalog;
@@ -91,6 +91,7 @@ public class Win32Window {
 		try {
 			made.setThemeMode(theme);
 			made.setContentSize(width, height);
+			made.showIcon();
 		} catch (IError error) {
 			made.close();
 			throw error;
@@ -181,6 +182,14 @@ public class Win32Window {
 
 	public void setTitle(string title) {
 		SetWindowTextW(self.handle(), utf8ToWideNullTerminated(title.replace("\0", "")));
+	}
+
+	/// Shows the app's icon in the title bar, in the taskbar and with Alt and Tab, as large as this display needs it.
+	void showIcon() {
+		HWND window = self.handle();
+		Win32AppIcon icon = self.program.iconAt(GetDpiForWindow(window));
+		SendMessageW(window, WM_SETICON, ICON_SMALL, i64(icon.small?.rawAddress() || 0));
+		SendMessageW(window, WM_SETICON, ICON_BIG, i64(icon.large?.rawAddress() || 0));
 	}
 
 	/// Colors the title bar for `theme`, and lets the desktop shine through it where Windows can.

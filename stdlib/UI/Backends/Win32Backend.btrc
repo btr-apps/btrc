@@ -312,6 +312,7 @@ public class Win32Backend implements IUIBackend, IFrameCapture {
 			SetWindowPos(self.window.handle(), 0, signed(wanted[0]), signed(wanted[1]), 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
 		}
 		self.window.setContentSize(session.viewportW, session.viewportH);
+		self.window.showIcon();
 		self.followWindow(true);
 	}
 
