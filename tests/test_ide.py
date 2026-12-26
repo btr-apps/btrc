@@ -223,7 +223,8 @@ class IdeTests(unittest.TestCase):
             "Radio": "public class Radio {\n\tpublic i64 sound(i64 times) {\n\t\treturn times;\n\t}\n}\n",
             "Yard": ("import Hello.Animal;\nimport Hello.Radio;\n\npublic i64 noise(Loud one) {\n\treturn one.sound(2);\n}\n\n"
                      "public i64 yard() {\n\tDog dog = Dog(3); // makes a sound\n\tRadio radio = Radio();\n"
-                     "\treturn dog.sound(1) + radio.sound(1) + noise(dog);\n}\n"),
+                     "\treturn dog.sound(1) + radio.sound(1) + noise(dog);\n}\n\n"
+                     "i64 heavy() {\n\ti64 times = 2;\n\treturn Dog(weight = 4).sound(times);\n}\n"),
         }
         for name, text in texts.items():
             ws.write(f"{name}.btrc", text)
@@ -252,7 +253,7 @@ class IdeTests(unittest.TestCase):
         for name in texts:
             self.assertEqual(server.diagnostics(f"{name}.btrc"), [])
         # The member of an interface with the one that implements it, from each of its places. The radio has its own.
-        sound = [("Animal.btrc", 3), ("Animal.btrc", 14), ("Yard.btrc", 5), ("Yard.btrc", 11)]
+        sound = [("Animal.btrc", 3), ("Animal.btrc", 14), ("Yard.btrc", 5), ("Yard.btrc", 11), ("Yard.btrc", 16)]
         for place in (at("Animal", "sound(i64 times);", "sound"), at("Animal", "public i64 sound", "sound"),
                       at("Yard", "one.sound", "sound"), at("Yard", "dog.sound", "sound")):
             self.assertEqual(lines(server.uses(*place)), sound, place)
@@ -260,14 +261,15 @@ class IdeTests(unittest.TestCase):
         self.assertEqual(lines(server.uses(*at("Yard", "radio.sound", "sound"))), [("Radio.btrc", 2), ("Yard.btrc", 11)])
         # A type with its constructor, a field, and a parameter with the field's name.
         self.assertEqual(lines(server.uses(*at("Yard", "= Dog(3)", "Dog"))),
-                         [("Animal.btrc", 7), ("Animal.btrc", 10), ("Yard.btrc", 9), ("Yard.btrc", 9)])
+                         [("Animal.btrc", 7), ("Animal.btrc", 10), ("Yard.btrc", 9), ("Yard.btrc", 9), ("Yard.btrc", 16)])
         self.assertEqual(lines(server.uses(*at("Animal", "self.weight =", "weight"))), [("Animal.btrc", each) for each in (8, 11, 15)])
         self.assertEqual(lines(server.uses(*at("Animal", "= weight;", "weight"))), [("Animal.btrc", each) for each in (10, 11)])
         self.assertEqual(server.uses(*at("Yard", "makes a", "makes")), [])
 
         self.assertEqual(renamed(at("Yard", "dog.sound", "sound"), "bark"), {
             "Animal": texts["Animal"].replace("i64 sound", "i64 bark"), "Radio": texts["Radio"],
-            "Yard": texts["Yard"].replace("one.sound", "one.bark").replace("dog.sound", "dog.bark")})
+            "Yard": texts["Yard"].replace("one.sound", "one.bark").replace("dog.sound", "dog.bark").replace(
+                "4).sound", "4).bark")})
         self.assertEqual(renamed(at("Animal", "class Dog", "Dog"), "Wolf")["Yard"], texts["Yard"].replace("Dog", "Wolf"))
         self.assertEqual({key: each for key, each in server.rename(*at("Yard", "radio.sound", "radio")).items()
                           if key in ("old", "line", "column")}, {"old": "radio", "line": 11, "column": 24})
@@ -275,6 +277,9 @@ class IdeTests(unittest.TestCase):
         # What stands in the way: an error, another meaning, a word of the language, no name, a file of somebody else.
         for place, name, why in (
                 (at("Yard", "Dog dog", "dog"), "radio", "Yard.btrc:10:"), (at("Yard", "noise(dog)", "noise"), "yard", "yard"),
+                (at("Animal", "public i64 sound", "sound"), "weight", "Dog in Hello.Animal has a 'weight' already"),
+                (at("Animal", "class Dog", "Dog"), "Radio", "another 'Radio' already in Hello.Radio"),
+                (at("Animal", "Dog(i64 weight)", "weight"), "kilos", "Yard.btrc:16: 'Dog.Dog' has no parameter 'weight'"),
                 (at("Yard", "Dog dog", "dog"), "class", "can't be a name"), (at("Yard", "Dog dog", "dog"), "a b", "can't be a name"),
                 (at("Yard", "makes a", "makes"), "x", "no name")):
             self.assertIn(why, server.rename(*place, name).get("why", ""), (place, name))
