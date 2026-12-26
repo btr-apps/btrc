@@ -20,6 +20,13 @@ const i32 COLLAPSE = 0x80000;
 /// `EditorInfo.IME_ACTION_DONE`: the key of a keyboard that ends the typing.
 const i32 DONE = 6;
 
+/// A view is cut off, so nobody would touch it now.
+class HiddenError extends Error {
+	HiddenError(string message) {
+		super(message);
+	}
+}
+
 T there<T>(T? given, string what) {
 	if (given == null) {
 		throw StateError(f"Android gives no {what}");
@@ -70,12 +77,13 @@ struct Finger {
 		return (place[0], place[1]);
 	}
 
-	/// The control that TalkBack calls `name`, if all of it is in the window.
+	/// The control that TalkBack calls `name`, if a person sees all of it.
 	private SeenView reach(string name, i32 by = BY_NAME) {
 		for view in self.views(name, by) {
-			var (left, top) = self.placeOf(view);
-			if (left < 0 || top < 0 || left + View_getWidth(view) > View_getWidth(self.window) || top + View_getHeight(view) > View_getHeight(self.window)) {
-				throw StateError(f"'{name}' is cut off");
+			// Everything around the view can cut it off too: a form gets shorter as long as the keyboard is there.
+			AndroidRect seen = AndroidRect_new();
+			if (!View_getGlobalVisibleRect(view, seen) || AndroidRect_width(seen) < View_getWidth(view) || AndroidRect_height(seen) < View_getHeight(view)) {
+				throw HiddenError(f"'{name}' is cut off");
 			}
 			return view;
 		}

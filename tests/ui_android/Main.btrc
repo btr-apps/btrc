@@ -26,7 +26,8 @@ struct StepTime {
 }
 
 /// Does the steps one after the other on the main thread, and ends the app after the last or with the first error. The time for a step
-/// begins when the one before is done, so a slow phone doesn't do two at once.
+/// begins when the one before is done, so a slow phone doesn't do two at once. A step whose view is cut off, as while the keyboard goes
+/// away, is done again later.
 class Steps implements IKeptByProgram {
 	private const Vector<@ui Function<void(Activity)>> steps;
 	private MainQueue<StepTime>? times = null;
@@ -56,16 +57,23 @@ class Steps implements IKeptByProgram {
 
 	private void take(Activity? activity) {
 		try {
-			if (activity == null || !Finger(activity).isSeen) {
+			string hidden = activity == null || !Finger(activity).isSeen ? "nobody sees the app" : "";
+			if (activity != null && hidden.isEmpty) {
+				try {
+					self.steps[self.next](activity);
+				} catch (HiddenError error) {
+					hidden = error.message();
+				}
+			}
+			if (activity == null || !hidden.isEmpty) {
 				self.waits += 1;
 				if (self.waits == MOST_WAITS) {
-					throw StateError("nobody sees the app");
+					throw StateError(hidden);
 				}
 				self.wait();
 				return;
 			}
 			self.waits = 0;
-			self.steps[self.next](activity);
 			self.next += 1;
 			if (self.next < self.steps.length) {
 				self.wait();
