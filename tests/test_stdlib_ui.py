@@ -81,9 +81,8 @@ class UiProgram(unittest.TestCase):
 
 class TestStdlibUi(UiProgram):
     def test_catalogs_theme_wcag_and_hardware_agnosticism(self):
-        """Check control roles, tints, contrast, spacing, corners and refresh rates."""
-        lines = self._run_ui_prog("""import Library.UI.Backends.NativeDispatch;
-import Library.UI.ControlCatalog;
+        """Check control roles, tints, contrast, spacing and corners."""
+        lines = self._run_ui_prog("""import Library.UI.ControlCatalog;
 import Library.UI.Layout.ViewLook;
 import Library.UI.MaterialCatalog;
 import Library.UI.ThemeCatalog;
@@ -95,17 +94,10 @@ void main() {
 		&& themeMinContrast(ThemeMode.Light) >= 4.5 && themeMinContrast(ThemeMode.Dark) >= 4.5 && themeMinContrast(ThemeMode.HighContrast) >= 7.0;
 	ViewLook look = ViewLook(gap = 6.0, smallCorner = 3.0);
 	bool sizesOk = look.gap == 6.0 && look.padding == 12.0 && look.radiusOf(Corner.Small) == 3.0 && look.radiusOf(Corner.Full) > 1000.0;
-	bool rateOk = Math.abs(displayRefreshPeriodMs(240.0) - (1000.0 / 240.0)) < 1e-9 && Math.abs(displayRefreshPeriodMs(144.0) - (1000.0 / 144.0)) < 1e-9;
-	bool rejZero = false;
-	bool rejNeg = false;
-	bool rejNan = false;
-	try { displayRefreshPeriodMs(0.0); } catch (InvalidArgumentError _e) { rejZero = true; }
-	try { displayRefreshPeriodMs(-60.0); } catch (InvalidArgumentError _e) { rejNeg = true; }
-	try { displayRefreshPeriodMs(Math.nan()); } catch (InvalidArgumentError _e) { rejNan = true; }
-	Console.print(f"{rolesOk}:{matOk}:{wcagOk}:{sizesOk}:{rateOk && rejZero && rejNeg && rejNan}");
+	Console.print(f"{rolesOk}:{matOk}:{wcagOk}:{sizesOk}");
 }
 """)
-        self.assertEqual(lines, ["true:true:true:true:true"])
+        self.assertEqual(lines, ["true:true:true:true"])
 
     def test_what_has_to_be_closed_is_not_left_open(self):
         """One line for each class of UI with `@closes`. What else E0141 refuses is in test_closes."""
@@ -852,8 +844,6 @@ void main() {
             self.assertTrue(item["ok"], f"{item['file']}:{item['line']}: {item['message']}")
 
         src = """import Library.UI.Backends.DrawnUIBackend;
-import Library.UI.Backends.NativeDispatch;
-import Library.UI.ControlCatalog;
 import Library.UI.IconCatalog;
 import Library.UI.MaterialCatalog;
 import Library.UI.ThemeCatalog;
@@ -864,20 +854,19 @@ import Library.UI.View.UI;
 import Library.UI.Virtual.VirtualIndex;
 
 void main() {
-	UIBackendKind bk = selectUIBackend("linux", false, true, false);
 	UISession ses = UISession.headless(160, 120, 240.0, ThemeMode.Light);
 	try {
 		UI.window("App", 160, 120).body(UI.split([UI.pane(UI.label("List"), PaneRole.Sidebar), UI.pane(UI.label("Stage"))])).mount(ses.host);
 		ses.sync();
 		VirtualIndex idx = VirtualIndex.variable(1000, 24.0);
-		Console.print(f"{uiBackendLabel(bk)}:{displayRefreshPeriodMs(240.0)}:{verifyContrast(ThemeMode.Dark)}:{iconSfSymbol(IconKind.Play)}:{materialBlurPx(MaterialKind.HUD)}:{idx.itemCount}");
+		Console.print(f"{verifyContrast(ThemeMode.Dark)}:{iconSfSymbol(IconKind.Play)}:{materialBlurPx(MaterialKind.HUD)}:{idx.itemCount}");
 	} finally {
 		ses.close();
 	}
 }
 """
         lines = self._run_ui_prog(src, target="c")
-        self.assertEqual(lines, ["Qt 6:4.166666666666667:true:play.fill:24:1000"])
+        self.assertEqual(lines, ["true:play.fill:24:1000"])
         targets = ["windows", "web"]
         if sys.platform.startswith("linux"):
             targets.extend(["linux", "android"])

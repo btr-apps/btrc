@@ -74,30 +74,6 @@ const u64 SIZING_BITS = PROP_BIT_TEXT | PROP_BIT_TITLE | PROP_BIT_FONT | PROP_BI
 /// says. A `Disclosure` is the small button that opens and closes what is in a row of a tree, and `isChecked` says whether that's open.
 public enum ControlKind : u8 { Window = 0, Viewport = 1, Grid = 2, Surface = 3, Toolbar = 4, Popover = 5, Dialog = 6, Label = 7, Button = 8, TextField = 9, SearchField = 10, Slider = 11, Switch = 12, Picker = 13, SegmentedControl = 14, ProgressIndicator = 15, LevelIndicator = 16, Image = 17, Canvas = 18, WebView = 19, Form = 20, Section = 21, Row = 22, Disclosure = 23 }
 
-/// Human-readable name of `backend`.
-@noThrow public string uiBackendLabel(UIBackendKind backend) {
-	switch (backend) {
-		case UIBackendKind.AppKit:
-			return "AppKit";
-		case UIBackendKind.UIKit:
-			return "UIKit";
-		case UIBackendKind.WinUI3:
-			return "WinUI 3";
-		case UIBackendKind.Win32:
-			return "Win32";
-		case UIBackendKind.Gtk4Adw:
-			return "GTK 4 / libadwaita";
-		case UIBackendKind.Qt6:
-			return "Qt 6";
-		case UIBackendKind.AndroidView:
-			return "Android View";
-		case UIBackendKind.WebDom:
-			return "Web DOM";
-		case UIBackendKind.Drawn:
-			return "GPU SDF";
-	}
-}
-
 /// Canonical ARIA/accessibility role name for `kind`.
 @noThrow public string controlRole(ControlKind kind) {
 	switch (kind) {
