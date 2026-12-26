@@ -265,8 +265,8 @@ class TestProgramEnd(unittest.TestCase):
         childless = self.built("Childless", """import Library.System.{Directory, Env, File};
 void main() { Console.print(File.exists("/") && Directory.list("/").length > 0 && Env.get("BTRC_GUARD") == "0"); }
 """)
-        self.assertIn(b"BTRC_GUARD", self.tool.read_bytes())
-        self.assertNotIn(b"BTRC_GUARD", childless.read_bytes())
+        self.assertIn(b"btrc-guard", self.tool.read_bytes())
+        self.assertNotIn(b"btrc-guard", childless.read_bytes())
         ran = subprocess.run([childless], env={**os.environ, "BTRC_GUARD": "0"}, stdin=subprocess.DEVNULL, capture_output=True, text=True)
         self.assertEqual(ran.stdout, "true\n")
 
