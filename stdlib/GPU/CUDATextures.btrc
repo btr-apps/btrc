@@ -4,6 +4,7 @@
 //! object, which has the filter in it. So a texture has an object for its texels as they are and one for each sampler that a
 //! dispatch used it with, made at the first one that does.
 
+import Library.Core.Bytes.Bytes;
 import Library.Core.Collections.Handle;
 import Library.GPU.CommandEncoder;
 import Library.GPU.CUDAMemory;
@@ -75,8 +76,8 @@ i32 cudaAddressMode(GPUAddressMode mode) {
 }
 
 /// How an object reads texels of `format`: as `sampler` says, or without one as they are, with zeros outside.
-CUDA_TEXTURE_DESC cudaReading(GPUFormat format, SamplerDesc? sampler) {
-	CUDA_TEXTURE_DESC made = CUDA_TEXTURE_DESC();
+CUDA_TEXTURE_DESC_v1 cudaReading(GPUFormat format, SamplerDesc? sampler) {
+	CUDA_TEXTURE_DESC_v1 made = CUDA_TEXTURE_DESC_v1();
 	made.flags = CUDA_NORMALIZED_COORDINATES | (isInteger(format) ? CUDA_READ_AS_INTEGER : 0) | (isSRGB(format) ? CUDA_READ_SRGB : 0);
 	if (sampler == null) {
 		made.addressMode = [CUDA_ADDRESS_BORDER, CUDA_ADDRESS_BORDER, CUDA_ADDRESS_BORDER];
@@ -106,14 +107,14 @@ class CUDASampler {
 class CUDATextureView implements ICUDAResource {
 	CUDASampler? sampler;
 	u64 object;
-	i64 used { get; set; } = 0;
+	public i64 used { get; set; } = 0;
 
 	CUDATextureView(CUDASampler? sampler, u64 object) {
 		self.sampler = sampler;
 		self.object = object;
 	}
 
-	void release() {
+	public void release() {
 		cuTexObjectDestroy(self.object);
 	}
 }
@@ -129,7 +130,7 @@ class CUDATexture implements ICUDAResource {
 	i32 layers;
 	bool isD3;
 	bool isLayered;
-	i64 used { get; set; } = 0;
+	public i64 used { get; set; } = 0;
 	/// The mark after the last work that writes it.
 	i64 written = 0;
 
@@ -140,7 +141,7 @@ class CUDATexture implements ICUDAResource {
 		}
 		bool isLayered = desc.dimension == GPUTextureDimension.D2Array || desc.dimension == GPUTextureDimension.Cube;
 		bool isD3 = desc.dimension == GPUTextureDimension.D3;
-		CUDA_ARRAY3D_DESCRIPTOR size = CUDA_ARRAY3D_DESCRIPTOR(Width = u64(desc.width), Height = u64(desc.height), Depth = isLayered || isD3 ? u64(desc.depthOrArrayLayers) : 0, Format = kind, NumChannels = u32(channelCount(desc.format)), Flags = isLayered ? CUDA_ARRAY_LAYERED : 0);
+		CUDA_ARRAY3D_DESCRIPTOR_v2 size = CUDA_ARRAY3D_DESCRIPTOR_v2(Width = i64(desc.width), Height = i64(desc.height), Depth = isLayered || isD3 ? i64(desc.depthOrArrayLayers) : 0, Format = kind, NumChannels = u32(channelCount(desc.format)), Flags = isLayered ? CUDA_ARRAY_LAYERED : 0);
 		CUmipmappedArray? made = cuMipmappedArrayCreate(size, u32(desc.mipLevels));
 		if (made == null) {
 			throw StateError("CUDA made no texture");
@@ -176,10 +177,11 @@ class CUDATexture implements ICUDAResource {
 				return view.object;
 			}
 		}
-		CUDA_RESOURCE_DESC source = CUDA_RESOURCE_DESC();
+		CUDA_RESOURCE_DESC_v1 source = CUDA_RESOURCE_DESC_v1();
 		source.resType = CUDA_RESOURCE_MIPMAPPED;
-		source.res.mipmap.hMipmappedArray = self.texels;
-		u64 made = cuTexObjectCreate(source, cudaReading(self.format, sampler?.desc));
+		// Every kind of source begins at the first byte, and this one is the array's address.
+		Bytes.writeU64LE(source.res, 0, self.texels.rawAddress());
+		u64 made = cuTexObjectCreate(source, cudaReading(self.format, sampler == null ? null : sampler.desc));
 		self.views.push(CUDATextureView(sampler, made));
 		return made;
 	}
@@ -197,7 +199,7 @@ class CUDATexture implements ICUDAResource {
 		return null;
 	}
 
-	void release() {
+	public void release() {
 		for view in self.views {
 			view.release();
 		}
@@ -208,27 +210,27 @@ class CUDATexture implements ICUDAResource {
 
 /// Copies rows of texels. One description serves for all copies, so none of them allocates.
 class CUDACopier {
-	private CUDA_MEMCPY3D copy = CUDA_MEMCPY3D();
+	private CUDA_MEMCPY3D_v2 copy = CUDA_MEMCPY3D_v2();
 
 	private void from(CUDATexture texture, TextureRegion at) {
 		self.copy.srcMemoryType = CUDA_MEMORY_ARRAY;
 		self.copy.srcArray = texture.levels[i64(at.mipLevel)];
-		self.copy.srcXInBytes = u64(i64(at.x) * bytesPerPixel(texture.format));
-		self.copy.srcY = u64(at.y);
-		self.copy.srcZ = u64(at.layer);
+		self.copy.srcXInBytes = i64(at.x) * bytesPerPixel(texture.format);
+		self.copy.srcY = i64(at.y);
+		self.copy.srcZ = i64(at.layer);
 	}
 
 	private void to(CUDATexture texture, TextureRegion at) {
 		self.copy.dstMemoryType = CUDA_MEMORY_ARRAY;
 		self.copy.dstArray = texture.levels[i64(at.mipLevel)];
-		self.copy.dstXInBytes = u64(i64(at.x) * bytesPerPixel(texture.format));
-		self.copy.dstY = u64(at.y);
-		self.copy.dstZ = u64(at.layer);
+		self.copy.dstXInBytes = i64(at.x) * bytesPerPixel(texture.format);
+		self.copy.dstY = i64(at.y);
+		self.copy.dstZ = i64(at.layer);
 	}
 
 	private void run(GPUFormat format, TextureRegion region, CUstream stream) {
-		self.copy.WidthInBytes = u64(i64(region.width) * bytesPerPixel(format));
-		self.copy.Height = u64(region.height);
+		self.copy.WidthInBytes = i64(region.width) * bytesPerPixel(format);
+		self.copy.Height = i64(region.height);
 		self.copy.Depth = 1;
 		cuMemcpy3DAsync(self.copy, stream);
 	}
@@ -237,8 +239,8 @@ class CUDACopier {
 	void bufferToTexture(u64 address, i64 rowPitch, CUDATexture target, TextureRegion region, CUstream stream) {
 		self.copy.srcMemoryType = CUDA_MEMORY_UNIFIED;
 		self.copy.srcDevice = address;
-		self.copy.srcPitch = u64(rowPitch);
-		self.copy.srcHeight = u64(region.height);
+		self.copy.srcPitch = rowPitch;
+		self.copy.srcHeight = i64(region.height);
 		self.copy.srcXInBytes = 0;
 		self.copy.srcY = 0;
 		self.copy.srcZ = 0;
@@ -250,8 +252,8 @@ class CUDACopier {
 		self.from(source, region);
 		self.copy.dstMemoryType = CUDA_MEMORY_UNIFIED;
 		self.copy.dstDevice = address;
-		self.copy.dstPitch = u64(rowPitch);
-		self.copy.dstHeight = u64(region.height);
+		self.copy.dstPitch = rowPitch;
+		self.copy.dstHeight = i64(region.height);
 		self.copy.dstXInBytes = 0;
 		self.copy.dstY = 0;
 		self.copy.dstZ = 0;

@@ -1,6 +1,5 @@
 //! CUDAKernels: compiles the kernels of a CUDA device, and finds out what each of their parameters takes.
 
-import Library.Core.Bytes.Bytes;
 import Library.GPU.CUDAMemory;
 import Library.GPU.PTXSampling;
 import Library.GPU.RawCUDA;
@@ -26,7 +25,7 @@ class CUDAKernel implements ICUDAResource {
 	u32 groupZ;
 	/// What each parameter takes, in their order.
 	Vector<GPUBindingNeed> parameters;
-	i64 used { get; set; } = 0;
+	public i64 used { get; set; } = 0;
 
 	CUDAKernel(CUmodule code, CUfunction entry, Vector<GPUBindingNeed> parameters, ShaderReflection shader) {
 		self.code = code;
@@ -37,7 +36,7 @@ class CUDAKernel implements ICUDAResource {
 		self.groupZ = u32(shader.workgroupZ);
 	}
 
-	void release() {
+	public void release() {
 		cuModuleUnload(self.code);
 	}
 }
@@ -46,12 +45,13 @@ class CUDAKernel implements ICUDAResource {
 class CUDACompiler {
 	private CUDAChunk log = CUDAChunk(CUDA_LOG_BYTES);
 	// Two options, and a value for each: where the log goes, and how many bytes it can have.
-	private MemoryRange<u8> options = MemoryRange.allocate<u8>(8);
-	private MemoryRange<u8> values = MemoryRange.allocate<u8>(16);
+	private MemoryRange<i32> options = MemoryRange.allocate<i32>(2);
+	private CUDAParamArray values = CUDAParamArray(2);
 
 	CUDACompiler() {
-		Bytes.writeU32LE(self.options, 0, u32(CUDA_JIT_ERROR_LOG));
-		Bytes.writeU32LE(self.options, 4, u32(CUDA_JIT_ERROR_LOG_BYTES));
+		self.options[0] = CUDA_JIT_ERROR_LOG;
+		self.options[1] = CUDA_JIT_ERROR_LOG_BYTES;
+		self.values.set(0, self.log.memory);
 	}
 
 	private CUmodule load(const MemoryRange<u8> code, string name) {
@@ -59,8 +59,8 @@ class CUDACompiler {
 		MemoryRange<u8> image = MemoryRange.allocate<u8>(code.length + 1);
 		image.copyRange(0, code, 0, code.length);
 		self.log.view.writeU64At(0, 0);
-		Bytes.writeU64LE(self.values, 0, self.log.address);
-		Bytes.writeU64LE(self.values, 8, u64(CUDA_LOG_BYTES));
+		// The driver puts the length of what it wrote in place of the size.
+		self.values.setNumber(1, u64(CUDA_LOG_BYTES));
 		try {
 			CUmodule? made = cuModuleLoadDataEx(image, 2, self.options, self.values);
 			if (made != null) {
@@ -91,7 +91,8 @@ class CUDACompiler {
 	CUDAKernel compile(ShaderModule shader, GPUPipelineFacts facts) {
 		string name = shader.entryPoint;
 		string? text = shader.sourceText;
-		const MemoryRange<u8>? code = shader.binaryBytes || text?.toBytes();
+		const MemoryRange<u8>? words = text?.toBytes();
+		const MemoryRange<u8>? code = shader.binaryBytes || words;
 		if (code == null || code.isEmpty) {
 			throw InvalidArgumentError("a CUDA pipeline needs PTX or a cubin");
 		}

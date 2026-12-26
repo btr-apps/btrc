@@ -1,5 +1,6 @@
 //! CUDALaunch: passes buffers, textures and values to kernels and runs them.
 
+import Library.Core.Bytes.Bits;
 import Library.GPU.CUDAKernels;
 import Library.GPU.CUDAMemory;
 import Library.GPU.CUDATextures;

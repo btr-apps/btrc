@@ -20,7 +20,7 @@ interface ICUDAResource {
 class CUDABuffer implements ICUDAResource {
 	u64 address;
 	i64 byteLength;
-	i64 used { get; set; } = 0;
+	public i64 used { get; set; } = 0;
 	/// The mark after the last work that may write it.
 	i64 written = 0;
 
@@ -29,7 +29,7 @@ class CUDABuffer implements ICUDAResource {
 		self.byteLength = byteLength;
 	}
 
-	void release() {
+	public void release() {
 		cuMemFree(self.address);
 	}
 }

@@ -400,6 +400,10 @@ errors = { CUresult = "nonZero" }
 
 # CUDABackend destroys them.
 
+# A union of structs that have no names.
+[native.bindings.fields]
+"CUDA_RESOURCE_DESC_v1.res" = "memory"
+
 [native.bindings.resources]
 CUcontext = { ownership = "borrowed" }
 CUmodule = { ownership = "borrowed" }
@@ -423,7 +427,7 @@ cuDeviceTotalMem = { parameters = { bytes = "out" } }
 cuCtxCreate = { blocking = "io", parameters = { pctx = "out", ctxCreateParams = "nullable" } }
 cuMemAlloc = { parameters = { dptr = "out" } }
 cuMemAllocHost = { length = "bytesize", parameters = { pp = "out_handle:CUDAHostSlot" } }
-cuModuleLoadDataEx = { blocking = "compute", parameters = { module = "out", image = "raw_buffer", options = "raw_buffer", optionValues = "raw_buffer" } }
+cuModuleLoadDataEx = { blocking = "compute", parameters = { module = "out", image = "raw_buffer", options = "raw_buffer" } }
 cuFuncGetAttribute = { parameters = { pi = "out" } }
 cuMipmappedArrayCreate = { parameters = { pHandle = "out" } }
 cuMipmappedArrayGetLevel = { parameters = { pLevelArray = "out" } }

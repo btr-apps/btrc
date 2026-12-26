@@ -3,6 +3,7 @@
 //!
 //! No kernel stores to a texture, so they write the rows of a level to a buffer, which is then copied.
 
+import Library.Core.Bytes.Bits;
 import Library.Core.Collections.Handle;
 import Library.Core.GPU.GPUArguments;
 import Library.Core.Math;
@@ -32,8 +33,10 @@ struct CUDAMipOrder {
 	u32 slices;
 	u32 above;
 	u32 rowWords;
-	u32 channels;
+	// A texel has 1, 2 or 4 channels, whose number is a shift here, and a word has 1, 2 or 4 of them.
+	u32 channelShift;
 	u32 channelBits;
+	u32 wordShift;
 	u32 numbers;
 }
 
@@ -44,7 +47,9 @@ i32 mipRowWords(GPUFormat format, i32 width) {
 
 CUDAMipOrder cudaMipOrder(GPUFormat format, i32 width, i32 height, i32 slice, i32 slices, i32 above) {
 	u32 channels = u32(channelCount(format));
-	return CUDAMipOrder(u32(width), u32(height), u32(slice), u32(slices), u32(above), u32(mipRowWords(format, width)), channels, u32(bytesPerPixel(format)) * 8 / channels, isFloat(format) ? MIP_FLOAT : (isSRGB(format) ? MIP_SRGB : MIP_UNORM));
+	u32 bits = u32(bytesPerPixel(format)) * 8 / channels;
+	u32 numbers = isFloat(format) ? MIP_FLOAT : (isSRGB(format) ? MIP_SRGB : MIP_UNORM);
+	return CUDAMipOrder(u32(width), u32(height), u32(slice), u32(slices), u32(above), u32(mipRowWords(format, width)), u32(Bits.ctz32(channels)), bits, u32(Bits.ctz32(32 / bits)), numbers);
 }
 
 /// The bits of the nearest f16.
@@ -72,25 +77,26 @@ u32 storedBits(f32 value, bool isColor, CUDAMipOrder order) {
 
 /// The number in its row of channel `i` in word `x`.
 u32 channelAt(u32 x, u32 i, CUDAMipOrder order) {
-	return x * (32 / order.channelBits) + i;
+	return (x << order.wordShift) + i;
 }
 
 /// The center of the texel that has `channel`, from 0 to 1.
 f32x2 centerOf(u32 channel, u32 y, CUDAMipOrder order) {
-	return f32x2((f32(channel / order.channels) + 0.5) / f32(order.width), (f32(y) + 0.5) / f32(order.height));
+	return f32x2((f32(channel >> order.channelShift) + 0.5) / f32(order.width), (f32(y) + 0.5) / f32(order.height));
 }
 
 /// What `texel` puts into its word for `channel`, the word's channel number `i`.
 u32 partOfWord(f32x4 texel, u32 channel, u32 i, CUDAMipOrder order) {
-	u32 lane = channel % order.channels;
-	return storedBits(texel[lane], lane < 3, order) << (i * order.channelBits);
+	u32 lane = channel & ((u32(1) << order.channelShift) - 1);
+	f32 value = lane == 0 ? texel.x : (lane == 1 ? texel.y : (lane == 2 ? texel.z : texel.w));
+	return storedBits(value, lane < 3, order) << (i * order.channelBits);
 }
 
 @gpu(compute, workgroup = [16, 4, 1]) void cudaMipOfPicture(Texture2D<f32> above, Sampler smooth, WriteBuffer<u32> to, CUDAMipOrder order) {
 	u32x3 me = GPU.globalId();
 	if (me.x < order.rowWords && me.y < order.height) {
 		u32 word = 0;
-		for (u32 i = 0; i < 32 / order.channelBits; i += 1) {
+		for (u32 i = 0; i < (u32(1) << order.wordShift); i += 1) {
 			u32 channel = channelAt(me.x, i, order);
 			word |= partOfWord(sampleLevel(above, smooth, centerOf(channel, me.y, order), f32(order.above)), channel, i, order);
 		}
@@ -102,7 +108,7 @@ u32 partOfWord(f32x4 texel, u32 channel, u32 i, CUDAMipOrder order) {
 	u32x3 me = GPU.globalId();
 	if (me.x < order.rowWords && me.y < order.height) {
 		u32 word = 0;
-		for (u32 i = 0; i < 32 / order.channelBits; i += 1) {
+		for (u32 i = 0; i < (u32(1) << order.wordShift); i += 1) {
 			u32 channel = channelAt(me.x, i, order);
 			word |= partOfWord(sampleLevel(above, smooth, centerOf(channel, me.y, order), order.slice, f32(order.above)), channel, i, order);
 		}
@@ -114,7 +120,7 @@ u32 partOfWord(f32x4 texel, u32 channel, u32 i, CUDAMipOrder order) {
 	u32x3 me = GPU.globalId();
 	if (me.x < order.rowWords && me.y < order.height) {
 		u32 word = 0;
-		for (u32 i = 0; i < 32 / order.channelBits; i += 1) {
+		for (u32 i = 0; i < (u32(1) << order.wordShift); i += 1) {
 			u32 channel = channelAt(me.x, i, order);
 			f32x2 at = centerOf(channel, me.y, order);
 			word |= partOfWord(sampleLevel(above, smooth, f32x3(at.x, at.y, (f32(order.slice) + 0.5) / f32(order.slices)), f32(order.above)), channel, i, order);
