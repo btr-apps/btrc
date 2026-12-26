@@ -9,6 +9,7 @@ import io
 import json
 import os
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -17,6 +18,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from patience import connection_of
 from tests.devices import DEVICES, Missing, available, device, run_on, suite
 from tests.devices.android import PHONES, Emulator
 
@@ -30,6 +32,15 @@ from tests.devices import suite
 suite.end_with_runner()
 print(subprocess.Popen(["sleep", "90"]).pid, flush=True)
 time.sleep(90)
+"""
+# A test that waits for a program as long as that runs, and then for ever.
+WAITS = """import subprocess, threading, time
+from tests.devices import suite
+suite.WAITING, suite.LOOK = 2, 0.2
+threading.Thread(target=suite.end_when_waiting, daemon=True).start()
+subprocess.Popen(["sleep", "4"]).wait()
+print("its program has ended", flush=True)
+threading.Event().wait()
 """
 RUNNER = f"import sys, time; from tests.devices import suite; suite.child([sys.executable, '-c', {CHILD!r}]); time.sleep(90)"
 SCRATCH = """import subprocess, sys, time
@@ -98,6 +109,15 @@ class TestDevices(unittest.TestCase):
                 said = Path(folder, "started.unsettled")
                 self.assertEqual(said.exists() and said.read_text(), wanted == suite.UNSETTLED and (
                     "no place" if there is True else "phone went away while it ran this program"))
+
+    def test_a_wait_for_nothing_ends(self):
+        with socket.create_server(("127.0.0.1", 0)) as listener:
+            failing = subprocess.Popen([sys.executable, "-c", "raise SystemExit('no port')"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            with self.assertRaisesRegex(AssertionError, "It ended with 1 and said '' and 'no port"):
+                connection_of(failing, listener, 60)
+        waits = subprocess.run([sys.executable, "-c", WAITS], capture_output=True, text=True, timeout=60)
+        self.assertEqual((waits.returncode, waits.stdout), (suite.WAITED, "its program has ended\n"))
+        self.assertIn("in <module>", waits.stderr)
 
     def test_a_runner_that_is_killed_leaves_nothing_behind(self):
         for name, script in (("a class of tests", RUNNER), ("a worker that fills the store", STORE)):
