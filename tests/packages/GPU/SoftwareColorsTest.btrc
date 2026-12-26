@@ -1,0 +1,152 @@
+//! What the software device stores, loads and blends, bit by bit. DrawingRules works out what it should.
+
+import GPUTests.{DrawingRules, SceneCases, SoftwareScenes};
+import Library.Core.Bytes.Bytes;
+import Library.Core.Collections.Handle;
+import Library.Core.MemoryRange;
+import Library.GPU.{CommandEncoder, Device, Format, PipelineDesc, Queue, RenderPassDesc, Settings, ShaderModule, SoftwareBackend, SoftwareCompute, SoftwareRaster};
+import Library.Testing.Expect;
+
+@test void eachFormatStoresColorsByItsRule() {
+	withRig((rig) => {
+		for format in [
+			GPUFormat.R8Unorm, GPUFormat.RG8Unorm, GPUFormat.RGBA8Unorm, GPUFormat.BGRA8Unorm, GPUFormat.RGBA8UnormSRGB, GPUFormat.BGRA8UnormSRGB,
+			GPUFormat.R16Unorm, GPUFormat.RGBA16Unorm, GPUFormat.RGB10A2Unorm, GPUFormat.RG16Float, GPUFormat.RGBA32Float, GPUFormat.R16Uint, GPUFormat.RG32Uint,
+			GPUFormat.R32Sint,
+		] {
+			Vector<f32> values = storedValues(format);
+			Vector<u8> wanted = [];
+			for (i64 n = 0; n < values.length; n += 4) { wanted.extend(storedAs(format, [f64(values[n]), f64(values[n + 1]), f64(values[n + 2]), f64(values[n + 3])])); }
+			Expect.equalItems(rig.stored(format, values), rangeOf(wanted), f"{format}");
+		}
+	});
+}
+
+@test void eachFormatLoadsWhatAStoreGivesBack() {
+	withRig((rig) => {
+		for each in rawTexels() {
+			MemoryRange<u8> raw = rangeOf(each.bytes);
+			MemoryRange<u8> got = rig.loaded(each.format, raw);
+			Vector<f32> floats = [];
+			for (i64 at = 0; at < got.length; at += 4) { floats.push(Bytes.readF32LE(got, at)); }
+			Expect.equalItems(floats, loadedFrom(each.format, each.bytes).map((color) => f32(color)), f"{each.format}");
+			Expect.equalItems(rig.stored(each.format, floats), raw, f"{each.format}, stored again");
+		}
+	});
+}
+
+@test void blendingUsesTheFactorsAndTheRangeOfTheFormat() {
+	withRig((rig) => {
+		for each in blendCases() {
+			MemoryRange<u8> got = rig.shapes(GPUTopology.TriangleList, 3, everywhere(narrow(each.source)), 1, target = stateOf(each), under = wide(each.target),
+				with = (encoder) => { encoder.setBlendColor(narrow(each.constant)); })[0];
+			string what = f"{each.format}, {each.factors}, {each.operations}, mask {each.mask}, {each.source} over {each.target}, constant {each.constant}";
+			Vector<f64> wanted = blended(each);
+			if (each.format == GPUFormat.RGBA32Float) {
+				// Two products and a sum of numbers up to 1.5 squared, each rounded to f32.
+				for (i64 k = 0; k < 4; k += 1) { Expect.near(f64(Bytes.readF32LE(got, k * 4)), wanted[k], 1.0 / 1048576.0, what); }
+			} else {
+				Expect.equalItems(got, rangeOf(storedAs(each.format, wanted)), what);
+			}
+		}
+	});
+}
+
+/// 0xFEDCBA98 and the three numbers above it, and one of the lowest signed numbers, for each of three vertices.
+const Vector<u32> EXACT = [0xFEDCBA98, 0xFEDCBA99, 0xFEDCBA9A, 0xFEDCBA9B, 0x80000001];
+
+/// Whole numbers that no `f32` holds go through attributes, varyings, targets and textures as they are.
+@test void integersKeepTheirBits() {
+	withRig((rig) => {
+		GPUDevice device = rig.device;
+		GPUComputePipeline copy = device.createComputePipeline(ShaderModule.fromSoftware("texels", GPUShaderStage.Compute)); try {
+		GPURenderPipeline draw = device.createRenderPipeline(RenderPipelineDesc(ShaderModule.fromSoftware("numbers", GPUShaderStage.Vertex, flatVaryingMask = 3),
+			ShaderModule.fromSoftware("numbers", GPUShaderStage.Pixel), colorTargets = [ColorTargetState(GPUFormat.RGBA32Uint), ColorTargetState(GPUFormat.R32Sint)],
+			vertexLayouts = [VertexBufferLayoutDesc(0, 20)],
+			vertexAttributes = [VertexAttributeDesc(0, 0, 0, VertexFormat.Uint4), VertexAttributeDesc(1, 0, 16, VertexFormat.Int)], label = "numbers")); try {
+		GPUBuffer numbers = device.createBuffer(60, WORDS); try {
+		GPUTexture wide = device.createTexture(1, 1, GPUFormat.RGBA32Uint, PLAIN | TEXTURE_USAGE_RENDER_TARGET); try {
+		GPUTexture wideCopy = device.createTexture(1, 1, GPUFormat.RGBA32Uint, PLAIN); try {
+		GPUTexture low = device.createTexture(1, 1, GPUFormat.R32Sint, PLAIN | TEXTURE_USAGE_RENDER_TARGET); try {
+		GPUTexture lowCopy = device.createTexture(1, 1, GPUFormat.R32Sint, PLAIN); try {
+			MemoryRange<u8> bytes = MemoryRange.allocate<u8>(60);
+			for (i64 n = 0; n < 15; n += 1) { Bytes.writeU32LE(bytes, n * 4, EXACT[n % 5]); }
+			numbers.writeBytes(0, bytes);
+			rig.drawOnce(RenderPassDesc([cleared(wide.id), cleared(low.id)]), draw, MemoryRange.allocate<u8>(96), (encoder) => { encoder.setVertexBuffer(0, numbers.id); });
+			GPUCommandEncoder encoder = device.createCommandEncoder();
+			encoder.beginComputePass();
+			encoder.setComputePipeline(copy.id);
+			encoder.bindTexture(0, wide.id);
+			encoder.bindTexture(1, wideCopy.id);
+			encoder.bindTexture(2, low.id);
+			encoder.bindTexture(3, lowCopy.id);
+			encoder.dispatch(1);
+			encoder.endComputePass();
+			device.queue.submit(encoder.finish());
+			for picture in [wide, wideCopy] { Expect.equalItems(texelsOf(picture), bytes.subrange(0, 16)); }
+			for picture in [low, lowCopy] { Expect.equalItems(texelsOf(picture), bytes.subrange(16, 4)); }
+		} finally { lowCopy.close(); } } finally { low.close(); } } finally { wideCopy.close(); } } finally { wide.close(); } } finally { numbers.close(); }
+		} finally { draw.close(); } } finally { copy.close(); }
+	}, (software) => {
+		software.registerComputeShader("texels", (SoftwareComputeContext context) => {
+			context.storeTexelU32(1, 0, 0, context.loadTexelU32(0, 0, 0));
+			context.storeTexelI32(3, 0, 0, context.loadTexelI32(2, 0, 0));
+		});
+		software.registerVertexShader("numbers", (SoftwareVertexInput input, SoftwareVertexOutput output) => {
+			output.position = f32x4(f32((input.vertexId & 1) * 4 - 1), f32((input.vertexId >> 1) * 4 - 1), 0.5, 1.0);
+			output.setVaryingU32(0, input.attributeU32(0));
+			u32x4 low = input.attributeU32(1);
+			output.setVaryingU32(1, u32x4(u32(low.x), 0, 0, 0));
+		});
+		software.registerPixelShader("numbers", (SoftwareFragmentInput input) => {
+			input.emitU32(input.varyingU32(0));
+			input.emitU32At(1, input.varyingU32(1));
+		});
+	});
+}
+
+@test void wholeNumbersAreRefusedWhereFloatsBelong() {
+	withRig((rig) => {
+		GPUTexture picture = rig.device.createTexture(1, 1, GPUFormat.RGBA8Unorm, DRAWN); try {
+			Function<void(string, string)> draw = (vertex, pixel) => {
+				GPURenderPipeline pipeline = rig.device.createRenderPipeline(RenderPipelineDesc(ShaderModule.fromSoftware(vertex, GPUShaderStage.Vertex),
+					ShaderModule.fromSoftware(pixel, GPUShaderStage.Pixel), label = pixel)); try {
+					rig.drawOnce(RenderPassDesc([cleared(picture.id)]), pipeline, floatBytes(everywhere(f32x4(1.0))));
+				} finally { pipeline.close(); }
+			};
+			Expect.throws(() => { draw("numbered", "shown"); }, "varying 0 holds whole numbers, which can't be interpolated: name it in flatVaryingMask");
+			Expect.throws(() => { draw("plain", "numbered"); }, "color target 0 doesn't hold whole numbers: give it a color with emitAt");
+		} finally { picture.close(); }
+	}, (software) => {
+		registerShaders(software);
+		software.registerVertexShader("numbered", (SoftwareVertexInput input, SoftwareVertexOutput output) => {
+			output.position = input.readBufferF32x4(0, i64(input.vertexId) * 32);
+			output.setVaryingU32(0, u32x4(7, 0, 0, 0));
+		});
+		software.registerPixelShader("numbered", (SoftwareFragmentInput input) => { input.emitU32(u32x4(7, 0, 0, 0)); });
+	});
+}
+
+@test void aWritePartlyPastTheEndChangesNothing() {
+	withRig((rig) => {
+		GPUComputePipeline pipeline = rig.device.createComputePipeline(ShaderModule.fromSoftware("late", GPUShaderStage.Compute)); try {
+		GPUBuffer words = rig.device.createBuffer(64, WORDS); try {
+			GPUCommandEncoder encoder = rig.device.createCommandEncoder();
+			encoder.beginComputePass();
+			encoder.setComputePipeline(pipeline.id);
+			encoder.bindBuffer(0, words.id);
+			encoder.dispatch(1);
+			encoder.endComputePass();
+			bool isRefused = false;
+			try {
+				rig.device.queue.submit(encoder.finish());
+			} catch (IndexError late) {
+				isRefused = true;
+			}
+			Expect.isTrue(isRefused, "the submit throws an IndexError");
+			Expect.equalItems(words.readBytes(0, 64), MemoryRange.allocate<u8>(64));
+		} finally { words.close(); } } finally { pipeline.close(); }
+	}, (software) => {
+		software.registerComputeShader("late", (SoftwareComputeContext context) => { context.writeBufferF32x4(0, 52, f32x4(9.0)); });
+	});
+}

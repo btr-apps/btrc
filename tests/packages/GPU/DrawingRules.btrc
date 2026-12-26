@@ -1,0 +1,569 @@
+//! What the rules of drawing say, worked out from their own words: which pixels and samples a shape covers, what a format stores and
+//! loads, and what blending, a sampler, a cube and a depth give. Nothing here comes from a device's code.
+//!
+//! Places are whole numbers of 1/256 pixel, so these rules are exact. Texels and their weights are small parts of a power of 2, which
+//! an `f64` holds exactly too. Only sRGB, blends and perspective round, far below what a test looks at.
+
+import Library.Core.Math;
+import Library.GPU.{Format, Settings};
+
+/// Pixels along a side of the small pictures.
+const i64 SIZE = 16;
+/// Steps in a pixel.
+const i64 CELL = 256;
+
+/// Where a pixel's samples are, x and y in turns, in 1/256 pixel from its upper left corner: the standard patterns of both APIs.
+Vector<i64> samplePlaces(i32 samples) {
+	switch (samples) {
+		case 2:
+			return [192, 192, 64, 64];
+		case 4:
+			return [96, 32, 224, 96, 32, 160, 160, 224];
+		case 8:
+			return [144, 80, 112, 176, 208, 144, 80, 48, 48, 208, 16, 112, 176, 240, 240, 16];
+		default:
+			return [128, 128];
+	}
+}
+
+/// Whether a triangle covers the point: it's inside, or on a top or a left edge.
+bool inTriangle(Vector<i64> shape, i64 x, i64 y) {
+	i64 area = (shape[2] - shape[0]) * (shape[5] - shape[1]) - (shape[3] - shape[1]) * (shape[4] - shape[0]);
+	if (area == 0) { return false; }
+	// Clockwise on a screen whose y grows downwards.
+	Vector<i64> order = area > 0 ? [0, 1, 2] : [0, 2, 1];
+	for (i64 n = 0; n < 3; n += 1) {
+		i64 p = order[n] * 2;
+		i64 q = order[(n + 1) % 3] * 2;
+		i64 right = shape[q] - shape[p];
+		i64 down = shape[q + 1] - shape[p + 1];
+		i64 side = right * (y - shape[p + 1]) - down * (x - shape[p]);
+		bool isTop = down == 0 && right > 0;
+		bool isLeft = down < 0;
+		if (side < 0 || side == 0 && !(isTop || isLeft)) { return false; }
+	}
+	return true;
+}
+
+/// Whether the point (x / by, y / by) is in a pixel's diamond, with its lower edges and lower corner, and the right one for steep lines.
+bool inDiamond(i64 x, i64 y, i64 by, i64 centerX, i64 centerY, bool isSteep) {
+	i64 right = x - centerX * by;
+	i64 down = y - centerY * by;
+	i64 reach = Math.abs(right) + Math.abs(down);
+	return reach < 128 * by || reach == 128 * by && (down > 0 || isSteep && right == 128 * by);
+}
+
+/// Whether the line from the first to the second point leaves the diamond of the pixel with this center.
+bool onLine(Vector<i64> shape, i64 centerX, i64 centerY) {
+	i64 right = shape[2] - shape[0];
+	i64 down = shape[3] - shape[1];
+	bool isSteep = Math.abs(down) > Math.abs(right);
+	if (inDiamond(shape[2], shape[3], 1, centerX, centerY, isSteep)) { return false; }
+	// The part of the line in the closed diamond, from first / firstBy to last / lastBy. The diamond is where all four sums are at most 128.
+	i64 first = 0;
+	i64 firstBy = 1;
+	i64 last = 1;
+	i64 lastBy = 1;
+	for (i64 n = 0; n < 4; n += 1) {
+		i64 signX = n < 2 ? 1 : -1;
+		i64 signY = n % 2 == 0 ? 1 : -1;
+		i64 at = signX * (shape[0] - centerX) + signY * (shape[1] - centerY);
+		i64 slope = signX * right + signY * down;
+		if (slope == 0) {
+			if (at > 128) { return false; }
+		} else if (slope > 0) {
+			if ((128 - at) * lastBy < last * slope) {
+				last = 128 - at;
+				lastBy = slope;
+			}
+		} else if ((at - 128) * firstBy > first * -slope) {
+			first = at - 128;
+			firstBy = -slope;
+		}
+	}
+	if (first * lastBy > last * firstBy) { return false; }
+	Vector<i64> tops = [first, first * lastBy + last * firstBy, last];
+	Vector<i64> bys = [firstBy, 2 * firstBy * lastBy, lastBy];
+	for (i64 n = 0; n < 3; n += 1) {
+		if (inDiamond(shape[0] * bys[n] + right * tops[n], shape[1] * bys[n] + down * tops[n], bys[n], centerX, centerY, isSteep)) { return true; }
+	}
+	return false;
+}
+
+/// Whether a point covers a center: the square around it does, with its top and left edges.
+bool onPoint(Vector<i64> shape, i64 x, i64 y) {
+	bool isInside = shape[0] >= 0 && shape[0] <= SIZE * CELL && shape[1] >= 0 && shape[1] <= SIZE * CELL;
+	return isInside && shape[0] - 128 <= x && x < shape[0] + 128 && shape[1] - 128 <= y && y < shape[1] + 128;
+}
+
+/// How many of each pixel's samples `covers` finds in the shape, row by row.
+Vector<i64> samplesIn(Function<bool(Vector<i64>, i64, i64)> covers, Vector<i64> shape, i32 samples = 1) {
+	Vector<i64> places = samplePlaces(samples);
+	Vector<i64> hits = [];
+	for (i64 pixel = 0; pixel < SIZE * SIZE; pixel += 1) {
+		i64 count = 0;
+		for (i64 n = 0; n < places.length; n += 2) {
+			count += covers(shape, pixel % SIZE * CELL + places[n], pixel / SIZE * CELL + places[n + 1]) ? 1 : 0;
+		}
+		hits.push(count);
+	}
+	return hits;
+}
+
+/// The nearest whole number, and the even one of two that are as near.
+f64 roundEven(f64 value) {
+	f64 below = Math.floor(value);
+	f64 over = value - below;
+	return over > 0.5 || over == 0.5 && Math.floor(below / 2.0) * 2.0 != below ? below + 1.0 : below;
+}
+
+/// A color as a whole number from 0 to `most`: NaN is 0, and a half goes up.
+i64 unorm(f64 value, i64 most) {
+	if (value != value || value <= 0.0) { return 0; }
+	return value >= 1.0 ? most : i64(Math.floor(value * f64(most) + 0.5));
+}
+
+f64 linearOf(i64 code) {
+	f64 c = f64(code) / 255.0;
+	return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+}
+
+i64 codeOf(f64 value) {
+	if (value != value || value <= 0.0) { return 0; }
+	if (value >= 1.0) { return 255; }
+	return i64(Math.floor((value <= 0.0031308 ? value * 12.92 : 1.055 * Math.pow(value, 1.0 / 2.4) - 0.055) * 255.0 + 0.5));
+}
+
+/// The whole number towards zero from a float. NaN is 0, and what doesn't fit the nearest number that does.
+i64 whole(f64 value, i64 low, i64 high) {
+	if (value != value) { return 0; }
+	return value <= f64(low) ? low : value >= f64(high) ? high : i64(Math.trunc(value));
+}
+
+/// The 16 bits of the nearest number: a sign, 5 bits of an exponent and 10 of a fraction. What is too large is infinity.
+i64 halfBits(f64 value) {
+	i64 sign = value < 0.0 ? 0x8000 : 0;
+	f64 size = Math.abs(value);
+	if (size >= 65536.0) { return sign | 0x7C00; }
+	// Below 2 to the power of -14 the steps don't get smaller.
+	i64 exponent = -14;
+	while (exponent < 15 && size >= Math.pow(2.0, f64(exponent + 1))) { exponent += 1; }
+	i64 fraction = i64(roundEven(size * Math.pow(2.0, f64(10 - exponent))));
+	return sign | (exponent + 14) * 1024 + fraction;
+}
+
+f64 halfOf(i64 code) {
+	i64 exponent = code >> 10 & 31;
+	f64 fraction = f64(code & 1023) / 1024.0;
+	f64 size = exponent == 0 ? fraction * Math.pow(2.0, -14.0) : exponent == 31 ? Math.inf() : (1.0 + fraction) * Math.pow(2.0, f64(exponent - 15));
+	return (code & 0x8000) != 0 ? -size : size;
+}
+
+/// Adds the lowest `count` bytes of a number, the lowest first.
+void addBytes(Vector<u8> to, i64 value, i64 count) {
+	for (i64 n = 0; n < count; n += 1) { to.push(u8(value >> n * 8 & 255)); }
+}
+
+/// The bytes in which a format stores four floats.
+Vector<u8> storedAs(GPUFormat format, Vector<f64> v) {
+	Vector<u8> made = [];
+	switch (format) {
+		case GPUFormat.R8Unorm:
+			addBytes(made, unorm(v[0], 255), 1);
+		case GPUFormat.RG8Unorm:
+			for k in [i64(0), 1] { addBytes(made, unorm(v[k], 255), 1); }
+		case GPUFormat.RGBA8Unorm:
+			for k in [i64(0), 1, 2, 3] { addBytes(made, unorm(v[k], 255), 1); }
+		case GPUFormat.BGRA8Unorm:
+			for k in [i64(2), 1, 0, 3] { addBytes(made, unorm(v[k], 255), 1); }
+		case GPUFormat.RGBA8UnormSRGB:
+			for k in [i64(0), 1, 2] { addBytes(made, codeOf(v[k]), 1); }
+			addBytes(made, unorm(v[3], 255), 1);
+		case GPUFormat.BGRA8UnormSRGB:
+			for k in [i64(2), 1, 0] { addBytes(made, codeOf(v[k]), 1); }
+			addBytes(made, unorm(v[3], 255), 1);
+		case GPUFormat.R16Unorm:
+			addBytes(made, unorm(v[0], 65535), 2);
+		case GPUFormat.RGBA16Unorm:
+			for k in [i64(0), 1, 2, 3] { addBytes(made, unorm(v[k], 65535), 2); }
+		case GPUFormat.RGB10A2Unorm:
+			addBytes(made, unorm(v[0], 1023) | unorm(v[1], 1023) << 10 | unorm(v[2], 1023) << 20 | unorm(v[3], 3) << 30, 4);
+		case GPUFormat.RG16Float:
+			for k in [i64(0), 1] { addBytes(made, halfBits(v[k]), 2); }
+		case GPUFormat.RGBA32Float:
+			for k in [i64(0), 1, 2, 3] { addBytes(made, i64(Math.f32ToBits(f32(v[k]))), 4); }
+		case GPUFormat.R16Uint:
+			addBytes(made, whole(v[0], 0, 65535), 2);
+		case GPUFormat.RG32Uint:
+			for k in [i64(0), 1] { addBytes(made, whole(v[k], 0, 4294967295), 4); }
+		case GPUFormat.R32Sint:
+			addBytes(made, whole(v[0], -2147483648, 2147483647) & 0xFFFFFFFF, 4);
+		default:
+			throw InvalidArgumentError(f"no rule here for {format}");
+	}
+	return made;
+}
+
+/// A whole number of `count` bytes, the lowest first.
+i64 numberAt(Vector<u8> bytes, i64 at, i64 count) {
+	i64 value = 0;
+	for (i64 n = 0; n < count; n += 1) { value |= i64(bytes[at + n]) << n * 8; }
+	return value;
+}
+
+/// The colors of all texels in these bytes, four numbers for each.
+Vector<f64> loadedFrom(GPUFormat format, Vector<u8> raw) {
+	Vector<f64> made = [];
+	i64 step = bytesPerPixel(format);
+	for (i64 at = 0; at < raw.length; at += step) {
+		switch (format) {
+			case GPUFormat.R8Unorm:
+				made.extend([f64(raw[at]) / 255.0, 0.0, 0.0, 1.0]);
+			case GPUFormat.RGBA8Unorm:
+				for (i64 k = 0; k < 4; k += 1) { made.push(f64(raw[at + k]) / 255.0); }
+			case GPUFormat.RGBA8UnormSRGB:
+				for (i64 k = 0; k < 3; k += 1) { made.push(linearOf(i64(raw[at + k]))); }
+				made.push(f64(raw[at + 3]) / 255.0);
+			case GPUFormat.RGB10A2Unorm: {
+				i64 word = numberAt(raw, at, 4);
+				made.extend([f64(word & 1023) / 1023.0, f64(word >> 10 & 1023) / 1023.0, f64(word >> 20 & 1023) / 1023.0, f64(word >> 30 & 3) / 3.0]);
+			}
+			case GPUFormat.RGBA16Unorm:
+				for (i64 k = 0; k < 4; k += 1) { made.push(f64(numberAt(raw, at + k * 2, 2)) / 65535.0); }
+			case GPUFormat.RG16Float:
+				made.extend([halfOf(numberAt(raw, at, 2)), halfOf(numberAt(raw, at + 2, 2)), 0.0, 1.0]);
+			default:
+				throw InvalidArgumentError(f"no rule here for {format}");
+		}
+	}
+	return made;
+}
+
+/// The state of a blend, and its colors.
+struct BlendCase {
+	const GPUFormat format;
+	/// For the source's and the target's color, and for their alphas.
+	const Vector<GPUBlendFactor> factors;
+	/// For the color and for alpha.
+	const Vector<GPUBlendOp> operations;
+	const u8 mask;
+	const Vector<f64> source;
+	const Vector<f64> target;
+	const Vector<f64> constant;
+}
+
+/// What a factor is for channel `k` of a source, a target and the blend constant.
+f64 factorOf(GPUBlendFactor factor, i64 k, Vector<f64> source, Vector<f64> target, Vector<f64> constant) {
+	switch (factor) {
+		case GPUBlendFactor.Zero:
+			return 0.0;
+		case GPUBlendFactor.One:
+			return 1.0;
+		case GPUBlendFactor.SrcColor:
+			return source[k];
+		case GPUBlendFactor.OneMinusSrcColor:
+			return 1.0 - source[k];
+		case GPUBlendFactor.SrcAlpha:
+			return source[3];
+		case GPUBlendFactor.OneMinusSrcAlpha:
+			return 1.0 - source[3];
+		case GPUBlendFactor.DstColor:
+			return target[k];
+		case GPUBlendFactor.OneMinusDstColor:
+			return 1.0 - target[k];
+		case GPUBlendFactor.DstAlpha:
+			return target[3];
+		case GPUBlendFactor.OneMinusDstAlpha:
+			return 1.0 - target[3];
+		case GPUBlendFactor.SrcAlphaSaturated:
+			return k == 3 ? 1.0 : Math.min(source[3], 1.0 - target[3]);
+		case GPUBlendFactor.ConstantColor:
+			return constant[k];
+		case GPUBlendFactor.OneMinusConstantColor:
+			return 1.0 - constant[k];
+	}
+}
+
+/// The color that a blend gives, before it's stored.
+Vector<f64> blended(BlendCase each) {
+	bool isFloat = each.format == GPUFormat.RGBA32Float;
+	Vector<f64> held = isFloat ? each.target : loadedFrom(each.format, storedAs(each.format, each.target));
+	// A format of numbers from 0 to 1 takes no others.
+	Vector<f64> source = isFloat ? each.source : each.source.map((c) => Math.clamp(c, 0.0, 1.0));
+	Vector<f64> constant = isFloat ? each.constant : each.constant.map((c) => Math.clamp(c, 0.0, 1.0));
+	Vector<f64> made = [];
+	for (i64 k = 0; k < 4; k += 1) {
+		i64 part = k < 3 ? 0 : 1;
+		f64 ours = source[k] * factorOf(each.factors[part * 2], k, source, held, constant);
+		f64 theirs = held[k] * factorOf(each.factors[part * 2 + 1], k, source, held, constant);
+		f64 color = 0.0;
+		switch (each.operations[part]) {
+			case GPUBlendOp.Add:
+				color = ours + theirs;
+			case GPUBlendOp.Subtract:
+				color = ours - theirs;
+			case GPUBlendOp.ReverseSubtract:
+				color = theirs - ours;
+			case GPUBlendOp.Min:
+				color = Math.min(source[k], held[k]);
+			case GPUBlendOp.Max:
+				color = Math.max(source[k], held[k]);
+		}
+		made.push((u32(each.mask) >> u32(k) & 1) != 0 ? color : held[k]);
+	}
+	return made;
+}
+
+/// A place in a row of texels, and how much it counts, in parts of 1/256.
+struct Weighted {
+	const i64 at;
+	const f64 share;
+}
+
+/// The remainder that is never negative.
+i64 modulo(i64 value, i64 by) { return (value % by + by) % by; }
+
+/// The texel for a number outside of a row, by the definitions in Vulkan's chapter on image operations. Null is the border.
+i64? wrapped(i64 at, i64 size, GPUAddressMode mode) {
+	switch (mode) {
+		case GPUAddressMode.ClampToEdge:
+			return Math.clamp(at, 0, size - 1);
+		case GPUAddressMode.Repeat:
+			return modulo(at, size);
+		case GPUAddressMode.MirrorRepeat: {
+			i64 there = modulo(at, 2 * size) - size;
+			return size - 1 - (there >= 0 ? there : -(1 + there));
+		}
+		case GPUAddressMode.ClampToBorder:
+			return at >= 0 && at < size ? at : null;
+	}
+}
+
+/// The places in a row of texels that `scaled`, a coordinate times the row's length, takes. They can be outside of the row.
+Vector<Weighted> nearby(f64 scaled, bool isLinear) {
+	f64 at = scaled != scaled ? 0.0 : Math.clamp(scaled, -1099511627776.0, 1099511627776.0);
+	if (!isLinear) { return [Weighted(i64(Math.floor(at)), 1.0)]; }
+	i64 steps = i64(Math.floor((at - 0.5) * 256.0 + 0.5));
+	i64 part = modulo(steps, 256);
+	return [Weighted((steps - part) / 256, 1.0 - f64(part) / 256.0), Weighted((steps - part) / 256 + 1, f64(part) / 256.0)];
+}
+
+/// What a sample of a texture gives whose levels these are, each with half of the width and height of the one before. The border is 1.
+f64 sampleOf(Vector<Vector<f64>> levels, i64 width, i64 height, f32x4 at, GPUAddressMode mode, bool isLinear, bool mixesLevels) {
+	f64 level = at.w != at.w ? 0.0 : Math.clamp(f64(at.w), 0.0, 1000.0);
+	i64 steps = mixesLevels ? Math.min(256, i64(Math.floor(level * 256.0 + 0.5))) : 256 * Math.min(1, i64(Math.floor(level + 0.5)));
+	f64 total = 0.0;
+	for (i64 mip = 0; mip < 2; mip += 1) {
+		f64 share = f64(mip == 0 ? 256 - steps : steps) / 256.0;
+		if (share == 0.0) { continue; }
+		i64 wide = Math.max(1, width >> mip);
+		i64 high = Math.max(1, height >> mip);
+		for x in nearby(f64(at.x) * f64(wide), isLinear) {
+			for y in nearby(f64(at.y) * f64(high), isLinear) {
+				i64? column = wrapped(x.at, wide, mode);
+				i64? row = wrapped(y.at, high, mode);
+				f64 texel = column == null || row == null ? 1.0 : levels[mip][row * wide + column];
+				total += share * x.share * y.share * texel;
+			}
+		}
+	}
+	return total;
+}
+
+/// What a sample of a 3D texture gives, with a border of 1.
+f64 volumeSample(Vector<f64> texels, i64 width, i64 height, i64 depth, f32x4 at, GPUAddressMode mode, bool isLinear) {
+	f64 total = 0.0;
+	for x in nearby(f64(at.x) * f64(width), isLinear) {
+		for y in nearby(f64(at.y) * f64(height), isLinear) {
+			for z in nearby(f64(at.z) * f64(depth), isLinear) {
+				i64? column = wrapped(x.at, width, mode);
+				i64? row = wrapped(y.at, height, mode);
+				i64? slice = wrapped(z.at, depth, mode);
+				f64 texel = column == null || row == null || slice == null ? 1.0 : texels[(slice * height + row) * width + column];
+				total += x.share * y.share * z.share * texel;
+			}
+		}
+	}
+	return total;
+}
+
+/// For each face of a cube, the direction to its middle, and those to the right and down on it.
+const i64[6][9] FACES = [
+	[1, 0, 0, 0, 0, -1, 0, -1, 0],
+	[-1, 0, 0, 0, 0, 1, 0, -1, 0],
+	[0, 1, 0, 1, 0, 0, 0, 0, 1],
+	[0, -1, 0, 1, 0, 0, 0, 0, -1],
+	[0, 0, 1, 1, 0, 0, 0, -1, 0],
+	[0, 0, -1, -1, 0, 0, 0, -1, 0],
+];
+
+/// A cube whose faces have `side` texels along each side. Its texels are known by where their centers are, on a cube with sides of 2 * side.
+class CubeRule {
+	const i64 side;
+	private Map<i64, f64> centers = {};
+
+	CubeRule(i64 side, Vector<f64> texels) {
+		self.side = side;
+		for (i64 n = 0; n < texels.length; n += 1) {
+			i64 x = n % side;
+			i64 y = n / side % side;
+			self.centers[self.key(n / side / side, side, 2 * x + 1 - side, 2 * y + 1 - side)] = texels[n];
+		}
+	}
+
+	/// One number for the point that is so far along a face's three directions.
+	private i64 key(i64 face, i64 out, i64 right, i64 down) {
+		i64 made = 0;
+		for (i64 k = 0; k < 3; k += 1) {
+			made = made * 1024 + 512 + out * FACES[face][k] + right * FACES[face][k + 3] + down * FACES[face][k + 6];
+		}
+		return made;
+	}
+
+	/// A texel by its place on a face. One step beyond an edge is the texel around that edge, and there is none beyond a corner.
+	private f64? texel(i64 face, i64 x, i64 y) {
+		i64 right = 2 * x + 1 - self.side;
+		i64 down = 2 * y + 1 - self.side;
+		i64 beyondX = Math.max(Math.abs(right) - self.side, 0);
+		i64 beyondY = Math.max(Math.abs(down) - self.side, 0);
+		if (beyondX > 0 && beyondY > 0) { return null; }
+		i64 key = self.key(face, self.side - Math.max(beyondX, beyondY), Math.clamp(right, -self.side, self.side), Math.clamp(down, -self.side, self.side));
+		return self.centers[key];
+	}
+
+	/// What a direction into the cube gives. Of two that are as long, z counts before y, and y before x. The missing texel where three
+	/// faces meet is the average of the others.
+	f64 sample(f32x4 direction, bool isLinear) {
+		Vector<f64> at = [f64(direction.x), f64(direction.y), f64(direction.z)];
+		f64 longest = Math.max(Math.abs(at[0]), Math.max(Math.abs(at[1]), Math.abs(at[2])));
+		i64 axis = Math.abs(at[2]) == longest ? 2 : Math.abs(at[1]) == longest ? 1 : 0;
+		i64 face = axis * 2 + (at[axis] < 0.0 ? 1 : 0);
+		f64 right = 0.0;
+		f64 down = 0.0;
+		for (i64 k = 0; k < 3; k += 1) {
+			right += at[k] * f64(FACES[face][k + 3]);
+			down += at[k] * f64(FACES[face][k + 6]);
+		}
+		f64 across = (right / longest + 1.0) / 2.0 * f64(self.side);
+		f64 along = (down / longest + 1.0) / 2.0 * f64(self.side);
+		if (!isLinear) {
+			return self.texel(face, Math.min(self.side - 1, i64(Math.floor(across))), Math.min(self.side - 1, i64(Math.floor(along)))) ?? -1.0;
+		}
+		f64 total = 0.0;
+		f64 sum = 0.0;
+		f64 missing = 0.0;
+		i64 found = 0;
+		for x in nearby(across, true) {
+			for y in nearby(along, true) {
+				f64? value = self.texel(face, x.at, y.at);
+				if (value == null) {
+					missing = x.share * y.share;
+				} else {
+					total += x.share * y.share * value;
+					sum += value;
+					found += 1;
+				}
+			}
+		}
+		return total + missing * sum / f64(found);
+	}
+}
+
+/// How much each corner of a triangle counts at a point.
+Vector<f64> shares(Vector<f64> corners, f64 x, f64 y) {
+	f64 area = (corners[2] - corners[0]) * (corners[5] - corners[1]) - (corners[3] - corners[1]) * (corners[4] - corners[0]);
+	f64 second = ((x - corners[0]) * (corners[5] - corners[1]) - (y - corners[1]) * (corners[4] - corners[0])) / area;
+	f64 third = ((corners[2] - corners[0]) * (y - corners[1]) - (corners[3] - corners[1]) * (x - corners[0])) / area;
+	return [1.0 - second - third, second, third];
+}
+
+/// What a triangle's corners, whose w and values these are, give at a point.
+f64 valueInPerspective(Vector<f64> corners, Vector<f64> w, Vector<f64> values, f64 x, f64 y) {
+	Vector<f64> parts = shares(corners, x, y);
+	f64 sum = 0.0;
+	f64 total = 0.0;
+	for (i64 n = 0; n < 3; n += 1) {
+		sum += parts[n] / w[n];
+		total += parts[n] / w[n] * values[n];
+	}
+	return total / sum;
+}
+
+/// A triangle over 4 x 4 pixels, with corners (x, y, z), the range of its viewport, and a bias.
+struct DepthCase {
+	const GPUFormat format;
+	const f32 units;
+	const f32 slope;
+	const f32 clamp;
+	const f32 near;
+	const f32 far;
+	const Vector<f64> corners;
+}
+
+/// The 16 depths that a case leaves, as the format stores them.
+Vector<u32> depthsOf(DepthCase each) {
+	bool isFloat = each.format == GPUFormat.D32Float;
+	Vector<f64> places = [];
+	Vector<f64> z = [];
+	for (i64 n = 0; n < 9; n += 3) {
+		places.extend([each.corners[n], each.corners[n + 1]]);
+		// A corner's z is an f32 before the viewport's range is applied.
+		z.push(f64(each.near) + f64(f32(each.corners[n + 2])) * (f64(each.far) - f64(each.near)));
+	}
+	Function<f64(f64, f64)> at = (x, y) => {
+		Vector<f64> parts = shares(places, x, y);
+		return parts[0] * z[0] + parts[1] * z[1] + parts[2] * z[2];
+	};
+	f64 steepest = Math.max(Math.abs(at(1.0, 0.0) - at(0.0, 0.0)), Math.abs(at(0.0, 1.0) - at(0.0, 0.0)));
+	// The unit of 32 bits is the last place of the largest depth of the triangle.
+	f64 largest = Math.max(z[0], Math.max(z[1], z[2]));
+	f64 unit = Math.pow(2.0, isFloat ? Math.floor(Math.log2(largest)) - 23.0 : -24.0);
+	f64 offset = f64(each.units) * unit + f64(each.slope) * steepest;
+	offset = each.clamp > 0.0 ? Math.min(offset, f64(each.clamp)) : each.clamp < 0.0 ? Math.max(offset, f64(each.clamp)) : offset;
+	Vector<u32> made = [];
+	for (i64 pixel = 0; pixel < 16; pixel += 1) {
+		f32 value = f32(Math.clamp(at(f64(pixel % 4) + 0.5, f64(pixel / 4) + 0.5) + offset, 0.0, 1.0));
+		made.push(isFloat ? Math.f32ToBits(value) : u32(unorm(f64(value), 16777215)));
+	}
+	return made;
+}
+
+/// The texels of the next level: a linear sample of this one at each new texel's center.
+Vector<u8> smallerLevel(GPUFormat format, i64 width, i64 height, Vector<u8> raw) {
+	i64 wide = Math.max(1, width / 2);
+	i64 high = Math.max(1, height / 2);
+	bool isFloat = format == GPUFormat.R32Float;
+	Vector<u8> made = [];
+	for (i64 n = 0; n < wide * high; n += 1) {
+		for (i64 k = 0; k < (isFloat ? 1 : 4); k += 1) {
+			bool isCurved = format == GPUFormat.RGBA8UnormSRGB && k < 3;
+			// Of whole codes, so that a half is exactly one.
+			f64 total = 0.0;
+			for x in nearby(f64((2 * (n % wide) + 1) * width) / f64(2 * wide), true) {
+				for y in nearby(f64((2 * (n / wide) + 1) * height) / f64(2 * high), true) {
+					i64 from = Math.clamp(y.at, 0, height - 1) * width + Math.clamp(x.at, 0, width - 1);
+					f64 texel = isFloat ? f64(Math.f32FromBits(u32(numberAt(raw, from * 4, 4)))) : isCurved ? linearOf(i64(raw[from * 4 + k])) : f64(raw[from * 4 + k]);
+					total += x.share * y.share * texel;
+				}
+			}
+			if (isFloat) {
+				addBytes(made, i64(Math.f32ToBits(f32(total))), 4);
+			} else {
+				made.push(u8(isCurved ? codeOf(total) : i64(Math.floor(total + 0.5))));
+			}
+		}
+	}
+	return made;
+}
+
+/// The part of the 4 x 4 depths around a place that are at least as great as its third number.
+f64 comparedShare(Vector<f64> depths, f32x4 at, bool isLinear) {
+	f64 total = 0.0;
+	for x in nearby(f64(at.x) * 4.0, isLinear) {
+		for y in nearby(f64(at.y) * 4.0, isLinear) {
+			f64 depth = depths[Math.clamp(y.at, 0, 3) * 4 + Math.clamp(x.at, 0, 3)];
+			total += f64(at.z) <= depth ? x.share * y.share : 0.0;
+		}
+	}
+	return total;
+}

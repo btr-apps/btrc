@@ -1,0 +1,214 @@
+//! Which pixels and samples the software device covers. What each scene should give is worked out in DrawingRules, from the rules' own words.
+
+import GPUTests.{DrawingRules, SoftwareScenes};
+import Library.Core.Bytes.Bytes;
+import Library.Core.Math;
+import Library.Core.Math.Random;
+import Library.Core.Memory.Runtime;
+import Library.Core.MemoryRange;
+import Library.GPU.{CommandEncoder, Device, Format, PipelineDesc, Queue, RenderPassDesc, Settings};
+import Library.Geometry.Rect;
+import Library.Testing.Expect;
+
+/// The first channel of each pixel.
+Vector<i64> codesOf(MemoryRange<u8> picture) {
+	Vector<i64> made = [];
+	for (i64 at = 0; at < picture.length; at += 4) { made.push(i64(picture[at])); }
+	return made;
+}
+
+/// Draws the shapes in white on black, and compares each picture with the samples that `covers` finds in its shape.
+void coversWhatTheRuleSays(Function<bool(Vector<i64>, i64, i64)> covers, GPUTopology topology, Vector<Vector<i64>> shapes, i32 samples = 1) {
+	withRig((rig) => {
+		Vector<MemoryRange<u8>> pictures = rig.shapes(topology, shapes[0].length / 2, cornersOf(shapes), samples = samples);
+		Expect.equal(pictures.length, shapes.length);
+		for (i64 n = 0; n < shapes.length; n += 1) {
+			Vector<i64> wanted = samplesIn(covers, shapes[n], samples).map((hits) => unorm(f64(hits) / f64(samples), 255));
+			Expect.equalItems(codesOf(pictures[n]), wanted, f"{shapes[n]} with {samples} samples");
+		}
+	});
+}
+
+@test void aTriangleCoversTheCentersInsideAndOnItsTopAndLeftEdges() {
+	coversWhatTheRuleSays(inTriangle, GPUTopology.TriangleList, shapesAt(3, 60, 1));
+}
+
+@test void eachSampleIsCoveredByItself() {
+	for samples in [i32(2), 4, 8] { coversWhatTheRuleSays(inTriangle, GPUTopology.TriangleList, shapesAt(3, 20, 1), samples); }
+}
+
+@test void aLineCoversTheDiamondsThatItLeaves() {
+	coversWhatTheRuleSays(onLine, GPUTopology.LineList, shapesAt(2, 80, 2));
+}
+
+@test void aPointCoversTheSquareAroundIt() {
+	coversWhatTheRuleSays(onPoint, GPUTopology.PointList, shapesAt(1, 24, 12));
+}
+
+@test void samplesAreAveragedAsLightAndNotAsCodes() {
+	Vector<Vector<i64>> shapes = shapesAt(3, 20, 1);
+	withRig((rig) => {
+		Vector<MemoryRange<u8>> pictures = rig.shapes(GPUTopology.TriangleList, 3, cornersOf(shapes), samples = 4, target = ColorTargetState(GPUFormat.RGBA8UnormSRGB));
+		for (i64 n = 0; n < shapes.length; n += 1) {
+			Expect.equalItems(codesOf(pictures[n]), samplesIn(inTriangle, shapes[n], 4).map((hits) => codeOf(f64(hits) / 4.0)), f"{shapes[n]}");
+		}
+	});
+}
+
+/// Corners (x, y) with a w that is a power of 2, so that the device gets exactly these positions.
+@test void valuesBetweenTheCornersAreRightInPerspective() {
+	Random random = Random(8);
+	withRig((rig) => {
+		for (i64 n = 0; n < 12; n += 1) {
+			Vector<i64> shape = [];
+			Vector<f64> w = [];
+			Vector<f64> values = [];
+			Vector<f32> vertices = [];
+			for (i64 k = 0; k < 3; k += 1) {
+				shape.extend([random.nextRange(-CELL, 17 * CELL), random.nextRange(-CELL, 17 * CELL)]);
+				w.push(Math.pow(2.0, f64(random.nextRange(-2, 3))));
+				values.push(f64(random.nextRange(-64, 65)) / 16.0);
+				addVertex(vertices, f64(shape[k * 2]) / 256.0, f64(shape[k * 2 + 1]) / 256.0, 0.5, w[k], f32x4(f32(values[k]), 1.0, 0.0, 0.0));
+			}
+			MemoryRange<u8> picture = rig.shapes(GPUTopology.TriangleList, 3, vertices, target = ColorTargetState(GPUFormat.RGBA32Float))[0];
+			Vector<f64> corners = shape.map((place) => f64(place));
+			for (i64 pixel = 0; pixel < SIZE * SIZE; pixel += 1) {
+				i64 x = pixel % SIZE * CELL + 128;
+				i64 y = pixel / SIZE * CELL + 128;
+				bool isCovered = inTriangle(shape, x, y);
+				Expect.equal(Bytes.readF32LE(picture, pixel * 16 + 4), isCovered ? f32(1.0) : f32(0.0), f"triangle {n}, pixel {pixel}");
+				// Two shares, two products and two sums, each rounded to f32, of values up to 8.
+				f64 wanted = isCovered ? valueInPerspective(corners, w, values, f64(x), f64(y)) : 0.0;
+				Expect.near(f64(Bytes.readF32LE(picture, pixel * 16)), wanted, 1.0 / 262144.0, f"triangle {n}, pixel {pixel}");
+			}
+		}
+	});
+}
+
+const ColorTargetState ADDED = ColorTargetState(blendEnabled = true, srcColorBlend = GPUBlendFactor.One, dstColorBlend = GPUBlendFactor.One);
+
+/// A plane below the eye that goes from behind it to far away, as a net of triangles whose corners are moved by less than a quarter of the
+/// net's width, so that none folds over. Each pixel below the horizon should get it once.
+Vector<f32> ground() {
+	Random random = Random(9);
+	const i64 across = 9;
+	Vector<f32> x = [];
+	Vector<f32> z = [];
+	for (i64 n = 0; n < across * across; n += 1) {
+		x.push(f32(f64(n % across - 4) * 16.0 + between(random, -3.9, 3.9)));
+		z.push(f32(f64(n / across - 3) * 4.0 + between(random, -0.9, 0.9)));
+	}
+	Vector<f32> made = [];
+	for (i64 row = 0; row < across - 1; row += 1) {
+		for (i64 column = 0; column < across - 1; column += 1) {
+			i64 a = row * across + column;
+			i64 c = a + across;
+			Vector<i64> corners = (column + row) % 2 == 1 ? [a, a + 1, c, c, a + 1, c + 1] : [a, a + 1, c + 1, a, c + 1, c];
+			for n in corners { made.extend([x[n], -1.0, z[n] - 0.0625, z[n], 1.0 / 255.0, 0.0, 0.0, 0.0]); }
+		}
+	}
+	return made;
+}
+
+@test void aNetThatTheNearPlaneCutsCoversEachPixelOnce() {
+	withRig((rig) => {
+		Vector<f32> net = ground();
+		Vector<i64> codes = codesOf(rig.shapes(GPUTopology.TriangleList, net.length / 8, net, 64, target = ADDED)[0]);
+		for (i64 pixel = 0; pixel < 64 * 64; pixel += 1) {
+			i64 row = pixel / 64;
+			string where = f"row {row}, column {pixel % 64}";
+			if (row < 32) {
+				Expect.equal(codes[pixel], 0, where);
+			} else if (row >= 40 && row < 63) {
+				Expect.equal(codes[pixel], 1, where);
+			} else {
+				Expect.lessOrEqual(codes[pixel], 1, where);
+			}
+		}
+	});
+}
+
+/// Adds 1/255 to each of 64 x 64 pixels three times, with a small triangle for each: more vertices than the device keeps at once.
+@test(timeoutMs = 60000) void aLongDrawGoesOnAfterItsMemoryIsFull() {
+	const i64 count = 3 * 4096 * 3;
+	Vector<f32> vertices = Vector<f32>(count * 8);
+	for (i64 n = 0; n < count; n += 1) {
+		i64 pixel = n / 3 & 4095;
+		f32 x = f32(pixel & 63) + (n % 3 == 1 ? f32(1.0) : f32(0.25));
+		f32 y = f32(pixel >> 6) + (n % 3 == 2 ? f32(1.0) : f32(0.25));
+		vertices.extend([x / 32.0 - 1.0, 1.0 - y / 32.0, 0.0, 1.0, 1.0 / 255.0, 0.0, 0.0, 0.0]);
+	}
+	withRig((rig) => {
+		for code in codesOf(rig.shapes(GPUTopology.TriangleList, count, vertices, 64, target = ADDED)[0]) { Expect.equal(code, 3); }
+	});
+}
+
+/// Large triangles over each other, which let some of what is below them through. A large draw goes to several cores, in bands of rows. A
+/// band alone is too small for that.
+@test(timeoutMs = 60000) void aPictureIsTheSameWholeAndInBands() {
+	Random random = Random(12);
+	Vector<f32> layers = [];
+	for (i64 n = 0; n < 36; n += 1) {
+		f32x4 color = f32x4(f32(random.nextF64()), f32(random.nextF64()), f32(random.nextF64()), f32(between(random, 0.2, 0.8)));
+		addVertex(layers, f64(random.nextRange(-4096, 8192)) / 256.0, f64(random.nextRange(-4096, 8192)) / 256.0, 0.5, 1.0, color);
+	}
+	MemoryRange<u8> vertices = floatBytes(layers);
+	withRig((rig) => {
+		GPURenderPipeline pipeline = rig.pipeline("shown", GPUTopology.TriangleList, 1, ColorTargetState(blendEnabled = true)); try {
+		GPUTexture whole = rig.device.createTexture(1024, 512, GPUFormat.RGBA8Unorm, DRAWN); try {
+		GPUTexture parts = rig.device.createTexture(1024, 512, GPUFormat.RGBA8Unorm, DRAWN); try {
+			rig.drawOnce(RenderPassDesc([cleared(whole.id)]), pipeline, vertices);
+			rig.drawOnce(RenderPassDesc([cleared(parts.id)]), pipeline, vertices, (GPUCommandEncoder encoder) => {
+				for (i32 y = 0; y < 504; y += 8) {
+					encoder.setScissor(Rect(0.0, f64(y), 1024.0, 8.0));
+					encoder.draw(i32(vertices.length / 32));
+				}
+				encoder.setScissor(Rect(0.0, 504.0, 1024.0, 8.0));
+			});
+			MemoryRange<u8> picture = whole.readMipBytes();
+			Expect.isTrue(picture == parts.readMipBytes(), "the pictures are the same");
+			i64 drawn = 0;
+			for (i64 at = 0; at < picture.length; at += 1) { drawn += picture[at] != 0 ? 1 : 0; }
+			Expect.greaterThan(drawn, 1024 * 512);
+		} finally { parts.close(); } } finally { whole.close(); } } finally { pipeline.close(); }
+	});
+}
+
+/// What a submit allocates once it ran a few times.
+i64 allocatedBy(SceneRig rig, GPUCommandBuffer frame) {
+	i64 before = 0;
+	for (i32 i = 0; i < 8; i += 1) {
+		before = Runtime.allocationCount();
+		rig.device.queue.submit(frame);
+	}
+	return Runtime.allocationCount() - before;
+}
+
+/// A frame with draws allocates no more than an empty one, whose submit reads the clock.
+@test void aDrawAllocatesNothingOnceItRan() {
+	withRig((rig) => {
+		GPURenderPipeline drawn = rig.pipeline("textured", GPUTopology.TriangleStrip, 4); try {
+		GPURenderPipeline lines = rig.pipeline("shown", GPUTopology.LineStrip, 4); try {
+		GPUSampler sampler = rig.device.createSampler(); try {
+		GPUTexture levels = rig.device.createTexture(64, 64, GPUFormat.RGBA16Float, PLAIN, 7); try {
+		GPUBuffer vertices = rig.device.createBuffer(96, WORDS); try {
+		GPUTexture many = rig.device.createTextureWithDesc(GPUTextureDesc(64, 64, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET, sampleCount = 4)); try {
+		GPUTexture one = rig.device.createTexture(64, 64, GPUFormat.RGBA8Unorm, DRAWN); try {
+			vertices.writeBytes(0, floatBytes(everywhere(f32x4(0.25, 0.5, 0.75, 1.0))));
+			GPUCommandEncoder encoder = rig.device.createCommandEncoder();
+			encoder.beginRenderPassWithDesc(RenderPassDesc([cleared(many.id, one.id)]));
+			encoder.bindBuffer(0, vertices.id, 0, SHADER_STAGE_VERTEX);
+			encoder.bindTexture(0, levels.id, SHADER_STAGE_PIXEL);
+			encoder.bindSampler(1, sampler.id, SHADER_STAGE_PIXEL);
+			encoder.setRenderPipeline(drawn.id);
+			encoder.draw(3);
+			encoder.setRenderPipeline(lines.id);
+			encoder.draw(3, 100);
+			encoder.endRenderPass();
+			GPUCommandBuffer frame = encoder.finish();
+			i64 ofDraws = allocatedBy(rig, frame);
+			Expect.equal(ofDraws, allocatedBy(rig, rig.device.createCommandEncoder().finish()));
+		} finally { one.close(); } } finally { many.close(); } } finally { vertices.close(); } } finally { levels.close(); } } finally { sampler.close(); }
+		} finally { lines.close(); } } finally { drawn.close(); }
+	});
+}

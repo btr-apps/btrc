@@ -1,0 +1,16 @@
+# Python tests of Audio, and what stands for them here.
+
+# Tests that somebody has written by hand, and the Python tests that they stand for.
+[written]
+"test_audio_formats.FormatTests.test_a_wav_file_goes_on_past_4_gb" = ["Audio aWavFileGoesOnPast4GB"]
+"test_audio_devices.TwoDeviceTests.test_an_input_on_another_clock_follows_the_output" = ["Audio anInputOnAnotherClockFollowsTheOutput"]
+"test_audio_graph.PlayingGraphTests.test_a_block_size_of_the_caller_that_is_wrong_ends_the_program" = ["AudioEnds aWrongBlockSizeEndsTheProgram", "AudioEnds aNegativeLengthIsAnErrorToCatch"]
+"test_audio_graph.SoundFileTest.test_a_broken_flac_file_takes_no_memory_for_what_its_header_promises" = ["AudioEnds aBrokenFLACFileTakesNoMemoryForWhatItsHeaderPromises"]
+"test_audio_graph.DeviceStreamTest.test_the_default_output_of_this_mac_calls_back_in_step_with_the_clock" = ["Audio theDefaultOutputCallsBackInStepWithTheClock"]
+"test_audio_graph.DeviceStreamTest.test_each_block_that_this_mac_gets_too_late_is_one_xrun" = ["Audio eachBlockThatComesTooLateIsOneXrun"]
+
+# Python tests that stay. Each reason begins with what a test in btrc hasn't got.
+[stays]
+"test_audio_formats.FormatTests.test_ffmpeg_reads_the_same_samples_and_the_other_way_round" = "another tool: ffmpeg is the other side"
+"test_audio_graph.PlayingGraphTests.test_edits_and_parameters_do_not_race_with_the_audio_thread" = "sanitizer: ThreadSanitizer looks for races"
+"test_audio_devices.GapTests.test_blocks_that_a_late_one_delays_belong_to_its_gap" = "changed package: the class that finds gaps belongs to Library.Audio.Devices alone, so the test is a copy of it with a main"

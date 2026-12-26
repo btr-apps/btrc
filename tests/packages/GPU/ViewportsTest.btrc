@@ -1,0 +1,226 @@
+//! Viewports up to the limits, on the software device: each corner is where the viewport puts it, and nothing is drawn twice.
+
+import GPUTests.{DrawingRules, SoftwareScenes};
+import Library.Core.Math;
+import Library.Core.Math.Random;
+import Library.Core.MemoryRange;
+import Library.GPU.{CommandEncoder, Device, Format, PipelineDesc, Queue, RenderPassDesc, Settings};
+import Library.Geometry.Rect;
+import Library.Testing.Expect;
+
+/// The largest side of a texture on most devices. A viewport starts within 2 times that, and its sides are at most that long.
+const i64 LARGEST = 16384;
+
+/// A viewport and a scissor (left, top, width, height), and the corners (x, y, z, w) of a triangle.
+struct ViewCase {
+	const Vector<f32> view;
+	const Vector<i64> scissor;
+	const Vector<f32> corners;
+	/// The triangle in the viewport, in 1/256 pixel.
+	Vector<f64> places() {
+		Vector<f64> made = [];
+		for (i64 n = 0; n < 12; n += 4) {
+			f64 w = f64(self.corners[n + 3]);
+			made.push((f64(self.view[0]) + (f64(self.corners[n]) / w + 1.0) * f64(self.view[2]) / 2.0) * 256.0);
+			made.push((f64(self.view[1]) + (1.0 - f64(self.corners[n + 1]) / w) * f64(self.view[3]) / 2.0) * 256.0);
+		}
+		return made;
+	}
+
+	/// One bit for each pixel of a row that is inside the scissor and whose center is inside the viewport and the triangle.
+	Vector<i64> wanted() {
+		Vector<i64> shape = self.places().map((place) => i64(roundEven(place)));
+		Vector<i64> rows = [];
+		for (i64 y = 0; y < SIZE; y += 1) {
+			i64 row = 0;
+			for (i64 x = 0; x < SIZE; x += 1) {
+				bool isSeen = self.sees(0, x) && self.sees(1, y);
+				row |= isSeen && inTriangle(shape, x * CELL + 128, y * CELL + 128) ? i64(1) << x : 0;
+			}
+			rows.push(row);
+		}
+		return rows;
+	}
+
+	private bool sees(i64 axis, i64 at) {
+		f64 center = f64(at) + 0.5;
+		f64 start = f64(self.view[axis]);
+		return at >= self.scissor[axis] && at < self.scissor[axis] + self.scissor[axis + 2] && center >= start && center < start + f64(self.view[axis + 2]);
+	}
+}
+
+/// Draws the triangle of each case through its viewport and scissor, and returns the covered pixels of each row as bits.
+Vector<Vector<i64>> viewed(SceneRig rig, Vector<ViewCase> cases) {
+	Vector<Vector<i64>> made = [];
+	GPURenderPipeline pipeline = rig.pipeline("shown", GPUTopology.TriangleList); try {
+	GPUTexture picture = rig.device.createTexture(i32(SIZE), i32(SIZE), GPUFormat.RGBA8Unorm, DRAWN); try {
+		for each in cases {
+			Vector<f32> vertices = [];
+			for (i64 n = 0; n < 12; n += 4) { vertices.extend([each.corners[n], each.corners[n + 1], each.corners[n + 2], each.corners[n + 3], 1.0, 1.0, 1.0, 1.0]); }
+			rig.drawOnce(RenderPassDesc([cleared(picture.id)]), pipeline, floatBytes(vertices), (GPUCommandEncoder encoder) => {
+				encoder.setViewport(Rect(f64(each.view[0]), f64(each.view[1]), f64(each.view[2]), f64(each.view[3])));
+				encoder.setScissor(Rect(f64(each.scissor[0]), f64(each.scissor[1]), f64(each.scissor[2]), f64(each.scissor[3])));
+			});
+			MemoryRange<u8> texels = texelsOf(picture);
+			Vector<i64> rows = [];
+			for (i64 y = 0; y < SIZE; y += 1) {
+				i64 row = 0;
+				for (i64 x = 0; x < SIZE; x += 1) { row |= texels[(y * SIZE + x) * 4] != 0 ? i64(1) << x : 0; }
+				rows.push(row);
+			}
+			made.push(rows);
+		}
+	} finally { picture.close(); } } finally { pipeline.close(); }
+	return made;
+}
+
+/// Where a viewport starts along one axis, and how long it is there: often near the target, and else anywhere that is allowed.
+Vector<f32> viewSide(Random random) {
+	f64 largest = f64(LARGEST);
+	i64 kind = random.nextRange(0, 3);
+	f64 size = kind == 0 ? largest : kind == 1 ? between(random, 1.0, largest) : f64(random.nextRange(1, 64));
+	f64 onTarget = random.nextBool() ? between(random, -size, 16.0) : -size + f64(random.nextRange(1, 16));
+	f64 start = random.nextF64() < 0.9 ? onTarget : between(random, -2.0 * largest, 2.0 * largest - 1.0 - size);
+	return [f32(Math.clamp(start, -2.0 * largest, 2.0 * largest - 1.0 - size)), f32(size)];
+}
+
+/// Viewports up to the limits, scissors, and triangles whose corners are near the target, elsewhere in the viewport, or far outside of it.
+Vector<ViewCase> viewCases(i64 count, u64 seed) {
+	Random random = Random(seed);
+	Vector<ViewCase> cases = [];
+	for (i64 n = 0; n < count; n += 1) {
+		Vector<f32> across = viewSide(random);
+		Vector<f32> down = viewSide(random);
+		i64 left = n % 3 == 0 ? random.nextRange(0, 8) : 0;
+		i64 top = n % 3 == 0 ? random.nextRange(0, 8) : 0;
+		Vector<i64> scissor = [left, top, n % 3 == 0 ? random.nextRange(1, 17 - left) : 16, n % 3 == 0 ? random.nextRange(1, 17 - top) : 16];
+		Vector<f32> corners = [];
+		for (i64 k = 0; k < 3; k += 1) {
+			i64 reach = random.nextRange(0, 5); // three of five are near the target, one is in the viewport, and one can be far outside of it
+			i64 kind = random.nextRange(0, 4);
+			f64 w = f64(kind == 0 ? f32(1.0) : kind == 1 ? f32(0.5) : kind == 2 ? f32(4.0) : f32(between(random, 0.01, 100.0)));
+			f64 x = reach < 3 ? (between(random, -8.0, 24.0) - f64(across[0])) / f64(across[1]) * 2.0 - 1.0 : between(random, -1.0, 1.0) * (reach == 3 ? 1.0 : 40.0);
+			f64 y = reach < 3 ? (between(random, -8.0, 24.0) - f64(down[0])) / f64(down[1]) * 2.0 - 1.0 : between(random, -1.0, 1.0) * (reach == 3 ? 1.0 : 40.0);
+			corners.extend([f32(x * w), f32(-y * w), f32(0.5 * w), f32(w)]);
+		}
+		cases.push(ViewCase([across[0], down[0], across[1], down[1]], scissor, corners));
+	}
+	return cases;
+}
+
+@test(timeoutMs = 60000) void viewportsUpToTheLimitsPlaceEveryCornerExactly() {
+	Vector<ViewCase> cases = viewCases(400, 18);
+	withRig((rig) => {
+		Expect.greaterOrEqual(i64(rig.device.limits.maxTextureDimension2D), LARGEST);
+		Vector<Vector<i64>> found = viewed(rig, cases);
+		i64 drawn = 0;
+		for (i64 n = 0; n < cases.length; n += 1) {
+			Vector<i64> wanted = cases[n].wanted();
+			Expect.equalItems(found[n], wanted, f"viewport {cases[n].view}, scissor {cases[n].scissor}, corners {cases[n].corners}");
+			drawn += wanted.reduce(i64(0), (all, row) => all | row) != 0 ? 1 : 0;
+		}
+		Expect.greaterThan(drawn, 100, "cases that draw something");
+	});
+}
+
+/// The two halves of a square from `low` to `high` in x and from -high to -low in y. They share the diagonal, which goes through centers of pixels.
+Vector<Vector<f32>> halvesOf(f32 low, f32 high) {
+	return [
+		[low, -high, 0.5, 1.0, high, -high, 0.5, 1.0, low, -low, 0.5, 1.0],
+		[high, -low, 0.5, 1.0, low, -low, 0.5, 1.0, high, -high, 0.5, 1.0],
+	];
+}
+
+/// The largest viewport over the target, from its first pixel to its last one, and at the lowest and the highest start that WebGPU allows,
+/// where it shows nothing. Two triangles over it cover each pixel that is inside, and none twice, also if they're trimmed to the target.
+@test void theLargestViewportShowsEachPixelOnceWhereverItStarts() {
+	withRig((rig) => {
+		for start in [i64(0), -LARGEST / 2, 8 - LARGEST, 16 - LARGEST, -2 * LARGEST, LARGEST - 1] {
+			i64 first = Math.max(0, start);
+			i64 last = Math.min(SIZE, start + LARGEST);
+			Vector<Vector<f32>> halves = halvesOf(-1.0, 1.0);
+			if (first < last) {
+				halves.extend(halvesOf(f32(f64(2 * (first - start)) / f64(LARGEST) - 1.0), f32(f64(2 * (last - start)) / f64(LARGEST) - 1.0)));
+			}
+			Vector<f32> view = [f32(start), f32(start), f32(LARGEST), f32(LARGEST)];
+			Vector<Vector<i64>> found = viewed(rig, halves.map((corners) => ViewCase(view, [0, 0, SIZE, SIZE], corners)));
+			i64 inside = 0;
+			for (i64 x = first; x < last; x += 1) { inside |= i64(1) << x; }
+			for (i64 n = 0; n < found.length; n += 2) {
+				for (i64 y = 0; y < SIZE; y += 1) {
+					string where = f"start {start}, pair {n / 2}, row {y}";
+					Expect.equal(found[n][y] & found[n + 1][y], 0, where);
+					Expect.equal(found[n][y] | found[n + 1][y], y >= first && y < last ? inside : 0, where);
+				}
+			}
+		}
+	});
+}
+
+/// A triangle in the largest viewport whose first corner is this one.
+ViewCase withCorner(Vector<f32> corner) {
+	Vector<f32> corners = [];
+	corners.extend(corner);
+	corners.extend([3.0, -1.0, 0.5, 1.0, -1.0, 3.0, 0.5, 1.0]);
+	return ViewCase([f32(-LARGEST / 2), f32(-LARGEST / 2), f32(LARGEST), f32(LARGEST)], [0, 0, SIZE, SIZE], corners);
+}
+
+@test void aPositionThatIsNotFiniteDrawsNothing() {
+	withRig((rig) => {
+		for odd in [f32(Math.inf()), f32(-Math.inf()), f32(Math.nan())] {
+			for (i64 k = 0; k < 4; k += 1) {
+				Vector<f32> corner = [-1.0, -1.0, 0.5, 1.0];
+				corner[k] = odd;
+				for row in viewed(rig, [withCorner(corner)])[0] { Expect.equal(row, 0, f"{corner}"); }
+			}
+		}
+	});
+}
+
+/// Whether moving an edge by `reach` along both axes can change its side for a point. Places are counted from the end of the edge that is
+/// nearer to the target, since the other one can be so far away that an `f64` has no digits left for the point.
+bool isBesideEdge(Vector<f64> corners, f64 x, f64 y, f64 reach) {
+	for (i64 n = 0; n < 3; n += 1) {
+		i64 p = n * 2;
+		i64 q = (n + 1) % 3 * 2;
+		i64 near = Math.abs(corners[p]) + Math.abs(corners[p + 1]) < Math.abs(corners[q]) + Math.abs(corners[q + 1]) ? p : q;
+		f64 right = corners[q] - corners[p];
+		f64 down = corners[q + 1] - corners[p + 1];
+		if (Math.abs(right * (y - corners[near + 1]) - down * (x - corners[near])) <= reach * (Math.abs(right) + Math.abs(down))) { return true; }
+	}
+	return false;
+}
+
+/// Whether a point that isn't beside an edge is on the inner side of all three.
+bool isInside(Vector<f64> corners, f64 x, f64 y) {
+	i64 sides = 0;
+	for (i64 n = 0; n < 3; n += 1) {
+		i64 p = n * 2;
+		i64 q = (n + 1) % 3 * 2;
+		i64 near = Math.abs(corners[p]) + Math.abs(corners[p + 1]) < Math.abs(corners[q]) + Math.abs(corners[q + 1]) ? p : q;
+		sides += (corners[q] - corners[p]) * (y - corners[near + 1]) - (corners[q + 1] - corners[p + 1]) * (x - corners[near]) > 0.0 ? 1 : 0;
+	}
+	return sides == 0 || sides == 3;
+}
+
+/// Positions so large that only an `f64` holds what the viewport makes of them.
+@test void aCornerFarOutsideIsCutOffWithinAStep() {
+	Vector<Vector<f32>> far = [[3e38, 3e38, 0.5, 1.0], [-3e38, 1.0, 5e-21, 1e-20], [0.0, 3e38, 0.5, 3e38], [1.0, 1.0, 5e-26, 1e-25]];
+	withRig((rig) => {
+		i64 compared = 0;
+		for corner in far {
+			ViewCase each = withCorner(corner);
+			Vector<f64> places = each.places();
+			Vector<i64> found = viewed(rig, [each])[0];
+			for (i64 pixel = 0; pixel < SIZE * SIZE; pixel += 1) {
+				f64 x = f64(pixel % SIZE * CELL + 128);
+				f64 y = f64(pixel / SIZE * CELL + 128);
+				if (!isBesideEdge(places, x, y, 1.0)) {
+					compared += 1;
+					Expect.equal((found[pixel / SIZE] >> pixel % SIZE & 1) != 0, isInside(places, x, y), f"{corner}, pixel {pixel}");
+				}
+			}
+		}
+		Expect.greaterThan(compared, 900);
+	});
+}
