@@ -111,6 +111,8 @@ public class UIKitBackend implements IUIBackend, IFrameCapture {
 	public FormLook formLook { get => self.forms.look; }
 	public ViewLook viewLook { get => self.forms.viewLook(self.window.isDark); }
 	public bool reducesMotion { get => UIAccessibilityIsReduceMotionEnabled(); }
+	/// The traits say what the person has chosen, whichever mode the app has asked for.
+	public bool hasHighContrast { get => modeOf(self.window.traits) == ThemeMode.HighContrast; }
 
 	private void ensureOpen() {
 		if (self.isClosed) {

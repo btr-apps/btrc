@@ -1,6 +1,6 @@
 //! EditorServer: answers an editor with the language server protocol, from what the engines of the open packages say.
 
-import BtrcEditor.{Document, Engine, OpenFile, Package};
+import BtrcEditor.{Answers, Document, Engine, LiveRun, OpenFile, Package, TestRun};
 import Formatter.{Formatter, Grammar};
 import Library.Core.Concurrency.BlockingQueue;
 import Library.Core.Data.{JSON, JSONNode, JSONRPC};
@@ -13,16 +13,17 @@ const i64 IDLE_ENGINES = 2;
 /// How long after its start an engine that ended is started again.
 const i64 RESTART_MS = 10000;
 const i64 LONG_WAIT_MS = 3600000;
-const string WATCH_ID = "watch-files";
+/// How long the editor waits at the end for the engines to save what they know. It gives a server two seconds.
+const i64 LAST_KEEP_MS = 1500;
+/// How the ids of this server's own requests start.
+const string OWN_ID = "btrc:";
+const string WATCH_ID = "btrc:watch-files";
+const string REFRESH_ID = "btrc:lenses";
+const string LIVE_ID = "btrc:live";
 
 /// What the server can do, for the answer to `initialize`.
-const string CAPABILITIES = "{\"positionEncoding\":\"utf-16\",\"textDocumentSync\":{\"openClose\":true,\"change\":2},\"hoverProvider\":true,\"definitionProvider\":true,\"documentFormattingProvider\":true,\"completionProvider\":{\"triggerCharacters\":[\".\"]}}";
+const string CAPABILITIES = "{\"positionEncoding\":\"utf-16\",\"textDocumentSync\":{\"openClose\":true,\"change\":2,\"save\":true},\"hoverProvider\":true,\"definitionProvider\":true,\"documentFormattingProvider\":true,\"completionProvider\":{\"triggerCharacters\":[\".\",\"@\"],\"resolveProvider\":true},\"signatureHelpProvider\":{\"triggerCharacters\":[\"(\",\",\"]},\"referencesProvider\":true,\"renameProvider\":{\"prepareProvider\":true},\"semanticTokensProvider\":{\"legend\":{\"tokenTypes\":[\"variable\",\"parameter\",\"function\",\"property\",\"type\",\"decorator\"],\"tokenModifiers\":[]},\"range\":true},\"codeLensProvider\":{},\"executeCommandProvider\":{\"commands\":[\"btrc.runTest\",\"btrc.live\",\"btrc.stopLive\"]}}";
 const string WATCHERS = "{\"registrations\":[{\"id\":\"files\",\"method\":\"workspace/didChangeWatchedFiles\",\"registerOptions\":{\"watchers\":[{\"globPattern\":\"**/*.btrc\"},{\"globPattern\":\"**/btrc.toml\"}]}}]}";
-
-/// The number that the protocol has for a kind of completion. Those that it doesn't have are shown as keywords.
-i64 completionKind(string kind) {
-	return kind == "Function" ? 3 : kind == "Field" ? 5 : kind == "Variable" ? 6 : kind == "TypeName" ? 7 : 14;
-}
 
 class EditorServer {
 	private const StdioStream stream;
@@ -36,10 +37,20 @@ class EditorServer {
 	private Map<string, i64> starts = Map<string, i64>();
 	/// The files that aren't open and show errors, with the number of the engine that found them.
 	private Map<string, i64> withErrors = Map<string, i64>();
+	/// The tests that run now, by the numbers of their messages, and the program that runs while its files are edited.
+	private Map<i64, TestRun> tests = Map<i64, TestRun>();
+	private LiveRun? live = null;
 	private i64 started = 0;
 	private i64 changedAt = 0;
 	private bool canWatch = false;
+	private bool canRefresh = false;
+	private bool canShowProgress = false;
 	private bool isStopping = false;
+	/// The request to shut down, while engines still save what they know, and until when they may.
+	private JSONValue? lastRequest = null;
+	private i64 lastKeepEnds = 0;
+	/// Whether the editor wants to know how long each question took.
+	private bool traces = false;
 	private i32? exitCode = null;
 
 	EditorServer(StdioStream stream, BlockingQueue<Arrival> arrivals) {
@@ -60,7 +71,12 @@ class EditorServer {
 			}
 			i32? code = self.exitCode;
 			if (code != null) {
+				self.live?.end();
 				return code;
+			}
+			if (self.isStopping) {
+				self.shutDown();
+				continue;
 			}
 			self.showHeldBack();
 			if (self.arrivals.length == 0) {
@@ -68,6 +84,16 @@ class EditorServer {
 			}
 		}
 		return 1;
+	}
+
+	/// Answers the request to shut down, once every engine has saved what it knows or the time for that is over.
+	private void shutDown() {
+		JSONValue? id = self.lastRequest;
+		bool areKeeping = !self.engines.values().filter((each) => each.isKeeping).isEmpty;
+		if (id != null && (!areKeeping || Clock.monotonicMillis() >= self.lastKeepEnds)) {
+			self.lastRequest = null;
+			self.send(JSONRPC.result(id, JSONValue.Null));
+		}
 	}
 
 	private void send(string message) {
@@ -97,7 +123,7 @@ class EditorServer {
 		} catch (RPCFailure failure) {
 			// Nobody knows the id of a message that can't be read, and the protocol wants null for it.
 			JSONValue? asked = failure.number == RPCError.Parse ? JSONValue.Null : failure.id || id;
-			if (asked != null && JSON.asString(asked) != WATCH_ID) {
+			if (asked != null && !(JSON.asString(asked) || "").startsWith(OWN_ID)) {
 				self.send(JSONRPC.error(asked, failure.number, failure.message()));
 			}
 		} catch (IError error) {
@@ -115,13 +141,27 @@ class EditorServer {
 		} else if (self.isStopping) {
 			throw RPCFailure(RPCError.InvalidRequest, "the server is shutting down");
 		} else if (method == "initialize") {
-			self.canWatch = parameters["capabilities"]["workspace"]["didChangeWatchedFiles"]["dynamicRegistration"].booleanOr(false);
+			self.traces = parameters["trace"].textOr("off") != "off";
+			JSONNode editor = parameters["capabilities"];
+			self.canWatch = editor["workspace"]["didChangeWatchedFiles"]["dynamicRegistration"].booleanOr(false);
+			self.canRefresh = editor["workspace"]["codeLens"]["refreshSupport"].booleanOr(false);
+			self.canShowProgress = editor["window"]["workDoneProgress"].booleanOr(false);
 			self.send(JSONRPC.result(id, JSONValue.Object({
 				"capabilities": JSON.parse(CAPABILITIES), "serverInfo": JSONValue.Object({"name": JSONValue.Text("btrc")}),
 			})));
 		} else if (method == "shutdown") {
 			self.isStopping = true;
-			self.send(JSONRPC.result(id, JSONValue.Null));
+			self.lastRequest = id;
+			self.lastKeepEnds = Clock.monotonicMillis() + LAST_KEEP_MS;
+			for engine in self.engines.values() {
+				if (engine.hasNews && engine.canLeave) {
+					engine.ask(Question(QuestionKind.Keep));
+				}
+			}
+		} else if (method == "completionItem/resolve") {
+			self.askDoc(id, parameters);
+		} else if (method == "workspace/executeCommand") {
+			self.execute(id, parameters["command"].text, parameters["arguments"]);
 		} else {
 			self.ask(EditorServer.kindOf(method), id, parameters);
 		}
@@ -138,8 +178,26 @@ class EditorServer {
 		if (method == "textDocument/completion") {
 			return QuestionKind.Completion;
 		}
+		if (method == "textDocument/signatureHelp") {
+			return QuestionKind.Arguments;
+		}
 		if (method == "textDocument/formatting") {
 			return QuestionKind.Format;
+		}
+		if (method == "textDocument/references") {
+			return QuestionKind.Uses;
+		}
+		if (method == "textDocument/prepareRename") {
+			return QuestionKind.CanRename;
+		}
+		if (method == "textDocument/rename") {
+			return QuestionKind.Rename;
+		}
+		if (method == "textDocument/semanticTokens/range") {
+			return QuestionKind.Kinds;
+		}
+		if (method == "textDocument/codeLens") {
+			return QuestionKind.Tests;
 		}
 		throw RPCFailure(RPCError.UnknownMethod, f"there is no method '{method}'");
 	}
@@ -150,15 +208,22 @@ class EditorServer {
 		if (method == "initialized" && self.canWatch) {
 			self.send(JSONRPC.request(JSONValue.Text(WATCH_ID), "client/registerCapability", JSON.asObject(JSON.parse(WATCHERS)) || Map<string, JSONValue>()));
 		} else if (method == "textDocument/didOpen") {
-			self.open(file["uri"].text, file["text"].text);
+			self.open(file["uri"].text, file["text"].text, valueOf(file["version"]));
 		} else if (method == "textDocument/didChange") {
-			self.change(file["uri"].text, parameters["contentChanges"]);
+			self.change(file["uri"].text, parameters["contentChanges"], valueOf(file["version"]));
 		} else if (method == "textDocument/didClose") {
 			self.closeFile(file["uri"].text);
+		} else if (method == "textDocument/didSave") {
+			LiveRun? live = self.live;
+			if (live != null) {
+				live.saved();
+			}
 		} else if (method == "workspace/didChangeWatchedFiles") {
 			self.filesChanged(parameters["changes"]);
 		} else if (method == "$/cancelRequest") {
 			self.cancel(parameters["id"].value);
+		} else if (method == "$/setTrace") {
+			self.traces = parameters["value"].textOr("off") != "off";
 		} else if (method == "exit") {
 			self.exitCode = self.isStopping ? 0 : 1;
 		}
@@ -169,20 +234,23 @@ class EditorServer {
 		return path == null ? null : self.files[path];
 	}
 
-	private void open(string uri, string text) {
+	private void open(string uri, string text, JSONValue? number) {
 		string? path = pathOf(uri);
 		string? package = path == null ? null : packageOf(path);
 		if (path == null || package == null) {
 			return;
 		}
 		self.withErrors.remove(path);
-		self.files[path] = OpenFile(Document(uri, path, text), package, targetOf(package, path));
+		OpenFile file = OpenFile(Document(uri, path, text), package, targetOf(package, path), Clock.monotonicMillis());
+		file.document.numberInEditor = number;
+		self.files[path] = file;
 	}
 
-	private void change(string uri, JSONNode changes) {
+	private void change(string uri, JSONNode changes, JSONValue? number) {
 		OpenFile? file = self.fileOf(uri);
 		if (file != null) {
 			self.changedAt = Clock.monotonicMillis();
+			file.document.numberInEditor = number;
 			file.change(changes, self.changedAt);
 			self.checkAgain(file.package);
 		}
@@ -194,13 +262,13 @@ class EditorServer {
 			return;
 		}
 		self.files.remove(file.document.path);
-		self.publish(uri, []);
+		self.publish(uri, [], null);
 		Engine? engine = self.engineFor(file, starts = false);
 		if (engine == null) {
 			return;
 		}
 		// The engine reads the file from the disk again, which can have another text.
-		engine.ask(Question(QuestionKind.Close), {"path": JSONValue.Text(file.document.path)});
+		engine.ask(Question(QuestionKind.Close, file.document.path));
 		self.checkAgain(file.package);
 		Vector<Engine> idle = self.engines.values().filter((each) => !self.hasFiles(each));
 		if (idle.length > IDLE_ENGINES) {
@@ -230,8 +298,8 @@ class EditorServer {
 						self.starts.remove(f"{engine.package}:{engine.target}");
 					}
 				} else if (file == null || file.package != engine.package) {
-					engine.ask(Question(QuestionKind.Close), {"path": JSONValue.Text(path)});
-					engine.ask(Question(QuestionKind.Files), Map<string, JSONValue>());
+					engine.ask(Question(QuestionKind.Close, path));
+					engine.ask(Question(QuestionKind.Files));
 					self.checkAgain(engine.package);
 				}
 			}
@@ -239,10 +307,108 @@ class EditorServer {
 	}
 
 	private void cancel(JSONValue id) {
+		for run in self.tests.values() {
+			if (JSON.stringify(run.id) == JSON.stringify(id)) {
+				run.stop();
+			}
+		}
 		for engine in self.engines.values() {
 			if (engine.drop(id)) {
 				self.send(JSONRPC.error(id, RPCError.Cancelled, "cancelled"));
 			}
+		}
+	}
+
+	// What runs beside the editor.
+
+	/// Does what a command of the editor says.
+	private void execute(JSONValue id, string command, JSONNode given) {
+		if (command == "btrc.runTest") {
+			JSONNode test = given.items[0];
+			string path = pathOf(test["uri"].text) || "";
+			string? package = packageOf(path);
+			if (package == null) {
+				throw RPCFailure(RPCError.InvalidArguments, "this file is in no package");
+			}
+			self.started += 1;
+			TestRun run = TestRun(id, self.started, package, path, test["name"].textOr(""), test["line"].integer, self.arrivals);
+			self.tests[self.started] = run;
+			// The first build of a package can take long, and nobody should take that for a test that hangs.
+			self.begin(f"{OWN_ID}test-{self.started}", run.name, test["name"].textOr("").isEmpty ? "builds and runs" : f"builds {Path.fileName(package)}");
+			return;
+		}
+		if (command == "btrc.live") {
+			string? package = packageOf(pathOf(given.items[0].text) || "");
+			if (package == null) {
+				throw RPCFailure(RPCError.InvalidArguments, "this file is in no package");
+			}
+			self.live?.end();
+			self.started += 1;
+			self.live = LiveRun(self.started, package, self.arrivals);
+			self.begin(LIVE_ID, Path.fileName(package), "builds");
+		} else if (command == "btrc.stopLive") {
+			self.live?.end();
+		} else {
+			throw RPCFailure(RPCError.InvalidArguments, f"there is no command '{command}'");
+		}
+		self.send(JSONRPC.result(id, JSONValue.Null));
+	}
+
+	/// Answers the request that a test ran for, and marks where it failed.
+	private void testEnded(TestRun run, TestEnd end) {
+		OpenFile? file = self.files[run.path];
+		if (file != null) {
+			file.ended(run.name, end.passed ? null : ShownError(end.line == 0 ? run.line : end.line, end.output.isEmpty ? "the test failed" : end.output));
+			self.publish(file.document.uri, file.shown(Clock.monotonicMillis()), file.document.numberInEditor);
+		}
+		self.send(JSONRPC.result(run.id, end.shape()));
+		if (self.canRefresh) {
+			self.send(JSONRPC.request(JSONValue.Text(REFRESH_ID), "workspace/codeLens/refresh", Map<string, JSONValue>()));
+		}
+	}
+
+	/// Shows in the editor's status that something runs, until `finish`. `token` names it.
+	private void begin(string token, string title, string text) {
+		if (self.canShowProgress) {
+			self.send(JSONRPC.request(JSONValue.Text(token), "window/workDoneProgress/create", {"token": JSONValue.Text(token)}));
+			self.progress(token, {"kind": JSONValue.Text("begin"), "title": JSONValue.Text(title), "message": JSONValue.Text(text)});
+		}
+	}
+
+	/// Shows how far it is.
+	private void report(string token, string text) {
+		self.progress(token, {"kind": JSONValue.Text("report"), "message": JSONValue.Text(text)});
+	}
+
+	private void finish(string token, string text) {
+		self.progress(token, {"kind": JSONValue.Text("end"), "message": JSONValue.Text(text)});
+	}
+
+	private void progress(string token, Map<string, JSONValue> value) {
+		if (self.canShowProgress) {
+			self.notify("$/progress", {"token": JSONValue.Text(token), "value": JSONValue.Object(value)});
+		}
+	}
+
+	/// Shows what has happened to the program that runs while its files are edited.
+	private void takeLive(string event, JSONNode facts) {
+		if (event == "output") {
+			self.notify("window/logMessage", {"type": JSONValue.Int(4), "message": facts["text"].value});
+		} else if (event == "start") {
+			self.report(LIVE_ID, "runs");
+		} else if (event == "restart") {
+			self.report(LIVE_ID, f"Restarted: {facts["why"].text}");
+		} else if (event == "patch") {
+			Vector<string> changed = [];
+			for each in facts["changed"].items {
+				changed.push(each.text);
+			}
+			self.report(LIVE_ID, changed.isEmpty ? "Reloaded" : f"Reloaded {string.join(changed, ", ")}");
+		} else if (event == "errors") {
+			i64 count = facts["errors"].items.length;
+			self.report(LIVE_ID, count == 1 ? "Not reloaded: an error" : f"Not reloaded: {count} errors");
+		} else if (event == "ended") {
+			self.finish(LIVE_ID, facts["error"].exists ? facts["error"].text : facts["code"].exists ? f"ended with {facts["code"].integer}" : "stopped");
 		}
 	}
 
@@ -265,7 +431,7 @@ class EditorServer {
 		try {
 			Engine engine = Engine(self.started, file.package, file.target, self.arrivals);
 			self.engines[engine.number] = engine;
-			engine.ask(Question(QuestionKind.Files), Map<string, JSONValue>());
+			engine.ask(Question(QuestionKind.Files));
 			return engine;
 		} catch (IError error) {
 			self.tell(f"btrc can't check this package: {error.message()}");
@@ -291,7 +457,7 @@ class EditorServer {
 		for path in self.withErrors.keys() {
 			if (self.withErrors[path] == engine.number) {
 				self.withErrors.remove(path);
-				self.publish(uriOf(path), []);
+				self.publish(uriOf(path), [], null);
 			}
 		}
 	}
@@ -300,7 +466,9 @@ class EditorServer {
 		Document document = file.document;
 		if (file.sent != document.version) {
 			file.sent = document.version;
-			engine.ask(Question(QuestionKind.Text), {"path": JSONValue.Text(document.path), "text": JSONValue.Text(document.text)});
+			Question question = Question(QuestionKind.Text, document.path);
+			question.parameters["text"] = JSONValue.Text(document.text);
+			engine.ask(question);
 		}
 	}
 
@@ -313,23 +481,64 @@ class EditorServer {
 			return;
 		}
 		Document document = file.document;
+		Question question = Question(kind, document.path, document.version, id);
 		if (kind == QuestionKind.Format) {
 			if (self.formatter == null) {
 				// Only the grammar comes from the engine. The document stays here.
-				engine.ask(Question(kind, document.path, document.version, id), Map<string, JSONValue>());
+				question.parameters.clear();
+				engine.ask(question);
 			} else {
 				self.send(JSONRPC.result(id, self.formatted(document)));
 			}
 			return;
 		}
 		self.sendText(engine, file);
-		Map<string, JSONValue> asked = {"path": JSONValue.Text(document.path)};
 		if (parameters["position"].exists) {
 			var (line, column) = document.placeOf(document.offsetAt(parameters["position"]));
-			asked["line"] = JSONValue.Int(line);
-			asked["column"] = JSONValue.Int(column);
+			question.parameters["line"] = JSONValue.Int(line);
+			question.parameters["column"] = JSONValue.Int(column);
 		}
-		engine.ask(Question(kind, document.path, document.version, id), asked);
+		if (kind == QuestionKind.Rename) {
+			question.parameters["name"] = parameters["newName"].value;
+			question.item = parameters["newName"].value;
+		} else if (kind == QuestionKind.Uses) {
+			question.item = parameters["context"]["includeDeclaration"].value;
+		} else if (kind == QuestionKind.Kinds) {
+			question.parameters["first"] = JSONValue.Int(parameters["range"]["start"]["line"].integer + 1);
+			question.parameters["last"] = JSONValue.Int(parameters["range"]["end"]["line"].integer + 1);
+		}
+		// The list for a word is right while more of the word is typed, so it isn't left for the next letter.
+		question.canDrop = kind != QuestionKind.Completion;
+		engine.ask(question);
+	}
+
+	/// Asks for the comment of a completion that the editor shows. Its `data` says which engine made it, and of which declaration.
+	private void askDoc(JSONValue id, JSONNode item) {
+		Engine? engine = self.engines[item["data"]["engine"].integerOr(-1)];
+		JSONNode declared = item["data"]["of"];
+		if (engine == null || !declared.exists || declared.isNull) {
+			self.send(JSONRPC.result(id, item.value));
+			return;
+		}
+		Question question = Question(QuestionKind.Doc, id = id);
+		question.item = item.value;
+		question.parameters["module"] = declared.items[0].value;
+		question.parameters["name"] = declared.items[1].value;
+		question.parameters["n"] = declared.items[2].value;
+		engine.ask(question);
+	}
+
+	/// The files of an engine's package in the order in which they're checked when nobody types: the open ones come last, which is
+	/// first for `pop`. The manifest is one of them.
+	private Vector<string> uncheckedOf(Engine engine) {
+		Vector<string> found = [Path.join(engine.package, MANIFEST)];
+		found.extend(engine.files.filter((each) => !self.files.has(each)));
+		for file in self.files.values() {
+			if (file.package == engine.package && file.target == engine.target) {
+				found.push(file.document.path);
+			}
+		}
+		return found;
 	}
 
 	/// Notes that a change can have made or ended errors in any file of a package.
@@ -341,13 +550,13 @@ class EditorServer {
 		}
 		for engine in self.engines.values() {
 			if (engine.package == package) {
-				engine.unchecked = engine.files.clone();
+				engine.unchecked = self.uncheckedOf(engine);
 			}
 		}
 	}
 
-	/// Asks each engine that has nothing to do for the errors of one file: the open one that changed last, or one of the others when
-	/// nobody types.
+	/// Asks each engine that has nothing to do for the errors of one file: the open one that changed last, or one of all files when
+	/// nobody types. A text that has changed doesn't wait for what the engine does for an older one.
 	private void checkNext() {
 		i64 now = Clock.monotonicMillis();
 		for file in self.files.values() {
@@ -356,9 +565,6 @@ class EditorServer {
 			}
 		}
 		for engine in self.engines.values() {
-			if (!engine.isIdle) {
-				continue;
-			}
 			OpenFile? next = null;
 			for file in self.files.values() {
 				if (file.package == engine.package && file.target == engine.target && file.checked != file.document.version && (next == null || file.changedAt > next.changedAt)) {
@@ -366,28 +572,51 @@ class EditorServer {
 				}
 			}
 			if (next != null) {
-				self.sendText(engine, next);
-				next.checked = next.document.version;
-				self.askErrors(engine, next.document.path, next.document.version);
-			} else if (now >= self.changedAt + PAUSE_MS) {
-				string? path = engine.unchecked.pop();
-				while (path != null && self.files.has(path)) {
-					path = engine.unchecked.pop();
+				if (engine.isIdle || engine.canLeave && next.sent != next.document.version) {
+					self.sendText(engine, next);
+					next.checked = next.document.version;
+					self.askErrors(engine, QuestionKind.Errors, next.document.path);
 				}
+			} else if (engine.isIdle && now >= self.changedAt + PAUSE_MS) {
+				string latest = self.latestOf(engine);
+				string? path = engine.readyFor != latest ? null : engine.unchecked.pop();
 				if (path != null) {
-					self.askErrors(engine, path, -1);
+					self.askErrors(engine, QuestionKind.AllErrors, path);
+					// All that it loads for the other files isn't needed for the next letter.
+					engine.readyFor = engine.unchecked.isEmpty ? "" : latest;
+				} else if (engine.readyFor != latest) {
+					engine.rest(latest);
 				}
 			}
 		}
 	}
 
-	private void askErrors(Engine engine, string path, i64 version) {
-		engine.ask(Question(QuestionKind.Errors, path, version), {"path": JSONValue.Text(path)});
+	/// The open file of an engine's package that changed last, or an empty text if none is open.
+	private string latestOf(Engine engine) {
+		OpenFile? latest = null;
+		for file in self.files.values() {
+			if (file.package == engine.package && file.target == engine.target && (latest == null || file.changedAt > latest.changedAt)) {
+				latest = file;
+			}
+		}
+		return latest == null ? "" : latest.document.path;
+	}
+
+	/// Asks for the errors of a file: its own, or with those that only a look at the whole program finds.
+	private void askErrors(Engine engine, QuestionKind kind, string path) {
+		OpenFile? file = self.files[path];
+		Question question = Question(kind, path, file == null ? -1 : file.document.version);
+		question.parameters["whole"] = JSONValue.Bool(kind == QuestionKind.AllErrors);
+		question.canDrop = true;
+		engine.ask(question);
 	}
 
 	/// How long to wait for a message: until typing has paused, if something waits for that.
 	private i64 waitMillis() {
 		i64 now = Clock.monotonicMillis();
+		if (self.isStopping) {
+			return self.lastRequest == null ? LONG_WAIT_MS : Math.max(0, self.lastKeepEnds - now);
+		}
 		i64 until = now + LONG_WAIT_MS;
 		for file in self.files.values() {
 			if (file.holdsBack) {
@@ -395,7 +624,7 @@ class EditorServer {
 			}
 		}
 		for engine in self.engines.values() {
-			if (engine.isIdle && !engine.unchecked.isEmpty) {
+			if (engine.isIdle && (!engine.unchecked.isEmpty || engine.readyFor != self.latestOf(engine))) {
 				until = Math.min(until, self.changedAt + PAUSE_MS);
 			}
 		}
@@ -405,6 +634,28 @@ class EditorServer {
 	// What the engines answer.
 
 	private void takeAnswer(i64 from, string? text) {
+		TestRun? run = self.tests[from];
+		if (run != null) {
+			TestEnd? end = text == null ? null : TestEnd.read(text);
+			if (end == null) {
+				self.report(f"{OWN_ID}test-{from}", "runs");
+			} else {
+				self.tests.remove(from);
+				self.finish(f"{OWN_ID}test-{from}", end.passed ? "passed" : "failed");
+				self.testEnded(run, end);
+			}
+			return;
+		}
+		LiveRun? live = self.live;
+		if (live != null && live.number == from) {
+			if (text == null) {
+				self.live = null;
+			} else {
+				JSONNode message = JSON.read(text);
+				self.takeLive(message["event"].text, message["facts"]);
+			}
+			return;
+		}
 		Engine? engine = self.engines[from];
 		if (engine == null) {
 			return;
@@ -419,20 +670,57 @@ class EditorServer {
 		if (question == null) {
 			return;
 		}
+		bool isDropped = answer["dropped"].booleanOr(false);
+		if (self.traces) {
+			string about = question.path.isEmpty ? "" : f" {Path.fileName(question.path)}";
+			i64 took = Clock.monotonicMillis() - question.askedAt;
+			self.notify("$/logTrace", {"message": JSONValue.Text(f"{question.kind}{about}: {took} ms{isDropped ? ", dropped" : ""}")});
+		}
+		if (isDropped) {
+			self.askAgain(engine, question);
+			return;
+		}
 		JSONNode result = answer["result"];
 		JSONValue? id = question.id;
 		if (id != null) {
-			self.reply(id, question, result, answer["error"].textOr(""));
+			self.reply(engine, id, question, result, answer["error"].textOr(""));
 		} else if (answer["error"].exists) {
 			Stdio.writeStderr(f"btrc-build: {answer["error"].text}\n");
-		} else if (question.kind == QuestionKind.Errors) {
+		} else if (question.kind == QuestionKind.Errors || question.kind == QuestionKind.AllErrors) {
+			engine.hasNews = true;
 			self.takeErrors(engine, question, result);
+		} else if (question.kind == QuestionKind.Rest) {
+			if (JSON.asBool(question.parameters["save"]) == true) {
+				engine.hasSaved();
+			}
 		} else if (question.kind == QuestionKind.Files) {
 			engine.files.clear();
 			for each in result.items {
 				engine.files.push(each.text);
 			}
-			engine.unchecked = engine.files.clone();
+			engine.unchecked = self.uncheckedOf(engine);
+		}
+	}
+
+	/// Asks a question again that the engine left for another one, if the text is still the same. The editor's own can't be left a
+	/// second time.
+	private void askAgain(Engine engine, Question question) {
+		OpenFile? file = self.files[question.path];
+		bool isCurrent = file != null && file.document.version == question.version;
+		JSONValue? id = question.id;
+		if (id != null) {
+			if (isCurrent) {
+				question.canDrop = false;
+				engine.ask(question);
+			} else {
+				self.send(JSONRPC.error(id, RPCError.Outdated, "the text has changed"));
+			}
+		} else if (question.kind == QuestionKind.AllErrors) {
+			engine.unchecked.push(question.path);
+		} else if (question.kind == QuestionKind.Rest) {
+			engine.readyFor = "";
+		} else if (file != null && isCurrent) {
+			file.checked = -1;
 		}
 	}
 
@@ -441,42 +729,53 @@ class EditorServer {
 		if (file != null) {
 			// The answer for an old text is dropped: the new one is checked next.
 			if (question.version == file.document.version) {
-				file.found(found);
-				self.publish(file.document.uri, file.shown(Clock.monotonicMillis()));
+				file.found(found, isAll = question.kind == QuestionKind.AllErrors);
+				self.publish(file.document.uri, file.shown(Clock.monotonicMillis()), file.document.numberInEditor);
 			}
 			return;
 		}
 		bool has = found.items.length > 0;
-		if (!has && !self.withErrors.has(question.path)) {
-			return;
+		if (!has && self.withErrors[question.path] != engine.number) {
+			return; // it shows none, or those that the package has on another system
 		}
 		Vector<JSONValue> shown = [];
 		if (has) {
 			self.withErrors[question.path] = engine.number;
-			shown = ShownError.of(found, Document.read(question.path)).map((each) => each.content);
+			Document document = Document.read(question.path);
+			shown = ShownError.of(found).map((each) => each.shape(document));
 		} else {
 			self.withErrors.remove(question.path);
 		}
-		self.publish(uriOf(question.path), shown);
+		self.publish(uriOf(question.path), shown, null);
 	}
 
-	private void publish(string uri, Vector<JSONValue> errors) {
-		self.notify("textDocument/publishDiagnostics", {"uri": JSONValue.Text(uri), "diagnostics": JSONValue.Array(errors)});
+	/// Shows the errors of a file. `number` is the one that the editor gave the text that has them.
+	private void publish(string uri, Vector<JSONValue> errors, JSONValue? number) {
+		Map<string, JSONValue> parameters = {"uri": JSONValue.Text(uri), "diagnostics": JSONValue.Array(errors)};
+		if (number != null) {
+			parameters["version"] = number;
+		}
+		self.notify("textDocument/publishDiagnostics", parameters);
 	}
 
 	private void showHeldBack() {
 		i64 now = Clock.monotonicMillis();
 		for file in self.files.values() {
 			if (file.holdsBack && now >= file.changedAt + PAUSE_MS && file.checked == file.document.version) {
-				self.publish(file.document.uri, file.shown(now));
+				self.publish(file.document.uri, file.shown(now), file.document.numberInEditor);
 			}
 		}
 	}
 
 	/// Answers a request of the editor with what the engine said, or with an error if the text has changed since.
-	private void reply(JSONValue id, Question question, JSONNode result, string error) {
+	private void reply(Engine engine, JSONValue id, Question question, JSONNode result, string error) {
+		JSONValue? item = question.item;
+		if (item != null && question.kind == QuestionKind.Doc) {
+			self.send(JSONRPC.result(id, documented(item, result.textOr(""))));
+			return;
+		}
 		OpenFile? file = self.files[question.path];
-		if (file == null || question.version != file.document.version) {
+		if (file == null || question.version != file.document.version && question.kind != QuestionKind.Completion) {
 			self.send(JSONRPC.error(id, RPCError.Outdated, "the text has changed"));
 			return;
 		}
@@ -484,22 +783,53 @@ class EditorServer {
 			self.send(JSONRPC.error(id, RPCError.Internal, error));
 			return;
 		}
-		self.send(JSONRPC.result(id, result.isNull ? JSONValue.Null : self.shaped(question.kind, file, result)));
+		if (question.kind == QuestionKind.Rename || question.kind == QuestionKind.CanRename) {
+			if (result["why"].exists) {
+				self.send(JSONRPC.error(id, RPCError.Refused, result["why"].text));
+				return;
+			}
+		}
+		self.send(JSONRPC.result(id, result.isNull ? JSONValue.Null : self.shaped(engine, question, file, result)));
 	}
 
 	/// What the engine said, as the protocol has it.
-	private JSONValue shaped(QuestionKind kind, OpenFile file, JSONNode result) {
-		switch (kind) {
+	private JSONValue shaped(Engine engine, Question question, OpenFile file, JSONNode result) {
+		Function<Document(string)> read = (path) => self.documentOf(file, path);
+		switch (question.kind) {
 			case QuestionKind.Hover:
-				return self.hover(file.document, result);
+				return hoverOf(file.document, result);
 			case QuestionKind.Definition:
-				return self.place(file, result);
+				return placeOf(result, read);
 			case QuestionKind.Completion:
-				return self.completions(result);
+				return completionsOf(engine.number, result);
+			case QuestionKind.Arguments:
+				return argumentsOf(result);
 			case QuestionKind.Format:
 				return self.formatted(file.document, result.text);
+			case QuestionKind.Uses:
+				return usesOf(result, JSON.asBool(question.item || JSONValue.Null) == true, read);
+			case QuestionKind.CanRename:
+				return JSONValue.Object({"placeholder": result["old"].value, "range": file.document.rangeOfWord(file.document.offsetOf(result["line"].integer, result["column"].integer))});
+			case QuestionKind.Rename:
+				self.tellOfUnknown(result);
+				return editsOf(result, question.item || JSONValue.Null, read);
+			case QuestionKind.Kinds:
+				return colorsOf(file.document, result);
+			case QuestionKind.Tests:
+				return lensesOf(file, result);
 			default:
 				return JSONValue.Null;
+		}
+	}
+
+	/// Says which files may have the old name too, because nobody checked them.
+	private void tellOfUnknown(JSONNode renamed) {
+		Vector<string> files = [];
+		for each in renamed["unknown"].items {
+			files.push(each.text);
+		}
+		if (!files.isEmpty) {
+			self.tell(f"'{renamed["old"].text}' is also in files for other systems, which stay as they are: {string.join(files, ", ")}");
 		}
 	}
 
@@ -517,36 +847,9 @@ class EditorServer {
 		return JSONValue.Null;
 	}
 
-	private JSONValue hover(Document document, JSONNode found) {
-		JSONItems at = found["range"].items;
-		string comment = found["doc"].textOr("");
-		return JSONValue.Object({
-			"contents": JSONValue.Object({
-				"kind": JSONValue.Text("markdown"),
-				"value": JSONValue.Text(f"```btrc\n{found["detail"].text}\n```{comment.isEmpty ? "" : "\n\n"}{comment}"),
-			}),
-			"range": document.range(document.offsetOf(at[0].integer, at[1].integer), document.offsetOf(at[2].integer, at[3].integer)),
-		});
-	}
-
-	private JSONValue place(OpenFile file, JSONNode found) {
-		string path = Path.normalize(Path.join(file.package, found["path"].text));
-		Document document = self.files[path].document || Document.read(path);
-		return JSONValue.Object({
-			"uri": JSONValue.Text(document.uri), "range": document.rangeOfWord(document.offsetOf(found["line"].integer, found["column"].integer)),
-		});
-	}
-
-	private JSONValue completions(JSONNode found) {
-		Vector<JSONValue> made = [];
-		for each in found.items {
-			// The engine has them in the order of how near they are. The editor sorts by this text.
-			string order = f"{made.length}";
-			made.push(JSONValue.Object({
-				"label": each["label"].value, "detail": each["detail"].value, "kind": JSONValue.Int(completionKind(each["kind"].text)),
-				"sortText": JSONValue.Text("0".repeat(Math.max(0, 6 - order.length)) + order),
-			}));
-		}
-		return JSONValue.Array(made);
+	/// The text of a file that the engine names, for an open file of the same package.
+	private Document documentOf(OpenFile file, string path) {
+		string full = Path.normalize(Path.join(file.package, path));
+		return self.files[full].document || Document.read(full);
 	}
 }

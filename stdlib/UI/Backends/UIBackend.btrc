@@ -60,7 +60,8 @@
 //! - Colors: `colorOf` gives the system's color for an `Ink`. The tree keeps that color and what it's for, so a backend can also take a
 //!   color of the system that follows the appearance by itself, by `foregroundInkOf` and `backgroundInkOf`. A color of the app's own has
 //!   no `Ink`, and stays as it is. The person switches between light and dark: `SetTheme`. They choose another accent color or more
-//!   contrast: `session.readColorsAgain()`.
+//!   contrast: `session.readColorsAgain()`. High contrast for all apps wins over each mode that an app, a test or the system asks for:
+//!   the backend says in `hasHighContrast` whether it's on, and the session does the rest.
 //! - Texts: `fontOf` gives what a text is for, and the backend takes the system's font for that. Only an app's own has a size. A `family`
 //!   takes the place of the system's in both, with the system's size and weight for what the text is for. When the system hasn't got it, the
 //!   text has the system's font.
@@ -192,6 +193,11 @@ public interface IUIBackend {
 
 	/// Whether the person has asked the system for less motion. It's read again after `session.readColorsAgain()`.
 	bool reducesMotion { get; }
+
+	/// Whether the person has high contrast on for all apps: a contrast theme of Windows, forced colors in a browser, or more contrast on
+	/// the other systems. Then the session shows `ThemeMode.HighContrast`, whichever mode anyone asks for. It's read again after `SetTheme`
+	/// and after `session.readColorsAgain()`.
+	bool hasHighContrast { get; }
 
 	/// Sends to `session` from now on what a person does in the window, or to nobody for null. Its first frame is laid out already.
 	void attachSession(UISession? session);
