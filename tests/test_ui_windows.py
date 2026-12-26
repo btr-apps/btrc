@@ -12,7 +12,8 @@ from unittest import mock
 from btrc import build
 from tests import native_sdks, real_headers
 
-SECONDS = 180
+# It can wait for the programs of other tests in the guest.
+SECONDS = 600
 PRINTED = """\
 at first: Speakers, 80%, muted false, reset 0 times
 the slider clicked in the middle: Speakers, 50%, muted false, reset 0 times
@@ -43,11 +44,10 @@ class TestWindowsUI(unittest.TestCase):
             with real_headers.system("windows", self) as sdk:
                 with mock.patch.dict(os.environ, {"BTRC_CC": native_sdks._script(Path(root, "cc"), sdk.compiler)}):
                     result = build.build(folder, Path(root, "store"), target="windows", processor=sdk.processor, jobs=4)
-                self.assertEqual(result.diagnostics, [], "\n".join(map(str, result.diagnostics)))
-                sources = result.outputs or sorted(map(str, (folder / "build").rglob("*.c")))
-                program = sdk.link(sources, Path(root), "ui.exe")
+            self.assertEqual(result.diagnostics, [], "\n".join(map(str, result.diagnostics)))
+            self.assertIsNotNone(result.executable, result.why)
             with mock.patch.dict(os.environ, {"BTRC_GUI_BACKGROUND": "1"}):
-                done = real_headers.run_windows(self, program, Path(root), SECONDS)
+                done = real_headers.run_windows(self, Path(result.executable), Path(root), SECONDS)
             if done is not None:
                 self.assertEqual((done.stdout.replace("\r\n", "\n"), done.returncode), (PRINTED, 0), done.stderr)
 
