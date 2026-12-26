@@ -10,7 +10,7 @@ const i64 STOP_MILLISECONDS = 5000;
 /// starting the program again.
 ///
 /// The program looks at the file that `BTRC_LIVE_MANIFEST` names. That has a number, which grows with each group of patches, and then
-/// the path of each library with a patch, one on a line.
+/// the path of the library with the last one.
 public class LiveSession {
 	private const EngineClient engine;
 	private const string package;
@@ -23,8 +23,8 @@ public class LiveSession {
 	private i64 generation = 0;
 
 	/// `tell` hears of each thing that the session does. `start` has the program's process id in `process`. `restart` comes before the
-	/// `start` of a program that a patch wasn't enough for, with what has changed in `why`. `patch` has the `files` with the C of the
-	/// modules that changed. `errors` has the texts of what is wrong with the code.
+	/// `start` of a program that a patch wasn't enough for, with what has changed in `why`. `patch` has the names of the functions in
+	/// `changed`, and in `files` the C of all modules that have changed since the program started. `errors` has the texts of what is wrong with the code.
 	///
 	/// With `pipes` this program reads what the other one writes: see `output`.
 	public LiveSession(EngineClient engine, string package, Function<void(string, Map<string, JSONValue>)> tell, bool pipes = false) {
@@ -75,7 +75,7 @@ public class LiveSession {
 			self.stop();
 			self.start();
 		} else {
-			self.patch(program, found["files"]);
+			self.patch(found["files"], found["changed"].value);
 		}
 	}
 
@@ -109,29 +109,20 @@ public class LiveSession {
 		self.say("start", {"process": JSONValue.Int(i64(program.pid))});
 	}
 
-	private void patch(ChildProcess program, JSONNode files) {
-		Vector<JSONValue> patched = [];
-		Vector<JSONValue> wrongs = [];
-		string libraries = "";
+	private void patch(JSONNode files, JSONValue changed) {
+		if (files.items.length == 0) {
+			return; // such as after an edit of a comment
+		}
 		self.generation += 1;
 		Directory.createAll(self.folder);
-		for file in files.items {
-			string library = Path.join(self.folder, f"patch_{self.generation}_{patched.length}.lib");
-			JSONNode wrong = self.engine.ask("patch", {"source": JSONValue.Text(file.text), "output": JSONValue.Text(library), "program": JSONValue.Text(self.executable)});
-			if (wrong.isNull) {
-				patched.push(JSONValue.Text(file.text));
-				libraries += f"{library}\n";
-			} else {
-				wrongs.push(wrong.value);
-			}
+		string library = Path.join(self.folder, f"patch_{self.generation}.lib");
+		JSONNode wrong = self.engine.ask("patch", {"sources": files.value, "output": JSONValue.Text(library), "program": JSONValue.Text(self.executable)});
+		if (!wrong.isNull) {
+			self.say("errors", {"errors": JSONValue.Array([wrong.value])});
+			return;
 		}
-		if (patched.length > 0) {
-			File.atomicWriteText(self.manifest, f"{self.generation}\n{libraries}");
-			self.say("patch", {"files": JSONValue.Array(patched)});
-		}
-		if (wrongs.length > 0) {
-			self.say("errors", {"errors": JSONValue.Array(wrongs)});
-		}
+		File.atomicWriteText(self.manifest, f"{self.generation}\n{library}\n");
+		self.say("patch", {"files": files.value, "changed": changed});
 	}
 
 	/// Waits a few seconds for the program to end by itself. Returns its exit code, or `null` if it still runs.

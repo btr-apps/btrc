@@ -184,9 +184,9 @@ def compile_c(jobs: list[dict]) -> list[bytes]:
 
 
 def compile_shared(job: dict) -> str | None:
-    """Compiles a generated module source file into a library that the program `program` can load while it runs."""
+    """Compiles generated source files into a library that the program `program` can load while it runs."""
     flags = [each.replace("{program}", job["program"]) for each in job["flags"]]
-    process = start([job["cc"], *flags, job["source"], "-o", job["output"]])
+    process = start([job["cc"], *flags, *job["sources"], "-o", job["output"]])
     return None if process.returncode == 0 else process.stderr.strip()
 
 

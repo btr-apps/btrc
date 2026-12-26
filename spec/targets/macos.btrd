@@ -8,8 +8,9 @@
 @flags("-mmacosx-version-min=14.0", stage = link)
 @flags("-lpthread", stage = link)
 @flags("-Wl,-dead_strip", stage = link, profile = release)
-@flags("-O0", "-g", "-fPIC", "-bundle", "-bundle_loader", "{program}", "-undefined", "dynamic_lookup", profile = patch,
-	lines, replace)
+// With one namespace a patch calls the program's functions also where it has a newer version of one, and those lead to the newest.
+@flags("-O0", "-g", "-fPIC", "-DBTRC_PATCH", "-bundle", "-bundle_loader", "{program}", "-undefined", "dynamic_lookup",
+	"-Wl,-flat_namespace", profile = patch, lines, replace)
 @flags("-Wl,-install_name,@rpath/{file}", stage = link, profile = shared)
 @flags("lib{name}.dylib", stage = name, profile = shared, replace)
 @flags("-framework", "{name}", stage = framework)
@@ -85,6 +86,11 @@ target macos;
 	helpers = "static inline void btrc__random__(uint64_t *number__) {{\n\tarc4random_buf(number__, sizeof(*number__));\n}}")
 @include("stdint.h", "stdlib.h")
 helper random;
+
+@emit("static __attribute__((used, section(\"__DATA,btrc_live\"))) {helper.livePlace}")
+helper liveAt;
+@emit("extern {helper.livePlace} btrc__live_first__[] __asm__(\"section$start$__DATA$btrc_live\");\nextern {helper.livePlace} btrc__live_end__[] __asm__(\"section$end$__DATA$btrc_live\");")
+helper liveBounds;
 
 // What the devices of this system read: a `@gpu` function that the program calls is compiled for it too.
 @emit("static const _Alignas(16) unsigned char metal__[] = {{ {compiled.metal:, } }};\nstatic const btrc__gpu_shader__ shaders__[] = {{ {{ \"metal\", metal__, sizeof metal__ }}, {{ NULL, NULL, 0U }} }};")

@@ -6,6 +6,7 @@ The answers come from the queries in editing.py, and those about a place in a te
 
 import json
 import os
+import re
 from collections.abc import Callable, Iterator
 from contextlib import suppress
 from functools import cached_property
@@ -108,10 +109,10 @@ class IdeWorkspace(Uses):
 
     def live(self) -> dict | None:
         """Builds the package, and says what that changes for the program that runs: see live.py."""
-        return self.edits.next(self.build(self.package, "debug")["diagnostics"])
+        return self.edits.next(self.build(self.package, "patch")["diagnostics"])
 
-    def patch(self, source: str, output: str, program: str) -> str | None:
-        return self.edits.patch(source, output, program)
+    def patch(self, sources: list[str], output: str, program: str) -> str | None:
+        return self.edits.patch(sources, output, program)
 
     def dependencies(self) -> dict:
         """The package's name, and the folder of each package that it depends on."""
@@ -148,6 +149,8 @@ class IdeWorkspace(Uses):
         """A file's errors, the first one of each declaration. `whole` includes those that only the whole program shows,
         and those in a declaration's other statements."""
         real = self.norm(path)
+        if os.path.basename(real) == "btrc.toml":
+            return self.package_errors()
         parsed = self.query(("parse", real))
         if parsed is None:
             return []
@@ -171,6 +174,19 @@ class IdeWorkspace(Uses):
                     into += [item for item in items if item not in raw and item[1] not in broken]
         return [{"path": f, "line": ln, "column": col, "code": code, "message": msg, "whole": number >= len(raw)}
                 for number, (f, ln, col, code, msg) in enumerate([*raw, *program])]
+
+    def package_errors(self) -> list[dict]:
+        """What is wrong with the package's manifest, or missing that it asks for, each at its line there if one is
+        known. What is wrong with the manifest of another package names that."""
+        wrong, found = [each for node in [*(("package", root) for root in self.prog.roots), ("table",)]
+                        for each in self.query(node)["diagnostics"]], []
+        for path, line, column, code, message in wrong:
+            if path not in ("", "btrc.toml"):
+                line, column, message = 1, 0, f"{path}:{line}: {message}"
+            elif named := re.match(r"btrc\.toml:(\d+): ", message):
+                line, message = int(named[1]), message[named.end():]
+            found.append({"path": "btrc.toml", "line": line or 1, "column": column, "code": code, "message": message})
+        return found
 
     def tests(self, path: str) -> list[dict]:
         """The tests in a file, each with the name that a run of only this one takes, and its line."""

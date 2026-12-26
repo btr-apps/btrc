@@ -54,6 +54,7 @@ def leaf(value):
 class Run:
     failures: tuple = (BuildError,)  # the errors that stop a whole build and have a code of their own
     flags: list[str] = []  # the arguments the C compiler gets
+    links = False  # whether it compiles and links what it writes in the target: for a patch it only writes that
     probe = ""  # a small program in the target, which the toolchain probe compiles and links
 
     def __init__(self, package: str, store: str, jobs: int, inputs: Inputs, keep_seconds: float, last: dict | None):
@@ -80,7 +81,8 @@ class Run:
             self.target_name = joined(self.target.name, self.inputs.processor)
             choice = str(self.language.surfaces["host"].all("surface")[0].named["compilerChoice"])
             self.watched[choice] = stamp_of(choice)  # `cc` can be a program that runs what this link leads to
-            self.flags = self.target.flags_for(self.profile)
+            # What a patch is for has read the headers already.
+            self.flags = self.target.flags_for("live" if self.profile == "patch" else self.profile)
             if self.flags is None:
                 raise BuildError("E0004", f"target '{self.target.name}' has no profile '{self.profile}'")
             if self.inputs.processor and self.inputs.processor not in self.target.processors:
@@ -94,6 +96,7 @@ class Run:
                 self.package + path[len(saved["roots"][-1]):]: [*[None] * 4, ("no node",)]
                 for path in saved["outputs"]} if saved else {}}
             self.compiles = bool(self.probe)
+            self.links = self.compiles and not self.check_only and self.profile != "patch"
             if self.compiles and (self.inputs.cc or not self.check_only):
                 if self.inputs.cc is None:
                     raise BuildError("E0900", self.no_compiler())

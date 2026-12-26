@@ -38,7 +38,7 @@
 @flags("-fvisibility=hidden", stage = source, profile = shared)
 @flags("{path}", stage = beside)
 @flags("-rdynamic", stage = link, profile = live)
-@flags("-O0", "-g", "-fPIC", "-shared", profile = patch, lines)
+@flags("-O0", "-g", "-fPIC", "-shared", "-DBTRC_PATCH", profile = patch, lines)
 @reserved("auto", "break", "case", "char", "const", "continue", "default", "do", "double", "else", "enum", "extern",
 	"float", "for", "goto", "if", "inline", "int", "long", "register", "restrict", "return", "short", "signed",
 	"sizeof", "static", "struct", "switch", "typedef", "union", "unsigned", "void", "volatile", "while", "main",
@@ -245,7 +245,7 @@ helper abstract;
 @when(R, void)
 @emit("{result} {name}({parameters:, |void}) {{\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
 	apart = "static __attribute__((noinline)) {result} {name}__apart__({parameters:, |void});\n\n{result} {name}({parameters:, |void}) {{\n\t{before:\n}\n\t{name}__apart__({parameters.name:, });\n\t{after:\n}\n}}\n\nstatic __attribute__((noinline)) {result} {name}__apart__({parameters:, |void}) {{\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
-	profile_live = "static void {name}__v0__({parameters:, |void});\nvoid {name}({parameters:, |void}) {{\n\t((void (*)({parameters.type:, |void})){helper.liveDecl}(\"{name}\", (btrc__live_fn__){name}__v0__))({parameters.name:, });\n}}\nstatic void {name}__v0__({parameters:, |void}) {{\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
+	profile_live = "static {result} {name}__v0__({parameters:, |void});\n{result} {name}({parameters:, |void}) {{\n\t{helper.liveAt} at__ = {{ \"{name}\", (btrc__live_fn__){name}__v0__, NULL }};\n\t((__typeof__(&{name}__v0__))atomic_load_explicit(&at__.function__, memory_order_acquire))({parameters.name:, });\n}}\nstatic {result} {name}__v0__({parameters:, |void}) {{\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
 	declarations = "{result} {name}({parameters:, |void});\n#define {name}__fails__ {check}{parameters.defaultDeclarations+:\n}",
 	defaults = "{parameters.defaults:\n\n}",
 	inlinePrototype = "void {enclosing}({parameters.plain:, |void});",
@@ -260,7 +260,7 @@ irreducible function;
 
 @emit("{result} {name}({parameters:, |void}) {{\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
 	apart = "static __attribute__((noinline)) {result} {name}__apart__({parameters:, |void});\n\n{result} {name}({parameters:, |void}) {{\n\t{before:\n}\n\t{result} result__ = {name}__apart__({parameters.name:, });\n\t{after:\n}\n\treturn result__;\n}}\n\nstatic __attribute__((noinline)) {result} {name}__apart__({parameters:, |void}) {{\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
-	profile_live = "static {result} {name}__v0__({parameters:, |void});\n{result} {name}({parameters:, |void}) {{\n\treturn (({result} (*)({parameters.type:, |void})){helper.liveDecl}(\"{name}\", (btrc__live_fn__){name}__v0__))({parameters.name:, });\n}}\nstatic {result} {name}__v0__({parameters:, |void}) {{\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
+	profile_live = "static {result} {name}__v0__({parameters:, |void});\n{result} {name}({parameters:, |void}) {{\n\t{helper.liveAt} at__ = {{ \"{name}\", (btrc__live_fn__){name}__v0__, NULL }};\n\treturn ((__typeof__(&{name}__v0__))atomic_load_explicit(&at__.function__, memory_order_acquire))({parameters.name:, });\n}}\nstatic {result} {name}__v0__({parameters:, |void}) {{\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
 	declarations = "{result} {name}({parameters:, |void});\n#define {name}__fails__ {check}{parameters.defaultDeclarations+:\n}",
 	defaults = "{parameters.defaults:\n\n}",
 	inlinePrototype = "{result} {enclosing}({parameters.plain:, |void});",
@@ -316,7 +316,7 @@ irreducible ensuresMember;
 // The program's own `main` defines the thread-local error/realtime state, process args, and the memory's state. It starts
 // with an empty line, because a debugger shows what comes before one as the program's.
 @emit("\n{helper.entryState}\n\nstatic void main__(void) {{\n\t{body:\n}\n}}\n\n{helper.entryStart}\n\tmain__();\n\treturn {helper.entryFinish}(0);\n}}",
-	profile_live = "\n{helper.entryState}\n\n{helper.liveImpl}\n\nstatic void main__(void) {{\n\t{body:\n}\n}}\n\n{helper.entryStart}\n\t(void)setvbuf(stdout, NULL, _IONBF, 0);\n\tmain__();\n\treturn {helper.entryFinish}(0);\n}}")
+	profile_live = "\n{helper.entryState}\n\n{helper.liveImpl}\n\nstatic void main__(void) {{\n\t{body:\n}\n}}\n\n{helper.entryStart}\n\t(void)setvbuf(stdout, NULL, _IONBF, 0);\n\tbtrc__live_start__();\n\tmain__();\n\treturn {helper.entryFinish}(0);\n}}")
 @include("stddef.h", "stdio.h")
 irreducible main;
 

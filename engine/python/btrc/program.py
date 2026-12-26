@@ -282,7 +282,8 @@ class Program(Embedded, EffectQueries, Stages):
                 yield Start(("diagnostics", path) for path in wanted
                             if self.compiles or not table["prelude"][table["owner"][path]])
             elif self.compiles:
-                yield Start(query for path in wanted for query in (("diagnostics", path), ("object", path)))
+                kind = "object" if self.links else "text"
+                yield Start(query for path in wanted for query in (("diagnostics", path), (kind, path)))
             else:
                 yield Start(query for path in wanted if not table["prelude"][table["owner"][path]]
                             for query in ((("diagnostics", path), ("text", path))
@@ -303,16 +304,17 @@ class Program(Embedded, EffectQueries, Stages):
         table, modules = yield [("table",), ("reachable",)]
         own = [path for path in modules if self.compiles or not table["prelude"][table["owner"][path]]]
         prelude = [path for path in modules if not self.compiles and table["prelude"][table["owner"][path]]]
-        links = self.compiles and not self.check_only
-        written = own if links else [path for path in modules if table["owner"][path] == len(table["uses"]) - 1]
-        kinds = () if self.check_only else ("object", "instance objects") if links else ("text",)
+        writes = self.compiles and not self.check_only
+        written = own if writes else [path for path in modules if table["owner"][path] == len(table["uses"]) - 1]
+        kinds = () if self.check_only else ("object", "instance objects") if self.links else (
+            "text", "instances") if writes else ("text",)
         # Diagnostics and objects are asked for together, so a module compiles once its own checks
         # are done rather than once every module's are.
         groups = [("diagnostics", own), *((kind, written) for kind in kinds), ("declarations", own),
                   ("parsed ok", prelude), ("scope", prelude)]
-        whole = [("effect diagnostics",), *([("compiled errors",)] if links or self.check_only else [])]
+        whole = [("effect diagnostics",), *([("compiled errors",)] if writes or self.check_only else [])]
         answers = iter((yield [*((kind, path) for kind, paths in groups for path in paths), *whole,
-                               *([("compiler",)] if links else [])]))
+                               *([("compiler",)] if self.links else [])]))
         found = {kind: [next(answers) for _ in paths] for kind, paths in groups}
         files = [file for kind in kinds for file in found[kind] if file]
         told = [each for _ in whole for each in next(answers)]
@@ -320,8 +322,8 @@ class Program(Embedded, EffectQueries, Stages):
         told += yield from self.prelude_diags(prelude, found["parsed ok"], found["scope"])
         entries = [self.display(path) for path, declarations in zip(own, found["declarations"])
                    if any(entry for _, _, entry in declarations)]
-        library = links and self.target.flags_of("name", self.profile)
-        if len(entries) > 1 and (links or self.check_only and self.probe):
+        library = self.links and self.target.flags_of("name", self.profile)
+        if len(entries) > 1 and (writes or self.check_only and self.probe):
             many = f"a program has one {self.entry}, and this one has {len(entries)}: {', '.join(entries)}"
             told = (told if self.check_only else []) + [["", 0, 0, "E0113", many]]
         elif library and entries:
@@ -332,7 +334,7 @@ class Program(Embedded, EffectQueries, Stages):
         result = {"executable": None, "outputs": [], "diagnostics": told}
         if told or wrong or any(package["diagnostics"] for package in [table, *packages]):
             return result
-        if not links:
+        if not self.links:
             return {**result, "outputs": [path for file in files for path in file.get("files", ())]}
         if cross := next((file["cross"] for file in files if "cross" in file), ""):
             return {**result, "outputs": [file["path"] for file in files if file.get("path")], "why": cross}
@@ -349,7 +351,7 @@ class Program(Embedded, EffectQueries, Stages):
     def build(self):
         packages = yield [("package", root) for root in self.roots]
         # The toolchain is asked for here, where nothing waits on it, so its probe starts at once.
-        top = [("table",), ("reachable",), *([("toolchain",)] if self.compiles and not self.check_only else [])]
+        top = [("table",), ("reachable",), *([("toolchain",)] if self.links else [])]
         table, modules, *_ = yield top
         active = modules if self.compiles else [p for p in modules if not table["prelude"][table["owner"][p]]]
         answers = yield [*(("diagnostics", path) for path in active), ("program",)]

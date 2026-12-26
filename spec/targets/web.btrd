@@ -137,8 +137,10 @@ helper threadRun;
 @include("stdint.h")
 helper cpuCountImpl;
 
-@emit("btrc__live_fn__ btrc__live_lookup__(const char *name__, btrc__live_fn__ fallback__) {{\n\t(void)name__;\n\treturn fallback__;\n}}",
-	types = "typedef void (*btrc__live_fn__)(void);")
+@emit("static {helper.livePlace}")
+helper liveAt;
+
+@emit("static void btrc__live_start__(void) {{\n}}")
 helper liveImpl;
 
 // A page's program calls the browser through one list of calls, which `spec/language/bindings.btrd` makes from Web IDL. Each

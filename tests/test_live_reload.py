@@ -11,7 +11,6 @@ from test_build import Workspace
 from tool_commands import LiveRun
 
 # A window that is open until an edit closes it. Its width can't change once it is made, and a proof can rest on that.
-# `open` is a function because a patch reaches no method: those are called through the table of the object's class.
 WINDOW = """
 const i64 WIDE = 2 * 4;
 public class Window {
@@ -26,6 +25,31 @@ public i64 plain() { return 1; }
 public i64 seven() { return 7; }
 """
 CLOSED = WINDOW.replace("return true;", "return false;")
+# Each kind of function that a patch replaces. All of them give the same number, `step` counts in what the program has once, and
+# `isChild` asks for the type of an object that was made before the patch.
+KINDS = """
+public interface ISized { i64 size(); }
+public struct Pair {
+	public i64 one = 1;
+	public i64 number() { return NUMBER; }
+	@mut public i64 grown() { self.one = NUMBER; return self.one; }
+}
+public class Base implements ISized {
+	public static i64 count = 0;
+	public static Vector<i64> seen = [];
+	public i64 size() { return NUMBER; }
+	public i64 replaced() { return 0; }
+	private i64 hidden() { return NUMBER; }
+	public i64 shown() { return self.hidden(); }
+	public i64 height { get { return NUMBER; } }
+	public static i64 fixed() { return NUMBER; }
+}
+public class Child extends Base { public override i64 replaced() { return NUMBER; } }
+public class Box<T> { public i64 number() { return NUMBER; } }
+public i64 step() { Base.count += 1; Base.seen.push(NUMBER); return Base.count * 10 + Base.seen.length; }
+public bool isChild(Base base) { i64 now = NUMBER; return now > 0 && (base as Child?) != null; }
+public i64 version() { return NUMBER; }
+"""
 COUNTED = "public class Box { public i64 n = 0; }\npublic i64 version() { Box box = Box(); return box.n + %d; }\n"
 
 
@@ -35,7 +59,7 @@ class LiveReload(unittest.TestCase):
         ws = Workspace(self, "Gallery")
         for name, code in {"LiveMod": first, **others}.items():
             ws.write(f"{name}.btrc", code)
-        ws.main(*lines, before="import Gallery.LiveMod;\nimport Library.Core.Memory.Runtime;\n\n")
+        ws.main(*lines, before="import Gallery.LiveMod;\nimport Library.Core.Memory.Runtime;\nimport Library.Core.Time.Clock;\n\n")
         run = LiveRun(self, ws.package, ws.language)
         run.until_events("start")
         time.sleep(0.2)
@@ -63,6 +87,34 @@ class LiveReload(unittest.TestCase):
     def test_an_edit_of_what_a_function_does_patches_it(self):
         self.assertEqual(self.shown(CLOSED.replace("return false;", "return window.width != 4;"), "patch"), (["start", "patch"], "4\n5\n"))
 
+    def test_a_patch_replaces_each_kind_of_function(self):
+        """For objects from before it too. It uses the program's own static fields and types."""
+        _, run = self.edited(
+            KINDS.replace("NUMBER", "1"), KINDS.replace("NUMBER", "2"), "Base base = Child();", "ISized sized = base;", "Pair pair = Pair();",
+            "Box<i64> box = Box<i64>();", "Console.print(step());", "while (version() == 1) { }", "Clock.sleepMillis(50);",
+            'Console.print(f"{sized.size()} {base.replaced()} {base.shown()} {base.height} {Base.fixed()} {pair.number()} {pair.grown()} {box.number()}");',
+            "Console.print(step());", "Console.print(isChild(base));")
+        self.assertEqual(run.ended(), (0, "11\n2 2 2 2 2 2 2 2\n22\ntrue\n", ""))
+        [_, patch] = run.events()
+        self.assertCountEqual(patch["changed"], ["Pair.number", "Pair.grown", "Base.size", "Base.hidden", "Base.height", "Base.fixed",
+                                                 "Child.replaced", "Box.number", "step", "isChild", "version"])
+
+    def test_a_patch_has_what_an_earlier_one_brought(self):
+        """A function that the program doesn't have, which another module uses, also after an edit of only that module."""
+        ws = Workspace(self, "Gallery")
+        ws.write("Other.btrc", "public i64 one() { return 1; }\n")
+        ws.write("LiveMod.btrc", "import Gallery.Other;\n\npublic i64 version() { return one(); }\n")
+        ws.main("i64 last = 0;", "while (last < 4) {", "\ti64 now = version();", "\tif (now != last) { Console.print(now); }",
+                "\tlast = now;", "}", before="import Gallery.LiveMod;\n\n")
+        run = LiveRun(self, ws.package, ws.language)
+        run.until(lambda: run.output.read_text() == "1\n")
+        ws.write("Other.btrc", "public i64 one() { return 1; }\npublic i64 twice(i64 of) { return of * 2; }\n")
+        ws.edit("LiveMod.btrc", "return one();", "return twice(one());")
+        run.until(lambda: run.output.read_text() == "1\n2\n")
+        ws.edit("LiveMod.btrc", "return twice(one());", "return twice(one()) + 2;")
+        self.assertEqual(run.ended(), (0, "1\n2\n4\n", ""))
+        self.assertNotIn("restart", run.names())
+
     def test_an_edit_of_what_a_type_is_starts_the_program_again(self):
         for edit, old, new in (
                 ("another field", "private i64 size;", "public i64 before = 7; private i64 size;"),
@@ -71,7 +123,9 @@ class LiveReload(unittest.TestCase):
                 ("another method in the class's table", "public bool wide", "public void first() { } public bool wide"),
                 ("a function that calls something now", "i64 plain() { return 1; }", "i64 plain() { return seven(); }"),
                 ("another value of a constant", "2 * 4", "2 * 5"),
-                ("what a method does", "self.size > WIDE;", "self.size > 9;"),
+                ("what is done when an object ends", "public bool wide", "~Window() { self.size = 0; } public bool wide"),
+                ("a type that the program doesn't have", "return false;", "Late late = Late(); return late.is; } class Late { public bool is = false;"),
+                ("a generic type for another type", "return false;", "Vector<u16> late = []; return late.length > 0;"),
                 ("what a constructor does", "self.size = size; }", "self.size = size; self.list.push(5); self.list.pop(); }"),
                 ("a field's value at the start", "= [1, 2, 3, 4]", "= [4, 3, 2, 1]"),
                 ("another parameter", "open(Window window)", "open(Window window, i64 at = 0)")):
@@ -132,11 +186,11 @@ class LiveReload(unittest.TestCase):
         ws.write("LiveMod.btrc", code("First", 1))
         ws.main("i64 last = 0;", "while (last < 4) {", "\ti64 now = version();", "\tif (now != last) { Console.print(now); }",
                 "\tlast = now;", "}", before="import Gallery.LiveMod;\n\n")
-        run, done = LiveRun(self, ws.package, ws.language), ["start"]
+        run, again = LiveRun(self, ws.package, ws.language), ["restart", "start"]
+        done = ["start", *again]  # a patch can't bring a class that the program doesn't have
         run.until(lambda: run.output.read_text() == "1\n")
         ws.write("LiveMod.btrc", code("Second", 2))
-        for size, wrong, right in ((3, "First", "Second"), (4, "Second", "First")):
-            done.append("patch")
+        for size, wrong, right, then in ((3, "First", "Second", ["patch"]), (4, "Second", "First", again)):
             run.until_events(*done)
             time.sleep(0.2)
             ws.write("LiveMod.btrc", code(wrong, size) + "public i64 wrong() { return true; }\n")
@@ -145,8 +199,11 @@ class LiveReload(unittest.TestCase):
             self.assertIn("error E0103", said)
             time.sleep(0.2)
             ws.write("LiveMod.btrc", code(right, size))
+            done += then
         self.assertEqual(run.ended()[:2], (0, "1\n2\n3\n4\n"))
-        self.assertEqual(run.names(), [*done, "patch"])
+        self.assertEqual(run.names(), done)
+        self.assertEqual([each["why"] for each in run.events() if each["event"] == "restart"],
+                         [f"Box{name} is new" for name in ("Second", "First")])
 
     def test_what_is_printed_to_a_file_before_the_program_ends(self):
         """A restart ends the program from outside, so nothing may still wait in its memory by then."""
