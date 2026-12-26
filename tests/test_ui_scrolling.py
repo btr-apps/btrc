@@ -185,6 +185,8 @@ i32 main(Vector<string> args) {
 BESIDE = """import Library.Commands.Commands;
 import Library.Core.Collections.Handle;
 import Library.Core.Reactive.{Selection, State, StateList};
+import Library.Geometry.Point;
+import Library.UI.Input.Pointer;
 import Library.UI.Inspection;
 import Library.UI.Items.{Item, ItemLayout};
 import Library.UI.Tree.Session;
@@ -200,8 +202,8 @@ string at(UISession session, f64 x, f64 y) {
 }
 
 void press(UISession session, f64 x, f64 y) {
-	session.dispatchEvent(UISyntheticEvent.PointerDown(x, y, 1000000));
-	session.dispatchEvent(UISyntheticEvent.PointerUp(x, y, 2000000));
+	session.dispatchEvent(UISyntheticEvent.PointerDown(Pointer(Point(x, y), 1000000)));
+	session.dispatchEvent(UISyntheticEvent.PointerUp(Pointer(Point(x, y), 2000000)));
 }
 
 void main() {

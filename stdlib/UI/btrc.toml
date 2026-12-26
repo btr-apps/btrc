@@ -202,6 +202,8 @@ symbols = [
 	"NSEvent.otherEventWithType:location:modifierFlags:timestamp:windowNumber:context:subtype:data1:data2:",
 	"NSApplication.postEvent:atStart:", "NSApplication.currentEvent", "NSApplication.mainMenu", "NSApplication.isFullKeyboardAccessEnabled",
 	"NSEvent.type", "NSEvent.windowNumber", "NSEvent.locationInWindow", "-NSEvent.modifierFlags", "NSEvent.timestamp",
+	"NSEvent.clickCount", "NSEvent.buttonNumber", "NSEvent.pressure", "NSEvent.subtype", "NSEvent.tilt", "NSEvent.pointingDeviceType", "NSEvent.rotation",
+	"NSEvent.hasPreciseScrollingDeltas", "NSEvent.scrollingDeltaX", "NSEvent.scrollingDeltaY", "NSWindow.setAcceptsMouseMovedEvents:",
 	"NSEvent.charactersIgnoringModifiers", "NSEvent.magnification", "NSEvent.doubleClickInterval", "NSString.characterAtIndex:",
 	"NSText.delegate", "NSText.cut:", "NSText.copy:", "NSText.paste:", "NSText.selectAll:", "NSTextInputClient.hasMarkedText",
 	"NSStandardKeyBindingResponding.insertText:",
@@ -638,6 +640,7 @@ methods = [
 os = ["windows"]
 modules = [
 	"Backends/Win32Answers.btrc",
+	"Backends/Win32AppIcon.btrc",
 	"Backends/Win32Areas.btrc",
 	"Backends/Win32Backend.btrc",
 	"Backends/Win32Capture.btrc",
@@ -752,7 +755,7 @@ symbols = [
 	"Node.setTextContent", "PointerEvent.altKey", "PointerEvent.button", "PointerEvent.clientX", "PointerEvent.clientY",
 	"PointerEvent.ctrlKey", "PointerEvent.isPrimary", "PointerEvent.metaKey", "PointerEvent.pointerId",
 	"PointerEvent.pointerType", "PointerEvent.shiftKey", "Result.toString", "Result.valueOf",
-	"TextMetrics.fontBoundingBoxAscent", "TextMetrics.fontBoundingBoxDescent", "TextMetrics.width", "ToggleEvent.newState",
+	"TextMetrics.fontBoundingBoxAscent", "TextMetrics.fontBoundingBoxDescent", "TextMetrics.width",
 	"URL.createObjectURL", "URL.revokeObjectURL", "VisualViewport.height", "VisualViewport.offsetTop", "VisualViewport.scale",
 	"WheelEvent.deltaY", "Window.devicePixelRatio", "Window.document", "Window.getComputedStyle", "Window.innerHeight",
 	"Window.innerWidth", "Window.matchMedia", "Window.visualViewport", "Window.window",

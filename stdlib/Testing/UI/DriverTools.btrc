@@ -8,6 +8,7 @@ import Library.Core.Data.JSON;
 import Library.Core.Reactive.Background;
 import Library.Core.Time.Clock;
 import Library.Crypto.SHA256;
+import Library.Geometry.Point;
 import Library.Image.{Image, PixelFormat, PNGCodec};
 import Library.System.File;
 import Library.System.Path;
@@ -20,7 +21,7 @@ import Library.Testing.UIWatchdog;
 import Library.UI.ControlCatalog;
 import Library.UI.Inspection;
 import Library.UI.FrameBuffer;
-import Library.UI.Input.{HeldKeys, Keymap};
+import Library.UI.Input.{HeldKeys, Keymap, Pointer};
 import Library.UI.ThemeCatalog;
 import Library.UI.View.View;
 
@@ -147,9 +148,17 @@ class DriverTools {
 			CommandParameter("x", ParameterKind.Number, false, "In logical pixels"),
 			CommandParameter("y", ParameterKind.Number, false, "In logical pixels"),
 		]), (args) => tools.click(args));
-		made.register(Command("pointerMove", description = "Moves the pointer", parameters = [x, y, held]), (args) => tools.send(UISyntheticEvent.PointerMove(args.number("x"), args.number("y"), Clock.monotonicNanos(), DriverTools.keysIn(args))));
-		made.register(Command("pointerDown", description = "Presses the pointer", parameters = [x, y, held]), (args) => tools.send(UISyntheticEvent.PointerDown(args.number("x"), args.number("y"), Clock.monotonicNanos(), DriverTools.keysIn(args))));
-		made.register(Command("pointerUp", description = "Releases the pointer", parameters = [x, y, held]), (args) => tools.send(UISyntheticEvent.PointerUp(args.number("x"), args.number("y"), Clock.monotonicNanos(), DriverTools.keysIn(args))));
+		Vector<CommandParameter> pointer = [
+			x, y, held,
+			CommandParameter("kind", description = "mouse, finger or pen", fallback = JSONValue.Text("mouse")),
+			CommandParameter("button", description = "primary, secondary, middle, back or forward", fallback = JSONValue.Text("primary")),
+			CommandParameter("pressure", ParameterKind.Number, description = "From 0 to 1", fallback = JSONValue.Number(1.0)),
+			CommandParameter("finger", ParameterKind.Integer, description = "Which finger it is", fallback = JSONValue.Int(0)),
+		];
+		made.register(Command("pointerMove", description = "Moves the pointer while it's pressed", parameters = pointer), (args) => tools.send(UISyntheticEvent.PointerMove(DriverTools.pointerIn(args))));
+		made.register(Command("pointerDown", description = "Presses the pointer", parameters = pointer), (args) => tools.send(UISyntheticEvent.PointerDown(DriverTools.pointerIn(args))));
+		made.register(Command("pointerUp", description = "Releases the pointer", parameters = pointer), (args) => tools.send(UISyntheticEvent.PointerUp(DriverTools.pointerIn(args))));
+		made.register(Command("hover", description = "Moves the pointer without a press", parameters = pointer), (args) => tools.send(UISyntheticEvent.Hover(DriverTools.pointerIn(args))));
 		made.register(Command("pinch", description = "Zooms with two fingers around (x, y)", parameters = [
 			x, y, CommandParameter("factor", ParameterKind.Number, description = "How many times larger what is there gets"),
 		]), (args) => tools.pinch(args));
@@ -320,6 +329,12 @@ class DriverTools {
 		throw InvalidArgumentError("the app doesn't show that node");
 	}
 
+	/// The pointer that a request describes.
+	private static Pointer pointerIn(CommandArguments args) {
+		Point at = Point(args.number("x"), args.number("y"));
+		return Pointer(at, Clock.monotonicNanos(), DriverTools.keysIn(args), kindNamed(args.text("kind")), buttonNamed(args.text("button")), pressure = args.number("pressure"), finger = args.integer("finger"));
+	}
+
 	private JSONValue pinch(CommandArguments args) {
 		f64 factor = args.number("factor");
 		if (factor <= 0.0) {
@@ -331,7 +346,7 @@ class DriverTools {
 	/// Releases a press at `(x, y)`, and adds to `answer` whether the app took both, and if only the press, why.
 	private JSONValue release(bool pressed, f64 x, f64 y, i64 timestampNanos, HeldKeys held, Map<string, JSONValue> answer) {
 		bool isPressed = !self.target.pressedNode.isNone;
-		bool released = self.target.dispatchEvent(UISyntheticEvent.PointerUp(x, y, timestampNanos, held));
+		bool released = self.target.dispatchEvent(UISyntheticEvent.PointerUp(Pointer(Point(x, y), timestampNanos, held)));
 		answer["dispatched"] = JSONValue.Bool(released);
 		if (pressed && !released) {
 			string wentAway = "the target went away before the release: it was removed, disabled or hidden";
@@ -349,7 +364,7 @@ class DriverTools {
 		f64 x = args.number("x");
 		f64 y = args.number("y");
 		i64 now = Clock.monotonicNanos();
-		bool pressed = self.target.dispatchEvent(UISyntheticEvent.PointerDown(x, y, now, held));
+		bool pressed = self.target.dispatchEvent(UISyntheticEvent.PointerDown(Pointer(Point(x, y), now, held)));
 		return self.release(pressed, x, y, now + 1, held, {"x": JSONValue.Number(x), "y": JSONValue.Number(y)});
 	}
 
@@ -364,11 +379,11 @@ class DriverTools {
 		}
 		HeldKeys held = DriverTools.keysIn(args);
 		i64 now = Clock.monotonicNanos();
-		bool pressed = self.target.dispatchEvent(UISyntheticEvent.PointerDown(x0, y0, now, held));
+		bool pressed = self.target.dispatchEvent(UISyntheticEvent.PointerDown(Pointer(Point(x0, y0), now, held)));
 		for (i64 i = 1; i <= steps; i += 1) {
 			f64 part = f64(i) / f64(steps);
 			f64 left = 1.0 - part;
-			self.target.dispatchEvent(UISyntheticEvent.PointerMove(left * x0 + part * x1, left * y0 + part * y1, now + i, held));
+			self.target.dispatchEvent(UISyntheticEvent.PointerMove(Pointer(Point(left * x0 + part * x1, left * y0 + part * y1), now + i, held)));
 		}
 		return self.release(pressed, x1, y1, now + steps + 1, held, {"steps": JSONValue.Int(steps)});
 	}
@@ -577,5 +592,35 @@ class DriverTools {
 			}
 		}
 		return JSONValue.Object({"attached": JSONValue.Bool(true), "catalog": reg.toCatalogJSONValue(), "report": reg.evaluate(meas).toJSONValue()});
+	}
+}
+
+PointerKind kindNamed(string name) {
+	switch (name) {
+		case "mouse":
+			return PointerKind.Mouse;
+		case "finger":
+			return PointerKind.Finger;
+		case "pen":
+			return PointerKind.Pen;
+		default:
+			throw InvalidArgumentError(f"there is no pointer '{name}': 'mouse', 'finger' and 'pen' are the ones");
+	}
+}
+
+MouseButton buttonNamed(string name) {
+	switch (name) {
+		case "primary":
+			return MouseButton.Primary;
+		case "secondary":
+			return MouseButton.Secondary;
+		case "middle":
+			return MouseButton.Middle;
+		case "back":
+			return MouseButton.Back;
+		case "forward":
+			return MouseButton.Forward;
+		default:
+			throw InvalidArgumentError(f"there is no button '{name}': 'primary', 'secondary', 'middle', 'back' and 'forward' are the ones");
 	}
 }

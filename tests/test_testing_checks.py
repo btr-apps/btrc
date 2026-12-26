@@ -18,8 +18,9 @@ from test_testing_journeys import Player
 from test_testing_tools import UI, WINDOW, Programs
 
 NODES = WINDOW + """import Library.Core.Data.JSON;
-import Library.Geometry.Rect;
+import Library.Geometry.{Point, Rect};
 import Library.Testing.UI.UIDriver;
+import Library.UI.Input.Pointer;
 import Library.UI.Inspection;
 
 Handle<View> node(UISession session, Handle<View> parent, ControlKind kind, string tag, f64 width, f64 height) {
@@ -146,12 +147,12 @@ void press(UISession session, Vector<Handle<View>> path) {
 		f64 x = seen.frame.x + 3.0;
 		f64 y = seen.frame.y + 3.0;
 		if (i == 0) {
-			taken.push(f"{session.dispatchEvent(UISyntheticEvent.PointerDown(x, y, 1000000000))}");
+			taken.push(f"{session.dispatchEvent(UISyntheticEvent.PointerDown(Pointer(Point(x, y), 1000000000)))}");
 		}
-		taken.push(f"{session.dispatchEvent(UISyntheticEvent.PointerMove(x, y, 1000000001 + i))}");
+		taken.push(f"{session.dispatchEvent(UISyntheticEvent.PointerMove(Pointer(Point(x, y), 1000000001 + i)))}");
 		if (i == path.length - 1) {
 			Console.print("released");
-			taken.push(f"{session.dispatchEvent(UISyntheticEvent.PointerUp(x, y, 2000000000))}");
+			taken.push(f"{session.dispatchEvent(UISyntheticEvent.PointerUp(Pointer(Point(x, y), 2000000000)))}");
 		}
 	}
 	Console.print(string.join(taken, " "));
@@ -205,11 +206,11 @@ void during(string what, Function<void(UISession, Handle<View>)> between) {
 		session.tree.setGridPlacement(play, 0, 0);
 		session.host.onClick(play, (Handle<View> clicked) => { Console.print("click"); });
 		session.sync();
-		bool down = session.dispatchEvent(UISyntheticEvent.PointerDown(20.0, 20.0, 1000));
+		bool down = session.dispatchEvent(UISyntheticEvent.PointerDown(Pointer(Point(20.0, 20.0), 1000)));
 		between(session, play);
 		session.sync();
-		bool moved = session.dispatchEvent(UISyntheticEvent.PointerMove(21.0, 20.0, 2000));
-		bool up = session.dispatchEvent(UISyntheticEvent.PointerUp(20.0, 20.0, 3000));
+		bool moved = session.dispatchEvent(UISyntheticEvent.PointerMove(Pointer(Point(21.0, 20.0), 2000)));
+		bool up = session.dispatchEvent(UISyntheticEvent.PointerUp(Pointer(Point(20.0, 20.0), 3000)));
 		Console.print(f"{what}: {down} {moved} {up} {session.host.capturedHandle.isNone}");
 	});
 }
@@ -237,8 +238,8 @@ void main() {
 		session.host.onDoubleClick(close, (Handle<View> clicked) => { Console.print("twice"); });
 		session.sync();
 		for (i64 time = 1000; time < 3000; time += 1000) {
-			bool down = session.dispatchEvent(UISyntheticEvent.PointerDown(5.0, 5.0, time));
-			Console.print(f"{down} {session.dispatchEvent(UISyntheticEvent.PointerUp(5.0, 5.0, time + 1))}");
+			bool down = session.dispatchEvent(UISyntheticEvent.PointerDown(Pointer(Point(5.0, 5.0), time)));
+			Console.print(f"{down} {session.dispatchEvent(UISyntheticEvent.PointerUp(Pointer(Point(5.0, 5.0), time + 1)))}");
 		}
 	});
 }

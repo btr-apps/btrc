@@ -23,7 +23,7 @@ class TLSTerms {
 
 	TLSTerms(X509Identity? identity, Vector<TLSCipherSuite> suites, Vector<TLSNamedGroup> groups, Vector<string> protocols, i64? time, TLSTimeouts limits) {
 		self.key = identity == null ? null : identity.privateKey;
-		self.certificates = TLSWireCodec.buildCertificate(MemoryRange.allocate<u8>(0), identity == null ? Vector<const MemoryRange<u8>>() : identity.chainDER);
+		self.certificates = TLSWireCodec.buildCertificate(MemoryRange.allocate<u8>(0), identity == null ? Vector<const MemoryRange<u8>>().memoryRange() : identity.chainDER);
 		self.suites = suites.clone();
 		self.groups = groups.clone();
 		self.protocols = protocols.clone();

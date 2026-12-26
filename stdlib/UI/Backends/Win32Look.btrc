@@ -1,7 +1,6 @@
 //! Win32Look: draws the views that aren't controls of Windows: boxes, texts, icons, pictures and canvases.
 
 import Library.Core.Collections.{Handle, HandleMap};
-import Library.Core.Bytes.ASCII;
 import Library.Geometry.{Point, Rect};
 import Library.Image.{Color, Image};
 import Library.UI.Backends.{Win32Drawing, Win32Palette, Win32Peers, Win32Text};
@@ -204,7 +203,7 @@ class Win32Look {
 	/// Draws a symbol of Windows' own font in the middle of `area`.
 	private void drawIcon(Win32Painter painter, Handle<View> node, IconKind icon, Rect area, Color color, f64 opacity) {
 		SystemFont font = self.fonts.symbolsOf(Math.max(8.0, Math.min(area.width, area.height)));
-		string sign = symbolOf(icon);
+		string sign = self.fonts.iconSign(icon);
 		SetText? known = self.icons[node];
 		SetText set = known || SetText(self.fonts, sign, font);
 		set.set(sign, font);
@@ -235,21 +234,9 @@ bool isLoneButton(ViewTree tree, Handle<View> node) {
 	return !node.isNone && tree.kindOf(node) == ControlKind.Row && tree.titleOf(node).isEmpty && tree.childCountOf(node) == 2 && tree.kindOf(tree.firstChildOf(node)) == ControlKind.Grid;
 }
 
-string characterOf(i32 code) {
-	StringBuilder made = StringBuilder();
-	made.appendChar(code);
-	return made.toString();
-}
-
-/// The character of `icon` in the font of Windows for symbols.
+/// The text with the character of `icon`, for a control that keeps its own texts.
 string symbolOf(IconKind icon) {
-	string digits = iconFluentGlyph(icon);
-	i32 code = 0;
-	for (i64 i = 0; i < digits.length; i += 1) {
-		i32 digit = i32(ASCII.toLowerByte(digits.byteAt(i)));
-		code = code * 16 + (digit >= 'a' ? digit - 'a' + 10 : digit - '0');
-	}
-	return characterOf(code);
+	return characterOf(codeOfIcon(icon));
 }
 
 /// The color of a surface. Windows blurs what is behind some of its own ones, and has these colors where it doesn't.

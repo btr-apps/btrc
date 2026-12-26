@@ -3,9 +3,10 @@
 import Library.Commands.{Commands, Content};
 import Library.Core.Collections.Handle;
 import Library.Geometry.{Point, Rect};
+import Library.System.PickedFile;
 import Library.UI.ControlCatalog;
 import Library.UI.Input.{Drop, HeldKeys};
-import Library.UI.Tree.{ControlHost, NodeHandlers, NodeStorage, TextParts, ViewTree};
+import Library.UI.Tree.{ControlHost, NodeHandlers, NodeStorage, Session, TextParts, ViewTree};
 import Library.UI.View.View;
 import Library.UI.Virtual.ViewportMode;
 
@@ -41,15 +42,16 @@ class OwnDrag {
 		self.view = view;
 	}
 
-	void end() {
+	void close() {
 		self.what = null;
 		self.offer = null;
 	}
 }
 
-/// The drag that is over a window.
-class Drops {
+/// What is dragged over a window and out of it, as `session.drops`. The backend calls it with what the system says of a drag.
+public class Drops {
 	private const ControlHost host;
+	@weak UISession? session = null;
 	OwnDrag own = OwnDrag();
 	/// The view that takes it here, the command that it runs with it, and what happens to the content then.
 	private Handle<View> target = Handle();
@@ -61,8 +63,8 @@ class Drops {
 	private Point at = Point();
 	private HeldKeys held = HeldKeys();
 	/// The nearest view around the pointer that scrolls, and how fast it does because of the drag.
-	Handle<View> scrolled { get; private set; } = Handle();
-	Point speed { get; private set; } = Point();
+	private Handle<View> scrolled = Handle();
+	private Point speed = Point();
 
 	Drops(ControlHost host) {
 		self.host = host;
@@ -70,9 +72,35 @@ class Drops {
 
 	bool isScrolling { get => self.speed != Point(); }
 
-	/// What the view at `at` gives when a person begins to drag there, or null. An item that isn't selected is selected first, as for a menu.
-	/// A view that does something else with a drag, such as a slider or a canvas with `onDrag`, keeps it from the views around it.
-	Content? begin(Point at) {
+	/// The session, which has to be open.
+	private UISession open {
+		get {
+			UISession? session = self.session;
+			if (session == null) {
+				throw StateError("UISession is closed");
+			}
+			session.ensureOpen();
+			return session;
+		}
+	}
+
+	/// The view that something is dragged out of since the last `begin`. A backend carries its picture at the pointer.
+	public Handle<View> draggedView { get => self.own.view; }
+
+	/// Says that the drag that began here has ended, wherever it was dropped or if it wasn't.
+	public void end() {
+		self.own.close();
+	}
+
+	/// What the view at `at` gives when a person begins to drag there, or null when nothing can be dragged out of it. A backend asks when the
+	/// system says that a drag begins, or when the pointer has gone far enough from where it was pressed, and starts the system's own drag with
+	/// the answer: with the files that are there, `madeNames` for those that the system asks for when they're dropped, the text, and nothing for other
+	/// apps unless it `isForOthers`. The pointer shows `count` when that's more than 1.
+	///
+	/// An item that isn't selected is selected first, as for a menu. A view that does something else with a drag, such as a slider or a canvas with
+	/// `onDrag`, keeps it from the views around it.
+	public Content? begin(Point at) {
+		self.open.useCommands();
 		Handle<View> node = self.host.hitTest(at.x, at.y);
 		while (self.host.tree.isValid(node)) {
 			@ui Function<Content?(Point)>? give = self.host.isInteractable(node) ? self.host.handlers[node].given : null;
@@ -94,8 +122,66 @@ class Drops {
 		return null;
 	}
 
+	/// Follows a drag over the window, from the system or out of a view of this app, and returns what the system's pointer has to say there. A
+	/// backend calls it with the same `offer` for each movement. A view that takes it shows that with the next frame, and one that scrolls does
+	/// it when the pointer is near its edge.
+	public DropEffect over(Point at, ContentOffer offer, HeldKeys held = HeldKeys()) {
+		UISession session = self.open;
+		// What is dragged out of this app, it knows better than the system.
+		DropEffect effect = self.follow(at, self.own.offer || offer, held, session.commands);
+		if (session.needsFrame) {
+			session.askForFrame();
+		}
+		return effect;
+	}
+
+	/// Says that the drag has left the window, or that the person has ended it with Escape.
+	public void leave() {
+		self.forget();
+		UISession session = self.open;
+		if (session.needsFrame) {
+			session.askForFrame();
+		}
+	}
+
+	/// Runs the command of the view at `at` with what was dropped there, and returns whether one takes it. What came out of this app is known
+	/// already, and `content` can be empty then.
+	public bool drop(Point at, Content content, HeldKeys held = HeldKeys()) {
+		UISession session = self.open;
+		session.useCommands();
+		Content dropped = self.own.what || content;
+		self.follow(at, self.own.offer || ContentOffer.of(dropped), held, session.commands);
+		bool isTaken = self.run(dropped, session.commands);
+		session.finishInput();
+		return isTaken;
+	}
+
+	/// Drags what a driver names over `target` and drops it there, as a person does.
+	bool dropOn(Handle<View> target, Point at, Vector<string> paths, string text, Handle<View> source, HeldKeys held) {
+		Rect? place = self.host.isInteractable(target) ? self.host.layout.frame.rectOf(self.host.tree, target) : null;
+		Rect? from = self.host.isInteractable(source) ? self.host.layout.frame.rectOf(self.host.tree, source) : null;
+		if (place == null || !source.isNone && (from == null || self.begin(from.center) == null)) {
+			return false;
+		}
+		Vector<PickedFile> files = paths.map<PickedFile>((path) => factsOf(path).file());
+		Content content = files.isEmpty && !text.isEmpty ? Content.ofText(text) : Content.ofFiles(files);
+		Point spot = Point(place.x + at.x, place.y + at.y);
+		bool isTaken = self.over(spot, ContentOffer.of(content), held) != DropEffect.None && self.drop(spot, content, held);
+		self.leave();
+		self.end();
+		return isTaken;
+	}
+
+	/// Scrolls the view whose edge the pointer is near, for `seconds`, and looks what is below the pointer then.
+	void scroll(UISession session, f64 seconds) {
+		ContentOffer? offer = self.offer;
+		if (offer != null && self.isScrolling && session.scrollFrom(self.scrolled, self.speed.x * seconds, self.speed.y * seconds)) {
+			self.follow(self.at, offer, self.held, session.commands);
+		}
+	}
+
 	/// Follows the pointer to `at`, and says what would happen to `offer` there.
-	DropEffect over(Point at, ContentOffer offer, HeldKeys held, Commands? commands) {
+	private DropEffect follow(Point at, ContentOffer offer, HeldKeys held, Commands? commands) {
 		self.at = at;
 		self.offer = offer;
 		self.held = held;
@@ -114,16 +200,8 @@ class Drops {
 		return self.effect;
 	}
 
-	/// Looks once more what is at the pointer, since the view below it has scrolled.
-	void again(Commands? commands) {
-		ContentOffer? offer = self.offer;
-		if (offer != null) {
-			self.over(self.at, offer, self.held, commands);
-		}
-	}
-
 	/// Forgets the drag, which has left the window or has ended.
-	void leave() {
+	private void forget() {
 		self.point(Handle(), "");
 		self.offer = null;
 		self.scrolled = Handle();
@@ -131,16 +209,16 @@ class Drops {
 	}
 
 	/// Runs the command of the view below the pointer with `content`, and returns whether there is one.
-	bool drop(Content content, Commands? commands) {
+	private bool run(Content content, Commands? commands) {
 		string command = self.command;
 		if (command.isEmpty || commands == null) {
-			self.leave();
+			self.forget();
 			return false;
 		}
 		Rect place = self.host.layout.frame.rectOf(self.host.tree, self.target) || Rect();
 		ContentPlace there = ContentPlace(self.index < 0 ? null : self.index, self.at.x - place.x, self.at.y - place.y, self.effect == DropEffect.Copy);
-		self.leave();
-		self.own.end();
+		self.forget();
+		self.own.close();
 		return commands.give(command, content, there);
 	}
 

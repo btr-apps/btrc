@@ -72,7 +72,7 @@ class AppKitDrags {
 				self.number = number;
 			}
 			u64 allowed = NSDraggingInfo_draggingSourceOperationMask(drag);
-			switch (session.dragOver(window.placeOf(NSDraggingInfo_draggingLocation(drag)), self.offer, heldFor(allowed))) {
+			switch (session.drops.over(window.placeOf(NSDraggingInfo_draggingLocation(drag)), self.offer, heldFor(allowed))) {
 				case DropEffect.Move:
 					return allowed & DRAG_MOVE;
 				case DropEffect.Copy:
@@ -89,7 +89,7 @@ class AppKitDrags {
 	@noThrow void leave() {
 		self.number = -1;
 		try {
-			self.open?.dragLeft();
+			self.open?.drops.leave();
 		} catch (IError ignored) {}
 	}
 
@@ -112,7 +112,7 @@ class AppKitDrags {
 			NSPasteboard? board = NSDraggingInfo_draggingPasteboard(drag);
 			if (offer.fileCount == 0) {
 				string text = offer.hasText && board != null ? appKitText(NSPasteboard_stringForType(board, makeAppKitString(DRAGGED_TEXT))) : "";
-				return session.drop(at, text.isEmpty ? Content.ofFiles([]) : Content.ofText(text), held);
+				return session.drops.drop(at, text.isEmpty ? Content.ofFiles([]) : Content.ofText(text), held);
 			}
 			Vector<string> paths = [];
 			NSArray? files = filesOn(board);
@@ -123,7 +123,7 @@ class AppKitDrags {
 			answerPaths(paths, true, (found) => {
 				UISession? open = @weak(self)?.open;
 				if (open != null) {
-					open.drop(at, Content.ofFiles(found), held);
+					open.drops.drop(at, Content.ofFiles(found), held);
 				}
 			});
 			return true;
@@ -135,7 +135,7 @@ class AppKitDrags {
 	/// Begins to drag what the view at `pressed` gives, and returns whether it gives something. `event` is the one that has moved the pointer.
 	bool begin(UISession session, AppKitWindow window, NSEvent event, Point pressed) {
 		NSView? root = window.rootView;
-		Content? what = root != null ? session.beginDrag(pressed) : null;
+		Content? what = root != null ? session.drops.begin(pressed) : null;
 		if (root == null || what == null) {
 			return false;
 		}
@@ -145,7 +145,7 @@ class AppKitDrags {
 		if (!text.isEmpty) {
 			NSPasteboardItem_setString_forType(data, makeAppKitString(text), makeAppKitString(DRAGGED_TEXT));
 		}
-		Rect place = session.host.layout.frame.rectOf(session.tree, session.draggedView) || Rect();
+		Rect place = session.host.layout.frame.rectOf(session.tree, session.drops.draggedView) || Rect();
 		CGRect frame = CGRect(CGPoint(place.x, place.y), CGSize(place.width, place.height));
 		NSDraggingItem? item = NSDraggingItem_initWithPasteboardWriter(NSDraggingItem_alloc(), data);
 		NSDraggingItem_setDraggingFrame_contents(item, frame, pictureOf(root, frame));
@@ -156,7 +156,7 @@ class AppKitDrags {
 		}, (_drag, _at, _done) => {
 			UISession? open = @weak(self)?.open;
 			if (open != null) {
-				open.endDrag();
+				open.drops.end();
 			}
 		});
 		self.source = source;

@@ -51,6 +51,11 @@ class Win32Picture {
 		self.paint(host.tree, host.layout.frame, host.root);
 	}
 
+	/// Fills the window with the color that is behind everything in it. Windows shows that until a picture is there.
+	void fillGround(ControlHost host) {
+		self.views.window.fillContent(self.controls.brushOf(self.look.groundOf(host.tree, host.root)));
+	}
+
 	/// `node` goes, and the ring around it.
 	void forget(Handle<View> node) {
 		if (self.ringed == node) {

@@ -8,7 +8,7 @@ import re
 from dataclasses import replace
 
 from . import (bind_com as bcom, bind_handles as bhand, bind_memory as bmem, bind_shared as bshare, bind_rules as br,
-               bind_values as bv, bind_waits)
+               bind_load, bind_values as bv, bind_waits)
 from .bind_const import classify_const
 from .bind_headers import types_of
 from .bind_shared import check_bind, whole
@@ -158,6 +158,10 @@ class Classifier:
         check_bind(fn.variadic != ("variadic" in ov) or ("variadic" in ov and fn.kind != "c_fn"),
                    f"variadic function '{sym_key}' cannot be bound directly" if fn.variadic
                    else f"variadic override on incompatible function '{sym_key}'")
+        if not ov.get("newer"):
+            bind_load.refuse(self.conv, sym_key, fn.availability,
+                             ". Is it asked for first? Then [native.bindings.overrides] of this module needs "
+                             f'"{sym_key}" = {{ newer = true }}')
         p_ov = {**ov.get("parameters", {}), **(given or {})}
         if self.facts is not None:
             p_ov |= self.facts.of_params(fn, p_ov, self)
@@ -332,7 +336,8 @@ class Classifier:
                          ret_type, ret_null, ret_own, ret_h, status, params,
                          thread=thread, blocking=blocking, header=fn.header, safe_name=sname, realtime=is_rt,
                          emitted_result=bshare.together(self.surf, [kind for _, kind, _ in back], raw_void),
-                         length=length, method=fn.method)
+                         length=length, method=fn.method,
+                         newer=bind_load.newer(self.conv, fn.availability))
 
     def classify_all(self, symbols: list[str], headers: list[tuple[str, bool]]) -> ClassifiedModule:
         funcs, consts, enums = [], [], []
@@ -344,6 +349,7 @@ class Classifier:
                 inline = self.unit.not_in_c(c.header_path) and not c.is_variable
                 check_bind(inline and not (c.is_macro and whole(c.value) is not None),
                            f"C constant '{sym}' comes from non-C11 header '{c.header}'")
+                bind_load.refuse(self.conv, sym, c.availability)
                 consts.append(classify_const(self, c, sym, inline))
             elif (td := br.find_choice_type(sym, self.unit)) is not None:
                 under, variants = br.validate_choice_set(self, td, sym)

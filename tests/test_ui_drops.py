@@ -42,7 +42,7 @@ string titlesIn(StateList<string> list) {
 FILES = HEAD + """
 /// Drags `offer` to the middle of `view`, and says what would happen to it there.
 void hover(Told backend, UISession session, Vector<View> views, string what, ContentOffer offer, View view) {
-	DropEffect effect = session.dragOver(middleOf(session, view), offer);
+	DropEffect effect = session.drops.over(middleOf(session, view), offer);
 	session.sync();
 	Console.print(f"{what}: {effect},{lit(backend, session, views)}");
 }
@@ -82,12 +82,12 @@ void main() {
 		hover(backend, session, views, "papers", papers, text);
 		hover(backend, session, views, "two files", pictures, text);
 		hover(backend, session, views, "pictures", pictures, closed);
-		session.dragLeft();
+		session.drops.leave();
 		session.sync();
 		Console.print(f"left:{lit(backend, session, views)}");
 		isAsking.value = true;
 		session.sync();
-		Console.print(f"behind a dialog: {session.dragOver(middleOf(session, photos), pictures)}");
+		Console.print(f"behind a dialog: {session.drops.over(middleOf(session, photos), pictures)}");
 		isAsking.value = false;
 		isOpen.value = false;
 		session.sync();
@@ -139,35 +139,35 @@ void main() {
 		ContentOffer nothing = ContentOffer();
 		Content empty = Content.ofFiles([]);
 		// The second song isn't selected, so it's selected when it's dragged.
-		Content? what = session.beginDrag(Point(place.centerX, place.y + 30.0));
+		Content? what = session.drops.begin(Point(place.centerX, place.y + 30.0));
 		Console.print(f"{what != null}, {chosen.length} selected, for others {what?.isForOthers}");
 		Vector<f64> heights = [2.0, 12.0, 28.0, 32.0, 72.0];
 		for y in heights {
-			DropEffect effect = session.dragOver(Point(place.centerX, place.y + y), nothing);
+			DropEffect effect = session.drops.over(Point(place.centerX, place.y + y), nothing);
 			i64 before = session.tree.nodeCount;
 			session.sync();
 			Console.print(f"{y}: {effect}, the list itself{lit(backend, session, [list])}, {before} nodes");
 		}
 		// The pointer rests at the lower edge, and the list scrolls by itself.
-		session.dragOver(Point(place.centerX, place.bottom - 1.0), nothing);
+		session.drops.over(Point(place.centerX, place.bottom - 1.0), nothing);
 		for (i64 i = 0; i < 60; i += 1) { session.frame(1.0 / 60.0, () => {}); }
 		Console.print(f"scrolled {session.tree.viewportScrollYOf(list.handle)}");
-		session.drop(Point(place.centerX, place.bottom - 1.0), empty);
+		session.drops.drop(Point(place.centerX, place.bottom - 1.0), empty);
 		Console.print(f"{titlesIn(songs)}, undo {session.commands.undoLabel}");
 		session.commands.undo();
 		Console.print(titlesIn(songs));
 		Point below = middleOf(session, copies);
-		session.beginDrag(Point(place.centerX, place.y + 10.0));
-		Console.print(f"{session.dragOver(below, nothing)}, with Ctrl {session.dragOver(below, nothing, HeldKeys(ctrl = true))}");
-		session.drop(below, empty);
-		session.beginDrag(Point(place.centerX, place.y + 10.0));
-		Console.print(session.dragOver(Point(place.centerX, place.y + 50.0), nothing, HeldKeys(ctrl = true)));
-		session.drop(Point(place.centerX, place.y + 50.0), empty, HeldKeys(ctrl = true));
+		session.drops.begin(Point(place.centerX, place.y + 10.0));
+		Console.print(f"{session.drops.over(below, nothing)}, with Ctrl {session.drops.over(below, nothing, HeldKeys(ctrl = true))}");
+		session.drops.drop(below, empty);
+		session.drops.begin(Point(place.centerX, place.y + 10.0));
+		Console.print(session.drops.over(Point(place.centerX, place.y + 50.0), nothing, HeldKeys(ctrl = true)));
+		session.drops.drop(Point(place.centerX, place.y + 50.0), empty, HeldKeys(ctrl = true));
 		Console.print(f"{titlesIn(songs)} and {titlesIn(other)}");
 		// The first list only changes its own order.
-		session.beginDrag(Point(below.x, below.y - 40.0));
-		Console.print(session.dragOver(Point(place.centerX, place.y + 30.0), nothing));
-		session.endDrag();
+		session.drops.begin(Point(below.x, below.y - 40.0));
+		Console.print(session.drops.over(Point(place.centerX, place.y + 30.0), nothing));
+		session.drops.end();
 		// Without a mouse: Alt and the arrows run the same command.
 		session.host.setFocus(list.handle);
 		chosen.set<string>(songs.keyAt(1));
@@ -181,10 +181,10 @@ void main() {
 		}
 		Console.print(f"keys:{orders}, undo {session.commands.undoLabel}");
 		// A number is no song.
-		session.beginDrag(Point(place.centerX, middleOf(session, counts).y - 45.0));
-		Console.print(session.dragOver(below, nothing));
-		session.endDrag();
-		Console.print(session.dragOver(below, nothing));
+		session.drops.begin(Point(place.centerX, middleOf(session, counts).y - 45.0));
+		Console.print(session.drops.over(below, nothing));
+		session.drops.end();
+		Console.print(session.drops.over(below, nothing));
 	} finally { session.close(); }
 }
 """
@@ -203,7 +203,7 @@ void main() {
 		for (i64 round = 0; round < 2; round += 1) {
 			i64 before = Measure.allocations();
 			for (i64 i = 0; i < 200; i += 1) {
-				session.dragOver(Point(100.0, 40.0 + f64(i)), offer);
+				session.drops.over(Point(100.0, 40.0 + f64(i)), offer);
 				session.sync();
 			}
 			if (round == 1) { Console.print(f"{Measure.allocations() - before} objects"); }
