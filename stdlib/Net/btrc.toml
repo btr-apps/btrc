@@ -673,6 +673,9 @@ arg6 = "nullable"
 [native.bindings.overrides.DeleteFileW.parameters]
 arg0 = "wide_text"
 
+# The rights of a file, which are on the disk.
+[native.bindings.overrides.GetKernelObjectSecurity]
+blocking = "io"
 [native.bindings.overrides.GetKernelObjectSecurity.parameters]
 arg2 = "buffer:arg3"
 arg4 = "out"
@@ -705,6 +708,9 @@ WinSocketRights = { types = ["PSECURITY_DESCRIPTOR"], release = "LocalFree" }
 arg0 = "wide_text"
 arg2 = "out"
 arg3 = "nullable_raw_buffer"
+
+[native.bindings.overrides.SetKernelObjectSecurity]
+blocking = "io"
 
 [[native.bindings]]
 module = "Library.Net.RawWinCrypt"
