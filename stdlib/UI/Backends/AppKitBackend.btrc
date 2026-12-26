@@ -24,7 +24,7 @@ import Library.UI.Services.{AppKitServices, Menu};
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ControlHost;
 import Library.UI.Tree.Session;
-import Library.UI.Tree.ViewTree;
+import Library.UI.Tree.{Values, ViewTree};
 import Library.UI.View.View;
 import Library.UI.Virtual.ViewportMode;
 
@@ -249,10 +249,8 @@ public class AppKitBackend implements IUIBackend, IFrameCapture {
 			}
 			session.report(error);
 		}
-		if (NSEvent_type(event) == APPKIT_EVENT_APPLICATION_DEFINED) {
-			if (session != null && !session.isClosed && !session.takeValues()) {
-				wakeAppKit();
-			}
+		if (NSEvent_type(event) == APPKIT_EVENT_APPLICATION_DEFINED && !takeValues()) {
+			wakeAppKit();
 		}
 	}
 

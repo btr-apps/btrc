@@ -231,8 +231,13 @@ public class UI {
 			field.cancel();
 			return;
 		}
+		bool isEnd = phase == DragPhase.End;
+		if (isEnd && !field.isPreviewed && field.holds(next)) {
+			// A command has ended the drag before the control did, and that has made the step.
+			return;
+		}
 		field.preview(next);
-		if (phase == DragPhase.End) {
+		if (isEnd) {
 			field.commit();
 		}
 	}
