@@ -61,6 +61,19 @@ struct Read {
 	i64 nextOfBinding;
 }
 
+/// Hears of the writes for some `Bindings`.
+class BindingsListener implements IWriteListener {
+	@weak private Bindings? owner;
+
+	BindingsListener(Bindings owner) {
+		self.owner = owner;
+	}
+
+	@noThrow public bool hearOfWrite(i64 state) {
+		return self.owner?.hearOfWrite(state) == true;
+	}
+}
+
 /// Functions that show states, such as the views of a window. A write marks those that read the state, and `runChanged`
 /// runs each of them once, the oldest first. So one that ends others, because it shows less now, comes before them.
 /// One that throws runs again together with the next change of any state.
@@ -81,15 +94,41 @@ public class Bindings {
 	/// Every write until this one has marked its readers.
 	i64 upTo = 0;
 	bool isRunning = false;
+	@weak IWriteWatcher? watcher = null;
+	private BindingsListener? listener = null;
+	/// Whether `watcher` has heard of a write since the last look for changes.
+	private bool isTold = false;
 
 	/// Without any function yet.
 	public Bindings() {}
 
-	/// Tells `watcher`, as long as it exists, of the first write of any state after some `Bindings` has looked for changes. So a
-	/// window that rests asks for a frame. It can't write a state itself.
-	public static void watchWrites(IWriteWatcher watcher) {
-		Pool.receivers().addWatcher(watcher);
+	/// Tells `watcher`, as long as it exists, when a function here has something new to show: at the first write of a state that one
+	/// has read, after the last look for changes. So a window that rests asks for a frame, and one that shows none of the states
+	/// that change goes on resting. It can't write a state itself. A second watcher takes the place of the first.
+	public void watchWrites(IWriteWatcher watcher) {
+		if (self.listener == null) {
+			BindingsListener listener = BindingsListener(self);
+			self.listener = listener;
+			Pool.receivers().addListener(listener);
+		}
+		self.watcher = watcher;
+		self.isTold = false;
 		Writes.isWatched = true;
+	}
+
+	/// Tells the watcher if somebody here has read `state`. Returns whether it wants to hear of the next write too.
+	@noThrow bool hearOfWrite(i64 state) {
+		if (self.isTold || self.watcher == null) {
+			return false;
+		}
+		try {
+			if (!self.readers.has(state) && !self.readers.has(ANY_STATE) && self.failed.isEmpty) {
+				return true;
+			}
+		} catch (IError ignored) {}
+		self.isTold = true;
+		self.watcher?.onStateWritten();
+		return false;
 	}
 
 	/// Whether the function of a binding here has read `state`, and runs again after a write.
@@ -226,6 +265,10 @@ public class Bindings {
 		}
 		self.upTo = now;
 		Writes.looked = now;
+		if (self.watcher != null) {
+			self.isTold = false;
+			Writes.isWatched = true;
+		}
 	}
 
 	private void markReadersOf(i64 state) {
@@ -253,6 +296,8 @@ public class Bindings {
 			return;
 		}
 		self.forget(binding);
+		// A state that nobody here has read until now notes its next write again.
+		Writes.looked = Writes.count;
 		try {
 			for (i64 i = count - 1; i >= 0; i -= 1) {
 				self.addRead(binding, Reads.at(first, i));

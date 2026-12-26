@@ -169,6 +169,58 @@ void main() {
 """
 
 
+PLACES = """import Library.Core.Collections.Handle;
+import Library.Core.Reactive.{Outline, Selection, StateList};
+import Library.UI.Items.{ItemLayout, ShownItem};
+import Library.UI.Tree.Session;
+import Library.UI.View.UI;
+import Library.UI.View.View;
+
+/// What a screen reader says of the visible rows of `list`.
+string rowsOf(UISession session, View list) {
+	string said = "";
+	Handle<View> row = session.tree.firstChildOf(list.handle);
+	while (session.tree.isValid(row)) {
+		ShownItem? item = shownItemOf(session.host, row);
+		if (item != null && session.tree.isVisible(row)) {
+			string level = item.level == null ? "" : f" level {item.level}";
+			string open = item.isOpen == null ? "" : item.isOpen == true ? " open" : " closed";
+			said = f"{said}{said.isEmpty ? "" : ", "}{item.index + 1} of {item.count}{item.isSelected == true ? " selected" : ""}{level}{open}";
+		}
+		row = session.tree.nextSiblingOf(row);
+	}
+	return said;
+}
+
+void main() {
+	StateList<i64> numbers = StateList<i64>();
+	for (i64 i = 0; i < 100000; i += 1) { numbers.add(i); }
+	Selection selection = Selection();
+	// Folder 1 is in folder 0.
+	StateList<i64> folders = StateList<i64>([0, 1, 2]);
+	Outline<i64> tree = folders.outline((folder) => folder, (folder) => folder == 1 ? 0 : -1, Selection());
+	UISession session = UISession.headless(200, 200, 120.0);
+	try {
+		View list = UI.items<i64>(numbers, (number) => UI.label(f"{number.value}"), ItemLayout.Rows(50.0), selection).height(100.0);
+		View branches = UI.items<i64>(tree, (folder) => UI.branch<i64>(tree, folder, UI.label(f"{folder.value}")), ItemLayout.Rows(20.0)).height(100.0);
+		UI.window("Lists", 200, 200).body(UI.column([list, branches], 0.0)).mount(session.host);
+		session.sync();
+		Console.print(rowsOf(session, list));
+		selection.set<i64>(numbers.keyAt(1));
+		numbers.removeItem(numbers.keyAt(99999));
+		session.sync();
+		Console.print(rowsOf(session, list));
+		Console.print(rowsOf(session, branches));
+		tree.toggle(folders.keyAt(0));
+		session.sync();
+		Console.print(rowsOf(session, branches));
+		Console.print(shownItemOf(session.host, list.handle) == null);
+	} finally {
+		session.close();
+	}
+}
+"""
+
 MENU = """import Library.Commands.{Command, Commands};
 import Library.Core.Collections.Handle;
 import Library.Core.Reactive.{Selection, StateList};
@@ -270,6 +322,11 @@ class Items(test_stdlib_ui.UiProgram):
 
     def test_items_that_change_while_they_are_shown(self):
         self.assertEqual(self._run_ui_prog(INSIDE), ["176 checks, 0 wrong"])
+
+    def test_a_screen_reader_hears_which_row_it_is_of_how_many(self):
+        self.assertEqual(self._run_ui_prog(PLACES), [
+            "1 of 100000, 2 of 100000, 3 of 100000, 4 of 100000", "1 of 99999, 2 of 99999 selected, 3 of 99999, 4 of 99999",
+            "1 of 2 level 0 closed, 2 of 2 level 0", "1 of 3 level 0 open, 3 of 3 level 0, 2 of 3 level 1", "true"])
 
     def test_a_menu_selects_the_item_under_it_first(self):
         """An item that is selected already leaves the others selected too. A disabled view and one without an item have no menu."""

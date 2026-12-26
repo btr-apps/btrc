@@ -98,7 +98,7 @@ public class UIInspectNode {
 			f64 room = self.frame.width - 2.0 * textInsetOf(self.kind);
 			bool breaks = self.kind == ControlKind.Label && room > 0.0 && room < whole.width - COLUMN_EPS;
 			i64 lines = breaks ? countTextLines(self.shownText, drawnColumns(room, self.fontSize)) : whole.lines;
-			return Size(whole.width, f64(lines) * whole.lineHeight);
+			return Size(whole.width, whole.heightOf(lines));
 		}
 	}
 
