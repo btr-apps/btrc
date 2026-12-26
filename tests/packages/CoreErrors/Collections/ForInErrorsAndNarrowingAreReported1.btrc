@@ -3,7 +3,7 @@
 /// Non-iterable value, optional iterable, missing prelude, and narrowing inside loop body.
 void forInErrorsAndNarrowingAreReported1() {
 	i64 n = 5;
-	for x in n { // 11: error E0103: expected an object, found i64
+	for x in n { // 11: error E0103: expected IIterable<T>, found i64
 		Console.print(x);
 	}
 }
@@ -47,7 +47,7 @@ void mapLiteralAndMapLoopErrorsAreReported5() {
 
 void mapLiteralAndMapLoopErrorsAreReported8() {
 	i64 n = 5;
-	for k, v in n { // 14: error E0103: expected an object, found i64
+	for k, v in n { // 14: error E0103: expected Map<K, V>, found i64
 	}
 }
 

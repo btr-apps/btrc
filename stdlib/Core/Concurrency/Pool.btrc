@@ -137,9 +137,10 @@ class PoolLoop {
 /// Starts a thread that helps the pool from the seat `number`, and returns whether it could.
 @blocking(spawn) @allocates @send bool startThread(Pool pool, i64 number) {
 	Ending ending = Ending();
-	return Thread.start(() => {
+	pool.keep(number, ending);
+	return ending.start(() => {
 		pool.help(number);
-	}, ending, ending.isOver);
+	});
 }
 
 /// What all threads of the pool share: how many of its own threads were started, how many of them sleep, and whether one
@@ -166,6 +167,7 @@ class Pool {
 	/// How many loops run inside each other at each seat. Only the thread that has the seat uses its number.
 	private Storage<i64> levels;
 	private Storage<PoolLoop> loops;
+	private Storage<Ending> endings;
 	private Storage<AtomicCell<i64>> shared = LineCells.room(4);
 	private AtomicCell<i32> bell = @cell(i32(0));
 	/// How many of the pool's own threads don't sleep on `bell`. Only those can have something of the program.
@@ -201,6 +203,7 @@ class Pool {
 		self.levels = Storage.zeroed<i64>(seats);
 		self.busyWith = Storage.zeroed<i64>(seats);
 		self.loops = Storage.withRoom<PoolLoop>(seats * LOOP_LEVELS);
+		self.endings = Storage.withRoom<Ending>(processors);
 		for (i64 i = 0; i < seats * LOOP_LEVELS; i += 1) {
 			Memory.put(self.loops, self.loops.start, i, PoolLoop());
 			self.loops.count = i + 1;
@@ -434,6 +437,11 @@ class Pool {
 			Memory.atomicFetchAdd(self.awake, -1, i32(MemoryOrder.SequentiallyConsistent));
 		}
 		return isStarted;
+	}
+
+	/// Keeps what says whether the thread number `number` has ended. No thread of the pool ever does, and the pool never ends.
+	@inline @noThrow @realtime @send void keep(i64 number, Ending ending) {
+		Memory.put(self.endings, self.endings.start, number, ending);
 	}
 
 	/// What a thread of the pool does as long as the program runs.

@@ -123,6 +123,7 @@ class LineWriter {
 	private AtomicCell<i32> emptied = @cell(i32(0));
 	private const u64 window = Thread.current();
 	private AtomicCell<u64> thread = @cell(u64(0));
+	private const Ending ending = Ending();
 
 	/// How many buffers the thread has written.
 	private i64 turns = 0;
@@ -158,10 +159,9 @@ class LineWriter {
 			return false;
 		}
 		LineWriter writer = LineWriter();
-		Ending ending = Ending();
-		if (!Thread.start(() => {
+		if (!writer.ending.start(() => {
 			writer.run();
-		}, ending, ending.isOver)) {
+		})) {
 			return false;
 		}
 		LineTaker take = (Address<u8> start, i64 length, bool toError) => {

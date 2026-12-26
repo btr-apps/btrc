@@ -14,6 +14,7 @@ import sys
 import unittest
 from pathlib import Path
 
+from patience import connection_of
 from test_net_limits import KILL_AFTER, LimitsTestCase
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -389,11 +390,10 @@ class TestSockets(LimitsTestCase):
     def start(self, step: str) -> tuple[subprocess.Popen[str], int]:
         """A running program, and the port that it says it listens on."""
         with socket.create_server(("127.0.0.1", 0)) as listener:
-            listener.settimeout(KILL_AFTER)
             process = subprocess.Popen([self.program, step, str(listener.getsockname()[1])], stdout=subprocess.PIPE, text=True)
             self.addCleanup(process.communicate)
             self.addCleanup(process.kill)
-            with listener.accept()[0] as told:
+            with connection_of(process, listener, KILL_AFTER) as told:
                 return process, int(told.makefile().read())
 
     def test_an_address_keeps_its_interface(self) -> None:
