@@ -369,6 +369,19 @@ bool isSmallD3D12Texture(GPUTextureDesc desc) {
 	return (i64(desc.width) + wide - 1) / wide * ((i64(desc.height) + high - 1) / high) <= 16;
 }
 
+/// What passes clear a texture to most of the time.
+D3D12_CLEAR_VALUE d3d12ClearValue(GPUTextureDesc desc) {
+	D3D12_CLEAR_VALUE clear = D3D12_CLEAR_VALUE();
+	clear.Format = dxgiFormat(desc.format);
+	if (isDepth(desc.format)) {
+		clear.DepthStencil = D3D12_DEPTH_STENCIL_VALUE(desc.clearDepth, desc.clearStencil);
+	} else {
+		f32x4 color = d3d12ClearColor(desc.clearColor, desc.format);
+		clear.Color = [color.x, color.y, color.z, color.w];
+	}
+	return clear;
+}
+
 /// Creates a texture in GPU memory.
 D3D12TextureEntry createD3D12Texture(D3D12Memory memory, D3D12CPUHeaps heaps, GPUTextureDesc desc, Vector<MipLevelLayout> mips) {
 	ID3D12Device dev = memory.device;
@@ -385,7 +398,7 @@ D3D12TextureEntry createD3D12Texture(D3D12Memory memory, D3D12CPUHeaps heaps, GP
 	i32 flags = toD3D12ResourceFlags(desc.usage, desc.format, desc.sampleCount);
 	rd.Flags = flags;
 	bool target = (flags & (D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL)) != 0;
-	D3D12Placed placed = memory.makeTexture(rd, isSmallD3D12Texture(desc), target);
+	D3D12Placed placed = memory.makeTexture(rd, isSmallD3D12Texture(desc), target ? d3d12ClearValue(desc) : null);
 	ID3D12Resource made = requireD3D12Resource(placed);
 	D3D12TextureEntry entry = D3D12TextureEntry(made, placed, desc, mips);
 	try {
