@@ -25,7 +25,7 @@ const i64 LINES_OF_PART = 4;
 /// The parts of all controls of a window. The backend says what has changed, and `refresh` brings the rows up to date once in each frame.
 /// Only what has changed is asked, measured and written.
 class DrawnControls {
-	const DrawList rows = DrawList(DrawListSize(instances = MOST_INSTANCES, parts = MOST_PARTS, groups = MOST_GROUPS, looks = MOST_LOOKS, shapes = MOST_SHAPES));
+	const DrawList rows;
 	private Appearance appearance;
 	private const PartRows parts;
 	private const RowPool partPool = RowPool(MOST_PARTS);
@@ -33,7 +33,7 @@ class DrawnControls {
 	private const RowPool groupPool = RowPool(MOST_GROUPS, reserved = 1 + 2 * MOST_SURFACES);
 	private const RowPool instancePool = RowPool(MOST_INSTANCES);
 	private const TextSetter setter;
-	private const DrawnSurfaces surfaces = DrawnSurfaces(1);
+	private const DrawnSurfaces surfaces;
 	private const DrawnThumbs thumbs = DrawnThumbs();
 	/// While the order is written, the views whose thumb is still to come, from the outermost on.
 	private const Vector<i64> openViews = [];
@@ -64,7 +64,11 @@ class DrawnControls {
 	DrawnControls(Appearance appearance, TextSetter setter) {
 		self.appearance = appearance;
 		self.setter = setter;
-		self.parts = PartRows(self.rows, self.surfaces, appearance);
+		DrawList rows = DrawList(DrawListSize(instances = MOST_INSTANCES, parts = MOST_PARTS, groups = MOST_GROUPS, looks = MOST_LOOKS, shapes = MOST_SHAPES));
+		DrawnSurfaces surfaces = DrawnSurfaces(1);
+		self.rows = rows;
+		self.surfaces = surfaces;
+		self.parts = PartRows(rows, surfaces, appearance);
 	}
 
 	/// Takes another theme, or the same one for a person who has chosen something else. Everything is there at once.

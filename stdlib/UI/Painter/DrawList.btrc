@@ -75,8 +75,9 @@ public class DrawList {
 
 	public DrawList(DrawListSize size = DrawListSize()) {
 		self.size = size;
-		self.pictures = PictureTexture(size.pictureLayers);
-		self.glyphs = GlyphTexture(size.glyphLayers, self.pictures, size.letterLayers);
+		PictureTexture pictures = PictureTexture(size.pictureLayers);
+		self.pictures = pictures;
+		self.glyphs = GlyphTexture(size.glyphLayers, pictures, size.letterLayers);
 		self.instances = MemoryRange.allocate<Instance>(size.instances);
 		self.parts = MemoryRange.allocate<DrawnPart>(size.parts);
 		self.groups = MemoryRange.allocate<DrawnGroup>(size.groups);

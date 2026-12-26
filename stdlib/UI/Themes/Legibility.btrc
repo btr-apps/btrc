@@ -114,7 +114,7 @@ public class Legibility {
 			part.isBusy = true;
 			for ink in [Ink.TextPrimary, Ink.TextSecondary] {
 				Vector<Color> colors = [];
-				for beat in [0, 1] {
+				for (i32 beat = 0; beat < 2; beat += 1) {
 					part.beat = beat;
 					Look look = shown.busyWords(part.ink(ink), part);
 					colors.extend([faded(look.text.from, look.opacity), faded(look.text.to, look.opacity)]);
