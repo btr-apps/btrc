@@ -10,6 +10,7 @@ import glob
 import hashlib
 import hmac
 import os
+import re
 import shutil
 import struct
 import subprocess
@@ -178,7 +179,7 @@ def _generate_x509_pki(ossl: str, d: Path) -> dict[str, Path]:
     nc_mix_dot = d / "nc_mix_dot.pem"
     sign(leaf_ec_csr, nc_mixed_ca, nc_mixed_k, wext("nc_mix_dot", "basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\nsubjectAltName=DNS:secret.mit.edu.\n"), nc_mix_dot)
     nc_mix_email = d / "nc_mix_email.pem"
-    sign(leaf_ec_csr, nc_mixed_ca, nc_mixed_k, wext("nc_mix_email", "basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\nsubjectAltName=DNS:www.mit.edu,email:a@mit.edu\n"), nc_mix_email)
+    sign(leaf_ec_csr, nc_mixed_ca, nc_mixed_k, wext("nc_mix_email", "basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\nsubjectAltName=DNS:www.mit.edu,email:a@example.org\n"), nc_mix_email)
 
     # 9c. Non-DNS SAN leaf (must NOT fall back to CN), Canonical DN delimiter-collision pair, and SHA-1 self-signed root + peer
     email_only_leaf = d / "email_only.pem"
@@ -366,12 +367,12 @@ void main() {
 
 	// 4. Generalized RSA-PSS & RSA-PKCS1 SHA-384/SHA-512 sign & verify + RSAPrivateKey.fromCRT bogus dP/dQ rejection
 	string rsaPem = File.readText(Runtime.arg(1));
-	X509PrivateKey rsaPriv = X509PrivateKey.parsePEM(rsaPem);
+	X509PrivateKey rsaPriv = X509PrivateKey.parsePEM(rsaPem.toBytes());
 	MemoryRange<u8> msg = "rsa-sha384-sha512-msg".toBytes();
 	MemoryRange<u8> pss384 = rsaPriv.sign(X509SignatureAlgorithm.RsaPssSha384, msg);
 	MemoryRange<u8> pss512 = rsaPriv.sign(X509SignatureAlgorithm.RsaPssSha512, msg);
 	MemoryRange<u8> pkcs384 = rsaPriv.sign(X509SignatureAlgorithm.RsaPkcs1Sha384, msg);
-	X509PrivateKey p384Priv = X509PrivateKey.parsePEM(File.readText(Runtime.arg(2)));
+	X509PrivateKey p384Priv = X509PrivateKey.parsePEM(File.readBytes(Runtime.arg(2)));
 	MemoryRange<u8> p384DerSig = p384Priv.sign(X509SignatureAlgorithm.EcdsaSha384, msg);
 	Vector<PEMBlock> rsaBlks = ASN1.decodePEMBlocks(rsaPem);
 	Vector<ASN1Element> pkcs8Parts = ASN1.parseExact(rsaBlks[0].der).children();
@@ -801,13 +802,66 @@ void main() {
 			Console.print(text);
 		}
 	}
-	for tag in certificate.sanOtherTags {
+	for tag in certificate.sanTags {
 		Console.print(tag);
 	}
 }
 """, args=[str(names / "cert.pem")])
-        # A constraint on mail addresses, URIs or registered numbers still refuses the certificate.
-        self.assertEqual(lines, ["localhost", "one@example.com", "two@example.com", "spiffe://example.com/server", "129", "134", "136"])
+        self.assertEqual(lines, ["localhost", "one@example.com", "two@example.com", "spiffe://example.com/server", "129", "134", "130", "136"])
+
+    def test_what_was_checked_keeps_bytes_of_its_own(self) -> None:
+        """Nobody changes a certificate, an identity or a key by using the memory again that they were read from."""
+        own = Path(self._tmp.name) / "own"
+        own.mkdir()
+        _run_ossl(_find_openssl3(), own, "req", "-x509", "-newkey", "ed25519", "-nodes", "-keyout", "key.pem", "-out", "cert.pem", "-subj", "/CN=own")
+        lines = self._run(["Library.Core", "Library.Crypto", "Library.System"], """import Library.Core.Bytes.Hex;
+import Library.Core.Memory.Runtime;
+import Library.Crypto.{ASN1, X509Certificate, X509Identity, X509Key};
+import Library.System.File;
+
+/// Uses the memory again that something was read from, and says whether that has changed the key or the signature.
+bool isWhole(MemoryRange<u8> read, X509Certificate certificate, X509PrivateKey key) {
+	string signature = Hex.encode(certificate.signatureBytes);
+	read.fill(0x41);
+	bool counts = certificate.publicKey.verifySignature(certificate.signatureAlgorithm, certificate.tbsRaw, certificate.signatureBytes);
+	return key.belongsTo(certificate.publicKey) && Hex.encode(certificate.signatureBytes) == signature && counts;
+}
+
+void main() {
+	const MemoryRange<u8> der = ASN1.decodePEMBlocks(File.readText(Runtime.arg(1)))[0].der;
+	MemoryRange<u8> text = File.readBytes(Runtime.arg(2));
+	X509PrivateKey key = X509PrivateKey.parsePEM(text);
+	text.wipe();
+	MemoryRange<u8> read = der.clone();
+	Console.print(f"parseDER: {isWhole(read, X509Certificate.parseDER(read), key)}");
+	read = der.clone();
+	Console.print(f"parseTrustedDER: {isWhole(read, X509Certificate.parseTrustedDER(read), key)}");
+	read = der.clone();
+	Vector<const MemoryRange<u8>> chain = [read];
+	X509Identity identity = X509Identity(chain, key);
+	chain.clear();
+	read.fill(0x41);
+	Console.print(f"X509Identity: {isWhole(read, X509Certificate.parseDER(identity.chainDER[0]), key)}");
+}
+""", args=[str(own / "cert.pem"), str(own / "key.pem")])
+        self.assertEqual(lines, ["parseDER: true", "parseTrustedDER: true", "X509Identity: true"])
+
+    def test_nobody_changes_what_was_checked(self) -> None:
+        """A certificate, an identity and a key belong to whoever has them, but a name that is added afterwards was never checked."""
+        for change, said in (("key.n.wipe();", "'wipe' isn't exported"), ("certificate.isCA = true;", "'isCA' is private"),
+                             ('certificate.sanDNSNames[0] = "other.test";', "a 'const MemoryRange<string>' refuses that"),
+                             ('certificate.sanDNSNames.push("other.test");', "no member 'push'"),
+                             ("certificate.sanDNSNames = Vector<string>().memoryRange();", "'sanDNSNames' is private"),
+                             ("identity.chainDER[0] = certificate.rawDER;", "a 'const MemoryRange<const MemoryRange<u8>>' refuses that")):
+            with self.subTest(change=change), self.assertRaisesRegex(AssertionError, f"Main.btrc:4:.*{re.escape(said)}"):
+                self._run(["Library.Core", "Library.Crypto"], f"""import Library.Crypto.{{RSA, X509Certificate, X509Identity}};
+
+void change(RSAPublicKey key, X509Certificate certificate, X509Identity identity) {{
+	{change}
+}}
+
+void main() {{}}
+""")
 
 
 if __name__ == "__main__":

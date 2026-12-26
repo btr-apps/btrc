@@ -22,10 +22,10 @@ from test_net_limits import KILL_AFTER, LimitsTestCase
 from test_stdlib_tls import _find_openssl3, _generate_tls_pki, _run_ossl
 
 PROGRAM = """import Library.Net.{HTTP, HTTPRoutes, HTTPServer, HTTPService, SocketAddr, TLSConfig, WebSocket};
-import Library.System.{File, Terminal};
+import Library.System.Terminal;
 
 TLSServerConfig settings(string certificate, string key) {
-	return TLSServerConfig.fromPEM(File.readText(certificate), File.readText(key));
+	return TLSServerConfig.fromPEMFiles(certificate, key);
 }
 
 void main(Vector<string> args) {

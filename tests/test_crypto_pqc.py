@@ -308,7 +308,7 @@ void main() {
 		return;
 	}
 	if (mode == "server_default" || mode == "server_pq_only") {
-		TLSServerConfig cfg = TLSServerConfig.fromPEM(File.readText(Runtime.arg(2)), File.readText(Runtime.arg(3)));
+		TLSServerConfig cfg = TLSServerConfig.fromPEMFiles(Runtime.arg(2), Runtime.arg(3));
 		if (mode == "server_pq_only") {
 			cfg.supportedGroups = [TLSNamedGroup.X25519MLKEM768];
 		}

@@ -1,0 +1,5 @@
+//! Moved from test_inheritance.Inheritance.
+
+void aWrongOverrideIsReported16() {
+	Console.print(super.seconds()); // 16: error E0101: 'super.' is for a function that is called on an object
+}

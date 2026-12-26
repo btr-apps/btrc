@@ -1,0 +1,31 @@
+//! Moved from test_tuples.Tuples.
+
+import Library.Testing.Test;
+
+(i64, string) parseHeader() {
+	return (7, "riff");
+}
+
+(i64, string, bool) describe() {
+	return (42, "ok", true);
+}
+
+(i8, string, bool, i64) quad() {
+	return (3, "four", false, 99);
+}
+
+@test void returningAndDestructuringTuples() {
+	Test.prints(["7", "riff", "42", "ok", "true", "3", "four", "false", "99"]);
+	var (version, kind) = parseHeader();
+	Console.print(version);
+	Console.print(kind);
+	var (code, label, ready) = describe();
+	Console.print(code);
+	Console.print(label);
+	Console.print(ready);
+	var (a, b, c, d) = quad();
+	Console.print(a);
+	Console.print(b);
+	Console.print(c);
+	Console.print(d);
+}

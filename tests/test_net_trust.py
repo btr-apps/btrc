@@ -23,10 +23,51 @@ from test_stdlib_tls import _find_openssl3
 
 ROOT = Path(__file__).resolve().parents[1]
 STATUS = re.search(r"enum X509VerifyStatus : u8 \{ (.*?) \}", (ROOT / "stdlib/Crypto/X509Chain.btrc").read_text())[1].split(", ")
+# What an authority may issue for, then names that this allows, names that it doesn't, and names that only this library refuses and OpenSSL lets
+# through. The rules are those of RFC 5280, section 4.2.1.10, and for "text", a mail address that isn't ASCII, those of RFC 9598.
+NAME_CONSTRAINTS = (
+    (("mail example.com",),
+     ("mail a@example.com", "mail A@EXAMPLE.com", "URI https://example.org/", "DNS example.org", "subject", "text \u00fc@example.com"),
+     ("mail a@sub.example.com", "mail a@badexample.com", "mail a@example.com.example.org", "mail example.com", "mail ", "other subject", "text \u00fc@example.org"),
+     ("mail @example.com", 'mail "a"@example.com')),
+    (("mail .example.com",), ("mail a@sub.example.com", "mail a@b.c.example.com"), ("mail a@example.com", "mail a@subexample.com"), ()),
+    (("mail root@example.com",), ("mail root@example.com", "mail root@EXAMPLE.COM"), ("mail Root@example.com", "mail toor@example.com", "mail root@sub.example.com"), ()),
+    (("not mail example.com",), ("mail a@sub.example.com", "mail a@example.org", "other subject", "DNS example.com"), ("mail a@example.com", "subject", "text \u00fc@example.com"),
+     ("mail a@example.com.", 'mail "a"@example.org', "mail a@[192.0.2.1]")),
+    (("not mail ",), ("DNS example.com", "URI https://example.com/"), (), ("mail a@example.com", "subject")),
+    (("mail example.com", "mail .example.com", "not mail root@example.com"), ("mail a@example.com", "mail root@sub.example.com"), ("mail root@example.com", "mail a@example.org"),
+     ("mail  root@example.com",)),
+    (("URI example.com",),
+     ("URI https://example.com/", "URI https://example.com", "URI HTTPS://EXAMPLE.com:8443/a?b#c", "URI spiffe://example.com/server", "URI https://example.com?a", "mail a@example.org"),
+     ("URI https://sub.example.com/", "URI https://badexample.com/", "URI https://example.com:80@example.org/", "URI https://example.org/example.com",
+      "URI https://example.org?//example.com", "URI https://192.0.2.1/", "URI https://[2001:db8::1]/", "URI https:///example.com", "URI mailto:a@example.com", "URI //example.com/", "URI example.com", "URI "),
+     ("URI https://a@example.com/",)),
+    (("URI .example.com",), ("URI https://a.example.com/", "URI https://a.b.example.com:1/"), ("URI https://example.com/", "URI https://aexample.com/"), ()),
+    (("not URI example.com",), ("URI https://sub.example.com/", "URI https://example.org/"), ("URI https://example.com/", "URI urn:example"), ("URI https://example.com./", "URI https://192.0.2.1/")),
+    (("not URI ",), ("DNS example.com", "mail a@example.com"), (), ("URI https://example.com/",)),
+    # A constraint that is no name can't be judged, so a name of that kind is refused.
+    (("not mail exa mple.com",), ("DNS example.com",), (), ("mail a@example.com", "subject")),
+    (("not URI https://example.com/",), ("DNS example.com",), (), ("URI https://example.org/",)),
+)
+
+
+def der(tag: int, *parts: bytes) -> bytes:
+    content = b"".join(parts)
+    return bytes([tag, *([0x81] if len(content) > 127 else []), len(content)]) + content
+
+
+def der_name(words: str) -> bytes:
+    """The `GeneralName` that `words` say: its kind and its text."""
+    kind, text = words.split(" ", 1)
+    if kind == "text":  # an otherName of the type SmtpUTF8Mailbox
+        return der(0xA0, der(0x06, bytes.fromhex("2b06010505070809")), der(0xA0, der(0x0C, text.encode())))
+    return der({"mail": 0x81, "DNS": 0x82, "URI": 0x86}[kind], text.encode())
+
+
 PROGRAM = """import Library.Core.Concurrency.Task;
 import Library.Core.Memory.Runtime;
-import Library.Crypto.{ASN1, X509Certificate, X509Chain, X509Identity};
-import Library.Net.{TLSKeySchedule, TrustStore};
+import Library.Crypto.{ASN1, X509Certificate, X509Chain};
+import Library.Net.{TLSConfig, TLSKeySchedule, TrustStore};
 import Library.Core.Time.Clock;
 import Library.System.File;
 
@@ -142,7 +183,7 @@ void main() {
 				Console.print(allocations(TrustStore.fromPEMFile(path), arguments[0]));
 			}
 		} else if (what == "identity") {
-			X509Identity.fromPEM(File.readText(arguments[0]), File.readText(arguments[1]));
+			TLSConfig.readIdentity(arguments[0], arguments[1]);
 			Console.print("belong together");
 		} else if (what == "load") {
 			TrustStore store = arguments.isEmpty ? TrustStore.system() : TrustStore.fromPEMFile(arguments[0]);
@@ -409,11 +450,22 @@ class TestTrust(LimitsTestCase):
         self.made.make("narrow", "wide_ca", LEAF)
         self.assertEqual((self.refused("wide", "wide_ca")[0], self.refused("narrow", "wide_ca")[0]), ("NameConstraintsViolation", "Valid"))
 
-    def test_a_constraint_on_mail_addresses_covers_the_subjects(self) -> None:
-        self.made.make("mail_ca", "root", CA + "nameConstraints=critical,permitted;email:example.org\n")
-        self.made.make("mail", "mail_ca", LEAF, subject="/CN=mail/emailAddress=someone@example.com")
-        self.made.make("no_mail", "mail_ca", LEAF)
-        self.assertEqual((self.refused("mail", "mail_ca")[0], self.refused("no_mail", "mail_ca")[0]), ("NameConstraintsViolation", "Valid"))
+    def test_constraints_on_mail_addresses_and_uris(self) -> None:
+        subject = {"subject": "someone@example.com", "other subject": "someone@example.org"}
+        for at, (constraints, allowed, refused, refused_here) in enumerate(NAME_CONSTRAINTS):
+            lists = b"".join(der(tag, *(der(0x30, der_name(each.removeprefix("not "))) for each in constraints if each.startswith("not ") == (tag == 0xA1)))
+                             for tag in (0xA0, 0xA1) if any(each.startswith("not ") == (tag == 0xA1) for each in constraints))
+            self.made.make(f"names{at}", "root", f"{CA}nameConstraints=critical,DER:{der(0x30, lists).hex(':')}\n")
+            for number, name in enumerate((*allowed, *refused, *refused_here)):
+                leaf, mail = f"names{at}_{number}", subject.get(name)
+                names = der(0x30, der_name("DNS localhost"), b"" if mail else der_name(name))
+                self.made.make(leaf, f"names{at}", LEAF.replace("DNS:localhost", f"DER:{names.hex(':')}"), subject=f"/CN={leaf}/emailAddress={mail}" if mail else "")
+                ours = self.refused(leaf, f"names{at}")
+                theirs = subprocess.run([self.made.openssl, "verify", "-CAfile", "root.pem", "-untrusted", f"names{at}.pem", f"{leaf}.pem"],
+                                        cwd=self.made.folder, capture_output=True, text=True, timeout=60, check=False)
+                with self.subTest(constraints=constraints, name=name):
+                    self.assertEqual(ours[0], "Valid" if name in allowed else "NameConstraintsViolation", ours)
+                    self.assertEqual(theirs.returncode == 0, name not in refused, theirs.stderr)
 
     def test_a_key_has_to_belong_to_its_certificate(self) -> None:
         folder = self.made.folder
