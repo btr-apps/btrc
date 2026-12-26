@@ -816,3 +816,17 @@ on = ["linux-arm64-glibc"]
 tests = [
 	"tests.test_system_process.TestSystemProcess.test_a_script_that_does_not_name_its_program",
 ]
+
+[[cannot]]
+why = "the program of the test itself uses functions of POSIX, which Windows doesn't have"
+on = ["windows"]
+tests = [
+	"tests.test_stdlib_system_net.TestLibrarySystem.test_tables_error_path_and_env_clock",
+]
+
+[[cannot]]
+why = "a program for Windows has no names of functions in it: they are in a .pdb beside it, and the test looks for its own `main`"
+on = ["windows"]
+tests = [
+	"tests.test_stdlib_system_net.TestLibrarySystem.test_binary_symbols_elf64_macho64_pecoff_and_self_exe",
+]
