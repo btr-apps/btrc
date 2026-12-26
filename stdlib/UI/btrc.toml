@@ -1269,6 +1269,7 @@ symbols = [
 	"Microsoft.UI.Xaml.Controls.MenuFlyoutSubItem.Items",
 	"Microsoft.UI.Windowing.AppWindow.Changed",
 	"Microsoft.UI.Windowing.AppWindowTitleBar.IconShowOptions",
+]
 
 [[native.libraries]]
 os = ["windows"]

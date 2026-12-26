@@ -13,11 +13,11 @@ syntax include_system;
 @syntax("#include \"{name}\"")
 syntax include_own;
 
-// What the compiler gets beside the file, and what the preprocessor gets too. Qt marks its signals with a macro that a tool may define. The
-// others say that this is the library itself: a function that has moved into the headers is still in the library then, for older programs.
-@syntax("-std=c++17", "-fPIC", "-O0", "-w")
+// What the compiler gets beside the file, and after it what only the preprocessor gets. The names say that this is the library itself: a function
+// that has moved into the headers is still in the library then, for older programs. Qt marks its signals with a macro that a tool may define.
+@syntax("-std=c++17", "-fPIC", "-O0", "-w", "-DQT_BUILD_CORE_LIB", "-DQT_BUILD_GUI_LIB", "-DQT_BUILD_WIDGETS_LIB")
 syntax cxx_flags;
-@syntax("-DQT_ANNOTATE_ACCESS_SPECIFIER(x)=x", "-DQT_BUILD_CORE_LIB", "-DQT_BUILD_GUI_LIB", "-DQT_BUILD_WIDGETS_LIB")
+@syntax("-DQT_ANNOTATE_ACCESS_SPECIFIER(x)=x")
 syntax cxx_marks;
 
 // How the names of the folders with its headers begin, where a system has them among its own.
