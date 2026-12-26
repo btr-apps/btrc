@@ -32,7 +32,7 @@ from .build import (ENGINE, ROOT, Damaged, Inputs, Result, Step, joined, kept, p
                     stdlib_files)
 from .queries import FIRST, Engine, Peek, Untracked, as_rules
 from .scheduler import STAGES, Again, Job, Pool
-from .store import Store, bring, digest, key, write
+from .store import Store, bring, digest, key, read_settled, settled, write
 
 NATIVE = (  # in bind_gen.py and libraries.py
     "bindings", "bind entry", "link flags", "manifest", "libraries", "linked", "c source", "exports", "header",
@@ -182,18 +182,18 @@ class Run:
     def stamp(self, paths: list[str], canonicalize: set[str] = frozenset()) -> None:
         """Hashes the files whose stat changed since the last build, and reuses the hashes of the rest."""
         for path in paths:
+            old = self.record["inputs"].get(path)
             if (path in self.digests and (path not in canonicalize or path in self.canon)
-                    or (stamp := stamp_of(path)) is None):
+                    or (stamp := settled(path, old)) is None):
                 continue
             want_canon = path in canonicalize
-            old = self.record["inputs"].get(path)
             if (old is not None and old[:3] == stamp and stamp[1] < self.record["saved"]
                     and (not want_canon or len(old) >= 5)):
                 self.stamps[path] = old
             else:
-                raw_d = self.load(path)
-                self.stamps[path] = stamp + ([raw_d, digest(reader.canonical(self.loaded[path]))] if want_canon
-                                             else [raw_d])
+                self.stamps[path] = read_settled(path, stamp, old, self.load)
+                if want_canon:
+                    self.stamps[path].append(digest(reader.canonical(self.loaded[path])))
             self.digests[path] = self.stamps[path][3]
             if want_canon:
                 self.canon[path] = self.stamps[path][4]
