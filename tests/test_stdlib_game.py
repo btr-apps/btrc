@@ -1,4 +1,4 @@
-"""Game programs for clocks, collisions, cameras, scenes, tilemaps, input and rendering.
+"""Library.Game for every system: what it draws and computes is tested in tests/packages/Game.
 
 From the repository root:
     nix develop -c env PYTHONPATH=engine/python:tests python3 -B -m unittest tests/test_limits.py tests/test_stdlib_game.py
@@ -16,25 +16,6 @@ sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 import real_headers  # noqa: E402
 from btrc.build import build  # noqa: E402
-from manifests import manifest  # noqa: E402
-from test_build import run_program  # noqa: E402
-
-
-def _run_game_prog(code: str, extra_deps: tuple[str, ...] = ()) -> list[str]:
-    with tempfile.TemporaryDirectory(prefix="btrc-game-std-") as raw:
-        root = Path(raw)
-        pkg = root / "GameTestApp"
-        pkg.mkdir()
-        deps = ("Library.Core", "Library.System", "Library.Geometry", "Library.GPU", "Library.Hardware", "Library.Game")
-        (pkg / "btrc.toml").write_text(manifest("GameTestApp", *deps, *extra_deps))
-        (pkg / "Main.btrc").write_text(code)
-        res = build(pkg, root / "store", jobs=2)
-        if res.diagnostics:
-            raise AssertionError("\n".join(res.diagnostics))
-        proc = run_program(res.executable)
-        if proc.returncode != 0:
-            raise AssertionError(f"exit={proc.returncode}\nstdout:\n{proc.stdout}\nstderr:\n{proc.stderr}")
-        return proc.stdout.splitlines()
 
 
 class TestStdlibGame(unittest.TestCase):
