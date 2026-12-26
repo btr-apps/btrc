@@ -48,10 +48,13 @@
 //! `requestAnimationFrame`, `GdkFrameClock`, or the wait of the compositor on Windows. It goes on while the system has a loop
 //! of its own, as for an open menu or the edge of a window that is dragged.
 //!
-//! **Display.** `session.followWindow(size, hertz, scale, safeArea)` says all four at once whenever one may be another: the window is
-//! resized, is on another display, the settings are others, or a keyboard covers a part. Null for the rate and the scale of a window
-//! that is on no display. `safeArea` is the room that the bars of the system and the keyboard cover while nothing is scrolled, so it stays
-//! the same while the large title of a phone shrinks. A window without a title bar still has the room of the status bar in it. A view that scrolls and touches that room goes on under it up to the edge of the window,
+//! **Display.** `session.followWindow(size, hertz, scale, safeArea, titleRoom)` says all five at once whenever one may be another: the window
+//! is resized, is on another display, the settings are others, or a keyboard covers a part. Null for the rate and the scale of a window
+//! that is on no display. `safeArea` is what the system covers: its bars, the notch and the keyboard. `titleRoom` is the height of the
+//! title's bar below the system's at the top while nothing is scrolled, so it stays the same while the large title of a phone shrinks. It's 0
+//! without a title bar, and on a desktop. The content keeps off both. A dialog, a sheet and a question keep off the safe area only, so they
+//! lie over the title and in the middle between the bars of the system. A view that scrolls and touches that room goes on under it up to the
+//! edge of the window,
 //! and `coveredOf(tree, node)` says how much of it is covered at each end. `contentSizeOf` has both, so a backend that scrolls that far shows
 //! all of it: at place 0 the content begins below the bar. One whose system leaves the room by itself takes `coveredOf` off its
 //! size and its places. When the room changes, `updateProps` comes with `PROP_BIT_LAYOUT`.
@@ -74,8 +77,8 @@
 //!   takes the place of the system's in both, with the system's size and weight for what the text is for. When the system hasn't got it, the
 //!   text has the system's font. With `hasEqualDigits` the digits are equally wide, for which each system has a feature of the font
 //!   (`tnum`), also in a family of the app's own. Whoever measures a text measures it with those.
-//! - The title of a window: a phone shows it in the bar of the system, as `titleBarOf(tree, root)` says, and that bar is a part of the safe
-//!   area. A desktop has it in the frame of the window. `titleOf(root)` gives the text, and `PROP_BIT_TITLE` says that one of them has changed.
+//! - The title of a window: a phone shows it in the bar of the system, as `titleBarOf(tree, root)` says, and the height of that bar is the
+//!   `titleRoom` of `followWindow`. A desktop has it in the frame of the window. `titleOf(root)` gives the text, and `PROP_BIT_TITLE` says that one of them has changed.
 //! - Lines of a text: `textAlignOf(tree, node)` says where they lie in a label or a field, by start and end, which change sides in a language that is
 //!   read from the right. Null leaves it to the system. `PROP_BIT_TEXT_ALIGN` comes with each new field, since one in a form has it from its row, and
 //!   whenever it changes.
