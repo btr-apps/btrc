@@ -320,7 +320,7 @@ void main() {
 """)
             with real_headers.system("windows", self) as windows:
                 compiler = native_sdks._script(folder / "cc", windows.compiler)
-                with mock.patch.dict(os.environ, {"BTRC_CC": str(compiler), "SDKROOT": str(windows.headers)}):
+                with mock.patch.dict(os.environ, {"BTRC_CC": str(compiler)}):
                     built = build(package, folder / "store", target="windows")
             self.assertEqual(built.diagnostics, [])
             done = subprocess.run([real_headers.wine(), built.executable], cwd=folder, capture_output=True, text=True, timeout=300)
