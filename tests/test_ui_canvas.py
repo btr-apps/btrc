@@ -95,6 +95,7 @@ void main() {
 # also one with ImageFit.Pixels, so of that one only the place is checked here, and not that it has hard edges on the screen.
 APPKIT = HEAD + """import Library.Testing.Measure;
 import Library.UI.Backends.{AppKitBackend, AppKitWindow};
+import Library.UI.Theme;
 
 const f64 WIDE = 96.0;
 const f64 HIGH = 64.0;
@@ -103,6 +104,15 @@ const i64 NEAR = 2;
 
 i64 apart(Color a, Color b) {
 	return Math.max(Math.max(Math.abs(i64(a.r) - i64(b.r)), Math.abs(i64(a.g) - i64(b.g))), Math.abs(i64(a.b) - i64(b.b)));
+}
+
+/// The painter's own colors for both, since AppKit has those of the system without it.
+Theme same() {
+	Theme theme = Theme();
+	for ink in [Ink.Canvas, Ink.Surface, Ink.Elevated, Ink.TextPrimary, Ink.TextSecondary, Ink.Accent, Ink.Border, Ink.Danger, Ink.Warning, Ink.Success] {
+		theme.color(ink, themeColor(ThemeMode.Light, ink), themeColor(ThemeMode.Dark, ink));
+	}
+	return theme;
 }
 
 /// Says how many pixels of AppKit's window have another color than the painter's.
@@ -161,6 +171,7 @@ void onAppKit(string name, View body, @ui Function<void(UISession)> use) {
 			UISession session = UISession.withBackend(backend, WIDE, HIGH, 120.0, backend, ThemeMode.Dark, 2.0, 128, true);
 			try {
 				backend.attachSession(session);
+				session.useTheme(same());
 				UI.window(name, WIDE, HIGH).body(body).mount(session.host);
 				session.sync();
 				use(session);
