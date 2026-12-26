@@ -1,0 +1,268 @@
+//! AndroidPainter: shows the shapes of a canvas, a picture or an icon in a view of Android.
+//!
+//! Android calls the drawing once after each change and keeps what it was told, so the GPU shows it again without a call.
+
+import Library.Geometry.{Point, Rect};
+import Library.Image.{Color, Image};
+import Library.UI.Android.RawAndroid;
+import Library.UI.Backends.{AndroidIcons, AndroidLook};
+import Library.UI.IconCatalog;
+import Library.UI.ThemeCatalog;
+import Library.UI.View.{Canvas, ImageFit};
+
+/// `PixelFormat.TRANSLUCENT`: what is behind the drawing can be seen.
+const i32 LETS_THROUGH = -3;
+/// `Bitmap.DENSITY_NONE`: a pixel is a pixel, whatever the display has.
+const i32 NO_DENSITY = 0;
+
+/// A copy of `picture`, which is `RGBA8` in sRGB, for Android, whose colors have the alpha in front.
+Bitmap bitmapOf(Image picture) {
+	i64 count = picture.width * picture.height;
+	MemoryRange<i32> colors = MemoryRange.allocate<i32>(count);
+	const MemoryRange<u8> bytes = picture.bytes;
+	i64 at = 0;
+	for (i64 y = 0; y < picture.height; y += 1) {
+		i64 from = y * picture.strideBytes;
+		for (i64 x = 0; x < picture.width; x += 1) {
+			colors[at] = i32(bytes[from + 3]) << 24 | i32(bytes[from]) << 16 | i32(bytes[from + 1]) << 8 | i32(bytes[from + 2]);
+			at += 1;
+			from += 4;
+		}
+	}
+	I32Array given = I32Array.make(count);
+	given.write(colors);
+	Bitmap made = Bitmap_createBitmap(given, i32(picture.width), i32(picture.height), always(Bitmap_Config_valueOf("ARGB_8888")));
+	Bitmap_setDensity(made, NO_DENSITY);
+	return made;
+}
+
+/// A picture of a canvas as Android has it, and whether the last drawing used it.
+class PaintedPicture {
+	const Image picture;
+	const Bitmap made;
+	bool isUsed = true;
+
+	PaintedPicture(Image picture) {
+		self.picture = picture;
+		self.made = bitmapOf(picture);
+	}
+}
+
+/// Draws in the view of a canvas or of a picture.
+class AndroidPainter {
+	private const AndroidView view;
+	private const AndroidLook look;
+	private const AndroidDrawing drawing;
+	private const Paint fill;
+	private const Paint line;
+	private const Matrix place;
+	private const Vector<PaintedPicture> pictures = [];
+	private Canvas? canvas = null;
+	private Image? image = null;
+	private ImageFit fit = ImageFit.Stretch;
+	private IconKind icon = IconKind.None;
+	private i32 iconColor = 0;
+	/// The size of the view, in points.
+	private Size size = Size();
+
+	AndroidPainter(AndroidView view, AndroidLook look) {
+		self.view = view;
+		self.look = look;
+		self.fill = TextPaint_new();
+		self.line = TextPaint_new();
+		self.place = Matrix_new();
+		AndroidDrawing drawing = AndroidDrawing((into) => {
+			try {
+				if (into != null) {
+					@weak(self)?.draw(into);
+				}
+			} catch (IError ignored) {}
+		}, (_alpha) => {}, (_filter) => {}, () => LETS_THROUGH);
+		self.drawing = drawing;
+		Paint_setAntiAlias(self.fill, true);
+		Paint_setAntiAlias(self.line, true);
+		Paint_setStyle(self.line, always(Paint_Style_valueOf("STROKE")));
+		View_setForeground(view, drawing);
+	}
+
+	/// Shows the shapes of `canvas`, as they are each time that Android draws.
+	void showCanvas(Canvas? canvas) {
+		self.canvas = canvas;
+		View_invalidate(self.view);
+	}
+
+	/// Shows `image`, or `icon` where there is none.
+	void showImage(Image? image, ImageFit fit, IconKind icon, i32 iconColor) {
+		self.image = image;
+		self.fit = fit;
+		self.icon = image == null ? icon : IconKind.None;
+		self.iconColor = iconColor;
+		View_invalidate(self.view);
+	}
+
+	void setSize(Size size) {
+		if (size != self.size) {
+			self.size = size;
+			View_invalidate(self.view);
+		}
+	}
+
+	private f32 px(f64 points) {
+		return f32(points * self.look.density);
+	}
+
+	private void draw(AndroidCanvas into) {
+		if (self.size.isEmpty) {
+			return;
+		}
+		Canvas_save(into);
+		Canvas_clipRect(into, 0.0, 0.0, self.px(self.size.width), self.px(self.size.height));
+		try {
+			Image? image = self.image;
+			if (image != null) {
+				self.drawPicture(into, image, placeImage(Size(f64(image.width), f64(image.height)), self.size, self.fit, self.look.density), self.fit != ImageFit.Pixels);
+			}
+			drawIcon(into, self.icon, Rect(0.0, 0.0, f64(self.px(self.size.width)), f64(self.px(self.size.height))), self.iconColor);
+			Canvas? canvas = self.canvas;
+			if (canvas != null) {
+				for shape in canvas.shapes {
+					self.drawShape(into, canvas, shape);
+				}
+			}
+		} finally {
+			Canvas_restore(into);
+			self.forgetUnused();
+		}
+	}
+
+	/// Lets go of the pictures that the drawing didn't use.
+	private void forgetUnused() {
+		for (i64 i = self.pictures.length - 1; i >= 0; i -= 1) {
+			if (!self.pictures[i].isUsed) {
+				self.pictures.removeAt(i);
+			} else {
+				self.pictures[i].isUsed = false;
+			}
+		}
+	}
+
+	private void drawShape(AndroidCanvas into, Canvas canvas, Shape shape) {
+		Rect area = Rect(shape.from.x, shape.from.y, shape.to.x - shape.from.x, shape.to.y - shape.from.y);
+		if (!Math.isFinite(area.x + area.y + area.width + area.height) || !Math.isFinite(shape.width) || !Math.isFinite(shape.radius)) {
+			return;
+		}
+		i32 color = argbOf(self.look.colorOf(shape.ink));
+		switch (shape.kind) {
+			case ShapeKind.Box:
+				self.drawBox(into, area, shape.radius, self.fill, color);
+			case ShapeKind.Outline:
+				self.drawOutline(into, area, shape.radius, shape.width, color);
+			case ShapeKind.Line:
+				if (shape.width > 0.0) {
+					Paint_setColor(self.line, color);
+					Paint_setStrokeWidth(self.line, self.px(shape.width));
+					Canvas_drawLine(into, self.px(shape.from.x), self.px(shape.from.y), self.px(shape.to.x), self.px(shape.to.y), self.line);
+				}
+			case ShapeKind.Text:
+				self.drawText(into, canvas.texts[shape.content], shape.font, area, color);
+			case ShapeKind.Picture:
+				self.drawPicture(into, canvas.pictures[shape.content], area, true);
+			case ShapeKind.Wave:
+				self.drawWave(into, canvas.waves[shape.content], area, color);
+		}
+	}
+
+	/// Draws a box with round corners. Corners that are too round for it become half circles.
+	private void drawBox(AndroidCanvas into, Rect area, f64 radius, Paint paint, i32 color) {
+		if (area.isEmpty) {
+			return;
+		}
+		f32 round = self.px(Math.clamp(radius, 0.0, Math.min(area.width, area.height) * 0.5));
+		Paint_setColor(paint, color);
+		Canvas_drawRoundRect(into, self.px(area.x), self.px(area.y), self.px(area.right), self.px(area.bottom), round, round, paint);
+	}
+
+	/// Draws the outline of a box inside of it. Android draws half of a line on each side of the edge.
+	private void drawOutline(AndroidCanvas into, Rect area, f64 radius, f64 width, i32 color) {
+		if (!(width > 0.0)) {
+			return;
+		}
+		if (width * 2.0 >= Math.min(area.width, area.height)) {
+			self.drawBox(into, area, radius, self.fill, color);
+			return;
+		}
+		Paint_setStrokeWidth(self.line, self.px(width));
+		self.drawBox(into, Rect(area.x + width * 0.5, area.y + width * 0.5, area.width - width, area.height - width), radius - width * 0.5, self.line, color);
+	}
+
+	/// Writes `text` in the middle of the height of `area`, which cuts it off.
+	private void drawText(AndroidCanvas into, string text, Font font, Rect area, i32 color) {
+		if (area.isEmpty || text.isEmpty) {
+			return;
+		}
+		Paint paint = self.look.fontOf(TextFont.of(font)).paint;
+		Paint_setColor(paint, color);
+		// The way up to the top of a letter is negative.
+		f32 baseline = (self.px(area.y + area.bottom) - Paint_ascent(paint) - Paint_descent(paint)) * 0.5;
+		Canvas_save(into);
+		Canvas_clipRect(into, self.px(area.x), self.px(area.y), self.px(area.right), self.px(area.bottom));
+		Canvas_drawText(into, text, self.px(area.x), baseline, paint);
+		Canvas_restore(into);
+	}
+
+	private Bitmap bitmapFor(Image picture) {
+		for known in self.pictures {
+			if (known.picture === picture) {
+				known.isUsed = true;
+				return known.made;
+			}
+		}
+		PaintedPicture made = PaintedPicture(picture);
+		self.pictures.push(made);
+		return made.made;
+	}
+
+	/// Draws all of `picture` in `area`. Each of its pixels stays a square unless it's `smooth`.
+	private void drawPicture(AndroidCanvas into, Image picture, Rect area, bool smooth) {
+		if (area.isEmpty || picture.width <= 0 || picture.height <= 0) {
+			return;
+		}
+		Matrix_setScale(self.place, self.px(area.width) / f32(picture.width), self.px(area.height) / f32(picture.height));
+		Matrix_postTranslate(self.place, self.px(area.x), self.px(area.y));
+		Paint_setColor(self.fill, argbOf(Color.black));
+		Paint_setFilterBitmap(self.fill, smooth);
+		Canvas_drawBitmap(into, self.bitmapFor(picture), self.place, self.fill);
+	}
+
+	/// Draws the loudest of the peaks of each column of pixels, up and down from the middle of `area`, all with one call.
+	private void drawWave(AndroidCanvas into, const MemoryRange<f32> peaks, Rect area, i32 color) {
+		f64 density = self.look.density;
+		i64 first = i64(Math.floor(Math.max(0.0, area.x) * density));
+		i64 end = i64(Math.ceil(Math.min(self.size.width, area.right) * density));
+		if (end <= first) {
+			return;
+		}
+		f64 middle = (area.y + area.height * 0.5) * density;
+		MemoryRange<f32> lines = MemoryRange.allocate<f32>((end - first) * 4);
+		for (i64 column = first; column < end; column += 1) {
+			f64 half = waveHeight(peaks, area, f64(column) / density, 1.0 / density) * density * 0.5;
+			i64 at = (column - first) * 4;
+			lines[at] = f32(column) + 0.5;
+			lines[at + 1] = f32(middle - half);
+			lines[at + 2] = f32(column) + 0.5;
+			lines[at + 3] = f32(middle + half);
+		}
+		F32Array given = F32Array.make(lines.length);
+		given.write(lines);
+		Paint_setColor(self.line, color);
+		Paint_setStrokeWidth(self.line, 1.0);
+		Canvas_drawLines(into, given, self.line);
+	}
+
+	@closes @noThrow void close() {
+		try {
+			View_setForeground(self.view, null);
+		} catch (IError ignored) {}
+		self.drawing.close();
+	}
+}

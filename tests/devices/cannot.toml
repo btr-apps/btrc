@@ -1,7 +1,8 @@
 # The Python tests that a device can't run, and why. `suite.py` reports them as "can't" with the reason, and calls it a failure
 # when one of them passes: then its line has to go. A reason that begins with "looks at this computer:" says that the
 # system could do it, but that the test doesn't look there. With `run = false` the test isn't even started, because it
-# passes there or not by chance. A test that has moved to tests/packages says there itself what it needs.
+# passes there or not by chance. A name can also be that of a class, for all of its tests. A test that has moved to
+# tests/packages says there itself what it needs.
 
 [[cannot]]
 why = "iOS lets no app start another program"
@@ -49,14 +50,6 @@ tests = [
 ]
 
 [[cannot]]
-why = "Android's rules let its shell user, who runs these programs, make no Unix socket with a path. An app in its own folder is not tried yet"
-on = ["android", "android-10"]
-tests = [
-	"tests.test_stdlib_system_net.TestLibraryNet.test_live_unix_loopback",
-	"tests.test_net_sockets.TestSockets.test_a_limit_of_zero_takes_what_is_there",
-]
-
-[[cannot]]
 why = "iOS has no shell, which the test looks for with `findExecutable`"
 on = ["iphone"]
 tests = [
@@ -74,6 +67,7 @@ tests = [
 why = "looks at this computer: at the C of a build for it, or at its C compiler"
 on = ["windows"]
 tests = [
+	"tests.test_audio_threads.AudioThreadsTest.test_the_reader_gives_a_plan_back_with_its_only_reference",
 	"tests.test_core_bytes.Ranges.test_a_big_endian_processor_is_refused",
 ]
 
@@ -82,15 +76,21 @@ why = "looks at this computer: at the C of a build for it, or at its C compiler"
 on = ["iphone", "android", "android-10", "chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
 tests = [
 	"tests.test_core_bytes.Ranges.test_a_big_endian_processor_is_refused",
-	"tests.test_memory_range.Ranges.test_a_checked_read_or_write_leaves_its_throw_out_of_the_function_that_uses_it",
 	"tests.test_memory_range.Ranges.test_a_proven_index_reads_the_memory_and_nothing_else",
 ]
 
 [[cannot]]
 why = "looks at this computer: at the C of a build for it, or at its C compiler"
-on = ["iphone", "android", "android-10", "chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
+on = ["android", "android-10", "windows", "chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
 tests = [
 	"setUpClass (tests.test_crypto_branches.TestNoBranchOnSecrets)",
+]
+
+[[cannot]]
+why = "looks at this computer: at the C of a build for it, or at its C compiler"
+on = ["iphone", "android", "android-10"]
+tests = [
+	"tests.test_stdlib_gpu_software.DeviceTests.test_vulkan_without_24_bits_of_depth_draws_the_scenes_too",
 ]
 
 [[cannot]]
@@ -108,11 +108,25 @@ tests = [
 ]
 
 [[cannot]]
-why = "Android's shell user may make no hard links and no named pipes. tests/system/FileChecks.btrc looks at links and walks there"
+why = "Android lets no app start a program that the app itself has written"
+on = ["android", "android-10"]
+tests = [
+	"tests.test_system_process.TestSystemProcess.test_a_program_that_this_user_may_not_run_is_passed_over",
+	"tests.test_system_process.TestSystemProcess.test_a_script_that_does_not_name_its_program",
+]
+
+[[cannot]]
+why = "looks at this computer: at a process that it started there"
+on = ["android", "android-10", "windows"]
+tests = [
+	"tests.test_system_process.TestSystemProcess.test_a_process_of_another_program_can_be_ended",
+]
+
+[[cannot]]
+why = "Android lets no app make a hard link"
 on = ["android", "android-10"]
 tests = [
 	"tests.test_system_files.TestSystemFiles.test_names_of_one_file_have_one_identity",
-	"tests.test_system_files.TestSystemFiles.test_walk",
 ]
 
 [[cannot]]
@@ -144,8 +158,8 @@ tests = [
 ]
 
 [[cannot]]
-why = "looks at this computer: sends a datagram or a reset from there, which `adb` doesn't pass on. tests/net has both sides on the phone"
-on = ["android", "android-10"]
+why = "looks at this computer: sends a datagram or a reset from there, which neither `adb` nor `ssh` passes on. tests/net has both sides on the device"
+on = ["android", "android-10", "windows"]
 tests = [
 	"tests.test_net_sockets.TestSockets.test_a_client_that_gave_up_does_not_end_the_listener",
 	"tests.test_net_sockets.TestSockets.test_a_datagram_says_when_it_was_cut",
@@ -153,7 +167,7 @@ tests = [
 
 [[cannot]]
 why = "looks at this computer: at its link-local addresses"
-on = ["android", "android-10"]
+on = ["android", "android-10", "windows"]
 tests = [
 	"tests.test_net_sockets.TestSockets.test_an_address_keeps_its_interface",
 ]
@@ -401,4 +415,56 @@ why = "looks at this computer: at its clock"
 on = ["android", "android-10"]
 tests = [
 	"tests.test_system_process.TestSystemProcess.test_the_clock_stands_still_while_the_machine_sleeps",
+]
+
+[[cannot]]
+why = "a name there is text in UTF-16 and not bytes"
+on = ["windows"]
+tests = [
+	"tests.test_text_bytes.SystemText.test_a_name_keeps_the_bytes_that_the_system_gave",
+]
+
+[[cannot]]
+why = "the test's own C includes sys/resource.h, which Windows doesn't have"
+on = ["windows"]
+tests = [
+	"tests.test_core_text.TextForC.test_a_list_of_texts_with_a_nul_in_one_is_refused_and_released",
+]
+
+[[cannot]]
+why = "AppKit is the UI of macOS alone"
+on = ["iphone"]
+tests = [
+	"tests.test_appkit_input.AppKitInput",
+	"tests.test_appkit_menus.AppKitMenus",
+	"tests.test_apple_text.AppleText.test_a_control_shows_any_text",
+]
+
+[[cannot]]
+why = "power assertions are of macOS alone"
+on = ["iphone"]
+tests = [
+	"tests.test_apple_text.AppleText.test_a_string_of_foundation_holds_any_text",
+]
+
+[[cannot]]
+why = "btrc has no Unix sockets on Windows"
+on = ["windows"]
+tests = [
+	"tests.test_net_sockets.TestSockets.test_a_limit_of_zero_takes_what_is_there",
+]
+
+[[cannot]]
+why = "simctl passes on a program's output and its errors separately, and loses their order"
+on = ["iphone"]
+tests = [
+	"tests.test_console_thread.Printing.test_lines_of_several_threads_stay_whole",
+]
+
+[[cannot]]
+why = "binds the headers of macOS"
+on = ["iphone"]
+tests = [
+	"tests.test_bindings_sdk.BindingSdkAndCacheTests.test_live_macos_sdk_cfstring_alone_iokit_and_real_foundation_nsstring_end_to_end",
+	"tests.test_bindings_sdk.BindingSdkAndCacheTests.test_live_macos_sdk_posix_unistd_and_stdio_restrict_end_to_end",
 ]

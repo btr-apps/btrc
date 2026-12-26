@@ -1,0 +1,420 @@
+//! DebugValues: shows the values of a program that is stopped as btrc writes them, and what is in each of them.
+//!
+//! The debugger has them as C: a text is a pointer to a struct, a `Map` two arrays. Everything here comes from the program's memory. No
+//! function of the program runs for it, so looking at a value changes nothing.
+
+import BtrcEditor.{Debugger, DebugNames};
+import EngineClient.EngineClient;
+import Library.Core.Bytes.Base64;
+import Library.Core.Data.{JSON, JSONNode};
+import Library.Core.Text.UTF8;
+
+/// How many bytes of a text are shown where it stands alone, and inside another value.
+const i64 TEXT_BYTES = 1000;
+const i64 INNER_TEXT_BYTES = 60;
+/// How many elements of a collection and fields of an object its own line shows.
+const i64 SHOWN_ELEMENTS = 10;
+const i64 SHOWN_FIELDS = 4;
+
+/// A value as the debugger has it.
+class RawValue {
+	const string name;
+	/// Its type in C, and its text.
+	const string type;
+	const string text;
+	/// The debugger's number for what is in it, or 0.
+	const i64 inside;
+	/// An expression of C that gives it, and the stack frame that this is for.
+	const string path;
+	const i64 frame;
+
+	RawValue(JSONNode found, i64 frame, string path = "") {
+		self.name = found["name"].textOr("");
+		self.type = found["type"].textOr("");
+		self.text = found["value"].textOr(found["result"].textOr(""));
+		self.inside = found["variablesReference"].integerOr(0);
+		self.path = path.isEmpty ? found["evaluateName"].textOr("") : path;
+		self.frame = frame;
+	}
+
+	bool isPointer { get => self.type.endsWith("*"); }
+
+	/// The number that it is. C shows one of 8 bits as a character.
+	i64? number {
+		get {
+			if (!self.text.startsWith("'") || self.text.length < 3) {
+				return self.text.parseI64();
+			}
+			string inner = self.text.slice(1, self.text.length - 1);
+			if (inner.byteAt(0) != 92) {
+				return i64(inner.byteAt(0));
+			}
+			if (inner.startsWith("\\x")) {
+				i64 made = 0;
+				for (i64 at = 2; at < inner.length; at += 1) {
+					i64 digit = "0123456789abcdef".indexOf(inner.slice(at, at + 1).toLowerASCII());
+					made = made * 16 + digit;
+				}
+				return made;
+			}
+			i64 known = "0abtnvfr".indexOf(inner.sliceFrom(1));
+			return known < 0 ? i64(inner.byteAt(1)) : [0, 7, 8, 9, 10, 11, 12, 13][known];
+		}
+	}
+}
+
+/// What a collection is: what its elements are read from.
+enum Shape { Plain, Text, Sequence, Keys, Pairs }
+
+/// A value as btrc writes it.
+class ShownValue {
+	const string text;
+	const string type;
+	/// The value without the optional or the cell around it, or null if there's nothing in it.
+	const RawValue? raw;
+	const Shape shape;
+	/// How many elements it has.
+	const i64 count;
+
+	ShownValue(string text, string type, RawValue? raw = null, Shape shape = Shape.Plain, i64 count = 0) {
+		self.text = text;
+		self.type = type;
+		self.raw = raw;
+		self.shape = shape;
+		self.count = count;
+	}
+}
+
+/// A value of an enum: its name, and the names of what it carries.
+class EnumCase {
+	const string name;
+	const Vector<string> labels;
+
+	EnumCase(string name, Vector<string> labels) {
+		self.name = name;
+		self.labels = labels;
+	}
+}
+
+/// A value with its name in the program.
+class NamedValue {
+	const string name;
+	const ShownValue value;
+	/// The expression of btrc that gives it.
+	const string path;
+
+	NamedValue(string name, ShownValue value, string path) {
+		self.name = name;
+		self.value = value;
+		self.path = path;
+	}
+}
+
+class DebugValues {
+	private const Debugger debugger;
+	private const EngineClient engine;
+	/// The values of each enum by their numbers.
+	private Map<string, Map<i64, EnumCase>> enums = Map<string, Map<i64, EnumCase>>();
+	/// What is in the values that were looked at since the program stopped.
+	private Map<i64, Vector<RawValue>> known = Map<i64, Vector<RawValue>>();
+
+	DebugValues(Debugger debugger, EngineClient engine) {
+		self.debugger = debugger;
+		self.engine = engine;
+	}
+
+	/// Forgets the values, because the program goes on.
+	void clear() {
+		self.known.clear();
+	}
+
+	/// What is in a value, by its names in C. A struct inside a union without a name counts as the value's own, and so do the fields of
+	/// the class that it extends, which come first.
+	Vector<RawValue> parts(i64 inside, i64 frame) {
+		Vector<RawValue>? known = self.known[inside];
+		if (known != null || inside == 0) {
+			return known || [];
+		}
+		Vector<RawValue> made = self.read(inside, frame);
+		self.known[inside] = made;
+		return made;
+	}
+
+	/// The same without keeping it: the debugger has one number for the variables of all functions, and means the function that it was
+	/// asked about last.
+	Vector<RawValue> read(i64 inside, i64 frame) {
+		Vector<RawValue> made = [];
+		JSONNode answer = self.debugger.ask("variables", {"variablesReference": JSONValue.Int(inside)});
+		for each in answer["body"]["variables"].items {
+			RawValue part = RawValue(each, frame);
+			if (part.name.isEmpty || part.name == "parent__" || part.name.startsWith("(anonymous")) {
+				made.extend(self.parts(part.inside, frame));
+			} else if (part.name != "object__" && part.name != "btrc__align__" && part.name != "base__") { // the runtime's own
+				made.push(part);
+			}
+		}
+		return made;
+	}
+
+	private RawValue part(RawValue value, string name) {
+		for each in self.parts(value.inside, value.frame) {
+			if (each.name == name) {
+				return each;
+			}
+		}
+		throw StateError(f"there is no '{name}' in {value.type}");
+	}
+
+	/// Values by their expressions in C, asked for all at once.
+	private Vector<RawValue> at(Vector<string> paths, i64 frame) {
+		Vector<i64> asked = paths.map((each) => self.debugger.send("evaluate", {
+			"expression": JSONValue.Text(each), "frameId": JSONValue.Int(frame), "context": JSONValue.Text("hover"),
+		}));
+		Vector<RawValue> made = [];
+		for path in paths {
+			made.push(RawValue(self.debugger.answerTo(asked[made.length])["body"], frame, path));
+		}
+		return made;
+	}
+
+	/// The first bytes of a text in quotes. The program can have stopped before it filled the text, so nothing here trusts a number.
+	private string quoted(RawValue text, i64 most) {
+		string start = "";
+		i64 length = 0;
+		for each in self.parts(text.inside, text.frame) {
+			if (each.name == "start") {
+				start = each.text.split(" ")[0];
+			} else if (each.name == "bytes") {
+				length = each.number || 0;
+			}
+		}
+		if (length <= 0 || start.isEmpty) {
+			return "\"\"";
+		}
+		JSONNode memory = self.debugger.ask("readMemory", {"memoryReference": JSONValue.Text(start), "count": JSONValue.Int(length < most ? length : most)});
+		string read = UTF8.decodeLossy(Base64.decode(memory["body"]["data"].textOr("")));
+		string made = JSON.stringify(JSONValue.Text(read));
+		return length > most ? f"{made.slice(0, made.length - 1)}…\"" : made;
+	}
+
+	/// The value of an enum with a number, or null if the type is no enum or has none with it.
+	private EnumCase? caseOf(NamedType type, i64 number) {
+		Map<i64, EnumCase>? known = self.enums[type.path];
+		if (known != null || type.module.isEmpty) {
+			return known == null ? null : known[number];
+		}
+		Map<i64, EnumCase> made = Map<i64, EnumCase>();
+		for each in self.engine.ask("cases", {"module": JSONValue.Text(type.module), "name": JSONValue.Text(type.name)}).items {
+			Vector<string> labels = [];
+			for label in each["labels"].items {
+				labels.push(label.text);
+			}
+			made[each["number"].integer] = EnumCase(each["name"].text, labels);
+		}
+		self.enums[type.path] = made;
+		return made[number];
+	}
+
+	/// A value as btrc writes it. `depth` is how many values it is in: an inner one is shown shorter.
+	ShownValue show(RawValue value, i64 depth = 0) {
+		if (value.type.startsWith("btrc__cell__")) {
+			return self.show(self.part(value, "value"), depth);
+		}
+		NamedType type = NamedType.of(value.type);
+		if (value.isPointer && value.text.replace("0", "") == "x") {
+			return ShownValue("null", type.text);
+		}
+		if (type.path == "Optional") {
+			ShownValue inner = self.part(value, "present").text == "true" ? self.show(self.part(value, "value"), depth) : ShownValue("null", "");
+			return ShownValue(inner.text, type.text, inner.raw, inner.shape, inner.count);
+		}
+		if (type.name == "Closure") {
+			return ShownValue(self.functionText(value), type.text);
+		}
+		if (!value.isPointer && value.inside == 0) {
+			return ShownValue(self.scalarText(value, type), type.text);
+		}
+		return self.showParts(value, type, depth);
+	}
+
+	private string scalarText(RawValue value, NamedType type) {
+		i64? number = value.number;
+		if (number == null) {
+			return value.text;
+		}
+		EnumCase? found = self.caseOf(type, number);
+		return found == null ? f"{number}" : f"{type.name}.{found.name}";
+	}
+
+	/// A function value: where its code is.
+	private string functionText(RawValue value) {
+		string text = self.part(value, "invoke__").text;
+		i64 start = text.indexOf("`");
+		i64 end = text.indexOf(" at ", start + 1);
+		if (start < 0 || end < 0) {
+			return "a function";
+		}
+		Vector<string> place = text.sliceFrom(end + 4).replace(")", "").split(":");
+		string name = functionName(text.slice(start + 1, end), place[0], 0);
+		return name.replace(", line 0", "");
+	}
+
+	private ShownValue showParts(RawValue value, NamedType type, i64 depth) {
+		if (type.path == "Library.Core.String.string") {
+			return ShownValue(self.quoted(value, depth == 0 ? TEXT_BYTES : INNER_TEXT_BYTES), type.text, value, Shape.Text);
+		}
+		Shape shape = type.path == "Library.Core.Vector.Vector" || type.path == "Library.Core.Collections.Array.Array" ? Shape.Sequence
+			: type.path == "Library.Core.Set.Set" ? Shape.Keys : type.path == "Library.Core.Map.Map" ? Shape.Pairs : Shape.Plain;
+		if (shape == Shape.Plain) {
+			EnumCase? found = self.carried(value);
+			string name = found == null ? type.name : f"{type.name}.{found.name}";
+			if (found != null && found.labels.isEmpty) {
+				return ShownValue(name, type.text);
+			}
+			return ShownValue(depth == 0 ? f"{name}({self.shortFields(value)})" : name, type.text, value);
+		}
+		i64 count = self.countOf(value, shape);
+		ShownValue made = ShownValue("", type.text, value, shape, count);
+		if (depth > 0) {
+			return ShownValue(f"{type.text} with {count}", type.text, value, shape, count);
+		}
+		Vector<string> texts = [];
+		for each in self.elements(made, 0, SHOWN_ELEMENTS, depth + 1) {
+			texts.push(shape == Shape.Pairs ? f"{each.name}: {each.value.text}" : each.value.text);
+		}
+		if (count > SHOWN_ELEMENTS) {
+			texts.push("…");
+		}
+		string inner = string.join(texts, ", ");
+		return ShownValue(shape == Shape.Sequence ? f"[{inner}]" : f"\{{inner}\}", type.text, value, shape, count);
+	}
+
+	/// Which value of an enum that carries others this is, or null if it's none.
+	private EnumCase? carried(RawValue value) {
+		for each in self.parts(value.inside, value.frame) {
+			if (each.name == "tag__") {
+				return self.caseOf(NamedType.of(value.type), each.number || 0);
+			}
+		}
+		return null;
+	}
+
+	/// The fields of an object, or what a value of an enum carries, by the names that they have in btrc.
+	private Map<string, RawValue> fieldsOf(RawValue value) {
+		Map<string, RawValue> made = Map<string, RawValue>();
+		EnumCase? found = self.carried(value);
+		if (found != null) {
+			string arm = f"v__{self.part(value, "tag__").text}";
+			Vector<RawValue> items = self.parts(self.part(self.part(value, "u__"), arm).inside, value.frame);
+			for label in found.labels {
+				made[label] = items[made.length];
+			}
+			return made;
+		}
+		for each in self.parts(value.inside, value.frame) {
+			if (!each.name.endsWith("__")) {
+				made[each.name] = each;
+			}
+		}
+		return made;
+	}
+
+	/// The first fields of an object that are numbers, texts or values of an enum, for its own line.
+	private string shortFields(RawValue value) {
+		Vector<string> made = [];
+		for name, each in self.fieldsOf(value) {
+			if (made.length < SHOWN_FIELDS) {
+				ShownValue field = self.show(each, 1);
+				if (field.raw == null || field.shape == Shape.Text) {
+					made.push(f"{name} = {field.text}");
+				}
+			}
+		}
+		return string.join(made, ", ");
+	}
+
+	private i64 countOf(RawValue value, Shape shape) {
+		if (shape == Shape.Sequence) {
+			return self.part(self.part(value, "storage"), "count").number || 0;
+		}
+		return (self.part(self.part(value, "keyStorage"), "count").number || 0) - (self.part(value, "gaps").number || 0);
+	}
+
+	/// The indices of the entries that are there, from the one with the number `first` on. A map leaves the place of a key empty that
+	/// was removed, and notes that in a bit for each place, behind its table.
+	private Vector<i64> places(RawValue value, i64 first, i64 most) {
+		Vector<i64> made = [];
+		i64 gaps = self.part(value, "gaps").number || 0;
+		i64 end = self.part(self.part(value, "keyStorage"), "count").number || 0;
+		if (gaps == 0) {
+			for (i64 at = first; at < end && made.length < most; at += 1) {
+				made.push(at);
+			}
+			return made;
+		}
+		u64 mask = self.part(value, "mask").text.parseU64() || 0;
+		u64 bits = 0;
+		i64 passed = 0;
+		for (i64 at = 0; at < end && made.length < most; at += 1) {
+			if (at % 64 == 0) {
+				string path = f"{self.part(value, "slots").path}->start[{i64(mask) + 1 + at / 64 * 2}]";
+				bits = self.at([path], value.frame)[0].text.parseU64() || 0;
+			}
+			if ((bits >> u64(at % 64) & 1) == 0) {
+				if (passed >= first) {
+					made.push(at);
+				}
+				passed += 1;
+			}
+		}
+		return made;
+	}
+
+	/// Some of the elements of a collection.
+	Vector<NamedValue> elements(ShownValue shown, i64 first, i64 most, i64 depth = 1) {
+		Vector<NamedValue> made = [];
+		RawValue? value = shown.raw;
+		if (value == null) {
+			return made;
+		}
+		if (shown.shape == Shape.Sequence) {
+			string start = f"{self.part(value, "storage").path}->start";
+			Vector<string> paths = [];
+			for (i64 at = first; at < shown.count && paths.length < most; at += 1) {
+				paths.push(f"{start}[{at}]");
+			}
+			for each in self.at(paths, value.frame) {
+				string name = f"[{first + made.length}]";
+				made.push(NamedValue(name, self.show(each, depth), name));
+			}
+			return made;
+		}
+		Vector<i64> places = self.places(value, first, most);
+		string keyStart = f"{self.part(value, "keyStorage").path}->start";
+		Vector<RawValue> keys = self.at(places.map((each) => f"{keyStart}[{each}]"), value.frame);
+		if (shown.shape == Shape.Keys) {
+			for key in keys {
+				made.push(NamedValue(f"[{first + made.length}]", self.show(key, depth), ""));
+			}
+			return made;
+		}
+		string valueStart = f"{self.part(value, "valueStorage").path}->start";
+		for each in self.at(places.map((each) => f"{valueStart}[{each}]"), value.frame) {
+			string key = self.show(keys[made.length], 1).text;
+			made.push(NamedValue(key, self.show(each, depth), f"[{key}]"));
+		}
+		return made;
+	}
+
+	/// What is in a value that isn't a collection.
+	Vector<NamedValue> fields(ShownValue shown) {
+		RawValue? value = shown.raw;
+		Vector<NamedValue> made = [];
+		if (value != null && shown.shape != Shape.Text) {
+			for name, each in self.fieldsOf(value) {
+				made.push(NamedValue(name, self.show(each), f".{name}"));
+			}
+		}
+		return made;
+	}
+}
