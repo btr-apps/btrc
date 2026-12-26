@@ -539,7 +539,7 @@ class QtFonts {
 			}
 		}
 		if (asked.hasEqualDigits) {
-			setEqualDigits(font);
+			useEqualDigits(font);
 		}
 		QtTextFont found = QtTextFont(asked, font, makeQFontMetrics(self.qt, font), makeQFontMetricsF(self.qt, font));
 		self.made.push(found);
