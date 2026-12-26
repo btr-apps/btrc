@@ -1,0 +1,122 @@
+"""Who runs the jobs of a build: the pool, the processes that it copies, and the C compiler that gets several files.
+
+From the repository root:
+    nix develop -c env PYTHONPATH=.:tests:engine/python python3 -B -m unittest tests.test_workers
+"""
+
+import json
+import os
+import tempfile
+import unittest
+from pathlib import Path
+
+from btrc import toolchain
+from btrc.build import resolve_cc, stamp_of
+from btrc.scheduler import Again, Job, Pool
+from btrc.store import Store, digest, key
+
+PROBE = "int main(void) { return 0; }\n"
+
+
+def ends(given: dict) -> bytes:
+    os._exit(3)
+
+
+def answers(given: dict) -> bytes:
+    return given["say"]
+
+
+def saves(given: dict) -> bytes:
+    """Reads a file that somebody saves in the same moment."""
+    found = Path(given["path"]).read_bytes()
+    Path(given["path"]).write_bytes(b"something else")
+    return found
+
+
+def compiles(jobs: list[dict]) -> list[bytes]:
+    if wrong := next((job["name"] for job in jobs if job["wrong"]), None):
+        raise RuntimeError(f"the C compiler rejected {wrong if len(jobs) == 1 else 'some file'}")
+    return [job["name"].encode() * len(jobs) for job in jobs]
+
+
+class Workers(unittest.TestCase):
+    def setUp(self) -> None:
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+        self.store = Store(self.folder / "store")
+
+    def pool(self, jobs: int) -> Pool:
+        pool = Pool(self.store, jobs, "", [ends, answers, saves])
+        self.addCleanup(pool.stop)
+        return pool
+
+    def finished(self, pool: Pool, *jobs: Job) -> dict[str, bytes]:
+        for job in jobs:
+            pool.submit(job)
+        found = {}
+        while done := pool.next(wait=True):
+            found[done[0].label] = done[1]
+        return found
+
+    def test_a_worker_that_ends_is_an_error(self) -> None:
+        with self.assertRaisesRegex(RuntimeError, r"check \d: its worker has ended"):
+            self.finished(self.pool(2), *(Job("check", str(n), ends, {}) for n in range(8)))
+
+    def test_workers_write_what_they_make(self) -> None:
+        for jobs in (1, 4):
+            with self.subTest(jobs=jobs):
+                say = {f"{jobs} {n}": b"%d" % n * (n * 9000) for n in range(20)}  # some are too large for a pipe at once
+                made = self.finished(self.pool(jobs), *(Job("check", name, answers, {"say": each}, key(name))
+                                                        for name, each in say.items()))
+                self.assertEqual(made, say)
+                self.assertEqual({name: self.store.find(key(name)) for name in say}, say)
+
+    def test_the_output_of_a_file_that_somebody_saved_is_not_kept(self) -> None:
+        for jobs in (1, 2):
+            with self.subTest(jobs=jobs):
+                read = []
+                for n in range(4):
+                    path = self.folder / f"{jobs}-{n}"
+                    path.write_bytes(b"first")
+                    os.utime(path, (1, 1))
+                    read.append(Job("parse", path.name, saves, {"path": str(path)}, key(path.name),
+                                    reads={str(path): [*stamp_of(path), digest(b"first")]}))
+                with self.assertRaises(Again):
+                    self.finished(self.pool(jobs), *read)
+                self.assertEqual([each.label for each in read if self.store.find(each.key)], [])
+
+    def test_the_c_compiler_gets_several_files_at_once(self) -> None:
+        def jobs(*wrong: str) -> list[Job]:
+            return [Job("compile", name, lambda given: compiles([given])[0], {"name": name, "wrong": name in wrong},
+                        key(name, wrong), process=True, several=compiles) for name in "abcdefgh"]
+
+        pool = self.pool(2)
+        pool.python = 2  # every processor has Python to run, so these wait and then share
+        for job in (all := jobs()):
+            pool.submit(job)
+        pool.python = 0
+        made = self.finished(pool)
+        self.assertEqual(sorted(made), [*"abcdefgh"])
+        self.assertTrue(any(len(each) > 1 for each in made.values()), made)
+        self.assertEqual([self.store.find(each.key) for each in all], [made[each.label] for each in all])
+        # A start that goes wrong is done again for each file alone, so the error names the file.
+        with self.assertRaisesRegex(RuntimeError, "^compile e: the C compiler rejected e$"):
+            self.finished(self.pool(2), *jobs("e"))
+
+    def test_several_files_give_the_objects_that_each_gives_alone(self) -> None:
+        if (cc := resolve_cc()) is None:
+            self.skipTest("there's no C compiler")
+        flags = ["-std=c11", "-O1"]
+        found = json.loads(toolchain.probe({"cc": cc, "flags": flags, "link_flags": [], "program": PROBE}))
+        self.assertTrue(found["ok"], found["why"])
+        jobs = [{"module": name, "text": f"int {name}(int n) {{ return n + {n}; }}\n", "cc": cc, "flags": flags,
+                 "command": found["compile"]} for n, name in enumerate(("one", "two", "three"))]
+        alone = [toolchain.compile_c([job])[0] for job in jobs]
+        self.assertEqual(alone, [toolchain.compile_c([{**job, "command": None}])[0] for job in jobs])
+        if found["compile"]:
+            self.assertEqual(toolchain.compile_c(jobs), alone)
+
+
+if __name__ == "__main__":
+    unittest.main()

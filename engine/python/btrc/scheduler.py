@@ -17,17 +17,16 @@ import queue
 import threading
 import time
 from collections.abc import Callable
-from contextlib import closing
 from functools import partial
 
 from .store import Store
-from .workers import Copies, perform
+from .workers import Copies, Started, perform
 
 STAGES = ("probe", "bind", "parse", "check", "compile", "link")
 GROUP = 4  # how many jobs a worker takes at most
 FILES = 8  # how many one start of the C compiler gets: more save little, and a build waits for the last ones
 MOST = 60  # jobs at once: a build has four pipes for each, and a process on macOS can have 256 files open
-LOADING = 40  # how many checks take as long as the start of a worker that has to load the engine
+LOADING = 0.1  # seconds that jobs have to take before workers start that aren't copies, about as long as their start
 
 
 class Again(Exception):
@@ -57,9 +56,8 @@ class Pool:
         self.store = store
         self.direct = partial(perform, store)  # runs jobs where it is called
         self.jobs = jobs
-        self.setup = setup  # what a worker runs first if it's no copy: imports and the language
-        alone = jobs > 1 and os.name == "posix" and threading.active_count() == 1
-        self.copies = Copies(jobs, runs, store) if alone else None
+        self.copied = jobs > 1 and os.name == "posix" and threading.active_count() == 1
+        self.made = Copies(jobs, runs, store) if self.copied else Started(setup)
         self.ready: list[Job] = []  # a heap of Python jobs nobody has started
         self.lock = threading.Condition()
         self.completions: queue.SimpleQueue = queue.SimpleQueue()
@@ -94,7 +92,8 @@ class Pool:
         nothing is queued or running."""
         if wait and self.running:
             self.grow()
-            if not self.idle and not (self.copies and self.workers) and (jobs := self.take(wait=False)):
+            starting = not (self.workers if self.copied else self.in_workers)  # until then this thread does the work
+            if starting and not self.idle and (jobs := self.take(wait=False)):
                 self.execute(jobs, self.direct)
         elif wait or self.completions.empty():
             return None
@@ -106,7 +105,7 @@ class Pool:
         try:
             done = call(parts)
         except Exception as lost:  # the worker, and not one of the jobs
-            done = [(None, f"{type(lost).__name__}: {lost}", None)] * len(jobs)
+            done = [(None, f"its worker has ended ({type(lost).__name__}: {lost})", None)] * len(jobs)
         seconds = (time.perf_counter() - started) / len(jobs)
         for job, result in zip(jobs, done):
             self.completions.put((job, seconds, *result))
@@ -173,20 +172,13 @@ class Pool:
     # Workers
 
     def grow(self) -> None:
-        """Starts a worker for each job that waits, or for as many jobs as take longer than its start."""
-        each = 1 if self.copies else LOADING
-        while len(self.workers) < self.jobs - (not self.copies) and len(self.ready) > max(len(self.workers), 1) * each:
-            self.begin(self.workers, self.work, "worker")
+        """Starts a worker for each job that waits behind another, once that pays off."""
+        if self.jobs > 1 and (self.copied or sum(seconds for seconds, _ in self.spent.values()) > LOADING):
+            for _ in range(len(self.workers), min(len(self.ready) - 1, self.jobs)):
+                self.begin(self.workers, self.work, "worker")
 
     def work(self, number: int) -> None:
-        if self.copies:
-            return self.serve(self.copies.start(number))
-        from concurrent import interpreters
-        with closing(interpreters.create()) as interpreter:
-            interpreter.exec(self.setup)
-            self.serve(lambda jobs: self.direct([(partial(interpreter.call, run), *job) for run, *job in jobs]))
-
-    def serve(self, call: Callable[[list[tuple]], list[tuple]]) -> None:
+        call = self.made.start(number)
         while jobs := self.take(wait=True):
             self.execute(jobs, call)
             with self.lock:
@@ -199,8 +191,7 @@ class Pool:
             self.programs.notify_all()
         for thread in self.workers + self.waiters:
             thread.join()
-        if self.copies:
-            self.copies.close()
+        self.made.close()
         if log := os.environ.get("BTRC_JOB_TIMES"):  # a file to which each build adds what its jobs took, by stage
             with open(log, "a") as file:
                 file.write("".join(f"{stage}\t{seconds:.4f}\t{count}\n"
