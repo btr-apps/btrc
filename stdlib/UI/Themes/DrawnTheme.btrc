@@ -51,7 +51,7 @@ public class DrawnTheme extends Theme {
 			case Piece.ScrollThumb:
 				return Room(0.0, 2.0, width = 8.0);
 			case Piece.Divider:
-				return Room(1.0, 0.0);
+				return Room(1.0, self.room(Piece.Row, part).padding);
 			case Piece.Bar, Piece.Message:
 				return Room(44.0, 16.0);
 			case Piece.Sidebar:

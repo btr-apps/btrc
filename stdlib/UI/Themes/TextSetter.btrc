@@ -151,6 +151,18 @@ public class TextSetter {
 		return font;
 	}
 
+	/// Whether a font that a text needs is still on its way.
+	@ui public bool isWaiting {
+		get {
+			for face in self.faces {
+				if (face.face == null && face.error == "" && face.font.error == "") {
+					return true;
+				}
+			}
+			return false;
+		}
+	}
+
 	/// Why a font isn't there, for whoever looks for a text that nobody sees, or "".
 	@ui public string error {
 		get {
