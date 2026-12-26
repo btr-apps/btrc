@@ -10,6 +10,10 @@ import Library.Core.Memory.HeapRest;
 const i64 REST_AFTER = 1000000000;
 const i64 RESTS = 3;
 
+/// A wait of less than a second is one sleep, as ever, and so is each wait of a thread that has no heap of Core: on most
+/// systems none has one. A thread that wakes up and doesn't allocate has none either, so its next wait is one sleep. A
+/// `@realtime` function can't use this, since it may not wait, and `Thread.wait` alone never gives anything back.
+///
 /// ```btrc
 /// LongSleep sleep = LongSleep(nanos);
 /// while (sleep.goesOn(Thread.wait(cell, expected, sleep.part()))) {}
